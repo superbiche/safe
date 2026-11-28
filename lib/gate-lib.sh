@@ -245,8 +245,8 @@ safe_gate_prepare_delegate_env() {
   # Inert everywhere else — only aube reads the variable — and deliberately
   # injected for every delegate: any child of the delegate that ends up
   # running an aube install inherits the gate.
-  if [[ -z "${AUBE_SECURITY_SCANNER:-}" && -n "${SAFE_DIR:-}" && -f "${SAFE_DIR}/scanner.mjs" ]]; then
-    export AUBE_SECURITY_SCANNER="${SAFE_DIR}/scanner.mjs"
+  if [[ -z "${AUBE_SECURITY_SCANNER:-}" && -n "${SAFE_DIR:-}" && -f "${SAFE_DIR}/safe-scanner.mjs" ]]; then
+    export AUBE_SECURITY_SCANNER="${SAFE_DIR}/safe-scanner.mjs"
   fi
 
   # Bash assignment PRESERVES a pre-existing export attribute: if the caller

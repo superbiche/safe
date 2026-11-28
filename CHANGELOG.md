@@ -9,13 +9,13 @@
   repository. Now the dispatcher, the library, the auditor, the runner and the core are found from the resolved location of the program that needs
   them (`readlink -f`), and nothing else names them: `SAFE_AUDIT_BIN`, `SAFE_AUDIT_PATH`, `SAFE_GATE_AUDIT_BIN`, `SAFE_GATE_LIB`, `SAFE_CORE_BIN` and
   `SAFE_RUN_PATH` select nothing and are not read; no directory under `HOME` or `SAFE_CONFIG_DIR` is searched for the library; no component is looked up on
-  `PATH`. `install.sh` now lays the gate library beside the dispatcher (`~/.local/bin/gate-lib.sh`, written before the dispatcher; the copy earlier
+  `PATH`. `install.sh` now lays the gate library beside the dispatcher (`~/.local/bin/safe-gate-lib.sh`, written before the dispatcher; the copy earlier
   releases kept under `~/.config/safe/gate-lib.sh` is removed once the new dispatcher is installed), writes the wrappers with the absolute path of the
   dispatcher (`exec /…/bin/safe gate npm -- "$@"`, never the name `safe`; a wrapper already installed runs the new dispatcher at its next call, which finds its
   library beside itself), and renders the Bun scanner adapter, beside the dispatcher, with the absolute path of the installed auditor; the agent contract moves beside the dispatcher too
-  (`~/.local/bin/agent-contract.json`; `safe explain` no longer reads `SAFE_AGENT_CONTRACT` or the configuration root, so a project file cannot hand an
+  (`~/.local/bin/safe-agent-contract.json`; `safe explain` no longer reads `SAFE_AGENT_CONTRACT` or the configuration root, so a project file cannot hand an
   agent a doctored statement of the gate; the adapter and the contract copies earlier releases kept under `~/.config/safe` are removed). Over an
-  existing installation three files move, from `~/.config/safe` to `~/.local/bin`: `gate-lib.sh`, `scanner.mjs`, `agent-contract.json`. In the contract,
+  existing installation three files move, from `~/.config/safe` to `~/.local/bin`: `gate-lib.sh`, `scanner.mjs`, `agent-contract.json`, now written beside the dispatcher as `safe-gate-lib.sh`, `safe-scanner.mjs`, `safe-agent-contract.json` — the names carry safe's own, since `~/.local/bin` is shared with everything else you install. In the contract,
   the exit-127 note and `no_partial_load` now say what a wrapper does when its dispatcher is missing (127, the shell's own line naming it) or not
   executable (126). The gate's own state (`SAFE_GATE_*`,
   `SAFE_REUSE_*`, `SAFE_INSTALL_*`) is assigned by the gate: what a process inherited under those names is dropped at the dispatcher's start (an inherited

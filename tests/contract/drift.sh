@@ -184,7 +184,7 @@ case_malformed_contract_is_refused() {
   # the contract is the one beside the dispatcher: an installed layout whose contract is truncated
   mkdir -p "$TEST_ROOT/badlayout"
   cp "$SAFE" "$TEST_ROOT/badlayout/safe"
-  printf '{"schema_version": 1, "title": "trunc' > "$TEST_ROOT/badlayout/agent-contract.json"
+  printf '{"schema_version": 1, "title": "trunc' > "$TEST_ROOT/badlayout/safe-agent-contract.json"
   local status=0
   "$TEST_ROOT/badlayout/safe" explain >/dev/null 2>"$TEST_ROOT/err2" || status=$?
   if (( status != 0 )) && grep -Fq 'not readable JSON' "$TEST_ROOT/err2"; then

@@ -27,7 +27,7 @@ after one of them to `safe-run`, so a bare `bunx` through the mise shims never
 reaches the raw binary. `pnpx` is a wrapper above and `bun x` is audited by the
 `bun` wrapper. `safe doctor` reports what each runner resolves to.
 
-All routing lives in `safe gate` (`gate-lib.sh`, installed beside the dispatcher), so upgrading
+All routing lives in `safe gate` (`safe-gate-lib.sh`, installed beside the dispatcher), so upgrading
 safe upgrades the gate — the wrappers themselves never need rewriting.
 
 They used to be zsh functions sourced from `.zshrc`. That only gated an
@@ -567,7 +567,7 @@ either exists on PATH and execs the dispatcher, or it does not exist and the too
 is ungated. Nothing can be half-loaded.
 
 The one comparable failure — `safe gate` unable to find its routing tables
-(`gate-lib.sh` missing) — fails closed with the usual `safe: BLOCKED` line and
+(`safe-gate-lib.sh` missing) — fails closed with the usual `safe: BLOCKED` line and
 exit 100, never a silent passthrough.
 
 ## Timeouts

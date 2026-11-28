@@ -45,8 +45,8 @@ SAFE_CONFIG_DIR=/tmp/safe-config SAFE_DATA_DIR=/tmp/safe-data safe status
 
 ### safe's own components come from where the installer put them
 
-The dispatcher (`safe`), the gate library (`gate-lib.sh`), the auditor (`safe-audit`), the runner (`safe-run`) and the core
-(`safe-core`), the Bun scanner adapter (`scanner.mjs`) and the agent contract (`agent-contract.json`) are found from the **resolved location of the program that needs them** — `readlink -f` of the dispatcher, of
+The dispatcher (`safe`), the gate library (`safe-gate-lib.sh`), the auditor (`safe-audit`), the runner (`safe-run`) and the core
+(`safe-core`), the Bun scanner adapter (`safe-scanner.mjs`) and the agent contract (`safe-agent-contract.json`) are found from the **resolved location of the program that needs them** — `readlink -f` of the dispatcher, of
 `safe-run`, of `safe-audit` — and from nothing else. `install.sh` writes them side by side in `$SAFE_BIN_DIR` (default
 `~/.local/bin`), the library, the adapter and the contract included; a development checkout runs its own `bin/safe`, which finds
 `lib/gate-lib.sh` and `docs/contract/agent-contract.json` beside `bin/` and the siblings in `bin/` (build the core there with

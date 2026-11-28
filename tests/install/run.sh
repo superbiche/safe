@@ -1112,7 +1112,7 @@ prepare_case() {
   # (ticket 1682: a component finds its siblings from its own resolved location and from nothing else): the gate library, the real safe-run,
   # the stub auditor below and the core. The copy of the real auditor the stub forwards some plumbing to has the core beside it too.
   install -m 0755 "${ROOT_DIR}/bin/safe" "${BIN_DIR}/safe"
-  ln -s "${ROOT_DIR}/lib/gate-lib.sh" "${BIN_DIR}/gate-lib.sh"
+  ln -s "${ROOT_DIR}/lib/gate-lib.sh" "${BIN_DIR}/safe-gate-lib.sh"
   install -m 0755 "${ROOT_DIR}/bin/safe-run" "${BIN_DIR}/safe-run"
   mkdir -p "${CASE_DIR}/real"
   install -m 0755 "${ROOT_DIR}/bin/safe-audit" "${CASE_DIR}/real/safe-audit"
@@ -1464,7 +1464,7 @@ case_gate_lib_missing_fails_closed() {
   # `safe` resolving to a copy with no gate library beside it (no gate-lib.sh in its directory, no ../lib/gate-lib.sh) must refuse legibly, never
   # delegate unaudited. A library under the config root of the home (where earlier releases kept it) is NOT looked at: a planted one there is
   # what a project can ship and name, and it must change nothing.
-  rm -f "${BIN_DIR}/safe" "${BIN_DIR}/gate-lib.sh"
+  rm -f "${BIN_DIR}/safe" "${BIN_DIR}/safe-gate-lib.sh"
   cp "${ROOT_DIR}/bin/safe" "${BIN_DIR}/safe"
   chmod +x "${BIN_DIR}/safe"
   mkdir -p "${HOME_DIR}/.config/safe"
@@ -4579,7 +4579,7 @@ case_install_writes_gate_wrappers() {
   done
   grep -Fqx '# not ours' "${HOME_DIR}/.local/bin/pnpm" || { fail "$FUNCNAME"; return; }
   assert_err_contains_fragment 'gating NOT active for: pnpm' "$FUNCNAME" || return
-  [[ -f "${HOME_DIR}/.local/bin/gate-lib.sh" && ! -e "${HOME_DIR}/.config/safe/gate-lib.sh" ]] || { fail "$FUNCNAME: the library is beside the dispatcher and none under the config root"; return; }
+  [[ -f "${HOME_DIR}/.local/bin/safe-gate-lib.sh" && ! -e "${HOME_DIR}/.config/safe/gate-lib.sh" ]] || { fail "$FUNCNAME: the library is beside the dispatcher and none under the config root"; return; }
   # No volta wrapper: the volta integration is retired.
   [[ ! -e "${HOME_DIR}/.local/bin/volta" ]] || { fail "$FUNCNAME"; return; }
   pass "$FUNCNAME"
@@ -4696,8 +4696,8 @@ case_uninstall_restores_the_displaced_binary() {
   # Managed scanner adapter follows the managed-file lifecycle: deployed by
   # install, removed by uninstall — a leftover with safe-audit gone makes
   # every scanner-configured host fail closed (PR#64 review F8).
-  [[ ! -e "${HOME_DIR}/.config/safe/scanner.mjs" && ! -e "${HOME_DIR}/.local/bin/scanner.mjs" ]] || { fail "$FUNCNAME"; return; }
-  [[ ! -e "${HOME_DIR}/.config/safe/agent-contract.json" && ! -e "${HOME_DIR}/.local/bin/agent-contract.json" ]] || { fail "$FUNCNAME: the contract copy outlived the uninstall"; return; }
+  [[ ! -e "${HOME_DIR}/.config/safe/scanner.mjs" && ! -e "${HOME_DIR}/.local/bin/safe-scanner.mjs" ]] || { fail "$FUNCNAME"; return; }
+  [[ ! -e "${HOME_DIR}/.config/safe/agent-contract.json" && ! -e "${HOME_DIR}/.local/bin/safe-agent-contract.json" ]] || { fail "$FUNCNAME: the contract copy outlived the uninstall"; return; }
   [[ ! -e "${HOME_DIR}/.local/bin/safe-core" ]] || { fail "$FUNCNAME"; return; }
   pass "$FUNCNAME"
 }
@@ -5114,7 +5114,7 @@ case_gate_leash_kills_a_wedged_audit() {
 
 case_selective_install_refreshes_gate_lib() {
   prepare_case "selective-install-refreshes-gate-lib"
-  local lib="${HOME_DIR}/.local/bin/gate-lib.sh" legacy="${HOME_DIR}/.config/safe/gate-lib.sh"
+  local lib="${HOME_DIR}/.local/bin/safe-gate-lib.sh" legacy="${HOME_DIR}/.config/safe/gate-lib.sh"
   # Release A: full install, then simulate a stale installed gate library, and the copy earlier releases kept under the config root.
   HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
@@ -5407,7 +5407,7 @@ case_uninstall_removes_gate_wrappers() {
   done
   # Unmarked file of a wrapped name: not ours, not removed.
   grep -Fqx '# not ours' "${HOME_DIR}/.local/bin/composer" || { fail "$FUNCNAME"; return; }
-  [[ ! -e "${HOME_DIR}/.config/safe/gate-lib.sh" && ! -e "${HOME_DIR}/.local/bin/gate-lib.sh" ]] || { fail "$FUNCNAME"; return; }
+  [[ ! -e "${HOME_DIR}/.config/safe/gate-lib.sh" && ! -e "${HOME_DIR}/.local/bin/safe-gate-lib.sh" ]] || { fail "$FUNCNAME"; return; }
   pass "$FUNCNAME"
 }
 
@@ -9032,7 +9032,7 @@ lane_instrument() {
   sed -i 's|^  SAFE_GATE_LANE_SCRATCH="${scratch}"$|&\n  printf "%s\\n" "${BASHPID}" > "${HOME}/lane.pid"|' "${lib}/gate-lib.sh"
   grep -q 'lane.pid' "${lib}/gate-lib.sh" || { fail "lane_instrument: not instrumented"; return 1; }
   # the dispatcher loads the library from beside itself: the instrumented copy takes the place of the link to the repository's file
-  rm -f -- "${BIN_DIR}/gate-lib.sh" && ln -s "${lib}/gate-lib.sh" "${BIN_DIR}/gate-lib.sh" || return 1
+  rm -f -- "${BIN_DIR}/safe-gate-lib.sh" && ln -s "${lib}/gate-lib.sh" "${BIN_DIR}/safe-gate-lib.sh" || return 1
 }
 scan_prepare() { # <name>
   lane_prepare "$1" kept@1.0.0
@@ -18307,7 +18307,7 @@ case_project_lane_standing_the_question_gets_the_environment_the_delegate_gets()
   lane_safe_run_stub
   standing_add || return
   # the adapter is the file beside the dispatcher (the layout the lane runs under)
-  printf '// scanner\n' > "${BIN_DIR}/scanner.mjs"
+  printf '// scanner\n' > "${BIN_DIR}/safe-scanner.mjs"
   : > "${LOG_FILE}"; rm -f "${LOG_FILE}.env.question" "${LOG_FILE}.env.command"
   # the caller's script policy (removed by the gate before the command) and a scanner adapter (added by it)
   SAFE_CONFIG_DIR="${HOME_DIR}/.config/safe" npm_config_ignore_scripts=false SAFE_INSTALL_REAL_STATUS=7 lane_run 'npm install clean@2.0.0'

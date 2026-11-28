@@ -61,7 +61,7 @@ flag, and `uninstall.sh` removes the skill and only its own links.
 
 `--no-wrappers` installs the run and audit tools without generating the
 PATH gate wrappers. The gate library
-(`~/.local/bin/gate-lib.sh`, beside the dispatcher) is written together with the `safe`
+(`~/.local/bin/safe-gate-lib.sh`, beside the dispatcher) is written together with the `safe`
 binary — the dispatcher and its routing library are one upgrade unit, so
 already-installed wrappers always load the library matching the installed
 `safe`.
@@ -69,8 +69,8 @@ already-installed wrappers always load the library matching the installed
 **Upgrading from an earlier release.** The first `install.sh` run over an installation that kept the library under
 `~/.config/safe/gate-lib.sh` writes the library beside the dispatcher (before the new dispatcher), rewrites each of its
 wrappers with the absolute path of the dispatcher instead of the name `safe`, renders the Bun scanner adapter
-(`~/.local/bin/scanner.mjs`, beside the dispatcher) with the absolute path of the installed auditor, installs the agent
-contract beside the dispatcher too (`~/.local/bin/agent-contract.json`), and then removes the three old copies under
+(`~/.local/bin/safe-scanner.mjs`, beside the dispatcher) with the absolute path of the installed auditor, installs the agent
+contract beside the dispatcher too (`~/.local/bin/safe-agent-contract.json`), and then removes the three old copies under
 `~/.config/safe` (the library, the adapter and the contract). A
 command that starts while the old files are still in place is not affected, and a wrapper that has not been rewritten yet
 (it names `safe` through `PATH`) runs the new dispatcher, which finds its library beside itself. Nothing is read from

@@ -12,11 +12,11 @@ AUDIT_DATA_DIR="$DATA_BASE/audit"
 WRAPPER_TARGET="$CONFIG_BASE/install-wrappers.zsh"
 # The gate library is laid BESIDE the dispatcher: `safe` finds it from its own resolved location and never in a directory the environment or HOME
 # names (ticket 1682). The copy that earlier releases kept under the config root is removed once the new dispatcher is installed.
-GATE_LIB_TARGET="$BIN_DIR/gate-lib.sh"
+GATE_LIB_TARGET="$BIN_DIR/safe-gate-lib.sh"
 LEGACY_GATE_LIB_TARGET="$CONFIG_BASE/gate-lib.sh"
 # The agent contract travels with the dispatcher: `safe explain` runs from
 # ~/.local/bin, which has no ../docs, so the single source is installed here.
-AGENT_CONTRACT_TARGET="$BIN_DIR/agent-contract.json"
+AGENT_CONTRACT_TARGET="$BIN_DIR/safe-agent-contract.json"
 LEGACY_AGENT_CONTRACT_TARGET="$CONFIG_BASE/agent-contract.json"
 LEGACY_SCANNER_ADAPTER_TARGET="$CONFIG_BASE/scanner.mjs"
 # Agent skills travel with the release that implements what they describe:
@@ -994,7 +994,7 @@ install -m 0644 "$REPO_DIR/docs/contract/agent-contract.json" "$AGENT_CONTRACT_T
 # Bun Security Scanner API adapter: consumed by hosts implementing Bun's
 # scanner contract (mise aube via AUBE_SECURITY_SCANNER, bun >= 1.3 via
 # bunfig). The gate injects the env var when this file is present.
-render_scanner_adapter "$REPO_DIR/share/scanner.mjs" "$BIN_DIR/scanner.mjs" "$(cd "$BIN_DIR" && pwd)/safe-audit"
+render_scanner_adapter "$REPO_DIR/share/scanner.mjs" "$BIN_DIR/safe-scanner.mjs" "$(cd "$BIN_DIR" && pwd)/safe-audit"
 # earlier releases kept both under the configuration root: nothing reads them there any more
 for _legacy in "$LEGACY_AGENT_CONTRACT_TARGET" "$LEGACY_SCANNER_ADAPTER_TARGET"; do
   if [[ -e "$_legacy" || -L "$_legacy" ]]; then

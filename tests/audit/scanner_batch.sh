@@ -667,7 +667,8 @@ case_gate_injects_scanner_env() {
   mkdir -p "$confdir" "$tooldir" "$disp" "$bare" "$TEST_ROOT/gatehome/.config/safe"
   printf '// planted adapter\n' > "$confdir/scanner.mjs"
   printf '// planted adapter\n' > "$TEST_ROOT/gatehome/.config/safe/scanner.mjs"
-  printf '// rendered adapter\n' > "$disp/scanner.mjs"
+  printf '// rendered adapter\n' > "$disp/safe-scanner.mjs"
+  printf '// a file of another program of the same short name\n' > "$disp/scanner.mjs"
   cat > "$tooldir/faketool" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "${AUBE_SECURITY_SCANNER:-UNSET}"
@@ -676,7 +677,7 @@ STUB
   local lib="$ROOT/lib/gate-lib.sh" out ok=1
   out=$(PATH="$tooldir:/usr/bin:/bin" SAFE_CONFIG_DIR="$confdir" HOME="$TEST_ROOT/gatehome" \
     bash -c "SAFE_DIR='$disp'; source '$lib'; safe_gate_exec_real faketool")
-  [[ "$out" == "$disp/scanner.mjs" ]] || { printf 'beside the dispatcher: %s\n' "$out" >&2; ok=0; }
+  [[ "$out" == "$disp/safe-scanner.mjs" ]] || { printf 'beside the dispatcher: %s\n' "$out" >&2; ok=0; }
   out=$(PATH="$tooldir:/usr/bin:/bin" AUBE_SECURITY_SCANNER=/caller/own.mjs \
     bash -c "SAFE_DIR='$disp'; source '$lib'; safe_gate_exec_real faketool")
   [[ "$out" == "/caller/own.mjs" ]] || { printf 'caller-set: %s\n' "$out" >&2; ok=0; }

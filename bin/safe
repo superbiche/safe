@@ -156,7 +156,7 @@ EOF
 agent_contract_path() {
   local candidate
   for candidate in \
-    "$SAFE_DIR/agent-contract.json" \
+    "$SAFE_DIR/safe-agent-contract.json" \
     "$SAFE_DIR/../docs/contract/agent-contract.json"; do
     [[ -n "$candidate" && -r "$candidate" ]] || continue
     printf '%s' "$candidate"
@@ -468,7 +468,7 @@ EOF
 gate_lib_path() {
   local candidate
   for candidate in \
-    "$SAFE_DIR/gate-lib.sh" \
+    "$SAFE_DIR/safe-gate-lib.sh" \
     "$SAFE_DIR/../lib/gate-lib.sh"; do
     [[ -r "$candidate" ]] || continue
     printf '%s' "$candidate"
