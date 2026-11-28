@@ -34,6 +34,14 @@
   program reachable (the machine's own is never run), stdin closed and a home per case; the final answer of the Socket reader and the rows it wrote on
   the way must agree or the root is unavailable; the audit a host-allow grant runs joins the list; the scan's `unsupported` status is named by the
   summary; the gate no longer sends `untied` to the reader.
+  Review round 2: every request the lane sends (the cache alone, which is what `npm ci` asks; the named roots; the consent re-read) is built and
+  read by one function the lane and the suite both call, goes to the real reader and on to the gate's consumer and the decision (a reader that loses
+  `cache_gap` when no root is asked now fails a named case); a stand-in is held by what it does to the consumer (the same documents, decision, exit and
+  line as the real entry for each situation it scripts), the shape comparison being a first net that reads each row; `LANE_SHAPES_UPDATE=1` shows the
+  change, writes nothing when a case failed and always ends the run red; the approval and grant writers are reached with the variables the lane binds
+  and asserted by their own refusal lines; the no-Socket premise reads the directories the reader falls back to, the login shell's PATH and an
+  unreadable cache; the document of the roots refuses an untied statement that is missing or empty and reads no more rows than were asked; every case
+  of the suite stands alone. Live scenario I2 asserts what the lane owes on every npm line (npm 12 breaks its explanation over two lines).
 ## 1.76.0 - 2026-11-28
 
 - Project lane (behind `install.project_lane`): reports, third pass (ticket 1639, last). Nothing this ticket added can refuse a command: a

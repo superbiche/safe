@@ -555,8 +555,15 @@ for setting in npm_config_loglevel=silly npm_config_heading=review-npm npm_confi
   gate_in "${WORK}/i-nolock" "${WORK}/i-nolock" ci --ignore-scripts
   status=$?
   unset "${setting%%=*}"
-  if (( status == 1 )) && grep -q 'npm: code EUSAGE' "${WORK}/i-nolock.err" && grep -q 'can only install with an existing package-lock.json' "${WORK}/i-nolock.err" \
-      && ! grep -q 'install-strategy' "${WORK}/i-nolock.err" && grep -q "(code EUSAGE); npm's diagnostic is above" "${WORK}/i-nolock.err" && [[ ! -e "${WORK}/i-nolock/node_modules" ]]; then
+  # What the lane owes on every npm line: npm's code, npm's status, an explanation shown, no usage text, the lane's own final line. npm 12 breaks the
+  # explanation over two lines ("can only install with an existing" / "package-lock.json …"), so it is matched across a line break, on the words that
+  # carry it, and never on one line's exact layout.
+  i2_flat="$(tr '\n' ' ' < "${WORK}/i-nolock.err" | tr -s ' ')"
+  if (( status == 1 )) && grep -q 'npm: code EUSAGE' "${WORK}/i-nolock.err" \
+      && [[ "${i2_flat}" =~ can\ only\ install\ with\ an\ existing.*package-lock\.json ]] \
+      && ! grep -q 'install-strategy' "${WORK}/i-nolock.err" \
+      && [[ "$(tail -n 1 "${WORK}/i-nolock.err")" == *"npm exit 1 (code EUSAGE); npm's diagnostic is above"* ]] \
+      && [[ ! -e "${WORK}/i-nolock/node_modules" ]]; then
     pass "I2 (ci, ${setting}): a missing lockfile still shows npm's code and explanation (usage text left out)"
   else
     fail "I2 (ci, ${setting}): exit ${status}; $(tail -n 3 "${WORK}/i-nolock.err")"
@@ -899,7 +906,7 @@ r_case() { # <name> <config json>: a home of its own for the case; fails the cas
   R_HOME="${WORK}/${1}-home"
   mkdir -p "${R_HOME}/.config/safe/run" "${R_HOME}/tmp"
   printf '%s\n' "$2" > "${R_HOME}/.config/safe/run/config.json"
-  lane_no_socket_check "${R_PATH}" "${R_HOME}" || { fail "$1: a Socket program is reachable before the case (the premise does not hold)"; return 1; }
+  lane_no_socket_check "${R_PATH}" "${R_HOME}" "${REAL}/bin/safe-audit" || { fail "$1: a Socket program is reachable before the case (the premise does not hold)"; return 1; }
 }
 gate_real() { # <dir> <args...>: the checkout's gate with the real auditor beside it, in <dir>, in the case's home, with nothing of the caller's
   local dir="$1"
@@ -908,7 +915,7 @@ gate_real() { # <dir> <args...>: the checkout's gate with the real auditor besid
       "${REAL}/bin/safe" gate npm "$@" </dev/null >"${dir}.out" 2>"${dir}.err" )
 }
 r_after() { # <name>: the premise still holds after the case
-  lane_no_socket_check "${R_PATH}" "${R_HOME}" || { fail "$1: a Socket program was reachable or discovered during the case"; return 1; }
+  lane_no_socket_check "${R_PATH}" "${R_HOME}" "${REAL}/bin/safe-audit" || { fail "$1: a Socket program was reachable or discovered during the case"; return 1; }
 }
 R_DEPS='{"ms":"2.1.3","is-number":"7.0.0"}'
 R_ENTRIES="${MS_213},${ISNUMBER_700}"
@@ -918,11 +925,12 @@ r_case r1 "${R_LANE}" && {
 fixture_project "${WORK}/r1" "${R_DEPS}" "${R_ENTRIES}"
 gate_real "${WORK}/r1" ci --ignore-scripts
 status=$?
+r_after r1; premise=$?
 sed 's/^/# R1 gate: /' "${WORK}/r1.err" | tail -n 6
 if (( status == 0 )) && [[ -d "${WORK}/r1/node_modules/ms" && -d "${WORK}/r1/node_modules/is-number" ]] \
     && grep -qE 'evidence: [0-9]+ of [0-9]+ identities read completely' "${WORK}/r1.err" \
     && ! grep -q 'could not be read' "${WORK}/r1.err"; then
-  r_after r1 && pass "R1 (real auditor, npm ci): the lane completes, the advisory reading and the Socket cache are read, the tree is installed, no Socket program was reachable"
+  (( premise == 0 )) && pass "R1 (real auditor, npm ci): the lane completes, the advisory reading and the Socket cache are read, the tree is installed, no Socket program was reachable"
 else
   fail "R1 (real auditor, npm ci): exit ${status}; $(tail -n 3 "${WORK}/r1.err")"
 fi
@@ -932,9 +940,10 @@ r_case r2 "${R_LANE}" && {
 fixture_project "${WORK}/r2" "${R_DEPS}" "${R_ENTRIES}"
 gate_real "${WORK}/r2" install --ignore-scripts
 status=$?
+r_after r2; premise=$?
 sed 's/^/# R2 gate: /' "${WORK}/r2.err" | tail -n 6
 if (( status == 0 )) && [[ -d "${WORK}/r2/node_modules/ms" ]] && ! grep -q 'could not be read' "${WORK}/r2.err"; then
-  r_after r2 && pass "R2 (real auditor, an install that names no root): the lane completes and installs the tree"
+  (( premise == 0 )) && pass "R2 (real auditor, an install that names no root): the lane completes and installs the tree"
 else
   fail "R2 (real auditor, an install that names no root): exit ${status}; $(tail -n 3 "${WORK}/r2.err")"
 fi
@@ -944,9 +953,10 @@ r_case r3 "${R_LANE}" && {
 fixture_project "${WORK}/r3" "${R_DEPS}" "${R_ENTRIES}"
 gate_real "${WORK}/r3" install semver@7.5.4 --ignore-scripts
 status=$?
+r_after r3; premise=$?
 sed 's/^/# R3 gate: /' "${WORK}/r3.err" | tail -n 4
 if (( status == 0 )) && [[ -d "${WORK}/r3/node_modules/semver" ]] && grep -q 'semver@7.5.4: clear' "${WORK}/r3.err"; then
-  r_after r3 && pass "R3 (real auditor, a named root, Socket's mode auto): a version older than Socket's window is installed, its Socket reading is clear without a Socket call"
+  (( premise == 0 )) && pass "R3 (real auditor, a named root, Socket's mode auto): a version older than Socket's window is installed, its Socket reading is clear without a Socket call"
 else
   fail "R3 (real auditor, a named root, Socket's mode auto): exit ${status}; $(tail -n 3 "${WORK}/r3.err")"
 fi
@@ -958,11 +968,12 @@ fixture_project "${WORK}/r4" "${R_DEPS}" "${R_ENTRIES}"
 r4_before="$(sha256sum "${WORK}/r4/package.json" "${WORK}/r4/package-lock.json" | cut -d' ' -f1 | tr '\n' ' ')"
 gate_real "${WORK}/r4" install semver@7.5.4 --ignore-scripts
 status=$?
+r_after r4; premise=$?
 sed 's/^/# R4 gate: /' "${WORK}/r4.err" | tail -n 2
 if (( status == 102 )) && tail -n 1 "${WORK}/r4.err" | grep -qE '^safe: BLOCKED npm install \[lane: project\] — semver@7\.5\.4: audit infrastructure is unavailable \(not a package finding\); fix the infra \(socket login / wait / safe doctor\), then retry' \
     && [[ ! -e "${WORK}/r4/node_modules" ]] \
     && [[ "$(sha256sum "${WORK}/r4/package.json" "${WORK}/r4/package-lock.json" | cut -d' ' -f1 | tr '\n' ' ')" == "${r4_before}" ]]; then
-  r_after r4 && pass "R4 (real auditor, a named root, no Socket tool anywhere): refused 102 as audit-infrastructure breakage with its way out (socket login / wait / safe doctor); nothing installed, nothing written"
+  (( premise == 0 )) && pass "R4 (real auditor, a named root, no Socket tool anywhere): refused 102 as audit-infrastructure breakage with its way out (socket login / wait / safe doctor); nothing installed, nothing written"
 else
   fail "R4 (real auditor, a named root, no Socket tool anywhere): exit ${status}; $(tail -n 2 "${WORK}/r4.err")"
 fi

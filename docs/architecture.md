@@ -321,6 +321,13 @@ What each entry answers is not described by hand anywhere: `tests/contract/lane_
 array, computes the member paths and types of the real answers, and holds them byte for byte to `tests/lib/lane_auditor_shapes.json`, which it
 generates (`LANE_SHAPES_UPDATE=1` rewrites it; the file carries `generated_by`, and an edit by hand fails the suite). Every stand-in a suite uses is
 held to that file: no path and no type the real answers lack, every path they all have, exactly one document, no member repeated.
+That comparison is a first net, not the hold: a stand-in is held by what it does to the gate's consumer. For each situation a suite scripts on a
+stand-in (a clean answer, a block, a gap, each Socket outcome, each scanner status, an acceptance, a revocation), the consumer is given the stand-in's
+answer and the real entry's answer to the same request, and gives the same documents, the same decision (exit and class) and the same line. Every
+request the lane sends the Socket reader is built by a function of `lib/gate-lib.sh` that the lane and the suite both call
+(`safe_gate_project_lane_socket_cache_read` for the cache alone, `safe_gate_project_lane_socket_roots_read` for the named roots,
+`safe_gate_project_lane_socket_reread_request` for a consent). `LANE_SHAPES_UPDATE=1` shows what changed, writes nothing when a case failed, and
+the run is red whatever happens: the file is confirmed by a run without the variable.
 
 ## Trust Tiers
 

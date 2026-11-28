@@ -813,8 +813,12 @@ if [[ "${1:-}" == "package-audit" && " $* " == *" --evidence-only "* ]]; then
     | {schema_version: 1,
        roots: [$in.roots[] | . as $r | ($out["\($r.name)@\($r.version)"] // "clear") as $o0 | (if $consent == "granted" and $o0 == "consent_required" then ($reread["\($r.name)@\($r.version)"] // "clear") else $o0 end) as $o
          | {name: $r.name, version: $r.version, outcome: $o, gate_exit: $exit[$o],
-            line: (if $o == "clear" then "PASS (score=95)" elif $o == "adverse" then "WARN (score=40)" elif $o == "blocked" then "BLOCK (critical supply-chain-risk alert)" else "WARN (\($o))" end),
-            causes: (if $o == "adverse" then ["socket_low_score"] elif $o == "blocked" then ["socket_malware"] elif $o == "rate_limited" then ["socket_rate_limited"] else [] end), cached: false}],
+            line: (if $o == "clear" then "PASS (score=95)" elif $o == "adverse" then "WARN (score=40)" elif $o == "blocked" then "BLOCK (critical supply-chain-risk alert)"
+                   elif $o == "rate_limited" then "WARN (socket rate-limited, retry later)" elif $o == "unavailable" then "WARN (socket returned an unrecognized result)"
+                   elif $o == "consent_required" then "CONSENT (fresh release 0d old, inside the Socket fresh window — check proposed at the gate)"
+                   elif $o == "pending" then "PENDING (fresh release \($r.version), 0d old — Socket scan not yet complete)" else "WARN (\($o))" end),
+            causes: (if $o == "adverse" then ["socket_low_score"] elif $o == "blocked" then ["socket_malware"] elif $o == "rate_limited" then ["socket_rate_limited"]
+                     elif $o == "unavailable" then ["socket_error"] elif $o == "pending" then ["socket_score_pending"] else [] end), cached: false}],
        cached_blocks: [$in.cached[] | . as $c | select($blocks | index("\($c.name)@\($c.version)")) | {name: $c.name, version: $c.version, line: "BLOCK (critical supply-chain-risk alert)"}],
        cache_gap: $gap}'
   exit 0
@@ -841,7 +845,7 @@ if [[ "${1:-}" == "scanner-batch" ]]; then
      identities: [ $in.packages[] | . as $p | "\($p.name)@\($p.version)" as $k
        | {name: $p.name, version: $p.version,
           coverage: (if ($miss | index($k)) then "missing" else "complete" end),
-          gap: (if ($miss | index($k)) then "OSV batch failed" else "" end),
+          gap: (if ($miss | index($k)) then "OSV batch query failed (network/timeout/HTTP error)" else "" end),
           advisories: ($hits[$k] // [])} ],
      blocklist: $bl}'
   exit 0

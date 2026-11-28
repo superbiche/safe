@@ -62,6 +62,7 @@
         "number"
       ]
     },
+    "pairs": [],
     "required": {
       "": [
         "object"
@@ -124,10 +125,29 @@
         "number"
       ]
     },
+    "row_required": {
+      ".blocklist[]": [
+        "name",
+        "reason"
+      ],
+      ".identities[]": [
+        "advisories",
+        "coverage",
+        "gap",
+        "name",
+        "version"
+      ],
+      ".identities[].advisories[]": [
+        "id",
+        "malware",
+        "severity"
+      ]
+    },
     "values": {
       ".identities[].advisories[].severity": [
         "critical",
-        "high"
+        "high",
+        "moderate"
       ],
       ".identities[].coverage": [
         "complete",
@@ -169,6 +189,7 @@
         "string"
       ]
     },
+    "pairs": [],
     "required": {
       "": [
         "object"
@@ -201,6 +222,7 @@
         "string"
       ]
     },
+    "row_required": {},
     "values": {
       ".source": [
         "implicit-default"
@@ -224,6 +246,9 @@
       ".acceptances[].advisories": [
         "array"
       ],
+      ".acceptances[].advisories[]": [
+        "string"
+      ],
       ".acceptances[].causes": [
         "array"
       ],
@@ -246,6 +271,7 @@
         "number"
       ]
     },
+    "pairs": [],
     "required": {
       "": [
         "object"
@@ -262,9 +288,6 @@
       ".acceptances[].causes": [
         "array"
       ],
-      ".acceptances[].causes[]": [
-        "string"
-      ],
       ".acceptances[].host": [
         "string"
       ],
@@ -281,8 +304,22 @@
         "number"
       ]
     },
+    "row_required": {
+      ".acceptances[]": [
+        "advisories",
+        "causes",
+        "host",
+        "kind",
+        "name",
+        "version"
+      ]
+    },
     "values": {
       ".acceptances[].kind": [
+        "followed_advisory_override",
+        "followed_grant",
+        "followed_install_allowance",
+        "local_exact_approval",
         "local_tolerance"
       ]
     }
@@ -305,6 +342,7 @@
         "string"
       ]
     },
+    "pairs": [],
     "required": {
       "": [
         "object"
@@ -322,6 +360,12 @@
         "string"
       ]
     },
+    "row_required": {
+      ".revoked[]": [
+        "name",
+        "version"
+      ]
+    },
     "values": {}
   },
   "package_audit_json": {
@@ -335,6 +379,9 @@
       ],
       ".block.advisories": [
         "array"
+      ],
+      ".block.advisories[]": [
+        "string"
       ],
       ".block.class": [
         "string"
@@ -375,6 +422,33 @@
       ".osv.classification.affecting": [
         "array"
       ],
+      ".osv.classification.affecting[]": [
+        "object"
+      ],
+      ".osv.classification.affecting[].affects": [
+        "boolean"
+      ],
+      ".osv.classification.affecting[].ambiguous": [
+        "boolean"
+      ],
+      ".osv.classification.affecting[].fixed": [
+        "null"
+      ],
+      ".osv.classification.affecting[].id": [
+        "string"
+      ],
+      ".osv.classification.affecting[].malware": [
+        "boolean"
+      ],
+      ".osv.classification.affecting[].remediated": [
+        "boolean"
+      ],
+      ".osv.classification.affecting[].severity": [
+        "string"
+      ],
+      ".osv.classification.affecting[].unfixed": [
+        "boolean"
+      ],
       ".osv.classification.ambiguous": [
         "array"
       ],
@@ -402,6 +476,33 @@
       ".osv.versions[].classification.affecting": [
         "array"
       ],
+      ".osv.versions[].classification.affecting[]": [
+        "object"
+      ],
+      ".osv.versions[].classification.affecting[].affects": [
+        "boolean"
+      ],
+      ".osv.versions[].classification.affecting[].ambiguous": [
+        "boolean"
+      ],
+      ".osv.versions[].classification.affecting[].fixed": [
+        "null"
+      ],
+      ".osv.versions[].classification.affecting[].id": [
+        "string"
+      ],
+      ".osv.versions[].classification.affecting[].malware": [
+        "boolean"
+      ],
+      ".osv.versions[].classification.affecting[].remediated": [
+        "boolean"
+      ],
+      ".osv.versions[].classification.affecting[].severity": [
+        "string"
+      ],
+      ".osv.versions[].classification.affecting[].unfixed": [
+        "boolean"
+      ],
       ".osv.versions[].classification.ambiguous": [
         "array"
       ],
@@ -416,6 +517,51 @@
       ],
       ".osv.vulns": [
         "array"
+      ],
+      ".osv.vulns[]": [
+        "object"
+      ],
+      ".osv.vulns[].affected": [
+        "array"
+      ],
+      ".osv.vulns[].affected[]": [
+        "object"
+      ],
+      ".osv.vulns[].affected[].package": [
+        "object"
+      ],
+      ".osv.vulns[].affected[].package.ecosystem": [
+        "string"
+      ],
+      ".osv.vulns[].affected[].package.name": [
+        "string"
+      ],
+      ".osv.vulns[].affected[].ranges": [
+        "array"
+      ],
+      ".osv.vulns[].affected[].ranges[]": [
+        "object"
+      ],
+      ".osv.vulns[].affected[].ranges[].events": [
+        "array"
+      ],
+      ".osv.vulns[].affected[].ranges[].events[]": [
+        "object"
+      ],
+      ".osv.vulns[].affected[].ranges[].events[].introduced": [
+        "string"
+      ],
+      ".osv.vulns[].affected[].ranges[].type": [
+        "string"
+      ],
+      ".osv.vulns[].database_specific": [
+        "object"
+      ],
+      ".osv.vulns[].database_specific.severity": [
+        "string"
+      ],
+      ".osv.vulns[].id": [
+        "string"
       ],
       ".package": [
         "string"
@@ -484,6 +630,7 @@
         "string"
       ]
     },
+    "pairs": [],
     "required": {
       "": [
         "object"
@@ -634,9 +781,60 @@
         "array"
       ]
     },
+    "row_required": {
+      ".osv.classification.affecting[]": [
+        "affects",
+        "ambiguous",
+        "fixed",
+        "id",
+        "malware",
+        "remediated",
+        "severity",
+        "unfixed"
+      ],
+      ".osv.versions[]": [
+        "classification",
+        "version"
+      ],
+      ".osv.versions[].classification.affecting[]": [
+        "affects",
+        "ambiguous",
+        "fixed",
+        "id",
+        "malware",
+        "remediated",
+        "severity",
+        "unfixed"
+      ],
+      ".osv.vulns[]": [
+        "affected",
+        "database_specific",
+        "id"
+      ],
+      ".osv.vulns[].affected[]": [
+        "package",
+        "ranges"
+      ],
+      ".osv.vulns[].affected[].ranges[]": [
+        "events",
+        "type"
+      ],
+      ".osv.vulns[].affected[].ranges[].events[]": [
+        "introduced"
+      ]
+    },
     "values": {
+      ".osv.classification.affecting[].severity": [
+        "critical"
+      ],
       ".osv.status": [
         "ok"
+      ],
+      ".osv.versions[].classification.affecting[].severity": [
+        "critical"
+      ],
+      ".osv.vulns[].database_specific.severity": [
+        "CRITICAL"
       ],
       ".resolution.status": [
         "ok"
@@ -915,6 +1113,7 @@
         "string"
       ]
     },
+    "pairs": [],
     "required": {
       "": [
         "object"
@@ -1130,13 +1329,37 @@
         "string"
       ]
     },
+    "row_required": {
+      ".audit_totals.ecosystem[]": [
+        "critical",
+        "high",
+        "low",
+        "medium",
+        "root",
+        "scanner",
+        "status",
+        "total",
+        "unknown"
+      ],
+      ".ecosystem_audits[]": [
+        "critical",
+        "high",
+        "low",
+        "medium",
+        "note",
+        "root",
+        "scanner",
+        "status",
+        "total",
+        "unknown"
+      ]
+    },
     "values": {
       ".audit_totals.ecosystem[].status": [
         "ok"
       ],
       ".ecosystem_audits[].status": [
         "ok",
-        "skipped",
         "unsupported"
       ],
       ".source_scan.status": [
@@ -1217,6 +1440,15 @@
         "number"
       ]
     },
+    "pairs": [
+      "adverse=10",
+      "blocked=20",
+      "clear=0",
+      "consent_required=13",
+      "pending=14",
+      "rate_limited=12",
+      "unavailable=11"
+    ],
     "required": {
       "": [
         "object"
@@ -1268,6 +1500,22 @@
       ],
       ".schema_version": [
         "number"
+      ]
+    },
+    "row_required": {
+      ".cached_blocks[]": [
+        "line",
+        "name",
+        "version"
+      ],
+      ".roots[]": [
+        "cached",
+        "causes",
+        "gate_exit",
+        "line",
+        "name",
+        "outcome",
+        "version"
       ]
     },
     "values": {

@@ -4754,6 +4754,91 @@ safe_gate_project_lane_socket_cache_doc() {
                    elif $why != "" then $why else "the Socket cache reader did not answer" end)}' "${src}" >"${out}" 2>/dev/null
 }
 
+# The Socket requests of the lane, each built here and nowhere else (the contract suite calls these very functions, so what it
+# sends the reader is what the lane sends it).
+#
+# The cache request: every public identity of the target graph, bundled members included, no root. $1 target graph, $2 out.
+safe_gate_project_lane_socket_cache_request() {
+  jq -ec --slurpfile g "$1" '{roots: [], cached: ([$g[0].graph.occurrences[] | select(.public_evidence == true) | {name, version}] | unique)}' <<<"{}" >"$2" 2>/dev/null
+}
+
+# The ties of the named operands to the projected graph. $1 target graph, $2 roots JSON (the operands as {name, version}),
+# $3 out: {roots, cached: [], untied}. `untied` is the gate's own statement and is never sent.
+safe_gate_project_lane_socket_ties() {
+  jq -ec --slurpfile g "$1" --argjson roots "$2" '
+        ([$roots[] | {name, version}] | unique) as $named
+        | ($named | map(. as $r
+            | ([$g[0].graph.occurrences[] | select(.path == ("node_modules/" + $r.name) and .name == $r.name)]) as $direct
+            | if ($direct | length) == 0 then {tie: "untied", root: $r}
+              elif ($direct | all(.public_evidence != true)) then {tie: "private", root: $r}
+              else ([$direct[] | select(.public_evidence == true and .kind == "registry"
+                       and (.version == $r.version or .version == ($r.version | sub("[+].*$"; "")))) | {name, version}] | unique) as $hit
+                   | if ($hit | length) == 1 then {tie: "tied", identity: $hit[0]} else {tie: "untied", root: $r} end end)) as $ties
+        | {roots: ([$ties[] | select(.tie == "tied") | .identity] | unique), cached: [], untied: [$ties[] | select(.tie == "untied") | .root]}' <<<"{}" >"$3" 2>/dev/null
+}
+
+# What the reader is asked on the named roots: the ties without `untied`. $1 ties, $2 out.
+safe_gate_project_lane_socket_roots_request() {
+  jq -ec '{roots, cached}' "$1" >"$2" 2>/dev/null
+}
+
+# What a call with nothing to ask answers (no root, or no public artifact to look up): no call is made and the answer is the empty one, the
+# same document the reader writes for an empty request. $1 out.
+safe_gate_project_lane_socket_empty_answer() {
+  printf '{"schema_version":1,"roots":[],"cached_blocks":[],"cache_gap":""}\n' >"$1"
+}
+
+# What the reader is asked to re-read for one consent: one root, no cache. $1 name, $2 version, $3 out.
+safe_gate_project_lane_socket_reread_request() {
+  jq -cn --arg n "$1" --arg v "$2" '{roots: [{name: $n, version: $v}], cached: []}' >"$3" 2>/dev/null
+}
+
+# The reading of the named roots, whole: the ties, the request, the one bounded call (none when nothing is asked), the document. The lane and
+# the contract suite call this function, so a request the suite drives is the one the lane sends. $1 audit, $2 core, $3 scratch (holds
+# target-graph.json), $4 roots JSON ([{name, version}], what the command names), $5 the Socket document so far (the cache's), $6 the Socket document
+# the decision reads (written). Returns 0, 1 when the request cannot be formed, 2 when the operands that could not be tied cannot be recorded,
+# 3 when the evidence cannot be assembled.
+safe_gate_project_lane_socket_roots_read() {
+  local audit="$1" core="$2" scratch="$3" roots_json="$4" base="$5" out="$6" rc=0 why=""
+  safe_gate_project_lane_socket_ties "${scratch}/target-graph.json" "${roots_json}" "${scratch}/socket-ties.json" \
+    && safe_gate_project_lane_socket_roots_request "${scratch}/socket-ties.json" "${scratch}/socket-roots-request.json" || return 1
+  # the gate's own statement of the operands it could not tie (a file of its own, never sent)
+  jq -ec '.untied | select(type == "array")' "${scratch}/socket-ties.json" >"${scratch}/socket-untied.json" 2>/dev/null || return 2
+  [[ -s "${scratch}/socket-untied.json" ]] || return 2
+  : >"${scratch}/socket-roots.progress" || return 3
+  cp -- "${base}" "${out}" || return 3
+  if jq -e '.roots | length > 0' "${scratch}/socket-roots-request.json" >/dev/null 2>&1; then
+    safe_gate_project_lane_socket_call "${audit}" "${core}" "${scratch}/socket-roots-request.json" "${scratch}/socket-roots.raw" \
+      "$(safe_gate_project_lane_socket_deadline roots "$(jq -r '.roots | length' "${scratch}/socket-roots-request.json")")" "${scratch}" "${scratch}/socket-roots.progress" || rc=$?
+    why="$(safe_gate_project_lane_socket_why 'Socket evidence reader' "${rc}")"
+  else
+    safe_gate_project_lane_socket_empty_answer "${scratch}/socket-roots.raw" || return 3
+  fi
+  if jq -e '(.roots | length > 0) or (.untied | length > 0)' "${scratch}/socket-ties.json" >/dev/null 2>&1; then
+    safe_gate_project_lane_socket_roots_doc "${scratch}/socket-roots-request.json" "${scratch}/socket-roots.raw" "${scratch}/socket-roots.json" "${why}" \
+        "${scratch}/socket-roots.progress" "${scratch}/socket-untied.json" "${core}" \
+      && jq -ec --slurpfile r "${scratch}/socket-roots.json" '.roots = $r[0].roots | .untied = $r[0].untied' "${base}" >"${out}" 2>/dev/null || return 3
+  fi
+  return 0
+}
+
+# The reading of the cache alone, whole: the request (every public identity of the target graph), the one bounded call (none when there is
+# nothing public to look up), the document. $1 audit, $2 core, $3 scratch (holds target-graph.json), $4 the cache's document (written). Returns 0,
+# 1 when the request cannot be formed, 2 when the document cannot be assembled.
+safe_gate_project_lane_socket_cache_read() {
+  local audit="$1" core="$2" scratch="$3" out="$4" rc=0 why=""
+  safe_gate_project_lane_socket_cache_request "${scratch}/target-graph.json" "${scratch}/socket-cache-request.json" || return 1
+  if jq -e '.cached | length > 0' "${scratch}/socket-cache-request.json" >/dev/null 2>&1; then
+    safe_gate_project_lane_socket_call "${audit}" "${core}" "${scratch}/socket-cache-request.json" "${scratch}/socket-cache.raw" "$(safe_gate_project_lane_socket_deadline cache)" "${scratch}" || rc=$?
+    why="$(safe_gate_project_lane_socket_why 'Socket cache reader' "${rc}")"
+  else
+    safe_gate_project_lane_socket_empty_answer "${scratch}/socket-cache.raw" || return 2
+  fi
+  safe_gate_project_lane_socket_cache_doc "${scratch}/socket-cache-request.json" "${scratch}/socket-cache.raw" "${out}" "${why}" "${core}" \
+    && jq -e '.schema_version == 1' "${out}" >/dev/null 2>&1 || return 2
+  return 0
+}
+
 # The roots document. Rows come from the reader's final answer when the call completed (checked on its original bytes:
 # one document, no repeated member, the complete envelope), and from the rows it appended as it went when the call did
 # not (each line one document). Exactly one consistent row per identity asked: a row that is missing, repeated, for another
@@ -4765,7 +4850,9 @@ safe_gate_project_lane_socket_cache_doc() {
 # $1 request, $2 raw answer, $3 output, $4 why the call failed, $5 progress file (may be absent), $6 untied
 # file, $7 core.
 safe_gate_project_lane_socket_roots_doc() {
-  local request="$1" raw="$2" out="$3" why="$4" progress="$5" untied="$6" core="$7" src="$2" kept="${3}.kept" line
+  local request="$1" raw="$2" out="$3" why="$4" progress="$5" untied="$6" core="$7" src="$2" kept="${3}.kept" line lines=0 asked
+  asked="$(jq -r '.roots | length' "${request}" 2>/dev/null)" || return 1
+  [[ "${asked}" =~ ^[0-9]+$ ]] || return 1
   : >"${kept}"
   if [[ -z "${why}" ]]; then
     if ! safe_gate_project_lane_socket_framed "${raw}" "${core}" \
@@ -4783,10 +4870,13 @@ safe_gate_project_lane_socket_roots_doc() {
   if [[ -s "${progress}" ]]; then
     while IFS= read -r line; do
       [[ -n "${line}" ]] || continue
+      # bounded by what was asked: a reader writes one row per identity, so more than a few times that many lines is not read
+      (( ++lines <= 2 * asked + 8 )) || break
       printf '%s' "${line}" | "${core}" repeated-members >/dev/null 2>&1 && printf '%s\n' "${line}" >>"${kept}"
     done <"${progress}"
   fi
-  [[ -s "${untied}" ]] || printf '[]\n' >"${untied}"
+  # the gate's own statement of what it could not tie: absent or unreadable is a failure to assemble, never "nothing untied"
+  jq -e 'type == "array"' "${untied}" >/dev/null 2>&1 || return 1
   jq -c --slurpfile q "${request}" --slurpfile u "${untied}" --slurpfile k "${kept}" --arg why "${why:-the Socket evidence reader did not answer}" '
     def exits: {"clear": 0, "adverse": 10, "unavailable": 11, "rate_limited": 12, "consent_required": 13, "pending": 14, "blocked": 20};
     def whole($r):
@@ -5013,41 +5103,13 @@ safe_gate_project_lane_late_evidence() {
   # of the projected graph (npm may resolve `1.0.0+build.1` to `1.0.0`) and that occurrence's public identity is
   # asked. An operand that cannot be tied is missing evidence, never skipped; a root from a non-public origin is not
   # asked (Socket evidence is never applied to a private-origin artifact).
-  rc=0
-  if ! jq -ec --slurpfile g "${scratch}/target-graph.json" --argjson roots "${roots_json}" '
-        ([$roots[] | {name, version}] | unique) as $named
-        | ($named | map(. as $r
-            | ([$g[0].graph.occurrences[] | select(.path == ("node_modules/" + $r.name) and .name == $r.name)]) as $direct
-            | if ($direct | length) == 0 then {tie: "untied", root: $r}
-              elif ($direct | all(.public_evidence != true)) then {tie: "private", root: $r}
-              else ([$direct[] | select(.public_evidence == true and .kind == "registry"
-                       and (.version == $r.version or .version == ($r.version | sub("[+].*$"; "")))) | {name, version}] | unique) as $hit
-                   | if ($hit | length) == 1 then {tie: "tied", identity: $hit[0]} else {tie: "untied", root: $r} end end)) as $ties
-        | {roots: ([$ties[] | select(.tie == "tied") | .identity] | unique), cached: [], untied: [$ties[] | select(.tie == "untied") | .root]}' \
-        <<<"{}" >"${scratch}/socket-ties.json" 2>/dev/null \
-      || ! jq -c '{roots, cached}' "${scratch}/socket-ties.json" >"${scratch}/socket-roots-request.json" 2>/dev/null; then
-    safe_gate_project_lane_refuse 100 "${verb}" "the Socket request cannot be formed (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"
-    return $?
-  fi
-  # what the reader is asked (the request) and the gate's own statement of the operands it could not tie (a file of its own, never sent)
-  jq -c '.untied' "${scratch}/socket-ties.json" >"${scratch}/socket-untied.json" 2>/dev/null
-  socket_why=""
-  : >"${scratch}/socket-roots.progress"
-  if jq -e '.roots | length > 0' "${scratch}/socket-roots-request.json" >/dev/null 2>&1; then
-    safe_gate_project_lane_socket_call "${lane_audit}" "${safe_core}" "${scratch}/socket-roots-request.json" "${scratch}/socket-roots.raw" \
-      "$(safe_gate_project_lane_socket_deadline roots "$(jq -r '.roots | length' "${scratch}/socket-roots-request.json")")" "${scratch}" "${scratch}/socket-roots.progress" || rc=$?
-    socket_why="$(safe_gate_project_lane_socket_why 'Socket evidence reader' "${rc}")"
-  else
-    printf '{"schema_version":1,"roots":[],"cached_blocks":[],"cache_gap":""}\n' >"${scratch}/socket-roots.raw"
-  fi
-  if jq -e '(.roots | length > 0) or (.untied | length > 0)' "${scratch}/socket-ties.json" >/dev/null 2>&1; then
-    if ! safe_gate_project_lane_socket_roots_doc "${scratch}/socket-roots-request.json" "${scratch}/socket-roots.raw" "${socket_roots}" "${socket_why}" \
-          "${scratch}/socket-roots.progress" "${scratch}/socket-untied.json" "${safe_core}" \
-        || ! jq -ec --slurpfile r "${socket_roots}" '.roots = $r[0].roots | .untied = $r[0].untied' "${socket_cache}" >"${socket}" 2>/dev/null; then
-      safe_gate_project_lane_refuse 100 "${verb}" "the Socket evidence cannot be assembled (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"
-      return $?
-    fi
-  fi
+  safe_gate_project_lane_socket_roots_read "${lane_audit}" "${safe_core}" "${scratch}" "${roots_json}" "${socket_cache}" "${socket}"
+  case $? in
+    0) ;;
+    1) safe_gate_project_lane_refuse 100 "${verb}" "the Socket request cannot be formed (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"; return $? ;;
+    2) safe_gate_project_lane_refuse 100 "${verb}" "the operands that could not be tied cannot be recorded (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"; return $? ;;
+    *) safe_gate_project_lane_refuse 100 "${verb}" "the Socket evidence cannot be assembled (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"; return $? ;;
+  esac
   return 0
 }
 
@@ -5171,13 +5233,15 @@ safe_gate_project_lane_note_answered() { # <name> <version> <class> [token]
 # A named root's Socket consent was given (Y): read its Socket result again, with the consent, through the evidence door,
 # and put the new row in the Socket document the decision reads. $1 audit, $2 core, $3 scratch, $4 name, $5 version.
 safe_gate_project_lane_socket_reread() {
-  local audit="$1" core="$2" scratch="$3" name="$4" version="$5" rc=0 request="${scratch}/socket-reread-request.json" raw="${scratch}/socket-reread.raw" doc="${scratch}/socket-reread.json" why=""
-  jq -cn --arg n "${name}" --arg v "${version}" '{roots: [{name: $n, version: $v}], cached: []}' >"${request}"
+  local audit="$1" core="$2" scratch="$3" name="$4" version="$5" rc=0 why="" request raw doc
+  # (not in the declaration above: the words of one `local` are expanded before any of them is set, and `scratch` would be the caller's)
+  request="${scratch}/socket-reread-request.json"; raw="${scratch}/socket-reread.raw"; doc="${scratch}/socket-reread.json"
+  safe_gate_project_lane_socket_reread_request "${name}" "${version}" "${request}" || return 1
   : >"${scratch}/socket-reread.progress"
   SAFE_AUDIT_SOCKET_CONSENT=granted safe_gate_project_lane_socket_call "${audit}" "${core}" "${request}" "${raw}" \
     "$(safe_gate_project_lane_socket_deadline roots 1)" "${scratch}" "${scratch}/socket-reread.progress" || rc=$?
   why="$(safe_gate_project_lane_socket_why 'Socket evidence reader' "${rc}")"
-  printf '[]\n' >"${scratch}/socket-reread.untied"
+  printf '[]\n' >"${scratch}/socket-reread.untied" || return 1
   safe_gate_project_lane_socket_roots_doc "${request}" "${raw}" "${doc}" "${why}" "${scratch}/socket-reread.progress" "${scratch}/socket-reread.untied" "${core}" || return 1
   jq -ec --slurpfile r "${doc}" --arg n "${name}" --arg v "${version}" '.roots = [.roots[] | if .name == $n and .version == $v then $r[0].roots[0] else . end]' "${scratch}/socket.json" >"${scratch}/socket.json.new" \
     && mv -f -- "${scratch}/socket.json.new" "${scratch}/socket.json"
@@ -7268,24 +7332,12 @@ safe_gate_project_lane_run() {
   # missing evidence stated as such, never a clean cache.
   local socket="${scratch}/socket.json" socket_cache="${scratch}/socket-cache.json" socket_roots="${scratch}/socket-roots.json" socket_why=""
   # every public identity of the target graph, bundled members included (a member's public standing comes from its parent)
-  if ! jq -ec --slurpfile g "${scratch}/target-graph.json" '{roots: [], cached: ([$g[0].graph.occurrences[] | select(.public_evidence == true) | {name, version}] | unique)}' <<<"{}" >"${scratch}/socket-cache-request.json" 2>/dev/null; then
-    safe_gate_project_lane_refuse 100 "${verb}" "the Socket cache request cannot be formed (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"
-    return $?
-  fi
-  rc=0
-  if jq -e '.cached | length > 0' "${scratch}/socket-cache-request.json" >/dev/null 2>&1; then
-    safe_gate_project_lane_socket_call "${lane_audit}" "${safe_core}" "${scratch}/socket-cache-request.json" "${scratch}/socket-cache.raw" "$(safe_gate_project_lane_socket_deadline cache)" "${scratch}" || rc=$?
-    socket_why="$(safe_gate_project_lane_socket_why 'Socket cache reader' "${rc}")"
-  else
-    : >"${scratch}/socket-cache.raw"
-    socket_why=""
-    printf '{"schema_version":1,"roots":[],"cached_blocks":[],"cache_gap":""}\n' >"${scratch}/socket-cache.raw"
-  fi
-  if ! safe_gate_project_lane_socket_cache_doc "${scratch}/socket-cache-request.json" "${scratch}/socket-cache.raw" "${socket_cache}" "${socket_why}" "${safe_core}" \
-      || ! jq -e '.schema_version == 1' "${socket_cache}" >/dev/null 2>&1; then
-    safe_gate_project_lane_refuse 100 "${verb}" "the Socket cache document cannot be assembled (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"
-    return $?
-  fi
+  safe_gate_project_lane_socket_cache_read "${lane_audit}" "${safe_core}" "${scratch}" "${socket_cache}"
+  case $? in
+    0) ;;
+    1) safe_gate_project_lane_refuse 100 "${verb}" "the Socket cache request cannot be formed (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"; return $? ;;
+    *) safe_gate_project_lane_refuse 100 "${verb}" "the Socket cache document cannot be assembled (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"; return $? ;;
+  esac
   cp -- "${socket_cache}" "${socket}"
   safe_gate_project_lane_releases_missing "${release_request}" "not read: an established block ends the command first" "${releases}" skipped || {
     safe_gate_project_lane_refuse 100 "${verb}" "the cooldown's readings cannot be set aside (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"
