@@ -58,6 +58,7 @@ safe_test_layout() {
   install -m 0755 "$root/bin/safe-run" "$dir/safe-run" || return 1
   install -m 0755 "$root/bin/safe-audit" "$dir/safe-audit" || return 1
   install -m 0644 "$root/lib/gate-lib.sh" "$dir/gate-lib.sh" || return 1
+  install -m 0644 "$root/docs/contract/agent-contract.json" "$dir/agent-contract.json" || return 1
   if [[ -n "${SAFE_TEST_CORE:-}" && -x "${SAFE_TEST_CORE}" ]]; then
     install -m 0755 "$SAFE_TEST_CORE" "$dir/safe-core" || return 1
   fi

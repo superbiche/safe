@@ -16,7 +16,9 @@ GATE_LIB_TARGET="$BIN_DIR/gate-lib.sh"
 LEGACY_GATE_LIB_TARGET="$CONFIG_BASE/gate-lib.sh"
 # The agent contract travels with the dispatcher: `safe explain` runs from
 # ~/.local/bin, which has no ../docs, so the single source is installed here.
-AGENT_CONTRACT_TARGET="$CONFIG_BASE/agent-contract.json"
+AGENT_CONTRACT_TARGET="$BIN_DIR/agent-contract.json"
+LEGACY_AGENT_CONTRACT_TARGET="$CONFIG_BASE/agent-contract.json"
+LEGACY_SCANNER_ADAPTER_TARGET="$CONFIG_BASE/scanner.mjs"
 # Agent skills travel with the release that implements what they describe:
 # installed on every run, linked into agent harnesses only with
 # --agent-skills, and never over a skill directory safe did not create.
@@ -987,11 +989,20 @@ mkdir -p "$BIN_DIR"
 install -m 0644 "$REPO_DIR/lib/gate-lib.sh" "$GATE_LIB_TARGET"
 info "installed gate library at $GATE_LIB_TARGET"
 mkdir -p "$CONFIG_BASE"
+# The agent contract and the scanner adapter sit beside the dispatcher like the library: found from its location, never from the configuration root.
 install -m 0644 "$REPO_DIR/docs/contract/agent-contract.json" "$AGENT_CONTRACT_TARGET"
 # Bun Security Scanner API adapter: consumed by hosts implementing Bun's
 # scanner contract (mise aube via AUBE_SECURITY_SCANNER, bun >= 1.3 via
 # bunfig). The gate injects the env var when this file is present.
-render_scanner_adapter "$REPO_DIR/share/scanner.mjs" "$CONFIG_BASE/scanner.mjs" "$(cd "$BIN_DIR" && pwd)/safe-audit"
+render_scanner_adapter "$REPO_DIR/share/scanner.mjs" "$BIN_DIR/scanner.mjs" "$(cd "$BIN_DIR" && pwd)/safe-audit"
+# earlier releases kept both under the configuration root: nothing reads them there any more
+for _legacy in "$LEGACY_AGENT_CONTRACT_TARGET" "$LEGACY_SCANNER_ADAPTER_TARGET"; do
+  if [[ -e "$_legacy" || -L "$_legacy" ]]; then
+    rm -f -- "$_legacy"
+    info "removed $_legacy (it is now beside the dispatcher)"
+  fi
+done
+unset _legacy
 install_agent_skills
 (( DO_AGENT_SKILLS )) && link_agent_skills
 safe_core_build="$(mktemp "${TMPDIR:-/tmp}/safe-core.XXXXXX" 2>/dev/null)" || die "cannot allocate safe-core build output"

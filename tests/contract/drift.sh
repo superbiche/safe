@@ -132,7 +132,7 @@ case_release_follow_tree_has_no_gitattributes() {
 
 case_explain_json_is_the_contract_verbatim() {
   local emitted
-  emitted="$(SAFE_AGENT_CONTRACT="$CONTRACT" "$SAFE" explain --json)"
+  emitted="$("$SAFE" explain --json)"
   if diff -q <(jq -S . < "$CONTRACT") <(jq -S . <<<"$emitted") >/dev/null 2>&1; then
     pass "$FUNCNAME"
   else
@@ -144,7 +144,7 @@ case_explain_text_renders_from_the_contract() {
   # Not a golden-file comparison: those rot on every wording change. Instead,
   # assert that content only present in the JSON reaches the text.
   local out
-  out="$(SAFE_AGENT_CONTRACT="$CONTRACT" "$SAFE" explain)"
+  out="$("$SAFE" explain)"
   local code missing=""
   while read -r code; do
     grep -Fq "  ${code}  " <<<"$out" || missing="${missing} ${code}"
@@ -181,9 +181,12 @@ case_explain_fails_loudly_without_a_contract() {
 }
 
 case_malformed_contract_is_refused() {
-  printf '{"schema_version": 1, "title": "trunc' > "$TEST_ROOT/bad.json"
+  # the contract is the one beside the dispatcher: an installed layout whose contract is truncated
+  mkdir -p "$TEST_ROOT/badlayout"
+  cp "$SAFE" "$TEST_ROOT/badlayout/safe"
+  printf '{"schema_version": 1, "title": "trunc' > "$TEST_ROOT/badlayout/agent-contract.json"
   local status=0
-  SAFE_AGENT_CONTRACT="$TEST_ROOT/bad.json" "$SAFE" explain >/dev/null 2>"$TEST_ROOT/err2" || status=$?
+  "$TEST_ROOT/badlayout/safe" explain >/dev/null 2>"$TEST_ROOT/err2" || status=$?
   if (( status != 0 )) && grep -Fq 'not readable JSON' "$TEST_ROOT/err2"; then
     pass "$FUNCNAME"
   else

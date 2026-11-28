@@ -156,9 +156,8 @@ EOF
 agent_contract_path() {
   local candidate
   for candidate in \
-    "${SAFE_AGENT_CONTRACT:-}" \
-    "$SAFE_DIR/../docs/contract/agent-contract.json" \
-    "$SAFE_CONFIG_ROOT/agent-contract.json"; do
+    "$SAFE_DIR/agent-contract.json" \
+    "$SAFE_DIR/../docs/contract/agent-contract.json"; do
     [[ -n "$candidate" && -r "$candidate" ]] || continue
     printf '%s' "$candidate"
     return 0
@@ -176,8 +175,8 @@ cmd_explain() {
 
   local contract
   if ! contract="$(agent_contract_path)"; then
-    printf 'safe: agent contract not found (looked beside safe and in %s); repair the install — safe doctor\n' \
-      "$SAFE_CONFIG_ROOT" >&2
+    printf 'safe: agent contract not found (looked beside safe, in %s); repair the install — safe doctor\n' \
+      "$SAFE_DIR" >&2
     return 1
   fi
   if ! jq -e . >/dev/null 2>&1 < "$contract"; then

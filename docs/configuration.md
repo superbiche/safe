@@ -46,14 +46,17 @@ SAFE_CONFIG_DIR=/tmp/safe-config SAFE_DATA_DIR=/tmp/safe-data safe status
 ### safe's own components come from where the installer put them
 
 The dispatcher (`safe`), the gate library (`gate-lib.sh`), the auditor (`safe-audit`), the runner (`safe-run`) and the core
-(`safe-core`) are found from the **resolved location of the program that needs them** — `readlink -f` of the dispatcher, of
+(`safe-core`), the Bun scanner adapter (`scanner.mjs`) and the agent contract (`agent-contract.json`) are found from the **resolved location of the program that needs them** — `readlink -f` of the dispatcher, of
 `safe-run`, of `safe-audit` — and from nothing else. `install.sh` writes them side by side in `$SAFE_BIN_DIR` (default
-`~/.local/bin`), the library included; a development checkout runs its own `bin/safe`, which finds `lib/gate-lib.sh` beside
-`bin/` and the siblings in `bin/` (build the core there with `go build -o bin/safe-core ./cmd/safe-core`).
+`~/.local/bin`), the library, the adapter and the contract included; a development checkout runs its own `bin/safe`, which finds
+`lib/gate-lib.sh` and `docs/contract/agent-contract.json` beside `bin/` and the siblings in `bin/` (build the core there with
+`go build -o bin/safe-core ./cmd/safe-core`). A checkout has no rendered adapter (`share/scanner.mjs` is a template whose auditor path
+only `install.sh` fills in), so there the gate hands an aube host no scanner. `SAFE_AGENT_CONTRACT` is not read: `safe explain` prints
+the contract beside the dispatcher.
 
 **The environment does not choose them.** No environment variable, no directory under `HOME` or `SAFE_CONFIG_DIR` and no
 lookup through `PATH` names a component: a value in `SAFE_AUDIT_BIN`, `SAFE_AUDIT_PATH`, `SAFE_GATE_AUDIT_BIN`,
-`SAFE_GATE_LIB`, `SAFE_CORE_BIN` or `SAFE_RUN_PATH` is not read at all, a library in a directory a project can ship and a
+`SAFE_GATE_LIB`, `SAFE_CORE_BIN` or `SAFE_RUN_PATH` is not read at all, a library, an adapter or a contract in a directory a project can ship and a
 project file can name is not looked for, and the wrappers reach the dispatcher by the absolute path `install.sh` wrote, so a
 `safe` ahead of the real one on `PATH` is not the gate. The state the gate keeps for itself (`SAFE_GATE_*`, `SAFE_REUSE_*`,
 `SAFE_INSTALL_*`) is assigned by the gate; what a process inherited under those names is dropped when the dispatcher starts.

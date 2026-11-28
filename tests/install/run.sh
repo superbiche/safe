@@ -4696,7 +4696,8 @@ case_uninstall_restores_the_displaced_binary() {
   # Managed scanner adapter follows the managed-file lifecycle: deployed by
   # install, removed by uninstall — a leftover with safe-audit gone makes
   # every scanner-configured host fail closed (PR#64 review F8).
-  [[ ! -e "${HOME_DIR}/.config/safe/scanner.mjs" ]] || { fail "$FUNCNAME"; return; }
+  [[ ! -e "${HOME_DIR}/.config/safe/scanner.mjs" && ! -e "${HOME_DIR}/.local/bin/scanner.mjs" ]] || { fail "$FUNCNAME"; return; }
+  [[ ! -e "${HOME_DIR}/.config/safe/agent-contract.json" && ! -e "${HOME_DIR}/.local/bin/agent-contract.json" ]] || { fail "$FUNCNAME: the contract copy outlived the uninstall"; return; }
   [[ ! -e "${HOME_DIR}/.local/bin/safe-core" ]] || { fail "$FUNCNAME"; return; }
   pass "$FUNCNAME"
 }
@@ -18305,8 +18306,8 @@ case_project_lane_standing_the_question_gets_the_environment_the_delegate_gets()
   lane_prepare "lane-standing-envparity" kept@1.0.0
   lane_safe_run_stub
   standing_add || return
-  mkdir -p "${HOME_DIR}/.config/safe"
-  printf '// scanner\n' > "${HOME_DIR}/.config/safe/scanner.mjs"
+  # the adapter is the file beside the dispatcher (the layout the lane runs under)
+  printf '// scanner\n' > "${BIN_DIR}/scanner.mjs"
   : > "${LOG_FILE}"; rm -f "${LOG_FILE}.env.question" "${LOG_FILE}.env.command"
   # the caller's script policy (removed by the gate before the command) and a scanner adapter (added by it)
   SAFE_CONFIG_DIR="${HOME_DIR}/.config/safe" npm_config_ignore_scripts=false SAFE_INSTALL_REAL_STATUS=7 lane_run 'npm install clean@2.0.0'

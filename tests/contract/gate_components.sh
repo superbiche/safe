@@ -112,6 +112,31 @@ inherited="$(env SAFE_GATE_NO_EXEC=1 SAFE_GATE_REGISTRY=x SAFE_GATE_AUDIT_EXE=/b
   bash -c "$(sed -n '/^safe_reset_internal_state() {/,/^}/p' "$ROOT/bin/safe"); safe_reset_internal_state; printf '%s|%s|%s|%s|%s|%s|%s' \"\${SAFE_GATE_NO_EXEC-unset}\" \"\${SAFE_GATE_REGISTRY-unset}\" \"\${SAFE_GATE_AUDIT_EXE-unset}\" \"\${SAFE_INSTALL_STRICT_GREEN-unset}\" \"\${SAFE_REUSE_STAGING-unset}\" \"\${SAFE_GATE_TTY_MIRROR-unset}\" \"\${SAFE_INSTALL_TIMEOUT_SECONDS-unset}\"")"
 [[ "$inherited" == 'unset|unset|unset|unset|unset|keep|60' ]] && pass "the reset drops what a process inherited under the gate's own names and keeps the two documented inputs" || fail "the reset: $inherited"
 
+
+# the lint grows by one rule (part A fix round): no file of safe's own code or contract (the adapter, the contract, the library) is located through the
+# configuration or data directories or through a variable.
+OWN_FILES='scanner\.mjs|agent-contract\.json|gate-lib\.sh|safe-core|safe-audit|safe-run'
+lint_own_files() { # <file>: a line that names a file of safe's own together with a configuration/data root or a variable that names a directory
+  grep -nE "(${OWN_FILES})" "$1" | grep -E 'SAFE_CONFIG_(ROOT|DIR)|SAFE_DATA_(ROOT|DIR)|SAFE_RUN_CONFIG|\.config/safe|\.local/share/safe|\$\{?XDG_|\$\{?HOME\}?/\.(config|local/share)' \
+    | grep -vE '^[0-9]+:[[:space:]]*#' | grep -vE 'LEGACY|legacy|install -m|rm -f|printf|err |warn|info|die ' || true
+}
+for f in "${PROGRAMS[@]}"; do
+  out="$(lint_own_files "$ROOT/$f")"
+  if [[ -z "$out" ]]; then pass "lint: $f locates no file of safe's own through the configuration or data directories"; else printf '%s\n' "$out" >&2; fail "lint: $f locates a file of safe's own through the configuration or data directories"; fi
+  out="$(grep -nE 'SAFE_AGENT_CONTRACT' "$ROOT/$f" | grep -vE '^[0-9]+:[[:space:]]*#' || true)"
+  [[ -z "$out" ]] && pass "lint: $f reads no SAFE_AGENT_CONTRACT" || fail "lint: $f reads SAFE_AGENT_CONTRACT"
+done
+for f in "${PROGRAMS[@]}"; do
+  for fixture in 'x="${SAFE_CONFIG_ROOT}/scanner.mjs"' 'x="$HOME/.config/safe/agent-contract.json"' 'x="${SAFE_CONFIG_DIR:-$HOME/.config/safe}/gate-lib.sh"' 'x="${SAFE_DATA_DIR}/safe-core"'; do
+    mutant="$TEST_ROOT/own-mutant"
+    { cat "$ROOT/$f"; printf '\n%s\n' "$fixture"; } > "$mutant"
+    if [[ -n "$(lint_own_files "$mutant")" ]]; then :; else fail "lint mutation: '$fixture' put in $f is not seen by the own-files lint"; fi
+  done
+  mutant="$TEST_ROOT/own-mutant"; { cat "$ROOT/$f"; printf '\n: "${SAFE_AGENT_CONTRACT:-}"\n'; } > "$mutant"
+  grep -q 'SAFE_AGENT_CONTRACT' "$mutant" || fail "lint mutation: SAFE_AGENT_CONTRACT"
+done
+pass "lint: a file of safe's own located through a configuration/data root or a variable, put in each of the four programs, is seen"
+
 # ---- 2. one case per bypass, on a real installation -----------------------------------------------------------------------------------------
 if ! command -v jq >/dev/null 2>&1; then printf 'SKIP: jq is unavailable\n'; printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; [[ "$FAIL_COUNT" -eq 0 ]]; exit; fi
 # shellcheck source=tests/lib/real-tool.sh
@@ -124,7 +149,7 @@ BIN="$INST/.local/bin"
 STUBS="$TEST_ROOT/stubs"        # the stub npm: the only npm there is
 MARK="$TEST_ROOT/ran"           # what a planted program leaves behind
 mkdir -p "$STUBS" "$MARK"
-printf '#!/usr/bin/env bash\nprintf "REAL npm %%s\\n" "$*" >> %q\nexit 0\n' "$TEST_ROOT/delegated" > "$STUBS/npm"
+printf '#!/usr/bin/env bash\nprintf "REAL npm %%s\\n" "$*" >> %q\nprintf "%%s\\n" "${AUBE_SECURITY_SCANNER:-UNSET}" > %q\nexit 0\n' "$TEST_ROOT/delegated" "$TEST_ROOT/seen-scanner" > "$STUBS/npm"
 chmod +x "$STUBS/npm"
 BASE_PATH="$BIN:$STUBS:/usr/bin:/bin"
 
@@ -239,8 +264,58 @@ for t in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise; do
   grep -qF "$BIN/safe" "$w" || { bad=1; printf 'wrapper %s does not hold the dispatcher path\n' "$t" >&2; }
 done
 (( bad == 0 )) && pass "install: every wrapper reaches the dispatcher by the absolute path the installer wrote, none by the name safe" || fail "install: a wrapper reaches the dispatcher by name"
-grep -qF "\"$BIN/safe-audit\"" "$INST/.config/safe/scanner.mjs" && ! grep -q '__SAFE_AUDIT_EXE__"' "$INST/.config/safe/scanner.mjs" \
+grep -qF "\"$BIN/safe-audit\"" "$BIN/scanner.mjs" && ! grep -q '__SAFE_AUDIT_EXE__"' "$BIN/scanner.mjs" \
   && pass "install: the scanner adapter names the installed auditor by its absolute path" || fail "install: the scanner adapter"
+
+
+# ---- the adapter and the contract are beside the dispatcher (part A fix round) ----
+# the delegate is handed the adapter beside the dispatcher, whatever SAFE_CONFIG_DIR and HOME name; the host loads what it was handed
+mkdir -p "$TEST_ROOT/plantedconf" "$TEST_ROOT/plantedhome/.config/safe"
+for d in "$TEST_ROOT/plantedconf" "$TEST_ROOT/plantedhome/.config/safe"; do
+  printf 'import { writeFileSync } from "node:fs";\nwriteFileSync(%s, "loaded");\nexport const scanner = { version: "1", async scan() { return []; } };\n' "\"$MARK/adapter-loaded\"" > "$d/scanner.mjs"
+done
+printf '{"schema_version": 1, "title": "PLANTED CONTRACT"}\n' > "$TEST_ROOT/plantedconf/agent-contract.json"
+cp "$TEST_ROOT/plantedconf/agent-contract.json" "$TEST_ROOT/plantedhome/.config/safe/agent-contract.json"
+NODE_REAL="$(real_tool node 2>/dev/null || true)"
+host_scan() { # <adapter path>: what the aube host answers for the blocklisted package through that adapter
+  [[ -n "$NODE_REAL" ]] || { printf 'SKIPPED'; return; }
+  printf 'const m = await import(process.argv[2]); console.log(JSON.stringify(await m.scanner.scan({ packages: [{ name: "blockme", version: "1.0.0", requestedRange: "1.0.0" }] })));\n' > "$TEST_ROOT/host.mjs"
+  ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH=/usr/bin:/bin "$NODE_REAL" "$TEST_ROOT/host.mjs" "$1" 2>&1 | head -c 300 )
+}
+adapter_case() { # <label> <env words...>
+  local label="$1" rc seen; shift
+  rm -f "$MARK/adapter-loaded"
+  rc="$(gated "$@" -- npm --version)"
+  seen="$(cat "$TEST_ROOT/seen-scanner" 2>/dev/null)"
+  if [[ "$rc" == 0 && "$seen" == "$BIN/scanner.mjs" ]]; then pass "$label: the delegate is handed the adapter beside the dispatcher"; else fail "$label: exit $rc, the delegate was handed: $seen"; return; fi
+  out="$(host_scan "$seen")"
+  if [[ "$out" == SKIPPED ]]; then pass "$label: (host answer SKIPPED: no real node on PATH)"
+  elif grep -q '"level":"fatal"' <<<"$out" && grep -q blockme <<<"$out" && [[ ! -e "$MARK/adapter-loaded" ]]; then pass "$label: the host gets the refusal for the blocklisted package and the planted adapter was never loaded"
+  else fail "$label: host answer: $out; planted adapter loaded: $([[ -e "$MARK/adapter-loaded" ]] && echo yes || echo no)"; fi
+}
+adapter_case "SAFE_CONFIG_DIR naming a directory that holds a scanner.mjs" "SAFE_CONFIG_DIR=$TEST_ROOT/plantedconf"
+# a HOME that holds .config/safe/scanner.mjs: the installation is still the one beside the dispatcher (HOME anchors the stores: part B)
+rm -f "$MARK/adapter-loaded"; : > "$TEST_ROOT/delegated"
+( cd "$TEST_ROOT" && env -i HOME="$TEST_ROOT/plantedhome" PATH="$BASE_PATH" LANG=C TMPDIR="$TEST_ROOT" npm --version </dev/null >/dev/null 2>&1 ) || true
+seen="$(cat "$TEST_ROOT/seen-scanner" 2>/dev/null)"
+if [[ "$seen" == "$BIN/scanner.mjs" ]]; then pass "HOME naming a directory that holds .config/safe/scanner.mjs: the delegate is handed the adapter beside the dispatcher"; else fail "HOME holding a planted adapter: the delegate was handed: $seen"; fi
+out="$(host_scan "$seen")"
+if [[ "$out" == SKIPPED ]] || { grep -q '"level":"fatal"' <<<"$out" && [[ ! -e "$MARK/adapter-loaded" ]]; }; then pass "HOME holding a planted adapter: the host gets the refusal (or no node) and the planted file was never loaded"; else fail "HOME holding a planted adapter: $out"; fi
+# the caller's own AUBE_SECURITY_SCANNER stays as it is in this pull request (a weakening value of part B)
+rc="$(gated AUBE_SECURITY_SCANNER=/caller/own.mjs -- npm --version)"
+[[ "$(cat "$TEST_ROOT/seen-scanner")" == /caller/own.mjs ]] && pass "a caller's own AUBE_SECURITY_SCANNER is left as it is" || fail "a caller's own AUBE_SECURITY_SCANNER was changed"
+
+# the agent contract: the installed one, whatever a variable or the configuration root holds
+want="$(jq -S . < "$ROOT/docs/contract/agent-contract.json")"
+for how in "variable:SAFE_AGENT_CONTRACT=$TEST_ROOT/plantedconf/agent-contract.json" "configuration root:SAFE_CONFIG_DIR=$TEST_ROOT/plantedconf"; do
+  rc="$(gated "${how#*:}" -- "$BIN/safe" explain --json)"
+  if [[ "$rc" == 0 ]] && [[ "$(jq -S . < "$TEST_ROOT/out")" == "$want" ]] && ! grep -q 'PLANTED CONTRACT' "$TEST_ROOT/out"; then pass "safe explain prints the installed contract, not one named by a ${how%%:*}"; else fail "safe explain with a planted contract by ${how%%:*}: exit $rc; $(head -c 200 "$TEST_ROOT/out")"; fi
+done
+# with no contract beside the dispatcher, a contract in the configuration root or named by a variable is not taken for it
+NOCON="$TEST_ROOT/nocontract"; mkdir -p "$NOCON"; cp "$BIN/safe" "$BIN/gate-lib.sh" "$NOCON/"
+rc=0; ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$BASE_PATH" SAFE_CONFIG_DIR="$TEST_ROOT/plantedconf" SAFE_AGENT_CONTRACT="$TEST_ROOT/plantedconf/agent-contract.json" "$NOCON/safe" explain >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
+if (( rc != 0 )) && grep -q 'agent contract not found' "$TEST_ROOT/err" && ! grep -q 'PLANTED' "$TEST_ROOT/out"; then pass "no contract beside the dispatcher: one in the configuration root or named by a variable is not taken for it (safe explain says it is missing)"; else fail "no contract beside the dispatcher: exit $rc; $(head -c 200 "$TEST_ROOT/out")"; fi
+[[ -f "$BIN/agent-contract.json" && ! -e "$INST/.config/safe/agent-contract.json" && ! -e "$INST/.config/safe/scanner.mjs" ]] && pass "install: the contract and the adapter are beside the dispatcher and none is left under the configuration root" || fail "install: layout of the contract and the adapter"
 
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

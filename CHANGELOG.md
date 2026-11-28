@@ -12,7 +12,12 @@
   `PATH`. `install.sh` now lays the gate library beside the dispatcher (`~/.local/bin/gate-lib.sh`, written before the dispatcher; the copy earlier
   releases kept under `~/.config/safe/gate-lib.sh` is removed once the new dispatcher is installed), writes the wrappers with the absolute path of the
   dispatcher (`exec /…/bin/safe gate npm -- "$@"`, never the name `safe`; a wrapper already installed runs the new dispatcher at its next call, which finds its
-  library beside itself), and renders the Bun scanner adapter with the absolute path of the installed auditor. The gate's own state (`SAFE_GATE_*`,
+  library beside itself), and renders the Bun scanner adapter, beside the dispatcher, with the absolute path of the installed auditor; the agent contract moves beside the dispatcher too
+  (`~/.local/bin/agent-contract.json`; `safe explain` no longer reads `SAFE_AGENT_CONTRACT` or the configuration root, so a project file cannot hand an
+  agent a doctored statement of the gate; the adapter and the contract copies earlier releases kept under `~/.config/safe` are removed). Over an
+  existing installation three files move, from `~/.config/safe` to `~/.local/bin`: `gate-lib.sh`, `scanner.mjs`, `agent-contract.json`. In the contract,
+  the exit-127 note and `no_partial_load` now say what a wrapper does when its dispatcher is missing (127, the shell's own line naming it) or not
+  executable (126). The gate's own state (`SAFE_GATE_*`,
   `SAFE_REUSE_*`, `SAFE_INSTALL_*`) is assigned by the gate: what a process inherited under those names is dropped at the dispatcher's start (an inherited
   `SAFE_REUSE_STAGING` was a path removed at exit; an empty `SAFE_GATE_AUDIT_BIN` was "no auditor installed, skipping"). A development checkout runs its own
   `bin/safe`, which finds `lib/gate-lib.sh` and its siblings in `bin/` (the core is built there: `go build -o bin/safe-core ./cmd/safe-core`); it can no

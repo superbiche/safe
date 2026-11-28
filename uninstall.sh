@@ -210,11 +210,11 @@ for tool in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise; do
   fi
 done
 rm -f "$CONFIG_BASE/gate-lib.sh" "$BIN_DIR/gate-lib.sh"
-rm -f "$CONFIG_BASE/agent-contract.json"
+rm -f "$CONFIG_BASE/agent-contract.json" "$BIN_DIR/agent-contract.json"
 # Managed scanner adapter: leaving it behind with safe-audit gone would make
 # any host still configured to load it (bunfig, AUBE_SECURITY_SCANNER) fail
 # closed on every install until the stale module is diagnosed.
-rm -f "$CONFIG_BASE/scanner.mjs"
+rm -f "$CONFIG_BASE/scanner.mjs" "$BIN_DIR/scanner.mjs"
 # Agent skills: the installed copies, and only the harness links that point
 # at them (a skill directory or link safe did not create is left alone).
 skill_dirs=("$HOME/.claude/skills" "$HOME/.codex/skills")

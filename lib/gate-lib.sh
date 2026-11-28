@@ -237,12 +237,16 @@ safe_gate_prepare_delegate_env() {
   # Install-time security scanner (Bun Security Scanner API): when the safe
   # adapter is deployed and the caller has not chosen its own scanner, point
   # hosts that honor the contract (mise's embedded aube installer) at it.
+  # The adapter is found beside the dispatcher (installed layout: the file
+  # install.sh rendered with the absolute path of the auditor) and nowhere
+  # else: neither SAFE_CONFIG_DIR nor HOME names it. A development checkout
+  # has no rendered adapter (share/scanner.mjs is a template that refuses),
+  # so there the variable is left alone and the host runs without a scanner.
   # Inert everywhere else — only aube reads the variable — and deliberately
   # injected for every delegate: any child of the delegate that ends up
   # running an aube install inherits the gate.
-  if [[ -z "${AUBE_SECURITY_SCANNER:-}" \
-    && -f "${SAFE_CONFIG_DIR:-${HOME}/.config/safe}/scanner.mjs" ]]; then
-    export AUBE_SECURITY_SCANNER="${SAFE_CONFIG_DIR:-${HOME}/.config/safe}/scanner.mjs"
+  if [[ -z "${AUBE_SECURITY_SCANNER:-}" && -n "${SAFE_DIR:-}" && -f "${SAFE_DIR}/scanner.mjs" ]]; then
+    export AUBE_SECURITY_SCANNER="${SAFE_DIR}/scanner.mjs"
   fi
 
   # Bash assignment PRESERVES a pre-existing export attribute: if the caller

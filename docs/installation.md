@@ -69,7 +69,9 @@ already-installed wrappers always load the library matching the installed
 **Upgrading from an earlier release.** The first `install.sh` run over an installation that kept the library under
 `~/.config/safe/gate-lib.sh` writes the library beside the dispatcher (before the new dispatcher), rewrites each of its
 wrappers with the absolute path of the dispatcher instead of the name `safe`, renders the Bun scanner adapter
-(`~/.config/safe/scanner.mjs`) with the absolute path of the installed auditor, and then removes the old library copy. A
+(`~/.local/bin/scanner.mjs`, beside the dispatcher) with the absolute path of the installed auditor, installs the agent
+contract beside the dispatcher too (`~/.local/bin/agent-contract.json`), and then removes the three old copies under
+`~/.config/safe` (the library, the adapter and the contract). A
 command that starts while the old files are still in place is not affected, and a wrapper that has not been rewritten yet
 (it names `safe` through `PATH`) runs the new dispatcher, which finds its library beside itself. Nothing is read from
 `~/.config/safe/gate-lib.sh` any more, so a stale copy there is inert, not authoritative. Wrappers and shells need no restart:
@@ -129,7 +131,7 @@ listed in that manifest that still point at `safe-run`.
 
 ## Uninstall
 
-Remove binaries and completions while preserving config and data:
+Remove binaries (the gate library, the scanner adapter and the agent contract beside them included) and completions while preserving config and data:
 
 ```bash
 bash uninstall.sh
