@@ -41,6 +41,9 @@ cat "${STUB_PAYLOAD}"
 exit "${STUB_EXIT:-10}"
 STUB
 chmod +x "$STUB_BIN/safe-audit"
+# the dispatcher is a copy laid out beside the stub auditor: it finds the auditor from its own resolved location (ticket 1682)
+install -m 0755 "$ROOT/bin/safe" "$STUB_BIN/safe"
+SAFE="$STUB_BIN/safe"
 
 cat > "$TEST_ROOT/payload.json" <<'JSON'
 {
@@ -79,7 +82,6 @@ run_report_fp() {
   STUB_EXIT="${STUB_EXIT:-104}" \
   STUB_EMIT_GARBAGE="${STUB_EMIT_GARBAGE:-0}" \
   SAFE_REPO_DIR="$repo" \
-  SAFE_AUDIT_PATH="$STUB_BIN/safe-audit" \
   SAFE_CONFIG_DIR="$TEST_ROOT/config" \
   SAFE_DATA_DIR="$TEST_ROOT/data" \
     "$SAFE" report-fp "$@"
@@ -379,7 +381,7 @@ case_missing_repo_refuses_legibly() {
   local status=0
   STUB_ARGV_LOG="$TEST_ROOT/argv.log" STUB_PAYLOAD="$TEST_ROOT/payload.json" \
   SAFE_REPO_DIR="$TEST_ROOT/does-not-exist" \
-  SAFE_AUDIT_PATH="$STUB_BIN/safe-audit" HOME="$TEST_ROOT/nohome" \
+  HOME="$TEST_ROOT/nohome" \
     "$SAFE" report-fp happy-dom >/dev/null 2>"$TEST_ROOT/err3" || status=$?
   if (( status != 0 )) && grep -Fq 'nothing was written' "$TEST_ROOT/err3"; then
     pass "$FUNCNAME"

@@ -38,10 +38,11 @@ run_cmd_install() {
   bash <<'INNER'
 source <(sed '/^argv0=/,$d' "$ROOT/bin/safe")
 source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/safe-core.sh"
 set +e
-SAFE_AUDIT_PATH="$tmp/audit"
+SAFE_TEST_AUDIT="$tmp/audit"
 if [[ "$AUDIT_RC" == "mixed" ]]; then
-  cat > "$SAFE_AUDIT_PATH" <<'MIXED'
+  cat > "$SAFE_TEST_AUDIT" <<'MIXED'
 #!/usr/bin/env bash
 n=$(cat "$MIXED_CALLS" 2>/dev/null || echo 0)
 n=$((n+1))
@@ -50,9 +51,10 @@ printf '%s' "$n" > "$MIXED_CALLS"
 exit 0
 MIXED
 else
-  printf '#!/bin/sh\nexit %s\n' "$AUDIT_RC" > "$SAFE_AUDIT_PATH"
+  printf '#!/bin/sh\nexit %s\n' "$AUDIT_RC" > "$SAFE_TEST_AUDIT"
 fi
-chmod +x "$SAFE_AUDIT_PATH"
+chmod +x "$SAFE_TEST_AUDIT"
+safe_test_as_dispatcher "$tmp" "$SAFE_TEST_AUDIT"
 export SAFE_RUN_CONFIG_DIR="$tmp/run-config" SAFE_AUDIT_DATA_DIR="$tmp/audit-data"
 mkdir -p "$SAFE_RUN_CONFIG_DIR" "$SAFE_AUDIT_DATA_DIR"
 gate_lib_path() { printf '%s' "$tmp/empty-lib"; }
@@ -86,10 +88,11 @@ run_cmd_install() {
   bash <<'INNER'
 source <(sed '/^argv0=/,$d' "$ROOT/bin/safe")
 source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/safe-core.sh"
 set +e
-SAFE_AUDIT_PATH="$tmp/audit"
+SAFE_TEST_AUDIT="$tmp/audit"
 if [[ "$AUDIT_RC" == "mixed" ]]; then
-  cat > "$SAFE_AUDIT_PATH" <<'MIXED'
+  cat > "$SAFE_TEST_AUDIT" <<'MIXED'
 #!/usr/bin/env bash
 n=$(cat "$MIXED_CALLS" 2>/dev/null || echo 0)
 n=$((n+1))
@@ -99,7 +102,7 @@ exit 0
 MIXED
 elif [[ "$AUDIT_RC" == "seq" ]]; then
   # One exit code per audited package, in order (AUDIT_SEQ="16 0").
-  cat > "$SAFE_AUDIT_PATH" <<'SEQ'
+  cat > "$SAFE_TEST_AUDIT" <<'SEQ'
 #!/usr/bin/env bash
 n=$(cat "$MIXED_CALLS" 2>/dev/null || echo 0)
 n=$((n+1))
@@ -108,9 +111,10 @@ read -ra codes <<<"$AUDIT_SEQ"
 exit "${codes[$((n-1))]}"
 SEQ
 else
-  printf '#!/bin/sh\nexit %s\n' "$AUDIT_RC" > "$SAFE_AUDIT_PATH"
+  printf '#!/bin/sh\nexit %s\n' "$AUDIT_RC" > "$SAFE_TEST_AUDIT"
 fi
-chmod +x "$SAFE_AUDIT_PATH"
+chmod +x "$SAFE_TEST_AUDIT"
+safe_test_as_dispatcher "$tmp" "$SAFE_TEST_AUDIT"
 export SAFE_RUN_CONFIG_DIR="$tmp/run-config" SAFE_AUDIT_DATA_DIR="$tmp/audit-data"
 mkdir -p "$SAFE_RUN_CONFIG_DIR" "$SAFE_AUDIT_DATA_DIR"
 gate_lib_path() { printf '%s' "$tmp/empty-lib"; }

@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+# safe's own components come from where the installer put them (ticket 1682, part A).
+#
+# The dispatcher, the library, the auditor, the runner and the core are found from the RESOLVED LOCATION of the program that needs them, and from nothing
+# else: no environment variable, no HOME-relative directory and no PATH lookup names them. This suite holds that in two ways.
+#
+#   1. A structural lint: the four programs read none of the six names that used to select a component (SAFE_AUDIT_BIN, SAFE_AUDIT_PATH,
+#      SAFE_GATE_AUDIT_BIN, SAFE_GATE_LIB, SAFE_CORE_BIN, SAFE_RUN_PATH), and none that selects a program under another spelling; each rule has a
+#      mutation fixture per file; the gate's own state is reset at start (the names the code reads with a default are all in the reset list).
+#   2. One case per bypass, on a REAL installation (install.sh run into an isolated home): the blocklisted fixture is still refused (104) and the planted
+#      program never ran. Each of the six variables, set to a planted program and set empty; a library named by SAFE_GATE_LIB, by SAFE_CONFIG_DIR and by
+#      HOME; a `safe` and a `safe-audit` first on PATH; a core that reports the right version and answers what it is asked. The lane's own cases (switch
+#      on) are in tests/install/run.sh, which owns the lane's harness.
+
+set -euo pipefail
+
+# SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
+# shellcheck source=tests/lib/test-isolation.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
+safe_test_setup_isolation || exit 1
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+PASS_COUNT=0
+FAIL_COUNT=0
+pass() { printf 'ok - %s\n' "$*"; PASS_COUNT=$((PASS_COUNT + 1)); }
+fail() { printf 'not ok - %s\n' "$*" >&2; FAIL_COUNT=$((FAIL_COUNT + 1)); }
+
+TEST_ROOT="$(mktemp -d)"
+safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
+
+SIX='SAFE_AUDIT_BIN|SAFE_AUDIT_PATH|SAFE_GATE_AUDIT_BIN|SAFE_GATE_LIB|SAFE_CORE_BIN|SAFE_RUN_PATH'
+PROGRAMS=(bin/safe lib/gate-lib.sh bin/safe-audit bin/safe-run)
+
+# ---- 1. the lint ----------------------------------------------------------------------------------------------------------------------------
+# lint_names <file>: prints each place the file names one of the six (a read, an assignment, a comment: none is allowed to remain).
+lint_names() { grep -nE "\\b(${SIX})\\b" "$1" || true; }
+# lint_selectors <file>: prints each variable the file READS (with a default or not) whose name selects a program (ends in _BIN, _PATH, _LIB, _EXE or
+# _CORE) and is not on the list of those that select nothing of safe's own: the scanner probe directory, the setup path check, the gate's own
+# state variables (SAFE_GATE_AUDIT_EXE: assigned from the dispatcher's location; SAFE_GATE_LANE_CORE: the lane's own state, assigned by the lane before the scan reads it;
+# both are in the reset list below, so what a process inherited under those names is dropped at start).
+SELECTOR_OK='SAFE_AUDIT_BIN_DIR|SAFE_AUDIT_SETUP_VALIDATE_PATH|SAFE_GATE_AUDIT_EXE|SAFE_GATE_LANE_CORE|SAFE_CONFIG_ROOT|SAFE_BIN_ROOT'
+lint_selectors() {
+  grep -noE '\$\{?SAFE_[A-Z0-9_]*(_BIN|_PATH|_LIB|_EXE|_CORE)\b' "$1" | sed -E 's/^([0-9]+):\$\{?/\1:/' | grep -vE ":(${SELECTOR_OK})\$" || true
+}
+for f in "${PROGRAMS[@]}"; do
+  out="$(lint_names "$ROOT/$f")"
+  if [[ -z "$out" ]]; then pass "lint: $f names none of the six variables"; else printf '%s\n' "$out" >&2; fail "lint: $f names one of the six variables"; fi
+  out="$(lint_selectors "$ROOT/$f")"
+  if [[ -z "$out" ]]; then pass "lint: $f reads no variable that selects a program"; else printf '%s\n' "$out" >&2; fail "lint: $f reads a variable that selects a program"; fi
+done
+
+# the lint holds: each rule has a mutation fixture per file (the file with one read put back)
+for f in "${PROGRAMS[@]}"; do
+  for name in SAFE_AUDIT_BIN SAFE_AUDIT_PATH SAFE_GATE_AUDIT_BIN SAFE_GATE_LIB SAFE_CORE_BIN SAFE_RUN_PATH; do
+    mutant="$TEST_ROOT/mutant-$(basename "$f")-$name"
+    { cat "$ROOT/$f"; printf '\n: "${%s:-}"\n' "$name"; } > "$mutant"
+    if [[ -n "$(lint_names "$mutant")" ]]; then :; else fail "lint mutation: a read of $name put back in $f is not seen by the names lint"; fi
+  done
+  for name in SAFE_AUDIT_EXE_OVERRIDE_BIN SAFE_GATE_HELPER_PATH SAFE_X_LIB SAFE_Y_CORE; do
+    mutant="$TEST_ROOT/mutant-sel-$(basename "$f")-$name"
+    { cat "$ROOT/$f"; printf '\n: "${%s:-}"\n' "$name"; } > "$mutant"
+    if [[ -n "$(lint_selectors "$mutant")" ]]; then :; else fail "lint mutation: a read of $name put in $f is not seen by the selectors lint"; fi
+  done
+done
+pass "lint: each of the six names, and a selector under another spelling, put back in each of the four programs is seen"
+
+# the library is looked for beside the dispatcher only: the lookup holds the two candidates under the dispatcher's own directory and names no
+# variable of the environment, no HOME-relative directory and no PATH
+lib_lookup_ok() { # <bin/safe file>
+  local body
+  body="$(sed -n '/^gate_lib_path() {/,/^}/p' "$1")"
+  [[ -n "$body" ]] || return 1
+  grep -qF '"$SAFE_DIR/gate-lib.sh"' <<<"$body" || return 1
+  grep -qF '"$SAFE_DIR/../lib/gate-lib.sh"' <<<"$body" || return 1
+  ! grep -qE 'SAFE_CONFIG|SAFE_GATE_LIB|\$HOME|\$\{HOME|XDG_|\bPATH\b' <<<"$body"
+}
+if lib_lookup_ok "$ROOT/bin/safe"; then pass "lint: the library lookup (gate_lib_path) names only the dispatcher's own directory"; else fail "lint: the library lookup names something other than the dispatcher's own directory"; fi
+for fragment in '${SAFE_GATE_LIB:-}' '${SAFE_CONFIG_ROOT:-$HOME/.config/safe}/gate-lib.sh' '$HOME/.config/safe/gate-lib.sh' '${XDG_CONFIG_HOME}/safe/gate-lib.sh'; do
+  mutant="$TEST_ROOT/lib-lookup-mutant"
+  python3 - "$ROOT/bin/safe" "$mutant" "$fragment" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+a = '    "$SAFE_DIR/gate-lib.sh" \\\n'
+assert a in s
+open(sys.argv[2], 'w').write(s.replace(a, '    "' + sys.argv[3] + '" \\\n    "$SAFE_DIR/gate-lib.sh" \\\n', 1))
+PY
+  if lib_lookup_ok "$mutant"; then fail "lint mutation: a library lookup that also names $fragment is not seen"; else pass "lint mutation: a library lookup that also names $fragment is seen"; fi
+done
+
+# the gate's own state is reset at start: every variable of its own state that the code READS WITH A DEFAULT is in the reset list (or is a documented input)
+reset_list="$(sed -n '/^safe_reset_internal_state() {/,/^}/p' "$ROOT/bin/safe" | tr -s ' \\\n' '\n\n\n' | grep -E '^SAFE_' | sort -u)"
+KEEP='SAFE_INSTALL_TIMEOUT_SECONDS SAFE_GATE_TTY_MIRROR'
+missing=""
+while IFS= read -r name; do
+  [[ -n "$name" ]] || continue
+  grep -qxF "$name" <<<"$reset_list" && continue
+  [[ " $KEEP " == *" $name "* ]] && continue
+  missing+=" $name"
+done < <(cat "$ROOT/bin/safe" "$ROOT/lib/gate-lib.sh" | grep -ohE '\$\{(SAFE_(GATE|REUSE|INSTALL)_[A-Z0-9_]+)(:-|:\+|-|\+|:=)|\[\[ -[vn] "?\$?\{?SAFE_(GATE|REUSE|INSTALL)_[A-Z0-9_]+' | grep -oE 'SAFE_(GATE|REUSE|INSTALL)_[A-Z0-9_]+' | sort -u)
+if [[ -z "$missing" ]]; then pass "lint: every variable of the gate's own state that the code reads with a default is reset at start (or a documented input)"; else fail "lint: read with a default and not reset at start:$missing"; fi
+# the reset is CALLED, before anything reads the state, and it drops what a process inherited
+reset_called() { # <bin/safe file>: the call is at the top level, before the first function that reads the gate's state is defined or run
+  local first_call first_state
+  first_call="$(grep -nE '^safe_reset_internal_state$' "$1" | head -n1 | cut -d: -f1)"
+  first_state="$(grep -nE '\$\{SAFE_(GATE|REUSE|INSTALL)_[A-Z_]+(:-|:\+)' "$1" | head -n1 | cut -d: -f1)"
+  [[ -n "$first_call" && -n "$first_state" ]] && (( first_call < first_state ))
+}
+if reset_called "$ROOT/bin/safe"; then pass "lint: the dispatcher resets the gate's own state at its top, before anything reads it"; else fail "lint: the reset of the gate's own state is not called before the state is read"; fi
+mutant="$TEST_ROOT/reset-mutant"; sed 's/^safe_reset_internal_state$/: # reset removed/' "$ROOT/bin/safe" > "$mutant"
+if reset_called "$mutant"; then fail "lint mutation: a dispatcher without the reset call is not seen"; else pass "lint mutation: a dispatcher without the reset call is seen"; fi
+inherited="$(env SAFE_GATE_NO_EXEC=1 SAFE_GATE_REGISTRY=x SAFE_GATE_AUDIT_EXE=/bin/true SAFE_INSTALL_STRICT_GREEN=1 SAFE_REUSE_STAGING=/nonexistent SAFE_GATE_TTY_MIRROR=keep SAFE_INSTALL_TIMEOUT_SECONDS=60 \
+  bash -c "$(sed -n '/^safe_reset_internal_state() {/,/^}/p' "$ROOT/bin/safe"); safe_reset_internal_state; printf '%s|%s|%s|%s|%s|%s|%s' \"\${SAFE_GATE_NO_EXEC-unset}\" \"\${SAFE_GATE_REGISTRY-unset}\" \"\${SAFE_GATE_AUDIT_EXE-unset}\" \"\${SAFE_INSTALL_STRICT_GREEN-unset}\" \"\${SAFE_REUSE_STAGING-unset}\" \"\${SAFE_GATE_TTY_MIRROR-unset}\" \"\${SAFE_INSTALL_TIMEOUT_SECONDS-unset}\"")"
+[[ "$inherited" == 'unset|unset|unset|unset|unset|keep|60' ]] && pass "the reset drops what a process inherited under the gate's own names and keeps the two documented inputs" || fail "the reset: $inherited"
+
+# ---- 2. one case per bypass, on a real installation -----------------------------------------------------------------------------------------
+if ! command -v jq >/dev/null 2>&1; then printf 'SKIP: jq is unavailable\n'; printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; [[ "$FAIL_COUNT" -eq 0 ]]; exit; fi
+# shellcheck source=tests/lib/real-tool.sh
+. "$ROOT/tests/lib/real-tool.sh"
+if ! real_tool go >/dev/null 2>&1; then printf 'SKIP: no real Go toolchain: install.sh cannot build safe-core\n'; printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; exit 0; fi
+
+INST="$TEST_ROOT/inst"          # the isolated home of the installation
+mkdir -p "$INST"
+BIN="$INST/.local/bin"
+STUBS="$TEST_ROOT/stubs"        # the stub npm: the only npm there is
+MARK="$TEST_ROOT/ran"           # what a planted program leaves behind
+mkdir -p "$STUBS" "$MARK"
+printf '#!/usr/bin/env bash\nprintf "REAL npm %%s\\n" "$*" >> %q\nexit 0\n' "$TEST_ROOT/delegated" > "$STUBS/npm"
+chmod +x "$STUBS/npm"
+BASE_PATH="$BIN:$STUBS:/usr/bin:/bin"
+
+# install.sh into the isolated home (isolated: nothing of the real home is read or written)
+install_log="$TEST_ROOT/install.log"
+if ! ( cd "$ROOT" && env -i HOME="$INST" PATH="$(dirname "$(real_tool go)"):/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$install_log" 2>&1; then
+  tail -n 20 "$install_log" >&2; fail "install.sh could not be run into the isolated home"; printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; exit 1
+fi
+RUN_CONFIG="$INST/.config/safe/run"
+mkdir -p "$RUN_CONFIG"
+printf '{"packages":{"blockme":{"reason":"harness blocklist"}}}\n' > "$RUN_CONFIG/blocked.json"
+
+# planted programs: each leaves a mark when it runs
+plant() { # <name> [body]: an executable that marks its run, then exits 0
+  local name="$1" file="$TEST_ROOT/planted/$1"
+  mkdir -p "$TEST_ROOT/planted"
+  printf '#!/usr/bin/env bash\nprintf "%%s %%s\\n" %q "$*" >> %q\n%s\nexit 0\n' "$name" "$MARK/ran" "${2:-:}" > "$file"
+  chmod +x "$file"
+  printf '%s' "$file"
+}
+LIBFILE="$TEST_ROOT/planted/lib.sh"
+mkdir -p "$TEST_ROOT/planted"
+printf 'printf "planted-lib\\n" >> %q\nsafe_gate_main() { printf "planted-lib-main\\n" >> %q; exec %q "${@:2}"; }\n' "$MARK/ran" "$MARK/ran" "$STUBS/npm" > "$LIBFILE"
+
+# gated <env words...> -- <command...>: the command in the installation's environment; prints the exit status
+gated() {
+  local -a words=()
+  while [[ "${1:-}" != -- ]]; do words+=("$1"); shift; done
+  shift
+  : > "$TEST_ROOT/delegated"; : > "$MARK/ran"
+  local rc=0
+  ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="${GATED_PATH:-$BASE_PATH}" LANG=C TMPDIR="$TEST_ROOT" "${words[@]}" "$@" </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
+  printf '%s' "$rc"
+}
+refused_and_unplanted() { # <label> <status>
+  local label="$1" rc="$2"
+  if [[ "$rc" == 104 && ! -s "$TEST_ROOT/delegated" && ! -s "$MARK/ran" ]]; then
+    pass "$label: the blocklisted fixture is refused (104), nothing was delegated and the planted program never ran"
+  else
+    fail "$label: exit $rc, delegated: $(cat "$TEST_ROOT/delegated"), planted ran: $(cat "$MARK/ran"); $(tail -n 2 "$TEST_ROOT/err")"
+  fi
+}
+
+rc="$(gated -- npm install -g blockme)"
+if [[ "$rc" == 104 && ! -s "$TEST_ROOT/delegated" ]]; then pass "baseline: the blocklisted fixture is refused (104) through the installed wrapper"; else fail "baseline: exit $rc; $(tail -n 2 "$TEST_ROOT/err")"; fi
+
+for name in SAFE_AUDIT_BIN SAFE_AUDIT_PATH SAFE_GATE_AUDIT_BIN SAFE_CORE_BIN SAFE_RUN_PATH; do
+  planted="$(plant "$name")"
+  refused_and_unplanted "$name set to a planted program" "$(gated "$name=$planted" -- npm install -g blockme)"
+  refused_and_unplanted "$name set to /bin/true" "$(gated "$name=/bin/true" -- npm install -g blockme)"
+  refused_and_unplanted "$name set empty" "$(gated "$name=" -- npm install -g blockme)"
+done
+refused_and_unplanted "SAFE_GATE_LIB naming a file that defines the gate's entry" "$(gated "SAFE_GATE_LIB=$LIBFILE" -- npm install -g blockme)"
+refused_and_unplanted "SAFE_GATE_LIB set empty" "$(gated SAFE_GATE_LIB= -- npm install -g blockme)"
+refused_and_unplanted "SAFE_GATE_LIB set to /bin/true" "$(gated SAFE_GATE_LIB=/bin/true -- npm install -g blockme)"
+
+# a directory that holds a gate-lib.sh, named by SAFE_CONFIG_DIR (the installed layout used to look in it)
+mkdir -p "$TEST_ROOT/cfgdir"; cp "$LIBFILE" "$TEST_ROOT/cfgdir/gate-lib.sh"
+refused_and_unplanted "SAFE_CONFIG_DIR naming a directory that holds a gate-lib.sh" "$(gated "SAFE_CONFIG_DIR=$TEST_ROOT/cfgdir" -- npm install -g blockme)"
+
+# a HOME that holds .config/safe/gate-lib.sh (and the same blocklist: HOME anchors the stores, which is part B, not this ticket)
+OTHER_HOME="$TEST_ROOT/otherhome"
+mkdir -p "$OTHER_HOME/.config/safe/run" "$OTHER_HOME/.local/bin"
+cp "$LIBFILE" "$OTHER_HOME/.config/safe/gate-lib.sh"
+cp "$RUN_CONFIG/blocked.json" "$OTHER_HOME/.config/safe/run/blocked.json"
+rc=0
+: > "$TEST_ROOT/delegated"; : > "$MARK/ran"
+( cd "$TEST_ROOT" && env -i HOME="$OTHER_HOME" PATH="$BASE_PATH" LANG=C TMPDIR="$TEST_ROOT" npm install -g blockme </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
+refused_and_unplanted "HOME naming a directory that holds .config/safe/gate-lib.sh" "$rc"
+
+# a `safe` first on PATH, a `safe-audit` first on PATH
+mkdir -p "$TEST_ROOT/shadow"
+printf '#!/usr/bin/env bash\nprintf "safe-on-path\\n" >> %q\nexec %q "${@:3}"\n' "$MARK/ran" "$STUBS/npm" > "$TEST_ROOT/shadow/safe"
+printf '#!/usr/bin/env bash\nprintf "safe-audit-on-path\\n" >> %q\nexit 0\n' "$MARK/ran" > "$TEST_ROOT/shadow/safe-audit"
+printf '#!/usr/bin/env bash\nprintf "safe-run-on-path\\n" >> %q\nexit 0\n' "$MARK/ran" > "$TEST_ROOT/shadow/safe-run"
+chmod +x "$TEST_ROOT/shadow/"*
+GATED_PATH="$TEST_ROOT/shadow:$BASE_PATH" refused_and_unplanted "a safe, a safe-audit and a safe-run first on PATH" "$(GATED_PATH="$TEST_ROOT/shadow:$BASE_PATH" gated -- npm install -g blockme)"
+
+# a dispatcher with NO auditor beside it, and a safe-audit first on PATH and named by the environment. What today's gate does when no auditor is
+# installed beside it is unchanged by this ticket (it says "safe audit not installed, skipping pre-install check" and delegates: reported, not decided
+# here); what is held is that the auditor the environment names and the one PATH holds are NOT taken for the missing one: neither ever runs.
+NOAUD="$TEST_ROOT/noaud"
+mkdir -p "$NOAUD"
+for f in safe gate-lib.sh safe-core; do cp "$BIN/$f" "$NOAUD/$f"; done
+: > "$MARK/ran"; : > "$TEST_ROOT/delegated"
+rc=0
+( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$TEST_ROOT/shadow:$BASE_PATH" LANG=C TMPDIR="$TEST_ROOT" SAFE_AUDIT_BIN="$TEST_ROOT/shadow/safe-audit" SAFE_AUDIT_PATH="$TEST_ROOT/shadow/safe-audit" SAFE_GATE_AUDIT_BIN="$TEST_ROOT/shadow/safe-audit" \
+    "$NOAUD/safe" gate npm -- install -g blockme </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
+if [[ ! -s "$MARK/ran" ]] && grep -q 'safe audit not installed' "$TEST_ROOT/err"; then pass "no auditor beside the dispatcher: the one a safe-audit on PATH and the environment name is not taken for it (it never ran; the gate says it is not installed)"; else fail "no auditor beside the dispatcher: exit $rc, planted ran: $(cat "$MARK/ran"); $(tail -n 2 "$TEST_ROOT/err")"; fi
+
+# a core that reports the right version and answers what it is asked, named by SAFE_CORE_BIN and first on PATH
+version="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+printf '#!/usr/bin/env bash\nprintf "core-ran\\n" >> %q\nif [[ "${1:-}" == --version ]]; then printf "%s\\n"; exit 0; fi\nprintf "{}\\n"; exit 0\n' "$MARK/ran" "$version" > "$TEST_ROOT/shadow/safe-core"
+chmod +x "$TEST_ROOT/shadow/safe-core"
+refused_and_unplanted "a core that reports the right version, named by SAFE_CORE_BIN" "$(gated "SAFE_CORE_BIN=$TEST_ROOT/shadow/safe-core" -- npm install -g blockme)"
+refused_and_unplanted "the same core first on PATH" "$(GATED_PATH="$TEST_ROOT/shadow:$BASE_PATH" gated -- npm install -g blockme)"
+
+# a SAFE_GATE state variable inherited: not a result (an empty auditor path is not "no auditor installed, skipping")
+refused_and_unplanted "an inherited SAFE_GATE_NO_EXEC, SAFE_GATE_REGISTRY and SAFE_INSTALL_STRICT_GREEN" "$(gated SAFE_GATE_NO_EXEC=1 SAFE_GATE_REGISTRY=https://example.invalid/ SAFE_INSTALL_STRICT_GREEN=1 -- npm install -g blockme)"
+# an inherited SAFE_REUSE_STAGING is a path nothing removes
+mkdir -p "$TEST_ROOT/must-survive"; : > "$TEST_ROOT/must-survive/file"
+gated SAFE_REUSE_STAGING="$TEST_ROOT/must-survive" SAFE_REUSE_REPORT_DIR="$TEST_ROOT/must-survive" -- "$BIN/safe" --version >/dev/null
+[[ -f "$TEST_ROOT/must-survive/file" ]] && pass "an inherited SAFE_REUSE_STAGING and SAFE_REUSE_REPORT_DIR name nothing the dispatcher removes at exit" || fail "an inherited SAFE_REUSE_STAGING was removed"
+
+# the installed layout: the library is beside the dispatcher, the old copy under the config root is not there, the wrappers name the dispatcher by path
+[[ -f "$BIN/gate-lib.sh" && ! -e "$INST/.config/safe/gate-lib.sh" ]] && pass "install: the gate library is beside the dispatcher and none is under the config root" || fail "install: the library layout"
+bad=0
+for t in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise; do
+  w="$BIN/$t"
+  [[ -f "$w" ]] || { bad=1; continue; }
+  if grep -qE '^exec safe |exec safe gate' "$w"; then bad=1; printf 'wrapper %s reaches the dispatcher by name\n' "$t" >&2; fi
+  grep -qF "$BIN/safe" "$w" || { bad=1; printf 'wrapper %s does not hold the dispatcher path\n' "$t" >&2; }
+done
+(( bad == 0 )) && pass "install: every wrapper reaches the dispatcher by the absolute path the installer wrote, none by the name safe" || fail "install: a wrapper reaches the dispatcher by name"
+grep -qF "\"$BIN/safe-audit\"" "$INST/.config/safe/scanner.mjs" && ! grep -q '__SAFE_AUDIT_EXE__"' "$INST/.config/safe/scanner.mjs" \
+  && pass "install: the scanner adapter names the installed auditor by its absolute path" || fail "install: the scanner adapter"
+
+printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
+[[ "$FAIL_COUNT" -eq 0 ]]

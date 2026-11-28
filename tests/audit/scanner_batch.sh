@@ -21,7 +21,6 @@ unset AUBE_SECURITY_SCANNER
 export SAFE_RUN_TRUST_OVERRIDE=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SAFE_AUDIT="$ROOT/bin/safe-audit"
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -39,6 +38,11 @@ safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 . "$ROOT/tests/lib/safe-core.sh"
 SC_OK=0
 if safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core-ev" 2>/dev/null; then SC_OK=1; fi
+# the reader finds its core beside itself and nowhere else (ticket 1682): a copy of the components is laid out with the built core beside them;
+# a case that needs another core (a stand-in, a liar) lays out another copy with that core beside it
+LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout")"
+SAFE_AUDIT="$LAYOUT/safe-audit"
+audit_with_core() { printf '%s/safe-audit' "$(SAFE_TEST_CORE="$1" safe_test_layout "$ROOT" "$TEST_ROOT/layout-$2")"; }
 
 MOCKBIN="$TEST_ROOT/mockbin"
 FIXDIR="$TEST_ROOT/fixtures"
@@ -127,9 +131,9 @@ run_batch() {
     MOCK_QUERY_FIXTURE="${MOCK_QUERY_FIXTURE:-}" \
     MOCK_QUERY_STATUS="${MOCK_QUERY_STATUS:-0}" \
     MOCK_QUERY_DIR="${MOCK_QUERY_DIR:-}" \
-    SAFE_CORE_BIN="${SAFE_CORE_BIN:-}" \
+    \
     FAKE_COUNT="${FAKE_COUNT:-}" FAKE_MODE="${FAKE_MODE:-}" FAKE_OK="${FAKE_OK:-}" \
-    bash "$SAFE_AUDIT" scanner-batch "$@"
+    bash "${BATCH_AUDIT:-$SAFE_AUDIT}" scanner-batch "$@"
 }
 
 run_evidence() { run_batch --evidence "$@"; }
@@ -688,10 +692,20 @@ STUB
 
 node_bin() { command -v node 2>/dev/null; }
 
+# The adapter names its auditor by an absolute path that install.sh writes into it (no environment variable, no PATH): a copy rendered the same
+# way, naming <exe>, is what each case runs. (An adapter that was never rendered refuses: case_adapter_unrendered_refuses.)
+adapter_run() { # <exe> <command...>
+  local exe="$1" exe_json
+  shift
+  exe_json="$(jq -n --arg p "$exe" '$p')"
+  SAFE_RENDER_EXE_JSON="$exe_json" awk -v q='"__SAFE_AUDIT_EXE__"' '{ r = ENVIRON["SAFE_RENDER_EXE_JSON"]; while ((i = index($0, q)) > 0) $0 = substr($0, 1, i - 1) r substr($0, i + length(q)); print }' "$ROOT/share/scanner.mjs" > "$TEST_ROOT/scanner.mjs"
+  "$@"
+}
+
 adapter_driver() {
   # Drives scanner.scan() with a fixed package list against a stub safe-audit.
   cat > "$TEST_ROOT/driver.mjs" <<DRIVER
-import { scanner } from "$ROOT/share/scanner.mjs";
+import { scanner } from "$TEST_ROOT/scanner.mjs";
 const advisories = await scanner.scan({
   packages: [{ name: "left-pad", version: "1.3.0", requestedRange: "^1.0.0" }],
 });
@@ -710,7 +724,7 @@ printf '[{"level":"warn","package":"left-pad","url":"https://osv.dev/vulnerabili
 STUB
   chmod +x "$MOCKBIN/safe-audit-stub"
   local out rc=0
-  out=$(SAFE_AUDIT_BIN="$MOCKBIN/safe-audit-stub" "$node" "$TEST_ROOT/driver.mjs") || rc=$?
+  out=$(adapter_run "$MOCKBIN/safe-audit-stub" "$node" "$TEST_ROOT/driver.mjs") || rc=$?
   if [[ "$rc" == "0" ]] && jq -e '.[0].level == "warn" and .[0].package == "left-pad"' <<<"$out" >/dev/null; then
     pass "adapter passes the package list in and advisories out"
   else
@@ -730,7 +744,7 @@ exit 4
 STUB
   chmod +x "$MOCKBIN/safe-audit-stub"
   local out rc=0
-  out=$(SAFE_AUDIT_BIN="$MOCKBIN/safe-audit-stub" "$node" "$TEST_ROOT/driver.mjs" 2>&1) || rc=$?
+  out=$(adapter_run "$MOCKBIN/safe-audit-stub" "$node" "$TEST_ROOT/driver.mjs" 2>&1) || rc=$?
   if [[ "$rc" != "0" && "$out" == *"exited 4"* && "$out" == *"audit-infrastructure breakage"* ]]; then
     pass "adapter throws (fail-closed) on nonzero safe-audit exit, cause preserved"
   else
@@ -749,7 +763,7 @@ printf 'this is not json\n'
 STUB
   chmod +x "$MOCKBIN/safe-audit-stub"
   local out rc=0
-  out=$(SAFE_AUDIT_BIN="$MOCKBIN/safe-audit-stub" "$node" "$TEST_ROOT/driver.mjs" 2>&1) || rc=$?
+  out=$(adapter_run "$MOCKBIN/safe-audit-stub" "$node" "$TEST_ROOT/driver.mjs" 2>&1) || rc=$?
   if [[ "$rc" != "0" && "$out" == *"malformed JSON"* ]]; then
     pass "adapter throws on malformed advisories payload"
   else
@@ -770,7 +784,7 @@ printf '%s\n' '$shape'
 STUB
     chmod +x "$MOCKBIN/safe-audit-stub"
     rc=0
-    out=$(SAFE_AUDIT_BIN="$MOCKBIN/safe-audit-stub" "$node" "$TEST_ROOT/driver.mjs" 2>&1) || rc=$?
+    out=$(adapter_run "$MOCKBIN/safe-audit-stub" "$node" "$TEST_ROOT/driver.mjs" 2>&1) || rc=$?
     if [[ "$rc" == "0" ]] || [[ "$out" != *"non-array payload"* && "$out" != *"malformed advisory element"* ]]; then
       printf 'shape=%s rc=%s out=%s\n' "$shape" "$rc" "$out" >&2
       ok=0
@@ -787,12 +801,32 @@ case_adapter_throws_on_missing_binary() {
   local node; node=$(node_bin) || { pass "adapter ENOENT (SKIPPED: node not available)"; return; }
   adapter_driver
   local out rc=0
-  out=$(SAFE_AUDIT_BIN="$TEST_ROOT/does-not-exist" "$node" "$TEST_ROOT/driver.mjs" 2>&1) || rc=$?
+  out=$(adapter_run "$TEST_ROOT/does-not-exist" "$node" "$TEST_ROOT/driver.mjs" 2>&1) || rc=$?
   if [[ "$rc" != "0" && "$out" == *"could not start"* ]]; then
     pass "adapter throws when safe-audit is missing (ENOENT)"
   else
     printf 'rc=%s out=%s\n' "$rc" "$out" >&2
     fail "adapter throws when safe-audit is missing (ENOENT)"
+  fi
+}
+
+case_adapter_unrendered_refuses() {
+  local node; node=$(node_bin) || { pass "unrendered adapter (SKIPPED: node not available)"; return; }
+  cat > "$TEST_ROOT/driver-unrendered.mjs" <<DRIVER
+import { scanner } from "$ROOT/share/scanner.mjs";
+try {
+  await scanner.scan({ packages: [{ name: "left-pad", version: "1.3.0", requestedRange: "^1.0.0" }] });
+  console.log("RETURNED");
+} catch (err) { console.log("THREW " + err.message); }
+DRIVER
+  local out rc=0
+  # an auditor named by the environment or found on PATH is no auditor for an adapter the installer did not render
+  out=$(PATH="$MOCKBIN:$PATH" SAFE_AUDIT_BIN="$MOCKBIN/safe-audit-stub" "$node" "$TEST_ROOT/driver-unrendered.mjs" 2>&1) || rc=$?
+  if [[ "$out" == THREW*"was not installed by safe"* ]]; then
+    pass "an adapter the installer did not render names no auditor and refuses (never an empty, clean answer)"
+  else
+    printf 'rc=%s out=%s\n' "$rc" "$out" >&2
+    fail "an adapter the installer did not render names no auditor and refuses"
   fi
 }
 
@@ -806,7 +840,7 @@ sleep 60
 STUB
   chmod +x "$MOCKBIN/safe-audit-stub"
   local out rc=0
-  out=$(SAFE_SCANNER_TIMEOUT_MS=1500 SAFE_AUDIT_BIN="$MOCKBIN/safe-audit-stub" "$node" "$TEST_ROOT/driver.mjs" 2>&1) || rc=$?
+  out=$(SAFE_SCANNER_TIMEOUT_MS=1500 adapter_run "$MOCKBIN/safe-audit-stub" "$node" "$TEST_ROOT/driver.mjs" 2>&1) || rc=$?
   if [[ "$rc" != "0" && "$out" == *"timed out"* ]]; then
     pass "adapter kills and rejects a hung safe-audit"
   else
@@ -821,7 +855,7 @@ case_adapter_rejects_partial_request_channel() {
   # arrived in full, so its "clean" answer covers an unknown subset.
   local node; node=$(node_bin) || { pass "adapter EPIPE (SKIPPED: node not available)"; return; }
   cat > "$TEST_ROOT/driver-big.mjs" <<DRIVER
-import { scanner } from "$ROOT/share/scanner.mjs";
+import { scanner } from "$TEST_ROOT/scanner.mjs";
 const packages = Array.from({ length: 4000 }, (_, i) => ({
   name: "pkg-" + i, version: "1.0.0",
 }));
@@ -836,7 +870,7 @@ exit 0
 STUB
   chmod +x "$MOCKBIN/safe-audit-stub"
   local out rc=0
-  out=$(SAFE_AUDIT_BIN="$MOCKBIN/safe-audit-stub" "$node" "$TEST_ROOT/driver-big.mjs" 2>&1) || rc=$?
+  out=$(adapter_run "$MOCKBIN/safe-audit-stub" "$node" "$TEST_ROOT/driver-big.mjs" 2>&1) || rc=$?
   if [[ "$rc" != "0" && "$out" == *"did not receive the full package list"* ]]; then
     pass "adapter rejects when the request channel breaks (EPIPE, zero-exit child)"
   else
@@ -1227,7 +1261,7 @@ case_evidence_document_is_read_by_the_decision() {
   jq -n --arg sri "$sri" '{lockfileVersion: 3, packages: ({"": {name: "root"}} + ([["crit","1.0.0"],["mal","1.0.0"],["fine","1.0.0"]] | map({key: ("node_modules/" + .[0]),
     value: {version: .[1], resolved: ("https://registry.npmjs.org/" + .[0] + "/-/" + .[0] + "-" + .[1] + ".tgz"),
             integrity: $sri}}) | from_entries))}' > "$lock"
-  out=$("$SAFE_CORE_BIN" project-decide --no-baseline --evidence "$evidence" "$lock") || rc=$?
+  out=$("$SAFE_TEST_CORE" project-decide --no-baseline --evidence "$evidence" "$lock") || rc=$?
   if [[ "$rc" == "104" ]] \
     && jq -e '.outcome == {status:"stopped",class:"malice",exit:104}
         and (.malice | length == 1 and .[0].name == "mal" and .[0].versions == ["1.0.0"] and .[0].id == "MAL-2026-1")
@@ -1256,7 +1290,7 @@ if (( count > \${FAKE_OK:-0} )); then
     garbage) printf 'not an array\n'; exit 0 ;;
   esac
 fi
-exec "$SAFE_CORE_BIN" "\$@"
+exec "$SAFE_TEST_CORE" "\$@"
 FAKE
   chmod +x "$1"
 }
@@ -1333,7 +1367,7 @@ case_evidence_checker_does_not_fail_open() {
   for mode in exit2 garbage; do
     rc=0
     : > "$TEST_ROOT/fake-count"
-    out=$(printf '%s' "$input" | SAFE_CORE_BIN="$fake" FAKE_COUNT="$TEST_ROOT/fake-count" FAKE_MODE="$mode" FAKE_OK=0 run_evidence 2>"$TEST_ROOT/fake.err") || rc=$?
+    out=$(printf '%s' "$input" | BATCH_AUDIT="$(audit_with_core "$fake" fake)" FAKE_COUNT="$TEST_ROOT/fake-count" FAKE_MODE="$mode" FAKE_OK=0 run_evidence 2>"$TEST_ROOT/fake.err") || rc=$?
     if [[ "$rc" == "4" && -z "$out" ]] && grep -q "unusable" "$TEST_ROOT/fake.err"; then
       pass "evidence: a checker that answers '$mode' is audit-infrastructure breakage (exit 4)"
     else
@@ -1349,7 +1383,7 @@ case_evidence_checker_does_not_fail_open() {
   for ok in 1 2; do
     rc=0
     : > "$TEST_ROOT/fake-count"
-    out=$(printf '%s' "$input" | SAFE_CORE_BIN="$fake" FAKE_COUNT="$TEST_ROOT/fake-count" FAKE_MODE=exit2 FAKE_OK="$ok" \
+    out=$(printf '%s' "$input" | BATCH_AUDIT="$(audit_with_core "$fake" fake)" FAKE_COUNT="$TEST_ROOT/fake-count" FAKE_MODE=exit2 FAKE_OK="$ok" \
       MOCK_QUERY_FIXTURE="$FIXDIR/query-ev-fake.json" run_evidence 2>"$TEST_ROOT/fake.err") || rc=$?
     if [[ "$rc" == "4" && -z "$out" ]] && grep -q "unusable" "$TEST_ROOT/fake.err"; then
       pass "evidence: an unusable checker after $ok good call(s) is exit 4 (page/detail boundary)"
@@ -1458,7 +1492,7 @@ CACHE_REQUEST='{"packages":[{"name":"a","version":"1.0.0"},{"name":"b","version"
 
 # <state-args...> -- runs the evidence reader against the mock database of the case (OSV_DB), the call log in OSV_LOG
 run_ev2() {
-  env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_CORE_BIN="${SAFE_CORE_BIN:-}" \
+  env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" \
     OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT" scanner-batch --evidence "$@"
 }
 setup_cache_case() { # <name>: sets CASE_HOME RUN_DIR OSV_DB OSV_LOG STATE
@@ -1646,8 +1680,8 @@ LIAR
   # the honest hits alone are taken (control): nothing is fetched for them
   for mode in honest unasked-stamp unasked-package unknown-band future stale withdrawn-with-band extra-member same-hit-twice conflicting-hits schema extended-envelope two-envelopes; do
     : > "$OSV_LOG"
-    out=$(printf '%s' "$CACHE_REQUEST" | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_CORE_BIN="$liar" REAL_CORE="$SAFE_CORE_BIN" LIAR_MODE="$mode" \
-      OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT" scanner-batch --evidence --state-dir "$STATE" 2>/dev/null) || ok=0
+    out=$(printf '%s' "$CACHE_REQUEST" | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" REAL_CORE="$SAFE_TEST_CORE" LIAR_MODE="$mode" \
+      OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$(audit_with_core "$liar" liar)" scanner-batch --evidence --state-dir "$STATE" 2>/dev/null) || ok=0
     if [[ "$mode" == honest ]]; then
       # GHSA-c-1 (both packages) and GHSA-m-2 come from the answer; only the withdrawn GHSA-w-3 is fetched
       [[ "$(log_count detail)" == 1 ]] || { printf 'honest: details fetched %s, want 1\n' "$(log_count detail)" >&2; ok=0; }
@@ -1665,7 +1699,7 @@ case_cache_without_the_argument_there_is_no_cache() {
   # a store planted where an environment variable could point the reader (SAFE_DATA_DIR, XDG_STATE_HOME, the state directory of the case)
   cache_doc >/dev/null
   : > "$OSV_LOG"
-  out=$(printf '%s' "$CACHE_REQUEST" | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_CORE_BIN="${SAFE_CORE_BIN:-}" \
+  out=$(printf '%s' "$CACHE_REQUEST" | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" \
     SAFE_DATA_DIR="$STATE" XDG_STATE_HOME="$STATE" XDG_DATA_HOME="$STATE" SAFE_STATE_DIR="$STATE" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT" scanner-batch --evidence 2>/dev/null)
   [[ "$(log_count detail)" == 3 ]] || { printf 'no argument: %s details\n' "$(log_count detail)" >&2; ok=0; }
   for other in "--state-dir" "--state-dir relative/dir" "--state-dirs $STATE"; do
@@ -1686,10 +1720,10 @@ case_cache_is_bounded_at_ten_thousand_entries() {
   local f readings now
   now=$(date +%s)
   jq -cn --argjson now "$now" '{classifier: "c", readings: [range(10000) | {id: ("GHSA-" + tostring), modified: "s", package: "p", severity: "low", withdrawn: false, fetched: $now}]}' \
-    | "$SAFE_CORE_BIN" project-advisory-put --state-dir "$STATE"
+    | "$SAFE_TEST_CORE" project-advisory-put --state-dir "$STATE"
   [[ "$(store_count)" == 10000 ]] || { fail "cache: 10,000 readings were not all stored ($(store_count))"; return; }
   jq -cn --argjson now "$now" '{classifier: "c", readings: [{id: "GHSA-extra", modified: "s", package: "p", severity: "low", withdrawn: false, fetched: $now}]}' \
-    | "$SAFE_CORE_BIN" project-advisory-put --state-dir "$STATE"
+    | "$SAFE_TEST_CORE" project-advisory-put --state-dir "$STATE"
   if [[ "$(store_count)" == 10000 ]]; then pass "cache: the 10,001st entry does not grow the store beyond its bound"; else fail "cache: the 10,001st entry does not grow the store beyond its bound ($(store_count))"; fi
 }
 
@@ -1737,7 +1771,7 @@ blocklist_both() { # <names json> → "verdict|evidence" normalised block lists 
   bt=$(jq -cn --argjson n "$names" '{packages: [$n[] | {name: ., version: "1.0.0"}]}' \
     | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT" scanner-batch 2>/dev/null) || { printf 'BATCH-EXIT-%s' "$?"; return 0; }
   ev=$(jq -cn --argjson a "$half" --argjson b "$rest" '{packages: [$a[] | {name: ., version: "1.0.0"}], blocklist_names: $b}' \
-    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 SAFE_CORE_BIN="${SAFE_CORE_BIN:-}" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT" scanner-batch --evidence 2>/dev/null) || { printf 'EVIDENCE-EXIT-%s' "$?"; return 0; }
+    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT" scanner-batch --evidence 2>/dev/null) || { printf 'EVIDENCE-EXIT-%s' "$?"; return 0; }
   printf '%s\n' "$(jq -c '[.[] | select((.description // "") | startswith("blocklisted on this host: ")) | {name: .package, reason: (.description | ltrimstr("blocklisted on this host: "))}] | sort_by(.name)' <<<"$bt")"
   printf '%s\n' "$(jq -c '.blocklist | sort_by(.name)' <<<"$ev")"
 }
@@ -1749,7 +1783,7 @@ blocklist_exits() { # <names json> → "batch=<rc>:<empty|out> evidence=<rc>:<em
     | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT" scanner-batch 2>/dev/null) || brc=$?
   printf 'batch=%s:%s ' "$brc" "$([[ -z "$out" ]] && echo empty || echo out)"
   out=$(jq -cn --argjson a "$half" --argjson b "$rest" '{packages: [$a[] | {name: ., version: "1.0.0"}], blocklist_names: $b}' \
-    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 SAFE_CORE_BIN="${SAFE_CORE_BIN:-}" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT" scanner-batch --evidence 2>/dev/null) || erc=$?
+    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT" scanner-batch --evidence 2>/dev/null) || erc=$?
   printf 'evidence=%s:%s' "$erc" "$([[ -z "$out" ]] && echo empty || echo out)"
 }
 
@@ -1769,7 +1803,7 @@ case_blocklist_read_once_agrees_with_the_per_name_reading() {
   fi
   # the document keeps the order the per-name reading produced: the names sorted as `sort -u` sorts them
   out=$(jq -cn --argjson n "$BLOCK_NAMES" '{packages: [$n[] | {name: ., version: "1.0.0"}]}' \
-    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 SAFE_CORE_BIN="${SAFE_CORE_BIN:-}" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT" scanner-batch --evidence 2>/dev/null)
+    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT" scanner-batch --evidence 2>/dev/null)
   ev_order=$(jq -r '.blocklist[].name' <<<"$out")
   expected_order=$(printf '%s\n' "$ev_order" | LC_ALL=C sort -u)
   [[ "$ev_order" == "$expected_order" ]] || { printf 'order: %s\n' "$ev_order" >&2; ok=0; }
@@ -1852,7 +1886,7 @@ case_cache_a_stamp_that_could_not_be_noted_leaves_the_cache_alone() {
   # the same warm store, the page now present with the batch's own stamp (so the cache would take the warm entry if it were consulted), and the record changed
   jq '.tokens = ["a@1.0.0"] | .pages = {"a@1.0.0": [{id: "GHSA-c-1", modified: "2026-01-01T00:00:00.000001Z"}]} | .records["GHSA-c-1"].database_specific.severity = "LOW"' "$OSV_DB" > "$OSV_DB.new" && mv "$OSV_DB.new" "$OSV_DB"
   : > "$OSV_LOG"
-  out=$(env -i PATH="$shim:$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_CORE_BIN="${SAFE_CORE_BIN:-}" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" \
+  out=$(env -i PATH="$shim:$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" \
     bash "$SAFE_AUDIT" scanner-batch --evidence --state-dir "$STATE" < "$CASE_HOME/req.json" 2>/dev/null) || ok=0
   [[ "$(log_count detail)" == 1 ]] || { printf 'the warm entry was taken (details %s)\n' "$(log_count detail)" >&2; ok=0; }
   jq -e '.identities[0].advisories[0].severity == "low"' <<<"$out" >/dev/null || { printf 'document: %s\n' "$out" >&2; ok=0; }
@@ -1981,12 +2015,12 @@ case_evidence_locals_are_never_exported_and_a_callers_export_changes_nothing() {
   local -a exported=()
   while IFS= read -r name; do [[ -z "$name" ]] || exported+=("$name="); done <<<"$names"
   exported+=(SCANNER_BATCH_PATHS= SCANNER_BATCH_BLOCK_CANDIDATES= SCANNER_BATCH_CORE_BIN=)
-  out=$(printf '%s' "$request" | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_CORE_BIN="${SAFE_CORE_BIN:-}" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" \
+  out=$(printf '%s' "$request" | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" \
     "${exported[@]}" bash "$SAFE_AUDIT" scanner-batch --evidence 2>"$CASE_HOME/exports.err") || { head -3 "$CASE_HOME/exports.err" >&2; ok=0; }
   jq -e '(.identities | length) == 5000 and ([.identities[] | .coverage] | all(. == "complete"))' <<<"$out" >/dev/null || { printf 'the reading with every local name exported by the caller did not return 5,000 complete identities\n' >&2; ok=0; }
   # the names a reviewer found (the request's and the document's variables of the first version)
   for name in input document cached_map pkgs advisories; do
-    out=$(printf '%s' "$request" | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_CORE_BIN="${SAFE_CORE_BIN:-}" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" \
+    out=$(printf '%s' "$request" | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" \
       "$name=" bash "$SAFE_AUDIT" scanner-batch --evidence 2>/dev/null) || ok=0
     jq -e '.identities | length == 5000' <<<"$out" >/dev/null || { printf 'with %s exported by the caller: not 5,000 identities\n' "$name" >&2; ok=0; }
   done
@@ -2048,6 +2082,7 @@ case_adapter_throws_on_malformed_payload
 case_adapter_rejects_malformed_advisory_elements
 case_adapter_throws_on_missing_binary
 case_adapter_times_out_hung_child
+case_adapter_unrendered_refuses
 case_adapter_rejects_partial_request_channel
 case_plain_batch_ignores_an_unrelated_blocklist_names_member
 if (( SC_OK )); then

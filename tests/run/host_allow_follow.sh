@@ -997,10 +997,10 @@ pass 'follow-signer add refuses revoked and expired primary keys at a real TTY'
 
 # Independently exercise the verification-status belt, including expired
 # signatures and adverse subkeys even when a primary itself is still usable.
-SAFE_RUN_PATH="$SAFE_RUN" STATUS_FIXTURE_DIR="$tmp" SAFE_RUN_NO_INIT=1 bash -c '
+SAFE_TEST_RUN="$SAFE_RUN" STATUS_FIXTURE_DIR="$tmp" SAFE_RUN_NO_INIT=1 bash -c '
   set -euo pipefail
   set -- version
-  source "$SAFE_RUN_PATH" >/dev/null
+  source "$SAFE_TEST_RUN" >/dev/null
   printf "[GNUPG:] VALIDSIG fixture\n" > "$STATUS_FIXTURE_DIR/status-fixture"
   if follow_signature_current "$STATUS_FIXTURE_DIR/status-fixture"; then exit 1; fi
   for adverse in REVKEYSIG EXPKEYSIG EXPSIG; do

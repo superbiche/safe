@@ -7,6 +7,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 tmp=$(mktemp -d)
 safe_test_compose_exit_trap 'rm -rf "$tmp"'
 source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/safe-core.sh"
 safe_gate_audit_available() { return 0; }
 safe_gate_audit_op() { printf install; }
 safe_gate_run_audit() { return 22; }
@@ -22,9 +23,11 @@ export ROOT tmp
 bash <<'INNER'
 source <(sed '/^argv0=/,$d' "$ROOT/bin/safe")
 source "$ROOT/lib/gate-lib.sh"
-SAFE_AUDIT_PATH="$tmp/audit"
-printf '#!/bin/sh\nexit 22\n' > "$SAFE_AUDIT_PATH"
-chmod +x "$SAFE_AUDIT_PATH"
+source "$ROOT/tests/lib/safe-core.sh"
+SAFE_TEST_AUDIT="$tmp/audit"
+printf '#!/bin/sh\nexit 22\n' > "$SAFE_TEST_AUDIT"
+chmod +x "$SAFE_TEST_AUDIT"
+safe_test_as_dispatcher "$tmp" "$SAFE_TEST_AUDIT"
 safe_install_gate_log() { :; }
 safe_gate_operator_terminal() { return 1; }
 for eco in npm python cargo go composer; do

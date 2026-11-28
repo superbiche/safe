@@ -19,6 +19,12 @@ EVIDENCE_PROGRESS_FILE=""
 SAFE_AUDIT_VERBOSE="${SAFE_AUDIT_VERBOSE:-0}"
 SAFE_AUDIT_SCAN_MODE="${SAFE_AUDIT_SCAN_MODE:-source}"
 
+# The verdict engine is the sibling of THIS script, found from its own resolved location and from nothing else (ticket 1682): no environment
+# variable and no PATH lookup names it. Also when sourced under test.
+_safe_audit_self="$(readlink -f "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" || _safe_audit_self=""
+CORE_EXE="${_safe_audit_self%/*}/safe-core"
+unset _safe_audit_self
+
 CONFIG_DIR="${SAFE_AUDIT_CONFIG_DIR:-${SAFE_CONFIG_DIR:-$HOME/.config/safe}/audit}"
 DATA_DIR="${SAFE_AUDIT_DATA_DIR:-${SAFE_DATA_DIR:-$HOME/.local/share/safe}/audit}"
 BIN_DIR="${SAFE_AUDIT_BIN_DIR:-$HOME/.local/bin}"
@@ -8691,8 +8697,7 @@ private_stores_present() {
 
 # The decision engine binary, version-pinned exactly like package-verdict.
 private_core_bin() {
-  local bin="${SAFE_CORE_BIN:-}" reported
-  [[ -n "$bin" ]] || bin="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/safe-core"
+  local bin="$CORE_EXE" reported
   [[ -x "$bin" ]] || return 1
   reported=$("$bin" --version 2>/dev/null) || return 1
   [[ "$reported" == "${SAFE_VERSION}" ]] || return 1
@@ -10391,10 +10396,7 @@ package_audit_command() {
   # verdict. install.sh rebuilds and reinstalls safe-core on every run and safe
   # doctor reports skew, so the recovery is always "rerun install.sh".
   local safe_core_bin safe_core_reported
-  safe_core_bin="${SAFE_CORE_BIN:-}"
-  if [[ -z "$safe_core_bin" ]]; then
-    safe_core_bin="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/safe-core"
-  fi
+  safe_core_bin="$CORE_EXE"
 
   local resolution_ok_json="false"
   if (( resolution_ok )); then
@@ -11241,7 +11243,7 @@ scanner_batch_result_validity() {
 # safe-core at safe's own version, see scanner_batch_core_ready.
 SCANNER_BATCH_CORE_BIN=""
 scanner_batch_core_ready() {
-  local bin="${SAFE_CORE_BIN:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/safe-core}" reported
+  local bin="$CORE_EXE" reported
   if [[ ! -x "$bin" ]]; then
     printf 'safe audit: scanner-batch: safe-core is not installed — audit-infrastructure breakage, not a package finding; rerun install.sh\n' >&2
     return 1
@@ -12649,7 +12651,7 @@ repo_audit_command() {
 # Sync/state bus and nothing is printed (docs/tools-scan.md).
 tools_scan_command() {
   local safe_core_bin safe_core_reported
-  safe_core_bin="${SAFE_CORE_BIN:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/safe-core}"
+  safe_core_bin="$CORE_EXE"
   if [[ ! -x "$safe_core_bin" ]]; then
     die "tools-scan: safe-core is not installed; rerun install.sh"
   fi

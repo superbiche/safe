@@ -45,7 +45,7 @@ run_case() {
   scratch="$(mktemp -d)"
   outdir="$(mktemp -d)"   # caller-owned output lives here, never under $TMPDIR
   count="$(
-    SAFE_AUDIT_PATH="$SAFE_AUDIT" CASE_TMP="$scratch" CASE_OUT="$outdir" CASE_BODY="$body" \
+    SAFE_TEST_AUDIT="$SAFE_AUDIT" CASE_TMP="$scratch" CASE_OUT="$outdir" CASE_BODY="$body" \
       bash -c '
         set -euo pipefail
         set -- --version
@@ -58,7 +58,7 @@ run_case() {
         export XDG_CONFIG_HOME="$CASE_OUT/home/.config"
         export XDG_DATA_HOME="$CASE_OUT/home/.local/share"
         mkdir -p "$HOME"
-        source "$SAFE_AUDIT_PATH" >/dev/null 2>&1
+        source "$SAFE_TEST_AUDIT" >/dev/null 2>&1
 
         # Stub the machine + scanner surface so the grype-health path runs
         # without a configured target or a real grype. grype "present" so the

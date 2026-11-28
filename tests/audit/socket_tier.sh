@@ -16,7 +16,6 @@ safe_test_setup_isolation || exit 1
 export SAFE_RUN_TRUST_OVERRIDE=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SAFE_AUDIT="$ROOT/bin/safe-audit"
 PASS_COUNT=0
 FAIL_COUNT=0
 
@@ -26,10 +25,12 @@ fail() { printf 'not ok - %s\n' "$*" >&2; FAIL_COUNT=$((FAIL_COUNT + 1)); }
 TEST_ROOT="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 
-# safe-audit decides via safe-core; running from the repo means there is no
-# installed sibling, so build one and point the gate at it.
+# safe-audit decides via safe-core, which it finds beside itself and nowhere else: a copy of the components is laid out with the core built from
+# the working tree beside them.
 . "$ROOT/tests/lib/safe-core.sh"
 safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core" || exit 1
+LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout")"
+SAFE_AUDIT="$LAYOUT/safe-audit"
 MOCKBIN="$TEST_ROOT/mockbin"
 mkdir -p "$MOCKBIN"
 
@@ -191,7 +192,7 @@ run_check() {
     MOCK_SOCKET_LOG="$CASE_LOG" \
     MOCK_SOCKET_MODE="$mode" \
     "${extra_env[@]}" \
-    "$SAFE_AUDIT" package-audit fixture@1.0.0 --ecosystem npm --json "$@" > "$CASE_OUT" 2> "$CASE_ERR"
+    "${CHECK_AUDIT:-$SAFE_AUDIT}" package-audit fixture@1.0.0 --ecosystem npm --json "$@" > "$CASE_OUT" 2> "$CASE_ERR"
   CHECK_RC=$?
   set -e
 }
@@ -1000,7 +1001,7 @@ derive_check 'pure per-version osv_affecting keeps its exact-version precision' 
 # evidence decode did imitate one. 30 means "no verdict could be computed".
 # ---------------------------------------------------------------------------
 prepare_case engine-missing
-run_check clean SAFE_CORE_BIN="$TEST_ROOT/definitely-not-here/safe-core"
+CHECK_AUDIT="$(SAFE_TEST_CORE= safe_test_layout "$ROOT" "$CASE/nocore")/safe-audit" run_check clean
 expect_rc 30 'a missing verdict engine is infrastructure breakage, not a BLOCK'
 if grep -q 'audit-infrastructure breakage, not a package finding' "$CASE_ERR"; then
   pass 'the missing-engine refusal names itself as breakage'
@@ -1015,7 +1016,7 @@ cat > "$CASE/stub/safe-core" <<'STUB'
 if [[ "${1:-}" == "--version" ]]; then printf '0.0.0\n'; fi
 STUB
 chmod +x "$CASE/stub/safe-core"
-run_check clean SAFE_CORE_BIN="$CASE/stub/safe-core" SAFE_VERSION=9.9.9
+CHECK_AUDIT="$(SAFE_TEST_CORE="$CASE/stub/safe-core" safe_test_layout "$ROOT" "$CASE/skewed")/safe-audit" run_check clean SAFE_VERSION=9.9.9
 expect_rc 30 'a version-skewed verdict engine is infrastructure breakage, not a BLOCK'
 if grep -q 'rerun install.sh' "$CASE_ERR"; then
   pass 'the skewed-engine refusal carries a recovery path'

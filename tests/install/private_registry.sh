@@ -37,9 +37,11 @@ export SAFE_AUDIT_DATA_DIR="$tmp/audit" SAFE_RUN_TRUST_OVERRIDE=0 SAFE_RUN_NO_IN
 export SAFE_AUDIT_AUDIT_LOG="$tmp/audit/audit-log.jsonl"
 mkdir -p "$SAFE_RUN_CONFIG_DIR" "$tmp/bin" "$tmp/fix"
 export PATH="$tmp/bin:$PATH"
-AUDIT="$ROOT/bin/safe-audit"
-RUN="$ROOT/bin/safe-run"
-CORE="$SAFE_CORE_BIN"
+# the auditor and the runner are copies laid out beside the built core: each finds its siblings from its own resolved location (ticket 1682)
+LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout")"; export LAYOUT
+AUDIT="$LAYOUT/safe-audit"
+RUN="$LAYOUT/safe-run"
+CORE="$LAYOUT/safe-core"
 
 NPM_ORIGIN="https://git.example.test:8443/api/packages/owner/npm"
 GO_ORIGIN="https://git.example.test:8443/api/packages/owner/go"
@@ -284,7 +286,7 @@ set -uo pipefail
 export SAFE_RUN_DATA_DIR="$tmp/rdata" TMPDIR="$tmp/tmpdir"
 mkdir -p "$SAFE_RUN_DATA_DIR" "$TMPDIR"
 source "$ROOT/lib/gate-lib.sh"
-SAFE_GATE_AUDIT_BIN="$ROOT/bin/safe-audit"
+SAFE_GATE_AUDIT_EXE="$LAYOUT/safe-audit"
 safe_gate_audit_available() { return 0; }
 safe_gate_operator_terminal() { return 1; }
 safe_gate_scan_project() { printf 'SCAN\n' >> "$tmp/scanned"; return 0; }
@@ -543,7 +545,7 @@ exit 18
 FA
 chmod +x "$tmp/fake-audit"
 for result in '{"gate_exit":18}' '{"gate_exit":18,"private_registry_lines":[{"package":"x@1"}]}' 'not json'; do
-  rc=0; FAKE_RESULT="$result" bash -c 'source "$ROOT/lib/gate-lib.sh"; SAFE_GATE_AUDIT_BIN="$tmp/fake-audit"; safe_gate_audit_available() { return 0; }; export SAFE_RUN_DATA_DIR="$tmp/fdata"; safe_gate_private_project go go "go build" -- build' > "$tmp/out" 2>&1 || rc=$?
+  rc=0; FAKE_RESULT="$result" bash -c 'source "$ROOT/lib/gate-lib.sh"; SAFE_GATE_AUDIT_EXE="$tmp/fake-audit"; safe_gate_audit_available() { return 0; }; export SAFE_RUN_DATA_DIR="$tmp/fdata"; safe_gate_private_project go go "go build" -- build' > "$tmp/out" 2>&1 || rc=$?
   [[ "$rc" == 100 ]] || fail "P12: the project helper accepted an allow without a complete audit line ($result): rc=$rc"
 done
 pass "round-4 P12: Go bypasses log the selected context's requirements (go.work members, GOFLAGS -modfile) or the namespace fallback line; npm first installs log theirs; an allow without a complete line refuses"
@@ -730,7 +732,7 @@ no_secret "operator commands"
 pass "private-registry add: operator terminal only, canonical origin, overlap refused, logged; list is read-only; there are no pin commands"
 
 rm -f "$tmp/npm.argv"
-rc=0; SAFE_AUDIT_BIN="$AUDIT" pty_run "$RUN" host-allow add @p/x@2.0.0 > "$tmp/out" 2>&1 || rc=$?
+rc=0; pty_run "$RUN" host-allow add @p/x@2.0.0 > "$tmp/out" 2>&1 || rc=$?
 [[ "$rc" != 0 ]] && grep -q 'trusted already' "$tmp/out" && ! jq -e '.packages["@p/x"]' "$SAFE_RUN_CONFIG_DIR/host-allow.json" >/dev/null 2>&1 \
   || fail "host-allow add of a private name: rc=$rc $(cat "$tmp/out")"
 pass "host-allow add of a private name is refused (its origin is trusted already) and never takes public integrity"

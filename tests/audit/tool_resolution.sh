@@ -65,9 +65,9 @@ resolve_in() {
   HOME="$FAKE_HOME" \
   SAFE_AUDIT_CONFIG_DIR="$config_dir" \
   SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   TOOL="$tool" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; resolve_local_tool "$TOOL"'
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; resolve_local_tool "$TOOL"'
 }
 
 write_tool_cache() {
@@ -143,8 +143,8 @@ case_detection_keeps_a_still_valid_cached_path() {
   HOME="$FAKE_HOME" \
   SAFE_AUDIT_CONFIG_DIR="$config_dir" \
   SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; detect_machine_tools local 1' >/dev/null 2>&1 || true
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; detect_machine_tools local 1' >/dev/null 2>&1 || true
   local kept
   kept="$(jq -r '.local["osv-scanner"] // ""' "$config_dir/tools.json")"
   if [[ "$kept" == "$OFFPATH_BIN/osv-scanner" ]]; then
@@ -167,8 +167,8 @@ case_detection_drops_a_cached_path_that_is_gone() {
   HOME="$FAKE_HOME" \
   SAFE_AUDIT_CONFIG_DIR="$config_dir" \
   SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; detect_machine_tools local 1' >/dev/null 2>&1 || true
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; detect_machine_tools local 1' >/dev/null 2>&1 || true
   local kept
   kept="$(jq -r '.local["osv-scanner"] // "null"' "$config_dir/tools.json")"
   if [[ "$kept" == "null" ]]; then
@@ -186,9 +186,9 @@ source_and_run() {
   HOME="$FAKE_HOME" \
   SAFE_AUDIT_CONFIG_DIR="$config_dir" \
   SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   STMT="$stmt" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; eval "$STMT"' >/dev/null 2>&1 || true
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; eval "$STMT"' >/dev/null 2>&1 || true
 }
 
 case_tool_cache_set_persists_from_an_empty_cache() {
@@ -378,8 +378,8 @@ case_cache_write_stages_beside_the_cache_not_in_tmpdir() {
   HOME="$FAKE_HOME" \
   SAFE_AUDIT_CONFIG_DIR="$config_dir" \
   SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
       tool_cache_set local "$(build_tool_entry_json /opt/osv "" "" "" "" "" "")"' \
     >/dev/null 2>&1 || true
 
@@ -417,8 +417,8 @@ case_an_unreadable_cache_refuses_as_breakage_not_missing_scanners() {
     SAFE_AUDIT_NO_INIT=1 \
     SAFE_AUDIT_CONFIG_DIR="$config_dir" \
     SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data" \
-    SAFE_AUDIT_PATH="$SAFE_AUDIT" \
-      bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null
+    SAFE_TEST_AUDIT="$SAFE_AUDIT" \
+      bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
         confirm_scan_with_missing_tools local' 2>&1)" || rc=$?
 
   if (( rc != 0 )) \
@@ -522,8 +522,8 @@ case_an_absent_tool_still_reports_as_missing() {
     SAFE_AUDIT_NO_INIT=1 \
     SAFE_AUDIT_CONFIG_DIR="$config_dir" \
     SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data" \
-    SAFE_AUDIT_PATH="$SAFE_AUDIT" \
-      bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null
+    SAFE_TEST_AUDIT="$SAFE_AUDIT" \
+      bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
         confirm_scan_with_missing_tools local' 2>&1)" || rc=$?
 
   if (( rc == 2 )) \
@@ -547,9 +547,9 @@ case_scratch_dirs_are_removed_on_success() {
   local tmpdir="$TEST_ROOT/tmp-success"
   mkdir -p "$tmpdir"
   TMPDIR="$tmpdir" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
     bash -c 'set -- --version
-      source "$SAFE_AUDIT_PATH" >/dev/null
+      source "$SAFE_TEST_AUDIT" >/dev/null
       install_process_cleanup_traps
       new_scratch_dir d; printf "x" > "$d/marker"
       new_scratch_dir e; printf "x" > "$e/marker"
@@ -569,9 +569,9 @@ case_scratch_dirs_are_removed_on_failure() {
   local tmpdir="$TEST_ROOT/tmp-failure"
   mkdir -p "$tmpdir"
   TMPDIR="$tmpdir" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
     bash -c 'set -- --version
-      source "$SAFE_AUDIT_PATH" >/dev/null
+      source "$SAFE_TEST_AUDIT" >/dev/null
       install_process_cleanup_traps
       new_scratch_dir d; printf "x" > "$d/marker"
       die "simulated failure"' >/dev/null 2>&1 || true

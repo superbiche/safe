@@ -86,30 +86,32 @@ for _ in $(seq 1 50); do [[ -s "$tmp/port" && -s "$tmp/sri" ]] && break; sleep 0
 port=$(cat "$tmp/port"); sri=$(cat "$tmp/sri")
 origin="http://127.0.0.1:${port}/npm"
 
-export HOME="$tmp/home" SAFE_CORE_BIN="$tmp/safe-core"
+# the auditor finds its core beside itself and nowhere else (ticket 1682): a copy laid out with the built core beside it
+LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout")"
+export HOME="$tmp/home"
 export SAFE_RUN_CONFIG_DIR="$HOME/.config/safe/run" SAFE_DATA_DIR="$tmp/data" SAFE_AUDIT_DATA_DIR="$tmp/data/audit"
 export npm_config_cache="$tmp/npm-cache" npm_config_update_notifier=false npm_config_registry="http://127.0.0.1:${port}/unused/"
 mkdir -p "$SAFE_RUN_CONFIG_DIR" "$tmp/bin"
 ln -s "$real_npm" "$tmp/bin/npm"
 export PATH="$tmp/bin:$PATH"
 printf '@p:registry=%s/\n' "$origin" > "$HOME/.npmrc"
-"$SAFE_CORE_BIN" private-trust registry-add --policy "$SAFE_RUN_CONFIG_DIR/private-registries.json" --id p --ecosystem npm \
+"$LAYOUT/safe-core" private-trust registry-add --policy "$SAFE_RUN_CONFIG_DIR/private-registries.json" --id p --ecosystem npm \
   --origin "$origin" --namespace '@p/*' >/dev/null || fail "registry-add"
 
 rc=0
-SAFE_AUDIT_RESULT_OUT="$tmp/result.json" "$ROOT/bin/safe-audit" package-audit @p/x@1.0.0 --ecosystem npm --gate install > "$tmp/out" 2>&1 || rc=$?
+SAFE_AUDIT_RESULT_OUT="$tmp/result.json" "$LAYOUT/safe-audit" package-audit @p/x@1.0.0 --ecosystem npm --gate install > "$tmp/out" 2>&1 || rc=$?
 [[ "$rc" == 18 ]] && jq -e --arg o "$origin" '.private_registry.audit_extra == ("registry=p origin=" + $o + " name=@p/x version=1.0.0")' "$tmp/result.json" >/dev/null \
   || fail "spec audit with real npm: rc=$rc $(cat "$tmp/out")"
 printf '@p:registry=https://registry.npmjs.org/\n' > "$tmp/elsewhere.npmrc"
 rc=0
-SAFE_AUDIT_RESULT_OUT="$tmp/result.json" "$ROOT/bin/safe-audit" package-audit @p/x@1.0.0 --ecosystem npm --gate install \
+SAFE_AUDIT_RESULT_OUT="$tmp/result.json" "$LAYOUT/safe-audit" package-audit @p/x@1.0.0 --ecosystem npm --gate install \
   --npm-userconfig "$tmp/elsewhere.npmrc" > "$tmp/out" 2>&1 || rc=$?
 [[ "$rc" == 20 ]] || fail "real npm with a userconfig mapping the scope to npmjs: rc=$rc $(cat "$tmp/out")"
 pass "the spec lane reads the real npm client's scope mapping (18 at the origin, 20 with a --userconfig mapping it elsewhere)"
 
 proj() {
   rm -f "$tmp/result.json"; rc=0
-  SAFE_AUDIT_RESULT_OUT="$tmp/result.json" "$ROOT/bin/safe-audit" private-npm-project --tool npm --class ci \
+  SAFE_AUDIT_RESULT_OUT="$tmp/result.json" "$LAYOUT/safe-audit" private-npm-project --tool npm --class ci \
     --project-dir "$tmp/proj" --gate install -- ci > "$tmp/out" 2>&1 || rc=$?
 }
 mkdir -p "$tmp/proj"

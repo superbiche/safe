@@ -13,8 +13,12 @@ Each one is a three-line shim:
 ```bash
 #!/usr/bin/env bash
 # safe-gate-wrapper v1 tool=npm
-exec safe gate npm -- "$@"
+exec /home/you/.local/bin/safe gate npm -- "$@"
 ```
+
+(The dispatcher is named by the absolute path `install.sh` wrote, never by the name `safe`
+through `PATH`: a `safe` placed ahead on `PATH` by a shell profile or a project file is not
+the gate.)
 
 The fetch-and-execute runners are not wrappers: the `npx`, `bunx` and `uvx`
 commands are symlinks to `~/.local/bin/safe-run` that `install.sh` owns (see
@@ -23,7 +27,7 @@ after one of them to `safe-run`, so a bare `bunx` through the mise shims never
 reaches the raw binary. `pnpx` is a wrapper above and `bun x` is audited by the
 `bun` wrapper. `safe doctor` reports what each runner resolves to.
 
-All routing lives in `safe gate` (`~/.config/safe/gate-lib.sh`), so upgrading
+All routing lives in `safe gate` (`gate-lib.sh`, installed beside the dispatcher), so upgrading
 safe upgrades the gate — the wrappers themselves never need rewriting.
 
 They used to be zsh functions sourced from `.zshrc`. That only gated an
@@ -559,7 +563,7 @@ operator-terminal test.
 The zsh wrappers carried inlined "degraded mode" guards for harnesses that
 snapshot interactive shell functions but strip helpers, which used to produce
 a silent 127 mid-install. Executable wrappers have no such state: a wrapper
-either exists on PATH and execs `safe gate`, or it does not exist and the tool
+either exists on PATH and execs the dispatcher, or it does not exist and the tool
 is ungated. Nothing can be half-loaded.
 
 The one comparable failure — `safe gate` unable to find its routing tables

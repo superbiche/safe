@@ -60,11 +60,21 @@ did not create (it names it and leaves it), `safe release follow` repeats the
 flag, and `uninstall.sh` removes the skill and only its own links.
 
 `--no-wrappers` installs the run and audit tools without generating the
-PATH gate wrappers. On an existing installation the gate library
-(`~/.config/safe/gate-lib.sh`) is still refreshed together with the `safe`
+PATH gate wrappers. The gate library
+(`~/.local/bin/gate-lib.sh`, beside the dispatcher) is written together with the `safe`
 binary — the dispatcher and its routing library are one upgrade unit, so
 already-installed wrappers always load the library matching the installed
 `safe`.
+
+**Upgrading from an earlier release.** The first `install.sh` run over an installation that kept the library under
+`~/.config/safe/gate-lib.sh` writes the library beside the dispatcher (before the new dispatcher), rewrites each of its
+wrappers with the absolute path of the dispatcher instead of the name `safe`, renders the Bun scanner adapter
+(`~/.config/safe/scanner.mjs`) with the absolute path of the installed auditor, and then removes the old library copy. A
+command that starts while the old files are still in place is not affected, and a wrapper that has not been rewritten yet
+(it names `safe` through `PATH`) runs the new dispatcher, which finds its library beside itself. Nothing is read from
+`~/.config/safe/gate-lib.sh` any more, so a stale copy there is inert, not authoritative. Wrappers and shells need no restart:
+a wrapper is an executable read at each call, and the retired zsh wrapper functions of releases before the PATH wrappers
+never loaded this library.
 
 ## mise Shims
 

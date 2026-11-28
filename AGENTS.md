@@ -54,8 +54,9 @@ surface's tests to Go in the same slice, AND the surface's existing bash suite
 stays registered in `tests/run-all.sh` (`SUITES`) and stays green run against
 the Go implementation until the commit that deletes the surface's bash
 implementation — only that commit may remove the suite. Live instance today:
-suites build the working-tree Go binary via `tests/lib/safe-core.sh` and point
-`SAFE_CORE_BIN` at it. Belt-not-run is red: `tests/run-all.sh` exports
+suites build the working-tree Go binary via `tests/lib/safe-core.sh` and lay it
+out beside copies of the components (`safe_test_layout`): no variable names a
+component. Belt-not-run is red: `tests/run-all.sh` exports
 `SAFE_TEST_STRICT=1`, under which a missing Go toolchain fails
 `tests/go/run.sh` instead of skipping. `tests/run-all.sh` refuses unregistered
 suites: every `tests/*/*.sh` file must appear in `SUITES` or its explicit

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Gate: safe's own components come from where the installer put them, and the environment does not choose them (ticket 1682, part A). One variable
+  used to switch the audit off: `SAFE_AUDIT_BIN=/bin/true npm install -g <blocked package>` exited 0 with no audit (so did `SAFE_AUDIT_PATH`,
+  `SAFE_GATE_AUDIT_BIN`, `SAFE_GATE_LIB` naming a file that defines the gate's entry, a directory holding a `gate-lib.sh` named by `SAFE_CONFIG_DIR`, a
+  `safe` ahead on `PATH`), and a project's own configuration (a trusted `mise` `[env]`) can carry such a variable into the shell of whoever works in the
+  repository. Now the dispatcher, the library, the auditor, the runner and the core are found from the resolved location of the program that needs
+  them (`readlink -f`), and nothing else names them: `SAFE_AUDIT_BIN`, `SAFE_AUDIT_PATH`, `SAFE_GATE_AUDIT_BIN`, `SAFE_GATE_LIB`, `SAFE_CORE_BIN` and
+  `SAFE_RUN_PATH` select nothing and are not read; no directory under `HOME` or `SAFE_CONFIG_DIR` is searched for the library; no component is looked up on
+  `PATH`. `install.sh` now lays the gate library beside the dispatcher (`~/.local/bin/gate-lib.sh`, written before the dispatcher; the copy earlier
+  releases kept under `~/.config/safe/gate-lib.sh` is removed once the new dispatcher is installed), writes the wrappers with the absolute path of the
+  dispatcher (`exec /…/bin/safe gate npm -- "$@"`, never the name `safe`; a wrapper already installed runs the new dispatcher at its next call, which finds its
+  library beside itself), and renders the Bun scanner adapter with the absolute path of the installed auditor. The gate's own state (`SAFE_GATE_*`,
+  `SAFE_REUSE_*`, `SAFE_INSTALL_*`) is assigned by the gate: what a process inherited under those names is dropped at the dispatcher's start (an inherited
+  `SAFE_REUSE_STAGING` was a path removed at exit; an empty `SAFE_GATE_AUDIT_BIN` was "no auditor installed, skipping"). A development checkout runs its own
+  `bin/safe`, which finds `lib/gate-lib.sh` and its siblings in `bin/` (the core is built there: `go build -o bin/safe-core ./cmd/safe-core`); it can no
+  longer point an installed `safe` at another auditor. The suites no longer name a component by a variable: one helper (`safe_test_layout`,
+  `tests/lib/safe-core.sh`) lays out copies of the components with the fixtures beside them; `tests/contract/gate_components.sh` holds it with a lint of the
+  four programs and one case per bypass on a real installation. The directories of configuration and stores, the deadlines and the tools looked up on
+  `PATH` are unchanged (part B of the ticket).
 - Project lane (behind `install.project_lane`): a cache of the advisory reading (ticket 1671). The reader (`safe audit scanner-batch --evidence`,
   the evidence mode only; the mode today's gate uses is unchanged) keeps the classified reading of one advisory record, per advisory, the
   modification stamp the service gave with the membership answer, and the package, in the lane's state directory (`advisory-records/`, the

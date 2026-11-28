@@ -17,6 +17,8 @@ export SAFE_RUN_TRUST_OVERRIDE=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SAFE_RUN="$ROOT/bin/safe-run"
+# shellcheck source=tests/lib/safe-core.sh
+. "$ROOT/tests/lib/safe-core.sh"
 GATE_LIB="$ROOT/lib/gate-lib.sh"
 
 pass() { printf 'ok - %s\n' "$*"; }
@@ -156,12 +158,16 @@ case "$1" in
 esac
 SH
 chmod +x "$tmp/bin/safe-audit"
+# the gate library and safe-run find the auditor beside the dispatcher (SAFE_DIR, which the dispatcher assigns from its own resolved location,
+# is what the sourced library reads; safe-run resolves its own sibling): $tmp/bin is that directory, holding the stub auditor and a copy of safe-run
+install -m 0755 "$ROOT/bin/safe-run" "$tmp/bin/safe-run"
+SAFE_RUN="$tmp/bin/safe-run"
 
 run_gate() {
   PATH="$tmp/bin:/usr/bin:/bin" \
   SAFE_RUN_CONFIG_DIR="$tmp/config" \
   SAFE_RUN_DATA_DIR="$tmp/data" \
-    bash -c "source '$GATE_LIB'; safe_gate_main npm \"\$@\"" gate "$@"
+    bash -c "SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; safe_gate_main npm \"\$@\"" gate "$@"
 }
 
 make_npm_stub 12.0.2
@@ -221,11 +227,11 @@ pass "separated --ignore-scripts false refused; narrowing bare form allowed"
 rm -f "$tmp/npm-invocation.log"
 env npm_config_dangerously_allow_all_scripts=true NPM_CONFIG_IGNORE_SCRIPTS=false \
   bash -c "PATH='$tmp/bin:/usr/bin:/bin' SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' \
-    bash -c \"source '$GATE_LIB'; safe_gate_main npm install -g left-pad@9.9.9\"" >/dev/null 2>&1 || true
+    bash -c \"SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; safe_gate_main npm install -g left-pad@9.9.9\"" >/dev/null 2>&1 || true
 grep -q '^ignore_scripts=unset$' "$tmp/npm-invocation.log" || fail "inherited NPM_CONFIG_IGNORE_SCRIPTS must be scrubbed"
 env_dump=$(env npm_config_dangerously_allow_all_scripts=true \
   bash -c "PATH='$tmp/bin:/usr/bin:/bin' SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' \
-    bash -c \"source '$GATE_LIB'; trap env EXIT; SAFE_GATE_NO_EXEC=1 safe_gate_main npm install -g left-pad@9.9.9\"" 2>/dev/null)
+    bash -c \"SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; trap env EXIT; SAFE_GATE_NO_EXEC=1 safe_gate_main npm install -g left-pad@9.9.9\"" 2>/dev/null)
 grep -q "dangerously_allow_all" <<<"$env_dump" && fail "inherited dangerously-allow-all env must be scrubbed"
 pass "inherited script-policy env scrubbed before the delegate"
 
@@ -234,7 +240,7 @@ pass "inherited script-policy env scrubbed before the delegate"
 rm -f "$tmp/npm-invocation.log"
 env 'npm_config_ignore-scripts=false' \
   bash -c "PATH='$tmp/bin:/usr/bin:/bin' SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' \
-    bash -c \"source '$GATE_LIB'; safe_gate_main npm install -g left-pad@9.9.9\"" >/dev/null 2>&1 || true
+    bash -c \"SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; safe_gate_main npm install -g left-pad@9.9.9\"" >/dev/null 2>&1 || true
 grep -q '^hyphen_ignore=0$' "$tmp/npm-invocation.log" || fail "hyphenated npm_config_ignore-scripts must be stripped at exec: $(cat "$tmp/npm-invocation.log")"
 pass "hyphenated script-policy env stripped via env -u at exec"
 
@@ -243,7 +249,7 @@ pass "hyphenated script-policy env stripped via env -u at exec"
 # mise's managed npm (delta-2 F3). Function-level probe + textual pin of
 # the parent-process call site.
 scrub_probe=$(env npm_config_dangerously_allow_all_scripts=true 'npm_config_ignore-scripts=false' \
-  bash -c "source '$GATE_LIB'
+  bash -c "SAFE_DIR='$tmp/bin'; source '$GATE_LIB'
     safe_gate_npm_scrub_script_env
     printf 'valid=%s scrub_count=%s\n' \"\${npm_config_dangerously_allow_all_scripts:-unset}\" \"\${#SAFE_GATE_ENV_SCRUB[@]}\"")
 [[ "$scrub_probe" == "valid=unset scrub_count=1" ]] || fail "parent-process scrub probe wrong: $scrub_probe"
@@ -256,9 +262,9 @@ pass "scrub runs in the process that execs mise (subshell loss closed)"
 # inner npm route on it).
 overlay_hit="npm_config_ignore-scripts $(printf 'false' | base64)"
 overlay_ok="SOME_VAR $(printf 'x' | base64)"
-bash -c "source '$GATE_LIB'; safe_gate_mise_overlay_scripts_policy '$overlay_hit' && [[ \"\$SAFE_GATE_MISE_POLICY_KEY\" == 'npm_config_ignore-scripts' ]]" || \
+bash -c "SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; safe_gate_mise_overlay_scripts_policy '$overlay_hit' && [[ \"\$SAFE_GATE_MISE_POLICY_KEY\" == 'npm_config_ignore-scripts' ]]" || \
   fail "overlay policy key not detected"
-bash -c "source '$GATE_LIB'; safe_gate_mise_overlay_scripts_policy '$overlay_ok'" && \
+bash -c "SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; safe_gate_mise_overlay_scripts_policy '$overlay_ok'" && \
   fail "benign overlay flagged"
 grep -q 'overlay sets .*overrides the operator.*script policy\|the mise \[env\] overlay sets' "$GATE_LIB" || \
   fail "overlay refusal message missing"
@@ -275,7 +281,7 @@ fi
 exit 0
 SH
 chmod +x "$tmp/bin/mise"
-mixed_probe=$(PATH="$tmp/bin:/usr/bin:/bin" bash -c "source '$GATE_LIB'
+mixed_probe=$(PATH="$tmp/bin:/usr/bin:/bin" bash -c "SAFE_DIR='$tmp/bin'; source '$GATE_LIB'
   overlay=\$(safe_gate_mise_env_overlay) || { echo collector-failed; exit 0; }
   if safe_gate_mise_overlay_scripts_policy \"\$overlay\"; then
     printf 'refused=%s\n' \"\$SAFE_GATE_MISE_POLICY_KEY\"
@@ -312,7 +318,7 @@ pass "--global=true routes as global and injects"
 
 # Separated boolean AFTER the subcommand: the npm extractor must consume
 # the value, not audit a package named "true" (delta-2 F6 sibling).
-extracted=$(bash -c "source '$GATE_LIB'; safe_gate_npm_packages install --global true opencode-ai@0.5.0" | tr '\n' ' ')
+extracted=$(bash -c "SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; safe_gate_npm_packages install --global true opencode-ai@0.5.0" | tr '\n' ' ')
 grep -q "opencode-ai@0.5.0" <<<"$extracted" || fail "extractor lost the real package: $extracted"
 grep -qw "true" <<<"$extracted" && fail "extractor emitted the boolean value as a package: $extracted"
 rm -f "$tmp/npm-invocation.log"

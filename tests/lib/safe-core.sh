@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Shared helper: build the safe-core binary that decides verdicts under test.
 #
-# safe-audit resolves safe-core as its own sibling, which only exists in an
-# installed layout. A suite that runs bin/safe-audit straight from the repo has
-# no sibling, and since a missing verdict engine fails closed, every check
-# would refuse as audit-infrastructure breakage. Such suites point
-# SAFE_CORE_BIN at a freshly built binary instead.
+# safe-audit (and the dispatcher, and safe-run) resolve safe-core as their own
+# sibling, found from their own resolved location and from nothing else
+# (ticket 1682: no environment variable names a component). A suite therefore
+# lays out a COPY of the components with the built core beside them
+# (safe_test_layout) and runs those copies; a fixture (a stub auditor, a
+# stand-in core) is placed beside them by overwriting the file there. There is
+# no variable and no switch: nothing an installed gate can reach.
 #
 # The binary is built from the working tree, not reused from an install, so a
 # suite always exercises the decision layer it ships with rather than whatever
@@ -15,7 +17,7 @@
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/real-tool.sh"
 
 # safe_core_test_prepare <repo-root> <output-path>
-# Exports SAFE_CORE_BIN on success. Returns non-zero if Go is unavailable or
+# Exports SAFE_TEST_CORE on success. Returns non-zero if Go is unavailable or
 # the build fails; callers decide whether that is a skip or a hard failure.
 # The build calls the real go toolchain directly, never safe's own gate
 # wrapper — the belt is harness, not a package install to audit (real-tool.sh).
@@ -38,6 +40,44 @@ safe_core_test_prepare() {
     return 1
   fi
 
-  export SAFE_CORE_BIN="$out"
+  SAFE_TEST_CORE="$out"
+  export SAFE_TEST_CORE
   return 0
+}
+
+# safe_test_layout <repo-root> <dir>
+# Lays out an installed-shaped copy of safe in <dir>: the dispatcher, safe-run,
+# safe-audit, the gate library beside them (as install.sh writes it) and the
+# core built by safe_core_test_prepare (when it was built). Copies, never
+# links: a component finds its siblings from its own RESOLVED location, so a
+# link would resolve back into the checkout. Prints <dir>.
+safe_test_layout() {
+  local root="$1" dir="$2"
+  mkdir -p "$dir" || return 1
+  install -m 0755 "$root/bin/safe" "$dir/safe" || return 1
+  install -m 0755 "$root/bin/safe-run" "$dir/safe-run" || return 1
+  install -m 0755 "$root/bin/safe-audit" "$dir/safe-audit" || return 1
+  install -m 0644 "$root/lib/gate-lib.sh" "$dir/gate-lib.sh" || return 1
+  if [[ -n "${SAFE_TEST_CORE:-}" && -x "${SAFE_TEST_CORE}" ]]; then
+    install -m 0755 "$SAFE_TEST_CORE" "$dir/safe-core" || return 1
+  fi
+  printf '%s\n' "$dir"
+}
+
+# safe_test_as_dispatcher <dir> <audit stub> [<run stub>]
+# For a suite that SOURCES the dispatcher's definitions (`source <(sed '/^argv0=/,$d' bin/safe)`) and the gate library into its own shell: the
+# sourced code takes its siblings from the directory the dispatcher was run from. The dispatcher assigns that directory (SAFE_DIR) and the
+# components under it from its own resolved location; a sourced copy has no location of its own, so the suite assigns the same variables
+# here, over <dir>, where <audit stub> (and <run stub>) are linked as `safe-audit` and `safe-run`. White-box: nothing the environment holds
+# is read, and nothing an installed gate can reach.
+safe_test_as_dispatcher() {
+  local dir="$1"
+  mkdir -p "$dir" || return 1
+  [[ "$2" -ef "$dir/safe-audit" ]] || ln -sf "$2" "$dir/safe-audit" || return 1
+  [[ -z "${3:-}" || "$3" -ef "$dir/safe-run" ]] || ln -sf "$3" "$dir/safe-run" || return 1
+  SAFE_DIR="$dir"
+  AUDIT_EXE="$dir/safe-audit"
+  RUN_EXE="$dir/safe-run"
+  CORE_EXE="$dir/safe-core"
+  export SAFE_DIR
 }

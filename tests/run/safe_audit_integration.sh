@@ -14,6 +14,8 @@ export SAFE_RUN_TRUST_OVERRIDE=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SAFE_RUN="$ROOT/bin/safe-run"
+# shellcheck source=tests/lib/safe-core.sh
+. "$ROOT/tests/lib/safe-core.sh"
 
 pass() { printf 'ok - %s\n' "$*"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
@@ -75,6 +77,11 @@ fi
 exit 0
 SH
 chmod +x "$mockbin/safe-audit"
+# safe-run finds its auditor beside itself and nowhere else (ticket 1682): a copy of safe-run is laid out with the mock auditor beside it, and
+# every fixture below runs that copy.
+LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout")"
+install -m 0755 "$mockbin/safe-audit" "$LAYOUT/safe-audit"
+SAFE_RUN="$LAYOUT/safe-run"
 # Shadow any real safe-audit on PATH for every fixture in this file, including
 # the bare `bash -c` cases that do not set PATH themselves.
 export PATH="$mockbin:$PATH"
@@ -84,11 +91,10 @@ run_fixture() {
   SAFE_RUN_CONFIG_DIR="$tmp/config-$verdict" \
   SAFE_RUN_DATA_DIR="$tmp/data-$verdict" \
   SAFE_AUDIT_DATA_DIR="$tmp/audit-data-$verdict" \
-  SAFE_AUDIT_BIN="safe-audit" \
   SAFE_AUDIT_VERDICT="$verdict" \
   SAFE_AUDIT_CALL_LOG="$tmp/audit-calls-$verdict.log" \
   HOST_RUNNER_CALL_LOG="$tmp/host-runner-$verdict.log" \
-  SAFE_RUN_PATH="$SAFE_RUN" \
+  SAFE_TEST_RUN="$SAFE_RUN" \
   PATH="$mockbin:$PATH" \
     bash -c "$script" safe-run
 }
@@ -100,7 +106,7 @@ run_fixture() {
 SAFE_AUDIT_PROBE_LOG="$tmp/probe-SANDBOXKNOWN.log" \
 run_fixture SANDBOXKNOWN '
   set -- version
-  source "$SAFE_RUN_PATH" >/dev/null
+  source "$SAFE_TEST_RUN" >/dev/null
   ensure_dirs
   RUNNER_KIND=npm
   PKG_NAME=knownpkg
@@ -117,7 +123,7 @@ pass "sandbox-known package runs in sandbox with sbom audit, no preflight"
 
 run_fixture GO '
   set -- version
-  source "$SAFE_RUN_PATH" >/dev/null
+  source "$SAFE_TEST_RUN" >/dev/null
   ensure_dirs
   RUNNER_KIND=npm
   PKG_NAME=hostpkg
@@ -138,10 +144,10 @@ pass "host-allow JSONL logging"
 
 SAFE_RUN_CONFIG_DIR="$tmp/config-update-latest" \
 SAFE_RUN_DATA_DIR="$tmp/data-update-latest" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
   bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     tmpfile=$(mktemp)
     jq --arg p hostpkg --arg v 2.0.0 ".packages[\$p] = {version:\$v, reason:\"fixture\", ecosystem:\"npm\"}" "$HOST_ALLOW_FILE" > "$tmpfile"
@@ -158,11 +164,11 @@ pass "host-allow update rejects latest before mutation"
 
 SAFE_RUN_CONFIG_DIR="$tmp/config-add-no-reason" \
 SAFE_RUN_DATA_DIR="$tmp/data-add-no-reason" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
 ERR_FILE="$tmp/add-no-reason.err" \
   bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     registry_integrity_npm() { printf "sha512-fixture"; }
     require_operator_tty() { :; }
@@ -182,11 +188,11 @@ SAFE_RUN_CONFIG_DIR="$tmp/config-add-reason-equals" \
 SAFE_RUN_DATA_DIR="$tmp/data-add-reason-equals" \
 SAFE_AUDIT_VERDICT=GO \
 SAFE_AUDIT_CALL_LOG="$tmp/audit-calls-add-reason-equals.log" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
 PATH="$mockbin:$PATH" \
   bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     registry_integrity_npm() { printf "sha512-fixture"; }
     require_operator_tty() { :; }
@@ -200,12 +206,12 @@ SAFE_RUN_CONFIG_DIR="$tmp/config-add-non-tty" \
 SAFE_RUN_DATA_DIR="$tmp/data-add-non-tty" \
 SAFE_AUDIT_VERDICT=GO \
 SAFE_AUDIT_CALL_LOG="$tmp/audit-calls-add-non-tty.log" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
 ERR_FILE="$tmp/add-non-tty.err" \
 PATH="$mockbin:$PATH" \
   bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     set +e
     ( cmd_host_allow_add hostpkg@2.0.0 ) >/dev/null 2>"$ERR_FILE"
@@ -240,10 +246,10 @@ pass "invalid package name refuses with BLOCKED contract and exit 103"
 
 SAFE_RUN_CONFIG_DIR="$tmp/config-update-no-reason" \
 SAFE_RUN_DATA_DIR="$tmp/data-update-no-reason" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
   bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     registry_integrity_npm() { printf "sha512-fixture"; }
     tmpfile=$(mktemp)
@@ -258,10 +264,10 @@ pass "host-allow update needs no reason and strips a legacy one on rewrite"
 
 SAFE_RUN_CONFIG_DIR="$tmp/config-update-reason" \
 SAFE_RUN_DATA_DIR="$tmp/data-update-reason" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
   bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     registry_integrity_npm() { printf "sha512-fixture"; }
     tmpfile=$(mktemp)
@@ -291,10 +297,10 @@ PATH="$mockbin:$PATH" \
 SAFE_RUN_CONFIG_DIR="$tmp/config-podman-nontty" \
 SAFE_RUN_DATA_DIR="$tmp/data-podman-nontty" \
 PODMAN_CALL_LOG="$podman_log" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
   bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     RUNNER_KIND=npm
     PKG_NAME=podpkg
@@ -310,10 +316,10 @@ PATH="$mockbin:$PATH" \
 SAFE_RUN_CONFIG_DIR="$tmp/config-podman-relaxed" \
 SAFE_RUN_DATA_DIR="$tmp/data-podman-relaxed" \
 PODMAN_CALL_LOG="$podman_log" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
   bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     RUNNER_KIND=npm
     ALLOW_WRITE=1
@@ -329,10 +335,10 @@ PATH="$mockbin:$PATH" \
 SAFE_RUN_CONFIG_DIR="$tmp/config-podman-tty" \
 SAFE_RUN_DATA_DIR="$tmp/data-podman-tty" \
 PODMAN_CALL_LOG="$podman_log" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
   bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     is_tty() { return 0; }
     ensure_dirs
     RUNNER_KIND=npm
@@ -352,11 +358,11 @@ PATH="$mockbin:$PATH" \
 SAFE_RUN_CONFIG_DIR="$tmp/config-secret-nontty" \
 SAFE_RUN_DATA_DIR="$tmp/data-secret-nontty" \
 PODMAN_CALL_LOG="$podman_log" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
   bash -c '
     cd "'"$secret_dir"'"
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     RUNNER_KIND=npm
     run_sandbox secretpkg 1.0.0
@@ -700,7 +706,7 @@ pass "steering cannot reach the strict --no-install path either"
 # stubbed to record that execution was reached. FORCE=1 sets --force.
 preflight_fixture='
   set -- version
-  source "$SAFE_RUN_PATH" >/dev/null
+  source "$SAFE_TEST_RUN" >/dev/null
   ensure_dirs
   is_tty() { return 0; }
   RUNNER_KIND=npm
@@ -717,7 +723,7 @@ preflight_fixture='
 # A: BLOCK verdict refuses with exit 104 before the sandbox (the falsifier).
 set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-pf-block" SAFE_RUN_DATA_DIR="$tmp/data-pf-block" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
 SAFE_AUDIT_PROBE_RC=20 SAFE_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
 SAFE_AUDIT_PROBE_LOG="$tmp/pf-block-probe.log" \
 PREFLIGHT_RAN_LOG="$tmp/pf-block-ran.log" \
@@ -733,7 +739,7 @@ pass "unknown-package BLOCK verdict refuses with exit 104 before sandboxing"
 # B: --force (operator TTY) overrides the BLOCK into the sandbox, logged.
 set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-pf-force" SAFE_RUN_DATA_DIR="$tmp/data-pf-force" \
-SAFE_RUN_PATH="$SAFE_RUN" FORCE=1 \
+SAFE_TEST_RUN="$SAFE_RUN" FORCE=1 \
 SAFE_AUDIT_PROBE_RC=20 SAFE_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
 SAFE_AUDIT_PROBE_LOG="$tmp/pf-force-probe.log" \
 PREFLIGHT_RAN_LOG="$tmp/pf-force-ran.log" \
@@ -748,7 +754,7 @@ pass "--force overrides a BLOCK verdict into the sandbox (TTY, logged)"
 # C: WARN with a real package finding warns and continues into the sandbox.
 set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-pf-warn" SAFE_RUN_DATA_DIR="$tmp/data-pf-warn" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
 SAFE_AUDIT_PROBE_RC=10 SAFE_AUDIT_PROBE_JSON='{"verdict":"WARN","warn_causes":["malware"]}' \
 PREFLIGHT_RAN_LOG="$tmp/pf-warn-ran.log" \
   bash -c "$preflight_fixture" safe-run >/dev/null 2>&1
@@ -762,7 +768,7 @@ pass "unknown-package WARN warns and continues into the sandbox"
 # D: infra-only WARN is audit breakage, not a package finding -> inconclusive.
 set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-pf-infra" SAFE_RUN_DATA_DIR="$tmp/data-pf-infra" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
 SAFE_AUDIT_PROBE_RC=10 SAFE_AUDIT_PROBE_JSON='{"verdict":"WARN","warn_causes":["socket_unavailable"]}' \
 PREFLIGHT_RAN_LOG="$tmp/pf-infra-ran.log" \
   bash -c "$preflight_fixture" safe-run >/dev/null 2>&1
@@ -776,7 +782,7 @@ pass "unknown-package infra-only WARN degrades to inconclusive, never blocks"
 # E: clean GO continues and is logged as GO.
 set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-pf-go" SAFE_RUN_DATA_DIR="$tmp/data-pf-go" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
 PREFLIGHT_RAN_LOG="$tmp/pf-go-ran.log" \
   bash -c "$preflight_fixture" safe-run >/dev/null 2>&1
 rc=$?
@@ -786,11 +792,11 @@ set -e
 grep -q 'PREFLIGHT | interactive | GO' "$tmp/data-pf-go/audit.log" || fail "GO preflight not logged"
 pass "unknown-package clean GO continues into the sandbox"
 
-# F: no installed safe-audit -> degrade honestly (warn + continue), no verdict.
+# F: no installed safe-audit -> degrade honestly (warn + continue), no verdict. A safe-run with NO auditor beside it (and the mock one on PATH).
+mkdir -p "$tmp/lonely"; install -m 0755 "$ROOT/bin/safe-run" "$tmp/lonely/safe-run"
 set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-pf-missing" SAFE_RUN_DATA_DIR="$tmp/data-pf-missing" \
-SAFE_RUN_PATH="$SAFE_RUN" \
-SAFE_AUDIT_BIN="/nonexistent/safe-audit-absent" \
+SAFE_TEST_RUN="$tmp/lonely/safe-run" \
 SAFE_AUDIT_PROBE_LOG="$tmp/pf-missing-probe.log" \
 PREFLIGHT_RAN_LOG="$tmp/pf-missing-ran.log" \
   bash -c "$preflight_fixture" safe-run >/dev/null 2>&1
@@ -806,12 +812,12 @@ pass "no installed safe-audit degrades honestly (no verdict, continue)"
 # 102 and runs NO audit — the hottest refusal lane pays no preflight cost.
 set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-pf-nontty" SAFE_RUN_DATA_DIR="$tmp/data-pf-nontty" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
 SAFE_AUDIT_PROBE_LOG="$tmp/pf-nontty-probe.log" \
 PREFLIGHT_RAN_LOG="$tmp/pf-nontty-ran.log" \
   bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     RUNNER_KIND=npm
     PKG_NAME=freshpkg
@@ -832,13 +838,13 @@ pass "non-TTY unknown refuses with exit 102 and runs no audit preflight"
 # I: BLOCK verdict aborts the grant on a non-TTY confirmation; nothing written.
 set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-grant-block" SAFE_RUN_DATA_DIR="$tmp/data-grant-block" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
 SAFE_AUDIT_PROBE_RC=20 SAFE_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
 SAFE_AUDIT_PROBE_LOG="$tmp/grant-block-probe.log" \
 ERR_FILE="$tmp/grant-block.err" \
   bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     registry_integrity_npm() { printf "sha512-fixture"; }
     require_operator_tty() { :; }
@@ -858,11 +864,11 @@ pass "host-allow add re-audits; a BLOCK verdict aborts the grant (non-TTY)"
 
 # J: a clean GO proceeds and the grant lane did audit (probe invoked).
 SAFE_RUN_CONFIG_DIR="$tmp/config-grant-go" SAFE_RUN_DATA_DIR="$tmp/data-grant-go" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
 SAFE_AUDIT_PROBE_LOG="$tmp/grant-go-probe.log" \
   bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     registry_integrity_npm() { printf "sha512-fixture"; }
     require_operator_tty() { :; }
@@ -880,11 +886,11 @@ accept_block_run() { # <label> <probe-rc> <probe-json> <typed> <spec>
   local label="$1"
   mkdir -p "$tmp/config-ab-$label"
   printf '%s\n' "$4" | SAFE_RUN_CONFIG_DIR="$tmp/config-ab-$label" SAFE_RUN_DATA_DIR="$tmp/data-ab-$label" \
-    SAFE_RUN_PATH="$SAFE_RUN" SAFE_AUDIT_PROBE_RC="$2" SAFE_AUDIT_PROBE_JSON="$3" \
+    SAFE_TEST_RUN="$SAFE_RUN" SAFE_AUDIT_PROBE_RC="$2" SAFE_AUDIT_PROBE_JSON="$3" \
     AB_SPEC="$5" \
     env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE python3 -c 'import pty,sys,os; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' bash -c '
       set -- version
-      source "$SAFE_RUN_PATH" >/dev/null
+      source "$SAFE_TEST_RUN" >/dev/null
       ensure_dirs
       registry_integrity_npm() { printf "sha512-fixture"; }
       cmd_host_allow_add "$AB_SPEC" --accept-block
@@ -912,11 +918,11 @@ pass "host-allow add --accept-block records only a typed, advisory-only, exact-v
 # A grant must not be recorded when the exact registry version cannot be
 # confirmed. This is the same fail-closed existence check import/follow use.
 SAFE_RUN_CONFIG_DIR="$tmp/config-grant-unknown-add" SAFE_RUN_DATA_DIR="$tmp/data-grant-unknown-add" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
 ERR_FILE="$tmp/grant-unknown-add.err" \
   bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     registry_integrity_npm() { return 1; }
     require_operator_tty() { :; }
@@ -932,11 +938,11 @@ ERR_FILE="$tmp/grant-unknown-add.err" \
 pass "host-allow add refuses an unverified exact registry version"
 
 SAFE_RUN_CONFIG_DIR="$tmp/config-grant-unknown-update" SAFE_RUN_DATA_DIR="$tmp/data-grant-unknown-update" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
 ERR_FILE="$tmp/grant-unknown-update.err" \
   bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     printf '"'"'{"packages":{"known-pkg":{"version":"1.0.0","reason":"old","ecosystem":"npm"}}}'"'"' > "$HOST_ALLOW_FILE"
     registry_integrity_npm() { return 1; }
@@ -954,11 +960,11 @@ pass "host-allow update refuses an unverified exact registry version"
 
 # L: infra-only WARN never blocks a grant (audit breakage != package finding).
 SAFE_RUN_CONFIG_DIR="$tmp/config-grant-infra" SAFE_RUN_DATA_DIR="$tmp/data-grant-infra" \
-SAFE_RUN_PATH="$SAFE_RUN" \
+SAFE_TEST_RUN="$SAFE_RUN" \
 SAFE_AUDIT_PROBE_RC=10 SAFE_AUDIT_PROBE_JSON='{"verdict":"WARN","warn_causes":["osv_unavailable"]}' \
   bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     registry_integrity_npm() { printf "sha512-fixture"; }
     require_operator_tty() { :; }
@@ -975,13 +981,13 @@ pass "host-allow add: infra-only WARN degrades, grant proceeds"
 # is exactly what masked this).
 CFG_FP="$tmp/config-force-persist"; DATA_FP="$tmp/data-force-persist"
 set +e
-SAFE_RUN_CONFIG_DIR="$CFG_FP" SAFE_RUN_DATA_DIR="$DATA_FP" SAFE_RUN_PATH="$SAFE_RUN" \
-SAFE_AUDIT_BIN=safe-audit FORCE=1 \
+SAFE_RUN_CONFIG_DIR="$CFG_FP" SAFE_RUN_DATA_DIR="$DATA_FP" SAFE_TEST_RUN="$SAFE_RUN" \
+FORCE=1 \
 SAFE_AUDIT_PROBE_RC=20 SAFE_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
 PREFLIGHT_RAN_LOG="$tmp/fp1-ran.log" \
   bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     is_tty() { return 0; }
     RUNNER_KIND=npm; PKG_NAME=freshpkg; PKG_VERSION=9.9.9; PKG_VERSION_USER_SPECIFIED=1
@@ -997,12 +1003,11 @@ set -e
   || fail "forced BLOCK persisted the blocked package as sandbox-known (F1)"
 # Second dispatch: non-TTY, no force -> the package is still unknown -> refuse 102.
 set +e
-SAFE_RUN_CONFIG_DIR="$CFG_FP" SAFE_RUN_DATA_DIR="$DATA_FP" SAFE_RUN_PATH="$SAFE_RUN" \
-SAFE_AUDIT_BIN=safe-audit \
+SAFE_RUN_CONFIG_DIR="$CFG_FP" SAFE_RUN_DATA_DIR="$DATA_FP" SAFE_TEST_RUN="$SAFE_RUN" \
 PREFLIGHT_RAN_LOG="$tmp/fp2-ran.log" \
   bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     RUNNER_KIND=npm; PKG_NAME=freshpkg; PKG_VERSION=9.9.9; PKG_VERSION_USER_SPECIFIED=1
     run_sandbox_with_audit_log() { printf ran >> "$PREFLIGHT_RAN_LOG"; return 0; }
@@ -1018,7 +1023,7 @@ pass "forced BLOCK runs once but is never persisted as sandbox-known (F1)"
 # beside it, never a PATH-shadowed decoy. Driven via `host-allow review` (a
 # read-only, non-TTY-OK path that runs the same host-side probe), so no pty is
 # needed. safe-run is copied next to a recording sibling; a decoy is first on
-# PATH; SAFE_AUDIT_BIN is left unset so the executed-mode resolution runs.
+# PATH.
 fake="$tmp/fake-install"; decoy="$tmp/decoy-bin"
 mkdir -p "$fake" "$decoy"
 command cp "$SAFE_RUN" "$fake/safe-run"
@@ -1040,7 +1045,7 @@ cat > "$CFG_F2/host-allow.json" <<'JSON'
 {"packages":{"probepkg":{"version":"1.0.0","ecosystem":"npm","added":"2026-01-01","reason":"x","sha":"sha512-x"}}}
 JSON
 set +e
-env -u SAFE_AUDIT_BIN \
+env \
 SAFE_RUN_CONFIG_DIR="$CFG_F2" SAFE_RUN_DATA_DIR="$tmp/data-f2" SAFE_AUDIT_DATA_DIR="$tmp/adata-f2" \
 SIBLING_LOG="$tmp/f2-sibling.log" DECOY_LOG="$tmp/f2-decoy.log" \
 PATH="$decoy:/usr/bin:/bin" \
@@ -1055,13 +1060,12 @@ pass "executed safe-run binds its preflight probe to the sibling safe-audit, not
 # audit did not actually clear the package.
 CFG_F3="$tmp/config-f3"
 set +e
-SAFE_RUN_CONFIG_DIR="$CFG_F3" SAFE_RUN_DATA_DIR="$tmp/data-f3" SAFE_RUN_PATH="$SAFE_RUN" \
-SAFE_AUDIT_BIN=safe-audit \
+SAFE_RUN_CONFIG_DIR="$CFG_F3" SAFE_RUN_DATA_DIR="$tmp/data-f3" SAFE_TEST_RUN="$SAFE_RUN" \
 SAFE_AUDIT_PROBE_RC=0 SAFE_AUDIT_PROBE_JSON='{}' \
 ERR_FILE="$tmp/f3.err" \
   bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     registry_integrity_npm() { printf "sha512-fixture"; }
     require_operator_tty() { :; }
@@ -1077,12 +1081,11 @@ pass "grant-time rc-0 without a corroborating GO degrades honestly (warns, proce
 # F4: a bun (bunx) preflight passes --installer bun so safe-audit models bun's
 # resolution, not npm's. Bun still maps to the npm ECOSYSTEM.
 set +e
-SAFE_RUN_CONFIG_DIR="$tmp/config-f4" SAFE_RUN_DATA_DIR="$tmp/data-f4" SAFE_RUN_PATH="$SAFE_RUN" \
-SAFE_AUDIT_BIN=safe-audit \
+SAFE_RUN_CONFIG_DIR="$tmp/config-f4" SAFE_RUN_DATA_DIR="$tmp/data-f4" SAFE_TEST_RUN="$SAFE_RUN" \
 SAFE_AUDIT_PROBE_LOG="$tmp/f4-probe.log" \
   bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     is_tty() { return 0; }
     RUNNER_KIND=bun; PKG_NAME=bunpkg; PKG_VERSION=1.0.0; PKG_VERSION_USER_SPECIFIED=1

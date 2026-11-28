@@ -23,21 +23,15 @@ BLOCKED_FILE="$CONFIG_DIR/blocked.json"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 AUDIT_LOG="$DATA_DIR/audit.log"
 SEED_DIR="${SAFE_RUN_SEED_DIR:-}"
-# Bind to the safe-audit installed BESIDE this script, not whatever PATH
-# resolves — a PATH-shadowed safe-audit must not be able to author a preflight
-# verdict (round-1 F2). Only when executed as a program (production: the `safe`
-# dispatcher, or the npx/bunx/uvx symlinks) and the sibling is present; every
-# other case (explicit override, sourced under test, odd BASH_SOURCE, missing
-# sibling) falls back to today's bare-PATH `safe-audit`. The dispatcher pins the
-# same sibling via SAFE_AUDIT_PATH and now passes it in as a belt.
-if [[ -z "${SAFE_AUDIT_BIN:-}" && -n "${BASH_SOURCE[0]:-}" && "${BASH_SOURCE[0]:-}" == "${0:-}" ]]; then
-  _safe_run_self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)" || _safe_run_self_dir=""
-  if [[ -n "$_safe_run_self_dir" && -x "$_safe_run_self_dir/safe-audit" ]]; then
-    SAFE_AUDIT_BIN="$_safe_run_self_dir/safe-audit"
-  fi
-  unset _safe_run_self_dir
-fi
-SAFE_AUDIT_BIN="${SAFE_AUDIT_BIN:-safe-audit}"
+# The auditor and the core are the siblings of THIS script, found from its own
+# resolved location and from nothing else (ticket 1682): no environment
+# variable and no PATH lookup names them, so a PATH-shadowed or caller-named
+# safe-audit can never author a preflight verdict. Also when sourced under test.
+_safe_run_self="$(readlink -f "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" || _safe_run_self=""
+SAFE_RUN_SELF_DIR="${_safe_run_self%/*}"
+unset _safe_run_self
+AUDIT_EXE="$SAFE_RUN_SELF_DIR/safe-audit"
+CORE_EXE="$SAFE_RUN_SELF_DIR/safe-core"
 SAFE_AUDIT_DATA_DIR="${SAFE_AUDIT_DATA_DIR:-${SAFE_DATA_DIR:-$HOME/.local/share/safe}/audit}"
 SAFE_AUDIT_HOST_ALLOW_LOG="$SAFE_AUDIT_DATA_DIR/host-allow-log.jsonl"
 # The host-allow review digest. Config root rather than data because it is an
@@ -1246,10 +1240,10 @@ _safe_audit_run_json() {
   local extra=()
   [[ -n "$installer" ]] && extra=(--installer "$installer")
   if [[ -n "$leash" ]] && command -v timeout >/dev/null 2>&1; then
-    SAFE_AUDIT_NO_INIT=1 timeout "$leash" "$SAFE_AUDIT_BIN" package-audit "$spec" \
+    SAFE_AUDIT_NO_INIT=1 timeout "$leash" "$AUDIT_EXE" package-audit "$spec" \
       --ecosystem "$ecosystem" ${extra[@]+"${extra[@]}"} --json </dev/null 2>/dev/null
   else
-    SAFE_AUDIT_NO_INIT=1 "$SAFE_AUDIT_BIN" package-audit "$spec" \
+    SAFE_AUDIT_NO_INIT=1 "$AUDIT_EXE" package-audit "$spec" \
       --ecosystem "$ecosystem" ${extra[@]+"${extra[@]}"} --json </dev/null 2>/dev/null
   fi
 }
@@ -1296,7 +1290,7 @@ unknown_preflight_audit() {
   ecosystem=$(runner_kind_to_ecosystem "$RUNNER_KIND")
 
   # No installed safe-audit -> no verdict to be had. Degrade honestly.
-  if ! command -v "$SAFE_AUDIT_BIN" >/dev/null 2>&1; then
+  if [[ ! -x "$AUDIT_EXE" ]]; then
     warn "audit preflight unavailable (safe-audit not found); continuing with sandbox policy"
     audit_log "$runner_label" "$pkgver" "PREFLIGHT" "$(context_label)" "UNAVAILABLE" "reason=no_safe_audit"
     return 0
@@ -1382,7 +1376,7 @@ host_allow_preflight_audit() {
     py|python|uv|pipx) audit_eco="python" ;;
     npm|bun)           audit_eco="npm" ;;
   esac
-  command -v "$SAFE_AUDIT_BIN" >/dev/null 2>&1 || {
+  [[ -x "$AUDIT_EXE" ]] || {
     warn "audit preflight unavailable (safe-audit not found) before ${action} ${pkgver}"
     return 0
   }
@@ -1749,7 +1743,7 @@ host_allow_accept_block() {
     py|python|uv|pipx) audit_eco="python" ;;
     npm|bun)           audit_eco="npm" ;;
   esac
-  command -v "$SAFE_AUDIT_BIN" >/dev/null 2>&1 \
+  [[ -x "$AUDIT_EXE" ]] \
     || die "--accept-block needs safe audit to name the advisories it accepts (safe-audit not found)"
   out=$(_safe_audit_run_json "$pkgver" "$audit_eco" "${SAFE_RUN_PREFLIGHT_TIMEOUT:-90}") || rc=$?
   if [[ "$rc" != "20" ]] || ! jq -e '.verdict == "BLOCK"' <<<"$out" >/dev/null 2>&1; then
@@ -2943,10 +2937,7 @@ cmd_host_allow_follow() (
 # ---------------------------------------------------------------------------
 
 private_core_path() {
-  local bin="${SAFE_CORE_BIN:-}"
-  if [[ -z "$bin" ]]; then
-    bin="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/safe-core"
-  fi
+  local bin="$CORE_EXE"
   [[ -x "$bin" ]] || die "safe-core is missing (expected beside safe-run); rerun install.sh"
   printf '%s' "$bin"
 }

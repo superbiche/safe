@@ -195,7 +195,7 @@ pass "bin/safe grant capability: npm/python yes; cargo/go no"
 
 # F1(bin/safe): grant refuses cargo — no safe-run call, single-prefixed message
 : >"$ARGV_LOG"
-out="$(bash -c "$SRC; SAFE_RUN_PATH='$fake_run'; safe_install_warn_grant_host_allow 'cargo-watch@8.5.3' cargo" 2>&1)"
+out="$(bash -c "$SRC; RUN_EXE='$fake_run'; safe_install_warn_grant_host_allow 'cargo-watch@8.5.3' cargo" 2>&1)"
 [[ ! -s "$ARGV_LOG" ]] || fail "F1(bin/safe): safe-run called for cargo: $(cat "$ARGV_LOG")"
 grep -q "^safe: install proceeded; host-allow records standing grants only for npm and python" <<<"$out" \
   || fail "F1/F2(bin/safe): wrong cargo message: $out"
@@ -204,7 +204,7 @@ pass "F1(bin/safe): grant refuses cargo, no safe-run call, single prefix"
 
 # F1(bin/safe): npm grant builds host-allow add <pkg>, no --ecosystem
 : >"$ARGV_LOG"
-out="$(bash -c "$SRC; SAFE_RUN_PATH='$fake_run'; safe_install_warn_grant_host_allow 'left-pad@1.3.0' npm" 2>&1)"
+out="$(bash -c "$SRC; RUN_EXE='$fake_run'; safe_install_warn_grant_host_allow 'left-pad@1.3.0' npm" 2>&1)"
 grep -qx "host-allow add left-pad@1.3.0" "$ARGV_LOG" || fail "F1(bin/safe npm): wrong argv: $(cat "$ARGV_LOG")"
 grep -q -- "--ecosystem" "$ARGV_LOG" && fail "F1(bin/safe npm): must not pass --ecosystem"
 grep -q "^safe: recorded a host-allow grant for left-pad@1.3.0" <<<"$out" || fail "F2(bin/safe): success msg not single-prefixed: $out"
@@ -213,7 +213,7 @@ pass "bin/safe grant(npm): correct argv + single-prefixed success message"
 
 # F1(bin/safe): python grant appends --ecosystem python
 : >"$ARGV_LOG"
-bash -c "$SRC; SAFE_RUN_PATH='$fake_run'; safe_install_warn_grant_host_allow 'cowsay==6.1' python" >/dev/null 2>&1
+bash -c "$SRC; RUN_EXE='$fake_run'; safe_install_warn_grant_host_allow 'cowsay==6.1' python" >/dev/null 2>&1
 grep -qx "host-allow add cowsay==6.1 --ecosystem python" "$ARGV_LOG" \
   || fail "F1(bin/safe python): expected --ecosystem python: $(cat "$ARGV_LOG")"
 pass "bin/safe grant(python): appends --ecosystem python"
@@ -279,7 +279,7 @@ case "\$1" in
 esac
 STUB
 chmod +x "$tmp/audit-stub"
-SAFE_GATE_AUDIT_BIN="$tmp/audit-stub"
+SAFE_GATE_AUDIT_EXE="$tmp/audit-stub"
 safe_gate_run_audit() {
   printf '{"gate_exit":10,"ecosystem":"npm","package":"pkg","resolved_versions":["1.0.0"],"warn_causes":["socket_low_score"]}\n' > "${SAFE_AUDIT_RESULT_OUT:-/dev/null}"
   return 10

@@ -104,12 +104,12 @@ printf '{"packages":{"trust-pkg":{"version":"1.0.0","sha":"a","ecosystem":"npm",
 
 read_fixture='
   set -- version
-  source "$SAFE_RUN_PATH" >/dev/null
+  source "$SAFE_TEST_RUN" >/dev/null
   PKG_VERSION_USER_SPECIFIED=1
   if in_host_allow trust-pkg 1.0.0; then echo GRANTED; else echo DECLINED; fi
 '
 read_probe() {
-  HOME="$H" SAFE_RUN_DATA_DIR="$tmp/data" SAFE_RUN_NO_INIT=1 SAFE_RUN_PATH="$SAFE_RUN" \
+  HOME="$H" SAFE_RUN_DATA_DIR="$tmp/data" SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="$SAFE_RUN" \
   "$@" bash -c "$read_fixture" safe-run 2>"$tmp/read.err"
 }
 
@@ -134,11 +134,11 @@ printf '{"packages":{}}\n' > "$REDIR/blocked.json"
 
 blocked_fixture='
   set -- version
-  source "$SAFE_RUN_PATH" >/dev/null
+  source "$SAFE_TEST_RUN" >/dev/null
   if in_blocked malice-pkg; then echo BLOCKED; else echo CLEAR; fi
 '
 blocked_probe() {
-  HOME="$H" SAFE_RUN_DATA_DIR="$tmp/data" SAFE_RUN_NO_INIT=1 SAFE_RUN_PATH="$SAFE_RUN" \
+  HOME="$H" SAFE_RUN_DATA_DIR="$tmp/data" SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="$SAFE_RUN" \
   "$@" bash -c "$blocked_fixture" safe-run 2>/dev/null
 }
 
@@ -296,12 +296,12 @@ printf 'this is not valid json\n' > "$CANON/blocked.json"
 printf '{"packages":{}}\n' > "$REDIR/blocked.json"
 n2_run_fixture='
   set -- version
-  source "$SAFE_RUN_PATH" >/dev/null
+  source "$SAFE_TEST_RUN" >/dev/null
   in_blocked anything-pkg; echo "RET=$?"
 '
 set +e
 n2_out=$(HOME="$H" SAFE_RUN_CONFIG_DIR="$REDIR" SAFE_RUN_DATA_DIR="$tmp/data" SAFE_RUN_NO_INIT=1 \
-  SAFE_RUN_PATH="$SAFE_RUN" SAFE_RUN_TRUST_OVERRIDE=1 \
+  SAFE_TEST_RUN="$SAFE_RUN" SAFE_RUN_TRUST_OVERRIDE=1 \
   bash -c "$n2_run_fixture" safe-run 2>"$tmp/n2.err"); n2_rc=$?
 set -e
 [[ "$n2_rc" -eq 100 ]] \
@@ -340,7 +340,7 @@ if [[ "$EUID" -ne 0 ]]; then
   printf '{"packages":{}}\n' > "$CANON/blocked.json"; chmod 000 "$CANON/blocked.json"
   set +e
   n2u_out=$(HOME="$H" SAFE_RUN_CONFIG_DIR="$REDIR" SAFE_RUN_DATA_DIR="$tmp/data" SAFE_RUN_NO_INIT=1 \
-    SAFE_RUN_PATH="$SAFE_RUN" SAFE_RUN_TRUST_OVERRIDE=1 \
+    SAFE_TEST_RUN="$SAFE_RUN" SAFE_RUN_TRUST_OVERRIDE=1 \
     bash -c "$n2_run_fixture" safe-run 2>"$tmp/n2u.err"); n2u_rc=$?
   set -e
   chmod 644 "$CANON/blocked.json"
@@ -387,11 +387,11 @@ printf '{"packages":{"@evil/*":{"reason":"scope-bad","added":"2026-08-27"}}}\n' 
 printf '{"packages":{}}\n' > "$REDIR/blocked.json"
 scope_fixture='
   set -- version
-  source "$SAFE_RUN_PATH" >/dev/null
+  source "$SAFE_TEST_RUN" >/dev/null
   if in_blocked @evil/somepkg; then echo BLOCKED; else echo CLEAR; fi
 '
 scope_out=$(HOME="$H" SAFE_RUN_CONFIG_DIR="$REDIR" SAFE_RUN_DATA_DIR="$tmp/data" \
-  SAFE_RUN_NO_INIT=1 SAFE_RUN_PATH="$SAFE_RUN" \
+  SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="$SAFE_RUN" \
   bash -c "$scope_fixture" safe-run 2>/dev/null)
 [[ "$scope_out" == "BLOCKED" ]] \
   || fail "a canonical @scope/* wildcard block must union into a redirected root (got $scope_out)"

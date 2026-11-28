@@ -24,20 +24,20 @@ fail() { printf 'FAIL - %s\n' "$1"; FAIL=$((FAIL + 1)); }
 # PATH walk or marker logic in the test.
 classify() {
   local tool="$1"
-  SAFE_RUN_NO_INIT=1 SAFE_RUN_PATH="$SAFE_RUN" bash -c '
+  SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="$SAFE_RUN" bash -c '
     tool="$1"
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     safe_run_find_gate_bound_target "$tool"
   ' safe-run "$tool"
 }
 
 classify_with_path() {
   local search_path="$1" tool="$2"
-  PATH="$search_path" SAFE_RUN_NO_INIT=1 SAFE_RUN_PATH="$SAFE_RUN" bash -c '
+  PATH="$search_path" SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="$SAFE_RUN" bash -c '
     tool="$1"
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     safe_run_find_gate_bound_target "$tool"
   ' safe-run "$tool"
 }

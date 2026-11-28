@@ -8,6 +8,8 @@ site/
 dist/
 # `go build ./cmd/safe-core` from the repository root leaves the binary here; install.sh builds its own
 /safe-core
+# a development checkout runs its own bin/safe, which finds its siblings: the core built beside them (`go build -o bin/safe-core ./cmd/safe-core`)
+/bin/safe-core
 PROGRESS.md
 inbox/private/
 inbox/tmp/

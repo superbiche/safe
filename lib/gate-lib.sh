@@ -52,6 +52,8 @@ SAFE_GATE_PYTHON_ISOLATED=0
 SAFE_GATE_UV_CONFIG_FILE=0
 SAFE_GATE_PRIVATE_PY_ALLOWED=0
 SAFE_GATE_ENV_SCRUB=()
+# The auditor of this gate: assigned here whatever the process inherited, and again by safe_gate_audit_available (ticket 1682).
+SAFE_GATE_AUDIT_EXE=""
 # Requirement/constraint files named on a pip install command, threaded to
 # the project scan's pip-audit lane (any basename — inbox 2026-10-11).
 SAFE_GATE_SCAN_PIP_REQUIREMENTS=()
@@ -305,26 +307,19 @@ safe_gate_exec_real() {
 # Audit invocation
 # ---------------------------------------------------------------------------
 
+# The auditor is the sibling of the dispatcher that loaded this library (SAFE_DIR is assigned by bin/safe from its own resolved location,
+# never read from the caller), and nothing else: no environment variable and no PATH lookup names it (ticket 1682). Prints it, or fails
+# when it is not an executable file.
 safe_gate_resolve_audit_bin() {
-  if [[ -n "${SAFE_AUDIT_BIN:-}" && -x "${SAFE_AUDIT_BIN}" ]]; then
-    printf '%s\n' "${SAFE_AUDIT_BIN}"
-    return 0
-  fi
-  if [[ -n "${SAFE_AUDIT_PATH:-}" && -x "${SAFE_AUDIT_PATH}" ]]; then
-    printf '%s\n' "${SAFE_AUDIT_PATH}"
-    return 0
-  fi
-  local found
-  found="$(command -v safe-audit 2>/dev/null || true)"
-  [[ -n "$found" ]] || return 1
-  printf '%s\n' "$found"
+  local exe="${SAFE_DIR:-}/safe-audit"
+  [[ -n "${SAFE_DIR:-}" && -f "${exe}" && -x "${exe}" ]] || return 1
+  printf '%s\n' "${exe}"
 }
 
+# Assigned on every call, whatever the process inherited: an inherited value is never a result (an empty one is not "no auditor").
 safe_gate_audit_available() {
-  if [[ -z "${SAFE_GATE_AUDIT_BIN+x}" ]]; then
-    SAFE_GATE_AUDIT_BIN="$(safe_gate_resolve_audit_bin)"
-  fi
-  [[ -n "${SAFE_GATE_AUDIT_BIN}" ]]
+  SAFE_GATE_AUDIT_EXE="$(safe_gate_resolve_audit_bin)" || SAFE_GATE_AUDIT_EXE=""
+  [[ -n "${SAFE_GATE_AUDIT_EXE}" ]]
 }
 
 # Timeout values are accepted only in 1..99999 seconds. Unbounded digit-only
@@ -432,14 +427,14 @@ safe_gate_run_audit() {
         SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT="${fresh_socket_budget}" \
         SAFE_AUDIT_ARTIFACT_LOCKFILE="${artifact_lockfile}" \
         timeout --kill-after=2s "$audit_leash" \
-        "${SAFE_GATE_AUDIT_BIN}" package-audit "$@" "${extra[@]}" 2>&3
+        "${SAFE_GATE_AUDIT_EXE}" package-audit "$@" "${extra[@]}" 2>&3
       rc=$?
     } 3>&2 2>/dev/null
   else
     SAFE_AUDIT_SOCKET_TIMEOUT="${socket_budget}" \
       SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT="${fresh_socket_budget}" \
       SAFE_AUDIT_ARTIFACT_LOCKFILE="${artifact_lockfile}" \
-      "${SAFE_GATE_AUDIT_BIN}" package-audit "$@" "${extra[@]}"
+      "${SAFE_GATE_AUDIT_EXE}" package-audit "$@" "${extra[@]}"
     rc=$?
   fi
   return "$rc"
@@ -2067,7 +2062,7 @@ safe_gate_known_matches() {
   [[ -n "${SAFE_GATE_NPM_USERCONFIG:-}" ]] && es_args+=(--npm-userconfig "${SAFE_GATE_NPM_USERCONFIG}")
   [[ -n "${SAFE_GATE_NPM_GLOBALCONFIG:-}" ]] && es_args+=(--npm-globalconfig "${SAFE_GATE_NPM_GLOBALCONFIG}")
   local current_source
-  if ! current_source="$("${SAFE_GATE_AUDIT_BIN}" effective-sources "${es_args[@]}" 2>/dev/null)" \
+  if ! current_source="$("${SAFE_GATE_AUDIT_EXE}" effective-sources "${es_args[@]}" 2>/dev/null)" \
      || [[ -z "${current_source}" ]]; then
     safe_gate_err "safe gate: effective-sources unavailable — stale-evidence reuse disabled, run safe doctor"
     return 1
@@ -2255,7 +2250,7 @@ safe_gate_npm_scripts_env() {
     [[ -n "${SAFE_GATE_PROJECT_DIR:-}" ]] && es_args+=(--project-dir "${SAFE_GATE_PROJECT_DIR}")
     [[ -n "${SAFE_GATE_NPM_USERCONFIG:-}" ]] && es_args+=(--npm-userconfig "${SAFE_GATE_NPM_USERCONFIG}")
     [[ -n "${SAFE_GATE_NPM_GLOBALCONFIG:-}" ]] && es_args+=(--npm-globalconfig "${SAFE_GATE_NPM_GLOBALCONFIG}")
-    if current_source="$("${SAFE_GATE_AUDIT_BIN}" effective-sources "${es_args[@]}" 2>/dev/null)" \
+    if current_source="$("${SAFE_GATE_AUDIT_EXE}" effective-sources "${es_args[@]}" 2>/dev/null)" \
       && [[ "${current_source}" == "implicit-default" ]]; then
       verified+=("${granted_spec}")
     else
@@ -2379,7 +2374,7 @@ safe_gate_scan_project() {
     # "clean". The operator still gets the scan's report to weigh; a session
     # with no operator has nothing to decide from, so the scan is not run.
     if safe_gate_operator_terminal; then
-      "${SAFE_GATE_AUDIT_BIN}" repo-audit . --deps-only --allow-missing-tools ${scan_req_args[@]+"${scan_req_args[@]}"} 2>&1 || true
+      "${SAFE_GATE_AUDIT_EXE}" repo-audit . --deps-only --allow-missing-tools ${scan_req_args[@]+"${scan_req_args[@]}"} 2>&1 || true
     fi
     safe_gate_scan_no_verdict "cannot allocate a scan result file (TMPDIR and ${fallback_dir} both unwritable)"
     return $?
@@ -2390,7 +2385,7 @@ safe_gate_scan_project() {
   # replay — a bare `npm ci` in an unchanged tree costs a cache hit, not a
   # full scanner run. --allow-missing-tools keeps an uninstalled ecosystem
   # auditor from aborting the scan: it comes back as reported-but-not-run.
-  scan_output="$("${SAFE_GATE_AUDIT_BIN}" repo-audit . --deps-only --allow-missing-tools \
+  scan_output="$("${SAFE_GATE_AUDIT_EXE}" repo-audit . --deps-only --allow-missing-tools \
     ${scan_req_args[@]+"${scan_req_args[@]}"} \
     --result-out "${result_file}" 2>&1)"
   scan_status=$?
@@ -3164,7 +3159,7 @@ safe_gate_lockdiff_scan_project() {
 
   (
     cd -- "${project_dir}" || exit 125
-    "${SAFE_GATE_AUDIT_BIN}" repo-audit . --deps-only --allow-missing-tools \
+    "${SAFE_GATE_AUDIT_EXE}" repo-audit . --deps-only --allow-missing-tools \
       --result-out "${result_file}"
   ) >"${scan_log}" 2>&1 || scan_status=$?
 
@@ -4669,7 +4664,7 @@ safe_gate_project_lane_config_diff() {
 # --- Socket evidence of the lane (the reader's evidence-only mode) -------------------------------------------------------
 #
 # The two evidence calls use safe's own components: the auditor beside the dispatcher, running with the core installed
-# beside it (the one the lane verified, whatever SAFE_CORE_BIN the caller's environment holds; the auditor takes its
+# beside it (the one the lane verified; the auditor finds it itself, from its own location; the auditor takes its
 # Socket tool from the operator's tool configuration, never from PATH), a closed stdin, and a deadline.
 #
 # One bounded call. $1 audit, $2 core, $3 request file, $4 output file, $5 deadline in seconds, $6 the lane's scratch
@@ -4685,7 +4680,7 @@ safe_gate_project_lane_socket_call() {
   [[ -z "${progress}" ]] || progress_args=(--evidence-progress "${progress}")
   socket_budget="$(safe_gate_socket_budget)"
   fresh_budget="$(safe_gate_socket_fresh_scan_budget)"
-  TMPDIR="${call_dir}" SAFE_CORE_BIN="${core}" SAFE_AUDIT_SOCKET_TIMEOUT="${socket_budget}" SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT="${fresh_budget}" \
+  TMPDIR="${call_dir}" SAFE_AUDIT_SOCKET_TIMEOUT="${socket_budget}" SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT="${fresh_budget}" \
     timeout --kill-after=2s "${deadline}" "${audit}" package-audit --ecosystem npm --evidence-only "${progress_args[@]}" <"${request}" >"${out}" 2>/dev/null || rc=$?
   rm -rf -- "${call_dir}"
   return "${rc}"
@@ -4988,7 +4983,7 @@ safe_gate_project_lane_audit_identity() {
   while IFS= read -r word; do [[ -z "${word}" ]] || envs+=("${word}"); done < <(safe_gate_project_lane_store_env)
   socket_budget="$(safe_gate_socket_budget)"; fresh_budget="$(safe_gate_socket_fresh_scan_budget)"
   leash="$(safe_gate_audit_leash_seconds "${socket_budget}" "${fresh_budget}")"
-  env -u SAFE_AUDIT_SOCKET_CONSENT -u SAFE_AUDIT_RESULT_OUT -u SAFE_AUDIT_ARTIFACT_LOCKFILE "${envs[@]}" TMPDIR="${call_dir}" SAFE_CORE_BIN="${core}" \
+  env -u SAFE_AUDIT_SOCKET_CONSENT -u SAFE_AUDIT_RESULT_OUT -u SAFE_AUDIT_ARTIFACT_LOCKFILE "${envs[@]}" TMPDIR="${call_dir}" \
     SAFE_AUDIT_SOCKET_TIMEOUT="${socket_budget}" SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT="${fresh_budget}" \
     timeout --kill-after=2s "${leash}" "${audit}" package-audit "${spec}" --ecosystem npm --gate install --op install \
     </dev/null >/dev/null 2>"${errfile}" || rc=$?
@@ -5139,14 +5134,12 @@ safe_gate_project_lane_as_operator() {
   runner="$(dirname -- "${audit}")/safe-run"
   (
     while IFS= read -r word; do [[ -z "${word}" ]] || export "${word}"; done < <(safe_gate_project_lane_store_env)
-    SAFE_GATE_AUDIT_BIN="${audit}"
-    SAFE_AUDIT_BIN="${audit}"
-    SAFE_RUN_BIN="${runner}"
-    # the verdict engine of the auditor inside safe-run is the one this lane verified, never one the environment names; the
-    # runner never initialises a missing store from a seed directory the caller names
-    SAFE_CORE_BIN="${safe_core}"
-    export SAFE_GATE_AUDIT_BIN SAFE_AUDIT_BIN SAFE_RUN_BIN SAFE_CORE_BIN
-    unset SAFE_RUN_PATH SAFE_AUDIT_PATH SAFE_AUDIT_SOCKET_CONSENT SAFE_RUN_SEED_DIR
+    # the writers run with the auditor and the runner given here (in the lane, the siblings of the dispatcher: the same files the resolvers
+    # would name); their children find their own siblings from their own resolved location, and nothing of the environment names any of
+    # them. The runner never initialises a missing store from a seed directory the caller names.
+    safe_gate_resolve_audit_bin() { printf '%s\n' "${audit}"; }
+    safe_gate_resolve_run_bin() { printf '%s\n' "${runner}"; }
+    unset SAFE_AUDIT_SOCKET_CONSENT SAFE_RUN_SEED_DIR
     "$@"
   )
 }
@@ -6833,8 +6826,8 @@ safe_gate_project_lane_run() {
   else
     dest+=("--min-release-age-exclude=")
   fi
-  # The advisory reader is the one installed beside safe's own dispatcher, like safe-core: never one the caller names
-  # (SAFE_AUDIT_BIN, SAFE_AUDIT_PATH) or one found on PATH, because what a security-fix waiver rests on is its evidence.
+  # The advisory reader is the one installed beside safe's own dispatcher, like safe-core: never one the environment
+  # or PATH names, because what a security-fix waiver rests on is its evidence.
   lane_audit="${SAFE_DIR}/safe-audit"
   if [[ ! -x "${lane_audit}" ]]; then
     safe_gate_project_lane_refuse 102 "${verb}" "the advisory reader is unavailable (audit-infrastructure breakage, not a package finding)" "rerun install.sh"
@@ -7287,9 +7280,8 @@ safe_gate_project_lane_run() {
   SAFE_GATE_LANE_PHASE=judging
   evidence_read_at="${SECONDS}"
   local evidence_why=""
-  # the reader is bound to the core this lane verified (as the Socket call is): the cache it keeps answers through that core, never one the
-  # caller's environment names
-  SAFE_CORE_BIN="${safe_core}" "${lane_audit}" scanner-batch --evidence --state-dir "${state_dir}" <<<"${request}" >"${evidence}" 2>"${scratch}/evidence.err" || rc=$?
+  # the reader finds its own core, the sibling of the auditor this lane runs (the one it verified): nothing of the caller's environment names it
+  "${lane_audit}" scanner-batch --evidence --state-dir "${state_dir}" <<<"${request}" >"${evidence}" 2>"${scratch}/evidence.err" || rc=$?
   if (( rc != 0 )); then
     evidence_why="the advisory reader exited ${rc}"
   elif ! jq -e '.schema_version == 1 and (.identities | type == "array") and (.blocklist | type == "array")' "${evidence}" >/dev/null 2>&1; then
@@ -8090,20 +8082,11 @@ safe_gate_confirm_warn() {
   esac
 }
 
-# Resolve safe-run for the [a] grant sub-call, mirroring safe_gate_resolve_audit_bin.
+# Resolve safe-run for the [a] grant sub-call: the sibling of the dispatcher, as for the auditor, and nothing else.
 safe_gate_resolve_run_bin() {
-  if [[ -n "${SAFE_RUN_BIN:-}" && -x "${SAFE_RUN_BIN}" ]]; then
-    printf '%s\n' "${SAFE_RUN_BIN}"
-    return 0
-  fi
-  if [[ -n "${SAFE_RUN_PATH:-}" && -x "${SAFE_RUN_PATH}" ]]; then
-    printf '%s\n' "${SAFE_RUN_PATH}"
-    return 0
-  fi
-  local found
-  found="$(command -v safe-run 2>/dev/null || true)"
-  [[ -n "$found" ]] || return 1
-  printf '%s\n' "$found"
+  local exe="${SAFE_DIR:-}/safe-run"
+  [[ -n "${SAFE_DIR:-}" && -f "${exe}" && -x "${exe}" ]] || return 1
+  printf '%s\n' "${exe}"
 }
 
 # The operator chose [a]: also record a standing host-allow grant so agents can
@@ -8444,12 +8427,12 @@ safe_gate_mark_installed() {
   [[ -n "${sel_globalconfig}" ]] && es_args+=(--npm-globalconfig "${sel_globalconfig}")
   local source_id
   source_id=$(jq -r '.source_identity // empty' "$result_out" 2>/dev/null) || source_id=""
-  if [[ -z "$source_id" ]] && ! source_id="$("${SAFE_GATE_AUDIT_BIN}" effective-sources "${es_args[@]}" 2>/dev/null)" \
+  if [[ -z "$source_id" ]] && ! source_id="$("${SAFE_GATE_AUDIT_EXE}" effective-sources "${es_args[@]}" 2>/dev/null)" \
      || [[ -z "${source_id}" ]]; then
     safe_gate_err "safe: could not record the confirmed install of ${package} for fleet follow (no source identity); the install proceeds"
     return 0
   fi
-  "${SAFE_GATE_AUDIT_BIN}" record-installed --result "${result_out}" \
+  "${SAFE_GATE_AUDIT_EXE}" record-installed --result "${result_out}" \
     --verdict "${verdict}" --source-id "${source_id}" 2>/dev/null \
     || safe_gate_err "safe: could not record the confirmed install of ${package} for fleet follow; the install proceeds"
   return 0
@@ -10659,7 +10642,7 @@ safe_gate_private_project() {
   (( any_store )) || return 0
   safe_gate_audit_available || return 0
   result_out="$(mktemp "${TMPDIR:-/tmp}/safe-gate-result.XXXXXX")" || result_out=""
-  SAFE_AUDIT_RESULT_OUT="${result_out}" "${SAFE_GATE_AUDIT_BIN}" "private-${kind}" --gate install "$@"
+  SAFE_AUDIT_RESULT_OUT="${result_out}" "${SAFE_GATE_AUDIT_EXE}" "private-${kind}" --gate install "$@"
   rc=$?
   case "${rc}" in
     0) ;;
