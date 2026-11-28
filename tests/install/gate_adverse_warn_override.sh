@@ -122,6 +122,22 @@ safe_gate_audit_op()          { printf 'install'; }
 safe_gate_host_allow_matches(){ return 1; }
 safe_gate_audit_log()         { printf '%s\n' "$3" >>"$LOGF"; }
 
+# --- the runner is the sibling of the dispatcher and nothing else (ticket 1682, part A) -----------------------------------------------------------
+# The REAL resolvers, the route that calls the runner (the standing-grant sub-call of the override), no terminal: the sibling runner is missing and a
+# planted safe-run (and safe-audit) is first on PATH. The planted one never runs, and the route ends as it does with no runner: it says so and fails soft.
+planted="$tmp/planted"; mkdir -p "$planted" "$tmp/disp-empty"
+for name in safe-run safe-audit; do
+  printf '#!/usr/bin/env bash\nprintf "%%s ran\\n" %q >> %q\nexit 0\n' "$name" "$tmp/planted-ran" > "$planted/$name"; chmod +x "$planted/$name"
+done
+: > "$tmp/planted-ran"
+ARG_ERR="$(SAFE_DIR="$tmp/disp-empty" PATH="$planted:$PATH" safe_gate_warn_grant_host_allow "left-pad@1.3.0" npm 2>&1 >/dev/null; true)"
+grep -q "safe-run was not found" <<<"$ARG_ERR" || fail "no sibling runner: the route did not end as it does without a runner: $ARG_ERR"
+[[ ! -s "$tmp/planted-ran" ]] || fail "no sibling runner: a planted safe-run first on PATH ran: $(cat "$tmp/planted-ran")"
+pass "no safe-run beside the dispatcher: a planted safe-run first on PATH never runs and the grant route reports the missing runner"
+if SAFE_DIR="$tmp/disp-empty" PATH="$planted:$PATH" safe_gate_resolve_audit_bin >/dev/null; then fail "no sibling auditor: a safe-audit first on PATH was taken for it"; fi
+[[ ! -s "$tmp/planted-ran" ]] || fail "no sibling auditor: a planted safe-audit ran"
+pass "no safe-audit beside the dispatcher: a planted safe-audit first on PATH is not taken for it and never runs"
+
 ARGV_LOG="$tmp/argv.txt"
 fake_run="$tmp/fake-safe-run"
 cat >"$fake_run" <<FAKE

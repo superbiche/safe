@@ -49,3 +49,13 @@ real_tool() {
   done
   return 1
 }
+
+# real_tool_from_caller <name> — like real_tool, but searches the PATH the suite was STARTED with (SAFE_TEST_ORIGINAL_PATH, kept by the isolation
+# setup before it narrows PATH), for a tool the hermetic PATH does not hold (node: the adapter's host). Never a gate wrapper.
+real_tool_from_caller() {
+  local saved="$PATH" rc=0
+  PATH="${SAFE_TEST_ORIGINAL_PATH:-$PATH}"
+  real_tool "$1" || rc=$?
+  PATH="$saved"
+  return "$rc"
+}

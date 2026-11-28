@@ -692,7 +692,14 @@ STUB
 
 # --- cases: scanner.mjs adapter ----------------------------------------------
 
-node_bin() { command -v node 2>/dev/null; }
+# shellcheck source=tests/lib/real-tool.sh
+. "$ROOT/tests/lib/real-tool.sh"
+# node is found as Go is: the real one, from the PATH the suite was started with (the hermetic PATH holds none). Under SAFE_TEST_STRICT=1 (exported by
+# tests/run-all.sh) a missing node FAILS the adapter cases instead of passing them: they hold nothing without it.
+node_bin() { real_tool node 2>/dev/null || real_tool_from_caller node 2>/dev/null; }
+node_missing() { # <label>
+  if [[ "${SAFE_TEST_STRICT:-}" == "1" ]]; then fail "$1: node is not available and SAFE_TEST_STRICT=1 (the adapter cases must run)"; else pass "$1 (SKIPPED: node not available)"; fi
+}
 
 # The adapter names its auditor by an absolute path that install.sh writes into it (no environment variable, no PATH): a copy rendered the same
 # way, naming <exe>, is what each case runs. (An adapter that was never rendered refuses: case_adapter_unrendered_refuses.)
@@ -716,7 +723,7 @@ DRIVER
 }
 
 case_adapter_maps_advisories() {
-  local node; node=$(node_bin) || { pass "adapter mapping (SKIPPED: node not available)"; return; }
+  local node; node=$(node_bin) || { node_missing "adapter mapping"; return; }
   adapter_driver
   cat > "$MOCKBIN/safe-audit-stub" <<'STUB'
 #!/usr/bin/env bash
@@ -736,7 +743,7 @@ STUB
 }
 
 case_adapter_throws_on_nonzero_exit() {
-  local node; node=$(node_bin) || { pass "adapter fail-closed (SKIPPED: node not available)"; return; }
+  local node; node=$(node_bin) || { node_missing "adapter fail-closed"; return; }
   adapter_driver
   cat > "$MOCKBIN/safe-audit-stub" <<'STUB'
 #!/usr/bin/env bash
@@ -756,7 +763,7 @@ STUB
 }
 
 case_adapter_throws_on_malformed_payload() {
-  local node; node=$(node_bin) || { pass "adapter malformed payload (SKIPPED: node not available)"; return; }
+  local node; node=$(node_bin) || { node_missing "adapter malformed payload"; return; }
   adapter_driver
   cat > "$MOCKBIN/safe-audit-stub" <<'STUB'
 #!/usr/bin/env bash
@@ -775,7 +782,7 @@ STUB
 }
 
 case_adapter_rejects_malformed_advisory_elements() {
-  local node; node=$(node_bin) || { pass "adapter element shape (SKIPPED: node not available)"; return; }
+  local node; node=$(node_bin) || { node_missing "adapter element shape"; return; }
   adapter_driver
   local shape out rc ok=1
   for shape in '{}' '[42]' '[{"level":"fatal"}]'; do
@@ -800,7 +807,7 @@ STUB
 }
 
 case_adapter_throws_on_missing_binary() {
-  local node; node=$(node_bin) || { pass "adapter ENOENT (SKIPPED: node not available)"; return; }
+  local node; node=$(node_bin) || { node_missing "adapter ENOENT"; return; }
   adapter_driver
   local out rc=0
   out=$(adapter_run "$TEST_ROOT/does-not-exist" "$node" "$TEST_ROOT/driver.mjs" 2>&1) || rc=$?
@@ -813,7 +820,7 @@ case_adapter_throws_on_missing_binary() {
 }
 
 case_adapter_unrendered_refuses() {
-  local node; node=$(node_bin) || { pass "unrendered adapter (SKIPPED: node not available)"; return; }
+  local node; node=$(node_bin) || { node_missing "unrendered adapter"; return; }
   cat > "$TEST_ROOT/driver-unrendered.mjs" <<DRIVER
 import { scanner } from "$ROOT/share/scanner.mjs";
 try {
@@ -833,7 +840,7 @@ DRIVER
 }
 
 case_adapter_times_out_hung_child() {
-  local node; node=$(node_bin) || { pass "adapter timeout (SKIPPED: node not available)"; return; }
+  local node; node=$(node_bin) || { node_missing "adapter timeout"; return; }
   adapter_driver
   cat > "$MOCKBIN/safe-audit-stub" <<'STUB'
 #!/usr/bin/env bash
@@ -855,7 +862,7 @@ case_adapter_rejects_partial_request_channel() {
   # PR#64 review F5: a child that stops reading stdin (EPIPE) and still
   # exits 0 with valid output must REJECT — the package list may not have
   # arrived in full, so its "clean" answer covers an unknown subset.
-  local node; node=$(node_bin) || { pass "adapter EPIPE (SKIPPED: node not available)"; return; }
+  local node; node=$(node_bin) || { node_missing "adapter EPIPE"; return; }
   cat > "$TEST_ROOT/driver-big.mjs" <<DRIVER
 import { scanner } from "$TEST_ROOT/scanner.mjs";
 const packages = Array.from({ length: 4000 }, (_, i) => ({

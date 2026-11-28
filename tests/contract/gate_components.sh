@@ -30,6 +30,7 @@ safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 
 SIX='SAFE_AUDIT_BIN|SAFE_AUDIT_PATH|SAFE_GATE_AUDIT_BIN|SAFE_GATE_LIB|SAFE_CORE_BIN|SAFE_RUN_PATH'
 PROGRAMS=(bin/safe lib/gate-lib.sh bin/safe-audit bin/safe-run)
+LINTED=("${PROGRAMS[@]}" share/scanner.mjs)   # the adapter is code the host runs: it names its auditor by the path install.sh rendered into it
 
 # ---- 1. the lint ----------------------------------------------------------------------------------------------------------------------------
 # lint_names <file>: prints each place the file names one of the six (a read, an assignment, a comment: none is allowed to remain).
@@ -39,10 +40,12 @@ lint_names() { grep -nE "\\b(${SIX})\\b" "$1" || true; }
 # state variables (SAFE_GATE_AUDIT_EXE: assigned from the dispatcher's location; SAFE_GATE_LANE_CORE: the lane's own state, assigned by the lane before the scan reads it;
 # both are in the reset list below, so what a process inherited under those names is dropped at start).
 SELECTOR_OK='SAFE_AUDIT_BIN_DIR|SAFE_AUDIT_SETUP_VALIDATE_PATH|SAFE_GATE_AUDIT_EXE|SAFE_GATE_LANE_CORE|SAFE_CONFIG_ROOT|SAFE_BIN_ROOT'
+# The spellings of a read: $NAME, ${NAME…}, ${!NAME} (indirect), printenv NAME, [[ -v NAME ]], and the adapter's process.env.NAME / process.env["NAME"].
 lint_selectors() {
-  grep -noE '\$\{?SAFE_[A-Z0-9_]*(_BIN|_PATH|_LIB|_EXE|_CORE)\b' "$1" | sed -E 's/^([0-9]+):\$\{?/\1:/' | grep -vE ":(${SELECTOR_OK})\$" || true
+  grep -noE '(\$\{?!?|printenv[[:space:]]+|-v[[:space:]]+|process\.env\.|process\.env\[["'"'"'])SAFE_[A-Z0-9_]*(_BIN|_PATH|_LIB|_EXE|_CORE)\b' "$1" \
+    | sed -E 's/^([0-9]+):.*(SAFE_[A-Z0-9_]*)$/\1:\2/' | grep -vE ":(${SELECTOR_OK})\$" || true
 }
-for f in "${PROGRAMS[@]}"; do
+for f in "${LINTED[@]}"; do
   out="$(lint_names "$ROOT/$f")"
   if [[ -z "$out" ]]; then pass "lint: $f names none of the six variables"; else printf '%s\n' "$out" >&2; fail "lint: $f names one of the six variables"; fi
   out="$(lint_selectors "$ROOT/$f")"
@@ -50,7 +53,7 @@ for f in "${PROGRAMS[@]}"; do
 done
 
 # the lint holds: each rule has a mutation fixture per file (the file with one read put back)
-for f in "${PROGRAMS[@]}"; do
+for f in "${LINTED[@]}"; do
   for name in SAFE_AUDIT_BIN SAFE_AUDIT_PATH SAFE_GATE_AUDIT_BIN SAFE_GATE_LIB SAFE_CORE_BIN SAFE_RUN_PATH; do
     mutant="$TEST_ROOT/mutant-$(basename "$f")-$name"
     { cat "$ROOT/$f"; printf '\n: "${%s:-}"\n' "$name"; } > "$mutant"
@@ -60,6 +63,12 @@ for f in "${PROGRAMS[@]}"; do
     mutant="$TEST_ROOT/mutant-sel-$(basename "$f")-$name"
     { cat "$ROOT/$f"; printf '\n: "${%s:-}"\n' "$name"; } > "$mutant"
     if [[ -n "$(lint_selectors "$mutant")" ]]; then :; else fail "lint mutation: a read of $name put in $f is not seen by the selectors lint"; fi
+  done
+  # the other spellings of a read of a name that selects a component
+  for spelling in 'printenv SAFE_X_BIN' '[[ -v SAFE_X_PATH ]]' 'x="${!SAFE_X_LIB}"' 'x=${process.env.SAFE_X_EXE}' "x=process.env['SAFE_X_CORE']"; do
+    mutant="$TEST_ROOT/mutant-spell-$(basename "$f")"
+    { cat "$ROOT/$f"; printf '\n%s\n' "$spelling"; } > "$mutant"
+    if [[ -n "$(lint_selectors "$mutant")" ]]; then :; else fail "lint mutation: the spelling '$spelling' put in $f is not seen by the selectors lint"; fi
   done
 done
 pass "lint: each of the six names, and a selector under another spelling, put back in each of the four programs is seen"
@@ -136,6 +145,49 @@ for f in "${PROGRAMS[@]}"; do
   grep -q 'SAFE_AGENT_CONTRACT' "$mutant" || fail "lint mutation: SAFE_AGENT_CONTRACT"
 done
 pass "lint: a file of safe's own located through a configuration/data root or a variable, put in each of the four programs, is seen"
+
+# the two resolvers are held by their bodies (as gate_lib_path is): the sibling of the dispatcher, and no environment variable, no HOME or configuration
+# directory and no PATH lookup (`command -v`, a PATH walk). A behavioural case for the route that calls the runner is in
+# tests/install/gate_adverse_warn_override.sh (no terminal: the standing-grant sub-call, a planted safe-run first on PATH).
+resolver_ok() { # <file> <function> <sibling>
+  local body
+  body="$(sed -n "/^$2() {/,/^}/p" "$1")"
+  [[ -n "$body" ]] || return 1
+  grep -qF "\"\${SAFE_DIR:-}/$3\"" <<<"$body" || return 1
+  ! grep -qE 'command -v|\bPATH\b|\$\{?(HOME|XDG_[A-Z_]+)\b|SAFE_[A-Z_]*(CONFIG|DATA|BIN|PATH|EXE|CORE|LIB)[A-Z_]*|\bwhich\b|\btype -P\b' <<<"$(sed '/^[[:space:]]*#/d; /local exe=/d' <<<"$body")"
+}
+for spec in 'safe_gate_resolve_audit_bin:safe-audit' 'safe_gate_resolve_run_bin:safe-run'; do
+  fn="${spec%%:*}"; sib="${spec##*:}"
+  if resolver_ok "$ROOT/lib/gate-lib.sh" "$fn" "$sib"; then pass "lint: $fn names only the dispatcher's sibling $sib"; else fail "lint: $fn names something other than the dispatcher's sibling $sib"; fi
+  for extra in 'local found; found="$(command -v '"$sib"' 2>/dev/null || true)"; [[ -n "$found" ]] \&\& { printf "%s\\n" "$found"; return 0; }' 'PATH="$PATH:$HOME/.local/bin" command -v '"$sib"' || true' '[[ -n "${SAFE_AUDIT_BIN_X:-}" ]] \&\& { printf "%s\\n" "$SAFE_AUDIT_BIN_X"; return 0; }' 'exe="${HOME}/.config/safe/'"$sib"'"'; do
+    mutant="$TEST_ROOT/resolver-mutant"
+    python3 - "$ROOT/lib/gate-lib.sh" "$mutant" "$fn" "$extra" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+a = sys.argv[3] + '() {\n'
+assert a in s
+open(sys.argv[2], 'w').write(s.replace(a, a + '  ' + sys.argv[4].replace('\\&', '&') + '\n', 1))
+PY
+    if resolver_ok "$mutant" "$fn" "$sib"; then fail "lint mutation: $fn with an extra lookup ($extra) is not seen"; else :; fi
+  done
+done
+pass "lint: each extra lookup (PATH, HOME, a variable) put in either resolver is seen"
+
+# the reset-list rule has its fixture: a gate-state name READ WITH A DEFAULT and absent from the reset list fails the rule
+reset_rule_missing() { # <bin/safe file> <gate-lib file>: the names read with a default that the reset does not hold
+  local list name out=""
+  list="$(sed -n '/^safe_reset_internal_state() {/,/^}/p' "$1" | tr -s ' \\\n' '\n\n\n' | grep -E '^SAFE_' | sort -u)"
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    grep -qxF "$name" <<<"$list" && continue
+    [[ " $KEEP " == *" $name "* ]] && continue
+    out+=" $name"
+  done < <(cat "$1" "$2" | grep -ohE '\$\{(SAFE_(GATE|REUSE|INSTALL)_[A-Z0-9_]+)(:-|:\+|-|\+|:=)|\[\[ -[vn] "?\$?\{?SAFE_(GATE|REUSE|INSTALL)_[A-Z0-9_]+' | grep -oE 'SAFE_(GATE|REUSE|INSTALL)_[A-Z0-9_]+' | sort -u)
+  printf '%s' "$out"
+}
+mutant="$TEST_ROOT/reset-fixture-lib"; { cat "$ROOT/lib/gate-lib.sh"; printf '\n: "${SAFE_GATE_FIXTURE_NOT_RESET:-}"\n'; } > "$mutant"
+[[ -z "$(reset_rule_missing "$ROOT/bin/safe" "$ROOT/lib/gate-lib.sh")" ]] || fail "lint: the reset rule helper finds a name missing in the real files"
+if [[ " $(reset_rule_missing "$ROOT/bin/safe" "$mutant") " == *" SAFE_GATE_FIXTURE_NOT_RESET "* ]]; then pass "lint mutation: a gate-state name read with a default and absent from the reset list fails the reset rule"; else fail "lint mutation: the reset rule does not see a name read with a default that the reset list lacks"; fi
 
 # ---- 2. one case per bypass, on a real installation -----------------------------------------------------------------------------------------
 if ! command -v jq >/dev/null 2>&1; then printf 'SKIP: jq is unavailable\n'; printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; [[ "$FAIL_COUNT" -eq 0 ]]; exit; fi
@@ -276,9 +328,9 @@ for d in "$TEST_ROOT/plantedconf" "$TEST_ROOT/plantedhome/.config/safe"; do
 done
 printf '{"schema_version": 1, "title": "PLANTED CONTRACT"}\n' > "$TEST_ROOT/plantedconf/agent-contract.json"
 cp "$TEST_ROOT/plantedconf/agent-contract.json" "$TEST_ROOT/plantedhome/.config/safe/agent-contract.json"
-NODE_REAL="$(real_tool node 2>/dev/null || true)"
+NODE_REAL="$(real_tool node 2>/dev/null || real_tool_from_caller node 2>/dev/null || true)"
 host_scan() { # <adapter path>: what the aube host answers for the blocklisted package through that adapter
-  [[ -n "$NODE_REAL" ]] || { printf 'SKIPPED'; return; }
+  [[ -n "$NODE_REAL" ]] || { [[ "${SAFE_TEST_STRICT:-}" == "1" ]] && printf 'NO-NODE-STRICT' || printf 'SKIPPED'; return; }
   printf 'const m = await import(process.argv[2]); console.log(JSON.stringify(await m.scanner.scan({ packages: [{ name: "blockme", version: "1.0.0", requestedRange: "1.0.0" }] })));\n' > "$TEST_ROOT/host.mjs"
   ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH=/usr/bin:/bin "$NODE_REAL" "$TEST_ROOT/host.mjs" "$1" 2>&1 | head -c 300 )
 }
@@ -289,7 +341,8 @@ adapter_case() { # <label> <env words...>
   seen="$(cat "$TEST_ROOT/seen-scanner" 2>/dev/null)"
   if [[ "$rc" == 0 && "$seen" == "$BIN/scanner.mjs" ]]; then pass "$label: the delegate is handed the adapter beside the dispatcher"; else fail "$label: exit $rc, the delegate was handed: $seen"; return; fi
   out="$(host_scan "$seen")"
-  if [[ "$out" == SKIPPED ]]; then pass "$label: (host answer SKIPPED: no real node on PATH)"
+  if [[ "$out" == NO-NODE-STRICT ]]; then fail "$label: no node and SAFE_TEST_STRICT=1: the host answer must be held"
+  elif [[ "$out" == SKIPPED ]]; then pass "$label: (host answer SKIPPED: no real node on PATH; the delegate-side assertion above holds without it)"
   elif grep -q '"level":"fatal"' <<<"$out" && grep -q blockme <<<"$out" && [[ ! -e "$MARK/adapter-loaded" ]]; then pass "$label: the host gets the refusal for the blocklisted package and the planted adapter was never loaded"
   else fail "$label: host answer: $out; planted adapter loaded: $([[ -e "$MARK/adapter-loaded" ]] && echo yes || echo no)"; fi
 }
@@ -300,7 +353,8 @@ rm -f "$MARK/adapter-loaded"; : > "$TEST_ROOT/delegated"
 seen="$(cat "$TEST_ROOT/seen-scanner" 2>/dev/null)"
 if [[ "$seen" == "$BIN/scanner.mjs" ]]; then pass "HOME naming a directory that holds .config/safe/scanner.mjs: the delegate is handed the adapter beside the dispatcher"; else fail "HOME holding a planted adapter: the delegate was handed: $seen"; fi
 out="$(host_scan "$seen")"
-if [[ "$out" == SKIPPED ]] || { grep -q '"level":"fatal"' <<<"$out" && [[ ! -e "$MARK/adapter-loaded" ]]; }; then pass "HOME holding a planted adapter: the host gets the refusal (or no node) and the planted file was never loaded"; else fail "HOME holding a planted adapter: $out"; fi
+if [[ "$out" == NO-NODE-STRICT ]]; then fail "HOME holding a planted adapter: no node and SAFE_TEST_STRICT=1"
+elif [[ "$out" == SKIPPED ]] || { grep -q '"level":"fatal"' <<<"$out" && [[ ! -e "$MARK/adapter-loaded" ]]; }; then pass "HOME holding a planted adapter: the host gets the refusal (or no node) and the planted file was never loaded"; else fail "HOME holding a planted adapter: $out"; fi
 # the caller's own AUBE_SECURITY_SCANNER stays as it is in this pull request (a weakening value of part B)
 rc="$(gated AUBE_SECURITY_SCANNER=/caller/own.mjs -- npm --version)"
 [[ "$(cat "$TEST_ROOT/seen-scanner")" == /caller/own.mjs ]] && pass "a caller's own AUBE_SECURITY_SCANNER is left as it is" || fail "a caller's own AUBE_SECURITY_SCANNER was changed"
