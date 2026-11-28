@@ -145,7 +145,8 @@ gate_fn() { # <function> <args...>
     # an agent session (a recognized marker and no terminal), when the case asks for one
     [[ -z "${GATE_FN_AGENT:-}" ]] || export CLAUDECODE=1
     # the variables the lane binds for the functions it calls (they read them as the lane's own locals)
-    safe_core="$SAFE_CORE_BIN"; lane_audit="$SAFE_AUDIT"; scratch="$CASE_SCRATCH"
+    # (GATE_FN_NO_LANE_VARS=1: a function that takes everything it needs as arguments is run with none of them in the caller's scope)
+    [[ -n "${GATE_FN_NO_LANE_VARS:-}" ]] || { safe_core="$SAFE_CORE_BIN"; lane_audit="$SAFE_AUDIT"; scratch="$CASE_SCRATCH"; }
     "$fn" "$@" )
 }
 
@@ -737,6 +738,11 @@ case_requests_the_lane_sends() {
   rc=0; MOCK_RELEASE_FRESH=1 gate_fn safe_gate_project_lane_socket_reread "$SAFE_AUDIT" "$SAFE_CORE_BIN" "$CASE_SCRATCH" other 2.0.0 || rc=$?
   expect "requests: the consent re-read goes through the real reader and the gate puts the row in its document (status 0)" "$rc" 0
   expect "requests: with the consent re-read the decision passes (0)" "$(decide "$CASE/lock.json" "$CASE/ev.json" "$CASE_SCRATCH/socket.json")" 0
+  # the re-read takes its scratch directory as an argument and must need nothing of its caller's scope: with no `scratch` of the caller's it still reads
+  # (it once expanded `${scratch}` in the same `local` that sets it, and worked only because the lane that calls it has a `scratch` of its own)
+  jq -c '.roots |= map(if .name == "other" then (.outcome = "consent_required" | .gate_exit = 13) else . end)' "$CASE_SCRATCH/socket.json" > "$CASE_SCRATCH/socket.json.new" && mv -f -- "$CASE_SCRATCH/socket.json.new" "$CASE_SCRATCH/socket.json"
+  rc=0; MOCK_RELEASE_FRESH=1 GATE_FN_NO_LANE_VARS=1 gate_fn safe_gate_project_lane_socket_reread "$SAFE_AUDIT" "$SAFE_CORE_BIN" "$CASE_SCRATCH" other 2.0.0 2>"$CASE/reread.err" || rc=$?
+  expect "requests: the consent re-read needs no variable of its caller (status 0; $(head -c 200 "$CASE/reread.err" 2>/dev/null))" "$rc" 0
 }
 
 # ---- a stand-in is held by what it does to the consumer ---------------------------------------------------------------------------------------------
