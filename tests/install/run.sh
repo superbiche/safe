@@ -1000,7 +1000,7 @@ write_gate_wrappers() {
 
   for tool in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer; do
     cat > "${wrapper_dir}/${tool}" <<EOF
-#!/usr/bin/env bash
+#!$([[ -x /usr/bin/bash ]] && echo /usr/bin/bash || echo /bin/bash) -p
 # safe-gate-wrapper v1 tool=${tool}
 exec "${BIN_DIR}/safe" gate ${tool} -- "\$@"
 EOF
@@ -1011,7 +1011,8 @@ EOF
   # tool enters the gate under that name, and every other shim reaches the
   # real binary with argv[0] intact, never the gate.
   {
-  printf '%s\n' '#!/usr/bin/env bash' '# safe-gate-wrapper v1 tool=mise'
+  printf '#!%s -p\n' "$([[ -x /usr/bin/bash ]] && echo /usr/bin/bash || echo /bin/bash)"
+  printf '%s\n' '# safe-gate-wrapper v1 tool=mise'
   printf '__safe_dispatcher=%q\n' "${BIN_DIR}/safe"
   cat <<'EOF'
 __safe_gated_argv0s=(npm pnpm pnpx yarn bun pip pip3 uv cargo go composer)
