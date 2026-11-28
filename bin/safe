@@ -1393,7 +1393,7 @@ cmd_release_follow() {
       SAFE_ZSHRC="$RELEASE_FOLLOW_INSTALL_SAFE_ZSHRC" \
       SAFE_RELEASE_FOLLOW_CHECKOUT="$RELEASE_FOLLOW_CHECKOUT" \
       SAFE_RELEASE_FOLLOW_FLAGS_JSON="$flags_json" \
-      bash install.sh "${RELEASE_FOLLOW_INSTALL_FLAGS[@]}" )
+      "$BASH" -p install.sh "${RELEASE_FOLLOW_INSTALL_FLAGS[@]}" )
   install_rc=$?
   set -e
   (( install_rc == 0 )) || { release_follow_refuse "verified release install.sh failed (exit $install_rc)"; return; }

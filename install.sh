@@ -281,7 +281,22 @@ record_release_follow_source() {
   }
 }
 
-command -v bash >/dev/null 2>&1 || die "missing dependency: bash"
+# The interpreter every installed program starts under (ticket 1682, B1): an absolute bash from the system directories, run with -p, so that the
+# caller's BASH_ENV, exported functions, SHELLOPTS and a `bash` placed first on PATH cannot change what the gate is. Refused when neither exists.
+SAFE_BASH=""
+for _candidate in /usr/bin/bash /bin/bash; do
+  if [[ -f "$_candidate" && -x "$_candidate" ]]; then SAFE_BASH="$_candidate"; break; fi
+done
+unset _candidate
+[[ -n "$SAFE_BASH" ]] || die "no bash in /usr/bin or /bin: safe starts its programs under a system bash (install the distribution's bash package); nothing was installed"
+
+# Install a program of safe's with its first line replaced by the absolute interpreter line (`#!<bash> -p`).
+install_program() {
+  local src="$1" dst="$2" tmp
+  tmp="$(stage_beside "$dst")" || die "cannot stage $dst"
+  { printf '#!%s -p\n' "$SAFE_BASH"; tail -n +2 -- "$src"; } > "$tmp" \
+    && chmod 0755 "$tmp" && mv -f -- "$tmp" "$dst" || { rm -f -- "$tmp"; die "cannot install $dst"; }
+}
 command -v jq >/dev/null 2>&1 || die "missing dependency: jq"
 GO_BIN="$(resolve_real_go)" || die "missing dependency: go"
 command -v podman >/dev/null 2>&1 || warn "podman not installed; sandbox execution will fail until it is installed"
@@ -386,7 +401,7 @@ write_gate_wrapper() {
       runners+="${runners:+ }$(printf '%q' "$candidate")"
     done
     {
-      printf '%s\n' '#!/usr/bin/env bash'
+      printf '#!%s -p\n' "$SAFE_BASH"
       printf '%s\n' '# safe-gate-wrapper v1 tool=mise'
       printf '__safe_dispatcher=%q\n' "$dispatcher"
       printf '__safe_gated_argv0s=(%s)\n' "$gated"
@@ -428,7 +443,7 @@ EOF
     return 0
   fi
   {
-    printf '%s\n' '#!/usr/bin/env bash'
+    printf '#!%s -p\n' "$SAFE_BASH"
     printf '%s\n' "# safe-gate-wrapper v1 tool=${tool}"
     printf 'exec %q gate %s -- "$@"\n' "$dispatcher" "$tool"
   } > "$target" || return 1
@@ -1017,12 +1032,12 @@ if ! (
   rm -f -- "$safe_core_build"
   die "safe-core build failed"
 fi
-install -m 0755 "$REPO_DIR/bin/safe-run" "$BIN_DIR/safe-run"
-install -m 0755 "$REPO_DIR/bin/safe-audit" "$BIN_DIR/safe-audit"
+install_program "$REPO_DIR/bin/safe-run" "$BIN_DIR/safe-run"
+install_program "$REPO_DIR/bin/safe-audit" "$BIN_DIR/safe-audit"
 install -m 0755 "$safe_core_build" "$BIN_DIR/safe-core"
 # Install the dispatcher last: a completed safe binary then has the matching
 # safe-core/safe-run/safe-audit siblings already written by this install run.
-install -m 0755 "$REPO_DIR/bin/safe" "$BIN_DIR/safe"
+install_program "$REPO_DIR/bin/safe" "$BIN_DIR/safe"
 rm -f -- "$safe_core_build"
 cleanup_legacy_install_artifacts
 info "installed binaries to $BIN_DIR"

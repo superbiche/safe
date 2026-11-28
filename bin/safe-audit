@@ -365,7 +365,6 @@ first_line_summary() {
 }
 
 ensure_dependencies() {
-  command -v bash >/dev/null 2>&1 || die "missing dependency: bash"
   command -v jq >/dev/null 2>&1 || die "missing dependency: jq"
 }
 
@@ -608,7 +607,7 @@ parse_machine_targets() {
 run_machine_capture() {
   local machine="$1" cmd="$2"
   if [[ "$(machine_type "$machine")" == "local" ]]; then
-    bash -lc "$cmd"
+    "$BASH" -p -lc "$cmd"
   else
     local host
     host=$(machine_host "$machine")
@@ -619,7 +618,7 @@ run_machine_capture() {
 run_machine_stream() {
   local machine="$1" cmd="$2"
   if [[ "$(machine_type "$machine")" == "local" ]]; then
-    bash -lc "$cmd"
+    "$BASH" -p -lc "$cmd"
   else
     local host
     host=$(machine_host "$machine")

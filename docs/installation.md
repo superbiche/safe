@@ -79,6 +79,18 @@ command that starts while the old files are still in place is not affected, and 
 a wrapper is an executable read at each call, and the retired zsh wrapper functions of releases before the PATH wrappers
 never loaded this library.
 
+## The interpreter
+
+`install.sh` writes the first line of `safe`, `safe-run`, `safe-audit` and every wrapper as `#!/usr/bin/bash -p` (or
+`#!/bin/bash -p`): the absolute path of the first bash found in `/usr/bin`, then `/bin`. It refuses, and installs
+nothing, when neither exists (install the distribution's bash package). A shell that starts with `-p` imports no
+exported function, ignores `SHELLOPTS` and does not read the file `BASH_ENV` names, and an absolute path is not
+changed by a `bash` placed first on `PATH`. Where a program starts a shell of its own it starts `"$BASH" -p`, because
+bash reads `BASH_ENV` for `bash -c` and `bash -lc` as well. Commands sent to a remote machine (`ssh … bash -lc`) and
+the shell inside the sandbox container are that machine's and that image's own. The wrapper marker on the second line
+is unchanged, so a reinstall still recognises its own wrappers. Before this release the lines read
+`#!/usr/bin/env bash`: a reinstall rewrites them, and nothing else changes for the operator.
+
 ## mise Shims
 
 Wrapper installation also normalizes the mise shims directory

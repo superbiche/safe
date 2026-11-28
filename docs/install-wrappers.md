@@ -11,14 +11,15 @@ alike. They are executables on PATH, installed by `install.sh` at:
 Each one is a three-line shim:
 
 ```bash
-#!/usr/bin/env bash
+#!/usr/bin/bash -p
 # safe-gate-wrapper v1 tool=npm
 exec /home/you/.local/bin/safe gate npm -- "$@"
 ```
 
 (The dispatcher is named by the absolute path `install.sh` wrote, never by the name `safe`
 through `PATH`: a `safe` placed ahead on `PATH` by a shell profile or a project file is not
-the gate.)
+the gate. The first line is the absolute system bash with `-p`; see
+[Installation](installation.md#the-interpreter).)
 
 The fetch-and-execute runners are not wrappers: the `npx`, `bunx` and `uvx`
 commands are symlinks to `~/.local/bin/safe-run` that `install.sh` owns (see
