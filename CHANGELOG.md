@@ -21,6 +21,27 @@
   store (a lock), room for the NEW keys only; stamps are counted in bytes on both sides and a key the store cannot hold is left out of the question; the
   check command refuses two revisions of one advisory and reads its request under its bound. `lane_instrument` of the install suite copies the library as a directory of its own.
 
+- Project lane (behind `install.project_lane`): the lane and the real auditor (ticket 1884). The gate required of the Socket cache reader's and the Socket
+  roots reader's answer a member (`untied`) that the real reader never writes, so with the real auditor every lane command whose graph held a public
+  identity ended 102 ("the Socket cache could not be read"); every suite drove the lane with a stand-in that wrote the member. The gate no longer requires
+  it (the operands the gate could not tie are its own statement, not the reader's). A joint contract suite (`tests/contract/lane_auditor.sh`) runs every
+  entry of the auditor the lane calls, for real and in an isolated home, and gives its answer to the gate's own consumer; the members and types of each
+  answer are defined once (`tests/lib/lane_auditor_shapes.json`) and the stand-ins of the install suite and of the live binding suite are held to the
+  same definition (the live stand-in lacked `cve_scan`). A live scenario runs the real auditor end to end.
+  Review round 1: the definition of the answers is no longer written by hand: the suite computes it from the real answers (fixtures that fill every
+  array) and generates `tests/lib/lane_auditor_shapes.json`; each case gives the real answer to the gate's real consumer and asserts an outcome that
+  depends on its content; the writers are called as the gate calls them; the live scenario builds its environment from nothing, with no `socket`
+  program reachable (the machine's own is never run), stdin closed and a home per case; the final answer of the Socket reader and the rows it wrote on
+  the way must agree or the root is unavailable; the audit a host-allow grant runs joins the list; the scan's `unsupported` status is named by the
+  summary; the gate no longer sends `untied` to the reader.
+  Review round 2: every request the lane sends (the cache alone, which is what `npm ci` asks; the named roots; the consent re-read) is built and
+  read by one function the lane and the suite both call, goes to the real reader and on to the gate's consumer and the decision (a reader that loses
+  `cache_gap` when no root is asked now fails a named case); a stand-in is held by what it does to the consumer (the same documents, decision, exit and
+  line as the real entry for each situation it scripts), the shape comparison being a first net that reads each row; `LANE_SHAPES_UPDATE=1` shows the
+  change, writes nothing when a case failed and always ends the run red; the approval and grant writers are reached with the variables the lane binds
+  and asserted by their own refusal lines; the no-Socket premise reads the directories the reader falls back to, the login shell's PATH and an
+  unreadable cache; the document of the roots refuses an untied statement that is missing or empty and reads no more rows than were asked; every case
+  of the suite stands alone. Live scenario I2 asserts what the lane owes on every npm line (npm 12 breaks its explanation over two lines).
 ## 1.76.0 - 2026-11-28
 
 - Project lane (behind `install.project_lane`): reports, third pass (ticket 1639, last). Nothing this ticket added can refuse a command: a
