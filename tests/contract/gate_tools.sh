@@ -112,6 +112,9 @@ for prog in safe safe-audit safe-run; do
   [[ "$(grep -c '^SAFE_SYSTEM_PATH=/usr/bin:/bin$' "$BIN/$prog")" == 1 ]] || fail "install: $prog does not hold the production PATH"
 done
 pass "install: the installed programs hold exactly the production PATH /usr/bin:/bin"
+# from here the installed copies are the suite's own: the refusing curl stands in front of the system directories (no network in this suite)
+. "$ROOT/tests/lib/safe-core.sh"
+safe_test_deny_network "$BIN" "$TEST_ROOT/netdeny" || { fail "the installed copies could not be given the refusing curl"; finish; exit 1; }
 
 # a recording shim for EVERY plain name, first on the caller's PATH
 plain_names="$(awk -F'\t' '$1 !~ /^#/ && $2=="plain" {print $1}' "$ROOT/share/tools.list")"
@@ -133,6 +136,10 @@ none_ran() { # <label>
 rc="$(gated npm install -g blockme)"
 [[ "$rc" == 104 && ! -s "$TEST_ROOT/delegated" ]] && pass "gated install of the blocklisted fixture: refused (104) with every plain name shimmed first on PATH" || fail "gated install: exit $rc; $(tail -n 2 "$TEST_ROOT/err")"
 none_ran "gated install (refused)"
+# the dispatcher's own install route (`safe install --host`) asks the auditor itself, not through the library: the same shims, the same refusal
+rc="$(gated "$BIN/safe" install --host --yes blockme@1.0.0)"
+[[ "$rc" == 104 && ! -s "$TEST_ROOT/delegated" ]] && pass "safe install --host of the blocklisted fixture: refused (104), nothing delegated" || fail "safe install --host: exit $rc; $(tail -n 2 "$TEST_ROOT/err")"
+none_ran "safe install --host (refused)"
 rc="$(gated npm --version)"
 [[ "$rc" == 0 && "$(cat "$TEST_ROOT/delegated")" == "REAL npm --version" ]] && pass "a pass-through: the delegate (the caller's own npm) ran" || fail "pass-through: exit $rc; delegated: $(cat "$TEST_ROOT/delegated")"
 none_ran "pass-through"
@@ -153,7 +160,7 @@ none_ran "audit (package-audit of the blocklisted fixture, exit $rc)"
 # what doctor says per tool
 doc="$(env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$BIN/safe" doctor --json)"
 jq -e '[.tools.tools[] | has("name") and has("class") and has("path") and has("present") and has("package")] | all' <<<"$doc" >/dev/null && pass "doctor --json: every tool carries name, class, path, present and package" || fail "doctor --json: a tool lacks a field"
-jq -e '[.tools.tools[] | select(.class == "plain" and .present) | .path | startswith("/usr/bin/") or startswith("/bin/")] | all' <<<"$doc" >/dev/null && pass "doctor --json: every plain tool resolved in /usr/bin or /bin, the shims first on PATH notwithstanding" || fail "doctor --json: a plain tool resolved elsewhere"
+jq -e --arg deny "$TEST_ROOT/netdeny/" '[.tools.tools[] | select(.class == "plain" and .present) | .path | startswith("/usr/bin/") or startswith("/bin/") or startswith($deny)] | all' <<<"$doc" >/dev/null && pass "doctor --json: every plain tool resolved in the system directories (or the suite's own refusing curl), the shims first on PATH notwithstanding" || fail "doctor --json: a plain tool resolved elsewhere"
 jq -e '[.tools.tools[] | select(.name == "npm")][0] | .class == "delegate" and (.path | endswith("/stubs/npm"))' <<<"$doc" >/dev/null && pass "doctor --json: npm (a delegate) resolved on the caller's PATH, past the gate wrapper" || fail "doctor --json: npm: $(jq -c '[.tools.tools[] | select(.name == "npm")][0]' <<<"$doc")"
 jq -e '.tools.looked_up_on_caller_path | index("node") and index("npm") and (index("podman") | not) and (index("curl") | not)' <<<"$doc" >/dev/null && pass "doctor --json: what is looked up on the caller's PATH is the delegates and node" || fail "doctor --json: looked_up_on_caller_path"
 
@@ -172,14 +179,14 @@ NOTIME="$TEST_ROOT/notimeout-sys"; mkdir -p "$NOTIME"
 for b in /usr/bin/*; do ln -s "$b" "$NOTIME/$(basename "$b")" 2>/dev/null || true; done
 rm -f "$NOTIME/timeout"
 COPY="$TEST_ROOT/copy"; mkdir -p "$COPY"; cp "$BIN"/safe "$BIN"/safe-audit "$BIN"/safe-run "$BIN"/safe-core "$BIN"/safe-gate-lib.sh "$BIN"/safe-agent-contract.json "$BIN"/safe-tools.list "$COPY/"
-for prog in safe safe-audit safe-run; do sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=$NOTIME#" "$COPY/$prog"; done
+for prog in safe safe-audit safe-run; do sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=$NOTIME#" "$COPY/$prog"; done
 rc=0; ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe" gate npm -- install -g blockme </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
 last="$(tail -n 1 "$TEST_ROOT/err")"
 if [[ "$rc" == 100 && "$last" == "safe: BLOCKED — timeout is missing: safe looks for its tools only in $NOTIME; install coreutils, then retry; details: safe doctor" ]]; then pass "a missing plain tool refuses 100 as the last stderr line: the tool, the directories, the package"; else fail "missing timeout: exit $rc; last line: $last"; fi
 [[ ! -s "$TEST_ROOT/delegated" ]] && pass "and nothing was delegated" || fail "a delegate ran after the refusal"
 # the same on a tool of the 'use' rows: the refusal comes where it is first needed (curl is not checked at start)
 NOCURL="$TEST_ROOT/nocurl-sys"; mkdir -p "$NOCURL"; for b in /usr/bin/*; do ln -s "$b" "$NOCURL/$(basename "$b")" 2>/dev/null || true; done; rm -f "$NOCURL/curl"
-for prog in safe safe-audit safe-run; do sed -i "s#^SAFE_SYSTEM_PATH=$NOTIME\$#SAFE_SYSTEM_PATH=$NOCURL#" "$COPY/$prog"; done
+for prog in safe safe-audit safe-run; do sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=$NOCURL#" "$COPY/$prog"; done
 rc=0; out="$(env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe-audit" bash_probe 2>&1)" || rc=$?
 rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe-audit" tools-report --json </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ); 
 jq -e '[.tools[] | select(.name == "curl")][0] | .present == false and .package == "curl"' "$TEST_ROOT/out" >/dev/null && pass "the report of a layout without curl says curl is missing and names its package, without refusing" || fail "tools-report without curl: $(head -c 200 "$TEST_ROOT/out")"
@@ -206,7 +213,7 @@ LOW="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-low" --floor 1)"
 out="$(env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C SAFE_AUDIT_SOCKET_TIMEOUT=1 "$LOW/safe" --version 2>&1 >/dev/null || true)"
 [[ -z "$out" ]] && pass "safe_test_layout --floor 1: the copy accepts 1; the installation above did not" || fail "layout --floor: $out"
 # the adapter's deadline (milliseconds)
-if node="$(real_tool node 2>/dev/null || real_tool_from_caller node 2>/dev/null)"; then
+if node="$(real_node 2>/dev/null)"; then
   printf 'const m = await import(process.argv[2]); console.log("loaded");\n' > "$TEST_ROOT/load.mjs"
   out="$(env -i HOME="$INST" PATH=/usr/bin:/bin SAFE_SCANNER_TIMEOUT_MS=3 "$node" "$TEST_ROOT/load.mjs" "$BIN/safe-scanner.mjs" 2>&1 || true)"
   [[ "$out" == *"SAFE_SCANNER_TIMEOUT_MS=3 is outside 5..99999 milliseconds; the default applies"* ]] && pass "the adapter: 3 ms is outside 5..99999, the default applies, one line" || fail "adapter deadline: $out"

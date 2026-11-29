@@ -32,6 +32,11 @@ check, captures the evidence while it is still true, and writes a dated note
 in safe's own `inbox/` for the operator to validate. It changes nothing —
 no allowlist entry, no verdict, no trust state.
 
+`safe status` prints a `tools:` line (the plain tools present in `/usr/bin:/bin`, what is looked up on the caller's PATH, and a scanner on the
+caller's PATH that a scan does not find); `safe doctor` prints the path each tool resolved to, and `safe doctor --json` carries a `tools` object
+(`system_path`, `tools[]` with `name`, `class`, `path`, `package`, `present`, `looked_up_on_caller_path`, `unrecorded_on_caller_path`);
+`safe audit tools-report [--json]` is the same report. See [configuration](configuration.md#what-the-gate-looks-up-and-where).
+
 `safe status` includes one release-follow line: `release follow: <verdict>
 <age>`, or `release follow: never run` when no non-dry pass has recorded state.
 

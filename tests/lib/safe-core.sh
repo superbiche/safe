@@ -97,6 +97,29 @@ safe_test_layout() {
   printf '%s\n' "$dir"
 }
 
+# safe_test_deny_network <installed-bin-dir> <deny-dir>
+# For a suite that installs safe for real (install.sh into an isolated home) and runs the gate: the programs look for `curl` only in their own PATH, so a stub on the
+# caller's PATH never reaches the auditor. The installed copies get <deny-dir> in front of /usr/bin:/bin (the suite's own copies, after the production PATH was checked):
+# its curl refuses (exit 7) and answers "no advisory" to the one batch question the scanner adapter's host puts, so nothing in the suite reaches the registry or the
+# advisory service and the blocklist decides without either. A suite registered in run-all must pass with no network at all (`unshare -c -n bash <suite>`).
+safe_test_deny_network() {
+  local bin="$1" deny="$2" prog
+  mkdir -p "$deny" || return 1
+  cat > "$deny/curl" <<'CURL'
+#!/usr/bin/bash -p
+for a in "$@"; do
+  case "$a" in *api.osv.dev/v1/querybatch*) printf '{"results":[{}]}'; exit 0 ;; esac
+done
+printf 'curl: (7) no network in this suite\n' >&2
+exit 7
+CURL
+  chmod +x "$deny/curl" || return 1
+  for prog in safe safe-audit safe-run; do
+    sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=${deny}:/usr/bin:/bin#" "$bin/$prog" || return 1
+    grep -q "^SAFE_SYSTEM_PATH=${deny}:" "$bin/$prog" || return 1
+  done
+}
+
 # safe_test_as_dispatcher <dir> <audit stub> [<run stub>]
 # For a suite that SOURCES the dispatcher's definitions (`source <(sed '/^argv0=/,$d' bin/safe)`) and the gate library into its own shell: the
 # sourced code takes its siblings from the directory the dispatcher was run from. The dispatcher assigns that directory (SAFE_DIR) and the

@@ -255,6 +255,8 @@ install_log="$TEST_ROOT/install.log"
 if ! ( cd "$ROOT" && env -i HOME="$INST" PATH="$(dirname "$(real_tool go)"):/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$install_log" 2>&1; then
   tail -n 20 "$install_log" >&2; fail "install.sh could not be run into the isolated home"; printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; exit 1
 fi
+. "$ROOT/tests/lib/safe-core.sh"
+safe_test_deny_network "$BIN" "$TEST_ROOT/netdeny" || { fail "the installed copies could not be given the refusing curl"; exit 1; }
 RUN_CONFIG="$INST/.config/safe/run"
 mkdir -p "$RUN_CONFIG"
 printf '{"packages":{"blockme":{"reason":"harness blocklist"}}}\n' > "$RUN_CONFIG/blocked.json"

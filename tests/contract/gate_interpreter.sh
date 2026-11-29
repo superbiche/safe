@@ -78,6 +78,8 @@ install_log="$TEST_ROOT/install.log"
 if ! ( cd "$ROOT" && env -i HOME="$INST" PATH="$GOPATH_DIR:/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$install_log" 2>&1; then
   tail -n 20 "$install_log" >&2; fail "install.sh could not be run into the isolated home"; finish; exit 1
 fi
+. "$ROOT/tests/lib/safe-core.sh"
+safe_test_deny_network "$BIN" "$TEST_ROOT/netdeny" || { fail "the installed copies could not be given the refusing curl"; exit 1; }
 RUN_CONFIG="$INST/.config/safe/run"; mkdir -p "$RUN_CONFIG"
 printf '{"packages":{"blockme":{"reason":"harness blocklist"}}}\n' > "$RUN_CONFIG/blocked.json"
 
@@ -126,6 +128,16 @@ mkdir -p "$TEST_ROOT/shadow"
 printf '#!/usr/bin/bash\nprintf "bash-on-path\\n" >> %q\nexec /usr/bin/bash "$@"\n' "$MARK/ran" > "$TEST_ROOT/shadow/bash"; chmod +x "$TEST_ROOT/shadow/bash"
 cp "$TEST_ROOT/shadow/bash" "$TEST_ROOT/shadow/sh"
 GATED_PATH="$TEST_ROOT/shadow:$BASE_PATH" refused_and_unplanted "a bash and an sh first on PATH" "$(GATED_PATH="$TEST_ROOT/shadow:$BASE_PATH" gated -- npm install -g blockme)"
+
+# the dispatcher's own install route (`safe install --host`), under the same vectors
+for vec in "BASH_ENV=$TEST_ROOT/planted/benv.sh" "SHELLOPTS=noexec" "SHELLOPTS=xtrace"; do
+  rc="$(gated "$vec" -- "$BIN/safe" install --host --yes blockme@1.0.0)"
+  if [[ "$vec" == SHELLOPTS=xtrace ]]; then
+    if [[ "$rc" == 104 ]] && ! grep -q '^+' "$TEST_ROOT/err"; then pass "safe install --host under $vec: refused (104), no trace"; else fail "safe install --host under $vec: exit $rc"; fi
+  else
+    refused_and_unplanted "safe install --host under $vec" "$rc"
+  fi
+done
 
 # the same vectors against the other programs: safe-audit and safe-run started directly
 for prog in safe safe-audit safe-run; do
