@@ -1,5 +1,16 @@
-#!/usr/bin/env bash
+#!/usr/bin/bash -p
 set -euo pipefail
+
+# The installer protects itself as far as a script can: started as `./uninstall.sh` its interpreter is the absolute `bash -p` of the first line; started any other way without `-p` (`bash uninstall.sh`: the
+# caller's bash, which has already read BASH_ENV), it starts itself again under the system bash, which imports no exported function and ignores SHELLOPTS. What a re-start cannot undo is a BASH_ENV
+# file that already ran. Started under `-p` already, there is nothing to do.
+if [[ "$-" != *p* ]]; then
+  for _safe_bash in /usr/bin/bash /bin/bash; do
+    [[ -x "$_safe_bash" && ! -d "$_safe_bash" ]] && exec "$_safe_bash" --norc --noprofile -p "${BASH_SOURCE[0]}" "$@"
+  done
+  printf '%s: no bash in /usr/bin or /bin: install the distribution'"'"'s bash package, then rerun\n' "${BASH_SOURCE[0]##*/}" >&2
+  exit 1
+fi
 
 # The uninstaller runs under the system directories too (see install.sh): what it removes is decided by safe's own tools, not by a program first on the caller's PATH.
 SAFE_CALLER_PATH="${PATH-}"
@@ -40,7 +51,7 @@ warn() { printf '\033[33muninstall:\033[0m %s\n' "$*" >&2; }
 
 usage() {
   cat <<'EOF'
-usage: bash uninstall.sh [--all|--purge]
+usage: ./uninstall.sh [--all|--purge]
 
 Default removes binaries and completions, preserving config and data.
 EOF

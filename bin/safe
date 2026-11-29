@@ -991,9 +991,9 @@ release_follow_audit() {
 release_follow_manual_path() {
   local checkout="${1:-}"
   if [[ -n "$checkout" ]]; then
-    printf 'operator override: (cd %q && git pull --ff-only && bash install.sh --all)\n' "$checkout" >&2
+    printf 'operator override: (cd %q && git pull --ff-only && ./install.sh --all)\n' "$checkout" >&2
   else
-    printf 'operator override: (cd <checkout> && git pull --ff-only && bash install.sh --all)\n' >&2
+    printf 'operator override: (cd <checkout> && git pull --ff-only && ./install.sh --all)\n' >&2
   fi
 }
 
@@ -1328,14 +1328,14 @@ cmd_release_follow() {
   RELEASE_FOLLOW_OPERATOR_GNUPGHOME=$(release_follow_operator_home)
 
   record="$SAFE_CONFIG_ROOT/release-follow.json"
-  [[ ! -L "$record" ]] || { release_follow_refuse "release-follow record is a symlink; repair it with bash install.sh --all"; return; }
+  [[ ! -L "$record" ]] || { release_follow_refuse "release-follow record is a symlink; repair it with ./install.sh --all"; return; }
   if [[ -n "$explicit_checkout" ]]; then
     RELEASE_FOLLOW_CHECKOUT=$(cd -- "$explicit_checkout" 2>/dev/null && pwd -P) || {
       release_follow_refuse "explicit checkout does not exist: $explicit_checkout"; return;
     }
   elif [[ -f "$record" ]]; then
     RELEASE_FOLLOW_CHECKOUT=$(jq -er '.checkout | select(type == "string" and startswith("/"))' "$record" 2>/dev/null) || {
-      release_follow_refuse "release-follow record is malformed; repair it with bash install.sh --all"; return;
+      release_follow_refuse "release-follow record is malformed; repair it with ./install.sh --all"; return;
     }
   else
     release_follow_refuse "release-follow checkout record is missing"; return

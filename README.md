@@ -12,7 +12,7 @@ Full documentation is published at <https://superbiche.github.io/safe/>.
 git clone https://github.com/superbiche/safe.git safe
 cd safe
 safe audit repo-audit .
-bash install.sh
+./install.sh
 safe audit setup
 safe run link
 safe status

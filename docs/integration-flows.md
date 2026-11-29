@@ -7,7 +7,7 @@ This page shows how the pieces fit together in real workflows.
 ```bash
 git clone <repo-url> /path/to/safe
 cd /path/to/safe
-bash install.sh
+./install.sh
 safe doctor
 safe audit setup
 safe run link

@@ -367,6 +367,21 @@ for i in 0 1 2 3 4 5; do
   else fail "safe-run's in-container command, hostile argument #$i: marker $([[ -e "$STRMARK" ]] && echo CREATED || echo absent); command '${in_cmd:0:120}'"; fi
 done
 
+# ---- 4e. the installer and the uninstaller start protected ------------------------------------------------------------------------------------------
+# `./install.sh` starts under the absolute `bash -p` of its first line: a BASH_ENV file never runs. `bash install.sh` starts under the caller's bash (BASH_ENV has been read already: what a re-start
+# cannot undo), and the script starts itself again under `/usr/bin/bash --norc --noprofile -p` before it does anything, which drops an exported function and SHELLOPTS.
+IMARK="$TEST_ROOT/installer-mark"; printf 'printf "BASH_ENV\\n" >> %q\n' "$IMARK" > "$TEST_ROOT/installer-benv.sh"
+for prog in install.sh uninstall.sh; do
+  rm -f "$IMARK"; rc=0
+  out="$(cd "$ROOT" && env -i HOME="$TEST_ROOT/inst-help" PATH=/usr/bin:/bin BASH_ENV="$TEST_ROOT/installer-benv.sh" "./$prog" --help 2>"$TEST_ROOT/installer-err")" || rc=$?
+  if [[ ! -e "$IMARK" && "$rc" == 0 && "$out" == *"usage: ./$prog"* ]]; then pass "./$prog --help with BASH_ENV naming a file: the file never ran (the first line is bash -p)"
+  else fail "./$prog under BASH_ENV: exit $rc, mark $([[ -e "$IMARK" ]] && echo RAN || echo absent); $(head -c 120 "$TEST_ROOT/installer-err")"; fi
+  rm -f "$IMARK"; rc=0
+  out="$(cd "$ROOT" && env -i HOME="$TEST_ROOT/inst-help" PATH=/usr/bin:/bin "BASH_FUNC_dirname%%=() { printf 'FUNC\n' >> $IMARK; /usr/bin/dirname \"\$@\"; }" SHELLOPTS=xtrace bash "$prog" --help 2>"$TEST_ROOT/installer-err")" || rc=$?
+  if [[ ! -e "$IMARK" && "$rc" == 0 && "$out" == *"usage: ./$prog"* ]] && ! grep -q 'REPO_DIR=\|BIN_DIR=' "$TEST_ROOT/installer-err"; then pass "bash $prog --help with an exported function and SHELLOPTS=xtrace: it started itself again under bash -p: the function never ran and the body was not traced"
+  else fail "bash $prog under a function and xtrace: exit $rc, mark $([[ -e "$IMARK" ]] && echo RAN || echo absent); traced body: $(grep -c 'BIN_DIR=' "$TEST_ROOT/installer-err")"; fi
+done
+
 # the lane's pin hop, white box (the route in needs the project lane with its switch on and a version manager's shim): the library's own function, started under each vector
 printf '#!/usr/bin/bash -p\nprintf "target-ran\\n"\n' > "$TEST_ROOT/target"; chmod +x "$TEST_ROOT/target"
 pin_hop() { # <vector>

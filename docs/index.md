@@ -18,7 +18,7 @@ Clone, inspect, scan, then install:
 git clone <repo-url> safe
 cd safe
 safe audit repo-audit .
-bash install.sh
+./install.sh
 ```
 
 If `safe` is not already available on the machine, run equivalent local scanners

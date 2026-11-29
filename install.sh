@@ -1,5 +1,16 @@
-#!/usr/bin/env bash
+#!/usr/bin/bash -p
 set -euo pipefail
+
+# The installer protects itself as far as a script can: started as `./install.sh` its interpreter is the absolute `bash -p` of the first line; started any other way without `-p` (`bash install.sh`: the
+# caller's bash, which has already read BASH_ENV), it starts itself again under the system bash, which imports no exported function and ignores SHELLOPTS. What a re-start cannot undo is a BASH_ENV
+# file that already ran. The release updater starts it as `"$BASH" --norc --noprofile -p install.sh`: nothing to do then.
+if [[ "$-" != *p* ]]; then
+  for _safe_bash in /usr/bin/bash /bin/bash; do
+    [[ -x "$_safe_bash" && ! -d "$_safe_bash" ]] && exec "$_safe_bash" --norc --noprofile -p "${BASH_SOURCE[0]}" "$@"
+  done
+  printf '%s: no bash in /usr/bin or /bin: install the distribution'"'"'s bash package, then rerun\n' "${BASH_SOURCE[0]##*/}" >&2
+  exit 1
+fi
 
 # The installer runs under the system directories, like the three programs (ticket 1682, B1): a `tail`, an `install` or a `jq` first on the PATH of the session that runs it must not
 # decide the text of the gate it writes. The caller's PATH is kept aside and read in ONE function, for the one thing that is the caller's own here: the Go toolchain.
@@ -136,7 +147,7 @@ resolve_real_go() {
 
 usage() {
   cat <<'EOF'
-usage: bash install.sh [--all] [--run] [--audit] [--wrappers] [--no-wrappers] [--review-timer] [--tools-scan-timer] [--agent-skills] [--uninstall]
+usage: ./install.sh [--all] [--run] [--audit] [--wrappers] [--no-wrappers] [--review-timer] [--tools-scan-timer] [--agent-skills] [--uninstall]
 
 Default is --all. --review-timer additionally installs and enables the weekly
 host-allow staleness review as a systemd user timer (opt-in; machine state).
