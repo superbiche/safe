@@ -753,9 +753,11 @@ tool_cache_path_checked() {
 
 # The operator's home (ticket 1682, B1): the passwd entry of the user this program runs as, and NEVER HOME. A caller names HOME (a project's environment file can set it), and a
 # directory it names must not be where the gate looks for a scanner, nor where detection runs a shell that records what it finds. /etc/passwd is read with builtins; getent
-# answers for a user an NSS source holds. Empty when it cannot be found: the home-based directories are then not looked in. A layout a test owns assigns it (safe_test_layout).
+# answers for a user an NSS source holds. Empty when it cannot be found: the home-based directories are then not looked in. A layout a test owns assigns it (safe_test_layout); a development checkout keeps HOME.
 safe_operator_home_lookup() {
   local name pw uid gid gecos home shell line
+  # a development checkout (no safe-tools.list beside the program: install.sh writes it) is not the installed gate, and keeps HOME, which is how the suites isolate it
+  [[ "$SAFE_TOOLS_LIST" == */safe-tools.list ]] || { printf '%s' "${HOME:-}"; return 0; }
   if [[ -r /etc/passwd ]]; then
     while IFS=: read -r name pw uid gid gecos home shell; do
       [[ "$uid" == "$UID" ]] && { printf '%s' "$home"; return 0; }

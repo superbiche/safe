@@ -168,9 +168,12 @@ jq -e '.tools.looked_up_on_caller_path | index("node") and index("npm") and (ind
 # a scanner only on the caller's PATH is not found by a scan and is named
 mkdir -p "$TEST_ROOT/onpath"
 printf '#!/usr/bin/env bash\nprintf "scanner-ran\\n" >> %q\nprintf "{\\"results\\":[]}\\n"\n' "$MARK/scanner" > "$TEST_ROOT/onpath/osv-scanner"; chmod +x "$TEST_ROOT/onpath/osv-scanner"
-doc="$(env -i HOME="$INST" PATH="$TEST_ROOT/onpath:$CALLER_PATH" LANG=C "$BIN/safe" doctor --json)"
+# (a layout whose operator's home is an empty directory: an installed program reads the passwd entry, which on a machine of the fleet holds scanners of its own)
+. "$ROOT/tests/lib/safe-core.sh"; mkdir -p "$TEST_ROOT/ophome-empty"
+UNREC="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-unrec" --operator-home "$TEST_ROOT/ophome-empty")"
+doc="$(env -i HOME="$INST" PATH="$TEST_ROOT/onpath:$CALLER_PATH" LANG=C "$UNREC/safe" doctor --json)"
 jq -e '(.tools.unrecorded_on_caller_path | index("osv-scanner")) and ([.tools.tools[] | select(.name == "osv-scanner")][0] | .present == false)' <<<"$doc" >/dev/null && pass "a scanner only on the caller's PATH is not found, and doctor names it" || fail "unrecorded scanner: $(jq -c '.tools.unrecorded_on_caller_path' <<<"$doc")"
-status_out="$(env -i HOME="$INST" PATH="$TEST_ROOT/onpath:$CALLER_PATH" LANG=C "$BIN/safe" status 2>&1)"
+status_out="$(env -i HOME="$INST" PATH="$TEST_ROOT/onpath:$CALLER_PATH" LANG=C "$UNREC/safe" status 2>&1)"
 grep -q 'NOT found by a scan: osv-scanner' <<<"$status_out" && pass "safe status names it too" || fail "safe status does not name the unrecorded scanner"
 [[ ! -e "$MARK/scanner" ]] && pass "and the scanner on the caller's PATH never ran" || fail "the scanner on the caller's PATH ran"
 

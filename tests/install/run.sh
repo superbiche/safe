@@ -1022,8 +1022,7 @@ __safe_argv0="${0##*/}"
 if [[ "$__safe_argv0" != "mise" ]]; then
   for __t in "${__safe_runner_argv0s[@]}"; do
     [[ "$__safe_argv0" == "$__t" ]] || continue
-    __r="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null)"
-    __r="${__r%/*}/safe-run"
+    __r="${__safe_dispatcher%/*}/safe-run"
     [[ -x "$__r" ]] || __r=""
     if [[ -z "$__r" ]]; then
       printf 'safe gate: BLOCKED %s — safe-run not found beside the mise wrapper; rerun install.sh\n' "$__safe_argv0" >&2
@@ -1041,7 +1040,9 @@ if [[ "$__safe_argv0" != "mise" ]]; then
     __c="${__d%/}/mise"
     [[ -f "$__c" && -x "$__c" ]] || continue
     [[ "$__c" -ef "${BASH_SOURCE[0]}" ]] && continue
-    LC_ALL=C head -n 2 -- "$__c" 2>/dev/null | grep -q '^# safe-gate-wrapper' && continue
+    __l1="" __l2=""
+    { IFS= read -r -n 512 __l1; IFS= read -r -n 512 __l2; } < "$__c" 2>/dev/null
+    [[ "$__l1" == '# safe-gate-wrapper'* || "$__l2" == '# safe-gate-wrapper'* ]] && continue
     exec -a "$0" "$__c" "$@"
   done
   printf 'safe gate: real mise not found on PATH (argv0 dispatch for %s)\n' "$__safe_argv0" >&2
