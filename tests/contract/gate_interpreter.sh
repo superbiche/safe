@@ -197,11 +197,9 @@ route_case() { # <label> <command...>: the same result with each vector as with 
     fi
   done
 }
-# the library's scrub hop: a delegate that is a version manager's shim, and a hyphenated npm_config name that the gate must strip from the delegate's environment
-ROUTE_ENV=("npm_config_ignore-scripts=false")
-printf '{"name":"hop-project","version":"1.0.0"}\n' > "$TEST_ROOT/package.json"
-route_case "the scrub hop (npm install of an empty project through a version manager's shim)" "$BIN/npm" install
-ROUTE_ENV=()
+# the library's scrub hop is not reachable from a command here: it runs after a clean verdict of the project scan or the package audit, and this installation has no
+# scanner and no network. It is driven white box below (the library's own scrub and exec functions, the delegate a version manager's shim); the route in is held by
+# `case_project_lane_shells_read_no_rc_file_or_profile` in tests/install/run.sh, where the auditor answers.
 # the auditor's local runner (detection): safe audit setup --machine local
 ROUTE_ENV=(SAFE_AUDIT_NO_INIT=1)
 route_case "the auditor's local runner (safe audit setup --machine local)" "$BIN/safe-audit" setup --machine local
@@ -230,6 +228,31 @@ pin_hop() { # <vector>
     env -i HOME="$INST" PATH=/usr/bin:/bin ${vw[@]+"${vw[@]}"} /usr/bin/bash --norc --noprofile -p -c "$script" _ "$BIN/safe-gate-lib.sh" x "$TEST_ROOT" </dev/null 2>&1
   fi
 }
+scrub_hop() { # <vector>: the library's own scrub of a hyphenated npm_config name, then its exec of a version manager's shim as `npm`
+  local vec="$1"; : > "$MARK/rc"; : > "$TEST_ROOT/delegated"; local -a vw=() pre=()
+  case "$vec" in
+    benv) vw=(BASH_ENV="$TEST_ROOT/planted/benv2.sh") ;;
+    ssh) vw=(SSH_CLIENT=x SHLVL=-1) ;;
+    sock) vw=(SHLVL=-1); pre=(/usr/bin/python3 -I "$TEST_ROOT/sock.py") ;;
+  esac
+  local script='
+    source "$1"; root="$3"
+    SAFE_SYSTEM_PATH=/usr/bin:/bin; SAFE_CALLER_PATH="$PATH"
+    safe_gate_resolve_delegate() { local __r="$2" __a="$3"; printf -v "$__r" "%s" "$root/misestubs/mise"; printf -v "$__a" "%s" "npm"; return 0; }
+    safe_gate_npm_scrub_script_env
+    (( ${#SAFE_GATE_ENV_SCRUB[@]} > 0 )) || { printf "NOSCRUB\n"; exit 3; }
+    safe_gate_exec_real npm install'
+  if [[ "$vec" == sock ]]; then
+    env -i HOME="$INST" PATH=/usr/bin:/bin "npm_config_ignore-scripts=false" "${vw[@]}" "${pre[@]}" /usr/bin/bash --norc --noprofile -p -c "$script" _ "$BIN/safe-gate-lib.sh" x "$TEST_ROOT" 2>&1
+  else
+    env -i HOME="$INST" PATH=/usr/bin:/bin "npm_config_ignore-scripts=false" ${vw[@]+"${vw[@]}"} /usr/bin/bash --norc --noprofile -p -c "$script" _ "$BIN/safe-gate-lib.sh" x "$TEST_ROOT" </dev/null 2>&1
+  fi
+}
+for vec in none benv ssh sock; do
+  scrub_hop "$vec" > "$TEST_ROOT/scrub.out" 2>&1 || true
+  if grep -q 'MISE as mise: install' "$TEST_ROOT/delegated" && ! grep -q NOSCRUB "$TEST_ROOT/scrub.out" && [[ ! -s "$MARK/rc" ]]; then pass "the library's scrub hop under $vec: the delegate ran and no planted file ran"; else fail "scrub hop under $vec: $(cat "$TEST_ROOT/scrub.out"); delegate: $(cat "$TEST_ROOT/delegated"); planted ran: $(sort -u "$MARK/rc" | paste -sd' ')"; fi
+done
+
 for vec in none benv ssh sock; do
   if [[ "$vec" == sock ]]; then out="$(pin_hop sock 2>&1)"; else out="$(pin_hop "$vec" 2>&1)"; fi
   if [[ "$out" == *"ANSWER=target-ran"* && ! -s "$MARK/rc" ]]; then pass "the lane's pin hop under $vec: it asked its question and no planted file ran"; else fail "pin hop under $vec: $out; planted ran: $(sort -u "$MARK/rc" | paste -sd' ')"; fi

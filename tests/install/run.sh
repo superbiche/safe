@@ -10331,6 +10331,36 @@ case_project_lane_reaches_one_npm_through_a_version_manager_shim() {
   pass "$FUNCNAME"
 }
 
+# 1682, B1: a shell the gate starts reads no rc file, no profile and no BASH_ENV, whatever HOME names. `-p` closes BASH_ENV only: a `bash -c` whose stdin is a socket (an agent harness's)
+# or that sees SSH_CLIENT takes bash's remote-shell path and sources $HOME/.bashrc, and a login shell its profile. The lane, behind a version manager's shim, starts such a shell
+# (`"$BASH" --norc --noprofile -p -c 'exec -a npm ...'`) to ask npm its question; the vectors `-p` does not close (SSH_CLIENT, a socket for stdin; BASH_ENV is held on a real
+# installation by tests/contract/gate_interpreter.sh: the harness's own stubs are `env bash` scripts that read it) are planted in the HOME of the run, and the install must end as it does without them.
+case_project_lane_shells_read_no_rc_file_or_profile() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local vec f marks sock script
+  for vec in none ssh sock; do
+    lane_mise_layout "lane-shells-${vec}" kept@1.0.0
+    marks="${CASE_DIR}/rc-ran"; : > "${marks}"
+    for f in .bashrc .bash_profile .profile .bash_login; do printf 'printf "%%s\\n" %s >> %q\n' "${f}" "${marks}" > "${HOME_DIR}/${f}"; done
+    sock="${CASE_DIR}/sock.py"
+    printf 'import os, socket, sys\na, b = socket.socketpair()\nos.dup2(a.fileno(), 0)\nos.execv(sys.argv[1], sys.argv[1:])\n' > "${sock}"
+    case "${vec}" in
+      none) script='npm install clean@2.0.0' ;;
+      ssh) script='export SSH_CLIENT=x SHLVL=-1; npm install clean@2.0.0' ;;
+      sock) script="export SHLVL=-1; /usr/bin/python3 -I ${sock} \"\$(command -v npm)\" install clean@2.0.0" ;;
+    esac
+    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run "${script}"
+    local status_now="${STATUS}"
+    unset SAFE_TEST_PATH_MID
+    STATUS="${status_now}"
+    assert_status 0 "$FUNCNAME under ${vec}: the install" || return
+    jq -e '.version == "2.0.0"' "${WORK_DIR}/node_modules/clean/package.json" >/dev/null || { fail "$FUNCNAME under ${vec}: the tree is not the install's"; return; }
+    grep -q $'^MISE_REACHED\twhich ' "${LOG_FILE}" || { fail "$FUNCNAME under ${vec}: the version manager was not asked (the route does not reach the shell)"; return; }
+    [[ ! -s "${marks}" ]] || { fail "$FUNCNAME under ${vec}: a planted file ran: $(sort -u "${marks}" | paste -sd' ')"; return; }
+  done
+  pass "$FUNCNAME"
+}
+
 # A project that pins another Node and npm than the user default is projected,
 # probed and installed by the same pair, from every working directory.
 case_project_lane_pinned_project_runs_one_pair_in_every_phase() {
@@ -18651,6 +18681,7 @@ main() {
     case_project_lane_pinned_project_runs_one_pair_in_every_phase \
     case_project_lane_every_npm_run_gets_exactly_the_listed_environment \
     case_project_lane_reaches_one_npm_through_a_version_manager_shim \
+    case_project_lane_shells_read_no_rc_file_or_profile \
     case_project_lane_audit_only_mode_refuses \
     case_project_lane_controls_the_npm_startup_environment \
     case_project_lane_unsupported_commands_refuse_without_a_fallback \
