@@ -220,13 +220,14 @@ gated() { # as above, with the environment of the caller carried through env -i 
   printf '%s' "$rc"
 }
 GATED_CWD="$TEST_ROOT/scanproj"
-# An installed program reads the passwd entry's home for its scanner directories, which on this machine is the operator's real home: the two routes that reach a scan or a detection
-# run on the installed files laid out beside an empty operator's home (safe_test_layout, with the refusing curl), the two that stop at a blocklist run on the installation itself.
+# An installed program reads the passwd entry's home for its scanner directories, which on this machine is the operator's real home: every route here that can reach a scan, a detection or `socket`
+# run on the installed files laid out beside an empty operator's home (safe_test_layout, with the refusing curl): the machine's own scanners and `socket` are never reached.
 ELAY="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-envdir" --tools-dir "$TEST_ROOT/netdeny" --operator-home "$TEST_ROOT/ophome-empty")"
 envdir_case "a project install (npm install of a project with no dependency)" "$ELAY/safe" gate npm -- install
-envdir_case "a package install (npm install -g of the blocklisted fixture)" npm install -g blockme
+envdir_case "a package install (npm install -g of a package the blocklist does not hold)" "$ELAY/safe" gate npm -- install -g cleanpkg@1.0.0
 envdir_case "safe audit repo-audit" "$ELAY/safe" audit repo-audit "$TEST_ROOT/scanproj"
-envdir_case "a run (npx of the blocklisted fixture)" "$BIN/npx" blockme
+mkdir -p "$TEST_ROOT/runlinks"; ln -sf "$ELAY/safe-run" "$TEST_ROOT/runlinks/npx"
+envdir_case "a run (npx of a package the blocklist does not hold)" "$TEST_ROOT/runlinks/npx" cleanpkg@1.0.0
 unset GATED_CWD
 
 # a scanner only on the caller's PATH is not found by a scan and is named
