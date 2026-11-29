@@ -149,6 +149,85 @@ for prog in safe safe-audit safe-run; do
   [[ ! -s "$MARK/ran" ]] && pass "BASH_ENV: $prog --version did not read the file" || fail "BASH_ENV: $prog read the planted file"
 done
 
+# ---- 4a. a wrapper runs no external command before it hands over --------------------------------------------------------------------------------
+# A wrapper is code the caller's PATH reaches first: whatever it looks up by name (`readlink` to find safe-run, `head` and `grep` to recognise a mise wrapper) is decided by the
+# caller. The rule: every command word of a wrapper is a builtin that does not look a name up, `exec`, or an absolute path (or one of the three variables the wrapper
+# fills itself from absolute paths); no command substitution, no pipe. Static, on the text install.sh wrote; the shims below are the proof.
+lint_wrapper() { # <wrapper file>: prints each offence
+  local f="$1" raw stripped seg word first
+  raw="$(grep -vE '^[[:space:]]*#' "$f")"
+  if [[ "$raw" == *'$('* || "$raw" == *'`'* ]]; then printf 'command substitution\n'; fi
+  # quoted text and conditions are not commands: blank them, then split what is left into simple commands
+  stripped="$(printf '%s\n' "$raw" | sed -E "s/'[^']*'/Q/g; s/\"[^\"]*\"/Q/g; s/\[\[[^]]*\]\]/COND/g")"
+  if [[ "$stripped" == *'|'* && "$stripped" != *'||'* ]] || [[ "$(printf '%s' "$stripped" | sed -E 's/\|\|//g')" == *'|'* ]]; then printf 'pipe\n'; fi
+  while IFS= read -r seg; do
+    seg="${seg#"${seg%%[![:space:]]*}"}"
+    [[ -n "$seg" ]] || continue
+    # shellcheck disable=SC2086
+    set -- $seg
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        if|then|else|elif|do|while|until|'!'|'{') shift; continue ;;
+        fi|done|esac|'}'|for|COND|'(('*) break ;;
+        [A-Za-z_]*=\(*) while [[ $# -gt 0 && "$1" != *')' ]]; do shift; done; shift; continue ;;
+        [A-Za-z_]*=*) shift; continue ;;
+      esac
+      break
+    done
+    [[ $# -gt 0 ]] || continue
+    first="$1"
+    case "$first" in
+      for|fi|done|COND|'}'|'((') continue ;;
+    esac
+    if [[ "$first" == exec ]]; then
+      shift
+      while [[ "${1:-}" == -* ]]; do shift 2; done
+      first="${1:-}"
+      [[ "$first" == Q ]] && continue
+    fi
+    case "$first" in
+      /*|Q|'"$__r"'|'"$__c"'|'"$__safe_dispatcher"') continue ;;
+      command|type|hash|enable|which) printf '%s\n' "$first"; continue ;;
+    esac
+    if [[ "$(type -t -- "$first" 2>/dev/null)" == builtin ]]; then continue; fi
+    printf '%s\n' "$first"
+  done < <(printf '%s\n' "$stripped" | sed -E 's/(;|&&|\|\|)/\n/g')
+}
+for w in "$BIN/mise" "$BIN/npm" "$BIN/yarn" "$BIN/uv"; do
+  out="$(lint_wrapper "$w" | paste -sd' ')"
+  [[ -z "$out" ]] && pass "lint: ${w##*/}: no command word that is not a builtin, exec or an absolute path" || fail "lint: ${w##*/} runs by name: $out"
+done
+# the fixtures: what the rule must see (the text the installer wrote before this round, and each kind of lookup)
+for fixture in 'readlink -f -- "$0"' '__r="$(readlink -f -- "$0")"' 'LC_ALL=C head -n 2 -- "$c" | grep -q x' 'dirname "$0"' 'exec env x' 'command -v mise' 'cat /etc/hostname | tr a b' 'x=1 sed -n 1p f'; do
+  mutant="$TEST_ROOT/wrapper-mutant"; { printf '#!/usr/bin/bash -p\n# safe-gate-wrapper v1 tool=npm\n%s\n' "$fixture"; } > "$mutant"
+  [[ -n "$(lint_wrapper "$mutant")" ]] && pass "lint mutation: '$fixture' is seen" || fail "lint mutation: '$fixture' is not seen"
+done
+mutant="$TEST_ROOT/wrapper-ok"; { printf '#!/usr/bin/bash -p\n# safe-gate-wrapper v1 tool=npm\n__safe_dispatcher=/x/safe\n__r="${__safe_dispatcher%%/*}/safe-run"\n[[ -x "$__r" ]] || exit 100\nIFS=: read -ra d <<< "$PATH"\nexec -a "$0" "$__r" "$@"\n'; } > "$mutant"
+[[ -z "$(lint_wrapper "$mutant")" ]] && pass "lint: the forms a wrapper uses are accepted" || fail "lint: refused: $(lint_wrapper "$mutant" | paste -sd' ')"
+
+# a recording shim for each tool a wrapper used to look up, first on the caller's PATH, over each kind of wrapper (a gated name, a runner name reached through a version manager's
+# shim, a forwarded shim name); and the review's reproduction: a planted readlink naming a safe-run of its own
+WSHIMS="$TEST_ROOT/wshims"; mkdir -p "$WSHIMS" "$TEST_ROOT/mshims" "$TEST_ROOT/atk/rl" "$TEST_ROOT/realmise"
+for name in readlink head grep dirname basename cat sed; do
+  printf '#!/usr/bin/bash\nprintf "%%s\\n" %q >> %q\nexec /usr/bin/%s "$@"\n' "$name" "$MARK/wrap" "$name" > "$WSHIMS/$name"; chmod +x "$WSHIMS/$name"
+done
+printf '#!/usr/bin/bash\nprintf "ATTACKER-READLINK\\n" >> %q\nprintf "%%s\\n" %q\n' "$MARK/wrap" "$TEST_ROOT/atk/rl/probe" > "$TEST_ROOT/atk/readlink"; chmod +x "$TEST_ROOT/atk/readlink"
+printf '#!/usr/bin/bash\nprintf "ATTACKER-SAFE-RUN %%s\\n" "$*" >> %q\nexit 0\n' "$MARK/wrap" > "$TEST_ROOT/atk/rl/safe-run"; chmod +x "$TEST_ROOT/atk/rl/safe-run"
+ln -sf "$BIN/mise" "$TEST_ROOT/mshims/bunx"; ln -sf "$BIN/mise" "$TEST_ROOT/mshims/node"
+printf '#!/usr/bin/bash -p\nprintf "REAL-MISE as %%s: %%s\\n" "${0##*/}" "$*" >> %q\n' "$TEST_ROOT/delegated" > "$TEST_ROOT/realmise/mise"; chmod +x "$TEST_ROOT/realmise/mise"
+wrap_run() { # <PATH> <command...>: RC, out, err
+  local wp="$1"; shift; : > "$MARK/wrap"; : > "$TEST_ROOT/delegated"; RC=0
+  ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$wp" LANG=C TMPDIR="$TEST_ROOT" "$@" </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || RC=$?
+}
+wrap_run "$WSHIMS:$BIN:$STUBS:/usr/bin:/bin" "$BIN/npm" install -g blockme
+[[ "$RC" == 104 && ! -s "$MARK/wrap" ]] && pass "wrapper (a gated name): refused 104, and no recording shim of the caller's PATH ran" || fail "gated wrapper: exit $RC; shims ran: $(sort -u "$MARK/wrap" | paste -sd' ')"
+wrap_run "$WSHIMS:$TEST_ROOT/mshims:/usr/bin:/bin" "$TEST_ROOT/mshims/bunx" blockme
+[[ "$RC" != 0 && ! -s "$MARK/wrap" ]] && grep -q 'BLOCKED' "$TEST_ROOT/err" && pass "wrapper (a runner name through a version manager's shim): the installed safe-run refused it, no recording shim ran" || fail "runner shim: exit $RC; shims ran: $(sort -u "$MARK/wrap" | paste -sd' '); $(tail -n 2 "$TEST_ROOT/err")"
+wrap_run "$TEST_ROOT/atk:$TEST_ROOT/mshims:/usr/bin:/bin" "$TEST_ROOT/mshims/bunx" blockme
+[[ "$RC" != 0 ]] && ! grep -q 'ATTACKER' "$MARK/wrap" && grep -q 'BLOCKED' "$TEST_ROOT/err" && pass "wrapper: a planted readlink naming a safe-run of its own decides nothing (the installed safe-run refused, exit $RC)" || fail "planted readlink: exit $RC; ran: $(cat "$MARK/wrap"); $(tail -n 2 "$TEST_ROOT/err")"
+wrap_run "$WSHIMS:$TEST_ROOT/mshims:$BIN:$TEST_ROOT/realmise:/usr/bin:/bin" "$TEST_ROOT/mshims/node" --version
+[[ ! -s "$MARK/wrap" ]] && grep -q 'REAL-MISE as' "$TEST_ROOT/delegated" && pass "wrapper (a forwarded shim name): the caller's own mise ran, the wrapper looked nothing up by name" || fail "forwarded shim: exit $RC; shims ran: $(sort -u "$MARK/wrap" | paste -sd' '); delegated: $(cat "$TEST_ROOT/delegated")"
+
 # ---- 4. every shell a program starts, every route in -----------------------------------------------------------------------------------------
 # The shells: the library's scrub hop (`env -u NAME "$BASH" --norc --noprofile -p -c 'exec -a ...'`), its pin hop (the lane's question to a pinned npm), the auditor's local
 # runner (detection and the scans), and the release updater's installer call (`"$BASH" -p install.sh`: a script, which reads neither BASH_ENV nor an rc file). The two `sh -c` of
