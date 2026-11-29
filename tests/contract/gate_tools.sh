@@ -173,8 +173,15 @@ jq -e '.tools.looked_up_on_caller_path | index("node") and index("npm") and (ind
 # installed files are those of an install without the shims (the installation above), byte for byte but for the path of the home they were written into and the one PATH line
 # this suite rewrote in the installation above (the refusing curl).
 INST_B="$TEST_ROOT/inst-shimmed"; mkdir -p "$INST_B"; : > "$MARK/ran"
-if ( cd "$ROOT" && env -i HOME="$INST_B" PATH="$SHIMS:$GO_DIR:/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/install-shimmed.log" 2>&1; then
+# the Go toolchain is the caller's own: a `go` of the caller's PATH (it records the PATH it was run with, then is the real one) is what the installer builds with, and runs with the caller's PATH
+GOSTUB="$TEST_ROOT/gostub"; mkdir -p "$GOSTUB"; printf '#!/usr/bin/bash -p
+printf "%%s\n" "$PATH" > %q
+exec %q "$@"
+' "$MARK/go-path" "$(real_tool go)" > "$GOSTUB/go"; chmod +x "$GOSTUB/go"; : > "$MARK/go-path"
+CALLER_PATH_B="$SHIMS:$GOSTUB:$GO_DIR:/usr/bin:/bin"
+if ( cd "$ROOT" && env -i HOME="$INST_B" PATH="$CALLER_PATH_B" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/install-shimmed.log" 2>&1; then
   [[ ! -s "$MARK/ran" ]] && pass "install.sh with a recording shim for every plain tool first on its PATH: none ran" || fail "install.sh: shims ran: $(sort -u "$MARK/ran" | paste -sd' ')"
+  [[ "$(head -n 1 "$MARK/go-path")" == "$CALLER_PATH_B" ]] && pass "the Go toolchain of the caller's PATH was the one that built, and it ran with the caller's PATH" || fail "go ran with PATH '$(head -n 1 "$MARK/go-path")'"
   same=1
   while IFS= read -r rel; do
     [[ -f "$INST_B/.local/bin/$rel" ]] || { same=0; printf 'missing in the shimmed install: %s\n' "$rel" >&2; continue; }
@@ -197,6 +204,16 @@ fi
 UNI="$TEST_ROOT/uninstall-copy"; mkdir -p "$UNI/share"; cp "$ROOT/uninstall.sh" "$UNI/"; { cat "$ROOT/share/tools.list"; printf 'nosuch-uninstall-tool\tplain\tnosuch-pkg\tnosuch-pkg-debian\tstart\tevery run\t-\n'; } > "$UNI/share/tools.list"
 rc=0; ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="/usr/bin:/bin" bash "$UNI/uninstall.sh" ) >"$TEST_ROOT/uninstall-refused.log" 2>&1 || rc=$?
 if (( rc != 0 )) && grep -q 'nosuch-uninstall-tool (nosuch-pkg, Debian: nosuch-pkg-debian)' "$TEST_ROOT/uninstall-refused.log" && grep -q 'nothing was removed' "$TEST_ROOT/uninstall-refused.log" && [[ -e "$BIN/safe" ]]; then pass "uninstall.sh: a missing tool of the list is a refusal naming both packages, and nothing is removed"; else fail "uninstall.sh with a missing tool: rc=$rc: $(tail -n 3 "$TEST_ROOT/uninstall-refused.log")"; fi
+
+# safe-run's own scanner lookup (it cannot be sourced: its probe-directory block and its function are evaluated as laid out in the copy): a scanner under a HOME the caller names, one in the
+# directory the old variable named and one under the operator's home: the operator's is the answer, whatever HOME and the environment hold.
+SRHOME="$TEST_ROOT/sr-op"; SRCALLER="$TEST_ROOT/sr-caller"; SRVAR="$TEST_ROOT/sr-var"; mkdir -p "$SRHOME/.local/bin" "$SRCALLER/.local/bin" "$SRVAR" "$TEST_ROOT/sr-cfg"
+for d in "$SRHOME/.local/bin" "$SRCALLER/.local/bin" "$SRVAR"; do printf '#!/usr/bin/bash -p\nexit 0\n' > "$d/syft"; chmod +x "$d/syft"; done
+SRL="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-srun" --operator-home "$SRHOME")"
+sr_found="$(env -i HOME="$SRCALLER" PATH=/usr/bin:/bin SAFE_AUDIT_SCANNER_DIR="$SRVAR" SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/sr-cfg" /usr/bin/bash -c '
+  eval "$(sed -n "/^SAFE_OPERATOR_HOME=/p; /^TOOL_PROBE_DIRS=(/,/^)/p; /^safe_run_scanner() {/,/^}/p" "$1")"
+  safe_run_scanner syft' _ "$SRL/safe-run" 2>&1)" || true
+[[ "$sr_found" == "$SRHOME/.local/bin/syft" ]] && pass "safe-run's scanner lookup: the operator's own directory answers, not a HOME the caller names and not a directory the environment names" || fail "safe-run's scanner lookup answered '$sr_found'"
 
 # SAFE_AUDIT_SCANNER_DIR selected nothing from the environment any more (ticket 1682, B1): a directory of fake scanners (grype, osv-scanner, syft, socket) and fake plain tools
 # (timeout, jq, sed, curl), each recording its run, named by the variable, over a project install, a package install, `safe audit repo-audit` and a run. The result is the same
