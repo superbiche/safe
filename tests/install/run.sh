@@ -19,6 +19,7 @@ unset SAFE_CONFIG_DIR SAFE_DATA_DIR SAFE_RUN_CONFIG_DIR SAFE_RUN_DATA_DIR \
 unset MISE_CONFIG_DIR MISE_DATA_DIR MISE_CACHE_DIR
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+. "${ROOT_DIR}/tests/lib/safe-core.sh"
 # The repo VERSION, read once. Fixtures that need the CURRENT version must
 # derive it here: hard-coding it makes every release bump a false failure.
 SAFE_REPO_VERSION="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")"
@@ -1070,6 +1071,7 @@ write_timeout_recorder() {
 exec /usr/bin/timeout "$@"
 STUB
   chmod +x "${bin_dir}/timeout"
+  harness_tools_dir "${bin_dir}" "${BIN_DIR}/safe" "${BIN_DIR}/safe-run" "${CASE_DIR}/real/safe-audit"
 }
 
 prepare_case() {
@@ -1117,6 +1119,7 @@ prepare_case() {
   install -m 0755 "${ROOT_DIR}/bin/safe-run" "${BIN_DIR}/safe-run"
   mkdir -p "${CASE_DIR}/real"
   install -m 0755 "${ROOT_DIR}/bin/safe-audit" "${CASE_DIR}/real/safe-audit"
+  harness_lower_floor "${BIN_DIR}/safe" "${BIN_DIR}/safe-run" "${CASE_DIR}/real/safe-audit"
   if [[ "${SAFE_CORE_TEST_AVAILABLE}" == "1" ]]; then ln -s "${SAFE_CORE_TEST_BIN}" "${CASE_DIR}/real/safe-core"; fi
 
   write_gate_wrappers "${WRAPPER_DIR}"
@@ -1129,6 +1132,22 @@ prepare_case() {
   fi
 }
 
+# The harness copies are laid out like safe_test_layout --floor: the lane cases name deadlines of one to three seconds, below the floor of five that the programs
+# hold on a real installation (tests/contract/gate_tools.sh holds the real floor there).
+# A stub of a PLAIN tool (a recording timeout, a git that does not know a switch) is found by the programs only in their own PATH: the harness copies of the dispatcher,
+# safe-run and the real auditor look in <dir> before /usr/bin:/bin (the caller's PATH is not read for plain tools).
+harness_tools_dir() {
+  local dir="$1" f
+  shift
+  for f in "$@"; do [[ -f "$f" ]] && sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=${dir}:/usr/bin:/bin#" "$f"; done
+  return 0
+}
+harness_lower_floor() {
+  local f
+  for f in "$@"; do [[ -f "$f" ]] && sed -i 's#^SAFE_DEADLINE_FLOOR=5$#SAFE_DEADLINE_FLOOR=1#' "$f"; done
+  return 0
+}
+
 # lockdiff trusts the helper installed beside the real dispatcher. Most gate
 # cases intentionally symlink `safe` to the checkout so they exercise its
 # development lib path; these cases instead model the installed layout with a
@@ -1138,6 +1157,7 @@ prepare_lockdiff_case() {
   rm -f "${BIN_DIR}/safe"
   cp "${ROOT_DIR}/bin/safe" "${BIN_DIR}/safe"
   chmod +x "${BIN_DIR}/safe"
+  harness_lower_floor "${BIN_DIR}/safe"
   ln -s "${ROOT_DIR}/lib" "${CASE_DIR}/lib"
   # The F3 guard refuses when node_modules is absent (the real command would
   # materialize every lockfile artifact unaudited); lockdiff cases model a
@@ -1165,6 +1185,7 @@ run_zsh() {
   # operator's answers, one per line, in LANE_PTY_ANSWERS): stdin and /dev/tty are the pty, the prompts appear in OUT_FILE, and
   # stderr stays in ERR_FILE. LANE_AGENT_MARKER=1 sets a recognized agent marker in that same terminal.
   local -a runner=("${ZSH_BIN}") script_prefix=()
+  [[ -z "${SAFE_TEST_PATH_MID:-}" ]] || harness_tools_dir "${SAFE_TEST_PATH_MID}" "${BIN_DIR}/safe" "${BIN_DIR}/safe-run" "${CASE_DIR}/real/safe-audit"
   local answers_file="${CASE_DIR:-${TMPDIR:-/tmp}}/lane-pty-answers"
   if [[ "${LANE_PTY:-0}" == 1 ]]; then
     printf '%s' "${LANE_PTY_ANSWERS:-}" > "${answers_file}"
@@ -1719,7 +1740,7 @@ case_doctor_podman_probe_skips_exec_under_no_new_privs() {
   chmod +x "${bindir}/podman"
   local doctor_out
   doctor_out="$(setpriv --no-new-privs env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" \
-    bash "${ROOT_DIR}/bin/safe" doctor --json 2>/dev/null)"
+    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
   jq -e '.dependencies.sandbox.podman.present == true
     and .dependencies.sandbox.podman.probed == false
     and (.dependencies.sandbox.podman.note | test("no-new-privs"))' \
@@ -1734,7 +1755,7 @@ case_doctor_podman_probe_skips_exec_under_no_new_privs() {
   # (review PR#62 F1) — and must not list podman as missing.
   local doctor_human
   doctor_human="$(setpriv --no-new-privs env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" \
-    bash "${ROOT_DIR}/bin/safe" doctor 2>/dev/null)"
+    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor 2>/dev/null)"
   grep -Fq 'podman present but unprobed' <<<"${doctor_human}" \
     || { printf '%s\n' "${doctor_human}" >&2; fail "$FUNCNAME"; return; }
   grep -A2 'missing prerequisites:' <<<"${doctor_human}" | grep -Fq 'podman' \
@@ -1743,7 +1764,7 @@ case_doctor_podman_probe_skips_exec_under_no_new_privs() {
   # NoNewPrivs is inherited and cannot be cleared by omitting setpriv.
   # Check the real caller state; both decisions also have fixture coverage below.
   doctor_out="$(env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" \
-    bash "${ROOT_DIR}/bin/safe" doctor --json 2>/dev/null)"
+    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
   if grep -q '^NoNewPrivs:[[:space:]]*1' /proc/self/status 2>/dev/null; then
     jq -e '.dependencies.sandbox.podman.probed == false' <<<"${doctor_out}" >/dev/null \
       || { printf '%s\n' "$doctor_out" "$doctor_human" >&2; fail "$FUNCNAME"; return; }
@@ -1782,9 +1803,9 @@ STUB
     printf 'NoNewPrivs:\t%s\n' "$nnp" > "${HOME_DIR}/status-fixture"
     rm -f "${HOME_DIR}/nnp-queries.log" "${HOME_DIR}/podman-invocations.log"
     doctor_out="$(env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" SAFE_TEST_REAL_GREP="$real_grep" \
-      bash "${ROOT_DIR}/bin/safe" doctor --json 2>/dev/null)"
+      bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
     doctor_human="$(env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" SAFE_TEST_REAL_GREP="$real_grep" \
-      bash "${ROOT_DIR}/bin/safe" doctor 2>/dev/null)"
+      bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor 2>/dev/null)"
     [[ "$(cat "${HOME_DIR}/nnp-queries.log")" == $'query\nquery' ]] \
       || { printf '%s\n' "$doctor_out" "$doctor_human" >&2; fail "$FUNCNAME (fixture $nnp not consumed)"; return; }
     jq -e '.dependencies.sandbox.podman.present == true' <<<"$doctor_out" >/dev/null \
@@ -1886,7 +1907,7 @@ case_doctor_ecosystem_auditors_are_advisory_not_prereq() {
   chmod +x "${bindir}/govulncheck"
   local doctor_out
   doctor_out="$(env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" \
-    bash "${ROOT_DIR}/bin/safe" doctor --json 2>/dev/null)"
+    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --probe-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
   jq -e '.features.ecosystem_auditors.govulncheck.present == true
     and (.features.ecosystem_auditors | has("pip_audit"))
     and (.features.ecosystem_auditors | has("cargo_audit"))
@@ -1894,7 +1915,7 @@ case_doctor_ecosystem_auditors_are_advisory_not_prereq() {
     <<<"${doctor_out}" >/dev/null || { printf '%s\n' "${doctor_out}" >&2; fail "$FUNCNAME"; return; }
   local doctor_human
   doctor_human="$(env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" \
-    bash "${ROOT_DIR}/bin/safe" doctor 2>/dev/null)"
+    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --probe-dir "${bindir}")/safe" doctor 2>/dev/null)"
   grep -Fq 'ecosystem auditors' <<<"${doctor_human}" \
     || { printf '%s\n' "${doctor_human}" >&2; fail "$FUNCNAME"; return; }
   grep -Eq 'govulncheck \(Go\): +present' <<<"${doctor_human}" \
@@ -1913,12 +1934,12 @@ case_doctor_ecosystem_auditors_are_advisory_not_prereq() {
   mkdir -p "${emptybin}"
   local doctor_absent_json doctor_absent_human
   doctor_absent_json="$(env HOME="${HOME_DIR}" PATH="${emptybin}:/usr/bin:/bin" \
-    bash "${ROOT_DIR}/bin/safe" doctor --json 2>/dev/null)"
+    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --probe-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
   jq -e '.features.ecosystem_auditors.govulncheck.present == false' \
     <<<"${doctor_absent_json}" >/dev/null \
     || { printf '%s\n' "${doctor_absent_json}" >&2; fail "$FUNCNAME (govulncheck should read absent)"; return; }
   doctor_absent_human="$(env HOME="${HOME_DIR}" PATH="${emptybin}:/usr/bin:/bin" \
-    bash "${ROOT_DIR}/bin/safe" doctor 2>/dev/null)"
+    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --probe-dir "${bindir}")/safe" doctor 2>/dev/null)"
   grep -Eq 'govulncheck \(Go\): +absent' <<<"${doctor_absent_human}" \
     || { printf '%s\n' "${doctor_absent_human}" >&2; fail "$FUNCNAME (absent auditor not rendered as absent)"; return; }
   if sed -n '/missing prerequisites:/,$p' <<<"${doctor_absent_human}" \
@@ -7685,7 +7706,7 @@ EOF
     STATUS=$?
   }
 
-  SAFE_RUN_DELEGATE_RC=37 run_safe_runner "${ROOT_DIR}/bin/safe-run" npm update tar
+  SAFE_RUN_DELEGATE_RC=37 run_safe_runner "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" npm update tar
   assert_status 37 "$FUNCNAME" || return
   grep -Fxq 'WRAPPER_ARGV0=npm' "${CASE_DIR}/delegate.log" || { fail "$FUNCNAME"; return; }
   grep -Fxq $'SAFE\tgate\tnpm\t--\tupdate\ttar' "${CASE_DIR}/delegate.log" || { fail "$FUNCNAME"; return; }
@@ -7699,7 +7720,7 @@ EOF
 touch "${SAFE_RUN_DELEGATE_LOG}.canary"
 EOF
   chmod +x "${gate_bin}/npm"
-  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "${ROOT_DIR}/bin/safe-run" npm update tar
+  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" npm update tar
   assert_status 100 "$FUNCNAME" || return
   grep -Fq 'npm is not gate-bound on PATH' "${ERR_FILE}" || { fail "$FUNCNAME"; return; }
   [[ ! -e "${CASE_DIR}/delegate.log.canary" ]] || { fail "$FUNCNAME"; return; }
@@ -7708,14 +7729,14 @@ EOF
   # A versioned package spec remains on the package lane, not the PATH wrapper.
   rm -f "${gate_bin}/npm" "${CASE_DIR}/delegate.log"
   ln -s "${delegate_target}" "${gate_bin}/npm"
-  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "${ROOT_DIR}/bin/safe-run" npm@1.2.3 update tar
+  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" npm@1.2.3 update tar
   assert_status 102 "$FUNCNAME" || return
   [[ ! -e "${CASE_DIR}/delegate.log" ]] || { fail "$FUNCNAME"; return; }
 
   # F1 (PR#72 review): plain relative paths, trailing slashes, and the bare
   # path operands are command paths too — never the invalid-package 103 lane.
   for runner in /tmp/safe-run-absolute ./safe-run-relative ../safe-run-parent tools/npm npm/ . ..; do
-    SAFE_RUN_DELEGATE_RC=0 run_safe_runner "${ROOT_DIR}/bin/safe-run" "${runner}" update tar
+    SAFE_RUN_DELEGATE_RC=0 run_safe_runner "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" "${runner}" update tar
     assert_status 100 "$FUNCNAME" || return
     grep -Fq 'command paths are unsupported' "${ERR_FILE}" || { fail "$FUNCNAME"; return; }
     [[ "$(grep -c . "${ERR_FILE}")" == "1" ]] || { fail "$FUNCNAME"; return; }
@@ -7724,7 +7745,7 @@ EOF
 
   # ...while a scoped npm spec's slash keeps the package lane (non-TTY
   # unknown → 102, and never the command-path refusal).
-  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "${ROOT_DIR}/bin/safe-run" @scope/pkg --help
+  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" @scope/pkg --help
   assert_status 102 "$FUNCNAME" || return
   grep -Fq 'command paths are unsupported' "${ERR_FILE}" && { fail "$FUNCNAME"; return; }
 
@@ -7732,7 +7753,7 @@ EOF
   # gate-listed bare tool must NOT silently delegate past it. With no local
   # node_modules/.bin/npm the package lane refuses (100) and nothing execs.
   rm -f "${CASE_DIR}/delegate.log"
-  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "${ROOT_DIR}/bin/safe-run" --no-install npm exec cowsay
+  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" --no-install npm exec cowsay
   assert_status 100 "$FUNCNAME" || return
   grep -Fq -- '--no-install requested' "${ERR_FILE}" || { fail "$FUNCNAME"; return; }
   [[ ! -e "${CASE_DIR}/delegate.log" ]] || { fail "$FUNCNAME"; return; }
@@ -7745,7 +7766,7 @@ EOF
   mkdir -p "${cwd_gate}"
   cp "${delegate_target}" "${cwd_gate}/npm"
   chmod +x "${cwd_gate}/npm"
-  cwd_candidate=$(SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="${ROOT_DIR}/bin/safe-run" CWD_GATE="${cwd_gate}" bash -c '
+  cwd_candidate=$(SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" CWD_GATE="${cwd_gate}" bash -c '
     set -- version
     source "$SAFE_TEST_RUN" >/dev/null
     cd "$CWD_GATE" || exit 1
@@ -7756,8 +7777,8 @@ EOF
 
   # A linked npx/bunx/uvx target must fail before it can recurse into safe-run.
   rm -f "${gate_bin}/npm"
-  ln -s "${ROOT_DIR}/bin/safe-run" "${gate_bin}/npm"
-  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "${ROOT_DIR}/bin/safe-run" npm update tar
+  ln -s "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" "${gate_bin}/npm"
+  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" npm update tar
   assert_status 100 "$FUNCNAME" || return
   grep -Fq 'resolves to safe run itself' "${ERR_FILE}" || { fail "$FUNCNAME"; return; }
   grep -Fq 'GATE_TARGET_SELF' "${CASE_DIR}/run-data/audit.log" || { fail "$FUNCNAME"; return; }
@@ -7766,7 +7787,7 @@ EOF
   # an explicit sandbox flag produces only the prescribed advisory line.
   rm -f "${gate_bin}/npm" "${CASE_DIR}/delegate.log"
   ln -s "${delegate_target}" "${gate_bin}/npm"
-  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "${ROOT_DIR}/bin/safe-run" --proxy npm update tar
+  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" --proxy npm update tar
   assert_status 0 "$FUNCNAME" || return
   grep -Fq 'sandbox flags do not apply when delegating to the gate' "${ERR_FILE}" || { fail "$FUNCNAME"; return; }
   [[ "$(grep -c . "${ERR_FILE}")" == "1" ]] || { fail "$FUNCNAME"; return; }
@@ -7774,7 +7795,7 @@ EOF
 
   # argv0-linked runner entry points share the same classifier.
   for runner in npx bunx uvx; do
-    ln -sf "${ROOT_DIR}/bin/safe-run" "${gate_bin}/${runner}"
+    ln -sf "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" "${gate_bin}/${runner}"
     rm -f "${CASE_DIR}/delegate.log"
     SAFE_RUN_DELEGATE_RC=0 run_safe_runner "${gate_bin}/${runner}" npm update tar
     assert_status 0 "$FUNCNAME" || return

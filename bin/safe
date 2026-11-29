@@ -1516,7 +1516,13 @@ command_presence_json() {
   local cmd="$1"
   local version_cmd="${2:-}"
   local path="" version=""
-  path=$(command -v "$cmd" 2>/dev/null || true)
+  # A tool of the tools list is looked up by its class (the report `safe audit tools-report` made for this doctor run): a scanner in the tool cache and the install
+  # directories, a delegate on the caller's PATH, a plain tool in the system directories. Anything else (the core, by absolute path) is looked up as it was.
+  if [[ -n "${DOCTOR_TOOLS_JSON:-}" ]] && jq -e --arg n "$cmd" '[.tools[]? | select(.name == $n)] | length > 0' >/dev/null 2>&1 <<<"$DOCTOR_TOOLS_JSON"; then
+    path="$(jq -r --arg n "$cmd" '[.tools[] | select(.name == $n) | .path // empty][0] // empty' <<<"$DOCTOR_TOOLS_JSON")"
+  else
+    path=$(command -v "$cmd" 2>/dev/null || true)
+  fi
   if [[ -n "$path" ]]; then
     path=$(readlink -f "$path" 2>/dev/null || printf '%s' "$path")
   fi
@@ -1600,6 +1606,10 @@ doctor_feature_json() {
 doctor_payload_json() {
   command -v jq >/dev/null 2>&1 || die "doctor requires jq"
 
+  local tools_json
+  tools_json="$(SAFE_AUDIT_NO_INIT=1 "$AUDIT_EXE" tools-report --json 2>/dev/null)" || tools_json=""
+  jq -e . >/dev/null 2>&1 <<<"$tools_json" || tools_json='{"system_path":null,"tools":[],"looked_up_on_caller_path":[],"unrecorded_on_caller_path":[],"error":"safe audit tools-report failed"}'
+  local DOCTOR_TOOLS_JSON="$tools_json"
   local base_config="$SAFE_CONFIG_ROOT"
   local base_data="$SAFE_DATA_ROOT"
   local run_config_dir="$base_config/run"
@@ -1696,9 +1706,6 @@ doctor_payload_json() {
   # doctor must make the auth/injection chain verifiable in one command.
   # Every tool of the tools list: its class, what it resolved to, present or not (the machine-setup health check reads this). The Socket CLI is the
   # one the tool cache and the probe directories name, never one found on the caller's PATH.
-  local tools_json
-  tools_json="$(SAFE_AUDIT_NO_INIT=1 "$AUDIT_EXE" tools-report --json 2>/dev/null)" || tools_json=""
-  jq -e . >/dev/null 2>&1 <<<"$tools_json" || tools_json='{"system_path":null,"tools":[],"looked_up_on_caller_path":[],"unrecorded_on_caller_path":[],"error":"safe audit tools-report failed"}'
   local socket_cmd socket_mapping="$HOME/.config/setup-new-machines/bw-env.d/socket.env"
   socket_cmd="$(jq -r '[.tools[] | select(.name == "socket") | .path // empty][0] // empty' <<<"$tools_json")"
   local socket_cli_present=false socket_token_env_set=false socket_vault_mapping_present=false
