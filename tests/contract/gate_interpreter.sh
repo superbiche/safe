@@ -33,14 +33,14 @@ PROGRAMS=(bin/safe lib/gate-lib.sh bin/safe-audit bin/safe-run)
 # listed in SHELL_START_OK by their fragment.
 SHELL_START_OK='ssh_batch "\$host"|ssh -t -o|^[0-9]+:[[:space:]]*sh -c "(\$in_cmd|npm install)|^[0-9]+:[[:space:]]*(printf|err|warn|info|echo)[[:space:]]|release_follow_refuse'
 lint_shell_starts() {
-  grep -nE '(^|[[:space:]"(`;|&])(bash|sh|zsh|dash)[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*[cl]|"\$\{?BASH\}?"[[:space:]]+-[a-z]+|(^|[[:space:]])env[[:space:]]+(bash|sh)\b|\bbash[[:space:]]+install\.sh|(^|[|[:space:]])bash[[:space:]]+-s\b' "$1" \
+  grep -nE '(^|[[:space:]"(`;|&])(bash|sh|zsh|dash)[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*[cl]|"\$\{?BASH\}?"[[:space:]]+(-[a-z]+|[^-[:space:]])|(^|[[:space:]])env[[:space:]]+(bash|sh)\b|\bbash[[:space:]]+install\.sh|(^|[|[:space:]])bash[[:space:]]+-s\b' "$1" \
     | grep -vE '^[0-9]+:[[:space:]]*#' | grep -vE "$SHELL_START_OK" | grep -vE '"\$\{?BASH\}?" -p( |$)' || true
 }
 for f in "${PROGRAMS[@]}"; do
   out="$(lint_shell_starts "$ROOT/$f")"
   if [[ -z "$out" ]]; then pass "lint: $f starts every shell it starts as \"\$BASH\" -p"; else printf '%s\n' "$out" >&2; fail "lint: $f starts a shell without -p or by name"; fi
 done
-for fixture in 'bash -c true' 'bash -lc true' 'sh -c true' '"${BASH}" -c true' 'env bash -c true' 'bash install.sh --all'; do
+for fixture in 'bash -c true' 'bash -lc true' 'sh -c true' '"${BASH}" -c true' 'env bash -c true' 'bash install.sh --all' '"$BASH" install.sh --all'; do
   mutant="$TEST_ROOT/shell-start-mutant"
   { printf 'x() {\n'; printf '  %s\n' "$fixture"; printf '}\n'; } > "$mutant"
   if [[ -n "$(lint_shell_starts "$mutant")" ]]; then pass "lint mutation: '$fixture' is seen"; else fail "lint mutation: '$fixture' is not seen"; fi
@@ -146,11 +146,14 @@ for prog in safe safe-audit safe-run; do
   [[ ! -s "$MARK/ran" ]] && pass "BASH_ENV: $prog --version did not read the file" || fail "BASH_ENV: $prog read the planted file"
 done
 
-# every site where a program starts a shell, driven with BASH_ENV set: the gate's argv0 hop (safe-gate -c) is driven through the library function,
-# the machine runner (bash -lc) through safe audit's local machine, the release-follow installer by its flag assembly (lint above holds the call)
+# the sites where a program starts a shell. What a case can reach: the machine runner (`"$BASH" -p -lc`) through `safe audit setup --machine local`.
+# What none can: the library's two `"${BASH}" -p -c` hops and the lane's pin hop. On the bash of this machine (5.3.9) a non-login `bash -c` does not read
+# BASH_ENV at all (measured: `-c` 0 reads, `-lc` 1), so a case that plants BASH_ENV cannot tell `-p -c` from `-c`; the lint above (with its fixtures) is the
+# rule that fails without the flag. The release updater's installer call needs a signed tag; the same lint holds it (fixture `"$BASH" install.sh`).
 : > "$MARK/ran"
-( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$BASE_PATH" LANG=C BASH_ENV="$TEST_ROOT/planted/benv.sh" SAFE_ROOT_FOR_TEST="$BIN" \
-  "$BIN/safe-audit" machine-audit --machine local --help </dev/null >/dev/null 2>&1 ) || true
-[[ ! -s "$MARK/ran" ]] && pass "BASH_ENV: safe-audit's machine runner (bash -lc) did not read the file" || fail "BASH_ENV: safe-audit's machine runner read the planted file"
+( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$BASE_PATH" LANG=C BASH_ENV="$TEST_ROOT/planted/benv.sh" SAFE_AUDIT_NO_INIT=1 \
+  "$BIN/safe-audit" setup --machine local </dev/null >"$TEST_ROOT/setup-local.out" 2>&1 ) || true
+[[ -s "$TEST_ROOT/setup-local.out" ]] || fail "BASH_ENV: safe audit setup --machine local printed nothing (the case did not reach the runner)"
+[[ ! -s "$MARK/ran" ]] && pass "BASH_ENV: safe-audit's machine runner (bash -p -lc) did not read the file" || fail "BASH_ENV: safe-audit's machine runner read the planted file"
 
 finish
