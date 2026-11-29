@@ -83,7 +83,11 @@ never loaded this library.
 
 `install.sh` and `uninstall.sh` run under `/usr/bin:/bin` like the programs: the plain tools they use (`tail`, `install`, `chmod`, `mv`, `jq`, `sed`, ...) are rows of the same list, so a program of that name first on the `PATH` of the session that runs them
 decides nothing of what they write. The caller's `PATH` is read in one function, for the one thing that is the caller's own: the Go toolchain (the first `go` on it that is not safe's own wrapper, run with that
-`PATH` so that it finds its compiler and helpers, or its version manager). A machine whose Go is behind a version manager's shim sees no change. The installer is started as `bash install.sh` by whoever runs it, so its own interpreter is that
+`PATH` so that it finds its compiler and helpers, or its version manager). A machine whose Go is behind a version manager's shim sees no change. The core is built with the Go toolchain and nothing else: `GOFLAGS=-buildvcs=false` (no revision stamping, which would start `git`),
+`CGO_ENABLED=0` (no C compiler), `GOTOOLCHAIN=local`, `GOPROXY=off`, `GOWORK=off` and `GOENV=off` (no download, no workspace, no `go.env` of the caller's), under a cleared environment that keeps `HOME`, `TMPDIR` and
+the three directories a build may be given; the release updater builds the same way, because it runs this script. The core has no module dependency and is standard library only; the one package of it with a cgo path is
+`net` (the HTTP client of the release reader), which then uses Go's own resolver (`/etc/hosts`, `/etc/resolv.conf` and the usual `nsswitch.conf` sources) and not libc's: a name that only an NSS module resolves is not
+resolved by the core. When the build fails the installer says it runs offline with the local toolchain, so that a message about a module or a toolchain it would have downloaded reads as what it is. The installer is started as `bash install.sh` by whoever runs it, so its own interpreter is that
 session's `bash`: `BASH_ENV`, an exported function or `SHELLOPTS` act before and during it (`bash -p install.sh` is not affected; the release updater starts it that way, under an emptied environment).
 
 `share/tools.list` is installed beside the dispatcher as `~/.local/bin/safe-tools.list`. Before it installs anything, `install.sh` checks the plain

@@ -1500,7 +1500,6 @@ cmd_release_follow() {
   }
   set +e
   ( cd "$archive_dir" && env -i HOME="$RELEASE_FOLLOW_HOME" PATH=/usr/bin:/bin TMPDIR=/tmp \
-      GOENV=off GOTOOLCHAIN=local GOWORK=off GOPROXY=off GOFLAGS='-buildvcs=false' \
       GOCACHE="$RELEASE_FOLLOW_STAGING/gocache" \
       GOMODCACHE="$RELEASE_FOLLOW_STAGING/gomodcache" \
       GOPATH="$RELEASE_FOLLOW_STAGING/gopath" \

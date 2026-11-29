@@ -128,6 +128,8 @@ for n in $plain_names; do
   printf '#!/usr/bin/bash\nprintf "%%s\\n" %q >> %q\nexec /usr/bin/%s "$@"\n' "$n" "$MARK/ran" "$n" > "$SHIMS/$n"
   chmod +x "$SHIMS/$n"
 done
+# a C compiler is not a plain tool of the list, but a build that uses cgo starts one found on the caller's PATH: recorded too
+for n in gcc cc c99; do printf '#!/usr/bin/bash\nprintf "%%s\n" %q >> %q\nexec /usr/bin/%s "$@"\n' "$n" "$MARK/ran" "$n" > "$SHIMS/$n"; chmod +x "$SHIMS/$n"; done
 CALLER_PATH="$SHIMS:$BIN:$STUBS:/usr/bin:/bin"
 gated() { # <command...>: exit status; stdout/stderr in $TEST_ROOT/out, err
   local rc=0
@@ -173,14 +175,21 @@ jq -e '.tools.looked_up_on_caller_path | index("node") and index("npm") and (ind
 # installed files are those of an install without the shims (the installation above), byte for byte but for the path of the home they were written into and the one PATH line
 # this suite rewrote in the installation above (the refusing curl).
 INST_B="$TEST_ROOT/inst-shimmed"; mkdir -p "$INST_B"; : > "$MARK/ran"
+# The tree is a git repository of its own, with a commit (`go build` stamps the revision of a repository it builds in, and starts `git` for it: in a worktree, where .git is a file, a suite
+# may not see it; in a clone it does). The scratch repository is made here, from the tracked files of the checkout, so the case does not depend on where the suite runs.
+GITREPO="$(mktemp -d "$TEST_ROOT/gitrepo.XXXXXX")"
+( cd "$ROOT" && git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf - ) | tar -xf - -C "$GITREPO"
+( cd "$GITREPO" && git init -q . && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m scratch ) >/dev/null 2>&1 || fail "the scratch git repository could not be made"
+[[ -d "$GITREPO/.git" ]] || fail "the scratch repository has no .git directory"
 # the Go toolchain is the caller's own: a `go` of the caller's PATH (it records the PATH it was run with, then is the real one) is what the installer builds with, and runs with the caller's PATH
 GOSTUB="$TEST_ROOT/gostub"; mkdir -p "$GOSTUB"; printf '#!/usr/bin/bash -p
 printf "%%s\n" "$PATH" > %q
 exec %q "$@"
 ' "$MARK/go-path" "$(real_tool go)" > "$GOSTUB/go"; chmod +x "$GOSTUB/go"; : > "$MARK/go-path"
 CALLER_PATH_B="$SHIMS:$GOSTUB:$GO_DIR:/usr/bin:/bin"
-if ( cd "$ROOT" && env -i HOME="$INST_B" PATH="$CALLER_PATH_B" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/install-shimmed.log" 2>&1; then
-  [[ ! -s "$MARK/ran" ]] && pass "install.sh with a recording shim for every plain tool first on its PATH: none ran" || fail "install.sh: shims ran: $(sort -u "$MARK/ran" | paste -sd' ')"
+if ( cd "$GITREPO" && env -i HOME="$INST_B" PATH="$CALLER_PATH_B" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/install-shimmed.log" 2>&1; then
+  [[ ! -s "$MARK/ran" ]] && pass "install.sh, building in a git repository, with a recording shim for every plain tool, git and a C compiler first on its PATH: none ran" || fail "install.sh: shims ran: $(sort -u "$MARK/ran" | paste -sd' ')"
+  [[ "$("$INST_B/.local/bin/safe-core" --version 2>/dev/null)" == "$(tr -d '[:space:]' < "$ROOT/VERSION")" ]] && pass "and the core it built reports the version of the repository" || fail "the core built from the scratch repository reports '$("$INST_B/.local/bin/safe-core" --version 2>&1 | head -c 80)'"
   [[ "$(head -n 1 "$MARK/go-path")" == "$CALLER_PATH_B" ]] && pass "the Go toolchain of the caller's PATH was the one that built, and it ran with the caller's PATH" || fail "go ran with PATH '$(head -n 1 "$MARK/go-path")'"
   same=1
   while IFS= read -r rel; do

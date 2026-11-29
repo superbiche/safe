@@ -1051,14 +1051,20 @@ install_agent_skills
 (( DO_AGENT_SKILLS )) && link_agent_skills
 safe_core_build="$(mktemp "${TMPDIR:-/tmp}/safe-core.XXXXXX" 2>/dev/null)" || die "cannot allocate safe-core build output"
 safe_core_version="$(tr -d '[:space:]' < "$REPO_DIR/VERSION")"
-# the toolchain runs with the PATH the caller had: it finds its own compiler and helpers there (a version manager's shim needs its manager)
+# The build starts the Go toolchain and nothing else: no revision stamping (the build would start `git`, found on the caller's PATH), no cgo (it would start a C compiler found there),
+# no toolchain download, no module download, no workspace and no go.env of the caller's. This is the ONE definition of the core's build environment: the release updater runs this script
+# under a cleared environment and builds the same way. The toolchain runs with the PATH the caller had (it finds its own helpers there, or its version manager), and with nothing else of
+# the caller's environment but HOME and the three directories a build may be given (the updater gives isolated ones).
+GO_BUILD_ENV=(GOENV=off GOTOOLCHAIN=local GOWORK=off GOPROXY=off GOFLAGS=-buildvcs=false CGO_ENABLED=0)
 if ! (
   cd "$REPO_DIR"
-  PATH="$(safe_caller_path)" "$GO_BIN" build -trimpath -ldflags "-X main.version=$safe_core_version" \
+  env -i HOME="$HOME" PATH="$(safe_caller_path)" TMPDIR="${TMPDIR:-/tmp}" \
+    ${GOCACHE:+GOCACHE="$GOCACHE"} ${GOMODCACHE:+GOMODCACHE="$GOMODCACHE"} ${GOPATH:+GOPATH="$GOPATH"} \
+    "${GO_BUILD_ENV[@]}" "$GO_BIN" build -trimpath -ldflags "-X main.version=$safe_core_version" \
     -o "$safe_core_build" ./cmd/safe-core
 ); then
   rm -f -- "$safe_core_build"
-  die "safe-core build failed"
+  die "safe-core build failed (the build runs offline, with the local toolchain only: GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-buildvcs=false CGO_ENABLED=0; the core has no module dependency, so a message above about a module or a toolchain it would have downloaded means go.mod asks for a newer Go than $GO_BIN)"
 fi
 install_program "$REPO_DIR/bin/safe-run" "$BIN_DIR/safe-run"
 install_program "$REPO_DIR/bin/safe-audit" "$BIN_DIR/safe-audit"
