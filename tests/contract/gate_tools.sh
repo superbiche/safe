@@ -349,9 +349,9 @@ while IFS=$'\t' read -r n c p pd w nb rep; do
     if [[ "$prog" == safe-run || "$prog" == safe-audit || "$cmd" == "safe gate"* || "$rep" == needs || "$n" == readlink ]]; then
       # a program run on its own has no note to print, and a gated install, a row the reports need and readlink refuse
       if [[ "$cmd" == "safe gate"* || "$rep" == needs || "$n" == readlink ]]; then (( refusal )) || sweep_bad+=" [$n: $cmd: not the refusal: exit $out_rc, $(wc -c < "$SWEEP/out") bytes, ${#errlines[@]} stderr lines]"
-      else (( report || refusal )) || sweep_bad+=" [$n: $cmd: neither a report nor the refusal: exit $out_rc]"; fi
+      else (( report )) || sweep_bad+=" [$n: $cmd: not a full report although the list does not say it needs $n: exit $out_rc]"; fi
     else
-      (( report || refusal )) || sweep_bad+=" [$n: $cmd: neither a report nor the refusal: exit $out_rc, $(wc -c < "$SWEEP/out") bytes, ${#errlines[@]} stderr lines]"
+      (( report )) || sweep_bad+=" [$n: $cmd: not a full report although the list does not say it needs $n: exit $out_rc, $(wc -c < "$SWEEP/out") bytes, ${#errlines[@]} stderr lines]"
     fi
   done
   ln -s "/usr/bin/$n" "$SWEEP/farm/$n"
