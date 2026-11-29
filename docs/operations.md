@@ -14,7 +14,7 @@ Machine-readable:
 safe doctor --json
 ```
 
-`doctor` checks dispatcher parity, installed component paths, core tools, verifier dependencies, the path each tool of the tools list resolved to (and what is still looked up on the caller's PATH), sandbox readiness, installed wrappers, completions, linked runner state, and whether each fetch-and-execute runner (`npx`, `bunx`, `uvx`) resolves to the gate on the current PATH. It reports with a plain tool missing (and says which); only `jq`, which builds the report, is a refusal. It does not create config or data directories.
+`doctor` checks dispatcher parity, installed component paths, core tools, verifier dependencies, the path each tool of the tools list resolved to (and what is still looked up on the caller's PATH), sandbox readiness, installed wrappers, completions, linked runner state, and whether each fetch-and-execute runner (`npx`, `bunx`, `uvx`) resolves to the gate on the current PATH. It reports with a plain tool missing (and says which); only `jq`, `mkdir`, `basename`, `touch`, `cat` (the rows the list marks `needs`: the reports cannot be made without them) and `readlink` (which locates the program's own siblings) are a refusal (one line, no output). It does not create config or data directories.
 
 ## Status
 

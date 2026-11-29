@@ -16,8 +16,18 @@ SAFE_VERSION="1.76.0"
 # `safe install`, the safe-audit compatibility command — must carry it or the
 # pin silently does not apply (review F2).
 export SAFE_VERSION
+# readlink resolves where this program is (its siblings and the tools list are beside it): the one tool checked HERE, with builtins and a refusal line that needs no list, before the list can be
+# found. Every other row is checked by the tools block below (ticket 1682, B1).
+safe_early_tool_missing() {
+  local d found=0
+  for d in ${SAFE_SYSTEM_PATH//:/ }; do [[ -x "$d/$1" && ! -d "$d/$1" ]] && { found=1; break; }; done
+  (( found )) && return 0
+  printf 'safe: BLOCKED — %s is missing: safe looks for its tools only in %s; install coreutils, then retry; details: safe doctor\n' "$1" "${SAFE_SYSTEM_PATH//:/ and }" >&2
+  exit 100
+}
+safe_early_tool_missing readlink
 SAFE_SELF="$(readlink -f "$0")"
-SAFE_DIR="$(dirname "$SAFE_SELF")"
+SAFE_DIR="${SAFE_SELF%/*}"
 
 # The tools list beside the dispatcher (installed: safe-tools.list; checkout: share/tools.list) names the package of each plain tool. Builtins only: this
 # runs when a tool is missing. Seven columns: name class package package-debian when needed-by report.
@@ -102,7 +112,7 @@ safe_deadlines_normalize
 
 # The commands that REPORT on the tools (and the ones that print a version or a help text) run on a machine that lacks some of them: see safe_tools_report_check.
 case "${1:-}:${2:-}" in
-  doctor:*|status:*|--version:*|-V:*|version:*|explain:*|help:*|-h:*|--help:*|:*|audit:tools-report) safe_tools_report_check; safe_tools_missing_note ;;
+  doctor:*|status:*|--version:*|-V:*|version:*|explain:*|help:*|-h:*|--help:*|:*|audit:|audit:tools-report|audit:--help|audit:-h|audit:help|audit:--version|audit:-V|audit:version) safe_tools_report_check; safe_tools_missing_note ;;
   *) safe_tools_start_check ;;
 esac
 # The gate's own state is assigned by the gate (ticket 1682): nothing a caller exported under these names is read, and an inherited value is
@@ -1503,7 +1513,7 @@ cmd_release_follow() {
       SAFE_ZSHRC="$RELEASE_FOLLOW_INSTALL_SAFE_ZSHRC" \
       SAFE_RELEASE_FOLLOW_CHECKOUT="$RELEASE_FOLLOW_CHECKOUT" \
       SAFE_RELEASE_FOLLOW_FLAGS_JSON="$flags_json" \
-      "$BASH" -p install.sh "${RELEASE_FOLLOW_INSTALL_FLAGS[@]}" )
+      "$BASH" --norc --noprofile -p install.sh "${RELEASE_FOLLOW_INSTALL_FLAGS[@]}" )
   install_rc=$?
   set -e
   (( install_rc == 0 )) || { release_follow_refuse "verified release install.sh failed (exit $install_rc)"; return; }

@@ -79,7 +79,7 @@ one named function per program (`safe_caller_path`) and by nothing else. `share/
 A plain tool that is missing is a refusal (exit 100) naming the tool, the two directories and the package that provides it (the Fedora name, and the Debian one where it
 differs), wherever it is first needed. `install.sh` refuses, installing nothing, for a tool the gate cannot start without (the list's `start` rows), and warns, naming the
 feature, for a tool only a feature needs (`podman` for the sandbox, `gpg` for a signed release, `systemctl` for the timer ...): that feature refuses with the same line when
-it is used. `status`, `doctor` and `tools-report` still report with a tool missing (they say which, on stderr and per tool); only `jq`, which builds them, is the refusal. `safe status` prints one line, `safe doctor` the
+it is used. `status`, `doctor` and `tools-report` still report with a tool missing (they say which, on stderr and per tool); only `jq`, `mkdir`, `basename`, `touch`, `cat` (the rows the list marks `needs`: the reports cannot be made without them) and `readlink` (which locates the program's own siblings) are the refusal, one line, with no output before it. Every other row needed at start may be missing: the report is full and names it. `safe status` prints one line, `safe doctor` the
 path each tool resolved to and what is still looked up on the caller's PATH, and `safe doctor --json` carries, under `tools`, per
 tool its name, class, resolved path, package, Debian package, when it is needed, the feature that needs it and whether it is present. A `podman` or `python3` on the caller's PATH is not used: they
 are plain tools.

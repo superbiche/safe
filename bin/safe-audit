@@ -30,6 +30,16 @@ SAFE_AUDIT_SCAN_MODE="${SAFE_AUDIT_SCAN_MODE:-source}"
 
 # The verdict engine is the sibling of THIS script, found from its own resolved location and from nothing else (ticket 1682): no environment
 # variable and no PATH lookup names it. Also when sourced under test.
+# readlink resolves where this program is (its siblings and the tools list are beside it): the one tool checked HERE, with builtins and a refusal line that needs no list, before the list can be
+# found. Every other row is checked by the tools block below (ticket 1682, B1).
+safe_early_tool_missing() {
+  local d found=0
+  for d in ${SAFE_SYSTEM_PATH//:/ }; do [[ -x "$d/$1" && ! -d "$d/$1" ]] && { found=1; break; }; done
+  (( found )) && return 0
+  printf 'safe: BLOCKED — %s is missing: safe looks for its tools only in %s; install coreutils, then retry; details: safe doctor\n' "$1" "${SAFE_SYSTEM_PATH//:/ and }" >&2
+  exit 100
+}
+safe_early_tool_missing readlink
 _safe_audit_self="$(readlink -f "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" || _safe_audit_self=""
 CORE_EXE="${_safe_audit_self%/*}/safe-core"
 SAFE_AUDIT_SELF_DIR="${_safe_audit_self%/*}"

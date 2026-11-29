@@ -37,19 +37,19 @@ PROGRAMS=(bin/safe lib/gate-lib.sh bin/safe-audit bin/safe-run)
 SHELL_START_OK='ssh_batch "\$host"|ssh -t -o|^[0-9]+:[[:space:]]*sh -c "(\$in_cmd|npm install)|^[0-9]+:[[:space:]]*(printf|err|warn|info|echo)[[:space:]]|release_follow_refuse'
 lint_shell_starts() {
   grep -nE '(^|[[:space:]"(`;|&])(bash|sh|zsh|dash)[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*[cl]|"\$\{?BASH\}?"[[:space:]]+(-{1,2}[a-z]+|[^-[:space:]])|(^|[[:space:]])env[[:space:]]+(bash|sh)\b|\bbash[[:space:]]+install\.sh|(^|[|[:space:]])bash[[:space:]]+-s\b' "$1" \
-    | grep -vE '^[0-9]+:[[:space:]]*#' | grep -vE "$SHELL_START_OK" | grep -vE '"\$\{?BASH\}?" (--norc --noprofile -p -c |-p [^-[:space:]])' || true
+    | grep -vE '^[0-9]+:[[:space:]]*#' | grep -vE "$SHELL_START_OK" | grep -vE '"\$\{?BASH\}?" --norc --noprofile -p (-c |[^-[:space:]])' || true
 }
 for f in "${PROGRAMS[@]}"; do
   out="$(lint_shell_starts "$ROOT/$f")"
   if [[ -z "$out" ]]; then pass "lint: $f starts every shell it starts as \"\$BASH\" -p"; else printf '%s\n' "$out" >&2; fail "lint: $f starts a shell without -p or by name"; fi
 done
-for fixture in 'bash -c true' 'bash -lc true' 'sh -c true' '"${BASH}" -c true' 'env bash -c true' 'bash install.sh --all' '"$BASH" install.sh --all' '"$BASH" -p -c true' '"$BASH" -p -lc true' '"${BASH}" --norc -p -c true' '"$BASH" --noprofile -p -c true'; do
+for fixture in 'bash -c true' 'bash -lc true' 'sh -c true' '"${BASH}" -c true' 'env bash -c true' 'bash install.sh --all' '"$BASH" install.sh --all' '"$BASH" -p -c true' '"$BASH" -p install.sh --all' '"$BASH" -p -lc true' '"${BASH}" --norc -p -c true' '"$BASH" --noprofile -p -c true'; do
   mutant="$TEST_ROOT/shell-start-mutant"
   { printf 'x() {\n'; printf '  %s\n' "$fixture"; printf '}\n'; } > "$mutant"
   if [[ -n "$(lint_shell_starts "$mutant")" ]]; then pass "lint mutation: '$fixture' is seen"; else fail "lint mutation: '$fixture' is not seen"; fi
 done
-mutant="$TEST_ROOT/shell-start-ok"; printf 'x() {\n  "$BASH" --norc --noprofile -p -c true\n  "${BASH}" --norc --noprofile -p -c "$cmd"\n  "$BASH" -p install.sh --all\n}\n' > "$mutant"
-[[ -z "$(lint_shell_starts "$mutant")" ]] && pass "lint: \"\$BASH\" --norc --noprofile -p -c and a script run by \"\$BASH\" -p are accepted" || fail "lint: the accepted forms are refused"
+mutant="$TEST_ROOT/shell-start-ok"; printf 'x() {\n  "$BASH" --norc --noprofile -p -c true\n  "${BASH}" --norc --noprofile -p -c "$cmd"\n  "$BASH" --norc --noprofile -p install.sh --all\n}\n' > "$mutant"
+[[ -z "$(lint_shell_starts "$mutant")" ]] && pass "lint: \"\$BASH\" --norc --noprofile -p -c and a script run by \"\$BASH\" --norc --noprofile -p are accepted" || fail "lint: the accepted forms are refused"
 
 # ---- 2. the installer: the interpreter line, and a refusal without a bash ----------------------------------------------------------------------
 if ! command -v jq >/dev/null 2>&1; then printf 'SKIP: jq is unavailable\n'; finish; exit; fi

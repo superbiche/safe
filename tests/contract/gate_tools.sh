@@ -215,6 +215,20 @@ sr_found="$(env -i HOME="$SRCALLER" PATH=/usr/bin:/bin SAFE_AUDIT_SCANNER_DIR="$
   safe_run_scanner syft' _ "$SRL/safe-run" 2>&1)" || true
 [[ "$sr_found" == "$SRHOME/.local/bin/syft" ]] && pass "safe-run's scanner lookup: the operator's own directory answers, not a HOME the caller names and not a directory the environment names" || fail "safe-run's scanner lookup answered '$sr_found'"
 
+# and through the runner itself: `run_sandbox` (a fake podman in the layout's tools directory), whose post-sandbox audit executes the scanner it resolves. A scanner under the HOME the caller names, one in the
+# old variable's directory and the operator's own, each recording its run: only the operator's runs.
+SRPOD="$TEST_ROOT/sr-podman"; mkdir -p "$SRPOD" "$TEST_ROOT/sr-cfg2"; : > "$MARK/srun"
+printf '#!/usr/bin/bash -p\ncase "$1" in image|rm|start) exit 0 ;; create) printf "container1234567890\\n" ;; esac\n' > "$SRPOD/podman"; chmod +x "$SRPOD/podman"
+for t in syft grype; do
+  for d in "$SRCALLER/.local/bin" "$SRVAR"; do printf '#!/usr/bin/bash -p\nprintf "PLANTED-%s\\n" >> %q\nprintf "{\\"matches\\":[]}\\n"\n' "$t" "$MARK/srun" > "$d/$t"; chmod +x "$d/$t"; done
+  printf '#!/usr/bin/bash -p\nprintf "OPERATOR-%s\\n" >> %q\nprintf "{\\"matches\\":[]}\\n"\n' "$t" "$MARK/srun" > "$SRHOME/.local/bin/$t"; chmod +x "$SRHOME/.local/bin/$t"
+done
+SRL2="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-srun2" --tools-dir "$SRPOD" --operator-home "$SRHOME")"
+( cd "$TEST_ROOT" && env -i HOME="$SRCALLER" PATH=/usr/bin:/bin SAFE_AUDIT_SCANNER_DIR="$SRVAR" SAFE_RUN_CONFIG_DIR="$TEST_ROOT/sr-cfg2/run" SAFE_RUN_DATA_DIR="$TEST_ROOT/sr-cfg2/data" SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/sr-cfg2/audit" SAFE_TEST_RUN="$SRL2/safe-run" /usr/bin/bash -c '
+  set -- version; source "$SAFE_TEST_RUN" >/dev/null; ensure_dirs; RUNNER_KIND=npm; PKG_NAME=podpkg; PKG_VERSION=1.0.0; run_sandbox podpkg 1.0.0' safe-run </dev/null >"$TEST_ROOT/srun.out" 2>&1 ) || true
+if grep -q 'OPERATOR-syft' "$MARK/srun" && ! grep -q PLANTED "$MARK/srun"; then pass "a sandboxed run (run_sandbox): the post-sandbox audit ran the operator's scanner and none of a caller-named HOME's or of the old variable's directory"
+else fail "run_sandbox: scanners that ran: $(sort -u "$MARK/srun" | paste -sd' '); $(tail -n 3 "$TEST_ROOT/srun.out")"; fi
+
 # SAFE_AUDIT_SCANNER_DIR selected nothing from the environment any more (ticket 1682, B1): a directory of fake scanners (grype, osv-scanner, syft, socket) and fake plain tools
 # (timeout, jq, sed, curl), each recording its run, named by the variable, over a project install, a package install, `safe audit repo-audit` and a run. The result is the same
 # as without the variable, and none of them ran.
@@ -314,6 +328,36 @@ report_missing_case tr works coreutils
 report_missing_case timeout works coreutils
 report_missing_case curl works curl
 report_missing_case jq refuses jq
+# EVERY row needed at start, removed in turn from a layout's own system directory (a symlink farm of /usr/bin; the real directories are never touched): the six reporting commands, a bare
+# `safe audit`, `safe-run --version`, `safe-audit --version` and one gated install, each classified. A report is a full one (exit 0, output); a refusal is the decided single line, exit 100, and
+# not one byte of output before it; nothing else is allowed: never 127, never half an output, never a diagnosis that is false. The list says which rows the reports cannot be made without
+# (the `report` column); `readlink`, which locates the program's own siblings, is refused by the hard-wired line.
+SWEEP="$TEST_ROOT/sweep"; mkdir -p "$SWEEP/farm" "$SWEEP/ophome"
+for b in /usr/bin/*; do ln -s "$b" "$SWEEP/farm/${b##*/}" 2>/dev/null || true; done
+SWL="$(safe_test_layout "$ROOT" "$SWEEP/lay" --system-path "$SWEEP/farm" --operator-home "$SWEEP/ophome")"
+sweep_bad=""; sweep_n=0
+while IFS=$'\t' read -r n c p pd w nb rep; do
+  [[ "$c" == plain && "$w" == start ]] || continue
+  rm -f "$SWEEP/farm/$n"
+  for cmd in "safe --version" "safe status" "safe doctor" "safe doctor --json" "safe audit tools-report" "safe audit tools-report --json" "safe audit" "safe-run --version" "safe-audit --version" "safe gate npm -- install -g blockme"; do
+    set -- $cmd; prog="$1"; shift
+    out_rc=0; ( set +e; cd "$SWEEP" && env -i HOME="$INST" PATH=/usr/bin:/bin LANG=C "$SWL/$prog" "$@" </dev/null >"$SWEEP/out" 2>"$SWEEP/err" ) || out_rc=$?
+    mapfile -t errlines < "$SWEEP/err"; last=""; (( ${#errlines[@]} )) && last="${errlines[${#errlines[@]}-1]}"
+    refusal=0; [[ "$out_rc" == 100 && ! -s "$SWEEP/out" && "${#errlines[@]}" == 1 && "$last" == "safe: BLOCKED — $n is missing: "* ]] && refusal=1
+    report=0; [[ "$out_rc" == 0 && -s "$SWEEP/out" ]] && report=1
+    sweep_n=$((sweep_n + 1))
+    if [[ "$prog" == safe-run || "$prog" == safe-audit || "$cmd" == "safe gate"* || "$rep" == needs || "$n" == readlink ]]; then
+      # a program run on its own has no note to print, and a gated install, a row the reports need and readlink refuse
+      if [[ "$cmd" == "safe gate"* || "$rep" == needs || "$n" == readlink ]]; then (( refusal )) || sweep_bad+=" [$n: $cmd: not the refusal: exit $out_rc, $(wc -c < "$SWEEP/out") bytes, ${#errlines[@]} stderr lines]"
+      else (( report || refusal )) || sweep_bad+=" [$n: $cmd: neither a report nor the refusal: exit $out_rc]"; fi
+    else
+      (( report || refusal )) || sweep_bad+=" [$n: $cmd: neither a report nor the refusal: exit $out_rc, $(wc -c < "$SWEEP/out") bytes, ${#errlines[@]} stderr lines]"
+    fi
+  done
+  ln -s "/usr/bin/$n" "$SWEEP/farm/$n"
+done < "$ROOT/share/tools.list"
+[[ -z "$sweep_bad" && "$sweep_n" -ge 250 ]] && pass "every row needed at start, missing in turn ($sweep_n runs of the reporting commands and a gated install): a full report, or the one-line refusal with no output; never 127, never half an output" || fail "the missing-tool sweep:$sweep_bad (runs: $sweep_n)"
+
 # a missing tool in the EXIT trap of a run that succeeded does not replace its result with a refusal (ps and sleep serve the cleanup only)
 for t in ps sleep; do
   sys="$TEST_ROOT/exit-$t-sys"; mkdir -p "$sys"; for b in /usr/bin/*; do ln -s "$b" "$sys/$(basename "$b")" 2>/dev/null || true; done; rm -f "$sys/$t"
