@@ -76,7 +76,7 @@ esac
 SH
 chmod +x "$tmp/bin/safe-audit-stub"
 # safe-run finds its auditor beside itself and nowhere else (ticket 1682): a copy of safe-run laid out with the stub beside it
-LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout")"
+LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout" --floor 1)"
 install -m 0755 "$tmp/bin/safe-audit-stub" "$LAYOUT/safe-audit"
 SAFE_RUN="$LAYOUT/safe-run"
 

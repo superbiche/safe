@@ -80,6 +80,21 @@ safe_tools_start_check() {
   done < "$SAFE_TOOLS_LIST"
   return 0
 }
+# The deadlines the environment may set (ticket 1682, B1): accepted from SAFE_DEADLINE_FLOOR to 99999 seconds. A value outside is dropped with ONE line on stderr, so
+# the default the code names applies; checked once, at the start, for the names this program reads.
+SAFE_DEADLINE_FLOOR=5
+safe_deadlines_normalize() {
+  local name value
+  for name in SAFE_RUN_PREFLIGHT_TIMEOUT SAFE_HOST_ALLOW_REVIEW_TIMEOUT; do
+    value="${!name-}"
+    [[ -n "$value" ]] || continue
+    if [[ "$value" =~ ^[0-9]{1,5}$ ]] && (( 10#$value >= SAFE_DEADLINE_FLOOR )); then continue; fi
+    printf 'safe: %s=%s is outside %s..99999 seconds; the default applies\n' "$name" "$value" "$SAFE_DEADLINE_FLOOR" >&2
+    unset "$name"
+  done
+}
+safe_deadlines_normalize
+
 # The commands that REPORT on the tools (and the ones that print a version or a help text) run on a machine that lacks some of them: they say so instead of refusing.
 case "${1:-}" in
   status|--version|-V|version|help|-h|--help|"") SAFE_TOOLS_SOFT=1 ;;
@@ -218,6 +233,21 @@ stage_beside() {
 
 require_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "missing dependency: $1"
+}
+
+# The caller's PATH has ONE reader per program (ticket 1682, B1): what is the caller's own — a delegate, a project's local binary, a runner link — is looked up
+# and run through it.
+safe_caller_path() { printf '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
+# A scanner (syft, grype) is the tool cache's or the install directories', never the caller's PATH (as in safe-audit).
+safe_run_scanner() {
+  local name="$1" cache p d
+  cache="${SAFE_AUDIT_CONFIG_DIR:-${SAFE_CONFIG_DIR:-$HOME/.config/safe}/audit}/tools.json"
+  p="$(jq -r --arg n "$name" '[.[]? | .[$n]? | select(type == "string")][0] // empty' "$cache" 2>/dev/null || true)"
+  [[ -n "$p" && -x "$p" ]] && { printf '%s' "$p"; return 0; }
+  for d in ${SAFE_AUDIT_SCANNER_DIR:+"$SAFE_AUDIT_SCANNER_DIR"} "$HOME/.local/bin" "$HOME/.npm-global/bin" "$HOME/go/bin" "$HOME/.cargo/bin" "$HOME/.local/share/mise/shims"; do
+    [[ -x "$d/$name" && ! -d "$d/$name" ]] && { printf '%s' "$d/$name"; return 0; }
+  done
+  return 1
 }
 
 log_host_allow_execution() {
@@ -473,8 +503,8 @@ safe_run_first_path_candidate() {
   # field, and an empty PATH component (leading, interior, or trailing)
   # means the current directory in shell lookup. Appending one delimiter
   # makes every component — empties included — visible to the loop.
-  [[ -n "${PATH:-}" ]] || return 1
-  rest="${PATH}:"
+  rest="$(safe_caller_path):"
+  [[ "$rest" != ":" ]] || return 1
   while [[ -n "$rest" ]]; do
     dir="${rest%%:*}"
     rest="${rest#*:}"
@@ -1009,9 +1039,9 @@ host_runner_binary() {
     uvx) expected_tool="uv" ;;
     *) return 1 ;;
   esac
-  if command -v mise >/dev/null 2>&1; then
+  if [[ -n "$(PATH="$(safe_caller_path)" type -P mise)" ]]; then
     local mise_real
-    mise_real=$(mise which "$kind" --tool="$expected_tool" 2>/dev/null || true)
+    mise_real=$(PATH="$(safe_caller_path)" mise which "$kind" --tool="$expected_tool" 2>/dev/null || true)
     if [[ -n "$mise_real" && -x "$mise_real" ]]; then
       case "$(readlink -f "$mise_real")" in
         */installs/"$expected_tool"/*) ;;
@@ -1225,16 +1255,19 @@ run_sandbox() {
   exit_code=$?
   set -e
 
-  if command -v syft >/dev/null 2>&1; then
+  local syft_exe grype_exe
+  syft_exe="$(safe_run_scanner syft || true)"
+  grype_exe="$(safe_run_scanner grype || true)"
+  if [[ -n "$syft_exe" ]]; then
     sbom_tmp="/tmp/safe-run-sbom-${container_id:0:12}.json"
-    if syft "podman:$container_id" -o cyclonedx-json > "$sbom_tmp" 2>/dev/null; then
-      if command -v grype >/dev/null 2>&1; then
+    if "$syft_exe" "podman:$container_id" -o cyclonedx-json > "$sbom_tmp" 2>/dev/null; then
+      if [[ -n "$grype_exe" ]]; then
         grype_json=$(mktemp)
-        if grype "sbom:$sbom_tmp" -o json -q > "$grype_json" 2>/dev/null; then
+        if "$grype_exe" "sbom:$sbom_tmp" -o json -q > "$grype_json" 2>/dev/null; then
           critical_count=$(jq '[.matches[]? | select((.vulnerability.severity // "") == "Critical" or (.vulnerability.severity // "") == "CRITICAL")] | length' "$grype_json" 2>/dev/null || echo 0)
           if (( critical_count > 0 )); then
             warn "post-sandbox audit found critical CVEs in container:"
-            grype_output=$(grype "sbom:$sbom_tmp" --fail-on critical -q 2>&1 || true)
+            grype_output=$("$grype_exe" "sbom:$sbom_tmp" --fail-on critical -q 2>&1 || true)
             [[ -n "$grype_output" ]] && printf '%s\n' "$grype_output" >&2
             SANDBOX_AUDIT_EXTRA="sbom_vulns=${critical_count}:critical"
           else
@@ -1540,7 +1573,7 @@ dispatch_run() {
     local rc
     set +e
     # Parameter expansion, not dirname: see find_local_project_bin.
-    PATH="${local_bin%/*}:$PATH" "$local_bin" "$@"
+    PATH="${local_bin%/*}:$(safe_caller_path)" "$local_bin" "$@"
     rc=$?
     set -e
     return "$rc"
@@ -4255,7 +4288,7 @@ _link_collect_targets() {
 
   local k path
   for k in "${LINK_RUNNERS[@]}"; do
-    path=$(command -v "$k" 2>/dev/null || true)
+    path=$(PATH="$(safe_caller_path)" type -P "$k" 2>/dev/null || true)
     if [[ -z "$path" ]]; then
       warn "$k: not found in PATH (skipping)"
       continue

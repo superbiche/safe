@@ -54,7 +54,7 @@ OSVBIN="$TEST_ROOT/osvbin"
 SCANBIN="$TEST_ROOT/scanbin"
 mkdir -p "$OSVBIN" "$SCANBIN"
 # the components look for their tools (the stub curl, the stub scanners) in these directories: the programs read no PATH of the caller's
-LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$SCANBIN:$OSVBIN:$SOCKET_MOCKBIN" --probe-dir "$SCANBIN")"
+LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$SCANBIN:$OSVBIN:$SOCKET_MOCKBIN" --probe-dir "$SCANBIN" --floor 1)"
 SAFE_AUDIT="$LAYOUT/safe-audit"
 SAFE_RUN="$LAYOUT/safe-run"
 # shellcheck source=tests/lib/lane_shape.sh

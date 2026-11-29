@@ -75,6 +75,21 @@ safe_tools_start_check() {
   done < "$SAFE_TOOLS_LIST"
   return 0
 }
+# The deadlines the environment may set (ticket 1682, B1): accepted from SAFE_DEADLINE_FLOOR to 99999 seconds. A value outside is dropped with ONE line on stderr, so
+# the default the code names applies; checked once, at the start, for the names this program reads.
+SAFE_DEADLINE_FLOOR=5
+safe_deadlines_normalize() {
+  local name value
+  for name in SAFE_AUDIT_SOCKET_TIMEOUT SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT SAFE_AUDIT_SSH_CONNECT_TIMEOUT; do
+    value="${!name-}"
+    [[ -n "$value" ]] || continue
+    if [[ "$value" =~ ^[0-9]{1,5}$ ]] && (( 10#$value >= SAFE_DEADLINE_FLOOR )); then continue; fi
+    printf 'safe: %s=%s is outside %s..99999 seconds; the default applies\n' "$name" "$value" "$SAFE_DEADLINE_FLOOR" >&2
+    unset "$name"
+  done
+}
+safe_deadlines_normalize
+
 # The commands that REPORT on the tools (and the ones that print a version or a help text) run on a machine that lacks some of them: they say so instead of refusing.
 case "${1:-}" in
   tools-report|status|--version|-V|version|help|-h|--help|capabilities|"") SAFE_TOOLS_SOFT=1 ;;
@@ -3838,6 +3853,8 @@ machine_supports_remote_direct_scan() {
 remote_scan_helper_script() {
   cat <<'EOF'
 set -euo pipefail
+# the remote machine's own lookup: its PATH (the local helper of the same name resolves through the tool classes)
+safe_tool_present() { command -v "$1" >/dev/null 2>&1; }
 target="$1"
 # Normalize once, before anything compares paths against it. Ancestry testing
 # and every relative label below match on `$target` or `$target/*`, and a
@@ -4731,7 +4748,7 @@ ecosystem_audit_error() {
 
 run_npm_audit_dir() {
   local dir="$1" output="$2"
-  if ! command -v npm >/dev/null 2>&1; then
+  if ! safe_tool_present npm; then
     printf '%s\n' "$(render_ecosystem_audit_json "npm-audit" "skipped" 0 0 0 0 0 "npm unavailable" 0)" > "$output"
     return 0
   fi
@@ -4772,7 +4789,7 @@ run_npm_audit_dir() {
 
 run_composer_audit_dir() {
   local dir="$1" output="$2"
-  if ! command -v composer >/dev/null 2>&1; then
+  if ! safe_tool_present composer; then
     printf '%s\n' "$(render_ecosystem_audit_json "composer-audit" "skipped" 0 0 0 0 0 "composer unavailable" 0)" > "$output"
     return 0
   fi
@@ -4843,7 +4860,7 @@ run_composer_audit_dir() {
 
 run_cargo_audit_dir() {
   local dir="$1" output="$2"
-  if ! command -v cargo-audit >/dev/null 2>&1; then
+  if ! safe_tool_present cargo-audit; then
     printf '%s\n' "$(render_ecosystem_audit_json "cargo-audit" "skipped" 0 0 0 0 0 "cargo-audit unavailable" 0)" > "$output"
     return 0
   fi
@@ -4877,7 +4894,7 @@ run_cargo_audit_dir() {
 
 run_govulncheck_dir() {
   local dir="$1" output="$2"
-  if ! command -v govulncheck >/dev/null 2>&1; then
+  if ! safe_tool_present govulncheck; then
     printf '%s\n' "$(render_ecosystem_audit_json "govulncheck" "skipped" 0 0 0 0 0 "govulncheck unavailable" 0)" > "$output"
     return 0
   fi
@@ -4911,7 +4928,7 @@ run_govulncheck_dir() {
 
 run_pip_audit_dir() {
   local dir="$1" output="$2"
-  if ! command -v pip-audit >/dev/null 2>&1; then
+  if ! safe_tool_present pip-audit; then
     printf '%s\n' "$(render_ecosystem_audit_json "pip-audit" "skipped" 0 0 0 0 0 "pip-audit unavailable" 0)" > "$output"
     return 0
   fi

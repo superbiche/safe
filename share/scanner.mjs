@@ -17,8 +17,15 @@ import { spawn } from "node:child_process";
 // keeps the error legible (our stderr, not a silent SIGKILL). The env
 // override exists for the test suite; values are clamped into (0, 25s].
 const SAFE_AUDIT_TIMEOUT_MS = (() => {
-  const raw = Number(process.env.SAFE_SCANNER_TIMEOUT_MS);
-  return Number.isFinite(raw) && raw > 0 ? Math.min(raw, 25_000) : 25_000;
+  const text = process.env.SAFE_SCANNER_TIMEOUT_MS;
+  if (text === undefined || text === "") return 25_000;
+  // accepted from 5 to 99999 milliseconds (ticket 1682, B1); a value outside gives the default and one line on stderr
+  const raw = /^[0-9]{1,5}$/.test(text) ? Number(text) : NaN;
+  if (!Number.isFinite(raw) || raw < 5) {
+    process.stderr.write(`safe: SAFE_SCANNER_TIMEOUT_MS=${text} is outside 5..99999 milliseconds; the default applies\n`);
+    return 25_000;
+  }
+  return Math.min(raw, 25_000);
 })();
 
 // The auditor is the one install.sh installed beside the dispatcher: its absolute

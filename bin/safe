@@ -59,6 +59,21 @@ safe_tools_start_check() {
   done < "$SAFE_TOOLS_LIST"
   return 0
 }
+# The deadlines the environment may set (ticket 1682, B1): accepted from SAFE_DEADLINE_FLOOR to 99999 seconds. A value outside is dropped with ONE line on stderr, so
+# the default the code names applies; checked once, at the start, for the names this program reads.
+SAFE_DEADLINE_FLOOR=5
+safe_deadlines_normalize() {
+  local name value
+  for name in SAFE_AUDIT_SOCKET_TIMEOUT SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT SAFE_INSTALL_TIMEOUT_SECONDS SAFE_HOST_ALLOW_REVIEW_TIMEOUT SAFE_RUN_PREFLIGHT_TIMEOUT SAFE_AUDIT_SSH_CONNECT_TIMEOUT; do
+    value="${!name-}"
+    [[ -n "$value" ]] || continue
+    if [[ "$value" =~ ^[0-9]{1,5}$ ]] && (( 10#$value >= SAFE_DEADLINE_FLOOR )); then continue; fi
+    printf 'safe: %s=%s is outside %s..99999 seconds; the default applies\n' "$name" "$value" "$SAFE_DEADLINE_FLOOR" >&2
+    unset "$name"
+  done
+}
+safe_deadlines_normalize
+
 # The commands that REPORT on the tools (and the ones that print a version or a help text) run on a machine that lacks some of them: they say so instead of refusing.
 case "${1:-}" in
   doctor|status|--version|-V|version|explain|help|-h|--help|"") SAFE_TOOLS_SOFT=1 ;;
