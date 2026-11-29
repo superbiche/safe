@@ -4680,7 +4680,14 @@ exec /usr/bin/chmod "$@"
 STUB
   chmod +x "${stubdir}/chmod"
 
-  PATH="${stubdir}:${PATH}" HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  # The installer runs under the system directories (ticket 1682, B1): a chmod first on the CALLER's PATH is not one of its tools. The seam is the copy this case owns: the installer laid out beside
+  # links to the repository's files, its system PATH line naming the stub directory first (the way safe_test_layout does it for the programs).
+  local inst_copy="${WORK_DIR}/installer-copy" entry
+  mkdir -p "${inst_copy}"
+  for entry in "${ROOT_DIR}"/*; do [[ "${entry##*/}" == install.sh ]] || ln -s "${entry}" "${inst_copy}/${entry##*/}"; done
+  sed "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${stubdir}:/usr/bin:/bin#" "${ROOT_DIR}/install.sh" > "${inst_copy}/install.sh"
+  grep -q "^SAFE_SYSTEM_PATH=${stubdir}:" "${inst_copy}/install.sh" || { fail "$FUNCNAME: the installer copy did not take the stub directory"; return; }
+  PATH="${PATH}" HOME="${HOME_DIR}" bash "${inst_copy}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   # An install that could not gate what it was asked to gate exits non-zero.
   # Before the rollback existed, `set -e` did this; swallowing it would tell
