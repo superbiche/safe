@@ -68,7 +68,7 @@ lane_shape_derive() {
 # lane_shape_check <entry> <answer file> [<core>] [strict|lenient]: prints one problem per line, returns 1 when the answer does not conform to the
 # entry's shape. Strict (the default) also holds the values of the members that name a state; lenient does not (a real answer).
 lane_shape_check() {
-  local entry="$1" file="$2" core="${3:-${LANE_SHAPE_CORE:-${SAFE_CORE_BIN:-}}}" mode="${4:-strict}" problems="" paths repeated rows pairs
+  local entry="$1" file="$2" core="${3:-${LANE_SHAPE_CORE:-${SAFE_TEST_CORE:-}}}" mode="${4:-strict}" problems="" paths repeated rows pairs
   if [[ ! -s "$file" ]]; then
     printf '%s: the answer is empty (no bytes)\n' "$entry"
     return 1

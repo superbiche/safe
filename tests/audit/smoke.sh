@@ -27,10 +27,10 @@ bash -n "$SAFE_AUDIT"
 bash -n "$INSTALL"
 pass "bash syntax"
 
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   bash -c '
     set -- --version
-    source "$SAFE_AUDIT_PATH" >/dev/null
+    source "$SAFE_TEST_AUDIT" >/dev/null
     sleep 30 &
     child=$!
     terminate_descendants
@@ -202,9 +202,9 @@ printf 'console.log("dependency")\n' > "$project/node_modules/pkg/index.js"
 lockfiles="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-ignore" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-ignore" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   PROJECT_PATH="$project" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; gather_projects_from_source "$PROJECT_PATH"; printf "%s\n" "${CURRENT_LOCKFILES[@]}"'
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; gather_projects_from_source "$PROJECT_PATH"; printf "%s\n" "${CURRENT_LOCKFILES[@]}"'
 )"
 grep -q '/app/package-lock.json$' <<<"$lockfiles" || fail "ignore test missed app lockfile"
 if grep -q '/vendor/package-lock.json$' <<<"$lockfiles"; then
@@ -215,9 +215,9 @@ pass ".safe-audit ignore"
 pruned_files="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-prune" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-prune" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   PROJECT_PATH="$project" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; find_source_files_pruned "$PROJECT_PATH" | tr "\0" "\n"'
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; find_source_files_pruned "$PROJECT_PATH" | tr "\0" "\n"'
 )"
 grep -q '/app/package-lock.json$' <<<"$pruned_files" || fail "pruned find missed app lockfile"
 if grep -q '/vendor/package-lock.json$' <<<"$pruned_files"; then
@@ -228,10 +228,10 @@ pass "ignored root directories are pruned"
 stage="$tmp/stage"
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-stage" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-stage" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 PROJECT_PATH="$project" \
 STAGE_PATH="$stage" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; gather_stage_locally "$PROJECT_PATH" "$STAGE_PATH"'
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; gather_stage_locally "$PROJECT_PATH" "$STAGE_PATH"'
 [[ -f "$stage/app/package-lock.json" ]] || fail "staging missed app lockfile"
 [[ -f "$stage/app/index.js" ]] || fail "source staging missed first-party source file"
 [[ ! -e "$stage/vendor/package-lock.json" ]] || fail "staging copied ignored vendor lockfile"
@@ -241,9 +241,9 @@ pass "source staging honors project and default excludes"
 exclude_args="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-excludes" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-excludes" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   PROJECT_PATH="$project" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; gather_projects_from_source "$PROJECT_PATH"; syft_exclude_args_for_current_scan' | tr '\0' '\n'
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; gather_projects_from_source "$PROJECT_PATH"; syft_exclude_args_for_current_scan' | tr '\0' '\n'
 )"
 grep -q '^\*\*/vendor$' <<<"$exclude_args" || fail "syft excludes omitted vendor pattern"
 grep -q '^\*\*/vendor/\*\*$' <<<"$exclude_args" || fail "syft excludes omitted vendor subtree pattern"
@@ -258,9 +258,9 @@ pass "syft exclude args"
 discovery_verbose="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-discovery-verbose" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-discovery-verbose" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   PROJECT_PATH="$project" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; SAFE_AUDIT_VERBOSE=1 gather_projects_from_source "$PROJECT_PATH"' 2>&1
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; SAFE_AUDIT_VERBOSE=1 gather_projects_from_source "$PROJECT_PATH"' 2>&1
 )"
 project_quoted="$(printf '%q' "$project")"
 grep -Fq "verbose: project discovery: source=$project_quoted" <<<"$discovery_verbose" || fail "verbose discovery omitted source"
@@ -281,10 +281,10 @@ printf 'console.log("not a project")\n' > "$home_scan/random/outside.js"
 home_stage="$tmp/home-stage"
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-home-stage" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-home-stage" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 HOME_SCAN="$home_scan" \
 HOME_STAGE="$home_stage" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; gather_stage_locally "$HOME_SCAN" "$HOME_STAGE" source 0'
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; gather_stage_locally "$HOME_SCAN" "$HOME_STAGE" source 0'
 [[ -f "$home_stage/project/package.json" ]] || fail "default home staging missed project manifest"
 [[ -f "$home_stage/project/src/index.js" ]] || fail "default home staging missed project source"
 [[ ! -e "$home_stage/project/node_modules/pkg/index.js" ]] || fail "default home staging copied node_modules"
@@ -301,16 +301,16 @@ remote_full_stage="$tmp/remote-full-stage"
 mkdir -p "$remote_source_stage" "$remote_full_stage"
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-remote-source-stage" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-remote-source-stage" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 REMOTE_STAGE_FIXTURE="$remote_stage_fixture" \
 REMOTE_SOURCE_STAGE="$remote_source_stage" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; remote_stage_helper_script | bash -s -- "$REMOTE_STAGE_FIXTURE" source 1 | tar -xzf - -C "$REMOTE_SOURCE_STAGE"'
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; remote_stage_helper_script | bash -s -- "$REMOTE_STAGE_FIXTURE" source 1 | tar -xzf - -C "$REMOTE_SOURCE_STAGE"'
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-remote-full-stage" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-remote-full-stage" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 REMOTE_STAGE_FIXTURE="$remote_stage_fixture" \
 REMOTE_FULL_STAGE="$remote_full_stage" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; remote_stage_helper_script | bash -s -- "$REMOTE_STAGE_FIXTURE" full 1 | tar -xzf - -C "$REMOTE_FULL_STAGE"'
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; remote_stage_helper_script | bash -s -- "$REMOTE_STAGE_FIXTURE" full 1 | tar -xzf - -C "$REMOTE_FULL_STAGE"'
 [[ -f "$remote_source_stage/src/index.js" ]] || fail "remote source staging missed first-party source"
 [[ ! -e "$remote_source_stage/node_modules/pkg/index.js" ]] || fail "remote source staging copied node_modules"
 [[ -f "$remote_full_stage/node_modules/pkg/index.js" ]] || fail "remote full staging missed node_modules"
@@ -347,9 +347,9 @@ printf '{"lockfileVersion":3}\n' > "$nested_fixture/packages/lib/package-lock.js
 nested_report="$tmp/nested-discovery.txt"
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-nested" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-nested" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 NESTED_FIXTURE="$nested_fixture" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
     gather_projects_from_source "$NESTED_FIXTURE" 1 2>/dev/null
     for lf in "${CURRENT_LOCKFILES[@]}"; do printf "lockfile %s\n" "${lf#$NESTED_FIXTURE/}"; done
     for r in "${CURRENT_PROJECT_ROOTS[@]}"; do printf "root %s\n" "${r#$NESTED_FIXTURE/}"; done
@@ -379,9 +379,9 @@ printf '{"lockfileVersion":3}\n' > "$nested_fixture/vendor/source-copy/package-l
 derived_report="$tmp/nested-derived-discovery.txt"
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-nested-derived" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-nested-derived" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 NESTED_FIXTURE="$nested_fixture" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
     while IFS= read -r -d "" n; do printf "nested %s\n" "${n#$NESTED_FIXTURE/}"; done < <(nested_repo_roots "$NESTED_FIXTURE")
     gather_projects_from_source "$NESTED_FIXTURE" 1 2>/dev/null
     for x in "${CURRENT_SYFT_EXCLUDES[@]}"; do printf "exclude %s\n" "$x"; done' > "$derived_report"
@@ -413,9 +413,9 @@ printf '{"name":"built"}\n' > "$nested_fixture/apps/web/build/package-lock.json"
 escape_report="$tmp/nested-escape.txt"
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-nested-escape" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-nested-escape" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 NESTED_FIXTURE="$nested_fixture" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
     gather_projects_from_source "$NESTED_FIXTURE" 1 2>/dev/null
     for x in "${CURRENT_SYFT_EXCLUDES[@]}"; do printf "exclude %s\n" "$x"; done' > "$escape_report"
 grep -Fqx 'exclude ./clone\[1\]' "$escape_report" || fail "a glob-metacharacter clone name was not escaped in the syft excludes"
@@ -468,9 +468,9 @@ YAML
 prefix_report="$tmp/prefix-excludes.txt"
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-prefix" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-prefix" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 PREFIX_FIXTURE="$prefix_fixture" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
     gather_projects_from_source "$PREFIX_FIXTURE" 1 2>/dev/null
     for x in "${CURRENT_SYFT_EXCLUDES[@]}"; do printf "exclude %s\n" "$x"; done' > "$prefix_report"
 grep -Fqx 'exclude ./rootonly' "$prefix_report" || fail "a root config ./ pattern was not kept root-anchored"
@@ -512,10 +512,10 @@ local_args="$tmp/parity-local.txt"
 remote_args="$tmp/parity-remote.txt"
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-parity-local" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-parity-local" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 NESTED_FIXTURE="$nested_fixture" \
 LOCAL_ARGS="$local_args" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
     gather_projects_from_source "$NESTED_FIXTURE" 1 2>/dev/null
     syft_exclude_args_for_current_scan | while IFS= read -r -d "" t; do
       [[ "$t" == "--exclude" ]] && continue
@@ -526,10 +526,10 @@ LOCAL_ARGS="$local_args" \
 # dies of SIGPIPE (141); the captured args and the comparison below are the
 # verdict, not the pipeline's status.
 SYFT_ARGS_LOG="$remote_args" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 NESTED_FIXTURE="$nested_fixture" \
 PARITY_SHIM="$parity_shim" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
     remote_scan_helper_script | \
       PATH="/usr/bin:/bin" SAFE_AUDIT_SCANNER_DIR="$PARITY_SHIM" SAFE_AUDIT_REMOTE_SBOM_ONLY=1 \
         bash -s -- "$NESTED_FIXTURE" >/dev/null' || true
@@ -553,10 +553,10 @@ for spelling_var in NESTED_SLASH_PLAIN NESTED_SLASH_TRAILING; do
   esac
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-nested-slash" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-nested-slash" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   NESTED_FIXTURE="$nested_fixture" \
   SPELLING="$spelling" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
       while IFS= read -r -d "" n; do printf "local %s\n" "${n#$NESTED_FIXTURE/}"; done < <(nested_repo_roots "$SPELLING")
       { remote_scan_helper_script | sed -n "1,/^done < <(find_pruned_lockfiles)/p"
         printf "%s\n" "for n in \"\${nested_repos[@]}\"; do printf \"remote %s\n\" \"\${n#\$target/}\"; done"
@@ -588,9 +588,9 @@ printf '{"lockfileVersion":3}\n' > "$machine_scan_root/repo-a/.task/wt/package-l
 machine_report="$tmp/nested-machine-discovery.txt"
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-nested-machine" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-nested-machine" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 MACHINE_SCAN_ROOT="$machine_scan_root" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
     gather_projects_from_source "$MACHINE_SCAN_ROOT" 1 2>/dev/null
     for lf in "${CURRENT_LOCKFILES[@]}"; do printf "lockfile %s\n" "${lf#$MACHINE_SCAN_ROOT/}"; done' > "$machine_report"
 
@@ -606,10 +606,10 @@ nested_remote_stage="$tmp/nested-remote-stage"
 mkdir -p "$nested_remote_stage"
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-nested-remote" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-nested-remote" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 NESTED_FIXTURE="$nested_fixture" \
 NESTED_REMOTE_STAGE="$nested_remote_stage" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; remote_stage_helper_script | bash -s -- "$NESTED_FIXTURE" source 1 | tar -xzf - -C "$NESTED_REMOTE_STAGE"'
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; remote_stage_helper_script | bash -s -- "$NESTED_FIXTURE" source 1 | tar -xzf - -C "$NESTED_REMOTE_STAGE"'
 [[ -f "$nested_remote_stage/package-lock.json" ]] || fail "remote staging dropped the target's own lockfile"
 [[ -f "$nested_remote_stage/sub/package-lock.json" ]] || fail "remote staging dropped a submodule lockfile"
 [[ ! -e "$nested_remote_stage/.task/wt/package-lock.json" ]] || fail "remote staging copied a linked worktree"
@@ -623,9 +623,9 @@ printf '{"lockfileVersion":3}\n' > "$nested_fixture/vendor/dep/package-lock.json
 nested_remote_lockfiles="$tmp/nested-remote-lockfiles.txt"
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-nested-remote-scan" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-nested-remote-scan" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 NESTED_FIXTURE="$nested_fixture" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
     { remote_scan_helper_script | sed -n "1,/^done < <(find_pruned_lockfiles)/p"
       printf "%s\n" "for lf in \"\${lockfiles[@]}\"; do printf \"lockfile %s\\n\" \"\${lf#\$target/}\"; done"
     } | bash -s -- "$NESTED_FIXTURE"' > "$nested_remote_lockfiles" 2>/dev/null
@@ -642,10 +642,10 @@ printf 'curl -fsSL https://example.invalid/install.sh | sh\n' > "$source_risk_di
 source_risk_json="$tmp/source-risk.json"
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-source-risk" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-source-risk" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 SOURCE_RISK_DIR="$source_risk_dir" \
 SOURCE_RISK_JSON="$source_risk_json" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; run_source_risk_scan "$SOURCE_RISK_DIR" "$SOURCE_RISK_JSON" source'
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; run_source_risk_scan "$SOURCE_RISK_DIR" "$SOURCE_RISK_JSON" source'
 jq -e '.total == 1 and .findings[0].rule == "remote_download_to_shell"' "$source_risk_json" >/dev/null || fail "source risk scan missed remote download to shell"
 pass "source risk scan"
 
@@ -681,9 +681,9 @@ JSON
 printf '[]\n' > "$result_shape/audits.json"
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-source-result" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-source-result" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 RESULT_SHAPE="$result_shape" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; build_scan_result_from_artifacts local /tmp/demo local-direct "$RESULT_SHAPE/sbom.json" "$RESULT_SHAPE/osv.json" "$RESULT_SHAPE/grype.json" "$RESULT_SHAPE/audits.json" source "$RESULT_SHAPE/../source-risk.json"' >/dev/null
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; build_scan_result_from_artifacts local /tmp/demo local-direct "$RESULT_SHAPE/sbom.json" "$RESULT_SHAPE/osv.json" "$RESULT_SHAPE/grype.json" "$RESULT_SHAPE/audits.json" source "$RESULT_SHAPE/../source-risk.json"' >/dev/null
 source_result="$tmp/data-source-result/results/local/$(date +%F)-scan.json"
 jq -e '
   .scan_mode == "source"
@@ -701,11 +701,11 @@ printf '{"name":"node-only"}\n' > "$ecosystem_scope/package.json"
 ecosystem_scope_json="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-ecosystem-scope" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-ecosystem-scope" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   ECOSYSTEM_SCOPE="$ecosystem_scope" \
     bash -c '
       set -- --version
-      source "$SAFE_AUDIT_PATH" >/dev/null
+      source "$SAFE_TEST_AUDIT" >/dev/null
       run_npm_audit_dir() { printf "%s\n" "$(render_ecosystem_audit_json npm-audit ok 0 0 0 0 0)" > "$2"; }
       run_cargo_audit_dir() { printf "unexpected cargo audit\n" >&2; return 1; }
       run_project_ecosystem_audits "$ECOSYSTEM_SCOPE" "$ECOSYSTEM_SCOPE/out"
@@ -717,11 +717,11 @@ pass "ecosystem audits are scoped to detected ecosystems"
 missing_audit_tools="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-project-tools" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-project-tools" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   ECOSYSTEM_SCOPE="$ecosystem_scope" \
     bash -c '
       set -- --version
-      source "$SAFE_AUDIT_PATH" >/dev/null
+      source "$SAFE_TEST_AUDIT" >/dev/null
       project_audit_tool_available() { return 1; }
       gather_projects_from_source "$ECOSYSTEM_SCOPE" >/dev/null
       missing_project_audit_tools_for_current_projects
@@ -739,11 +739,11 @@ printf '[package]\nname = "demo"\nversion = "0.1.0"\n' > "$rust_scope/Cargo.toml
 missing_project_output="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-project-tools-missing" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-project-tools-missing" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   RUST_SCOPE="$rust_scope" \
     bash -c '
       set -- --version
-      source "$SAFE_AUDIT_PATH" >/dev/null
+      source "$SAFE_TEST_AUDIT" >/dev/null
       project_audit_tool_available() { [[ "$1" != "cargo-audit" ]]; }
       gather_projects_from_source "$RUST_SCOPE" >/dev/null
       confirm_scan_with_missing_project_audit_tools local "$RUST_SCOPE"
@@ -764,9 +764,9 @@ printf '{"status":"ok","note":null,"scanned_files":0,"total":0,"findings":[]}\n'
 partial_summary="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-partial-result" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-partial-result" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   PARTIAL_RESULT="$partial_result" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; build_scan_result_from_artifacts local /tmp/demo local-direct "$PARTIAL_RESULT/sbom.json" "$PARTIAL_RESULT/osv.json" "$PARTIAL_RESULT/grype.json" "$PARTIAL_RESULT/audits.json" source "$PARTIAL_RESULT/source.json"'
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; build_scan_result_from_artifacts local /tmp/demo local-direct "$PARTIAL_RESULT/sbom.json" "$PARTIAL_RESULT/osv.json" "$PARTIAL_RESULT/grype.json" "$PARTIAL_RESULT/audits.json" source "$PARTIAL_RESULT/source.json"'
 )"
 partial_result_json="$tmp/data-partial-result/results/local/$(date +%F)-scan.json"
 jq -e '.verdict == "WARN"' "$partial_result_json" >/dev/null || fail "partial ecosystem audit did not warn"
@@ -785,9 +785,9 @@ printf '{"status":"ok","note":null,"scanned_files":0,"total":0,"findings":[]}\n'
 partial_core_summary="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-partial-core" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-partial-core" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   PARTIAL_CORE="$partial_core" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; build_scan_result_from_artifacts local /tmp/demo local-direct "$PARTIAL_CORE/sbom.json" "$PARTIAL_CORE/osv.json" "$PARTIAL_CORE/grype.json" "$PARTIAL_CORE/audits.json" source "$PARTIAL_CORE/source.json"'
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; build_scan_result_from_artifacts local /tmp/demo local-direct "$PARTIAL_CORE/sbom.json" "$PARTIAL_CORE/osv.json" "$PARTIAL_CORE/grype.json" "$PARTIAL_CORE/audits.json" source "$PARTIAL_CORE/source.json"'
 )"
 partial_core_json="$tmp/data-partial-core/results/local/$(date +%F)-scan.json"
 jq -e '.verdict == "WARN" and .tool_status["osv-scanner"].status == "skipped" and .tool_status.syft.status == "skipped" and .tool_status.grype.status == "skipped"' "$partial_core_json" >/dev/null || fail "partial core scanner result did not warn"
@@ -816,9 +816,9 @@ printf '[]\n' > "$syft_tools_shape/audits.json"
 printf '{"status":"ok","note":null,"scanned_files":0,"total":0,"findings":[]}\n' > "$syft_tools_shape/source.json"
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-syft-tools-shape" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-syft-tools-shape" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 SYFT_TOOLS_SHAPE="$syft_tools_shape" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; build_scan_result_from_artifacts local /tmp/demo local-direct "$SYFT_TOOLS_SHAPE/sbom.json" "$SYFT_TOOLS_SHAPE/osv.json" "$SYFT_TOOLS_SHAPE/grype.json" "$SYFT_TOOLS_SHAPE/audits.json" source "$SYFT_TOOLS_SHAPE/source.json"' >/dev/null
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; build_scan_result_from_artifacts local /tmp/demo local-direct "$SYFT_TOOLS_SHAPE/sbom.json" "$SYFT_TOOLS_SHAPE/osv.json" "$SYFT_TOOLS_SHAPE/grype.json" "$SYFT_TOOLS_SHAPE/audits.json" source "$SYFT_TOOLS_SHAPE/source.json"' >/dev/null
 syft_tools_shape_json="$tmp/data-syft-tools-shape/results/local/$(date +%F)-scan.json"
 [[ -s "$syft_tools_shape_json" ]] || fail "syft tools components shape produced empty result"
 jq -e '.tool_status.syft.status == "ok" and .tool_status["osv-scanner"].status == "ok"' "$syft_tools_shape_json" >/dev/null || fail "syft tools components shape did not parse"
@@ -827,8 +827,8 @@ pass "syft cyclonedx tools components shape"
 default_bundle_path="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-default-bundle" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-default-bundle" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; resolve_scanner_bundle_path latest'
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; resolve_scanner_bundle_path latest'
 )"
 [[ "$default_bundle_path" == "$tmp/data-default-bundle/tool-bundles/scanners.tar.gz" ]] || fail "default bundle path did not resolve"
 pass "default bundle path"
@@ -857,9 +857,9 @@ mock_bundle="$tmp/mock-scanners.tar.gz"
 PATH="$mockbin:$PATH" \
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-mock-bundle" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-mock-bundle" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 BUNDLE_PATH="$mock_bundle" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; create_scanner_bundle "$BUNDLE_PATH" >/dev/null'
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; create_scanner_bundle "$BUNDLE_PATH" >/dev/null'
 tar -xzf "$mock_bundle" -C "$tmp" manifest.json
 jq -e '.tools | length == 3 and all(.[]; (.name and .source and (.version | test("mock 1.2.3"))))' "$tmp/manifest.json" >/dev/null || fail "bundle manifest omitted version metadata"
 pass "bundle manifest version fields"
@@ -868,9 +868,9 @@ health="$tmp/grype-health.json"
 PATH="$mockbin:$PATH" \
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-grype" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-grype" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 HEALTH_PATH="$health" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; grype_db_health_json local "$HEALTH_PATH"'
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; grype_db_health_json local "$HEALTH_PATH"'
 jq -e '.healthy == true and .status == "ok" and .schema_version == "5"' "$health" >/dev/null || fail "grype db health did not parse mocked JSON"
 pass "grype db health json"
 
@@ -889,9 +889,9 @@ invalid_health="$tmp/grype-invalid-health.json"
 PATH="$grype_invalid_bin:$PATH" \
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-grype-invalid" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-grype-invalid" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 HEALTH_PATH="$invalid_health" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; grype_db_health_json local "$HEALTH_PATH"'
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; grype_db_health_json local "$HEALTH_PATH"'
 jq -e '.healthy == false and .status == "invalid" and .error == "database does not exist" and .exit_code == 1' "$invalid_health" >/dev/null || fail "grype db health discarded nonzero json"
 pass "grype db health nonzero json"
 
@@ -928,8 +928,8 @@ chmod +x "$setup_db_bin/grype" "$setup_db_bin/syft" "$setup_db_bin/osv-scanner" 
 PATH="$setup_db_bin:$PATH" \
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-setup-db" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-setup-db" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
-  bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; setup_machine local "" 0 0 >/dev/null'
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; setup_machine local "" 0 0 >/dev/null'
 [[ -f "$setup_db_state" ]] || fail "setup did not initialize missing grype DB"
 pass "setup initializes grype db"
 
@@ -947,9 +947,9 @@ JSON
 case_counts="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-grype-case" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-grype-case" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   GRYPE_CASE="$grype_case" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; printf "%s %s %s %s\n" "$(count_grype_severity "$GRYPE_CASE" critical)" "$(count_grype_severity "$GRYPE_CASE" high)" "$(count_grype_severity "$GRYPE_CASE" medium)" "$(count_grype_severity "$GRYPE_CASE" low)"'
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; printf "%s %s %s %s\n" "$(count_grype_severity "$GRYPE_CASE" critical)" "$(count_grype_severity "$GRYPE_CASE" high)" "$(count_grype_severity "$GRYPE_CASE" medium)" "$(count_grype_severity "$GRYPE_CASE" low)"'
 )"
 [[ "$case_counts" == "1 1 1 1" ]] || fail "grype severity counting is case-sensitive"
 pass "grype severity case handling"
@@ -985,11 +985,11 @@ osv_nonzero_stderr="$(
   PATH="$osv_nonzero_bin:$PATH" \
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-osv-nonzero" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-osv-nonzero" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   OSV_ARGS_FILE="$tmp/osv-args.txt" \
   OSV_NONZERO_RESULT="$osv_nonzero_result" \
   OSV_LOCK="$tmp/osv-lock.json" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; osv_scan_lockfiles local "$OSV_NONZERO_RESULT" "$OSV_LOCK"' 2>&1
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; osv_scan_lockfiles local "$OSV_NONZERO_RESULT" "$OSV_LOCK"' 2>&1
 )"
 if grep -q 'osv-scanner failed' <<<"$osv_nonzero_stderr"; then
   fail "valid OSV JSON with nonzero exit was treated as scanner failure"
@@ -1000,10 +1000,10 @@ pass "osv nonzero valid json preserved"
 
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-missing" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-missing" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   bash -c '
     set -- --version
-    source "$SAFE_AUDIT_PATH" >/dev/null
+    source "$SAFE_TEST_AUDIT" >/dev/null
     tool_cache_set local "{\"osv-scanner\":null,\"grype\":null,\"syft\":null,\"govulncheck\":null,\"cargo-audit\":null,\"pip-audit\":null,\"socket\":null}"
     ! confirm_scan_with_missing_tools local
   ' || fail "missing tools did not skip in non-TTY"
@@ -1012,10 +1012,10 @@ pass "missing tools non-tty skip"
 missing_output="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-missing-advice" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-missing-advice" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
     bash -c '
       set -- --version
-      source "$SAFE_AUDIT_PATH" >/dev/null
+      source "$SAFE_TEST_AUDIT" >/dev/null
       tool_cache_set local "{\"osv-scanner\":null,\"grype\":null,\"syft\":null,\"govulncheck\":null,\"cargo-audit\":null,\"pip-audit\":null,\"socket\":null}"
       confirm_scan_with_missing_tools local "/tmp/example project"
     ' 2>&1 || true
@@ -1028,10 +1028,10 @@ pass "missing tools bundle then scan advice"
 missing_default_output="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-missing-install" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-missing-install" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
     bash -c '
       set -- --version
-      source "$SAFE_AUDIT_PATH" >/dev/null
+      source "$SAFE_TEST_AUDIT" >/dev/null
       is_tty() { return 0; }
       setup_machine() { printf "unexpected setup\n"; return 1; }
       tool_cache_set local "{\"osv-scanner\":null,\"grype\":null,\"syft\":null,\"govulncheck\":null,\"cargo-audit\":null,\"pip-audit\":null,\"socket\":null}"
@@ -1047,10 +1047,10 @@ pass "missing tools skip default"
 partial_choice_output="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-missing-partial" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-missing-partial" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
     bash -c '
       set -- --version
-      source "$SAFE_AUDIT_PATH" >/dev/null
+      source "$SAFE_TEST_AUDIT" >/dev/null
       is_tty() { return 0; }
       setup_machine() { printf "unexpected setup\n"; return 1; }
       tool_cache_set local "{\"osv-scanner\":null,\"grype\":null,\"syft\":null,\"govulncheck\":null,\"cargo-audit\":null,\"pip-audit\":null,\"socket\":null}"
@@ -1065,10 +1065,10 @@ pass "missing tools partial choice"
 setup_refusal_output="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-missing-install-fail" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-missing-install-fail" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
     bash -c '
       set -- --version
-      source "$SAFE_AUDIT_PATH" >/dev/null
+      source "$SAFE_TEST_AUDIT" >/dev/null
       detect_machine_tools() {
         tool_cache_set "$1" "{\"osv-scanner\":null,\"grype\":null,\"syft\":null,\"govulncheck\":null,\"cargo-audit\":null,\"pip-audit\":null,\"socket\":null}"
       }
@@ -1081,10 +1081,10 @@ pass "setup refuses unauthenticated installers"
 
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-missing-install-noop" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-missing-install-noop" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   bash -c '
     set -- --version
-    source "$SAFE_AUDIT_PATH" >/dev/null
+    source "$SAFE_TEST_AUDIT" >/dev/null
     is_tty() { return 0; }
     setup_machine() { return 1; }
     tool_cache_set local "{\"osv-scanner\":null,\"grype\":null,\"syft\":null,\"govulncheck\":null,\"cargo-audit\":null,\"pip-audit\":null,\"socket\":null}"
@@ -1097,11 +1097,11 @@ mkdir -p "$scan_missing_core"
 scan_missing_core_output="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-scan-missing-core" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-scan-missing-core" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   SCAN_MISSING_CORE="$scan_missing_core" \
     bash -c '
       set -- --version
-      source "$SAFE_AUDIT_PATH" >/dev/null
+      source "$SAFE_TEST_AUDIT" >/dev/null
       detect_machine_tools() {
         tool_cache_set "$1" "{\"osv-scanner\":null,\"grype\":null,\"syft\":null,\"govulncheck\":null,\"cargo-audit\":null,\"pip-audit\":null,\"socket\":null}"
       }
@@ -1125,11 +1125,11 @@ printf '[package]\nname = "demo"\nversion = "0.1.0"\n' > "$scan_missing_project_
 scan_missing_project_tool_output="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-scan-missing-project-tool" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-scan-missing-project-tool" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   SCAN_MISSING_PROJECT_TOOL="$scan_missing_project_tool" \
     bash -c '
       set -- --version
-      source "$SAFE_AUDIT_PATH" >/dev/null
+      source "$SAFE_TEST_AUDIT" >/dev/null
       detect_machine_tools() {
         tool_cache_set "$1" "{\"osv-scanner\":\"/bin/true\",\"grype\":\"/bin/true\",\"syft\":\"/bin/true\",\"govulncheck\":null,\"cargo-audit\":null,\"pip-audit\":null,\"socket\":null}"
       }
@@ -1151,11 +1151,11 @@ pass "scan missing project audit tools exits nonzero"
 remote_interrupt_output="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-remote-interrupt" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-remote-interrupt" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   STAGE_PATH="$tmp/stage-interrupt" \
     bash -c '
       set -- --version
-      source "$SAFE_AUDIT_PATH" >/dev/null
+      source "$SAFE_TEST_AUDIT" >/dev/null
       jq ".machines.remote = {\"type\":\"ssh\",\"host\":\"remote\"}" "$MACHINES_FILE" > "$MACHINES_FILE.tmp"
       mv "$MACHINES_FILE.tmp" "$MACHINES_FILE"
       ssh_batch() { return 130; }
@@ -1175,10 +1175,10 @@ pass "remote staging interrupt does not fallback"
 target_order="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-target-order" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-target-order" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
     bash -c '
       set -- --version
-      source "$SAFE_AUDIT_PATH" >/dev/null
+      source "$SAFE_TEST_AUDIT" >/dev/null
       parse_machine_targets default --all
       printf "%s\n" "${MACHINE_TARGETS[@]}"
     '
@@ -1191,11 +1191,11 @@ mkdir -p "$scan_project"
 scan_project_output="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-project-target-log" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-project-target-log" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   PROJECT_PATH="$scan_project" \
     bash -c '
       set -- --version
-      source "$SAFE_AUDIT_PATH" >/dev/null
+      source "$SAFE_TEST_AUDIT" >/dev/null
       jq ".machines = {\"rainbow\": {\"type\":\"local\"}, \"remote\": {\"type\":\"ssh\", \"host\":\"remote\"}}" "$MACHINES_FILE" > "$MACHINES_FILE.tmp"
       mv "$MACHINES_FILE.tmp" "$MACHINES_FILE"
       machine_reachable() { return 0; }
@@ -1229,11 +1229,11 @@ pass "project scan verbose logs targeted local path"
 scan_full_output="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-scan-full" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-scan-full" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   PROJECT_PATH="$scan_project" \
     bash -c '
       set -- --version
-      source "$SAFE_AUDIT_PATH" >/dev/null
+      source "$SAFE_TEST_AUDIT" >/dev/null
       scan_machine() { printf "SCAN\t%s\t%s\t%s\n" "$1" "${2:-}" "${3:-}"; }
       repo_audit_command --full "$PROJECT_PATH"
     ' 2>&1
@@ -1244,11 +1244,11 @@ pass "full scan mode"
 scan_deps_output="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-scan-deps" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-scan-deps" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   PROJECT_PATH="$scan_project" \
     bash -c '
       set -- --version
-      source "$SAFE_AUDIT_PATH" >/dev/null
+      source "$SAFE_TEST_AUDIT" >/dev/null
       scan_machine() { printf "SCAN\t%s\t%s\t%s\n" "$1" "${2:-}" "${3:-}"; }
       repo_audit_command --deps-only "$PROJECT_PATH"
     ' 2>&1
@@ -1259,8 +1259,8 @@ pass "deps-only scan mode"
 required_local_tools="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-required-local" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-required-local" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; required_tools_for_machine local'
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; required_tools_for_machine local'
 )"
 if grep -q '^socket$' <<<"$required_local_tools"; then
   fail "local scanner setup required optional socket CLI"
@@ -1268,10 +1268,10 @@ fi
 required_remote_tools="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-required-remote" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-required-remote" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
     bash -c '
       set -- --version
-      source "$SAFE_AUDIT_PATH" >/dev/null
+      source "$SAFE_TEST_AUDIT" >/dev/null
       jq ".machines.remote = {\"type\":\"ssh\",\"host\":\"remote\"}" "$MACHINES_FILE" > "$MACHINES_FILE.tmp"
       mv "$MACHINES_FILE.tmp" "$MACHINES_FILE"
       required_tools_for_machine remote
@@ -1285,10 +1285,10 @@ pass "socket optional for scanner setup"
 machine_root="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-machine-root" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-machine-root" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
     bash -c '
       set -- --version
-      source "$SAFE_AUDIT_PATH" >/dev/null
+      source "$SAFE_TEST_AUDIT" >/dev/null
       jq ".machines.local.scan_root = \"/tmp/projects\"" "$MACHINES_FILE" > "$MACHINES_FILE.tmp"
       mv "$MACHINES_FILE.tmp" "$MACHINES_FILE"
       machine_scan_root local
@@ -1300,10 +1300,10 @@ pass "machine scan_root"
 unreachable_output="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-unreachable" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-unreachable" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
     bash -c '
       set -- --version
-      source "$SAFE_AUDIT_PATH" >/dev/null
+      source "$SAFE_TEST_AUDIT" >/dev/null
       jq ".machines.remote = {\"type\":\"ssh\",\"host\":\"remote\"}" "$MACHINES_FILE" > "$MACHINES_FILE.tmp"
       mv "$MACHINES_FILE.tmp" "$MACHINES_FILE"
       ssh_batch() { return 255; }
@@ -1325,11 +1325,11 @@ pass "--machine missing value handling"
 
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-strategy" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-strategy" \
-SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 PATH="$mockbin:$PATH" \
   bash -c '
     set -- --version
-    source "$SAFE_AUDIT_PATH" >/dev/null
+    source "$SAFE_TEST_AUDIT" >/dev/null
     jq ".machines.remote = {\"type\":\"ssh\",\"host\":\"remote\"}" "$MACHINES_FILE" > "$MACHINES_FILE.tmp"
     mv "$MACHINES_FILE.tmp" "$MACHINES_FILE"
     tool_cache_set remote "{\"osv-scanner\":null,\"grype\":null,\"syft\":null,\"govulncheck\":null,\"cargo-audit\":null,\"pip-audit\":null,\"socket\":null}"
@@ -1352,8 +1352,8 @@ touch -d '2026-03-01 00:00:00' "$new"
 selected="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-diff" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-diff" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; select_previous_sbom local "$1" "2026-02-15"' _ "$new"
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; select_previous_sbom local "$1" "2026-02-15"' _ "$new"
 )"
 [[ "$selected" == "$mid" ]] || fail "diff --since selected wrong previous snapshot"
 pass "diff since previous snapshot"

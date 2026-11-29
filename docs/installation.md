@@ -60,11 +60,24 @@ did not create (it names it and leaves it), `safe release follow` repeats the
 flag, and `uninstall.sh` removes the skill and only its own links.
 
 `--no-wrappers` installs the run and audit tools without generating the
-PATH gate wrappers. On an existing installation the gate library
-(`~/.config/safe/gate-lib.sh`) is still refreshed together with the `safe`
+PATH gate wrappers. The gate library
+(`~/.local/bin/safe-gate-lib.sh`, beside the dispatcher) is written together with the `safe`
 binary — the dispatcher and its routing library are one upgrade unit, so
 already-installed wrappers always load the library matching the installed
 `safe`.
+
+**Upgrading from an earlier release.** The first `install.sh` run over an installation that kept the library under
+`~/.config/safe/gate-lib.sh` writes the library beside the dispatcher (before the new dispatcher), rewrites each of its
+wrappers with the absolute path of the dispatcher instead of the name `safe`, renders the Bun scanner adapter
+(`~/.local/bin/safe-scanner.mjs`, beside the dispatcher) with the absolute path of the installed auditor, installs the agent
+contract beside the dispatcher too (`~/.local/bin/safe-agent-contract.json`), and, once the new dispatcher is in place, removes the
+three old copies under `~/.config/safe` (the library, the adapter and the contract): until then an earlier dispatcher still serves
+commands, and it finds them only there. A
+command that starts while the old files are still in place is not affected, and a wrapper that has not been rewritten yet
+(it names `safe` through `PATH`) runs the new dispatcher, which finds its library beside itself. Nothing is read from
+`~/.config/safe/gate-lib.sh` any more, so a stale copy there is inert, not authoritative. Wrappers and shells need no restart:
+a wrapper is an executable read at each call, and the retired zsh wrapper functions of releases before the PATH wrappers
+never loaded this library.
 
 ## mise Shims
 
@@ -119,7 +132,7 @@ listed in that manifest that still point at `safe-run`.
 
 ## Uninstall
 
-Remove binaries and completions while preserving config and data:
+Remove binaries (the gate library, the scanner adapter and the agent contract beside them included) and completions while preserving config and data:
 
 ```bash
 bash uninstall.sh

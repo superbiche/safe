@@ -21,8 +21,19 @@ const SAFE_AUDIT_TIMEOUT_MS = (() => {
   return Number.isFinite(raw) && raw > 0 ? Math.min(raw, 25_000) : 25_000;
 })();
 
+// The auditor is the one install.sh installed beside the dispatcher: its absolute
+// path is written into this file when it is installed. No environment variable
+// and no PATH lookup names it, and a copy that was never rendered by the
+// installer refuses (fail closed, never "audited clean").
+const SAFE_AUDIT_EXE = "__SAFE_AUDIT_EXE__";
+
 function runSafeAudit(payload) {
-  const bin = process.env.SAFE_AUDIT_BIN || "safe-audit";
+  const bin = SAFE_AUDIT_EXE;
+  if (bin === "__SAFE_AUDIT_" + "EXE__") {
+    return Promise.reject(
+      new Error("safe scanner adapter was not installed by safe's install.sh: no auditor is named"),
+    );
+  }
   return new Promise((resolve, reject) => {
     const child = spawn(bin, ["scanner-batch"], {
       stdio: ["pipe", "pipe", "pipe"],

@@ -43,7 +43,14 @@ for tool in composer npm php; do
 done
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "safe-audit $*" >> "%s/forbidden-calls"\nexit 97\n' "$tmp" > "$tmp/bin/safe-audit-stub"
 chmod +x "$tmp/bin/"*
-export PATH="$tmp/bin:$PATH" SAFE_AUDIT_PATH="$tmp/bin/safe-audit-stub"
+export PATH="$tmp/bin:$PATH"
+# The dispatcher is a copy laid out with the forbidden-calls auditor beside it: it finds its auditor, its library and its core from its own
+# resolved location (ticket 1682), so a reuse that audited anything would be recorded.
+# shellcheck source=tests/lib/safe-core.sh
+source "$ROOT/tests/lib/safe-core.sh"
+LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout")"
+install -m 0755 "$tmp/bin/safe-audit-stub" "$LAYOUT/safe-audit"
+SAFE="$LAYOUT/safe"
 
 LOCK='{"content-hash":"abc","packages":[{"name":"acme/runtime","version":"1.2.0"},{"name":"acme/spreadsheet","version":"3.10.0"}],"packages-dev":[{"name":"acme/pest","version":"4.0.1"}]}'
 INSTALLED='{"packages":[{"name":"acme/runtime","version":"1.2.0","install-path":"../acme/runtime"},{"name":"acme/spreadsheet","version":"3.10.0","install-path":"../acme/spreadsheet"},{"name":"acme/pest","version":"4.0.1","install-path":"../acme/pest"}],"dev":true,"dev-package-names":["acme/pest"]}'
@@ -494,13 +501,12 @@ pass "a project in a repository subdirectory reuses the same subdirectory of the
 
 # --- node_modules (operator ruling 2026-11-17) --------------------------------------
 # The tree check runs in safe-core, built from this working tree.
-# shellcheck source=tests/lib/safe-core.sh
-source "$ROOT/tests/lib/safe-core.sh"
 if ! safe_core_test_prepare "$ROOT" "$tmp/safe-core"; then
   [[ "${SAFE_TEST_STRICT:-}" == "1" ]] && fail "safe-core could not be built and SAFE_TEST_STRICT=1"
   printf '\n%d passed, 0 failed (node_modules cases skipped: no Go toolchain)\n' "$PASS_COUNT"
   exit 0
 fi
+install -m 0755 "$SAFE_TEST_CORE" "$LAYOUT/safe-core"
 for tool in yarn pnpm bun node; do
   printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$0 $*" >> "%s/forbidden-calls"\nexit 97\n' "$tmp" > "$tmp/bin/$tool"
   chmod +x "$tmp/bin/$tool"
@@ -543,7 +549,6 @@ make_node_repo() {
   MAIN="$main" WT="$tmp/$1/wt"
 }
 
-export SAFE_CORE_BIN="$tmp/safe-core"
 make_node_repo node
 reuse "$WT"
 [[ "$RC" == "0" ]] || { cat "$tmp/out.txt" "$tmp/err.txt" >&2; fail "node_modules reuse failed (rc=$RC)"; }
@@ -631,11 +636,13 @@ expect_refusal 100 "Yarn Plug'n'Play install, which reuse does not cover" "a Plu
 rm -f "$MAIN/.pnp.cjs"
 
 # Without safe-core the tree cannot be checked: infrastructure, never a pass.
-SAFE_CORE_BIN="$tmp/missing-safe-core" reuse "$WT"
+rm -f "$LAYOUT/safe-core"
+reuse "$WT"
 expect_refusal 100 'safe-core' "a missing safe-core refuses instead of copying an unchecked tree"
-printf '#!/usr/bin/env bash\necho 0.0.0\n' > "$tmp/stale-safe-core" && chmod +x "$tmp/stale-safe-core"
-SAFE_CORE_BIN="$tmp/stale-safe-core" reuse "$WT"
+printf '#!/usr/bin/env bash\necho 0.0.0\n' > "$LAYOUT/safe-core" && chmod +x "$LAYOUT/safe-core"
+reuse "$WT"
 expect_refusal 100 'safe-core' "a safe-core of another release refuses"
+install -m 0755 "$SAFE_TEST_CORE" "$LAYOUT/safe-core"
 
 # One project, two ecosystems, one command.
 make_node_repo both composer
@@ -692,7 +699,6 @@ reuse "$WT"
   { cat "$tmp/out.txt" "$tmp/err.txt" >&2; fail "a baseline recorded with pest's cache no longer matches (rc=$RC)"; }
 pass "a baseline recorded before the cache exclusion still matches"
 LOCK="$LOCK_SAVED" INSTALLED="$INSTALLED_SAVED"
-unset SAFE_CORE_BIN
 
 # --- argument contract -----------------------------------------------------------
 make_repo arguments

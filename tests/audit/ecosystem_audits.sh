@@ -268,7 +268,7 @@ STUB
   chmod +x "$CASE_DIR/cargobin/"*
   run_scan PATH="$CASE_DIR/cargobin:$MOCKBIN:/usr/bin:/bin" \
     GATE_LIB="$ROOT/lib/gate-lib.sh" CARGO_CALLS="$CASE_DIR/cargo.calls" \
-    SAFE_AUDIT_BIN="$CASE_DIR/cargobin/safe-audit" REENTRY_LOG="$CASE_DIR/reentry"
+    SAFE_DIR="$CASE_DIR/cargobin" REENTRY_LOG="$CASE_DIR/reentry"
   [[ ! -e "$CASE_DIR/reentry" && ! -e "$CASE_PROJECT/Cargo.lock" ]] || {
     printf 'cargo-audit re-entered the gate or created a lockfile\n' >&2
     fail "$FUNCNAME"; return
@@ -448,7 +448,6 @@ case_project_mode_refuses_a_broken_scanner_under_yes() {
     env \
       HOME="$CASE_DIR/home" \
       PATH="$MOCKBIN:/usr/bin:/bin" \
-      SAFE_AUDIT_PATH="$SAFE_AUDIT" \
       SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" \
       SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
       SAFE_DATA_DIR="$CASE_DIR/safe-data" \
@@ -476,7 +475,6 @@ case_project_mode_accepts_a_clean_python_project() {
     env \
       HOME="$CASE_DIR/home" \
       PATH="$MOCKBIN:/usr/bin:/bin" \
-      SAFE_AUDIT_PATH="$SAFE_AUDIT" \
       SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" \
       SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
       SAFE_DATA_DIR="$CASE_DIR/safe-data" \
@@ -690,7 +688,6 @@ STUB
     env \
       HOME="$CASE_DIR/home" \
       PATH="$MOCKBIN:/usr/bin:/bin" \
-      SAFE_AUDIT_PATH="$SAFE_AUDIT" \
       SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" \
       SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
       SAFE_DATA_DIR="$CASE_DIR/safe-data" \
@@ -742,7 +739,6 @@ STUB
     env \
       HOME="$CASE_DIR/home" \
       PATH="$MOCKBIN:/usr/bin:/bin" \
-      SAFE_AUDIT_PATH="$SAFE_AUDIT" \
       SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" \
       SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
       SAFE_DATA_DIR="$CASE_DIR/safe-data" \
@@ -1052,9 +1048,9 @@ case_ecosystem_audits_carry_the_root_they_ran_in() {
   local summary="$CASE_DIR/summary.txt"
   SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" \
   SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   RESULT_PATH="$RESULT" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; render_scan_summary "$RESULT_PATH"' > "$summary" 2>/dev/null || true
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; render_scan_summary "$RESULT_PATH"' > "$summary" 2>/dev/null || true
   local one_liner
   one_liner="$(grep 'ECOSYSTEM AUDITS: ' "$summary" || true)"
   [[ "$(grep -c 'composer-audit' <<<"$one_liner")" -eq 1 ]] || {

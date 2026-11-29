@@ -17,7 +17,6 @@ safe_test_setup_isolation || exit 1
 export SAFE_RUN_TRUST_OVERRIDE=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SAFE_AUDIT="$ROOT/bin/safe-audit"
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -28,10 +27,12 @@ fail() { printf 'not ok - %s\n' "$*" >&2; FAIL_COUNT=$((FAIL_COUNT + 1)); }
 TEST_ROOT="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 
-# safe-audit decides via safe-core; running from the repo means there is no
-# installed sibling, so build one and point the gate at it.
+# safe-audit decides via safe-core, which it finds beside itself (and nowhere else): lay out a copy of the components with the core built from the
+# working tree beside them, and run those.
 . "$ROOT/tests/lib/safe-core.sh"
 safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core" || exit 1
+LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout")"
+SAFE_AUDIT="$LAYOUT/safe-audit"
 
 MOCKBIN="$TEST_ROOT/mockbin"
 mkdir -p "$MOCKBIN"
@@ -2155,7 +2156,7 @@ gate_known_rc() {
   (
     cd "$CASE_PROJECT" || exit 99
     env HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" \
-      SAFE_AUDIT_PATH="$SAFE_AUDIT" "$@" \
+      SAFE_DIR="$LAYOUT" "$@" \
       bash -c '
         set -u
         . "$0"

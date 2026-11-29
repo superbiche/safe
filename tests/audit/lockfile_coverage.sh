@@ -362,8 +362,8 @@ case_remote_direct_helper_reads_zero_packages_clean() {
   local dir helper out
   dir="$(make_project remote-zero package-lock.json)"
   helper="$TEST_ROOT/remote-helper.sh"
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; remote_scan_helper_script' > "$helper"
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; remote_scan_helper_script' > "$helper"
   # A CALL to the parent-only predicate, not a comment mentioning it: strip
   # full-line comments before checking so the heredoc's own explanatory comment
   # does not trip the guard.
@@ -394,9 +394,9 @@ case_orchestrator_single_zero_package_lockfile_is_clean() {
   SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/config-osv-direct" \
   SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data-osv-direct" \
   SAFE_TEST_OSV_ZERO_PACKAGES=1 \
-  SAFE_AUDIT_PATH="$SAFE_AUDIT" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   OSV_OUT="$out" LF="$work/package-lock.json" \
-    bash -c 'set -- --version; source "$SAFE_AUDIT_PATH" >/dev/null; osv_scan_lockfiles local "$OSV_OUT" "$LF"' >/dev/null 2>&1 || true
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; osv_scan_lockfiles local "$OSV_OUT" "$LF"' >/dev/null 2>&1 || true
   if jq -e 'type == "object" and .results == [] and (has("error") | not) and (has("partial") | not)' "$out" >/dev/null 2>&1; then
     pass "$FUNCNAME"
   else

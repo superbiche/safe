@@ -11,6 +11,8 @@ unset SAFE_AUDIT_CONFIG_DIR
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SAFE_RUN="$ROOT/bin/safe-run"
+# shellcheck source=tests/lib/safe-core.sh
+. "$ROOT/tests/lib/safe-core.sh"
 
 pass() { printf 'ok - %s\n' "$*"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
@@ -73,6 +75,10 @@ case "$spec" in
 esac
 SH
 chmod +x "$tmp/bin/safe-audit-stub"
+# safe-run finds its auditor beside itself and nowhere else (ticket 1682): a copy of safe-run laid out with the stub beside it
+LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout")"
+install -m 0755 "$tmp/bin/safe-audit-stub" "$LAYOUT/safe-audit"
+SAFE_RUN="$LAYOUT/safe-run"
 
 # SAFE_CONFIG_DIR, not SAFE_AUDIT_CONFIG_DIR: the digest path is derived, and
 # the derivation is what these cases have to exercise. SAFE_REPO_DIR is gone —
@@ -82,7 +88,6 @@ run_safe_run() {
   SAFE_DATA_DIR="$tmp/data" \
   SAFE_AUDIT_CONFIG_DIR="${SAFE_AUDIT_CONFIG_DIR:-$tmp/safe-config/audit}" \
   SAFE_AUDIT_DATA_DIR="$tmp/audit-data" \
-  SAFE_AUDIT_BIN="$tmp/bin/safe-audit-stub" \
   SAFE_HOST_ALLOW_REVIEW_TIMEOUT=1 \
   SAFE_RUN_NO_INIT=1 \
   STUB_CALL_LOG="$tmp/stub-calls.log" \
@@ -301,14 +306,14 @@ publish_probe() {
   SAFE_AUDIT_DATA_DIR="$tmp/audit-data" \
   SAFE_CONFIG_DIR="$tmp/safe-config" \
   SAFE_RUN_NO_INIT=1 \
-  SAFE_RUN_PATH="$SAFE_RUN" \
+  SAFE_TEST_RUN="$SAFE_RUN" \
   bash -c '
     # Capture the mode BEFORE `set --`: sourcing safe-run needs a harmless
     # argv (the suite convention), and that replaces the positional it came in
     # on.
     probe_mode="$1"
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     set +e
     case "$probe_mode" in
       json) host_allow_digest_publish "not json at all" ;;
@@ -379,7 +384,6 @@ SAFE_RUN_CONFIG_DIR="$fresh/config" \
 SAFE_RUN_DATA_DIR="$fresh/data" \
 SAFE_AUDIT_DATA_DIR="$fresh/audit-data" \
 SAFE_CONFIG_DIR="$fresh/safe-config" \
-SAFE_AUDIT_BIN="$tmp/bin/safe-audit-stub" \
   "$SAFE_RUN" host-allow review --no-audit >/dev/null 2>&1 || true
 [[ ! -e "$fresh/config/host-allow.json" ]] || fail "review seeded host-allow.json on a fresh machine"
 [[ ! -e "$fresh/data/audit.log" ]] || fail "review seeded audit.log on a fresh machine"

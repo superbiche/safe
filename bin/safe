@@ -9,6 +9,31 @@ SAFE_VERSION="1.76.0"
 export SAFE_VERSION
 SAFE_SELF="$(readlink -f "$0")"
 SAFE_DIR="$(dirname "$SAFE_SELF")"
+# The gate's own state is assigned by the gate (ticket 1682): nothing a caller exported under these names is read, and an inherited value is
+# never a result (an empty auditor path was "no auditor installed, skipping"; an inherited SAFE_REUSE_STAGING was a path removed at exit).
+# Kept: SAFE_INSTALL_TIMEOUT_SECONDS (a documented deadline) and SAFE_GATE_TTY_MIRROR (handed down on purpose to avoid mirroring twice).
+# tests/contract/gate_components.sh holds this list to the names the code reads with a default.
+safe_reset_internal_state() {
+  unset SAFE_GATE_ARTIFACT_LOCKFILE SAFE_GATE_AUDIT_EXE SAFE_GATE_COMPOSER_CLASS SAFE_GATE_CONSENT_RECURSION SAFE_GATE_DIST_TAG \
+    SAFE_GATE_FIND_LINKS SAFE_GATE_INSTALLER SAFE_GATE_LANE_ADMIT_BASELINE SAFE_GATE_LANE_ADMIT_SNAPSHOT SAFE_GATE_LANE_BIND_PID \
+    SAFE_GATE_LANE_CONFIG_NEVER SAFE_GATE_LANE_CORE SAFE_GATE_LANE_DEFER SAFE_GATE_LANE_FACT_DATA SAFE_GATE_LANE_FACT_DRYRUN \
+    SAFE_GATE_LANE_FACT_LOCKONLY SAFE_GATE_LANE_FACT_PROJECT SAFE_GATE_LANE_FACT_PUBLISHED SAFE_GATE_LANE_FACT_VERB \
+    SAFE_GATE_LANE_FINISHING SAFE_GATE_LANE_FINISH_SIGNAL SAFE_GATE_LANE_LOCKFD SAFE_GATE_LANE_NOGIT SAFE_GATE_LANE_NPM_CODE \
+    SAFE_GATE_LANE_PASS SAFE_GATE_LANE_PHASE SAFE_GATE_LANE_PROMPT_PID SAFE_GATE_LANE_REFUSAL_CODE SAFE_GATE_LANE_REFUSAL_MARK \
+    SAFE_GATE_LANE_SCAN_PID SAFE_GATE_LANE_SCRATCH SAFE_GATE_LANE_SETTLED SAFE_GATE_LANE_SIGNAL SAFE_GATE_LANE_SIGNAL_STATUS \
+    SAFE_GATE_LOCKDIFF_CONFIG_JSON SAFE_GATE_LOCKDIFF_TARGET_CPU SAFE_GATE_LOCKDIFF_TARGET_OS SAFE_GATE_MISE_BUMP \
+    SAFE_GATE_MISE_CD SAFE_GATE_MISE_MIN_AGE SAFE_GATE_MISE_ROWS_LOADED SAFE_GATE_NO_EXEC SAFE_GATE_NOPT_EXACT \
+    SAFE_GATE_NOPT_FLAGS SAFE_GATE_NOPT_KEY SAFE_GATE_NOPT_KNOWN_KIND SAFE_GATE_NOPT_LITS SAFE_GATE_NOPT_LOADED \
+    SAFE_GATE_NOPT_SHORT SAFE_GATE_NOPT_VARIANT_OPT SAFE_GATE_NOPT_VARIANT_SHORT SAFE_GATE_NPM_GLOBALCONFIG SAFE_GATE_NPM_ONLY \
+    SAFE_GATE_NPM_USERCONFIG SAFE_GATE_PNPM_VERIFY_DEPS SAFE_GATE_PROJECT_DIR SAFE_GATE_PY_BOOL_NO_BINARY \
+    SAFE_GATE_PYTHON_ISOLATED SAFE_GATE_REGISTRY SAFE_GATE_RESULT_OUT SAFE_GATE_SOCKET_COMMAND_CONSENT SAFE_GATE_SUBCMD \
+    SAFE_GATE_SUBCMD_BADFLAG SAFE_GATE_TOOL SAFE_GATE_UV_CONFIG_FILE SAFE_INSTALL_CONSENT_RECURSION SAFE_INSTALL_DIST_TAG \
+    SAFE_INSTALL_FOLLOWED_GRANT SAFE_INSTALL_FOLLOWED_INSTALL SAFE_INSTALL_INSTALLER SAFE_INSTALL_LOCAL_APPROVAL \
+    SAFE_INSTALL_NPM_GLOBALCONFIG SAFE_INSTALL_NPM_USERCONFIG SAFE_INSTALL_PRIVATE_REGISTRY SAFE_INSTALL_PROJECT_DIR \
+    SAFE_INSTALL_REGISTRY SAFE_INSTALL_SOCKET_FALLBACK SAFE_INSTALL_STRICT_GREEN SAFE_REUSE_ECO SAFE_REUSE_PUBLISHED \
+    SAFE_REUSE_REPORT_DIR SAFE_REUSE_STAGING SAFE_REUSE_TMP_BASELINE SAFE_REUSE_TMP_RECEIPT
+}
+safe_reset_internal_state
 SAFE_CONFIG_ROOT="${SAFE_CONFIG_DIR:-$HOME/.config/safe}"
 # Trust anchor (#87): host-allow authority lives only in the canonical run
 # store; a redirected SAFE_CONFIG_DIR carries it only under the explicit
@@ -47,15 +72,14 @@ trust_write_or_die() {
   exit 100
 }
 SAFE_DATA_ROOT="${SAFE_DATA_DIR:-$HOME/.local/share/safe}"
-SAFE_RUN_PATH="$SAFE_DIR/safe-run"
-# Env override so a test harness (or a side-by-side build) can point the
-# dispatcher and the install gate at a specific safe-audit.
-SAFE_AUDIT_PATH="${SAFE_AUDIT_PATH:-$SAFE_DIR/safe-audit}"
-# Belt for safe-run's own preflight (round-1 F2): pass the pinned sibling in so
-# safe run's host-side audit binds to the trusted safe-audit, not a PATH-shadowed
-# one. An explicit SAFE_AUDIT_BIN still wins; safe-run resolves its own sibling
-# when reached outside the dispatcher (the npx/bunx symlinks).
-export SAFE_AUDIT_BIN="${SAFE_AUDIT_BIN:-$SAFE_AUDIT_PATH}"
+# The components are the siblings of THIS dispatcher, found from its own resolved
+# location and from nothing else (ticket 1682): no environment variable, no
+# HOME-relative directory and no PATH lookup names the auditor, the runner, the
+# core or the library. safe-run and safe-audit resolve their own siblings the
+# same way when they run on their own (the npx/bunx links, `safe audit`).
+RUN_EXE="$SAFE_DIR/safe-run"
+AUDIT_EXE="$SAFE_DIR/safe-audit"
+CORE_EXE="$SAFE_DIR/safe-core"
 SAFE_BIN_ROOT="${SAFE_BIN_DIR:-$HOME/.local/bin}"
 SAFE_ZSH_COMPLETION_DIR="${SAFE_ZSH_COMPLETION_DIR:-$HOME/.local/share/zsh/site-functions}"
 
@@ -132,9 +156,8 @@ EOF
 agent_contract_path() {
   local candidate
   for candidate in \
-    "${SAFE_AGENT_CONTRACT:-}" \
-    "$SAFE_DIR/../docs/contract/agent-contract.json" \
-    "$SAFE_CONFIG_ROOT/agent-contract.json"; do
+    "$SAFE_DIR/safe-agent-contract.json" \
+    "$SAFE_DIR/../docs/contract/agent-contract.json"; do
     [[ -n "$candidate" && -r "$candidate" ]] || continue
     printf '%s' "$candidate"
     return 0
@@ -152,8 +175,8 @@ cmd_explain() {
 
   local contract
   if ! contract="$(agent_contract_path)"; then
-    printf 'safe: agent contract not found (looked beside safe and in %s); repair the install — safe doctor\n' \
-      "$SAFE_CONFIG_ROOT" >&2
+    printf 'safe: agent contract not found (looked beside safe, in %s); repair the install — safe doctor\n' \
+      "$SAFE_DIR" >&2
     return 1
   fi
   if ! jq -e . >/dev/null 2>&1 < "$contract"; then
@@ -253,7 +276,7 @@ cmd_report_fp() {
   [[ -n "$ecosystem" ]] && args+=(--ecosystem "$ecosystem")
 
   local payload status=0
-  payload="$("$SAFE_AUDIT_PATH" "${args[@]}" 2>/dev/null)" || status=$?
+  payload="$("$AUDIT_EXE" "${args[@]}" 2>/dev/null)" || status=$?
   # Parseable is not the same as usable. `jq -e .` accepts the scalar
   # `"not-an-object"`, and the renderer below then dies indexing it — AFTER the
   # note has been created, leaving a truncated half-report and breaking the
@@ -438,15 +461,16 @@ Supported tools: npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise
 EOF
 }
 
-# Installed layout keeps the library beside the other safe config
-# (~/.config/safe/gate-lib.sh); a dev checkout runs it straight from lib/.
+# The library is beside the dispatcher: installed next to it by install.sh, or
+# (a development checkout) in the checkout's lib/ beside bin/. Never in a
+# directory the environment or HOME names: a repository can ship one and a
+# project file can name it (ticket 1682).
 gate_lib_path() {
   local candidate
   for candidate in \
-    "${SAFE_GATE_LIB:-}" \
-    "$SAFE_DIR/../lib/gate-lib.sh" \
-    "$SAFE_CONFIG_ROOT/gate-lib.sh"; do
-    [[ -n "$candidate" && -r "$candidate" ]] || continue
+    "$SAFE_DIR/safe-gate-lib.sh" \
+    "$SAFE_DIR/../lib/gate-lib.sh"; do
+    [[ -r "$candidate" ]] || continue
     printf '%s' "$candidate"
     return 0
   done
@@ -470,7 +494,7 @@ cmd_gate() {
 
   local lib
   # Fail closed: without the routing tables nothing can vouch for the command.
-  lib="$(gate_lib_path)" || refuse 100 "BLOCKED ${tool} — safe gate library not found (looked beside safe and in $SAFE_CONFIG_ROOT); to allow: ask the operator to re-run safe's install.sh; details: safe explain"
+  lib="$(gate_lib_path)" || refuse 100 "BLOCKED ${tool} — safe gate library not found (looked beside safe: $SAFE_DIR); to allow: ask the operator to re-run safe's install.sh; details: safe explain"
 
   # gate-lib uses the sibling safe-core built and installed with this exact
   # dispatcher release. Export explicitly instead of trusting a PATH helper:
@@ -491,8 +515,8 @@ cmd_gate() {
 
 cmd_version() {
   echo "safe $SAFE_VERSION"
-  "$SAFE_RUN_PATH" version
-  "$SAFE_AUDIT_PATH" --version
+  "$RUN_EXE" version
+  "$AUDIT_EXE" --version
 }
 
 # Keep in sync with GATE_TOOLS in install.sh and the gate-lib routing table.
@@ -588,10 +612,10 @@ cmd_status() {
   echo "safe $SAFE_VERSION"
   echo
   echo "=== run ==="
-  "$SAFE_RUN_PATH" status
+  "$RUN_EXE" status
   echo
   echo "=== audit ==="
-  "$SAFE_AUDIT_PATH" status
+  "$AUDIT_EXE" status
   echo
   echo "=== install ==="
   # Probe EVERY PATH wrapper, not shell state and not just npm: gating is
@@ -1532,16 +1556,16 @@ doctor_payload_json() {
 
   local paths_safe_json paths_run_json paths_audit_json
   paths_safe_json=$(component_path_json "$SAFE_SELF" "$0")
-  paths_run_json=$(component_path_json "$SAFE_RUN_PATH")
-  paths_audit_json=$(component_path_json "$SAFE_AUDIT_PATH")
+  paths_run_json=$(component_path_json "$RUN_EXE")
+  paths_audit_json=$(component_path_json "$AUDIT_EXE")
 
   local PARITY_ROUTED_CMD=(env SAFE_AUDIT_NO_INIT=1 "$SAFE_SELF" audit --version)
   local audit_parity_json
-  audit_parity_json=$(dispatch_parity_json "safe_audit_version" "safe_audit_via_dispatcher" env SAFE_AUDIT_NO_INIT=1 "$SAFE_AUDIT_PATH" --version)
+  audit_parity_json=$(dispatch_parity_json "safe_audit_version" "safe_audit_via_dispatcher" env SAFE_AUDIT_NO_INIT=1 "$AUDIT_EXE" --version)
 
   PARITY_ROUTED_CMD=(env SAFE_RUN_NO_INIT=1 "$SAFE_SELF" run --version)
   local run_parity_json
-  run_parity_json=$(dispatch_parity_json "safe_run_version" "safe_run_via_dispatcher" env SAFE_RUN_NO_INIT=1 "$SAFE_RUN_PATH" version)
+  run_parity_json=$(dispatch_parity_json "safe_run_version" "safe_run_via_dispatcher" env SAFE_RUN_NO_INIT=1 "$RUN_EXE" version)
 
   local core_bash_json core_jq_json core_zsh_json core_safe_core_json
   local audit_curl_json audit_tar_json audit_ssh_json
@@ -1550,7 +1574,8 @@ doctor_payload_json() {
   core_bash_json=$(command_presence_json bash)
   core_jq_json=$(command_presence_json jq)
   core_zsh_json=$(command_presence_json zsh)
-  core_safe_core_json=$(command_presence_json safe-core --version)
+  # the core is the sibling of this dispatcher, never one found on PATH (ticket 1682)
+  core_safe_core_json=$(command_presence_json "$CORE_EXE" --version)
   audit_curl_json=$(command_presence_json curl)
   audit_tar_json=$(command_presence_json tar)
   audit_ssh_json=$(command_presence_json ssh)
@@ -1656,7 +1681,7 @@ doctor_payload_json() {
       safe_core_warning="installed safe-core version differs from safe ${SAFE_VERSION}; rerun install.sh"
     fi
   else
-    safe_core_warning="safe-core is missing from PATH; rerun install.sh"
+    safe_core_warning="safe-core is missing beside safe; rerun install.sh"
   fi
 
   local release_follow_last_status_json release_follow_warning=""
@@ -2321,7 +2346,7 @@ safe_install_known_matches() {
   # centralized in safe-audit — ask it instead of mirroring (delta-4
   # findings 3.2 and N1). Local-only plumbing, no network. No identity ->
   # fail closed: stale evidence never applies without a trustworthy match.
-  [[ -x "$SAFE_AUDIT_PATH" ]] || return 1
+  [[ -x "$AUDIT_EXE" ]] || return 1
   local -a es_args=("$name" --ecosystem "$ecosystem")
   [[ -n "${SAFE_INSTALL_INSTALLER:-}" ]] && es_args+=(--installer "$SAFE_INSTALL_INSTALLER")
   [[ -n "${SAFE_INSTALL_REGISTRY:-}" ]] && es_args+=(--registry "$SAFE_INSTALL_REGISTRY")
@@ -2329,7 +2354,7 @@ safe_install_known_matches() {
   [[ -n "${SAFE_INSTALL_NPM_USERCONFIG:-}" ]] && es_args+=(--npm-userconfig "$SAFE_INSTALL_NPM_USERCONFIG")
   [[ -n "${SAFE_INSTALL_NPM_GLOBALCONFIG:-}" ]] && es_args+=(--npm-globalconfig "$SAFE_INSTALL_NPM_GLOBALCONFIG")
   local current_source
-  current_source="$("$SAFE_AUDIT_PATH" effective-sources "${es_args[@]}" 2>/dev/null)" || return 1
+  current_source="$("$AUDIT_EXE" effective-sources "${es_args[@]}" 2>/dev/null)" || return 1
   [[ -n "$current_source" ]] || return 1
   first_allowed="$(jq -r --arg k "${ecosystem}:${name}" --arg v "$version" --arg src "$current_source" \
     '.packages[$k] | select(.version == $v and .verdict == "GO" and ((.source // "implicit-default") == $src)) | .first_allowed // empty' "$known_file" 2>/dev/null || true)"
@@ -2441,7 +2466,7 @@ safe_install_audit_package() {
   SAFE_INSTALL_LOCAL_APPROVAL=0
   SAFE_INSTALL_PRIVATE_REGISTRY=0
 
-  [[ -x "$SAFE_AUDIT_PATH" ]] || die "safe install requires safe audit at $SAFE_AUDIT_PATH"
+  [[ -x "$AUDIT_EXE" ]] || die "safe install requires safe audit at $AUDIT_EXE"
 
   local -a extra=()
   [[ -n "${SAFE_INSTALL_DIST_TAG:-}" ]] && extra+=(--dist-tag "$SAFE_INSTALL_DIST_TAG")
@@ -2457,7 +2482,7 @@ safe_install_audit_package() {
 
   set +e
   SAFE_AUDIT_RESULT_OUT="$result_out" \
-    "$SAFE_AUDIT_PATH" package-audit "$package" --ecosystem "$ecosystem" --gate install --op install ${extra[@]+"${extra[@]}"}
+    "$AUDIT_EXE" package-audit "$package" --ecosystem "$ecosystem" --gate install --op install ${extra[@]+"${extra[@]}"}
   audit_status=$?
   set -e
   # Kept through the case for the BLOCK override (17/20), the private lane
@@ -2928,7 +2953,7 @@ safe_install_warn_grant_host_allow() {
     err "install proceeded; host-allow records standing grants only for npm and python, so none was recorded for $package ($ecosystem)."
     return 0
   fi
-  local -a cmd=("$SAFE_RUN_PATH" host-allow add "$package")
+  local -a cmd=("$RUN_EXE" host-allow add "$package")
   case "$(safe_install_canonical_eco "$ecosystem")" in
     python) cmd+=(--ecosystem python) ;;
   esac
@@ -3007,9 +3032,9 @@ cmd_install_project() {
   mapfile -t manifests < <(safe_install_project_manifests)
 
   [[ "${#manifests[@]}" -gt 0 ]] || die "safe install --project found no manifest in $(pwd) (looked for: ${SAFE_INSTALL_PROJECT_MANIFESTS[*]})"
-  if [[ ! -x "$SAFE_AUDIT_PATH" ]]; then
+  if [[ ! -x "$AUDIT_EXE" ]]; then
     safe_install_gate_log "project" "$(pwd)" "REFUSED_AUDIT_MISSING"
-    refuse 100 "BLOCKED project audit — safe audit is not executable at ${SAFE_AUDIT_PATH}, so nothing was checked; to allow: repair the install — safe doctor; details: safe explain"
+    refuse 100 "BLOCKED project audit — safe audit is not executable at ${AUDIT_EXE}, so nothing was checked; to allow: repair the install — safe doctor; details: safe explain"
   fi
 
   # The scan hands us our own copy of the result document. The published
@@ -3024,7 +3049,7 @@ cmd_install_project() {
   # --allow-missing-tools: an ecosystem auditor that is not installed comes
   # back as a "not run" record this mode reports, rather than aborting the
   # scan and leaving a Rust or Go project unauditable from any script.
-  "$SAFE_AUDIT_PATH" repo-audit . --deps-only --allow-missing-tools \
+  "$AUDIT_EXE" repo-audit . --deps-only --allow-missing-tools \
     --result-out "$result_path" > "$scan_log" 2>&1
   scan_rc=$?
   set -e
@@ -3559,10 +3584,10 @@ safe_install_reuse_dest_free() {
 }
 
 # safe-core checks a node_modules tree against its lockfile. It is the
-# sibling built and installed with this exact release (SAFE_CORE_BIN for a
-# test build), as for safe audit's verdict engine.
+# sibling built and installed with this exact release, as for safe audit's
+# verdict engine.
 safe_install_reuse_safe_core() {
-  local core="${SAFE_CORE_BIN:-$SAFE_DIR/safe-core}" reported
+  local core="$CORE_EXE" reported
   [[ -x "$core" ]] || return 1
   reported="$("$core" --version 2>/dev/null)" || return 1
   [[ "$reported" == "$SAFE_VERSION" ]] || return 1
@@ -4168,13 +4193,13 @@ cmd_install() {
   fi
 
   if [[ "$sandbox_mode" == "1" && "$host_mode" == "0" ]]; then
-    exec "$SAFE_RUN_PATH" install "${manager_args[@]}"
+    exec "$RUN_EXE" install "${manager_args[@]}"
   fi
 
   [[ "$sandbox_mode" == "1" && "$trust_host" == "1" ]] && die "--trust-host cannot be used with --sandbox"
 
   if [[ "$host_mode" != "1" ]]; then
-    exec "$SAFE_RUN_PATH" install "${manager_args[@]}"
+    exec "$RUN_EXE" install "${manager_args[@]}"
   fi
 
   policy_lib="$(gate_lib_path)" || refuse 100 "BLOCKED install — safe gate library missing; rerun install.sh; details: safe explain"
@@ -4219,7 +4244,7 @@ cmd_install() {
   # ignore-scripts by default — exactly what the prompt showed. Exec replaces
   # the host dispatch entirely: nothing of this command runs unsandboxed.
   if [[ "${SAFE_INSTALL_SOCKET_FALLBACK:-}" == "sandbox" ]]; then
-    exec "$SAFE_RUN_PATH" install -w -n "${manager_args[@]}"
+    exec "$RUN_EXE" install -w -n "${manager_args[@]}"
   fi
 
   safe_install_build_command install_cmd "$manager" "$global_mode" "${manager_args[@]}"
@@ -4273,17 +4298,17 @@ cmd_install() {
 
 argv0="$(basename "$0")"
 if [[ "$argv0" == safe-* && "$argv0" != "safe-run" && "$argv0" != "safe-audit" ]]; then
-  exec -a "$argv0" "$SAFE_RUN_PATH" "$@"
+  exec -a "$argv0" "$RUN_EXE" "$@"
 fi
 
 case "${1:-}" in
-  run)      shift; exec "$SAFE_RUN_PATH" "$@" ;;
+  run)      shift; exec "$RUN_EXE" "$@" ;;
   audit)
     shift
     if [[ "${1:-}" == "help" ]]; then
-      exec "$SAFE_AUDIT_PATH" --help
+      exec "$AUDIT_EXE" --help
     fi
-    exec "$SAFE_AUDIT_PATH" "$@"
+    exec "$AUDIT_EXE" "$@"
     ;;
   gate)     shift; cmd_gate "$@" ;;
   install)  shift; cmd_install "$@" ;;
@@ -4295,11 +4320,11 @@ case "${1:-}" in
     ;;
   vendor)   shift; cmd_vendor "$@" ;;
   status)   shift; cmd_status "$@" ;;
-  setup)    shift; exec "$SAFE_AUDIT_PATH" setup "$@" ;;
+  setup)    shift; exec "$AUDIT_EXE" setup "$@" ;;
   doctor)   shift; cmd_doctor "$@" ;;
   explain)  shift; cmd_explain "$@" ;;
   report-fp) shift; cmd_report_fp "$@" ;;
   version|--version|-v) cmd_version ;;
   help|-h|--help|"") show_usage ;;
-  *)        exec "$SAFE_RUN_PATH" "$@" ;;
+  *)        exec "$RUN_EXE" "$@" ;;
 esac

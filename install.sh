@@ -10,10 +10,15 @@ RUN_DATA_DIR="$DATA_BASE/run"
 AUDIT_CONFIG_DIR="$CONFIG_BASE/audit"
 AUDIT_DATA_DIR="$DATA_BASE/audit"
 WRAPPER_TARGET="$CONFIG_BASE/install-wrappers.zsh"
-GATE_LIB_TARGET="$CONFIG_BASE/gate-lib.sh"
+# The gate library is laid BESIDE the dispatcher: `safe` finds it from its own resolved location and never in a directory the environment or HOME
+# names (ticket 1682). The copy that earlier releases kept under the config root is removed once the new dispatcher is installed.
+GATE_LIB_TARGET="$BIN_DIR/safe-gate-lib.sh"
+LEGACY_GATE_LIB_TARGET="$CONFIG_BASE/gate-lib.sh"
 # The agent contract travels with the dispatcher: `safe explain` runs from
 # ~/.local/bin, which has no ../docs, so the single source is installed here.
-AGENT_CONTRACT_TARGET="$CONFIG_BASE/agent-contract.json"
+AGENT_CONTRACT_TARGET="$BIN_DIR/safe-agent-contract.json"
+LEGACY_AGENT_CONTRACT_TARGET="$CONFIG_BASE/agent-contract.json"
+LEGACY_SCANNER_ADAPTER_TARGET="$CONFIG_BASE/scanner.mjs"
 # Agent skills travel with the release that implements what they describe:
 # installed on every run, linked into agent harnesses only with
 # --agent-skills, and never over a skill directory safe did not create.
@@ -328,8 +333,21 @@ gate_tool_displaceable() {
   return 1
 }
 
+# The Bun scanner adapter names the auditor by the absolute path of the one installed beside the dispatcher: not an environment variable, not PATH.
+# $1 source, $2 target, $3 absolute path of safe-audit.
+render_scanner_adapter() {
+  local src="$1" dst="$2" exe="$3" exe_json tmp
+  exe_json="$(jq -n --arg p "$exe" '$p')" || die "cannot render the scanner adapter"
+  tmp="$(stage_beside "$dst")" || die "cannot stage the scanner adapter"
+  SAFE_RENDER_EXE_JSON="$exe_json" awk -v q='"__SAFE_AUDIT_EXE__"' '{ r = ENVIRON["SAFE_RENDER_EXE_JSON"]; while ((i = index($0, q)) > 0) $0 = substr($0, 1, i - 1) r substr($0, i + length(q)); print }' "$src" > "$tmp" \
+    && chmod 0644 "$tmp" && mv -f -- "$tmp" "$dst" || { rm -f -- "$tmp"; die "cannot install the scanner adapter"; }
+}
+
+# A wrapper reaches the dispatcher by the ABSOLUTE path this installer wrote, never by the name `safe` through PATH: a `safe` placed ahead on PATH (by
+# a project file, a shell profile) must not be what the gate is (ticket 1682).
 write_gate_wrapper() {
-  local target="$1" tool="$2"
+  local target="$1" tool="$2" dispatcher
+  dispatcher="$(cd "$BIN_DIR" && pwd)/safe" || return 1
   if [[ "$tool" == "mise" ]]; then
     # mise multiplexes on argv[0]: its shims are symlinks to whatever `mise`
     # resolves to on PATH, and a reshim run while this wrapper shadows the
@@ -370,6 +388,7 @@ write_gate_wrapper() {
     {
       printf '%s\n' '#!/usr/bin/env bash'
       printf '%s\n' '# safe-gate-wrapper v1 tool=mise'
+      printf '__safe_dispatcher=%q\n' "$dispatcher"
       printf '__safe_gated_argv0s=(%s)\n' "$gated"
       printf '__safe_runner_argv0s=(%s)\n' "$runners"
       cat <<'EOF'
@@ -379,9 +398,7 @@ if [[ "$__safe_argv0" != "mise" ]]; then
     [[ "$__safe_argv0" == "$__t" ]] || continue
     __r="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null)"
     __r="${__r%/*}/safe-run"
-    if [[ ! -x "$__r" ]]; then
-      __r="$(command -v safe-run 2>/dev/null)" || __r=""
-    fi
+    [[ -x "$__r" ]] || __r=""
     if [[ -z "$__r" ]]; then
       printf 'safe gate: BLOCKED %s — safe-run not found beside the mise wrapper; rerun install.sh\n' "$__safe_argv0" >&2
       exit 100
@@ -390,7 +407,7 @@ if [[ "$__safe_argv0" != "mise" ]]; then
   done
   for __t in "${__safe_gated_argv0s[@]}"; do
     [[ "$__safe_argv0" == "$__t" ]] || continue
-    exec safe gate "$__safe_argv0" -- "$@"
+    exec "$__safe_dispatcher" gate "$__safe_argv0" -- "$@"
   done
   IFS=: read -ra __dirs <<< "$PATH"
   for __d in "${__dirs[@]}"; do
@@ -404,17 +421,17 @@ if [[ "$__safe_argv0" != "mise" ]]; then
   printf 'safe gate: real mise not found on PATH (argv0 dispatch for %s)\n' "$__safe_argv0" >&2
   exit 127
 fi
-exec safe gate mise -- "$@"
+exec "$__safe_dispatcher" gate mise -- "$@"
 EOF
     } > "$target" || return 1
     chmod 0755 "$target" || return 1
     return 0
   fi
-  cat > "$target" <<EOF || return 1
-#!/usr/bin/env bash
-# safe-gate-wrapper v1 tool=${tool}
-exec safe gate ${tool} -- "\$@"
-EOF
+  {
+    printf '%s\n' '#!/usr/bin/env bash'
+    printf '%s\n' "# safe-gate-wrapper v1 tool=${tool}"
+    printf 'exec %q gate %s -- "$@"\n' "$dispatcher" "$tool"
+  } > "$target" || return 1
   chmod 0755 "$target" || return 1
 }
 
@@ -659,6 +676,21 @@ cleanup_legacy_install_artifacts() {
     rm -f "$LEGACY_WRAPPER_TARGET"
     had_legacy=1
   fi
+  # the library earlier releases kept under the config root: the dispatcher no longer looks there, and a copy left behind would only age
+  if [[ -e "$LEGACY_GATE_LIB_TARGET" || -L "$LEGACY_GATE_LIB_TARGET" ]]; then
+    rm -f "$LEGACY_GATE_LIB_TARGET"
+    info "removed the gate library the config root held: $LEGACY_GATE_LIB_TARGET (the library is now beside the dispatcher)"
+  fi
+  # the agent contract and the scanner adapter earlier releases kept there too. Removed HERE, after the new dispatcher is in place, like the library:
+  # until then an earlier dispatcher still serves commands, and it finds its adapter and its contract only under the config root. Removing them before
+  # the core is built left a window, as long as the build, in which an aube install was handed no scanner and `safe explain` had no contract.
+  local legacy
+  for legacy in "$LEGACY_AGENT_CONTRACT_TARGET" "$LEGACY_SCANNER_ADAPTER_TARGET"; do
+    if [[ -e "$legacy" || -L "$legacy" ]]; then
+      rm -f -- "$legacy"
+      info "removed $legacy (it is now beside the dispatcher)"
+    fi
+  done
   if [[ -e "$LEGACY_COMPLETION_TARGET" ]]; then
     rm -f "$LEGACY_COMPLETION_TARGET"
     had_legacy=1
@@ -960,23 +992,20 @@ merge_legacy_state
 strip_grant_reasons
 
 mkdir -p "$BIN_DIR"
-# The dispatcher and its installed gate library are ONE upgrade unit: a
-# selective mode (--run, --audit, --no-wrappers) that refreshes `safe` while
-# active wrappers keep loading an older library would leave a fixed
-# dispatcher routing through vulnerable tables (PR#30 review finding 2).
-# Refresh the library FIRST (never a new dispatcher with an old library),
-# whenever an installed copy or marked wrappers already exist.
-if [[ -f "$GATE_LIB_TARGET" ]] || gate_wrappers_exist; then
-  mkdir -p "$CONFIG_BASE"
-  install -m 0644 "$REPO_DIR/lib/gate-lib.sh" "$GATE_LIB_TARGET"
-  info "refreshed gate library at $GATE_LIB_TARGET"
-fi
+# The dispatcher and its installed gate library are ONE upgrade unit: the
+# dispatcher loads the library from beside itself and nothing else, so the two
+# are always written by the same run, the library FIRST (never a new dispatcher
+# with an old library, PR#30 review finding 2).
+install -m 0644 "$REPO_DIR/lib/gate-lib.sh" "$GATE_LIB_TARGET"
+info "installed gate library at $GATE_LIB_TARGET"
 mkdir -p "$CONFIG_BASE"
+# The agent contract and the scanner adapter sit beside the dispatcher like the library: found from its location, never from the configuration root.
 install -m 0644 "$REPO_DIR/docs/contract/agent-contract.json" "$AGENT_CONTRACT_TARGET"
 # Bun Security Scanner API adapter: consumed by hosts implementing Bun's
 # scanner contract (mise aube via AUBE_SECURITY_SCANNER, bun >= 1.3 via
 # bunfig). The gate injects the env var when this file is present.
-install -m 0644 "$REPO_DIR/share/scanner.mjs" "$CONFIG_BASE/scanner.mjs"
+render_scanner_adapter "$REPO_DIR/share/scanner.mjs" "$BIN_DIR/safe-scanner.mjs" "$(cd "$BIN_DIR" && pwd)/safe-audit"
+# (the copies earlier releases kept under the configuration root are removed by cleanup_legacy_install_artifacts, once the new dispatcher is in place)
 install_agent_skills
 (( DO_AGENT_SKILLS )) && link_agent_skills
 safe_core_build="$(mktemp "${TMPDIR:-/tmp}/safe-core.XXXXXX" 2>/dev/null)" || die "cannot allocate safe-core build output"
@@ -1025,7 +1054,6 @@ fi
 if (( DO_WRAPPERS )); then
   mkdir -p "$CONFIG_BASE"
   install -m 0644 "$REPO_DIR/lib/install-wrappers.zsh" "$WRAPPER_TARGET"
-  install -m 0644 "$REPO_DIR/lib/gate-lib.sh" "$GATE_LIB_TARGET"
   install_gate_wrappers
   install_runner_links
   normalize_mise_shims

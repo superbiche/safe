@@ -630,7 +630,7 @@ write_safe_audit_stub() {
 # forward it to the REAL implementation so the tests exercise the real
 # source-identity derivation (delta-4 findings 3.2/N1).
 if [[ "${1:-}" == "effective-sources" ]]; then
-  exec "${ROOT_DIR}/bin/safe-audit" "$@"
+  exec "${SAFE_INSTALL_REAL_AUDIT:?}" "$@"
 fi
 # The lane's two doors into the operator's stores are the REAL auditor's: the cases seed real stores in the test home.
 # SAFE_AUDIT_LANE_DOOR_STATUS makes a door fail, to show what a reader or a writer that fails leaves behind.
@@ -638,7 +638,7 @@ if [[ "${1:-}" == "lane-acceptances" || "${1:-}" == "lane-revoke" || "${1:-}" ==
   printf 'LANE_DOOR\t%s\tSAFE_RUN_CONFIG_DIR=%s\tSAFE_RUN_TRUST_OVERRIDE=%s\n' "$1" "${SAFE_RUN_CONFIG_DIR:-}" "${SAFE_RUN_TRUST_OVERRIDE:-}" >> "${SAFE_INSTALL_COMMAND_LOG}"
   [[ -z "${SAFE_AUDIT_LANE_DOOR_STATUS:-}" ]] || exit "${SAFE_AUDIT_LANE_DOOR_STATUS}"
   [[ "$1" != record-installed ]] || printf 'RECORD_INSTALLED_ARGS\t%s\tstdin_tty=%s\tCONFIG=%s\n' "$*" "$([[ -t 0 ]] && echo yes || echo no)" "${SAFE_RUN_CONFIG_DIR:-}" >> "${SAFE_INSTALL_COMMAND_LOG}"
-  exec "${ROOT_DIR}/bin/safe-audit" "$@" 2>>"${SAFE_INSTALL_COMMAND_LOG}"
+  exec "${SAFE_INSTALL_REAL_AUDIT:?}" "$@" 2>>"${SAFE_INSTALL_COMMAND_LOG}"
 fi
 # A scripted private-registry check: a status and a result document.
 if [[ "${1:-}" == "private-npm-project" && -n "${SAFE_AUDIT_PRIVATE_MOCK_STATUS:-}" ]]; then
@@ -650,7 +650,7 @@ fi
 if [[ "${1:-}" == "private-npm-project" && "${SAFE_AUDIT_REAL_PRIVATE:-0}" == "1" ]]; then
   printf 'AUDIT\tprivate-npm-project\n' >> "${SAFE_INSTALL_COMMAND_LOG}"
   printf 'PRIVATE_PATH\t%s\n' "${PATH}" >> "${SAFE_INSTALL_COMMAND_LOG}"
-  exec "${ROOT_DIR}/bin/safe-audit" "$@"
+  exec "${SAFE_INSTALL_REAL_AUDIT:?}" "$@"
 fi
 {
   printf 'AUDIT'
@@ -750,7 +750,7 @@ fi
 # The audit a host-allow grant's preflight asks (`package-audit <spec> --ecosystem <e> --json`, no gate): what it saw of the
 # environment is logged, and a case may script its answer.
 if [[ "${1:-}" == "package-audit" && " $* " != *" --gate "* && " $* " != *" --evidence-only "* ]]; then
-  printf 'PREFLIGHT\t%s\tSAFE_CORE_BIN=%s\n' "${2:-}" "${SAFE_CORE_BIN:-}" >> "${SAFE_INSTALL_COMMAND_LOG}"
+  printf 'PREFLIGHT\t%s\n' "${2:-}" >> "${SAFE_INSTALL_COMMAND_LOG}"
   if [[ -n "${SAFE_AUDIT_PREFLIGHT_JSON:-}" ]]; then
     printf '%s\n' "${SAFE_AUDIT_PREFLIGHT_JSON}"
     exit "${SAFE_AUDIT_PREFLIGHT_STATUS:-0}"
@@ -760,7 +760,7 @@ fi
 # asks for it, with the repository's Socket/OSV mocks first on PATH; otherwise it is the plain stub (exit 0, writes nothing).
 if [[ "${1:-}" == "package-audit" && " $* " == *" --gate install "* && "${SAFE_AUDIT_REAL_GATE:-0}" == "1" ]]; then
   printf 'REAL_GATE_AUDIT\t%s\tSAFE_AUDIT_SOCKET_CONSENT=%s\tstdin_tty=%s\n' "$2" "${SAFE_AUDIT_SOCKET_CONSENT:-}" "$([[ -t 0 ]] && echo yes || echo no)" >> "${SAFE_INSTALL_COMMAND_LOG}"
-  PATH="${SAFE_AUDIT_REAL_GATE_MOCKBIN}:${PATH}" exec "${ROOT_DIR}/bin/safe-audit" "$@"
+  PATH="${SAFE_AUDIT_REAL_GATE_MOCKBIN}:${PATH}" exec "${SAFE_INSTALL_REAL_AUDIT:?}" "$@"
 fi
 # Project lane Socket evidence (package-audit --evidence-only): the document the real auditor writes, scripted.
 # SAFE_AUDIT_SOCKET_OUTCOMES maps "name@version" to an outcome (default clear), SAFE_AUDIT_SOCKET_CACHED_BLOCKS
@@ -784,7 +784,7 @@ if [[ "${1:-}" == "package-audit" && " $* " == *" --evidence-only "* ]]; then
   # the members of the request the reader was sent (a file of its own): what it is asked and nothing else
   jq -c 'keys' <<<"${socket_input}" >> "${SAFE_INSTALL_COMMAND_LOG}.socket-request-keys"
   # what the reader runs with: the core the lane verified and a closed or non-terminal stdin
-  printf 'SOCKET_ENV\tSAFE_CORE_BIN=%s\tCONSENT=%s\n' "${SAFE_CORE_BIN:-}" "${SAFE_AUDIT_SOCKET_CONSENT:-}" >> "${SAFE_INSTALL_COMMAND_LOG}"
+  printf 'SOCKET_ENV\tCONSENT=%s\n' "${SAFE_AUDIT_SOCKET_CONSENT:-}" >> "${SAFE_INSTALL_COMMAND_LOG}"
   # the cache-only call (no roots) and the roots call are told apart by the status variable that targets each
   if [[ "$(jq '.roots | length' <<<"${socket_input}")" == 0 ]]; then
     [[ -z "${SAFE_AUDIT_SOCKET_CACHE_STALL:-}" ]] || sleep "${SAFE_AUDIT_SOCKET_CACHE_STALL}"
@@ -834,7 +834,7 @@ if [[ "${1:-}" == "scanner-batch" ]]; then
   printf 'EVIDENCE_NAMES\t%s\n' "$(jq -c '(.blocklist_names // []) | sort' <<<"${evidence_input}")" >> "${SAFE_INSTALL_COMMAND_LOG}"
   # the arguments the reader was started with, in a file of their own (ticket 1671): the command log's shape is the cases' contract
   printf '%s\n' "$*" >> "${SAFE_INSTALL_COMMAND_LOG}.evidence-args"
-  printf '%s\n' "${SAFE_CORE_BIN:-}" >> "${SAFE_INSTALL_COMMAND_LOG}.evidence-core"
+  printf 'started\n' >> "${SAFE_INSTALL_COMMAND_LOG}.evidence-core"
   [[ -z "${SAFE_AUDIT_EVIDENCE_STATUS:-}" ]] || exit "${SAFE_AUDIT_EVIDENCE_STATUS}"
   [[ -z "${SAFE_AUDIT_EVIDENCE_RAW:-}" ]] || { printf '%s' "${SAFE_AUDIT_EVIDENCE_RAW}"; exit 0; }
   ev_hits="${SAFE_AUDIT_EVIDENCE_HITS:-}"; [[ -n "${ev_hits}" ]] || ev_hits='{}'
@@ -1002,7 +1002,7 @@ write_gate_wrappers() {
     cat > "${wrapper_dir}/${tool}" <<EOF
 #!/usr/bin/env bash
 # safe-gate-wrapper v1 tool=${tool}
-exec safe gate ${tool} -- "\$@"
+exec "${BIN_DIR}/safe" gate ${tool} -- "\$@"
 EOF
     chmod +x "${wrapper_dir}/${tool}"
   done
@@ -1010,9 +1010,10 @@ EOF
   # symlinks to whatever `mise` resolves to, so a shim named after a gated
   # tool enters the gate under that name, and every other shim reaches the
   # real binary with argv[0] intact, never the gate.
-  cat > "${wrapper_dir}/mise" <<'EOF'
-#!/usr/bin/env bash
-# safe-gate-wrapper v1 tool=mise
+  {
+  printf '%s\n' '#!/usr/bin/env bash' '# safe-gate-wrapper v1 tool=mise'
+  printf '__safe_dispatcher=%q\n' "${BIN_DIR}/safe"
+  cat <<'EOF'
 __safe_gated_argv0s=(npm pnpm pnpx yarn bun pip pip3 uv cargo go composer)
 __safe_runner_argv0s=(npx bunx uvx)
 __safe_argv0="${0##*/}"
@@ -1021,9 +1022,7 @@ if [[ "$__safe_argv0" != "mise" ]]; then
     [[ "$__safe_argv0" == "$__t" ]] || continue
     __r="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null)"
     __r="${__r%/*}/safe-run"
-    if [[ ! -x "$__r" ]]; then
-      __r="$(command -v safe-run 2>/dev/null)" || __r=""
-    fi
+    [[ -x "$__r" ]] || __r=""
     if [[ -z "$__r" ]]; then
       printf 'safe gate: BLOCKED %s — safe-run not found beside the mise wrapper; rerun install.sh\n' "$__safe_argv0" >&2
       exit 100
@@ -1032,7 +1031,7 @@ if [[ "$__safe_argv0" != "mise" ]]; then
   done
   for __t in "${__safe_gated_argv0s[@]}"; do
     [[ "$__safe_argv0" == "$__t" ]] || continue
-    exec safe gate "$__safe_argv0" -- "$@"
+    exec "$__safe_dispatcher" gate "$__safe_argv0" -- "$@"
   done
   IFS=: read -ra __dirs <<< "$PATH"
   for __d in "${__dirs[@]}"; do
@@ -1046,8 +1045,9 @@ if [[ "$__safe_argv0" != "mise" ]]; then
   printf 'safe gate: real mise not found on PATH (argv0 dispatch for %s)\n' "$__safe_argv0" >&2
   exit 127
 fi
-exec safe gate mise -- "$@"
+exec "$__safe_dispatcher" gate mise -- "$@"
 EOF
+  } > "${wrapper_dir}/mise"
   chmod +x "${wrapper_dir}/mise"
 }
 
@@ -1108,9 +1108,15 @@ prepare_case() {
   cp "${BIN_DIR}/npm" "${NODE_DIR}/lib/node_modules/npm/bin/npm-cli.js"
   ln -s ../lib/node_modules/npm/bin/npm-cli.js "${NODE_BIN}/npm"
 
-  # The real dispatcher: `safe gate` is under test, so nothing about it is
-  # stubbed. Only safe-audit is (via SAFE_AUDIT_PATH, see run_zsh).
-  ln -sf "${ROOT_DIR}/bin/safe" "${BIN_DIR}/safe"
+  # The real dispatcher: `safe gate` is under test, so nothing about it is stubbed. It is a COPY laid out in BIN_DIR with its siblings beside it
+  # (ticket 1682: a component finds its siblings from its own resolved location and from nothing else): the gate library, the real safe-run,
+  # the stub auditor below and the core. The copy of the real auditor the stub forwards some plumbing to has the core beside it too.
+  install -m 0755 "${ROOT_DIR}/bin/safe" "${BIN_DIR}/safe"
+  ln -s "${ROOT_DIR}/lib/gate-lib.sh" "${BIN_DIR}/safe-gate-lib.sh"
+  install -m 0755 "${ROOT_DIR}/bin/safe-run" "${BIN_DIR}/safe-run"
+  mkdir -p "${CASE_DIR}/real"
+  install -m 0755 "${ROOT_DIR}/bin/safe-audit" "${CASE_DIR}/real/safe-audit"
+  if [[ "${SAFE_CORE_TEST_AVAILABLE}" == "1" ]]; then ln -s "${SAFE_CORE_TEST_BIN}" "${CASE_DIR}/real/safe-core"; fi
 
   write_gate_wrappers "${WRAPPER_DIR}"
 
@@ -1132,7 +1138,6 @@ prepare_lockdiff_case() {
   cp "${ROOT_DIR}/bin/safe" "${BIN_DIR}/safe"
   chmod +x "${BIN_DIR}/safe"
   ln -s "${ROOT_DIR}/lib" "${CASE_DIR}/lib"
-  ln -s "${ROOT_DIR}/bin/safe-run" "${BIN_DIR}/safe-run"
   # The F3 guard refuses when node_modules is absent (the real command would
   # materialize every lockfile artifact unaudited); lockdiff cases model a
   # populated project unless they test the guard itself.
@@ -1187,7 +1192,7 @@ run_zsh() {
     ROOT_DIR="${ROOT_DIR}" \
     HOME="${SAFE_INSTALL_HOME:-${HOME_DIR}}" \
     PATH="${WRAPPER_DIR}:${SAFE_TEST_PATH_MID:+${SAFE_TEST_PATH_MID}:}${NODE_BIN:+${NODE_BIN}:}${BIN_DIR}:/usr/bin:/bin" \
-    SAFE_AUDIT_PATH="${BIN_DIR}/safe-audit" \
+    SAFE_INSTALL_REAL_AUDIT="${CASE_DIR}/real/safe-audit" \
     SAFE_INSTALL_COMMAND_LOG="${LOG_FILE}" \
     SAFE_INSTALL_TEST_SCRIPT="${SAFE_INSTALL_TEST_SCRIPT:-}" \
     SAFE_AUDIT_SCAN_OUTPUT="${SAFE_AUDIT_SCAN_OUTPUT:-}" \
@@ -1276,7 +1281,6 @@ run_zsh() {
     SAFE_AUDIT_REAL_PRIVATE="${SAFE_AUDIT_REAL_PRIVATE:-}" \
     SAFE_AUDIT_PRIVATE_MOCK_STATUS="${SAFE_AUDIT_PRIVATE_MOCK_STATUS:-}" \
     SAFE_AUDIT_PRIVATE_MOCK_RESULT="${SAFE_AUDIT_PRIVATE_MOCK_RESULT:-}" \
-    SAFE_CORE_BIN="${SAFE_CORE_BIN_FOR_AUDIT:-${SAFE_CORE_BIN:-}}" \
     SAFE_DATA_DIR="${SAFE_DATA_DIR_FOR_CASE:-${SAFE_DATA_DIR:-}}" \
     NPM_CI_DIAGNOSTIC="${NPM_CI_DIAGNOSTIC:-}" \
     NPM_CI_SIGNAL_GATE="${NPM_CI_SIGNAL_GATE:-}" \
@@ -1457,17 +1461,21 @@ skip_lockdiff_case() {
 
 case_gate_lib_missing_fails_closed() {
   prepare_case "gate-lib-missing-fails-closed"
-  # `safe` resolving to a copy outside the repo (no ../lib/gate-lib.sh, no
-  # ~/.config/safe/gate-lib.sh) must refuse legibly, never delegate unaudited.
-  rm -f "${BIN_DIR}/safe"
+  # `safe` resolving to a copy with no gate library beside it (no gate-lib.sh in its directory, no ../lib/gate-lib.sh) must refuse legibly, never
+  # delegate unaudited. A library under the config root of the home (where earlier releases kept it) is NOT looked at: a planted one there is
+  # what a project can ship and name, and it must change nothing.
+  rm -f "${BIN_DIR}/safe" "${BIN_DIR}/safe-gate-lib.sh"
   cp "${ROOT_DIR}/bin/safe" "${BIN_DIR}/safe"
   chmod +x "${BIN_DIR}/safe"
+  mkdir -p "${HOME_DIR}/.config/safe"
+  printf 'safe_gate_main() { printf planted-library-ran >> "%s/planted"; exit 0; }\n' "${CASE_DIR}" > "${HOME_DIR}/.config/safe/gate-lib.sh"
   SAFE_INSTALL_TEST_SCRIPT='npm install -g left-pad' run_zsh
   assert_status 100 "$FUNCNAME" || return
   assert_err_contains_fragment 'safe: BLOCKED npm' "$FUNCNAME" || return
   assert_err_contains_fragment 'safe explain' "$FUNCNAME" || return
   assert_log_not_contains_fragment $'REAL\tnpm' "$FUNCNAME" || return
   assert_err_not_contains_fragment 'command not found' "$FUNCNAME" || return
+  [[ ! -e "${CASE_DIR}/planted" ]] || { fail "$FUNCNAME: a library under the config root of the home was loaded"; return; }
   pass "$FUNCNAME"
 }
 
@@ -1482,7 +1490,7 @@ case_wrapper_passthrough_is_cheap() {
     cd "${WORK_DIR}" || exit 99
     HOME="${HOME_DIR}" \
     PATH="${WRAPPER_DIR}:${BIN_DIR}:/usr/bin:/bin" \
-    SAFE_AUDIT_PATH="${BIN_DIR}/safe-audit" \
+    SAFE_INSTALL_REAL_AUDIT="${CASE_DIR}/real/safe-audit" \
     SAFE_INSTALL_COMMAND_LOG="${LOG_FILE}" \
     "${WRAPPER_DIR}/npm" --version
   ) >"${OUT_FILE}" 2>"${ERR_FILE}"
@@ -4477,11 +4485,16 @@ case_install_idempotent_no_wrappers() {
     and .dependencies.core.safe_core.version == $ver
     and .environment.safe_core.version_matches == true
     and .environment.safe_core.warning == null' <<<"${doctor_json}" >/dev/null || { fail "$FUNCNAME"; return; }
-  # The suite core is release-versioned for gate-time parity. Replace the
-  # PATH shadow explicitly so doctor continues to exercise its drift branch.
-  rm -f "${BIN_DIR}/safe-core"
+  # doctor reports the core BESIDE the dispatcher (never one found on PATH, ticket 1682): a core of another release placed there exercises its drift
+  # branch, and one placed first on PATH is not what it reports.
   printf '#!/usr/bin/env bash\nprintf "dev\\n"\n' > "${BIN_DIR}/safe-core"
   chmod +x "${BIN_DIR}/safe-core"
+  doctor_json="$(HOME="${HOME_DIR}" PATH="${BIN_DIR}:${HOME_DIR}/.local/bin:/usr/bin:/bin" \
+    "${HOME_DIR}/.local/bin/safe" doctor --json)" || { fail "$FUNCNAME"; return; }
+  jq -e '.environment.safe_core.version_matches == true' <<<"${doctor_json}" >/dev/null || { fail "$FUNCNAME: doctor reported a core found on PATH"; return; }
+  rm -f "${HOME_DIR}/.local/bin/safe-core"
+  printf '#!/usr/bin/env bash\nprintf "dev\\n"\n' > "${HOME_DIR}/.local/bin/safe-core"
+  chmod +x "${HOME_DIR}/.local/bin/safe-core"
   doctor_json="$(HOME="${HOME_DIR}" PATH="${BIN_DIR}:${HOME_DIR}/.local/bin:/usr/bin:/bin" \
     "${HOME_DIR}/.local/bin/safe" doctor --json)" || { fail "$FUNCNAME"; return; }
   jq -e '.environment.safe_core.version_matches == false
@@ -4556,11 +4569,17 @@ case_install_writes_gate_wrappers() {
   for tool in npm pnpx yarn bun pip pip3 uv cargo go composer mise; do
     head -n 2 "${HOME_DIR}/.local/bin/${tool}" | grep -Fq '# safe-gate-wrapper' || { fail "$FUNCNAME"; return; }
     [[ -x "${HOME_DIR}/.local/bin/${tool}" ]] || { fail "$FUNCNAME"; return; }
-    grep -Fq "exec safe gate ${tool} -- \"\$@\"" "${HOME_DIR}/.local/bin/${tool}" || { fail "$FUNCNAME"; return; }
+    if [[ "${tool}" == mise ]]; then
+      # the mise wrapper carries the dispatcher's absolute path in a variable and execs it
+      grep -Eq '^__safe_dispatcher=.*/safe$' "${HOME_DIR}/.local/bin/mise" && grep -Fq 'exec "$__safe_dispatcher" gate mise -- "$@"' "${HOME_DIR}/.local/bin/mise" || { fail "$FUNCNAME: the mise wrapper"; return; }
+    else
+      grep -Eq "^exec .*/safe gate ${tool} -- \"[\$]@\"\$" "${HOME_DIR}/.local/bin/${tool}" || { fail "$FUNCNAME"; return; }
+    fi
+    ! grep -Eq '^exec safe |exec safe gate' "${HOME_DIR}/.local/bin/${tool}" || { fail "$FUNCNAME: ${tool} reaches the dispatcher by the name safe"; return; }
   done
   grep -Fqx '# not ours' "${HOME_DIR}/.local/bin/pnpm" || { fail "$FUNCNAME"; return; }
   assert_err_contains_fragment 'gating NOT active for: pnpm' "$FUNCNAME" || return
-  [[ -f "${HOME_DIR}/.config/safe/gate-lib.sh" ]] || { fail "$FUNCNAME"; return; }
+  [[ -f "${HOME_DIR}/.local/bin/safe-gate-lib.sh" && ! -e "${HOME_DIR}/.config/safe/gate-lib.sh" ]] || { fail "$FUNCNAME: the library is beside the dispatcher and none under the config root"; return; }
   # No volta wrapper: the volta integration is retired.
   [[ ! -e "${HOME_DIR}/.local/bin/volta" ]] || { fail "$FUNCNAME"; return; }
   pass "$FUNCNAME"
@@ -4677,7 +4696,8 @@ case_uninstall_restores_the_displaced_binary() {
   # Managed scanner adapter follows the managed-file lifecycle: deployed by
   # install, removed by uninstall — a leftover with safe-audit gone makes
   # every scanner-configured host fail closed (PR#64 review F8).
-  [[ ! -e "${HOME_DIR}/.config/safe/scanner.mjs" ]] || { fail "$FUNCNAME"; return; }
+  [[ ! -e "${HOME_DIR}/.config/safe/scanner.mjs" && ! -e "${HOME_DIR}/.local/bin/safe-scanner.mjs" ]] || { fail "$FUNCNAME"; return; }
+  [[ ! -e "${HOME_DIR}/.config/safe/agent-contract.json" && ! -e "${HOME_DIR}/.local/bin/safe-agent-contract.json" ]] || { fail "$FUNCNAME: the contract copy outlived the uninstall"; return; }
   [[ ! -e "${HOME_DIR}/.local/bin/safe-core" ]] || { fail "$FUNCNAME"; return; }
   pass "$FUNCNAME"
 }
@@ -4969,11 +4989,11 @@ case_gate_audit_receives_socket_budget() {
   printf '31\n' > "${fresh_budget_state}"
   if ! (
     PATH="${BIN_DIR}:/usr/bin:/bin"
-    SAFE_GATE_AUDIT_BIN="${BIN_DIR}/safe-audit"
     SAFE_INSTALL_COMMAND_LOG="${LOG_FILE}"
     SAFE_RUN_CONFIG_DIR="${CASE_DIR}/runcfg"
-    export PATH SAFE_GATE_AUDIT_BIN SAFE_INSTALL_COMMAND_LOG SAFE_RUN_CONFIG_DIR
+    export PATH SAFE_INSTALL_COMMAND_LOG SAFE_RUN_CONFIG_DIR
     source "${ROOT_DIR}/lib/gate-lib.sh"
+    SAFE_GATE_AUDIT_EXE="${BIN_DIR}/safe-audit"
     safe_gate_socket_fresh_scan_budget() {
       local budget
       budget=$(<"${fresh_budget_state}")
@@ -5020,7 +5040,7 @@ case_gate_audit_fd_exhaustion_fails_closed() {
   run_audit_rc() {
     bash -c 'exec 2>/dev/null; ulimit -n "$1" || exit 97
       source "$2"
-      SAFE_GATE_AUDIT_BIN="$3"
+      SAFE_GATE_AUDIT_EXE="$3"
       safe_gate_run_audit pkg --ecosystem npm >/dev/null
       printf "%s\n" "$?"' fd-case "$1" "${ROOT_DIR}/lib/gate-lib.sh" "${WORK_DIR}/safe-audit" 2>/dev/null | tail -n 1
   }
@@ -5094,44 +5114,41 @@ case_gate_leash_kills_a_wedged_audit() {
 
 case_selective_install_refreshes_gate_lib() {
   prepare_case "selective-install-refreshes-gate-lib"
-  # Release A: full install, then simulate a stale installed gate library.
+  local lib="${HOME_DIR}/.local/bin/safe-gate-lib.sh" legacy="${HOME_DIR}/.config/safe/gate-lib.sh"
+  # Release A: full install, then simulate a stale installed gate library, and the copy earlier releases kept under the config root.
   HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
-  printf '# STALE SENTINEL — release A library\n' > "${HOME_DIR}/.config/safe/gate-lib.sh"
+  printf '# STALE SENTINEL — release A library\n' > "${lib}"
+  printf '# STALE LEGACY COPY\n' > "${legacy}"
 
-  # Release B run in a selective mode that skips wrapper generation: the
-  # dispatcher and its active library are one upgrade unit, so the library
-  # must be refreshed anyway (review finding: wrappers kept loading an old
-  # vulnerable library after `install.sh --run`).
+  # Release B run in a selective mode that skips wrapper generation: the dispatcher and its library are one upgrade unit (the dispatcher loads the
+  # library from beside itself), so the library is written with the dispatcher in every mode, and the copy under the config root is removed.
   HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --run >>"${OUT_FILE}" 2>>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
-  if grep -Fq 'STALE SENTINEL' "${HOME_DIR}/.config/safe/gate-lib.sh"; then
+  if grep -Fq 'STALE SENTINEL' "${lib}"; then
     fail "$FUNCNAME"
     return
   fi
-  cmp -s "${ROOT_DIR}/lib/gate-lib.sh" "${HOME_DIR}/.config/safe/gate-lib.sh" || { fail "$FUNCNAME"; return; }
+  cmp -s "${ROOT_DIR}/lib/gate-lib.sh" "${lib}" || { fail "$FUNCNAME"; return; }
+  [[ ! -e "${legacy}" ]] || { fail "$FUNCNAME: the library under the config root was left behind"; return; }
 
-  # Damaged installation: NO installed library and NO npm wrapper, but one
-  # owned non-npm wrapper still gating. The npm-only probe missed this and
-  # left the library unrestored, so pnpm refused for want of a library
-  # (delta finding 2). Any owned wrapper must trigger the refresh, in every
-  # selective mode.
+  # Damaged installation: NO installed library and NO npm wrapper, but one owned non-npm wrapper still gating. Any mode must restore the library.
   local mode
   for mode in --run --audit --no-wrappers; do
-    rm -f "${HOME_DIR}/.config/safe/gate-lib.sh" "${HOME_DIR}/.local/bin/npm"
+    rm -f "${lib}" "${HOME_DIR}/.local/bin/npm"
     printf '#!/usr/bin/env bash\n# safe-gate-wrapper v1 tool=pnpm\nexec safe gate pnpm -- "$@"\n' > "${HOME_DIR}/.local/bin/pnpm"
     chmod +x "${HOME_DIR}/.local/bin/pnpm"
     HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" "${mode}" >>"${OUT_FILE}" 2>>"${ERR_FILE}"
     STATUS=$?
     assert_status 0 "$FUNCNAME" || return
-    [[ -f "${HOME_DIR}/.config/safe/gate-lib.sh" ]] || {
+    [[ -f "${lib}" ]] || {
       printf 'mode %s did not restore the gate library for a non-npm wrapper\n' "${mode}" >&2
       fail "$FUNCNAME"
       return
     }
-    cmp -s "${ROOT_DIR}/lib/gate-lib.sh" "${HOME_DIR}/.config/safe/gate-lib.sh" || {
+    cmp -s "${ROOT_DIR}/lib/gate-lib.sh" "${lib}" || {
       printf 'mode %s restored a library that is not the shipped one\n' "${mode}" >&2
       fail "$FUNCNAME"
       return
@@ -5390,7 +5407,7 @@ case_uninstall_removes_gate_wrappers() {
   done
   # Unmarked file of a wrapped name: not ours, not removed.
   grep -Fqx '# not ours' "${HOME_DIR}/.local/bin/composer" || { fail "$FUNCNAME"; return; }
-  [[ ! -e "${HOME_DIR}/.config/safe/gate-lib.sh" ]] || { fail "$FUNCNAME"; return; }
+  [[ ! -e "${HOME_DIR}/.config/safe/gate-lib.sh" && ! -e "${HOME_DIR}/.local/bin/safe-gate-lib.sh" ]] || { fail "$FUNCNAME"; return; }
   pass "$FUNCNAME"
 }
 
@@ -7207,7 +7224,7 @@ case_mise_wrapper_helper_matches_installer_output() {
   local dir="${TEST_ROOT}/${FUNCNAME}"
   mkdir -p "${dir}/home" "${dir}/helper"
   HOME="${dir}/home" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers >/dev/null 2>&1
-  write_gate_wrappers "${dir}/helper"
+  BIN_DIR="${dir}/home/.local/bin" write_gate_wrappers "${dir}/helper"
   if ! diff -u "${dir}/helper/mise" "${dir}/home/.local/bin/mise" >&2; then
     fail "$FUNCNAME"
     return
@@ -7386,11 +7403,12 @@ case_mise_wrapper_gates_a_gated_argv0() {
   local wrapper="${dir}/home/.local/bin/mise"
   [[ -x "${wrapper}" ]] || { fail "$FUNCNAME"; return; }
 
-  cat > "${dir}/stub/safe" <<STUB
+  # the wrapper names the dispatcher by the absolute path the installer wrote: the stub takes that place
+  cat > "${dir}/home/.local/bin/safe" <<STUB
 #!/usr/bin/env bash
 printf 'SAFEARGV\t%s\n' "\$*" >> "${dir}/argv.log"
 STUB
-  chmod +x "${dir}/stub/safe"
+  chmod +x "${dir}/home/.local/bin/safe"
   # A real mise the forward-to-mise branch would reach: if the gated name took
   # that branch instead, REALMISE lands on stdout and the log stays empty.
   cat > "${dir}/real/mise" <<'STUB'
@@ -7437,11 +7455,12 @@ case_mise_shims_ahead_of_the_gate_still_audit() {
   [[ -x "${dir}/home/.local/bin/mise" ]] || { fail "$FUNCNAME"; return; }
   ln -s "${dir}/home/.local/bin/mise" "${dir}/shims/npm"
 
-  cat > "${dir}/stub/safe" <<STUB
+  # the wrapper names the dispatcher by the absolute path the installer wrote: the stub takes that place
+  cat > "${dir}/home/.local/bin/safe" <<STUB
 #!/usr/bin/env bash
 printf 'SAFEARGV\t%s\n' "\$*" >> "${dir}/argv.log"
 STUB
-  chmod +x "${dir}/stub/safe"
+  chmod +x "${dir}/home/.local/bin/safe"
   cat > "${dir}/real/mise" <<'STUB'
 #!/usr/bin/env bash
 printf 'REALMISE args=%s\n' "$*"
@@ -7725,9 +7744,9 @@ EOF
   mkdir -p "${cwd_gate}"
   cp "${delegate_target}" "${cwd_gate}/npm"
   chmod +x "${cwd_gate}/npm"
-  cwd_candidate=$(SAFE_RUN_NO_INIT=1 SAFE_RUN_PATH="${ROOT_DIR}/bin/safe-run" CWD_GATE="${cwd_gate}" bash -c '
+  cwd_candidate=$(SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="${ROOT_DIR}/bin/safe-run" CWD_GATE="${cwd_gate}" bash -c '
     set -- version
-    source "$SAFE_RUN_PATH" >/dev/null
+    source "$SAFE_TEST_RUN" >/dev/null
     cd "$CWD_GATE" || exit 1
     PATH="/nonexistent-first:"
     safe_run_first_path_candidate npm
@@ -8426,23 +8445,21 @@ case_project_lane_hands_the_reader_its_state_directory() {
   pass "$FUNCNAME"
 }
 
-# The advisory reader's cache answers through the core the lane verified, never through one the caller's environment names (review of ticket 1671).
+# The advisory reader's cache answers through the core installed beside the dispatcher, never through one the caller's environment names (reviews of tickets
+# 1671 and 1682): a core named by SAFE_CORE_BIN, which reports nothing and would answer anything, is never run.
 case_project_lane_binds_the_advisory_reader_to_its_verified_core() {
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-reader-core" kept@1.0.0 vuln@1.0.0
-  local target seen verified
+  local target
   target="$(lane_lock kept@1.0.0 vuln@1.0.1)"
   rm -f -- "${LOG_FILE}.evidence-core"
+  printf '#!/bin/sh\necho ran >> "%s/another-core.ran"\nexit 0\n' "${CASE_DIR}" > "${CASE_DIR}/another-core"; chmod +x "${CASE_DIR}/another-core"
   NPM_LOCK_MUTATION_JSON="${target}" SAFE_CORE_BIN="${CASE_DIR}/another-core" \
     SAFE_AUDIT_EVIDENCE_HITS="{\"vuln@1.0.0\":${LANE_HIT_CRITICAL}}" \
     lane_run 'npm update'
   assert_status 0 "$FUNCNAME" || return
   [[ -f "${LOG_FILE}.evidence-core" && "$(wc -l < "${LOG_FILE}.evidence-core")" == 1 ]] || { fail "$FUNCNAME: the reader was not started exactly once"; return; }
-  seen="$(cat -- "${LOG_FILE}.evidence-core")"
-  # the core the Socket reader of the same command was given is the one the lane verified
-  verified="$(sed -n 's/^SOCKET_ENV\tSAFE_CORE_BIN=\([^\t]*\)\t.*/\1/p' "${LOG_FILE}" | head -n1)"
-  [[ -n "${verified}" && "${verified}" != "${CASE_DIR}/another-core" ]] || { fail "$FUNCNAME: no verified core to compare with (${verified})"; return; }
-  [[ "${seen}" == "${verified}" ]] || { fail "$FUNCNAME: the advisory reader was given '${seen}', the lane verified '${verified}'"; return; }
+  [[ ! -e "${CASE_DIR}/another-core.ran" ]] || { fail "$FUNCNAME: the core the environment names ran"; return; }
   pass "$FUNCNAME"
 }
 
@@ -9014,6 +9031,8 @@ lane_instrument() {
   [[ "$(grep -c '^  SAFE_GATE_LANE_SCRATCH="${scratch}"$' "${lib}/gate-lib.sh")" == 1 ]] || { fail "lane_instrument: the anchor is not there once"; return 1; }
   sed -i 's|^  SAFE_GATE_LANE_SCRATCH="${scratch}"$|&\n  printf "%s\\n" "${BASHPID}" > "${HOME}/lane.pid"|' "${lib}/gate-lib.sh"
   grep -q 'lane.pid' "${lib}/gate-lib.sh" || { fail "lane_instrument: not instrumented"; return 1; }
+  # the dispatcher loads the library from beside itself: the instrumented copy takes the place of the link to the repository's file
+  rm -f -- "${BIN_DIR}/safe-gate-lib.sh" && ln -s "${lib}/gate-lib.sh" "${BIN_DIR}/safe-gate-lib.sh" || return 1
 }
 scan_prepare() { # <name>
   lane_prepare "$1" kept@1.0.0
@@ -10315,13 +10334,14 @@ case_project_lane_pinned_project_runs_one_pair_in_every_phase() {
 
 # `mise exec -- npm ...` runs this gate for an outer process that would run the
 # ORIGINAL arguments next: the lane cannot own the installation there and must
-# never return success.
+# never return success. (The audit-only mode is set by the mise route itself, in its own process: an inherited SAFE_GATE_NO_EXEC is dropped when
+# the dispatcher starts, so the case drives the real route.)
 case_project_lane_audit_only_mode_refuses() {
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-audit-only" kept@1.0.0
   local before
   before="$(lane_digests)"
-  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" SAFE_GATE_NO_EXEC=1 lane_run 'npm install clean@2.0.0'
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'mise exec -- npm install clean@2.0.0'
   [[ "${STATUS}" -ne 0 ]] || { fail "$FUNCNAME: audit-only mode returned success"; return; }
   assert_status 100 "$FUNCNAME" || return
   assert_lane_final_line install "$FUNCNAME" || return
@@ -10329,7 +10349,7 @@ case_project_lane_audit_only_mode_refuses() {
   assert_lane_untouched "${before}" "$FUNCNAME" || return
   assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME" || return
   : > "${LOG_FILE}"
-  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" SAFE_GATE_NO_EXEC=1 lane_run 'npm install clean@2.0.0 --dry-run'
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'mise exec -- npm install clean@2.0.0 --dry-run'
   assert_status 100 "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
@@ -10908,7 +10928,7 @@ case_project_lane_project_touching_the_private_store_refuses_before_the_auditor(
   lane_commit
   local before
   before="$(lane_digests)"
-  SAFE_AUDIT_REAL_PRIVATE=1 SAFE_CORE_BIN_FOR_AUDIT="${SAFE_CORE_TEST_BIN}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" \
+  SAFE_AUDIT_REAL_PRIVATE=1 NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" \
     lane_run 'npm install clean@2.0.0'
   assert_status 100 "$FUNCNAME" || return
   assert_lane_final_line install "$FUNCNAME" || return
@@ -11746,7 +11766,7 @@ case_project_lane_the_private_store_is_matched_over_every_name_without_an_audito
   mv "${WORK_DIR}/package.json.new" "${WORK_DIR}/package.json"
   lane_commit
   before="$(lane_digests)"
-  SAFE_AUDIT_REAL_PRIVATE=1 SAFE_CORE_BIN_FOR_AUDIT="${SAFE_CORE_TEST_BIN}" lane_run 'npm install clean@2.0.0'
+  SAFE_AUDIT_REAL_PRIVATE=1 lane_run 'npm install clean@2.0.0'
   assert_status 100 "$FUNCNAME" || return
   assert_lane_final_line install "$FUNCNAME" || return
   assert_err_contains_fragment 'touches the private-registry store' "$FUNCNAME" || return
@@ -11777,7 +11797,7 @@ case_project_lane_the_private_store_is_matched_over_every_name_without_an_audito
   # a project that touches nothing goes on, with no auditor at all
   lane_private_case "lane-pm-untouched" || { fail "$FUNCNAME: store"; return; }
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
-    SAFE_AUDIT_REAL_PRIVATE=1 SAFE_CORE_BIN_FOR_AUDIT="${SAFE_CORE_TEST_BIN}" lane_run 'npm install clean@2.0.0'
+    SAFE_AUDIT_REAL_PRIVATE=1 lane_run 'npm install clean@2.0.0'
   assert_status 0 "$FUNCNAME" || return
   assert_log_not_contains_fragment 'private-npm-project' "$FUNCNAME" || return
   pass "$FUNCNAME"
@@ -15333,6 +15353,47 @@ case_project_lane_cooldown_a_known_block_is_decided_before_any_publish_time_is_r
   pass "$FUNCNAME"
 }
 
+# The environment chooses no component of the lane either (ticket 1682, part A; the same list as tests/contract/gate_components.sh holds for today's
+# gate, here with the switch on): each of the six names, set to a planted program, to /bin/true and to nothing, and a `safe` and a `safe-audit` first on
+# PATH, change nothing — the evidence is the one the reader beside the dispatcher gives (a blocklist hit, 104), and no planted program ran.
+case_project_lane_no_component_is_chosen_by_the_environment() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local name word value ran=0
+  for name in SAFE_AUDIT_BIN SAFE_AUDIT_PATH SAFE_GATE_AUDIT_BIN SAFE_CORE_BIN SAFE_RUN_PATH SAFE_GATE_LIB; do
+    for word in planted empty true; do
+      lane_prepare "lane-noenv-${name}-${word}" kept@1.0.0
+      printf '#!/bin/sh\necho ran >> "%s/planted.ran"\nexit 0\n' "${CASE_DIR}" > "${CASE_DIR}/planted"; chmod +x "${CASE_DIR}/planted"
+      printf 'safe_gate_main() { echo ran >> "%s/planted.ran"; exit 0; }\n' "${CASE_DIR}" > "${CASE_DIR}/planted-lib.sh"
+      case "${word}" in
+        planted) value="${CASE_DIR}/planted"; [[ "${name}" != SAFE_GATE_LIB ]] || value="${CASE_DIR}/planted-lib.sh" ;;
+        empty) value="" ;;
+        true) value=/bin/true ;;
+      esac
+      : > "${LOG_FILE}"
+      export "${name}=${value}"
+      SAFE_AUDIT_EVIDENCE_BLOCKLIST='[{"name":"clean","reason":"operator blocklist"}]' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+      unset "${name}"
+      if [[ "${STATUS}" != 104 || -e "${CASE_DIR}/planted.ran" ]] || ! grep -q $'^EVIDENCE_INPUT\t' "${LOG_FILE}"; then
+        fail "$FUNCNAME: ${name} set ${word}: status ${STATUS}, planted ran: $(cat "${CASE_DIR}/planted.ran" 2>/dev/null), reader asked: $(grep -c $'^EVIDENCE_INPUT' "${LOG_FILE}")"; return
+      fi
+      ran=$((ran + 1))
+    done
+  done
+  # a `safe` and a `safe-audit` first on PATH (the wrappers name the dispatcher by path; the lane names its reader by path)
+  lane_prepare "lane-noenv-path" kept@1.0.0
+  mkdir -p "${CASE_DIR}/fake-bin"
+  printf '#!/bin/sh\necho ran >> "%s/planted.ran"\nexit 0\n' "${CASE_DIR}" > "${CASE_DIR}/fake-bin/safe"
+  cp "${CASE_DIR}/fake-bin/safe" "${CASE_DIR}/fake-bin/safe-audit"; cp "${CASE_DIR}/fake-bin/safe" "${CASE_DIR}/fake-bin/safe-core"; cp "${CASE_DIR}/fake-bin/safe" "${CASE_DIR}/fake-bin/safe-run"
+  chmod +x "${CASE_DIR}/fake-bin/"*
+  : > "${LOG_FILE}"
+  SAFE_TEST_PATH_MID="${CASE_DIR}/fake-bin" SAFE_AUDIT_EVIDENCE_BLOCKLIST='[{"name":"clean","reason":"operator blocklist"}]' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+  unset SAFE_TEST_PATH_MID
+  if [[ "${STATUS}" != 104 || -e "${CASE_DIR}/planted.ran" ]] || ! grep -q $'^EVIDENCE_INPUT\t' "${LOG_FILE}"; then
+    fail "$FUNCNAME: a safe, a safe-audit, a safe-core and a safe-run first on PATH: status ${STATUS}, planted ran: $(cat "${CASE_DIR}/planted.ran" 2>/dev/null)"; return
+  fi
+  pass "$FUNCNAME ($((ran + 1)) variants: each of six names planted, true and empty; a component set first on PATH)"
+}
+
 # The lane's advisory reader is the one beside safe's dispatcher, never one the caller names: SAFE_AUDIT_BIN, SAFE_AUDIT_PATH
 # or a safe-audit first on PATH do not change the lane's evidence.
 case_project_lane_cooldown_reads_its_advisories_from_the_reader_beside_the_dispatcher() {
@@ -15616,18 +15677,18 @@ case_project_lane_socket_an_incomplete_or_contradictory_answer_is_missing_eviden
   pass "$FUNCNAME"
 }
 
-# The lane's evidence calls run with the core the lane verified, whatever the caller's environment names.
+# The lane's evidence calls run with the core installed beside the dispatcher, whatever the caller's environment names.
 case_project_lane_socket_calls_use_the_verified_core_not_the_callers() {
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-socket-core" kept@1.0.0
   mkdir -p "${CASE_DIR}/fake-bin"
-  printf '#!/bin/sh\nexit 0\n' > "${CASE_DIR}/fake-bin/safe-core"; chmod +x "${CASE_DIR}/fake-bin/safe-core"
+  printf '#!/bin/sh\necho ran >> "%s/fake-core.ran"\nexit 0\n' "${CASE_DIR}" > "${CASE_DIR}/fake-bin/safe-core"; chmod +x "${CASE_DIR}/fake-bin/safe-core"
   printf '#!/bin/sh\nexit 0\n' > "${CASE_DIR}/fake-bin/socket"; chmod +x "${CASE_DIR}/fake-bin/socket"
   SAFE_CORE_BIN="${CASE_DIR}/fake-bin/safe-core" SAFE_TEST_PATH_MID="${CASE_DIR}/fake-bin" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
   unset SAFE_TEST_PATH_MID
   assert_status 0 "$FUNCNAME" || return
   [[ "$(grep -c $'^SOCKET_ENV\t' "${LOG_FILE}")" == 2 ]] || { fail "$FUNCNAME: two evidence calls were expected"; return; }
-  ! grep $'^SOCKET_ENV\t' "${LOG_FILE}" | grep -vqF "SAFE_CORE_BIN=${BIN_DIR}/safe-core" || { fail "$FUNCNAME: a call ran with a core other than the one beside the dispatcher: $(grep $'^SOCKET_ENV\t' "${LOG_FILE}")"; return; }
+  [[ ! -e "${CASE_DIR}/fake-core.ran" ]] || { fail "$FUNCNAME: a core named by the environment, and one first on PATH, ran"; return; }
   pass "$FUNCNAME"
 }
 
@@ -17172,7 +17233,7 @@ case_project_lane_tty3_the_host_grant_binds_its_verdict_engine_and_ignores_a_see
   unset SAFE_RUN_SEED_DIR SAFE_CORE_BIN
   assert_status 0 "$FUNCNAME: answered" || return
   [[ "$(jq -c '.packages | keys' "$(lane_store)/host-allow.json" 2>/dev/null)" == '["clean"]' ]] || { fail "$FUNCNAME: the store is not the grant alone (a seed was used?): $(cat "$(lane_store)/host-allow.json" 2>/dev/null) $(tail -4 "${ERR_FILE}")"; return; }
-  grep -q $'^PREFLIGHT\tclean@2.0.0\tSAFE_CORE_BIN='"${BIN_DIR}/safe-core"'$' "${LOG_FILE}" || { fail "$FUNCNAME: the preflight did not run with the lane's core: $(grep PREFLIGHT "${LOG_FILE}")"; return; }
+  grep -q $'^PREFLIGHT	clean@2.0.0$' "${LOG_FILE}" || { fail "$FUNCNAME: the preflight did not run: $(grep PREFLIGHT "${LOG_FILE}")"; return; }
   [[ ! -e "${CASE_DIR}/fake-core.ran" ]] || { fail "$FUNCNAME: the environment's verdict engine ran"; return; }
   pass "$FUNCNAME"
 }
@@ -18245,8 +18306,8 @@ case_project_lane_standing_the_question_gets_the_environment_the_delegate_gets()
   lane_prepare "lane-standing-envparity" kept@1.0.0
   lane_safe_run_stub
   standing_add || return
-  mkdir -p "${HOME_DIR}/.config/safe"
-  printf '// scanner\n' > "${HOME_DIR}/.config/safe/scanner.mjs"
+  # the adapter is the file beside the dispatcher (the layout the lane runs under)
+  printf '// scanner\n' > "${BIN_DIR}/safe-scanner.mjs"
   : > "${LOG_FILE}"; rm -f "${LOG_FILE}.env.question" "${LOG_FILE}.env.command"
   # the caller's script policy (removed by the gate before the command) and a scanner adapter (added by it)
   SAFE_CONFIG_DIR="${HOME_DIR}/.config/safe" npm_config_ignore_scripts=false SAFE_INSTALL_REAL_STATUS=7 lane_run 'npm install clean@2.0.0'
@@ -18636,6 +18697,7 @@ main() {
     case_project_lane_cooldown_a_version_without_its_own_time_is_judged_by_the_last_modified_time \
     case_project_lane_cooldown_a_known_block_is_decided_before_any_publish_time_is_read \
     case_project_lane_cooldown_reads_its_advisories_from_the_reader_beside_the_dispatcher \
+    case_project_lane_no_component_is_chosen_by_the_environment \
     case_project_lane_socket_every_outcome_keeps_todays_exit_and_wording \
     case_project_lane_socket_scores_the_roots_only_with_one_call \
     case_project_lane_socket_a_cached_block_anywhere_in_the_graph_is_malice \

@@ -329,6 +329,16 @@ request the lane sends the Socket reader is built by a function of `lib/gate-lib
 `safe_gate_project_lane_socket_reread_request` for a consent). `LANE_SHAPES_UPDATE=1` shows what changed, writes nothing when a case failed, and
 the run is red whatever happens: the file is confirmed by a run without the variable.
 
+## Where the components come from
+
+`bin/safe`, `bin/safe-run` and `bin/safe-audit` each find their siblings (the others, `safe-core`, and for the dispatcher
+the gate library) from their own resolved location (`readlink -f`), and from nothing else: no environment variable, no
+directory under `HOME` and no `PATH` lookup. `install.sh` lays them side by side in the binaries directory; the wrappers name
+the dispatcher by the absolute path it wrote; the Bun scanner adapter names the auditor by the absolute path written into it.
+The tests do not reach this by a variable: `tests/lib/safe-core.sh` (`safe_test_layout`) lays out copies of the components with
+the built core beside them, and a fixture is placed by overwriting the file there. `tests/contract/gate_components.sh` is the
+lint and the bypass cases.
+
 ## Trust Tiers
 
 Packages move through four persistent tiers:

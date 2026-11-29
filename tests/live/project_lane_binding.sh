@@ -194,7 +194,7 @@ selection=(--os "$("${real_node_bin}" -p 'process.platform')" --cpu "$("${real_n
 
 # --- scenario A: the fleet chain, the whole invocation dated -------------------
 new_project "${WORK}/a" || { fail "scenario A project"; exit 1; }
-( cd "${WORK}/a" && SAFE_AUDIT_PATH="${WORK}/safe/bin/safe-audit" "${WORK}/safe/bin/safe" gate npm install express@5.1.0 --ignore-scripts \
+( cd "${WORK}/a" && "${WORK}/safe/bin/safe" gate npm install express@5.1.0 --ignore-scripts \
     >"${WORK}/a.out" 2>"${WORK}/a.err" )
 status=$?
 sed 's/^/# A gate: /' "${WORK}/a.err" | tail -n 8
@@ -209,7 +209,7 @@ fi
 # nor edited by hand), then a lockfile-only command publishes the files, installs no
 # tree and advances the baseline again.
 new_project "${WORK}/c" || { fail "scenario C project"; exit 1; }
-gate_c() { ( cd "${WORK}/c" && SAFE_AUDIT_PATH="${WORK}/safe/bin/safe-audit" "${WORK}/safe/bin/safe" gate npm "$@" >"${WORK}/c.out" 2>"${WORK}/c.err" ); }
+gate_c() { ( cd "${WORK}/c" && "${WORK}/safe/bin/safe" gate npm "$@" >"${WORK}/c.out" 2>"${WORK}/c.err" ); }
 gate_c install express@5.1.0 --ignore-scripts
 status=$?
 if (( status == 0 )) && grep -q 'baseline: the lockfile committed' "${WORK}/c.err" && [[ -d "${WORK}/c/node_modules/express" ]] \
@@ -266,7 +266,7 @@ fi
 if [[ -n "${real_mise_bin:-}" ]] && ! LC_ALL=C head -n 2 -- "${real_mise_bin}" 2>/dev/null | grep -q '^# safe-gate-wrapper'; then
   new_project "${WORK}/d" || { fail "scenario D project"; exit 1; }
   before_d="$(sha256sum "${WORK}/d/package.json" "${WORK}/d/package-lock.json" | cut -d' ' -f1 | tr '\n' ' ')"
-  ( cd "${WORK}/d" && PATH="$(dirname -- "${real_mise_bin}"):${PATH}" SAFE_AUDIT_PATH="${WORK}/safe/bin/safe-audit" \
+  ( cd "${WORK}/d" && PATH="$(dirname -- "${real_mise_bin}"):${PATH}" \
       "${WORK}/safe/bin/safe" gate mise exec -- npm install express@5.1.0 --ignore-scripts >"${WORK}/d.out" 2>"${WORK}/d.err" )
   status=$?
   sed 's/^/# D gate: /' "${WORK}/d.err" | tail -n 3
@@ -299,7 +299,7 @@ fixture_project() { # <dir> <dependencies json> <packages entries (after the roo
 gate_in() { # <dir> <out prefix> <args...> : runs the checkout's gate in <dir>
   local dir="$1" out="$2"
   shift 2
-  ( cd "${dir}" && SAFE_AUDIT_PATH="${WORK}/safe/bin/safe-audit" "${WORK}/safe/bin/safe" gate npm "$@" >"${out}.out" 2>"${out}.err" )
+  ( cd "${dir}" && "${WORK}/safe/bin/safe" gate npm "$@" >"${out}.out" 2>"${out}.err" )
 }
 
 # E. ci in a fresh clone of a project whose committed lockfile carries an advisory
@@ -628,7 +628,7 @@ run_b() { # <name> <lib dir>
   rm -f "${WORK}"/captured-*.json
   rm -rf "${WORK}/safe/lib"
   ln -s "${lib}" "${WORK}/safe/lib"
-  ( cd "${WORK}/${name}" && PATH="${WORK}/shims:${WORK}/realmise:${PATH}" SAFE_AUDIT_PATH="${WORK}/safe/bin/safe-audit" \
+  ( cd "${WORK}/${name}" && PATH="${WORK}/shims:${WORK}/realmise:${PATH}" \
       "${WORK}/safe/bin/safe" gate npm install express@5.1.0 --ignore-scripts >"${WORK}/${name}.out" 2>"${WORK}/${name}.err" )
   return $?
 }
@@ -809,7 +809,7 @@ epoch() { date -u -d "$1" +%s; }
 gate_e() { # <dir> <npm args...>: the gate with the real advisory-reader stand-in
   local dir="$1"
   shift
-  ( cd "${dir}" && SAFE_AUDIT_PATH="${WORK}/safe/bin/safe-audit" "${WORK}/safe/bin/safe" gate npm "$@" >"${dir}.out" 2>"${dir}.err" )
+  ( cd "${dir}" && "${WORK}/safe/bin/safe" gate npm "$@" >"${dir}.out" 2>"${dir}.err" )
 }
 sem_times="${WORK}/semver-packument.json"
 if curl -fsS --max-time 60 https://registry.npmjs.org/semver -o "${sem_times}" \
@@ -853,7 +853,7 @@ if curl -fsS --max-time 60 https://registry.npmjs.org/semver -o "${sem_times}" \
   fi
 
   new_project "${WORK}/j4" || { fail "scenario J4 project"; exit 1; }
-  ( cd "${WORK}/j4" && npm_config_before=2030-01-01 SAFE_AUDIT_PATH="${WORK}/safe/bin/safe-audit" "${WORK}/safe/bin/safe" gate npm install ms@2.1.3 --ignore-scripts >"${WORK}/j4.out" 2>"${WORK}/j4.err" )
+  ( cd "${WORK}/j4" && npm_config_before=2030-01-01 "${WORK}/safe/bin/safe" gate npm install ms@2.1.3 --ignore-scripts >"${WORK}/j4.out" 2>"${WORK}/j4.err" )
   status=$?
   if (( status == 100 )) && grep -q 'a before date' "${WORK}/j4.err" && [[ ! -e "${WORK}/j4/node_modules" ]]; then
     pass "J4 (a configuration cannot widen the cooldown): a before date from the environment is read back from npm and refused"

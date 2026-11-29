@@ -99,7 +99,7 @@ a missing binary (127):
 | 102 | Interactive operator confirmation required (non-TTY refusal); also the one-command confirmation of an eligible lane refusal and `safe run one-shot-project add|remove`, which only the operator's terminal can give | Nothing an agent can do in this shell. Ask the operator to run it in their terminal. |
 | 103 | Invalid package name rejected | Check the spec for a typo before escalating — this one is usually the caller's error. |
 | 104 | Safe audit BLOCK verdict | The audit returned BLOCK. That can be a critical advisory affecting the resolved version, a known-malware or blocklist entry, a Socket critical supply-chain-risk alert, or a critical advisory safe could not tie to a resolved version — the reason is in the receipt. Inspect it, and use `safe report-fp <spec>` only when its resolved-version and advisory evidence are inconsistent with the refusal. The operator's override is a typed confirmation at an interactive terminal; for an advisory-only BLOCK they may record it (`safe run host-allow add <pkg>@<version> --accept-block`). |
-| 127 | Genuinely missing command (never a policy refusal) | The command is not installed, or `safe` is missing from PATH. Report it; never treat it as a reason to bypass. |
+| 127 | Genuinely missing command (never a policy refusal) | The command is not installed, or the dispatcher the wrapper names by absolute path is missing (the shell's own `No such file or directory` line names it; not executable: exit 126). Report it; never treat it as a reason to bypass. |
 | 22 | Gate-mode only: ALLOWED_VIA_LOCAL_APPROVAL. A local exact host-allow, standing tolerated WARN, source-bound prior gate confirmation, or recorded advisory BLOCK override already authorizes this install. Audits still run; malware, blocklist and supply-chain BLOCKs are never covered. | Proceed unattended and retain the non-green verdict. Consent is exact-version and ecosystem scoped; gate confirmations also bind the effective package source. Changed identities do not inherit it. Direct host confirmations retain only each exact resolved source-bound artifact, never a command-wide missing-signal permission. |
 <!-- END GENERATED: exit-codes -->
 
@@ -142,12 +142,15 @@ Re-runs the check as JSON, saves the receipt, and writes inbox/YYYY-MM-DD-<sourc
 Gating is executable-based, so the old "degraded wrapper" mode (a shell
 snapshot keeping wrapper functions while stripping their helpers, which died
 with a silent 127) no longer exists: a wrapper either runs the full gate or is
-not on PATH at all. If `safe gate` cannot load its routing tables it refuses
+not on PATH at all (a wrapper whose dispatcher is missing never starts a gate: it
+ends on the shell's own error, 127). If `safe gate` cannot load its routing tables it refuses
 with the usual `safe: BLOCKED` line and exit 100 rather than delegating.
 
 If an agent sees a bare, silent 127 from a wrapped tool, that means the command
-genuinely is not installed — or that `safe` itself is missing from PATH, which
-is worth reporting to the operator. It is never a reason to bypass.
+genuinely is not installed — or that the dispatcher the wrapper names by
+absolute path is missing (the shell's own `No such file or directory` line
+names it; a dispatcher that is not executable exits 126), which is worth
+reporting to the operator. It is never a reason to bypass.
 
 ## Allow flows and signed followers
 

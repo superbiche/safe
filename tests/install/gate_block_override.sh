@@ -58,7 +58,7 @@ safe_gate_run_audit() {
   printf '%s\n' "${SAFE_AUDIT_RESULT_OUT:-none}" > "$tmp/result-path"
   return "$TEST_AUDIT_RC"
 }
-SAFE_RUN_BIN="$tmp/safe-run"
+SAFE_DIR="$tmp"   # the runner is the sibling `safe-run` of the directory the dispatcher was run from (assigned by the dispatcher itself)
 rc=0
 case "$LANE" in
   wrapper) safe_gate_check "$TEST_PKG" "$TEST_ECO" || rc=$? ;;
@@ -67,10 +67,10 @@ case "$LANE" in
   bin-safe)
     source <(sed '/^argv0=/,$d' "$ROOT/bin/safe")
     source "$ROOT/lib/gate-lib.sh"
+    source "$ROOT/tests/lib/safe-core.sh"
     safe_gate_operator_terminal() { [[ "$TEST_TERMINAL" == 1 ]]; }
-    SAFE_RUN_BIN="$tmp/safe-run"
-    SAFE_AUDIT_PATH="$tmp/audit-stub"
-    cat > "$SAFE_AUDIT_PATH" <<'AUDIT'
+    SAFE_TEST_AUDIT="$tmp/audit-stub"
+    cat > "$SAFE_TEST_AUDIT" <<'AUDIT'
 #!/usr/bin/env bash
 case "$1" in
   effective-sources) printf implicit-default; exit 0 ;;
@@ -80,7 +80,8 @@ esac
 printf '%s\n' "${SAFE_AUDIT_RESULT_OUT:-none}" > "$tmp/result-path"
 exit "$TEST_AUDIT_RC"
 AUDIT
-    chmod +x "$SAFE_AUDIT_PATH"
+    chmod +x "$SAFE_TEST_AUDIT"
+    safe_test_as_dispatcher "$tmp" "$SAFE_TEST_AUDIT" "$tmp/safe-run"
     ( safe_install_audit_package "$TEST_PKG" "$TEST_ECO" ) || rc=$?
     ;;
 esac

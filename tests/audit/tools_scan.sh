@@ -13,7 +13,6 @@ set -euo pipefail
 safe_test_setup_isolation || exit 1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SAFE_AUDIT="$ROOT/bin/safe-audit"
 PASS_COUNT=0
 FAIL_COUNT=0
 
@@ -25,6 +24,9 @@ safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 
 . "$ROOT/tests/lib/safe-core.sh"
 safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core" || exit 1
+# the auditor finds its core beside itself and nowhere else: a copy laid out with the built core beside it
+LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout")"
+SAFE_AUDIT="$LAYOUT/safe-audit"
 
 MOCKBIN="$TEST_ROOT/mockbin"
 INSTALL="$TEST_ROOT/installs/aqua-minio-mc/1"
@@ -59,7 +61,6 @@ echo '{"matches":[{"vulnerability":{"id":"GHSA-x","severity":"Critical","fix":{"
 MOCK
 chmod +x "$MOCKBIN"/*
 
-export SAFE_CORE_BIN="$TEST_ROOT/safe-core"
 export SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/config"
 export SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data"
 
@@ -128,7 +129,7 @@ fi
 printf '#!/usr/bin/env bash\necho 0.0.1\n' > "$TEST_ROOT/old-core"
 chmod +x "$TEST_ROOT/old-core"
 set +e
-SAFE_CORE_BIN="$TEST_ROOT/old-core" "$SAFE_AUDIT" tools-scan >/dev/null 2>"$TEST_ROOT/err"
+"$(SAFE_TEST_CORE="$TEST_ROOT/old-core" safe_test_layout "$ROOT" "$TEST_ROOT/skewed")/safe-audit" tools-scan >/dev/null 2>"$TEST_ROOT/err"
 rc=$?
 set -e
 if [[ $rc -ne 0 ]] && grep -q 'safe-core 0.0.1 does not match' "$TEST_ROOT/err"; then

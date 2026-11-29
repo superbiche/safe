@@ -149,8 +149,8 @@ nolib="$tmp/no-gate-lib"
 mkdir -p "$nolib/bin"
 cp "$SAFE" "$nolib/bin/safe"
 cp "$shim/safe-run" "$nolib/bin/safe-run"
-SAFE_CONFIG_DIR="$nolib/config" SAFE_GATE_LIB= "$nolib/bin/safe" install --help >/dev/null || fail "install help requires gate-lib"
-[[ "$(SAFE_CONFIG_DIR="$nolib/config" SAFE_GATE_LIB= "$nolib/bin/safe" install --sandbox cowsay@1.6.0)" == $'safe-run\tinstall\tcowsay@1.6.0' ]] || fail "sandbox dispatch requires gate-lib"
+SAFE_CONFIG_DIR="$nolib/config" "$nolib/bin/safe" install --help >/dev/null || fail "install help requires gate-lib"
+[[ "$(SAFE_CONFIG_DIR="$nolib/config" "$nolib/bin/safe" install --sandbox cowsay@1.6.0)" == $'safe-run\tinstall\tcowsay@1.6.0' ]] || fail "sandbox dispatch requires gate-lib"
 pass "help and sandbox dispatch work without host gate library"
 
 host_install_output="$(PATH="$shim:$PATH" "$shim/safe" install --yes -g cowsay@1.6.0)"
@@ -259,7 +259,7 @@ project_case() {
     SAFE_AUDIT_STUB_SCAN_RESULT="$tmp/project-$label-result.json" \
     SAFE_AUDIT_STUB_SCAN_LOG="$PROJECT_SCAN_LOG" \
     "$@" \
-    "$shim/safe" install "${PROJECT_ARGS[@]}"
+    "${PROJECT_SAFE:-$shim/safe}" install "${PROJECT_ARGS[@]}"
   ) >"$PROJECT_OUT" 2>"$PROJECT_ERR" </dev/null || rc=$?
   [[ "$rc" -eq "$expected_rc" ]] || {
     printf 'stdout:\n%s\nstderr:\n%s\n' "$(cat "$PROJECT_OUT")" "$(cat "$PROJECT_ERR")" >&2
@@ -370,7 +370,10 @@ grep -Fq 'cargo-audit' "$PROJECT_OUT" || fail "project summary does not name the
 # safe audit missing entirely: policy refusal with the contract shape, not a
 # bare usage error.
 PROJECT_ARGS=()
-project_case audit-missing 100 "$project_dir" env SAFE_AUDIT_PATH="$tmp/definitely-not-here"
+# (a dispatcher with no auditor beside it: the one on PATH, the stub above, is never looked at)
+mkdir -p "$tmp/noaudit/bin" "$tmp/noaudit/lib"
+cp "$SAFE" "$tmp/noaudit/bin/safe"; cp "$ROOT/lib/gate-lib.sh" "$tmp/noaudit/lib/gate-lib.sh"; chmod +x "$tmp/noaudit/bin/safe"
+PROJECT_SAFE="$tmp/noaudit/bin/safe" project_case audit-missing 100 "$project_dir" env
 grep -Fq 'safe: BLOCKED project audit' "$PROJECT_ERR" || fail "missing safe audit did not use the BLOCKED contract"
 grep -Fq 'to allow:' "$PROJECT_ERR" || fail "missing safe audit refusal has no allow clause"
 [[ "$(wc -l < "$PROJECT_ERR")" -eq 1 ]] || fail "missing safe audit refusal is not a single stderr line"

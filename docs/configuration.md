@@ -43,6 +43,27 @@ Move all config or data:
 SAFE_CONFIG_DIR=/tmp/safe-config SAFE_DATA_DIR=/tmp/safe-data safe status
 ```
 
+### safe's own components come from where the installer put them
+
+The dispatcher (`safe`), the gate library (`safe-gate-lib.sh`), the auditor (`safe-audit`), the runner (`safe-run`) and the core
+(`safe-core`), the Bun scanner adapter (`safe-scanner.mjs`) and the agent contract (`safe-agent-contract.json`) are found from the **resolved location of the program that needs them** — `readlink -f` of the dispatcher, of
+`safe-run`, of `safe-audit` — and from nothing else. `install.sh` writes them side by side in `$SAFE_BIN_DIR` (default
+`~/.local/bin`), the library, the adapter and the contract included; a development checkout runs its own `bin/safe`, which finds
+`lib/gate-lib.sh` and `docs/contract/agent-contract.json` beside `bin/` and the siblings in `bin/` (build the core there with
+`go build -o bin/safe-core ./cmd/safe-core`). A checkout has no rendered adapter (`share/scanner.mjs` is a template whose auditor path
+only `install.sh` fills in), so there the gate hands an aube host no scanner. `SAFE_AGENT_CONTRACT` is not read: `safe explain` prints
+the contract beside the dispatcher.
+
+**The environment does not choose them.** No environment variable, no directory under `HOME` or `SAFE_CONFIG_DIR` and no
+lookup through `PATH` names a component: a value in `SAFE_AUDIT_BIN`, `SAFE_AUDIT_PATH`, `SAFE_GATE_AUDIT_BIN`,
+`SAFE_GATE_LIB`, `SAFE_CORE_BIN` or `SAFE_RUN_PATH` is not read at all, a library, an adapter or a contract in a directory a project can ship and a
+project file can name is not looked for, and the wrappers reach the dispatcher by the absolute path `install.sh` wrote, so a
+`safe` ahead of the real one on `PATH` is not the gate. The state the gate keeps for itself (`SAFE_GATE_*`, `SAFE_REUSE_*`,
+`SAFE_INSTALL_*`) is assigned by the gate; what a process inherited under those names is dropped when the dispatcher starts.
+`tests/contract/gate_components.sh` holds all of it: a lint of the four programs and one case per bypass on a real
+installation. What the environment may still choose — the directories of configuration and stores, the deadlines, the tools
+looked up on `PATH` — is a separate question (ticket 1682, part B).
+
 ### Trust is anchored to the canonical root
 
 `SAFE_RUN_CONFIG_DIR` / `SAFE_CONFIG_DIR` relocate the config root, but the
@@ -349,7 +370,7 @@ pass and warnings under `environment.release_follow`.
   versions of the package are involved and that relation cannot be told, it waits; so does a young version of a
   package the project does not have yet, another young version of the same name, and a young fix nobody named. This
   is narrower than today's gate on purpose. The advisory evidence comes from the auditor installed beside safe's own
-  dispatcher, never from one the caller names (`SAFE_AUDIT_BIN`, `SAFE_AUDIT_PATH`, `PATH`), and an advisory whose
+  dispatcher, never from one the environment or `PATH` names, and an advisory whose
   record carries a withdrawal date is removed before it can count as present, introduced or fixed. A version already
   in the baseline is not judged for its age, whoever locked it (the spec's open question 1; one predicate,
   `CooldownCandidates`, holds the choice); an entry the lockfile on disk carries that the baseline does not is
@@ -529,9 +550,9 @@ pass and warnings under `environment.release_follow`.
   (npm resolves `pkg@1.0.0+build.1` to `1.0.0`) and that occurrence's public identity is asked; an operand that cannot
   be tied is a coverage gap of the command (102: nothing is published, nothing is skipped; an established block still
   decides 104 first). The cooldown keeps its own exact-argument rule. The reader runs with the core
-  installed beside the dispatcher (the one the lane verified, whatever `SAFE_CORE_BIN` the caller's environment names)
+  installed beside the dispatcher (the one the lane verified, found by the auditor from its own location)
   and takes the Socket tool from the operator's tool configuration (`tools.json`, then the standard install
-  directories), never from `PATH`; today's gate keeps its own choice until ticket 1682. Its answer is validated before
+  directories), never from `PATH`. Its answer is validated before
   it is used, on its original bytes: one document, no member repeated at any level (`safe-core repeated-members`), the
   complete envelope, then exactly one consistent row per identity asked; anything else is missing evidence (102) and a
   whole row or block beside it is kept. Each call gets a private temporary directory the lane made and removes whatever

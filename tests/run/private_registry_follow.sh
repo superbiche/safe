@@ -8,8 +8,6 @@ set -uo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation || exit 1
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-RUN="$ROOT/bin/safe-run"
-AUDIT="$ROOT/bin/safe-audit"
 pass() { printf 'ok - %s\n' "$*"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 for tool in gpg gpgconf python3 jq; do
@@ -31,10 +29,15 @@ if ! safe_core_test_prepare "$ROOT" "$tmp/safe-core"; then
   exit 0
 fi
 
+# the runner and the auditor are copies laid out beside the built core: each finds its siblings from its own resolved location (ticket 1682)
+LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout")"
+RUN="$LAYOUT/safe-run"
+AUDIT="$LAYOUT/safe-audit"
+
 export HOME="$tmp/home" GNUPGHOME="$tmp/gnupg"
 export SAFE_RUN_CONFIG_DIR="$HOME/.config/safe/run" SAFE_RUN_DATA_DIR="$tmp/data"
 export SAFE_AUDIT_DATA_DIR="$tmp/audit" SAFE_RUN_TRUST_OVERRIDE=0 SAFE_RUN_NO_INIT=0
-export SAFE_AUDIT_AUDIT_LOG="$tmp/audit/audit-log.jsonl" SAFE_AUDIT_BIN="$AUDIT"
+export SAFE_AUDIT_AUDIT_LOG="$tmp/audit/audit-log.jsonl"
 mkdir -p "$GNUPGHOME" "$SAFE_RUN_CONFIG_DIR" "$tmp/bin"
 chmod 700 "$GNUPGHOME"
 export PATH="$tmp/bin:$PATH"

@@ -71,9 +71,11 @@ export PATH="$tmp/bin:$PATH"
 bash <<'INNER' || exit 1
 source <(sed '/^argv0=/,$d' "$ROOT/bin/safe")
 source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/safe-core.sh"
 set +e
-SAFE_AUDIT_PATH="$tmp/audit"
-printf '#!/bin/sh\nexit 12\n' >"$SAFE_AUDIT_PATH"; chmod +x "$SAFE_AUDIT_PATH"
+SAFE_TEST_AUDIT="$tmp/audit"
+printf '#!/bin/sh\nexit 12\n' >"$SAFE_TEST_AUDIT"; chmod +x "$SAFE_TEST_AUDIT"
+safe_test_as_dispatcher "$tmp" "$SAFE_TEST_AUDIT"
 safe_gate_operator_terminal() { return 0; }
 safe_gate_confirm_socket_command() { printf 'prompt\n' >>"$tmp/prompts"; }
 safe_install_gate_log() { :; }
@@ -219,7 +221,7 @@ printf '[project]\nname="fixture"\nversion="1.0.0"\n' >"$tmp/cap-fix/project/pyp
 printf '%s' '{"package":"fixture","resolved_versions":["1.0.0"],"block":{"class":"malware","advisories":[]}}' >"$tmp/cap-fix/block.json"
 cat >"$tmp/cap-fix/uvscan" <<'FIX'
 source "$ROOT/lib/gate-lib.sh"
-export SAFE_AUDIT_BIN="$FIX/audit"
+SAFE_DIR="$FIX"; ln -sf "$FIX/audit" "$FIX/safe-audit"
 export PATH="$FIX/bin:$PATH"
 cd "$FIX/project"
 safe_gate_main uv sync --frozen
@@ -292,13 +294,16 @@ printf '%s' '{"verdict":"WARN","warn_causes":["socket_low_score"]}'
 exit 10
 AUDIT
 chmod +x "$tmp/cap-fix/ha-audit"
+mkdir -p "$tmp/cap-fix/ha-layout"
+install -m 0755 "$ROOT/bin/safe-run" "$tmp/cap-fix/ha-layout/safe-run"
+install -m 0755 "$tmp/cap-fix/ha-audit" "$tmp/cap-fix/ha-layout/safe-audit"
 python3 <<'PY' || exit 1
 import os, pathlib, pty, select, signal, time
 root = os.environ['ROOT']; fix = pathlib.Path(os.environ['CAP_FIX'])
 def run(name, argv, mode):
     cap = fix / ('capture-' + name); cap.mkdir(exist_ok=True)
     env = {'PATH': '/usr/bin:/bin', 'ROOT': root, 'FIX': str(fix), 'HOME': str(fix / 'home'), 'SAFE_RUN_NO_INIT': '1',
-           'SAFE_AUDIT_BIN': str(fix / 'ha-audit'), 'FIXTURE_AUDIT_MODE': mode}
+           'FIXTURE_AUDIT_MODE': mode}
     pid, fd = pty.fork()
     if pid == 0:
         os.execve('/usr/bin/python3', ['python3', str(fix / 'parent.py'), name, str(cap)] + argv, env)
@@ -319,11 +324,11 @@ def run(name, argv, mode):
         os.close(fd)
     return dict(terminal=buf.decode(errors='replace'), rc=(cap / 'rc').read_text(),
                 stdout=(cap / 'stdout').read_text(), stderr=(cap / 'stderr').read_text())
-r = run('ha-warn', [root + '/bin/safe-run', 'host-allow', 'add', 'fixture@1.0.0'], 'warn')
+r = run('ha-warn', [str(fix / 'ha-layout' / 'safe-run'), 'host-allow', 'add', 'fixture@1.0.0'], 'warn')
 assert 'flagged fixture@1.0.0 for review' in r['terminal'] and 'add to host-allow anyway? [y/N]' in r['terminal'], r
 assert 'flagged fixture@1.0.0 for review' in r['stderr'], r
 assert 'anyway?' not in r['stderr'] + r['stdout'] and r['rc'] != '0' and 'aborted' in r['stderr'], r
-r = run('ha-block', [root + '/bin/safe-run', 'host-allow', 'add', 'fixture@1.0.0', '--accept-block'], 'block')
+r = run('ha-block', [str(fix / 'ha-layout' / 'safe-run'), 'host-allow', 'add', 'fixture@1.0.0', '--accept-block'], 'block')
 assert 'GHSA-fixt-ure1-0000' in r['terminal'] and 'type fixture@1.0.0 to accept them:' in r['terminal'], r
 assert 'GHSA-fixt-ure1-0000' in r['stderr'] and 'to accept them' not in r['stderr'] + r['stdout'], r
 assert r['rc'] != '0' and 'aborted' in r['stderr'], r
@@ -398,9 +403,10 @@ export ROOT tmp
 bash <<'INNER' || exit 1
 source <(sed '/^argv0=/,$d' "$ROOT/bin/safe")
 source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/safe-core.sh"
 set +e
-SAFE_AUDIT_PATH="$tmp/audit"
-cat >"$SAFE_AUDIT_PATH" <<'STUB'
+SAFE_TEST_AUDIT="$tmp/audit"
+cat >"$SAFE_TEST_AUDIT" <<'STUB'
 #!/usr/bin/env bash
 # Plumbing subcommands (the gate's install recording) are not package
 # audits: answer them without touching the audit call count.
@@ -413,7 +419,8 @@ printf '%s\n' "${SAFE_AUDIT_SOCKET_CONSENT-unset}" >>"$ENVLOG"
 [[ "$n" == 1 ]] && exit 13
 exit 0
 STUB
-chmod +x "$SAFE_AUDIT_PATH"
+chmod +x "$SAFE_TEST_AUDIT"
+safe_test_as_dispatcher "$tmp" "$SAFE_TEST_AUDIT"
 : >"$tmp/consent-env"; export CALLS="$tmp/calls" ENVLOG="$tmp/consent-env"
 safe_gate_operator_terminal() { return 0; }
 safe_install_confirm_socket_consent() { printf 'y\n' >>"$tmp/consent-answers"; return 0; }
@@ -450,17 +457,19 @@ pass 'bin/safe consent: Y re-runs with granted env, n proceeds, non-TTY refuses 
 bash <<'INNER' || exit 1
 source <(sed '/^argv0=/,$d' "$ROOT/bin/safe")
 source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/safe-core.sh"
 set +e
 mkdir -p "$tmp/run-config"
 export SAFE_RUN_CONFIG_DIR="$tmp/run-config"
 printf '{"packages":{}}\n' >"$SAFE_RUN_CONFIG_DIR/blocked.json"
-SAFE_AUDIT_PATH="$tmp/audit2"
-cat >"$SAFE_AUDIT_PATH" <<'STUB'
+SAFE_TEST_AUDIT="$tmp/audit2"
+cat >"$SAFE_TEST_AUDIT" <<'STUB'
 #!/usr/bin/env bash
 printf '%s' "${SAFE_AUDIT_SOCKET_CONSENT-unset}" > "$ENVLOG2"
 exit 13
 STUB
-chmod +x "$SAFE_AUDIT_PATH"
+chmod +x "$SAFE_TEST_AUDIT"
+safe_test_as_dispatcher "$tmp" "$SAFE_TEST_AUDIT"
 export ENVLOG2="$tmp/consent-env2"; : >"$ENVLOG2"
 export SAFE_AUDIT_DATA_DIR="$tmp/audit-data"
 export SAFE_INSTALL_MANAGER=npm
@@ -479,11 +488,12 @@ pass 'cmd_install scrubs an inherited consent grant before the audit runs'
 bash <<'INNER' || exit 1
 source <(sed '/^argv0=/,$d' "$ROOT/bin/safe")
 source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/safe-core.sh"
 set +e
-SAFE_AUDIT_PATH="$tmp/audit3"
-printf '#!/bin/sh\nexit 12\n' >"$SAFE_AUDIT_PATH"; chmod +x "$SAFE_AUDIT_PATH"
+SAFE_TEST_AUDIT="$tmp/audit3"
+printf '#!/bin/sh\nexit 12\n' >"$SAFE_TEST_AUDIT"; chmod +x "$SAFE_TEST_AUDIT"
 printf '#!/bin/sh\necho sandboxed >>"$SANDBOXLOG"\nexit 0\n' >"$tmp/safe-run"; chmod +x "$tmp/safe-run"
-SAFE_RUN_PATH="$tmp/safe-run"
+safe_test_as_dispatcher "$tmp" "$SAFE_TEST_AUDIT" "$tmp/safe-run"
 export SANDBOXLOG="$tmp/sandbox-log"; : >"$SANDBOXLOG"
 safe_gate_operator_terminal() { return 0; }
 safe_install_gate_log() { :; }
@@ -497,7 +507,7 @@ safe_install_audit_package ratey@1 npm || exit 1
 [[ "${SAFE_INSTALL_SOCKET_FALLBACK:-}" == sandbox ]] || exit 1
 safe_install_audit_package ratey2@1 npm || exit 1
 safe_install_host_allow_matches() { return 1; }
-printf '#!/bin/sh\nexit 11\n' >"$SAFE_AUDIT_PATH"
+printf '#!/bin/sh\nexit 11\n' >"$SAFE_TEST_AUDIT"
 # Route active: case 11 proceeds without re-prompting (review F8).
 safe_install_audit_package infry@1 npm || exit 1
 [[ "$(wc -l <"$SANDBOXLOG")" == 0 ]] || exit 1
