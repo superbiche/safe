@@ -11,7 +11,7 @@
 #                     program placed first on PATH cannot play the part of the check (socket, osv-scanner, ...).
 #   package         the package that provides it on Fedora (rpm -qf, measured on the machine the list was written on); the refusal names it
 #   package-debian  the same on Debian and Ubuntu (read in the distribution's file lists, NOT measured here)
-#   when    start = the gate cannot start without it: checked at the start of every program run and refused by install.sh;  use = a feature needs it: install.sh
+#   when    start = the gate cannot start without it, or install.sh / uninstall.sh cannot run without it (they run under the system directories too): checked at the start of every program run and refused by install.sh and uninstall.sh;  use = a feature needs it: install.sh
 #           warns, naming the feature, and the feature refuses with the missing-tool line when it is used
 #   needed-by  the feature a `use` row serves (the installer's warning names it)
 #   report  needs = `safe status`, `safe doctor`, `safe doctor --json`, `safe audit tools-report` and `--version` cannot report without it (a missing one is the
@@ -41,10 +41,10 @@ readlink	plain	coreutils	coreutils	start	every run	-
 realpath	plain	coreutils	coreutils	start	every run	-
 find	plain	findutils	findutils	start	every run	-
 sha256sum	plain	coreutils	coreutils	start	every run	-
-ln	plain	coreutils	coreutils	use	every run	-
-touch	plain	coreutils	coreutils	use	writing the stores	-
-install	plain	coreutils	coreutils	use	the installer and the release updater	-
-env	plain	coreutils	coreutils	use	starting a delegate	-
+ln	plain	coreutils	coreutils	start	every run	-
+touch	plain	coreutils	coreutils	start	every run	-
+install	plain	coreutils	coreutils	start	every run	-
+env	plain	coreutils	coreutils	start	every run	-
 uniq	plain	coreutils	coreutils	use	audit reports	-
 tee	plain	coreutils	coreutils	use	audit reports	-
 wc	plain	coreutils	coreutils	use	audit reports	-

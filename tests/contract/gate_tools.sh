@@ -26,7 +26,8 @@ finish() { printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; [[ "$F
 TEST_ROOT="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 PROGRAMS=(bin/safe bin/safe-audit bin/safe-run)
-ALL_CODE=(bin/safe bin/safe-audit bin/safe-run lib/gate-lib.sh)
+SCRIPTS=(install.sh uninstall.sh)   # the installer and the uninstaller run under the system directories too
+ALL_CODE=(bin/safe bin/safe-audit bin/safe-run lib/gate-lib.sh install.sh uninstall.sh)
 
 # ---- 1. the lint --------------------------------------------------------------------------------------------------------------------------------
 # lint_path_first <file>: the line of `PATH="$SAFE_SYSTEM_PATH"` must come before the first line that runs anything (a command substitution, a backtick, a pipe to a tool)
@@ -36,7 +37,7 @@ lint_path_first() {
   first="$(grep -nE '\$\(|`' "$1" | grep -vE '^[0-9]+:[[:space:]]*#' | head -n1 | cut -d: -f1)"
   [[ -n "$assign" && -n "$first" ]] && (( assign < first ))
 }
-for f in "${PROGRAMS[@]}"; do
+for f in "${PROGRAMS[@]}" "${SCRIPTS[@]}"; do
   if lint_path_first "$ROOT/$f"; then pass "lint: $f assigns its own PATH before its first external command"; else fail "lint: $f does not assign PATH before its first command"; fi
   mutant="$TEST_ROOT/pathfirst-$(basename "$f")"
   { sed -n '1,2p' "$ROOT/$f"; printf 'x="$(readlink -f "$0")"\n'; sed -n '3,$p' "$ROOT/$f"; } > "$mutant"
@@ -60,7 +61,7 @@ done
 # the block), in text sent to a remote or login shell (a script, a ssh string, a jq program), or in a comment
 lint_path_reads() {
   grep -nE '\$\{?PATH\b' "$1" | grep -vE '^[0-9]+:[[:space:]]*#' \
-    | grep -vE 'SAFE_CALLER_PATH|DETECT_EXTRA|ssh_batch|run_machine_capture|PATH="\$scanner_dir:\$PATH"|repair: PATH=' || true
+    | grep -vE 'SAFE_CALLER_PATH|DETECT_EXTRA|ssh_batch|run_machine_capture|PATH="\$scanner_dir:\$PATH"|repair: PATH=|__dirs <<< "\$PATH"' || true
 }
 for f in "${ALL_CODE[@]}"; do
   out="$(lint_path_reads "$ROOT/$f")"
@@ -71,6 +72,9 @@ for f in "${ALL_CODE[@]}"; do
 done
 
 # the constants: SAFE_SYSTEM_PATH is assigned once per program, to the two system directories; the floor is assigned once
+for f in "${SCRIPTS[@]}"; do
+  if [[ "$(grep -c '^SAFE_SYSTEM_PATH=/usr/bin:/bin$' "$ROOT/$f")" == 1 ]]; then pass "lint: $f holds the system PATH once"; else fail "lint: $f constants"; fi
+done
 for f in "${PROGRAMS[@]}"; do
   if [[ "$(grep -c '^SAFE_SYSTEM_PATH=/usr/bin:/bin$' "$ROOT/$f")" == 1 && "$(grep -c '^SAFE_DEADLINE_FLOOR=5$' "$ROOT/$f")" == 1 ]]; then pass "lint: $f holds the system PATH and the deadline floor once each"; else fail "lint: $f constants"; fi
 done
@@ -164,6 +168,35 @@ jq -e '[.tools.tools[] | has("name") and has("class") and has("path") and has("p
 jq -e --arg deny "$TEST_ROOT/netdeny/" '[.tools.tools[] | select(.class == "plain" and .present) | .path | startswith("/usr/bin/") or startswith("/bin/") or startswith($deny)] | all' <<<"$doc" >/dev/null && pass "doctor --json: every plain tool resolved in the system directories (or the suite's own refusing curl), the shims first on PATH notwithstanding" || fail "doctor --json: a plain tool resolved elsewhere"
 jq -e '[.tools.tools[] | select(.name == "npm")][0] | .class == "delegate" and (.path | endswith("/stubs/npm"))' <<<"$doc" >/dev/null && pass "doctor --json: npm (a delegate) resolved on the caller's PATH, past the gate wrapper" || fail "doctor --json: npm: $(jq -c '[.tools.tools[] | select(.name == "npm")][0]' <<<"$doc")"
 jq -e '.tools.looked_up_on_caller_path | index("node") and index("npm") and (index("podman") | not) and (index("curl") | not)' <<<"$doc" >/dev/null && pass "doctor --json: what is looked up on the caller's PATH is the delegates and node" || fail "doctor --json: looked_up_on_caller_path"
+
+# the installer and the uninstaller run under the system directories: a recording shim for every plain tool first on the PATH of the session that runs them. None ran, and the
+# installed files are those of an install without the shims (the installation above), byte for byte but for the path of the home they were written into and the one PATH line
+# this suite rewrote in the installation above (the refusing curl).
+INST_B="$TEST_ROOT/inst-shimmed"; mkdir -p "$INST_B"; : > "$MARK/ran"
+if ( cd "$ROOT" && env -i HOME="$INST_B" PATH="$SHIMS:$GO_DIR:/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/install-shimmed.log" 2>&1; then
+  [[ ! -s "$MARK/ran" ]] && pass "install.sh with a recording shim for every plain tool first on its PATH: none ran" || fail "install.sh: shims ran: $(sort -u "$MARK/ran" | paste -sd' ')"
+  same=1
+  while IFS= read -r rel; do
+    [[ -f "$INST_B/.local/bin/$rel" ]] || { same=0; printf 'missing in the shimmed install: %s\n' "$rel" >&2; continue; }
+    if [[ "$rel" == safe-core ]]; then cmp -s "$INST/.local/bin/$rel" "$INST_B/.local/bin/$rel" || { same=0; printf 'differs: %s\n' "$rel" >&2; }
+    else cmp -s <(sed "s#$INST#@HOME@#g; s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=@#" "$INST/.local/bin/$rel") <(sed "s#$INST_B#@HOME@#g; s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=@#" "$INST_B/.local/bin/$rel") || { same=0; printf 'differs: %s\n' "$rel" >&2; }; fi
+  done < <(cd "$INST/.local/bin" && for w in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise safe safe-run safe-audit safe-core safe-gate-lib.sh safe-tools.list safe-agent-contract.json safe-scanner.mjs; do [[ -f "$w" ]] && printf '%s\n' "$w"; done | sort -u)
+  (( same )) && pass "the files the shimmed install wrote are byte for byte those of the install without shims (the home path apart)" || fail "the shimmed install differs from the plain one"
+else
+  tail -n 8 "$TEST_ROOT/install-shimmed.log" >&2; fail "install.sh did not run with the shims first on its PATH"
+fi
+: > "$MARK/ran"
+if ( cd "$ROOT" && env -i HOME="$INST_B" PATH="$SHIMS:/usr/bin:/bin" bash uninstall.sh ) >"$TEST_ROOT/uninstall-shimmed.log" 2>&1; then
+  [[ ! -s "$MARK/ran" ]] && pass "uninstall.sh with a recording shim for every plain tool first on its PATH: none ran" || fail "uninstall.sh: shims ran: $(sort -u "$MARK/ran" | paste -sd' ')"
+  [[ ! -e "$INST_B/.local/bin/safe" && ! -e "$INST_B/.local/bin/npm" ]] && pass "and it removed what it installed" || fail "uninstall.sh left the dispatcher or a wrapper"
+else
+  tail -n 8 "$TEST_ROOT/uninstall-shimmed.log" >&2; fail "uninstall.sh did not run with the shims first on its PATH"
+fi
+
+# the uninstaller checks the plain tools it runs against the list before it removes anything
+UNI="$TEST_ROOT/uninstall-copy"; mkdir -p "$UNI/share"; cp "$ROOT/uninstall.sh" "$UNI/"; { cat "$ROOT/share/tools.list"; printf 'nosuch-uninstall-tool\tplain\tnosuch-pkg\tnosuch-pkg-debian\tstart\tevery run\t-\n'; } > "$UNI/share/tools.list"
+rc=0; ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="/usr/bin:/bin" bash "$UNI/uninstall.sh" ) >"$TEST_ROOT/uninstall-refused.log" 2>&1 || rc=$?
+if (( rc != 0 )) && grep -q 'nosuch-uninstall-tool (nosuch-pkg, Debian: nosuch-pkg-debian)' "$TEST_ROOT/uninstall-refused.log" && grep -q 'nothing was removed' "$TEST_ROOT/uninstall-refused.log" && [[ -e "$BIN/safe" ]]; then pass "uninstall.sh: a missing tool of the list is a refusal naming both packages, and nothing is removed"; else fail "uninstall.sh with a missing tool: rc=$rc: $(tail -n 3 "$TEST_ROOT/uninstall-refused.log")"; fi
 
 # SAFE_AUDIT_SCANNER_DIR selected nothing from the environment any more (ticket 1682, B1): a directory of fake scanners (grype, osv-scanner, syft, socket) and fake plain tools
 # (timeout, jq, sed, curl), each recording its run, named by the variable, over a project install, a package install, `safe audit repo-audit` and a run. The result is the same

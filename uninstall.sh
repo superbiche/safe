@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The uninstaller runs under the system directories too (see install.sh): what it removes is decided by safe's own tools, not by a program first on the caller's PATH.
+SAFE_CALLER_PATH="${PATH-}"
+SAFE_SYSTEM_PATH=/usr/bin:/bin
+PATH="$SAFE_SYSTEM_PATH"
+export PATH
+safe_caller_path() { printf '%s' "$SAFE_CALLER_PATH"; }
+
 BIN_DIR="${SAFE_BIN_DIR:-$HOME/.local/bin}"
 CONFIG_BASE="${SAFE_CONFIG_DIR:-$HOME/.config/safe}"
 DATA_BASE="${SAFE_DATA_DIR:-$HOME/.local/share/safe}"
@@ -10,6 +17,21 @@ LEGACY_SAFE_RUN_CONFIG_DIR="${SAFE_RUN_CONFIG_DIR:-$HOME/.config/safe-run}"
 LEGACY_SAFE_AUDIT_CONFIG_DIR="${SAFE_AUDIT_CONFIG_DIR:-$HOME/.config/safe-audit}"
 LEGACY_SAFE_RUN_DATA_DIR="${SAFE_RUN_DATA_DIR:-$HOME/.local/share/safe-run}"
 LEGACY_SAFE_AUDIT_DATA_DIR="${SAFE_AUDIT_DATA_DIR:-$HOME/.local/share/safe-audit}"
+
+# Every plain tool the uninstaller runs is a row of the tools list (share/tools.list beside this script, or the installed copy), checked with builtins BEFORE anything is removed:
+# a half-removed installation is worse than a refusal.
+_uninstall_list=""
+for _c in "${BASH_SOURCE[0]%/*}/share/tools.list" "$BIN_DIR/safe-tools.list"; do [[ -r "$_c" ]] && { _uninstall_list="$_c"; break; }; done
+if [[ -n "$_uninstall_list" ]]; then
+  _missing=""
+  while IFS=$'\t' read -r _t _class _pkg _pkgdeb _when _by _rep; do
+    [[ "$_class" == plain && "$_when" == start ]] || continue
+    [[ -x "/usr/bin/$_t" && ! -d "/usr/bin/$_t" ]] || [[ -x "/bin/$_t" && ! -d "/bin/$_t" ]] || _missing+=" $_t ($_pkg${_pkgdeb:+, Debian: $_pkgdeb});"
+  done < "$_uninstall_list"
+  [[ -z "$_missing" ]] || { printf 'uninstall: missing system tools (safe looks for them only in /usr/bin and /bin):%s install the packages, then rerun; nothing was removed\n' "$_missing" >&2; exit 1; }
+  unset _missing _t _class _pkg _pkgdeb _when _by _rep
+fi
+unset _uninstall_list _c
 REMOVE_CONFIG=0
 REMOVE_SOURCE=0
 
@@ -131,7 +153,7 @@ resolve_real_mise() {
   local dir candidate
   local -a dirs=()
 
-  IFS=':' read -r -a dirs <<< "${PATH}"
+  IFS=':' read -r -a dirs <<< "$(safe_caller_path)"
   for dir in "${dirs[@]}"; do
     [[ -n "$dir" ]] || dir="."
     candidate="${dir}/mise"

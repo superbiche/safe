@@ -81,6 +81,11 @@ never loaded this library.
 
 ## The tools
 
+`install.sh` and `uninstall.sh` run under `/usr/bin:/bin` like the programs: the plain tools they use (`tail`, `install`, `chmod`, `mv`, `jq`, `sed`, ...) are rows of the same list, so a program of that name first on the `PATH` of the session that runs them
+decides nothing of what they write. The caller's `PATH` is read in one function, for the one thing that is the caller's own: the Go toolchain (the first `go` on it that is not safe's own wrapper, run with that
+`PATH` so that it finds its compiler and helpers, or its version manager). A machine whose Go is behind a version manager's shim sees no change. The installer is started as `bash install.sh` by whoever runs it, so its own interpreter is that
+session's `bash`: `BASH_ENV`, an exported function or `SHELLOPTS` act before and during it (`bash -p install.sh` is not affected; the release updater starts it that way, under an emptied environment).
+
 `share/tools.list` is installed beside the dispatcher as `~/.local/bin/safe-tools.list`. Before it installs anything, `install.sh` checks the plain
 tools of the list in `/usr/bin` and `/bin`: one the gate cannot start without (a `start` row) is a refusal, naming the tool and its packages (Fedora and Debian), and nothing is installed;
 one a feature needs (`podman`, `gpg`, `systemctl`, `ps`, `ssh` ...) is a warning that names the feature, which refuses with the same line when it is used. The programs look for those tools only in the two directories; see

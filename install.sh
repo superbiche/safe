@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The installer runs under the system directories, like the three programs (ticket 1682, B1): a `tail`, an `install` or a `jq` first on the PATH of the session that runs it must not
+# decide the text of the gate it writes. The caller's PATH is kept aside and read in ONE function, for the one thing that is the caller's own here: the Go toolchain.
+SAFE_CALLER_PATH="${PATH-}"
+SAFE_SYSTEM_PATH=/usr/bin:/bin
+PATH="$SAFE_SYSTEM_PATH"
+export PATH
+safe_caller_path() { printf '%s' "$SAFE_CALLER_PATH"; }
+
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="${SAFE_BIN_DIR:-$HOME/.local/bin}"
 CONFIG_BASE="${SAFE_CONFIG_DIR:-$HOME/.config/safe}"
@@ -111,7 +119,7 @@ resolve_real_go() {
   local dir candidate
   local -a dirs=()
 
-  IFS=':' read -r -a dirs <<< "${PATH}"
+  IFS=':' read -r -a dirs <<< "$(safe_caller_path)"
   for dir in "${dirs[@]}"; do
     [[ -n "$dir" ]] || dir="."
     candidate="${dir}/go"
@@ -1042,9 +1050,11 @@ render_scanner_adapter "$REPO_DIR/share/scanner.mjs" "$BIN_DIR/safe-scanner.mjs"
 install_agent_skills
 (( DO_AGENT_SKILLS )) && link_agent_skills
 safe_core_build="$(mktemp "${TMPDIR:-/tmp}/safe-core.XXXXXX" 2>/dev/null)" || die "cannot allocate safe-core build output"
+safe_core_version="$(tr -d '[:space:]' < "$REPO_DIR/VERSION")"
+# the toolchain runs with the PATH the caller had: it finds its own compiler and helpers there (a version manager's shim needs its manager)
 if ! (
   cd "$REPO_DIR"
-  "$GO_BIN" build -trimpath -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" \
+  PATH="$(safe_caller_path)" "$GO_BIN" build -trimpath -ldflags "-X main.version=$safe_core_version" \
     -o "$safe_core_build" ./cmd/safe-core
 ); then
   rm -f -- "$safe_core_build"
