@@ -61,6 +61,9 @@ through two steps in this order:
    `~/go/bin`, `~/.cargo/bin`, `~/.local/share/mise/shims` — for a scanner
    installed since the last detection. They are the OPERATOR's own (the passwd entry of the user the program runs as, never `HOME`).
 
+A scanner is started with the probe directories first, the system directories next and the caller's PATH last (it may need the project's own toolchain, which may be nowhere else); a package manager the audit runs
+keeps the caller's PATH first.
+
 No directory comes from the environment: `SAFE_AUDIT_SCANNER_DIR`, which used to be looked in first (and put on the PATH of a command, and handed to the remote copy of a
 scan), is not read by any program: a directory a caller names selected the scanner of a scan. The remote copy is handed its scanner directory as an argument of its
 invocation. A test names its own directory in the layout it owns.

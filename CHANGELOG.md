@@ -33,6 +33,9 @@
 - Auditor: no value is put unquoted into text that a shell reads (ticket 1682, B1). `safe audit ioc` took its search root from `SAFE_AUDIT_IOC_ROOT` (then `SAFE_AUDIT_REMOTE_ROOT`) and put it unquoted into the command
   strings it hands to a shell: `SAFE_AUDIT_IOC_ROOT='<dir>; <command>; #'` ran the command (on `main` too). The root is a quoted word now, like every other value of those strings (the IOC values, the scanner
   paths, the remote paths); with no root named it is still the home of the user the shell runs as.
+- Auditor: a scanner (osv-scanner, syft, grype, govulncheck, cargo-audit, pip-audit) is started with the probe directories first, the system directories next and the caller's `PATH` last (ticket 1682, B1). It
+  was started with the caller's first, so that a scanner that is a version manager's shim resolved, through safe's own mise wrapper, to the first `mise` on the caller's `PATH`, and `pip-audit` ran under it.
+  A package manager and a project's own tool keep the caller's `PATH` first.
 - Installer: `install.sh` and `uninstall.sh` run under `/usr/bin:/bin` like the three programs (ticket 1682, B1). A `tail`, an `install` or a `jq` first on the `PATH` of the session that ran them could decide the text of the
   gate they wrote. The plain tools they run are rows of `share/tools.list` (`ln`, `touch`, `install` and `env` become `start` rows), `uninstall.sh` checks them before it removes anything, and the caller's `PATH` is read only
   to find the Go toolchain, which runs with it. Nothing changes for a machine whose Go is behind a version manager's shim.

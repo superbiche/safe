@@ -859,7 +859,15 @@ safe_tool_exec() {
     printf 'safe: %s: command not found (looked up per its class in the tools list: %s)\n' "$name" "$(safe_tool_class "$name")" >&2
     return 127
   fi
-  PATH="$(safe_caller_path):$(tool_probe_path):$SAFE_SYSTEM_PATH" "$path" "$@"
+  # The PATH the tool runs with. A scanner (the probed class) is safe's own: a version manager's shim resolves, through safe's mise wrapper, to the first `mise` on this PATH, so a `mise` of the
+  # caller's must not be first. The probe directories, then the system ones, then the caller's PATH LAST (a scanner may need the project's own toolchain, which may be nowhere else). A delegate
+  # or a project's own tool (npm, composer, cargo ...) is the caller's: the caller's PATH first.
+  local child_path
+  case "$(safe_tool_class "$name")" in
+    probed) child_path="$(tool_probe_path):$SAFE_SYSTEM_PATH:$(safe_caller_path)" ;;
+    *) child_path="$(safe_caller_path):$(tool_probe_path):$SAFE_SYSTEM_PATH" ;;
+  esac
+  PATH="$child_path" "$path" "$@"
 }
 npm() { safe_tool_exec npm "$@"; }
 composer() { safe_tool_exec composer "$@"; }
