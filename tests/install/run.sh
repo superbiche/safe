@@ -1739,7 +1739,7 @@ case_doctor_podman_probe_skips_exec_under_no_new_privs() {
     "${HOME_DIR}" > "${bindir}/podman"
   chmod +x "${bindir}/podman"
   local doctor_out
-  doctor_out="$(setpriv --no-new-privs env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" \
+  doctor_out="$(setpriv --no-new-privs env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
     bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
   jq -e '.dependencies.sandbox.podman.present == true
     and .dependencies.sandbox.podman.probed == false
@@ -1754,7 +1754,7 @@ case_doctor_podman_probe_skips_exec_under_no_new_privs() {
   # "sandbox: ready" from a process that cannot exec podman misleads
   # (review PR#62 F1) — and must not list podman as missing.
   local doctor_human
-  doctor_human="$(setpriv --no-new-privs env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" \
+  doctor_human="$(setpriv --no-new-privs env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
     bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor 2>/dev/null)"
   grep -Fq 'podman present but unprobed' <<<"${doctor_human}" \
     || { printf '%s\n' "${doctor_human}" >&2; fail "$FUNCNAME"; return; }
@@ -1763,7 +1763,7 @@ case_doctor_podman_probe_skips_exec_under_no_new_privs() {
   [[ ! -e "${HOME_DIR}/podman-invocations.log" ]] || { printf '%s\n' "$doctor_out" "$doctor_human" >&2; fail "$FUNCNAME"; return; }
   # NoNewPrivs is inherited and cannot be cleared by omitting setpriv.
   # Check the real caller state; both decisions also have fixture coverage below.
-  doctor_out="$(env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" \
+  doctor_out="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
     bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
   if grep -q '^NoNewPrivs:[[:space:]]*1' /proc/self/status 2>/dev/null; then
     jq -e '.dependencies.sandbox.podman.probed == false' <<<"${doctor_out}" >/dev/null \
@@ -1802,9 +1802,9 @@ STUB
   for nnp in 0 1; do
     printf 'NoNewPrivs:\t%s\n' "$nnp" > "${HOME_DIR}/status-fixture"
     rm -f "${HOME_DIR}/nnp-queries.log" "${HOME_DIR}/podman-invocations.log"
-    doctor_out="$(env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" SAFE_TEST_REAL_GREP="$real_grep" \
+    doctor_out="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" SAFE_TEST_REAL_GREP="$real_grep" \
       bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
-    doctor_human="$(env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" SAFE_TEST_REAL_GREP="$real_grep" \
+    doctor_human="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" SAFE_TEST_REAL_GREP="$real_grep" \
       bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor 2>/dev/null)"
     [[ "$(cat "${HOME_DIR}/nnp-queries.log")" == $'query\nquery' ]] \
       || { printf '%s\n' "$doctor_out" "$doctor_human" >&2; fail "$FUNCNAME (fixture $nnp not consumed)"; return; }
@@ -1906,7 +1906,7 @@ case_doctor_ecosystem_auditors_are_advisory_not_prereq() {
   printf '#!/usr/bin/env bash\nprintf "govulncheck v1.0.0\\n"\n' > "${bindir}/govulncheck"
   chmod +x "${bindir}/govulncheck"
   local doctor_out
-  doctor_out="$(env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" \
+  doctor_out="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
     bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --probe-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
   jq -e '.features.ecosystem_auditors.govulncheck.present == true
     and (.features.ecosystem_auditors | has("pip_audit"))
@@ -1914,7 +1914,7 @@ case_doctor_ecosystem_auditors_are_advisory_not_prereq() {
     and (.features.ecosystem_auditors | has("composer"))' \
     <<<"${doctor_out}" >/dev/null || { printf '%s\n' "${doctor_out}" >&2; fail "$FUNCNAME"; return; }
   local doctor_human
-  doctor_human="$(env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" \
+  doctor_human="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
     bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --probe-dir "${bindir}")/safe" doctor 2>/dev/null)"
   grep -Fq 'ecosystem auditors' <<<"${doctor_human}" \
     || { printf '%s\n' "${doctor_human}" >&2; fail "$FUNCNAME"; return; }
@@ -1933,13 +1933,13 @@ case_doctor_ecosystem_auditors_are_advisory_not_prereq() {
   local emptybin="${HOME_DIR}/eco-empty-bin"
   mkdir -p "${emptybin}"
   local doctor_absent_json doctor_absent_human
-  doctor_absent_json="$(env HOME="${HOME_DIR}" PATH="${emptybin}:/usr/bin:/bin" \
-    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --probe-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
+  doctor_absent_json="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${emptybin}:/usr/bin:/bin" \
+    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout-empty" --tools-dir "${emptybin}")/safe" doctor --json 2>/dev/null)"
   jq -e '.features.ecosystem_auditors.govulncheck.present == false' \
     <<<"${doctor_absent_json}" >/dev/null \
     || { printf '%s\n' "${doctor_absent_json}" >&2; fail "$FUNCNAME (govulncheck should read absent)"; return; }
-  doctor_absent_human="$(env HOME="${HOME_DIR}" PATH="${emptybin}:/usr/bin:/bin" \
-    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --probe-dir "${bindir}")/safe" doctor 2>/dev/null)"
+  doctor_absent_human="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${emptybin}:/usr/bin:/bin" \
+    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout-empty" --tools-dir "${emptybin}")/safe" doctor 2>/dev/null)"
   grep -Eq 'govulncheck \(Go\): +absent' <<<"${doctor_absent_human}" \
     || { printf '%s\n' "${doctor_absent_human}" >&2; fail "$FUNCNAME (absent auditor not rendered as absent)"; return; }
   if sed -n '/missing prerequisites:/,$p' <<<"${doctor_absent_human}" \
@@ -7770,7 +7770,7 @@ EOF
     set -- version
     source "$SAFE_TEST_RUN" >/dev/null
     cd "$CWD_GATE" || exit 1
-    PATH="/nonexistent-first:"
+    SAFE_CALLER_PATH="/nonexistent-first:"
     safe_run_first_path_candidate npm
   ' safe-run)
   [[ "$cwd_candidate" == "./npm" ]] || { fail "$FUNCNAME"; return; }
@@ -16044,6 +16044,9 @@ case_project_lane_acceptances_come_from_the_lanes_store_root_and_a_failed_reader
 
 lane_real_gate() { # the real auditor answers the lane's ordinary audits, for the rest of the case
   export SAFE_AUDIT_REAL_GATE=1 SAFE_AUDIT_REAL_GATE_MOCKBIN="${ROOT_DIR}/tests/lib/socket-mockbin"
+  # the mock curl and the mock socket are the real auditor's: it finds them in its own PATH and probe directories, never on the caller's PATH
+  harness_tools_dir "${SAFE_AUDIT_REAL_GATE_MOCKBIN}" "${CASE_DIR}/real/safe-audit"
+  sed -i "s#^TOOL_PROBE_DIRS=(\$#TOOL_PROBE_DIRS=(\n  \"${SAFE_AUDIT_REAL_GATE_MOCKBIN}\"#" "${CASE_DIR}/real/safe-audit"
 }
 
 lane_config() { # <jq filter on the lane config>
