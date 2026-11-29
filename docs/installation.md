@@ -70,8 +70,9 @@ already-installed wrappers always load the library matching the installed
 `~/.config/safe/gate-lib.sh` writes the library beside the dispatcher (before the new dispatcher), rewrites each of its
 wrappers with the absolute path of the dispatcher instead of the name `safe`, renders the Bun scanner adapter
 (`~/.local/bin/safe-scanner.mjs`, beside the dispatcher) with the absolute path of the installed auditor, installs the agent
-contract beside the dispatcher too (`~/.local/bin/safe-agent-contract.json`), and then removes the three old copies under
-`~/.config/safe` (the library, the adapter and the contract). A
+contract beside the dispatcher too (`~/.local/bin/safe-agent-contract.json`), and, once the new dispatcher is in place, removes the
+three old copies under `~/.config/safe` (the library, the adapter and the contract): until then an earlier dispatcher still serves
+commands, and it finds them only there. A
 command that starts while the old files are still in place is not affected, and a wrapper that has not been rewritten yet
 (it names `safe` through `PATH`) runs the new dispatcher, which finds its library beside itself. Nothing is read from
 `~/.config/safe/gate-lib.sh` any more, so a stale copy there is inert, not authoritative. Wrappers and shells need no restart:

@@ -736,6 +736,32 @@ set -e
 grep -q 'to override' "$tmp/pf-block.err" || fail "BLOCK refusal omits the --force override hint"
 pass "unknown-package BLOCK verdict refuses with exit 104 before sandboxing"
 
+# A2 (ticket 1682): the auditor of the preflight is the sibling of safe-run, whatever the environment names. With SAFE_AUDIT_BIN and SAFE_AUDIT_PATH
+# naming an auditor that answers GO, the preflight still asks the sibling (BLOCK, 104) and the named one never runs. On the release before the
+# ticket an explicit SAFE_AUDIT_BIN won: the package went on to the sandbox.
+cat > "$tmp/env-named-audit" <<SH
+#!/usr/bin/env bash
+printf 'env-named auditor: %s\n' "\$*" >> "$tmp/pf-env-named-ran.log"
+printf '%s' '{"verdict":"GO","warn_causes":[]}'
+exit 0
+SH
+chmod +x "$tmp/env-named-audit"
+set +e
+SAFE_RUN_CONFIG_DIR="$tmp/config-pf-env" SAFE_RUN_DATA_DIR="$tmp/data-pf-env" \
+SAFE_TEST_RUN="$SAFE_RUN" \
+SAFE_AUDIT_BIN="$tmp/env-named-audit" SAFE_AUDIT_PATH="$tmp/env-named-audit" \
+SAFE_AUDIT_PROBE_RC=20 SAFE_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
+SAFE_AUDIT_PROBE_LOG="$tmp/pf-env-probe.log" \
+PREFLIGHT_RAN_LOG="$tmp/pf-env-ran.log" \
+  bash -c "$preflight_fixture" safe-run >"$tmp/pf-env.err" 2>&1
+rc=$?
+set -e
+[[ "$rc" -eq 104 ]] || fail "preflight with an auditor named by the environment expected exit 104 from the sibling, got $rc"
+[[ ! -e "$tmp/pf-env-named-ran.log" ]] || fail "the auditor the environment names ran: $(cat "$tmp/pf-env-named-ran.log")"
+[[ -s "$tmp/pf-env-probe.log" ]] || fail "the sibling auditor was not asked"
+[[ ! -e "$tmp/pf-env-ran.log" ]] || fail "a package the sibling auditor blocks reached the sandbox"
+pass "the preflight asks the auditor beside safe-run, never the one SAFE_AUDIT_BIN or SAFE_AUDIT_PATH names"
+
 # B: --force (operator TTY) overrides the BLOCK into the sandbox, logged.
 set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-pf-force" SAFE_RUN_DATA_DIR="$tmp/data-pf-force" \

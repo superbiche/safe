@@ -173,6 +173,38 @@ PY
 done
 pass "lint: each extra lookup (PATH, HOME, a variable) put in either resolver is seen"
 
+# the adapter starts ONE program, the one the installer rendered into it: none by a bare name (a PATH lookup), also when the copy was never rendered
+# (review round two: a fallback to the name `safe-audit` for an unrendered copy passed this whole suite).
+adapter_spawn_ok() { # <scanner.mjs>
+  local code
+  code="$(sed -E 's#^[[:space:]]*//.*$##' "$1")"
+  [[ "$(grep -cE '\bspawn\(' <<<"$code")" == 1 ]] || return 1
+  grep -qE '\bspawn\(bin,' <<<"$code" || return 1
+  grep -qE '^[[:space:]]*const bin = SAFE_AUDIT_EXE;[[:space:]]*$' <<<"$code" || return 1
+  ! grep -qE "[\"'\`]safe(-audit|-run|-core)?[\"'\`]" <<<"$code"
+}
+if adapter_spawn_ok "$ROOT/share/scanner.mjs"; then pass "lint: the adapter starts one program, the constant the installer renders, and none by a bare name"; else fail "lint: the adapter starts a program other than the constant the installer renders"; fi
+seen=1
+for form in 1 2 3; do
+  mutant="$TEST_ROOT/adapter-spawn-mutant.mjs"
+  python3 - "$ROOT/share/scanner.mjs" "$mutant" "$form" <<'PY2'
+import sys
+s = open(sys.argv[1]).read()
+a = '  const bin = SAFE_AUDIT_EXE;\n'
+b = 'spawn(bin, ["scanner-batch"]'
+assert a in s and b in s
+if sys.argv[3] == '1':
+    s = s.replace(a, '  const bin = SAFE_AUDIT_EXE === "__SAFE_AUDIT_" + "EXE__" ? "safe-audit" : SAFE_AUDIT_EXE;\n', 1)
+elif sys.argv[3] == '2':
+    s = s.replace(b, 'spawn(bin || "safe-audit", ["scanner-batch"]', 1)
+else:
+    s += '\nspawn("safe-audit", ["scanner-batch"]);\n'
+open(sys.argv[2], 'w').write(s)
+PY2
+  if adapter_spawn_ok "$mutant"; then seen=0; printf 'an adapter that starts a program by a bare name (form %s) passes the rule\n' "$form" >&2; fi
+done
+(( seen )) && pass "lint mutation: an adapter that falls back to a bare name, in three forms, is seen" || fail "lint mutation: an adapter that falls back to a bare name is not seen"
+
 # the reset-list rule has its fixture: a gate-state name READ WITH A DEFAULT and absent from the reset list fails the rule
 reset_rule_missing() { # <bin/safe file> <gate-lib file>: the names read with a default that the reset does not hold
   local list name out=""
@@ -203,6 +235,19 @@ MARK="$TEST_ROOT/ran"           # what a planted program leaves behind
 mkdir -p "$STUBS" "$MARK"
 printf '#!/usr/bin/env bash\nprintf "REAL npm %%s\\n" "$*" >> %q\nprintf "%%s\\n" "${AUBE_SECURITY_SCANNER:-UNSET}" > %q\nexit 0\n' "$TEST_ROOT/delegated" "$TEST_ROOT/seen-scanner" > "$STUBS/npm"
 chmod +x "$STUBS/npm"
+# No network in this suite. The auditor of a real installation reaches the registry and the advisory service through curl, and the fixture's name exists
+# on the public registry: without this stub every case below asked both about it. The stub stands before the system curl on the PATH of every gated
+# command and of the adapter's host: the advisory service answers "no advisory" to the one batch question the adapter's host puts, everything else is
+# unreachable, and the blocklist decides without either.
+cat > "$STUBS/curl" <<'CURL'
+#!/usr/bin/env bash
+for a in "$@"; do
+  case "$a" in *api.osv.dev/v1/querybatch*) printf '{"results":[{}]}'; exit 0 ;; esac
+done
+printf 'curl: (7) no network in this suite\n' >&2
+exit 7
+CURL
+chmod +x "$STUBS/curl"
 BASE_PATH="$BIN:$STUBS:/usr/bin:/bin"
 
 # install.sh into the isolated home (isolated: nothing of the real home is read or written)
@@ -257,6 +302,14 @@ done
 refused_and_unplanted "SAFE_GATE_LIB naming a file that defines the gate's entry" "$(gated "SAFE_GATE_LIB=$LIBFILE" -- npm install -g blockme)"
 refused_and_unplanted "SAFE_GATE_LIB set empty" "$(gated SAFE_GATE_LIB= -- npm install -g blockme)"
 refused_and_unplanted "SAFE_GATE_LIB set to /bin/true" "$(gated SAFE_GATE_LIB=/bin/true -- npm install -g blockme)"
+
+# the dispatcher's own install route (`safe install --host`, no wrapper) asks the auditor beside the dispatcher too. On the release before this
+# ticket, SAFE_AUDIT_PATH naming a program that exits 0 installed the blocklisted fixture through it (exit 0, delegated; measured at verification).
+refused_and_unplanted "safe install --host, nothing set (the route's baseline)" "$(gated -- "$BIN/safe" install --host blockme)"
+for name in SAFE_AUDIT_PATH SAFE_AUDIT_BIN SAFE_GATE_AUDIT_BIN; do
+  planted="$(plant "$name-host-route")"
+  refused_and_unplanted "safe install --host with $name set to a planted program" "$(gated "$name=$planted" -- "$BIN/safe" install --host blockme)"
+done
 
 # a directory that holds a gate-lib.sh, named by SAFE_CONFIG_DIR (the installed layout used to look in it)
 mkdir -p "$TEST_ROOT/cfgdir"; cp "$LIBFILE" "$TEST_ROOT/cfgdir/gate-lib.sh"; cp "$LIBFILE" "$TEST_ROOT/cfgdir/safe-gate-lib.sh"
@@ -332,11 +385,11 @@ printf '{"schema_version": 1, "title": "PLANTED CONTRACT"}\n' > "$TEST_ROOT/plan
 cp "$TEST_ROOT/plantedconf/agent-contract.json" "$TEST_ROOT/plantedconf/safe-agent-contract.json"
 cp "$TEST_ROOT/plantedconf/agent-contract.json" "$TEST_ROOT/plantedhome/.config/safe/agent-contract.json"
 cp "$TEST_ROOT/plantedconf/agent-contract.json" "$TEST_ROOT/plantedhome/.config/safe/safe-agent-contract.json"
-NODE_REAL="$(real_tool node 2>/dev/null || real_tool_from_caller node 2>/dev/null || true)"
+NODE_REAL="$(real_node 2>/dev/null || true)"
 host_scan() { # <adapter path>: what the aube host answers for the blocklisted package through that adapter
   [[ -n "$NODE_REAL" ]] || { [[ "${SAFE_TEST_STRICT:-}" == "1" ]] && printf 'NO-NODE-STRICT' || printf 'SKIPPED'; return; }
   printf 'const m = await import(process.argv[2]); console.log(JSON.stringify(await m.scanner.scan({ packages: [{ name: "blockme", version: "1.0.0", requestedRange: "1.0.0" }] })));\n' > "$TEST_ROOT/host.mjs"
-  ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH=/usr/bin:/bin "$NODE_REAL" "$TEST_ROOT/host.mjs" "$1" 2>&1 | head -c 300 )
+  ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$STUBS:/usr/bin:/bin" "$NODE_REAL" "$TEST_ROOT/host.mjs" "$1" 2>&1 | head -c 300 )
 }
 adapter_case() { # <label> <env words...>
   local label="$1" rc seen; shift
@@ -386,6 +439,42 @@ kept=1; for n in gate-lib.sh scanner.mjs agent-contract.json; do [[ "$(cat "$INS
 kept=1; for n in gate-lib.sh scanner.mjs agent-contract.json; do [[ "$(cat "$INST2/.local/bin/$n" 2>/dev/null)" == "another program: $n" ]] || kept=0; done
 gone=1; for n in safe-gate-lib.sh safe-scanner.mjs safe-agent-contract.json; do [[ ! -e "$INST2/.local/bin/$n" ]] || gone=0; done
 (( kept && gone )) && pass "uninstall: another program's files with the short names are left, safe's own three are removed" || fail "uninstall: kept=$kept gone=$gone"
+
+# an upgrade over an installation of an earlier release: the three files it kept under the configuration root are removed only once the new dispatcher
+# is in place. While the core is being built an earlier dispatcher still serves commands, and it finds its adapter and its contract only there (review
+# round two measured the window: for as long as the build lasted an aube install was handed no scanner and `safe explain` found no contract).
+INST3="$TEST_ROOT/inst3"; mkdir -p "$INST3/.config/safe" "$INST3/.local/bin" "$TEST_ROOT/gowrap"
+for n in gate-lib.sh scanner.mjs agent-contract.json; do printf 'an earlier release: %s\n' "$n" > "$INST3/.config/safe/$n"; done
+printf '#!/usr/bin/env bash\n# an earlier dispatcher\nexit 0\n' > "$INST3/.local/bin/safe"; chmod +x "$INST3/.local/bin/safe"
+cat > "$TEST_ROOT/gowrap/go" <<EOF
+#!/usr/bin/env bash
+# the real go, with a look at the installation at the moment the core is built
+if [[ "\${1:-}" == build ]]; then
+  {
+    for n in gate-lib.sh scanner.mjs agent-contract.json; do
+      if [[ -e $(printf '%q' "$INST3/.config/safe")/\$n ]]; then printf '%s present\n' "\$n"; else printf '%s GONE\n' "\$n"; fi
+    done
+    if grep -q 'an earlier dispatcher' $(printf '%q' "$INST3/.local/bin/safe") 2>/dev/null; then printf 'dispatcher earlier\n'; else printf 'dispatcher NEW\n'; fi
+  } > $(printf '%q' "$TEST_ROOT/at-build")
+fi
+exec $(printf '%q' "$(real_tool go)") "\$@"
+EOF
+chmod +x "$TEST_ROOT/gowrap/go"
+if ( cd "$ROOT" && env -i HOME="$INST3" PATH="$TEST_ROOT/gowrap:/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/install3.log" 2>&1; then
+  want=$'gate-lib.sh present\nscanner.mjs present\nagent-contract.json present\ndispatcher earlier'
+  if [[ "$(cat "$TEST_ROOT/at-build" 2>/dev/null)" == "$want" ]]; then
+    pass "upgrade: while the core is built the earlier dispatcher is still in place, and so are its library, adapter and contract under the configuration root"
+  else
+    fail "upgrade: at the moment the core is built: $(tr '\n' ';' < "$TEST_ROOT/at-build" 2>/dev/null)"
+  fi
+  after=1
+  for n in gate-lib.sh scanner.mjs agent-contract.json; do [[ ! -e "$INST3/.config/safe/$n" ]] || after=0; done
+  for n in safe-gate-lib.sh safe-scanner.mjs safe-agent-contract.json; do [[ -f "$INST3/.local/bin/$n" ]] || after=0; done
+  ! grep -q 'an earlier dispatcher' "$INST3/.local/bin/safe" || after=0
+  (( after )) && pass "upgrade: once the new dispatcher is in place the three copies under the configuration root are removed and safe's own are beside it" || fail "upgrade: the layout after the install"
+else
+  fail "upgrade: install.sh over an earlier installation failed: $(tail -n 2 "$TEST_ROOT/install3.log")"
+fi
 
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

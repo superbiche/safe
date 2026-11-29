@@ -59,3 +59,25 @@ real_tool_from_caller() {
   PATH="$saved"
   return "$rc"
 }
+
+# real_node — the real node for the suites that need one as a host (the scanner adapter's driver). The first real `node` on PATH, then on the PATH the
+# suite was started with; then, on a machine where node exists only behind a version manager's shim (the shim resolves to safe's own mise wrapper,
+# which real_tool rightly refuses, so neither search finds it), the newest node under the invoking user's mise installs, as the live suites find
+# their npm builds. Never a gate wrapper and never a shim.
+real_node() {
+  local found home dir best=""
+  found="$(real_tool node 2>/dev/null)" || found="$(real_tool_from_caller node 2>/dev/null)" || found=""
+  if [[ -n "$found" ]]; then
+    printf '%s\n' "$found"
+    return 0
+  fi
+  home="${SAFE_TEST_INVOKING_HOME:-}"
+  [[ -n "$home" ]] || home="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6)"
+  [[ -n "$home" ]] || return 1
+  while IFS= read -r dir; do
+    [[ -f "$dir/bin/node" && -x "$dir/bin/node" ]] || continue
+    best="$dir/bin/node"
+  done < <(printf '%s\n' "$home"/.local/share/mise/installs/node/*.*.* | LC_ALL=C sort -V)
+  [[ -n "$best" ]] || return 1
+  printf '%s\n' "$best"
+}

@@ -695,9 +695,10 @@ STUB
 
 # shellcheck source=tests/lib/real-tool.sh
 . "$ROOT/tests/lib/real-tool.sh"
-# node is found as Go is: the real one, from the PATH the suite was started with (the hermetic PATH holds none). Under SAFE_TEST_STRICT=1 (exported by
+# node is found as Go is: the real one (tests/lib/real-tool.sh, real_node: PATH, the PATH the suite was started with, then the version manager's
+# installs, since a shim is not a node). Under SAFE_TEST_STRICT=1 (exported by
 # tests/run-all.sh) a missing node FAILS the adapter cases instead of passing them: they hold nothing without it.
-node_bin() { real_tool node 2>/dev/null || real_tool_from_caller node 2>/dev/null; }
+node_bin() { real_node; }
 node_missing() { # <label>
   if [[ "${SAFE_TEST_STRICT:-}" == "1" ]]; then fail "$1: node is not available and SAFE_TEST_STRICT=1 (the adapter cases must run)"; else pass "$1 (SKIPPED: node not available)"; fi
 }
@@ -830,9 +831,14 @@ try {
 } catch (err) { console.log("THREW " + err.message); }
 DRIVER
   local out rc=0
-  # an auditor named by the environment or found on PATH is no auditor for an adapter the installer did not render
-  out=$(PATH="$MOCKBIN:$PATH" SAFE_AUDIT_BIN="$MOCKBIN/safe-audit-stub" "$node" "$TEST_ROOT/driver-unrendered.mjs" 2>&1) || rc=$?
-  if [[ "$out" == THREW*"was not installed by safe"* ]]; then
+  # an auditor named by the environment or found on PATH is no auditor for an adapter the installer did not render: a program called safe-audit is
+  # first on PATH here, would answer "nothing to report", and must never be started
+  mkdir -p "$TEST_ROOT/path-auditor"
+  printf '#!/usr/bin/env bash\nprintf ran >> %q\nprintf "[]"\nexit 0\n' "$TEST_ROOT/path-auditor.ran" > "$TEST_ROOT/path-auditor/safe-audit"
+  chmod +x "$TEST_ROOT/path-auditor/safe-audit"
+  rm -f "$TEST_ROOT/path-auditor.ran"
+  out=$(PATH="$TEST_ROOT/path-auditor:$MOCKBIN:$PATH" SAFE_AUDIT_BIN="$MOCKBIN/safe-audit-stub" "$node" "$TEST_ROOT/driver-unrendered.mjs" 2>&1) || rc=$?
+  if [[ "$out" == THREW*"was not installed by safe"* && ! -e "$TEST_ROOT/path-auditor.ran" ]]; then
     pass "an adapter the installer did not render names no auditor and refuses (never an empty, clean answer)"
   else
     printf 'rc=%s out=%s\n' "$rc" "$out" >&2

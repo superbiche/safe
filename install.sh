@@ -681,6 +681,16 @@ cleanup_legacy_install_artifacts() {
     rm -f "$LEGACY_GATE_LIB_TARGET"
     info "removed the gate library the config root held: $LEGACY_GATE_LIB_TARGET (the library is now beside the dispatcher)"
   fi
+  # the agent contract and the scanner adapter earlier releases kept there too. Removed HERE, after the new dispatcher is in place, like the library:
+  # until then an earlier dispatcher still serves commands, and it finds its adapter and its contract only under the config root. Removing them before
+  # the core is built left a window, as long as the build, in which an aube install was handed no scanner and `safe explain` had no contract.
+  local legacy
+  for legacy in "$LEGACY_AGENT_CONTRACT_TARGET" "$LEGACY_SCANNER_ADAPTER_TARGET"; do
+    if [[ -e "$legacy" || -L "$legacy" ]]; then
+      rm -f -- "$legacy"
+      info "removed $legacy (it is now beside the dispatcher)"
+    fi
+  done
   if [[ -e "$LEGACY_COMPLETION_TARGET" ]]; then
     rm -f "$LEGACY_COMPLETION_TARGET"
     had_legacy=1
@@ -995,14 +1005,7 @@ install -m 0644 "$REPO_DIR/docs/contract/agent-contract.json" "$AGENT_CONTRACT_T
 # scanner contract (mise aube via AUBE_SECURITY_SCANNER, bun >= 1.3 via
 # bunfig). The gate injects the env var when this file is present.
 render_scanner_adapter "$REPO_DIR/share/scanner.mjs" "$BIN_DIR/safe-scanner.mjs" "$(cd "$BIN_DIR" && pwd)/safe-audit"
-# earlier releases kept both under the configuration root: nothing reads them there any more
-for _legacy in "$LEGACY_AGENT_CONTRACT_TARGET" "$LEGACY_SCANNER_ADAPTER_TARGET"; do
-  if [[ -e "$_legacy" || -L "$_legacy" ]]; then
-    rm -f -- "$_legacy"
-    info "removed $_legacy (it is now beside the dispatcher)"
-  fi
-done
-unset _legacy
+# (the copies earlier releases kept under the configuration root are removed by cleanup_legacy_install_artifacts, once the new dispatcher is in place)
 install_agent_skills
 (( DO_AGENT_SKILLS )) && link_agent_skills
 safe_core_build="$(mktemp "${TMPDIR:-/tmp}/safe-core.XXXXXX" 2>/dev/null)" || die "cannot allocate safe-core build output"
