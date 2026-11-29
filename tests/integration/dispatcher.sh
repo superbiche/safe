@@ -544,7 +544,7 @@ make_path_shim() {
 }
 
 minimal_path_dir="$doctor_tmp/minimal-path"
-make_path_shim "$minimal_path_dir" bash env jq readlink dirname basename awk ps sleep sort tr
+make_path_shim "$minimal_path_dir" bash env jq readlink dirname basename awk ps sleep sort tr cat touch mkdir
 limited_json="$(
   PATH="$minimal_path_dir" \
   SAFE_CONFIG_DIR="$doctor_tmp/minimal-config" \
