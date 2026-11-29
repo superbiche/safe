@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The gate's own PATH (ticket 1682, B1): the system directories and nothing the caller holds. A program of the caller's PATH (a `timeout`, a `jq`, a
+# `sed` first on it) is not the gate's tool, so the caller's PATH is kept aside in SAFE_CALLER_PATH and read ONLY by the named functions that look for what is
+# the caller's own (a delegate, the project's node): `safe_caller_*`. The dispatcher assigns it from the PATH it was started with and hands it down.
+SAFE_CALLER_PATH="${PATH-}"
+export SAFE_CALLER_PATH
+SAFE_SYSTEM_PATH=/usr/bin:/bin
+PATH="$SAFE_SYSTEM_PATH"
+export PATH
+
 SAFE_VERSION="1.76.0"
 # Exported at the top level, not per-subcommand: safe-audit pins itself to
 # this version, and every route that reaches it — the gate, `safe audit ...`,
@@ -9,6 +18,52 @@ SAFE_VERSION="1.76.0"
 export SAFE_VERSION
 SAFE_SELF="$(readlink -f "$0")"
 SAFE_DIR="$(dirname "$SAFE_SELF")"
+
+# The tools list beside the dispatcher (installed: safe-tools.list; checkout: share/tools.list) names the package of each plain tool. Builtins only: this
+# runs when a tool is missing.
+SAFE_TOOLS_LIST=""
+for _safe_tools_candidate in "$SAFE_DIR/safe-tools.list" "$SAFE_DIR/../share/tools.list"; do
+  [[ -r "$_safe_tools_candidate" ]] && { SAFE_TOOLS_LIST="$_safe_tools_candidate"; break; }
+done
+unset _safe_tools_candidate
+safe_tool_package() {
+  local n c p w
+  [[ -n "$SAFE_TOOLS_LIST" ]] || return 1
+  while IFS=$'\t' read -r n c p w; do
+    [[ "$n" == "$1" && "$c" == plain ]] && { printf '%s' "$p"; return 0; }
+  done < "$SAFE_TOOLS_LIST"
+  return 1
+}
+safe_tool_missing_refuse() {
+  local dirs="${SAFE_SYSTEM_PATH//:/ and }" pkg
+  pkg="$(safe_tool_package "$1")" || pkg="the package that provides it"
+  printf 'safe: BLOCKED — %s is missing: safe looks for its tools only in %s; install %s, then retry; details: safe doctor\n' "$1" "$dirs" "$pkg" >&2
+  [[ "${SAFE_TOOLS_SOFT:-0}" != 1 ]] || return 127
+  exit 100
+}
+# A plain tool that is not in the system directories is a refusal naming the tool, the directories and the package, wherever it is first needed.
+command_not_found_handle() {
+  if [[ -n "$SAFE_TOOLS_LIST" ]] && safe_tool_package "$1" >/dev/null; then safe_tool_missing_refuse "$1"; return $?; fi
+  printf '%s: command not found\n' "$1" >&2
+  return 127
+}
+# The tools every run needs, checked at its start (the list's `start` rows).
+safe_tools_start_check() {
+  local n c p w d found
+  [[ -n "$SAFE_TOOLS_LIST" ]] || return 0
+  while IFS=$'\t' read -r n c p w; do
+    [[ "$c" == plain && "$w" == start ]] || continue
+    found=0
+    for d in ${SAFE_SYSTEM_PATH//:/ }; do [[ -x "$d/$n" && ! -d "$d/$n" ]] && { found=1; break; }; done
+    (( found )) || safe_tool_missing_refuse "$n"
+  done < "$SAFE_TOOLS_LIST"
+  return 0
+}
+# The commands that REPORT on the tools (and the ones that print a version or a help text) run on a machine that lacks some of them: they say so instead of refusing.
+case "${1:-}" in
+  doctor|status|--version|-V|version|explain|help|-h|--help|"") SAFE_TOOLS_SOFT=1 ;;
+  *) safe_tools_start_check ;;
+esac
 # The gate's own state is assigned by the gate (ticket 1682): nothing a caller exported under these names is read, and an inherited value is
 # never a result (an empty auditor path was "no auditor installed, skipping"; an inherited SAFE_REUSE_STAGING was a path removed at exit).
 # Kept: SAFE_INSTALL_TIMEOUT_SECONDS (a documented deadline) and SAFE_GATE_TTY_MIRROR (handed down on purpose to avoid mirroring twice).
@@ -34,6 +89,10 @@ safe_reset_internal_state() {
     SAFE_REUSE_REPORT_DIR SAFE_REUSE_STAGING SAFE_REUSE_TMP_BASELINE SAFE_REUSE_TMP_RECEIPT
 }
 safe_reset_internal_state
+# The caller's PATH has ONE reader per program (ticket 1682, B1); what is the caller's own — a delegate, a wrapper's resolution, the project's node — is looked
+# up through it. tests/contract/gate_tools.sh holds that nothing else reads SAFE_CALLER_PATH.
+safe_caller_path() { printf '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
+safe_caller_command_v() { PATH="$(safe_caller_path)" command -v "$1" 2>/dev/null || true; }
 SAFE_CONFIG_ROOT="${SAFE_CONFIG_DIR:-$HOME/.config/safe}"
 # Trust anchor (#87): host-allow authority lives only in the canonical run
 # store; a redirected SAFE_CONFIG_DIR carries it only under the explicit
@@ -555,7 +614,7 @@ gate_wrapper_state() {
     printf 'missing'
     return 0
   fi
-  resolved="$(command -v "$tool" 2>/dev/null || true)"
+  resolved="$(safe_caller_command_v "$tool")"
   if [[ -z "$resolved" ]]; then
     printf 'not-on-path'
     return 0
@@ -589,7 +648,7 @@ SAFE_RUNNER_LIST=(npx bunx uvx)
 # Prints "<state> <resolved path>".
 runner_gate_state() {
   local runner="$1" resolved canon run_canon mise_canon
-  resolved="$(command -v "$runner" 2>/dev/null || true)"
+  resolved="$(safe_caller_command_v "$runner")"
   if [[ -z "$resolved" || ! -x "$resolved" ]]; then
     printf 'missing'
     return 0
@@ -650,6 +709,16 @@ cmd_status() {
     echo "runners:        DEGRADED (${rhealthy}/${#SAFE_RUNNER_LIST[@]} resolve to the gate) — ${runner_bad[*]}"
     echo "                ungated/missing runners fetch and execute with no audit; fix and re-run install.sh"
   fi
+  local tools_status
+  tools_status="$(SAFE_AUDIT_NO_INIT=1 "$AUDIT_EXE" tools-report --json 2>/dev/null | jq -r '
+    ([.tools[] | select(.class == "plain" and (.present | not)) | .name] | join(" ")) as $miss
+    | ([.tools[] | select(.class == "plain")] | length) as $plain
+    | (.looked_up_on_caller_path | join(" ")) as $caller
+    | (.unrecorded_on_caller_path | join(" ")) as $unrec
+    | (if $miss == "" then "ok (" + ($plain | tostring) + " plain tools in " + .system_path + ")" else "MISSING from " + .system_path + ": " + $miss + " — safe refuses 100 until they are installed" end)
+      + "\n                looked up on the caller'"'"'s PATH: " + $caller
+      + (if $unrec == "" then "" else "\n                on the caller'"'"'s PATH and NOT found by a scan: " + $unrec end)' 2>/dev/null)" || tools_status=""
+  [[ -z "$tools_status" ]] || printf 'tools:          %s\n' "$tools_status"
   release_follow_status_line
 }
 
@@ -716,7 +785,7 @@ safe_vendor_apply_preset() {
   case "$preset" in
     claude|gh|op|uv|codex)
       PRESET_NAME="$preset"
-      PRESET_PATH="$(command -v "$preset" 2>/dev/null || printf '')"
+      PRESET_PATH="$(safe_caller_command_v "$preset")"
       PRESET_VERSION_CMD="--version"
       ;;
     *) die "unknown vendor preset: $preset (known: claude, gh, op, uv, codex)" ;;
@@ -1610,8 +1679,13 @@ doctor_payload_json() {
 
   # Socket wiring: a failing socket score WARN-refuses installs, so the
   # doctor must make the auth/injection chain verifiable in one command.
+  # Every tool of the tools list: its class, what it resolved to, present or not (the machine-setup health check reads this). The Socket CLI is the
+  # one the tool cache and the probe directories name, never one found on the caller's PATH.
+  local tools_json
+  tools_json="$(SAFE_AUDIT_NO_INIT=1 "$AUDIT_EXE" tools-report --json 2>/dev/null)" || tools_json=""
+  jq -e . >/dev/null 2>&1 <<<"$tools_json" || tools_json='{"system_path":null,"tools":[],"looked_up_on_caller_path":[],"unrecorded_on_caller_path":[],"error":"safe audit tools-report failed"}'
   local socket_cmd socket_mapping="$HOME/.config/setup-new-machines/bw-env.d/socket.env"
-  socket_cmd=$(PATH="$HOME/.npm-global/bin:$HOME/.local/bin:$PATH" command -v socket 2>/dev/null || true)
+  socket_cmd="$(jq -r '[.tools[] | select(.name == "socket") | .path // empty][0] // empty' <<<"$tools_json")"
   local socket_cli_present=false socket_token_env_set=false socket_vault_mapping_present=false
   [[ -n "$socket_cmd" ]] && socket_cli_present=true
   [[ -n "${SOCKET_SECURITY_API_TOKEN:-}" ]] && socket_token_env_set=true
@@ -1690,6 +1764,7 @@ doctor_payload_json() {
 
   jq -n \
     --arg version "$SAFE_VERSION" \
+    --argjson tools "$tools_json" \
     --arg config_dir "$base_config" \
     --arg data_dir "$base_data" \
     --argjson safe_path "$paths_safe_json" \
@@ -1748,6 +1823,7 @@ doctor_payload_json() {
     '{
       command: "safe doctor",
       version: $version,
+      tools: $tools,
       paths: {
         safe: $safe_path,
         safe_run: $safe_run_path,
@@ -1856,6 +1932,12 @@ print_doctor_human() {
         "DRIFT — " + (.environment.safe_core.warning // "rerun install.sh")
       end)
     else "MISSING — rerun install.sh" end),
+    "",
+    "tools (plain tools: only " + (.tools.system_path // "?") + "; delegates: the caller'"'"'s PATH; scanners: the tool cache, then the probe directories):",
+    (.tools.tools[] | "  " + (.name + "                    ")[0:18] + (.class + "         ")[0:9] + (if .present then .path else "MISSING (package: " + .package + ")" end)),
+    (if (.tools.unrecorded_on_caller_path | length) > 0
+      then "  on the caller'"'"'s PATH and NOT found by a scan: " + (.tools.unrecorded_on_caller_path | join(" ")) + " — install them where `safe audit setup` looks and run it"
+      else empty end),
     "",
     "dispatch:",
     "  audit version parity: " + (if .dispatch.audit_version_parity.supported then (if .dispatch.audit_version_parity.ok then "ok" else "mismatch" end) else "unavailable" end),
@@ -4205,7 +4287,7 @@ cmd_install() {
   policy_lib="$(gate_lib_path)" || refuse 100 "BLOCKED install — safe gate library missing; rerun install.sh; details: safe explain"
   source "$policy_lib"
 
-  command -v "$manager" >/dev/null 2>&1 || die "safe install --host requires $manager"
+  [[ -n "$(safe_caller_command_v "$manager")" ]] || die "safe install --host requires $manager"
 
   mapfile -t audit_packages < <(safe_install_audit_specs "$manager" "${manager_args[@]}")
 

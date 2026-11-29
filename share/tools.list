@@ -1,0 +1,88 @@
+# safe's tools: the ONE source (ticket 1682, B1). Installed beside the dispatcher as safe-tools.list; read by install.sh (it checks the plain tools before it
+# installs), by the three programs (the missing-tool refusal names the package) and by `safe status` / `safe doctor` (what each tool resolved to).
+#
+# Four columns, tab-separated:  name  class  package  when
+#
+#   class   plain     a program of the system: found in the gate's own PATH (/usr/bin:/bin) and nowhere else. A missing one refuses 100.
+#           delegate  the tool the gate fronts (the package managers): the first non-wrapper on the CALLER's PATH, because the operator's own installation
+#                     of it is what must run. Read only by the named functions that resolve a delegate.
+#           project   what must be the PROJECT's own version: found on the caller's PATH, and the lane follows it beside npm (node).
+#           probed    a scanner or a credential helper: the tool cache (tools.json), then the probe directories; NEVER the caller's PATH, so a
+#                     program placed first on PATH cannot play the part of the check (socket, osv-scanner, ...).
+#   package the package that provides it (the refusal names it)
+#   when    start = checked at the start of every program run and by install.sh;  use = checked where it is used
+#
+jq	plain	jq	start
+timeout	plain	coreutils	start
+sed	plain	sed	start
+grep	plain	grep	start
+awk	plain	gawk	start
+sort	plain	sort	start
+tr	plain	tr	start
+cut	plain	cut	start
+head	plain	head	start
+tail	plain	tail	start
+cat	plain	cat	start
+date	plain	date	start
+mktemp	plain	mktemp	start
+mkdir	plain	mkdir	start
+rm	plain	rm	start
+mv	plain	mv	start
+cp	plain	cp	start
+chmod	plain	chmod	start
+dirname	plain	dirname	start
+basename	plain	basename	start
+readlink	plain	readlink	start
+realpath	plain	realpath	start
+find	plain	findutils	start
+sha256sum	plain	coreutils	start
+ln	plain	ln	use
+touch	plain	touch	use
+install	plain	install	use
+env	plain	env	use
+uniq	plain	uniq	use
+tee	plain	tee	use
+wc	plain	wc	use
+id	plain	id	use
+sleep	plain	sleep	use
+paste	plain	paste	use
+stat	plain	stat	use
+ls	plain	ls	use
+base64	plain	base64	use
+rmdir	plain	rmdir	use
+xargs	plain	findutils	use
+diff	plain	diffutils	use
+cmp	plain	diffutils	use
+tar	plain	tar	use
+curl	plain	curl	use
+git	plain	git	use
+flock	plain	util-linux	use
+ssh	plain	openssh-clients (Debian: openssh-client)	use
+scp	plain	openssh-clients (Debian: openssh-client)	use
+ps	plain	procps-ng (Debian: procps)	use
+hostname	plain	hostname	use
+python3	plain	python3	use
+podman	plain	podman	use
+gpg	plain	gnupg2 (Debian: gnupg)	use
+systemctl	plain	systemd	use
+npm	delegate	npm	use
+pnpm	delegate	pnpm	use
+pnpx	delegate	pnpx	use
+yarn	delegate	yarn	use
+bun	delegate	bun	use
+pip	delegate	pip	use
+pip3	delegate	pip3	use
+uv	delegate	uv	use
+cargo	delegate	cargo	use
+go	delegate	go	use
+composer	delegate	composer	use
+mise	delegate	mise	use
+node	project	node	use
+socket	probed	socket	use
+osv-scanner	probed	osv-scanner	use
+syft	probed	syft	use
+grype	probed	grype	use
+govulncheck	probed	govulncheck	use
+cargo-audit	probed	cargo-audit	use
+pip-audit	probed	pip-audit	use
+bw-env-run	probed	bw-env-run	use

@@ -339,6 +339,16 @@ The tests do not reach this by a variable: `tests/lib/safe-core.sh` (`safe_test_
 the built core beside them, and a fixture is placed by overwriting the file there. `tests/contract/gate_components.sh` is the
 lint and the bypass cases.
 
+## What the programs run under
+
+Each program is started as `#!<system bash> -p` (so `BASH_ENV`, an exported function, `SHELLOPTS` and a `bash` on `PATH` change nothing), and
+assigns its own PATH, `/usr/bin:/bin`, before its first external command. The PATH the caller had is kept in `SAFE_CALLER_PATH` and read by
+one accessor per program; what is the caller's own (a delegate, the project's `node`) is looked up and run through it, everything else is not.
+`share/tools.list` (installed beside the dispatcher) is the one source of what the programs run and of its class: plain tools from the two
+system directories, delegates and `node` from the caller's PATH, scanners from the tool cache and the install directories. The tests reach
+none of this by a variable: `safe_test_layout --tools-dir` / `--probe-dir` / `--system-path` lay out copies whose PATH or probe directories
+are edited, and `tests/contract/gate_tools.sh` is the lint and the bypass cases.
+
 ## Trust Tiers
 
 Packages move through four persistent tiers:

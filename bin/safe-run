@@ -4,6 +4,15 @@
 
 set -euo pipefail
 
+# The gate's own PATH (ticket 1682, B1): the system directories and nothing the caller holds. A program of the caller's PATH (a `timeout`, a `jq`, a
+# `sed` first on it) is not the gate's tool, so the caller's PATH is kept aside in SAFE_CALLER_PATH and read ONLY by the named functions that look for what is
+# the caller's own (a delegate, the project's node): `safe_caller_*`. The dispatcher hands it down; started on its own, the program takes the PATH it was started with.
+SAFE_CALLER_PATH="${SAFE_CALLER_PATH-${PATH-}}"
+export SAFE_CALLER_PATH
+SAFE_SYSTEM_PATH=/usr/bin:/bin
+PATH="$SAFE_SYSTEM_PATH"
+export PATH
+
 SAFE_RUN_VERSION="0.2.0"
 SAFE_RUN_NO_INIT="${SAFE_RUN_NO_INIT:-0}"
 
@@ -30,6 +39,52 @@ SEED_DIR="${SAFE_RUN_SEED_DIR:-}"
 _safe_run_self="$(readlink -f "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" || _safe_run_self=""
 SAFE_RUN_SELF_DIR="${_safe_run_self%/*}"
 unset _safe_run_self
+
+# The tools list beside the dispatcher (installed: safe-tools.list; checkout: share/tools.list) names the package of each plain tool. Builtins only: this
+# runs when a tool is missing.
+SAFE_TOOLS_LIST=""
+for _safe_tools_candidate in "$SAFE_RUN_SELF_DIR/safe-tools.list" "$SAFE_RUN_SELF_DIR/../share/tools.list"; do
+  [[ -r "$_safe_tools_candidate" ]] && { SAFE_TOOLS_LIST="$_safe_tools_candidate"; break; }
+done
+unset _safe_tools_candidate
+safe_tool_package() {
+  local n c p w
+  [[ -n "$SAFE_TOOLS_LIST" ]] || return 1
+  while IFS=$'\t' read -r n c p w; do
+    [[ "$n" == "$1" && "$c" == plain ]] && { printf '%s' "$p"; return 0; }
+  done < "$SAFE_TOOLS_LIST"
+  return 1
+}
+safe_tool_missing_refuse() {
+  local dirs="${SAFE_SYSTEM_PATH//:/ and }" pkg
+  pkg="$(safe_tool_package "$1")" || pkg="the package that provides it"
+  printf 'safe: BLOCKED — %s is missing: safe looks for its tools only in %s; install %s, then retry; details: safe doctor\n' "$1" "$dirs" "$pkg" >&2
+  [[ "${SAFE_TOOLS_SOFT:-0}" != 1 ]] || return 127
+  exit 100
+}
+# A plain tool that is not in the system directories is a refusal naming the tool, the directories and the package, wherever it is first needed.
+command_not_found_handle() {
+  if [[ -n "$SAFE_TOOLS_LIST" ]] && safe_tool_package "$1" >/dev/null; then safe_tool_missing_refuse "$1"; return $?; fi
+  printf '%s: command not found\n' "$1" >&2
+  return 127
+}
+# The tools every run needs, checked at its start (the list's `start` rows).
+safe_tools_start_check() {
+  local n c p w d found
+  [[ -n "$SAFE_TOOLS_LIST" ]] || return 0
+  while IFS=$'\t' read -r n c p w; do
+    [[ "$c" == plain && "$w" == start ]] || continue
+    found=0
+    for d in ${SAFE_SYSTEM_PATH//:/ }; do [[ -x "$d/$n" && ! -d "$d/$n" ]] && { found=1; break; }; done
+    (( found )) || safe_tool_missing_refuse "$n"
+  done < "$SAFE_TOOLS_LIST"
+  return 0
+}
+# The commands that REPORT on the tools (and the ones that print a version or a help text) run on a machine that lacks some of them: they say so instead of refusing.
+case "${1:-}" in
+  status|--version|-V|version|help|-h|--help|"") SAFE_TOOLS_SOFT=1 ;;
+  *) safe_tools_start_check ;;
+esac
 AUDIT_EXE="$SAFE_RUN_SELF_DIR/safe-audit"
 CORE_EXE="$SAFE_RUN_SELF_DIR/safe-core"
 SAFE_AUDIT_DATA_DIR="${SAFE_AUDIT_DATA_DIR:-${SAFE_DATA_DIR:-$HOME/.local/share/safe}/audit}"

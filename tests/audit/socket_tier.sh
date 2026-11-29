@@ -29,9 +29,10 @@ safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 # the working tree beside them.
 . "$ROOT/tests/lib/safe-core.sh"
 safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core" || exit 1
-LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout")"
+mkdir -p "$TEST_ROOT/mockbin"
+MOCKBIN="$TEST_ROOT/mockbin"   # the layout looks for its tools here first (the programs read no PATH of the caller's)
+LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN")"
 SAFE_AUDIT="$LAYOUT/safe-audit"
-MOCKBIN="$TEST_ROOT/mockbin"
 mkdir -p "$MOCKBIN"
 
 cat > "$MOCKBIN/curl" <<'MOCK'

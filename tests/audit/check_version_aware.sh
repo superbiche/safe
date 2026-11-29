@@ -31,11 +31,11 @@ safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 # working tree beside them, and run those.
 . "$ROOT/tests/lib/safe-core.sh"
 safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core" || exit 1
-LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout")"
+mkdir -p "$TEST_ROOT/mockbin"
+MOCKBIN="$TEST_ROOT/mockbin"   # the layout looks for its tools here first (the programs read no PATH of the caller's)
+LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN")"
 SAFE_AUDIT="$LAYOUT/safe-audit"
 
-MOCKBIN="$TEST_ROOT/mockbin"
-mkdir -p "$MOCKBIN"
 
 # --- mock curl ---------------------------------------------------------------
 # Registry requests serve MOCK_REGISTRY_FIXTURE (fail with MOCK_REGISTRY_STATUS).
@@ -2799,8 +2799,8 @@ else
   fail "the retry timeout keeps its diagnosis"
 fi
 
-# F2 (PR7 review): with no timeout binary on PATH the socket call is not
-# started at all — a legible skipped-coverage WARN, never a hang.
+# A missing plain tool is a refusal (ticket 1682, B1): with no timeout in the system directories the auditor does not start (exit 100), naming the tool, the
+# directories and the package; it is no longer a degrade-to-WARN of one call. The call that could not be bounded is never started.
 NOTIMEOUT_BIN="$TEST_ROOT/no-timeout-bin"
 mkdir -p "$NOTIMEOUT_BIN"
 for _b in /usr/bin/* /bin/*; do
@@ -2811,27 +2811,28 @@ rm -f "$NOTIMEOUT_BIN/timeout"
 prepare_case socket-no-timeout-binary
 fixture="$(osv_fixture_empty)"
 nt_start=$SECONDS
+SAFE_AUDIT_SAVED="$SAFE_AUDIT"
+SAFE_AUDIT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-notimeout" --system-path "$MOCKBIN:$NOTIMEOUT_BIN")/safe-audit"
 run_check \
   MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" \
   MOCK_OSV_FIXTURE="$fixture" \
   MOCK_SOCKET_MODE=hang \
-  PATH="$MOCKBIN:$NOTIMEOUT_BIN" \
   -- brace-expansion@2.1.4 --ecosystem npm
+SAFE_AUDIT="$SAFE_AUDIT_SAVED"
 nt_elapsed=$((SECONDS - nt_start))
-if expect_status 10 "no timeout binary degrades to WARN"; then
-  pass "no timeout binary degrades to WARN"
+if expect_status 100 "no timeout binary refuses 100"; then
+  pass "no timeout binary refuses 100"
 fi
 if (( nt_elapsed < 30 )); then
   pass "the unboundable call is never started ($nt_elapsed s)"
 else
   fail "the unboundable call is never started ($nt_elapsed s)"
 fi
-if grep -q 'WARN (socket score skipped: cannot be bounded)' "$OUT_FILE" \
-   && jq -e '.socket.note | test("no timeout binary")' "$(ls "$CASE_CHECKS_DIR"/*.json | head -1)" >/dev/null 2>&1; then
-  pass "the skipped score names its cause"
+if tail -n 1 "$ERR_FILE" | grep -q 'safe: BLOCKED — timeout is missing: safe looks for its tools only in .* install coreutils, then retry'; then
+  pass "the refusal names the tool, the directories and the package"
 else
-  cat "$OUT_FILE" >&2
-  fail "the skipped score names its cause"
+  cat "$ERR_FILE" >&2
+  fail "the refusal names the tool, the directories and the package"
 fi
 
 prepare_case direct-warn-hints

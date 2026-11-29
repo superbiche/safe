@@ -27,6 +27,9 @@ safe_test_setup_isolation || exit 1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SAFE_AUDIT="$ROOT/bin/safe-audit"
+. "$ROOT/tests/lib/safe-core.sh"
+# a copy of safe-audit that looks for its scanners in <dir> first (the programs read no PATH of the caller's)
+scan_layout() { safe_test_layout "$ROOT" "$TEST_ROOT/layout-$(basename "$1")" --probe-dir "$1"; }
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -90,17 +93,29 @@ case_trimmed_path_resolves_through_the_tool_cache() {
   fi
 }
 
-case_caller_path_wins_over_the_tool_cache() {
-  # PATH order is the caller's expressed preference: a mise shim, a test mock
-  # or a project-local build must not be overridden by a cached absolute path.
-  local config_dir="$TEST_ROOT/config-pathwins"
+case_caller_path_never_gives_a_scanner() {
+  # The scanners are never taken from the caller's PATH (ticket 1682, B1): a program a project file or a shell profile placed first on PATH must not play the part
+  # of the check. The tool cache answers first; with nothing cached and nothing in the probe directories, a scanner that is only on the caller's PATH is not found.
+  local config_dir="$TEST_ROOT/config-pathwins" got ok=1
   write_tool_cache "$config_dir" "osv-scanner" "$OFFPATH_BIN/osv-scanner"
-  local got
   got="$(resolve_in "$config_dir" osv-scanner "$ONPATH_BIN:/usr/bin:/bin")"
-  if [[ "$got" == "$ONPATH_BIN/osv-scanner" ]]; then
+  [[ "$got" == "$OFFPATH_BIN/osv-scanner" ]] || { printf 'cache vs PATH: got %s\n' "${got:-<empty>}" >&2; ok=0; }
+  config_dir="$TEST_ROOT/config-onlypath"
+  mkdir -p "$config_dir"; printf '{}\n' > "$config_dir/tools.json"
+  got="$(resolve_in "$config_dir" osv-scanner "$ONPATH_BIN:/usr/bin:/bin")"
+  [[ -z "$got" ]] || { printf 'only on the caller PATH: got %s\n' "$got" >&2; ok=0; }
+  if (( ok )); then pass "$FUNCNAME"; else fail "$FUNCNAME"; fi
+}
+
+case_a_scanner_on_the_caller_path_and_not_recorded_is_named_by_the_report() {
+  # `safe audit tools-report` names it, so that `safe doctor` can say what a scan does not find.
+  local config_dir="$TEST_ROOT/config-report" out
+  mkdir -p "$config_dir"; printf '{}\n' > "$config_dir/tools.json"
+  out="$(PATH="$ONPATH_BIN:/usr/bin:/bin" HOME="$FAKE_HOME" SAFE_AUDIT_CONFIG_DIR="$config_dir" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data" "$SAFE_AUDIT" tools-report --json)"
+  if jq -e '.unrecorded_on_caller_path | index("osv-scanner")' <<<"$out" >/dev/null && jq -e '[.tools[] | select(.name == "osv-scanner" and .present == false)] | length == 1' <<<"$out" >/dev/null; then
     pass "$FUNCNAME"
   else
-    fail "$FUNCNAME (got '${got:-<empty>}')"
+    fail "$FUNCNAME ($out)"
   fi
 }
 
@@ -332,7 +347,7 @@ run_hermetic_scan() {
   ( cd "$project" && HOME="$FAKE_HOME" PATH="$SCAN_MOCKBIN:$PATH" \
       SAFE_AUDIT_CONFIG_DIR="$config_dir" \
       SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data-cache-scan" \
-      "$SAFE_AUDIT" repo-audit . --deps-only --allow-missing-tools ) >/dev/null 2>&1 || true
+      "$(scan_layout "$SCAN_MOCKBIN")/safe-audit" repo-audit . --deps-only --allow-missing-tools ) >/dev/null 2>&1 || true
 }
 
 case_an_unchanged_detection_does_not_rewrite_the_cache() {
@@ -451,7 +466,7 @@ case_an_unreadable_cache_refuses_the_whole_scan() {
   ( cd "$project" && HOME="$FAKE_HOME" PATH="$SCAN_MOCKBIN:$PATH" \
       SAFE_AUDIT_CONFIG_DIR="$config_dir" \
       SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data-unreadable" \
-      "$SAFE_AUDIT" repo-audit . --deps-only --allow-missing-tools ) \
+      "$(scan_layout "$SCAN_MOCKBIN")/safe-audit" repo-audit . --deps-only --allow-missing-tools ) \
     >/dev/null 2>"$errfile" || rc=$?
 
   local err lines
@@ -490,7 +505,7 @@ case_the_shared_sbom_is_replaced_not_rewritten_in_place() {
         SAFE_AUDIT_SCAN_NO_CACHE=1 \
         SAFE_AUDIT_CONFIG_DIR="$config_dir" \
         SAFE_AUDIT_DATA_DIR="$data_dir" \
-        "$SAFE_AUDIT" repo-audit . --deps-only --allow-missing-tools ) >/dev/null 2>&1 || true
+        "$(scan_layout "$SCAN_MOCKBIN")/safe-audit" repo-audit . --deps-only --allow-missing-tools ) >/dev/null 2>&1 || true
   }
 
   scan
@@ -609,7 +624,7 @@ STUB
   ( cd "$project" && TMPDIR="$tmpdir" PATH="$mockbin:$PATH" \
       SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/config-scan" \
       SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data-scan" \
-      "$SAFE_AUDIT" repo-audit . --deps-only --allow-missing-tools ) >/dev/null 2>&1 || true
+      "$(scan_layout "$mockbin")/safe-audit" repo-audit . --deps-only --allow-missing-tools ) >/dev/null 2>&1 || true
 
   local left
   left="$(scratch_count "$tmpdir")"
@@ -621,7 +636,8 @@ STUB
 }
 
 case_trimmed_path_resolves_through_the_tool_cache
-case_caller_path_wins_over_the_tool_cache
+case_caller_path_never_gives_a_scanner
+case_a_scanner_on_the_caller_path_and_not_recorded_is_named_by_the_report
 case_stale_cache_entry_is_not_returned
 case_unknown_tool_resolves_to_nothing
 case_detection_keeps_a_still_valid_cached_path

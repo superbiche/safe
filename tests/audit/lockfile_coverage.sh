@@ -32,6 +32,9 @@ safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 
 MOCKBIN="$TEST_ROOT/bin"
 mkdir -p "$MOCKBIN"
+# a copy of the components that looks for its tools (stub curl, stub scanners) in MOCKBIN: the programs read no PATH of the caller's
+. "$ROOT/tests/lib/safe-core.sh"
+SAFE_AUDIT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN")/safe-audit"
 
 # The stub records every --lockfile it was handed, one call per line, so a
 # test can assert on the ARGUMENTS rather than on the scan's conclusions.

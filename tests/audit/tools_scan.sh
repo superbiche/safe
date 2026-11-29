@@ -25,10 +25,11 @@ safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 . "$ROOT/tests/lib/safe-core.sh"
 safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core" || exit 1
 # the auditor finds its core beside itself and nowhere else: a copy laid out with the built core beside it
-LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout")"
+mkdir -p "$TEST_ROOT/mockbin"
+MOCKBIN="$TEST_ROOT/mockbin"   # the layout looks for its tools here first (the programs read no PATH of the caller's)
+LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN")"
 SAFE_AUDIT="$LAYOUT/safe-audit"
 
-MOCKBIN="$TEST_ROOT/mockbin"
 INSTALL="$TEST_ROOT/installs/aqua-minio-mc/1"
 mkdir -p "$MOCKBIN" "$INSTALL"
 printf '{"artifacts":[{"name":"golang.org/x/crypto"}]}\n' > "$INSTALL/sbom.json"

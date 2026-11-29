@@ -79,6 +79,13 @@ command that starts while the old files are still in place is not affected, and 
 a wrapper is an executable read at each call, and the retired zsh wrapper functions of releases before the PATH wrappers
 never loaded this library.
 
+## The tools
+
+`share/tools.list` is installed beside the dispatcher as `~/.local/bin/safe-tools.list`. Before it installs anything, `install.sh` checks that
+every plain tool of the list is in `/usr/bin` or `/bin` and refuses, naming the tools and their packages, when one is not
+(`nothing was installed`). The programs look for those tools only in the two directories; see
+[configuration](configuration.md#what-the-gate-looks-up-and-where) for the four classes, the missing-tool refusal and the deadlines.
+
 ## The interpreter
 
 `install.sh` writes the first line of `safe`, `safe-run`, `safe-audit` and every wrapper as `#!/usr/bin/bash -p` (or

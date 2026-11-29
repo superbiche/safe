@@ -210,7 +210,7 @@ for tool in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise; do
   fi
 done
 rm -f "$CONFIG_BASE/gate-lib.sh" "$BIN_DIR/safe-gate-lib.sh"
-rm -f "$CONFIG_BASE/agent-contract.json" "$BIN_DIR/safe-agent-contract.json"
+rm -f "$CONFIG_BASE/agent-contract.json" "$BIN_DIR/safe-agent-contract.json" "$BIN_DIR/safe-tools.list"
 # Managed scanner adapter: leaving it behind with safe-audit gone would make
 # any host still configured to load it (bunfig, AUBE_SECURITY_SCANNER) fail
 # closed on every install until the stale module is diagnosed.

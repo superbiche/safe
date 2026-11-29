@@ -61,8 +61,30 @@ project file can name is not looked for, and the wrappers reach the dispatcher b
 `safe` ahead of the real one on `PATH` is not the gate. The state the gate keeps for itself (`SAFE_GATE_*`, `SAFE_REUSE_*`,
 `SAFE_INSTALL_*`) is assigned by the gate; what a process inherited under those names is dropped when the dispatcher starts.
 `tests/contract/gate_components.sh` holds all of it: a lint of the four programs and one case per bypass on a real
-installation. What the environment may still choose — the directories of configuration and stores, the deadlines, the tools
-looked up on `PATH` — is a separate question (ticket 1682, part B).
+installation. What the environment may still choose — the directories of configuration and stores — is a separate question (ticket 1682, part B).
+
+### What the gate looks up, and where
+
+The programs run under a PATH of their own, `/usr/bin:/bin`, and the PATH the caller had is kept aside: it is read by
+one named function per program (`safe_caller_path`) and by nothing else. `share/tools.list` (installed beside the dispatcher as
+`safe-tools.list`) is the one list of the tools safe runs, each with a class:
+
+| class | looked up | tools |
+|---|---|---|
+| `plain` | `/usr/bin` and `/bin` only | `jq`, `timeout`, `sed`, `grep`, `awk`, `curl`, `git`, `flock`, `ssh`, `tar`, `podman`, `python3`, … (the file lists all of them) |
+| `delegate` | the caller's PATH, first non-wrapper | `npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise`: the tool the gate fronts is the operator's own installation of it, and it runs with the PATH the caller had |
+| `project` | the caller's PATH, beside `npm` | `node`: the project's own version |
+| `probed` | the tool cache, then the install directories; never the caller's PATH | `socket`, `osv-scanner`, `syft`, `grype`, `govulncheck`, `cargo-audit`, `pip-audit`, `bw-env-run` |
+
+A plain tool that is missing is a refusal (exit 100) naming the tool, the two directories and the package that provides it, wherever
+it is first needed; `install.sh` checks the list before it installs anything. `safe status` prints one line, `safe doctor` the
+path each tool resolved to and what is still looked up on the caller's PATH, and `safe doctor --json` carries, under `tools`, per
+tool its name, class, resolved path, package and whether it is present. A `podman` or `python3` on the caller's PATH is not used: they
+are plain tools.
+
+Deadlines are accepted from 5 to 99999 seconds (`SAFE_AUDIT_SOCKET_TIMEOUT`, `SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT`,
+`SAFE_INSTALL_TIMEOUT_SECONDS`, `SAFE_RUN_PREFLIGHT_TIMEOUT`, `SAFE_HOST_ALLOW_REVIEW_TIMEOUT`, `SAFE_AUDIT_SSH_CONNECT_TIMEOUT`; the
+scanner adapter's `SAFE_SCANNER_TIMEOUT_MS` in milliseconds): a value outside gives the default and one line on stderr.
 
 ### Trust is anchored to the canonical root
 

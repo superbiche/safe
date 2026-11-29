@@ -854,7 +854,7 @@ SH
 done
 
 mock_bundle="$tmp/mock-scanners.tar.gz"
-PATH="$mockbin:$PATH" \
+SAFE_AUDIT_SCANNER_DIR="$mockbin" \
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-mock-bundle" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-mock-bundle" \
 SAFE_TEST_AUDIT="$SAFE_AUDIT" \
@@ -865,7 +865,7 @@ jq -e '.tools | length == 3 and all(.[]; (.name and .source and (.version | test
 pass "bundle manifest version fields"
 
 health="$tmp/grype-health.json"
-PATH="$mockbin:$PATH" \
+SAFE_AUDIT_SCANNER_DIR="$mockbin" \
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-grype" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-grype" \
 SAFE_TEST_AUDIT="$SAFE_AUDIT" \
@@ -886,7 +886,7 @@ printf 'grype mock\n'
 SH
 chmod +x "$grype_invalid_bin/grype"
 invalid_health="$tmp/grype-invalid-health.json"
-PATH="$grype_invalid_bin:$PATH" \
+SAFE_AUDIT_SCANNER_DIR="$grype_invalid_bin" \
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-grype-invalid" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-grype-invalid" \
 SAFE_TEST_AUDIT="$SAFE_AUDIT" \
@@ -925,7 +925,7 @@ printf 'tool mock\n'
 SH
 done
 chmod +x "$setup_db_bin/grype" "$setup_db_bin/syft" "$setup_db_bin/osv-scanner" "$setup_db_bin/socket"
-PATH="$setup_db_bin:$PATH" \
+SAFE_AUDIT_SCANNER_DIR="$setup_db_bin" \
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-setup-db" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-setup-db" \
 SAFE_TEST_AUDIT="$SAFE_AUDIT" \
@@ -982,7 +982,7 @@ chmod +x "$osv_nonzero_bin/osv-scanner"
 printf '{}\n' > "$tmp/osv-lock.json"
 osv_nonzero_result="$tmp/osv-nonzero.json"
 osv_nonzero_stderr="$(
-  PATH="$osv_nonzero_bin:$PATH" \
+  SAFE_AUDIT_SCANNER_DIR="$osv_nonzero_bin" \
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-osv-nonzero" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-osv-nonzero" \
   SAFE_TEST_AUDIT="$SAFE_AUDIT" \
@@ -1326,7 +1326,7 @@ pass "--machine missing value handling"
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-strategy" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-strategy" \
 SAFE_TEST_AUDIT="$SAFE_AUDIT" \
-PATH="$mockbin:$PATH" \
+SAFE_AUDIT_SCANNER_DIR="$mockbin" \
   bash -c '
     set -- --version
     source "$SAFE_TEST_AUDIT" >/dev/null

@@ -23,9 +23,9 @@ safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 . "$ROOT/tests/lib/safe-core.sh"
 safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core" || exit 1
 # the reader finds its core beside itself and nowhere else: a copy of the components laid out with the built core beside them
-LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout")"
-SAFE_AUDIT="$LAYOUT/safe-audit"
 MOCKBIN="$ROOT/tests/lib/socket-mockbin"
+LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$MOCKBIN")"
+SAFE_AUDIT="$LAYOUT/safe-audit"
 LOCAL_MACHINE=local
 SENTINEL_TOKEN="sentinel-socket-token-7f3a91"
 

@@ -30,7 +30,7 @@ if ! safe_core_test_prepare "$ROOT" "$tmp/safe-core"; then
 fi
 
 # the runner and the auditor are copies laid out beside the built core: each finds its siblings from its own resolved location (ticket 1682)
-LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout")"
+LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin")"
 RUN="$LAYOUT/safe-run"
 AUDIT="$LAYOUT/safe-audit"
 

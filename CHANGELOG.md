@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Gate: the programs run under a PATH of their own, and a program a caller puts first on PATH is no longer one of the tools of the gate (ticket 1682, B1). A `timeout`,
+  `jq`, `sed`, `curl` or `git` placed first on `PATH` by a project file or a shell profile could replace the tool the gate runs (a `timeout` shim bypassed the
+  audit; a `socket` or an `osv-scanner` could answer for the check). Now `safe`, `safe-run` and `safe-audit` assign `PATH=/usr/bin:/bin` before their first external command
+  and keep the caller's PATH aside for what is the caller's own. `share/tools.list` (installed as `~/.local/bin/safe-tools.list`) is the one list: **plain** tools (`jq`, `timeout`,
+  `curl`, `podman`, `python3`, …) come from `/usr/bin` and `/bin` only, and a missing one refuses 100 naming the tool, the two directories and the package (`install.sh` checks the
+  list before it installs); the **package managers** a gate fronts and **node** beside npm are the caller's own and are found on the caller's PATH, and run with it;
+  the **scanners** (`socket`, `osv-scanner`, `syft`, `grype`, `govulncheck`, `cargo-audit`, `pip-audit`) are found in the tool cache, then the install directories, and never on the
+  caller's PATH. A machine whose scanner was found only through the caller's PATH no longer finds it: the scan says it is missing as before, and `safe doctor` / `safe status` name a
+  scanner that is on the caller's PATH and not found by a scan; `safe audit setup` records it where detection looks (the login shell's PATH and the install directories).
+  `safe status` prints the tools line, `safe doctor` the path each tool resolved to, and `safe doctor --json` a `tools` object (name, class, path, package, present) for each tool.
+  Deadlines are accepted from 5 to 99999 seconds; a value outside gives the default and one line on stderr.
 - Gate: safe's programs start under a system bash with `-p`, and the environment cannot change what that is (ticket 1682, B1). Until now a caller could
   switch the audit off through the shell itself: `BASH_ENV` naming a file that defines a function `timeout`, an exported function of that name,
   `SHELLOPTS=noexec` (the gate exited 0 and audited nothing), or a `bash` placed first on `PATH` all changed the gate; `SHELLOPTS=xtrace` printed a

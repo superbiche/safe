@@ -18,6 +18,7 @@ export SAFE_RUN_TRUST_OVERRIDE=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SAFE="$ROOT/bin/safe"
+. "$ROOT/tests/lib/safe-core.sh"
 
 pass() { printf 'ok - %s\n' "$*"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
@@ -549,7 +550,7 @@ limited_json="$(
   SAFE_CONFIG_DIR="$doctor_tmp/minimal-config" \
   SAFE_DATA_DIR="$doctor_tmp/minimal-data" \
   SAFE_ZSH_COMPLETION_DIR="$doctor_tmp/minimal-site-functions" \
-    "$ROOT/bin/safe" doctor --json
+    "$(safe_test_layout "$ROOT" "$doctor_tmp/minimal-layout" --system-path "$minimal_path_dir")/safe" doctor --json
 )"
 jq -e '
   .features.release_review == null

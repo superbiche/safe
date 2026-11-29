@@ -49,7 +49,12 @@ safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core" || exit 1
 # The components are COPIES laid out with the built core beside them (ticket 1682: each finds its siblings from its own resolved location and from
 # nothing else): the real auditor and runner of every case, the library the gate functions are sourced from, and SAFE_DIR for the functions that
 # read their siblings from it (the dispatcher assigns it from its own location; a case that sources the library plays the dispatcher).
-LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout")"
+SOCKET_MOCKBIN="$ROOT/tests/lib/socket-mockbin"
+OSVBIN="$TEST_ROOT/osvbin"
+SCANBIN="$TEST_ROOT/scanbin"
+mkdir -p "$OSVBIN" "$SCANBIN"
+# the components look for their tools (the stub curl, the stub scanners) in these directories: the programs read no PATH of the caller's
+LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$SCANBIN:$OSVBIN:$SOCKET_MOCKBIN" --probe-dir "$SCANBIN")"
 SAFE_AUDIT="$LAYOUT/safe-audit"
 SAFE_RUN="$LAYOUT/safe-run"
 # shellcheck source=tests/lib/lane_shape.sh

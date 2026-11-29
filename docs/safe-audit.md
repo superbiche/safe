@@ -49,19 +49,34 @@ safe audit setup local --bundle ./scanners.tar.gz
 ### How a scanner is resolved
 
 A scanner that does not resolve is reported missing, and a missing scanner
-degrades the verdict to WARN — which looks exactly like a finding. Because
-callers routinely arrive with a PATH that is not the machine's (agents, CI
-steps, Makefile recipes, `bash -c` children), resolution goes through three
-steps in this order:
+degrades the verdict to WARN — which looks exactly like a finding. A scanner is
+**never taken from the caller's PATH**: a program that a project file or a shell
+profile placed first on PATH must not be able to play the part of the check
+(`socket` has never been taken from PATH; the others follow it). Resolution goes
+through two steps in this order:
 
-1. **The caller's PATH.** An explicit PATH is an expressed preference: a mise
-   shim, a project-local build or a test mock must keep winning.
-2. **The machine's tool cache** (`~/.config/safe/audit/tools.json`), which
-   records the absolute path of each scanner found at detection time. This is
-   the step that makes a trimmed PATH survivable.
-3. **The standard install directories** — `~/.local/bin`, `~/.npm-global/bin`,
+1. **The machine's tool cache** (`~/.config/safe/audit/tools.json`), which
+   records the absolute path of each scanner found at detection time.
+2. **The standard install directories** — `~/.local/bin`, `~/.npm-global/bin`,
    `~/go/bin`, `~/.cargo/bin`, `~/.local/share/mise/shims` — for a scanner
    installed since the last detection.
+
+What records a scanner in the cache is detection: `safe audit setup`, and the
+refresh every scan makes. It runs in the operator's login shell, so a scanner
+that the operator's own PATH finds (a distribution package in `/usr/bin`, a mise
+install) is recorded, and the install directories above are probed too. After an
+upgrade, a machine whose scanner was found *only* through the PATH of the caller
+(a trimmed script PATH that nevertheless held it) and is not in the cache or in
+those directories no longer finds it: the scan says so as it always did (the
+scanner is reported missing, the verdict WARN), `safe doctor` and `safe status`
+name a scanner that is on the caller's PATH and not found by a scan, and
+`safe audit setup` records it once it is installed where detection looks.
+The tools that are the caller's own — the package managers a gate fronts, and
+`node` beside `npm` — are still taken from the caller's PATH; every other program
+safe runs (`jq`, `timeout`, `curl`, …) comes from `/usr/bin` and `/bin` only (see
+[configuration](configuration.md#what-the-gate-looks-up-and-where)). `safe audit
+tools-report [--json]` prints, per tool, its class, what it resolved to and
+whether it is present.
 
 Detection (`safe audit setup`, and the automatic refresh) probes the same
 directories, and it never erases a cached path that still resolves to an

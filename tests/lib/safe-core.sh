@@ -45,20 +45,52 @@ safe_core_test_prepare() {
   return 0
 }
 
-# safe_test_layout <repo-root> <dir>
+# safe_test_layout <repo-root> <dir> [--tools-dir <dir>] [--floor <N>]
 # Lays out an installed-shaped copy of safe in <dir>: the dispatcher, safe-run,
-# safe-audit, the gate library beside them (as install.sh writes it) and the
+# safe-audit, the gate library, the agent contract and the tools list beside them (as install.sh writes them) and the
 # core built by safe_core_test_prepare (when it was built). Copies, never
 # links: a component finds its siblings from its own RESOLVED location, so a
 # link would resolve back into the checkout. Prints <dir>.
+#   --tools-dir D  the copies look for their plain tools in D first (D:/usr/bin:/bin): the seam for a stub `curl` or `timeout`, since the programs read
+#                  no PATH of the caller's. A real installation never has it (tests/contract/gate_tools.sh holds /usr/bin:/bin there).
+#   --probe-dir D  safe-audit also looks for its scanners (osv-scanner, syft, grype, socket ...) in D first, after the tool cache: the seam for a stub scanner
+#   --system-path P  the copies' whole PATH is P (a layout that lacks a plain tool: the missing-tool refusal)
+#   --floor N      the copies accept a deadline of N seconds or more instead of the floor of 5 (ticket 1682, B1): for a case that needs a short deadline.
 safe_test_layout() {
-  local root="$1" dir="$2"
+  local root="$1" dir="$2" tools_dir="" floor="" system_path="" probe_dir="" prog
+  shift 2
+  while (( $# )); do
+    case "$1" in
+      --tools-dir) tools_dir="$2"; shift 2 ;;
+      --floor) floor="$2"; shift 2 ;;
+      --probe-dir) probe_dir="$2"; shift 2 ;;
+      --system-path) system_path="$2"; shift 2 ;;
+      *) return 1 ;;
+    esac
+  done
   mkdir -p "$dir" || return 1
   install -m 0755 "$root/bin/safe" "$dir/safe" || return 1
   install -m 0755 "$root/bin/safe-run" "$dir/safe-run" || return 1
   install -m 0755 "$root/bin/safe-audit" "$dir/safe-audit" || return 1
   install -m 0644 "$root/lib/gate-lib.sh" "$dir/safe-gate-lib.sh" || return 1
   install -m 0644 "$root/docs/contract/agent-contract.json" "$dir/safe-agent-contract.json" || return 1
+  install -m 0644 "$root/share/tools.list" "$dir/safe-tools.list" || return 1
+  for prog in safe safe-run safe-audit; do
+    if [[ -n "$tools_dir" ]]; then
+      sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${tools_dir}:/usr/bin:/bin#" "$dir/$prog" || return 1
+      grep -q "^SAFE_SYSTEM_PATH=${tools_dir}:" "$dir/$prog" || return 1
+    fi
+    if [[ -n "$probe_dir" && "$prog" == safe-audit ]]; then
+      sed -i "s#^TOOL_PROBE_DIRS=(\$#TOOL_PROBE_DIRS=(\n  \"${probe_dir}\"#" "$dir/$prog" || return 1
+      grep -qF "  \"${probe_dir}\"" "$dir/$prog" || return 1
+    fi
+    if [[ -n "$system_path" ]]; then
+      sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${system_path}#" "$dir/$prog" || return 1
+    fi
+    if [[ -n "$floor" ]]; then
+      sed -i "s#^SAFE_DEADLINE_FLOOR=5\$#SAFE_DEADLINE_FLOOR=${floor}#" "$dir/$prog" 2>/dev/null || true
+    fi
+  done
   if [[ -n "${SAFE_TEST_CORE:-}" && -x "${SAFE_TEST_CORE}" ]]; then
     install -m 0755 "$SAFE_TEST_CORE" "$dir/safe-core" || return 1
   fi

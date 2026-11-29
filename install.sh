@@ -17,6 +17,7 @@ LEGACY_GATE_LIB_TARGET="$CONFIG_BASE/gate-lib.sh"
 # The agent contract travels with the dispatcher: `safe explain` runs from
 # ~/.local/bin, which has no ../docs, so the single source is installed here.
 AGENT_CONTRACT_TARGET="$BIN_DIR/safe-agent-contract.json"
+TOOLS_LIST_TARGET="$BIN_DIR/safe-tools.list"
 LEGACY_AGENT_CONTRACT_TARGET="$CONFIG_BASE/agent-contract.json"
 LEGACY_SCANNER_ADAPTER_TARGET="$CONFIG_BASE/scanner.mjs"
 # Agent skills travel with the release that implements what they describe:
@@ -289,6 +290,17 @@ for _candidate in /usr/bin/bash /bin/bash; do
 done
 unset _candidate
 [[ -n "$SAFE_BASH" ]] || die "no bash in /usr/bin or /bin: safe starts its programs under a system bash (install the distribution's bash package); nothing was installed"
+
+# The plain tools safe's programs run are looked up only in /usr/bin and /bin (share/tools.list, the one source): a missing one is refused HERE, before anything is
+# installed, naming the tool and the package that provides it.
+[[ -f "$REPO_DIR/share/tools.list" ]] || die "missing tools list source: $REPO_DIR/share/tools.list"
+_missing_tools=""
+while IFS=$'\t' read -r _tool _class _package _when; do
+  [[ "$_class" == plain ]] || continue
+  [[ -x "/usr/bin/$_tool" && ! -d "/usr/bin/$_tool" ]] || [[ -x "/bin/$_tool" && ! -d "/bin/$_tool" ]] || _missing_tools+=" $_tool ($_package);"
+done < "$REPO_DIR/share/tools.list"
+[[ -z "$_missing_tools" ]] || die "missing system tools (safe looks for them only in /usr/bin and /bin):${_missing_tools} install the packages, then rerun; nothing was installed"
+unset _missing_tools _tool _class _package _when
 
 # Install a program of safe's with its first line replaced by the absolute interpreter line (`#!<bash> -p`).
 install_program() {
@@ -1016,6 +1028,7 @@ info "installed gate library at $GATE_LIB_TARGET"
 mkdir -p "$CONFIG_BASE"
 # The agent contract and the scanner adapter sit beside the dispatcher like the library: found from its location, never from the configuration root.
 install -m 0644 "$REPO_DIR/docs/contract/agent-contract.json" "$AGENT_CONTRACT_TARGET"
+install -m 0644 "$REPO_DIR/share/tools.list" "$TOOLS_LIST_TARGET"
 # Bun Security Scanner API adapter: consumed by hosts implementing Bun's
 # scanner contract (mise aube via AUBE_SECURITY_SCANNER, bun >= 1.3 via
 # bunfig). The gate injects the env var when this file is present.
