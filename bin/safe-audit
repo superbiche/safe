@@ -208,7 +208,6 @@ trust_grant_ok() {
 
 DEFAULT_SCAN_ROOT="${SAFE_AUDIT_DEFAULT_SCAN_ROOT:-$HOME}"
 DEFAULT_LOCAL_MACHINE="${SAFE_AUDIT_LOCAL_MACHINE:-local}"
-DEFAULT_REMOTE_ROOT="${SAFE_AUDIT_REMOTE_ROOT:-\$HOME}"
 DEFAULT_CISA_KEV_URL="${SAFE_AUDIT_CISA_KEV_URL:-https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json}"
 GRYPE_DB_MAX_AGE_DAYS="${SAFE_AUDIT_GRYPE_DB_MAX_AGE_DAYS:-7}"
 SSH_CONNECT_TIMEOUT="${SAFE_AUDIT_SSH_CONNECT_TIMEOUT:-10}"
@@ -12252,8 +12251,12 @@ ioc_update_command() {
 
 ioc_machine_scan() {
   local machine="$1" ioc_json="$2" output="$3"
+  # The root goes into command strings that a shell reads: a value is quoted (`printf %q`) whatever its origin, so that a directory holding `;`, `$( )` or a quote is a path and nothing of it runs.
+  # With no root named the word is the remote user's own home, expanded by the shell that reads the string (the default of this command).
   local search_root
-  search_root="${SAFE_AUDIT_IOC_ROOT:-$DEFAULT_REMOTE_ROOT}"
+  if [[ -n "${SAFE_AUDIT_IOC_ROOT:-}" ]]; then search_root="$(printf '%q' "$SAFE_AUDIT_IOC_ROOT")"
+  elif [[ -n "${SAFE_AUDIT_REMOTE_ROOT:-}" ]]; then search_root="$(printf '%q' "$SAFE_AUDIT_REMOTE_ROOT")"
+  else search_root='"$HOME"'; fi
   local package_hits="" file_hits="" string_hits="" process_hits=""
   local item output_chunk
 

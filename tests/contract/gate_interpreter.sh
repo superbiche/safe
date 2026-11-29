@@ -304,6 +304,69 @@ for vec in "login:HOME_NOTE=login" "remote-shell:SSH_CLIENT=x SHLVL=-1"; do
   else fail "detection ($vec side): recorded $rec; planted ran: $(sort -u "$MARK/rc" | paste -sd' '); $(tail -n 3 "$TEST_ROOT/detect.out")"; fi
 done
 
+# ---- 4d. every value a program puts into text that a shell reads is quoted ----------------------------------------------------------------------------
+# The flags `--norc --noprofile -p` stop what a shell reads when it STARTS; they do nothing for what the string holds. The strings: `ioc_machine_scan` (the root, and the IOC values), detection's
+# directory word, the `grype` calls, safe-run's in-container command, each of them (and the remote ones, quoted with the same `printf %q`) with a value that holds ;, $( ), a backtick, quotes
+# and a newline: it is a path, an argument, and nothing of it runs. The marker is a file the hostile text would create.
+STRMARK="$TEST_ROOT/strmark"
+hostile() { # <index>: prints the hostile text, the marker's creation inside
+  case "$1" in
+    0) printf 'a;b' ;;
+    1) printf 'a$(printf X > %s)b' "$STRMARK" ;;
+    2) printf 'a`printf X > %s`b' "$STRMARK" ;;
+    3) printf "a'b\"c" ;;
+    4) printf 'a\nb' ;;
+    5) printf 'scan; printf X > %s; #' "$STRMARK" ;;
+  esac
+}
+SOP="$TEST_ROOT/str-op"; mkdir -p "$SOP" "$TEST_ROOT/str-cfg" "$TEST_ROOT/str-data"
+SL="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-str" --operator-home "$SOP")"
+printf '{"packages":[],"files":["ioc-hit.txt"],"strings":["IOC-NEEDLE"],"processes":[]}\n' > "$TEST_ROOT/str-ioc.json"
+for i in 0 1 2 3 4 5; do
+  root="$TEST_ROOT/str-roots/$(hostile $i)"; mkdir -p "$root"; printf 'IOC-NEEDLE\n' > "$root/ioc-hit.txt"
+  for var in SAFE_AUDIT_IOC_ROOT SAFE_AUDIT_REMOTE_ROOT; do
+    rm -f "$STRMARK"
+    out="$(cd "$TEST_ROOT" && env -i HOME="$INST" PATH=/usr/bin:/bin LANG=C SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/str-cfg" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/str-data" "$var=$root" /usr/bin/bash --norc --noprofile -p "$SL/safe-audit" ioc --list "$TEST_ROOT/str-ioc.json" </dev/null 2>&1 | tail -n 1)"
+    if [[ ! -e "$STRMARK" && -n "$out" && -f "$out" ]] && grep -q 'ioc-hit.txt' "$out"; then pass "ioc scan, $var = hostile directory #$i: it is a path (its file was found) and nothing of it ran"
+    else fail "ioc scan, $var = hostile directory #$i: marker $([[ -e "$STRMARK" ]] && echo CREATED || echo absent); result '${out:0:100}'"; fi
+  done
+done
+# detection: the operator's home (what detection's shell is handed as a quoted word) holds the hostile text; the scanner under it is recorded as a path. (A newline in this path cannot be
+# represented: detection's answer is read line by line, so that path fails closed with nothing run, as part A ruled; it is not one of the cases.)
+for i in 0 1 2 3 5; do
+  rm -f "$STRMARK"; opd="$TEST_ROOT/str-detect/$(hostile $i)"; mkdir -p "$opd/.local/bin"; printf '#!/usr/bin/bash -p\nexit 0\n' > "$opd/.local/bin/osv-scanner"; chmod +x "$opd/.local/bin/osv-scanner"
+  rm -f "$TEST_ROOT/str-cfg/tools.json"
+  ( cd "$TEST_ROOT" && env -i HOME="$opd" PATH=/usr/bin:/bin LANG=C SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/str-cfg" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/str-data" /usr/bin/bash --norc --noprofile -p "$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-str-detect-$i")/safe-audit" setup --machine local </dev/null >/dev/null 2>&1 ) || true
+  if [[ ! -e "$STRMARK" ]] && jq -e --arg p "$opd/.local/bin/osv-scanner" '[.. | strings] | index($p) != null' "$TEST_ROOT/str-cfg/tools.json" >/dev/null 2>&1; then pass "detection, operator's home = hostile directory #$i: the scanner under it is recorded by its path and nothing of the name ran"
+  else fail "detection, hostile directory #$i: marker $([[ -e "$STRMARK" ]] && echo CREATED || echo absent); cache: $(jq -c '[.. | strings]' "$TEST_ROOT/str-cfg/tools.json" 2>/dev/null | head -c 160)"; fi
+done
+# the grype calls (database status, database update): the scanner's own path is quoted
+for i in 0 1 2 3 4 5; do
+  rm -f "$STRMARK" "$TEST_ROOT/str-grype-ran"; gd="$TEST_ROOT/str-grype/$(hostile $i)"; mkdir -p "$gd"
+  printf '#!/usr/bin/bash -p\nprintf "ran\\n" >> %q\nprintf "{\\"status\\":{\\"schemaVersion\\":\\"5\\",\\"built\\":\\"2026-01-01T00:00:00Z\\",\\"valid\\":true}}\\n"\n' "$TEST_ROOT/str-grype-ran" > "$gd/grype"; chmod +x "$gd/grype"
+  SAFE_TEST_AUDIT="$SL/safe-audit" SAFE_TEST_DIR="$gd" SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/str-cfg" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/str-data" HOME="$INST" /usr/bin/bash --norc --noprofile -p -c '
+    set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; TOOL_PROBE_DIRS=("$SAFE_TEST_DIR" "${TOOL_PROBE_DIRS[@]}")
+    grype_db_health_json local "$SAFE_TEST_DIR/health.json"' </dev/null >/dev/null 2>&1 || true
+  if [[ ! -e "$STRMARK" && -s "$TEST_ROOT/str-grype-ran" ]]; then pass "grype db status, scanner directory = hostile directory #$i: the scanner ran by its path and nothing of the name ran"
+  else fail "grype db status, hostile directory #$i: marker $([[ -e "$STRMARK" ]] && echo CREATED || echo absent); scanner ran: $([[ -s "$TEST_ROOT/str-grype-ran" ]] && echo yes || echo no)"; fi
+done
+# safe-run's command for the container's shell: the package, the version and every argument are quoted words
+SPOD="$TEST_ROOT/str-podman"; mkdir -p "$SPOD"
+printf '#!/usr/bin/bash -p\ncase "$1" in image|rm|start) exit 0 ;; create) printf "%%s\\0" "$@" > %q; printf "container1234567890\\n" ;; esac\n' "$TEST_ROOT/str-podman-args" > "$SPOD/podman"; chmod +x "$SPOD/podman"
+SRSL="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-str-run" --tools-dir "$SPOD" --operator-home "$SOP")"
+for i in 0 1 2 3 4 5; do
+  rm -f "$STRMARK" "$TEST_ROOT/str-podman-args"; h="$(hostile $i)"
+  ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH=/usr/bin:/bin SAFE_RUN_CONFIG_DIR="$TEST_ROOT/str-cfg/run" SAFE_RUN_DATA_DIR="$TEST_ROOT/str-data/run" SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/str-cfg" SAFE_TEST_RUN="$SRSL/safe-run" SAFE_TEST_ARG="$h" /usr/bin/bash --norc --noprofile -p -c '
+    set -- version; source "$SAFE_TEST_RUN" >/dev/null; ensure_dirs; RUNNER_KIND=npm; PKG_NAME=podpkg; PKG_VERSION=1.0.0; run_sandbox podpkg 1.0.0 "$SAFE_TEST_ARG" "second arg"' safe-run </dev/null >/dev/null 2>&1 ) || true
+  mapfile -d '' -t pargs < "$TEST_ROOT/str-podman-args" 2>/dev/null || pargs=()
+  in_cmd="${pargs[${#pargs[@]}-1]:-}"
+  mapfile -d '' -t words < <(env -i PATH=/usr/bin:/bin /usr/bin/bash --norc --noprofile -p -c 'eval "arr=($1)"; printf "%s\0" "${arr[@]}"' _ "$in_cmd" 2>/dev/null)
+  got="${words[${#words[@]}-2]:-}"
+  # the marker was not created by evaluating the quoted string, and the words come back as they went in
+  if [[ ! -e "$STRMARK" && -n "$in_cmd" && "$got" == "$h" ]]; then pass "safe-run's in-container command, argument = hostile text #$i: the word comes back as it went in, and nothing ran"
+  else fail "safe-run's in-container command, hostile argument #$i: marker $([[ -e "$STRMARK" ]] && echo CREATED || echo absent); command '${in_cmd:0:120}'"; fi
+done
+
 # the lane's pin hop, white box (the route in needs the project lane with its switch on and a version manager's shim): the library's own function, started under each vector
 printf '#!/usr/bin/bash -p\nprintf "target-ran\\n"\n' > "$TEST_ROOT/target"; chmod +x "$TEST_ROOT/target"
 pin_hop() { # <vector>

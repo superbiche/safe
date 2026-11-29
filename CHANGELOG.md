@@ -30,6 +30,9 @@
   scan's scanner (the variable was looked in first, put on the `PATH` of a remote scan, and handed to the remote copy as a variable): it is read by no program now, and the remote
   copy gets its scanner directory as an argument of its invocation. `safe-run`'s scanner lookup uses the operator's own home (the passwd entry), like the auditor's, and not `HOME`.
   If you exported `SAFE_AUDIT_SCANNER_DIR` to point a scan at a scanner, install it where `safe audit setup` looks instead.
+- Auditor: no value is put unquoted into text that a shell reads (ticket 1682, B1). `safe audit ioc` took its search root from `SAFE_AUDIT_IOC_ROOT` (then `SAFE_AUDIT_REMOTE_ROOT`) and put it unquoted into the command
+  strings it hands to a shell: `SAFE_AUDIT_IOC_ROOT='<dir>; <command>; #'` ran the command (on `main` too). The root is a quoted word now, like every other value of those strings (the IOC values, the scanner
+  paths, the remote paths); with no root named it is still the home of the user the shell runs as.
 - Installer: `install.sh` and `uninstall.sh` run under `/usr/bin:/bin` like the three programs (ticket 1682, B1). A `tail`, an `install` or a `jq` first on the `PATH` of the session that ran them could decide the text of the
   gate they wrote. The plain tools they run are rows of `share/tools.list` (`ln`, `touch`, `install` and `env` become `start` rows), `uninstall.sh` checks them before it removes anything, and the caller's `PATH` is read only
   to find the Go toolchain, which runs with it. Nothing changes for a machine whose Go is behind a version manager's shim.
