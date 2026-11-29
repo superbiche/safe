@@ -341,7 +341,7 @@ lint and the bypass cases.
 
 ## What the programs run under
 
-Each program is started as `#!<system bash> -p` (so `BASH_ENV`, an exported function, `SHELLOPTS` and a `bash` on `PATH` change nothing), and
+Each program is started as `#!<system bash> -p` (so `BASH_ENV`, an exported function, `SHELLOPTS` and a `bash` on `PATH` change nothing); a shell a program starts itself is `"$BASH" --norc --noprofile -p -c`, because `-p` does not stop a `bash -c` that takes bash's remote-shell path (a socket for stdin, or `SSH_CLIENT`) from sourcing `$HOME/.bashrc`, and the auditor's local runner is no login shell; and
 assigns its own PATH, `/usr/bin:/bin`, before its first external command. The PATH the caller had is kept in `SAFE_CALLER_PATH` and read by
 one accessor per program; what is the caller's own (a delegate, the project's `node`) is looked up and run through it, everything else is not.
 `share/tools.list` (installed beside the dispatcher) is the one source of what the programs run and of its class: plain tools from the two
