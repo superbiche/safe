@@ -82,14 +82,14 @@ safe_test_layout() {
       sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${tools_dir}:/usr/bin:/bin#" "$dir/$prog" || return 1
       grep -q "^SAFE_SYSTEM_PATH=${tools_dir}:" "$dir/$prog" || return 1
     fi
-    if [[ -n "$probe_dir" && "$prog" == safe-audit ]]; then
+    if [[ -n "$probe_dir" && ( "$prog" == safe-audit || "$prog" == safe-run ) ]]; then
       sed -i "s#^TOOL_PROBE_DIRS=(\$#TOOL_PROBE_DIRS=(\n  \"${probe_dir}\"#" "$dir/$prog" || return 1
       grep -qF "  \"${probe_dir}\"" "$dir/$prog" || return 1
     fi
     if [[ -n "$system_path" ]]; then
       sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${system_path}#" "$dir/$prog" || return 1
     fi
-    if [[ "$prog" == safe-audit ]]; then
+    if [[ "$prog" == safe-audit || "$prog" == safe-run ]]; then
       # a copy a test owns follows the test's HOME (what every suite sets per case) unless a case names the operator's home
       local home_word='"${HOME:-}"'; [[ -z "$operator_home" ]] || home_word="$operator_home"
       sed -i "s#^SAFE_OPERATOR_HOME=\"\$(safe_operator_home_lookup)\"\$#SAFE_OPERATOR_HOME=${home_word}#" "$dir/$prog" || return 1

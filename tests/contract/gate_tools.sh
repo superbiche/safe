@@ -60,7 +60,7 @@ done
 # the block), in text sent to a remote or login shell (a script, a ssh string, a jq program), or in a comment
 lint_path_reads() {
   grep -nE '\$\{?PATH\b' "$1" | grep -vE '^[0-9]+:[[:space:]]*#' \
-    | grep -vE 'SAFE_CALLER_PATH|DETECT_EXTRA|ssh_batch|run_machine_capture|PATH="\$SAFE_AUDIT_SCANNER_DIR:\$PATH"|repair: PATH=' || true
+    | grep -vE 'SAFE_CALLER_PATH|DETECT_EXTRA|ssh_batch|run_machine_capture|PATH="\$scanner_dir:\$PATH"|repair: PATH=' || true
 }
 for f in "${ALL_CODE[@]}"; do
   out="$(lint_path_reads "$ROOT/$f")"
@@ -164,6 +164,37 @@ jq -e '[.tools.tools[] | has("name") and has("class") and has("path") and has("p
 jq -e --arg deny "$TEST_ROOT/netdeny/" '[.tools.tools[] | select(.class == "plain" and .present) | .path | startswith("/usr/bin/") or startswith("/bin/") or startswith($deny)] | all' <<<"$doc" >/dev/null && pass "doctor --json: every plain tool resolved in the system directories (or the suite's own refusing curl), the shims first on PATH notwithstanding" || fail "doctor --json: a plain tool resolved elsewhere"
 jq -e '[.tools.tools[] | select(.name == "npm")][0] | .class == "delegate" and (.path | endswith("/stubs/npm"))' <<<"$doc" >/dev/null && pass "doctor --json: npm (a delegate) resolved on the caller's PATH, past the gate wrapper" || fail "doctor --json: npm: $(jq -c '[.tools.tools[] | select(.name == "npm")][0]' <<<"$doc")"
 jq -e '.tools.looked_up_on_caller_path | index("node") and index("npm") and (index("podman") | not) and (index("curl") | not)' <<<"$doc" >/dev/null && pass "doctor --json: what is looked up on the caller's PATH is the delegates and node" || fail "doctor --json: looked_up_on_caller_path"
+
+# SAFE_AUDIT_SCANNER_DIR selected nothing from the environment any more (ticket 1682, B1): a directory of fake scanners (grype, osv-scanner, syft, socket) and fake plain tools
+# (timeout, jq, sed, curl), each recording its run, named by the variable, over a project install, a package install, `safe audit repo-audit` and a run. The result is the same
+# as without the variable, and none of them ran.
+ENVDIR="$TEST_ROOT/envdir"; mkdir -p "$ENVDIR" "$TEST_ROOT/scanproj" "$TEST_ROOT/ophome-empty"
+for n in grype osv-scanner syft socket timeout jq sed curl; do printf '#!/usr/bin/bash -p\nprintf "%%s\\n" %q >> %q\nexit 0\n' "$n" "$MARK/envdir" > "$ENVDIR/$n"; chmod +x "$ENVDIR/$n"; done
+printf '{"name":"scan-project","version":"1.0.0","lockfileVersion":3}\n' > "$TEST_ROOT/scanproj/package.json"
+printf '{"name":"scan-project","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"scan-project","version":"1.0.0"}}}\n' > "$TEST_ROOT/scanproj/package-lock.json"
+envdir_case() { # <label> <command...>: the same exit status and the same last stderr line with the variable as without it; nothing in the directory ran
+  local label="$1"; shift; local rc_a rc_b last_a last_b
+  : > "$MARK/envdir"
+  rc_a="$(cd "$TEST_ROOT/scanproj" && gated "$@")"; last_a="$(tail -n 1 "$TEST_ROOT/err")"
+  rc_b="$(cd "$TEST_ROOT/scanproj" && SAFE_AUDIT_SCANNER_DIR="$ENVDIR" gated "$@")"; last_b="$(tail -n 1 "$TEST_ROOT/err")"
+  if [[ "$rc_a" == "$rc_b" && "$last_a" == "$last_b" && ! -s "$MARK/envdir" ]]; then pass "$label: SAFE_AUDIT_SCANNER_DIR changes nothing (exit $rc_b) and no program of the directory ran"
+  else fail "$label: without the variable exit $rc_a, with it $rc_b; ran: $(sort -u "$MARK/envdir" | paste -sd' '); last line was '${last_a:0:90}', is '${last_b:0:90}'"; fi
+}
+gated() { # as above, with the environment of the caller carried through env -i (the variable is part of it)
+  local rc=0
+  : > "$TEST_ROOT/delegated"; : > "$MARK/ran"
+  ( cd "${GATED_CWD:-$TEST_ROOT}" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C TMPDIR="$TEST_ROOT" ${SAFE_AUDIT_SCANNER_DIR:+SAFE_AUDIT_SCANNER_DIR="$SAFE_AUDIT_SCANNER_DIR"} "$@" </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
+  printf '%s' "$rc"
+}
+GATED_CWD="$TEST_ROOT/scanproj"
+# An installed program reads the passwd entry's home for its scanner directories, which on this machine is the operator's real home: the two routes that reach a scan or a detection
+# run on the installed files laid out beside an empty operator's home (safe_test_layout, with the refusing curl), the two that stop at a blocklist run on the installation itself.
+ELAY="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-envdir" --tools-dir "$TEST_ROOT/netdeny" --operator-home "$TEST_ROOT/ophome-empty")"
+envdir_case "a project install (npm install of a project with no dependency)" "$ELAY/safe" gate npm -- install
+envdir_case "a package install (npm install -g of the blocklisted fixture)" npm install -g blockme
+envdir_case "safe audit repo-audit" "$ELAY/safe" audit repo-audit "$TEST_ROOT/scanproj"
+envdir_case "a run (npx of the blocklisted fixture)" "$BIN/npx" blockme
+unset GATED_CWD
 
 # a scanner only on the caller's PATH is not found by a scan and is named
 mkdir -p "$TEST_ROOT/onpath"

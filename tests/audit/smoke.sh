@@ -531,8 +531,8 @@ NESTED_FIXTURE="$nested_fixture" \
 PARITY_SHIM="$parity_shim" \
   bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
     remote_scan_helper_script | \
-      PATH="/usr/bin:/bin" SAFE_AUDIT_SCANNER_DIR="$PARITY_SHIM" SAFE_AUDIT_REMOTE_SBOM_ONLY=1 \
-        bash -s -- "$NESTED_FIXTURE" >/dev/null' || true
+      PATH="/usr/bin:/bin" \
+        bash -s -- "$NESTED_FIXTURE" "$PARITY_SHIM" 1 >/dev/null' || true
 [[ -s "$local_args" ]] || fail "local syft exclude capture is empty; parity check is vacuous"
 if ! cmp -s <(sort -z "$local_args") <(sort -z "$remote_args"); then
   printf 'local and remote syft exclude args diverge:\nlocal:  %s\nremote: %s\n' \
@@ -854,23 +854,23 @@ SH
 done
 
 mock_bundle="$tmp/mock-scanners.tar.gz"
-SAFE_AUDIT_SCANNER_DIR="$mockbin" \
+SAFE_TEST_PROBE_DIR="$mockbin" \
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-mock-bundle" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-mock-bundle" \
 SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 BUNDLE_PATH="$mock_bundle" \
-  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; create_scanner_bundle "$BUNDLE_PATH" >/dev/null'
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; TOOL_PROBE_DIRS=("$SAFE_TEST_PROBE_DIR" "${TOOL_PROBE_DIRS[@]}"); create_scanner_bundle "$BUNDLE_PATH" >/dev/null'
 tar -xzf "$mock_bundle" -C "$tmp" manifest.json
 jq -e '.tools | length == 3 and all(.[]; (.name and .source and (.version | test("mock 1.2.3"))))' "$tmp/manifest.json" >/dev/null || fail "bundle manifest omitted version metadata"
 pass "bundle manifest version fields"
 
 health="$tmp/grype-health.json"
-SAFE_AUDIT_SCANNER_DIR="$mockbin" \
+SAFE_TEST_PROBE_DIR="$mockbin" \
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-grype" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-grype" \
 SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 HEALTH_PATH="$health" \
-  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; grype_db_health_json local "$HEALTH_PATH"'
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; TOOL_PROBE_DIRS=("$SAFE_TEST_PROBE_DIR" "${TOOL_PROBE_DIRS[@]}"); grype_db_health_json local "$HEALTH_PATH"'
 jq -e '.healthy == true and .status == "ok" and .schema_version == "5"' "$health" >/dev/null || fail "grype db health did not parse mocked JSON"
 pass "grype db health json"
 
@@ -886,12 +886,12 @@ printf 'grype mock\n'
 SH
 chmod +x "$grype_invalid_bin/grype"
 invalid_health="$tmp/grype-invalid-health.json"
-SAFE_AUDIT_SCANNER_DIR="$grype_invalid_bin" \
+SAFE_TEST_PROBE_DIR="$grype_invalid_bin" \
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-grype-invalid" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-grype-invalid" \
 SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 HEALTH_PATH="$invalid_health" \
-  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; grype_db_health_json local "$HEALTH_PATH"'
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; TOOL_PROBE_DIRS=("$SAFE_TEST_PROBE_DIR" "${TOOL_PROBE_DIRS[@]}"); grype_db_health_json local "$HEALTH_PATH"'
 jq -e '.healthy == false and .status == "invalid" and .error == "database does not exist" and .exit_code == 1' "$invalid_health" >/dev/null || fail "grype db health discarded nonzero json"
 pass "grype db health nonzero json"
 
@@ -925,11 +925,11 @@ printf 'tool mock\n'
 SH
 done
 chmod +x "$setup_db_bin/grype" "$setup_db_bin/syft" "$setup_db_bin/osv-scanner" "$setup_db_bin/socket"
-SAFE_AUDIT_SCANNER_DIR="$setup_db_bin" \
+SAFE_TEST_PROBE_DIR="$setup_db_bin" \
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-setup-db" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-setup-db" \
 SAFE_TEST_AUDIT="$SAFE_AUDIT" \
-  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; setup_machine local "" 0 0 >/dev/null'
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; TOOL_PROBE_DIRS=("$SAFE_TEST_PROBE_DIR" "${TOOL_PROBE_DIRS[@]}"); setup_machine local "" 0 0 >/dev/null'
 [[ -f "$setup_db_state" ]] || fail "setup did not initialize missing grype DB"
 pass "setup initializes grype db"
 
@@ -982,14 +982,14 @@ chmod +x "$osv_nonzero_bin/osv-scanner"
 printf '{}\n' > "$tmp/osv-lock.json"
 osv_nonzero_result="$tmp/osv-nonzero.json"
 osv_nonzero_stderr="$(
-  SAFE_AUDIT_SCANNER_DIR="$osv_nonzero_bin" \
+  SAFE_TEST_PROBE_DIR="$osv_nonzero_bin" \
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-osv-nonzero" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-osv-nonzero" \
   SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   OSV_ARGS_FILE="$tmp/osv-args.txt" \
   OSV_NONZERO_RESULT="$osv_nonzero_result" \
   OSV_LOCK="$tmp/osv-lock.json" \
-    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; osv_scan_lockfiles local "$OSV_NONZERO_RESULT" "$OSV_LOCK"' 2>&1
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; TOOL_PROBE_DIRS=("$SAFE_TEST_PROBE_DIR" "${TOOL_PROBE_DIRS[@]}"); osv_scan_lockfiles local "$OSV_NONZERO_RESULT" "$OSV_LOCK"' 2>&1
 )"
 if grep -q 'osv-scanner failed' <<<"$osv_nonzero_stderr"; then
   fail "valid OSV JSON with nonzero exit was treated as scanner failure"
@@ -1326,10 +1326,10 @@ pass "--machine missing value handling"
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-strategy" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-strategy" \
 SAFE_TEST_AUDIT="$SAFE_AUDIT" \
-SAFE_AUDIT_SCANNER_DIR="$mockbin" \
+SAFE_TEST_PROBE_DIR="$mockbin" \
   bash -c '
     set -- --version
-    source "$SAFE_TEST_AUDIT" >/dev/null
+    source "$SAFE_TEST_AUDIT" >/dev/null; TOOL_PROBE_DIRS=("$SAFE_TEST_PROBE_DIR" "${TOOL_PROBE_DIRS[@]}")
     jq ".machines.remote = {\"type\":\"ssh\",\"host\":\"remote\"}" "$MACHINES_FILE" > "$MACHINES_FILE.tmp"
     mv "$MACHINES_FILE.tmp" "$MACHINES_FILE"
     tool_cache_set remote "{\"osv-scanner\":null,\"grype\":null,\"syft\":null,\"govulncheck\":null,\"cargo-audit\":null,\"pip-audit\":null,\"socket\":null}"

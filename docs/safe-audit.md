@@ -59,7 +59,11 @@ through two steps in this order:
    records the absolute path of each scanner found at detection time.
 2. **The standard install directories** — `~/.local/bin`, `~/.npm-global/bin`,
    `~/go/bin`, `~/.cargo/bin`, `~/.local/share/mise/shims` — for a scanner
-   installed since the last detection.
+   installed since the last detection. They are the OPERATOR's own (the passwd entry of the user the program runs as, never `HOME`).
+
+No directory comes from the environment: `SAFE_AUDIT_SCANNER_DIR`, which used to be looked in first (and put on the PATH of a command, and handed to the remote copy of a
+scan), is not read by any program: a directory a caller names selected the scanner of a scan. The remote copy is handed its scanner directory as an argument of its
+invocation. A test names its own directory in the layout it owns.
 
 What records a scanner in the cache is detection: `safe audit setup`, and the
 refresh every scan makes. It runs in a plain shell (no profile, no rc file: `$HOME` names no code that runs

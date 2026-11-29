@@ -375,8 +375,8 @@ case_remote_direct_helper_reads_zero_packages_clean() {
     return
   fi
   out="$TEST_ROOT/remote-out"; rm -rf "$out"; mkdir -p "$out"
-  SAFE_AUDIT_SCANNER_DIR="$MOCKBIN" SAFE_TEST_OSV_ZERO_PACKAGES=1 \
-    bash "$helper" "$dir" 2>/dev/null | tar -C "$out" -xz 2>/dev/null || true
+  SAFE_TEST_OSV_ZERO_PACKAGES=1 \
+    bash "$helper" "$dir" "$MOCKBIN" 2>/dev/null | tar -C "$out" -xz 2>/dev/null || true
   if jq -e '.results == [] and (has("error") | not)' "$out/osv.json" >/dev/null 2>&1; then
     pass "$FUNCNAME"
   else

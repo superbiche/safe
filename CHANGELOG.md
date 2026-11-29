@@ -26,6 +26,10 @@
   3,600-line trace of it. `install.sh` now writes `#!/usr/bin/bash -p` (the first bash in `/usr/bin`, then `/bin`) as the first line of `safe`, `safe-run`,
   `safe-audit` and every wrapper, and refuses, installing nothing, when neither exists. Each shell the programs start themselves is `"$BASH" --norc --noprofile -p -c`: `-p` alone does not stop a `bash -c` that takes bash's remote-shell path (stdin a socket, or `SSH_CLIENT` set) from sourcing `$HOME/.bashrc`.
   A reinstall rewrites the lines; nothing else changes for you.
+- Gate: no directory of programs comes from the caller's environment (ticket 1682, B1). `SAFE_AUDIT_SCANNER_DIR=<dir> npm install` made a `grype` placed in `<dir>` run as the project
+  scan's scanner (the variable was looked in first, put on the `PATH` of a remote scan, and handed to the remote copy as a variable): it is read by no program now, and the remote
+  copy gets its scanner directory as an argument of its invocation. `safe-run`'s scanner lookup uses the operator's own home (the passwd entry), like the auditor's, and not `HOME`.
+  If you exported `SAFE_AUDIT_SCANNER_DIR` to point a scan at a scanner, install it where `safe audit setup` looks instead.
 
 - Gate: safe's own components come from where the installer put them, and the environment does not choose them (ticket 1682, part A). One variable
   used to switch the audit off: `SAFE_AUDIT_BIN=/bin/true npm install -g <blocked package>` exited 0 with no audit (so did `SAFE_AUDIT_PATH`,

@@ -190,7 +190,6 @@ safe_test_setup_isolation() {
   export SAFE_AUDIT_CONFIG_DIR="$root/audit-config"
   export SAFE_AUDIT_DATA_DIR="$root/audit-data"
   export SAFE_AUDIT_BIN_DIR="$root/audit-bin"
-  export SAFE_AUDIT_SCANNER_DIR="$root/scanners"
   export SAFE_AUDIT_SOCKET_CACHE_DIR="$root/socket-cache"
   export SAFE_BIN_DIR="$root/bin"
   export SAFE_ZSH_COMPLETION_DIR="$root/zsh/site-functions"
@@ -218,7 +217,7 @@ safe_test_setup_isolation() {
     "$XDG_CACHE_HOME" "$GNUPGHOME" "$SAFE_CONFIG_DIR" "$SAFE_DATA_DIR" \
     "$SAFE_RUN_CONFIG_DIR" "$SAFE_RUN_DATA_DIR" "$SAFE_RUN_SEED_DIR" \
     "$SAFE_AUDIT_CONFIG_DIR" "$SAFE_AUDIT_DATA_DIR" "$SAFE_AUDIT_BIN_DIR" \
-    "$SAFE_AUDIT_SCANNER_DIR" "$SAFE_AUDIT_SOCKET_CACHE_DIR" "$SAFE_BIN_DIR" \
+    "$SAFE_AUDIT_SOCKET_CACHE_DIR" "$SAFE_BIN_DIR" \
     "$SAFE_ZSH_COMPLETION_DIR" "$SAFE_AUDIT_DEFAULT_SCAN_ROOT" \
     "$SAFE_AUDIT_REMOTE_ROOT" "$SAFE_AUDIT_IOC_ROOT" \
     "$SAFE_AUDIT_SETUP_VALIDATE_PATH" "$MISE_CONFIG_DIR" "$MISE_DATA_DIR" \

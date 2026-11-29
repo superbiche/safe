@@ -790,10 +790,11 @@ TOOL_PROBE_DIRS=(
 # recorded), then these directories. A scanner that is found today only through
 # the caller's PATH is NOT found any more: `safe doctor` names it, and `safe audit setup` records it where detection finds it (/usr/bin, /bin and
 # these directories).
-# SAFE_AUDIT_SCANNER_DIR (a directory named by the environment) comes first when set: it is a weakening value of part B, not a PATH.
+# No directory comes from the environment (ticket 1682, B1): SAFE_AUDIT_SCANNER_DIR, which used to come first, selected the scanner of a scan; a test names its own directory
+# in the layout it owns (safe_test_layout --probe-dir).
 tool_probe_path() {
   local IFS=':'
-  printf '%s%s' "${SAFE_AUDIT_SCANNER_DIR:+${SAFE_AUDIT_SCANNER_DIR}:}" "${TOOL_PROBE_DIRS[*]}"
+  printf '%s' "${TOOL_PROBE_DIRS[*]}"
 }
 
 # The caller's PATH has ONE reader per program: this accessor (ticket 1682, B1). What is the caller's own — the delegate, the project's node — is looked up
@@ -919,7 +920,7 @@ detect_machine_tools() {
   # Probes the same directory set as tool_probe_path. Detection runs remotely
   # too, so the list is spelled out here rather than shared through the array —
   # keep the two in sync.
-  # On THIS machine detection also probes the directories this program looks in (tool_probe_path: the layout's own, SAFE_AUDIT_SCANNER_DIR) — what it records
+  # On THIS machine detection also probes the directories this program looks in (tool_probe_path: the layout's own) — what it records
   # is what a scan then finds. The shell it runs in is a plain one (--norc --noprofile: HOME names no code that runs there), so its PATH is the program's own, /usr/bin:/bin, and a scanner a distribution put in /usr/bin is recorded.
   local detect_extra=""
   [[ "$(machine_type "$machine")" != "local" ]] || detect_extra="$(tool_probe_path):"
@@ -3897,6 +3898,10 @@ set -euo pipefail
 # the remote machine's own lookup: its PATH (the local helper of the same name resolves through the tool classes)
 safe_tool_present() { command -v "$1" >/dev/null 2>&1; }
 target="$1"
+# What the remote invocation hands over is ARGUMENTS of `bash -s` (the second: the directory holding the one scanner it was sent; the third: 1 for the SBOM-only run), never
+# variables: nothing a caller's environment holds on the machine that sends this can name them.
+scanner_dir="${2:-}"
+sbom_only="${3:-0}"
 # Normalize once, before anything compares paths against it. Ancestry testing
 # and every relative label below match on `$target` or `$target/*`, and a
 # caller-supplied trailing slash builds a `//` prefix that matches no `find`
@@ -3907,8 +3912,8 @@ target="${target%/}"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
-if [[ -n "${SAFE_AUDIT_SCANNER_DIR:-}" ]]; then
-  PATH="$SAFE_AUDIT_SCANNER_DIR:$PATH"
+if [[ -n "$scanner_dir" ]]; then
+  PATH="$scanner_dir:$PATH"
   export PATH
 fi
 
@@ -4066,7 +4071,7 @@ collect_syft_exclude_args() {
   done
 }
 
-if [[ "${SAFE_AUDIT_REMOTE_SBOM_ONLY:-0}" == "1" ]]; then
+if [[ "$sbom_only" == "1" ]]; then
   if command -v syft >/dev/null 2>&1; then
     exclude_args=()
     mapfile -d '' -t exclude_args < <(collect_syft_exclude_args)
@@ -5629,7 +5634,7 @@ scan_remote_with_local_bundles_into_result() {
 
   set +e
   remote_scan_helper_script \
-    | ssh_batch "$host" "SAFE_AUDIT_SCANNER_DIR=$(printf '%q' "$remote_tmp/bin") SAFE_AUDIT_REMOTE_SBOM_ONLY=1 bash -s -- $(printf '%q' "$target")" \
+    | ssh_batch "$host" "bash -s -- $(printf '%q' "$target") $(printf '%q' "$remote_tmp/bin") 1" \
     | tar -xzf - -C "$scratch"
   statuses=("${PIPESTATUS[@]}")
   set -e

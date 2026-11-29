@@ -99,6 +99,30 @@ safe_tools_report_check() {
   done < "$SAFE_TOOLS_LIST"
   return 0
 }
+# The operator's home (ticket 1682, B1): the passwd entry of the user this program runs as, and NEVER HOME (a caller names that). Same rule and same lookup as safe-audit's: a directory
+# a caller names must not be where the gate looks for a scanner. A development checkout (no safe-tools.list beside the program) keeps HOME; a layout a test owns assigns it.
+safe_operator_home_lookup() {
+  local name pw uid gid gecos home shell line
+  [[ "$SAFE_TOOLS_LIST" == */safe-tools.list ]] || { printf '%s' "${HOME:-}"; return 0; }
+  if [[ -r /etc/passwd ]]; then
+    while IFS=: read -r name pw uid gid gecos home shell; do
+      [[ "$uid" == "$UID" ]] && { printf '%s' "$home"; return 0; }
+    done < /etc/passwd
+  fi
+  line="$(getent passwd "$UID" 2>/dev/null)" || line=""
+  IFS=: read -r name pw uid gid gecos home shell <<<"$line" || true
+  printf '%s' "$home"
+}
+SAFE_OPERATOR_HOME="$(safe_operator_home_lookup)"
+# The directories a scanner is looked for in after the tool cache: the operator's own, and no directory the environment names (SAFE_AUDIT_SCANNER_DIR is not read).
+TOOL_PROBE_DIRS=(
+  "${SAFE_OPERATOR_HOME:-/nonexistent}/.local/bin"
+  "${SAFE_OPERATOR_HOME:-/nonexistent}/.npm-global/bin"
+  "${SAFE_OPERATOR_HOME:-/nonexistent}/go/bin"
+  "${SAFE_OPERATOR_HOME:-/nonexistent}/.cargo/bin"
+  "${SAFE_OPERATOR_HOME:-/nonexistent}/.local/share/mise/shims"
+)
+
 # The deadlines the environment may set (ticket 1682, B1): accepted from SAFE_DEADLINE_FLOOR to 99999 seconds. A value outside is dropped with ONE line on stderr, so
 # the default the code names applies; checked once, at the start, for the names this program reads.
 SAFE_DEADLINE_FLOOR=5
@@ -263,7 +287,7 @@ safe_run_scanner() {
   cache="${SAFE_AUDIT_CONFIG_DIR:-${SAFE_CONFIG_DIR:-$HOME/.config/safe}/audit}/tools.json"
   p="$(jq -r --arg n "$name" '[.[]? | .[$n]? | select(type == "string")][0] // empty' "$cache" 2>/dev/null || true)"
   [[ -n "$p" && -x "$p" ]] && { printf '%s' "$p"; return 0; }
-  for d in ${SAFE_AUDIT_SCANNER_DIR:+"$SAFE_AUDIT_SCANNER_DIR"} "$HOME/.local/bin" "$HOME/.npm-global/bin" "$HOME/go/bin" "$HOME/.cargo/bin" "$HOME/.local/share/mise/shims"; do
+  for d in "${TOOL_PROBE_DIRS[@]}"; do
     [[ -x "$d/$name" && ! -d "$d/$name" ]] && { printf '%s' "$d/$name"; return 0; }
   done
   return 1

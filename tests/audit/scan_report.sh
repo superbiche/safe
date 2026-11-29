@@ -171,7 +171,9 @@ if [[ "${1:-}" == "db" && "${2:-}" == "status" ]]; then
 fi
 SH
 chmod +x "$TEST_ROOT/bigerr-bin/grype"
-SAFE_AUDIT_SCANNER_DIR="$TEST_ROOT/bigerr-bin" grype_db_health_json local "$TEST_ROOT/bigerr-health.json" 2> "$TEST_ROOT/bigerr.err"
+SAVED_PROBE_DIRS=("${TOOL_PROBE_DIRS[@]}"); TOOL_PROBE_DIRS=("$TEST_ROOT/bigerr-bin" "${TOOL_PROBE_DIRS[@]}")
+grype_db_health_json local "$TEST_ROOT/bigerr-health.json" 2> "$TEST_ROOT/bigerr.err"
+TOOL_PROBE_DIRS=("${SAVED_PROBE_DIRS[@]}")
 [[ ! -s "$TEST_ROOT/bigerr.err" ]] || fail 'large grype stderr emitted an error'
 jq -e '.healthy == false and .status == "error" and .exit_code == 1 and (.stderr | length) == 200000' "$TEST_ROOT/bigerr-health.json" >/dev/null || fail 'large grype stderr not preserved'
 pass 'large scanner stderr survives without a process argument'
