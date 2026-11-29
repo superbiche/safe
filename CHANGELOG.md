@@ -10,14 +10,14 @@
   list before it installs); the **package managers** a gate fronts and **node** beside npm are the caller's own and are found on the caller's PATH, and run with it;
   the **scanners** (`socket`, `osv-scanner`, `syft`, `grype`, `govulncheck`, `cargo-audit`, `pip-audit`) are found in the tool cache, then the install directories, and never on the
   caller's PATH. A machine whose scanner was found only through the caller's PATH no longer finds it: the scan says it is missing as before, and `safe doctor` / `safe status` name a
-  scanner that is on the caller's PATH and not found by a scan; `safe audit setup` records it where detection looks (the login shell's PATH and the install directories).
+  scanner that is on the caller's PATH and not found by a scan; `safe audit setup` records it where detection looks (`/usr/bin`, `/bin`, the install directories and the probe directories). Detection, and every other shell the auditor starts on this machine, no longer runs in a login shell: it started the profile of whatever `HOME` named (a repository's environment file can set it), after the gate had judged the command. A scanner that only a login profile put on the PATH is not recorded any more.
   `safe status` prints the tools line, `safe doctor` the path each tool resolved to, and `safe doctor --json` a `tools` object (name, class, path, package, present) for each tool.
   Deadlines are accepted from 5 to 99999 seconds; a value outside gives the default and one line on stderr.
 - Gate: safe's programs start under a system bash with `-p`, and the environment cannot change what that is (ticket 1682, B1). Until now a caller could
   switch the audit off through the shell itself: `BASH_ENV` naming a file that defines a function `timeout`, an exported function of that name,
   `SHELLOPTS=noexec` (the gate exited 0 and audited nothing), or a `bash` placed first on `PATH` all changed the gate; `SHELLOPTS=xtrace` printed a
   3,600-line trace of it. `install.sh` now writes `#!/usr/bin/bash -p` (the first bash in `/usr/bin`, then `/bin`) as the first line of `safe`, `safe-run`,
-  `safe-audit` and every wrapper, and refuses, installing nothing, when neither exists. Each shell the programs start themselves is `"$BASH" -p`.
+  `safe-audit` and every wrapper, and refuses, installing nothing, when neither exists. Each shell the programs start themselves is `"$BASH" --norc --noprofile -p -c`: `-p` alone does not stop a `bash -c` that takes bash's remote-shell path (stdin a socket, or `SSH_CLIENT` set) from sourcing `$HOME/.bashrc`.
   A reinstall rewrites the lines; nothing else changes for you.
 
 - Gate: safe's own components come from where the installer put them, and the environment does not choose them (ticket 1682, part A). One variable

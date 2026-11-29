@@ -92,8 +92,11 @@ every plain tool of the list is in `/usr/bin` or `/bin` and refuses, naming the 
 `#!/bin/bash -p`): the absolute path of the first bash found in `/usr/bin`, then `/bin`. It refuses, and installs
 nothing, when neither exists (install the distribution's bash package). A shell that starts with `-p` imports no
 exported function, ignores `SHELLOPTS` and does not read the file `BASH_ENV` names, and an absolute path is not
-changed by a `bash` placed first on `PATH`. Where a program starts a shell of its own it starts `"$BASH" -p`, because
-bash reads `BASH_ENV` for `bash -c` and `bash -lc` as well. Commands sent to a remote machine (`ssh … bash -lc`) and
+changed by a `bash` placed first on `PATH`. Where a program starts a shell of its own (`bash -c`) it starts
+`"$BASH" --norc --noprofile -p -c`: a `bash -c` reads `BASH_ENV` when it is started by a script (every start of the gate is) or has no
+socket on its input, and when its input is a socket, or `SSH_CLIENT` is set at the shell level it was started from, it takes bash's "started by a
+remote shell" path and sources `$HOME/.bashrc` instead; `-p` stops neither the `.bashrc` of that path nor the profile of a login shell, and
+`--norc --noprofile` stops both. The auditor's local runner is no longer a login shell. Commands sent to a remote machine (`ssh … bash -lc`) and
 the shell inside the sandbox container are that machine's and that image's own. The wrapper marker on the second line
 is unchanged, so a reinstall still recognises its own wrappers. Before this release the lines read
 `#!/usr/bin/env bash`: a reinstall rewrites them, and nothing else changes for the operator.

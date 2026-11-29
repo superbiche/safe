@@ -678,7 +678,7 @@ parse_machine_targets() {
 run_machine_capture() {
   local machine="$1" cmd="$2"
   if [[ "$(machine_type "$machine")" == "local" ]]; then
-    "$BASH" -p -lc "$cmd"
+    "$BASH" --norc --noprofile -p -c "$cmd"
   else
     local host
     host=$(machine_host "$machine")
@@ -689,7 +689,7 @@ run_machine_capture() {
 run_machine_stream() {
   local machine="$1" cmd="$2"
   if [[ "$(machine_type "$machine")" == "local" ]]; then
-    "$BASH" -p -lc "$cmd"
+    "$BASH" --norc --noprofile -p -c "$cmd"
   else
     local host
     host=$(machine_host "$machine")
@@ -745,9 +745,9 @@ TOOL_PROBE_DIRS=(
 )
 
 # The scanners are never taken from the caller's PATH (ticket 1682, B1): a program placed first on PATH by a project file or a shell profile must not play the
-# part of the check. The tool cache first (what detection recorded: the login shell's PATH is probed there, so a distribution package in /usr/bin is
+# part of the check. The tool cache first (what detection recorded: /usr/bin and /bin are probed there, so a distribution package is
 # recorded), then these directories. A scanner that is found today only through
-# the caller's PATH is NOT found any more: `safe doctor` names it, and `safe audit setup` records it where detection finds it (the login shell's PATH and
+# the caller's PATH is NOT found any more: `safe doctor` names it, and `safe audit setup` records it where detection finds it (/usr/bin, /bin and
 # these directories).
 # SAFE_AUDIT_SCANNER_DIR (a directory named by the environment) comes first when set: it is a weakening value of part B, not a PATH.
 tool_probe_path() {
@@ -879,7 +879,7 @@ detect_machine_tools() {
   # too, so the list is spelled out here rather than shared through the array —
   # keep the two in sync.
   # On THIS machine detection also probes the directories this program looks in (tool_probe_path: the layout's own, SAFE_AUDIT_SCANNER_DIR) — what it records
-  # is what a scan then finds. The login shell it runs in brings the operator's own PATH (so a scanner a distribution put in /usr/bin is recorded).
+  # is what a scan then finds. The shell it runs in is a plain one (--norc --noprofile: HOME names no code that runs there), so its PATH is the program's own, /usr/bin:/bin, and a scanner a distribution put in /usr/bin is recorded.
   local detect_extra=""
   [[ "$(machine_type "$machine")" != "local" ]] || detect_extra="$(tool_probe_path):"
   # spliced as one shell word, quoted: a directory name is data, never script

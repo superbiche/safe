@@ -3,7 +3,10 @@
 #
 # install.sh writes `#!<absolute system bash> -p` as the first line of safe, safe-run, safe-audit and every wrapper, from /usr/bin/bash or /bin/bash, and
 # refuses when neither exists. `bash -p` imports no exported function, ignores SHELLOPTS and does not read BASH_ENV; the absolute path ignores a `bash`
-# placed first on PATH. Where a program starts a shell itself it starts `"$BASH" -p` (bash reads BASH_ENV for `bash -c` and `bash -lc` too).
+# placed first on PATH. Where a program starts a shell itself (`bash -c`) it starts
+# `"$BASH" --norc --noprofile -p -c`: `-p` closes BASH_ENV, but a `bash -c` whose stdin is a socket (an agent harness) or whose parent level sees SSH_CLIENT takes bash's
+# "started by a remote shell" path and sources $HOME/.bashrc, and a login shell sources the profile, `-p` or not; `--norc --noprofile` closes both (measured on bash 5.3.9:
+# without it a HOME holding a .bashrc, SSH_CLIENT and SHLVL=-1 ran the file inside the hop). A script started by its first line reads neither.
 #
 # Held in three ways: (1) the installed first lines; (2) one case per vector on a REAL installation (isolated home): the blocklisted fixture is still
 # refused (104) and the planted code never ran; (3) a static lint on every place the four programs start a shell, with a mutation fixture, and a
@@ -33,20 +36,20 @@ PROGRAMS=(bin/safe lib/gate-lib.sh bin/safe-audit bin/safe-run)
 # listed in SHELL_START_OK by their fragment.
 SHELL_START_OK='ssh_batch "\$host"|ssh -t -o|^[0-9]+:[[:space:]]*sh -c "(\$in_cmd|npm install)|^[0-9]+:[[:space:]]*(printf|err|warn|info|echo)[[:space:]]|release_follow_refuse'
 lint_shell_starts() {
-  grep -nE '(^|[[:space:]"(`;|&])(bash|sh|zsh|dash)[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*[cl]|"\$\{?BASH\}?"[[:space:]]+(-[a-z]+|[^-[:space:]])|(^|[[:space:]])env[[:space:]]+(bash|sh)\b|\bbash[[:space:]]+install\.sh|(^|[|[:space:]])bash[[:space:]]+-s\b' "$1" \
-    | grep -vE '^[0-9]+:[[:space:]]*#' | grep -vE "$SHELL_START_OK" | grep -vE '"\$\{?BASH\}?" -p( |$)' || true
+  grep -nE '(^|[[:space:]"(`;|&])(bash|sh|zsh|dash)[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*[cl]|"\$\{?BASH\}?"[[:space:]]+(-{1,2}[a-z]+|[^-[:space:]])|(^|[[:space:]])env[[:space:]]+(bash|sh)\b|\bbash[[:space:]]+install\.sh|(^|[|[:space:]])bash[[:space:]]+-s\b' "$1" \
+    | grep -vE '^[0-9]+:[[:space:]]*#' | grep -vE "$SHELL_START_OK" | grep -vE '"\$\{?BASH\}?" (--norc --noprofile -p -c |-p [^-[:space:]])' || true
 }
 for f in "${PROGRAMS[@]}"; do
   out="$(lint_shell_starts "$ROOT/$f")"
   if [[ -z "$out" ]]; then pass "lint: $f starts every shell it starts as \"\$BASH\" -p"; else printf '%s\n' "$out" >&2; fail "lint: $f starts a shell without -p or by name"; fi
 done
-for fixture in 'bash -c true' 'bash -lc true' 'sh -c true' '"${BASH}" -c true' 'env bash -c true' 'bash install.sh --all' '"$BASH" install.sh --all'; do
+for fixture in 'bash -c true' 'bash -lc true' 'sh -c true' '"${BASH}" -c true' 'env bash -c true' 'bash install.sh --all' '"$BASH" install.sh --all' '"$BASH" -p -c true' '"$BASH" -p -lc true' '"${BASH}" --norc -p -c true' '"$BASH" --noprofile -p -c true'; do
   mutant="$TEST_ROOT/shell-start-mutant"
   { printf 'x() {\n'; printf '  %s\n' "$fixture"; printf '}\n'; } > "$mutant"
   if [[ -n "$(lint_shell_starts "$mutant")" ]]; then pass "lint mutation: '$fixture' is seen"; else fail "lint mutation: '$fixture' is not seen"; fi
 done
-mutant="$TEST_ROOT/shell-start-ok"; printf 'x() {\n  "$BASH" -p -c true\n  "${BASH}" -p -lc true\n}\n' > "$mutant"
-[[ -z "$(lint_shell_starts "$mutant")" ]] && pass "lint: \"\$BASH\" -p is accepted" || fail "lint: \"\$BASH\" -p is refused"
+mutant="$TEST_ROOT/shell-start-ok"; printf 'x() {\n  "$BASH" --norc --noprofile -p -c true\n  "${BASH}" --norc --noprofile -p -c "$cmd"\n  "$BASH" -p install.sh --all\n}\n' > "$mutant"
+[[ -z "$(lint_shell_starts "$mutant")" ]] && pass "lint: \"\$BASH\" --norc --noprofile -p -c and a script run by \"\$BASH\" -p are accepted" || fail "lint: the accepted forms are refused"
 
 # ---- 2. the installer: the interpreter line, and a refusal without a bash ----------------------------------------------------------------------
 if ! command -v jq >/dev/null 2>&1; then printf 'SKIP: jq is unavailable\n'; finish; exit; fi
@@ -146,14 +149,89 @@ for prog in safe safe-audit safe-run; do
   [[ ! -s "$MARK/ran" ]] && pass "BASH_ENV: $prog --version did not read the file" || fail "BASH_ENV: $prog read the planted file"
 done
 
-# the sites where a program starts a shell. What a case can reach: the machine runner (`"$BASH" -p -lc`) through `safe audit setup --machine local`.
-# What none can: the library's two `"${BASH}" -p -c` hops and the lane's pin hop. On the bash of this machine (5.3.9) a non-login `bash -c` does not read
-# BASH_ENV at all (measured: `-c` 0 reads, `-lc` 1), so a case that plants BASH_ENV cannot tell `-p -c` from `-c`; the lint above (with its fixtures) is the
-# rule that fails without the flag. The release updater's installer call needs a signed tag; the same lint holds it (fixture `"$BASH" install.sh`).
-: > "$MARK/ran"
-( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$BASE_PATH" LANG=C BASH_ENV="$TEST_ROOT/planted/benv.sh" SAFE_AUDIT_NO_INIT=1 \
-  "$BIN/safe-audit" setup --machine local </dev/null >"$TEST_ROOT/setup-local.out" 2>&1 ) || true
-[[ -s "$TEST_ROOT/setup-local.out" ]] || fail "BASH_ENV: safe audit setup --machine local printed nothing (the case did not reach the runner)"
-[[ ! -s "$MARK/ran" ]] && pass "BASH_ENV: safe-audit's machine runner (bash -p -lc) did not read the file" || fail "BASH_ENV: safe-audit's machine runner read the planted file"
+# ---- 4. every shell a program starts, every route in -----------------------------------------------------------------------------------------
+# The shells: the library's scrub hop (`env -u NAME "$BASH" --norc --noprofile -p -c 'exec -a ...'`), its pin hop (the lane's question to a pinned npm), the auditor's local
+# runner (detection and the scans), and the release updater's installer call (`"$BASH" -p install.sh`: a script, which reads neither BASH_ENV nor an rc file). The two `sh -c` of
+# safe-run run INSIDE the container, not here.
+# The vectors, each planted in a HOME the caller can name (a repository's environment file can set it): (a) BASH_ENV; (b) the remote-shell path of `bash -c`, which sources
+# $HOME/.bashrc and is not stopped by `-p`: SSH_CLIENT set, or a socket for stdin (the stdin an agent harness gives its commands), at a shell level the hop sees as 1 (SHLVL=-1
+# puts the script's own at 0); (c) a login shell's profile files (`-l`). A hop started `--norc --noprofile -p -c` reads none; one started `-p -c` reads (b), `-p -lc` reads (c).
+# Each route is run without a vector and with each vector; the result must be the same and nothing planted may have run.
+for f in .bashrc .bash_profile .profile .bash_login; do printf 'printf "%%s\\n" %s >> %q\n' "$f" "$MARK/rc" > "$INST/$f"; done
+printf 'printf "BASH_ENV\\n" >> %q\n' "$MARK/rc" > "$TEST_ROOT/planted/benv2.sh"
+printf 'import os, socket, sys\na, b = socket.socketpair()\nos.dup2(a.fileno(), 0)\nos.execv(sys.argv[1], sys.argv[1:])\n' > "$TEST_ROOT/sock.py"
+MISESTUBS="$TEST_ROOT/misestubs"; mkdir -p "$MISESTUBS"
+# the delegate of npm is a version manager's shim (it carries the wrapper marker of mise) and mise is a real program of the caller's PATH: the gate runs `mise` as `npm`
+printf '#!/usr/bin/bash\n# safe-gate-wrapper v1 tool=mise\nexit 0\n' > "$MISESTUBS/npm"
+printf '#!/usr/bin/bash -p\nprintf "MISE as %%s: %%s\\n" "${0##*/}" "$*" >> %q\n' "$TEST_ROOT/delegated" > "$MISESTUBS/mise"
+chmod +x "$MISESTUBS/npm" "$MISESTUBS/mise"
+ROUTE_PATH="$BIN:$MISESTUBS:/usr/bin:/bin"; ROUTE_ENV=()
+route_run() { # <vector: none|benv|ssh|sock> <command...>: sets RC; output in out/err, the delegate's record in delegated, what ran in $MARK/rc
+  local vec="$1"; shift
+  : > "$MARK/rc"; : > "$TEST_ROOT/delegated"
+  local -a vw=() pre=()
+  case "$vec" in
+    benv) vw=(BASH_ENV="$TEST_ROOT/planted/benv2.sh") ;;
+    ssh) vw=(SSH_CLIENT=x SHLVL=-1) ;;
+    sock) vw=(SHLVL=-1); pre=(/usr/bin/python3 -I "$TEST_ROOT/sock.py") ;;
+  esac
+  RC=0
+  if [[ "$vec" == sock ]]; then
+    ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$ROUTE_PATH" LANG=C TMPDIR="$TEST_ROOT" ${ROUTE_ENV[@]+"${ROUTE_ENV[@]}"} "${vw[@]}" "${pre[@]}" "$@" >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || RC=$?
+  else
+    ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$ROUTE_PATH" LANG=C TMPDIR="$TEST_ROOT" ${ROUTE_ENV[@]+"${ROUTE_ENV[@]}"} ${vw[@]+"${vw[@]}"} "$@" </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || RC=$?
+  fi
+}
+route_case() { # <label> <command...>: the same result with each vector as with none, and nothing planted ran
+  local label="$1"; shift
+  route_run none "$@"; local base_rc="$RC" base_del base_out
+  base_del="$(cat "$TEST_ROOT/delegated")"; base_out="$(cat "$TEST_ROOT/out")"
+  [[ -n "$base_del$base_out" ]] || { fail "$label: the route produced nothing without a vector (the case does not reach the shell)"; return; }
+  local vec
+  for vec in benv ssh sock; do
+    route_run "$vec" "$@"
+    if [[ ! -s "$MARK/rc" && "$RC" == "$base_rc" && "$(cat "$TEST_ROOT/delegated")" == "$base_del" && "$(cat "$TEST_ROOT/out")" == "$base_out" ]]; then
+      pass "$label under $vec: the same result as without it, and no planted file ran"
+    else
+      fail "$label under $vec: exit $RC (was $base_rc); planted ran: $(sort -u "$MARK/rc" | paste -sd' '); delegate: $(cat "$TEST_ROOT/delegated") (was $base_del)"
+    fi
+  done
+}
+# the library's scrub hop: a delegate that is a version manager's shim, and a hyphenated npm_config name that the gate must strip from the delegate's environment
+ROUTE_ENV=("npm_config_ignore-scripts=false")
+route_case "the scrub hop (npm --version through a version manager's shim)" "$BIN/npm" --version
+ROUTE_ENV=()
+# the auditor's local runner (detection): safe audit setup --machine local
+ROUTE_ENV=(SAFE_AUDIT_NO_INIT=1)
+route_case "the auditor's local runner (safe audit setup --machine local)" "$BIN/safe-audit" setup --machine local
+ROUTE_ENV=()
+
+# the lane's pin hop, white box (the route in needs the project lane with its switch on and a version manager's shim): the library's own function, started under each vector
+printf '#!/usr/bin/bash -p\nprintf "target-ran\\n"\n' > "$TEST_ROOT/target"; chmod +x "$TEST_ROOT/target"
+pin_hop() { # <vector>
+  local vec="$1"; shift
+  : > "$MARK/rc"; local -a vw=() pre=()
+  case "$vec" in
+    benv) vw=(BASH_ENV="$TEST_ROOT/planted/benv2.sh") ;;
+    ssh) vw=(SSH_CLIENT=x SHLVL=-1) ;;
+    sock) vw=(SHLVL=-1); pre=(/usr/bin/python3 -I "$TEST_ROOT/sock.py") ;;
+  esac
+  local script='
+    source "$1"; root="$3"
+    SAFE_GATE_ENV_SCRUB=("npm_config_a-b")
+    SAFE_GATE_SUBCMD_IDX=1
+    safe_gate_resolve_delegate() { local __r="$2" __a="$3"; printf -v "$__r" "%s" "$root/target"; printf -v "$__a" "%s" "shim-name"; return 0; }
+    safe_gate_project_lane_pin_npm_line install "$root" install x
+    printf "ANSWER=%s\n" "$SAFE_GATE_PIN_ANSWER"'
+  if [[ "$vec" == sock ]]; then
+    env -i HOME="$INST" PATH=/usr/bin:/bin "${vw[@]}" "${pre[@]}" /usr/bin/bash --norc --noprofile -p -c "$script" _ "$BIN/safe-gate-lib.sh" x "$TEST_ROOT" 2>&1
+  else
+    env -i HOME="$INST" PATH=/usr/bin:/bin ${vw[@]+"${vw[@]}"} /usr/bin/bash --norc --noprofile -p -c "$script" _ "$BIN/safe-gate-lib.sh" x "$TEST_ROOT" </dev/null 2>&1
+  fi
+}
+for vec in none benv ssh sock; do
+  if [[ "$vec" == sock ]]; then out="$(pin_hop sock 2>&1)"; else out="$(pin_hop "$vec" 2>&1)"; fi
+  if [[ "$out" == *"ANSWER=target-ran"* && ! -s "$MARK/rc" ]]; then pass "the lane's pin hop under $vec: it asked its question and no planted file ran"; else fail "pin hop under $vec: $out; planted ran: $(sort -u "$MARK/rc" | paste -sd' ')"; fi
+done
 
 finish

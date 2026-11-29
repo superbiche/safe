@@ -238,27 +238,6 @@ if node="$(real_node 2>/dev/null)"; then
 elif [[ "${SAFE_TEST_STRICT:-}" == 1 ]]; then fail "no node and SAFE_TEST_STRICT=1: the adapter's deadline is not held"
 else pass "the adapter's deadline (SKIPPED: no node)"; fi
 
-# ---- 4. the two shell hops of the library (white box: the flows that reach them need a version manager's shim) -------------------------------------
-# A BASH_ENV file that marks its run. The library's `exec -a` hops start `"$BASH" -p -c`: the file is not read. (Without -p it is: the case fails on the library before B1.)
-printf 'printf "BASH_ENV-read\\n" >> %q\n' "$MARK/benv" > "$TEST_ROOT/benv.sh"
-# the target is a script that is itself started with -p, so that only the hop could read BASH_ENV
-printf '#!/usr/bin/bash -p\nprintf "target-ran\\n"\n' > "$TEST_ROOT/target"; chmod +x "$TEST_ROOT/target"
-: > "$MARK/benv"
-out="$(env -i HOME="$INST" PATH=/usr/bin:/bin BASH_ENV="$TEST_ROOT/benv.sh" "$BIN/safe-gate-lib.sh" 2>/dev/null; env -i HOME="$INST" PATH=/usr/bin:/bin BASH_ENV="$TEST_ROOT/benv.sh" /usr/bin/bash -p -c '
-  source "$1"
-  SAFE_GATE_ENV_SCRUB=("npm_config_a-b")
-  safe_gate_resolve_delegate() { printf -v "$2" "%s" "$3"; printf -v "$3" "%s" "shim-name"; }
-  safe_gate_resolve_delegate() { local __r="$2" __a="$3"; printf -v "$__r" "%s" "'"$TEST_ROOT"'/target"; printf -v "$__a" "%s" "shim-name"; return 0; }
-  safe_gate_exec_real somebin' _ "$BIN/safe-gate-lib.sh" 2>&1)" || true
-if [[ "$out" == *"target-ran"* && ! -s "$MARK/benv" ]]; then pass "the library's argv0 hop (bash -p -c) ran the target and did not read BASH_ENV"; else fail "argv0 hop: $out; BASH_ENV read: $(cat "$MARK/benv")"; fi
-: > "$MARK/benv"
-out="$(env -i HOME="$INST" PATH=/usr/bin:/bin BASH_ENV="$TEST_ROOT/benv.sh" /usr/bin/bash -p -c '
-  source "$1"
-  SAFE_GATE_ENV_SCRUB=("npm_config_a-b")
-  SAFE_GATE_SUBCMD_IDX=1
-  safe_gate_resolve_delegate() { local __r="$2" __a="$3"; printf -v "$__r" "%s" "'"$TEST_ROOT"'/target"; printf -v "$__a" "%s" "shim-name"; return 0; }
-  safe_gate_project_lane_pin_npm_line install "'"$TEST_ROOT"'" install x
-  printf "ANSWER=%s\n" "$SAFE_GATE_PIN_ANSWER"' _ "$BIN/safe-gate-lib.sh" 2>&1)" || true
-if [[ "$out" == *"ANSWER=target-ran"* && ! -s "$MARK/benv" ]]; then pass "the lane's pin hop (bash -p -c) asked its question and did not read BASH_ENV"; else fail "pin hop: $out; BASH_ENV read: $(cat "$MARK/benv")"; fi
+# (the library's two shell hops are driven by tests/contract/gate_interpreter.sh, section 4, under every vector)
 
 finish

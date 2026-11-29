@@ -314,7 +314,7 @@ safe_gate_exec_real() {
     if [[ -n "$exec_argv0" ]]; then
       # env(1) cannot set argv[0], and for a mise delegate argv[0] is what
       # selects the tool — hop through one bash to combine the scrub with it.
-      exec "${env_exe}" "${env_u[@]}" "${BASH}" -p -c \
+      exec "${env_exe}" "${env_u[@]}" "${BASH}" --norc --noprofile -p -c \
         'exec -a "$1" "$2" "${@:3}"' safe-gate "$exec_argv0" "$real" "$@"
     fi
     exec "${env_exe}" "${env_u[@]}" "$real" "$@"
@@ -3836,7 +3836,7 @@ safe_gate_project_lane_pin_npm_line() {
     for scrub_name in ${SAFE_GATE_ENV_SCRUB[@]+"${SAFE_GATE_ENV_SCRUB[@]}"}; do env_u+=(-u "${scrub_name}"); done
     (( ${#env_u[@]} == 0 )) || launch=("$(command -v env)" "${env_u[@]}")
     if [[ -n "${argv0}" ]]; then
-      launch+=("${BASH}" -p -c 'exec -a "$1" "$2" "${@:3}"' safe-gate "${argv0}" "${real}")
+      launch+=("${BASH}" --norc --noprofile -p -c 'exec -a "$1" "$2" "${@:3}"' safe-gate "${argv0}" "${real}")
     else
       launch+=("${real}")
     fi

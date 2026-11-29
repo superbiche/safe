@@ -62,9 +62,9 @@ through two steps in this order:
    installed since the last detection.
 
 What records a scanner in the cache is detection: `safe audit setup`, and the
-refresh every scan makes. It runs in the operator's login shell, so a scanner
-that the operator's own PATH finds (a distribution package in `/usr/bin`, a mise
-install) is recorded, and the install directories above are probed too. After an
+refresh every scan makes. It runs in a plain shell (no profile, no rc file: `$HOME` names no code that runs
+there), so a scanner is recorded when it is in `/usr/bin` or `/bin` (a distribution package), in the install directories above (a mise install
+through its shims directory) or in the probe directories; a scanner that only a login profile put on the PATH (a prefix added by `.bash_profile`) is not recorded any more. After an
 upgrade, a machine whose scanner was found *only* through the PATH of the caller
 (a trimmed script PATH that nevertheless held it) and is not in the cache or in
 those directories no longer finds it: the scan says so as it always did (the
