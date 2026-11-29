@@ -20,44 +20,70 @@ SAFE_SELF="$(readlink -f "$0")"
 SAFE_DIR="$(dirname "$SAFE_SELF")"
 
 # The tools list beside the dispatcher (installed: safe-tools.list; checkout: share/tools.list) names the package of each plain tool. Builtins only: this
-# runs when a tool is missing.
+# runs when a tool is missing. Seven columns: name class package package-debian when needed-by report.
 SAFE_TOOLS_LIST=""
 for _safe_tools_candidate in "$SAFE_DIR/safe-tools.list" "$SAFE_DIR/../share/tools.list"; do
   [[ -r "$_safe_tools_candidate" ]] && { SAFE_TOOLS_LIST="$_safe_tools_candidate"; break; }
 done
 unset _safe_tools_candidate
+# The gate's own state, assigned HERE before anything reads it: a value the caller exported under these names is never read.
+SAFE_TOOLS_REPORT=0
+SAFE_MISSING_TOOLS=()
+# The package text of a plain tool: the Fedora name, and the Debian one where it differs.
 safe_tool_package() {
-  local n c p w
+  local n c p pd w nb rep
   [[ -n "$SAFE_TOOLS_LIST" ]] || return 1
-  while IFS=$'\t' read -r n c p w; do
-    [[ "$n" == "$1" && "$c" == plain ]] && { printf '%s' "$p"; return 0; }
+  while IFS=$'\t' read -r n c p pd w nb rep; do
+    [[ "$n" == "$1" && "$c" == plain ]] || continue
+    if [[ "$pd" == "$p" ]]; then printf '%s' "$p"; else printf '%s (Debian: %s)' "$p" "$pd"; fi
+    return 0
   done < "$SAFE_TOOLS_LIST"
   return 1
 }
+# The refusal for a missing plain tool: one line, exit 100 (policy of the gate: a tool it does not find in its two directories is not one it runs).
 safe_tool_missing_refuse() {
   local dirs="${SAFE_SYSTEM_PATH//:/ and }" pkg
   pkg="$(safe_tool_package "$1")" || pkg="the package that provides it"
   printf 'safe: BLOCKED — %s is missing: safe looks for its tools only in %s; install %s, then retry; details: safe doctor\n' "$1" "$dirs" "$pkg" >&2
-  [[ "${SAFE_TOOLS_SOFT:-0}" != 1 ]] || return 127
   exit 100
 }
 # A plain tool that is not in the system directories is a refusal naming the tool, the directories and the package, wherever it is first needed.
 command_not_found_handle() {
-  if [[ -n "$SAFE_TOOLS_LIST" ]] && safe_tool_package "$1" >/dev/null; then safe_tool_missing_refuse "$1"; return $?; fi
+  if [[ -n "$SAFE_TOOLS_LIST" ]] && safe_tool_package "$1" >/dev/null; then safe_tool_missing_refuse "$1"; fi
   printf '%s: command not found\n' "$1" >&2
   return 127
 }
+safe_tool_present() { local d; for d in ${SAFE_SYSTEM_PATH//:/ }; do [[ -x "$d/$1" && ! -d "$d/$1" ]] && return 0; done; return 1; }
 # The tools every run needs, checked at its start (the list's `start` rows).
 safe_tools_start_check() {
-  local n c p w d found
+  local n c p pd w nb rep
   [[ -n "$SAFE_TOOLS_LIST" ]] || return 0
-  while IFS=$'\t' read -r n c p w; do
+  while IFS=$'\t' read -r n c p pd w nb rep; do
     [[ "$c" == plain && "$w" == start ]] || continue
-    found=0
-    for d in ${SAFE_SYSTEM_PATH//:/ }; do [[ -x "$d/$n" && ! -d "$d/$n" ]] && { found=1; break; }; done
-    (( found )) || safe_tool_missing_refuse "$n"
+    safe_tool_present "$n" || safe_tool_missing_refuse "$n"
   done < "$SAFE_TOOLS_LIST"
   return 0
+}
+# The commands that REPORT (status, doctor, tools-report, a version) run on a machine that lacks some tools: they report, and say which are missing. A tool the report
+# cannot be made without (the list's `report` column: jq, which builds it) is the refusal, before any output: never half a report.
+safe_tools_report_check() {
+  local n c p pd w nb rep
+  SAFE_TOOLS_REPORT=1
+  [[ -n "$SAFE_TOOLS_LIST" ]] || return 0
+  while IFS=$'\t' read -r n c p pd w nb rep; do
+    [[ "$c" == plain ]] || continue
+    safe_tool_present "$n" && continue
+    [[ "$rep" == needs ]] && safe_tool_missing_refuse "$n"
+    SAFE_MISSING_TOOLS+=("$n")
+  done < "$SAFE_TOOLS_LIST"
+  return 0
+}
+# One line on stderr naming what is missing (the reports themselves carry it per tool; a version line has nowhere else).
+safe_tools_missing_note() {
+  local n text=""
+  (( ${#SAFE_MISSING_TOOLS[@]} )) || return 0
+  for n in "${SAFE_MISSING_TOOLS[@]}"; do text+="${text:+, }$n ($(safe_tool_package "$n"))"; done
+  printf 'safe: note — %s plain tool(s) missing from %s: %s; install them; details: safe doctor\n' "${#SAFE_MISSING_TOOLS[@]}" "${SAFE_SYSTEM_PATH//:/ and }" "$text" >&2
 }
 # The deadlines the environment may set (ticket 1682, B1): accepted from SAFE_DEADLINE_FLOOR to 99999 seconds. A value outside is dropped with ONE line on stderr, so
 # the default the code names applies; checked once, at the start, for the names this program reads.
@@ -74,9 +100,9 @@ safe_deadlines_normalize() {
 }
 safe_deadlines_normalize
 
-# The commands that REPORT on the tools (and the ones that print a version or a help text) run on a machine that lacks some of them: they say so instead of refusing.
-case "${1:-}" in
-  doctor|status|--version|-V|version|explain|help|-h|--help|"") SAFE_TOOLS_SOFT=1 ;;
+# The commands that REPORT on the tools (and the ones that print a version or a help text) run on a machine that lacks some of them: see safe_tools_report_check.
+case "${1:-}:${2:-}" in
+  doctor:*|status:*|--version:*|-V:*|version:*|explain:*|help:*|-h:*|--help:*|:*|audit:tools-report) safe_tools_report_check; safe_tools_missing_note ;;
   *) safe_tools_start_check ;;
 esac
 # The gate's own state is assigned by the gate (ticket 1682): nothing a caller exported under these names is read, and an inherited value is
@@ -1663,7 +1689,7 @@ doctor_payload_json() {
 
   local core_bash_json core_jq_json core_zsh_json core_safe_core_json
   local audit_curl_json audit_tar_json audit_ssh_json
-  local verify_sha256sum_json verify_shasum_json verify_python3_json verify_python_json
+  local verify_sha256sum_json verify_python3_json
   local sandbox_podman_json sandbox_timeout_json
   core_bash_json=$(command_presence_json bash)
   core_jq_json=$(command_presence_json jq)
@@ -1674,9 +1700,7 @@ doctor_payload_json() {
   audit_tar_json=$(command_presence_json tar)
   audit_ssh_json=$(command_presence_json ssh)
   verify_sha256sum_json=$(command_presence_json sha256sum)
-  verify_shasum_json=$(command_presence_json shasum)
   verify_python3_json=$(command_presence_json python3 --version)
-  verify_python_json=$(command_presence_json python --version)
   # Exec'ing podman from a no-new-privs process (Codex/bwrap sandboxes) needs
   # an SELinux domain transition that nnp/nosuid forbids: every probe is
   # denied and logs an AVC (setroubleshoot storms during sandboxed test
@@ -1806,9 +1830,7 @@ doctor_payload_json() {
     --argjson audit_tar "$audit_tar_json" \
     --argjson audit_ssh "$audit_ssh_json" \
     --argjson verify_sha256sum "$verify_sha256sum_json" \
-    --argjson verify_shasum "$verify_shasum_json" \
     --argjson verify_python3 "$verify_python3_json" \
-    --argjson verify_python "$verify_python_json" \
     --argjson sandbox_podman "$sandbox_podman_json" \
     --argjson sandbox_timeout "$sandbox_timeout_json" \
     --argjson feature_capabilities "$feature_capabilities_json" \
@@ -1871,9 +1893,7 @@ doctor_payload_json() {
         },
         verify: {
           sha256sum: $verify_sha256sum,
-          shasum: $verify_shasum,
-          python3: $verify_python3,
-          python: $verify_python
+          python3: $verify_python3
         },
         sandbox: {
           podman: $sandbox_podman,
@@ -1956,7 +1976,7 @@ print_doctor_human() {
     else "MISSING — rerun install.sh" end),
     "",
     "tools (plain tools: only " + (.tools.system_path // "?") + "; delegates: the caller'"'"'s PATH; scanners: the tool cache, then the probe directories):",
-    (.tools.tools[] | "  " + (.name + "                    ")[0:18] + (.class + "         ")[0:9] + (if .present then .path else "MISSING (package: " + .package + ")" end)),
+    (.tools.tools[] | "  " + (.name + "                    ")[0:18] + (.class + "         ")[0:9] + (if .present then .path else "MISSING (package: " + .package + (if .package_debian != .package then ", Debian: " + .package_debian else "" end) + ")" end)),
     (if (.tools.unrecorded_on_caller_path | length) > 0
       then "  on the caller'"'"'s PATH and NOT found by a scan: " + (.tools.unrecorded_on_caller_path | join(" ")) + " — install them where `safe audit setup` looks and run it"
       else empty end),

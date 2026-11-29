@@ -55,9 +55,10 @@ safe_core_test_prepare() {
 #                  no PATH of the caller's. A real installation never has it (tests/contract/gate_tools.sh holds /usr/bin:/bin there).
 #   --probe-dir D  safe-audit also looks for its scanners (osv-scanner, syft, grype, socket ...) in D first, after the tool cache: the seam for a stub scanner
 #   --system-path P  the copies' whole PATH is P (a layout that lacks a plain tool: the missing-tool refusal)
+#   --operator-home D  the operator's home of safe-audit's copy (scanner directories, detection's shell): D, default the HOME of the test. An installed safe-audit reads the passwd entry.
 #   --floor N      the copies accept a deadline of N seconds or more instead of the floor of 5 (ticket 1682, B1): for a case that needs a short deadline.
 safe_test_layout() {
-  local root="$1" dir="$2" tools_dir="" floor="" system_path="" probe_dir="" prog
+  local root="$1" dir="$2" tools_dir="" floor="" system_path="" probe_dir="" operator_home="${HOME:-}" prog
   shift 2
   while (( $# )); do
     case "$1" in
@@ -65,6 +66,7 @@ safe_test_layout() {
       --floor) floor="$2"; shift 2 ;;
       --probe-dir) probe_dir="$2"; shift 2 ;;
       --system-path) system_path="$2"; shift 2 ;;
+      --operator-home) operator_home="$2"; shift 2 ;;
       *) return 1 ;;
     esac
   done
@@ -86,6 +88,10 @@ safe_test_layout() {
     fi
     if [[ -n "$system_path" ]]; then
       sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${system_path}#" "$dir/$prog" || return 1
+    fi
+    if [[ "$prog" == safe-audit ]]; then
+      sed -i "s#^SAFE_OPERATOR_HOME=\"\$(safe_operator_home_lookup)\"\$#SAFE_OPERATOR_HOME=${operator_home}#" "$dir/$prog" || return 1
+      grep -q "^SAFE_OPERATOR_HOME=${operator_home}\$" "$dir/$prog" || return 1
     fi
     if [[ -n "$floor" ]]; then
       sed -i "s#^SAFE_DEADLINE_FLOOR=5\$#SAFE_DEADLINE_FLOOR=${floor}#" "$dir/$prog" 2>/dev/null || true

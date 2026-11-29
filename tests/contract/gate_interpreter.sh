@@ -244,6 +244,14 @@ MISESTUBS="$TEST_ROOT/misestubs"; mkdir -p "$MISESTUBS"
 printf '#!/usr/bin/bash\n# safe-gate-wrapper v1 tool=mise\nexit 0\n' > "$MISESTUBS/npm"
 printf '#!/usr/bin/bash -p\nprintf "MISE as %%s: %%s\\n" "${0##*/}" "$*" >> %q\n' "$TEST_ROOT/delegated" > "$MISESTUBS/mise"
 chmod +x "$MISESTUBS/npm" "$MISESTUBS/mise"
+OPHOME="$TEST_ROOT/ophome"; CALLERHOME="$TEST_ROOT/callerhome"; PLANT="$TEST_ROOT/plantbin"; DCFG="$TEST_ROOT/detect-cfg"; DDATA="$TEST_ROOT/detect-data"
+mkdir -p "$OPHOME/.local/bin" "$CALLERHOME/.local/bin" "$PLANT" "$DCFG" "$DDATA"
+for d in "$OPHOME/.local/bin" "$CALLERHOME/.local/bin" "$PLANT"; do for t in osv-scanner grype syft; do printf '#!/usr/bin/bash -p\nexit 0\n' > "$d/$t"; chmod +x "$d/$t"; done; done
+rm -f "$CALLERHOME/.local/bin/osv-scanner" "$PLANT/osv-scanner" "$PLANT/grype" "$OPHOME/.local/bin/grype" "$OPHOME/.local/bin/syft"
+: > "$MARK/rc"
+printf 'printf "bash_profile\\n" >> %q\nPATH=%q:$PATH\n' "$MARK/rc" "$PLANT" > "$CALLERHOME/.bash_profile"
+printf 'printf "bashrc\\n" >> %q\nPATH=%q:$PATH\n' "$MARK/rc" "$PLANT" > "$CALLERHOME/.bashrc"
+DL="$(safe_test_layout "$ROOT" "$TEST_ROOT/detect-layout" --operator-home "$OPHOME")"
 ROUTE_PATH="$BIN:$MISESTUBS:/usr/bin:/bin"; ROUTE_ENV=()
 route_run() { # <vector: none|benv|ssh|sock> <command...>: sets RC; output in out/err, the delegate's record in delegated, what ran in $MARK/rc
   local vec="$1"; shift
@@ -280,9 +288,21 @@ route_case() { # <label> <command...>: the same result with each vector as with 
 # scanner and no network. It is driven white box below (the library's own scrub and exec functions, the delegate a version manager's shim); the route in is held by
 # `case_project_lane_shells_read_no_rc_file_or_profile` in tests/install/run.sh, where the auditor answers.
 # the auditor's local runner (detection): safe audit setup --machine local
-ROUTE_ENV=(SAFE_AUDIT_NO_INIT=1)
-route_case "the auditor's local runner (safe audit setup --machine local)" "$BIN/safe-audit" setup --machine local
 ROUTE_ENV=()
+route_case "the auditor's local runner (safe audit setup --machine local)" /usr/bin/bash -p "$DL/safe-audit" setup --machine local
+ROUTE_ENV=()
+
+# what detection records (`safe audit setup`, the scan-side refresh) does not depend on the caller's environment, HOME included: a HOME the caller names whose profile or rc file puts a planted
+# scanner on the PATH, or that holds one in its own .local/bin, gets nothing recorded in the tool cache; a scanner under the OPERATOR's home (the passwd entry: a layout assigns it) is the control.
+for vec in "login:HOME_NOTE=login" "remote-shell:SSH_CLIENT=x SHLVL=-1"; do
+  : > "$MARK/rc"; rm -f "$DCFG/tools.json"
+  ( cd "$TEST_ROOT" && env -i HOME="$CALLERHOME" PATH="$PLANT:/usr/bin:/bin" LANG=C SAFE_AUDIT_CONFIG_DIR="$DCFG" SAFE_AUDIT_DATA_DIR="$DDATA" ${vec#*:} \
+    /usr/bin/bash -p "$DL/safe-audit" setup --machine local </dev/null >"$TEST_ROOT/detect.out" 2>&1 ) || true
+  rec="$(jq -c '[.. | strings] | map(select(startswith("/")))' "$DCFG/tools.json" 2>/dev/null || printf 'NOCACHE')"
+  if [[ "$rec" != NOCACHE && "$rec" == *"$OPHOME/.local/bin/osv-scanner"* && "$rec" != *"$PLANT"* && "$rec" != *"$CALLERHOME"* && ! -s "$MARK/rc" ]]; then
+    pass "detection ($vec side): the scanner under the operator's home is recorded; nothing of the caller's HOME (its profile, its rc file, its .local/bin, a PATH it set) is, and no file of it ran"
+  else fail "detection ($vec side): recorded $rec; planted ran: $(sort -u "$MARK/rc" | paste -sd' '); $(tail -n 3 "$TEST_ROOT/detect.out")"; fi
+done
 
 # the lane's pin hop, white box (the route in needs the project lane with its switch on and a version manager's shim): the library's own function, started under each vector
 printf '#!/usr/bin/bash -p\nprintf "target-ran\\n"\n' > "$TEST_ROOT/target"; chmod +x "$TEST_ROOT/target"

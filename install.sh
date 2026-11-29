@@ -291,16 +291,21 @@ done
 unset _candidate
 [[ -n "$SAFE_BASH" ]] || die "no bash in /usr/bin or /bin: safe starts its programs under a system bash (install the distribution's bash package); nothing was installed"
 
-# The plain tools safe's programs run are looked up only in /usr/bin and /bin (share/tools.list, the one source): a missing one is refused HERE, before anything is
-# installed, naming the tool and the package that provides it.
+# The plain tools safe's programs run are looked up only in /usr/bin and /bin (share/tools.list, the one source). One the gate cannot start without (a `start` row) is refused
+# HERE, before anything is installed, naming the tool and the package that provides it (Fedora and Debian); one only a feature needs (a `use` row: podman for the sandbox, gpg
+# for a signed release, systemctl for the timer, ps, ssh ...) is a warning that names the feature, and that feature refuses with the same line when it is used.
 [[ -f "$REPO_DIR/share/tools.list" ]] || die "missing tools list source: $REPO_DIR/share/tools.list"
-_missing_tools=""
-while IFS=$'\t' read -r _tool _class _package _when; do
+_missing_tools="" _missing_features=""
+while IFS=$'\t' read -r _tool _class _package _package_deb _when _needed_by _report; do
   [[ "$_class" == plain ]] || continue
-  [[ -x "/usr/bin/$_tool" && ! -d "/usr/bin/$_tool" ]] || [[ -x "/bin/$_tool" && ! -d "/bin/$_tool" ]] || _missing_tools+=" $_tool ($_package);"
+  [[ -x "/usr/bin/$_tool" && ! -d "/usr/bin/$_tool" ]] || [[ -x "/bin/$_tool" && ! -d "/bin/$_tool" ]] || {
+    _pkg_text="$_package"; [[ "$_package_deb" == "$_package" ]] || _pkg_text="$_package (Debian: $_package_deb)"
+    if [[ "$_when" == start ]]; then _missing_tools+=" $_tool ($_pkg_text);"; else _missing_features+=" $_tool ($_pkg_text) for ${_needed_by};"; fi
+  }
 done < "$REPO_DIR/share/tools.list"
 [[ -z "$_missing_tools" ]] || die "missing system tools (safe looks for them only in /usr/bin and /bin):${_missing_tools} install the packages, then rerun; nothing was installed"
-unset _missing_tools _tool _class _package _when
+[[ -z "$_missing_features" ]] || warn "missing system tools that a feature needs (safe looks for them only in /usr/bin and /bin):${_missing_features} the feature refuses until the package is installed"
+unset _missing_tools _missing_features _tool _class _package _package_deb _when _needed_by _report _pkg_text
 
 # Install a program of safe's with its first line replaced by the absolute interpreter line (`#!<bash> -p`).
 install_program() {
@@ -311,7 +316,6 @@ install_program() {
 }
 command -v jq >/dev/null 2>&1 || die "missing dependency: jq"
 GO_BIN="$(resolve_real_go)" || die "missing dependency: go"
-command -v podman >/dev/null 2>&1 || warn "podman not installed; sandbox execution will fail until it is installed"
 
 for script in "$REPO_DIR/bin/safe" "$REPO_DIR/bin/safe-run" "$REPO_DIR/bin/safe-audit"; do
   [[ -f "$script" ]] || die "missing source file: $script"

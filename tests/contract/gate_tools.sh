@@ -75,15 +75,16 @@ for f in "${PROGRAMS[@]}"; do
   if [[ "$(grep -c '^SAFE_SYSTEM_PATH=/usr/bin:/bin$' "$ROOT/$f")" == 1 && "$(grep -c '^SAFE_DEADLINE_FLOOR=5$' "$ROOT/$f")" == 1 ]]; then pass "lint: $f holds the system PATH and the deadline floor once each"; else fail "lint: $f constants"; fi
 done
 
-# the tools list: every row has four columns and a known class; every plain tool the layout needs exists in the two directories on this machine (what install.sh checks)
+# the tools list: every row has seven columns and a known class; every plain tool the layout needs exists in the two directories on this machine (what install.sh checks)
 bad=""
-while IFS=$'\t' read -r n c p w; do
+while IFS=$'\t' read -r n c p pd w nb rep extra; do
   [[ -z "$n" || "$n" == \#* ]] && continue
   case "$c" in plain|delegate|project|probed) ;; *) bad+=" $n(class $c)" ;; esac
-  [[ -n "$p" || "$c" != plain ]] || bad+=" $n(no package)"
+  [[ -n "$p" && -n "$pd" || "$c" != plain ]] || bad+=" $n(no package)"
   case "$w" in start|use) ;; *) bad+=" $n(when $w)" ;; esac
+  [[ -n "$nb" && "$rep" =~ ^(needs|-)$ && -z "$extra" ]] || bad+=" $n(columns)"
 done < "$ROOT/share/tools.list"
-[[ -z "$bad" ]] && pass "tools list: every row has a name, a known class, a package for a plain tool and a start/use column" || fail "tools list rows:$bad"
+[[ -z "$bad" ]] && pass "tools list: every row has a name, a known class, both packages for a plain tool, a start/use column, a needed-by text and a report flag" || fail "tools list rows:$bad"
 caller_class="$(awk -F'\t' '$1 !~ /^#/ && ($2=="delegate" || $2=="project") {print $1}' "$ROOT/share/tools.list" | sort | paste -sd' ')"
 [[ "$caller_class" == "bun cargo composer go mise node npm pip pip3 pnpm pnpx uv yarn" ]] && pass "tools list: what is found on the caller's PATH is the twelve delegates and node, nothing else ($caller_class)" || fail "tools list: the caller's PATH class is: $caller_class"
 for forbidden in podman python3 socket; do
@@ -191,12 +192,73 @@ rc=0; out="$(env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe-audit" b
 rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe-audit" tools-report --json </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ); 
 jq -e '[.tools[] | select(.name == "curl")][0] | .present == false and .package == "curl"' "$TEST_ROOT/out" >/dev/null && pass "the report of a layout without curl says curl is missing and names its package, without refusing" || fail "tools-report without curl: $(head -c 200 "$TEST_ROOT/out")"
 
+# the wrapper lines of `status` and `doctor` resolve each wrapper on the CALLER's PATH (where the operator's own bin directory is, not in /usr/bin:/bin): a healthy installation is
+# reported healthy. (A plain `command -v` inside the program looks in the gate's own PATH and reports every wrapper missing.)
+out="$(cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$BIN:/usr/bin:/bin" LANG=C "$BIN/safe" status 2>/dev/null)" || true
+if grep -qE '^wrappers: +ok \(12/12 installed in ' <<<"$out"; then pass "status: every wrapper of a healthy installation is reported installed (12/12)"; else fail "status wrappers line: $(grep '^wrappers' <<<"$out")"; fi
+out="$(cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$BIN:/usr/bin:/bin" LANG=C "$BIN/safe" doctor --json 2>/dev/null)" || true
+if jq -e '.environment.install_wrappers.gate_wrappers_healthy == true and ([.environment.install_wrappers.gate_wrappers[]] | length == 12 and all(. == "installed"))' <<<"$out" >/dev/null 2>&1; then pass "doctor --json: the twelve wrappers of a healthy installation are all 'installed'"; else fail "doctor --json wrappers: $(jq -c '.environment.install_wrappers.gate_wrappers // .' <<<"$out" 2>/dev/null | head -c 300)"; fi
+
+# the commands that REPORT work with one plain tool missing, and say which; where the missing tool is the one they cannot be made without (jq builds them) they refuse with the
+# missing-tool line and print nothing (never half a report). Each of the six reporting commands, for tools of different kinds.
+report_missing_case() { # <tool> <works|refuses> <package text>
+  local tool="$1" expect="$2" pkg="$3" sys="$TEST_ROOT/report-$1-sys" cmd out_rc nerr
+  mkdir -p "$sys"; for b in /usr/bin/*; do ln -s "$b" "$sys/$(basename "$b")" 2>/dev/null || true; done; rm -f "$sys/$tool"
+  for prog in safe safe-audit safe-run; do sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=$sys#" "$COPY/$prog"; done
+  for cmd in "--version" "status" "doctor" "doctor --json" "audit tools-report" "audit tools-report --json"; do
+    out_rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe" $cmd </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || out_rc=$?
+    nerr="$(grep -c . "$TEST_ROOT/err" || true)"
+    if [[ "$expect" == refuses ]]; then
+      if [[ "$out_rc" == 100 && ! -s "$TEST_ROOT/out" && "$nerr" == 1 && "$(cat "$TEST_ROOT/err")" == "safe: BLOCKED — $tool is missing: safe looks for its tools only in $sys; install $pkg, then retry; details: safe doctor" ]]; then
+        pass "safe $cmd without $tool: the one-line missing-tool refusal, exit 100, nothing on stdout"
+      else fail "safe $cmd without $tool: exit $out_rc, stdout $(wc -c < "$TEST_ROOT/out") bytes, stderr: $(head -c 300 "$TEST_ROOT/err")"; fi
+    else
+      local ok=1
+      [[ "$out_rc" == 0 && -s "$TEST_ROOT/out" ]] || ok=0
+      grep -q "safe: note — 1 plain tool(s) missing from $sys: $tool ($pkg);" "$TEST_ROOT/err" || ok=0
+      ! grep -q 'BLOCKED' "$TEST_ROOT/err" || ok=0
+      case "$cmd" in
+        "doctor --json") jq -e --arg t "$tool" '[.tools.tools[] | select(.name == $t)][0] | .present == false' "$TEST_ROOT/out" >/dev/null 2>&1 || ok=0 ;;
+        "audit tools-report --json") jq -e --arg t "$tool" '[.tools[] | select(.name == $t)][0] | .present == false' "$TEST_ROOT/out" >/dev/null 2>&1 || ok=0 ;;
+      esac
+      (( ok )) && pass "safe $cmd without $tool: the whole report, exit 0, and the note names $tool" || fail "safe $cmd without $tool: exit $out_rc, stdout $(wc -l < "$TEST_ROOT/out") lines, stderr: $(head -c 300 "$TEST_ROOT/err")"
+    fi
+  done
+}
+report_missing_case tr works coreutils
+report_missing_case timeout works coreutils
+report_missing_case curl works curl
+report_missing_case jq refuses jq
+# a missing tool in the EXIT trap of a run that succeeded does not replace its result with a refusal (ps and sleep serve the cleanup only)
+for t in ps sleep; do
+  sys="$TEST_ROOT/exit-$t-sys"; mkdir -p "$sys"; for b in /usr/bin/*; do ln -s "$b" "$sys/$(basename "$b")" 2>/dev/null || true; done; rm -f "$sys/$t"
+  for prog in safe safe-audit safe-run; do sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=$sys#" "$COPY/$prog"; done
+  rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe-audit" status </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
+  [[ "$rc" == 0 && -s "$TEST_ROOT/out" ]] && ! grep -q BLOCKED "$TEST_ROOT/err" && pass "safe-audit status without $t: the run's own result stands (the exit cleanup is best effort)" || fail "safe-audit status without $t: exit $rc: $(head -c 300 "$TEST_ROOT/err")"
+done
+# the state that decides this is the gate's own: a caller's value of the old name or of the new one changes nothing
+for prog in safe safe-audit safe-run; do sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=$NOTIME#" "$COPY/$prog"; done
+rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C SAFE_TOOLS_SOFT=1 SAFE_TOOLS_REPORT=1 "$COPY/safe" gate npm -- install -g blockme </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
+[[ "$rc" == 100 ]] && grep -q 'timeout is missing' "$TEST_ROOT/err" && pass "SAFE_TOOLS_SOFT and SAFE_TOOLS_REPORT in the caller's environment change nothing: the gated command still refuses 100 for the missing tool" || fail "SAFE_TOOLS_*: exit $rc: $(tail -n 2 "$TEST_ROOT/err")"
+
 # install.sh checks the list before it installs anything
 NOLIST="$TEST_ROOT/nolist-repo"; mkdir -p "$NOLIST" "$TEST_ROOT/inst-nolist"; cp -R "$ROOT/." "$NOLIST/" 2>/dev/null || true
 sed -i 's#\[\[ -x "/usr/bin/\$_tool" \&\& ! -d "/usr/bin/\$_tool" \]\] || \[\[ -x "/bin/\$_tool" \&\& ! -d "/bin/\$_tool" \]\]#[[ -x "/nonexistent/$_tool" ]]#' "$NOLIST/install.sh"
 rc=0; ( cd "$NOLIST" && env -i HOME="$TEST_ROOT/inst-nolist" PATH="$GO_DIR:/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/nolist.log" 2>&1 || rc=$?
 if (( rc != 0 )) && grep -q 'missing system tools (safe looks for them only in /usr/bin and /bin): jq (jq);' "$TEST_ROOT/nolist.log" && grep -q 'nothing was installed' "$TEST_ROOT/nolist.log" && [[ ! -e "$TEST_ROOT/inst-nolist/.local/bin/safe" ]]; then pass "install.sh with plain tools missing refuses before installing, naming each tool and its package"; else fail "install.sh missing tools: rc=$rc; $(tail -n 2 "$TEST_ROOT/nolist.log")"; fi
 rm -rf "$NOLIST"
+# a row a FEATURE needs is a warning at install, not a refusal; a row the gate cannot start without is the refusal. A made-up tool in each position (the list is the copy's own).
+for kind in use start; do
+  NOFEAT="$TEST_ROOT/nofeat-$kind"; mkdir -p "$NOFEAT" "$TEST_ROOT/inst-nofeat-$kind"; cp -R "$ROOT/." "$NOFEAT/" 2>/dev/null || true
+  printf 'nosuch-%s-tool\tplain\tnosuch-pkg\tnosuch-pkg-debian\t%s\ta made-up feature\t-\n' "$kind" "$kind" >> "$NOFEAT/share/tools.list"
+  rc=0; ( cd "$NOFEAT" && env -i HOME="$TEST_ROOT/inst-nofeat-$kind" PATH="$GO_DIR:/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/nofeat-$kind.log" 2>&1 || rc=$?
+  if [[ "$kind" == use ]]; then
+    if (( rc == 0 )) && grep -q 'missing system tools that a feature needs (safe looks for them only in /usr/bin and /bin): nosuch-use-tool (nosuch-pkg (Debian: nosuch-pkg-debian)) for a made-up feature;' "$TEST_ROOT/nofeat-$kind.log" && [[ -x "$TEST_ROOT/inst-nofeat-$kind/.local/bin/safe" ]]; then pass "install.sh: a missing tool that a feature needs is a warning naming the feature and both packages, and the install goes on"; else fail "install.sh with a missing 'use' tool: rc=$rc: $(tail -n 3 "$TEST_ROOT/nofeat-$kind.log")"; fi
+  else
+    if (( rc != 0 )) && grep -q 'missing system tools (safe looks for them only in /usr/bin and /bin): nosuch-start-tool (nosuch-pkg (Debian: nosuch-pkg-debian));' "$TEST_ROOT/nofeat-$kind.log" && [[ ! -e "$TEST_ROOT/inst-nofeat-$kind/.local/bin/safe" ]]; then pass "install.sh: a missing tool the gate cannot start without is the refusal, naming both packages, and nothing is installed"; else fail "install.sh with a missing 'start' tool: rc=$rc: $(tail -n 3 "$TEST_ROOT/nofeat-$kind.log")"; fi
+  fi
+  rm -rf "$NOFEAT"
+done
 
 # the deadlines: the real floor on the real installation
 floor_case() { # <value> <expect line: yes|no>
@@ -231,10 +293,13 @@ out="$(env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C SAFE_AUDIT_SOCKET_TIMEOUT=
 # the adapter's deadline (milliseconds)
 if node="$(real_node 2>/dev/null)"; then
   printf 'const m = await import(process.argv[2]); console.log("loaded");\n' > "$TEST_ROOT/load.mjs"
-  out="$(env -i HOME="$INST" PATH=/usr/bin:/bin SAFE_SCANNER_TIMEOUT_MS=3 "$node" "$TEST_ROOT/load.mjs" "$BIN/safe-scanner.mjs" 2>&1 || true)"
-  [[ "$out" == *"SAFE_SCANNER_TIMEOUT_MS=3 is outside 5..99999 milliseconds; the default applies"* ]] && pass "the adapter: 3 ms is outside 5..99999, the default applies, one line" || fail "adapter deadline: $out"
-  out="$(env -i HOME="$INST" PATH=/usr/bin:/bin SAFE_SCANNER_TIMEOUT_MS=500 "$node" "$TEST_ROOT/load.mjs" "$BIN/safe-scanner.mjs" 2>&1 || true)"
-  [[ "$out" == loaded ]] && pass "the adapter: 500 ms is accepted, silent" || fail "adapter deadline 500: $out"
+  adapter_deadline() { # <value> <expect: line|silent>
+    local out; out="$(env -i HOME="$INST" PATH=/usr/bin:/bin SAFE_SCANNER_TIMEOUT_MS="$1" "$node" "$TEST_ROOT/load.mjs" "$BIN/safe-scanner.mjs" 2>&1 || true)"
+    if [[ "$2" == line && "$out" == *"safe: SAFE_SCANNER_TIMEOUT_MS=$1 is outside 5000..25000 milliseconds; the default applies"* ]]; then pass "the adapter: $1 ms is outside 5000..25000, the default applies, one line"
+    elif [[ "$2" == silent && "$out" == loaded ]]; then pass "the adapter: $1 ms is accepted, silent"
+    else fail "adapter deadline $1 ($2): $out"; fi
+  }
+  adapter_deadline 3 line; adapter_deadline 500 line; adapter_deadline 4999 line; adapter_deadline 5000 silent; adapter_deadline 25000 silent; adapter_deadline 30000 line; adapter_deadline 99999 line
 elif [[ "${SAFE_TEST_STRICT:-}" == 1 ]]; then fail "no node and SAFE_TEST_STRICT=1: the adapter's deadline is not held"
 else pass "the adapter's deadline (SKIPPED: no node)"; fi
 

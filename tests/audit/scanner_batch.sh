@@ -711,6 +711,8 @@ adapter_run() { # <exe> <command...>
   shift
   exe_json="$(jq -n --arg p "$exe" '$p')"
   SAFE_RENDER_EXE_JSON="$exe_json" awk -v q='"__SAFE_AUDIT_EXE__"' '{ r = ENVIRON["SAFE_RENDER_EXE_JSON"]; while ((i = index($0, q)) > 0) $0 = substr($0, 1, i - 1) r substr($0, i + length(q)); print }' "$ROOT/share/scanner.mjs" > "$TEST_ROOT/scanner.mjs"
+  # the copy this suite owns accepts a short deadline (the installed adapter's floor is 5000 ms: tests/contract/gate_tools.sh holds it)
+  sed -i 's/^const SAFE_DEADLINE_FLOOR_MS = 5000;$/const SAFE_DEADLINE_FLOOR_MS = 1000;/' "$TEST_ROOT/scanner.mjs"
   "$@"
 }
 

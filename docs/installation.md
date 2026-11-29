@@ -81,9 +81,9 @@ never loaded this library.
 
 ## The tools
 
-`share/tools.list` is installed beside the dispatcher as `~/.local/bin/safe-tools.list`. Before it installs anything, `install.sh` checks that
-every plain tool of the list is in `/usr/bin` or `/bin` and refuses, naming the tools and their packages, when one is not
-(`nothing was installed`). The programs look for those tools only in the two directories; see
+`share/tools.list` is installed beside the dispatcher as `~/.local/bin/safe-tools.list`. Before it installs anything, `install.sh` checks the plain
+tools of the list in `/usr/bin` and `/bin`: one the gate cannot start without (a `start` row) is a refusal, naming the tool and its packages (Fedora and Debian), and nothing is installed;
+one a feature needs (`podman`, `gpg`, `systemctl`, `ps`, `ssh` ...) is a warning that names the feature, which refuses with the same line when it is used. The programs look for those tools only in the two directories; see
 [configuration](configuration.md#what-the-gate-looks-up-and-where) for the four classes, the missing-tool refusal and the deadlines.
 
 ## The interpreter

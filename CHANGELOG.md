@@ -12,7 +12,14 @@
   caller's PATH. A machine whose scanner was found only through the caller's PATH no longer finds it: the scan says it is missing as before, and `safe doctor` / `safe status` name a
   scanner that is on the caller's PATH and not found by a scan; `safe audit setup` records it where detection looks (`/usr/bin`, `/bin`, the install directories and the probe directories). Detection, and every other shell the auditor starts on this machine, no longer runs in a login shell: it started the profile of whatever `HOME` named (a repository's environment file can set it), after the gate had judged the command. A scanner that only a login profile put on the PATH is not recorded any more.
   `safe status` prints the tools line, `safe doctor` the path each tool resolved to, and `safe doctor --json` a `tools` object (name, class, path, package, present) for each tool.
-  Deadlines are accepted from 5 to 99999 seconds; a value outside gives the default and one line on stderr.
+  Deadlines are accepted from 5 to 99999 seconds (the scanner adapter's in milliseconds, from 5000 to 25000, the range it runs in: it capped a larger value silently); a value
+  outside gives the default and one line on stderr. What an operator now reads: a missing plain tool refuses 100 with `safe: BLOCKED — <tool> is missing: safe looks for its tools only in
+  /usr/bin and /bin; install <fedora package> (Debian: <debian package>), then retry; details: safe doctor` (it named the tool itself, `install mkdir`, for thirty coreutils tools);
+  `install.sh` refuses only for a tool the gate cannot start without and warns, naming the feature, for one a feature needs (it refused the whole install for a missing `podman`,
+  `gpg`, `systemctl` or `ps`); `safe status`, `safe doctor`, `safe doctor --json`, `safe audit tools-report` and `--version` work with a plain tool missing and say which (one stderr line),
+  except `jq`, which builds them (the refusal, no output); the JSON rows carry `package_debian`, `when` and `needed_by`; `doctor --json` no longer probes `python` and `shasum`
+  (`dependencies.verify.python` and `.shasum` are gone; `zsh` is a row of the list). A mise wrapper runs no command by name before it hands over (a `readlink` placed first on
+  the caller's PATH decided which program ran as `safe-run`).
 - Gate: safe's programs start under a system bash with `-p`, and the environment cannot change what that is (ticket 1682, B1). Until now a caller could
   switch the audit off through the shell itself: `BASH_ENV` naming a file that defines a function `timeout`, an exported function of that name,
   `SHELLOPTS=noexec` (the gate exited 0 and audited nothing), or a `bash` placed first on `PATH` all changed the gate; `SHELLOPTS=xtrace` printed a

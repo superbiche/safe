@@ -41,42 +41,61 @@ SAFE_RUN_SELF_DIR="${_safe_run_self%/*}"
 unset _safe_run_self
 
 # The tools list beside the dispatcher (installed: safe-tools.list; checkout: share/tools.list) names the package of each plain tool. Builtins only: this
-# runs when a tool is missing.
+# runs when a tool is missing. Seven columns: name class package package-debian when needed-by report.
 SAFE_TOOLS_LIST=""
 for _safe_tools_candidate in "$SAFE_RUN_SELF_DIR/safe-tools.list" "$SAFE_RUN_SELF_DIR/../share/tools.list"; do
   [[ -r "$_safe_tools_candidate" ]] && { SAFE_TOOLS_LIST="$_safe_tools_candidate"; break; }
 done
 unset _safe_tools_candidate
+# The gate's own state, assigned HERE before anything reads it: a value the caller exported under these names is never read.
+SAFE_TOOLS_REPORT=0
+SAFE_MISSING_TOOLS=()
+# The package text of a plain tool: the Fedora name, and the Debian one where it differs.
 safe_tool_package() {
-  local n c p w
+  local n c p pd w nb rep
   [[ -n "$SAFE_TOOLS_LIST" ]] || return 1
-  while IFS=$'\t' read -r n c p w; do
-    [[ "$n" == "$1" && "$c" == plain ]] && { printf '%s' "$p"; return 0; }
+  while IFS=$'\t' read -r n c p pd w nb rep; do
+    [[ "$n" == "$1" && "$c" == plain ]] || continue
+    if [[ "$pd" == "$p" ]]; then printf '%s' "$p"; else printf '%s (Debian: %s)' "$p" "$pd"; fi
+    return 0
   done < "$SAFE_TOOLS_LIST"
   return 1
 }
+# The refusal for a missing plain tool: one line, exit 100 (policy of the gate: a tool it does not find in its two directories is not one it runs).
 safe_tool_missing_refuse() {
   local dirs="${SAFE_SYSTEM_PATH//:/ and }" pkg
   pkg="$(safe_tool_package "$1")" || pkg="the package that provides it"
   printf 'safe: BLOCKED — %s is missing: safe looks for its tools only in %s; install %s, then retry; details: safe doctor\n' "$1" "$dirs" "$pkg" >&2
-  [[ "${SAFE_TOOLS_SOFT:-0}" != 1 ]] || return 127
   exit 100
 }
 # A plain tool that is not in the system directories is a refusal naming the tool, the directories and the package, wherever it is first needed.
 command_not_found_handle() {
-  if [[ -n "$SAFE_TOOLS_LIST" ]] && safe_tool_package "$1" >/dev/null; then safe_tool_missing_refuse "$1"; return $?; fi
+  if [[ -n "$SAFE_TOOLS_LIST" ]] && safe_tool_package "$1" >/dev/null; then safe_tool_missing_refuse "$1"; fi
   printf '%s: command not found\n' "$1" >&2
   return 127
 }
+safe_tool_present() { local d; for d in ${SAFE_SYSTEM_PATH//:/ }; do [[ -x "$d/$1" && ! -d "$d/$1" ]] && return 0; done; return 1; }
 # The tools every run needs, checked at its start (the list's `start` rows).
 safe_tools_start_check() {
-  local n c p w d found
+  local n c p pd w nb rep
   [[ -n "$SAFE_TOOLS_LIST" ]] || return 0
-  while IFS=$'\t' read -r n c p w; do
+  while IFS=$'\t' read -r n c p pd w nb rep; do
     [[ "$c" == plain && "$w" == start ]] || continue
-    found=0
-    for d in ${SAFE_SYSTEM_PATH//:/ }; do [[ -x "$d/$n" && ! -d "$d/$n" ]] && { found=1; break; }; done
-    (( found )) || safe_tool_missing_refuse "$n"
+    safe_tool_present "$n" || safe_tool_missing_refuse "$n"
+  done < "$SAFE_TOOLS_LIST"
+  return 0
+}
+# The commands that REPORT (status, doctor, tools-report, a version) run on a machine that lacks some tools: they report, and say which are missing. A tool the report
+# cannot be made without (the list's `report` column: jq, which builds it) is the refusal, before any output: never half a report.
+safe_tools_report_check() {
+  local n c p pd w nb rep
+  SAFE_TOOLS_REPORT=1
+  [[ -n "$SAFE_TOOLS_LIST" ]] || return 0
+  while IFS=$'\t' read -r n c p pd w nb rep; do
+    [[ "$c" == plain ]] || continue
+    safe_tool_present "$n" && continue
+    [[ "$rep" == needs ]] && safe_tool_missing_refuse "$n"
+    SAFE_MISSING_TOOLS+=("$n")
   done < "$SAFE_TOOLS_LIST"
   return 0
 }
@@ -95,9 +114,9 @@ safe_deadlines_normalize() {
 }
 safe_deadlines_normalize
 
-# The commands that REPORT on the tools (and the ones that print a version or a help text) run on a machine that lacks some of them: they say so instead of refusing.
+# The commands that REPORT on the tools (and the ones that print a version or a help text) run on a machine that lacks some of them: see safe_tools_report_check.
 case "${1:-}" in
-  status|--version|-V|version|help|-h|--help|"") SAFE_TOOLS_SOFT=1 ;;
+  status|--version|-V|version|help|-h|--help|"") safe_tools_report_check ;;
   *) safe_tools_start_check ;;
 esac
 AUDIT_EXE="$SAFE_RUN_SELF_DIR/safe-audit"
