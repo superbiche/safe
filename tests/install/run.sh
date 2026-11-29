@@ -1213,7 +1213,7 @@ run_zsh() {
     cd "${WORK_DIR}" || exit 99
     ROOT_DIR="${ROOT_DIR}" \
     HOME="${SAFE_INSTALL_HOME:-${HOME_DIR}}" \
-    PATH="${WRAPPER_DIR}:${SAFE_TEST_PATH_MID:+${SAFE_TEST_PATH_MID}:}${NODE_BIN:+${NODE_BIN}:}${BIN_DIR}:/usr/bin:/bin" \
+    PATH="${SAFE_TEST_SHIMS:+${SAFE_TEST_SHIMS}:}${WRAPPER_DIR}:${SAFE_TEST_PATH_MID:+${SAFE_TEST_PATH_MID}:}${NODE_BIN:+${NODE_BIN}:}${BIN_DIR}:/usr/bin:/bin" \
     SAFE_INSTALL_REAL_AUDIT="${CASE_DIR}/real/safe-audit" \
     SAFE_INSTALL_COMMAND_LOG="${LOG_FILE}" \
     SAFE_INSTALL_TEST_SCRIPT="${SAFE_INSTALL_TEST_SCRIPT:-}" \
@@ -1329,7 +1329,7 @@ run_zsh() {
     NPM_LOCKDIFF_REGISTRY_CONFIG_JSON="${NPM_LOCKDIFF_REGISTRY_CONFIG_JSON:-}" \
     NPM_LOCKDIFF_CONFIG_STATUS="${NPM_LOCKDIFF_CONFIG_STATUS:-}" \
     MISE_LS_JSON="${MISE_LS_JSON:-}" \
-    ${clean_env[@]+"${clean_env[@]}"} "${runner[@]}" -fc "${script_prefix[*]}"'rm -f "${HOME}/.agreement-count"; printenv -0 > "${HOME}/.stub-env0" 2>/dev/null; [[ "${SAFE_INSTALL_COMPOSER_HOME_UNSET:-0}" == 1 ]] && unset COMPOSER_HOME; eval "${SAFE_INSTALL_TEST_SCRIPT}"'
+    ${clean_env[@]+"${clean_env[@]}"} "${runner[@]}" -fc "${script_prefix[*]}"'/usr/bin/rm -f "${HOME}/.agreement-count"; printenv -0 > "${HOME}/.stub-env0" 2>/dev/null; [[ "${SAFE_INSTALL_COMPOSER_HOME_UNSET:-0}" == 1 ]] && unset COMPOSER_HOME; eval "${SAFE_INSTALL_TEST_SCRIPT}"'
   ) >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
 }
@@ -11013,6 +11013,28 @@ case_project_lane_redirected_configuration_does_not_enable_the_lane() {
   pass "$FUNCNAME"
 }
 
+# 1682, B1: a program of the caller's PATH is not a tool of the gate. A recording shim for EVERY plain name of share/tools.list stands first on the caller's PATH, and the lane
+# runs (the switch on, the real auditor, a project install that reaches a verdict and publishes): none of them ran. (The shim is a seam of the harness's PATH only: SAFE_TEST_SHIMS
+# is not a system directory of the copies, unlike SAFE_TEST_PATH_MID.)
+case_project_lane_no_plain_tool_shim_on_the_callers_path_runs() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  lane_prepare "lane-shims" kept@1.0.0
+  local shims="${CASE_DIR}/plain-shims" name
+  mkdir -p "${shims}"
+  : > "${CASE_DIR}/shim-ran"
+  while IFS=$'\t' read -r name _; do
+    printf '#!/usr/bin/bash\nprintf "%%s\\n" %q >> %q\nexec /usr/bin/%s "$@"\n' "${name}" "${CASE_DIR}/shim-ran" "${name}" > "${shims}/${name}"
+    chmod +x "${shims}/${name}"
+  done < <(awk -F'\t' '$1 !~ /^#/ && $2 == "plain" {print $1}' "${ROOT_DIR}/share/tools.list")
+  lane_real_gate
+  SAFE_TEST_SHIMS="${shims}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+  unset SAFE_TEST_SHIMS
+  assert_status 0 "$FUNCNAME: the lane's install" || return
+  [[ ! -s "${CASE_DIR}/shim-ran" ]] || { fail "$FUNCNAME: shims ran: $(sort -u "${CASE_DIR}/shim-ran" | paste -sd' ')"; return; }
+  [[ "$(ls "${shims}" | wc -l)" -ge 50 ]] || { fail "$FUNCNAME: the shim directory is not the list (the case proves nothing)"; return; }
+  pass "$FUNCNAME"
+}
+
 # Graph and difference documents travel in files: a supported graph larger than
 # one argument may be reaches its verdict.
 case_project_lane_large_graph_reaches_a_verdict() {
@@ -18647,6 +18669,7 @@ main() {
     case_project_lane_project_touching_the_private_store_refuses_before_the_auditor \
     case_project_lane_inherited_runner_state_is_discarded \
     case_project_lane_redirected_configuration_does_not_enable_the_lane \
+    case_project_lane_no_plain_tool_shim_on_the_callers_path_runs \
     case_project_lane_large_graph_reaches_a_verdict \
     case_project_lane_success_needs_a_whole_decision_and_a_whole_bind_document \
     case_project_lane_empty_tree_still_succeeds \
