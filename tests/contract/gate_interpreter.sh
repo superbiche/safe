@@ -199,7 +199,8 @@ route_case() { # <label> <command...>: the same result with each vector as with 
 }
 # the library's scrub hop: a delegate that is a version manager's shim, and a hyphenated npm_config name that the gate must strip from the delegate's environment
 ROUTE_ENV=("npm_config_ignore-scripts=false")
-route_case "the scrub hop (npm --version through a version manager's shim)" "$BIN/npm" --version
+printf '{"name":"hop-project","version":"1.0.0"}\n' > "$TEST_ROOT/package.json"
+route_case "the scrub hop (npm install of an empty project through a version manager's shim)" "$BIN/npm" install
 ROUTE_ENV=()
 # the auditor's local runner (detection): safe audit setup --machine local
 ROUTE_ENV=(SAFE_AUDIT_NO_INIT=1)
