@@ -34,7 +34,9 @@ LINTED=("${PROGRAMS[@]}" share/scanner.mjs)   # the adapter is code the host run
 
 # ---- 1. the lint ----------------------------------------------------------------------------------------------------------------------------
 # lint_names <file>: prints each place the file names one of the six (a read, an assignment, a comment: none is allowed to remain).
-lint_names() { grep -nE "\\b(${SIX})\\b" "$1" || true; }
+# The one function that may NAME them is the dispatcher's note that a variable is ignored (ticket 1682, B2): it lists them as strings, to say they are not read, and reads none of them.
+without_ignored_note() { awk '/^safe_ignored_variables_note\(\) \{/{skip=1} !skip{print} skip && /^}/{skip=0}' "$1"; }
+lint_names() { without_ignored_note "$1" | grep -nE "\\b(${SIX})\\b" || true; }
 # lint_selectors <file>: prints each variable the file READS (with a default or not) whose name selects a program (ends in _BIN, _PATH, _LIB, _EXE or
 # _CORE) and is not on the list of those that select nothing of safe's own: the scanner probe directory, the setup path check, the gate's own
 # state variables (SAFE_GATE_AUDIT_EXE: assigned from the dispatcher's location; SAFE_GATE_LANE_CORE: the lane's own state, assigned by the lane before the scan reads it;
@@ -46,10 +48,10 @@ lint_selectors() {
     | sed -E 's/^([0-9]+):.*(SAFE_[A-Z0-9_]*)$/\1:\2/' | grep -vE ":(${SELECTOR_OK})\$" || true
 }
 # lint_dirs <file>: prints each READ of a SAFE_*_DIR variable that is not on the list below. Each name on the list was read in ticket 1682 (B1) and is a store (what a program
-# keeps: B2 makes them records), a destination (where something is written: the bundle, the wrappers, a note), the program's own location, or a state the gate assigns; none is
+# keeps: since B2 they are the record's, no variable names one: none of the old selectors is on this list), a destination (where something is written: the bundle, the wrappers, a note), the program's own location, or a state the gate assigns; none is
 # a directory in which a program looks for a program it RUNS. SAFE_AUDIT_SCANNER_DIR was (read first, then put on a PATH, then handed to a remote copy): it selected the scanner
 # of a scan from the caller's environment, and is gone. A new name here is a decision: which of those it is, and why the caller's environment may name it.
-DIR_OK='SAFE_CONFIG_DIR|SAFE_DATA_DIR|SAFE_RUN_CONFIG_DIR|SAFE_RUN_DATA_DIR|SAFE_RUN_SEED_DIR|SAFE_RUN_CANONICAL_CONFIG_DIR|SAFE_AUDIT_CONFIG_DIR|SAFE_AUDIT_DATA_DIR|SAFE_AUDIT_SOCKET_CACHE_DIR|SAFE_ZSH_COMPLETION_DIR|SAFE_BIN_DIR|SAFE_AUDIT_BIN_DIR|SAFE_REPO_DIR|SAFE_AUDIT_SELF_DIR|SAFE_RUN_SELF_DIR|SAFE_GATE_COMPOSER_WORKING_DIR|SAFE_GATE_LANE_NPM_DIR|SAFE_GATE_PROJECT_DIR|SAFE_INSTALL_PROJECT_DIR|SAFE_REUSE_REPORT_DIR'
+DIR_OK='SAFE_REPO_DIR|SAFE_AUDIT_SELF_DIR|SAFE_RUN_SELF_DIR|SAFE_GATE_COMPOSER_WORKING_DIR|SAFE_GATE_LANE_NPM_DIR|SAFE_GATE_PROJECT_DIR|SAFE_INSTALL_PROJECT_DIR|SAFE_REUSE_REPORT_DIR'
 lint_dirs() {
   grep -noE '(\$\{?!?|printenv[[:space:]]+|-v[[:space:]]+|process\.env\.|process\.env\[["'"'"'])SAFE_[A-Z0-9_]*_DIR\b' "$1" \
     | sed -E 's/^([0-9]+):.*(SAFE_[A-Z0-9_]*)$/\1:\2/' | grep -vE ":(${DIR_OK})\$" || true
@@ -156,7 +158,7 @@ lint_own_files() { # <file>: a line that names a file of safe's own together wit
 for f in "${PROGRAMS[@]}"; do
   out="$(lint_own_files "$ROOT/$f")"
   if [[ -z "$out" ]]; then pass "lint: $f locates no file of safe's own through the configuration or data directories"; else printf '%s\n' "$out" >&2; fail "lint: $f locates a file of safe's own through the configuration or data directories"; fi
-  out="$(grep -nE 'SAFE_AGENT_CONTRACT' "$ROOT/$f" | grep -vE '^[0-9]+:[[:space:]]*#' || true)"
+  out="$(without_ignored_note "$ROOT/$f" | grep -nE 'SAFE_AGENT_CONTRACT' | grep -vE '^[0-9]+:[[:space:]]*#' || true)"
   [[ -z "$out" ]] && pass "lint: $f reads no SAFE_AGENT_CONTRACT" || fail "lint: $f reads SAFE_AGENT_CONTRACT"
 done
 for f in "${PROGRAMS[@]}"; do

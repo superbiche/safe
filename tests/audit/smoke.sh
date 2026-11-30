@@ -6,9 +6,12 @@ set -euo pipefail
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation || exit 1
+export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SAFE_AUDIT="$ROOT/bin/safe-audit"
+. "$ROOT/tests/lib/safe-core.sh"
+LAYOUT_OF_THE_SUITE="$(safe_test_default_layout "$ROOT")"   # the programs this suite runs: a layout of its own (never bin/ of the checkout: that would use the checkout's shared dev roots)
+SAFE_AUDIT="$(safe_test_front "$LAYOUT_OF_THE_SUITE")/safe-audit"
 INSTALL="$ROOT/install.sh"
 
 pass() { printf 'ok - %s\n' "$*"; }
@@ -830,7 +833,7 @@ default_bundle_path="$(
   SAFE_TEST_AUDIT="$SAFE_AUDIT" \
     bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; resolve_scanner_bundle_path latest'
 )"
-[[ "$default_bundle_path" == "$tmp/data-default-bundle/tool-bundles/scanners.tar.gz" ]] || fail "default bundle path did not resolve"
+[[ "$(realpath -m "$default_bundle_path")" == "$(realpath -m "$tmp/data-default-bundle/tool-bundles/scanners.tar.gz")" ]] || fail "default bundle path did not resolve (the case's data directory is bound into the record's data root by a link: compared resolved)"
 pass "default bundle path"
 
 mockbin="$tmp/mockbin"
@@ -1355,7 +1358,7 @@ selected="$(
   SAFE_TEST_AUDIT="$SAFE_AUDIT" \
     bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; select_previous_sbom local "$1" "2026-02-15"' _ "$new"
 )"
-[[ "$selected" == "$mid" ]] || fail "diff --since selected wrong previous snapshot"
+[[ "$(realpath -m -- "$selected")" == "$(realpath -m -- "$mid")" ]] || fail "diff --since selected wrong previous snapshot"
 pass "diff since previous snapshot"
 
 if command -v osv-scanner >/dev/null 2>&1 && command -v syft >/dev/null 2>&1 && command -v grype >/dev/null 2>&1; then

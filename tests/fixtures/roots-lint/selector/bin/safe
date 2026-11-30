@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+x() { printf "%s" "${SAFE_CONFIG_DIR:-/x}"; }

@@ -37,7 +37,7 @@ export AUDIT_RC=0
 run_cmd_install() {
   bash <<'INNER'
 source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
-source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
 source "$ROOT/tests/lib/safe-core.sh"
 set +e
 SAFE_TEST_AUDIT="$tmp/audit"
@@ -87,7 +87,7 @@ pass "--yes green install proceeds and logs PROCEED"
 run_cmd_install() {
   bash <<'INNER'
 source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
-source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
 source "$ROOT/tests/lib/safe-core.sh"
 set +e
 SAFE_TEST_AUDIT="$tmp/audit"

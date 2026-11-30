@@ -10,6 +10,7 @@ set -euo pipefail
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation || exit 1
+export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 
 # #87: seeds host-allow pins in a relocated SAFE_RUN_CONFIG_DIR for hermeticity;
 # bless it as authoritative so the trust-redirect guard is a no-op here (the
@@ -34,7 +35,7 @@ safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core" || exit 1
 mkdir -p "$TEST_ROOT/mockbin"
 MOCKBIN="$TEST_ROOT/mockbin"   # the layout looks for its tools here first (the programs read no PATH of the caller's)
 LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN" --floor 1)"
-SAFE_AUDIT="$LAYOUT/safe-audit"
+SAFE_AUDIT="$(safe_test_front "$LAYOUT")/safe-audit"
 
 
 # --- mock curl ---------------------------------------------------------------
@@ -1002,7 +1003,7 @@ fi
 # ---------------------------------------------------------------------------
 # 23. vparse orders SemVer prerelease identifiers per spec (unit-level)
 # ---------------------------------------------------------------------------
-sed '$d' "$SAFE_AUDIT" > "$TEST_ROOT/audit-lib.sh"
+sed '$d' "$ROOT/bin/safe-audit" > "$TEST_ROOT/audit-lib.sh"
 safe_test_write_roots "$TEST_ROOT" "$TEST_ROOT.roots" || exit 1   # the copy of the program text has a record beside it, as a program has
 if (
   SAFE_AUDIT_NO_INIT=1
@@ -2163,7 +2164,7 @@ gate_known_rc() {
         . "$0"
         SAFE_GATE_REGISTRY="${PROBE_SOURCE_SET:-}"
         safe_gate_known_matches "$1" "$2"
-      ' "$ROOT/lib/gate-lib.sh" "$spec" "$eco"
+      ' "$ROOT/tests/lib/gate-lib-under-test.sh" "$spec" "$eco"
   ) >/dev/null 2>&1 || rc=$?
   printf '%s' "$rc"
 }
@@ -2813,7 +2814,7 @@ prepare_case socket-no-timeout-binary
 fixture="$(osv_fixture_empty)"
 nt_start=$SECONDS
 SAFE_AUDIT_SAVED="$SAFE_AUDIT"
-SAFE_AUDIT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-notimeout" --system-path "$MOCKBIN:$NOTIMEOUT_BIN")/safe-audit"
+SAFE_AUDIT="$(safe_test_front "$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-notimeout" --system-path "$MOCKBIN:$NOTIMEOUT_BIN")")/safe-audit"
 run_check \
   MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" \
   MOCK_OSV_FIXTURE="$fixture" \

@@ -1,0 +1,1 @@
+bin/safe	x	the caller's own home, read for what the delegate reads

@@ -34,6 +34,7 @@ set -euo pipefail
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation || exit 1
+export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PASS_COUNT=0
@@ -55,8 +56,8 @@ SCANBIN="$TEST_ROOT/scanbin"
 mkdir -p "$OSVBIN" "$SCANBIN"
 # the components look for their tools (the stub curl, the stub scanners) in these directories: the programs read no PATH of the caller's
 LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$SCANBIN:$OSVBIN:$SOCKET_MOCKBIN" --probe-dir "$SCANBIN" --floor 1)"
-SAFE_AUDIT="$LAYOUT/safe-audit"
-SAFE_RUN="$LAYOUT/safe-run"
+SAFE_AUDIT="$(safe_test_front "$LAYOUT")/safe-audit"   # the cases name their stores per command (test parameters): the front binds them into the layout's record
+SAFE_RUN="$(safe_test_front "$LAYOUT")/safe-run"
 # shellcheck source=tests/lib/lane_shape.sh
 . "$ROOT/tests/lib/lane_shape.sh"
 export LANE_SHAPE_CORE="$SAFE_TEST_CORE"
@@ -146,10 +147,11 @@ lane_env() {
 # a function of the gate library, run in a subshell that sourced it, in the case's environment (extra variables in front of the call reach it)
 gate_fn() { # <function> <args...>
   local fn="$1"; shift
-  ( . "$ROOT/lib/gate-lib.sh"
+  ( # the case's names first, the library after them: the roots it takes are the ones the front binds the real audit to
     export HOME="$CASE_HOME" PATH="$OSVBIN:$SOCKET_MOCKBIN:/usr/bin:/bin" SOCKET_MOCKBIN="$SOCKET_MOCKBIN" OSV_DB="$OSV_DB" \
       SAFE_AUDIT_CONFIG_DIR="$CASE_AUDIT_CONFIG" SAFE_AUDIT_DATA_DIR="$CASE_DATA/audit" SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" SAFE_RUN_TRUST_OVERRIDE=1 \
       SAFE_AUDIT_SOCKET_CACHE_DIR="$CASE_CACHE" MOCK_SOCKET_LOG="$CASE_LOG" MOCK_SOCKET_MODE="${MOCK_SOCKET_MODE:-clean}" SAFE_AUDIT_SOCKET_TIMEOUT=5 TMPDIR="$CASE_TMP" SAFE_DIR="$LAYOUT"
+    . "$ROOT/tests/lib/gate-lib-under-test.sh"
     unset SOCKET_SECURITY_API_TOKEN CLAUDECODE CODEX_THREAD_ID CODEX_CI OPENCODE
     # an agent session (a recognized marker and no terminal), when the case asks for one
     [[ -z "${GATE_FN_AGENT:-}" ]] || export CLAUDECODE=1
@@ -428,7 +430,7 @@ project_syft_skipped() { project_ok; STUB_SYFT_NOTE="syft unavailable"; export S
 
 # the gate's own handling of the scan: it runs the scan, reads its exit status, and prints what the summary holds
 gate_scan() { # <project dir> <scratch dir> <safe dir>: prints the gate's lines (stderr)
-  ( . "$ROOT/lib/gate-lib.sh"
+  ( . "$ROOT/tests/lib/gate-lib-under-test.sh"
     export HOME="$CASE_HOME" PATH="$SCANBIN:$OSVBIN:$SOCKET_MOCKBIN:/usr/bin:/bin" SOCKET_MOCKBIN="$SOCKET_MOCKBIN" OSV_DB="$OSV_DB" SAFE_AUDIT_CONFIG_DIR="$CASE_AUDIT_CONFIG" \
       SAFE_AUDIT_DATA_DIR="$CASE_DATA/audit" SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" SAFE_RUN_TRUST_OVERRIDE=1 TMPDIR="$CASE_TMP" STUB_OSV_FAIL="${STUB_OSV_FAIL:-}"
     unset SOCKET_SECURITY_API_TOKEN CLAUDECODE CODEX_THREAD_ID CODEX_CI OPENCODE
@@ -456,7 +458,7 @@ case_scan() {
     summary="$("$SAFE_TEST_CORE" project-scan-summary --result "$REAL_DIR/scan_result/$variant.json" 2>/dev/null)" || { printf 'scan %s: the summary failed\n' "$variant" >&2; ok=0; continue; }
     [[ "$(jq -c '.coverage_gaps | sort_by(.scanner, .status)' <<<"$summary")" == "$(jq -c 'sort_by(.scanner, .status)' <<<"$gaps")" && "$(jq '.coverage_other' <<<"$summary")" == 0 ]] \
       || { printf 'scan %s: the scan says %s, the summary names %s (other: %s)\n' "$variant" "$gaps" "$(jq -c .coverage_gaps <<<"$summary")" "$(jq .coverage_other <<<"$summary")" >&2; ok=0; }
-    lines="$(jq -c '{status: "completed", reason: "", summary: ., lockfile_published: true}' <<<"$summary" | ( . "$ROOT/lib/gate-lib.sh"; safe_gate_project_lane_scan_lines ) 2>&1)" || { printf 'scan %s: the gate cannot read the summary\n' "$variant" >&2; ok=0; continue; }
+    lines="$(jq -c '{status: "completed", reason: "", summary: ., lockfile_published: true}' <<<"$summary" | ( . "$ROOT/tests/lib/gate-lib-under-test.sh"; safe_gate_project_lane_scan_lines ) 2>&1)" || { printf 'scan %s: the gate cannot read the summary\n' "$variant" >&2; ok=0; continue; }
     while IFS= read -r gap; do
       [[ -z "$gap" ]] && continue
       grep -q "$(jq -r '"\(.scanner) \(.status)"' <<<"$gap")" <<<"$lines" || { printf 'scan %s: the gate does not name %s: %s\n' "$variant" "$gap" "$lines" >&2; ok=0; }
@@ -868,7 +870,7 @@ case_stand_in_socket() {
 consume_scan() { # <result file> <out>
   local summary lines
   summary="$("$SAFE_TEST_CORE" project-scan-summary --result "$1" 2>/dev/null)" || summary=null
-  lines="$(jq -c '{status: "completed", reason: "", summary: ., lockfile_published: true}' <<<"$summary" | ( . "$ROOT/lib/gate-lib.sh"; safe_gate_project_lane_scan_lines ) 2>&1)" || lines="the gate cannot read the summary"
+  lines="$(jq -c '{status: "completed", reason: "", summary: ., lockfile_published: true}' <<<"$summary" | ( . "$ROOT/tests/lib/gate-lib-under-test.sh"; safe_gate_project_lane_scan_lines ) 2>&1)" || lines="the gate cannot read the summary"
   jq -S -n --argjson s "$summary" --arg l "$lines" '{summary: $s, lines: $l}' > "$2"
 }
 equiv_scan() { # <label> <live|install|none> <real setup function> <real script exports...> -- [VAR=val ...]: the stand-in's scan and the real scan of the same situation
@@ -1139,7 +1141,7 @@ case_no_socket_helper() {
   local dir="$TEST_ROOT/nosocket" ok=1 home bin
   rm -rf "$dir"; mkdir -p "$dir"
   fresh() { home="$dir/home-$1"; bin="$dir/bin-$1"; rm -rf "$home" "$bin"; mkdir -p "$bin" "$home/.config/safe/audit"; }
-  chk() { LANE_NO_SOCKET_AUDITOR="$SAFE_AUDIT" lane_no_socket_check "$bin:/usr/bin" "$home" >"$dir/out" 2>&1; }
+  chk() { LANE_NO_SOCKET_AUDITOR="$LAYOUT/safe-audit" lane_no_socket_check "$bin:/usr/bin" "$home" >"$dir/out" 2>&1; }
   refuses() { # <label>: the check must fail for the state just made
     if chk; then fail "no-socket helper: it passed with $1"; else pass "no-socket helper: it fails with $1"; fi
   }
@@ -1153,7 +1155,7 @@ case_no_socket_helper() {
     fresh "fb-${d//[\/.]/_}"
     mkdir -p "$home/${d#\$HOME/}"; printf '#!/bin/sh\nexit 0\n' > "$home/${d#\$HOME/}/socket"; chmod +x "$home/${d#\$HOME/}/socket"
     refuses "a socket program in the fallback directory $d"
-  done < <(sed -n '/^TOOL_PROBE_DIRS=(/,/^)/p' "$SAFE_AUDIT" | grep -o '"\$HOME/[^"]*"' | tr -d '"')
+  done < <(sed -n '/^TOOL_PROBE_DIRS=(/,/^)/p' "$ROOT/bin/safe-audit" | grep -o '"\$HOME/[^"]*"' | tr -d '"')
   fresh login; printf 'export PATH="%s:$PATH"\n' "$dir/login-bin" > "$home/.profile"; mkdir -p "$dir/login-bin"; printf '#!/bin/sh\nexit 0\n' > "$dir/login-bin/socket"; chmod +x "$dir/login-bin/socket"
   refuses "a socket program on the PATH a login shell gives"
   fresh unreadable; printf '{"local":{}}\n' > "$home/.config/safe/audit/tools.json"; chmod 000 "$home/.config/safe/audit/tools.json"

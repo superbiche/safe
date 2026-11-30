@@ -1,0 +1,1 @@
+bin/safe	x	used to read HOME, does not any more

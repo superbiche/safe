@@ -10,9 +10,12 @@ set -uo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 export SAFE_TEST_ISOLATION_KEEP_TOOLS=1
 safe_test_setup_isolation || exit 1
+export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-SAFE_RUN="$ROOT/bin/safe-run"
+. "$ROOT/tests/lib/safe-core.sh"
+LAYOUT_OF_THE_SUITE="$(safe_test_default_layout "$ROOT")"   # the programs this suite runs: a layout of its own (never bin/ of the checkout: that would use the checkout's shared dev roots)
+SAFE_RUN="$(safe_test_front "$LAYOUT_OF_THE_SUITE")/safe-run"
 PASS=0
 FAIL=0
 

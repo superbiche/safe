@@ -11,7 +11,7 @@ tmp=$(mktemp -d)
 safe_test_compose_exit_trap "rm -rf \"\$tmp\""
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 pass() { printf 'ok - %s\n' "$*"; }
-source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
 safe_gate_audit_available() { return 0; }
 safe_gate_audit_op() { printf install; }
 safe_gate_host_allow_matches() { return 1; }
@@ -70,7 +70,7 @@ chmod +x "$tmp/bin/npm"
 export PATH="$tmp/bin:$PATH"
 bash <<'INNER' || exit 1
 source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
-source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
 source "$ROOT/tests/lib/safe-core.sh"
 set +e
 SAFE_TEST_AUDIT="$tmp/audit"
@@ -106,14 +106,14 @@ root=os.environ['ROOT']
 for marker in ('CODEX_THREAD_ID','CODEX_CI','CLAUDECODE','OPENCODE'):
  m,s=pty.openpty()
  env=os.environ.copy(); env[marker]='fixture-agent'
- p=subprocess.run(['bash','-c','source "$ROOT/lib/gate-lib.sh"; safe_gate_operator_terminal'],stdin=s,stdout=s,stderr=s,env=env)
+ p=subprocess.run(['bash','-c','source "$ROOT/tests/lib/gate-lib-under-test.sh"; safe_gate_operator_terminal'],stdin=s,stdout=s,stderr=s,env=env)
  os.close(s); os.close(m)
  assert p.returncode != 0, marker
 PY
 pass 'real terminal predicate rejects recognized agent sessions with PTYs'
 # Real /dev/tty prompt in an isolated fixture, with synthetic environment.
 cat >"$tmp/terminal-fixture" <<'FIXTURE'
-source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
 safe_gate_audit_available() { return 0; }
 safe_gate_audit_op() { printf install; }
 safe_gate_run_audit() { return 12; }
@@ -127,7 +127,7 @@ python3 <<'PY' || exit 1
 import os, pty, select, time, signal
 pid,fd=pty.fork()
 if pid==0:
- os.execve('/bin/bash',['bash',os.environ['fixture_path']],{'PATH':'/usr/bin:/bin','ROOT':os.environ['ROOT']})
+ os.execve('/bin/bash',['bash',os.environ['fixture_path']],{'PATH':'/usr/bin:/bin','ROOT':os.environ['ROOT'],'HOME':os.environ['HOME']})
 buf=b''; count=0; deadline=time.monotonic()+10
 try:
  while time.monotonic()<deadline:
@@ -157,16 +157,16 @@ import os, pty, subprocess
 root=os.environ['ROOT']
 env={k:v for k,v in os.environ.items() if k not in ('CODEX_THREAD_ID','CODEX_CI','CLAUDECODE','OPENCODE')}
 m,s=pty.openpty()
-p=subprocess.run(['bash','-c','source "$ROOT/lib/gate-lib.sh"; safe_gate_operator_terminal'],stdin=s,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env)
+p=subprocess.run(['bash','-c','source "$ROOT/tests/lib/gate-lib-under-test.sh"; safe_gate_operator_terminal'],stdin=s,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env)
 assert p.returncode==0,'terminal stdin with captured output must be the operator terminal'
-p=subprocess.run(['bash','-c','source "$ROOT/lib/gate-lib.sh"; safe_gate_operator_terminal'],stdin=subprocess.DEVNULL,stdout=s,stderr=s,env=env)
+p=subprocess.run(['bash','-c','source "$ROOT/tests/lib/gate-lib-under-test.sh"; safe_gate_operator_terminal'],stdin=subprocess.DEVNULL,stdout=s,stderr=s,env=env)
 assert p.returncode!=0,'a non-terminal stdin is never the operator terminal'
 os.close(s); os.close(m)
 PY
 pass 'operator terminal holds on a terminal stdin when stdout and stderr are captured'
 cat >"$tmp/captured-critical-fixture" <<'FIXTURE'
 exec >"$CAPTURE_DIR/out" 2>"$CAPTURE_DIR/err"
-source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
 rc=0
 safe_gate_confirm_critical || rc=$?
 printf '%s\n' "$rc" >"$CAPTURE_DIR/rc"
@@ -179,7 +179,7 @@ cap=os.environ['CAPTURE_DIR']
 for answer,want in ((b'y\n','0'),(b'n\n','1')):
  pid,fd=pty.fork()
  if pid==0:
-  os.execve('/bin/bash',['bash',os.environ['fixture_path']],{'PATH':'/usr/bin:/bin','ROOT':os.environ['ROOT'],'CAPTURE_DIR':cap})
+  os.execve('/bin/bash',['bash',os.environ['fixture_path']],{'PATH':'/usr/bin:/bin','ROOT':os.environ['ROOT'],'HOME':os.environ['HOME'],'CAPTURE_DIR':cap})
  buf=b''; answered=False; deadline=time.monotonic()+10
  try:
   while time.monotonic()<deadline:
@@ -220,14 +220,14 @@ chmod +x "$tmp/cap-fix/audit" "$tmp/cap-fix/bin/uv"
 printf '[project]\nname="fixture"\nversion="1.0.0"\n' >"$tmp/cap-fix/project/pyproject.toml"
 printf '%s' '{"package":"fixture","resolved_versions":["1.0.0"],"block":{"class":"malware","advisories":[]}}' >"$tmp/cap-fix/block.json"
 cat >"$tmp/cap-fix/uvscan" <<'FIX'
-source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
 SAFE_DIR="$FIX"; ln -sf "$FIX/audit" "$FIX/safe-audit"
 export PATH="$FIX/bin:$PATH"
 cd "$FIX/project"
 safe_gate_main uv sync --frozen
 FIX
 cat >"$tmp/cap-fix/block" <<'FIX'
-source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
 safe_gate_audit_log() { :; }
 safe_gate_dispatch() { safe_gate_block_terminus 20 fixture@1.0.0 npm 'npm install' "$FIX/block.json"; }
 safe_gate_main npm install fixture@1.0.0
@@ -239,6 +239,8 @@ out = pathlib.Path(sys.argv[2])
 (out / 'stdout').write_text(p.stdout); (out / 'stderr').write_text(p.stderr); (out / 'rc').write_text(str(p.returncode))
 FIX
 export CAP_FIX="$tmp/cap-fix"
+. "$ROOT/tests/lib/safe-core.sh"
+HA0_RUN="$(safe_test_layout "$ROOT" "$tmp/cap-fix/ha0")/safe-run"; export HA0_RUN   # safe-run of a layout of its own, never bin/ of the checkout
 python3 <<'PY' || exit 1
 import os, pathlib, pty, select, signal, time
 root = os.environ['ROOT']; fix = pathlib.Path(os.environ['CAP_FIX'])
@@ -273,10 +275,10 @@ assert 'proceed despite' in r['terminal'] and 'proceed despite' not in r['stderr
 r = run('block', ['/bin/bash', str(fix / 'block')], b'n\n')
 assert r['rc'] != '0', r
 assert 'malicious' in r['terminal'] and 'malicious' in r['stderr'], r
-r = run('hostallow', [root + '/bin/safe-run', 'host-allow', 'add', 'fixture@1.0.0', '--fixture-unknown'], None)
+r = run('hostallow', [os.environ['HA0_RUN'], 'host-allow', 'add', 'fixture@1.0.0', '--fixture-unknown'], None)
 assert 'requires an interactive operator terminal' not in r['stderr'] and 'unknown flag: --fixture-unknown' in r['stderr'], r
 for marker in ('CODEX_THREAD_ID', 'CODEX_CI', 'CLAUDECODE', 'OPENCODE'):
-    r = run('hostallow-' + marker, [root + '/bin/safe-run', 'host-allow', 'add', 'fixture@1.0.0', '--fixture-unknown'], None, {marker: 'fixture-agent'})
+    r = run('hostallow-' + marker, [os.environ['HA0_RUN'], 'host-allow', 'add', 'fixture@1.0.0', '--fixture-unknown'], None, {marker: 'fixture-agent'})
     assert r['rc'] == '102' and 'requires an interactive operator terminal' in r['stderr'], (marker, r)
 PY
 pass 'captured-output operator mode mirrors findings to the terminal and safe-run grants accept it'
@@ -337,7 +339,7 @@ assert r['rc'] != '0' and 'aborted' in r['stderr'], r
 PY
 pass 'standalone host-allow add shows its warning and question on the terminal while stderr stays captured'
 # Mise retains isolated env/cwd audits but consent belongs to the command parent.
-source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
 safe_gate_audit_available() { return 0; }
 safe_gate_run_audit() { return 12; }
 safe_gate_audit_op() { printf install; }
@@ -383,7 +385,7 @@ done
 pass 'mise inner preflight preserves consent without trusting overlay variables'
 
 # A parent-context grant must never be applied to a different mise audit source.
-source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
 safe_gate_audit_available() { return 0; }
 safe_gate_run_audit() { return 12; }
 safe_gate_audit_op() { printf install; }
@@ -404,7 +406,7 @@ pass 'mise grant matching stays in audit source context before consent deferral'
 export ROOT tmp
 bash <<'INNER' || exit 1
 source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
-source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
 source "$ROOT/tests/lib/safe-core.sh"
 set +e
 SAFE_TEST_AUDIT="$tmp/audit"
@@ -431,7 +433,7 @@ rm -f "$tmp/calls"
 safe_install_audit_package fresh@1 npm || exit 1
 [[ "$(cat "$tmp/calls")" == 2 ]] || exit 1
 [[ "$(tail -n1 "$tmp/consent-env")" == granted ]] || exit 1
-[[ ! -e "$SAFE_RUN_CONFIG_DIR/install-known.json" ]] || true
+[[ ! -e "$SAFE_ROOT_RUN_CONFIG/install-known.json" ]] || true
 # Declined consent proceeds without a re-run.
 : >"$tmp/consent-answers"; rm -f "$tmp/calls"
 safe_install_confirm_socket_consent() { printf 'n\n' >>"$tmp/consent-answers"; return 1; }
@@ -458,7 +460,7 @@ pass 'bin/safe consent: Y re-runs with granted env, n proceeds, non-TTY refuses 
 # through the REAL safe_install_audit_package dispatch.
 bash <<'INNER' || exit 1
 source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
-source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
 source "$ROOT/tests/lib/safe-core.sh"
 set +e
 mkdir -p "$tmp/run-config"
@@ -475,7 +477,7 @@ safe_test_as_dispatcher "$tmp" "$SAFE_TEST_AUDIT"
 export ENVLOG2="$tmp/consent-env2"; : >"$ENVLOG2"
 export SAFE_AUDIT_DATA_DIR="$tmp/audit-data"
 export SAFE_INSTALL_MANAGER=npm
-gate_lib_path() { printf '%s' "$ROOT/lib/gate-lib.sh"; }
+gate_lib_path() { printf '%s' "$ROOT/tests/lib/gate-lib-under-test.sh"; }
 manager=npm; global_mode=0
 export SAFE_AUDIT_SOCKET_CONSENT=granted
 rc=0; ( cmd_install --host --yes fresh@1 ) 2>/dev/null || rc=$?
@@ -489,7 +491,7 @@ pass 'cmd_install scrubs an inherited consent grant before the audit runs'
 # suppresses later prompts; case 11 honors it too (review F8).
 bash <<'INNER' || exit 1
 source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
-source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
 source "$ROOT/tests/lib/safe-core.sh"
 set +e
 SAFE_TEST_AUDIT="$tmp/audit3"
@@ -530,7 +532,7 @@ pass 'sandbox fallback: npm-only capability, route covers later packages, cmd_in
 # gate-lib lane: exit 13 consent with the same protocol; deferred 13 passes
 # through to the mise parent; safe_gate_main scrubs an inherited grant.
 bash <<'INNER' || exit 1
-source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
 set +e
 safe_gate_audit_available() { return 0; }
 safe_gate_audit_op() { printf install; }

@@ -9,6 +9,7 @@ set -euo pipefail
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation || exit 1
+export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 
 # #87: this suite drives trust writes/grants through a redirected config root
 # for hermeticity; bless it as authoritative so the trust-redirect guard is a
@@ -19,7 +20,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SAFE_RUN="$ROOT/bin/safe-run"
 # shellcheck source=tests/lib/safe-core.sh
 . "$ROOT/tests/lib/safe-core.sh"
-GATE_LIB="$ROOT/lib/gate-lib.sh"
+GATE_LIB="$ROOT/tests/lib/gate-lib-under-test.sh"
 
 pass() { printf 'ok - %s\n' "$*"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
@@ -39,7 +40,7 @@ tmp="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$tmp\""
 
 mkdir -p "$tmp/config" "$tmp/data" "$tmp/audit-data" "$tmp/bin"
-SAFE_RUN="$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin")/safe-run"
+SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin")")/safe-run"
 printf '{"packages":{}}\n' > "$tmp/config/scripts-allow.json"
 
 run_safe_run() {
@@ -165,7 +166,7 @@ install -m 0755 "$ROOT/bin/safe-run" "$tmp/bin/safe-run"
 safe_test_write_roots "$tmp/bin" "$tmp/bin.roots" || exit 1   # this directory is a layout of its own: it has its record
 # its own PATH looks in $tmp/bin first (the stub curl): the programs read no PATH of the caller's
 sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=$tmp/bin:/usr/bin:/bin#" "$tmp/bin/safe-run"
-SAFE_RUN="$tmp/bin/safe-run"
+SAFE_RUN="$(safe_test_front "$tmp/bin")/safe-run"
 
 run_gate() {
   PATH="$tmp/bin:/usr/bin:/bin" \
@@ -257,7 +258,7 @@ scrub_probe=$(env npm_config_dangerously_allow_all_scripts=true 'npm_config_igno
     safe_gate_npm_scrub_script_env
     printf 'valid=%s scrub_count=%s\n' \"\${npm_config_dangerously_allow_all_scripts:-unset}\" \"\${#SAFE_GATE_ENV_SCRUB[@]}\"")
 [[ "$scrub_probe" == "valid=unset scrub_count=1" ]] || fail "parent-process scrub probe wrong: $scrub_probe"
-grep -B2 'safe_gate_exec_real mise "\$@"' "$GATE_LIB" | grep -q 'safe_gate_npm_scrub_script_env' || \
+grep -B2 'safe_gate_exec_real mise "\$@"' "$ROOT/lib/gate-lib.sh" | grep -q 'safe_gate_npm_scrub_script_env' || \
   fail "mise outer exec must be preceded by the parent-process scrub"
 pass "scrub runs in the process that execs mise (subshell loss closed)"
 
@@ -270,7 +271,7 @@ bash -c "SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; safe_gate_mise_overlay_scripts
   fail "overlay policy key not detected"
 bash -c "SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; safe_gate_mise_overlay_scripts_policy '$overlay_ok'" && \
   fail "benign overlay flagged"
-grep -q 'overlay sets .*overrides the operator.*script policy\|the mise \[env\] overlay sets' "$GATE_LIB" || \
+grep -q 'overlay sets .*overrides the operator.*script policy\|the mise \[env\] overlay sets' "$ROOT/lib/gate-lib.sh" || \
   fail "overlay refusal message missing"
 pass "mise [env] overlay script-policy keys detected and refused"
 

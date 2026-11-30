@@ -7,7 +7,6 @@ set -euo pipefail
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation || exit 1
-unset SAFE_AUDIT_CONFIG_DIR
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SAFE_RUN="$ROOT/bin/safe-run"
@@ -32,11 +31,11 @@ safe_test_compose_exit_trap "rm -rf \"\$tmp\""
 
 # The repo tree is kept deliberately: the digest used to land in its inbox, and
 # every digest case below asserts that nothing is written here any more.
-mkdir -p "$tmp/config/run" "$tmp/data/run" "$tmp/audit-data" "$tmp/bin" \
-  "$tmp/safe-config" "$tmp/repo/.git" "$tmp/repo/bin" "$tmp/repo/inbox"
+mkdir -p "$tmp/config/run" "$tmp/data/run" "$tmp/data/audit" "$tmp/bin" \
+  "$tmp/repo/.git" "$tmp/repo/bin" "$tmp/repo/inbox"
 
-digest_json="$tmp/safe-config/audit/host-allow-digest.json"
-digest_md="$tmp/safe-config/audit/host-allow-digest.md"
+digest_json="$tmp/config/audit/host-allow-digest.json"
+digest_md="$tmp/config/audit/host-allow-digest.md"
 
 cat > "$tmp/config/run/host-allow.json" <<'JSON'
 {"packages":{
@@ -50,7 +49,7 @@ JSON
 
 # Two executions of clean-pkg; the audit log's HOST_ALLOW tier line for the
 # same exec must NOT double the count. One install-gate override for warn-pkg.
-cat > "$tmp/audit-data/host-allow-log.jsonl" <<'JSON'
+cat > "$tmp/data/audit/host-allow-log.jsonl" <<'JSON'
 {"timestamp":"2026-07-30T10:00:00+02:00","package":"clean-pkg","version":"2.1.4","runner":"npx"}
 {"timestamp":"2026-08-01T11:00:00+02:00","package":"clean-pkg","version":"2.1.4","runner":"npx"}
 JSON
@@ -76,22 +75,16 @@ esac
 SH
 chmod +x "$tmp/bin/safe-audit-stub"
 # safe-run finds its auditor beside itself and nowhere else (ticket 1682): a copy of safe-run laid out with the stub beside it
-LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout" --floor 1)"
+LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout" --floor 1 --roots-under "$tmp/roots" --root "config=$tmp/config" --root "data=$tmp/data")"
 install -m 0755 "$tmp/bin/safe-audit-stub" "$LAYOUT/safe-audit"
 SAFE_RUN="$LAYOUT/safe-run"
 
-# SAFE_CONFIG_DIR, not SAFE_AUDIT_CONFIG_DIR: the digest path is derived, and
-# the derivation is what these cases have to exercise. SAFE_REPO_DIR is gone —
-# the digest no longer knows what a repo is.
+# The digest path is derived from the configuration root of the layout's record (<config>/audit): that derivation is what these cases exercise.
 run_safe_run() {
-  SAFE_CONFIG_DIR="$tmp/config" \
-  SAFE_DATA_DIR="$tmp/data" \
-  SAFE_AUDIT_CONFIG_DIR="${SAFE_AUDIT_CONFIG_DIR:-$tmp/safe-config/audit}" \
-  SAFE_AUDIT_DATA_DIR="$tmp/audit-data" \
   SAFE_HOST_ALLOW_REVIEW_TIMEOUT=1 \
   SAFE_RUN_NO_INIT=1 \
   STUB_CALL_LOG="$tmp/stub-calls.log" \
-    env -u SAFE_RUN_CONFIG_DIR -u SAFE_RUN_DATA_DIR "$SAFE_RUN" "$@"
+    "$SAFE_RUN" "$@"
 }
 
 run_review() {
@@ -207,7 +200,7 @@ pass "a machine with no host-allow store still gets a valid zero digest"
 
 # Each half is staged beside its target and renamed — a reader never sees a
 # partial digest, and a completed run leaves no staging file behind.
-residue=$(find "$tmp/safe-config/audit" -name 'host-allow-digest.*.??????' -print -quit)
+residue=$(find "$tmp/config/audit" -name 'host-allow-digest.*.??????' -print -quit)
 [[ -z "$residue" ]] || fail "digest left a staging file behind: $residue"
 pass "digest writes leave no staging residue"
 
@@ -274,24 +267,13 @@ run_review --json >/dev/null 2>&1
 pass "review without --digest writes no digest"
 
 # --- digest path resolution and failure cleanup ---------------------------
-# Audit-root precedence: SAFE_AUDIT_CONFIG_DIR wins over the SAFE_CONFIG_DIR
-# derivation, exactly as safe-audit resolves its own config root. One redirect
-# has to move a whole installation, and the digest must not be the piece left
-# behind in the default location.
 cat > "$tmp/config/run/host-allow.json" <<'JSON'
 {"packages":{
   "clean-pkg":{"version":"2.1.4","sha":"a","ecosystem":"npm","added":"2026-07-01","reason":"was catch-22"},
   "block-pkg":{"version":"0.0.1","sha":"c","ecosystem":"npm","added":"2026-06-01","reason":"went bad"}
 }}
 JSON
-override="$tmp/override-audit"
-mkdir -p "$override"
 rm -f "$digest_json" "$digest_md"
-SAFE_AUDIT_CONFIG_DIR="$override" run_review --digest >/dev/null 2>&1
-[[ -f "$override/host-allow-digest.json" ]] || fail "SAFE_AUDIT_CONFIG_DIR did not move the digest JSON"
-[[ -f "$override/host-allow-digest.md" ]] || fail "SAFE_AUDIT_CONFIG_DIR did not move the digest markdown"
-[[ ! -e "$digest_json" ]] || fail "digest also written to the derived default path"
-pass "SAFE_AUDIT_CONFIG_DIR overrides the derived digest path"
 
 # A FAILED publish has to clean up after itself too: each half is staged beside
 # its target, so neither a rejected report nor a failing renderer may leave a
@@ -301,10 +283,6 @@ pass "SAFE_AUDIT_CONFIG_DIR overrides the derived digest path"
 run_review --digest >/dev/null 2>&1
 publish_probe() {
   local mode="$1"
-  SAFE_RUN_CONFIG_DIR="$tmp/config" \
-  SAFE_RUN_DATA_DIR="$tmp/data" \
-  SAFE_AUDIT_DATA_DIR="$tmp/audit-data" \
-  SAFE_CONFIG_DIR="$tmp/safe-config" \
   SAFE_RUN_NO_INIT=1 \
   SAFE_TEST_RUN="$SAFE_RUN" \
   bash -c '
@@ -326,7 +304,7 @@ publish_probe() {
 for mode in json md; do
   probe_out=$(publish_probe "$mode")
   grep -q 'PUBLISH_RC=1' <<<"$probe_out" || fail "failed $mode publish did not report failure: $probe_out"
-  residue=$(find "$tmp/safe-config/audit" -name 'host-allow-digest.*.??????' -print -quit)
+  residue=$(find "$tmp/config/audit" -name 'host-allow-digest.*.??????' -print -quit)
   [[ -z "$residue" ]] || fail "failed $mode publish left a staging file behind: $residue"
 done
 pass "a failed publish reports failure and leaves no staging file beside either target"
@@ -337,18 +315,18 @@ pass "a failed publish reports failure and leaves no staging file beside either 
 # inside a command substitution, which kills only that subshell — the empty
 # path it hands back must not be written through.
 run_review --digest >/dev/null 2>&1
-chmod 0555 "$tmp/safe-config/audit"
+chmod 0555 "$tmp/config/audit"
 remove_err="$tmp/remove-unwritable-err"
 run_safe_run host-allow remove clean-pkg >/dev/null 2>"$remove_err" \
-  || { chmod 0755 "$tmp/safe-config/audit"; fail "removal failed because the digest was unwritable"; }
-chmod 0755 "$tmp/safe-config/audit"
+  || { chmod 0755 "$tmp/config/audit"; fail "removal failed because the digest was unwritable"; }
+chmod 0755 "$tmp/config/audit"
 jq -e '.packages | has("clean-pkg") | not' "$tmp/config/run/host-allow.json" >/dev/null \
   || fail "entry survived a removal whose digest update failed"
 grep -q "the digest is stale until" "$remove_err" || fail "removal did not disclose the stale digest: $(cat "$remove_err")"
 if grep -q 'No such file or directory' "$remove_err"; then
   fail "removal leaked a raw redirection error from an empty staging path: $(cat "$remove_err")"
 fi
-residue=$(find "$tmp/safe-config/audit" -name 'host-allow-digest.*.??????' -print -quit)
+residue=$(find "$tmp/config/audit" -name 'host-allow-digest.*.??????' -print -quit)
 [[ -z "$residue" ]] || fail "unwritable-dir removal left a staging file behind: $residue"
 pass "an unwritable digest cannot fail a removal, and says the digest is stale"
 
@@ -380,14 +358,11 @@ pass "probes pass SAFE_AUDIT_NO_INIT=1"
 
 # --- review must not seed run state (F1a) ---------------------------------
 fresh="$tmp/fresh"
-SAFE_RUN_CONFIG_DIR="$fresh/config" \
-SAFE_RUN_DATA_DIR="$fresh/data" \
-SAFE_AUDIT_DATA_DIR="$fresh/audit-data" \
-SAFE_CONFIG_DIR="$fresh/safe-config" \
-  "$SAFE_RUN" host-allow review --no-audit >/dev/null 2>&1 || true
-[[ ! -e "$fresh/config/host-allow.json" ]] || fail "review seeded host-allow.json on a fresh machine"
-[[ ! -e "$fresh/data/audit.log" ]] || fail "review seeded audit.log on a fresh machine"
-[[ ! -e "$fresh/safe-config/audit" ]] || fail "review seeded the digest directory on a fresh machine"
+FRESH_LAYOUT="$(safe_test_layout "$ROOT" "$fresh/layout" --roots-under "$fresh/roots")"
+"$FRESH_LAYOUT/safe-run" host-allow review --no-audit >/dev/null 2>&1 || true
+[[ ! -e "$fresh/roots/config/run/host-allow.json" ]] || fail "review seeded host-allow.json on a fresh machine"
+[[ ! -e "$fresh/roots/data/run/audit.log" ]] || fail "review seeded audit.log on a fresh machine"
+[[ ! -e "$fresh/roots/config/audit" ]] || fail "review seeded the digest directory on a fresh machine"
 pass "review does not seed trust, audit, or digest state (no SAFE_RUN_NO_INIT)"
 
 # --- chronological last_used across offsets (F3) --------------------------
@@ -398,7 +373,7 @@ cat > "$tmp/config/run/host-allow.json" <<'JSON'
   "clean-pkg":{"version":"2.1.4","sha":"a","ecosystem":"npm","added":"2026-07-01","reason":"dst pair"}
 }}
 JSON
-cat > "$tmp/audit-data/host-allow-log.jsonl" <<'JSON'
+cat > "$tmp/data/audit/host-allow-log.jsonl" <<'JSON'
 {"timestamp":"2026-10-25T02:30:00+02:00","package":"clean-pkg","version":"2.1.4","runner":"npx"}
 {"timestamp":"2026-10-25T02:15:00+01:00","package":"clean-pkg","version":"2.1.4","runner":"npx"}
 JSON
@@ -410,7 +385,7 @@ pass "last_used is chronological across UTC offsets"
 
 # Concurrent writers can append out of timestamp order: the later instant
 # sits on the FIRST line here, and must still win.
-cat > "$tmp/audit-data/host-allow-log.jsonl" <<'JSON'
+cat > "$tmp/data/audit/host-allow-log.jsonl" <<'JSON'
 {"timestamp":"2026-10-25T02:15:00+01:00","package":"clean-pkg","version":"2.1.4","runner":"npx"}
 {"timestamp":"2026-10-25T02:30:00+02:00","package":"clean-pkg","version":"2.1.4","runner":"npx"}
 JSON

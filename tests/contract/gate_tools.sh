@@ -224,12 +224,12 @@ for t in grype osv-scanner syft pip-audit govulncheck cargo-audit; do ln -sf "$B
 ML="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-mise" --tools-dir "$MSTUB" --probe-dir "$MLINKS" --operator-home "$TEST_ROOT/ophome-empty")"
 for t in grype osv-scanner syft pip-audit govulncheck cargo-audit; do
   : > "$MARK/mise"
-  ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$MPLANT:/usr/bin:/bin" LANG=C SAFE_TEST_AUDIT="$ML/safe-audit" SAFE_TEST_TOOL="$t" /usr/bin/bash --norc --noprofile -p -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; "$SAFE_TEST_TOOL" --version' </dev/null >/dev/null 2>&1 ) || true
+  ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$MPLANT:/usr/bin:/bin" LANG=C SAFE_TEST_AUDIT="$ML.front/safe-audit" SAFE_TEST_TOOL="$t" /usr/bin/bash --norc --noprofile -p -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; "$SAFE_TEST_TOOL" --version' </dev/null >/dev/null 2>&1 ) || true
   if grep -q 'STUB-MISE' "$MARK/mise" && ! grep -q PLANTED "$MARK/mise"; then pass "scanner $t (a link to safe's mise wrapper): the stub mise answered, the planted one first on the caller's PATH never ran"
   else fail "scanner $t: mise that ran: $(sort -u "$MARK/mise" | paste -sd' ')"; fi
 done
 : > "$MARK/mise"
-( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$MPLANT:/usr/bin:/bin" LANG=C SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/mise-cfg" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/mise-data" /usr/bin/bash --norc --noprofile -p "$ML/safe-audit" repo-audit "$TEST_ROOT/scanproj" </dev/null >"$TEST_ROOT/mise-ra.out" 2>&1 ) || true
+( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$MPLANT:/usr/bin:/bin" LANG=C SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/mise-cfg" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/mise-data" /usr/bin/bash --norc --noprofile -p "$ML.front/safe-audit" repo-audit "$TEST_ROOT/scanproj" </dev/null >"$TEST_ROOT/mise-ra.out" 2>&1 ) || true
 if grep -q 'STUB-MISE' "$MARK/mise" && ! grep -q PLANTED "$MARK/mise"; then pass "safe audit repo-audit with the scanners behind safe's mise wrapper: the stub answered, the planted mise never ran"
 else fail "repo-audit: mise that ran: $(sort -u "$MARK/mise" | paste -sd' '); $(tail -n 4 "$TEST_ROOT/mise-ra.out" | cut -c1-200)"; fi
 
@@ -239,8 +239,9 @@ SRHOME="$TEST_ROOT/sr-op"; SRCALLER="$TEST_ROOT/sr-caller"; SRVAR="$TEST_ROOT/sr
 for d in "$SRHOME/.local/bin" "$SRCALLER/.local/bin" "$SRVAR"; do printf '#!/usr/bin/bash -p\nexit 0\n' > "$d/syft"; chmod +x "$d/syft"; done
 SRL="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-srun" --operator-home "$SRHOME")"
 sr_found="$(env -i HOME="$SRCALLER" PATH=/usr/bin:/bin SAFE_AUDIT_SCANNER_DIR="$SRVAR" SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/sr-cfg" /usr/bin/bash -c '
+  SAFE_ROOT_HOME="$2"
   eval "$(sed -n "/^SAFE_OPERATOR_HOME=/p; /^TOOL_PROBE_DIRS=(/,/^)/p; /^safe_run_scanner() {/,/^}/p" "$1")"
-  safe_run_scanner syft' _ "$SRL/safe-run" 2>&1)" || true
+  safe_run_scanner syft' _ "$SRL/safe-run" "$(safe_test_root "$SRL" home)" 2>&1)" || true
 [[ "$sr_found" == "$SRHOME/.local/bin/syft" ]] && pass "safe-run's scanner lookup: the operator's own directory answers, not a HOME the caller names and not a directory the environment names" || fail "safe-run's scanner lookup answered '$sr_found'"
 
 # and through the runner itself: `run_sandbox` (a fake podman in the layout's tools directory), whose post-sandbox audit executes the scanner it resolves. A scanner under the HOME the caller names, one in the
@@ -282,10 +283,10 @@ GATED_CWD="$TEST_ROOT/scanproj"
 # An installed program reads the passwd entry's home for its scanner directories, which on this machine is the operator's real home: every route here that can reach a scan, a detection or `socket`
 # run on the installed files laid out beside an empty operator's home (safe_test_layout, with the refusing curl): the machine's own scanners and `socket` are never reached.
 ELAY="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-envdir" --tools-dir "$TEST_ROOT/netdeny" --operator-home "$TEST_ROOT/ophome-empty")"
-envdir_case "a project install (npm install of a project with no dependency)" "$ELAY/safe" gate npm -- install
-envdir_case "a package install (npm install -g of a package the blocklist does not hold)" "$ELAY/safe" gate npm -- install -g cleanpkg@1.0.0
-envdir_case "safe audit repo-audit" "$ELAY/safe" audit repo-audit "$TEST_ROOT/scanproj"
-mkdir -p "$TEST_ROOT/runlinks"; ln -sf "$ELAY/safe-run" "$TEST_ROOT/runlinks/npx"
+envdir_case "a project install (npm install of a project with no dependency)" "$ELAY.front/safe" gate npm -- install
+envdir_case "a package install (npm install -g of a package the blocklist does not hold)" "$ELAY.front/safe" gate npm -- install -g cleanpkg@1.0.0
+envdir_case "safe audit repo-audit" "$ELAY.front/safe" audit repo-audit "$TEST_ROOT/scanproj"
+mkdir -p "$TEST_ROOT/runlinks"; ln -sf "$ELAY.front/safe-run" "$TEST_ROOT/runlinks/npx"
 envdir_case "a run (npx of a package the blocklist does not hold)" "$TEST_ROOT/runlinks/npx" cleanpkg@1.0.0
 unset GATED_CWD
 
@@ -295,9 +296,9 @@ printf '#!/usr/bin/env bash\nprintf "scanner-ran\\n" >> %q\nprintf "{\\"results\
 # (a layout whose operator's home is an empty directory: an installed program reads the passwd entry, which on a machine of the fleet holds scanners of its own)
 . "$ROOT/tests/lib/safe-core.sh"; mkdir -p "$TEST_ROOT/ophome-empty"
 UNREC="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-unrec" --operator-home "$TEST_ROOT/ophome-empty")"
-doc="$(env -i HOME="$INST" PATH="$TEST_ROOT/onpath:$CALLER_PATH" LANG=C "$UNREC/safe" doctor --json)"
+doc="$(env -i HOME="$INST" PATH="$TEST_ROOT/onpath:$CALLER_PATH" LANG=C "$UNREC.front/safe" doctor --json)"
 jq -e '(.tools.unrecorded_on_caller_path | index("osv-scanner")) and ([.tools.tools[] | select(.name == "osv-scanner")][0] | .present == false)' <<<"$doc" >/dev/null && pass "a scanner only on the caller's PATH is not found, and doctor names it" || fail "unrecorded scanner: $(jq -c '.tools.unrecorded_on_caller_path' <<<"$doc")"
-status_out="$(env -i HOME="$INST" PATH="$TEST_ROOT/onpath:$CALLER_PATH" LANG=C "$UNREC/safe" status 2>&1)"
+status_out="$(env -i HOME="$INST" PATH="$TEST_ROOT/onpath:$CALLER_PATH" LANG=C "$UNREC.front/safe" status 2>&1)"
 grep -q 'NOT found by a scan: osv-scanner' <<<"$status_out" && pass "safe status names it too" || fail "safe status does not name the unrecorded scanner"
 [[ ! -e "$MARK/scanner" ]] && pass "and the scanner on the caller's PATH never ran" || fail "the scanner on the caller's PATH ran"
 

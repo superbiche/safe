@@ -11,6 +11,7 @@ set -uo pipefail
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation || exit 1
+export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 pass() { printf 'ok - %s\n' "$*"; }
@@ -39,8 +40,9 @@ mkdir -p "$SAFE_RUN_CONFIG_DIR" "$tmp/bin" "$tmp/fix"
 export PATH="$tmp/bin:$PATH"
 # the auditor and the runner are copies laid out beside the built core: each finds its siblings from its own resolved location (ticket 1682)
 LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin")"; export LAYOUT
-AUDIT="$LAYOUT/safe-audit"
-RUN="$LAYOUT/safe-run"
+FRONT="$(safe_test_front "$LAYOUT")"; export FRONT   # the case names its stores per command (test parameters): the front binds them into the layout's record
+AUDIT="$FRONT/safe-audit"
+RUN="$FRONT/safe-run"
 CORE="$LAYOUT/safe-core"
 
 NPM_ORIGIN="https://git.example.test:8443/api/packages/owner/npm"
@@ -285,8 +287,8 @@ cat > "$tmp/route.sh" <<'ROUTE'
 set -uo pipefail
 export SAFE_RUN_DATA_DIR="$tmp/rdata" TMPDIR="$tmp/tmpdir"
 mkdir -p "$SAFE_RUN_DATA_DIR" "$TMPDIR"
-source "$ROOT/lib/gate-lib.sh"
-SAFE_GATE_AUDIT_EXE="$LAYOUT/safe-audit"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
+SAFE_GATE_AUDIT_EXE="$FRONT/safe-audit"
 safe_gate_audit_available() { return 0; }
 safe_gate_operator_terminal() { return 1; }
 safe_gate_scan_project() { printf 'SCAN\n' >> "$tmp/scanned"; return 0; }
@@ -359,7 +361,7 @@ rc=0; SAFE_AUDIT_RESULT_OUT="$tmp/result.json" "$AUDIT" private-python-project -
 rc=0; "$AUDIT" private-python-project --gate install -- "$tmp/fix/req-public.txt" > "$tmp/out" 2>&1 || rc=$?
 [[ "$rc" == 0 ]] || fail "a public requirements file: rc=$rc"
 pass "python: a requirements file naming a private package asks (19)"
-( source "$ROOT/lib/gate-lib.sh"
+( source "$ROOT/tests/lib/gate-lib-under-test.sh"
   export PIP_INDEX_URL=x PIP_EXTRA_INDEX_URL=y UV_INDEX=z UV_CONFIG_FILE=c
   SAFE_GATE_PRIVATE_PY_ALLOWED=0; safe_gate_python_isolate pip
   [[ "$PIP_INDEX_URL" == x && -z "${PIP_CONFIG_FILE:-}" ]] || exit 1
@@ -387,7 +389,7 @@ for flag in --index --default-index; do
   [[ "$rc" == 104 && ! -e "$tmp/delegated" ]] || fail "uv pip install $flag=<name>=<elsewhere>: rc=$rc $(cat "$tmp/out")"
 done
 pass "uv named indexes: --index/--default-index <name>=<origin> install unattended with the index credentials kept; a named index elsewhere BLOCKs (104)"
-( source "$ROOT/lib/gate-lib.sh"
+( source "$ROOT/tests/lib/gate-lib-under-test.sh"
   SAFE_GATE_REGISTRY=""; safe_gate_scan_target_flags python pip install --index p=https://pypi.org/simple requests==2.32.0
   [[ "$SAFE_GATE_REGISTRY" == "p=https://pypi.org/simple" ]] ) || fail "the general source set rewrote a uv named index"
 [[ "$(UV_INDEX=p=https://pypi.org/simple bash -c 'source <(sed -n "/^python_env_sources() {/,/^}/p" "$ROOT/bin/safe-audit"); python_bool_truthy() { return 1; }; python_env_sources' 2>/dev/null | head -n 1)" == p=https://pypi.org/simple* ]] \
@@ -545,7 +547,7 @@ exit 18
 FA
 chmod +x "$tmp/fake-audit"
 for result in '{"gate_exit":18}' '{"gate_exit":18,"private_registry_lines":[{"package":"x@1"}]}' 'not json'; do
-  rc=0; FAKE_RESULT="$result" bash -c 'source "$ROOT/lib/gate-lib.sh"; SAFE_GATE_AUDIT_EXE="$tmp/fake-audit"; safe_gate_audit_available() { return 0; }; export SAFE_RUN_DATA_DIR="$tmp/fdata"; safe_gate_private_project go go "go build" -- build' > "$tmp/out" 2>&1 || rc=$?
+  rc=0; FAKE_RESULT="$result" bash -c 'source "$ROOT/tests/lib/gate-lib-under-test.sh"; SAFE_GATE_AUDIT_EXE="$tmp/fake-audit"; safe_gate_audit_available() { return 0; }; export SAFE_RUN_DATA_DIR="$tmp/fdata"; safe_gate_private_project go go "go build" -- build' > "$tmp/out" 2>&1 || rc=$?
   [[ "$rc" == 100 ]] || fail "P12: the project helper accepted an allow without a complete audit line ($result): rc=$rc"
 done
 pass "round-4 P12: Go bypasses log the selected context's requirements (go.work members, GOFLAGS -modfile) or the namespace fallback line; npm first installs log theirs; an allow without a complete line refuses"
@@ -661,7 +663,7 @@ cat > "$tmp/scenario.sh" <<'SCENARIO'
 set -uo pipefail
 export SAFE_RUN_DATA_DIR="$tmp/gdata" TMPDIR="$tmp/tmpdir"
 mkdir -p "$SAFE_RUN_DATA_DIR" "$TMPDIR"
-source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
 safe_gate_audit_available() { return 0; }
 safe_gate_audit_op() { printf 'install'; }
 safe_gate_operator_terminal() { [[ "$TEST_TERMINAL" == 1 ]]; }

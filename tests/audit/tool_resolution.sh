@@ -24,12 +24,13 @@ set -euo pipefail
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation || exit 1
+export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SAFE_AUDIT="$ROOT/bin/safe-audit"
 . "$ROOT/tests/lib/safe-core.sh"
+SAFE_AUDIT="$(safe_test_front "$(safe_test_default_layout "$ROOT")")/safe-audit"
 # a copy of safe-audit that looks for its scanners in <dir> first (the programs read no PATH of the caller's)
-scan_layout() { safe_test_layout "$ROOT" "$TEST_ROOT/layout-$(basename "$1")" --probe-dir "$1"; }
+scan_layout() { safe_test_front "$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-$(basename "$1")" --probe-dir "$1")"; }
 
 PASS_COUNT=0
 FAIL_COUNT=0

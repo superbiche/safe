@@ -12,6 +12,7 @@ set -uo pipefail
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation || exit 1
+export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SAFE="$ROOT/bin/safe"
@@ -50,7 +51,7 @@ export PATH="$tmp/bin:$PATH"
 source "$ROOT/tests/lib/safe-core.sh"
 LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout")"
 install -m 0755 "$tmp/bin/safe-audit-stub" "$LAYOUT/safe-audit"
-SAFE="$LAYOUT/safe"
+SAFE="$(safe_test_front "$LAYOUT")/safe"   # the suite names its stores (test parameters above): the front binds them into the layout's record
 
 LOCK='{"content-hash":"abc","packages":[{"name":"acme/runtime","version":"1.2.0"},{"name":"acme/spreadsheet","version":"3.10.0"}],"packages-dev":[{"name":"acme/pest","version":"4.0.1"}]}'
 INSTALLED='{"packages":[{"name":"acme/runtime","version":"1.2.0","install-path":"../acme/runtime"},{"name":"acme/spreadsheet","version":"3.10.0","install-path":"../acme/spreadsheet"},{"name":"acme/pest","version":"4.0.1","install-path":"../acme/pest"}],"dev":true,"dev-package-names":["acme/pest"]}'
@@ -95,7 +96,7 @@ reuse() {
   if [[ -n "${REUSE_TOOLS_DIR:-}" ]]; then
     layout="$(safe_test_layout "$ROOT" "$tmp/layout-$(basename "$REUSE_TOOLS_DIR")" --tools-dir "$REUSE_TOOLS_DIR")"
     install -m 0755 "$tmp/bin/safe-audit-stub" "$layout/safe-audit"
-    safe="$layout/safe"
+    safe="$(safe_test_front "$layout")/safe"
   fi
   RC=0
   ( cd "$dir" && "$safe" install --reuse "$@" ) > "$tmp/out.txt" 2> "$tmp/err.txt" </dev/null || RC=$?
@@ -281,7 +282,10 @@ pass "different root autoload rules are no evidence gap: the reuse names compose
 
 make_repo unwritable-store
 printf 'not a directory\n' > "$tmp/store-file"
-SAFE_DATA_DIR="$tmp/store-file" reuse "$WT"
+# the data root the RECORD names is a file: the layout's record is edited (the case is about what the program does with that root, not about a test parameter)
+cp "$LAYOUT/safe-roots" "$tmp/roots.keep"; sed -i "s#^data=.*#data=$tmp/store-file#" "$LAYOUT/safe-roots"
+RC=0; ( cd "$WT" && env -u SAFE_DATA_DIR -u SAFE_RUN_CONFIG_DIR -u SAFE_RUN_DATA_DIR -u SAFE_RUN_TRUST_OVERRIDE "$LAYOUT/safe" install --reuse ) > "$tmp/out.txt" 2> "$tmp/err.txt" </dev/null || RC=$?
+cp "$tmp/roots.keep" "$LAYOUT/safe-roots"
 expect_refusal 100 'is not writable; nothing was copied' "an unwritable receipt store refuses before copying"
 
 # Concurrency and interruption: a vendor/ that appears during the copy is

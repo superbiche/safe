@@ -10,9 +10,11 @@ safe_test_setup_isolation || exit 1
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TEST_ROOT=$(mktemp -d)
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
+. "$ROOT/tests/lib/safe-core.sh"
+# the auditor of a layout of this suite, through its front: the stores this suite names ($TEST_ROOT/config, $TEST_ROOT/data) are test parameters the front binds into the record
 export SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/config" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data"
 set -- --version
-source "$ROOT/bin/safe-audit" >/dev/null
+source "$(safe_test_front "$(safe_test_default_layout "$ROOT")")/safe-audit" >/dev/null
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 pass() { printf 'ok - %s\n' "$*"; }
 assert_line() { grep -qF -- "$1" "$2" || fail "missing report line: $1"; }

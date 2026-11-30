@@ -16,6 +16,7 @@ BASH_RULES = [
     ("selector", re.compile(r"\b(" + "|".join(SELECTORS) + r")\b")),
     ("home", re.compile(r"\$\{?HOME\b|\$\{!?HOME\b|\bHOME=")),
     ("xdg", re.compile(r"\bXDG_[A-Z_]+\b")),
+    ("caller-dir", re.compile(r"\b(GNUPGHOME|MISE_DATA_DIR)\b")),
 ]
 GO_RULES = [
     ("go-home", re.compile(r'Getenv\("HOME"\)|LookupEnv\("HOME"\)|UserHomeDir\(')),
@@ -36,6 +37,7 @@ def lint_file(path, rel, rules, kind):
     findings = []
     func = "<top>"
     in_heredoc = None
+    oneliner = None
     with open(path, errors="replace") as fh:
         for n, raw in enumerate(fh, 1):
             line = raw.rstrip("\n")
@@ -46,7 +48,9 @@ def lint_file(path, rel, rules, kind):
                     continue  # the text of a heredoc is a message or a generated file, not an expansion in the program
                 m = re.search(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?\s*$|<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?\s", line)
                 fm = FUNC_START.match(line)
-                if fm:
+                if fm and line.rstrip().endswith("}"):
+                    oneliner = fm.group(1)   # `name() { ... }` on one line: only this line belongs to it
+                elif fm:
                     func = fm.group(1)
                 elif line.startswith("}"):
                     func = "<top>"
@@ -57,9 +61,11 @@ def lint_file(path, rel, rules, kind):
                 elif line.startswith("}"):
                     func = "<top>"
             code = strip_comment(line)
+            cur = oneliner if (kind == "bash" and oneliner) else func
+            oneliner = None
             for rule, rx in rules:
                 if rx.search(code):
-                    findings.append((rel, n, func, rule, line.strip()))
+                    findings.append((rel, n, cur, rule, line.strip()))
             if kind == "bash" and m:
                 in_heredoc = (m.group(1) or m.group(2))
     return findings

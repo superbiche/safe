@@ -12,6 +12,7 @@ set -euo pipefail
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation || exit 1
+export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 unset AUBE_SECURITY_SCANNER
 
 
@@ -38,8 +39,8 @@ if safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core-ev" 2>/dev/null; then SC
 mkdir -p "$TEST_ROOT/mockbin"
 MOCKBIN="$TEST_ROOT/mockbin"   # the layout looks for its tools here first (the programs read no PATH of the caller's)
 LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN")"
-SAFE_AUDIT="$LAYOUT/safe-audit"
-audit_with_core() { printf '%s/safe-audit' "$(SAFE_TEST_CORE="$1" safe_test_layout "$ROOT" "$TEST_ROOT/layout-$2" --tools-dir "${3:-$MOCKBIN}")"; }
+SAFE_AUDIT="$(safe_test_front "$LAYOUT")/safe-audit"
+audit_with_core() { printf '%s/safe-audit' "$(safe_test_front "$(SAFE_TEST_CORE="$1" safe_test_layout "$ROOT" "$TEST_ROOT/layout-$2" --tools-dir "${3:-$MOCKBIN}")")"; }
 
 FIXDIR="$TEST_ROOT/fixtures"
 mkdir -p "$MOCKBIN" "$FIXDIR"
@@ -1449,7 +1450,7 @@ case_evidence_page_and_detail_answers_are_checked_too() {
 MOCK2BIN="$TEST_ROOT/mockbin2"
 mkdir -p "$MOCK2BIN"
 # the cases below look for their stub curl (and shims) here first: a layout of their own, for the rest of the file
-SAFE_AUDIT_M2="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-m2" --tools-dir "$MOCK2BIN:$MOCKBIN")/safe-audit"
+SAFE_AUDIT_M2="$(safe_test_front "$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-m2" --tools-dir "$MOCK2BIN:$MOCKBIN")")/safe-audit"
 cat > "$MOCK2BIN/curl" <<'MOCK'
 #!/usr/bin/env bash
 url="" body="" maxtime=""
@@ -1899,7 +1900,7 @@ case_cache_a_stamp_that_could_not_be_noted_leaves_the_cache_alone() {
   jq '.tokens = ["a@1.0.0"] | .pages = {"a@1.0.0": [{id: "GHSA-c-1", modified: "2026-01-01T00:00:00.000001Z"}]} | .records["GHSA-c-1"].database_specific.severity = "LOW"' "$OSV_DB" > "$OSV_DB.new" && mv "$OSV_DB.new" "$OSV_DB"
   : > "$OSV_LOG"
   out=$(env -i PATH="$shim:$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" \
-    bash "$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-shim-jq" --tools-dir "$shim:$MOCK2BIN:$MOCKBIN")/safe-audit" scanner-batch --evidence --state-dir "$STATE" < "$CASE_HOME/req.json" 2>/dev/null) || ok=0
+    bash "$(safe_test_front "$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-shim-jq" --tools-dir "$shim:$MOCK2BIN:$MOCKBIN")")/safe-audit" scanner-batch --evidence --state-dir "$STATE" < "$CASE_HOME/req.json" 2>/dev/null) || ok=0
   [[ "$(log_count detail)" == 1 ]] || { printf 'the warm entry was taken (details %s)\n' "$(log_count detail)" >&2; ok=0; }
   jq -e '.identities[0].advisories[0].severity == "low"' <<<"$out" >/dev/null || { printf 'document: %s\n' "$out" >&2; ok=0; }
   [[ "$(store_count)" == 1 && "$(sha256sum "$STATE"/advisory-records/* | cut -d' ' -f1)" == "$before_entry" ]] || { printf 'the store changed\n' >&2; ok=0; }
@@ -2016,7 +2017,7 @@ case_evidence_locals_are_never_exported_and_a_callers_export_changes_nothing() {
   # names are taken from the source too), still reads 5,000 identities.
   setup_cache_case exports
   local names source ok=1 request out
-  source=$(awk '/^scanner_batch_(evidence_command|cache_plan|cache_get|cache_put|withdrawal_state|blocklist_candidates|classifier|evidence_input_check)\(\) \{/{f=1} f{print} f&&/^\}/{f=0}' "$SAFE_AUDIT")
+  source=$(awk '/^scanner_batch_(evidence_command|cache_plan|cache_get|cache_put|withdrawal_state|blocklist_candidates|classifier|evidence_input_check)\(\) \{/{f=1} f{print} f&&/^\}/{f=0}' "$LAYOUT/safe-audit")
   # every `local` (not an array) carries +x
   if grep -E '^[[:space:]]*local [^-+]' <<<"$source" | grep -q .; then
     printf 'a local without +x: %s\n' "$(grep -E '^[[:space:]]*local [^-+]' <<<"$source" | head -3)" >&2; ok=0

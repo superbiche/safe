@@ -20,6 +20,7 @@ set -euo pipefail
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation || exit 1
+export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SAFE_AUDIT="$ROOT/bin/safe-audit"
@@ -36,7 +37,7 @@ MOCKBIN="$TEST_ROOT/mockbin"
 mkdir -p "$MOCKBIN"
 # a copy of the components that looks for its tools (stub curl, stub scanners) in MOCKBIN: the programs read no PATH of the caller's
 . "$ROOT/tests/lib/safe-core.sh"
-SAFE_AUDIT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN")/safe-audit"
+SAFE_AUDIT="$(safe_test_front "$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN")")/safe-audit"
 
 # Core scanners: always clean, so every finding in this suite comes from an
 # ecosystem audit and nowhere else.
@@ -270,7 +271,7 @@ exit 2
 STUB
   chmod +x "$CASE_DIR/cargobin/"*
   run_scan PATH="$CASE_DIR/cargobin:$MOCKBIN:/usr/bin:/bin" \
-    GATE_LIB="$ROOT/lib/gate-lib.sh" CARGO_CALLS="$CASE_DIR/cargo.calls" \
+    GATE_LIB="$ROOT/tests/lib/gate-lib-under-test.sh" CARGO_CALLS="$CASE_DIR/cargo.calls" \
     SAFE_DIR="$CASE_DIR/cargobin" REENTRY_LOG="$CASE_DIR/reentry"
   [[ ! -e "$CASE_DIR/reentry" && ! -e "$CASE_PROJECT/Cargo.lock" ]] || {
     printf 'cargo-audit re-entered the gate or created a lockfile\n' >&2
@@ -1092,7 +1093,7 @@ case_local_and_remote_normalizers_stay_identical() {
     index($0, s) == 1 {inblock = 1; n++}
     inblock {print n "\t" $0}
     index($0, e) == 1 {inblock = 0}
-  ' "$SAFE_AUDIT")"
+  ' "$ROOT/bin/safe-audit")"
   local count
   count="$(printf '%s\n' "$blocks" | awk -F'\t' '{print $1}' | sort -u | wc -l)"
   [[ "$count" -eq 2 ]] || { printf 'expected 2 normalizer blocks, found %s\n' "$count" >&2; fail "$FUNCNAME"; return; }

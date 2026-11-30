@@ -2,19 +2,34 @@
 # SAFE_TEST_ISOLATION_MARKER
 # Shared environment setup for every standalone test script.
 
+# A program run from the checkout with no layout of the suite's own uses the checkout's git-ignored .safe-dev-roots, which every suite running in parallel would share (ticket 1682, B2):
+# that is a suite that must lay out a layout (safe_test_layout / safe_test_default_layout). Under tests/run-all.sh the aggregate checks it once at the end (fifty traps would each
+# blame their own suite for one offender); a suite run alone checks it here.
+safe_test_dev_roots_dir() { printf '%s/.safe-dev-roots' "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"; }
+safe_test_check_dev_roots() {
+  [[ -z "${SAFE_TEST_AGGREGATE:-}" && "${SAFE_TEST_DEV_ROOTS_AT_START:-1}" == 0 ]] || return 0
+  [[ ! -e "$(safe_test_dev_roots_dir)" ]] || {
+    printf 'safe-test: FATAL: a program ran from the checkout with no layout of this suite: %s appeared (use safe_test_layout / safe_test_default_layout)\n' "$(safe_test_dev_roots_dir)" >&2
+    return 1
+  }
+}
+
 safe_test_cleanup() {
-  local root="${SAFE_TEST_ROOT:-}"
-  [[ -n "$root" && -f "$root/.safe-test-root" ]] || return 0
-  rm -rf -- "$root"
-  SAFE_TEST_ROOT=""
-  export SAFE_TEST_ROOT
+  local root="${SAFE_TEST_ROOT:-}" rc=0
+  safe_test_check_dev_roots || rc=1
+  if [[ -n "$root" && -f "$root/.safe-test-root" ]]; then
+    rm -rf -- "$root"
+    SAFE_TEST_ROOT=""
+    export SAFE_TEST_ROOT
+  fi
+  return "$rc"
 }
 
 safe_test_compose_exit_trap() {
   local command="$1"
   # The suite supplies a trap payload whose variables must expand on EXIT.
   # shellcheck disable=SC2064
-  trap "${command}; safe_test_cleanup" EXIT
+  trap "${command}; safe_test_cleanup || exit 1" EXIT
 }
 
 safe_test_npm_global_prefix() {
@@ -130,6 +145,10 @@ safe_test_setup_isolation() {
   export SAFE_TEST_ORIGINAL_NPM_PREFIX="${original_prefix:-}"
   export SAFE_TEST_ORIGINAL_NPM_PREFIX_PRESENT="$prefix_present"
   # run-all exports its original HOME so child suites can guard against it.
+  if [[ -z "${SAFE_TEST_DEV_ROOTS_AT_START+x}" ]]; then
+    [[ -e "$(safe_test_dev_roots_dir)" ]] && SAFE_TEST_DEV_ROOTS_AT_START=1 || SAFE_TEST_DEV_ROOTS_AT_START=0
+    export SAFE_TEST_DEV_ROOTS_AT_START
+  fi
   SAFE_TEST_INVOKING_HOME="${SAFE_TEST_INVOKING_HOME:-$original_home}"
   SAFE_TEST_INVOKING_HOME="$(safe_test_normalize_path "$SAFE_TEST_INVOKING_HOME")"
   export SAFE_TEST_INVOKING_HOME
@@ -181,18 +200,26 @@ safe_test_setup_isolation() {
   }
   safe_test_sanitize_package_env
 
-  # These are the directory-valued SAFE_* inputs used by bin/ and lib/.
-  export SAFE_CONFIG_DIR="$root/config"
-  export SAFE_DATA_DIR="$root/data"
-  export SAFE_RUN_CONFIG_DIR="$root/run-config"
-  export SAFE_RUN_DATA_DIR="$root/run-data"
-  export SAFE_RUN_SEED_DIR="$root/run-seed"
-  export SAFE_AUDIT_CONFIG_DIR="$root/audit-config"
-  export SAFE_AUDIT_DATA_DIR="$root/audit-data"
-  export SAFE_AUDIT_BIN_DIR="$root/audit-bin"
-  export SAFE_AUDIT_SOCKET_CACHE_DIR="$root/socket-cache"
-  export SAFE_BIN_DIR="$root/bin"
-  export SAFE_ZSH_COMPLETION_DIR="$root/zsh/site-functions"
+  # The roots of this suite (ticket 1682, B2): ONE configuration root and ONE data root under the suite's scratch, which every layout the suite lays out names in its record
+  # (safe_test_layout) and which the suite reads its paths from. NO selector is exported: nothing of the environment names a root, and a program started by the suite must
+  # find its roots in its record. The variables below are the suite's own, plain shell variables (never in a program's environment), kept under their old names so that a suite
+  # reads "$SAFE_RUN_CONFIG_DIR/host-allow.json" as the path of the store its layout names.
+  unset SAFE_CONFIG_DIR SAFE_DATA_DIR SAFE_RUN_CONFIG_DIR SAFE_RUN_DATA_DIR SAFE_RUN_SEED_DIR SAFE_AUDIT_CONFIG_DIR SAFE_AUDIT_DATA_DIR SAFE_AUDIT_BIN_DIR SAFE_AUDIT_SOCKET_CACHE_DIR \
+    SAFE_BIN_DIR SAFE_ZSH_COMPLETION_DIR SAFE_RUN_TRUST_OVERRIDE SAFE_AUDIT_AUDIT_LOG SAFE_AUDIT_HOST_ALLOW_LOG
+  export SAFE_TEST_HOME="$HOME"
+  export SAFE_TEST_CONFIG="$root/config"
+  export SAFE_TEST_DATA="$root/data"
+  export SAFE_TEST_CACHE="$root/cache-root"
+  export SAFE_TEST_COMPLETIONS="$root/zsh/site-functions"
+  SAFE_CONFIG_DIR="$root/config"
+  SAFE_DATA_DIR="$root/data"
+  SAFE_RUN_CONFIG_DIR="$root/config/run"
+  SAFE_RUN_DATA_DIR="$root/data/run"
+  SAFE_AUDIT_CONFIG_DIR="$root/config/audit"
+  SAFE_AUDIT_DATA_DIR="$root/data/audit"
+  SAFE_BIN_DIR="$root/bin"
+  SAFE_AUDIT_SOCKET_CACHE_DIR="$root/cache-root/socket"
+  SAFE_ZSH_COMPLETION_DIR="$root/zsh/site-functions"
   export SAFE_AUDIT_DEFAULT_SCAN_ROOT="$root/scan-root"
   export SAFE_AUDIT_REMOTE_ROOT="$root/remote-root"
   export SAFE_AUDIT_IOC_ROOT="$root/ioc-root"
@@ -215,8 +242,8 @@ safe_test_setup_isolation() {
 
   mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" \
     "$XDG_CACHE_HOME" "$GNUPGHOME" "$SAFE_CONFIG_DIR" "$SAFE_DATA_DIR" \
-    "$SAFE_RUN_CONFIG_DIR" "$SAFE_RUN_DATA_DIR" "$SAFE_RUN_SEED_DIR" \
-    "$SAFE_AUDIT_CONFIG_DIR" "$SAFE_AUDIT_DATA_DIR" "$SAFE_AUDIT_BIN_DIR" \
+    "$SAFE_RUN_CONFIG_DIR" "$SAFE_RUN_DATA_DIR" \
+    "$SAFE_AUDIT_CONFIG_DIR" "$SAFE_AUDIT_DATA_DIR" \
     "$SAFE_AUDIT_SOCKET_CACHE_DIR" "$SAFE_BIN_DIR" \
     "$SAFE_ZSH_COMPLETION_DIR" "$SAFE_AUDIT_DEFAULT_SCAN_ROOT" \
     "$SAFE_AUDIT_REMOTE_ROOT" "$SAFE_AUDIT_IOC_ROOT" \
@@ -235,7 +262,7 @@ safe_test_setup_isolation() {
   fi
   export GOFLAGS="${GOFLAGS:+$GOFLAGS }-buildvcs=false"
   safe_test_assert_isolated_paths || return 1
-  trap 'safe_test_cleanup' EXIT
+  trap 'safe_test_cleanup || exit 1' EXIT
 }
 
 # Synthetic operator terminal for receipt fixtures only. Never runs a package
@@ -245,11 +272,11 @@ safe_test_operator_receipt_fixture() {
 import os, pathlib, pty, subprocess, sys
 assert sys.argv[1].endswith('/safe-audit') and sys.argv[2] == 'record-installed'
 root = pathlib.Path(os.environ['SAFE_TEST_ROOT']).resolve()
-for name in ('HOME', 'SAFE_RUN_CONFIG_DIR', 'SAFE_AUDIT_DATA_DIR'):
+for name in ('HOME', 'SAFE_RUN_CONFIG_DIR', 'SAFE_AUDIT_DATA_DIR', 'SAFE_RUN_DATA_DIR', 'SAFE_AUDIT_CONFIG_DIR'):
     if os.environ.get(name):
         assert pathlib.Path(os.environ[name]).resolve().is_relative_to(root), name
-env = {k: os.environ[k] for k in ('PATH', 'HOME', 'SAFE_RUN_CONFIG_DIR',
-       'SAFE_AUDIT_DATA_DIR', 'SAFE_RUN_TRUST_OVERRIDE') if k in os.environ}
+env = {k: os.environ[k] for k in ('PATH', 'HOME', 'SAFE_TEST_ROOT', 'SAFE_RUN_CONFIG_DIR',
+       'SAFE_AUDIT_DATA_DIR', 'SAFE_RUN_DATA_DIR', 'SAFE_AUDIT_CONFIG_DIR', 'SAFE_RUN_TRUST_OVERRIDE') if k in os.environ}
 if os.environ.get('SAFE_TEST_OPERATOR_AGENT_MARKER'):
     env['CODEX_CI'] = 'fixture-agent'
 master, slave = pty.openpty()

@@ -1,0 +1,27 @@
+# file<TAB>function<TAB>one sentence: the places where HOME, XDG_* or a root selector legitimately belongs to the caller, the delegate, or the installer's own refusal (ticket 1682, B2)
+bin/safe	cmd_release_follow	builds the emptied environment of the git, gpg and installer children it starts: HOME is SET there to the record's home, never read from the caller
+bin/safe	release_follow_clean_git_env	the emptied environment of the updater's git: HOME is set to the record's home, never read
+bin/safe	release_follow_clean_gpg_env	the emptied environment of the updater's gpg: HOME is set to the record's home, never read
+bin/safe	safe_ignored_variables_note	names the variables it warns about as strings and reads them only to say they are ignored
+bin/safe-audit	bun_user_rc	the caller's own bun configuration (bunfig, XDG_CONFIG_HOME): the audit reads what the delegate will read
+bin/safe-audit	composer_home_dir	the caller's own composer home (COMPOSER_HOME, XDG_CONFIG_HOME, HOME): the audit reads what the delegate will read
+bin/safe-audit	npm_user_rc	the caller's own ~/.npmrc: the audit reads what the delegate will read
+bin/safe-audit	python_env_sources	the caller's own pip configuration files under HOME: the audit reads what the delegate will read
+bin/safe-audit	ensure_grype_db_for_machine	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
+bin/safe-audit	install_scanner_bundle_remote	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
+bin/safe-audit	ioc_machine_scan	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
+bin/safe-audit	run_machine_capture	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
+bin/safe-audit	run_machine_stream	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
+bin/safe-audit	verify_installed_scanners_remote	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
+bin/safe-run	run_sandbox	the sandbox container's own HOME (/root), a constant handed to podman, not a variable read
+install.sh	define_layout	writes the literal text $HOME into the two lines of the operator's .zshrc (a file that may be shared between machines)
+install.sh	roots_define	reads HOME only to refuse a HOME that is not the passwd home, and names the root variables it refuses as strings
+install.sh	<top>	the Go build runs in a cleared environment whose HOME is the home the installer chose, and the legacy .zshrc line it removes spells $HOME
+uninstall.sh	roots_define	reads HOME only to refuse a HOME that is not the passwd home, and names the root variables it refuses as strings
+uninstall.sh	<top>	removes the literal lines the installer wrote into the operator's .zshrc, whose text spells $HOME
+lib/gate-lib.sh	safe_gate_composer_global_home	the caller's own composer home (COMPOSER_HOME, then HOME): the gate judges what composer will read
+lib/gate-lib.sh	safe_gate_mise_env_overlay	names XDG_CONFIG_HOME among the variables of the delegate's own environment that the overlay carries or drops
+bin/safe	release_follow_operator_home	GNUPGHOME names the operator's keyring the pinned signer keys are EXPORTED from (by fingerprint, primary fingerprint re-checked): the signature is verified in a staging keyring holding only those, so a caller's keyring can make a verification fail, never pass; only its default is the record's home
+bin/safe	doctor_payload_json	reports where the version manager's shims are (MISE_DATA_DIR, the caller's own tool), to say whether they are bound to the gate's wrapper
+install.sh	normalize_mise_shims	MISE_DATA_DIR is the version manager's own data directory (the delegate's environment), whose shims the installer binds to the wrapper
+uninstall.sh	restore_mise_shims	MISE_DATA_DIR is the version manager's own data directory (the delegate's environment), whose shims the uninstaller restores

@@ -22,6 +22,7 @@ set -euo pipefail
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation || exit 1
+export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 
 # #87: this suite drives trust writes/grants through a redirected config root
 # for hermeticity; bless it as authoritative so the trust-redirect guard is a
@@ -48,7 +49,7 @@ safe_test_compose_exit_trap "rm -rf \"\$tmp\""
 
 mkdir -p "$tmp/bin"
 # a copy of safe-run that looks for its plain tools (the stub curl) in $tmp/bin first: the programs read no PATH of the caller's
-SAFE_RUN="$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin")/safe-run"
+SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin")")/safe-run"
 
 # Stub curl: the integrity re-fetch import performs. Known versions return an
 # integrity; `drift-pkg` returns one that DIFFERS from the export file; any
@@ -155,7 +156,7 @@ pass "export refuses a malformed local trust file (scalar and boolean) instead o
 # --- import --dry-run: read-only, runs non-TTY, seeds nothing (F5) ---------
 rm -rf "$tmp/bare"
 set +e
-out=$(SAFE_RUN_CONFIG_DIR="$tmp/bare/config" SAFE_RUN_DATA_DIR="$tmp/bare/data" \
+out=$(SAFE_TEST_FRONT_LAZY=1 SAFE_RUN_CONFIG_DIR="$tmp/bare/config" SAFE_RUN_DATA_DIR="$tmp/bare/data" \
       SAFE_AUDIT_DATA_DIR="$tmp/bare/audit" PATH="$tmp/bin:$PATH" \
       "$SAFE_RUN" host-allow import "$tmp/export.json" --dry-run </dev/null 2>&1)
 rc=$?
@@ -163,13 +164,13 @@ set -e
 [[ "$rc" == "0" ]] || fail "dry-run must run non-TTY (got $rc): $out"
 grep -q "would-add fresh-pkg@1.2.3" <<<"$out" || fail "dry-run must preview fresh-pkg: $out"
 grep -q "would-add keep-pkg@4.5.6" <<<"$out" || fail "dry-run must preview keep-pkg: $out"
-[[ ! -e "$tmp/bare/config" ]] || fail "dry-run on a bare machine must seed nothing (found $tmp/bare/config)"
+[[ ! -e "$tmp/bare" ]] || fail "dry-run on a bare machine must seed nothing (found $tmp/bare)"
 pass "import --dry-run previews the delta non-TTY and seeds no state on a bare machine"
 
 # --- import (real): non-TTY refuses with exit 102, seeds nothing (F5/F6) ---
 rm -rf "$tmp/bare"
 set +e
-out=$(SAFE_RUN_CONFIG_DIR="$tmp/bare/config" SAFE_RUN_DATA_DIR="$tmp/bare/data" \
+out=$(SAFE_TEST_FRONT_LAZY=1 SAFE_RUN_CONFIG_DIR="$tmp/bare/config" SAFE_RUN_DATA_DIR="$tmp/bare/data" \
       SAFE_AUDIT_DATA_DIR="$tmp/bare/audit" PATH="$tmp/bin:$PATH" \
       "$SAFE_RUN" host-allow import "$tmp/export.json" </dev/null 2>&1)
 rc=$?
@@ -177,7 +178,7 @@ set -e
 [[ "$rc" == "102" ]] || fail "non-TTY real import must exit 102 (got $rc): $out"
 grep -q "safe run host-allow import" <<<"$out" || fail "refusal must name the import command: $out"
 grep -q -- "--reason" <<<"$out" && fail "import refusal must not append a --reason flag: $out"
-[[ ! -e "$tmp/bare/config" ]] || fail "refused non-TTY import must seed nothing"
+[[ ! -e "$tmp/bare" ]] || fail "refused non-TTY import must seed nothing"
 pass "real import refuses non-TTY with exit 102, an import-specific hint, and seeds nothing"
 
 # --- import (real): non-TTY refusal shell-quotes a spaced path (F6) --------

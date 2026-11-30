@@ -5,6 +5,7 @@ set -euo pipefail
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation || exit 1
+export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 unset SAFE_CONFIG_DIR SAFE_DATA_DIR SAFE_RUN_CONFIG_DIR SAFE_RUN_DATA_DIR \
   SAFE_AUDIT_CONFIG_DIR SAFE_AUDIT_DATA_DIR SAFE_AUDIT_BIN_DIR \
   SAFE_AUDIT_SCANNER_DIR SAFE_AUDIT_SOCKET_CACHE_DIR SAFE_BIN_DIR \
@@ -17,8 +18,8 @@ unset SAFE_CONFIG_DIR SAFE_DATA_DIR SAFE_RUN_CONFIG_DIR SAFE_RUN_DATA_DIR \
 export SAFE_RUN_TRUST_OVERRIDE=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SAFE="$ROOT/bin/safe"
 . "$ROOT/tests/lib/safe-core.sh"
+SAFE="$(safe_test_front "$(safe_test_default_layout "$ROOT")")/safe"
 
 pass() { printf 'ok - %s\n' "$*"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
@@ -30,7 +31,7 @@ require() {
 require bash
 require jq
 
-bash -n "$SAFE"
+bash -n "$ROOT/bin/safe"
 pass "dispatcher syntax"
 
 completion_file="$ROOT/lib/completions/_safe"
@@ -46,10 +47,13 @@ safe_test_compose_exit_trap "rm -rf \"\$tmp\""
 
 shim="$tmp/bin"
 mkdir -p "$shim"
-cp "$SAFE" "$shim/safe"
+cp "$ROOT/bin/safe" "$shim/safe"
 mkdir -p "$tmp/lib"
 cp "$ROOT/lib/gate-lib.sh" "$tmp/lib/gate-lib.sh"
 chmod +x "$shim/safe"
+cp "$ROOT/lib/gate-lib.sh" "$shim/safe-gate-lib.sh"   # installed-shaped: the library beside the dispatcher
+safe_test_write_roots "$shim" "$tmp/shim-roots" || fail "record for the shim directory"
+SHIMF="$(safe_test_front "$shim")"   # the cases name their stores per command (test parameters): the front binds them into the record
 
 cat > "$shim/safe-run" <<'SH'
 #!/usr/bin/env bash
@@ -142,26 +146,26 @@ ln -s npm "$shim/yarn"
 ln -s npm "$shim/bun"
 ln -s npm "$shim/composer"
 
-[[ "$("$shim/safe" run --version)" == "safe-run mock" ]] || fail "safe run did not route"
-[[ "$("$shim/safe" audit --version)" == "safe-audit mock" ]] || fail "safe audit did not route"
-[[ "$("$shim/safe" install --allow-scripts cowsay@1.6.0)" == $'safe-run\tinstall\t--allow-scripts\tcowsay@1.6.0' ]] || fail "safe install did not route to safe run install"
+[[ "$("$SHIMF/safe" run --version)" == "safe-run mock" ]] || fail "safe run did not route"
+[[ "$("$SHIMF/safe" audit --version)" == "safe-audit mock" ]] || fail "safe audit did not route"
+[[ "$("$SHIMF/safe" install --allow-scripts cowsay@1.6.0)" == $'safe-run\tinstall\t--allow-scripts\tcowsay@1.6.0' ]] || fail "safe install did not route to safe run install"
 # Help and sandbox dispatch do not depend on the host gate library.
 nolib="$tmp/no-gate-lib"
 mkdir -p "$nolib/bin"
-cp "$SAFE" "$nolib/bin/safe"
+cp "$ROOT/bin/safe" "$nolib/bin/safe"
 cp "$shim/safe-run" "$nolib/bin/safe-run"
 safe_test_write_roots "$nolib/bin" "$nolib/roots" || fail "record for the layout with no gate library"   # the record is not the gate library: help and sandbox dispatch still need it
 SAFE_CONFIG_DIR="$nolib/config" "$nolib/bin/safe" install --help >/dev/null || fail "install help requires gate-lib"
 [[ "$(SAFE_CONFIG_DIR="$nolib/config" "$nolib/bin/safe" install --sandbox cowsay@1.6.0)" == $'safe-run\tinstall\tcowsay@1.6.0' ]] || fail "sandbox dispatch requires gate-lib"
 pass "help and sandbox dispatch work without host gate library"
 
-host_install_output="$(PATH="$shim:$PATH" "$shim/safe" install --yes -g cowsay@1.6.0)"
+host_install_output="$(PATH="$shim:$PATH" "$SHIMF/safe" install --yes -g cowsay@1.6.0)"
 grep -Fq $'safe-audit\tpackage-audit\tcowsay@1.6.0\t--ecosystem\tnpm' <<<"$host_install_output" || fail "safe install did not audit global npm package"
 grep -Fq $'npm\tinstall\t-g\tcowsay@1.6.0' <<<"$host_install_output" || fail "safe install did not forward global npm flags"
 trust_config="$tmp/trust-config"
 trust_install_output="$(PATH="$shim:$PATH" SAFE_CONFIG_DIR="$trust_config" \
   SAFE_RUN_CONFIG_DIR="$trust_config/run" SAFE_RUN_DATA_DIR="$tmp/trust-data" \
-  "$shim/safe" install --yes --trust-host -g cowsay@1.6.0)"
+  "$SHIMF/safe" install --yes --trust-host -g cowsay@1.6.0)"
 grep -Fq $'npm\tinstall\t-g\tcowsay@1.6.0' <<<"$trust_install_output" || fail "safe install --trust-host did not install package"
 jq -e '.packages.cowsay.version == "1.6.0" and .packages.cowsay.ecosystem == "npm"' "$trust_config/run/host-allow.json" >/dev/null || fail "safe install --trust-host did not add exact host-allow entry"
 
@@ -173,7 +177,7 @@ refusal_case() {
   shift 4
   local rc=0 errfile="$tmp/refusal-$label.err"
   PATH="$shim:$PATH" SAFE_CONFIG_DIR="$tmp/refusal-$label-config" SAFE_AUDIT_STUB_STATUS="$stub_status" \
-    "$shim/safe" install "$@" >/dev/null 2>"$errfile" </dev/null || rc=$?
+    "$SHIMF/safe" install "$@" >/dev/null 2>"$errfile" </dev/null || rc=$?
   [[ "$rc" -eq "$expected_rc" ]] || { cat "$errfile" >&2; fail "safe install $label expected rc=$expected_rc, got rc=$rc"; }
   grep -Fq "$fragment" "$errfile" || { cat "$errfile" >&2; fail "safe install $label missing refusal fragment: $fragment"; }
   grep -Fq "safe explain" "$errfile" || fail "safe install $label refusal missing safe explain pointer"
@@ -193,7 +197,7 @@ unattended_case() {
   local rc=0 data="$tmp/unattended-$label-data"
   PATH="$shim:$PATH" SAFE_CONFIG_DIR="$tmp/unattended-$label-config" SAFE_RUN_DATA_DIR="$data" \
     SAFE_AUDIT_STUB_STATUS="$stub_status" \
-    "$shim/safe" install -g "$spec" >/dev/null 2>"$tmp/unattended-$label.err" </dev/null || rc=$?
+    "$SHIMF/safe" install -g "$spec" >/dev/null 2>"$tmp/unattended-$label.err" </dev/null || rc=$?
   [[ "$rc" -eq 0 ]] || { cat "$tmp/unattended-$label.err" >&2; fail "safe install $label expected rc=0, got rc=$rc"; }
   grep -Fq "| $token" "$data/audit.log" || { cat "$data/audit.log" >&2; fail "safe install $label did not log $token"; }
 }
@@ -204,7 +208,7 @@ grep -Fq "INSTALL_UNATTENDED_GREEN" "$tmp/unattended-followed-grant-data/audit.l
 pass "safe install proceeds without a terminal on a clean GO and on a followed operator-signed grant"
 
 large_install_output="$(PATH="$shim:$PATH" SAFE_CONFIG_DIR="$tmp/large-config" \
-  "$shim/safe" install -g a@1.0.0 b@1.0.0 c@1.0.0 d@1.0.0 </dev/null)"
+  "$SHIMF/safe" install -g a@1.0.0 b@1.0.0 c@1.0.0 d@1.0.0 </dev/null)"
 for spec in a@1.0.0 b@1.0.0 c@1.0.0 d@1.0.0; do
   grep -Fq $'safe-audit\tpackage-audit\t'"$spec" <<<"$large_install_output" || fail "large safe install did not audit $spec"
 done
@@ -234,7 +238,7 @@ project_case() {
     SAFE_AUDIT_STUB_SCAN_RESULT="$tmp/project-$label-result.json" \
     SAFE_AUDIT_STUB_SCAN_LOG="$PROJECT_SCAN_LOG" \
     "$@" \
-    "${PROJECT_SAFE:-$shim/safe}" install "${PROJECT_ARGS[@]}"
+    "${PROJECT_SAFE:-$SHIMF/safe}" install "${PROJECT_ARGS[@]}"
   ) >"$PROJECT_OUT" 2>"$PROJECT_ERR" </dev/null || rc=$?
   [[ "$rc" -eq "$expected_rc" ]] || {
     printf 'stdout:\n%s\nstderr:\n%s\n' "$(cat "$PROJECT_OUT")" "$(cat "$PROJECT_ERR")" >&2
@@ -347,8 +351,9 @@ grep -Fq 'cargo-audit' "$PROJECT_OUT" || fail "project summary does not name the
 PROJECT_ARGS=()
 # (a dispatcher with no auditor beside it: the one on PATH, the stub above, is never looked at)
 mkdir -p "$tmp/noaudit/bin" "$tmp/noaudit/lib"
-cp "$SAFE" "$tmp/noaudit/bin/safe"; cp "$ROOT/lib/gate-lib.sh" "$tmp/noaudit/lib/gate-lib.sh"; chmod +x "$tmp/noaudit/bin/safe"
-PROJECT_SAFE="$tmp/noaudit/bin/safe" project_case audit-missing 100 "$project_dir" env
+cp "$ROOT/bin/safe" "$tmp/noaudit/bin/safe"; cp "$ROOT/lib/gate-lib.sh" "$tmp/noaudit/bin/safe-gate-lib.sh"; chmod +x "$tmp/noaudit/bin/safe"
+safe_test_write_roots "$tmp/noaudit/bin" "$tmp/noaudit/roots" || fail "record for the layout with no auditor"
+PROJECT_SAFE="$(safe_test_front "$tmp/noaudit/bin")/safe" project_case audit-missing 100 "$project_dir" env
 grep -Fq 'safe: BLOCKED project audit' "$PROJECT_ERR" || fail "missing safe audit did not use the BLOCKED contract"
 grep -Fq 'to allow:' "$PROJECT_ERR" || fail "missing safe audit refusal has no allow clause"
 [[ "$(wc -l < "$PROJECT_ERR")" -eq 1 ]] || fail "missing safe audit refusal is not a single stderr line"
@@ -406,26 +411,26 @@ jq -e '.schema_version == 1 and (.exit_codes | length) > 0' >/dev/null <<<"$expl
   fail "safe explain --json is not a usable contract document"
 pass "safe explain prints the agent contract in text and JSON"
 set +e
-latest_trust_output="$(PATH="$shim:$PATH" SAFE_CONFIG_DIR="$tmp/latest-trust-config" "$shim/safe" install --yes --trust-host -g cowsay 2>&1)"
+latest_trust_output="$(PATH="$shim:$PATH" SAFE_CONFIG_DIR="$tmp/latest-trust-config" "$SHIMF/safe" install --yes --trust-host -g cowsay 2>&1)"
 latest_trust_rc=$?
 set -e
 [[ "$latest_trust_rc" -ne 0 ]] || fail "safe install --trust-host allowed latest"
 ! grep -Fq $'npm\tinstall\t-g\tcowsay' <<<"$latest_trust_output" || fail "safe install --trust-host installed latest before refusing trust"
-yarn_install_output="$(PATH="$shim:$PATH" "$shim/safe" install --yes --yarn -g typescript@5.0.0)"
+yarn_install_output="$(PATH="$shim:$PATH" "$SHIMF/safe" install --yes --yarn -g typescript@5.0.0)"
 grep -Fq $'safe-audit\tpackage-audit\ttypescript@5.0.0\t--ecosystem\tnpm' <<<"$yarn_install_output" || fail "safe install did not audit global yarn package"
 grep -Fq $'yarn\tglobal\tadd\ttypescript@5.0.0' <<<"$yarn_install_output" || fail "safe install did not translate global yarn install"
-pnpm_install_output="$(PATH="$shim:$PATH" "$shim/safe" install --yes --pnpm -g cowsay@1.6.0)"
+pnpm_install_output="$(PATH="$shim:$PATH" "$SHIMF/safe" install --yes --pnpm -g cowsay@1.6.0)"
 grep -Fq $'safe-audit\tpackage-audit\tcowsay@1.6.0\t--ecosystem\tnpm' <<<"$pnpm_install_output" || fail "safe install did not audit global pnpm package"
 grep -Fq $'pnpm\tadd\t-g\tcowsay@1.6.0' <<<"$pnpm_install_output" || fail "safe install did not translate global pnpm install"
-bun_install_output="$(PATH="$shim:$PATH" "$shim/safe" install --yes --bun -g cowsay@1.6.0)"
+bun_install_output="$(PATH="$shim:$PATH" "$SHIMF/safe" install --yes --bun -g cowsay@1.6.0)"
 grep -Fq $'safe-audit\tpackage-audit\tcowsay@1.6.0\t--ecosystem\tnpm' <<<"$bun_install_output" || fail "safe install did not audit global bun package"
 grep -Fq $'bun\tadd\t-g\tcowsay@1.6.0' <<<"$bun_install_output" || fail "safe install did not translate global bun install"
-composer_install_output="$(PATH="$shim:$PATH" "$shim/safe" install --yes --composer -g vendor/pkg:^1)"
+composer_install_output="$(PATH="$shim:$PATH" "$SHIMF/safe" install --yes --composer -g vendor/pkg:^1)"
 grep -Fq $'safe-audit\tpackage-audit\tvendor/pkg@^1\t--ecosystem\tcomposer' <<<"$composer_install_output" || fail "safe install did not audit global composer package"
 grep -Fq $'composer\tglobal\trequire\tvendor/pkg:^1' <<<"$composer_install_output" || fail "safe install did not translate global composer install"
-expected_safe_version="$(awk -F'"' '/^SAFE_VERSION=/ {print $2; exit}' "$SAFE")"
-grep -q "^safe ${expected_safe_version}$" < <("$shim/safe" version) || fail "safe version missing top-level version"
-grep -q '^=== audit ===$' < <("$shim/safe" status) || fail "safe status missing audit section"
+expected_safe_version="$(awk -F'"' '/^SAFE_VERSION=/ {print $2; exit}' "$ROOT/bin/safe")"
+grep -q "^safe ${expected_safe_version}$" < <("$SHIMF/safe" version) || fail "safe version missing top-level version"
+grep -q '^=== audit ===$' < <("$SHIMF/safe" status) || fail "safe status missing audit section"
 pass "dispatcher routes"
 
 vendor_home="$tmp/vendor-home"
@@ -467,12 +472,12 @@ safe_test_compose_exit_trap "rm -rf \"\$tmp\" \"\$cap_tmp\""
 direct_json="$(
   SAFE_AUDIT_CONFIG_DIR="$cap_tmp/config" \
   SAFE_AUDIT_DATA_DIR="$cap_tmp/data" \
-    "$ROOT/bin/safe-audit" capabilities --json
+    "$(dirname "$SAFE")/safe-audit" capabilities --json
 )"
 routed_json="$(
   SAFE_AUDIT_CONFIG_DIR="$cap_tmp/config" \
   SAFE_AUDIT_DATA_DIR="$cap_tmp/data" \
-    "$ROOT/bin/safe" audit capabilities --json
+    "$SAFE" audit capabilities --json
 )"
 [[ "$(jq -cS . <<<"$direct_json")" == "$(jq -cS . <<<"$routed_json")" ]] || fail "safe audit capabilities did not match direct compatibility binary output"
 jq -e '.command == "safe audit capabilities" and .groups["binary-audit"] == null and .groups.setup["create-bundle"] == true' <<<"$routed_json" >/dev/null || fail "safe audit capabilities returned an unexpected payload"
@@ -481,10 +486,10 @@ pass "dispatcher capabilities"
 
   SAFE_CONFIG_DIR="$tmp/config" SAFE_DATA_DIR="$tmp/data" \
     env -u SAFE_RUN_CONFIG_DIR -u SAFE_RUN_DATA_DIR \
-    "$ROOT/bin/safe-run" status | grep -F "config: $tmp/config/run" >/dev/null || fail "safe-run config path"
+    "$(dirname "$SAFE")/safe-run" status | grep -F "config: $tmp/config/run" >/dev/null || fail "safe-run config path"
   SAFE_CONFIG_DIR="$tmp/config" SAFE_DATA_DIR="$tmp/data" \
     env -u SAFE_AUDIT_CONFIG_DIR -u SAFE_AUDIT_DATA_DIR \
-    "$ROOT/bin/safe-audit" status | grep -F "config: $tmp/config/audit" >/dev/null || fail "safe-audit config path"
+    "$(dirname "$SAFE")/safe-audit" status | grep -F "config: $tmp/config/audit" >/dev/null || fail "safe-audit config path"
 pass "config paths"
 
 doctor_tmp="$(mktemp -d)"
@@ -493,7 +498,7 @@ doctor_json="$(
   SAFE_CONFIG_DIR="$doctor_tmp/config" \
   SAFE_DATA_DIR="$doctor_tmp/data" \
   SAFE_ZSH_COMPLETION_DIR="$doctor_tmp/site-functions" \
-    "$ROOT/bin/safe" doctor --json
+    "$SAFE" doctor --json
 )"
 jq -e '
   .command == "safe doctor"
@@ -503,8 +508,8 @@ jq -e '
   and (.dispatch.audit_version_parity | has("supported"))
   and (.dispatch.run_version_parity | has("supported"))
 ' <<<"$doctor_json" >/dev/null || fail "safe doctor returned an unexpected payload"
-[[ ! -e "$doctor_tmp/data" ]] || fail "safe doctor created data directory"
-[[ ! -e "$doctor_tmp/config" ]] || fail "safe doctor created config directory"
+# the test front makes the two roots it binds (the empty directories of the stores' names, nothing else): doctor itself must write no file of its own
+[[ -z "$(find "$doctor_tmp/data" "$doctor_tmp/config" -mindepth 1 ! -type d ! -type l 2>/dev/null)" ]] || fail "safe doctor wrote a file in the data or config directory: $(find "$doctor_tmp/data" "$doctor_tmp/config" -mindepth 1 ! -type d ! -type l | head -3)"
 pass "doctor contract and non-persistence"
 
 make_path_shim() {
@@ -537,7 +542,7 @@ pass "doctor missing dependency readiness"
 
 doctor_fail_dir="$doctor_tmp/fail-capabilities"
 mkdir -p "$doctor_fail_dir"
-cp "$SAFE" "$doctor_fail_dir/safe"
+cp "$ROOT/bin/safe" "$doctor_fail_dir/safe"
 chmod +x "$doctor_fail_dir/safe"
 safe_test_write_roots "$doctor_fail_dir" "$doctor_tmp/fail-roots" || fail "record for the failing-capabilities layout"
 cat > "$doctor_fail_dir/safe-run" <<'SH'

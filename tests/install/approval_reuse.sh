@@ -4,9 +4,11 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+. "$ROOT/tests/lib/safe-core.sh"
+AUDIT_FRONT="$(safe_test_front "$(safe_test_default_layout "$ROOT")")"   # the real auditor of a layout of its own (never bin/ of the checkout)
 tmp=$(mktemp -d)
 safe_test_compose_exit_trap 'rm -rf "$tmp"'
-source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
 source "$ROOT/tests/lib/safe-core.sh"
 safe_gate_audit_available() { return 0; }
 safe_gate_audit_op() { printf install; }
@@ -22,7 +24,7 @@ printf 'ok - wrappers and isolated mise audits consume local approval without a 
 export ROOT tmp
 bash <<'INNER'
 source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
-source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
 source "$ROOT/tests/lib/safe-core.sh"
 SAFE_TEST_AUDIT="$tmp/audit"
 printf '#!/bin/sh\nexit 22\n' > "$SAFE_TEST_AUDIT"
@@ -42,19 +44,19 @@ mkdir -p "$tmp/run"
 for decision in '11 INFRA_TTY_OVERRIDE' '12 SOCKET_RATE_LIMIT_COMMAND_OVERRIDE' '13 GO_SOCKET_CONFIRMED' '14 GO_PENDING_CONFIRMED' '15 TOLERATED_WARN_TTY_OVERRIDE' '17 RECORDED_BLOCK_OVERRIDE_TTY'; do
   read -r code token <<<"$decision"
   printf '{"gate_exit":%s,"ecosystem":"python","package":"accepted","resolved_versions":["1.2.3"],"warn_causes":[]}\n' "$code" > "$tmp/result.json"
-  SAFE_RUN_TRUST_OVERRIDE=1 SAFE_RUN_CONFIG_DIR="$tmp/run" safe_test_operator_receipt_fixture "$ROOT/bin/safe-audit" record-installed \
+  SAFE_RUN_TRUST_OVERRIDE=1 SAFE_RUN_CONFIG_DIR="$tmp/run" safe_test_operator_receipt_fixture "$AUDIT_FRONT/safe-audit" record-installed \
     --result "$tmp/result.json" --verdict "$token" --source-id explicit:https://fixture.example >/dev/null
   jq -e '.approvals["python:accepted"] | length == 1 and .[0].source == "explicit:https://fixture.example"' "$tmp/run/install-known.json" >/dev/null
 done
 printf 'ok - confirmed infrastructure and pending decisions retain only exact source-bound consent\n'
 rm "$tmp/run/install-known.json"
 rc=0
-SAFE_RUN_TRUST_OVERRIDE=1 SAFE_RUN_CONFIG_DIR="$tmp/run" "$ROOT/bin/safe-audit" record-installed \
+SAFE_RUN_TRUST_OVERRIDE=1 SAFE_RUN_CONFIG_DIR="$tmp/run" "$AUDIT_FRONT/safe-audit" record-installed \
   --result "$tmp/result.json" --verdict RECORDED_BLOCK_OVERRIDE_TTY --source-id implicit-default >/dev/null 2>&1 || rc=$?
 [[ "$rc" == 102 && ! -e "$tmp/run/install-known.json" ]]
 rc=0
 SAFE_TEST_OPERATOR_AGENT_MARKER=1 SAFE_RUN_TRUST_OVERRIDE=1 SAFE_RUN_CONFIG_DIR="$tmp/run" \
-  safe_test_operator_receipt_fixture "$ROOT/bin/safe-audit" record-installed \
+  safe_test_operator_receipt_fixture "$AUDIT_FRONT/safe-audit" record-installed \
   --result "$tmp/result.json" --verdict RECORDED_BLOCK_OVERRIDE_TTY --source-id implicit-default >/dev/null || rc=$?
 [[ "$rc" == 102 && ! -e "$tmp/run/install-known.json" ]]
 printf 'ok - headless and agent-marked terminal callers cannot mint approval from forged documents\n'

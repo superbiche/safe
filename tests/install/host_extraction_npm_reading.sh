@@ -46,7 +46,7 @@ run_install() {
   printf '%s\0' "$@" > "$tmp/args"
   bash <<'INNER'
 source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
-source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
 set +e
 cd "$tmp/project" || exit 1
 mapfile -d "" -t ARGS < "$tmp/args"
