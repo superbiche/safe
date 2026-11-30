@@ -126,7 +126,7 @@ PWF="$W/passwd"; ME=4242
 roots_json_with() { # <passwd file> <getent stub body> [HOME of the layout]: the document safe_roots_json prints, for the layout $L
   local file="$1" stub="$2"
   ( set +e
-    text="$(sed -n '/^safe_roots_json()/,/^}/p' "$ROOT/bin/safe" | sed -e "s#/etc/passwd#$file#g" -e "s#\$UID#$ME#g")"
+    text="$(sed -n '/^safe_roots_json()/,/^}/p;/^safe_socket_cache_resolve()/,/^}$/p' "$ROOT/bin/safe" | sed -e "s#/etc/passwd#$file#g" -e "s#\$UID#$ME#g")"
     getent() { eval "$stub"; }
     SAFE_ROOT_SOURCE=record SAFE_ROOT_RECORD="$L/safe-roots" SAFE_ROOT_HOME="$(safe_test_root "$L" home)" SAFE_ROOT_CONFIG="$(safe_test_root "$L" config)" SAFE_ROOT_DATA="$(safe_test_root "$L" data)" \
       SAFE_ROOT_BIN="$L" SAFE_ROOT_COMPLETIONS="$(safe_test_root "$L" completions)" SAFE_ROOT_CACHE="$(safe_test_root "$L" cache)" SAFE_ROOT_ZSHRC="$(safe_test_root "$L" zshrc)" SAFE_ROOT_RUN_CONFIG="$CFG/run"
@@ -140,7 +140,7 @@ if [[ "$(roots_json_with "$PWF" 'return 1' | jq -c '[.passwd_home, .defaults_of_
 : > "$PWF"; mkdir -p "$W/nss"
 D_HOME="$W/nss/home"; L2="$(safe_test_layout "$ROOT" "$W/layout-nss" --roots-under "$D_HOME" --root home="$D_HOME" --root config="$D_HOME/.config/safe" --root data="$D_HOME/.local/share/safe" --root bin="$W/layout-nss" --root completions="$D_HOME/.local/share/zsh/site-functions" --root cache="$D_HOME/.cache/safe" --root zshrc="$D_HOME/.zshrc")" || fail "layout of the name service case"
 nss_json="$( ( set +e
-  text="$(sed -n '/^safe_roots_json()/,/^}/p' "$ROOT/bin/safe" | sed -e "s#/etc/passwd#$PWF#g" -e "s#\$UID#$ME#g")"
+  text="$(sed -n '/^safe_roots_json()/,/^}/p;/^safe_socket_cache_resolve()/,/^}$/p' "$ROOT/bin/safe" | sed -e "s#/etc/passwd#$PWF#g" -e "s#\$UID#$ME#g")"
   getent() { printf 'me:*:%s:%s::%s:/bin/bash\n' "$ME" "$ME" "$D_HOME"; }
   SAFE_ROOT_SOURCE=record SAFE_ROOT_RECORD="$L2/safe-roots" SAFE_ROOT_HOME="$D_HOME" SAFE_ROOT_CONFIG="$D_HOME/.config/safe" SAFE_ROOT_DATA="$D_HOME/.local/share/safe" SAFE_ROOT_BIN="$D_HOME/.local/bin" \
     SAFE_ROOT_COMPLETIONS="$D_HOME/.local/share/zsh/site-functions" SAFE_ROOT_CACHE="$D_HOME/.cache/safe" SAFE_ROOT_ZSHRC="$D_HOME/.zshrc" SAFE_ROOT_RUN_CONFIG="$CFG/run"
@@ -151,13 +151,33 @@ else fail "name service passwd home: $nss_json"; fi
 none_json="$(roots_json_with "$PWF" 'return 1')"
 if [[ "$(jq -c '[.passwd_home, .defaults_of_passwd_home, .differing]' <<<"$none_json")" == '["",null,[]]' ]]; then pass "an unreadable passwd home: passwd_home \"\", defaults_of_passwd_home null, differing []"; else fail "unreadable passwd home: $none_json"; fi
 report_text="$( ( set +e
-  text="$(sed -n '/^safe_roots_json()/,/^}/p;/^safe_roots_report()/,/^}/p' "$ROOT/bin/safe" | sed -e "s#/etc/passwd#$PWF#g" -e "s#\$UID#$ME#g")"
+  text="$(sed -n '/^safe_roots_json()/,/^}/p;/^safe_socket_cache_resolve()/,/^}$/p;/^safe_roots_report()/,/^}/p' "$ROOT/bin/safe" | sed -e "s#/etc/passwd#$PWF#g" -e "s#\$UID#$ME#g")"
   getent() { return 1; }
   SAFE_IGNORED_VARIABLES=()
   SAFE_ROOT_SOURCE=record SAFE_ROOT_RECORD="$L/safe-roots" SAFE_ROOT_HOME="$LH" SAFE_ROOT_CONFIG="$(safe_test_root "$L" config)" SAFE_ROOT_DATA="$(safe_test_root "$L" data)" SAFE_ROOT_BIN="$L" \
     SAFE_ROOT_COMPLETIONS="$(safe_test_root "$L" completions)" SAFE_ROOT_CACHE="$(safe_test_root "$L" cache)" SAFE_ROOT_ZSHRC="$(safe_test_root "$L" zshrc)" SAFE_ROOT_RUN_CONFIG="$CFG/run"
   eval "$text"; safe_roots_report ) )"
 if grep -q 'passwd home could not be read' <<<"$report_text" && ! grep -q 'NOT the defaults' <<<"$report_text"; then pass "the text says the passwd home could not be read, never \"NOT the defaults\""; else fail "report text: $report_text"; fi
+
+# --- 5b. the Socket cache directory: the key (absolute after ~), the default, and a value that is refused -------------------------------------------------
+cache_report() { # <config.json text or ->: doctor --json's roots.socket_cache, status and doctor text
+  if [[ "$1" == - ]]; then rm -f "$CFG/run/config.json"; else printf '%s\n' "$1" > "$CFG/run/config.json"; fi
+  run_safe -- doctor --json; SC_JSON="$(jq -c '.roots.socket_cache' "$W/o" 2>/dev/null)"
+  run_safe -- status; SC_STATUS="$(grep 'socket cache:' "$W/o")"
+  run_safe -- doctor; SC_DOCTOR="$(grep 'socket cache:' "$W/o")"
+}
+CACHE_ROOT="$(safe_test_root "$L" cache)"
+cache_report '{"install":{"socket":{"cache_dir":"~/synced/socket"}}}'
+if [[ "$(jq -r '.dir' <<<"$SC_JSON")" == "$(safe_test_root "$L" home)/synced/socket" && "$(jq -r '.origin' <<<"$SC_JSON")" == "the configuration key install.socket.cache_dir" ]]; then pass "socket cache origin 1: the key (a leading ~/ is the record's home)"
+else fail "socket cache origin, key: $SC_JSON"; fi
+cache_report -
+if [[ "$(jq -r '.dir' <<<"$SC_JSON")" == "$CACHE_ROOT/socket" && "$(jq -r '.origin' <<<"$SC_JSON")" == "the default, under the cache root" ]]; then pass "socket cache origin 2: the default under the record's cache root"
+else fail "socket cache origin, default: $SC_JSON"; fi
+cache_report '{"install":{"socket":{"cache_dir":"relative/cache"}}}'
+if [[ "$(jq -r '.dir' <<<"$SC_JSON")" == "$CACHE_ROOT/socket" && "$(jq -r '.origin' <<<"$SC_JSON")" == *"not an absolute path (relative/cache)"* && "$SC_STATUS" == *"not an absolute path"* && "$SC_DOCTOR" == *"not an absolute path"* ]]; then
+  pass "socket cache origin 3: a relative value is refused, the default is used, and the JSON, status and doctor say so"
+else fail "socket cache origin, refused: $SC_JSON | $SC_STATUS | $SC_DOCTOR"; fi
+rm -f "$CFG/run/config.json"
 
 # --- 6. the suites' front guards the scratch, so the guard is held here ------------------------------------------------------------------------------
 FRONT="$(safe_test_front "$L")"
@@ -169,6 +189,15 @@ mkdir -p "$W/named-run"
 RC=0; ( cd "$W" && env SAFE_CONFIG_DIR="$CFG" SAFE_RUN_CONFIG_DIR="$W/named-run" SAFE_RUN_NO_INIT=1 "$FRONT/safe-run" status ) >"$W/o" 2>"$W/e" || RC=$?
 if [[ "$RC" == 97 ]] && grep -q 'name one root, not two' "$W/e" && [[ -f "$CFG/run/host-allow.json" && ! -L "$CFG/run" ]]; then pass "the front fails loudly for two names for one root that already holds content, and leaves the content where it was"
 else fail "front, two names for one root: rc=$RC $(cat "$W/e")"; fi
+
+# --- 7. the guard that fires when a suite runs a checkout program: against a stamp, so a directory that was there before is no excuse ------------------------------------------------
+FAKE="$W/fake-checkout"; mkdir -p "$FAKE/tests/lib" "$FAKE/.safe-dev-roots/config/run"
+cp "$ROOT/tests/lib/test-isolation.sh" "$FAKE/tests/lib/"; printf 'old\n' > "$FAKE/.safe-dev-roots/config/run/left-by-an-earlier-run"
+STAMP="$W/dev-roots-stamp"; touch "$STAMP"; sleep 0.05
+guard() { ( set +eu; . "$FAKE/tests/lib/test-isolation.sh"; SAFE_TEST_DEV_ROOTS_STAMP="$STAMP"; unset SAFE_TEST_AGGREGATE; safe_test_check_dev_roots 2>/dev/null ); }
+if guard; then pass "the guard is quiet when .safe-dev-roots was there before the run and nothing under it changed"; else fail "the guard fired on a directory left by an earlier run"; fi
+printf 'used\n' > "$FAKE/.safe-dev-roots/config/run/written-by-this-run"
+if ! guard; then pass "the guard fires when a suite used a .safe-dev-roots that was already there (a file newer than the stamp)"; else fail "the guard did not fire on a used, pre-existing .safe-dev-roots"; fi
 
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

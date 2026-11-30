@@ -12491,6 +12491,12 @@ safe_gate_mise() {
 }
 
 safe_gate_main() {
+  # The entry point of the gate. A dispatcher that read no roots record (the one of an earlier release, in the few renames between the library of this release being written and its own) has
+  # assigned no root: the library refuses on one final line, cleanly, and says what to do (ticket 1682, B2). Sourcing the library never exits: only this entry point does.
+  if [[ -z "${SAFE_ROOT_RUN_CONFIG:-}" || -z "${SAFE_ROOT_HOME:-}" ]]; then
+    printf 'safe: BLOCKED — safe is being upgraded: this dispatcher has not read the roots record that the library installed beside it needs; retry in a moment, and re-run install.sh at your terminal if it lasts\n' >&2
+    exit 100
+  fi
   safe_gate_mirror_stderr
   local SAFE_GATE_SOCKET_COMMAND_CONSENT=0
   export -n SAFE_GATE_SOCKET_COMMAND_CONSENT

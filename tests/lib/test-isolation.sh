@@ -6,10 +6,17 @@
 # that is a suite that must lay out a layout (safe_test_layout / safe_test_default_layout). Under tests/run-all.sh the aggregate checks it once at the end (fifty traps would each
 # blame their own suite for one offender); a suite run alone checks it here.
 safe_test_dev_roots_dir() { printf '%s/.safe-dev-roots' "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"; }
+# The check compares against a STAMP taken at the start (a developer who once ran the checkout's dispatcher by hand has the directory already: anything under it newer than the stamp is a use).
+safe_test_dev_roots_used() {
+  local d stamp="${SAFE_TEST_DEV_ROOTS_STAMP:-}"
+  d="$(safe_test_dev_roots_dir)"
+  [[ -e "$d" && -n "$stamp" && -e "$stamp" ]] || return 1
+  [[ -n "$(find "$d" -newer "$stamp" -print -quit 2>/dev/null)" ]]
+}
 safe_test_check_dev_roots() {
-  [[ -z "${SAFE_TEST_AGGREGATE:-}" && "${SAFE_TEST_DEV_ROOTS_AT_START:-1}" == 0 ]] || return 0
-  [[ ! -e "$(safe_test_dev_roots_dir)" ]] || {
-    printf 'safe-test: FATAL: a program ran from the checkout with no layout of this suite: %s appeared (use safe_test_layout / safe_test_default_layout)\n' "$(safe_test_dev_roots_dir)" >&2
+  [[ -z "${SAFE_TEST_AGGREGATE:-}" ]] || return 0
+  ! safe_test_dev_roots_used || {
+    printf 'safe-test: FATAL: a program ran from the checkout with no layout of this suite: %s was used (use safe_test_layout / safe_test_default_layout)\n' "$(safe_test_dev_roots_dir)" >&2
     return 1
   }
 }
@@ -17,6 +24,7 @@ safe_test_check_dev_roots() {
 safe_test_cleanup() {
   local root="${SAFE_TEST_ROOT:-}" rc=0
   safe_test_check_dev_roots || rc=1
+  [[ "${SAFE_TEST_DEV_ROOTS_STAMP_OWNER:-}" != "$$" || -z "${SAFE_TEST_DEV_ROOTS_STAMP:-}" ]] || rm -f -- "$SAFE_TEST_DEV_ROOTS_STAMP"
   if [[ -n "$root" && -f "$root/.safe-test-root" ]]; then
     rm -rf -- "$root"
     SAFE_TEST_ROOT=""
@@ -145,9 +153,9 @@ safe_test_setup_isolation() {
   export SAFE_TEST_ORIGINAL_NPM_PREFIX="${original_prefix:-}"
   export SAFE_TEST_ORIGINAL_NPM_PREFIX_PRESENT="$prefix_present"
   # run-all exports its original HOME so child suites can guard against it.
-  if [[ -z "${SAFE_TEST_DEV_ROOTS_AT_START+x}" ]]; then
-    [[ -e "$(safe_test_dev_roots_dir)" ]] && SAFE_TEST_DEV_ROOTS_AT_START=1 || SAFE_TEST_DEV_ROOTS_AT_START=0
-    export SAFE_TEST_DEV_ROOTS_AT_START
+  if [[ -z "${SAFE_TEST_DEV_ROOTS_STAMP:-}" ]]; then
+    SAFE_TEST_DEV_ROOTS_STAMP="$(mktemp "${TMPDIR:-/tmp}/safe-dev-roots-stamp.XXXXXX")" && SAFE_TEST_DEV_ROOTS_STAMP_OWNER=$$
+    export SAFE_TEST_DEV_ROOTS_STAMP SAFE_TEST_DEV_ROOTS_STAMP_OWNER
   fi
   SAFE_TEST_INVOKING_HOME="${SAFE_TEST_INVOKING_HOME:-$original_home}"
   SAFE_TEST_INVOKING_HOME="$(safe_test_normalize_path "$SAFE_TEST_INVOKING_HOME")"

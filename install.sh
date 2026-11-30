@@ -64,7 +64,11 @@ PRINT_RECORD=0
 err()  { printf '\033[31minstall:\033[0m %s\n' "$*" >&2; }
 info() { printf '\033[36minstall:\033[0m %s\n' "$*" >&2; }
 warn() { printf '\033[33minstall:\033[0m %s\n' "$*" >&2; }
-die()  { err "$@"; exit 1; }
+# What is staged beside its destination before the first installed file is replaced (ticket 1682, B2): "<temporary file><TAB><destination>". A failure discards them all.
+STAGED=()
+SAFE_CORE_BUILD=""
+staged_discard() { local pair; for pair in ${STAGED[@]+"${STAGED[@]}"}; do rm -f -- "${pair%%$'\t'*}"; done; STAGED=(); [[ -z "$SAFE_CORE_BUILD" ]] || rm -f -- "$SAFE_CORE_BUILD"; }
+die()  { staged_discard; err "$@"; exit 1; }
 
 # Stage a replacement BESIDE the file it will replace, and print its path.
 #
@@ -549,11 +553,25 @@ done < "$REPO_DIR/share/tools.list"
 unset _missing_tools _missing_features _tool _class _package _package_deb _when _needed_by _report _pkg_text
 
 # Install a program of safe's with its first line replaced by the absolute interpreter line (`#!<bash> -p`).
-install_program() {
+# stage_program <src> <dst>: the program with the interpreter line the installer chooses, written beside <dst>; commit_staged renames it into place.
+stage_program() {
   local src="$1" dst="$2" tmp
   tmp="$(stage_beside "$dst")" || die "cannot stage $dst"
-  { printf '#!%s -p\n' "$SAFE_BASH"; tail -n +2 -- "$src"; } > "$tmp" \
-    && chmod 0755 "$tmp" && mv -f -- "$tmp" "$dst" || { rm -f -- "$tmp"; die "cannot install $dst"; }
+  STAGED+=("$tmp"$'\t'"$dst")
+  { printf '#!%s -p\n' "$SAFE_BASH"; tail -n +2 -- "$src"; } > "$tmp" && chmod 0755 "$tmp" || die "cannot stage $dst"
+}
+# stage_file <mode> <src> <dst>: a copy of <src> beside <dst>.
+stage_file() {
+  local mode="$1" src="$2" dst="$3" tmp
+  tmp="$(stage_beside "$dst")" || die "cannot stage $dst"
+  STAGED+=("$tmp"$'\t'"$dst")
+  cat -- "$src" > "$tmp" && chmod "$mode" "$tmp" || die "cannot stage $dst"
+}
+# commit_staged: the renames, back to back, in the order they were staged. Nothing that can fail or take time is left to do between two of them.
+commit_staged() {
+  local pair
+  for pair in "${STAGED[@]}"; do mv -f -- "${pair%%$'\t'*}" "${pair#*$'\t'}" || die "cannot install ${pair#*$'\t'}"; done
+  STAGED=()
 }
 command -v jq >/dev/null 2>&1 || die "missing dependency: jq"
 GO_BIN="$(resolve_real_go)" || die "missing dependency: go"
@@ -607,12 +625,14 @@ gate_tool_displaceable() {
 
 # The Bun scanner adapter names the auditor by the absolute path of the one installed beside the dispatcher: not an environment variable, not PATH.
 # $1 source, $2 target, $3 absolute path of safe-audit.
-render_scanner_adapter() {
+# stage_scanner_adapter <src> <dst> <audit exe>: the Bun scanner adapter with the auditor's path rendered in, written beside <dst>.
+stage_scanner_adapter() {
   local src="$1" dst="$2" exe="$3" exe_json tmp
   exe_json="$(jq -n --arg p "$exe" '$p')" || die "cannot render the scanner adapter"
   tmp="$(stage_beside "$dst")" || die "cannot stage the scanner adapter"
+  STAGED+=("$tmp"$'\t'"$dst")
   SAFE_RENDER_EXE_JSON="$exe_json" awk -v q='"__SAFE_AUDIT_EXE__"' '{ r = ENVIRON["SAFE_RENDER_EXE_JSON"]; while ((i = index($0, q)) > 0) $0 = substr($0, 1, i - 1) r substr($0, i + length(q)); print }' "$src" > "$tmp" \
-    && chmod 0644 "$tmp" && mv -f -- "$tmp" "$dst" || { rm -f -- "$tmp"; die "cannot install the scanner adapter"; }
+    && chmod 0644 "$tmp" || die "cannot stage the scanner adapter"
 }
 
 # A wrapper reaches the dispatcher by the ABSOLUTE path this installer wrote, never by the name `safe` through PATH: a `safe` placed ahead on PATH (by
@@ -1257,36 +1277,13 @@ strip_grant_reasons() {
   fi
 }
 
-migrate_dir "$LEGACY_SAFE_RUN_CONFIG_DIR" "$RUN_CONFIG_DIR"
-migrate_dir "$LEGACY_SAFE_AUDIT_CONFIG_DIR" "$AUDIT_CONFIG_DIR"
-migrate_dir "$LEGACY_SAFE_RUN_DATA_DIR" "$RUN_DATA_DIR"
-migrate_dir "$LEGACY_SAFE_AUDIT_DATA_DIR" "$AUDIT_DATA_DIR"
-merge_legacy_state
-strip_grant_reasons
-
-mkdir -p "$BIN_DIR"
-# The roots record goes first, by a temporary file and a rename in the same directory: the programs of an earlier release ignore it and the ones that read it never find none (ticket 1682, B2).
-_record_tmp="$(stage_beside "$BIN_DIR/safe-roots")" || die "cannot stage the roots record"
-roots_record_text > "$_record_tmp" && chmod 0644 "$_record_tmp" && mv -f -- "$_record_tmp" "$BIN_DIR/safe-roots" || { rm -f -- "$_record_tmp"; die "cannot write the roots record $BIN_DIR/safe-roots"; }
-info "wrote the roots record $BIN_DIR/safe-roots"
-# The dispatcher and its installed gate library are ONE upgrade unit: the
-# dispatcher loads the library from beside itself and nothing else, so the two
-# are always written by the same run, the library FIRST (never a new dispatcher
-# with an old library, PR#30 review finding 2).
-install -m 0644 "$REPO_DIR/lib/gate-lib.sh" "$GATE_LIB_TARGET"
-info "installed gate library at $GATE_LIB_TARGET"
-mkdir -p "$CONFIG_BASE"
-# The agent contract and the scanner adapter sit beside the dispatcher like the library: found from its location, never from the configuration root.
-install -m 0644 "$REPO_DIR/docs/contract/agent-contract.json" "$AGENT_CONTRACT_TARGET"
-install -m 0644 "$REPO_DIR/share/tools.list" "$TOOLS_LIST_TARGET"
-# Bun Security Scanner API adapter: consumed by hosts implementing Bun's
-# scanner contract (mise aube via AUBE_SECURITY_SCANNER, bun >= 1.3 via
-# bunfig). The gate injects the env var when this file is present.
-render_scanner_adapter "$REPO_DIR/share/scanner.mjs" "$BIN_DIR/safe-scanner.mjs" "$(cd "$BIN_DIR" && pwd)/safe-audit"
-# (the copies earlier releases kept under the configuration root are removed by cleanup_legacy_install_artifacts, once the new dispatcher is in place)
-install_agent_skills
-(( DO_AGENT_SKILLS )) && link_agent_skills
-safe_core_build="$(mktemp "${TMPDIR:-/tmp}/safe-core.XXXXXX" 2>/dev/null)" || die "cannot allocate safe-core build output"
+# --- the upgrade is one unit, prepared before it is installed (ticket 1682, B2) ----------------------------------------------------------------------------------------------------
+# Everything that can fail or take time happens BEFORE the first installed file is replaced: the core is built into a staging file, and the record, the library, the programs, the core and the
+# rest are staged beside their destinations. A failure up to here leaves the installation that was there whole and working. The replacements then run back to back (commit_staged), the
+# record first and the dispatcher last: the window in which a dispatcher of an earlier release meets the library of this one is the length of a few renames, and what it meets there is a clean
+# refusal (lib/gate-lib.sh, safe_gate_main).
+mkdir -p "$BIN_DIR" "$CONFIG_BASE"
+SAFE_CORE_BUILD="$(mktemp "${TMPDIR:-/tmp}/safe-core.XXXXXX" 2>/dev/null)" || die "cannot allocate safe-core build output"
 safe_core_version="$(tr -d '[:space:]' < "$REPO_DIR/VERSION")"
 # The build starts the Go toolchain and nothing else: no revision stamping (the build would start `git`, found on the caller's PATH), no cgo (it would start a C compiler found there),
 # no toolchain download, no module download, no workspace and no go.env of the caller's. This is the ONE definition of the core's build environment: the release updater runs this script
@@ -1298,18 +1295,39 @@ if ! (
   env -i HOME="$ROOT_home" PATH="$(safe_caller_path)" TMPDIR="${TMPDIR:-/tmp}" \
     ${GOCACHE:+GOCACHE="$GOCACHE"} ${GOMODCACHE:+GOMODCACHE="$GOMODCACHE"} ${GOPATH:+GOPATH="$GOPATH"} \
     "${GO_BUILD_ENV[@]}" "$GO_BIN" build -trimpath -ldflags "-X main.version=$safe_core_version" \
-    -o "$safe_core_build" ./cmd/safe-core
+    -o "$SAFE_CORE_BUILD" ./cmd/safe-core
 ); then
-  rm -f -- "$safe_core_build"
   die "safe-core build failed (the build runs offline, with the local toolchain only: GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-buildvcs=false CGO_ENABLED=0; the core has no module dependency, so a message above about a module or a toolchain it would have downloaded means go.mod asks for a newer Go than $GO_BIN)"
 fi
-install_program "$REPO_DIR/bin/safe-run" "$BIN_DIR/safe-run"
-install_program "$REPO_DIR/bin/safe-audit" "$BIN_DIR/safe-audit"
-install -m 0755 "$safe_core_build" "$BIN_DIR/safe-core"
-# Install the dispatcher last: a completed safe binary then has the matching
-# safe-core/safe-run/safe-audit siblings already written by this install run.
-install_program "$REPO_DIR/bin/safe" "$BIN_DIR/safe"
-rm -f -- "$safe_core_build"
+_record_tmp="$(stage_beside "$BIN_DIR/safe-roots")" || die "cannot stage the roots record"
+STAGED+=("$_record_tmp"$'\t'"$BIN_DIR/safe-roots")
+roots_record_text > "$_record_tmp" && chmod 0644 "$_record_tmp" || die "cannot stage the roots record $BIN_DIR/safe-roots"
+# The dispatcher loads its library from beside itself and nothing else, and both are written by this run, by the same renames.
+stage_file 0644 "$REPO_DIR/lib/gate-lib.sh" "$GATE_LIB_TARGET"
+# The agent contract and the scanner adapter sit beside the dispatcher like the library: found from its location, never from the configuration root.
+stage_file 0644 "$REPO_DIR/docs/contract/agent-contract.json" "$AGENT_CONTRACT_TARGET"
+stage_file 0644 "$REPO_DIR/share/tools.list" "$TOOLS_LIST_TARGET"
+# Bun Security Scanner API adapter: consumed by hosts implementing Bun's scanner contract (mise aube via AUBE_SECURITY_SCANNER, bun >= 1.3 via bunfig). The gate injects the env var when this file is present.
+stage_scanner_adapter "$REPO_DIR/share/scanner.mjs" "$BIN_DIR/safe-scanner.mjs" "$(cd "$BIN_DIR" && pwd)/safe-audit"
+stage_program "$REPO_DIR/bin/safe-run" "$BIN_DIR/safe-run"
+stage_program "$REPO_DIR/bin/safe-audit" "$BIN_DIR/safe-audit"
+stage_file 0755 "$SAFE_CORE_BUILD" "$BIN_DIR/safe-core"
+# the dispatcher last: a completed safe binary then has the matching siblings already in place
+stage_program "$REPO_DIR/bin/safe" "$BIN_DIR/safe"
+rm -f -- "$SAFE_CORE_BUILD"; SAFE_CORE_BUILD=""
+migrate_dir "$LEGACY_SAFE_RUN_CONFIG_DIR" "$RUN_CONFIG_DIR"
+migrate_dir "$LEGACY_SAFE_AUDIT_CONFIG_DIR" "$AUDIT_CONFIG_DIR"
+migrate_dir "$LEGACY_SAFE_RUN_DATA_DIR" "$RUN_DATA_DIR"
+migrate_dir "$LEGACY_SAFE_AUDIT_DATA_DIR" "$AUDIT_DATA_DIR"
+merge_legacy_state
+strip_grant_reasons
+
+commit_staged
+info "wrote the roots record $BIN_DIR/safe-roots"
+info "installed gate library at $GATE_LIB_TARGET"
+# (the copies earlier releases kept under the configuration root are removed by cleanup_legacy_install_artifacts, once the new dispatcher is in place)
+install_agent_skills
+(( DO_AGENT_SKILLS )) && link_agent_skills
 cleanup_legacy_install_artifacts
 info "installed binaries to $BIN_DIR"
 

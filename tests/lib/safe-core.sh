@@ -228,6 +228,7 @@ safe_test_set_roots() {
 # directories a case names become the entries of the roots the record names, by links) and starts the real program of the layout, unmodified, with its own file as argv[0]'s
 # program. Sourced (`source <front>/safe-audit`) it binds, then sources the real program. A name that points outside the suite's scratch, or that disagrees with a real directory
 # the roots already hold, fails the case loudly. The suite replaces the layout's programs with stubs in the LAYOUT directory as before; the front follows.
+# The front rewrites the layout's record on every call: two commands of ONE suite on ONE layout at the same time would race, so a suite that needs two at once lays out a second layout (safe_test_layout) for the second.
 safe_test_front() {
   local layout="$1" front="${1%/}.front" prog
   mkdir -p "$front" || return 1

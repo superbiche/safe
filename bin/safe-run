@@ -45,7 +45,11 @@ safe_roots_load() {
   fi
   [[ ! -L "$file" ]] || safe_roots_refuse "$file is a symbolic link"
   [[ -f "$file" && -r "$file" ]] || safe_roots_refuse "$file cannot be read"
-  local first=1
+  # The record is read whole, under one bound (4096 bytes: a record is a few hundred) and with one rule for line ends (newline only: a carriage return is refused), exactly as the core reads it.
+  local first=1 content="" LC_ALL=C
+  IFS= read -r -d '' -N 4097 content < "$file" || true
+  (( ${#content} <= 4096 )) || safe_roots_refuse "$file is larger than 4096 bytes"
+  [[ "$content" != *$'\r'* ]] || safe_roots_refuse "$file has a carriage return (a record is written with newline line ends)"
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ -z "$line" || "$line" == '#'* ]] && continue
     [[ "$line" == *=* ]] || safe_roots_refuse "$file has a line that is not key=value"
@@ -63,7 +67,7 @@ safe_roots_load() {
       home) SAFE_ROOT_HOME="$val" ;; config) SAFE_ROOT_CONFIG="$val" ;; data) SAFE_ROOT_DATA="$val" ;; bin) SAFE_ROOT_BIN="$val" ;;
       completions) SAFE_ROOT_COMPLETIONS="$val" ;; cache) SAFE_ROOT_CACHE="$val" ;; zshrc) SAFE_ROOT_ZSHRC="$val" ;;
     esac
-  done < "$file" || safe_roots_refuse "$file cannot be read"
+  done < <(printf '%s' "$content")
   (( ! first )) || safe_roots_refuse "$file is empty"
   for k in $SAFE_ROOT_KEYS; do [[ "$seen" == *" $k "* ]] || safe_roots_refuse "$file does not name '$k'"; done
   # The bin directory is where the record sits, compared on resolved paths (a bin directory that is a link is an ordinary machine). In a development checkout the record names

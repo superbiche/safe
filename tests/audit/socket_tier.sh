@@ -11,11 +11,6 @@ set -euo pipefail
 safe_test_setup_isolation || exit 1
 export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 
-# #87: seeds host-allow pins in a relocated SAFE_RUN_CONFIG_DIR for hermeticity;
-# bless it as authoritative so the trust-redirect guard is a no-op here (the
-# guard itself is covered by tests/run/trust_store_redirect.sh).
-export SAFE_RUN_TRUST_OVERRIDE=1
-
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -300,6 +295,27 @@ set -e
 expect_rc 0 'a case naming another default cache directory still scans: the key decides'
 [[ "$(find "$CONFIG_CACHE" -type f -name '*.json' 2>/dev/null | wc -l | tr -d '[:space:]')" == "0" && "$(find "$CASE_HOME/cfg-socket-cache" -type f -name '*.json' 2>/dev/null | wc -l | tr -d '[:space:]')" == "2" ]] \
   && pass 'install.socket.cache_dir decides: a default location named elsewhere does not win over the key' || fail 'install.socket.cache_dir did not decide'
+
+# A RELATIVE install.socket.cache_dir is refused (ticket 1682, B2): it would be the caller's current directory, where an entry written by hand in a project (a shape-valid score of 90) would answer GO,
+# cached, with the Socket tool never called. The default under the cache root applies, the tool is called, and the forged entry is not read.
+prepare_case cache-dir-relative
+printf '{"install":{"cooldown_days":0,"socket":{"mode":"always","cache_ttl_days":7,"cache_dir":"sock-cwd"}}}\n' > "$CASE_RUN_CONFIG/config.json"
+FORGE="$CASE/project"; mkdir -p "$FORGE/sock-cwd"
+cache_key_of() { # <name> <version>: the file name the auditor's own key gives an entry (the same function text, from the program itself)
+  ( cd "$FORGE" && env -i HOME="$CASE_HOME" PATH=/usr/bin:/bin bash -c 'source <(sed -n "/^socket_cache_identity_json() {/,/^}$/p;/^socket_cache_key() {/,/^}$/p" "$1"); socket_cache_key "$(socket_cache_identity_json npm "$2" "$3")"' _ "$ROOT/bin/safe-audit" "$1" "$2" ) 2>/dev/null
+}
+FKEY="$(cache_key_of fixture 1.0.0)"
+if [[ -n "$FKEY" ]]; then
+  jq -n --argjson t "$(date +%s)" '{schema:1,source:{name:"socket",envelope:1},identity:{ecosystem:"npm",name:"fixture",version:"1.0.0"},fetched_at:$t,result:{ok:true,data:{self:{score:{overall:90},alerts:[]}}}}' > "$FORGE/sock-cwd/$FKEY.json"
+  set +e
+  ( cd "$FORGE" && env -u SOCKET_SECURITY_API_TOKEN HOME="$CASE_HOME" PATH="$MOCKBIN:/usr/bin:/bin" SAFE_AUDIT_CONFIG_DIR="$CASE_AUDIT_CONFIG" SAFE_AUDIT_DATA_DIR="$CASE_DATA/audit" SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" \
+      MOCK_SOCKET_LOG="$CASE_LOG" MOCK_SOCKET_MODE=clean "$SAFE_AUDIT" package-audit fixture@1.0.0 --ecosystem npm --json > "$CASE_OUT" 2> "$CASE_ERR" )
+  CHECK_RC=$?
+  set -e
+  if [[ "$(socket_calls)" == "1" ]] && ! jq -e '.cached == true' "$CASE_OUT" >/dev/null 2>&1 && [[ "$(find "$FORGE/sock-cwd" -type f | wc -l | tr -d '[:space:]')" == "1" ]]; then
+    pass 'a relative cache_dir is refused: the entry forged in the current directory is not read (the Socket tool is called) and nothing is written there'
+  else fail "a relative cache_dir was used: calls=$(socket_calls) cached=$(jq -c '.cached' "$CASE_OUT" 2>&1) files=$(find "$FORGE/sock-cwd" -type f | wc -l)"; fi
+else fail 'the cache key of the forged entry could not be derived'; fi
 
 # Cache success never changes the narrow verdict mapping.
 prepare_case verdict-malware

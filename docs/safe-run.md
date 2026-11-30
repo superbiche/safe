@@ -173,8 +173,7 @@ under `~/Sync/state/safe/` by default. Signed documents use schema
 exports stay at `/1`. Import accepts both schemas. Each file is atomically
 renamed after signing succeeds; readers may briefly see mismatched generations
 and must reject them. `follow.signing_key` in the run config selects the GPG
-signing key; otherwise GPG selects its default key. Signing a redirected trust
-store requires the same explicit trust override as a grant.
+signing key; otherwise GPG selects its default key. Signing uses the one run store of the roots record, like a grant.
 
 On an origin — a host whose own signed export already exists in
 `~/Sync/state/safe/` — `host-allow add`, `update` and `remove` (including the
@@ -341,7 +340,7 @@ ledger are individually atomic, not a transactional two-file update.
 Exit 0 means eligible files were handled (including current-generation no-ops),
 or none existed. Exit 1 reports signature/older-generation skips, validation
 failures, conflicts or operational errors; valid siblings can still apply.
-The redirected-store write guard remains active (exit 100). An operator can
+Import writes only the run store of the roots record. An operator can
 review any skipped file and deliberately apply it with the existing
 `safe run host-allow import <file>` at a TTY; import still validates entries and
 never overwrites a different pin. Resolve those pins with `host-allow update`.
@@ -603,7 +602,7 @@ safe run one-shot-project list                    # read-only; exit 3: the store
 `add` and `remove` are operator-only: the program that writes the store checks the terminal itself (stdin a terminal, none of the four
 agent markers; 102 otherwise, before the store is touched, even if `safe-core` is called directly), shows the identity it will commit,
 asks, and commits under a lock. A failed terminal read is 102, never a cancellation. The entry is the physical path of the directory with
-its device and inode, in `one-shot-projects.json` under `$HOME/.config/safe/run` (never a redirected root), with no reason: the audit log
+its device and inode, in `one-shot-projects.json` under the run store of the roots record (`~/.config/safe/run` by default), with no reason: the audit log
 (`ONE_SHOT_PROJECT_ADD` / `ONE_SHOT_PROJECT_REMOVE`, written after the commit) records who and when. `list` creates nothing. It matters only
 while `install.project_lane` is on. The pin serves plain project commands: not served are a command that selects a workspace, a pin on a
 workspace member where npm acts on the root above, a command under `mise exec`, and a global command. The lane asks the npm that will run

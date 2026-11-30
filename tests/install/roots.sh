@@ -162,24 +162,30 @@ if [[ -z "$GO_DIR" ]]; then printf 'SKIP: no real Go toolchain: the installer ca
 # --- a real install into a layout of arguments -----------------------------------------------------------------------------------------------------
 L="$W/layout"; LB="$L/bin"
 ARGS_L=(--home-dir "$L/home" --bin-dir "$LB" --config-dir "$L/cfg" --data-dir "$L/dat" --completions-dir "$L/comp" --cache-dir "$L/cache" --zshrc "$L/zshrc")
-# hooks in a COPY: where is the record while the installer writes the programs?
+# hooks in a COPY: what is prepared before the first installed file is replaced, and in which order the replacements run
 HOOK="$W/hook"; rm -rf "$HOOK"; cp -a "$COPY" "$HOOK"; : > "$W/hook.log"
 python3 -I - "$HOOK/install.sh" "$W/hook.log" <<'PY'
 import sys
 p, log = sys.argv[1:3]
 s = open(p).read()
-probe = 'printf "%%s:%%s\\n" "%s" "$([[ -f "$BIN_DIR/safe-roots" ]] && echo record || echo none)" >> ' + "'" + log + "'\n"
-for mark, name in (('install -m 0644 "$REPO_DIR/lib/gate-lib.sh" "$GATE_LIB_TARGET"\n', 'before-library'),
-                   ('install_program "$REPO_DIR/bin/safe-run" "$BIN_DIR/safe-run"\n', 'before-run'),
-                   ('install_program "$REPO_DIR/bin/safe" "$BIN_DIR/safe"\n', 'before-dispatcher')):
+def put(mark, text):
+    global s
     assert s.count(mark) == 1, mark
-    s = s.replace(mark, probe % name + mark)
+    s = s.replace(mark, text)
+# the start of the preparation, its end (the core is built, everything staged), and each replacement of commit_staged
+put('SAFE_CORE_BUILD="$(mktemp', 'printf "prepare-start\\n" >> \'' + log + '\'\nSAFE_CORE_BUILD="$(mktemp')
+put('rm -f -- "$SAFE_CORE_BUILD"; SAFE_CORE_BUILD=""\n', 'printf "prepared\\n" >> \'' + log + '\'\nrm -f -- "$SAFE_CORE_BUILD"; SAFE_CORE_BUILD=""\n')
+put('  for pair in "${STAGED[@]}"; do mv -f --', '  for pair in "${STAGED[@]}"; do printf "mv:%s\\n" "${pair#*$\'\\t\'}" >> \'' + log + '\'; mv -f --')
 open(p, 'w').write(s)
 PY
 RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" GOCACHE="$W/gocache" TMPDIR="$W/tmp" bash "$HOOK/install.sh" "${ARGS_L[@]}" --all ) >"$W/out" 2>&1 || RC=$?
-if [[ "$RC" == 0 ]] && grep -qx 'before-library:record' "$W/hook.log" && grep -qx 'before-run:record' "$W/hook.log" && grep -qx 'before-dispatcher:record' "$W/hook.log"; then
-  pass "the record is written before the library and the programs (a dispatcher that reads records never finds none during an install)"
-else fail "record order: rc=$RC log=$(cat "$W/hook.log") $(tail -n 3 "$W/out")"; fi
+first_mv="$(grep -n '^mv:' "$W/hook.log" | head -1 | cut -d: -f1)"
+want_order="mv:$LB/safe-roots mv:$LB/safe-gate-lib.sh"
+got_order="$(grep '^mv:' "$W/hook.log" | head -2 | tr '\n' ' ' | sed 's/ $//')"
+last_mv="$(grep '^mv:' "$W/hook.log" | tail -1)"
+if [[ "$RC" == 0 && "$(sed -n 1,2p "$W/hook.log" | tr '\n' ' ')" == "prepare-start prepared " && "$got_order" == "$want_order" && "$last_mv" == "mv:$LB/safe" && "$(grep -c '^mv:' "$W/hook.log")" == "$(sed -n '$=' "$W/hook.log" | awk -v f="$first_mv" '{print $1 - f + 1}')" ]]; then
+  pass "everything is prepared (the core built, every file staged) before the first replacement; the record, then the library are replaced first, the dispatcher last, and the replacements are one run of renames"
+else fail "install order: rc=$RC log=$(tr '\n' ' ' < "$W/hook.log") $(tail -n 3 "$W/out")"; fi
 want="schema=1
 home=$L/home
 config=$L/cfg
@@ -330,5 +336,40 @@ run_copy install.sh --home-dir "$BH" --bin-dir "$BB" --print-record
 PTY_SCRIPT=install.sh run_pty "change roots" "" --home-dir "$BH" --bin-dir "$BB" --run
 if [[ "$(head -n1 "$W/pty.out")" == "0 1" ]] && grep -q 'cannot be read' "$W/pty.out" && grep -q "new: .*config=$BH/.config/safe" "$W/pty.out"; then pass "at an operator terminal the typed confirmation says the record could not be read and lists the roots this run writes"
 else fail "install over a broken record, typed: $(cat "$W/pty.out")"; fi
+
+# --- the upgrade is prepared before it is installed; an old dispatcher beside the library of this tree is refused cleanly (review B2) ---------------------------------------------
+safe_core_test_prepare "$ROOT" "$W/core-built" || { [[ "${SAFE_TEST_STRICT:-}" != 1 ]] || fail "safe-core cannot be built for the upgrade cases"; }
+U="$W/upgrade"; UB="$U/bin"
+ARGS_U=(--home-dir "$U/home" --bin-dir "$UB" --config-dir "$U/cfg" --data-dir "$U/dat" --completions-dir "$U/comp" --cache-dir "$U/cache" --zshrc "$U/zshrc")
+run_copy install.sh "${ARGS_U[@]}" --run
+[[ "$RC" == 0 ]] || fail "the installation the upgrade cases start from: $(tail -n 3 "$W/out")"
+upgrade_digest() { digest "$UB"; digest "$U/cfg"; digest "$U/dat"; }   # (the Go toolchain keeps its own telemetry counters under the home it is given: not safe's)
+ver0="$(env -i HOME="$U/home" PATH=/usr/bin:/bin "$UB/safe" --version 2>&1)"; du0="$(upgrade_digest)"
+BAD="$W/copy-bad-build"; rm -rf "$BAD"; cp -a "$COPY" "$BAD"; printf 'this is not go\n' >> "$BAD/cmd/safe-core/main.go"
+RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" GOCACHE="$W/gocache" TMPDIR="$W/tmp" bash "$BAD/install.sh" "${ARGS_U[@]}" --run ) >"$W/out" 2>&1 || RC=$?
+if [[ "$RC" != 0 && "$(upgrade_digest)" == "$du0" && "$(env -i HOME="$U/home" PATH=/usr/bin:/bin "$UB/safe" --version 2>&1)" == "$ver0" ]] && grep -qi 'safe-core build failed' "$W/out"; then
+  pass "a failed build leaves the installation that was there whole: not one file replaced or left beside it, and the dispatcher still answers"
+else fail "failed build: rc=$RC changed=$([[ "$(upgrade_digest)" == "$du0" ]] && echo no || echo YES) $(tail -n 3 "$W/out")"; fi
+# the dispatcher of each pin beside the library of this tree, with the record: the one that reads its library beside itself is refused on one final line; the other never sees it
+old_beside() { # <pin>
+  local pin="$1" M="$W/old-$1"; rm -rf "$M"; mkdir -p "$M/bin" "$M/tools" "$M/home" "$M/config" "$M/data" "$M/cache" "$M/comp"
+  git -C "$ROOT" archive "$pin" bin share docs VERSION | tar -x -C "$M"
+  cp "$W/core-built" "$M/bin/safe-core"; cp "$ROOT/lib/gate-lib.sh" "$M/bin/safe-gate-lib.sh"
+  printf 'schema=1\nhome=%s\nconfig=%s\ndata=%s\nbin=%s\ncompletions=%s\ncache=%s\nzshrc=%s\n' "$M/home" "$M/config" "$M/data" "$M/bin" "$M/comp" "$M/cache" "$M/home/.zshrc" > "$M/bin/safe-roots"
+  printf '#!/usr/bin/bash -p\nprintf "FAKE_NPM\\n" >> %q\n' "$M/npm.ran" > "$M/tools/npm"; chmod +x "$M/tools/npm"
+  RC=0; ( cd "$W" && env -i HOME="$M/home" PATH="$M/tools:/usr/bin:/bin" bash -p "$M/bin/safe" gate npm -- install fixture@1.0.0 ) >"$W/out" 2>&1 || RC=$?
+  OLD_DIR="$M"
+}
+if git -C "$ROOT" cat-file -e 0810901^{commit} 2>/dev/null && git -C "$ROOT" cat-file -e b78180c^{commit} 2>/dev/null; then
+  old_beside 0810901
+  if [[ "$RC" == 100 && "$(last_line)" == *"safe is being upgraded"* && "$(grep -c '^safe: BLOCKED' "$W/out")" == 1 && ! -e "$OLD_DIR/npm.ran" ]] && ! grep -q 'unbound variable' "$W/out"; then
+    pass "the dispatcher of 0810901 beside this tree's library: 100 on one final line saying safe is being upgraded, nothing ran, no unbound variable"
+  else fail "0810901 beside the new library: rc=$RC $(cat "$W/out")"; fi
+  old_beside b78180c
+  if [[ "$RC" != 1 ]] && ! grep -q 'unbound variable' "$W/out" && [[ ! -e "$OLD_DIR/npm.ran" ]]; then
+    pass "the dispatcher of b78180c (it reads its library from the configuration root, never beside itself) is not broken by the library of this tree: no unbound variable, nothing ran"
+  else fail "b78180c beside the new library: rc=$RC $(cat "$W/out")"; fi
+elif [[ "${SAFE_TEST_STRICT:-}" == 1 ]]; then fail "the pinned releases b78180c and 0810901 are not in this clone: the upgrade-window cases cannot run"
+else printf 'SKIP: the pinned releases are not in this clone\n'; fi
 
 finish

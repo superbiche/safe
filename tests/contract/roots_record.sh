@@ -30,7 +30,7 @@ reader_of() { # $1 program -> a script text
 bash_answer() { # $1 program, $2 directory -> the core's format, or the refusal line, and the exit code on the last line
   local prog="$1" dir="$2"
   ( set +e
-    out="$(bash -c '
+    out="$(timeout 10 bash -c '
       set -euo pipefail
       eval "$1"
       safe_roots_load "$2"
@@ -40,7 +40,7 @@ bash_answer() { # $1 program, $2 directory -> the core's format, or the refusal 
     printf '%s\n%s\n' "$out" "$rc" )
 }
 core_answer() { # $1 directory (a copy of the core sits there)
-  ( set +e; out="$("$1/safe-core" roots 2>&1)"; rc=$?; printf '%s\n%s\n' "$out" "$rc" )
+  ( set +e; out="$(timeout 10 "$1/safe-core" roots 2>&1)"; rc=$?; printf '%s\n%s\n' "$out" "$rc" )   # bounded: a reader that blocks (a FIFO opened) fails the case, it does not hang the suite
 }
 
 # an installed-shaped directory: the three programs, the library beside them, the core
@@ -95,6 +95,41 @@ d="$(new_installed link)"; printf '%s\n' "${GOOD//@BIN@/$d}" > "$W/real-record";
 refusal_case "a record that is a symbolic link" "$d"
 d="$(new_installed unreadable "$GOOD")"; mkdir -p "$d/x"; rm "$d/safe-roots"; mkdir "$d/safe-roots"
 refusal_case "a record that is a directory" "$d"
+
+# the inputs the four readers must read the same way (the review of PR #243 pinned these in a scratch script): line ends, the size bound, a record that is not a regular file, odd values
+d="$(new_installed crlf)"; printf '%s\n' "${GOOD//@BIN@/$d}" | sed 's/$/\r/' > "$d/safe-roots"
+refusal_case "a record with CRLF line ends" "$d"
+d="$(new_installed fifo)"; mkfifo "$d/safe-roots"
+refusal_case "a record that is a FIFO (a reader that opens it blocks; it is checked for a regular file first)" "$d"
+d="$(new_installed dangling)"; ln -s "$W/does-not-exist" "$d/safe-roots"
+refusal_case "a record that is a dangling symbolic link" "$d"
+d="$(new_installed bigcomment)"; { printf '%s\n' "${GOOD//@BIN@/$d}"; head -c 5000 /dev/zero | tr '\0' 'x' | sed 's/^/# /'; printf '\n'; } > "$d/safe-roots"
+refusal_case "a record larger than the one bound of 4096 bytes" "$d"
+d="$(new_installed hugecomment)"; { printf '%s\n' "${GOOD//@BIN@/$d}"; printf '# '; head -c 2000000 /dev/zero | tr '\0' 'x'; printf '\n'; } > "$d/safe-roots"
+refusal_case "a record with a 2 MB comment line" "$d"
+for want in 4096 4097; do
+  d="$(new_installed "exact$want")"; body="${GOOD//@BIN@/$d}"$'\n'; pad=$(( want - ${#body} - 3 ))
+  { printf '%s' "$body"; printf '# '; head -c "$pad" /dev/zero | tr '\0' 'x'; printf '\n'; } > "$d/safe-roots"
+  [[ "$(stat -c %s "$d/safe-roots")" == "$want" ]] || fail "the fixture is not $want bytes"
+  if [[ "$want" == 4096 ]]; then
+    if ans="$(agree "$d")" && [[ "$(tail -n1 <<<"$ans")" == 0 ]]; then pass "a record of exactly 4096 bytes is read by the four readers"; else fail "a record of 4096 bytes: $ans"; fi
+  else refusal_case "a record of 4097 bytes" "$d"; fi
+done
+agree_ok() { # <label> <record text with @BIN@> <printf format for the file, default %s\n> <expected config value>
+  local label="$1" d; d="$(new_installed "ok-$label")"; printf "${3:-%s\n}" "${2//@BIN@/$d}" > "$d/safe-roots"
+  if ans="$(agree "$d")" && [[ "$(tail -n1 <<<"$ans")" == 0 ]] && grep -qxF "config=$4" <<<"$ans"; then pass "$1: read the same by the four readers, the value as written"; else fail "$1: $ans"; fi
+}
+agree_ok "a value holding =" "${GOOD/config=\/h\/.config\/safe/config=\/h\/a=b}" "%s\n" "/h/a=b"
+agree_ok "a path with a space" "${GOOD/config=\/h\/.config\/safe/config=\/h\/my config}" "%s\n" "/h/my config"
+agree_ok "a path with glob characters" "${GOOD/config=\/h\/.config\/safe/config=\/h\/c*[a]?}" "%s\n" "/h/c*[a]?"
+agree_ok "a record with no final newline" "$GOOD" "%s" "/h/.config/safe"
+agree_ok "a path with a trailing slash" "${GOOD/config=\/h\/.config\/safe/config=\/h\/.config\/safe\/}" "%s\n" "/h/.config/safe/"
+d="$(new_installed realdir "$GOOD")"; ln -s "$d" "$W/dirlink"
+# the programs resolve their own location before they read (readlink -f), so the bash readers are given the resolved directory; the core is started through the link and resolves it itself
+core_via_link="$(core_answer "$W/dirlink")"; core_real="$(core_answer "$d")"
+if [[ "$core_via_link" == "$core_real" && "$(tail -n1 <<<"$core_via_link")" == 0 ]] && grep -qx "source=record" <<<"$core_via_link" && ans="$(agree "$d")" && [[ "${core_via_link//safe-core: BLOCKED/safe: BLOCKED}" == "$ans" ]]; then
+  pass "a layout reached through a symbolic link to its directory: the core started through the link and the programs' resolved location read the same record"
+else fail "layout reached through a link: $core_via_link"; fi
 
 # a bin directory that is a link is an ordinary machine (a dotfiles manager does that): equality is on resolved paths
 d="$(new_installed realbin)"; ln -s "$d" "$W/binlink"

@@ -179,7 +179,7 @@ derives a missing generation for a previously followed entry from its origin
 ledger; a newer origin generation clears refused identities.
 An equal generation with nothing pending returns 0 with one info line. Legacy
 string-only records require operator review/migration, never silent reset.
-Both operations retain the redirected-store guard. See [signed follower import](safe-run.md#signed-follower-import).
+There is one run store, the record's (no variable names another), so there is no redirected store to guard. See [signed follower import](safe-run.md#signed-follower-import).
 
 `release-follow.json` is a machine-local regular file written by `install.sh`.
 It records the absolute source checkout and the union of normalized installer
@@ -408,7 +408,7 @@ pass and warnings under `environment.release_follow`.
   `[a]`; the lockfile is then not recorded as judged, so what could not be judged is judged again the next time and is never
   read as already present. A decline ends the command with the exit of the class left (104, 102 or 100). An acceptance is
   recorded when it is given, in today's stores by today's writers (`safe audit record-installed`, `safe-run host-allow`),
-  on the operator's established root (`$HOME/.config/safe/run`: never a redirect the environment names) and with the programs
+  in the run store of the roots record (`<config root>/run`, `~/.config/safe/run` by default: never a directory the environment names) and with the programs
   beside the dispatcher (the auditor inside `safe-run` included; a missing sibling `safe-run` refuses, it is never looked up on
   the `PATH`), so the standing acceptances clear the same command the next time without a prompt. **A read from the terminal
   that fails (end of input) authorises nothing**: it ends the command 102 before anything is written, apart from an explicit no.
@@ -464,7 +464,7 @@ pass and warnings under `environment.release_follow`.
   (`safe-core one-shot-store`: stdin a terminal and none of the four agent markers, else 102 before anything is touched, whoever
   calls it), which resolves, shows the identity it will commit, asks on the terminal and commits under a lock in one invocation; the
   shell subcommand only delegates and writes the audit log once the core reported the commit. The store,
-  `one-shot-projects.json` under the operator's established root (`$HOME/.config/safe/run`, never a redirect), is one strict,
+  `one-shot-projects.json` under the run store of the roots record (`<config root>/run`, `~/.config/safe/run` by default; never a directory the environment names), is one strict,
   bounded (64 KiB) document read and written only by the core, through verified directories and one descriptor (no link, each
   directory the user's and closed to group and others, a file of mode 0600 with one link, a lock file checked the same way); the
   staged file is created with its final mode; a failure before the rename says "not recorded" and a failed directory sync after it
@@ -983,8 +983,9 @@ pass and warnings under `environment.release_follow`.
   expiry, safe queries Socket again; if that query fails, the WARN line may
   disclose the last complete score and its age, but stale data never supplies a
   verdict.
-- `socket.cache_dir`: the Socket cache root. Default: `~/.cache/safe/socket`; a
-  leading `~/` expands to `$HOME`. Point it at a shared/synced location (e.g.
+- `socket.cache_dir`: the Socket cache root. Default: `<cache root>/socket` (`~/.cache/safe/socket`); a
+  leading `~/` is the record's home, and the value is used only when it is an absolute path after that expansion: a relative value is refused (the default applies; `safe status`, `safe doctor` and
+  `safe doctor --json` say so), because a relative directory would be the caller's current directory. Point it at a shared/synced location (e.g.
   `~/Sync/config/safe/socket-cache/`) to pay Socket's per-package scoring once
   across trusted machines instead of on every host. The cache is safe to share:
   entries are per-package JSON keyed by purl (no secrets — Socket scores are

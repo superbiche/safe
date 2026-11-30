@@ -419,6 +419,13 @@ case_roots_reader_is_identical_in_the_three_programs() {
   fi
 }
 
+case_socket_cache_resolver_is_identical_in_safe_and_safe_audit() {
+  # ONE reader of install.socket.cache_dir (ticket 1682, B2): the auditor and the dispatcher's report must not be able to disagree on the directory.
+  local def_safe def_audit
+  def_safe="$(sed -n '/^safe_socket_cache_resolve() {/,/^}$/p' "$ROOT/bin/safe")"
+  def_audit="$(sed -n '/^safe_socket_cache_resolve() {/,/^}$/p' "$ROOT/bin/safe-audit")"
+  if [[ -n "$def_safe" && "$def_safe" == "$def_audit" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (safe_socket_cache_resolve differs between bin/safe and bin/safe-audit)"; fi
+}
 case_roots_layout_is_identical_in_installer_and_uninstaller() {
   # The installer and the uninstaller choose the roots by the same rules (ticket 1682, B2): one block of text, two copies.
   local a b
@@ -720,6 +727,7 @@ case_infra_cause_sets_match_between_gates
 case_operator_terminal_helpers_match_between_gates
 case_roots_reader_is_identical_in_the_three_programs
 case_roots_layout_is_identical_in_installer_and_uninstaller
+case_socket_cache_resolver_is_identical_in_safe_and_safe_audit
 case_npm_option_snapshot_is_consistent_and_reads_like_nopt
 case_lane_structure_lint_is_clean
 case_lane_structure_lint_rejects_the_known_mutations

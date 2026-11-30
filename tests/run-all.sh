@@ -169,8 +169,8 @@ for suite in "${SUITES[@]}"; do
   fi
 done
 
-if [[ "$SAFE_TEST_DEV_ROOTS_AT_START" == 0 && -e "$(safe_test_dev_roots_dir)" ]]; then
-  printf 'FAIL %s appeared: a suite ran a program from the checkout with no layout of its own (safe_test_layout / safe_test_default_layout)\n' "$(safe_test_dev_roots_dir)"
+if safe_test_dev_roots_used; then
+  printf 'FAIL %s was used: a suite ran a program from the checkout with no layout of its own (safe_test_layout / safe_test_default_layout)\n' "$(safe_test_dev_roots_dir)"
   fail_count=$((fail_count + 1))
 fi
 

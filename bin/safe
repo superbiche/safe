@@ -205,7 +205,11 @@ safe_roots_load() {
   fi
   [[ ! -L "$file" ]] || safe_roots_refuse "$file is a symbolic link"
   [[ -f "$file" && -r "$file" ]] || safe_roots_refuse "$file cannot be read"
-  local first=1
+  # The record is read whole, under one bound (4096 bytes: a record is a few hundred) and with one rule for line ends (newline only: a carriage return is refused), exactly as the core reads it.
+  local first=1 content="" LC_ALL=C
+  IFS= read -r -d '' -N 4097 content < "$file" || true
+  (( ${#content} <= 4096 )) || safe_roots_refuse "$file is larger than 4096 bytes"
+  [[ "$content" != *$'\r'* ]] || safe_roots_refuse "$file has a carriage return (a record is written with newline line ends)"
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ -z "$line" || "$line" == '#'* ]] && continue
     [[ "$line" == *=* ]] || safe_roots_refuse "$file has a line that is not key=value"
@@ -223,7 +227,7 @@ safe_roots_load() {
       home) SAFE_ROOT_HOME="$val" ;; config) SAFE_ROOT_CONFIG="$val" ;; data) SAFE_ROOT_DATA="$val" ;; bin) SAFE_ROOT_BIN="$val" ;;
       completions) SAFE_ROOT_COMPLETIONS="$val" ;; cache) SAFE_ROOT_CACHE="$val" ;; zshrc) SAFE_ROOT_ZSHRC="$val" ;;
     esac
-  done < "$file" || safe_roots_refuse "$file cannot be read"
+  done < <(printf '%s' "$content")
   (( ! first )) || safe_roots_refuse "$file is empty"
   for k in $SAFE_ROOT_KEYS; do [[ "$seen" == *" $k "* ]] || safe_roots_refuse "$file does not name '$k'"; done
   # The bin directory is where the record sits, compared on resolved paths (a bin directory that is a link is an ordinary machine). In a development checkout the record names
@@ -238,6 +242,26 @@ safe_roots_load() {
   safe_roots_derive
 }
 safe_roots_load "$SAFE_DIR"
+# Where the Socket scores are kept, and why (ticket 1682, B2): ONE reader of the configuration key install.socket.cache_dir, the same text in safe and safe-audit (tests/contract/drift.sh holds the
+# copies identical), so the auditor and the report cannot disagree. The value is used only when it is an absolute path after the `~` expansion (the record's home): a relative value would be the
+# caller's current directory, where a file written by hand in a project would decide a verdict, so it is refused and the default under the record's cache root applies. Sets SAFE_SOCKET_CACHE_DIR
+# and SAFE_SOCKET_CACHE_ORIGIN (the origin says which of the three it is).
+safe_socket_cache_resolve() {
+  local raw dir
+  raw="$(jq -r '.install.socket.cache_dir // empty' "$SAFE_ROOT_RUN_CONFIG/config.json" 2>/dev/null || true)"
+  SAFE_SOCKET_CACHE_DIR="$SAFE_ROOT_CACHE/socket"; SAFE_SOCKET_CACHE_ORIGIN="the default, under the cache root"
+  [[ -n "$raw" ]] || return 0
+  dir="$raw"
+  case "$dir" in
+    "~") dir="$SAFE_ROOT_HOME" ;;
+    "~/"*) dir="$SAFE_ROOT_HOME/${dir#\~/}" ;;
+  esac
+  if [[ "$dir" == /* && "$dir" != *[[:cntrl:]]* ]]; then
+    SAFE_SOCKET_CACHE_DIR="$dir"; SAFE_SOCKET_CACHE_ORIGIN="the configuration key install.socket.cache_dir"
+  else
+    SAFE_SOCKET_CACHE_ORIGIN="the default, under the cache root: the configuration key install.socket.cache_dir names a value that is not an absolute path ($(printf '%.60s' "${raw//[[:cntrl:]]/?}")), so it is refused"
+  fi
+}
 # One root, one store (ticket 1682, B2): the trust stores are the files of the run directory under the record's configuration root. There is no second, canonical store to compare
 # a redirected one with, and nothing to bless: a variable that names another directory is not read, and what is granted in that directory is not honoured.
 trust_store_file() { printf '%s/%s' "$SAFE_ROOT_RUN_CONFIG" "$1"; }
@@ -780,7 +804,7 @@ runner_gate_state() {
 # operator are never looked for). `differing` names the keys that are not the passwd home's defaults; `socket_cache` is the directory the Socket scores are kept in and where that comes
 # from: the configuration key install.socket.cache_dir, or the default under the cache root.
 safe_roots_json() {
-  local pw k want have differing=() cache_dir cache_origin cfg_dir
+  local pw k want have differing=() cache_dir cache_origin
   # the passwd home, read as the installer reads it (/etc/passwd with builtins, then the name service: a user systemd-homed or LDAP holds); empty when neither names it. The sweep of
   # tests/contract/gate_tools.sh holds that a machine that lacks tools still gets the report.
   pw=""
@@ -800,12 +824,7 @@ safe_roots_json() {
     esac
     [[ -z "$pw" || "$(readlink -m -- "$have" 2>/dev/null)" == "$(readlink -m -- "$want" 2>/dev/null)" ]] || differing+=("$k")
   done
-  cache_origin="the default, under the cache root"; cache_dir="$SAFE_ROOT_CACHE/socket"
-  cfg_dir="$(jq -r '.install.socket.cache_dir // empty' "$SAFE_ROOT_RUN_CONFIG/config.json" 2>/dev/null || true)"
-  if [[ -n "$cfg_dir" ]]; then
-    case "$cfg_dir" in "~") cfg_dir="$SAFE_ROOT_HOME" ;; "~/"*) cfg_dir="$SAFE_ROOT_HOME/${cfg_dir#\~/}" ;; esac
-    cache_dir="$cfg_dir"; cache_origin="the configuration key install.socket.cache_dir"
-  fi
+  safe_socket_cache_resolve; cache_dir="$SAFE_SOCKET_CACHE_DIR"; cache_origin="$SAFE_SOCKET_CACHE_ORIGIN"
   jq -n --arg source "$SAFE_ROOT_SOURCE" --arg record "$SAFE_ROOT_RECORD" --arg home "$SAFE_ROOT_HOME" --arg config "$SAFE_ROOT_CONFIG" --arg data "$SAFE_ROOT_DATA" \
     --arg bin "$SAFE_ROOT_BIN" --arg completions "$SAFE_ROOT_COMPLETIONS" --arg cache "$SAFE_ROOT_CACHE" --arg zshrc "$SAFE_ROOT_ZSHRC" --arg passwd_home "$pw" \
     --arg socket_dir "$cache_dir" --arg socket_origin "$cache_origin" --args '
@@ -1107,11 +1126,20 @@ release_follow_audit() {
 }
 
 release_follow_manual_path() {
-  local checkout="${1:-}"
+  local checkout="${1:-}" args="" json
+  # An installation whose roots are not the passwd home's defaults is updated into ITS roots: the installer is given the record's roots as arguments (it reads no variable), or it would install over
+  # the defaults. When the passwd home cannot be read nothing is known of the defaults, so the arguments are given too.
+  if [[ "$SAFE_ROOT_SOURCE" == record ]]; then
+    json="$(safe_roots_json 2>/dev/null)" || json=""
+    if [[ -z "$json" ]] || ! jq -e '.defaults_of_passwd_home == true' <<<"$json" >/dev/null 2>&1; then
+      args="$(printf ' --home-dir %q --bin-dir %q --config-dir %q --data-dir %q --completions-dir %q --cache-dir %q --zshrc %q' \
+        "$SAFE_ROOT_HOME" "$SAFE_ROOT_BIN" "$SAFE_ROOT_CONFIG" "$SAFE_ROOT_DATA" "$SAFE_ROOT_COMPLETIONS" "$SAFE_ROOT_CACHE" "$SAFE_ROOT_ZSHRC")"
+    fi
+  fi
   if [[ -n "$checkout" ]]; then
-    printf 'operator override: (cd %q && git pull --ff-only && ./install.sh --all)\n' "$checkout" >&2
+    printf 'operator override: (cd %q && git pull --ff-only && ./install.sh --all%s)\n' "$checkout" "$args" >&2
   else
-    printf 'operator override: (cd <checkout> && git pull --ff-only && ./install.sh --all)\n' >&2
+    printf 'operator override: (cd <checkout> && git pull --ff-only && ./install.sh --all%s)\n' "$args" >&2
   fi
 }
 
@@ -1560,8 +1588,8 @@ cmd_release_follow() {
   trap 'release_follow_cleanup' EXIT
   RELEASE_FOLLOW_KEYRING="$RELEASE_FOLLOW_STAGING/keyring"
   release_follow_tag_metadata "$best_tag" "$tag_oid" || { release_follow_refuse "candidate tag $best_tag is not a directly signed annotated commit tag"; return; }
-  # Release trust is stricter than ordinary redirected run state: an
-  # environment override must never replace the TTY-pinned signer list.
+  # Release trust is read from the run store of the roots record and from nowhere else: no
+  # environment variable names another, so none can replace the TTY-pinned signer list.
   config="$SAFE_ROOT_RUN_CONFIG/config.json"
   release_follow_load_signers "$config" || { release_follow_refuse "follow.signers is malformed; pin a primary fingerprint at a TTY"; return; }
   [[ "$(jq 'length' <<<"$RELEASE_FOLLOW_SIGNERS")" -gt 0 ]] || {

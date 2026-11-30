@@ -5,13 +5,17 @@
 package roots
 
 import (
-	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+// MaxRecordBytes is the one size bound of the four readers: a record is a few hundred bytes.
+const MaxRecordBytes = 4096
 
 // Keys are the record's keys, in the order the installer writes them.
 var Keys = []string{"home", "config", "data", "bin", "completions", "cache", "zshrc"}
@@ -77,10 +81,16 @@ func Load(dir string) (Roots, error) {
 			Zshrc: filepath.Join(d, "home", ".zshrc"), Source: "dev-checkout",
 		}, nil
 	}
-	if fi, err := os.Lstat(file); err != nil || fi.Mode()&os.ModeSymlink != 0 {
-		if err == nil {
-			return Roots{}, refuse("%s is a symbolic link", file)
-		}
+	// A record is a regular file, checked BEFORE it is opened (opening a FIFO would block for ever), read whole under one bound of 4096 bytes, and written with newline line ends only: the
+	// same three rules, in the same order, as the bash reader (tests/contract/roots_record.sh holds the four readers to each other).
+	fi, err := os.Lstat(file)
+	if err != nil {
+		return Roots{}, refuse("%s cannot be read", file)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return Roots{}, refuse("%s is a symbolic link", file)
+	}
+	if !fi.Mode().IsRegular() {
 		return Roots{}, refuse("%s cannot be read", file)
 	}
 	f, err := os.Open(file)
@@ -91,12 +101,26 @@ func Load(dir string) (Roots, error) {
 	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
 		return Roots{}, refuse("%s cannot be read", file)
 	}
+	raw, err := io.ReadAll(io.LimitReader(f, MaxRecordBytes+1))
+	if err != nil {
+		return Roots{}, refuse("%s cannot be read", file)
+	}
+	if len(raw) > MaxRecordBytes {
+		return Roots{}, refuse("%s is larger than %d bytes", file, MaxRecordBytes)
+	}
+	if bytes.IndexByte(raw, '\r') >= 0 {
+		return Roots{}, refuse("%s has a carriage return (a record is written with newline line ends)", file)
+	}
 	vals := map[string]string{}
 	first := true
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	for sc.Scan() {
-		line := sc.Text()
+	text := string(raw)
+	for len(text) > 0 {
+		var line string
+		if i := strings.IndexByte(text, '\n'); i >= 0 {
+			line, text = text[:i], text[i+1:]
+		} else {
+			line, text = text, ""
+		}
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
@@ -125,9 +149,6 @@ func Load(dir string) (Roots, error) {
 			return Roots{}, refuse("%s names a path that is not absolute for '%s'", file, key)
 		}
 		vals[key] = val
-	}
-	if err := sc.Err(); err != nil {
-		return Roots{}, refuse("%s cannot be read", file)
 	}
 	if first {
 		return Roots{}, refuse("%s is empty", file)
