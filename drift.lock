@@ -13,7 +13,7 @@ sig = "a123258635256dff"
 [[bindings]]
 doc = "docs/command-reference.md"
 target = "install.sh"
-sig = "5a10928a38217af9"
+sig = "c7141e7ad13273af"
 
 [[bindings]]
 doc = "docs/command-reference.md"
@@ -38,12 +38,12 @@ sig = "607bc1b964bc7a67"
 [[bindings]]
 doc = "docs/index.md"
 target = "install.sh"
-sig = "5a10928a38217af9"
+sig = "c7141e7ad13273af"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
 target = "install.sh"
-sig = "5a10928a38217af9"
+sig = "c7141e7ad13273af"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
@@ -53,17 +53,17 @@ sig = "65bfbb1567dba751"
 [[bindings]]
 doc = "docs/installation.md"
 target = "install.sh"
-sig = "5a10928a38217af9"
+sig = "c7141e7ad13273af"
 
 [[bindings]]
 doc = "docs/installation.md"
 target = "uninstall.sh"
-sig = "7b9fada96226b641"
+sig = "4e92f84cc7efa29a"
 
 [[bindings]]
 doc = "docs/integration-flows.md"
 target = "install.sh"
-sig = "5a10928a38217af9"
+sig = "c7141e7ad13273af"
 
 [[bindings]]
 doc = "docs/integration-flows.md"

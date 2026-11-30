@@ -21,7 +21,6 @@ safe_caller_path() { printf '%s' "$SAFE_CALLER_PATH"; }
 
 ARG_HOME="" ARG_BIN="" ARG_CONFIG="" ARG_DATA="" ARG_COMPLETIONS="" ARG_ZSHRC="" ARG_CACHE=""
 ARG_SKILL_DIRS=()
-ARG_ARGS=("$@")
 
 REMOVE_CONFIG=0
 REMOVE_SOURCE=0
@@ -126,6 +125,7 @@ Default removes binaries and completions, preserving config and data. The roots 
 EOF
 }
 
+zshrc_quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }   # the same text install.sh writes
 strip_zshrc_line() {
   local target="$1" line="$2"
   [[ -f "$target" ]] || return 0
@@ -378,7 +378,9 @@ fi
 
 if [[ -f "$ZSHRC" ]]; then
   strip_zshrc_line "$ZSHRC" 'source "$HOME/.config/safe/install-wrappers.zsh"'
-  strip_zshrc_line "$ZSHRC" "source \"$CONFIG_BASE/install-wrappers.zsh\""
+  strip_zshrc_line "$ZSHRC" "source $(zshrc_quote "$CONFIG_BASE/install-wrappers.zsh")"
+  strip_zshrc_line "$ZSHRC" "source \"$CONFIG_BASE/install-wrappers.zsh\""   # the form of the release that wrote the path in double quotes
+  strip_zshrc_line "$ZSHRC" "fpath=($(zshrc_quote "$COMPLETION_DIR") \$fpath)"
   strip_zshrc_line "$ZSHRC" "fpath=(\"$COMPLETION_DIR\" \$fpath)"
   strip_zshrc_line "$ZSHRC" 'source ~/.config/safe/install-wrappers.zsh'
   strip_zshrc_line "$ZSHRC" 'fpath=("$HOME/.local/share/zsh/site-functions" $fpath)'

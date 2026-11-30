@@ -106,6 +106,8 @@ render_template() {
     && chmod 0644 "$tmp" && mv -f -- "$tmp" "$dst" || { rm -f -- "$tmp"; die "cannot install $dst"; }
 }
 # A unit keeps %h (the service manager's own passwd home, not an environment) when the roots are the defaults of the passwd home; any other root is written as its absolute path.
+# A path in a line of the operator's .zshrc: single-quoted, as render_template quotes the values it writes ($, a backquote, " and \ in a path stay what they are at every shell start)
+zshrc_quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 render_unit() {
   local src="$1" dst="$2" tmp
   tmp="$(stage_beside "$dst")" || die "cannot stage $dst"
@@ -113,7 +115,8 @@ render_unit() {
     cp -- "$src" "$tmp"
   else
     case "$BIN_DIR$ROOT_home" in *[%\\]*) rm -f -- "$tmp"; die "a path with % or a backslash cannot be written into a unit: $BIN_DIR $ROOT_home";; esac
-    SAFE_UNIT_BIN="$BIN_DIR" SAFE_UNIT_HOME="$ROOT_home" awk '{ gsub(/%h\/\.local\/bin/, ENVIRON["SAFE_UNIT_BIN"]); gsub(/%h/, ENVIRON["SAFE_UNIT_HOME"]); print }' "$src" > "$tmp"
+    SAFE_UNIT_BIN="$BIN_DIR" SAFE_UNIT_HOME="$ROOT_home" awk 'function sub_all(line, m, v,   out, i) { out = ""; while ((i = index(line, m)) > 0) { out = out substr(line, 1, i - 1) v; line = substr(line, i + length(m)) } return out line }
+      { print sub_all(sub_all($0, "%h/.local/bin", ENVIRON["SAFE_UNIT_BIN"]), "%h", ENVIRON["SAFE_UNIT_HOME"]) }' "$src" > "$tmp"   # no regexp replacement: an & in a path is a character of it
   fi
   chmod 0644 "$tmp" && mv -f -- "$tmp" "$dst" || { rm -f -- "$tmp"; die "cannot install $dst"; }
 }
@@ -255,9 +258,9 @@ define_layout() {
   ZSHRC="$ROOT_zshrc"
   # The two lines in the operator's .zshrc keep today's spelling for the default roots (a file that may be shared between machines); another root is written as its absolute path.
   SOURCE_LINE='source "$HOME/.config/safe/install-wrappers.zsh"'
-  [[ "$CONFIG_BASE" == "$ROOT_home/.config/safe" ]] || SOURCE_LINE="source \"$CONFIG_BASE/install-wrappers.zsh\""
+  [[ "$CONFIG_BASE" == "$ROOT_home/.config/safe" ]] || SOURCE_LINE="source $(zshrc_quote "$CONFIG_BASE/install-wrappers.zsh")"
   FPATH_LINE='fpath=("$HOME/.local/share/zsh/site-functions" $fpath)'
-  [[ "$COMPLETION_DIR" == "$ROOT_home/.local/share/zsh/site-functions" ]] || FPATH_LINE="fpath=(\"$COMPLETION_DIR\" \$fpath)"
+  [[ "$COMPLETION_DIR" == "$ROOT_home/.local/share/zsh/site-functions" ]] || FPATH_LINE="fpath=($(zshrc_quote "$COMPLETION_DIR") \$fpath)"
   # Earlier releases kept separate safe-run and safe-audit trees beside the safe one: their migration sources are fixed names under the chosen home.
   LEGACY_SAFE_RUN_CONFIG_DIR="$ROOT_home/.config/safe-run"
   LEGACY_SAFE_AUDIT_CONFIG_DIR="$ROOT_home/.config/safe-audit"

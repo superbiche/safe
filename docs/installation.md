@@ -111,7 +111,7 @@ Another layout is given to the installer as **arguments**, never as variables:
   on the line: re-run the installer at your terminal with the arguments of the layout, once; from then on `safe release follow` hands the record's roots to the
   installer of each verified release as arguments.
 - The two lines the installer adds to the operator's `.zshrc` keep today's spelling for the default roots (the file may be shared between machines) and name the
-  absolute paths for any other root. The files safe generates (`install-wrappers.zsh`, `_safe`) carry absolute paths written at install time; the systemd units keep `%h`
+  absolute paths for any other root, single-quoted (a `$`, a backquote, a quote or a space in a path stays what it is at every shell start; the uninstaller strips the same text). The files safe generates (`install-wrappers.zsh`, `_safe`) carry absolute paths written at install time; the systemd units keep `%h`
   for the default roots and name absolute paths otherwise, and for a home that is not the passwd home the installer never calls the service manager (it says the units were
   written and not enabled).
 

@@ -183,7 +183,7 @@ if grep -qx "  local bin_dir='$LB'" "$L/cfg/install-wrappers.zsh" && grep -qF "l
   pass "the zsh stub and the completion carry the absolute roots the installer wrote, and read no selector or HOME"
 else fail "generated files: $(grep -n 'bin_dir=\|machines_file=' "$L/cfg/install-wrappers.zsh" "$L/comp/_safe")"; fi
 RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" GOCACHE="$W/gocache" TMPDIR="$W/tmp" bash "$COPY/install.sh" "${ARGS_L[@]}" --wrappers ) >"$W/out" 2>&1 || RC=$?
-if [[ "$RC" == 0 ]] && grep -qx "source \"$L/cfg/install-wrappers.zsh\"" "$L/zshrc" && grep -qx "fpath=(\"$L/comp\" \$fpath)" "$L/zshrc"; then
+if [[ "$RC" == 0 ]] && grep -qx "source '$L/cfg/install-wrappers.zsh'" "$L/zshrc" && grep -qx "fpath=('$L/comp' \$fpath)" "$L/zshrc"; then
   pass "the two lines of the operator's .zshrc carry absolute paths for roots that are not the defaults"
 else fail "zshrc lines (rc=$RC): $(cat "$L/zshrc" 2>&1)"; fi
 # the default roots keep today's spelling (a file that may be shared between machines)
@@ -212,6 +212,24 @@ run_units --home-dir "$W/unit-home" --bin-dir "$W/unit-home/mybin"
 if [[ "$RC" == 0 && ! -s "$W/systemctl.log" ]] && grep -qF "ExecStart=$W/unit-home/mybin/safe-run" "$U2/safe-host-allow-review.service" && ! grep -q '%h' "$U2/safe-host-allow-review.service" && grep -q 'NOT enabled' "$W/out"; then
   pass "a home that is not the passwd home: absolute paths in the unit, the service manager is never called, and the installer says the units were written and not enabled"
 else fail "relocated units (rc=$RC): $(cat "$U2/safe-host-allow-review.service" 2>&1) log: $(cat "$W/systemctl.log")"; fi
+
+# a path with $, a space, a quote and & in it: the lines are single-quoted (nothing is expanded at a shell start), the unit has the path as written, the uninstaller strips the same text
+SP="$W/sp \$HOME 'q' a&b"; SB="$SP/bin"; mkdir -p "$SP"
+ARGS_S=(--home-dir "$SP/home" --bin-dir "$SB" --config-dir "$SP/cfg" --data-dir "$SP/dat" --completions-dir "$SP/comp" --cache-dir "$SP/cache" --zshrc "$SP/zshrc")
+RC=0; : > "$W/systemctl.log"; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" GOCACHE="$W/gocache" TMPDIR="$W/tmp" bash "$SC/install.sh" "${ARGS_S[@]}" --wrappers --review-timer ) >"$W/out" 2>&1 || RC=$?
+src_line="$(grep '^source ' "$SP/zshrc" 2>/dev/null)"; fp_line="$(grep '^fpath=' "$SP/zshrc" 2>/dev/null)"
+got_src="$(bash -c "set -f; f() { printf '%s' \"\$1\"; }; eval \"f \${1#source }\"" _ "$src_line" 2>&1)"
+got_fp="$(bash -c 'set -f; f() { printf "%s" "$1"; }; l="$1"; l="${l#fpath=(}"; l="${l% \$fpath)}"; eval "f $l"' _ "$fp_line" 2>&1)"
+if [[ "$RC" == 0 && "$got_src" == "$SP/cfg/install-wrappers.zsh" && "$got_fp" == "$SP/comp" && "$src_line" == "source '"* ]]; then
+  pass "a path with \$, a space, a quote and & in the .zshrc lines: single-quoted, read back as the path itself"
+else fail "special-character zshrc lines (rc=$RC): src=[$src_line] fp=[$fp_line] got=[$got_src][$got_fp] $(tail -n 3 "$W/out")"; fi
+if grep -qF "ExecStart=$SB/safe-run" "$SP/home/.config/systemd/user/safe-host-allow-review.service"; then
+  pass "an & in a path is written into a unit as it is (no regexp replacement)"
+else fail "unit with & in the path: $(cat "$SP/home/.config/systemd/user/safe-host-allow-review.service" 2>&1)"; fi
+RC=0; ( cd "$W" && env -i HOME="$PWH" PATH="/usr/bin:/bin" bash "$COPY/uninstall.sh" --bin-dir "$SB" --all ) >"$W/out" 2>&1 || RC=$?
+if [[ "$RC" == 0 && ! -e "$SB/safe-roots" ]] && ! grep -q 'install-wrappers.zsh\|fpath=' "$SP/zshrc"; then
+  pass "the uninstaller strips the single-quoted lines it wrote"
+else fail "uninstall of the special layout (rc=$RC): $(cat "$SP/zshrc" 2>&1) $(tail -n 3 "$W/out")"; fi
 
 # --- the uninstaller removes what the record names, and removes the record last -----------------------------------------------------------------------
 UN="$W/copy-uninstall"; cp -a "$COPY" "$UN"
