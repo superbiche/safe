@@ -159,5 +159,16 @@ report_text="$( ( set +e
   eval "$text"; safe_roots_report ) )"
 if grep -q 'passwd home could not be read' <<<"$report_text" && ! grep -q 'NOT the defaults' <<<"$report_text"; then pass "the text says the passwd home could not be read, never \"NOT the defaults\""; else fail "report text: $report_text"; fi
 
+# --- 6. the suites' front guards the scratch, so the guard is held here ------------------------------------------------------------------------------
+FRONT="$(safe_test_front "$L")"
+RC=0; ( cd "$W" && env SAFE_RUN_CONFIG_DIR="/nonexistent-outside-the-scratch/run" SAFE_RUN_NO_INIT=1 "$FRONT/safe-run" status ) >"$W/o" 2>"$W/e" || RC=$?
+if [[ "$RC" == 97 && ! -e /nonexistent-outside-the-scratch ]] && grep -q "outside the suite's scratch" "$W/e"; then pass "the front ends the case with its own failure for a name outside the suite's scratch (97, nothing made, the program never ran)"
+else fail "front, a name outside the scratch: rc=$RC $(cat "$W/e") $(head -n 3 "$W/o")"; fi
+# two names for one root: the layout's config root already holds a real run directory with content, and the case names another directory for it
+mkdir -p "$W/named-run"
+RC=0; ( cd "$W" && env SAFE_CONFIG_DIR="$CFG" SAFE_RUN_CONFIG_DIR="$W/named-run" SAFE_RUN_NO_INIT=1 "$FRONT/safe-run" status ) >"$W/o" 2>"$W/e" || RC=$?
+if [[ "$RC" == 97 ]] && grep -q 'name one root, not two' "$W/e" && [[ -f "$CFG/run/host-allow.json" && ! -L "$CFG/run" ]]; then pass "the front fails loudly for two names for one root that already holds content, and leaves the content where it was"
+else fail "front, two names for one root: rc=$RC $(cat "$W/e")"; fi
+
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

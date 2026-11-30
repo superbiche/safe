@@ -49,6 +49,17 @@ Running `install.sh` is pre-authorized whenever it makes the live gate better â€
 
 Bash suites, no framework: `tests/install/run.sh`, `tests/audit/*.sh`, `tests/contract/drift.sh`. Run the suites touching your change before any PR; new behavior gets a case in the matching suite. `tests/run-all.sh` runs every hermetic suite in parallel (~2 min wall-clock) â€” use it when a change touches more than one surface.
 
+Roots in suites (ticket 1682, B2): no variable, no `HOME` and no `XDG_*` names a root any more, so a suite's programs are a layout's with a record
+(`safe_test_layout`, `safe_test_default_layout` in `tests/lib/safe-core.sh`), never `bin/` of the checkout: a program run from the checkout with no layout of
+its own uses the checkout's git-ignored `.safe-dev-roots`, which parallel suites would share, and the aggregate (`tests/run-all.sh`, once at the end; a suite
+run alone in its own trap) fails when that directory appeared. A case's own stores are named through the layout's front (`safe_test_front`: a test-owned
+`<layout>.front/` whose programs translate per-call test parameters, the old selector names, into the layout's record, one root per distinct set of names under
+`<layout>.bound/`, and then run the real program unmodified, which reads only the record) or through `safe_test_set_roots`; the front refuses a name outside the
+suite's scratch and two names for one root that already holds content. A suite that sources the gate library without a dispatcher takes its `SAFE_ROOT_*` from
+`tests/lib/gate-lib-under-test.sh`. The installer and the uninstaller run only with root arguments that name scratch directories, or from
+`safe_test_installer_copy` (a copy whose passwd-home lookup the suite replaced and re-read); a suite never runs either bare. `tests/contract/roots_lint.sh`
+holds that no program reads a root from the environment.
+
 Parity belt (Go migration law): a slice migrating a surface to Go ports that
 surface's tests to Go in the same slice, AND the surface's existing bash suite
 stays registered in `tests/run-all.sh` (`SUITES`) and stays green run against
