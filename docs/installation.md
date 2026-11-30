@@ -24,7 +24,7 @@ Default install mode is `--all`, which installs:
 The installer is idempotent. It refreshes installed files, seeds only missing config, and preserves existing data.
 
 After a successful install, it also writes the machine-local
-`$SAFE_CONFIG_DIR/release-follow.json` record with the absolute checkout path
+`<config>/release-follow.json` record (`~/.config/safe/release-follow.json` with the default roots) with the absolute checkout path
 from which that installer ran and the union of normalized component flags. A
 later component-only install extends the record instead of narrowing it. The record is
 used by `safe release follow`; it is not a synced artifact and contains no
@@ -78,6 +78,42 @@ command that starts while the old files are still in place is not affected, and 
 `~/.config/safe/gate-lib.sh` any more, so a stale copy there is inert, not authoritative. Wrappers and shells need no restart:
 a wrapper is an executable read at each call, and the retired zsh wrapper functions of releases before the PATH wrappers
 never loaded this library.
+
+## The roots
+
+Where safe keeps its configuration, stores, receipts, logs, caches and state is named by **one file**, the record `safe-roots`,
+which `install.sh` writes beside the dispatcher (`~/.local/bin/safe-roots` on a default machine): `key=value` lines read by a loop and never
+sourced, one key for the home, the configuration root, the data root, the bin directory, the completions directory, the cache root and the
+`.zshrc` the installer edits. Every program of safe (`safe`, `safe-run`, `safe-audit`, `safe-core`) reads the record beside its own resolved
+location; no environment variable, no `HOME` and no `XDG_*` variable names a root. The default record names today's directories
+(`~/.config/safe`, `~/.local/share/safe`, `~/.local/bin`, `~/.local/share/zsh/site-functions`, `~/.cache/safe`, `~/.zshrc`), taken from the
+**passwd home** of the user who runs the installer, so a machine installed by an earlier release changes nothing: no store is moved, copied or removed.
+
+Another layout is given to the installer as **arguments**, never as variables:
+
+```bash
+./install.sh --home-dir D --bin-dir D --config-dir D --data-dir D --completions-dir D --cache-dir D --zshrc F [--agent-skill-dir D]...
+./install.sh --print-record          # prints the record this run would write; writes nothing
+./uninstall.sh --bin-dir D           # removes what the record in D names
+```
+
+- A `HOME` that is not the passwd home (compared on resolved paths) is refused unless `--home-dir` names the home: `HOME` decides nothing here, and an
+  installer started under a harness that only isolates `HOME` fails instead of installing into the real home. No other argument lifts the refusal.
+- A root variable that is still exported (`SAFE_BIN_DIR`, `SAFE_CONFIG_DIR`, `SAFE_DATA_DIR`, `SAFE_RUN_CONFIG_DIR`, `SAFE_RUN_DATA_DIR`, `SAFE_AUDIT_CONFIG_DIR`,
+  `SAFE_AUDIT_DATA_DIR`, `SAFE_ZSH_COMPLETION_DIR`, `SAFE_ZSHRC`) and **equal** to what the installer chooses has no effect and stops nothing (the release updater
+  of earlier releases passes them); one that **differs** is refused on one line naming the variable, both values and the arguments. `XDG_CONFIG_HOME` and
+  `SAFE_AGENT_SKILL_DIRS` are no longer read (the systemd units go under `<home>/.config/systemd/user`; the agent skill is linked into `<home>/.claude/skills` and
+  `<home>/.codex/skills` unless `--agent-skill-dir` names others).
+- **Changing the roots of an installation that is there** (a record that names other roots, or a dispatcher with no record while the arguments are not the passwd home's
+  defaults) needs a typed confirmation at an operator terminal that names the old and the new roots, and is refused with exit 102 anywhere else (an agent
+  session holding a terminal is not the operator). Nothing is moved or copied by it. A fresh install into an empty bin directory with arguments is unattended.
+- A machine whose roots are **relocated** is refused by the release updater of earlier releases the first time it meets a release that carries the record, and the way out is
+  on the line: re-run the installer at your terminal with the arguments of the layout, once; from then on `safe release follow` hands the record's roots to the
+  installer of each verified release as arguments.
+- The two lines the installer adds to the operator's `.zshrc` keep today's spelling for the default roots (the file may be shared between machines) and name the
+  absolute paths for any other root. The files safe generates (`install-wrappers.zsh`, `_safe`) carry absolute paths written at install time; the systemd units keep `%h`
+  for the default roots and name absolute paths otherwise, and for a home that is not the passwd home the installer never calls the service manager (it says the units were
+  written and not enabled).
 
 ## The tools
 

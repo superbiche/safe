@@ -45,7 +45,7 @@ safe_core_test_prepare() {
   return 0
 }
 
-# safe_test_layout <repo-root> <dir> [--tools-dir <dir>] [--floor <N>]
+# safe_test_layout <repo-root> <dir> [--tools-dir <dir>] [--floor <N>] [--roots-under <dir>] [--root key=<dir>]...
 # Lays out an installed-shaped copy of safe in <dir>: the dispatcher, safe-run,
 # safe-audit, the gate library, the agent contract and the tools list beside them (as install.sh writes them) and the
 # core built by safe_core_test_prepare (when it was built). Copies, never
@@ -56,9 +56,14 @@ safe_core_test_prepare() {
 #   --probe-dir D  safe-audit also looks for its scanners (osv-scanner, syft, grype, socket ...) in D first, after the tool cache: the seam for a stub scanner
 #   --system-path P  the copies' whole PATH is P (a layout that lacks a plain tool: the missing-tool refusal)
 #   --operator-home D  the operator's home of safe-audit's copy (scanner directories, detection's shell): D, default: the HOME the copy is run with. An installed safe-audit reads the passwd entry.
+#   --roots-under D  the layout's roots (ticket 1682, B2) are D/{home,config,data,cache,completions}, bin is <dir>: written to the record `safe-roots` beside the copies, which is where
+#                  every program of the copy reads them. Default: <dir>.roots. A root outside the suite's scratch ($SAFE_TEST_ROOT) is refused: a layout that would use somebody's real
+#                  stores fails here, before anything runs.
+#   --root key=D   one root (home, config, data, cache, completions, zshrc) elsewhere than under --roots-under; --operator-home D is --root home=D
 #   --floor N      the copies accept a deadline of N seconds or more instead of the floor of 5 (ticket 1682, B1): for a case that needs a short deadline.
 safe_test_layout() {
-  local root="$1" dir="$2" tools_dir="" floor="" system_path="" probe_dir="" operator_home="" prog
+  local root="$1" dir="$2" tools_dir="" floor="" system_path="" probe_dir="" operator_home="" prog roots_under="" kv
+  local -a root_overrides=()
   shift 2
   while (( $# )); do
     case "$1" in
@@ -66,7 +71,9 @@ safe_test_layout() {
       --floor) floor="$2"; shift 2 ;;
       --probe-dir) probe_dir="$2"; shift 2 ;;
       --system-path) system_path="$2"; shift 2 ;;
-      --operator-home) operator_home="$2"; shift 2 ;;
+      --operator-home) operator_home="$2"; root_overrides+=("home=$2"); shift 2 ;;
+      --roots-under) roots_under="$2"; shift 2 ;;
+      --root) root_overrides+=("$2"); shift 2 ;;
       *) return 1 ;;
     esac
   done
@@ -102,6 +109,8 @@ safe_test_layout() {
   if [[ -n "${SAFE_TEST_CORE:-}" && -x "${SAFE_TEST_CORE}" ]]; then
     install -m 0755 "$SAFE_TEST_CORE" "$dir/safe-core" || return 1
   fi
+  [[ -n "$roots_under" ]] || roots_under="${dir%/}.roots"
+  safe_test_write_roots "$dir" "$roots_under" ${root_overrides[@]+"${root_overrides[@]}"} || return 1
   printf '%s\n' "$dir"
 }
 
@@ -145,3 +154,42 @@ safe_test_as_dispatcher() {
   CORE_EXE="$dir/safe-core"
   export SAFE_DIR
 }
+
+# safe_test_installer_copy <repo-root> <dest> <passwd-home>
+# A COPY the suite owns of everything the installer and the uninstaller read, whose ONE passwd-home lookup (safe_installer_passwd_home) answers <passwd-home>
+# (ticket 1682, B2): the real installer writes the passwd home's defaults, so a suite never runs it unmodified over anything but --print-record. The edit is
+# checked: a copy whose lookup did not change is a failure, never a run against the real home.
+safe_test_installer_copy() {
+  local root="$1" dest="$2" fake="$3" f
+  rm -rf "$dest"; mkdir -p "$dest" || return 1
+  for f in install.sh uninstall.sh VERSION go.mod bin lib share docs config systemd cmd internal; do
+    [[ -e "$root/$f" ]] && { cp -a "$root/$f" "$dest/" || return 1; }
+  done
+  for f in install.sh uninstall.sh; do
+    sed -i "s#^safe_installer_passwd_home() { .*\$#safe_installer_passwd_home() { printf '%s' '$fake'; }#" "$dest/$f" || return 1
+    grep -qF "safe_installer_passwd_home() { printf '%s' '$fake'; }" "$dest/$f" || { printf 'not ok - the passwd-home lookup of %s was not replaced\n' "$dest/$f" >&2; return 1; }
+  done
+}
+
+# safe_test_write_roots <layout-dir> <roots-under> [key=value]...
+# Writes the layout's record (the same text install.sh writes: schema=1, then the seven keys) and refuses a root that is not under the suite's scratch.
+safe_test_write_roots() {
+  local dir="$1" under="$2" k kv v tmp
+  shift 2
+  local -A r=( [home]="$under/home" [config]="$under/config" [data]="$under/data" [cache]="$under/cache" [completions]="$under/completions" [zshrc]="" [bin]="$dir" )
+  for kv in "$@"; do r["${kv%%=*}"]="${kv#*=}"; done
+  [[ -n "${r[zshrc]}" ]] || r[zshrc]="${r[home]}/.zshrc"
+  for k in home config data bin completions cache zshrc; do
+    v="${r[$k]}"
+    [[ "$v" == /* ]] || { printf 'not ok - layout root %s=%s is not absolute\n' "$k" "$v" >&2; return 1; }
+    if [[ -n "${SAFE_TEST_ROOT:-}" && "$v" != "$SAFE_TEST_ROOT"/* ]]; then
+      printf 'not ok - layout root %s=%s is outside the suite scratch %s: a program of this layout would use a store that is not the suite'"'"'s own\n' "$k" "$v" "$SAFE_TEST_ROOT" >&2
+      return 1
+    fi
+  done
+  mkdir -p "${r[home]}" "${r[config]}" "${r[data]}" "${r[cache]}" "${r[completions]}" || return 1
+  tmp="$dir/safe-roots.tmp.$$"
+  { printf 'schema=1\n'; for k in home config data bin completions cache zshrc; do printf '%s=%s\n' "$k" "${r[$k]}"; done; } > "$tmp" && mv -f "$tmp" "$dir/safe-roots"
+}
+# safe_test_root <layout-dir> <key> : the root a layout's record names (a suite reads its paths from here, never from a variable)
+safe_test_root() { sed -n "s/^$2=//p" "$1/safe-roots"; }

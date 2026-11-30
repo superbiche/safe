@@ -107,7 +107,7 @@ INST="$TEST_ROOT/inst"; mkdir -p "$INST"
 BIN="$INST/.local/bin"
 STUBS="$TEST_ROOT/stubs"; MARK="$TEST_ROOT/ran"; SHIMS="$TEST_ROOT/shims"; mkdir -p "$STUBS" "$MARK" "$SHIMS"
 printf '#!/usr/bin/env bash\nprintf "REAL npm %%s\\n" "$*" >> %q\nexit 0\n' "$TEST_ROOT/delegated" > "$STUBS/npm"; chmod +x "$STUBS/npm"
-if ! ( cd "$ROOT" && env -i HOME="$INST" PATH="$GO_DIR:/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/install.log" 2>&1; then
+if ! ( cd "$ROOT" && env -i HOME="$INST" PATH="$GO_DIR:/usr/bin:/bin" bash install.sh --home-dir "$INST" --run --audit --wrappers ) >"$TEST_ROOT/install.log" 2>&1; then
   tail -n 20 "$TEST_ROOT/install.log" >&2; fail "install.sh could not be run into the isolated home"; finish; exit 1
 fi
 RUN_CONFIG="$INST/.config/safe/run"; mkdir -p "$RUN_CONFIG"
@@ -187,7 +187,7 @@ printf "%%s\n" "$PATH" > %q
 exec %q "$@"
 ' "$MARK/go-path" "$(real_tool go)" > "$GOSTUB/go"; chmod +x "$GOSTUB/go"; : > "$MARK/go-path"
 CALLER_PATH_B="$SHIMS:$GOSTUB:$GO_DIR:/usr/bin:/bin"
-if ( cd "$GITREPO" && env -i HOME="$INST_B" PATH="$CALLER_PATH_B" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/install-shimmed.log" 2>&1; then
+if ( cd "$GITREPO" && env -i HOME="$INST_B" PATH="$CALLER_PATH_B" bash install.sh --home-dir "$INST_B" --run --audit --wrappers ) >"$TEST_ROOT/install-shimmed.log" 2>&1; then
   [[ ! -s "$MARK/ran" ]] && pass "install.sh, building in a git repository, with a recording shim for every plain tool, git and a C compiler first on its PATH: none ran" || fail "install.sh: shims ran: $(sort -u "$MARK/ran" | paste -sd' ')"
   [[ "$("$INST_B/.local/bin/safe-core" --version 2>/dev/null)" == "$(tr -d '[:space:]' < "$ROOT/VERSION")" ]] && pass "and the core it built reports the version of the repository" || fail "the core built from the scratch repository reports '$("$INST_B/.local/bin/safe-core" --version 2>&1 | head -c 80)'"
   [[ "$(head -n 1 "$MARK/go-path")" == "$CALLER_PATH_B" ]] && pass "the Go toolchain of the caller's PATH was the one that built, and it ran with the caller's PATH" || fail "go ran with PATH '$(head -n 1 "$MARK/go-path")'"
@@ -202,7 +202,7 @@ else
   tail -n 8 "$TEST_ROOT/install-shimmed.log" >&2; fail "install.sh did not run with the shims first on its PATH"
 fi
 : > "$MARK/ran"
-if ( cd "$ROOT" && env -i HOME="$INST_B" PATH="$SHIMS:/usr/bin:/bin" bash uninstall.sh ) >"$TEST_ROOT/uninstall-shimmed.log" 2>&1; then
+if ( cd "$ROOT" && env -i HOME="$INST_B" PATH="$SHIMS:/usr/bin:/bin" bash uninstall.sh --home-dir "$INST_B" ) >"$TEST_ROOT/uninstall-shimmed.log" 2>&1; then
   [[ ! -s "$MARK/ran" ]] && pass "uninstall.sh with a recording shim for every plain tool first on its PATH: none ran" || fail "uninstall.sh: shims ran: $(sort -u "$MARK/ran" | paste -sd' ')"
   [[ ! -e "$INST_B/.local/bin/safe" && ! -e "$INST_B/.local/bin/npm" ]] && pass "and it removed what it installed" || fail "uninstall.sh left the dispatcher or a wrapper"
 else
@@ -211,7 +211,7 @@ fi
 
 # the uninstaller checks the plain tools it runs against the list before it removes anything
 UNI="$TEST_ROOT/uninstall-copy"; mkdir -p "$UNI/share"; cp "$ROOT/uninstall.sh" "$UNI/"; { cat "$ROOT/share/tools.list"; printf 'nosuch-uninstall-tool\tplain\tnosuch-pkg\tnosuch-pkg-debian\tstart\tevery run\t-\n'; } > "$UNI/share/tools.list"
-rc=0; ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="/usr/bin:/bin" bash "$UNI/uninstall.sh" ) >"$TEST_ROOT/uninstall-refused.log" 2>&1 || rc=$?
+rc=0; ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="/usr/bin:/bin" bash "$UNI/uninstall.sh" --home-dir "$INST" ) >"$TEST_ROOT/uninstall-refused.log" 2>&1 || rc=$?
 if (( rc != 0 )) && grep -q 'nosuch-uninstall-tool (nosuch-pkg, Debian: nosuch-pkg-debian)' "$TEST_ROOT/uninstall-refused.log" && grep -q 'nothing was removed' "$TEST_ROOT/uninstall-refused.log" && [[ -e "$BIN/safe" ]]; then pass "uninstall.sh: a missing tool of the list is a refusal naming both packages, and nothing is removed"; else fail "uninstall.sh with a missing tool: rc=$rc: $(tail -n 3 "$TEST_ROOT/uninstall-refused.log")"; fi
 
 # a scanner's child never gets a PATH that starts with the caller's. A scanner that is a version manager's shim (here: a link to safe's own mise wrapper) resolves to the first `mise` on its PATH:
@@ -401,14 +401,14 @@ rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=
 # install.sh checks the list before it installs anything
 NOLIST="$TEST_ROOT/nolist-repo"; mkdir -p "$NOLIST" "$TEST_ROOT/inst-nolist"; cp -R "$ROOT/." "$NOLIST/" 2>/dev/null || true
 sed -i 's#\[\[ -x "/usr/bin/\$_tool" \&\& ! -d "/usr/bin/\$_tool" \]\] || \[\[ -x "/bin/\$_tool" \&\& ! -d "/bin/\$_tool" \]\]#[[ -x "/nonexistent/$_tool" ]]#' "$NOLIST/install.sh"
-rc=0; ( cd "$NOLIST" && env -i HOME="$TEST_ROOT/inst-nolist" PATH="$GO_DIR:/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/nolist.log" 2>&1 || rc=$?
+rc=0; ( cd "$NOLIST" && env -i HOME="$TEST_ROOT/inst-nolist" PATH="$GO_DIR:/usr/bin:/bin" bash install.sh --home-dir "$TEST_ROOT/inst-nolist" --run --audit --wrappers ) >"$TEST_ROOT/nolist.log" 2>&1 || rc=$?
 if (( rc != 0 )) && grep -q 'missing system tools (safe looks for them only in /usr/bin and /bin): jq (jq);' "$TEST_ROOT/nolist.log" && grep -q 'nothing was installed' "$TEST_ROOT/nolist.log" && [[ ! -e "$TEST_ROOT/inst-nolist/.local/bin/safe" ]]; then pass "install.sh with plain tools missing refuses before installing, naming each tool and its package"; else fail "install.sh missing tools: rc=$rc; $(tail -n 2 "$TEST_ROOT/nolist.log")"; fi
 rm -rf "$NOLIST"
 # a row a FEATURE needs is a warning at install, not a refusal; a row the gate cannot start without is the refusal. A made-up tool in each position (the list is the copy's own).
 for kind in use start; do
   NOFEAT="$TEST_ROOT/nofeat-$kind"; mkdir -p "$NOFEAT" "$TEST_ROOT/inst-nofeat-$kind"; cp -R "$ROOT/." "$NOFEAT/" 2>/dev/null || true
   printf 'nosuch-%s-tool\tplain\tnosuch-pkg\tnosuch-pkg-debian\t%s\ta made-up feature\t-\n' "$kind" "$kind" >> "$NOFEAT/share/tools.list"
-  rc=0; ( cd "$NOFEAT" && env -i HOME="$TEST_ROOT/inst-nofeat-$kind" PATH="$GO_DIR:/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/nofeat-$kind.log" 2>&1 || rc=$?
+  rc=0; ( cd "$NOFEAT" && env -i HOME="$TEST_ROOT/inst-nofeat-$kind" PATH="$GO_DIR:/usr/bin:/bin" bash install.sh --home-dir "$TEST_ROOT/inst-nofeat-$kind" --run --audit --wrappers ) >"$TEST_ROOT/nofeat-$kind.log" 2>&1 || rc=$?
   if [[ "$kind" == use ]]; then
     if (( rc == 0 )) && grep -q 'missing system tools that a feature needs (safe looks for them only in /usr/bin and /bin): nosuch-use-tool (nosuch-pkg (Debian: nosuch-pkg-debian)) for a made-up feature;' "$TEST_ROOT/nofeat-$kind.log" && [[ -x "$TEST_ROOT/inst-nofeat-$kind/.local/bin/safe" ]]; then pass "install.sh: a missing tool that a feature needs is a warning naming the feature and both packages, and the install goes on"; else fail "install.sh with a missing 'use' tool: rc=$rc: $(tail -n 3 "$TEST_ROOT/nofeat-$kind.log")"; fi
   else

@@ -39,7 +39,7 @@ lint_names() { grep -nE "\\b(${SIX})\\b" "$1" || true; }
 # _CORE) and is not on the list of those that select nothing of safe's own: the scanner probe directory, the setup path check, the gate's own
 # state variables (SAFE_GATE_AUDIT_EXE: assigned from the dispatcher's location; SAFE_GATE_LANE_CORE: the lane's own state, assigned by the lane before the scan reads it;
 # both are in the reset list below, so what a process inherited under those names is dropped at start).
-SELECTOR_OK='SAFE_SYSTEM_PATH|SAFE_CALLER_PATH|SAFE_AUDIT_BIN_DIR|SAFE_AUDIT_SETUP_VALIDATE_PATH|SAFE_GATE_AUDIT_EXE|SAFE_GATE_LANE_CORE|SAFE_CONFIG_ROOT|SAFE_BIN_ROOT'
+SELECTOR_OK='SAFE_SYSTEM_PATH|SAFE_CALLER_PATH|SAFE_AUDIT_BIN_DIR|SAFE_AUDIT_SETUP_VALIDATE_PATH|SAFE_GATE_AUDIT_EXE|SAFE_GATE_LANE_CORE|SAFE_CONFIG_ROOT|SAFE_BIN_ROOT|SAFE_ROOT_BIN'
 # The spellings of a read: $NAME, ${NAME…}, ${!NAME} (indirect), printenv NAME, [[ -v NAME ]], and the adapter's process.env.NAME / process.env["NAME"].
 lint_selectors() {
   grep -noE '(\$\{?!?|printenv[[:space:]]+|-v[[:space:]]+|process\.env\.|process\.env\[["'"'"'])SAFE_[A-Z0-9_]*(_BIN|_PATH|_LIB|_EXE|_CORE)\b' "$1" \
@@ -276,7 +276,7 @@ BASE_PATH="$BIN:$STUBS:/usr/bin:/bin"
 
 # install.sh into the isolated home (isolated: nothing of the real home is read or written)
 install_log="$TEST_ROOT/install.log"
-if ! ( cd "$ROOT" && env -i HOME="$INST" PATH="$(dirname "$(real_tool go)"):/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$install_log" 2>&1; then
+if ! ( cd "$ROOT" && env -i HOME="$INST" PATH="$(dirname "$(real_tool go)"):/usr/bin:/bin" bash install.sh --home-dir "$INST" --run --audit --wrappers ) >"$install_log" 2>&1; then
   tail -n 20 "$install_log" >&2; fail "install.sh could not be run into the isolated home"; printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; exit 1
 fi
 . "$ROOT/tests/lib/safe-core.sh"
@@ -457,11 +457,11 @@ if (( rc != 0 )) && grep -q 'agent contract not found' "$TEST_ROOT/err" && ! gre
 # the user's bin directory is shared: files of another program with the short names are neither overwritten by the install nor removed by the uninstall
 INST2="$TEST_ROOT/inst2"; mkdir -p "$INST2/.local/bin"
 for n in gate-lib.sh scanner.mjs agent-contract.json; do printf 'another program: %s\n' "$n" > "$INST2/.local/bin/$n"; done
-( cd "$ROOT" && env -i HOME="$INST2" PATH="$(dirname "$(real_tool go)"):/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/install2.log" 2>&1 || fail "second install.sh failed: $(tail -n 2 "$TEST_ROOT/install2.log")"
+( cd "$ROOT" && env -i HOME="$INST2" PATH="$(dirname "$(real_tool go)"):/usr/bin:/bin" bash install.sh --home-dir "$INST2" --run --audit --wrappers ) >"$TEST_ROOT/install2.log" 2>&1 || fail "second install.sh failed: $(tail -n 2 "$TEST_ROOT/install2.log")"
 kept=1; for n in gate-lib.sh scanner.mjs agent-contract.json; do [[ "$(cat "$INST2/.local/bin/$n")" == "another program: $n" ]] || kept=0; done
 [[ -f "$INST2/.local/bin/safe-gate-lib.sh" && -f "$INST2/.local/bin/safe-scanner.mjs" && -f "$INST2/.local/bin/safe-agent-contract.json" ]] || kept=0
 (( kept )) && pass "install: another program's gate-lib.sh, scanner.mjs and agent-contract.json in the bin directory are left as they were; safe's own carry safe's name" || fail "install: a file of another program in the bin directory was touched, or safe's own are missing"
-( cd "$ROOT" && env -i HOME="$INST2" PATH="/usr/bin:/bin" bash uninstall.sh --all ) >"$TEST_ROOT/uninstall2.log" 2>&1 || true
+( cd "$ROOT" && env -i HOME="$INST2" PATH="/usr/bin:/bin" bash uninstall.sh --home-dir "$INST2" --all ) >"$TEST_ROOT/uninstall2.log" 2>&1 || true
 kept=1; for n in gate-lib.sh scanner.mjs agent-contract.json; do [[ "$(cat "$INST2/.local/bin/$n" 2>/dev/null)" == "another program: $n" ]] || kept=0; done
 gone=1; for n in safe-gate-lib.sh safe-scanner.mjs safe-agent-contract.json; do [[ ! -e "$INST2/.local/bin/$n" ]] || gone=0; done
 (( kept && gone )) && pass "uninstall: another program's files with the short names are left, safe's own three are removed" || fail "uninstall: kept=$kept gone=$gone"
@@ -481,15 +481,18 @@ if [[ "\${1:-}" == build ]]; then
       if [[ -e $(printf '%q' "$INST3/.config/safe")/\$n ]]; then printf '%s present\n' "\$n"; else printf '%s GONE\n' "\$n"; fi
     done
     if grep -q 'an earlier dispatcher' $(printf '%q' "$INST3/.local/bin/safe") 2>/dev/null; then printf 'dispatcher earlier\n'; else printf 'dispatcher NEW\n'; fi
+    if [[ -f $(printf '%q' "$INST3/.local/bin/safe-roots") ]]; then printf 'record present\n'; else printf 'record GONE\n'; fi
   } > $(printf '%q' "$TEST_ROOT/at-build")
 fi
 exec $(printf '%q' "$(real_tool go)") "\$@"
 EOF
 chmod +x "$TEST_ROOT/gowrap/go"
-if ( cd "$ROOT" && env -i HOME="$INST3" PATH="$TEST_ROOT/gowrap:/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/install3.log" 2>&1; then
-  want=$'gate-lib.sh present\nscanner.mjs present\nagent-contract.json present\ndispatcher earlier'
+# the installer of a copy this suite owns, whose passwd-home lookup answers INST3: an earlier dispatcher with no record is there, and the real lookup would ask the operator's terminal
+safe_test_installer_copy "$ROOT" "$TEST_ROOT/installer3" "$INST3" || { fail "upgrade: installer copy"; printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; exit 1; }
+if ( cd "$TEST_ROOT/installer3" && env -i HOME="$INST3" PATH="$TEST_ROOT/gowrap:/usr/bin:/bin" bash install.sh --home-dir "$INST3" --run --audit --wrappers ) >"$TEST_ROOT/install3.log" 2>&1; then
+  want=$'gate-lib.sh present\nscanner.mjs present\nagent-contract.json present\ndispatcher earlier\nrecord present'
   if [[ "$(cat "$TEST_ROOT/at-build" 2>/dev/null)" == "$want" ]]; then
-    pass "upgrade: while the core is built the earlier dispatcher is still in place, and so are its library, adapter and contract under the configuration root"
+    pass "upgrade: while the core is built the earlier dispatcher is still in place, and so are its library, adapter and contract under the configuration root, and the roots record is already there"
   else
     fail "upgrade: at the moment the core is built: $(tr '\n' ';' < "$TEST_ROOT/at-build" 2>/dev/null)"
   fi

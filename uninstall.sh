@@ -19,41 +19,110 @@ PATH="$SAFE_SYSTEM_PATH"
 export PATH
 safe_caller_path() { printf '%s' "$SAFE_CALLER_PATH"; }
 
-BIN_DIR="${SAFE_BIN_DIR:-$HOME/.local/bin}"
-CONFIG_BASE="${SAFE_CONFIG_DIR:-$HOME/.config/safe}"
-DATA_BASE="${SAFE_DATA_DIR:-$HOME/.local/share/safe}"
-COMPLETION_DIR="${SAFE_ZSH_COMPLETION_DIR:-$HOME/.local/share/zsh/site-functions}"
-ZSHRC="${SAFE_ZSHRC:-$HOME/.zshrc}"
-LEGACY_SAFE_RUN_CONFIG_DIR="${SAFE_RUN_CONFIG_DIR:-$HOME/.config/safe-run}"
-LEGACY_SAFE_AUDIT_CONFIG_DIR="${SAFE_AUDIT_CONFIG_DIR:-$HOME/.config/safe-audit}"
-LEGACY_SAFE_RUN_DATA_DIR="${SAFE_RUN_DATA_DIR:-$HOME/.local/share/safe-run}"
-LEGACY_SAFE_AUDIT_DATA_DIR="${SAFE_AUDIT_DATA_DIR:-$HOME/.local/share/safe-audit}"
+ARG_HOME="" ARG_BIN="" ARG_CONFIG="" ARG_DATA="" ARG_COMPLETIONS="" ARG_ZSHRC="" ARG_CACHE=""
+ARG_SKILL_DIRS=()
+ARG_ARGS=("$@")
 
-# Every plain tool the uninstaller runs is a row of the tools list (share/tools.list beside this script, or the installed copy), checked with builtins BEFORE anything is removed:
-# a half-removed installation is worse than a refusal.
-_uninstall_list=""
-for _c in "${BASH_SOURCE[0]%/*}/share/tools.list" "$BIN_DIR/safe-tools.list"; do [[ -r "$_c" ]] && { _uninstall_list="$_c"; break; }; done
-if [[ -n "$_uninstall_list" ]]; then
-  _missing=""
-  while IFS=$'\t' read -r _t _class _pkg _pkgdeb _when _by _rep; do
-    [[ "$_class" == plain && "$_when" == start ]] || continue
-    [[ -x "/usr/bin/$_t" && ! -d "/usr/bin/$_t" ]] || [[ -x "/bin/$_t" && ! -d "/bin/$_t" ]] || _missing+=" $_t ($_pkg${_pkgdeb:+, Debian: $_pkgdeb});"
-  done < "$_uninstall_list"
-  [[ -z "$_missing" ]] || { printf 'uninstall: missing system tools (safe looks for them only in /usr/bin and /bin):%s install the packages, then rerun; nothing was removed\n' "$_missing" >&2; exit 1; }
-  unset _missing _t _class _pkg _pkgdeb _when _by _rep
-fi
-unset _uninstall_list _c
 REMOVE_CONFIG=0
 REMOVE_SOURCE=0
 
+# BEGIN roots-layout (the same text in install.sh and uninstall.sh; tests/contract/drift.sh holds the two copies identical)
+# The layout this run works on (ticket 1682, B2): the roots come from ARGUMENTS and from the passwd home of the user running this script, never from the environment. A caller's HOME
+# that is not that passwd home is refused unless --home-dir names the home; a root variable that is set and EQUALS what is chosen has no effect (the release updater of older releases
+# passes them), one that differs is refused. The record `safe-roots` beside the dispatcher is what the programs read.
+ROOT_KEYS=(home config data bin completions cache zshrc)
+safe_installer_passwd_home() { getent passwd "$(id -u)" | cut -d: -f6; }
+roots_refuse() { err "$*"; exit 100; }
+roots_abs() { # $1 option name, $2 value -> the value without trailing slashes, or a refusal
+  local v="$2"
+  [[ "$v" == /* && "$v" != *[[:cntrl:]]* ]] || roots_refuse "refused: $1 needs an absolute path without control characters, got '$2'"
+  while [[ "$v" == */ && "$v" != / ]]; do v="${v%/}"; done
+  printf '%s' "$v"
+}
+roots_same() { [[ "$(realpath -m -- "$1")" == "$(realpath -m -- "$2")" ]]; }
+# Parse a record into REC_<key>; returns 1 for anything that is not a whole, absolute, schema-1 record (the installer is the way out of a broken one).
+roots_parse_record() {
+  local file="$1" line key val first=1 k seen=" "
+  for k in "${ROOT_KEYS[@]}"; do printf -v "REC_$k" '%s' ""; done
+  [[ -f "$file" && ! -L "$file" && -r "$file" ]] || return 1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" || "$line" == '#'* ]] && continue
+    [[ "$line" == *=* ]] || return 1
+    key="${line%%=*}"; val="${line#*=}"
+    if (( first )); then first=0; [[ "$key" == schema && "$val" == 1 ]] || return 1; continue; fi
+    [[ " ${ROOT_KEYS[*]} " == *" $key "* && "$val" == /* && "$seen" != *" $key "* ]] || return 1
+    seen+="$key "; printf -v "REC_$key" '%s' "$val"
+  done < "$file"
+  for k in "${ROOT_KEYS[@]}"; do [[ "$seen" == *" $k "* ]] || return 1; done
+}
+roots_operator_terminal() { [[ -t 0 && -z "${CODEX_THREAD_ID:-}" && -z "${CODEX_CI:-}" && -z "${CLAUDECODE:-}" && -z "${OPENCODE:-}" ]]; }
+# $1 what differs (one line). At an operator terminal: a typed confirmation that names the old and the new roots; anywhere else: 102.
+roots_confirm() {
+  local old="$1" new="$2" reply=""
+  if ! roots_operator_terminal || [[ ! -r /dev/tty ]]; then
+    err "refused: the roots differ from this installation's ($old -> $new); nothing was moved. Re-run at your terminal to confirm the change"
+    exit 102
+  fi
+  printf '%s\n  old: %s\n  new: %s\nNothing is moved or copied: the stores stay where they are. Type "change roots" to proceed: ' \
+    "safe: the roots of this installation would change" "$old" "$new" >/dev/tty
+  IFS= read -r reply </dev/tty || reply=""
+  [[ "$reply" == "change roots" ]] || { err "refused: not confirmed; nothing was changed"; exit 102; }
+}
+roots_describe() { local k out="" v; for k in "${ROOT_KEYS[@]}"; do v="ROOT_$k"; out+="${out:+ }$k=${!v}"; done; printf '%s' "$out"; }
+# roots_define <install|uninstall>: reads ARG_HOME ARG_BIN ARG_CONFIG ARG_DATA ARG_COMPLETIONS ARG_ZSHRC ARG_CACHE (empty when not given), sets ROOT_<key>.
+roots_define() {
+  local mode="$1" k v w name want pair existing_bin differs="" dfl_home
+  PW_HOME="$(safe_installer_passwd_home)"
+  [[ "$PW_HOME" == /* ]] || roots_refuse "refused: the passwd home of this user cannot be read"
+  if [[ -z "$ARG_HOME" && -n "${HOME-}" ]] && ! roots_same "$HOME" "$PW_HOME"; then
+    roots_refuse "refused: HOME is $HOME, not the passwd home $PW_HOME, and --home-dir names no home: HOME decides nothing here; give --home-dir (and the other roots) as arguments"
+  fi
+  ROOT_home="${ARG_HOME:-$PW_HOME}"
+  existing_bin="${ARG_BIN:-$ROOT_home/.local/bin}"
+  if [[ "$mode" == uninstall ]] && roots_parse_record "$existing_bin/safe-roots"; then
+    ROOT_config="${ARG_CONFIG:-$REC_config}"; ROOT_data="${ARG_DATA:-$REC_data}"; ROOT_completions="${ARG_COMPLETIONS:-$REC_completions}"
+    ROOT_cache="${ARG_CACHE:-$REC_cache}"; ROOT_zshrc="${ARG_ZSHRC:-$REC_zshrc}"; ROOT_home="${ARG_HOME:-$REC_home}"
+  else
+    ROOT_config="${ARG_CONFIG:-$ROOT_home/.config/safe}"; ROOT_data="${ARG_DATA:-$ROOT_home/.local/share/safe}"
+    ROOT_completions="${ARG_COMPLETIONS:-$ROOT_home/.local/share/zsh/site-functions}"; ROOT_cache="${ARG_CACHE:-$ROOT_home/.cache/safe}"; ROOT_zshrc="${ARG_ZSHRC:-$ROOT_home/.zshrc}"
+  fi
+  ROOT_bin="$existing_bin"
+  for pair in "SAFE_BIN_DIR:$ROOT_bin" "SAFE_CONFIG_DIR:$ROOT_config" "SAFE_DATA_DIR:$ROOT_data" "SAFE_RUN_CONFIG_DIR:$ROOT_config/run" "SAFE_RUN_DATA_DIR:$ROOT_data/run" \
+              "SAFE_AUDIT_CONFIG_DIR:$ROOT_config/audit" "SAFE_AUDIT_DATA_DIR:$ROOT_data/audit" "SAFE_ZSH_COMPLETION_DIR:$ROOT_completions" "SAFE_ZSHRC:$ROOT_zshrc"; do
+    name="${pair%%:*}"; want="${pair#*:}"; v="${!name-}"
+    [[ -n "$v" ]] || continue
+    roots_same "$v" "$want" || roots_refuse "refused: $name=$v is set and differs from the root chosen here ($want); the environment names no root: give --bin-dir, --config-dir, --data-dir, --completions-dir, --zshrc, --home-dir as arguments, or unset $name"
+  done
+  # An installation that is there already: its record, or a dispatcher with no record (an installation of an earlier release). The roots may only change at an operator terminal.
+  if roots_parse_record "$ROOT_bin/safe-roots"; then
+    for k in "${ROOT_KEYS[@]}"; do v="ROOT_$k"; w="REC_$k"; roots_same "${!v}" "${!w}" || differs+="$k "; done
+    [[ -z "$differs" ]] || { local old="" k2; for k2 in "${ROOT_KEYS[@]}"; do w="REC_$k2"; old+="${old:+ }$k2=${!w}"; done; roots_confirm "$old" "$(roots_describe)"; }
+  elif [[ -e "$ROOT_bin/safe" || -L "$ROOT_bin/safe" ]]; then
+    dfl_home="$PW_HOME"
+    for k in home config data completions cache zshrc; do
+      case "$k" in
+        home) want="$dfl_home" ;; config) want="$dfl_home/.config/safe" ;; data) want="$dfl_home/.local/share/safe" ;;
+        completions) want="$dfl_home/.local/share/zsh/site-functions" ;; cache) want="$dfl_home/.cache/safe" ;; zshrc) want="$dfl_home/.zshrc" ;;
+      esac
+      v="ROOT_$k"; roots_same "${!v}" "$want" || differs+="$k "
+    done
+    roots_same "$ROOT_bin" "$PW_HOME/.local/bin" || differs+="bin "
+    [[ -z "$differs" ]] || roots_confirm "the defaults of the passwd home $PW_HOME (a dispatcher with no record is installed in $ROOT_bin)" "$(roots_describe)"
+  fi
+}
+roots_record_text() { local k v; printf 'schema=1\n'; for k in "${ROOT_KEYS[@]}"; do v="ROOT_$k"; printf '%s=%s\n' "$k" "${!v}"; done; }
+# END roots-layout
+
 info() { printf '\033[36muninstall:\033[0m %s\n' "$*" >&2; }
 warn() { printf '\033[33muninstall:\033[0m %s\n' "$*" >&2; }
+err() { printf '\033[31muninstall:\033[0m %s\n' "$*" >&2; }
 
 usage() {
   cat <<'EOF'
-usage: ./uninstall.sh [--all|--purge]
+usage: ./uninstall.sh [--all|--purge] [--home-dir D] [--bin-dir D] [--config-dir D] [--data-dir D] [--completions-dir D] [--zshrc F] [--cache-dir D] [--agent-skill-dir D]...
 
-Default removes binaries and completions, preserving config and data.
+Default removes binaries and completions, preserving config and data. The roots are read from the record `safe-roots` beside the dispatcher
+(or the passwd home's defaults); another layout is given as arguments, never by environment variables or HOME.
 EOF
 }
 
@@ -89,6 +158,20 @@ while [[ $# -gt 0 ]]; do
       REMOVE_CONFIG=1
       REMOVE_SOURCE=1
       ;;
+    --home-dir|--bin-dir|--config-dir|--data-dir|--completions-dir|--zshrc|--cache-dir|--agent-skill-dir)
+      [[ $# -ge 2 ]] || { usage >&2; exit 2; }
+      case "$1" in
+        --home-dir) ARG_HOME="$(roots_abs "$1" "$2")" ;;
+        --bin-dir) ARG_BIN="$(roots_abs "$1" "$2")" ;;
+        --config-dir) ARG_CONFIG="$(roots_abs "$1" "$2")" ;;
+        --data-dir) ARG_DATA="$(roots_abs "$1" "$2")" ;;
+        --completions-dir) ARG_COMPLETIONS="$(roots_abs "$1" "$2")" ;;
+        --zshrc) ARG_ZSHRC="$(roots_abs "$1" "$2")" ;;
+        --cache-dir) ARG_CACHE="$(roots_abs "$1" "$2")" ;;
+        --agent-skill-dir) ARG_SKILL_DIRS+=("$(roots_abs "$1" "$2")") ;;
+      esac
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -100,6 +183,32 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+# What is removed is what the record names (or the arguments), never what the environment or HOME names; the same rules as install.sh (the roots, the refusals, the confirmation).
+roots_define uninstall
+BIN_DIR="$ROOT_bin"
+CONFIG_BASE="$ROOT_config"
+DATA_BASE="$ROOT_data"
+COMPLETION_DIR="$ROOT_completions"
+ZSHRC="$ROOT_zshrc"
+LEGACY_SAFE_RUN_CONFIG_DIR="$ROOT_home/.config/safe-run"
+LEGACY_SAFE_AUDIT_CONFIG_DIR="$ROOT_home/.config/safe-audit"
+LEGACY_SAFE_RUN_DATA_DIR="$ROOT_home/.local/share/safe-run"
+LEGACY_SAFE_AUDIT_DATA_DIR="$ROOT_home/.local/share/safe-audit"
+# Every plain tool the uninstaller runs is a row of the tools list (share/tools.list beside this script, or the installed copy), checked with builtins BEFORE anything is removed:
+# a half-removed installation is worse than a refusal.
+_uninstall_list=""
+for _c in "${BASH_SOURCE[0]%/*}/share/tools.list" "$BIN_DIR/safe-tools.list"; do [[ -r "$_c" ]] && { _uninstall_list="$_c"; break; }; done
+if [[ -n "$_uninstall_list" ]]; then
+  _missing=""
+  while IFS=$'\t' read -r _t _class _pkg _pkgdeb _when _by _rep; do
+    [[ "$_class" == plain && "$_when" == start ]] || continue
+    [[ -x "/usr/bin/$_t" && ! -d "/usr/bin/$_t" ]] || [[ -x "/bin/$_t" && ! -d "/bin/$_t" ]] || _missing+=" $_t ($_pkg${_pkgdeb:+, Debian: $_pkgdeb});"
+  done < "$_uninstall_list"
+  [[ -z "$_missing" ]] || { printf 'uninstall: missing system tools (safe looks for them only in /usr/bin and /bin):%s install the packages, then rerun; nothing was removed\n' "$_missing" >&2; exit 1; }
+  unset _missing _t _class _pkg _pkgdeb _when _by _rep
+fi
+unset _uninstall_list _c
 
 if [[ -x "$BIN_DIR/safe-run" ]]; then
   if ! "$BIN_DIR/safe-run" unlink >/dev/null 2>&1; then
@@ -188,7 +297,7 @@ resolve_real_mise() {
 # is removed, because identifying the shims bound to it needs it on disk.
 restore_mise_shims() {
   local wrapper="$BIN_DIR/mise"
-  local shims_dir="${MISE_DATA_DIR:-$HOME/.local/share/mise}/shims"
+  local shims_dir="${MISE_DATA_DIR:-$ROOT_home/.local/share/mise}/shims"
   local shim real_mise="" repointed=0 foreign=0
   local -a bound=()
 
@@ -250,8 +359,8 @@ rm -f "$CONFIG_BASE/agent-contract.json" "$BIN_DIR/safe-agent-contract.json" "$B
 rm -f "$CONFIG_BASE/scanner.mjs" "$BIN_DIR/safe-scanner.mjs"
 # Agent skills: the installed copies, and only the harness links that point
 # at them (a skill directory or link safe did not create is left alone).
-skill_dirs=("$HOME/.claude/skills" "$HOME/.codex/skills")
-[[ -z "${SAFE_AGENT_SKILL_DIRS:-}" ]] || IFS=':' read -r -a skill_dirs <<<"$SAFE_AGENT_SKILL_DIRS"
+skill_dirs=("$ROOT_home/.claude/skills" "$ROOT_home/.codex/skills")
+(( ${#ARG_SKILL_DIRS[@]} == 0 )) || skill_dirs=("${ARG_SKILL_DIRS[@]}")
 for skill_dir in "${skill_dirs[@]}"; do
   for link in "$skill_dir"/*; do
     if [[ -L "$link" && "$(readlink -- "$link")" == "$DATA_BASE/skills/"* ]]; then
@@ -269,6 +378,8 @@ fi
 
 if [[ -f "$ZSHRC" ]]; then
   strip_zshrc_line "$ZSHRC" 'source "$HOME/.config/safe/install-wrappers.zsh"'
+  strip_zshrc_line "$ZSHRC" "source \"$CONFIG_BASE/install-wrappers.zsh\""
+  strip_zshrc_line "$ZSHRC" "fpath=(\"$COMPLETION_DIR\" \$fpath)"
   strip_zshrc_line "$ZSHRC" 'source ~/.config/safe/install-wrappers.zsh'
   strip_zshrc_line "$ZSHRC" 'fpath=("$HOME/.local/share/zsh/site-functions" $fpath)'
   strip_zshrc_line "$ZSHRC" 'source "$HOME/.config/safe-run/install-wrappers.zsh"'
@@ -284,10 +395,14 @@ if (( REMOVE_CONFIG )); then
     "$LEGACY_SAFE_RUN_CONFIG_DIR" \
     "$LEGACY_SAFE_AUDIT_CONFIG_DIR" \
     "$LEGACY_SAFE_RUN_DATA_DIR" \
-    "$LEGACY_SAFE_AUDIT_DATA_DIR"
+    "$LEGACY_SAFE_AUDIT_DATA_DIR" \
+    "$ROOT_cache"
   info "removed config and data"
 fi
 
 if (( REMOVE_SOURCE )) && [[ -f "$ZSHRC" ]]; then
   info "removed source/fpath lines from $ZSHRC"
 fi
+
+# The record goes last: until here a dispatcher that reads it finds it (ticket 1682, B2).
+rm -f -- "$BIN_DIR/safe-roots"

@@ -415,6 +415,14 @@ case_roots_reader_is_identical_in_the_three_programs() {
   fi
 }
 
+case_roots_layout_is_identical_in_installer_and_uninstaller() {
+  # The installer and the uninstaller choose the roots by the same rules (ticket 1682, B2): one block of text, two copies.
+  local a b
+  a="$(sed -n '/^# BEGIN roots-layout/,/^# END roots-layout/p' "$ROOT/install.sh")"
+  b="$(sed -n '/^# BEGIN roots-layout/,/^# END roots-layout/p' "$ROOT/uninstall.sh")"
+  if [[ -n "$a" && "$a" == "$b" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (the roots-layout block differs between install.sh and uninstall.sh)"; fi
+}
+
 # The npm option snapshot (the front door's tables) is internally consistent, and the reading built on it
 # behaves as nopt does on the facts the front door exists for. The live oracle (tests/live/npm_option_oracle.sh)
 # compares the snapshot and the reading with the npm the gate delegates to; this is the hermetic half.
@@ -707,6 +715,7 @@ case_npm_literal_sites_consult_the_classifier
 case_infra_cause_sets_match_between_gates
 case_operator_terminal_helpers_match_between_gates
 case_roots_reader_is_identical_in_the_three_programs
+case_roots_layout_is_identical_in_installer_and_uninstaller
 case_npm_option_snapshot_is_consistent_and_reads_like_nopt
 case_lane_structure_lint_is_clean
 case_lane_structure_lint_rejects_the_known_mutations

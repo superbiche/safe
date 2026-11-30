@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# The installer and the uninstaller and the roots (ticket 1682, B2). Nothing here runs the installer over a real home: every run is either the unmodified installer
+# asked only to print the record it would write (--print-record writes nothing), or a COPY this suite owns whose ONE passwd-home lookup answers a scratch directory
+# (safe_test_installer_copy checks the edit). The cases hold: the record is written from the passwd home's own string and from arguments; HOME decides nothing and a HOME that
+# is not the passwd home is refused unless --home-dir names the home; a root variable equal to what is chosen has no effect and one that differs is refused with the
+# variable, both values and the arguments; changing the roots of an installation that is there (a record, or a dispatcher with no record) needs a typed confirmation at an
+# operator terminal and is 102 anywhere else; the record is written before the programs and removed last; generated files carry absolute paths; the units keep %h only for the
+# default roots; the service manager is never called for a home that is not the passwd home; the uninstaller removes what the record names.
+set -euo pipefail
+
+# SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
+# shellcheck source=tests/lib/test-isolation.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
+safe_test_setup_isolation || exit 1
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=tests/lib/safe-core.sh
+. "$ROOT/tests/lib/safe-core.sh"
+
+PASS_COUNT=0; FAIL_COUNT=0
+pass() { printf 'ok - %s\n' "$*"; PASS_COUNT=$((PASS_COUNT + 1)); }
+fail() { printf 'not ok - %s\n' "$*" >&2; FAIL_COUNT=$((FAIL_COUNT + 1)); }
+finish() { printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; [[ "$FAIL_COUNT" -eq 0 ]]; }
+
+W="$SAFE_TEST_ROOT/roots-install"; mkdir -p "$W/tmp" "$W/caller-home"
+PWH="$W/passwd-home"; mkdir -p "$PWH"
+GO_DIR=""
+if GO_BIN="$(real_tool go 2>/dev/null)"; then GO_DIR="$(dirname "$GO_BIN")"; fi
+COPY="$W/copy"
+safe_test_installer_copy "$ROOT" "$COPY" "$PWH" || { fail "the installer copy could not be made"; finish; exit 1; }
+
+# env -i run of the copy: HOME is the (fake) passwd home unless a case says otherwise; the Go toolchain is the only thing the caller's PATH lends it.
+run_copy() { # <script> args... -> out in $W/out, rc in $RC
+  local script="$1"; shift
+  RC=0
+  ( cd "$W" && env -i HOME="${CASE_HOME:-$PWH}" PATH="${GO_DIR:+$GO_DIR:}/usr/bin:/bin" GOCACHE="$W/gocache" TMPDIR="$W/tmp" ${CASE_ENV:-} \
+      bash "$COPY/$script" "$@" ) >"$W/out" 2>&1 || RC=$?
+}
+last_line() { tail -n 1 "$W/out" | sed 's/\x1b\[[0-9;]*m//g'; }
+digest() { ( cd "$1" 2>/dev/null && find . -type f -o -type l | LC_ALL=C sort | xargs -r -d '\n' sha256sum 2>/dev/null | sha256sum ); }
+
+# --- the real lookup, on the unmodified installer: it prints, it writes nothing ---------------------------------------------------------------
+real_home="$(getent passwd "$(id -u)" | cut -d: -f6)"
+before="$(digest "$W/tmp")"
+out="$(cd "$W/tmp" && env -i PATH=/usr/bin:/bin bash "$ROOT/install.sh" --print-record 2>&1)" && rc=0 || rc=$?
+if [[ "$rc" == 0 && "$out" == *$'\n'"home=$real_home"$'\n'* && "$out" == *$'\n'"config=$real_home/.config/safe"$'\n'* && "$out" == *$'\n'"bin=$real_home/.local/bin"$'\n'* \
+      && "$(digest "$W/tmp")" == "$before" && "$(grep -c '=' <<<"$out")" == 8 ]]; then
+  pass "the unmodified installer's own passwd lookup gives the passwd home's defaults (--print-record, nothing written)"
+else fail "unmodified --print-record: rc=$rc out=$out"; fi
+out="$(cd "$W/tmp" && env -i HOME="$W/home-other" PATH=/usr/bin:/bin bash "$ROOT/install.sh" --print-record 2>&1)" && rc=0 || rc=$?
+if [[ "$rc" == 100 && "$out" == *"HOME is $W/home-other, not the passwd home $real_home"* && "$out" == *"--home-dir"* && ! -e "$W/home-other" ]]; then
+  pass "the unmodified installer refuses a HOME that is not the passwd home and names --home-dir"
+else fail "unmodified installer with another HOME: rc=$rc out=$out"; fi
+out="$(cd "$W/tmp" && env -i HOME="$W/home-other" PATH=/usr/bin:/bin bash "$ROOT/install.sh" --bin-dir "$W/home-other/bin" --print-record 2>&1)" && rc=0 || rc=$?
+[[ "$rc" == 100 ]] && pass "another root as an argument does not lift the HOME refusal (only --home-dir does)" || fail "--bin-dir lifted the HOME refusal: rc=$rc"
+out="$(cd "$W/tmp" && env -i HOME="$W/home-other" PATH=/usr/bin:/bin bash "$ROOT/install.sh" --home-dir "$W/home-other" --print-record 2>&1)" && rc=0 || rc=$?
+if [[ "$rc" == 0 && "$out" == *$'\n'"home=$W/home-other"$'\n'* && "$out" == *$'\n'"data=$W/home-other/.local/share/safe"$'\n'* && ! -e "$W/home-other" ]]; then
+  pass "--home-dir names the home; every default derives from it; nothing is created"
+else fail "--home-dir: rc=$rc out=$out"; fi
+
+# --- the copy: HOME spelling, root variables ----------------------------------------------------------------------------------------------------
+ln -s "$PWH" "$W/home-alias"
+CASE_HOME="$W/home-alias" run_copy install.sh --print-record
+if [[ "$RC" == 0 ]] && grep -qx "home=$PWH" "$W/out"; then pass "a HOME that is another spelling of the passwd home is no refusal, and the record carries the passwd home's own string"
+else fail "HOME alias: rc=$RC $(cat "$W/out")"; fi
+declare -A WANT=( [SAFE_BIN_DIR]="$PWH/.local/bin" [SAFE_CONFIG_DIR]="$PWH/.config/safe" [SAFE_DATA_DIR]="$PWH/.local/share/safe" [SAFE_RUN_CONFIG_DIR]="$PWH/.config/safe/run"
+                  [SAFE_RUN_DATA_DIR]="$PWH/.local/share/safe/run" [SAFE_AUDIT_CONFIG_DIR]="$PWH/.config/safe/audit" [SAFE_AUDIT_DATA_DIR]="$PWH/.local/share/safe/audit"
+                  [SAFE_ZSH_COMPLETION_DIR]="$PWH/.local/share/zsh/site-functions" [SAFE_ZSHRC]="$PWH/.zshrc" )
+ok_equal=1; ok_differ=1
+for v in "${!WANT[@]}"; do
+  CASE_ENV="$v=${WANT[$v]}/" run_copy install.sh --print-record
+  [[ "$RC" == 0 ]] || { ok_equal=0; echo "equal $v: rc=$RC $(cat "$W/out")" >&2; }
+  CASE_ENV="$v=$W/elsewhere" run_copy install.sh --print-record
+  if [[ "$RC" != 100 || "$(last_line)" != *"$v=$W/elsewhere is set and differs from the root chosen here (${WANT[$v]})"* || "$(last_line)" != *"--bin-dir"* ]]; then ok_differ=0; echo "differ $v: rc=$RC $(cat "$W/out")" >&2; fi
+done
+(( ok_equal )) && pass "each of the nine root variables, set and equal to what is chosen, has no effect and stops nothing" || fail "an equal root variable stopped the installer"
+(( ok_differ )) && pass "each of the nine root variables, set and different, is refused on one line naming the variable, both values and the arguments" || fail "a differing root variable was not refused as specified"
+CASE_ENV="XDG_CONFIG_HOME=$W/xdg SAFE_AGENT_SKILL_DIRS=$W/skills" run_copy install.sh --print-record
+[[ "$RC" == 0 ]] && ! grep -q "$W/xdg" "$W/out" && pass "XDG_CONFIG_HOME and SAFE_AGENT_SKILL_DIRS decide nothing (the installer ignores them)" || fail "XDG/skills variables were read"
+run_copy install.sh --bin-dir relative/bin --print-record
+[[ "$RC" == 100 ]] && pass "a relative root argument is refused" || fail "a relative root was accepted: rc=$RC"
+
+# --- changing the roots of an installation that is there ------------------------------------------------------------------------------------------
+NB="$W/inst-a/bin"; mkdir -p "$NB"
+printf 'schema=1\nhome=%s\nconfig=%s/cfg\ndata=%s/dat\nbin=%s\ncompletions=%s/comp\ncache=%s/cache\nzshrc=%s/zshrc\n' "$W/inst-a" "$W/inst-a" "$W/inst-a" "$NB" "$W/inst-a" "$W/inst-a" "$W/inst-a" > "$NB/safe-roots"
+ARGS_A=(--home-dir "$W/inst-a" --bin-dir "$NB" --config-dir "$W/inst-a/cfg" --data-dir "$W/inst-a/dat" --completions-dir "$W/inst-a/comp" --cache-dir "$W/inst-a/cache" --zshrc "$W/inst-a/zshrc")
+d0="$(digest "$W/inst-a")"
+run_copy install.sh "${ARGS_A[@]}" --print-record
+[[ "$RC" == 0 ]] && pass "the same roots as the existing record: no prompt" || fail "same roots refused: $(cat "$W/out")"
+run_copy install.sh --home-dir "$W/inst-a" --bin-dir "$NB" --print-record
+if [[ "$RC" == 102 && "$(last_line)" == *"the roots differ from this installation's"* && "$(digest "$W/inst-a")" == "$d0" ]]; then pass "roots that differ from an existing record: 102 without a terminal, nothing moved"
+else fail "differing roots without a terminal: rc=$RC $(cat "$W/out")"; fi
+# a terminal: the typed confirmation names the old and the new roots
+pty_run() { # <typed answer> <marker-or-empty> <script args...>: runs the copy under a pseudo-terminal; prints "<rc> <asked>" then the screen
+  export ANSWER="$1" MARKER="$2" COPY W GO_DIR HOMEV="${CASE_HOME:-$PWH}"; shift 2
+  ARGV="$*" python3 -I - <<'PY'
+import os, pty, select, signal, sys, time
+env = {'HOME': os.environ['HOMEV'], 'PATH': (os.environ['GO_DIR'] + ':' if os.environ['GO_DIR'] else '') + '/usr/bin:/bin', 'GOCACHE': os.environ['W'] + '/gocache', 'TMPDIR': os.environ['W'] + '/tmp'}
+if os.environ['MARKER']:
+    env[os.environ['MARKER']] = 'fixture-agent'
+args = os.environ['ARGV'].split('\x1f') if '\x1f' in os.environ['ARGV'] else os.environ['ARGV'].split()
+pid, fd = pty.fork()
+if pid == 0:
+    os.chdir(os.environ['W'])
+    os.execve('/usr/bin/bash', ['bash', os.environ['COPY'] + '/install.sh'] + args, env)
+buf = b''; asked = 0; deadline = time.monotonic() + 60
+while time.monotonic() < deadline:
+    if not select.select([fd], [], [], 0.1)[0]:
+        continue
+    try:
+        chunk = os.read(fd, 65536)
+    except OSError:
+        break
+    if not chunk:
+        break
+    buf += chunk
+    if b'to proceed:' in buf and not asked:
+        os.write(fd, os.environ['ANSWER'].encode() + b'\n'); asked = 1
+else:
+    os.kill(pid, signal.SIGKILL); sys.stderr.write('timed out: %r\n' % buf); sys.exit(1)
+_, rc = os.waitpid(pid, 0)
+sys.stdout.write('%d %d\n' % (os.waitstatus_to_exitcode(rc), asked))
+sys.stdout.write(buf.decode(errors='replace'))
+PY
+}
+run_pty() { local answer="$1" marker="$2"; shift 2; pty_run "$answer" "$marker" "$@" > "$W/pty.out" 2>&1 || true; }
+run_pty "change roots" "" --home-dir "$W/inst-a" --bin-dir "$NB" --print-record
+if [[ "$(head -n1 "$W/pty.out")" == "0 1" ]] && grep -q "old: .*config=$W/inst-a/cfg" "$W/pty.out" && grep -q "new: .*config=$W/inst-a/.config/safe" "$W/pty.out" && grep -q 'config=' "$W/pty.out"; then
+  pass "at an operator terminal the typed confirmation names the old and the new roots, and the typed phrase proceeds"
+else fail "typed confirmation: $(cat "$W/pty.out")"; fi
+run_pty "yes" "" --home-dir "$W/inst-a" --bin-dir "$NB" --print-record
+[[ "$(head -n1 "$W/pty.out")" == "102 1" ]] && pass "any other typed answer is 102 and nothing changes" || fail "a wrong answer proceeded: $(cat "$W/pty.out")"
+run_pty "change roots" CLAUDECODE --home-dir "$W/inst-a" --bin-dir "$NB" --print-record
+[[ "$(head -n1 "$W/pty.out")" == "102 0" ]] && pass "an agent session holding a terminal is never the operator: 102, no prompt" || fail "an agent marker was answered: $(cat "$W/pty.out")"
+[[ "$(digest "$W/inst-a")" == "$d0" ]] || fail "a refused change moved something"
+# a dispatcher with no record (an installation of an earlier release): arguments that are not the passwd home's defaults need the terminal
+OB="$W/inst-old/bin"; mkdir -p "$OB"; printf '#!/usr/bin/bash -p\n' > "$OB/safe"
+run_copy install.sh --home-dir "$W/inst-old" --bin-dir "$OB" --print-record
+if [[ "$RC" == 102 && "$(last_line)" == *"a dispatcher with no record is installed in $OB"* ]]; then pass "a dispatcher with no record and roots that are not the passwd home's defaults: 102"
+else fail "dispatcher without record: rc=$RC $(cat "$W/out")"; fi
+mkdir -p "$PWH/.local/bin"; printf '#!/usr/bin/bash -p\n' > "$PWH/.local/bin/safe"
+run_copy install.sh --print-record
+[[ "$RC" == 0 ]] && pass "the passwd home's defaults over a dispatcher with no record: no prompt (the upgrade of every installed machine)" || fail "defaults over an old dispatcher refused: $(cat "$W/out")"
+rm -rf "$PWH/.local"
+run_copy install.sh --home-dir "$W/inst-fresh" --bin-dir "$W/inst-fresh/bin" --print-record
+[[ "$RC" == 0 ]] && pass "a fresh install into an empty bin directory with arguments stays unattended" || fail "fresh install with arguments refused: $(cat "$W/out")"
+
+if [[ -z "$GO_DIR" ]]; then printf 'SKIP: no real Go toolchain: the installer cannot build safe-core, the install cases are not run\n'; finish; exit; fi
+
+# --- a real install into a layout of arguments -----------------------------------------------------------------------------------------------------
+L="$W/layout"; LB="$L/bin"
+ARGS_L=(--home-dir "$L/home" --bin-dir "$LB" --config-dir "$L/cfg" --data-dir "$L/dat" --completions-dir "$L/comp" --cache-dir "$L/cache" --zshrc "$L/zshrc")
+# hooks in a COPY: where is the record while the installer writes the programs?
+HOOK="$W/hook"; rm -rf "$HOOK"; cp -a "$COPY" "$HOOK"; : > "$W/hook.log"
+python3 -I - "$HOOK/install.sh" "$W/hook.log" <<'PY'
+import sys
+p, log = sys.argv[1:3]
+s = open(p).read()
+probe = 'printf "%%s:%%s\\n" "%s" "$([[ -f "$BIN_DIR/safe-roots" ]] && echo record || echo none)" >> ' + "'" + log + "'\n"
+for mark, name in (('install -m 0644 "$REPO_DIR/lib/gate-lib.sh" "$GATE_LIB_TARGET"\n', 'before-library'),
+                   ('install_program "$REPO_DIR/bin/safe-run" "$BIN_DIR/safe-run"\n', 'before-run'),
+                   ('install_program "$REPO_DIR/bin/safe" "$BIN_DIR/safe"\n', 'before-dispatcher')):
+    assert s.count(mark) == 1, mark
+    s = s.replace(mark, probe % name + mark)
+open(p, 'w').write(s)
+PY
+RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" GOCACHE="$W/gocache" TMPDIR="$W/tmp" bash "$HOOK/install.sh" "${ARGS_L[@]}" --all ) >"$W/out" 2>&1 || RC=$?
+if [[ "$RC" == 0 ]] && grep -qx 'before-library:record' "$W/hook.log" && grep -qx 'before-run:record' "$W/hook.log" && grep -qx 'before-dispatcher:record' "$W/hook.log"; then
+  pass "the record is written before the library and the programs (a dispatcher that reads records never finds none during an install)"
+else fail "record order: rc=$RC log=$(cat "$W/hook.log") $(tail -n 3 "$W/out")"; fi
+want="schema=1
+home=$L/home
+config=$L/cfg
+data=$L/dat
+bin=$LB
+completions=$L/comp
+cache=$L/cache
+zshrc=$L/zshrc"
+[[ "$(cat "$LB/safe-roots")" == "$want" && "$(stat -c %a "$LB/safe-roots")" == 644 ]] && pass "the record names exactly the roots given as arguments" || fail "record text: $(cat "$LB/safe-roots")"
+[[ -d "$L/cfg/run" && -d "$L/dat/run" && ! -e "$PWH/.config" && ! -e "$PWH/.local" ]] && pass "stores are seeded under the given roots and nothing is written under the passwd home" || fail "install leaked into the passwd home or missed the roots: $(find "$PWH" -maxdepth 3 2>&1 | head -6 | tr "\n" " ") run=$(ls -d "$L"/cfg/run "$L"/dat/run 2>&1 | tr "\n" " ")"
+# generated files carry absolute paths and no selector
+if grep -qx "  local bin_dir='$LB'" "$L/cfg/install-wrappers.zsh" && grep -qF "local machines_file='$L/cfg/audit/machines.json'" "$L/comp/_safe" \
+   && ! grep -q 'SAFE_BIN_DIR\|SAFE_CONFIG_DIR\|\$HOME' "$L/cfg/install-wrappers.zsh" "$L/comp/_safe"; then
+  pass "the zsh stub and the completion carry the absolute roots the installer wrote, and read no selector or HOME"
+else fail "generated files: $(grep -n 'bin_dir=\|machines_file=' "$L/cfg/install-wrappers.zsh" "$L/comp/_safe")"; fi
+RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" GOCACHE="$W/gocache" TMPDIR="$W/tmp" bash "$COPY/install.sh" "${ARGS_L[@]}" --wrappers ) >"$W/out" 2>&1 || RC=$?
+if [[ "$RC" == 0 ]] && grep -qx "source \"$L/cfg/install-wrappers.zsh\"" "$L/zshrc" && grep -qx "fpath=(\"$L/comp\" \$fpath)" "$L/zshrc"; then
+  pass "the two lines of the operator's .zshrc carry absolute paths for roots that are not the defaults"
+else fail "zshrc lines (rc=$RC): $(cat "$L/zshrc" 2>&1)"; fi
+# the default roots keep today's spelling (a file that may be shared between machines)
+D="$W/dflt"; mkdir -p "$D"
+RC=0; ( cd "$W" && env -i HOME="$D" PATH="$GO_DIR:/usr/bin:/bin" GOCACHE="$W/gocache" TMPDIR="$W/tmp" bash "$COPY/install.sh" --home-dir "$D" --wrappers ) >"$W/out" 2>&1 || RC=$?
+if [[ "$RC" == 0 ]] && grep -qxF 'source "$HOME/.config/safe/install-wrappers.zsh"' "$D/.zshrc" && grep -qxF 'fpath=("$HOME/.local/share/zsh/site-functions" $fpath)' "$D/.zshrc"; then
+  pass "the default roots keep today's two lines in .zshrc, byte for byte"
+else fail "default zshrc lines (rc=$RC): $(cat "$D/.zshrc" 2>&1)"; fi
+
+# --- the units, and the service manager ----------------------------------------------------------------------------------------------------------
+STUB="$W/stubbin"; mkdir -p "$STUB"; printf '#!/usr/bin/bash -p\nprintf "%%s\\n" "$*" >> %q\nexit 0\n' "$W/systemctl.log" > "$STUB/systemctl"; chmod +x "$STUB/systemctl"
+SC="$W/copy-systemctl"; cp -a "$COPY" "$SC"
+sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=$STUB:/usr/bin:/bin#" "$SC/install.sh"; grep -q "^SAFE_SYSTEM_PATH=$STUB:" "$SC/install.sh" || fail "the stub directory did not take"
+run_units() { # <home-dir> [more args]: install --review-timer with the stub systemctl
+  : > "$W/systemctl.log"; RC=0
+  ( cd "$W" && env -i HOME="$PWH" PATH="$GO_DIR:/usr/bin:/bin" GOCACHE="$W/gocache" TMPDIR="$W/tmp" bash "$SC/install.sh" --no-wrappers --review-timer "$@" ) >"$W/out" 2>&1 || RC=$?
+}
+U="$PWH/.config/systemd/user"
+run_units
+if [[ "$RC" == 0 ]] && grep -q '%h/.local/bin/safe-run' "$U/safe-host-allow-review.service" && grep -q 'enable --now safe-host-allow-review.timer' "$W/systemctl.log"; then
+  pass "the default roots: the unit keeps %h (the service manager's own home) and the timer is enabled"
+else fail "default units (rc=$RC): $(cat "$U/safe-host-allow-review.service" 2>&1) log: $(cat "$W/systemctl.log")"; fi
+rm -rf "$PWH/.config" "$PWH/.local"
+U2="$W/unit-home/.config/systemd/user"
+run_units --home-dir "$W/unit-home" --bin-dir "$W/unit-home/mybin"
+if [[ "$RC" == 0 && ! -s "$W/systemctl.log" ]] && grep -qF "ExecStart=$W/unit-home/mybin/safe-run" "$U2/safe-host-allow-review.service" && ! grep -q '%h' "$U2/safe-host-allow-review.service" && grep -q 'NOT enabled' "$W/out"; then
+  pass "a home that is not the passwd home: absolute paths in the unit, the service manager is never called, and the installer says the units were written and not enabled"
+else fail "relocated units (rc=$RC): $(cat "$U2/safe-host-allow-review.service" 2>&1) log: $(cat "$W/systemctl.log")"; fi
+
+# --- the uninstaller removes what the record names, and removes the record last -----------------------------------------------------------------------
+UN="$W/copy-uninstall"; cp -a "$COPY" "$UN"
+python3 -I - "$UN/uninstall.sh" "$W/un.log" <<'PY'
+import sys
+p, log = sys.argv[1:3]
+s = open(p).read()
+mark = 'rm -f -- "$BIN_DIR/safe-roots"\n'
+assert s.count(mark) == 1
+probe = 'printf "safe:%s config:%s\\n" "$([[ -e "$BIN_DIR/safe" ]] && echo present || echo gone)" "$([[ -e "$CONFIG_BASE" ]] && echo present || echo gone)" >> ' + "'" + log + "'\n"
+open(p, 'w').write(s.replace(mark, probe + mark))
+PY
+: > "$W/un.log"
+RC=0; ( cd "$W" && env -i HOME="$PWH" PATH="/usr/bin:/bin" bash "$UN/uninstall.sh" --bin-dir "$LB" --all ) >"$W/out" 2>&1 || RC=$?
+if [[ "$RC" == 0 && ! -e "$L/cfg" && ! -e "$L/dat" && ! -e "$LB/safe" && ! -e "$LB/safe-roots" && "$(cat "$W/un.log")" == "safe:gone config:gone" ]] && ! grep -q "$L/cfg/install-wrappers.zsh" "$L/zshrc"; then
+  pass "uninstall --bin-dir reads the record: it removes the config and data it names, strips the absolute zshrc lines, and removes the record last"
+else fail "uninstall (rc=$RC): $(cat "$W/out") log: $(cat "$W/un.log"); left: $(ls "$L" "$LB" 2>&1)"; fi
+RC=0; ( cd "$W" && env -i HOME="$W/home-other" PATH="/usr/bin:/bin" bash "$COPY/uninstall.sh" ) >"$W/out" 2>&1 || RC=$?
+[[ "$RC" == 100 ]] && pass "the uninstaller refuses a HOME that is not the passwd home, like the installer" || fail "uninstall with another HOME: rc=$RC"
+
+finish

@@ -4492,9 +4492,9 @@ case_composer_parser() {
 
 case_install_idempotent_no_wrappers() {
   prepare_case "install-idempotent-no-wrappers"
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --no-wrappers >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" --no-wrappers >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --no-wrappers >>"${OUT_FILE}" 2>>"${ERR_FILE}" || STATUS=$?
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" --no-wrappers >>"${OUT_FILE}" 2>>"${ERR_FILE}" || STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   assert_count 0 'source "$HOME/.config/safe/install-wrappers.zsh"' "${HOME_DIR}/.zshrc" "$FUNCNAME" || return
   assert_count 1 'fpath=("$HOME/.local/share/zsh/site-functions" $fpath)' "${HOME_DIR}/.zshrc" "$FUNCNAME" || return
@@ -4527,9 +4527,9 @@ case_install_idempotent_no_wrappers() {
 
 case_install_idempotent_with_completions() {
   prepare_case "install-idempotent-with-completions"
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >>"${OUT_FILE}" 2>>"${ERR_FILE}" || STATUS=$?
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >>"${OUT_FILE}" 2>>"${ERR_FILE}" || STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   assert_count 1 'source "$HOME/.config/safe/install-wrappers.zsh"' "${HOME_DIR}/.zshrc" "$FUNCNAME" || return
   assert_count 1 'fpath=("$HOME/.local/share/zsh/site-functions" $fpath)' "${HOME_DIR}/.zshrc" "$FUNCNAME" || return
@@ -4547,7 +4547,7 @@ case_install_agent_skills() {
   mkdir -p "${HOME_DIR}/.claude" "${HOME_DIR}/.codex/skills/safe"
   printf 'their own skill\n' > "${HOME_DIR}/.codex/skills/safe/SKILL.md"
   HOME="${HOME_DIR}" SAFE_DATA_DIR="${data}" SAFE_CONFIG_DIR="${HOME_DIR}/.config/safe" \
-    bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+    bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME default" || return
   cmp -s "${ROOT_DIR}/share/agent/skills/safe/SKILL.md" "${installed}/SKILL.md" || { fail "$FUNCNAME: skill not installed"; return; }
@@ -4555,7 +4555,7 @@ case_install_agent_skills() {
 
   printf 'dropped by a newer release\n' > "${installed}/stale.md"
   HOME="${HOME_DIR}" SAFE_DATA_DIR="${data}" SAFE_CONFIG_DIR="${HOME_DIR}/.config/safe" \
-    bash "${ROOT_DIR}/install.sh" --all --agent-skills >>"${OUT_FILE}" 2>>"${ERR_FILE}" || STATUS=$?
+    bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" --all --agent-skills >>"${OUT_FILE}" 2>>"${ERR_FILE}" || STATUS=$?
   assert_status 0 "$FUNCNAME --agent-skills" || return
   [[ ! -e "${installed}/stale.md" ]] || { fail "$FUNCNAME: a stale skill file survived the reinstall"; return; }
   [[ -L "${HOME_DIR}/.claude/skills/safe" && "$(readlink "${HOME_DIR}/.claude/skills/safe")" == "${installed}" ]] ||
@@ -4568,7 +4568,7 @@ case_install_agent_skills() {
     { fail "$FUNCNAME: release follow does not record --agent-skills"; return; }
 
   HOME="${HOME_DIR}" SAFE_DATA_DIR="${data}" SAFE_CONFIG_DIR="${HOME_DIR}/.config/safe" \
-    bash "${ROOT_DIR}/uninstall.sh" >>"${OUT_FILE}" 2>>"${ERR_FILE}" || STATUS=$?
+    bash "${ROOT_DIR}/uninstall.sh" --home-dir "${HOME_DIR}" >>"${OUT_FILE}" 2>>"${ERR_FILE}" || STATUS=$?
   assert_status 0 "$FUNCNAME uninstall" || return
   [[ ! -e "${HOME_DIR}/.claude/skills/safe" && ! -L "${HOME_DIR}/.claude/skills/safe" && ! -e "${installed}" ]] ||
     { fail "$FUNCNAME: uninstall left the skill or its link"; return; }
@@ -4584,7 +4584,7 @@ case_install_writes_gate_wrappers() {
   printf '#!/usr/bin/env bash\n# not ours\n' > "${HOME_DIR}/.local/bin/pnpm"
   chmod +x "${HOME_DIR}/.local/bin/pnpm"
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
 
@@ -4619,7 +4619,7 @@ case_uv_binary_is_displaced_and_gated() {
   printf '#!/usr/bin/env bash\n# the real uv\necho uv-real\n' > "${HOME_DIR}/.local/bin/uv"
   chmod +x "${HOME_DIR}/.local/bin/uv"
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
 
@@ -4642,7 +4642,7 @@ case_uv_displacement_refuses_to_clobber_an_existing_original() {
   printf '#!/usr/bin/env bash\n# an older displaced uv\n' > "${HOME_DIR}/.local/bin/uv.original"
   chmod +x "${HOME_DIR}/.local/bin/uv.original"
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
 
@@ -4687,7 +4687,7 @@ STUB
   for entry in "${ROOT_DIR}"/*; do [[ "${entry##*/}" == install.sh ]] || ln -s "${entry}" "${inst_copy}/${entry##*/}"; done
   sed "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${stubdir}:/usr/bin:/bin#" "${ROOT_DIR}/install.sh" > "${inst_copy}/install.sh"
   grep -q "^SAFE_SYSTEM_PATH=${stubdir}:" "${inst_copy}/install.sh" || { fail "$FUNCNAME: the installer copy did not take the stub directory"; return; }
-  PATH="${PATH}" HOME="${HOME_DIR}" bash "${inst_copy}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  PATH="${PATH}" HOME="${HOME_DIR}" bash "${inst_copy}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   # An install that could not gate what it was asked to gate exits non-zero.
   # Before the rollback existed, `set -e` did this; swallowing it would tell
@@ -4710,11 +4710,11 @@ case_uninstall_restores_the_displaced_binary() {
   mkdir -p "${HOME_DIR}/.local/bin"
   printf '#!/usr/bin/env bash\n# the real uv\necho uv-real\n' > "${HOME_DIR}/.local/bin/uv"
   chmod +x "${HOME_DIR}/.local/bin/uv"
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/uninstall.sh" >>"${OUT_FILE}" 2>>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/uninstall.sh" --home-dir "${HOME_DIR}" >>"${OUT_FILE}" 2>>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
 
@@ -5146,7 +5146,7 @@ case_selective_install_refreshes_gate_lib() {
   prepare_case "selective-install-refreshes-gate-lib"
   local lib="${HOME_DIR}/.local/bin/safe-gate-lib.sh" legacy="${HOME_DIR}/.config/safe/gate-lib.sh"
   # Release A: full install, then simulate a stale installed gate library, and the copy earlier releases kept under the config root.
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   printf '# STALE SENTINEL — release A library\n' > "${lib}"
@@ -5154,7 +5154,7 @@ case_selective_install_refreshes_gate_lib() {
 
   # Release B run in a selective mode that skips wrapper generation: the dispatcher and its library are one upgrade unit (the dispatcher loads the
   # library from beside itself), so the library is written with the dispatcher in every mode, and the copy under the config root is removed.
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --run >>"${OUT_FILE}" 2>>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" --run >>"${OUT_FILE}" 2>>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   if grep -Fq 'STALE SENTINEL' "${lib}"; then
@@ -5170,7 +5170,7 @@ case_selective_install_refreshes_gate_lib() {
     rm -f "${lib}" "${HOME_DIR}/.local/bin/npm"
     printf '#!/usr/bin/env bash\n# safe-gate-wrapper v1 tool=pnpm\nexec safe gate pnpm -- "$@"\n' > "${HOME_DIR}/.local/bin/pnpm"
     chmod +x "${HOME_DIR}/.local/bin/pnpm"
-    HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" "${mode}" >>"${OUT_FILE}" 2>>"${ERR_FILE}"
+    HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" "${mode}" >>"${OUT_FILE}" 2>>"${ERR_FILE}"
     STATUS=$?
     assert_status 0 "$FUNCNAME" || return
     [[ -f "${lib}" ]] || {
@@ -5208,7 +5208,7 @@ case_loose_marker_is_not_ownership() {
   printf '#!/usr/bin/env bash\n\0\0binary\0payload\n' > "${HOME_DIR}/.local/bin/bun"
   chmod +x "${HOME_DIR}/.local/bin/bun"
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   grep -Fq 'echo real-yarn' "${HOME_DIR}/.local/bin/yarn" || { fail "$FUNCNAME"; return; }
@@ -5221,7 +5221,7 @@ case_loose_marker_is_not_ownership() {
   assert_err_not_contains_fragment 'null byte' "$FUNCNAME" || return
   assert_err_not_contains_fragment 'warning:' "$FUNCNAME" || return
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/uninstall.sh" >>"${OUT_FILE}" 2>>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/uninstall.sh" --home-dir "${HOME_DIR}" >>"${OUT_FILE}" 2>>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   [[ -f "${HOME_DIR}/.local/bin/yarn" ]] || { fail "$FUNCNAME"; return; }
@@ -5264,7 +5264,7 @@ case_loose_marker_is_not_ownership() {
 
 case_status_probes_every_wrapper() {
   prepare_case "status-probes-every-wrapper"
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
 
@@ -5289,7 +5289,7 @@ case_status_probes_every_wrapper() {
 
 case_dash_bin_root_never_reports_healthy() {
   prepare_case "dash-bin-root-state"
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
 
@@ -5331,7 +5331,7 @@ case_dash_bin_root_never_reports_healthy() {
 
 case_wrappers_not_on_path_are_unhealthy() {
   prepare_case "wrappers-not-on-path"
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
 
@@ -5422,12 +5422,12 @@ case_uv_index_selectors_reach_audit() {
 
 case_uninstall_removes_gate_wrappers() {
   prepare_case "uninstall-removes-gate-wrappers"
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   printf '#!/usr/bin/env bash\n# not ours\n' > "${HOME_DIR}/.local/bin/composer"
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/uninstall.sh" >>"${OUT_FILE}" 2>>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/uninstall.sh" --home-dir "${HOME_DIR}" >>"${OUT_FILE}" 2>>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
 
@@ -5455,7 +5455,7 @@ EOF
   printf '#!/usr/bin/env bash\n' > "${HOME_DIR}/.local/bin/safe-install"
   chmod +x "${HOME_DIR}/.local/bin/safe-install"
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   [[ ! -e "${HOME_DIR}/.local/bin/safe-install" ]] || { fail "$FUNCNAME"; return; }
@@ -5483,7 +5483,7 @@ EOF
   printf '#!/usr/bin/env bash\n' > "${HOME_DIR}/.local/bin/safe-install"
   chmod +x "${HOME_DIR}/.local/bin/safe-install"
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   [[ -L "${HOME_DIR}/.zshrc" ]] || { fail "$FUNCNAME"; return; }
@@ -5556,7 +5556,7 @@ EOF
   printf '{"scan":"legacy"}\n' > "${HOME_DIR}/.local/share/safe-audit/results/remote-a.local/2026-01-01-scan.json"
   printf '{"sbom":"legacy"}\n' > "${HOME_DIR}/.local/share/safe-audit/sbom/remote-a.local/2026-01-01-sbom.cdx.json"
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --no-wrappers >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" --no-wrappers >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
 
@@ -5592,7 +5592,7 @@ EOF
   printf 'current completion\n' > "${HOME_DIR}/.local/share/zsh/site-functions/_safe"
   printf 'legacy completion\n' > "${HOME_DIR}/.config/safe-run/completions/_safe-install"
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/uninstall.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/uninstall.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   [[ -L "${HOME_DIR}/.zshrc" ]] || { fail "$FUNCNAME"; return; }
@@ -7253,7 +7253,7 @@ case_mise_wrapper_helper_matches_installer_output() {
   # (review PR#46 F2).
   local dir="${TEST_ROOT}/${FUNCNAME}"
   mkdir -p "${dir}/home" "${dir}/helper"
-  HOME="${dir}/home" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers >/dev/null 2>&1
+  HOME="${dir}/home" bash "${ROOT_DIR}/install.sh" --home-dir "${dir}/home" --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>&1
   BIN_DIR="${dir}/home/.local/bin" write_gate_wrappers "${dir}/helper"
   if ! diff -u "${dir}/helper/mise" "${dir}/home/.local/bin/mise" >&2; then
     fail "$FUNCNAME"
@@ -7279,7 +7279,7 @@ case_install_links_runners_ahead_of_mise_shims() {
   chmod +x "${dir}/real/mise"
   for runner in npx bunx uvx npm node; do ln -s "${dir}/real/mise" "${shims}/${runner}"; done
 
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers \
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers \
     >"${dir}/out" 2>"${dir}/err" || { fail "$FUNCNAME: install failed"; return; }
 
   # Every runner resolves to a gate FIRST on PATH, shims dir present.
@@ -7308,7 +7308,7 @@ case_mise_wrapper_routes_runner_argv0_to_safe_run() {
   local dir="${TEST_ROOT}/${FUNCNAME}" home bin shims runner out rc=0
   home="${dir}/home"; bin="${home}/.local/bin"; shims="${home}/.local/share/mise/shims"
   runner_sandbox "${dir}"
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers >/dev/null 2>&1
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>&1
   # Swap safe-run for a recorder: what matters is that the shim reaches it
   # naming the runner, not the raw binary the real mise would pick.
   unlink "${bin}/safe-run"
@@ -7346,7 +7346,7 @@ case_install_runner_links_adopt_keep_and_never_clobber() {
   printf '#!/usr/bin/env bash\n# foreign npx\n' > "${bin}/npx"; chmod +x "${bin}/npx"
   printf '#!/usr/bin/env bash\n# real uvx\n' > "${bin}/uvx"; chmod +x "${bin}/uvx"
 
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers \
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers \
     >"${dir}/out" 2>"${dir}/err" || { fail "$FUNCNAME: install failed"; return; }
 
   [[ "$(readlink "${bin}/bunx")" == "${bin}/safe-run" ]] || { fail "$FUNCNAME: bunx not kept"; return; }
@@ -7359,7 +7359,7 @@ case_install_runner_links_adopt_keep_and_never_clobber() {
   [[ "$(cat "${home}/.config/safe/runner-links")" == $'bunx\nuvx' ]] || { fail "$FUNCNAME: manifest"; return; }
 
   # Reinstall: links kept, nothing re-displaced or clobbered.
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers \
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers \
     >"${dir}/out2" 2>"${dir}/err2" || { fail "$FUNCNAME: reinstall failed"; return; }
   grep -Fqx '# real uvx' "${bin}/uvx.original" && [[ "$(readlink "${bin}/bunx")" == "${bin}/safe-run" ]] \
     || { fail "$FUNCNAME: reinstall changed links"; return; }
@@ -7372,7 +7372,7 @@ case_doctor_and_status_report_runner_resolution() {
   home="${dir}/home"; bin="${home}/.local/bin"; shims="${home}/.local/share/mise/shims"
   runner_sandbox "${dir}"
   printf '#!/usr/bin/env bash\necho real-mise\n' > "${dir}/real/mise"; chmod +x "${dir}/real/mise"
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers >/dev/null 2>&1
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>&1
   for runner in npx bunx uvx; do ln -sfn "${bin}/mise" "${shims}/${runner}"; done
 
   out="$(PATH="${bin}:${shims}:/usr/bin:/bin" HOME="${home}" "${bin}/safe" doctor --json 2>&1)"
@@ -7407,10 +7407,10 @@ case_uninstall_removes_only_runner_links_safe_made() {
   mkdir -p "${bin}"
   printf '#!/usr/bin/env bash\n# foreign npx\n' > "${bin}/npx"; chmod +x "${bin}/npx"
   printf '#!/usr/bin/env bash\n# real uvx\n' > "${bin}/uvx"; chmod +x "${bin}/uvx"
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers >/dev/null 2>&1
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>&1
   # A link the operator made AFTER install (not in the manifest) must survive.
   ln -s /bin/true "${bin}/extra-link"
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/uninstall.sh" >/dev/null 2>"${dir}/uerr" \
+  HOME="${home}" bash "${ROOT_DIR}/uninstall.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" >/dev/null 2>"${dir}/uerr" \
     || { fail "$FUNCNAME: uninstall failed"; return; }
   [[ ! -e "${bin}/bunx" && ! -L "${bin}/bunx" ]] || { fail "$FUNCNAME: bunx link left"; return; }
   grep -Fqx '# foreign npx' "${bin}/npx" || { fail "$FUNCNAME: foreign npx touched"; return; }
@@ -7429,7 +7429,7 @@ case_mise_wrapper_gates_a_gated_argv0() {
   # suite's copy of it.
   local dir="${TEST_ROOT}/${FUNCNAME}"
   mkdir -p "${dir}/home" "${dir}/stub" "${dir}/real"
-  HOME="${dir}/home" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers >/dev/null 2>&1
+  HOME="${dir}/home" bash "${ROOT_DIR}/install.sh" --home-dir "${dir}/home" --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>&1
   local wrapper="${dir}/home/.local/bin/mise"
   [[ -x "${wrapper}" ]] || { fail "$FUNCNAME"; return; }
 
@@ -7478,7 +7478,7 @@ case_mise_shims_ahead_of_the_gate_still_audit() {
   # still reach `safe gate npm`.
   local dir="${TEST_ROOT}/${FUNCNAME}"
   mkdir -p "${dir}/home" "${dir}/shims" "${dir}/stub" "${dir}/real"
-  HOME="${dir}/home" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers >/dev/null 2>&1
+  HOME="${dir}/home" bash "${ROOT_DIR}/install.sh" --home-dir "${dir}/home" --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>&1
   # Without the wrapper the shim below is a dangling symlink, PATH resolution
   # walks past it, and the command reaches the real npm instead of proving
   # anything. Fail on the setup rather than on a confusing assertion.
@@ -7529,7 +7529,7 @@ case_install_normalizes_mise_shims() {
   printf '#!/usr/bin/env bash\n# somebody else\n' > "${shims}/keepme"
   chmod +x "${shims}/keepme"
 
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers \
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers \
     >"${dir}/out" 2>"${dir}/err"
   local install_status=$?
   if [[ "${install_status}" -ne 0 ]]; then
@@ -7548,7 +7548,7 @@ case_install_normalizes_mise_shims() {
   grep -Fq '1 non-symlink left alone' "${dir}/err" || { fail "$FUNCNAME"; return; }
 
   # Second install: the shims are already bound, so nothing is rewritten.
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers \
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers \
     >"${dir}/out2" 2>"${dir}/err2"
   grep -Fq '0 re-pointed at the gate wrapper, 2 already bound' "${dir}/err2" || { fail "$FUNCNAME"; return; }
 
@@ -7560,7 +7560,7 @@ case_install_normalizes_mise_shims() {
   printf '#!/usr/bin/env bash\n# not ours\n' > "${foreign}/.local/bin/mise"
   chmod +x "${foreign}/.local/bin/mise"
   ln -s "${dir}/real/mise" "${foreign_shims}/npm"
-  HOME="${foreign}" SAFE_ZSHRC="${dir}/zshrc2" bash "${ROOT_DIR}/install.sh" --wrappers \
+  HOME="${foreign}" bash "${ROOT_DIR}/install.sh" --home-dir "${foreign}" --zshrc "${dir}/zshrc2" --wrappers \
     >"${dir}/out3" 2>"${dir}/err3"
   [[ "${foreign_shims}/npm" -ef "${dir}/real/mise" ]] || { fail "$FUNCNAME"; return; }
   grep -Fq 'is not a safe gate wrapper' "${dir}/err3" || { fail "$FUNCNAME"; return; }
@@ -7582,11 +7582,11 @@ case_uninstall_restores_mise_shims() {
   printf '#!/usr/bin/env bash\n# somebody else\n' > "${shims}/keepme"
   chmod +x "${shims}/keepme"
 
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers >/dev/null 2>&1
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>&1
   [[ "${shims}/npm" -ef "${home}/.local/bin/mise" ]] || { fail "$FUNCNAME"; return; }
 
-  PATH="${dir}/real:${PATH}" HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" \
-    bash "${ROOT_DIR}/uninstall.sh" >"${dir}/out" 2>"${dir}/err"
+  PATH="${dir}/real:${PATH}" HOME="${home}" \
+    bash "${ROOT_DIR}/uninstall.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" >"${dir}/out" 2>"${dir}/err"
   local uninstall_status=$?
   if [[ "${uninstall_status}" -ne 0 ]]; then
     printf 'uninstall exited %s\n' "${uninstall_status}" >&2
@@ -7612,10 +7612,10 @@ case_uninstall_restores_mise_shims() {
     cmd_path="$(command -v "${cmd}")" || { fail "$FUNCNAME"; return; }
     ln -sf "${cmd_path}" "${sysbin}/${cmd}"
   done
-  HOME="${bare}" SAFE_ZSHRC="${dir}/zshrc2" bash "${ROOT_DIR}/install.sh" --wrappers >/dev/null 2>&1
+  HOME="${bare}" bash "${ROOT_DIR}/install.sh" --home-dir "${bare}" --zshrc "${dir}/zshrc2" --wrappers >/dev/null 2>&1
   ln -sfn "${bare}/.local/bin/mise" "${bare_shims}/npm"
-  PATH="${sysbin}" HOME="${bare}" SAFE_ZSHRC="${dir}/zshrc2" \
-    bash "${ROOT_DIR}/uninstall.sh" >"${dir}/out2" 2>"${dir}/err2"
+  PATH="${sysbin}" HOME="${bare}" \
+    bash "${ROOT_DIR}/uninstall.sh" --home-dir "${bare}" --zshrc "${dir}/zshrc2" >"${dir}/out2" 2>"${dir}/err2"
   [[ -L "${bare_shims}/npm" ]] || { fail "$FUNCNAME"; return; }
   grep -Fq "run 'mise reshim' to rebuild them" "${dir}/err2" || {
     printf 'stderr: %s\n' "$(cat "${dir}/err2")" >&2
@@ -7650,7 +7650,10 @@ exit 0
 EOF
   chmod +x "${HOME_DIR}/.local/bin/safe-run"
 
-  SAFE_TEST_UNINSTALL_LOG="${LOG_FILE}" HOME="${HOME_DIR}" bash "${ROOT_DIR}/uninstall.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  # a dispatcher with no record is an installation of an earlier release: the uninstaller of a copy this case owns, whose passwd-home lookup answers this case's home (the real one would ask
+  # for the operator's terminal: the home here is not the passwd home's defaults)
+  safe_test_installer_copy "${ROOT_DIR}" "${CASE_DIR}/installer-copy" "${HOME_DIR}" || { fail "$FUNCNAME: installer copy"; return; }
+  SAFE_TEST_UNINSTALL_LOG="${LOG_FILE}" HOME="${HOME_DIR}" bash "${CASE_DIR}/installer-copy/uninstall.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains 'unlink' "$FUNCNAME" || return
