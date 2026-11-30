@@ -9041,7 +9041,7 @@ lane_instrument() {
   [[ -L "${lib}" ]] || { fail "lane_instrument: the case's library is not the link it was"; return 1; }
   # The copy is a directory of its own whatever ROOT_DIR/lib is (a link, in a scratch tree of links, would be copied as a link and the
   # instrumentation below would be written into the repository): the contents are copied, links dereferenced, then the copy is asserted.
-  rm -f -- "${lib}" && mkdir -- "${lib}" && cp -aL -- "${ROOT_DIR}/lib/." "${lib}" || return 1
+  rm -f -- "${lib}" && mkdir -- "${lib}" && cp -aL -- "${ROOT_DIR}/lib/." "${lib}" || { fail "lane_instrument: the library could not be copied (a case that cannot instrument must fail, never end silently)"; return 1; }
   [[ -d "${lib}" && ! -L "${lib}" && -f "${lib}/gate-lib.sh" && ! -L "${lib}/gate-lib.sh" ]] || { fail "lane_instrument: the case's library is not a directory of its own"; return 1; }
   [[ "$(stat -c %i -- "${lib}/gate-lib.sh")" != "$(stat -c %i -- "${ROOT_DIR}/lib/gate-lib.sh")" ]] || { fail "lane_instrument: the case's library is the repository's file"; return 1; }
   [[ "$(grep -c '^  SAFE_GATE_LANE_SCRATCH="${scratch}"$' "${lib}/gate-lib.sh")" == 1 ]] || { fail "lane_instrument: the anchor is not there once"; return 1; }
