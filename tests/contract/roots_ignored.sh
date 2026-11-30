@@ -179,6 +179,24 @@ if [[ "$(jq -r '.dir' <<<"$SC_JSON")" == "$CACHE_ROOT/socket" && "$(jq -r '.orig
 else fail "socket cache origin, refused: $SC_JSON | $SC_STATUS | $SC_DOCTOR"; fi
 rm -f "$CFG/run/config.json"
 
+# --- 5c. the operator override the release updater prints carries the record's roots when they are not the defaults ----------------------------------------------------------
+manual_line() { # <passwd home> <record layout dir> [bin]: the override line for that record, with the passwd file replaced
+  local pwhome="$1" lay="$2" bindir="${3:-$2}"
+  printf 'me:x:%s:%s::%s:/bin/bash\n' "$ME" "$ME" "$pwhome" > "$PWF"
+  ( set +e
+    text="$(sed -n '/^safe_roots_json()/,/^}/p;/^safe_socket_cache_resolve()/,/^}$/p;/^release_follow_manual_path()/,/^}/p' "$ROOT/bin/safe" | sed -e "s#/etc/passwd#$PWF#g" -e "s#\$UID#$ME#g")"
+    getent() { return 1; }
+    SAFE_ROOT_SOURCE=record SAFE_ROOT_RECORD="$lay/safe-roots" SAFE_ROOT_HOME="$(safe_test_root "$lay" home)" SAFE_ROOT_CONFIG="$(safe_test_root "$lay" config)" SAFE_ROOT_DATA="$(safe_test_root "$lay" data)" SAFE_ROOT_BIN="$bindir" \
+      SAFE_ROOT_COMPLETIONS="$(safe_test_root "$lay" completions)" SAFE_ROOT_CACHE="$(safe_test_root "$lay" cache)" SAFE_ROOT_ZSHRC="$(safe_test_root "$lay" zshrc)" SAFE_ROOT_RUN_CONFIG="$CFG/run"
+    eval "$text"; release_follow_manual_path "$W/checkout dir" 2>&1 )
+}
+dl="$(manual_line "$D_HOME" "$L2" "$D_HOME/.local/bin")"
+if [[ "$dl" == *'./install.sh --all)' && "$dl" != *'--home-dir'* ]]; then pass "the override line for roots that are the passwd home's defaults is the plain ./install.sh --all"
+else fail "override line, defaults: $dl"; fi
+nl="$(manual_line "$W/another-passwd-home" "$L")"
+if [[ "$nl" == *"--home-dir $LH"* && "$nl" == *"--config-dir $(safe_test_root "$L" config)"* && "$nl" == *"--bin-dir $L"* && "$nl" == *"--zshrc "* ]]; then pass "the override line for a relocated installation carries the record's roots as arguments"
+else fail "override line, relocated: $nl"; fi
+
 # --- 6. the suites' front guards the scratch, so the guard is held here ------------------------------------------------------------------------------
 FRONT="$(safe_test_front "$L")"
 RC=0; ( cd "$W" && env SAFE_RUN_CONFIG_DIR="/nonexistent-outside-the-scratch/run" SAFE_RUN_NO_INIT=1 "$FRONT/safe-run" status ) >"$W/o" 2>"$W/e" || RC=$?
