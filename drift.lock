@@ -13,7 +13,7 @@ sig = "a123258635256dff"
 [[bindings]]
 doc = "docs/command-reference.md"
 target = "install.sh"
-sig = "7c16becff0f3f5e2"
+sig = "710f6f505c830d36"
 
 [[bindings]]
 doc = "docs/command-reference.md"
@@ -23,27 +23,27 @@ sig = "b10089b74238079a"
 [[bindings]]
 doc = "docs/configuration.md"
 target = "bin/safe-audit"
-sig = "607bc1b964bc7a67"
+sig = "cc8f4e56599b1345"
 
 [[bindings]]
 doc = "docs/configuration.md"
 target = "bin/safe-run"
-sig = "30e3e6ba45696f2f"
+sig = "0067bf5333826246"
 
 [[bindings]]
 doc = "docs/dependencies.md"
 target = "bin/safe-audit"
-sig = "607bc1b964bc7a67"
+sig = "cc8f4e56599b1345"
 
 [[bindings]]
 doc = "docs/index.md"
 target = "install.sh"
-sig = "7c16becff0f3f5e2"
+sig = "710f6f505c830d36"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
 target = "install.sh"
-sig = "7c16becff0f3f5e2"
+sig = "710f6f505c830d36"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
@@ -53,17 +53,17 @@ sig = "65bfbb1567dba751"
 [[bindings]]
 doc = "docs/installation.md"
 target = "install.sh"
-sig = "7c16becff0f3f5e2"
+sig = "710f6f505c830d36"
 
 [[bindings]]
 doc = "docs/installation.md"
 target = "uninstall.sh"
-sig = "52744fecb7444fc9"
+sig = "faa2d146b1c2ba47"
 
 [[bindings]]
 doc = "docs/integration-flows.md"
 target = "install.sh"
-sig = "7c16becff0f3f5e2"
+sig = "710f6f505c830d36"
 
 [[bindings]]
 doc = "docs/integration-flows.md"
@@ -73,17 +73,17 @@ sig = "65bfbb1567dba751"
 [[bindings]]
 doc = "docs/operations.md"
 target = "bin/safe-run"
-sig = "30e3e6ba45696f2f"
+sig = "0067bf5333826246"
 
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "bin/safe-audit"
-sig = "607bc1b964bc7a67"
+sig = "cc8f4e56599b1345"
 
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "bin/safe-run"
-sig = "30e3e6ba45696f2f"
+sig = "0067bf5333826246"
 
 [[bindings]]
 doc = "docs/private-registries.md"
@@ -108,7 +108,7 @@ sig = "65bfbb1567dba751"
 [[bindings]]
 doc = "docs/safe-audit.md"
 target = "bin/safe-audit"
-sig = "607bc1b964bc7a67"
+sig = "cc8f4e56599b1345"
 
 [[bindings]]
 doc = "docs/safe-audit.md"
@@ -118,7 +118,7 @@ sig = "06592133c2df48cf"
 [[bindings]]
 doc = "docs/safe-run.md"
 target = "bin/safe-run"
-sig = "30e3e6ba45696f2f"
+sig = "0067bf5333826246"
 
 [[bindings]]
 doc = "docs/tools-scan.md"

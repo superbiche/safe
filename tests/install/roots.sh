@@ -99,7 +99,7 @@ if [[ "$RC" == 102 && "$(last_line)" == *"the roots differ from this installatio
 else fail "differing roots without a terminal: rc=$RC $(cat "$W/out")"; fi
 # a terminal: the typed confirmation names the old and the new roots
 pty_run() { # <typed answer> <marker-or-empty> <script args...>: runs the copy under a pseudo-terminal; prints "<rc> <asked>" then the screen
-  export ANSWER="$1" MARKER="$2" COPY W GO_DIR HOMEV="${CASE_HOME:-$PWH}"; shift 2
+  export ANSWER="$1" MARKER="$2" COPY W GO_DIR HOMEV="${CASE_HOME:-$PWH}" SCRIPT="${PTY_SCRIPT:-install.sh}"; shift 2
   ARGV="$*" python3 -I - <<'PY'
 import os, pty, select, signal, sys, time
 env = {'HOME': os.environ['HOMEV'], 'PATH': (os.environ['GO_DIR'] + ':' if os.environ['GO_DIR'] else '') + '/usr/bin:/bin', 'GOCACHE': os.environ['W'] + '/gocache', 'TMPDIR': os.environ['W'] + '/tmp'}
@@ -109,7 +109,7 @@ args = os.environ['ARGV'].split('\x1f') if '\x1f' in os.environ['ARGV'] else os.
 pid, fd = pty.fork()
 if pid == 0:
     os.chdir(os.environ['W'])
-    os.execve('/usr/bin/bash', ['bash', os.environ['COPY'] + '/install.sh'] + args, env)
+    os.execve('/usr/bin/bash', ['bash', os.environ['COPY'] + '/' + os.environ['SCRIPT']] + args, env)
 buf = b''; asked = 0; deadline = time.monotonic() + 60
 while time.monotonic() < deadline:
     if not select.select([fd], [], [], 0.1)[0]:
@@ -262,5 +262,73 @@ if [[ "$RC" == 0 && ! -e "$L/cfg" && ! -e "$L/dat" && ! -e "$LB/safe" && ! -e "$
 else fail "uninstall (rc=$RC): $(cat "$W/out") log: $(cat "$W/un.log"); left: $(ls "$L" "$LB" 2>&1)"; fi
 RC=0; ( cd "$W" && env -i HOME="$W/home-other" PATH="/usr/bin:/bin" bash "$COPY/uninstall.sh" ) >"$W/out" 2>&1 || RC=$?
 [[ "$RC" == 100 ]] && pass "the uninstaller refuses a HOME that is not the passwd home, like the installer" || fail "uninstall with another HOME: rc=$RC"
+
+# --- --purge and --all remove what the record names: only directories of safe's own (review B1) --------------------------------------------------------
+G="$W/guard"; mkdir -p "$G"
+guard_args() { # <config> <data> <cache> [bin] -> ARGS_G: a layout whose three removable roots are the given ones
+  ARGS_G=(--home-dir "$G/home" --bin-dir "${4:-$G/bin}" --config-dir "$1" --data-dir "$2" --completions-dir "$G/comp" --cache-dir "$3" --zshrc "$G/home/.zshrc")
+}
+ok_refused=1
+for spec in "home:$G/home:$G/d:$G/c" "slash:/:$G/d:$G/c" "ancestor:$W:$G/d:$G/c" "bin:$G/bin:$G/d:$G/c" "comp:$G/cfg:$G/comp:$G/c" "zshdir:$G/cfg:$G/d:$G/home" "same:$G/same:$G/d:$G/same" "contains:$G/cfg:$G/cfg/data:$G/c"; do
+  IFS=: read -r label cfg dat cac <<<"$spec"
+  guard_args "$cfg" "$dat" "$cac"
+  d0="$(digest "$G")"
+  run_copy install.sh "${ARGS_G[@]}" --print-record
+  if [[ "$RC" != 100 || "$(last_line)" != *"is not a directory of safe's own"* || "$(last_line)" != *"$cfg"* && "$(last_line)" != *"$dat"* && "$(last_line)" != *"$cac"* || "$(digest "$G")" != "$d0" ]]; then ok_refused=0; echo "guard $label: rc=$RC $(cat "$W/out")" >&2; fi
+done
+(( ok_refused )) && pass "the installer refuses, on one line and before writing anything, a config/data/cache root that is /, the home, an ancestor of the home, or is or contains another root" || fail "a root that is not a directory of safe's own was accepted"
+# the review's reproduction: a record with config=<home> (by hand, or by an earlier head) and the uninstaller with --purge / --all
+PB="$G/pbin"; mkdir -p "$PB" "$G/purgehome"
+printf 'keep\n' > "$G/purgehome/personal.txt"
+printf 'schema=1\nhome=%s\nconfig=%s\ndata=%s\nbin=%s\ncompletions=%s\ncache=%s\nzshrc=%s\n' "$G/purgehome" "$G/purgehome" "$G/purgehome/data" "$PB" "$G/purgehome/comp" "$G/purgehome/cache" "$G/purgehome/.zshrc" > "$PB/safe-roots"
+for flag in --purge --all; do
+  RC=0; ( cd "$W" && env -i HOME="$PWH" PATH="/usr/bin:/bin" bash "$COPY/uninstall.sh" --home-dir "$G/purgehome" --bin-dir "$PB" "$flag" ) >"$W/out" 2>&1 || RC=$?
+  if [[ "$RC" == 100 && -f "$G/purgehome/personal.txt" && -e "$PB/safe-roots" && "$(last_line)" == *"is not a directory of safe's own"* ]]; then pass "uninstall $flag over a record that names config=<home>: 100, the personal file is still there, the record too"
+  else fail "uninstall $flag over config=<home>: rc=$RC file=$(ls "$G/purgehome" 2>&1) $(cat "$W/out")"; fi
+done
+# a root that is not the default of the record's home takes a typed confirmation that lists every directory removed
+PH="$G/phome"; PBB="$G/pbb"; mkdir -p "$PH" "$PBB"
+mk_purge_layout() {
+  rm -rf "$PH" "$PBB"; mkdir -p "$PH/cfg-x/run" "$PH/dat-x" "$PH/cache-x" "$PBB"; printf 'x\n' > "$PH/cfg-x/run/a"; printf 'x\n' > "$PH/dat-x/b"
+  printf 'schema=1\nhome=%s\nconfig=%s/cfg-x\ndata=%s/dat-x\nbin=%s\ncompletions=%s/comp\ncache=%s/cache-x\nzshrc=%s/.zshrc\n' "$PH" "$PH" "$PH" "$PBB" "$PH" "$PH" "$PH" > "$PBB/safe-roots"
+}
+mk_purge_layout; dp0="$(digest "$PH")"
+RC=0; ( cd "$W" && env -i HOME="$PWH" PATH="/usr/bin:/bin" bash "$COPY/uninstall.sh" --home-dir "$PH" --bin-dir "$PBB" --purge ) >"$W/out" 2>&1 || RC=$?
+if [[ "$RC" == 102 && "$(digest "$PH")" == "$dp0" && "$(last_line)" == *"--purge would remove these directories recursively"* ]]; then pass "--purge of roots that are not the defaults: 102 without a terminal, nothing removed"
+else fail "purge without a terminal: rc=$RC $(cat "$W/out")"; fi
+PTY_SCRIPT=uninstall.sh run_pty "no" "" --home-dir "$PH" --bin-dir "$PBB" --purge
+[[ "$(head -n1 "$W/pty.out")" == "102 1" && "$(digest "$PH")" == "$dp0" ]] && pass "--purge: any other typed answer is 102 and nothing was removed" || fail "purge, wrong answer: $(cat "$W/pty.out")"
+PTY_SCRIPT=uninstall.sh run_pty "remove roots" CLAUDECODE --home-dir "$PH" --bin-dir "$PBB" --purge
+[[ "$(head -n1 "$W/pty.out")" == "102 0" && "$(digest "$PH")" == "$dp0" ]] && pass "--purge: an agent session holding a terminal is never the operator (102, no prompt, nothing removed)" || fail "purge, agent marker: $(cat "$W/pty.out")"
+PTY_SCRIPT=uninstall.sh run_pty "remove roots" "" --home-dir "$PH" --bin-dir "$PBB" --purge
+if [[ "$(head -n1 "$W/pty.out")" == "0 1" ]] && grep -q "$PH/cfg-x" "$W/pty.out" && grep -q "$PH/dat-x" "$W/pty.out" && grep -q "$PH/cache-x" "$W/pty.out" && [[ ! -e "$PH/cfg-x" && ! -e "$PH/dat-x" && ! -e "$PH/cache-x" && ! -e "$PBB/safe-roots" ]]; then
+  pass "--purge: the typed phrase proceeds after listing every directory it removes"
+else fail "purge, typed: $(cat "$W/pty.out") left: $(ls "$PH")"; fi
+
+# --- a record that is there and cannot be read is never a fallback to the defaults (review B3) --------------------------------------------------------
+BR="$G/broken"; BB="$BR/bin"; BH="$BR/home"
+mk_broken() { rm -rf "$BR"; mkdir -p "$BB" "$BH/.config/safe" "$BR/relocated-config" "$BH/.local/share/safe"; printf 'default config\n' > "$BH/.config/safe/keep.txt"; printf 'actual config\n' > "$BR/relocated-config/keep.txt"; printf '#!/usr/bin/bash -p\n' > "$BB/safe"
+  printf 'schema=1\nhome=%s\nconfig=%s\ndata=%s\nbin=%s\ncompletions=%s\ncache=%s\nzshrc=%s\nunknown=bad\n' "$BH" "$BR/relocated-config" "$BH/.local/share/safe" "$BB" "$BH/comp" "$BH/.cache/safe" "$BH/.zshrc" > "$BB/safe-roots"; }
+mk_broken; db0="$(digest "$BR")"
+RC=0; ( cd "$W" && env -i HOME="$PWH" PATH="/usr/bin:/bin" bash "$COPY/uninstall.sh" --home-dir "$BH" --bin-dir "$BB" --purge ) >"$W/out" 2>&1 || RC=$?
+if [[ "$RC" == 100 && "$(digest "$BR")" == "$db0" && "$(last_line)" == *"cannot be read, so the roots of this installation are unknown"* ]]; then pass "uninstall over a record that is there and cannot be read: 100, nothing removed, no fallback to the defaults"
+else fail "uninstall over a broken record: rc=$RC $(cat "$W/out")"; fi
+RC=0; ( cd "$W" && env -i HOME="$PWH" PATH="/usr/bin:/bin" bash "$COPY/uninstall.sh" --home-dir "$BH" --bin-dir "$BB" --config-dir "$BR/relocated-config" --data-dir "$BH/.local/share/safe" --completions-dir "$BH/comp" --cache-dir "$BH/.cache/safe" --zshrc "$BH/.zshrc" --purge ) >"$W/out" 2>&1 || RC=$?
+if [[ "$RC" == 102 || "$RC" == 0 ]] && [[ "$RC" == 0 ]]; then
+  [[ ! -e "$BR/relocated-config" && -f "$BH/.config/safe/keep.txt" ]] && pass "uninstall over a broken record with every root given as an argument removes what the arguments name, and only that" || fail "uninstall with arguments over a broken record: left $(ls "$BR" "$BH/.config/safe")"
+else
+  # the arguments name a root that is not the default of the home: --purge asks at a terminal; that is the typed case
+  PTY_SCRIPT=uninstall.sh run_pty "remove roots" "" --home-dir "$BH" --bin-dir "$BB" --config-dir "$BR/relocated-config" --data-dir "$BH/.local/share/safe" --completions-dir "$BH/comp" --cache-dir "$BH/.cache/safe" --zshrc "$BH/.zshrc" --purge
+  [[ "$(head -n1 "$W/pty.out")" == "0 1" && ! -e "$BR/relocated-config" && -f "$BH/.config/safe/keep.txt" ]] && pass "uninstall over a broken record with every root given as an argument removes what the arguments name (after the typed confirmation: the config is not the default), and only that" || fail "uninstall with arguments over a broken record: $(cat "$W/pty.out") left $(ls "$BR" "$BH/.config/safe")"
+fi
+mk_broken; db0="$(digest "$BR")"
+run_copy install.sh --home-dir "$BH" --bin-dir "$BB" --run
+if [[ "$RC" == 102 && "$(digest "$BR")" == "$db0" && "$(last_line)" == *"the roots of that installation are unknown"* ]]; then pass "the installer over a record that is there and cannot be read: the roots of that installation are unknown, so 102 without a terminal, nothing written"
+else fail "install over a broken record: rc=$RC $(cat "$W/out")"; fi
+run_copy install.sh --home-dir "$BH" --bin-dir "$BB" --print-record
+[[ "$RC" == 0 && "$(grep -c 'could not be read\|cannot be read' "$W/out")" == 1 ]] && pass "--print-record over a record that cannot be read prints, exits 0, and says one install would need the confirmation" || fail "print-record over a broken record: rc=$RC $(cat "$W/out")"
+PTY_SCRIPT=install.sh run_pty "change roots" "" --home-dir "$BH" --bin-dir "$BB" --run
+if [[ "$(head -n1 "$W/pty.out")" == "0 1" ]] && grep -q 'cannot be read' "$W/pty.out" && grep -q "new: .*config=$BH/.config/safe" "$W/pty.out"; then pass "at an operator terminal the typed confirmation says the record could not be read and lists the roots this run writes"
+else fail "install over a broken record, typed: $(cat "$W/pty.out")"; fi
 
 finish

@@ -182,7 +182,7 @@ safe_caller_command_v() { PATH="$(safe_caller_path)" command -v "$1" 2>/dev/null
 # refusal (exit 100, one line), never a fallback. An installed layout (the library beside the dispatcher) with no record is breakage. A development checkout (the library in ../lib) with no record
 # uses the git-ignored directory .safe-dev-roots inside the checkout, unless a git-ignored bin/safe-roots says otherwise: never the passwd home.
 SAFE_ROOT_KEYS="home config data bin completions cache zshrc"
-safe_roots_refuse() { printf 'safe: BLOCKED — the roots record %s; re-run install.sh from a release checkout to write it; details: safe explain\n' "$1" >&2; exit 100; }
+safe_roots_refuse() { printf 'safe: BLOCKED — the roots record %s; re-run install.sh from a release checkout, at your terminal, to write it; details: safe explain\n' "$1" >&2; exit 100; }
 # The four directories the programs keep under the two roots (the stores and the audit state are sub-directories, never roots of their own).
 safe_roots_derive() { SAFE_ROOT_RUN_CONFIG="$SAFE_ROOT_CONFIG/run"; SAFE_ROOT_RUN_DATA="$SAFE_ROOT_DATA/run"; SAFE_ROOT_AUDIT_CONFIG="$SAFE_ROOT_CONFIG/audit"; SAFE_ROOT_AUDIT_DATA="$SAFE_ROOT_DATA/audit"; }
 safe_roots_load() {

@@ -103,6 +103,11 @@ Another layout is given to the installer as **arguments**, never as variables:
   `SAFE_AUDIT_DATA_DIR`, `SAFE_ZSH_COMPLETION_DIR`, `SAFE_ZSHRC`) and **equal** to what the installer chooses has no effect and stops nothing (the release updater
   of earlier releases passes them); one that **differs** is refused on one line naming the variable, both values and the arguments. `SAFE_AGENT_SKILL_DIRS` follows the same rule (set and equal to the list the run uses: no effect; set and different: refused on one line naming `--agent-skill-dir`; the agent skill is linked
   into `<home>/.claude/skills` and `<home>/.codex/skills` unless `--agent-skill-dir` names others). `XDG_CONFIG_HOME` is no longer read (the systemd units go under `<home>/.config/systemd/user`).
+  A `config`, `data` or `cache` root must be a directory of safe's own: the installer refuses (100, before it writes anything) one that is `/`, the home, an ancestor of the home, or that is or contains
+  another root, and the uninstaller refuses the same before `--all` or `--purge` removes anything (`--config-dir ~/.config` is not the way to name the configuration directory: it would make `--purge` remove `~/.config`).
+  `--purge` of roots that are not the defaults of the record's home lists every directory it removes and asks for the typed phrase `remove roots` at an operator terminal (102 anywhere else, nothing removed first).
+  A record that is there and cannot be read is never a fallback to the defaults: the uninstaller refuses (100, nothing removed) unless every root is given as an argument, and the installer treats writing a record
+  over it as a change of roots (the typed confirmation, 102 elsewhere).
   `install.sh --print-record` prints the record the arguments name and exits 0 whatever the installation there holds (it writes nothing); when the roots differ from that installation's it says on one stderr line that an install would need the typed confirmation.
 - **Changing the roots of an installation that is there** (a record that names other roots, or a dispatcher with no record while the arguments are not the passwd home's
   defaults) needs a typed confirmation at an operator terminal that names the old and the new roots, and is refused with exit 102 anywhere else (an agent

@@ -30,7 +30,7 @@ type Roots struct {
 type Refusal struct{ Reason string }
 
 func (r *Refusal) Error() string {
-	return "safe-core: BLOCKED — the roots record " + r.Reason + "; re-run install.sh from a release checkout to write it; details: safe explain"
+	return "safe-core: BLOCKED — the roots record " + r.Reason + "; re-run install.sh from a release checkout, at your terminal, to write it; details: safe explain"
 }
 
 func refuse(format string, a ...any) error { return &Refusal{Reason: fmt.Sprintf(format, a...)} }

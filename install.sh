@@ -200,6 +200,28 @@ roots_confirm() {
   [[ "$reply" == "change roots" ]] || { err "refused: not confirmed; nothing was changed"; exit 102; }
 }
 roots_describe() { local k out="" v; for k in "${ROOT_KEYS[@]}"; do v="ROOT_$k"; out+="${out:+ }$k=${!v}"; done; printf '%s' "$out"; }
+# A root that is safe's own: --purge and --all remove config, data and cache with everything in them, so a root that is `/`, the home, an ancestor of the home, or that is or contains another
+# root (the bin directory, the completions directory, the directory of the .zshrc, or one another) is refused: someone reads `--config-dir` as "the .config directory".
+roots_inside() { local a b; a="$(realpath -m -- "$1")"; b="$(realpath -m -- "$2")"; [[ "$a" == "$b"/* ]]; }
+roots_check_own() {
+  local key v other o ov
+  local -a others=(bin completions)
+  for key in config data cache; do
+    v="ROOT_$key"; v="${!v}"
+    if [[ "$(realpath -m -- "$v")" == / ]] || roots_same "$v" "$ROOT_home" || roots_inside "$ROOT_home" "$v"; then
+      roots_refuse "refused: the $key root $v is not a directory of safe's own (it is /, the home or an ancestor of the home): --purge and --all remove it with everything in it; name a directory made for safe, such as $ROOT_home/.config/safe"
+    fi
+    for other in bin completions zshrc config data cache; do
+      [[ "$other" != "$key" ]] || continue
+      ov="ROOT_$other"; ov="${!ov}"; [[ "$other" != zshrc ]] || ov="$(dirname -- "$ov")"
+      if roots_same "$v" "$ov" || roots_inside "$ov" "$v"; then
+        roots_refuse "refused: the $key root $v is not a directory of safe's own (it is or contains the $other root $ov): --purge and --all remove it with everything in it; give each root a directory of its own"
+      fi
+    done
+  done
+}
+# A record that is there and cannot be read: the roots of that installation are unknown (never a fallback to the defaults).
+roots_record_present() { [[ -e "$1" || -L "$1" ]]; }
 # roots_define <install|uninstall>: reads ARG_HOME ARG_BIN ARG_CONFIG ARG_DATA ARG_COMPLETIONS ARG_ZSHRC ARG_CACHE (empty when not given), sets ROOT_<key>.
 roots_define() {
   local mode="$1" k v w name want pair existing_bin differs="" dfl_home
@@ -210,6 +232,11 @@ roots_define() {
   fi
   ROOT_home="${ARG_HOME:-$PW_HOME}"
   existing_bin="${ARG_BIN:-$ROOT_home/.local/bin}"
+  BROKEN_RECORD=0
+  if roots_record_present "$existing_bin/safe-roots" && ! roots_parse_record "$existing_bin/safe-roots"; then BROKEN_RECORD=1; fi
+  if [[ "$mode" == uninstall ]] && (( BROKEN_RECORD )) && { [[ -z "$ARG_HOME" || -z "$ARG_BIN" || -z "$ARG_CONFIG" || -z "$ARG_DATA" || -z "$ARG_COMPLETIONS" || -z "$ARG_ZSHRC" || -z "$ARG_CACHE" ]]; }; then
+    roots_refuse "refused: the roots record $existing_bin/safe-roots is there and cannot be read, so the roots of this installation are unknown and nothing is guessed; nothing was removed. Give every root as an argument: --home-dir, --bin-dir, --config-dir, --data-dir, --completions-dir, --cache-dir and --zshrc"
+  fi
   if [[ "$mode" == uninstall ]] && roots_parse_record "$existing_bin/safe-roots"; then
     ROOT_config="${ARG_CONFIG:-$REC_config}"; ROOT_data="${ARG_DATA:-$REC_data}"; ROOT_completions="${ARG_COMPLETIONS:-$REC_completions}"
     ROOT_cache="${ARG_CACHE:-$REC_cache}"; ROOT_zshrc="${ARG_ZSHRC:-$REC_zshrc}"; ROOT_home="${ARG_HOME:-$REC_home}"
@@ -233,8 +260,14 @@ roots_define() {
     if (( same )); then for i in "${!want_dirs[@]}"; do roots_same "${have_dirs[$i]}" "${want_dirs[$i]}" || same=0; done; fi
     (( same )) || roots_refuse "refused: SAFE_AGENT_SKILL_DIRS=$SAFE_AGENT_SKILL_DIRS is set and differs from the skill directories chosen here (${want_dirs[*]}); the environment names no root: give --agent-skill-dir as arguments, or unset SAFE_AGENT_SKILL_DIRS"
   fi
+  if (( ${REMOVE_CONFIG-1} )); then roots_check_own; fi
+  if [[ "$mode" == install ]] && (( BROKEN_RECORD )); then
+    roots_confirm "the record $ROOT_bin/safe-roots is there and cannot be read: the roots of that installation are unknown" "$(roots_describe)"
+  fi
   # An installation that is there already: its record, or a dispatcher with no record (an installation of an earlier release). The roots may only change at an operator terminal.
-  if roots_parse_record "$ROOT_bin/safe-roots"; then
+  if (( BROKEN_RECORD )); then
+    :
+  elif roots_parse_record "$ROOT_bin/safe-roots"; then
     for k in "${ROOT_KEYS[@]}"; do v="ROOT_$k"; w="REC_$k"; roots_same "${!v}" "${!w}" || differs+="$k "; done
     [[ -z "$differs" ]] || { local old="" k2; for k2 in "${ROOT_KEYS[@]}"; do w="REC_$k2"; old+="${old:+ }$k2=${!w}"; done; roots_confirm "$old" "$(roots_describe)"; }
   elif [[ -e "$ROOT_bin/safe" || -L "$ROOT_bin/safe" ]]; then
