@@ -122,8 +122,12 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/safe-live-lane.XXXXXX")" || exit 1
 safe_test_compose_exit_trap "rm -rf -- \"\${WORK}\""
 mkdir -p "${WORK}/safe/bin" "${WORK}/control" "${WORK}/independent" "${WORK}/delegate"
 cp "${ROOT}/bin/safe" "${WORK}/safe/bin/safe"
-ln -s "${ROOT}/bin/safe-run" "${WORK}/safe/bin/safe-run"
-ln -s "${ROOT}/lib" "${WORK}/safe/lib"
+cp "${ROOT}/bin/safe-run" "${WORK}/safe/bin/safe-run"
+ln -s "${ROOT}/lib/gate-lib.sh" "${WORK}/safe/bin/safe-gate-lib.sh"   # beside the programs: an installed layout, whose record (ticket 1682, B2) names the suite's own scratch roots
+# shellcheck source=tests/lib/safe-core.sh
+. "${ROOT}/tests/lib/safe-core.sh"
+safe_test_write_roots "${WORK}/safe/bin" "${WORK}/safe/roots" "home=${HOME}" "config=${HOME}/.config/safe" "data=${HOME}/.local/share/safe" "cache=${HOME}/.cache/safe" \
+  "completions=${HOME}/.local/share/zsh/site-functions" || exit 1
 if ! ( cd "${ROOT}" && "${GO_BIN}" build -trimpath -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" \
     -o "${WORK}/safe/bin/safe-core" ./cmd/safe-core ); then
   fail "safe-core builds"
@@ -626,8 +630,7 @@ run_b() { # <name> <lib dir>
   new_project "${WORK}/${name}" || return 99
   : > "${WORK}/delegate.log"
   rm -f "${WORK}"/captured-*.json
-  rm -rf "${WORK}/safe/lib"
-  ln -s "${lib}" "${WORK}/safe/lib"
+  ln -sfn "${lib}/gate-lib.sh" "${WORK}/safe/bin/safe-gate-lib.sh"   # the library the programs of the layout source (a directory of the control's own for a negative control)
   ( cd "${WORK}/${name}" && PATH="${WORK}/shims:${WORK}/realmise:${PATH}" \
       "${WORK}/safe/bin/safe" gate npm install express@5.1.0 --ignore-scripts >"${WORK}/${name}.out" 2>"${WORK}/${name}.err" )
   return $?
@@ -781,7 +784,7 @@ else
 fi
 # the document of THIS command: in the directory of its own project (the digest of the project's physical path), not the newest of any
 report_key="$(cd -P -- "${WORK}/l" && printf %s "${PWD}" | sha256sum | cut -d' ' -f1)"
-report_file="$(find "${SAFE_DATA_DIR}/project-lane/reports/${report_key}" -type f -name '*.json' 2>/dev/null | sort | tail -n 1)"
+report_file="$(find "$(safe_test_root "${WORK}/safe/bin" data)/project-lane/reports/${report_key}" -type f -name '*.json' 2>/dev/null | sort | tail -n 1)"
 if [[ -n "${report_file}" ]] && "${WORK}/safe/bin/safe-core" project-report check "${report_file}" \
     && jq -e '.end == "published" and .passed == true and .status == 0 and .scan.status == "completed" and .scan.lockfile_published == true and .scan.summary.critical.python == 2
               and (.scan.summary.coverage_gaps | map(.scanner + ":" + .status) | sort) == ["osv-scanner:partial", "syft:skipped"]' "${report_file}" >/dev/null; then
@@ -881,13 +884,12 @@ fi
 #     program is on the PATH or in the tool cache) says that none is reachable and that the home's tool cache names none; a case that finds one FAILS.
 # shellcheck source=tests/lib/lane_no_socket.sh
 . "${ROOT}/tests/lib/lane_no_socket.sh"
-REAL="${WORK}/real"
-mkdir -p "${REAL}/bin" "${WORK}/rbin"
-cp "${ROOT}/bin/safe" "${REAL}/bin/safe"
-cp "${ROOT}/bin/safe-audit" "${REAL}/bin/safe-audit"
-cp "${WORK}/safe/bin/safe-core" "${REAL}/bin/safe-core"
-ln -s "${ROOT}/bin/safe-run" "${REAL}/bin/safe-run"
-ln -s "${ROOT}/lib" "${REAL}/lib"
+
+mkdir -p "${WORK}/rbin"
+# the programs of a case: a directory of its own (r_case), with a record naming the case's home
+r_install() { # <dir>: the real programs, installed beside their library and their core
+  mkdir -p "$1" && cp "${ROOT}/bin/safe" "${ROOT}/bin/safe-audit" "${ROOT}/bin/safe-run" "${WORK}/safe/bin/safe-core" "$1/" && ln -sf "${ROOT}/lib/gate-lib.sh" "$1/safe-gate-lib.sh"
+}
 # the PATH of the scenario, built from the tools the commands need and nothing else: the Node and the npm the suite found (npm's own CLI file, linked
 # beside a link to the Node, the form the lane follows), then a directory of its own that links the tools of /usr/bin and /bin with no program
 # named `socket` among them; neither of those directories, nor the machine's PATH, is on it
@@ -903,19 +905,21 @@ for r_dir in /usr/bin /bin; do
 done
 R_PATH="${WORK}/rnode/bin:${WORK}/rbin"
 r_case() { # <name> <config json>: a home of its own for the case; fails the case when a Socket program is reachable
-  R_HOME="${WORK}/${1}-home"
+  R_HOME="${WORK}/${1}-home"; REAL_BIN="${WORK}/${1}-bin"
   mkdir -p "${R_HOME}/.config/safe/run" "${R_HOME}/tmp"
+  r_install "${REAL_BIN}" && safe_test_write_roots "${REAL_BIN}" "${WORK}/${1}-roots" "home=${R_HOME}" "config=${R_HOME}/.config/safe" "data=${R_HOME}/.local/share/safe" "cache=${R_HOME}/.cache/safe" \
+    "completions=${R_HOME}/.local/share/zsh/site-functions" || { fail "$1: the programs of the case"; return 1; }
   printf '%s\n' "$2" > "${R_HOME}/.config/safe/run/config.json"
-  lane_no_socket_check "${R_PATH}" "${R_HOME}" "${REAL}/bin/safe-audit" || { fail "$1: a Socket program is reachable before the case (the premise does not hold)"; return 1; }
+  lane_no_socket_check "${R_PATH}" "${R_HOME}" "${REAL_BIN}/safe-audit" || { fail "$1: a Socket program is reachable before the case (the premise does not hold)"; return 1; }
 }
 gate_real() { # <dir> <args...>: the checkout's gate with the real auditor beside it, in <dir>, in the case's home, with nothing of the caller's
   local dir="$1"
   shift
   ( cd "${dir}" && env -i HOME="${R_HOME}" PATH="${R_PATH}" LANG=C.UTF-8 LC_ALL=C TMPDIR="${R_HOME}/tmp" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
-      "${REAL}/bin/safe" gate npm "$@" </dev/null >"${dir}.out" 2>"${dir}.err" )
+      "${REAL_BIN}/safe" gate npm "$@" </dev/null >"${dir}.out" 2>"${dir}.err" )
 }
 r_after() { # <name>: the premise still holds after the case
-  lane_no_socket_check "${R_PATH}" "${R_HOME}" "${REAL}/bin/safe-audit" || { fail "$1: a Socket program was reachable or discovered during the case"; return 1; }
+  lane_no_socket_check "${R_PATH}" "${R_HOME}" "${REAL_BIN}/safe-audit" || { fail "$1: a Socket program was reachable or discovered during the case"; return 1; }
 }
 R_DEPS='{"ms":"2.1.3","is-number":"7.0.0"}'
 R_ENTRIES="${MS_213},${ISNUMBER_700}"
