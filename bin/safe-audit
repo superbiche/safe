@@ -127,6 +127,62 @@ case "${1:-}" in
   *) safe_tools_start_check ;;
 esac
 
+# The roots record (ticket 1682, B2): where safe reads and writes its configuration, stores, receipts, logs, caches and state is named by ONE file beside the dispatcher, `safe-roots`,
+# written by install.sh: `key=value` lines read by this loop and never sourced. No environment variable, no HOME and no XDG variable names a root. The reader is the same text in safe, safe-run
+# and safe-audit (tests/contract/drift.sh holds the copies byte-identical); each reads the record beside ITS OWN resolved directory ($1). An unreadable, malformed, linked or relative record is a
+# refusal (exit 100, one line), never a fallback. An installed layout (the library beside the dispatcher) with no record is breakage. A development checkout (the library in ../lib) with no record
+# uses the git-ignored directory .safe-dev-roots inside the checkout, unless a git-ignored bin/safe-roots says otherwise: never the passwd home.
+SAFE_ROOT_KEYS="home config data bin completions cache zshrc"
+safe_roots_refuse() { printf 'safe: BLOCKED — the roots record %s; re-run install.sh from a release checkout to write it; details: safe explain\n' "$1" >&2; exit 100; }
+safe_roots_load() {
+  local dir="$1" file="" line="" key="" val="" seen=" " layout="" checkout="" k=""
+  unset SAFE_ROOT_SOURCE SAFE_ROOT_RECORD SAFE_ROOT_HOME SAFE_ROOT_CONFIG SAFE_ROOT_DATA SAFE_ROOT_BIN SAFE_ROOT_COMPLETIONS SAFE_ROOT_CACHE SAFE_ROOT_ZSHRC
+  file="$dir/safe-roots"
+  if [[ -e "$dir/safe-gate-lib.sh" ]]; then layout=installed
+  elif [[ -e "$dir/../lib/gate-lib.sh" ]]; then layout=dev
+  else layout=installed; fi
+  if [[ ! -e "$file" && ! -L "$file" ]]; then
+    [[ "$layout" == dev ]] || safe_roots_refuse "is missing beside $dir/ (an installed layout cannot run without it)"
+    checkout="$(cd -- "$dir/.." && pwd -P)"
+    SAFE_ROOT_SOURCE=dev-checkout; SAFE_ROOT_RECORD=""
+    SAFE_ROOT_HOME="$checkout/.safe-dev-roots/home"; SAFE_ROOT_CONFIG="$checkout/.safe-dev-roots/config"; SAFE_ROOT_DATA="$checkout/.safe-dev-roots/data"
+    SAFE_ROOT_BIN="$checkout/.safe-dev-roots/bin"; SAFE_ROOT_COMPLETIONS="$checkout/.safe-dev-roots/completions"; SAFE_ROOT_CACHE="$checkout/.safe-dev-roots/cache"
+    SAFE_ROOT_ZSHRC="$checkout/.safe-dev-roots/home/.zshrc"
+    return 0
+  fi
+  [[ ! -L "$file" ]] || safe_roots_refuse "$file is a symbolic link"
+  [[ -f "$file" && -r "$file" ]] || safe_roots_refuse "$file cannot be read"
+  local first=1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" || "$line" == '#'* ]] && continue
+    [[ "$line" == *=* ]] || safe_roots_refuse "$file has a line that is not key=value"
+    key="${line%%=*}"; val="${line#*=}"
+    if (( first )); then
+      first=0
+      [[ "$key" == schema && "$val" == 1 ]] || safe_roots_refuse "$file does not start with schema=1"
+      continue
+    fi
+    case " $SAFE_ROOT_KEYS " in *" $key "*) ;; *) safe_roots_refuse "$file names an unknown key '$key'" ;; esac
+    [[ "$seen" != *" $key "* ]] || safe_roots_refuse "$file names '$key' twice"
+    [[ "$val" == /* ]] || safe_roots_refuse "$file names a path that is not absolute for '$key'"
+    seen+="$key "
+    case "$key" in
+      home) SAFE_ROOT_HOME="$val" ;; config) SAFE_ROOT_CONFIG="$val" ;; data) SAFE_ROOT_DATA="$val" ;; bin) SAFE_ROOT_BIN="$val" ;;
+      completions) SAFE_ROOT_COMPLETIONS="$val" ;; cache) SAFE_ROOT_CACHE="$val" ;; zshrc) SAFE_ROOT_ZSHRC="$val" ;;
+    esac
+  done < "$file" || safe_roots_refuse "$file cannot be read"
+  (( ! first )) || safe_roots_refuse "$file is empty"
+  for k in $SAFE_ROOT_KEYS; do [[ "$seen" == *" $k "* ]] || safe_roots_refuse "$file does not name '$k'"; done
+  # The bin directory is where the record sits, compared on resolved paths (a bin directory that is a link is an ordinary machine). In a development checkout the record names
+  # wherever safe's own links and wrappers may be written, and never the checkout's tracked bin/ (a link written there would be a change to the repository).
+  if [[ "$layout" == installed ]]; then
+    [[ "$(readlink -f -- "$SAFE_ROOT_BIN")" == "$(readlink -f -- "$dir")" ]] || safe_roots_refuse "$file names bin=$SAFE_ROOT_BIN, which is not the directory it is in ($dir)"
+  else
+    [[ "$(readlink -f -- "$SAFE_ROOT_BIN")" != "$(readlink -f -- "$dir")" ]] || safe_roots_refuse "$file names the checkout's own bin/ as bin"
+  fi
+  SAFE_ROOT_SOURCE=record; SAFE_ROOT_RECORD="$file"
+  [[ "$layout" == installed ]] || SAFE_ROOT_SOURCE=dev-record
+}
 CONFIG_DIR="${SAFE_AUDIT_CONFIG_DIR:-${SAFE_CONFIG_DIR:-$HOME/.config/safe}/audit}"
 DATA_DIR="${SAFE_AUDIT_DATA_DIR:-${SAFE_DATA_DIR:-$HOME/.local/share/safe}/audit}"
 BIN_DIR="${SAFE_AUDIT_BIN_DIR:-$HOME/.local/bin}"

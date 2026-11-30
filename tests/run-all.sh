@@ -57,6 +57,7 @@ SUITES=(
   tests/audit/scanner_batch.sh
   tests/audit/tempfile_hygiene.sh
   tests/contract/drift.sh
+  tests/contract/roots_record.sh
   tests/contract/docs_drift.sh
   tests/contract/lane_auditor.sh
   tests/contract/gate_components.sh

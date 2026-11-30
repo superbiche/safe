@@ -395,6 +395,26 @@ case_operator_terminal_helpers_match_between_gates() {
   pass "$FUNCNAME"
 }
 
+case_roots_reader_is_identical_in_the_three_programs() {
+  # The roots record is read by one function text in safe, safe-run and safe-audit (ticket 1682, B2): a copy that drifts is a program that reads another file.
+  local fn def_safe def_run def_audit
+  for fn in safe_roots_refuse safe_roots_load; do
+    def_safe="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe")"
+    def_run="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe-run")"
+    def_audit="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe-audit")"
+    if [[ -z "$def_safe" || "$def_safe" != "$def_run" || "$def_safe" != "$def_audit" ]]; then
+      fail "$FUNCNAME ($fn differs between bin/safe, bin/safe-run and bin/safe-audit)"
+      return
+    fi
+  done
+  def_safe="$(grep -n '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe" | cut -d: -f2-)"
+  if [[ -n "$def_safe" && "$def_safe" == "$(grep '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe-run")" && "$def_safe" == "$(grep '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe-audit")" ]]; then
+    pass "$FUNCNAME"
+  else
+    fail "$FUNCNAME (SAFE_ROOT_KEYS differs)"
+  fi
+}
+
 # The npm option snapshot (the front door's tables) is internally consistent, and the reading built on it
 # behaves as nopt does on the facts the front door exists for. The live oracle (tests/live/npm_option_oracle.sh)
 # compares the snapshot and the reading with the npm the gate delegates to; this is the hermetic half.
@@ -686,6 +706,7 @@ case_npm_classifier_snapshot_routes_every_alias
 case_npm_literal_sites_consult_the_classifier
 case_infra_cause_sets_match_between_gates
 case_operator_terminal_helpers_match_between_gates
+case_roots_reader_is_identical_in_the_three_programs
 case_npm_option_snapshot_is_consistent_and_reads_like_nopt
 case_lane_structure_lint_is_clean
 case_lane_structure_lint_rejects_the_known_mutations
