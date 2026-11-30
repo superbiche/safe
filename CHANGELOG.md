@@ -15,8 +15,8 @@
   line. `safe status`, `safe doctor` and `safe doctor --json` print the roots, say when they are not the defaults of the passwd home, show the Socket cache directory in use and where it comes from,
   and list the ignored variables (`doctor --json`: new keys `roots` and `ignored_variables`; no key renamed or removed).
   **What the installer does now.** `install.sh` and `uninstall.sh` take another layout as ARGUMENTS (`--home-dir`, `--bin-dir`, `--config-dir`, `--data-dir`, `--completions-dir`, `--cache-dir`, `--zshrc`,
-  `--agent-skill-dir`) and read none of `SAFE_BIN_DIR`, `SAFE_CONFIG_DIR`, `SAFE_DATA_DIR`, `SAFE_RUN_*_DIR`, `SAFE_AUDIT_*_DIR`, `SAFE_ZSH_COMPLETION_DIR`, `SAFE_ZSHRC`, `SAFE_AGENT_SKILL_DIRS`,
-  `XDG_CONFIG_HOME` or `HOME`: a root variable that is set and equal to what it chooses has no effect (this is what the release updater of earlier releases passes), one that differs is refused on one
+  `--agent-skill-dir`) and read none of `SAFE_BIN_DIR`, `SAFE_CONFIG_DIR`, `SAFE_DATA_DIR`, `SAFE_RUN_*_DIR`, `SAFE_AUDIT_*_DIR`, `SAFE_ZSH_COMPLETION_DIR`, `SAFE_ZSHRC`,
+  `XDG_CONFIG_HOME` or `HOME` (`SAFE_AGENT_SKILL_DIRS` is gone too; it follows the rule below): a root variable that is set and equal to what it chooses has no effect (this is what the release updater of earlier releases passes), one that differs is refused on one
   line naming the variable, both values and the arguments, and a `HOME` that is not the passwd home is refused unless `--home-dir` names the home. Changing the roots of an installation that is there
   (a record naming other roots, or a dispatcher with no record while the arguments are not the passwd home's defaults) needs a typed confirmation at an operator terminal that names the old and the
   new roots (exit 102 anywhere else); nothing is moved. `--print-record` prints the record and writes nothing. The record is written before the programs and removed last. The files safe generates

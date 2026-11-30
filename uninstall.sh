@@ -30,7 +30,17 @@ REMOVE_SOURCE=0
 # that is not that passwd home is refused unless --home-dir names the home; a root variable that is set and EQUALS what is chosen has no effect (the release updater of older releases
 # passes them), one that differs is refused. The record `safe-roots` beside the dispatcher is what the programs read.
 ROOT_KEYS=(home config data bin completions cache zshrc)
-safe_installer_passwd_home() { getent passwd "$(id -u)" | cut -d: -f6; }
+# The passwd home of this user, as the dispatcher's report (safe_roots_json) reads it: /etc/passwd first (builtins only), then the name service (getent) for a user it holds (systemd-homed, LDAP).
+roots_passwd_home() {
+  local n x uid rest h line
+  if [[ -r /etc/passwd ]]; then
+    while IFS=: read -r n x uid rest; do [[ "$uid" == "$UID" ]] && { IFS=: read -r _ _ h _ <<<"$rest"; printf '%s' "$h"; return 0; }; done < /etc/passwd
+  fi
+  line="$(getent passwd "$UID" 2>/dev/null)" || line=""
+  IFS=: read -r n x uid _ _ h _ <<<"$line" || true
+  printf '%s' "$h"
+}
+safe_installer_passwd_home() { roots_passwd_home; }
 roots_refuse() { err "$*"; exit 100; }
 roots_abs() { # $1 option name, $2 value -> the value without trailing slashes, or a refusal
   local v="$2"
@@ -58,6 +68,8 @@ roots_operator_terminal() { [[ -t 0 && -z "${CODEX_THREAD_ID:-}" && -z "${CODEX_
 # $1 what differs (one line). At an operator terminal: a typed confirmation that names the old and the new roots; anywhere else: 102.
 roots_confirm() {
   local old="$1" new="$2" reply=""
+  # --print-record only prints (it writes nothing): the confirmation an install of these roots would need is said, not asked
+  if (( ${PRINT_RECORD:-0} )); then printf 'safe: note: installing these roots over this installation (%s -> %s) would need the typed confirmation at an operator terminal\n' "$old" "$new" >&2; return 0; fi
   if ! roots_operator_terminal || [[ ! -r /dev/tty ]]; then
     err "refused: the roots differ from this installation's ($old -> $new); nothing was moved. Re-run at your terminal to confirm the change"
     exit 102
@@ -92,6 +104,15 @@ roots_define() {
     [[ -n "$v" ]] || continue
     roots_same "$v" "$want" || roots_refuse "refused: $name=$v is set and differs from the root chosen here ($want); the environment names no root: give --bin-dir, --config-dir, --data-dir, --completions-dir, --zshrc, --home-dir as arguments, or unset $name"
   done
+  # the list of agent skill directories: the variable of the earlier releases, one that differs from the list this run uses is refused (it moved where links are written in the home)
+  if [[ -n "${SAFE_AGENT_SKILL_DIRS-}" ]]; then
+    local -a want_dirs=() have_dirs=(); local i same=1
+    if (( ${#ARG_SKILL_DIRS[@]} )); then want_dirs=("${ARG_SKILL_DIRS[@]}"); else want_dirs=("$ROOT_home/.claude/skills" "$ROOT_home/.codex/skills"); fi
+    IFS=':' read -r -a have_dirs <<<"$SAFE_AGENT_SKILL_DIRS"
+    (( ${#have_dirs[@]} == ${#want_dirs[@]} )) || same=0
+    if (( same )); then for i in "${!want_dirs[@]}"; do roots_same "${have_dirs[$i]}" "${want_dirs[$i]}" || same=0; done; fi
+    (( same )) || roots_refuse "refused: SAFE_AGENT_SKILL_DIRS=$SAFE_AGENT_SKILL_DIRS is set and differs from the skill directories chosen here (${want_dirs[*]}); the environment names no root: give --agent-skill-dir as arguments, or unset SAFE_AGENT_SKILL_DIRS"
+  fi
   # An installation that is there already: its record, or a dispatcher with no record (an installation of an earlier release). The roots may only change at an operator terminal.
   if roots_parse_record "$ROOT_bin/safe-roots"; then
     for k in "${ROOT_KEYS[@]}"; do v="ROOT_$k"; w="REC_$k"; roots_same "${!v}" "${!w}" || differs+="$k "; done

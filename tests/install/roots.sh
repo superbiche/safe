@@ -74,8 +74,16 @@ for v in "${!WANT[@]}"; do
 done
 (( ok_equal )) && pass "each of the nine root variables, set and equal to what is chosen, has no effect and stops nothing" || fail "an equal root variable stopped the installer"
 (( ok_differ )) && pass "each of the nine root variables, set and different, is refused on one line naming the variable, both values and the arguments" || fail "a differing root variable was not refused as specified"
-CASE_ENV="XDG_CONFIG_HOME=$W/xdg SAFE_AGENT_SKILL_DIRS=$W/skills" run_copy install.sh --print-record
-[[ "$RC" == 0 ]] && ! grep -q "$W/xdg" "$W/out" && pass "XDG_CONFIG_HOME and SAFE_AGENT_SKILL_DIRS decide nothing (the installer ignores them)" || fail "XDG/skills variables were read"
+CASE_ENV="XDG_CONFIG_HOME=$W/xdg" run_copy install.sh --print-record
+[[ "$RC" == 0 ]] && ! grep -q "$W/xdg" "$W/out" && pass "XDG_CONFIG_HOME decides nothing (the installer ignores it)" || fail "XDG variable was read"
+CASE_ENV="SAFE_AGENT_SKILL_DIRS=$W/skills" run_copy install.sh --print-record
+if [[ "$RC" == 100 && "$(last_line)" == *"SAFE_AGENT_SKILL_DIRS=$W/skills is set and differs"* && "$(last_line)" == *"--agent-skill-dir"* ]]; then pass "SAFE_AGENT_SKILL_DIRS set and different is refused on one line naming --agent-skill-dir (installer)"
+else fail "SAFE_AGENT_SKILL_DIRS differing: rc=$RC $(cat "$W/out")"; fi
+CASE_ENV="SAFE_AGENT_SKILL_DIRS=$PWH/.claude/skills:$PWH/.codex/skills/" run_copy install.sh --print-record
+[[ "$RC" == 0 ]] && pass "SAFE_AGENT_SKILL_DIRS equal to the list this run uses has no effect" || fail "SAFE_AGENT_SKILL_DIRS equal was refused: $(cat "$W/out")"
+CASE_ENV="SAFE_AGENT_SKILL_DIRS=$W/skills" run_copy uninstall.sh
+if [[ "$RC" == 100 && "$(last_line)" == *"SAFE_AGENT_SKILL_DIRS=$W/skills is set and differs"* && "$(last_line)" == *"--agent-skill-dir"* ]]; then pass "SAFE_AGENT_SKILL_DIRS set and different is refused on one line naming --agent-skill-dir (uninstaller)"
+else fail "SAFE_AGENT_SKILL_DIRS differing, uninstaller: rc=$RC $(cat "$W/out")"; fi
 run_copy install.sh --bin-dir relative/bin --print-record
 [[ "$RC" == 100 ]] && pass "a relative root argument is refused" || fail "a relative root was accepted: rc=$RC"
 
@@ -86,7 +94,7 @@ ARGS_A=(--home-dir "$W/inst-a" --bin-dir "$NB" --config-dir "$W/inst-a/cfg" --da
 d0="$(digest "$W/inst-a")"
 run_copy install.sh "${ARGS_A[@]}" --print-record
 [[ "$RC" == 0 ]] && pass "the same roots as the existing record: no prompt" || fail "same roots refused: $(cat "$W/out")"
-run_copy install.sh --home-dir "$W/inst-a" --bin-dir "$NB" --print-record
+run_copy install.sh --home-dir "$W/inst-a" --bin-dir "$NB" --run
 if [[ "$RC" == 102 && "$(last_line)" == *"the roots differ from this installation's"* && "$(digest "$W/inst-a")" == "$d0" ]]; then pass "roots that differ from an existing record: 102 without a terminal, nothing moved"
 else fail "differing roots without a terminal: rc=$RC $(cat "$W/out")"; fi
 # a terminal: the typed confirmation names the old and the new roots
@@ -123,18 +131,23 @@ sys.stdout.write(buf.decode(errors='replace'))
 PY
 }
 run_pty() { local answer="$1" marker="$2"; shift 2; pty_run "$answer" "$marker" "$@" > "$W/pty.out" 2>&1 || true; }
-run_pty "change roots" "" --home-dir "$W/inst-a" --bin-dir "$NB" --print-record
+run_pty "yes" "" --home-dir "$W/inst-a" --bin-dir "$NB" --run
+[[ "$(head -n1 "$W/pty.out")" == "102 1" ]] && pass "any other typed answer is 102 and nothing changes" || fail "a wrong answer proceeded: $(cat "$W/pty.out")"
+run_pty "change roots" CLAUDECODE --home-dir "$W/inst-a" --bin-dir "$NB" --run
+[[ "$(head -n1 "$W/pty.out")" == "102 0" ]] && pass "an agent session holding a terminal is never the operator: 102, no prompt" || fail "an agent marker was answered: $(cat "$W/pty.out")"
+[[ "$(digest "$W/inst-a")" == "$d0" ]] || fail "a refused change moved something"
+# --print-record writes nothing, so it prints always: over an installation whose roots differ it needs no confirmation and is not 102; one stderr line says an install would
+run_copy install.sh --home-dir "$W/inst-a" --bin-dir "$NB" --print-record
+if [[ "$RC" == 0 && "$(grep -c '^home=' "$W/out")" == 1 && "$(grep -c 'would need the typed confirmation' "$W/out")" == 1 && "$(digest "$W/inst-a")" == "$d0" ]]; then
+  pass "--print-record over an installation whose roots differ prints the record, exits 0, and says on one line that an install would need the confirmation"
+else fail "print-record over differing roots: rc=$RC $(cat "$W/out")"; fi
+run_pty "change roots" "" --home-dir "$W/inst-a" --bin-dir "$NB" --run
 if [[ "$(head -n1 "$W/pty.out")" == "0 1" ]] && grep -q "old: .*config=$W/inst-a/cfg" "$W/pty.out" && grep -q "new: .*config=$W/inst-a/.config/safe" "$W/pty.out" && grep -q 'config=' "$W/pty.out"; then
   pass "at an operator terminal the typed confirmation names the old and the new roots, and the typed phrase proceeds"
 else fail "typed confirmation: $(cat "$W/pty.out")"; fi
-run_pty "yes" "" --home-dir "$W/inst-a" --bin-dir "$NB" --print-record
-[[ "$(head -n1 "$W/pty.out")" == "102 1" ]] && pass "any other typed answer is 102 and nothing changes" || fail "a wrong answer proceeded: $(cat "$W/pty.out")"
-run_pty "change roots" CLAUDECODE --home-dir "$W/inst-a" --bin-dir "$NB" --print-record
-[[ "$(head -n1 "$W/pty.out")" == "102 0" ]] && pass "an agent session holding a terminal is never the operator: 102, no prompt" || fail "an agent marker was answered: $(cat "$W/pty.out")"
-[[ "$(digest "$W/inst-a")" == "$d0" ]] || fail "a refused change moved something"
 # a dispatcher with no record (an installation of an earlier release): arguments that are not the passwd home's defaults need the terminal
 OB="$W/inst-old/bin"; mkdir -p "$OB"; printf '#!/usr/bin/bash -p\n' > "$OB/safe"
-run_copy install.sh --home-dir "$W/inst-old" --bin-dir "$OB" --print-record
+run_copy install.sh --home-dir "$W/inst-old" --bin-dir "$OB" --run
 if [[ "$RC" == 102 && "$(last_line)" == *"a dispatcher with no record is installed in $OB"* ]]; then pass "a dispatcher with no record and roots that are not the passwd home's defaults: 102"
 else fail "dispatcher without record: rc=$RC $(cat "$W/out")"; fi
 mkdir -p "$PWH/.local/bin"; printf '#!/usr/bin/bash -p\n' > "$PWH/.local/bin/safe"

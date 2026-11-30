@@ -36,6 +36,10 @@ no allowlist entry, no verdict, no trust state.
 caller's PATH that a scan does not find); `safe doctor` prints the path each tool resolved to, and `safe doctor --json` carries a `tools` object
 (`system_path`, `tools[]` with `name`, `class`, `path`, `package` (Fedora), `package_debian`, `when` (`start` or `use`), `needed_by`, `present`, `looked_up_on_caller_path`, `unrecorded_on_caller_path`);
 the reports (`status`, `doctor`, `doctor --json`, `audit tools-report`, `--version`) work with a plain tool missing and print one line on stderr naming it and its packages; a missing `jq`, `mkdir`, `basename`, `touch`, `cat` (the rows the list marks `needs`: the reports cannot be made without them) and `readlink` (which locates the program's own siblings) is the missing-tool refusal, one line, and no output before it;
+`safe status` has a `=== roots ===` section, `safe doctor` a `roots:` block, and `safe doctor --json` two additional members (nothing it had is removed): `ignored_variables` (the old root variables set in the environment, which are not read) and
+`roots` (`source` `record|dev-record|dev-checkout`, `record`, `home`, `config`, `data`, `bin`, `completions`, `cache`, `zshrc`, `socket_cache` `{dir, origin}`, `passwd_home`, `defaults_of_passwd_home`, `differing`).
+`defaults_of_passwd_home` is `true` when every root is the passwd home's default, `false` when some are not (`differing` names them), and `null` when the passwd home could not be read
+(`passwd_home` is `""` and `differing` is `[]`: nothing is said of the defaults, and the text says so). The passwd home is read as the installer reads it, `/etc/passwd` and then the name service.
 `safe audit tools-report [--json]` is the same report. See [configuration](configuration.md#what-the-gate-looks-up-and-where).
 
 `safe status` includes one release-follow line: `release follow: <verdict>

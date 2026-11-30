@@ -101,9 +101,9 @@ Another layout is given to the installer as **arguments**, never as variables:
   installer started under a harness that only isolates `HOME` fails instead of installing into the real home. No other argument lifts the refusal.
 - A root variable that is still exported (`SAFE_BIN_DIR`, `SAFE_CONFIG_DIR`, `SAFE_DATA_DIR`, `SAFE_RUN_CONFIG_DIR`, `SAFE_RUN_DATA_DIR`, `SAFE_AUDIT_CONFIG_DIR`,
   `SAFE_AUDIT_DATA_DIR`, `SAFE_ZSH_COMPLETION_DIR`, `SAFE_ZSHRC`) and **equal** to what the installer chooses has no effect and stops nothing (the release updater
-  of earlier releases passes them); one that **differs** is refused on one line naming the variable, both values and the arguments. `XDG_CONFIG_HOME` and
-  `SAFE_AGENT_SKILL_DIRS` are no longer read (the systemd units go under `<home>/.config/systemd/user`; the agent skill is linked into `<home>/.claude/skills` and
-  `<home>/.codex/skills` unless `--agent-skill-dir` names others).
+  of earlier releases passes them); one that **differs** is refused on one line naming the variable, both values and the arguments. `SAFE_AGENT_SKILL_DIRS` follows the same rule (set and equal to the list the run uses: no effect; set and different: refused on one line naming `--agent-skill-dir`; the agent skill is linked
+  into `<home>/.claude/skills` and `<home>/.codex/skills` unless `--agent-skill-dir` names others). `XDG_CONFIG_HOME` is no longer read (the systemd units go under `<home>/.config/systemd/user`).
+  `install.sh --print-record` prints the record the arguments name and exits 0 whatever the installation there holds (it writes nothing); when the roots differ from that installation's it says on one stderr line that an install would need the typed confirmation.
 - **Changing the roots of an installation that is there** (a record that names other roots, or a dispatcher with no record while the arguments are not the passwd home's
   defaults) needs a typed confirmation at an operator terminal that names the old and the new roots, and is refused with exit 102 anywhere else (an agent
   session holding a terminal is not the operator). Nothing is moved or copied by it. A fresh install into an empty bin directory with arguments is unattended.

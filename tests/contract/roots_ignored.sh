@@ -119,5 +119,45 @@ else fail "dev checkout: rc=$RC home=$(ls -A "$HOMEDIR") $(sed -n 1,6p "$W/o")";
 RC=0; ( cd "$W" && env HOME="$HOMEDIR" SAFE_RUN_NO_INIT=0 "$DEV/bin/safe-run" status ) >"$W/o" 2>"$W/e" || RC=$?
 [[ "$RC" == 0 && -z "$(find "$HOMEDIR" -mindepth 1 -print -quit)" && -d "$DEV/.safe-dev-roots/config/run" ]] && pass "a development checkout's runner keeps its state under the checkout's .safe-dev-roots, never HOME" || fail "dev runner: home=$(ls -A "$HOMEDIR")"
 
+
+# --- 5. the passwd home, read as the installer reads it; and said when it cannot be read ---------------------------------------------------------------
+# The report's lookup is the dispatcher's own text with the passwd file and the uid replaced by scratch ones (the real file and the caller's uid cannot be changed by a suite).
+PWF="$W/passwd"; ME=4242
+roots_json_with() { # <passwd file> <getent stub body> [HOME of the layout]: the document safe_roots_json prints, for the layout $L
+  local file="$1" stub="$2"
+  ( set +e
+    text="$(sed -n '/^safe_roots_json()/,/^}/p' "$ROOT/bin/safe" | sed -e "s#/etc/passwd#$file#g" -e "s#\$UID#$ME#g")"
+    getent() { eval "$stub"; }
+    SAFE_ROOT_SOURCE=record SAFE_ROOT_RECORD="$L/safe-roots" SAFE_ROOT_HOME="$(safe_test_root "$L" home)" SAFE_ROOT_CONFIG="$(safe_test_root "$L" config)" SAFE_ROOT_DATA="$(safe_test_root "$L" data)" \
+      SAFE_ROOT_BIN="$L" SAFE_ROOT_COMPLETIONS="$(safe_test_root "$L" completions)" SAFE_ROOT_CACHE="$(safe_test_root "$L" cache)" SAFE_ROOT_ZSHRC="$(safe_test_root "$L" zshrc)" SAFE_ROOT_RUN_CONFIG="$CFG/run"
+    eval "$text"; safe_roots_json )
+}
+LH="$(safe_test_root "$L" home)"
+# the user is in the file: the home is the file's
+printf 'other:x:1:1::/nowhere:/bin/sh\nme:x:%s:%s::%s:/bin/bash\n' "$ME" "$ME" "$LH" > "$PWF"
+if [[ "$(roots_json_with "$PWF" 'return 1' | jq -c '[.passwd_home, .defaults_of_passwd_home == false]')" == "[\"$LH\",true]" ]]; then pass "the passwd home is the one /etc/passwd names (the layout's other roots are not its defaults)"; else fail "passwd file: $(roots_json_with "$PWF" 'return 1' | jq -c .)"; fi
+# the user is held by the name service only (systemd-homed, LDAP): the installer's answer, never "NOT the defaults" on a default machine
+: > "$PWF"; mkdir -p "$W/nss"
+D_HOME="$W/nss/home"; L2="$(safe_test_layout "$ROOT" "$W/layout-nss" --roots-under "$D_HOME" --root home="$D_HOME" --root config="$D_HOME/.config/safe" --root data="$D_HOME/.local/share/safe" --root bin="$W/layout-nss" --root completions="$D_HOME/.local/share/zsh/site-functions" --root cache="$D_HOME/.cache/safe" --root zshrc="$D_HOME/.zshrc")" || fail "layout of the name service case"
+nss_json="$( ( set +e
+  text="$(sed -n '/^safe_roots_json()/,/^}/p' "$ROOT/bin/safe" | sed -e "s#/etc/passwd#$PWF#g" -e "s#\$UID#$ME#g")"
+  getent() { printf 'me:*:%s:%s::%s:/bin/bash\n' "$ME" "$ME" "$D_HOME"; }
+  SAFE_ROOT_SOURCE=record SAFE_ROOT_RECORD="$L2/safe-roots" SAFE_ROOT_HOME="$D_HOME" SAFE_ROOT_CONFIG="$D_HOME/.config/safe" SAFE_ROOT_DATA="$D_HOME/.local/share/safe" SAFE_ROOT_BIN="$D_HOME/.local/bin" \
+    SAFE_ROOT_COMPLETIONS="$D_HOME/.local/share/zsh/site-functions" SAFE_ROOT_CACHE="$D_HOME/.cache/safe" SAFE_ROOT_ZSHRC="$D_HOME/.zshrc" SAFE_ROOT_RUN_CONFIG="$CFG/run"
+  eval "$text"; safe_roots_json ) )"
+if [[ "$(jq -c '[.passwd_home, .defaults_of_passwd_home, .differing]' <<<"$nss_json")" == "[\"$D_HOME\",true,[]]" ]]; then pass "a user the name service holds (not /etc/passwd) is reported as on the defaults, as the installer's lookup answers"
+else fail "name service passwd home: $nss_json"; fi
+# nothing names the user: passwd_home "", defaults null, differing [], and the text says it could not be read
+none_json="$(roots_json_with "$PWF" 'return 1')"
+if [[ "$(jq -c '[.passwd_home, .defaults_of_passwd_home, .differing]' <<<"$none_json")" == '["",null,[]]' ]]; then pass "an unreadable passwd home: passwd_home \"\", defaults_of_passwd_home null, differing []"; else fail "unreadable passwd home: $none_json"; fi
+report_text="$( ( set +e
+  text="$(sed -n '/^safe_roots_json()/,/^}/p;/^safe_roots_report()/,/^}/p' "$ROOT/bin/safe" | sed -e "s#/etc/passwd#$PWF#g" -e "s#\$UID#$ME#g")"
+  getent() { return 1; }
+  SAFE_IGNORED_VARIABLES=()
+  SAFE_ROOT_SOURCE=record SAFE_ROOT_RECORD="$L/safe-roots" SAFE_ROOT_HOME="$LH" SAFE_ROOT_CONFIG="$(safe_test_root "$L" config)" SAFE_ROOT_DATA="$(safe_test_root "$L" data)" SAFE_ROOT_BIN="$L" \
+    SAFE_ROOT_COMPLETIONS="$(safe_test_root "$L" completions)" SAFE_ROOT_CACHE="$(safe_test_root "$L" cache)" SAFE_ROOT_ZSHRC="$(safe_test_root "$L" zshrc)" SAFE_ROOT_RUN_CONFIG="$CFG/run"
+  eval "$text"; safe_roots_report ) )"
+if grep -q 'passwd home could not be read' <<<"$report_text" && ! grep -q 'NOT the defaults' <<<"$report_text"; then pass "the text says the passwd home could not be read, never \"NOT the defaults\""; else fail "report text: $report_text"; fi
+
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

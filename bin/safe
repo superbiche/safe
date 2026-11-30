@@ -781,11 +781,16 @@ runner_gate_state() {
 # from: the configuration key install.socket.cache_dir, or the default under the cache root.
 safe_roots_json() {
   local pw k want have differing=() cache_dir cache_origin cfg_dir
-  # the passwd home, read with builtins (a report is made on a machine that lacks tools; the sweep of tests/contract/gate_tools.sh holds it): empty when /etc/passwd does not hold the user
+  # the passwd home, read as the installer reads it (/etc/passwd with builtins, then the name service: a user systemd-homed or LDAP holds); empty when neither names it. The sweep of
+  # tests/contract/gate_tools.sh holds that a machine that lacks tools still gets the report.
   pw=""
   if [[ -r /etc/passwd ]]; then
     local pw_name pw_x pw_uid pw_rest
     while IFS=: read -r pw_name pw_x pw_uid pw_rest; do [[ "$pw_uid" == "$UID" ]] && { IFS=: read -r _ _ pw _ <<<"$pw_rest"; break; }; done < /etc/passwd
+  fi
+  if [[ -z "$pw" ]] && command -v getent >/dev/null 2>&1; then
+    local pw_line; pw_line="$(getent passwd "$UID" 2>/dev/null)" || pw_line=""
+    IFS=: read -r _ _ _ _ _ pw _ <<<"$pw_line" || true
   fi
   for k in home config data bin completions cache zshrc; do
     case "$k" in
@@ -793,7 +798,7 @@ safe_roots_json() {
       bin) want="$pw/.local/bin" have="$SAFE_ROOT_BIN" ;; completions) want="$pw/.local/share/zsh/site-functions" have="$SAFE_ROOT_COMPLETIONS" ;;
       cache) want="$pw/.cache/safe" have="$SAFE_ROOT_CACHE" ;; zshrc) want="$pw/.zshrc" have="$SAFE_ROOT_ZSHRC" ;;
     esac
-    [[ -n "$pw" && "$(readlink -m -- "$have" 2>/dev/null)" == "$(readlink -m -- "$want" 2>/dev/null)" ]] || differing+=("$k")
+    [[ -z "$pw" || "$(readlink -m -- "$have" 2>/dev/null)" == "$(readlink -m -- "$want" 2>/dev/null)" ]] || differing+=("$k")
   done
   cache_origin="the default, under the cache root"; cache_dir="$SAFE_ROOT_CACHE/socket"
   cfg_dir="$(jq -r '.install.socket.cache_dir // empty' "$SAFE_ROOT_RUN_CONFIG/config.json" 2>/dev/null || true)"
@@ -805,7 +810,7 @@ safe_roots_json() {
     --arg bin "$SAFE_ROOT_BIN" --arg completions "$SAFE_ROOT_COMPLETIONS" --arg cache "$SAFE_ROOT_CACHE" --arg zshrc "$SAFE_ROOT_ZSHRC" --arg passwd_home "$pw" \
     --arg socket_dir "$cache_dir" --arg socket_origin "$cache_origin" --args '
     {source: $source, record: $record, home: $home, config: $config, data: $data, bin: $bin, completions: $completions, cache: $cache, zshrc: $zshrc,
-     defaults_of_passwd_home: ($ARGS.positional | length == 0), differing: $ARGS.positional, passwd_home: $passwd_home,
+     defaults_of_passwd_home: (if $passwd_home == "" then null else ($ARGS.positional | length == 0) end), differing: (if $passwd_home == "" then [] else $ARGS.positional end), passwd_home: $passwd_home,
      socket_cache: {dir: $socket_dir, origin: $socket_origin}}' ${differing[@]+"${differing[@]}"}
 }
 # The text of the same report (status and doctor).
@@ -818,7 +823,8 @@ safe_roots_report() {
                           else "a development checkout: no record, its own .safe-dev-roots (scanners and stores of the operator are never looked for here)" end),
     "  home:         " + .home, "  config:       " + .config, "  data:         " + .data, "  bin:          " + .bin, "  completions:  " + .completions, "  cache:        " + .cache, "  zshrc:        " + .zshrc,
     "  socket cache: " + .socket_cache.dir + " (" + .socket_cache.origin + ")",
-    (if .defaults_of_passwd_home then "  defaults:     these are the defaults of the passwd home"
+    (if .defaults_of_passwd_home == null then "  defaults:     the passwd home could not be read, so nothing is said of the defaults"
+     elif .defaults_of_passwd_home then "  defaults:     these are the defaults of the passwd home"
      else "  defaults:     NOT the defaults of the passwd home (" + (.differing | join(", ")) + ")" end)' <<<"$json"
   if (( ${#SAFE_IGNORED_VARIABLES[@]} )); then
     local joined="" n
@@ -2082,7 +2088,7 @@ print_doctor_human() {
     "  " + (if .roots.source == "record" then "the record " + .roots.record elif .roots.source == "dev-record" then "a development checkout, the record " + .roots.record else "a development checkout: no record, its own .safe-dev-roots (scanners and stores of the operator are never looked for here)" end),
     "  home " + .roots.home + "; config " + .roots.config + "; data " + .roots.data + "; bin " + .roots.bin + "; completions " + .roots.completions + "; cache " + .roots.cache + "; zshrc " + .roots.zshrc,
     "  socket cache: " + .roots.socket_cache.dir + " (" + .roots.socket_cache.origin + ")",
-    (if .roots.defaults_of_passwd_home then "  these are the defaults of the passwd home" else "  NOT the defaults of the passwd home (" + (.roots.differing | join(", ")) + ")" end),
+    (if .roots.defaults_of_passwd_home == null then "  the passwd home could not be read, so nothing is said of the defaults" elif .roots.defaults_of_passwd_home then "  these are the defaults of the passwd home" else "  NOT the defaults of the passwd home (" + (.roots.differing | join(", ")) + ")" end),
     (if (.ignored_variables | length) > 0 then "  ignored, set in the environment: " + (.ignored_variables | join(", ")) else empty end),
     "",
     "paths:",
