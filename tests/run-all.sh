@@ -60,6 +60,8 @@ SUITES=(
   tests/contract/docs_drift.sh
   tests/contract/lane_auditor.sh
   tests/contract/gate_components.sh
+  tests/contract/gate_interpreter.sh
+  tests/contract/gate_tools.sh
   tests/contract/home_isolation.sh
   tests/contract/wrapper_detect_parity.sh
   tests/contract/report_fp.sh

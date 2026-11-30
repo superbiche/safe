@@ -534,7 +534,7 @@ safe release follow
 components in the local `$SAFE_CONFIG_DIR/release-follow.json` file. The file
 must be a regular local file; it is not a synced trust artifact. A missing,
 malformed, or non-git checkout refuses with the manual `git pull --ff-only &&
-bash install.sh --all` recovery path. `--checkout <dir>` is an explicit source
+./install.sh --all` recovery path. `--checkout <dir>` is an explicit source
 override and is useful when repairing a missing record; it does not change the
 record during a dry run.
 

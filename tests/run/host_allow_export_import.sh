@@ -30,6 +30,7 @@ export SAFE_RUN_TRUST_OVERRIDE=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SAFE_RUN="$ROOT/bin/safe-run"
+. "$ROOT/tests/lib/safe-core.sh"
 
 pass() { printf 'ok - %s\n' "$*"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
@@ -46,6 +47,8 @@ tmp="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$tmp\""
 
 mkdir -p "$tmp/bin"
+# a copy of safe-run that looks for its plain tools (the stub curl) in $tmp/bin first: the programs read no PATH of the caller's
+SAFE_RUN="$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin")/safe-run"
 
 # Stub curl: the integrity re-fetch import performs. Known versions return an
 # integrity; `drift-pkg` returns one that DIFFERS from the export file; any

@@ -6,7 +6,7 @@ Clone the repository, inspect it, scan it, then run the installer:
 git clone <repo-url> safe
 cd safe
 safe audit repo-audit .
-bash install.sh
+./install.sh
 ```
 
 If `safe` is not already available on the machine, run equivalent local scanners
@@ -33,14 +33,14 @@ signer trust.
 ## Install Modes
 
 ```bash
-bash install.sh --all
-bash install.sh --run
-bash install.sh --audit
-bash install.sh --wrappers
-bash install.sh --no-wrappers
-bash install.sh --review-timer
-bash install.sh --tools-scan-timer
-bash install.sh --agent-skills
+./install.sh --all
+./install.sh --run
+./install.sh --audit
+./install.sh --wrappers
+./install.sh --no-wrappers
+./install.sh --review-timer
+./install.sh --tools-scan-timer
+./install.sh --agent-skills
 ```
 
 `--review-timer` and `--tools-scan-timer` add opt-in systemd user timers: the
@@ -78,6 +78,39 @@ command that starts while the old files are still in place is not affected, and 
 `~/.config/safe/gate-lib.sh` any more, so a stale copy there is inert, not authoritative. Wrappers and shells need no restart:
 a wrapper is an executable read at each call, and the retired zsh wrapper functions of releases before the PATH wrappers
 never loaded this library.
+
+## The tools
+
+`install.sh` and `uninstall.sh` run under `/usr/bin:/bin` like the programs: the plain tools they use (`tail`, `install`, `chmod`, `mv`, `jq`, `sed`, ...) are rows of the same list, so a program of that name first on the `PATH` of the session that runs them
+decides nothing of what they write. The caller's `PATH` is read in one function, for the one thing that is the caller's own: the Go toolchain (the first `go` on it that is not safe's own wrapper, run with that
+`PATH` so that it finds its compiler and helpers, or its version manager). A machine whose Go is behind a version manager's shim sees no change. The core is built with the Go toolchain and nothing else: `GOFLAGS=-buildvcs=false` (no revision stamping, which would start `git`),
+`CGO_ENABLED=0` (no C compiler), `GOTOOLCHAIN=local`, `GOPROXY=off`, `GOWORK=off` and `GOENV=off` (no download, no workspace, no `go.env` of the caller's), under a cleared environment that keeps `HOME`, `TMPDIR` and
+the three directories a build may be given; the release updater builds the same way, because it runs this script. The core has no module dependency and is standard library only; the one package of it with a cgo path is
+`net` (the HTTP client of the release reader), which then uses Go's own resolver (`/etc/hosts`, `/etc/resolv.conf` and the usual `nsswitch.conf` sources) and not libc's: a name that only an NSS module resolves is not
+resolved by the core. When the build fails the installer says it runs offline with the local toolchain, so that a message about a module or a toolchain it would have downloaded reads as what it is. `install.sh` and `uninstall.sh` start protected: their first line is the absolute `#!/usr/bin/bash -p`, and they are executable, so `./install.sh` starts under a shell that imports no exported function, ignores
+`SHELLOPTS` and does not read `BASH_ENV`. Started any other way without `-p` (`bash install.sh`: the caller's bash, which has already read `BASH_ENV`), they start themselves again under
+`/usr/bin/bash --norc --noprofile -p` before they do anything, which drops an exported function and `SHELLOPTS`. What a re-start cannot undo is a `BASH_ENV` file that already ran: run `./install.sh`. The release updater
+starts the installer as `"$BASH" --norc --noprofile -p install.sh`.
+
+`share/tools.list` is installed beside the dispatcher as `~/.local/bin/safe-tools.list`. Before it installs anything, `install.sh` checks the plain
+tools of the list in `/usr/bin` and `/bin`: one the gate cannot start without (a `start` row) is a refusal, naming the tool and its packages (Fedora and Debian), and nothing is installed;
+one a feature needs (`podman`, `gpg`, `systemctl`, `ps`, `ssh` ...) is a warning that names the feature, which refuses with the same line when it is used. The programs look for those tools only in the two directories; see
+[configuration](configuration.md#what-the-gate-looks-up-and-where) for the four classes, the missing-tool refusal and the deadlines.
+
+## The interpreter
+
+`install.sh` writes the first line of `safe`, `safe-run`, `safe-audit` and every wrapper as `#!/usr/bin/bash -p` (or
+`#!/bin/bash -p`): the absolute path of the first bash found in `/usr/bin`, then `/bin`. It refuses, and installs
+nothing, when neither exists (install the distribution's bash package). A shell that starts with `-p` imports no
+exported function, ignores `SHELLOPTS` and does not read the file `BASH_ENV` names, and an absolute path is not
+changed by a `bash` placed first on `PATH`. Where a program starts a shell of its own (`bash -c`) it starts
+`"$BASH" --norc --noprofile -p -c`: a `bash -c` reads `BASH_ENV` when it is started by a script (every start of the gate is) or has no
+socket on its input, and when its input is a socket, or `SSH_CLIENT` is set at the shell level it was started from, it takes bash's "started by a
+remote shell" path and sources `$HOME/.bashrc` instead; `-p` stops neither the `.bashrc` of that path nor the profile of a login shell, and
+`--norc --noprofile` stops both. The auditor's local runner is no longer a login shell. Commands sent to a remote machine (`ssh … bash -lc`) and
+the shell inside the sandbox container are that machine's and that image's own. The wrapper marker on the second line
+is unchanged, so a reinstall still recognises its own wrappers. Before this release the lines read
+`#!/usr/bin/env bash`: a reinstall rewrites them, and nothing else changes for the operator.
 
 ## mise Shims
 
@@ -135,13 +168,13 @@ listed in that manifest that still point at `safe-run`.
 Remove binaries (the gate library, the scanner adapter and the agent contract beside them included) and completions while preserving config and data:
 
 ```bash
-bash uninstall.sh
+./uninstall.sh
 ```
 
 Remove config and data as well:
 
 ```bash
-bash uninstall.sh --all
+./uninstall.sh --all
 ```
 
 `--purge` also requests source-line cleanup. The uninstall path calls `safe run unlink` first when possible.

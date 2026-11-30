@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+- Gate: the programs run under a PATH of their own, and a program a caller puts first on PATH is no longer one of the tools of the gate (ticket 1682, B1). A `timeout`,
+  `jq`, `sed`, `curl` or `git` placed first on `PATH` by a project file or a shell profile could replace the tool the gate runs (a `timeout` shim bypassed the
+  audit; a `socket` or an `osv-scanner` could answer for the check). Now `safe`, `safe-run` and `safe-audit` assign `PATH=/usr/bin:/bin` before their first external command
+  and keep the caller's PATH aside for what is the caller's own. `share/tools.list` (installed as `~/.local/bin/safe-tools.list`) is the one list: **plain** tools (`jq`, `timeout`,
+  `curl`, `podman`, `python3`, …) come from `/usr/bin` and `/bin` only, and a missing one refuses 100 naming the tool, the two directories and the package (`install.sh` checks the
+  list before it installs); the **package managers** a gate fronts and **node** beside npm are the caller's own and are found on the caller's PATH, and run with it;
+  the **scanners** (`socket`, `osv-scanner`, `syft`, `grype`, `govulncheck`, `cargo-audit`, `pip-audit`) are found in the tool cache, then the install directories, and never on the
+  caller's PATH. A machine whose scanner was found only through the caller's PATH no longer finds it: the scan says it is missing as before, and `safe doctor` / `safe status` name a
+  scanner that is on the caller's PATH and not found by a scan; to have a scan find it, install it in a directory the gate looks in (`/usr/bin`, `/bin`, the install directories, the probe directories). Detection, and every other shell the auditor starts on this machine, no longer runs in a login shell: it started the profile of whatever `HOME` named (a repository's environment file can set it), after the gate had judged the command. The cost: a scanner that only a login profile put on the PATH is no longer seen by detection, and `safe audit setup` does not record it. Move it into `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `~/.npm-global/bin`, mise's shims directory or a system directory (`/usr/bin`); `safe doctor` and `safe status` name it meanwhile, while it is on the PATH of the shell that runs them.
+  `safe status` prints the tools line, `safe doctor` the path each tool resolved to, and `safe doctor --json` a `tools` object (name, class, path, package, present) for each tool.
+  Deadlines are accepted from 5 to 99999 seconds (the scanner adapter's in milliseconds, from 5000 to 25000, the range it runs in: it capped a larger value silently); a value
+  outside gives the default and one line on stderr. What an operator now reads: a missing plain tool refuses 100 with `safe: BLOCKED — <tool> is missing: safe looks for its tools only in
+  /usr/bin and /bin; install <fedora package> (Debian: <debian package>), then retry; details: safe doctor` (it named the tool itself, `install mkdir`, for thirty coreutils tools);
+  `install.sh` refuses only for a tool the gate cannot start without and warns, naming the feature, for one a feature needs (it refused the whole install for a missing `podman`,
+  `gpg`, `systemctl` or `ps`); `safe status`, `safe doctor`, `safe doctor --json`, `safe audit tools-report` and `--version` work with a plain tool missing and say which (one stderr line),
+  except `jq`, `mkdir`, `basename`, `touch`, `cat` (the rows the list marks `needs`: the reports cannot be made without them) and `readlink` (which locates the program's own siblings) (the refusal, one line, no output before it; a missing `dirname` or `readlink` used to end every command with bash's own 127); the JSON rows carry `package_debian`, `when` and `needed_by`; `doctor --json` no longer probes `python` and `shasum`
+  (`dependencies.verify.python` and `.shasum` are gone; `zsh` is a row of the list). A mise wrapper runs no command by name before it hands over (a `readlink` placed first on
+  the caller's PATH decided which program ran as `safe-run`).
+- Gate: safe's programs start under a system bash with `-p`, and the environment cannot change what that is (ticket 1682, B1). Until now a caller could
+  switch the audit off through the shell itself: `BASH_ENV` naming a file that defines a function `timeout`, an exported function of that name,
+  `SHELLOPTS=noexec` (the gate exited 0 and audited nothing), or a `bash` placed first on `PATH` all changed the gate; `SHELLOPTS=xtrace` printed a
+  3,600-line trace of it. `install.sh` now writes `#!/usr/bin/bash -p` (the first bash in `/usr/bin`, then `/bin`) as the first line of `safe`, `safe-run`,
+  `safe-audit` and every wrapper, and refuses, installing nothing, when neither exists. Each shell the programs start themselves for a command string is `"$BASH" --norc --noprofile -p -c` (the release updater starts the installer, a script, as `"$BASH" --norc --noprofile -p install.sh`): `-p` alone does not stop a `bash -c` that takes bash's remote-shell path (stdin a socket, or `SSH_CLIENT` set) from sourcing `$HOME/.bashrc`.
+  A reinstall rewrites the lines; nothing else changes for you.
+- Gate: no directory of programs comes from the caller's environment (ticket 1682, B1). `SAFE_AUDIT_SCANNER_DIR=<dir> npm install` made a `grype` placed in `<dir>` run as the project
+  scan's scanner (the variable was looked in first, put on the `PATH` of a remote scan, and handed to the remote copy as a variable): it is read by no program now, and the remote
+  copy gets its scanner directory as an argument of its invocation. `safe-run`'s scanner lookup uses the operator's own home (the passwd entry), like the auditor's, and not `HOME`.
+  If you exported `SAFE_AUDIT_SCANNER_DIR` to point a scan at a scanner, install it where `safe audit setup` looks instead.
+- Auditor: no value is put unquoted into text that a shell reads (ticket 1682, B1). `safe audit ioc` took its search root from `SAFE_AUDIT_IOC_ROOT` (then `SAFE_AUDIT_REMOTE_ROOT`) and put it unquoted into the command
+  strings it hands to a shell: `SAFE_AUDIT_IOC_ROOT='<dir>; <command>; #'` ran the command (on `main` too). The root is a quoted word now, like every other value of those strings (the IOC values, the scanner
+  paths, the remote paths); with no root named it is still the home of the user the shell runs as.
+- Auditor: a scanner (osv-scanner, syft, grype, govulncheck, cargo-audit, pip-audit) is started with the probe directories first, the system directories next and the caller's `PATH` last (ticket 1682, B1). It
+  was started with the caller's first, so that a scanner that is a version manager's shim resolved, through safe's own mise wrapper, to the first `mise` on the caller's `PATH`, and `pip-audit` ran under it.
+  A package manager and a project's own tool keep the caller's `PATH` first.
+- Installer: `install.sh` and `uninstall.sh` start protected: their first line is the absolute `#!/usr/bin/bash -p`, so `./install.sh` imports no exported function and ignores `SHELLOPTS` and `BASH_ENV`; started any
+  other way (`bash install.sh`) they start themselves again under `/usr/bin/bash --norc --noprofile -p` before they do anything (a `BASH_ENV` file that already ran cannot be undone: run `./install.sh`; the documents and the
+  updater's override line say so). They also run under `/usr/bin:/bin` like the three programs (ticket 1682, B1). A `tail`, an `install` or a `jq` first on the `PATH` of the session that ran them could decide the text of the
+  gate they wrote. The plain tools they run are rows of `share/tools.list` (`ln`, `touch`, `install` and `env` become `start` rows), `uninstall.sh` checks them before it removes anything, and the caller's `PATH` is read only
+  to find the Go toolchain, which runs with it. Nothing changes for a machine whose Go is behind a version manager's shim.
+
 - Gate: safe's own components come from where the installer put them, and the environment does not choose them (ticket 1682, part A). One variable
   used to switch the audit off: `SAFE_AUDIT_BIN=/bin/true npm install -g <blocked package>` exited 0 with no audit (so did `SAFE_AUDIT_PATH`,
   `SAFE_GATE_AUDIT_BIN`, `SAFE_GATE_LIB` naming a file that defines the gate's entry, a directory holding a `gate-lib.sh` named by `SAFE_CONFIG_DIR`, a

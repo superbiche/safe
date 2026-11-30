@@ -40,11 +40,12 @@ SC_OK=0
 if safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core-ev" 2>/dev/null; then SC_OK=1; fi
 # the reader finds its core beside itself and nowhere else (ticket 1682): a copy of the components is laid out with the built core beside them;
 # a case that needs another core (a stand-in, a liar) lays out another copy with that core beside it
-LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout")"
+mkdir -p "$TEST_ROOT/mockbin"
+MOCKBIN="$TEST_ROOT/mockbin"   # the layout looks for its tools here first (the programs read no PATH of the caller's)
+LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN")"
 SAFE_AUDIT="$LAYOUT/safe-audit"
-audit_with_core() { printf '%s/safe-audit' "$(SAFE_TEST_CORE="$1" safe_test_layout "$ROOT" "$TEST_ROOT/layout-$2")"; }
+audit_with_core() { printf '%s/safe-audit' "$(SAFE_TEST_CORE="$1" safe_test_layout "$ROOT" "$TEST_ROOT/layout-$2" --tools-dir "${3:-$MOCKBIN}")"; }
 
-MOCKBIN="$TEST_ROOT/mockbin"
 FIXDIR="$TEST_ROOT/fixtures"
 mkdir -p "$MOCKBIN" "$FIXDIR"
 
@@ -710,6 +711,8 @@ adapter_run() { # <exe> <command...>
   shift
   exe_json="$(jq -n --arg p "$exe" '$p')"
   SAFE_RENDER_EXE_JSON="$exe_json" awk -v q='"__SAFE_AUDIT_EXE__"' '{ r = ENVIRON["SAFE_RENDER_EXE_JSON"]; while ((i = index($0, q)) > 0) $0 = substr($0, 1, i - 1) r substr($0, i + length(q)); print }' "$ROOT/share/scanner.mjs" > "$TEST_ROOT/scanner.mjs"
+  # the copy this suite owns accepts a short deadline (the installed adapter's floor is 5000 ms: tests/contract/gate_tools.sh holds it)
+  sed -i 's/^const SAFE_DEADLINE_FLOOR_MS = 5000;$/const SAFE_DEADLINE_FLOOR_MS = 1000;/' "$TEST_ROOT/scanner.mjs"
   "$@"
 }
 
@@ -1450,6 +1453,8 @@ case_evidence_page_and_detail_answers_are_checked_too() {
 #   OSV_LOG  one line per call: "batch <queries> <max-time>", "detail <id>", "query"
 MOCK2BIN="$TEST_ROOT/mockbin2"
 mkdir -p "$MOCK2BIN"
+# the cases below look for their stub curl (and shims) here first: a layout of their own, for the rest of the file
+SAFE_AUDIT_M2="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-m2" --tools-dir "$MOCK2BIN:$MOCKBIN")/safe-audit"
 cat > "$MOCK2BIN/curl" <<'MOCK'
 #!/usr/bin/env bash
 url="" body="" maxtime=""
@@ -1509,7 +1514,7 @@ CACHE_REQUEST='{"packages":[{"name":"a","version":"1.0.0"},{"name":"b","version"
 # <state-args...> -- runs the evidence reader against the mock database of the case (OSV_DB), the call log in OSV_LOG
 run_ev2() {
   env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" \
-    OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT" scanner-batch --evidence "$@"
+    OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT_M2" scanner-batch --evidence "$@"
 }
 setup_cache_case() { # <name>: sets CASE_HOME RUN_DIR OSV_DB OSV_LOG STATE
   setup_case "$1"
@@ -1697,7 +1702,7 @@ LIAR
   for mode in honest unasked-stamp unasked-package unknown-band future stale withdrawn-with-band extra-member same-hit-twice conflicting-hits schema extended-envelope two-envelopes; do
     : > "$OSV_LOG"
     out=$(printf '%s' "$CACHE_REQUEST" | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" REAL_CORE="$SAFE_TEST_CORE" LIAR_MODE="$mode" \
-      OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$(audit_with_core "$liar" liar)" scanner-batch --evidence --state-dir "$STATE" 2>/dev/null) || ok=0
+      OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$(audit_with_core "$liar" liar "$MOCK2BIN:$MOCKBIN")" scanner-batch --evidence --state-dir "$STATE" 2>/dev/null) || ok=0
     if [[ "$mode" == honest ]]; then
       # GHSA-c-1 (both packages) and GHSA-m-2 come from the answer; only the withdrawn GHSA-w-3 is fetched
       [[ "$(log_count detail)" == 1 ]] || { printf 'honest: details fetched %s, want 1\n' "$(log_count detail)" >&2; ok=0; }
@@ -1716,7 +1721,7 @@ case_cache_without_the_argument_there_is_no_cache() {
   cache_doc >/dev/null
   : > "$OSV_LOG"
   out=$(printf '%s' "$CACHE_REQUEST" | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" \
-    SAFE_DATA_DIR="$STATE" XDG_STATE_HOME="$STATE" XDG_DATA_HOME="$STATE" SAFE_STATE_DIR="$STATE" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT" scanner-batch --evidence 2>/dev/null)
+    SAFE_DATA_DIR="$STATE" XDG_STATE_HOME="$STATE" XDG_DATA_HOME="$STATE" SAFE_STATE_DIR="$STATE" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT_M2" scanner-batch --evidence 2>/dev/null)
   [[ "$(log_count detail)" == 3 ]] || { printf 'no argument: %s details\n' "$(log_count detail)" >&2; ok=0; }
   for other in "--state-dir" "--state-dir relative/dir" "--state-dirs $STATE"; do
     : > "$OSV_LOG"
@@ -1755,7 +1760,7 @@ case_chunks_of_a_thousand_read_what_chunks_of_a_hundred_read() {
   ev=$(printf '%s' "$input" | run_ev2 2>/dev/null) || ok=0
   [[ "$(grep -c '^batch' "$OSV_LOG")" == 2 ]] && grep -qx 'batch 1000 30' "$OSV_LOG" && grep -qx 'batch 1 30' "$OSV_LOG" || { printf 'evidence calls: %s\n' "$(grep '^batch' "$OSV_LOG" | tr '\n' ';')" >&2; ok=0; }
   : > "$OSV_LOG"
-  bt=$(printf '%s' "$input" | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT" scanner-batch 2>/dev/null) || ok=0
+  bt=$(printf '%s' "$input" | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT_M2" scanner-batch 2>/dev/null) || ok=0
   [[ "$(grep -c '^batch' "$OSV_LOG")" == 11 ]] || { printf 'batch calls: %s\n' "$(grep -c '^batch' "$OSV_LOG")" >&2; ok=0; }
   # the same (package, advisory) pairs, severities as the verdict mode levels them (critical → fatal) are not compared: the ids are
   if [[ "$(jq -r '[.identities[] | .name as $n | .advisories[] | "\($n) \(.id)"] | sort | .[]' <<<"$ev")" == "$(jq -r '[.[] | "\(.package) \(.url | sub("^.*/"; ""))"] | sort | .[]' <<<"$bt")" ]] \
@@ -1785,9 +1790,9 @@ blocklist_both() { # <names json> → "verdict|evidence" normalised block lists 
   rest=$(jq -c '.[10:]' <<<"$names")
   local bt ev
   bt=$(jq -cn --argjson n "$names" '{packages: [$n[] | {name: ., version: "1.0.0"}]}' \
-    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT" scanner-batch 2>/dev/null) || { printf 'BATCH-EXIT-%s' "$?"; return 0; }
+    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT_M2" scanner-batch 2>/dev/null) || { printf 'BATCH-EXIT-%s' "$?"; return 0; }
   ev=$(jq -cn --argjson a "$half" --argjson b "$rest" '{packages: [$a[] | {name: ., version: "1.0.0"}], blocklist_names: $b}' \
-    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT" scanner-batch --evidence 2>/dev/null) || { printf 'EVIDENCE-EXIT-%s' "$?"; return 0; }
+    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT_M2" scanner-batch --evidence 2>/dev/null) || { printf 'EVIDENCE-EXIT-%s' "$?"; return 0; }
   printf '%s\n' "$(jq -c '[.[] | select((.description // "") | startswith("blocklisted on this host: ")) | {name: .package, reason: (.description | ltrimstr("blocklisted on this host: "))}] | sort_by(.name)' <<<"$bt")"
   printf '%s\n' "$(jq -c '.blocklist | sort_by(.name)' <<<"$ev")"
 }
@@ -1796,10 +1801,10 @@ blocklist_exits() { # <names json> → "batch=<rc>:<empty|out> evidence=<rc>:<em
   local names="$1" half rest out brc=0 erc=0
   half=$(jq -c '.[:10]' <<<"$names"); rest=$(jq -c '.[10:]' <<<"$names")
   out=$(jq -cn --argjson n "$names" '{packages: [$n[] | {name: ., version: "1.0.0"}]}' \
-    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT" scanner-batch 2>/dev/null) || brc=$?
+    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT_M2" scanner-batch 2>/dev/null) || brc=$?
   printf 'batch=%s:%s ' "$brc" "$([[ -z "$out" ]] && echo empty || echo out)"
   out=$(jq -cn --argjson a "$half" --argjson b "$rest" '{packages: [$a[] | {name: ., version: "1.0.0"}], blocklist_names: $b}' \
-    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT" scanner-batch --evidence 2>/dev/null) || erc=$?
+    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT_M2" scanner-batch --evidence 2>/dev/null) || erc=$?
   printf 'evidence=%s:%s' "$erc" "$([[ -z "$out" ]] && echo empty || echo out)"
 }
 
@@ -1819,7 +1824,7 @@ case_blocklist_read_once_agrees_with_the_per_name_reading() {
   fi
   # the document keeps the order the per-name reading produced: the names sorted as `sort -u` sorts them
   out=$(jq -cn --argjson n "$BLOCK_NAMES" '{packages: [$n[] | {name: ., version: "1.0.0"}]}' \
-    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT" scanner-batch --evidence 2>/dev/null)
+    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT_M2" scanner-batch --evidence 2>/dev/null)
   ev_order=$(jq -r '.blocklist[].name' <<<"$out")
   expected_order=$(printf '%s\n' "$ev_order" | LC_ALL=C sort -u)
   [[ "$ev_order" == "$expected_order" ]] || { printf 'order: %s\n' "$ev_order" >&2; ok=0; }
@@ -1903,7 +1908,7 @@ case_cache_a_stamp_that_could_not_be_noted_leaves_the_cache_alone() {
   jq '.tokens = ["a@1.0.0"] | .pages = {"a@1.0.0": [{id: "GHSA-c-1", modified: "2026-01-01T00:00:00.000001Z"}]} | .records["GHSA-c-1"].database_specific.severity = "LOW"' "$OSV_DB" > "$OSV_DB.new" && mv "$OSV_DB.new" "$OSV_DB"
   : > "$OSV_LOG"
   out=$(env -i PATH="$shim:$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" \
-    bash "$SAFE_AUDIT" scanner-batch --evidence --state-dir "$STATE" < "$CASE_HOME/req.json" 2>/dev/null) || ok=0
+    bash "$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-shim-jq" --tools-dir "$shim:$MOCK2BIN:$MOCKBIN")/safe-audit" scanner-batch --evidence --state-dir "$STATE" < "$CASE_HOME/req.json" 2>/dev/null) || ok=0
   [[ "$(log_count detail)" == 1 ]] || { printf 'the warm entry was taken (details %s)\n' "$(log_count detail)" >&2; ok=0; }
   jq -e '.identities[0].advisories[0].severity == "low"' <<<"$out" >/dev/null || { printf 'document: %s\n' "$out" >&2; ok=0; }
   [[ "$(store_count)" == 1 && "$(sha256sum "$STATE"/advisory-records/* | cut -d' ' -f1)" == "$before_entry" ]] || { printf 'the store changed\n' >&2; ok=0; }
@@ -2032,12 +2037,12 @@ case_evidence_locals_are_never_exported_and_a_callers_export_changes_nothing() {
   while IFS= read -r name; do [[ -z "$name" ]] || exported+=("$name="); done <<<"$names"
   exported+=(SCANNER_BATCH_PATHS= SCANNER_BATCH_BLOCK_CANDIDATES= SCANNER_BATCH_CORE_BIN=)
   out=$(printf '%s' "$request" | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" \
-    "${exported[@]}" bash "$SAFE_AUDIT" scanner-batch --evidence 2>"$CASE_HOME/exports.err") || { head -3 "$CASE_HOME/exports.err" >&2; ok=0; }
+    "${exported[@]}" bash "$SAFE_AUDIT_M2" scanner-batch --evidence 2>"$CASE_HOME/exports.err") || { head -3 "$CASE_HOME/exports.err" >&2; ok=0; }
   jq -e '(.identities | length) == 5000 and ([.identities[] | .coverage] | all(. == "complete"))' <<<"$out" >/dev/null || { printf 'the reading with every local name exported by the caller did not return 5,000 complete identities\n' >&2; ok=0; }
   # the names a reviewer found (the request's and the document's variables of the first version)
   for name in input document cached_map pkgs advisories; do
     out=$(printf '%s' "$request" | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" \
-      "$name=" bash "$SAFE_AUDIT" scanner-batch --evidence 2>/dev/null) || ok=0
+      "$name=" bash "$SAFE_AUDIT_M2" scanner-batch --evidence 2>/dev/null) || ok=0
     jq -e '.identities | length == 5000' <<<"$out" >/dev/null || { printf 'with %s exported by the caller: not 5,000 identities\n' "$name" >&2; ok=0; }
   done
   if (( ok )); then pass "evidence: every local of the mode is un-exported, and a caller that exported every one of their names (and the reviewer's) changes nothing of a 5,000-identity reading"; else fail "evidence: the caller's exports change the reading, or a local lacks +x"; fi

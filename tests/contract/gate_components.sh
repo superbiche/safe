@@ -39,12 +39,36 @@ lint_names() { grep -nE "\\b(${SIX})\\b" "$1" || true; }
 # _CORE) and is not on the list of those that select nothing of safe's own: the scanner probe directory, the setup path check, the gate's own
 # state variables (SAFE_GATE_AUDIT_EXE: assigned from the dispatcher's location; SAFE_GATE_LANE_CORE: the lane's own state, assigned by the lane before the scan reads it;
 # both are in the reset list below, so what a process inherited under those names is dropped at start).
-SELECTOR_OK='SAFE_AUDIT_BIN_DIR|SAFE_AUDIT_SETUP_VALIDATE_PATH|SAFE_GATE_AUDIT_EXE|SAFE_GATE_LANE_CORE|SAFE_CONFIG_ROOT|SAFE_BIN_ROOT'
+SELECTOR_OK='SAFE_SYSTEM_PATH|SAFE_CALLER_PATH|SAFE_AUDIT_BIN_DIR|SAFE_AUDIT_SETUP_VALIDATE_PATH|SAFE_GATE_AUDIT_EXE|SAFE_GATE_LANE_CORE|SAFE_CONFIG_ROOT|SAFE_BIN_ROOT'
 # The spellings of a read: $NAME, ${NAME…}, ${!NAME} (indirect), printenv NAME, [[ -v NAME ]], and the adapter's process.env.NAME / process.env["NAME"].
 lint_selectors() {
   grep -noE '(\$\{?!?|printenv[[:space:]]+|-v[[:space:]]+|process\.env\.|process\.env\[["'"'"'])SAFE_[A-Z0-9_]*(_BIN|_PATH|_LIB|_EXE|_CORE)\b' "$1" \
     | sed -E 's/^([0-9]+):.*(SAFE_[A-Z0-9_]*)$/\1:\2/' | grep -vE ":(${SELECTOR_OK})\$" || true
 }
+# lint_dirs <file>: prints each READ of a SAFE_*_DIR variable that is not on the list below. Each name on the list was read in ticket 1682 (B1) and is a store (what a program
+# keeps: B2 makes them records), a destination (where something is written: the bundle, the wrappers, a note), the program's own location, or a state the gate assigns; none is
+# a directory in which a program looks for a program it RUNS. SAFE_AUDIT_SCANNER_DIR was (read first, then put on a PATH, then handed to a remote copy): it selected the scanner
+# of a scan from the caller's environment, and is gone. A new name here is a decision: which of those it is, and why the caller's environment may name it.
+DIR_OK='SAFE_CONFIG_DIR|SAFE_DATA_DIR|SAFE_RUN_CONFIG_DIR|SAFE_RUN_DATA_DIR|SAFE_RUN_SEED_DIR|SAFE_RUN_CANONICAL_CONFIG_DIR|SAFE_AUDIT_CONFIG_DIR|SAFE_AUDIT_DATA_DIR|SAFE_AUDIT_SOCKET_CACHE_DIR|SAFE_ZSH_COMPLETION_DIR|SAFE_BIN_DIR|SAFE_AUDIT_BIN_DIR|SAFE_REPO_DIR|SAFE_AUDIT_SELF_DIR|SAFE_RUN_SELF_DIR|SAFE_GATE_COMPOSER_WORKING_DIR|SAFE_GATE_LANE_NPM_DIR|SAFE_GATE_PROJECT_DIR|SAFE_INSTALL_PROJECT_DIR|SAFE_REUSE_REPORT_DIR'
+lint_dirs() {
+  grep -noE '(\$\{?!?|printenv[[:space:]]+|-v[[:space:]]+|process\.env\.|process\.env\[["'"'"'])SAFE_[A-Z0-9_]*_DIR\b' "$1" \
+    | sed -E 's/^([0-9]+):.*(SAFE_[A-Z0-9_]*)$/\1:\2/' | grep -vE ":(${DIR_OK})\$" || true
+}
+for f in "${LINTED[@]}"; do
+  out="$(lint_dirs "$ROOT/$f")"
+  if [[ -z "$out" ]]; then pass "lint: $f reads no directory variable outside the reviewed list (no directory of programs from the environment)"; else printf '%s\n' "$out" >&2; fail "lint: $f reads an unreviewed directory variable"; fi
+  for name in SAFE_AUDIT_SCANNER_DIR SAFE_X_TOOLS_DIR SAFE_Y_PROBE_DIR; do
+    mutant="$TEST_ROOT/mutant-dir-$(basename "$f")-$name"
+    { cat "$ROOT/$f"; printf '\n: "${%s:-}"\n' "$name"; } > "$mutant"
+    if [[ -n "$(lint_dirs "$mutant")" ]]; then :; else fail "lint mutation: a read of $name put in $f is not seen by the directory lint"; fi
+  done
+  for spelling in 'printenv SAFE_X_DIR' '[[ -v SAFE_X_DIR ]]' 'x="${!SAFE_X_DIR}"' "x=process.env['SAFE_X_DIR']"; do
+    mutant="$TEST_ROOT/mutant-dirspell-$(basename "$f")"
+    { cat "$ROOT/$f"; printf '\n%s\n' "$spelling"; } > "$mutant"
+    if [[ -n "$(lint_dirs "$mutant")" ]]; then :; else fail "lint mutation: '$spelling' put in $f is not seen by the directory lint"; fi
+  done
+done
+pass "lint mutations: a read of a directory of programs in any spelling is seen in every linted file"
 for f in "${LINTED[@]}"; do
   out="$(lint_names "$ROOT/$f")"
   if [[ -z "$out" ]]; then pass "lint: $f names none of the six variables"; else printf '%s\n' "$out" >&2; fail "lint: $f names one of the six variables"; fi
@@ -255,6 +279,8 @@ install_log="$TEST_ROOT/install.log"
 if ! ( cd "$ROOT" && env -i HOME="$INST" PATH="$(dirname "$(real_tool go)"):/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$install_log" 2>&1; then
   tail -n 20 "$install_log" >&2; fail "install.sh could not be run into the isolated home"; printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; exit 1
 fi
+. "$ROOT/tests/lib/safe-core.sh"
+safe_test_deny_network "$BIN" "$TEST_ROOT/netdeny" || { fail "the installed copies could not be given the refusing curl"; exit 1; }
 RUN_CONFIG="$INST/.config/safe/run"
 mkdir -p "$RUN_CONFIG"
 printf '{"packages":{"blockme":{"reason":"harness blocklist"}}}\n' > "$RUN_CONFIG/blocked.json"

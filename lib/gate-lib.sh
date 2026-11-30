@@ -155,6 +155,18 @@ safe_gate_wrapper_marker_tool() {
   esac
 }
 
+# The caller's PATH (ticket 1682, B1): the ONLY reader of SAFE_CALLER_PATH in this library. The gate runs under its own PATH (the system directories);
+# what is the caller's own — a delegate, the project's node — is looked up on, or run with, the PATH the caller had.
+safe_caller_path() { printf '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
+# Run a delegate (a program that is the caller's own) with the caller's PATH, so that it finds its own interpreter and helpers; the command is an
+# absolute path the gate resolved.
+safe_gate_as_delegate() {
+  local caller_path
+  caller_path="$(safe_caller_path)"
+  PATH="${caller_path}" "$@"
+}
+
+
 # First executable <tool> on PATH that is not one of our wrappers. For node
 # tools that is normally the version-manager shim (mise), which is what we
 # want: per-project tool versions keep resolving.
@@ -163,7 +175,7 @@ safe_gate_resolve_real() {
   local displaced=""
   local -a dirs=()
 
-  IFS=':' read -r -a dirs <<< "${PATH}"
+  IFS=':' read -r -a dirs <<< "$(safe_caller_path)"
   for dir in "${dirs[@]}"; do
     [[ -n "$dir" ]] || dir="."
     candidate="${dir}/${tool}"
@@ -282,6 +294,13 @@ safe_gate_exec_real() {
 
   safe_gate_prepare_delegate_env
 
+  # From here the delegate is the only program to run: `env` is resolved NOW, under the gate's own PATH, and the delegate gets the PATH the caller had.
+  local env_exe caller_path
+  env_exe="$(command -v env)" || exit 127
+  caller_path="$(safe_caller_path)"
+  PATH="${caller_path}"
+  export PATH
+
   # Environment names that are not valid shell identifiers (npm accepts
   # hyphenated npm_config_* keys) cannot be unset from bash: the scrub
   # records them and the delegate is exec'd through env -u so they never
@@ -295,10 +314,10 @@ safe_gate_exec_real() {
     if [[ -n "$exec_argv0" ]]; then
       # env(1) cannot set argv[0], and for a mise delegate argv[0] is what
       # selects the tool — hop through one bash to combine the scrub with it.
-      exec env "${env_u[@]}" "${BASH:-bash}" -c \
+      exec "${env_exe}" "${env_u[@]}" "${BASH}" --norc --noprofile -p -c \
         'exec -a "$1" "$2" "${@:3}"' safe-gate "$exec_argv0" "$real" "$@"
     fi
-    exec env "${env_u[@]}" "$real" "$@"
+    exec "${env_exe}" "${env_u[@]}" "$real" "$@"
   fi
 
   if [[ -n "$exec_argv0" ]]; then
@@ -2280,7 +2299,7 @@ safe_gate_npm_scripts_env() {
 
   local real npm_version major allow_list
   real="$(safe_gate_resolve_real npm)" || real=""
-  npm_version="$("${real:-npm}" --version 2>/dev/null || true)"
+  npm_version="$(safe_gate_as_delegate "${real:-npm}" --version 2>/dev/null || true)"
   major="${npm_version%%.*}"
   if [[ ! "${major}" =~ ^[0-9]+$ ]] || (( major < 12 )); then
     safe_gate_err "safe: scripts grant matched (${matched}) but npm ${npm_version:-unknown} has no per-command allow-scripts (needs >= 12) — scripts stay skipped; fallback: after the install, run only the audited script from the package directory"
@@ -3066,7 +3085,7 @@ safe_gate_npm_lockdiff_registry_hosts() {
   if registry_json="$(
     cd -- "${project_dir}" || exit 125
     safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
-    "${real_npm}" config list "$@" --json 2>/dev/null
+    safe_gate_as_delegate "${real_npm}" config list "$@" --json 2>/dev/null
   )"; then
     :
   else
@@ -3358,7 +3377,7 @@ safe_gate_npm_lockdiff_preflight() {
     cd -- "${scratch}" || exit 125
     safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
     SAFE_GATE_LOCKDIFF_PROJECTION=1 \
-      "${real_npm}" --package-lock-only --ignore-scripts --no-audit --no-fund "$@"
+      safe_gate_as_delegate "${real_npm}" --package-lock-only --ignore-scripts --no-audit --no-fund "$@"
   ) >"${scratch}/npm-projection.log" 2>&1 || rc=$?
   if (( rc != 0 )); then
     rm -rf -- "${scratch}"
@@ -3815,13 +3834,13 @@ safe_gate_project_lane_pin_npm_line() {
     local -a launch=() env_u=()
     local scrub_name
     for scrub_name in ${SAFE_GATE_ENV_SCRUB[@]+"${SAFE_GATE_ENV_SCRUB[@]}"}; do env_u+=(-u "${scrub_name}"); done
-    (( ${#env_u[@]} == 0 )) || launch=(env "${env_u[@]}")
+    (( ${#env_u[@]} == 0 )) || launch=("$(command -v env)" "${env_u[@]}")
     if [[ -n "${argv0}" ]]; then
-      launch+=("${BASH:-bash}" -c 'exec -a "$1" "$2" "${@:3}"' safe-gate "${argv0}" "${real}")
+      launch+=("${BASH}" --norc --noprofile -p -c 'exec -a "$1" "$2" "${@:3}"' safe-gate "${argv0}" "${real}")
     else
       launch+=("${real}")
     fi
-    "${launch[@]}" "--cache=${scratch}" "--logs-dir=${scratch}/_logs" --update-notifier=false "${argv[@]}" </dev/null 2>/dev/null | head -c 4097
+    safe_gate_as_delegate "${launch[@]}" "--cache=${scratch}" "--logs-dir=${scratch}/_logs" --update-notifier=false "${argv[@]}" </dev/null 2>/dev/null | head -c 4097
     printf 'x%d' "${PIPESTATUS[0]}"
   )"
   rc="${out##*x}"
@@ -4178,7 +4197,7 @@ safe_gate_lane_resolve_runtime() {
     # A version manager's shim: the real manager answers, once, in the project's context.
     real_mise="$(safe_gate_resolve_real mise)" || return 1
     real_mise="$(safe_gate_lane_abs "${real_mise}")" || return 1
-    npm_bin="$(cd -- "${project_dir}" 2>/dev/null && "${real_mise}" which npm 2>/dev/null </dev/null)" || return 1
+    npm_bin="$(cd -- "${project_dir}" 2>/dev/null && safe_gate_as_delegate "${real_mise}" which npm 2>/dev/null </dev/null)" || return 1
     via_manager=1
   else
     npm_bin="${real}"
@@ -4297,7 +4316,7 @@ safe_gate_npm_probe_run() {
       exec "${SAFE_GATE_LANE_ENV[@]}" "${SAFE_GATE_LANE_NPM[@]}" "$@"
     )
   else
-    "${real}" "$@"
+    safe_gate_as_delegate "${real}" "$@"
   fi
 }
 
@@ -11078,7 +11097,7 @@ safe_gate_mise_resolve_bare() {
   # Under the SAME context as the delegate: a project's disable_backends
   # changes which backend mise picks, so a context-free query can classify a
   # registry package as a runtime (delta-1 finding 1).
-  out="$("$mise_real" ${SAFE_GATE_MISE_CTX[@]+"${SAFE_GATE_MISE_CTX[@]}"} registry -- "$name" 2>/dev/null)" || return 1
+  out="$(safe_gate_as_delegate "$mise_real" ${SAFE_GATE_MISE_CTX[@]+"${SAFE_GATE_MISE_CTX[@]}"} registry -- "$name" 2>/dev/null)" || return 1
   first="${out%%[[:space:]]*}"
   [[ -n "$first" && "$first" == *:* ]] || return 1
   printf '%s\n' "$first"
@@ -11140,7 +11159,7 @@ safe_gate_mise_env_overlay() {
   mise_real="$(safe_gate_resolve_real mise)" || return 1
   command -v jq >/dev/null 2>&1 || return 1
   command -v base64 >/dev/null 2>&1 || return 1
-  json="$("$mise_real" "$@" env --json 2>/dev/null)" || return 1
+  json="$(safe_gate_as_delegate "$mise_real" "$@" env --json 2>/dev/null)" || return 1
   printf '%s' "$json" | jq -r '
     def relevant:
       # npm parses npm_config_* env keys case-insensitively: the collector
@@ -11325,7 +11344,7 @@ safe_gate_mise_npm_installer() {
     return $?
   fi
   mise_real="$(safe_gate_resolve_real mise)" || return 2
-  out="$("$mise_real" ${SAFE_GATE_MISE_CTX[@]+"${SAFE_GATE_MISE_CTX[@]}"} settings get npm.package_manager 2>/dev/null)" || return 2
+  out="$(safe_gate_as_delegate "$mise_real" ${SAFE_GATE_MISE_CTX[@]+"${SAFE_GATE_MISE_CTX[@]}"} settings get npm.package_manager 2>/dev/null)" || return 2
   # No first-line truncation: command substitution already strips trailing
   # newlines, so truncating here only turned malformed multi-line output
   # into an apparently valid scalar (delta-7 finding F4).
@@ -11709,7 +11728,7 @@ safe_gate_mise_config_entries() {
   local mise_real json out
   mise_real="$(safe_gate_resolve_real mise)" || return 2
   command -v jq >/dev/null 2>&1 || return 2
-  json="$("$mise_real" "$@" ls --current --json 2>/dev/null)" || return 2
+  json="$(safe_gate_as_delegate "$mise_real" "$@" ls --current --json 2>/dev/null)" || return 2
   # Every field selection depends on must be PRESENT and correctly typed:
   # defaulting a missing `installed` to false silently reclassified a
   # malformed entry as installable and reported a package verdict for it
@@ -12014,7 +12033,7 @@ safe_gate_mise_entry_option_offender() {
   local key="$1" mise_real json
   mise_real="$(safe_gate_resolve_real mise)" || return 2
   command -v jq >/dev/null 2>&1 || return 2
-  json="$("$mise_real" ${SAFE_GATE_MISE_CTX[@]+"${SAFE_GATE_MISE_CTX[@]}"} tool --json -- "$key" 2>/dev/null)" || return 2
+  json="$(safe_gate_as_delegate "$mise_real" ${SAFE_GATE_MISE_CTX[@]+"${SAFE_GATE_MISE_CTX[@]}"} tool --json -- "$key" 2>/dev/null)" || return 2
   # tool_options must be PRESENT: defaulting a missing field to {} read
   # malformed helper output as "no options" and produced a package verdict
   # for an entry safe could not actually read (delta-3 finding F1).
@@ -12288,7 +12307,7 @@ safe_gate_mise_gate_use() {
 safe_gate_mise_exec_auto_install_enabled() {
   local mise_real out
   mise_real="$(safe_gate_resolve_real mise)" || return 0
-  out="$("$mise_real" "$@" settings get exec_auto_install 2>/dev/null)" || return 0
+  out="$(safe_gate_as_delegate "$mise_real" "$@" settings get exec_auto_install 2>/dev/null)" || return 0
   [[ "$out" == "false" ]] && return 1
   return 0
 }

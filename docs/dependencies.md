@@ -5,7 +5,9 @@
 This is intentional. A security tool cannot establish trust in the binaries it
 uses by downloading and running upstream installers on the user's behalf.
 
-`safe audit` can use these external tools when they are already available:
+`safe audit` can use these external tools when they are already available. The scanners (OSV-Scanner, Syft, Grype, Socket CLI, govulncheck,
+cargo-audit, pip-audit) are found in the tool cache and the standard install directories, never on the caller's PATH; npm and Composer
+are the caller's own and are found on its PATH (see [safe audit](safe-audit.md#how-a-scanner-is-resolved)):
 
 | Tool | Purpose | Upstream |
 | --- | --- | --- |

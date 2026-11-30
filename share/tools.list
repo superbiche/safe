@@ -1,0 +1,95 @@
+# safe's tools: the ONE source (ticket 1682, B1). Installed beside the dispatcher as safe-tools.list; read by install.sh (it checks the plain tools before it
+# installs), by the three programs (the missing-tool refusal names the package) and by `safe status` / `safe doctor` (what each tool resolved to).
+#
+# Seven columns, tab-separated, none empty:  name  class  package  package-debian  when  needed-by  report
+#
+#   class   plain     a program of the system: found in the gate's own PATH (/usr/bin:/bin) and nowhere else. A missing one refuses 100.
+#           delegate  the tool the gate fronts (the package managers): the first non-wrapper on the CALLER's PATH, because the operator's own installation
+#                     of it is what must run. Read only by the named functions that resolve a delegate.
+#           project   what must be the PROJECT's own version: found on the caller's PATH, and the lane follows it beside npm (node).
+#           probed    a scanner or a credential helper: the tool cache (tools.json), then the probe directories; NEVER the caller's PATH, so a
+#                     program placed first on PATH cannot play the part of the check (socket, osv-scanner, ...).
+#   package         the package that provides it on Fedora (rpm -qf, measured on the machine the list was written on); the refusal names it
+#   package-debian  the same on Debian and Ubuntu (read in the distribution's file lists, NOT measured here)
+#   when    start = the gate cannot start without it, or install.sh / uninstall.sh cannot run without it (they run under the system directories too): checked at the start of every program run and refused by install.sh and uninstall.sh;  use = a feature needs it: install.sh
+#           warns, naming the feature, and the feature refuses with the missing-tool line when it is used
+#   needed-by  the feature a `use` row serves (the installer's warning names it)
+#   report  needs = `safe status`, `safe doctor`, `safe doctor --json`, `safe audit tools-report` and `--version` cannot report without it (a missing one is the
+#           refusal, one line, no output); - = they report with it missing, and say that it is
+#
+jq	plain	jq	jq	start	every run	needs
+timeout	plain	coreutils	coreutils	start	every run	-
+sed	plain	sed	sed	start	every run	-
+grep	plain	grep	grep	start	every run	-
+awk	plain	gawk	gawk	start	every run	-
+sort	plain	coreutils	coreutils	start	every run	-
+tr	plain	coreutils	coreutils	start	every run	-
+cut	plain	coreutils	coreutils	start	every run	-
+head	plain	coreutils	coreutils	start	every run	-
+tail	plain	coreutils	coreutils	start	every run	-
+cat	plain	coreutils	coreutils	start	every run	needs
+date	plain	coreutils	coreutils	start	every run	-
+mktemp	plain	coreutils	coreutils	start	every run	-
+mkdir	plain	coreutils	coreutils	start	every run	needs
+rm	plain	coreutils	coreutils	start	every run	-
+mv	plain	coreutils	coreutils	start	every run	-
+cp	plain	coreutils	coreutils	start	every run	-
+chmod	plain	coreutils	coreutils	start	every run	-
+dirname	plain	coreutils	coreutils	start	every run	-
+basename	plain	coreutils	coreutils	start	every run	needs
+readlink	plain	coreutils	coreutils	start	every run	-
+realpath	plain	coreutils	coreutils	start	every run	-
+find	plain	findutils	findutils	start	every run	-
+sha256sum	plain	coreutils	coreutils	start	every run	-
+ln	plain	coreutils	coreutils	start	every run	-
+touch	plain	coreutils	coreutils	start	every run	needs
+install	plain	coreutils	coreutils	start	every run	-
+env	plain	coreutils	coreutils	start	every run	-
+uniq	plain	coreutils	coreutils	use	audit reports	-
+tee	plain	coreutils	coreutils	use	audit reports	-
+wc	plain	coreutils	coreutils	use	audit reports	-
+id	plain	coreutils	coreutils	use	the operator-terminal checks	-
+sleep	plain	coreutils	coreutils	use	waiting on a lock or a retry	-
+paste	plain	coreutils	coreutils	use	audit reports	-
+stat	plain	coreutils	coreutils	use	store checks	-
+ls	plain	coreutils	coreutils	use	store checks	-
+base64	plain	coreutils	coreutils	use	signed statements	-
+rmdir	plain	coreutils	coreutils	use	cleaning scratch directories	-
+xargs	plain	findutils	findutils	use	project scans	-
+diff	plain	diffutils	diffutils	use	lockfile comparison	-
+cmp	plain	diffutils	diffutils	use	comparing stores	-
+tar	plain	tar	tar	use	scanner bundles	-
+curl	plain	curl	curl	use	the Socket, OSV and registry checks	-
+git	plain	git-core	git	use	the project lane and release follow	-
+flock	plain	util-linux-core	util-linux	use	store locks	-
+ssh	plain	openssh-clients	openssh-client	use	auditing a remote machine	-
+scp	plain	openssh-clients	openssh-client	use	auditing a remote machine	-
+ps	plain	procps-ng	procps	use	the lock and process checks	-
+hostname	plain	hostname	hostname	use	naming this machine	-
+python3	plain	python3	python3	use	the project lane probes	-
+getent	plain	glibc-common	libc-bin	use	finding the operator's home when /etc/passwd does not hold it	-
+zsh	plain	zsh	zsh	use	the zsh completion and the interactive hook	-
+podman	plain	podman	podman	use	safe run (the sandbox)	-
+gpg	plain	gnupg2	gnupg	use	verifying a signed release	-
+systemctl	plain	systemd	systemd	use	the update timer	-
+npm	delegate	npm	npm	use	its own command	-
+pnpm	delegate	pnpm	pnpm	use	its own command	-
+pnpx	delegate	pnpx	pnpx	use	its own command	-
+yarn	delegate	yarn	yarn	use	its own command	-
+bun	delegate	bun	bun	use	its own command	-
+pip	delegate	pip	pip	use	its own command	-
+pip3	delegate	pip3	pip3	use	its own command	-
+uv	delegate	uv	uv	use	its own command	-
+cargo	delegate	cargo	cargo	use	its own command	-
+go	delegate	go	go	use	its own command	-
+composer	delegate	composer	composer	use	its own command	-
+mise	delegate	mise	mise	use	its own command	-
+node	project	node	node	use	its own command	-
+socket	probed	socket	socket	use	its own command	-
+osv-scanner	probed	osv-scanner	osv-scanner	use	its own command	-
+syft	probed	syft	syft	use	its own command	-
+grype	probed	grype	grype	use	its own command	-
+govulncheck	probed	govulncheck	govulncheck	use	its own command	-
+cargo-audit	probed	cargo-audit	cargo-audit	use	its own command	-
+pip-audit	probed	pip-audit	pip-audit	use	its own command	-
+bw-env-run	probed	bw-env-run	bw-env-run	use	its own command	-

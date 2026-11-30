@@ -38,7 +38,7 @@ export SAFE_AUDIT_AUDIT_LOG="$tmp/audit/audit-log.jsonl"
 mkdir -p "$SAFE_RUN_CONFIG_DIR" "$tmp/bin" "$tmp/fix"
 export PATH="$tmp/bin:$PATH"
 # the auditor and the runner are copies laid out beside the built core: each finds its siblings from its own resolved location (ticket 1682)
-LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout")"; export LAYOUT
+LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin")"; export LAYOUT
 AUDIT="$LAYOUT/safe-audit"
 RUN="$LAYOUT/safe-run"
 CORE="$LAYOUT/safe-core"

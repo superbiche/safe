@@ -1,5 +1,23 @@
-#!/usr/bin/env bash
+#!/usr/bin/bash -p
 set -euo pipefail
+
+# The installer protects itself as far as a script can: started as `./uninstall.sh` its interpreter is the absolute `bash -p` of the first line; started any other way without `-p` (`bash uninstall.sh`: the
+# caller's bash, which has already read BASH_ENV), it starts itself again under the system bash, which imports no exported function and ignores SHELLOPTS. What a re-start cannot undo is a BASH_ENV
+# file that already ran. Started under `-p` already, there is nothing to do.
+if [[ "$-" != *p* ]]; then
+  for _safe_bash in /usr/bin/bash /bin/bash; do
+    [[ -x "$_safe_bash" && ! -d "$_safe_bash" ]] && exec "$_safe_bash" --norc --noprofile -p "${BASH_SOURCE[0]}" "$@"
+  done
+  printf '%s: no bash in /usr/bin or /bin: install the distribution'"'"'s bash package, then rerun\n' "${BASH_SOURCE[0]##*/}" >&2
+  exit 1
+fi
+
+# The uninstaller runs under the system directories too (see install.sh): what it removes is decided by safe's own tools, not by a program first on the caller's PATH.
+SAFE_CALLER_PATH="${PATH-}"
+SAFE_SYSTEM_PATH=/usr/bin:/bin
+PATH="$SAFE_SYSTEM_PATH"
+export PATH
+safe_caller_path() { printf '%s' "$SAFE_CALLER_PATH"; }
 
 BIN_DIR="${SAFE_BIN_DIR:-$HOME/.local/bin}"
 CONFIG_BASE="${SAFE_CONFIG_DIR:-$HOME/.config/safe}"
@@ -10,6 +28,21 @@ LEGACY_SAFE_RUN_CONFIG_DIR="${SAFE_RUN_CONFIG_DIR:-$HOME/.config/safe-run}"
 LEGACY_SAFE_AUDIT_CONFIG_DIR="${SAFE_AUDIT_CONFIG_DIR:-$HOME/.config/safe-audit}"
 LEGACY_SAFE_RUN_DATA_DIR="${SAFE_RUN_DATA_DIR:-$HOME/.local/share/safe-run}"
 LEGACY_SAFE_AUDIT_DATA_DIR="${SAFE_AUDIT_DATA_DIR:-$HOME/.local/share/safe-audit}"
+
+# Every plain tool the uninstaller runs is a row of the tools list (share/tools.list beside this script, or the installed copy), checked with builtins BEFORE anything is removed:
+# a half-removed installation is worse than a refusal.
+_uninstall_list=""
+for _c in "${BASH_SOURCE[0]%/*}/share/tools.list" "$BIN_DIR/safe-tools.list"; do [[ -r "$_c" ]] && { _uninstall_list="$_c"; break; }; done
+if [[ -n "$_uninstall_list" ]]; then
+  _missing=""
+  while IFS=$'\t' read -r _t _class _pkg _pkgdeb _when _by _rep; do
+    [[ "$_class" == plain && "$_when" == start ]] || continue
+    [[ -x "/usr/bin/$_t" && ! -d "/usr/bin/$_t" ]] || [[ -x "/bin/$_t" && ! -d "/bin/$_t" ]] || _missing+=" $_t ($_pkg${_pkgdeb:+, Debian: $_pkgdeb});"
+  done < "$_uninstall_list"
+  [[ -z "$_missing" ]] || { printf 'uninstall: missing system tools (safe looks for them only in /usr/bin and /bin):%s install the packages, then rerun; nothing was removed\n' "$_missing" >&2; exit 1; }
+  unset _missing _t _class _pkg _pkgdeb _when _by _rep
+fi
+unset _uninstall_list _c
 REMOVE_CONFIG=0
 REMOVE_SOURCE=0
 
@@ -18,7 +51,7 @@ warn() { printf '\033[33muninstall:\033[0m %s\n' "$*" >&2; }
 
 usage() {
   cat <<'EOF'
-usage: bash uninstall.sh [--all|--purge]
+usage: ./uninstall.sh [--all|--purge]
 
 Default removes binaries and completions, preserving config and data.
 EOF
@@ -131,7 +164,7 @@ resolve_real_mise() {
   local dir candidate
   local -a dirs=()
 
-  IFS=':' read -r -a dirs <<< "${PATH}"
+  IFS=':' read -r -a dirs <<< "$(safe_caller_path)"
   for dir in "${dirs[@]}"; do
     [[ -n "$dir" ]] || dir="."
     candidate="${dir}/mise"
@@ -210,7 +243,7 @@ for tool in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise; do
   fi
 done
 rm -f "$CONFIG_BASE/gate-lib.sh" "$BIN_DIR/safe-gate-lib.sh"
-rm -f "$CONFIG_BASE/agent-contract.json" "$BIN_DIR/safe-agent-contract.json"
+rm -f "$CONFIG_BASE/agent-contract.json" "$BIN_DIR/safe-agent-contract.json" "$BIN_DIR/safe-tools.list"
 # Managed scanner adapter: leaving it behind with safe-audit gone would make
 # any host still configured to load it (bunfig, AUBE_SECURITY_SCANNER) fail
 # closed on every install until the stale module is diagnosed.

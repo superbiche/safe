@@ -1,5 +1,24 @@
-#!/usr/bin/env bash
+#!/usr/bin/bash -p
 set -euo pipefail
+
+# The installer protects itself as far as a script can: started as `./install.sh` its interpreter is the absolute `bash -p` of the first line; started any other way without `-p` (`bash install.sh`: the
+# caller's bash, which has already read BASH_ENV), it starts itself again under the system bash, which imports no exported function and ignores SHELLOPTS. What a re-start cannot undo is a BASH_ENV
+# file that already ran. The release updater starts it as `"$BASH" --norc --noprofile -p install.sh`: nothing to do then.
+if [[ "$-" != *p* ]]; then
+  for _safe_bash in /usr/bin/bash /bin/bash; do
+    [[ -x "$_safe_bash" && ! -d "$_safe_bash" ]] && exec "$_safe_bash" --norc --noprofile -p "${BASH_SOURCE[0]}" "$@"
+  done
+  printf '%s: no bash in /usr/bin or /bin: install the distribution'"'"'s bash package, then rerun\n' "${BASH_SOURCE[0]##*/}" >&2
+  exit 1
+fi
+
+# The installer runs under the system directories, like the three programs (ticket 1682, B1): a `tail`, an `install` or a `jq` first on the PATH of the session that runs it must not
+# decide the text of the gate it writes. The caller's PATH is kept aside and read in ONE function, for the one thing that is the caller's own here: the Go toolchain.
+SAFE_CALLER_PATH="${PATH-}"
+SAFE_SYSTEM_PATH=/usr/bin:/bin
+PATH="$SAFE_SYSTEM_PATH"
+export PATH
+safe_caller_path() { printf '%s' "$SAFE_CALLER_PATH"; }
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="${SAFE_BIN_DIR:-$HOME/.local/bin}"
@@ -17,6 +36,7 @@ LEGACY_GATE_LIB_TARGET="$CONFIG_BASE/gate-lib.sh"
 # The agent contract travels with the dispatcher: `safe explain` runs from
 # ~/.local/bin, which has no ../docs, so the single source is installed here.
 AGENT_CONTRACT_TARGET="$BIN_DIR/safe-agent-contract.json"
+TOOLS_LIST_TARGET="$BIN_DIR/safe-tools.list"
 LEGACY_AGENT_CONTRACT_TARGET="$CONFIG_BASE/agent-contract.json"
 LEGACY_SCANNER_ADAPTER_TARGET="$CONFIG_BASE/scanner.mjs"
 # Agent skills travel with the release that implements what they describe:
@@ -110,7 +130,7 @@ resolve_real_go() {
   local dir candidate
   local -a dirs=()
 
-  IFS=':' read -r -a dirs <<< "${PATH}"
+  IFS=':' read -r -a dirs <<< "$(safe_caller_path)"
   for dir in "${dirs[@]}"; do
     [[ -n "$dir" ]] || dir="."
     candidate="${dir}/go"
@@ -127,7 +147,7 @@ resolve_real_go() {
 
 usage() {
   cat <<'EOF'
-usage: bash install.sh [--all] [--run] [--audit] [--wrappers] [--no-wrappers] [--review-timer] [--tools-scan-timer] [--agent-skills] [--uninstall]
+usage: ./install.sh [--all] [--run] [--audit] [--wrappers] [--no-wrappers] [--review-timer] [--tools-scan-timer] [--agent-skills] [--uninstall]
 
 Default is --all. --review-timer additionally installs and enables the weekly
 host-allow staleness review as a systemd user timer (opt-in; machine state).
@@ -281,10 +301,40 @@ record_release_follow_source() {
   }
 }
 
-command -v bash >/dev/null 2>&1 || die "missing dependency: bash"
+# The interpreter every installed program starts under (ticket 1682, B1): an absolute bash from the system directories, run with -p, so that the
+# caller's BASH_ENV, exported functions, SHELLOPTS and a `bash` placed first on PATH cannot change what the gate is. Refused when neither exists.
+SAFE_BASH=""
+for _candidate in /usr/bin/bash /bin/bash; do
+  if [[ -f "$_candidate" && -x "$_candidate" ]]; then SAFE_BASH="$_candidate"; break; fi
+done
+unset _candidate
+[[ -n "$SAFE_BASH" ]] || die "no bash in /usr/bin or /bin: safe starts its programs under a system bash (install the distribution's bash package); nothing was installed"
+
+# The plain tools safe's programs run are looked up only in /usr/bin and /bin (share/tools.list, the one source). One the gate cannot start without (a `start` row) is refused
+# HERE, before anything is installed, naming the tool and the package that provides it (Fedora and Debian); one only a feature needs (a `use` row: podman for the sandbox, gpg
+# for a signed release, systemctl for the timer, ps, ssh ...) is a warning that names the feature, and that feature refuses with the same line when it is used.
+[[ -f "$REPO_DIR/share/tools.list" ]] || die "missing tools list source: $REPO_DIR/share/tools.list"
+_missing_tools="" _missing_features=""
+while IFS=$'\t' read -r _tool _class _package _package_deb _when _needed_by _report; do
+  [[ "$_class" == plain ]] || continue
+  [[ -x "/usr/bin/$_tool" && ! -d "/usr/bin/$_tool" ]] || [[ -x "/bin/$_tool" && ! -d "/bin/$_tool" ]] || {
+    _pkg_text="$_package"; [[ "$_package_deb" == "$_package" ]] || _pkg_text="$_package (Debian: $_package_deb)"
+    if [[ "$_when" == start ]]; then _missing_tools+=" $_tool ($_pkg_text);"; else _missing_features+=" $_tool ($_pkg_text) for ${_needed_by};"; fi
+  }
+done < "$REPO_DIR/share/tools.list"
+[[ -z "$_missing_tools" ]] || die "missing system tools (safe looks for them only in /usr/bin and /bin):${_missing_tools} install the packages, then rerun; nothing was installed"
+[[ -z "$_missing_features" ]] || warn "missing system tools that a feature needs (safe looks for them only in /usr/bin and /bin):${_missing_features} the feature refuses until the package is installed"
+unset _missing_tools _missing_features _tool _class _package _package_deb _when _needed_by _report _pkg_text
+
+# Install a program of safe's with its first line replaced by the absolute interpreter line (`#!<bash> -p`).
+install_program() {
+  local src="$1" dst="$2" tmp
+  tmp="$(stage_beside "$dst")" || die "cannot stage $dst"
+  { printf '#!%s -p\n' "$SAFE_BASH"; tail -n +2 -- "$src"; } > "$tmp" \
+    && chmod 0755 "$tmp" && mv -f -- "$tmp" "$dst" || { rm -f -- "$tmp"; die "cannot install $dst"; }
+}
 command -v jq >/dev/null 2>&1 || die "missing dependency: jq"
 GO_BIN="$(resolve_real_go)" || die "missing dependency: go"
-command -v podman >/dev/null 2>&1 || warn "podman not installed; sandbox execution will fail until it is installed"
 
 for script in "$REPO_DIR/bin/safe" "$REPO_DIR/bin/safe-run" "$REPO_DIR/bin/safe-audit"; do
   [[ -f "$script" ]] || die "missing source file: $script"
@@ -386,7 +436,7 @@ write_gate_wrapper() {
       runners+="${runners:+ }$(printf '%q' "$candidate")"
     done
     {
-      printf '%s\n' '#!/usr/bin/env bash'
+      printf '#!%s -p\n' "$SAFE_BASH"
       printf '%s\n' '# safe-gate-wrapper v1 tool=mise'
       printf '__safe_dispatcher=%q\n' "$dispatcher"
       printf '__safe_gated_argv0s=(%s)\n' "$gated"
@@ -396,8 +446,7 @@ __safe_argv0="${0##*/}"
 if [[ "$__safe_argv0" != "mise" ]]; then
   for __t in "${__safe_runner_argv0s[@]}"; do
     [[ "$__safe_argv0" == "$__t" ]] || continue
-    __r="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null)"
-    __r="${__r%/*}/safe-run"
+    __r="${__safe_dispatcher%/*}/safe-run"
     [[ -x "$__r" ]] || __r=""
     if [[ -z "$__r" ]]; then
       printf 'safe gate: BLOCKED %s — safe-run not found beside the mise wrapper; rerun install.sh\n' "$__safe_argv0" >&2
@@ -415,7 +464,9 @@ if [[ "$__safe_argv0" != "mise" ]]; then
     __c="${__d%/}/mise"
     [[ -f "$__c" && -x "$__c" ]] || continue
     [[ "$__c" -ef "${BASH_SOURCE[0]}" ]] && continue
-    LC_ALL=C head -n 2 -- "$__c" 2>/dev/null | grep -q '^# safe-gate-wrapper' && continue
+    __l1="" __l2=""
+    { IFS= read -r -n 512 __l1; IFS= read -r -n 512 __l2; } < "$__c" 2>/dev/null
+    [[ "$__l1" == '# safe-gate-wrapper'* || "$__l2" == '# safe-gate-wrapper'* ]] && continue
     exec -a "$0" "$__c" "$@"
   done
   printf 'safe gate: real mise not found on PATH (argv0 dispatch for %s)\n' "$__safe_argv0" >&2
@@ -428,7 +479,7 @@ EOF
     return 0
   fi
   {
-    printf '%s\n' '#!/usr/bin/env bash'
+    printf '#!%s -p\n' "$SAFE_BASH"
     printf '%s\n' "# safe-gate-wrapper v1 tool=${tool}"
     printf 'exec %q gate %s -- "$@"\n' "$dispatcher" "$tool"
   } > "$target" || return 1
@@ -1001,6 +1052,7 @@ info "installed gate library at $GATE_LIB_TARGET"
 mkdir -p "$CONFIG_BASE"
 # The agent contract and the scanner adapter sit beside the dispatcher like the library: found from its location, never from the configuration root.
 install -m 0644 "$REPO_DIR/docs/contract/agent-contract.json" "$AGENT_CONTRACT_TARGET"
+install -m 0644 "$REPO_DIR/share/tools.list" "$TOOLS_LIST_TARGET"
 # Bun Security Scanner API adapter: consumed by hosts implementing Bun's
 # scanner contract (mise aube via AUBE_SECURITY_SCANNER, bun >= 1.3 via
 # bunfig). The gate injects the env var when this file is present.
@@ -1009,20 +1061,28 @@ render_scanner_adapter "$REPO_DIR/share/scanner.mjs" "$BIN_DIR/safe-scanner.mjs"
 install_agent_skills
 (( DO_AGENT_SKILLS )) && link_agent_skills
 safe_core_build="$(mktemp "${TMPDIR:-/tmp}/safe-core.XXXXXX" 2>/dev/null)" || die "cannot allocate safe-core build output"
+safe_core_version="$(tr -d '[:space:]' < "$REPO_DIR/VERSION")"
+# The build starts the Go toolchain and nothing else: no revision stamping (the build would start `git`, found on the caller's PATH), no cgo (it would start a C compiler found there),
+# no toolchain download, no module download, no workspace and no go.env of the caller's. This is the ONE definition of the core's build environment: the release updater runs this script
+# under a cleared environment and builds the same way. The toolchain runs with the PATH the caller had (it finds its own helpers there, or its version manager), and with nothing else of
+# the caller's environment but HOME and the three directories a build may be given (the updater gives isolated ones).
+GO_BUILD_ENV=(GOENV=off GOTOOLCHAIN=local GOWORK=off GOPROXY=off GOFLAGS=-buildvcs=false CGO_ENABLED=0)
 if ! (
   cd "$REPO_DIR"
-  "$GO_BIN" build -trimpath -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" \
+  env -i HOME="$HOME" PATH="$(safe_caller_path)" TMPDIR="${TMPDIR:-/tmp}" \
+    ${GOCACHE:+GOCACHE="$GOCACHE"} ${GOMODCACHE:+GOMODCACHE="$GOMODCACHE"} ${GOPATH:+GOPATH="$GOPATH"} \
+    "${GO_BUILD_ENV[@]}" "$GO_BIN" build -trimpath -ldflags "-X main.version=$safe_core_version" \
     -o "$safe_core_build" ./cmd/safe-core
 ); then
   rm -f -- "$safe_core_build"
-  die "safe-core build failed"
+  die "safe-core build failed (the build runs offline, with the local toolchain only: GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-buildvcs=false CGO_ENABLED=0; the core has no module dependency, so a message above about a module or a toolchain it would have downloaded means go.mod asks for a newer Go than $GO_BIN)"
 fi
-install -m 0755 "$REPO_DIR/bin/safe-run" "$BIN_DIR/safe-run"
-install -m 0755 "$REPO_DIR/bin/safe-audit" "$BIN_DIR/safe-audit"
+install_program "$REPO_DIR/bin/safe-run" "$BIN_DIR/safe-run"
+install_program "$REPO_DIR/bin/safe-audit" "$BIN_DIR/safe-audit"
 install -m 0755 "$safe_core_build" "$BIN_DIR/safe-core"
 # Install the dispatcher last: a completed safe binary then has the matching
 # safe-core/safe-run/safe-audit siblings already written by this install run.
-install -m 0755 "$REPO_DIR/bin/safe" "$BIN_DIR/safe"
+install_program "$REPO_DIR/bin/safe" "$BIN_DIR/safe"
 rm -f -- "$safe_core_build"
 cleanup_legacy_install_artifacts
 info "installed binaries to $BIN_DIR"

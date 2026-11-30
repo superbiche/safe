@@ -32,6 +32,9 @@ safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 
 MOCKBIN="$TEST_ROOT/bin"
 mkdir -p "$MOCKBIN"
+# a copy of the components that looks for its tools (stub curl, stub scanners) in MOCKBIN: the programs read no PATH of the caller's
+. "$ROOT/tests/lib/safe-core.sh"
+SAFE_AUDIT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN")/safe-audit"
 
 # The stub records every --lockfile it was handed, one call per line, so a
 # test can assert on the ARGUMENTS rather than on the scan's conclusions.
@@ -372,8 +375,8 @@ case_remote_direct_helper_reads_zero_packages_clean() {
     return
   fi
   out="$TEST_ROOT/remote-out"; rm -rf "$out"; mkdir -p "$out"
-  SAFE_AUDIT_SCANNER_DIR="$MOCKBIN" SAFE_TEST_OSV_ZERO_PACKAGES=1 \
-    bash "$helper" "$dir" 2>/dev/null | tar -C "$out" -xz 2>/dev/null || true
+  SAFE_TEST_OSV_ZERO_PACKAGES=1 \
+    bash "$helper" "$dir" "$MOCKBIN" 2>/dev/null | tar -C "$out" -xz 2>/dev/null || true
   if jq -e '.results == [] and (has("error") | not)' "$out/osv.json" >/dev/null 2>&1; then
     pass "$FUNCNAME"
   else

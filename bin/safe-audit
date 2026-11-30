@@ -3,6 +3,15 @@
 
 set -euo pipefail
 
+# The gate's own PATH (ticket 1682, B1): the system directories and nothing the caller holds. A program of the caller's PATH (a `timeout`, a `jq`, a
+# `sed` first on it) is not the gate's tool, so the caller's PATH is kept aside in SAFE_CALLER_PATH and read ONLY by the named functions that look for what is
+# the caller's own (a delegate, the project's node): `safe_caller_*`. The dispatcher hands it down; started on its own, the program takes the PATH it was started with.
+SAFE_CALLER_PATH="${SAFE_CALLER_PATH-${PATH-}}"
+export SAFE_CALLER_PATH
+SAFE_SYSTEM_PATH=/usr/bin:/bin
+PATH="$SAFE_SYSTEM_PATH"
+export PATH
+
 SAFE_AUDIT_VERSION="0.3.0"
 # safe-audit is installed as its own executable and is a documented
 # compatibility entry point, so it cannot rely on inheriting SAFE_VERSION
@@ -21,9 +30,102 @@ SAFE_AUDIT_SCAN_MODE="${SAFE_AUDIT_SCAN_MODE:-source}"
 
 # The verdict engine is the sibling of THIS script, found from its own resolved location and from nothing else (ticket 1682): no environment
 # variable and no PATH lookup names it. Also when sourced under test.
+# readlink resolves where this program is (its siblings and the tools list are beside it): the one tool checked HERE, with builtins and a refusal line that needs no list, before the list can be
+# found. Every other row is checked by the tools block below (ticket 1682, B1).
+safe_early_tool_missing() {
+  local d found=0
+  for d in ${SAFE_SYSTEM_PATH//:/ }; do [[ -x "$d/$1" && ! -d "$d/$1" ]] && { found=1; break; }; done
+  (( found )) && return 0
+  printf 'safe: BLOCKED — %s is missing: safe looks for its tools only in %s; install coreutils, then retry; details: safe doctor\n' "$1" "${SAFE_SYSTEM_PATH//:/ and }" >&2
+  exit 100
+}
+safe_early_tool_missing readlink
 _safe_audit_self="$(readlink -f "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" || _safe_audit_self=""
 CORE_EXE="${_safe_audit_self%/*}/safe-core"
+SAFE_AUDIT_SELF_DIR="${_safe_audit_self%/*}"
 unset _safe_audit_self
+
+# The tools list beside the dispatcher (installed: safe-tools.list; checkout: share/tools.list) names the package of each plain tool. Builtins only: this
+# runs when a tool is missing. Seven columns: name class package package-debian when needed-by report.
+SAFE_TOOLS_LIST=""
+for _safe_tools_candidate in "$SAFE_AUDIT_SELF_DIR/safe-tools.list" "$SAFE_AUDIT_SELF_DIR/../share/tools.list"; do
+  [[ -r "$_safe_tools_candidate" ]] && { SAFE_TOOLS_LIST="$_safe_tools_candidate"; break; }
+done
+unset _safe_tools_candidate
+# The gate's own state, assigned HERE before anything reads it: a value the caller exported under these names is never read.
+SAFE_TOOLS_REPORT=0
+SAFE_IN_EXIT=0
+SAFE_MISSING_TOOLS=()
+# The package text of a plain tool: the Fedora name, and the Debian one where it differs.
+safe_tool_package() {
+  local n c p pd w nb rep
+  [[ -n "$SAFE_TOOLS_LIST" ]] || return 1
+  while IFS=$'\t' read -r n c p pd w nb rep; do
+    [[ "$n" == "$1" && "$c" == plain ]] || continue
+    if [[ "$pd" == "$p" ]]; then printf '%s' "$p"; else printf '%s (Debian: %s)' "$p" "$pd"; fi
+    return 0
+  done < "$SAFE_TOOLS_LIST"
+  return 1
+}
+# The refusal for a missing plain tool: one line, exit 100 (policy of the gate: a tool it does not find in its two directories is not one it runs).
+safe_tool_missing_refuse() {
+  local dirs="${SAFE_SYSTEM_PATH//:/ and }" pkg
+  pkg="$(safe_tool_package "$1")" || pkg="the package that provides it"
+  printf 'safe: BLOCKED — %s is missing: safe looks for its tools only in %s; install %s, then retry; details: safe doctor\n' "$1" "$dirs" "$pkg" >&2
+  exit 100
+}
+# A plain tool that is not in the system directories is a refusal naming the tool, the directories and the package, wherever it is first needed.
+command_not_found_handle() {
+  [[ "$SAFE_IN_EXIT" != 1 ]] || return 127
+  if [[ -n "$SAFE_TOOLS_LIST" ]] && safe_tool_package "$1" >/dev/null; then safe_tool_missing_refuse "$1"; fi
+  printf '%s: command not found\n' "$1" >&2
+  return 127
+}
+safe_tool_present() { local d; for d in ${SAFE_SYSTEM_PATH//:/ }; do [[ -x "$d/$1" && ! -d "$d/$1" ]] && return 0; done; return 1; }
+# The tools every run needs, checked at its start (the list's `start` rows).
+safe_tools_start_check() {
+  local n c p pd w nb rep
+  [[ -n "$SAFE_TOOLS_LIST" ]] || return 0
+  while IFS=$'\t' read -r n c p pd w nb rep; do
+    [[ "$c" == plain && "$w" == start ]] || continue
+    safe_tool_present "$n" || safe_tool_missing_refuse "$n"
+  done < "$SAFE_TOOLS_LIST"
+  return 0
+}
+# The commands that REPORT (status, doctor, tools-report, a version) run on a machine that lacks some tools: they report, and say which are missing. A tool the report
+# cannot be made without (the list's `report` column: jq, which builds it) is the refusal, before any output: never half a report.
+safe_tools_report_check() {
+  local n c p pd w nb rep
+  SAFE_TOOLS_REPORT=1
+  [[ -n "$SAFE_TOOLS_LIST" ]] || return 0
+  while IFS=$'\t' read -r n c p pd w nb rep; do
+    [[ "$c" == plain ]] || continue
+    safe_tool_present "$n" && continue
+    [[ "$rep" == needs ]] && safe_tool_missing_refuse "$n"
+    SAFE_MISSING_TOOLS+=("$n")
+  done < "$SAFE_TOOLS_LIST"
+  return 0
+}
+# The deadlines the environment may set (ticket 1682, B1): accepted from SAFE_DEADLINE_FLOOR to 99999 seconds. A value outside is dropped with ONE line on stderr, so
+# the default the code names applies; checked once, at the start, for the names this program reads.
+SAFE_DEADLINE_FLOOR=5
+safe_deadlines_normalize() {
+  local name value
+  for name in SAFE_AUDIT_SOCKET_TIMEOUT SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT SAFE_AUDIT_SSH_CONNECT_TIMEOUT; do
+    value="${!name-}"
+    [[ -n "$value" ]] || continue
+    if [[ "$value" =~ ^[0-9]{1,5}$ ]] && (( 10#$value >= SAFE_DEADLINE_FLOOR )); then continue; fi
+    printf 'safe: %s=%s is outside %s..99999 seconds; the default applies\n' "$name" "$value" "$SAFE_DEADLINE_FLOOR" >&2
+    unset "$name"
+  done
+}
+safe_deadlines_normalize
+
+# The commands that REPORT on the tools (and the ones that print a version or a help text) run on a machine that lacks some of them: see safe_tools_report_check.
+case "${1:-}" in
+  tools-report|status|--version|-V|version|help|-h|--help|capabilities|"") safe_tools_report_check ;;
+  *) safe_tools_start_check ;;
+esac
 
 CONFIG_DIR="${SAFE_AUDIT_CONFIG_DIR:-${SAFE_CONFIG_DIR:-$HOME/.config/safe}/audit}"
 DATA_DIR="${SAFE_AUDIT_DATA_DIR:-${SAFE_DATA_DIR:-$HOME/.local/share/safe}/audit}"
@@ -106,7 +208,6 @@ trust_grant_ok() {
 
 DEFAULT_SCAN_ROOT="${SAFE_AUDIT_DEFAULT_SCAN_ROOT:-$HOME}"
 DEFAULT_LOCAL_MACHINE="${SAFE_AUDIT_LOCAL_MACHINE:-local}"
-DEFAULT_REMOTE_ROOT="${SAFE_AUDIT_REMOTE_ROOT:-\$HOME}"
 DEFAULT_CISA_KEV_URL="${SAFE_AUDIT_CISA_KEV_URL:-https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json}"
 GRYPE_DB_MAX_AGE_DAYS="${SAFE_AUDIT_GRYPE_DB_MAX_AGE_DAYS:-7}"
 SSH_CONNECT_TIMEOUT="${SAFE_AUDIT_SSH_CONNECT_TIMEOUT:-10}"
@@ -261,11 +362,11 @@ descendant_pids() {
 
 terminate_descendants() {
   local pids
-  pids=$(descendant_pids "$$" | sort -rn | tr '\n' ' ')
+  pids=$(descendant_pids "$$" | sort -rn) || pids=""
   [[ -n "$pids" ]] || return 0
   kill $pids 2>/dev/null || true
-  sleep 0.2
-  pids=$(descendant_pids "$$" | sort -rn | tr '\n' ' ')
+  sleep 0.2 || true
+  pids=$(descendant_pids "$$" | sort -rn) || pids=""
   [[ -n "$pids" ]] || return 0
   kill -KILL $pids 2>/dev/null || true
 }
@@ -310,6 +411,8 @@ handle_interrupt() {
 handle_exit() {
   local rc=$?
   trap - EXIT
+  # the cleanup is best effort: a tool it uses (ps, sleep) that is missing skips the cleanup, and never replaces the result of the run with a refusal
+  SAFE_IN_EXIT=1
   terminate_descendants
   remove_scratch_dirs
   exit "$rc"
@@ -365,7 +468,6 @@ first_line_summary() {
 }
 
 ensure_dependencies() {
-  command -v bash >/dev/null 2>&1 || die "missing dependency: bash"
   command -v jq >/dev/null 2>&1 || die "missing dependency: jq"
 }
 
@@ -608,7 +710,7 @@ parse_machine_targets() {
 run_machine_capture() {
   local machine="$1" cmd="$2"
   if [[ "$(machine_type "$machine")" == "local" ]]; then
-    bash -lc "$cmd"
+    HOME="${SAFE_OPERATOR_HOME:-/nonexistent}" "$BASH" --norc --noprofile -p -c "$cmd"
   else
     local host
     host=$(machine_host "$machine")
@@ -619,7 +721,7 @@ run_machine_capture() {
 run_machine_stream() {
   local machine="$1" cmd="$2"
   if [[ "$(machine_type "$machine")" == "local" ]]; then
-    bash -lc "$cmd"
+    HOME="${SAFE_OPERATOR_HOME:-/nonexistent}" "$BASH" --norc --noprofile -p -c "$cmd"
   else
     local host
     host=$(machine_host "$machine")
@@ -658,6 +760,24 @@ tool_cache_path_checked() {
   jq -r --arg m "$1" --arg t "$2" '.[$m][$t] // empty' "$TOOLS_FILE" 2>/dev/null
 }
 
+# The operator's home (ticket 1682, B1): the passwd entry of the user this program runs as, and NEVER HOME. A caller names HOME (a project's environment file can set it), and a
+# directory it names must not be where the gate looks for a scanner, nor where detection runs a shell that records what it finds. /etc/passwd is read with builtins; getent
+# answers for a user an NSS source holds. Empty when it cannot be found: the home-based directories are then not looked in. A layout a test owns assigns it (safe_test_layout); a development checkout keeps HOME.
+safe_operator_home_lookup() {
+  local name pw uid gid gecos home shell line
+  # a development checkout (no safe-tools.list beside the program: install.sh writes it) is not the installed gate, and keeps HOME, which is how the suites isolate it
+  [[ "$SAFE_TOOLS_LIST" == */safe-tools.list ]] || { printf '%s' "${HOME:-}"; return 0; }
+  if [[ -r /etc/passwd ]]; then
+    while IFS=: read -r name pw uid gid gecos home shell; do
+      [[ "$uid" == "$UID" ]] && { printf '%s' "$home"; return 0; }
+    done < /etc/passwd
+  fi
+  line="$(getent passwd "$UID" 2>/dev/null)" || line=""
+  IFS=: read -r name pw uid gid gecos home shell <<<"$line" || true
+  printf '%s' "$home"
+}
+SAFE_OPERATOR_HOME="$(safe_operator_home_lookup)"
+
 # The directories a scanner is expected to live in on a machine safe manages.
 #
 # A caller's PATH is not the machine's PATH. Agents, CI steps, Makefiles and
@@ -667,46 +787,99 @@ tool_cache_path_checked() {
 # like a real finding, so every local resolution and the detection probe
 # itself go through this set rather than the caller's bare PATH.
 TOOL_PROBE_DIRS=(
-  "$HOME/.local/bin"
-  "$HOME/.npm-global/bin"
-  "$HOME/go/bin"
-  "$HOME/.cargo/bin"
-  "$HOME/.local/share/mise/shims"
+  "${SAFE_OPERATOR_HOME:-/nonexistent}/.local/bin"
+  "${SAFE_OPERATOR_HOME:-/nonexistent}/.npm-global/bin"
+  "${SAFE_OPERATOR_HOME:-/nonexistent}/go/bin"
+  "${SAFE_OPERATOR_HOME:-/nonexistent}/.cargo/bin"
+  "${SAFE_OPERATOR_HOME:-/nonexistent}/.local/share/mise/shims"
 )
 
-# Appended, never prepended: PATH order is the caller's expressed preference,
-# and a test harness, a mise shim or a project-local build that puts a scanner
-# earlier must keep winning. These directories are the fallback for a PATH that
-# resolves nothing, not an override of one that does.
+# The scanners are never taken from the caller's PATH (ticket 1682, B1): a program placed first on PATH by a project file or a shell profile must not play the
+# part of the check. The tool cache first (what detection recorded: /usr/bin and /bin are probed there, so a distribution package is
+# recorded), then these directories. A scanner that is found today only through
+# the caller's PATH is NOT found any more: `safe doctor` names it, and `safe audit setup` records it where detection finds it (/usr/bin, /bin and
+# these directories).
+# No directory comes from the environment (ticket 1682, B1): SAFE_AUDIT_SCANNER_DIR, which used to come first, selected the scanner of a scan; a test names its own directory
+# in the layout it owns (safe_test_layout --probe-dir).
 tool_probe_path() {
   local IFS=':'
-  printf '%s:%s' "$PATH" "${TOOL_PROBE_DIRS[*]}"
+  printf '%s' "${TOOL_PROBE_DIRS[*]}"
 }
 
-# Resolve a tool on the local machine, in order of what the answer means:
-#
-#   1. the caller's PATH — an explicit PATH is an expressed preference, and a
-#      mise shim, a test mock or a project-local build must keep winning;
-#   2. tools.json — the absolute path captured when the machine was detected.
-#      This is the step that makes a trimmed PATH survivable: without it, an
-#      agent or CI step whose PATH resolves no scanner gets "tool missing",
-#      which degrades the verdict to WARN and reads exactly like a finding;
-#   3. the standard install directories, for a tool added since detection.
+# The caller's PATH has ONE reader per program: this accessor (ticket 1682, B1). What is the caller's own — the delegate, the project's node — is looked up
+# through it.
+safe_caller_path() { printf '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
+
+# The class of a tool in the tools list (plain | delegate | project | probed); unknown names are plain.
+safe_tool_class() {
+  local n c p w
+  if [[ -n "$SAFE_TOOLS_LIST" ]]; then
+    while IFS=$'\t' read -r n c p w; do
+      [[ "$n" == "$1" ]] && { printf '%s' "$c"; return 0; }
+    done < "$SAFE_TOOLS_LIST"
+  fi
+  printf 'plain'
+}
+
+# Resolve a tool on the local machine by its class:
+#   delegate / project  the caller's PATH: the operator's own installation is what must run (npm, composer, node ...);
+#   probed              the machine's tool cache (tools.json: the absolute path captured when the machine was detected), then the probe directories and the
+#                       system ones; never the caller's PATH;
+#   plain               the system directories.
 resolve_local_tool() {
   local tool="$1" machine="${2:-}" found cached
-  found="$(command -v "$tool" 2>/dev/null || true)"
-  if [[ -n "$found" ]]; then
-    printf '%s' "$found"
-    return 0
-  fi
+  case "$(safe_tool_class "$tool")" in
+    delegate|project)
+      PATH="$(safe_caller_path)" type -P "$tool" 2>/dev/null || printf ''
+      return 0
+      ;;
+    probed) ;;
+    *)
+      type -P "$tool" 2>/dev/null || printf ''
+      return 0
+      ;;
+  esac
   [[ -n "$machine" ]] || machine=$(detect_local_machine_name)
   cached=$(tool_cache_path "$machine" "$tool")
   if [[ -n "$cached" && -x "$cached" ]]; then
     printf '%s' "$cached"
     return 0
   fi
-  PATH="$(tool_probe_path)" command -v "$tool" 2>/dev/null || printf ''
+  PATH="$(tool_probe_path)" type -P "$tool" 2>/dev/null || printf ''
 }
+
+# The scanners and the delegates this program runs by name are run THROUGH their class (ticket 1682, B1): resolved by `resolve_local_tool` (a delegate on the
+# caller's PATH; a scanner in the tool cache or the probe directories) and started by that absolute path, with the caller's PATH for their own children
+# (govulncheck needs the caller's `go`, cargo its plugin, npm its node). A name that does not resolve is the usual 127 line, never a lookup elsewhere.
+safe_tool_exec() {
+  local name="$1" path
+  shift
+  path="$(resolve_local_tool "$name")"
+  if [[ -z "$path" ]]; then
+    printf 'safe: %s: command not found (looked up per its class in the tools list: %s)\n' "$name" "$(safe_tool_class "$name")" >&2
+    return 127
+  fi
+  # The PATH the tool runs with. A scanner (the probed class) is safe's own: a version manager's shim resolves, through safe's mise wrapper, to the first `mise` on this PATH, so a `mise` of the
+  # caller's must not be first. The probe directories, then the system ones, then the caller's PATH LAST (a scanner may need the project's own toolchain, which may be nowhere else). A delegate
+  # or a project's own tool (npm, composer, cargo ...) is the caller's: the caller's PATH first.
+  local child_path
+  case "$(safe_tool_class "$name")" in
+    probed) child_path="$(tool_probe_path):$SAFE_SYSTEM_PATH:$(safe_caller_path)" ;;
+    *) child_path="$(safe_caller_path):$(tool_probe_path):$SAFE_SYSTEM_PATH" ;;
+  esac
+  PATH="$child_path" "$path" "$@"
+}
+npm() { safe_tool_exec npm "$@"; }
+composer() { safe_tool_exec composer "$@"; }
+cargo() { safe_tool_exec cargo "$@"; }
+osv-scanner() { safe_tool_exec osv-scanner "$@"; }
+syft() { safe_tool_exec syft "$@"; }
+grype() { safe_tool_exec grype "$@"; }
+govulncheck() { safe_tool_exec govulncheck "$@"; }
+pip-audit() { safe_tool_exec pip-audit "$@"; }
+cargo-audit() { safe_tool_exec cargo-audit "$@"; }
+# Is the tool there? (the by-name `command -v` of the tools above would find the wrapper functions)
+safe_tool_present() { [[ -n "$(resolve_local_tool "$1")" ]]; }
 
 tool_cache_set() {
   local machine="$1"
@@ -764,9 +937,16 @@ detect_machine_tools() {
   # Probes the same directory set as tool_probe_path. Detection runs remotely
   # too, so the list is spelled out here rather than shared through the array —
   # keep the two in sync.
+  # On THIS machine detection also probes the directories this program looks in (tool_probe_path: the layout's own) — what it records
+  # is what a scan then finds. The shell it runs in is a plain one (--norc --noprofile: HOME names no code that runs there), so its PATH is the program's own, /usr/bin:/bin, and a scanner a distribution put in /usr/bin is recorded.
+  local detect_extra=""
+  [[ "$(machine_type "$machine")" != "local" ]] || detect_extra="$(tool_probe_path):"
+  # spliced as one shell word, quoted: a directory name is data, never script
+  local detect_extra_word
+  detect_extra_word="$(printf '%q' "$detect_extra")"
   local output
-  output=$(run_machine_capture "$machine" '
-PATH="$PATH:$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/go/bin:$HOME/.cargo/bin:$HOME/.local/share/mise/shims"
+  output=$(run_machine_capture "$machine" 'DETECT_EXTRA='"$detect_extra_word"'
+PATH="$PATH:${DETECT_EXTRA}$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/go/bin:$HOME/.cargo/bin:$HOME/.local/share/mise/shims"
 for t in osv-scanner grype syft govulncheck cargo-audit pip-audit socket; do
   if command -v "$t" >/dev/null 2>&1; then
     printf "%s\t%s\n" "$t" "$(command -v "$t")"
@@ -1638,7 +1818,7 @@ audit_command_for_project_scanner() {
 }
 
 project_audit_tool_available() {
-  command -v "$1" >/dev/null 2>&1
+  safe_tool_present "$1"
 }
 
 required_project_audit_tools_for_current_projects() {
@@ -2289,7 +2469,7 @@ ecosystem_audit_error() {
 
 run_npm_audit_dir() {
   local dir="$1" output="$2"
-  if ! command -v npm >/dev/null 2>&1; then
+  if ! safe_tool_present npm; then
     printf '%s\n' "$(render_ecosystem_audit_json "npm-audit" "skipped" 0 0 0 0 0 "npm unavailable" 0)" > "$output"
     return 0
   fi
@@ -2330,7 +2510,7 @@ run_npm_audit_dir() {
 
 run_composer_audit_dir() {
   local dir="$1" output="$2"
-  if ! command -v composer >/dev/null 2>&1; then
+  if ! safe_tool_present composer; then
     printf '%s\n' "$(render_ecosystem_audit_json "composer-audit" "skipped" 0 0 0 0 0 "composer unavailable" 0)" > "$output"
     return 0
   fi
@@ -2401,7 +2581,7 @@ run_composer_audit_dir() {
 
 run_cargo_audit_dir() {
   local dir="$1" output="$2"
-  if ! command -v cargo-audit >/dev/null 2>&1; then
+  if ! safe_tool_present cargo-audit; then
     printf '%s\n' "$(render_ecosystem_audit_json "cargo-audit" "skipped" 0 0 0 0 0 "cargo-audit unavailable" 0)" > "$output"
     return 0
   fi
@@ -2435,7 +2615,7 @@ run_cargo_audit_dir() {
 
 run_govulncheck_dir() {
   local dir="$1" output="$2"
-  if ! command -v govulncheck >/dev/null 2>&1; then
+  if ! safe_tool_present govulncheck; then
     printf '%s\n' "$(render_ecosystem_audit_json "govulncheck" "skipped" 0 0 0 0 0 "govulncheck unavailable" 0)" > "$output"
     return 0
   fi
@@ -2469,7 +2649,7 @@ run_govulncheck_dir() {
 
 run_pip_audit_dir() {
   local dir="$1" output="$2"
-  if ! command -v pip-audit >/dev/null 2>&1; then
+  if ! safe_tool_present pip-audit; then
     printf '%s\n' "$(render_ecosystem_audit_json "pip-audit" "skipped" 0 0 0 0 0 "pip-audit unavailable" 0)" > "$output"
     return 0
   fi
@@ -3422,7 +3602,7 @@ SCAN_CACHE_EXTRA_EVIDENCE=(
 scan_cache_scanner_fingerprint() {
   local tool path
   for tool in osv-scanner syft grype npm composer cargo cargo-audit govulncheck pip-audit; do
-    path="$(command -v "$tool" 2>/dev/null || true)"
+    path="$(resolve_local_tool "$tool")"
     if [[ -n "$path" && -e "$path" ]]; then
       printf '%s\t%s\n' "$tool" "$(stat -Lc '%s:%Y:%n' "$path" 2>/dev/null || printf '%s' "$path")"
     else
@@ -3732,7 +3912,13 @@ machine_supports_remote_direct_scan() {
 remote_scan_helper_script() {
   cat <<'EOF'
 set -euo pipefail
+# the remote machine's own lookup: its PATH (the local helper of the same name resolves through the tool classes)
+safe_tool_present() { command -v "$1" >/dev/null 2>&1; }
 target="$1"
+# What the remote invocation hands over is ARGUMENTS of `bash -s` (the second: the directory holding the one scanner it was sent; the third: 1 for the SBOM-only run), never
+# variables: nothing a caller's environment holds on the machine that sends this can name them.
+scanner_dir="${2:-}"
+sbom_only="${3:-0}"
 # Normalize once, before anything compares paths against it. Ancestry testing
 # and every relative label below match on `$target` or `$target/*`, and a
 # caller-supplied trailing slash builds a `//` prefix that matches no `find`
@@ -3743,8 +3929,8 @@ target="${target%/}"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
-if [[ -n "${SAFE_AUDIT_SCANNER_DIR:-}" ]]; then
-  PATH="$SAFE_AUDIT_SCANNER_DIR:$PATH"
+if [[ -n "$scanner_dir" ]]; then
+  PATH="$scanner_dir:$PATH"
   export PATH
 fi
 
@@ -3902,7 +4088,7 @@ collect_syft_exclude_args() {
   done
 }
 
-if [[ "${SAFE_AUDIT_REMOTE_SBOM_ONLY:-0}" == "1" ]]; then
+if [[ "$sbom_only" == "1" ]]; then
   if command -v syft >/dev/null 2>&1; then
     exclude_args=()
     mapfile -d '' -t exclude_args < <(collect_syft_exclude_args)
@@ -4625,7 +4811,7 @@ ecosystem_audit_error() {
 
 run_npm_audit_dir() {
   local dir="$1" output="$2"
-  if ! command -v npm >/dev/null 2>&1; then
+  if ! safe_tool_present npm; then
     printf '%s\n' "$(render_ecosystem_audit_json "npm-audit" "skipped" 0 0 0 0 0 "npm unavailable" 0)" > "$output"
     return 0
   fi
@@ -4666,7 +4852,7 @@ run_npm_audit_dir() {
 
 run_composer_audit_dir() {
   local dir="$1" output="$2"
-  if ! command -v composer >/dev/null 2>&1; then
+  if ! safe_tool_present composer; then
     printf '%s\n' "$(render_ecosystem_audit_json "composer-audit" "skipped" 0 0 0 0 0 "composer unavailable" 0)" > "$output"
     return 0
   fi
@@ -4737,7 +4923,7 @@ run_composer_audit_dir() {
 
 run_cargo_audit_dir() {
   local dir="$1" output="$2"
-  if ! command -v cargo-audit >/dev/null 2>&1; then
+  if ! safe_tool_present cargo-audit; then
     printf '%s\n' "$(render_ecosystem_audit_json "cargo-audit" "skipped" 0 0 0 0 0 "cargo-audit unavailable" 0)" > "$output"
     return 0
   fi
@@ -4771,7 +4957,7 @@ run_cargo_audit_dir() {
 
 run_govulncheck_dir() {
   local dir="$1" output="$2"
-  if ! command -v govulncheck >/dev/null 2>&1; then
+  if ! safe_tool_present govulncheck; then
     printf '%s\n' "$(render_ecosystem_audit_json "govulncheck" "skipped" 0 0 0 0 0 "govulncheck unavailable" 0)" > "$output"
     return 0
   fi
@@ -4805,7 +4991,7 @@ run_govulncheck_dir() {
 
 run_pip_audit_dir() {
   local dir="$1" output="$2"
-  if ! command -v pip-audit >/dev/null 2>&1; then
+  if ! safe_tool_present pip-audit; then
     printf '%s\n' "$(render_ecosystem_audit_json "pip-audit" "skipped" 0 0 0 0 0 "pip-audit unavailable" 0)" > "$output"
     return 0
   fi
@@ -5465,7 +5651,7 @@ scan_remote_with_local_bundles_into_result() {
 
   set +e
   remote_scan_helper_script \
-    | ssh_batch "$host" "SAFE_AUDIT_SCANNER_DIR=$(printf '%q' "$remote_tmp/bin") SAFE_AUDIT_REMOTE_SBOM_ONLY=1 bash -s -- $(printf '%q' "$target")" \
+    | ssh_batch "$host" "bash -s -- $(printf '%q' "$target") $(printf '%q' "$remote_tmp/bin") 1" \
     | tar -xzf - -C "$scratch"
   statuses=("${PIPESTATUS[@]}")
   set -e
@@ -5913,7 +6099,7 @@ socket_score_json() {
       return 0
     fi
   else
-    bw_env_run=$(PATH="$HOME/.local/bin:$PATH" command -v bw-env-run 2>/dev/null || true)
+    bw_env_run=$(resolve_local_tool bw-env-run)
   fi
   local can_inject=false
   [[ -n "$bw_env_run" && -f "$socket_mapping" ]] && can_inject=true
@@ -8733,7 +8919,7 @@ private_registries() {
 private_real_tool() {
   local tool="$1" dir candidate line i marker mise_bin real
   local -a dirs=()
-  IFS=':' read -r -a dirs <<<"${PATH}"
+  IFS=':' read -r -a dirs <<<"$(safe_caller_path)"
   for dir in "${dirs[@]}"; do
     [[ -n "$dir" ]] || dir="."
     candidate="$dir/$tool"
@@ -8746,7 +8932,7 @@ private_real_tool() {
     if [[ -n "$marker" ]]; then
       [[ "$tool" != mise && "$marker" == '# safe-gate-wrapper '*' tool=mise' ]] || continue
       mise_bin=$(private_real_tool mise) || continue
-      real=$(cd -- "${2:-.}" 2>/dev/null && timeout 30 "$mise_bin" which "$tool" 2>/dev/null | tail -n 1) || continue
+      real=$(cd -- "${2:-.}" 2>/dev/null && timeout 30 "$(command -v env)" PATH="$(safe_caller_path)" "$mise_bin" which "$tool" 2>/dev/null | tail -n 1) || continue
       [[ -n "$real" && "$real" != "$candidate" && -f "$real" && -x "$real" ]] || continue
       LC_ALL=C head -c 4096 -- "$real" 2>/dev/null | tr -d '\0' | head -n 2 | grep -q '# safe-gate-wrapper' && continue
       printf '%s' "$real"
@@ -8853,7 +9039,7 @@ private_npm_scope_registry() {
   done
   [[ -n "${CHECK_NPM_USERCONFIG:-}" ]] && args+=("--userconfig=${CHECK_NPM_USERCONFIG}")
   [[ -n "${CHECK_NPM_GLOBALCONFIG:-}" ]] && args+=("--globalconfig=${CHECK_NPM_GLOBALCONFIG}")
-  out=$(cd -- "${CHECK_PROJECT_DIR:-.}" 2>/dev/null && timeout 30 "$npm_bin" "${args[@]}" 2>/dev/null) || return 42
+  out=$(cd -- "${CHECK_PROJECT_DIR:-.}" 2>/dev/null && timeout 30 "$(command -v env)" PATH="$(safe_caller_path)" "$npm_bin" "${args[@]}" 2>/dev/null) || return 42
   out=$(printf '%s' "$out" | tail -n 1 | tr -d '[:space:]')
   [[ "$out" == undefined || "$out" == null ]] && out=""
   printf '%s' "$out"
@@ -12073,8 +12259,12 @@ ioc_update_command() {
 
 ioc_machine_scan() {
   local machine="$1" ioc_json="$2" output="$3"
+  # The root goes into command strings that a shell reads: a value is quoted (`printf %q`) whatever its origin, so that a directory holding `;`, `$( )` or a quote is a path and nothing of it runs.
+  # With no root named the word is the remote user's own home, expanded by the shell that reads the string (the default of this command).
   local search_root
-  search_root="${SAFE_AUDIT_IOC_ROOT:-$DEFAULT_REMOTE_ROOT}"
+  if [[ -n "${SAFE_AUDIT_IOC_ROOT:-}" ]]; then search_root="$(printf '%q' "$SAFE_AUDIT_IOC_ROOT")"
+  elif [[ -n "${SAFE_AUDIT_REMOTE_ROOT:-}" ]]; then search_root="$(printf '%q' "$SAFE_AUDIT_REMOTE_ROOT")"
+  else search_root='"$HOME"'; fi
   local package_hits="" file_hits="" string_hits="" process_hits=""
   local item output_chunk
 
@@ -12281,7 +12471,7 @@ resolve_scanner_bundle_path() {
 verify_installed_scanners_local() {
   local tool path version_output
   for tool in osv-scanner syft grype; do
-    path=$(PATH="$BIN_DIR:$PATH" command -v "$tool" 2>/dev/null || true)
+    path=$(PATH="$BIN_DIR:$SAFE_SYSTEM_PATH" type -P "$tool" 2>/dev/null || true)
     [[ -n "$path" ]] || die "bundle install verification failed: $tool not found"
     version_output=$("$path" --version 2>&1 | head -n 1 || true)
     info "verified $tool: $path ${version_output:+($version_output)}"
@@ -12649,6 +12839,51 @@ repo_audit_command() {
 # tools-scan: High/Critical advisories affecting the mise tools installed on
 # this machine. safe-core does the work; with --publish the report goes to the
 # Sync/state bus and nothing is printed (docs/tools-scan.md).
+# `safe audit tools-report [--json]`: for every tool of the tools list, its class, what it resolved to and whether it is present, and what is still looked up on
+# the caller's PATH (ticket 1682, B1). `safe status` and `safe doctor` print it; the machine-setup health check reads the JSON. A scanner that is on the
+# caller's PATH and not resolved by the tool cache or the probe directories is named: it is not found by a scan, and it is the operator's to record.
+tools_report_command() {
+  local json=0
+  case "${1:-}" in --json) json=1 ;; "") ;; *) die "usage: safe audit tools-report [--json]" ;; esac
+  [[ -n "$SAFE_TOOLS_LIST" ]] || die "tools list not found beside the dispatcher; rerun install.sh"
+  local n c p pd w nb rep path present unrecorded=() delegates=() rows=() on_caller
+  while IFS=$'\t' read -r n c p pd w nb rep; do
+    [[ -n "$n" && "$n" != \#* ]] || continue
+    path=""
+    case "$c" in
+      plain) path="$(type -P "$n" 2>/dev/null || true)" ;;
+      delegate|project) path="$(private_real_tool "$n" 2>/dev/null || true)"; delegates+=("$n") ;;
+      probed)
+        path="$(resolve_local_tool "$n")"
+        if [[ -z "$path" ]]; then
+          on_caller="$(PATH="$(safe_caller_path)" type -P "$n" 2>/dev/null || true)"
+          [[ -z "$on_caller" ]] || unrecorded+=("$n")
+        fi
+        ;;
+    esac
+    present=false; [[ -n "$path" ]] && present=true
+    rows+=("$(jq -cn --arg name "$n" --arg class "$c" --arg path "$path" --argjson present "$present" --arg package "$p" --arg package_debian "$pd" --arg when "$w" --arg needed_by "$nb" \
+      '{name: $name, class: $class, path: (if $path == "" then null else $path end), present: $present, package: $package, package_debian: $package_debian, when: $when, needed_by: $needed_by}')")
+  done < "$SAFE_TOOLS_LIST"
+  local tools_json delegates_json unrecorded_json
+  tools_json="$(printf '%s\n' "${rows[@]}" | jq -s '.')"
+  delegates_json="$(printf '%s\n' ${delegates[@]+"${delegates[@]}"} | jq -R . | jq -s 'map(select(. != ""))')"
+  unrecorded_json="$(printf '%s\n' ${unrecorded[@]+"${unrecorded[@]}"} | jq -R . | jq -s 'map(select(. != ""))')"
+  if (( json )); then
+    jq -n --argjson tools "$tools_json" --argjson delegates "$delegates_json" --argjson unrecorded "$unrecorded_json" --arg system_path "$SAFE_SYSTEM_PATH" \
+      '{system_path: $system_path, tools: $tools, looked_up_on_caller_path: $delegates, unrecorded_on_caller_path: $unrecorded}'
+    return 0
+  fi
+  jq -r --arg system_path "$SAFE_SYSTEM_PATH" '
+    "tools (plain tools are looked up only in " + $system_path + "):",
+    (.[] | "  " + (.name + "                    ")[0:18] + (.class + "         ")[0:9] + (if .present then (.path) else "MISSING (package: " + .package + (if .package_debian != .package then ", Debian: " + .package_debian else "" end) + ")" end))' <<<"$tools_json"
+  printf 'looked up on the caller'"'"'s PATH: %s\n' "$(jq -r 'join(" ")' <<<"$delegates_json")"
+  if [[ "$unrecorded_json" != "[]" ]]; then
+    printf 'on the caller'"'"'s PATH and NOT found by a scan (not in the tool cache or the probe directories): %s\n' "$(jq -r 'join(" ")' <<<"$unrecorded_json")"
+    printf '  record them: install them where `safe audit setup` looks (the probe directories) and run `safe audit setup`\n'
+  fi
+}
+
 tools_scan_command() {
   local safe_core_bin safe_core_reported
   safe_core_bin="$CORE_EXE"
@@ -12661,7 +12896,7 @@ tools_scan_command() {
   fi
   # Same directories the scanner probe adds: syft and grype are usually mise
   # tools, and a timer or agent shell may not carry them on PATH.
-  PATH="$PATH:$HOME/.local/bin:$HOME/.local/share/mise/shims" \
+  PATH="$(tool_probe_path):$SAFE_SYSTEM_PATH" \
     "$safe_core_bin" tools-scan --cache-dir "$DATA_DIR/tools-scan/sbom" "$@"
 }
 
@@ -12935,6 +13170,7 @@ main() {
     repo-audit) shift; repo_audit_command "$@" ;;
     machine-audit) shift; machine_audit_command "$@" ;;
     tools-scan) shift; tools_scan_command "$@" ;;
+    tools-report) shift; tools_report_command "$@" ;;
     scanner-batch) shift; scanner_batch_command "$@" ;;
     ioc) shift; ioc_command "$@" ;;
     setup) shift; setup_command "$@" ;;

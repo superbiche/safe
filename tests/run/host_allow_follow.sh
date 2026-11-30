@@ -8,6 +8,7 @@ set -euo pipefail
 safe_test_setup_isolation || exit 1
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SAFE_RUN="$ROOT/bin/safe-run"
+. "$ROOT/tests/lib/safe-core.sh"
 pass() { printf 'ok - %s\n' "$*"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 for tool in gpg gpgconf python3 jq flock timeout; do
@@ -30,6 +31,8 @@ export SAFE_AUDIT_DATA_DIR="$tmp/audit" SAFE_RUN_TRUST_OVERRIDE=0 SAFE_RUN_NO_IN
 mkdir -p "$GNUPGHOME" "$SAFE_RUN_CONFIG_DIR" "$tmp/bin"
 chmod 700 "$GNUPGHOME"
 export PATH="$tmp/bin:$PATH"
+# a copy of safe-run that looks for its plain tools (the stub hostname, curl, mv) in $tmp/bin first: the programs read no PATH of the caller's
+SAFE_RUN="$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin")/safe-run"
 cat > "$tmp/bin/hostname" <<'STUB'
 #!/usr/bin/env bash
 printf 'rainbow\n'

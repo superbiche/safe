@@ -19,6 +19,7 @@ unset SAFE_CONFIG_DIR SAFE_DATA_DIR SAFE_RUN_CONFIG_DIR SAFE_RUN_DATA_DIR \
 unset MISE_CONFIG_DIR MISE_DATA_DIR MISE_CACHE_DIR
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+. "${ROOT_DIR}/tests/lib/safe-core.sh"
 # The repo VERSION, read once. Fixtures that need the CURRENT version must
 # derive it here: hard-coding it makes every release bump a false failure.
 SAFE_REPO_VERSION="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")"
@@ -1000,7 +1001,7 @@ write_gate_wrappers() {
 
   for tool in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer; do
     cat > "${wrapper_dir}/${tool}" <<EOF
-#!/usr/bin/env bash
+#!$([[ -x /usr/bin/bash ]] && echo /usr/bin/bash || echo /bin/bash) -p
 # safe-gate-wrapper v1 tool=${tool}
 exec "${BIN_DIR}/safe" gate ${tool} -- "\$@"
 EOF
@@ -1011,7 +1012,8 @@ EOF
   # tool enters the gate under that name, and every other shim reaches the
   # real binary with argv[0] intact, never the gate.
   {
-  printf '%s\n' '#!/usr/bin/env bash' '# safe-gate-wrapper v1 tool=mise'
+  printf '#!%s -p\n' "$([[ -x /usr/bin/bash ]] && echo /usr/bin/bash || echo /bin/bash)"
+  printf '%s\n' '# safe-gate-wrapper v1 tool=mise'
   printf '__safe_dispatcher=%q\n' "${BIN_DIR}/safe"
   cat <<'EOF'
 __safe_gated_argv0s=(npm pnpm pnpx yarn bun pip pip3 uv cargo go composer)
@@ -1020,8 +1022,7 @@ __safe_argv0="${0##*/}"
 if [[ "$__safe_argv0" != "mise" ]]; then
   for __t in "${__safe_runner_argv0s[@]}"; do
     [[ "$__safe_argv0" == "$__t" ]] || continue
-    __r="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null)"
-    __r="${__r%/*}/safe-run"
+    __r="${__safe_dispatcher%/*}/safe-run"
     [[ -x "$__r" ]] || __r=""
     if [[ -z "$__r" ]]; then
       printf 'safe gate: BLOCKED %s — safe-run not found beside the mise wrapper; rerun install.sh\n' "$__safe_argv0" >&2
@@ -1039,7 +1040,9 @@ if [[ "$__safe_argv0" != "mise" ]]; then
     __c="${__d%/}/mise"
     [[ -f "$__c" && -x "$__c" ]] || continue
     [[ "$__c" -ef "${BASH_SOURCE[0]}" ]] && continue
-    LC_ALL=C head -n 2 -- "$__c" 2>/dev/null | grep -q '^# safe-gate-wrapper' && continue
+    __l1="" __l2=""
+    { IFS= read -r -n 512 __l1; IFS= read -r -n 512 __l2; } < "$__c" 2>/dev/null
+    [[ "$__l1" == '# safe-gate-wrapper'* || "$__l2" == '# safe-gate-wrapper'* ]] && continue
     exec -a "$0" "$__c" "$@"
   done
   printf 'safe gate: real mise not found on PATH (argv0 dispatch for %s)\n' "$__safe_argv0" >&2
@@ -1069,6 +1072,7 @@ write_timeout_recorder() {
 exec /usr/bin/timeout "$@"
 STUB
   chmod +x "${bin_dir}/timeout"
+  harness_tools_dir "${bin_dir}" "${BIN_DIR}/safe" "${BIN_DIR}/safe-run" "${CASE_DIR}/real/safe-audit"
 }
 
 prepare_case() {
@@ -1116,6 +1120,7 @@ prepare_case() {
   install -m 0755 "${ROOT_DIR}/bin/safe-run" "${BIN_DIR}/safe-run"
   mkdir -p "${CASE_DIR}/real"
   install -m 0755 "${ROOT_DIR}/bin/safe-audit" "${CASE_DIR}/real/safe-audit"
+  harness_lower_floor "${BIN_DIR}/safe" "${BIN_DIR}/safe-run" "${CASE_DIR}/real/safe-audit"
   if [[ "${SAFE_CORE_TEST_AVAILABLE}" == "1" ]]; then ln -s "${SAFE_CORE_TEST_BIN}" "${CASE_DIR}/real/safe-core"; fi
 
   write_gate_wrappers "${WRAPPER_DIR}"
@@ -1128,6 +1133,22 @@ prepare_case() {
   fi
 }
 
+# The harness copies are laid out like safe_test_layout --floor: the lane cases name deadlines of one to three seconds, below the floor of five that the programs
+# hold on a real installation (tests/contract/gate_tools.sh holds the real floor there).
+# A stub of a PLAIN tool (a recording timeout, a git that does not know a switch) is found by the programs only in their own PATH: the harness copies of the dispatcher,
+# safe-run and the real auditor look in <dir> before /usr/bin:/bin (the caller's PATH is not read for plain tools).
+harness_tools_dir() {
+  local dir="$1" f
+  shift
+  for f in "$@"; do [[ -f "$f" ]] && sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=${dir}:/usr/bin:/bin#" "$f"; done
+  return 0
+}
+harness_lower_floor() {
+  local f
+  for f in "$@"; do [[ -f "$f" ]] && sed -i 's#^SAFE_DEADLINE_FLOOR=5$#SAFE_DEADLINE_FLOOR=1#' "$f"; done
+  return 0
+}
+
 # lockdiff trusts the helper installed beside the real dispatcher. Most gate
 # cases intentionally symlink `safe` to the checkout so they exercise its
 # development lib path; these cases instead model the installed layout with a
@@ -1137,6 +1158,7 @@ prepare_lockdiff_case() {
   rm -f "${BIN_DIR}/safe"
   cp "${ROOT_DIR}/bin/safe" "${BIN_DIR}/safe"
   chmod +x "${BIN_DIR}/safe"
+  harness_lower_floor "${BIN_DIR}/safe"
   ln -s "${ROOT_DIR}/lib" "${CASE_DIR}/lib"
   # The F3 guard refuses when node_modules is absent (the real command would
   # materialize every lockfile artifact unaudited); lockdiff cases model a
@@ -1164,6 +1186,7 @@ run_zsh() {
   # operator's answers, one per line, in LANE_PTY_ANSWERS): stdin and /dev/tty are the pty, the prompts appear in OUT_FILE, and
   # stderr stays in ERR_FILE. LANE_AGENT_MARKER=1 sets a recognized agent marker in that same terminal.
   local -a runner=("${ZSH_BIN}") script_prefix=()
+  [[ -z "${SAFE_TEST_PATH_MID:-}" ]] || harness_tools_dir "${SAFE_TEST_PATH_MID}" "${BIN_DIR}/safe" "${BIN_DIR}/safe-run" "${CASE_DIR}/real/safe-audit"
   local answers_file="${CASE_DIR:-${TMPDIR:-/tmp}}/lane-pty-answers"
   if [[ "${LANE_PTY:-0}" == 1 ]]; then
     printf '%s' "${LANE_PTY_ANSWERS:-}" > "${answers_file}"
@@ -1191,7 +1214,7 @@ run_zsh() {
     cd "${WORK_DIR}" || exit 99
     ROOT_DIR="${ROOT_DIR}" \
     HOME="${SAFE_INSTALL_HOME:-${HOME_DIR}}" \
-    PATH="${WRAPPER_DIR}:${SAFE_TEST_PATH_MID:+${SAFE_TEST_PATH_MID}:}${NODE_BIN:+${NODE_BIN}:}${BIN_DIR}:/usr/bin:/bin" \
+    PATH="${SAFE_TEST_SHIMS:+${SAFE_TEST_SHIMS}:}${WRAPPER_DIR}:${SAFE_TEST_PATH_MID:+${SAFE_TEST_PATH_MID}:}${NODE_BIN:+${NODE_BIN}:}${BIN_DIR}:/usr/bin:/bin" \
     SAFE_INSTALL_REAL_AUDIT="${CASE_DIR}/real/safe-audit" \
     SAFE_INSTALL_COMMAND_LOG="${LOG_FILE}" \
     SAFE_INSTALL_TEST_SCRIPT="${SAFE_INSTALL_TEST_SCRIPT:-}" \
@@ -1307,7 +1330,7 @@ run_zsh() {
     NPM_LOCKDIFF_REGISTRY_CONFIG_JSON="${NPM_LOCKDIFF_REGISTRY_CONFIG_JSON:-}" \
     NPM_LOCKDIFF_CONFIG_STATUS="${NPM_LOCKDIFF_CONFIG_STATUS:-}" \
     MISE_LS_JSON="${MISE_LS_JSON:-}" \
-    ${clean_env[@]+"${clean_env[@]}"} "${runner[@]}" -fc "${script_prefix[*]}"'rm -f "${HOME}/.agreement-count"; printenv -0 > "${HOME}/.stub-env0" 2>/dev/null; [[ "${SAFE_INSTALL_COMPOSER_HOME_UNSET:-0}" == 1 ]] && unset COMPOSER_HOME; eval "${SAFE_INSTALL_TEST_SCRIPT}"'
+    ${clean_env[@]+"${clean_env[@]}"} "${runner[@]}" -fc "${script_prefix[*]}"'/usr/bin/rm -f "${HOME}/.agreement-count"; printenv -0 > "${HOME}/.stub-env0" 2>/dev/null; [[ "${SAFE_INSTALL_COMPOSER_HOME_UNSET:-0}" == 1 ]] && unset COMPOSER_HOME; eval "${SAFE_INSTALL_TEST_SCRIPT}"'
   ) >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
 }
@@ -1717,8 +1740,8 @@ case_doctor_podman_probe_skips_exec_under_no_new_privs() {
     "${HOME_DIR}" > "${bindir}/podman"
   chmod +x "${bindir}/podman"
   local doctor_out
-  doctor_out="$(setpriv --no-new-privs env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" \
-    bash "${ROOT_DIR}/bin/safe" doctor --json 2>/dev/null)"
+  doctor_out="$(setpriv --no-new-privs env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
+    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
   jq -e '.dependencies.sandbox.podman.present == true
     and .dependencies.sandbox.podman.probed == false
     and (.dependencies.sandbox.podman.note | test("no-new-privs"))' \
@@ -1732,8 +1755,8 @@ case_doctor_podman_probe_skips_exec_under_no_new_privs() {
   # "sandbox: ready" from a process that cannot exec podman misleads
   # (review PR#62 F1) — and must not list podman as missing.
   local doctor_human
-  doctor_human="$(setpriv --no-new-privs env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" \
-    bash "${ROOT_DIR}/bin/safe" doctor 2>/dev/null)"
+  doctor_human="$(setpriv --no-new-privs env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
+    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor 2>/dev/null)"
   grep -Fq 'podman present but unprobed' <<<"${doctor_human}" \
     || { printf '%s\n' "${doctor_human}" >&2; fail "$FUNCNAME"; return; }
   grep -A2 'missing prerequisites:' <<<"${doctor_human}" | grep -Fq 'podman' \
@@ -1741,8 +1764,8 @@ case_doctor_podman_probe_skips_exec_under_no_new_privs() {
   [[ ! -e "${HOME_DIR}/podman-invocations.log" ]] || { printf '%s\n' "$doctor_out" "$doctor_human" >&2; fail "$FUNCNAME"; return; }
   # NoNewPrivs is inherited and cannot be cleared by omitting setpriv.
   # Check the real caller state; both decisions also have fixture coverage below.
-  doctor_out="$(env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" \
-    bash "${ROOT_DIR}/bin/safe" doctor --json 2>/dev/null)"
+  doctor_out="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
+    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
   if grep -q '^NoNewPrivs:[[:space:]]*1' /proc/self/status 2>/dev/null; then
     jq -e '.dependencies.sandbox.podman.probed == false' <<<"${doctor_out}" >/dev/null \
       || { printf '%s\n' "$doctor_out" "$doctor_human" >&2; fail "$FUNCNAME"; return; }
@@ -1780,10 +1803,10 @@ STUB
   for nnp in 0 1; do
     printf 'NoNewPrivs:\t%s\n' "$nnp" > "${HOME_DIR}/status-fixture"
     rm -f "${HOME_DIR}/nnp-queries.log" "${HOME_DIR}/podman-invocations.log"
-    doctor_out="$(env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" SAFE_TEST_REAL_GREP="$real_grep" \
-      bash "${ROOT_DIR}/bin/safe" doctor --json 2>/dev/null)"
-    doctor_human="$(env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" SAFE_TEST_REAL_GREP="$real_grep" \
-      bash "${ROOT_DIR}/bin/safe" doctor 2>/dev/null)"
+    doctor_out="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" SAFE_TEST_REAL_GREP="$real_grep" \
+      bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
+    doctor_human="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" SAFE_TEST_REAL_GREP="$real_grep" \
+      bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor 2>/dev/null)"
     [[ "$(cat "${HOME_DIR}/nnp-queries.log")" == $'query\nquery' ]] \
       || { printf '%s\n' "$doctor_out" "$doctor_human" >&2; fail "$FUNCNAME (fixture $nnp not consumed)"; return; }
     jq -e '.dependencies.sandbox.podman.present == true' <<<"$doctor_out" >/dev/null \
@@ -1884,16 +1907,16 @@ case_doctor_ecosystem_auditors_are_advisory_not_prereq() {
   printf '#!/usr/bin/env bash\nprintf "govulncheck v1.0.0\\n"\n' > "${bindir}/govulncheck"
   chmod +x "${bindir}/govulncheck"
   local doctor_out
-  doctor_out="$(env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" \
-    bash "${ROOT_DIR}/bin/safe" doctor --json 2>/dev/null)"
+  doctor_out="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
+    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --probe-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
   jq -e '.features.ecosystem_auditors.govulncheck.present == true
     and (.features.ecosystem_auditors | has("pip_audit"))
     and (.features.ecosystem_auditors | has("cargo_audit"))
     and (.features.ecosystem_auditors | has("composer"))' \
     <<<"${doctor_out}" >/dev/null || { printf '%s\n' "${doctor_out}" >&2; fail "$FUNCNAME"; return; }
   local doctor_human
-  doctor_human="$(env HOME="${HOME_DIR}" PATH="${bindir}:/usr/bin:/bin" \
-    bash "${ROOT_DIR}/bin/safe" doctor 2>/dev/null)"
+  doctor_human="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
+    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --probe-dir "${bindir}")/safe" doctor 2>/dev/null)"
   grep -Fq 'ecosystem auditors' <<<"${doctor_human}" \
     || { printf '%s\n' "${doctor_human}" >&2; fail "$FUNCNAME"; return; }
   grep -Eq 'govulncheck \(Go\): +present' <<<"${doctor_human}" \
@@ -1911,13 +1934,13 @@ case_doctor_ecosystem_auditors_are_advisory_not_prereq() {
   local emptybin="${HOME_DIR}/eco-empty-bin"
   mkdir -p "${emptybin}"
   local doctor_absent_json doctor_absent_human
-  doctor_absent_json="$(env HOME="${HOME_DIR}" PATH="${emptybin}:/usr/bin:/bin" \
-    bash "${ROOT_DIR}/bin/safe" doctor --json 2>/dev/null)"
+  doctor_absent_json="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${emptybin}:/usr/bin:/bin" \
+    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout-empty" --tools-dir "${emptybin}")/safe" doctor --json 2>/dev/null)"
   jq -e '.features.ecosystem_auditors.govulncheck.present == false' \
     <<<"${doctor_absent_json}" >/dev/null \
     || { printf '%s\n' "${doctor_absent_json}" >&2; fail "$FUNCNAME (govulncheck should read absent)"; return; }
-  doctor_absent_human="$(env HOME="${HOME_DIR}" PATH="${emptybin}:/usr/bin:/bin" \
-    bash "${ROOT_DIR}/bin/safe" doctor 2>/dev/null)"
+  doctor_absent_human="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${emptybin}:/usr/bin:/bin" \
+    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout-empty" --tools-dir "${emptybin}")/safe" doctor 2>/dev/null)"
   grep -Eq 'govulncheck \(Go\): +absent' <<<"${doctor_absent_human}" \
     || { printf '%s\n' "${doctor_absent_human}" >&2; fail "$FUNCNAME (absent auditor not rendered as absent)"; return; }
   if sed -n '/missing prerequisites:/,$p' <<<"${doctor_absent_human}" \
@@ -4657,7 +4680,14 @@ exec /usr/bin/chmod "$@"
 STUB
   chmod +x "${stubdir}/chmod"
 
-  PATH="${stubdir}:${PATH}" HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  # The installer runs under the system directories (ticket 1682, B1): a chmod first on the CALLER's PATH is not one of its tools. The seam is the copy this case owns: the installer laid out beside
+  # links to the repository's files, its system PATH line naming the stub directory first (the way safe_test_layout does it for the programs).
+  local inst_copy="${WORK_DIR}/installer-copy" entry
+  mkdir -p "${inst_copy}"
+  for entry in "${ROOT_DIR}"/*; do [[ "${entry##*/}" == install.sh ]] || ln -s "${entry}" "${inst_copy}/${entry##*/}"; done
+  sed "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${stubdir}:/usr/bin:/bin#" "${ROOT_DIR}/install.sh" > "${inst_copy}/install.sh"
+  grep -q "^SAFE_SYSTEM_PATH=${stubdir}:" "${inst_copy}/install.sh" || { fail "$FUNCNAME: the installer copy did not take the stub directory"; return; }
+  PATH="${PATH}" HOME="${HOME_DIR}" bash "${inst_copy}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   # An install that could not gate what it was asked to gate exits non-zero.
   # Before the rollback existed, `set -e` did this; swallowing it would tell
@@ -7684,7 +7714,7 @@ EOF
     STATUS=$?
   }
 
-  SAFE_RUN_DELEGATE_RC=37 run_safe_runner "${ROOT_DIR}/bin/safe-run" npm update tar
+  SAFE_RUN_DELEGATE_RC=37 run_safe_runner "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" npm update tar
   assert_status 37 "$FUNCNAME" || return
   grep -Fxq 'WRAPPER_ARGV0=npm' "${CASE_DIR}/delegate.log" || { fail "$FUNCNAME"; return; }
   grep -Fxq $'SAFE\tgate\tnpm\t--\tupdate\ttar' "${CASE_DIR}/delegate.log" || { fail "$FUNCNAME"; return; }
@@ -7698,7 +7728,7 @@ EOF
 touch "${SAFE_RUN_DELEGATE_LOG}.canary"
 EOF
   chmod +x "${gate_bin}/npm"
-  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "${ROOT_DIR}/bin/safe-run" npm update tar
+  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" npm update tar
   assert_status 100 "$FUNCNAME" || return
   grep -Fq 'npm is not gate-bound on PATH' "${ERR_FILE}" || { fail "$FUNCNAME"; return; }
   [[ ! -e "${CASE_DIR}/delegate.log.canary" ]] || { fail "$FUNCNAME"; return; }
@@ -7707,14 +7737,14 @@ EOF
   # A versioned package spec remains on the package lane, not the PATH wrapper.
   rm -f "${gate_bin}/npm" "${CASE_DIR}/delegate.log"
   ln -s "${delegate_target}" "${gate_bin}/npm"
-  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "${ROOT_DIR}/bin/safe-run" npm@1.2.3 update tar
+  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" npm@1.2.3 update tar
   assert_status 102 "$FUNCNAME" || return
   [[ ! -e "${CASE_DIR}/delegate.log" ]] || { fail "$FUNCNAME"; return; }
 
   # F1 (PR#72 review): plain relative paths, trailing slashes, and the bare
   # path operands are command paths too — never the invalid-package 103 lane.
   for runner in /tmp/safe-run-absolute ./safe-run-relative ../safe-run-parent tools/npm npm/ . ..; do
-    SAFE_RUN_DELEGATE_RC=0 run_safe_runner "${ROOT_DIR}/bin/safe-run" "${runner}" update tar
+    SAFE_RUN_DELEGATE_RC=0 run_safe_runner "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" "${runner}" update tar
     assert_status 100 "$FUNCNAME" || return
     grep -Fq 'command paths are unsupported' "${ERR_FILE}" || { fail "$FUNCNAME"; return; }
     [[ "$(grep -c . "${ERR_FILE}")" == "1" ]] || { fail "$FUNCNAME"; return; }
@@ -7723,7 +7753,7 @@ EOF
 
   # ...while a scoped npm spec's slash keeps the package lane (non-TTY
   # unknown → 102, and never the command-path refusal).
-  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "${ROOT_DIR}/bin/safe-run" @scope/pkg --help
+  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" @scope/pkg --help
   assert_status 102 "$FUNCNAME" || return
   grep -Fq 'command paths are unsupported' "${ERR_FILE}" && { fail "$FUNCNAME"; return; }
 
@@ -7731,7 +7761,7 @@ EOF
   # gate-listed bare tool must NOT silently delegate past it. With no local
   # node_modules/.bin/npm the package lane refuses (100) and nothing execs.
   rm -f "${CASE_DIR}/delegate.log"
-  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "${ROOT_DIR}/bin/safe-run" --no-install npm exec cowsay
+  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" --no-install npm exec cowsay
   assert_status 100 "$FUNCNAME" || return
   grep -Fq -- '--no-install requested' "${ERR_FILE}" || { fail "$FUNCNAME"; return; }
   [[ ! -e "${CASE_DIR}/delegate.log" ]] || { fail "$FUNCNAME"; return; }
@@ -7744,19 +7774,19 @@ EOF
   mkdir -p "${cwd_gate}"
   cp "${delegate_target}" "${cwd_gate}/npm"
   chmod +x "${cwd_gate}/npm"
-  cwd_candidate=$(SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="${ROOT_DIR}/bin/safe-run" CWD_GATE="${cwd_gate}" bash -c '
+  cwd_candidate=$(SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" CWD_GATE="${cwd_gate}" bash -c '
     set -- version
     source "$SAFE_TEST_RUN" >/dev/null
     cd "$CWD_GATE" || exit 1
-    PATH="/nonexistent-first:"
+    SAFE_CALLER_PATH="/nonexistent-first:"
     safe_run_first_path_candidate npm
   ' safe-run)
   [[ "$cwd_candidate" == "./npm" ]] || { fail "$FUNCNAME"; return; }
 
   # A linked npx/bunx/uvx target must fail before it can recurse into safe-run.
   rm -f "${gate_bin}/npm"
-  ln -s "${ROOT_DIR}/bin/safe-run" "${gate_bin}/npm"
-  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "${ROOT_DIR}/bin/safe-run" npm update tar
+  ln -s "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" "${gate_bin}/npm"
+  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" npm update tar
   assert_status 100 "$FUNCNAME" || return
   grep -Fq 'resolves to safe run itself' "${ERR_FILE}" || { fail "$FUNCNAME"; return; }
   grep -Fq 'GATE_TARGET_SELF' "${CASE_DIR}/run-data/audit.log" || { fail "$FUNCNAME"; return; }
@@ -7765,7 +7795,7 @@ EOF
   # an explicit sandbox flag produces only the prescribed advisory line.
   rm -f "${gate_bin}/npm" "${CASE_DIR}/delegate.log"
   ln -s "${delegate_target}" "${gate_bin}/npm"
-  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "${ROOT_DIR}/bin/safe-run" --proxy npm update tar
+  SAFE_RUN_DELEGATE_RC=0 run_safe_runner "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" --proxy npm update tar
   assert_status 0 "$FUNCNAME" || return
   grep -Fq 'sandbox flags do not apply when delegating to the gate' "${ERR_FILE}" || { fail "$FUNCNAME"; return; }
   [[ "$(grep -c . "${ERR_FILE}")" == "1" ]] || { fail "$FUNCNAME"; return; }
@@ -7773,7 +7803,7 @@ EOF
 
   # argv0-linked runner entry points share the same classifier.
   for runner in npx bunx uvx; do
-    ln -sf "${ROOT_DIR}/bin/safe-run" "${gate_bin}/${runner}"
+    ln -sf "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" "${gate_bin}/${runner}"
     rm -f "${CASE_DIR}/delegate.log"
     SAFE_RUN_DELEGATE_RC=0 run_safe_runner "${gate_bin}/${runner}" npm update tar
     assert_status 0 "$FUNCNAME" || return
@@ -10309,6 +10339,37 @@ case_project_lane_reaches_one_npm_through_a_version_manager_shim() {
   pass "$FUNCNAME"
 }
 
+# 1682, B1: a shell the gate starts reads no rc file and no profile, whatever HOME names. `-p` closes BASH_ENV only: a `bash -c` whose stdin is a socket (an agent harness's) or that
+# sees SSH_CLIENT takes bash's remote-shell path and sources $HOME/.bashrc. Behind a version manager's shim the gate runs the real delegate through one shell
+# (`env -u NAME "$BASH" --norc --noprofile -p -c 'exec -a npm mise ...'`: env(1) cannot set argv[0] and drop a hyphenated name at once); the install here reaches it (the lane's
+# switch is off, the auditor answers GO, the delegate is mise's shim, an npm_config name with a hyphen is in the environment) and must end as it does without the vector.
+# BASH_ENV is held on a real installation by tests/contract/gate_interpreter.sh: this harness's own stubs are `env bash` scripts that read it.
+case_gate_exec_hop_reads_no_rc_file_or_profile() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local vec f marks sock script base_status=""
+  for vec in none ssh sock; do
+    lane_mise_layout "gate-hop-${vec}" kept@1.0.0
+    printf '{}\n' > "${HOME_DIR}/.config/safe/run/config.json"
+    marks="${CASE_DIR}/rc-ran"; : > "${marks}"
+    for f in .bashrc .bash_profile .profile .bash_login; do printf 'printf "%%s\\n" %s >> %q\n' "${f}" "${marks}" > "${HOME_DIR}/${f}"; done
+    sock="${CASE_DIR}/sock.py"
+    printf 'import os, socket, sys\na, b = socket.socketpair()\nos.dup2(a.fileno(), 0)\nos.execv(sys.argv[1], sys.argv[1:])\n' > "${sock}"
+    case "${vec}" in
+      none) script='env npm_config_ignore-scripts=true npm install clean@2.0.0' ;;
+      ssh) script='export SSH_CLIENT=x SHLVL=-1; env npm_config_ignore-scripts=true npm install clean@2.0.0' ;;
+      sock) script="export SHLVL=-1; env npm_config_ignore-scripts=true /usr/bin/python3 -I ${sock} \"\$(command -v npm)\" install clean@2.0.0" ;;
+    esac
+    lane_run "${script}"
+    local status_now="${STATUS}"
+    unset SAFE_TEST_PATH_MID
+    [[ -n "${base_status}" ]] || base_status="${status_now}"
+    [[ "${status_now}" == "${base_status}" ]] || { fail "$FUNCNAME under ${vec}: exit ${status_now}, without a vector ${base_status}"; return; }
+    grep -qP '^MISE_REACHED\tinstall clean@2\.0\.0\t' "${LOG_FILE}" || { fail "$FUNCNAME under ${vec}: the version manager did not receive the install (the route does not reach the hop): $(tr '\n' '|' < "${LOG_FILE}" | cut -c1-300)"; return; }
+    [[ ! -s "${marks}" ]] || { fail "$FUNCNAME under ${vec}: a planted file ran: $(sort -u "${marks}" | paste -sd' ')"; return; }
+  done
+  pass "$FUNCNAME"
+}
+
 # A project that pins another Node and npm than the user default is projected,
 # probed and installed by the same pair, from every working directory.
 case_project_lane_pinned_project_runs_one_pair_in_every_phase() {
@@ -10988,6 +11049,28 @@ case_project_lane_redirected_configuration_does_not_enable_the_lane() {
   assert_log_contains $'REAL\tnpm\tdedupe' "$FUNCNAME" || return
   assert_log_not_contains_fragment 'EVIDENCE_INPUT' "$FUNCNAME" || return
   assert_err_not_contains_fragment '[lane: project]' "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+# 1682, B1: a program of the caller's PATH is not a tool of the gate. A recording shim for EVERY plain name of share/tools.list stands first on the caller's PATH, and the lane
+# runs (the switch on, the real auditor, a project install that reaches a verdict and publishes): none of them ran. (The shim is a seam of the harness's PATH only: SAFE_TEST_SHIMS
+# is not a system directory of the copies, unlike SAFE_TEST_PATH_MID.)
+case_project_lane_no_plain_tool_shim_on_the_callers_path_runs() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  lane_prepare "lane-shims" kept@1.0.0
+  local shims="${CASE_DIR}/plain-shims" name
+  mkdir -p "${shims}"
+  : > "${CASE_DIR}/shim-ran"
+  while IFS=$'\t' read -r name _; do
+    printf '#!/usr/bin/bash\nprintf "%%s\\n" %q >> %q\nexec /usr/bin/%s "$@"\n' "${name}" "${CASE_DIR}/shim-ran" "${name}" > "${shims}/${name}"
+    chmod +x "${shims}/${name}"
+  done < <(awk -F'\t' '$1 !~ /^#/ && $2 == "plain" {print $1}' "${ROOT_DIR}/share/tools.list")
+  lane_real_gate
+  SAFE_TEST_SHIMS="${shims}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+  unset SAFE_TEST_SHIMS
+  assert_status 0 "$FUNCNAME: the lane's install" || return
+  [[ ! -s "${CASE_DIR}/shim-ran" ]] || { fail "$FUNCNAME: shims ran: $(sort -u "${CASE_DIR}/shim-ran" | paste -sd' ')"; return; }
+  [[ "$(ls "${shims}" | wc -l)" -ge 50 ]] || { fail "$FUNCNAME: the shim directory is not the list (the case proves nothing)"; return; }
   pass "$FUNCNAME"
 }
 
@@ -16022,6 +16105,9 @@ case_project_lane_acceptances_come_from_the_lanes_store_root_and_a_failed_reader
 
 lane_real_gate() { # the real auditor answers the lane's ordinary audits, for the rest of the case
   export SAFE_AUDIT_REAL_GATE=1 SAFE_AUDIT_REAL_GATE_MOCKBIN="${ROOT_DIR}/tests/lib/socket-mockbin"
+  # the mock curl and the mock socket are the real auditor's: it finds them in its own PATH and probe directories, never on the caller's PATH
+  harness_tools_dir "${SAFE_AUDIT_REAL_GATE_MOCKBIN}" "${CASE_DIR}/real/safe-audit"
+  sed -i "s#^TOOL_PROBE_DIRS=(\$#TOOL_PROBE_DIRS=(\n  \"${SAFE_AUDIT_REAL_GATE_MOCKBIN}\"#" "${CASE_DIR}/real/safe-audit"
 }
 
 lane_config() { # <jq filter on the lane config>
@@ -18604,6 +18690,7 @@ main() {
     case_project_lane_pinned_project_runs_one_pair_in_every_phase \
     case_project_lane_every_npm_run_gets_exactly_the_listed_environment \
     case_project_lane_reaches_one_npm_through_a_version_manager_shim \
+    case_gate_exec_hop_reads_no_rc_file_or_profile \
     case_project_lane_audit_only_mode_refuses \
     case_project_lane_controls_the_npm_startup_environment \
     case_project_lane_unsupported_commands_refuse_without_a_fallback \
@@ -18622,6 +18709,7 @@ main() {
     case_project_lane_project_touching_the_private_store_refuses_before_the_auditor \
     case_project_lane_inherited_runner_state_is_discarded \
     case_project_lane_redirected_configuration_does_not_enable_the_lane \
+    case_project_lane_no_plain_tool_shim_on_the_callers_path_runs \
     case_project_lane_large_graph_reaches_a_verdict \
     case_project_lane_success_needs_a_whole_decision_and_a_whole_bind_document \
     case_project_lane_empty_tree_still_succeeds \

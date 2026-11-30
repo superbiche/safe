@@ -39,6 +39,7 @@ tmp="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$tmp\""
 
 mkdir -p "$tmp/config" "$tmp/data" "$tmp/audit-data" "$tmp/bin"
+SAFE_RUN="$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin")/safe-run"
 printf '{"packages":{}}\n' > "$tmp/config/scripts-allow.json"
 
 run_safe_run() {
@@ -161,6 +162,8 @@ chmod +x "$tmp/bin/safe-audit"
 # the gate library and safe-run find the auditor beside the dispatcher (SAFE_DIR, which the dispatcher assigns from its own resolved location,
 # is what the sourced library reads; safe-run resolves its own sibling): $tmp/bin is that directory, holding the stub auditor and a copy of safe-run
 install -m 0755 "$ROOT/bin/safe-run" "$tmp/bin/safe-run"
+# its own PATH looks in $tmp/bin first (the stub curl): the programs read no PATH of the caller's
+sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=$tmp/bin:/usr/bin:/bin#" "$tmp/bin/safe-run"
 SAFE_RUN="$tmp/bin/safe-run"
 
 run_gate() {

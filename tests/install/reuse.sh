@@ -89,10 +89,16 @@ make_repo() {
 
 # reuse <dir> [args...]: runs the command in <dir>, non-interactive.
 reuse() {
-  local dir="$1"
+  local dir="$1" safe="$SAFE" layout
   shift
+  # REUSE_TOOLS_DIR: a copy of the components that looks for its plain tools (a stub cp, a failing sha256sum) in that directory first: the programs read no PATH of the caller's
+  if [[ -n "${REUSE_TOOLS_DIR:-}" ]]; then
+    layout="$(safe_test_layout "$ROOT" "$tmp/layout-$(basename "$REUSE_TOOLS_DIR")" --tools-dir "$REUSE_TOOLS_DIR")"
+    install -m 0755 "$tmp/bin/safe-audit-stub" "$layout/safe-audit"
+    safe="$layout/safe"
+  fi
   RC=0
-  ( cd "$dir" && "$SAFE" install --reuse "$@" ) > "$tmp/out.txt" 2> "$tmp/err.txt" </dev/null || RC=$?
+  ( cd "$dir" && "$safe" install --reuse "$@" ) > "$tmp/out.txt" 2> "$tmp/err.txt" </dev/null || RC=$?
 }
 expect_refusal() {
   local code="$1" fragment="$2" label="$3"
@@ -292,12 +298,12 @@ esac
 exec "$REAL_CP" "\$@"
 STUB
 chmod +x "$tmp/racebin/cp"
-RACE_MODE=writer PATH="$tmp/racebin:$PATH" reuse "$WT"
+RACE_MODE=writer REUSE_TOOLS_DIR="$tmp/racebin" reuse "$WT"
 [[ "$RC" == "100" ]] && grep -Fq 'appeared while copying' "$tmp/err.txt" && [[ -d "$WT/vendor/other" && ! -e "$WT/vendor/autoload.php" ]] ||
   { cat "$tmp/err.txt" >&2; fail "a concurrent vendor/ was overwritten or not refused (rc=$RC)"; }
 compgen -G "$WT/.safe-reuse.*" >/dev/null && fail "a refused publish left its staging behind"
 rm -rf "$WT/vendor"
-RACE_MODE=term PATH="$tmp/racebin:$PATH" reuse "$WT"
+RACE_MODE=term REUSE_TOOLS_DIR="$tmp/racebin" reuse "$WT"
 [[ "$RC" == "143" && ! -e "$WT/vendor" ]] || fail "an interrupted copy did not stop cleanly (rc=$RC)"
 compgen -G "$WT/.safe-reuse.*" >/dev/null && fail "an interrupted copy left its staging behind"
 compgen -G "$SAFE_DATA_DIR/install/reuse/.receipt.*" >/dev/null && fail "an interrupted copy left a partial receipt"
@@ -320,7 +326,7 @@ done
 exec "$REAL_SHA" "\$@"
 STUB
 chmod +x "$tmp/hashbin/sha256sum"
-PATH="$tmp/hashbin:$PATH" reuse "$WT"
+REUSE_TOOLS_DIR="$tmp/hashbin" reuse "$WT"
 expect_refusal 102 'could be read and hashed' "a file that cannot be hashed is an evidence gap, never a baseline"
 [[ -z "$(find "$SAFE_DATA_DIR/install/reuse/baselines" -name '*.json' -newer "$tmp/hashbin/sha256sum" 2>/dev/null)" ]] ||
   fail "a partial manifest was recorded as a baseline"

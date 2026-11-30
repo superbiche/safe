@@ -350,7 +350,12 @@ exec /usr/bin/jq "$@"
 STUB
   chmod +x "$stub/jq"
   local status=0
-  PATH="$stub:$PATH" run_report_fp "$repo" demo >/dev/null 2>"$TEST_ROOT/err-render" || status=$?
+  # a copy of the dispatcher (and the stub auditor) whose own PATH looks in $stub first: the programs read no PATH of the caller's
+  mkdir -p "$TEST_ROOT/jqbin"
+  install -m 0755 "$ROOT/bin/safe" "$TEST_ROOT/jqbin/safe"
+  cp "$STUB_BIN/safe-audit" "$TEST_ROOT/jqbin/safe-audit"
+  sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${stub}:/usr/bin:/bin#" "$TEST_ROOT/jqbin/safe"
+  SAFE="$TEST_ROOT/jqbin/safe" run_report_fp "$repo" demo >/dev/null 2>"$TEST_ROOT/err-render" || status=$?
   if (( status == 0 )); then
     fail "$FUNCNAME (reported success after a failed render)"
     return

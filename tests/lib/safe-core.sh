@@ -45,24 +45,87 @@ safe_core_test_prepare() {
   return 0
 }
 
-# safe_test_layout <repo-root> <dir>
+# safe_test_layout <repo-root> <dir> [--tools-dir <dir>] [--floor <N>]
 # Lays out an installed-shaped copy of safe in <dir>: the dispatcher, safe-run,
-# safe-audit, the gate library beside them (as install.sh writes it) and the
+# safe-audit, the gate library, the agent contract and the tools list beside them (as install.sh writes them) and the
 # core built by safe_core_test_prepare (when it was built). Copies, never
 # links: a component finds its siblings from its own RESOLVED location, so a
 # link would resolve back into the checkout. Prints <dir>.
+#   --tools-dir D  the copies look for their plain tools in D first (D:/usr/bin:/bin): the seam for a stub `curl` or `timeout`, since the programs read
+#                  no PATH of the caller's. A real installation never has it (tests/contract/gate_tools.sh holds /usr/bin:/bin there).
+#   --probe-dir D  safe-audit also looks for its scanners (osv-scanner, syft, grype, socket ...) in D first, after the tool cache: the seam for a stub scanner
+#   --system-path P  the copies' whole PATH is P (a layout that lacks a plain tool: the missing-tool refusal)
+#   --operator-home D  the operator's home of safe-audit's copy (scanner directories, detection's shell): D, default: the HOME the copy is run with. An installed safe-audit reads the passwd entry.
+#   --floor N      the copies accept a deadline of N seconds or more instead of the floor of 5 (ticket 1682, B1): for a case that needs a short deadline.
 safe_test_layout() {
-  local root="$1" dir="$2"
+  local root="$1" dir="$2" tools_dir="" floor="" system_path="" probe_dir="" operator_home="" prog
+  shift 2
+  while (( $# )); do
+    case "$1" in
+      --tools-dir) tools_dir="$2"; shift 2 ;;
+      --floor) floor="$2"; shift 2 ;;
+      --probe-dir) probe_dir="$2"; shift 2 ;;
+      --system-path) system_path="$2"; shift 2 ;;
+      --operator-home) operator_home="$2"; shift 2 ;;
+      *) return 1 ;;
+    esac
+  done
   mkdir -p "$dir" || return 1
   install -m 0755 "$root/bin/safe" "$dir/safe" || return 1
   install -m 0755 "$root/bin/safe-run" "$dir/safe-run" || return 1
   install -m 0755 "$root/bin/safe-audit" "$dir/safe-audit" || return 1
   install -m 0644 "$root/lib/gate-lib.sh" "$dir/safe-gate-lib.sh" || return 1
   install -m 0644 "$root/docs/contract/agent-contract.json" "$dir/safe-agent-contract.json" || return 1
+  install -m 0644 "$root/share/tools.list" "$dir/safe-tools.list" || return 1
+  for prog in safe safe-run safe-audit; do
+    if [[ -n "$tools_dir" ]]; then
+      sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${tools_dir}:/usr/bin:/bin#" "$dir/$prog" || return 1
+      grep -q "^SAFE_SYSTEM_PATH=${tools_dir}:" "$dir/$prog" || return 1
+    fi
+    if [[ -n "$probe_dir" && ( "$prog" == safe-audit || "$prog" == safe-run ) ]]; then
+      sed -i "s#^TOOL_PROBE_DIRS=(\$#TOOL_PROBE_DIRS=(\n  \"${probe_dir}\"#" "$dir/$prog" || return 1
+      grep -qF "  \"${probe_dir}\"" "$dir/$prog" || return 1
+    fi
+    if [[ -n "$system_path" ]]; then
+      sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${system_path}#" "$dir/$prog" || return 1
+    fi
+    if [[ "$prog" == safe-audit || "$prog" == safe-run ]]; then
+      # a copy a test owns follows the test's HOME (what every suite sets per case) unless a case names the operator's home
+      local home_word='"${HOME:-}"'; [[ -z "$operator_home" ]] || home_word="$operator_home"
+      sed -i "s#^SAFE_OPERATOR_HOME=\"\$(safe_operator_home_lookup)\"\$#SAFE_OPERATOR_HOME=${home_word}#" "$dir/$prog" || return 1
+      grep -qF "SAFE_OPERATOR_HOME=${home_word}" "$dir/$prog" || return 1
+    fi
+    if [[ -n "$floor" ]]; then
+      sed -i "s#^SAFE_DEADLINE_FLOOR=5\$#SAFE_DEADLINE_FLOOR=${floor}#" "$dir/$prog" 2>/dev/null || true
+    fi
+  done
   if [[ -n "${SAFE_TEST_CORE:-}" && -x "${SAFE_TEST_CORE}" ]]; then
     install -m 0755 "$SAFE_TEST_CORE" "$dir/safe-core" || return 1
   fi
   printf '%s\n' "$dir"
+}
+
+# safe_test_deny_network <installed-bin-dir> <deny-dir>
+# For a suite that installs safe for real (install.sh into an isolated home) and runs the gate: the programs look for `curl` only in their own PATH, so a stub on the
+# caller's PATH never reaches the auditor. The installed copies get <deny-dir> in front of /usr/bin:/bin (the suite's own copies, after the production PATH was checked):
+# its curl refuses (exit 7) and answers "no advisory" to the one batch question the scanner adapter's host puts, so nothing in the suite reaches the registry or the
+# advisory service and the blocklist decides without either. A suite registered in run-all must pass with no network at all (`unshare -c -n bash <suite>`).
+safe_test_deny_network() {
+  local bin="$1" deny="$2" prog
+  mkdir -p "$deny" || return 1
+  cat > "$deny/curl" <<'CURL'
+#!/usr/bin/bash -p
+for a in "$@"; do
+  case "$a" in *api.osv.dev/v1/querybatch*) printf '{"results":[{}]}'; exit 0 ;; esac
+done
+printf 'curl: (7) no network in this suite\n' >&2
+exit 7
+CURL
+  chmod +x "$deny/curl" || return 1
+  for prog in safe safe-audit safe-run; do
+    sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=${deny}:/usr/bin:/bin#" "$bin/$prog" || return 1
+    grep -q "^SAFE_SYSTEM_PATH=${deny}:" "$bin/$prog" || return 1
+  done
 }
 
 # safe_test_as_dispatcher <dir> <audit stub> [<run stub>]

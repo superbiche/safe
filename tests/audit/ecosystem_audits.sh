@@ -34,6 +34,9 @@ safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 
 MOCKBIN="$TEST_ROOT/mockbin"
 mkdir -p "$MOCKBIN"
+# a copy of the components that looks for its tools (stub curl, stub scanners) in MOCKBIN: the programs read no PATH of the caller's
+. "$ROOT/tests/lib/safe-core.sh"
+SAFE_AUDIT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN")/safe-audit"
 
 # Core scanners: always clean, so every finding in this suite comes from an
 # ecosystem audit and nowhere else.
@@ -453,7 +456,7 @@ case_project_mode_refuses_a_broken_scanner_under_yes() {
       SAFE_DATA_DIR="$CASE_DIR/safe-data" \
       SAFE_AUDIT_SCAN_NO_CACHE=1 \
       NPM_RC=1 NPM_OUT='' \
-      "$ROOT/bin/safe" install --project --yes
+      "${SAFE_AUDIT%/*}/safe" install --project --yes
   ) > "$CASE_DIR/install.out" 2> "$CASE_DIR/install.err"
   rc=$?
   set -e
@@ -480,7 +483,7 @@ case_project_mode_accepts_a_clean_python_project() {
       SAFE_DATA_DIR="$CASE_DIR/safe-data" \
       SAFE_AUDIT_SCAN_NO_CACHE=1 \
       PIP_AUDIT_OUT='[{"name":"requests","version":"2.32.0","vulns":[]}]' \
-      "$ROOT/bin/safe" install --project
+      "${SAFE_AUDIT%/*}/safe" install --project
   ) > "$CASE_DIR/install.out" 2> "$CASE_DIR/install.err"
   rc=$?
   set -e
@@ -692,7 +695,7 @@ STUB
       SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
       SAFE_DATA_DIR="$CASE_DIR/safe-data" \
       SAFE_AUDIT_SCAN_NO_CACHE=1 \
-      "$ROOT/bin/safe" install --project --yes
+      "${SAFE_AUDIT%/*}/safe" install --project --yes
   ) > "$CASE_DIR/install.out" 2> "$CASE_DIR/install.err"
   rc=$?
   set -e
@@ -743,7 +746,7 @@ STUB
       SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
       SAFE_DATA_DIR="$CASE_DIR/safe-data" \
       SAFE_AUDIT_SCAN_NO_CACHE=1 \
-      "$ROOT/bin/safe" install --project --yes
+      "${SAFE_AUDIT%/*}/safe" install --project --yes
   ) > "$CASE_DIR/install.out" 2> "$CASE_DIR/install.err"
   rc=$?
   set -e
@@ -834,7 +837,7 @@ exit 0
 STUB
   chmod +x "$MOCKBIN/cargo" "$MOCKBIN/cargo-audit"
 
-  [[ "$rc_without" -ne 0 ]] || { printf 'a missing scanner silently produced a result\n' >&2; fail "$FUNCNAME"; return; }
+  [[ "$rc_without" -ne 0 ]] || { printf 'a missing scanner silently produced a result:\n%s\n' "$(tail -n 12 "$CASE_DIR/scan.out")" >&2; fail "$FUNCNAME"; return; }
   [[ "$rc_with" -eq 0 ]] || { printf '--allow-missing-tools still refused (exit %s):\n%s\n' "$rc_with" "$(cat "$CASE_DIR/scan-allowed.out")" >&2; fail "$FUNCNAME"; return; }
   assert_jq "$FUNCNAME" '
     (.ecosystem_audits[] | select(.scanner == "cargo-audit")

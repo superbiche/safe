@@ -15,10 +15,19 @@ import { spawn } from "node:child_process";
 
 // The host SIGKILLs the scanner process at 30s; killing safe-audit at 25s
 // keeps the error legible (our stderr, not a silent SIGKILL). The env
-// override exists for the test suite; values are clamped into (0, 25s].
+// override exists for the test suite, and is accepted from 5000 to 25000 milliseconds, which is the range the adapter really runs in (ticket 1682, B1); a value outside
+// gives the default (25 s) and one line on stderr. The floor is one constant: a copy a test owns may lower it, an installed adapter never does.
+const SAFE_DEADLINE_FLOOR_MS = 5000;
+const SAFE_DEADLINE_CEILING_MS = 25_000;
 const SAFE_AUDIT_TIMEOUT_MS = (() => {
-  const raw = Number(process.env.SAFE_SCANNER_TIMEOUT_MS);
-  return Number.isFinite(raw) && raw > 0 ? Math.min(raw, 25_000) : 25_000;
+  const text = process.env.SAFE_SCANNER_TIMEOUT_MS;
+  if (text === undefined || text === "") return SAFE_DEADLINE_CEILING_MS;
+  const raw = /^[0-9]{1,5}$/.test(text) ? Number(text) : NaN;
+  if (!Number.isFinite(raw) || raw < SAFE_DEADLINE_FLOOR_MS || raw > SAFE_DEADLINE_CEILING_MS) {
+    process.stderr.write(`safe: SAFE_SCANNER_TIMEOUT_MS=${text} is outside ${SAFE_DEADLINE_FLOOR_MS}..${SAFE_DEADLINE_CEILING_MS} milliseconds; the default applies\n`);
+    return SAFE_DEADLINE_CEILING_MS;
+  }
+  return raw;
 })();
 
 // The auditor is the one install.sh installed beside the dispatcher: its absolute

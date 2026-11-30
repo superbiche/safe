@@ -79,7 +79,7 @@ SH
 chmod +x "$mockbin/safe-audit"
 # safe-run finds its auditor beside itself and nowhere else (ticket 1682): a copy of safe-run is laid out with the mock auditor beside it, and
 # every fixture below runs that copy.
-LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout")"
+LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$mockbin")"
 install -m 0755 "$mockbin/safe-audit" "$LAYOUT/safe-audit"
 SAFE_RUN="$LAYOUT/safe-run"
 # Shadow any real safe-audit on PATH for every fixture in this file, including
