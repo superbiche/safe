@@ -596,14 +596,13 @@ high-severity alerts, and scores below 70 WARN; the receipt retains the
 validated envelope for review. When Socket IS called, missing CLI, auth,
 rate-limit, timeout, and malformed-result conditions remain infrastructure
 WARNs, not package findings. Every audit appends one line to the verdict log
-(`~/.local/share/safe/audit/audit-log.jsonl`; `SAFE_AUDIT_AUDIT_LOG`
-overrides) recording the socket state, scope/consent outcome and verdict —
+(`<data>/audit/audit-log.jsonl`, `~/.local/share/safe/audit/audit-log.jsonl` with the default roots; no variable moves it) recording the socket state, scope/consent outcome and verdict —
 the measurement behind the scope ruling.
 
 Successful envelopes are cached for the exact ecosystem, package name, and
-resolved version under `~/.cache/safe/socket/` (default TTL: 7 days; configure
+resolved version under `<cache>/socket/` (`~/.cache/safe/socket/` with the default roots; default TTL: 7 days; configure
 `install.socket.cache_ttl_days`). The cache root is configurable via
-`install.socket.cache_dir` (env override: `SAFE_AUDIT_SOCKET_CACHE_DIR`):
+`install.socket.cache_dir` (the only way: `SAFE_AUDIT_SOCKET_CACHE_DIR` is not read):
 point it at a synced path to share Socket's per-package scoring across trusted
 machines, since entries are per-package JSON keyed by purl (no secrets),
 atomically written, and TTL-bounded. Cache entries are private and atomically

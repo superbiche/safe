@@ -513,7 +513,7 @@ recorded, so they never reach an export.
 `safe run private-registry` manages operator trust for owner-controlled
 private registries (trusted origins): `add|remove|list` for the registry
 policy, and `export --sign`, `follow`, `forget-origin` for fleet propagation. Every change
-needs an operator terminal and the canonical trust root. An origin republishes
+needs an operator terminal and the roots record's trust store. An origin republishes
 `private-registries.<host>.json` with each change, and `safe run host-allow
 follow` follows those statements too: a newer statement replaces the origin's
 previous one, so removals propagate. `host-allow add|update` of a private
@@ -531,7 +531,7 @@ safe release follow
 ```
 
 `install.sh` records its absolute source checkout and the selected install
-components in the local `$SAFE_CONFIG_DIR/release-follow.json` file. The file
+components in the local `<config>/release-follow.json` file (`~/.config/safe/release-follow.json` with the default roots). The file
 must be a regular local file; it is not a synced trust artifact. A missing,
 malformed, or non-git checkout refuses with the manual `git pull --ff-only &&
 ./install.sh --all` recovery path. `--checkout <dir>` is an explicit source
@@ -576,7 +576,7 @@ checkout; a canonical run-store lineage anchor is outside this lane's scope.
 
 Each non-dry pass atomically records its UTC time, installed-before version,
 candidate, and verdict in the local
-`$SAFE_CONFIG_DIR/release-follow-status.json`. `safe status` adds one line such
+`<config>/release-follow-status.json`. `safe status` adds one line such
 as `release follow: installed 2h ago`, or `release follow: never run`. A
 refusal or a state older than three days appears as
 `.environment.release_follow.warning` in `safe doctor --json`.

@@ -14,11 +14,6 @@ set -euo pipefail
 safe_test_setup_isolation || exit 1
 unset AUBE_SECURITY_SCANNER
 
-# #87: seeds blocklist fixtures (incl. malformed) in a relocated
-# SAFE_RUN_CONFIG_DIR; bless it as authoritative so the blocklist-readability
-# check judges the redirected fixture rather than the canonical store. The
-# trust-redirect guard itself is covered by tests/run/trust_store_redirect.sh.
-export SAFE_RUN_TRUST_OVERRIDE=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
@@ -1790,9 +1785,9 @@ blocklist_both() { # <names json> → "verdict|evidence" normalised block lists 
   rest=$(jq -c '.[10:]' <<<"$names")
   local bt ev
   bt=$(jq -cn --argjson n "$names" '{packages: [$n[] | {name: ., version: "1.0.0"}]}' \
-    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT_M2" scanner-batch 2>/dev/null) || { printf 'BATCH-EXIT-%s' "$?"; return 0; }
+    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT_M2" scanner-batch 2>/dev/null) || { printf 'BATCH-EXIT-%s' "$?"; return 0; }
   ev=$(jq -cn --argjson a "$half" --argjson b "$rest" '{packages: [$a[] | {name: ., version: "1.0.0"}], blocklist_names: $b}' \
-    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT_M2" scanner-batch --evidence 2>/dev/null) || { printf 'EVIDENCE-EXIT-%s' "$?"; return 0; }
+    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT_M2" scanner-batch --evidence 2>/dev/null) || { printf 'EVIDENCE-EXIT-%s' "$?"; return 0; }
   printf '%s\n' "$(jq -c '[.[] | select((.description // "") | startswith("blocklisted on this host: ")) | {name: .package, reason: (.description | ltrimstr("blocklisted on this host: "))}] | sort_by(.name)' <<<"$bt")"
   printf '%s\n' "$(jq -c '.blocklist | sort_by(.name)' <<<"$ev")"
 }
@@ -1801,48 +1796,44 @@ blocklist_exits() { # <names json> → "batch=<rc>:<empty|out> evidence=<rc>:<em
   local names="$1" half rest out brc=0 erc=0
   half=$(jq -c '.[:10]' <<<"$names"); rest=$(jq -c '.[10:]' <<<"$names")
   out=$(jq -cn --argjson n "$names" '{packages: [$n[] | {name: ., version: "1.0.0"}]}' \
-    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT_M2" scanner-batch 2>/dev/null) || brc=$?
+    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT_M2" scanner-batch 2>/dev/null) || brc=$?
   printf 'batch=%s:%s ' "$brc" "$([[ -z "$out" ]] && echo empty || echo out)"
   out=$(jq -cn --argjson a "$half" --argjson b "$rest" '{packages: [$a[] | {name: ., version: "1.0.0"}], blocklist_names: $b}' \
-    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT_M2" scanner-batch --evidence 2>/dev/null) || erc=$?
+    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT_M2" scanner-batch --evidence 2>/dev/null) || erc=$?
   printf 'evidence=%s:%s' "$erc" "$([[ -z "$out" ]] && echo empty || echo out)"
 }
 
 case_blocklist_read_once_agrees_with_the_per_name_reading() {
   setup_cache_case blocklist-diff
-  local got ok=1 redirect="$CASE_HOME/redirected" expected_order ev_order out
-  mkdir -p "$redirect"
-  # 1. both stores, the redirected one blessed (the suite exports the token): every name agrees, reasons included
-  blocklist_corpus "$RUN_DIR/blocked.json" "$redirect/blocked.json"
-  RUN_DIR="$redirect"
+  local got ok=1 expected_order ev_order out
+  # 1. the one store (the record's; there is no second, "redirected" store to union any more) holds both halves of the corpus: every name agrees, reasons included
+  blocklist_corpus "$CASE_HOME/corpus-a.json" "$CASE_HOME/corpus-b.json"
+  jq -s '{packages: (.[0].packages + .[1].packages)}' "$CASE_HOME/corpus-a.json" "$CASE_HOME/corpus-b.json" > "$RUN_DIR/blocked.json"
   got=$(blocklist_both "$BLOCK_NAMES")
   if [[ "$(sed -n 1p <<<"$got")" == "$(sed -n 2p <<<"$got")" ]] && [[ "$(sed -n 2p <<<"$got" | jq 'length')" -ge 9 ]]; then
-    pass "blocklist: read once, it agrees with the per-name reading on every name of the corpus (both stores, scopes, wildcards, case variants)"
+    pass "blocklist: read once, it agrees with the per-name reading on every name of the corpus (scopes, wildcards, case variants)"
   else
     printf 'verdict:  %s\nevidence: %s\n' "$(sed -n 1p <<<"$got")" "$(sed -n 2p <<<"$got")" >&2
     fail "blocklist: read once, it agrees with the per-name reading on every name of the corpus"
   fi
   # the document keeps the order the per-name reading produced: the names sorted as `sort -u` sorts them
   out=$(jq -cn --argjson n "$BLOCK_NAMES" '{packages: [$n[] | {name: ., version: "1.0.0"}]}' \
-    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" SAFE_RUN_TRUST_OVERRIDE=1 OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT_M2" scanner-batch --evidence 2>/dev/null)
+    | env -i PATH="$MOCK2BIN:/usr/bin:/bin" HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$RUN_DIR" OSV_DB="$OSV_DB" OSV_LOG="$OSV_LOG" bash "$SAFE_AUDIT_M2" scanner-batch --evidence 2>/dev/null)
   ev_order=$(jq -r '.blocklist[].name' <<<"$out")
   expected_order=$(printf '%s\n' "$ev_order" | LC_ALL=C sort -u)
   [[ "$ev_order" == "$expected_order" ]] || { printf 'order: %s\n' "$ev_order" >&2; ok=0; }
-  # 2. an unreadable store, whichever of the two (and an entry that is not an object): the batch (the verdict mode) and the evidence mode are each
-  # run, each on its own, and each ends as it did, exit 4 with nothing on stdout
+  # 2. an unreadable store (and an entry that is not an object): the batch (the verdict mode) and the evidence mode are each run, each on its own, and each ends as it did, exit 4 with nothing on stdout
   local variant want
-  for variant in redirected canonical null-entry; do
-    blocklist_corpus "$CASE_HOME/.config/safe/run/blocked.json" "$redirect/blocked.json"
+  for variant in unreadable null-entry; do
     case "$variant" in
-      redirected) printf 'not-json{' > "$redirect/blocked.json" ;;
-      canonical) printf 'not-json{' > "$CASE_HOME/.config/safe/run/blocked.json" ;;
-      null-entry) printf '{"packages": {"evil": null}}' > "$redirect/blocked.json" ;;
+      unreadable) printf 'not-json{' > "$RUN_DIR/blocked.json" ;;
+      null-entry) printf '{"packages": {"evil": null}}' > "$RUN_DIR/blocked.json" ;;
     esac
     got=$(blocklist_exits "$BLOCK_NAMES")
     want="batch=4:empty evidence=4:empty"
     [[ "$got" == "$want" ]] || { printf '%s store: got "%s", want "%s"\n' "$variant" "$got" "$want" >&2; ok=0; }
   done
-  if (( ok )); then pass "blocklist: an unreadable store ends the evidence mode as it ends the batch (exit 4, no document), and the order of the hits is the per-name reading's"; else fail "blocklist: an unreadable store ends the evidence mode as it ends the batch, and the order of the hits is the per-name reading's"; fi
+  if (( ok )); then pass "blocklist: an unreadable store ends the evidence mode as it ends the batch (exit 4, no document), and the order of the hits is the per-name reading's"; else fail "blocklist: an unreadable store, or the order of the hits, differs between the two readings"; fi
 }
 
 # --- ticket 1671, round 1 of the review ------------------------------------------------------------------------------------------------

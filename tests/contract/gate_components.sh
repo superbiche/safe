@@ -365,6 +365,7 @@ GATED_PATH="$TEST_ROOT/shadow:$BASE_PATH" refused_and_unplanted "a safe, a safe-
 NOAUD="$TEST_ROOT/noaud"
 mkdir -p "$NOAUD"
 for f in safe safe-gate-lib.sh safe-core; do cp "$BIN/$f" "$NOAUD/$f"; done
+cp "$BIN/safe-roots" "$NOAUD/safe-roots"; sed -i "s#^bin=.*#bin=$NOAUD#" "$NOAUD/safe-roots"   # the record of a layout with no auditor beside it
 : > "$MARK/ran"; : > "$TEST_ROOT/delegated"
 rc=0
 ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$TEST_ROOT/shadow:$BASE_PATH" LANG=C TMPDIR="$TEST_ROOT" SAFE_AUDIT_BIN="$TEST_ROOT/shadow/safe-audit" SAFE_AUDIT_PATH="$TEST_ROOT/shadow/safe-audit" SAFE_GATE_AUDIT_BIN="$TEST_ROOT/shadow/safe-audit" \
@@ -449,7 +450,7 @@ for how in "variable:SAFE_AGENT_CONTRACT=$TEST_ROOT/plantedconf/agent-contract.j
   if [[ "$rc" == 0 ]] && [[ "$(jq -S . < "$TEST_ROOT/out")" == "$want" ]] && ! grep -q 'PLANTED CONTRACT' "$TEST_ROOT/out"; then pass "safe explain prints the installed contract, not one named by a ${how%%:*}"; else fail "safe explain with a planted contract by ${how%%:*}: exit $rc; $(head -c 200 "$TEST_ROOT/out")"; fi
 done
 # with no contract beside the dispatcher, a contract in the configuration root or named by a variable is not taken for it
-NOCON="$TEST_ROOT/nocontract"; mkdir -p "$NOCON"; cp "$BIN/safe" "$BIN/safe-gate-lib.sh" "$NOCON/"
+NOCON="$TEST_ROOT/nocontract"; mkdir -p "$NOCON"; cp "$BIN/safe" "$BIN/safe-gate-lib.sh" "$NOCON/"; cp "$BIN/safe-roots" "$NOCON/safe-roots"; sed -i "s#^bin=.*#bin=$NOCON#" "$NOCON/safe-roots"
 rc=0; ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$BASE_PATH" SAFE_CONFIG_DIR="$TEST_ROOT/plantedconf" SAFE_AGENT_CONTRACT="$TEST_ROOT/plantedconf/agent-contract.json" "$NOCON/safe" explain >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
 if (( rc != 0 )) && grep -q 'agent contract not found' "$TEST_ROOT/err" && ! grep -q 'PLANTED' "$TEST_ROOT/out"; then pass "no contract beside the dispatcher: one in the configuration root or named by a variable is not taken for it (safe explain says it is missing)"; else fail "no contract beside the dispatcher: exit $rc; $(head -c 200 "$TEST_ROOT/out")"; fi
 [[ -f "$BIN/safe-agent-contract.json" && ! -e "$INST/.config/safe/agent-contract.json" && ! -e "$INST/.config/safe/scanner.mjs" ]] && pass "install: the contract and the adapter are beside the dispatcher and none is left under the configuration root" || fail "install: layout of the contract and the adapter"

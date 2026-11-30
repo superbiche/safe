@@ -47,7 +47,7 @@ later installs.
 
 ## Publication: `tool-vulns/1`
 
-Written to `~/Sync/state/tool-vulns/<host>.json` (Vigie's `Sync/state` producer
+Written to `~/Sync/state/tool-vulns/<host>.json` (`~` is the home of the roots record, never `HOME`; Vigie's `Sync/state` producer
 contract): a temporary `.<host>.*` file renamed into place. Every key is always
 present. `null` means unknown, never zero or clean.
 

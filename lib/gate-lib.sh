@@ -16,6 +16,17 @@
 # Sourced by bin/safe. It defines functions only — sourcing must never exit or
 # mutate the caller's shell state. Entry point: safe_gate_main <tool> <args...>.
 
+# The roots (ticket 1682, B2) are the dispatcher's: it reads the record beside itself and this library uses what it read (SAFE_ROOT_*, assigned there, never read from the environment).
+# BRANCH-ONLY TRANSITION (deleted at the cut-over commit with safe_roots_transition): a suite that sources this library with no dispatcher in front of it names the roots by the old selectors.
+safe_gate_roots_ensure() {
+  if [[ -z "${SAFE_ROOT_RUN_CONFIG+x}" && ( -n "${SAFE_RUN_CONFIG_DIR:-}" || -n "${SAFE_CONFIG_DIR:-}" ) ]]; then
+    SAFE_ROOT_RUN_CONFIG="${SAFE_RUN_CONFIG_DIR:-${SAFE_CONFIG_DIR}/run}"
+    SAFE_ROOT_RUN_DATA="${SAFE_RUN_DATA_DIR:-${SAFE_DATA_DIR:-/nonexistent}/run}"
+    SAFE_ROOT_DATA="${SAFE_DATA_DIR:-/nonexistent}"
+    SAFE_ROOT_HOME="${HOME:-/nonexistent}"
+  fi
+}
+
 # Socket budget handed to the audit child (SAFE_AUDIT_SOCKET_TIMEOUT). The
 # audit's own default is 30s — tuned for direct operator runs; under the gate
 # a hanging Socket backend should cost less wall-clock, and the leash
@@ -1959,7 +1970,7 @@ safe_gate_audit_op() {
 # field format (ts | runner | pkg | tier | context | decision | extra).
 safe_gate_audit_log() {
   local ecosystem="$1" package="$2" decision="$3" extra="${4:-}"
-  local data_dir="${SAFE_RUN_DATA_DIR:-${SAFE_DATA_DIR:-$HOME/.local/share/safe}/run}"
+  safe_gate_roots_ensure; local data_dir="${SAFE_ROOT_RUN_DATA}"
   local context="non-tty"
   safe_gate_operator_terminal && context="interactive"
   mkdir -p "${data_dir}" 2>/dev/null || return 0
@@ -1972,53 +1983,10 @@ safe_gate_audit_log() {
 # Offline / allow fallbacks
 # ---------------------------------------------------------------------------
 
-safe_gate_run_config_dir() {
-  printf '%s' "${SAFE_RUN_CONFIG_DIR:-${SAFE_CONFIG_DIR:-$HOME/.config/safe}/run}"
-}
-
-# Trust anchor for the install wrapper (#87). The read-side twin of
-# bin/safe-run's trust_redirected_guard: a trust GRANT (host-allow host-exec
-# override, scripts-allow lifecycle scripts) is honored only from the canonical
-# $HOME-anchored store, or from a redirected root the operator blessed with
-# SAFE_RUN_TRUST_OVERRIDE. Fail-safe: an unblessed redirect declines the grant
-# (install proceeds sandboxed / script-less) with a stderr tripwire — the audit
-# log follows the same redirectable root, so stderr is the load-bearing signal.
-# Deliberately duplicated: safe-run and the gate share no sourced root.
-safe_gate_canonical_run_config_dir() {
-  printf '%s' "$HOME/.config/safe/run"
-}
-
-# Normalize without requiring existence (defeats ../ + symlink evasion).
-safe_gate_norm_path() { realpath -m -- "$1" 2>/dev/null || printf '%s' "$1"; }
-
-safe_gate_trust_store_canonical() {
-  [[ "$(safe_gate_norm_path "$(safe_gate_run_config_dir)")" \
-     == "$(safe_gate_norm_path "$(safe_gate_canonical_run_config_dir)")" ]]
-}
-
-# Authoritative path for a trust file: the LITERAL canonical path (immune to a
-# symlink flip on the config root between check and use, F3) unless a redirected
-# root is token-blessed (then the raw redirected path).
-safe_gate_trust_store_file() {
-  local base="$1"
-  if [[ "${SAFE_RUN_TRUST_OVERRIDE:-0}" == "1" ]] && ! safe_gate_trust_store_canonical; then
-    printf '%s/%s' "$(safe_gate_run_config_dir)" "$base"
-  else
-    printf '%s/%s' "$(safe_gate_canonical_run_config_dir)" "$base"
-  fi
-}
-
-# 0 = honor the grant (canonical, or redirected+blessed); 1 = decline it.
-safe_gate_trust_redirected_ok() {
-  local ctx="$1"
-  safe_gate_trust_store_canonical && return 0
-  if [[ "${SAFE_RUN_TRUST_OVERRIDE:-0}" == "1" ]]; then
-    safe_gate_err "safe: trust store at non-canonical root honored via SAFE_RUN_TRUST_OVERRIDE (${ctx})"
-    return 0
-  fi
-  safe_gate_err "safe: trust store at non-canonical root ignored for ${ctx} grant (set SAFE_RUN_TRUST_OVERRIDE=1 to honor)"
-  return 1
-}
+# One root, one store (ticket 1682, B2): the run directory under the configuration root of the record the dispatcher read. There is no second, canonical store to compare a redirected one with and
+# nothing to bless: a variable that names another directory is not read, and what is granted in that directory is not honoured.
+safe_gate_run_config_dir() { safe_gate_roots_ensure; printf '%s' "${SAFE_ROOT_RUN_CONFIG}"; }
+safe_gate_trust_store_file() { safe_gate_roots_ensure; printf '%s/%s' "${SAFE_ROOT_RUN_CONFIG}" "$1"; }
 
 safe_gate_split_spec() {
   local spec="$1"
@@ -2119,7 +2087,6 @@ safe_gate_host_allow_matches() {
   local host_allow_file name version entry_version entry_ecosystem
 
   command -v jq >/dev/null 2>&1 || return 1
-  safe_gate_trust_redirected_ok "host-allow" || return 1
 
   host_allow_file="$(safe_gate_trust_store_file host-allow.json)"
   [[ -r "${host_allow_file}" ]] || return 1
@@ -2236,9 +2203,6 @@ safe_gate_npm_global_true() {
 # policy: state the manual fallback instead of silently skipping scripts.
 safe_gate_npm_scripts_env() {
   local package matched="" name version granted
-  # #87: a redirected config root cannot authorize lifecycle scripts unless the
-  # operator blessed it; otherwise scripts stay skipped (fail-safe), one warn.
-  safe_gate_trust_redirected_ok "scripts-allow" || return 0
   for package in "$@"; do
     IFS=$'\t' read -r name version <<< "$(safe_gate_split_spec "${package}")"
     granted="$(safe_gate_scripts_allow_version "${name}")" || continue
@@ -2383,7 +2347,7 @@ safe_gate_scan_project() {
   # document), so gating on the exit code let every finding through. The copy
   # is private because the published result is one file per machine per day.
   local result_file=""
-  local fallback_dir="${SAFE_DATA_DIR:-${HOME}/.local/share/safe}/gate"
+  safe_gate_roots_ensure; local fallback_dir="${SAFE_ROOT_DATA}/gate"
   result_file="$(mktemp "${TMPDIR:-/tmp}/safe-gate-scan.XXXXXX" 2>/dev/null)" || result_file=""
   if [[ -z "${result_file}" ]]; then
     # Fall back to safe's own state directory before giving up: a full or
@@ -3799,7 +3763,7 @@ safe_gate_project_lane_conclude() {
 # (core version check, resolution, both questions, verification) is under ONE deadline (safe_gate_project_lane_pin_bounded).
 safe_gate_project_lane_pin_core() {
   local core="${SAFE_DIR:-}/safe-core"
-  [[ -n "${SAFE_DIR:-}" && -x "${core}" && "${HOME:-}" == /* ]] || return 1
+  safe_gate_roots_ensure; [[ -n "${SAFE_DIR:-}" && -x "${core}" && "${SAFE_ROOT_HOME:-}" == /* ]] || return 1
   [[ "$("${core}" --version 2>/dev/null)" == "${SAFE_VERSION:-unset}" ]] || return 1
   printf '%s' "${core}"
 }
@@ -4941,20 +4905,11 @@ safe_gate_project_lane_socket_roots_doc() {
 # (never from a location the caller names), and decides again with them. A reader that fails gives NO acceptance: the class
 # stays outstanding, never cleared.
 #
-# The environment of a call into the operator's stores: the store root is the one safe_gate_trust_store_file gives, with
-# the redirect token only when that function honours it.
-safe_gate_project_lane_store_env() { # prints NUL-free "VAR=value" words, one per line
-  printf 'SAFE_RUN_CONFIG_DIR=%s\n' "$(safe_gate_project_lane_operator_root)"
-  printf 'SAFE_RUN_TRUST_OVERRIDE=0\n'
-}
-
 # One bounded call of an operator-store door. $1 audit, $2 door, $3 request file, $4 output file, $5 deadline.
 safe_gate_project_lane_store_call() {
-  local audit="$1" door="$2" request="$3" out="$4" deadline="$5" rc=0 word
-  local -a envs=()
+  local audit="$1" door="$2" request="$3" out="$4" deadline="$5" rc=0
   command -v timeout >/dev/null 2>&1 || return 126
-  while IFS= read -r word; do [[ -z "${word}" ]] || envs+=("${word}"); done < <(safe_gate_project_lane_store_env)
-  env "${envs[@]}" timeout --kill-after=2s "${deadline}" "${audit}" "${door}" <"${request}" >"${out}" 2>/dev/null || rc=$?
+  timeout --kill-after=2s "${deadline}" "${audit}" "${door}" <"${request}" >"${out}" 2>/dev/null || rc=$?
   return "${rc}"
 }
 
@@ -4999,14 +4954,12 @@ safe_gate_project_lane_judge() {
 # call is bounded by the gate's leash. $1 audit, $2 core, $3 scratch, $4 name@version, $5 file for the audit's stderr.
 # Returns the audit's status.
 safe_gate_project_lane_audit_identity() {
-  local audit="$1" core="$2" scratch="$3" spec="$4" errfile="$5" rc=0 word call_dir socket_budget fresh_budget leash
-  local -a envs=()
+  local audit="$1" core="$2" scratch="$3" spec="$4" errfile="$5" rc=0 call_dir socket_budget fresh_budget leash
   command -v timeout >/dev/null 2>&1 || return 126
   call_dir="$(mktemp -d "${scratch}/audit-call.XXXXXX" 2>/dev/null)" || return 125
-  while IFS= read -r word; do [[ -z "${word}" ]] || envs+=("${word}"); done < <(safe_gate_project_lane_store_env)
   socket_budget="$(safe_gate_socket_budget)"; fresh_budget="$(safe_gate_socket_fresh_scan_budget)"
   leash="$(safe_gate_audit_leash_seconds "${socket_budget}" "${fresh_budget}")"
-  env -u SAFE_AUDIT_SOCKET_CONSENT -u SAFE_AUDIT_RESULT_OUT -u SAFE_AUDIT_ARTIFACT_LOCKFILE "${envs[@]}" TMPDIR="${call_dir}" \
+  env -u SAFE_AUDIT_SOCKET_CONSENT -u SAFE_AUDIT_RESULT_OUT -u SAFE_AUDIT_ARTIFACT_LOCKFILE TMPDIR="${call_dir}" \
     SAFE_AUDIT_SOCKET_TIMEOUT="${socket_budget}" SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT="${fresh_budget}" \
     timeout --kill-after=2s "${leash}" "${audit}" package-audit "${spec}" --ecosystem npm --gate install --op install \
     </dev/null >/dev/null 2>"${errfile}" || rc=$?
@@ -5142,27 +5095,23 @@ safe_gate_project_lane_late_evidence() {
 # no terminal on stdin) is never prompted: safe_gate_operator_terminal decides. A read from the terminal that FAILS authorises
 # nothing: it ends the command 102 before anything is written.
 
-# The operator's established store root: the canonical one under the home, never a redirect the environment names (the lane's
-# own switch and today's gate are tickets 1682's). The test harness reaches it through HOME, the way a user does.
-safe_gate_project_lane_operator_root() {
-  safe_gate_canonical_run_config_dir
-}
+# The operator's store root: the run directory of the roots record (one root; nothing a caller names).
+safe_gate_project_lane_operator_root() { safe_gate_run_config_dir; }
 
 # Run one of today's operator-side writers with the lane's own components and the operator's store root: the auditor and
 # `safe-run` beside the dispatcher (the auditor inside `safe-run` included), never what the caller's environment or PATH names.
 # $1 audit, then the command and its arguments.
 safe_gate_project_lane_as_operator() {
-  local audit="$1" word runner
+  local audit="$1" runner
   shift
   runner="$(dirname -- "${audit}")/safe-run"
   (
-    while IFS= read -r word; do [[ -z "${word}" ]] || export "${word}"; done < <(safe_gate_project_lane_store_env)
     # the writers run with the auditor and the runner given here (in the lane, the siblings of the dispatcher: the same files the resolvers
     # would name); their children find their own siblings from their own resolved location, and nothing of the environment names any of
     # them. The runner never initialises a missing store from a seed directory the caller names.
     safe_gate_resolve_audit_bin() { printf '%s\n' "${audit}"; }
     safe_gate_resolve_run_bin() { printf '%s\n' "${runner}"; }
-    unset SAFE_AUDIT_SOCKET_CONSENT SAFE_RUN_SEED_DIR
+    unset SAFE_AUDIT_SOCKET_CONSENT
     "$@"
   )
 }
@@ -6124,7 +6073,7 @@ safe_gate_project_lane_cleanup() {
 # $1 verb, $2 an admission document (its names).
 safe_gate_project_lane_private_names() {
   local verb="$1" names_doc="$2" d any_store=0 matches="" name
-  for d in "${HOME}/.config/safe/run" "$(safe_gate_run_config_dir)"; do
+  for d in "$(safe_gate_run_config_dir)"; do
     [[ -s "${d}/private-registries.json" || -s "${d}/private-follow-state.json" ]] && any_store=1
   done
   (( any_store )) || return 0
@@ -6462,7 +6411,8 @@ safe_gate_project_lane_releases_missing() {
 safe_gate_project_lane_run() {
   local subcommand="${SAFE_GATE_SUBCMD}" verb="" lane_sub="" arg="" value="" first=1 dry_run=0
   local project_dir="" scratch="" snap="" proj="" frozen="" rc=0 safe_core="" safe_core_version="" lock_only=0 lane_audit=""
-  local state_dir="" config_json="" frozen_json="" differing="" data_root="${SAFE_DATA_DIR:-${HOME}/.local/share/safe}"
+  safe_gate_roots_ensure
+  local state_dir="" config_json="" frozen_json="" differing="" data_root="${SAFE_ROOT_DATA}"
   local -a specs=() carry=() proj_args=() probe_args=() frozen_args=() orig_args=("$@")
   local -a compat_reasons=() compat_cause_files=()
   local npmrc_unadmitted=0
@@ -6545,13 +6495,13 @@ safe_gate_project_lane_run() {
   local tmp_root
   tmp_root="$(realpath -m -- "${TMPDIR:-/tmp}" 2>/dev/null)" || tmp_root=""
   if [[ "${data_root}" != /* || "${tmp_root}" != /* ]]; then
-    safe_gate_project_lane_refuse 100 "${verb}" "safe's data or temporary directory cannot be made absolute" "set SAFE_DATA_DIR and TMPDIR to absolute paths and retry"
+    safe_gate_project_lane_refuse 100 "${verb}" "safe's data or temporary directory cannot be made absolute" "give TMPDIR an absolute path (the data root is the roots record's: re-run install.sh with an absolute --data-dir if it is not) and retry"
     return $?
   fi
   local lane_dir="${data_root}/project-lane"
   if safe_gate_lane_inside "${data_root}" "${project_dir}" || safe_gate_lane_inside "${tmp_root}" "${project_dir}" \
       || safe_gate_lane_project_inside "${project_dir}" "${lane_dir}" || safe_gate_lane_project_inside "${project_dir}" "${tmp_root}/safe-gate-project-lane."; then
-    safe_gate_project_lane_refuse 100 "${verb}" "safe's data directory or the temporary directory overlaps the project, where the lane writes nothing before publication" "point SAFE_DATA_DIR and TMPDIR outside the project and retry"
+    safe_gate_project_lane_refuse 100 "${verb}" "safe's data directory or the temporary directory overlaps the project, where the lane writes nothing before publication" "run it from a project that is not inside the data root of the roots record, and set TMPDIR outside the project, then retry"
     return $?
   fi
   # Configuration-file selectors and destination options in the caller's arguments would
@@ -10659,7 +10609,7 @@ safe_gate_private_project() {
   local kind="$1" ecosystem="$2" label="$3"
   shift 3
   local result_out="" rc=0 package extra d any_store=0
-  for d in "$HOME/.config/safe/run" "$(safe_gate_run_config_dir)"; do
+  for d in "$(safe_gate_run_config_dir)"; do
     [[ -s "${d}/private-registries.json" || -s "${d}/private-follow-state.json" ]] && any_store=1
   done
   (( any_store )) || return 0

@@ -7,6 +7,9 @@ import (
 	"github.com/superbiche/safe/internal/roots"
 )
 
+// loadRoots reads the record beside this program; a test replaces it (the test binary has no record beside it).
+var loadRoots = roots.ForExecutable
+
 // rootsCommand prints the roots record beside this program, one key=value per line, then source=: what the
 // bash programs' reader answers for the same directory (tests/contract/roots_record.sh holds the two to it),
 // and what `safe doctor` reports. A record that cannot be used is exit 100 and one line.
@@ -15,7 +18,7 @@ func rootsCommand(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: safe-core roots")
 		return 2
 	}
-	r, err := roots.ForExecutable()
+	r, err := loadRoots()
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 100

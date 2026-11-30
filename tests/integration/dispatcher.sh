@@ -150,6 +150,7 @@ nolib="$tmp/no-gate-lib"
 mkdir -p "$nolib/bin"
 cp "$SAFE" "$nolib/bin/safe"
 cp "$shim/safe-run" "$nolib/bin/safe-run"
+safe_test_write_roots "$nolib/bin" "$nolib/roots" || fail "record for the layout with no gate library"   # the record is not the gate library: help and sandbox dispatch still need it
 SAFE_CONFIG_DIR="$nolib/config" "$nolib/bin/safe" install --help >/dev/null || fail "install help requires gate-lib"
 [[ "$(SAFE_CONFIG_DIR="$nolib/config" "$nolib/bin/safe" install --sandbox cowsay@1.6.0)" == $'safe-run\tinstall\tcowsay@1.6.0' ]] || fail "sandbox dispatch requires gate-lib"
 pass "help and sandbox dispatch work without host gate library"
@@ -164,35 +165,8 @@ trust_install_output="$(PATH="$shim:$PATH" SAFE_CONFIG_DIR="$trust_config" \
 grep -Fq $'npm\tinstall\t-g\tcowsay@1.6.0' <<<"$trust_install_output" || fail "safe install --trust-host did not install package"
 jq -e '.packages.cowsay.version == "1.6.0" and .packages.cowsay.ecosystem == "npm"' "$trust_config/run/host-allow.json" >/dev/null || fail "safe install --trust-host did not add exact host-allow entry"
 
-# #87 F4: the same --trust-host write, but with the trust store redirected AND
-# the override token OFF, must hard-refuse (exit 100) before writing anything —
-# a gated agent cannot forge a host-allow entry through a relocated config root.
-notoken_config="$tmp/notoken-trust-config"
-set +e
-notoken_out="$(PATH="$shim:$PATH" SAFE_CONFIG_DIR="$notoken_config" SAFE_RUN_TRUST_OVERRIDE=0 \
-  "$shim/safe" install --yes --trust-host -g cowsay@1.6.0 2>&1)"
-notoken_rc=$?
-set -e
-[[ "$notoken_rc" -eq 100 ]] || fail "safe install --trust-host on an unblessed redirected store must exit 100 (got $notoken_rc)"
-grep -Fq 'trust store redirected' <<<"$notoken_out" || fail "--trust-host refusal must be the trust-redirect message, not an incidental exit 100"
-[[ ! -f "$notoken_config/run/host-allow.json" ]] || fail "refused --trust-host must not write the redirected host-allow store"
-pass "safe install --trust-host refuses an unblessed redirected write (exit 100, nothing written)"
-
-# #87 F1: the redirect twin — SAFE_RUN_CONFIG_DIR is the other documented run
-# root, and the dispatcher must honor the same SAFE_RUN_CONFIG_DIR > SAFE_CONFIG_DIR
-# precedence as safe-run/safe-audit/gate-lib. Before the F1 fix bin/safe ignored
-# this variable, so an unblessed SAFE_RUN_CONFIG_DIR redirect wrote the canonical
-# store instead of refusing.
-runredir_config="$tmp/notoken-run-config"
-set +e
-runredir_out="$(PATH="$shim:$PATH" SAFE_RUN_CONFIG_DIR="$runredir_config" SAFE_RUN_TRUST_OVERRIDE=0 \
-  "$shim/safe" install --yes --trust-host -g cowsay@1.6.0 2>&1)"
-runredir_rc=$?
-set -e
-[[ "$runredir_rc" -eq 100 ]] || fail "safe install --trust-host on an unblessed SAFE_RUN_CONFIG_DIR redirect must exit 100 (got $runredir_rc)"
-grep -Fq 'trust store redirected' <<<"$runredir_out" || fail "SAFE_RUN_CONFIG_DIR redirect refusal must be the trust-redirect message"
-[[ ! -f "$runredir_config/host-allow.json" ]] || fail "refused --trust-host must not write the SAFE_RUN_CONFIG_DIR store"
-pass "safe install --trust-host honors the SAFE_RUN_CONFIG_DIR redirect too (F1 precedence)"
+# (the #87 F4 / F1 cases, an unblessed redirected store refusing --trust-host with exit 100, held the redirect machinery; with one root there is no such store: the variables are ignored,
+# held by tests/run/trust_store_one_root.sh)
 
 refusal_case() {
   local label="$1" expected_rc="$2" stub_status="$3" fragment="$4"
@@ -458,7 +432,9 @@ vendor_home="$tmp/vendor-home"
 vendor_bin="$tmp/vendor-tool"
 printf 'old\n' > "$vendor_bin"
 chmod +x "$vendor_bin"
-HOME="$vendor_home" "$ROOT/bin/safe" vendor update \
+# the vendor log lives under the data root of the record beside the dispatcher: a layout of its own, never HOME
+vendor_layout="$(safe_test_layout "$ROOT" "$tmp/vendor-layout" --roots-under "$tmp/vendor-roots")" || fail "vendor layout"
+env -u SAFE_DATA_DIR "$vendor_layout/safe" vendor update \
   --name fixture \
   --path "$vendor_bin" \
   --reason "test update" \
@@ -471,11 +447,11 @@ jq -e '
   and .exit_code == 0
   and .before.sha256 != .after.sha256
   and (.command | length) > 0
-' "$vendor_home/.local/share/safe/vendor/audit.log" >/dev/null || fail "safe vendor update did not write audit record"
+' "$(safe_test_root "$vendor_layout" data)/vendor/audit.log" >/dev/null || fail "safe vendor update did not write audit record"
 pass "safe vendor update records before/after hashes"
 
 set +e
-HOME="$tmp/vendor-fail-home" "$ROOT/bin/safe" vendor update \
+env -u SAFE_DATA_DIR "$vendor_layout/safe" vendor update \
   --name fixture \
   --path "$vendor_bin" \
   --reason "test failed update" \
@@ -483,7 +459,7 @@ HOME="$tmp/vendor-fail-home" "$ROOT/bin/safe" vendor update \
 vendor_rc=$?
 set -e
 [[ "$vendor_rc" -eq 7 ]] || fail "safe vendor update did not preserve command exit"
-jq -e '.exit_code == 7' "$tmp/vendor-fail-home/.local/share/safe/vendor/audit.log" >/dev/null || fail "safe vendor update did not log failed command"
+jq -s -e '.[-1].exit_code == 7' "$(safe_test_root "$vendor_layout" data)/vendor/audit.log" >/dev/null || fail "safe vendor update did not log failed command"
 pass "safe vendor update logs failed command"
 
 cap_tmp="$(mktemp -d)"
@@ -563,6 +539,7 @@ doctor_fail_dir="$doctor_tmp/fail-capabilities"
 mkdir -p "$doctor_fail_dir"
 cp "$SAFE" "$doctor_fail_dir/safe"
 chmod +x "$doctor_fail_dir/safe"
+safe_test_write_roots "$doctor_fail_dir" "$doctor_tmp/fail-roots" || fail "record for the failing-capabilities layout"
 cat > "$doctor_fail_dir/safe-run" <<'SH'
 #!/usr/bin/env bash
 case "${1:-}" in

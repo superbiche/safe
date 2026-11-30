@@ -1003,6 +1003,7 @@ fi
 # 23. vparse orders SemVer prerelease identifiers per spec (unit-level)
 # ---------------------------------------------------------------------------
 sed '$d' "$SAFE_AUDIT" > "$TEST_ROOT/audit-lib.sh"
+safe_test_write_roots "$TEST_ROOT" "$TEST_ROOT.roots" || exit 1   # the copy of the program text has a record beside it, as a program has
 if (
   SAFE_AUDIT_NO_INIT=1
   # shellcheck source=/dev/null

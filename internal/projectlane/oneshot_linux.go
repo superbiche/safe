@@ -53,8 +53,10 @@ type oneShotDocument struct {
 	Projects      []OneShotEntry `json:"projects"`
 }
 
-// OneShotStore is the store below one home directory (the anchor every operator store hangs from).
-type OneShotStore struct{ Home string }
+// OneShotStore is the store below one home directory (the anchor every operator store hangs from). Config is the configuration root of the roots record
+// (ticket 1682, B2): <Config>/run is the store. Empty means the default, <Home>/.config/safe. A root under Home is walked from Home with no link followed, as the
+// default always was; a root elsewhere (a relocated layout) is opened by its path and its own ownership and mode are checked.
+type OneShotStore struct{ Home, Config string }
 
 // OneShotPlan is a directory as the operator is shown it: what a commit will verify again.
 type OneShotPlan struct {
@@ -119,15 +121,27 @@ func (s OneShotStore) openRun(create bool) (*dirHandle, error) {
 	if !strings.HasPrefix(s.Home, "/") {
 		return nil, errors.New("the home directory is not absolute")
 	}
-	current, err := openDirPath(s.Home)
+	base, what := s.Home, "the home directory"
+	names := []string{".config", "safe", "run"}
+	if cfg := strings.TrimRight(s.Config, "/"); cfg != "" {
+		if !strings.HasPrefix(cfg, "/") {
+			return nil, errors.New("the configuration root is not absolute")
+		}
+		if home := strings.TrimRight(s.Home, "/"); home != "" && strings.HasPrefix(cfg, home+"/") {
+			names = append(strings.Split(strings.TrimPrefix(cfg, home+"/"), "/"), "run")
+		} else {
+			base, what, names = cfg, "the configuration root", []string{"run"}
+		}
+	}
+	current, err := openDirPath(base)
 	if err != nil {
 		return nil, err
 	}
-	if err := oneShotCheckDir(current, "the home directory"); err != nil {
+	if err := oneShotCheckDir(current, what); err != nil {
 		current.Close()
 		return nil, err
 	}
-	for _, name := range []string{".config", "safe", "run"} {
+	for _, name := range names {
 		next, err := current.openDirNoFollow(name)
 		if err != nil && create && errors.Is(err, os.ErrNotExist) {
 			if merr := current.mkdir(name, 0o700); merr != nil && !errors.Is(merr, os.ErrExist) {

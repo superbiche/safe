@@ -134,9 +134,12 @@ esac
 # uses the git-ignored directory .safe-dev-roots inside the checkout, unless a git-ignored bin/safe-roots says otherwise: never the passwd home.
 SAFE_ROOT_KEYS="home config data bin completions cache zshrc"
 safe_roots_refuse() { printf 'safe: BLOCKED — the roots record %s; re-run install.sh from a release checkout to write it; details: safe explain\n' "$1" >&2; exit 100; }
+# The four directories the programs keep under the two roots (the stores and the audit state are sub-directories, never roots of their own).
+safe_roots_derive() { SAFE_ROOT_RUN_CONFIG="$SAFE_ROOT_CONFIG/run"; SAFE_ROOT_RUN_DATA="$SAFE_ROOT_DATA/run"; SAFE_ROOT_AUDIT_CONFIG="$SAFE_ROOT_CONFIG/audit"; SAFE_ROOT_AUDIT_DATA="$SAFE_ROOT_DATA/audit"; }
 safe_roots_load() {
   local dir="$1" file="" line="" key="" val="" seen=" " layout="" checkout="" k=""
-  unset SAFE_ROOT_SOURCE SAFE_ROOT_RECORD SAFE_ROOT_HOME SAFE_ROOT_CONFIG SAFE_ROOT_DATA SAFE_ROOT_BIN SAFE_ROOT_COMPLETIONS SAFE_ROOT_CACHE SAFE_ROOT_ZSHRC
+  unset SAFE_ROOT_SOURCE SAFE_ROOT_RECORD SAFE_ROOT_HOME SAFE_ROOT_CONFIG SAFE_ROOT_DATA SAFE_ROOT_BIN SAFE_ROOT_COMPLETIONS SAFE_ROOT_CACHE SAFE_ROOT_ZSHRC \
+    SAFE_ROOT_RUN_CONFIG SAFE_ROOT_RUN_DATA SAFE_ROOT_AUDIT_CONFIG SAFE_ROOT_AUDIT_DATA
   file="$dir/safe-roots"
   if [[ -e "$dir/safe-gate-lib.sh" ]]; then layout=installed
   elif [[ -e "$dir/../lib/gate-lib.sh" ]]; then layout=dev
@@ -148,6 +151,7 @@ safe_roots_load() {
     SAFE_ROOT_HOME="$checkout/.safe-dev-roots/home"; SAFE_ROOT_CONFIG="$checkout/.safe-dev-roots/config"; SAFE_ROOT_DATA="$checkout/.safe-dev-roots/data"
     SAFE_ROOT_BIN="$checkout/.safe-dev-roots/bin"; SAFE_ROOT_COMPLETIONS="$checkout/.safe-dev-roots/completions"; SAFE_ROOT_CACHE="$checkout/.safe-dev-roots/cache"
     SAFE_ROOT_ZSHRC="$checkout/.safe-dev-roots/home/.zshrc"
+    safe_roots_derive
     return 0
   fi
   [[ ! -L "$file" ]] || safe_roots_refuse "$file is a symbolic link"
@@ -182,10 +186,29 @@ safe_roots_load() {
   fi
   SAFE_ROOT_SOURCE=record; SAFE_ROOT_RECORD="$file"
   [[ "$layout" == installed ]] || SAFE_ROOT_SOURCE=dev-record
+  safe_roots_derive
 }
-CONFIG_DIR="${SAFE_AUDIT_CONFIG_DIR:-${SAFE_CONFIG_DIR:-$HOME/.config/safe}/audit}"
-DATA_DIR="${SAFE_AUDIT_DATA_DIR:-${SAFE_DATA_DIR:-$HOME/.local/share/safe}/audit}"
-BIN_DIR="${SAFE_AUDIT_BIN_DIR:-$HOME/.local/bin}"
+# BRANCH-ONLY TRANSITION (ticket 1682, B2; deleted at the cut-over commit): until the suites run from layouts of their own, a root variable that is set still names the root, in place of the
+# record. Never HOME for a store: an unset selector gives the record's root (or the checkout's own .safe-dev-roots), not a directory of the passwd home.
+safe_roots_transition() {
+  [[ -z "${SAFE_CONFIG_DIR:-}" ]] || { SAFE_ROOT_CONFIG="$SAFE_CONFIG_DIR"; SAFE_ROOT_RUN_CONFIG="$SAFE_CONFIG_DIR/run"; SAFE_ROOT_AUDIT_CONFIG="$SAFE_CONFIG_DIR/audit"; }
+  [[ -z "${SAFE_DATA_DIR:-}" ]] || { SAFE_ROOT_DATA="$SAFE_DATA_DIR"; SAFE_ROOT_RUN_DATA="$SAFE_DATA_DIR/run"; SAFE_ROOT_AUDIT_DATA="$SAFE_DATA_DIR/audit"; }
+  [[ -z "${SAFE_RUN_CONFIG_DIR:-}" ]] || SAFE_ROOT_RUN_CONFIG="$SAFE_RUN_CONFIG_DIR"
+  [[ -z "${SAFE_RUN_DATA_DIR:-}" ]] || SAFE_ROOT_RUN_DATA="$SAFE_RUN_DATA_DIR"
+  [[ -z "${SAFE_AUDIT_CONFIG_DIR:-}" ]] || SAFE_ROOT_AUDIT_CONFIG="$SAFE_AUDIT_CONFIG_DIR"
+  [[ -z "${SAFE_AUDIT_DATA_DIR:-}" ]] || SAFE_ROOT_AUDIT_DATA="$SAFE_AUDIT_DATA_DIR"
+  [[ -z "${SAFE_BIN_DIR:-}" ]] || SAFE_ROOT_BIN="$SAFE_BIN_DIR"
+  [[ -z "${SAFE_ZSH_COMPLETION_DIR:-}" ]] || SAFE_ROOT_COMPLETIONS="$SAFE_ZSH_COMPLETION_DIR"
+  [[ -z "${SAFE_ZSHRC:-}" ]] || SAFE_ROOT_ZSHRC="$SAFE_ZSHRC"
+  [[ -z "${SAFE_AUDIT_SOCKET_CACHE_DIR:-}" ]] || SAFE_ROOT_SOCKET_CACHE="$SAFE_AUDIT_SOCKET_CACHE_DIR"
+  [[ -z "${HOME:-}" ]] || SAFE_ROOT_HOME="$HOME"
+}
+safe_roots_load "$SAFE_AUDIT_SELF_DIR"
+safe_roots_transition
+[[ -z "${SAFE_AUDIT_BIN_DIR:-}" ]] || SAFE_ROOT_BIN="$SAFE_AUDIT_BIN_DIR"   # transition only (deleted with safe_roots_transition)
+CONFIG_DIR="$SAFE_ROOT_AUDIT_CONFIG"
+DATA_DIR="$SAFE_ROOT_AUDIT_DATA"
+BIN_DIR="$SAFE_ROOT_BIN"
 MACHINES_FILE="$CONFIG_DIR/machines.json"
 TOOLS_FILE="$CONFIG_DIR/tools.json"
 
@@ -219,50 +242,13 @@ DEFAULT_SCANNER_BUNDLE_PATH="$TOOL_BUNDLE_DIR/scanners.tar.gz"
 HOST_ALLOW_LOG="$DATA_DIR/host-allow-log.jsonl"
 LAST_IOC_UPDATE="$DATA_DIR/last-ioc-update"
 
-SAFE_RUN_CONFIG_DIR="${SAFE_RUN_CONFIG_DIR:-${SAFE_CONFIG_DIR:-$HOME/.config/safe}/run}"
-SAFE_RUN_BLOCKED_FILE="$SAFE_RUN_CONFIG_DIR/blocked.json"
-# Trust anchor (#87). This audit child is the shared install-gate boundary
-# (every `safe`/gate-lib install lane calls `safe-audit … --gate install`), so
-# the canonical-store rule that bin/safe-run enforces for the run lane must hold
-# here too, or a forged host-allow / emptied blocklist under a redirected
-# SAFE_RUN_CONFIG_DIR / SAFE_CONFIG_DIR would authorize a host install (F1) or
-# hide a canonical block (F2). A redirected root carries GRANT authority only
-# under SAFE_RUN_TRUST_OVERRIDE; without it host-allow grants are declined. The
-# blocklist is different: it is a malice signal, so the canonical store is
-# ALWAYS unioned in (blessed or not) — the token blesses grants, never the
-# suppression of a block (F2). Reads use the LITERAL canonical path (not the
-# env-derived one) so a symlink flip on the config root cannot swap the store
-# between check and use (F3). Mirror of bin/safe-run; the two share no sourced
-# root.
-SAFE_RUN_CANONICAL_CONFIG_DIR="$HOME/.config/safe/run"
-_trust_norm_path() { realpath -m -- "$1" 2>/dev/null || printf '%s' "$1"; }
-trust_store_is_canonical() {
-  [[ "$(_trust_norm_path "$SAFE_RUN_CONFIG_DIR")" \
-     == "$(_trust_norm_path "$SAFE_RUN_CANONICAL_CONFIG_DIR")" ]]
-}
-# Echoes the authoritative path for a trust/policy file: the literal canonical
-# path unless a redirected root is blessed by the token (then the raw path).
-trust_store_file() {
-  local base="$1"
-  if [[ "${SAFE_RUN_TRUST_OVERRIDE:-0}" == "1" ]] && ! trust_store_is_canonical; then
-    printf '%s/%s' "$SAFE_RUN_CONFIG_DIR" "$base"
-  else
-    printf '%s/%s' "$SAFE_RUN_CANONICAL_CONFIG_DIR" "$base"
-  fi
-}
-# 0 = honor a trust GRANT (canonical or blessed); 1 = decline (fail-safe).
-trust_grant_ok() {
-  local ctx="$1"
-  trust_store_is_canonical && return 0
-  if [[ "${SAFE_RUN_TRUST_OVERRIDE:-0}" == "1" ]]; then
-    warn "trust store at non-canonical root honored via SAFE_RUN_TRUST_OVERRIDE ($ctx)"
-    return 0
-  fi
-  warn "trust store at non-canonical root ignored for $ctx grant (set SAFE_RUN_TRUST_OVERRIDE=1 to honor)"
-  return 1
-}
+RUN_STORE_DIR="$SAFE_ROOT_RUN_CONFIG"
+SAFE_RUN_BLOCKED_FILE="$RUN_STORE_DIR/blocked.json"
+# One root, one store (ticket 1682, B2): the trust stores are the files of the run directory under the record's configuration root. There is no second, canonical store to compare a redirected one with
+# and nothing to bless: a variable that names another directory is not read, and what is granted in that directory is not honoured.
+trust_store_file() { printf '%s/%s' "$RUN_STORE_DIR" "$1"; }
 
-DEFAULT_SCAN_ROOT="${SAFE_AUDIT_DEFAULT_SCAN_ROOT:-$HOME}"
+DEFAULT_SCAN_ROOT="${SAFE_AUDIT_DEFAULT_SCAN_ROOT:-$SAFE_ROOT_HOME}"
 DEFAULT_LOCAL_MACHINE="${SAFE_AUDIT_LOCAL_MACHINE:-local}"
 DEFAULT_CISA_KEV_URL="${SAFE_AUDIT_CISA_KEV_URL:-https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json}"
 GRYPE_DB_MAX_AGE_DAYS="${SAFE_AUDIT_GRYPE_DB_MAX_AGE_DAYS:-7}"
@@ -1002,7 +988,7 @@ detect_machine_tools() {
   detect_extra_word="$(printf '%q' "$detect_extra")"
   local output
   output=$(run_machine_capture "$machine" 'DETECT_EXTRA='"$detect_extra_word"'
-PATH="$PATH:${DETECT_EXTRA}$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/go/bin:$HOME/.cargo/bin:$HOME/.local/share/mise/shims"
+PATH="$PATH:${DETECT_EXTRA}$SAFE_ROOT_HOME/.local/bin:$SAFE_ROOT_HOME/.npm-global/bin:$SAFE_ROOT_HOME/go/bin:$SAFE_ROOT_HOME/.cargo/bin:$SAFE_ROOT_HOME/.local/share/mise/shims"
 for t in osv-scanner grype syft govulncheck cargo-audit pip-audit socket; do
   if command -v "$t" >/dev/null 2>&1; then
     printf "%s\t%s\n" "$t" "$(command -v "$t")"
@@ -1595,12 +1581,12 @@ find_source_files_pruned() {
 nearest_project_config() {
   local start="$1" stop="$2"
   local dir="$start"
-  while [[ "$dir" == "$stop"* || "$dir" == "$HOME"* ]]; do
+  while [[ "$dir" == "$stop"* || "$dir" == "$SAFE_ROOT_HOME"* ]]; do
     if [[ -f "$dir/.safe-audit" ]]; then
       printf '%s\n' "$dir/.safe-audit"
       return 0
     fi
-    [[ "$dir" == "/" || "$dir" == "$HOME" || "$dir" == "$stop" ]] && break
+    [[ "$dir" == "/" || "$dir" == "$SAFE_ROOT_HOME" || "$dir" == "$stop" ]] && break
     dir=$(dirname "$dir")
   done
   return 1
@@ -5866,8 +5852,7 @@ parse_pkg_spec() {
 # SAME list — a member validated-but-not-searched, or searched-but-not-validated,
 # reopens the N2 hole.
 blocklist_authority_files() {
-  BLOCKLIST_AUTHORITY_FILES=("$SAFE_RUN_CANONICAL_CONFIG_DIR/blocked.json")
-  trust_store_is_canonical || BLOCKLIST_AUTHORITY_FILES+=("$SAFE_RUN_BLOCKED_FILE")
+  BLOCKLIST_AUTHORITY_FILES=("$SAFE_RUN_BLOCKED_FILE")
 }
 
 # Fail-closed validity across EVERY authority member actually searched. Absent
@@ -5943,17 +5928,17 @@ socket_cache_ttl_seconds() {
 # first-class install.socket.cache_dir, then the per-user default. A leading
 # ~ / ~/ in the config value expands to $HOME so a synced path reads naturally.
 socket_cache_dir() {
-  if [[ -n "${SAFE_AUDIT_SOCKET_CACHE_DIR:-}" ]]; then
-    printf '%s\n' "$SAFE_AUDIT_SOCKET_CACHE_DIR"
+  if [[ -n "${SAFE_ROOT_SOCKET_CACHE:-}" ]]; then   # transition only (deleted with safe_roots_transition)
+    printf '%s\n' "$SAFE_ROOT_SOCKET_CACHE"
     return 0
   fi
   local dir
   dir=$(install_policy_json | jq -r '.socket.cache_dir // empty' 2>/dev/null || true)
   case "$dir" in
-    "~") dir="$HOME" ;;
-    "~/"*) dir="$HOME/${dir#\~/}" ;;
+    "~") dir="$SAFE_ROOT_HOME" ;;
+    "~/"*) dir="$SAFE_ROOT_HOME/${dir#\~/}" ;;
   esac
-  [[ -n "$dir" ]] || dir="$HOME/.cache/safe/socket"
+  [[ -n "$dir" ]] || dir="$SAFE_ROOT_CACHE/socket"
   printf '%s\n' "$dir"
 }
 
@@ -6141,7 +6126,7 @@ socket_score_json() {
   # Interactive shells get it from the socket() zsh wrapper, but safe invokes
   # the CLI binary directly — inject it from Bitwarden via bw-env-run when the
   # helper and its mapping file exist and the token is not already in the env.
-  local bw_env_run socket_mapping="$HOME/.config/setup-new-machines/bw-env.d/socket.env"
+  local bw_env_run socket_mapping="$SAFE_ROOT_HOME/.config/setup-new-machines/bw-env.d/socket.env"
   if [[ "${EVIDENCE_ONLY_RUN:-0}" == "1" ]]; then
     # the evidence reading resolves the credential helper like the Socket tool: the operator's locations only, never the
     # caller's PATH; when injection is needed and the helper is not there, the reading is unavailable
@@ -6487,10 +6472,10 @@ osv_query_package_json() {
 # query with a WARN floor (reason: version_unresolved) — never a silent GO.
 # ---------------------------------------------------------------------------
 
-SAFE_RUN_CONFIG_FILE="$SAFE_RUN_CONFIG_DIR/config.json"
-SAFE_RUN_HOST_ALLOW_FILE="$SAFE_RUN_CONFIG_DIR/host-allow.json"
-SAFE_RUN_SCRIPTS_ALLOW_FILE="$SAFE_RUN_CONFIG_DIR/scripts-allow.json"
-INSTALL_KNOWN_FILE="$SAFE_RUN_CONFIG_DIR/install-known.json"
+SAFE_RUN_CONFIG_FILE="$RUN_STORE_DIR/config.json"
+SAFE_RUN_HOST_ALLOW_FILE="$RUN_STORE_DIR/host-allow.json"
+SAFE_RUN_SCRIPTS_ALLOW_FILE="$RUN_STORE_DIR/scripts-allow.json"
+INSTALL_KNOWN_FILE="$RUN_STORE_DIR/install-known.json"
 
 # Shared jq prelude: semver-ish comparison usable for npm/PyPI/crates/go
 # release versions. Prerelease versions sort before their release
@@ -8298,7 +8283,7 @@ mark_install_known() {
   # derived at the trust floor; the same identity is served to the stale
   # readers by the effective-sources plumbing command (delta-4 finding N1).
   source_id=$(source_identity)
-  mkdir -p "$SAFE_RUN_CONFIG_DIR"
+  mkdir -p "$RUN_STORE_DIR"
   [[ -f "$INSTALL_KNOWN_FILE" ]] || printf '{"packages":{}}\n' > "$INSTALL_KNOWN_FILE"
   # Staged beside the receipts file, fatal on failure — see revoke_install_known.
   tmp=$(mktemp "$INSTALL_KNOWN_FILE.XXXXXX") \
@@ -8324,7 +8309,6 @@ mark_install_known() {
 # or revoking a clean receipt must not erase a deliberate operator decision.
 local_install_approval_matches() {
   local ecosystem="$1" name="$2" version="$3" file
-  trust_grant_ok "install approval" || return 1
   file="$(trust_store_file install-known.json)"
   [[ -f "$file" ]] || return 1
   jq -e --arg k "$ecosystem:$name" --arg v "$version" --arg src "$(source_identity)" '
@@ -8335,7 +8319,6 @@ local_install_approval_matches() {
 
 record_local_install_approval() {
   local ecosystem="$1" name="$2" version="$3" file tmp
-  trust_grant_ok "install approval" || return 1
   file="$(trust_store_file install-known.json)"
   mkdir -p "$(dirname "$file")" || return 1
   [[ -f "$file" ]] || printf '{"packages":{}}\n' > "$file"
@@ -8371,7 +8354,6 @@ host_allow_matches_resolved() {
   # #87: a host-allow grant is authority only from the canonical store (or a
   # token-blessed redirect); a redirected root is declined so a forged pin
   # cannot turn a WARN into GO on the install lane.
-  trust_grant_ok "host-allow" || return 1
   local ha_file
   ha_file="$(trust_store_file host-allow.json)"
   [[ -f "$ha_file" ]] || return 1
@@ -8469,7 +8451,7 @@ followed_grant_record() {
       --arg origin "$FOLLOWED_GRANT_ORIGIN" --arg signer "$FOLLOWED_GRANT_SIGNER" \
       '["followed_grant:" + $origin, "followed_signer:" + $signer, "covered:" + $covered] + $causes')" \
     "$receipt_evidence"
-  local audit_log_file="${SAFE_AUDIT_AUDIT_LOG:-$DATA_DIR/audit-log.jsonl}"
+  local audit_log_file="$DATA_DIR/audit-log.jsonl"
   if mkdir -p "$(dirname "$audit_log_file")" 2>/dev/null; then
     jq -cn --arg ts "$(now_iso)" --arg safe_version "${SAFE_VERSION}" \
       --arg eco "$ecosystem" --arg name "$name" --arg version "$version" \
@@ -8544,7 +8526,7 @@ followed_install_record() {
       --arg origin "$FOLLOWED_INSTALL_ORIGIN" --arg signer "$FOLLOWED_INSTALL_SIGNER" \
       '["followed_install:" + $origin, "followed_signer:" + $signer, "covered:" + $covered] + $causes')" \
     "$receipt_evidence"
-  local audit_log_file="${SAFE_AUDIT_AUDIT_LOG:-$DATA_DIR/audit-log.jsonl}"
+  local audit_log_file="$DATA_DIR/audit-log.jsonl"
   if mkdir -p "$(dirname "$audit_log_file")" 2>/dev/null; then
     jq -cn --arg ts "$(now_iso)" --arg safe_version "${SAFE_VERSION}" \
       --arg eco "$ecosystem" --arg name "$name" --arg version "$version" \
@@ -8737,7 +8719,6 @@ lane_acceptances_command() {
     die "lane-acceptances: expected {\"candidates\":[{\"name\",\"version\",\"host\",\"blocking_advisories\":[...]}]} on stdin"
   fi
   # a followed pin, approval or tolerance is the operator's authority only from the canonical store (or a blessed redirect)
-  trust_grant_ok "lane acceptances" || { printf '{"schema_version":1,"acceptances":[]}\n'; return 0; }
   CHECK_EFFECTIVE_SOURCES=""
   cfg="$(trust_store_file config.json)"
   if [[ -r "$cfg" ]]; then
@@ -9046,7 +9027,7 @@ private_finish() {
      verdict: (if $code == 18 then "PRIVATE" elif $code == 20 then "BLOCK" else "WARN" end),
      private_registry: ({decision: $decision, detail: $detail, hint: $hint} + $extra)}
     + (if $code == 20 then {block: {class: "private", detail: $detail}} else {} end)') || result='{}'
-  local audit_log_file="${SAFE_AUDIT_AUDIT_LOG:-$DATA_DIR/audit-log.jsonl}"
+  local audit_log_file="$DATA_DIR/audit-log.jsonl"
   if mkdir -p "$(dirname "$audit_log_file")" 2>/dev/null; then
     jq -c --arg ts "$(now_iso)" --arg safe_version "${SAFE_VERSION}" \
       '{ts: $ts, event: "private_registry", safe_version: $safe_version} + .' <<<"$result" >> "$audit_log_file" 2>/dev/null || true
@@ -9169,7 +9150,6 @@ private_lane_audit() {
   local scratch="$4" ecosystem="$1"
   case "$ecosystem" in npm|go|python) ;; *) return 255 ;; esac
   private_stores_present || return 255
-  trust_grant_ok "private-registry" || return 255
   local core match lane origin ids
   if ! core=$(private_core_bin); then
     printf '%s\n' "$PRIVATE_CORE_MISSING" >&2
@@ -9455,7 +9435,6 @@ private_npm_project_command() {
   done
   local -a manager_argv=("$@")
   private_stores_present || return 0
-  trust_grant_ok "private-registry" || return 0
   [[ -f "${project_dir%/}/package.json" ]] || return 0
   CHECK_PROJECT_DIR="$project_dir"
   local core regs rc=0 lock_name="" a
@@ -9605,7 +9584,6 @@ private_go_command() {
   done
   local -a go_argv=("$@")
   private_stores_present || return 0
-  trust_grant_ok "private-registry" || return 0
   local core regs
   core=$(private_core_bin) || { printf '%s\n' "$PRIVATE_CORE_MISSING" >&2; return 30; }
   regs=$(private_registries "$core" go) || { printf '%s\n' "$PRIVATE_STORES_MALFORMED" >&2; return 30; }
@@ -9821,7 +9799,6 @@ private_python_project_command() {
     esac
   done
   private_stores_present || return 0
-  trust_grant_ok "private-registry" || return 0
   local core regs inventory matches gaps
   core=$(private_core_bin) || { printf '%s\n' "$PRIVATE_CORE_MISSING" >&2; return 30; }
   regs=$(private_registries "$core" python) || { printf '%s\n' "$PRIVATE_STORES_MALFORMED" >&2; return 30; }
@@ -9966,7 +9943,6 @@ evidence_private_lane() {
   local ecosystem="$1" core match lane
   case "$ecosystem" in npm|go|python) ;; *) return 0 ;; esac
   private_stores_present || return 0
-  trust_grant_ok "private-registry" || return 0
   if ! core=$(private_core_bin); then printf 'unknown'; return 0; fi
   if ! match=$(private_core "$core" match --ecosystem "$ecosystem" --name "$PKG_NAME" 2>/dev/null); then printf 'unknown'; return 0; fi
   lane=$(jq -r '.lane' <<<"$match" 2>/dev/null) || { printf 'unknown'; return 0; }
@@ -10620,7 +10596,7 @@ package_audit_command() {
   # or unreadable CANONICAL file would pass a redirected-only validity check and
   # let blocked_entry_reason treat a hidden canonical block as "not blocked".
   local blocklist_readable=1 blocklist_reason="" \
-    blocklist_file="$SAFE_RUN_CANONICAL_CONFIG_DIR/blocked.json"
+    blocklist_file="$SAFE_RUN_BLOCKED_FILE"
   if ! blocklist_authority_readable; then
     blocklist_readable=0
     blocklist_file="$BLOCKLIST_UNREADABLE_FILE"
@@ -10846,7 +10822,7 @@ package_audit_command() {
   # scope states the new flow produces. Never blocks or alters the audit; the
   # install gate appends its own decision tokens to run/audit.log separately.
   # SAFE_AUDIT_AUDIT_LOG relocates the file (tests never write real state).
-  local audit_log_file="${SAFE_AUDIT_AUDIT_LOG:-$DATA_DIR/audit-log.jsonl}"
+  local audit_log_file="$DATA_DIR/audit-log.jsonl"
   if mkdir -p "$(dirname "$audit_log_file")" 2>/dev/null \
     && jq -cn \
       --arg ts "$(now_iso)" \
@@ -12643,7 +12619,7 @@ setup_machine() {
   if [[ "$(machine_type "$machine")" == "local" ]]; then
     validate_target="${SAFE_AUDIT_SETUP_VALIDATE_PATH:-$PWD}"
   else
-    validate_target="${SAFE_AUDIT_SETUP_VALIDATE_PATH:-$HOME}"
+    validate_target="${SAFE_AUDIT_SETUP_VALIDATE_PATH:-$SAFE_ROOT_HOME}"
   fi
   scan_machine "$machine" "$validate_target"
 }

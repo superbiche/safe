@@ -18,6 +18,8 @@ set -euo pipefail
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation || exit 1
+# shellcheck source=tests/lib/safe-core.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/safe-core.sh"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SAFE="$ROOT/bin/safe"
@@ -170,6 +172,7 @@ case_explain_fails_loudly_without_a_contract() {
   local isolated="$TEST_ROOT/isolated/bin"
   mkdir -p "$isolated"
   cp "$SAFE" "$isolated/safe"
+  safe_test_write_roots "$isolated" "$TEST_ROOT/isolated.roots" || return 1   # an installed-shaped directory has its record
   local status=0
   HOME="$TEST_ROOT/isolated" SAFE_CONFIG_DIR="$TEST_ROOT/isolated/.config/safe" \
     "$isolated/safe" explain >/dev/null 2>"$TEST_ROOT/err" || status=$?
@@ -184,6 +187,7 @@ case_malformed_contract_is_refused() {
   # the contract is the one beside the dispatcher: an installed layout whose contract is truncated
   mkdir -p "$TEST_ROOT/badlayout"
   cp "$SAFE" "$TEST_ROOT/badlayout/safe"
+  safe_test_write_roots "$TEST_ROOT/badlayout" "$TEST_ROOT/badlayout.roots" || return 1
   printf '{"schema_version": 1, "title": "trunc' > "$TEST_ROOT/badlayout/safe-agent-contract.json"
   local status=0
   "$TEST_ROOT/badlayout/safe" explain >/dev/null 2>"$TEST_ROOT/err2" || status=$?
@@ -398,7 +402,7 @@ case_operator_terminal_helpers_match_between_gates() {
 case_roots_reader_is_identical_in_the_three_programs() {
   # The roots record is read by one function text in safe, safe-run and safe-audit (ticket 1682, B2): a copy that drifts is a program that reads another file.
   local fn def_safe def_run def_audit
-  for fn in safe_roots_refuse safe_roots_load; do
+  for fn in safe_roots_refuse safe_roots_derive safe_roots_load; do
     def_safe="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe")"
     def_run="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe-run")"
     def_audit="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe-audit")"

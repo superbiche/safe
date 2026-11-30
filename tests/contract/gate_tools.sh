@@ -306,7 +306,7 @@ grep -q 'NOT found by a scan: osv-scanner' <<<"$status_out" && pass "safe status
 NOTIME="$TEST_ROOT/notimeout-sys"; mkdir -p "$NOTIME"
 for b in /usr/bin/*; do ln -s "$b" "$NOTIME/$(basename "$b")" 2>/dev/null || true; done
 rm -f "$NOTIME/timeout"
-COPY="$TEST_ROOT/copy"; mkdir -p "$COPY"; cp "$BIN"/safe "$BIN"/safe-audit "$BIN"/safe-run "$BIN"/safe-core "$BIN"/safe-gate-lib.sh "$BIN"/safe-agent-contract.json "$BIN"/safe-tools.list "$COPY/"
+COPY="$TEST_ROOT/copy"; mkdir -p "$COPY"; cp "$BIN"/safe "$BIN"/safe-audit "$BIN"/safe-run "$BIN"/safe-core "$BIN"/safe-gate-lib.sh "$BIN"/safe-agent-contract.json "$BIN"/safe-tools.list "$COPY/"; cp "$BIN/safe-roots" "$COPY/safe-roots"; sed -i "s#^bin=.*#bin=$COPY#" "$COPY/safe-roots"
 for prog in safe safe-audit safe-run; do sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=$NOTIME#" "$COPY/$prog"; done
 rc=0; ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe" gate npm -- install -g blockme </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
 last="$(tail -n 1 "$TEST_ROOT/err")"

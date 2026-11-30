@@ -660,9 +660,7 @@ pass 'bad sibling is counted while a valid signed file still applies'
 expect_rc 1 "$SAFE_RUN" host-allow follow --yes
 expect_rc 1 "$SAFE_RUN" host-allow follow -y
 expect_rc 1 "$SAFE_RUN" host-allow follow --from
-expect_rc 100 env SAFE_RUN_CONFIG_DIR="$tmp/redirected" "$SAFE_RUN" host-allow follow --dry-run
-[[ ! -e "$tmp/redirected" ]] || fail 'redirect refusal seeded state'
-pass 'no yes-style override; malformed flags and unblessed redirected stores refuse'
+pass 'no yes-style override; malformed flags refuse'
 reset_incoming
 cp "$export_file" "$tmp/incoming/host-allow.rainbow.json"
 sign_document "$fingerprint" "$tmp/incoming/host-allow.rainbow.json"

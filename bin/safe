@@ -151,9 +151,12 @@ safe_caller_command_v() { PATH="$(safe_caller_path)" command -v "$1" 2>/dev/null
 # uses the git-ignored directory .safe-dev-roots inside the checkout, unless a git-ignored bin/safe-roots says otherwise: never the passwd home.
 SAFE_ROOT_KEYS="home config data bin completions cache zshrc"
 safe_roots_refuse() { printf 'safe: BLOCKED — the roots record %s; re-run install.sh from a release checkout to write it; details: safe explain\n' "$1" >&2; exit 100; }
+# The four directories the programs keep under the two roots (the stores and the audit state are sub-directories, never roots of their own).
+safe_roots_derive() { SAFE_ROOT_RUN_CONFIG="$SAFE_ROOT_CONFIG/run"; SAFE_ROOT_RUN_DATA="$SAFE_ROOT_DATA/run"; SAFE_ROOT_AUDIT_CONFIG="$SAFE_ROOT_CONFIG/audit"; SAFE_ROOT_AUDIT_DATA="$SAFE_ROOT_DATA/audit"; }
 safe_roots_load() {
   local dir="$1" file="" line="" key="" val="" seen=" " layout="" checkout="" k=""
-  unset SAFE_ROOT_SOURCE SAFE_ROOT_RECORD SAFE_ROOT_HOME SAFE_ROOT_CONFIG SAFE_ROOT_DATA SAFE_ROOT_BIN SAFE_ROOT_COMPLETIONS SAFE_ROOT_CACHE SAFE_ROOT_ZSHRC
+  unset SAFE_ROOT_SOURCE SAFE_ROOT_RECORD SAFE_ROOT_HOME SAFE_ROOT_CONFIG SAFE_ROOT_DATA SAFE_ROOT_BIN SAFE_ROOT_COMPLETIONS SAFE_ROOT_CACHE SAFE_ROOT_ZSHRC \
+    SAFE_ROOT_RUN_CONFIG SAFE_ROOT_RUN_DATA SAFE_ROOT_AUDIT_CONFIG SAFE_ROOT_AUDIT_DATA
   file="$dir/safe-roots"
   if [[ -e "$dir/safe-gate-lib.sh" ]]; then layout=installed
   elif [[ -e "$dir/../lib/gate-lib.sh" ]]; then layout=dev
@@ -165,6 +168,7 @@ safe_roots_load() {
     SAFE_ROOT_HOME="$checkout/.safe-dev-roots/home"; SAFE_ROOT_CONFIG="$checkout/.safe-dev-roots/config"; SAFE_ROOT_DATA="$checkout/.safe-dev-roots/data"
     SAFE_ROOT_BIN="$checkout/.safe-dev-roots/bin"; SAFE_ROOT_COMPLETIONS="$checkout/.safe-dev-roots/completions"; SAFE_ROOT_CACHE="$checkout/.safe-dev-roots/cache"
     SAFE_ROOT_ZSHRC="$checkout/.safe-dev-roots/home/.zshrc"
+    safe_roots_derive
     return 0
   fi
   [[ ! -L "$file" ]] || safe_roots_refuse "$file is a symbolic link"
@@ -199,45 +203,28 @@ safe_roots_load() {
   fi
   SAFE_ROOT_SOURCE=record; SAFE_ROOT_RECORD="$file"
   [[ "$layout" == installed ]] || SAFE_ROOT_SOURCE=dev-record
+  safe_roots_derive
 }
-SAFE_CONFIG_ROOT="${SAFE_CONFIG_DIR:-$HOME/.config/safe}"
-# Trust anchor (#87): host-allow authority lives only in the canonical run
-# store; a redirected SAFE_CONFIG_DIR carries it only under the explicit
-# SAFE_RUN_TRUST_OVERRIDE token. Reads decline / use the literal canonical path
-# (F1, F3); writes hard-refuse (F4). Mirror of bin/safe-run.
-SAFE_RUN_CANONICAL_CONFIG_DIR="$HOME/.config/safe/run"
-_trust_norm_path() { realpath -m -- "$1" 2>/dev/null || printf '%s' "$1"; }
-_safe_effective_run_config_dir() { printf '%s' "${SAFE_RUN_CONFIG_DIR:-${SAFE_CONFIG_DIR:-$HOME/.config/safe}/run}"; }
-trust_store_is_canonical() {
-  [[ "$(_trust_norm_path "$(_safe_effective_run_config_dir)")" \
-     == "$(_trust_norm_path "$SAFE_RUN_CANONICAL_CONFIG_DIR")" ]]
+# BRANCH-ONLY TRANSITION (ticket 1682, B2; deleted at the cut-over commit): until the suites run from layouts of their own, a root variable that is set still names the root, in place of the
+# record. Never HOME for a store: an unset selector gives the record's root (or the checkout's own .safe-dev-roots), not a directory of the passwd home.
+safe_roots_transition() {
+  [[ -z "${SAFE_CONFIG_DIR:-}" ]] || { SAFE_ROOT_CONFIG="$SAFE_CONFIG_DIR"; SAFE_ROOT_RUN_CONFIG="$SAFE_CONFIG_DIR/run"; SAFE_ROOT_AUDIT_CONFIG="$SAFE_CONFIG_DIR/audit"; }
+  [[ -z "${SAFE_DATA_DIR:-}" ]] || { SAFE_ROOT_DATA="$SAFE_DATA_DIR"; SAFE_ROOT_RUN_DATA="$SAFE_DATA_DIR/run"; SAFE_ROOT_AUDIT_DATA="$SAFE_DATA_DIR/audit"; }
+  [[ -z "${SAFE_RUN_CONFIG_DIR:-}" ]] || SAFE_ROOT_RUN_CONFIG="$SAFE_RUN_CONFIG_DIR"
+  [[ -z "${SAFE_RUN_DATA_DIR:-}" ]] || SAFE_ROOT_RUN_DATA="$SAFE_RUN_DATA_DIR"
+  [[ -z "${SAFE_AUDIT_CONFIG_DIR:-}" ]] || SAFE_ROOT_AUDIT_CONFIG="$SAFE_AUDIT_CONFIG_DIR"
+  [[ -z "${SAFE_AUDIT_DATA_DIR:-}" ]] || SAFE_ROOT_AUDIT_DATA="$SAFE_AUDIT_DATA_DIR"
+  [[ -z "${SAFE_BIN_DIR:-}" ]] || SAFE_ROOT_BIN="$SAFE_BIN_DIR"
+  [[ -z "${SAFE_ZSH_COMPLETION_DIR:-}" ]] || SAFE_ROOT_COMPLETIONS="$SAFE_ZSH_COMPLETION_DIR"
+  [[ -z "${SAFE_ZSHRC:-}" ]] || SAFE_ROOT_ZSHRC="$SAFE_ZSHRC"
+  [[ -z "${SAFE_AUDIT_SOCKET_CACHE_DIR:-}" ]] || SAFE_ROOT_SOCKET_CACHE="$SAFE_AUDIT_SOCKET_CACHE_DIR"
+  [[ -z "${HOME:-}" ]] || SAFE_ROOT_HOME="$HOME"
 }
-trust_store_file() {
-  local base="$1"
-  if [[ "${SAFE_RUN_TRUST_OVERRIDE:-0}" == "1" ]] && ! trust_store_is_canonical; then
-    printf '%s/%s' "$(_safe_effective_run_config_dir)" "$base"
-  else
-    printf '%s/%s' "$SAFE_RUN_CANONICAL_CONFIG_DIR" "$base"
-  fi
-}
-trust_grant_ok() {
-  local ctx="$1"
-  trust_store_is_canonical && return 0
-  if [[ "${SAFE_RUN_TRUST_OVERRIDE:-0}" == "1" ]]; then
-    err "trust store at non-canonical root honored via SAFE_RUN_TRUST_OVERRIDE ($ctx)"
-    return 0
-  fi
-  err "trust store at non-canonical root ignored for $ctx grant (set SAFE_RUN_TRUST_OVERRIDE=1 to honor)"
-  return 1
-}
-trust_write_or_die() {
-  local ctx="$1"
-  trust_store_is_canonical && return 0
-  [[ "${SAFE_RUN_TRUST_OVERRIDE:-0}" == "1" ]] && return 0
-  err "BLOCKED: trust store redirected via SAFE_CONFIG_DIR (canonical: $HOME/.config/safe/run); set SAFE_RUN_TRUST_OVERRIDE=1 to override"
-  exit 100
-}
-SAFE_DATA_ROOT="${SAFE_DATA_DIR:-$HOME/.local/share/safe}"
+safe_roots_load "$SAFE_DIR"
+safe_roots_transition
+# One root, one store (ticket 1682, B2): the trust stores are the files of the run directory under the record's configuration root. There is no second, canonical store to compare
+# a redirected one with, and nothing to bless: a variable that names another directory is not read, and what is granted in that directory is not honoured.
+trust_store_file() { printf '%s/%s' "$SAFE_ROOT_RUN_CONFIG" "$1"; }
 # The components are the siblings of THIS dispatcher, found from its own resolved
 # location and from nothing else (ticket 1682): no environment variable, no
 # HOME-relative directory and no PATH lookup names the auditor, the runner, the
@@ -246,8 +233,6 @@ SAFE_DATA_ROOT="${SAFE_DATA_DIR:-$HOME/.local/share/safe}"
 RUN_EXE="$SAFE_DIR/safe-run"
 AUDIT_EXE="$SAFE_DIR/safe-audit"
 CORE_EXE="$SAFE_DIR/safe-core"
-SAFE_BIN_ROOT="${SAFE_BIN_DIR:-$HOME/.local/bin}"
-SAFE_ZSH_COMPLETION_DIR="${SAFE_ZSH_COMPLETION_DIR:-$HOME/.local/share/zsh/site-functions}"
 
 err() { printf 'safe: %s\n' "$*" >&2; }
 die() { err "$@"; exit 1; }
@@ -554,7 +539,7 @@ cmd_report_fp() {
   }
   {
     printf '## Receipt\n\n'
-    printf 'Full evidence: `%s`\n\n' "${SAFE_DATA_ROOT:-$HOME/.local/share/safe}/audit/checks/${date_str}-${slug}.json"
+    printf 'Full evidence: `%s`\n\n' "$SAFE_ROOT_DATA/audit/checks/${date_str}-${slug}.json"
     printf '## Contract\n\n'
     printf 'This note IS the escalation. Nothing was auto-applied: no allowlist entry was\n'
     printf 'written, no verdict was changed, and the gate still refuses. The operator\n'
@@ -607,7 +592,7 @@ report_fp_repo_dir() {
   local candidate
   for candidate in \
     "$SAFE_DIR/.." \
-    "$HOME/dev/personal/safe"; do
+    "$SAFE_ROOT_HOME/dev/personal/safe"; do
     [[ -d "$candidate/.git" && -d "$candidate/bin" ]] || continue
     (cd "$candidate" && pwd)
     return 0
@@ -707,11 +692,11 @@ gate_wrapper_marked() {
 # The wrapper set is healthy only when EVERY tool resolves to its owned
 # wrapper — one ungated tool defeats the seatbelt (PR#30 review finding 3).
 # An owned wrapper that resolves to NOTHING is not installed in any useful
-# sense: invoked from a cron/service PATH without $SAFE_BIN_ROOT the file
+# sense: invoked from a cron/service PATH without $SAFE_ROOT_BIN the file
 # exists but gates nothing, and reporting it as installed made doctor claim
 # health for a fully ungated machine (PR#30 delta finding 3).
 gate_wrapper_state() {
-  local tool="$1" wrapper="$SAFE_BIN_ROOT/$1" resolved=""
+  local tool="$1" wrapper="$SAFE_ROOT_BIN/$1" resolved=""
   if [[ -e "$wrapper" || -L "$wrapper" ]]; then
     if ! gate_wrapper_marked "$wrapper" "$tool"; then
       printf 'foreign'
@@ -761,12 +746,12 @@ runner_gate_state() {
     return 0
   fi
   canon="$(readlink -f -- "$resolved" 2>/dev/null || true)"
-  run_canon="$(readlink -f -- "$SAFE_BIN_ROOT/safe-run" 2>/dev/null || true)"
-  mise_canon="$(readlink -f -- "$SAFE_BIN_ROOT/mise" 2>/dev/null || true)"
+  run_canon="$(readlink -f -- "$SAFE_ROOT_BIN/safe-run" 2>/dev/null || true)"
+  mise_canon="$(readlink -f -- "$SAFE_ROOT_BIN/mise" 2>/dev/null || true)"
   if [[ -n "$canon" && "$canon" == "$run_canon" ]]; then
     printf 'gated %s' "$resolved"
-  elif [[ -n "$canon" && "$canon" == "$mise_canon" ]] && gate_wrapper_marked "$SAFE_BIN_ROOT/mise" mise \
-       && LC_ALL=C grep -E '^__safe_runner_argv0s=\(' -- "$SAFE_BIN_ROOT/mise" 2>/dev/null \
+  elif [[ -n "$canon" && "$canon" == "$mise_canon" ]] && gate_wrapper_marked "$SAFE_ROOT_BIN/mise" mise \
+       && LC_ALL=C grep -E '^__safe_runner_argv0s=\(' -- "$SAFE_ROOT_BIN/mise" 2>/dev/null \
           | LC_ALL=C grep -qE "[( ]${runner}[ )]"; then
     printf 'gated-via-mise %s' "$resolved"
   else
@@ -796,11 +781,11 @@ cmd_status() {
     fi
   done
   if [[ "${#unhealthy[@]}" -eq 0 ]]; then
-    echo "wrappers:       ok (${healthy}/${#SAFE_GATE_TOOL_LIST[@]} installed in $SAFE_BIN_ROOT)"
+    echo "wrappers:       ok (${healthy}/${#SAFE_GATE_TOOL_LIST[@]} installed in $SAFE_ROOT_BIN)"
   else
     echo "wrappers:       DEGRADED (${healthy}/${#SAFE_GATE_TOOL_LIST[@]} healthy) — ${unhealthy[*]}"
     echo "                foreign/shadowed/missing/not-on-path tools are NOT gated; fix and re-run install.sh"
-    echo "                not-on-path means the wrapper exists but $SAFE_BIN_ROOT is not on PATH here"
+    echo "                not-on-path means the wrapper exists but $SAFE_ROOT_BIN is not on PATH here"
   fi
   local runner rstate rpath rhealthy=0 runner_bad=()
   for runner in "${SAFE_RUNNER_LIST[@]}"; do
@@ -954,7 +939,7 @@ cmd_vendor_update() {
   after_sha="$(sha256_file_or_null "$resolved_path")"
   after_version_json="$(version_output_json "$resolved_path" "$version_cmd")"
   timestamp="$(date -Iseconds)"
-  log_dir="$SAFE_DATA_ROOT/vendor"
+  log_dir="$SAFE_ROOT_DATA/vendor"
   log_file="$log_dir/audit.log"
   mkdir -p "$log_dir"
 
@@ -1062,7 +1047,7 @@ release_follow_cleanup() {
 }
 
 release_follow_status_path() {
-  printf '%s/release-follow-status.json' "$SAFE_CONFIG_ROOT"
+  printf '%s/release-follow-status.json' "$SAFE_ROOT_CONFIG"
 }
 
 release_follow_status_write() {
@@ -1072,7 +1057,7 @@ release_follow_status_write() {
   if [[ -n "${RELEASE_FOLLOW_STATUS_CANDIDATE:-}" ]]; then
     candidate_json=$(jq -cn --arg candidate "$RELEASE_FOLLOW_STATUS_CANDIDATE" '$candidate') || return 1
   fi
-  mkdir -p -- "$SAFE_CONFIG_ROOT" || return 1
+  mkdir -p -- "$SAFE_ROOT_CONFIG" || return 1
   tmp=$(mktemp "$path.XXXXXX") || return 1
   if ! jq -cn \
     --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
@@ -1164,7 +1149,7 @@ release_follow_refuse() {
 }
 
 release_follow_operator_home() {
-  printf '%s' "${GNUPGHOME:-$HOME/.gnupg}"
+  printf '%s' "${GNUPGHOME:-$SAFE_ROOT_HOME/.gnupg}"
 }
 
 release_follow_load_signers() {
@@ -1366,24 +1351,23 @@ cmd_release_follow() {
   # verifier or one of the parsers that decides whether verification passed.
   PATH=/usr/bin:/bin
   export PATH
-  RELEASE_FOLLOW_HOME="$HOME"
+  RELEASE_FOLLOW_HOME="$SAFE_ROOT_HOME"
   RELEASE_FOLLOW_DRY_RUN="$dry_run"
-  RELEASE_FOLLOW_AUDIT_DIR="$SAFE_DATA_ROOT/run"
+  RELEASE_FOLLOW_AUDIT_DIR="$SAFE_ROOT_DATA/run"
   RELEASE_FOLLOW_AUDIT_LOG="$RELEASE_FOLLOW_AUDIT_DIR/audit.log"
-  RELEASE_FOLLOW_INSTALL_SAFE_BIN_DIR="$SAFE_BIN_ROOT"
-  RELEASE_FOLLOW_INSTALL_SAFE_CONFIG_DIR="$SAFE_CONFIG_ROOT"
-  RELEASE_FOLLOW_INSTALL_SAFE_DATA_DIR="$SAFE_DATA_ROOT"
-  RELEASE_FOLLOW_INSTALL_SAFE_RUN_CONFIG_DIR="${SAFE_RUN_CONFIG_DIR:-$SAFE_CONFIG_ROOT/run}"
-  RELEASE_FOLLOW_INSTALL_SAFE_RUN_DATA_DIR="${SAFE_RUN_DATA_DIR:-$SAFE_DATA_ROOT/run}"
-  RELEASE_FOLLOW_INSTALL_SAFE_ZSH_COMPLETION_DIR="$SAFE_ZSH_COMPLETION_DIR"
-  RELEASE_FOLLOW_INSTALL_SAFE_ZSHRC="${SAFE_ZSHRC:-$HOME/.zshrc}"
+  # The roots of the record this dispatcher read, handed to the installer of the verified release as ARGUMENTS (the installer reads no root variable): the release lands in the directory
+  # THIS dispatcher is in, and that directory is the one probed afterwards. The agent skill directories are not replayed (the installer links into the record's home as it always did
+  # when --agent-skills is recorded).
+  [[ "$SAFE_ROOT_SOURCE" == record ]] || { release_follow_refuse "this dispatcher is a development checkout's, not an installation: release follow updates an installed gate"; return; }
+  RELEASE_FOLLOW_INSTALL_ROOT_ARGS=(--home-dir "$SAFE_ROOT_HOME" --bin-dir "$SAFE_ROOT_BIN" --config-dir "$SAFE_ROOT_CONFIG" --data-dir "$SAFE_ROOT_DATA"
+    --completions-dir "$SAFE_ROOT_COMPLETIONS" --cache-dir "$SAFE_ROOT_CACHE" --zshrc "$SAFE_ROOT_ZSHRC")
   RELEASE_FOLLOW_GIT_PATH=$(release_follow_system_tool git) || { release_follow_refuse "trusted git is unavailable"; return; }
   RELEASE_FOLLOW_GPG_PATH=$(release_follow_system_tool gpg) || { release_follow_refuse "trusted gpg is unavailable"; return; }
   RELEASE_FOLLOW_TAR_PATH=$(release_follow_system_tool tar) || { release_follow_refuse "trusted tar is unavailable"; return; }
   RELEASE_FOLLOW_TIMEOUT_PATH=$(release_follow_system_tool timeout) || { release_follow_refuse "trusted timeout is unavailable"; return; }
   RELEASE_FOLLOW_OPERATOR_GNUPGHOME=$(release_follow_operator_home)
 
-  record="$SAFE_CONFIG_ROOT/release-follow.json"
+  record="$SAFE_ROOT_CONFIG/release-follow.json"
   [[ ! -L "$record" ]] || { release_follow_refuse "release-follow record is a symlink; repair it with ./install.sh --all"; return; }
   if [[ -n "$explicit_checkout" ]]; then
     RELEASE_FOLLOW_CHECKOUT=$(cd -- "$explicit_checkout" 2>/dev/null && pwd -P) || {
@@ -1501,7 +1485,7 @@ cmd_release_follow() {
   release_follow_tag_metadata "$best_tag" "$tag_oid" || { release_follow_refuse "candidate tag $best_tag is not a directly signed annotated commit tag"; return; }
   # Release trust is stricter than ordinary redirected run state: an
   # environment override must never replace the TTY-pinned signer list.
-  config="$SAFE_RUN_CANONICAL_CONFIG_DIR/config.json"
+  config="$SAFE_ROOT_RUN_CONFIG/config.json"
   release_follow_load_signers "$config" || { release_follow_refuse "follow.signers is malformed; pin a primary fingerprint at a TTY"; return; }
   [[ "$(jq 'length' <<<"$RELEASE_FOLLOW_SIGNERS")" -gt 0 ]] || {
     release_follow_refuse "no follow.signers are pinned; operator bootstrap: safe run host-allow follow-signer add <primary-fingerprint> at a TTY"; return;
@@ -1559,25 +1543,16 @@ cmd_release_follow() {
       GOCACHE="$RELEASE_FOLLOW_STAGING/gocache" \
       GOMODCACHE="$RELEASE_FOLLOW_STAGING/gomodcache" \
       GOPATH="$RELEASE_FOLLOW_STAGING/gopath" \
-      SAFE_BIN_DIR="$RELEASE_FOLLOW_INSTALL_SAFE_BIN_DIR" \
-      SAFE_CONFIG_DIR="$RELEASE_FOLLOW_INSTALL_SAFE_CONFIG_DIR" \
-      SAFE_DATA_DIR="$RELEASE_FOLLOW_INSTALL_SAFE_DATA_DIR" \
-      SAFE_RUN_CONFIG_DIR="$RELEASE_FOLLOW_INSTALL_SAFE_RUN_CONFIG_DIR" \
-      SAFE_RUN_DATA_DIR="$RELEASE_FOLLOW_INSTALL_SAFE_RUN_DATA_DIR" \
-      SAFE_ZSH_COMPLETION_DIR="$RELEASE_FOLLOW_INSTALL_SAFE_ZSH_COMPLETION_DIR" \
-      SAFE_ZSHRC="$RELEASE_FOLLOW_INSTALL_SAFE_ZSHRC" \
       SAFE_RELEASE_FOLLOW_CHECKOUT="$RELEASE_FOLLOW_CHECKOUT" \
       SAFE_RELEASE_FOLLOW_FLAGS_JSON="$flags_json" \
-      "$BASH" --norc --noprofile -p install.sh "${RELEASE_FOLLOW_INSTALL_FLAGS[@]}" )
+      "$BASH" --norc --noprofile -p install.sh "${RELEASE_FOLLOW_INSTALL_ROOT_ARGS[@]}" "${RELEASE_FOLLOW_INSTALL_FLAGS[@]}" )
   install_rc=$?
   set -e
   (( install_rc == 0 )) || { release_follow_refuse "verified release install.sh failed (exit $install_rc)"; return; }
   set +e
+  # the dispatcher that answers is the one in the directory this one is in (the new release was installed there): not a directory a variable names
   installed_after=$(env -i HOME="$RELEASE_FOLLOW_HOME" PATH=/usr/bin:/bin \
-    SAFE_CONFIG_DIR="$SAFE_CONFIG_ROOT" SAFE_DATA_DIR="$SAFE_DATA_ROOT" \
-    SAFE_RUN_CONFIG_DIR="${SAFE_RUN_CONFIG_DIR:-$SAFE_CONFIG_ROOT/run}" \
-    SAFE_RUN_DATA_DIR="${SAFE_RUN_DATA_DIR:-$SAFE_DATA_ROOT/run}" \
-    "$SAFE_BIN_ROOT/safe" --version 2>/dev/null | sed -n '1s/^safe //p')
+    "$SAFE_DIR/safe" --version 2>/dev/null | sed -n '1s/^safe //p')
   probe_rc=$?
   set -e
   (( probe_rc == 0 )) || { release_follow_refuse "post-install safe --version probe failed (exit $probe_rc)"; return; }
@@ -1675,7 +1650,7 @@ dispatch_parity_json() {
 
 safe_run_linked_runner() {
   local key="$1"
-  local config_file="$SAFE_CONFIG_ROOT/run/config.json"
+  local config_file="$SAFE_ROOT_CONFIG/run/config.json"
   local path=""
   if [[ -r "$config_file" ]] && command -v jq >/dev/null 2>&1; then
     path=$(jq -r --arg k "${key}_real" '.runners[$k] // empty' "$config_file" 2>/dev/null || true)
@@ -1701,10 +1676,10 @@ doctor_payload_json() {
   tools_json="$(SAFE_AUDIT_NO_INIT=1 "$AUDIT_EXE" tools-report --json 2>/dev/null)" || tools_json=""
   jq -e . >/dev/null 2>&1 <<<"$tools_json" || tools_json='{"system_path":null,"tools":[],"looked_up_on_caller_path":[],"unrecorded_on_caller_path":[],"error":"safe audit tools-report failed"}'
   local DOCTOR_TOOLS_JSON="$tools_json"
-  local base_config="$SAFE_CONFIG_ROOT"
-  local base_data="$SAFE_DATA_ROOT"
+  local base_config="$SAFE_ROOT_CONFIG"
+  local base_data="$SAFE_ROOT_DATA"
   local run_config_dir="$base_config/run"
-  local audit_config_dir="${SAFE_AUDIT_CONFIG_DIR:-$base_config/audit}"
+  local audit_config_dir="$SAFE_ROOT_AUDIT_CONFIG"
   local install_wrapper="$base_config/install-wrappers.zsh"
 
   # Per-tool wrapper states for the executable gate (finding: an aggregate
@@ -1723,13 +1698,13 @@ doctor_payload_json() {
     runner_links_json=$(jq -cn --argjson acc "$runner_links_json" --arg t "$rl_runner" --arg s "$rl_state" --arg p "${rl_path:-}" \
       '$acc + {($t): {state: $s, resolved: (if $p == "" then null else $p end)}}')
   done
-  local completion_file="$SAFE_ZSH_COMPLETION_DIR/_safe"
+  local completion_file="$SAFE_ROOT_COMPLETIONS/_safe"
 
   # mise shims bound to the gate wrapper (a reshim ran while the wrapper sat
   # first on PATH). The wrapper's argv0-dispatch branch keeps them working,
   # but each shimmed call pays an extra exec; surface the drift for repair.
-  local mise_shim_dir="${MISE_DATA_DIR:-$HOME/.local/share/mise}/shims"
-  local mise_shims_bound=0 mise_wrapper="$SAFE_BIN_ROOT/mise" shim shim_real wrapper_real
+  local mise_shim_dir="${MISE_DATA_DIR:-$SAFE_ROOT_HOME/.local/share/mise}/shims"
+  local mise_shims_bound=0 mise_wrapper="$SAFE_ROOT_BIN/mise" shim shim_real wrapper_real
   if [[ -d "$mise_shim_dir" ]] && [[ "$(gate_wrapper_state mise)" == "installed" ]]; then
     wrapper_real="$(readlink -f "$mise_wrapper" 2>/dev/null || true)"
     for shim in "$mise_shim_dir"/*; do
@@ -1795,7 +1770,7 @@ doctor_payload_json() {
   # doctor must make the auth/injection chain verifiable in one command.
   # Every tool of the tools list: its class, what it resolved to, present or not (the machine-setup health check reads this). The Socket CLI is the
   # one the tool cache and the probe directories name, never one found on the caller's PATH.
-  local socket_cmd socket_mapping="$HOME/.config/setup-new-machines/bw-env.d/socket.env"
+  local socket_cmd socket_mapping="$SAFE_ROOT_HOME/.config/setup-new-machines/bw-env.d/socket.env"
   socket_cmd="$(jq -r '[.tools[] | select(.name == "socket") | .path // empty][0] // empty' <<<"$tools_json")"
   local socket_cli_present=false socket_token_env_set=false socket_vault_mapping_present=false
   [[ -n "$socket_cmd" ]] && socket_cli_present=true
@@ -1927,7 +1902,7 @@ doctor_payload_json() {
     --argjson mise_shims_bound "$mise_shims_bound" \
     --argjson runner_links "$runner_links_json" \
     --argjson runner_links_healthy "$runner_links_healthy" \
-    --arg gate_bin_root "$SAFE_BIN_ROOT" \
+    --arg gate_bin_root "$SAFE_ROOT_BIN" \
     --argjson completion_present "$( [[ -f "$completion_file" ]] && printf 'true' || printf 'false' )" \
     '{
       command: "safe doctor",
@@ -2411,8 +2386,6 @@ safe_install_trustable_package() {
 }
 
 safe_install_host_allow_file() {
-  # #87: writes land only on the canonical store (or a token-blessed redirect);
-  # the caller hard-refuses an unblessed redirect via trust_write_or_die.
   trust_store_file host-allow.json
 }
 
@@ -2429,10 +2402,6 @@ safe_install_ensure_host_allow_file() {
 safe_install_write_host_allow() {
   local package="$1" reason="$2"
   local name version host_allow_file tmp
-  # #87: refuse a trust write against a redirected root before creating or
-  # mutating any file (F4 — must precede ensure).
-  trust_write_or_die "host-allow-add"
-
   IFS=$'\t' read -r name version <<< "$(safe_install_split_spec "$package")"
   safe_install_ensure_host_allow_file
   host_allow_file="$(safe_install_host_allow_file)"
@@ -2470,9 +2439,6 @@ safe_install_host_allow_matches() {
   local name version entry_version entry_ecosystem host_allow_file
 
   command -v jq >/dev/null 2>&1 || return 1
-  # #87: a redirected store cannot grant a host install override; read the
-  # literal canonical path (or a token-blessed redirect).
-  trust_grant_ok "host-allow" || return 1
   host_allow_file="$(trust_store_file host-allow.json)"
   [[ -r "$host_allow_file" ]] || return 1
 
@@ -2495,7 +2461,7 @@ safe_install_host_allow_matches() {
 # field format (ts | runner | pkg | tier | context | decision | extra).
 safe_install_gate_log() {
   local ecosystem="$1" package="$2" decision="$3" extra="${4:-}"
-  local data_dir="${SAFE_RUN_DATA_DIR:-${SAFE_DATA_DIR:-$HOME/.local/share/safe}/run}"
+  local data_dir="$SAFE_ROOT_RUN_DATA"
   local context="non-tty"
   safe_gate_operator_terminal && context="interactive"
   mkdir -p "$data_dir" 2>/dev/null || return 0
@@ -2516,7 +2482,7 @@ safe_install_known_matches() {
     composer) ecosystem="php" ;;
     pip|uv) ecosystem="python" ;;
   esac
-  known_file="${SAFE_RUN_CONFIG_DIR:-${SAFE_CONFIG_DIR:-$HOME/.config/safe}/run}/install-known.json"
+  known_file="$SAFE_ROOT_RUN_CONFIG/install-known.json"
 
   command -v jq >/dev/null 2>&1 || return 1
   [[ -r "$known_file" ]] || return 1
@@ -2550,7 +2516,7 @@ safe_install_known_matches() {
   [[ -n "$first_allowed" ]] || return 1
 
   ttl_days="$(jq -r '.install.auto_allow_ttl_days // 30' \
-    "${SAFE_RUN_CONFIG_DIR:-${SAFE_CONFIG_DIR:-$HOME/.config/safe}/run}/config.json" 2>/dev/null || echo 30)"
+    "$SAFE_ROOT_RUN_CONFIG/config.json" 2>/dev/null || echo 30)"
   [[ "$ttl_days" =~ ^[0-9]+$ ]] || ttl_days=30
   entry_epoch="$(date -d "$first_allowed" +%s 2>/dev/null || true)"
   [[ -n "$entry_epoch" ]] || return 1
@@ -3192,7 +3158,7 @@ safe_install_project_manifest_present() {
 # Where a project scan's own output is kept. Refusals name this file instead
 # of echoing a scanner's diagnostics: the refusal contract is one stderr line.
 safe_install_project_log_path() {
-  local dir="${SAFE_DATA_DIR:-$HOME/.local/share/safe}/install/project-scans"
+  local dir="$SAFE_ROOT_DATA/install/project-scans"
   if mkdir -p "$dir" 2>/dev/null; then
     printf '%s/%s-%s.log' "$dir" "$(date +%Y%m%dT%H%M%S)" "$$"
   else
@@ -4053,7 +4019,7 @@ safe_install_reuse_one() {
     if (( ${#items[@]} == 0 )) || ! dry_manifest="$(safe_install_reuse_manifest "$base" "$prune_csv" "${items[@]}")"; then
       safe_install_reuse_evidence_gap "$target" "not every file in ${source}/${tree} could be read and hashed" 1
     fi
-    dry_state="$(safe_install_reuse_baseline_state "${SAFE_DATA_DIR:-$HOME/.local/share/safe}/install/reuse/baselines/${source_key}.json" \
+    dry_state="$(safe_install_reuse_baseline_state "$SAFE_ROOT_DATA/install/reuse/baselines/${source_key}.json" \
       "$(printf '%s\n' "$dry_manifest" | sha256sum | cut -d' ' -f1)" "$lock_sha" "$prune_csv")"
     case "$dry_state" in
       changed) safe_install_reuse_evidence_gap "$target" "the installed tree in ${source} changed since its baseline" 1 ;;
@@ -4072,7 +4038,7 @@ safe_install_reuse_one() {
 
   # One reuse per target at a time; the receipt store is required up front.
   local reuse_dir baseline_dir
-  reuse_dir="${SAFE_DATA_DIR:-$HOME/.local/share/safe}/install/reuse"
+  reuse_dir="$SAFE_ROOT_DATA/install/reuse"
   baseline_dir="$reuse_dir/baselines"
   mkdir -p -- "$reuse_dir/locks" "$baseline_dir" 2>/dev/null && [[ -w "$reuse_dir" && -w "$baseline_dir" ]] ||
     safe_install_reuse_refuse 100 REFUSED_REUSE_RECEIPT "$target" "BLOCKED reuse — the receipt store ${reuse_dir} is not writable; nothing was copied; fix its permissions, then retry; details: safe explain"

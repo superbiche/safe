@@ -69,7 +69,7 @@ STUB
 chmod +x "$tmp/bin/npm"
 export PATH="$tmp/bin:$PATH"
 bash <<'INNER' || exit 1
-source <(sed '/^argv0=/,$d' "$ROOT/bin/safe")
+source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
 source "$ROOT/lib/gate-lib.sh"
 source "$ROOT/tests/lib/safe-core.sh"
 set +e
@@ -296,6 +296,8 @@ AUDIT
 chmod +x "$tmp/cap-fix/ha-audit"
 mkdir -p "$tmp/cap-fix/ha-layout"
 install -m 0755 "$ROOT/bin/safe-run" "$tmp/cap-fix/ha-layout/safe-run"
+. "$ROOT/tests/lib/safe-core.sh"
+safe_test_write_roots "$tmp/cap-fix/ha-layout" "$tmp/cap-fix/ha-roots" || exit 1   # a layout of its own has its record
 install -m 0755 "$tmp/cap-fix/ha-audit" "$tmp/cap-fix/ha-layout/safe-audit"
 python3 <<'PY' || exit 1
 import os, pathlib, pty, select, signal, time
@@ -401,7 +403,7 @@ pass 'mise grant matching stays in audit source context before consent deferral'
 # bin/safe lane: consent re-run, decline, non-TTY refusal, recursion guard.
 export ROOT tmp
 bash <<'INNER' || exit 1
-source <(sed '/^argv0=/,$d' "$ROOT/bin/safe")
+source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
 source "$ROOT/lib/gate-lib.sh"
 source "$ROOT/tests/lib/safe-core.sh"
 set +e
@@ -455,7 +457,7 @@ pass 'bin/safe consent: Y re-runs with granted env, n proceeds, non-TTY refuses 
 # forged grant must not reach the audit, so a fresh release still refuses 102
 # through the REAL safe_install_audit_package dispatch.
 bash <<'INNER' || exit 1
-source <(sed '/^argv0=/,$d' "$ROOT/bin/safe")
+source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
 source "$ROOT/lib/gate-lib.sh"
 source "$ROOT/tests/lib/safe-core.sh"
 set +e
@@ -486,7 +488,7 @@ pass 'cmd_install scrubs an inherited consent grant before the audit runs'
 # Sandbox fallback: Y routes the whole command through safe run; the route
 # suppresses later prompts; case 11 honors it too (review F8).
 bash <<'INNER' || exit 1
-source <(sed '/^argv0=/,$d' "$ROOT/bin/safe")
+source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
 source "$ROOT/lib/gate-lib.sh"
 source "$ROOT/tests/lib/safe-core.sh"
 set +e

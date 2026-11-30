@@ -35,33 +35,42 @@ Generated data lives under:
     tool-bundles/
 ```
 
-## Root Overrides
+## The roots
 
-Move all config or data:
+Where safe keeps configuration, stores, receipts, logs, caches and state is named by **one file**, the record `safe-roots` that `install.sh` writes beside the dispatcher
+(see [installation](installation.md#the-roots)): the home, the configuration root (`~/.config/safe`), the data root (`~/.local/share/safe`), the bin directory,
+the completions directory, the cache root (`~/.cache/safe`) and the `.zshrc` the installer edits. `run/`, `audit/`, `project-lane/`, `install/`, `vendor/` and `skills/`
+stay sub-directories of the configuration and data roots; the audit log, the host-allow log and the Socket cache are fixed names under them. Every program reads the record
+beside its own resolved location. **No environment variable, no `HOME` and no `XDG_*` variable names a root**; the old selectors (`SAFE_CONFIG_DIR`, `SAFE_DATA_DIR`,
+`SAFE_RUN_CONFIG_DIR`, `SAFE_RUN_DATA_DIR`, `SAFE_AUDIT_CONFIG_DIR`, `SAFE_AUDIT_DATA_DIR`, `SAFE_AUDIT_BIN_DIR`, `SAFE_BIN_DIR`, `SAFE_ZSH_COMPLETION_DIR`, `SAFE_ZSHRC`,
+`SAFE_AUDIT_AUDIT_LOG`, `SAFE_AUDIT_HOST_ALLOW_LOG`, `SAFE_AUDIT_SOCKET_CACHE_DIR`, `SAFE_RUN_SEED_DIR`, `SAFE_RUN_TRUST_OVERRIDE`) are not read. To relocate an installation, run the
+installer again at your terminal with the layout as arguments (`--config-dir`, `--data-dir`, `--bin-dir`, ...): it asks for a typed confirmation that names the old and the new roots,
+and moves nothing. A record that is unreadable, malformed, a symbolic link, or that names a relative path is a refusal (exit 100, one line): a program never falls back to another
+location. A program installed without its record is broken (exit 100: re-run the installer); a development checkout with no record keeps its roots in the git-ignored directory
+`.safe-dev-roots` inside the checkout (or in a git-ignored `bin/safe-roots`), never in the home of the user.
 
-```bash
-SAFE_CONFIG_DIR=/tmp/safe-config SAFE_DATA_DIR=/tmp/safe-data safe status
-```
+The Socket cache is `<cache root>/socket` unless the configuration key `install.socket.cache_dir` names another directory (a synced one, for instance; a leading `~/` is the
+record's home): the key is the way to share the cache between machines now that `SAFE_AUDIT_SOCKET_CACHE_DIR` is not read.
 
 ### safe's own components come from where the installer put them
 
 The dispatcher (`safe`), the gate library (`safe-gate-lib.sh`), the auditor (`safe-audit`), the runner (`safe-run`) and the core
 (`safe-core`), the Bun scanner adapter (`safe-scanner.mjs`) and the agent contract (`safe-agent-contract.json`) are found from the **resolved location of the program that needs them** — `readlink -f` of the dispatcher, of
-`safe-run`, of `safe-audit` — and from nothing else. `install.sh` writes them side by side in `$SAFE_BIN_DIR` (default
+`safe-run`, of `safe-audit` — and from nothing else. `install.sh` writes them side by side in the bin directory of the record (default
 `~/.local/bin`), the library, the adapter and the contract included; a development checkout runs its own `bin/safe`, which finds
 `lib/gate-lib.sh` and `docs/contract/agent-contract.json` beside `bin/` and the siblings in `bin/` (build the core there with
 `go build -o bin/safe-core ./cmd/safe-core`). A checkout has no rendered adapter (`share/scanner.mjs` is a template whose auditor path
 only `install.sh` fills in), so there the gate hands an aube host no scanner. `SAFE_AGENT_CONTRACT` is not read: `safe explain` prints
 the contract beside the dispatcher.
 
-**The environment does not choose them.** No environment variable, no directory under `HOME` or `SAFE_CONFIG_DIR` and no
+**The environment does not choose them.** No environment variable, no directory under `HOME` or the configuration root and no
 lookup through `PATH` names a component: a value in `SAFE_AUDIT_BIN`, `SAFE_AUDIT_PATH`, `SAFE_GATE_AUDIT_BIN`,
 `SAFE_GATE_LIB`, `SAFE_CORE_BIN` or `SAFE_RUN_PATH` is not read at all, a library, an adapter or a contract in a directory a project can ship and a
 project file can name is not looked for, and the wrappers reach the dispatcher by the absolute path `install.sh` wrote, so a
 `safe` ahead of the real one on `PATH` is not the gate. The state the gate keeps for itself (`SAFE_GATE_*`, `SAFE_REUSE_*`,
 `SAFE_INSTALL_*`) is assigned by the gate; what a process inherited under those names is dropped when the dispatcher starts.
 `tests/contract/gate_components.sh` holds all of it: a lint of the four programs and one case per bypass on a real
-installation. What the environment may still choose — the directories of configuration and stores — is a separate question (ticket 1682, part B).
+installation. The directories of configuration and stores are not the environment's either: they are the record's (above).
 
 ### What the gate looks up, and where
 
@@ -89,31 +98,14 @@ Deadlines are accepted from 5 to 99999 seconds (`SAFE_AUDIT_SOCKET_TIMEOUT`, `SA
 scanner adapter's `SAFE_SCANNER_TIMEOUT_MS` is accepted from 5000 to 25000 milliseconds, the range it really runs in: it never ran longer than 25 s, so a larger value would have
 been accepted and silently capped): a value outside gives the default and one line on stderr.
 
-### Trust is anchored to the canonical root
+### One root, one trust store
 
-`SAFE_RUN_CONFIG_DIR` / `SAFE_CONFIG_DIR` relocate the config root, but the
-**trust** decisions — host-allow host execution, `scripts-allow` lifecycle
-scripts, and the trust-store writes (`host-allow add`/`update`/`import`,
-`scripts-allow add`) — are honored only from the canonical
-`~/.config/safe/run` store. This closes an escalation path: a process that can
-run package managers only through `safe` cannot point it at a store it wrote
-itself and thereby escape the sandbox. Against a redirected root safe **fails
-safe** on reads (the grant is declined; the package still runs sandboxed) and
-**refuses writes with exit 100**; the canonical blocklist is always consulted,
-so a redirect can never hide a block.
-
-If you genuinely relocate config and want trust to apply at the new location,
-set `SAFE_RUN_TRUST_OVERRIDE=1` — it blesses the redirected store's **grants**
-(host-allow host execution and `scripts-allow` lifecycle scripts) and lifts the
-write refusal. It does **not** extend to the blocklist: that is a malice signal,
-so the canonical blocklist is always unioned in regardless of the token — a
-redirect, blessed or not, can only add blocks, never hide a canonical one. The
-override is deliberately loud (it prints a warning on every honored grant) so
-its use stands out. Note the bash-level limits: this guard
-does not defend against a `HOME` redirection, and it is not a substitute for a
-non-forgeable operator check or a root-owned store (both tracked for the Go
-rewrite). It raises the bar and leaves a bright, greppable trail; it is not a
-hard privilege boundary.
+The trust decisions — host-allow host execution, `scripts-allow` lifecycle scripts, the trust-store writes (`host-allow add`/`update`/`import`, `scripts-allow add`), the install
+approvals and the blocklist — are read from, and written to, the run directory under the record's configuration root, and nowhere else. Because there is one root there is nothing to
+compare a "redirected" store with and nothing to bless: `SAFE_RUN_TRUST_OVERRIDE` and the canonical-versus-redirected checks are gone with the redirect they guarded. A process that can run
+package managers only through `safe` cannot point it at a store it wrote itself, because no variable names one; a grant written in some other directory is not honoured; a block in the
+record's store is always consulted. The bash-level limits stay what they were: this does not defend against a process that can write the operator's own files, and it is not a substitute for
+a non-forgeable operator check or a root-owned store.
 
 ## Run Config
 
@@ -126,7 +118,7 @@ an unknown or unreachable version is refused.
 `private-registries.json` and `private-follow-state.json` hold the
 operator-managed trust for owner-controlled private registries (trusted
 origins): the local registry policy and the statements followed from fleet
-origins. They are trust stores (canonical root only,
+origins. They are trust stores (the roots record's store only,
 operator-TTY writes through `safe run private-registry`); see
 [private registries](private-registries.md).
 
@@ -262,10 +254,8 @@ pass and warnings under `environment.release_follow`.
   its namespace whatever this list says ([private registries](private-registries.md)).
 - `auto_allow_ttl_days`: freshness window for the offline/timeout fallback.
 - `project_lane`: switch for the npm project lane (default `false`; on only when
-  the operator's canonical run config, `~/.config/safe/run/config.json`, is
-  exactly one JSON document that sets it to the boolean `true`; a redirected
-  run-config directory does not turn it on unless trusted with
-  `SAFE_RUN_TRUST_OVERRIDE`). With it off the gate behaves exactly as before. With it on, `npm
+  the operator's run config, `<config root>/run/config.json` (`~/.config/safe/run/config.json`), is
+  exactly one JSON document that sets it to the boolean `true`). With it off the gate behaves exactly as before. With it on, `npm
   install` (bare or with exact `name@version` registry specs), `npm update`, `npm ci`, `npm dedupe` and
   `npm prune` in a project are judged on what they introduce over an established baseline (see
   below) and installed exactly as judged: the
@@ -930,8 +920,8 @@ pass and warnings under `environment.release_follow`.
   another checkout of the same repository run unattended, agents included; reuse runs no audit, and its
   receipt says so. `false` keeps each
   reuse an operator decision at an interactive terminal (exit 102 otherwise).
-  Only the JSON boolean `true` enables it, and only from the canonical run
-  store: a redirected config root needs `SAFE_RUN_TRUST_OVERRIDE`. See
+  Only the JSON boolean `true` enables it, and only from the run store of the
+  roots record. See
   [reuse of installed dependencies](command-reference.md#reuse-of-installed-dependencies).
 - `block_severities`: affecting-advisory severities that hard-BLOCK instead
   of WARN. Values use the severity ladder's vocabulary (`critical`, `high`,
@@ -999,8 +989,8 @@ pass and warnings under `environment.release_follow`.
   across trusted machines instead of on every host. The cache is safe to share:
   entries are per-package JSON keyed by purl (no secrets — Socket scores are
   public), atomically written, and TTL-bounded, so concurrent writers and stale
-  entries are already handled. The `SAFE_AUDIT_SOCKET_CACHE_DIR` env var
-  overrides this (used by the test suite) and takes precedence over the config.
+  entries are already handled. This key is the only way to name the cache
+  directory: `SAFE_AUDIT_SOCKET_CACHE_DIR` is not read.
 
 Common sandbox settings include:
 
@@ -1039,10 +1029,6 @@ Unknown machine names are treated as SSH host names.
 SAFE_AUDIT_GRYPE_DB_MAX_AGE_DAYS
 SAFE_INSTALL_TIMEOUT_SECONDS
 SAFE_AUDIT_SOCKET_TIMEOUT
-SAFE_AUDIT_SOCKET_CACHE_DIR
-SAFE_ZSH_COMPLETION_DIR
-SAFE_ZSHRC
-SAFE_BIN_DIR
 ```
 
 Use environment overrides for tests, temporary runs, or host-specific policy. Keep durable policy in config files.

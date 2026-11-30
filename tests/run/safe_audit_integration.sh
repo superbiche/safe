@@ -820,6 +820,7 @@ pass "unknown-package clean GO continues into the sandbox"
 
 # F: no installed safe-audit -> degrade honestly (warn + continue), no verdict. A safe-run with NO auditor beside it (and the mock one on PATH).
 mkdir -p "$tmp/lonely"; install -m 0755 "$ROOT/bin/safe-run" "$tmp/lonely/safe-run"
+safe_test_write_roots "$tmp/lonely" "$tmp/lonely-roots" || fail "record for the lonely runner"
 set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-pf-missing" SAFE_RUN_DATA_DIR="$tmp/data-pf-missing" \
 SAFE_TEST_RUN="$tmp/lonely/safe-run" \
@@ -1053,6 +1054,7 @@ pass "forced BLOCK runs once but is never persisted as sandbox-known (F1)"
 fake="$tmp/fake-install"; decoy="$tmp/decoy-bin"
 mkdir -p "$fake" "$decoy"
 command cp "$SAFE_RUN" "$fake/safe-run"
+safe_test_write_roots "$fake" "$tmp/fake-roots" || fail "record for the fake install"
 cat > "$fake/safe-audit" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SIBLING_LOG"

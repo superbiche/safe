@@ -45,7 +45,7 @@ run_install() {
   : > "$tmp/rec"; rm -f "$tmp/rc"
   printf '%s\0' "$@" > "$tmp/args"
   bash <<'INNER'
-source <(sed '/^argv0=/,$d' "$ROOT/bin/safe")
+source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
 source "$ROOT/lib/gate-lib.sh"
 set +e
 cd "$tmp/project" || exit 1

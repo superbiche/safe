@@ -65,7 +65,7 @@ case "$LANE" in
   defer)   safe_gate_check "$TEST_PKG" "$TEST_ECO" defer-socket-consent || rc=$? ;;
   mise)    safe_gate_mise_check_with_env '' "$TEST_PKG" "$TEST_ECO" || rc=$? ;;
   bin-safe)
-    source <(sed '/^argv0=/,$d' "$ROOT/bin/safe")
+    source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
     source "$ROOT/lib/gate-lib.sh"
     source "$ROOT/tests/lib/safe-core.sh"
     safe_gate_operator_terminal() { [[ "$TEST_TERMINAL" == 1 ]]; }

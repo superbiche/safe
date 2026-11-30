@@ -43,6 +43,9 @@ STUB
 chmod +x "$STUB_BIN/safe-audit"
 # the dispatcher is a copy laid out beside the stub auditor: it finds the auditor from its own resolved location (ticket 1682)
 install -m 0755 "$ROOT/bin/safe" "$STUB_BIN/safe"
+# the copy has a record beside it, as an installed dispatcher has
+. "$ROOT/tests/lib/safe-core.sh"
+safe_test_write_roots "$STUB_BIN" "$TEST_ROOT/bin.roots" || exit 1
 SAFE="$STUB_BIN/safe"
 
 cat > "$TEST_ROOT/payload.json" <<'JSON'
@@ -354,6 +357,7 @@ STUB
   mkdir -p "$TEST_ROOT/jqbin"
   install -m 0755 "$ROOT/bin/safe" "$TEST_ROOT/jqbin/safe"
   cp "$STUB_BIN/safe-audit" "$TEST_ROOT/jqbin/safe-audit"
+  safe_test_write_roots "$TEST_ROOT/jqbin" "$TEST_ROOT/jqbin.roots" || return 1
   sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${stub}:/usr/bin:/bin#" "$TEST_ROOT/jqbin/safe"
   SAFE="$TEST_ROOT/jqbin/safe" run_report_fp "$repo" demo >/dev/null 2>"$TEST_ROOT/err-render" || status=$?
   if (( status == 0 )); then

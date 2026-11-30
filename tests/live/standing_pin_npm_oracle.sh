@@ -39,6 +39,9 @@ printf '{"name":"o","version":"1.0.0"}\n' > "${WORK}/other/package.json"
 git -C "${WORK}/R/pkg" init -q . >/dev/null 2>&1
 STORE_HOME="${WORK}/store-home"
 mkdir -p "${STORE_HOME}/.config/safe/run"
+# the core reads the roots record beside it (ticket 1682, B2), not HOME: a copy of the core in a directory of its own whose record names the isolated store home
+mkdir -p "${WORK}/core-dir"; cp "${CORE}" "${WORK}/core-dir/safe-core"; CORE="${WORK}/core-dir/safe-core"
+safe_test_write_roots "${WORK}/core-dir" "${WORK}/core-roots" --root "home=${STORE_HOME}" --root "config=${STORE_HOME}/.config/safe" || exit 1
 
 # a pin by the core's own writer, at a terminal (a pty), in the isolated store home
 pin() {

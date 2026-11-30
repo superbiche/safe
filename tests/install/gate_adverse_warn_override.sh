@@ -197,7 +197,7 @@ pass "a failed grant is surfaced, not fatal"
 # Each check runs in its own `bash -c` so bin/safe's `set -euo pipefail` and any
 # top-level side effects stay contained.
 SAFE_BIN="$ROOT/bin/safe"
-SRC="source <(sed '/^argv0=/,\$d' '$SAFE_BIN')"
+SRC="source <(sed -e '/^argv0=/,\$d' -e '/^safe_roots_load /d' '$SAFE_BIN')"
 
 # F2: err prepends EXACTLY one 'safe:'
 out="$(bash -c "$SRC; err 'demo — x'" 2>&1)"

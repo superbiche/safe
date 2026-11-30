@@ -21,7 +21,7 @@ done
 printf 'ok - wrappers and isolated mise audits consume local approval without a terminal\n'
 export ROOT tmp
 bash <<'INNER'
-source <(sed '/^argv0=/,$d' "$ROOT/bin/safe")
+source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
 source "$ROOT/lib/gate-lib.sh"
 source "$ROOT/tests/lib/safe-core.sh"
 SAFE_TEST_AUDIT="$tmp/audit"

@@ -25,7 +25,7 @@ fi
 
 # The reader as each program carries it: its two functions and the key list, run from a shell of their own.
 reader_of() { # $1 program -> a script text
-  sed -n '/^SAFE_ROOT_KEYS=/p;/^safe_roots_refuse() {/p;/^safe_roots_load() {/,/^}$/p' "$ROOT/bin/$1"
+  sed -n '/^SAFE_ROOT_KEYS=/p;/^safe_roots_refuse() {/p;/^safe_roots_derive() {/p;/^safe_roots_load() {/,/^}$/p' "$ROOT/bin/$1"
 }
 bash_answer() { # $1 program, $2 directory -> the core's format, or the refusal line, and the exit code on the last line
   local prog="$1" dir="$2"

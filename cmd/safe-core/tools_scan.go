@@ -36,7 +36,13 @@ func toolsScan(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	home, _ := os.UserHomeDir()
+	// the operator's home is the roots record's (ticket 1682, B2): not HOME, not the passwd entry
+	rts, rerr := loadRoots()
+	if rerr != nil {
+		fmt.Fprintln(stderr, rerr)
+		return 100
+	}
+	home := rts.Home
 	if *host == "" {
 		h, err := os.Hostname()
 		if err != nil || h == "" {

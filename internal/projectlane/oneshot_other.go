@@ -5,7 +5,7 @@ package projectlane
 import "errors"
 
 // The one-shot store needs descriptor-relative access: only Linux has it here. Nothing is pinned elsewhere.
-type OneShotStore struct{ Home string }
+type OneShotStore struct{ Home, Config string }
 type OneShotEntry struct {
 	Path  string `json:"path"`
 	Dev   uint64 `json:"dev"`

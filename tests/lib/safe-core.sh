@@ -153,6 +153,11 @@ safe_test_as_dispatcher() {
   RUN_EXE="$dir/safe-run"
   CORE_EXE="$dir/safe-core"
   export SAFE_DIR
+  # the roots (ticket 1682, B2): the sourced dispatcher text reads no record at source time (the suites drop that one line: a sourced copy has no location of its own); this directory
+  # gets a record of its own, as a layout does, and the sourced reader reads it
+  [[ -f "$dir/safe-roots" ]] || safe_test_write_roots "$dir" "${dir%/}.roots" || return 1
+  safe_roots_load "$dir"
+  safe_roots_transition
 }
 
 # safe_test_installer_copy <repo-root> <dest> <passwd-home>

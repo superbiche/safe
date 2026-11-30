@@ -7,13 +7,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/superbiche/safe/internal/roots"
 )
 
 // A direct call of the writer from a session that is not the operator's terminal is refused BEFORE the store is touched: a cold
 // home stays cold (the defect found at c731124: the terminal check lived in the shell only).
 func TestAddAndRemoveRefuseWithoutAnOperatorTerminal(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	useRoots(t, home)
 	project := t.TempDir()
 	if err := os.WriteFile(filepath.Join(project, "package.json"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
@@ -60,7 +62,7 @@ func TestOperatorTerminalNeedsATerminalAndNoMarker(t *testing.T) {
 
 func TestListOnAColdHomeCreatesNothing(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	useRoots(t, home)
 	var out, errOut bytes.Buffer
 	if code := run([]string{"one-shot-store", "list"}, strings.NewReader(""), &out, &errOut); code != 0 || strings.TrimSpace(out.String()) != "[]" {
 		t.Fatalf("%d %q %q", code, out.String(), errOut.String())
@@ -72,7 +74,7 @@ func TestListOnAColdHomeCreatesNothing(t *testing.T) {
 
 func TestListSaysCannotTellWithAStatusOfItsOwn(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	useRoots(t, home)
 	run0 := filepath.Join(home, ".config", "safe", "run")
 	if err := os.MkdirAll(run0, 0o700); err != nil {
 		t.Fatal(err)
@@ -89,10 +91,10 @@ func TestListSaysCannotTellWithAStatusOfItsOwn(t *testing.T) {
 	}
 }
 
-// `--home` is no anchor: the only home is $HOME. A listing that names another store reads nothing of it.
+// `--home` is no anchor: the only home is the roots record's. A listing that names another store reads nothing of it.
 func TestThereIsNoWayToNameAnotherHome(t *testing.T) {
 	mine, other := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", mine)
+	useRoots(t, mine)
 	run0 := filepath.Join(other, ".config", "safe", "run")
 	if err := os.MkdirAll(run0, 0o700); err != nil {
 		t.Fatal(err)
@@ -128,4 +130,34 @@ type partialReader struct{}
 func (partialReader) Read(p []byte) (int, error) {
 	copy(p, "y")
 	return 1, io.ErrUnexpectedEOF
+}
+
+// useRoots makes the core read a record that names home as the home and <home>/.config/safe as the configuration root (a test binary has no record beside it).
+func useRoots(t *testing.T, home string) {
+	t.Helper()
+	prev := loadRoots
+	loadRoots = func() (roots.Roots, error) {
+		return roots.Roots{Home: home, Config: filepath.Join(home, ".config", "safe"), Data: filepath.Join(home, ".local", "share", "safe"), Source: "record"}, nil
+	}
+	t.Cleanup(func() { loadRoots = prev })
+}
+
+// A configuration root that is not under the home is a relocated layout: the store is <config>/run, its own ownership and mode are checked, and HOME names nothing.
+func TestAConfigurationRootOutsideTheHomeIsTheStore(t *testing.T) {
+	home, config := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	prev := loadRoots
+	loadRoots = func() (roots.Roots, error) { return roots.Roots{Home: home, Config: config, Source: "record"}, nil }
+	t.Cleanup(func() { loadRoots = prev })
+	if err := os.MkdirAll(filepath.Join(config, "run"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	doc := `{"schema_version":1,"projects":[]}`
+	if err := os.WriteFile(filepath.Join(config, "run", "one-shot-projects.json"), []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := run([]string{"one-shot-store", "list"}, strings.NewReader(""), &out, &errOut); code != 0 || strings.TrimSpace(out.String()) != "[]" {
+		t.Fatalf("%d %q %q", code, out.String(), errOut.String())
+	}
 }
