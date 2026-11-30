@@ -176,9 +176,9 @@ jq -e '.tools.looked_up_on_caller_path | index("node") and index("npm") and (ind
 # this suite rewrote in the installation above (the refusing curl).
 INST_B="$TEST_ROOT/inst-shimmed"; mkdir -p "$INST_B"; : > "$MARK/ran"
 # The tree is a git repository of its own, with a commit (`go build` stamps the revision of a repository it builds in, and starts `git` for it: in a worktree, where .git is a file, a suite
-# may not see it; in a clone it does). The scratch repository is made here, from the tracked files of the checkout, so the case does not depend on where the suite runs.
+# may not see it; in a clone it does). The scratch repository is made here, from the files of the checkout (it works the same in a worktree, a clone and an archive copy), so the case does not depend on where the suite runs.
 GITREPO="$(mktemp -d "$TEST_ROOT/gitrepo.XXXXXX")"
-( cd "$ROOT" && git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf - ) | tar -xf - -C "$GITREPO"
+( cd "$ROOT" && tar --exclude=./.git --exclude=./tmp --exclude='*.log' -cf - . ) | tar -xf - -C "$GITREPO"
 ( cd "$GITREPO" && git init -q . && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m scratch ) >/dev/null 2>&1 || fail "the scratch git repository could not be made"
 [[ -d "$GITREPO/.git" ]] || fail "the scratch repository has no .git directory"
 # the Go toolchain is the caller's own: a `go` of the caller's PATH (it records the PATH it was run with, then is the real one) is what the installer builds with, and runs with the caller's PATH
