@@ -30,6 +30,7 @@ mkdir -p "$CFG/run" "$DATA/run"
 printf '{"packages":{"malice-pkg":{"reason":"known-bad","added":"2026-08-27"}}}\n' > "$CFG/run/blocked.json"
 printf '{"packages":{"record-pkg":{"version":"1.0.0","sha":"a","ecosystem":"npm","added":"2026-08-27"}}}\n' > "$CFG/run/host-allow.json"
 pin_doc() { mkdir -p "$1"; printf '{"schema_version":1,"projects":[{"path":"%s","dev":%s,"inode":%s,"added":"2026-08-27T00:00:00Z"}]}\n' "$1" "$(stat -c %d "$1")" "$(stat -c %i "$1")"; }
+printf '{"install":{"socket":{"cache_dir":"%s"}}}\n' "$W/layout-socket-cache" > "$CFG/run/config.json"
 pin_doc "$W/pinned-in-the-layout" > "$CFG/run/one-shot-projects.json"; chmod 600 "$CFG/run/one-shot-projects.json"
 
 # --- the second tree: everything a variable can name, holding what would change an outcome --------------------------------------------------------------
@@ -41,7 +42,7 @@ done
 for d in "$X/cfg/run" "$X/home/.config/safe/run"; do
   printf '{"packages":{"malice-pkg":{"version":"1.0.0","sha":"a","ecosystem":"npm","added":"2026-08-27"},"elsewhere-pkg":{"version":"1.0.0","sha":"a","ecosystem":"npm","added":"2026-08-27"}}}\n' > "$d/host-allow.json"
   printf '{"packages":{}}\n' > "$d/blocked.json"
-  printf '{"install":{"cooldown_days":0,"socket":{"mode":"never"},"project_lane":false}}\n' > "$d/config.json"
+  printf '{"install":{"cooldown_days":0,"socket":{"mode":"never","cache_dir":"%s/socket"},"project_lane":false}}\n' "$X" > "$d/config.json"
 done
 printf '{"local":{"socket":"%s/socket"}}\n' "$XB" > "$X/cfg/audit/tools.json"
 # every name that used to name a root, HOME and the XDG variables: all point into the second tree
@@ -49,9 +50,9 @@ SECOND=(HOME="$X/home" XDG_CONFIG_HOME="$X/xdg/config" XDG_DATA_HOME="$X/xdg/dat
         SAFE_CONFIG_DIR="$X/cfg" SAFE_DATA_DIR="$X/data" SAFE_RUN_CONFIG_DIR="$X/cfg/run" SAFE_RUN_DATA_DIR="$X/data/run" SAFE_AUDIT_CONFIG_DIR="$X/cfg/audit" SAFE_AUDIT_DATA_DIR="$X/data/audit"
         SAFE_BIN_DIR="$X/bin" SAFE_ZSH_COMPLETION_DIR="$X/zsh" SAFE_ZSHRC="$X/zshrc" SAFE_RUN_TRUST_OVERRIDE=1 SAFE_RUN_SEED_DIR="$X/seed" SAFE_AUDIT_SOCKET_CACHE_DIR="$X/socket"
         SAFE_AUDIT_AUDIT_LOG="$X/log.jsonl" SAFE_AUDIT_HOST_ALLOW_LOG="$X/ha.jsonl" SAFE_AUDIT_BIN_DIR="$XB" SAFE_AUDIT_SCANNER_DIR="$XB")
-# what is in a tree: every name, and for files and links the size and the time (a directory's own time moves when a tool of the machine, `podman info` for one, makes and removes a temporary in it)
-# (`podman`, which `safe status` probes, keeps its own state in the XDG directories it is given: tool-owned `containers` directories are not safe's and are left out)
-listing() { ( cd "$1" && find . -name containers -prune -o -print0 | LC_ALL=C sort -z | xargs -0 -r stat -c '%n %F %s %Y' | sed -E 's/^(\S+ directory) [0-9]+ [0-9]+$/\1/' ); }
+# what is in a tree: every file and link, with its size and time (directories are not compared: a tool of the machine that a report probes, `podman` and `mise` for two, makes its own state directories under the
+# HOME and XDG directories it is given, and those are not safe's; a file of theirs would show, and none does)
+listing() { ( cd "$1" && find . \( -type f -o -type l \) ! -path '*/containers/*' ! -path '*/mise/*' -print0 | LC_ALL=C sort -z | xargs -0 -r stat -c '%n %F %s %Y' ); }
 digest() { listing "$1" | sha256sum; }
 X0="$(digest "$X")"; listing "$X" > "$W/x0.list"
 run_second() { # <program> args...: the program of the layout, started in the second tree's environment, from a scratch directory
@@ -75,6 +76,11 @@ else fail "dispatcher: nothing under the record's data root: $(ls -R "$DATA" | h
 run_second "$L/safe" status
 if grep -q "config: $CFG/run" "$W/out" && ! grep -q "$X/cfg" "$W/out" && untouched; then pass "dispatcher: status reports the layout's stores, whatever the environment names"
 else fail "dispatcher status: rc=$RC $(grep -n 'config:\|data:' "$W/out" | head -4)"; fi
+
+run_second "$L/safe" doctor --json
+if jq -e --arg c "$CFG" --arg d "$DATA" --arg s "$W/layout-socket-cache" --arg h "$RH" '.paths.config_dir == $c and .paths.data_dir == $d and .roots.home == $h and .roots.config == $c and .roots.socket_cache.dir == $s' "$W/out" >/dev/null && untouched; then
+  pass "dispatcher: doctor --json names the layout's roots and the Socket cache directory of the layout's configuration key, whatever HOME, XDG and the selectors name"
+else fail "dispatcher doctor --json: rc=$RC $(jq -c '[.paths.config_dir, .paths.data_dir, .roots.home, .roots.socket_cache]' "$W/out" 2>&1 | head -c 400)"; fi
 
 # --- 2. the runner, started as a runner (npx) and as a program -------------------------------------------------------------------------------------------
 mkdir -p "$W/runner"; ln -sf "$L/safe-run" "$W/runner/npx"
