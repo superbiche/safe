@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- Gate: where safe keeps its configuration, stores, receipts, logs, caches and state is one record beside the dispatcher, and no environment variable, `HOME` or `XDG_*` variable names it (ticket 1682, B2).
+  Until now `SAFE_CONFIG_DIR=<dir> safe ...` (and `SAFE_RUN_CONFIG_DIR`, `SAFE_DATA_DIR`, `SAFE_AUDIT_*_DIR`, `SAFE_BIN_DIR`, `SAFE_AUDIT_SOCKET_CACHE_DIR`, `SAFE_RUN_SEED_DIR`, ...) or a `HOME` that a project
+  file could set decided which host-allow, scripts-allow, blocklist and follow ledger the gate read; the blessing token `SAFE_RUN_TRUST_OVERRIDE`, the canonical-versus-redirected comparison and the
+  blocklist union for a redirect existed to defend that, and are gone with it (one root, nothing to bless). `install.sh` writes the record `safe-roots` (`~/.local/bin/safe-roots` on a default machine:
+  `home`, `config`, `data`, `bin`, `completions`, `cache`, `zshrc`) from the passwd home of the user who runs it, and `safe`, `safe-run`, `safe-audit` and `safe-core` each read the record beside their
+  own resolved location. A machine installed by an earlier release changes nothing: the default record names today's directories and no store is moved, copied or removed. A record that is missing
+  (an installed layout), unreadable, malformed, a symbolic link or that names a relative path refuses 100 on one line; a program never falls back to another location. A development checkout with no
+  record keeps its roots in `.safe-dev-roots` inside the checkout (git-ignored), never in your home.
+  **What you see.** A variable that used to name a root or a component and is still set gets ONE stderr line from the dispatcher, before anything else, naming every such variable and what replaces it
+  (`SAFE_AUDIT_SOCKET_CACHE_DIR` -> the configuration key `install.socket.cache_dir`; the roots -> the installer's arguments); `HOME` and `XDG_*` get none. A value equal to the record's still earns the
+  line. `safe status`, `safe doctor` and `safe doctor --json` print the roots, say when they are not the defaults of the passwd home, show the Socket cache directory in use and where it comes from,
+  and list the ignored variables (`doctor --json`: new keys `roots` and `ignored_variables`; no key renamed or removed).
+  **What the installer does now.** `install.sh` and `uninstall.sh` take another layout as ARGUMENTS (`--home-dir`, `--bin-dir`, `--config-dir`, `--data-dir`, `--completions-dir`, `--cache-dir`, `--zshrc`,
+  `--agent-skill-dir`) and read none of `SAFE_BIN_DIR`, `SAFE_CONFIG_DIR`, `SAFE_DATA_DIR`, `SAFE_RUN_*_DIR`, `SAFE_AUDIT_*_DIR`, `SAFE_ZSH_COMPLETION_DIR`, `SAFE_ZSHRC`, `SAFE_AGENT_SKILL_DIRS`,
+  `XDG_CONFIG_HOME` or `HOME`: a root variable that is set and equal to what it chooses has no effect (this is what the release updater of earlier releases passes), one that differs is refused on one
+  line naming the variable, both values and the arguments, and a `HOME` that is not the passwd home is refused unless `--home-dir` names the home. Changing the roots of an installation that is there
+  (a record naming other roots, or a dispatcher with no record while the arguments are not the passwd home's defaults) needs a typed confirmation at an operator terminal that names the old and the
+  new roots (exit 102 anywhere else); nothing is moved. `--print-record` prints the record and writes nothing. The record is written before the programs and removed last. The files safe generates
+  (`install-wrappers.zsh`, the completion) carry absolute paths; the systemd units keep `%h` for the default roots and name absolute paths otherwise, and the units go under `<home>/.config/systemd/user`
+  (`XDG_CONFIG_HOME` is not read); for a home that is not the passwd home the installer never calls the service manager.
+  **What a relocated machine must do.** A machine whose roots were relocated by exporting `SAFE_CONFIG_DIR` (or its siblings) at install time is refused by the first release that carries B2 until the
+  operator re-runs the installer with arguments at a terminal (`./install.sh --config-dir <dir> --data-dir <dir> --bin-dir <dir> ...`): the release updater of earlier releases passes the variables it read, they
+  differ from the defaults, and the installer says so on one line with the way out. From then on `safe release follow` hands the record's roots to the installer of each verified release as arguments,
+  installs into, and probes, the directory the running dispatcher is in. If you exported `SAFE_AUDIT_SOCKET_CACHE_DIR` in your shell profile to share the Socket cache between machines, set
+  `install.socket.cache_dir` in `<config>/run/config.json` first (a leading `~/` is the record's home), or the machine goes back to a local cache.
+  Also: `SAFE_RUN_SEED_DIR` is removed (a store was seeded from a directory the caller named); `GNUPGHOME`'s default for the release updater is `<home>/.gnupg` of the record (the keyring the signature is verified
+  against is a staging one holding only keys exported by pinned fingerprint, as before); the scanners' probe directories and the exports under `~/Sync/state` follow the record's home, and the
+  Go core reads the record beside it (the standing decision store and `tools-scan`), not `HOME`.
 - Gate: the programs run under a PATH of their own, and a program a caller puts first on PATH is no longer one of the tools of the gate (ticket 1682, B1). A `timeout`,
   `jq`, `sed`, `curl` or `git` placed first on `PATH` by a project file or a shell profile could replace the tool the gate runs (a `timeout` shim bypassed the
   audit; a `socket` or an `osv-scanner` could answer for the check). Now `safe`, `safe-run` and `safe-audit` assign `PATH=/usr/bin:/bin` before their first external command

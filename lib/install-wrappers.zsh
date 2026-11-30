@@ -25,7 +25,7 @@ _safe_gate_shell_check() {
 
   # Check the FULL wrapper set with the exact per-tool marker — an npm-only
   # probe concealed missing or foreign sibling wrappers.
-  local bin_dir='@SAFE_BIN_DIR@'
+  local bin_dir='@ROOT_BIN@'
   local tool wrapper
   local -a broken=()
   for tool in npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise; do

@@ -10,6 +10,38 @@ SAFE_SYSTEM_PATH=/usr/bin:/bin
 PATH="$SAFE_SYSTEM_PATH"
 export PATH
 
+# A variable that used to name a root or a component of safe and is not read any more says so, once (ticket 1682, B2): ONE line on stderr, printed here, by the dispatcher only and before
+# anything else (so the last line of a refusal stays the refusal), naming every such variable that is set and what replaces it. The programs the dispatcher starts print nothing: they read
+# their own record and no variable. A variable equal to what the record names still earns the line: it is ignored all the same, and a profile that exports it would diverge from the record
+# without a word the day the record changes. `HOME` and `XDG_*` get none (a harness isolates with them all day); `safe status` and `safe doctor` say what the roots are.
+SAFE_IGNORED_VARIABLES=()
+safe_ignored_variables_note() {
+  local name hows="" roots=0 cache=0 trust=0 comps=0 seed=0
+  for name in SAFE_BIN_DIR SAFE_CONFIG_DIR SAFE_DATA_DIR SAFE_RUN_CONFIG_DIR SAFE_RUN_DATA_DIR SAFE_AUDIT_CONFIG_DIR SAFE_AUDIT_DATA_DIR SAFE_AUDIT_BIN_DIR SAFE_ZSH_COMPLETION_DIR SAFE_ZSHRC \
+      SAFE_AUDIT_AUDIT_LOG SAFE_AUDIT_HOST_ALLOW_LOG SAFE_AUDIT_SOCKET_CACHE_DIR SAFE_RUN_SEED_DIR SAFE_RUN_TRUST_OVERRIDE \
+      SAFE_AUDIT_BIN SAFE_AUDIT_PATH SAFE_GATE_AUDIT_BIN SAFE_GATE_LIB SAFE_CORE_BIN SAFE_RUN_PATH SAFE_AGENT_CONTRACT SAFE_AUDIT_SCANNER_DIR; do
+    [[ -n "${!name-}" ]] || continue
+    SAFE_IGNORED_VARIABLES+=("$name")
+    case "$name" in
+      SAFE_AUDIT_SOCKET_CACHE_DIR) cache=1 ;;
+      SAFE_RUN_TRUST_OVERRIDE) trust=1 ;;
+      SAFE_RUN_SEED_DIR) seed=1 ;;
+      SAFE_AUDIT_BIN|SAFE_AUDIT_PATH|SAFE_GATE_AUDIT_BIN|SAFE_GATE_LIB|SAFE_CORE_BIN|SAFE_RUN_PATH|SAFE_AGENT_CONTRACT|SAFE_AUDIT_SCANNER_DIR) comps=1 ;;
+      *) roots=1 ;;
+    esac
+  done
+  (( ${#SAFE_IGNORED_VARIABLES[@]} )) || return 0
+  (( roots )) && hows+="; the roots are the record's (install.sh --config-dir/--data-dir/--bin-dir at your terminal changes them)"
+  (( cache )) && hows+="; the Socket cache directory is the configuration key install.socket.cache_dir"
+  (( trust )) && hows+="; there is one trust store, nothing to bless"
+  (( seed )) && hows+="; a store is never seeded from a directory"
+  (( comps )) && hows+="; components are the ones beside safe"
+  local joined="" n
+  for n in "${SAFE_IGNORED_VARIABLES[@]}"; do joined+="${joined:+, }$n"; done
+  printf 'safe: ignoring %s from the environment (not read any more)%s\n' "$joined" "$hows" >&2
+}
+safe_ignored_variables_note
+
 SAFE_VERSION="1.76.0"
 # Exported at the top level, not per-subcommand: safe-audit pins itself to
 # this version, and every route that reaches it — the gate, `safe audit ...`,
@@ -205,23 +237,7 @@ safe_roots_load() {
   [[ "$layout" == installed ]] || SAFE_ROOT_SOURCE=dev-record
   safe_roots_derive
 }
-# BRANCH-ONLY TRANSITION (ticket 1682, B2; deleted at the cut-over commit): until the suites run from layouts of their own, a root variable that is set still names the root, in place of the
-# record. Never HOME for a store: an unset selector gives the record's root (or the checkout's own .safe-dev-roots), not a directory of the passwd home.
-safe_roots_transition() {
-  [[ -z "${SAFE_CONFIG_DIR:-}" ]] || { SAFE_ROOT_CONFIG="$SAFE_CONFIG_DIR"; SAFE_ROOT_RUN_CONFIG="$SAFE_CONFIG_DIR/run"; SAFE_ROOT_AUDIT_CONFIG="$SAFE_CONFIG_DIR/audit"; }
-  [[ -z "${SAFE_DATA_DIR:-}" ]] || { SAFE_ROOT_DATA="$SAFE_DATA_DIR"; SAFE_ROOT_RUN_DATA="$SAFE_DATA_DIR/run"; SAFE_ROOT_AUDIT_DATA="$SAFE_DATA_DIR/audit"; }
-  [[ -z "${SAFE_RUN_CONFIG_DIR:-}" ]] || SAFE_ROOT_RUN_CONFIG="$SAFE_RUN_CONFIG_DIR"
-  [[ -z "${SAFE_RUN_DATA_DIR:-}" ]] || SAFE_ROOT_RUN_DATA="$SAFE_RUN_DATA_DIR"
-  [[ -z "${SAFE_AUDIT_CONFIG_DIR:-}" ]] || SAFE_ROOT_AUDIT_CONFIG="$SAFE_AUDIT_CONFIG_DIR"
-  [[ -z "${SAFE_AUDIT_DATA_DIR:-}" ]] || SAFE_ROOT_AUDIT_DATA="$SAFE_AUDIT_DATA_DIR"
-  [[ -z "${SAFE_BIN_DIR:-}" ]] || SAFE_ROOT_BIN="$SAFE_BIN_DIR"
-  [[ -z "${SAFE_ZSH_COMPLETION_DIR:-}" ]] || SAFE_ROOT_COMPLETIONS="$SAFE_ZSH_COMPLETION_DIR"
-  [[ -z "${SAFE_ZSHRC:-}" ]] || SAFE_ROOT_ZSHRC="$SAFE_ZSHRC"
-  [[ -z "${SAFE_AUDIT_SOCKET_CACHE_DIR:-}" ]] || SAFE_ROOT_SOCKET_CACHE="$SAFE_AUDIT_SOCKET_CACHE_DIR"
-  [[ -z "${HOME:-}" ]] || SAFE_ROOT_HOME="$HOME"
-}
 safe_roots_load "$SAFE_DIR"
-safe_roots_transition
 # One root, one store (ticket 1682, B2): the trust stores are the files of the run directory under the record's configuration root. There is no second, canonical store to compare
 # a redirected one with, and nothing to bless: a variable that names another directory is not read, and what is granted in that directory is not honoured.
 trust_store_file() { printf '%s/%s' "$SAFE_ROOT_RUN_CONFIG" "$1"; }
@@ -759,8 +775,63 @@ runner_gate_state() {
   fi
 }
 
+# What the roots are, where they came from, and whether they are the defaults of the passwd home (ticket 1682, B2): one JSON object, the same text for `status`, `doctor` and `doctor --json`.
+# `source` is "record" (an installation), "dev-record" (a git-ignored bin/safe-roots in a checkout) or "dev-checkout" (no record: the checkout's own .safe-dev-roots, where scanners of the
+# operator are never looked for). `differing` names the keys that are not the passwd home's defaults; `socket_cache` is the directory the Socket scores are kept in and where that comes
+# from: the configuration key install.socket.cache_dir, or the default under the cache root.
+safe_roots_json() {
+  local pw k want have differing=() cache_dir cache_origin cfg_dir
+  # the passwd home, read with builtins (a report is made on a machine that lacks tools; the sweep of tests/contract/gate_tools.sh holds it): empty when /etc/passwd does not hold the user
+  pw=""
+  if [[ -r /etc/passwd ]]; then
+    local pw_name pw_x pw_uid pw_rest
+    while IFS=: read -r pw_name pw_x pw_uid pw_rest; do [[ "$pw_uid" == "$UID" ]] && { IFS=: read -r _ _ pw _ <<<"$pw_rest"; break; }; done < /etc/passwd
+  fi
+  for k in home config data bin completions cache zshrc; do
+    case "$k" in
+      home) want="$pw" have="$SAFE_ROOT_HOME" ;; config) want="$pw/.config/safe" have="$SAFE_ROOT_CONFIG" ;; data) want="$pw/.local/share/safe" have="$SAFE_ROOT_DATA" ;;
+      bin) want="$pw/.local/bin" have="$SAFE_ROOT_BIN" ;; completions) want="$pw/.local/share/zsh/site-functions" have="$SAFE_ROOT_COMPLETIONS" ;;
+      cache) want="$pw/.cache/safe" have="$SAFE_ROOT_CACHE" ;; zshrc) want="$pw/.zshrc" have="$SAFE_ROOT_ZSHRC" ;;
+    esac
+    [[ -n "$pw" && "$(readlink -m -- "$have" 2>/dev/null)" == "$(readlink -m -- "$want" 2>/dev/null)" ]] || differing+=("$k")
+  done
+  cache_origin="the default, under the cache root"; cache_dir="$SAFE_ROOT_CACHE/socket"
+  cfg_dir="$(jq -r '.install.socket.cache_dir // empty' "$SAFE_ROOT_RUN_CONFIG/config.json" 2>/dev/null || true)"
+  if [[ -n "$cfg_dir" ]]; then
+    case "$cfg_dir" in "~") cfg_dir="$SAFE_ROOT_HOME" ;; "~/"*) cfg_dir="$SAFE_ROOT_HOME/${cfg_dir#\~/}" ;; esac
+    cache_dir="$cfg_dir"; cache_origin="the configuration key install.socket.cache_dir"
+  fi
+  jq -n --arg source "$SAFE_ROOT_SOURCE" --arg record "$SAFE_ROOT_RECORD" --arg home "$SAFE_ROOT_HOME" --arg config "$SAFE_ROOT_CONFIG" --arg data "$SAFE_ROOT_DATA" \
+    --arg bin "$SAFE_ROOT_BIN" --arg completions "$SAFE_ROOT_COMPLETIONS" --arg cache "$SAFE_ROOT_CACHE" --arg zshrc "$SAFE_ROOT_ZSHRC" --arg passwd_home "$pw" \
+    --arg socket_dir "$cache_dir" --arg socket_origin "$cache_origin" --args '
+    {source: $source, record: $record, home: $home, config: $config, data: $data, bin: $bin, completions: $completions, cache: $cache, zshrc: $zshrc,
+     defaults_of_passwd_home: ($ARGS.positional | length == 0), differing: $ARGS.positional, passwd_home: $passwd_home,
+     socket_cache: {dir: $socket_dir, origin: $socket_origin}}' ${differing[@]+"${differing[@]}"}
+}
+# The text of the same report (status and doctor).
+safe_roots_report() {
+  local json
+  json="$(safe_roots_json)"
+  jq -r '
+    "roots:          " + (if .source == "record" then "the record " + .record
+                          elif .source == "dev-record" then "a development checkout, the record " + .record
+                          else "a development checkout: no record, its own .safe-dev-roots (scanners and stores of the operator are never looked for here)" end),
+    "  home:         " + .home, "  config:       " + .config, "  data:         " + .data, "  bin:          " + .bin, "  completions:  " + .completions, "  cache:        " + .cache, "  zshrc:        " + .zshrc,
+    "  socket cache: " + .socket_cache.dir + " (" + .socket_cache.origin + ")",
+    (if .defaults_of_passwd_home then "  defaults:     these are the defaults of the passwd home"
+     else "  defaults:     NOT the defaults of the passwd home (" + (.differing | join(", ")) + ")" end)' <<<"$json"
+  if (( ${#SAFE_IGNORED_VARIABLES[@]} )); then
+    local joined="" n
+    for n in "${SAFE_IGNORED_VARIABLES[@]}"; do joined+="${joined:+, }$n"; done
+    printf '  ignored:      %s (set in the environment, not read: see the line printed at the start of the command)\n' "$joined"
+  fi
+}
+
 cmd_status() {
   echo "safe $SAFE_VERSION"
+  echo
+  echo "=== roots ==="
+  safe_roots_report
   echo
   echo "=== run ==="
   "$RUN_EXE" status
@@ -1853,6 +1924,8 @@ doctor_payload_json() {
     --argjson tools "$tools_json" \
     --arg config_dir "$base_config" \
     --arg data_dir "$base_data" \
+    --argjson roots "$(safe_roots_json)" \
+    --argjson ignored_variables "$(jq -cn '$ARGS.positional' --args ${SAFE_IGNORED_VARIABLES[@]+"${SAFE_IGNORED_VARIABLES[@]}"})" \
     --argjson safe_path "$paths_safe_json" \
     --argjson safe_run_path "$paths_run_json" \
     --argjson safe_audit_path "$paths_audit_json" \
@@ -1908,6 +1981,8 @@ doctor_payload_json() {
       command: "safe doctor",
       version: $version,
       tools: $tools,
+      roots: $roots,
+      ignored_variables: $ignored_variables,
       paths: {
         safe: $safe_path,
         safe_run: $safe_run_path,
@@ -2003,6 +2078,13 @@ print_doctor_human() {
   printf 'safe %s\n' "$SAFE_VERSION"
   printf 'command: safe doctor\n\n'
   jq -r '
+    "roots:",
+    "  " + (if .roots.source == "record" then "the record " + .roots.record elif .roots.source == "dev-record" then "a development checkout, the record " + .roots.record else "a development checkout: no record, its own .safe-dev-roots (scanners and stores of the operator are never looked for here)" end),
+    "  home " + .roots.home + "; config " + .roots.config + "; data " + .roots.data + "; bin " + .roots.bin + "; completions " + .roots.completions + "; cache " + .roots.cache + "; zshrc " + .roots.zshrc,
+    "  socket cache: " + .roots.socket_cache.dir + " (" + .roots.socket_cache.origin + ")",
+    (if .roots.defaults_of_passwd_home then "  these are the defaults of the passwd home" else "  NOT the defaults of the passwd home (" + (.roots.differing | join(", ")) + ")" end),
+    (if (.ignored_variables | length) > 0 then "  ignored, set in the environment: " + (.ignored_variables | join(", ")) else empty end),
+    "",
     "paths:",
     "  safe: " + .paths.safe.resolved,
     "  safe run binary: " + .paths.safe_run.resolved,

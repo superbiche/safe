@@ -17,15 +17,6 @@
 # mutate the caller's shell state. Entry point: safe_gate_main <tool> <args...>.
 
 # The roots (ticket 1682, B2) are the dispatcher's: it reads the record beside itself and this library uses what it read (SAFE_ROOT_*, assigned there, never read from the environment).
-# BRANCH-ONLY TRANSITION (deleted at the cut-over commit with safe_roots_transition): a suite that sources this library with no dispatcher in front of it names the roots by the old selectors.
-safe_gate_roots_ensure() {
-  if [[ -z "${SAFE_ROOT_RUN_CONFIG+x}" && ( -n "${SAFE_RUN_CONFIG_DIR:-}" || -n "${SAFE_CONFIG_DIR:-}" ) ]]; then
-    SAFE_ROOT_RUN_CONFIG="${SAFE_RUN_CONFIG_DIR:-${SAFE_CONFIG_DIR}/run}"
-    SAFE_ROOT_RUN_DATA="${SAFE_RUN_DATA_DIR:-${SAFE_DATA_DIR:-/nonexistent}/run}"
-    SAFE_ROOT_DATA="${SAFE_DATA_DIR:-/nonexistent}"
-    SAFE_ROOT_HOME="${HOME:-/nonexistent}"
-  fi
-}
 
 # Socket budget handed to the audit child (SAFE_AUDIT_SOCKET_TIMEOUT). The
 # audit's own default is 30s — tuned for direct operator runs; under the gate
@@ -1970,7 +1961,7 @@ safe_gate_audit_op() {
 # field format (ts | runner | pkg | tier | context | decision | extra).
 safe_gate_audit_log() {
   local ecosystem="$1" package="$2" decision="$3" extra="${4:-}"
-  safe_gate_roots_ensure; local data_dir="${SAFE_ROOT_RUN_DATA}"
+  local data_dir="${SAFE_ROOT_RUN_DATA}"
   local context="non-tty"
   safe_gate_operator_terminal && context="interactive"
   mkdir -p "${data_dir}" 2>/dev/null || return 0
@@ -1985,8 +1976,8 @@ safe_gate_audit_log() {
 
 # One root, one store (ticket 1682, B2): the run directory under the configuration root of the record the dispatcher read. There is no second, canonical store to compare a redirected one with and
 # nothing to bless: a variable that names another directory is not read, and what is granted in that directory is not honoured.
-safe_gate_run_config_dir() { safe_gate_roots_ensure; printf '%s' "${SAFE_ROOT_RUN_CONFIG}"; }
-safe_gate_trust_store_file() { safe_gate_roots_ensure; printf '%s/%s' "${SAFE_ROOT_RUN_CONFIG}" "$1"; }
+safe_gate_run_config_dir() { printf '%s' "${SAFE_ROOT_RUN_CONFIG}"; }
+safe_gate_trust_store_file() { printf '%s/%s' "${SAFE_ROOT_RUN_CONFIG}" "$1"; }
 
 safe_gate_split_spec() {
   local spec="$1"
@@ -2347,7 +2338,7 @@ safe_gate_scan_project() {
   # document), so gating on the exit code let every finding through. The copy
   # is private because the published result is one file per machine per day.
   local result_file=""
-  safe_gate_roots_ensure; local fallback_dir="${SAFE_ROOT_DATA}/gate"
+  local fallback_dir="${SAFE_ROOT_DATA}/gate"
   result_file="$(mktemp "${TMPDIR:-/tmp}/safe-gate-scan.XXXXXX" 2>/dev/null)" || result_file=""
   if [[ -z "${result_file}" ]]; then
     # Fall back to safe's own state directory before giving up: a full or
@@ -3763,7 +3754,7 @@ safe_gate_project_lane_conclude() {
 # (core version check, resolution, both questions, verification) is under ONE deadline (safe_gate_project_lane_pin_bounded).
 safe_gate_project_lane_pin_core() {
   local core="${SAFE_DIR:-}/safe-core"
-  safe_gate_roots_ensure; [[ -n "${SAFE_DIR:-}" && -x "${core}" && "${SAFE_ROOT_HOME:-}" == /* ]] || return 1
+  [[ -n "${SAFE_DIR:-}" && -x "${core}" && "${SAFE_ROOT_HOME:-}" == /* ]] || return 1
   [[ "$("${core}" --version 2>/dev/null)" == "${SAFE_VERSION:-unset}" ]] || return 1
   printf '%s' "${core}"
 }
@@ -6411,7 +6402,6 @@ safe_gate_project_lane_releases_missing() {
 safe_gate_project_lane_run() {
   local subcommand="${SAFE_GATE_SUBCMD}" verb="" lane_sub="" arg="" value="" first=1 dry_run=0
   local project_dir="" scratch="" snap="" proj="" frozen="" rc=0 safe_core="" safe_core_version="" lock_only=0 lane_audit=""
-  safe_gate_roots_ensure
   local state_dir="" config_json="" frozen_json="" differing="" data_root="${SAFE_ROOT_DATA}"
   local -a specs=() carry=() proj_args=() probe_args=() frozen_args=() orig_args=("$@")
   local -a compat_reasons=() compat_cause_files=()

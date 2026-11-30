@@ -339,6 +339,16 @@ The tests do not reach this by a variable: `tests/lib/safe-core.sh` (`safe_test_
 the built core beside them, and a fixture is placed by overwriting the file there. `tests/contract/gate_components.sh` is the
 lint and the bypass cases.
 
+## Where the roots come from
+
+Where safe reads and writes its configuration, its stores (host-allow, scripts-allow, the blocklist, the follow ledger), receipts, logs, caches, the tool cache, the lane's state and the exports under the
+home is named by **one record**, `safe-roots`, beside the dispatcher (ticket 1682, B2). Each program (`safe`, `safe-run`, `safe-audit`, and the Go core through `internal/roots`) reads the record beside its
+own resolved location with one reader (three byte-identical bash copies, held by `tests/contract/drift.sh`, and a Go twin held to the same answers by `tests/contract/roots_record.sh`); the library takes
+what the dispatcher read. `install.sh` is the only writer, from the passwd home of the user who runs it and from arguments for another layout. The reader refuses (exit 100, one line) a record that is
+unreadable, malformed, a symbolic link or that names a relative path, and an installed layout (the library beside the dispatcher) with no record; a development checkout (the library in `lib/`) with no record
+uses the git-ignored `.safe-dev-roots` inside the checkout. There is no second record, no `--roots` argument between the programs and no redirect: a variable that names another directory is not read,
+and `tests/contract/roots_lint.sh` holds that no file expands a root selector, `HOME` or `XDG_*` outside the functions listed (with their reason) in `tests/contract/roots-allow.txt`.
+
 ## What the programs run under
 
 Each program is started as `#!<system bash> -p` (so `BASH_ENV`, an exported function, `SHELLOPTS` and a `bash` on `PATH` change nothing); a shell a program starts itself is `"$BASH" --norc --noprofile -p -c`, because `-p` does not stop a `bash -c` that takes bash's remote-shell path (a socket for stdin, or `SSH_CLIENT`) from sourcing `$HOME/.bashrc`, and the auditor's local runner is no login shell; and

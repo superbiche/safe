@@ -94,23 +94,7 @@ safe_early_tool_missing readlink
 _safe_run_self="$(readlink -f "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" || _safe_run_self=""
 SAFE_RUN_SELF_DIR="${_safe_run_self%/*}"
 unset _safe_run_self
-# BRANCH-ONLY TRANSITION (ticket 1682, B2; deleted at the cut-over commit): until the suites run from layouts of their own, a root variable that is set still names the root, in place of the
-# record. Never HOME for a store: an unset selector gives the record's root (or the checkout's own .safe-dev-roots), not a directory of the passwd home.
-safe_roots_transition() {
-  [[ -z "${SAFE_CONFIG_DIR:-}" ]] || { SAFE_ROOT_CONFIG="$SAFE_CONFIG_DIR"; SAFE_ROOT_RUN_CONFIG="$SAFE_CONFIG_DIR/run"; SAFE_ROOT_AUDIT_CONFIG="$SAFE_CONFIG_DIR/audit"; }
-  [[ -z "${SAFE_DATA_DIR:-}" ]] || { SAFE_ROOT_DATA="$SAFE_DATA_DIR"; SAFE_ROOT_RUN_DATA="$SAFE_DATA_DIR/run"; SAFE_ROOT_AUDIT_DATA="$SAFE_DATA_DIR/audit"; }
-  [[ -z "${SAFE_RUN_CONFIG_DIR:-}" ]] || SAFE_ROOT_RUN_CONFIG="$SAFE_RUN_CONFIG_DIR"
-  [[ -z "${SAFE_RUN_DATA_DIR:-}" ]] || SAFE_ROOT_RUN_DATA="$SAFE_RUN_DATA_DIR"
-  [[ -z "${SAFE_AUDIT_CONFIG_DIR:-}" ]] || SAFE_ROOT_AUDIT_CONFIG="$SAFE_AUDIT_CONFIG_DIR"
-  [[ -z "${SAFE_AUDIT_DATA_DIR:-}" ]] || SAFE_ROOT_AUDIT_DATA="$SAFE_AUDIT_DATA_DIR"
-  [[ -z "${SAFE_BIN_DIR:-}" ]] || SAFE_ROOT_BIN="$SAFE_BIN_DIR"
-  [[ -z "${SAFE_ZSH_COMPLETION_DIR:-}" ]] || SAFE_ROOT_COMPLETIONS="$SAFE_ZSH_COMPLETION_DIR"
-  [[ -z "${SAFE_ZSHRC:-}" ]] || SAFE_ROOT_ZSHRC="$SAFE_ZSHRC"
-  [[ -z "${SAFE_AUDIT_SOCKET_CACHE_DIR:-}" ]] || SAFE_ROOT_SOCKET_CACHE="$SAFE_AUDIT_SOCKET_CACHE_DIR"
-  [[ -z "${HOME:-}" ]] || SAFE_ROOT_HOME="$HOME"
-}
 safe_roots_load "$SAFE_RUN_SELF_DIR"
-safe_roots_transition
 # One root, one store (ticket 1682, B2): the run directory under the record's configuration root. No second, canonical store, no token that blesses another.
 CONFIG_DIR="$SAFE_ROOT_RUN_CONFIG"
 DATA_DIR="$SAFE_ROOT_RUN_DATA"
@@ -181,21 +165,9 @@ safe_tools_report_check() {
   done < "$SAFE_TOOLS_LIST"
   return 0
 }
-# The operator's home (ticket 1682, B1): the passwd entry of the user this program runs as, and NEVER HOME (a caller names that). Same rule and same lookup as safe-audit's: a directory
-# a caller names must not be where the gate looks for a scanner. A development checkout (no safe-tools.list beside the program) keeps HOME; a layout a test owns assigns it.
-safe_operator_home_lookup() {
-  local name pw uid gid gecos home shell line
-  [[ "$SAFE_TOOLS_LIST" == */safe-tools.list ]] || { printf '%s' "${HOME:-}"; return 0; }
-  if [[ -r /etc/passwd ]]; then
-    while IFS=: read -r name pw uid gid gecos home shell; do
-      [[ "$uid" == "$UID" ]] && { printf '%s' "$home"; return 0; }
-    done < /etc/passwd
-  fi
-  line="$(getent passwd "$UID" 2>/dev/null)" || line=""
-  IFS=: read -r name pw uid gid gecos home shell <<<"$line" || true
-  printf '%s' "$home"
-}
-SAFE_OPERATOR_HOME="$(safe_operator_home_lookup)"
+# The operator's home (ticket 1682, B2): the home of the roots record (the passwd home of the installing user, or what a layout a test owns names), and NEVER HOME: a caller names HOME (a project's
+# environment file can set it), and a directory it names must not be where the gate looks for a scanner, nor where detection runs a shell that records what it finds.
+SAFE_OPERATOR_HOME="$SAFE_ROOT_HOME"
 # The directories a scanner is looked for in after the tool cache: the operator's own, and no directory the environment names (SAFE_AUDIT_SCANNER_DIR is not read).
 TOOL_PROBE_DIRS=(
   "${SAFE_OPERATOR_HOME:-/nonexistent}/.local/bin"

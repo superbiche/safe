@@ -1282,7 +1282,7 @@ fi
 
 if (( DO_WRAPPERS )); then
   mkdir -p "$CONFIG_BASE"
-  render_template "$REPO_DIR/lib/install-wrappers.zsh" "$WRAPPER_TARGET" @SAFE_BIN_DIR@ "$BIN_DIR"
+  render_template "$REPO_DIR/lib/install-wrappers.zsh" "$WRAPPER_TARGET" @ROOT_BIN@ "$BIN_DIR"
   install_gate_wrappers
   install_runner_links
   normalize_mise_shims
@@ -1300,7 +1300,7 @@ if (( DO_WRAPPERS )); then
 fi
 
 mkdir -p "$COMPLETION_DIR"
-render_template "$REPO_DIR/lib/completions/_safe" "$COMPLETION_TARGET" @SAFE_CONFIG_DIR@ "$CONFIG_BASE"
+render_template "$REPO_DIR/lib/completions/_safe" "$COMPLETION_TARGET" @ROOT_CONFIG@ "$CONFIG_BASE"
 touch "$ZSHRC"
 if grep -Fqx "$FPATH_LINE" "$ZSHRC"; then
   info "completion fpath already present in $ZSHRC"
