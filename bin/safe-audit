@@ -182,6 +182,18 @@ safe_deadline_default() {
 }
 # --- end of the environment entry ---
 
+# A budget argument takes the floor of the name it replaces (the table above): the gate never hands a value under the default, so a caller who runs this program directly can lengthen
+# a deadline and nothing else; a shorter value is dropped with one line and the default applies.
+safe_budget_arg() { # <option> <seconds> <variable>
+  local floor=0
+  (( ! SAFE_DEADLINE_DEFAULT_FLOORS )) || floor="$(safe_deadline_default "$3")"
+  if (( 10#$2 < floor )); then
+    printf 'safe: %s %s is below the %s seconds safe uses when it is not set; a caller can lengthen a deadline, never shorten it: the default applies\n' "$1" "$2" "$floor" >&2
+    unset "$3"
+  else
+    printf -v "$3" '%s' "$2"
+  fi
+}
 SAFE_AUDIT_VERSION="0.3.0"
 # safe-audit is installed as its own executable and is a documented compatibility entry point: it knows its own release and pins itself to it. No variable names the version
 # (an inherited SAFE_VERSION was read here until ticket 1682, B3). Guarded against the VERSION file by tests/contract/drift.sh.
@@ -13309,7 +13321,7 @@ evidence_flag_present() {
 main() {
   ensure_dependencies
   # The channels of the gate to its auditor are leading ARGUMENTS (ticket 1682, B3), never variables (an inherited value is purged at the entry): --no-init, --result-out FILE (where the
-  # gate's result document goes), --artifact-lockfile FILE (the lockfile the artifact was resolved from), --socket-consent (the operator said yes to the fresh-release Socket check) --socket-budget N and --fresh-budget N (the Socket deadlines the gate computed, in seconds: the gate's channel, which the floor of the same variables does not apply to) and --scratch DIR
+  # gate's result document goes), --artifact-lockfile FILE (the lockfile the artifact was resolved from), --socket-consent (the operator said yes to the fresh-release Socket check) --socket-budget N and --fresh-budget N (the Socket deadlines the gate computed, in seconds; a value under the default of the table is dropped like the variable) and --scratch DIR
   # (the private directory the project lane removes after the call: the audit's temporary files go there, not to the scratch of safe's own).
   while :; do
     case "${1:-}" in
@@ -13317,8 +13329,8 @@ main() {
       --result-out) [[ $# -ge 2 ]] || die "--result-out needs a file"; SAFE_AUDIT_RESULT_OUT="$2"; shift 2 ;;
       --artifact-lockfile) [[ $# -ge 2 ]] || die "--artifact-lockfile needs a file"; SAFE_AUDIT_ARTIFACT_LOCKFILE="$2"; shift 2 ;;
       --socket-consent) SAFE_AUDIT_SOCKET_CONSENT=granted; shift ;;
-      --socket-budget) [[ "${2:-}" =~ ^[1-9][0-9]{0,4}$ ]] || die "--socket-budget needs 1..99999 seconds"; SAFE_AUDIT_SOCKET_TIMEOUT="$2"; shift 2 ;;
-      --fresh-budget) [[ "${2:-}" =~ ^[1-9][0-9]{0,4}$ ]] || die "--fresh-budget needs 1..99999 seconds"; SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT="$2"; shift 2 ;;
+      --socket-budget) [[ "${2:-}" =~ ^[1-9][0-9]{0,4}$ ]] || die "--socket-budget needs 1..99999 seconds"; safe_budget_arg --socket-budget "$2" SAFE_AUDIT_SOCKET_TIMEOUT; shift 2 ;;
+      --fresh-budget) [[ "${2:-}" =~ ^[1-9][0-9]{0,4}$ ]] || die "--fresh-budget needs 1..99999 seconds"; safe_budget_arg --fresh-budget "$2" SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT; shift 2 ;;
       --scratch) [[ $# -ge 2 && -d "$2" ]] || die "--scratch needs a directory"; TMPDIR="$2"; export TMPDIR; shift 2 ;;
       *) break ;;
     esac

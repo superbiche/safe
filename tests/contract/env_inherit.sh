@@ -208,6 +208,12 @@ took=$(( SECONDS - start ))
 if jq -e '.checks.socket | startswith("PASS")' "$W/out" >/dev/null 2>&1 && grep -q 'SAFE_AUDIT_SOCKET_TIMEOUT=5 is below the 15 seconds safe uses when it is not set; a caller can lengthen a deadline, never shorten it' "$W/err" && (( took >= 6 )); then
   pass "deadline: SAFE_AUDIT_SOCKET_TIMEOUT=5 with a Socket stand-in that answers after 7 s (before the default 15): the score is read ($took s), the one line says the default applies"
 else fail "deadline floor: took=$took socket=$(jq -r '.checks.socket' "$W/out" 2>&1 | head -c 120) err=$(head -c 200 "$W/err")"; fi
+start=$SECONDS
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe-audit" --socket-budget 5 --socket-consent package-audit fixture-two@1.0.0 --ecosystem npm --json </dev/null ) >"$W/out" 2>"$W/err"
+took=$(( SECONDS - start ))
+if jq -e '.checks.socket | startswith("PASS")' "$W/out" >/dev/null 2>&1 && grep -q -- '--socket-budget 5 is below the 15 seconds safe uses when it is not set; a caller can lengthen a deadline, never shorten it' "$W/err" && (( took >= 6 )); then
+  pass "deadline: --socket-budget 5 passed to the auditor directly, a Socket stand-in answering after 7 s: the score is read ($took s), the one line says the default applies"
+else fail "budget argument floor: took=$took socket=$(jq -r '.checks.socket' "$W/out" 2>&1 | head -c 120) err=$(head -c 200 "$W/err")"; fi
 ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" SAFE_INSTALL_TIMEOUT_SECONDS=20 SAFE_RUN_PREFLIGHT_TIMEOUT=30 SAFE_HOST_ALLOW_REVIEW_TIMEOUT=900 "$L/safe" --version ) >"$W/out" 2>"$W/err"
 if grep -q 'SAFE_INSTALL_TIMEOUT_SECONDS=20 is below the 730 seconds' "$W/err" && ! grep -q 'SAFE_HOST_ALLOW_REVIEW_TIMEOUT' "$W/err"; then pass "deadline: the audit's leash below its computed 730 s is dropped with one line; a longer review deadline (900) is kept"
 else fail "deadline floor, leash: $(head -c 300 "$W/err")"; fi
