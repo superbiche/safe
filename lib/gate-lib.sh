@@ -484,8 +484,8 @@ safe_gate_run_audit() {
     {
       SAFE_AUDIT_SOCKET_TIMEOUT="${socket_budget}" \
         SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT="${fresh_socket_budget}" \
-        safe_start timeout --kill-after=2s "$audit_leash" \
-        "${SAFE_GATE_AUDIT_EXE}" ${lead[@]+"${lead[@]}"} package-audit "$@" "${extra[@]}" 2>&3
+        SAFE_GATE_START_ERRFD=3 safe_start timeout --kill-after=2s "$audit_leash" \
+        "${SAFE_GATE_AUDIT_EXE}" ${lead[@]+"${lead[@]}"} package-audit "$@" "${extra[@]}"
       rc=$?
     } 3>&2 2>/dev/null
   else
@@ -2382,12 +2382,12 @@ safe_gate_scan_project() {
   # is private because the published result is one file per machine per day.
   local result_file=""
   local fallback_dir="${SAFE_ROOT_DATA}/gate"
-  result_file="$(mktemp "${TMPDIR:-/tmp}/safe-gate-scan.XXXXXX" 2>/dev/null)" || result_file=""
+  result_file="$(safe_scratch_ensure; mktemp "${TMPDIR:-/tmp}/safe-gate-scan.XXXXXX" 2>/dev/null)" || result_file=""
   if [[ -z "${result_file}" ]]; then
     # Fall back to safe's own state directory before giving up: a full or
     # unwritable TMPDIR must not quietly downgrade the gate.
     mkdir -p "${fallback_dir}" 2>/dev/null &&
-      result_file="$(mktemp "${fallback_dir}/scan.XXXXXX" 2>/dev/null)" || result_file=""
+      result_file="$(safe_scratch_ensure; mktemp "${fallback_dir}/scan.XXXXXX" 2>/dev/null)" || result_file=""
   fi
   if [[ -z "${result_file}" ]]; then
     # Without a private destination there is no verdict to read, and a scan
@@ -3168,11 +3168,11 @@ safe_gate_lockdiff_scan_project() {
     return 100
   fi
 
-  result_file="$(mktemp "${project_dir}/safe-lockdiff-result.XXXXXX" 2>/dev/null)" || {
+  result_file="$(safe_scratch_ensure; mktemp "${project_dir}/safe-lockdiff-result.XXXXXX" 2>/dev/null)" || {
     safe_gate_err "safe: BLOCKED npm ${subcommand} — cannot allocate a projected dependency scan result (audit-infrastructure breakage, not a package finding); retry after fixing temporary storage; details: safe explain"
     return 100
   }
-  scan_log="$(mktemp "${project_dir}/safe-lockdiff-scan.XXXXXX" 2>/dev/null)" || {
+  scan_log="$(safe_scratch_ensure; mktemp "${project_dir}/safe-lockdiff-scan.XXXXXX" 2>/dev/null)" || {
     rm -f -- "${result_file}"
     safe_gate_err "safe: BLOCKED npm ${subcommand} — cannot allocate projected dependency scan output (audit-infrastructure breakage, not a package finding); retry after fixing temporary storage; details: safe explain"
     return 100
@@ -3330,7 +3330,7 @@ safe_gate_npm_lockdiff_preflight() {
     return 127
   fi
 
-  scratch="$(mktemp -d "${TMPDIR:-/tmp}/safe-gate-lockdiff.XXXXXX" 2>/dev/null)" || {
+  scratch="$(safe_scratch_ensure; mktemp -d "${TMPDIR:-/tmp}/safe-gate-lockdiff.XXXXXX" 2>/dev/null)" || {
     safe_gate_err "safe: BLOCKED npm ${subcommand} — cannot allocate lock-diff projection storage (audit-infrastructure breakage, not a package finding); retry after fixing temporary storage; details: safe explain"
     return 100
   }
@@ -3893,7 +3893,7 @@ safe_gate_project_lane_pin_bounded() {
   local pid scratch rc=0 deadline monitor=0
   # only the NAME is chosen here (nothing is written for a project that is not pinned); the lookup makes the directory (mkdir -m 700
   # fails on anything that exists, a link included), and this function removes it whatever ends the lookup, the deadline's KILL included
-  scratch="$(mktemp -u "${TMPDIR:-/tmp}/safe-pin.XXXXXXXX" 2>/dev/null)" || return 1
+  scratch="$(safe_scratch_ensure; mktemp -u "${TMPDIR:-/tmp}/safe-pin.XXXXXXXX" 2>/dev/null)" || return 1
   [[ "${scratch}" == /* ]] || return 1
   deadline=$(( $(safe_gate_project_lane_pin_now_ms) + 10000 ))
   # its own process group, so that the deadline stops everything the lookup started (the core, npm), not only the subshell. Nothing
@@ -4698,7 +4698,7 @@ safe_gate_project_lane_socket_call() {
   local audit="$1" core="$2" request="$3" out="$4" deadline="$5" parent="$6" progress="${7:-}" rc=0 socket_budget fresh_budget call_dir
   local -a progress_args=()
   command -v timeout >/dev/null 2>&1 || return 126
-  call_dir="$(mktemp -d "${parent}/evidence-call.XXXXXX" 2>/dev/null)" || return 125
+  call_dir="$(safe_scratch_ensure; mktemp -d "${parent}/evidence-call.XXXXXX" 2>/dev/null)" || return 125
   [[ -z "${progress}" ]] || progress_args=(--evidence-progress "${progress}")
   socket_budget="$(safe_gate_socket_budget)"
   fresh_budget="$(safe_gate_socket_fresh_scan_budget)"
@@ -4991,7 +4991,7 @@ safe_gate_project_lane_judge() {
 safe_gate_project_lane_audit_identity() {
   local audit="$1" core="$2" scratch="$3" spec="$4" errfile="$5" rc=0 call_dir socket_budget fresh_budget leash
   command -v timeout >/dev/null 2>&1 || return 126
-  call_dir="$(mktemp -d "${scratch}/audit-call.XXXXXX" 2>/dev/null)" || return 125
+  call_dir="$(safe_scratch_ensure; mktemp -d "${scratch}/audit-call.XXXXXX" 2>/dev/null)" || return 125
   socket_budget="$(safe_gate_socket_budget)"; fresh_budget="$(safe_gate_socket_fresh_scan_budget)"
   leash="$(safe_gate_audit_leash_seconds "${socket_budget}" "${fresh_budget}")"
   SAFE_AUDIT_SOCKET_TIMEOUT="${socket_budget}" SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT="${fresh_budget}" \
@@ -6593,7 +6593,7 @@ safe_gate_project_lane_run() {
   # On every npm command line of the lane: an explicit cache and log destination
   # (outside the project) and no rewriting of a resolved registry host.
   local -a dest=("--cache=${lane_dir}/npm-cache" "--logs-dir=${lane_dir}/npm-logs" "--logs-max=0" "--replace-registry-host=never" "--update-notifier=false")
-  scratch="$(mktemp -d "${tmp_root}/safe-gate-project-lane.XXXXXX" 2>/dev/null)" || {
+  scratch="$(safe_scratch_ensure; mktemp -d "${tmp_root}/safe-gate-project-lane.XXXXXX" 2>/dev/null)" || {
     safe_gate_project_lane_refuse 100 "${verb}" "cannot allocate lane storage (audit-infrastructure breakage, not a package finding)" "fix temporary storage and retry"
     return $?
   }
@@ -8461,7 +8461,7 @@ safe_gate_socket_recheck() {
   local package="$1" ecosystem="$2" result="$3" snapshot="" rc=0
   shift 3
   if [[ -s "$result" ]]; then
-    snapshot=$(mktemp "${TMPDIR:-/tmp}/safe-consent-result.XXXXXX") || snapshot=""
+    snapshot=$(safe_scratch_ensure; mktemp "${TMPDIR:-/tmp}/safe-consent-result.XXXXXX") || snapshot=""
     if [[ -n "$snapshot" ]] && ! cp -- "$result" "$snapshot"; then
       rm -f -- "$snapshot"
       snapshot=""
@@ -8491,7 +8491,7 @@ safe_gate_check() {
   # child writes it where its parent will read it (SAFE_GATE_RESULT_OUT).
   local result_out="${SAFE_GATE_RESULT_OUT:-}" own_result=0
   if [[ -z "${result_out}" ]]; then
-    result_out="$(mktemp "${TMPDIR:-/tmp}/safe-gate-result.XXXXXX" 2>/dev/null)" || result_out=""
+    result_out="$(safe_scratch_ensure; mktemp "${TMPDIR:-/tmp}/safe-gate-result.XXXXXX" 2>/dev/null)" || result_out=""
     own_result=1
   fi
   SAFE_GATE_AUDIT_RESULT_OUT="${result_out}" safe_gate_run_audit "${package}" --ecosystem "${ecosystem}" \
@@ -10658,7 +10658,7 @@ safe_gate_private_project() {
   done
   (( any_store )) || return 0
   safe_gate_audit_available || return 0
-  result_out="$(mktemp "${TMPDIR:-/tmp}/safe-gate-result.XXXXXX" 2>/dev/null)" || result_out=""
+  result_out="$(safe_scratch_ensure; mktemp "${TMPDIR:-/tmp}/safe-gate-result.XXXXXX" 2>/dev/null)" || result_out=""
   safe_start "${SAFE_GATE_AUDIT_EXE}" --result-out "${result_out}" "private-${kind}" --gate install "$@"
   rc=$?
   case "${rc}" in
@@ -11448,7 +11448,7 @@ safe_gate_mise_check_with_env() {
   # The child writes the decided result here so this parent can put a
   # deferred BLOCK override (17/21) to the operator.
   local SAFE_GATE_RESULT_OUT=""
-  SAFE_GATE_RESULT_OUT="$(mktemp "${TMPDIR:-/tmp}/safe-gate-result.XXXXXX" 2>/dev/null)" || SAFE_GATE_RESULT_OUT=""
+  SAFE_GATE_RESULT_OUT="$(safe_scratch_ensure; mktemp "${TMPDIR:-/tmp}/safe-gate-result.XXXXXX" 2>/dev/null)" || SAFE_GATE_RESULT_OUT=""
   [[ -z "${SAFE_GATE_RESULT_OUT}" ]] || trap 'rm -f -- "'"${SAFE_GATE_RESULT_OUT}"'"; trap - RETURN' RETURN
   (
     if [[ -n "${SAFE_GATE_MISE_CD:-}" ]]; then

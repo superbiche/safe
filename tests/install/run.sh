@@ -629,13 +629,15 @@ write_safe_audit_stub() {
 #!/usr/bin/env bash
 # The gate's leading ARGUMENTS to the auditor (ticket 1682, B3) are set aside: the cases below are written against the command word and against the two variables the stub used to read
 # (the result file, the consent), which it takes from the arguments now and hands on to the real auditor as it got them.
+PATH=/usr/bin:/bin   # a program of safe does its own entry and runs under the gate's PATH: the stand-in does the same, or a tool placed on the caller's PATH would answer for it
 LEAD=(); SAFE_AUDIT_RESULT_OUT=""; SAFE_AUDIT_SOCKET_CONSENT=""
 while :; do
   case "${1:-}" in
     --no-init) LEAD+=("$1"); shift ;;
     --socket-consent) SAFE_AUDIT_SOCKET_CONSENT=granted; LEAD+=("$1"); shift ;;
     --result-out) SAFE_AUDIT_RESULT_OUT="$2"; LEAD+=("$1" "$2"); shift 2 ;;
-    --artifact-lockfile|--scratch) LEAD+=("$1" "$2"); shift 2 ;;
+    --scratch) TMPDIR="$2"; export TMPDIR; LEAD+=("$1" "$2"); shift 2 ;;
+    --artifact-lockfile) LEAD+=("$1" "$2"); shift 2 ;;
     *) break ;;
   esac
 done
@@ -2978,6 +2980,8 @@ case_composer_nonglobal_working_dir() {
 
 case_composer_working_dir_missing_audit_warns_once() {
   prepare_case "composer-missing-audit-warns-once" no
+  # a wrappers-only installation (the operator's choice, ticket 1949): the components record says there is no auditor, so the notice is the answer
+  printf 'schema=1\ncomponents=wrappers\n' > "${BIN_DIR}/safe-components"
   touch "${WORK_DIR}/composer.json"
   # With no scanner available, an install-class composer run warns exactly once
   # per process. `require` runs both the project scan and a package audit; the
@@ -4327,8 +4331,9 @@ case_unwritable_result_destination_blocks_without_operator() {
   prepare_case "unwritable-result-destination"
   touch "${WORK_DIR}/package.json"
   : > "${WORK_DIR}/not-a-dir"
-  # the data root is the record's (SAFE_DATA_DIR_FOR_CASE names it in the case's record): a root under a file
-  TMPDIR="${WORK_DIR}/not-a-dir/tmp" SAFE_DATA_DIR_FOR_CASE="${WORK_DIR}/not-a-dir/data" \
+  # the data root is the record's (SAFE_DATA_DIR_FOR_CASE names it in the case's record): a root under a file; so is the scratch of safe's own, under the cache root
+  rm -rf "${HOME_DIR}/.cache"; : > "${HOME_DIR}/.cache"
+  SAFE_DATA_DIR_FOR_CASE="${WORK_DIR}/not-a-dir/data" \
     SAFE_INSTALL_TEST_SCRIPT='npm ci' run_zsh
   assert_status 100 "$FUNCNAME" || return
   assert_log_not_contains_fragment $'REAL\tnpm' "$FUNCNAME" || return
@@ -4384,6 +4389,8 @@ case_clean_result_proceeds_quietly() {
 
 case_missing_safe_audit_warns_per_command() {
   prepare_case "missing-safe-audit-warns-per-command" no
+  # a wrappers-only installation (the operator's choice, ticket 1949): the components record says there is no auditor, so the notice is the answer
+  printf 'schema=1\ncomponents=wrappers\n' > "${BIN_DIR}/safe-components"
   SAFE_INSTALL_TEST_SCRIPT='npm install -g one; npm install -g two' run_zsh
   assert_status 0 "$FUNCNAME" || return
   # SEMANTIC DIFFERENCE vs the zsh wrappers: the "warn once" flag was a
@@ -9582,7 +9589,7 @@ case_project_lane_report_a_signal_at_every_point_ends_with_the_status_the_docume
         revoke|dry) sed -i '2i\if [[ $1 == lane-revoke ]]; then kill -'"${sig}"' "$(cat "$HOME/lane.pid")"; fi' "${BIN_DIR}/safe-audit" ;;
         baseline) sed -i '/^sub="\${1:-}"/a\if [[ "$sub" == project-baseline \&\& "$2" == record ]]; then kill -'"${sig}"' "$(cat "$HOME/lane.pid")"; fi' "${BIN_DIR}/safe-core" ;;
         scripts) sed -i '/^sub="\${1:-}"/a\if [[ "$sub" == project-scripts ]]; then kill -'"${sig}"' "$(cat "$HOME/lane.pid")"; fi' "${BIN_DIR}/safe-core" ;;
-        deferred) sed -i '2i\if [[ $1 == package-audit \&\& " $* " == *" --op install "* \&\& " $* " != *" --evidence-only "* ]]; then kill -'"${sig}"' "$(cat "$HOME/lane.pid")"; fi' "${BIN_DIR}/safe-audit" ;;
+        deferred) sed -i '2i\if [[ " $* " == *" package-audit "* \&\& " $* " == *" --op install "* \&\& " $* " != *" --evidence-only "* ]]; then kill -'"${sig}"' "$(cat "$HOME/lane.pid")"; fi' "${BIN_DIR}/safe-audit" ;;
         writer) sed -i '/^sub="\${1:-}"/a\if [[ "$sub" == project-report ]]; then kill -'"${sig}"' "$(cat "$HOME/lane.pid")"; sleep 1; fi' "${BIN_DIR}/safe-core" ;;
       esac
       case "${phase}" in

@@ -68,6 +68,9 @@ safe_test_env_passthrough() {
   sed -i 's#^      \*) unset "\$__safe_n" 2>/dev/null || true ;;$#      *) ;;#' "$f" || return 1
   grep -q '^      \*) ;;$' "$f" || return 1
   sed -i 's#^      SAFE_TEST_\*) unset "\$__safe_n" 2>/dev/null || true ;;$#      SAFE_TEST_*) ;;#' "$f" || return 1
+  # and the harness's own HOME: the stubs it lays out for the gate's tools keep their state under it (the home of the tools is /dev/null in the program as installed)
+  sed -i 's|^  HOME=/dev/null; export HOME$|  : |' "$f" || return 1
+  grep -q '^  : $' "$f" || return 1
 }
 
 # safe_test_env_passthrough_all <program file>: as safe_test_env_passthrough, and every SAFE_* name too (a suite whose stub programs are driven by hundreds of SAFE_* parameters, tests/install/run.sh).

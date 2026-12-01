@@ -17,6 +17,7 @@ export PATH
 # change what a word expands to): measured on the dispatcher, FUNCNEST ends a refusal in a bash error; the others are neutralised for the same reason.
 SAFE_ENTRY=0
 SAFE_PURGED=()
+SAFE_GATE_START_ERRFD=""   # a descriptor the started program's stderr goes to (set in front of safe_start by a caller that keeps the shell's own job diagnostics out of its output)
 # What the gate sets in the delegate's environment on purpose, `NAME=value` (the scanner adapter): applied after the caller's environment is given back, so that a caller's own value never wins.
 SAFE_DELEGATE_OVERRIDES=()
 declare -A SAFE_CALLER_ENV=()
@@ -83,6 +84,7 @@ safe_caller_env_restore() {
     case "$n" in
       _|PWD|OLDPWD|SHLVL|UID|EUID|PPID|BASHOPTS|SHELLOPTS|BASH_COMPAT|FUNCNEST|TMOUT|GLOBSORT|EXECIGNORE|CDPATH|GLOBIGNORE|POSIXLY_CORRECT) continue ;;
       SAFE_AUDIT_VERBOSE|SAFE_AUDIT_SOCKET_TIMEOUT|SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT|SAFE_AUDIT_SSH_CONNECT_TIMEOUT|SAFE_INSTALL_TIMEOUT_SECONDS|SAFE_HOST_ALLOW_REVIEW_TIMEOUT|SAFE_RUN_PREFLIGHT_TIMEOUT) [[ "$mode" == delegate ]] || continue ;;
+      SAFE_GATE_*|SAFE_INSTALL_*|SAFE_REUSE_*) continue ;;   # the gate's own state: never given back, not even to the delegate (what it did before this entry existed)
       SAFE_*) [[ "$mode" == delegate ]] || continue ;;
     esac
     export "$n=${SAFE_CALLER_ENV[$n]}"
@@ -102,16 +104,20 @@ safe_start_mode() {
   shift
   (
     local -a cmd=("$@")
-    local d
+    local d dirs="$SAFE_SYSTEM_PATH"
+    [[ "$SAFE_ENTRY" == 1 ]] || dirs="$PATH"   # sourced (a suite): the PATH it set is the lookup, as before
     if [[ "${cmd[0]}" != */* ]]; then
-      for d in ${SAFE_SYSTEM_PATH//:/ }; do [[ -x "$d/${cmd[0]}" && ! -d "$d/${cmd[0]}" ]] && { cmd[0]="$d/${cmd[0]}"; break; }; done
+      for d in ${dirs//:/ }; do [[ -x "$d/${cmd[0]}" && ! -d "$d/${cmd[0]}" ]] && { cmd[0]="$d/${cmd[0]}"; break; }; done
     fi
+    [[ -z "$SAFE_GATE_START_ERRFD" ]] || exec 2>&"$SAFE_GATE_START_ERRFD"
     safe_caller_env_restore "$mode"
     exec "${cmd[@]}"
   )
 }
 safe_start() { safe_start_mode program "$@"; }
 safe_exec() { safe_caller_env_restore program; exec "$@"; }
+# The delegate itself, replacing the process: the caller's environment exactly (SAFE_* names included), the first word an absolute path the gate resolved.
+safe_exec_delegate() { safe_caller_env_restore delegate; exec "$@"; }
 # A tool that must see what the DELEGATE will see (a version lookup, `go env`, a lockfile-only resolution): the caller's environment exactly, SAFE_* names included, as the delegate
 # itself gets it. A first word that is not a path (`timeout`, `env`) is looked up in the gate's own directories, a delegate is an absolute path the gate resolved.
 safe_as_caller() { safe_start_mode delegate "$@"; }
@@ -124,12 +130,17 @@ safe_delegate_unset() {
 }
 # The value of a caller's variable, empty when it was not set (a delegate's own name, read for what the delegate will resolve).
 safe_caller_val() { safe_caller_var "$1" || true; }
-# The scratch of safe's own, under the cache root (assigned once the roots are known): no directory the caller named holds a result file the gate writes and then reads.
+# The scratch of safe's own, under the cache root: no directory the caller named holds a result file the gate writes and then reads. Assigned once the roots are known; created only when a
+# program is about to make a file there (safe_scratch_ensure), so that a command that only reads creates nothing (a cold home stays cold).
 safe_env_scratch() {
   [[ "$SAFE_ENTRY" == 1 ]] || return 0
-  local t="$SAFE_ROOT_CACHE/tmp"
-  [[ -d "$t" && -O "$t" && ! -L "$t" ]] || { mkdir -p -m 0700 -- "$t" 2>/dev/null || true; }
-  TMPDIR="$t"; export TMPDIR
+  TMPDIR="$SAFE_ROOT_CACHE/tmp"; export TMPDIR
+  SAFE_SCRATCH="$TMPDIR"
+}
+safe_scratch_ensure() {
+  [[ "$SAFE_ENTRY" == 1 && -n "${SAFE_SCRATCH-}" && "$TMPDIR" == "$SAFE_SCRATCH" ]] || return 0
+  [[ -d "$SAFE_SCRATCH" && -O "$SAFE_SCRATCH" && ! -L "$SAFE_SCRATCH" ]] || { mkdir -p -m 0700 -- "$SAFE_SCRATCH" 2>/dev/null || true; }
+  return 0
 }
 # A proxy and a certificate bundle are configuration under the roots (ticket 1682, B3), never the caller's environment: the keys install.network.proxy, install.network.no_proxy and
 # install.network.ca_file of the run configuration are put into the environment of the tools this program starts (curl, git), and nothing else is. A proxy that is not an http(s) URL
@@ -597,7 +608,7 @@ SAFE_AUDIT_SCRATCH_DIRS=()
 # mode this whole mechanism exists to prevent.
 new_scratch_dir() {
   local __scratch_out_var="$1" __scratch_dir
-  __scratch_dir=$(mktemp -d) || return 1
+  __scratch_dir=$(safe_scratch_ensure; mktemp -d) || return 1
   SAFE_AUDIT_SCRATCH_DIRS+=("$__scratch_dir")
   printf -v "$__scratch_out_var" '%s' "$__scratch_dir"
 }
@@ -1100,7 +1111,7 @@ tool_cache_set() {
   # while both scanners sat installed. Same filesystem makes the `mv` a
   # rename(2): readers see the old file or the new one, never half of either.
   ensure_tools_file
-  tmp=$(mktemp "$CONFIG_DIR/.tools.json.XXXXXX") || die_tool_cache_unusable
+  tmp=$(safe_scratch_ensure; mktemp "$CONFIG_DIR/.tools.json.XXXXXX") || die_tool_cache_unusable
   if jq --arg m "$machine" --argjson entry "$entry_json" '.[$m] = $entry' "$TOOLS_FILE" > "$tmp" \
      && json_is_single_object "$tmp"; then
     mv "$tmp" "$TOOLS_FILE"
@@ -1809,7 +1820,7 @@ gather_scan_stage_from_current_files() {
   collect_current_source_files "$source_abs" "$scan_mode"
 
   local file rel file_list
-  file_list=$(mktemp)
+  file_list=$(safe_scratch_ensure; mktemp)
   for file in "${CURRENT_SOURCE_FILES[@]}"; do
     [[ -f "$file" ]] || continue
     rel=$(relative_to "$source_abs" "$file")
@@ -3012,8 +3023,8 @@ run_source_risk_scan() {
   fi
 
   local findings_file findings_doc scanned_files
-  findings_file=$(mktemp)
-  findings_doc=$(mktemp)
+  findings_file=$(safe_scratch_ensure; mktemp)
+  findings_doc=$(safe_scratch_ensure; mktemp)
   : > "$findings_file"
   scanned_files=$(find "$source" -type f 2>/dev/null | wc -l | tr -d '[:space:]')
 
@@ -3296,7 +3307,7 @@ build_scan_result_from_artifacts() {
   stamp="$(today_date)"
   mkdir -p "$RESULTS_DIR/$machine" "$SBOM_DIR/$machine"
   result_path=$(scan_result_path_for "$machine" "$stamp")
-  build_tmp=$(mktemp)
+  build_tmp=$(safe_scratch_ensure; mktemp)
   sbom_path=$(scan_sbom_path_for "$machine" "$stamp")
   # The SBOM is shared per machine per day exactly like the result document
   # beside it, so it is published the same way. A bare `cp` fills the live
@@ -3702,7 +3713,7 @@ publish_json_atomically() {
   local source_doc="$1" dest="$2"
   local dir tmp
   dir="$(dirname -- "$dest")"
-  tmp="$(mktemp "$dir/.safe-publish.XXXXXX")" || return 1
+  tmp="$(safe_scratch_ensure; mktemp "$dir/.safe-publish.XXXXXX")" || return 1
   if ! cp "$source_doc" "$tmp" || ! mv "$tmp" "$dest"; then
     rm -f "$tmp"
     return 1
@@ -3836,7 +3847,7 @@ scan_cache_key() {
   local machine="$1" target="$2" scan_mode="$3" root="$4"
   shift 4
   local tmp file digest rel
-  tmp=$(mktemp) || return 1
+  tmp=$(safe_scratch_ensure; mktemp) || return 1
   printf '%s\n%s\n%s\n' "$machine" "$target" "$scan_mode" > "$tmp"
   scan_cache_scanner_fingerprint >> "$tmp"
   local -a evidence=()
@@ -3936,7 +3947,7 @@ scan_cache_store() {
   }
   mkdir -p "$SCAN_CACHE_DIR" 2>/dev/null || return 0
   local tmp
-  tmp=$(mktemp "$SCAN_CACHE_DIR/.tmp.XXXXXX" 2>/dev/null) || return 0
+  tmp=$(safe_scratch_ensure; mktemp "$SCAN_CACHE_DIR/.tmp.XXXXXX" 2>/dev/null) || return 0
   if jq --arg k "$key" --arg m "$machine" --arg t "$target" --arg mode "$scan_mode" \
       --argjson schema "$SCAN_CACHE_SCHEMA" --argjson epoch "$(date +%s)" \
       '. + {_cache: {schema: $schema, key: $k, machine: $m, target: $t, mode: $mode, created_epoch: $epoch}}' \
@@ -4123,7 +4134,7 @@ sbom_only="${3:-0}"
 # repositories where `/srv/app` reported three.
 target="${target%/}"
 [[ -n "$target" ]] || target="/"
-scratch=$(mktemp -d)
+scratch=$(safe_scratch_ensure; mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
 if [[ -n "$scanner_dir" ]]; then
@@ -5768,7 +5779,7 @@ under_root() {
   return 1
 }
 
-list=$(mktemp)
+list=$(safe_scratch_ensure; mktemp)
 if [[ "$scan_mode" != "full" ]]; then
   while IFS= read -r -d '' file; do
     if matches_ignore "$file"; then
@@ -5836,7 +5847,7 @@ scan_remote_with_local_bundles_into_result() {
   new_scratch_dir source
   vinfo "$machine: trying tunneled remote scan target=$(printf '%q' "$target") host=$(printf '%q' "$host")"
 
-  remote_tmp=$(ssh_batch "$host" 'tmp=$(mktemp -d); mkdir -p "$tmp/bin"; printf "%s" "$tmp"')
+  remote_tmp=$(ssh_batch "$host" 'tmp=$(safe_scratch_ensure; mktemp -d); mkdir -p "$tmp/bin"; printf "%s" "$tmp"')
   [[ -n "$remote_tmp" ]] || return 1
 
   if ! scp_batch -q \
@@ -6167,7 +6178,7 @@ socket_cache_replay() {
   ' "$entry" 2>/dev/null) || return 1
   [[ "$fetched" =~ ^[0-9]+$ ]] || return 1
   local cached_result
-  cached_result=$(mktemp "${TMPDIR:-/tmp}/safe-socket-cache.XXXXXX") || return 1
+  cached_result=$(safe_scratch_ensure; mktemp "${TMPDIR:-/tmp}/safe-socket-cache.XXXXXX") || return 1
   if ! jq '.result // {}' "$entry" > "$cached_result" \
     || ! socket_envelope_valid "$cached_result"; then
     rm -f "$cached_result"
@@ -6209,7 +6220,7 @@ socket_cache_store() {
   umask 077
   mkdir -p "$cache_dir" 2>/dev/null || return 0
   chmod 700 "$cache_dir" 2>/dev/null || return 0
-  tmp=$(mktemp "$cache_dir/.${key}.XXXXXX") || return 0
+  tmp=$(safe_scratch_ensure; mktemp "$cache_dir/.${key}.XXXXXX") || return 0
   if jq -n --argjson schema "$SOCKET_CACHE_SCHEMA" --argjson identity "$identity" \
       --argjson fetched_at "$(date +%s)" --slurpfile result "$raw" '
       {schema:$schema,source:$identity.source,identity:$identity.identity,
@@ -8409,7 +8420,7 @@ revoke_install_known() {
       # truncated mid-replace. A staging failure is fatal, never a skip:
       # silently not revoking would leave clean evidence standing against the
       # adverse knowledge that just superseded it (PR#29 finding 5).
-      tmp=$(mktemp "$INSTALL_KNOWN_FILE.XXXXXX") \
+      tmp=$(safe_scratch_ensure; mktemp "$INSTALL_KNOWN_FILE.XXXXXX") \
         || die "cannot stage a write next to $INSTALL_KNOWN_FILE — audit-infrastructure breakage, not a package finding; check the config directory and rerun"
       jq --arg k "$key" 'del(.packages[$k])' "$INSTALL_KNOWN_FILE" > "$tmp" && mv "$tmp" "$INSTALL_KNOWN_FILE"
       return 0
@@ -8434,7 +8445,7 @@ mark_install_known() {
   mkdir -p "$RUN_STORE_DIR"
   [[ -f "$INSTALL_KNOWN_FILE" ]] || printf '{"packages":{}}\n' > "$INSTALL_KNOWN_FILE"
   # Staged beside the receipts file, fatal on failure — see revoke_install_known.
-  tmp=$(mktemp "$INSTALL_KNOWN_FILE.XXXXXX") \
+  tmp=$(safe_scratch_ensure; mktemp "$INSTALL_KNOWN_FILE.XXXXXX") \
     || die "cannot stage a write next to $INSTALL_KNOWN_FILE — audit-infrastructure breakage, not a package finding; check the config directory and rerun"
   jq --arg k "$key" --arg v "$version" --arg verdict "$verdict" \
     --argjson reasons "$reasons_json" --arg ev "$evidence" \
@@ -8470,7 +8481,7 @@ record_local_install_approval() {
   file="$(trust_store_file install-known.json)"
   mkdir -p "$(dirname "$file")" || return 1
   [[ -f "$file" ]] || printf '{"packages":{}}\n' > "$file"
-  tmp=$(mktemp "$file.XXXXXX") || return 1
+  tmp=$(safe_scratch_ensure; mktemp "$file.XXXXXX") || return 1
   if jq --arg k "$ecosystem:$name" --arg v "$version" --arg src "$(source_identity)" '
     .approvals[$k] = (((.approvals[$k] // [])
       | map(select(.version != $v or .source != $src)))
@@ -10126,12 +10137,12 @@ package_audit_cached_blocks() {
   if (( n == 0 || n != ${#names[@]} || n != ${#versions[@]} )); then
     printf '{"blocks":[],"gap":"the Socket cache request cannot be read"}\n'; return 0
   fi
-  work=$(mktemp -d "${TMPDIR:-/tmp}/safe-evidence-keys.XXXXXX") || { printf '{"blocks":[],"gap":"the Socket cache cannot be read"}\n'; return 0; }
+  work=$(safe_scratch_ensure; mktemp -d "${TMPDIR:-/tmp}/safe-evidence-keys.XXXXXX") || { printf '{"blocks":[],"gap":"the Socket cache cannot be read"}\n'; return 0; }
   for ((i = 0; i < n; i++)); do printf '%s' "${materials[$i]}" > "$work/$i"; done
   mapfile -t keys < <(cd "$work" && sha256sum -- $(seq 0 $((n - 1))) 2>/dev/null | awk '{print $1}')
   rm -rf "$work"
   if (( ${#keys[@]} != n )); then printf '{"blocks":[],"gap":"the Socket cache cannot be read"}\n'; return 0; fi
-  tmp=$(mktemp "${TMPDIR:-/tmp}/safe-evidence-cache.XXXXXX") || { printf '{"blocks":[],"gap":"the Socket cache cannot be read"}\n'; return 0; }
+  tmp=$(safe_scratch_ensure; mktemp "${TMPDIR:-/tmp}/safe-evidence-cache.XXXXXX") || { printf '{"blocks":[],"gap":"the Socket cache cannot be read"}\n'; return 0; }
   for ((i = 0; i < n; i++)); do
     entry="$dir/${keys[$i]}.json"
     if [[ ! -e "$entry" && ! -L "$entry" ]]; then continue; fi       # absent: nothing cached, not a failure
@@ -12707,7 +12718,7 @@ install_scanner_bundle_remote() {
   [[ -f "$bundle_path" ]] || die "scanner bundle not found: $bundle_path"
   local host remote_tmp
   host=$(machine_host "$machine")
-  remote_tmp=$(ssh_batch "$host" 'tmp=$(mktemp -d); printf "%s" "$tmp"')
+  remote_tmp=$(ssh_batch "$host" 'tmp=$(safe_scratch_ensure; mktemp -d); printf "%s" "$tmp"')
   [[ -n "$remote_tmp" ]] || return 1
   if ! scp_batch -q "$bundle_path" "$host:$remote_tmp/scanners.tar.gz"; then
     ssh_batch "$host" "rm -rf $(printf '%q' "$remote_tmp")" >/dev/null 2>&1 || true
@@ -13362,6 +13373,7 @@ main() {
   # as "failed, fail closed"), never a verdict, and never the exit 1 a bare mktemp would end in (the gate reads that one as an adverse WARN, with the host-allow hint).
   case "$cmd" in
     package-audit|check|repo-audit|scanner-batch|machine-audit|ioc|diff|record-installed|private-*)
+      safe_scratch_ensure
       if [[ ! -d "$TMPDIR" || ! -w "$TMPDIR" ]]; then
         printf 'safe audit: audit-infrastructure breakage, not a package finding: the scratch directory %s cannot be written; fix its permissions (it is under the cache root of the roots record)\n' "$TMPDIR" >&2
         exit 3
