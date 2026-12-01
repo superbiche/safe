@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+x() { printf "%s" "${XDG_CONFIG_HOME:-/x}"; }

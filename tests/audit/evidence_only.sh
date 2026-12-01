@@ -25,16 +25,25 @@ safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core" || exit 1
 # the reader finds its core beside itself and nowhere else: a copy of the components laid out with the built core beside them
 MOCKBIN="$ROOT/tests/lib/socket-mockbin"
 LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$MOCKBIN" --floor 1)"
-SAFE_AUDIT="$LAYOUT/safe-audit"
+SAFE_AUDIT="$LAYOUT/safe-audit"   # the real program of the layout: each case names its roots in the layout's RECORD (prepare_case), nothing in the environment
 LOCAL_MACHINE=local
 SENTINEL_TOKEN="sentinel-socket-token-7f3a91"
 
+# the Socket cache directory of a case: the configuration key install.socket.cache_dir (the only way to name it; no variable does)
+set_cache_dir() {
+  local f="$CASE_RUN_CONFIG/config.json" tmp
+  [[ -f "$f" ]] || printf '{"install":{"cooldown_days":%s,"socket":{"mode":"%s","cache_ttl_days":7}}}\n' "${CD:-0}" "${SMODE:-always}" > "$f"
+  jq -e --arg d "$1" '.install.socket.cache_dir == $d' "$f" >/dev/null 2>&1 && return 0   # already named: the file is not touched (a cold case compares states)
+  tmp="$f.new"; jq --arg d "$1" '.install.socket.cache_dir = $d' "$f" > "$tmp" && mv "$tmp" "$f"
+}
+
 prepare_case() {
   CASE="$TEST_ROOT/$1"
-  CASE_RUN_CONFIG="$CASE/run"; CASE_AUDIT_CONFIG="$CASE/audit"; CASE_DATA="$CASE/data"; CASE_CACHE="$CASE/cache"; CASE_HOME="$CASE/home"
+  CASE_RUN_CONFIG="$CASE/config/run"; CASE_AUDIT_CONFIG="$CASE/config/audit"; CASE_DATA="$CASE/data"; CASE_CACHE="$CASE/cache"; CASE_HOME="$CASE/home"
   CASE_LOG="$CASE/socket.log"
   mkdir -p "$CASE_RUN_CONFIG" "$CASE_AUDIT_CONFIG" "$CASE_DATA" "$CASE_HOME"
-  printf '{"install":{"cooldown_days":%s,"socket":{"mode":"%s","cache_ttl_days":7}}}\n' "${CD:-0}" "${SMODE:-always}" > "$CASE_RUN_CONFIG/config.json"
+  safe_test_set_roots "$LAYOUT" "home=$CASE_HOME" "config=$CASE/config" "data=$CASE_DATA" "cache=$CASE/cache-root" || fail "roots of the case"
+  set_cache_dir "$CASE_CACHE"
   printf '{"packages":{}}\n' > "$CASE_RUN_CONFIG/blocked.json"
   : > "$CASE_LOG"
   # the operator's tool configuration names the Socket tool (the evidence-only reading never consults PATH for it)
@@ -48,8 +57,13 @@ audit() {
   while (( $# > 0 )); do if [[ "$1" == *=* && "$1" =~ ^[A-Z_]+= ]]; then extra+=("$1"); else args+=("$1"); fi; shift; done
   [[ "$input" != - ]] || input=/dev/null
   set +e
-  OUT="$(env -u SOCKET_SECURITY_API_TOKEN HOME="$CASE_HOME" PATH="$MOCKBIN:/usr/bin:/bin" SAFE_AUDIT_CONFIG_DIR="$CASE_AUDIT_CONFIG" \
-    SAFE_AUDIT_DATA_DIR="$CASE_DATA/audit" SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" SAFE_AUDIT_SOCKET_CACHE_DIR="$CASE_CACHE" \
+  local e cache_dir="$CASE_CACHE" kept=()
+  for e in ${extra[@]+"${extra[@]}"}; do
+    case "$e" in SAFE_AUDIT_SOCKET_CACHE_DIR=*) cache_dir="${e#*=}" ;; *) kept+=("$e") ;; esac
+  done
+  extra=(${kept[@]+"${kept[@]}"})
+  set_cache_dir "$cache_dir"
+  OUT="$(env -u SOCKET_SECURITY_API_TOKEN HOME="$CASE_HOME" PATH="$MOCKBIN:/usr/bin:/bin" \
     MOCK_SOCKET_LOG="$CASE_LOG" MOCK_SOCKET_MODE="$mode" SAFE_AUDIT_SOCKET_TIMEOUT=1 "${extra[@]}" \
     "$SAFE_AUDIT" package-audit "${args[@]}" <"$input" 2>"$CASE/err.txt")"
   RC=$?
@@ -136,7 +150,7 @@ prepare_case cold-control-private
 before="$(tree)"; audit clean - @p/fixture@1.0.0 --ecosystem npm --gate install
 [[ "$(tree)" != "$before" ]] && pass 'control: the private decision of the ordinary audit writes (an audit-log event)' || fail 'control: the private decision wrote nothing'
 # the return point precedes every write of package_audit_command
-emit_line="$(awk '/^package_audit_command\(\) \{/{f=1} f && /package_audit_evidence_emit "\$PKG_NAME"/{n++; if (n==2) {print NR; exit}}' "$SAFE_AUDIT")"
+emit_line="$(awk '/^package_audit_command\(\) \{/{f=1} f && /package_audit_evidence_emit "\$PKG_NAME"/{n++; if (n==2) {print NR; exit}}' "$ROOT/bin/safe-audit")"
 first_write="$(awk '/^package_audit_command\(\) \{/{f=1} f && /result_json=|mark_install_known|record_local_install_approval|record_followed|write_check|save_receipt/{print NR; exit}' "$SAFE_AUDIT")"
 if [[ -n "$emit_line" && -n "$first_write" && "$emit_line" -lt "$first_write" ]]; then pass "the evidence emit (line $emit_line) comes before the first write (line $first_write)"; else fail "the evidence emit ($emit_line) is not before the first write ($first_write)"; fi
 prepare_case no-gate
@@ -169,7 +183,7 @@ printf '{"roots":[{"name":"fixture","version":"1.0.0"},{"name":"other","version"
 audit clean "$CASE/in.json" --ecosystem npm --evidence-only
 if [[ "$RC" == 0 && "$(jq -r '[.roots[].name] | join(",")' <<<"$OUT")" == "fixture,other,third" && "$(jq -r '[.roots[].outcome] | unique | join(",")' <<<"$OUT")" == clear && "$(calls)" == 3 ]]; then pass 'one invocation scores every root (one Socket call each)'; else fail "batch: rc=$RC calls=$(calls) $OUT"; fi
 # the batch runs every root in THIS process: it never starts another safe-audit
-body="$(sed -n '/^package_audit_evidence_batch() {/,/^}/p' "$SAFE_AUDIT")"
+body="$(sed -n '/^package_audit_evidence_batch() {/,/^}/p' "$ROOT/bin/safe-audit")"
 if grep -qE '"\$0"|BASH_SOURCE|safe-audit|exec ' <<<"$body"; then fail 'the batch starts another process of the auditor'; else pass 'the batch starts no other audit process (it calls package_audit_command in-process)'; fi
 # a root whose score cannot be fetched is reported unavailable and does not stop the others
 prepare_case batch-one-fails
@@ -307,14 +321,14 @@ if [[ "$(jq -r .outcome <<<"$OUT")" == clear && -e "$CASE/helper.ran" ]]; then p
 
 # --- 9. the lane's call: bounded, owned scratch, completed results survive -----------------------------------------------
 # shellcheck source=lib/gate-lib.sh
-( . "$ROOT/lib/gate-lib.sh"; declare -F safe_gate_project_lane_socket_call >/dev/null ) && pass 'the lane helpers load' || fail 'the lane helpers do not load'
+( . "$ROOT/tests/lib/gate-lib-under-test.sh"; declare -F safe_gate_project_lane_socket_call >/dev/null ) && pass 'the lane helpers load' || fail 'the lane helpers do not load'
 lane_call() { # <mode> <request-json> <deadline> <extra env...> ; sets CALL_RC, CALL_OUT, CALL_PROGRESS, CALL_DIR, CALL_TMP
   local mode="$1" request="$2" deadline="$3"; shift 3
   prepare_case "call-$RANDOM"
   CALL_DIR="$CASE/lane-scratch"; CALL_TMP="$CASE/auditor-tmp"; mkdir -p "$CALL_DIR" "$CALL_TMP"
   printf '%s' "$request" > "$CASE/req.json"; : > "$CALL_DIR/progress"
   CALL_RC=0
-  ( . "$ROOT/lib/gate-lib.sh"
+  ( . "$ROOT/tests/lib/gate-lib-under-test.sh"
     export HOME="$CASE_HOME" PATH="$MOCKBIN:/usr/bin:/bin" SAFE_AUDIT_CONFIG_DIR="$CASE_AUDIT_CONFIG" SAFE_AUDIT_DATA_DIR="$CASE_DATA/audit" \
       SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" SAFE_AUDIT_SOCKET_CACHE_DIR="$CASE_CACHE" MOCK_SOCKET_LOG="$CASE_LOG" MOCK_SOCKET_MODE="$mode" \
       SAFE_RUN_TRUST_OVERRIDE=1 TMPDIR="$CALL_TMP" "$@"
@@ -332,13 +346,13 @@ for b in /usr/bin/* /bin/*; do [[ -e "$NOTIMEOUT/${b##*/}" ]] || ln -s "$b" "$NO
 rm -f "$NOTIMEOUT/timeout"
 prepare_case no-timeout-utility
 printf '%s' "$two_roots" > "$CASE/req.json"
-rc=0; ( . "$ROOT/lib/gate-lib.sh"; PATH="$NOTIMEOUT" safe_gate_project_lane_socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/req.json" "$CASE/out.json" 5 "$CASE" ) || rc=$?
+rc=0; ( . "$ROOT/tests/lib/gate-lib-under-test.sh"; PATH="$NOTIMEOUT" safe_gate_project_lane_socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/req.json" "$CASE/out.json" 5 "$CASE" ) || rc=$?
 [[ "$rc" == 126 && ! -e "$CASE/out.json" && "$(calls)" == 0 ]] && pass 'with no deadline utility the reader is not started (126), no call is made' || fail "no timeout utility: rc=$rc"
 # completed results survive a later root's stall: the block read first is kept, the unfinished root is unavailable
 lane_call malware "$two_roots" 12 MOCK_SOCKET_STALL_NAME=other
 if [[ "$CALL_RC" == 124 ]]; then
   printf '%s' "$two_roots" > "$CASE/req.json"
-  ( . "$ROOT/lib/gate-lib.sh"; printf '[]' > "$CASE/untied.json"
+  ( . "$ROOT/tests/lib/gate-lib-under-test.sh"; printf '[]' > "$CASE/untied.json"
     safe_gate_project_lane_socket_roots_doc "$CASE/req.json" "$CASE/out.json" "$CASE/doc.json" "the Socket evidence reader ran out of time" "$CALL_DIR/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" )
   [[ "$(jq -r '[.roots[] | "\(.name)=\(.outcome)"] | join(",")' "$CASE/doc.json")" == "fixture=blocked,other=unavailable" ]] && pass 'a block classified before a later root stalls survives; only the unfinished root is unavailable' || fail "progress: $(cat "$CASE/doc.json") / $(cat "$CALL_DIR/progress")"
 else

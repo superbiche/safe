@@ -21,29 +21,14 @@ export PATH
 safe_caller_path() { printf '%s' "$SAFE_CALLER_PATH"; }
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BIN_DIR="${SAFE_BIN_DIR:-$HOME/.local/bin}"
-CONFIG_BASE="${SAFE_CONFIG_DIR:-$HOME/.config/safe}"
-DATA_BASE="${SAFE_DATA_DIR:-$HOME/.local/share/safe}"
-RUN_CONFIG_DIR="$CONFIG_BASE/run"
-RUN_DATA_DIR="$DATA_BASE/run"
-AUDIT_CONFIG_DIR="$CONFIG_BASE/audit"
-AUDIT_DATA_DIR="$DATA_BASE/audit"
-WRAPPER_TARGET="$CONFIG_BASE/install-wrappers.zsh"
 # The gate library is laid BESIDE the dispatcher: `safe` finds it from its own resolved location and never in a directory the environment or HOME
 # names (ticket 1682). The copy that earlier releases kept under the config root is removed once the new dispatcher is installed.
-GATE_LIB_TARGET="$BIN_DIR/safe-gate-lib.sh"
-LEGACY_GATE_LIB_TARGET="$CONFIG_BASE/gate-lib.sh"
 # The agent contract travels with the dispatcher: `safe explain` runs from
 # ~/.local/bin, which has no ../docs, so the single source is installed here.
-AGENT_CONTRACT_TARGET="$BIN_DIR/safe-agent-contract.json"
-TOOLS_LIST_TARGET="$BIN_DIR/safe-tools.list"
-LEGACY_AGENT_CONTRACT_TARGET="$CONFIG_BASE/agent-contract.json"
-LEGACY_SCANNER_ADAPTER_TARGET="$CONFIG_BASE/scanner.mjs"
 # Agent skills travel with the release that implements what they describe:
 # installed on every run, linked into agent harnesses only with
 # --agent-skills, and never over a skill directory safe did not create.
 SKILL_SOURCE_DIR="$REPO_DIR/share/agent/skills"
-SKILL_TARGET_DIR="$DATA_BASE/skills"
 # Tools that get a PATH wrapper. Every wrapper is a dumb 3-line shim into
 # `safe gate`; all routing lives in gate-lib.sh, so upgrading safe upgrades the
 # gate without rewriting a single wrapper.
@@ -58,22 +43,9 @@ GATE_DISPLACE_TOOLS=(uv)
 # pnpx and `bun x` are not runner links: they are gate routes (GATE_TOOLS).
 RUNNER_LINKS=(npx bunx uvx)
 RUNNER_DISPLACE=(uvx)
-RUNNER_LINKS_MANIFEST="$CONFIG_BASE/runner-links"
 # Tools whose wrapper could not be written. Non-empty means the install did not
 # achieve what it was asked to, and the exit status must say so.
 GATE_WRAPPER_FAILURES=()
-COMPLETION_DIR="${SAFE_ZSH_COMPLETION_DIR:-$HOME/.local/share/zsh/site-functions}"
-COMPLETION_TARGET="$COMPLETION_DIR/_safe"
-ZSHRC="${SAFE_ZSHRC:-$HOME/.zshrc}"
-SOURCE_LINE='source "$HOME/.config/safe/install-wrappers.zsh"'
-FPATH_LINE='fpath=("$HOME/.local/share/zsh/site-functions" $fpath)'
-LEGACY_SAFE_RUN_CONFIG_DIR="${SAFE_RUN_CONFIG_DIR:-$HOME/.config/safe-run}"
-LEGACY_SAFE_AUDIT_CONFIG_DIR="${SAFE_AUDIT_CONFIG_DIR:-$HOME/.config/safe-audit}"
-LEGACY_SAFE_RUN_DATA_DIR="${SAFE_RUN_DATA_DIR:-$HOME/.local/share/safe-run}"
-LEGACY_SAFE_AUDIT_DATA_DIR="${SAFE_AUDIT_DATA_DIR:-$HOME/.local/share/safe-audit}"
-LEGACY_WRAPPER_TARGET="$LEGACY_SAFE_RUN_CONFIG_DIR/install-wrappers.zsh"
-LEGACY_COMPLETION_TARGET="$LEGACY_SAFE_RUN_CONFIG_DIR/completions/_safe-install"
-LEGACY_SOURCE_LINE='source "$HOME/.config/safe-run/install-wrappers.zsh"'
 LEGACY_SOURCE_LINE_TILDE='source ~/.config/safe-run/install-wrappers.zsh'
 LEGACY_FPATH_LINE='fpath=("$HOME/.config/safe-run/completions" $fpath)'
 
@@ -85,11 +57,18 @@ DO_TOOLS_SCAN_TIMER=0
 DO_AGENT_SKILLS=0
 INSTALL_FLAGS_WERE_SUPPLIED=0
 WITH_COMPLETIONS=0
+ARG_HOME="" ARG_BIN="" ARG_CONFIG="" ARG_DATA="" ARG_COMPLETIONS="" ARG_ZSHRC="" ARG_CACHE=""
+ARG_SKILL_DIRS=()
+PRINT_RECORD=0
 
 err()  { printf '\033[31minstall:\033[0m %s\n' "$*" >&2; }
 info() { printf '\033[36minstall:\033[0m %s\n' "$*" >&2; }
 warn() { printf '\033[33minstall:\033[0m %s\n' "$*" >&2; }
-die()  { err "$@"; exit 1; }
+# What is staged beside its destination before the first installed file is replaced (ticket 1682, B2): "<temporary file><TAB><destination>". A failure discards them all.
+STAGED=()
+SAFE_CORE_BUILD=""
+staged_discard() { local pair; for pair in ${STAGED[@]+"${STAGED[@]}"}; do rm -f -- "${pair%%$'\t'*}"; done; STAGED=(); [[ -z "$SAFE_CORE_BUILD" ]] || rm -f -- "$SAFE_CORE_BUILD"; }
+die()  { staged_discard; err "$@"; exit 1; }
 
 # Stage a replacement BESIDE the file it will replace, and print its path.
 #
@@ -121,6 +100,31 @@ publish_beside() {
   fi
 }
 
+# Safe's own generated files carry the roots as ABSOLUTE paths written here (a selector or HOME read at run time would let the caller choose): $1 source, $2 target, $3 the placeholder, $4 the
+# path, put inside single quotes in the file.
+render_template() {
+  local src="$1" dst="$2" mark="$3" value="$4" tmp quoted
+  quoted="${value//\'/\'\\\'\'}"
+  tmp="$(stage_beside "$dst")" || die "cannot stage $dst"
+  SAFE_RENDER_MARK="$mark" SAFE_RENDER_VALUE="$quoted" awk '{ m = ENVIRON["SAFE_RENDER_MARK"]; v = ENVIRON["SAFE_RENDER_VALUE"]; while ((i = index($0, m)) > 0) $0 = substr($0, 1, i - 1) v substr($0, i + length(m)); print }' "$src" > "$tmp" \
+    && chmod 0644 "$tmp" && mv -f -- "$tmp" "$dst" || { rm -f -- "$tmp"; die "cannot install $dst"; }
+}
+# A unit keeps %h (the service manager's own passwd home, not an environment) when the roots are the defaults of the passwd home; any other root is written as its absolute path.
+# A path in a line of the operator's .zshrc: single-quoted, as render_template quotes the values it writes ($, a backquote, " and \ in a path stay what they are at every shell start)
+zshrc_quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
+render_unit() {
+  local src="$1" dst="$2" tmp
+  tmp="$(stage_beside "$dst")" || die "cannot stage $dst"
+  if roots_same "$ROOT_home" "$PW_HOME" && roots_same "$BIN_DIR" "$PW_HOME/.local/bin"; then
+    cp -- "$src" "$tmp"
+  else
+    case "$BIN_DIR$ROOT_home" in *[%\\]*) rm -f -- "$tmp"; die "a path with % or a backslash cannot be written into a unit: $BIN_DIR $ROOT_home";; esac
+    SAFE_UNIT_BIN="$BIN_DIR" SAFE_UNIT_HOME="$ROOT_home" awk 'function sub_all(line, m, v,   out, i) { out = ""; while ((i = index(line, m)) > 0) { out = out substr(line, 1, i - 1) v; line = substr(line, i + length(m)) } return out line }
+      { print sub_all(sub_all($0, "%h/.local/bin", ENVIRON["SAFE_UNIT_BIN"]), "%h", ENVIRON["SAFE_UNIT_HOME"]) }' "$src" > "$tmp"   # no regexp replacement: an & in a path is a character of it
+  fi
+  chmod 0644 "$tmp" && mv -f -- "$tmp" "$dst" || { rm -f -- "$tmp"; die "cannot install $dst"; }
+}
+
 # A previous safe install may still own `go` on PATH while this invocation is
 # rebuilding its target HOME. Calling that wrapper before this installer has
 # copied gate-lib.sh into the target config fails bootstrap. Select the first
@@ -145,9 +149,195 @@ resolve_real_go() {
   return 1
 }
 
+# BEGIN roots-layout (the same text in install.sh and uninstall.sh; tests/contract/drift.sh holds the two copies identical)
+# The layout this run works on (ticket 1682, B2): the roots come from ARGUMENTS and from the passwd home of the user running this script, never from the environment. A caller's HOME
+# that is not that passwd home is refused unless --home-dir names the home; a root variable that is set and EQUALS what is chosen has no effect (the release updater of older releases
+# passes them), one that differs is refused. The record `safe-roots` beside the dispatcher is what the programs read.
+ROOT_KEYS=(home config data bin completions cache zshrc)
+# The passwd home of this user, as the dispatcher's report (safe_roots_json) reads it: /etc/passwd first (builtins only), then the name service (getent) for a user it holds (systemd-homed, LDAP).
+roots_passwd_home() {
+  local n x uid rest h line
+  if [[ -r /etc/passwd ]]; then
+    while IFS=: read -r n x uid rest; do [[ "$uid" == "$UID" ]] && { IFS=: read -r _ _ h _ <<<"$rest"; printf '%s' "$h"; return 0; }; done < /etc/passwd
+  fi
+  line="$(getent passwd "$UID" 2>/dev/null)" || line=""
+  IFS=: read -r n x uid _ _ h _ <<<"$line" || true
+  printf '%s' "$h"
+}
+safe_installer_passwd_home() { roots_passwd_home; }
+roots_refuse() { err "$*"; exit 100; }
+roots_abs() { # $1 option name, $2 value -> the value without trailing slashes, or a refusal
+  local v="$2"
+  [[ "$v" == /* && "$v" != *[[:cntrl:]]* ]] || roots_refuse "refused: $1 needs an absolute path without control characters, got '$2'"
+  while [[ "$v" == */ && "$v" != / ]]; do v="${v%/}"; done
+  printf '%s' "$v"
+}
+roots_same() { [[ "$(realpath -m -- "$1")" == "$(realpath -m -- "$2")" ]]; }
+# Parse a record into REC_<key>; returns 1 for anything that is not a whole, absolute, schema-1 record (the installer is the way out of a broken one).
+roots_parse_record() {
+  local file="$1" line key val first=1 k seen=" " content="" LC_ALL=C _nul=""
+  for k in "${ROOT_KEYS[@]}"; do printf -v "REC_$k" '%s' ""; done
+  [[ -f "$file" && ! -L "$file" && -r "$file" ]] || return 1
+  # what the readers read and nothing else: the bound of 4096 bytes and no NUL byte (a record the programs refuse cannot be "readable" here)
+  IFS= read -r -d '' -N 4097 content < "$file" || true
+  (( ${#content} <= 4096 )) || return 1
+  if IFS= read -r -d '' _nul < "$file"; then return 1; fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" != *$'\r'* ]] || return 1
+    [[ -z "$line" || "$line" == '#'* ]] && continue
+    [[ "$line" == *=* ]] || return 1
+    key="${line%%=*}"; val="${line#*=}"
+    if (( first )); then first=0; [[ "$key" == schema && "$val" == 1 ]] || return 1; continue; fi
+    [[ " ${ROOT_KEYS[*]} " == *" $key "* && "$val" == /* && "$seen" != *" $key "* ]] || return 1
+    while [[ "$val" == */ && "$val" != / ]]; do val="${val%/}"; done   # a root read from a record is spelled as an argument is (roots_abs): a trailing slash would make rm -rf follow a link
+    seen+="$key "; printf -v "REC_$key" '%s' "$val"
+  done < "$file"
+  for k in "${ROOT_KEYS[@]}"; do [[ "$seen" == *" $k "* ]] || return 1; done
+}
+roots_operator_terminal() { [[ -t 0 && -z "${CODEX_THREAD_ID:-}" && -z "${CODEX_CI:-}" && -z "${CLAUDECODE:-}" && -z "${OPENCODE:-}" ]]; }
+# $1 what differs (one line). At an operator terminal: a typed confirmation that names the old and the new roots; anywhere else: 102.
+roots_confirm() {
+  local old="$1" new="$2" reply=""
+  # --print-record only prints (it writes nothing): the confirmation an install of these roots would need is said, not asked
+  if (( ${PRINT_RECORD:-0} )); then printf 'safe: note: installing these roots over this installation (%s -> %s) would need the typed confirmation at an operator terminal\n' "$old" "$new" >&2; return 0; fi
+  if ! roots_operator_terminal || [[ ! -r /dev/tty ]]; then
+    err "refused: the roots differ from this installation's ($old -> $new); nothing was moved. Re-run at your terminal to confirm the change"
+    exit 102
+  fi
+  printf '%s\n  old: %s\n  new: %s\nNothing is moved or copied: the stores stay where they are. Type "change roots" to proceed: ' \
+    "safe: the roots of this installation would change" "$old" "$new" >/dev/tty
+  IFS= read -r reply </dev/tty || reply=""
+  [[ "$reply" == "change roots" ]] || { err "refused: not confirmed; nothing was changed"; exit 102; }
+}
+roots_describe() { local k out="" v; for k in "${ROOT_KEYS[@]}"; do v="ROOT_$k"; out+="${out:+ }$k=${!v}"; done; printf '%s' "$out"; }
+# A root that is safe's own: --purge and --all remove config, data and cache with everything in them, so a root that is `/`, the home, an ancestor of the home, or that is or contains another
+# root (the bin directory, the completions directory, the directory of the .zshrc, or one another) is refused: someone reads `--config-dir` as "the .config directory".
+roots_inside() { local a b; a="$(realpath -m -- "$1")"; b="$(realpath -m -- "$2")"; [[ "$a" == "$b"/* ]]; }
+roots_check_own() {
+  local key v other ov
+  for key in config data cache; do
+    v="ROOT_$key"; v="${!v}"
+    if [[ "$(realpath -m -- "$v")" == / ]] || roots_same "$v" "$ROOT_home" || roots_inside "$ROOT_home" "$v"; then
+      roots_refuse "refused: the $key root $v is not a directory of safe's own (it is /, the home or an ancestor of the home): --purge and --all remove it with everything in it; name a directory made for safe, such as $ROOT_home/.config/safe"
+    fi
+    for other in bin completions zshrc config data cache; do
+      [[ "$other" != "$key" ]] || continue
+      ov="ROOT_$other"; ov="${!ov}"; [[ "$other" != zshrc ]] || ov="$(dirname -- "$ov")"
+      if roots_same "$v" "$ov" || roots_inside "$ov" "$v"; then
+        roots_refuse "refused: the $key root $v is not a directory of safe's own (it is or contains the $other root $ov): --purge and --all remove it with everything in it; give each root a directory of its own"
+      fi
+    done
+  done
+}
+# A record that is there and cannot be read: the roots of that installation are unknown (never a fallback to the defaults).
+roots_record_present() { [[ -e "$1" || -L "$1" ]]; }
+# roots_define <install|uninstall>: reads ARG_HOME ARG_BIN ARG_CONFIG ARG_DATA ARG_COMPLETIONS ARG_ZSHRC ARG_CACHE (empty when not given), sets ROOT_<key>.
+roots_define() {
+  local mode="$1" k v w name want pair existing_bin differs="" dfl_home
+  PW_HOME="$(safe_installer_passwd_home)"
+  [[ "$PW_HOME" == /* ]] || roots_refuse "refused: the passwd home of this user cannot be read"
+  if [[ -z "$ARG_HOME" && -n "${HOME-}" ]] && ! roots_same "$HOME" "$PW_HOME"; then
+    roots_refuse "refused: HOME is $HOME, not the passwd home $PW_HOME, and --home-dir names no home: HOME decides nothing here; give --home-dir (and the other roots) as arguments"
+  fi
+  ROOT_home="${ARG_HOME:-$PW_HOME}"
+  existing_bin="${ARG_BIN:-$ROOT_home/.local/bin}"
+  BROKEN_RECORD=0
+  if roots_record_present "$existing_bin/safe-roots" && ! roots_parse_record "$existing_bin/safe-roots"; then BROKEN_RECORD=1; fi
+  if [[ "$mode" == uninstall ]] && (( BROKEN_RECORD )) && { [[ -z "$ARG_HOME" || -z "$ARG_BIN" || -z "$ARG_CONFIG" || -z "$ARG_DATA" || -z "$ARG_COMPLETIONS" || -z "$ARG_ZSHRC" || -z "$ARG_CACHE" ]]; }; then
+    roots_refuse "refused: the roots record $existing_bin/safe-roots is there and cannot be read, so the roots of this installation are unknown and nothing is guessed; nothing was removed. Give every root as an argument: --home-dir, --bin-dir, --config-dir, --data-dir, --completions-dir, --cache-dir and --zshrc"
+  fi
+  if [[ "$mode" == uninstall ]] && roots_parse_record "$existing_bin/safe-roots"; then
+    ROOT_config="${ARG_CONFIG:-$REC_config}"; ROOT_data="${ARG_DATA:-$REC_data}"; ROOT_completions="${ARG_COMPLETIONS:-$REC_completions}"
+    ROOT_cache="${ARG_CACHE:-$REC_cache}"; ROOT_zshrc="${ARG_ZSHRC:-$REC_zshrc}"; ROOT_home="${ARG_HOME:-$REC_home}"
+  else
+    ROOT_config="${ARG_CONFIG:-$ROOT_home/.config/safe}"; ROOT_data="${ARG_DATA:-$ROOT_home/.local/share/safe}"
+    ROOT_completions="${ARG_COMPLETIONS:-$ROOT_home/.local/share/zsh/site-functions}"; ROOT_cache="${ARG_CACHE:-$ROOT_home/.cache/safe}"; ROOT_zshrc="${ARG_ZSHRC:-$ROOT_home/.zshrc}"
+  fi
+  ROOT_bin="$existing_bin"
+  for pair in "SAFE_BIN_DIR:$ROOT_bin" "SAFE_CONFIG_DIR:$ROOT_config" "SAFE_DATA_DIR:$ROOT_data" "SAFE_RUN_CONFIG_DIR:$ROOT_config/run" "SAFE_RUN_DATA_DIR:$ROOT_data/run" \
+              "SAFE_AUDIT_CONFIG_DIR:$ROOT_config/audit" "SAFE_AUDIT_DATA_DIR:$ROOT_data/audit" "SAFE_ZSH_COMPLETION_DIR:$ROOT_completions" "SAFE_ZSHRC:$ROOT_zshrc"; do
+    name="${pair%%:*}"; want="${pair#*:}"; v="${!name-}"
+    [[ -n "$v" ]] || continue
+    roots_same "$v" "$want" || roots_refuse "refused: $name=$v is set and differs from the root chosen here ($want); the environment names no root: give --bin-dir, --config-dir, --data-dir, --completions-dir, --zshrc, --home-dir as arguments, or unset $name"
+  done
+  # the list of agent skill directories: the variable of the earlier releases, one that differs from the list this run uses is refused (it moved where links are written in the home)
+  if [[ -n "${SAFE_AGENT_SKILL_DIRS-}" ]]; then
+    local -a want_dirs=() have_dirs=(); local i same=1
+    if (( ${#ARG_SKILL_DIRS[@]} )); then want_dirs=("${ARG_SKILL_DIRS[@]}"); else want_dirs=("$ROOT_home/.claude/skills" "$ROOT_home/.codex/skills"); fi
+    IFS=':' read -r -a have_dirs <<<"$SAFE_AGENT_SKILL_DIRS"
+    (( ${#have_dirs[@]} == ${#want_dirs[@]} )) || same=0
+    if (( same )); then for i in "${!want_dirs[@]}"; do roots_same "${have_dirs[$i]}" "${want_dirs[$i]}" || same=0; done; fi
+    (( same )) || roots_refuse "refused: SAFE_AGENT_SKILL_DIRS=$SAFE_AGENT_SKILL_DIRS is set and differs from the skill directories chosen here (${want_dirs[*]}); the environment names no root: give --agent-skill-dir as arguments, or unset SAFE_AGENT_SKILL_DIRS"
+  fi
+  if (( ${REMOVE_CONFIG-1} )); then roots_check_own; fi
+  if [[ "$mode" == install ]] && (( BROKEN_RECORD )); then
+    roots_confirm "the record $ROOT_bin/safe-roots is there and cannot be read: the roots of that installation are unknown" "$(roots_describe)"
+  fi
+  # An installation that is there already: its record, or a dispatcher with no record (an installation of an earlier release). The roots may only change at an operator terminal.
+  if (( BROKEN_RECORD )); then
+    :
+  elif roots_parse_record "$ROOT_bin/safe-roots"; then
+    for k in "${ROOT_KEYS[@]}"; do v="ROOT_$k"; w="REC_$k"; roots_same "${!v}" "${!w}" || differs+="$k "; done
+    [[ -z "$differs" ]] || { local old="" k2; for k2 in "${ROOT_KEYS[@]}"; do w="REC_$k2"; old+="${old:+ }$k2=${!w}"; done; roots_confirm "$old" "$(roots_describe)"; }
+  elif [[ -e "$ROOT_bin/safe" || -L "$ROOT_bin/safe" ]]; then
+    dfl_home="$PW_HOME"
+    for k in home config data completions cache zshrc; do
+      case "$k" in
+        home) want="$dfl_home" ;; config) want="$dfl_home/.config/safe" ;; data) want="$dfl_home/.local/share/safe" ;;
+        completions) want="$dfl_home/.local/share/zsh/site-functions" ;; cache) want="$dfl_home/.cache/safe" ;; zshrc) want="$dfl_home/.zshrc" ;;
+      esac
+      v="ROOT_$k"; roots_same "${!v}" "$want" || differs+="$k "
+    done
+    roots_same "$ROOT_bin" "$PW_HOME/.local/bin" || differs+="bin "
+    [[ -z "$differs" ]] || roots_confirm "the defaults of the passwd home $PW_HOME (a dispatcher with no record is installed in $ROOT_bin)" "$(roots_describe)"
+  fi
+}
+roots_record_text() { local k v; printf 'schema=1\n'; for k in "${ROOT_KEYS[@]}"; do v="ROOT_$k"; printf '%s=%s\n' "$k" "${!v}"; done; }
+# END roots-layout
+
+# The paths this run reads and writes, derived from the roots (roots_define) once the arguments are read.
+define_layout() {
+  BIN_DIR="$ROOT_bin"
+  CONFIG_BASE="$ROOT_config"
+  DATA_BASE="$ROOT_data"
+  RUN_CONFIG_DIR="$CONFIG_BASE/run"
+  RUN_DATA_DIR="$DATA_BASE/run"
+  AUDIT_CONFIG_DIR="$CONFIG_BASE/audit"
+  AUDIT_DATA_DIR="$DATA_BASE/audit"
+  WRAPPER_TARGET="$CONFIG_BASE/install-wrappers.zsh"
+  # The gate library is laid BESIDE the dispatcher: `safe` finds it from its own resolved location and never in a directory the environment or HOME names (ticket 1682). The copy
+  # that earlier releases kept under the config root is removed once the new dispatcher is installed.
+  GATE_LIB_TARGET="$BIN_DIR/safe-gate-lib.sh"
+  LEGACY_GATE_LIB_TARGET="$CONFIG_BASE/gate-lib.sh"
+  # The agent contract travels with the dispatcher: `safe explain` runs from the bin directory, which has no ../docs, so the single source is installed here.
+  AGENT_CONTRACT_TARGET="$BIN_DIR/safe-agent-contract.json"
+  TOOLS_LIST_TARGET="$BIN_DIR/safe-tools.list"
+  LEGACY_AGENT_CONTRACT_TARGET="$CONFIG_BASE/agent-contract.json"
+  LEGACY_SCANNER_ADAPTER_TARGET="$CONFIG_BASE/scanner.mjs"
+  SKILL_TARGET_DIR="$DATA_BASE/skills"
+  RUNNER_LINKS_MANIFEST="$CONFIG_BASE/runner-links"
+  COMPLETION_DIR="$ROOT_completions"
+  COMPLETION_TARGET="$COMPLETION_DIR/_safe"
+  ZSHRC="$ROOT_zshrc"
+  # The two lines in the operator's .zshrc keep today's spelling for the default roots (a file that may be shared between machines); another root is written as its absolute path.
+  SOURCE_LINE='source "$HOME/.config/safe/install-wrappers.zsh"'
+  [[ "$CONFIG_BASE" == "$ROOT_home/.config/safe" ]] || SOURCE_LINE="source $(zshrc_quote "$CONFIG_BASE/install-wrappers.zsh")"
+  FPATH_LINE='fpath=("$HOME/.local/share/zsh/site-functions" $fpath)'
+  [[ "$COMPLETION_DIR" == "$ROOT_home/.local/share/zsh/site-functions" ]] || FPATH_LINE="fpath=($(zshrc_quote "$COMPLETION_DIR") \$fpath)"
+  # Earlier releases kept separate safe-run and safe-audit trees beside the safe one: their migration sources are fixed names under the chosen home.
+  LEGACY_SAFE_RUN_CONFIG_DIR="$ROOT_home/.config/safe-run"
+  LEGACY_SAFE_AUDIT_CONFIG_DIR="$ROOT_home/.config/safe-audit"
+  LEGACY_SAFE_RUN_DATA_DIR="$ROOT_home/.local/share/safe-run"
+  LEGACY_SAFE_AUDIT_DATA_DIR="$ROOT_home/.local/share/safe-audit"
+  LEGACY_WRAPPER_TARGET="$LEGACY_SAFE_RUN_CONFIG_DIR/install-wrappers.zsh"
+  LEGACY_COMPLETION_TARGET="$LEGACY_SAFE_RUN_CONFIG_DIR/completions/_safe-install"
+  LEGACY_SOURCE_LINE='source "$HOME/.config/safe-run/install-wrappers.zsh"'
+}
+
 usage() {
   cat <<'EOF'
 usage: ./install.sh [--all] [--run] [--audit] [--wrappers] [--no-wrappers] [--review-timer] [--tools-scan-timer] [--agent-skills] [--uninstall]
+                    [--home-dir D] [--bin-dir D] [--config-dir D] [--data-dir D] [--completions-dir D] [--zshrc F] [--cache-dir D] [--agent-skill-dir D]... [--print-record]
 
 Default is --all. --review-timer additionally installs and enables the weekly
 host-allow staleness review as a systemd user timer (opt-in; machine state).
@@ -156,17 +346,36 @@ advisories in installed mise tools to ~/Sync/state/tool-vulns (opt-in).
 The agent skill is installed to ~/.local/share/safe/skills/safe on every run;
 --agent-skills also links it into ~/.claude/skills and ~/.codex/skills (for
 each harness present), never over an existing entry (opt-in).
+
+The roots (home, bin, config, data, completions, cache, zshrc) are the passwd home's defaults:
+~/.local/bin, ~/.config/safe, ~/.local/share/safe, ... Another layout is given as ARGUMENTS above,
+never by an environment variable or by HOME; the installer writes them to the record `safe-roots`
+beside the dispatcher, which is where every program of safe reads them. --print-record prints
+the record this run would write and writes nothing. Changing the roots of an installation that is
+there already needs a typed confirmation at an operator terminal (exit 102 anywhere else).
 EOF
 }
 
-if [[ $# -eq 0 ]]; then
-  DO_RUN=1
-  DO_AUDIT=1
-  DO_WRAPPERS=1
-fi
-
+SAFE_UNINSTALL=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --home-dir|--bin-dir|--config-dir|--data-dir|--completions-dir|--zshrc|--cache-dir|--agent-skill-dir)
+      [[ $# -ge 2 ]] || { usage >&2; exit 2; }
+      case "$1" in
+        --home-dir) ARG_HOME="$(roots_abs "$1" "$2")" ;;
+        --bin-dir) ARG_BIN="$(roots_abs "$1" "$2")" ;;
+        --config-dir) ARG_CONFIG="$(roots_abs "$1" "$2")" ;;
+        --data-dir) ARG_DATA="$(roots_abs "$1" "$2")" ;;
+        --completions-dir) ARG_COMPLETIONS="$(roots_abs "$1" "$2")" ;;
+        --zshrc) ARG_ZSHRC="$(roots_abs "$1" "$2")" ;;
+        --cache-dir) ARG_CACHE="$(roots_abs "$1" "$2")" ;;
+        --agent-skill-dir) ARG_SKILL_DIRS+=("$(roots_abs "$1" "$2")") ;;
+      esac
+      shift
+      ;;
+    --print-record)
+      PRINT_RECORD=1
+      ;;
     --all)
       INSTALL_FLAGS_WERE_SUPPLIED=1
       DO_RUN=1
@@ -208,7 +417,7 @@ while [[ $# -gt 0 ]]; do
       DO_AGENT_SKILLS=1
       ;;
     --uninstall)
-      exec "$REPO_DIR/uninstall.sh"
+      SAFE_UNINSTALL=1
       ;;
     -h|--help)
       usage
@@ -221,6 +430,28 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+if (( SAFE_UNINSTALL )); then
+  uninstall_args=()
+  [[ -z "$ARG_HOME" ]] || uninstall_args+=(--home-dir "$ARG_HOME")
+  [[ -z "$ARG_BIN" ]] || uninstall_args+=(--bin-dir "$ARG_BIN")
+  [[ -z "$ARG_CONFIG" ]] || uninstall_args+=(--config-dir "$ARG_CONFIG")
+  [[ -z "$ARG_DATA" ]] || uninstall_args+=(--data-dir "$ARG_DATA")
+  [[ -z "$ARG_COMPLETIONS" ]] || uninstall_args+=(--completions-dir "$ARG_COMPLETIONS")
+  [[ -z "$ARG_ZSHRC" ]] || uninstall_args+=(--zshrc "$ARG_ZSHRC")
+  [[ -z "$ARG_CACHE" ]] || uninstall_args+=(--cache-dir "$ARG_CACHE")
+  for _d in ${ARG_SKILL_DIRS[@]+"${ARG_SKILL_DIRS[@]}"}; do uninstall_args+=(--agent-skill-dir "$_d"); done
+  exec "$REPO_DIR/uninstall.sh" ${uninstall_args[@]+"${uninstall_args[@]}"}
+fi
+# Only roots named (or nothing at all): the default install.
+if (( ! INSTALL_FLAGS_WERE_SUPPLIED )); then
+  DO_RUN=1
+  DO_AUDIT=1
+  DO_WRAPPERS=1
+fi
+roots_define install
+if (( PRINT_RECORD )); then roots_record_text; exit 0; fi
+define_layout
 
 release_follow_install_flags_json() {
   if (( ! INSTALL_FLAGS_WERE_SUPPLIED )); then
@@ -327,11 +558,25 @@ done < "$REPO_DIR/share/tools.list"
 unset _missing_tools _missing_features _tool _class _package _package_deb _when _needed_by _report _pkg_text
 
 # Install a program of safe's with its first line replaced by the absolute interpreter line (`#!<bash> -p`).
-install_program() {
+# stage_program <src> <dst>: the program with the interpreter line the installer chooses, written beside <dst>; commit_staged renames it into place.
+stage_program() {
   local src="$1" dst="$2" tmp
   tmp="$(stage_beside "$dst")" || die "cannot stage $dst"
-  { printf '#!%s -p\n' "$SAFE_BASH"; tail -n +2 -- "$src"; } > "$tmp" \
-    && chmod 0755 "$tmp" && mv -f -- "$tmp" "$dst" || { rm -f -- "$tmp"; die "cannot install $dst"; }
+  STAGED+=("$tmp"$'\t'"$dst")
+  { printf '#!%s -p\n' "$SAFE_BASH"; tail -n +2 -- "$src"; } > "$tmp" && chmod 0755 "$tmp" || die "cannot stage $dst"
+}
+# stage_file <mode> <src> <dst>: a copy of <src> beside <dst>.
+stage_file() {
+  local mode="$1" src="$2" dst="$3" tmp
+  tmp="$(stage_beside "$dst")" || die "cannot stage $dst"
+  STAGED+=("$tmp"$'\t'"$dst")
+  cat -- "$src" > "$tmp" && chmod "$mode" "$tmp" || die "cannot stage $dst"
+}
+# commit_staged: the renames, back to back, in the order they were staged. Nothing that can fail or take time is left to do between two of them.
+commit_staged() {
+  local pair
+  for pair in "${STAGED[@]}"; do mv -f -- "${pair%%$'\t'*}" "${pair#*$'\t'}" || die "cannot install ${pair#*$'\t'}"; done
+  STAGED=()
 }
 command -v jq >/dev/null 2>&1 || die "missing dependency: jq"
 GO_BIN="$(resolve_real_go)" || die "missing dependency: go"
@@ -385,12 +630,14 @@ gate_tool_displaceable() {
 
 # The Bun scanner adapter names the auditor by the absolute path of the one installed beside the dispatcher: not an environment variable, not PATH.
 # $1 source, $2 target, $3 absolute path of safe-audit.
-render_scanner_adapter() {
+# stage_scanner_adapter <src> <dst> <audit exe>: the Bun scanner adapter with the auditor's path rendered in, written beside <dst>.
+stage_scanner_adapter() {
   local src="$1" dst="$2" exe="$3" exe_json tmp
   exe_json="$(jq -n --arg p "$exe" '$p')" || die "cannot render the scanner adapter"
   tmp="$(stage_beside "$dst")" || die "cannot stage the scanner adapter"
+  STAGED+=("$tmp"$'\t'"$dst")
   SAFE_RENDER_EXE_JSON="$exe_json" awk -v q='"__SAFE_AUDIT_EXE__"' '{ r = ENVIRON["SAFE_RENDER_EXE_JSON"]; while ((i = index($0, q)) > 0) $0 = substr($0, 1, i - 1) r substr($0, i + length(q)); print }' "$src" > "$tmp" \
-    && chmod 0644 "$tmp" && mv -f -- "$tmp" "$dst" || { rm -f -- "$tmp"; die "cannot install the scanner adapter"; }
+    && chmod 0644 "$tmp" || die "cannot stage the scanner adapter"
 }
 
 # A wrapper reaches the dispatcher by the ABSOLUTE path this installer wrote, never by the name `safe` through PATH: a `safe` placed ahead on PATH (by
@@ -655,7 +902,7 @@ record_runner_real() {
 # the argv0 dispatch exists to prevent).
 normalize_mise_shims() {
   local wrapper="$BIN_DIR/mise"
-  local shims_dir="${MISE_DATA_DIR:-$HOME/.local/share/mise}/shims"
+  local shims_dir="${MISE_DATA_DIR:-$ROOT_home/.local/share/mise}/shims"
   local shim repointed=0 kept=0 foreign=0
 
   [[ -d "$shims_dir" ]] || return 0
@@ -953,10 +1200,10 @@ install_agent_skills() {
 link_agent_skills() {
   local dir root src skill link want
   local -a dirs=()
-  if [[ -n "${SAFE_AGENT_SKILL_DIRS:-}" ]]; then
-    IFS=':' read -r -a dirs <<<"$SAFE_AGENT_SKILL_DIRS"
+  if (( ${#ARG_SKILL_DIRS[@]} )); then
+    dirs=("${ARG_SKILL_DIRS[@]}")
   else
-    dirs=("$HOME/.claude/skills" "$HOME/.codex/skills")
+    dirs=("$ROOT_home/.claude/skills" "$ROOT_home/.codex/skills")
   fi
   for dir in "${dirs[@]}"; do
     [[ -n "$dir" ]] || continue
@@ -1035,32 +1282,21 @@ strip_grant_reasons() {
   fi
 }
 
-migrate_dir "$LEGACY_SAFE_RUN_CONFIG_DIR" "$RUN_CONFIG_DIR"
-migrate_dir "$LEGACY_SAFE_AUDIT_CONFIG_DIR" "$AUDIT_CONFIG_DIR"
-migrate_dir "$LEGACY_SAFE_RUN_DATA_DIR" "$RUN_DATA_DIR"
-migrate_dir "$LEGACY_SAFE_AUDIT_DATA_DIR" "$AUDIT_DATA_DIR"
-merge_legacy_state
-strip_grant_reasons
-
-mkdir -p "$BIN_DIR"
-# The dispatcher and its installed gate library are ONE upgrade unit: the
-# dispatcher loads the library from beside itself and nothing else, so the two
-# are always written by the same run, the library FIRST (never a new dispatcher
-# with an old library, PR#30 review finding 2).
-install -m 0644 "$REPO_DIR/lib/gate-lib.sh" "$GATE_LIB_TARGET"
-info "installed gate library at $GATE_LIB_TARGET"
-mkdir -p "$CONFIG_BASE"
-# The agent contract and the scanner adapter sit beside the dispatcher like the library: found from its location, never from the configuration root.
-install -m 0644 "$REPO_DIR/docs/contract/agent-contract.json" "$AGENT_CONTRACT_TARGET"
-install -m 0644 "$REPO_DIR/share/tools.list" "$TOOLS_LIST_TARGET"
-# Bun Security Scanner API adapter: consumed by hosts implementing Bun's
-# scanner contract (mise aube via AUBE_SECURITY_SCANNER, bun >= 1.3 via
-# bunfig). The gate injects the env var when this file is present.
-render_scanner_adapter "$REPO_DIR/share/scanner.mjs" "$BIN_DIR/safe-scanner.mjs" "$(cd "$BIN_DIR" && pwd)/safe-audit"
-# (the copies earlier releases kept under the configuration root are removed by cleanup_legacy_install_artifacts, once the new dispatcher is in place)
-install_agent_skills
-(( DO_AGENT_SKILLS )) && link_agent_skills
-safe_core_build="$(mktemp "${TMPDIR:-/tmp}/safe-core.XXXXXX" 2>/dev/null)" || die "cannot allocate safe-core build output"
+# --- the upgrade is one unit, prepared before it is installed (ticket 1682, B2) ----------------------------------------------------------------------------------------------------
+# Everything that can fail or take time happens BEFORE the first installed file is replaced: the core is built into a staging file, and the record, the library, the programs, the core and the
+# rest are staged beside their destinations. A failure up to here leaves the installation that was there whole and working. The replacements then run back to back (commit_staged), the
+# record first and the dispatcher last: the window in which a dispatcher of an earlier release meets the library of this one is the length of a few renames, and what it meets there is a clean
+# refusal (lib/gate-lib.sh, safe_gate_main).
+mkdir -p "$BIN_DIR" "$CONFIG_BASE"
+_record_tmp="$(stage_beside "$BIN_DIR/safe-roots")" || die "cannot stage the roots record"
+STAGED+=("$_record_tmp"$'\t'"$BIN_DIR/safe-roots")
+roots_record_text > "$_record_tmp" && chmod 0644 "$_record_tmp" || die "cannot stage the roots record $BIN_DIR/safe-roots"
+# The installer writes only a record its readers accept: the staged one is read back by the installer's own parser and held to the readers' bound, and a layout whose record would be refused is refused
+# here, with nothing replaced.
+roots_record_size_ok() { local LC_ALL=C c=""; IFS= read -r -d '' -N 4097 c < "$1" || true; (( ${#c} <= 4096 )); }
+roots_record_size_ok "$_record_tmp" || die "refused: the roots these arguments name make a record of more than 4096 bytes, which the programs refuse to read; use shorter paths. Nothing was replaced"
+roots_parse_record "$_record_tmp" || die "refused: the roots record these arguments name would be refused by the programs that read it (it is not the schema-1 record of seven absolute roots, or it holds a carriage return or a NUL byte). Nothing was replaced"
+SAFE_CORE_BUILD="$(mktemp "${TMPDIR:-/tmp}/safe-core.XXXXXX" 2>/dev/null)" || die "cannot allocate safe-core build output"
 safe_core_version="$(tr -d '[:space:]' < "$REPO_DIR/VERSION")"
 # The build starts the Go toolchain and nothing else: no revision stamping (the build would start `git`, found on the caller's PATH), no cgo (it would start a C compiler found there),
 # no toolchain download, no module download, no workspace and no go.env of the caller's. This is the ONE definition of the core's build environment: the release updater runs this script
@@ -1069,21 +1305,39 @@ safe_core_version="$(tr -d '[:space:]' < "$REPO_DIR/VERSION")"
 GO_BUILD_ENV=(GOENV=off GOTOOLCHAIN=local GOWORK=off GOPROXY=off GOFLAGS=-buildvcs=false CGO_ENABLED=0)
 if ! (
   cd "$REPO_DIR"
-  env -i HOME="$HOME" PATH="$(safe_caller_path)" TMPDIR="${TMPDIR:-/tmp}" \
+  env -i HOME="$ROOT_home" PATH="$(safe_caller_path)" TMPDIR="${TMPDIR:-/tmp}" \
     ${GOCACHE:+GOCACHE="$GOCACHE"} ${GOMODCACHE:+GOMODCACHE="$GOMODCACHE"} ${GOPATH:+GOPATH="$GOPATH"} \
     "${GO_BUILD_ENV[@]}" "$GO_BIN" build -trimpath -ldflags "-X main.version=$safe_core_version" \
-    -o "$safe_core_build" ./cmd/safe-core
+    -o "$SAFE_CORE_BUILD" ./cmd/safe-core
 ); then
-  rm -f -- "$safe_core_build"
   die "safe-core build failed (the build runs offline, with the local toolchain only: GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-buildvcs=false CGO_ENABLED=0; the core has no module dependency, so a message above about a module or a toolchain it would have downloaded means go.mod asks for a newer Go than $GO_BIN)"
 fi
-install_program "$REPO_DIR/bin/safe-run" "$BIN_DIR/safe-run"
-install_program "$REPO_DIR/bin/safe-audit" "$BIN_DIR/safe-audit"
-install -m 0755 "$safe_core_build" "$BIN_DIR/safe-core"
-# Install the dispatcher last: a completed safe binary then has the matching
-# safe-core/safe-run/safe-audit siblings already written by this install run.
-install_program "$REPO_DIR/bin/safe" "$BIN_DIR/safe"
-rm -f -- "$safe_core_build"
+# The dispatcher loads its library from beside itself and nothing else, and both are written by this run, by the same renames.
+stage_file 0644 "$REPO_DIR/lib/gate-lib.sh" "$GATE_LIB_TARGET"
+# The agent contract and the scanner adapter sit beside the dispatcher like the library: found from its location, never from the configuration root.
+stage_file 0644 "$REPO_DIR/docs/contract/agent-contract.json" "$AGENT_CONTRACT_TARGET"
+stage_file 0644 "$REPO_DIR/share/tools.list" "$TOOLS_LIST_TARGET"
+# Bun Security Scanner API adapter: consumed by hosts implementing Bun's scanner contract (mise aube via AUBE_SECURITY_SCANNER, bun >= 1.3 via bunfig). The gate injects the env var when this file is present.
+stage_scanner_adapter "$REPO_DIR/share/scanner.mjs" "$BIN_DIR/safe-scanner.mjs" "$(cd "$BIN_DIR" && pwd)/safe-audit"
+stage_program "$REPO_DIR/bin/safe-run" "$BIN_DIR/safe-run"
+stage_program "$REPO_DIR/bin/safe-audit" "$BIN_DIR/safe-audit"
+stage_file 0755 "$SAFE_CORE_BUILD" "$BIN_DIR/safe-core"
+# the dispatcher last: a completed safe binary then has the matching siblings already in place
+stage_program "$REPO_DIR/bin/safe" "$BIN_DIR/safe"
+rm -f -- "$SAFE_CORE_BUILD"; SAFE_CORE_BUILD=""
+migrate_dir "$LEGACY_SAFE_RUN_CONFIG_DIR" "$RUN_CONFIG_DIR"
+migrate_dir "$LEGACY_SAFE_AUDIT_CONFIG_DIR" "$AUDIT_CONFIG_DIR"
+migrate_dir "$LEGACY_SAFE_RUN_DATA_DIR" "$RUN_DATA_DIR"
+migrate_dir "$LEGACY_SAFE_AUDIT_DATA_DIR" "$AUDIT_DATA_DIR"
+merge_legacy_state
+strip_grant_reasons
+
+commit_staged
+info "wrote the roots record $BIN_DIR/safe-roots"
+info "installed gate library at $GATE_LIB_TARGET"
+# (the copies earlier releases kept under the configuration root are removed by cleanup_legacy_install_artifacts, once the new dispatcher is in place)
+install_agent_skills
+(( DO_AGENT_SKILLS )) && link_agent_skills
 cleanup_legacy_install_artifacts
 info "installed binaries to $BIN_DIR"
 
@@ -1113,7 +1367,7 @@ fi
 
 if (( DO_WRAPPERS )); then
   mkdir -p "$CONFIG_BASE"
-  install -m 0644 "$REPO_DIR/lib/install-wrappers.zsh" "$WRAPPER_TARGET"
+  render_template "$REPO_DIR/lib/install-wrappers.zsh" "$WRAPPER_TARGET" @ROOT_BIN@ "$BIN_DIR"
   install_gate_wrappers
   install_runner_links
   normalize_mise_shims
@@ -1131,7 +1385,7 @@ if (( DO_WRAPPERS )); then
 fi
 
 mkdir -p "$COMPLETION_DIR"
-install -m 0644 "$REPO_DIR/lib/completions/_safe" "$COMPLETION_TARGET"
+render_template "$REPO_DIR/lib/completions/_safe" "$COMPLETION_TARGET" @ROOT_CONFIG@ "$CONFIG_BASE"
 touch "$ZSHRC"
 if grep -Fqx "$FPATH_LINE" "$ZSHRC"; then
   info "completion fpath already present in $ZSHRC"
@@ -1149,11 +1403,13 @@ fi
 # still refreshed and the timer enabled by an earlier install keeps running, so
 # that case warns instead of failing the whole install.
 install_user_timer() {
-  local name="$1" what="$2" dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+  local name="$1" what="$2" dir="$ROOT_home/.config/systemd/user"
   mkdir -p "$dir"
-  install -m 0644 "$REPO_DIR/systemd/$name.service" "$dir/"
+  render_unit "$REPO_DIR/systemd/$name.service" "$dir/$name.service"
   install -m 0644 "$REPO_DIR/systemd/$name.timer" "$dir/"
-  if ! command -v systemctl >/dev/null 2>&1; then
+  if ! roots_same "$ROOT_home" "$PW_HOME"; then
+    warn "the home is not the passwd home: $name units were written to $dir and NOT enabled (the service manager runs for the passwd home); enable with: systemctl --user daemon-reload && systemctl --user enable --now $name.timer"
+  elif ! command -v systemctl >/dev/null 2>&1; then
     warn "systemctl not found; timer units installed to $dir but not enabled"
   elif systemctl --user daemon-reload >/dev/null 2>&1 \
       && systemctl --user enable --now "$name.timer" >/dev/null 2>&1; then

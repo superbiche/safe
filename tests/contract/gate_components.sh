@@ -34,22 +34,24 @@ LINTED=("${PROGRAMS[@]}" share/scanner.mjs)   # the adapter is code the host run
 
 # ---- 1. the lint ----------------------------------------------------------------------------------------------------------------------------
 # lint_names <file>: prints each place the file names one of the six (a read, an assignment, a comment: none is allowed to remain).
-lint_names() { grep -nE "\\b(${SIX})\\b" "$1" || true; }
+# The one function that may NAME them is the dispatcher's note that a variable is ignored (ticket 1682, B2): it lists them as strings, to say they are not read, and reads none of them.
+without_ignored_note() { awk '/^safe_ignored_variables_note\(\) \{/{skip=1} !skip{print} skip && /^}/{skip=0}' "$1"; }
+lint_names() { without_ignored_note "$1" | grep -nE "\\b(${SIX})\\b" || true; }
 # lint_selectors <file>: prints each variable the file READS (with a default or not) whose name selects a program (ends in _BIN, _PATH, _LIB, _EXE or
 # _CORE) and is not on the list of those that select nothing of safe's own: the scanner probe directory, the setup path check, the gate's own
 # state variables (SAFE_GATE_AUDIT_EXE: assigned from the dispatcher's location; SAFE_GATE_LANE_CORE: the lane's own state, assigned by the lane before the scan reads it;
 # both are in the reset list below, so what a process inherited under those names is dropped at start).
-SELECTOR_OK='SAFE_SYSTEM_PATH|SAFE_CALLER_PATH|SAFE_AUDIT_BIN_DIR|SAFE_AUDIT_SETUP_VALIDATE_PATH|SAFE_GATE_AUDIT_EXE|SAFE_GATE_LANE_CORE|SAFE_CONFIG_ROOT|SAFE_BIN_ROOT'
+SELECTOR_OK='SAFE_SYSTEM_PATH|SAFE_CALLER_PATH|SAFE_AUDIT_BIN_DIR|SAFE_AUDIT_SETUP_VALIDATE_PATH|SAFE_GATE_AUDIT_EXE|SAFE_GATE_LANE_CORE|SAFE_CONFIG_ROOT|SAFE_BIN_ROOT|SAFE_ROOT_BIN'
 # The spellings of a read: $NAME, ${NAME…}, ${!NAME} (indirect), printenv NAME, [[ -v NAME ]], and the adapter's process.env.NAME / process.env["NAME"].
 lint_selectors() {
   grep -noE '(\$\{?!?|printenv[[:space:]]+|-v[[:space:]]+|process\.env\.|process\.env\[["'"'"'])SAFE_[A-Z0-9_]*(_BIN|_PATH|_LIB|_EXE|_CORE)\b' "$1" \
     | sed -E 's/^([0-9]+):.*(SAFE_[A-Z0-9_]*)$/\1:\2/' | grep -vE ":(${SELECTOR_OK})\$" || true
 }
 # lint_dirs <file>: prints each READ of a SAFE_*_DIR variable that is not on the list below. Each name on the list was read in ticket 1682 (B1) and is a store (what a program
-# keeps: B2 makes them records), a destination (where something is written: the bundle, the wrappers, a note), the program's own location, or a state the gate assigns; none is
+# keeps: since B2 they are the record's, no variable names one: none of the old selectors is on this list), a destination (where something is written: the bundle, the wrappers, a note), the program's own location, or a state the gate assigns; none is
 # a directory in which a program looks for a program it RUNS. SAFE_AUDIT_SCANNER_DIR was (read first, then put on a PATH, then handed to a remote copy): it selected the scanner
 # of a scan from the caller's environment, and is gone. A new name here is a decision: which of those it is, and why the caller's environment may name it.
-DIR_OK='SAFE_CONFIG_DIR|SAFE_DATA_DIR|SAFE_RUN_CONFIG_DIR|SAFE_RUN_DATA_DIR|SAFE_RUN_SEED_DIR|SAFE_RUN_CANONICAL_CONFIG_DIR|SAFE_AUDIT_CONFIG_DIR|SAFE_AUDIT_DATA_DIR|SAFE_AUDIT_SOCKET_CACHE_DIR|SAFE_ZSH_COMPLETION_DIR|SAFE_BIN_DIR|SAFE_AUDIT_BIN_DIR|SAFE_REPO_DIR|SAFE_AUDIT_SELF_DIR|SAFE_RUN_SELF_DIR|SAFE_GATE_COMPOSER_WORKING_DIR|SAFE_GATE_LANE_NPM_DIR|SAFE_GATE_PROJECT_DIR|SAFE_INSTALL_PROJECT_DIR|SAFE_REUSE_REPORT_DIR'
+DIR_OK='SAFE_REPO_DIR|SAFE_AUDIT_SELF_DIR|SAFE_RUN_SELF_DIR|SAFE_GATE_COMPOSER_WORKING_DIR|SAFE_GATE_LANE_NPM_DIR|SAFE_GATE_PROJECT_DIR|SAFE_INSTALL_PROJECT_DIR|SAFE_REUSE_REPORT_DIR'
 lint_dirs() {
   grep -noE '(\$\{?!?|printenv[[:space:]]+|-v[[:space:]]+|process\.env\.|process\.env\[["'"'"'])SAFE_[A-Z0-9_]*_DIR\b' "$1" \
     | sed -E 's/^([0-9]+):.*(SAFE_[A-Z0-9_]*)$/\1:\2/' | grep -vE ":(${DIR_OK})\$" || true
@@ -156,7 +158,7 @@ lint_own_files() { # <file>: a line that names a file of safe's own together wit
 for f in "${PROGRAMS[@]}"; do
   out="$(lint_own_files "$ROOT/$f")"
   if [[ -z "$out" ]]; then pass "lint: $f locates no file of safe's own through the configuration or data directories"; else printf '%s\n' "$out" >&2; fail "lint: $f locates a file of safe's own through the configuration or data directories"; fi
-  out="$(grep -nE 'SAFE_AGENT_CONTRACT' "$ROOT/$f" | grep -vE '^[0-9]+:[[:space:]]*#' || true)"
+  out="$(without_ignored_note "$ROOT/$f" | grep -nE 'SAFE_AGENT_CONTRACT' | grep -vE '^[0-9]+:[[:space:]]*#' || true)"
   [[ -z "$out" ]] && pass "lint: $f reads no SAFE_AGENT_CONTRACT" || fail "lint: $f reads SAFE_AGENT_CONTRACT"
 done
 for f in "${PROGRAMS[@]}"; do
@@ -276,7 +278,7 @@ BASE_PATH="$BIN:$STUBS:/usr/bin:/bin"
 
 # install.sh into the isolated home (isolated: nothing of the real home is read or written)
 install_log="$TEST_ROOT/install.log"
-if ! ( cd "$ROOT" && env -i HOME="$INST" PATH="$(dirname "$(real_tool go)"):/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$install_log" 2>&1; then
+if ! ( cd "$ROOT" && env -i HOME="$INST" PATH="$(dirname "$(real_tool go)"):/usr/bin:/bin" bash install.sh --home-dir "$INST" --run --audit --wrappers ) >"$install_log" 2>&1; then
   tail -n 20 "$install_log" >&2; fail "install.sh could not be run into the isolated home"; printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; exit 1
 fi
 . "$ROOT/tests/lib/safe-core.sh"
@@ -365,6 +367,7 @@ GATED_PATH="$TEST_ROOT/shadow:$BASE_PATH" refused_and_unplanted "a safe, a safe-
 NOAUD="$TEST_ROOT/noaud"
 mkdir -p "$NOAUD"
 for f in safe safe-gate-lib.sh safe-core; do cp "$BIN/$f" "$NOAUD/$f"; done
+cp "$BIN/safe-roots" "$NOAUD/safe-roots"; sed -i "s#^bin=.*#bin=$NOAUD#" "$NOAUD/safe-roots"   # the record of a layout with no auditor beside it
 : > "$MARK/ran"; : > "$TEST_ROOT/delegated"
 rc=0
 ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$TEST_ROOT/shadow:$BASE_PATH" LANG=C TMPDIR="$TEST_ROOT" SAFE_AUDIT_BIN="$TEST_ROOT/shadow/safe-audit" SAFE_AUDIT_PATH="$TEST_ROOT/shadow/safe-audit" SAFE_GATE_AUDIT_BIN="$TEST_ROOT/shadow/safe-audit" \
@@ -449,7 +452,7 @@ for how in "variable:SAFE_AGENT_CONTRACT=$TEST_ROOT/plantedconf/agent-contract.j
   if [[ "$rc" == 0 ]] && [[ "$(jq -S . < "$TEST_ROOT/out")" == "$want" ]] && ! grep -q 'PLANTED CONTRACT' "$TEST_ROOT/out"; then pass "safe explain prints the installed contract, not one named by a ${how%%:*}"; else fail "safe explain with a planted contract by ${how%%:*}: exit $rc; $(head -c 200 "$TEST_ROOT/out")"; fi
 done
 # with no contract beside the dispatcher, a contract in the configuration root or named by a variable is not taken for it
-NOCON="$TEST_ROOT/nocontract"; mkdir -p "$NOCON"; cp "$BIN/safe" "$BIN/safe-gate-lib.sh" "$NOCON/"
+NOCON="$TEST_ROOT/nocontract"; mkdir -p "$NOCON"; cp "$BIN/safe" "$BIN/safe-gate-lib.sh" "$NOCON/"; cp "$BIN/safe-roots" "$NOCON/safe-roots"; sed -i "s#^bin=.*#bin=$NOCON#" "$NOCON/safe-roots"
 rc=0; ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$BASE_PATH" SAFE_CONFIG_DIR="$TEST_ROOT/plantedconf" SAFE_AGENT_CONTRACT="$TEST_ROOT/plantedconf/agent-contract.json" "$NOCON/safe" explain >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
 if (( rc != 0 )) && grep -q 'agent contract not found' "$TEST_ROOT/err" && ! grep -q 'PLANTED' "$TEST_ROOT/out"; then pass "no contract beside the dispatcher: one in the configuration root or named by a variable is not taken for it (safe explain says it is missing)"; else fail "no contract beside the dispatcher: exit $rc; $(head -c 200 "$TEST_ROOT/out")"; fi
 [[ -f "$BIN/safe-agent-contract.json" && ! -e "$INST/.config/safe/agent-contract.json" && ! -e "$INST/.config/safe/scanner.mjs" ]] && pass "install: the contract and the adapter are beside the dispatcher and none is left under the configuration root" || fail "install: layout of the contract and the adapter"
@@ -457,17 +460,17 @@ if (( rc != 0 )) && grep -q 'agent contract not found' "$TEST_ROOT/err" && ! gre
 # the user's bin directory is shared: files of another program with the short names are neither overwritten by the install nor removed by the uninstall
 INST2="$TEST_ROOT/inst2"; mkdir -p "$INST2/.local/bin"
 for n in gate-lib.sh scanner.mjs agent-contract.json; do printf 'another program: %s\n' "$n" > "$INST2/.local/bin/$n"; done
-( cd "$ROOT" && env -i HOME="$INST2" PATH="$(dirname "$(real_tool go)"):/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/install2.log" 2>&1 || fail "second install.sh failed: $(tail -n 2 "$TEST_ROOT/install2.log")"
+( cd "$ROOT" && env -i HOME="$INST2" PATH="$(dirname "$(real_tool go)"):/usr/bin:/bin" bash install.sh --home-dir "$INST2" --run --audit --wrappers ) >"$TEST_ROOT/install2.log" 2>&1 || fail "second install.sh failed: $(tail -n 2 "$TEST_ROOT/install2.log")"
 kept=1; for n in gate-lib.sh scanner.mjs agent-contract.json; do [[ "$(cat "$INST2/.local/bin/$n")" == "another program: $n" ]] || kept=0; done
 [[ -f "$INST2/.local/bin/safe-gate-lib.sh" && -f "$INST2/.local/bin/safe-scanner.mjs" && -f "$INST2/.local/bin/safe-agent-contract.json" ]] || kept=0
 (( kept )) && pass "install: another program's gate-lib.sh, scanner.mjs and agent-contract.json in the bin directory are left as they were; safe's own carry safe's name" || fail "install: a file of another program in the bin directory was touched, or safe's own are missing"
-( cd "$ROOT" && env -i HOME="$INST2" PATH="/usr/bin:/bin" bash uninstall.sh --all ) >"$TEST_ROOT/uninstall2.log" 2>&1 || true
+( cd "$ROOT" && env -i HOME="$INST2" PATH="/usr/bin:/bin" bash uninstall.sh --home-dir "$INST2" --all ) >"$TEST_ROOT/uninstall2.log" 2>&1 || true
 kept=1; for n in gate-lib.sh scanner.mjs agent-contract.json; do [[ "$(cat "$INST2/.local/bin/$n" 2>/dev/null)" == "another program: $n" ]] || kept=0; done
 gone=1; for n in safe-gate-lib.sh safe-scanner.mjs safe-agent-contract.json; do [[ ! -e "$INST2/.local/bin/$n" ]] || gone=0; done
 (( kept && gone )) && pass "uninstall: another program's files with the short names are left, safe's own three are removed" || fail "uninstall: kept=$kept gone=$gone"
 
 # an upgrade over an installation of an earlier release: the three files it kept under the configuration root are removed only once the new dispatcher
-# is in place. While the core is being built an earlier dispatcher still serves commands, and it finds its adapter and its contract only there (review
+# is in place. The core is built BEFORE the first installed file is replaced (ticket 1682, B2), so while it is being built an earlier dispatcher still serves commands, and it finds its adapter and its contract only there (review
 # round two measured the window: for as long as the build lasted an aube install was handed no scanner and `safe explain` found no contract).
 INST3="$TEST_ROOT/inst3"; mkdir -p "$INST3/.config/safe" "$INST3/.local/bin" "$TEST_ROOT/gowrap"
 for n in gate-lib.sh scanner.mjs agent-contract.json; do printf 'an earlier release: %s\n' "$n" > "$INST3/.config/safe/$n"; done
@@ -481,15 +484,18 @@ if [[ "\${1:-}" == build ]]; then
       if [[ -e $(printf '%q' "$INST3/.config/safe")/\$n ]]; then printf '%s present\n' "\$n"; else printf '%s GONE\n' "\$n"; fi
     done
     if grep -q 'an earlier dispatcher' $(printf '%q' "$INST3/.local/bin/safe") 2>/dev/null; then printf 'dispatcher earlier\n'; else printf 'dispatcher NEW\n'; fi
+    if [[ -f $(printf '%q' "$INST3/.local/bin/safe-roots") ]]; then printf 'record present\n'; else printf 'record GONE\n'; fi
   } > $(printf '%q' "$TEST_ROOT/at-build")
 fi
 exec $(printf '%q' "$(real_tool go)") "\$@"
 EOF
 chmod +x "$TEST_ROOT/gowrap/go"
-if ( cd "$ROOT" && env -i HOME="$INST3" PATH="$TEST_ROOT/gowrap:/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/install3.log" 2>&1; then
-  want=$'gate-lib.sh present\nscanner.mjs present\nagent-contract.json present\ndispatcher earlier'
+# the installer of a copy this suite owns, whose passwd-home lookup answers INST3: an earlier dispatcher with no record is there, and the real lookup would ask the operator's terminal
+safe_test_installer_copy "$ROOT" "$TEST_ROOT/installer3" "$INST3" || { fail "upgrade: installer copy"; printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; exit 1; }
+if ( cd "$TEST_ROOT/installer3" && env -i HOME="$INST3" PATH="$TEST_ROOT/gowrap:/usr/bin:/bin" bash install.sh --home-dir "$INST3" --run --audit --wrappers ) >"$TEST_ROOT/install3.log" 2>&1; then
+  want=$'gate-lib.sh present\nscanner.mjs present\nagent-contract.json present\ndispatcher earlier\nrecord GONE'
   if [[ "$(cat "$TEST_ROOT/at-build" 2>/dev/null)" == "$want" ]]; then
-    pass "upgrade: while the core is built the earlier dispatcher is still in place, and so are its library, adapter and contract under the configuration root"
+    pass "upgrade: while the core is built nothing of the installation has been replaced: the earlier dispatcher, its library, adapter and contract under the configuration root are all still in place, and the roots record is not written yet (the build is the first thing, the renames come after)"
   else
     fail "upgrade: at the moment the core is built: $(tr '\n' ';' < "$TEST_ROOT/at-build" 2>/dev/null)"
   fi

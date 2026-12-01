@@ -16,6 +16,8 @@ set -uo pipefail
 safe_test_setup_isolation || exit 1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+. "$ROOT/tests/lib/safe-core.sh"
+AUDIT_FRONT="$(safe_test_front "$(safe_test_default_layout "$ROOT")")"   # the real auditor of a layout of its own (never bin/ of the checkout)
 
 pass() { printf 'ok - %s\n' "$*"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
@@ -26,7 +28,7 @@ bash -n "$ROOT/lib/gate-lib.sh"
 pass "bash syntax"
 
 # shellcheck source=/dev/null
-source "$ROOT/lib/gate-lib.sh" || fail "could not source gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh" || fail "could not source gate-lib.sh"
 pass "sourced gate-lib.sh"
 
 tmp="$(mktemp -d)"
@@ -114,7 +116,7 @@ safe_gate_host_allow_matches() { return 1; }   # restore
 # --- the [a] grant helper builds the right safe-run command -------------------
 # Use the REAL safe_gate_warn_grant_host_allow with a fake safe-run that records argv.
 unset -f safe_gate_warn_grant_host_allow
-source "$ROOT/lib/gate-lib.sh"   # restore the real grant helper (+ everything)
+source "$ROOT/tests/lib/gate-lib-under-test.sh"   # restore the real grant helper (+ everything)
 # re-install the routing stubs the sourced file overwrote
 safe_gate_audit_available()   { return 0; }
 safe_gate_run_audit()         { return 10; }
@@ -197,7 +199,7 @@ pass "a failed grant is surfaced, not fatal"
 # Each check runs in its own `bash -c` so bin/safe's `set -euo pipefail` and any
 # top-level side effects stay contained.
 SAFE_BIN="$ROOT/bin/safe"
-SRC="source <(sed '/^argv0=/,\$d' '$SAFE_BIN')"
+SRC="source <(sed -e '/^argv0=/,\$d' -e '/^safe_roots_load /d' '$SAFE_BIN')"
 
 # F2: err prepends EXACTLY one 'safe:'
 out="$(bash -c "$SRC; err 'demo — x'" 2>&1)"
@@ -320,20 +322,20 @@ PLUMB_DIR="$tmp/plumb"
 mkdir -p "$PLUMB_DIR/run"
 printf '{"gate_exit":13,"ecosystem":"npm","package":"fresh","resolved_versions":["0.9.0"],"warn_causes":[]}\n' > "$PLUMB_DIR/result13.json"
 SAFE_RUN_TRUST_OVERRIDE=1 SAFE_RUN_CONFIG_DIR="$PLUMB_DIR/run" SAFE_AUDIT_DATA_DIR="$PLUMB_DIR/audit" \
-  safe_test_operator_receipt_fixture "$ROOT/bin/safe-audit" record-installed --result "$PLUMB_DIR/result13.json" \
+  safe_test_operator_receipt_fixture "$AUDIT_FRONT/safe-audit" record-installed --result "$PLUMB_DIR/result13.json" \
     --verdict GO_SOCKET_DECLINED --source-id implicit-default >/dev/null 2>&1 \
   || fail "plumbing: a consent-declined install was not recorded"
 jq -e '.packages["npm:fresh"] | .version == "0.9.0" and .verdict == "GO_SOCKET_DECLINED" and .source == "implicit-default"' \
   "$PLUMB_DIR/run/install-known.json" >/dev/null || fail "plumbing: recorded entry differs"
 for bad in "GO" "WARN_TTY_OVERRIDE"; do
   SAFE_RUN_TRUST_OVERRIDE=1 SAFE_RUN_CONFIG_DIR="$PLUMB_DIR/run" SAFE_AUDIT_DATA_DIR="$PLUMB_DIR/audit" \
-    safe_test_operator_receipt_fixture "$ROOT/bin/safe-audit" record-installed --result "$PLUMB_DIR/result13.json" \
+    safe_test_operator_receipt_fixture "$AUDIT_FRONT/safe-audit" record-installed --result "$PLUMB_DIR/result13.json" \
       --verdict "$bad" --source-id implicit-default >/dev/null 2>&1 \
     && fail "plumbing: verdict $bad accepted for a gate_exit-13 document"
 done
 printf '{"gate_exit":10,"ecosystem":"npm","package":"multi","resolved_versions":["1.0.0","1.0.1"]}\n' > "$PLUMB_DIR/result-multi.json"
 SAFE_RUN_TRUST_OVERRIDE=1 SAFE_RUN_CONFIG_DIR="$PLUMB_DIR/run" SAFE_AUDIT_DATA_DIR="$PLUMB_DIR/audit" \
-  safe_test_operator_receipt_fixture "$ROOT/bin/safe-audit" record-installed --result "$PLUMB_DIR/result-multi.json" \
+  safe_test_operator_receipt_fixture "$AUDIT_FRONT/safe-audit" record-installed --result "$PLUMB_DIR/result-multi.json" \
     --verdict WARN_TTY_OVERRIDE --source-id implicit-default >/dev/null 2>&1 \
   && fail "plumbing: a multi-version document was recorded"
 jq -e '.packages | has("npm:multi") | not' "$PLUMB_DIR/run/install-known.json" >/dev/null \

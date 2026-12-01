@@ -4,7 +4,7 @@ local curcontext="$curcontext" state line
 typeset -A opt_args
 
 _safe_machines() {
-  local machines_file="${SAFE_CONFIG_DIR:-$HOME/.config/safe}/audit/machines.json"
+  local machines_file='@ROOT_CONFIG@/audit/machines.json'
   [[ -r "$machines_file" ]] || return 0
   jq -r '.machines | keys_unsorted[]' "$machines_file" 2>/dev/null
 }

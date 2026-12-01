@@ -1,0 +1,200 @@
+// Package roots reads the roots record (ticket 1682, B2): the one file `safe-roots` beside safe's programs
+// that names where safe reads and writes its configuration, stores, receipts, logs, caches and state. No
+// environment variable, no HOME and no XDG variable names a root. This is the Go twin of safe_roots_load in
+// bin/safe, bin/safe-run and bin/safe-audit (tests/contract/roots_record.sh holds the two to the same answers).
+package roots
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// MaxRecordBytes is the one size bound of the four readers: a record is a few hundred bytes.
+const MaxRecordBytes = 4096
+
+// Keys are the record's keys, in the order the installer writes them.
+var Keys = []string{"home", "config", "data", "bin", "completions", "cache", "zshrc"}
+
+// Roots is a parsed record.
+type Roots struct {
+	Home, Config, Data, Bin, Completions, Cache, Zshrc string
+	// Source is "record" (an installed layout), "dev-record" (a record in a development checkout) or
+	// "dev-checkout" (no record: the git-ignored .safe-dev-roots directory of the checkout).
+	Source string
+	// Record is the record's path ("" for the checkout default).
+	Record string
+}
+
+// Refusal is a record that cannot be used: the caller prints it as one line and exits 100.
+type Refusal struct{ Reason string }
+
+func (r *Refusal) Error() string {
+	return "safe-core: BLOCKED — the roots record " + r.Reason + "; re-run install.sh from a release checkout, at your terminal, to write it; details: safe explain"
+}
+
+func refuse(format string, a ...any) error { return &Refusal{Reason: fmt.Sprintf(format, a...)} }
+
+// ForExecutable loads the record beside the running executable, resolved.
+func ForExecutable() (Roots, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return Roots{}, refuse("cannot be located: the program's own path is unknown (%v)", err)
+	}
+	exe, err = filepath.EvalSymlinks(exe)
+	if err != nil {
+		return Roots{}, refuse("cannot be located: %v", err)
+	}
+	return Load(filepath.Dir(exe))
+}
+
+func exists(p string) bool { _, err := os.Lstat(p); return err == nil }
+
+// Load reads the record beside dir (the directory a program is in).
+func Load(dir string) (Roots, error) {
+	file := filepath.Join(dir, "safe-roots")
+	layout := "installed"
+	if exists(filepath.Join(dir, "safe-gate-lib.sh")) {
+		layout = "installed"
+	} else if exists(filepath.Join(dir, "..", "lib", "gate-lib.sh")) {
+		layout = "dev"
+	}
+	if !exists(file) {
+		if layout != "dev" {
+			return Roots{}, refuse("is missing beside %s/ (an installed layout cannot run without it)", dir)
+		}
+		checkout, err := filepath.Abs(filepath.Join(dir, ".."))
+		if err != nil {
+			return Roots{}, refuse("cannot be located: %v", err)
+		}
+		if real, err := filepath.EvalSymlinks(checkout); err == nil {
+			checkout = real
+		}
+		d := filepath.Join(checkout, ".safe-dev-roots")
+		return Roots{
+			Home: filepath.Join(d, "home"), Config: filepath.Join(d, "config"), Data: filepath.Join(d, "data"),
+			Bin: filepath.Join(d, "bin"), Completions: filepath.Join(d, "completions"), Cache: filepath.Join(d, "cache"),
+			Zshrc: filepath.Join(d, "home", ".zshrc"), Source: "dev-checkout",
+		}, nil
+	}
+	// A record is a regular file, checked BEFORE it is opened (opening a FIFO would block for ever), read whole under one bound of 4096 bytes, and written with newline line ends only: the
+	// same three rules, in the same order, as the bash reader (tests/contract/roots_record.sh holds the four readers to each other).
+	fi, err := os.Lstat(file)
+	if err != nil {
+		return Roots{}, refuse("%s cannot be read", file)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return Roots{}, refuse("%s is a symbolic link", file)
+	}
+	if !fi.Mode().IsRegular() {
+		return Roots{}, refuse("%s cannot be read", file)
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return Roots{}, refuse("%s cannot be read", file)
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return Roots{}, refuse("%s cannot be read", file)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, MaxRecordBytes+1))
+	if err != nil {
+		return Roots{}, refuse("%s cannot be read", file)
+	}
+	if len(raw) > MaxRecordBytes {
+		return Roots{}, refuse("%s is larger than %d bytes", file, MaxRecordBytes)
+	}
+	if bytes.IndexByte(raw, 0) >= 0 {
+		return Roots{}, refuse("%s has a NUL byte", file)
+	}
+	if bytes.IndexByte(raw, '\r') >= 0 {
+		return Roots{}, refuse("%s has a carriage return (a record is written with newline line ends)", file)
+	}
+	vals := map[string]string{}
+	first := true
+	text := string(raw)
+	for len(text) > 0 {
+		var line string
+		if i := strings.IndexByte(text, '\n'); i >= 0 {
+			line, text = text[:i], text[i+1:]
+		} else {
+			line, text = text, ""
+		}
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			return Roots{}, refuse("%s has a line that is not key=value", file)
+		}
+		if first {
+			first = false
+			if key != "schema" || val != "1" {
+				return Roots{}, refuse("%s does not start with schema=1", file)
+			}
+			continue
+		}
+		known := false
+		for _, k := range Keys {
+			known = known || k == key
+		}
+		if !known {
+			return Roots{}, refuse("%s names an unknown key '%s'", file, key)
+		}
+		if _, dup := vals[key]; dup {
+			return Roots{}, refuse("%s names '%s' twice", file, key)
+		}
+		if !strings.HasPrefix(val, "/") {
+			return Roots{}, refuse("%s names a path that is not absolute for '%s'", file, key)
+		}
+		vals[key] = val
+	}
+	if first {
+		return Roots{}, refuse("%s is empty", file)
+	}
+	for _, k := range Keys {
+		if _, ok := vals[k]; !ok {
+			return Roots{}, refuse("%s does not name '%s'", file, k)
+		}
+	}
+	r := Roots{
+		Home: vals["home"], Config: vals["config"], Data: vals["data"], Bin: vals["bin"],
+		Completions: vals["completions"], Cache: vals["cache"], Zshrc: vals["zshrc"], Source: "record", Record: file,
+	}
+	binReal, dirReal := resolve(r.Bin), resolve(dir)
+	if layout == "installed" {
+		if binReal != dirReal {
+			return Roots{}, refuse("%s names bin=%s, which is not the directory it is in (%s)", file, r.Bin, dir)
+		}
+	} else {
+		if binReal == dirReal {
+			return Roots{}, refuse("%s names the checkout's own bin/ as bin", file)
+		}
+		r.Source = "dev-record"
+	}
+	return r, nil
+}
+
+// resolve is readlink -f: symbolic links resolved as far as the path exists.
+func resolve(p string) string {
+	p = filepath.Clean(p)
+	rest := ""
+	for {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Join(real, rest)
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return filepath.Join(p, rest)
+		}
+		rest = filepath.Join(filepath.Base(p), rest)
+		p = parent
+	}
+}
+
+// IsRefusal reports whether err is a Refusal.
+func IsRefusal(err error) bool { var r *Refusal; return errors.As(err, &r) }

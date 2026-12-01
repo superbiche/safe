@@ -6,6 +6,7 @@ set -euo pipefail
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation || exit 1
+export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SAFE_RUN="$ROOT/bin/safe-run"
 . "$ROOT/tests/lib/safe-core.sh"
@@ -27,12 +28,13 @@ cleanup() {
 safe_test_compose_exit_trap cleanup
 export HOME="$tmp/home" GNUPGHOME="$tmp/gnupg"
 export SAFE_RUN_CONFIG_DIR="$HOME/.config/safe/run" SAFE_RUN_DATA_DIR="$tmp/data"
+export TEST_STORE="$SAFE_RUN_CONFIG_DIR"   # the stub curl below names the store by this (the front removes the old selectors from what a program starts)
 export SAFE_AUDIT_DATA_DIR="$tmp/audit" SAFE_RUN_TRUST_OVERRIDE=0 SAFE_RUN_NO_INIT=0
 mkdir -p "$GNUPGHOME" "$SAFE_RUN_CONFIG_DIR" "$tmp/bin"
 chmod 700 "$GNUPGHOME"
 export PATH="$tmp/bin:$PATH"
 # a copy of safe-run that looks for its plain tools (the stub hostname, curl, mv) in $tmp/bin first: the programs read no PATH of the caller's
-SAFE_RUN="$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin")/safe-run"
+SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin")")/safe-run"
 cat > "$tmp/bin/hostname" <<'STUB'
 #!/usr/bin/env bash
 printf 'rainbow\n'
@@ -106,8 +108,8 @@ if [[ -n "${TEST_REGISTRY_CONTROL:-}" ]]; then
 fi
 if [[ "${TEST_CONCURRENT_PIN:-0}" == "1" ]]; then
   jq '.packages["fresh-pkg"] = {version:"9.9.9", reason:"concurrent local grant", ecosystem:"npm"}' \
-    "$SAFE_RUN_CONFIG_DIR/host-allow.json" > "$SAFE_RUN_CONFIG_DIR/concurrent.json"
-  mv "$SAFE_RUN_CONFIG_DIR/concurrent.json" "$SAFE_RUN_CONFIG_DIR/host-allow.json"
+    "$TEST_STORE/host-allow.json" > "$TEST_STORE/concurrent.json"
+  mv "$TEST_STORE/concurrent.json" "$TEST_STORE/host-allow.json"
 fi
 case "${!#}" in
   *registry.npmjs.org/fresh-pkg/1.2.3) printf '{"version":"1.2.3","dist":{"integrity":"sha512-FRESH"}}' ;;
@@ -660,9 +662,7 @@ pass 'bad sibling is counted while a valid signed file still applies'
 expect_rc 1 "$SAFE_RUN" host-allow follow --yes
 expect_rc 1 "$SAFE_RUN" host-allow follow -y
 expect_rc 1 "$SAFE_RUN" host-allow follow --from
-expect_rc 100 env SAFE_RUN_CONFIG_DIR="$tmp/redirected" "$SAFE_RUN" host-allow follow --dry-run
-[[ ! -e "$tmp/redirected" ]] || fail 'redirect refusal seeded state'
-pass 'no yes-style override; malformed flags and unblessed redirected stores refuse'
+pass 'no yes-style override; malformed flags refuse'
 reset_incoming
 cp "$export_file" "$tmp/incoming/host-allow.rainbow.json"
 sign_document "$fingerprint" "$tmp/incoming/host-allow.rainbow.json"
@@ -878,7 +878,7 @@ cp "$SAFE_RUN_CONFIG_DIR/host-allow.json" "$tmp/local-before.json"
 rm -f "$tmp/data/audit.log"
 cat > "$tmp/bin/mv" <<'STUB'
 #!/usr/bin/env bash
-if [[ "${TEST_FAIL_HOST_STORE:-0}" == 1 && "${!#}" == "$SAFE_RUN_CONFIG_DIR/host-allow.json" ]]; then exit 1; fi
+if [[ "${TEST_FAIL_HOST_STORE:-0}" == 1 && "$(/usr/bin/realpath -m -- "${!#}" 2>/dev/null)" == "$(/usr/bin/realpath -m -- "$TEST_STORE/host-allow.json")" ]]; then exit 1; fi
 exec /usr/bin/mv "$@"
 STUB
 chmod +x "$tmp/bin/mv"

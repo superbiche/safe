@@ -217,7 +217,7 @@ verified tag object and primary fingerprint, and refusal lines remain visible
 to a failed systemd unit.
 
 The install source record is local at
-`$SAFE_CONFIG_DIR/release-follow.json`. It contains the absolute checkout path
+`<config>/release-follow.json` (`~/.config/safe/release-follow.json` with the default roots). It contains the absolute checkout path
 and the union of normalized `install.sh` component flags from successive
 installs. The release pass installs from a
 private archive of the verified commit, then advances the recorded checkout's
@@ -236,7 +236,7 @@ hooks disabled. Checkout-local attribute filtering and signed `.gitattributes`
 are fail-closed refusals. The ancestry anchor remains the installed version tag
 in the writable checkout; a canonical lineage anchor is not part of this lane.
 
-The companion `$SAFE_CONFIG_DIR/release-follow-status.json` is a regular,
+The companion `<config>/release-follow-status.json` is a regular,
 atomically replaced local file containing the last non-dry pass time,
 installed-before version, candidate, and verdict. `safe status` prints its
 single release-follow line; `safe doctor --json` warns when the verdict is a

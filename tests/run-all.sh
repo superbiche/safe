@@ -22,6 +22,8 @@ export SAFE_TEST_DRIFT_BIN
 # shellcheck source=tests/lib/test-isolation.sh
 . "$ROOT/tests/lib/test-isolation.sh"
 safe_test_setup_isolation || exit 1
+# the aggregate owns the check of the checkout's .safe-dev-roots (once, below); the suites do not repeat it
+export SAFE_TEST_AGGREGATE=1
 
 SUITES=(
   tests/go/run.sh
@@ -57,6 +59,11 @@ SUITES=(
   tests/audit/scanner_batch.sh
   tests/audit/tempfile_hygiene.sh
   tests/contract/drift.sh
+  tests/contract/roots_record.sh
+  tests/contract/roots_lint.sh
+  tests/contract/roots_environment.sh
+  tests/contract/roots_ignored.sh
+  tests/install/roots.sh
   tests/contract/docs_drift.sh
   tests/contract/lane_auditor.sh
   tests/contract/gate_components.sh
@@ -72,7 +79,7 @@ SUITES=(
   tests/run/release_follow.sh
   tests/run/safe_audit_integration.sh
   tests/run/scripts_allow.sh
-  tests/run/trust_store_redirect.sh
+  tests/run/trust_store_one_root.sh
   tests/integration/dispatcher.sh
 )
 
@@ -87,6 +94,8 @@ EXCLUDED=(
   tests/live/syft_exclude_oracle.sh # opt-in live probe needing an installed syft, excluded per its own header
   tests/lib/test-isolation.sh       # shared HOME/state isolation helper, not a suite
   tests/lib/safe-core.sh            # shared helper, not a suite
+  tests/lib/lib-roots.sh            # the roots a suite hands the gate library it sources itself, sourced by tests/lib/gate-lib-under-test.sh, not a suite
+  tests/lib/gate-lib-under-test.sh  # sources the roots, then lib/gate-lib.sh: for the suites that source the library without a dispatcher, not a suite
   tests/lib/lane_no_socket.sh       # the premise check of the live lane scenario (no Socket program reachable), sourced by it and held by tests/contract/lane_auditor.sh, not a suite
   tests/lib/lane_shape.sh           # the one definition of the lane's auditor answers (tests/lib/lane_auditor_shapes.json), sourced by suites, not a suite
   tests/lib/lane_stand_in_auditor.sh # the live binding suite's stand-in auditor, run by it and held to the contract by tests/contract/lane_auditor.sh, not a suite
@@ -159,6 +168,11 @@ for suite in "${SUITES[@]}"; do
     fail_count=$((fail_count + 1))
   fi
 done
+
+if safe_test_dev_roots_used; then
+  printf 'FAIL %s was used: a suite ran a program from the checkout with no layout of its own (safe_test_layout / safe_test_default_layout)\n' "$(safe_test_dev_roots_dir)"
+  fail_count=$((fail_count + 1))
+fi
 
 if (( fail_count > 0 )); then
   printf 'run-all: %d of %d suites FAILED — logs kept in %s\n' "$fail_count" "${#SUITES[@]}" "$logdir" >&2

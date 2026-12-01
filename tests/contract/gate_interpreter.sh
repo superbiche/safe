@@ -69,7 +69,7 @@ NOBASH="$TEST_ROOT/nobash-repo"; mkdir -p "$NOBASH" "$TEST_ROOT/inst-nobash"
 cp -R "$ROOT/." "$NOBASH/" 2>/dev/null || true
 sed -i 's|for _candidate in /usr/bin/bash /bin/bash; do|for _candidate in /nonexistent/bash; do|' "$NOBASH/install.sh"
 rc=0
-( cd "$NOBASH" && env -i HOME="$TEST_ROOT/inst-nobash" PATH="$GOPATH_DIR:/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/nobash.log" 2>&1 || rc=$?
+( cd "$NOBASH" && env -i HOME="$TEST_ROOT/inst-nobash" PATH="$GOPATH_DIR:/usr/bin:/bin" bash install.sh --home-dir "$TEST_ROOT/inst-nobash" --run --audit --wrappers ) >"$TEST_ROOT/nobash.log" 2>&1 || rc=$?
 if (( rc != 0 )) && grep -q 'no bash in /usr/bin or /bin' "$TEST_ROOT/nobash.log" && [[ ! -e "$TEST_ROOT/inst-nobash/.local/bin/safe" ]]; then
   pass "install.sh with no bash in /usr/bin or /bin refuses, names the two directories and the package, and installs nothing"
 else
@@ -78,7 +78,7 @@ fi
 rm -rf "$NOBASH"
 
 install_log="$TEST_ROOT/install.log"
-if ! ( cd "$ROOT" && env -i HOME="$INST" PATH="$GOPATH_DIR:/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$install_log" 2>&1; then
+if ! ( cd "$ROOT" && env -i HOME="$INST" PATH="$GOPATH_DIR:/usr/bin:/bin" bash install.sh --home-dir "$INST" --run --audit --wrappers ) >"$install_log" 2>&1; then
   tail -n 20 "$install_log" >&2; fail "install.sh could not be run into the isolated home"; finish; exit 1
 fi
 . "$ROOT/tests/lib/safe-core.sh"
@@ -289,7 +289,7 @@ route_case() { # <label> <command...>: the same result with each vector as with 
 # `case_project_lane_shells_read_no_rc_file_or_profile` in tests/install/run.sh, where the auditor answers.
 # the auditor's local runner (detection): safe audit setup --machine local
 ROUTE_ENV=()
-route_case "the auditor's local runner (safe audit setup --machine local)" /usr/bin/bash -p "$DL/safe-audit" setup --machine local
+route_case "the auditor's local runner (safe audit setup --machine local)" /usr/bin/bash -p "$DL.front/safe-audit" setup --machine local
 ROUTE_ENV=()
 
 # what detection records (`safe audit setup`, the scan-side refresh) does not depend on the caller's environment, HOME included: a HOME the caller names whose profile or rc file puts a planted
@@ -297,7 +297,7 @@ ROUTE_ENV=()
 for vec in "login:HOME_NOTE=login" "remote-shell:SSH_CLIENT=x SHLVL=-1"; do
   : > "$MARK/rc"; rm -f "$DCFG/tools.json"
   ( cd "$TEST_ROOT" && env -i HOME="$CALLERHOME" PATH="$PLANT:/usr/bin:/bin" LANG=C SAFE_AUDIT_CONFIG_DIR="$DCFG" SAFE_AUDIT_DATA_DIR="$DDATA" ${vec#*:} \
-    /usr/bin/bash -p "$DL/safe-audit" setup --machine local </dev/null >"$TEST_ROOT/detect.out" 2>&1 ) || true
+    /usr/bin/bash -p "$DL.front/safe-audit" setup --machine local </dev/null >"$TEST_ROOT/detect.out" 2>&1 ) || true
   rec="$(jq -c '[.. | strings] | map(select(startswith("/")))' "$DCFG/tools.json" 2>/dev/null || printf 'NOCACHE')"
   if [[ "$rec" != NOCACHE && "$rec" == *"$OPHOME/.local/bin/osv-scanner"* && "$rec" != *"$PLANT"* && "$rec" != *"$CALLERHOME"* && ! -s "$MARK/rc" ]]; then
     pass "detection ($vec side): the scanner under the operator's home is recorded; nothing of the caller's HOME (its profile, its rc file, its .local/bin, a PATH it set) is, and no file of it ran"
@@ -326,7 +326,7 @@ for i in 0 1 2 3 4 5; do
   root="$TEST_ROOT/str-roots/$(hostile $i)"; mkdir -p "$root"; printf 'IOC-NEEDLE\n' > "$root/ioc-hit.txt"
   for var in SAFE_AUDIT_IOC_ROOT SAFE_AUDIT_REMOTE_ROOT; do
     rm -f "$STRMARK"
-    out="$(cd "$TEST_ROOT" && env -i HOME="$INST" PATH=/usr/bin:/bin LANG=C SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/str-cfg" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/str-data" "$var=$root" /usr/bin/bash --norc --noprofile -p "$SL/safe-audit" ioc --list "$TEST_ROOT/str-ioc.json" </dev/null 2>&1 | tail -n 1)"
+    out="$(cd "$TEST_ROOT" && env -i HOME="$INST" PATH=/usr/bin:/bin LANG=C SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/str-cfg" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/str-data" "$var=$root" /usr/bin/bash --norc --noprofile -p "$SL.front/safe-audit" ioc --list "$TEST_ROOT/str-ioc.json" </dev/null 2>&1 | tail -n 1)"
     if [[ ! -e "$STRMARK" && -n "$out" && -f "$out" ]] && grep -q 'ioc-hit.txt' "$out"; then pass "ioc scan, $var = hostile directory #$i: it is a path (its file was found) and nothing of it ran"
     else fail "ioc scan, $var = hostile directory #$i: marker $([[ -e "$STRMARK" ]] && echo CREATED || echo absent); result '${out:0:100}'"; fi
   done
@@ -336,7 +336,7 @@ done
 for i in 0 1 2 3 5; do
   rm -f "$STRMARK"; opd="$TEST_ROOT/str-detect/$(hostile $i)"; mkdir -p "$opd/.local/bin"; printf '#!/usr/bin/bash -p\nexit 0\n' > "$opd/.local/bin/osv-scanner"; chmod +x "$opd/.local/bin/osv-scanner"
   rm -f "$TEST_ROOT/str-cfg/tools.json"
-  ( cd "$TEST_ROOT" && env -i HOME="$opd" PATH=/usr/bin:/bin LANG=C SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/str-cfg" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/str-data" /usr/bin/bash --norc --noprofile -p "$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-str-detect-$i")/safe-audit" setup --machine local </dev/null >/dev/null 2>&1 ) || true
+  ( cd "$TEST_ROOT" && env -i HOME="$opd" SAFE_TEST_FRONT_HOME=1 PATH=/usr/bin:/bin LANG=C SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/str-cfg" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/str-data" /usr/bin/bash --norc --noprofile -p "$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-str-detect-$i").front/safe-audit" setup --machine local </dev/null >/dev/null 2>&1 ) || true
   if [[ ! -e "$STRMARK" ]] && jq -e --arg p "$opd/.local/bin/osv-scanner" '[.. | strings] | index($p) != null' "$TEST_ROOT/str-cfg/tools.json" >/dev/null 2>&1; then pass "detection, operator's home = hostile directory #$i: the scanner under it is recorded by its path and nothing of the name ran"
   else fail "detection, hostile directory #$i: marker $([[ -e "$STRMARK" ]] && echo CREATED || echo absent); cache: $(jq -c '[.. | strings]' "$TEST_ROOT/str-cfg/tools.json" 2>/dev/null | head -c 160)"; fi
 done
@@ -344,7 +344,7 @@ done
 for i in 0 1 2 3 4 5; do
   rm -f "$STRMARK" "$TEST_ROOT/str-grype-ran"; gd="$TEST_ROOT/str-grype/$(hostile $i)"; mkdir -p "$gd"
   printf '#!/usr/bin/bash -p\nprintf "ran\\n" >> %q\nprintf "{\\"status\\":{\\"schemaVersion\\":\\"5\\",\\"built\\":\\"2026-01-01T00:00:00Z\\",\\"valid\\":true}}\\n"\n' "$TEST_ROOT/str-grype-ran" > "$gd/grype"; chmod +x "$gd/grype"
-  SAFE_TEST_AUDIT="$SL/safe-audit" SAFE_TEST_DIR="$gd" SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/str-cfg" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/str-data" HOME="$INST" /usr/bin/bash --norc --noprofile -p -c '
+  SAFE_TEST_AUDIT="$SL.front/safe-audit" SAFE_TEST_DIR="$gd" SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/str-cfg" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/str-data" HOME="$INST" /usr/bin/bash --norc --noprofile -p -c '
     set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; TOOL_PROBE_DIRS=("$SAFE_TEST_DIR" "${TOOL_PROBE_DIRS[@]}")
     grype_db_health_json local "$SAFE_TEST_DIR/health.json"' </dev/null >/dev/null 2>&1 || true
   if [[ ! -e "$STRMARK" && -s "$TEST_ROOT/str-grype-ran" ]]; then pass "grype db status, scanner directory = hostile directory #$i: the scanner ran by its path and nothing of the name ran"
@@ -356,7 +356,7 @@ printf '#!/usr/bin/bash -p\ncase "$1" in image|rm|start) exit 0 ;; create) print
 SRSL="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-str-run" --tools-dir "$SPOD" --operator-home "$SOP")"
 for i in 0 1 2 3 4 5; do
   rm -f "$STRMARK" "$TEST_ROOT/str-podman-args"; h="$(hostile $i)"
-  ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH=/usr/bin:/bin SAFE_RUN_CONFIG_DIR="$TEST_ROOT/str-cfg/run" SAFE_RUN_DATA_DIR="$TEST_ROOT/str-data/run" SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/str-cfg" SAFE_TEST_RUN="$SRSL/safe-run" SAFE_TEST_ARG="$h" /usr/bin/bash --norc --noprofile -p -c '
+  ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH=/usr/bin:/bin SAFE_RUN_CONFIG_DIR="$TEST_ROOT/str-cfg/run" SAFE_RUN_DATA_DIR="$TEST_ROOT/str-data/run" SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/str-cfg" SAFE_TEST_RUN="$SRSL.front/safe-run" SAFE_TEST_ARG="$h" /usr/bin/bash --norc --noprofile -p -c '
     set -- version; source "$SAFE_TEST_RUN" >/dev/null; ensure_dirs; RUNNER_KIND=npm; PKG_NAME=podpkg; PKG_VERSION=1.0.0; run_sandbox podpkg 1.0.0 "$SAFE_TEST_ARG" "second arg"' safe-run </dev/null >/dev/null 2>&1 ) || true
   mapfile -d '' -t pargs < "$TEST_ROOT/str-podman-args" 2>/dev/null || pargs=()
   in_cmd="${pargs[${#pargs[@]}-1]:-}"

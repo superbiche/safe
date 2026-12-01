@@ -24,7 +24,7 @@ Default install mode is `--all`, which installs:
 The installer is idempotent. It refreshes installed files, seeds only missing config, and preserves existing data.
 
 After a successful install, it also writes the machine-local
-`$SAFE_CONFIG_DIR/release-follow.json` record with the absolute checkout path
+`<config>/release-follow.json` record (`~/.config/safe/release-follow.json` with the default roots) with the absolute checkout path
 from which that installer ran and the union of normalized component flags. A
 later component-only install extends the record instead of narrowing it. The record is
 used by `safe release follow`; it is not a synced artifact and contains no
@@ -62,12 +62,13 @@ flag, and `uninstall.sh` removes the skill and only its own links.
 `--no-wrappers` installs the run and audit tools without generating the
 PATH gate wrappers. The gate library
 (`~/.local/bin/safe-gate-lib.sh`, beside the dispatcher) is written together with the `safe`
-binary — the dispatcher and its routing library are one upgrade unit, so
-already-installed wrappers always load the library matching the installed
-`safe`.
+binary — the dispatcher and its routing library are one upgrade unit: the installer prepares everything (the core is built into a staging file, every file is staged beside its
+destination) before it replaces the first installed file, so a failed build leaves the installation that was there whole, and then replaces the files by renames, back to back, the record first and the dispatcher last.
+In the few renames between the library and the dispatcher the two can differ: the library of this release, called by a dispatcher of an earlier release that read no roots record, refuses on one final line
+(exit 100, "safe is being upgraded": retry, and re-run `install.sh` at your terminal if it lasts) and runs nothing.
 
 **Upgrading from an earlier release.** The first `install.sh` run over an installation that kept the library under
-`~/.config/safe/gate-lib.sh` writes the library beside the dispatcher (before the new dispatcher), rewrites each of its
+`~/.config/safe/gate-lib.sh` writes the library beside the dispatcher (in the same run of renames, before the new dispatcher), rewrites each of its
 wrappers with the absolute path of the dispatcher instead of the name `safe`, renders the Bun scanner adapter
 (`~/.local/bin/safe-scanner.mjs`, beside the dispatcher) with the absolute path of the installed auditor, installs the agent
 contract beside the dispatcher too (`~/.local/bin/safe-agent-contract.json`), and, once the new dispatcher is in place, removes the
@@ -78,6 +79,47 @@ command that starts while the old files are still in place is not affected, and 
 `~/.config/safe/gate-lib.sh` any more, so a stale copy there is inert, not authoritative. Wrappers and shells need no restart:
 a wrapper is an executable read at each call, and the retired zsh wrapper functions of releases before the PATH wrappers
 never loaded this library.
+
+## The roots
+
+Where safe keeps its configuration, stores, receipts, logs, caches and state is named by **one file**, the record `safe-roots`,
+which `install.sh` writes beside the dispatcher (`~/.local/bin/safe-roots` on a default machine): `key=value` lines read by a loop and never
+sourced, one key for the home, the configuration root, the data root, the bin directory, the completions directory, the cache root and the
+`.zshrc` the installer edits. Every program of safe (`safe`, `safe-run`, `safe-audit`, `safe-core`) reads the record beside its own resolved
+location; no environment variable, no `HOME` and no `XDG_*` variable names a root. The default record names today's directories
+(`~/.config/safe`, `~/.local/share/safe`, `~/.local/bin`, `~/.local/share/zsh/site-functions`, `~/.cache/safe`, `~/.zshrc`), taken from the
+**passwd home** of the user who runs the installer, so a machine installed by an earlier release changes nothing: no store is moved, copied or removed.
+
+Another layout is given to the installer as **arguments**, never as variables:
+
+```bash
+./install.sh --home-dir D --bin-dir D --config-dir D --data-dir D --completions-dir D --cache-dir D --zshrc F [--agent-skill-dir D]...
+./install.sh --print-record          # prints the record this run would write; writes nothing
+./uninstall.sh --bin-dir D           # removes what the record in D names
+```
+
+- A `HOME` that is not the passwd home (compared on resolved paths) is refused unless `--home-dir` names the home: `HOME` decides nothing here, and an
+  installer started under a harness that only isolates `HOME` fails instead of installing into the real home. No other argument lifts the refusal.
+- A root variable that is still exported (`SAFE_BIN_DIR`, `SAFE_CONFIG_DIR`, `SAFE_DATA_DIR`, `SAFE_RUN_CONFIG_DIR`, `SAFE_RUN_DATA_DIR`, `SAFE_AUDIT_CONFIG_DIR`,
+  `SAFE_AUDIT_DATA_DIR`, `SAFE_ZSH_COMPLETION_DIR`, `SAFE_ZSHRC`) and **equal** to what the installer chooses has no effect and stops nothing (the release updater
+  of earlier releases passes them); one that **differs** is refused on one line naming the variable, both values and the arguments. `SAFE_AGENT_SKILL_DIRS` follows the same rule (set and equal to the list the run uses: no effect; set and different: refused on one line naming `--agent-skill-dir`; the agent skill is linked
+  into `<home>/.claude/skills` and `<home>/.codex/skills` unless `--agent-skill-dir` names others). `XDG_CONFIG_HOME` is no longer read (the systemd units go under `<home>/.config/systemd/user`).
+  A `config`, `data` or `cache` root must be a directory of safe's own: the installer refuses (100, before it writes anything) one that is `/`, the home, an ancestor of the home, or that is or contains
+  another root, and the uninstaller refuses the same before `--all` or `--purge` removes anything (`--config-dir ~/.config` is not the way to name the configuration directory: it would make `--purge` remove `~/.config`).
+  `--all` and `--purge` both remove the config, data and cache roots with everything in them: when one of them is not the default of the record's home for its key, the run lists every directory it removes and asks for the typed phrase `remove roots` at an operator terminal (102 anywhere else, nothing removed first; the message names the flag given). Default roots are removed unattended.
+  A record that is there and cannot be read is never a fallback to the defaults: the uninstaller refuses (100, nothing removed) unless every root is given as an argument, and the installer treats writing a record
+  over it as a change of roots (the typed confirmation, 102 elsewhere).
+  `install.sh --print-record` prints the record the arguments name and exits 0 whatever the installation there holds (it writes nothing), but it refuses arguments the installer itself would refuse (a config, data or cache root that is not a directory of safe's own); when the roots differ from that installation's it says on one stderr line that an install would need the typed confirmation.
+- **Changing the roots of an installation that is there** (a record that names other roots, or a dispatcher with no record while the arguments are not the passwd home's
+  defaults) needs a typed confirmation at an operator terminal that names the old and the new roots, and is refused with exit 102 anywhere else (an agent
+  session holding a terminal is not the operator). Nothing is moved or copied by it. A fresh install into an empty bin directory with arguments is unattended.
+- A machine whose roots are **relocated** is refused by the release updater of earlier releases the first time it meets a release that carries the record, and the way out is
+  on the line: re-run the installer at your terminal with the arguments of the layout, once; from then on `safe release follow` hands the record's roots to the
+  installer of each verified release as arguments.
+- The two lines the installer adds to the operator's `.zshrc` keep today's spelling for the default roots (the file may be shared between machines) and name the
+  absolute paths for any other root, single-quoted (a `$`, a backquote, a quote or a space in a path stays what it is at every shell start; the uninstaller strips the same text). The files safe generates (`install-wrappers.zsh`, `_safe`) carry absolute paths written at install time; the systemd units keep `%h`
+  for the default roots and name absolute paths otherwise, and for a home that is not the passwd home the installer never calls the service manager (it says the units were
+  written and not enabled).
 
 ## The tools
 

@@ -3,7 +3,7 @@ version = 1
 [[bindings]]
 doc = "docs/agents.md"
 target = "docs/contract/agent-contract.json"
-sig = "160249dbdef16bcd"
+sig = "f3614a7b475cfb88"
 
 [[bindings]]
 doc = "docs/agents.md"
@@ -13,77 +13,77 @@ sig = "a123258635256dff"
 [[bindings]]
 doc = "docs/command-reference.md"
 target = "install.sh"
-sig = "6ff69afa6e12372b"
+sig = "ca551ffb7fa8c557"
 
 [[bindings]]
 doc = "docs/command-reference.md"
 target = "lib/completions/_safe"
-sig = "f6afee705d288cc7"
+sig = "b10089b74238079a"
 
 [[bindings]]
 doc = "docs/configuration.md"
 target = "bin/safe-audit"
-sig = "5f0775364f65ee63"
+sig = "8090f1aea4a6ab83"
 
 [[bindings]]
 doc = "docs/configuration.md"
 target = "bin/safe-run"
-sig = "4bb619639790c139"
+sig = "1d5973d42de39207"
 
 [[bindings]]
 doc = "docs/dependencies.md"
 target = "bin/safe-audit"
-sig = "5f0775364f65ee63"
+sig = "8090f1aea4a6ab83"
 
 [[bindings]]
 doc = "docs/index.md"
 target = "install.sh"
-sig = "6ff69afa6e12372b"
+sig = "ca551ffb7fa8c557"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
 target = "install.sh"
-sig = "6ff69afa6e12372b"
+sig = "ca551ffb7fa8c557"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
 target = "lib/gate-lib.sh"
-sig = "532e2c1c42730038"
+sig = "b79cb3cdf0c0132b"
 
 [[bindings]]
 doc = "docs/installation.md"
 target = "install.sh"
-sig = "6ff69afa6e12372b"
+sig = "ca551ffb7fa8c557"
 
 [[bindings]]
 doc = "docs/installation.md"
 target = "uninstall.sh"
-sig = "0b07e8274bbd69db"
+sig = "d5664ffd1dd9ce2e"
 
 [[bindings]]
 doc = "docs/integration-flows.md"
 target = "install.sh"
-sig = "6ff69afa6e12372b"
+sig = "ca551ffb7fa8c557"
 
 [[bindings]]
 doc = "docs/integration-flows.md"
 target = "lib/gate-lib.sh"
-sig = "532e2c1c42730038"
+sig = "b79cb3cdf0c0132b"
 
 [[bindings]]
 doc = "docs/operations.md"
 target = "bin/safe-run"
-sig = "4bb619639790c139"
+sig = "1d5973d42de39207"
 
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "bin/safe-audit"
-sig = "5f0775364f65ee63"
+sig = "8090f1aea4a6ab83"
 
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "bin/safe-run"
-sig = "4bb619639790c139"
+sig = "1d5973d42de39207"
 
 [[bindings]]
 doc = "docs/private-registries.md"
@@ -103,12 +103,12 @@ sig = "777d4d9bbd15aa2a"
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "lib/gate-lib.sh"
-sig = "532e2c1c42730038"
+sig = "b79cb3cdf0c0132b"
 
 [[bindings]]
 doc = "docs/safe-audit.md"
 target = "bin/safe-audit"
-sig = "5f0775364f65ee63"
+sig = "8090f1aea4a6ab83"
 
 [[bindings]]
 doc = "docs/safe-audit.md"
@@ -118,12 +118,12 @@ sig = "06592133c2df48cf"
 [[bindings]]
 doc = "docs/safe-run.md"
 target = "bin/safe-run"
-sig = "4bb619639790c139"
+sig = "1d5973d42de39207"
 
 [[bindings]]
 doc = "docs/tools-scan.md"
 target = "cmd/safe-core/tools_scan.go"
-sig = "1d1a90d4ade3ee7f"
+sig = "e42a081389f814dc"
 
 [[bindings]]
 doc = "docs/tools-scan.md"

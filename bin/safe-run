@@ -16,22 +16,73 @@ export PATH
 SAFE_RUN_VERSION="0.2.0"
 SAFE_RUN_NO_INIT="${SAFE_RUN_NO_INIT:-0}"
 
-CONFIG_DIR="${SAFE_RUN_CONFIG_DIR:-${SAFE_CONFIG_DIR:-$HOME/.config/safe}/run}"
-# Canonical trust anchor: the run config root derived with NO env overrides.
-# Trust escalations are honored only from here (or from a redirected root the
-# operator explicitly blesses with SAFE_RUN_TRUST_OVERRIDE) — see
-# trust_redirected_guard (#87). HOME redirection is the residual bash floor.
-CANONICAL_RUN_CONFIG_DIR="$HOME/.config/safe/run"
-TRUST_OVERRIDE="${SAFE_RUN_TRUST_OVERRIDE:-0}"
-DATA_DIR="${SAFE_RUN_DATA_DIR:-${SAFE_DATA_DIR:-$HOME/.local/share/safe}/run}"
-HOST_ALLOW_FILE="$CONFIG_DIR/host-allow.json"
-SCRIPTS_ALLOW_FILE="$CONFIG_DIR/scripts-allow.json"
-SANDBOX_KNOWN_FILE="$CONFIG_DIR/sandbox-known.json"
-INSTALL_KNOWN_FILE="$CONFIG_DIR/install-known.json"
-BLOCKED_FILE="$CONFIG_DIR/blocked.json"
-CONFIG_FILE="$CONFIG_DIR/config.json"
-AUDIT_LOG="$DATA_DIR/audit.log"
-SEED_DIR="${SAFE_RUN_SEED_DIR:-}"
+# The roots record (ticket 1682, B2): where safe reads and writes its configuration, stores, receipts, logs, caches and state is named by ONE file beside the dispatcher, `safe-roots`,
+# written by install.sh: `key=value` lines read by this loop and never sourced. No environment variable, no HOME and no XDG variable names a root. The reader is the same text in safe, safe-run
+# and safe-audit (tests/contract/drift.sh holds the copies byte-identical); each reads the record beside ITS OWN resolved directory ($1). An unreadable, malformed, linked or relative record is a
+# refusal (exit 100, one line), never a fallback. An installed layout (the library beside the dispatcher) with no record is breakage. A development checkout (the library in ../lib) with no record
+# uses the git-ignored directory .safe-dev-roots inside the checkout, unless a git-ignored bin/safe-roots says otherwise: never the passwd home.
+SAFE_ROOT_KEYS="home config data bin completions cache zshrc"
+safe_roots_refuse() { printf 'safe: BLOCKED — the roots record %s; re-run install.sh from a release checkout, at your terminal, to write it; details: safe explain\n' "$1" >&2; exit 100; }
+# The four directories the programs keep under the two roots (the stores and the audit state are sub-directories, never roots of their own).
+safe_roots_derive() { SAFE_ROOT_RUN_CONFIG="$SAFE_ROOT_CONFIG/run"; SAFE_ROOT_RUN_DATA="$SAFE_ROOT_DATA/run"; SAFE_ROOT_AUDIT_CONFIG="$SAFE_ROOT_CONFIG/audit"; SAFE_ROOT_AUDIT_DATA="$SAFE_ROOT_DATA/audit"; }
+safe_roots_load() {
+  local dir="$1" file="" line="" key="" val="" seen=" " layout="" checkout="" k=""
+  unset SAFE_ROOT_SOURCE SAFE_ROOT_RECORD SAFE_ROOT_HOME SAFE_ROOT_CONFIG SAFE_ROOT_DATA SAFE_ROOT_BIN SAFE_ROOT_COMPLETIONS SAFE_ROOT_CACHE SAFE_ROOT_ZSHRC \
+    SAFE_ROOT_RUN_CONFIG SAFE_ROOT_RUN_DATA SAFE_ROOT_AUDIT_CONFIG SAFE_ROOT_AUDIT_DATA
+  file="$dir/safe-roots"
+  if [[ -e "$dir/safe-gate-lib.sh" ]]; then layout=installed
+  elif [[ -e "$dir/../lib/gate-lib.sh" ]]; then layout=dev
+  else layout=installed; fi
+  if [[ ! -e "$file" && ! -L "$file" ]]; then
+    [[ "$layout" == dev ]] || safe_roots_refuse "is missing beside $dir/ (an installed layout cannot run without it)"
+    checkout="$(cd -- "$dir/.." && pwd -P)"
+    SAFE_ROOT_SOURCE=dev-checkout; SAFE_ROOT_RECORD=""
+    SAFE_ROOT_HOME="$checkout/.safe-dev-roots/home"; SAFE_ROOT_CONFIG="$checkout/.safe-dev-roots/config"; SAFE_ROOT_DATA="$checkout/.safe-dev-roots/data"
+    SAFE_ROOT_BIN="$checkout/.safe-dev-roots/bin"; SAFE_ROOT_COMPLETIONS="$checkout/.safe-dev-roots/completions"; SAFE_ROOT_CACHE="$checkout/.safe-dev-roots/cache"
+    SAFE_ROOT_ZSHRC="$checkout/.safe-dev-roots/home/.zshrc"
+    safe_roots_derive
+    return 0
+  fi
+  [[ ! -L "$file" ]] || safe_roots_refuse "$file is a symbolic link"
+  [[ -f "$file" && -r "$file" ]] || safe_roots_refuse "$file cannot be read"
+  # The record is read whole, under one bound (4096 bytes: a record is a few hundred) and with one rule for line ends (newline only: a carriage return is refused), exactly as the core reads it.
+  local first=1 content="" LC_ALL=C _nul=""
+  IFS= read -r -d '' -N 4097 content < "$file" || true
+  (( ${#content} <= 4096 )) || safe_roots_refuse "$file is larger than 4096 bytes"
+  # a NUL byte: bash drops it from what it reads (a value would not be the bytes on disk), so it is refused (`read -d ''` returns success only when it met one: builtins only)
+  if IFS= read -r -d '' _nul < "$file"; then safe_roots_refuse "$file has a NUL byte"; fi
+  [[ "$content" != *$'\r'* ]] || safe_roots_refuse "$file has a carriage return (a record is written with newline line ends)"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" || "$line" == '#'* ]] && continue
+    [[ "$line" == *=* ]] || safe_roots_refuse "$file has a line that is not key=value"
+    key="${line%%=*}"; val="${line#*=}"
+    if (( first )); then
+      first=0
+      [[ "$key" == schema && "$val" == 1 ]] || safe_roots_refuse "$file does not start with schema=1"
+      continue
+    fi
+    case " $SAFE_ROOT_KEYS " in *" $key "*) ;; *) safe_roots_refuse "$file names an unknown key '$key'" ;; esac
+    [[ "$seen" != *" $key "* ]] || safe_roots_refuse "$file names '$key' twice"
+    [[ "$val" == /* ]] || safe_roots_refuse "$file names a path that is not absolute for '$key'"
+    seen+="$key "
+    case "$key" in
+      home) SAFE_ROOT_HOME="$val" ;; config) SAFE_ROOT_CONFIG="$val" ;; data) SAFE_ROOT_DATA="$val" ;; bin) SAFE_ROOT_BIN="$val" ;;
+      completions) SAFE_ROOT_COMPLETIONS="$val" ;; cache) SAFE_ROOT_CACHE="$val" ;; zshrc) SAFE_ROOT_ZSHRC="$val" ;;
+    esac
+  done < <(printf '%s' "$content")
+  (( ! first )) || safe_roots_refuse "$file is empty"
+  for k in $SAFE_ROOT_KEYS; do [[ "$seen" == *" $k "* ]] || safe_roots_refuse "$file does not name '$k'"; done
+  # The bin directory is where the record sits, compared on resolved paths (a bin directory that is a link is an ordinary machine). In a development checkout the record names
+  # wherever safe's own links and wrappers may be written, and never the checkout's tracked bin/ (a link written there would be a change to the repository).
+  if [[ "$layout" == installed ]]; then
+    [[ "$(readlink -f -- "$SAFE_ROOT_BIN")" == "$(readlink -f -- "$dir")" ]] || safe_roots_refuse "$file names bin=$SAFE_ROOT_BIN, which is not the directory it is in ($dir)"
+  else
+    [[ "$(readlink -f -- "$SAFE_ROOT_BIN")" != "$(readlink -f -- "$dir")" ]] || safe_roots_refuse "$file names the checkout's own bin/ as bin"
+  fi
+  SAFE_ROOT_SOURCE=record; SAFE_ROOT_RECORD="$file"
+  [[ "$layout" == installed ]] || SAFE_ROOT_SOURCE=dev-record
+  safe_roots_derive
+}
 # The auditor and the core are the siblings of THIS script, found from its own
 # resolved location and from nothing else (ticket 1682): no environment
 # variable and no PATH lookup names them, so a PATH-shadowed or caller-named
@@ -49,6 +100,17 @@ safe_early_tool_missing readlink
 _safe_run_self="$(readlink -f "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" || _safe_run_self=""
 SAFE_RUN_SELF_DIR="${_safe_run_self%/*}"
 unset _safe_run_self
+safe_roots_load "$SAFE_RUN_SELF_DIR"
+# One root, one store (ticket 1682, B2): the run directory under the record's configuration root. No second, canonical store, no token that blesses another.
+CONFIG_DIR="$SAFE_ROOT_RUN_CONFIG"
+DATA_DIR="$SAFE_ROOT_RUN_DATA"
+HOST_ALLOW_FILE="$CONFIG_DIR/host-allow.json"
+SCRIPTS_ALLOW_FILE="$CONFIG_DIR/scripts-allow.json"
+SANDBOX_KNOWN_FILE="$CONFIG_DIR/sandbox-known.json"
+INSTALL_KNOWN_FILE="$CONFIG_DIR/install-known.json"
+BLOCKED_FILE="$CONFIG_DIR/blocked.json"
+CONFIG_FILE="$CONFIG_DIR/config.json"
+AUDIT_LOG="$DATA_DIR/audit.log"
 
 # The tools list beside the dispatcher (installed: safe-tools.list; checkout: share/tools.list) names the package of each plain tool. Builtins only: this
 # runs when a tool is missing. Seven columns: name class package package-debian when needed-by report.
@@ -109,21 +171,9 @@ safe_tools_report_check() {
   done < "$SAFE_TOOLS_LIST"
   return 0
 }
-# The operator's home (ticket 1682, B1): the passwd entry of the user this program runs as, and NEVER HOME (a caller names that). Same rule and same lookup as safe-audit's: a directory
-# a caller names must not be where the gate looks for a scanner. A development checkout (no safe-tools.list beside the program) keeps HOME; a layout a test owns assigns it.
-safe_operator_home_lookup() {
-  local name pw uid gid gecos home shell line
-  [[ "$SAFE_TOOLS_LIST" == */safe-tools.list ]] || { printf '%s' "${HOME:-}"; return 0; }
-  if [[ -r /etc/passwd ]]; then
-    while IFS=: read -r name pw uid gid gecos home shell; do
-      [[ "$uid" == "$UID" ]] && { printf '%s' "$home"; return 0; }
-    done < /etc/passwd
-  fi
-  line="$(getent passwd "$UID" 2>/dev/null)" || line=""
-  IFS=: read -r name pw uid gid gecos home shell <<<"$line" || true
-  printf '%s' "$home"
-}
-SAFE_OPERATOR_HOME="$(safe_operator_home_lookup)"
+# The operator's home (ticket 1682, B2): the home of the roots record (the passwd home of the installing user, or what a layout a test owns names), and NEVER HOME: a caller names HOME (a project's
+# environment file can set it), and a directory it names must not be where the gate looks for a scanner, nor where detection runs a shell that records what it finds.
+SAFE_OPERATOR_HOME="$SAFE_ROOT_HOME"
 # The directories a scanner is looked for in after the tool cache: the operator's own, and no directory the environment names (SAFE_AUDIT_SCANNER_DIR is not read).
 TOOL_PROBE_DIRS=(
   "${SAFE_OPERATOR_HOME:-/nonexistent}/.local/bin"
@@ -155,15 +205,14 @@ case "${1:-}" in
 esac
 AUDIT_EXE="$SAFE_RUN_SELF_DIR/safe-audit"
 CORE_EXE="$SAFE_RUN_SELF_DIR/safe-core"
-SAFE_AUDIT_DATA_DIR="${SAFE_AUDIT_DATA_DIR:-${SAFE_DATA_DIR:-$HOME/.local/share/safe}/audit}"
-SAFE_AUDIT_HOST_ALLOW_LOG="$SAFE_AUDIT_DATA_DIR/host-allow-log.jsonl"
+HOST_ALLOW_LOG_DIR="$SAFE_ROOT_AUDIT_DATA"
+HOST_ALLOW_LOG_FILE="$HOST_ALLOW_LOG_DIR/host-allow-log.jsonl"
 # The host-allow review digest. Config root rather than data because it is an
-# operator-facing status surface, and safe-audit's config dir (same override
-# name) because one SAFE_CONFIG_DIR redirect must move a whole installation
-# coherently. Machine-local by design: this replaced a note written into the
+# operator-facing status surface, and under the same configuration root as safe-audit's, so
+# that one installation has one root (the record's). Machine-local by design: this replaced a note written into the
 # safe repo's inbox, which is a capture lane for asks, not a channel for a
 # report that regenerates every week.
-HOST_ALLOW_DIGEST_DIR="${SAFE_AUDIT_CONFIG_DIR:-${SAFE_CONFIG_DIR:-$HOME/.config/safe}/audit}"
+HOST_ALLOW_DIGEST_DIR="$SAFE_ROOT_AUDIT_CONFIG"
 HOST_ALLOW_DIGEST_JSON="$HOST_ALLOW_DIGEST_DIR/host-allow-digest.json"
 HOST_ALLOW_DIGEST_MD="$HOST_ALLOW_DIGEST_DIR/host-allow-digest.md"
 
@@ -294,7 +343,7 @@ safe_caller_path() { printf '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
 # A scanner (syft, grype) is the tool cache's or the install directories', never the caller's PATH (as in safe-audit).
 safe_run_scanner() {
   local name="$1" cache p d
-  cache="${SAFE_AUDIT_CONFIG_DIR:-${SAFE_CONFIG_DIR:-$HOME/.config/safe}/audit}/tools.json"
+  cache="$SAFE_ROOT_AUDIT_CONFIG/tools.json"
   p="$(jq -r --arg n "$name" '[.[]? | .[$n]? | select(type == "string")][0] // empty' "$cache" 2>/dev/null || true)"
   [[ -n "$p" && -x "$p" ]] && { printf '%s' "$p"; return 0; }
   for d in "${TOOL_PROBE_DIRS[@]}"; do
@@ -305,13 +354,13 @@ safe_run_scanner() {
 
 log_host_allow_execution() {
   local pkg="$1" version="$2" runner="$3"
-  mkdir -p "$SAFE_AUDIT_DATA_DIR"
+  mkdir -p "$HOST_ALLOW_LOG_DIR"
   jq -cn \
     --arg timestamp "$(now_iso)" \
     --arg package "$pkg" \
     --arg version "$version" \
     --arg runner "$runner" \
-    '{timestamp:$timestamp,package:$package,version:$version,runner:$runner}' >> "$SAFE_AUDIT_HOST_ALLOW_LOG"
+    '{timestamp:$timestamp,package:$package,version:$version,runner:$runner}' >> "$HOST_ALLOW_LOG_FILE"
 }
 
 # ---------------------------------------------------------------------------
@@ -347,15 +396,12 @@ caller_info() {
 # ---------------------------------------------------------------------------
 ensure_dirs() {
   mkdir -p "$CONFIG_DIR" "$DATA_DIR"
-  # #87 (F4): never create the trust stores under an unblessed redirected root.
-  # They carry no authority there (trust reads resolve to the canonical store),
-  # so a refused trust write must leave nothing behind. Operational config
-  # (blocked/config/sandbox-known) still seeds so a legitimately relocated
-  # config keeps working.
-  if trust_store_is_canonical || [[ "$TRUST_OVERRIDE" == "1" ]]; then
-    [[ -f "$HOST_ALLOW_FILE" ]]    || seed_file "$HOST_ALLOW_FILE"    '{"packages":{}}'
-    [[ -f "$SCRIPTS_ALLOW_FILE" ]] || seed_file "$SCRIPTS_ALLOW_FILE" '{"packages":{}}'
-  fi
+  # Every file of the run directory is seeded here when it is absent, the trust stores
+  # (host-allow, scripts-allow) included: there is one directory, the record's. A command
+  # that must not create state as a side effect (a report, a write behind an operator
+  # gate) skips this call or makes it after its gate; see main.
+  [[ -f "$HOST_ALLOW_FILE" ]]    || seed_file "$HOST_ALLOW_FILE"    '{"packages":{}}'
+  [[ -f "$SCRIPTS_ALLOW_FILE" ]] || seed_file "$SCRIPTS_ALLOW_FILE" '{"packages":{}}'
   [[ -f "$SANDBOX_KNOWN_FILE" ]] || seed_file "$SANDBOX_KNOWN_FILE" '{"packages":{}}'
   [[ -f "$INSTALL_KNOWN_FILE" ]] || seed_file "$INSTALL_KNOWN_FILE" '{"packages":{}}'
   [[ -f "$BLOCKED_FILE" ]]       || seed_file "$BLOCKED_FILE"       "$(default_blocked_json)"
@@ -365,13 +411,7 @@ ensure_dirs() {
 
 seed_file() {
   local path="$1" fallback_json="$2"
-  local seed_name
-  seed_name=$(basename "$path")
-  if [[ -n "$SEED_DIR" && -f "$SEED_DIR/$seed_name" ]]; then
-    cp "$SEED_DIR/$seed_name" "$path"
-  else
-    printf '%s\n' "$fallback_json" > "$path"
-  fi
+  printf '%s\n' "$fallback_json" > "$path"
 }
 
 default_blocked_json() {
@@ -881,69 +921,16 @@ resolve_package_key_in_file() {
 }
 
 # ---------------------------------------------------------------------------
-# Trust-store redirection guard (#87)
+# The trust stores (ticket 1682, B2)
 # ---------------------------------------------------------------------------
-# Normalize a path without requiring it to exist, so `..`/symlink games in an
-# env-supplied config root cannot dodge the canonical comparison. realpath -m is
-# coreutils (Linux target); fall back to the raw string if it is unavailable.
-_norm_path() { realpath -m -- "$1" 2>/dev/null || printf '%s' "$1"; }
-
-# True when the effective run config root is the canonical $HOME-anchored one.
-trust_store_is_canonical() {
-  [[ "$(_norm_path "$CONFIG_DIR")" == "$(_norm_path "$CANONICAL_RUN_CONFIG_DIR")" ]]
-}
-
-# Guard a trust decision made against a possibly env-redirected config root.
-# A trust escalation (host-allow host-exec, scripts-allow lifecycle scripts, or
-# a trust-store write) must be anchored to the canonical store; a root
-# redirected via SAFE_RUN_CONFIG_DIR / SAFE_CONFIG_DIR carries trust only when
-# the operator sets the explicit SAFE_RUN_TRUST_OVERRIDE token. That token is
-# env-forgeable — the accepted bash floor (#87). Its value is a bright,
-# greppable tripwire in the agent transcript (the surface the operator
-# monitors); the hard wall is #1 (polkit) / #2 (root-owned store) on the Go map.
-# The audit log follows the same redirectable DATA_DIR, so the stderr warn — not
-# the log line — is the load-bearing signal.
-#   mode=read  -> return 1 (caller declines the grant; falls back to sandbox)
-#   mode=write -> exit 100 (policy refusal, single stderr line)
-trust_redirected_guard() {
-  local mode="$1" ctx="$2"
-  trust_store_is_canonical && return 0
-  if [[ "$TRUST_OVERRIDE" == "1" ]]; then
-    warn "trust store at non-canonical root honored via SAFE_RUN_TRUST_OVERRIDE ($ctx)"
-    audit_log "trust" "$ctx" "TRUST_STORE_OVERRIDE_HONORED" "$(context_label)" "path=$CONFIG_DIR" || true
-    return 0
-  fi
-  if [[ "$mode" == "write" ]]; then
-    err "BLOCKED: trust store redirected via SAFE_RUN_CONFIG_DIR (canonical: $HOME/.config/safe/run); set SAFE_RUN_TRUST_OVERRIDE=1 to override"
-    # Best-effort, stderr-silent log: the policy refusal (single stderr line +
-    # exit 100) must remain the FINAL stderr line. audit_log runs an
-    # unredirected mkdir -p + append; if the redirected data root is unwritable
-    # its filesystem diagnostic would otherwise trail the BLOCKED line (F5).
-    audit_log "trust" "$ctx" "TRUST_STORE_REDIRECTED_REFUSED" "$(context_label)" "path=$CONFIG_DIR" 2>/dev/null || true
-    exit 100
-  fi
-  warn "trust store at non-canonical root ignored for $ctx grant (set SAFE_RUN_TRUST_OVERRIDE=1 to honor)"
-  audit_log "trust" "$ctx" "TRUST_STORE_REDIRECTED_IGNORED" "$(context_label)" "path=$CONFIG_DIR" || true
-  return 1
-}
-
-# Echoes the authoritative path for a trust file: the LITERAL canonical path
-# (immune to a symlink flip on CONFIG_DIR between check and use, F3) unless a
-# redirected root is blessed by the token, in which case the raw redirected
-# path. Callers gate with trust_redirected_guard first; this only decides WHICH
-# store a permitted operation touches.
-trust_store_file() {
-  local base="$1"
-  if [[ "$TRUST_OVERRIDE" == "1" ]] && ! trust_store_is_canonical; then
-    printf '%s/%s' "$CONFIG_DIR" "$base"
-  else
-    printf '%s/%s' "$CANONICAL_RUN_CONFIG_DIR" "$base"
-  fi
-}
+# One root, one store: the files of the run directory under the record's configuration root. There is nothing to compare a redirected store with and nothing to bless: a variable
+# that names another directory is not read.
+trust_store_file() { printf '%s/%s' "$CONFIG_DIR" "$1"; }
 
 # Echo a trust store's JSON, defaulting to an empty package set when the file is
-# absent. An unblessed redirect seeds no host/scripts trust files (F4), so the
-# non-guarded management readers (list/remove) must treat "absent" as "empty"
+# absent. A store file is absent when the command skipped the seeding (a report,
+# SAFE_RUN_NO_INIT=1) or the file was removed, so the management readers
+# (list/remove) must treat "absent" as "empty"
 # instead of aborting on jq's missing-file status under set -e / pipefail (N1
 # sibling class). A malformed present file still surfaces jq's error, unchanged.
 load_trust_store_json() {
@@ -974,7 +961,6 @@ store_count() {
 in_host_allow() {
   local pkg="$1" version="$2"
   HOST_ALLOW_PINNED_VERSION=""
-  trust_redirected_guard read "host-allow" || return 1
   local entry ha_file
   ha_file="$(trust_store_file host-allow.json)"
   entry=$(jq -r --arg p "$pkg" '.packages[$p] // empty' "$ha_file")
@@ -993,21 +979,16 @@ in_blocked() {
   local pkg="$1"
   local entry
   # Fail-closed doctrine + standing operator ruling ("fail-closed stays for
-  # malice signals — blocklist ..."): the blocklist is a malice signal, so a
-  # redirected config root — blessed OR not — may ADD blocks but must never HIDE
-  # a canonical one. The SAFE_RUN_TRUST_OVERRIDE token blesses trust GRANTS
-  # (host-exec, lifecycle scripts), never the suppression of a block; a
-  # forgeable env var must not be able to empty the blocklist. So any
-  # non-canonical root ALWAYS unions the canonical store in (F2). The canonical
-  # path is the literal $HOME-anchored one (symlink-flip immune, F3).
-  local -a blocked_files=("$CANONICAL_RUN_CONFIG_DIR/blocked.json")
-  trust_store_is_canonical || blocked_files+=("$BLOCKED_FILE")
+  # malice signals — blocklist ..."): the blocklist is a malice signal. There is ONE
+  # blocklist, the file of the run directory under the record's configuration root; no
+  # variable names another, so there is no second store to union in.
+  local -a blocked_files=("$BLOCKED_FILE")
   local f
   for f in "${blocked_files[@]}"; do
-    [[ -e "$f" ]] || continue    # absent authority member: legitimate (relocation)
+    [[ -e "$f" ]] || continue    # absent authority member: legitimate (not seeded yet)
     # #87 N2: a present-but-unreadable or malformed authority member is breakage,
     # NOT "not blocked". Silently skipping it (the old `[[ -r ]] || continue`)
-    # would hide a canonical block behind an unreadable file; letting jq fail
+    # would hide a block behind an unreadable file; letting jq fail
     # would crash mid-run under set -e. Refuse instead — framed as
     # breakage-to-fix with a recovery path, a single final stderr line, never a
     # malice verdict.
@@ -1063,7 +1044,7 @@ mark_sandbox_known() {
 is_stale_volta_path() {
   local path="$1"
   case "$path" in
-    "$HOME/.volta/"*|*/.volta/*) return 0 ;;
+    "$SAFE_ROOT_HOME/.volta/"*|*/.volta/*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -1673,9 +1654,9 @@ dispatch_run() {
   else
     # Note in audit if a host-allow entry was bypassed because runner lacks
     # ignore-scripts support. (Only relevant info; not an error.) Read the
-    # honored store (canonical unless a blessed redirect) and tolerate its
-    # absence: a fresh unblessed redirect seeds no host-allow file (F4), so
-    # this purely-informational read must never abort the run under set -e (N1).
+    # one store (the record's) and tolerate its absence (seeding skipped, or the
+    # file removed): this purely-informational read must never abort the run
+    # under set -e (N1).
     local ha_file ha_entry=""
     ha_file="$(trust_store_file host-allow.json)"
     if [[ -f "$ha_file" ]]; then
@@ -1952,8 +1933,7 @@ write_host_allow_entry_locked() (
   # origin changed its override; a local operator pin is never touched.
   local block_override="${10:-}"
   local tmp ha_file
-  # #87: write the sanctioned store (literal canonical, or a blessed redirect);
-  # callers are already write-guarded against an unblessed redirect.
+  # write the one store: the run directory under the record's configuration root.
   ha_file="$(trust_store_file host-allow.json)"
   # Recheck UNION under the caller's lock after registry validation.
   local local_entry local_version local_generation local_origin incoming_epoch existing_epoch
@@ -2158,7 +2138,7 @@ registry_verified_integrity() {
 cmd_host_allow_export() {
   # Accept the documented --json spelling; a JSON document is the only form,
   # since its purpose is to be re-read by `import`. `list` is the human view.
-  local sign=0 out_dir="$HOME/Sync/state/safe" out_set=0
+  local sign=0 out_dir="$SAFE_ROOT_HOME/Sync/state/safe" out_set=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --json) shift ;;
@@ -2170,7 +2150,6 @@ cmd_host_allow_export() {
   done
   (( sign || ! out_set )) || die "--out requires --sign"
   if (( sign )); then
-    trust_redirected_guard write "host-allow-export-sign"
     require_operator_tty "export --sign" ""
     require_cmd gpg
   fi
@@ -2220,7 +2199,7 @@ host_allow_auto_export() {
   [[ "$(jq -r '.follow.auto_export | if . == false then "false" else "true" end' \
     "$CONFIG_FILE" 2>/dev/null || echo true)" == "true" ]] || return 0
   host=$(hostname -s 2>/dev/null) || return 0
-  dest="$HOME/Sync/state/safe/host-allow.$host.json"
+  dest="$SAFE_ROOT_HOME/Sync/state/safe/host-allow.$host.json"
   [[ -f "$dest" ]] || return 0
   if ! is_tty; then
     warn "host-allow changed, but the signed export $dest was not refreshed (no operator terminal); followers keep the previous grants until you run: safe run host-allow export --sign"
@@ -2274,7 +2253,6 @@ signed_export_publish() {
 }
 
 cmd_host_allow_import() {
-  trust_redirected_guard write "host-allow-import"
   local file="" dry_run=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -2510,7 +2488,6 @@ follow_subkey_primary() {
 }
 
 cmd_host_allow_follow_signer() (
-  trust_redirected_guard write "host-allow-follow-signer"
   [[ $# == 2 && ( "$1" == "add" || "$1" == "remove" ) ]] ||
     die "usage: safe run host-allow follow-signer add|remove <primary-key-fingerprint>"
   local action="$1" fingerprint="${2^^}" config staging current
@@ -2984,8 +2961,7 @@ follow_verified_primary() {
 }
 
 cmd_host_allow_follow() (
-  trust_redirected_guard write "host-allow-follow"
-  local from="$HOME/Sync/state/safe" dry_run=0
+  local from="$SAFE_ROOT_HOME/Sync/state/safe" dry_run=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --dry-run) dry_run=1; shift ;;
@@ -3071,8 +3047,7 @@ cmd_host_allow_follow() (
 # decision core is safe-core private-trust; safe never handles a registry
 # credential.
 #
-# Registry changes are operator-TTY only, refused on a redirected trust root,
-# and logged. A host that publishes a signed export republishes
+# Registry changes are operator-TTY only, written to the one store of the record, and logged. A host that publishes a signed export republishes
 # its private-registry statement in the same gesture; followers take it
 # through `safe run host-allow follow` (or `private-registry follow`).
 # ---------------------------------------------------------------------------
@@ -3113,7 +3088,7 @@ private_eco_canonical() {
 
 # A host is an origin when it already publishes a signed export.
 private_registry_auto_export() {
-  local host dir="$HOME/Sync/state/safe"
+  local host dir="$SAFE_ROOT_HOME/Sync/state/safe"
   [[ "$(jq -r '.follow.auto_export | if . == false then "false" else "true" end' \
     "$CONFIG_FILE" 2>/dev/null || echo true)" == "true" ]] || return 0
   host=$(hostname -s 2>/dev/null) || return 0
@@ -3144,7 +3119,6 @@ cmd_private_registry() {
 }
 
 cmd_private_registry_add() {
-  trust_redirected_guard write "private-registry-add"
   local id="${1:-}"
   [[ -n "$id" && "$id" != -* ]] || die 'usage: safe run private-registry add <id> --ecosystem npm|go|python --origin <https-url> --namespace <ns> [--namespace <ns>]... [--owner <owner>]'
   shift
@@ -3176,7 +3150,6 @@ cmd_private_registry_add() {
 }
 
 cmd_private_registry_remove() {
-  trust_redirected_guard write "private-registry-remove"
   local id="${1:-}"
   [[ -n "$id" ]] || die "usage: safe run private-registry remove <id>"
   require_operator_tty_private "remove $id"
@@ -3208,7 +3181,7 @@ cmd_private_registry_list() {
 }
 
 cmd_private_registry_export() (
-  local sign=0 out_dir="$HOME/Sync/state/safe" out_set=0
+  local sign=0 out_dir="$SAFE_ROOT_HOME/Sync/state/safe" out_set=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --sign) sign=1; shift ;;
@@ -3222,7 +3195,6 @@ cmd_private_registry_export() (
   host=$(hostname -s)
   [[ "$host" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid short hostname"
   if (( sign )); then
-    trust_redirected_guard write "private-registry-export-sign"
     require_operator_tty_private "export --sign"
     require_cmd gpg
   fi
@@ -3247,8 +3219,7 @@ cmd_private_registry_export() (
 # the local follow ledger (so its removals propagate); file
 # absence never revokes. Verification is the host-allow follow verifier.
 cmd_private_registry_follow() (
-  trust_redirected_guard write "private-registry-follow"
-  local from="$HOME/Sync/state/safe" dry_run=0
+  local from="$SAFE_ROOT_HOME/Sync/state/safe" dry_run=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --dry-run) dry_run=1; shift ;;
@@ -3311,7 +3282,6 @@ cmd_private_registry_follow() (
 )
 
 cmd_private_registry_forget_origin() {
-  trust_redirected_guard write "private-registry-forget-origin"
   local host="${1:-}"
   [[ -n "$host" ]] || die "usage: safe run private-registry forget-origin <host>"
   require_operator_tty_private "forget-origin $host"
@@ -3334,7 +3304,6 @@ require_operator_tty() {
 }
 
 cmd_host_allow_add() {
-  trust_redirected_guard write "host-allow-add"
   local spec="${1:-}"
   shift || true
   [[ -z "$spec" ]] && die "usage: safe run host-allow add <pkg>@<version> [--ecosystem <eco>] [--accept-block]"
@@ -3384,7 +3353,7 @@ cmd_host_allow_add() {
 cmd_host_allow_remove() {
   local pkg="${1:-}"
   [[ -z "$pkg" ]] && die "usage: safe run host-allow remove <pkg>"
-  # An unblessed redirect seeds no host-allow file (F4): nothing to remove,
+  # No host-allow file (seeding skipped, or the file removed): nothing to remove,
   # rather than aborting on jq's missing-file status (N1 sibling class).
   [[ -f "$HOST_ALLOW_FILE" ]] || { info "host-allow is empty; nothing to remove"; return 0; }
   with_host_allow_lock "$HOST_ALLOW_FILE" host_allow_remove_locked "$pkg" || return $?
@@ -3410,7 +3379,6 @@ host_allow_remove_locked() {
 }
 
 cmd_host_allow_update() {
-  trust_redirected_guard write "host-allow-update"
   local spec="${1:-}"
   shift || true
   [[ -z "$spec" ]] && die "usage: safe run host-allow update <pkg>@<new-version>"
@@ -3552,9 +3520,9 @@ host_allow_review_usage() {
   # carry UTC offsets so lexical order is not chronological either: the only
   # sound pick is the greatest instant, parsed per record.
   local ts ts_epoch exec_epoch=-1 gate_epoch=-1 exec_last="" gate_last=""
-  if [[ -f "$SAFE_AUDIT_HOST_ALLOW_LOG" ]]; then
+  if [[ -f "$HOST_ALLOW_LOG_FILE" ]]; then
     exec_count=$(jq -rs --arg p "$pkg" '[.[] | select(.package == $p)] | length' \
-      "$SAFE_AUDIT_HOST_ALLOW_LOG" 2>/dev/null) || exec_count=0
+      "$HOST_ALLOW_LOG_FILE" 2>/dev/null) || exec_count=0
     while IFS= read -r ts; do
       [[ -n "$ts" ]] || continue
       ts_epoch=$(date -d "$ts" +%s 2>/dev/null) || continue
@@ -3563,7 +3531,7 @@ host_allow_review_usage() {
         exec_last="$ts"
       fi
     done < <(jq -rs --arg p "$pkg" '.[] | select(.package == $p) | .timestamp // empty' \
-      "$SAFE_AUDIT_HOST_ALLOW_LOG" 2>/dev/null)
+      "$HOST_ALLOW_LOG_FILE" 2>/dev/null)
   fi
   if [[ -f "$AUDIT_LOG" ]]; then
     gate_count=$(awk -F' \\| ' -v pkg="$pkg" '
@@ -3890,7 +3858,6 @@ scripts_allow_fetch_scripts() {
 }
 
 cmd_scripts_allow_add() {
-  trust_redirected_guard write "scripts-allow-add"
   local spec="${1:-}"
   shift || true
   [[ -z "$spec" ]] && die "usage: safe run scripts-allow add <pkg>@<x.y.z>"
@@ -3945,8 +3912,7 @@ cmd_scripts_allow_add() {
   [[ -z "$sha" ]] && die "could not fetch registry integrity for ${PKG_NAME}@${PKG_VERSION} — refusing a grant not bound to the reviewed artifact"
 
   local tmp sa_file
-  # #87: write the sanctioned store (literal canonical, or a blessed redirect);
-  # cmd_scripts_allow_add is already write-guarded against an unblessed redirect.
+  # write the one store: the run directory under the record's configuration root.
   sa_file="$(trust_store_file scripts-allow.json)"
   tmp=$(stage_beside "$sa_file")
   jq --arg p "$PKG_NAME" --arg v "$PKG_VERSION" --arg s "$sha" \
@@ -3966,7 +3932,7 @@ cmd_scripts_allow_add() {
 cmd_scripts_allow_remove() {
   local pkg="${1:-}"
   [[ -z "$pkg" ]] && die "usage: safe run scripts-allow remove <pkg>"
-  # An unblessed redirect seeds no scripts-allow file (F4): nothing to remove,
+  # No scripts-allow file (seeding skipped, or the file removed): nothing to remove,
   # rather than aborting on jq's missing-file status (N1 sibling class).
   [[ -f "$SCRIPTS_ALLOW_FILE" ]] || { info "scripts-allow is empty; nothing to remove"; return 0; }
   pkg=$(resolve_package_key_in_file "$SCRIPTS_ALLOW_FILE" "$pkg")
@@ -4005,7 +3971,7 @@ one_shot_core() {
 cmd_one_shot_project() {
   local sub="${1:-list}"
   shift || true
-  [[ -n "${HOME:-}" && "$HOME" == /* ]] || die "HOME is not an absolute path: the operator's store cannot be located"
+  [[ "$SAFE_ROOT_HOME" == /* ]] || die "the home of the roots record is not an absolute path: the operator's store cannot be located"
   case "$sub" in
     add|remove|rm)
       [[ "$sub" != rm ]] || sub=remove
@@ -4197,7 +4163,7 @@ cmd_audit() {
 
 cmd_status() {
   local host_count sandbox_count install_count blocked_count
-  # Absent store -> 0 (a fresh unblessed redirect seeds no host-allow file, F4;
+  # Absent store -> 0 (seeding skipped, or the file removed;
   # a status read must never abort under set -e, N1 sibling). A present-but-
   # malformed store shows a visible marker rather than a silent 0 (N3).
   host_count=$(store_count "$HOST_ALLOW_FILE")
@@ -4452,7 +4418,7 @@ cmd_link() {
   done
 
   local target_script
-  target_script="$HOME/.local/bin/safe-run"
+  target_script="$SAFE_ROOT_BIN/safe-run"
   [[ -x "$target_script" ]] || die "safe run compatibility binary not installed at $target_script. Run install.sh first."
 
   _link_collect_targets
@@ -4470,7 +4436,7 @@ cmd_link() {
   # Convenience symlinks under ~/.local/bin (does not affect pipx itself).
   local convenience
   for convenience in safe-npx safe-bunx safe-uvx safe-pipx-run; do
-    ln -sf "$target_script" "$HOME/.local/bin/$convenience"
+    ln -sf "$target_script" "$SAFE_ROOT_BIN/$convenience"
   done
 
   _link_rollback_clear
@@ -4487,7 +4453,7 @@ cmd_unlink() {
     if [[ -L "$path" ]]; then
       local current_target
       current_target=$(readlink -f "$path" 2>/dev/null || true)
-      if [[ "$current_target" != "$HOME/.local/bin/safe-run" ]]; then
+      if [[ "$current_target" != "$SAFE_ROOT_BIN/safe-run" ]]; then
         warn "$k: $path is a symlink but does not point to safe run compatibility binary ($current_target); skipping restore"
         continue
       fi

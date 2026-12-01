@@ -107,7 +107,7 @@ INST="$TEST_ROOT/inst"; mkdir -p "$INST"
 BIN="$INST/.local/bin"
 STUBS="$TEST_ROOT/stubs"; MARK="$TEST_ROOT/ran"; SHIMS="$TEST_ROOT/shims"; mkdir -p "$STUBS" "$MARK" "$SHIMS"
 printf '#!/usr/bin/env bash\nprintf "REAL npm %%s\\n" "$*" >> %q\nexit 0\n' "$TEST_ROOT/delegated" > "$STUBS/npm"; chmod +x "$STUBS/npm"
-if ! ( cd "$ROOT" && env -i HOME="$INST" PATH="$GO_DIR:/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/install.log" 2>&1; then
+if ! ( cd "$ROOT" && env -i HOME="$INST" PATH="$GO_DIR:/usr/bin:/bin" bash install.sh --home-dir "$INST" --run --audit --wrappers ) >"$TEST_ROOT/install.log" 2>&1; then
   tail -n 20 "$TEST_ROOT/install.log" >&2; fail "install.sh could not be run into the isolated home"; finish; exit 1
 fi
 RUN_CONFIG="$INST/.config/safe/run"; mkdir -p "$RUN_CONFIG"
@@ -187,7 +187,7 @@ printf "%%s\n" "$PATH" > %q
 exec %q "$@"
 ' "$MARK/go-path" "$(real_tool go)" > "$GOSTUB/go"; chmod +x "$GOSTUB/go"; : > "$MARK/go-path"
 CALLER_PATH_B="$SHIMS:$GOSTUB:$GO_DIR:/usr/bin:/bin"
-if ( cd "$GITREPO" && env -i HOME="$INST_B" PATH="$CALLER_PATH_B" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/install-shimmed.log" 2>&1; then
+if ( cd "$GITREPO" && env -i HOME="$INST_B" PATH="$CALLER_PATH_B" bash install.sh --home-dir "$INST_B" --run --audit --wrappers ) >"$TEST_ROOT/install-shimmed.log" 2>&1; then
   [[ ! -s "$MARK/ran" ]] && pass "install.sh, building in a git repository, with a recording shim for every plain tool, git and a C compiler first on its PATH: none ran" || fail "install.sh: shims ran: $(sort -u "$MARK/ran" | paste -sd' ')"
   [[ "$("$INST_B/.local/bin/safe-core" --version 2>/dev/null)" == "$(tr -d '[:space:]' < "$ROOT/VERSION")" ]] && pass "and the core it built reports the version of the repository" || fail "the core built from the scratch repository reports '$("$INST_B/.local/bin/safe-core" --version 2>&1 | head -c 80)'"
   [[ "$(head -n 1 "$MARK/go-path")" == "$CALLER_PATH_B" ]] && pass "the Go toolchain of the caller's PATH was the one that built, and it ran with the caller's PATH" || fail "go ran with PATH '$(head -n 1 "$MARK/go-path")'"
@@ -202,7 +202,7 @@ else
   tail -n 8 "$TEST_ROOT/install-shimmed.log" >&2; fail "install.sh did not run with the shims first on its PATH"
 fi
 : > "$MARK/ran"
-if ( cd "$ROOT" && env -i HOME="$INST_B" PATH="$SHIMS:/usr/bin:/bin" bash uninstall.sh ) >"$TEST_ROOT/uninstall-shimmed.log" 2>&1; then
+if ( cd "$ROOT" && env -i HOME="$INST_B" PATH="$SHIMS:/usr/bin:/bin" bash uninstall.sh --home-dir "$INST_B" ) >"$TEST_ROOT/uninstall-shimmed.log" 2>&1; then
   [[ ! -s "$MARK/ran" ]] && pass "uninstall.sh with a recording shim for every plain tool first on its PATH: none ran" || fail "uninstall.sh: shims ran: $(sort -u "$MARK/ran" | paste -sd' ')"
   [[ ! -e "$INST_B/.local/bin/safe" && ! -e "$INST_B/.local/bin/npm" ]] && pass "and it removed what it installed" || fail "uninstall.sh left the dispatcher or a wrapper"
 else
@@ -211,7 +211,7 @@ fi
 
 # the uninstaller checks the plain tools it runs against the list before it removes anything
 UNI="$TEST_ROOT/uninstall-copy"; mkdir -p "$UNI/share"; cp "$ROOT/uninstall.sh" "$UNI/"; { cat "$ROOT/share/tools.list"; printf 'nosuch-uninstall-tool\tplain\tnosuch-pkg\tnosuch-pkg-debian\tstart\tevery run\t-\n'; } > "$UNI/share/tools.list"
-rc=0; ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="/usr/bin:/bin" bash "$UNI/uninstall.sh" ) >"$TEST_ROOT/uninstall-refused.log" 2>&1 || rc=$?
+rc=0; ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="/usr/bin:/bin" bash "$UNI/uninstall.sh" --home-dir "$INST" ) >"$TEST_ROOT/uninstall-refused.log" 2>&1 || rc=$?
 if (( rc != 0 )) && grep -q 'nosuch-uninstall-tool (nosuch-pkg, Debian: nosuch-pkg-debian)' "$TEST_ROOT/uninstall-refused.log" && grep -q 'nothing was removed' "$TEST_ROOT/uninstall-refused.log" && [[ -e "$BIN/safe" ]]; then pass "uninstall.sh: a missing tool of the list is a refusal naming both packages, and nothing is removed"; else fail "uninstall.sh with a missing tool: rc=$rc: $(tail -n 3 "$TEST_ROOT/uninstall-refused.log")"; fi
 
 # a scanner's child never gets a PATH that starts with the caller's. A scanner that is a version manager's shim (here: a link to safe's own mise wrapper) resolves to the first `mise` on its PATH:
@@ -224,12 +224,12 @@ for t in grype osv-scanner syft pip-audit govulncheck cargo-audit; do ln -sf "$B
 ML="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-mise" --tools-dir "$MSTUB" --probe-dir "$MLINKS" --operator-home "$TEST_ROOT/ophome-empty")"
 for t in grype osv-scanner syft pip-audit govulncheck cargo-audit; do
   : > "$MARK/mise"
-  ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$MPLANT:/usr/bin:/bin" LANG=C SAFE_TEST_AUDIT="$ML/safe-audit" SAFE_TEST_TOOL="$t" /usr/bin/bash --norc --noprofile -p -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; "$SAFE_TEST_TOOL" --version' </dev/null >/dev/null 2>&1 ) || true
+  ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$MPLANT:/usr/bin:/bin" LANG=C SAFE_TEST_AUDIT="$ML.front/safe-audit" SAFE_TEST_TOOL="$t" /usr/bin/bash --norc --noprofile -p -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; "$SAFE_TEST_TOOL" --version' </dev/null >/dev/null 2>&1 ) || true
   if grep -q 'STUB-MISE' "$MARK/mise" && ! grep -q PLANTED "$MARK/mise"; then pass "scanner $t (a link to safe's mise wrapper): the stub mise answered, the planted one first on the caller's PATH never ran"
   else fail "scanner $t: mise that ran: $(sort -u "$MARK/mise" | paste -sd' ')"; fi
 done
 : > "$MARK/mise"
-( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$MPLANT:/usr/bin:/bin" LANG=C SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/mise-cfg" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/mise-data" /usr/bin/bash --norc --noprofile -p "$ML/safe-audit" repo-audit "$TEST_ROOT/scanproj" </dev/null >"$TEST_ROOT/mise-ra.out" 2>&1 ) || true
+( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$MPLANT:/usr/bin:/bin" LANG=C SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/mise-cfg" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/mise-data" /usr/bin/bash --norc --noprofile -p "$ML.front/safe-audit" repo-audit "$TEST_ROOT/scanproj" </dev/null >"$TEST_ROOT/mise-ra.out" 2>&1 ) || true
 if grep -q 'STUB-MISE' "$MARK/mise" && ! grep -q PLANTED "$MARK/mise"; then pass "safe audit repo-audit with the scanners behind safe's mise wrapper: the stub answered, the planted mise never ran"
 else fail "repo-audit: mise that ran: $(sort -u "$MARK/mise" | paste -sd' '); $(tail -n 4 "$TEST_ROOT/mise-ra.out" | cut -c1-200)"; fi
 
@@ -239,8 +239,9 @@ SRHOME="$TEST_ROOT/sr-op"; SRCALLER="$TEST_ROOT/sr-caller"; SRVAR="$TEST_ROOT/sr
 for d in "$SRHOME/.local/bin" "$SRCALLER/.local/bin" "$SRVAR"; do printf '#!/usr/bin/bash -p\nexit 0\n' > "$d/syft"; chmod +x "$d/syft"; done
 SRL="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-srun" --operator-home "$SRHOME")"
 sr_found="$(env -i HOME="$SRCALLER" PATH=/usr/bin:/bin SAFE_AUDIT_SCANNER_DIR="$SRVAR" SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/sr-cfg" /usr/bin/bash -c '
+  SAFE_ROOT_HOME="$2"
   eval "$(sed -n "/^SAFE_OPERATOR_HOME=/p; /^TOOL_PROBE_DIRS=(/,/^)/p; /^safe_run_scanner() {/,/^}/p" "$1")"
-  safe_run_scanner syft' _ "$SRL/safe-run" 2>&1)" || true
+  safe_run_scanner syft' _ "$SRL/safe-run" "$(safe_test_root "$SRL" home)" 2>&1)" || true
 [[ "$sr_found" == "$SRHOME/.local/bin/syft" ]] && pass "safe-run's scanner lookup: the operator's own directory answers, not a HOME the caller names and not a directory the environment names" || fail "safe-run's scanner lookup answered '$sr_found'"
 
 # and through the runner itself: `run_sandbox` (a fake podman in the layout's tools directory), whose post-sandbox audit executes the scanner it resolves. A scanner under the HOME the caller names, one in the
@@ -282,10 +283,10 @@ GATED_CWD="$TEST_ROOT/scanproj"
 # An installed program reads the passwd entry's home for its scanner directories, which on this machine is the operator's real home: every route here that can reach a scan, a detection or `socket`
 # run on the installed files laid out beside an empty operator's home (safe_test_layout, with the refusing curl): the machine's own scanners and `socket` are never reached.
 ELAY="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-envdir" --tools-dir "$TEST_ROOT/netdeny" --operator-home "$TEST_ROOT/ophome-empty")"
-envdir_case "a project install (npm install of a project with no dependency)" "$ELAY/safe" gate npm -- install
-envdir_case "a package install (npm install -g of a package the blocklist does not hold)" "$ELAY/safe" gate npm -- install -g cleanpkg@1.0.0
-envdir_case "safe audit repo-audit" "$ELAY/safe" audit repo-audit "$TEST_ROOT/scanproj"
-mkdir -p "$TEST_ROOT/runlinks"; ln -sf "$ELAY/safe-run" "$TEST_ROOT/runlinks/npx"
+envdir_case "a project install (npm install of a project with no dependency)" "$ELAY.front/safe" gate npm -- install
+envdir_case "a package install (npm install -g of a package the blocklist does not hold)" "$ELAY.front/safe" gate npm -- install -g cleanpkg@1.0.0
+envdir_case "safe audit repo-audit" "$ELAY.front/safe" audit repo-audit "$TEST_ROOT/scanproj"
+mkdir -p "$TEST_ROOT/runlinks"; ln -sf "$ELAY.front/safe-run" "$TEST_ROOT/runlinks/npx"
 envdir_case "a run (npx of a package the blocklist does not hold)" "$TEST_ROOT/runlinks/npx" cleanpkg@1.0.0
 unset GATED_CWD
 
@@ -295,9 +296,9 @@ printf '#!/usr/bin/env bash\nprintf "scanner-ran\\n" >> %q\nprintf "{\\"results\
 # (a layout whose operator's home is an empty directory: an installed program reads the passwd entry, which on a machine of the fleet holds scanners of its own)
 . "$ROOT/tests/lib/safe-core.sh"; mkdir -p "$TEST_ROOT/ophome-empty"
 UNREC="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-unrec" --operator-home "$TEST_ROOT/ophome-empty")"
-doc="$(env -i HOME="$INST" PATH="$TEST_ROOT/onpath:$CALLER_PATH" LANG=C "$UNREC/safe" doctor --json)"
+doc="$(env -i HOME="$INST" PATH="$TEST_ROOT/onpath:$CALLER_PATH" LANG=C "$UNREC.front/safe" doctor --json)"
 jq -e '(.tools.unrecorded_on_caller_path | index("osv-scanner")) and ([.tools.tools[] | select(.name == "osv-scanner")][0] | .present == false)' <<<"$doc" >/dev/null && pass "a scanner only on the caller's PATH is not found, and doctor names it" || fail "unrecorded scanner: $(jq -c '.tools.unrecorded_on_caller_path' <<<"$doc")"
-status_out="$(env -i HOME="$INST" PATH="$TEST_ROOT/onpath:$CALLER_PATH" LANG=C "$UNREC/safe" status 2>&1)"
+status_out="$(env -i HOME="$INST" PATH="$TEST_ROOT/onpath:$CALLER_PATH" LANG=C "$UNREC.front/safe" status 2>&1)"
 grep -q 'NOT found by a scan: osv-scanner' <<<"$status_out" && pass "safe status names it too" || fail "safe status does not name the unrecorded scanner"
 [[ ! -e "$MARK/scanner" ]] && pass "and the scanner on the caller's PATH never ran" || fail "the scanner on the caller's PATH ran"
 
@@ -306,7 +307,7 @@ grep -q 'NOT found by a scan: osv-scanner' <<<"$status_out" && pass "safe status
 NOTIME="$TEST_ROOT/notimeout-sys"; mkdir -p "$NOTIME"
 for b in /usr/bin/*; do ln -s "$b" "$NOTIME/$(basename "$b")" 2>/dev/null || true; done
 rm -f "$NOTIME/timeout"
-COPY="$TEST_ROOT/copy"; mkdir -p "$COPY"; cp "$BIN"/safe "$BIN"/safe-audit "$BIN"/safe-run "$BIN"/safe-core "$BIN"/safe-gate-lib.sh "$BIN"/safe-agent-contract.json "$BIN"/safe-tools.list "$COPY/"
+COPY="$TEST_ROOT/copy"; mkdir -p "$COPY"; cp "$BIN"/safe "$BIN"/safe-audit "$BIN"/safe-run "$BIN"/safe-core "$BIN"/safe-gate-lib.sh "$BIN"/safe-agent-contract.json "$BIN"/safe-tools.list "$COPY/"; cp "$BIN/safe-roots" "$COPY/safe-roots"; sed -i "s#^bin=.*#bin=$COPY#" "$COPY/safe-roots"
 for prog in safe safe-audit safe-run; do sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=$NOTIME#" "$COPY/$prog"; done
 rc=0; ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe" gate npm -- install -g blockme </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
 last="$(tail -n 1 "$TEST_ROOT/err")"
@@ -401,14 +402,14 @@ rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=
 # install.sh checks the list before it installs anything
 NOLIST="$TEST_ROOT/nolist-repo"; mkdir -p "$NOLIST" "$TEST_ROOT/inst-nolist"; cp -R "$ROOT/." "$NOLIST/" 2>/dev/null || true
 sed -i 's#\[\[ -x "/usr/bin/\$_tool" \&\& ! -d "/usr/bin/\$_tool" \]\] || \[\[ -x "/bin/\$_tool" \&\& ! -d "/bin/\$_tool" \]\]#[[ -x "/nonexistent/$_tool" ]]#' "$NOLIST/install.sh"
-rc=0; ( cd "$NOLIST" && env -i HOME="$TEST_ROOT/inst-nolist" PATH="$GO_DIR:/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/nolist.log" 2>&1 || rc=$?
+rc=0; ( cd "$NOLIST" && env -i HOME="$TEST_ROOT/inst-nolist" PATH="$GO_DIR:/usr/bin:/bin" bash install.sh --home-dir "$TEST_ROOT/inst-nolist" --run --audit --wrappers ) >"$TEST_ROOT/nolist.log" 2>&1 || rc=$?
 if (( rc != 0 )) && grep -q 'missing system tools (safe looks for them only in /usr/bin and /bin): jq (jq);' "$TEST_ROOT/nolist.log" && grep -q 'nothing was installed' "$TEST_ROOT/nolist.log" && [[ ! -e "$TEST_ROOT/inst-nolist/.local/bin/safe" ]]; then pass "install.sh with plain tools missing refuses before installing, naming each tool and its package"; else fail "install.sh missing tools: rc=$rc; $(tail -n 2 "$TEST_ROOT/nolist.log")"; fi
 rm -rf "$NOLIST"
 # a row a FEATURE needs is a warning at install, not a refusal; a row the gate cannot start without is the refusal. A made-up tool in each position (the list is the copy's own).
 for kind in use start; do
   NOFEAT="$TEST_ROOT/nofeat-$kind"; mkdir -p "$NOFEAT" "$TEST_ROOT/inst-nofeat-$kind"; cp -R "$ROOT/." "$NOFEAT/" 2>/dev/null || true
   printf 'nosuch-%s-tool\tplain\tnosuch-pkg\tnosuch-pkg-debian\t%s\ta made-up feature\t-\n' "$kind" "$kind" >> "$NOFEAT/share/tools.list"
-  rc=0; ( cd "$NOFEAT" && env -i HOME="$TEST_ROOT/inst-nofeat-$kind" PATH="$GO_DIR:/usr/bin:/bin" bash install.sh --run --audit --wrappers ) >"$TEST_ROOT/nofeat-$kind.log" 2>&1 || rc=$?
+  rc=0; ( cd "$NOFEAT" && env -i HOME="$TEST_ROOT/inst-nofeat-$kind" PATH="$GO_DIR:/usr/bin:/bin" bash install.sh --home-dir "$TEST_ROOT/inst-nofeat-$kind" --run --audit --wrappers ) >"$TEST_ROOT/nofeat-$kind.log" 2>&1 || rc=$?
   if [[ "$kind" == use ]]; then
     if (( rc == 0 )) && grep -q 'missing system tools that a feature needs (safe looks for them only in /usr/bin and /bin): nosuch-use-tool (nosuch-pkg (Debian: nosuch-pkg-debian)) for a made-up feature;' "$TEST_ROOT/nofeat-$kind.log" && [[ -x "$TEST_ROOT/inst-nofeat-$kind/.local/bin/safe" ]]; then pass "install.sh: a missing tool that a feature needs is a warning naming the feature and both packages, and the install goes on"; else fail "install.sh with a missing 'use' tool: rc=$rc: $(tail -n 3 "$TEST_ROOT/nofeat-$kind.log")"; fi
   else

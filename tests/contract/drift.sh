@@ -18,6 +18,8 @@ set -euo pipefail
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation || exit 1
+# shellcheck source=tests/lib/safe-core.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/safe-core.sh"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SAFE="$ROOT/bin/safe"
@@ -170,6 +172,7 @@ case_explain_fails_loudly_without_a_contract() {
   local isolated="$TEST_ROOT/isolated/bin"
   mkdir -p "$isolated"
   cp "$SAFE" "$isolated/safe"
+  safe_test_write_roots "$isolated" "$TEST_ROOT/isolated.roots" || return 1   # an installed-shaped directory has its record
   local status=0
   HOME="$TEST_ROOT/isolated" SAFE_CONFIG_DIR="$TEST_ROOT/isolated/.config/safe" \
     "$isolated/safe" explain >/dev/null 2>"$TEST_ROOT/err" || status=$?
@@ -184,6 +187,7 @@ case_malformed_contract_is_refused() {
   # the contract is the one beside the dispatcher: an installed layout whose contract is truncated
   mkdir -p "$TEST_ROOT/badlayout"
   cp "$SAFE" "$TEST_ROOT/badlayout/safe"
+  safe_test_write_roots "$TEST_ROOT/badlayout" "$TEST_ROOT/badlayout.roots" || return 1
   printf '{"schema_version": 1, "title": "trunc' > "$TEST_ROOT/badlayout/safe-agent-contract.json"
   local status=0
   "$TEST_ROOT/badlayout/safe" explain >/dev/null 2>"$TEST_ROOT/err2" || status=$?
@@ -393,6 +397,41 @@ case_operator_terminal_helpers_match_between_gates() {
     return
   fi
   pass "$FUNCNAME"
+}
+
+case_roots_reader_is_identical_in_the_three_programs() {
+  # The roots record is read by one function text in safe, safe-run and safe-audit (ticket 1682, B2): a copy that drifts is a program that reads another file.
+  local fn def_safe def_run def_audit
+  for fn in safe_roots_refuse safe_roots_derive safe_roots_load; do
+    def_safe="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe")"
+    def_run="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe-run")"
+    def_audit="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe-audit")"
+    if [[ -z "$def_safe" || "$def_safe" != "$def_run" || "$def_safe" != "$def_audit" ]]; then
+      fail "$FUNCNAME ($fn differs between bin/safe, bin/safe-run and bin/safe-audit)"
+      return
+    fi
+  done
+  def_safe="$(grep -n '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe" | cut -d: -f2-)"
+  if [[ -n "$def_safe" && "$def_safe" == "$(grep '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe-run")" && "$def_safe" == "$(grep '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe-audit")" ]]; then
+    pass "$FUNCNAME"
+  else
+    fail "$FUNCNAME (SAFE_ROOT_KEYS differs)"
+  fi
+}
+
+case_socket_cache_resolver_is_identical_in_safe_and_safe_audit() {
+  # ONE reader of install.socket.cache_dir (ticket 1682, B2): the auditor and the dispatcher's report must not be able to disagree on the directory.
+  local def_safe def_audit
+  def_safe="$(sed -n '/^safe_socket_cache_resolve() {/,/^}$/p' "$ROOT/bin/safe")"
+  def_audit="$(sed -n '/^safe_socket_cache_resolve() {/,/^}$/p' "$ROOT/bin/safe-audit")"
+  if [[ -n "$def_safe" && "$def_safe" == "$def_audit" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (safe_socket_cache_resolve differs between bin/safe and bin/safe-audit)"; fi
+}
+case_roots_layout_is_identical_in_installer_and_uninstaller() {
+  # The installer and the uninstaller choose the roots by the same rules (ticket 1682, B2): one block of text, two copies.
+  local a b
+  a="$(sed -n '/^# BEGIN roots-layout/,/^# END roots-layout/p' "$ROOT/install.sh")"
+  b="$(sed -n '/^# BEGIN roots-layout/,/^# END roots-layout/p' "$ROOT/uninstall.sh")"
+  if [[ -n "$a" && "$a" == "$b" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (the roots-layout block differs between install.sh and uninstall.sh)"; fi
 }
 
 # The npm option snapshot (the front door's tables) is internally consistent, and the reading built on it
@@ -686,6 +725,9 @@ case_npm_classifier_snapshot_routes_every_alias
 case_npm_literal_sites_consult_the_classifier
 case_infra_cause_sets_match_between_gates
 case_operator_terminal_helpers_match_between_gates
+case_roots_reader_is_identical_in_the_three_programs
+case_roots_layout_is_identical_in_installer_and_uninstaller
+case_socket_cache_resolver_is_identical_in_safe_and_safe_audit
 case_npm_option_snapshot_is_consistent_and_reads_like_nopt
 case_lane_structure_lint_is_clean
 case_lane_structure_lint_rejects_the_known_mutations

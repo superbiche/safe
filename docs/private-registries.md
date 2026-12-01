@@ -277,8 +277,8 @@ Rules for the policy fields:
   execution tier) is refused. The origin is trusted already, and the public
   registry's integrity would describe another artifact.
 
-Stores live beside `host-allow.json` and are honored only from the canonical
-trust root (see [configuration](configuration.md#trust-is-anchored-to-the-canonical-root)):
+Stores live beside `host-allow.json` and are honored only from the run directory of the roots record
+(see [configuration](configuration.md#one-root-one-trust-store)):
 
 ```text
 ~/.config/safe/run/private-registries.json   # local policy (operator), schema safe-private-registries/2

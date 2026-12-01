@@ -23,3 +23,6 @@ config/audit/*.json
 opencode.json
 # per-machine harness settings; release follow reads only this file, not the global excludes
 .claude/settings.local.json
+# the roots record of a development checkout, and the roots a checkout with no record uses (ticket 1682, B2)
+/bin/safe-roots
+/.safe-dev-roots/

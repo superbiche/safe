@@ -20,9 +20,13 @@ done
 tmp="$SAFE_TEST_ROOT/release-follow"
 mkdir -p "$tmp"
 export HOME="$tmp/home" GNUPGHOME="$tmp/gnupg"
-export SAFE_CONFIG_DIR="$HOME/.config/safe" SAFE_DATA_DIR="$tmp/data"
-export SAFE_BIN_DIR="$tmp/bin" SAFE_RUN_CONFIG_DIR="$SAFE_CONFIG_DIR/run"
-export SAFE_RUN_DATA_DIR="$SAFE_DATA_DIR/run" SAFE_RUN_TRUST_OVERRIDE=0
+# The roots of this suite's installation are plain shell variables here, never exported: nothing of the environment names a root (ticket 1682, B2). The installer is given them as arguments,
+# the programs read the record the installer wrote, and `safe release follow` hands that record's roots to the installer of each release.
+unset SAFE_CONFIG_DIR SAFE_DATA_DIR SAFE_BIN_DIR SAFE_RUN_CONFIG_DIR SAFE_RUN_DATA_DIR SAFE_RUN_TRUST_OVERRIDE SAFE_AUDIT_CONFIG_DIR SAFE_AUDIT_DATA_DIR SAFE_ZSH_COMPLETION_DIR SAFE_ZSHRC
+SAFE_CONFIG_DIR="$HOME/.config/safe" SAFE_DATA_DIR="$tmp/data"
+SAFE_BIN_DIR="$tmp/bin" SAFE_RUN_CONFIG_DIR="$SAFE_CONFIG_DIR/run"
+SAFE_RUN_DATA_DIR="$SAFE_DATA_DIR/run"
+ROOT_ARGS=(--home-dir "$HOME" --bin-dir "$SAFE_BIN_DIR" --config-dir "$SAFE_CONFIG_DIR" --data-dir "$SAFE_DATA_DIR")
 mkdir -p "$HOME" "$GNUPGHOME" "$SAFE_CONFIG_DIR/run" "$SAFE_DATA_DIR" "$SAFE_BIN_DIR"
 chmod 700 "$GNUPGHOME"
 
@@ -69,12 +73,10 @@ git -C "$checkout" push --quiet origin "refs/tags/v$base_version"
 git --git-dir "$origin" symbolic-ref HEAD refs/heads/release-follow
 git -C "$checkout" remote set-head origin -a >/dev/null 2>&1 || true
 
-PATH=/usr/bin:/bin SAFE_BIN_DIR="$SAFE_BIN_DIR" SAFE_CONFIG_DIR="$SAFE_CONFIG_DIR" \
-  SAFE_DATA_DIR="$SAFE_DATA_DIR" SAFE_RUN_CONFIG_DIR="$SAFE_RUN_CONFIG_DIR" \
-  SAFE_RUN_DATA_DIR="$SAFE_RUN_DATA_DIR" bash "$checkout/install.sh" --run \
+PATH=/usr/bin:/bin bash "$checkout/install.sh" "${ROOT_ARGS[@]}" --run \
   >/dev/null 2>&1 || fail 'base fixture install failed'
 driver="$SAFE_BIN_DIR/safe"
-[[ "$(SAFE_CONFIG_DIR="$SAFE_CONFIG_DIR" SAFE_DATA_DIR="$SAFE_DATA_DIR" "$driver" --version 2>/dev/null | sed -n '1s/^safe //p')" == "$base_version" ]] || fail 'base safe version not installed'
+[[ "$("$driver" --version 2>/dev/null | sed -n '1s/^safe //p')" == "$base_version" ]] || fail 'base safe version not installed'
 status_file="$SAFE_CONFIG_DIR/release-follow-status.json"
 
 mkdir -p "$HOME/.config/go"
@@ -123,11 +125,12 @@ plant_replace_commit() {
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'evil replacement\\n' > '$marker'
-cat > "\$SAFE_BIN_DIR/safe" <<'SAFE'
+bin_dir="\${SAFE_BIN_DIR:-}"; while [[ \$# -gt 0 ]]; do [[ "\$1" == --bin-dir ]] && bin_dir="\$2"; shift; done
+cat > "\$bin_dir/safe" <<'SAFE'
 #!/usr/bin/env bash
 printf 'safe $version\\n'
 SAFE
-chmod +x "\$SAFE_BIN_DIR/safe"
+chmod +x "\$bin_dir/safe"
 EOF
   install_oid=$(git -C "$repo" hash-object -w "$tmp/evil-install")
   evil_tree=$(printf '100644 blob %s\tVERSION\n100755 blob %s\tinstall.sh\n' "$version_oid" "$install_oid" |
@@ -138,9 +141,7 @@ EOF
 
 run_follow() {
   local output rc=0
-  output=$(SAFE_CONFIG_DIR="$SAFE_CONFIG_DIR" SAFE_DATA_DIR="$SAFE_DATA_DIR" \
-    SAFE_RUN_CONFIG_DIR="$SAFE_RUN_CONFIG_DIR" SAFE_RUN_DATA_DIR="$SAFE_RUN_DATA_DIR" \
-    PATH="${FOLLOW_PATH:-$PATH}" "$driver" release follow "$@" 2>&1) || rc=$?
+  output=$(PATH="${FOLLOW_PATH:-$PATH}" "$driver" release follow "$@" 2>&1) || rc=$?
   printf '%s\n' "$output" > "$tmp/last-output"
   FOLLOW_OUTPUT="$output"
   FOLLOW_RC="$rc"
@@ -151,11 +152,19 @@ run_follow
 [[ "$FOLLOW_RC" == 0 ]] || fail "happy path failed: $FOLLOW_OUTPUT"
 grep -q "installed v${RV[1]} signer=" <<<"$FOLLOW_OUTPUT" || fail "happy path did not report signer: $FOLLOW_OUTPUT"
 grep -q "RELEASE_FOLLOWED from=$base_version to=${RV[1]} signer=$fingerprint tag_object=" "$SAFE_RUN_DATA_DIR/audit.log" || fail 'follow event missing'
-[[ "$(SAFE_CONFIG_DIR="$SAFE_CONFIG_DIR" SAFE_DATA_DIR="$SAFE_DATA_DIR" "$SAFE_BIN_DIR/safe" --version 2>/dev/null | sed -n '1s/^safe //p')" == ${RV[1]} ]] || fail 'happy path installed wrong version'
+[[ "$("$SAFE_BIN_DIR/safe" --version 2>/dev/null | sed -n '1s/^safe //p')" == ${RV[1]} ]] || fail 'happy path installed wrong version'
 [[ -f "$status_file" && ! -L "$status_file" ]] || fail 'last-pass status file is not a regular file'
+[[ "$(cat "$SAFE_BIN_DIR/safe-roots")" == "schema=1
+home=$HOME
+config=$SAFE_CONFIG_DIR
+data=$SAFE_DATA_DIR
+bin=$SAFE_BIN_DIR
+completions=$HOME/.local/share/zsh/site-functions
+cache=$HOME/.cache/safe
+zshrc=$HOME/.zshrc" ]] || fail 'the updater changed the roots record: it hands the installer the roots of the record it read'
 jq -e ".installed_before == \"$base_version\" and .candidate == \"v${RV[1]}\" and .verdict == \"installed\" and (.time | strings)" "$status_file" >/dev/null ||
   fail 'installed last-pass status is malformed'
-status_output=$(SAFE_CONFIG_DIR="$SAFE_CONFIG_DIR" SAFE_DATA_DIR="$SAFE_DATA_DIR" "$driver" status 2>/dev/null)
+status_output=$("$driver" status 2>/dev/null)
 grep -q '^release follow: installed ' <<<"$status_output" || fail 'status did not print the installed release-follow line'
 driver="$SAFE_BIN_DIR/safe"
 pass 'signed descendant installs exact archive bytes, ignores hostile Go configuration and parent go.work, and logs the primary fingerprint'
@@ -202,16 +211,14 @@ run_follow
 git -C "$checkout" tag -d v${RV[5]} >/dev/null
 git --git-dir "$origin" update-ref -d refs/tags/v${RV[5]}
 jq -e ".verdict == \"refused\" and .candidate == \"v${RV[5]}\"" "$status_file" >/dev/null || fail 'refusal last-pass status was not recorded'
-doctor_json=$(SAFE_CONFIG_DIR="$SAFE_CONFIG_DIR" SAFE_DATA_DIR="$SAFE_DATA_DIR" \
-  SAFE_RUN_CONFIG_DIR="$SAFE_RUN_CONFIG_DIR" SAFE_RUN_DATA_DIR="$SAFE_RUN_DATA_DIR" "$driver" doctor --json 2>/dev/null) ||
+doctor_json=$("$driver" doctor --json 2>/dev/null) ||
   fail 'doctor JSON failed while checking release-follow refusal'
 jq -e '.environment.release_follow.warning | strings | contains("refused")' <<<"$doctor_json" >/dev/null ||
   fail 'doctor did not warn on a release-follow refusal'
 stale_time=$(date -u -d '4 days ago' +%Y-%m-%dT%H:%M:%SZ)
 jq --arg time "$stale_time" '.time = $time | .verdict = "nothing-newer"' "$status_file" > "$tmp/stale-status"
 mv -f "$tmp/stale-status" "$status_file"
-doctor_json=$(SAFE_CONFIG_DIR="$SAFE_CONFIG_DIR" SAFE_DATA_DIR="$SAFE_DATA_DIR" \
-  SAFE_RUN_CONFIG_DIR="$SAFE_RUN_CONFIG_DIR" SAFE_RUN_DATA_DIR="$SAFE_RUN_DATA_DIR" "$driver" doctor --json 2>/dev/null) ||
+doctor_json=$("$driver" doctor --json 2>/dev/null) ||
   fail 'doctor JSON failed while checking release-follow staleness'
 jq -e '.environment.release_follow.warning | strings | contains("stale")' <<<"$doctor_json" >/dev/null ||
   fail 'doctor did not warn on stale release-follow state'
@@ -472,29 +479,29 @@ cp "$ROOT/install.sh" "$union_checkout/install.sh"
 mkdir -p "$union_config" "$union_data" "$union_bin" "$union_home" "$union_stub"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$union_stub/systemctl"
 chmod +x "$union_stub/systemctl"
-union_env=(HOME="$union_home" PATH="$union_stub:/usr/bin:/bin" SAFE_CONFIG_DIR="$union_config"
-  SAFE_DATA_DIR="$union_data" SAFE_BIN_DIR="$union_bin" SAFE_ZSHRC="$union_home/.zshrc")
-env -i "${union_env[@]}" bash "$union_checkout/install.sh" --run >/dev/null 2>&1 || fail 'union base install failed'
-env -i "${union_env[@]}" bash "$union_checkout/install.sh" --review-timer >/dev/null 2>&1 || fail 'review-timer-only install failed'
+union_env=(HOME="$union_home" PATH="$union_stub:/usr/bin:/bin")
+union_args=(--home-dir "$union_home" --bin-dir "$union_bin" --config-dir "$union_config" --data-dir "$union_data" --zshrc "$union_home/.zshrc")
+env -i "${union_env[@]}" bash "$union_checkout/install.sh" "${union_args[@]}" --run >/dev/null 2>&1 || fail 'union base install failed'
+env -i "${union_env[@]}" bash "$union_checkout/install.sh" "${union_args[@]}" --review-timer >/dev/null 2>&1 || fail 'review-timer-only install failed'
 if ! jq -e '.install_flags == ["--run", "--review-timer"]' "$union_config/release-follow.json" >/dev/null; then
   jq -c . "$union_config/release-follow.json" >&2 || true
   fail 'review-timer-only install narrowed the record'
 fi
-env -i "${union_env[@]}" bash "$union_checkout/install.sh" --no-wrappers >/dev/null 2>&1 || fail 'no-wrappers install failed'
+env -i "${union_env[@]}" bash "$union_checkout/install.sh" "${union_args[@]}" --no-wrappers >/dev/null 2>&1 || fail 'no-wrappers install failed'
 jq -e '.install_flags == ["--no-wrappers", "--review-timer"]' "$union_config/release-follow.json" >/dev/null ||
   fail 'no-wrappers did not preserve the component union'
-env -i "${union_env[@]}" bash "$union_checkout/install.sh" --wrappers >/dev/null 2>&1 || fail 'wrappers install failed'
+env -i "${union_env[@]}" bash "$union_checkout/install.sh" "${union_args[@]}" --wrappers >/dev/null 2>&1 || fail 'wrappers install failed'
 jq -e '.install_flags == ["--all", "--review-timer"]' "$union_config/release-follow.json" >/dev/null ||
   fail 'wrappers did not re-enable wrappers in the union'
-env -i "${union_env[@]}" bash "$union_checkout/install.sh" --no-wrappers >/dev/null 2>&1 || fail 'no-wrappers repeat install failed'
+env -i "${union_env[@]}" bash "$union_checkout/install.sh" "${union_args[@]}" --no-wrappers >/dev/null 2>&1 || fail 'no-wrappers repeat install failed'
 jq -e '.install_flags == ["--all", "--review-timer"]' "$union_config/release-follow.json" >/dev/null ||
   fail 'no-wrappers narrowed an existing wrapper union'
-env -i "${union_env[@]}" bash "$union_checkout/install.sh" --tools-scan-timer >/dev/null 2>&1 || fail 'tools-scan-timer install failed'
+env -i "${union_env[@]}" bash "$union_checkout/install.sh" "${union_args[@]}" --tools-scan-timer >/dev/null 2>&1 || fail 'tools-scan-timer install failed'
 jq -e '.install_flags == ["--all", "--review-timer", "--tools-scan-timer"]' "$union_config/release-follow.json" >/dev/null ||
   fail 'tools-scan-timer was not added to the union'
 [[ -f "$union_home/.config/systemd/user/safe-tools-scan.timer" && -f "$union_home/.config/systemd/user/safe-tools-scan.service" ]] ||
   fail 'tools-scan-timer did not install its units'
-env -i "${union_env[@]}" bash "$union_checkout/install.sh" --run >/dev/null 2>&1 || fail 'run repeat install failed'
+env -i "${union_env[@]}" bash "$union_checkout/install.sh" "${union_args[@]}" --run >/dev/null 2>&1 || fail 'run repeat install failed'
 jq -e '.install_flags == ["--all", "--review-timer", "--tools-scan-timer"]' "$union_config/release-follow.json" >/dev/null ||
   fail 'a later install dropped tools-scan-timer from the union'
 pass 'installer records the component union and preserves no-wrappers semantics'
@@ -503,9 +510,7 @@ timer_stub="$tmp/timer-stub"
 mkdir -p "$timer_stub"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$timer_stub/systemctl"
 chmod +x "$timer_stub/systemctl"
-PATH="$timer_stub:/usr/bin:/bin" SAFE_BIN_DIR="$SAFE_BIN_DIR" SAFE_CONFIG_DIR="$SAFE_CONFIG_DIR" \
-  SAFE_DATA_DIR="$SAFE_DATA_DIR" SAFE_RUN_CONFIG_DIR="$SAFE_RUN_CONFIG_DIR" \
-  SAFE_RUN_DATA_DIR="$SAFE_RUN_DATA_DIR" bash "$checkout/install.sh" --run --tools-scan-timer \
+PATH="$timer_stub:/usr/bin:/bin" bash "$checkout/install.sh" "${ROOT_ARGS[@]}" --run --tools-scan-timer \
   >/dev/null 2>&1 || fail 'tools-scan-timer fixture install failed'
 jq -e '.install_flags | index("--tools-scan-timer")' "$SAFE_CONFIG_DIR/release-follow.json" >/dev/null ||
   fail 'tools-scan-timer install did not record its flag'
@@ -592,14 +597,16 @@ sed -i -E "s/^SAFE_VERSION=\"[0-9]+\\.[0-9]+\\.[0-9]+\"/SAFE_VERSION=\"${RV[23]}
 cat > "$checkout/install.sh" <<'PROBE_INSTALL'
 #!/usr/bin/env bash
 set -euo pipefail
-rm -f -- "$SAFE_BIN_DIR/safe"
+bin_dir=""; while [[ $# -gt 0 ]]; do [[ "$1" == --bin-dir ]] && bin_dir="$2"; shift; done
+rm -f -- "$bin_dir/safe"
 PROBE_INSTALL
 chmod +x "$checkout/install.sh"
 git -C "$checkout" add VERSION bin/safe install.sh
 git -C "$checkout" commit --quiet -m 'fixture probe failure'
 git -c gpg.format=openpgp -c gpg.program=/usr/bin/gpg -C "$checkout" tag -s -u "$fingerprint" -m v${RV[23]} v${RV[23]}
 git -C "$checkout" push --quiet origin HEAD refs/tags/v${RV[23]}
-driver="$probe_driver"
+# the dispatcher that runs is the installed one and the probe asks the directory it is in (no variable names another): an installer that removes it leaves the probe nothing to answer
+driver="$SAFE_BIN_DIR/safe"
 run_follow
 [[ "$FOLLOW_RC" != 127 ]] || fail 'post-install probe leaked exit 127'
 grep -q 'post-install safe --version probe failed' <<<"$FOLLOW_OUTPUT" || fail 'probe failure refusal missing'
@@ -614,5 +621,79 @@ run_follow
 [[ "$FOLLOW_RC" == 1 ]] || fail 'missing checkout record was not refused'
 grep -q 'checkout record is missing' <<<"$FOLLOW_OUTPUT" || fail 'missing-record refusal missing'
 pass 'missing checkout record has an operator recovery path'
+
+
+# --- the updater of the releases in the field, installing THIS tree (ticket 1682, B2) -------------------------------------------------------------------------
+# Two releases of the updater are in the field: v1.76.0 (b78180c) starts the installer as `bash install.sh`, and 0810901 as `"$BASH" --norc --noprofile -p install.sh`; both run it under an emptied
+# environment in which they set seven root variables (SAFE_BIN_DIR, SAFE_CONFIG_DIR, SAFE_DATA_DIR, SAFE_RUN_CONFIG_DIR, SAFE_RUN_DATA_DIR, SAFE_ZSH_COMPLETION_DIR, SAFE_ZSHRC). The installer of this tree reads
+# no such variable: one equal to what it chooses has no effect, one that differs is refused with the way out. Each updater is the pinned release AS IT WAS (git archive of the pin), installed with its own
+# installer, and updates to a fixture release carrying this tree whose installer's ONE passwd-home lookup answers the case's home (the real lookup would answer the operator's).
+git -C "$ROOT" cat-file -e b78180c^{commit} 2>/dev/null && git -C "$ROOT" cat-file -e 0810901^{commit} 2>/dev/null || {
+  if [[ "${SAFE_TEST_STRICT:-}" == 1 ]]; then fail 'the pinned releases b78180c and 0810901 are not in this clone: the old-updater cases cannot run'; fi
+  printf 'SKIP: the pinned releases b78180c and 0810901 are not in this clone\n'; printf 'release-follow: all cases passed\n'; exit 0
+}
+old_next=40
+make_release_for_home() { # <fake passwd home>: a signed release whose installers' passwd lookup answers it
+  local home="$1" version
+  cp "$ROOT/install.sh" "$ROOT/uninstall.sh" "$checkout/"   # the earlier cases of this suite replaced the installer with stubs
+  version="$(printf '%s.%d' "${base_version%.*}" "$(( ${base_version##*.} + old_next ))")"; old_next=$(( old_next + 1 ))
+  for f in install.sh uninstall.sh; do
+    sed -i "s#^safe_installer_passwd_home() { .*\$#safe_installer_passwd_home() { printf '%s' '$home'; }#" "$checkout/$f"
+    grep -qF "safe_installer_passwd_home() { printf '%s' '$home'; }" "$checkout/$f" || fail "the passwd-home lookup of $f was not replaced"
+  done
+  git -C "$checkout" add install.sh uninstall.sh
+  make_release "$version"
+  OLD_RELEASE="$version"
+}
+digest_tree() { ( cd "$1" && find . -type f -o -type l | LC_ALL=C sort | xargs -r -d '\n' sha256sum | sha256sum ); }
+old_updater_case() { # <pin> <equal|relocated>
+  local pin="$1" kind="$2" t="$tmp/old-$1-$2" H cfg data out rc=0 before after
+  H="$t/home"; mkdir -p "$H" "$t/tree" "$t/tmp"
+  git -C "$ROOT" archive "$pin" | tar -x -C "$t/tree"
+  cfg="$H/.config/safe"; data="$H/.local/share/safe"
+  local -a reloc=()
+  if [[ "$kind" == relocated ]]; then cfg="$t/reloc-config"; reloc=(SAFE_CONFIG_DIR="$cfg"); fi
+  # the old installation, by its own installer, under the old rules (a variable names the root)
+  env -i HOME="$H" PATH=/usr/bin:/bin TMPDIR="$t/tmp" GOCACHE="$tmp/gocache-old" SAFE_RELEASE_FOLLOW_CHECKOUT="$checkout" "${reloc[@]}" \
+    bash "$t/tree/install.sh" --run >"$t/install.log" 2>&1 || fail "$pin: the old installation failed: $(tail -n 3 "$t/install.log")"
+  printf '{"follow":{"signers":["%s"]}}\n' "$fingerprint" > "$cfg/run/config.json"
+  # the updater of those releases reads its signers from the CANONICAL run store, under the passwd home, whatever root the installation was relocated to
+  mkdir -p "$H/.config/safe/run"; printf '{"follow":{"signers":["%s"]}}\n' "$fingerprint" > "$H/.config/safe/run/config.json"
+  printf '{"packages":{"kept-pkg":{"version":"1.0.0","ecosystem":"npm","added":"2026-08-27"}}}\n' > "$cfg/run/host-allow.json"
+  [[ "$(env -i HOME="$H" PATH=/usr/bin:/bin "${reloc[@]}" "$H/.local/bin/safe" --version | sed -n '1s/^safe //p')" == "$base_version" ]] || fail "$pin: the old dispatcher is not at $base_version"
+  make_release_for_home "$H"
+  before="$(digest_tree "$H/.local/bin")$(sha256sum "$cfg/run/host-allow.json" "$cfg/run/config.json")"   # the old programs and its stores (the refusal itself is audited and logged: those are not what must stay)
+  out="$(cd "$t" && env -i HOME="$H" GNUPGHOME="$GNUPGHOME" PATH=/usr/bin:/bin TMPDIR="$t/tmp" "${reloc[@]}" "$H/.local/bin/safe" release follow 2>&1)" || rc=$?
+  printf '%s\n' "$out" > "$t/follow.out"
+  if [[ "$kind" == equal ]]; then
+    [[ "$rc" == 0 ]] || fail "$pin: the old updater did not install this tree over the defaults: $(tail -n 4 "$t/follow.out")"
+    grep -q "installed v$OLD_RELEASE signer=" "$t/follow.out" || fail "$pin: the old updater did not report the installation: $(cat "$t/follow.out")"
+    [[ "$(env -i HOME="$H" PATH=/usr/bin:/bin "$H/.local/bin/safe" --version | sed -n '1s/^safe //p')" == "$OLD_RELEASE" ]] || fail "$pin: the new dispatcher is not the one installed"
+    want="schema=1
+home=$H
+config=$H/.config/safe
+data=$H/.local/share/safe
+bin=$H/.local/bin
+completions=$H/.local/share/zsh/site-functions
+cache=$H/.cache/safe
+zshrc=$H/.zshrc"
+    [[ "$(cat "$H/.local/bin/safe-roots")" == "$want" ]] || fail "$pin: the record the installer wrote is not the defaults of the home: $(cat "$H/.local/bin/safe-roots")"
+    jq -e '.packages["kept-pkg"].version == "1.0.0"' "$H/.config/safe/run/host-allow.json" >/dev/null || fail "$pin: a store was changed by the installation"
+    # the new dispatcher answers the old updater's probe with its variables set, and still says one thing
+    env -i HOME="$H" PATH=/usr/bin:/bin SAFE_CONFIG_DIR="$H/.config/safe" SAFE_DATA_DIR="$H/.local/share/safe" SAFE_RUN_CONFIG_DIR="$H/.config/safe/run" SAFE_RUN_DATA_DIR="$H/.local/share/safe/run" \
+      "$H/.local/bin/safe" --version >/dev/null 2>&1 || fail "$pin: the old updater's probe (selectors set) fails on the new dispatcher"
+    pass "$pin: the updater in the field installs this tree over the passwd home's defaults (the variables it passes equal the roots), the record is written, stores are untouched"
+  else
+    after="$(digest_tree "$H/.local/bin")$(sha256sum "$cfg/run/host-allow.json" "$cfg/run/config.json")"
+    [[ "$rc" != 0 ]] || fail "$pin: the old updater installed over a relocated root: it must be refused"
+    grep -q "SAFE_CONFIG_DIR=$cfg is set and differs" "$t/follow.out" && grep -q -- '--config-dir' "$t/follow.out" || fail "$pin: the refusal does not name the variable, the values and the arguments: $(tail -n 5 "$t/follow.out")"
+    [[ "$(env -i HOME="$H" PATH=/usr/bin:/bin "${reloc[@]}" "$H/.local/bin/safe" --version | sed -n '1s/^safe //p')" == "$base_version" && ! -e "$H/.local/bin/safe-roots" ]] || fail "$pin: the refused installation changed the old one"
+    [[ "$before" == "$after" ]] || fail "$pin: the refused installation changed the old programs or stores"
+    pass "$pin: the updater in the field is refused, with the way out on the line, when the roots it passes are not the defaults; nothing is changed"
+  fi
+}
+old_updater_case b78180c equal
+old_updater_case 0810901 equal
+old_updater_case 0810901 relocated
 
 printf 'release-follow: all cases passed\n'

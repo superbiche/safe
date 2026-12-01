@@ -7,6 +7,7 @@ set -uo pipefail
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation || exit 1
+export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 pass() { printf 'ok - %s\n' "$*"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
@@ -31,7 +32,8 @@ fi
 
 # the runner and the auditor are copies laid out beside the built core: each finds its siblings from its own resolved location (ticket 1682)
 LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin")"
-RUN="$LAYOUT/safe-run"
+FRONT="$(safe_test_front "$LAYOUT")"   # the case names its own roots per command (test parameters): the front binds them into the layout's record
+RUN="$FRONT/safe-run"
 AUDIT="$LAYOUT/safe-audit"
 
 export HOME="$tmp/home" GNUPGHOME="$tmp/gnupg"

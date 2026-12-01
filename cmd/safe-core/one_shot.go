@@ -20,7 +20,7 @@ import (
 //
 // Exit statuses. check: 0 a directory here or above is pinned, 1 none, 2 a stored path is here but another directory stands on it.
 // verify <prefix output> <root output> (what npm printed for `npm prefix` and `npm root`, as arguments): 0 honoured, 1 not.
-// The store is the operator's own: <home>/.config/safe/run, the home being $HOME (no other anchor can be named). list: 0, 3 the store cannot be trusted. add/remove: 0
+// The store is the operator's own: <config>/run, the configuration root being the roots record's (no variable and no HOME names it). list: 0, 3 the store cannot be trusted. add/remove: 0
 // committed, 1 declined or NOT recorded, 4 committed and visible but durability uncertain, 102 no operator terminal or a failed
 // terminal read, 2 usage.
 
@@ -70,7 +70,13 @@ func oneShotStore(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 			operands = append(operands, rest[i])
 		}
 	}
-	store := projectlane.OneShotStore{Home: os.Getenv("HOME")}
+	// the roots record beside this program names the home and the configuration root (ticket 1682, B2); no environment variable and no HOME does
+	rts, rerr := loadRoots()
+	if rerr != nil {
+		fmt.Fprintln(stderr, rerr)
+		return 100
+	}
+	store := projectlane.OneShotStore{Home: rts.Home, Config: rts.Config}
 	switch verb {
 	case "check":
 		return store.CheckHere()

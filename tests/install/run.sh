@@ -1075,6 +1075,12 @@ STUB
   harness_tools_dir "${bin_dir}" "${BIN_DIR}/safe" "${BIN_DIR}/safe-run" "${CASE_DIR}/real/safe-audit"
 }
 
+# The record of a directory this suite lays programs out in (ticket 1682, B2): the roots are the case's home's own (~/.config/safe, ~/.local/share/safe ...), which is where every assertion looks.
+layout_roots() { # <dir>
+  safe_test_write_roots "$1" "${CASE_DIR}/roots-$(basename -- "$1")" "home=${HOME_DIR}" "config=${HOME_DIR}/.config/safe" "data=${HOME_DIR}/.local/share/safe" \
+    "cache=${HOME_DIR}/.cache/safe" "completions=${HOME_DIR}/.local/share/zsh/site-functions" "zshrc=${HOME_DIR}/.zshrc" || { printf 'not ok - the record of %s\n' "$1" >&2; exit 1; }
+}
+
 prepare_case() {
   local name="$1"
   local with_safe_audit="${2:-yes}"
@@ -1120,8 +1126,11 @@ prepare_case() {
   install -m 0755 "${ROOT_DIR}/bin/safe-run" "${BIN_DIR}/safe-run"
   mkdir -p "${CASE_DIR}/real"
   install -m 0755 "${ROOT_DIR}/bin/safe-audit" "${CASE_DIR}/real/safe-audit"
+  ln -s "${ROOT_DIR}/lib/gate-lib.sh" "${CASE_DIR}/real/safe-gate-lib.sh"   # beside the program: an installed layout, whose record names this directory
   harness_lower_floor "${BIN_DIR}/safe" "${BIN_DIR}/safe-run" "${CASE_DIR}/real/safe-audit"
-  if [[ "${SAFE_CORE_TEST_AVAILABLE}" == "1" ]]; then ln -s "${SAFE_CORE_TEST_BIN}" "${CASE_DIR}/real/safe-core"; fi
+  layout_roots "${BIN_DIR}"
+  layout_roots "${CASE_DIR}/real"
+  if [[ "${SAFE_CORE_TEST_AVAILABLE}" == "1" ]]; then cp -f "${SAFE_CORE_TEST_BIN}" "${CASE_DIR}/real/safe-core"; fi
 
   write_gate_wrappers "${WRAPPER_DIR}"
 
@@ -1129,7 +1138,7 @@ prepare_case() {
     write_safe_audit_stub "${BIN_DIR}"
   fi
   if [[ "${SAFE_CORE_TEST_AVAILABLE}" == "1" ]]; then
-    ln -s "${SAFE_CORE_TEST_BIN}" "${BIN_DIR}/safe-core"
+    cp -f "${SAFE_CORE_TEST_BIN}" "${BIN_DIR}/safe-core"   # a copy beside the record: the core reads the record beside its own resolved location
   fi
 }
 
@@ -1210,6 +1219,9 @@ run_zsh() {
   if [[ " ${FUNCNAME[*]} " == *" case_project_lane_oneshot_"* || " ${FUNCNAME[*]} " == *" oneshot_"* ]]; then
     clean_env=(env -u npm_config_globalconfig -u npm_config_userconfig -u NPM_CONFIG_GLOBALCONFIG -u NPM_CONFIG_USERCONFIG)
   fi
+  # SAFE_DATA_DIR_FOR_CASE (a test parameter, never an environment variable of the command): the data root the record of this case names
+  local record_data="${SAFE_DATA_DIR_FOR_CASE:-${HOME_DIR}/.local/share/safe}"
+  sed -i "s#^data=.*#data=${record_data}#" "${BIN_DIR}/safe-roots" "${CASE_DIR}/real/safe-roots" 2>/dev/null || true
   (
     cd "${WORK_DIR}" || exit 99
     ROOT_DIR="${ROOT_DIR}" \
@@ -1304,14 +1316,13 @@ run_zsh() {
     SAFE_AUDIT_REAL_PRIVATE="${SAFE_AUDIT_REAL_PRIVATE:-}" \
     SAFE_AUDIT_PRIVATE_MOCK_STATUS="${SAFE_AUDIT_PRIVATE_MOCK_STATUS:-}" \
     SAFE_AUDIT_PRIVATE_MOCK_RESULT="${SAFE_AUDIT_PRIVATE_MOCK_RESULT:-}" \
-    SAFE_DATA_DIR="${SAFE_DATA_DIR_FOR_CASE:-${SAFE_DATA_DIR:-}}" \
     NPM_CI_DIAGNOSTIC="${NPM_CI_DIAGNOSTIC:-}" \
     NPM_CI_SIGNAL_GATE="${NPM_CI_SIGNAL_GATE:-}" \
     SAFE_CORE_TAMPER="${SAFE_CORE_TAMPER:-}" \
     SAFE_CORE_SIGNAL_EARLY="${SAFE_CORE_SIGNAL_EARLY:-}" \
     SAFE_CORE_REPORT_WORD="${SAFE_CORE_REPORT_WORD:-}" \
     SAFE_CORE_EDIT_LOCK_AFTER_PUBLISH="${SAFE_CORE_EDIT_LOCK_AFTER_PUBLISH:-}" \
-    SAFE_CORE_REAL="${SAFE_CORE_TEST_BIN}" \
+    SAFE_CORE_REAL="${CASE_DIR}/real/safe-core" \
     SAFE_RUN_CONFIG_DIR="${SAFE_RUN_CONFIG_DIR_FOR_CASE:-${SAFE_RUN_CONFIG_DIR:-}}" \
     SAFE_GATE_LANE_NPM="${SAFE_GATE_LANE_NPM:-}" \
     SAFE_GATE_LANE_EXTRA_ENV="${SAFE_GATE_LANE_EXTRA_ENV:-}" \
@@ -1832,6 +1843,12 @@ STUB
   pass "$FUNCNAME"
 }
 
+# safe_in_bin <dir>: the dispatcher installed in <dir> (beside its library), whose record names <dir> as the bin directory: a bin root the case chooses
+safe_in_bin() {
+  install -m 0755 "${ROOT_DIR}/bin/safe" "$1/safe" && ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "$1/safe-gate-lib.sh" && install -m 0755 "${ROOT_DIR}/bin/safe-audit" "$1/safe-audit" \
+    && install -m 0755 "${ROOT_DIR}/bin/safe-run" "$1/safe-run" && layout_roots "$1" || { printf 'not ok - safe_in_bin %s\n' "$1" >&2; exit 1; }
+}
+
 case_doctor_mise_shim_repair_is_actionable() {
   prepare_case "doctor-mise-shim"
   # When mise shims are bound to the gate wrapper, doctor must print a runnable
@@ -1852,8 +1869,9 @@ case_doctor_mise_shim_repair_is_actionable() {
   # A shim symlinked to the wrapper is the bound-drift state doctor reports.
   ln -sf "${bindir}/mise" "${misedir}/shims/node"
   local out
-  out="$(env HOME="${HOME_DIR}" SAFE_BIN_DIR="${bindir}" MISE_DATA_DIR="${misedir}" \
-    PATH="${bindir}:/usr/bin:/bin" bash "${ROOT_DIR}/bin/safe" doctor 2>/dev/null)"
+  safe_in_bin "${bindir}"
+  out="$(env HOME="${HOME_DIR}" MISE_DATA_DIR="${misedir}" \
+    PATH="${bindir}:/usr/bin:/bin" bash "${bindir}/safe" doctor 2>/dev/null)"
   grep -Fq 'bound to the gate wrapper' <<<"${out}" \
     || { printf '%s\n' "${out}" >&2; fail "$FUNCNAME (bound shims not detected)"; return; }
   grep -Fq 'repair: PATH=' <<<"${out}" \
@@ -1867,7 +1885,7 @@ case_doctor_mise_shim_repair_is_actionable() {
     fail "$FUNCNAME (still emits the old unactionable advice)"
     return
   fi
-  # Shell-safety: SAFE_BIN_DIR is operator-settable, so the interpolated bin root
+  # Shell-safety: the bin root of the record is operator-chosen, so the interpolated bin root
   # must be shell-escaped (jq @sh). A hostile path must not inject into the
   # operator-pasted repair command (review F1, MAJOR).
   local evil="${HOME_DIR}/x\"; touch ${HOME_DIR}/PWNED; echo x"
@@ -1881,8 +1899,9 @@ case_doctor_mise_shim_repair_is_actionable() {
   chmod +x "${evil}/mise"
   ln -sf "${evil}/mise" "${evilmise}/shims/node"
   local evil_repair
-  evil_repair="$(env HOME="${HOME_DIR}" SAFE_BIN_DIR="${evil}" MISE_DATA_DIR="${evilmise}" \
-    PATH="${evil}:/usr/bin:/bin" bash "${ROOT_DIR}/bin/safe" doctor 2>/dev/null \
+  safe_in_bin "${evil}"
+  evil_repair="$(env HOME="${HOME_DIR}" MISE_DATA_DIR="${evilmise}" \
+    PATH="${evil}:/usr/bin:/bin" bash "${evil}/safe" doctor 2>/dev/null \
     | sed -n 's/^  repair: //p')"
   [[ -n "${evil_repair}" ]] || { fail "$FUNCNAME (no repair line for hostile bin root)"; return; }
   rm -f "${HOME_DIR}/PWNED"
@@ -4291,7 +4310,8 @@ case_unwritable_result_destination_blocks_without_operator() {
   prepare_case "unwritable-result-destination"
   touch "${WORK_DIR}/package.json"
   : > "${WORK_DIR}/not-a-dir"
-  TMPDIR="${WORK_DIR}/not-a-dir/tmp" SAFE_DATA_DIR="${WORK_DIR}/not-a-dir/data" \
+  # the data root is the record's (SAFE_DATA_DIR_FOR_CASE names it in the case's record): a root under a file
+  TMPDIR="${WORK_DIR}/not-a-dir/tmp" SAFE_DATA_DIR_FOR_CASE="${WORK_DIR}/not-a-dir/data" \
     SAFE_INSTALL_TEST_SCRIPT='npm ci' run_zsh
   assert_status 100 "$FUNCNAME" || return
   assert_log_not_contains_fragment $'REAL\tnpm' "$FUNCNAME" || return
@@ -4307,7 +4327,7 @@ case_unwritable_result_destination_blocks_without_operator() {
 case_no_verdict_scan_warns_and_proceeds_at_operator_terminal() {
   prepare_case "no-verdict-operator-terminal"
   local out status=0
-  out="$(GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" bash -c '
+  out="$(GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" bash -c '
     source "${GATE_LIB}"
     safe_gate_operator_terminal() { return 0; }
     safe_gate_tty_printf() { local fmt="$1"; shift; printf "${fmt}" "$@" >&2; }
@@ -4492,9 +4512,9 @@ case_composer_parser() {
 
 case_install_idempotent_no_wrappers() {
   prepare_case "install-idempotent-no-wrappers"
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --no-wrappers >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" --no-wrappers >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --no-wrappers >>"${OUT_FILE}" 2>>"${ERR_FILE}" || STATUS=$?
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" --no-wrappers >>"${OUT_FILE}" 2>>"${ERR_FILE}" || STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   assert_count 0 'source "$HOME/.config/safe/install-wrappers.zsh"' "${HOME_DIR}/.zshrc" "$FUNCNAME" || return
   assert_count 1 'fpath=("$HOME/.local/share/zsh/site-functions" $fpath)' "${HOME_DIR}/.zshrc" "$FUNCNAME" || return
@@ -4527,9 +4547,9 @@ case_install_idempotent_no_wrappers() {
 
 case_install_idempotent_with_completions() {
   prepare_case "install-idempotent-with-completions"
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >>"${OUT_FILE}" 2>>"${ERR_FILE}" || STATUS=$?
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >>"${OUT_FILE}" 2>>"${ERR_FILE}" || STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   assert_count 1 'source "$HOME/.config/safe/install-wrappers.zsh"' "${HOME_DIR}/.zshrc" "$FUNCNAME" || return
   assert_count 1 'fpath=("$HOME/.local/share/zsh/site-functions" $fpath)' "${HOME_DIR}/.zshrc" "$FUNCNAME" || return
@@ -4547,7 +4567,7 @@ case_install_agent_skills() {
   mkdir -p "${HOME_DIR}/.claude" "${HOME_DIR}/.codex/skills/safe"
   printf 'their own skill\n' > "${HOME_DIR}/.codex/skills/safe/SKILL.md"
   HOME="${HOME_DIR}" SAFE_DATA_DIR="${data}" SAFE_CONFIG_DIR="${HOME_DIR}/.config/safe" \
-    bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+    bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME default" || return
   cmp -s "${ROOT_DIR}/share/agent/skills/safe/SKILL.md" "${installed}/SKILL.md" || { fail "$FUNCNAME: skill not installed"; return; }
@@ -4555,7 +4575,7 @@ case_install_agent_skills() {
 
   printf 'dropped by a newer release\n' > "${installed}/stale.md"
   HOME="${HOME_DIR}" SAFE_DATA_DIR="${data}" SAFE_CONFIG_DIR="${HOME_DIR}/.config/safe" \
-    bash "${ROOT_DIR}/install.sh" --all --agent-skills >>"${OUT_FILE}" 2>>"${ERR_FILE}" || STATUS=$?
+    bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" --all --agent-skills >>"${OUT_FILE}" 2>>"${ERR_FILE}" || STATUS=$?
   assert_status 0 "$FUNCNAME --agent-skills" || return
   [[ ! -e "${installed}/stale.md" ]] || { fail "$FUNCNAME: a stale skill file survived the reinstall"; return; }
   [[ -L "${HOME_DIR}/.claude/skills/safe" && "$(readlink "${HOME_DIR}/.claude/skills/safe")" == "${installed}" ]] ||
@@ -4568,7 +4588,7 @@ case_install_agent_skills() {
     { fail "$FUNCNAME: release follow does not record --agent-skills"; return; }
 
   HOME="${HOME_DIR}" SAFE_DATA_DIR="${data}" SAFE_CONFIG_DIR="${HOME_DIR}/.config/safe" \
-    bash "${ROOT_DIR}/uninstall.sh" >>"${OUT_FILE}" 2>>"${ERR_FILE}" || STATUS=$?
+    bash "${ROOT_DIR}/uninstall.sh" --home-dir "${HOME_DIR}" >>"${OUT_FILE}" 2>>"${ERR_FILE}" || STATUS=$?
   assert_status 0 "$FUNCNAME uninstall" || return
   [[ ! -e "${HOME_DIR}/.claude/skills/safe" && ! -L "${HOME_DIR}/.claude/skills/safe" && ! -e "${installed}" ]] ||
     { fail "$FUNCNAME: uninstall left the skill or its link"; return; }
@@ -4584,7 +4604,7 @@ case_install_writes_gate_wrappers() {
   printf '#!/usr/bin/env bash\n# not ours\n' > "${HOME_DIR}/.local/bin/pnpm"
   chmod +x "${HOME_DIR}/.local/bin/pnpm"
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
 
@@ -4619,7 +4639,7 @@ case_uv_binary_is_displaced_and_gated() {
   printf '#!/usr/bin/env bash\n# the real uv\necho uv-real\n' > "${HOME_DIR}/.local/bin/uv"
   chmod +x "${HOME_DIR}/.local/bin/uv"
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
 
@@ -4642,7 +4662,7 @@ case_uv_displacement_refuses_to_clobber_an_existing_original() {
   printf '#!/usr/bin/env bash\n# an older displaced uv\n' > "${HOME_DIR}/.local/bin/uv.original"
   chmod +x "${HOME_DIR}/.local/bin/uv.original"
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
 
@@ -4687,7 +4707,7 @@ STUB
   for entry in "${ROOT_DIR}"/*; do [[ "${entry##*/}" == install.sh ]] || ln -s "${entry}" "${inst_copy}/${entry##*/}"; done
   sed "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${stubdir}:/usr/bin:/bin#" "${ROOT_DIR}/install.sh" > "${inst_copy}/install.sh"
   grep -q "^SAFE_SYSTEM_PATH=${stubdir}:" "${inst_copy}/install.sh" || { fail "$FUNCNAME: the installer copy did not take the stub directory"; return; }
-  PATH="${PATH}" HOME="${HOME_DIR}" bash "${inst_copy}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  PATH="${PATH}" HOME="${HOME_DIR}" bash "${inst_copy}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   # An install that could not gate what it was asked to gate exits non-zero.
   # Before the rollback existed, `set -e` did this; swallowing it would tell
@@ -4710,11 +4730,11 @@ case_uninstall_restores_the_displaced_binary() {
   mkdir -p "${HOME_DIR}/.local/bin"
   printf '#!/usr/bin/env bash\n# the real uv\necho uv-real\n' > "${HOME_DIR}/.local/bin/uv"
   chmod +x "${HOME_DIR}/.local/bin/uv"
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/uninstall.sh" >>"${OUT_FILE}" 2>>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/uninstall.sh" --home-dir "${HOME_DIR}" >>"${OUT_FILE}" 2>>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
 
@@ -4742,7 +4762,7 @@ case_gate_resolves_a_displaced_original() {
   chmod +x "${dir}/uv.original"
 
   local got
-  got="$(PATH="${dir}:/usr/bin:/bin" GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" \
+  got="$(PATH="${dir}:/usr/bin:/bin" GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" \
     bash -c 'source "${GATE_LIB}"; safe_gate_resolve_real uv')"
   [[ "${got}" == "${dir}/uv.original" ]] || {
     printf 'resolved to %s, expected %s\n' "${got:-<empty>}" "${dir}/uv.original" >&2
@@ -4755,7 +4775,7 @@ case_gate_resolves_a_displaced_original() {
   mkdir -p "${shim}"
   printf '#!/usr/bin/env bash\necho shim\n' > "${shim}/uv"
   chmod +x "${shim}/uv"
-  got="$(PATH="${dir}:${shim}:/usr/bin:/bin" GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" \
+  got="$(PATH="${dir}:${shim}:/usr/bin:/bin" GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" \
     bash -c 'source "${GATE_LIB}"; safe_gate_resolve_real uv')"
   [[ "${got}" == "${shim}/uv" ]] || {
     printf 'resolved to %s, expected %s\n' "${got:-<empty>}" "${shim}/uv" >&2
@@ -4776,7 +4796,7 @@ case_gate_marker_probe_is_nul_safe() {
   chmod +x "${dir}/go"
 
   local out="${WORK_DIR}/marker.out" err="${WORK_DIR}/marker.err"
-  PATH="${dir}:/usr/bin:/bin" GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" TOOLPATH="${dir}/go" \
+  PATH="${dir}:/usr/bin:/bin" GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" TOOLPATH="${dir}/go" \
     bash -c 'set -euo pipefail; source "${GATE_LIB}"; safe_gate_wrapper_marker_tool "${TOOLPATH}"' \
     > "${out}" 2> "${err}"
   [[ ! -s "${out}" ]] || {
@@ -4790,7 +4810,7 @@ case_gate_marker_probe_is_nul_safe() {
 
   # The binary is still a resolvable delegate: the probe must not disqualify it.
   local got
-  got="$(PATH="${dir}:/usr/bin:/bin" GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" \
+  got="$(PATH="${dir}:/usr/bin:/bin" GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" \
     bash -c 'source "${GATE_LIB}"; safe_gate_resolve_real go' 2>"${err}")"
   [[ "${got}" == "${dir}/go" ]] || {
     printf 'resolved to %s, expected %s\n' "${got:-<empty>}" "${dir}/go" >&2
@@ -4818,7 +4838,7 @@ case_gate_resolves_a_wrapped_mise_shim() {
   ln -s "${bindir}/mise" "${shimdir}/pnpm"
 
   local got
-  got="$(PATH="${bindir}:${shimdir}:/usr/bin:/bin" GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" \
+  got="$(PATH="${bindir}:${shimdir}:/usr/bin:/bin" GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" \
     bash -c 'source "${GATE_LIB}"; safe_gate_resolve_real pnpm')"
   [[ "${got}" == "${shimdir}/pnpm" ]] || {
     printf 'resolved to %s, expected %s\n' "${got:-<empty>}" "${shimdir}/pnpm" >&2
@@ -4831,7 +4851,7 @@ case_gate_resolves_a_wrapped_mise_shim() {
   mkdir -p "${realbin}"
   printf '#!/usr/bin/env bash\necho real-mise\n' > "${realbin}/mise"
   chmod +x "${realbin}/mise"
-  got="$(PATH="${bindir}:${shimdir}:${realbin}:/usr/bin:/bin" GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" \
+  got="$(PATH="${bindir}:${shimdir}:${realbin}:/usr/bin:/bin" GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" \
     bash -c 'source "${GATE_LIB}"; safe_gate_resolve_real mise')"
   [[ "${got}" == "${realbin}/mise" ]] || {
     printf 'resolved to %s, expected %s\n' "${got:-<empty>}" "${realbin}/mise" >&2
@@ -4869,7 +4889,7 @@ STUB
   chmod +x "${wrap}/safe"
 
   local out
-  out="$(PATH="${wrap}:${shimdir}:${realbin}:/usr/bin:/bin" GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" \
+  out="$(PATH="${wrap}:${shimdir}:${realbin}:/usr/bin:/bin" GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" \
     bash -c 'source "${GATE_LIB}"; safe_gate_exec_real pnpm --version' 2>&1)"
   # The delegate is the real mise, which receives the tool's args. Any gate
   # re-entry or dispatch failure surfaces as different output (or the
@@ -4905,12 +4925,12 @@ case_gate_audit_leash_fits_component_budgets() {
   mkdir -p "${cfg}"
 
   leash() {
-    SAFE_RUN_CONFIG_DIR="${cfg}" GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" \
+    SAFE_RUN_CONFIG_DIR="${cfg}" GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" \
       "$@" bash -c 'source "${GATE_LIB}"; safe_gate_audit_leash_seconds'
   }
 
   leash_with_budgets() {
-    SAFE_RUN_CONFIG_DIR="${cfg}" GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" \
+    SAFE_RUN_CONFIG_DIR="${cfg}" GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" \
       bash -c 'source "${GATE_LIB}"; safe_gate_audit_leash_seconds "$1" "$2"' -- "$1" "$2"
   }
 
@@ -5022,7 +5042,7 @@ case_gate_audit_receives_socket_budget() {
     SAFE_INSTALL_COMMAND_LOG="${LOG_FILE}"
     SAFE_RUN_CONFIG_DIR="${CASE_DIR}/runcfg"
     export PATH SAFE_INSTALL_COMMAND_LOG SAFE_RUN_CONFIG_DIR
-    source "${ROOT_DIR}/lib/gate-lib.sh"
+    source "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh"
     SAFE_GATE_AUDIT_EXE="${BIN_DIR}/safe-audit"
     safe_gate_socket_fresh_scan_budget() {
       local budget
@@ -5072,7 +5092,7 @@ case_gate_audit_fd_exhaustion_fails_closed() {
       source "$2"
       SAFE_GATE_AUDIT_EXE="$3"
       safe_gate_run_audit pkg --ecosystem npm >/dev/null
-      printf "%s\n" "$?"' fd-case "$1" "${ROOT_DIR}/lib/gate-lib.sh" "${WORK_DIR}/safe-audit" 2>/dev/null | tail -n 1
+      printf "%s\n" "$?"' fd-case "$1" "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" "${WORK_DIR}/safe-audit" 2>/dev/null | tail -n 1
   }
 
   local lim got
@@ -5146,7 +5166,7 @@ case_selective_install_refreshes_gate_lib() {
   prepare_case "selective-install-refreshes-gate-lib"
   local lib="${HOME_DIR}/.local/bin/safe-gate-lib.sh" legacy="${HOME_DIR}/.config/safe/gate-lib.sh"
   # Release A: full install, then simulate a stale installed gate library, and the copy earlier releases kept under the config root.
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   printf '# STALE SENTINEL — release A library\n' > "${lib}"
@@ -5154,7 +5174,7 @@ case_selective_install_refreshes_gate_lib() {
 
   # Release B run in a selective mode that skips wrapper generation: the dispatcher and its library are one upgrade unit (the dispatcher loads the
   # library from beside itself), so the library is written with the dispatcher in every mode, and the copy under the config root is removed.
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --run >>"${OUT_FILE}" 2>>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" --run >>"${OUT_FILE}" 2>>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   if grep -Fq 'STALE SENTINEL' "${lib}"; then
@@ -5170,7 +5190,7 @@ case_selective_install_refreshes_gate_lib() {
     rm -f "${lib}" "${HOME_DIR}/.local/bin/npm"
     printf '#!/usr/bin/env bash\n# safe-gate-wrapper v1 tool=pnpm\nexec safe gate pnpm -- "$@"\n' > "${HOME_DIR}/.local/bin/pnpm"
     chmod +x "${HOME_DIR}/.local/bin/pnpm"
-    HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" "${mode}" >>"${OUT_FILE}" 2>>"${ERR_FILE}"
+    HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" "${mode}" >>"${OUT_FILE}" 2>>"${ERR_FILE}"
     STATUS=$?
     assert_status 0 "$FUNCNAME" || return
     [[ -f "${lib}" ]] || {
@@ -5208,7 +5228,7 @@ case_loose_marker_is_not_ownership() {
   printf '#!/usr/bin/env bash\n\0\0binary\0payload\n' > "${HOME_DIR}/.local/bin/bun"
   chmod +x "${HOME_DIR}/.local/bin/bun"
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   grep -Fq 'echo real-yarn' "${HOME_DIR}/.local/bin/yarn" || { fail "$FUNCNAME"; return; }
@@ -5221,7 +5241,7 @@ case_loose_marker_is_not_ownership() {
   assert_err_not_contains_fragment 'null byte' "$FUNCNAME" || return
   assert_err_not_contains_fragment 'warning:' "$FUNCNAME" || return
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/uninstall.sh" >>"${OUT_FILE}" 2>>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/uninstall.sh" --home-dir "${HOME_DIR}" >>"${OUT_FILE}" 2>>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   [[ -f "${HOME_DIR}/.local/bin/yarn" ]] || { fail "$FUNCNAME"; return; }
@@ -5235,7 +5255,7 @@ case_loose_marker_is_not_ownership() {
   # quiet while saying so.
   local probe_err="${CASE_DIR}/probe.err" probe_out="${CASE_DIR}/probe.out"
   (cd "${WORK_DIR}" && HOME="${HOME_DIR}" PATH="${HOME_DIR}/.local/bin:/usr/bin:/bin" \
-    "${ROOT_DIR}/bin/safe" status >"${probe_out}") 2>"${probe_err}" || true
+    "${BIN_DIR}/safe" status >"${probe_out}") 2>"${probe_err}" || true
   grep -Fq 'bun:foreign' "${probe_out}" || {
     printf 'binary occupant did not read as foreign:\n%s\n' "$(cat "${probe_out}")" >&2
     fail "$FUNCNAME"
@@ -5247,7 +5267,7 @@ case_loose_marker_is_not_ownership() {
     return
   fi
   (cd "${WORK_DIR}" && HOME="${HOME_DIR}" PATH="${HOME_DIR}/.local/bin:/usr/bin:/bin" \
-    "${ROOT_DIR}/bin/safe" doctor --json >"${probe_out}") 2>"${probe_err}" || true
+    "${BIN_DIR}/safe" doctor --json >"${probe_out}") 2>"${probe_err}" || true
   jq -e '.environment.install_wrappers.gate_wrappers.bun == "foreign"
      and .environment.install_wrappers.gate_wrappers_healthy == false' "${probe_out}" >/dev/null || {
     printf 'doctor did not report the binary occupant as foreign:\n%s\n' "$(cat "${probe_out}")" >&2
@@ -5264,7 +5284,7 @@ case_loose_marker_is_not_ownership() {
 
 case_status_probes_every_wrapper() {
   prepare_case "status-probes-every-wrapper"
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
 
@@ -5287,51 +5307,12 @@ case_status_probes_every_wrapper() {
   pass "$FUNCNAME"
 }
 
-case_dash_bin_root_never_reports_healthy() {
-  prepare_case "dash-bin-root-state"
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
-  STATUS=$?
-  assert_status 0 "$FUNCNAME" || return
-
-  # A relative dash-leading SAFE_BIN_DIR made both readlink calls parse the
-  # path as options: empty == empty reported `installed` while spraying
-  # readlink diagnostics (delta-2 finding N2). With anchored operands the
-  # state must be COMPUTED, not defaulted: from a cwd where the relative
-  # path resolves, `installed` is truthful and stderr stays clean; from a
-  # cwd where it does not, the wrapper canonicalization fails and the state
-  # must be the unhealthy `not-on-path`, never a false `installed`.
-  mkdir -p "${WORK_DIR}/-gate"
-  cp "${HOME_DIR}/.local/bin/npm" "${WORK_DIR}/-gate/npm"
-  local status_out status_err
-  status_out="$(cd "${WORK_DIR}" && HOME="${HOME_DIR}" SAFE_BIN_DIR='-gate' PATH="-gate:/usr/bin:/bin" "${HOME_DIR}/.local/bin/safe" status 2>"${CASE_DIR}/status-err.log")"
-  status_err="$(cat "${CASE_DIR}/status-err.log")"
-  if grep -Eq '(^|[[:space:]])npm:(foreign|missing|not-on-path|shadowed)' <<<"${status_out}"; then
-    printf 'resolvable relative bin root misreported npm:\n%s\n' "${status_out}" >&2
-    fail "$FUNCNAME"
-    return
-  fi
-  if grep -q 'readlink' <<<"${status_err}"; then
-    printf 'readlink diagnostics leaked:\n%s\n' "${status_err}" >&2
-    fail "$FUNCNAME"
-    return
-  fi
-  status_out="$(cd "${HOME_DIR}" && HOME="${HOME_DIR}" SAFE_BIN_DIR='-gate' PATH="/usr/bin:/bin" "${HOME_DIR}/.local/bin/safe" status 2>"${CASE_DIR}/status-err2.log")"
-  if grep -Fq 'npm:installed' <<<"${status_out}"; then
-    printf 'unresolvable relative bin root reported healthy:\n%s\n' "${status_out}" >&2
-    fail "$FUNCNAME"
-    return
-  fi
-  if grep -q 'readlink' "${CASE_DIR}/status-err2.log"; then
-    printf 'readlink diagnostics leaked (second probe)\n' >&2
-    fail "$FUNCNAME"
-    return
-  fi
-  pass "$FUNCNAME"
-}
+# (case_dash_bin_root_never_reports_healthy is gone with the variable it probed: a relative, dash-leading SAFE_BIN_DIR could reach readlink as an option. No variable names the bin
+# root any more, and a record that names a relative path is a refusal at the reader: tests/contract/roots_record.sh holds that.)
 
 case_wrappers_not_on_path_are_unhealthy() {
   prepare_case "wrappers-not-on-path"
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
 
@@ -5422,12 +5403,12 @@ case_uv_index_selectors_reach_audit() {
 
 case_uninstall_removes_gate_wrappers() {
   prepare_case "uninstall-removes-gate-wrappers"
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   printf '#!/usr/bin/env bash\n# not ours\n' > "${HOME_DIR}/.local/bin/composer"
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/uninstall.sh" >>"${OUT_FILE}" 2>>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/uninstall.sh" --home-dir "${HOME_DIR}" >>"${OUT_FILE}" 2>>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
 
@@ -5455,7 +5436,7 @@ EOF
   printf '#!/usr/bin/env bash\n' > "${HOME_DIR}/.local/bin/safe-install"
   chmod +x "${HOME_DIR}/.local/bin/safe-install"
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   [[ ! -e "${HOME_DIR}/.local/bin/safe-install" ]] || { fail "$FUNCNAME"; return; }
@@ -5483,7 +5464,7 @@ EOF
   printf '#!/usr/bin/env bash\n' > "${HOME_DIR}/.local/bin/safe-install"
   chmod +x "${HOME_DIR}/.local/bin/safe-install"
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   [[ -L "${HOME_DIR}/.zshrc" ]] || { fail "$FUNCNAME"; return; }
@@ -5556,7 +5537,7 @@ EOF
   printf '{"scan":"legacy"}\n' > "${HOME_DIR}/.local/share/safe-audit/results/remote-a.local/2026-01-01-scan.json"
   printf '{"sbom":"legacy"}\n' > "${HOME_DIR}/.local/share/safe-audit/sbom/remote-a.local/2026-01-01-sbom.cdx.json"
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --no-wrappers >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" --no-wrappers >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
 
@@ -5592,7 +5573,7 @@ EOF
   printf 'current completion\n' > "${HOME_DIR}/.local/share/zsh/site-functions/_safe"
   printf 'legacy completion\n' > "${HOME_DIR}/.config/safe-run/completions/_safe-install"
 
-  HOME="${HOME_DIR}" bash "${ROOT_DIR}/uninstall.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  HOME="${HOME_DIR}" bash "${ROOT_DIR}/uninstall.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   [[ -L "${HOME_DIR}/.zshrc" ]] || { fail "$FUNCNAME"; return; }
@@ -7187,9 +7168,11 @@ case_zsh_stub_warns_on_missing_mise_wrapper() {
   printf '#!/usr/bin/env bash\nexit 0\n' > "${stub_home}/.local/bin/safe"
   chmod +x "${stub_home}/.local/bin/safe"
   local err_out
-  err_out="$(HOME="${stub_home}" ZDOTDIR="${stub_home}" SAFE_BIN_DIR="${stub_home}/.local/bin" \
+  # the stub the installer writes names its bin directory in the file (a placeholder in the template): render it as the installer does
+  sed "s#@ROOT_BIN@#${stub_home}/.local/bin#" "${ROOT_DIR}/lib/install-wrappers.zsh" > "${stub_home}/install-wrappers.zsh"
+  err_out="$(HOME="${stub_home}" ZDOTDIR="${stub_home}" \
     PATH="${stub_home}/.local/bin:${PATH}" \
-    zsh -i -c "source '${ROOT_DIR}/lib/install-wrappers.zsh'" 2>&1 >/dev/null)" || true
+    zsh -i -c "source '${stub_home}/install-wrappers.zsh'" 2>&1 >/dev/null)" || true
   [[ "$err_out" == *"NOT active for: mise"* ]] || { printf '%s\n' "$err_out" >&2; fail "$FUNCNAME"; return; }
   pass "$FUNCNAME"
 }
@@ -7253,7 +7236,7 @@ case_mise_wrapper_helper_matches_installer_output() {
   # (review PR#46 F2).
   local dir="${TEST_ROOT}/${FUNCNAME}"
   mkdir -p "${dir}/home" "${dir}/helper"
-  HOME="${dir}/home" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers >/dev/null 2>&1
+  HOME="${dir}/home" bash "${ROOT_DIR}/install.sh" --home-dir "${dir}/home" --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>&1
   BIN_DIR="${dir}/home/.local/bin" write_gate_wrappers "${dir}/helper"
   if ! diff -u "${dir}/helper/mise" "${dir}/home/.local/bin/mise" >&2; then
     fail "$FUNCNAME"
@@ -7279,7 +7262,7 @@ case_install_links_runners_ahead_of_mise_shims() {
   chmod +x "${dir}/real/mise"
   for runner in npx bunx uvx npm node; do ln -s "${dir}/real/mise" "${shims}/${runner}"; done
 
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers \
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers \
     >"${dir}/out" 2>"${dir}/err" || { fail "$FUNCNAME: install failed"; return; }
 
   # Every runner resolves to a gate FIRST on PATH, shims dir present.
@@ -7308,7 +7291,7 @@ case_mise_wrapper_routes_runner_argv0_to_safe_run() {
   local dir="${TEST_ROOT}/${FUNCNAME}" home bin shims runner out rc=0
   home="${dir}/home"; bin="${home}/.local/bin"; shims="${home}/.local/share/mise/shims"
   runner_sandbox "${dir}"
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers >/dev/null 2>&1
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>&1
   # Swap safe-run for a recorder: what matters is that the shim reaches it
   # naming the runner, not the raw binary the real mise would pick.
   unlink "${bin}/safe-run"
@@ -7328,7 +7311,7 @@ STUB
   # The real safe-run must take the runner path from that out-of-band name
   # (exec -a cannot rename a script): `status` is a package here, not the
   # subcommand.
-  out="$(HOME="${dir}/runhome" SAFE_RUN_RUNNER_ARGV0=bunx bash "${ROOT_DIR}/bin/safe-run" status </dev/null 2>&1)" || true
+  out="$(HOME="${dir}/runhome" SAFE_RUN_RUNNER_ARGV0=bunx bash "${BIN_DIR}/safe-run" status </dev/null 2>&1)" || true
   [[ "${out}" == *'BLOCKED: status@latest'* ]] || { fail "$FUNCNAME: real safe-run ignored the runner name: ${out}"; return; }
   # Fail closed: no safe-run reachable -> refusal 100, never the raw binary.
   unlink "${bin}/safe-run"
@@ -7346,7 +7329,7 @@ case_install_runner_links_adopt_keep_and_never_clobber() {
   printf '#!/usr/bin/env bash\n# foreign npx\n' > "${bin}/npx"; chmod +x "${bin}/npx"
   printf '#!/usr/bin/env bash\n# real uvx\n' > "${bin}/uvx"; chmod +x "${bin}/uvx"
 
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers \
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers \
     >"${dir}/out" 2>"${dir}/err" || { fail "$FUNCNAME: install failed"; return; }
 
   [[ "$(readlink "${bin}/bunx")" == "${bin}/safe-run" ]] || { fail "$FUNCNAME: bunx not kept"; return; }
@@ -7359,7 +7342,7 @@ case_install_runner_links_adopt_keep_and_never_clobber() {
   [[ "$(cat "${home}/.config/safe/runner-links")" == $'bunx\nuvx' ]] || { fail "$FUNCNAME: manifest"; return; }
 
   # Reinstall: links kept, nothing re-displaced or clobbered.
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers \
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers \
     >"${dir}/out2" 2>"${dir}/err2" || { fail "$FUNCNAME: reinstall failed"; return; }
   grep -Fqx '# real uvx' "${bin}/uvx.original" && [[ "$(readlink "${bin}/bunx")" == "${bin}/safe-run" ]] \
     || { fail "$FUNCNAME: reinstall changed links"; return; }
@@ -7372,7 +7355,7 @@ case_doctor_and_status_report_runner_resolution() {
   home="${dir}/home"; bin="${home}/.local/bin"; shims="${home}/.local/share/mise/shims"
   runner_sandbox "${dir}"
   printf '#!/usr/bin/env bash\necho real-mise\n' > "${dir}/real/mise"; chmod +x "${dir}/real/mise"
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers >/dev/null 2>&1
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>&1
   for runner in npx bunx uvx; do ln -sfn "${bin}/mise" "${shims}/${runner}"; done
 
   out="$(PATH="${bin}:${shims}:/usr/bin:/bin" HOME="${home}" "${bin}/safe" doctor --json 2>&1)"
@@ -7407,10 +7390,10 @@ case_uninstall_removes_only_runner_links_safe_made() {
   mkdir -p "${bin}"
   printf '#!/usr/bin/env bash\n# foreign npx\n' > "${bin}/npx"; chmod +x "${bin}/npx"
   printf '#!/usr/bin/env bash\n# real uvx\n' > "${bin}/uvx"; chmod +x "${bin}/uvx"
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers >/dev/null 2>&1
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>&1
   # A link the operator made AFTER install (not in the manifest) must survive.
   ln -s /bin/true "${bin}/extra-link"
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/uninstall.sh" >/dev/null 2>"${dir}/uerr" \
+  HOME="${home}" bash "${ROOT_DIR}/uninstall.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" >/dev/null 2>"${dir}/uerr" \
     || { fail "$FUNCNAME: uninstall failed"; return; }
   [[ ! -e "${bin}/bunx" && ! -L "${bin}/bunx" ]] || { fail "$FUNCNAME: bunx link left"; return; }
   grep -Fqx '# foreign npx' "${bin}/npx" || { fail "$FUNCNAME: foreign npx touched"; return; }
@@ -7429,7 +7412,7 @@ case_mise_wrapper_gates_a_gated_argv0() {
   # suite's copy of it.
   local dir="${TEST_ROOT}/${FUNCNAME}"
   mkdir -p "${dir}/home" "${dir}/stub" "${dir}/real"
-  HOME="${dir}/home" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers >/dev/null 2>&1
+  HOME="${dir}/home" bash "${ROOT_DIR}/install.sh" --home-dir "${dir}/home" --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>&1
   local wrapper="${dir}/home/.local/bin/mise"
   [[ -x "${wrapper}" ]] || { fail "$FUNCNAME"; return; }
 
@@ -7478,7 +7461,7 @@ case_mise_shims_ahead_of_the_gate_still_audit() {
   # still reach `safe gate npm`.
   local dir="${TEST_ROOT}/${FUNCNAME}"
   mkdir -p "${dir}/home" "${dir}/shims" "${dir}/stub" "${dir}/real"
-  HOME="${dir}/home" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers >/dev/null 2>&1
+  HOME="${dir}/home" bash "${ROOT_DIR}/install.sh" --home-dir "${dir}/home" --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>&1
   # Without the wrapper the shim below is a dangling symlink, PATH resolution
   # walks past it, and the command reaches the real npm instead of proving
   # anything. Fail on the setup rather than on a confusing assertion.
@@ -7529,7 +7512,7 @@ case_install_normalizes_mise_shims() {
   printf '#!/usr/bin/env bash\n# somebody else\n' > "${shims}/keepme"
   chmod +x "${shims}/keepme"
 
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers \
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers \
     >"${dir}/out" 2>"${dir}/err"
   local install_status=$?
   if [[ "${install_status}" -ne 0 ]]; then
@@ -7548,7 +7531,7 @@ case_install_normalizes_mise_shims() {
   grep -Fq '1 non-symlink left alone' "${dir}/err" || { fail "$FUNCNAME"; return; }
 
   # Second install: the shims are already bound, so nothing is rewritten.
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers \
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers \
     >"${dir}/out2" 2>"${dir}/err2"
   grep -Fq '0 re-pointed at the gate wrapper, 2 already bound' "${dir}/err2" || { fail "$FUNCNAME"; return; }
 
@@ -7560,7 +7543,7 @@ case_install_normalizes_mise_shims() {
   printf '#!/usr/bin/env bash\n# not ours\n' > "${foreign}/.local/bin/mise"
   chmod +x "${foreign}/.local/bin/mise"
   ln -s "${dir}/real/mise" "${foreign_shims}/npm"
-  HOME="${foreign}" SAFE_ZSHRC="${dir}/zshrc2" bash "${ROOT_DIR}/install.sh" --wrappers \
+  HOME="${foreign}" bash "${ROOT_DIR}/install.sh" --home-dir "${foreign}" --zshrc "${dir}/zshrc2" --wrappers \
     >"${dir}/out3" 2>"${dir}/err3"
   [[ "${foreign_shims}/npm" -ef "${dir}/real/mise" ]] || { fail "$FUNCNAME"; return; }
   grep -Fq 'is not a safe gate wrapper' "${dir}/err3" || { fail "$FUNCNAME"; return; }
@@ -7582,11 +7565,11 @@ case_uninstall_restores_mise_shims() {
   printf '#!/usr/bin/env bash\n# somebody else\n' > "${shims}/keepme"
   chmod +x "${shims}/keepme"
 
-  HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" bash "${ROOT_DIR}/install.sh" --wrappers >/dev/null 2>&1
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>&1
   [[ "${shims}/npm" -ef "${home}/.local/bin/mise" ]] || { fail "$FUNCNAME"; return; }
 
-  PATH="${dir}/real:${PATH}" HOME="${home}" SAFE_ZSHRC="${dir}/zshrc" \
-    bash "${ROOT_DIR}/uninstall.sh" >"${dir}/out" 2>"${dir}/err"
+  PATH="${dir}/real:${PATH}" HOME="${home}" \
+    bash "${ROOT_DIR}/uninstall.sh" --home-dir "${home}" --zshrc "${dir}/zshrc" >"${dir}/out" 2>"${dir}/err"
   local uninstall_status=$?
   if [[ "${uninstall_status}" -ne 0 ]]; then
     printf 'uninstall exited %s\n' "${uninstall_status}" >&2
@@ -7612,10 +7595,10 @@ case_uninstall_restores_mise_shims() {
     cmd_path="$(command -v "${cmd}")" || { fail "$FUNCNAME"; return; }
     ln -sf "${cmd_path}" "${sysbin}/${cmd}"
   done
-  HOME="${bare}" SAFE_ZSHRC="${dir}/zshrc2" bash "${ROOT_DIR}/install.sh" --wrappers >/dev/null 2>&1
+  HOME="${bare}" bash "${ROOT_DIR}/install.sh" --home-dir "${bare}" --zshrc "${dir}/zshrc2" --wrappers >/dev/null 2>&1
   ln -sfn "${bare}/.local/bin/mise" "${bare_shims}/npm"
-  PATH="${sysbin}" HOME="${bare}" SAFE_ZSHRC="${dir}/zshrc2" \
-    bash "${ROOT_DIR}/uninstall.sh" >"${dir}/out2" 2>"${dir}/err2"
+  PATH="${sysbin}" HOME="${bare}" \
+    bash "${ROOT_DIR}/uninstall.sh" --home-dir "${bare}" --zshrc "${dir}/zshrc2" >"${dir}/out2" 2>"${dir}/err2"
   [[ -L "${bare_shims}/npm" ]] || { fail "$FUNCNAME"; return; }
   grep -Fq "run 'mise reshim' to rebuild them" "${dir}/err2" || {
     printf 'stderr: %s\n' "$(cat "${dir}/err2")" >&2
@@ -7650,7 +7633,10 @@ exit 0
 EOF
   chmod +x "${HOME_DIR}/.local/bin/safe-run"
 
-  SAFE_TEST_UNINSTALL_LOG="${LOG_FILE}" HOME="${HOME_DIR}" bash "${ROOT_DIR}/uninstall.sh" >"${OUT_FILE}" 2>"${ERR_FILE}"
+  # a dispatcher with no record is an installation of an earlier release: the uninstaller of a copy this case owns, whose passwd-home lookup answers this case's home (the real one would ask
+  # for the operator's terminal: the home here is not the passwd home's defaults)
+  safe_test_installer_copy "${ROOT_DIR}" "${CASE_DIR}/installer-copy" "${HOME_DIR}" || { fail "$FUNCNAME: installer copy"; return; }
+  SAFE_TEST_UNINSTALL_LOG="${LOG_FILE}" HOME="${HOME_DIR}" bash "${CASE_DIR}/installer-copy/uninstall.sh" --home-dir "${HOME_DIR}" >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains 'unlink' "$FUNCNAME" || return
@@ -7719,7 +7705,7 @@ EOF
   grep -Fxq 'WRAPPER_ARGV0=npm' "${CASE_DIR}/delegate.log" || { fail "$FUNCNAME"; return; }
   grep -Fxq $'SAFE\tgate\tnpm\t--\tupdate\ttar' "${CASE_DIR}/delegate.log" || { fail "$FUNCNAME"; return; }
   [[ ! -s "${ERR_FILE}" ]] || { fail "$FUNCNAME"; return; }
-  grep -Fq 'GATE_DELEGATION' "${CASE_DIR}/run-data/audit.log" || { fail "$FUNCNAME"; return; }
+  grep -Fq 'GATE_DELEGATION' "$(safe_test_root "${CASE_DIR}/runner-layout" data)/run/audit.log" || { fail "$FUNCNAME"; return; }
 
   # An executable without an exact marker must not run.
   rm -f "${gate_bin}/npm" "${CASE_DIR}/delegate.log"
@@ -7732,7 +7718,7 @@ EOF
   assert_status 100 "$FUNCNAME" || return
   grep -Fq 'npm is not gate-bound on PATH' "${ERR_FILE}" || { fail "$FUNCNAME"; return; }
   [[ ! -e "${CASE_DIR}/delegate.log.canary" ]] || { fail "$FUNCNAME"; return; }
-  grep -Fq 'GATE_TARGET_NOT_BOUND' "${CASE_DIR}/run-data/audit.log" || { fail "$FUNCNAME"; return; }
+  grep -Fq 'GATE_TARGET_NOT_BOUND' "$(safe_test_root "${CASE_DIR}/runner-layout" data)/run/audit.log" || { fail "$FUNCNAME"; return; }
 
   # A versioned package spec remains on the package lane, not the PATH wrapper.
   rm -f "${gate_bin}/npm" "${CASE_DIR}/delegate.log"
@@ -7749,7 +7735,7 @@ EOF
     grep -Fq 'command paths are unsupported' "${ERR_FILE}" || { fail "$FUNCNAME"; return; }
     [[ "$(grep -c . "${ERR_FILE}")" == "1" ]] || { fail "$FUNCNAME"; return; }
   done
-  grep -Fq 'UNSUPPORTED_COMMAND_PATH' "${CASE_DIR}/run-data/audit.log" || { fail "$FUNCNAME"; return; }
+  grep -Fq 'UNSUPPORTED_COMMAND_PATH' "$(safe_test_root "${CASE_DIR}/runner-layout" data)/run/audit.log" || { fail "$FUNCNAME"; return; }
 
   # ...while a scoped npm spec's slash keeps the package lane (non-TTY
   # unknown → 102, and never the command-path refusal).
@@ -7789,7 +7775,7 @@ EOF
   SAFE_RUN_DELEGATE_RC=0 run_safe_runner "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" npm update tar
   assert_status 100 "$FUNCNAME" || return
   grep -Fq 'resolves to safe run itself' "${ERR_FILE}" || { fail "$FUNCNAME"; return; }
-  grep -Fq 'GATE_TARGET_SELF' "${CASE_DIR}/run-data/audit.log" || { fail "$FUNCNAME"; return; }
+  grep -Fq 'GATE_TARGET_SELF' "$(safe_test_root "${CASE_DIR}/runner-layout" data)/run/audit.log" || { fail "$FUNCNAME"; return; }
 
   # Delegation intercepts --proxy before its normal ignored-proxy warning, so
   # an explicit sandbox flag produces only the prescribed advisory line.
@@ -8735,7 +8721,7 @@ case_project_lane_scripts_report_prints_only_tokens_of_its_grammar() {
     printf '%b' "$1" > "${CASE_DIR}/doc.raw"
     printf '#!/bin/sh\ncat "%s"\n' "${CASE_DIR}/doc.raw" > "${sdir}/safe-core"
     chmod +x "${sdir}/safe-core"
-    env GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" SDIR="${sdir}" SCRATCH="${CASE_DIR}" PATH=/usr/bin:/bin bash -c 'source "${GATE_LIB}"; safe_core="${SDIR}/safe-core"; project_dir=/p; proj=/q; scratch="${SCRATCH}"; safe_gate_project_lane_scripts_report ci tree /dev/null "" 0' 2>&1
+    env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" SDIR="${sdir}" SCRATCH="${CASE_DIR}" PATH=/usr/bin:/bin bash -c 'source "${GATE_LIB}"; safe_core="${SDIR}/safe-core"; project_dir=/p; proj=/q; scratch="${SCRATCH}"; safe_gate_project_lane_scripts_report ci tree /dev/null "" 0' 2>&1
   }
   render() { render_raw "$(jq -c . <<<"$1" | sed 's/%/%%/g; s/\\/\\\\/g')\n"; } # <document>
   got="$(render "${base}")"
@@ -8905,13 +8891,13 @@ case_project_lane_scripts_the_copy_of_the_previous_record_is_bounded_in_time() {
   printf '{"lockfileVersion":3,"packages":{}}\\n' > "${pdir}/node_modules/.package-lock.json"
   printf '#!/bin/sh\nsleep 40\n' > "${stubs}/head"; chmod +x "${stubs}/head"
   began=${SECONDS}
-  got="$(env GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" PD="${pdir}" SC="${scratch}" PATH="${stubs}:/usr/bin:/bin" bash -c 'source "${GATE_LIB}"; project_dir="${PD}"; scratch="${SC}"; verb=update; safe_gate_project_lane_previous_tree')"
+  got="$(env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" PD="${pdir}" SC="${scratch}" PATH="${stubs}:/usr/bin:/bin" bash -c 'source "${GATE_LIB}"; project_dir="${PD}"; scratch="${SC}"; verb=update; safe_gate_project_lane_previous_tree')"
   (( SECONDS - began < 25 )) || { fail "$FUNCNAME: the copy took $((SECONDS - began)) s"; return; }
   [[ "${got}" == unreadable ]] || { fail "$FUNCNAME: a read that did not end gave [${got}]"; return; }
   # the control: with a head that works, the record is kept; for ci there is none
-  got="$(env GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" PD="${pdir}" SC="${scratch}" PATH=/usr/bin:/bin bash -c 'source "${GATE_LIB}"; project_dir="${PD}"; scratch="${SC}"; verb=update; safe_gate_project_lane_previous_tree')"
+  got="$(env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" PD="${pdir}" SC="${scratch}" PATH=/usr/bin:/bin bash -c 'source "${GATE_LIB}"; project_dir="${PD}"; scratch="${SC}"; verb=update; safe_gate_project_lane_previous_tree')"
   [[ "${got}" == "${scratch}/previous-tree-lock.json" && -s "${got}" ]] || { fail "$FUNCNAME: the control kept [${got}]"; return; }
-  got="$(env GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" PD="${pdir}" SC="${scratch}" PATH=/usr/bin:/bin bash -c 'source "${GATE_LIB}"; project_dir="${PD}"; scratch="${SC}"; verb=ci; safe_gate_project_lane_previous_tree')"
+  got="$(env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" PD="${pdir}" SC="${scratch}" PATH=/usr/bin:/bin bash -c 'source "${GATE_LIB}"; project_dir="${PD}"; scratch="${SC}"; verb=ci; safe_gate_project_lane_previous_tree')"
   [[ -z "${got}" ]] || { fail "$FUNCNAME: ci kept [${got}]"; return; }
   pass "$FUNCNAME"
 }
@@ -8992,7 +8978,7 @@ with open(sys.argv[1], "wb") as f:
     f.write(body + b" " * (64 * 1024 * 1024 - len(body)) + b"x")
 PY
   printf '{"lockfileVersion":3,"packages":{"":{"name":"p","version":"1.0.0"},"node_modules/a":{"version":"1.0.0","resolved":"https://registry.npmjs.org/a/-/a-1.0.0.tgz","integrity":"sha512-AAAA","hasInstallScript":true}}}\n' > "${CASE_DIR}/lock.json"
-  kept="$(env GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" PD="${pdir}" SC="${scratch}" PATH=/usr/bin:/bin bash -c 'source "${GATE_LIB}"; project_dir="${PD}"; scratch="${SC}"; verb=update; safe_gate_project_lane_previous_tree')"
+  kept="$(env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" PD="${pdir}" SC="${scratch}" PATH=/usr/bin:/bin bash -c 'source "${GATE_LIB}"; project_dir="${PD}"; scratch="${SC}"; verb=update; safe_gate_project_lane_previous_tree')"
   [[ "${kept}" == "${scratch}/previous-tree-lock.json" ]] || { fail "$FUNCNAME: the copy was [${kept}]"; return; }
   doc="$("${SAFE_CORE_TEST_BIN}" project-scripts --lock "${CASE_DIR}/lock.json" --previous "${kept}")" || { fail "$FUNCNAME: the reader failed"; return; }
   [[ "$(jq -r .previous <<<"${doc}")" == unreadable && "$(jq -r .total <<<"${doc}")" == 1 ]] || { printf '%s\n' "${doc}" >&2; fail "$FUNCNAME: an oversized record was read as a good one"; return; }
@@ -9055,7 +9041,7 @@ lane_instrument() {
   [[ -L "${lib}" ]] || { fail "lane_instrument: the case's library is not the link it was"; return 1; }
   # The copy is a directory of its own whatever ROOT_DIR/lib is (a link, in a scratch tree of links, would be copied as a link and the
   # instrumentation below would be written into the repository): the contents are copied, links dereferenced, then the copy is asserted.
-  rm -f -- "${lib}" && mkdir -- "${lib}" && cp -aL -- "${ROOT_DIR}/lib/." "${lib}" || return 1
+  rm -f -- "${lib}" && mkdir -- "${lib}" && cp -aL -- "${ROOT_DIR}/lib/." "${lib}" || { fail "lane_instrument: the library could not be copied (a case that cannot instrument must fail, never end silently)"; return 1; }
   [[ -d "${lib}" && ! -L "${lib}" && -f "${lib}/gate-lib.sh" && ! -L "${lib}/gate-lib.sh" ]] || { fail "lane_instrument: the case's library is not a directory of its own"; return 1; }
   [[ "$(stat -c %i -- "${lib}/gate-lib.sh")" != "$(stat -c %i -- "${ROOT_DIR}/lib/gate-lib.sh")" ]] || { fail "lane_instrument: the case's library is the repository's file"; return 1; }
   [[ "$(grep -c '^  SAFE_GATE_LANE_SCRATCH="${scratch}"$' "${lib}/gate-lib.sh")" == 1 ]] || { fail "lane_instrument: the anchor is not there once"; return 1; }
@@ -9923,17 +9909,17 @@ case_project_lane_scan_report_without_a_scanner_and_with_a_hostile_summary_says_
   printf '{"name":"p"}\n' > "${CASE_DIR}/project/package-lock.json"
   printf '{"target":"sha256:%s","baseline":"none"}\n' "$(sha256sum "${CASE_DIR}/project/package-lock.json" | cut -d' ' -f1)" > "${CASE_DIR}/scratch/judged.json"
   printf '#!/bin/sh\nprintf "{}\\n"\n' > "${sdir}/safe-core"; chmod +x "${sdir}/safe-core"
-  got="$(env GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" SDIR="${sdir}" D="${CASE_DIR}" PATH=/usr/bin:/bin bash -c 'source "${GATE_LIB}"; SAFE_DIR="${SDIR}"; SAFE_GATE_LANE_SCRATCH="${D}/scratch"; SAFE_GATE_LANE_CORE="${SDIR}/safe-core"; SAFE_GATE_LANE_FACT_PROJECT="${D}/project"; safe_gate_project_lane_scan_report; echo "status=$?"' 2>&1)"
+  got="$(env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" SDIR="${sdir}" D="${CASE_DIR}" PATH=/usr/bin:/bin bash -c 'source "${GATE_LIB}"; SAFE_DIR="${SDIR}"; SAFE_GATE_LANE_SCRATCH="${D}/scratch"; SAFE_GATE_LANE_CORE="${SDIR}/safe-core"; SAFE_GATE_LANE_FACT_PROJECT="${D}/project"; safe_gate_project_lane_scan_report; echo "status=$?"' 2>&1)"
   [[ "${got}" == *"${SCAN_LINE} did not complete (the scanner beside safe is not installed); the project's other ecosystems were not reported"* && "${got}" == *status=0 ]] || { printf '%s\n' "${got}" >&2; fail "$FUNCNAME: no scanner"; return; }
   # a summary whose names are outside the grammar: the render FAILS (its status is checked), and the scan prints the one fallback line
   got="$(printf '%s' '{"status":"completed","reason":"","summary":{"critical_total":1,"critical":{"npm\u001b":1},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}' \
-    | env GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" PATH=/usr/bin:/bin bash -c 'source "${GATE_LIB}"; safe_gate_project_lane_scan_lines; echo "render=$?"' 2>&1)"
+    | env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" PATH=/usr/bin:/bin bash -c 'source "${GATE_LIB}"; safe_gate_project_lane_scan_lines; echo "render=$?"' 2>&1)"
   [[ "${got}" == *'scan-report'* && "${got}" != *'render=0'* ]] || { printf '%s\n' "${got}" >&2; fail "$FUNCNAME: the render did not fail"; return; }
   # through the scan itself: a core that hands back such a summary gets the fallback line, and nothing else of the summary
   printf '#!/bin/sh\ncase "$1" in project-scan-summary) printf %%s\\\\n %s;; esac\n' "'{\"schema_version\":1,\"critical_total\":1,\"critical\":{\"npm\\u001b\":1},\"unattributed\":0,\"coverage_gaps\":[],\"coverage_other\":0,\"coverage_unreadable\":false}'" > "${sdir}/safe-core"
   chmod +x "${sdir}/safe-core"
   printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = --result-out ] && printf "{}" > "$2"; shift; done\nexit 0\n' > "${sdir}/safe-audit"; chmod +x "${sdir}/safe-audit"
-  got="$(env GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" SDIR="${sdir}" D="${CASE_DIR}" bash -c 'source "${GATE_LIB}"; SAFE_DIR="${SDIR}"; SAFE_GATE_LANE_SCRATCH="${D}/scratch"; SAFE_GATE_LANE_CORE="${SDIR}/safe-core"; SAFE_GATE_LANE_FACT_PROJECT="${D}/project"; safe_gate_project_lane_scan_report; echo "status=$?"' 2>&1)"
+  got="$(env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" SDIR="${sdir}" D="${CASE_DIR}" bash -c 'source "${GATE_LIB}"; SAFE_DIR="${SDIR}"; SAFE_GATE_LANE_SCRATCH="${D}/scratch"; SAFE_GATE_LANE_CORE="${SDIR}/safe-core"; SAFE_GATE_LANE_FACT_PROJECT="${D}/project"; safe_gate_project_lane_scan_report; echo "status=$?"' 2>&1)"
   [[ "${got}" == "${SCAN_LINE} its summary could not be read; the project's other ecosystems were not reported"$'\n'"status=0" ]] || { printf '%s\n' "${got}" >&2; fail "$FUNCNAME: the fallback line"; return; }
   pass "$FUNCNAME"
 }
@@ -10529,6 +10515,8 @@ lane_oneshot_case() {
   local saved_work="${WORK_DIR}" saved_home_install="${SAFE_INSTALL_HOME:-}"
   WORK_DIR="${twin}/work"
   SAFE_INSTALL_HOME="${twin}/home"
+  # the roots are the record's, not the HOME of the command: the second fixture has a record of its own (its home), put back below
+  local saved_home_dir="${HOME_DIR}"; HOME_DIR="${twin}/home"; layout_roots "${BIN_DIR}"; layout_roots "${CASE_DIR}/real"
   : > "${LOG_FILE}"
   lane_run "${script}"
   off_status="${STATUS}"
@@ -10538,7 +10526,7 @@ lane_oneshot_case() {
   cmp -s -- "${OUT_FILE}" "${CASE_DIR}/oneshot-on.out" || { fail "${label}: standard output differs byte for byte"; return 1; }
   cmp -s -- "${CASE_DIR}/oneshot-off.err" "${CASE_DIR}/oneshot-on.err" || { diff "${CASE_DIR}/oneshot-on.err" "${CASE_DIR}/oneshot-off.err" >&2; fail "${label}: standard error differs byte for byte (but for the one line)"; return 1; }
   off_events="$(lane_delegation_of_log "${LOG_FILE}" "${twin}/work" "<W>" | sed "s#${twin}/home#<H>#g")"
-  WORK_DIR="${saved_work}"
+  WORK_DIR="${saved_work}"; HOME_DIR="${saved_home_dir}"; layout_roots "${BIN_DIR}"; layout_roots "${CASE_DIR}/real"
   if [[ -n "${saved_home_install}" ]]; then SAFE_INSTALL_HOME="${saved_home_install}"; else unset SAFE_INSTALL_HOME; fi
   for kv in "$@"; do unset "${kv%%=*}"; done
   local fragment_re line_re
@@ -11784,14 +11772,7 @@ case_project_lane_environment_destinations_are_compared_after_npms_trimming() {
         [[ "$(grep -c '^REAL' "${LOG_FILE}")" == "0" ]] || { fail "$FUNCNAME: ${label}: npm ran before the refusal"; return; } ;;
     esac
   done
-  # a relative SAFE_DATA_DIR is made absolute from the caller's directory: here, the project
-  lane_prepare "lane-relative-data" kept@1.0.0
-  local before
-  before="$(lane_listing)"
-  SAFE_DATA_DIR_FOR_CASE="relative-data" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0 --dry-run'
-  assert_status 100 "$FUNCNAME" || return
-  assert_err_contains_fragment 'overlaps the project' "$FUNCNAME" || return
-  [[ "$(lane_listing)" == "${before}" ]] || { fail "$FUNCNAME: a relative data directory wrote into the project"; return; }
+  # (a relative data directory cannot be named any more: the record refuses a relative path, tests/contract/roots_record.sh)
   pass "$FUNCNAME"
 }
 
@@ -13088,7 +13069,7 @@ case_project_lane_routing_a_probe_that_fails_to_load_is_a_refusal_never_missing_
   printf '{"name":"npm","version":"11.20.0"}\n' > "${npm_dir}/package.json"
   printf 'exports.valid = (v) => v; exports.gte = () => true\n' > "${npm_dir}/node_modules/semver/index.js"
   printf 'throw new Error("cannot load")\n' > "${npm_dir}/node_modules/@npmcli/config/lib/definitions.js"
-  ( source "${ROOT_DIR}/lib/gate-lib.sh"; safe_gate_lane_write_probe_script "${script}" ) || { fail "$FUNCNAME: cannot write the probe"; return; }
+  ( source "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh"; safe_gate_lane_write_probe_script "${script}" ) || { fail "$FUNCNAME: cannot write the probe"; return; }
   out="$(printf '{"floor":"11.12.1","options":["allow-git"]}' | "${real_node}" "${script}" "${npm_dir}" capability 2>/dev/null)"
   local rc=$?
   [[ "${rc}" == 3 && -z "${out}" ]] || { fail "$FUNCNAME: a definitions module that throws answered (rc ${rc}: ${out})"; return; }
@@ -13171,7 +13152,7 @@ case_project_lane_routing_capability_metadata_that_is_malformed_is_a_failed_prob
   local npm_dir="${CASE_DIR}/fake-npm" script="${CASE_DIR}/lane-probe.cjs" out rc
   mkdir -p "${npm_dir}/node_modules/@npmcli/config/lib" "${npm_dir}/node_modules/semver"
   printf 'exports.valid = (v) => /^[0-9]+\.[0-9]+\.[0-9]+$/.test(v) ? v : null; exports.gte = () => true\n' > "${npm_dir}/node_modules/semver/index.js"
-  ( source "${ROOT_DIR}/lib/gate-lib.sh"; safe_gate_lane_write_probe_script "${script}" ) || { fail "$FUNCNAME: probe"; return; }
+  ( source "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh"; safe_gate_lane_write_probe_script "${script}" ) || { fail "$FUNCNAME: probe"; return; }
   printf 'exports.definitions = { git: {} }\n' > "${npm_dir}/node_modules/@npmcli/config/lib/definitions.js"
   printf '{"name":"npm","version":"banana"}\n' > "${npm_dir}/package.json"
   out="$(printf '{"floor":"11.12.1","options":["allow-git"]}' | "${REAL_NODE_BIN}" "${script}" "${npm_dir}" capability 2>/dev/null)"; rc=$?
@@ -14106,7 +14087,7 @@ case_project_lane_routing_a_token_npm_does_not_resolve_is_left_to_npm() {
     local npm_dir script="${CASE_DIR}/lane-probe.cjs" out
     npm_dir="$(cd -- "$(dirname -- "${REAL_NODE_BIN}")/../lib/node_modules/npm" 2>/dev/null && pwd -P)" || npm_dir=""
     if [[ -f "${npm_dir}/lib/utils/cmd-list.js" ]]; then
-      ( source "${ROOT_DIR}/lib/gate-lib.sh"; safe_gate_lane_write_probe_script "${script}" ) || { fail "$FUNCNAME: probe script"; return; }
+      ( source "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh"; safe_gate_lane_write_probe_script "${script}" ) || { fail "$FUNCNAME: probe script"; return; }
       for token in clean install-c ic ddp dedupe; do
         out="$(printf '{"token":"%s"}' "${token}" | "${REAL_NODE_BIN}" "${script}" "${npm_dir}" deref 2>/dev/null)"
         case "${token}" in
@@ -14384,7 +14365,7 @@ case_project_lane_ci_error_survives_the_callers_presentation_settings() {
   assert_err_contains_fragment 'npm printed nothing' "$FUNCNAME: empty" || return
   assert_err_not_contains_fragment "diagnostic is above" "$FUNCNAME: empty" || return
   # the capability list the selected npm must define carries the three options
-  [[ "$(source "${ROOT_DIR}/lib/gate-lib.sh"; type safe_gate_lane_capability | grep -c 'heading color loglevel')" == 1 ]] || { fail "$FUNCNAME: heading, color and loglevel are not in the capability list"; return; }
+  [[ "$(source "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh"; type safe_gate_lane_capability | grep -c 'heading color loglevel')" == 1 ]] || { fail "$FUNCNAME: heading, color and loglevel are not in the capability list"; return; }
   pass "$FUNCNAME"
 }
 
@@ -14621,7 +14602,7 @@ while IFS= read -r line; do
   printf '%s => rc=%s | %s\n' "${line}" "$?" "$(tr '\n' ';' < "${REC}")"
 done
 RUNNER
-  bash "${runner}" "${ROOT_DIR}/lib/gate-lib.sh" "${project}" "${CASE_DIR}/everyday-home-b" < "${lines}" > "${new_out}" 2>&1
+  bash "${runner}" "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" "${project}" "${CASE_DIR}/everyday-home-b" < "${lines}" > "${new_out}" 2>&1
   count="$(wc -l < "${lines}")"
   (( count >= 30 )) || { fail "$FUNCNAME: only ${count} lines"; return; }
   [[ "$(wc -l < "${new_out}")" == "${count}" ]] || { fail "$FUNCNAME: the gate did not read every line ($(head -n 3 "${new_out}"))"; return; }
@@ -14634,7 +14615,7 @@ RUNNER
   # for npm (nopt expands -gD to --global --save-dev), and so for the gate (it used to take it for a project install,
   # with the project scan).
   printf 'install -gD okpkg\n' > "${CASE_DIR}/everyday-cluster.lines"
-  bash "${runner}" "${ROOT_DIR}/lib/gate-lib.sh" "${project}" "${CASE_DIR}/everyday-home-b" < "${CASE_DIR}/everyday-cluster.lines" > "${new_out}" 2>&1
+  bash "${runner}" "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" "${project}" "${CASE_DIR}/everyday-home-b" < "${CASE_DIR}/everyday-cluster.lines" > "${new_out}" 2>&1
   grep -q 'rc=0 | AUDIT okpkg;DELEGATE npm install -gD okpkg;' "${new_out}" \
     || { cat "${new_out}" >&2; fail "$FUNCNAME: -gD is not read as a global install"; return; }
   # optional: against another gate library (SAFE_TEST_BASE_REF names a git ref), the same lines read the same
@@ -16083,7 +16064,7 @@ case_project_lane_acceptances_come_from_the_lanes_store_root_and_a_failed_reader
   printf '{"packages":{},"approvals":{"npm:vuln":[{"version":"1.0.0","source":"implicit-default"}]}}\n' > "${CASE_DIR}/other-root/install-known.json"
   SAFE_RUN_CONFIG_DIR="${CASE_DIR}/other-root" SAFE_AUDIT_EVIDENCE_HITS="${hits}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 vuln@1.0.0)" lane_run 'npm install vuln@1.0.0'
   assert_status 104 "$FUNCNAME: an approval in a root the caller names" || return
-  grep -q $'^LANE_DOOR\tlane-acceptances\tSAFE_RUN_CONFIG_DIR='"${HOME_DIR}/.config/safe/run"$'\tSAFE_RUN_TRUST_OVERRIDE=0' "${LOG_FILE}" || { fail "$FUNCNAME: the reader did not run on the lane's store root: $(grep LANE_DOOR "${LOG_FILE}")"; return; }
+  grep -q $'^LANE_DOOR\tlane-acceptances\t' "${LOG_FILE}" || { fail "$FUNCNAME: the reader (the auditor's own door) did not run"; return; }
   lane_prepare "lane-accept-reader-fails" kept@1.0.0
   lane_seed approval vuln 1.0.0
   SAFE_AUDIT_LANE_DOOR_STATUS=3 SAFE_AUDIT_EVIDENCE_HITS="${hits}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 vuln@1.0.0)" lane_run 'npm install vuln@1.0.0'
@@ -16204,7 +16185,7 @@ case_project_lane_a_later_block_revokes_the_receipt() {
   jq -e '.approvals["npm:clean"] | length == 1' "$(lane_store)/install-known.json" >/dev/null || { fail "$FUNCNAME: the operator's approval was touched"; return; }
   # the export no longer carries it
   local export_doc
-  export_doc="$(HOME="${HOME_DIR}" SAFE_RUN_CONFIG_DIR="$(lane_store)" "${ROOT_DIR}/bin/safe-run" host-allow export --json 2>/dev/null)" || export_doc=""
+  export_doc="$(lane_host_allow_export)" || export_doc=""
   [[ "$(jq -c '.install_allowances' <<<"${export_doc}")" == '[]' ]] || { fail "$FUNCNAME: the export still carries it: $(jq -c '.install_allowances' <<<"${export_doc}")"; return; }
   # nothing to revoke, nothing asked: an identity without a receipt is not audited
   lane_prepare "lane-record-revoke-none" kept@1.0.0
@@ -16229,7 +16210,7 @@ case_project_lane_the_audit_records_a_tolerated_root_and_a_followed_root_is_neve
   [[ "$(lane_known fresh | jq -r .verdict)" == WARN_TOLERATED ]] || { fail "$FUNCNAME: fresh: $(lane_known fresh)"; return; }
   [[ -z "$(lane_known folw)" ]] && ! grep -q $'^REAL_GATE_AUDIT\tfolw@' "${LOG_FILE}" || { fail "$FUNCNAME: a root a followed authority cleared was audited for a record: $(lane_known folw)"; return; }
   local export_doc
-  export_doc="$(HOME="${HOME_DIR}" SAFE_RUN_CONFIG_DIR="$(lane_store)" "${ROOT_DIR}/bin/safe-run" host-allow export --json 2>/dev/null)" || export_doc=""
+  export_doc="$(lane_host_allow_export)" || export_doc=""
   [[ "$(jq -c '[.install_allowances[] | "\(.name)@\(.version) \(.verdict)"] | sort' <<<"${export_doc}")" == '["clean@2.0.0 WARN_TOLERATED","fresh@2.0.0 WARN_TOLERATED"]' ]] \
     || { fail "$FUNCNAME: the export lists only named roots the audit recorded, never a followed authority or a dependency: $(jq -c '.install_allowances' <<<"${export_doc}")"; return; }
   pass "$FUNCNAME"
@@ -16240,7 +16221,7 @@ case_project_lane_no_command_takes_a_verdict_from_its_caller_and_the_audits_are_
   skip_lockdiff_case "$FUNCNAME" || return
   prepare_case "lane-no-writer"
   local rc=0
-  printf '{"records":[{"name":"x","version":"1.0.0","verdict":"GO","reasons":[]}]}' | HOME="${HOME_DIR}" "${ROOT_DIR}/bin/safe-audit" lane-record >"${CASE_DIR}/out" 2>&1 || rc=$?
+  printf '{"records":[{"name":"x","version":"1.0.0","verdict":"GO","reasons":[]}]}' | HOME="${HOME_DIR}" "${CASE_DIR}/real/safe-audit" lane-record >"${CASE_DIR}/out" 2>&1 || rc=$?
   [[ "${rc}" != 0 ]] && grep -q 'unknown command' "${CASE_DIR}/out" || { fail "$FUNCNAME: the dispatcher accepts lane-record: rc=${rc} $(cat "${CASE_DIR}/out")"; return; }
   [[ ! -e "${HOME_DIR}/.config/safe/run/install-known.json" ]] || { fail "$FUNCNAME: a store appeared"; return; }
   # seventeen named roots: sixteen audits, and the report says so
@@ -16312,7 +16293,7 @@ case_project_lane_the_acceptance_reader_refuses_a_host_it_does_not_support() {
   lane_seed approval clean 2.0.0
   local out
   out="$(printf '{"candidates":[{"name":"clean","version":"2.0.0","host":"mirror.example","blocking_advisories":[]},{"name":"clean","version":"2.0.0","host":"registry.npmjs.org","blocking_advisories":[]}]}' \
-    | HOME="${HOME_DIR}" SAFE_RUN_CONFIG_DIR="$(lane_store)" SAFE_RUN_TRUST_OVERRIDE=0 "${ROOT_DIR}/bin/safe-audit" lane-acceptances 2>/dev/null)" || out=""
+    | HOME="${HOME_DIR}" "${CASE_DIR}/real/safe-audit" lane-acceptances 2>/dev/null)" || out=""
   [[ "$(jq -c '[.acceptances[] | .host]' <<<"${out}")" == '["registry.npmjs.org"]' ]] || { fail "$FUNCNAME: $(jq -c . <<<"${out}")"; return; }
   pass "$FUNCNAME"
 }
@@ -16340,17 +16321,17 @@ JSON
   before="$(jq -cS . "${file}")"
   local request='{"identities":[{"name":"gone","version":"1.0.0","host":"registry.npmjs.org"},{"name":"other-source","version":"1.0.0","host":"registry.npmjs.org"},{"name":"other-version","version":"1.0.0","host":"registry.npmjs.org"},{"name":"mirror-host","version":"1.0.0","host":"mirror.example"},{"name":"absent","version":"1.0.0","host":"registry.npmjs.org"},{"name":"token","version":"9.9.9","host":"registry.npmjs.org"}]}'
   local out
-  out="$(printf '%s' "${request}" | HOME="${HOME_DIR}" SAFE_RUN_CONFIG_DIR="${dir}" SAFE_RUN_TRUST_OVERRIDE=0 "${ROOT_DIR}/bin/safe-audit" lane-revoke 2>/dev/null)" || { fail "$FUNCNAME: the door failed"; return; }
+  out="$(printf '%s' "${request}" | HOME="${HOME_DIR}" SAFE_RUN_CONFIG_DIR="${dir}" "$(safe_test_front "${CASE_DIR}/real")/safe-audit" lane-revoke 2>/dev/null)" || { fail "$FUNCNAME: the door failed"; return; }
   [[ "$(jq -c '.revoked' <<<"${out}")" == '[{"name":"gone","version":"1.0.0"}]' ]] || { fail "$FUNCNAME: revoked: ${out}"; return; }
   after="$(jq -cS . "${file}")"
   # only removed: the result is the first document minus the one receipt, byte for byte (approvals included)
   [[ "${after}" == "$(jq -cS 'del(.packages["npm:gone"])' <<<"${before}")" ]] || { fail "$FUNCNAME: the store changed other than by removal: $(diff <(printf '%s' "${before}") <(printf '%s' "${after}"))"; return; }
   # no receipt for the identity stays promoted or refreshed: a second run changes nothing at all
-  printf '%s' "${request}" | HOME="${HOME_DIR}" SAFE_RUN_CONFIG_DIR="${dir}" SAFE_RUN_TRUST_OVERRIDE=0 "${ROOT_DIR}/bin/safe-audit" lane-revoke >/dev/null 2>&1
+  printf '%s' "${request}" | HOME="${HOME_DIR}" SAFE_RUN_CONFIG_DIR="${dir}" "$(safe_test_front "${CASE_DIR}/real")/safe-audit" lane-revoke >/dev/null 2>&1
   [[ "$(jq -cS . "${file}")" == "${after}" ]] || { fail "$FUNCNAME: a second run changed the store"; return; }
   # no store: none is created
   rm -f "${file}"
-  printf '%s' "${request}" | HOME="${HOME_DIR}" SAFE_RUN_CONFIG_DIR="${dir}" SAFE_RUN_TRUST_OVERRIDE=0 "${ROOT_DIR}/bin/safe-audit" lane-revoke >/dev/null 2>&1
+  printf '%s' "${request}" | HOME="${HOME_DIR}" SAFE_RUN_CONFIG_DIR="${dir}" "$(safe_test_front "${CASE_DIR}/real")/safe-audit" lane-revoke >/dev/null 2>&1
   [[ ! -e "${file}" ]] || { fail "$FUNCNAME: the operation created a store"; return; }
   # and by construction: its body reaches no audit, no network and no writer of receipts or approvals
   local body
@@ -16516,6 +16497,12 @@ case_project_lane_the_report_says_what_the_audit_did_and_a_block_after_publicati
 # These cases drive the lane at an operator's terminal the way the repository's terminal cases do: a pty fed with the operator's
 # answers (LANE_PTY=1, LANE_PTY_ANSWERS), the prompts in OUT_FILE and stderr in ERR_FILE. Every prompt is today's own function.
 
+# the operator's export of the case's stores, by a real safe-run laid out with the case's record (BIN_DIR holds a recording stand-in in these cases)
+lane_host_allow_export() {
+  mkdir -p "${CASE_DIR}/exporter" && install -m 0755 "${ROOT_DIR}/bin/safe-run" "${CASE_DIR}/exporter/safe-run" && ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "${CASE_DIR}/exporter/safe-gate-lib.sh" \
+    && layout_roots "${CASE_DIR}/exporter" && "${CASE_DIR}/exporter/safe-run" host-allow export --json 2>/dev/null
+}
+
 lane_safe_run_stub() { # a recording `safe-run` beside the dispatcher: the host-allow writers' sub-call
   rm -f "${BIN_DIR}/safe-run"
   printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/safe-run.argv"\n' "${CASE_DIR}" > "${BIN_DIR}/safe-run"
@@ -16562,7 +16549,7 @@ case_project_lane_tty_an_accepted_adverse_prompt_is_recorded_and_the_next_run_pa
   # the named roots the operator confirmed are recorded after the publication through today's record path, and exportable
   [[ "$(lane_known risky | jq -r .verdict)" == WARN_TTY_OVERRIDE && "$(lane_known risk2 | jq -r .verdict)" == WARN_TTY_OVERRIDE ]] || { fail "$FUNCNAME: the confirmed roots are not recorded: $(lane_known_all)"; return; }
   local export_doc
-  export_doc="$(HOME="${HOME_DIR}" SAFE_RUN_CONFIG_DIR="$(lane_store)" "${ROOT_DIR}/bin/safe-run" host-allow export --json 2>/dev/null)" || export_doc=""
+  export_doc="$(lane_host_allow_export)" || export_doc=""
   [[ "$(jq -c '[.install_allowances[] | "\(.name) \(.verdict)"] | sort' <<<"${export_doc}")" == '["risk2 WARN_TTY_OVERRIDE","risky WARN_TTY_OVERRIDE"]' ]] || { fail "$FUNCNAME: the export: $(jq -c .install_allowances <<<"${export_doc}")"; return; }
   # the same command again, with no terminal at all, passes and asks nothing
   lane_reset_project
@@ -16815,7 +16802,7 @@ case_project_lane_tty_todays_infra_prompt_is_byte_for_byte_what_it_was() {
   skip_lockdiff_case "$FUNCNAME" || return
   prepare_case "lane-tty-infra-text"
   local out
-  out="$(bash -c 'source "$1"; safe_gate_tty_printf() { local f="$1"; shift; printf "${f}" "$@"; }; safe_gate_confirm_infra pkg@1.0.0 </dev/null' _ "${ROOT_DIR}/lib/gate-lib.sh" 2>&1 || true)"
+  out="$(bash -c 'source "$1"; safe_gate_tty_printf() { local f="$1"; shift; printf "${f}" "$@"; }; safe_gate_confirm_infra pkg@1.0.0 </dev/null' _ "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" 2>&1 || true)"
   [[ "${out}" == "safe: audit infrastructure is unavailable for pkg@1.0.0 — infrastructure breakage, NOT a package finding.
 safe: proceeding installs pkg@1.0.0 WITHOUT the behavioral (Socket) signal; the recommended fix is to restore it (socket login / wait and retry / safe doctor).
 safe: proceed without the behavioral signal? [y/N] "* ]] || { fail "$FUNCNAME: $(printf '%s' "${out}" | head -5)"; return; }
@@ -17903,8 +17890,8 @@ standing_run() {
   printf '%s' "${answers}" > "${file}"
   : > "${OUT_FILE}"
   mkdir -p "${CASE_DIR}/pinbin"
-  ln -sf "${ROOT_DIR}/bin/safe-run" "${CASE_DIR}/pinbin/safe-run"
-  ln -sf "${SAFE_CORE_TEST_BIN}" "${CASE_DIR}/pinbin/safe-core"
+  install -m 0755 "${ROOT_DIR}/bin/safe-run" "${CASE_DIR}/pinbin/safe-run"; layout_roots "${CASE_DIR}/pinbin"; ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "${CASE_DIR}/pinbin/safe-gate-lib.sh"
+  cp -f "${SAFE_CORE_TEST_BIN}" "${CASE_DIR}/pinbin/safe-core"
   (
     cd "${PIN_CWD:-${WORK_DIR}}" || exit 99
     env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE ${LANE_AGENT_MARKER:+CLAUDECODE=1} HOME="${HOME_DIR}" PATH="/usr/bin:/bin" \
@@ -17916,8 +17903,8 @@ standing_run() {
 # The same with NO terminal at all (stdin /dev/null), or with stdin a pipe.
 standing_run_plain() {
   mkdir -p "${CASE_DIR}/pinbin"
-  ln -sf "${ROOT_DIR}/bin/safe-run" "${CASE_DIR}/pinbin/safe-run"
-  ln -sf "${SAFE_CORE_TEST_BIN}" "${CASE_DIR}/pinbin/safe-core"
+  install -m 0755 "${ROOT_DIR}/bin/safe-run" "${CASE_DIR}/pinbin/safe-run"; layout_roots "${CASE_DIR}/pinbin"; ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "${CASE_DIR}/pinbin/safe-gate-lib.sh"
+  cp -f "${SAFE_CORE_TEST_BIN}" "${CASE_DIR}/pinbin/safe-core"
   ( cd "${PIN_CWD:-${WORK_DIR}}" && HOME="${HOME_DIR}" PATH=/usr/bin:/bin bash "${CASE_DIR}/pinbin/safe-run" one-shot-project "$@" </dev/null ) > "${OUT_FILE}" 2>&1
   STATUS=$?
 }
@@ -18094,17 +18081,22 @@ case_project_lane_standing_a_replaced_directory_is_not_honoured() {
 # 7. A direct call of the writer from an agent session, or with no terminal, is refused before the store is touched.
 case_project_lane_standing_the_writer_checks_the_operators_terminal_itself() {
   skip_lockdiff_case "$FUNCNAME" || return
-  local core="${SAFE_CORE_TEST_BIN}" cold="${CASE_DIR}/cold" rc
+  local core cold rc
   lane_prepare "lane-standing-agent" kept@1.0.0
-  mkdir -p "${cold}"
+  core="${CASE_DIR}/coldcore/safe-core"; cold="${CASE_DIR}/cold"
+  mkdir -p "${cold}" "${CASE_DIR}/coldcore"
+  # the core called directly reads the record beside it: a copy whose record names the cold home (written by hand: the writer of the layouts makes the directories it names)
+  cp -f "${SAFE_CORE_TEST_BIN}" "${core}"; ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "${CASE_DIR}/coldcore/safe-gate-lib.sh"   # beside the core: an installed layout
+  printf 'schema=1\nhome=%s\nconfig=%s/.config/safe\ndata=%s/.local/share/safe\nbin=%s\ncompletions=%s/.local/share/zsh/site-functions\ncache=%s/.cache/safe\nzshrc=%s/.zshrc\n' \
+    "${cold}" "${cold}" "${cold}" "${CASE_DIR}/coldcore" "${cold}" "${cold}" "${cold}" > "${CASE_DIR}/coldcore/safe-roots"
   # the shell subcommand with an agent marker on a terminal, and with no terminal
   LANE_AGENT_MARKER=1 standing_run $'y\n' add
   [[ "${STATUS}" == 102 && ! -e "$(lane_store)/one-shot-projects.json" ]] || { fail "$FUNCNAME: an agent session: ${STATUS} $(cat "${OUT_FILE}")"; return; }
   standing_run_plain add
   [[ "${STATUS}" == 102 && ! -e "$(lane_store)/one-shot-projects.json" ]] || { fail "$FUNCNAME: no terminal: ${STATUS}"; return; }
   # the core called DIRECTLY (what the earlier branch let pin a project): no terminal, a pipe, an agent marker on a terminal
-  ( cd "${WORK_DIR}" && HOME="${cold}" "${core}" one-shot-store add </dev/null >/dev/null 2>&1 ); rc=$?
-  [[ "${rc}" == 102 && -z "$(ls -A "${cold}")" ]] || { fail "$FUNCNAME: the core from /dev/null: ${rc}"; return; }
+  ( cd "${WORK_DIR}" && HOME="${cold}" "${core}" one-shot-store add </dev/null >/dev/null 2>"${CASE_DIR}/core.err" ); rc=$?
+  [[ "${rc}" == 102 && -z "$(ls -A "${cold}")" ]] || { fail "$FUNCNAME: the core from /dev/null: ${rc} $(cat "${CASE_DIR}/core.err") $(ls -A "${cold}")"; return; }
   ( cd "${WORK_DIR}" && printf 'y\n' | HOME="${cold}" "${core}" one-shot-store remove >/dev/null 2>&1 ); rc=$?
   [[ "${rc}" == 102 && -z "$(ls -A "${cold}")" ]] || { fail "$FUNCNAME: the core from a pipe: ${rc}"; return; }
   printf 'y\n' > "${CASE_DIR}/ans"
@@ -18122,7 +18114,8 @@ case_project_lane_standing_list_creates_nothing_and_cannot_tell_has_its_own_stat
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-standing-cold" kept@1.0.0
   local cold="${CASE_DIR}/cold-home" before after
-  mkdir -p "${cold}" "${CASE_DIR}/pinbin"; ln -sf "${ROOT_DIR}/bin/safe-run" "${CASE_DIR}/pinbin/safe-run"; ln -sf "${SAFE_CORE_TEST_BIN}" "${CASE_DIR}/pinbin/safe-core"
+  mkdir -p "${cold}" "${CASE_DIR}/pinbin"; install -m 0755 "${ROOT_DIR}/bin/safe-run" "${CASE_DIR}/pinbin/safe-run"; ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "${CASE_DIR}/pinbin/safe-gate-lib.sh"; cp -f "${SAFE_CORE_TEST_BIN}" "${CASE_DIR}/pinbin/safe-core"
+  local saved_home_dir="${HOME_DIR}"; HOME_DIR="${cold}"; layout_roots "${CASE_DIR}/pinbin"; HOME_DIR="${saved_home_dir}"   # the cold home is the record's home
   before="$(find "${cold}" -printf '%p %T@\n' | sort)"
   ( cd "${WORK_DIR}" && HOME="${cold}" PATH=/usr/bin:/bin bash "${CASE_DIR}/pinbin/safe-run" one-shot-project list </dev/null >"${OUT_FILE}" 2>&1 ); STATUS=$?
   [[ "${STATUS}" == 0 ]] || { fail "$FUNCNAME: list on a cold home: ${STATUS}"; return; }
@@ -18192,11 +18185,11 @@ case_project_lane_standing_a_store_that_cannot_be_trusted_pins_nothing() {
   : > "${LOG_FILE}"
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
   [[ "$(standing_root_asked)" == 0 ]] || { fail "$FUNCNAME: a store reached through a link was honoured"; return; }
-  # an environment redirect of the run directory decides nothing either
+  # an environment variable naming another run directory decides nothing either: the record's store (valid again, with its pin) decides, and the named directory is never made
   rm -f "${HOME_DIR}/.config/safe"; mv "${CASE_DIR}/checkout/safe" "${HOME_DIR}/.config/safe"
   : > "${LOG_FILE}"
   SAFE_RUN_CONFIG_DIR="${CASE_DIR}/elsewhere" SAFE_RUN_TRUST_OVERRIDE=1 lane_run 'npm install clean@2.0.0 --one-shot'
-  grep -q 'the operator put this project on the one-shot route' "${ERR_FILE}" && [[ ! -e "${CASE_DIR}/elsewhere" ]] && { fail "$FUNCNAME: an option or a redirected store chose the route"; return; }
+  grep -q 'the operator put this project on the one-shot route' "${ERR_FILE}" && [[ ! -e "${CASE_DIR}/elsewhere" ]] || { fail "$FUNCNAME: a variable named another store (or the record's pin was not honoured): $(tail -n 3 "${ERR_FILE}")"; return; }
   pass "$FUNCNAME"
 }
 
@@ -18304,7 +18297,7 @@ case_project_lane_standing_the_question_goes_through_the_delegate_the_command_wi
   ln -s "${bindir}/mise" "${shimdir}/npm"
   printf '#!/usr/bin/env bash\nprintf "%%s|%%s\\n" "${0##*/}" "$*"\n' > "${realbin}/mise"
   chmod +x "${realbin}/mise"
-  got="$(PATH="${bindir}:${shimdir}:${realbin}:/usr/bin:/bin" GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" \
+  got="$(PATH="${bindir}:${shimdir}:${realbin}:/usr/bin:/bin" GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" \
     bash -c 'source "${GATE_LIB}"; SAFE_GATE_SUBCMD_IDX=1; safe_gate_project_lane_pin_npm_line root /scratch install clean@2.0.0 -- --x; printf "%s" "${SAFE_GATE_PIN_ANSWER}"' 2>&1)"
   # (the stub is a script, whose $0 is its own path: argv[0] itself is the shared resolver's, held by the exec cases)
   [[ "${got}" == 'mise|--cache=/scratch --logs-dir=/scratch/_logs --update-notifier=false root clean@2.0.0 -- --x' ]] || { printf 'got: %s\n' "${got}" >&2; fail "$FUNCNAME: the question did not go through the shim's real mise"; return; }
@@ -18420,7 +18413,7 @@ case_gate_exec_leaves_the_callers_delegate_variables_alone() {
   printf '#!/bin/sh\nenv | grep "^SAFE_GATE_DELEGATE_" | sort\n' > "${delegates}/npm"
   chmod +x "${delegates}/npm"
   out="$(cd "${CASE_DIR}" && env -i HOME="${HOME_DIR}" PATH="${delegates}:/usr/bin:/bin" SAFE_GATE_DELEGATE_REAL=original-path SAFE_GATE_DELEGATE_ARGV0=original-name \
-    bash "${ROOT_DIR}/bin/safe" gate npm -- --version 2>&1)"
+    bash "${BIN_DIR}/safe" gate npm -- --version 2>&1)"
   [[ "${out}" == $'SAFE_GATE_DELEGATE_ARGV0=original-name\nSAFE_GATE_DELEGATE_REAL=original-path' ]] || { printf '%s\n' "${out}" >&2; fail "$FUNCNAME: the delegate did not get the caller's values"; return; }
   pass "$FUNCNAME"
 }
@@ -18443,7 +18436,7 @@ CORE
   local slow
   for slow in SLOW_VERSION SLOW_RESOLVE SLOW_RESOLVE_STUBBORN; do
     began=${SECONDS}
-    out="$(env "${slow%_STUBBORN}=$([[ "${slow}" == *_STUBBORN ]] && echo stubborn || echo 1)" SAFE_VERSION_FOR_STUB=1.0.0-test HOME="${HOME_DIR}" TMPDIR="${CASE_DIR}/tmp" SDIR="${sdir}" GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" PATH="/usr/bin:/bin" bash -c "${route}" 2>&1)"
+    out="$(env "${slow%_STUBBORN}=$([[ "${slow}" == *_STUBBORN ]] && echo stubborn || echo 1)" SAFE_VERSION_FOR_STUB=1.0.0-test HOME="${HOME_DIR}" TMPDIR="${CASE_DIR}/tmp" SDIR="${sdir}" GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" PATH="/usr/bin:/bin" bash -c "${route}" 2>&1)"
     took=$(( SECONDS - began ))
     [[ "${out}" == "rc=1" ]] || { fail "$FUNCNAME: ${slow}: ${out}"; return; }
     (( took < 13 )) || { fail "$FUNCNAME: ${slow}: the route took ${took} s"; return; }
@@ -18460,7 +18453,7 @@ case_project_lane_standing_the_question_drops_a_hyphenated_script_policy_name() 
   mkdir -p "${delegates}"
   printf '#!/bin/sh\nenv | grep -i "ignore.scripts" | sort\n' > "${delegates}/npm"
   chmod +x "${delegates}/npm"
-  got="$(env 'npm_config_ignore-scripts=false' npm_config_ignore_scripts=false PATH="${delegates}:/usr/bin:/bin" HOME="${HOME_DIR}" GATE_LIB="${ROOT_DIR}/lib/gate-lib.sh" \
+  got="$(env 'npm_config_ignore-scripts=false' npm_config_ignore_scripts=false PATH="${delegates}:/usr/bin:/bin" HOME="${HOME_DIR}" GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" \
     bash -c 'source "${GATE_LIB}"; SAFE_GATE_SUBCMD_IDX=1; safe_gate_project_lane_pin_npm_line root /scratch install x; printf "[%s]" "${SAFE_GATE_PIN_ANSWER}"' 2>&1)"
   [[ "${got}" == "[]" ]] || { printf 'got: %s\n' "${got}" >&2; fail "$FUNCNAME: the question kept a script-policy name"; return; }
   # control: the same delegate, asked directly, sees both names (the case would prove nothing otherwise)
@@ -19009,7 +19002,6 @@ main() {
     case_loose_marker_is_not_ownership \
     case_status_probes_every_wrapper \
     case_wrappers_not_on_path_are_unhealthy \
-    case_dash_bin_root_never_reports_healthy \
     case_doctor_podman_probe_skips_exec_under_no_new_privs \
     case_doctor_podman_probe_states \
     case_doctor_mise_shim_repair_is_actionable \

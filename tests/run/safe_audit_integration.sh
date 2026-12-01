@@ -6,6 +6,7 @@ set -euo pipefail
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation || exit 1
+export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 
 # #87: this suite drives trust writes/grants through a redirected config root
 # for hermeticity; bless it as authoritative so the trust-redirect guard is a
@@ -81,7 +82,7 @@ chmod +x "$mockbin/safe-audit"
 # every fixture below runs that copy.
 LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$mockbin")"
 install -m 0755 "$mockbin/safe-audit" "$LAYOUT/safe-audit"
-SAFE_RUN="$LAYOUT/safe-run"
+SAFE_RUN="$(safe_test_front "$LAYOUT")/safe-run"
 # Shadow any real safe-audit on PATH for every fixture in this file, including
 # the bare `bash -c` cases that do not set PATH themselves.
 export PATH="$mockbin:$PATH"
@@ -820,9 +821,10 @@ pass "unknown-package clean GO continues into the sandbox"
 
 # F: no installed safe-audit -> degrade honestly (warn + continue), no verdict. A safe-run with NO auditor beside it (and the mock one on PATH).
 mkdir -p "$tmp/lonely"; install -m 0755 "$ROOT/bin/safe-run" "$tmp/lonely/safe-run"
+safe_test_write_roots "$tmp/lonely" "$tmp/lonely-roots" || fail "record for the lonely runner"
 set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-pf-missing" SAFE_RUN_DATA_DIR="$tmp/data-pf-missing" \
-SAFE_TEST_RUN="$tmp/lonely/safe-run" \
+SAFE_TEST_RUN="$(safe_test_front "$tmp/lonely")/safe-run" \
 SAFE_AUDIT_PROBE_LOG="$tmp/pf-missing-probe.log" \
 PREFLIGHT_RAN_LOG="$tmp/pf-missing-ran.log" \
   bash -c "$preflight_fixture" safe-run >/dev/null 2>&1
@@ -1052,7 +1054,8 @@ pass "forced BLOCK runs once but is never persisted as sandbox-known (F1)"
 # PATH.
 fake="$tmp/fake-install"; decoy="$tmp/decoy-bin"
 mkdir -p "$fake" "$decoy"
-command cp "$SAFE_RUN" "$fake/safe-run"
+command cp "$LAYOUT/safe-run" "$fake/safe-run"
+safe_test_write_roots "$fake" "$tmp/fake-roots" || fail "record for the fake install"
 cat > "$fake/safe-audit" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SIBLING_LOG"
@@ -1075,7 +1078,7 @@ env \
 SAFE_RUN_CONFIG_DIR="$CFG_F2" SAFE_RUN_DATA_DIR="$tmp/data-f2" SAFE_AUDIT_DATA_DIR="$tmp/adata-f2" \
 SIBLING_LOG="$tmp/f2-sibling.log" DECOY_LOG="$tmp/f2-decoy.log" \
 PATH="$decoy:/usr/bin:/bin" \
-  "$fake/safe-run" host-allow review >/dev/null 2>&1
+  "$(safe_test_front "$fake")/safe-run" host-allow review >/dev/null 2>&1
 set -e
 [[ -s "$tmp/f2-sibling.log" ]] || fail "executed safe-run did not bind to its sibling safe-audit (F2)"
 [[ ! -s "$tmp/f2-decoy.log" ]] || fail "executed safe-run used a PATH-shadowed decoy safe-audit (F2)"
