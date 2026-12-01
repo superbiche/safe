@@ -269,7 +269,11 @@ else fail "same run, scanners: [$(sort -u "$SC" | tr '\n' ';')]"; fi
 
 # --- 17. the remote audit's ssh runs under the operator's home and takes the agent socket from the caller; no other tool does -----------------------------------------------------------
 # A real ssh (a plain tool of the system directories) runs with a ProxyCommand that is a recorder: it is given ssh's own environment (the host word of the stand-in machine is the option that names it).
-if [[ -x /usr/bin/ssh ]]; then
+if [[ ! -x /usr/bin/ssh ]]; then
+  pass "remote audit ssh: skipped (no /usr/bin/ssh on this machine)"
+elif env -i PATH=/usr/bin:/bin HOME=/tmp /usr/bin/ssh -G probe.example.test 2>&1 | grep -q "Bad owner or permissions"; then
+  pass "remote audit ssh: skipped (ssh refuses the system configuration here: a user namespace shows root-owned files as another owner)"
+else
   SSHSEEN="$W/ssh.seen"; : > "$SSHSEEN"; mkdir -p "$RH/.ssh"; chmod 700 "$RH/.ssh"
   printf '#!/usr/bin/bash\nprintf "HOME=%%s SOCK=%%s\\n" "$HOME" "${SSH_AUTH_SOCK-unset}" >> %q\nexit 1\n' "$SSHSEEN" > "$W/ssh-recorder"; chmod +x "$W/ssh-recorder"
   mkdir -p "$(safe_test_root "$L" config)/audit"
@@ -277,8 +281,6 @@ if [[ -x /usr/bin/ssh ]]; then
   ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$W/caller-home" SSH_AUTH_SOCK="$W/agent-of-the-caller.sock" "$L/safe-audit" machine-audit --deps-only --machine remote1 ) >"$W/out" 2>"$W/err"; RC=$?
   if grep -qx "HOME=$RH SOCK=$W/agent-of-the-caller.sock" "$SSHSEEN"; then pass "remote audit: ssh runs under the operator's home (its configuration was read there) and is handed the caller's SSH_AUTH_SOCK"
   else fail "remote audit ssh: rc=$RC seen=[$(cat "$SSHSEEN" | tr "\n" ";")] $(head -c 1500 "$W/err" | tr "\n" "|")"; fi
-else
-  pass "remote audit ssh: skipped (no /usr/bin/ssh on this machine)"
 fi
 
 # --- 18. doctor --json: the probes of the report run as the tools run (podman under the record's home), and the components record is shown -------------------------------------------------
