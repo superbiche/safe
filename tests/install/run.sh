@@ -1836,9 +1836,9 @@ STUB
     printf 'NoNewPrivs:\t%s\n' "$nnp" > "${HOME_DIR}/status-fixture"
     rm -f "${HOME_DIR}/nnp-queries.log" "${HOME_DIR}/podman-invocations.log"
     doctor_out="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" SAFE_TEST_REAL_GREP="$real_grep" \
-      bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
+      bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --operator-home "${HOME_DIR}")/safe" doctor --json 2>/dev/null)"
     doctor_human="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" SAFE_TEST_REAL_GREP="$real_grep" \
-      bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor 2>/dev/null)"
+      bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --operator-home "${HOME_DIR}")/safe" doctor 2>/dev/null)"
     [[ "$(cat "${HOME_DIR}/nnp-queries.log")" == $'query\nquery' ]] \
       || { printf '%s\n' "$doctor_out" "$doctor_human" >&2; fail "$FUNCNAME (fixture $nnp not consumed)"; return; }
     jq -e '.dependencies.sandbox.podman.present == true' <<<"$doctor_out" >/dev/null \
@@ -4967,9 +4967,11 @@ case_gate_audit_leash_fits_component_budgets() {
   got="$(leash env)"
   [[ "${got}" == "730" ]] || { printf 'default leash %s, expected 730\n' "${got}" >&2; fail "$FUNCNAME"; return; }
 
-  # The explicit operator override wins absolutely.
+  # The operator's override can lengthen the leash and never shorten it (ticket 1682, B3): a shorter value than the computed leash is dropped.
   got="$(leash env SAFE_INSTALL_TIMEOUT_SECONDS=42)"
-  [[ "${got}" == "42" ]] || { printf 'override leash %s, expected 42\n' "${got}" >&2; fail "$FUNCNAME"; return; }
+  [[ "${got}" == "730" ]] || { printf 'shorter override leash %s, expected the computed 730\n' "${got}" >&2; fail "$FUNCNAME"; return; }
+  got="$(leash env SAFE_INSTALL_TIMEOUT_SECONDS=900)"
+  [[ "${got}" == "900" ]] || { printf 'longer override leash %s, expected 900\n' "${got}" >&2; fail "$FUNCNAME"; return; }
 
   # An invalid override is ignored, never handed to timeout(1) where it
   # would fail every audit as exit 125.
