@@ -470,7 +470,7 @@ gone=1; for n in safe-gate-lib.sh safe-scanner.mjs safe-agent-contract.json; do 
 (( kept && gone )) && pass "uninstall: another program's files with the short names are left, safe's own three are removed" || fail "uninstall: kept=$kept gone=$gone"
 
 # an upgrade over an installation of an earlier release: the three files it kept under the configuration root are removed only once the new dispatcher
-# is in place. While the core is being built an earlier dispatcher still serves commands, and it finds its adapter and its contract only there (review
+# is in place. The core is built BEFORE the first installed file is replaced (ticket 1682, B2), so while it is being built an earlier dispatcher still serves commands, and it finds its adapter and its contract only there (review
 # round two measured the window: for as long as the build lasted an aube install was handed no scanner and `safe explain` found no contract).
 INST3="$TEST_ROOT/inst3"; mkdir -p "$INST3/.config/safe" "$INST3/.local/bin" "$TEST_ROOT/gowrap"
 for n in gate-lib.sh scanner.mjs agent-contract.json; do printf 'an earlier release: %s\n' "$n" > "$INST3/.config/safe/$n"; done
@@ -493,9 +493,9 @@ chmod +x "$TEST_ROOT/gowrap/go"
 # the installer of a copy this suite owns, whose passwd-home lookup answers INST3: an earlier dispatcher with no record is there, and the real lookup would ask the operator's terminal
 safe_test_installer_copy "$ROOT" "$TEST_ROOT/installer3" "$INST3" || { fail "upgrade: installer copy"; printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; exit 1; }
 if ( cd "$TEST_ROOT/installer3" && env -i HOME="$INST3" PATH="$TEST_ROOT/gowrap:/usr/bin:/bin" bash install.sh --home-dir "$INST3" --run --audit --wrappers ) >"$TEST_ROOT/install3.log" 2>&1; then
-  want=$'gate-lib.sh present\nscanner.mjs present\nagent-contract.json present\ndispatcher earlier\nrecord present'
+  want=$'gate-lib.sh present\nscanner.mjs present\nagent-contract.json present\ndispatcher earlier\nrecord GONE'
   if [[ "$(cat "$TEST_ROOT/at-build" 2>/dev/null)" == "$want" ]]; then
-    pass "upgrade: while the core is built the earlier dispatcher is still in place, and so are its library, adapter and contract under the configuration root, and the roots record is already there"
+    pass "upgrade: while the core is built nothing of the installation has been replaced: the earlier dispatcher, its library, adapter and contract under the configuration root are all still in place, and the roots record is not written yet (the build is the first thing, the renames come after)"
   else
     fail "upgrade: at the moment the core is built: $(tr '\n' ';' < "$TEST_ROOT/at-build" 2>/dev/null)"
   fi

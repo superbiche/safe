@@ -244,12 +244,12 @@ safe_roots_load() {
 safe_roots_load "$SAFE_DIR"
 # Where the Socket scores are kept, and why (ticket 1682, B2): ONE reader of the configuration key install.socket.cache_dir, the same text in safe and safe-audit (tests/contract/drift.sh holds the
 # copies identical), so the auditor and the report cannot disagree. The value is used only when it is an absolute path after the `~` expansion (the record's home): a relative value would be the
-# caller's current directory, where a file written by hand in a project would decide a verdict, so it is refused and the default under the record's cache root applies. Sets SAFE_SOCKET_CACHE_DIR
-# and SAFE_SOCKET_CACHE_ORIGIN (the origin says which of the three it is).
+# caller's current directory, where a file written by hand in a project would decide a verdict, so it is refused and the default under the record's cache root applies. Sets SAFE_SOCKET_CACHE_PLACE
+# and SAFE_SOCKET_CACHE_WHY (the origin says which of the three it is).
 safe_socket_cache_resolve() {
   local raw dir
   raw="$(jq -r '.install.socket.cache_dir // empty' "$SAFE_ROOT_RUN_CONFIG/config.json" 2>/dev/null || true)"
-  SAFE_SOCKET_CACHE_DIR="$SAFE_ROOT_CACHE/socket"; SAFE_SOCKET_CACHE_ORIGIN="the default, under the cache root"
+  SAFE_SOCKET_CACHE_PLACE="$SAFE_ROOT_CACHE/socket"; SAFE_SOCKET_CACHE_WHY="the default, under the cache root"
   [[ -n "$raw" ]] || return 0
   dir="$raw"
   case "$dir" in
@@ -257,9 +257,9 @@ safe_socket_cache_resolve() {
     "~/"*) dir="$SAFE_ROOT_HOME/${dir#\~/}" ;;
   esac
   if [[ "$dir" == /* && "$dir" != *[[:cntrl:]]* ]]; then
-    SAFE_SOCKET_CACHE_DIR="$dir"; SAFE_SOCKET_CACHE_ORIGIN="the configuration key install.socket.cache_dir"
+    SAFE_SOCKET_CACHE_PLACE="$dir"; SAFE_SOCKET_CACHE_WHY="the configuration key install.socket.cache_dir"
   else
-    SAFE_SOCKET_CACHE_ORIGIN="the default, under the cache root: the configuration key install.socket.cache_dir names a value that is not an absolute path ($(printf '%.60s' "${raw//[[:cntrl:]]/?}")), so it is refused"
+    SAFE_SOCKET_CACHE_WHY="the default, under the cache root: the configuration key install.socket.cache_dir names a value that is not an absolute path ($(printf '%.60s' "${raw//[[:cntrl:]]/?}")), so it is refused"
   fi
 }
 # One root, one store (ticket 1682, B2): the trust stores are the files of the run directory under the record's configuration root. There is no second, canonical store to compare
@@ -824,7 +824,7 @@ safe_roots_json() {
     esac
     [[ -z "$pw" || "$(readlink -m -- "$have" 2>/dev/null)" == "$(readlink -m -- "$want" 2>/dev/null)" ]] || differing+=("$k")
   done
-  safe_socket_cache_resolve; cache_dir="$SAFE_SOCKET_CACHE_DIR"; cache_origin="$SAFE_SOCKET_CACHE_ORIGIN"
+  safe_socket_cache_resolve; cache_dir="$SAFE_SOCKET_CACHE_PLACE"; cache_origin="$SAFE_SOCKET_CACHE_WHY"
   jq -n --arg source "$SAFE_ROOT_SOURCE" --arg record "$SAFE_ROOT_RECORD" --arg home "$SAFE_ROOT_HOME" --arg config "$SAFE_ROOT_CONFIG" --arg data "$SAFE_ROOT_DATA" \
     --arg bin "$SAFE_ROOT_BIN" --arg completions "$SAFE_ROOT_COMPLETIONS" --arg cache "$SAFE_ROOT_CACHE" --arg zshrc "$SAFE_ROOT_ZSHRC" --arg passwd_home "$pw" \
     --arg socket_dir "$cache_dir" --arg socket_origin "$cache_origin" --args '
