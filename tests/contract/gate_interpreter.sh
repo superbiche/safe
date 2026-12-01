@@ -28,7 +28,7 @@ finish() { printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; [[ "$F
 
 TEST_ROOT="$(mktemp -d)"
 # the library is sourced by itself in a few white-box cases below: it takes the entry's accessors from the dispatcher's own text (ticket 1682, B3)
-{ printf 'SAFE_ENTRY=0; declare -A SAFE_CALLER_ENV=(); SAFE_DELEGATE_OVERRIDES=(); SAFE_SYSTEM_PATH=/usr/bin:/bin\n'; sed -n '/^# One variable of the caller.s: its value/,/^# --- end of the environment entry ---$/p' "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/bin/safe"; } > "$TEST_ROOT/accessors.sh"
+{ printf 'SAFE_ENTRY=0; SAFE_GATE_START_ERRFD=; declare -A SAFE_CALLER_ENV=(); SAFE_DELEGATE_OVERRIDES=(); SAFE_SYSTEM_PATH=/usr/bin:/bin\n'; sed -n '/^# One variable of the caller.s: its value/,/^# --- end of the environment entry ---$/p' "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/bin/safe"; } > "$TEST_ROOT/accessors.sh"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 PROGRAMS=(bin/safe lib/gate-lib.sh bin/safe-audit bin/safe-run)
 

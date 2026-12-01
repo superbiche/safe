@@ -18,6 +18,7 @@ SAFE_ROOT_ZSHRC="$SAFE_ROOT_HOME/.zshrc"
 # text a suite sources has already run its own assignments): SAFE_ENTRY is 0, so safe_caller_var reads the suite's environment, and safe_start / safe_as_caller / safe_exec start a
 # program with that environment as it is.
 : "${SAFE_ENTRY:=0}"
+: "${SAFE_GATE_START_ERRFD:=}"
 declare -p SAFE_CALLER_ENV >/dev/null 2>&1 || declare -A SAFE_CALLER_ENV=()
 declare -p SAFE_DELEGATE_OVERRIDES >/dev/null 2>&1 || SAFE_DELEGATE_OVERRIDES=()
 : "${SAFE_SYSTEM_PATH:=/usr/bin:/bin}"

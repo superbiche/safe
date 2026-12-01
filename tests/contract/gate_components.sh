@@ -329,6 +329,7 @@ NOAUD="$TEST_ROOT/noaud"
 mkdir -p "$NOAUD"
 for f in safe safe-gate-lib.sh safe-core; do cp "$BIN/$f" "$NOAUD/$f"; done
 cp "$BIN/safe-roots" "$NOAUD/safe-roots"; sed -i "s#^bin=.*#bin=$NOAUD#" "$NOAUD/safe-roots"   # the record of a layout with no auditor beside it
+printf 'schema=1\ncomponents=wrappers\n' > "$NOAUD/safe-components"   # a wrappers-only installation, the operator's choice at install (ticket 1949): the notice, not a broken installation
 : > "$MARK/ran"; : > "$TEST_ROOT/delegated"
 rc=0
 ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$TEST_ROOT/shadow:$BASE_PATH" LANG=C TMPDIR="$TEST_ROOT" SAFE_AUDIT_BIN="$TEST_ROOT/shadow/safe-audit" SAFE_AUDIT_PATH="$TEST_ROOT/shadow/safe-audit" SAFE_GATE_AUDIT_BIN="$TEST_ROOT/shadow/safe-audit" \

@@ -655,8 +655,8 @@ old_updater_case() { # <pin> <equal|relocated>
   local -a reloc=()
   if [[ "$kind" == relocated ]]; then cfg="$t/reloc-config"; reloc=(SAFE_CONFIG_DIR="$cfg"); fi
   # the old installation, by its own installer, under the old rules (a variable names the root)
-  env -i HOME="$H" PATH=/usr/bin:/bin TMPDIR="$t/tmp" SAFE_RELEASE_FOLLOW_CHECKOUT="$checkout" "${reloc[@]}" \
-    bash "$t/tree/install.sh" --go-cache-dir "$tmp/gocache-old" --run >"$t/install.log" 2>&1 || fail "$pin: the old installation failed: $(tail -n 3 "$t/install.log")"
+  env -i HOME="$H" PATH=/usr/bin:/bin TMPDIR="$t/tmp" GOCACHE="$tmp/gocache-old" SAFE_RELEASE_FOLLOW_CHECKOUT="$checkout" "${reloc[@]}" \
+    bash "$t/tree/install.sh" --run >"$t/install.log" 2>&1 || fail "$pin: the old installation failed: $(tail -n 3 "$t/install.log")"
   printf '{"follow":{"signers":["%s"]}}\n' "$fingerprint" > "$cfg/run/config.json"
   # the updater of those releases reads its signers from the CANONICAL run store, under the passwd home, whatever root the installation was relocated to
   mkdir -p "$H/.config/safe/run"; printf '{"follow":{"signers":["%s"]}}\n' "$fingerprint" > "$H/.config/safe/run/config.json"

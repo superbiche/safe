@@ -47,7 +47,7 @@ type Options struct {
 	CacheDir string
 	// Home is the operator's home (the roots record's): the one HOME the scanners and mise run under (ticket 1682, B3). Nothing else of the caller's
 	// environment reaches them: they get PATH, this HOME, the C locale and the variables the call itself names.
-	Home string
+	Home     string
 	Host     string
 	Producer string
 	Now      func() time.Time

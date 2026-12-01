@@ -40,6 +40,19 @@ SAFE_GATE_OSV_QUERY_BUDGET=80
 # Fixed allowance for the remaining individually bounded fetches: packument
 # resolution, artifact identity, release-age lookups (curl --max-time 5-10).
 SAFE_GATE_AUDIT_OVERHEAD_SECONDS=120
+# Sourced by the dispatcher, the library finds the entry's accessors (safe_caller_val, safe_start, safe_as_caller, ...) already defined. Sourced by itself (a suite, an oracle) it takes them from the
+# dispatcher's own text beside it, with the process's own environment as the caller's (SAFE_ENTRY=0): nothing of this runs under the dispatcher.
+if ! declare -F safe_caller_val >/dev/null 2>&1; then
+  : "${SAFE_ENTRY:=0}" "${SAFE_GATE_START_ERRFD:=}" "${SAFE_SYSTEM_PATH:=/usr/bin:/bin}"
+  declare -p SAFE_CALLER_ENV >/dev/null 2>&1 || declare -A SAFE_CALLER_ENV=()
+  declare -p SAFE_DELEGATE_OVERRIDES >/dev/null 2>&1 || SAFE_DELEGATE_OVERRIDES=()
+  for __safe_lib_dispatcher in "${BASH_SOURCE[0]%/*}/safe" "${BASH_SOURCE[0]%/*}/../bin/safe"; do
+    [[ -r "$__safe_lib_dispatcher" ]] || continue
+    eval "$(sed -n '/^# One variable of the caller.s: its value/,/^# --- end of the environment entry ---$/p' "$__safe_lib_dispatcher")"
+    break
+  done
+  unset __safe_lib_dispatcher
+fi
 SAFE_GATE_WARNED_MISSING=0
 SAFE_GATE_SUBCMD=""
 SAFE_GATE_SUBCMD_IDX=0
