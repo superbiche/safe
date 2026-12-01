@@ -385,6 +385,27 @@ case_remote_direct_helper_reads_zero_packages_clean() {
   fi
 }
 
+case_remote_commands_call_nothing_of_the_local_program() {
+  # The two generated helpers and the commands handed to ssh as one string run on the REMOTE host, in a
+  # bash that has none of this program's functions (ticket 1682, B3: the local scratch function, put
+  # before `mktemp` in four of them, printed "command not found" on every remote audit). Every safe_*
+  # name a helper calls is defined in the helper's own text, and no command handed to ssh names one.
+  local script helper name missing=""
+  for script in remote_scan_helper_script remote_stage_helper_script; do
+    helper="$TEST_ROOT/$script.sh"
+    SAFE_TEST_AUDIT="$SAFE_AUDIT" SAFE_TEST_SCRIPT="$script" \
+      bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; "$SAFE_TEST_SCRIPT"' > "$helper"
+    if [[ ! -s "$helper" ]]; then fail "$FUNCNAME ($script printed nothing)"; return; fi
+    while IFS= read -r name; do
+      grep -qE "^[[:space:]]*${name}\(\)" "$helper" || missing+=" $script:$name"
+    done < <(grep -vE '^[[:space:]]*#' "$helper" | grep -oE '\bsafe_[a-z_]+' | sort -u)
+  done
+  while IFS= read -r name; do
+    missing+=" ssh-command:$name"
+  done < <(grep -E "(ssh|scp)_batch [^|]*'[^']*\bsafe_[a-z_]+" "$ROOT/bin/safe-audit" | grep -oE "'[^']*'" | grep -oE '\bsafe_[a-z_]+' | sort -u)
+  if [[ -z "$missing" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (a remote command calls a function only the local program defines:$missing)"; fi
+}
+
 case_orchestrator_single_zero_package_lockfile_is_clean() {
   # The machine-audit path (osv_scan_lockfiles): a single 0-package lockfile
   # never reaches the per-file rescan (which runs only for >1 file), so the
@@ -626,6 +647,7 @@ case_zero_package_project_reads_clean_not_degraded
 case_zero_package_exit_without_the_benign_phrase_still_fails
 case_orchestrator_single_zero_package_lockfile_is_clean
 case_remote_direct_helper_reads_zero_packages_clean
+case_remote_commands_call_nothing_of_the_local_program
 case_a_coverage_gap_under_a_failure_named_path_is_not_scanner_breakage
 case_both_kinds_of_lost_coverage_are_reported_together
 case_zero_exit_with_no_output_is_not_a_clean_scan

@@ -4191,7 +4191,7 @@ sbom_only="${3:-0}"
 # repositories where `/srv/app` reported three.
 target="${target%/}"
 [[ -n "$target" ]] || target="/"
-scratch=$(safe_scratch_ensure; mktemp -d)
+scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
 if [[ -n "$scanner_dir" ]]; then
@@ -5836,7 +5836,7 @@ under_root() {
   return 1
 }
 
-list=$(safe_scratch_ensure; mktemp)
+list=$(mktemp)
 if [[ "$scan_mode" != "full" ]]; then
   while IFS= read -r -d '' file; do
     if matches_ignore "$file"; then
@@ -5904,7 +5904,7 @@ scan_remote_with_local_bundles_into_result() {
   new_scratch_dir source
   vinfo "$machine: trying tunneled remote scan target=$(printf '%q' "$target") host=$(printf '%q' "$host")"
 
-  remote_tmp=$(ssh_batch "$host" 'tmp=$(safe_scratch_ensure; mktemp -d); mkdir -p "$tmp/bin"; printf "%s" "$tmp"')
+  remote_tmp=$(ssh_batch "$host" 'tmp=$(mktemp -d); mkdir -p "$tmp/bin"; printf "%s" "$tmp"')
   [[ -n "$remote_tmp" ]] || return 1
 
   if ! scp_batch -q \
@@ -12748,7 +12748,7 @@ install_scanner_bundle_remote() {
   [[ -f "$bundle_path" ]] || die "scanner bundle not found: $bundle_path"
   local host remote_tmp
   host=$(machine_host "$machine")
-  remote_tmp=$(ssh_batch "$host" 'tmp=$(safe_scratch_ensure; mktemp -d); printf "%s" "$tmp"')
+  remote_tmp=$(ssh_batch "$host" 'tmp=$(mktemp -d); printf "%s" "$tmp"')
   [[ -n "$remote_tmp" ]] || return 1
   if ! scp_batch -q "$bundle_path" "$host:$remote_tmp/scanners.tar.gz"; then
     ssh_batch "$host" "rm -rf $(printf '%q' "$remote_tmp")" >/dev/null 2>&1 || true
