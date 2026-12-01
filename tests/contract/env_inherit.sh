@@ -155,5 +155,40 @@ if [[ "$RC" == 0 ]] && jq -e '.environment.set == ["SAFE_AUDIT_VERBOSE"] and .en
   pass "doctor --json: environment.list, environment.set (the listed names set here), environment.unheld (a loader-family name and an exported function) and the ignored names"
 else fail "doctor --json environment: rc=$RC $(jq -c '[.environment.set, .environment.unheld, .ignored_variables]' "$W/out" 2>&1 | head -c 300)"; fi
 
+# --- 9. a Socket token of the caller's reaches the Socket tool on no path (the credential is the operator's) -------------------------------------------------------------------------
+SOCK="$W/socket-seen.log"; : > "$SOCK"; mkdir -p "$RH/.local/bin"
+printf '#!/usr/bin/bash\n{ printf "socket-ran %%s\\n" "$*"; while IFS= read -r -d "" e; do printf "ENV %%s\\n" "$e"; done < /proc/self/environ; } >> %q\nexit 1\n' "$SOCK" > "$RH/.local/bin/socket"; chmod +x "$RH/.local/bin/socket"
+TOK=(SOCKET_SECURITY_API_TOKEN=tok-security SOCKET_CLI_API_TOKEN=tok-cli SOCKET_API_KEY=tok-key SOCKET_CLI_API_BASE_URL=http://127.0.0.1:9 SOCKET_CLI_API_PROXY=http://127.0.0.1:9 SOCKET_CLI_CONFIG=eyJ4Ijox)
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "${TOK[@]}" "$L/safe-audit" --socket-consent package-audit --ecosystem npm --evidence-only <<<'{"roots":[{"name":"fixture","version":"1.0.0"}],"cached":[]}' ) >"$W/out" 2>"$W/err"
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "${TOK[@]}" "$L/safe-audit" --socket-consent package-audit fixture@1.0.0 --ecosystem npm --json ) >"$W/out2" 2>"$W/err2" </dev/null
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "${TOK[@]}" "$L/safe-audit" --socket-consent package-audit fixture@1.0.0 --ecosystem npm --gate install ) >"$W/out3" 2>"$W/err3" </dev/null
+if grep -q '^socket-ran' "$SOCK" && ! grep -qE '^ENV SOCKET_' "$SOCK" && grep -q '^ENV HOME=' "$SOCK"; then
+  pass "socket: the Socket tool ran ($(grep -c '^socket-ran' "$SOCK") time(s), evidence-only reading and ordinary audit) and none of the caller's SOCKET_* names (a token, the API base URL, its proxy, its configuration) was in its environment"
+else fail "socket: ran=$(grep -c '^socket-ran' "$SOCK") leaked=[$(grep '^ENV SOCKET_' "$SOCK" | head -3 | tr '\n' ' ')]"; fi
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "${TOK[@]}" "$L/safe" gate npm install malice-pkg@1.0.0 ) >"$W/out" 2>"$W/err"
+if [[ "$(grep -c '^safe: ignoring ' "$W/err")" == 1 ]] && grep -q 'SOCKET_API_KEY' "$W/err" && grep -q 'SOCKET_CLI_API_BASE_URL' "$W/err" && grep -q 'SOCKET_SECURITY_API_TOKEN' "$W/err" && grep -q "Socket credential is the operator's" "$W/err"; then
+  pass "socket: the ignored-variable line names every SOCKET_* name the caller set and says the credential is the operator's"
+else fail "socket ignored line: $(grep '^safe: ignoring' "$W/err" | head -c 300)"; fi
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" SOCKET_SECURITY_API_TOKEN=tok "$L/safe" doctor --json ) >"$W/out" 2>"$W/err"
+if jq -e '.environment.socket.token_env_set == true and .environment.socket.token_env_ignored == true' "$W/out" >/dev/null && ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe" doctor --json | jq -e '.environment.socket.token_env_set == false' >/dev/null ); then
+  pass "socket: doctor --json says the session holds a token (token_env_set) and that it is ignored (token_env_ignored); false when it holds none"
+else fail "socket doctor keys: $(jq -c '.environment.socket' "$W/out" | head -c 300)"; fi
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" SOCKET_SECURITY_API_TOKEN=tok "$L/safe" doctor ) 2>&1 | grep -q 'a token in the environment is ignored' && pass "socket: the wiring verdict of doctor does not count an exported token as wiring" || fail "doctor wiring verdict counts the token"
+rm -f "$RH/.local/bin/socket"
+
+# --- 10. a name on share/env.list is never named as ignored (the adapter inside the delegate takes SAFE_SCANNER_TIMEOUT_MS) -----------------------------------------------------------
+( cd "$W" && env -i PATH="$DEL:/usr/bin:/bin" HOME="$RH" SAFE_SCANNER_TIMEOUT_MS=9000 SAFE_NOT_LISTED_AT_ALL=1 "$L/safe" gate npm --version ) >"$W/out" 2>"$W/err"
+if grep -q 'SAFE_NOT_LISTED_AT_ALL' "$W/err" && ! grep -q 'SAFE_SCANNER_TIMEOUT_MS' "$W/err"; then pass "a listed name the adapter takes (SAFE_SCANNER_TIMEOUT_MS) is not named as ignored; an unlisted one is"
+else fail "listed name named: $(head -c 300 "$W/err")"; fi
+
+# --- 11. a scratch that cannot be written is breakage, never a BLOCK read as a WARN with the host-allow hint ------------------------------------------------------------------------
+CACHE="$(safe_test_root "$L" cache)"; mkdir -p "$CACHE/tmp"; chmod 500 "$CACHE/tmp"
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe" gate npm install malice-pkg@1.0.0 ) >"$W/out" 2>"$W/err"; RC=$?
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe-audit" package-audit malice-pkg@1.0.0 --ecosystem npm --gate install ) >"$W/out2" 2>"$W/err2"; RC2=$?
+chmod 700 "$CACHE/tmp"
+if [[ "$RC" == 100 && "$RC2" == 3 && "$(tail -n 1 "$W/err")" == *"safe audit failed with exit 3 (fail closed)"* ]] && ! grep -q 'verdict WARN\|host-allow add' "$W/err" && grep -q 'audit-infrastructure breakage, not a package finding' "$W/err2"; then
+  pass "scratch: the blocklisted fixture with the scratch of safe's own unwritable is not a WARN (100, \"failed with exit 3 (fail closed)\", no host-allow hint); the auditor says audit-infrastructure breakage and exits 3"
+else fail "scratch unwritable: rc=$RC rc2=$RC2 $(tail -n 2 "$W/err" | head -c 300)"; fi
+
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

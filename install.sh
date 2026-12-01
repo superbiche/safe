@@ -68,7 +68,8 @@ warn() { printf '\033[33minstall:\033[0m %s\n' "$*" >&2; }
 # What is staged beside its destination before the first installed file is replaced (ticket 1682, B2): "<temporary file><TAB><destination>". A failure discards them all.
 STAGED=()
 SAFE_CORE_BUILD=""
-staged_discard() { local pair; for pair in ${STAGED[@]+"${STAGED[@]}"}; do rm -f -- "${pair%%$'\t'*}"; done; STAGED=(); [[ -z "$SAFE_CORE_BUILD" ]] || rm -f -- "$SAFE_CORE_BUILD"; }
+GO_TMP=""
+staged_discard() { local pair; for pair in ${STAGED[@]+"${STAGED[@]}"}; do rm -f -- "${pair%%$'\t'*}"; done; STAGED=(); [[ -z "$SAFE_CORE_BUILD" ]] || rm -f -- "$SAFE_CORE_BUILD"; [[ -z "$GO_TMP" ]] || rm -rf -- "$GO_TMP"; }
 die()  { staged_discard; err "$@"; exit 1; }
 
 # Stage a replacement BESIDE the file it will replace, and print its path.

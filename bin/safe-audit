@@ -6279,7 +6279,7 @@ socket_score_json() {
   # Socket needs SOCKET_SECURITY_API_TOKEN for authenticated package scores.
   # Interactive shells get it from the socket() zsh wrapper, but safe invokes
   # the CLI binary directly — inject it from Bitwarden via bw-env-run when the
-  # helper and its mapping file exist and the token is not already in the env.
+  # helper and its mapping file exist; otherwise the tool uses its own stored login.
   local bw_env_run socket_mapping="$SAFE_ROOT_HOME/.config/setup-new-machines/bw-env.d/socket.env"
   if [[ "${EVIDENCE_ONLY_RUN:-0}" == "1" ]]; then
     # the evidence reading resolves the credential helper like the Socket tool: the operator's locations only, never the
@@ -6289,7 +6289,7 @@ socket_score_json() {
     for helper_dir in "${TOOL_PROBE_DIRS[@]}"; do
       if [[ -x "$helper_dir/bw-env-run" && ! -d "$helper_dir/bw-env-run" ]]; then bw_env_run="$helper_dir/bw-env-run"; break; fi
     done
-    if [[ -z "$bw_env_run" && -z "$(safe_caller_val SOCKET_SECURITY_API_TOKEN)" && -f "$socket_mapping" ]]; then
+    if [[ -z "$bw_env_run" && -f "$socket_mapping" ]]; then
       printf '{"available":true,"status":"error","reason":"helper","note":"socket credential helper not found in the operator'"'"'s locations"}\n' > "$output"
       return 0
     fi
@@ -6299,17 +6299,13 @@ socket_score_json() {
   local can_inject=false
   [[ -n "$bw_env_run" && -f "$socket_mapping" ]] && can_inject=true
 
-  # The Socket tool runs under the environment the gate builds (ticket 1682, B3): the operator's home (the record's, where its own configuration and the credential helper keep
-  # their state) and the one credential the caller may hold, SOCKET_SECURITY_API_TOKEN, named here and nowhere else; nothing else of the caller's environment reaches it.
-  local caller_token
-  caller_token="$(safe_caller_val SOCKET_SECURITY_API_TOKEN)"
-  local -a socket_env=(env HOME="$SAFE_ROOT_HOME")
-  [[ -z "$caller_token" ]] || socket_env+=(SOCKET_SECURITY_API_TOKEN="$caller_token")
-  local -a socket_invocation=("${socket_env[@]}" "$socket_cmd")
-  local injected=false
-  if [[ -z "$caller_token" && "$can_inject" == "true" ]]; then
+  # The Socket tool runs under the environment the gate builds (ticket 1682, B3): the operator's home (the record's, where its own login and the credential helper keep their state) and
+  # nothing of the caller's, a token included: the credential is the operator's (the vault mapping through the helper, or the tool's own stored login), never one the caller names, because a
+  # caller-chosen token that is exhausted or invalid turns the Socket evidence into an outage. The tool's own variables (SOCKET_CLI_API_TOKEN and the other token names, the API base URL, its proxy) are
+  # not in its environment; the ignored-variable line names every SOCKET_* name the caller set.
+  local -a socket_invocation=(env HOME="$SAFE_ROOT_HOME" "$socket_cmd")
+  if [[ "$can_inject" == "true" ]]; then
     socket_invocation=(env HOME="$SAFE_ROOT_HOME" "$bw_env_run" --file "$socket_mapping" -- "$socket_cmd")
-    injected=true
   fi
   # stdin closed: stdout/stderr go to files, so any interactive prompt from the
   # invocation (socket itself, or bw-env-run's master-password fallback when the
@@ -6347,29 +6343,6 @@ socket_score_json() {
   if [[ "$score_ok" == "false" && ( "$score_rc" == "124" || "$score_rc" == "137" ) ]]; then
     printf '%s\n' "$(jq -n --arg note "socket score timed out after ${socket_budget}s" '{available:true,status:"error",reason:"timeout",timeout:true,note:$note}')" > "$output"
     return 0
-  fi
-
-  # An ambient SOCKET_SECURITY_API_TOKEN can be stale (e.g. a long-lived shell
-  # still exporting a pre-rotation value). If we trusted it and socket failed
-  # on auth, retry once with the vault-injected token.
-  if [[ "$score_ok" == "false" && "$injected" == "false" && "$can_inject" == "true" ]] \
-    && grep -qiE "token|api key|auth" "$output.raw" "$output.stderr" 2>/dev/null; then
-    local retry_rc=0 retry_ok=true
-    # Same group-stderr silencing as the first attempt (delta-2 N3).
-    { "${socket_leash[@]}" env HOME="$SAFE_ROOT_HOME" "$bw_env_run" --file "$socket_mapping" -- \
-      "$socket_cmd" package score "$purl_type" "$spec" --json \
-      > "$output.raw" 2>"$output.stderr" </dev/null || { retry_rc=$?; retry_ok=false; }; } 2>/dev/null
-    if [[ "$retry_ok" == "true" ]]; then
-      score_ok=true
-    else
-      # A retry that hit the leash must keep the timeout diagnosis: the
-      # generic path below would read the (empty) kill-time output and
-      # report a bare "socket command failed" (PR7 review F1).
-      if [[ "$retry_rc" == "124" || "$retry_rc" == "137" ]]; then
-        printf '%s\n' "$(jq -n --arg note "socket score timed out after ${socket_budget}s" '{available:true,status:"error",reason:"timeout",timeout:true,note:$note}')" > "$output"
-        return 0
-      fi
-    fi
   fi
 
   if [[ "$score_ok" == "false" ]]; then

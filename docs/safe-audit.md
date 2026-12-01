@@ -878,3 +878,5 @@ initialisation (a probe must not seed state), `--result-out FILE` names where th
 `--socket-consent` is the operator's yes to the fresh-release Socket check (it grants that one check and softens no verdict), and `--scratch DIR` names the private directory the project lane removes
 after the call. `safe audit ioc <id> --root DIR` names the directory an indicator scan searches and `safe audit setup --validate-path DIR` the path it scans afterwards. The scan mode is
 `--deps` / `--full`; `--no-cache` and `--allow-missing-tools` are flags; the cache lifetime, the Grype database age and the KEV address are constants.
+
+The Socket tool runs under an environment the gate builds (the record's home and nothing of the caller's): its credential is the operator's, the vault mapping read by the credential helper or the tool's own stored login, and a token or any `SOCKET_*` name in the caller's environment is ignored and named on the ignored-variable line.

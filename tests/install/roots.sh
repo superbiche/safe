@@ -193,6 +193,13 @@ else fail "components record after --all: $(cat "$LB/safe-components" 2>&1)"; fi
 RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" TMPDIR="$W/tmp" bash "$COPY/install.sh" --go-cache-dir "$W/gocache" "${ARGS_L[@]}" --wrappers ) >"$W/out" 2>&1 || RC=$?
 if [[ "$RC" == 0 && "$(cat "$LB/safe-components")" == $'schema=1\ncomponents=audit,run,wrappers' ]]; then pass "a later --wrappers run does not unrecord the auditor and the runner"
 else fail "components record after --wrappers: rc=$RC $(cat "$LB/safe-components" 2>&1)"; fi
+# a build that fails leaves nothing beside the programs (the staged core and the build scratch are removed)
+mkdir -p "$W/failgo"; printf '#!/usr/bin/bash\nexit 1\n' > "$W/failgo/go"; chmod +x "$W/failgo/go"
+FL="$W/layout-fail"; mkdir -p "$FL"
+ARGS_F=(--home-dir "$FL/home" --bin-dir "$FL/bin" --config-dir "$FL/cfg" --data-dir "$FL/dat" --completions-dir "$FL/comp" --cache-dir "$FL/cache" --zshrc "$FL/zshrc")
+RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$W/failgo:/usr/bin:/bin" TMPDIR="$W/tmp" bash "$COPY/install.sh" --go-cache-dir "$W/gocache3" "${ARGS_F[@]}" --all ) >"$W/out" 2>&1 || RC=$?
+if [[ "$RC" != 0 && -z "$(ls -A "$FL/bin" 2>/dev/null)" ]]; then pass "a failed build leaves nothing beside the programs (no staged core, no build scratch, no staged file)"
+else fail "failed build: rc=$RC leftovers: $(ls -A "$FL/bin" 2>&1 | tr '\n' ' ')"; fi
 # the build caches are the installer's, never the caller's: GOCACHE in the environment names nothing, and the installer's scratch is not the caller's TMPDIR
 mkdir -p "$W/env-gocache" "$W/env-tmp"
 RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" TMPDIR="$W/env-tmp" GOCACHE="$W/env-gocache" GOMODCACHE="$W/env-gocache" GOPATH="$W/env-gocache" bash "$COPY/install.sh" --go-cache-dir "$W/gocache2" "${ARGS_L[@]}" --all ) >"$W/out" 2>&1 || RC=$?

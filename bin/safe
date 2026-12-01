@@ -173,10 +173,20 @@ safe_env_network() {
 # without a word the day the record changes. `HOME` and `XDG_*` get none (a harness isolates with them all day); `safe status` and `safe doctor` say what the roots are.
 SAFE_IGNORED_VARIABLES=()
 safe_ignored_variables_note() {
-  local name hows="" roots=0 cache=0 trust=0 comps=0 seed=0 net=0 scanner=0 consent=0 channel=0 weaken=0
+  local name hows="" socket=0 roots=0 cache=0 trust=0 comps=0 seed=0 net=0 scanner=0 consent=0 channel=0 weaken=0
   [[ "$SAFE_ENTRY" == 1 ]] || return 0
   # Every SAFE_* name the entry removed (a name that is not on share/env.list changes nothing), then the non-SAFE names that used to be taken and are configuration now.
-  for name in ${SAFE_PURGED[@]+"${SAFE_PURGED[@]}"}; do [[ -n "${SAFE_CALLER_ENV[$name]-}" ]] && SAFE_IGNORED_VARIABLES+=("$name"); done
+  # a name on share/env.list is never named as ignored (the scanner adapter inside the delegate takes SAFE_SCANNER_TIMEOUT_MS: it is purged here, given back to the delegate, and listed): the list is the one source
+  local listed_names="" list_file="" entry_name
+  if (( ${#SAFE_PURGED[@]} )); then
+    for list_file in "$SAFE_DIR/safe-env.list" "$SAFE_DIR/../share/env.list"; do [[ -r "$list_file" ]] && { while IFS=$'\t' read -r entry_name _; do [[ "$entry_name" == \#* ]] || listed_names+=" $entry_name"; done < "$list_file"; break; }; done
+  fi
+  for name in ${SAFE_PURGED[@]+"${SAFE_PURGED[@]}"}; do
+    [[ " $listed_names " != *" $name "* && -n "${SAFE_CALLER_ENV[$name]-}" ]] && SAFE_IGNORED_VARIABLES+=("$name")
+  done
+  for name in $(safe_caller_names); do   # every name of the Socket tool (its token names, API base URL, proxy, configuration) the caller set
+    [[ "$name" == SOCKET_* && -n "$(safe_caller_val "$name")" ]] && SAFE_IGNORED_VARIABLES+=("$name")
+  done
   for name in SSL_CERT_FILE SSL_CERT_DIR CURL_CA_BUNDLE NODE_EXTRA_CA_CERTS HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy NO_PROXY no_proxy AUBE_SECURITY_SCANNER; do
     [[ -n "$(safe_caller_val "$name")" ]] || continue
     SAFE_IGNORED_VARIABLES+=("$name")
@@ -192,6 +202,7 @@ safe_ignored_variables_note() {
       SAFE_BIN_DIR|SAFE_CONFIG_DIR|SAFE_DATA_DIR|SAFE_RUN_CONFIG_DIR|SAFE_RUN_DATA_DIR|SAFE_AUDIT_CONFIG_DIR|SAFE_AUDIT_DATA_DIR|SAFE_AUDIT_BIN_DIR|SAFE_ZSH_COMPLETION_DIR|SAFE_ZSHRC|SAFE_AUDIT_AUDIT_LOG|SAFE_AUDIT_HOST_ALLOW_LOG) roots=1 ;;
       SSL_CERT_FILE|SSL_CERT_DIR|CURL_CA_BUNDLE|NODE_EXTRA_CA_CERTS|HTTPS_PROXY|https_proxy|HTTP_PROXY|http_proxy|ALL_PROXY|all_proxy|NO_PROXY|no_proxy) net=1 ;;
       AUBE_SECURITY_SCANNER) scanner=1 ;;
+      SOCKET_*) socket=1 ;;
       SAFE_AUDIT_SOCKET_CONSENT) consent=1 ;;
       SAFE_AUDIT_RESULT_OUT|SAFE_AUDIT_ARTIFACT_LOCKFILE|SAFE_AUDIT_NO_INIT|SAFE_RUN_NO_INIT|SAFE_RUN_RUNNER_ARGV0|SAFE_GATE_TTY_MIRROR) channel=1 ;;
       SAFE_AUDIT_SCAN_MODE|SAFE_AUDIT_ALLOW_MISSING_TOOLS|SAFE_AUDIT_SCAN_NO_CACHE|SAFE_AUDIT_SCAN_CACHE_TTL_SECONDS|SAFE_AUDIT_GRYPE_DB_MAX_AGE_DAYS|SAFE_AUDIT_CISA_KEV_URL) weaken=1 ;;
@@ -203,6 +214,7 @@ safe_ignored_variables_note() {
   (( seed )) && hows+="; a store is never seeded from a directory"
   (( comps )) && hows+="; components are the ones beside safe"
   (( net )) && hows+="; a proxy and a certificate bundle are the configuration keys install.network.proxy, install.network.no_proxy and install.network.ca_file"
+  (( socket )) && hows+="; the Socket credential is the operator's, never the caller's: the vault mapping read by the credential helper, or socket login under the operator's home"
   (( scanner )) && hows+="; the scanner adapter beside safe is the delegate's scanner when it is installed"
   (( consent )) && hows+="; the Socket consent is the argument --socket-consent, given by the gate after the operator's yes"
   (( channel )) && hows+="; the gate hands its programs these as arguments, never as variables"
@@ -212,7 +224,6 @@ safe_ignored_variables_note() {
   for n in "${SAFE_IGNORED_VARIABLES[@]}"; do joined+="${joined:+, }$n"; done
   printf 'safe: ignoring %s from the environment (not read any more)%s\n' "$joined" "$hows" >&2
 }
-safe_ignored_variables_note
 
 SAFE_VERSION="1.76.0"
 # Not exported (ticket 1682, B3): safe-audit pins itself to ITS OWN constant, which tests/contract/drift.sh holds equal to this one and to the VERSION file.
@@ -228,6 +239,8 @@ safe_early_tool_missing() {
 safe_early_tool_missing readlink
 SAFE_SELF="$(readlink -f "$0")"
 SAFE_DIR="${SAFE_SELF%/*}"
+# the ignored-variable line: printed here, before anything is printed that is not a refusal of the tool the line needs to find its own program (the list beside the dispatcher)
+safe_ignored_variables_note
 
 # The tools list beside the dispatcher (installed: safe-tools.list; checkout: share/tools.list) names the package of each plain tool. Builtins only: this
 # runs when a tool is missing. Seven columns: name class package package-debian when needed-by report.
@@ -2043,7 +2056,11 @@ doctor_payload_json() {
   socket_cmd="$(jq -r '[.tools[] | select(.name == "socket") | .path // empty][0] // empty' <<<"$tools_json")"
   local socket_cli_present=false socket_token_env_set=false socket_vault_mapping_present=false
   [[ -n "$socket_cmd" ]] && socket_cli_present=true
-  [[ -n "${SOCKET_SECURITY_API_TOKEN:-}" ]] && socket_token_env_set=true
+  # the session holds a Socket token (read from the caller's copy: the entry removed it from the process); safe ignores it (token_env_ignored)
+  local socket_name
+  for socket_name in SOCKET_CLI_API_TOKEN SOCKET_CLI_API_KEY SOCKET_SECURITY_API_TOKEN SOCKET_SECURITY_API_KEY SOCKET_API_TOKEN SOCKET_API_KEY; do
+    [[ -z "$(safe_caller_val "$socket_name")" ]] || socket_token_env_set=true
+  done
   [[ -f "$socket_mapping" ]] && socket_vault_mapping_present=true
 
   local capabilities_json="" capabilities_available=false
@@ -2266,6 +2283,7 @@ doctor_payload_json() {
           cli_present: $socket_cli_present,
           cli_path: $socket_cli_path,
           token_env_set: $socket_token_env_set,
+          token_env_ignored: true,
           vault_mapping_present: $socket_vault_mapping_present
         }
       }
@@ -2344,7 +2362,7 @@ print_doctor_human() {
     "",
     "socket wiring (install gate scoring):",
     "  cli: " + (if .environment.socket.cli_present then .environment.socket.cli_path else "MISSING — install socket CLI" end),
-    "  token: " + (if .environment.socket.token_env_set then "env" elif .environment.socket.vault_mapping_present then "vault mapping" else "MISSING — socket login or add bw-env socket mapping" end),
+    "  token: " + (if .environment.socket.vault_mapping_present then "vault mapping" elif .environment.socket.token_env_set then "MISSING — a token in the environment is ignored (socket login or the bw-env socket mapping)" else "MISSING — socket login or add bw-env socket mapping" end),
     "",
     "fetch-and-execute runners (what this PATH resolves):",
     ((.environment.install_wrappers.runner_links // {}) | to_entries[]
