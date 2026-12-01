@@ -6366,7 +6366,8 @@ socket_score_json() {
   # session cache fails) would otherwise hang invisibly waiting on the terminal.
   # With EOF stdin those paths fail fast and the error lands in $output.stderr.
   # The call is also WALL-CLOCK bounded: the gate wrapper hands this probe a
-  # 15s sub-budget via SAFE_AUDIT_SOCKET_TIMEOUT and leashes the whole check
+  # 15s sub-budget as the argument --socket-budget (a direct call handed
+  # nothing takes 30s) and leashes the whole check
   # with a computed backstop that exceeds the sum of all component budgets
   # (safe_gate_audit_leash_seconds in lib/gate-lib.sh) — this budget is the
   # operative bound, never the gate leash. A direct `safe-audit package-audit` had no
