@@ -82,6 +82,13 @@ if jq -e --arg c "$CFG" --arg d "$DATA" --arg s "$W/layout-socket-cache" --arg h
   pass "dispatcher: doctor --json names the layout's roots and the Socket cache directory of the layout's configuration key, whatever HOME, XDG and the selectors name"
 else fail "dispatcher doctor --json: rc=$RC $(jq -c '[.paths.config_dir, .paths.data_dir, .roots.home, .roots.socket_cache]' "$W/out" 2>&1 | head -c 400)"; fi
 
+# a root whose path holds an x (the export attribute is read from the flags of `declare -p`, never from the whole line): the gate of a layout under such a path decides the same
+LX="$(safe_test_layout "$ROOT" "$W/xx-layout" --roots-under "$W/xx-roots" --operator-home "$W/xx-home")" || fail "layout under a path with an x"
+mkdir -p "$(safe_test_root "$LX" config)/run"; printf '{"packages":{"malice-pkg":{"reason":"known-bad","added":"2026-08-27"}}}\n' > "$(safe_test_root "$LX" config)/run/blocked.json"
+run_second "$LX/safe" gate npm install malice-pkg@1.0.0
+if [[ "$RC" == 104 ]] && ! grep -q 'being upgraded' "$W/err"; then pass "dispatcher: a layout whose roots have an x in their paths is a layout like another (104 for the blocklisted fixture, not the upgrade refusal)"
+else fail "dispatcher, roots with an x: rc=$RC $(tail -n 2 "$W/err")"; fi
+
 # --- 2. the runner, started as a runner (npx) and as a program -------------------------------------------------------------------------------------------
 mkdir -p "$W/runner"; ln -sf "$L/safe-run" "$W/runner/npx"
 run_second "$W/runner/npx" malice-pkg@1.0.0

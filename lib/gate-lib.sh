@@ -12496,11 +12496,12 @@ safe_gate_roots_check() {
   # Every root name this library reads (SAFE_ROOT_HOME, _DATA, _RUN_CONFIG, _RUN_DATA) must have been ASSIGNED by a dispatcher that read a record: a name that is unset or empty, or that carries
   # the export attribute (the programs of this release never export a root, and safe_roots_load unsets a name before it assigns it), came from the caller's environment, which a dispatcher
   # of an earlier release does not clear: the library refuses rather than serve a store the caller named.
-  local _root_name _root_decl _root_unassigned=0
+  local _root_name _root_decl _root_flags _root_unassigned=0
   for _root_name in SAFE_ROOT_HOME SAFE_ROOT_DATA SAFE_ROOT_RUN_CONFIG SAFE_ROOT_RUN_DATA; do
     [[ -n "${!_root_name:-}" ]] || { _root_unassigned=1; break; }
     _root_decl="$(declare -p "$_root_name" 2>/dev/null)" || { _root_unassigned=1; break; }
-    [[ "$_root_decl" != declare\ -*x* ]] || { _root_unassigned=1; break; }
+    read -r _ _root_flags _ <<<"$_root_decl"   # the attribute flags of `declare -p` ("--", "-x", "-rx"): only the flags are read, a path with an x in it is not an export
+    [[ "$_root_flags" != *x* ]] || { _root_unassigned=1; break; }
   done
   if (( _root_unassigned )); then
     printf 'safe: BLOCKED — safe is being upgraded: this dispatcher has not read the roots record that the library installed beside it needs; retry in a moment, and re-run install.sh at your terminal if it lasts\n' >&2
