@@ -5917,9 +5917,8 @@ socket_cache_ttl_seconds() {
   printf '%s\n' "$(( days * 86400 ))"
 }
 
-# Resolve the Socket cache root. Env override wins (tests, ad-hoc), then the
-# first-class install.socket.cache_dir, then the per-user default. A leading
-# ~ / ~/ in the config value expands to $HOME so a synced path reads naturally.
+# Resolve the Socket cache root (safe_socket_cache_resolve, the one reader of the key): the configuration key install.socket.cache_dir when it is an absolute path after the `~` expansion
+# (a leading ~ / ~/ is the roots record's home), otherwise the default under the record's cache root. No environment variable names it.
 socket_cache_dir() {
   safe_socket_cache_resolve
   printf '%s\n' "$SAFE_SOCKET_CACHE_PLACE"

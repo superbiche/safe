@@ -99,7 +99,7 @@ if [[ "$RC" == 102 && "$(last_line)" == *"the roots differ from this installatio
 else fail "differing roots without a terminal: rc=$RC $(cat "$W/out")"; fi
 # a terminal: the typed confirmation names the old and the new roots
 pty_run() { # <typed answer> <marker-or-empty> <script args...>: runs the copy under a pseudo-terminal; prints "<rc> <asked>" then the screen
-  export ANSWER="$1" MARKER="$2" COPY W GO_DIR HOMEV="${CASE_HOME:-$PWH}" SCRIPT="${PTY_SCRIPT:-install.sh}"; shift 2
+  export ANSWER="$1" MARKER="$2" COPY="${PTY_COPY:-$COPY}" W GO_DIR HOMEV="${CASE_HOME:-$PWH}" SCRIPT="${PTY_SCRIPT:-install.sh}"; shift 2
   ARGV="$*" python3 -I - <<'PY'
 import os, pty, select, signal, sys, time
 env = {'HOME': os.environ['HOMEV'], 'PATH': (os.environ['GO_DIR'] + ':' if os.environ['GO_DIR'] else '') + '/usr/bin:/bin', 'GOCACHE': os.environ['W'] + '/gocache', 'TMPDIR': os.environ['W'] + '/tmp'}
@@ -245,10 +245,14 @@ else fail "special-character zshrc lines (rc=$RC): src=[$src_line] fp=[$fp_line]
 if grep -qF "ExecStart=$SB/safe-run" "$SP/home/.config/systemd/user/safe-host-allow-review.service"; then
   pass "an & in a path is written into a unit as it is (no regexp replacement)"
 else fail "unit with & in the path: $(cat "$SP/home/.config/systemd/user/safe-host-allow-review.service" 2>&1)"; fi
+ds0="$(digest "$SP")"
 RC=0; ( cd "$W" && env -i HOME="$PWH" PATH="/usr/bin:/bin" bash "$COPY/uninstall.sh" --bin-dir "$SB" --all ) >"$W/out" 2>&1 || RC=$?
-if [[ "$RC" == 0 && ! -e "$SB/safe-roots" ]] && ! grep -q 'install-wrappers.zsh\|fpath=' "$SP/zshrc"; then
+if [[ "$RC" == 102 && "$(digest "$SP")" == "$ds0" && "$(last_line)" == *"--all would remove these directories recursively"* ]]; then pass "--all over roots that are not the defaults: 102 without a terminal (the message names the flag), nothing removed"
+else fail "--all without a terminal over non-default roots: rc=$RC $(cat "$W/out")"; fi
+( IFS=$'\x1f'; PTY_SCRIPT=uninstall.sh run_pty "remove roots" "" --bin-dir "$SB" --all )
+if [[ "$(head -n1 "$W/pty.out")" == "0 1" && ! -e "$SB/safe-roots" ]] && ! grep -q 'install-wrappers.zsh\|fpath=' "$SP/zshrc"; then
   pass "the uninstaller strips the single-quoted lines it wrote"
-else fail "uninstall of the special layout (rc=$RC): $(cat "$SP/zshrc" 2>&1) $(tail -n 3 "$W/out")"; fi
+else fail "uninstall of the special layout: $(head -n 12 "$W/pty.out") $(cat "$SP/zshrc" 2>&1)"; fi
 
 # --- the uninstaller removes what the record names, and removes the record last -----------------------------------------------------------------------
 UN="$W/copy-uninstall"; cp -a "$COPY" "$UN"
@@ -263,9 +267,12 @@ open(p, 'w').write(s.replace(mark, probe + mark))
 PY
 : > "$W/un.log"
 RC=0; ( cd "$W" && env -i HOME="$PWH" PATH="/usr/bin:/bin" bash "$UN/uninstall.sh" --bin-dir "$LB" --all ) >"$W/out" 2>&1 || RC=$?
+[[ "$RC" == 102 && -e "$L/cfg" && -e "$LB/safe-roots" && ! -s "$W/un.log" ]] && pass "uninstall --all over the installed layout without a terminal: 102, nothing removed" || fail "uninstall --all unattended over a relocated layout: rc=$RC $(cat "$W/out")"
+PTY_COPY="$UN" PTY_SCRIPT=uninstall.sh run_pty "remove roots" "" --bin-dir "$LB" --all
+RC=$(head -n1 "$W/pty.out" | cut -d' ' -f1)
 if [[ "$RC" == 0 && ! -e "$L/cfg" && ! -e "$L/dat" && ! -e "$LB/safe" && ! -e "$LB/safe-roots" && "$(cat "$W/un.log")" == "safe:gone config:gone" ]] && ! grep -q "$L/cfg/install-wrappers.zsh" "$L/zshrc"; then
   pass "uninstall --bin-dir reads the record: it removes the config and data it names, strips the absolute zshrc lines, and removes the record last"
-else fail "uninstall (rc=$RC): $(cat "$W/out") log: $(cat "$W/un.log"); left: $(ls "$L" "$LB" 2>&1)"; fi
+else fail "uninstall (rc=$RC): $(head -n 14 "$W/pty.out") log: $(cat "$W/un.log"); left: $(ls "$L" "$LB" 2>&1)"; fi
 RC=0; ( cd "$W" && env -i HOME="$W/home-other" PATH="/usr/bin:/bin" bash "$COPY/uninstall.sh" ) >"$W/out" 2>&1 || RC=$?
 [[ "$RC" == 100 ]] && pass "the uninstaller refuses a HOME that is not the passwd home, like the installer" || fail "uninstall with another HOME: rc=$RC"
 
@@ -351,13 +358,13 @@ if [[ "$RC" != 0 && "$(upgrade_digest)" == "$du0" && "$(env -i HOME="$U/home" PA
   pass "a failed build leaves the installation that was there whole: not one file replaced or left beside it, and the dispatcher still answers"
 else fail "failed build: rc=$RC changed=$([[ "$(upgrade_digest)" == "$du0" ]] && echo no || echo YES) $(tail -n 3 "$W/out")"; fi
 # the dispatcher of each pin beside the library of this tree, with the record: the one that reads its library beside itself is refused on one final line; the other never sees it
-old_beside() { # <pin>
-  local pin="$1" M="$W/old-$1"; rm -rf "$M"; mkdir -p "$M/bin" "$M/tools" "$M/home" "$M/config" "$M/data" "$M/cache" "$M/comp"
+old_beside() { # <pin> [NAME=value ...]: the environment words are exported into the run (a caller's environment)
+  local pin="$1" M="$W/old-$1"; shift; rm -rf "$M"; mkdir -p "$M/bin" "$M/tools" "$M/home" "$M/config" "$M/data" "$M/cache" "$M/comp"
   git -C "$ROOT" archive "$pin" bin share docs VERSION | tar -x -C "$M"
   cp "$W/core-built" "$M/bin/safe-core"; cp "$ROOT/lib/gate-lib.sh" "$M/bin/safe-gate-lib.sh"
   printf 'schema=1\nhome=%s\nconfig=%s\ndata=%s\nbin=%s\ncompletions=%s\ncache=%s\nzshrc=%s\n' "$M/home" "$M/config" "$M/data" "$M/bin" "$M/comp" "$M/cache" "$M/home/.zshrc" > "$M/bin/safe-roots"
   printf '#!/usr/bin/bash -p\nprintf "FAKE_NPM\\n" >> %q\n' "$M/npm.ran" > "$M/tools/npm"; chmod +x "$M/tools/npm"
-  RC=0; ( cd "$W" && env -i HOME="$M/home" PATH="$M/tools:/usr/bin:/bin" bash -p "$M/bin/safe" gate npm -- install fixture@1.0.0 ) >"$W/out" 2>&1 || RC=$?
+  RC=0; ( cd "$W" && env -i HOME="$M/home" PATH="$M/tools:/usr/bin:/bin" "$@" bash -p "$M/bin/safe" gate npm -- install fixture@1.0.0 ) >"$W/out" 2>&1 || RC=$?
   OLD_DIR="$M"
 }
 if git -C "$ROOT" cat-file -e 0810901^{commit} 2>/dev/null && git -C "$ROOT" cat-file -e b78180c^{commit} 2>/dev/null; then
@@ -365,11 +372,28 @@ if git -C "$ROOT" cat-file -e 0810901^{commit} 2>/dev/null && git -C "$ROOT" cat
   if [[ "$RC" == 100 && "$(last_line)" == *"safe is being upgraded"* && "$(grep -c '^safe: BLOCKED' "$W/out")" == 1 && ! -e "$OLD_DIR/npm.ran" ]] && ! grep -q 'unbound variable' "$W/out"; then
     pass "the dispatcher of 0810901 beside this tree's library: 100 on one final line saying safe is being upgraded, nothing ran, no unbound variable"
   else fail "0810901 beside the new library: rc=$RC $(cat "$W/out")"; fi
+  # the same window, with the caller's environment naming the roots: a dispatcher of an earlier release assigns no SAFE_ROOT_* name and removes none, so what the caller exported is what the library would
+  # read; it holds a grant and a script grant for the fixture. The library refuses (a root that is exported was not assigned by a dispatcher that read a record).
+  ST="$W/second-tree"; rm -rf "$ST"; mkdir -p "$ST/config/run" "$ST/data/run"; 
+  printf '{"packages":{"fixture":{"version":"1.0.0","sha":"a","ecosystem":"npm","added":"2026-08-27"}}}\n' > "$ST/config/run/host-allow.json"
+  printf '{"packages":{"fixture":{"version":"1.0.0","scripts":["postinstall"],"added":"2026-08-27"}}}\n' > "$ST/config/run/scripts-allow.json"
+  touch "$W/second-tree-stamp"; sleep 0.05
+  old_beside 0810901 SAFE_ROOT_HOME="$ST" SAFE_ROOT_CONFIG="$ST/config" SAFE_ROOT_DATA="$ST/data" SAFE_ROOT_RUN_CONFIG="$ST/config/run" SAFE_ROOT_RUN_DATA="$ST/data/run" SAFE_ROOT_AUDIT_CONFIG="$ST/config/audit" SAFE_ROOT_AUDIT_DATA="$ST/data/audit"
+  if [[ "$RC" == 100 && "$(last_line)" == *"safe is being upgraded"* && "$(grep -c '^safe: BLOCKED' "$W/out")" == 1 && ! -e "$OLD_DIR/npm.ran" ]] && ! grep -q 'unbound variable\|host-allow\|scripts-allow' "$W/out" && [[ -z "$(find "$ST" -newer "$W/second-tree-stamp" -type f 2>/dev/null)" ]]; then
+    pass "the dispatcher of 0810901 beside this tree's library, the caller exporting SAFE_ROOT_* naming a tree with a grant and a script grant: 100 on one line, nothing ran, the grants are not honoured"
+  else fail "0810901 beside the new library with exported roots: rc=$RC $(cat "$W/out") ran=$(ls "$OLD_DIR" | tr '\n' ' ')"; fi
   old_beside b78180c
   if [[ "$RC" != 1 ]] && ! grep -q 'unbound variable' "$W/out" && [[ ! -e "$OLD_DIR/npm.ran" ]]; then
     pass "the dispatcher of b78180c (it reads its library from the configuration root, never beside itself) is not broken by the library of this tree: no unbound variable, nothing ran"
   else fail "b78180c beside the new library: rc=$RC $(cat "$W/out")"; fi
 elif [[ "${SAFE_TEST_STRICT:-}" == 1 ]]; then fail "the pinned releases b78180c and 0810901 are not in this clone: the upgrade-window cases cannot run"
 else printf 'SKIP: the pinned releases are not in this clone\n'; fi
+
+# --- the installer writes only a record its readers accept ---------------------------------------------------------------------------------------------
+LONG="$W/longroots"; mkdir -p "$LONG/bin"; seg="$(head -c 230 /dev/zero | tr '\0' 'a')"
+ARGS_LONG=(--home-dir "$LONG/home" --bin-dir "$LONG/bin" --config-dir "$LONG/c/$seg/$seg/$seg/$seg" --data-dir "$LONG/d/$seg/$seg/$seg/$seg" --completions-dir "$LONG/m/$seg/$seg/$seg/$seg" --cache-dir "$LONG/k/$seg/$seg/$seg/$seg" --zshrc "$LONG/z/$seg/$seg/$seg/$seg")
+RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" GOCACHE="$W/gocache" TMPDIR="$W/tmp" bash "$COPY/install.sh" "${ARGS_LONG[@]}" --run ) >"$W/out" 2>&1 || RC=$?
+if [[ "$RC" != 0 && "$(last_line)" == *"more than 4096 bytes"* && -z "$(ls -A "$LONG/bin")" ]]; then pass "a layout whose record the readers would refuse (more than 4096 bytes) is refused before anything is replaced: no record, no staged file left"
+else fail "a record over the readers' bound: rc=$RC left=[$(ls -A "$LONG/bin")] $(tail -n 2 "$W/out")"; fi
 
 finish

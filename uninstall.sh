@@ -23,6 +23,7 @@ ARG_HOME="" ARG_BIN="" ARG_CONFIG="" ARG_DATA="" ARG_COMPLETIONS="" ARG_ZSHRC=""
 ARG_SKILL_DIRS=()
 
 REMOVE_CONFIG=0
+REMOVE_FLAG=""
 REMOVE_SOURCE=0
 
 # BEGIN roots-layout (the same text in install.sh and uninstall.sh; tests/contract/drift.sh holds the two copies identical)
@@ -55,6 +56,7 @@ roots_parse_record() {
   for k in "${ROOT_KEYS[@]}"; do printf -v "REC_$k" '%s' ""; done
   [[ -f "$file" && ! -L "$file" && -r "$file" ]] || return 1
   while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" != *$'\r'* ]] || return 1
     [[ -z "$line" || "$line" == '#'* ]] && continue
     [[ "$line" == *=* ]] || return 1
     key="${line%%=*}"; val="${line#*=}"
@@ -207,9 +209,11 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --all)
       REMOVE_CONFIG=1
+      REMOVE_FLAG="--all"
       ;;
     --purge)
       REMOVE_CONFIG=1
+      REMOVE_FLAG="--purge"
       REMOVE_SOURCE=1
       ;;
     --home-dir|--bin-dir|--config-dir|--data-dir|--completions-dir|--zshrc|--cache-dir|--agent-skill-dir)
@@ -240,15 +244,15 @@ done
 
 # What is removed is what the record names (or the arguments), never what the environment or HOME names; the same rules as install.sh (the roots, the refusals, the confirmation).
 roots_define uninstall
-# --purge removes the config, data and cache roots recursively: a root that is not the default of the record's home for its key is listed and typed for, at an operator terminal (102 anywhere else),
-# before anything is removed.
-if (( REMOVE_SOURCE )) && { ! roots_same "$ROOT_config" "$ROOT_home/.config/safe" || ! roots_same "$ROOT_data" "$ROOT_home/.local/share/safe" || ! roots_same "$ROOT_cache" "$ROOT_home/.cache/safe"; }; then
+# --all and --purge both remove the config, data and cache roots recursively: a root that is not the default of the record's home for its key is listed and typed for, at an operator terminal
+# (102 anywhere else), before anything is removed. The default roots are removed unattended, as ever.
+if (( REMOVE_CONFIG )) && { ! roots_same "$ROOT_config" "$ROOT_home/.config/safe" || ! roots_same "$ROOT_data" "$ROOT_home/.local/share/safe" || ! roots_same "$ROOT_cache" "$ROOT_home/.cache/safe"; }; then
   _listed="$ROOT_config $ROOT_data $ROOT_cache"
   if ! roots_operator_terminal || [[ ! -r /dev/tty ]]; then
-    err "refused: --purge would remove these directories recursively, and they are not the defaults of $ROOT_home ($_listed); nothing was removed. Re-run at your terminal to confirm"
+    err "refused: $REMOVE_FLAG would remove these directories recursively, and they are not the defaults of $ROOT_home ($_listed); nothing was removed. Re-run at your terminal to confirm"
     exit 102
   fi
-  printf '%s\n' "safe: --purge would remove these directories and everything in them:" >/dev/tty
+  printf '%s\n' "safe: $REMOVE_FLAG would remove these directories and everything in them:" >/dev/tty
   for _d in "$ROOT_config" "$ROOT_data" "$ROOT_cache"; do printf '  %s\n' "$_d" >/dev/tty; done
   printf 'Type "remove roots" to proceed: ' >/dev/tty
   IFS= read -r _reply </dev/tty || _reply=""

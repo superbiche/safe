@@ -16,7 +16,7 @@
 # Sourced by bin/safe. It defines functions only — sourcing must never exit or
 # mutate the caller's shell state. Entry point: safe_gate_main <tool> <args...>.
 
-# The roots (ticket 1682, B2) are the dispatcher's: it reads the record beside itself and this library uses what it read (SAFE_ROOT_*, assigned there, never read from the environment).
+# The roots (ticket 1682, B2) are the dispatcher's: it reads the record beside itself and this library uses what it read (SAFE_ROOT_*, assigned there: the entry point of the gate refuses a root that is unset, empty or exported, so one that came from the caller's environment is never used).
 
 # Socket budget handed to the audit child (SAFE_AUDIT_SOCKET_TIMEOUT). The
 # audit's own default is 30s — tuned for direct operator runs; under the gate
@@ -12490,13 +12490,25 @@ safe_gate_mise() {
   safe_gate_exec_real mise "$@"
 }
 
-safe_gate_main() {
-  # The entry point of the gate. A dispatcher that read no roots record (the one of an earlier release, in the few renames between the library of this release being written and its own) has
-  # assigned no root: the library refuses on one final line, cleanly, and says what to do (ticket 1682, B2). Sourcing the library never exits: only this entry point does.
-  if [[ -z "${SAFE_ROOT_RUN_CONFIG:-}" || -z "${SAFE_ROOT_HOME:-}" ]]; then
+# The roots the dispatcher assigned (ticket 1682, B2). A dispatcher that read no roots record (the one of an earlier release, in the few renames between the library of this release being written and
+# its own) assigned no root: the entry points of the gate refuse on one final line, cleanly, and say what to do. Sourcing the library never exits: only an entry point does.
+safe_gate_roots_check() {
+  # Every root name this library reads (SAFE_ROOT_HOME, _DATA, _RUN_CONFIG, _RUN_DATA) must have been ASSIGNED by a dispatcher that read a record: a name that is unset or empty, or that carries
+  # the export attribute (the programs of this release never export a root, and safe_roots_load unsets a name before it assigns it), came from the caller's environment, which a dispatcher
+  # of an earlier release does not clear: the library refuses rather than serve a store the caller named.
+  local _root_name _root_decl _root_unassigned=0
+  for _root_name in SAFE_ROOT_HOME SAFE_ROOT_DATA SAFE_ROOT_RUN_CONFIG SAFE_ROOT_RUN_DATA; do
+    [[ -n "${!_root_name:-}" ]] || { _root_unassigned=1; break; }
+    _root_decl="$(declare -p "$_root_name" 2>/dev/null)" || { _root_unassigned=1; break; }
+    [[ "$_root_decl" != declare\ -*x* ]] || { _root_unassigned=1; break; }
+  done
+  if (( _root_unassigned )); then
     printf 'safe: BLOCKED — safe is being upgraded: this dispatcher has not read the roots record that the library installed beside it needs; retry in a moment, and re-run install.sh at your terminal if it lasts\n' >&2
     exit 100
   fi
+}
+safe_gate_main() {
+  safe_gate_roots_check
   safe_gate_mirror_stderr
   local SAFE_GATE_SOCKET_COMMAND_CONSENT=0
   export -n SAFE_GATE_SOCKET_COMMAND_CONSENT
@@ -12515,6 +12527,7 @@ safe_gate_main() {
 # internal continuation shares this command's consent without exporting it to
 # wrappers or child install scripts. Every external entry calls main and resets.
 safe_gate_dispatch() {
+  safe_gate_roots_check
   local tool="${1:-}"
   shift || true
 

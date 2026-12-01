@@ -13,7 +13,7 @@ sig = "a123258635256dff"
 [[bindings]]
 doc = "docs/command-reference.md"
 target = "install.sh"
-sig = "b3f40a9f6a67086e"
+sig = "c24c91ed694e06bc"
 
 [[bindings]]
 doc = "docs/command-reference.md"
@@ -23,7 +23,7 @@ sig = "b10089b74238079a"
 [[bindings]]
 doc = "docs/configuration.md"
 target = "bin/safe-audit"
-sig = "e7933f0c60c7f6d1"
+sig = "189d932b14d90075"
 
 [[bindings]]
 doc = "docs/configuration.md"
@@ -33,42 +33,42 @@ sig = "164a154cf29d5676"
 [[bindings]]
 doc = "docs/dependencies.md"
 target = "bin/safe-audit"
-sig = "e7933f0c60c7f6d1"
+sig = "189d932b14d90075"
 
 [[bindings]]
 doc = "docs/index.md"
 target = "install.sh"
-sig = "b3f40a9f6a67086e"
+sig = "c24c91ed694e06bc"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
 target = "install.sh"
-sig = "b3f40a9f6a67086e"
+sig = "c24c91ed694e06bc"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
 target = "lib/gate-lib.sh"
-sig = "a4ab226e4a2f4bd5"
+sig = "97490c925362c337"
 
 [[bindings]]
 doc = "docs/installation.md"
 target = "install.sh"
-sig = "b3f40a9f6a67086e"
+sig = "c24c91ed694e06bc"
 
 [[bindings]]
 doc = "docs/installation.md"
 target = "uninstall.sh"
-sig = "faa2d146b1c2ba47"
+sig = "6cace5389433e0dc"
 
 [[bindings]]
 doc = "docs/integration-flows.md"
 target = "install.sh"
-sig = "b3f40a9f6a67086e"
+sig = "c24c91ed694e06bc"
 
 [[bindings]]
 doc = "docs/integration-flows.md"
 target = "lib/gate-lib.sh"
-sig = "a4ab226e4a2f4bd5"
+sig = "97490c925362c337"
 
 [[bindings]]
 doc = "docs/operations.md"
@@ -78,7 +78,7 @@ sig = "164a154cf29d5676"
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "bin/safe-audit"
-sig = "e7933f0c60c7f6d1"
+sig = "189d932b14d90075"
 
 [[bindings]]
 doc = "docs/private-registries.md"
@@ -103,12 +103,12 @@ sig = "777d4d9bbd15aa2a"
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "lib/gate-lib.sh"
-sig = "a4ab226e4a2f4bd5"
+sig = "97490c925362c337"
 
 [[bindings]]
 doc = "docs/safe-audit.md"
 target = "bin/safe-audit"
-sig = "e7933f0c60c7f6d1"
+sig = "189d932b14d90075"
 
 [[bindings]]
 doc = "docs/safe-audit.md"

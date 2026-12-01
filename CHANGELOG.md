@@ -35,8 +35,8 @@
   record that is not a regular file (checked before it is opened), and one larger than 4096 bytes. The installer prepares the upgrade before it replaces the first file (the core is built into a staging file,
   every file is staged beside its destination) and then replaces the record, the library, the programs and the dispatcher by renames back to back, so a failed build leaves the installation whole; the library
   called by a dispatcher of an earlier release that read no record refuses on one line (100, "safe is being upgraded"). `uninstall.sh --all` and `--purge` and `install.sh` refuse a config, data or cache root that
-  is `/`, the home, an ancestor of the home, or is or contains another root, and `--purge` of roots that are not the defaults asks for a typed phrase listing what it removes; a record that is there and cannot be read
-  is never a fallback to the defaults. `release follow`'s printed operator override carries the record's roots when they are not the defaults.
+  is `/`, the home, an ancestor of the home, or is or contains another root, and `--all` or `--purge` over roots that are not the defaults asks for a typed phrase listing what it removes (102 without an operator terminal); a record that is there and cannot be read
+  is never a fallback to the defaults. The installer writes only a record its readers accept (checked before anything is replaced). In the upgrade window the library refuses (100, one line) when its roots are unset, empty or exported by the caller, because a dispatcher of an earlier release assigns none. `release follow`'s printed operator override carries the record's roots when they are not the defaults.
 - Gate: the programs run under a PATH of their own, and a program a caller puts first on PATH is no longer one of the tools of the gate (ticket 1682, B1). A `timeout`,
   `jq`, `sed`, `curl` or `git` placed first on `PATH` by a project file or a shell profile could replace the tool the gate runs (a `timeout` shim bypassed the
   audit; a `socket` or an `osv-scanner` could answer for the check). Now `safe`, `safe-run` and `safe-audit` assign `PATH=/usr/bin:/bin` before their first external command

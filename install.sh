@@ -179,6 +179,7 @@ roots_parse_record() {
   for k in "${ROOT_KEYS[@]}"; do printf -v "REC_$k" '%s' ""; done
   [[ -f "$file" && ! -L "$file" && -r "$file" ]] || return 1
   while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" != *$'\r'* ]] || return 1
     [[ -z "$line" || "$line" == '#'* ]] && continue
     [[ "$line" == *=* ]] || return 1
     key="${line%%=*}"; val="${line#*=}"
@@ -1283,6 +1284,14 @@ strip_grant_reasons() {
 # record first and the dispatcher last: the window in which a dispatcher of an earlier release meets the library of this one is the length of a few renames, and what it meets there is a clean
 # refusal (lib/gate-lib.sh, safe_gate_main).
 mkdir -p "$BIN_DIR" "$CONFIG_BASE"
+_record_tmp="$(stage_beside "$BIN_DIR/safe-roots")" || die "cannot stage the roots record"
+STAGED+=("$_record_tmp"$'\t'"$BIN_DIR/safe-roots")
+roots_record_text > "$_record_tmp" && chmod 0644 "$_record_tmp" || die "cannot stage the roots record $BIN_DIR/safe-roots"
+# The installer writes only a record its readers accept: the staged one is read back by the installer's own parser and held to the readers' bound, and a layout whose record would be refused is refused
+# here, with nothing replaced.
+roots_record_size_ok() { local LC_ALL=C c=""; IFS= read -r -d '' -N 4097 c < "$1" || true; (( ${#c} <= 4096 )); }
+roots_record_size_ok "$_record_tmp" || die "refused: the roots these arguments name make a record of more than 4096 bytes, which the programs refuse to read; use shorter paths. Nothing was replaced"
+roots_parse_record "$_record_tmp" || die "refused: the roots record these arguments name would be refused by the programs that read it (a path with a carriage return or a control character, or a root that is not absolute). Nothing was replaced"
 SAFE_CORE_BUILD="$(mktemp "${TMPDIR:-/tmp}/safe-core.XXXXXX" 2>/dev/null)" || die "cannot allocate safe-core build output"
 safe_core_version="$(tr -d '[:space:]' < "$REPO_DIR/VERSION")"
 # The build starts the Go toolchain and nothing else: no revision stamping (the build would start `git`, found on the caller's PATH), no cgo (it would start a C compiler found there),
@@ -1299,9 +1308,6 @@ if ! (
 ); then
   die "safe-core build failed (the build runs offline, with the local toolchain only: GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-buildvcs=false CGO_ENABLED=0; the core has no module dependency, so a message above about a module or a toolchain it would have downloaded means go.mod asks for a newer Go than $GO_BIN)"
 fi
-_record_tmp="$(stage_beside "$BIN_DIR/safe-roots")" || die "cannot stage the roots record"
-STAGED+=("$_record_tmp"$'\t'"$BIN_DIR/safe-roots")
-roots_record_text > "$_record_tmp" && chmod 0644 "$_record_tmp" || die "cannot stage the roots record $BIN_DIR/safe-roots"
 # The dispatcher loads its library from beside itself and nothing else, and both are written by this run, by the same renames.
 stage_file 0644 "$REPO_DIR/lib/gate-lib.sh" "$GATE_LIB_TARGET"
 # The agent contract and the scanner adapter sit beside the dispatcher like the library: found from its location, never from the configuration root.
