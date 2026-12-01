@@ -28,6 +28,7 @@ ASSIGN = re.compile(
 ASSIGN_FD = re.compile(r'\{(SAFE_[A-Z0-9_]+)\}\s*[<>]')
 ASSIGN_OTHER = re.compile(r'(?:read\s+(?:-[a-zA-Z]+\s+(?:\S+\s+)?)*|printf\s+-v\s+|mapfile\s+(?:-[a-zA-Z]+\s+(?:\S+\s+)?)*|for\s+|local\s+(?:-[a-zA-Z]+\s+)?|declare\s+(?:-[a-zA-Z]+\s+)?)(SAFE_[A-Z0-9_]+)\b')
 EXPORT = re.compile(r'^\s*export\s+(?!-n\b)(.*)$')
+CMD_POSITION = re.compile(r'(?:^\s*|\$\(|&&\s*|\|\|\s*|;\s*)"\$\{(?:lane_audit|audit)\}"\s')
 PROGRAM_WORD = re.compile(r'"\$\{?(?:AUDIT_EXE|RUN_EXE|SAFE_GATE_AUDIT_EXE|SAFE_SELF|audit)\}?"')
 STARTERS = ("safe_start", "safe_exec", "safe_as_caller")
 NOT_A_START = re.compile(
@@ -123,7 +124,7 @@ def check(root, files, findings):
         # start
         if f in ("bin/safe", "bin/safe-run", "bin/safe-audit", LIBRARY):
             for lineno, line in logical_lines(text):
-                if not PROGRAM_WORD.search(line) or NOT_A_START.search(line):
+                if not (PROGRAM_WORD.search(line) or CMD_POSITION.search(line)) or NOT_A_START.search(line):
                     continue
                 if any(s in line for s in STARTERS):
                     continue

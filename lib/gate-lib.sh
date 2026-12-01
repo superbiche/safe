@@ -7300,7 +7300,7 @@ safe_gate_project_lane_run() {
   evidence_read_at="${SECONDS}"
   local evidence_why=""
   # the reader finds its own core, the sibling of the auditor this lane runs (the one it verified): nothing of the caller's environment names it
-  "${lane_audit}" scanner-batch --evidence --state-dir "${state_dir}" <<<"${request}" >"${evidence}" 2>"${scratch}/evidence.err" || rc=$?
+  safe_start "${lane_audit}" scanner-batch --evidence --state-dir "${state_dir}" <<<"${request}" >"${evidence}" 2>"${scratch}/evidence.err" || rc=$?
   if (( rc != 0 )); then
     evidence_why="the advisory reader exited ${rc}"
   elif ! jq -e '.schema_version == 1 and (.identities | type == "array") and (.blocklist | type == "array")' "${evidence}" >/dev/null 2>&1; then

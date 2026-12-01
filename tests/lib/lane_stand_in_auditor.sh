@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # The live binding suite's stand-in for the auditor (scenarios A to J). It answers every entry it stands for with the members and types of the
 # REAL answers: tests/contract/lane_auditor.sh holds it to tests/lib/lane_auditor_shapes.json, which that suite generates from the real entries.
+# the gate's leading ARGUMENTS to the auditor (ticket 1682, B3) are not the command the stand-in answers to
+while :; do case "${1:-}" in --no-init|--socket-consent) shift ;; --result-out|--artifact-lockfile|--scratch) shift 2 ;; *) break ;; esac; done
 if [[ "${1:-}" == "scanner-batch" ]]; then
   jq -c --arg adv "${LIVE_ADVISORY_NAME:-}" --arg mal "${LIVE_MALWARE_NAME:-}" --arg blocked "${LIVE_BLOCKLISTED:-}" '{schema_version: 1, policy: {block_severities: ["critical"]},
           identities: [.packages[] | {name, version, coverage: "complete", gap: "",
