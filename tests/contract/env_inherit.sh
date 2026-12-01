@@ -149,5 +149,11 @@ if [[ -z "$(env_of https_proxy)" && -z "$(env_of CURL_CA_BUNDLE)" && "$(grep -c 
 else fail "bad network configuration: $(head -c 300 "$W/err")"; fi
 rm -f "$CFG/run/config.json"
 
+# --- 8. doctor shows what is set from the list and what safe cannot hold -------------------------------------------------------------------------------------------------------------
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" LD_PRELOAD=/nonexistent.so 'BASH_FUNC_probe%%=() { :; }' SAFE_AUDIT_VERBOSE=1 SAFE_AUDIT_SCAN_MODE=deps "$L/safe" doctor --json ) >"$W/out" 2>"$W/err"; RC=$?
+if [[ "$RC" == 0 ]] && jq -e '.environment.set == ["SAFE_AUDIT_VERBOSE"] and .environment.unheld.loader == ["LD_PRELOAD"] and .environment.unheld.exported_functions == ["probe"] and (.environment.list | index("SAFE_AUDIT_SOCKET_TIMEOUT")) != null and (.ignored_variables == ["SAFE_AUDIT_SCAN_MODE"])' "$W/out" >/dev/null; then
+  pass "doctor --json: environment.list, environment.set (the listed names set here), environment.unheld (a loader-family name and an exported function) and the ignored names"
+else fail "doctor --json environment: rc=$RC $(jq -c '[.environment.set, .environment.unheld, .ignored_variables]' "$W/out" 2>&1 | head -c 300)"; fi
+
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]
