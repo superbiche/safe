@@ -46,9 +46,11 @@ safe_roots_load() {
   [[ ! -L "$file" ]] || safe_roots_refuse "$file is a symbolic link"
   [[ -f "$file" && -r "$file" ]] || safe_roots_refuse "$file cannot be read"
   # The record is read whole, under one bound (4096 bytes: a record is a few hundred) and with one rule for line ends (newline only: a carriage return is refused), exactly as the core reads it.
-  local first=1 content="" LC_ALL=C
+  local first=1 content="" LC_ALL=C _nul=""
   IFS= read -r -d '' -N 4097 content < "$file" || true
   (( ${#content} <= 4096 )) || safe_roots_refuse "$file is larger than 4096 bytes"
+  # a NUL byte: bash drops it from what it reads (a value would not be the bytes on disk), so it is refused (`read -d ''` returns success only when it met one: builtins only)
+  if IFS= read -r -d '' _nul < "$file"; then safe_roots_refuse "$file has a NUL byte"; fi
   [[ "$content" != *$'\r'* ]] || safe_roots_refuse "$file has a carriage return (a record is written with newline line ends)"
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ -z "$line" || "$line" == '#'* ]] && continue
@@ -206,9 +208,8 @@ CORE_EXE="$SAFE_RUN_SELF_DIR/safe-core"
 HOST_ALLOW_LOG_DIR="$SAFE_ROOT_AUDIT_DATA"
 HOST_ALLOW_LOG_FILE="$HOST_ALLOW_LOG_DIR/host-allow-log.jsonl"
 # The host-allow review digest. Config root rather than data because it is an
-# operator-facing status surface, and safe-audit's config dir (same override
-# name) because one SAFE_CONFIG_DIR redirect must move a whole installation
-# coherently. Machine-local by design: this replaced a note written into the
+# operator-facing status surface, and under the same configuration root as safe-audit's, so
+# that one installation has one root (the record's). Machine-local by design: this replaced a note written into the
 # safe repo's inbox, which is a capture lane for asks, not a channel for a
 # report that regenerates every week.
 HOST_ALLOW_DIGEST_DIR="$SAFE_ROOT_AUDIT_CONFIG"
@@ -395,11 +396,8 @@ caller_info() {
 # ---------------------------------------------------------------------------
 ensure_dirs() {
   mkdir -p "$CONFIG_DIR" "$DATA_DIR"
-  # #87 (F4): never create the trust stores under an unblessed redirected root.
-  # They carry no authority there (trust reads resolve to the canonical store),
-  # so a refused trust write must leave nothing behind. Operational config
-  # (blocked/config/sandbox-known) still seeds so a legitimately relocated
-  # config keeps working.
+  # The trust stores (host-allow, scripts-allow) are written only by the commands that add
+  # a grant; operational config (blocked/config/sandbox-known) is seeded here.
   [[ -f "$HOST_ALLOW_FILE" ]]    || seed_file "$HOST_ALLOW_FILE"    '{"packages":{}}'
   [[ -f "$SCRIPTS_ALLOW_FILE" ]] || seed_file "$SCRIPTS_ALLOW_FILE" '{"packages":{}}'
   [[ -f "$SANDBOX_KNOWN_FILE" ]] || seed_file "$SANDBOX_KNOWN_FILE" '{"packages":{}}'
@@ -928,8 +926,8 @@ resolve_package_key_in_file() {
 trust_store_file() { printf '%s/%s' "$CONFIG_DIR" "$1"; }
 
 # Echo a trust store's JSON, defaulting to an empty package set when the file is
-# absent. An unblessed redirect seeds no host/scripts trust files (F4), so the
-# non-guarded management readers (list/remove) must treat "absent" as "empty"
+# absent. A store nobody has written to is not seeded, so the management readers
+# (list/remove) must treat "absent" as "empty"
 # instead of aborting on jq's missing-file status under set -e / pipefail (N1
 # sibling class). A malformed present file still surfaces jq's error, unchanged.
 load_trust_store_json() {
@@ -978,13 +976,9 @@ in_blocked() {
   local pkg="$1"
   local entry
   # Fail-closed doctrine + standing operator ruling ("fail-closed stays for
-  # malice signals — blocklist ..."): the blocklist is a malice signal, so a
-  # redirected config root — blessed OR not — may ADD blocks but must never HIDE
-  # a canonical one. The SAFE_RUN_TRUST_OVERRIDE token blesses trust GRANTS
-  # (host-exec, lifecycle scripts), never the suppression of a block; a
-  # forgeable env var must not be able to empty the blocklist. So any
-  # non-canonical root ALWAYS unions the canonical store in (F2). The canonical
-  # path is the literal $HOME-anchored one (symlink-flip immune, F3).
+  # malice signals — blocklist ..."): the blocklist is a malice signal. There is ONE
+  # blocklist, the file of the run directory under the record's configuration root; no
+  # variable names another, so there is no second store to union in.
   local -a blocked_files=("$BLOCKED_FILE")
   local f
   for f in "${blocked_files[@]}"; do
@@ -1657,9 +1651,9 @@ dispatch_run() {
   else
     # Note in audit if a host-allow entry was bypassed because runner lacks
     # ignore-scripts support. (Only relevant info; not an error.) Read the
-    # honored store (canonical unless a blessed redirect) and tolerate its
-    # absence: a fresh unblessed redirect seeds no host-allow file (F4), so
-    # this purely-informational read must never abort the run under set -e (N1).
+    # one store (the record's) and tolerate its absence: a store nobody has
+    # written to is not seeded, so this purely-informational read must never abort the run
+    # under set -e (N1).
     local ha_file ha_entry=""
     ha_file="$(trust_store_file host-allow.json)"
     if [[ -f "$ha_file" ]]; then
@@ -1936,8 +1930,7 @@ write_host_allow_entry_locked() (
   # origin changed its override; a local operator pin is never touched.
   local block_override="${10:-}"
   local tmp ha_file
-  # #87: write the sanctioned store (literal canonical, or a blessed redirect);
-  # callers are already write-guarded against an unblessed redirect.
+  # write the one store: the run directory under the record's configuration root.
   ha_file="$(trust_store_file host-allow.json)"
   # Recheck UNION under the caller's lock after registry validation.
   local local_entry local_version local_generation local_origin incoming_epoch existing_epoch
@@ -3051,8 +3044,7 @@ cmd_host_allow_follow() (
 # decision core is safe-core private-trust; safe never handles a registry
 # credential.
 #
-# Registry changes are operator-TTY only, refused on a redirected trust root,
-# and logged. A host that publishes a signed export republishes
+# Registry changes are operator-TTY only, written to the one store of the record, and logged. A host that publishes a signed export republishes
 # its private-registry statement in the same gesture; followers take it
 # through `safe run host-allow follow` (or `private-registry follow`).
 # ---------------------------------------------------------------------------
@@ -3358,7 +3350,7 @@ cmd_host_allow_add() {
 cmd_host_allow_remove() {
   local pkg="${1:-}"
   [[ -z "$pkg" ]] && die "usage: safe run host-allow remove <pkg>"
-  # An unblessed redirect seeds no host-allow file (F4): nothing to remove,
+  # No host-allow file yet (nobody granted anything): nothing to remove,
   # rather than aborting on jq's missing-file status (N1 sibling class).
   [[ -f "$HOST_ALLOW_FILE" ]] || { info "host-allow is empty; nothing to remove"; return 0; }
   with_host_allow_lock "$HOST_ALLOW_FILE" host_allow_remove_locked "$pkg" || return $?
@@ -3917,8 +3909,7 @@ cmd_scripts_allow_add() {
   [[ -z "$sha" ]] && die "could not fetch registry integrity for ${PKG_NAME}@${PKG_VERSION} — refusing a grant not bound to the reviewed artifact"
 
   local tmp sa_file
-  # #87: write the sanctioned store (literal canonical, or a blessed redirect);
-  # cmd_scripts_allow_add is already write-guarded against an unblessed redirect.
+  # write the one store: the run directory under the record's configuration root.
   sa_file="$(trust_store_file scripts-allow.json)"
   tmp=$(stage_beside "$sa_file")
   jq --arg p "$PKG_NAME" --arg v "$PKG_VERSION" --arg s "$sha" \
@@ -3938,7 +3929,7 @@ cmd_scripts_allow_add() {
 cmd_scripts_allow_remove() {
   local pkg="${1:-}"
   [[ -z "$pkg" ]] && die "usage: safe run scripts-allow remove <pkg>"
-  # An unblessed redirect seeds no scripts-allow file (F4): nothing to remove,
+  # No scripts-allow file yet (nobody granted anything): nothing to remove,
   # rather than aborting on jq's missing-file status (N1 sibling class).
   [[ -f "$SCRIPTS_ALLOW_FILE" ]] || { info "scripts-allow is empty; nothing to remove"; return 0; }
   pkg=$(resolve_package_key_in_file "$SCRIPTS_ALLOW_FILE" "$pkg")
@@ -4169,7 +4160,7 @@ cmd_audit() {
 
 cmd_status() {
   local host_count sandbox_count install_count blocked_count
-  # Absent store -> 0 (a fresh unblessed redirect seeds no host-allow file, F4;
+  # Absent store -> 0 (no host-allow file until a grant is written;
   # a status read must never abort under set -e, N1 sibling). A present-but-
   # malformed store shows a visible marker rather than a silent 0 (N3).
   host_count=$(store_count "$HOST_ALLOW_FILE")

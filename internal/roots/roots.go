@@ -108,6 +108,9 @@ func Load(dir string) (Roots, error) {
 	if len(raw) > MaxRecordBytes {
 		return Roots{}, refuse("%s is larger than %d bytes", file, MaxRecordBytes)
 	}
+	if bytes.IndexByte(raw, 0) >= 0 {
+		return Roots{}, refuse("%s has a NUL byte", file)
+	}
 	if bytes.IndexByte(raw, '\r') >= 0 {
 		return Roots{}, refuse("%s has a carriage return (a record is written with newline line ends)", file)
 	}

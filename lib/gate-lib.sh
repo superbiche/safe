@@ -3525,9 +3525,8 @@ safe_gate_npm_lockdiff_preflight() {
 # exactly one JSON document that sets install.project_lane to the boolean true.
 safe_gate_project_lane_enabled() {
   local config out
-  # The operator's canonical configuration only (or a redirected root the
-  # operator blessed with SAFE_RUN_TRUST_OVERRIDE, as for every trust grant): a
-  # run-config directory redirected into a project must not opt it in.
+  # The operator's configuration only: the run directory under the record's configuration
+  # root. No variable names another, so a directory a project names cannot opt it in.
   config="$(safe_gate_trust_store_file config.json)"
   [[ -f "${config}" ]] || return 1
   out="$(jq -e -s 'length == 1 and (.[0] | type == "object") and (.[0].install.project_lane? == true)' "${config}" 2>/dev/null)" || return 1

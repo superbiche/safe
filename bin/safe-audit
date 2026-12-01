@@ -157,9 +157,11 @@ safe_roots_load() {
   [[ ! -L "$file" ]] || safe_roots_refuse "$file is a symbolic link"
   [[ -f "$file" && -r "$file" ]] || safe_roots_refuse "$file cannot be read"
   # The record is read whole, under one bound (4096 bytes: a record is a few hundred) and with one rule for line ends (newline only: a carriage return is refused), exactly as the core reads it.
-  local first=1 content="" LC_ALL=C
+  local first=1 content="" LC_ALL=C _nul=""
   IFS= read -r -d '' -N 4097 content < "$file" || true
   (( ${#content} <= 4096 )) || safe_roots_refuse "$file is larger than 4096 bytes"
+  # a NUL byte: bash drops it from what it reads (a value would not be the bytes on disk), so it is refused (`read -d ''` returns success only when it met one: builtins only)
+  if IFS= read -r -d '' _nul < "$file"; then safe_roots_refuse "$file has a NUL byte"; fi
   [[ "$content" != *$'\r'* ]] || safe_roots_refuse "$file has a carriage return (a record is written with newline line ends)"
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ -z "$line" || "$line" == '#'* ]] && continue
@@ -5833,14 +5835,10 @@ parse_pkg_spec() {
   fi
 }
 
-# The blocklist files that carry authority for the current root, in search
-# order (populates BLOCKLIST_AUTHORITY_FILES). Canonical is ALWAYS included
-# (fail-closed doctrine + standing operator ruling "fail-closed stays for malice
-# signals — blocklist ...": a redirected root — blessed OR not — may ADD blocks
-# but must never HIDE a canonical one; the SAFE_RUN_TRUST_OVERRIDE token blesses
-# trust GRANTS, never the suppression of a block, #87 F2). A non-canonical root
-# also searches its redirected store; canonical is the literal $HOME-anchored
-# path (symlink-flip immune, F3). The reader (blocked_entry_reason) and the
+# The blocklist files that carry authority (populates BLOCKLIST_AUTHORITY_FILES): ONE file, the
+# blocklist of the run directory under the record's configuration root (fail-closed doctrine +
+# standing operator ruling "fail-closed stays for malice signals — blocklist ..."); no variable
+# names another, so there is no second store and no union. The reader (blocked_entry_reason) and the
 # fail-closed validity gate (blocklist_authority_readable) MUST consume this
 # SAME list — a member validated-but-not-searched, or searched-but-not-validated,
 # reopens the N2 hole.
@@ -5858,7 +5856,7 @@ blocklist_authority_readable() {
   blocklist_authority_files
   for f in "${BLOCKLIST_AUTHORITY_FILES[@]}"; do
     # Present (`-e`), not "regular file" (`-f`): a non-regular node at the path
-    # (e.g. a directory at canonical blocked.json) must fail closed like any
+    # (e.g. a directory at blocked.json) must fail closed like any
     # unreadable member, matching the run lane's in_blocked. Only a genuinely
     # ABSENT member is skipped as legitimate relocation (#87 N2 lane parity).
     [[ -e "$f" ]] || continue
@@ -8333,9 +8331,9 @@ host_allow_canonical_eco() {
 host_allow_matches_resolved() {
   local ecosystem="$1" name="$2"
   shift 2
-  # #87: a host-allow grant is authority only from the canonical store (or a
-  # token-blessed redirect); a redirected root is declined so a forged pin
-  # cannot turn a WARN into GO on the install lane.
+  # a host-allow grant is authority only from the one store (the run directory under the
+  # record's configuration root): a grant written in any other directory is not read, so a forged
+  # pin elsewhere cannot turn a WARN into GO on the install lane.
   local ha_file
   ha_file="$(trust_store_file host-allow.json)"
   [[ -f "$ha_file" ]] || return 1
@@ -8700,7 +8698,7 @@ lane_acceptances_command() {
       <<<"$input" >/dev/null 2>&1; then
     die "lane-acceptances: expected {\"candidates\":[{\"name\",\"version\",\"host\",\"blocking_advisories\":[...]}]} on stdin"
   fi
-  # a followed pin, approval or tolerance is the operator's authority only from the canonical store (or a blessed redirect)
+  # a followed pin, approval or tolerance is the operator's authority only from the one store (the run directory under the record's configuration root)
   CHECK_EFFECTIVE_SOURCES=""
   cfg="$(trust_store_file config.json)"
   if [[ -r "$cfg" ]]; then
@@ -10572,11 +10570,8 @@ package_audit_command() {
 
   # Blocklist state is gathered here; what an unreadable file MEANS — that it
   # is not the same as "not blocked" — is decided by the decision layer.
-  # #87 N2: validate EVERY authority member actually searched (canonical always,
-  # plus the redirected store on a non-canonical root), not just the single
-  # trust_store_file selection. Otherwise, under a blessed redirect, a malformed
-  # or unreadable CANONICAL file would pass a redirected-only validity check and
-  # let blocked_entry_reason treat a hidden canonical block as "not blocked".
+  # #87 N2: validate EVERY authority member actually searched (the one blocklist),
+  # so that a malformed or unreadable file is breakage and never "not blocked".
   local blocklist_readable=1 blocklist_reason="" \
     blocklist_file="$SAFE_RUN_BLOCKED_FILE"
   if ! blocklist_authority_readable; then
@@ -11581,9 +11576,8 @@ scanner_batch_command() {
   # breakage, not "not blocked": blocked_entry_reason runs as a conditional,
   # where a jq failure is indistinguishable from a miss, and operator
   # blocklist evidence would vanish silently (PR#64 review F4).
-  # #87 N2: validate every authority member searched (canonical + any redirected
-  # store), not just the trust_store_file selection, so a malformed canonical
-  # under a blessed redirect cannot pass as readable and hide a canonical block.
+  # #87 N2: validate every authority member searched (the one blocklist), so that
+  # a malformed file cannot pass as readable and hide a block.
   if ! blocklist_authority_readable; then
     printf 'safe audit: scanner-batch: blocklist file unreadable (%s) — local audit-infrastructure breakage, not a package finding; repair or remove the file\n' "$BLOCKLIST_UNREADABLE_FILE" >&2
     return 4

@@ -49,7 +49,7 @@ and moves nothing. A record that is unreadable, malformed, a symbolic link, or t
 location. A program installed without its record is broken (exit 100: re-run the installer); a development checkout with no record keeps its roots in the git-ignored directory
 `.safe-dev-roots` inside the checkout (or in a git-ignored `bin/safe-roots`), never in the home of the user.
 
-The Socket cache is `<cache root>/socket` unless the configuration key `install.socket.cache_dir` names another directory (a synced one, for instance; a leading `~/` is the
+The Socket cache is a fixed name under the cache root, `<cache root>/socket`, unless the configuration key `install.socket.cache_dir` names another directory (a synced one, for instance; a leading `~/` is the
 record's home): the key is the way to share the cache between machines now that `SAFE_AUDIT_SOCKET_CACHE_DIR` is not read.
 
 ### safe's own components come from where the installer put them

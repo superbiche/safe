@@ -206,9 +206,11 @@ safe_roots_load() {
   [[ ! -L "$file" ]] || safe_roots_refuse "$file is a symbolic link"
   [[ -f "$file" && -r "$file" ]] || safe_roots_refuse "$file cannot be read"
   # The record is read whole, under one bound (4096 bytes: a record is a few hundred) and with one rule for line ends (newline only: a carriage return is refused), exactly as the core reads it.
-  local first=1 content="" LC_ALL=C
+  local first=1 content="" LC_ALL=C _nul=""
   IFS= read -r -d '' -N 4097 content < "$file" || true
   (( ${#content} <= 4096 )) || safe_roots_refuse "$file is larger than 4096 bytes"
+  # a NUL byte: bash drops it from what it reads (a value would not be the bytes on disk), so it is refused (`read -d ''` returns success only when it met one: builtins only)
+  if IFS= read -r -d '' _nul < "$file"; then safe_roots_refuse "$file has a NUL byte"; fi
   [[ "$content" != *$'\r'* ]] || safe_roots_refuse "$file has a carriage return (a record is written with newline line ends)"
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ -z "$line" || "$line" == '#'* ]] && continue
