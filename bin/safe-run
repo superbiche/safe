@@ -105,10 +105,13 @@ safe_start_mode() {
   shift
   (
     local -a cmd=("$@")
-    local d dirs="$SAFE_SYSTEM_PATH"
-    [[ "$SAFE_ENTRY" == 1 ]] || dirs="$PATH"   # sourced (a suite): the PATH it set is the lookup, as before
+    local d found
     if [[ "${cmd[0]}" != */* ]]; then
-      for d in ${dirs//:/ }; do [[ -x "$d/${cmd[0]}" && ! -d "$d/${cmd[0]}" ]] && { cmd[0]="$d/${cmd[0]}"; break; }; done
+      if [[ "$SAFE_ENTRY" == 1 ]]; then
+        for d in ${SAFE_SYSTEM_PATH//:/ }; do [[ -x "$d/${cmd[0]}" && ! -d "$d/${cmd[0]}" ]] && { cmd[0]="$d/${cmd[0]}"; break; }; done
+      else   # sourced (a suite): the lookup is the process's own, as before
+        found="$(type -P "${cmd[0]}")" && cmd[0]="$found"
+      fi
     fi
     [[ -z "$SAFE_GATE_START_ERRFD" ]] || exec 2>&"$SAFE_GATE_START_ERRFD"
     safe_caller_env_restore "$mode"
