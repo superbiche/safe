@@ -584,9 +584,9 @@ is_tty() { [[ -t 0 && -t 1 ]]; }
 now_iso() { date -Iseconds; }
 today_date() { date +%F; }
 
-# The remote audit's ssh, scp and the terminal ssh run under the operator's home, the record's (ticket 1682, B3): the operator's ssh configuration, the identities and the known hosts the remote
-# host is checked against are there, and a home that holds nothing would leave every host unknown. The agent socket is the one name taken from the caller (SSH_AUTH_SOCK, on share/env.list), handed
-# to these programs and to no other tool.
+# The remote audit's ssh, scp and the terminal ssh run under the operator's home, the record's (ticket 1682, B3). ssh itself reads its configuration, its identities and the known hosts the remote
+# host is checked against from the account's home (the passwd entry), whatever HOME says: what HOME decides is the home of the programs ssh starts (a ProxyCommand, a `Match exec`, an askpass
+# helper), which must not be the home that holds nothing. The agent socket is the one name taken from the caller (SSH_AUTH_SOCK, on share/env.list), handed to these programs and to no other tool.
 safe_ssh_run() {
   local sock
   sock="$(safe_caller_val SSH_AUTH_SOCK)"
