@@ -27,3 +27,7 @@ bin/safe-run	<top>	the environment entry SETS HOME to /dev/null for the tools of
 bin/safe-audit	socket_score_json	SETS the Socket tool's HOME to the record's home (its own configuration and credential helper keep their state there), never read from the caller
 bin/safe-run	safe_gpg	SETS the operator's keyring home for gpg to the record's home, never read from the caller
 bin/safe-run	safe_podman	SETS podman's HOME to the record's home and its runtime directory from the user id, never read from the caller
+bin/safe	command_presence_json	probes podman as the runner runs it: HOME is SET to the record's home and the runtime directory built from the user id, never read from the caller
+bin/safe-audit	safe_ssh_run	the remote audit's ssh and scp: HOME is SET to the record's home, never read from the caller
+bin/safe-audit	safe_probed_run	a scanner (the probed class) runs under the record's home: HOME is SET, never read from the caller
+bin/safe-run	safe_run_probed	a scanner of the post-sandbox scan runs under the record's home and the runtime directory built from the user id: both are SET, never read from the caller
