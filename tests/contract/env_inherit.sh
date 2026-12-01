@@ -118,5 +118,36 @@ got="$(tr '\0' '\n' < "$DSEEN" 2>/dev/null | LC_ALL=C sort | grep -vE '^(_|SHLVL
 if [[ "$DRC" == 0 && -n "$got" && "$got" == "$want" ]]; then pass "delegate: npm started through the gate sees the caller's environment exactly (HOME, TMPDIR, LANG, TZ, a SAFE_TEST_ name, BASH_COMPAT and every other name as it came)"
 else fail "delegate environment differs (rc=$DRC): $(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | head -8 | tr '\n' '|')"; fi
 
+# --- 6. a dispatcher with no auditor beside it (ticket 1949): the components record decides what that means -----------------------------------------------------------------
+LC="$(safe_test_layout "$ROOT" "$W/layout-noaudit" --strict-env --roots-under "$W/roots-noaudit" --operator-home "$RH")" || fail "layout without an auditor"
+rm -f "$LC/safe-audit"
+comp() { printf 'schema=1\ncomponents=%s\n' "$1" > "$LC/safe-components"; }
+gate_noaudit() { ( cd "$W" && env -i PATH="$DEL:/usr/bin:/bin" HOME="$RH" "$LC/safe" gate npm install fixture@1.0.0 ) >"$W/out" 2>"$W/err" </dev/null; RC=$?; }
+comp audit,run,wrappers; gate_noaudit
+if [[ "$RC" == 102 && "$(tail -n 1 "$W/err")" == *"the installation records the auditor and it is missing"* ]]; then pass "no auditor, the record lists it: broken, refused 102 on one final line (never the notice)"; else fail "recorded and missing: rc=$RC $(tail -n 2 "$W/err")"; fi
+rm -f "$LC/safe-components"; gate_noaudit
+if [[ "$RC" == 102 && "$(tail -n 1 "$W/err")" == *"components record"*"cannot be read"* ]]; then pass "no auditor and no record that can be read: broken, 102"; else fail "no record: rc=$RC $(tail -n 2 "$W/err")"; fi
+comp wrappers; : > "$DSEEN"; gate_noaudit
+if [[ "$RC" == 0 && "$(grep -c 'audit not installed' "$W/err")" == 1 ]]; then pass "no auditor, a record that lists wrappers only (the operator's choice): today's notice, the command goes on"; else fail "wrappers only: rc=$RC $(tail -n 2 "$W/err")"; fi
+rm -f "$LC/safe-run"
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$LC/safe" run help ) >"$W/out" 2>"$W/err"; RC=$?
+if [[ "$RC" == 100 && "$(tail -n 1 "$W/err")" == *"safe-run is missing beside the dispatcher"* ]]; then pass "a missing runner refuses 100 on one line with the way out"; else fail "missing runner: rc=$RC $(tail -n 2 "$W/err")"; fi
+
+# --- 7. a proxy and a certificate bundle are configuration under the record's root, and reach the tools of the gate only from there ---------------------------------------------
+printf 'bundle\n' > "$W/ca.pem"
+printf '{"install":{"network":{"proxy":"http://127.0.0.1:3128","no_proxy":"localhost","ca_file":"%s"}}}\n' "$W/ca.pem" > "$CFG/run/config.json"
+: > "$SEEN"
+run_env "$L/safe-audit" ioc GHSA-aaaa-bbbb-cccc
+if [[ "$(env_of https_proxy)" == "http://127.0.0.1:3128" && "$(env_of NO_PROXY)" == localhost && "$(env_of CURL_CA_BUNDLE)" == "$W/ca.pem" && "$(env_of SSL_CERT_FILE)" == "$W/ca.pem" ]] \
+   && ! grep -q '127.0.0.1:9' "$SEEN"; then
+  pass "network: install.network.proxy, no_proxy and ca_file reach curl; the proxy and certificate names of the caller's environment do not"
+else fail "network configuration: https_proxy=$(env_of https_proxy) CURL_CA_BUNDLE=$(env_of CURL_CA_BUNDLE)"; fi
+printf '{"install":{"network":{"proxy":"not a url","ca_file":"relative.pem"}}}\n' > "$CFG/run/config.json"
+: > "$SEEN"
+run_env "$L/safe-audit" ioc GHSA-aaaa-bbbb-cccc
+if [[ -z "$(env_of https_proxy)" && -z "$(env_of CURL_CA_BUNDLE)" && "$(grep -c 'is not an http(s) URL\|is not an absolute file' "$W/err")" == 2 ]]; then pass "network: a proxy that is no http(s) URL and a bundle that is no absolute file are ignored, with one line each"
+else fail "bad network configuration: $(head -c 300 "$W/err")"; fi
+rm -f "$CFG/run/config.json"
+
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

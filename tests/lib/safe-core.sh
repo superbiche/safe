@@ -70,6 +70,15 @@ safe_test_env_passthrough() {
   sed -i 's#^      SAFE_TEST_\*) unset "\$__safe_n" 2>/dev/null || true ;;$#      SAFE_TEST_*) ;;#' "$f" || return 1
 }
 
+# safe_test_env_passthrough_all <program file>: as safe_test_env_passthrough, and every SAFE_* name too (a suite whose stub programs are driven by hundreds of SAFE_* parameters, tests/install/run.sh).
+# The purge is the thing under test elsewhere (tests/contract/env_inherit.sh runs the entry as installed); here it would only hide the stubs' parameters.
+safe_test_env_passthrough_all() {
+  local f="$1"
+  safe_test_env_passthrough "$f" || return 1
+  sed -i 's#^      SAFE_\*) SAFE_PURGED+=("\$__safe_n"); unset "\$__safe_n" 2>/dev/null || true ;;$#      SAFE_*) ;;#' "$f" || return 1
+  grep -q '^      SAFE_\*) ;;$' "$f" || return 1
+}
+
 safe_test_layout() {
   local root="$1" dir="$2" tools_dir="" floor="" system_path="" probe_dir="" operator_home="" prog roots_under="" kv kev_url="" strict_env=0 seam_name seam_line
   local -a seams=()

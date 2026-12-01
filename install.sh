@@ -57,6 +57,7 @@ DO_TOOLS_SCAN_TIMER=0
 DO_AGENT_SKILLS=0
 INSTALL_FLAGS_WERE_SUPPLIED=0
 WITH_COMPLETIONS=0
+ARG_GO_CACHE=""
 ARG_HOME="" ARG_BIN="" ARG_CONFIG="" ARG_DATA="" ARG_COMPLETIONS="" ARG_ZSHRC="" ARG_CACHE=""
 ARG_SKILL_DIRS=()
 PRINT_RECORD=0
@@ -338,7 +339,7 @@ define_layout() {
 usage() {
   cat <<'EOF'
 usage: ./install.sh [--all] [--run] [--audit] [--wrappers] [--no-wrappers] [--review-timer] [--tools-scan-timer] [--agent-skills] [--uninstall]
-                    [--home-dir D] [--bin-dir D] [--config-dir D] [--data-dir D] [--completions-dir D] [--zshrc F] [--cache-dir D] [--agent-skill-dir D]... [--print-record]
+                    [--home-dir D] [--bin-dir D] [--config-dir D] [--data-dir D] [--completions-dir D] [--zshrc F] [--cache-dir D] [--go-cache-dir D] [--agent-skill-dir D]... [--print-record]
 
 Default is --all. --review-timer additionally installs and enables the weekly
 host-allow staleness review as a systemd user timer (opt-in; machine state).
@@ -372,6 +373,11 @@ while [[ $# -gt 0 ]]; do
         --cache-dir) ARG_CACHE="$(roots_abs "$1" "$2")" ;;
         --agent-skill-dir) ARG_SKILL_DIRS+=("$(roots_abs "$1" "$2")") ;;
       esac
+      shift
+      ;;
+    --go-cache-dir)
+      [[ $# -ge 2 ]] || { usage >&2; exit 2; }
+      ARG_GO_CACHE="$(roots_abs "$1" "$2")"
       shift
       ;;
     --print-record)
@@ -1317,17 +1323,22 @@ done
 _components_tmp="$(stage_beside "$BIN_DIR/safe-components")" || die "cannot stage the components record"
 STAGED+=("$_components_tmp"$'\t'"$BIN_DIR/safe-components")
 printf 'schema=1\ncomponents=%s\n' "$_components" > "$_components_tmp" && chmod 0644 "$_components_tmp" || die "cannot stage the components record $BIN_DIR/safe-components"
-SAFE_CORE_BUILD="$(mktemp "${TMPDIR:-/tmp}/safe-core.XXXXXX" 2>/dev/null)" || die "cannot allocate safe-core build output"
+SAFE_CORE_BUILD="$(mktemp "$BIN_DIR/.safe-core-build.XXXXXX" 2>/dev/null)" || die "cannot allocate safe-core build output"
 safe_core_version="$(tr -d '[:space:]' < "$REPO_DIR/VERSION")"
 # The build starts the Go toolchain and nothing else: no revision stamping (the build would start `git`, found on the caller's PATH), no cgo (it would start a C compiler found there),
 # no toolchain download, no module download, no workspace and no go.env of the caller's. This is the ONE definition of the core's build environment: the release updater runs this script
 # under a cleared environment and builds the same way. The toolchain runs with the PATH the caller had (it finds its own helpers there, or its version manager), and with nothing else of
-# the caller's environment but HOME and the three directories a build may be given (the updater gives isolated ones).
+# the caller's environment but HOME; the three cache directories are the record's home's, or `--go-cache-dir` (the updater and the suites give isolated ones).
+if [[ -n "$ARG_GO_CACHE" ]]; then GO_CACHE_BUILD="$ARG_GO_CACHE/build"; GO_CACHE_MOD="$ARG_GO_CACHE/mod"; GO_CACHE_PATH="$ARG_GO_CACHE/path"
+else GO_CACHE_BUILD="$ROOT_home/.cache/go-build"; GO_CACHE_MOD="$ROOT_home/go/pkg/mod"; GO_CACHE_PATH="$ROOT_home/go"; fi
+GO_TMP="$(mktemp -d "$BIN_DIR/.safe-go-tmp.XXXXXX")" || die "cannot allocate the build scratch beside $BIN_DIR"
 GO_BUILD_ENV=(GOENV=off GOTOOLCHAIN=local GOWORK=off GOPROXY=off GOFLAGS=-buildvcs=false CGO_ENABLED=0)
 if ! (
   cd "$REPO_DIR"
-  env -i HOME="$ROOT_home" PATH="$(safe_caller_path)" TMPDIR="${TMPDIR:-/tmp}" \
-    ${GOCACHE:+GOCACHE="$GOCACHE"} ${GOMODCACHE:+GOMODCACHE="$GOMODCACHE"} ${GOPATH:+GOPATH="$GOPATH"} \
+  # The build caches decide what the core is made of, so no variable of the caller names them (ticket 1682, B3): the record's home by default, `--go-cache-dir` for another place (the
+  # updater and the suites pass theirs). Its scratch is a directory this run made beside the destination, never the caller's TMPDIR. The Go tool itself is the caller's own (its PATH).
+  env -i HOME="$ROOT_home" PATH="$(safe_caller_path)" TMPDIR="$GO_TMP" \
+    GOCACHE="$GO_CACHE_BUILD" GOMODCACHE="$GO_CACHE_MOD" GOPATH="$GO_CACHE_PATH" \
     "${GO_BUILD_ENV[@]}" "$GO_BIN" build -trimpath -ldflags "-X main.version=$safe_core_version" \
     -o "$SAFE_CORE_BUILD" ./cmd/safe-core
 ); then
@@ -1348,6 +1359,7 @@ stage_file 0755 "$SAFE_CORE_BUILD" "$BIN_DIR/safe-core"
 # the dispatcher last: a completed safe binary then has the matching siblings already in place
 stage_program "$REPO_DIR/bin/safe" "$BIN_DIR/safe"
 rm -f -- "$SAFE_CORE_BUILD"; SAFE_CORE_BUILD=""
+rm -rf -- "$GO_TMP"
 migrate_dir "$LEGACY_SAFE_RUN_CONFIG_DIR" "$RUN_CONFIG_DIR"
 migrate_dir "$LEGACY_SAFE_AUDIT_CONFIG_DIR" "$AUDIT_CONFIG_DIR"
 migrate_dir "$LEGACY_SAFE_RUN_DATA_DIR" "$RUN_DATA_DIR"

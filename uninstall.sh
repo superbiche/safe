@@ -484,4 +484,5 @@ if (( REMOVE_SOURCE )) && [[ -f "$ZSHRC" ]]; then
 fi
 
 # The record goes last: until here a dispatcher that reads it finds it (ticket 1682, B2).
-rm -f -- "$BIN_DIR/safe-components" "$BIN_DIR/safe-roots"
+rm -f -- "$BIN_DIR/safe-components"
+rm -f -- "$BIN_DIR/safe-roots"

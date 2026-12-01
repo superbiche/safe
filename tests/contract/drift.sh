@@ -426,6 +426,15 @@ case_socket_cache_resolver_is_identical_in_safe_and_safe_audit() {
   def_audit="$(sed -n '/^safe_socket_cache_resolve() {/,/^}$/p' "$ROOT/bin/safe-audit")"
   if [[ -n "$def_safe" && "$def_safe" == "$def_audit" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (safe_socket_cache_resolve differs between bin/safe and bin/safe-audit)"; fi
 }
+case_environment_entry_is_identical_in_the_three_programs() {
+  # The environment entry (ticket 1682, B3) is one text in safe, safe-run and safe-audit, from its marker to its end marker: a copy that drifts is a program that keeps another environment.
+  local a b c
+  a="$(sed -n '/^# --- The environment entry (ticket 1682, B3)/,/^# --- end of the environment entry ---$/p' "$ROOT/bin/safe")"
+  b="$(sed -n '/^# --- The environment entry (ticket 1682, B3)/,/^# --- end of the environment entry ---$/p' "$ROOT/bin/safe-run")"
+  c="$(sed -n '/^# --- The environment entry (ticket 1682, B3)/,/^# --- end of the environment entry ---$/p' "$ROOT/bin/safe-audit")"
+  if [[ -n "$a" && "$a" == "$b" && "$a" == "$c" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (the entry differs between bin/safe, bin/safe-run and bin/safe-audit)"; fi
+}
+
 case_roots_layout_is_identical_in_installer_and_uninstaller() {
   # The installer and the uninstaller choose the roots by the same rules (ticket 1682, B2): one block of text, two copies.
   local a b
@@ -726,6 +735,7 @@ case_npm_literal_sites_consult_the_classifier
 case_infra_cause_sets_match_between_gates
 case_operator_terminal_helpers_match_between_gates
 case_roots_reader_is_identical_in_the_three_programs
+case_environment_entry_is_identical_in_the_three_programs
 case_roots_layout_is_identical_in_installer_and_uninstaller
 case_socket_cache_resolver_is_identical_in_safe_and_safe_audit
 case_npm_option_snapshot_is_consistent_and_reads_like_nopt

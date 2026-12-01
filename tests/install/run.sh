@@ -627,11 +627,23 @@ write_safe_audit_stub() {
 
   cat > "${bin_dir}/safe-audit" <<'STUB'
 #!/usr/bin/env bash
+# The gate's leading ARGUMENTS to the auditor (ticket 1682, B3) are set aside: the cases below are written against the command word and against the two variables the stub used to read
+# (the result file, the consent), which it takes from the arguments now and hands on to the real auditor as it got them.
+LEAD=(); SAFE_AUDIT_RESULT_OUT=""; SAFE_AUDIT_SOCKET_CONSENT=""
+while :; do
+  case "${1:-}" in
+    --no-init) LEAD+=("$1"); shift ;;
+    --socket-consent) SAFE_AUDIT_SOCKET_CONSENT=granted; LEAD+=("$1"); shift ;;
+    --result-out) SAFE_AUDIT_RESULT_OUT="$2"; LEAD+=("$1" "$2"); shift 2 ;;
+    --artifact-lockfile|--scratch) LEAD+=("$1" "$2"); shift 2 ;;
+    *) break ;;
+  esac
+done
 # effective-sources is local-only plumbing the stale readers depend on:
 # forward it to the REAL implementation so the tests exercise the real
 # source-identity derivation (delta-4 findings 3.2/N1).
 if [[ "${1:-}" == "effective-sources" ]]; then
-  exec "${SAFE_INSTALL_REAL_AUDIT:?}" "$@"
+  exec "${SAFE_INSTALL_REAL_AUDIT:?}" ${LEAD[@]+"${LEAD[@]}"} "$@"
 fi
 # The lane's two doors into the operator's stores are the REAL auditor's: the cases seed real stores in the test home.
 # SAFE_AUDIT_LANE_DOOR_STATUS makes a door fail, to show what a reader or a writer that fails leaves behind.
@@ -639,7 +651,7 @@ if [[ "${1:-}" == "lane-acceptances" || "${1:-}" == "lane-revoke" || "${1:-}" ==
   printf 'LANE_DOOR\t%s\tSAFE_RUN_CONFIG_DIR=%s\tSAFE_RUN_TRUST_OVERRIDE=%s\n' "$1" "${SAFE_RUN_CONFIG_DIR:-}" "${SAFE_RUN_TRUST_OVERRIDE:-}" >> "${SAFE_INSTALL_COMMAND_LOG}"
   [[ -z "${SAFE_AUDIT_LANE_DOOR_STATUS:-}" ]] || exit "${SAFE_AUDIT_LANE_DOOR_STATUS}"
   [[ "$1" != record-installed ]] || printf 'RECORD_INSTALLED_ARGS\t%s\tstdin_tty=%s\tCONFIG=%s\n' "$*" "$([[ -t 0 ]] && echo yes || echo no)" "${SAFE_RUN_CONFIG_DIR:-}" >> "${SAFE_INSTALL_COMMAND_LOG}"
-  exec "${SAFE_INSTALL_REAL_AUDIT:?}" "$@" 2>>"${SAFE_INSTALL_COMMAND_LOG}"
+  exec "${SAFE_INSTALL_REAL_AUDIT:?}" ${LEAD[@]+"${LEAD[@]}"} "$@" 2>>"${SAFE_INSTALL_COMMAND_LOG}"
 fi
 # A scripted private-registry check: a status and a result document.
 if [[ "${1:-}" == "private-npm-project" && -n "${SAFE_AUDIT_PRIVATE_MOCK_STATUS:-}" ]]; then
@@ -651,7 +663,7 @@ fi
 if [[ "${1:-}" == "private-npm-project" && "${SAFE_AUDIT_REAL_PRIVATE:-0}" == "1" ]]; then
   printf 'AUDIT\tprivate-npm-project\n' >> "${SAFE_INSTALL_COMMAND_LOG}"
   printf 'PRIVATE_PATH\t%s\n' "${PATH}" >> "${SAFE_INSTALL_COMMAND_LOG}"
-  exec "${SAFE_INSTALL_REAL_AUDIT:?}" "$@"
+  exec "${SAFE_INSTALL_REAL_AUDIT:?}" ${LEAD[@]+"${LEAD[@]}"} "$@"
 fi
 {
   printf 'AUDIT'
@@ -761,7 +773,7 @@ fi
 # asks for it, with the repository's Socket/OSV mocks first on PATH; otherwise it is the plain stub (exit 0, writes nothing).
 if [[ "${1:-}" == "package-audit" && " $* " == *" --gate install "* && "${SAFE_AUDIT_REAL_GATE:-0}" == "1" ]]; then
   printf 'REAL_GATE_AUDIT\t%s\tSAFE_AUDIT_SOCKET_CONSENT=%s\tstdin_tty=%s\n' "$2" "${SAFE_AUDIT_SOCKET_CONSENT:-}" "$([[ -t 0 ]] && echo yes || echo no)" >> "${SAFE_INSTALL_COMMAND_LOG}"
-  PATH="${SAFE_AUDIT_REAL_GATE_MOCKBIN}:${PATH}" exec "${SAFE_INSTALL_REAL_AUDIT:?}" "$@"
+  PATH="${SAFE_AUDIT_REAL_GATE_MOCKBIN}:${PATH}" exec "${SAFE_INSTALL_REAL_AUDIT:?}" ${LEAD[@]+"${LEAD[@]}"} "$@"
 fi
 # Project lane Socket evidence (package-audit --evidence-only): the document the real auditor writes, scripted.
 # SAFE_AUDIT_SOCKET_OUTCOMES maps "name@version" to an outcome (default clear), SAFE_AUDIT_SOCKET_CACHED_BLOCKS
@@ -1028,7 +1040,7 @@ if [[ "$__safe_argv0" != "mise" ]]; then
       printf 'safe gate: BLOCKED %s — safe-run not found beside the mise wrapper; rerun install.sh\n' "$__safe_argv0" >&2
       exit 100
     fi
-    SAFE_RUN_RUNNER_ARGV0="$__safe_argv0" exec "$__r" "$@"
+    exec "$__r" --runner-name "$__safe_argv0" "$@"
   done
   for __t in "${__safe_gated_argv0s[@]}"; do
     [[ "$__safe_argv0" == "$__t" ]] || continue
@@ -1154,7 +1166,12 @@ harness_tools_dir() {
 }
 harness_lower_floor() {
   local f
-  for f in "$@"; do [[ -f "$f" ]] && sed -i 's#^SAFE_DEADLINE_FLOOR=5$#SAFE_DEADLINE_FLOOR=1#' "$f"; done
+  for f in "$@"; do
+    [[ -f "$f" ]] || continue
+    sed -i 's#^SAFE_DEADLINE_FLOOR=5$#SAFE_DEADLINE_FLOOR=1#' "$f"
+    # the stubs of this suite are driven by hundreds of SAFE_* parameters: the harness copy keeps them (ticket 1682, B3; tests/contract/env_inherit.sh runs the entry as installed)
+    safe_test_env_passthrough_all "$f" || return 1
+  done
   return 0
 }
 
@@ -7297,7 +7314,9 @@ case_mise_wrapper_routes_runner_argv0_to_safe_run() {
   unlink "${bin}/safe-run"
   cat > "${bin}/safe-run" <<'STUB'
 #!/usr/bin/env bash
-printf 'SAFERUN argv0=%s args=%s\n' "${SAFE_RUN_RUNNER_ARGV0:-${0##*/}}" "$*"
+# the wrapper names the runner by the leading ARGUMENT --runner-name (ticket 1682, B3)
+if [[ "${1:-}" == --runner-name ]]; then argv0="$2"; shift 2; else argv0="${0##*/}"; fi
+printf 'SAFERUN argv0=%s args=%s\n' "${argv0}" "$*"
 STUB
   chmod +x "${bin}/safe-run"
   printf '#!/usr/bin/env bash\necho RAW-MISE-OR-BINARY\n' > "${dir}/real/mise"
@@ -7311,7 +7330,7 @@ STUB
   # The real safe-run must take the runner path from that out-of-band name
   # (exec -a cannot rename a script): `status` is a package here, not the
   # subcommand.
-  out="$(HOME="${dir}/runhome" SAFE_RUN_RUNNER_ARGV0=bunx bash "${BIN_DIR}/safe-run" status </dev/null 2>&1)" || true
+  out="$(HOME="${dir}/runhome" bash "${BIN_DIR}/safe-run" --runner-name bunx status </dev/null 2>&1)" || true
   [[ "${out}" == *'BLOCKED: status@latest'* ]] || { fail "$FUNCNAME: real safe-run ignored the runner name: ${out}"; return; }
   # Fail closed: no safe-run reachable -> refusal 100, never the raw binary.
   unlink "${bin}/safe-run"
@@ -7760,8 +7779,8 @@ EOF
   mkdir -p "${cwd_gate}"
   cp "${delegate_target}" "${cwd_gate}/npm"
   chmod +x "${cwd_gate}/npm"
-  cwd_candidate=$(SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" CWD_GATE="${cwd_gate}" bash -c '
-    set -- version
+  cwd_candidate=$(SAFE_TEST_RUN="$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" CWD_GATE="${cwd_gate}" bash -c '
+    set -- --no-init version
     source "$SAFE_TEST_RUN" >/dev/null
     cd "$CWD_GATE" || exit 1
     SAFE_CALLER_PATH="/nonexistent-first:"

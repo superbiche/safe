@@ -98,6 +98,8 @@ Another layout is given to the installer as **arguments**, never as variables:
 ./uninstall.sh --bin-dir D           # removes what the record in D names
 ```
 
+The build of `safe-core` takes no cache directory from the environment (`GOCACHE`, `GOMODCACHE` and `GOPATH` are not read: a build cache decides what the core is made of): its caches are under the record's home (`.cache/go-build`, `go/pkg/mod`), or under `--go-cache-dir D` (the release updater and the tests pass theirs), and its scratch is a directory made beside the programs, never the caller's `TMPDIR`.
+
 The installer also writes `safe-components` beside the record, in the same unit: `schema=1` and the programs this installation holds (`components=audit,run,wrappers`; a later partial run keeps what an earlier one recorded). A dispatcher that finds no auditor beside it reads it, and only then: a record without `audit` is a wrappers-only installation, the operator's choice, and keeps the notice; a record that lists it, or no record that can be read, is a broken installation, and the gate asks for a deliberate confirmation at the operator's terminal (102 anywhere else). A missing runner refuses 100 with the way out.
 
 - A `HOME` that is not the passwd home (compared on resolved paths) is refused unless `--home-dir` names the home: `HOME` decides nothing here, and an
