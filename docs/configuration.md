@@ -1024,12 +1024,32 @@ Unknown machine names are treated as SSH host names.
 
 `tools.json` records scanner paths per machine. `safe audit setup` updates it after installing or detecting scanners, and every scan refreshes detection — but a refresh that finds what the cache already records does not rewrite the file. Replacements are atomic, so a concurrent reader never sees a partial cache. See [safe audit](safe-audit.md) for how the cache is read and what an unreadable one means.
 
-## Important Environment Variables
+## What safe takes from its environment
+
+Every program of safe (the dispatcher, `safe-run` under any runner name, `safe-audit`) starts by keeping the caller's environment aside and building the one its own tools run in:
+its own `PATH`, `HOME=/dev/null` (a home that holds nothing, so no `.jq`, `.curlrc` or git configuration is found), its own scratch directory `<cache root>/tmp`, and the C locale.
+The caller's environment goes back, as it came, to the package manager the command asked for and to the programs of safe it starts; those programs do the same entry. The names safe takes
+from the caller are the ones of `share/env.list` (installed as `safe-env.list` beside the dispatcher); `safe doctor` shows which of them are set in the session and which names were ignored:
 
 ```text
-SAFE_AUDIT_GRYPE_DB_MAX_AGE_DAYS
+SAFE_AUDIT_VERBOSE                      output only
+SAFE_AUDIT_SOCKET_TIMEOUT               deadlines in seconds, 5 to 99999 (outside: the default and one line)
+SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT
+SAFE_AUDIT_SSH_CONNECT_TIMEOUT
 SAFE_INSTALL_TIMEOUT_SECONDS
-SAFE_AUDIT_SOCKET_TIMEOUT
+SAFE_HOST_ALLOW_REVIEW_TIMEOUT
+SAFE_RUN_PREFLIGHT_TIMEOUT
+SAFE_SCANNER_TIMEOUT_MS                 the scanner adapter's deadline, 5000 to 25000
+TERM, NO_COLOR                          how output looks
+CODEX_THREAD_ID, CODEX_CI, CLAUDECODE, OPENCODE   an agent session (the operator-terminal check)
 ```
 
-Use environment overrides for tests, temporary runs, or host-specific policy. Keep durable policy in config files.
+Any other `SAFE_*` name is removed at the entry and named on one stderr line (`safe: ignoring ...`), printed by the dispatcher; `SAFE_TEST_*` is reserved for the test harness and is removed
+silently. A proxy and a certificate bundle are configuration, not environment: `install.network.proxy`, `install.network.no_proxy` and `install.network.ca_file` in the run configuration
+are put into the environment of the tools safe starts (`curl`, `git`); `HTTPS_PROXY`, `SSL_CERT_FILE` and their family set in the caller's environment are ignored and named on the line.
+The scan mode, the cache lifetime, the advisory sources, the first-run switch and the channels between safe's programs are arguments and constants, never variables:
+`--no-init`, `--result-out`, `--artifact-lockfile`, `--socket-consent` and `--scratch` lead the command line of the auditor; `--no-init` and `--runner-name` lead the runner's.
+
+What this does not hold (the contract says it too): a variable that makes the dynamic loader inject code into every process (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`) acts before the first
+line of any program of safe; an exported shell function is imported by a shell one of safe's tools starts (`safe doctor` shows both when the session has them); the package manager,
+`mise` and the scanner adapter that runs inside the package manager run in the caller's environment, by right.

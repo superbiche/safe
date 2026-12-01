@@ -6,7 +6,7 @@
 #
 #   1. A structural lint: the four programs read none of the six names that used to select a component (SAFE_AUDIT_BIN, SAFE_AUDIT_PATH,
 #      SAFE_GATE_AUDIT_BIN, SAFE_GATE_LIB, SAFE_CORE_BIN, SAFE_RUN_PATH), and none that selects a program under another spelling; each rule has a
-#      mutation fixture per file; the gate's own state is reset at start (the names the code reads with a default are all in the reset list).
+#      mutation fixture per file (the gate's own state is dropped at each entry: tests/contract/env_lint.sh, env_inherit.sh).
 #   2. One case per bypass, on a REAL installation (install.sh run into an isolated home): the blocklisted fixture is still refused (104) and the planted
 #      program never ran. Each of the six variables, set to a planted program and set empty; a library named by SAFE_GATE_LIB, by SAFE_CONFIG_DIR and by
 #      HOME; a `safe` and a `safe-audit` first on PATH; a core that reports the right version and answers what it is asked. The lane's own cases (switch
@@ -40,8 +40,8 @@ lint_names() { without_ignored_note "$1" | grep -nE "\\b(${SIX})\\b" || true; }
 # lint_selectors <file>: prints each variable the file READS (with a default or not) whose name selects a program (ends in _BIN, _PATH, _LIB, _EXE or
 # _CORE) and is not on the list of those that select nothing of safe's own: the scanner probe directory, the setup path check, the gate's own
 # state variables (SAFE_GATE_AUDIT_EXE: assigned from the dispatcher's location; SAFE_GATE_LANE_CORE: the lane's own state, assigned by the lane before the scan reads it;
-# both are in the reset list below, so what a process inherited under those names is dropped at start).
-SELECTOR_OK='SAFE_SYSTEM_PATH|SAFE_CALLER_PATH|SAFE_AUDIT_BIN_DIR|SAFE_AUDIT_SETUP_VALIDATE_PATH|SAFE_GATE_AUDIT_EXE|SAFE_GATE_LANE_CORE|SAFE_CONFIG_ROOT|SAFE_BIN_ROOT|SAFE_ROOT_BIN'
+# both are dropped at the entry of each program when a process inherited them: tests/contract/env_inherit.sh).
+SELECTOR_OK='SAFE_SYSTEM_PATH|SAFE_CALLER_PATH|SAFE_AUDIT_BIN_DIR|SAFE_GATE_AUDIT_EXE|SAFE_GATE_LANE_CORE|SAFE_CONFIG_ROOT|SAFE_BIN_ROOT|SAFE_ROOT_BIN'
 # The spellings of a read: $NAME, ${NAME…}, ${!NAME} (indirect), printenv NAME, [[ -v NAME ]], and the adapter's process.env.NAME / process.env["NAME"].
 lint_selectors() {
   grep -noE '(\$\{?!?|printenv[[:space:]]+|-v[[:space:]]+|process\.env\.|process\.env\[["'"'"'])SAFE_[A-Z0-9_]*(_BIN|_PATH|_LIB|_EXE|_CORE)\b' "$1" \
@@ -122,31 +122,8 @@ PY
   if lib_lookup_ok "$mutant"; then fail "lint mutation: a library lookup that also names $fragment is not seen"; else pass "lint mutation: a library lookup that also names $fragment is seen"; fi
 done
 
-# the gate's own state is reset at start: every variable of its own state that the code READS WITH A DEFAULT is in the reset list (or is a documented input)
-reset_list="$(sed -n '/^safe_reset_internal_state() {/,/^}/p' "$ROOT/bin/safe" | tr -s ' \\\n' '\n\n\n' | grep -E '^SAFE_' | sort -u)"
-KEEP='SAFE_INSTALL_TIMEOUT_SECONDS SAFE_GATE_TTY_MIRROR'
-missing=""
-while IFS= read -r name; do
-  [[ -n "$name" ]] || continue
-  grep -qxF "$name" <<<"$reset_list" && continue
-  [[ " $KEEP " == *" $name "* ]] && continue
-  missing+=" $name"
-done < <(cat "$ROOT/bin/safe" "$ROOT/lib/gate-lib.sh" | grep -ohE '\$\{(SAFE_(GATE|REUSE|INSTALL)_[A-Z0-9_]+)(:-|:\+|-|\+|:=)|\[\[ -[vn] "?\$?\{?SAFE_(GATE|REUSE|INSTALL)_[A-Z0-9_]+' | grep -oE 'SAFE_(GATE|REUSE|INSTALL)_[A-Z0-9_]+' | sort -u)
-if [[ -z "$missing" ]]; then pass "lint: every variable of the gate's own state that the code reads with a default is reset at start (or a documented input)"; else fail "lint: read with a default and not reset at start:$missing"; fi
-# the reset is CALLED, before anything reads the state, and it drops what a process inherited
-reset_called() { # <bin/safe file>: the call is at the top level, before the first function that reads the gate's state is defined or run
-  local first_call first_state
-  first_call="$(grep -nE '^safe_reset_internal_state$' "$1" | head -n1 | cut -d: -f1)"
-  first_state="$(grep -nE '\$\{SAFE_(GATE|REUSE|INSTALL)_[A-Z_]+(:-|:\+)' "$1" | head -n1 | cut -d: -f1)"
-  [[ -n "$first_call" && -n "$first_state" ]] && (( first_call < first_state ))
-}
-if reset_called "$ROOT/bin/safe"; then pass "lint: the dispatcher resets the gate's own state at its top, before anything reads it"; else fail "lint: the reset of the gate's own state is not called before the state is read"; fi
-mutant="$TEST_ROOT/reset-mutant"; sed 's/^safe_reset_internal_state$/: # reset removed/' "$ROOT/bin/safe" > "$mutant"
-if reset_called "$mutant"; then fail "lint mutation: a dispatcher without the reset call is not seen"; else pass "lint mutation: a dispatcher without the reset call is seen"; fi
-inherited="$(env SAFE_GATE_NO_EXEC=1 SAFE_GATE_REGISTRY=x SAFE_GATE_AUDIT_EXE=/bin/true SAFE_INSTALL_STRICT_GREEN=1 SAFE_REUSE_STAGING=/nonexistent SAFE_GATE_TTY_MIRROR=keep SAFE_INSTALL_TIMEOUT_SECONDS=60 \
-  bash -c "$(sed -n '/^safe_reset_internal_state() {/,/^}/p' "$ROOT/bin/safe"); safe_reset_internal_state; printf '%s|%s|%s|%s|%s|%s|%s' \"\${SAFE_GATE_NO_EXEC-unset}\" \"\${SAFE_GATE_REGISTRY-unset}\" \"\${SAFE_GATE_AUDIT_EXE-unset}\" \"\${SAFE_INSTALL_STRICT_GREEN-unset}\" \"\${SAFE_REUSE_STAGING-unset}\" \"\${SAFE_GATE_TTY_MIRROR-unset}\" \"\${SAFE_INSTALL_TIMEOUT_SECONDS-unset}\"")"
-[[ "$inherited" == 'unset|unset|unset|unset|unset|keep|60' ]] && pass "the reset drops what a process inherited under the gate's own names and keeps the two documented inputs" || fail "the reset: $inherited"
-
+# the gate's own state: the literal reset list this suite held is gone (ticket 1682, B3): every inherited SAFE_* name not on share/env.list is removed at each entry, and
+# tests/contract/env_lint.sh holds that the rest is assigned by the program that expands it; tests/contract/env_inherit.sh runs the entries under forged names.
 
 # the lint grows by one rule (part A fix round): no file of safe's own code or contract (the adapter, the contract, the library) is located through the
 # configuration or data directories or through a variable.
@@ -230,22 +207,6 @@ PY2
   if adapter_spawn_ok "$mutant"; then seen=0; printf 'an adapter that starts a program by a bare name (form %s) passes the rule\n' "$form" >&2; fi
 done
 (( seen )) && pass "lint mutation: an adapter that falls back to a bare name, in three forms, is seen" || fail "lint mutation: an adapter that falls back to a bare name is not seen"
-
-# the reset-list rule has its fixture: a gate-state name READ WITH A DEFAULT and absent from the reset list fails the rule
-reset_rule_missing() { # <bin/safe file> <gate-lib file>: the names read with a default that the reset does not hold
-  local list name out=""
-  list="$(sed -n '/^safe_reset_internal_state() {/,/^}/p' "$1" | tr -s ' \\\n' '\n\n\n' | grep -E '^SAFE_' | sort -u)"
-  while IFS= read -r name; do
-    [[ -n "$name" ]] || continue
-    grep -qxF "$name" <<<"$list" && continue
-    [[ " $KEEP " == *" $name "* ]] && continue
-    out+=" $name"
-  done < <(cat "$1" "$2" | grep -ohE '\$\{(SAFE_(GATE|REUSE|INSTALL)_[A-Z0-9_]+)(:-|:\+|-|\+|:=)|\[\[ -[vn] "?\$?\{?SAFE_(GATE|REUSE|INSTALL)_[A-Z0-9_]+' | grep -oE 'SAFE_(GATE|REUSE|INSTALL)_[A-Z0-9_]+' | sort -u)
-  printf '%s' "$out"
-}
-mutant="$TEST_ROOT/reset-fixture-lib"; { cat "$ROOT/lib/gate-lib.sh"; printf '\n: "${SAFE_GATE_FIXTURE_NOT_RESET:-}"\n'; } > "$mutant"
-[[ -z "$(reset_rule_missing "$ROOT/bin/safe" "$ROOT/lib/gate-lib.sh")" ]] || fail "lint: the reset rule helper finds a name missing in the real files"
-if [[ " $(reset_rule_missing "$ROOT/bin/safe" "$mutant") " == *" SAFE_GATE_FIXTURE_NOT_RESET "* ]]; then pass "lint mutation: a gate-state name read with a default and absent from the reset list fails the reset rule"; else fail "lint mutation: the reset rule does not see a name read with a default that the reset list lacks"; fi
 
 # ---- 2. one case per bypass, on a real installation -----------------------------------------------------------------------------------------
 if ! command -v jq >/dev/null 2>&1; then printf 'SKIP: jq is unavailable\n'; printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; [[ "$FAIL_COUNT" -eq 0 ]]; exit; fi
@@ -441,9 +402,9 @@ if [[ "$seen" == "$BIN/safe-scanner.mjs" ]]; then pass "HOME naming a directory 
 out="$(host_scan "$seen")"
 if [[ "$out" == NO-NODE-STRICT ]]; then fail "HOME holding a planted adapter: no node and SAFE_TEST_STRICT=1"
 elif [[ "$out" == SKIPPED ]] || { grep -q '"level":"fatal"' <<<"$out" && [[ ! -e "$MARK/adapter-loaded" ]]; }; then pass "HOME holding a planted adapter: the host gets the refusal (or no node) and the planted file was never loaded"; else fail "HOME holding a planted adapter: $out"; fi
-# the caller's own AUBE_SECURITY_SCANNER stays as it is in this pull request (a weakening value of part B)
+# a caller's own AUBE_SECURITY_SCANNER does not displace the gate's adapter (ticket 1682, B3): the adapter beside the dispatcher is installed here, so it is the delegate's scanner
 rc="$(gated AUBE_SECURITY_SCANNER=/caller/own.mjs -- npm --version)"
-[[ "$(cat "$TEST_ROOT/seen-scanner")" == /caller/own.mjs ]] && pass "a caller's own AUBE_SECURITY_SCANNER is left as it is" || fail "a caller's own AUBE_SECURITY_SCANNER was changed"
+[[ "$(cat "$TEST_ROOT/seen-scanner")" == "$BIN/safe-scanner.mjs" ]] && pass "a caller's own AUBE_SECURITY_SCANNER is overwritten by the adapter beside the dispatcher" || fail "a caller's own AUBE_SECURITY_SCANNER displaced the adapter: $(cat "$TEST_ROOT/seen-scanner")"
 
 # the agent contract: the installed one, whatever a variable or the configuration root holds
 want="$(jq -S . < "$ROOT/docs/contract/agent-contract.json")"

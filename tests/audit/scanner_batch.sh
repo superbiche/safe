@@ -657,8 +657,9 @@ case_same_name_different_versions_stay_distinct() {
 # --- cases: gate env injection -----------------------------------------------
 
 case_gate_injects_scanner_env() {
-  # The adapter is the file beside the dispatcher (ticket 1682, part A fix round): SAFE_CONFIG_DIR and HOME name nothing of it; a caller-set
-  # value is preserved; no file beside the dispatcher (a development checkout) → no export.
+  # The adapter is the file beside the dispatcher (ticket 1682, part A fix round): SAFE_CONFIG_DIR and HOME name nothing of it; the gate's adapter
+  # is ALWAYS the delegate's scanner when it is installed (a caller's value is overwritten, ticket 1682, B3); no file beside the dispatcher (a development checkout) → no export, and
+  # the caller's own value is left.
   setup_case gateinj
   local confdir="$TEST_ROOT/gateconf" tooldir="$TEST_ROOT/gatetools" disp="$TEST_ROOT/gatedisp" bare="$TEST_ROOT/gatebare"
   mkdir -p "$confdir" "$tooldir" "$disp" "$bare" "$TEST_ROOT/gatehome/.config/safe"
@@ -673,16 +674,19 @@ STUB
   chmod +x "$tooldir/faketool"
   local lib="$ROOT/lib/gate-lib.sh" out ok=1
   out=$(PATH="$tooldir:/usr/bin:/bin" SAFE_CONFIG_DIR="$confdir" HOME="$TEST_ROOT/gatehome" \
-    bash -c "SAFE_DIR='$disp'; source '$lib'; safe_gate_exec_real faketool")
+    bash -c "SAFE_DIR='$disp'; source '$ROOT/tests/lib/gate-lib-under-test.sh'; safe_gate_exec_real faketool")
   [[ "$out" == "$disp/safe-scanner.mjs" ]] || { printf 'beside the dispatcher: %s\n' "$out" >&2; ok=0; }
   out=$(PATH="$tooldir:/usr/bin:/bin" AUBE_SECURITY_SCANNER=/caller/own.mjs \
-    bash -c "SAFE_DIR='$disp'; source '$lib'; safe_gate_exec_real faketool")
-  [[ "$out" == "/caller/own.mjs" ]] || { printf 'caller-set: %s\n' "$out" >&2; ok=0; }
+    bash -c "SAFE_DIR='$disp'; source '$ROOT/tests/lib/gate-lib-under-test.sh'; safe_gate_exec_real faketool")
+  [[ "$out" == "$disp/safe-scanner.mjs" ]] || { printf 'caller-set, adapter installed: %s\n' "$out" >&2; ok=0; }
+  out=$(PATH="$tooldir:/usr/bin:/bin" AUBE_SECURITY_SCANNER=/caller/own.mjs \
+    bash -c "SAFE_DIR='$bare'; source '$ROOT/tests/lib/gate-lib-under-test.sh'; safe_gate_exec_real faketool")
+  [[ "$out" == "/caller/own.mjs" ]] || { printf 'caller-set, no adapter: %s\n' "$out" >&2; ok=0; }
   out=$(PATH="$tooldir:/usr/bin:/bin" SAFE_CONFIG_DIR="$confdir" HOME="$TEST_ROOT/gatehome" \
-    bash -c "SAFE_DIR='$bare'; source '$lib'; safe_gate_exec_real faketool")
+    bash -c "SAFE_DIR='$bare'; source '$ROOT/tests/lib/gate-lib-under-test.sh'; safe_gate_exec_real faketool")
   [[ "$out" == "UNSET" ]] || { printf 'nothing beside the dispatcher (planted ones elsewhere): %s\n' "$out" >&2; ok=0; }
   if [[ "$ok" == "1" ]]; then
-    pass "gate injects AUBE_SECURITY_SCANNER from beside the dispatcher only (config dir and HOME name nothing, caller wins, none beside no export)"
+    pass "gate injects AUBE_SECURITY_SCANNER from beside the dispatcher only (config dir and HOME name nothing; the adapter wins over a caller's value; none beside, the caller's value is left)"
   else
     fail "gate injects AUBE_SECURITY_SCANNER from beside the dispatcher only"
   fi

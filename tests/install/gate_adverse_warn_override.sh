@@ -299,7 +299,7 @@ STUB
 chmod +x "$tmp/audit-stub"
 SAFE_GATE_AUDIT_EXE="$tmp/audit-stub"
 safe_gate_run_audit() {
-  printf '{"gate_exit":10,"ecosystem":"npm","package":"pkg","resolved_versions":["1.0.0"],"warn_causes":["socket_low_score"]}\n' > "${SAFE_AUDIT_RESULT_OUT:-/dev/null}"
+  printf '{"gate_exit":10,"ecosystem":"npm","package":"pkg","resolved_versions":["1.0.0"],"warn_causes":["socket_low_score"]}\n' > "${SAFE_GATE_AUDIT_RESULT_OUT:-/dev/null}"
   return 10
 }
 safe_gate_install_is_interactive() { return 0; }

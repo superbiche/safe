@@ -359,6 +359,20 @@ system directories, delegates and `node` from the caller's PATH, scanners from t
 none of this by a variable: `safe_test_layout --tools-dir` / `--probe-dir` / `--system-path` lay out copies whose PATH or probe directories
 are edited, and `tests/contract/gate_tools.sh` is the lint and the bypass cases.
 
+### The environment entry (ticket 1682, B3)
+
+The first statements of each program (the same text in `safe`, `safe-run` and `safe-audit`, held identical by `tests/contract/drift.sh`; inline, before the first function call, and not run when
+the file is sourced) read the environment the process started with (`/proc/self/environ`, builtins only: no process), keep it in `SAFE_CALLER_ENV`, neutralise the shell's own variables
+(`BASH_COMPAT`, `FUNCNEST`, `POSIXLY_CORRECT`, `GLOBIGNORE`, `CDPATH`, `TMOUT`, ...) and remove every exported variable that is not on `share/env.list`: the tools the program runs
+(`jq`, `curl`, `git`, a scanner, `podman`) inherit `HOME=/dev/null`, the C locale, a scratch directory under the cache root and nothing else. What is the caller's own is read through
+`safe_caller_var` / `safe_caller_val` / `safe_caller_home` (a delegate's registry and configuration, a home file the delegate will read) and given back by one function:
+`safe_caller_env_restore`, behind `safe_start` (a program of safe started by a program of safe, which does its own entry), `safe_exec` (the same, replacing the process) and
+`safe_as_caller` (a tool that must see what the delegate will see: `go env`, `mise which`, `npm config`) and at the delegate's own `exec`. What the gate changes on purpose in the
+delegate's environment (an allowed script, a Python isolation, mise's `[env]`, the scanner adapter) is a change of that copy (`safe_delegate_set`, `SAFE_DELEGATE_OVERRIDES`), never of the
+process the gate's own tools run in. `tests/contract/env_lint.sh` derives from the code that every `SAFE_*` name a program expands is assigned by it or on the list, and that a program of safe is
+started only through the three functions; `tests/contract/env_inherit.sh` runs each entry under a second tree of forged names. The tests that need a name back lay out a copy with `safe_test_layout
+--seam NAME` (or `--strict-env`, which asks for the entry exactly as installed).
+
 ## Trust Tiers
 
 Packages move through four persistent tiers:

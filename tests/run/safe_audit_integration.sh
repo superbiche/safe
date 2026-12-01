@@ -68,12 +68,13 @@ chmod +x "$mockbin/npx-real"
 # PATH below so it shadows any real safe-audit and the suite stays hermetic.
 cat > "$mockbin/safe-audit" <<'SH'
 #!/usr/bin/env bash
+[[ "${1:-}" == --no-init ]] && shift   # the first-run switch is the leading ARGUMENT --no-init (ticket 1682, B3)
 if [[ "${1:-}" == "package-audit" ]]; then
-  printf 'package-audit %s\n' "$*" >> "${SAFE_AUDIT_PROBE_LOG:-/dev/null}"
-  json="${SAFE_AUDIT_PROBE_JSON:-}"
+  printf 'package-audit %s\n' "$*" >> "${SAFE_TEST_AUDIT_PROBE_LOG:-/dev/null}"
+  json="${SAFE_TEST_AUDIT_PROBE_JSON:-}"
   [[ -n "$json" ]] || json='{"verdict":"GO","warn_causes":[]}'
   printf '%s' "$json"
-  exit "${SAFE_AUDIT_PROBE_RC:-0}"
+  exit "${SAFE_TEST_AUDIT_PROBE_RC:-0}"
 fi
 exit 0
 SH
@@ -104,7 +105,7 @@ run_fixture() {
 # preflight (Fibery #86) fires ONLY on the unknown path, after the
 # sandbox-known early-return, so a sandbox-known package is never re-audited.
 # The sandbox's own sbom audit still lands.
-SAFE_AUDIT_PROBE_LOG="$tmp/probe-SANDBOXKNOWN.log" \
+SAFE_TEST_AUDIT_PROBE_LOG="$tmp/probe-SANDBOXKNOWN.log" \
 run_fixture SANDBOXKNOWN '
   set -- version
   source "$SAFE_TEST_RUN" >/dev/null
@@ -725,8 +726,8 @@ preflight_fixture='
 set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-pf-block" SAFE_RUN_DATA_DIR="$tmp/data-pf-block" \
 SAFE_TEST_RUN="$SAFE_RUN" \
-SAFE_AUDIT_PROBE_RC=20 SAFE_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
-SAFE_AUDIT_PROBE_LOG="$tmp/pf-block-probe.log" \
+SAFE_TEST_AUDIT_PROBE_RC=20 SAFE_TEST_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
+SAFE_TEST_AUDIT_PROBE_LOG="$tmp/pf-block-probe.log" \
 PREFLIGHT_RAN_LOG="$tmp/pf-block-ran.log" \
   bash -c "$preflight_fixture" safe-run >"$tmp/pf-block.err" 2>&1
 rc=$?
@@ -751,8 +752,8 @@ set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-pf-env" SAFE_RUN_DATA_DIR="$tmp/data-pf-env" \
 SAFE_TEST_RUN="$SAFE_RUN" \
 SAFE_AUDIT_BIN="$tmp/env-named-audit" SAFE_AUDIT_PATH="$tmp/env-named-audit" \
-SAFE_AUDIT_PROBE_RC=20 SAFE_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
-SAFE_AUDIT_PROBE_LOG="$tmp/pf-env-probe.log" \
+SAFE_TEST_AUDIT_PROBE_RC=20 SAFE_TEST_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
+SAFE_TEST_AUDIT_PROBE_LOG="$tmp/pf-env-probe.log" \
 PREFLIGHT_RAN_LOG="$tmp/pf-env-ran.log" \
   bash -c "$preflight_fixture" safe-run >"$tmp/pf-env.err" 2>&1
 rc=$?
@@ -767,8 +768,8 @@ pass "the preflight asks the auditor beside safe-run, never the one SAFE_AUDIT_B
 set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-pf-force" SAFE_RUN_DATA_DIR="$tmp/data-pf-force" \
 SAFE_TEST_RUN="$SAFE_RUN" FORCE=1 \
-SAFE_AUDIT_PROBE_RC=20 SAFE_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
-SAFE_AUDIT_PROBE_LOG="$tmp/pf-force-probe.log" \
+SAFE_TEST_AUDIT_PROBE_RC=20 SAFE_TEST_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
+SAFE_TEST_AUDIT_PROBE_LOG="$tmp/pf-force-probe.log" \
 PREFLIGHT_RAN_LOG="$tmp/pf-force-ran.log" \
   bash -c "$preflight_fixture" safe-run >/dev/null 2>&1
 rc=$?
@@ -782,7 +783,7 @@ pass "--force overrides a BLOCK verdict into the sandbox (TTY, logged)"
 set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-pf-warn" SAFE_RUN_DATA_DIR="$tmp/data-pf-warn" \
 SAFE_TEST_RUN="$SAFE_RUN" \
-SAFE_AUDIT_PROBE_RC=10 SAFE_AUDIT_PROBE_JSON='{"verdict":"WARN","warn_causes":["malware"]}' \
+SAFE_TEST_AUDIT_PROBE_RC=10 SAFE_TEST_AUDIT_PROBE_JSON='{"verdict":"WARN","warn_causes":["malware"]}' \
 PREFLIGHT_RAN_LOG="$tmp/pf-warn-ran.log" \
   bash -c "$preflight_fixture" safe-run >/dev/null 2>&1
 rc=$?
@@ -796,7 +797,7 @@ pass "unknown-package WARN warns and continues into the sandbox"
 set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-pf-infra" SAFE_RUN_DATA_DIR="$tmp/data-pf-infra" \
 SAFE_TEST_RUN="$SAFE_RUN" \
-SAFE_AUDIT_PROBE_RC=10 SAFE_AUDIT_PROBE_JSON='{"verdict":"WARN","warn_causes":["socket_unavailable"]}' \
+SAFE_TEST_AUDIT_PROBE_RC=10 SAFE_TEST_AUDIT_PROBE_JSON='{"verdict":"WARN","warn_causes":["socket_unavailable"]}' \
 PREFLIGHT_RAN_LOG="$tmp/pf-infra-ran.log" \
   bash -c "$preflight_fixture" safe-run >/dev/null 2>&1
 rc=$?
@@ -825,7 +826,7 @@ safe_test_write_roots "$tmp/lonely" "$tmp/lonely-roots" || fail "record for the 
 set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-pf-missing" SAFE_RUN_DATA_DIR="$tmp/data-pf-missing" \
 SAFE_TEST_RUN="$(safe_test_front "$tmp/lonely")/safe-run" \
-SAFE_AUDIT_PROBE_LOG="$tmp/pf-missing-probe.log" \
+SAFE_TEST_AUDIT_PROBE_LOG="$tmp/pf-missing-probe.log" \
 PREFLIGHT_RAN_LOG="$tmp/pf-missing-ran.log" \
   bash -c "$preflight_fixture" safe-run >/dev/null 2>&1
 rc=$?
@@ -841,7 +842,7 @@ pass "no installed safe-audit degrades honestly (no verdict, continue)"
 set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-pf-nontty" SAFE_RUN_DATA_DIR="$tmp/data-pf-nontty" \
 SAFE_TEST_RUN="$SAFE_RUN" \
-SAFE_AUDIT_PROBE_LOG="$tmp/pf-nontty-probe.log" \
+SAFE_TEST_AUDIT_PROBE_LOG="$tmp/pf-nontty-probe.log" \
 PREFLIGHT_RAN_LOG="$tmp/pf-nontty-ran.log" \
   bash -c '
     set -- version
@@ -867,8 +868,8 @@ pass "non-TTY unknown refuses with exit 102 and runs no audit preflight"
 set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-grant-block" SAFE_RUN_DATA_DIR="$tmp/data-grant-block" \
 SAFE_TEST_RUN="$SAFE_RUN" \
-SAFE_AUDIT_PROBE_RC=20 SAFE_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
-SAFE_AUDIT_PROBE_LOG="$tmp/grant-block-probe.log" \
+SAFE_TEST_AUDIT_PROBE_RC=20 SAFE_TEST_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
+SAFE_TEST_AUDIT_PROBE_LOG="$tmp/grant-block-probe.log" \
 ERR_FILE="$tmp/grant-block.err" \
   bash -c '
     set -- version
@@ -893,7 +894,7 @@ pass "host-allow add re-audits; a BLOCK verdict aborts the grant (non-TTY)"
 # J: a clean GO proceeds and the grant lane did audit (probe invoked).
 SAFE_RUN_CONFIG_DIR="$tmp/config-grant-go" SAFE_RUN_DATA_DIR="$tmp/data-grant-go" \
 SAFE_TEST_RUN="$SAFE_RUN" \
-SAFE_AUDIT_PROBE_LOG="$tmp/grant-go-probe.log" \
+SAFE_TEST_AUDIT_PROBE_LOG="$tmp/grant-go-probe.log" \
   bash -c '
     set -- version
     source "$SAFE_TEST_RUN" >/dev/null
@@ -914,7 +915,7 @@ accept_block_run() { # <label> <probe-rc> <probe-json> <typed> <spec>
   local label="$1"
   mkdir -p "$tmp/config-ab-$label"
   printf '%s\n' "$4" | SAFE_RUN_CONFIG_DIR="$tmp/config-ab-$label" SAFE_RUN_DATA_DIR="$tmp/data-ab-$label" \
-    SAFE_TEST_RUN="$SAFE_RUN" SAFE_AUDIT_PROBE_RC="$2" SAFE_AUDIT_PROBE_JSON="$3" \
+    SAFE_TEST_RUN="$SAFE_RUN" SAFE_TEST_AUDIT_PROBE_RC="$2" SAFE_TEST_AUDIT_PROBE_JSON="$3" \
     AB_SPEC="$5" \
     env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE python3 -c 'import pty,sys,os; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' bash -c '
       set -- version
@@ -989,7 +990,7 @@ pass "host-allow update refuses an unverified exact registry version"
 # L: infra-only WARN never blocks a grant (audit breakage != package finding).
 SAFE_RUN_CONFIG_DIR="$tmp/config-grant-infra" SAFE_RUN_DATA_DIR="$tmp/data-grant-infra" \
 SAFE_TEST_RUN="$SAFE_RUN" \
-SAFE_AUDIT_PROBE_RC=10 SAFE_AUDIT_PROBE_JSON='{"verdict":"WARN","warn_causes":["osv_unavailable"]}' \
+SAFE_TEST_AUDIT_PROBE_RC=10 SAFE_TEST_AUDIT_PROBE_JSON='{"verdict":"WARN","warn_causes":["osv_unavailable"]}' \
   bash -c '
     set -- version
     source "$SAFE_TEST_RUN" >/dev/null
@@ -1011,7 +1012,7 @@ CFG_FP="$tmp/config-force-persist"; DATA_FP="$tmp/data-force-persist"
 set +e
 SAFE_RUN_CONFIG_DIR="$CFG_FP" SAFE_RUN_DATA_DIR="$DATA_FP" SAFE_TEST_RUN="$SAFE_RUN" \
 FORCE=1 \
-SAFE_AUDIT_PROBE_RC=20 SAFE_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
+SAFE_TEST_AUDIT_PROBE_RC=20 SAFE_TEST_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
 PREFLIGHT_RAN_LOG="$tmp/fp1-ran.log" \
   bash -c '
     set -- version
@@ -1090,7 +1091,7 @@ pass "executed safe-run binds its preflight probe to the sibling safe-audit, not
 CFG_F3="$tmp/config-f3"
 set +e
 SAFE_RUN_CONFIG_DIR="$CFG_F3" SAFE_RUN_DATA_DIR="$tmp/data-f3" SAFE_TEST_RUN="$SAFE_RUN" \
-SAFE_AUDIT_PROBE_RC=0 SAFE_AUDIT_PROBE_JSON='{}' \
+SAFE_TEST_AUDIT_PROBE_RC=0 SAFE_TEST_AUDIT_PROBE_JSON='{}' \
 ERR_FILE="$tmp/f3.err" \
   bash -c '
     set -- version
@@ -1111,7 +1112,7 @@ pass "grant-time rc-0 without a corroborating GO degrades honestly (warns, proce
 # resolution, not npm's. Bun still maps to the npm ECOSYSTEM.
 set +e
 SAFE_RUN_CONFIG_DIR="$tmp/config-f4" SAFE_RUN_DATA_DIR="$tmp/data-f4" SAFE_TEST_RUN="$SAFE_RUN" \
-SAFE_AUDIT_PROBE_LOG="$tmp/f4-probe.log" \
+SAFE_TEST_AUDIT_PROBE_LOG="$tmp/f4-probe.log" \
   bash -c '
     set -- version
     source "$SAFE_TEST_RUN" >/dev/null

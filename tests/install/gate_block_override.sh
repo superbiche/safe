@@ -54,8 +54,9 @@ safe_gate_audit_op() { printf 'install'; }
 safe_gate_mise_apply_overlay() { :; }
 safe_gate_operator_terminal() { [[ "$TEST_TERMINAL" == 1 ]]; }
 safe_gate_run_audit() {
-  [[ -z "${SAFE_AUDIT_RESULT_OUT:-}" || -z "${TEST_RESULT:-}" ]] || printf '%s\n' "$TEST_RESULT" > "$SAFE_AUDIT_RESULT_OUT"
-  printf '%s\n' "${SAFE_AUDIT_RESULT_OUT:-none}" > "$tmp/result-path"
+  # the gate hands its result file to the auditor as the argument --result-out (ticket 1682, B3); the library keeps it in SAFE_GATE_AUDIT_RESULT_OUT for the call
+  [[ -z "${SAFE_GATE_AUDIT_RESULT_OUT:-}" || -z "${TEST_RESULT:-}" ]] || printf '%s\n' "$TEST_RESULT" > "$SAFE_GATE_AUDIT_RESULT_OUT"
+  printf '%s\n' "${SAFE_GATE_AUDIT_RESULT_OUT:-none}" > "$tmp/result-path"
   return "$TEST_AUDIT_RC"
 }
 SAFE_DIR="$tmp"   # the runner is the sibling `safe-run` of the directory the dispatcher was run from (assigned by the dispatcher itself)
@@ -76,6 +77,8 @@ case "$1" in
   effective-sources) printf implicit-default; exit 0 ;;
   record-installed) exit 0 ;;
 esac
+SAFE_AUDIT_RESULT_OUT=""
+for ((i = 1; i < $#; i++)); do [[ "${!i}" == --result-out ]] && { j=$((i + 1)); SAFE_AUDIT_RESULT_OUT="${!j}"; }; done   # the argument --result-out (ticket 1682, B3)
 [[ -z "${SAFE_AUDIT_RESULT_OUT:-}" || -z "${TEST_RESULT:-}" ]] || printf '%s\n' "$TEST_RESULT" > "$SAFE_AUDIT_RESULT_OUT"
 printf '%s\n' "${SAFE_AUDIT_RESULT_OUT:-none}" > "$tmp/result-path"
 exit "$TEST_AUDIT_RC"

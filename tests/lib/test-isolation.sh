@@ -228,10 +228,6 @@ safe_test_setup_isolation() {
   SAFE_BIN_DIR="$root/bin"
   SAFE_AUDIT_SOCKET_CACHE_DIR="$root/cache-root/socket"
   SAFE_ZSH_COMPLETION_DIR="$root/zsh/site-functions"
-  export SAFE_AUDIT_DEFAULT_SCAN_ROOT="$root/scan-root"
-  export SAFE_AUDIT_REMOTE_ROOT="$root/remote-root"
-  export SAFE_AUDIT_IOC_ROOT="$root/ioc-root"
-  export SAFE_AUDIT_SETUP_VALIDATE_PATH="$root/validate"
 
   # Live npm/composer/shim probes opt into real tool discovery explicitly. That
   # opt preserves PATH and mise roots, while every HOME/XDG/SAFE root remains
@@ -253,9 +249,7 @@ safe_test_setup_isolation() {
     "$SAFE_RUN_CONFIG_DIR" "$SAFE_RUN_DATA_DIR" \
     "$SAFE_AUDIT_CONFIG_DIR" "$SAFE_AUDIT_DATA_DIR" \
     "$SAFE_AUDIT_SOCKET_CACHE_DIR" "$SAFE_BIN_DIR" \
-    "$SAFE_ZSH_COMPLETION_DIR" "$SAFE_AUDIT_DEFAULT_SCAN_ROOT" \
-    "$SAFE_AUDIT_REMOTE_ROOT" "$SAFE_AUDIT_IOC_ROOT" \
-    "$SAFE_AUDIT_SETUP_VALIDATE_PATH" "$MISE_CONFIG_DIR" "$MISE_DATA_DIR" \
+    "$SAFE_ZSH_COMPLETION_DIR" "$MISE_CONFIG_DIR" "$MISE_DATA_DIR" \
     "$MISE_CACHE_DIR"
   chmod 700 "$GNUPGHOME"
 

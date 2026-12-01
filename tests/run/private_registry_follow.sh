@@ -73,7 +73,7 @@ policy="$SAFE_RUN_CONFIG_DIR/private-registries.json"
 ledger="$SAFE_RUN_CONFIG_DIR/private-follow-state.json"
 gate() { # spec -> rc
   local rc=0
-  SAFE_AUDIT_RESULT_OUT="$tmp/result.json" "$AUDIT" package-audit "$1" --ecosystem npm --gate install > "$tmp/out" 2>&1 || rc=$?
+  "$AUDIT" --result-out "$tmp/result.json" package-audit "$1" --ecosystem npm --gate install > "$tmp/out" 2>&1 || rc=$?
   printf '%s' "$rc"
 }
 

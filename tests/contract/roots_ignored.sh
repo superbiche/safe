@@ -35,21 +35,21 @@ OLD=(SAFE_CONFIG_DIR="$OTHER" SAFE_DATA_DIR="$OTHER/data" SAFE_RUN_CONFIG_DIR="$
      SAFE_AUDIT_AUDIT_LOG="$OTHER/log.jsonl" SAFE_AUDIT_HOST_ALLOW_LOG="$OTHER/ha.jsonl" SAFE_AUDIT_BIN_DIR="$OTHER/abin")
 
 # --- 1. the programs read the record, and nothing a variable names ----------------------------------------------------------------------------------
-probe_run() { env "${OLD[@]}" SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="$L/safe-run" bash -c "$1" safe-run 2>"$W/probe.err"; }
-out="$(probe_run 'set -- version; source "$SAFE_TEST_RUN" >/dev/null; PKG_VERSION_USER_SPECIFIED=1; if in_host_allow elsewhere-pkg 1.0.0; then echo GRANTED; else echo DECLINED; fi')"
+probe_run() { env "${OLD[@]}" SAFE_TEST_RUN="$L/safe-run" bash -c "$1" safe-run 2>"$W/probe.err"; }
+out="$(probe_run 'set -- --no-init version; source "$SAFE_TEST_RUN" >/dev/null; PKG_VERSION_USER_SPECIFIED=1; if in_host_allow elsewhere-pkg 1.0.0; then echo GRANTED; else echo DECLINED; fi')"
 [[ "$out" == DECLINED ]] && pass "a grant in the store a variable names is not honoured (safe-run), with every old selector and the trust token set" || fail "grant elsewhere: $out"
-out="$(probe_run 'set -- version; source "$SAFE_TEST_RUN" >/dev/null; for p in malice-pkg fine-pkg; do if in_blocked "$p"; then echo "$p BLOCKED"; else echo "$p CLEAR"; fi; done' | tr '\n' ';')"
+out="$(probe_run 'set -- --no-init version; source "$SAFE_TEST_RUN" >/dev/null; for p in malice-pkg fine-pkg; do if in_blocked "$p"; then echo "$p BLOCKED"; else echo "$p CLEAR"; fi; done' | tr '\n' ';')"
 [[ "$out" == "malice-pkg BLOCKED;fine-pkg CLEAR;" ]] && pass "a block in the record's store is consulted whatever store a variable names empty" || fail "block: $out"
-out="$(probe_run 'set -- version; source "$SAFE_TEST_RUN" >/dev/null; printf "%s\n%s\n" "$CONFIG_DIR" "$DATA_DIR"')"
+out="$(probe_run 'set -- --no-init version; source "$SAFE_TEST_RUN" >/dev/null; printf "%s\n%s\n" "$CONFIG_DIR" "$DATA_DIR"')"
 [[ "$out" == "$CFG/run"$'\n'"$DATA/run" ]] && pass "safe-run keeps its stores at <config>/run and <data>/run of the record" || fail "safe-run roots: $out"
-out="$(env "${OLD[@]}" SAFE_AUDIT_NO_INIT=1 SAFE_TEST_AUDIT="$L/safe-audit" bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; printf "%s\n%s\n%s\n%s\n" "$CONFIG_DIR" "$DATA_DIR" "$RUN_STORE_DIR" "$(socket_cache_dir)"' 2>/dev/null)"
+out="$(env "${OLD[@]}" SAFE_TEST_AUDIT="$L/safe-audit" bash -c 'set -- --no-init --version; source "$SAFE_TEST_AUDIT" >/dev/null; printf "%s\n%s\n%s\n%s\n" "$CONFIG_DIR" "$DATA_DIR" "$RUN_STORE_DIR" "$(socket_cache_dir)"' 2>/dev/null)"
 [[ "$out" == "$CFG/audit"$'\n'"$DATA/audit"$'\n'"$CFG/run"$'\n'"$(safe_test_root "$L" cache)/socket" ]] && pass "safe-audit keeps its state at <config>/audit, <data>/audit, <config>/run and <cache>/socket of the record" || fail "safe-audit roots: $out"
 out="$(env "${OLD[@]}" bash -c "SAFE_ROOT_RUN_CONFIG='$CFG/run'; source '$L/safe-gate-lib.sh'; if safe_gate_host_allow_matches elsewhere-pkg@1.0.0 npm; then echo MATCH; else echo NOMATCH; fi" 2>/dev/null)"
 [[ "$out" == NOMATCH ]] && pass "the install gate library takes no store from the environment" || fail "gate-lib: $out"
 
 # the record's store decides for the dispatcher too: a grant in the record's store is honoured with the old variables pointing elsewhere
 printf '{"packages":{"home-pkg":{"version":"1.0.0","sha":"a","ecosystem":"npm","added":"2026-08-27"}}}\n' > "$CFG/run/host-allow.json"
-out="$(probe_run 'set -- version; source "$SAFE_TEST_RUN" >/dev/null; PKG_VERSION_USER_SPECIFIED=1; if in_host_allow home-pkg 1.0.0; then echo GRANTED; else echo DECLINED; fi')"
+out="$(probe_run 'set -- --no-init version; source "$SAFE_TEST_RUN" >/dev/null; PKG_VERSION_USER_SPECIFIED=1; if in_host_allow home-pkg 1.0.0; then echo GRANTED; else echo DECLINED; fi')"
 [[ "$out" == GRANTED ]] && pass "a grant in the record's store is honoured while every old selector names another directory" || fail "grant in the record's store: $out"
 printf '{"packages":{}}\n' > "$CFG/run/host-allow.json"
 
@@ -63,11 +63,11 @@ run_safe -- version
 run_safe HOME="$W/some-home" XDG_CONFIG_HOME="$W/xdg" -- version
 [[ ! -s "$W/e" ]] && pass "HOME and XDG_* get no line (a harness isolates with them)" || fail "HOME/XDG line: $(cat "$W/e")"
 run_safe SAFE_AUDIT_SOCKET_CACHE_DIR="$W/profile-cache" SAFE_CONFIG_DIR="$CFG" -- version
-if [[ "$(grep -c '' "$W/e")" == 1 && "$(head -n1 "$W/e")" == "safe: ignoring SAFE_CONFIG_DIR, SAFE_AUDIT_SOCKET_CACHE_DIR from the environment"* && "$(cat "$W/e")" == *"install.socket.cache_dir"* ]]; then
+if [[ "$(grep -c '' "$W/e")" == 1 && "$(head -n1 "$W/e")" == "safe: ignoring SAFE_AUDIT_SOCKET_CACHE_DIR, SAFE_CONFIG_DIR from the environment"* && "$(cat "$W/e")" == *"install.socket.cache_dir"* ]]; then
   pass "a set variable is named once, on one stderr line, with its replacement (the Socket cache: the configuration key install.socket.cache_dir); a value equal to the record's still earns it"
 else fail "ignored line: $(cat "$W/e")"; fi
 run_safe "${OLD[@]}" SAFE_AUDIT_BIN="$W/x" SAFE_GATE_LIB="$W/y" SAFE_AGENT_CONTRACT="$W/c" -- version
-if [[ "$(grep -c '' "$W/e")" == 1 && "$(cat "$W/e")" == *"SAFE_AUDIT_BIN"*"SAFE_GATE_LIB"*"SAFE_AGENT_CONTRACT"*"components are the ones beside safe"* && "$(cat "$W/e")" == *"nothing to bless"* ]]; then
+if [[ "$(grep -c '' "$W/e")" == 1 && "$(cat "$W/e")" == *"SAFE_AGENT_CONTRACT"*"SAFE_AUDIT_BIN"*"SAFE_GATE_LIB"*"components are the ones beside safe"* && "$(cat "$W/e")" == *"nothing to bless"* ]]; then
   pass "every name part A, B1 and B2 ignore is on the one line"
 else fail "all names: $(cat "$W/e")"; fi
 # the line is the first thing printed, and a refusal stays the last line: a layout whose record is gone refuses 100 after it
@@ -82,7 +82,7 @@ run_safe "${OLD[@]}" -- audit --version
 [[ "$(grep -c '^safe: ignoring' "$W/e")" == 1 ]] && pass "a command that starts safe-audit prints the line once (the child prints nothing)" || fail "child line: $(cat "$W/e")"
 RC=0; env "${OLD[@]}" "$L/safe-audit" --version >"$W/o" 2>"$W/e" || RC=$?
 [[ ! -s "$W/e" ]] && pass "safe-audit run on its own prints no ignored-variable line" || fail "safe-audit line: $(cat "$W/e")"
-RC=0; env "${OLD[@]}" SAFE_RUN_NO_INIT=1 "$L/safe-run" --version >"$W/o" 2>"$W/e" || RC=$?
+RC=0; env "${OLD[@]}" "$L/safe-run" --no-init --version >"$W/o" 2>"$W/e" || RC=$?
 [[ ! -s "$W/e" ]] && pass "safe-run run on its own prints no ignored-variable line" || fail "safe-run line: $(cat "$W/e")"
 
 # --- 3. status, doctor, doctor --json -----------------------------------------------------------------------------------------------------------------
@@ -116,7 +116,7 @@ RC=0; ( cd "$W" && env HOME="$HOMEDIR" "$DEV/bin/safe" status ) >"$W/o" 2>"$W/e"
 if [[ "$RC" == 0 && -z "$(find "$HOMEDIR" -mindepth 1 -print -quit)" ]] && grep -q 'development checkout: no record' "$W/o" && [[ -d "$DEV/.safe-dev-roots" ]]; then
   pass "a development checkout with no record: nothing is written under HOME, the report says it is a checkout's roots"
 else fail "dev checkout: rc=$RC home=$(ls -A "$HOMEDIR") $(sed -n 1,6p "$W/o")"; fi
-RC=0; ( cd "$W" && env HOME="$HOMEDIR" SAFE_RUN_NO_INIT=0 "$DEV/bin/safe-run" status ) >"$W/o" 2>"$W/e" || RC=$?
+RC=0; ( cd "$W" && env HOME="$HOMEDIR" "$DEV/bin/safe-run" status ) >"$W/o" 2>"$W/e" || RC=$?
 [[ "$RC" == 0 && -z "$(find "$HOMEDIR" -mindepth 1 -print -quit)" && -d "$DEV/.safe-dev-roots/config/run" ]] && pass "a development checkout's runner keeps its state under the checkout's .safe-dev-roots, never HOME" || fail "dev runner: home=$(ls -A "$HOMEDIR")"
 
 
@@ -199,12 +199,12 @@ else fail "override line, relocated: $nl"; fi
 
 # --- 6. the suites' front guards the scratch, so the guard is held here ------------------------------------------------------------------------------
 FRONT="$(safe_test_front "$L")"
-RC=0; ( cd "$W" && env SAFE_RUN_CONFIG_DIR="/nonexistent-outside-the-scratch/run" SAFE_RUN_NO_INIT=1 "$FRONT/safe-run" status ) >"$W/o" 2>"$W/e" || RC=$?
+RC=0; ( cd "$W" && env SAFE_RUN_CONFIG_DIR="/nonexistent-outside-the-scratch/run" "$FRONT/safe-run" --no-init status ) >"$W/o" 2>"$W/e" || RC=$?
 if [[ "$RC" == 97 && ! -e /nonexistent-outside-the-scratch ]] && grep -q "outside the suite's scratch" "$W/e"; then pass "the front ends the case with its own failure for a name outside the suite's scratch (97, nothing made, the program never ran)"
 else fail "front, a name outside the scratch: rc=$RC $(cat "$W/e") $(head -n 3 "$W/o")"; fi
 # two names for one root: the layout's config root already holds a real run directory with content, and the case names another directory for it
 mkdir -p "$W/named-run"
-RC=0; ( cd "$W" && env SAFE_CONFIG_DIR="$CFG" SAFE_RUN_CONFIG_DIR="$W/named-run" SAFE_RUN_NO_INIT=1 "$FRONT/safe-run" status ) >"$W/o" 2>"$W/e" || RC=$?
+RC=0; ( cd "$W" && env SAFE_CONFIG_DIR="$CFG" SAFE_RUN_CONFIG_DIR="$W/named-run" "$FRONT/safe-run" --no-init status ) >"$W/o" 2>"$W/e" || RC=$?
 if [[ "$RC" == 97 ]] && grep -q 'name one root, not two' "$W/e" && [[ -f "$CFG/run/host-allow.json" && ! -L "$CFG/run" ]]; then pass "the front fails loudly for two names for one root that already holds content, and leaves the content where it was"
 else fail "front, two names for one root: rc=$RC $(cat "$W/e")"; fi
 

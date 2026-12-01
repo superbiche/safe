@@ -34,7 +34,7 @@ mkdir -p "$GNUPGHOME" "$SAFE_RUN_CONFIG_DIR" "$tmp/bin"
 chmod 700 "$GNUPGHOME"
 export PATH="$tmp/bin:$PATH"
 # a copy of safe-run that looks for its plain tools (the stub hostname, curl, mv) in $tmp/bin first: the programs read no PATH of the caller's
-SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin")")/safe-run"
+SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin" --seam SAFE_RUN_NO_INIT)")/safe-run"
 cat > "$tmp/bin/hostname" <<'STUB'
 #!/usr/bin/env bash
 printf 'rainbow\n'
@@ -1086,11 +1086,11 @@ pass 'host-allow update on an origin republishes the signed export'
 seed_auto_export "$signing_config"
 cat > "$tmp/bin/mv" <<'STUB'
 #!/usr/bin/env bash
-if [[ "${TEST_FAIL_EXPORT_JSON:-0}" == 1 && "${!#}" == "$HOME/Sync/state/safe/host-allow.rainbow.json" ]]; then exit 1; fi
+if [[ "${TEST_FAIL_EXPORT_JSON:-0}" == 1 && "${!#}" == "$TEST_EXPORT_JSON_PATH" ]]; then exit 1; fi   # the tool runs with HOME=/dev/null (ticket 1682, B3): the path comes by name
 exec /usr/bin/mv "$@"
 STUB
 chmod +x "$tmp/bin/mv"
-pty_run env TEST_FAIL_EXPORT_JSON=1 "$SAFE_RUN" host-allow remove gone-pkg > "$tmp/output" 2>&1 || fail 'a failed publication failed the trust change'
+pty_run env TEST_FAIL_EXPORT_JSON=1 TEST_EXPORT_JSON_PATH="$HOME/Sync/state/safe/host-allow.rainbow.json" "$SAFE_RUN" host-allow remove gone-pkg > "$tmp/output" 2>&1 || fail 'a failed publication failed the trust change'
 grep -q 'signed export was not refreshed' "$tmp/output" || fail 'publication failure did not reach the recovery warning'
 if grep -q 'signed export: ' "$tmp/output"; then fail 'publication failure still reported a signed export'; fi
 jq -e '.packages | has("gone-pkg") | not' "$SAFE_RUN_CONFIG_DIR/host-allow.json" >/dev/null || fail 'publication failure rolled back the trust change'

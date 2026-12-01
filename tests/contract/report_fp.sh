@@ -45,6 +45,7 @@ chmod +x "$STUB_BIN/safe-audit"
 install -m 0755 "$ROOT/bin/safe" "$STUB_BIN/safe"
 # the copy has a record beside it, as an installed dispatcher has
 . "$ROOT/tests/lib/safe-core.sh"
+safe_test_env_passthrough "$STUB_BIN/safe" || exit 1   # the stub auditor takes its parameters from the environment
 safe_test_write_roots "$STUB_BIN" "$TEST_ROOT/bin.roots" || exit 1
 SAFE="$STUB_BIN/safe"
 
@@ -80,13 +81,12 @@ new_repo() {
 
 run_report_fp() {
   local repo="$1"; shift
+  # the repository is the checkout the release-follow record names (ticket 1682, B3: no variable names it)
+  mkdir -p "$TEST_ROOT/bin.roots/config"; printf '{"schema":"safe-release-follow/1","checkout":"%s","install_flags":["--all"]}\n' "$repo" > "$TEST_ROOT/bin.roots/config/release-follow.json"
   STUB_ARGV_LOG="$TEST_ROOT/argv.log" \
   STUB_PAYLOAD="${STUB_PAYLOAD:-$TEST_ROOT/payload.json}" \
   STUB_EXIT="${STUB_EXIT:-104}" \
   STUB_EMIT_GARBAGE="${STUB_EMIT_GARBAGE:-0}" \
-  SAFE_REPO_DIR="$repo" \
-  SAFE_CONFIG_DIR="$TEST_ROOT/config" \
-  SAFE_DATA_DIR="$TEST_ROOT/data" \
     "$SAFE" report-fp "$@"
 }
 
@@ -388,8 +388,9 @@ case_success_leaves_no_temp_behind() {
 
 case_missing_repo_refuses_legibly() {
   local status=0
+  mkdir -p "$TEST_ROOT/bin.roots/config"; printf '{"schema":"safe-release-follow/1","checkout":"%s","install_flags":["--all"]}\n' "$TEST_ROOT/does-not-exist" > "$TEST_ROOT/bin.roots/config/release-follow.json"
   STUB_ARGV_LOG="$TEST_ROOT/argv.log" STUB_PAYLOAD="$TEST_ROOT/payload.json" \
-  SAFE_REPO_DIR="$TEST_ROOT/does-not-exist" \
+  SAFE_CONFIG_DIR="$TEST_ROOT/config" SAFE_DATA_DIR="$TEST_ROOT/data" \
   HOME="$TEST_ROOT/nohome" \
     "$SAFE" report-fp happy-dom >/dev/null 2>"$TEST_ROOT/err3" || status=$?
   if (( status != 0 )) && grep -Fq 'nothing was written' "$TEST_ROOT/err3"; then

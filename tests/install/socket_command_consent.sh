@@ -419,7 +419,8 @@ case "$1" in
   record-installed) exit 0 ;;
 esac
 n=$(cat "$CALLS" 2>/dev/null || echo 0); n=$((n+1)); printf '%s' "$n" >"$CALLS"
-printf '%s\n' "${SAFE_AUDIT_SOCKET_CONSENT-unset}" >>"$ENVLOG"
+# the consent is the ARGUMENT --socket-consent (ticket 1682, B3), no variable
+case " $* " in *' --socket-consent '*) printf 'granted\n' >>"$ENVLOG" ;; *) printf 'unset\n' >>"$ENVLOG" ;; esac
 [[ "$n" == 1 ]] && exit 13
 exit 0
 STUB
@@ -469,7 +470,7 @@ printf '{"packages":{}}\n' >"$SAFE_RUN_CONFIG_DIR/blocked.json"
 SAFE_TEST_AUDIT="$tmp/audit2"
 cat >"$SAFE_TEST_AUDIT" <<'STUB'
 #!/usr/bin/env bash
-printf '%s' "${SAFE_AUDIT_SOCKET_CONSENT-unset}" > "$ENVLOG2"
+case " $* " in *' --socket-consent '*) printf 'granted' > "$ENVLOG2" ;; *) printf 'unset' > "$ENVLOG2" ;; esac
 exit 13
 STUB
 chmod +x "$SAFE_TEST_AUDIT"
@@ -479,7 +480,7 @@ export SAFE_AUDIT_DATA_DIR="$tmp/audit-data"
 export SAFE_INSTALL_MANAGER=npm
 gate_lib_path() { printf '%s' "$ROOT/tests/lib/gate-lib-under-test.sh"; }
 manager=npm; global_mode=0
-export SAFE_AUDIT_SOCKET_CONSENT=granted
+export SAFE_GATE_SOCKET_CONSENT_GIVEN=1
 rc=0; ( cmd_install --host --yes fresh@1 ) 2>/dev/null || rc=$?
 [[ $rc == 102 ]] || { printf 'scrub got %s\n' "$rc" >&2; exit 1; }
 [[ "$(cat "$ENVLOG2")" == unset ]] || exit 1
@@ -538,7 +539,7 @@ safe_gate_audit_available() { return 0; }
 safe_gate_audit_op() { printf install; }
 safe_gate_audit_log() { :; }
 : >"$tmp/gate-consent-env"; export GENVLOG="$tmp/gate-consent-env"
-safe_gate_run_audit() { printf '%s\n' "${SAFE_AUDIT_SOCKET_CONSENT-unset}" >>"$GENVLOG"; if [[ ! -e "$tmp/gate-second" ]]; then : >"$tmp/gate-second"; return 13; fi; return 0; }
+safe_gate_run_audit() { printf '%s\n' "${SAFE_GATE_SOCKET_CONSENT_GIVEN:+granted}" >>"$GENVLOG"; if [[ ! -e "$tmp/gate-second" ]]; then : >"$tmp/gate-second"; return 13; fi; return 0; }
 safe_gate_operator_terminal() { return 0; }
 safe_gate_confirm_socket_consent() { printf 'y\n' >>"$tmp/consent-answers-g"; return 0; }
 safe_gate_check fresh@1.0.0 npm || exit 1
@@ -553,8 +554,8 @@ actual=0
 safe_gate_check fresh@1.0.0 npm defer-socket-consent 2>/dev/null || actual=$?
 [[ $actual == 13 ]] || exit 1
 # safe_gate_main scrubs an inherited grant before dispatch.
-safe_gate_dispatch() { [[ ${SAFE_AUDIT_SOCKET_CONSENT+set} != set ]]; }
-SAFE_AUDIT_SOCKET_CONSENT=granted safe_gate_main npm install || exit 1
+safe_gate_dispatch() { [[ ${SAFE_GATE_SOCKET_CONSENT_GIVEN+set} != set ]]; }
+SAFE_GATE_SOCKET_CONSENT_GIVEN=1 safe_gate_main npm install || exit 1
 exit 0
 INNER
 pass 'gate-lib consent: Y re-runs with granted env, n proceeds, deferral passes 13 through, main scrubs'

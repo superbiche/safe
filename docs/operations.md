@@ -329,7 +329,7 @@ needs the operator's gate-bound npm, Go, and mise targets. They are read-only
 probes and may need network only where the real tool requires it. The opt
 preserves those tool paths and mise roots only; HOME, XDG, SAFE state,
 package-manager caches, and user/global config files remain scratch-isolated.
-An inherited npm prefix may remain so npm can identify its installed tree; it
+The programs a suite runs are copies a layout lays out; `safe_test_layout` hands a fixture program its parameters through the environment (the copy keeps every non-`SAFE_*` name and `SAFE_TEST_*`), `--seam NAME` brings back one name a program no longer reads, and `--strict-env` asks for the entry exactly as installed (`tests/contract/env_inherit.sh`). An inherited npm prefix may remain so npm can identify its installed tree; it
 is not a cache or config write target. The socket-envelope and syft probes
 remain opt-in because they require their own live services or installed tools.
 On a machine whose only npm is a gate-bound target, both npm oracles skip under

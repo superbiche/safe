@@ -57,15 +57,19 @@ audit() {
   while (( $# > 0 )); do if [[ "$1" == *=* && "$1" =~ ^[A-Z_]+= ]]; then extra+=("$1"); else args+=("$1"); fi; shift; done
   [[ "$input" != - ]] || input=/dev/null
   set +e
-  local e cache_dir="$CASE_CACHE" kept=()
+  local e cache_dir="$CASE_CACHE" kept=() lead=()
   for e in ${extra[@]+"${extra[@]}"}; do
-    case "$e" in SAFE_AUDIT_SOCKET_CACHE_DIR=*) cache_dir="${e#*=}" ;; *) kept+=("$e") ;; esac
+    case "$e" in
+      SAFE_AUDIT_SOCKET_CACHE_DIR=*) cache_dir="${e#*=}" ;;
+      SAFE_AUDIT_SOCKET_CONSENT=granted) lead+=(--socket-consent) ;;   # the consent is an ARGUMENT of the auditor (ticket 1682, B3)
+      *) kept+=("$e") ;;
+    esac
   done
   extra=(${kept[@]+"${kept[@]}"})
   set_cache_dir "$cache_dir"
   OUT="$(env -u SOCKET_SECURITY_API_TOKEN HOME="$CASE_HOME" PATH="$MOCKBIN:/usr/bin:/bin" \
     MOCK_SOCKET_LOG="$CASE_LOG" MOCK_SOCKET_MODE="$mode" SAFE_AUDIT_SOCKET_TIMEOUT=1 "${extra[@]}" \
-    "$SAFE_AUDIT" package-audit "${args[@]}" <"$input" 2>"$CASE/err.txt")"
+    "$SAFE_AUDIT" ${lead[@]+"${lead[@]}"} package-audit "${args[@]}" <"$input" 2>"$CASE/err.txt")"
   RC=$?
   set -e
   ERRTXT="$(cat "$CASE/err.txt")"

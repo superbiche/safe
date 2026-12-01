@@ -240,7 +240,7 @@ case_audit_version_constant_matches_version_file() {
   # source is a third drift surface, so it is guarded like the first two.
   local file_v const_v
   file_v="$(tr -d '[:space:]' < "$ROOT/VERSION")"
-  const_v="$(sed -n 's/^SAFE_VERSION="${SAFE_VERSION:-\(.*\)}"$/\1/p' "$ROOT/bin/safe-audit" | head -n 1)"
+  const_v="$(sed -n 's/^SAFE_VERSION="\(.*\)"$/\1/p' "$ROOT/bin/safe-audit" | head -n 1)"
   if [[ -n "$file_v" && "$file_v" == "$const_v" ]]; then
     pass "$FUNCNAME"
   else

@@ -1,14 +1,157 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The gate's own PATH (ticket 1682, B1): the system directories and nothing the caller holds. A program of the caller's PATH (a `timeout`, a `jq`, a
-# `sed` first on it) is not the gate's tool, so the caller's PATH is kept aside in SAFE_CALLER_PATH and read ONLY by the named functions that look for what is
-# the caller's own (a delegate, the project's node): `safe_caller_*`. The dispatcher assigns it from the PATH it was started with and hands it down.
+# --- The environment entry (ticket 1682, B3). The same text in safe, safe-run and safe-audit (tests/contract/drift.sh holds the copies identical). ---
+# The gate's own PATH (ticket 1682, B1) first: the system directories and nothing the caller holds; the caller's PATH is kept aside and read only by safe_caller_path and the delegate lookups.
 SAFE_CALLER_PATH="${PATH-}"
-export SAFE_CALLER_PATH
 SAFE_SYSTEM_PATH=/usr/bin:/bin
 PATH="$SAFE_SYSTEM_PATH"
 export PATH
+# What a program of safe takes from its caller's environment is a short list (share/env.list). Everything else the caller exported is kept aside here, in SAFE_CALLER_ENV, and
+# removed from the process, so that no tool this program runs sees it: not a home's `.jq`, not a `.curlrc`, not GIT_*, not a proxy or a certificate name. It is read only through the
+# named accessors below (safe_caller_var, safe_caller_path) and handed back only to the delegate and to the programs of safe this program starts (safe_start, safe_exec).
+# Inline and before the first function call: no function of this program has run, so nothing of the caller can act through one. Not run when the file is sourced (the suites).
+# The shell's own variables first (BASH_COMPAT changes how a quoted pattern matches, FUNCNEST aborts a nested call, POSIXLY_CORRECT turns posix mode on, GLOBIGNORE and CDPATH
+# change what a word expands to): measured on the dispatcher, FUNCNEST ends a refusal in a bash error; the others are neutralised for the same reason.
+SAFE_ENTRY=0
+SAFE_PURGED=()
+# What the gate sets in the delegate's environment on purpose, `NAME=value` (the scanner adapter): applied after the caller's environment is given back, so that a caller's own value never wins.
+SAFE_DELEGATE_OVERRIDES=()
+declare -A SAFE_CALLER_ENV=()
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  SAFE_ENTRY=1
+  # the block of the environment this process started with: NUL-separated, read with builtins only (no process); a name that is not an identifier (npm's hyphenated keys) stays
+  # in the process environment untouched, as does an exported function: they are named as what safe cannot hold (the contract, `safe doctor`)
+  if [[ -r /proc/self/environ ]]; then
+    while IFS= read -r -d '' __safe_e || [[ -n "$__safe_e" ]]; do
+      [[ "$__safe_e" == *=* ]] || continue
+      __safe_n="${__safe_e%%=*}"
+      case "$__safe_n" in ''|[0-9]*|*[!A-Za-z0-9_]*) continue ;; esac
+      SAFE_CALLER_ENV["$__safe_n"]="${__safe_e#*=}"
+    done < /proc/self/environ
+  else
+    for __safe_n in $(compgen -e); do SAFE_CALLER_ENV["$__safe_n"]="${!__safe_n}"; done
+  fi
+  unset BASH_COMPAT FUNCNEST TMOUT GLOBSORT EXECIGNORE CDPATH GLOBIGNORE POSIXLY_CORRECT 2>/dev/null || true
+  set +o posix
+  for __safe_n in "${!SAFE_CALLER_ENV[@]}"; do
+    case "$__safe_n" in
+      PATH|TERM|NO_COLOR|CODEX_THREAD_ID|CODEX_CI|CLAUDECODE|OPENCODE|_|PWD|OLDPWD|SHLVL) ;;
+      SAFE_AUDIT_VERBOSE|SAFE_AUDIT_SOCKET_TIMEOUT|SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT|SAFE_AUDIT_SSH_CONNECT_TIMEOUT|SAFE_INSTALL_TIMEOUT_SECONDS|SAFE_HOST_ALLOW_REVIEW_TIMEOUT|SAFE_RUN_PREFLIGHT_TIMEOUT) ;;
+      SAFE_TEST_*) unset "$__safe_n" 2>/dev/null || true ;;
+      SAFE_*) SAFE_PURGED+=("$__safe_n"); unset "$__safe_n" 2>/dev/null || true ;;
+      *) unset "$__safe_n" 2>/dev/null || true ;;
+    esac
+  done
+  unset __safe_e __safe_n
+  # the environment the tools run in: the C locale, a home that cannot hold anything (a path under /dev/null cannot exist), a scratch that is assigned from the roots
+  LC_ALL=C; export LC_ALL
+  HOME=/dev/null; export HOME
+  TMPDIR=/dev/null; export TMPDIR
+fi
+# One variable of the caller's: its value, or 1 when it was not set. Read only for what is the DELEGATE's own (the registry and configuration it will resolve, its home's files).
+safe_caller_var() {
+  if [[ "$SAFE_ENTRY" == 1 ]]; then
+    [[ -v "SAFE_CALLER_ENV[$1]" ]] || return 1
+    printf '%s' "${SAFE_CALLER_ENV[$1]}"
+  else
+    [[ -v "$1" ]] || return 1
+    printf '%s' "${!1}"
+  fi
+}
+# The names the caller exported (a delegate reads "any XDG_* variable").
+safe_caller_names() { if [[ "$SAFE_ENTRY" == 1 ]]; then printf '%s\n' "${!SAFE_CALLER_ENV[@]}"; else compgen -e; fi; }
+safe_caller_home() { safe_caller_var HOME || true; }
+# The caller's environment given back, in the process that is about to exec: to the delegate (everything, as it came) or to a program of safe (everything but the SAFE_* names this
+# entry removed: that program does its own entry). Names the shell takes for itself go last, so that they cannot act on the loop.
+safe_caller_env_restore() {
+  local mode="$1" n
+  if [[ "$SAFE_ENTRY" != 1 ]]; then   # sourced (a suite): the environment is the process's own; only what the gate sets on purpose in the delegate's is applied
+    if [[ "$mode" == delegate ]]; then for n in ${SAFE_DELEGATE_OVERRIDES[@]+"${SAFE_DELEGATE_OVERRIDES[@]}"}; do export "$n"; done; fi
+    return 0
+  fi
+  for n in $(compgen -e); do
+    case "$n" in
+      _|PWD|OLDPWD|SHLVL|UID|EUID|PPID|BASHOPTS|SHELLOPTS) continue ;;
+      SAFE_AUDIT_VERBOSE|SAFE_AUDIT_SOCKET_TIMEOUT|SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT|SAFE_AUDIT_SSH_CONNECT_TIMEOUT|SAFE_INSTALL_TIMEOUT_SECONDS|SAFE_HOST_ALLOW_REVIEW_TIMEOUT|SAFE_RUN_PREFLIGHT_TIMEOUT) [[ "$mode" == delegate ]] || continue ;;
+    esac
+    [[ -v "SAFE_CALLER_ENV[$n]" ]] || unset "$n" 2>/dev/null || true
+  done
+  for n in "${!SAFE_CALLER_ENV[@]}"; do
+    case "$n" in
+      _|PWD|OLDPWD|SHLVL|UID|EUID|PPID|BASHOPTS|SHELLOPTS|BASH_COMPAT|FUNCNEST|TMOUT|GLOBSORT|EXECIGNORE|CDPATH|GLOBIGNORE|POSIXLY_CORRECT) continue ;;
+      SAFE_AUDIT_VERBOSE|SAFE_AUDIT_SOCKET_TIMEOUT|SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT|SAFE_AUDIT_SSH_CONNECT_TIMEOUT|SAFE_INSTALL_TIMEOUT_SECONDS|SAFE_HOST_ALLOW_REVIEW_TIMEOUT|SAFE_RUN_PREFLIGHT_TIMEOUT) [[ "$mode" == delegate ]] || continue ;;
+      SAFE_*) [[ "$mode" == delegate ]] || continue ;;
+    esac
+    export "$n=${SAFE_CALLER_ENV[$n]}"
+  done
+  if [[ "$mode" == delegate ]]; then
+    for n in ${SAFE_DELEGATE_OVERRIDES[@]+"${SAFE_DELEGATE_OVERRIDES[@]}"}; do export "$n"; done
+  fi
+  for n in BASH_COMPAT FUNCNEST TMOUT GLOBSORT EXECIGNORE CDPATH GLOBIGNORE POSIXLY_CORRECT; do
+    [[ -v "SAFE_CALLER_ENV[$n]" ]] && export "$n=${SAFE_CALLER_ENV[$n]}"
+  done
+  return 0
+}
+# A program of safe started by a program of safe, and nothing else: it gets the caller's environment back (what the delegate's registry and configuration are made of), does its own
+# entry, and is never found on the caller's PATH (a first word that is not a path is looked up in the gate's own directories before the environment is restored).
+safe_start_mode() {
+  local mode="$1"
+  shift
+  (
+    local -a cmd=("$@")
+    local d
+    if [[ "${cmd[0]}" != */* ]]; then
+      for d in ${SAFE_SYSTEM_PATH//:/ }; do [[ -x "$d/${cmd[0]}" && ! -d "$d/${cmd[0]}" ]] && { cmd[0]="$d/${cmd[0]}"; break; }; done
+    fi
+    safe_caller_env_restore "$mode"
+    exec "${cmd[@]}"
+  )
+}
+safe_start() { safe_start_mode program "$@"; }
+safe_exec() { safe_caller_env_restore program; exec "$@"; }
+# A tool that must see what the DELEGATE will see (a version lookup, `go env`, a lockfile-only resolution): the caller's environment exactly, SAFE_* names included, as the delegate
+# itself gets it. A first word that is not a path (`timeout`, `env`) is looked up in the gate's own directories, a delegate is an absolute path the gate resolved.
+safe_as_caller() { safe_start_mode delegate "$@"; }
+# What the gate changes on purpose in the delegate's environment (the scripts it allows, a Python isolation): in the caller's copy, which the delegate gets back (and a tool run as the
+# delegate), never in the process the gate's own tools run in.
+safe_delegate_set() { if [[ "$SAFE_ENTRY" == 1 ]]; then SAFE_CALLER_ENV["$1"]="$2"; else export "$1=$2"; fi; }
+safe_delegate_unset() {
+  local n
+  for n in "$@"; do if [[ "$SAFE_ENTRY" == 1 ]]; then unset "SAFE_CALLER_ENV[$n]"; else unset "$n"; fi; done
+}
+# The value of a caller's variable, empty when it was not set (a delegate's own name, read for what the delegate will resolve).
+safe_caller_val() { safe_caller_var "$1" || true; }
+# The scratch of safe's own, under the cache root (assigned once the roots are known): no directory the caller named holds a result file the gate writes and then reads.
+safe_env_scratch() {
+  [[ "$SAFE_ENTRY" == 1 ]] || return 0
+  local t="$SAFE_ROOT_CACHE/tmp"
+  [[ -d "$t" && -O "$t" && ! -L "$t" ]] || { mkdir -p -m 0700 -- "$t" 2>/dev/null || true; }
+  TMPDIR="$t"; export TMPDIR
+}
+# A proxy and a certificate bundle are configuration under the roots (ticket 1682, B3), never the caller's environment: the keys install.network.proxy, install.network.no_proxy and
+# install.network.ca_file of the run configuration are put into the environment of the tools this program starts (curl, git), and nothing else is. A proxy that is not an http(s) URL
+# and a bundle that is not an absolute file are ignored, with one line. The file is read only when it names "network" (no process on the common path).
+safe_env_network() {
+  [[ "$SAFE_ENTRY" == 1 ]] || return 0
+  local cfg="$SAFE_ROOT_RUN_CONFIG/config.json" text="" proxy="" no_proxy="" ca=""
+  [[ -r "$cfg" ]] || return 0
+  text="$(<"$cfg")"
+  [[ "$text" == *'"network"'* ]] || return 0
+  { IFS= read -r proxy; IFS= read -r no_proxy; IFS= read -r ca; } < <(jq -r '(.install.network.proxy // ""), (.install.network.no_proxy // ""), (.install.network.ca_file // "")' <<<"$text" 2>/dev/null) || true
+  if [[ -n "$proxy" ]]; then
+    if [[ "$proxy" =~ ^https?://[^[:space:]]+$ ]]; then
+      HTTPS_PROXY="$proxy"; https_proxy="$proxy"; HTTP_PROXY="$proxy"; http_proxy="$proxy"; export HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
+    else printf 'safe: install.network.proxy is not an http(s) URL; ignored\n' >&2; fi
+  fi
+  if [[ -n "$no_proxy" ]]; then NO_PROXY="$no_proxy"; export NO_PROXY; export no_proxy="$no_proxy"; fi
+  if [[ -n "$ca" ]]; then
+    if [[ "$ca" == /* && -f "$ca" ]]; then SSL_CERT_FILE="$ca"; CURL_CA_BUNDLE="$ca"; export SSL_CERT_FILE CURL_CA_BUNDLE
+    else printf 'safe: install.network.ca_file is not an absolute file; ignored\n' >&2; fi
+  fi
+  return 0
+}
+# --- end of the environment entry ---
 
 # A variable that used to name a root or a component of safe and is not read any more says so, once (ticket 1682, B2): ONE line on stderr, printed here, by the dispatcher only and before
 # anything else (so the last line of a refusal stays the refusal), naming every such variable that is set and what replaces it. The programs the dispatcher starts print nothing: they read
@@ -16,26 +159,41 @@ export PATH
 # without a word the day the record changes. `HOME` and `XDG_*` get none (a harness isolates with them all day); `safe status` and `safe doctor` say what the roots are.
 SAFE_IGNORED_VARIABLES=()
 safe_ignored_variables_note() {
-  local name hows="" roots=0 cache=0 trust=0 comps=0 seed=0
-  for name in SAFE_BIN_DIR SAFE_CONFIG_DIR SAFE_DATA_DIR SAFE_RUN_CONFIG_DIR SAFE_RUN_DATA_DIR SAFE_AUDIT_CONFIG_DIR SAFE_AUDIT_DATA_DIR SAFE_AUDIT_BIN_DIR SAFE_ZSH_COMPLETION_DIR SAFE_ZSHRC \
-      SAFE_AUDIT_AUDIT_LOG SAFE_AUDIT_HOST_ALLOW_LOG SAFE_AUDIT_SOCKET_CACHE_DIR SAFE_RUN_SEED_DIR SAFE_RUN_TRUST_OVERRIDE \
-      SAFE_AUDIT_BIN SAFE_AUDIT_PATH SAFE_GATE_AUDIT_BIN SAFE_GATE_LIB SAFE_CORE_BIN SAFE_RUN_PATH SAFE_AGENT_CONTRACT SAFE_AUDIT_SCANNER_DIR; do
-    [[ -n "${!name-}" ]] || continue
+  local name hows="" roots=0 cache=0 trust=0 comps=0 seed=0 net=0 scanner=0 consent=0 channel=0 weaken=0
+  [[ "$SAFE_ENTRY" == 1 ]] || return 0
+  # Every SAFE_* name the entry removed (a name that is not on share/env.list changes nothing), then the non-SAFE names that used to be taken and are configuration now.
+  for name in ${SAFE_PURGED[@]+"${SAFE_PURGED[@]}"}; do [[ -n "${SAFE_CALLER_ENV[$name]-}" ]] && SAFE_IGNORED_VARIABLES+=("$name"); done
+  for name in SSL_CERT_FILE SSL_CERT_DIR CURL_CA_BUNDLE NODE_EXTRA_CA_CERTS HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy NO_PROXY no_proxy AUBE_SECURITY_SCANNER; do
+    [[ -n "$(safe_caller_val "$name")" ]] || continue
     SAFE_IGNORED_VARIABLES+=("$name")
+  done
+  (( ${#SAFE_IGNORED_VARIABLES[@]} )) || return 0
+  readarray -t SAFE_IGNORED_VARIABLES < <(printf '%s\n' "${SAFE_IGNORED_VARIABLES[@]}" | LC_ALL=C sort -u)
+  for name in "${SAFE_IGNORED_VARIABLES[@]}"; do
     case "$name" in
       SAFE_AUDIT_SOCKET_CACHE_DIR) cache=1 ;;
       SAFE_RUN_TRUST_OVERRIDE) trust=1 ;;
       SAFE_RUN_SEED_DIR) seed=1 ;;
       SAFE_AUDIT_BIN|SAFE_AUDIT_PATH|SAFE_GATE_AUDIT_BIN|SAFE_GATE_LIB|SAFE_CORE_BIN|SAFE_RUN_PATH|SAFE_AGENT_CONTRACT|SAFE_AUDIT_SCANNER_DIR) comps=1 ;;
-      *) roots=1 ;;
+      SAFE_BIN_DIR|SAFE_CONFIG_DIR|SAFE_DATA_DIR|SAFE_RUN_CONFIG_DIR|SAFE_RUN_DATA_DIR|SAFE_AUDIT_CONFIG_DIR|SAFE_AUDIT_DATA_DIR|SAFE_AUDIT_BIN_DIR|SAFE_ZSH_COMPLETION_DIR|SAFE_ZSHRC|SAFE_AUDIT_AUDIT_LOG|SAFE_AUDIT_HOST_ALLOW_LOG) roots=1 ;;
+      SSL_CERT_FILE|SSL_CERT_DIR|CURL_CA_BUNDLE|NODE_EXTRA_CA_CERTS|HTTPS_PROXY|https_proxy|HTTP_PROXY|http_proxy|ALL_PROXY|all_proxy|NO_PROXY|no_proxy) net=1 ;;
+      AUBE_SECURITY_SCANNER) scanner=1 ;;
+      SAFE_AUDIT_SOCKET_CONSENT) consent=1 ;;
+      SAFE_AUDIT_RESULT_OUT|SAFE_AUDIT_ARTIFACT_LOCKFILE|SAFE_AUDIT_NO_INIT|SAFE_RUN_NO_INIT|SAFE_RUN_RUNNER_ARGV0|SAFE_GATE_TTY_MIRROR) channel=1 ;;
+      SAFE_AUDIT_SCAN_MODE|SAFE_AUDIT_ALLOW_MISSING_TOOLS|SAFE_AUDIT_SCAN_NO_CACHE|SAFE_AUDIT_SCAN_CACHE_TTL_SECONDS|SAFE_AUDIT_GRYPE_DB_MAX_AGE_DAYS|SAFE_AUDIT_CISA_KEV_URL) weaken=1 ;;
     esac
   done
-  (( ${#SAFE_IGNORED_VARIABLES[@]} )) || return 0
   (( roots )) && hows+="; the roots are the record's (install.sh --config-dir/--data-dir/--bin-dir at your terminal changes them)"
   (( cache )) && hows+="; the Socket cache directory is the configuration key install.socket.cache_dir"
   (( trust )) && hows+="; there is one trust store, nothing to bless"
   (( seed )) && hows+="; a store is never seeded from a directory"
   (( comps )) && hows+="; components are the ones beside safe"
+  (( net )) && hows+="; a proxy and a certificate bundle are the configuration keys install.network.proxy, install.network.no_proxy and install.network.ca_file"
+  (( scanner )) && hows+="; the scanner adapter beside safe is the delegate's scanner when it is installed"
+  (( consent )) && hows+="; the Socket consent is the argument --socket-consent, given by the gate after the operator's yes"
+  (( channel )) && hows+="; the gate hands its programs these as arguments, never as variables"
+  (( weaken )) && hows+="; the scan mode, its cache and the advisory sources are flags and constants, never variables"
+  hows+="; safe takes from the environment only the names safe doctor lists"
   local joined="" n
   for n in "${SAFE_IGNORED_VARIABLES[@]}"; do joined+="${joined:+, }$n"; done
   printf 'safe: ignoring %s from the environment (not read any more)%s\n' "$joined" "$hows" >&2
@@ -43,11 +201,7 @@ safe_ignored_variables_note() {
 safe_ignored_variables_note
 
 SAFE_VERSION="1.76.0"
-# Exported at the top level, not per-subcommand: safe-audit pins itself to
-# this version, and every route that reaches it — the gate, `safe audit ...`,
-# `safe install`, the safe-audit compatibility command — must carry it or the
-# pin silently does not apply (review F2).
-export SAFE_VERSION
+# Not exported (ticket 1682, B3): safe-audit pins itself to ITS OWN constant, which tests/contract/drift.sh holds equal to this one and to the VERSION file.
 # readlink resolves where this program is (its siblings and the tools list are beside it): the one tool checked HERE, with builtins and a refusal line that needs no list, before the list can be
 # found. Every other row is checked by the tools block below (ticket 1682, B1).
 safe_early_tool_missing() {
@@ -147,31 +301,9 @@ case "${1:-}:${2:-}" in
   doctor:*|status:*|--version:*|-V:*|version:*|explain:*|help:*|-h:*|--help:*|:*|audit:|audit:tools-report|audit:--help|audit:-h|audit:help|audit:--version|audit:-V|audit:version) safe_tools_report_check; safe_tools_missing_note ;;
   *) safe_tools_start_check ;;
 esac
-# The gate's own state is assigned by the gate (ticket 1682): nothing a caller exported under these names is read, and an inherited value is
-# never a result (an empty auditor path was "no auditor installed, skipping"; an inherited SAFE_REUSE_STAGING was a path removed at exit).
-# Kept: SAFE_INSTALL_TIMEOUT_SECONDS (a documented deadline) and SAFE_GATE_TTY_MIRROR (handed down on purpose to avoid mirroring twice).
-# tests/contract/gate_components.sh holds this list to the names the code reads with a default.
-safe_reset_internal_state() {
-  unset SAFE_GATE_ARTIFACT_LOCKFILE SAFE_GATE_AUDIT_EXE SAFE_GATE_COMPOSER_CLASS SAFE_GATE_CONSENT_RECURSION SAFE_GATE_DIST_TAG \
-    SAFE_GATE_FIND_LINKS SAFE_GATE_INSTALLER SAFE_GATE_LANE_ADMIT_BASELINE SAFE_GATE_LANE_ADMIT_SNAPSHOT SAFE_GATE_LANE_BIND_PID \
-    SAFE_GATE_LANE_CONFIG_NEVER SAFE_GATE_LANE_CORE SAFE_GATE_LANE_DEFER SAFE_GATE_LANE_FACT_DATA SAFE_GATE_LANE_FACT_DRYRUN \
-    SAFE_GATE_LANE_FACT_LOCKONLY SAFE_GATE_LANE_FACT_PROJECT SAFE_GATE_LANE_FACT_PUBLISHED SAFE_GATE_LANE_FACT_VERB \
-    SAFE_GATE_LANE_FINISHING SAFE_GATE_LANE_FINISH_SIGNAL SAFE_GATE_LANE_LOCKFD SAFE_GATE_LANE_NOGIT SAFE_GATE_LANE_NPM_CODE \
-    SAFE_GATE_LANE_PASS SAFE_GATE_LANE_PHASE SAFE_GATE_LANE_PROMPT_PID SAFE_GATE_LANE_REFUSAL_CODE SAFE_GATE_LANE_REFUSAL_MARK \
-    SAFE_GATE_LANE_SCAN_PID SAFE_GATE_LANE_SCRATCH SAFE_GATE_LANE_SETTLED SAFE_GATE_LANE_SIGNAL SAFE_GATE_LANE_SIGNAL_STATUS \
-    SAFE_GATE_LOCKDIFF_CONFIG_JSON SAFE_GATE_LOCKDIFF_TARGET_CPU SAFE_GATE_LOCKDIFF_TARGET_OS SAFE_GATE_MISE_BUMP \
-    SAFE_GATE_MISE_CD SAFE_GATE_MISE_MIN_AGE SAFE_GATE_MISE_ROWS_LOADED SAFE_GATE_NO_EXEC SAFE_GATE_NOPT_EXACT \
-    SAFE_GATE_NOPT_FLAGS SAFE_GATE_NOPT_KEY SAFE_GATE_NOPT_KNOWN_KIND SAFE_GATE_NOPT_LITS SAFE_GATE_NOPT_LOADED \
-    SAFE_GATE_NOPT_SHORT SAFE_GATE_NOPT_VARIANT_OPT SAFE_GATE_NOPT_VARIANT_SHORT SAFE_GATE_NPM_GLOBALCONFIG SAFE_GATE_NPM_ONLY \
-    SAFE_GATE_NPM_USERCONFIG SAFE_GATE_PNPM_VERIFY_DEPS SAFE_GATE_PROJECT_DIR SAFE_GATE_PY_BOOL_NO_BINARY \
-    SAFE_GATE_PYTHON_ISOLATED SAFE_GATE_REGISTRY SAFE_GATE_RESULT_OUT SAFE_GATE_SOCKET_COMMAND_CONSENT SAFE_GATE_SUBCMD \
-    SAFE_GATE_SUBCMD_BADFLAG SAFE_GATE_TOOL SAFE_GATE_UV_CONFIG_FILE SAFE_INSTALL_CONSENT_RECURSION SAFE_INSTALL_DIST_TAG \
-    SAFE_INSTALL_FOLLOWED_GRANT SAFE_INSTALL_FOLLOWED_INSTALL SAFE_INSTALL_INSTALLER SAFE_INSTALL_LOCAL_APPROVAL \
-    SAFE_INSTALL_NPM_GLOBALCONFIG SAFE_INSTALL_NPM_USERCONFIG SAFE_INSTALL_PRIVATE_REGISTRY SAFE_INSTALL_PROJECT_DIR \
-    SAFE_INSTALL_REGISTRY SAFE_INSTALL_SOCKET_FALLBACK SAFE_INSTALL_STRICT_GREEN SAFE_REUSE_ECO SAFE_REUSE_PUBLISHED \
-    SAFE_REUSE_REPORT_DIR SAFE_REUSE_STAGING SAFE_REUSE_TMP_BASELINE SAFE_REUSE_TMP_RECEIPT
-}
-safe_reset_internal_state
+# The gate's own state is assigned by the gate, and nothing a caller exported under a SAFE_* name survives the entry above (ticket 1682, B3): the purge replaces the literal list of
+# internal names this place held (an empty auditor path was "no auditor installed, skipping"; an inherited SAFE_REUSE_STAGING was a path removed at exit). A name that must stay is
+# on share/env.list; tests/contract/env_lint.py holds that every other SAFE_* name a program expands is assigned by it.
 # The caller's PATH has ONE reader per program (ticket 1682, B1); what is the caller's own — a delegate, a wrapper's resolution, the project's node — is looked
 # up through it. tests/contract/gate_tools.sh holds that nothing else reads SAFE_CALLER_PATH.
 safe_caller_path() { printf '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
@@ -244,6 +376,8 @@ safe_roots_load() {
   safe_roots_derive
 }
 safe_roots_load "$SAFE_DIR"
+safe_env_scratch
+safe_env_network
 # Where the Socket scores are kept, and why (ticket 1682, B2): ONE reader of the configuration key install.socket.cache_dir, the same text in safe and safe-audit (tests/contract/drift.sh holds the
 # copies identical), so the auditor and the report cannot disagree. The value is used only when it is an absolute path after the `~` expansion (the record's home): a relative value would be the
 # caller's current directory, where a file written by hand in a project would decide a verdict, so it is refused and the default under the record's cache root applies. Sets SAFE_SOCKET_CACHE_PLACE
@@ -280,6 +414,12 @@ err() { printf 'safe: %s\n' "$*" >&2; }
 die() { err "$@"; exit 1; }
 # Policy refusal: legible one-line contract + dedicated exit code (see safe explain).
 refuse() { local code="$1"; shift; err "$@"; exit "$code"; }
+# A runner that is missing beside the dispatcher is a refusal (100), whether the installation recorded it or never held it: nothing runs without it, so nothing is weakened, and the line says which
+# way out there is (ticket 1682, B3). The components record is read only for that sentence.
+safe_exec_runner() {
+  [[ -x "$RUN_EXE" ]] || refuse 100 "BLOCKED — safe-run is missing beside the dispatcher ($SAFE_DIR): re-run install.sh (--run or --all) from a release checkout, at your terminal; details: safe explain"
+  safe_exec "$@"
+}
 
 # Operator-terminal predicate, prompt writer and stderr mirror, byte-identical
 # to lib/gate-lib.sh (tests/contract/drift.sh guards it): bin/safe sources the gate
@@ -308,14 +448,24 @@ safe_gate_tty_printf() {
 safe_gate_mirror_stderr() {
   [[ ! -t 2 ]] && safe_gate_operator_terminal || return 0
   { : >/dev/tty; } 2>/dev/null || return 0
-  local current=""
-  current="$(readlink "/proc/$$/fd/2" 2>/dev/null)" || current=""
-  if [[ -n "${current}" && "${current}" == "${SAFE_GATE_TTY_MIRROR:-}" ]]; then
-    return 0
+  # Ticket 1682, B3: no variable says "already mirrored" (an inherited value could suppress the mirror the operator-terminal ruling asks for). The claim is READ: the parent is a
+  # program of this layout (the same interpreter, started as `bash [-p] <a program beside this one>`) and its stderr is this stderr, a pipe. Any doubt mirrors.
+  local mine="" theirs="" own="" parent_script=""
+  local -a pargv=()
+  mine="$(readlink "/proc/$$/fd/2" 2>/dev/null)" || mine=""
+  if [[ "${mine}" == pipe:* ]] && mapfile -d '' -t pargv < "/proc/${PPID}/cmdline" 2>/dev/null; then
+    parent_script="${pargv[1]:-}"
+    [[ "${parent_script}" != -p ]] || parent_script="${pargv[2]:-}"
+    theirs="$(readlink "/proc/${PPID}/fd/2" 2>/dev/null)" || theirs=""
+    if [[ "${theirs}" == "${mine}" && -n "${parent_script}" && "$(readlink "/proc/${PPID}/exe" 2>/dev/null)" == "$(readlink "/proc/$$/exe" 2>/dev/null)" ]]; then
+      own="$(readlink -f -- "$0" 2>/dev/null)" || own=""
+      parent_script="$(readlink -f -- "${parent_script}" 2>/dev/null)" || parent_script=""
+      if [[ -n "${own}" && -n "${parent_script}" && "${parent_script%/*}" == "${own%/*}" ]]; then
+        case "${parent_script##*/}" in safe|safe-run|safe-audit) return 0 ;; esac
+      fi
+    fi
   fi
   exec 2> >(tee -a /dev/tty >&2 2>/dev/null)
-  SAFE_GATE_TTY_MIRROR="$(readlink "/proc/$$/fd/2" 2>/dev/null)" || SAFE_GATE_TTY_MIRROR=""
-  export SAFE_GATE_TTY_MIRROR
 }
 
 show_usage() {
@@ -419,6 +569,7 @@ cmd_explain() {
     (.version_resolution.rule | wrap(70; "  ")),
     (.version_resolution.never_latest | wrap(70; "  ")),
     "",
+    (if .environment then "WHAT SAFE HOLDS AGAINST YOUR ENVIRONMENT", (.environment | wrap(70; "  ")), "" else empty end),
     "WHAT AN AGENT SHOULD DO",
     (to_entries[] | select(.key == "agent_rules") | .value | to_entries[]
       | "  \(.key + 1). " + (.value | wrap(66; "     ") | sub("^ +"; ""))),
@@ -461,7 +612,7 @@ cmd_report_fp() {
 
   local repo_dir
   repo_dir="$(report_fp_repo_dir)" || {
-    printf 'safe: report-fp: safe'\''s repo is not on this machine (set SAFE_REPO_DIR); nothing was written\n' >&2
+    printf 'safe: report-fp: safe'\''s repo is not on this machine (it is the checkout safe runs from, or the one the release-follow record names; neither is here); nothing was written\n' >&2
     return 1
   }
 
@@ -469,7 +620,7 @@ cmd_report_fp() {
   [[ -n "$ecosystem" ]] && args+=(--ecosystem "$ecosystem")
 
   local payload status=0
-  payload="$("$AUDIT_EXE" "${args[@]}" 2>/dev/null)" || status=$?
+  payload="$(safe_start "$AUDIT_EXE" "${args[@]}" 2>/dev/null)" || status=$?
   # Parseable is not the same as usable. `jq -e .` accepts the scalar
   # `"not-an-object"`, and the renderer below then dies indexing it — AFTER the
   # note has been created, leaving a truncated half-report and breaking the
@@ -622,23 +773,21 @@ cmd_report_fp() {
 }
 
 report_fp_repo_dir() {
-  # An explicitly configured SAFE_REPO_DIR is authoritative: if it is set and
-  # wrong, that is an error, not a licence to fall back. Silently writing the
-  # report into a DIFFERENT checkout than the operator named would file the
-  # escalation where nobody is looking for it.
-  if [[ -n "${SAFE_REPO_DIR:-}" ]]; then
-    [[ -d "$SAFE_REPO_DIR/.git" && -d "$SAFE_REPO_DIR/bin" ]] || return 1
-    (cd "$SAFE_REPO_DIR" && pwd)
-    return 0
-  fi
-  local candidate
-  for candidate in \
-    "$SAFE_DIR/.." \
-    "$SAFE_ROOT_HOME/dev/personal/safe"; do
-    [[ -d "$candidate/.git" && -d "$candidate/bin" ]] || continue
+  # Ticket 1682, B3: no variable names the repository a note is written into (an agent runs report-fp, and a directory it names would receive a file). It is the development checkout
+  # this program runs from, or the checkout the release-follow record names (written by install.sh at the operator's terminal): nothing else.
+  local candidate record="$SAFE_ROOT_CONFIG/release-follow.json"
+  candidate="$SAFE_DIR/.."
+  if [[ -d "$candidate/.git" && -d "$candidate/bin" ]]; then
     (cd "$candidate" && pwd)
     return 0
-  done
+  fi
+  if [[ -r "$record" ]]; then
+    candidate="$(jq -er '.checkout | select(type == "string" and startswith("/"))' "$record" 2>/dev/null)" || candidate=""
+    if [[ -n "$candidate" && -d "$candidate/.git" && -d "$candidate/bin" ]]; then
+      (cd "$candidate" && pwd)
+      return 0
+    fi
+  fi
   return 1
 }
 
@@ -689,11 +838,8 @@ cmd_gate() {
   # Fail closed: without the routing tables nothing can vouch for the command.
   lib="$(gate_lib_path)" || refuse 100 "BLOCKED ${tool} — safe gate library not found (looked beside safe: $SAFE_DIR); to allow: ask the operator to re-run safe's install.sh; details: safe explain"
 
-  # gate-lib uses the sibling safe-core built and installed with this exact
-  # dispatcher release. Export explicitly instead of trusting a PATH helper:
-  # a shadow/stale lockdiff binary must fail closed, never vouch for an empty
-  # projection.
-  export SAFE_DIR SAFE_VERSION
+  # gate-lib uses the sibling safe-core built and installed with this exact dispatcher release, found from SAFE_DIR (a shell variable of this process: no child reads it)
+  # and never from a PATH helper: a shadow/stale lockdiff binary must fail closed, never vouch for an empty projection.
 
   # shellcheck source=/dev/null
   source "$lib"
@@ -708,8 +854,8 @@ cmd_gate() {
 
 cmd_version() {
   echo "safe $SAFE_VERSION"
-  "$RUN_EXE" version
-  "$AUDIT_EXE" --version
+  safe_start "$RUN_EXE" version
+  safe_start "$AUDIT_EXE" --version
 }
 
 # Keep in sync with GATE_TOOLS in install.sh and the gate-lib routing table.
@@ -861,10 +1007,10 @@ cmd_status() {
   safe_roots_report
   echo
   echo "=== run ==="
-  "$RUN_EXE" status
+  safe_start "$RUN_EXE" status
   echo
   echo "=== audit ==="
-  "$AUDIT_EXE" status
+  safe_start "$AUDIT_EXE" status
   echo
   echo "=== install ==="
   # Probe EVERY PATH wrapper, not shell state and not just npm: gating is
@@ -900,7 +1046,7 @@ cmd_status() {
     echo "                ungated/missing runners fetch and execute with no audit; fix and re-run install.sh"
   fi
   local tools_status
-  tools_status="$(SAFE_AUDIT_NO_INIT=1 "$AUDIT_EXE" tools-report --json 2>/dev/null | jq -r '
+  tools_status="$(safe_start "$AUDIT_EXE" --no-init tools-report --json 2>/dev/null | jq -r '
     ([.tools[] | select(.class == "plain" and (.present | not)) | .name] | join(" ")) as $miss
     | ([.tools[] | select(.class == "plain")] | length) as $plain
     | (.looked_up_on_caller_path | join(" ")) as $caller
@@ -1256,7 +1402,7 @@ release_follow_refuse() {
 }
 
 release_follow_operator_home() {
-  printf '%s' "${GNUPGHOME:-$SAFE_ROOT_HOME/.gnupg}"
+  printf '%s' "$SAFE_ROOT_HOME/.gnupg"
 }
 
 release_follow_load_signers() {
@@ -1780,7 +1926,7 @@ doctor_payload_json() {
   command -v jq >/dev/null 2>&1 || die "doctor requires jq"
 
   local tools_json
-  tools_json="$(SAFE_AUDIT_NO_INIT=1 "$AUDIT_EXE" tools-report --json 2>/dev/null)" || tools_json=""
+  tools_json="$(safe_start "$AUDIT_EXE" --no-init tools-report --json 2>/dev/null)" || tools_json=""
   jq -e . >/dev/null 2>&1 <<<"$tools_json" || tools_json='{"system_path":null,"tools":[],"looked_up_on_caller_path":[],"unrecorded_on_caller_path":[],"error":"safe audit tools-report failed"}'
   local DOCTOR_TOOLS_JSON="$tools_json"
   local base_config="$SAFE_ROOT_CONFIG"
@@ -1810,7 +1956,9 @@ doctor_payload_json() {
   # mise shims bound to the gate wrapper (a reshim ran while the wrapper sat
   # first on PATH). The wrapper's argv0-dispatch branch keeps them working,
   # but each shimmed call pays an extra exec; surface the drift for repair.
-  local mise_shim_dir="${MISE_DATA_DIR:-$SAFE_ROOT_HOME/.local/share/mise}/shims"
+  local mise_data_dir mise_shim_dir
+  mise_data_dir="$(safe_caller_val MISE_DATA_DIR)"   # mise's own variable: the delegate's, read only to report where its shims are
+  mise_shim_dir="${mise_data_dir:-$SAFE_ROOT_HOME/.local/share/mise}/shims"
   local mise_shims_bound=0 mise_wrapper="$SAFE_ROOT_BIN/mise" shim shim_real wrapper_real
   if [[ -d "$mise_shim_dir" ]] && [[ "$(gate_wrapper_state mise)" == "installed" ]]; then
     wrapper_real="$(readlink -f "$mise_wrapper" 2>/dev/null || true)"
@@ -1826,13 +1974,13 @@ doctor_payload_json() {
   paths_run_json=$(component_path_json "$RUN_EXE")
   paths_audit_json=$(component_path_json "$AUDIT_EXE")
 
-  local PARITY_ROUTED_CMD=(env SAFE_AUDIT_NO_INIT=1 "$SAFE_SELF" audit --version)
+  local PARITY_ROUTED_CMD=(safe_start "$SAFE_SELF" audit --no-init --version)
   local audit_parity_json
-  audit_parity_json=$(dispatch_parity_json "safe_audit_version" "safe_audit_via_dispatcher" env SAFE_AUDIT_NO_INIT=1 "$AUDIT_EXE" --version)
+  audit_parity_json=$(dispatch_parity_json "safe_audit_version" "safe_audit_via_dispatcher" safe_start "$AUDIT_EXE" --no-init --version)
 
-  PARITY_ROUTED_CMD=(env SAFE_RUN_NO_INIT=1 "$SAFE_SELF" run --version)
+  PARITY_ROUTED_CMD=(safe_start "$SAFE_SELF" run --no-init --version)
   local run_parity_json
-  run_parity_json=$(dispatch_parity_json "safe_run_version" "safe_run_via_dispatcher" env SAFE_RUN_NO_INIT=1 "$RUN_EXE" version)
+  run_parity_json=$(dispatch_parity_json "safe_run_version" "safe_run_via_dispatcher" safe_start "$RUN_EXE" --no-init version)
 
   local core_bash_json core_jq_json core_zsh_json core_safe_core_json
   local audit_curl_json audit_tar_json audit_ssh_json
@@ -1886,7 +2034,7 @@ doctor_payload_json() {
 
   local capabilities_json="" capabilities_available=false
   local capabilities_version=""
-  if capture_command capabilities_json "$SAFE_SELF" audit capabilities --json; then
+  if capture_command capabilities_json safe_start "$SAFE_SELF" audit capabilities --json; then
     if jq -e . >/dev/null 2>&1 <<<"$capabilities_json"; then
       capabilities_available=true
       capabilities_version=$(jq -r '.version // empty' <<<"$capabilities_json")
@@ -1899,7 +2047,7 @@ doctor_payload_json() {
   # green. Probe what the INSTALLED scanner actually reads.
   local lockfile_support_json='{"scanner":null,"version":null,"ok":false,"formats":[],"unsupported":[],"note":"probe unavailable"}'
   local lockfile_support_raw=""
-  if capture_command lockfile_support_raw "$SAFE_SELF" audit lockfile-support --json; then
+  if capture_command lockfile_support_raw safe_start "$SAFE_SELF" audit lockfile-support --json; then
     if jq -e . >/dev/null 2>&1 <<<"$lockfile_support_raw"; then
       lockfile_support_json=$(jq -c '.' <<<"$lockfile_support_raw")
     fi
@@ -1961,6 +2109,7 @@ doctor_payload_json() {
     --arg config_dir "$base_config" \
     --arg data_dir "$base_data" \
     --argjson roots "$(safe_roots_json)" \
+    --argjson environment_inputs "$(safe_environment_json)" \
     --argjson ignored_variables "$(jq -cn '$ARGS.positional' --args ${SAFE_IGNORED_VARIABLES[@]+"${SAFE_IGNORED_VARIABLES[@]}"})" \
     --argjson safe_path "$paths_safe_json" \
     --argjson safe_run_path "$paths_run_json" \
@@ -2062,7 +2211,7 @@ doctor_payload_json() {
           composer: $eco_composer
         }
       },
-      environment: {
+      environment: $environment_inputs + {
         safe_core: {
           version_matches: $safe_core_version_matches,
           warning: (if $safe_core_warning == "" then null else $safe_core_warning end)
@@ -2120,6 +2269,12 @@ print_doctor_human() {
     "  socket cache: " + .roots.socket_cache.dir + " (" + .roots.socket_cache.origin + ")",
     (if .roots.defaults_of_passwd_home == null then "  the passwd home could not be read, so nothing is said of the defaults" elif .roots.defaults_of_passwd_home then "  these are the defaults of the passwd home" else "  NOT the defaults of the passwd home (" + (.roots.differing | join(", ")) + ")" end),
     (if (.ignored_variables | length) > 0 then "  ignored, set in the environment: " + (.ignored_variables | join(", ")) else empty end),
+    "",
+    "environment:",
+    "  safe takes from the environment only: " + (.environment.list | join(", ")),
+    (if (.environment.set | length) > 0 then "  set in this session: " + (.environment.set | join(", ")) else "  none of them is set in this session" end),
+    (if (.environment.unheld.loader | length) > 0 then "  NOT HELD, set in this session (acts before any program of safe runs): " + (.environment.unheld.loader | join(", ")) else empty end),
+    (if (.environment.unheld.exported_functions | length) > 0 then "  NOT HELD, exported shell functions in this session (a shell started by one of the tools of safe imports them): " + (.environment.unheld.exported_functions | join(", ")) else empty end),
     "",
     "paths:",
     "  safe: " + .paths.safe.resolved,
@@ -2208,6 +2363,30 @@ print_doctor_human() {
       | .[]
     )
   ' <<<"$payload_json"
+}
+
+# The environment as `doctor` shows it (ticket 1682, B3): the names of share/env.list, which of them the caller set, and what safe cannot hold when the session has it (a loader-family
+# name, an exported shell function), read from the process's own environment block with builtins (the entry's rebuild does not change that block).
+safe_environment_json() {
+  local list="" c name e n
+  local -a names=() set_names=() loader=() funcs=()
+  for c in "$SAFE_DIR/safe-env.list" "$SAFE_DIR/../share/env.list"; do [[ -r "$c" ]] && { list="$c"; break; }; done
+  if [[ -n "$list" ]]; then
+    while IFS=$'\t' read -r name _; do [[ -n "$name" && "$name" != \#* ]] && names+=("$name"); done < "$list"
+  fi
+  for name in ${names[@]+"${names[@]}"}; do [[ -z "$(safe_caller_val "$name")" ]] || set_names+=("$name"); done
+  if [[ -r /proc/self/environ ]]; then
+    while IFS= read -r -d '' e || [[ -n "$e" ]]; do
+      n="${e%%=*}"
+      case "$n" in
+        LD_*|GLIBC_TUNABLES) loader+=("$n") ;;
+        BASH_FUNC_*'%%') n="${n#BASH_FUNC_}"; funcs+=("${n%'%%'}") ;;
+      esac
+    done < /proc/self/environ
+  fi
+  jq -cn --argjson list "$(jq -cn '$ARGS.positional' --args ${names[@]+"${names[@]}"})" --argjson set "$(jq -cn '$ARGS.positional' --args ${set_names[@]+"${set_names[@]}"})" \
+    --argjson loader "$(jq -cn '$ARGS.positional' --args ${loader[@]+"${loader[@]}"})" --argjson funcs "$(jq -cn '$ARGS.positional' --args ${funcs[@]+"${funcs[@]}"})" \
+    '{list: $list, set: $set, unheld: {loader: $loader, exported_functions: $funcs}}'
 }
 
 cmd_doctor() {
@@ -2627,7 +2806,7 @@ safe_install_known_matches() {
   [[ -n "${SAFE_INSTALL_NPM_USERCONFIG:-}" ]] && es_args+=(--npm-userconfig "$SAFE_INSTALL_NPM_USERCONFIG")
   [[ -n "${SAFE_INSTALL_NPM_GLOBALCONFIG:-}" ]] && es_args+=(--npm-globalconfig "$SAFE_INSTALL_NPM_GLOBALCONFIG")
   local current_source
-  current_source="$("$AUDIT_EXE" effective-sources "${es_args[@]}" 2>/dev/null)" || return 1
+  current_source="$(safe_start "$AUDIT_EXE" effective-sources "${es_args[@]}" 2>/dev/null)" || return 1
   [[ -n "$current_source" ]] || return 1
   first_allowed="$(jq -r --arg k "${ecosystem}:${name}" --arg v "$version" --arg src "$current_source" \
     '.packages[$k] | select(.version == $v and .verdict == "GO" and ((.source // "implicit-default") == $src)) | .first_allowed // empty' "$known_file" 2>/dev/null || true)"
@@ -2754,8 +2933,10 @@ safe_install_audit_package() {
   result_out="$(mktemp "${TMPDIR:-/tmp}/safe-install-result.XXXXXX")" || result_out=""
 
   set +e
-  SAFE_AUDIT_RESULT_OUT="$result_out" \
-    "$AUDIT_EXE" package-audit "$package" --ecosystem "$ecosystem" --gate install --op install ${extra[@]+"${extra[@]}"}
+  local -a result_out_args=()
+  [[ -z "$result_out" ]] || result_out_args=(--result-out "$result_out")
+  [[ -z "${SAFE_GATE_SOCKET_CONSENT_GIVEN:-}" ]] || result_out_args+=(--socket-consent)
+  safe_start "$AUDIT_EXE" ${result_out_args[@]+"${result_out_args[@]}"} package-audit "$package" --ecosystem "$ecosystem" --gate install --op install ${extra[@]+"${extra[@]}"}
   audit_status=$?
   set -e
   # Kept through the case for the BLOCK override (17/20), the private lane
@@ -2929,7 +3110,7 @@ safe_install_audit_package() {
       fi
       if safe_install_confirm_socket_consent "$package"; then
         safe_install_gate_log "$ecosystem" "$package" "SOCKET_CONSENT_GRANTED"
-        SAFE_INSTALL_CONSENT_RECURSION=1 SAFE_AUDIT_SOCKET_CONSENT=granted \
+        SAFE_INSTALL_CONSENT_RECURSION=1 SAFE_GATE_SOCKET_CONSENT_GIVEN=1 \
           safe_gate_socket_recheck "$package" "$ecosystem" "$result_out" \
             safe_install_audit_package "$package" "$ecosystem"
         return $?
@@ -3322,7 +3503,7 @@ cmd_install_project() {
   # --allow-missing-tools: an ecosystem auditor that is not installed comes
   # back as a "not run" record this mode reports, rather than aborting the
   # scan and leaving a Rust or Go project unauditable from any script.
-  "$AUDIT_EXE" repo-audit . --deps-only --allow-missing-tools \
+  safe_start "$AUDIT_EXE" repo-audit . --deps-only --allow-missing-tools \
     --result-out "$result_path" > "$scan_log" 2>&1
   scan_rc=$?
   set -e
@@ -4328,9 +4509,9 @@ cmd_install() {
   # mandatory). Mirror the SAFE_GATE_SOCKET_COMMAND_CONSENT scrub above.
   # Not `local`: the audit loop sets the route/recursion variables as globals
   # this function reads back, and a `local` here would shadow them to empty.
-  unset SAFE_AUDIT_SOCKET_CONSENT SAFE_INSTALL_CONSENT_RECURSION SAFE_INSTALL_SOCKET_FALLBACK
+  unset SAFE_GATE_SOCKET_CONSENT_GIVEN SAFE_INSTALL_CONSENT_RECURSION SAFE_INSTALL_SOCKET_FALLBACK
   # The BLOCK-override result channel is set per audit call, never inherited.
-  unset SAFE_GATE_RESULT_OUT SAFE_AUDIT_RESULT_OUT
+  unset SAFE_GATE_RESULT_OUT SAFE_GATE_AUDIT_RESULT_OUT
   local policy_lib
   local host_mode=0 sandbox_mode=0 yes=0
   local project_mode=0
@@ -4466,13 +4647,13 @@ cmd_install() {
   fi
 
   if [[ "$sandbox_mode" == "1" && "$host_mode" == "0" ]]; then
-    exec "$RUN_EXE" install "${manager_args[@]}"
+    safe_exec_runner "$RUN_EXE" install "${manager_args[@]}"
   fi
 
   [[ "$sandbox_mode" == "1" && "$trust_host" == "1" ]] && die "--trust-host cannot be used with --sandbox"
 
   if [[ "$host_mode" != "1" ]]; then
-    exec "$RUN_EXE" install "${manager_args[@]}"
+    safe_exec_runner "$RUN_EXE" install "${manager_args[@]}"
   fi
 
   policy_lib="$(gate_lib_path)" || refuse 100 "BLOCKED install — safe gate library missing; rerun install.sh; details: safe explain"
@@ -4517,7 +4698,7 @@ cmd_install() {
   # ignore-scripts by default — exactly what the prompt showed. Exec replaces
   # the host dispatch entirely: nothing of this command runs unsandboxed.
   if [[ "${SAFE_INSTALL_SOCKET_FALLBACK:-}" == "sandbox" ]]; then
-    exec "$RUN_EXE" install -w -n "${manager_args[@]}"
+    safe_exec_runner "$RUN_EXE" install -w -n "${manager_args[@]}"
   fi
 
   safe_install_build_command install_cmd "$manager" "$global_mode" "${manager_args[@]}"
@@ -4554,7 +4735,7 @@ cmd_install() {
   # Continue through the same wrapper policy in-process, preserving only this
   # command's local consent. The subshell contains exec and shell-option changes;
   # a separately invoked wrapper or lifecycle child still starts without consent.
-  ( export SAFE_DIR SAFE_VERSION; safe_gate_dispatch "${install_cmd[@]}" )
+  ( safe_gate_dispatch "${install_cmd[@]}" )
   install_rc=$?
   set -e
   [[ "$install_rc" -eq 0 ]] || return "$install_rc"
@@ -4571,17 +4752,17 @@ cmd_install() {
 
 argv0="$(basename "$0")"
 if [[ "$argv0" == safe-* && "$argv0" != "safe-run" && "$argv0" != "safe-audit" ]]; then
-  exec -a "$argv0" "$RUN_EXE" "$@"
+  safe_exec_runner -a "$argv0" "$RUN_EXE" "$@"
 fi
 
 case "${1:-}" in
-  run)      shift; exec "$RUN_EXE" "$@" ;;
+  run)      shift; safe_exec_runner "$RUN_EXE" "$@" ;;
   audit)
     shift
     if [[ "${1:-}" == "help" ]]; then
-      exec "$AUDIT_EXE" --help
+      safe_exec "$AUDIT_EXE" --help
     fi
-    exec "$AUDIT_EXE" "$@"
+    safe_exec "$AUDIT_EXE" "$@"
     ;;
   gate)     shift; cmd_gate "$@" ;;
   install)  shift; cmd_install "$@" ;;
@@ -4593,11 +4774,11 @@ case "${1:-}" in
     ;;
   vendor)   shift; cmd_vendor "$@" ;;
   status)   shift; cmd_status "$@" ;;
-  setup)    shift; exec "$AUDIT_EXE" setup "$@" ;;
+  setup)    shift; safe_exec "$AUDIT_EXE" setup "$@" ;;
   doctor)   shift; cmd_doctor "$@" ;;
   explain)  shift; cmd_explain "$@" ;;
   report-fp) shift; cmd_report_fp "$@" ;;
   version|--version|-v) cmd_version ;;
   help|-h|--help|"") show_usage ;;
-  *)        exec "$RUN_EXE" "$@" ;;
+  *)        safe_exec_runner "$RUN_EXE" "$@" ;;
 esac

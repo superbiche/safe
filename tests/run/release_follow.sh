@@ -19,7 +19,8 @@ done
 
 tmp="$SAFE_TEST_ROOT/release-follow"
 mkdir -p "$tmp"
-export HOME="$tmp/home" GNUPGHOME="$tmp/gnupg"
+# the operator's keyring is the record's home's .gnupg (ticket 1682, B3: no GNUPGHOME names it for the programs of this release)
+export HOME="$tmp/home" GNUPGHOME="$tmp/home/.gnupg"
 # The roots of this suite's installation are plain shell variables here, never exported: nothing of the environment names a root (ticket 1682, B2). The installer is given them as arguments,
 # the programs read the record the installer wrote, and `safe release follow` hands that record's roots to the installer of each release.
 unset SAFE_CONFIG_DIR SAFE_DATA_DIR SAFE_BIN_DIR SAFE_RUN_CONFIG_DIR SAFE_RUN_DATA_DIR SAFE_RUN_TRUST_OVERRIDE SAFE_AUDIT_CONFIG_DIR SAFE_AUDIT_DATA_DIR SAFE_ZSH_COMPLETION_DIR SAFE_ZSHRC
@@ -384,7 +385,7 @@ legacy_data="$tmp/legacy-data"
 legacy_bin="$tmp/legacy-bin"
 legacy_config="$tmp/legacy-config"
 legacy_home="$tmp/legacy-home"
-mkdir -p "$legacy_home"
+mkdir -p "$legacy_home"; ln -sfn "$GNUPGHOME" "$legacy_home/.gnupg"
 mkdir -p "$legacy_config" "$legacy_data/run" "$legacy_bin"
 set +e
 legacy_output=$(env -i HOME="$legacy_home" GNUPGHOME="$GNUPGHOME" PATH=/usr/bin:/bin \
@@ -661,6 +662,7 @@ old_updater_case() { # <pin> <equal|relocated>
   mkdir -p "$H/.config/safe/run"; printf '{"follow":{"signers":["%s"]}}\n' "$fingerprint" > "$H/.config/safe/run/config.json"
   printf '{"packages":{"kept-pkg":{"version":"1.0.0","ecosystem":"npm","added":"2026-08-27"}}}\n' > "$cfg/run/host-allow.json"
   [[ "$(env -i HOME="$H" PATH=/usr/bin:/bin "${reloc[@]}" "$H/.local/bin/safe" --version | sed -n '1s/^safe //p')" == "$base_version" ]] || fail "$pin: the old dispatcher is not at $base_version"
+  ln -sfn "$GNUPGHOME" "$H/.gnupg"
   make_release_for_home "$H"
   before="$(digest_tree "$H/.local/bin")$(sha256sum "$cfg/run/host-allow.json" "$cfg/run/config.json")"   # the old programs and its stores (the refusal itself is audited and logged: those are not what must stay)
   out="$(cd "$t" && env -i HOME="$H" GNUPGHOME="$GNUPGHOME" PATH=/usr/bin:/bin TMPDIR="$t/tmp" "${reloc[@]}" "$H/.local/bin/safe" release follow 2>&1)" || rc=$?

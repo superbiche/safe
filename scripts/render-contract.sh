@@ -102,6 +102,9 @@ section_body() {
         "The refusal is the final stderr line: `" + .refusal_format + "`"
       ' < "$CONTRACT"
       ;;
+    environment)
+      jq -r '.environment' < "$CONTRACT"
+      ;;
     harness-snippet)
       jq -r '"```markdown", .harness_snippet, "```"' < "$CONTRACT"
       ;;

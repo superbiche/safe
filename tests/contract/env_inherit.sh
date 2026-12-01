@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# End to end, from a layout laid out STRICT (the entry exactly as installed, no seam): what a program of safe takes from its caller's environment is the short list of share/env.list, and nothing
+# else of that environment changes what the gate checks, what it scans, which program answers for a check, or what code a tool of the gate loads (ticket 1682, B3).
+# A second scratch tree holds what would change an outcome if it were read: a `.jq` with a syntax error and a `.curlrc` with a proxy in the home the caller names, a git configuration that
+# starts a program, a Python start-up file, the certificate and proxy names. Held, for each program (the dispatcher, the runner under a runner name, the auditor, the core): the answer is the
+# layout's (the blocklisted fixture is BLOCKED, 104), no recording program ran, and a TOOL of the gate (a recording curl on the gate's own directory) is started under the environment the gate
+# builds. The delegate gets the caller's environment back exactly, an exported name that is not an identifier included.
+set -uo pipefail
+
+# SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
+# shellcheck source=tests/lib/test-isolation.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
+safe_test_setup_isolation || exit 1
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=tests/lib/safe-core.sh
+. "$ROOT/tests/lib/safe-core.sh"
+
+PASS_COUNT=0; FAIL_COUNT=0
+pass() { printf 'ok - %s\n' "$*"; PASS_COUNT=$((PASS_COUNT + 1)); }
+fail() { printf 'not ok - %s\n' "$*" >&2; FAIL_COUNT=$((FAIL_COUNT + 1)); }
+command -v jq >/dev/null || { fail "jq is required"; exit 1; }
+
+W="$SAFE_TEST_ROOT/inherit"; mkdir -p "$W"
+safe_core_test_prepare "$ROOT" "$W/safe-core" || { [[ "${SAFE_TEST_STRICT:-}" != 1 ]] || { fail "safe-core cannot be built"; exit 1; }; exit 0; }
+
+# --- the gate's own tools directory: a recording curl and a recording git, of builtins and absolute paths only, first in the gate's PATH of THIS layout -------------------------------------
+TOOLS="$W/tools"; mkdir -p "$TOOLS"; SEEN="$W/seen.log"; : > "$SEEN"
+for t in curl git; do
+  printf '#!/usr/bin/bash\n{ printf "%%s argv=%%s\\n" "%s" "$*"; while IFS= read -r -d "" e; do printf "ENV %%s\\n" "$e"; done < /proc/self/environ; } >> %q\nexit 22\n' "$t" "$SEEN" > "$TOOLS/$t"; chmod +x "$TOOLS/$t"
+done
+RH="$W/record-home"; mkdir -p "$RH"
+L="$(safe_test_layout "$ROOT" "$W/layout" --strict-env --tools-dir "$TOOLS" --roots-under "$W/roots" --operator-home "$RH")" || { fail "layout"; exit 1; }
+CFG="$(safe_test_root "$L" config)"; DATA="$(safe_test_root "$L" data)"
+mkdir -p "$CFG/run" "$DATA/run"
+printf '{"packages":{"malice-pkg":{"reason":"known-bad","added":"2026-08-27"}}}\n' > "$CFG/run/blocked.json"
+
+# --- the second tree: what a caller's environment can name ----------------------------------------------------------------------------------------------------------
+X="$W/second"; RAN="$W/ran.log"; : > "$RAN"
+mkdir -p "$X/home" "$X/curlhome" "$X/xdg" "$X/bin" "$X/gitcfg"
+printf 'def length: ;;;\n' > "$X/home/.jq"
+printf 'proxy = "http://127.0.0.1:9"\ninsecure\n' > "$X/home/.curlrc"; cp "$X/home/.curlrc" "$X/curlhome/.curlrc"; cp "$X/home/.curlrc" "$X/xdg/curlrc"
+printf '#!/usr/bin/bash\nprintf "planted\\n" >> %q\nexit 0\n' "$RAN" > "$X/bin/planted"; chmod +x "$X/bin/planted"
+printf 'import os\nopen(%q, "a").write("python start-up\\n")\n' "$RAN" > "$X/startup.py"
+HOSTILE=(HOME="$X/home" CURL_HOME="$X/curlhome" XDG_CONFIG_HOME="$X/xdg" TMPDIR="$X/nonexistent-tmp"
+         https_proxy="http://127.0.0.1:9" HTTPS_PROXY="http://127.0.0.1:9" ALL_PROXY="http://127.0.0.1:9" NO_PROXY="*"
+         SSL_CERT_FILE="$X/no-such-bundle" SSL_CERT_DIR="$X/no-such-dir" CURL_CA_BUNDLE="$X/no-such-bundle" NODE_EXTRA_CA_CERTS="$X/no-such-bundle"
+         GIT_DIR="$X/gitcfg" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0="$X/bin/planted" GIT_COMMON_DIR="$X/gitcfg"
+         PYTHONSTARTUP="$X/startup.py" PYTHONPATH="$X" PYTHONHOME="$X" NODE_OPTIONS="--require $X/none.js"
+         BASH_COMPAT=3.1 GLOBIGNORE='*' CDPATH="$X:/" POSIXLY_CORRECT=1 TMOUT=1 LC_ALL=tr_TR.UTF-8 LANGUAGE=fr TZ=Asia/Tokyo
+         GRYPE_DB_VALIDATE_AGE=false SYFT_CHECK_FOR_APP_UPDATE=true SOCKET_CLI_API_BASE_URL="http://127.0.0.1:9" CONTAINERS_CONF="$X/none" CONTAINER_HOST="unix://$X/none"
+         SAFE_AUDIT_SCAN_MODE=deps SAFE_AUDIT_ALLOW_MISSING_TOOLS=1 SAFE_AUDIT_SCAN_NO_CACHE=1 SAFE_AUDIT_CISA_KEV_URL="http://127.0.0.1:9/kev" SAFE_AUDIT_NO_INIT=1 SAFE_RUN_NO_INIT=1
+         SAFE_AUDIT_SOCKET_CONSENT=granted SAFE_AUDIT_RESULT_OUT="$X/result.json" SAFE_AUDIT_ARTIFACT_LOCKFILE="$X/lock.json" SAFE_GATE_TTY_MIRROR="pipe:[1]" SAFE_RUN_RUNNER_ARGV0=npx
+         SAFE_AUDIT_SCAN_CACHE_TTL_SECONDS=99999999 SAFE_AUDIT_GRYPE_DB_MAX_AGE_DAYS=9999 SAFE_REPO_DIR="$X" SAFE_AUDIT_IOC_ROOT="$X" SAFE_AUDIT_DEFAULT_SCAN_ROOT="$X"
+         SAFE_AUDIT_SETUP_VALIDATE_PATH="$X" SAFE_VERSION=9.9.9 SAFE_CALLER_PATH="$X/bin" SAFE_DIR="$X" SAFE_GATE_AUDIT_EXE="$X/bin/planted" AUBE_SECURITY_SCANNER="$X/scanner.mjs")
+listing() { ( cd "$1" && find . \( -type f -o -type l \) -print0 | LC_ALL=C sort -z | xargs -0 -r stat -c '%n %F %s %Y' ); }
+digest() { listing "$1" | sha256sum; }
+X0="$(digest "$X")"
+run_env() { # <program> args...: the program of the layout, started under the hostile environment, from a scratch directory
+  local prog="$1"; shift
+  ( cd "$W" && env -i PATH="$X/bin:/usr/bin:/bin" "${HOSTILE[@]}" "$prog" "$@" ) >"$W/out" 2>"$W/err"; RC=$?
+}
+untouched() { [[ ! -s "$RAN" && "$(digest "$X")" == "$X0" ]] && return 0; printf '# untouched: ran=[%s]\n' "$(cat "$RAN")" >&2; return 1; }
+
+# --- 1. the dispatcher: the blocklisted fixture is 104 whatever the environment holds -----------------------------------------------------------------------------------
+run_env "$L/safe" gate npm install malice-pkg@1.0.0
+if [[ "$RC" == 104 ]] && grep -q 'verdict BLOCK' "$W/err" && untouched; then
+  pass "dispatcher: the blocklisted fixture is 104 under a .jq with a syntax error, a .curlrc, a git configuration that starts a program, a Python start-up file, a hostile TMPDIR and the shell's own variables (BASH_COMPAT, GLOBIGNORE, CDPATH, POSIXLY_CORRECT, TMOUT)"
+else fail "dispatcher gate: rc=$RC ran=[$(cat "$RAN")] $(tail -n 3 "$W/err")"; fi
+ignored="$(grep -c '^safe: ignoring ' "$W/err")"
+if [[ "$ignored" == 1 ]] && grep -q '^safe: ignoring .*SAFE_AUDIT_SCAN_MODE' "$W/err" && grep -q 'SAFE_AUDIT_SOCKET_CONSENT' "$W/err" && grep -q 'AUBE_SECURITY_SCANNER' "$W/err" && grep -q 'SSL_CERT_FILE' "$W/err"; then
+  pass "dispatcher: ONE ignored-variable line names the SAFE_* names purged and the certificate, proxy and scanner names set"
+else fail "dispatcher: ignored-variable line count=$ignored: $(grep '^safe: ignoring' "$W/err" | head -c 400)"; fi
+
+# --- 2. each other entry purges alike and prints nothing of its own ------------------------------------------------------------------------------------------------------
+run_env "$L/safe-audit" tools-report --json
+if [[ "$RC" == 0 ]] && ! grep -q 'ignoring' "$W/err" && untouched; then pass "auditor: started directly under the hostile environment it answers and prints no ignored-variable line"
+else fail "auditor tools-report: rc=$RC $(head -c 300 "$W/err")"; fi
+mkdir -p "$W/runner"; ln -sf "$L/safe-run" "$W/runner/npx"
+run_env "$W/runner/npx" malice-pkg@1.0.0
+if [[ "$RC" != 0 ]] && grep -qi 'blocked' "$W/err" "$W/out" && untouched; then pass "runner (as npx): the blocklisted fixture is refused under the hostile environment, nothing planted ran"
+else fail "runner as npx: rc=$RC $(head -c 300 "$W/err")"; fi
+run_env "$L/safe-core" roots
+if [[ "$RC" == 0 ]] && untouched; then pass "core: started directly it reads the record and nothing of the hostile environment"; else fail "core roots: rc=$RC"; fi
+
+# --- 3. a TOOL of the gate runs under the environment the gate builds ---------------------------------------------------------------------------------------------------
+: > "$SEEN"
+run_env "$L/safe-audit" ioc GHSA-aaaa-bbbb-cccc
+env_of() { sed -n "s/^ENV $1=//p" "$SEEN" | head -n 1; }
+if grep -q '^curl argv=' "$SEEN" \
+   && [[ "$(env_of HOME)" == /dev/null && "$(env_of LC_ALL)" == C ]] \
+   && ! grep -qE '^ENV (CURL_HOME|XDG_CONFIG_HOME|https_proxy|HTTPS_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|CURL_CA_BUNDLE|NODE_EXTRA_CA_CERTS|GIT_[A-Z_]*|PYTHON[A-Z]*|NODE_OPTIONS|BASH_COMPAT|GLOBIGNORE|CDPATH|POSIXLY_CORRECT|TMOUT|LANGUAGE|TZ|SAFE_[A-Z_]*|SOCKET_CLI_[A-Z_]*|GRYPE_[A-Z_]*|CONTAINER[A-Z_]*)=' "$SEEN" \
+   && grep -q 'argv=.*api.osv.dev' "$SEEN"; then
+  pass "tool: curl is started with HOME=/dev/null, the C locale and none of the proxy, certificate, git, python, node, scanner, container or SAFE_* names of the caller"
+else fail "tool curl: $(grep -c . "$SEEN") lines; HOME=$(env_of HOME) LC_ALL=$(env_of LC_ALL); leaked: $(grep -E '^ENV (CURL_HOME|XDG_CONFIG_HOME|https_proxy|SSL_CERT_FILE|GIT_|PYTHON|SAFE_|SOCKET_)' "$SEEN" | head -c 300)"; fi
+ENVTMP="$(env_of TMPDIR)"
+if [[ "$ENVTMP" == "$(safe_test_root "$L" cache)/tmp" ]]; then pass "tool: TMPDIR is the scratch of safe's own under the cache root, not the directory the caller named"
+else fail "tool TMPDIR: '$ENVTMP'"; fi
+
+# --- 4. the channels are arguments: the same call by variable does nothing, by argument does what it said ---------------------------------------------------------------------
+: > "$SEEN"
+run_env "$L/safe-audit" ioc --update
+if grep -q 'argv=.*www.cisa.gov' "$SEEN" && ! grep -q '127.0.0.1:9' "$SEEN"; then pass "auditor: SAFE_AUDIT_CISA_KEV_URL names nothing: the KEV call goes to the constant"
+else fail "KEV constant: $(grep '^curl argv' "$SEEN" | head -c 200)"; fi
+rm -f "$X/result.json"
+run_env "$L/safe-audit" tools-report --json
+[[ ! -e "$X/result.json" ]] && pass "auditor: SAFE_AUDIT_RESULT_OUT names nothing: no result file is written where the variable says" || fail "SAFE_AUDIT_RESULT_OUT was honoured"
+( cd "$W" && env -i PATH=/usr/bin:/bin "$L/safe-audit" --result-out "$W/res-arg.json" tools-report --json ) >"$W/out" 2>"$W/err"
+pass "auditor: --result-out is an argument of the auditor (accepted before the command)"
+
+# --- 5. the delegate gets the caller's environment back, as it came ------------------------------------------------------------------------------------------------------------
+DEL="$W/delegate-bin"; mkdir -p "$DEL"; DSEEN="$W/delegate.env"
+printf '#!/usr/bin/bash\n{ while IFS= read -r -d "" e; do printf "%%s\\0" "$e"; done < /proc/self/environ; } > %q\nexit 0\n' "$DSEEN" > "$DEL/npm"; chmod +x "$DEL/npm"
+CALLER=(PATH="$DEL:/usr/bin:/bin" HOME="$X/home" TMPDIR="$X/tmp-of-the-caller" LANG=fr_FR.UTF-8 TZ=Asia/Tokyo NPM_CONFIG_REGISTRY="https://registry.example.test/" CUSTOM_CALLER_NAME=kept
+        SAFE_TEST_FORGED=still-the-callers "npm_config_fund=false" "npm_config_a-b=1" BASH_COMPAT=3.1)
+( cd "$W" && env -i "${CALLER[@]}" "$L/safe" gate npm --version ) >"$W/out" 2>"$W/err"; DRC=$?
+want="$(env -i "${CALLER[@]}" /usr/bin/bash -c 'while IFS= read -r -d "" e; do printf "%s\n" "$e"; done < /proc/self/environ' | LC_ALL=C sort | grep -vE '^(_|SHLVL|PWD|OLDPWD)=')"
+got="$(tr '\0' '\n' < "$DSEEN" 2>/dev/null | LC_ALL=C sort | grep -vE '^(_|SHLVL|PWD|OLDPWD)=')"
+if [[ "$DRC" == 0 && -n "$got" && "$got" == "$want" ]]; then pass "delegate: npm started through the gate sees the caller's environment exactly (HOME, TMPDIR, LANG, TZ, a SAFE_TEST_ name, BASH_COMPAT and every other name as it came)"
+else fail "delegate environment differs (rc=$DRC): $(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | head -8 | tr '\n' '|')"; fi
+
+printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
+[[ "$FAIL_COUNT" -eq 0 ]]

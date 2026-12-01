@@ -315,9 +315,15 @@ prepare_case() {
 
 # run_check <mock env assignments...> -- <check args...>
 run_check() {
-  local -a envs=()
+  local -a envs=() lead=()
   while [[ "$1" != "--" ]]; do
-    envs+=("$1")
+    # the gate's channels to the auditor are leading ARGUMENTS (ticket 1682, B3), not variables
+    case "$1" in
+      SAFE_AUDIT_RESULT_OUT=*) lead+=(--result-out "${1#*=}") ;;
+      SAFE_AUDIT_SOCKET_CONSENT=granted) lead+=(--socket-consent) ;;
+      SAFE_AUDIT_ARTIFACT_LOCKFILE=*) lead+=(--artifact-lockfile "${1#*=}") ;;
+      *) envs+=("$1") ;;
+    esac
     shift
   done
   shift
@@ -333,8 +339,8 @@ run_check() {
       SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" \
       SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
       SAFE_AUDIT_SOCKET_CACHE_DIR="$CASE_DIR/socket-cache" \
-      "${envs[@]}" \
-      "$SAFE_AUDIT" package-audit "$@"
+      ${envs[@]+"${envs[@]}"} \
+      "$SAFE_AUDIT" ${lead[@]+"${lead[@]}"} package-audit "$@"
   ) > "$OUT_FILE" 2> "$ERR_FILE"
   STATUS=$?
   set -e

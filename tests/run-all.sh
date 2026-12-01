@@ -62,6 +62,8 @@ SUITES=(
   tests/contract/roots_record.sh
   tests/contract/roots_lint.sh
   tests/contract/roots_environment.sh
+  tests/contract/env_lint.sh
+  tests/contract/env_inherit.sh
   tests/contract/roots_ignored.sh
   tests/install/roots.sh
   tests/contract/docs_drift.sh

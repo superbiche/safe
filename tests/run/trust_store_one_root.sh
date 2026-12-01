@@ -26,7 +26,7 @@ unset SAFE_CONFIG_DIR SAFE_DATA_DIR SAFE_RUN_CONFIG_DIR SAFE_RUN_DATA_DIR SAFE_A
 tmp="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$tmp\""
 safe_core_test_prepare "$ROOT" "$tmp/safe-core" || { [[ "${SAFE_TEST_STRICT:-}" != 1 ]] || fail "safe-core cannot be built"; exit 0; }
-L="$(safe_test_layout "$ROOT" "$tmp/layout" --roots-under "$tmp/roots")" || fail "layout"
+L="$(safe_test_layout "$ROOT" "$tmp/layout" --roots-under "$tmp/roots" --seam SAFE_RUN_NO_INIT --seam SAFE_AUDIT_NO_INIT)" || fail "layout"
 CFG="$(safe_test_root "$L" config)"; DATA="$(safe_test_root "$L" data)"
 STORE="$CFG/run"
 mkdir -p "$STORE" "$DATA"
@@ -91,7 +91,7 @@ printf '{"packages":{"malice-pkg":{"reason":"known-bad"}}}\n' > "$STORE/blocked.
 pass "the install gate, safe-run and the auditor all read the record's stores: grants honoured, blocks consulted, no stderr noise"
 
 # --- 5. N1: a store that is absent is "empty", never a jq abort -------------------------------------------------------------------------------------
-n1="$tmp/n1"; L1="$(safe_test_layout "$ROOT" "$n1/layout" --roots-under "$n1/roots")" || fail "layout n1"
+n1="$tmp/n1"; L1="$(safe_test_layout "$ROOT" "$n1/layout" --roots-under "$n1/roots" --seam SAFE_RUN_NO_INIT)" || fail "layout n1"
 for cmd in "host-allow list" "scripts-allow list" "host-allow remove somepkg" "scripts-allow remove somepkg"; do
   set +e
   # shellcheck disable=SC2086
@@ -136,7 +136,7 @@ printf '{"packages":{}}\n' > "$STORE/blocked.json"
 pass "a malformed, non-regular or unreadable blocklist is breakage (exit 100, framed as breakage-to-fix), in both lanes"
 
 # --- 7. N3: status marks a malformed store, never a silent 0 ----------------------------------------------------------------------------------------
-n3="$tmp/n3"; L3="$(safe_test_layout "$ROOT" "$n3/layout" --roots-under "$n3/roots")" || fail "layout n3"
+n3="$tmp/n3"; L3="$(safe_test_layout "$ROOT" "$n3/layout" --roots-under "$n3/roots" --seam SAFE_RUN_NO_INIT)" || fail "layout n3"
 mkdir -p "$(safe_test_root "$L3" config)/run"
 printf 'garbage, not json\n' > "$(safe_test_root "$L3" config)/run/host-allow.json"
 set +e; o=$("$L3/safe-run" status </dev/null 2>&1); rc=$?; set -e

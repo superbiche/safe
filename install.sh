@@ -312,6 +312,7 @@ define_layout() {
   # The agent contract travels with the dispatcher: `safe explain` runs from the bin directory, which has no ../docs, so the single source is installed here.
   AGENT_CONTRACT_TARGET="$BIN_DIR/safe-agent-contract.json"
   TOOLS_LIST_TARGET="$BIN_DIR/safe-tools.list"
+  ENV_LIST_TARGET="$BIN_DIR/safe-env.list"
   LEGACY_AGENT_CONTRACT_TARGET="$CONFIG_BASE/agent-contract.json"
   LEGACY_SCANNER_ADAPTER_TARGET="$CONFIG_BASE/scanner.mjs"
   SKILL_TARGET_DIR="$DATA_BASE/skills"
@@ -699,7 +700,7 @@ if [[ "$__safe_argv0" != "mise" ]]; then
       printf 'safe gate: BLOCKED %s — safe-run not found beside the mise wrapper; rerun install.sh\n' "$__safe_argv0" >&2
       exit 100
     fi
-    SAFE_RUN_RUNNER_ARGV0="$__safe_argv0" exec "$__r" "$@"
+    exec "$__r" --runner-name "$__safe_argv0" "$@"
   done
   for __t in "${__safe_gated_argv0s[@]}"; do
     [[ "$__safe_argv0" == "$__t" ]] || continue
@@ -1296,6 +1297,26 @@ roots_record_text > "$_record_tmp" && chmod 0644 "$_record_tmp" || die "cannot s
 roots_record_size_ok() { local LC_ALL=C c=""; IFS= read -r -d '' -N 4097 c < "$1" || true; (( ${#c} <= 4096 )); }
 roots_record_size_ok "$_record_tmp" || die "refused: the roots these arguments name make a record of more than 4096 bytes, which the programs refuse to read; use shorter paths. Nothing was replaced"
 roots_parse_record "$_record_tmp" || die "refused: the roots record these arguments name would be refused by the programs that read it (it is not the schema-1 record of seven absolute roots, or it holds a carriage return or a NUL byte). Nothing was replaced"
+# The components record (ticket 1682, B3, ticket 1949): which programs this installation holds, written in the same unit as the roots record. A dispatcher that finds no auditor beside it reads it
+# (and only then) to tell a wrappers-only installation, which the operator chose, from a broken one. The components of an earlier run stay: a later `--wrappers` does not unrecord the auditor.
+_components=""
+_prev_components=""
+if [[ -r "$BIN_DIR/safe-components" ]]; then
+  while IFS= read -r _line; do [[ "$_line" == components=* ]] && _prev_components="${_line#components=}"; done < "$BIN_DIR/safe-components"
+fi
+for _c in audit run wrappers; do
+  _want=0
+  case "$_c" in
+    audit) (( DO_AUDIT )) && _want=1; [[ -e "$BIN_DIR/safe-audit" ]] && _want=1 ;;
+    run) (( DO_RUN )) && _want=1; [[ -e "$BIN_DIR/safe-run" ]] && _want=1 ;;
+    wrappers) (( DO_WRAPPERS )) && _want=1 ;;
+  esac
+  [[ ",$_prev_components," == *",$_c,"* ]] && _want=1
+  (( _want )) && _components+="${_components:+,}$_c"
+done
+_components_tmp="$(stage_beside "$BIN_DIR/safe-components")" || die "cannot stage the components record"
+STAGED+=("$_components_tmp"$'\t'"$BIN_DIR/safe-components")
+printf 'schema=1\ncomponents=%s\n' "$_components" > "$_components_tmp" && chmod 0644 "$_components_tmp" || die "cannot stage the components record $BIN_DIR/safe-components"
 SAFE_CORE_BUILD="$(mktemp "${TMPDIR:-/tmp}/safe-core.XXXXXX" 2>/dev/null)" || die "cannot allocate safe-core build output"
 safe_core_version="$(tr -d '[:space:]' < "$REPO_DIR/VERSION")"
 # The build starts the Go toolchain and nothing else: no revision stamping (the build would start `git`, found on the caller's PATH), no cgo (it would start a C compiler found there),
@@ -1317,6 +1338,8 @@ stage_file 0644 "$REPO_DIR/lib/gate-lib.sh" "$GATE_LIB_TARGET"
 # The agent contract and the scanner adapter sit beside the dispatcher like the library: found from its location, never from the configuration root.
 stage_file 0644 "$REPO_DIR/docs/contract/agent-contract.json" "$AGENT_CONTRACT_TARGET"
 stage_file 0644 "$REPO_DIR/share/tools.list" "$TOOLS_LIST_TARGET"
+# The names a program takes from its caller's environment (ticket 1682, B3): beside the dispatcher, read by `safe doctor`.
+stage_file 0644 "$REPO_DIR/share/env.list" "$ENV_LIST_TARGET"
 # Bun Security Scanner API adapter: consumed by hosts implementing Bun's scanner contract (mise aube via AUBE_SECURITY_SCANNER, bun >= 1.3 via bunfig). The gate injects the env var when this file is present.
 stage_scanner_adapter "$REPO_DIR/share/scanner.mjs" "$BIN_DIR/safe-scanner.mjs" "$(cd "$BIN_DIR" && pwd)/safe-audit"
 stage_program "$REPO_DIR/bin/safe-run" "$BIN_DIR/safe-run"

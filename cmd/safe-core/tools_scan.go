@@ -68,6 +68,7 @@ func toolsScan(args []string, stdout, stderr io.Writer) int {
 		Grype:    lookPath(*grypeBin, "grype"),
 		Dir:      *dir,
 		CacheDir: *cacheDir,
+		Home:     home,
 		Host:     *host,
 		Producer: "safe-core " + version,
 		Now:      time.Now,

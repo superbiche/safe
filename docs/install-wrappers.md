@@ -601,8 +601,8 @@ scored automatically (2026-09-22 scope ruling): in the wrapper lane the audit
 returns gate-only exit 13, the operator answers at the terminal (Y runs the
 Socket check, n proceeds without the behavioral evidence), and a
 non-interactive session refuses 102 so the agent hands over the pinned
-command. The consent channel (`SAFE_AUDIT_SOCKET_CONSENT`) is set only by the
-gate for that one re-audit; it is never an environment bypass.
+command. The consent channel is the leading argument `--socket-consent` of the auditor, passed only by the
+gate for that one re-audit; no variable carries it, and it grants only the permission to run the fresh-release Socket check.
 
 A followed operator-signed grant for the exact version (gate-only exit 16,
 2026-09-29 direction) installs unattended in every wrapper lane, `mise`

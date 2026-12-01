@@ -98,6 +98,8 @@ Another layout is given to the installer as **arguments**, never as variables:
 ./uninstall.sh --bin-dir D           # removes what the record in D names
 ```
 
+The installer also writes `safe-components` beside the record, in the same unit: `schema=1` and the programs this installation holds (`components=audit,run,wrappers`; a later partial run keeps what an earlier one recorded). A dispatcher that finds no auditor beside it reads it, and only then: a record without `audit` is a wrappers-only installation, the operator's choice, and keeps the notice; a record that lists it, or no record that can be read, is a broken installation, and the gate asks for a deliberate confirmation at the operator's terminal (102 anywhere else). A missing runner refuses 100 with the way out.
+
 - A `HOME` that is not the passwd home (compared on resolved paths) is refused unless `--home-dir` names the home: `HOME` decides nothing here, and an
   installer started under a harness that only isolates `HOME` fails instead of installing into the real home. No other argument lifts the refusal.
 - A root variable that is still exported (`SAFE_BIN_DIR`, `SAFE_CONFIG_DIR`, `SAFE_DATA_DIR`, `SAFE_RUN_CONFIG_DIR`, `SAFE_RUN_DATA_DIR`, `SAFE_AUDIT_CONFIG_DIR`,

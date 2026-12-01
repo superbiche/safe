@@ -126,12 +126,16 @@ reset_state() { rm -f "$policy" "$tmp/npm.argv" "$tmp/go.argv" "$tmp/curl.urls" 
 audit() {
   local spec="$1" eco="$2"
   shift 2
-  local -a envs=() flags=()
-  while [[ $# -gt 0 && "$1" != "--" ]]; do envs+=("$1"); shift; done
+  local -a envs=() flags=() lead=()
+  while [[ $# -gt 0 && "$1" != "--" ]]; do
+    # the artifact lockfile is the auditor's leading ARGUMENT (ticket 1682, B3), no variable
+    case "$1" in SAFE_AUDIT_ARTIFACT_LOCKFILE=*) lead+=(--artifact-lockfile "${1#*=}") ;; *) envs+=("$1") ;; esac
+    shift
+  done
   [[ "${1:-}" == "--" ]] && { shift; flags=("$@"); }
   rm -f "$tmp/result.json"
   rc=0
-  env "${envs[@]}" SAFE_AUDIT_RESULT_OUT="$tmp/result.json" "$AUDIT" package-audit "$spec" --ecosystem "$eco" --gate install "${flags[@]}" \
+  env "${envs[@]}" "$AUDIT" --result-out "$tmp/result.json" ${lead[@]+"${lead[@]}"} package-audit "$spec" --ecosystem "$eco" --gate install "${flags[@]}" \
     > "$tmp/out" 2>&1 || rc=$?
 }
 decision() { jq -r '.private_registry.decision // empty' "$tmp/result.json" 2>/dev/null; }
@@ -222,7 +226,7 @@ proj() { # class [env...] -- argv
   shift
   rm -f "$tmp/result.json"
   rc=0
-  env "${envs[@]}" SAFE_AUDIT_RESULT_OUT="$tmp/result.json" "$AUDIT" private-npm-project --tool "${PROJ_TOOL:-npm}" --class "$class" \
+  env "${envs[@]}" "$AUDIT" --result-out "$tmp/result.json" private-npm-project --tool "${PROJ_TOOL:-npm}" --class "$class" \
     --project-dir "$tmp/fix/npmproj" --gate install -- "$@" > "$tmp/out" 2>&1 || rc=$?
 }
 manifest() { printf '%s\n' "$1" > "$tmp/fix/npmproj/package.json"; }
@@ -356,7 +360,7 @@ no_secret "python inline credential"
 pass "python: an unisolated route asks; no origin index, argv find-links/--no-index, another index or PyPI serving the name BLOCK; a probe outage, uv --config-file and ranges ask; an inline-credential index is never printed"
 printf 'caviar-redact==0.2.0\nrequests==2.32.0\n' > "$tmp/fix/req.txt"
 printf 'requests==2.32.0\n' > "$tmp/fix/req-public.txt"
-rc=0; SAFE_AUDIT_RESULT_OUT="$tmp/result.json" "$AUDIT" private-python-project --gate install -- "$tmp/fix/req.txt" > "$tmp/out" 2>&1 || rc=$?
+rc=0; "$AUDIT" --result-out "$tmp/result.json" private-python-project --gate install -- "$tmp/fix/req.txt" > "$tmp/out" 2>&1 || rc=$?
 [[ "$rc" == 19 && "$(decision)" == private_route_unmodelled ]] || fail "a requirements file naming a private package: rc=$rc"
 rc=0; "$AUDIT" private-python-project --gate install -- "$tmp/fix/req-public.txt" > "$tmp/out" 2>&1 || rc=$?
 [[ "$rc" == 0 ]] || fail "a public requirements file: rc=$rc"
@@ -392,7 +396,7 @@ pass "uv named indexes: --index/--default-index <name>=<origin> install unattend
 ( source "$ROOT/tests/lib/gate-lib-under-test.sh"
   SAFE_GATE_REGISTRY=""; safe_gate_scan_target_flags python pip install --index p=https://pypi.org/simple requests==2.32.0
   [[ "$SAFE_GATE_REGISTRY" == "p=https://pypi.org/simple" ]] ) || fail "the general source set rewrote a uv named index"
-[[ "$(UV_INDEX=p=https://pypi.org/simple bash -c 'source <(sed -n "/^python_env_sources() {/,/^}/p" "$ROOT/bin/safe-audit"); python_bool_truthy() { return 1; }; python_env_sources' 2>/dev/null | head -n 1)" == p=https://pypi.org/simple* ]] \
+[[ "$(UV_INDEX=p=https://pypi.org/simple bash -c 'source <(sed -n "/^python_env_sources() {/,/^}/p" "$ROOT/bin/safe-audit"); python_bool_truthy() { return 1; }; safe_caller_val() { printf %s "${!1-}"; }; safe_caller_home() { printf %s "$HOME"; }; python_env_sources' 2>/dev/null | head -n 1)" == p=https://pypi.org/simple* ]] \
   || fail "the environment source set rewrote a uv named index"
 pass "public audits keep a uv named index selector verbatim; only the private lane reads its URL"
 
@@ -421,7 +425,7 @@ printf 'module example.com/app\n' > "$tmp/fix/gomod/go.mod"
 jq -n '{Module: {Path: "example.com/app"}, Go: "1.22", Require: [{Path: "superbiche.me/caviar", Version: "v0.2.0"}, {Path: "example.com/public", Version: "v1.0.0"}]}' > "$tmp/fix/gomod/go.mod.fakejson"
 gol() { local dir="$1"; shift; local -a envs=(); while [[ $# -gt 0 && "$1" != "--" ]]; do envs+=("$1"); shift; done; shift
   rm -f "$tmp/result.json"; rc=0
-  env "${envs[@]}" SAFE_AUDIT_RESULT_OUT="$tmp/result.json" "$AUDIT" private-go --project-dir "$dir" --gate install -- "$@" > "$tmp/out" 2>&1 || rc=$?; }
+  env "${envs[@]}" "$AUDIT" --result-out "$tmp/result.json" private-go --project-dir "$dir" --gate install -- "$@" > "$tmp/out" 2>&1 || rc=$?; }
 gol "$tmp/fix/gomod/sub" -- build ./...
 [[ "$rc" == 18 ]] && jq -e '.private_registry_lines | length == 1 and .[0].package == "superbiche.me/caviar@v0.2.0"' "$tmp/result.json" >/dev/null \
   || fail "go project audit lines: rc=$rc $(cat "$tmp/out")"
@@ -537,11 +541,13 @@ gol "$tmp/fix/tidy" -- mod tidy
 [[ "$rc" == 18 ]] && jq -e '.private_registry_lines[0].extra | contains("name=superbiche.me version=unknown") and contains("command=go-mod")' "$tmp/result.json" >/dev/null \
   || fail "P12: a first tidy logs the namespace fallback line: rc=$rc"
 mkdir -p "$tmp/fix/npmnew"; printf '{"name":"app","version":"1.0.0","dependencies":{"@p/x":"1.0.0"}}\n' > "$tmp/fix/npmnew/package.json"
-rc=0; SAFE_AUDIT_RESULT_OUT="$tmp/result.json" "$AUDIT" private-npm-project --tool npm --class install --project-dir "$tmp/fix/npmnew" --gate install -- install > "$tmp/out" 2>&1 || rc=$?
+rc=0; "$AUDIT" --result-out "$tmp/result.json" private-npm-project --tool npm --class install --project-dir "$tmp/fix/npmnew" --gate install -- install > "$tmp/out" 2>&1 || rc=$?
 [[ "$rc" == 18 ]] && jq -e '.private_registry_lines[0].package == "@p/x@npm-install" and (.private_registry_lines[0].extra | contains("command=npm-install"))' "$tmp/result.json" >/dev/null \
   || fail "P12: an npm first install logs its private name: rc=$rc $(cat "$tmp/out")"
 cat > "$tmp/fake-audit" <<'FA'
 #!/usr/bin/env bash
+SAFE_AUDIT_RESULT_OUT=""
+for ((i = 1; i < $#; i++)); do [[ "${!i}" == --result-out ]] && { j=$((i + 1)); SAFE_AUDIT_RESULT_OUT="${!j}"; }; done   # the argument --result-out (ticket 1682, B3)
 [[ -z "${SAFE_AUDIT_RESULT_OUT:-}" ]] || printf '%s\n' "${FAKE_RESULT:-{\"gate_exit\":18}}" > "$SAFE_AUDIT_RESULT_OUT"
 exit 18
 FA
@@ -557,7 +563,7 @@ pass "round-4 P12: Go bypasses log the selected context's requirements (go.work 
 mkdir -p "$tmp/fix/req/sub"
 printf -- '-r sub/child.txt\nrequests==2.32.0\n' > "$tmp/fix/req/parent.txt"
 printf 'caviar-redact==0.2.0\n' > "$tmp/fix/req/sub/child.txt"
-pyproj() { rc=0; SAFE_AUDIT_RESULT_OUT="$tmp/result.json" "$AUDIT" private-python-project --gate install -- "$@" > "$tmp/out" 2>&1 || rc=$?; }
+pyproj() { rc=0; "$AUDIT" --result-out "$tmp/result.json" private-python-project --gate install -- "$@" > "$tmp/out" 2>&1 || rc=$?; }
 pyproj "$tmp/fix/req/parent.txt"
 [[ "$rc" == 19 && "$(decision)" == private_route_unmodelled ]] || fail "P13: a private name behind an include: rc=$rc $(cat "$tmp/out")"
 printf -- '--requirement=../b.txt\nrequests==2.32.0\n' > "$tmp/fix/req/sub/a.txt"
@@ -619,7 +625,7 @@ pyproj "$tmp/fix/req5/spaces.txt"
 # handling), never an ask — a ${VAR} public name must not prompt.
 for line in '${PUBLIC_PACKAGE}==2.32.0' 'https://example.test/x-0.1-py3-none-any.whl' '-e git+https://example.test/x.git#egg=x' '--some-future-option x' '@weird'; do
   printf '%s\n' "$line" > "$tmp/fix/req5/one.txt"
-  rc=0; PUBLIC_PACKAGE=requests SAFE_AUDIT_RESULT_OUT="$tmp/result.json" "$AUDIT" private-python-project --gate install -- "$tmp/fix/req5/one.txt" > "$tmp/out" 2>&1 || rc=$?
+  rc=0; PUBLIC_PACKAGE=requests "$AUDIT" --result-out "$tmp/result.json" private-python-project --gate install -- "$tmp/fix/req5/one.txt" > "$tmp/out" 2>&1 || rc=$?
   [[ "$rc" == 0 ]] || fail "a44: '$line' names no readable private package and must not ask: rc=$rc $(cat "$tmp/out")"
 done
 printf -- '-e .\n./dist/local-0.1-py3-none-any.whl\n--index-url https://pypi.org/simple\n--extra-index-url=https://pypi.org/simple\nrequests==2.32.0  # comment\nidna; python_version >= "3.8"\n' > "$tmp/fix/req5/ok.txt"
@@ -668,7 +674,7 @@ safe_gate_audit_available() { return 0; }
 safe_gate_audit_op() { printf 'install'; }
 safe_gate_operator_terminal() { [[ "$TEST_TERMINAL" == 1 ]]; }
 safe_gate_run_audit() {
-  [[ -z "${SAFE_AUDIT_RESULT_OUT:-}" || -z "${TEST_RESULT:-}" ]] || printf '%s\n' "$TEST_RESULT" > "$SAFE_AUDIT_RESULT_OUT"
+  [[ -z "${SAFE_GATE_AUDIT_RESULT_OUT:-}" || -z "${TEST_RESULT:-}" ]] || printf '%s\n' "$TEST_RESULT" > "$SAFE_GATE_AUDIT_RESULT_OUT"
   return "$TEST_AUDIT_RC"
 }
 rc=0

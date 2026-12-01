@@ -36,8 +36,8 @@ pass "dispatcher syntax"
 
 completion_file="$ROOT/lib/completions/_safe"
 grep -Fq 'safe doctor [--json]' < <("$SAFE" --help) || fail "safe help missing doctor"
-grep -Fq 'safe run host-allow' < <(SAFE_RUN_NO_INIT=1 "$SAFE" run help) || fail "safe run help missing dispatcher form"
-grep -Fq 'safe audit machine-audit' < <(SAFE_AUDIT_NO_INIT=1 "$SAFE" audit help) || fail "safe audit help missing dispatcher form"
+grep -Fq 'safe run host-allow' < <("$SAFE" run --no-init help) || fail "safe run help missing dispatcher form"
+grep -Fq 'safe audit machine-audit' < <("$SAFE" audit --no-init help) || fail "safe audit help missing dispatcher form"
 grep -Fq "'doctor:show local readiness diagnostics'" "$completion_file" || fail "top-level completion missing doctor"
 grep -Fq "doctor option' '--json'" "$completion_file" || fail "doctor completion missing --json"
 pass "help and completion"
@@ -48,6 +48,7 @@ safe_test_compose_exit_trap "rm -rf \"\$tmp\""
 shim="$tmp/bin"
 mkdir -p "$shim"
 cp "$ROOT/bin/safe" "$shim/safe"
+safe_test_env_passthrough "$shim/safe" || fail "the copy of the dispatcher takes no fixture variables"   # the stub auditor reads its parameters from the environment (SAFE_TEST_*)
 mkdir -p "$tmp/lib"
 cp "$ROOT/lib/gate-lib.sh" "$tmp/lib/gate-lib.sh"
 chmod +x "$shim/safe"
@@ -67,12 +68,14 @@ chmod +x "$shim/safe-run"
 
 cat > "$shim/safe-audit" <<'SH'
 #!/usr/bin/env bash
+# the gate's leading ARGUMENTS to the auditor (ticket 1682, B3) are not the stub's command
+while :; do case "${1:-}" in --no-init|--socket-consent) shift ;; --result-out|--artifact-lockfile|--scratch) shift 2 ;; *) break ;; esac; done
 case "${1:-}" in
   --version|-v) echo "safe-audit mock" ;;
   status) echo "config: ${SAFE_CONFIG_DIR:-$HOME/.config/safe}/audit" ;;
-  package-audit) printf 'safe-audit'; for arg in "$@"; do printf '\t%s' "$arg"; done; printf '\n'; exit "${SAFE_AUDIT_STUB_STATUS:-0}" ;;
+  package-audit) printf 'safe-audit'; for arg in "$@"; do printf '\t%s' "$arg"; done; printf '\n'; exit "${SAFE_TEST_AUDIT_STUB_STATUS:-0}" ;;
   repo-audit)
-    { printf 'safe-audit'; for arg in "$@"; do printf '\t%s' "$arg"; done; printf '\n'; } >> "${SAFE_AUDIT_STUB_SCAN_LOG:-/dev/null}"
+    { printf 'safe-audit'; for arg in "$@"; do printf '\t%s' "$arg"; done; printf '\n'; } >> "${SAFE_TEST_AUDIT_STUB_SCAN_LOG:-/dev/null}"
     { printf 'safe-audit'; for arg in "$@"; do printf '\t%s' "$arg"; done; printf '\n'; }
     # The caller receives its own copy through --result-out; the published
     # per-day path is only ever a display string.
@@ -82,22 +85,22 @@ case "${1:-}" in
       [[ "$prev" == "--result-out" ]] && result_out="$arg"
       prev="$arg"
     done
-    result="${SAFE_AUDIT_STUB_SCAN_RESULT:-}"
-    if [[ -n "$result" && "${SAFE_AUDIT_STUB_SCAN_NO_RESULT:-0}" != "1" ]]; then
-      cve_critical="${SAFE_AUDIT_STUB_SCAN_CRITICAL:-0}"
-      cve_high="${SAFE_AUDIT_STUB_SCAN_HIGH:-0}"
-      eco_critical="${SAFE_AUDIT_STUB_SCAN_ECO_CRITICAL:-0}"
-      tool_status="${SAFE_AUDIT_STUB_TOOL_STATUS:-}"
+    result="${SAFE_TEST_AUDIT_STUB_SCAN_RESULT:-}"
+    if [[ -n "$result" && "${SAFE_TEST_AUDIT_STUB_SCAN_NO_RESULT:-0}" != "1" ]]; then
+      cve_critical="${SAFE_TEST_AUDIT_STUB_SCAN_CRITICAL:-0}"
+      cve_high="${SAFE_TEST_AUDIT_STUB_SCAN_HIGH:-0}"
+      eco_critical="${SAFE_TEST_AUDIT_STUB_SCAN_ECO_CRITICAL:-0}"
+      tool_status="${SAFE_TEST_AUDIT_STUB_TOOL_STATUS:-}"
       [[ -n "$tool_status" ]] || tool_status='{"osv-scanner":{"status":"ok","note":null},"syft":{"status":"ok","note":null},"grype":{"status":"ok","note":null}}'
-      eco_audits="${SAFE_AUDIT_STUB_ECOSYSTEM_AUDITS:-}"
+      eco_audits="${SAFE_TEST_AUDIT_STUB_ECOSYSTEM_AUDITS:-}"
       [[ -n "$eco_audits" ]] || eco_audits='[]'
-      eco_totals="${SAFE_AUDIT_STUB_ECO_TOTALS:-}"
+      eco_totals="${SAFE_TEST_AUDIT_STUB_ECO_TOTALS:-}"
       [[ -n "$eco_totals" ]] || eco_totals='[]'
       cat > "$result" <<JSON
 {
   "machine": "local",
-  "verdict": "${SAFE_AUDIT_STUB_SCAN_VERDICT:-GO}",
-  "summary": {"packages_total": ${SAFE_AUDIT_STUB_SCAN_PACKAGES:-12}},
+  "verdict": "${SAFE_TEST_AUDIT_STUB_SCAN_VERDICT:-GO}",
+  "summary": {"packages_total": ${SAFE_TEST_AUDIT_STUB_SCAN_PACKAGES:-12}},
   "cve_scan": {
     "critical": ${cve_critical},
     "high": ${cve_high},
@@ -123,9 +126,9 @@ case "${1:-}" in
 }
 JSON
       [[ -n "$result_out" ]] && cp "$result" "$result_out"
-      [[ "${SAFE_AUDIT_STUB_SCAN_NO_DETAILS:-0}" == "1" ]] || printf 'Details: %s\n' "$result"
+      [[ "${SAFE_TEST_AUDIT_STUB_SCAN_NO_DETAILS:-0}" == "1" ]] || printf 'Details: %s\n' "$result"
     fi
-    exit "${SAFE_AUDIT_STUB_SCAN_EXIT:-0}"
+    exit "${SAFE_TEST_AUDIT_STUB_SCAN_EXIT:-0}"
     ;;
   *) printf 'safe-audit'; for arg in "$@"; do printf '\t%s' "$arg"; done; printf '\n' ;;
 esac
@@ -160,7 +163,8 @@ SAFE_CONFIG_DIR="$nolib/config" "$nolib/bin/safe" install --help >/dev/null || f
 pass "help and sandbox dispatch work without host gate library"
 
 host_install_output="$(PATH="$shim:$PATH" "$SHIMF/safe" install --yes -g cowsay@1.6.0)"
-grep -Fq $'safe-audit\tpackage-audit\tcowsay@1.6.0\t--ecosystem\tnpm' <<<"$host_install_output" || fail "safe install did not audit global npm package"
+# the gate's result file is the leading ARGUMENT --result-out of the auditor (ticket 1682, B3): it sits between the program and its command
+grep -Eq $'safe-audit(\t--result-out\t[^\t]+)?\tpackage-audit\tcowsay@1.6.0\t--ecosystem\tnpm' <<<"$host_install_output" || fail "safe install did not audit global npm package"
 grep -Fq $'npm\tinstall\t-g\tcowsay@1.6.0' <<<"$host_install_output" || fail "safe install did not forward global npm flags"
 trust_config="$tmp/trust-config"
 trust_install_output="$(PATH="$shim:$PATH" SAFE_CONFIG_DIR="$trust_config" \
@@ -176,7 +180,7 @@ refusal_case() {
   local label="$1" expected_rc="$2" stub_status="$3" fragment="$4"
   shift 4
   local rc=0 errfile="$tmp/refusal-$label.err"
-  PATH="$shim:$PATH" SAFE_CONFIG_DIR="$tmp/refusal-$label-config" SAFE_AUDIT_STUB_STATUS="$stub_status" \
+  PATH="$shim:$PATH" SAFE_CONFIG_DIR="$tmp/refusal-$label-config" SAFE_TEST_AUDIT_STUB_STATUS="$stub_status" \
     "$SHIMF/safe" install "$@" >/dev/null 2>"$errfile" </dev/null || rc=$?
   [[ "$rc" -eq "$expected_rc" ]] || { cat "$errfile" >&2; fail "safe install $label expected rc=$expected_rc, got rc=$rc"; }
   grep -Fq "$fragment" "$errfile" || { cat "$errfile" >&2; fail "safe install $label missing refusal fragment: $fragment"; }
@@ -196,7 +200,7 @@ unattended_case() {
   local label="$1" stub_status="$2" token="$3" spec="$4"
   local rc=0 data="$tmp/unattended-$label-data"
   PATH="$shim:$PATH" SAFE_CONFIG_DIR="$tmp/unattended-$label-config" SAFE_RUN_DATA_DIR="$data" \
-    SAFE_AUDIT_STUB_STATUS="$stub_status" \
+    SAFE_TEST_AUDIT_STUB_STATUS="$stub_status" \
     "$SHIMF/safe" install -g "$spec" >/dev/null 2>"$tmp/unattended-$label.err" </dev/null || rc=$?
   [[ "$rc" -eq 0 ]] || { cat "$tmp/unattended-$label.err" >&2; fail "safe install $label expected rc=0, got rc=$rc"; }
   grep -Fq "| $token" "$data/audit.log" || { cat "$data/audit.log" >&2; fail "safe install $label did not log $token"; }
@@ -210,7 +214,7 @@ pass "safe install proceeds without a terminal on a clean GO and on a followed o
 large_install_output="$(PATH="$shim:$PATH" SAFE_CONFIG_DIR="$tmp/large-config" \
   "$SHIMF/safe" install -g a@1.0.0 b@1.0.0 c@1.0.0 d@1.0.0 </dev/null)"
 for spec in a@1.0.0 b@1.0.0 c@1.0.0 d@1.0.0; do
-  grep -Fq $'safe-audit\tpackage-audit\t'"$spec" <<<"$large_install_output" || fail "large safe install did not audit $spec"
+  grep -Eq $'safe-audit(\t--result-out\t[^\t]+)?\tpackage-audit\t'"$spec" <<<"$large_install_output" || fail "large safe install did not audit $spec"
 done
 grep -Fq $'npm\tinstall\t-g\ta@1.0.0\tb@1.0.0\tc@1.0.0\td@1.0.0' <<<"$large_install_output" || fail "large safe install did not reach installer"
 refusal_case large-infra 102 11 'audit infrastructure is unavailable' --yes -g a@1.0.0 b@1.0.0 c@1.0.0 d@1.0.0
@@ -235,8 +239,8 @@ project_case() {
     PATH="$shim:$PATH" \
     SAFE_CONFIG_DIR="$tmp/project-$label-config" \
     SAFE_DATA_DIR="$tmp/project-$label-data" \
-    SAFE_AUDIT_STUB_SCAN_RESULT="$tmp/project-$label-result.json" \
-    SAFE_AUDIT_STUB_SCAN_LOG="$PROJECT_SCAN_LOG" \
+    SAFE_TEST_AUDIT_STUB_SCAN_RESULT="$tmp/project-$label-result.json" \
+    SAFE_TEST_AUDIT_STUB_SCAN_LOG="$PROJECT_SCAN_LOG" \
     "$@" \
     "${PROJECT_SAFE:-$SHIMF/safe}" install "${PROJECT_ARGS[@]}"
   ) >"$PROJECT_OUT" 2>"$PROJECT_ERR" </dev/null || rc=$?
@@ -252,7 +256,7 @@ printf '{"name":"demo"}\n' > "$project_dir/package.json"
 
 # Clean project, non-interactive: exit 0 quietly, scan run in deps-only mode.
 PROJECT_ARGS=()
-project_case clean 0 "$project_dir" env SAFE_AUDIT_STUB_SCAN_VERDICT=GO
+project_case clean 0 "$project_dir" env SAFE_TEST_AUDIT_STUB_SCAN_VERDICT=GO
 grep -Fq $'safe-audit\trepo-audit\t.\t--deps-only\t--allow-missing-tools' "$PROJECT_SCAN_LOG" || fail "project mode did not run a deps-only scan"
 # An ecosystem auditor that is not installed must not abort the scan: this
 # mode reports it as not run and lets its own policy decide.
@@ -263,38 +267,38 @@ grep -Fq 'verdict:   GO' "$PROJECT_OUT" || fail "project mode summary omits the 
 
 # The explicit flag forces the same mode.
 PROJECT_ARGS=(--project)
-project_case flag 0 "$project_dir" env SAFE_AUDIT_STUB_SCAN_VERDICT=GO
+project_case flag 0 "$project_dir" env SAFE_TEST_AUDIT_STUB_SCAN_VERDICT=GO
 grep -Fq $'safe-audit\trepo-audit\t.\t--deps-only\t--allow-missing-tools' "$PROJECT_SCAN_LOG" || fail "safe install --project did not scan"
 
 # WARN needs an operator: non-TTY refuses 102, --yes accepts.
 PROJECT_ARGS=()
-project_case warn-nontty 102 "$project_dir" env SAFE_AUDIT_STUB_SCAN_VERDICT=WARN SAFE_AUDIT_STUB_SCAN_HIGH=2
+project_case warn-nontty 102 "$project_dir" env SAFE_TEST_AUDIT_STUB_SCAN_VERDICT=WARN SAFE_TEST_AUDIT_STUB_SCAN_HIGH=2
 grep -Fq 'safe: BLOCKED project audit' "$PROJECT_ERR" || fail "project WARN refusal missing BLOCKED contract"
 grep -Fq 'safe explain' "$PROJECT_ERR" || fail "project WARN refusal missing safe explain pointer"
 grep -Fq 'top findings:' "$PROJECT_OUT" || fail "project summary omits top findings for high severity"
 grep -Fq 'CVE-2026-0001' "$PROJECT_OUT" || fail "project summary omits the advisory id"
 
 PROJECT_ARGS=(--yes)
-project_case warn-yes 0 "$project_dir" env SAFE_AUDIT_STUB_SCAN_VERDICT=WARN SAFE_AUDIT_STUB_SCAN_HIGH=2
+project_case warn-yes 0 "$project_dir" env SAFE_TEST_AUDIT_STUB_SCAN_VERDICT=WARN SAFE_TEST_AUDIT_STUB_SCAN_HIGH=2
 
 # Critical findings are the project-scale BLOCK: 104 even under --yes.
 PROJECT_ARGS=()
-project_case critical 104 "$project_dir" env SAFE_AUDIT_STUB_SCAN_VERDICT=WARN SAFE_AUDIT_STUB_SCAN_CRITICAL=1
+project_case critical 104 "$project_dir" env SAFE_TEST_AUDIT_STUB_SCAN_VERDICT=WARN SAFE_TEST_AUDIT_STUB_SCAN_CRITICAL=1
 grep -Fq 'critical advisories' "$PROJECT_ERR" || fail "project critical refusal does not name the finding count"
 grep -Fq 'osv/grype 1' "$PROJECT_ERR" || fail "project critical refusal does not attribute the finding to a source"
 grep -Fq 'GHSA-test-crit' "$PROJECT_OUT" || fail "project summary omits the critical advisory id"
 
 PROJECT_ARGS=(--yes)
-project_case critical-yes 104 "$project_dir" env SAFE_AUDIT_STUB_SCAN_VERDICT=WARN SAFE_AUDIT_STUB_SCAN_CRITICAL=3
+project_case critical-yes 104 "$project_dir" env SAFE_TEST_AUDIT_STUB_SCAN_VERDICT=WARN SAFE_TEST_AUDIT_STUB_SCAN_CRITICAL=3
 
 # A critical seen only by an ecosystem audit (npm audit, composer audit) is
 # still a critical: cve_scan alone would have reported a clean project.
 PROJECT_ARGS=(--yes)
 project_case ecosystem-critical 104 "$project_dir" env \
-  SAFE_AUDIT_STUB_SCAN_VERDICT=WARN \
-  SAFE_AUDIT_STUB_SCAN_ECO_CRITICAL=2 \
-  SAFE_AUDIT_STUB_ECOSYSTEM_AUDITS='[{"scanner":"npm-audit","status":"ok","total":2,"critical":2,"high":0,"medium":0,"low":0,"unknown":0,"note":null}]' \
-  SAFE_AUDIT_STUB_ECO_TOTALS='[{"scanner":"npm-audit","total":2,"critical":2,"high":0,"medium":0,"low":0,"unknown":0}]'
+  SAFE_TEST_AUDIT_STUB_SCAN_VERDICT=WARN \
+  SAFE_TEST_AUDIT_STUB_SCAN_ECO_CRITICAL=2 \
+  SAFE_TEST_AUDIT_STUB_ECOSYSTEM_AUDITS='[{"scanner":"npm-audit","status":"ok","total":2,"critical":2,"high":0,"medium":0,"low":0,"unknown":0,"note":null}]' \
+  SAFE_TEST_AUDIT_STUB_ECO_TOTALS='[{"scanner":"npm-audit","total":2,"critical":2,"high":0,"medium":0,"low":0,"unknown":0}]'
 grep -Fq 'critical advisories' "$PROJECT_ERR" || fail "ecosystem-only critical was not refused as critical"
 # The refusal names WHICH scanner saw it: a summed number would double-count
 # an advisory that osv, grype and npm audit all report.
@@ -303,20 +307,20 @@ grep -Fq 'ecosystem: npm-audit' "$PROJECT_OUT" || fail "project summary omits th
 
 # A BLOCK verdict is a refusal even when the CVE counts are zero.
 PROJECT_ARGS=(--yes)
-project_case block-verdict 104 "$project_dir" env SAFE_AUDIT_STUB_SCAN_VERDICT=BLOCK
+project_case block-verdict 104 "$project_dir" env SAFE_TEST_AUDIT_STUB_SCAN_VERDICT=BLOCK
 
 # Fail closed when the scan cannot be trusted: no result document, a scanner
 # that failed outright, an unknown verdict, or a broken scanner.
 PROJECT_ARGS=()
-project_case no-result 100 "$project_dir" env SAFE_AUDIT_STUB_SCAN_NO_RESULT=1
+project_case no-result 100 "$project_dir" env SAFE_TEST_AUDIT_STUB_SCAN_NO_RESULT=1
 grep -Fq 'produced no result' "$PROJECT_ERR" || fail "unreadable scan result did not fail closed legibly"
 PROJECT_ARGS=()
-project_case scan-failed 100 "$project_dir" env SAFE_AUDIT_STUB_SCAN_EXIT=3
+project_case scan-failed 100 "$project_dir" env SAFE_TEST_AUDIT_STUB_SCAN_EXIT=3
 grep -Fq 'BLOCKED project audit' "$PROJECT_ERR" || fail "failed scan did not fail closed"
 
 # An unknown verdict string is not a clean project.
 PROJECT_ARGS=(--yes)
-project_case unknown-verdict 100 "$project_dir" env SAFE_AUDIT_STUB_SCAN_VERDICT=PROBABLY_FINE
+project_case unknown-verdict 100 "$project_dir" env SAFE_TEST_AUDIT_STUB_SCAN_VERDICT=PROBABLY_FINE
 grep -Fq 'not readable as a verdict' "$PROJECT_ERR" || fail "unknown verdict was not refused as unreadable"
 
 # A scanner that ran and FAILED is broken infrastructure: --yes cannot accept
@@ -327,8 +331,8 @@ grep -Fq 'not readable as a verdict' "$PROJECT_ERR" || fail "unknown verdict was
 # unavailable coverage (WARN), not breakage.
 PROJECT_ARGS=(--yes)
 project_case scanner-broken 100 "$project_dir" env \
-  SAFE_AUDIT_STUB_SCAN_VERDICT=WARN \
-  SAFE_AUDIT_STUB_TOOL_STATUS='{"osv-scanner":{"status":"ok","note":null},"syft":{"status":"ok","note":null},"grype":{"status":"error","note":"grype failed"}}'
+  SAFE_TEST_AUDIT_STUB_SCAN_VERDICT=WARN \
+  SAFE_TEST_AUDIT_STUB_TOOL_STATUS='{"osv-scanner":{"status":"ok","note":null},"syft":{"status":"ok","note":null},"grype":{"status":"error","note":"grype failed"}}'
 grep -Fq 'scanner failure (grype)' "$PROJECT_ERR" || fail "broken scanner was not named as infrastructure breakage"
 grep -Fq 'safe doctor' "$PROJECT_ERR" || fail "scanner failure refusal offers no recovery path"
 ! grep -Fqi 'critical' "$PROJECT_ERR" || fail "infrastructure failure reads as a vulnerability finding"
@@ -341,8 +345,8 @@ grep -Fq 'safe doctor' "$PROJECT_ERR" || fail "scanner failure refusal offers no
 # already WARN and the operator is told what was not looked at.
 PROJECT_ARGS=(--yes)
 project_case scanner-absent 0 "$project_dir" env \
-  SAFE_AUDIT_STUB_SCAN_VERDICT=WARN \
-  SAFE_AUDIT_STUB_ECOSYSTEM_AUDITS='[{"scanner":"cargo-audit","status":"skipped","total":0,"critical":0,"high":0,"medium":0,"low":0,"note":"cargo-audit unavailable"}]'
+  SAFE_TEST_AUDIT_STUB_SCAN_VERDICT=WARN \
+  SAFE_TEST_AUDIT_STUB_ECOSYSTEM_AUDITS='[{"scanner":"cargo-audit","status":"skipped","total":0,"critical":0,"high":0,"medium":0,"low":0,"note":"cargo-audit unavailable"}]'
 grep -Fq 'not run:' "$PROJECT_OUT" || fail "project summary hides a scanner that never ran"
 grep -Fq 'cargo-audit' "$PROJECT_OUT" || fail "project summary does not name the missing scanner"
 
@@ -368,7 +372,7 @@ grep -Fq 'found no manifest' "$PROJECT_ERR" || fail "--project without a manifes
 # A named package still takes the spec path, manifest or not.
 PROJECT_ARGS=(--yes -g cowsay@1.6.0)
 project_case spec-still-audits 0 "$project_dir" env
-grep -Fq $'safe-audit\tpackage-audit\tcowsay@1.6.0\t--ecosystem\tnpm' "$PROJECT_OUT" || fail "spec install stopped auditing in a project dir"
+grep -Eq $'safe-audit(\t--result-out\t[^\t]+)?\tpackage-audit\tcowsay@1\\.6\\.0\t--ecosystem\tnpm' "$PROJECT_OUT" || fail "spec install stopped auditing in a project dir"
 grep -Fq $'npm\tinstall\t-g\tcowsay@1.6.0' "$PROJECT_OUT" || fail "spec install stopped delegating in a project dir"
 [[ ! -s "$PROJECT_SCAN_LOG" ]] || fail "spec install ran a project scan"
 
@@ -417,16 +421,16 @@ set -e
 [[ "$latest_trust_rc" -ne 0 ]] || fail "safe install --trust-host allowed latest"
 ! grep -Fq $'npm\tinstall\t-g\tcowsay' <<<"$latest_trust_output" || fail "safe install --trust-host installed latest before refusing trust"
 yarn_install_output="$(PATH="$shim:$PATH" "$SHIMF/safe" install --yes --yarn -g typescript@5.0.0)"
-grep -Fq $'safe-audit\tpackage-audit\ttypescript@5.0.0\t--ecosystem\tnpm' <<<"$yarn_install_output" || fail "safe install did not audit global yarn package"
+grep -Eq $'safe-audit(\t--result-out\t[^\t]+)?\tpackage-audit\ttypescript@5\\.0\\.0\t--ecosystem\tnpm' <<<"$yarn_install_output" || fail "safe install did not audit global yarn package"
 grep -Fq $'yarn\tglobal\tadd\ttypescript@5.0.0' <<<"$yarn_install_output" || fail "safe install did not translate global yarn install"
 pnpm_install_output="$(PATH="$shim:$PATH" "$SHIMF/safe" install --yes --pnpm -g cowsay@1.6.0)"
-grep -Fq $'safe-audit\tpackage-audit\tcowsay@1.6.0\t--ecosystem\tnpm' <<<"$pnpm_install_output" || fail "safe install did not audit global pnpm package"
+grep -Eq $'safe-audit(\t--result-out\t[^\t]+)?\tpackage-audit\tcowsay@1\\.6\\.0\t--ecosystem\tnpm' <<<"$pnpm_install_output" || fail "safe install did not audit global pnpm package"
 grep -Fq $'pnpm\tadd\t-g\tcowsay@1.6.0' <<<"$pnpm_install_output" || fail "safe install did not translate global pnpm install"
 bun_install_output="$(PATH="$shim:$PATH" "$SHIMF/safe" install --yes --bun -g cowsay@1.6.0)"
-grep -Fq $'safe-audit\tpackage-audit\tcowsay@1.6.0\t--ecosystem\tnpm' <<<"$bun_install_output" || fail "safe install did not audit global bun package"
+grep -Eq $'safe-audit(\t--result-out\t[^\t]+)?\tpackage-audit\tcowsay@1\\.6\\.0\t--ecosystem\tnpm' <<<"$bun_install_output" || fail "safe install did not audit global bun package"
 grep -Fq $'bun\tadd\t-g\tcowsay@1.6.0' <<<"$bun_install_output" || fail "safe install did not translate global bun install"
 composer_install_output="$(PATH="$shim:$PATH" "$SHIMF/safe" install --yes --composer -g vendor/pkg:^1)"
-grep -Fq $'safe-audit\tpackage-audit\tvendor/pkg@^1\t--ecosystem\tcomposer' <<<"$composer_install_output" || fail "safe install did not audit global composer package"
+grep -Eq $'safe-audit(\t--result-out\t[^\t]+)?\tpackage-audit\tvendor/pkg@\\^1\t--ecosystem\tcomposer' <<<"$composer_install_output" || fail "safe install did not audit global composer package"
 grep -Fq $'composer\tglobal\trequire\tvendor/pkg:^1' <<<"$composer_install_output" || fail "safe install did not translate global composer install"
 expected_safe_version="$(awk -F'"' '/^SAFE_VERSION=/ {print $2; exit}' "$ROOT/bin/safe")"
 grep -q "^safe ${expected_safe_version}$" < <("$SHIMF/safe" version) || fail "safe version missing top-level version"

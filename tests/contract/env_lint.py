@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""The environment lint (ticket 1682, B3). Derived from the code: it holds no list of the dangerous names.
+
+Rules, each a finding of its own:
+  assigned   a SAFE_* name a program expands is assigned by that program (or the library it sources), or is on share/env.list. A name expanded with
+             a default and assigned nowhere is exactly a read of the environment nobody listed.
+  entry      each bash program carries the environment entry before its first function call, and the keep case of that entry names the SAFE_* names of
+             share/env.list and no other.
+  channel    no SAFE_* name that is not on the list is exported, or put in front of a program of safe as a prefix assignment (the child purges it at its
+             own entry, so it could only be a channel that does not work).
+  start      a program of safe (the auditor, the runner, the dispatcher itself) is started only through safe_start, safe_exec or safe_as_caller.
+  go         no Go file outside a test reads a SAFE_* name or the whole environment.
+Usage: env_lint.py --root DIR [--files F...]   exit 0 and no output when clean, 1 with one finding per line.
+"""
+import argparse
+import os
+import re
+import sys
+
+BASH_PROGRAMS = ["bin/safe", "bin/safe-run", "bin/safe-audit"]
+LIBRARY = "lib/gate-lib.sh"
+LIST = "share/env.list"
+
+EXPAND = re.compile(r'\$\{?!?(SAFE_[A-Z0-9_]+)|\[\[\s+-v\s+"?(SAFE_[A-Z0-9_]+)|printenv\s+"?(SAFE_[A-Z0-9_]+)')
+ASSIGN = re.compile(
+    r'(?:^|[\s;&|({])(?:local\s+(?:-[a-zA-Z]+\s+)?|declare\s+(?:-[a-zA-Z]+\s+)?|readonly\s+(?:-[a-zA-Z]+\s+)?|typeset\s+(?:-[a-zA-Z]+\s+)?|export\s+)?'
+    r'(SAFE_[A-Z0-9_]+)(?:\[[^\]]*\])?\+?=')
+ASSIGN_FD = re.compile(r'\{(SAFE_[A-Z0-9_]+)\}\s*[<>]')
+ASSIGN_OTHER = re.compile(r'(?:read\s+(?:-[a-zA-Z]+\s+(?:\S+\s+)?)*|printf\s+-v\s+|mapfile\s+(?:-[a-zA-Z]+\s+(?:\S+\s+)?)*|for\s+|local\s+(?:-[a-zA-Z]+\s+)?|declare\s+(?:-[a-zA-Z]+\s+)?)(SAFE_[A-Z0-9_]+)\b')
+EXPORT = re.compile(r'^\s*export\s+(?!-n\b)(.*)$')
+PROGRAM_WORD = re.compile(r'"\$\{?(?:AUDIT_EXE|RUN_EXE|SAFE_GATE_AUDIT_EXE|SAFE_SELF|audit)\}?"')
+STARTERS = ("safe_start", "safe_exec", "safe_as_caller")
+NOT_A_START = re.compile(
+    r'\[\[|\btest\b|\blocal\b|=\(|\bprintf\b|\bdie\b|\brefuse\b|\bcomponent_path_json\b|\bdirname\b|\bbasename\b|\breadlink\b|'
+    r'safe_gate_project_lane_(?:socket_call|store_call|audit_identity|as_operator|approve)|\bsafe_gate_resolve_|\brunner=|\baudit=|_exe=|_EXE=|--arg\b|\becho\b|\bcommand -v\b')
+
+
+def logical_lines(text):
+    """Source lines with backslash continuations joined; yields (line number of the first line, text), comments dropped."""
+    out, buf, start = [], "", 0
+    for i, line in enumerate(text.split("\n"), 1):
+        if not buf:
+            start = i
+        if line.rstrip().endswith("\\"):
+            buf += line.rstrip()[:-1] + " "
+            continue
+        buf += line
+        stripped = buf.strip()
+        if stripped and not stripped.startswith("#"):
+            out.append((start, buf))
+        buf = ""
+    return out
+
+
+def list_names(root):
+    names = set()
+    path = os.path.join(root, LIST)
+    with open(path) as fh:
+        for line in fh:
+            if line.strip() and not line.startswith("#"):
+                names.add(line.split("\t")[0])
+    return names
+
+
+def entry_keep_names(text):
+    """The SAFE_* names of the keep cases of the entry (the case arms that keep a SAFE_ name)."""
+    m = re.search(r"# --- The environment entry \(ticket 1682, B3\).*?# --- end of the environment entry ---", text, re.S)
+    if not m:
+        return None
+    block = m.group(0)
+    names = set()
+    for arm in re.finditer(r"^\s+((?:SAFE_[A-Z0-9_]+\|?)+)\)", block, re.M):
+        for n in arm.group(1).split("|"):
+            if n and not n.endswith("*"):
+                names.add(n)
+    return names
+
+
+def check(root, files, findings):
+    listed = list_names(root)
+    texts = {}
+    for f in files:
+        with open(os.path.join(root, f)) as fh:
+            texts[f] = fh.read()
+    groups = {"bin/safe": ["bin/safe", LIBRARY], "bin/safe-run": ["bin/safe-run"], "bin/safe-audit": ["bin/safe-audit"], LIBRARY: ["bin/safe", LIBRARY]}
+    for f in files:
+        if f not in groups and not f.endswith(".go"):
+            groups[f] = [f]
+    for f in files:
+        if f.endswith(".go"):
+            continue
+        text = texts[f]
+        scope = [g for g in groups.get(f, [f]) if g in texts or os.path.exists(os.path.join(root, g))]
+        assigned = set()
+        for g in scope:
+            body = texts.get(g)
+            if body is None:
+                with open(os.path.join(root, g)) as fh:
+                    body = fh.read()
+            for _, line in logical_lines(body):
+                for m in ASSIGN.finditer(line):
+                    assigned.add(m.group(1))
+                for m in ASSIGN_OTHER.finditer(line):
+                    assigned.add(m.group(1))
+                for m in ASSIGN_FD.finditer(line):
+                    assigned.add(m.group(1))
+        # assigned
+        for lineno, line in logical_lines(text):
+            for m in EXPAND.finditer(line):
+                n = next(g for g in m.groups() if g)
+                if n not in assigned and n not in listed:
+                    findings.append("%s:%d: assigned: %s is expanded, assigned nowhere in this program and not on share/env.list" % (f, lineno, n))
+        # channel
+        for lineno, line in logical_lines(text):
+            m = EXPORT.match(line)
+            if m:
+                for n in re.findall(r"(?:^|\s)(SAFE_[A-Z0-9_]+)(?:=|\s|$)", m.group(1)):
+                    if n not in listed:
+                        findings.append("%s:%d: channel: %s is exported and is not on share/env.list" % (f, lineno, n))
+            for m in re.finditer(r'(SAFE_[A-Z0-9_]+)=(?:"[^"]*"|\S+)\s+(?:' + "|".join(STARTERS) + r')\b', line):
+                if m.group(1) not in listed and not m.group(1).startswith("SAFE_GATE_"):
+                    findings.append("%s:%d: channel: %s is put in front of a program of safe and is not on share/env.list" % (f, lineno, m.group(1)))
+        # start
+        if f in ("bin/safe", "bin/safe-run", "bin/safe-audit", LIBRARY):
+            for lineno, line in logical_lines(text):
+                if not PROGRAM_WORD.search(line) or NOT_A_START.search(line):
+                    continue
+                if any(s in line for s in STARTERS):
+                    continue
+                findings.append("%s:%d: start: a program of safe is started other than through safe_start, safe_exec or safe_as_caller: %s" % (f, lineno, line.strip()[:110]))
+        # entry (programs only)
+        if f in BASH_PROGRAMS:
+            keep = entry_keep_names(text)
+            if keep is None:
+                findings.append("%s: entry: the environment entry is missing" % f)
+            else:
+                if keep != {n for n in listed if n.startswith("SAFE_") and not n.startswith("SAFE_SCANNER")}:
+                    findings.append("%s: entry: the SAFE_* names the entry keeps (%s) are not the SAFE_* names of share/env.list" % (f, ",".join(sorted(keep ^ {n for n in listed if n.startswith('SAFE_') and not n.startswith('SAFE_SCANNER')}))))
+                first_call = re.search(r"^[a-z_]+\(\) \{", text, re.M)
+                marker = text.find("# --- The environment entry (ticket 1682, B3)")
+                if first_call and marker > first_call.start():
+                    findings.append("%s: entry: the environment entry comes after the first function definition" % f)
+                pre = text[:marker] if marker >= 0 else ""
+                if re.search(r"^[a-z_]+ ", "\n".join(l for l in pre.split("\n") if l.strip() and not l.startswith("#") and not l.startswith("set ")), re.M):
+                    findings.append("%s: entry: a command runs before the environment entry" % f)
+    for f in files:
+        if f.endswith(".go"):
+            for i, line in enumerate(texts[f].split("\n"), 1):
+                if re.search(r'Getenv\("SAFE_|LookupEnv\("SAFE_|os\.Environ\(\)', line) and not f.endswith("_test.go"):
+                    findings.append("%s:%d: go: reads a SAFE_* name or the whole environment" % (f, i))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", required=True)
+    ap.add_argument("--files", nargs="*")
+    a = ap.parse_args()
+    files = a.files
+    if not files:
+        files = BASH_PROGRAMS + [LIBRARY]
+        for d, _, names in os.walk(os.path.join(a.root, "cmd")):
+            files += [os.path.relpath(os.path.join(d, n), a.root) for n in names if n.endswith(".go")]
+        for d, _, names in os.walk(os.path.join(a.root, "internal")):
+            files += [os.path.relpath(os.path.join(d, n), a.root) for n in names if n.endswith(".go")]
+    findings = []
+    check(a.root, files, findings)
+    if findings:
+        print("\n".join(findings))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

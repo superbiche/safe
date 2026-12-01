@@ -27,6 +27,8 @@ fail() { printf 'not ok - %s\n' "$*" >&2; FAIL_COUNT=$((FAIL_COUNT + 1)); }
 finish() { printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; [[ "$FAIL_COUNT" -eq 0 ]]; }
 
 TEST_ROOT="$(mktemp -d)"
+# the library is sourced by itself in a few white-box cases below: it takes the entry's accessors from the dispatcher's own text (ticket 1682, B3)
+{ printf 'SAFE_ENTRY=0; declare -A SAFE_CALLER_ENV=(); SAFE_DELEGATE_OVERRIDES=(); SAFE_SYSTEM_PATH=/usr/bin:/bin\n'; sed -n '/^# One variable of the caller.s: its value/,/^# --- end of the environment entry ---$/p' "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/bin/safe"; } > "$TEST_ROOT/accessors.sh"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 PROGRAMS=(bin/safe lib/gate-lib.sh bin/safe-audit bin/safe-run)
 
@@ -393,7 +395,7 @@ pin_hop() { # <vector>
     sock) vw=(SHLVL=-1); pre=(/usr/bin/python3 -I "$TEST_ROOT/sock.py") ;;
   esac
   local script='
-    source "$1"; root="$3"
+    source "$3/accessors.sh"; source "$1"; root="$3"
     SAFE_GATE_ENV_SCRUB=("npm_config_a-b")
     SAFE_GATE_SUBCMD_IDX=1
     safe_gate_resolve_delegate() { local __r="$2" __a="$3"; printf -v "$__r" "%s" "$root/target"; printf -v "$__a" "%s" "shim-name"; return 0; }
@@ -413,7 +415,7 @@ scrub_hop() { # <vector>: the library's own scrub of a hyphenated npm_config nam
     sock) vw=(SHLVL=-1); pre=(/usr/bin/python3 -I "$TEST_ROOT/sock.py") ;;
   esac
   local script='
-    source "$1"; root="$3"
+    source "$3/accessors.sh"; source "$1"; root="$3"
     SAFE_SYSTEM_PATH=/usr/bin:/bin; SAFE_CALLER_PATH="$PATH"
     safe_gate_resolve_delegate() { local __r="$2" __a="$3"; printf -v "$__r" "%s" "$root/misestubs/mise"; printf -v "$__a" "%s" "npm"; return 0; }
     safe_gate_npm_scrub_script_env
