@@ -1,8 +1,12 @@
 package toolscan
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The scanners and mise run under an environment built from four names (ticket 1682, B3), never the process's own.
@@ -22,5 +26,26 @@ func TestToolEnvIsBuiltNotInherited(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("%s missing from %v", want, env)
 		}
+	}
+}
+
+// A tool that was not handed to the scan is missing, whatever the PATH the process was started with holds (ticket 1682, B3, security review): the scan looks up nothing.
+func TestScanTakesNoToolFromTheProcessPath(t *testing.T) {
+	dir := t.TempDir()
+	ran := filepath.Join(dir, "ran")
+	for _, name := range []string{"mise", "syft", "grype"} {
+		body := "#!/bin/sh\necho " + name + " >> " + ran + "\nexit 0\n"
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	r := Scan(context.Background(), Options{CacheDir: filepath.Join(dir, "cache"), Dir: dir, Home: dir, ToolPath: "/usr/bin:/bin", Producer: "test", Now: time.Now})
+	if r.Error == nil || !strings.Contains(*r.Error, "syft and grype are both required (syft missing, grype missing)") {
+		t.Fatalf("a scan handed no tool must report them missing: %v", r.Error)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		b, _ := os.ReadFile(ran)
+		t.Fatalf("a tool found on the process PATH ran: %s", b)
 	}
 }
