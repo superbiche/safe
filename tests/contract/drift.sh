@@ -435,6 +435,16 @@ case_environment_entry_is_identical_in_the_three_programs() {
   if [[ -n "$a" && "$a" == "$b" && "$a" == "$c" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (the entry differs between bin/safe, bin/safe-run and bin/safe-audit)"; fi
 }
 
+case_deadline_floors_equal_the_defaults_the_gate_computes() {
+  # The floor of a deadline name is the value safe uses when it is not set (ticket 1682, B3): the table of the entry and the values the library computes are one number.
+  local table leash socket fresh
+  table="$(bash -c 'eval "$(sed -n "/^safe_deadline_default() {/,/^}/p" "$1")"; for n in SAFE_AUDIT_SOCKET_TIMEOUT SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT SAFE_INSTALL_TIMEOUT_SECONDS; do printf "%s=%s " "$n" "$(safe_deadline_default "$n")"; done' _ "$ROOT/bin/safe")"
+  leash="$(bash -c 'cd "$1"; . tests/lib/gate-lib-under-test.sh; SAFE_ROOT_RUN_CONFIG=/nonexistent; printf "%s %s %s" "$SAFE_GATE_SOCKET_BUDGET_DEFAULT" "$SAFE_GATE_SOCKET_FRESH_SCAN_BUDGET_DEFAULT" "$(safe_gate_audit_leash_seconds)"' _ "$ROOT" 2>/dev/null)"
+  read -r socket fresh leash <<<"$leash"
+  if [[ "$table" == "SAFE_AUDIT_SOCKET_TIMEOUT=$socket SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=$fresh SAFE_INSTALL_TIMEOUT_SECONDS=$leash " ]]; then pass "$FUNCNAME"
+  else fail "$FUNCNAME (table: $table; library: socket=$socket fresh=$fresh leash=$leash)"; fi
+}
+
 case_roots_layout_is_identical_in_installer_and_uninstaller() {
   # The installer and the uninstaller choose the roots by the same rules (ticket 1682, B2): one block of text, two copies.
   local a b
@@ -736,6 +746,7 @@ case_infra_cause_sets_match_between_gates
 case_operator_terminal_helpers_match_between_gates
 case_roots_reader_is_identical_in_the_three_programs
 case_environment_entry_is_identical_in_the_three_programs
+case_deadline_floors_equal_the_defaults_the_gate_computes
 case_roots_layout_is_identical_in_installer_and_uninstaller
 case_socket_cache_resolver_is_identical_in_safe_and_safe_audit
 case_npm_option_snapshot_is_consistent_and_reads_like_nopt

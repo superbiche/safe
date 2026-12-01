@@ -190,5 +190,41 @@ if [[ "$RC" == 100 && "$RC2" == 3 && "$(tail -n 1 "$W/err")" == *"safe audit fai
   pass "scratch: the blocklisted fixture with the scratch of safe's own unwritable is not a WARN (100, \"failed with exit 3 (fail closed)\", no host-allow hint); the auditor says audit-infrastructure breakage and exits 3"
 else fail "scratch unwritable: rc=$RC rc2=$RC2 $(tail -n 2 "$W/err" | head -c 300)"; fi
 
+# --- 12. the core's tools scan looks nothing up on the PATH it was started with ----------------------------------------------------------------------------------------------------
+: > "$RAN"
+for t in mise syft grype; do printf '#!/usr/bin/bash\nprintf "%%s %%s\\n" "%s" "$*" >> %q\nexit 22\n' "$t" "$RAN" > "$X/bin/$t"; chmod +x "$X/bin/$t"; done
+X0="$(digest "$X")"; listing "$X" > "$W/x0.list"
+( cd "$W" && env -i PATH="$X/bin:/usr/bin:/bin" HOME="$RH" "$L/safe-core" tools-scan --cache-dir "$W/toolcache" --dir "$RH" ) >"$W/out" 2>"$W/err"; RC=$?
+if [[ ! -s "$RAN" && "$RC" != 0 ]] && grep -q 'syft missing, grype missing' "$W/err"; then pass "core: tools-scan started directly with a mise, a syft and a grype first on its PATH runs none of them (a tool that is not handed is reported missing)"
+else fail "core tools-scan lookup: rc=$RC ran=[$(cat "$RAN")] $(head -c 200 "$W/err")"; fi
+rm -f "$X/bin/mise" "$X/bin/syft" "$X/bin/grype"
+
+# --- 13. a caller can lengthen a deadline, never shorten it -------------------------------------------------------------------------------------------------------------------------------
+mkfifo "$W/wait.fifo"; mkdir -p "$RH/.local/bin"
+printf '#!/usr/bin/bash\nread -r -t 7 _ <> %q\nprintf %%s\\\\n %q\n' "$W/wait.fifo" '{"ok":true,"data":{"self":{"score":{"overall":95},"alerts":[]},"transitively":{"dependencyCount":0,"alerts":[],"score":{"overall":100}}}}' > "$RH/.local/bin/socket"; chmod +x "$RH/.local/bin/socket"
+start=$SECONDS
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" SAFE_AUDIT_SOCKET_TIMEOUT=5 "$L/safe-audit" --socket-consent package-audit fixture@1.0.0 --ecosystem npm --json </dev/null ) >"$W/out" 2>"$W/err"
+took=$(( SECONDS - start ))
+if jq -e '.checks.socket | startswith("PASS")' "$W/out" >/dev/null 2>&1 && grep -q 'SAFE_AUDIT_SOCKET_TIMEOUT=5 is below the 15 seconds safe uses when it is not set; a caller can lengthen a deadline, never shorten it' "$W/err" && (( took >= 6 )); then
+  pass "deadline: SAFE_AUDIT_SOCKET_TIMEOUT=5 with a Socket stand-in that answers after 7 s (before the default 15): the score is read ($took s), the one line says the default applies"
+else fail "deadline floor: took=$took socket=$(jq -r '.checks.socket' "$W/out" 2>&1 | head -c 120) err=$(head -c 200 "$W/err")"; fi
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" SAFE_INSTALL_TIMEOUT_SECONDS=20 SAFE_RUN_PREFLIGHT_TIMEOUT=30 SAFE_HOST_ALLOW_REVIEW_TIMEOUT=900 "$L/safe" --version ) >"$W/out" 2>"$W/err"
+if grep -q 'SAFE_INSTALL_TIMEOUT_SECONDS=20 is below the 730 seconds' "$W/err" && ! grep -q 'SAFE_HOST_ALLOW_REVIEW_TIMEOUT' "$W/err"; then pass "deadline: the audit's leash below its computed 730 s is dropped with one line; a longer review deadline (900) is kept"
+else fail "deadline floor, leash: $(head -c 300 "$W/err")"; fi
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" SAFE_RUN_PREFLIGHT_TIMEOUT=30 "$L/safe-run" --version ) >"$W/out" 2>"$W/err"
+grep -q 'SAFE_RUN_PREFLIGHT_TIMEOUT=30 is below the 90 seconds' "$W/err" && pass "deadline: the runner holds its own floor (90 s) for the preflight" || fail "runner deadline floor: $(head -c 200 "$W/err")"
+rm -f "$RH/.local/bin/socket"
+
+# --- 14. the strict layout starts its programs as an installation does ----------------------------------------------------------------------------------------------------------------
+want="$(safe_test_installed_interpreter_line "$ROOT")"
+if [[ "$(head -n 1 "$L/safe")" == "$want" && "$(head -n 1 "$L/safe-run")" == "$want" && "$(head -n 1 "$L/safe-audit")" == "$want" ]] && grep -qF "printf '#!%s -p\\n' \"\$SAFE_BASH\"" "$ROOT/install.sh"; then
+  pass "strict layout: the three programs start with the interpreter line the installer writes ($want), read out of install.sh"
+else fail "strict layout interpreter line: $(head -n 1 "$L/safe")"; fi
+printf 'printf "BASH_ENV-RAN\\n" > %q\nexit 0\n' "$W/bashenv-ran" > "$W/bashenv"
+rm -f "$W/bashenv-ran"
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" BASH_ENV="$W/bashenv" "$L/safe" gate npm install malice-pkg@1.0.0 ) >"$W/out" 2>"$W/err"; RC=$?
+if [[ "$RC" == 104 && ! -e "$W/bashenv-ran" ]]; then pass "strict layout: a BASH_ENV file never runs and the blocklisted fixture is 104 (the entry runs under bash -p, as installed)"
+else fail "BASH_ENV under the strict layout: rc=$RC ran=$([[ -e "$W/bashenv-ran" ]] && echo yes || echo no)"; fi
+
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

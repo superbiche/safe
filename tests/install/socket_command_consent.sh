@@ -625,20 +625,20 @@ esac
 [[ -z "${MIRROR_FORGE:-}" ]] || SAFE_GATE_TTY_MIRROR="$(readlink /proc/$$/fd/2)"; export SAFE_GATE_TTY_MIRROR
 safe_gate_mirror_stderr
 printf '%s-MARK\n' "${0##*/}" >&2
-[[ -z "${MIRROR_CHILD:-}" ]] || MIRROR_CHILD= bash "$MIRROR_DIR/$MIRROR_CHILD"
+[[ -z "${MIRROR_CHILD:-}" ]] || MIRROR_CHILD= bash -p "$MIRROR_DIR/$MIRROR_CHILD"
 sleep 0.3
 PROG
 done
 chmod +x "$mirror_dir"/*
 mirror_run() { # <parent program> <child program or ""> <forge 0|1>: prints what the terminal received
-  MIRROR_ROOT="$ROOT" MIRROR_DIR="$mirror_dir" MIRROR_ERRFILE="$mirror_dir/err.$1" MIRROR_CHILD="$2" MIRROR_FORGE="$3" ROOT="$ROOT" python3 -I - "$mirror_dir/$1" <<'PY'
+  MIRROR_ROOT="$ROOT" MIRROR_DIR="$mirror_dir" MIRROR_ERRFILE="$mirror_dir/err.$1" MIRROR_CHILD="$2" MIRROR_FORGE="$3" MIRROR_NOP="${4--p}" ROOT="$ROOT" python3 -I - "$mirror_dir/$1" <<'PY'
 import os, pty, select, sys, time
 script = sys.argv[1]
 env = {'PATH': '/usr/bin:/bin', 'HOME': os.environ.get('HOME', '/'), 'ROOT': os.environ['ROOT'], 'MIRROR_ROOT': os.environ['MIRROR_ROOT'], 'MIRROR_DIR': os.environ['MIRROR_DIR'],
-       'MIRROR_ERRFILE': os.environ['MIRROR_ERRFILE'], 'MIRROR_CHILD': os.environ['MIRROR_CHILD'], 'MIRROR_FORGE': os.environ['MIRROR_FORGE'], 'TERM': 'dumb'}
+       'MIRROR_ERRFILE': os.environ['MIRROR_ERRFILE'], 'MIRROR_CHILD': os.environ['MIRROR_CHILD'], 'MIRROR_FORGE': os.environ['MIRROR_FORGE'], 'MIRROR_NOP': os.environ['MIRROR_NOP'], 'TERM': 'dumb'}
 pid, fd = pty.fork()
 if pid == 0:
-    os.execve('/usr/bin/bash', ['bash', script], env)
+    os.execve('/usr/bin/bash', ['bash'] + ([os.environ['MIRROR_NOP']] if os.environ['MIRROR_NOP'] else []) + [script], env)
 buf = b''
 end = time.monotonic() + 15
 while time.monotonic() < end:
@@ -672,3 +672,8 @@ out="$(mirror_run safe safe-run 0)"
 [[ "$(grep -c 'safe-run-MARK' <<<"$out")" == 1 && "$(grep -c '^safe-MARK' <<<"$out")" == 1 ]] \
   || { printf 'nested: terminal=[%s]\n' "$out" >&2; fail 'a dispatcher then a runner mirrors once'; }
 pass 'mirror: a dispatcher then a runner of the same directory mirrors once (the child reads that its parent is a program of safe whose stderr is its own)'
+rm -f "$mirror_dir"/err.*
+out="$(mirror_run safe safe-run 0 '')"
+[[ "$(grep -c 'safe-run-MARK' <<<"$out")" == 2 ]] \
+  || { printf 'no -p: terminal=[%s]\n' "$out" >&2; fail 'a parent started without -p as its first argument still mirrors'; }
+pass 'mirror: a parent that is not started as `<interpreter> -p <program>` (no -p) is not read as a program of safe: the child mirrors again (any doubt mirrors)'

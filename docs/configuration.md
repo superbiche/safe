@@ -1033,7 +1033,7 @@ from the caller are the ones of `share/env.list` (installed as `safe-env.list` b
 
 ```text
 SAFE_AUDIT_VERBOSE                      output only
-SAFE_AUDIT_SOCKET_TIMEOUT               deadlines in seconds, 5 to 99999 (outside: the default and one line)
+SAFE_AUDIT_SOCKET_TIMEOUT               deadlines in seconds: a caller can lengthen one, never shorten it (from the value safe uses when it is not set, 15, 90, 10, 90, 90 and 730 for the audit's leash, to 99999; below: the default and one line)
 SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT
 SAFE_AUDIT_SSH_CONNECT_TIMEOUT
 SAFE_INSTALL_TIMEOUT_SECONDS

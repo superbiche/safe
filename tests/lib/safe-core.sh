@@ -63,6 +63,15 @@ safe_core_test_prepare() {
 #   --floor N      the copies accept a deadline of N seconds or more instead of the floor of 5 (ticket 1682, B1): for a case that needs a short deadline.
 # safe_test_env_passthrough <program file>: edits a COPY of a program so that its entry passes on the variables of a fixture program's parameters (every non-SAFE name and SAFE_TEST_*)
 # instead of removing them (ticket 1682, B3). A layout does it unless asked --strict-env; a suite that copies a program by hand calls it on its copy.
+# safe_test_installed_interpreter_line <repo root>: the first line install.sh writes on a program (stage_program: `#!<bash> -p`, the bash chosen by the installer's own loop, read out of
+# install.sh itself so that there is one text). A strict layout starts its programs the way an installation does.
+safe_test_installed_interpreter_line() {
+  local root="$1" SAFE_BASH=""
+  eval "$(sed -n '/^SAFE_BASH=""$/,/^unset _candidate$/p' "$root/install.sh")"
+  [[ -n "$SAFE_BASH" ]] || return 1
+  printf '#!%s -p' "$SAFE_BASH"
+}
+
 safe_test_env_passthrough() {
   local f="$1"
   sed -i 's#^      \*) unset "\$__safe_n" 2>/dev/null || true ;;$#      *) ;;#' "$f" || return 1
@@ -123,7 +132,7 @@ safe_test_layout() {
       sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${system_path}#" "$dir/$prog" || return 1
     fi
     if [[ -n "$floor" ]]; then
-      sed -i "s#^SAFE_DEADLINE_FLOOR=5\$#SAFE_DEADLINE_FLOOR=${floor}#" "$dir/$prog" 2>/dev/null || true
+      sed -i "s#^SAFE_DEADLINE_FLOOR=5\$#SAFE_DEADLINE_FLOOR=${floor}#; s#^SAFE_DEADLINE_DEFAULT_FLOORS=1 #SAFE_DEADLINE_DEFAULT_FLOORS=0 #" "$dir/$prog" 2>/dev/null || true
     fi
   done
   # The environment entry removes every non-SAFE variable the caller exported (ticket 1682, B3), and a suite hands its fixture programs their parameters by environment (a mock's log path,
@@ -142,6 +151,12 @@ safe_test_layout() {
       sed -i -E 's#^('"${seam_name}"')=(.*)$#\1="${\1:-\2}"#' "$dir/$prog" || return 1
     done
   done
+  # a strict layout is the programs as installed: the interpreter line the installer writes (BASH_ENV, an exported function and a `bash` on PATH then change nothing, as installed)
+  if (( strict_env )); then
+    local interp
+    interp="$(safe_test_installed_interpreter_line "$root")" || return 1
+    for prog in safe safe-run safe-audit; do sed -i "1s|.*|${interp}|" "$dir/$prog" || return 1; done
+  fi
   # the KEV address is a constant of the auditor (ticket 1682, B3): a suite that needs another one edits the COPY it lays out, never the program of the checkout
   if [[ -n "$kev_url" ]]; then
     sed -i "s#^DEFAULT_CISA_KEV_URL=.*\$#DEFAULT_CISA_KEV_URL=\"${kev_url}\"#" "$dir/safe-audit" || return 1

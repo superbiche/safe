@@ -69,7 +69,7 @@ chmod +x "$shim/safe-run"
 cat > "$shim/safe-audit" <<'SH'
 #!/usr/bin/env bash
 # the gate's leading ARGUMENTS to the auditor (ticket 1682, B3) are not the stub's command
-while :; do case "${1:-}" in --no-init|--socket-consent) shift ;; --result-out|--artifact-lockfile|--scratch) shift 2 ;; *) break ;; esac; done
+while :; do case "${1:-}" in --no-init|--socket-consent) shift ;; --result-out|--artifact-lockfile|--scratch|--socket-budget|--fresh-budget) shift 2 ;; *) break ;; esac; done
 case "${1:-}" in
   --version|-v) echo "safe-audit mock" ;;
   status) echo "config: ${SAFE_CONFIG_DIR:-$HOME/.config/safe}/audit" ;;

@@ -165,6 +165,19 @@ safe_env_network() {
   fi
   return 0
 }
+# The floor of each deadline name is the value safe uses when the name is not set (ticket 1682, B3): a caller's environment can lengthen a deadline, never shorten it (a shorter one makes the
+# evidence time out, and an outage is a pass wherever an infrastructure cause is tolerated). One table, name to default, read by the three programs. The audit's leash, 730, is
+# 15*2 + 90*2 + 80*(4+1) + 120: lib/gate-lib.sh computes it, and a case of tests/contract/drift.sh holds the two equal. The budgets the gate itself hands the auditor per call are not
+# this environment: they are the arguments --socket-budget and --fresh-budget.
+safe_deadline_default() {
+  case "$1" in
+    SAFE_AUDIT_SOCKET_TIMEOUT) printf 15 ;;
+    SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT|SAFE_HOST_ALLOW_REVIEW_TIMEOUT|SAFE_RUN_PREFLIGHT_TIMEOUT) printf 90 ;;
+    SAFE_AUDIT_SSH_CONNECT_TIMEOUT) printf 10 ;;
+    SAFE_INSTALL_TIMEOUT_SECONDS) printf 730 ;;
+    *) printf 0 ;;
+  esac
+}
 # --- end of the environment entry ---
 
 # A variable that used to name a root or a component of safe and is not read any more says so, once (ticket 1682, B2): ONE line on stderr, printed here, by the dispatcher only and before
@@ -311,13 +324,20 @@ safe_tools_missing_note() {
 # The deadlines the environment may set (ticket 1682, B1): accepted from SAFE_DEADLINE_FLOOR to 99999 seconds. A value outside is dropped with ONE line on stderr, so
 # the default the code names applies; checked once, at the start, for the names this program reads.
 SAFE_DEADLINE_FLOOR=5
+SAFE_DEADLINE_DEFAULT_FLOORS=1   # 0 only in the copy a test lays out with --floor: its short deadlines
 safe_deadlines_normalize() {
-  local name value
+  local name value floor default
   for name in SAFE_AUDIT_SOCKET_TIMEOUT SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT SAFE_INSTALL_TIMEOUT_SECONDS SAFE_HOST_ALLOW_REVIEW_TIMEOUT SAFE_RUN_PREFLIGHT_TIMEOUT SAFE_AUDIT_SSH_CONNECT_TIMEOUT; do
     value="${!name-}"
     [[ -n "$value" ]] || continue
-    if [[ "$value" =~ ^[0-9]{1,5}$ ]] && (( 10#$value >= SAFE_DEADLINE_FLOOR )); then continue; fi
-    printf 'safe: %s=%s is outside %s..99999 seconds; the default applies\n' "$name" "$value" "$SAFE_DEADLINE_FLOOR" >&2
+    floor="$SAFE_DEADLINE_FLOOR"
+    if (( SAFE_DEADLINE_DEFAULT_FLOORS )); then default="$(safe_deadline_default "$name")"; (( default <= floor )) || floor="$default"; fi
+    if [[ "$value" =~ ^[0-9]{1,5}$ ]] && (( 10#$value >= floor )); then continue; fi
+    if [[ "$value" =~ ^[0-9]{1,5}$ ]] && (( 10#$value >= SAFE_DEADLINE_FLOOR )); then
+      printf 'safe: %s=%s is below the %s seconds safe uses when it is not set; a caller can lengthen a deadline, never shorten it: the default applies\n' "$name" "$value" "$floor" >&2
+    else
+      printf 'safe: %s=%s is outside %s..99999 seconds; the default applies\n' "$name" "$value" "$SAFE_DEADLINE_FLOOR" >&2
+    fi
     unset "$name"
   done
 }
@@ -476,13 +496,12 @@ safe_gate_mirror_stderr() {
   [[ ! -t 2 ]] && safe_gate_operator_terminal || return 0
   { : >/dev/tty; } 2>/dev/null || return 0
   # Ticket 1682, B3: no variable says "already mirrored" (an inherited value could suppress the mirror the operator-terminal ruling asks for). The claim is READ: the parent is a
-  # program of this layout (the same interpreter, started as `bash [-p] <a program beside this one>`) and its stderr is this stderr, a pipe. Any doubt mirrors.
+  # program of this layout (the same interpreter, started as `<interpreter> -p <a program beside this one>`, the line the installer writes; anything else mirrors) and its stderr is this stderr, a pipe. Any doubt mirrors.
   local mine="" theirs="" own="" parent_script=""
   local -a pargv=()
   mine="$(readlink "/proc/$$/fd/2" 2>/dev/null)" || mine=""
   if [[ "${mine}" == pipe:* ]] && mapfile -d '' -t pargv < "/proc/${PPID}/cmdline" 2>/dev/null; then
-    parent_script="${pargv[1]:-}"
-    [[ "${parent_script}" != -p ]] || parent_script="${pargv[2]:-}"
+    [[ "${pargv[1]:-}" == -p ]] && parent_script="${pargv[2]:-}"
     theirs="$(readlink "/proc/${PPID}/fd/2" 2>/dev/null)" || theirs=""
     if [[ "${theirs}" == "${mine}" && -n "${parent_script}" && "$(readlink "/proc/${PPID}/exe" 2>/dev/null)" == "$(readlink "/proc/$$/exe" 2>/dev/null)" ]]; then
       own="$(readlink -f -- "$0" 2>/dev/null)" || own=""

@@ -20,6 +20,9 @@ later installs.
 
 ## What is scanned
 
+- **Tools.** The core looks nothing up: `safe-audit` hands it the absolute paths of `mise`, `syft` and `grype` (`--mise`, `--syft`, `--grype`) and the
+  `PATH` its children get (`--tool-path`: the operator's own directories, then the system's). A tool that was not handed is reported missing, and the `PATH` the
+  core was started with is read by no part of it (a scanner found first on it runs nothing).
 - **Scope.** Every installed mise tool version a tracked config still
   references: `mise ls --installed --json` minus `mise ls --prunable --json`.
   A version only an old project pinned stays in scope until `mise prune`

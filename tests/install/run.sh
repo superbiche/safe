@@ -637,6 +637,8 @@ while :; do
     --socket-consent) SAFE_AUDIT_SOCKET_CONSENT=granted; LEAD+=("$1"); shift ;;
     --result-out) SAFE_AUDIT_RESULT_OUT="$2"; LEAD+=("$1" "$2"); shift 2 ;;
     --scratch) TMPDIR="$2"; export TMPDIR; LEAD+=("$1" "$2"); shift 2 ;;
+    --socket-budget) SAFE_AUDIT_SOCKET_TIMEOUT="$2"; LEAD+=("$1" "$2"); shift 2 ;;
+    --fresh-budget) SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT="$2"; LEAD+=("$1" "$2"); shift 2 ;;
     --artifact-lockfile) LEAD+=("$1" "$2"); shift 2 ;;
     *) break ;;
   esac
@@ -1170,7 +1172,7 @@ harness_lower_floor() {
   local f
   for f in "$@"; do
     [[ -f "$f" ]] || continue
-    sed -i 's#^SAFE_DEADLINE_FLOOR=5$#SAFE_DEADLINE_FLOOR=1#' "$f"
+    sed -i 's#^SAFE_DEADLINE_FLOOR=5$#SAFE_DEADLINE_FLOOR=1#; s#^SAFE_DEADLINE_DEFAULT_FLOORS=1 #SAFE_DEADLINE_DEFAULT_FLOORS=0 #' "$f"
     # the stubs of this suite are driven by hundreds of SAFE_* parameters: the harness copy keeps them (ticket 1682, B3; tests/contract/env_inherit.sh runs the entry as installed)
     safe_test_env_passthrough_all "$f" || return 1
   done

@@ -9,6 +9,8 @@ Rules, each a finding of its own:
   channel    no SAFE_* name that is not on the list is exported, or put in front of a program of safe as a prefix assignment (the child purges it at its
              own entry, so it could only be a channel that does not work).
   start      a program of safe (the auditor, the runner, the dispatcher itself) is started only through safe_start, safe_exec or safe_as_caller.
+  computed   a safe_caller_val/safe_caller_var call, or an indirect expansion ${!name}, whose name is not a literal is a read of the caller's environment nobody can list:
+             refused, unless the name is the variable of a `for name in A B C` loop of literals, or the site is on tests/contract/env_lint.allow with its reason.
   go         no Go file outside a test reads a SAFE_* name or the whole environment.
 Usage: env_lint.py --root DIR [--files F...]   exit 0 and no output when clean, 1 with one finding per line.
 """
@@ -20,6 +22,7 @@ import sys
 BASH_PROGRAMS = ["bin/safe", "bin/safe-run", "bin/safe-audit"]
 LIBRARY = "lib/gate-lib.sh"
 LIST = "share/env.list"
+ALLOW = "tests/contract/env_lint.allow"
 
 EXPAND = re.compile(r'\$\{?!?(SAFE_[A-Z0-9_]+)|\[\[\s+-v\s+"?(SAFE_[A-Z0-9_]+)|printenv\s+"?(SAFE_[A-Z0-9_]+)')
 ASSIGN = re.compile(
@@ -77,6 +80,65 @@ def entry_keep_names(text):
     return names
 
 
+ACCESSOR_CALL = re.compile(r'safe_caller_(?:val|var)\s+("[^"]*"|[^\s)"\';|&<>]+)')
+INDIRECT = re.compile(r'\$\{!([A-Za-z_][A-Za-z0-9_]*|[0-9]+)(?![A-Za-z0-9_\[])[^}]*\}')
+USED = set()
+LITERAL_WORD = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
+
+
+def load_allow(root):
+    """(file, fragment) -> reason; a line of the allow file is `file<TAB>fragment<TAB>reason`, and a site is allowed when its line contains the fragment."""
+    out = []
+    path = os.path.join(root, ALLOW)
+    if os.path.exists(path):
+        with open(path) as fh:
+            for line in fh:
+                if line.strip() and not line.startswith("#"):
+                    parts = line.rstrip("\n").split("\t")
+                    if len(parts) >= 3 and parts[2].strip():
+                        out.append((parts[0], parts[1]))
+    return out
+
+
+def literal_loop_var(lines, idx, var):
+    """True when `var` is the variable of a `for var in <literal words>` loop that opens within the 12 logical lines before idx."""
+    for _, prev in reversed(lines[max(0, idx - 12):idx + 1]):
+        m = re.search(r'\bfor\s+' + re.escape(var) + r'\s+in\s+([^;]*);\s*do\b', prev)
+        if m:
+            return all(LITERAL_WORD.match(w) for w in m.group(1).split())
+    return False
+
+
+def computed_findings(f, text, allow, findings):
+    entry = re.search(r"# --- The environment entry \(ticket 1682, B3\).*?# --- end of the environment entry ---", text, re.S)
+    if entry:
+        text = text[:entry.start()] + "\n" * entry.group(0).count("\n") + text[entry.end():]   # the accessors' own definition is the entry: line numbers kept
+    lines = logical_lines(text)
+    for idx, (lineno, line) in enumerate(lines):
+        if re.match(r'\s*safe_caller_(?:val|var)\(\)', line) or "declare -F safe_caller" in line:
+            continue
+        hits = []
+        for m in ACCESSOR_CALL.finditer(line):
+            arg = m.group(1)
+            if re.fullmatch(r'"?[A-Za-z_][A-Za-z0-9_]*"?', arg):
+                continue
+            v = re.fullmatch(r'"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?"', arg)
+            if v and literal_loop_var(lines, idx, v.group(1)):
+                continue
+            hits.append(m.group(0))
+        for m in INDIRECT.finditer(line):
+            name = m.group(1)
+            if name.isdigit() or literal_loop_var(lines, idx, name):
+                continue
+            hits.append(m.group(0))
+        for h in hits:
+            used = [(af, frag) for af, frag in allow if af == f and frag in line]
+            if used:
+                USED.update(used)
+                continue
+            findings.append("%s:%d: computed: the name read from the caller's environment is not a literal (%s) and the site is not on %s" % (f, lineno, h, ALLOW))
+
+
 def check(root, files, findings):
     listed = list_names(root)
     texts = {}
@@ -129,6 +191,8 @@ def check(root, files, findings):
                 if any(s in line for s in STARTERS):
                     continue
                 findings.append("%s:%d: start: a program of safe is started other than through safe_start, safe_exec or safe_as_caller: %s" % (f, lineno, line.strip()[:110]))
+        # computed names
+        computed_findings(f, text, load_allow(root), findings)
         # entry (programs only)
         if f in BASH_PROGRAMS:
             keep = entry_keep_names(text)
@@ -165,6 +229,10 @@ def main():
             files += [os.path.relpath(os.path.join(d, n), a.root) for n in names if n.endswith(".go")]
     findings = []
     check(a.root, files, findings)
+    if not a.files:   # a whole-tree run: an allow entry nothing uses is a stale claim
+        for af, frag in load_allow(a.root):
+            if (af, frag) not in USED:
+                findings.append("%s: computed: the allow entry for %r is used by no site (stale)" % (ALLOW, frag))
     if findings:
         print("\n".join(findings))
         return 1

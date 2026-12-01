@@ -20,7 +20,7 @@ else fail "the tree: $out"; fi
 
 # a mutant of the tree: one file changed, the lint run over the copy
 T="$SAFE_TEST_ROOT/mutant"; mkdir -p "$T/bin" "$T/lib" "$T/share" "$T/cmd/x"
-cp "$ROOT/bin/safe" "$ROOT/bin/safe-run" "$ROOT/bin/safe-audit" "$T/bin/"; cp "$ROOT/lib/gate-lib.sh" "$T/lib/"; cp "$ROOT/share/env.list" "$T/share/"
+cp "$ROOT/bin/safe" "$ROOT/bin/safe-run" "$ROOT/bin/safe-audit" "$T/bin/"; cp "$ROOT/lib/gate-lib.sh" "$T/lib/"; cp "$ROOT/share/env.list" "$T/share/"; mkdir -p "$T/tests/contract"; cp "$ROOT/tests/contract/env_lint.allow" "$T/tests/contract/"
 mutant() { # <rule> <file> <sed script or python edit as sed -E> : the lint must name <rule> for the changed copy
   local rule="$1" file="$2"; shift 2
   cp "$ROOT/$file" "$T/$file"
@@ -40,6 +40,20 @@ cp "$ROOT/share/env.list" "$T/share/env.list"
 printf 'package x\nimport "os"\nfunc f() { _ = os.Getenv("SAFE_X") }\n' > "$T/cmd/x/main.go"
 res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
 [[ "$res" == *"go:"* ]] && pass "mutation (go): a Go file reading a SAFE_* name is caught" || fail "mutation go: $(printf '%s' "$res" | head -c 200)"
+
+rm -f "$T/cmd/x/main.go"
+# the computed name (the reviewer's mutation): a read of the caller's environment under a name nobody can list
+mutant "computed" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nunlisted_n="$(printf "%s" SOME_NAME)"; unlisted_v="$(safe_caller_val "$unlisted_n")"/'
+mutant "computed" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nunlisted_n="$(printf "%s" SOME_NAME)"; unlisted_v="${!unlisted_n-}"/'
+mutant "computed" bin/safe-run '0,/^# --- end of the environment entry ---$/s//&\nunlisted_n="$(printf "%s" SOME_NAME)"; unlisted_v="$(safe_caller_val "${unlisted_n}x")"/'
+# a literal loop is not refused; an allow entry that nothing uses is
+cp "$ROOT/bin/safe-audit" "$T/bin/safe-audit"; sed -i -E '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nfor lit_n in FIRST_NAME SECOND_NAME; do unlisted_v="$(safe_caller_val "$lit_n")"; done/' "$T/bin/safe-audit"
+res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
+[[ "$res" != *"computed"* ]] && pass "a name that is the variable of a literal for-loop is accepted" || fail "literal loop refused: $(printf '%s' "$res" | head -c 200)"
+cp "$ROOT/bin/safe-audit" "$T/bin/safe-audit"
+mkdir -p "$T/tests/contract"; cp "$ROOT/tests/contract/env_lint.allow" "$T/tests/contract/"; printf 'bin/safe\tnothing of this line exists\tstale claim\n' >> "$T/tests/contract/env_lint.allow"
+res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
+[[ "$res" == *"stale"* ]] && pass "an allow entry no site uses is caught as stale" || fail "stale allow entry: $(printf '%s' "$res" | head -c 200)"
 
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

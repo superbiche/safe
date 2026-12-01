@@ -435,15 +435,21 @@ safe_gate_socket_fresh_scan_budget() {
 # computation absolutely (an out-of-range value is ignored, not passed to
 # timeout(1) where garbage would fail the audit as exit 125 and 0 would
 # disable the timeout).
-safe_gate_audit_leash_seconds() {
-  if safe_gate_timeout_value_ok "${SAFE_INSTALL_TIMEOUT_SECONDS:-}"; then
+# A caller's deadline of the whole audit (SAFE_INSTALL_TIMEOUT_SECONDS) can lengthen the one safe computes, never shorten it (ticket 1682, B3): a shorter leash kills the audit, and
+# a killed audit proceeds on recorded evidence. $1 is the computed value; prints the override when it is valid and not below it, else the computed one (the program's entry already dropped,
+# with its one line, a value below the default of safe_deadline_default, which tests/contract/drift.sh holds equal to the computation).
+safe_gate_leash_override() {
+  if safe_gate_timeout_value_ok "${SAFE_INSTALL_TIMEOUT_SECONDS:-}" && { (( ! ${SAFE_DEADLINE_DEFAULT_FLOORS:-1} )) || (( SAFE_INSTALL_TIMEOUT_SECONDS >= $1 )); }; then
     printf '%s\n' "${SAFE_INSTALL_TIMEOUT_SECONDS}"
     return 0
   fi
+  printf '%s\n' "$1"
+}
+safe_gate_audit_leash_seconds() {
   local socket_budget="${1:-}" fresh_socket_budget="${2:-}"
   safe_gate_timeout_value_ok "${socket_budget}" || socket_budget="$(safe_gate_socket_budget)"
   safe_gate_timeout_value_ok "${fresh_socket_budget}" || fresh_socket_budget="$(safe_gate_socket_fresh_scan_budget)"
-  printf '%s\n' "$(( socket_budget * SAFE_GATE_SOCKET_ATTEMPTS \
+  safe_gate_leash_override "$(( socket_budget * SAFE_GATE_SOCKET_ATTEMPTS \
     + fresh_socket_budget * SAFE_GATE_SOCKET_ATTEMPTS \
     + SAFE_GATE_OSV_QUERY_BUDGET * (SAFE_GATE_MAX_RESOLVED_VERSIONS + 1) \
     + SAFE_GATE_AUDIT_OVERHEAD_SECONDS ))"
@@ -481,6 +487,8 @@ safe_gate_run_audit() {
   local socket_budget fresh_socket_budget audit_leash
   socket_budget="$(safe_gate_socket_budget)"
   fresh_socket_budget="$(safe_gate_socket_fresh_scan_budget)"
+  # the budgets the gate computed are ARGUMENTS of the auditor (ticket 1682, B3), not the variables a caller could set
+  lead+=(--socket-budget "${socket_budget}" --fresh-budget "${fresh_socket_budget}")
   # --kill-after: TERM-only timeout is not a backstop — a TERM-resistant
   # child outlives it indefinitely (delta N2; reproduced with
   # `trap '' TERM`). Tests observe the exact argv through a PATH-injected
@@ -495,16 +503,12 @@ safe_gate_run_audit() {
     # the refusal, breaking the single-final-stderr-line contract
     # (delta-2 N3).
     {
-      SAFE_AUDIT_SOCKET_TIMEOUT="${socket_budget}" \
-        SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT="${fresh_socket_budget}" \
-        SAFE_GATE_START_ERRFD=3 safe_start timeout --kill-after=2s "$audit_leash" \
+      SAFE_GATE_START_ERRFD=3 safe_start timeout --kill-after=2s "$audit_leash" \
         "${SAFE_GATE_AUDIT_EXE}" ${lead[@]+"${lead[@]}"} package-audit "$@" "${extra[@]}"
       rc=$?
     } 3>&2 2>/dev/null
   else
-    SAFE_AUDIT_SOCKET_TIMEOUT="${socket_budget}" \
-      SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT="${fresh_socket_budget}" \
-      safe_start "${SAFE_GATE_AUDIT_EXE}" ${lead[@]+"${lead[@]}"} package-audit "$@" "${extra[@]}"
+    safe_start "${SAFE_GATE_AUDIT_EXE}" ${lead[@]+"${lead[@]}"} package-audit "$@" "${extra[@]}"
     rc=$?
   fi
   return "$rc"
@@ -4715,8 +4719,7 @@ safe_gate_project_lane_socket_call() {
   [[ -z "${progress}" ]] || progress_args=(--evidence-progress "${progress}")
   socket_budget="$(safe_gate_socket_budget)"
   fresh_budget="$(safe_gate_socket_fresh_scan_budget)"
-  SAFE_AUDIT_SOCKET_TIMEOUT="${socket_budget}" SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT="${fresh_budget}" \
-    safe_start timeout --kill-after=2s "${deadline}" "${audit}" --scratch "${call_dir}" ${SAFE_GATE_SOCKET_CONSENT_GIVEN:+--socket-consent} package-audit --ecosystem npm --evidence-only "${progress_args[@]}" <"${request}" >"${out}" 2>/dev/null || rc=$?
+  safe_start timeout --kill-after=2s "${deadline}" "${audit}" --socket-budget "${socket_budget}" --fresh-budget "${fresh_budget}" --scratch "${call_dir}" ${SAFE_GATE_SOCKET_CONSENT_GIVEN:+--socket-consent} package-audit --ecosystem npm --evidence-only "${progress_args[@]}" <"${request}" >"${out}" 2>/dev/null || rc=$?
   rm -rf -- "${call_dir}"
   return "${rc}"
 }
@@ -4742,16 +4745,12 @@ safe_gate_project_lane_socket_framed() {
 safe_gate_project_lane_socket_deadline() { # <cache|roots> [roots count]
   local socket_budget fresh_budget leash
   socket_budget="$(safe_gate_socket_budget)"; fresh_budget="$(safe_gate_socket_fresh_scan_budget)"
-  if safe_gate_timeout_value_ok "${SAFE_INSTALL_TIMEOUT_SECONDS:-}"; then
-    printf '%s\n' "${SAFE_INSTALL_TIMEOUT_SECONDS}"
-    return 0
-  fi
   if [[ "$1" == cache ]]; then
-    printf '%s\n' "${SAFE_GATE_AUDIT_OVERHEAD_SECONDS}"
+    safe_gate_leash_override "${SAFE_GATE_AUDIT_OVERHEAD_SECONDS}"
     return 0
   fi
   leash="$(safe_gate_audit_leash_seconds "${socket_budget}" "${fresh_budget}")"
-  printf '%s\n' "$(( leash + ($2 > 1 ? $2 - 1 : 0) * (socket_budget * SAFE_GATE_SOCKET_ATTEMPTS + fresh_budget * SAFE_GATE_SOCKET_ATTEMPTS) ))"
+  safe_gate_leash_override "$(( leash + ($2 > 1 ? $2 - 1 : 0) * (socket_budget * SAFE_GATE_SOCKET_ATTEMPTS + fresh_budget * SAFE_GATE_SOCKET_ATTEMPTS) ))"
 }
 
 # The cache document from the cache reader's own answer. The ORIGINAL bytes are checked first (one document, no repeated
@@ -5007,8 +5006,7 @@ safe_gate_project_lane_audit_identity() {
   call_dir="$(safe_scratch_ensure; mktemp -d "${scratch}/audit-call.XXXXXX" 2>/dev/null)" || return 125
   socket_budget="$(safe_gate_socket_budget)"; fresh_budget="$(safe_gate_socket_fresh_scan_budget)"
   leash="$(safe_gate_audit_leash_seconds "${socket_budget}" "${fresh_budget}")"
-  SAFE_AUDIT_SOCKET_TIMEOUT="${socket_budget}" SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT="${fresh_budget}" \
-    safe_start timeout --kill-after=2s "${leash}" "${audit}" --scratch "${call_dir}" package-audit "${spec}" --ecosystem npm --gate install --op install \
+  safe_start timeout --kill-after=2s "${leash}" "${audit}" --socket-budget "${socket_budget}" --fresh-budget "${fresh_budget}" --scratch "${call_dir}" package-audit "${spec}" --ecosystem npm --gate install --op install \
     </dev/null >/dev/null 2>"${errfile}" || rc=$?
   rm -rf -- "${call_dir}"
   return "${rc}"
@@ -5872,11 +5870,7 @@ safe_gate_project_lane_scripts_report() {
 # status: every way it can end is a line of at most three, or a code in the document. The scanner is the auditor beside the dispatcher,
 # never one an environment variable names. $1 nothing; reads SAFE_GATE_LANE_SCRATCH, SAFE_GATE_LANE_CORE, SAFE_GATE_LANE_FACT_PROJECT.
 safe_gate_project_lane_scan_deadline() {
-  if safe_gate_timeout_value_ok "${SAFE_INSTALL_TIMEOUT_SECONDS:-}"; then
-    printf '%s' "${SAFE_INSTALL_TIMEOUT_SECONDS}"
-  else
-    printf '60'
-  fi
+  printf '%s' "$(safe_gate_leash_override 60)"
 }
 
 # The lockfile's digest as the scan reads it ("absent" when there is none): taken before the scan and after, so that a lockfile that
@@ -8002,13 +7996,12 @@ safe_gate_mirror_stderr() {
   [[ ! -t 2 ]] && safe_gate_operator_terminal || return 0
   { : >/dev/tty; } 2>/dev/null || return 0
   # Ticket 1682, B3: no variable says "already mirrored" (an inherited value could suppress the mirror the operator-terminal ruling asks for). The claim is READ: the parent is a
-  # program of this layout (the same interpreter, started as `bash [-p] <a program beside this one>`) and its stderr is this stderr, a pipe. Any doubt mirrors.
+  # program of this layout (the same interpreter, started as `<interpreter> -p <a program beside this one>`, the line the installer writes; anything else mirrors) and its stderr is this stderr, a pipe. Any doubt mirrors.
   local mine="" theirs="" own="" parent_script=""
   local -a pargv=()
   mine="$(readlink "/proc/$$/fd/2" 2>/dev/null)" || mine=""
   if [[ "${mine}" == pipe:* ]] && mapfile -d '' -t pargv < "/proc/${PPID}/cmdline" 2>/dev/null; then
-    parent_script="${pargv[1]:-}"
-    [[ "${parent_script}" != -p ]] || parent_script="${pargv[2]:-}"
+    [[ "${pargv[1]:-}" == -p ]] && parent_script="${pargv[2]:-}"
     theirs="$(readlink "/proc/${PPID}/fd/2" 2>/dev/null)" || theirs=""
     if [[ "${theirs}" == "${mine}" && -n "${parent_script}" && "$(readlink "/proc/${PPID}/exe" 2>/dev/null)" == "$(readlink "/proc/$$/exe" 2>/dev/null)" ]]; then
       own="$(readlink -f -- "$0" 2>/dev/null)" || own=""

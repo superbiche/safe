@@ -167,6 +167,19 @@ safe_env_network() {
   fi
   return 0
 }
+# The floor of each deadline name is the value safe uses when the name is not set (ticket 1682, B3): a caller's environment can lengthen a deadline, never shorten it (a shorter one makes the
+# evidence time out, and an outage is a pass wherever an infrastructure cause is tolerated). One table, name to default, read by the three programs. The audit's leash, 730, is
+# 15*2 + 90*2 + 80*(4+1) + 120: lib/gate-lib.sh computes it, and a case of tests/contract/drift.sh holds the two equal. The budgets the gate itself hands the auditor per call are not
+# this environment: they are the arguments --socket-budget and --fresh-budget.
+safe_deadline_default() {
+  case "$1" in
+    SAFE_AUDIT_SOCKET_TIMEOUT) printf 15 ;;
+    SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT|SAFE_HOST_ALLOW_REVIEW_TIMEOUT|SAFE_RUN_PREFLIGHT_TIMEOUT) printf 90 ;;
+    SAFE_AUDIT_SSH_CONNECT_TIMEOUT) printf 10 ;;
+    SAFE_INSTALL_TIMEOUT_SECONDS) printf 730 ;;
+    *) printf 0 ;;
+  esac
+}
 # --- end of the environment entry ---
 
 SAFE_AUDIT_VERSION="0.3.0"
@@ -268,13 +281,20 @@ safe_tools_report_check() {
 # The deadlines the environment may set (ticket 1682, B1): accepted from SAFE_DEADLINE_FLOOR to 99999 seconds. A value outside is dropped with ONE line on stderr, so
 # the default the code names applies; checked once, at the start, for the names this program reads.
 SAFE_DEADLINE_FLOOR=5
+SAFE_DEADLINE_DEFAULT_FLOORS=1   # 0 only in the copy a test lays out with --floor: its short deadlines
 safe_deadlines_normalize() {
-  local name value
+  local name value floor default
   for name in SAFE_AUDIT_SOCKET_TIMEOUT SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT SAFE_AUDIT_SSH_CONNECT_TIMEOUT; do
     value="${!name-}"
     [[ -n "$value" ]] || continue
-    if [[ "$value" =~ ^[0-9]{1,5}$ ]] && (( 10#$value >= SAFE_DEADLINE_FLOOR )); then continue; fi
-    printf 'safe: %s=%s is outside %s..99999 seconds; the default applies\n' "$name" "$value" "$SAFE_DEADLINE_FLOOR" >&2
+    floor="$SAFE_DEADLINE_FLOOR"
+    if (( SAFE_DEADLINE_DEFAULT_FLOORS )); then default="$(safe_deadline_default "$name")"; (( default <= floor )) || floor="$default"; fi
+    if [[ "$value" =~ ^[0-9]{1,5}$ ]] && (( 10#$value >= floor )); then continue; fi
+    if [[ "$value" =~ ^[0-9]{1,5}$ ]] && (( 10#$value >= SAFE_DEADLINE_FLOOR )); then
+      printf 'safe: %s=%s is below the %s seconds safe uses when it is not set; a caller can lengthen a deadline, never shorten it: the default applies\n' "$name" "$value" "$floor" >&2
+    else
+      printf 'safe: %s=%s is outside %s..99999 seconds; the default applies\n' "$name" "$value" "$SAFE_DEADLINE_FLOOR" >&2
+    fi
     unset "$name"
   done
 }
@@ -286,7 +306,7 @@ safe_command_word() {
   while (( $# )); do
     case "$1" in
       --no-init|--socket-consent) shift ;;
-      --result-out|--artifact-lockfile|--scratch|--runner-name) shift; (( $# )) && shift ;;
+      --result-out|--artifact-lockfile|--scratch|--runner-name|--socket-budget|--fresh-budget) shift; (( $# )) && shift ;;
       *) break ;;
     esac
   done
@@ -13065,8 +13085,11 @@ tools_scan_command() {
   fi
   # Same directories the scanner probe adds: syft and grype are usually mise
   # tools, and a timer or agent shell may not carry them on PATH.
-  PATH="$(tool_probe_path):$SAFE_SYSTEM_PATH" \
-    "$safe_core_bin" tools-scan --cache-dir "$DATA_DIR/tools-scan/sbom" "$@"
+  # The core looks up nothing and takes no PATH of its own (ticket 1682, B3): the three tools it scans with are handed as absolute paths, resolved here by their class, and so is the PATH
+  # its children get. A tool not found is handed as empty, and the core reports it missing.
+  "$safe_core_bin" tools-scan --cache-dir "$DATA_DIR/tools-scan/sbom" \
+    --mise "$(resolve_local_tool mise)" --syft "$(resolve_local_tool syft)" --grype "$(resolve_local_tool grype)" \
+    --tool-path "$(tool_probe_path):$SAFE_SYSTEM_PATH" "$@"
 }
 
 # machine-audit: whole machine roots across the fleet. The machine dimension is
@@ -13286,7 +13309,7 @@ evidence_flag_present() {
 main() {
   ensure_dependencies
   # The channels of the gate to its auditor are leading ARGUMENTS (ticket 1682, B3), never variables (an inherited value is purged at the entry): --no-init, --result-out FILE (where the
-  # gate's result document goes), --artifact-lockfile FILE (the lockfile the artifact was resolved from), --socket-consent (the operator said yes to the fresh-release Socket check) and --scratch DIR
+  # gate's result document goes), --artifact-lockfile FILE (the lockfile the artifact was resolved from), --socket-consent (the operator said yes to the fresh-release Socket check) --socket-budget N and --fresh-budget N (the Socket deadlines the gate computed, in seconds: the gate's channel, which the floor of the same variables does not apply to) and --scratch DIR
   # (the private directory the project lane removes after the call: the audit's temporary files go there, not to the scratch of safe's own).
   while :; do
     case "${1:-}" in
@@ -13294,6 +13317,8 @@ main() {
       --result-out) [[ $# -ge 2 ]] || die "--result-out needs a file"; SAFE_AUDIT_RESULT_OUT="$2"; shift 2 ;;
       --artifact-lockfile) [[ $# -ge 2 ]] || die "--artifact-lockfile needs a file"; SAFE_AUDIT_ARTIFACT_LOCKFILE="$2"; shift 2 ;;
       --socket-consent) SAFE_AUDIT_SOCKET_CONSENT=granted; shift ;;
+      --socket-budget) [[ "${2:-}" =~ ^[1-9][0-9]{0,4}$ ]] || die "--socket-budget needs 1..99999 seconds"; SAFE_AUDIT_SOCKET_TIMEOUT="$2"; shift 2 ;;
+      --fresh-budget) [[ "${2:-}" =~ ^[1-9][0-9]{0,4}$ ]] || die "--fresh-budget needs 1..99999 seconds"; SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT="$2"; shift 2 ;;
       --scratch) [[ $# -ge 2 && -d "$2" ]] || die "--scratch needs a directory"; TMPDIR="$2"; export TMPDIR; shift 2 ;;
       *) break ;;
     esac
