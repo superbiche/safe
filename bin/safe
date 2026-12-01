@@ -1124,7 +1124,7 @@ version_output_json() {
   local args=($version_args)
   local output="" rc=0
   set +e
-  output="$("$path" "${args[@]}" 2>&1 | head -n 1)"
+  output="$(safe_as_caller "$path" "${args[@]}" 2>&1 | head -n 1)"
   rc=$?
   set -e
 
@@ -1221,8 +1221,9 @@ cmd_vendor_update() {
   before_sha="$(sha256_file_or_null "$resolved_path")"
   before_version_json="$(version_output_json "$resolved_path" "$version_cmd")"
 
+  # the operator's own update command, and the version probe of the tool it updates: in the caller's environment as it came (their home, their configuration), like a delegate
   set +e
-  "${update_cmd[@]}"
+  safe_as_caller "${update_cmd[@]}"
   rc=$?
   set -e
 
@@ -1893,7 +1894,14 @@ command_presence_json() {
   fi
   if [[ -n "$path" && -n "$version_cmd" ]]; then
     set +e
-    version="$($cmd $version_cmd 2>/dev/null | head -n 1)"
+    # podman keeps its configuration under its home and refuses one that is not a directory: probed as the runner runs it (the record's home, the runtime directory built from the user id)
+    if [[ "$cmd" == podman ]]; then
+      local -a pe=(env HOME="$SAFE_ROOT_HOME")
+      [[ ! -d "/run/user/$UID" ]] || pe+=("XDG_RUNTIME_DIR=/run/user/$UID")
+      version="$("${pe[@]}" "$path" $version_cmd 2>/dev/null | head -n 1)"
+    else
+      version="$($cmd $version_cmd 2>/dev/null | head -n 1)"
+    fi
     set -e
   fi
   jq -n \
@@ -2159,6 +2167,7 @@ doctor_payload_json() {
     --arg config_dir "$base_config" \
     --arg data_dir "$base_data" \
     --argjson roots "$(safe_roots_json)" \
+    --argjson components "$(safe_components_json)" \
     --argjson environment_inputs "$(safe_environment_json)" \
     --argjson ignored_variables "$(jq -cn '$ARGS.positional' --args ${SAFE_IGNORED_VARIABLES[@]+"${SAFE_IGNORED_VARIABLES[@]}"})" \
     --argjson safe_path "$paths_safe_json" \
@@ -2217,6 +2226,7 @@ doctor_payload_json() {
       version: $version,
       tools: $tools,
       roots: $roots,
+      components: $components,
       ignored_variables: $ignored_variables,
       paths: {
         safe: $safe_path,
@@ -2414,6 +2424,27 @@ print_doctor_human() {
       | .[]
     )
   ' <<<"$payload_json"
+}
+
+# What this installation records it holds (ticket 1682, B3, ticket 1949): the content of the components record the installer wrote beside the dispatcher, read here for display only (the gate reads
+# it in lib/gate-lib.sh, and only when the auditor is missing). A development checkout has no record: present false.
+safe_components_json() {
+  local rec="$SAFE_DIR/safe-components" line="" schema="" listed="" readable=false
+  if [[ ! -e "$rec" ]]; then
+    jq -cn '{present: false, readable: false, schema: null, components: []}'
+    return 0
+  fi
+  if [[ -f "$rec" && ! -L "$rec" && -r "$rec" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      case "$line" in schema=*) schema="${line#schema=}" ;; components=*) listed="${line#components=}" ;; esac
+    done < "$rec"
+    [[ "$schema" == 1 && "$listed" =~ ^[a-z,]*$ ]] && readable=true
+  fi
+  if [[ "$readable" == true ]]; then
+    jq -cn --arg schema "$schema" --arg listed "$listed" '{present: true, readable: true, schema: ($schema | tonumber), components: ($listed | split(",") | map(select(. != "")))}'
+  else
+    jq -cn '{present: true, readable: false, schema: null, components: []}'
+  fi
 }
 
 # The environment as `doctor` shows it (ticket 1682, B3): the names of share/env.list, which of them the caller set, and what safe cannot hold when the session has it (a loader-family

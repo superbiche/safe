@@ -584,12 +584,25 @@ is_tty() { [[ -t 0 && -t 1 ]]; }
 now_iso() { date -Iseconds; }
 today_date() { date +%F; }
 
+# The remote audit's ssh, scp and the terminal ssh run under the operator's home, the record's (ticket 1682, B3): the operator's ssh configuration, the identities and the known hosts the remote
+# host is checked against are there, and a home that holds nothing would leave every host unknown. The agent socket is the one name taken from the caller (SSH_AUTH_SOCK, on share/env.list), handed
+# to these programs and to no other tool.
+safe_ssh_run() {
+  local sock
+  sock="$(safe_caller_val SSH_AUTH_SOCK)"
+  if [[ -n "$sock" ]]; then
+    env HOME="$SAFE_ROOT_HOME" SSH_AUTH_SOCK="$sock" "$@"
+  else
+    env HOME="$SAFE_ROOT_HOME" "$@"
+  fi
+}
+
 ssh_batch() {
-  ssh -o BatchMode=yes -o ConnectTimeout="$SSH_CONNECT_TIMEOUT" -o ConnectionAttempts=1 "$@"
+  safe_ssh_run ssh -o BatchMode=yes -o ConnectTimeout="$SSH_CONNECT_TIMEOUT" -o ConnectionAttempts=1 "$@"
 }
 
 scp_batch() {
-  scp -o BatchMode=yes -o ConnectTimeout="$SSH_CONNECT_TIMEOUT" -o ConnectionAttempts=1 "$@"
+  safe_ssh_run scp -o BatchMode=yes -o ConnectTimeout="$SSH_CONNECT_TIMEOUT" -o ConnectionAttempts=1 "$@"
 }
 
 descendant_pids() {
@@ -967,6 +980,7 @@ parse_machine_targets() {
 run_machine_capture() {
   local machine="$1" cmd="$2"
   if [[ "$(machine_type "$machine")" == "local" ]]; then
+    safe_scratch_ensure
     HOME="${SAFE_OPERATOR_HOME:-/nonexistent}" "$BASH" --norc --noprofile -p -c "$cmd"
   else
     local host
@@ -978,11 +992,12 @@ run_machine_capture() {
 run_machine_stream() {
   local machine="$1" cmd="$2"
   if [[ "$(machine_type "$machine")" == "local" ]]; then
+    safe_scratch_ensure
     HOME="${SAFE_OPERATOR_HOME:-/nonexistent}" "$BASH" --norc --noprofile -p -c "$cmd"
   else
     local host
     host=$(machine_host "$machine")
-    ssh -t -o ConnectTimeout="$SSH_CONNECT_TIMEOUT" -o ConnectionAttempts=1 "$host" "bash -lc $(printf '%q' "$cmd")"
+    safe_ssh_run ssh -t -o ConnectTimeout="$SSH_CONNECT_TIMEOUT" -o ConnectionAttempts=1 "$host" "bash -lc $(printf '%q' "$cmd")"
   fi
 }
 
@@ -1091,6 +1106,12 @@ resolve_local_tool() {
   PATH="$(tool_probe_path)" type -P "$tool" 2>/dev/null || printf ''
 }
 
+# A tool of the probed class (a scanner, the Socket tool, the credential helper) runs under the operator's home, the record's, with a scratch that exists; every other tool of safe's keeps the
+# home that holds nothing (ticket 1682, B3). ONE function: the sites that run a resolved scanner by its path go through it, and the by-name functions below go through safe_tool_exec.
+safe_probed_run() {
+  safe_scratch_ensure
+  HOME="$SAFE_ROOT_HOME" "$@"
+}
 # The scanners and the delegates this program runs by name are run THROUGH their class (ticket 1682, B1): resolved by `resolve_local_tool` (a delegate on the
 # caller's PATH; a scanner in the tool cache or the probe directories) and started by that absolute path, with the caller's PATH for their own children
 # (govulncheck needs the caller's `go`, cargo its plugin, npm its node). A name that does not resolve is the usual 127 line, never a lookup elsewhere.
@@ -1105,12 +1126,13 @@ safe_tool_exec() {
   # The PATH the tool runs with. A scanner (the probed class) is safe's own: a version manager's shim resolves, through safe's mise wrapper, to the first `mise` on this PATH, so a `mise` of the
   # caller's must not be first. The probe directories, then the system ones, then the caller's PATH LAST (a scanner may need the project's own toolchain, which may be nowhere else). A delegate
   # or a project's own tool (npm, composer, cargo ...) is the caller's: the caller's PATH first.
-  local child_path
+  # The home: the scanners (the probed class) run under the operator's own home, the record's: a version manager's shim reads its trust state there, and a toolchain its caches (under HOME=/dev/null
+  # they print nothing, or cannot build). A delegate or a project's own tool (npm, composer, cargo ...) is the caller's, in the caller's environment as it came (the registry its audit asks is
+  # the one the delegate would ask), with the caller's PATH first.
   case "$(safe_tool_class "$name")" in
-    probed) child_path="$(tool_probe_path):$SAFE_SYSTEM_PATH:$(safe_caller_path)" ;;
-    *) child_path="$(safe_caller_path):$(tool_probe_path):$SAFE_SYSTEM_PATH" ;;
+    probed) safe_probed_run env PATH="$(tool_probe_path):$SAFE_SYSTEM_PATH:$(safe_caller_path)" "$path" "$@" ;;
+    *) safe_as_caller env PATH="$(safe_caller_path):$(tool_probe_path):$SAFE_SYSTEM_PATH" "$path" "$@" ;;
   esac
-  PATH="$child_path" "$path" "$@"
 }
 npm() { safe_tool_exec npm "$@"; }
 composer() { safe_tool_exec composer "$@"; }
@@ -2266,7 +2288,7 @@ osv_scan_lockfiles_individually() {
     index=$((index + 1))
     rc=0
     set +e
-    "$osv" scan source --format json "--lockfile=$lf" > "$part" 2>"$part.stderr"
+    safe_probed_run "$osv" scan source --format json "--lockfile=$lf" > "$part" 2>"$part.stderr"
     rc=$?
     set -e
     if osv_scan_output_valid "$part"; then
@@ -2334,7 +2356,7 @@ osv_scan_lockfiles() {
   local rc=0
   OSV_RESCAN_FAILED=()
   set +e
-  "$osv" "${args[@]}" > "$output" 2>"$output.stderr"
+  safe_probed_run "$osv" "${args[@]}" > "$output" 2>"$output.stderr"
   rc=$?
   set -e
   # Judge the OUTPUT, never the exit status. osv-scanner exits nonzero when it
@@ -2387,7 +2409,7 @@ osv_scan_lockfiles() {
 osv_probe_format_support() {
   local osv="$1" path="$2" out rc=0
   set +e
-  out=$("$osv" scan source --offline --format json "--lockfile=$path" 2>&1 >/dev/null)
+  out=$(safe_probed_run "$osv" scan source --offline --format json "--lockfile=$path" 2>&1 >/dev/null)
   rc=$?
   set -e
   if grep -qF 'could not determine extractor' <<<"$out"; then
@@ -2416,7 +2438,7 @@ osv_lockfile_support_json() {
       '{scanner: null, version: null, ok: false, formats: $formats, unsupported: [], unknown: [], note: "osv-scanner unavailable"}')"
     return 0
   fi
-  version=$("$osv" --version 2>/dev/null | head -n 1 || true)
+  version=$(safe_probed_run "$osv" --version 2>/dev/null | head -n 1 || true)
   # The shared registry, not a bare mktemp: an interrupt during any of the
   # eleven probe invocations exits through the cleanup trap, which only knows
   # about directories registered here.
@@ -2495,7 +2517,7 @@ syft_generate_sbom() {
   local exclude_args=()
   mapfile -d '' -t exclude_args < <(syft_exclude_args_for_current_scan)
   vinfo "$machine: syft=$(printf '%q' "$syft") source=$(printf '%q' "$source") excludes=$((${#exclude_args[@]} / 2)) output=$(printf '%q' "$sbom_path")"
-  if ! "$syft" "dir:$source" -o cyclonedx-json "${exclude_args[@]}" > "$sbom_path" 2>"$sbom_path.stderr"; then
+  if ! safe_probed_run "$syft" "dir:$source" -o cyclonedx-json "${exclude_args[@]}" > "$sbom_path" 2>"$sbom_path.stderr"; then
     warn "syft failed for $source; details: $sbom_path.stderr"
     printf '{"components":[],"metadata":{"tools":[{"name":"safe-audit","note":"syft failed"}]}}\n' > "$sbom_path"
   fi
@@ -2511,7 +2533,7 @@ grype_scan_sbom() {
     return 0
   fi
   vinfo "$machine: grype=$(printf '%q' "$grype") sbom=$(printf '%q' "$sbom_path") output=$(printf '%q' "$output")"
-  if ! "$grype" "sbom:$sbom_path" -o json -q > "$output" 2>"$output.stderr"; then
+  if ! safe_probed_run "$grype" "sbom:$sbom_path" -o json -q > "$output" 2>"$output.stderr"; then
     warn "grype failed for $sbom_path; details: $output.stderr"
     printf '{"matches":[],"error":"grype failed"}\n' > "$output"
   fi
@@ -12638,7 +12660,7 @@ create_scanner_bundle() {
     local_path=$(local_scanner_path "$tool")
     [[ -n "$local_path" ]] || die "cannot create scanner bundle: $tool is not available locally"
     install -m 0755 "$local_path" "$bin_dir/$tool"
-    version_output=$("$local_path" --version 2>&1 | head -n 1 || true)
+    version_output=$(safe_probed_run "$local_path" --version 2>&1 | head -n 1 || true)
     entries+=("$(jq -n --arg name "$tool" --arg source "$local_path" --arg version "$version_output" '{name:$name, source:$source, version:$version}')")
   done
 
@@ -12674,7 +12696,7 @@ verify_installed_scanners_local() {
   for tool in osv-scanner syft grype; do
     path=$(PATH="$BIN_DIR:$SAFE_SYSTEM_PATH" type -P "$tool" 2>/dev/null || true)
     [[ -n "$path" ]] || die "bundle install verification failed: $tool not found"
-    version_output=$("$path" --version 2>&1 | head -n 1 || true)
+    version_output=$(safe_probed_run "$path" --version 2>&1 | head -n 1 || true)
     info "verified $tool: $path ${version_output:+($version_output)}"
   done
 }

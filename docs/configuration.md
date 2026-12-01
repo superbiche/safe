@@ -1028,7 +1028,8 @@ Unknown machine names are treated as SSH host names.
 
 Every program of safe (the dispatcher, `safe-run` under any runner name, `safe-audit`) starts by keeping the caller's environment aside and building the one its own tools run in:
 its own `PATH`, `HOME=/dev/null` (a home that holds nothing, so no `.jq`, `.curlrc` or git configuration is found), its own scratch directory `<cache root>/tmp`, and the C locale.
-The caller's environment goes back, as it came, to the package manager the command asked for and to the programs of safe it starts; those programs do the same entry. The names safe takes
+The tools of the probed class (the scanners, the Socket tool, the credential helper) run under the operator's own home, the record's, because a version manager behind a scanner's shim keeps its trust state there; the remote audit's `ssh` and `scp` run under it too (the operator's ssh configuration and the known hosts the remote host is checked against), and the sandbox's `podman` and `gpg`. Every other tool of safe's keeps the home that holds nothing.
+The caller's environment goes back to the package manager the command asked for, and to the programs of safe it starts (those programs do the same entry); safe changes in it only what it sets on purpose (the install-script policy and the package-manager settings it pins, its scanner adapter, the isolation of a package manager's configuration where a lane needs it, the variables a version manager computes for the project), and does not hand back the names of its own state (`SAFE_GATE_*`, `SAFE_INSTALL_*`, `SAFE_REUSE_*`). The names safe takes
 from the caller are the ones of `share/env.list` (installed as `safe-env.list` beside the dispatcher); `safe doctor` shows which of them are set in the session and which names were ignored:
 
 ```text
@@ -1041,6 +1042,7 @@ SAFE_HOST_ALLOW_REVIEW_TIMEOUT
 SAFE_RUN_PREFLIGHT_TIMEOUT
 SAFE_SCANNER_TIMEOUT_MS                 the scanner adapter's deadline, 5000 to 25000
 TERM, NO_COLOR                          how output looks
+SSH_AUTH_SOCK                           the agent socket, handed to the remote audit's ssh and scp only
 CODEX_THREAD_ID, CODEX_CI, CLAUDECODE, OPENCODE   an agent session (the operator-terminal check)
 ```
 

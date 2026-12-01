@@ -1339,6 +1339,14 @@ podman_available() { command -v podman >/dev/null 2>&1; }
 safe_gpg() { env HOME="$SAFE_ROOT_HOME" gpg "$@"; }
 # podman runs under the environment the gate builds (ticket 1682, B3): the operator's home (the record's: its images and containers.conf live there), the runtime directory built from
 # the user id (never the caller's value), and, only when the run asked for --proxy, the proxy names the caller holds. No other variable of the caller (CONTAINERS_CONF, CONTAINER_HOST...) reaches it.
+# A scanner (the probed class) runs under the operator's home, the record's, as podman does (ticket 1682, B3): the version manager behind a shim keeps its trust state there, and syft reaches the
+# container through podman's socket in the runtime directory built from the user id.
+safe_run_probed() {
+  local -a e=(env HOME="$SAFE_ROOT_HOME")
+  safe_scratch_ensure
+  [[ ! -d "/run/user/$UID" ]] || e+=("XDG_RUNTIME_DIR=/run/user/$UID")
+  "${e[@]}" "$@"
+}
 safe_podman() {
   local -a e=(env HOME="$SAFE_ROOT_HOME")
   local n v
@@ -1513,14 +1521,14 @@ run_sandbox() {
   grype_exe="$(safe_run_scanner grype || true)"
   if [[ -n "$syft_exe" ]]; then
     sbom_tmp="/tmp/safe-run-sbom-${container_id:0:12}.json"
-    if "$syft_exe" "podman:$container_id" -o cyclonedx-json > "$sbom_tmp" 2>/dev/null; then
+    if safe_run_probed "$syft_exe" "podman:$container_id" -o cyclonedx-json > "$sbom_tmp" 2>/dev/null; then
       if [[ -n "$grype_exe" ]]; then
         grype_json=$(safe_scratch_ensure; mktemp)
-        if "$grype_exe" "sbom:$sbom_tmp" -o json -q > "$grype_json" 2>/dev/null; then
+        if safe_run_probed "$grype_exe" "sbom:$sbom_tmp" -o json -q > "$grype_json" 2>/dev/null; then
           critical_count=$(jq '[.matches[]? | select((.vulnerability.severity // "") == "Critical" or (.vulnerability.severity // "") == "CRITICAL")] | length' "$grype_json" 2>/dev/null || echo 0)
           if (( critical_count > 0 )); then
             warn "post-sandbox audit found critical CVEs in container:"
-            grype_output=$("$grype_exe" "sbom:$sbom_tmp" --fail-on critical -q 2>&1 || true)
+            grype_output=$(safe_run_probed "$grype_exe" "sbom:$sbom_tmp" --fail-on critical -q 2>&1 || true)
             [[ -n "$grype_output" ]] && printf '%s\n' "$grype_output" >&2
             SANDBOX_AUDIT_EXTRA="sbom_vulns=${critical_count}:critical"
           else

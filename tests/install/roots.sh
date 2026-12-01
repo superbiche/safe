@@ -369,7 +369,7 @@ U="$W/upgrade"; UB="$U/bin"
 ARGS_U=(--home-dir "$U/home" --bin-dir "$UB" --config-dir "$U/cfg" --data-dir "$U/dat" --completions-dir "$U/comp" --cache-dir "$U/cache" --zshrc "$U/zshrc")
 run_copy install.sh "${ARGS_U[@]}" --run
 [[ "$RC" == 0 ]] || fail "the installation the upgrade cases start from: $(tail -n 3 "$W/out")"
-upgrade_digest() { digest "$UB"; digest "$U/cfg"; digest "$U/dat"; }   # (the Go toolchain keeps its own telemetry counters under the home it is given: not safe's)
+upgrade_digest() { digest "$UB"; digest "$U/cfg"; digest "$U/dat"; ( cd "$U" && find bin cfg dat -mindepth 1 -type d 2>/dev/null | LC_ALL=C sort ); }   # directories count too: a leftover build scratch (`.safe-go-tmp.*`) is one   # (the Go toolchain keeps its own telemetry counters under the home it is given: not safe's)
 ver0="$(env -i HOME="$U/home" PATH=/usr/bin:/bin "$UB/safe" --version 2>&1)"; du0="$(upgrade_digest)"
 BAD="$W/copy-bad-build"; rm -rf "$BAD"; cp -a "$COPY" "$BAD"; printf 'this is not go\n' >> "$BAD/cmd/safe-core/main.go"; printf '# a library this tree would install\n' >> "$BAD/lib/gate-lib.sh"   # a library that differs from the installed one: a replaced library would show
 RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" TMPDIR="$W/tmp" bash "$BAD/install.sh" --go-cache-dir "$W/gocache" "${ARGS_U[@]}" --run ) >"$W/out" 2>&1 || RC=$?

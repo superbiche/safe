@@ -708,3 +708,4 @@ stores), and the wrappers `install.sh` writes for the runner names start `safe-r
 <runner> ...` with the runner `npx`, `bunx` or `uvx` (ticket 1682, B3: no variable carries either).
 `podman` runs under the environment the gate builds for it: the record's home, a runtime directory
 built from the user id, and, only when the run asked for `--proxy`, the proxy names the caller holds.
+The post-run scan of the sandbox starts `syft` and `grype` (the probed class) under the same record's home and runtime directory: a version manager behind a scanner's shim keeps its trust state under the home.
