@@ -271,7 +271,7 @@ else fail "same run, scanners: [$(sort -u "$SC" | tr '\n' ';')]"; fi
 # A real ssh (a plain tool of the system directories) runs with a ProxyCommand that is a recorder: it is given ssh's own environment (the host word of the stand-in machine is the option that names it).
 if [[ ! -x /usr/bin/ssh ]]; then
   pass "remote audit ssh: skipped (no /usr/bin/ssh on this machine)"
-elif env -i PATH=/usr/bin:/bin HOME=/tmp /usr/bin/ssh -G probe.example.test 2>&1 | grep -q "Bad owner or permissions"; then
+elif [[ "$(env -i PATH=/usr/bin:/bin HOME=/tmp /usr/bin/ssh -G probe.example.test 2>&1)" == *"Bad owner or permissions"* ]]; then
   pass "remote audit ssh: skipped (ssh refuses the system configuration here: a user namespace shows root-owned files as another owner)"
 else
   SSHSEEN="$W/ssh.seen"; : > "$SSHSEEN"; mkdir -p "$RH/.ssh"; chmod 700 "$RH/.ssh"
