@@ -396,8 +396,10 @@ caller_info() {
 # ---------------------------------------------------------------------------
 ensure_dirs() {
   mkdir -p "$CONFIG_DIR" "$DATA_DIR"
-  # The trust stores (host-allow, scripts-allow) are written only by the commands that add
-  # a grant; operational config (blocked/config/sandbox-known) is seeded here.
+  # Every file of the run directory is seeded here when it is absent, the trust stores
+  # (host-allow, scripts-allow) included: there is one directory, the record's. A command
+  # that must not create state as a side effect (a report, a write behind an operator
+  # gate) skips this call or makes it after its gate; see main.
   [[ -f "$HOST_ALLOW_FILE" ]]    || seed_file "$HOST_ALLOW_FILE"    '{"packages":{}}'
   [[ -f "$SCRIPTS_ALLOW_FILE" ]] || seed_file "$SCRIPTS_ALLOW_FILE" '{"packages":{}}'
   [[ -f "$SANDBOX_KNOWN_FILE" ]] || seed_file "$SANDBOX_KNOWN_FILE" '{"packages":{}}'
@@ -926,7 +928,8 @@ resolve_package_key_in_file() {
 trust_store_file() { printf '%s/%s' "$CONFIG_DIR" "$1"; }
 
 # Echo a trust store's JSON, defaulting to an empty package set when the file is
-# absent. A store nobody has written to is not seeded, so the management readers
+# absent. A store file is absent when the command skipped the seeding (a report,
+# SAFE_RUN_NO_INIT=1) or the file was removed, so the management readers
 # (list/remove) must treat "absent" as "empty"
 # instead of aborting on jq's missing-file status under set -e / pipefail (N1
 # sibling class). A malformed present file still surfaces jq's error, unchanged.
@@ -982,10 +985,10 @@ in_blocked() {
   local -a blocked_files=("$BLOCKED_FILE")
   local f
   for f in "${blocked_files[@]}"; do
-    [[ -e "$f" ]] || continue    # absent authority member: legitimate (relocation)
+    [[ -e "$f" ]] || continue    # absent authority member: legitimate (not seeded yet)
     # #87 N2: a present-but-unreadable or malformed authority member is breakage,
     # NOT "not blocked". Silently skipping it (the old `[[ -r ]] || continue`)
-    # would hide a canonical block behind an unreadable file; letting jq fail
+    # would hide a block behind an unreadable file; letting jq fail
     # would crash mid-run under set -e. Refuse instead — framed as
     # breakage-to-fix with a recovery path, a single final stderr line, never a
     # malice verdict.
@@ -1651,8 +1654,8 @@ dispatch_run() {
   else
     # Note in audit if a host-allow entry was bypassed because runner lacks
     # ignore-scripts support. (Only relevant info; not an error.) Read the
-    # one store (the record's) and tolerate its absence: a store nobody has
-    # written to is not seeded, so this purely-informational read must never abort the run
+    # one store (the record's) and tolerate its absence (seeding skipped, or the
+    # file removed): this purely-informational read must never abort the run
     # under set -e (N1).
     local ha_file ha_entry=""
     ha_file="$(trust_store_file host-allow.json)"
@@ -3350,7 +3353,7 @@ cmd_host_allow_add() {
 cmd_host_allow_remove() {
   local pkg="${1:-}"
   [[ -z "$pkg" ]] && die "usage: safe run host-allow remove <pkg>"
-  # No host-allow file yet (nobody granted anything): nothing to remove,
+  # No host-allow file (seeding skipped, or the file removed): nothing to remove,
   # rather than aborting on jq's missing-file status (N1 sibling class).
   [[ -f "$HOST_ALLOW_FILE" ]] || { info "host-allow is empty; nothing to remove"; return 0; }
   with_host_allow_lock "$HOST_ALLOW_FILE" host_allow_remove_locked "$pkg" || return $?
@@ -3929,7 +3932,7 @@ cmd_scripts_allow_add() {
 cmd_scripts_allow_remove() {
   local pkg="${1:-}"
   [[ -z "$pkg" ]] && die "usage: safe run scripts-allow remove <pkg>"
-  # No scripts-allow file yet (nobody granted anything): nothing to remove,
+  # No scripts-allow file (seeding skipped, or the file removed): nothing to remove,
   # rather than aborting on jq's missing-file status (N1 sibling class).
   [[ -f "$SCRIPTS_ALLOW_FILE" ]] || { info "scripts-allow is empty; nothing to remove"; return 0; }
   pkg=$(resolve_package_key_in_file "$SCRIPTS_ALLOW_FILE" "$pkg")
@@ -4160,7 +4163,7 @@ cmd_audit() {
 
 cmd_status() {
   local host_count sandbox_count install_count blocked_count
-  # Absent store -> 0 (no host-allow file until a grant is written;
+  # Absent store -> 0 (seeding skipped, or the file removed;
   # a status read must never abort under set -e, N1 sibling). A present-but-
   # malformed store shows a visible marker rather than a silent 0 (N3).
   host_count=$(store_count "$HOST_ALLOW_FILE")

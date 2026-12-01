@@ -5847,7 +5847,7 @@ blocklist_authority_files() {
 }
 
 # Fail-closed validity across EVERY authority member actually searched. Absent
-# is legitimate (relocation / not-yet-seeded), but a present member that cannot
+# is legitimate (not seeded yet), but a present member that cannot
 # be read or does not validate is breakage — return 1 (names it in
 # BLOCKLIST_UNREADABLE_FILE) so the decision layer demotes to WARN rather than
 # treating a hidden or garbled block as "not blocked" (#87 N2).
@@ -5858,7 +5858,7 @@ blocklist_authority_readable() {
     # Present (`-e`), not "regular file" (`-f`): a non-regular node at the path
     # (e.g. a directory at blocked.json) must fail closed like any
     # unreadable member, matching the run lane's in_blocked. Only a genuinely
-    # ABSENT member is skipped as legitimate relocation (#87 N2 lane parity).
+    # ABSENT member is skipped as legitimate, not seeded yet (#87 N2 lane parity).
     [[ -e "$f" ]] || continue
     if ! jq -e '
       (type == "object") and ((.packages // {}) | type == "object")
