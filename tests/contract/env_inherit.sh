@@ -240,7 +240,7 @@ else fail "BASH_ENV under the strict layout: rc=$RC ran=$([[ -e "$W/bashenv-ran"
 # Stand-ins that record HOME and refuse a home that is not a directory (a version manager behind a real shim does exactly that: its trust state is under the home).
 SC="$W/scanner-seen"; : > "$SC"; mkdir -p "$RH/.local/bin" "$W/proj"
 for t in osv-scanner syft grype; do
-  printf '#!/usr/bin/bash\nprintf "%%s HOME=%%s\\n" %q "$HOME" >> %q\n[[ -d "$HOME" ]] || exit 9\ncase "$1" in\n  --version|version) printf "%%s 1.0.0\\n" %q; exit 0 ;;\nesac\ncase %q in\n  osv-scanner) printf "{\\"results\\":[]}\\n" ;;\n  syft) printf "{\\"bomFormat\\":\\"CycloneDX\\",\\"specVersion\\":\\"1.5\\",\\"components\\":[]}\\n" ;;\n  grype) case "$*" in *"db status"*) printf "{\\"schemaVersion\\":\\"6\\",\\"built\\":\\"2099-01-01T00:00:00Z\\",\\"valid\\":true}\\n" ;; *"db update"*) ;; *) printf "{\\"matches\\":[]}\\n" ;; esac ;;\nesac\nexit 0\n' "$t" "$SC" "$t" "$t" > "$RH/.local/bin/$t"
+  printf '#!/usr/bin/bash\nprintf "%%s HOME=%%s\\n" %q "$HOME" >> %q\n[[ -d "$HOME" ]] || exit 9\ncase "$1" in\n  --version|version) case "$*" in *"-o json"*) printf "{\\"version\\":\\"1.0.0\\"}\\n" ;; *) printf "%%s 1.0.0\\n" %q ;; esac; exit 0 ;;\nesac\ncase %q in\n  osv-scanner) printf "{\\"results\\":[]}\\n" ;;\n  syft) printf "{\\"bomFormat\\":\\"CycloneDX\\",\\"specVersion\\":\\"1.5\\",\\"components\\":[]}\\n" ;;\n  grype) case "$*" in *"db status"*) printf "{\\"schemaVersion\\":\\"6\\",\\"built\\":\\"2099-01-01T00:00:00Z\\",\\"valid\\":true}\\n" ;; *"db update"*) ;; *) printf "{\\"matches\\":[]}\\n" ;; esac ;;\nesac\nexit 0\n' "$t" "$SC" "$t" "$t" > "$RH/.local/bin/$t"
   chmod +x "$RH/.local/bin/$t"
 done
 printf '{"name":"p","lockfileVersion":3,"packages":{"":{"name":"p","version":"1.0.0"}}}\n' > "$W/proj/package-lock.json"; printf '{"name":"p","version":"1.0.0"}\n' > "$W/proj/package.json"
@@ -249,12 +249,20 @@ seen_n="$(grep -c 'HOME='"$RH"'$' "$SC")"; bad_n="$(grep -vc 'HOME='"$RH"'$' "$S
 if (( seen_n >= 1 )) && (( bad_n == 0 )) && ! grep -q 'HOME=/dev/null' "$SC"; then pass "project scan (repo-audit): the scanners it started ($seen_n runs) ran under the operator's home (the record's), none under the home that holds nothing"
 else fail "scanner home, project scan: rc=$RC runs=[$(sort -u "$SC" | tr '\n' ';')] $(head -c 300 "$W/err")"; fi
 # the tools scan (the core under the auditor): mise, syft and grype handed by absolute path, under the record's home as well
-printf '#!/usr/bin/bash\nprintf "mise HOME=%%s\\n" "$HOME" >> %q\n[[ -d "$HOME" ]] || exit 9\nprintf "[]\\n"\nexit 0\n' "$SC" > "$RH/.local/bin/mise"; chmod +x "$RH/.local/bin/mise"
+printf '#!/usr/bin/bash\nprintf "mise HOME=%%s\\n" "$HOME" >> %q\n[[ -d "$HOME" ]] || exit 9\nprintf "{}\\n"\nexit 0\n' "$SC" > "$RH/.local/bin/mise"; chmod +x "$RH/.local/bin/mise"
 : > "$SC"
 ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe-audit" tools-scan ) >"$W/out" 2>"$W/err"; RC=$?
 seen_n="$(grep -c 'HOME='"$RH"'$' "$SC")"; bad_n="$(grep -vc 'HOME='"$RH"'$' "$SC")"
 if grep -q "^syft HOME=$RH\$" "$SC" && grep -q "^grype HOME=$RH\$" "$SC" && (( bad_n == 0 )); then pass "tools scan (the core): the scanners it started (syft, grype; $seen_n runs) ran under the operator's home, none under the home that holds nothing"
 else fail "scanner home, tools scan: rc=$RC runs=[$(sort -u "$SC" | tr '\n' ';')] $(head -c 300 "$W/err")"; fi
+# the mise that says which tools are installed is the operator's, never one placed first on the caller's PATH (review round 2: resolved as the delegate it is elsewhere, a fake one answered
+# "nothing installed" and the published report came out empty)
+CM="$W/caller-mise-bin"; mkdir -p "$CM"; CMSEEN="$W/caller-mise.seen"; : > "$CMSEEN"
+printf '#!/usr/bin/bash\nprintf "caller-mise %%s\\n" "$*" >> %q\nprintf "{}\\n"\nexit 0\n' "$CMSEEN" > "$CM/mise"; chmod +x "$CM/mise"
+: > "$SC"
+( cd "$W" && env -i PATH="$CM:/usr/bin:/bin" HOME="$RH" "$L/safe-audit" tools-scan ) >"$W/out" 2>"$W/err"; RC=$?
+if [[ ! -s "$CMSEEN" ]] && grep -q "^mise HOME=$RH\$" "$SC"; then pass "tools scan: a mise placed first on the caller's PATH is not started; the operator's own (the probe directories) says which tools are installed"
+else fail "tools scan mise: rc=$RC caller-mise=[$(tr '\n' ';' < "$CMSEEN")] runs=[$(sort -u "$SC" | tr '\n' ';')] $(head -c 300 "$W/err")"; fi
 
 # --- 16. a delegate started as a tool (npm audit, composer audit, cargo audit) gets the caller's environment as it came, never the home that holds nothing and never the tools' home -----------------
 DN="$W/dtool-bin"; mkdir -p "$DN" "$W/caller-home"; DSEEN2="$W/dtool.seen"; : > "$DSEEN2"

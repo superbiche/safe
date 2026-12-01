@@ -586,7 +586,7 @@ today_date() { date +%F; }
 
 # The remote audit's ssh, scp and the terminal ssh run under the operator's home, the record's (ticket 1682, B3). ssh itself reads its configuration, its identities and the known hosts the remote
 # host is checked against from the account's home (the passwd entry), whatever HOME says: what HOME decides is the home of the programs ssh starts (a ProxyCommand, a `Match exec`, an askpass
-# helper), which must not be the home that holds nothing. The agent socket is the one name taken from the caller (SSH_AUTH_SOCK, on share/env.list), handed to these programs and to no other tool.
+# helper), which must not be the home that holds nothing. The agent socket is the one name taken from the caller (SSH_AUTH_SOCK, on share/env.list), handed to these programs and to no other tool of safe's own.
 safe_ssh_run() {
   local sock
   sock="$(safe_caller_val SSH_AUTH_SOCK)"
@@ -13107,6 +13107,10 @@ tools_report_command() {
   fi
 }
 
+tools_scan_mise() {
+  PATH="$(tool_probe_path):$SAFE_SYSTEM_PATH" type -P mise 2>/dev/null || printf ''
+}
+
 tools_scan_command() {
   local safe_core_bin safe_core_reported
   safe_core_bin="$CORE_EXE"
@@ -13119,10 +13123,12 @@ tools_scan_command() {
   fi
   # Same directories the scanner probe adds: syft and grype are usually mise
   # tools, and a timer or agent shell may not carry them on PATH.
-  # The core looks up nothing and takes no PATH of its own (ticket 1682, B3): the three tools it scans with are handed as absolute paths, resolved here by their class, and so is the PATH
-  # its children get. A tool not found is handed as empty, and the core reports it missing.
+  # The core looks up nothing and takes no PATH of its own (ticket 1682, B3): the three tools it scans with are handed as absolute paths, resolved here, and so is the PATH its children
+  # get. A tool not found is handed as empty, and the core reports it missing. The scanners are resolved by their class (probed). The `mise` that answers "which tools are installed" is
+  # the OPERATOR's, resolved like a scanner (the probe directories, then the system ones) and never as the delegate it is elsewhere: on the caller's PATH a `mise` placed first would
+  # answer "nothing installed" and empty the report this scan publishes.
   "$safe_core_bin" tools-scan --cache-dir "$DATA_DIR/tools-scan/sbom" \
-    --mise "$(resolve_local_tool mise)" --syft "$(resolve_local_tool syft)" --grype "$(resolve_local_tool grype)" \
+    --mise "$(tools_scan_mise)" --syft "$(resolve_local_tool syft)" --grype "$(resolve_local_tool grype)" \
     --tool-path "$(tool_probe_path):$SAFE_SYSTEM_PATH" "$@"
 }
 

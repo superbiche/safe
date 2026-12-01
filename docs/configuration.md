@@ -1042,7 +1042,7 @@ SAFE_HOST_ALLOW_REVIEW_TIMEOUT
 SAFE_RUN_PREFLIGHT_TIMEOUT
 SAFE_SCANNER_TIMEOUT_MS                 the scanner adapter's deadline, 5000 to 25000
 TERM, NO_COLOR                          how output looks
-SSH_AUTH_SOCK                           the agent socket, handed to the remote audit's ssh and scp only
+SSH_AUTH_SOCK                           the agent socket, handed to the remote audit's ssh and scp and to no other tool of safe's own
 CODEX_THREAD_ID, CODEX_CI, CLAUDECODE, OPENCODE   an agent session (the operator-terminal check)
 ```
 

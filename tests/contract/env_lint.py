@@ -100,12 +100,31 @@ def load_allow(root):
     return out
 
 
-def literal_loop_var(lines, idx, var):
-    """True when `var` is the variable of a `for var in <literal words>` loop that opens within the 12 logical lines before idx."""
-    for _, prev in reversed(lines[max(0, idx - 12):idx + 1]):
-        m = re.search(r'\bfor\s+' + re.escape(var) + r'\s+in\s+([^;]*);\s*do\b', prev)
-        if m:
-            return all(LITERAL_WORD.match(w) for w in m.group(1).split())
+def literal_loop_var(lines, idx, var, pos):
+    """True when the read at column pos of line idx is INSIDE a `for var in <literal words>` loop that opens within the 12 logical lines before it: the loop is still open there
+    (no `done` at the header's indentation since, none on the header's own line before the read) and `var` is not assigned again between the header and the read."""
+    header = re.compile(r'\bfor\s+' + re.escape(var) + r'\s+in\s+([^;]*);\s*do\b')
+    assigned = re.compile(r'(?<![A-Za-z0-9_$])' + re.escape(var) + r'\+?=(?!=)|\bread\b[^;|&]*\s' + re.escape(var) + r'\b|\bprintf\s+-v\s+' + re.escape(var) + r'\b')
+    for h in range(idx, max(0, idx - 12) - 1, -1):
+        line = lines[h][1]
+        scope = line[:pos] if h == idx else line
+        found = None
+        for found in header.finditer(scope):
+            pass                                              # the last header before the read
+        if found is None:
+            continue
+        if not all(LITERAL_WORD.match(w) for w in found.group(1).split()):
+            return False
+        indent = len(line) - len(line.lstrip())
+        between = [scope[found.end():]] + [lines[j][1] for j in range(h + 1, idx)] + ([lines[idx][1][:pos]] if h != idx else [])
+        if re.search(r'\bdone\b', between[0]):
+            return False                                      # a one-line loop that closed before the read
+        for later in between[1:]:
+            if re.match(r'\s{%d}done\b' % indent, later) and len(later) - len(later.lstrip()) == indent:
+                return False                                  # the loop closed before the read
+        if any(assigned.search(b) for b in between):
+            return False                                      # the name was given another value inside the loop
+        return True
     return False
 
 
@@ -123,12 +142,12 @@ def computed_findings(f, text, allow, findings):
             if re.fullmatch(r'"?[A-Za-z_][A-Za-z0-9_]*"?', arg):
                 continue
             v = re.fullmatch(r'"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?"', arg)
-            if v and literal_loop_var(lines, idx, v.group(1)):
+            if v and literal_loop_var(lines, idx, v.group(1), m.start()):
                 continue
             hits.append(m.group(0))
         for m in INDIRECT.finditer(line):
             name = m.group(1)
-            if name.isdigit() or literal_loop_var(lines, idx, name):
+            if name.isdigit() or literal_loop_var(lines, idx, name, m.start()):
                 continue
             hits.append(m.group(0))
         for h in hits:

@@ -46,6 +46,10 @@ rm -f "$T/cmd/x/main.go"
 mutant "computed" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nunlisted_n="$(printf "%s" SOME_NAME)"; unlisted_v="$(safe_caller_val "$unlisted_n")"/'
 mutant "computed" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nunlisted_n="$(printf "%s" SOME_NAME)"; unlisted_v="${!unlisted_n-}"/'
 mutant "computed" bin/safe-run '0,/^# --- end of the environment entry ---$/s//&\nunlisted_n="$(printf "%s" SOME_NAME)"; unlisted_v="$(safe_caller_val "${unlisted_n}x")"/'
+# the literal-loop exception ends with the loop (review round 2): a name given another value after the `done`, or inside the loop, is a computed name again
+mutant "computed" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nfor lit_n in FIRST_NAME SECOND_NAME; do :; done\nlit_n="$(printf "%s" SOME_NAME)"; unlisted_v="$(safe_caller_val "$lit_n")"/'
+mutant "computed" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nfor lit_n in FIRST_NAME SECOND_NAME; do\n  :\ndone\nunlisted_v="$(safe_caller_val "$lit_n")"/'
+mutant "computed" bin/safe-audit '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nfor lit_n in FIRST_NAME SECOND_NAME; do\n  lit_n="$(printf "%s" SOME_NAME)"\n  unlisted_v="${!lit_n-}"\ndone/'
 # a literal loop is not refused; an allow entry that nothing uses is
 cp "$ROOT/bin/safe-audit" "$T/bin/safe-audit"; sed -i -E '0,/^SAFE_AUDIT_NO_INIT=0$/s//SAFE_AUDIT_NO_INIT=0\nfor lit_n in FIRST_NAME SECOND_NAME; do unlisted_v="$(safe_caller_val "$lit_n")"; done/' "$T/bin/safe-audit"
 res="$(python3 -I "$LINT" --root "$T" 2>&1)" || true
