@@ -52,9 +52,13 @@ roots_abs() { # $1 option name, $2 value -> the value without trailing slashes, 
 roots_same() { [[ "$(realpath -m -- "$1")" == "$(realpath -m -- "$2")" ]]; }
 # Parse a record into REC_<key>; returns 1 for anything that is not a whole, absolute, schema-1 record (the installer is the way out of a broken one).
 roots_parse_record() {
-  local file="$1" line key val first=1 k seen=" "
+  local file="$1" line key val first=1 k seen=" " content="" LC_ALL=C _nul=""
   for k in "${ROOT_KEYS[@]}"; do printf -v "REC_$k" '%s' ""; done
   [[ -f "$file" && ! -L "$file" && -r "$file" ]] || return 1
+  # what the readers read and nothing else: the bound of 4096 bytes and no NUL byte (a record the programs refuse cannot be "readable" here)
+  IFS= read -r -d '' -N 4097 content < "$file" || true
+  (( ${#content} <= 4096 )) || return 1
+  if IFS= read -r -d '' _nul < "$file"; then return 1; fi
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ "$line" != *$'\r'* ]] || return 1
     [[ -z "$line" || "$line" == '#'* ]] && continue
@@ -62,6 +66,7 @@ roots_parse_record() {
     key="${line%%=*}"; val="${line#*=}"
     if (( first )); then first=0; [[ "$key" == schema && "$val" == 1 ]] || return 1; continue; fi
     [[ " ${ROOT_KEYS[*]} " == *" $key "* && "$val" == /* && "$seen" != *" $key "* ]] || return 1
+    while [[ "$val" == */ && "$val" != / ]]; do val="${val%/}"; done   # a root read from a record is spelled as an argument is (roots_abs): a trailing slash would make rm -rf follow a link
     seen+="$key "; printf -v "REC_$key" '%s' "$val"
   done < "$file"
   for k in "${ROOT_KEYS[@]}"; do [[ "$seen" == *" $k "* ]] || return 1; done
@@ -86,8 +91,7 @@ roots_describe() { local k out="" v; for k in "${ROOT_KEYS[@]}"; do v="ROOT_$k";
 # root (the bin directory, the completions directory, the directory of the .zshrc, or one another) is refused: someone reads `--config-dir` as "the .config directory".
 roots_inside() { local a b; a="$(realpath -m -- "$1")"; b="$(realpath -m -- "$2")"; [[ "$a" == "$b"/* ]]; }
 roots_check_own() {
-  local key v other o ov
-  local -a others=(bin completions)
+  local key v other ov
   for key in config data cache; do
     v="ROOT_$key"; v="${!v}"
     if [[ "$(realpath -m -- "$v")" == / ]] || roots_same "$v" "$ROOT_home" || roots_inside "$ROOT_home" "$v"; then

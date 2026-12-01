@@ -396,4 +396,27 @@ RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" GOC
 if [[ "$RC" != 0 && "$(last_line)" == *"more than 4096 bytes"* && -z "$(ls -A "$LONG/bin")" ]]; then pass "a layout whose record the readers would refuse (more than 4096 bytes) is refused before anything is replaced: no record, no staged file left"
 else fail "a record over the readers' bound: rc=$RC left=[$(ls -A "$LONG/bin")] $(tail -n 2 "$W/out")"; fi
 
+# --- an existing record the readers refuse for its size or a NUL byte is a record that cannot be read, for the installer and the uninstaller too (one meaning of "readable") ---------------------
+for kind in big nul; do
+  OB="$W/oversized-$kind"; OBB="$OB/bin"; OH="$OB/home"; rm -rf "$OB"; mkdir -p "$OBB" "$OH/.config/safe" "$OB/relocated"
+  printf 'default config\n' > "$OH/.config/safe/keep.txt"; printf 'actual config\n' > "$OB/relocated/keep.txt"; printf '#!/usr/bin/bash -p\n' > "$OBB/safe"
+  { printf 'schema=1\nhome=%s\nconfig=%s\ndata=%s\nbin=%s\ncompletions=%s\ncache=%s\nzshrc=%s\n' "$OH" "$OB/relocated" "$OH/.local/share/safe" "$OBB" "$OH/comp" "$OH/.cache/safe" "$OH/.zshrc"
+    if [[ "$kind" == big ]]; then printf '# '; head -c 5000 /dev/zero | tr '\0' 'x'; printf '\n'; else printf '\0'; fi; } > "$OBB/safe-roots"
+  do0="$(digest "$OB")"
+  RC=0; ( cd "$W" && env -i HOME="$PWH" PATH="/usr/bin:/bin" bash "$COPY/uninstall.sh" --home-dir "$OH" --bin-dir "$OBB" --purge ) >"$W/out" 2>&1 || RC=$?
+  if [[ "$RC" == 100 && "$(digest "$OB")" == "$do0" && "$(last_line)" == *"cannot be read, so the roots of this installation are unknown"* ]]; then pass "uninstall over a record the readers refuse ($kind): the broken-record case, 100, nothing removed"
+  else fail "uninstall over an oversized/NUL record ($kind): rc=$RC $(cat "$W/out")"; fi
+  run_copy install.sh --home-dir "$OH" --bin-dir "$OBB" --run
+  if [[ "$RC" == 102 && "$(digest "$OB")" == "$do0" && "$(last_line)" == *"the roots of that installation are unknown"* ]]; then pass "install over a record the readers refuse ($kind): the roots of that installation are unknown, 102 without a terminal, nothing written"
+  else fail "install over an oversized/NUL record ($kind): rc=$RC $(cat "$W/out")"; fi
+done
+
+# --- a root read from a record is removed under one spelling (a trailing slash is stripped, as for an argument) -------------------------------------------------------------------------------------
+SL="$W/slash"; SLB="$SL/bin"; SLH="$SL/home"; rm -rf "$SL"; mkdir -p "$SLB" "$SLH/.config" "$SL/elsewhere" "$SLH/.local/share/safe" "$SLH/.cache/safe"
+printf 'kept elsewhere\n' > "$SL/elsewhere/keep.txt"; ln -s "$SL/elsewhere" "$SLH/.config/safe"; printf '#!/usr/bin/bash -p\n' > "$SLB/safe"
+printf 'schema=1\nhome=%s\nconfig=%s/\ndata=%s\nbin=%s\ncompletions=%s\ncache=%s\nzshrc=%s\n' "$SLH" "$SLH/.config/safe" "$SLH/.local/share/safe" "$SLB" "$SLH/.local/share/zsh/site-functions" "$SLH/.cache/safe" "$SLH/.zshrc" > "$SLB/safe-roots"
+RC=0; ( cd "$W" && env -i HOME="$PWH" PATH="/usr/bin:/bin" bash "$COPY/uninstall.sh" --home-dir "$SLH" --bin-dir "$SLB" --all ) >"$W/out" 2>&1 || RC=$?
+if [[ "$RC" == 0 && ! -e "$SLH/.config/safe" && ! -L "$SLH/.config/safe" && -f "$SL/elsewhere/keep.txt" ]]; then pass "a record's config with a trailing slash, the default path being a link to a directory elsewhere: --all removes the link and leaves the directory it pointed to"
+else fail "trailing slash in a record, link as the root: rc=$RC link=$([[ -L "$SLH/.config/safe" ]] && echo present || echo gone) elsewhere=$(ls "$SL/elsewhere" 2>&1) $(tail -n 3 "$W/out")"; fi
+
 finish
