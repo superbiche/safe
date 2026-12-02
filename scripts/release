@@ -44,7 +44,8 @@ check_version_sync() {
   # every audit on a mismatch), so the release check must cover it as well.
   local v_ere
   v_ere="${v//./\\.}"
-  grep -qE "^SAFE_VERSION=\"\\\$\{SAFE_VERSION:-${v_ere}\}\"$" "$ROOT/bin/safe-audit" || {
+  # The constant is a plain one: no inherited variable names the version (ticket 1682, B3).
+  grep -qE "^SAFE_VERSION=\"${v_ere}\"$" "$ROOT/bin/safe-audit" || {
     printf 'VERSION does not match bin/safe-audit SAFE_VERSION\n' >&2
     exit 1
   }

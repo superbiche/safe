@@ -234,6 +234,18 @@ case_version_constant_matches_version_file() {
   fi
 }
 
+case_release_check_reads_the_versions_as_written() {
+  # scripts/release check is the first step of a release and no suite ran it: when the auditor's constant stopped reading an inherited variable (ticket 1682, B3) the check kept
+  # looking for the old form and refused every release. It must accept the tree as it is: the three version sources in the form the programs write them.
+  local out rc=0
+  out="$("$ROOT/scripts/release" check 2>&1)" || rc=$?
+  if [[ "$rc" == 0 && "$out" == "safe $(tr -d '[:space:]' < "$ROOT/VERSION")" ]]; then
+    pass "$FUNCNAME"
+  else
+    fail "$FUNCNAME (rc=$rc: $out)"
+  fi
+}
+
 case_audit_version_constant_matches_version_file() {
   # bin/safe-audit carries its own expected version because it is installed as
   # a standalone executable and pins safe-core unconditionally. A third version
@@ -738,6 +750,7 @@ case_exit_codes_match_the_dispatcher
 case_contract_never_suggests_latest
 case_version_constant_matches_version_file
 case_audit_version_constant_matches_version_file
+case_release_check_reads_the_versions_as_written
 case_gated_tools_match_the_installed_wrapper_set
 case_gated_tool_lists_stay_in_sync
 case_npm_classifier_snapshot_routes_every_alias
