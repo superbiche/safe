@@ -489,14 +489,14 @@ case_invalid_verdict_falls_through() {
   pass "$FUNCNAME"
 }
 
-case_invalid_ttl_disables_cache() {
-  prepare_case "bad-ttl"
+case_ttl_variable_changes_nothing() {
+  # the cache lifetime is a constant of the auditor (ticket 1682, B3): a variable naming it (an unusable one included) is purged at the entry and changes nothing
+  prepare_case "ttl-variable"
   SAFE_AUDIT_SCAN_CACHE_TTL_SECONDS="abc" run_scan
-  [[ "$STATUS" -eq 0 ]] || { printf 'bad TTL broke the scan (exit %s)\n' "$STATUS" >&2; fail "$FUNCNAME"; return; }
-  [[ "$(cache_entries)" -eq 0 ]] || { printf 'stored an entry under an unusable TTL\n' >&2; fail "$FUNCNAME"; return; }
+  [[ "$STATUS" -eq 0 ]] || { printf 'the TTL variable broke the scan (exit %s)\n' "$STATUS" >&2; fail "$FUNCNAME"; return; }
+  [[ "$(cache_entries)" -eq 1 ]] || { printf 'the scan stored no entry: the variable was read\n' >&2; fail "$FUNCNAME"; return; }
   SAFE_AUDIT_SCAN_CACHE_TTL_SECONDS="abc" run_scan
-  assert_no_hit "$FUNCNAME" || return
-  assert_scanners_ran "$FUNCNAME" || return
+  assert_hit "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
 
@@ -573,9 +573,9 @@ case_result_out_hands_back_a_private_copy() {
 # the key, not something a local scan can express (its root IS its target).
 derive_key() {
   local target="$1" root="$2"
-  SA="$SAFE_AUDIT" TARGET="$target" ROOT="$root" SAFE_AUDIT_NO_INIT=1 bash -c '
+  SA="$SAFE_AUDIT" TARGET="$target" ROOT="$root" bash -c '
     set -euo pipefail
-    source "$SA" help >/dev/null 2>&1
+    source "$SA" --no-init help >/dev/null 2>&1
     scan_cache_key local "$TARGET" deps "$ROOT" "$ROOT/package.json" "$ROOT/package-lock.json"
   ' 2>/dev/null
 }
@@ -830,7 +830,7 @@ main() {
     case_previous_schema_entry_misses \
     case_malformed_timestamp_falls_through \
     case_invalid_verdict_falls_through \
-    case_invalid_ttl_disables_cache \
+    case_ttl_variable_changes_nothing \
     case_evidence_changed_during_scan_is_not_cached \
     case_source_reading_scanner_is_not_cached \
     case_result_out_hands_back_a_private_copy \

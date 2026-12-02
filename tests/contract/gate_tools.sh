@@ -422,16 +422,18 @@ done
 floor_case() { # <value> <expect line: yes|no>
   local out; out="$(env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C SAFE_AUDIT_SOCKET_TIMEOUT="$1" "$BIN/safe" --version 2>&1 >/dev/null || true)"
   if [[ "$2" == yes && "$out" == "safe: SAFE_AUDIT_SOCKET_TIMEOUT=$1 is outside 5..99999 seconds; the default applies" ]]; then pass "deadline $1: the default applies and one line says so"
+  elif [[ "$2" == below && "$out" == "safe: SAFE_AUDIT_SOCKET_TIMEOUT=$1 is below the 15 seconds safe uses when it is not set; a caller can lengthen a deadline, never shorten it: the default applies" ]]; then pass "deadline $1: under the default (15), the default applies and one line says so"
   elif [[ "$2" == no && -z "$out" ]]; then pass "deadline $1: accepted, silent"
   else fail "deadline $1: expected $2, stderr: $out"; fi
 }
-floor_case 4 yes; floor_case 0 yes; floor_case 5 no; floor_case 99999 no; floor_case 100000 yes; floor_case abc yes; floor_case -3 yes; floor_case 2.5 yes
+floor_case 4 yes; floor_case 0 yes; floor_case 5 below; floor_case 14 below; floor_case 15 no; floor_case 99999 no; floor_case 100000 yes; floor_case abc yes; floor_case -3 yes; floor_case 2.5 yes
 floor_case "" no
 # each program holds the floor ITSELF: `safe --version` runs all three, so the line above would pass with one of them lowered. `safe --help` starts no other program;
 # safe-audit and safe-run are started directly, each with a variable of its own.
 program_floor_case() { # <program> <argument> <variable> <value> <expect yes|no>
   local out; out="$(env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$3=$4" "$BIN/$1" "$2" 2>&1 >/dev/null || true)"
   if [[ "$5" == yes && "$out" == "safe: $3=$4 is outside 5..99999 seconds; the default applies" ]]; then pass "$1 $2: $3=$4 gives the default and one line"
+  elif [[ "$5" == below && "$out" == "safe: $3=$4 is below the "*" seconds safe uses when it is not set; a caller can lengthen a deadline, never shorten it: the default applies" ]]; then pass "$1 $2: $3=$4 is under the default: the default applies, one line"
   elif [[ "$5" == no && -z "$out" ]]; then pass "$1 $2: $3=$4 accepted, silent"
   else fail "$1 $2: $3=$4 expected $5, stderr: $out"; fi
 }
@@ -440,9 +442,12 @@ for v in 4 0; do
   program_floor_case safe-audit --version SAFE_AUDIT_SOCKET_TIMEOUT "$v" yes
   program_floor_case safe-run --version SAFE_RUN_PREFLIGHT_TIMEOUT "$v" yes
 done
-program_floor_case safe --help SAFE_AUDIT_SOCKET_TIMEOUT 5 no
-program_floor_case safe-audit --version SAFE_AUDIT_SOCKET_TIMEOUT 5 no
-program_floor_case safe-run --version SAFE_RUN_PREFLIGHT_TIMEOUT 5 no
+program_floor_case safe --help SAFE_AUDIT_SOCKET_TIMEOUT 5 below
+program_floor_case safe-audit --version SAFE_AUDIT_SOCKET_TIMEOUT 5 below
+program_floor_case safe-run --version SAFE_RUN_PREFLIGHT_TIMEOUT 5 below
+program_floor_case safe --help SAFE_AUDIT_SOCKET_TIMEOUT 15 no
+program_floor_case safe-audit --version SAFE_AUDIT_SOCKET_TIMEOUT 15 no
+program_floor_case safe-run --version SAFE_RUN_PREFLIGHT_TIMEOUT 90 no
 # a layout can lower the floor, and only a layout
 . "$ROOT/tests/lib/safe-core.sh"
 LOW="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-low" --floor 1)"

@@ -60,7 +60,8 @@ LOG
 
 cat > "$tmp/bin/safe-audit-stub" <<'SH'
 #!/usr/bin/env bash
-printf 'noinit=%s %s\n' "${SAFE_AUDIT_NO_INIT:-}" "$*" >> "${STUB_CALL_LOG:-/dev/null}"
+noinit=""; [[ "${1:-}" == --no-init ]] && { noinit=1; shift; }   # the probe's first-run switch is the leading ARGUMENT --no-init (ticket 1682, B3)
+printf 'noinit=%s %s\n' "$noinit" "$*" >> "${STUB_CALL_LOG:-/dev/null}"
 spec="$2"
 case "$spec" in
   clean-pkg@*)   printf '{"verdict":"GO","warn_causes":[]}\n'; exit 0 ;;
@@ -75,7 +76,7 @@ esac
 SH
 chmod +x "$tmp/bin/safe-audit-stub"
 # safe-run finds its auditor beside itself and nowhere else (ticket 1682): a copy of safe-run laid out with the stub beside it
-LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout" --floor 1 --roots-under "$tmp/roots" --root "config=$tmp/config" --root "data=$tmp/data")"
+LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout" --floor 1 --seam SAFE_RUN_NO_INIT --roots-under "$tmp/roots" --root "config=$tmp/config" --root "data=$tmp/data")"
 install -m 0755 "$tmp/bin/safe-audit-stub" "$LAYOUT/safe-audit"
 SAFE_RUN="$LAYOUT/safe-run"
 
@@ -353,12 +354,12 @@ report=$(run_review --json)
 pass "GO payload carrying warn causes is unknown"
 
 # --- probes must not seed audit state (F1b) -------------------------------
-grep -q '^noinit=1 ' "$tmp/stub-calls.log" || fail "probes must run with SAFE_AUDIT_NO_INIT=1"
-pass "probes pass SAFE_AUDIT_NO_INIT=1"
+grep -q '^noinit=1 ' "$tmp/stub-calls.log" || fail "probes must run with --no-init"
+pass "probes pass --no-init"
 
 # --- review must not seed run state (F1a) ---------------------------------
 fresh="$tmp/fresh"
-FRESH_LAYOUT="$(safe_test_layout "$ROOT" "$fresh/layout" --roots-under "$fresh/roots")"
+FRESH_LAYOUT="$(safe_test_layout "$ROOT" "$fresh/layout" --seam SAFE_RUN_NO_INIT --roots-under "$fresh/roots")"
 "$FRESH_LAYOUT/safe-run" host-allow review --no-audit >/dev/null 2>&1 || true
 [[ ! -e "$fresh/roots/config/run/host-allow.json" ]] || fail "review seeded host-allow.json on a fresh machine"
 [[ ! -e "$fresh/roots/data/run/audit.log" ]] || fail "review seeded audit.log on a fresh machine"

@@ -32,8 +32,8 @@ safe_test_installer_copy "$ROOT" "$COPY" "$PWH" || { fail "the installer copy co
 run_copy() { # <script> args... -> out in $W/out, rc in $RC
   local script="$1"; shift
   RC=0
-  ( cd "$W" && env -i HOME="${CASE_HOME:-$PWH}" PATH="${GO_DIR:+$GO_DIR:}/usr/bin:/bin" GOCACHE="$W/gocache" TMPDIR="$W/tmp" ${CASE_ENV:-} \
-      bash "$COPY/$script" "$@" ) >"$W/out" 2>&1 || RC=$?
+  ( cd "$W" && env -i HOME="${CASE_HOME:-$PWH}" PATH="${GO_DIR:+$GO_DIR:}/usr/bin:/bin" TMPDIR="$W/tmp" ${CASE_ENV:-} \
+      bash "$COPY/$script" $([[ "$script" == install.sh ]] && printf -- '--go-cache-dir\n%s' "$W/gocache") "$@" ) >"$W/out" 2>&1 || RC=$?
 }
 last_line() { tail -n 1 "$W/out" | sed 's/\x1b\[[0-9;]*m//g'; }
 digest() { ( cd "$1" 2>/dev/null && find . -type f -o -type l | LC_ALL=C sort | xargs -r -d '\n' sha256sum 2>/dev/null | sha256sum ); }
@@ -102,10 +102,11 @@ pty_run() { # <typed answer> <marker-or-empty> <script args...>: runs the copy u
   export ANSWER="$1" MARKER="$2" COPY="${PTY_COPY:-$COPY}" W GO_DIR HOMEV="${CASE_HOME:-$PWH}" SCRIPT="${PTY_SCRIPT:-install.sh}"; shift 2
   ARGV="$*" python3 -I - <<'PY'
 import os, pty, select, signal, sys, time
-env = {'HOME': os.environ['HOMEV'], 'PATH': (os.environ['GO_DIR'] + ':' if os.environ['GO_DIR'] else '') + '/usr/bin:/bin', 'GOCACHE': os.environ['W'] + '/gocache', 'TMPDIR': os.environ['W'] + '/tmp'}
+env = {'HOME': os.environ['HOMEV'], 'PATH': (os.environ['GO_DIR'] + ':' if os.environ['GO_DIR'] else '') + '/usr/bin:/bin', 'TMPDIR': os.environ['W'] + '/tmp'}
 if os.environ['MARKER']:
     env[os.environ['MARKER']] = 'fixture-agent'
 args = os.environ['ARGV'].split('\x1f') if '\x1f' in os.environ['ARGV'] else os.environ['ARGV'].split()
+if os.environ['SCRIPT'] == 'install.sh': args = ['--go-cache-dir', os.environ['W'] + '/gocache'] + args
 pid, fd = pty.fork()
 if pid == 0:
     os.chdir(os.environ['W'])
@@ -178,14 +179,32 @@ put('rm -f -- "$SAFE_CORE_BUILD"; SAFE_CORE_BUILD=""\n', 'printf "prepared\\n" >
 put('  for pair in "${STAGED[@]}"; do mv -f --', '  for pair in "${STAGED[@]}"; do printf "mv:%s\\n" "${pair#*$\'\\t\'}" >> \'' + log + '\'; mv -f --')
 open(p, 'w').write(s)
 PY
-RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" GOCACHE="$W/gocache" TMPDIR="$W/tmp" bash "$HOOK/install.sh" "${ARGS_L[@]}" --all ) >"$W/out" 2>&1 || RC=$?
+RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" TMPDIR="$W/tmp" bash "$HOOK/install.sh" --go-cache-dir "$W/gocache" "${ARGS_L[@]}" --all ) >"$W/out" 2>&1 || RC=$?
 first_mv="$(grep -n '^mv:' "$W/hook.log" | head -1 | cut -d: -f1)"
-want_order="mv:$LB/safe-roots mv:$LB/safe-gate-lib.sh"
-got_order="$(grep '^mv:' "$W/hook.log" | head -2 | tr '\n' ' ' | sed 's/ $//')"
+want_order="mv:$LB/safe-roots mv:$LB/safe-components mv:$LB/safe-gate-lib.sh"
+got_order="$(grep '^mv:' "$W/hook.log" | head -3 | tr '\n' ' ' | sed 's/ $//')"
 last_mv="$(grep '^mv:' "$W/hook.log" | tail -1)"
 if [[ "$RC" == 0 && "$(sed -n 1,2p "$W/hook.log" | tr '\n' ' ')" == "prepare-start prepared " && "$got_order" == "$want_order" && "$last_mv" == "mv:$LB/safe" && "$(grep -c '^mv:' "$W/hook.log")" == "$(sed -n '$=' "$W/hook.log" | awk -v f="$first_mv" '{print $1 - f + 1}')" ]]; then
-  pass "everything is prepared (the core built, every file staged) before the first replacement; the record, then the library are replaced first, the dispatcher last, and the replacements are one run of renames"
+  pass "everything is prepared (the core built, every file staged) before the first replacement; the roots record, the components record, then the library are replaced first, the dispatcher last, and the replacements are one run of renames"
 else fail "install order: rc=$RC log=$(tr '\n' ' ' < "$W/hook.log") $(tail -n 3 "$W/out")"; fi
+# the components record (ticket 1949, 1682 B3): written in the same unit, listing what the run installed; a later partial run keeps what an earlier one recorded
+if [[ "$(cat "$LB/safe-components" 2>/dev/null)" == $'schema=1\ncomponents=audit,run,wrappers' ]]; then pass "the install writes the components record beside the roots record: schema 1 and audit, run, wrappers"
+else fail "components record after --all: $(cat "$LB/safe-components" 2>&1)"; fi
+RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" TMPDIR="$W/tmp" bash "$COPY/install.sh" --go-cache-dir "$W/gocache" "${ARGS_L[@]}" --wrappers ) >"$W/out" 2>&1 || RC=$?
+if [[ "$RC" == 0 && "$(cat "$LB/safe-components")" == $'schema=1\ncomponents=audit,run,wrappers' ]]; then pass "a later --wrappers run does not unrecord the auditor and the runner"
+else fail "components record after --wrappers: rc=$RC $(cat "$LB/safe-components" 2>&1)"; fi
+# a build that fails leaves nothing beside the programs (the staged core and the build scratch are removed)
+mkdir -p "$W/failgo"; printf '#!/usr/bin/bash\nexit 1\n' > "$W/failgo/go"; chmod +x "$W/failgo/go"
+FL="$W/layout-fail"; mkdir -p "$FL"
+ARGS_F=(--home-dir "$FL/home" --bin-dir "$FL/bin" --config-dir "$FL/cfg" --data-dir "$FL/dat" --completions-dir "$FL/comp" --cache-dir "$FL/cache" --zshrc "$FL/zshrc")
+RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$W/failgo:/usr/bin:/bin" TMPDIR="$W/tmp" bash "$COPY/install.sh" --go-cache-dir "$W/gocache3" "${ARGS_F[@]}" --all ) >"$W/out" 2>&1 || RC=$?
+if [[ "$RC" != 0 && -z "$(ls -A "$FL/bin" 2>/dev/null)" ]]; then pass "a failed build leaves nothing beside the programs (no staged core, no build scratch, no staged file)"
+else fail "failed build: rc=$RC leftovers: $(ls -A "$FL/bin" 2>&1 | tr '\n' ' ')"; fi
+# the build caches are the installer's, never the caller's: GOCACHE in the environment names nothing, and the installer's scratch is not the caller's TMPDIR
+mkdir -p "$W/env-gocache" "$W/env-tmp"
+RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" TMPDIR="$W/env-tmp" GOCACHE="$W/env-gocache" GOMODCACHE="$W/env-gocache" GOPATH="$W/env-gocache" bash "$COPY/install.sh" --go-cache-dir "$W/gocache2" "${ARGS_L[@]}" --all ) >"$W/out" 2>&1 || RC=$?
+if [[ "$RC" == 0 && -z "$(ls -A "$W/env-gocache")$(ls -A "$W/env-tmp")" && -n "$(ls -A "$W/gocache2")" ]]; then pass "GOCACHE, GOMODCACHE, GOPATH and TMPDIR of the caller are not used by the build: the caller's directories stay empty, --go-cache-dir's is the one that fills"
+else fail "go build environment: rc=$RC env dirs: $(ls -A "$W/env-gocache"; ls -A "$W/env-tmp")"; fi
 want="schema=1
 home=$L/home
 config=$L/cfg
@@ -201,13 +220,13 @@ if grep -qx "  local bin_dir='$LB'" "$L/cfg/install-wrappers.zsh" && grep -qF "l
    && ! grep -q 'SAFE_BIN_DIR\|SAFE_CONFIG_DIR\|\$HOME' "$L/cfg/install-wrappers.zsh" "$L/comp/_safe"; then
   pass "the zsh stub and the completion carry the absolute roots the installer wrote, and read no selector or HOME"
 else fail "generated files: $(grep -n 'bin_dir=\|machines_file=' "$L/cfg/install-wrappers.zsh" "$L/comp/_safe")"; fi
-RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" GOCACHE="$W/gocache" TMPDIR="$W/tmp" bash "$COPY/install.sh" "${ARGS_L[@]}" --wrappers ) >"$W/out" 2>&1 || RC=$?
+RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" TMPDIR="$W/tmp" bash "$COPY/install.sh" --go-cache-dir "$W/gocache" "${ARGS_L[@]}" --wrappers ) >"$W/out" 2>&1 || RC=$?
 if [[ "$RC" == 0 ]] && grep -qx "source '$L/cfg/install-wrappers.zsh'" "$L/zshrc" && grep -qx "fpath=('$L/comp' \$fpath)" "$L/zshrc"; then
   pass "the two lines of the operator's .zshrc carry absolute paths for roots that are not the defaults"
 else fail "zshrc lines (rc=$RC): $(cat "$L/zshrc" 2>&1)"; fi
 # the default roots keep today's spelling (a file that may be shared between machines)
 D="$W/dflt"; mkdir -p "$D"
-RC=0; ( cd "$W" && env -i HOME="$D" PATH="$GO_DIR:/usr/bin:/bin" GOCACHE="$W/gocache" TMPDIR="$W/tmp" bash "$COPY/install.sh" --home-dir "$D" --wrappers ) >"$W/out" 2>&1 || RC=$?
+RC=0; ( cd "$W" && env -i HOME="$D" PATH="$GO_DIR:/usr/bin:/bin" TMPDIR="$W/tmp" bash "$COPY/install.sh" --go-cache-dir "$W/gocache" --home-dir "$D" --wrappers ) >"$W/out" 2>&1 || RC=$?
 if [[ "$RC" == 0 ]] && grep -qxF 'source "$HOME/.config/safe/install-wrappers.zsh"' "$D/.zshrc" && grep -qxF 'fpath=("$HOME/.local/share/zsh/site-functions" $fpath)' "$D/.zshrc"; then
   pass "the default roots keep today's two lines in .zshrc, byte for byte"
 else fail "default zshrc lines (rc=$RC): $(cat "$D/.zshrc" 2>&1)"; fi
@@ -218,7 +237,7 @@ SC="$W/copy-systemctl"; cp -a "$COPY" "$SC"
 sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=$STUB:/usr/bin:/bin#" "$SC/install.sh"; grep -q "^SAFE_SYSTEM_PATH=$STUB:" "$SC/install.sh" || fail "the stub directory did not take"
 run_units() { # <home-dir> [more args]: install --review-timer with the stub systemctl
   : > "$W/systemctl.log"; RC=0
-  ( cd "$W" && env -i HOME="$PWH" PATH="$GO_DIR:/usr/bin:/bin" GOCACHE="$W/gocache" TMPDIR="$W/tmp" bash "$SC/install.sh" --no-wrappers --review-timer "$@" ) >"$W/out" 2>&1 || RC=$?
+  ( cd "$W" && env -i HOME="$PWH" PATH="$GO_DIR:/usr/bin:/bin" TMPDIR="$W/tmp" bash "$SC/install.sh" --go-cache-dir "$W/gocache" --no-wrappers --review-timer "$@" ) >"$W/out" 2>&1 || RC=$?
 }
 U="$PWH/.config/systemd/user"
 run_units
@@ -235,7 +254,7 @@ else fail "relocated units (rc=$RC): $(cat "$U2/safe-host-allow-review.service" 
 # a path with $, a space, a quote and & in it: the lines are single-quoted (nothing is expanded at a shell start), the unit has the path as written, the uninstaller strips the same text
 SP="$W/sp \$HOME 'q' a&b"; SB="$SP/bin"; mkdir -p "$SP"
 ARGS_S=(--home-dir "$SP/home" --bin-dir "$SB" --config-dir "$SP/cfg" --data-dir "$SP/dat" --completions-dir "$SP/comp" --cache-dir "$SP/cache" --zshrc "$SP/zshrc")
-RC=0; : > "$W/systemctl.log"; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" GOCACHE="$W/gocache" TMPDIR="$W/tmp" bash "$SC/install.sh" "${ARGS_S[@]}" --wrappers --review-timer ) >"$W/out" 2>&1 || RC=$?
+RC=0; : > "$W/systemctl.log"; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" TMPDIR="$W/tmp" bash "$SC/install.sh" --go-cache-dir "$W/gocache" "${ARGS_S[@]}" --wrappers --review-timer ) >"$W/out" 2>&1 || RC=$?
 src_line="$(grep '^source ' "$SP/zshrc" 2>/dev/null)"; fp_line="$(grep '^fpath=' "$SP/zshrc" 2>/dev/null)"
 got_src="$(bash -c "set -f; f() { printf '%s' \"\$1\"; }; eval \"f \${1#source }\"" _ "$src_line" 2>&1)"
 got_fp="$(bash -c 'set -f; f() { printf "%s" "$1"; }; l="$1"; l="${l#fpath=(}"; l="${l% \$fpath)}"; eval "f $l"' _ "$fp_line" 2>&1)"
@@ -350,10 +369,10 @@ U="$W/upgrade"; UB="$U/bin"
 ARGS_U=(--home-dir "$U/home" --bin-dir "$UB" --config-dir "$U/cfg" --data-dir "$U/dat" --completions-dir "$U/comp" --cache-dir "$U/cache" --zshrc "$U/zshrc")
 run_copy install.sh "${ARGS_U[@]}" --run
 [[ "$RC" == 0 ]] || fail "the installation the upgrade cases start from: $(tail -n 3 "$W/out")"
-upgrade_digest() { digest "$UB"; digest "$U/cfg"; digest "$U/dat"; }   # (the Go toolchain keeps its own telemetry counters under the home it is given: not safe's)
+upgrade_digest() { digest "$UB"; digest "$U/cfg"; digest "$U/dat"; ( cd "$U" && find bin cfg dat -mindepth 1 -type d 2>/dev/null | LC_ALL=C sort ); }   # directories count too: a leftover build scratch (`.safe-go-tmp.*`) is one   # (the Go toolchain keeps its own telemetry counters under the home it is given: not safe's)
 ver0="$(env -i HOME="$U/home" PATH=/usr/bin:/bin "$UB/safe" --version 2>&1)"; du0="$(upgrade_digest)"
 BAD="$W/copy-bad-build"; rm -rf "$BAD"; cp -a "$COPY" "$BAD"; printf 'this is not go\n' >> "$BAD/cmd/safe-core/main.go"; printf '# a library this tree would install\n' >> "$BAD/lib/gate-lib.sh"   # a library that differs from the installed one: a replaced library would show
-RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" GOCACHE="$W/gocache" TMPDIR="$W/tmp" bash "$BAD/install.sh" "${ARGS_U[@]}" --run ) >"$W/out" 2>&1 || RC=$?
+RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" TMPDIR="$W/tmp" bash "$BAD/install.sh" --go-cache-dir "$W/gocache" "${ARGS_U[@]}" --run ) >"$W/out" 2>&1 || RC=$?
 if [[ "$RC" != 0 && "$(upgrade_digest)" == "$du0" && "$(env -i HOME="$U/home" PATH=/usr/bin:/bin "$UB/safe" --version 2>&1)" == "$ver0" ]] && grep -qi 'safe-core build failed' "$W/out"; then
   pass "a failed build leaves the installation that was there whole: not one file replaced or left beside it, and the dispatcher still answers"
 else fail "failed build: rc=$RC changed=$([[ "$(upgrade_digest)" == "$du0" ]] && echo no || echo YES) $(tail -n 3 "$W/out")"; fi
@@ -392,7 +411,7 @@ else printf 'SKIP: the pinned releases are not in this clone\n'; fi
 # --- the installer writes only a record its readers accept ---------------------------------------------------------------------------------------------
 LONG="$W/longroots"; mkdir -p "$LONG/bin"; seg="$(head -c 230 /dev/zero | tr '\0' 'a')"
 ARGS_LONG=(--home-dir "$LONG/home" --bin-dir "$LONG/bin" --config-dir "$LONG/c/$seg/$seg/$seg/$seg" --data-dir "$LONG/d/$seg/$seg/$seg/$seg" --completions-dir "$LONG/m/$seg/$seg/$seg/$seg" --cache-dir "$LONG/k/$seg/$seg/$seg/$seg" --zshrc "$LONG/z/$seg/$seg/$seg/$seg")
-RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" GOCACHE="$W/gocache" TMPDIR="$W/tmp" bash "$COPY/install.sh" "${ARGS_LONG[@]}" --run ) >"$W/out" 2>&1 || RC=$?
+RC=0; ( cd "$W" && env -i HOME="$W/caller-home" PATH="$GO_DIR:/usr/bin:/bin" TMPDIR="$W/tmp" bash "$COPY/install.sh" --go-cache-dir "$W/gocache" "${ARGS_LONG[@]}" --run ) >"$W/out" 2>&1 || RC=$?
 if [[ "$RC" != 0 && "$(last_line)" == *"more than 4096 bytes"* && -z "$(ls -A "$LONG/bin")" ]]; then pass "a layout whose record the readers would refuse (more than 4096 bytes) is refused before anything is replaced: no record, no staged file left"
 else fail "a record over the readers' bound: rc=$RC left=[$(ls -A "$LONG/bin")] $(tail -n 2 "$W/out")"; fi
 

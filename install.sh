@@ -57,6 +57,7 @@ DO_TOOLS_SCAN_TIMER=0
 DO_AGENT_SKILLS=0
 INSTALL_FLAGS_WERE_SUPPLIED=0
 WITH_COMPLETIONS=0
+ARG_GO_CACHE=""
 ARG_HOME="" ARG_BIN="" ARG_CONFIG="" ARG_DATA="" ARG_COMPLETIONS="" ARG_ZSHRC="" ARG_CACHE=""
 ARG_SKILL_DIRS=()
 PRINT_RECORD=0
@@ -67,7 +68,8 @@ warn() { printf '\033[33minstall:\033[0m %s\n' "$*" >&2; }
 # What is staged beside its destination before the first installed file is replaced (ticket 1682, B2): "<temporary file><TAB><destination>". A failure discards them all.
 STAGED=()
 SAFE_CORE_BUILD=""
-staged_discard() { local pair; for pair in ${STAGED[@]+"${STAGED[@]}"}; do rm -f -- "${pair%%$'\t'*}"; done; STAGED=(); [[ -z "$SAFE_CORE_BUILD" ]] || rm -f -- "$SAFE_CORE_BUILD"; }
+GO_TMP=""
+staged_discard() { local pair; for pair in ${STAGED[@]+"${STAGED[@]}"}; do rm -f -- "${pair%%$'\t'*}"; done; STAGED=(); [[ -z "$SAFE_CORE_BUILD" ]] || rm -f -- "$SAFE_CORE_BUILD"; [[ -z "$GO_TMP" ]] || rm -rf -- "$GO_TMP"; }
 die()  { staged_discard; err "$@"; exit 1; }
 
 # Stage a replacement BESIDE the file it will replace, and print its path.
@@ -312,6 +314,7 @@ define_layout() {
   # The agent contract travels with the dispatcher: `safe explain` runs from the bin directory, which has no ../docs, so the single source is installed here.
   AGENT_CONTRACT_TARGET="$BIN_DIR/safe-agent-contract.json"
   TOOLS_LIST_TARGET="$BIN_DIR/safe-tools.list"
+  ENV_LIST_TARGET="$BIN_DIR/safe-env.list"
   LEGACY_AGENT_CONTRACT_TARGET="$CONFIG_BASE/agent-contract.json"
   LEGACY_SCANNER_ADAPTER_TARGET="$CONFIG_BASE/scanner.mjs"
   SKILL_TARGET_DIR="$DATA_BASE/skills"
@@ -337,7 +340,7 @@ define_layout() {
 usage() {
   cat <<'EOF'
 usage: ./install.sh [--all] [--run] [--audit] [--wrappers] [--no-wrappers] [--review-timer] [--tools-scan-timer] [--agent-skills] [--uninstall]
-                    [--home-dir D] [--bin-dir D] [--config-dir D] [--data-dir D] [--completions-dir D] [--zshrc F] [--cache-dir D] [--agent-skill-dir D]... [--print-record]
+                    [--home-dir D] [--bin-dir D] [--config-dir D] [--data-dir D] [--completions-dir D] [--zshrc F] [--cache-dir D] [--go-cache-dir D] [--agent-skill-dir D]... [--print-record]
 
 Default is --all. --review-timer additionally installs and enables the weekly
 host-allow staleness review as a systemd user timer (opt-in; machine state).
@@ -371,6 +374,11 @@ while [[ $# -gt 0 ]]; do
         --cache-dir) ARG_CACHE="$(roots_abs "$1" "$2")" ;;
         --agent-skill-dir) ARG_SKILL_DIRS+=("$(roots_abs "$1" "$2")") ;;
       esac
+      shift
+      ;;
+    --go-cache-dir)
+      [[ $# -ge 2 ]] || { usage >&2; exit 2; }
+      ARG_GO_CACHE="$(roots_abs "$1" "$2")"
       shift
       ;;
     --print-record)
@@ -699,7 +707,7 @@ if [[ "$__safe_argv0" != "mise" ]]; then
       printf 'safe gate: BLOCKED %s — safe-run not found beside the mise wrapper; rerun install.sh\n' "$__safe_argv0" >&2
       exit 100
     fi
-    SAFE_RUN_RUNNER_ARGV0="$__safe_argv0" exec "$__r" "$@"
+    exec "$__r" --runner-name "$__safe_argv0" "$@"
   done
   for __t in "${__safe_gated_argv0s[@]}"; do
     [[ "$__safe_argv0" == "$__t" ]] || continue
@@ -1296,17 +1304,42 @@ roots_record_text > "$_record_tmp" && chmod 0644 "$_record_tmp" || die "cannot s
 roots_record_size_ok() { local LC_ALL=C c=""; IFS= read -r -d '' -N 4097 c < "$1" || true; (( ${#c} <= 4096 )); }
 roots_record_size_ok "$_record_tmp" || die "refused: the roots these arguments name make a record of more than 4096 bytes, which the programs refuse to read; use shorter paths. Nothing was replaced"
 roots_parse_record "$_record_tmp" || die "refused: the roots record these arguments name would be refused by the programs that read it (it is not the schema-1 record of seven absolute roots, or it holds a carriage return or a NUL byte). Nothing was replaced"
-SAFE_CORE_BUILD="$(mktemp "${TMPDIR:-/tmp}/safe-core.XXXXXX" 2>/dev/null)" || die "cannot allocate safe-core build output"
+# The components record (ticket 1682, B3, ticket 1949): which programs this installation holds, written in the same unit as the roots record. A dispatcher that finds no auditor beside it reads it
+# (and only then) to tell a wrappers-only installation, which the operator chose, from a broken one. The components of an earlier run stay: a later `--wrappers` does not unrecord the auditor.
+_components=""
+_prev_components=""
+if [[ -r "$BIN_DIR/safe-components" ]]; then
+  while IFS= read -r _line; do [[ "$_line" == components=* ]] && _prev_components="${_line#components=}"; done < "$BIN_DIR/safe-components"
+fi
+for _c in audit run wrappers; do
+  _want=0
+  case "$_c" in
+    audit) (( DO_AUDIT )) && _want=1; [[ -e "$BIN_DIR/safe-audit" ]] && _want=1 ;;
+    run) (( DO_RUN )) && _want=1; [[ -e "$BIN_DIR/safe-run" ]] && _want=1 ;;
+    wrappers) (( DO_WRAPPERS )) && _want=1 ;;
+  esac
+  [[ ",$_prev_components," == *",$_c,"* ]] && _want=1
+  (( _want )) && _components+="${_components:+,}$_c"
+done
+_components_tmp="$(stage_beside "$BIN_DIR/safe-components")" || die "cannot stage the components record"
+STAGED+=("$_components_tmp"$'\t'"$BIN_DIR/safe-components")
+printf 'schema=1\ncomponents=%s\n' "$_components" > "$_components_tmp" && chmod 0644 "$_components_tmp" || die "cannot stage the components record $BIN_DIR/safe-components"
+SAFE_CORE_BUILD="$(mktemp "$BIN_DIR/.safe-core-build.XXXXXX" 2>/dev/null)" || die "cannot allocate safe-core build output"
 safe_core_version="$(tr -d '[:space:]' < "$REPO_DIR/VERSION")"
 # The build starts the Go toolchain and nothing else: no revision stamping (the build would start `git`, found on the caller's PATH), no cgo (it would start a C compiler found there),
 # no toolchain download, no module download, no workspace and no go.env of the caller's. This is the ONE definition of the core's build environment: the release updater runs this script
 # under a cleared environment and builds the same way. The toolchain runs with the PATH the caller had (it finds its own helpers there, or its version manager), and with nothing else of
-# the caller's environment but HOME and the three directories a build may be given (the updater gives isolated ones).
+# the caller's environment but HOME; the three cache directories are the record's home's, or `--go-cache-dir` (the updater and the suites give isolated ones).
+if [[ -n "$ARG_GO_CACHE" ]]; then GO_CACHE_BUILD="$ARG_GO_CACHE/build"; GO_CACHE_MOD="$ARG_GO_CACHE/mod"; GO_CACHE_PATH="$ARG_GO_CACHE/path"
+else GO_CACHE_BUILD="$ROOT_home/.cache/go-build"; GO_CACHE_MOD="$ROOT_home/go/pkg/mod"; GO_CACHE_PATH="$ROOT_home/go"; fi
+GO_TMP="$(mktemp -d "$BIN_DIR/.safe-go-tmp.XXXXXX")" || die "cannot allocate the build scratch beside $BIN_DIR"
 GO_BUILD_ENV=(GOENV=off GOTOOLCHAIN=local GOWORK=off GOPROXY=off GOFLAGS=-buildvcs=false CGO_ENABLED=0)
 if ! (
   cd "$REPO_DIR"
-  env -i HOME="$ROOT_home" PATH="$(safe_caller_path)" TMPDIR="${TMPDIR:-/tmp}" \
-    ${GOCACHE:+GOCACHE="$GOCACHE"} ${GOMODCACHE:+GOMODCACHE="$GOMODCACHE"} ${GOPATH:+GOPATH="$GOPATH"} \
+  # The build caches decide what the core is made of, so no variable of the caller names them (ticket 1682, B3): the record's home by default, `--go-cache-dir` for another place (the
+  # updater and the suites pass theirs). Its scratch is a directory this run made beside the destination, never the caller's TMPDIR. The Go tool itself is the caller's own (its PATH).
+  env -i HOME="$ROOT_home" PATH="$(safe_caller_path)" TMPDIR="$GO_TMP" \
+    GOCACHE="$GO_CACHE_BUILD" GOMODCACHE="$GO_CACHE_MOD" GOPATH="$GO_CACHE_PATH" \
     "${GO_BUILD_ENV[@]}" "$GO_BIN" build -trimpath -ldflags "-X main.version=$safe_core_version" \
     -o "$SAFE_CORE_BUILD" ./cmd/safe-core
 ); then
@@ -1317,6 +1350,8 @@ stage_file 0644 "$REPO_DIR/lib/gate-lib.sh" "$GATE_LIB_TARGET"
 # The agent contract and the scanner adapter sit beside the dispatcher like the library: found from its location, never from the configuration root.
 stage_file 0644 "$REPO_DIR/docs/contract/agent-contract.json" "$AGENT_CONTRACT_TARGET"
 stage_file 0644 "$REPO_DIR/share/tools.list" "$TOOLS_LIST_TARGET"
+# The names a program takes from its caller's environment (ticket 1682, B3): beside the dispatcher, read by `safe doctor`.
+stage_file 0644 "$REPO_DIR/share/env.list" "$ENV_LIST_TARGET"
 # Bun Security Scanner API adapter: consumed by hosts implementing Bun's scanner contract (mise aube via AUBE_SECURITY_SCANNER, bun >= 1.3 via bunfig). The gate injects the env var when this file is present.
 stage_scanner_adapter "$REPO_DIR/share/scanner.mjs" "$BIN_DIR/safe-scanner.mjs" "$(cd "$BIN_DIR" && pwd)/safe-audit"
 stage_program "$REPO_DIR/bin/safe-run" "$BIN_DIR/safe-run"
@@ -1325,6 +1360,7 @@ stage_file 0755 "$SAFE_CORE_BUILD" "$BIN_DIR/safe-core"
 # the dispatcher last: a completed safe binary then has the matching siblings already in place
 stage_program "$REPO_DIR/bin/safe" "$BIN_DIR/safe"
 rm -f -- "$SAFE_CORE_BUILD"; SAFE_CORE_BUILD=""
+rm -rf -- "$GO_TMP"
 migrate_dir "$LEGACY_SAFE_RUN_CONFIG_DIR" "$RUN_CONFIG_DIR"
 migrate_dir "$LEGACY_SAFE_AUDIT_CONFIG_DIR" "$AUDIT_CONFIG_DIR"
 migrate_dir "$LEGACY_SAFE_RUN_DATA_DIR" "$RUN_DATA_DIR"

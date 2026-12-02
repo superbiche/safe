@@ -419,7 +419,8 @@ case "$1" in
   record-installed) exit 0 ;;
 esac
 n=$(cat "$CALLS" 2>/dev/null || echo 0); n=$((n+1)); printf '%s' "$n" >"$CALLS"
-printf '%s\n' "${SAFE_AUDIT_SOCKET_CONSENT-unset}" >>"$ENVLOG"
+# the consent is the ARGUMENT --socket-consent (ticket 1682, B3), no variable
+case " $* " in *' --socket-consent '*) printf 'granted\n' >>"$ENVLOG" ;; *) printf 'unset\n' >>"$ENVLOG" ;; esac
 [[ "$n" == 1 ]] && exit 13
 exit 0
 STUB
@@ -469,7 +470,7 @@ printf '{"packages":{}}\n' >"$SAFE_RUN_CONFIG_DIR/blocked.json"
 SAFE_TEST_AUDIT="$tmp/audit2"
 cat >"$SAFE_TEST_AUDIT" <<'STUB'
 #!/usr/bin/env bash
-printf '%s' "${SAFE_AUDIT_SOCKET_CONSENT-unset}" > "$ENVLOG2"
+case " $* " in *' --socket-consent '*) printf 'granted' > "$ENVLOG2" ;; *) printf 'unset' > "$ENVLOG2" ;; esac
 exit 13
 STUB
 chmod +x "$SAFE_TEST_AUDIT"
@@ -479,7 +480,7 @@ export SAFE_AUDIT_DATA_DIR="$tmp/audit-data"
 export SAFE_INSTALL_MANAGER=npm
 gate_lib_path() { printf '%s' "$ROOT/tests/lib/gate-lib-under-test.sh"; }
 manager=npm; global_mode=0
-export SAFE_AUDIT_SOCKET_CONSENT=granted
+export SAFE_GATE_SOCKET_CONSENT_GIVEN=1
 rc=0; ( cmd_install --host --yes fresh@1 ) 2>/dev/null || rc=$?
 [[ $rc == 102 ]] || { printf 'scrub got %s\n' "$rc" >&2; exit 1; }
 [[ "$(cat "$ENVLOG2")" == unset ]] || exit 1
@@ -538,7 +539,7 @@ safe_gate_audit_available() { return 0; }
 safe_gate_audit_op() { printf install; }
 safe_gate_audit_log() { :; }
 : >"$tmp/gate-consent-env"; export GENVLOG="$tmp/gate-consent-env"
-safe_gate_run_audit() { printf '%s\n' "${SAFE_AUDIT_SOCKET_CONSENT-unset}" >>"$GENVLOG"; if [[ ! -e "$tmp/gate-second" ]]; then : >"$tmp/gate-second"; return 13; fi; return 0; }
+safe_gate_run_audit() { printf '%s\n' "${SAFE_GATE_SOCKET_CONSENT_GIVEN:+granted}" >>"$GENVLOG"; if [[ ! -e "$tmp/gate-second" ]]; then : >"$tmp/gate-second"; return 13; fi; return 0; }
 safe_gate_operator_terminal() { return 0; }
 safe_gate_confirm_socket_consent() { printf 'y\n' >>"$tmp/consent-answers-g"; return 0; }
 safe_gate_check fresh@1.0.0 npm || exit 1
@@ -553,8 +554,8 @@ actual=0
 safe_gate_check fresh@1.0.0 npm defer-socket-consent 2>/dev/null || actual=$?
 [[ $actual == 13 ]] || exit 1
 # safe_gate_main scrubs an inherited grant before dispatch.
-safe_gate_dispatch() { [[ ${SAFE_AUDIT_SOCKET_CONSENT+set} != set ]]; }
-SAFE_AUDIT_SOCKET_CONSENT=granted safe_gate_main npm install || exit 1
+safe_gate_dispatch() { [[ ${SAFE_GATE_SOCKET_CONSENT_GIVEN+set} != set ]]; }
+SAFE_GATE_SOCKET_CONSENT_GIVEN=1 safe_gate_main npm install || exit 1
 exit 0
 INNER
 pass 'gate-lib consent: Y re-runs with granted env, n proceeds, deferral passes 13 through, main scrubs'
@@ -606,3 +607,73 @@ tolerated_rc=0
 safe_gate_check tol@1.0.0 npm defer-socket-consent 2>/dev/null || tolerated_rc=$?
 [[ $tolerated_rc == 15 ]] || exit 1
 pass 'gate-lib tolerated-15: non-terminal 102, confirm 0, decline 100, mise deferral passes 15 through' 
+
+# --- the stderr mirror of the operator's terminal (ticket 1682, B3): no variable says "already mirrored"; the parent does -------------------------------------------------------------------
+# Chosen here because this suite already runs the terminal cases of the install gates under a pty, with the gate library sourced by itself. A pty child (stdin a terminal, stderr a captured pipe,
+# no agent marker) calls the library's safe_gate_mirror_stderr; what the operator's terminal received is read from the pty master.
+mirror_dir="$tmp/mirror"; mkdir -p "$mirror_dir"
+cat > "$mirror_dir/body.sh" <<'BODY'
+. "$ROOT/tests/lib/gate-lib-under-test.sh"
+BODY
+for prog in notsafe safe safe-run; do
+  cat > "$mirror_dir/$prog" <<'PROG'
+#!/usr/bin/env bash
+ROOT="$MIRROR_ROOT"; . "$MIRROR_DIR/body.sh"
+case "${0##*/}" in
+  notsafe|safe) exec 2> >(cat >>"$MIRROR_ERRFILE") ;;   # a parent: its stderr is captured by ITS parent (a pipe)
+esac
+[[ -z "${MIRROR_FORGE:-}" ]] || SAFE_GATE_TTY_MIRROR="$(readlink /proc/$$/fd/2)"; export SAFE_GATE_TTY_MIRROR
+safe_gate_mirror_stderr
+printf '%s-MARK\n' "${0##*/}" >&2
+[[ -z "${MIRROR_CHILD:-}" ]] || MIRROR_CHILD= bash -p "$MIRROR_DIR/$MIRROR_CHILD"
+sleep 0.3
+PROG
+done
+chmod +x "$mirror_dir"/*
+mirror_run() { # <parent program> <child program or ""> <forge 0|1>: prints what the terminal received
+  MIRROR_ROOT="$ROOT" MIRROR_DIR="$mirror_dir" MIRROR_ERRFILE="$mirror_dir/err.$1" MIRROR_CHILD="$2" MIRROR_FORGE="$3" MIRROR_NOP="${4--p}" ROOT="$ROOT" python3 -I - "$mirror_dir/$1" <<'PY'
+import os, pty, select, sys, time
+script = sys.argv[1]
+env = {'PATH': '/usr/bin:/bin', 'HOME': os.environ.get('HOME', '/'), 'ROOT': os.environ['ROOT'], 'MIRROR_ROOT': os.environ['MIRROR_ROOT'], 'MIRROR_DIR': os.environ['MIRROR_DIR'],
+       'MIRROR_ERRFILE': os.environ['MIRROR_ERRFILE'], 'MIRROR_CHILD': os.environ['MIRROR_CHILD'], 'MIRROR_FORGE': os.environ['MIRROR_FORGE'], 'MIRROR_NOP': os.environ['MIRROR_NOP'], 'TERM': 'dumb'}
+pid, fd = pty.fork()
+if pid == 0:
+    os.execve('/usr/bin/bash', ['bash'] + ([os.environ['MIRROR_NOP']] if os.environ['MIRROR_NOP'] else []) + [script], env)
+buf = b''
+end = time.monotonic() + 15
+while time.monotonic() < end:
+    if not select.select([fd], [], [], 0.2)[0]:
+        if os.waitpid(pid, os.WNOHANG)[0] == pid:
+            pid = 0
+            break
+        continue
+    try:
+        chunk = os.read(fd, 65536)
+    except OSError:
+        break
+    if not chunk:
+        break
+    buf += chunk
+if pid:
+    try:
+        os.kill(pid, 9)
+        os.waitpid(pid, 0)
+    except Exception:
+        pass
+sys.stdout.write(buf.decode('latin1'))
+PY
+}
+rm -f "$mirror_dir"/err.*
+out="$(mirror_run notsafe "" 1)"
+[[ "$(grep -c 'notsafe-MARK' <<<"$out")" == 1 && "$(grep -c 'notsafe-MARK' "$mirror_dir/err.notsafe")" == 1 ]] \
+  || { printf 'forged: terminal=[%s] captured=[%s]\n' "$out" "$(cat "$mirror_dir/err.notsafe" 2>/dev/null)" >&2; fail 'a forged SAFE_GATE_TTY_MIRROR under a parent that is not a program of safe does not suppress the mirror'; }
+pass 'mirror: a forged SAFE_GATE_TTY_MIRROR (the value of its own stderr) under a parent that is not a program of safe still mirrors: the mark reaches the terminal and the captured stream'
+out="$(mirror_run safe safe-run 0)"
+[[ "$(grep -c 'safe-run-MARK' <<<"$out")" == 1 && "$(grep -c '^safe-MARK' <<<"$out")" == 1 ]] \
+  || { printf 'nested: terminal=[%s]\n' "$out" >&2; fail 'a dispatcher then a runner mirrors once'; }
+pass 'mirror: a dispatcher then a runner of the same directory mirrors once (the child reads that its parent is a program of safe whose stderr is its own)'
+rm -f "$mirror_dir"/err.*
+out="$(mirror_run safe safe-run 0 '')"
+[[ "$(grep -c 'safe-run-MARK' <<<"$out")" == 2 ]] \
+  || { printf 'no -p: terminal=[%s]\n' "$out" >&2; fail 'a parent started without -p as its first argument still mirrors'; }
+pass 'mirror: a parent that is not started as `<interpreter> -p <program>` (no -p) is not read as a program of safe: the child mirrors again (any doubt mirrors)'

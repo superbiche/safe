@@ -58,11 +58,11 @@ grep -q 'machine_audit_opts=(--all --machine --project --verbose --deps-only --f
 # Every option safe audit machine-audit advertises in --help must be completable: the
 # old assertion pinned an exact list, so it passed precisely BECAUSE new flags
 # were missing.
-for scan_flag in $(SAFE_AUDIT_NO_INIT=1 "$ROOT/bin/safe-audit" help 2>/dev/null | grep -oE '^\s+safe audit machine-audit .*' | grep -oE '\-\-[a-z-]+' | sort -u); do
+for scan_flag in $("$SAFE_AUDIT" --no-init help 2>/dev/null | grep -oE '^\s+safe audit machine-audit .*' | grep -oE '\-\-[a-z-]+' | sort -u); do
   grep -q -- "$scan_flag" <<<"$(grep -E '^\s+machine_audit_opts=' "$ROOT/lib/completions/_safe")" || fail "completion omits scan flag: $scan_flag"
 done
 ! grep -q 'binary-audit\|release-review' "$ROOT/lib/completions/_safe" || fail "completion still offers the removed binary-audit"
-for scan_flag in $(SAFE_AUDIT_NO_INIT=1 "$ROOT/bin/safe-audit" help 2>/dev/null | grep -oE '^\s+safe audit tools-scan .*' | grep -oE '\-\-[a-z-]+' | sort -u); do
+for scan_flag in $("$SAFE_AUDIT" --no-init help 2>/dev/null | grep -oE '^\s+safe audit tools-scan .*' | grep -oE '\-\-[a-z-]+' | sort -u); do
   grep -q -- "$scan_flag" <<<"$(grep -E '^\s+tools_scan_opts=' "$ROOT/lib/completions/_safe")" || fail "completion omits tools-scan flag: $scan_flag"
 done
 pass "completion output"
@@ -168,10 +168,11 @@ cat > "$fixture" <<JSON
 }
 JSON
 
+# the KEV address is a constant of the auditor (ticket 1682, B3): this case lays out a copy whose constant is the fixture's
+KEV_AUDIT="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/kev-layout" --kev-url "$fixture_url")")/safe-audit"
 SAFE_AUDIT_CONFIG_DIR="$tmp/config" \
 SAFE_AUDIT_DATA_DIR="$tmp/data" \
-SAFE_AUDIT_CISA_KEV_URL="$fixture_url" \
-  "$SAFE_AUDIT" ioc --update --since 7d >/dev/null
+  "$KEV_AUDIT" ioc --update --since 7d >/dev/null
 
 jq -e '.strings == ["CVE-2026-0001"]' "$tmp/data/ioc/cisa-kev-ioc.json" >/dev/null || fail "ioc --update did not filter fixture"
 pass "ioc update fixture"
@@ -182,9 +183,7 @@ printf 'marker CVE-2026-0001\n' > "$scanroot/marker.txt"
 
 SAFE_AUDIT_CONFIG_DIR="$tmp/config-scan" \
 SAFE_AUDIT_DATA_DIR="$tmp/data-scan" \
-SAFE_AUDIT_CISA_KEV_URL="$fixture_url" \
-SAFE_AUDIT_IOC_ROOT="$scanroot" \
-  "$SAFE_AUDIT" ioc --update --since 7d --machine local >/dev/null
+  "$KEV_AUDIT" ioc --update --since 7d --root "$scanroot" --machine local >/dev/null
 
 result="$(find "$tmp/data-scan/ioc" -maxdepth 1 -type f -name '*cisa-kev.json' | sort | tail -n 1)"
 [[ -n "$result" ]] || fail "ioc scan result not written"

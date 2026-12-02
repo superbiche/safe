@@ -315,9 +315,15 @@ prepare_case() {
 
 # run_check <mock env assignments...> -- <check args...>
 run_check() {
-  local -a envs=()
+  local -a envs=() lead=()
   while [[ "$1" != "--" ]]; do
-    envs+=("$1")
+    # the gate's channels to the auditor are leading ARGUMENTS (ticket 1682, B3), not variables
+    case "$1" in
+      SAFE_AUDIT_RESULT_OUT=*) lead+=(--result-out "${1#*=}") ;;
+      SAFE_AUDIT_SOCKET_CONSENT=granted) lead+=(--socket-consent) ;;
+      SAFE_AUDIT_ARTIFACT_LOCKFILE=*) lead+=(--artifact-lockfile "${1#*=}") ;;
+      *) envs+=("$1") ;;
+    esac
     shift
   done
   shift
@@ -333,8 +339,8 @@ run_check() {
       SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" \
       SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
       SAFE_AUDIT_SOCKET_CACHE_DIR="$CASE_DIR/socket-cache" \
-      "${envs[@]}" \
-      "$SAFE_AUDIT" package-audit "$@"
+      ${envs[@]+"${envs[@]}"} \
+      "$SAFE_AUDIT" ${lead[@]+"${lead[@]}"} package-audit "$@"
   ) > "$OUT_FILE" 2> "$ERR_FILE"
   STATUS=$?
   set -e
@@ -2763,8 +2769,10 @@ else
   fail "a direct check carries the infra hint lines"
 fi
 
-# F1 (PR7 review): a vault-injected RETRY that hits the leash keeps the
-# timeout diagnosis instead of degrading to "socket command failed".
+# F1 (PR7 review): a vault-injected call that hits the leash keeps the timeout
+# diagnosis instead of degrading to "socket command failed". Since ticket 1682
+# (B3) the vault is the only credential (the caller's token is not read, so there
+# is no ambient-token first call and no retry): the first call hangs.
 prepare_case socket-retry-hang
 mkdir -p "$CASE_HOME/.local/bin" "$CASE_HOME/.config/setup-new-machines/bw-env.d"
 cat > "$CASE_HOME/.local/bin/bw-env-run" <<'BWMOCK'
@@ -2780,25 +2788,24 @@ retry_start=$SECONDS
 run_check \
   MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" \
   MOCK_OSV_FIXTURE="$fixture" \
-  MOCK_SOCKET_MODE=auth-then-hang \
-  MOCK_SOCKET_STATE="$CASE_DIR/socket-called-once" \
+  MOCK_SOCKET_MODE=hang \
   SOCKET_SECURITY_API_TOKEN=stale-ambient-token \
   SAFE_AUDIT_SOCKET_TIMEOUT=2 \
   -- brace-expansion@2.1.4 --ecosystem npm
 retry_elapsed=$((SECONDS - retry_start))
-if expect_status 10 "a hanging vault retry degrades to WARN"; then
-  pass "a hanging vault retry degrades to WARN"
+if expect_status 10 "a hanging vault call degrades to WARN"; then
+  pass "a hanging vault call degrades to WARN"
 fi
 if (( retry_elapsed < 30 )); then
-  pass "the vault retry is wall-clock bounded ($retry_elapsed s)"
+  pass "the vault call is wall-clock bounded ($retry_elapsed s)"
 else
-  fail "the vault retry is wall-clock bounded ($retry_elapsed s)"
+  fail "the vault call is wall-clock bounded ($retry_elapsed s)"
 fi
 if grep -q 'WARN (socket score timed out)' "$OUT_FILE"; then
-  pass "the retry timeout keeps its diagnosis"
+  pass "the vault call timeout keeps its diagnosis"
 else
   cat "$OUT_FILE" >&2
-  fail "the retry timeout keeps its diagnosis"
+  fail "the vault call timeout keeps its diagnosis"
 fi
 
 # A missing plain tool is a refusal (ticket 1682, B1): with no timeout in the system directories the auditor does not start (exit 100), naming the tool, the
@@ -3093,8 +3100,8 @@ for eco_pair in "rust:cargo:libc@0.2.150" "go:golang:golang.org/x/mod@0.14.0" "p
   fi
 done
 
-# The vault-injected auth retry must use the mapped purl type too: ambient
-# stale token -> primary call fails auth -> retry through bw-env-run succeeds.
+# The vault-injected call must use the mapped purl type: an ambient token is
+# not read (ticket 1682, B3), the one call goes through bw-env-run and succeeds.
 prepare_case socket-purl-retry
 mkdir -p "$CASE_HOME/.config/setup-new-machines/bw-env.d" "$CASE_HOME/.local/bin"
 : > "$CASE_HOME/.config/setup-new-machines/bw-env.d/socket.env"
@@ -3109,19 +3116,18 @@ fixture="$(osv_fixture_empty)"
 run_check \
   MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" \
   MOCK_OSV_FIXTURE="$fixture" \
-  MOCK_SOCKET_MODE=auth-then-ok \
-  MOCK_SOCKET_STATE="$CASE_DIR/socket-state" \
+  MOCK_SOCKET_MODE=ok \
   MOCK_SOCKET_ARGS_LOG="$CASE_DIR/socket-args.log" \
   SOCKET_SECURITY_API_TOKEN=stale-ambient-token \
   -- requests@2.32.0 --ecosystem python --registry https://pypi.org/simple --gate install
-if expect_status 0 "vault-injected retry recovers the score"; then
-  pass "vault-injected retry recovers the score"
+if expect_status 0 "the vault-injected call reads the score"; then
+  pass "the vault-injected call reads the score"
 fi
-if [[ "$(grep -c '^package score pypi requests@2\.32\.0' "$CASE_DIR/socket-args.log" 2>/dev/null)" == "2" ]]; then
-  pass "retry invocation also uses the mapped purl type"
+if [[ "$(grep -c '^package score pypi requests@2\.32\.0' "$CASE_DIR/socket-args.log" 2>/dev/null)" == "1" ]]; then
+  pass "the one vault call uses the mapped purl type (the ambient token is never tried)"
 else
   cat "$CASE_DIR/socket-args.log" >&2 || true
-  fail "retry invocation also uses the mapped purl type"
+  fail "the one vault call uses the mapped purl type"
 fi
 
 # ---------------------------------------------------------------------------

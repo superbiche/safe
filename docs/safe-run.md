@@ -700,3 +700,12 @@ safe run install --write --network native-addon@1.0.0
 
 Persistent package-manager commands typed directly in zsh are still covered by
 the install wrappers.
+
+## Arguments of the gate
+
+`safe run --no-init <command>` skips first-run initialisation (a read-only report must not create
+stores), and the wrappers `install.sh` writes for the runner names start `safe-run --runner-name
+<runner> ...` with the runner `npx`, `bunx` or `uvx` (ticket 1682, B3: no variable carries either).
+`podman` runs under the environment the gate builds for it: the record's home, a runtime directory
+built from the user id, and, only when the run asked for `--proxy`, the proxy names the caller holds.
+The post-run scan of the sandbox starts `syft` and `grype` (the probed class) under the same record's home and runtime directory: a version manager behind a scanner's shim keeps its trust state under the home.

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -31,6 +30,7 @@ func toolsScan(args []string, stdout, stderr io.Writer) int {
 	miseBin := fs.String("mise", "", "")
 	syftBin := fs.String("syft", "", "")
 	grypeBin := fs.String("grype", "", "")
+	toolPath := fs.String("tool-path", "", "")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *cacheDir == "" || (*out != "" && !*publish) {
 		fmt.Fprintln(stderr, toolsScanUsage)
 		return 2
@@ -63,11 +63,13 @@ func toolsScan(args []string, stdout, stderr io.Writer) int {
 	}
 
 	r := toolscan.Scan(context.Background(), toolscan.Options{
-		Mise:     lookPath(*miseBin, "mise"),
-		Syft:     lookPath(*syftBin, "syft"),
-		Grype:    lookPath(*grypeBin, "grype"),
+		Mise:     *miseBin,
+		Syft:     *syftBin,
+		Grype:    *grypeBin,
+		ToolPath: *toolPath,
 		Dir:      *dir,
 		CacheDir: *cacheDir,
+		Home:     home,
 		Host:     *host,
 		Producer: "safe-core " + version,
 		Now:      time.Now,
@@ -92,16 +94,4 @@ func toolsScan(args []string, stdout, stderr io.Writer) int {
 		return 3
 	}
 	return 0
-}
-
-// An unresolved tool stays empty; Scan reports it as missing.
-func lookPath(explicit, name string) string {
-	if explicit != "" {
-		return explicit
-	}
-	p, err := exec.LookPath(name)
-	if err != nil {
-		return ""
-	}
-	return p
 }

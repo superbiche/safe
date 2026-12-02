@@ -45,6 +45,11 @@ type Options struct {
 	// against tracked configs, so any directory gives the same scope.
 	Dir      string
 	CacheDir string
+	// Home is the operator's home (the roots record's): the one HOME the scanners and mise run under (ticket 1682, B3). Nothing else of the caller's
+	// environment reaches them: they get PATH, this HOME, the C locale and the variables the call itself names.
+	Home string
+	// ToolPath is the PATH the tools get (the auditor hands the probe directories, then the system ones); the PATH the core itself was started with is never theirs (ticket 1682, B3).
+	ToolPath string
 	Host     string
 	Producer string
 	Now      func() time.Time
@@ -113,6 +118,7 @@ type install struct {
 // leaves its fields null (unknown) and sets Error, and the caller still
 // publishes it so the failure is visible where the findings would have been.
 func Scan(ctx context.Context, o Options) Report {
+	toolHome, toolPath = o.Home, o.ToolPath
 	r := Report{
 		Schema:        Schema,
 		GeneratedAt:   o.Now().UTC().Format(time.RFC3339),
@@ -200,12 +206,27 @@ func found(v *string) string {
 	return *v
 }
 
+// toolHome is the Home of the scan in progress (a scan is one sequence of calls; Scan sets it).
+var toolHome, toolPath string
+
+// toolEnv is the whole environment of a scanner or mise (ticket 1682, B3): built here from four names, never copied from the process environment.
+func toolEnv(home, path string, extra []string) []string {
+	if path == "" {
+		path = "/usr/bin:/bin"
+	}
+	built := []string{"PATH=" + path, "LC_ALL=C"}
+	if home != "" {
+		built = append(built, "HOME="+home)
+	}
+	return append(built, extra...)
+}
+
 func run(ctx context.Context, timeout time.Duration, dir string, env []string, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = toolEnv(toolHome, toolPath, env)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {

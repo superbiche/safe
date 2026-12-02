@@ -4,17 +4,189 @@
 
 set -euo pipefail
 
-# The gate's own PATH (ticket 1682, B1): the system directories and nothing the caller holds. A program of the caller's PATH (a `timeout`, a `jq`, a
-# `sed` first on it) is not the gate's tool, so the caller's PATH is kept aside in SAFE_CALLER_PATH and read ONLY by the named functions that look for what is
-# the caller's own (a delegate, the project's node): `safe_caller_*`. The dispatcher hands it down; started on its own, the program takes the PATH it was started with.
-SAFE_CALLER_PATH="${SAFE_CALLER_PATH-${PATH-}}"
-export SAFE_CALLER_PATH
+# --- The environment entry (ticket 1682, B3). The same text in safe, safe-run and safe-audit (tests/contract/drift.sh holds the copies identical). ---
+# The gate's own PATH (ticket 1682, B1) first: the system directories and nothing the caller holds; the caller's PATH is kept aside and read only by safe_caller_path and the delegate lookups.
+SAFE_CALLER_PATH="${PATH-}"
 SAFE_SYSTEM_PATH=/usr/bin:/bin
 PATH="$SAFE_SYSTEM_PATH"
 export PATH
+# What a program of safe takes from its caller's environment is a short list (share/env.list). Everything else the caller exported is kept aside here, in SAFE_CALLER_ENV, and
+# removed from the process, so that no tool this program runs sees it: not a home's `.jq`, not a `.curlrc`, not GIT_*, not a proxy or a certificate name. It is read only through the
+# named accessors below (safe_caller_var, safe_caller_path) and handed back only to the delegate and to the programs of safe this program starts (safe_start, safe_exec).
+# Inline and before the first function call: no function of this program has run, so nothing of the caller can act through one. Not run when the file is sourced (the suites).
+# The shell's own variables first (BASH_COMPAT changes how a quoted pattern matches, FUNCNEST aborts a nested call, POSIXLY_CORRECT turns posix mode on, GLOBIGNORE and CDPATH
+# change what a word expands to): measured on the dispatcher, FUNCNEST ends a refusal in a bash error; the others are neutralised for the same reason.
+SAFE_ENTRY=0
+SAFE_PURGED=()
+SAFE_GATE_START_ERRFD=""   # a descriptor the started program's stderr goes to (set in front of safe_start by a caller that keeps the shell's own job diagnostics out of its output)
+# What the gate sets in the delegate's environment on purpose, `NAME=value` (the scanner adapter): applied after the caller's environment is given back, so that a caller's own value never wins.
+SAFE_DELEGATE_OVERRIDES=()
+declare -A SAFE_CALLER_ENV=()
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  SAFE_ENTRY=1
+  # the block of the environment this process started with: NUL-separated, read with builtins only (no process); a name that is not an identifier (npm's hyphenated keys) stays
+  # in the process environment untouched, as does an exported function: they are named as what safe cannot hold (the contract, `safe doctor`)
+  if [[ -r /proc/self/environ ]]; then
+    while IFS= read -r -d '' __safe_e || [[ -n "$__safe_e" ]]; do
+      [[ "$__safe_e" == *=* ]] || continue
+      __safe_n="${__safe_e%%=*}"
+      case "$__safe_n" in ''|[0-9]*|*[!A-Za-z0-9_]*) continue ;; esac
+      SAFE_CALLER_ENV["$__safe_n"]="${__safe_e#*=}"
+    done < /proc/self/environ
+  else
+    for __safe_n in $(compgen -e); do SAFE_CALLER_ENV["$__safe_n"]="${!__safe_n}"; done
+  fi
+  unset BASH_COMPAT FUNCNEST TMOUT GLOBSORT EXECIGNORE CDPATH GLOBIGNORE POSIXLY_CORRECT 2>/dev/null || true
+  set +o posix
+  for __safe_n in "${!SAFE_CALLER_ENV[@]}"; do
+    case "$__safe_n" in
+      PATH|TERM|NO_COLOR|CODEX_THREAD_ID|CODEX_CI|CLAUDECODE|OPENCODE|_|PWD|OLDPWD|SHLVL) ;;
+      SAFE_AUDIT_VERBOSE|SAFE_AUDIT_SOCKET_TIMEOUT|SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT|SAFE_AUDIT_SSH_CONNECT_TIMEOUT|SAFE_INSTALL_TIMEOUT_SECONDS|SAFE_HOST_ALLOW_REVIEW_TIMEOUT|SAFE_RUN_PREFLIGHT_TIMEOUT) ;;
+      SAFE_TEST_*) unset "$__safe_n" 2>/dev/null || true ;;
+      SAFE_*) SAFE_PURGED+=("$__safe_n"); unset "$__safe_n" 2>/dev/null || true ;;
+      *) unset "$__safe_n" 2>/dev/null || true ;;
+    esac
+  done
+  unset __safe_e __safe_n
+  # the environment the tools run in: the C locale, a home that cannot hold anything (a path under /dev/null cannot exist), a scratch that is assigned from the roots
+  LC_ALL=C; export LC_ALL
+  HOME=/dev/null; export HOME
+  TMPDIR=/dev/null; export TMPDIR
+fi
+# One variable of the caller's: its value, or 1 when it was not set. Read only for what is the DELEGATE's own (the registry and configuration it will resolve, its home's files).
+safe_caller_var() {
+  if [[ "$SAFE_ENTRY" == 1 ]]; then
+    [[ -v "SAFE_CALLER_ENV[$1]" ]] || return 1
+    printf '%s' "${SAFE_CALLER_ENV[$1]}"
+  else
+    [[ -v "$1" ]] || return 1
+    printf '%s' "${!1}"
+  fi
+}
+# The names the caller exported (a delegate reads "any XDG_* variable").
+safe_caller_names() { if [[ "$SAFE_ENTRY" == 1 ]]; then printf '%s\n' "${!SAFE_CALLER_ENV[@]}"; else compgen -e; fi; }
+safe_caller_home() { safe_caller_var HOME || true; }
+# The caller's environment given back, in the process that is about to exec: to the delegate (everything, as it came) or to a program of safe (everything but the SAFE_* names this
+# entry removed: that program does its own entry). Names the shell takes for itself go last, so that they cannot act on the loop.
+safe_caller_env_restore() {
+  local mode="$1" n
+  if [[ "$SAFE_ENTRY" != 1 ]]; then   # sourced (a suite): the environment is the process's own; only what the gate sets on purpose in the delegate's is applied
+    if [[ "$mode" == delegate ]]; then for n in ${SAFE_DELEGATE_OVERRIDES[@]+"${SAFE_DELEGATE_OVERRIDES[@]}"}; do export "$n"; done; fi
+    return 0
+  fi
+  for n in $(compgen -e); do
+    case "$n" in
+      _|PWD|OLDPWD|SHLVL|UID|EUID|PPID|BASHOPTS|SHELLOPTS) continue ;;
+      SAFE_AUDIT_VERBOSE|SAFE_AUDIT_SOCKET_TIMEOUT|SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT|SAFE_AUDIT_SSH_CONNECT_TIMEOUT|SAFE_INSTALL_TIMEOUT_SECONDS|SAFE_HOST_ALLOW_REVIEW_TIMEOUT|SAFE_RUN_PREFLIGHT_TIMEOUT) [[ "$mode" == delegate ]] || continue ;;
+    esac
+    [[ -v "SAFE_CALLER_ENV[$n]" ]] || unset "$n" 2>/dev/null || true
+  done
+  for n in "${!SAFE_CALLER_ENV[@]}"; do
+    case "$n" in
+      _|PWD|OLDPWD|SHLVL|UID|EUID|PPID|BASHOPTS|SHELLOPTS|BASH_COMPAT|FUNCNEST|TMOUT|GLOBSORT|EXECIGNORE|CDPATH|GLOBIGNORE|POSIXLY_CORRECT) continue ;;
+      SAFE_AUDIT_VERBOSE|SAFE_AUDIT_SOCKET_TIMEOUT|SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT|SAFE_AUDIT_SSH_CONNECT_TIMEOUT|SAFE_INSTALL_TIMEOUT_SECONDS|SAFE_HOST_ALLOW_REVIEW_TIMEOUT|SAFE_RUN_PREFLIGHT_TIMEOUT) [[ "$mode" == delegate ]] || continue ;;
+      SAFE_GATE_*|SAFE_INSTALL_*|SAFE_REUSE_*) continue ;;   # the gate's own state: never given back, not even to the delegate (what it did before this entry existed)
+      SAFE_*) [[ "$mode" == delegate ]] || continue ;;
+    esac
+    export "$n=${SAFE_CALLER_ENV[$n]}"
+  done
+  if [[ "$mode" == delegate ]]; then
+    for n in ${SAFE_DELEGATE_OVERRIDES[@]+"${SAFE_DELEGATE_OVERRIDES[@]}"}; do export "$n"; done
+  fi
+  for n in BASH_COMPAT FUNCNEST TMOUT GLOBSORT EXECIGNORE CDPATH GLOBIGNORE POSIXLY_CORRECT; do
+    [[ -v "SAFE_CALLER_ENV[$n]" ]] && export "$n=${SAFE_CALLER_ENV[$n]}"
+  done
+  return 0
+}
+# A program of safe started by a program of safe, and nothing else: it gets the caller's environment back (what the delegate's registry and configuration are made of), does its own
+# entry, and is never found on the caller's PATH (a first word that is not a path is looked up in the gate's own directories before the environment is restored).
+safe_start_mode() {
+  local mode="$1"
+  shift
+  (
+    local -a cmd=("$@")
+    local d found
+    if [[ "${cmd[0]}" != */* ]]; then
+      if [[ "$SAFE_ENTRY" == 1 ]]; then
+        for d in ${SAFE_SYSTEM_PATH//:/ }; do [[ -x "$d/${cmd[0]}" && ! -d "$d/${cmd[0]}" ]] && { cmd[0]="$d/${cmd[0]}"; break; }; done
+      else   # sourced (a suite): the lookup is the process's own, as before
+        found="$(type -P "${cmd[0]}")" && cmd[0]="$found"
+      fi
+    fi
+    [[ -z "$SAFE_GATE_START_ERRFD" ]] || exec 2>&"$SAFE_GATE_START_ERRFD"
+    safe_caller_env_restore "$mode"
+    exec "${cmd[@]}"
+  )
+}
+safe_start() { safe_start_mode program "$@"; }
+safe_exec() { safe_caller_env_restore program; exec "$@"; }
+# The delegate itself, replacing the process: the caller's environment exactly (SAFE_* names included), the first word an absolute path the gate resolved.
+safe_exec_delegate() { safe_caller_env_restore delegate; exec "$@"; }
+# A tool that must see what the DELEGATE will see (a version lookup, `go env`, a lockfile-only resolution): the caller's environment exactly, SAFE_* names included, as the delegate
+# itself gets it. A first word that is not a path (`timeout`, `env`) is looked up in the gate's own directories, a delegate is an absolute path the gate resolved.
+safe_as_caller() { safe_start_mode delegate "$@"; }
+# What the gate changes on purpose in the delegate's environment (the scripts it allows, a Python isolation): in the caller's copy, which the delegate gets back (and a tool run as the
+# delegate), never in the process the gate's own tools run in.
+safe_delegate_set() { if [[ "$SAFE_ENTRY" == 1 ]]; then SAFE_CALLER_ENV["$1"]="$2"; else export "$1=$2"; fi; }
+safe_delegate_unset() {
+  local n
+  for n in "$@"; do if [[ "$SAFE_ENTRY" == 1 ]]; then unset "SAFE_CALLER_ENV[$n]"; else unset "$n"; fi; done
+}
+# The value of a caller's variable, empty when it was not set (a delegate's own name, read for what the delegate will resolve).
+safe_caller_val() { safe_caller_var "$1" || true; }
+# The scratch of safe's own, under the cache root: no directory the caller named holds a result file the gate writes and then reads. Assigned once the roots are known; created only when a
+# program is about to make a file there (safe_scratch_ensure), so that a command that only reads creates nothing (a cold home stays cold).
+safe_env_scratch() {
+  [[ "$SAFE_ENTRY" == 1 ]] || return 0
+  TMPDIR="$SAFE_ROOT_CACHE/tmp"; export TMPDIR
+  SAFE_SCRATCH="$TMPDIR"
+}
+safe_scratch_ensure() {
+  [[ "$SAFE_ENTRY" == 1 && -n "${SAFE_SCRATCH-}" && "$TMPDIR" == "$SAFE_SCRATCH" ]] || return 0
+  [[ -d "$SAFE_SCRATCH" && -O "$SAFE_SCRATCH" && ! -L "$SAFE_SCRATCH" ]] || { mkdir -p -m 0700 -- "$SAFE_SCRATCH" 2>/dev/null || true; }
+  return 0
+}
+# A proxy and a certificate bundle are configuration under the roots (ticket 1682, B3), never the caller's environment: the keys install.network.proxy, install.network.no_proxy and
+# install.network.ca_file of the run configuration are put into the environment of the tools this program starts (curl, git), and nothing else is. A proxy that is not an http(s) URL
+# and a bundle that is not an absolute file are ignored, with one line. The file is read only when it names "network" (no process on the common path).
+safe_env_network() {
+  [[ "$SAFE_ENTRY" == 1 ]] || return 0
+  local cfg="$SAFE_ROOT_RUN_CONFIG/config.json" text="" proxy="" no_proxy="" ca=""
+  [[ -r "$cfg" ]] || return 0
+  text="$(<"$cfg")"
+  [[ "$text" == *'"network"'* ]] || return 0
+  { IFS= read -r proxy; IFS= read -r no_proxy; IFS= read -r ca; } < <(jq -r '(.install.network.proxy // ""), (.install.network.no_proxy // ""), (.install.network.ca_file // "")' <<<"$text" 2>/dev/null) || true
+  if [[ -n "$proxy" ]]; then
+    if [[ "$proxy" =~ ^https?://[^[:space:]]+$ ]]; then
+      HTTPS_PROXY="$proxy"; https_proxy="$proxy"; HTTP_PROXY="$proxy"; http_proxy="$proxy"; export HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
+    else printf 'safe: install.network.proxy is not an http(s) URL; ignored\n' >&2; fi
+  fi
+  if [[ -n "$no_proxy" ]]; then NO_PROXY="$no_proxy"; export NO_PROXY; export no_proxy="$no_proxy"; fi
+  if [[ -n "$ca" ]]; then
+    if [[ "$ca" == /* && -f "$ca" ]]; then SSL_CERT_FILE="$ca"; CURL_CA_BUNDLE="$ca"; export SSL_CERT_FILE CURL_CA_BUNDLE
+    else printf 'safe: install.network.ca_file is not an absolute file; ignored\n' >&2; fi
+  fi
+  return 0
+}
+# The floor of each deadline name is the value safe uses when the name is not set (ticket 1682, B3): a caller's environment can lengthen a deadline, never shorten it (a shorter one makes the
+# evidence time out, and an outage is a pass wherever an infrastructure cause is tolerated). One table, name to default, read by the three programs. The audit's leash, 730, is
+# 15*2 + 90*2 + 80*(4+1) + 120: lib/gate-lib.sh computes it, and a case of tests/contract/drift.sh holds the two equal. The budgets the gate itself hands the auditor per call are not
+# this environment: they are the arguments --socket-budget and --fresh-budget.
+safe_deadline_default() {
+  case "$1" in
+    SAFE_AUDIT_SOCKET_TIMEOUT) printf 15 ;;
+    SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT|SAFE_HOST_ALLOW_REVIEW_TIMEOUT|SAFE_RUN_PREFLIGHT_TIMEOUT) printf 90 ;;
+    SAFE_AUDIT_SSH_CONNECT_TIMEOUT) printf 10 ;;
+    SAFE_INSTALL_TIMEOUT_SECONDS) printf 730 ;;
+    *) printf 0 ;;
+  esac
+}
+# --- end of the environment entry ---
 
 SAFE_RUN_VERSION="0.2.0"
-SAFE_RUN_NO_INIT="${SAFE_RUN_NO_INIT:-0}"
+# The first-run initialisation is skipped by the ARGUMENT --no-init only (ticket 1682, B3): no variable asks for it.
+SAFE_RUN_NO_INIT=0
+SAFE_RUNNER_NAME=""
 
 # The roots record (ticket 1682, B2): where safe reads and writes its configuration, stores, receipts, logs, caches and state is named by ONE file beside the dispatcher, `safe-roots`,
 # written by install.sh: `key=value` lines read by this loop and never sourced. No environment variable, no HOME and no XDG variable names a root. The reader is the same text in safe, safe-run
@@ -101,6 +273,8 @@ _safe_run_self="$(readlink -f "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" || _safe_run
 SAFE_RUN_SELF_DIR="${_safe_run_self%/*}"
 unset _safe_run_self
 safe_roots_load "$SAFE_RUN_SELF_DIR"
+safe_env_scratch
+safe_env_network
 # One root, one store (ticket 1682, B2): the run directory under the record's configuration root. No second, canonical store, no token that blesses another.
 CONFIG_DIR="$SAFE_ROOT_RUN_CONFIG"
 DATA_DIR="$SAFE_ROOT_RUN_DATA"
@@ -186,20 +360,38 @@ TOOL_PROBE_DIRS=(
 # The deadlines the environment may set (ticket 1682, B1): accepted from SAFE_DEADLINE_FLOOR to 99999 seconds. A value outside is dropped with ONE line on stderr, so
 # the default the code names applies; checked once, at the start, for the names this program reads.
 SAFE_DEADLINE_FLOOR=5
+SAFE_DEADLINE_DEFAULT_FLOORS=1   # 0 only in the copy a test lays out with --floor: its short deadlines
 safe_deadlines_normalize() {
-  local name value
+  local name value floor default
   for name in SAFE_RUN_PREFLIGHT_TIMEOUT SAFE_HOST_ALLOW_REVIEW_TIMEOUT; do
     value="${!name-}"
     [[ -n "$value" ]] || continue
-    if [[ "$value" =~ ^[0-9]{1,5}$ ]] && (( 10#$value >= SAFE_DEADLINE_FLOOR )); then continue; fi
-    printf 'safe: %s=%s is outside %s..99999 seconds; the default applies\n' "$name" "$value" "$SAFE_DEADLINE_FLOOR" >&2
+    floor="$SAFE_DEADLINE_FLOOR"
+    if (( SAFE_DEADLINE_DEFAULT_FLOORS )); then default="$(safe_deadline_default "$name")"; (( default <= floor )) || floor="$default"; fi
+    if [[ "$value" =~ ^[0-9]{1,5}$ ]] && (( 10#$value >= floor )); then continue; fi
+    if [[ "$value" =~ ^[0-9]{1,5}$ ]] && (( 10#$value >= SAFE_DEADLINE_FLOOR )); then
+      printf 'safe: %s=%s is below the %s seconds safe uses when it is not set; a caller can lengthen a deadline, never shorten it: the default applies\n' "$name" "$value" "$floor" >&2
+    else
+      printf 'safe: %s=%s is outside %s..99999 seconds; the default applies\n' "$name" "$value" "$SAFE_DEADLINE_FLOOR" >&2
+    fi
     unset "$name"
   done
 }
 safe_deadlines_normalize
 
 # The commands that REPORT on the tools (and the ones that print a version or a help text) run on a machine that lacks some of them: see safe_tools_report_check.
-case "${1:-}" in
+# The leading arguments the gate hands its programs (ticket 1682, B3) are not the command: the command is the first word after them.
+safe_command_word() {
+  while (( $# )); do
+    case "$1" in
+      --no-init|--socket-consent) shift ;;
+      --result-out|--artifact-lockfile|--scratch|--runner-name|--socket-budget|--fresh-budget) shift; (( $# )) && shift ;;
+      *) break ;;
+    esac
+  done
+  printf '%s' "${1:-}"
+}
+case "$(safe_command_word "$@")" in
   status|--version|-V|version|help|-h|--help|"") safe_tools_report_check ;;
   *) safe_tools_start_check ;;
 esac
@@ -308,14 +500,23 @@ safe_gate_tty_printf() {
 safe_gate_mirror_stderr() {
   [[ ! -t 2 ]] && safe_gate_operator_terminal || return 0
   { : >/dev/tty; } 2>/dev/null || return 0
-  local current=""
-  current="$(readlink "/proc/$$/fd/2" 2>/dev/null)" || current=""
-  if [[ -n "${current}" && "${current}" == "${SAFE_GATE_TTY_MIRROR:-}" ]]; then
-    return 0
+  # Ticket 1682, B3: no variable says "already mirrored" (an inherited value could suppress the mirror the operator-terminal ruling asks for). The claim is READ: the parent is a
+  # program of this layout (the same interpreter, started as `<interpreter> -p <a program beside this one>`, the line the installer writes; anything else mirrors) and its stderr is this stderr, a pipe. Any doubt mirrors.
+  local mine="" theirs="" own="" parent_script=""
+  local -a pargv=()
+  mine="$(readlink "/proc/$$/fd/2" 2>/dev/null)" || mine=""
+  if [[ "${mine}" == pipe:* ]] && mapfile -d '' -t pargv < "/proc/${PPID}/cmdline" 2>/dev/null; then
+    [[ "${pargv[1]:-}" == -p ]] && parent_script="${pargv[2]:-}"
+    theirs="$(readlink "/proc/${PPID}/fd/2" 2>/dev/null)" || theirs=""
+    if [[ "${theirs}" == "${mine}" && -n "${parent_script}" && "$(readlink "/proc/${PPID}/exe" 2>/dev/null)" == "$(readlink "/proc/$$/exe" 2>/dev/null)" ]]; then
+      own="$(readlink -f -- "$0" 2>/dev/null)" || own=""
+      parent_script="$(readlink -f -- "${parent_script}" 2>/dev/null)" || parent_script=""
+      if [[ -n "${own}" && -n "${parent_script}" && "${parent_script%/*}" == "${own%/*}" ]]; then
+        case "${parent_script##*/}" in safe|safe-run|safe-audit) return 0 ;; esac
+      fi
+    fi
   fi
   exec 2> >(tee -a /dev/tty >&2 2>/dev/null)
-  SAFE_GATE_TTY_MIRROR="$(readlink "/proc/$$/fd/2" 2>/dev/null)" || SAFE_GATE_TTY_MIRROR=""
-  export SAFE_GATE_TTY_MIRROR
 }
 
 # Stage a replacement BESIDE the file it will replace, and print its path.
@@ -675,7 +876,7 @@ delegate_gated_tool_if_applicable() {
   if [[ "$SANDBOX_FLAGS_EXPLICIT" == "1" ]]; then
     info "sandbox flags do not apply when delegating to the gate"
   fi
-  exec "$target" "$@"
+  safe_exec_delegate "$target" "$@"
 }
 
 # Resolve a bare tool name against node_modules/.bin in the current directory
@@ -1073,9 +1274,11 @@ host_runner_binary() {
     uvx) expected_tool="uv" ;;
     *) return 1 ;;
   esac
-  if [[ -n "$(PATH="$(safe_caller_path)" type -P mise)" ]]; then
+  local mise_bin
+  mise_bin="$(PATH="$(safe_caller_path)" type -P mise)"
+  if [[ -n "$mise_bin" ]]; then
     local mise_real
-    mise_real=$(PATH="$(safe_caller_path)" mise which "$kind" --tool="$expected_tool" 2>/dev/null || true)
+    mise_real=$(safe_as_caller "$mise_bin" which "$kind" --tool="$expected_tool" 2>/dev/null || true)
     if [[ -n "$mise_real" && -x "$mise_real" ]]; then
       case "$(readlink -f "$mise_real")" in
         */installs/"$expected_tool"/*) ;;
@@ -1099,7 +1302,7 @@ run_host_allow() {
         die "real npx not configured. Run: safe run link"
       fi
       # --yes silences npx's own confirm; --ignore-scripts blocks lifecycle.
-      "$runner_bin" --yes --ignore-scripts --package="${pkg}@${version}" \
+      safe_as_caller "$runner_bin" --yes --ignore-scripts --package="${pkg}@${version}" \
         -- "${pkg##*/}" "${args[@]}"
       return $?
       ;;
@@ -1108,21 +1311,21 @@ run_host_allow() {
         die "real bunx not configured. Run: safe run link"
       fi
       # bun has no --ignore-scripts on bunx; trust is the whole point of host-allow.
-      "$runner_bin" "${pkg}@${version}" "${args[@]}"
+      safe_as_caller "$runner_bin" "${pkg}@${version}" "${args[@]}"
       return $?
       ;;
     uv)
       if ! runner_bin=$(host_runner_binary uvx); then
         die "real uvx not configured. Run: safe run link"
       fi
-      "$runner_bin" "${pkg}==${version}" "${args[@]}"
+      safe_as_caller "$runner_bin" "${pkg}==${version}" "${args[@]}"
       return $?
       ;;
     pipx)
       if ! runner_bin=$(host_runner_binary pipx); then
         die "real pipx not configured. Run: safe run link"
       fi
-      "$runner_bin" run --spec "${pkg}==${version}" "$pkg" "${args[@]}"
+      safe_as_caller "$runner_bin" run --spec "${pkg}==${version}" "$pkg" "${args[@]}"
       return $?
       ;;
   esac
@@ -1132,10 +1335,34 @@ run_host_allow() {
 # Execution: Podman sandbox
 # ---------------------------------------------------------------------------
 podman_available() { command -v podman >/dev/null 2>&1; }
+# The operator's own keyring (signing a statement, exporting a key to pin): the record's home, never a GNUPGHOME of the caller's (ticket 1682, B3).
+safe_gpg() { env HOME="$SAFE_ROOT_HOME" gpg "$@"; }
+# podman runs under the environment the gate builds (ticket 1682, B3): the operator's home (the record's: its images and containers.conf live there), the runtime directory built from
+# the user id (never the caller's value), and, only when the run asked for --proxy, the proxy names the caller holds. No other variable of the caller (CONTAINERS_CONF, CONTAINER_HOST...) reaches it.
+# A scanner (the probed class) runs under the operator's home, the record's, as podman does (ticket 1682, B3): the version manager behind a shim keeps its trust state there, and syft reaches the
+# container through podman's socket in the runtime directory built from the user id.
+safe_run_probed() {
+  local -a e=(env HOME="$SAFE_ROOT_HOME")
+  safe_scratch_ensure
+  [[ ! -d "/run/user/$UID" ]] || e+=("XDG_RUNTIME_DIR=/run/user/$UID")
+  "${e[@]}" "$@"
+}
+safe_podman() {
+  local -a e=(env HOME="$SAFE_ROOT_HOME")
+  local n v
+  [[ ! -d "/run/user/$UID" ]] || e+=("XDG_RUNTIME_DIR=/run/user/$UID")
+  if [[ "${PROXY_PASSTHROUGH:-0}" == 1 ]]; then
+    for n in HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy; do
+      v="$(safe_caller_val "$n")"
+      [[ -z "$v" ]] || e+=("$n=$v")
+    done
+  fi
+  "${e[@]}" podman "$@"
+}
 
 ensure_image() {
   local image="$1"
-  podman image exists "$image" 2>/dev/null && return 0
+  safe_podman image exists "$image" 2>/dev/null && return 0
   die "container image not pulled: $image
   fix: podman pull $image"
 }
@@ -1276,7 +1503,7 @@ run_sandbox() {
   )
 
   local container_id exit_code=0 sbom_tmp="" grype_json="" critical_count=0 grype_output=""
-  container_id=$(podman "${podman_args[@]}")
+  container_id=$(safe_podman "${podman_args[@]}")
   [[ -n "$container_id" ]] || die "failed to create sandbox container"
 
   local start_args=(start -a)
@@ -1285,7 +1512,7 @@ run_sandbox() {
   fi
 
   set +e
-  podman "${start_args[@]}" "$container_id"
+  safe_podman "${start_args[@]}" "$container_id"
   exit_code=$?
   set -e
 
@@ -1294,14 +1521,14 @@ run_sandbox() {
   grype_exe="$(safe_run_scanner grype || true)"
   if [[ -n "$syft_exe" ]]; then
     sbom_tmp="/tmp/safe-run-sbom-${container_id:0:12}.json"
-    if "$syft_exe" "podman:$container_id" -o cyclonedx-json > "$sbom_tmp" 2>/dev/null; then
+    if safe_run_probed "$syft_exe" "podman:$container_id" -o cyclonedx-json > "$sbom_tmp" 2>/dev/null; then
       if [[ -n "$grype_exe" ]]; then
-        grype_json=$(mktemp)
-        if "$grype_exe" "sbom:$sbom_tmp" -o json -q > "$grype_json" 2>/dev/null; then
+        grype_json=$(safe_scratch_ensure; mktemp)
+        if safe_run_probed "$grype_exe" "sbom:$sbom_tmp" -o json -q > "$grype_json" 2>/dev/null; then
           critical_count=$(jq '[.matches[]? | select((.vulnerability.severity // "") == "Critical" or (.vulnerability.severity // "") == "CRITICAL")] | length' "$grype_json" 2>/dev/null || echo 0)
           if (( critical_count > 0 )); then
             warn "post-sandbox audit found critical CVEs in container:"
-            grype_output=$("$grype_exe" "sbom:$sbom_tmp" --fail-on critical -q 2>&1 || true)
+            grype_output=$(safe_run_probed "$grype_exe" "sbom:$sbom_tmp" --fail-on critical -q 2>&1 || true)
             [[ -n "$grype_output" ]] && printf '%s\n' "$grype_output" >&2
             SANDBOX_AUDIT_EXTRA="sbom_vulns=${critical_count}:critical"
           else
@@ -1314,7 +1541,7 @@ run_sandbox() {
     [[ -n "$sbom_tmp" ]] && rm -f "$sbom_tmp"
   fi
 
-  podman rm "$container_id" >/dev/null 2>&1 || true
+  safe_podman rm "$container_id" >/dev/null 2>&1 || true
   return "$exit_code"
 }
 
@@ -1362,10 +1589,10 @@ _safe_audit_run_json() {
   local extra=()
   [[ -n "$installer" ]] && extra=(--installer "$installer")
   if [[ -n "$leash" ]] && command -v timeout >/dev/null 2>&1; then
-    SAFE_AUDIT_NO_INIT=1 timeout "$leash" "$AUDIT_EXE" package-audit "$spec" \
+    safe_start timeout "$leash" "$AUDIT_EXE" --no-init package-audit "$spec" \
       --ecosystem "$ecosystem" ${extra[@]+"${extra[@]}"} --json </dev/null 2>/dev/null
   else
-    SAFE_AUDIT_NO_INIT=1 "$AUDIT_EXE" package-audit "$spec" \
+    safe_start "$AUDIT_EXE" --no-init package-audit "$spec" \
       --ecosystem "$ecosystem" ${extra[@]+"${extra[@]}"} --json </dev/null 2>/dev/null
   fi
 }
@@ -2223,7 +2450,7 @@ host_allow_export_signed() (
   # conditional, where errexit is off, and must still see the failure.
   mkdir -p -- "$out_dir" || die "could not create the export directory $out_dir"
   dest="$out_dir/host-allow.$host.json"
-  staging=$(mktemp -d "$out_dir/.host-allow-sign.XXXXXX") \
+  staging=$(safe_scratch_ensure; mktemp -d "$out_dir/.host-allow-sign.XXXXXX") \
     || die "could not stage the signed export in $out_dir"
   trap 'rm -rf -- "$staging"' EXIT
   jq --arg host "$host" --arg exported_at "$(now_iso)" \
@@ -2242,7 +2469,7 @@ signed_export_publish() {
   signing_key=$(config_get '.follow.signing_key' '')
   local key_args=()
   [[ -z "$signing_key" ]] || key_args=(--local-user "$signing_key")
-  gpg --armor --detach-sign "${key_args[@]}" \
+  safe_gpg --armor --detach-sign "${key_args[@]}" \
     --output "$staging/export.json.asc" -- "$staging/export.json" \
     || die "could not sign export; check follow.signing_key or the default GPG key and retry at an operator terminal"
   mv -f -- "$staging/export.json.asc" "$dest.asc" \
@@ -2468,9 +2695,9 @@ follow_fingerprint_valid() { [[ "$1" =~ ^([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})$ ]]; 
 
 follow_export_key() {
   local fingerprint="$1" dest="$2" primary
-  gpg --no-options --batch --export "$fingerprint" > "$dest" 2>/dev/null || return 1
+  safe_gpg --no-options --batch --export "$fingerprint" > "$dest" 2>/dev/null || return 1
   [[ -s "$dest" ]] || return 1
-  primary=$(gpg --no-options --batch --with-colons --show-keys "$dest" 2>/dev/null |
+  primary=$(safe_gpg --no-options --batch --with-colons --show-keys "$dest" 2>/dev/null |
     awk -F: '$1 == "pub" {if ($2 == "r" || $2 == "e") exit 1; want=1; next}
       want && $1 == "fpr" {print $10; want=0}') || return 1
   [[ "$primary" == "$fingerprint" ]]
@@ -2478,7 +2705,7 @@ follow_export_key() {
 
 follow_subkey_primary() {
   local fingerprint="$1"
-  gpg --no-options --batch --with-colons --list-keys "$fingerprint" 2>/dev/null |
+  safe_gpg --no-options --batch --with-colons --list-keys "$fingerprint" 2>/dev/null |
     awk -F: -v want="$fingerprint" '
       $1 == "pub" {record="pub"; primary=""; next}
       $1 == "sub" {record="sub"; next}
@@ -2503,7 +2730,7 @@ cmd_host_allow_follow_signer() (
     ((.follow.signers == null) or
       (.follow.signers | type == "array" and all(.[]; type == "string")))' \
     <<<"$current" >/dev/null || die "malformed follow config; repair $config at an operator terminal"
-  staging=$(mktemp -d)
+  staging=$(safe_scratch_ensure; mktemp -d)
   trap 'rm -rf -- "$staging"' EXIT
   if [[ "$action" == "add" ]]; then
     require_cmd gpg
@@ -2983,7 +3210,7 @@ cmd_host_allow_follow() (
   (( ${#files[@]} )) || { info "follow: nothing to do"; return 0; }
   require_cmd gpg
   local staging signers='[]' valid_config=1
-  staging=$(mktemp -d)
+  staging=$(safe_scratch_ensure; mktemp -d)
   trap 'rm -rf -- "$staging"' EXIT
   signers=$(follow_pinned_signers) || { signers='[]'; valid_config=0; }
   follow_keyring_init "$staging" "$signers"
@@ -3207,7 +3434,7 @@ cmd_private_registry_export() (
   fi
   local staging dest="$out_dir/private-registries.$host.json"
   mkdir -p -- "$out_dir" || die "could not create the export directory $out_dir"
-  staging=$(mktemp -d "$out_dir/.private-registries-sign.XXXXXX") || die "could not stage the signed statement in $out_dir"
+  staging=$(safe_scratch_ensure; mktemp -d "$out_dir/.private-registries-sign.XXXXXX") || die "could not stage the signed statement in $out_dir"
   trap 'rm -rf -- "$staging"' EXIT
   printf '%s\n' "$document" > "$staging/export.json" || die "could not stage the signed statement"
   signed_export_publish "$staging" "$dest" "safe run private-registry export --sign"
@@ -3240,7 +3467,7 @@ cmd_private_registry_follow() (
   (( ${#files[@]} )) || return 0
   require_cmd gpg
   local staging signers valid_config=1
-  staging=$(mktemp -d)
+  staging=$(safe_scratch_ensure; mktemp -d)
   trap 'rm -rf -- "$staging"' EXIT
   signers=$(follow_pinned_signers) || { signers='[]'; valid_config=0; }
   follow_keyring_init "$staging" "$signers"
@@ -3742,7 +3969,7 @@ cmd_host_allow_review() {
   fi
 
   local entries_tmp report_json now_epoch
-  entries_tmp=$(mktemp)
+  entries_tmp=$(safe_scratch_ensure; mktemp)
   now_epoch=$(date +%s)
 
   local entry name version ecosystem added age_days added_epoch malformed
@@ -4080,7 +4307,7 @@ cmd_block_import() {
   fi
   local tmp imported_tmp today
   tmp=$(stage_beside "$BLOCKED_FILE")
-  imported_tmp=$(mktemp)
+  imported_tmp=$(safe_scratch_ensure; mktemp)
   today=$(date -I)
 
   if printf '%s' "$body" | jq -e . >/dev/null 2>&1; then
@@ -4107,12 +4334,12 @@ cmd_block_import() {
   fi
 
   local normalized_tmp
-  normalized_tmp=$(mktemp)
+  normalized_tmp=$(safe_scratch_ensure; mktemp)
   printf '%s\n' '{"packages":{}}' > "$normalized_tmp"
   while IFS=$'\t' read -r pkg added; do
     local normalized_pkg normalized_merge_tmp
     normalized_pkg=$(normalize_block_package_name_or_warn "$pkg") || continue
-    normalized_merge_tmp=$(mktemp)
+    normalized_merge_tmp=$(safe_scratch_ensure; mktemp)
     jq --arg p "$normalized_pkg" --arg d "$added" '
       .packages[$p] = { added: $d }' "$normalized_tmp" > "$normalized_merge_tmp"
     mv "$normalized_merge_tmp" "$normalized_tmp"
@@ -4182,13 +4409,13 @@ cmd_status() {
   host_allow_digest_status_lines
   echo
   if podman_available; then
-    echo "podman: $(podman --version)"
+    echo "podman: $(safe_podman --version)"
     echo "images:"
     local img
     for img in "$NODE_IMAGE_DEFAULT" "$NODE_IMAGE_ALT" "$BUN_IMAGE" \
                "$UV_IMAGE_DEFAULT" "$UV_IMAGE_ALT" \
                "$PYTHON_IMAGE_DEFAULT" "$PYTHON_IMAGE_ALT"; do
-      if podman image exists "$img" 2>/dev/null; then
+      if safe_podman image exists "$img" 2>/dev/null; then
         printf "  [x] %s\n" "$img"
       else
         printf "  [ ] %s\n" "$img"
@@ -4547,7 +4774,7 @@ cmd_install() {
   fi
 
   local rc=0
-  podman run --rm "${tty_flags[@]}" \
+  safe_podman run --rm "${tty_flags[@]}" \
     "${network_arg[@]}" \
     "${base_args[@]}" \
     -v "${PWD}:/work:Z,${mount_opt}" -w /work \
@@ -4684,13 +4911,16 @@ main() {
 
   local argv0
   argv0=$(basename "$0")
-  # A script exec'd with `exec -a NAME` still sees its own path as $0 (the
-  # kernel hands the interpreter the script path), so the mise wrapper names the
-  # runner out of band. Only the three runner names are honored.
-  case "${SAFE_RUN_RUNNER_ARGV0:-}" in
-    npx|bunx|uvx) [[ "$argv0" == "safe-run" ]] && argv0="$SAFE_RUN_RUNNER_ARGV0" ;;
-  esac
-  unset SAFE_RUN_RUNNER_ARGV0
+  # Two leading arguments are the dispatcher's and the wrappers' (ticket 1682, B3), never the user's: --no-init (a probe must not seed state) and --runner-name NAME. A script
+  # exec'd with `exec -a NAME` still sees its own path as $0 (the kernel hands the interpreter the script path), so the wrapper names the runner out of band; only the three
+  # runner names are honored, and only for a program that was started as safe-run. No variable carries either.
+  while [[ "${1:-}" == --no-init || "${1:-}" == --runner-name ]]; do
+    if [[ "$1" == --no-init ]]; then SAFE_RUN_NO_INIT=1; shift; continue; fi
+    case "${2:-}" in
+      npx|bunx|uvx) [[ "$argv0" == "safe-run" ]] && argv0="$2" ;;
+    esac
+    shift; [[ $# -eq 0 ]] || shift
+  done
   detect_runner "$argv0"
   if [[ "$SAFE_RUN_NO_INIT" != "1" ]]; then
     # host-allow review and export are read-only reports over the trust

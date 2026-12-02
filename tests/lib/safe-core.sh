@@ -61,14 +61,48 @@ safe_core_test_prepare() {
 #                  stores fails here, before anything runs.
 #   --root key=D   one root (home, config, data, cache, completions, zshrc) elsewhere than under --roots-under; --operator-home D is --root home=D
 #   --floor N      the copies accept a deadline of N seconds or more instead of the floor of 5 (ticket 1682, B1): for a case that needs a short deadline.
+# safe_test_env_passthrough <program file>: edits a COPY of a program so that its entry passes on the variables of a fixture program's parameters (every non-SAFE name and SAFE_TEST_*)
+# instead of removing them (ticket 1682, B3). A layout does it unless asked --strict-env; a suite that copies a program by hand calls it on its copy.
+# safe_test_installed_interpreter_line <repo root>: the first line install.sh writes on a program (stage_program: `#!<bash> -p`, the bash chosen by the installer's own loop, read out of
+# install.sh itself so that there is one text). A strict layout starts its programs the way an installation does.
+safe_test_installed_interpreter_line() {
+  local root="$1" SAFE_BASH=""
+  eval "$(sed -n '/^SAFE_BASH=""$/,/^unset _candidate$/p' "$root/install.sh")"
+  [[ -n "$SAFE_BASH" ]] || return 1
+  printf '#!%s -p' "$SAFE_BASH"
+}
+
+safe_test_env_passthrough() {
+  local f="$1"
+  sed -i 's#^      \*) unset "\$__safe_n" 2>/dev/null || true ;;$#      *) ;;#' "$f" || return 1
+  grep -q '^      \*) ;;$' "$f" || return 1
+  sed -i 's#^      SAFE_TEST_\*) unset "\$__safe_n" 2>/dev/null || true ;;$#      SAFE_TEST_*) ;;#' "$f" || return 1
+  # and the harness's own HOME: the stubs it lays out for the gate's tools keep their state under it (the home of the tools is /dev/null in the program as installed)
+  sed -i 's|^  HOME=/dev/null; export HOME$|  : |' "$f" || return 1
+  grep -q '^  : $' "$f" || return 1
+}
+
+# safe_test_env_passthrough_all <program file>: as safe_test_env_passthrough, and every SAFE_* name too (a suite whose stub programs are driven by hundreds of SAFE_* parameters, tests/install/run.sh).
+# The purge is the thing under test elsewhere (tests/contract/env_inherit.sh runs the entry as installed); here it would only hide the stubs' parameters.
+safe_test_env_passthrough_all() {
+  local f="$1"
+  safe_test_env_passthrough "$f" || return 1
+  sed -i 's#^      SAFE_\*) SAFE_PURGED+=("\$__safe_n"); unset "\$__safe_n" 2>/dev/null || true ;;$#      SAFE_*) ;;#' "$f" || return 1
+  grep -q '^      SAFE_\*) ;;$' "$f" || return 1
+}
+
 safe_test_layout() {
-  local root="$1" dir="$2" tools_dir="" floor="" system_path="" probe_dir="" operator_home="" prog roots_under="" kv
+  local root="$1" dir="$2" tools_dir="" floor="" system_path="" probe_dir="" operator_home="" prog roots_under="" kv kev_url="" strict_env=0 seam_name seam_line
+  local -a seams=()
   local -a root_overrides=()
   shift 2
   while (( $# )); do
     case "$1" in
       --tools-dir) tools_dir="$2"; shift 2 ;;
       --floor) floor="$2"; shift 2 ;;
+      --kev-url) kev_url="$2"; shift 2 ;;
+      --strict-env) strict_env=1; shift ;;
+      --seam) seams+=("$2"); shift 2 ;;
       --probe-dir) probe_dir="$2"; shift 2 ;;
       --system-path) system_path="$2"; shift 2 ;;
       --operator-home) operator_home="$2"; root_overrides+=("home=$2"); shift 2 ;;
@@ -84,6 +118,7 @@ safe_test_layout() {
   install -m 0644 "$root/lib/gate-lib.sh" "$dir/safe-gate-lib.sh" || return 1
   install -m 0644 "$root/docs/contract/agent-contract.json" "$dir/safe-agent-contract.json" || return 1
   install -m 0644 "$root/share/tools.list" "$dir/safe-tools.list" || return 1
+  install -m 0644 "$root/share/env.list" "$dir/safe-env.list" || return 1
   for prog in safe safe-run safe-audit; do
     if [[ -n "$tools_dir" ]]; then
       sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${tools_dir}:/usr/bin:/bin#" "$dir/$prog" || return 1
@@ -97,9 +132,36 @@ safe_test_layout() {
       sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${system_path}#" "$dir/$prog" || return 1
     fi
     if [[ -n "$floor" ]]; then
-      sed -i "s#^SAFE_DEADLINE_FLOOR=5\$#SAFE_DEADLINE_FLOOR=${floor}#" "$dir/$prog" 2>/dev/null || true
+      sed -i "s#^SAFE_DEADLINE_FLOOR=5\$#SAFE_DEADLINE_FLOOR=${floor}#; s#^SAFE_DEADLINE_DEFAULT_FLOORS=1 #SAFE_DEADLINE_DEFAULT_FLOORS=0 #" "$dir/$prog" 2>/dev/null || true
     fi
   done
+  # The environment entry removes every non-SAFE variable the caller exported (ticket 1682, B3), and a suite hands its fixture programs their parameters by environment (a mock's log path,
+  # its mode): the COPY a layout lays out passes those on, unless the suite asks for the real thing (--strict-env: the entry as installed, which the environment cases of
+  # tests/contract/env_inherit.sh use). The SAFE_* purge and the rebuilt HOME, TMPDIR and locale are not touched.
+  if (( ! strict_env )); then
+    for prog in safe safe-run safe-audit; do safe_test_env_passthrough "$dir/$prog" || return 1; done
+  fi
+  # A name the programs no longer read from the environment (ticket 1682, B3: a channel is an argument, a weakening value is a flag or a constant) comes back, in the COPY only, for a suite that
+  # drives a program through it: --seam NAME keeps NAME through the entry's purge and reads it where the program assigns it (`NAME=value` becomes `NAME="${NAME:-value}"`). The program of
+  # the checkout and an unmodified layout read nothing of it; one case of tests/contract/env_inherit.sh holds that.
+  for seam_name in ${seams[@]+"${seams[@]}"}; do
+    for prog in safe safe-run safe-audit; do
+      sed -i "s#^      PATH|TERM|NO_COLOR|#      ${seam_name}) ;;\n&#" "$dir/$prog" || return 1
+      grep -q "^      ${seam_name}) ;;\$" "$dir/$prog" || return 1
+      sed -i -E 's#^('"${seam_name}"')=(.*)$#\1="${\1:-\2}"#' "$dir/$prog" || return 1
+    done
+  done
+  # a strict layout is the programs as installed: the interpreter line the installer writes (BASH_ENV, an exported function and a `bash` on PATH then change nothing, as installed)
+  if (( strict_env )); then
+    local interp
+    interp="$(safe_test_installed_interpreter_line "$root")" || return 1
+    for prog in safe safe-run safe-audit; do sed -i "1s|.*|${interp}|" "$dir/$prog" || return 1; done
+  fi
+  # the KEV address is a constant of the auditor (ticket 1682, B3): a suite that needs another one edits the COPY it lays out, never the program of the checkout
+  if [[ -n "$kev_url" ]]; then
+    sed -i "s#^DEFAULT_CISA_KEV_URL=.*\$#DEFAULT_CISA_KEV_URL=\"${kev_url}\"#" "$dir/safe-audit" || return 1
+    grep -qF "DEFAULT_CISA_KEV_URL=\"${kev_url}\"" "$dir/safe-audit" || return 1
+  fi
   if [[ -n "${SAFE_TEST_CORE:-}" && -x "${SAFE_TEST_CORE}" ]]; then
     install -m 0755 "$SAFE_TEST_CORE" "$dir/safe-core" || return 1
   fi

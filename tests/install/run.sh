@@ -627,11 +627,27 @@ write_safe_audit_stub() {
 
   cat > "${bin_dir}/safe-audit" <<'STUB'
 #!/usr/bin/env bash
+# The gate's leading ARGUMENTS to the auditor (ticket 1682, B3) are set aside: the cases below are written against the command word and against the two variables the stub used to read
+# (the result file, the consent), which it takes from the arguments now and hands on to the real auditor as it got them.
+PATH=/usr/bin:/bin   # a program of safe does its own entry and runs under the gate's PATH: the stand-in does the same, or a tool placed on the caller's PATH would answer for it
+LEAD=(); SAFE_AUDIT_RESULT_OUT=""; SAFE_AUDIT_SOCKET_CONSENT=""
+while :; do
+  case "${1:-}" in
+    --no-init) LEAD+=("$1"); shift ;;
+    --socket-consent) SAFE_AUDIT_SOCKET_CONSENT=granted; LEAD+=("$1"); shift ;;
+    --result-out) SAFE_AUDIT_RESULT_OUT="$2"; LEAD+=("$1" "$2"); shift 2 ;;
+    --scratch) TMPDIR="$2"; export TMPDIR; LEAD+=("$1" "$2"); shift 2 ;;
+    --socket-budget) SAFE_AUDIT_SOCKET_TIMEOUT="$2"; LEAD+=("$1" "$2"); shift 2 ;;
+    --fresh-budget) SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT="$2"; LEAD+=("$1" "$2"); shift 2 ;;
+    --artifact-lockfile) LEAD+=("$1" "$2"); shift 2 ;;
+    *) break ;;
+  esac
+done
 # effective-sources is local-only plumbing the stale readers depend on:
 # forward it to the REAL implementation so the tests exercise the real
 # source-identity derivation (delta-4 findings 3.2/N1).
 if [[ "${1:-}" == "effective-sources" ]]; then
-  exec "${SAFE_INSTALL_REAL_AUDIT:?}" "$@"
+  exec "${SAFE_INSTALL_REAL_AUDIT:?}" ${LEAD[@]+"${LEAD[@]}"} "$@"
 fi
 # The lane's two doors into the operator's stores are the REAL auditor's: the cases seed real stores in the test home.
 # SAFE_AUDIT_LANE_DOOR_STATUS makes a door fail, to show what a reader or a writer that fails leaves behind.
@@ -639,7 +655,7 @@ if [[ "${1:-}" == "lane-acceptances" || "${1:-}" == "lane-revoke" || "${1:-}" ==
   printf 'LANE_DOOR\t%s\tSAFE_RUN_CONFIG_DIR=%s\tSAFE_RUN_TRUST_OVERRIDE=%s\n' "$1" "${SAFE_RUN_CONFIG_DIR:-}" "${SAFE_RUN_TRUST_OVERRIDE:-}" >> "${SAFE_INSTALL_COMMAND_LOG}"
   [[ -z "${SAFE_AUDIT_LANE_DOOR_STATUS:-}" ]] || exit "${SAFE_AUDIT_LANE_DOOR_STATUS}"
   [[ "$1" != record-installed ]] || printf 'RECORD_INSTALLED_ARGS\t%s\tstdin_tty=%s\tCONFIG=%s\n' "$*" "$([[ -t 0 ]] && echo yes || echo no)" "${SAFE_RUN_CONFIG_DIR:-}" >> "${SAFE_INSTALL_COMMAND_LOG}"
-  exec "${SAFE_INSTALL_REAL_AUDIT:?}" "$@" 2>>"${SAFE_INSTALL_COMMAND_LOG}"
+  exec "${SAFE_INSTALL_REAL_AUDIT:?}" ${LEAD[@]+"${LEAD[@]}"} "$@" 2>>"${SAFE_INSTALL_COMMAND_LOG}"
 fi
 # A scripted private-registry check: a status and a result document.
 if [[ "${1:-}" == "private-npm-project" && -n "${SAFE_AUDIT_PRIVATE_MOCK_STATUS:-}" ]]; then
@@ -651,7 +667,7 @@ fi
 if [[ "${1:-}" == "private-npm-project" && "${SAFE_AUDIT_REAL_PRIVATE:-0}" == "1" ]]; then
   printf 'AUDIT\tprivate-npm-project\n' >> "${SAFE_INSTALL_COMMAND_LOG}"
   printf 'PRIVATE_PATH\t%s\n' "${PATH}" >> "${SAFE_INSTALL_COMMAND_LOG}"
-  exec "${SAFE_INSTALL_REAL_AUDIT:?}" "$@"
+  exec "${SAFE_INSTALL_REAL_AUDIT:?}" ${LEAD[@]+"${LEAD[@]}"} "$@"
 fi
 {
   printf 'AUDIT'
@@ -761,7 +777,7 @@ fi
 # asks for it, with the repository's Socket/OSV mocks first on PATH; otherwise it is the plain stub (exit 0, writes nothing).
 if [[ "${1:-}" == "package-audit" && " $* " == *" --gate install "* && "${SAFE_AUDIT_REAL_GATE:-0}" == "1" ]]; then
   printf 'REAL_GATE_AUDIT\t%s\tSAFE_AUDIT_SOCKET_CONSENT=%s\tstdin_tty=%s\n' "$2" "${SAFE_AUDIT_SOCKET_CONSENT:-}" "$([[ -t 0 ]] && echo yes || echo no)" >> "${SAFE_INSTALL_COMMAND_LOG}"
-  PATH="${SAFE_AUDIT_REAL_GATE_MOCKBIN}:${PATH}" exec "${SAFE_INSTALL_REAL_AUDIT:?}" "$@"
+  PATH="${SAFE_AUDIT_REAL_GATE_MOCKBIN}:${PATH}" exec "${SAFE_INSTALL_REAL_AUDIT:?}" ${LEAD[@]+"${LEAD[@]}"} "$@"
 fi
 # Project lane Socket evidence (package-audit --evidence-only): the document the real auditor writes, scripted.
 # SAFE_AUDIT_SOCKET_OUTCOMES maps "name@version" to an outcome (default clear), SAFE_AUDIT_SOCKET_CACHED_BLOCKS
@@ -1028,7 +1044,7 @@ if [[ "$__safe_argv0" != "mise" ]]; then
       printf 'safe gate: BLOCKED %s — safe-run not found beside the mise wrapper; rerun install.sh\n' "$__safe_argv0" >&2
       exit 100
     fi
-    SAFE_RUN_RUNNER_ARGV0="$__safe_argv0" exec "$__r" "$@"
+    exec "$__r" --runner-name "$__safe_argv0" "$@"
   done
   for __t in "${__safe_gated_argv0s[@]}"; do
     [[ "$__safe_argv0" == "$__t" ]] || continue
@@ -1154,7 +1170,12 @@ harness_tools_dir() {
 }
 harness_lower_floor() {
   local f
-  for f in "$@"; do [[ -f "$f" ]] && sed -i 's#^SAFE_DEADLINE_FLOOR=5$#SAFE_DEADLINE_FLOOR=1#' "$f"; done
+  for f in "$@"; do
+    [[ -f "$f" ]] || continue
+    sed -i 's#^SAFE_DEADLINE_FLOOR=5$#SAFE_DEADLINE_FLOOR=1#; s#^SAFE_DEADLINE_DEFAULT_FLOORS=1 #SAFE_DEADLINE_DEFAULT_FLOORS=0 #' "$f"
+    # the stubs of this suite are driven by hundreds of SAFE_* parameters: the harness copy keeps them (ticket 1682, B3; tests/contract/env_inherit.sh runs the entry as installed)
+    safe_test_env_passthrough_all "$f" || return 1
+  done
   return 0
 }
 
@@ -1815,9 +1836,9 @@ STUB
     printf 'NoNewPrivs:\t%s\n' "$nnp" > "${HOME_DIR}/status-fixture"
     rm -f "${HOME_DIR}/nnp-queries.log" "${HOME_DIR}/podman-invocations.log"
     doctor_out="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" SAFE_TEST_REAL_GREP="$real_grep" \
-      bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
+      bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --operator-home "${HOME_DIR}")/safe" doctor --json 2>/dev/null)"
     doctor_human="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" SAFE_TEST_REAL_GREP="$real_grep" \
-      bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor 2>/dev/null)"
+      bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --operator-home "${HOME_DIR}")/safe" doctor 2>/dev/null)"
     [[ "$(cat "${HOME_DIR}/nnp-queries.log")" == $'query\nquery' ]] \
       || { printf '%s\n' "$doctor_out" "$doctor_human" >&2; fail "$FUNCNAME (fixture $nnp not consumed)"; return; }
     jq -e '.dependencies.sandbox.podman.present == true' <<<"$doctor_out" >/dev/null \
@@ -2961,6 +2982,8 @@ case_composer_nonglobal_working_dir() {
 
 case_composer_working_dir_missing_audit_warns_once() {
   prepare_case "composer-missing-audit-warns-once" no
+  # a wrappers-only installation (the operator's choice, ticket 1949): the components record says there is no auditor, so the notice is the answer
+  printf 'schema=1\ncomponents=wrappers\n' > "${BIN_DIR}/safe-components"
   touch "${WORK_DIR}/composer.json"
   # With no scanner available, an install-class composer run warns exactly once
   # per process. `require` runs both the project scan and a package audit; the
@@ -4310,8 +4333,9 @@ case_unwritable_result_destination_blocks_without_operator() {
   prepare_case "unwritable-result-destination"
   touch "${WORK_DIR}/package.json"
   : > "${WORK_DIR}/not-a-dir"
-  # the data root is the record's (SAFE_DATA_DIR_FOR_CASE names it in the case's record): a root under a file
-  TMPDIR="${WORK_DIR}/not-a-dir/tmp" SAFE_DATA_DIR_FOR_CASE="${WORK_DIR}/not-a-dir/data" \
+  # the data root is the record's (SAFE_DATA_DIR_FOR_CASE names it in the case's record): a root under a file; so is the scratch of safe's own, under the cache root
+  rm -rf "${HOME_DIR}/.cache"; : > "${HOME_DIR}/.cache"
+  SAFE_DATA_DIR_FOR_CASE="${WORK_DIR}/not-a-dir/data" \
     SAFE_INSTALL_TEST_SCRIPT='npm ci' run_zsh
   assert_status 100 "$FUNCNAME" || return
   assert_log_not_contains_fragment $'REAL\tnpm' "$FUNCNAME" || return
@@ -4367,6 +4391,8 @@ case_clean_result_proceeds_quietly() {
 
 case_missing_safe_audit_warns_per_command() {
   prepare_case "missing-safe-audit-warns-per-command" no
+  # a wrappers-only installation (the operator's choice, ticket 1949): the components record says there is no auditor, so the notice is the answer
+  printf 'schema=1\ncomponents=wrappers\n' > "${BIN_DIR}/safe-components"
   SAFE_INSTALL_TEST_SCRIPT='npm install -g one; npm install -g two' run_zsh
   assert_status 0 "$FUNCNAME" || return
   # SEMANTIC DIFFERENCE vs the zsh wrappers: the "warn once" flag was a
@@ -4941,9 +4967,11 @@ case_gate_audit_leash_fits_component_budgets() {
   got="$(leash env)"
   [[ "${got}" == "730" ]] || { printf 'default leash %s, expected 730\n' "${got}" >&2; fail "$FUNCNAME"; return; }
 
-  # The explicit operator override wins absolutely.
+  # The operator's override can lengthen the leash and never shorten it (ticket 1682, B3): a shorter value than the computed leash is dropped.
   got="$(leash env SAFE_INSTALL_TIMEOUT_SECONDS=42)"
-  [[ "${got}" == "42" ]] || { printf 'override leash %s, expected 42\n' "${got}" >&2; fail "$FUNCNAME"; return; }
+  [[ "${got}" == "730" ]] || { printf 'shorter override leash %s, expected the computed 730\n' "${got}" >&2; fail "$FUNCNAME"; return; }
+  got="$(leash env SAFE_INSTALL_TIMEOUT_SECONDS=900)"
+  [[ "${got}" == "900" ]] || { printf 'longer override leash %s, expected 900\n' "${got}" >&2; fail "$FUNCNAME"; return; }
 
   # An invalid override is ignored, never handed to timeout(1) where it
   # would fail every audit as exit 125.
@@ -7297,7 +7325,9 @@ case_mise_wrapper_routes_runner_argv0_to_safe_run() {
   unlink "${bin}/safe-run"
   cat > "${bin}/safe-run" <<'STUB'
 #!/usr/bin/env bash
-printf 'SAFERUN argv0=%s args=%s\n' "${SAFE_RUN_RUNNER_ARGV0:-${0##*/}}" "$*"
+# the wrapper names the runner by the leading ARGUMENT --runner-name (ticket 1682, B3)
+if [[ "${1:-}" == --runner-name ]]; then argv0="$2"; shift 2; else argv0="${0##*/}"; fi
+printf 'SAFERUN argv0=%s args=%s\n' "${argv0}" "$*"
 STUB
   chmod +x "${bin}/safe-run"
   printf '#!/usr/bin/env bash\necho RAW-MISE-OR-BINARY\n' > "${dir}/real/mise"
@@ -7311,7 +7341,7 @@ STUB
   # The real safe-run must take the runner path from that out-of-band name
   # (exec -a cannot rename a script): `status` is a package here, not the
   # subcommand.
-  out="$(HOME="${dir}/runhome" SAFE_RUN_RUNNER_ARGV0=bunx bash "${BIN_DIR}/safe-run" status </dev/null 2>&1)" || true
+  out="$(HOME="${dir}/runhome" bash "${BIN_DIR}/safe-run" --runner-name bunx status </dev/null 2>&1)" || true
   [[ "${out}" == *'BLOCKED: status@latest'* ]] || { fail "$FUNCNAME: real safe-run ignored the runner name: ${out}"; return; }
   # Fail closed: no safe-run reachable -> refusal 100, never the raw binary.
   unlink "${bin}/safe-run"
@@ -7760,8 +7790,8 @@ EOF
   mkdir -p "${cwd_gate}"
   cp "${delegate_target}" "${cwd_gate}/npm"
   chmod +x "${cwd_gate}/npm"
-  cwd_candidate=$(SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" CWD_GATE="${cwd_gate}" bash -c '
-    set -- version
+  cwd_candidate=$(SAFE_TEST_RUN="$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/runner-layout" --tools-dir "${BIN_DIR}")/safe-run" CWD_GATE="${cwd_gate}" bash -c '
+    set -- --no-init version
     source "$SAFE_TEST_RUN" >/dev/null
     cd "$CWD_GATE" || exit 1
     SAFE_CALLER_PATH="/nonexistent-first:"
@@ -9563,7 +9593,7 @@ case_project_lane_report_a_signal_at_every_point_ends_with_the_status_the_docume
         revoke|dry) sed -i '2i\if [[ $1 == lane-revoke ]]; then kill -'"${sig}"' "$(cat "$HOME/lane.pid")"; fi' "${BIN_DIR}/safe-audit" ;;
         baseline) sed -i '/^sub="\${1:-}"/a\if [[ "$sub" == project-baseline \&\& "$2" == record ]]; then kill -'"${sig}"' "$(cat "$HOME/lane.pid")"; fi' "${BIN_DIR}/safe-core" ;;
         scripts) sed -i '/^sub="\${1:-}"/a\if [[ "$sub" == project-scripts ]]; then kill -'"${sig}"' "$(cat "$HOME/lane.pid")"; fi' "${BIN_DIR}/safe-core" ;;
-        deferred) sed -i '2i\if [[ $1 == package-audit \&\& " $* " == *" --op install "* \&\& " $* " != *" --evidence-only "* ]]; then kill -'"${sig}"' "$(cat "$HOME/lane.pid")"; fi' "${BIN_DIR}/safe-audit" ;;
+        deferred) sed -i '2i\if [[ " $* " == *" package-audit "* \&\& " $* " == *" --op install "* \&\& " $* " != *" --evidence-only "* ]]; then kill -'"${sig}"' "$(cat "$HOME/lane.pid")"; fi' "${BIN_DIR}/safe-audit" ;;
         writer) sed -i '/^sub="\${1:-}"/a\if [[ "$sub" == project-report ]]; then kill -'"${sig}"' "$(cat "$HOME/lane.pid")"; sleep 1; fi' "${BIN_DIR}/safe-core" ;;
       esac
       case "${phase}" in

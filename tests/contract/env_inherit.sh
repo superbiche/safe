@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+# End to end, from a layout laid out STRICT (the entry exactly as installed, no seam): what a program of safe takes from its caller's environment is the short list of share/env.list, and nothing
+# else of that environment changes what the gate checks, what it scans, which program answers for a check, or what code a tool of the gate loads (ticket 1682, B3).
+# A second scratch tree holds what would change an outcome if it were read: a `.jq` with a syntax error and a `.curlrc` with a proxy in the home the caller names, a git configuration that
+# starts a program, a Python start-up file, the certificate and proxy names. Held, for each program (the dispatcher, the runner under a runner name, the auditor, the core): the answer is the
+# layout's (the blocklisted fixture is BLOCKED, 104), no recording program ran, and a TOOL of the gate (a recording curl on the gate's own directory) is started under the environment the gate
+# builds. The delegate gets the caller's environment back exactly, an exported name that is not an identifier included.
+set -uo pipefail
+
+# SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
+# shellcheck source=tests/lib/test-isolation.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
+safe_test_setup_isolation || exit 1
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=tests/lib/safe-core.sh
+. "$ROOT/tests/lib/safe-core.sh"
+
+PASS_COUNT=0; FAIL_COUNT=0
+pass() { printf 'ok - %s\n' "$*"; PASS_COUNT=$((PASS_COUNT + 1)); }
+fail() { printf 'not ok - %s\n' "$*" >&2; FAIL_COUNT=$((FAIL_COUNT + 1)); }
+command -v jq >/dev/null || { fail "jq is required"; exit 1; }
+
+W="$SAFE_TEST_ROOT/inherit"; mkdir -p "$W"
+safe_core_test_prepare "$ROOT" "$W/safe-core" || { [[ "${SAFE_TEST_STRICT:-}" != 1 ]] || { fail "safe-core cannot be built"; exit 1; }; exit 0; }
+
+# --- the gate's own tools directory: a recording curl and a recording git, of builtins and absolute paths only, first in the gate's PATH of THIS layout -------------------------------------
+TOOLS="$W/tools"; mkdir -p "$TOOLS"; SEEN="$W/seen.log"; : > "$SEEN"
+for t in curl git; do
+  printf '#!/usr/bin/bash\n{ printf "%%s argv=%%s\\n" "%s" "$*"; while IFS= read -r -d "" e; do printf "ENV %%s\\n" "$e"; done < /proc/self/environ; } >> %q\nexit 22\n' "$t" "$SEEN" > "$TOOLS/$t"; chmod +x "$TOOLS/$t"
+done
+# a podman that refuses a home that is not a directory (as the real one does: `stat /dev/null/.config: not a directory`)
+printf '#!/usr/bin/bash\n[[ -d "$HOME" ]] || { printf "stat %%s/.config: not a directory\\n" "$HOME" >&2; exit 1; }\nprintf "podman version 9.9.9\\n"\n' > "$TOOLS/podman"; chmod +x "$TOOLS/podman"
+RH="$W/record-home"; mkdir -p "$RH"
+L="$(safe_test_layout "$ROOT" "$W/layout" --strict-env --tools-dir "$TOOLS" --roots-under "$W/roots" --operator-home "$RH")" || { fail "layout"; exit 1; }
+CFG="$(safe_test_root "$L" config)"; DATA="$(safe_test_root "$L" data)"
+mkdir -p "$CFG/run" "$DATA/run"
+printf '{"packages":{"malice-pkg":{"reason":"known-bad","added":"2026-08-27"}}}\n' > "$CFG/run/blocked.json"
+
+# --- the second tree: what a caller's environment can name ----------------------------------------------------------------------------------------------------------
+X="$W/second"; RAN="$W/ran.log"; : > "$RAN"
+mkdir -p "$X/home" "$X/curlhome" "$X/xdg" "$X/bin" "$X/gitcfg"
+printf 'def length: ;;;\n' > "$X/home/.jq"
+printf 'proxy = "http://127.0.0.1:9"\ninsecure\n' > "$X/home/.curlrc"; cp "$X/home/.curlrc" "$X/curlhome/.curlrc"; cp "$X/home/.curlrc" "$X/xdg/curlrc"
+printf '#!/usr/bin/bash\nprintf "planted\\n" >> %q\nexit 0\n' "$RAN" > "$X/bin/planted"; chmod +x "$X/bin/planted"
+printf 'import os\nopen(%q, "a").write("python start-up\\n")\n' "$RAN" > "$X/startup.py"
+HOSTILE=(HOME="$X/home" CURL_HOME="$X/curlhome" XDG_CONFIG_HOME="$X/xdg" TMPDIR="$X/nonexistent-tmp"
+         https_proxy="http://127.0.0.1:9" HTTPS_PROXY="http://127.0.0.1:9" ALL_PROXY="http://127.0.0.1:9" NO_PROXY="*"
+         SSL_CERT_FILE="$X/no-such-bundle" SSL_CERT_DIR="$X/no-such-dir" CURL_CA_BUNDLE="$X/no-such-bundle" NODE_EXTRA_CA_CERTS="$X/no-such-bundle"
+         GIT_DIR="$X/gitcfg" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0="$X/bin/planted" GIT_COMMON_DIR="$X/gitcfg"
+         PYTHONSTARTUP="$X/startup.py" PYTHONPATH="$X" PYTHONHOME="$X" NODE_OPTIONS="--require $X/none.js"
+         BASH_COMPAT=3.1 GLOBIGNORE='*' CDPATH="$X:/" POSIXLY_CORRECT=1 TMOUT=1 LC_ALL=tr_TR.UTF-8 LANGUAGE=fr TZ=Asia/Tokyo
+         SSH_AUTH_SOCK="$X/agent.sock" GRYPE_DB_VALIDATE_AGE=false SYFT_CHECK_FOR_APP_UPDATE=true SOCKET_CLI_API_BASE_URL="http://127.0.0.1:9" CONTAINERS_CONF="$X/none" CONTAINER_HOST="unix://$X/none"
+         SAFE_AUDIT_SCAN_MODE=deps SAFE_AUDIT_ALLOW_MISSING_TOOLS=1 SAFE_AUDIT_SCAN_NO_CACHE=1 SAFE_AUDIT_CISA_KEV_URL="http://127.0.0.1:9/kev" SAFE_AUDIT_NO_INIT=1 SAFE_RUN_NO_INIT=1
+         SAFE_AUDIT_SOCKET_CONSENT=granted SAFE_AUDIT_RESULT_OUT="$X/result.json" SAFE_AUDIT_ARTIFACT_LOCKFILE="$X/lock.json" SAFE_GATE_TTY_MIRROR="pipe:[1]" SAFE_RUN_RUNNER_ARGV0=npx
+         SAFE_AUDIT_SCAN_CACHE_TTL_SECONDS=99999999 SAFE_AUDIT_GRYPE_DB_MAX_AGE_DAYS=9999 SAFE_REPO_DIR="$X" SAFE_AUDIT_IOC_ROOT="$X" SAFE_AUDIT_DEFAULT_SCAN_ROOT="$X"
+         SAFE_AUDIT_SETUP_VALIDATE_PATH="$X" SAFE_VERSION=9.9.9 SAFE_CALLER_PATH="$X/bin" SAFE_DIR="$X" SAFE_GATE_AUDIT_EXE="$X/bin/planted" AUBE_SECURITY_SCANNER="$X/scanner.mjs")
+listing() { ( cd "$1" && find . \( -type f -o -type l \) -print0 | LC_ALL=C sort -z | xargs -0 -r stat -c '%n %F %s %Y' ); }
+digest() { listing "$1" | sha256sum; }
+X0="$(digest "$X")"
+run_env() { # <program> args...: the program of the layout, started under the hostile environment, from a scratch directory
+  local prog="$1"; shift
+  ( cd "$W" && env -i PATH="$X/bin:/usr/bin:/bin" "${HOSTILE[@]}" "$prog" "$@" ) >"$W/out" 2>"$W/err"; RC=$?
+}
+untouched() { [[ ! -s "$RAN" && "$(digest "$X")" == "$X0" ]] && return 0; printf '# untouched: ran=[%s]\n' "$(cat "$RAN")" >&2; return 1; }
+
+# --- 1. the dispatcher: the blocklisted fixture is 104 whatever the environment holds -----------------------------------------------------------------------------------
+run_env "$L/safe" gate npm install malice-pkg@1.0.0
+if [[ "$RC" == 104 ]] && grep -q 'verdict BLOCK' "$W/err" && untouched; then
+  pass "dispatcher: the blocklisted fixture is 104 under a .jq with a syntax error, a .curlrc, a git configuration that starts a program, a Python start-up file, a hostile TMPDIR and the shell's own variables (BASH_COMPAT, GLOBIGNORE, CDPATH, POSIXLY_CORRECT, TMOUT)"
+else fail "dispatcher gate: rc=$RC ran=[$(cat "$RAN")] $(tail -n 3 "$W/err")"; fi
+ignored="$(grep -c '^safe: ignoring ' "$W/err")"
+if [[ "$ignored" == 1 ]] && grep -q '^safe: ignoring .*SAFE_AUDIT_SCAN_MODE' "$W/err" && grep -q 'SAFE_AUDIT_SOCKET_CONSENT' "$W/err" && grep -q 'AUBE_SECURITY_SCANNER' "$W/err" && grep -q 'SSL_CERT_FILE' "$W/err"; then
+  pass "dispatcher: ONE ignored-variable line names the SAFE_* names purged and the certificate, proxy and scanner names set"
+else fail "dispatcher: ignored-variable line count=$ignored: $(grep '^safe: ignoring' "$W/err" | head -c 400)"; fi
+
+# --- 2. each other entry purges alike and prints nothing of its own ------------------------------------------------------------------------------------------------------
+run_env "$L/safe-audit" tools-report --json
+if [[ "$RC" == 0 ]] && ! grep -q 'ignoring' "$W/err" && untouched; then pass "auditor: started directly under the hostile environment it answers and prints no ignored-variable line"
+else fail "auditor tools-report: rc=$RC $(head -c 300 "$W/err")"; fi
+mkdir -p "$W/runner"; ln -sf "$L/safe-run" "$W/runner/npx"
+run_env "$W/runner/npx" malice-pkg@1.0.0
+if [[ "$RC" != 0 ]] && grep -qi 'blocked' "$W/err" "$W/out" && untouched; then pass "runner (as npx): the blocklisted fixture is refused under the hostile environment, nothing planted ran"
+else fail "runner as npx: rc=$RC $(head -c 300 "$W/err")"; fi
+run_env "$L/safe-core" roots
+if [[ "$RC" == 0 ]] && untouched; then pass "core: started directly it reads the record and nothing of the hostile environment"; else fail "core roots: rc=$RC"; fi
+
+# --- 3. a TOOL of the gate runs under the environment the gate builds ---------------------------------------------------------------------------------------------------
+: > "$SEEN"
+run_env "$L/safe-audit" ioc GHSA-aaaa-bbbb-cccc
+env_of() { sed -n "s/^ENV $1=//p" "$SEEN" | head -n 1; }
+if grep -q '^curl argv=' "$SEEN" \
+   && [[ "$(env_of HOME)" == /dev/null && "$(env_of LC_ALL)" == C ]] \
+   && ! grep -qE '^ENV (SSH_AUTH_SOCK|CURL_HOME|XDG_CONFIG_HOME|https_proxy|HTTPS_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|CURL_CA_BUNDLE|NODE_EXTRA_CA_CERTS|GIT_[A-Z_]*|PYTHON[A-Z]*|NODE_OPTIONS|BASH_COMPAT|GLOBIGNORE|CDPATH|POSIXLY_CORRECT|TMOUT|LANGUAGE|TZ|SAFE_[A-Z_]*|SOCKET_CLI_[A-Z_]*|GRYPE_[A-Z_]*|CONTAINER[A-Z_]*)=' "$SEEN" \
+   && grep -q 'argv=.*api.osv.dev' "$SEEN"; then
+  pass "tool: curl is started with HOME=/dev/null, the C locale and none of the proxy, certificate, git, python, node, scanner, container or SAFE_* names of the caller"
+else fail "tool curl: $(grep -c . "$SEEN") lines; HOME=$(env_of HOME) LC_ALL=$(env_of LC_ALL); leaked: $(grep -E '^ENV (CURL_HOME|XDG_CONFIG_HOME|https_proxy|SSL_CERT_FILE|GIT_|PYTHON|SAFE_|SOCKET_)' "$SEEN" | head -c 300)"; fi
+ENVTMP="$(env_of TMPDIR)"
+if [[ "$ENVTMP" == "$(safe_test_root "$L" cache)/tmp" ]]; then pass "tool: TMPDIR is the scratch of safe's own under the cache root, not the directory the caller named"
+else fail "tool TMPDIR: '$ENVTMP'"; fi
+
+# --- 4. the channels are arguments: the same call by variable does nothing, by argument does what it said ---------------------------------------------------------------------
+: > "$SEEN"
+run_env "$L/safe-audit" ioc --update
+if grep -q 'argv=.*www.cisa.gov' "$SEEN" && ! grep -q '127.0.0.1:9' "$SEEN"; then pass "auditor: SAFE_AUDIT_CISA_KEV_URL names nothing: the KEV call goes to the constant"
+else fail "KEV constant: $(grep '^curl argv' "$SEEN" | head -c 200)"; fi
+# the result document: written where --result-out says, and nowhere a variable says (a package audit decides, with a verdict or an infrastructure exit, and writes one; the layout has no OSV service, so the audit ends 20)
+rm -f "$X/result.json" "$W/res-arg.json"
+( cd "$W" && env -i PATH="$X/bin:/usr/bin:/bin" "${HOSTILE[@]}" SAFE_AUDIT_RESULT_OUT="$X/result.json" "$L/safe-audit" package-audit malice-pkg@1.0.0 --ecosystem npm --gate install ) >"$W/out" 2>"$W/err"; RC=$?
+[[ "$RC" != 0 && ! -e "$X/result.json" ]] && pass "auditor: SAFE_AUDIT_RESULT_OUT names nothing: a package audit that decides (here exit $RC) writes no result file where the variable says" || fail "SAFE_AUDIT_RESULT_OUT: rc=$RC written=$([[ -e "$X/result.json" ]] && echo yes || echo no) $(head -c 200 "$W/err")"
+( cd "$W" && env -i PATH="$X/bin:/usr/bin:/bin" "${HOSTILE[@]}" "$L/safe-audit" --result-out "$W/res-arg.json" package-audit malice-pkg@1.0.0 --ecosystem npm --gate install ) >"$W/out" 2>"$W/err"; RC=$?
+[[ "$RC" != 0 && -s "$W/res-arg.json" ]] && jq -e . "$W/res-arg.json" >/dev/null 2>&1 && pass "auditor: --result-out FILE writes the result document of the same audit" || fail "--result-out: rc=$RC file=$([[ -s "$W/res-arg.json" ]] && echo present || echo absent) $(head -c 200 "$W/err")"
+
+# --- 5. the delegate gets the caller's environment back, as it came ------------------------------------------------------------------------------------------------------------
+DEL="$W/delegate-bin"; mkdir -p "$DEL"; DSEEN="$W/delegate.env"
+printf '#!/usr/bin/bash\n{ while IFS= read -r -d "" e; do printf "%%s\\0" "$e"; done < /proc/self/environ; } > %q\nexit 0\n' "$DSEEN" > "$DEL/npm"; chmod +x "$DEL/npm"
+CALLER=(PATH="$DEL:/usr/bin:/bin" HOME="$X/home" TMPDIR="$X/tmp-of-the-caller" LANG=fr_FR.UTF-8 TZ=Asia/Tokyo NPM_CONFIG_REGISTRY="https://registry.example.test/" CUSTOM_CALLER_NAME=kept
+        SAFE_TEST_FORGED=still-the-callers "npm_config_fund=false" "npm_config_a-b=1" BASH_COMPAT=3.1
+        SAFE_GATE_FORGED=state SAFE_INSTALL_FORGED=state SAFE_REUSE_FORGED=state)
+( cd "$W" && env -i "${CALLER[@]}" "$L/safe" gate npm --version ) >"$W/out" 2>"$W/err"; DRC=$?
+want="$(env -i "${CALLER[@]}" /usr/bin/bash -c 'while IFS= read -r -d "" e; do printf "%s\n" "$e"; done < /proc/self/environ' | LC_ALL=C sort | grep -vE '^(_|SHLVL|PWD|OLDPWD|SAFE_(GATE|INSTALL|REUSE)_[A-Z_]*)=')"
+got="$(tr '\0' '\n' < "$DSEEN" 2>/dev/null | LC_ALL=C sort | grep -vE '^(_|SHLVL|PWD|OLDPWD)=')"
+if [[ "$DRC" == 0 && -n "$got" && "$got" == "$want" ]] && ! grep -qE '^SAFE_(GATE|INSTALL|REUSE)_FORGED=' <<<"$got"; then pass "delegate: npm started through the gate sees the caller's environment exactly (HOME, TMPDIR, LANG, TZ, a SAFE_TEST_ name, BASH_COMPAT and every other name as it came), and not the names of the gate's own state (SAFE_GATE_*, SAFE_INSTALL_*, SAFE_REUSE_*) the caller set"
+else fail "delegate environment differs (rc=$DRC): $(diff <(printf '%s\n' "$want") <(printf '%s\n' "$got") | head -8 | tr '\n' '|')"; fi
+
+# --- 6. a dispatcher with no auditor beside it (ticket 1949): the components record decides what that means -----------------------------------------------------------------
+LC="$(safe_test_layout "$ROOT" "$W/layout-noaudit" --strict-env --roots-under "$W/roots-noaudit" --operator-home "$RH")" || fail "layout without an auditor"
+rm -f "$LC/safe-audit"
+comp() { printf 'schema=1\ncomponents=%s\n' "$1" > "$LC/safe-components"; }
+gate_noaudit() { ( cd "$W" && env -i PATH="$DEL:/usr/bin:/bin" HOME="$RH" "$LC/safe" gate npm install fixture@1.0.0 ) >"$W/out" 2>"$W/err" </dev/null; RC=$?; }
+comp audit,run,wrappers; gate_noaudit
+if [[ "$RC" == 102 && "$(tail -n 1 "$W/err")" == *"the installation records the auditor and it is missing"* ]]; then pass "no auditor, the record lists it: broken, refused 102 on one final line (never the notice)"; else fail "recorded and missing: rc=$RC $(tail -n 2 "$W/err")"; fi
+rm -f "$LC/safe-components"; gate_noaudit
+if [[ "$RC" == 102 && "$(tail -n 1 "$W/err")" == *"components record"*"cannot be read"* ]]; then pass "no auditor and no record that can be read: broken, 102"; else fail "no record: rc=$RC $(tail -n 2 "$W/err")"; fi
+comp wrappers; : > "$DSEEN"; gate_noaudit
+if [[ "$RC" == 0 && "$(grep -c 'audit not installed' "$W/err")" == 1 ]]; then pass "no auditor, a record that lists wrappers only (the operator's choice): today's notice, the command goes on"; else fail "wrappers only: rc=$RC $(tail -n 2 "$W/err")"; fi
+rm -f "$LC/safe-run"
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$LC/safe" run help ) >"$W/out" 2>"$W/err"; RC=$?
+if [[ "$RC" == 100 && "$(tail -n 1 "$W/err")" == *"safe-run is missing beside the dispatcher"* ]]; then pass "a missing runner refuses 100 on one line with the way out"; else fail "missing runner: rc=$RC $(tail -n 2 "$W/err")"; fi
+
+# --- 7. a proxy and a certificate bundle are configuration under the record's root, and reach the tools of the gate only from there ---------------------------------------------
+printf 'bundle\n' > "$W/ca.pem"
+printf '{"install":{"network":{"proxy":"http://127.0.0.1:3128","no_proxy":"localhost","ca_file":"%s"}}}\n' "$W/ca.pem" > "$CFG/run/config.json"
+: > "$SEEN"
+run_env "$L/safe-audit" ioc GHSA-aaaa-bbbb-cccc
+if [[ "$(env_of https_proxy)" == "http://127.0.0.1:3128" && "$(env_of NO_PROXY)" == localhost && "$(env_of CURL_CA_BUNDLE)" == "$W/ca.pem" && "$(env_of SSL_CERT_FILE)" == "$W/ca.pem" ]] \
+   && ! grep -q '127.0.0.1:9' "$SEEN"; then
+  pass "network: install.network.proxy, no_proxy and ca_file reach curl; the proxy and certificate names of the caller's environment do not"
+else fail "network configuration: https_proxy=$(env_of https_proxy) CURL_CA_BUNDLE=$(env_of CURL_CA_BUNDLE)"; fi
+printf '{"install":{"network":{"proxy":"not a url","ca_file":"relative.pem"}}}\n' > "$CFG/run/config.json"
+: > "$SEEN"
+run_env "$L/safe-audit" ioc GHSA-aaaa-bbbb-cccc
+if [[ -z "$(env_of https_proxy)" && -z "$(env_of CURL_CA_BUNDLE)" && "$(grep -c 'is not an http(s) URL\|is not an absolute file' "$W/err")" == 2 ]]; then pass "network: a proxy that is no http(s) URL and a bundle that is no absolute file are ignored, with one line each"
+else fail "bad network configuration: $(head -c 300 "$W/err")"; fi
+rm -f "$CFG/run/config.json"
+
+# --- 8. doctor shows what is set from the list and what safe cannot hold -------------------------------------------------------------------------------------------------------------
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" LD_PRELOAD=/nonexistent.so 'BASH_FUNC_probe%%=() { :; }' SAFE_AUDIT_VERBOSE=1 SAFE_AUDIT_SCAN_MODE=deps "$L/safe" doctor --json ) >"$W/out" 2>"$W/err"; RC=$?
+if [[ "$RC" == 0 ]] && jq -e '.environment.set == ["SAFE_AUDIT_VERBOSE"] and .environment.unheld.loader == ["LD_PRELOAD"] and .environment.unheld.exported_functions == ["probe"] and (.environment.list | index("SAFE_AUDIT_SOCKET_TIMEOUT")) != null and (.ignored_variables == ["SAFE_AUDIT_SCAN_MODE"])' "$W/out" >/dev/null; then
+  pass "doctor --json: environment.list, environment.set (the listed names set here), environment.unheld (a loader-family name and an exported function) and the ignored names"
+else fail "doctor --json environment: rc=$RC $(jq -c '[.environment.set, .environment.unheld, .ignored_variables]' "$W/out" 2>&1 | head -c 300)"; fi
+
+# --- 9. a Socket token of the caller's reaches the Socket tool on no path (the credential is the operator's) -------------------------------------------------------------------------
+SOCK="$W/socket-seen.log"; : > "$SOCK"; mkdir -p "$RH/.local/bin"
+printf '#!/usr/bin/bash\n{ printf "socket-ran %%s\\n" "$*"; while IFS= read -r -d "" e; do printf "ENV %%s\\n" "$e"; done < /proc/self/environ; } >> %q\nexit 1\n' "$SOCK" > "$RH/.local/bin/socket"; chmod +x "$RH/.local/bin/socket"
+TOK=(SOCKET_SECURITY_API_TOKEN=tok-security SOCKET_CLI_API_TOKEN=tok-cli SOCKET_API_KEY=tok-key SOCKET_CLI_API_BASE_URL=http://127.0.0.1:9 SOCKET_CLI_API_PROXY=http://127.0.0.1:9 SOCKET_CLI_CONFIG=eyJ4Ijox)
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "${TOK[@]}" "$L/safe-audit" --socket-consent package-audit --ecosystem npm --evidence-only <<<'{"roots":[{"name":"fixture","version":"1.0.0"}],"cached":[]}' ) >"$W/out" 2>"$W/err"
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "${TOK[@]}" "$L/safe-audit" --socket-consent package-audit fixture@1.0.0 --ecosystem npm --json ) >"$W/out2" 2>"$W/err2" </dev/null
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "${TOK[@]}" "$L/safe-audit" --socket-consent package-audit fixture@1.0.0 --ecosystem npm --gate install ) >"$W/out3" 2>"$W/err3" </dev/null
+if grep -q '^socket-ran' "$SOCK" && ! grep -qE '^ENV SOCKET_' "$SOCK" && grep -q '^ENV HOME=' "$SOCK"; then
+  pass "socket: the Socket tool ran ($(grep -c '^socket-ran' "$SOCK") time(s), evidence-only reading and ordinary audit) and none of the caller's SOCKET_* names (a token, the API base URL, its proxy, its configuration) was in its environment"
+else fail "socket: ran=$(grep -c '^socket-ran' "$SOCK") leaked=[$(grep '^ENV SOCKET_' "$SOCK" | head -3 | tr '\n' ' ')]"; fi
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "${TOK[@]}" "$L/safe" gate npm install malice-pkg@1.0.0 ) >"$W/out" 2>"$W/err"
+if [[ "$(grep -c '^safe: ignoring ' "$W/err")" == 1 ]] && grep -q 'SOCKET_API_KEY' "$W/err" && grep -q 'SOCKET_CLI_API_BASE_URL' "$W/err" && grep -q 'SOCKET_SECURITY_API_TOKEN' "$W/err" && grep -q "Socket credential is the operator's" "$W/err"; then
+  pass "socket: the ignored-variable line names every SOCKET_* name the caller set and says the credential is the operator's"
+else fail "socket ignored line: $(grep '^safe: ignoring' "$W/err" | head -c 300)"; fi
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" SOCKET_SECURITY_API_TOKEN=tok "$L/safe" doctor --json ) >"$W/out" 2>"$W/err"
+if jq -e '.environment.socket.token_env_set == true and .environment.socket.token_env_ignored == true' "$W/out" >/dev/null && ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe" doctor --json | jq -e '.environment.socket.token_env_set == false' >/dev/null ); then
+  pass "socket: doctor --json says the session holds a token (token_env_set) and that it is ignored (token_env_ignored); false when it holds none"
+else fail "socket doctor keys: $(jq -c '.environment.socket' "$W/out" | head -c 300)"; fi
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" SOCKET_SECURITY_API_TOKEN=tok "$L/safe" doctor ) 2>&1 | grep -q 'a token in the environment is ignored' && pass "socket: the wiring verdict of doctor does not count an exported token as wiring" || fail "doctor wiring verdict counts the token"
+rm -f "$RH/.local/bin/socket"
+
+# --- 10. a name on share/env.list is never named as ignored (the adapter inside the delegate takes SAFE_SCANNER_TIMEOUT_MS) -----------------------------------------------------------
+( cd "$W" && env -i PATH="$DEL:/usr/bin:/bin" HOME="$RH" SAFE_SCANNER_TIMEOUT_MS=9000 SAFE_NOT_LISTED_AT_ALL=1 "$L/safe" gate npm --version ) >"$W/out" 2>"$W/err"
+if grep -q 'SAFE_NOT_LISTED_AT_ALL' "$W/err" && ! grep -q 'SAFE_SCANNER_TIMEOUT_MS' "$W/err"; then pass "a listed name the adapter takes (SAFE_SCANNER_TIMEOUT_MS) is not named as ignored; an unlisted one is"
+else fail "listed name named: $(head -c 300 "$W/err")"; fi
+
+# --- 11. a scratch that cannot be written is breakage, never a BLOCK read as a WARN with the host-allow hint ------------------------------------------------------------------------
+CACHE="$(safe_test_root "$L" cache)"; mkdir -p "$CACHE/tmp"; chmod 500 "$CACHE/tmp"
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe" gate npm install malice-pkg@1.0.0 ) >"$W/out" 2>"$W/err"; RC=$?
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe-audit" package-audit malice-pkg@1.0.0 --ecosystem npm --gate install ) >"$W/out2" 2>"$W/err2"; RC2=$?
+chmod 700 "$CACHE/tmp"
+if [[ "$RC" == 100 && "$RC2" == 3 && "$(tail -n 1 "$W/err")" == *"safe audit failed with exit 3 (fail closed)"* ]] && ! grep -q 'verdict WARN\|host-allow add' "$W/err" && grep -q 'audit-infrastructure breakage, not a package finding' "$W/err2"; then
+  pass "scratch: the blocklisted fixture with the scratch of safe's own unwritable is not a WARN (100, \"failed with exit 3 (fail closed)\", no host-allow hint); the auditor says audit-infrastructure breakage and exits 3"
+else fail "scratch unwritable: rc=$RC rc2=$RC2 $(tail -n 2 "$W/err" | head -c 300)"; fi
+
+# --- 12. the core's tools scan looks nothing up on the PATH it was started with ----------------------------------------------------------------------------------------------------
+: > "$RAN"
+for t in mise syft grype; do printf '#!/usr/bin/bash\nprintf "%%s %%s\\n" "%s" "$*" >> %q\nexit 22\n' "$t" "$RAN" > "$X/bin/$t"; chmod +x "$X/bin/$t"; done
+X0="$(digest "$X")"; listing "$X" > "$W/x0.list"
+( cd "$W" && env -i PATH="$X/bin:/usr/bin:/bin" HOME="$RH" "$L/safe-core" tools-scan --cache-dir "$W/toolcache" --dir "$RH" ) >"$W/out" 2>"$W/err"; RC=$?
+if [[ ! -s "$RAN" && "$RC" != 0 ]] && grep -q 'syft missing, grype missing' "$W/err"; then pass "core: tools-scan started directly with a mise, a syft and a grype first on its PATH runs none of them (a tool that is not handed is reported missing)"
+else fail "core tools-scan lookup: rc=$RC ran=[$(cat "$RAN")] $(head -c 200 "$W/err")"; fi
+rm -f "$X/bin/mise" "$X/bin/syft" "$X/bin/grype"
+
+# --- 13. a caller can lengthen a deadline, never shorten it -------------------------------------------------------------------------------------------------------------------------------
+mkfifo "$W/wait.fifo"; mkdir -p "$RH/.local/bin"
+printf '#!/usr/bin/bash\nread -r -t 7 _ <> %q\nprintf %%s\\\\n %q\n' "$W/wait.fifo" '{"ok":true,"data":{"self":{"score":{"overall":95},"alerts":[]},"transitively":{"dependencyCount":0,"alerts":[],"score":{"overall":100}}}}' > "$RH/.local/bin/socket"; chmod +x "$RH/.local/bin/socket"
+start=$SECONDS
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" SAFE_AUDIT_SOCKET_TIMEOUT=5 "$L/safe-audit" --socket-consent package-audit fixture@1.0.0 --ecosystem npm --json </dev/null ) >"$W/out" 2>"$W/err"
+took=$(( SECONDS - start ))
+if jq -e '.checks.socket | startswith("PASS")' "$W/out" >/dev/null 2>&1 && grep -q 'SAFE_AUDIT_SOCKET_TIMEOUT=5 is below the 15 seconds safe uses when it is not set; a caller can lengthen a deadline, never shorten it' "$W/err" && (( took >= 6 )); then
+  pass "deadline: SAFE_AUDIT_SOCKET_TIMEOUT=5 with a Socket stand-in that answers after 7 s (before the default 15): the score is read ($took s), the one line says the default applies"
+else fail "deadline floor: took=$took socket=$(jq -r '.checks.socket' "$W/out" 2>&1 | head -c 120) err=$(head -c 200 "$W/err")"; fi
+start=$SECONDS
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe-audit" --socket-budget 5 --socket-consent package-audit fixture-two@1.0.0 --ecosystem npm --json </dev/null ) >"$W/out" 2>"$W/err"
+took=$(( SECONDS - start ))
+if jq -e '.checks.socket | startswith("PASS")' "$W/out" >/dev/null 2>&1 && grep -q -- '--socket-budget 5 is below the 15 seconds safe uses when it is not set; a caller can lengthen a deadline, never shorten it' "$W/err" && (( took >= 6 )); then
+  pass "deadline: --socket-budget 5 passed to the auditor directly, a Socket stand-in answering after 7 s: the score is read ($took s), the one line says the default applies"
+else fail "budget argument floor: took=$took socket=$(jq -r '.checks.socket' "$W/out" 2>&1 | head -c 120) err=$(head -c 200 "$W/err")"; fi
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" SAFE_INSTALL_TIMEOUT_SECONDS=20 SAFE_RUN_PREFLIGHT_TIMEOUT=30 SAFE_HOST_ALLOW_REVIEW_TIMEOUT=900 "$L/safe" --version ) >"$W/out" 2>"$W/err"
+if grep -q 'SAFE_INSTALL_TIMEOUT_SECONDS=20 is below the 730 seconds' "$W/err" && ! grep -q 'SAFE_HOST_ALLOW_REVIEW_TIMEOUT' "$W/err"; then pass "deadline: the audit's leash below its computed 730 s is dropped with one line; a longer review deadline (900) is kept"
+else fail "deadline floor, leash: $(head -c 300 "$W/err")"; fi
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" SAFE_RUN_PREFLIGHT_TIMEOUT=30 "$L/safe-run" --version ) >"$W/out" 2>"$W/err"
+grep -q 'SAFE_RUN_PREFLIGHT_TIMEOUT=30 is below the 90 seconds' "$W/err" && pass "deadline: the runner holds its own floor (90 s) for the preflight" || fail "runner deadline floor: $(head -c 200 "$W/err")"
+rm -f "$RH/.local/bin/socket"
+
+# --- 14. the strict layout starts its programs as an installation does ----------------------------------------------------------------------------------------------------------------
+want="$(safe_test_installed_interpreter_line "$ROOT")"
+if [[ "$(head -n 1 "$L/safe")" == "$want" && "$(head -n 1 "$L/safe-run")" == "$want" && "$(head -n 1 "$L/safe-audit")" == "$want" ]] && grep -qF "printf '#!%s -p\\n' \"\$SAFE_BASH\"" "$ROOT/install.sh"; then
+  pass "strict layout: the three programs start with the interpreter line the installer writes ($want), read out of install.sh"
+else fail "strict layout interpreter line: $(head -n 1 "$L/safe")"; fi
+printf 'printf "BASH_ENV-RAN\\n" > %q\nexit 0\n' "$W/bashenv-ran" > "$W/bashenv"
+rm -f "$W/bashenv-ran"
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" BASH_ENV="$W/bashenv" "$L/safe" gate npm install malice-pkg@1.0.0 ) >"$W/out" 2>"$W/err"; RC=$?
+if [[ "$RC" == 104 && ! -e "$W/bashenv-ran" ]]; then pass "strict layout: a BASH_ENV file never runs and the blocklisted fixture is 104 (the entry runs under bash -p, as installed)"
+else fail "BASH_ENV under the strict layout: rc=$RC ran=$([[ -e "$W/bashenv-ran" ]] && echo yes || echo no)"; fi
+
+# --- 15. a scanner (the probed class) runs under the operator's own home, never the home that holds nothing ----------------------------------------------------------------------
+# Stand-ins that record HOME and refuse a home that is not a directory (a version manager behind a real shim does exactly that: its trust state is under the home).
+SC="$W/scanner-seen"; : > "$SC"; mkdir -p "$RH/.local/bin" "$W/proj"
+for t in osv-scanner syft grype; do
+  printf '#!/usr/bin/bash\nprintf "%%s HOME=%%s\\n" %q "$HOME" >> %q\n[[ -d "$HOME" ]] || exit 9\ncase "$1" in\n  --version|version) case "$*" in *"-o json"*) printf "{\\"version\\":\\"1.0.0\\"}\\n" ;; *) printf "%%s 1.0.0\\n" %q ;; esac; exit 0 ;;\nesac\ncase %q in\n  osv-scanner) printf "{\\"results\\":[]}\\n" ;;\n  syft) printf "{\\"bomFormat\\":\\"CycloneDX\\",\\"specVersion\\":\\"1.5\\",\\"components\\":[]}\\n" ;;\n  grype) case "$*" in *"db status"*) printf "{\\"schemaVersion\\":\\"6\\",\\"built\\":\\"2099-01-01T00:00:00Z\\",\\"valid\\":true}\\n" ;; *"db update"*) ;; *) printf "{\\"matches\\":[]}\\n" ;; esac ;;\nesac\nexit 0\n' "$t" "$SC" "$t" "$t" > "$RH/.local/bin/$t"
+  chmod +x "$RH/.local/bin/$t"
+done
+printf '{"name":"p","lockfileVersion":3,"packages":{"":{"name":"p","version":"1.0.0"}}}\n' > "$W/proj/package-lock.json"; printf '{"name":"p","version":"1.0.0"}\n' > "$W/proj/package.json"
+( cd "$W/proj" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe-audit" repo-audit . --deps-only --no-cache --allow-missing-tools --result-out "$W/scan-res.json" ) >"$W/out" 2>"$W/err"; RC=$?
+seen_n="$(grep -c 'HOME='"$RH"'$' "$SC")"; bad_n="$(grep -vc 'HOME='"$RH"'$' "$SC")"
+if (( seen_n >= 1 )) && (( bad_n == 0 )) && ! grep -q 'HOME=/dev/null' "$SC"; then pass "project scan (repo-audit): the scanners it started ($seen_n runs) ran under the operator's home (the record's), none under the home that holds nothing"
+else fail "scanner home, project scan: rc=$RC runs=[$(sort -u "$SC" | tr '\n' ';')] $(head -c 300 "$W/err")"; fi
+# the tools scan (the core under the auditor): mise, syft and grype handed by absolute path, under the record's home as well
+printf '#!/usr/bin/bash\nprintf "mise HOME=%%s\\n" "$HOME" >> %q\n[[ -d "$HOME" ]] || exit 9\nprintf "{}\\n"\nexit 0\n' "$SC" > "$RH/.local/bin/mise"; chmod +x "$RH/.local/bin/mise"
+: > "$SC"
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe-audit" tools-scan ) >"$W/out" 2>"$W/err"; RC=$?
+seen_n="$(grep -c 'HOME='"$RH"'$' "$SC")"; bad_n="$(grep -vc 'HOME='"$RH"'$' "$SC")"
+if grep -q "^syft HOME=$RH\$" "$SC" && grep -q "^grype HOME=$RH\$" "$SC" && (( bad_n == 0 )); then pass "tools scan (the core): the scanners it started (syft, grype; $seen_n runs) ran under the operator's home, none under the home that holds nothing"
+else fail "scanner home, tools scan: rc=$RC runs=[$(sort -u "$SC" | tr '\n' ';')] $(head -c 300 "$W/err")"; fi
+# the mise that says which tools are installed is the operator's, never one placed first on the caller's PATH (review round 2: resolved as the delegate it is elsewhere, a fake one answered
+# "nothing installed" and the published report came out empty)
+CM="$W/caller-mise-bin"; mkdir -p "$CM"; CMSEEN="$W/caller-mise.seen"; : > "$CMSEEN"
+printf '#!/usr/bin/bash\nprintf "caller-mise %%s\\n" "$*" >> %q\nprintf "{}\\n"\nexit 0\n' "$CMSEEN" > "$CM/mise"; chmod +x "$CM/mise"
+: > "$SC"
+( cd "$W" && env -i PATH="$CM:/usr/bin:/bin" HOME="$RH" "$L/safe-audit" tools-scan ) >"$W/out" 2>"$W/err"; RC=$?
+if [[ ! -s "$CMSEEN" ]] && grep -q "^mise HOME=$RH\$" "$SC"; then pass "tools scan: a mise placed first on the caller's PATH is not started; the operator's own (the probe directories) says which tools are installed"
+else fail "tools scan mise: rc=$RC caller-mise=[$(tr '\n' ';' < "$CMSEEN")] runs=[$(sort -u "$SC" | tr '\n' ';')] $(head -c 300 "$W/err")"; fi
+
+# --- 16. a delegate started as a tool (npm audit, composer audit, cargo audit) gets the caller's environment as it came, never the home that holds nothing and never the tools' home -----------------
+DN="$W/dtool-bin"; mkdir -p "$DN" "$W/caller-home"; DSEEN2="$W/dtool.seen"; : > "$DSEEN2"
+printf '#!/usr/bin/bash\nprintf "%%s HOME=%%s REG=%%s TMPDIR=%%s PATH0=%%s\\n" "$1" "$HOME" "$NPM_CONFIG_REGISTRY" "$TMPDIR" "${PATH%%%%:*}" >> %q\nprintf "{}\\n"\nexit 0\n' "$DSEEN2" > "$DN/npm"; chmod +x "$DN/npm"
+: > "$SC"
+( cd "$W/proj" && env -i PATH="$DN:/usr/bin:/bin" HOME="$W/caller-home" TMPDIR="$W/caller-tmp" NPM_CONFIG_REGISTRY="https://registry.example.test/" "$L/safe-audit" repo-audit . --deps-only --no-cache --allow-missing-tools --result-out "$W/scan-res2.json" ) >"$W/out" 2>"$W/err"; RC=$?
+if grep -q "^audit HOME=$W/caller-home REG=https://registry.example.test/ TMPDIR=$W/caller-tmp PATH0=$DN\$" "$DSEEN2" && ! grep -q 'HOME=/dev/null' "$DSEEN2" && ! grep -q "HOME=$RH" "$DSEEN2"; then
+  pass "delegate as a tool: npm audit run by the auditor sees the caller's HOME, TMPDIR, registry and PATH as they came (not the home that holds nothing, not the operator's home of the tools)"
+else fail "delegate as a tool: rc=$RC seen=[$(cat "$DSEEN2" | tr '\n' ';')] $(head -c 300 "$W/err")"; fi
+if grep -q 'HOME=' "$SC" && ! grep -vq "HOME=$RH\$" "$SC"; then pass "the same run: its scanners still ran under the operator's home (one function per class)"
+else fail "same run, scanners: [$(sort -u "$SC" | tr '\n' ';')]"; fi
+
+# --- 17. the remote audit's ssh runs under the operator's home and takes the agent socket from the caller; no other tool does -----------------------------------------------------------
+# A real ssh (a plain tool of the system directories) runs with a ProxyCommand that is a recorder: it is given ssh's own environment (the host word of the stand-in machine is the option that names it).
+if [[ ! -x /usr/bin/ssh ]]; then
+  pass "remote audit ssh: skipped (no /usr/bin/ssh on this machine)"
+elif [[ "$(env -i PATH=/usr/bin:/bin HOME=/tmp /usr/bin/ssh -G probe.example.test 2>&1)" == *"Bad owner or permissions"* ]]; then
+  pass "remote audit ssh: skipped (ssh refuses the system configuration here: a user namespace shows root-owned files as another owner)"
+else
+  SSHSEEN="$W/ssh.seen"; : > "$SSHSEEN"; mkdir -p "$RH/.ssh"; chmod 700 "$RH/.ssh"
+  printf '#!/usr/bin/bash\nprintf "HOME=%%s SOCK=%%s\\n" "$HOME" "${SSH_AUTH_SOCK-unset}" >> %q\nexit 1\n' "$SSHSEEN" > "$W/ssh-recorder"; chmod +x "$W/ssh-recorder"
+  mkdir -p "$(safe_test_root "$L" config)/audit"
+  printf '{"machines":{"local":{"type":"local"},"remote1":{"type":"ssh","host":"-oProxyCommand=%s"}}}\n' "$W/ssh-recorder" > "$(safe_test_root "$L" config)/audit/machines.json"
+  ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$W/caller-home" SSH_AUTH_SOCK="$W/agent-of-the-caller.sock" "$L/safe-audit" machine-audit --deps-only --machine remote1 ) >"$W/out" 2>"$W/err"; RC=$?
+  if grep -qx "HOME=$RH SOCK=$W/agent-of-the-caller.sock" "$SSHSEEN"; then pass "remote audit: ssh runs under the operator's home (its configuration was read there) and is handed the caller's SSH_AUTH_SOCK"
+  else fail "remote audit ssh: rc=$RC seen=[$(cat "$SSHSEEN" | tr "\n" ";")] $(head -c 1500 "$W/err" | tr "\n" "|")"; fi
+fi
+
+# --- 18. doctor --json: the probes of the report run as the tools run (podman under the record's home), and the components record is shown -------------------------------------------------
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe" doctor --json ) >"$W/out" 2>"$W/err"; RC=$?
+if [[ "$RC" == 0 ]] && jq -e '.dependencies.sandbox.podman.present == true and .dependencies.sandbox.podman.version == "podman version 9.9.9"' "$W/out" >/dev/null 2>&1; then
+  pass "doctor --json: podman is probed under the record's home like the runner runs it: its version is reported (a podman that refuses a home that is not a directory answers)"
+else fail "doctor podman version: rc=$RC $(jq -c '.dependencies.sandbox.podman' "$W/out" 2>&1 | head -c 200)"; fi
+rm -f "$L/safe-components"
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe" doctor --json ) >"$W/out" 2>"$W/err"
+jq -e '.components == {present: false, readable: false, schema: null, components: []}' "$W/out" >/dev/null 2>&1 && pass "doctor --json: components says the record is absent (a development checkout)" || fail "doctor components absent: $(jq -c '.components' "$W/out" 2>&1 | head -c 200)"
+printf 'schema=1\ncomponents=audit,run,wrappers\n' > "$L/safe-components"
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe" doctor --json ) >"$W/out" 2>"$W/err"
+jq -e '.components == {present: true, readable: true, schema: 1, components: ["audit","run","wrappers"]}' "$W/out" >/dev/null 2>&1 && pass "doctor --json: components shows the record's content" || fail "doctor components content: $(jq -c '.components' "$W/out" 2>&1 | head -c 200)"
+printf 'schema=9\n' > "$L/safe-components"
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe" doctor --json ) >"$W/out" 2>"$W/err"
+jq -e '.components.present == true and .components.readable == false' "$W/out" >/dev/null 2>&1 && pass "doctor --json: a record that cannot be read is shown as present and unreadable" || fail "doctor components unreadable: $(jq -c '.components' "$W/out" 2>&1 | head -c 200)"
+rm -f "$L/safe-components"
+
+printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
+[[ "$FAIL_COUNT" -eq 0 ]]

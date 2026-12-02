@@ -40,7 +40,7 @@ tmp="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$tmp\""
 
 mkdir -p "$tmp/config" "$tmp/data" "$tmp/audit-data" "$tmp/bin"
-SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin")")/safe-run"
+SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin" --seam SAFE_RUN_NO_INIT)")/safe-run"
 printf '{"packages":{}}\n' > "$tmp/config/scripts-allow.json"
 
 run_safe_run() {
@@ -141,17 +141,17 @@ SH
 }
 
 # Stub safe-audit: gate checks pass (exit 0) and the effective source
-# reports the default registry unless SAFE_AUDIT_STUB_SOURCE overrides it.
-# SAFE_AUDIT_STUB_SCOPED_SOURCE overrides ONLY scoped (@...) names, to model
+# reports the default registry unless SAFE_TEST_AUDIT_STUB_SOURCE overrides it.
+# SAFE_TEST_AUDIT_STUB_SCOPED_SOURCE overrides ONLY scoped (@...) names, to model
 # an ambient @scope:registry (name-sensitive source derivation).
 cat > "$tmp/bin/safe-audit" <<'SH'
 #!/usr/bin/env bash
 case "$1" in
   effective-sources)
-    if [[ "$2" == @* && -n "${SAFE_AUDIT_STUB_SCOPED_SOURCE:-}" ]]; then
-      printf '%s\n' "${SAFE_AUDIT_STUB_SCOPED_SOURCE}"
+    if [[ "$2" == @* && -n "${SAFE_TEST_AUDIT_STUB_SCOPED_SOURCE:-}" ]]; then
+      printf '%s\n' "${SAFE_TEST_AUDIT_STUB_SCOPED_SOURCE}"
     else
-      printf '%s\n' "${SAFE_AUDIT_STUB_SOURCE:-implicit-default}"
+      printf '%s\n' "${SAFE_TEST_AUDIT_STUB_SOURCE:-implicit-default}"
     fi
     exit 0
     ;;
@@ -300,7 +300,7 @@ pass "mixed-case overlay policy key collected and refused end-to-end"
 
 # --- custom registry blocks injection (review F4) -------------------------
 rm -f "$tmp/npm-invocation.log"
-err_out=$( (SAFE_AUDIT_STUB_SOURCE="registry=https://evil.example" run_gate install -g opencode-ai@0.5.0 >/dev/null) 2>&1 ) || true
+err_out=$( (SAFE_TEST_AUDIT_STUB_SOURCE="registry=https://evil.example" run_gate install -g opencode-ai@0.5.0 >/dev/null) 2>&1 ) || true
 grep -q '^ignore_scripts=unset$' "$tmp/npm-invocation.log" || fail "custom source must not receive injection"
 grep -q "reviewed against the default registry" <<<"$err_out" || fail "custom-source skip not legible"
 pass "non-default effective source: no injection, legible skip"
@@ -337,7 +337,7 @@ jq -n '{packages:{
   "@acme/native":{version:"1.0.0",sha:"s3",ecosystem:"npm",added:"2026-08-03",reason:"native scoped dep",scripts:{install:"node-gyp"}}
 }}' > "$tmp/config/scripts-allow.json"
 rm -f "$tmp/npm-invocation.log"
-err_out=$( (SAFE_AUDIT_STUB_SCOPED_SOURCE="registry=https://scoped.example" run_gate install -g opencode-ai@0.5.0 >/dev/null) 2>&1 ) || true
+err_out=$( (SAFE_TEST_AUDIT_STUB_SCOPED_SOURCE="registry=https://scoped.example" run_gate install -g opencode-ai@0.5.0 >/dev/null) 2>&1 ) || true
 grep -q '^allow_scripts=opencode-ai@0.5.0$' "$tmp/npm-invocation.log" || fail "custom-source scoped grant must be excluded from the allow list: $(cat "$tmp/npm-invocation.log")"
 grep -q "@acme/native@1.0.0 is not bound to the default registry" <<<"$err_out" || fail "scoped-grant exclusion not legible"
 pass "every injected identity is source-verified; unbound scoped grant excluded"

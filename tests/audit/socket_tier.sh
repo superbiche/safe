@@ -173,9 +173,14 @@ prepare_case() {
 run_check() {
   local mode="$1"
   shift
-  local -a extra_env=()
+  local -a extra_env=() lead=()
   while (( $# > 0 )) && [[ "$1" == *=* ]]; do
-    extra_env+=("$1")
+    # the channels of the gate to the auditor are leading ARGUMENTS (ticket 1682, B3), not variables
+    case "$1" in
+      SAFE_AUDIT_SOCKET_CONSENT=granted) lead+=(--socket-consent) ;;
+      SAFE_AUDIT_RESULT_OUT=*) lead+=(--result-out "${1#*=}") ;;
+      *) extra_env+=("$1") ;;
+    esac
     shift
   done
   set +e
@@ -188,8 +193,8 @@ run_check() {
     SAFE_AUDIT_SOCKET_CACHE_DIR="$CASE_CACHE" \
     MOCK_SOCKET_LOG="$CASE_LOG" \
     MOCK_SOCKET_MODE="$mode" \
-    "${extra_env[@]}" \
-    "${CHECK_AUDIT:-$SAFE_AUDIT}" package-audit fixture@1.0.0 --ecosystem npm --json "$@" > "$CASE_OUT" 2> "$CASE_ERR"
+    ${extra_env[@]+"${extra_env[@]}"} \
+    "${CHECK_AUDIT:-$SAFE_AUDIT}" ${lead[@]+"${lead[@]}"} package-audit fixture@1.0.0 --ecosystem npm --json "$@" > "$CASE_OUT" 2> "$CASE_ERR"
   CHECK_RC=$?
   set -e
 }
@@ -1034,7 +1039,7 @@ cat > "$CASE/stub/safe-core" <<'STUB'
 if [[ "${1:-}" == "--version" ]]; then printf '0.0.0\n'; fi
 STUB
 chmod +x "$CASE/stub/safe-core"
-CHECK_AUDIT="$(SAFE_TEST_CORE="$CASE/stub/safe-core" safe_test_layout "$ROOT" "$CASE/skewed")/safe-audit" run_check clean SAFE_VERSION=9.9.9
+CHECK_AUDIT="$(SAFE_TEST_CORE="$CASE/stub/safe-core" safe_test_layout "$ROOT" "$CASE/skewed" --seam SAFE_VERSION)/safe-audit" run_check clean SAFE_VERSION=9.9.9
 expect_rc 30 'a version-skewed verdict engine is infrastructure breakage, not a BLOCK'
 if grep -q 'rerun install.sh' "$CASE_ERR"; then
   pass 'the skewed-engine refusal carries a recovery path'

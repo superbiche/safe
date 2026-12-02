@@ -240,7 +240,7 @@ case_audit_version_constant_matches_version_file() {
   # source is a third drift surface, so it is guarded like the first two.
   local file_v const_v
   file_v="$(tr -d '[:space:]' < "$ROOT/VERSION")"
-  const_v="$(sed -n 's/^SAFE_VERSION="${SAFE_VERSION:-\(.*\)}"$/\1/p' "$ROOT/bin/safe-audit" | head -n 1)"
+  const_v="$(sed -n 's/^SAFE_VERSION="\(.*\)"$/\1/p' "$ROOT/bin/safe-audit" | head -n 1)"
   if [[ -n "$file_v" && "$file_v" == "$const_v" ]]; then
     pass "$FUNCNAME"
   else
@@ -426,6 +426,25 @@ case_socket_cache_resolver_is_identical_in_safe_and_safe_audit() {
   def_audit="$(sed -n '/^safe_socket_cache_resolve() {/,/^}$/p' "$ROOT/bin/safe-audit")"
   if [[ -n "$def_safe" && "$def_safe" == "$def_audit" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (safe_socket_cache_resolve differs between bin/safe and bin/safe-audit)"; fi
 }
+case_environment_entry_is_identical_in_the_three_programs() {
+  # The environment entry (ticket 1682, B3) is one text in safe, safe-run and safe-audit, from its marker to its end marker: a copy that drifts is a program that keeps another environment.
+  local a b c
+  a="$(sed -n '/^# --- The environment entry (ticket 1682, B3)/,/^# --- end of the environment entry ---$/p' "$ROOT/bin/safe")"
+  b="$(sed -n '/^# --- The environment entry (ticket 1682, B3)/,/^# --- end of the environment entry ---$/p' "$ROOT/bin/safe-run")"
+  c="$(sed -n '/^# --- The environment entry (ticket 1682, B3)/,/^# --- end of the environment entry ---$/p' "$ROOT/bin/safe-audit")"
+  if [[ -n "$a" && "$a" == "$b" && "$a" == "$c" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (the entry differs between bin/safe, bin/safe-run and bin/safe-audit)"; fi
+}
+
+case_deadline_floors_equal_the_defaults_the_gate_computes() {
+  # The floor of a deadline name is the value safe uses when it is not set (ticket 1682, B3): the table of the entry and the values the library computes are one number.
+  local table leash socket fresh
+  table="$(bash -c 'eval "$(sed -n "/^safe_deadline_default() {/,/^}/p" "$1")"; for n in SAFE_AUDIT_SOCKET_TIMEOUT SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT SAFE_INSTALL_TIMEOUT_SECONDS; do printf "%s=%s " "$n" "$(safe_deadline_default "$n")"; done' _ "$ROOT/bin/safe")"
+  leash="$(bash -c 'cd "$1"; . tests/lib/gate-lib-under-test.sh; SAFE_ROOT_RUN_CONFIG=/nonexistent; printf "%s %s %s" "$SAFE_GATE_SOCKET_BUDGET_DEFAULT" "$SAFE_GATE_SOCKET_FRESH_SCAN_BUDGET_DEFAULT" "$(safe_gate_audit_leash_seconds)"' _ "$ROOT" 2>/dev/null)"
+  read -r socket fresh leash <<<"$leash"
+  if [[ "$table" == "SAFE_AUDIT_SOCKET_TIMEOUT=$socket SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=$fresh SAFE_INSTALL_TIMEOUT_SECONDS=$leash " ]]; then pass "$FUNCNAME"
+  else fail "$FUNCNAME (table: $table; library: socket=$socket fresh=$fresh leash=$leash)"; fi
+}
+
 case_roots_layout_is_identical_in_installer_and_uninstaller() {
   # The installer and the uninstaller choose the roots by the same rules (ticket 1682, B2): one block of text, two copies.
   local a b
@@ -726,6 +745,8 @@ case_npm_literal_sites_consult_the_classifier
 case_infra_cause_sets_match_between_gates
 case_operator_terminal_helpers_match_between_gates
 case_roots_reader_is_identical_in_the_three_programs
+case_environment_entry_is_identical_in_the_three_programs
+case_deadline_floors_equal_the_defaults_the_gate_computes
 case_roots_layout_is_identical_in_installer_and_uninstaller
 case_socket_cache_resolver_is_identical_in_safe_and_safe_audit
 case_npm_option_snapshot_is_consistent_and_reads_like_nopt

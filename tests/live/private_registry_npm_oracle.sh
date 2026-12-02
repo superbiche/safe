@@ -99,19 +99,19 @@ printf '@p:registry=%s/\n' "$origin" > "$HOME/.npmrc"
   --origin "$origin" --namespace '@p/*' >/dev/null || fail "registry-add"
 
 rc=0
-SAFE_AUDIT_RESULT_OUT="$tmp/result.json" "$LAYOUT/safe-audit" package-audit @p/x@1.0.0 --ecosystem npm --gate install > "$tmp/out" 2>&1 || rc=$?
+"$LAYOUT/safe-audit" --result-out "$tmp/result.json" package-audit @p/x@1.0.0 --ecosystem npm --gate install > "$tmp/out" 2>&1 || rc=$?
 [[ "$rc" == 18 ]] && jq -e --arg o "$origin" '.private_registry.audit_extra == ("registry=p origin=" + $o + " name=@p/x version=1.0.0")' "$tmp/result.json" >/dev/null \
   || fail "spec audit with real npm: rc=$rc $(cat "$tmp/out")"
 printf '@p:registry=https://registry.npmjs.org/\n' > "$tmp/elsewhere.npmrc"
 rc=0
-SAFE_AUDIT_RESULT_OUT="$tmp/result.json" "$LAYOUT/safe-audit" package-audit @p/x@1.0.0 --ecosystem npm --gate install \
+"$LAYOUT/safe-audit" --result-out "$tmp/result.json" package-audit @p/x@1.0.0 --ecosystem npm --gate install \
   --npm-userconfig "$tmp/elsewhere.npmrc" > "$tmp/out" 2>&1 || rc=$?
 [[ "$rc" == 20 ]] || fail "real npm with a userconfig mapping the scope to npmjs: rc=$rc $(cat "$tmp/out")"
 pass "the spec lane reads the real npm client's scope mapping (18 at the origin, 20 with a --userconfig mapping it elsewhere)"
 
 proj() {
   rm -f "$tmp/result.json"; rc=0
-  SAFE_AUDIT_RESULT_OUT="$tmp/result.json" "$LAYOUT/safe-audit" private-npm-project --tool npm --class ci \
+  "$LAYOUT/safe-audit" --result-out "$tmp/result.json" private-npm-project --tool npm --class ci \
     --project-dir "$tmp/proj" --gate install -- ci > "$tmp/out" 2>&1 || rc=$?
 }
 mkdir -p "$tmp/proj"

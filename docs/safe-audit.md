@@ -266,8 +266,8 @@ different verdict, so the recorded result is replayed instead:
 The verdict, counts, and exit code are the recorded ones. Entries live in
 `~/.local/share/safe/audit/scan-cache/<sha256>.json`, keyed on the machine,
 target, mode, and each evidence file's own hash — touch a lockfile or a
-manifest and the next scan is a real one. `--no-cache` skips the lookup, and
-`SAFE_AUDIT_SCAN_CACHE_TTL_SECONDS` overrides the 24h TTL.
+manifest and the next scan is a real one. `--no-cache` skips the lookup. The TTL is a constant, 24 hours: no variable
+and no configuration key raises it (a larger value is staler evidence).
 
 The cache can only ever skip work, never invent a verdict: a missing, expired,
 corrupt, or structurally unrecognizable entry falls through to a real scan, and
@@ -325,7 +325,7 @@ different set of tools.
 One input remains deliberately outside the key: **advisory databases**. OSV and
 the ecosystem audits consult live data that can gain an advisory while an entry
 is still fresh. That window is exactly the TTL, and it is the price of the
-cache: lower `SAFE_AUDIT_SCAN_CACHE_TTL_SECONDS`, or pass `--no-cache`, when a
+cache: pass `--no-cache` when a
 scan must reflect advisories published in the last hours. A replay always says
 so on stdout, with the entry's age.
 
@@ -527,11 +527,7 @@ Remote scan strategies are selected from available tools and connectivity:
 - remote SBOM generation with local vulnerability scanning;
 - staged local scanning of copied source evidence.
 
-Before trusting a remote Grype scan, `safe audit` checks `grype db status -o json -q`. The stale threshold defaults to 7 days and can be changed:
-
-```bash
-SAFE_AUDIT_GRYPE_DB_MAX_AGE_DAYS=14 safe audit machine-audit --machine remote-a --project /path/to/project
-```
+Before trusting a remote Grype scan, `safe audit` checks `grype db status -o json -q`. The stale threshold is a constant, 7 days: a larger one would accept staler evidence, so no variable and no key changes it.
 
 ## Package Checks
 
@@ -670,8 +666,8 @@ The result document (`--json`, and the receipt) carries `package` and, on a
 BLOCK, `block: {class, advisories}` — `class` is `advisory`, `malware`,
 `blocklist` or `unresolved`, and `advisories` lists the blocking advisory ids
 of an advisory-only BLOCK (the evidence an override accepts). In gate mode the
-decided result is also written, with `gate_exit`, to `SAFE_AUDIT_RESULT_OUT`
-when the caller sets it; the install gates use it to put the BLOCK override
+decided result is also written, with `gate_exit`, to the file named by the
+leading argument `--result-out FILE` when the caller passes it (no variable carries it); the install gates use it to put the BLOCK override
 to the operator without re-running the audit.
 
 ### Evidence-only mode
@@ -874,3 +870,15 @@ the lane's other stores, and is never a decision, a policy label, a coverage sta
 could not be fetched, read or classified is not stored, so a known-malware record or a new advisory is seen by the
 next call. A `withdrawn` member of a record that is not a timestamp that existed (a date that converts to another, as 29 February 2025 does, is not one) makes the record malformed (missing evidence for the identities that carry it, nothing stored). No value whose size follows the number of identities travels as a process argument. The blocklist is read once for all the names (the per-name reading still decides each name a store holds
 an entry for).
+
+## Arguments the gate hands the auditor
+
+The channels between safe's programs are leading arguments, never variables (ticket 1682, B3: an inherited `SAFE_*` name is removed at the entry): `safe audit --no-init <command>` skips first-run
+initialisation (a probe must not seed state), `--result-out FILE` names where the gate's decided result goes, `--artifact-lockfile FILE` names the lockfile the artifact was resolved from,
+`--socket-consent` is the operator's yes to the fresh-release Socket check (it grants that one check and softens no verdict), and `--scratch DIR` names the private directory the project lane removes
+after the call. `safe audit ioc <id> --root DIR` names the directory an indicator scan searches and `safe audit setup --validate-path DIR` the path it scans afterwards. The scan mode is
+`--deps-only` / `--full`; `--no-cache` and `--allow-missing-tools` are flags; the cache lifetime, the Grype database age and the KEV address are constants.
+
+The scanners (`osv-scanner`, `syft`, `grype`, `govulncheck`, `cargo-audit`, `pip-audit`: the probed class, with the Socket tool and the credential helper) run under the operator's own home, the record's, through one function (`safe_probed_run`), because a version manager behind a scanner's shim keeps its trust state there; the package managers the auditor runs for a project (`npm audit`, `composer audit`, `cargo audit`) get the caller's environment as it came; every other tool keeps the home that holds nothing. The remote audit's `ssh` and `scp` run under the record's home and are handed the caller's `SSH_AUTH_SOCK` (the one name taken for them; `ssh` reads its configuration and known hosts from the passwd entry's home, not from `HOME`).
+
+The Socket tool runs under an environment the gate builds (the record's home and nothing of the caller's): its credential is the operator's, the vault mapping read by the credential helper or the tool's own stored login, and a token or any `SOCKET_*` name in the caller's environment is ignored and named on the ignored-variable line.

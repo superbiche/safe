@@ -1,0 +1,12 @@
+# Sites of the programs that read the caller's environment under a name that is not a literal (tests/contract/env_lint.py, rule `computed`).
+# file<TAB>fragment of the line<TAB>reason. A site is allowed when its line contains the fragment; a reason is required.
+bin/safe	[[ "$name" == SOCKET_* &&	every name of the Socket tool the caller set, matched by the SOCKET_ prefix: it is named on the ignored-variable line and read for nothing else
+bin/safe	for name in ${names[@]+"${names[@]}"}; do [[ -z "$(safe_caller_val	the names of share/env.list, the list safe itself holds: doctor shows which of them the caller set
+bin/safe-audit	safe_caller_val "npm_config_${scope}:registry"	npm's own scoped-registry variable of the package being audited: the audit resolves the registry the delegate will use
+bin/safe-audit	safe_caller_val "NPM_CONFIG_${scope}:registry"	the upper-case spelling of the same npm variable
+lib/gate-lib.sh	if [[ "${!i}" == -- ]]	the positional argument i of the command line safe is gating, not an environment name
+lib/gate-lib.sh	value="$(safe_caller_val "${key}")"	the loop over the caller's names that match npm_config_* (npm's own variables, read to refuse an unverifiable ${...} reference and a relative config path)
+lib/gate-lib.sh	value="$(safe_caller_val "${name}")"	the caller's names that match npm_config_cache/logs_dir/prefix/userconfig/globalconfig, read to find the destination npm will write
+lib/gate-lib.sh	safe_caller_val "${want}"	the effective value of one selector variable (mise overlay first); every caller passes a literal name
+lib/gate-lib.sh	lc_*) SAFE_GATE_LANE_ENV+=("${name}=$(safe_caller_val "${name}")")	the caller's LC_* names, carried into the environment the project lane builds for its own npm (the delegate's locale); no check of safe reads them
+lib/gate-lib.sh	npm_config_*) SAFE_GATE_LANE_ENV+=("${name}=$(safe_caller_val "${name}")")	the caller's npm_config_* names (npm's own variables, the script and git settings excluded by the arm above), carried into the environment the project lane builds for its own npm

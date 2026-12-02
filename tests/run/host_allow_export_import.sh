@@ -49,7 +49,7 @@ safe_test_compose_exit_trap "rm -rf \"\$tmp\""
 
 mkdir -p "$tmp/bin"
 # a copy of safe-run that looks for its plain tools (the stub curl) in $tmp/bin first: the programs read no PATH of the caller's
-SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin")")/safe-run"
+SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin" --seam SAFE_RUN_NO_INIT)")/safe-run"
 
 # Stub curl: the integrity re-fetch import performs. Known versions return an
 # integrity; `drift-pkg` returns one that DIFFERS from the export file; any
