@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # LIVE suite (ticket 1638): the project lane runs no lifecycle script, with the REAL npm.
 #
-# What it holds: after the lane's install (bare, naming a package), update and ci, on npm 11.20.0 and 12.2.1, no marker exists: not
+# What it holds: after the lane's install (bare, naming a package), update and ci, on npm 11.20.0, 12.2.1 and the newest npm 12 of
+# the machine (looked up and printed; 12.2.3 on 2026-12-03, ticket 2155), no marker exists: not
 # for a dependency's preinstall, install or postinstall, not for a bundled member's, not for an implicit native build (a binding.gyp
 # with no script), not for the project's own seven install-time scripts. The fixture packages' scripts only append a line to one
 # marker file.
@@ -29,7 +30,8 @@
 # dependency's, the bundled member's, the native build's and the project's own seven); and the binder given a frozen command without
 # --ignore-scripts writes the dependencies' markers.
 #
-# Needs npm 11.20.0 and 12.2.1 under ~/.local/share/mise/installs/node (a missing build is skipped, said); nothing leaves the machine.
+# Needs npm 11.20.0 and 12.2.1 under ~/.local/share/mise/installs/node (a missing build is skipped, said) and an npm 12 newer than
+# 12.2.1 (under SAFE_TEST_STRICT=1 its absence is a failure); nothing leaves the machine.
 set -uo pipefail
 
 # SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
@@ -52,6 +54,28 @@ CORE="${WORK}/safe-core"
 command -v python3 >/dev/null 2>&1 || { printf 'SKIP: python3 is unavailable\n'; exit 0; }
 MISE="${HOME_MISE_ROOT:-$(getent passwd "$(id -u)" | cut -d: -f6)/.local/share/mise/installs/node}"
 declare -A NODE_OF=([11.20.0]=26.13.0 [12.2.1]=24.22.1)
+# A third version: the newest npm 12 of the machine, looked up (ticket 2155). It is the npm an install on this machine really
+# runs, and the script-policy hold (ticket 1693) is live on it; it moves when the machine's owner upgrades it.
+# shellcheck source=tests/lib/node-by-npm-version.sh
+source "${ROOT}/tests/lib/node-by-npm-version.sh"
+VERSIONS=(11.20.0 12.2.1)
+NEWEST_NPM=""
+if NEWEST_NPM="$(safe_test_newest_npm_of_major 12 "${MISE}")"; then
+  NEWEST_DIR="${NEWEST_NPM#*$'\t'}"
+  NEWEST_NPM="${NEWEST_NPM%%$'\t'*}"
+else
+  NEWEST_NPM=""
+fi
+if [[ -n "${NEWEST_NPM}" ]] && safe_test_npm_version_newer "${NEWEST_NPM}" 12.2.1; then
+  NODE_OF[${NEWEST_NPM}]="$(basename -- "${NEWEST_DIR}")"
+  VERSIONS+=("${NEWEST_NPM}")
+  NEWEST_NOTE="# newest npm 12 on this machine: ${NEWEST_NPM}"
+elif [[ "${SAFE_TEST_STRICT:-}" == "1" ]]; then
+  NEWEST_NOTE=""
+  fail "an npm 12 newer than 12.2.1 is required under SAFE_TEST_STRICT=1 but none was found under ${MISE} (newest: ${NEWEST_NPM:-none})"
+else
+  NEWEST_NOTE="SKIP: no npm 12 newer than 12.2.1 under ${MISE} (newest: ${NEWEST_NPM:-none})"
+fi
 
 MARKS="${WORK}/marks/marks.log"
 mkdir -p "${WORK}/marks" "${WORK}/home" "${WORK}/state"
@@ -548,7 +572,8 @@ script_hold_precedence_case() { # <version>
 
 TAG=none
 ran=0
-for version in 11.20.0 12.2.1; do
+[[ -z "${NEWEST_NOTE}" ]] || printf '%s\n' "${NEWEST_NOTE}"
+for version in "${VERSIONS[@]}"; do
   node="${MISE}/${NODE_OF[${version}]}"
   if [[ ! -x "${node}/bin/npm" ]] || [[ "$(PATH="${node}/bin:/usr/bin:/bin" npm --version 2>/dev/null)" != "${version}" ]]; then
     printf 'SKIP: npm %s is not installed under %s\n' "${version}" "${MISE}"

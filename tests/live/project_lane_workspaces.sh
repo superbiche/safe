@@ -2,9 +2,11 @@
 # LIVE suite (ticket 1654): npm workspaces in the project lane, with the REAL npm
 # on loopback fixture registry (tests/live/fixture_registry.py).
 #
-# Runs on npm 11.20.0, 12.2.1, and 12.2.2, located dynamically via
-# tests/lib/node-by-npm-version.sh. Under SAFE_TEST_STRICT=1, any expected
-# version that cannot be found is a FAIL, never a silent SKIP.
+# Runs on npm 11.20.0 and 12.2.1, located by their exact version, and on the newest
+# npm 12 of the machine, looked up and printed (12.2.2 when the suite was written,
+# 12.2.3 since the machine's npm was upgraded: ticket 2155), via
+# tests/lib/node-by-npm-version.sh. Under SAFE_TEST_STRICT=1, a version that cannot be
+# found, or no npm 12 newer than the measured one, is a FAIL, never a silent SKIP.
 #
 # What it holds per npm version:
 #   1. Pattern-shape parity (plan answer #5): for plain, *, **, braces,
@@ -1184,8 +1186,23 @@ for i in range(1, 20002):
   fi
 }
 
+# The versions. Two are measured ones that live in Node installations nobody upgrades. The third is the newest npm 12 of the
+# machine: the npm an install on this machine really runs, which moves when its owner upgrades it. Named exactly, it turned
+# this suite red on the day of the upgrade (ticket 2155); looked up, the upgrade is measured by the next run instead.
+versions=(11.20.0 12.2.1)
+newest_npm=""
+if newest_npm="$(safe_test_newest_npm_of_major 12)"; then newest_npm="${newest_npm%%$'\t'*}"; else newest_npm=""; fi
+if [[ -n "${newest_npm}" ]] && safe_test_npm_version_newer "${newest_npm}" 12.2.1; then
+  printf '# newest npm 12 on this machine: %s\n' "${newest_npm}"
+  versions+=("${newest_npm}")
+elif [[ "${SAFE_TEST_STRICT:-}" == "1" ]]; then
+  fail "an npm 12 newer than 12.2.1 is required under SAFE_TEST_STRICT=1 but none was found under $(safe_test_mise_node_root) (newest: ${newest_npm:-none})"
+else
+  printf 'SKIP: no npm 12 newer than 12.2.1 under %s (newest: %s)\n' "$(safe_test_mise_node_root)" "${newest_npm:-none}"
+fi
+
 ran=0
-for version in 11.20.0 12.2.1 12.2.2; do
+for version in "${versions[@]}"; do
   node=""
   if ! node="$(safe_test_find_node_by_npm_version "${version}")"; then
     if [[ "${SAFE_TEST_STRICT:-}" == "1" ]]; then
