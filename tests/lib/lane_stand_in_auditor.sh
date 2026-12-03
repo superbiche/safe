@@ -13,8 +13,17 @@ if [[ "${1:-}" == "scanner-batch" ]]; then
 fi
 # The lane's doors into the operator's stores: no standing acceptance applies and no receipt is revoked, unless the scenario names one.
 if [[ "${1:-}" == "lane-revoke" ]]; then
-  jq -c --arg revoked "${LIVE_REVOKED:-}" '{revoked: [.identities[] | select(.name == $revoked) | {name, version}]}'
-  exit 0
+  jq -c --arg revoked "${LIVE_REVOKED:-}" --arg verdict "${LIVE_REVOKED_VERDICT:-}" '
+    if ((type == "object") and ((.identities | type) == "array")
+        and ([.identities[] | (.name | type == "string") and (.version | type == "string") and (.host | type == "string")
+              and ((has("own_cleared") | not) or (.own_cleared | type == "boolean"))] | all)) | not
+    then error("bad request") else
+      {revoked: [.identities[]
+        | select(.name == $revoked)
+        | select(if (.own_cleared // false) == true then (["WARN_TTY_OVERRIDE","GO_SOCKET_DECLINED","GO_PENDING_CONFIRMED","WARN_TOLERATED"] | index($verdict) == null) else true end)
+        | {name, version}]}
+    end'
+  exit $?
 fi
 if [[ "${1:-}" == "lane-acceptances" ]]; then
   jq -c --arg accepted "${LIVE_ACCEPTED:-}" '{schema_version: 1, acceptances: [.candidates[] | select(.name == $accepted) | {kind: "local_tolerance", name, version, host, advisories: [], causes: ["socket_low_score"]}]}'

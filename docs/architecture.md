@@ -305,7 +305,7 @@ defined once in `tests/lib/lane_auditor_shapes.json`, and every stand-in a suite
 | `package-audit --ecosystem npm --evidence-only` (no roots) | the identities whose cached Socket result may block | `safe_gate_project_lane_socket_cache_doc` |
 | `package-audit --ecosystem npm --evidence-only` (named roots) | the named roots | `safe_gate_project_lane_socket_roots_doc` |
 | `lane-acceptances` | the artifacts the decision left outstanding | `safe-core project-decide --acceptances` |
-| `lane-revoke` | the identities whose receipts adverse evidence supersedes | `safe_gate_project_lane_revoke` (its reading of `.revoked`) |
+| `lane-revoke` | the identities adverse evidence touches, with whether the operator's own authority cleared every adverse signal (`own_cleared`) | `safe_gate_project_lane_revoke` (its reading of `.revoked`) |
 | `package-audit <spec> --gate install --op install` | a named root, after a verified publication | its exit, and the receipt it leaves (`safe_gate_project_lane_receipt`) |
 | `package-audit <spec> --ecosystem npm --json` | the audit `safe-run host-allow add` runs before it writes (closed stdin, no initialisation) | `safe-run host-allow review` and the grant's preflight (`.verdict`, `.warn_causes`, `.block`, `.resolved_versions`) |
 | `repo-audit . --deps-only --result-out` | the project, after a verified publication | `safe_gate_project_lane_scan_report` (its exit status, then `safe-core project-scan-summary`) |

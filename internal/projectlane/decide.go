@@ -107,12 +107,16 @@ type Report struct {
 	coverBlocking map[string]map[string]struct{}
 }
 
-// AdverseItem is an exact artifact (name, version, source host) a receipt of which the decision's evidence supersedes: the
-// identity the evidence is on and the artifact whose bytes carry it.
+// AdverseItem is an exact artifact (name, version, source host) the decision established adverse evidence on: the
+// identity the evidence is on and the artifact whose bytes carry it. OwnCleared is true only when the operator's own
+// authority on this machine (the local exact approval, a standing tolerance) clears EVERY adverse signal on that artifact
+// and on the bytes it covers: never with malice, a blocking advisory, a signal nothing clears or one only a followed
+// authority clears (see adverseIdentities).
 type AdverseItem struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-	Host    string `json:"host"`
+	Name       string `json:"name"`
+	Version    string `json:"version"`
+	Host       string `json:"host"`
+	OwnCleared bool   `json:"own_cleared"`
 }
 
 // WantedAcceptance is one artifact an acceptance reader is asked about.

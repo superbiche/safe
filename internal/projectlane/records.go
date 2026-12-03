@@ -164,50 +164,131 @@ func onlyTolerance(kinds []string) bool {
 	return len(kinds) == 1 && kinds[0] == AcceptLocalTolerance
 }
 
-// adverseIdentities lists the exact artifacts (name, version, source host) a receipt of which the decision's evidence
-// supersedes, whatever the outcome: the identity the evidence is on (malice, a blocking or adverse introduced advisory, a
-// Socket finding on a named root, a version inside the cooldown) AND the artifact whose bytes carry it (a bundled member's
-// covering artifact). The gate removes those receipts locally; there is no limit on their number.
+// ownEvidence is the evidence with the operator's own authorities on this machine alone: the local exact approval (the
+// source-bound consent, or an exact local pin) and the standing tolerance. No followed kind is left in it.
+func ownEvidence(doc Evidence) Evidence {
+	own := doc
+	own.Acceptances = nil
+	for _, acceptance := range doc.Acceptances {
+		if acceptance.Kind == AcceptLocalExact || acceptance.Kind == AcceptLocalTolerance {
+			own.Acceptances = append(own.Acceptances, acceptance)
+		}
+	}
+	return own
+}
+
+// adverseSignal is one adverse signal on an exact identity, as the operator's own authority may clear it: never (malice, a
+// blocking advisory, a Socket block), or as the decision clears its class: by an approval given for that class and, where
+// the signal has causes (an adverse Socket outcome, a wait), by a standing tolerance that lists them.
+type adverseSignal struct {
+	never      bool
+	clearClass string
+	causes     []string
+}
+
+// ownClears asks the decision's own clearing rules (clearingAcceptance, then tolerates: what introducedAdvisories and
+// waitCleared ask) about ONE occurrence, with the operator's own authorities alone. A signal a followed authority clears is
+// the operator's own only when the approval or the tolerance would clear it without that authority.
+func ownClears(occurrence Occurrence, signal adverseSignal, own Evidence, target Graph) bool {
+	if signal.never {
+		return false
+	}
+	if _, ok := clearingAcceptance(AdvisoryAdverse, signal.clearClass, occurrence, own, nil); ok {
+		return true
+	}
+	_, ok := tolerates(occurrence, own, target, signal.causes)
+	return ok
+}
+
+// adverseIdentities lists the exact artifacts (name, version, source host) the decision established adverse evidence on:
+// the identity the evidence is on (malice, a blocking or adverse introduced advisory, a Socket adverse/blocked finding on
+// a named root, a version inside the cooldown) AND the artifact whose bytes carry it (a bundled member's covering
+// artifact). Every artifact is listed whatever the outcome, so that a clean GO receipt (which the timeout fallback reads as
+// clean evidence) is always removed when the evidence is adverse.
+//
+// OwnCleared is a statement about ONE artifact, as a receipt is of one artifact: true only when the operator's own authority
+// on this machine (ownEvidence) clears EVERY adverse signal on every occurrence of that name, version and host, and on the
+// bytes it covers. It is false on any malice signal, blocking advisory or Socket block, on a signal nothing clears, and on
+// one only a followed authority clears. It is not read off an item's Cleared: an advisory item names every version of the
+// package that carries the advisory and is cleared for all of them or for none, so a version the operator approved would be
+// called uncleared because a sibling version in the same tree is not approved, and its receipt withdrawn although the
+// origin still lets that version pass. `safe audit lane-revoke` uses OwnCleared to keep the receipts that record the
+// operator's decision (WARN_TTY_OVERRIDE, GO_SOCKET_DECLINED, GO_PENDING_CONFIRMED, WARN_TOLERATED).
 func adverseIdentities(report Report, in Input) []AdverseItem {
-	set := map[Identity]struct{}{}
+	signals := map[Identity][]adverseSignal{}
+	add := func(name, version string, signal adverseSignal) {
+		identity := Identity{Name: name, Version: version}
+		signals[identity] = append(signals[identity], signal)
+	}
 	for _, item := range report.Malice {
 		for _, version := range item.Versions {
-			set[Identity{Name: item.Name, Version: version}] = struct{}{}
+			add(item.Name, version, adverseSignal{never: true})
 		}
 	}
 	for _, item := range report.Advisories.Introduced {
-		if item.Class == AdvisoryBlocking || item.Class == AdvisoryAdverse {
+		switch item.Class {
+		case AdvisoryBlocking:
 			for _, version := range item.Versions {
-				set[Identity{Name: item.Name, Version: version}] = struct{}{}
+				add(item.Name, version, adverseSignal{never: true})
+			}
+		case AdvisoryAdverse:
+			for _, version := range item.Versions {
+				add(item.Name, version, adverseSignal{clearClass: ClassAdverseAdvisory})
 			}
 		}
 	}
 	if report.Socket != nil {
+		// the causes a tolerance has to list are the reading's own (judgeSocket clears an adverse root with them)
+		rootCauses := map[Identity][]string{}
+		if in.Socket != nil {
+			for _, root := range in.Socket.Roots {
+				rootCauses[Identity{Name: root.Name, Version: root.Version}] = root.Causes
+			}
+		}
 		for _, root := range report.Socket.Roots {
-			if root.Outcome == SocketAdverse || root.Outcome == SocketBlocked {
-				set[Identity{Name: root.Name, Version: root.Version}] = struct{}{}
+			switch root.Outcome {
+			case SocketBlocked:
+				add(root.Name, root.Version, adverseSignal{never: true})
+			case SocketAdverse:
+				add(root.Name, root.Version, adverseSignal{clearClass: ClassSocketRoot, causes: rootCauses[Identity{Name: root.Name, Version: root.Version}]})
 			}
 		}
 	}
 	if report.Cooldown != nil {
 		for _, wait := range report.Cooldown.Waits {
-			set[Identity{Name: wait.Name, Version: wait.Version}] = struct{}{}
+			add(wait.Name, wait.Version, adverseSignal{clearClass: ClassWait, causes: waitCauses()})
 		}
 	}
+	own := ownEvidence(in.Evidence)
 	type key struct{ name, version, host string }
-	items := map[key]struct{}{}
+	items := map[key]bool{}
+	record := func(k key, ownCleared bool) {
+		if prev, seen := items[k]; !seen {
+			items[k] = ownCleared
+		} else {
+			items[k] = prev && ownCleared
+		}
+	}
 	for _, occurrence := range in.Target.Occurrences {
-		if _, adverse := set[occurrence.Identity()]; !adverse || !occurrence.Public || occurrence.Host == "" {
+		onIt, adverse := signals[occurrence.Identity()]
+		if !adverse || !occurrence.Public || occurrence.Host == "" {
 			continue
 		}
+		cleared := true
+		for _, signal := range onIt {
+			if !ownClears(occurrence, signal, own, in.Target) {
+				cleared = false
+				break
+			}
+		}
 		host := strings.ToLower(occurrence.Host)
-		items[key{occurrence.Name, occurrence.Version, host}] = struct{}{}
+		record(key{occurrence.Name, occurrence.Version, host}, cleared)
 		coverName, coverVersion := coverArtifact(occurrence)
-		items[key{coverName, coverVersion, host}] = struct{}{}
+		record(key{coverName, coverVersion, host}, cleared)
 	}
 	out := make([]AdverseItem, 0, len(items))
-	for k := range items {
-		out = append(out, AdverseItem{Name: k.name, Version: k.version, Host: k.host})
+	for k, own := range items {
+		out = append(out, AdverseItem{Name: k.name, Version: k.version, Host: k.host, OwnCleared: own})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Name != out[j].Name {
@@ -332,9 +413,9 @@ func confirmedRecordsFor(report Report, in Input, evidence evidenceIndex) []Conf
 			introduced[occurrence.Identity()] = struct{}{}
 		}
 	}
-	roots := map[Identity]struct{}{}
+	roots := map[Identity]SocketRootReport{}
 	for _, root := range report.Socket.Roots {
-		roots[Identity{Name: root.Name, Version: root.Version}] = struct{}{}
+		roots[Identity{Name: root.Name, Version: root.Version}] = root
 	}
 	followed := func(kinds []string) bool {
 		for _, kind := range kinds {
@@ -408,7 +489,14 @@ func confirmedRecordsFor(report Report, in Input, evidence evidenceIndex) []Conf
 			continue
 		}
 		identity := Identity{Name: answer.Name, Version: answer.Version}
-		if _, named := roots[identity]; !named {
+		root, named := roots[identity]
+		if !named {
+			continue
+		}
+		// A named root whose Socket reading was rate-limited or unavailable and passed on a command override (not a
+		// standing tolerance) never produces a confirmed record (2026-10-13 ruling: never infra-outage or rate-limit
+		// command overrides).
+		if (root.Outcome == SocketRateLimited || root.Outcome == SocketUnavailable) && !onlyTolerance(root.ClearedBy) {
 			continue
 		}
 		if _, isNew := introduced[identity]; !isNew {

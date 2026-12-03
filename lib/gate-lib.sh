@@ -5650,14 +5650,17 @@ safe_gate_project_lane_audit_roots() {
 }
 
 # When the decision established adverse evidence on an artifact (the identity the evidence is on and the artifact whose bytes
-# carry it), the receipts of those exact artifacts are REMOVED, by `safe audit lane-revoke`: a local operation that only
-# removes (it never audits, never reaches the network, and cannot create, promote or refresh a receipt), bound to the exact
-# version and source. No limit on their number. Operator approvals are not receipts and are untouched.
+# carry it), `safe audit lane-revoke` removes receipts that the evidence supersedes: a local operation that only removes (it
+# never audits, never reaches the network, and cannot create, promote or refresh a receipt), bound to the exact version and
+# source. Clean receipts (GO) are always removed; operator-decision receipts (WARN_TTY_OVERRIDE, GO_SOCKET_DECLINED,
+# GO_PENDING_CONFIRMED, WARN_TOLERATED) are kept only when `own_cleared` is true (every adverse signal on that exact artifact
+# and the bytes it covers is an adverse advisory, adverse Socket outcome or cooldown wait that the operator's own local
+# approval or tolerance clears). No limit on their number. Operator approvals are not receipts and are untouched.
 # $1 audit, $2 report, $3 scratch.
 safe_gate_project_lane_revoke() {
   local audit="$1" report="$2" scratch="$3" rc=0 count name version
   jq -e '(.adverse | type == "array") and (.adverse | length > 0)' "${report}" >/dev/null 2>&1 || return 0
-  jq -c '{identities: [.adverse[] | {name, version, host}]}' "${report}" >"${scratch}/revoke-request.json" 2>/dev/null || return 0
+  jq -c '{identities: [.adverse[] | {name, version, host} + (if has("own_cleared") then {own_cleared} else {} end)]}' "${report}" >"${scratch}/revoke-request.json" 2>/dev/null || return 0
   safe_gate_project_lane_store_call "${audit}" lane-revoke "${scratch}/revoke-request.json" "${scratch}/revoke-out.json" "$(safe_gate_project_lane_socket_deadline cache)" || rc=$?
   if (( rc != 0 )) || ! jq -e '.revoked | type == "array"' "${scratch}/revoke-out.json" >/dev/null 2>&1; then
     safe_gate_err "safe: project lane: receipts this command's evidence supersedes could not be revoked (status ${rc}); they may still be exported"

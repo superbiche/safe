@@ -704,10 +704,12 @@ followed advisory override, followed install allowance, the `install.auto_allow_
 pinned. It gives an authority only for the default registry host (the source the approvals are granted for). It refuses a
 terminal as its input. There is no command that turns a caller's statement into a receipt: the lane records by asking the
 ordinary `package-audit --gate install` about a named root, after a verified publication. `lane-revoke` (request on stdin: exact
-identities with name, version and host) is the remove-only operation: it deletes the receipt of each identity (default registry
-source, the version asked) through the function today's audit uses when its evidence supersedes one, never audits, never
-reaches the network, and can neither create, promote nor refresh a receipt; operator approvals are untouched. The ordinary
-audit is unchanged.
+identities with name, version, host, and optional boolean `own_cleared`) is the remove-only operation: it deletes the receipt of
+each identity (default registry source, the version asked) through the function today's audit uses when its evidence supersedes
+one, keeping operator-decision receipts (`WARN_TTY_OVERRIDE`, `GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED`, `WARN_TOLERATED`)
+only when `own_cleared` is true while always removing clean `GO` receipts (which the timeout fallback reads as clean evidence),
+`GO_PENDING_SOCKET`, followed verdicts and unknown verdicts; it never audits, never reaches the network, and can neither create,
+promote nor refresh a receipt; operator approvals are untouched. The ordinary audit is unchanged.
 
 ### Install gate mode
 

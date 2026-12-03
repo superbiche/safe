@@ -428,9 +428,11 @@ pass and warnings under `environment.release_follow`.
   (`WARN_TTY_OVERRIDE`, `GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED`: exportable), as the FINAL decision leaves it eligible:
   under the SAME eligibility as an ordinary record, over the root and every byte it carries: the root was introduced by the
   command, no advisory at high or above stands on its bytes (an inherited one, a bundled member's) except one the operator
-  accepted in this command, it relies on no followed authority for any of them, and nothing excludes the command as a whole
-  (confirmed missing evidence, a confirmed Socket outage, a malice or block override record nothing). New adverse
-  evidence revokes the receipt it supersedes at once, after every reading. A routing refusal and a baseline from history that cannot be read have their one-command confirmation (see **The one-shot route, by the operator**); a graph the lane cannot bind has no confirmation for one command, and its way out is the operator's standing decision for the project (**The standing decision per project**, below). A cancellation (TERM, INT) at a prompt, or while the `[a]` grant is being reconfirmed, ends the prompt and the writer and frees the project lock; the acceptance already given stays, nothing is granted or published. A dry run, by argument or by npm's configuration, is never prompted. When
+  accepted in this command, it relies on no followed authority for any of them, its own Socket reading was not let pass by a
+  rate-limit approval or an outage confirmation given for this command (a standing tolerance of that cause is the operator's
+  own rule and does not exclude it), and nothing excludes the command as a whole (confirmed missing evidence, a confirmed
+  Socket outage, a malice or block override record nothing). New adverse evidence revokes the receipts it supersedes at once,
+  after every reading (which ones: **Revocation**, below). A routing refusal and a baseline from history that cannot be read have their one-command confirmation (see **The one-shot route, by the operator**); a graph the lane cannot bind has no confirmation for one command, and its way out is the operator's standing decision for the project (**The standing decision per project**, below). A cancellation (TERM, INT) at a prompt, or while the `[a]` grant is being reconfirmed, ends the prompt and the writer and frees the project lock; the acceptance already given stays, nothing is granted or published. A dry run, by argument or by npm's configuration, is never prompted. When
   the prompts end the evidence may not be older than 15 minutes counted from BEFORE the first evidence read
   (`install.lane_evidence_window_seconds` in the operator's configuration may shorten it), checked immediately before the
   baseline is recorded and again immediately before the binder starts: otherwise the command is refused, and what was accepted stays recorded, so the
@@ -550,12 +552,20 @@ pass and warnings under `environment.release_follow`.
   passed only because its advisories were already present, anything after missing evidence, a block override or the one-shot
   route. At most 16 roots are audited per command; the lane reads back what the store holds and says what was recorded.
   **Revocation:** when the decision establishes adverse evidence on an artifact (malice, a blocking or adverse advisory, a
-  Socket finding, a young version), the receipts of the exact identity the evidence is on and of the artifact whose bytes carry it
-  (a bundled member's covering artifact) are removed by `safe audit lane-revoke`, bound to the exact version and the default
-  registry source. It is a local operation that only removes: it never audits, never reaches the network and cannot create,
-  promote or refresh a receipt (it deletes through the function today's audit uses when its evidence supersedes one); it has no
-  limit on the number of receipts, and operator approvals are not receipts and are untouched. It runs whatever the command's
-  end (a refusal, a dry run). The audits that can WRITE (the ordinary audit of a named root) run only after a verified
+  Socket finding, a young version), the exact identity the evidence is on and the artifact whose bytes carry it (a bundled
+  member's covering artifact) are sent to `safe audit lane-revoke`, bound to the exact version and the default registry
+  source. A receipt that states clean evidence (`GO`, which the timeout fallback reads as clean evidence) is always removed
+  when evidence on its artifact is adverse, whoever clears it; a receipt that records the operator's own decision
+  (`WARN_TTY_OVERRIDE`, `GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED`, `WARN_TOLERATED`) is kept while every adverse signal on
+  that exact artifact and the bytes it covers is an adverse advisory, an adverse Socket outcome or a cooldown wait that the
+  operator's own local approval or tolerance clears (it is judged for the one artifact: another version of the same package
+  that nothing clears stops the command and does not count against the approved one), and is removed on malice, a blocking
+  advisory, a signal nothing clears or one only a followed authority clears. (If a confirmation receipt is later overwritten by a clean `GO` install and the artifact turns adverse
+  again while the local approval still stands, the `GO` receipt is removed and nothing re-writes a confirmation receipt
+  without a terminal; that case is tracked separately.) `lane-revoke` is a local operation that only removes: it never audits,
+  never reaches the network and cannot create, promote or refresh a receipt (it deletes through the function today's audit
+  uses when its evidence supersedes one); it has no limit on the number of receipts, and operator approvals are not receipts
+  and are untouched. It runs whatever the command's end (a refusal, a dry run). The audits that can WRITE (the ordinary audit of a named root) run only after a verified
   publication, for the named roots the binder reported present among the direct packages of the tree it published
   (`verification.present_direct`; the lane does not look at the tree again), at most 16 per command. With `install.cooldown_days`
   set, a root is submitted only on an exact reading of its publish time; with the cooldown off (0) it is as eligible as today's

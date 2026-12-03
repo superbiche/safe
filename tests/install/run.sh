@@ -16592,6 +16592,268 @@ case_project_lane_tty_an_accepted_adverse_prompt_is_recorded_and_the_next_run_pa
   pass "$FUNCNAME"
 }
 
+# Ticket 2116 (Group 1): confirmed adverse receipts survive unattended runs, --dry-run, --package-lock-only, unnamed re-introduction, and refused sibling commands.
+case_project_lane_tty_confirmed_receipt_survives_unattended_dry_run_lock_only_unnamed_and_refused_sibling() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  lane_prepare "lane-2116-survive" kept@1.0.0
+  lane_safe_run_stub
+  local hits="{\"risky@3.0.0\":${LANE_HIT_HIGH},\"risk2@1.0.0\":${LANE_HIT_HIGH}}" export_doc
+  local want='["risk2 WARN_TTY_OVERRIDE","risky WARN_TTY_OVERRIDE"]'
+  LANE_PTY=1 LANE_PTY_ANSWERS=$'y\n' SAFE_AUDIT_EVIDENCE_HITS="${hits}" NPM_PROJECTION_MANIFEST_JSON="${TWO_RISKY_MANIFEST}" \
+    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 risky@3.0.0 risk2@1.0.0)" lane_run 'npm install risky@3.0.0 risk2@1.0.0'
+  assert_status 0 "$FUNCNAME: accepted" || return
+  export_doc="$(lane_host_allow_export)" || export_doc=""
+  [[ "$(jq -c '[.install_allowances[] | "\(.name) \(.verdict)"] | sort' <<<"${export_doc}")" == "${want}" ]] || { fail "$FUNCNAME: initial export: ${export_doc}"; return; }
+  # 1. same command unattended
+  lane_reset_project
+  SAFE_AUDIT_EVIDENCE_HITS="${hits}" NPM_PROJECTION_MANIFEST_JSON="${TWO_RISKY_MANIFEST}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 risky@3.0.0 risk2@1.0.0)" lane_run 'npm install risky@3.0.0 risk2@1.0.0'
+  assert_status 0 "$FUNCNAME: unattended" || return
+  assert_err_not_contains_fragment 'was revoked' "$FUNCNAME: unattended" || return
+  export_doc="$(lane_host_allow_export)" || export_doc=""
+  [[ "$(jq -c '[.install_allowances[] | "\(.name) \(.verdict)"] | sort' <<<"${export_doc}")" == "${want}" ]] || { fail "$FUNCNAME: after unattended: ${export_doc}"; return; }
+  # 2. --dry-run
+  lane_reset_project
+  SAFE_AUDIT_EVIDENCE_HITS="${hits}" NPM_PROJECTION_MANIFEST_JSON="${TWO_RISKY_MANIFEST}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 risky@3.0.0 risk2@1.0.0)" lane_run 'npm install risky@3.0.0 risk2@1.0.0 --dry-run'
+  assert_status 0 "$FUNCNAME: dry-run" || return
+  assert_err_not_contains_fragment 'was revoked' "$FUNCNAME: dry-run" || return
+  export_doc="$(lane_host_allow_export)" || export_doc=""
+  [[ "$(jq -c '[.install_allowances[] | "\(.name) \(.verdict)"] | sort' <<<"${export_doc}")" == "${want}" ]] || { fail "$FUNCNAME: after dry-run: ${export_doc}"; return; }
+  # 3. --package-lock-only
+  lane_reset_project
+  SAFE_AUDIT_EVIDENCE_HITS="${hits}" NPM_PROJECTION_MANIFEST_JSON="${TWO_RISKY_MANIFEST}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 risky@3.0.0 risk2@1.0.0)" lane_run 'npm install risky@3.0.0 risk2@1.0.0 --package-lock-only'
+  assert_status 0 "$FUNCNAME: lock-only" || return
+  assert_err_not_contains_fragment 'was revoked' "$FUNCNAME: lock-only" || return
+  export_doc="$(lane_host_allow_export)" || export_doc=""
+  [[ "$(jq -c '[.install_allowances[] | "\(.name) \(.verdict)"] | sort' <<<"${export_doc}")" == "${want}" ]] || { fail "$FUNCNAME: after lock-only: ${export_doc}"; return; }
+  # 4. introduced without naming it (transitive under parent@1.0.0)
+  lane_reset_project
+  SAFE_AUDIT_EVIDENCE_HITS="${hits}" NPM_PROJECTION_MANIFEST_JSON='{"name":"lane-test","version":"1.0.0","dependencies":{"kept":"^1.0.0","parent":"^1.0.0"}}' \
+    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 parent@1.0.0 risky@3.0.0 risk2@1.0.0)" lane_run 'npm install parent@1.0.0'
+  assert_status 0 "$FUNCNAME: unnamed" || return
+  assert_err_not_contains_fragment 'was revoked' "$FUNCNAME: unnamed" || return
+  export_doc="$(lane_host_allow_export)" || export_doc=""
+  [[ "$(jq -c '[.install_allowances[] | "\(.name) \(.verdict)"] | sort' <<<"${export_doc}")" == "${want}" ]] || { fail "$FUNCNAME: after unnamed: ${export_doc}"; return; }
+  # 5. sibling command refused for another reason (bad@1.0.0 blocklisted)
+  lane_reset_project
+  SAFE_AUDIT_EVIDENCE_HITS="${hits}" SAFE_AUDIT_EVIDENCE_BLOCKLIST='[{"name":"bad","reason":"operator blocklist"}]' \
+    NPM_PROJECTION_MANIFEST_JSON='{"name":"lane-test","version":"1.0.0","dependencies":{"kept":"^1.0.0","risky":"^3.0.0","bad":"^1.0.0"}}' \
+    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 risky@3.0.0 bad@1.0.0)" lane_run 'npm install risky@3.0.0 bad@1.0.0'
+  assert_status 104 "$FUNCNAME: refused sibling" || return
+  export_doc="$(lane_host_allow_export)" || export_doc=""
+  [[ "$(jq -c '[.install_allowances[] | "\(.name) \(.verdict)"] | sort' <<<"${export_doc}")" == "${want}" ]] || { fail "$FUNCNAME: after refused sibling: ${export_doc}"; return; }
+  pass "$FUNCNAME"
+}
+
+# Ticket 2116 (Group 2): a later WARN-class advisory on a confirmed artifact with local approval still passes unattended AND stays exported.
+case_project_lane_tty_confirmed_receipt_survives_a_later_warn_advisory() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  lane_prepare "lane-2116-later-warn" kept@1.0.0
+  lane_safe_run_stub
+  local hits1="{\"risky@3.0.0\":${LANE_HIT_HIGH}}"
+  local hits2='{"risky@3.0.0":[{"id":"GHSA-high-0001","severity":"high","malware":false},{"id":"GHSA-high-0002","severity":"high","malware":false}]}'
+  local export_doc
+  LANE_PTY=1 LANE_PTY_ANSWERS=$'y\n' SAFE_AUDIT_EVIDENCE_HITS="${hits1}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 risky@3.0.0)" lane_run 'npm install risky@3.0.0'
+  assert_status 0 "$FUNCNAME: accepted" || return
+  lane_reset_project
+  SAFE_AUDIT_EVIDENCE_HITS="${hits2}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 risky@3.0.0)" lane_run 'npm install risky@3.0.0'
+  assert_status 0 "$FUNCNAME: later warn advisory unattended" || return
+  assert_err_not_contains_fragment 'was revoked' "$FUNCNAME" || return
+  export_doc="$(lane_host_allow_export)" || export_doc=""
+  [[ "$(jq -c '[.install_allowances[] | "\(.name) \(.verdict)"]' <<<"${export_doc}")" == '["risky WARN_TTY_OVERRIDE"]' ]] || { fail "$FUNCNAME: export lost allowance: ${export_doc}"; return; }
+  pass "$FUNCNAME"
+}
+
+# Ticket 2116: a confirmation is of ONE exact artifact. A sibling version of the same package that carries the same advisory and
+# has no acceptance stops the command, and leaves the confirmed version's receipt and its export alone: the decision's advisory
+# item names both versions and is cleared for both or for neither, and the flag the removal reads is not taken from it.
+case_project_lane_tty_confirmed_receipt_survives_an_unaccepted_sibling_version_under_the_same_advisory() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  lane_prepare "lane-2116-sibling" kept@1.0.0
+  lane_safe_run_stub
+  local hits="{\"risky@3.0.0\":${LANE_HIT_HIGH}}" both="{\"risky@3.0.0\":${LANE_HIT_HIGH},\"risky@2.0.0\":${LANE_HIT_HIGH}}" lock export_doc
+  local manifest='{"name":"lane-test","version":"1.0.0","dependencies":{"kept":"^1.0.0","risky":"^3.0.0","parent":"^1.0.0"}}'
+  LANE_PTY=1 LANE_PTY_ANSWERS=$'y\n' SAFE_AUDIT_EVIDENCE_HITS="${hits}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 risky@3.0.0)" lane_run 'npm install risky@3.0.0'
+  assert_status 0 "$FUNCNAME: accepted" || return
+  [[ "$(lane_known risky | jq -c '[.version, .verdict]')" == '["3.0.0","WARN_TTY_OVERRIDE"]' ]] || { fail "$FUNCNAME: no initial receipt: $(lane_known_all)"; return; }
+  # the same package at a second version under another dependency, with the same advisory and no acceptance
+  lock="$(lane_lock kept@1.0.0 parent@1.0.0 risky@3.0.0 | jq -c --arg i "$(lane_integrity risky@2.0.0)" \
+    '.packages["node_modules/parent/node_modules/risky"] = {version: "2.0.0", resolved: "https://registry.npmjs.org/risky/-/risky-2.0.0.tgz", integrity: $i}')"
+  lane_reset_project
+  SAFE_AUDIT_EVIDENCE_HITS="${both}" NPM_PROJECTION_MANIFEST_JSON="${manifest}" NPM_LOCK_MUTATION_JSON="${lock}" lane_run 'npm install risky@3.0.0 parent@1.0.0'
+  assert_status 100 "$FUNCNAME: the sibling version stops the command" || return
+  assert_err_contains_fragment 'risky@2.0.0' "$FUNCNAME: the refusal names the sibling version" || return
+  assert_err_not_contains_fragment 'was revoked' "$FUNCNAME: unattended" || return
+  [[ "$(lane_known risky | jq -c '[.version, .verdict]')" == '["3.0.0","WARN_TTY_OVERRIDE"]' ]] || { fail "$FUNCNAME: the confirmed version lost its receipt to a sibling version: $(lane_known_all)"; return; }
+  export_doc="$(lane_host_allow_export)" || export_doc=""
+  [[ "$(jq -c '[.install_allowances[] | "\(.name) \(.version) \(.verdict)"]' <<<"${export_doc}")" == '["risky 3.0.0 WARN_TTY_OVERRIDE"]' ]] || { fail "$FUNCNAME: export after the refused command: ${export_doc}"; return; }
+  # and --dry-run, which decides and writes nothing
+  lane_reset_project
+  SAFE_AUDIT_EVIDENCE_HITS="${both}" NPM_PROJECTION_MANIFEST_JSON="${manifest}" NPM_LOCK_MUTATION_JSON="${lock}" lane_run 'npm install risky@3.0.0 parent@1.0.0 --dry-run'
+  assert_status 100 "$FUNCNAME: dry-run" || return
+  [[ "$(lane_known risky | jq -c '[.version, .verdict]')" == '["3.0.0","WARN_TTY_OVERRIDE"]' ]] || { fail "$FUNCNAME: dry-run: the confirmed version lost its receipt: $(lane_known_all)"; return; }
+  pass "$FUNCNAME"
+}
+
+# Ticket 2116 (Group 3): confirmation receipt is withdrawn on malice, blocking advisory (with or without acceptance), lost approval, or followed-only clearance.
+case_project_lane_tty_confirmed_receipt_is_withdrawn_on_malice_blocking_lost_approval_or_followed() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local hits_high="{\"risky@3.0.0\":${LANE_HIT_HIGH}}"
+  local hits_crit='{"risky@3.0.0":[{"id":"GHSA-high-0001","severity":"critical","malware":false}]}'
+  local mode dir export_doc
+  for mode in blocklist blocking-with-approval blocking-without-approval approval-removed followed-only; do
+    lane_prepare "lane-2116-withdraw-${mode}" kept@1.0.0
+    lane_safe_run_stub
+    LANE_PTY=1 LANE_PTY_ANSWERS=$'y\n' SAFE_AUDIT_EVIDENCE_HITS="${hits_high}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 risky@3.0.0)" lane_run 'npm install risky@3.0.0'
+    assert_status 0 "$FUNCNAME: ${mode}: accepted" || return
+    [[ "$(lane_known risky | jq -r .verdict)" == WARN_TTY_OVERRIDE ]] || { fail "$FUNCNAME: ${mode}: no initial receipt"; return; }
+    dir="$(lane_store)"
+    lane_reset_project
+    case "${mode}" in
+      blocklist)
+        # the confirmed advisory is still there and still approved: the approval is read and clears it, and clears nothing of the
+        # blocklist hit (without the advisory the approval of a blocklisted artifact is not even asked for)
+        SAFE_AUDIT_EVIDENCE_HITS="${hits_high}" SAFE_AUDIT_EVIDENCE_BLOCKLIST='[{"name":"risky","reason":"operator blocklist"}]' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 risky@3.0.0)" lane_run 'npm install risky@3.0.0'
+        assert_status 104 "$FUNCNAME: ${mode}" || return ;;
+      blocking-with-approval)
+        SAFE_AUDIT_EVIDENCE_HITS="${hits_crit}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 risky@3.0.0)" lane_run 'npm install risky@3.0.0'
+        assert_status 0 "$FUNCNAME: ${mode}" || return ;;
+      blocking-without-approval)
+        jq 'del(.approvals)' "${dir}/install-known.json" > "${dir}/x" && mv "${dir}/x" "${dir}/install-known.json"
+        SAFE_AUDIT_EVIDENCE_HITS="${hits_crit}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 risky@3.0.0)" lane_run 'npm install risky@3.0.0'
+        assert_status 104 "$FUNCNAME: ${mode}" || return ;;
+      approval-removed)
+        jq 'del(.approvals)' "${dir}/install-known.json" > "${dir}/x" && mv "${dir}/x" "${dir}/install-known.json"
+        SAFE_AUDIT_EVIDENCE_HITS="${hits_high}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 risky@3.0.0)" lane_run 'npm install risky@3.0.0'
+        assert_status 100 "$FUNCNAME: ${mode}" || return ;;
+      followed-only)
+        jq 'del(.approvals)' "${dir}/install-known.json" > "${dir}/x" && mv "${dir}/x" "${dir}/install-known.json"
+        lane_seed followed-install risky 3.0.0
+        SAFE_AUDIT_EVIDENCE_HITS="${hits_high}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 risky@3.0.0)" lane_run 'npm install risky@3.0.0'
+        assert_status 0 "$FUNCNAME: ${mode}" || return ;;
+    esac
+    [[ -z "$(lane_known risky)" ]] || { fail "$FUNCNAME: ${mode}: receipt survived: $(lane_known risky)"; return; }
+    export_doc="$(lane_host_allow_export)" || export_doc=""
+    [[ "$(jq -c '.install_allowances' <<<"${export_doc}")" == '[]' ]] || { fail "$FUNCNAME: ${mode}: export still holds allowance: ${export_doc}"; return; }
+  done
+  pass "$FUNCNAME"
+}
+
+# Ticket 2116 (Group 4): a GO receipt is always removed on adverse evidence (with or without local approval); WARN_TTY_OVERRIDE with the same approval is kept.
+case_project_lane_go_receipt_is_always_removed_on_adverse_evidence_even_with_approval() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local dir go_receipt warn_receipt export_doc
+  go_receipt='{"packages":{"npm:clean":{"version":"2.0.0","verdict":"GO","reasons":["osv_clean_for_version","socket_ok","blocklist_pass"],"evidence":"","source":"implicit-default","first_allowed":"2026-11-01T00:00:00Z","last_used":"2026-11-01","times_used":1}}}'
+  warn_receipt='{"packages":{"npm:clean":{"version":"2.0.0","verdict":"WARN_TTY_OVERRIDE","reasons":["warn_tty_override"],"evidence":"","source":"implicit-default","first_allowed":"2026-11-01T00:00:00Z","last_used":"2026-11-01","times_used":1}}}'
+  # 1. GO receipt with no acceptance: adverse advisory, adverse Socket, cooldown wait -> removed in all three
+  lane_prepare "lane-2116-go-advisory" kept@1.0.0
+  dir="$(lane_store)"; mkdir -p "${dir}"; printf '%s\n' "${go_receipt}" > "${dir}/install-known.json"
+  SAFE_AUDIT_EVIDENCE_HITS="{\"clean@2.0.0\":${LANE_HIT_HIGH}}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+  assert_status 100 "$FUNCNAME: go + adverse advisory" || return
+  [[ -z "$(lane_known clean)" ]] || { fail "$FUNCNAME: go survived adverse advisory"; return; }
+  lane_prepare "lane-2116-go-socket" kept@1.0.0
+  dir="$(lane_store)"; mkdir -p "${dir}"; printf '%s\n' "${go_receipt}" > "${dir}/install-known.json"
+  SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"adverse"}' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+  assert_status 100 "$FUNCNAME: go + adverse socket" || return
+  [[ -z "$(lane_known clean)" ]] || { fail "$FUNCNAME: go survived adverse socket"; return; }
+  lane_prepare "lane-2116-go-wait" kept@1.0.0
+  dir="$(lane_store)"; mkdir -p "${dir}"; printf '%s\n' "${go_receipt}" > "${dir}/install-known.json"
+  cooldown_registry_start "${CASE_DIR}" "clean@2.0.0=10" "kept@1.0.0=2400"
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+  cooldown_registry_stop
+  assert_status 100 "$FUNCNAME: go + wait" || return
+  [[ -z "$(lane_known clean)" ]] || { fail "$FUNCNAME: go survived cooldown wait"; return; }
+  # 2. GO receipt WITH operator's local approval behind it + adverse advisory: passes (0), GO receipt REMOVED
+  lane_prepare "lane-2116-go-approved" kept@1.0.0
+  dir="$(lane_store)"; mkdir -p "${dir}"; printf '%s\n' "${go_receipt}" > "${dir}/install-known.json"
+  lane_seed approval clean 2.0.0
+  SAFE_AUDIT_EVIDENCE_HITS="{\"clean@2.0.0\":${LANE_HIT_HIGH}}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+  assert_status 0 "$FUNCNAME: go with approval passes" || return
+  [[ -z "$(lane_known clean)" ]] || { fail "$FUNCNAME: GO receipt was NOT removed despite adverse evidence: $(lane_known clean)"; return; }
+  # 3. Same store state (local approval + adverse advisory) with WARN_TTY_OVERRIDE instead of GO: passes (0), KEPT
+  lane_prepare "lane-2116-warn-approved" kept@1.0.0
+  dir="$(lane_store)"; mkdir -p "${dir}"; printf '%s\n' "${warn_receipt}" > "${dir}/install-known.json"
+  lane_seed approval clean 2.0.0
+  SAFE_AUDIT_EVIDENCE_HITS="{\"clean@2.0.0\":${LANE_HIT_HIGH}}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+  assert_status 0 "$FUNCNAME: warn_tty_override with approval passes" || return
+  [[ "$(lane_known clean | jq -r .verdict)" == WARN_TTY_OVERRIDE ]] || { fail "$FUNCNAME: WARN_TTY_OVERRIDE was not kept: $(lane_known clean)"; return; }
+  export_doc="$(lane_host_allow_export)" || export_doc=""
+  [[ "$(jq -c '[.install_allowances[] | "\(.name) \(.verdict)"]' <<<"${export_doc}")" == '["clean WARN_TTY_OVERRIDE"]' ]] || { fail "$FUNCNAME: export: ${export_doc}"; return; }
+  pass "$FUNCNAME"
+}
+
+# Ticket 2116 (Group 5): WARN_TOLERATED wait receipt survives dry-run/unnamed while tolerated and when cleared by approval, is removed when tolerance leaves; GO wait receipt is removed even when tolerated.
+case_project_lane_tolerated_wait_receipt_follows_tolerance_and_approval_while_go_is_removed() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local dir export_doc
+  local tol_receipt='{"packages":{"npm:fresh":{"version":"2.0.0","verdict":"WARN_TOLERATED","reasons":["release_too_new"],"evidence":"","source":"implicit-default","first_allowed":"2026-11-01T00:00:00Z","last_used":"2026-11-01","times_used":1}}}'
+  local go_receipt='{"packages":{"npm:fresh":{"version":"2.0.0","verdict":"GO","reasons":["osv_clean_for_version","socket_ok","blocklist_pass"],"evidence":"","source":"implicit-default","first_allowed":"2026-11-01T00:00:00Z","last_used":"2026-11-01","times_used":1}}}'
+  # 1. WARN_TOLERATED survives --dry-run and unnamed re-introduction while tolerance holds, then is removed when tolerance is dropped
+  lane_prepare "lane-2116-tol-wait" kept@1.0.0
+  dir="$(lane_store)"; mkdir -p "${dir}"; printf '%s\n' "${tol_receipt}" > "${dir}/install-known.json"
+  lane_seed tolerance fresh 2.0.0 release_too_new
+  cooldown_registry_start "${CASE_DIR}" "fresh@2.0.0=10" "kept@1.0.0=2400" "parent@1.0.0=2400"
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 fresh@2.0.0)" lane_run 'npm install fresh@2.0.0 --dry-run'
+  assert_status 0 "$FUNCNAME: dry-run tolerated" || { cooldown_registry_stop; return; }
+  [[ "$(lane_known fresh | jq -r .verdict)" == WARN_TOLERATED ]] || { cooldown_registry_stop; fail "$FUNCNAME: WARN_TOLERATED lost on dry-run"; return; }
+  NPM_PROJECTION_MANIFEST_JSON='{"name":"lane-test","version":"1.0.0","dependencies":{"kept":"^1.0.0","parent":"^1.0.0"}}' \
+    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 parent@1.0.0 fresh@2.0.0)" lane_run 'npm install parent@1.0.0'
+  assert_status 0 "$FUNCNAME: unnamed tolerated" || { cooldown_registry_stop; return; }
+  [[ "$(lane_known fresh | jq -r .verdict)" == WARN_TOLERATED ]] || { cooldown_registry_stop; fail "$FUNCNAME: WARN_TOLERATED lost on unnamed re-introduction"; return; }
+  lane_reset_project
+  lane_config '.install.auto_allow_tolerate = []'
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 fresh@2.0.0)" lane_run 'npm install fresh@2.0.0'
+  cooldown_registry_stop
+  assert_status 100 "$FUNCNAME: tolerance removed" || return
+  [[ -z "$(lane_known fresh)" ]] || { fail "$FUNCNAME: WARN_TOLERATED survived after tolerance left config"; return; }
+  # 2. WARN_TOLERATED cleared by local approval alone (no tolerance in config) is kept
+  lane_prepare "lane-2116-tol-approved" kept@1.0.0
+  dir="$(lane_store)"; mkdir -p "${dir}"; printf '%s\n' "${tol_receipt}" > "${dir}/install-known.json"
+  lane_seed approval fresh 2.0.0
+  cooldown_registry_start "${CASE_DIR}" "fresh@2.0.0=10" "kept@1.0.0=2400"
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 fresh@2.0.0)" lane_run 'npm install fresh@2.0.0 --dry-run'
+  cooldown_registry_stop
+  assert_status 0 "$FUNCNAME: WARN_TOLERATED cleared by approval" || return
+  [[ "$(lane_known fresh | jq -r .verdict)" == WARN_TOLERATED ]] || { fail "$FUNCNAME: WARN_TOLERATED not kept when cleared by approval"; return; }
+  export_doc="$(lane_host_allow_export)" || export_doc=""
+  [[ "$(jq -c '[.install_allowances[] | "\(.name) \(.verdict)"]' <<<"${export_doc}")" == '["fresh WARN_TOLERATED"]' ]] || { fail "$FUNCNAME: export: ${export_doc}"; return; }
+  # 3. GO receipt whose wait is cleared by tolerance is removed as today
+  lane_prepare "lane-2116-go-tol-wait" kept@1.0.0
+  dir="$(lane_store)"; mkdir -p "${dir}"; printf '%s\n' "${go_receipt}" > "${dir}/install-known.json"
+  lane_seed tolerance fresh 2.0.0 release_too_new
+  cooldown_registry_start "${CASE_DIR}" "fresh@2.0.0=10" "kept@1.0.0=2400"
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 fresh@2.0.0)" lane_run 'npm install fresh@2.0.0 --dry-run'
+  cooldown_registry_stop
+  assert_status 0 "$FUNCNAME: GO wait cleared by tolerance passes" || return
+  [[ -z "$(lane_known fresh)" ]] || { fail "$FUNCNAME: GO receipt survived tolerated wait: $(lane_known fresh)"; return; }
+  pass "$FUNCNAME"
+}
+
+# Ticket 2116 (Group 7): a named root whose Socket reading was rate_limited or unavailable and passed on a command override produces no confirmed record, even alongside a confirmed adverse advisory on the same root.
+case_project_lane_tty_rate_limited_or_unavailable_socket_override_produces_no_confirmed_record() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local hits="{\"risky@3.0.0\":${LANE_HIT_HIGH}}" export_doc
+  # 1. adverse advisory + Socket rate_limited on the same root
+  lane_prepare "lane-2116-socket-rate" kept@1.0.0
+  lane_safe_run_stub
+  LANE_PTY=1 LANE_PTY_ANSWERS=$'y\ny\n' SAFE_AUDIT_EVIDENCE_HITS="${hits}" SAFE_AUDIT_SOCKET_OUTCOMES='{"risky@3.0.0":"rate_limited"}' \
+    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 risky@3.0.0)" lane_run 'npm install risky@3.0.0'
+  assert_status 0 "$FUNCNAME: rate_limited" || return
+  [[ -z "$(lane_known risky)" ]] || { fail "$FUNCNAME: rate_limited root produced a receipt: $(lane_known risky)"; return; }
+  export_doc="$(lane_host_allow_export)" || export_doc=""
+  [[ "$(jq -c '.install_allowances' <<<"${export_doc}")" == '[]' ]] || { fail "$FUNCNAME: rate_limited exported: ${export_doc}"; return; }
+  # 2. adverse advisory + Socket unavailable on the same root (already excluded by commandExcluded)
+  lane_prepare "lane-2116-socket-unavail" kept@1.0.0
+  lane_safe_run_stub
+  LANE_PTY=1 LANE_PTY_ANSWERS=$'y\ny\n' SAFE_AUDIT_EVIDENCE_HITS="${hits}" SAFE_AUDIT_SOCKET_OUTCOMES='{"risky@3.0.0":"unavailable"}' \
+    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 risky@3.0.0)" lane_run 'npm install risky@3.0.0'
+  assert_status 0 "$FUNCNAME: unavailable" || return
+  [[ -z "$(lane_known risky)" ]] || { fail "$FUNCNAME: unavailable root produced a receipt: $(lane_known risky)"; return; }
+  assert_err_contains_fragment 'the lockfile is not recorded as judged' "$FUNCNAME: unavailable" || return
+  export_doc="$(lane_host_allow_export)" || export_doc=""
+  [[ "$(jq -c '.install_allowances' <<<"${export_doc}")" == '[]' ]] || { fail "$FUNCNAME: unavailable exported: ${export_doc}"; return; }
+  pass "$FUNCNAME"
+}
+
 case_project_lane_tty_a_declined_adverse_prompt_ends_with_the_adverse_exit_and_records_nothing() {
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-tty-adverse-no" kept@1.0.0
@@ -16732,6 +16994,11 @@ case_project_lane_tty_a_wait_is_answered_with_todays_adverse_override() {
   cooldown_registry_stop
   assert_status 0 "$FUNCNAME: the same command again, unattended" || return
   assert_no_prompt "$FUNCNAME: again" || return
+  # ticket 2116 (Group 6): the confirmed wait receipt and export survive the later unattended run inside the cooldown
+  [[ "$(lane_known fresh | jq -r .verdict)" == WARN_TTY_OVERRIDE ]] || { fail "$FUNCNAME: confirmed wait receipt was lost on second run: $(lane_known_all)"; return; }
+  local export_doc
+  export_doc="$(lane_host_allow_export)" || export_doc=""
+  [[ "$(jq -c '[.install_allowances[] | "\(.name) \(.verdict)"]' <<<"${export_doc}")" == '["fresh WARN_TTY_OVERRIDE"]' ]] || { fail "$FUNCNAME: export after second run: ${export_doc}"; return; }
   pass "$FUNCNAME"
 }
 
@@ -18910,6 +19177,13 @@ main() {
     case_project_lane_roots_come_from_the_binders_list_and_need_a_publish_time_only_with_a_cooldown \
     case_project_lane_the_report_says_what_the_audit_did_and_a_block_after_publication_is_a_finding \
     case_project_lane_tty_an_accepted_adverse_prompt_is_recorded_and_the_next_run_passes_unprompted \
+    case_project_lane_tty_confirmed_receipt_survives_unattended_dry_run_lock_only_unnamed_and_refused_sibling \
+    case_project_lane_tty_confirmed_receipt_survives_a_later_warn_advisory \
+    case_project_lane_tty_confirmed_receipt_survives_an_unaccepted_sibling_version_under_the_same_advisory \
+    case_project_lane_tty_confirmed_receipt_is_withdrawn_on_malice_blocking_lost_approval_or_followed \
+    case_project_lane_go_receipt_is_always_removed_on_adverse_evidence_even_with_approval \
+    case_project_lane_tolerated_wait_receipt_follows_tolerance_and_approval_while_go_is_removed \
+    case_project_lane_tty_rate_limited_or_unavailable_socket_override_produces_no_confirmed_record \
     case_project_lane_tty_a_declined_adverse_prompt_ends_with_the_adverse_exit_and_records_nothing \
     case_project_lane_tty_a_blocking_advisory_takes_a_typed_override_and_a_record \
     case_project_lane_tty_a_malice_override_is_for_this_command_and_records_nothing \
