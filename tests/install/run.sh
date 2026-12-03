@@ -14600,6 +14600,7 @@ case_npm_front_door_way_out_is_the_environment_for_an_unknown_name() {
 # same delegation through the gate of the base branch (SAFE_TEST_BASE_REF, default origin/main) and through this one.
 # The gate's effects are stubbed the way the option oracle stubs them (tests/lib/npm-option-gate-oracle.sh).
 case_npm_everyday_commands_are_unchanged_by_the_front_door() {
+  skip_lockdiff_case "$FUNCNAME" || return
   prepare_case "npm-everyday-unchanged"
   # The lines and their outcomes are RECORDED (tests/fixtures/npm-everyday.{lines,expected}): the outcome of each line is
   # what the gate did with it before the front door existed, apart from the one difference documented below. The
@@ -14610,10 +14611,11 @@ case_npm_everyday_commands_are_unchanged_by_the_front_door() {
   printf '{"name":"everyday","version":"1.0.0"}\n' > "${project}/package.json"
   cat > "${runner}" <<'RUNNER'
 #!/usr/bin/env bash
-# $1 the gate library, stdin the command lines
+# $1 the gate library, $2 project, $3 HOME, $4 SAFE_DIR (beside safe-core), stdin the command lines
 lib="$1"
 cd "$2" || exit 1
 export HOME="$3"
+SAFE_DIR="${4:-}"
 # shellcheck source=/dev/null
 source "${lib}" >/dev/null 2>&1 || exit 99
 REC="$3/record"
@@ -14632,7 +14634,7 @@ while IFS= read -r line; do
   printf '%s => rc=%s | %s\n' "${line}" "$?" "$(tr '\n' ';' < "${REC}")"
 done
 RUNNER
-  bash "${runner}" "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" "${project}" "${CASE_DIR}/everyday-home-b" < "${lines}" > "${new_out}" 2>&1
+  bash "${runner}" "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" "${project}" "${CASE_DIR}/everyday-home-b" "${BIN_DIR}" < "${lines}" > "${new_out}" 2>&1
   count="$(wc -l < "${lines}")"
   (( count >= 30 )) || { fail "$FUNCNAME: only ${count} lines"; return; }
   [[ "$(wc -l < "${new_out}")" == "${count}" ]] || { fail "$FUNCNAME: the gate did not read every line ($(head -n 3 "${new_out}"))"; return; }
@@ -14645,13 +14647,13 @@ RUNNER
   # for npm (nopt expands -gD to --global --save-dev), and so for the gate (it used to take it for a project install,
   # with the project scan).
   printf 'install -gD okpkg\n' > "${CASE_DIR}/everyday-cluster.lines"
-  bash "${runner}" "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" "${project}" "${CASE_DIR}/everyday-home-b" < "${CASE_DIR}/everyday-cluster.lines" > "${new_out}" 2>&1
+  bash "${runner}" "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" "${project}" "${CASE_DIR}/everyday-home-b" "${BIN_DIR}" < "${CASE_DIR}/everyday-cluster.lines" > "${new_out}" 2>&1
   grep -q 'rc=0 | AUDIT okpkg;DELEGATE npm install -gD okpkg;' "${new_out}" \
     || { cat "${new_out}" >&2; fail "$FUNCNAME: -gD is not read as a global install"; return; }
   # optional: against another gate library (SAFE_TEST_BASE_REF names a git ref), the same lines read the same
   if [[ -n "${SAFE_TEST_BASE_REF:-}" ]] && git -C "${ROOT_DIR}" show "${SAFE_TEST_BASE_REF}:lib/gate-lib.sh" > "${CASE_DIR}/base-gate-lib.sh" 2>/dev/null; then
     mkdir -p "${CASE_DIR}/everyday-home-a"
-    bash "${runner}" "${CASE_DIR}/base-gate-lib.sh" "${project}" "${CASE_DIR}/everyday-home-a" < "${lines}" > "${CASE_DIR}/everyday-base.out" 2>&1
+    bash "${runner}" "${CASE_DIR}/base-gate-lib.sh" "${project}" "${CASE_DIR}/everyday-home-a" "${BIN_DIR}" < "${lines}" > "${CASE_DIR}/everyday-base.out" 2>&1
     diff -u "${CASE_DIR}/everyday-base.out" "${expected}" >&2 || { fail "$FUNCNAME: the recorded outcomes differ from ${SAFE_TEST_BASE_REF}'s"; return; }
   fi
   pass "$FUNCNAME"

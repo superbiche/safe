@@ -1363,7 +1363,7 @@ safe_gate_npm_front_door() {
     return 100
   fi
   if (( ${#SAFE_GATE_NOPT_UNSTABLE[@]} )); then
-    shown="$(safe_gate_lane_clean "${SAFE_GATE_NOPT_UNSTABLE[0]}")"
+    shown="$(safe_gate_lane_clean_controls "${SAFE_GATE_NOPT_UNSTABLE[0]}")"
     if [[ "${shown}" == "global mode" ]]; then
       safe_gate_err "safe: BLOCKED npm — the command sets global mode twice and the settings disagree; npm keeps one of them under rules the gate does not emulate; to allow: set it once (-g or --global for global, --location=project|user otherwise), then retry; details: safe explain"
     else
@@ -3593,18 +3593,44 @@ safe_gate_project_lane_enabled() {
   [[ "${out}" == "true" ]]
 }
 
-# Text that reaches an operator's terminal from untrusted input: control
-# characters removed, whitespace runs flattened to one line, credentials
-# redacted (userinfo of a URL, auth/token/password settings).
-safe_gate_lane_clean() {
+# Control-character and one-line cleaning only, for text built from validated
+# tokens (no credential redaction).
+safe_gate_lane_clean_controls() {
   printf '%s' "$1" | LC_ALL=C tr -d '\000-\010\013-\037\177' | LC_ALL=C tr '\t\n' '  ' \
-    | LC_ALL=C sed -E $'s/\xc2[\x80-\x9f]//g; s/\xe2\x80[\x8b-\x8f\xa8-\xae]//g; s/\xe2\x81[\xa0-\xaf]//g; s/\xef\xbb\xbf//g; s/\xd8\x9c//g' \
-    | LC_ALL=C sed -E '
-      s#([Pp][Rr][Oo][Xx][Yy]-)?[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn][[:space:]]*[:=][[:space:]]*[^[:space:]]+([[:space:]]+[^[:space:]]+)?#Authorization: ***#g;
-      s#(([Bb][Ee][Aa][Rr][Ee][Rr])|([Bb][Aa][Ss][Ii][Cc])|([Tt][Oo][Kk][Ee][Nn]))[[:space:]]+[A-Za-z0-9._~+/=-]{6,}#\1 ***#g;
-      s#(://)[^/@[:space:]]*@#\1***@#g;
-      s#(://[^[:space:]?\#]*)[?\#][^[:space:]]*#\1?***#g;
-      s#((_auth|_authToken|_auth_token|_password|token|password|secret|apikey|api_key)[=:][[:space:]]*)[^[:space:]]+#\1***#Ig'
+    | LC_ALL=C sed -E $'s/\xc2[\x80-\x9f]//g; s/\xe2\x80[\x8b-\x8f\xa8-\xae]//g; s/\xe2\x81[\xa0-\xaf]//g; s/\xef\xbb\xbf//g; s/\xd8\x9c//g'
+}
+
+# Text that reaches an operator's terminal from uncontrolled input (a child's
+# diagnostic, the caller's arguments, a project file): control characters
+# removed and whitespace runs flattened to one line, then credentials redacted
+# by `safe-core lane-redact` (internal/laneredact). Fails closed when safe-core
+# is unavailable, exits non-zero, or does not write exactly one non-empty
+# record terminated by a single newline: prints a fixed safe-owned breakage
+# notice instead of the input.
+# This framing check catches a program that does not speak the line protocol
+# (an older core, another program); it cannot tell a redaction from an echo,
+# and the program beside the dispatcher is trusted as every other component
+# of the gate is.
+safe_gate_lane_clean() {
+  local LC_ALL=C cleaned core="${SAFE_DIR:-}/safe-core" raw="" body="" rc=0
+  cleaned="$(safe_gate_lane_clean_controls "$1")"
+  [[ -n "${cleaned}" ]] || return 0
+  if [[ -x "${core}" ]]; then
+    raw="$(
+      rc=0
+      printf '%s\n' "${cleaned}" | "${core}" lane-redact 2>/dev/null || rc=$?
+      printf 'x'
+      exit "${rc}"
+    )" || rc=$?
+    if (( rc == 0 )) && [[ "${raw}" == *$'\nx' ]]; then
+      body="${raw%$'\nx'}"
+      if [[ -n "${body}" && "${body}" != *$'\n'* ]]; then
+        printf '%s' "${body}"
+        return 0
+      fi
+    fi
+  fi
+  printf '%s' "(redacted: safe-core unavailable — safe breakage, not a package finding; rerun install.sh)"
 }
 
 # The one renderer of every child diagnostic: each line cleaned, the last one
@@ -5040,7 +5066,7 @@ safe_gate_project_lane_audit_roots() {
     fi
     if (( n >= $(safe_gate_project_lane_audit_bound) )); then skipped=$((skipped + 1)); continue; fi
     n=$((n + 1))
-    label="$(safe_gate_lane_clean "${name}@${version}")"
+    label="$(safe_gate_lane_clean_controls "${name}@${version}")"
     before="$(safe_gate_project_lane_receipt "${name}" "${version}")"
     errfile="${scratch}/audit-${n}.err"
     rc=0
@@ -5624,9 +5650,9 @@ safe_gate_project_lane_record_confirmed() {
     jq -e --arg n "${name}" --arg v "${version}" 'any(.verification.present_direct[]?; .name == $n and .version == $v)' "${bind}" >/dev/null 2>&1 || continue
     safe_gate_project_lane_approve "${audit}" "${scratch}" "${token}" "${exit_code}" "${name}" "${version}" "" '[]' || true
     if [[ "$(safe_gate_project_lane_receipt "${name}" "${version}" | jq -r '.verdict // empty')" == "${token}" ]]; then
-      safe_gate_err "safe: project lane: recorded $(safe_gate_lane_clean "${name}@${version}") as ${token} (your confirmation; exportable)"
+      safe_gate_err "safe: project lane: recorded $(safe_gate_lane_clean_controls "${name}@${version}") as ${token} (your confirmation; exportable)"
     else
-      safe_gate_err "safe: project lane: the confirmation of $(safe_gate_lane_clean "${name}@${version}") could NOT be recorded as ${token} (the writer left no such receipt)"
+      safe_gate_err "safe: project lane: the confirmation of $(safe_gate_lane_clean_controls "${name}@${version}") could NOT be recorded as ${token} (the writer left no such receipt)"
     fi
   done
   return 0
@@ -5670,7 +5696,8 @@ safe_gate_project_lane_report_ok() {
          else ($rc == 100 or $rc == 102 or $rc == 104) end))' "$1" >/dev/null 2>&1
 }
 
-# Lines made of names and our own words, printed one per stderr line through the lane's cleaner.
+# Lines carrying uncontrolled child text, printed one per stderr line through
+# the lane's credential-redacting cleaner.
 safe_gate_err_lines_clean() {
   local line
   while IFS= read -r line; do
