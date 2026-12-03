@@ -977,3 +977,302 @@ func TestVerifyTreeReportsTheDirectPackagesItHolds(t *testing.T) {
 		t.Fatalf("%+v", report)
 	}
 }
+
+func hasProblem(report TreeReport, path, kind string) bool {
+	for _, p := range report.Problems {
+		if p.Path == path && p.Problem == kind {
+			return true
+		}
+	}
+	return false
+}
+
+func makeWorkspaceTreeFx(t *testing.T, includeDeps bool) (*treeFx, Selection) {
+	t.Helper()
+	f := newTreeFx(t)
+	// Root manifest & lockfile root entry.
+	f.lock[""] = map[string]any{
+		"name":         "ws-root",
+		"version":      "1.0.0",
+		"workspaces":   []string{"packages/*"},
+		"dependencies": map[string]string{"root-only": "1.0.0"},
+	}
+	// Member alpha: scoped, with version and object bin.
+	f.write("packages/alpha/package.json", `{"name":"@ws/alpha","version":"1.0.0","bin":{"alpha-cli":"bin/cli.js"},"dependencies":{"shared":"1.0.0"}}`)
+	f.write("packages/alpha/bin/cli.js", "#!/usr/bin/env node\n")
+	f.lock["packages/alpha"] = map[string]any{
+		"name":         "@ws/alpha",
+		"version":      "1.0.0",
+		"bin":          map[string]string{"alpha-cli": "bin/cli.js"},
+		"dependencies": map[string]string{"shared": "1.0.0"},
+	}
+	f.lock["node_modules/@ws/alpha"] = map[string]any{
+		"resolved": "packages/alpha",
+		"link":     true,
+	}
+	// Member beta: unscoped, omitted version, string bin, conflicting dep version.
+	f.write("packages/beta/package.json", `{"name":"beta","bin":"cli.js","dependencies":{"shared":"2.0.0"}}`)
+	f.write("packages/beta/cli.js", "#!/usr/bin/env node\n")
+	f.lock["packages/beta"] = map[string]any{
+		"name":         "beta",
+		"bin":          map[string]string{"beta": "cli.js"},
+		"dependencies": map[string]string{"shared": "2.0.0"},
+	}
+	f.lock["node_modules/beta"] = map[string]any{
+		"resolved": "packages/beta",
+		"link":     true,
+	}
+	// Registry entries.
+	f.entry("node_modules/root-only", "root-only", "1.0.0")
+	f.entry("node_modules/shared", "shared", "1.0.0")
+	f.entry("packages/beta/node_modules/shared", "shared", "2.0.0", map[string]any{
+		"dependencies": map[string]string{"deep": "1.0.0"},
+	})
+	f.entry("packages/beta/node_modules/shared/node_modules/deep", "deep", "1.0.0")
+
+	if includeDeps {
+		f.install("node_modules/root-only", "root-only", "1.0.0")
+		f.install("node_modules/shared", "shared", "1.0.0")
+		f.install("packages/beta/node_modules/shared", "shared", "2.0.0")
+		f.install("packages/beta/node_modules/shared/node_modules/deep", "deep", "1.0.0")
+		f.symlink("../../packages/alpha", "node_modules/@ws/alpha")
+		f.symlink("../packages/beta", "node_modules/beta")
+		f.symlink("../@ws/alpha/bin/cli.js", "node_modules/.bin/alpha-cli")
+		f.symlink("../beta/cli.js", "node_modules/.bin/beta")
+		f.hiddenLockfile(nil)
+	}
+	sel := Selection{OS: "linux", CPU: "x64", Members: []string{"packages/alpha", "packages/beta"}}
+	return f, sel
+}
+
+func TestVerifyTreeWorkspaceValid(t *testing.T) {
+	f, sel := makeWorkspaceTreeFx(t, true)
+	report := f.verify(sel)
+	if !report.Ok {
+		t.Fatalf("expected valid workspace tree, got problems: %+v", report.Problems)
+	}
+	var got []string
+	for _, p := range report.Present {
+		got = append(got, p.Name+"@"+p.Version+" "+p.Path)
+	}
+	sort.Strings(got)
+	want := []string{
+		"root-only@1.0.0 node_modules/root-only",
+		"shared@1.0.0 node_modules/shared",
+		"shared@2.0.0 packages/beta/node_modules/shared",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("present_direct = %v, want %v", got, want)
+	}
+}
+
+func TestVerifyTreeWorkspaceSelectedRoots(t *testing.T) {
+	// Only packages/alpha selected: alpha link + hoisted shared@1.0.0 installed.
+	f, sel := makeWorkspaceTreeFx(t, false)
+	f.install("node_modules/shared", "shared", "1.0.0")
+	f.symlink("../../packages/alpha", "node_modules/@ws/alpha")
+	f.symlink("../@ws/alpha/bin/cli.js", "node_modules/.bin/alpha-cli")
+	sel.SelectedRoots = []string{"packages/alpha"}
+	report := f.verify(sel)
+	if !report.Ok {
+		t.Fatalf("expected ok for alpha-only selection, got %+v", report.Problems)
+	}
+	if report.Absent != 4 {
+		t.Fatalf("absent_deselected = %d, want 4 (root-only, beta link, beta/shared, deep)", report.Absent)
+	}
+
+	// Missing required hoisted dep for selected alpha fails.
+	if err := os.RemoveAll(filepath.Join(f.root, "node_modules/shared")); err != nil {
+		t.Fatal(err)
+	}
+	report = f.verify(sel)
+	if report.Ok || !hasProblem(report, "node_modules/shared", TreeMissing) {
+		t.Fatalf("expected missing node_modules/shared, got %+v", report.Problems)
+	}
+
+	// Inter-workspace dependency: alpha depends on beta -> selecting alpha requires beta and beta's deps.
+	g, gsel := makeWorkspaceTreeFx(t, false)
+	g.lock["packages/alpha"]["dependencies"] = map[string]string{"shared": "1.0.0", "beta": "1.0.0"}
+	g.install("node_modules/shared", "shared", "1.0.0")
+	g.symlink("../../packages/alpha", "node_modules/@ws/alpha")
+	gsel.SelectedRoots = []string{"packages/alpha"}
+	report = g.verify(gsel)
+	if report.Ok || !hasProblem(report, "node_modules/beta", TreeMissing) || !hasProblem(report, "packages/beta/node_modules/shared", TreeMissing) {
+		t.Fatalf("expected transitive workspace member missing, got %+v", report.Problems)
+	}
+
+	// Root-only selection: only root-only installed.
+	h, hsel := makeWorkspaceTreeFx(t, false)
+	h.install("node_modules/root-only", "root-only", "1.0.0")
+	hsel.SelectedRoots = []string{""}
+	report = h.verify(hsel)
+	if !report.Ok {
+		t.Fatalf("expected ok for root-only selection, got %+v", report.Problems)
+	}
+}
+
+func TestVerifyTreeWorkspaceRefusals(t *testing.T) {
+	t.Run("non-canonical link target", func(t *testing.T) {
+		f, sel := makeWorkspaceTreeFx(t, true)
+		_ = os.Remove(filepath.Join(f.root, "node_modules/beta"))
+		f.symlink("./../packages/beta", "node_modules/beta")
+		report := f.verify(sel)
+		if !hasProblem(report, "node_modules/beta", TreeLinkInvalid) {
+			t.Fatalf("expected link_invalid, got %+v", report.Problems)
+		}
+	})
+
+	t.Run("link escaping project", func(t *testing.T) {
+		f, sel := makeWorkspaceTreeFx(t, true)
+		_ = os.Remove(filepath.Join(f.root, "node_modules/beta"))
+		f.symlink("../../../etc/passwd", "node_modules/beta")
+		report := f.verify(sel)
+		if !hasProblem(report, "node_modules/beta", TreePathOutside) {
+			t.Fatalf("expected path_outside_tree, got %+v", report.Problems)
+		}
+	})
+
+	t.Run("regular directory where link expected", func(t *testing.T) {
+		f, sel := makeWorkspaceTreeFx(t, true)
+		_ = os.Remove(filepath.Join(f.root, "node_modules/beta"))
+		f.install("node_modules/beta", "beta", "1.0.0")
+		report := f.verify(sel)
+		if !hasProblem(report, "node_modules/beta", TreeLinkInvalid) {
+			t.Fatalf("expected link_invalid, got %+v", report.Problems)
+		}
+	})
+
+	t.Run("member dir is symlink", func(t *testing.T) {
+		f, sel := makeWorkspaceTreeFx(t, true)
+		outside := t.TempDir()
+		_ = os.WriteFile(filepath.Join(outside, "package.json"), []byte(`{"name":"beta"}`), 0o644)
+		_ = os.RemoveAll(filepath.Join(f.root, "packages/beta"))
+		f.symlink(outside, "packages/beta")
+		report := f.verify(sel)
+		if !hasProblem(report, "node_modules/beta", TreeSymlink) {
+			t.Fatalf("expected symlink problem on member dir, got %+v", report.Problems)
+		}
+	})
+
+	t.Run("member missing manifest", func(t *testing.T) {
+		f, sel := makeWorkspaceTreeFx(t, true)
+		_ = os.Remove(filepath.Join(f.root, "packages/alpha/package.json"))
+		report := f.verify(sel)
+		if !hasProblem(report, "node_modules/@ws/alpha", TreeManifestMissing) {
+			t.Fatalf("expected manifest_missing, got %+v", report.Problems)
+		}
+	})
+
+	t.Run("member manifest is symlink", func(t *testing.T) {
+		f, sel := makeWorkspaceTreeFx(t, true)
+		other := filepath.Join(f.root, "other.json")
+		_ = os.WriteFile(other, []byte(`{"name":"@ws/alpha","version":"1.0.0"}`), 0o644)
+		_ = os.Remove(filepath.Join(f.root, "packages/alpha/package.json"))
+		f.symlink(other, "packages/alpha/package.json")
+		report := f.verify(sel)
+		if !hasProblem(report, "node_modules/@ws/alpha", TreeManifestUnusable) {
+			t.Fatalf("expected manifest_unusable, got %+v", report.Problems)
+		}
+	})
+
+	t.Run("member name and version mismatch", func(t *testing.T) {
+		f, sel := makeWorkspaceTreeFx(t, true)
+		f.write("packages/alpha/package.json", `{"name":"@ws/other","version":"1.0.0"}`)
+		report := f.verify(sel)
+		if !hasProblem(report, "node_modules/@ws/alpha", TreeWrongName) {
+			t.Fatalf("expected wrong_name, got %+v", report.Problems)
+		}
+		f.write("packages/alpha/package.json", `{"name":"@ws/alpha","version":"2.0.0"}`)
+		report = f.verify(sel)
+		if !hasProblem(report, "node_modules/@ws/alpha", TreeWrongVersion) {
+			t.Fatalf("expected wrong_version, got %+v", report.Problems)
+		}
+	})
+
+	t.Run("member without name falls back to directory basename", func(t *testing.T) {
+		f, sel := makeWorkspaceTreeFx(t, true)
+		f.write("packages/beta/package.json", `{"bin":"cli.js"}`)
+		delete(f.lock["packages/beta"], "name")
+		f.hiddenLockfile(nil)
+		report := f.verify(sel)
+		if !report.Ok {
+			t.Fatalf("expected basename fallback ok, got %+v", report.Problems)
+		}
+	})
+
+	t.Run("stray package in member node_modules", func(t *testing.T) {
+		f, sel := makeWorkspaceTreeFx(t, true)
+		f.install("packages/alpha/node_modules/stray", "stray", "1.0.0")
+		report := f.verify(sel)
+		if !hasProblem(report, "packages/alpha/node_modules/stray", TreeNotInLockfile) {
+			t.Fatalf("expected not_in_lockfile in member tree, got %+v", report.Problems)
+		}
+	})
+
+	t.Run("member bin symlink target rejected", func(t *testing.T) {
+		f, sel := makeWorkspaceTreeFx(t, true)
+		outside := filepath.Join(t.TempDir(), "evil.js")
+		_ = os.WriteFile(outside, []byte("#!/bin/sh\n"), 0o644)
+		_ = os.Remove(filepath.Join(f.root, "packages/alpha/bin/cli.js"))
+		f.symlink(outside, "packages/alpha/bin/cli.js")
+		report := f.verify(sel)
+		if !hasProblem(report, "node_modules/.bin/alpha-cli", TreeBinInvalid) {
+			t.Fatalf("expected bin_invalid for symlinked member bin, got %+v", report.Problems)
+		}
+	})
+
+	t.Run("hidden lockfile link mismatch", func(t *testing.T) {
+		f, sel := makeWorkspaceTreeFx(t, true)
+		f.hiddenLockfile(func(pkgs map[string]any) {
+			pkgs["node_modules/beta"] = map[string]any{"resolved": "packages/alpha", "link": true}
+		})
+		report := f.verify(sel)
+		if !hasProblem(report, "node_modules/beta", TreeHiddenLockfileInconsistent) {
+			t.Fatalf("expected hidden_lockfile_inconsistent, got %+v", report.Problems)
+		}
+	})
+
+	t.Run("non-member file link refused with ErrLinkEntries", func(t *testing.T) {
+		f, sel := makeWorkspaceTreeFx(t, true)
+		f.lock["node_modules/rogue"] = map[string]any{"resolved": "packages/rogue", "link": true}
+		_, err := VerifyTree(f.lockBytes(), f.root, sel)
+		if !errors.Is(err, ErrLinkEntries) {
+			t.Fatalf("err = %v, want ErrLinkEntries", err)
+		}
+	})
+}
+
+func TestAdmitLockfileWithMembers(t *testing.T) {
+	f, _ := makeWorkspaceTreeFx(t, false)
+	raw := f.lockBytes()
+	if findings := AdmitLockfileFindingsWithMembers(raw, []string{"packages/alpha", "packages/beta"}); len(findings) != 0 {
+		t.Fatalf("expected admitted workspace lockfile, got %+v", findings)
+	}
+	if findings := AdmitLockfileFindings(raw); len(findings) == 0 {
+		t.Fatalf("expected non-workspace admission to refuse workspace lockfile")
+	}
+	f.lock["node_modules/rogue"] = map[string]any{"resolved": "packages/rogue", "link": true}
+	f.lock["packages/rogue/node_modules/x"] = entry("x", "1.0.0")
+	findings := AdmitLockfileFindingsWithMembers(f.lockBytes(), []string{"packages/alpha", "packages/beta"})
+	reasons := map[string]bool{}
+	for _, fd := range findings {
+		reasons[fd.Reason] = true
+	}
+	if !reasons[ReasonLinksNotSupported] || !reasons[ReasonLockfilePathsOutside] {
+		t.Fatalf("expected link + outside findings for non-member, got %+v", findings)
+	}
+
+	// A link whose install-path name does not match its target member's declared
+	// name (node_modules/b -> packages/alpha named "a") must be refused.
+	mismatch := newTreeFx(t)
+	mismatch.lock[""] = map[string]any{"name": "ws-root", "version": "1.0.0", "workspaces": []string{"packages/*"}}
+	mismatch.lock["packages/alpha"] = map[string]any{"name": "a", "version": "1.0.0"}
+	mismatch.lock["node_modules/b"] = map[string]any{"resolved": "packages/alpha", "link": true}
+	mismatchFindings := AdmitLockfileFindingsWithMembers(mismatch.lockBytes(), []string{"packages/alpha"})
+	if len(mismatchFindings) == 0 || mismatchFindings[0].Reason != ReasonLinksNotSupported {
+		t.Fatalf("link name != member name: want %s, got %+v", ReasonLinksNotSupported, mismatchFindings)
+	}
+	if _, err := VerifyTree(mismatch.lockBytes(), mismatch.root, Selection{OS: "linux", CPU: "x64", Members: []string{"packages/alpha"}}); !errors.Is(err, ErrLinkEntries) {
+		t.Fatalf("link name != member name: VerifyTree err = %v, want ErrLinkEntries", err)
+	}
+}

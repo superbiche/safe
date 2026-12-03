@@ -368,3 +368,138 @@ func TestAdmissionKnowsEveryNameAProjectCarries(t *testing.T) {
 		}
 	}
 }
+
+func TestAdmitWorkspaceMembers(t *testing.T) {
+	dir := t.TempDir()
+	rootFile := filepath.Join(dir, "package.json")
+	alphaFile := filepath.Join(dir, "alpha.json")
+	betaFile := filepath.Join(dir, "beta.json")
+	cfgFile := filepath.Join(dir, "config.json")
+	os.WriteFile(rootFile, []byte(`{"name":"root","workspaces":["packages/*"],"dependencies":{"dep-plain":"1.0.0"}}`), 0o600)
+	os.WriteFile(alphaFile, []byte(`{"name":"@ws/alpha","version":"1.0.0","dependencies":{"dep-update":"^1.0.0"},"bin":{"a":"cli.js"}}`), 0o600)
+	os.WriteFile(betaFile, []byte(`{"name":"@ws/beta","version":"1.0.0","dependencies":{"@ws/alpha":"1.0.0"}}`), 0o600)
+	os.WriteFile(cfgFile, []byte(`{"registry":"https://registry.npmjs.org/"}`), 0o600)
+
+	// Without AllowWorkspaces, root workspaces still refuses (Part 1 gate compatibility).
+	legacy, err := Admit(AdmitInput{ManifestFile: rootFile})
+	if err != nil || legacy.Ok || len(legacy.Refusals) == 0 || legacy.Refusals[0].Where != "manifest.workspaces" {
+		t.Fatalf("without AllowWorkspaces: want manifest.workspaces refusal, got %+v err=%v", legacy, err)
+	}
+
+	// With AllowWorkspaces and member manifests, valid workspace passes and collects member names + deps.
+	got, err := Admit(AdmitInput{
+		AllowWorkspaces: true,
+		ManifestFile:    rootFile,
+		ConfigFile:      cfgFile,
+		MemberManifests: []MemberManifest{
+			{Rel: "packages/alpha", File: alphaFile},
+			{Rel: "packages/beta", File: betaFile},
+		},
+	})
+	if err != nil || !got.Ok {
+		t.Fatalf("valid workspace: want ok, got %+v err=%v", got, err)
+	}
+	names := map[string]bool{}
+	for _, n := range got.Names {
+		names[n] = true
+	}
+	for _, want := range []string{"dep-plain", "dep-update", "@ws/alpha", "@ws/beta"} {
+		if !names[want] {
+			t.Errorf("missing expected name %q in %v", want, got.Names)
+		}
+	}
+
+	// Member rejections: file: dep, overrides, bundleDependencies, directories.bin
+	// (alone and alongside bin), and every bin form the lane refuses to stub.
+	badMembers := map[string]struct {
+		body      string
+		wantWhere string
+	}{
+		"file_dep":              {`{"name":"a","dependencies":{"loc":"file:../loc"}}`, "member.packages/bad.dependencies.loc"},
+		"overrides":             {`{"name":"a","overrides":{"dep":"1.0.0"}}`, "member.packages/bad.overrides"},
+		"bundleDependencies":    {`{"name":"a","bundleDependencies":["dep"]}`, "member.packages/bad.bundleDependencies"},
+		"directories_bin":       {`{"name":"a","directories":{"bin":"./bin"}}`, "member.packages/bad.directories.bin"},
+		"directories_bin_w_bin": {`{"name":"a","bin":"cli.js","directories":{"bin":"./bin"}}`, "member.packages/bad.directories.bin"},
+		"bin_absolute":          {`{"name":"a","bin":"/usr/bin/cli.js"}`, "member.packages/bad.bin"},
+		"bin_escapes_member":    {`{"name":"a","bin":{"cmd":"../escape.js"}}`, "member.packages/bad.bin.cmd"},
+		"bin_inner_dotdot":      {`{"name":"a","bin":{"cmd":"bin/../cli.js"}}`, "member.packages/bad.bin.cmd"},
+		"bin_node_modules":      {`{"name":"a","bin":{"cmd":"node_modules/x/cli.js"}}`, "member.packages/bad.bin.cmd"},
+		"bin_non_string_entry":  {`{"name":"a","bin":{"cmd":123}}`, "member.packages/bad.bin.cmd"},
+		"bin_not_string_or_map": {`{"name":"a","bin":["cli.js"]}`, "member.packages/bad.bin"},
+		"bin_empty_string":      {`{"name":"a","bin":""}`, "member.packages/bad.bin"},
+		"bin_package_json":      {`{"name":"a","bin":"package.json"}`, "member.packages/bad.bin"},
+		"bin_newline":           {`{"name":"a","bin":{"cmd":"bin/a\nb.js"}}`, "member.packages/bad.bin.cmd"},
+		"bin_control_cr":        {`{"name":"a","bin":"bin/a\rb.js"}`, "member.packages/bad.bin"},
+		"bin_control_nul":       {`{"name":"a","bin":{"cmd":"bin/a\u0000b.js"}}`, "member.packages/bad.bin.cmd"},
+	}
+	for label, tc := range badMembers {
+		f := filepath.Join(dir, label+".json")
+		os.WriteFile(f, []byte(tc.body), 0o600)
+		res, err := Admit(AdmitInput{
+			AllowWorkspaces: true,
+			ManifestFile:    rootFile,
+			MemberManifests: []MemberManifest{{Rel: "packages/bad", File: f}},
+		})
+		if err != nil || res.Ok {
+			t.Errorf("%s: want refusal, got ok=%v refusals=%+v err=%v", label, res.Ok, res.Refusals, err)
+			continue
+		}
+		matched := false
+		for _, r := range res.Refusals {
+			if r.Where == tc.wantWhere {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Errorf("%s: want refusal at %q, got %+v", label, tc.wantWhere, res.Refusals)
+		}
+	}
+
+	// Root escaping workspace pattern still refuses under AllowWorkspaces.
+	badRoot := filepath.Join(dir, "bad-root.json")
+	os.WriteFile(badRoot, []byte(`{"name":"root","workspaces":["../outside"]}`), 0o600)
+	res, err := Admit(AdmitInput{AllowWorkspaces: true, ManifestFile: badRoot})
+	if err != nil || res.Ok || len(res.Refusals) == 0 || res.Refusals[0].Route != RouteRefuse || res.Refusals[0].File != "package.json" {
+		t.Errorf("escaping root pattern: want RouteRefuse on package.json, got %+v err=%v", res, err)
+	}
+
+	// Structured File & Route fields: dependency named bin/name/overrides/a.dependencies.b/x.devDependencies.y
+	// must route as RouteEstablished on the exact member manifest file, never RouteFixMember;
+	// member path holding ".dependencies." with a real invalid bin/overrides must route as RouteFixMember.
+	for _, depName := range []string{"bin", "name", "overrides", "a.dependencies.b", "x.devDependencies.y"} {
+		f := filepath.Join(dir, "dep-"+depName+".json")
+		os.WriteFile(f, []byte(`{"name":"a","dependencies":{"`+depName+`":"github:x/y"}}`), 0o600)
+		res, err := Admit(AdmitInput{
+			AllowWorkspaces: true,
+			ManifestFile:    rootFile,
+			MemberManifests: []MemberManifest{{Rel: "packages/alpha", File: f}},
+		})
+		if err != nil || res.Ok || len(res.Refusals) != 1 {
+			t.Fatalf("dep %q: want 1 refusal, got %+v err=%v", depName, res, err)
+		}
+		r := res.Refusals[0]
+		if r.Route != RouteEstablished || r.File != "packages/alpha/package.json" {
+			t.Errorf("dep %q: got route=%q file=%q, want route=%q file=%q", depName, r.Route, r.File, RouteEstablished, "packages/alpha/package.json")
+		}
+	}
+	for label, body := range map[string]string{
+		"bin":       `{"name":"a","bin":"/usr/bin/x"}`,
+		"overrides": `{"name":"a","overrides":{"dep":"1.0.0"}}`,
+	} {
+		f := filepath.Join(dir, "dot-member-"+label+".json")
+		os.WriteFile(f, []byte(body), 0o600)
+		res, err := Admit(AdmitInput{
+			AllowWorkspaces: true,
+			ManifestFile:    rootFile,
+			MemberManifests: []MemberManifest{{Rel: "packages/a.dependencies.b", File: f}},
+		})
+		if err != nil || res.Ok || len(res.Refusals) != 1 {
+			t.Fatalf("dot-member %s: want 1 refusal, got %+v err=%v", label, res, err)
+		}
+		r := res.Refusals[0]
+		if r.Route != RouteFixMember || r.File != "packages/a.dependencies.b/package.json" {
+			t.Errorf("dot-member %s: got route=%q file=%q, want route=%q file=%q", label, r.Route, r.File, RouteFixMember, "packages/a.dependencies.b/package.json")
+		}
+	}
+}

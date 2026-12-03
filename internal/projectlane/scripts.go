@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -55,18 +56,35 @@ type RootScripts struct {
 	Gyp    bool     `json:"gyp"`
 }
 
+// MemberRootScripts is one workspace member's own install-time scripts or binding.gyp.
+type MemberRootScripts struct {
+	Rel    string   `json:"rel"`
+	Name   string   `json:"name"`
+	Events []string `json:"events"`
+	Gyp    bool     `json:"gyp"`
+}
+
+// MemberScriptInput supplies one workspace member's manifest and directory to ReadScripts.
+type MemberScriptInput struct {
+	Rel          string
+	Manifest     []byte
+	ManifestFile string
+	Dir          string
+}
+
 // ScriptsReport is the document `safe-core project-scripts` prints (schema 3). Packages are those whose own files (or, without a tree,
 // whose lockfile entry) hold the facts above; Unread are those whose directory or package.json could not be read. Each list is cut at
 // the request's limit and its Total is the true count.
 type ScriptsReport struct {
-	SchemaVersion int             `json:"schema_version"`
-	Source        string          `json:"source"`   // tree or lockfile
-	Previous      string          `json:"previous"` // read, none, or unreadable (every package is then counted as introduced)
-	Total         int             `json:"total"`
-	Packages      []ScriptPackage `json:"packages"`
-	UnreadTotal   int             `json:"unread_total"`
-	Unread        []ScriptPackage `json:"unread"`
-	Root          *RootScripts    `json:"root,omitempty"`
+	SchemaVersion int                 `json:"schema_version"`
+	Source        string              `json:"source"`   // tree or lockfile
+	Previous      string              `json:"previous"` // read, none, or unreadable (every package is then counted as introduced)
+	Total         int                 `json:"total"`
+	Packages      []ScriptPackage     `json:"packages"`
+	UnreadTotal   int                 `json:"unread_total"`
+	Unread        []ScriptPackage     `json:"unread"`
+	Root          *RootScripts        `json:"root,omitempty"`
+	MemberRoots   []MemberRootScripts `json:"member_roots,omitempty"`
 }
 
 // ScriptsRequest is what is read.
@@ -80,6 +98,8 @@ type ScriptsRequest struct {
 	PreviousUnreadable bool
 	RootManifest       []byte // nil: the project's own scripts are not asked for
 	RootDir            string
+	Members            []string
+	MemberManifests    []MemberScriptInput
 	Limit              int
 }
 
@@ -92,7 +112,13 @@ func ReadScripts(req ScriptsRequest) (ScriptsReport, error) {
 	if req.TreeRoot != "" {
 		report.Source = ScriptsSource
 	}
-	lock, err := parseJudgedLockfile(req.Lock, false)
+	for _, m := range req.Members {
+		if !ValidWorkspaceRel(m) {
+			return report, fmt.Errorf("member %q is not a valid project-relative workspace path", m)
+		}
+	}
+	members := memberSetOf(req.Members)
+	lock, err := parseJudgedLockfileWithMembers(req.Lock, false, members)
 	if err != nil {
 		return report, err
 	}
@@ -105,7 +131,7 @@ func ReadScripts(req ScriptsRequest) (ScriptsReport, error) {
 	default:
 		// the previous tree's own record; anything unreadable about it makes every package new (the larger report, never the smaller)
 		// and is said
-		if prev, perr := parseJudgedLockfile(req.Previous, true); prev != nil && (perr == nil || errors.Is(perr, ErrLinkEntries)) {
+		if prev, perr := parseJudgedLockfileWithMembers(req.Previous, true, members); prev != nil && (perr == nil || errors.Is(perr, ErrLinkEntries)) {
 			previous, report.Previous = prev, "read"
 		} else {
 			report.Previous = "unreadable"
@@ -132,7 +158,19 @@ func ReadScripts(req ScriptsRequest) (ScriptsReport, error) {
 			}
 			continue
 		}
-		dir, state := chainDir(req.TreeRoot, key)
+		var dir string
+		var state chainResult
+		if strings.HasPrefix(key, "node_modules/") {
+			dir, state = chainDir(req.TreeRoot, key)
+		} else if _, _, ok := splitMemberTreeKey(key, members); ok {
+			base := req.RootDir
+			if base == "" {
+				base = filepath.Dir(req.TreeRoot)
+			}
+			dir, state = chainDirUnder(base, key)
+		} else {
+			state = chainUnusable
+		}
 		if state == chainAbsent {
 			continue // not installed (omitted, or another platform's): nothing to say about it
 		}
@@ -171,6 +209,33 @@ func ReadScripts(req ScriptsRequest) (ScriptsReport, error) {
 			return report, rerr
 		}
 		report.Root = &root
+	}
+	if len(req.MemberManifests) > 0 {
+		sorted := append([]MemberScriptInput{}, req.MemberManifests...)
+		sort.Slice(sorted, func(i, j int) bool { return sorted[i].Rel < sorted[j].Rel })
+		for _, mm := range sorted {
+			if !ValidWorkspaceRel(mm.Rel) {
+				return report, fmt.Errorf("member %q is not a valid project-relative workspace path", mm.Rel)
+			}
+			mDir := mm.Dir
+			if mDir == "" && req.RootDir != "" {
+				mDir = filepath.Join(req.RootDir, filepath.FromSlash(mm.Rel))
+			}
+			rs, rerr := rootScripts(mm.Manifest, mDir)
+			if rerr != nil {
+				return report, fmt.Errorf("%s: %w", mm.Rel, rerr)
+			}
+			if len(rs.Events) == 0 && !rs.Gyp {
+				continue
+			}
+			mName := manifestNameOrBase(mm.Manifest, mm.Rel)
+			report.MemberRoots = append(report.MemberRoots, MemberRootScripts{
+				Rel:    mm.Rel,
+				Name:   mName,
+				Events: rs.Events,
+				Gyp:    rs.Gyp,
+			})
+		}
 	}
 	return report, nil
 }
@@ -242,9 +307,12 @@ func chainDir(treeRoot, key string) (string, chainResult) {
 	if !ok {
 		return "", chainUnusable
 	}
-	dir := treeRoot
-	parts := strings.Split(rest, "/")
-	for _, part := range parts {
+	return chainDirUnder(treeRoot, rest)
+}
+
+func chainDirUnder(base, rel string) (string, chainResult) {
+	dir := base
+	for _, part := range strings.Split(rel, "/") {
 		// "node_modules" components are real directories like the rest; scoped names are two components
 		dir = filepath.Join(dir, part)
 		info, err := os.Lstat(dir)
@@ -258,6 +326,16 @@ func chainDir(treeRoot, key string) (string, chainResult) {
 		}
 	}
 	return dir, chainDirectory
+}
+
+func manifestNameOrBase(manifest []byte, rel string) string {
+	var parsed struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(manifest, &parsed) == nil && parsed.Name != "" {
+		return parsed.Name
+	}
+	return path.Base(rel)
 }
 
 // packageFacts reads a package directory: which of preinstall, install and postinstall its package.json holds (a non-empty string), and
@@ -349,6 +427,17 @@ func ReadScriptsFiles(lockFile, previousFile, manifestFile string, req ScriptsRe
 	if manifestFile != "" {
 		if req.RootManifest, err = readFileNoFollow(manifestFile, maxManifestBytes); err != nil {
 			return ScriptsReport{}, fmt.Errorf("package.json: %w", err)
+		}
+	}
+	for i := range req.MemberManifests {
+		mm := &req.MemberManifests[i]
+		if mm.Manifest == nil && mm.ManifestFile != "" {
+			if mm.Manifest, err = readFileNoFollow(mm.ManifestFile, maxManifestBytes); err != nil {
+				return ScriptsReport{}, fmt.Errorf("%s/package.json: %w", mm.Rel, err)
+			}
+		}
+		if mm.Dir == "" && req.RootDir != "" {
+			mm.Dir = filepath.Join(req.RootDir, filepath.FromSlash(mm.Rel))
 		}
 	}
 	return ReadScripts(req)

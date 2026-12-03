@@ -4553,23 +4553,34 @@ safe_gate_project_lane_oneshot() {
 # Is <file> (of the snapshot) what is committed at the head of the git work tree? 0 yes (or
 # absent from both). Otherwise 1 and SAFE_GATE_LANE_REASON says why, in words that fit the refusal.
 safe_gate_project_lane_established() {
-  local file="$1" committed="${SAFE_GATE_LANE_SCRATCH}/established-${1//\//_}" rc=0 disk="${snap}/${1}"
-  # a file that is not one of the three the lane snapshots (a tool configuration) is compared where it lies
+  local file="$1" committed="" rc=0 disk="${snap}/${1}"
+  # Every cause file is package-lock.json or a name the admission document was
+  # checked for; all live in the snapshot only (never fall back to the live project).
   case "${file}" in
-    package.json|package-lock.json|.npmrc) ;;
-    *) disk="${project_dir}/${file}" ;;
+    package.json|package-lock.json|.npmrc|*/package.json) ;;
+    *)
+      safe_gate_lane_why "${file} is not a snapshotted file and cannot be read"
+      return 1
+      ;;
   esac
+  committed="$(mktemp "${SAFE_GATE_LANE_SCRATCH}/established.XXXXXX" 2>/dev/null)" || {
+    safe_gate_lane_why "a scratch file for ${file} cannot be created"
+    return 1
+  }
   SAFE_GATE_LANE_NOGIT=0
   safe_gate_project_lane_committed "${project_dir}" "${committed}" "${file}" || rc=$?
   case "${rc}" in
     0)
       if [[ -f "${disk}" ]] && cmp -s -- "${committed}" "${disk}"; then
+        rm -f -- "${committed}"
         return 0
       fi
+      rm -f -- "${committed}"
       safe_gate_lane_why "${file} differs from the committed one: it exists only in uncommitted changes"
       return 1
       ;;
     1)
+      rm -f -- "${committed}"
       if [[ ! -f "${disk}" && "${SAFE_GATE_LANE_NOGIT:-0}" != 1 ]]; then
         return 0
       fi
@@ -4581,6 +4592,7 @@ safe_gate_project_lane_established() {
       return 1
       ;;
     *)
+      rm -f -- "${committed}"
       safe_gate_lane_why "the committed ${file} cannot be read (${SAFE_GATE_LANE_REASON})"
       return 1
       ;;
@@ -4617,29 +4629,49 @@ safe_gate_project_lane_established() {
 # map); a lockfile of any other version is refused after the checks above.
 # Run from safe_gate_project_lane_run: it reads and writes that function's locals.
 
-# Accumulates a cause: its own text and the project files it comes from (names relative to the project).
+# Accumulates a cause: its own text and the project files it comes from (names relative to the project),
+# carried in parallel arrays so no word splitting or pathname expansion ever touches a file name.
 safe_gate_project_lane_collect() {
-  local reason="$1" files="${*:2}" i
+  local reason="$1"
+  shift
+  local -a files=("$@")
+  local i j start cnt same
   for (( i=0; i<${#compat_reasons[@]}; i++ )); do
-    [[ "${compat_reasons[i]}" != "${reason}" || "${compat_cause_files[i]}" != "${files}" ]] || return 0
+    [[ "${compat_reasons[i]}" == "${reason}" ]] || continue
+    cnt="${compat_cause_count[i]}"
+    (( cnt == ${#files[@]} )) || continue
+    start="${compat_cause_start[i]}"
+    same=1
+    for (( j=0; j<cnt; j++ )); do
+      if [[ "${compat_cause_files[start+j]}" != "${files[j]}" ]]; then
+        same=0
+        break
+      fi
+    done
+    (( ! same )) || return 0
   done
   compat_reasons+=("${reason}")
-  compat_cause_files+=("${files}")
+  compat_cause_start+=("${#compat_cause_files[@]}")
+  compat_cause_count+=("${#files[@]}")
+  for (( j=0; j<${#files[@]}; j++ )); do
+    compat_cause_files+=("${files[j]}")
+  done
   return 0
 }
 
 # Decides the route of the accumulated causes: 0 with nothing accumulated = the lane goes on;
 # 0 with SAFE_GATE_LANE_PASS=1 = today's gate (after the one-shot line); non-zero = refused.
 safe_gate_project_lane_decide() {
-  local verb="$1" i file reasons="" cause_files npmrc_cause=0
+  local verb="$1" i j start cnt file reasons="" npmrc_cause=0
   (( ${#compat_reasons[@]} > 0 )) || return 0
-  for (( i=0; i<${#compat_reasons[@]}; i++ )); do
-    cause_files="${compat_cause_files[i]}"
-    [[ " ${cause_files} " != *" .npmrc "* ]] || npmrc_cause=1
+  for (( j=0; j<${#compat_cause_files[@]}; j++ )); do
+    [[ "${compat_cause_files[j]}" != ".npmrc" ]] || npmrc_cause=1
   done
   for (( i=0; i<${#compat_reasons[@]}; i++ )); do
-    cause_files="${compat_cause_files[i]}"
-    for file in ${cause_files}; do
+    start="${compat_cause_start[i]}"
+    cnt="${compat_cause_count[i]}"
+    for (( j=0; j<cnt; j++ )); do
+      file="${compat_cause_files[start+j]}"
       if ! safe_gate_project_lane_established "${file}"; then
         # a project shape the lane does not cover, as regular files: confirmable; a project .npmrc setting is an input npm
         # reads at start-up (what it holds is in doubt), so a cause from it never is
@@ -5017,10 +5049,59 @@ if (mode === 'capability') {
   if (typeof input.token !== 'string') process.exit(3)
   const r = deref(input.token)
   out({ command: typeof r === 'string' ? r : null })
+} else if (mode === 'workspaces') {
+  // npm's own @npmcli/map-workspaces over the verified snapshot: a module that
+  // does not load or an answer of another shape is a failed probe, never "no members".
+  let mapWorkspaces = null
+  try { mapWorkspaces = mod('@npmcli/map-workspaces') } catch (e) { process.exit(3) }
+  if (typeof mapWorkspaces !== 'function') process.exit(3)
+  if (typeof input.cwd !== 'string' || !input.cwd || !input.pkg || typeof input.pkg !== 'object' || Array.isArray(input.pkg)) process.exit(3)
+  let rootReal = ''
+  try { rootReal = fs.realpathSync(input.cwd) } catch (e) { process.exit(3) }
+  Promise.resolve(mapWorkspaces({ cwd: input.cwd, pkg: input.pkg })).then((ws) => {
+    if (!(ws instanceof Map)) process.exit(3)
+    const members = []
+    for (const [name, dir] of ws.entries()) {
+      if (typeof name !== 'string' || !name || typeof dir !== 'string' || !dir) process.exit(3)
+      const rel = path.relative(rootReal, fs.realpathSync(dir)).split(path.sep).join('/')
+      if (!rel || rel === '.' || rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) process.exit(3)
+      members.push({ name, path: rel })
+    }
+    members.sort((a, b) => a.path.localeCompare(b.path))
+    out({ members })
+  }).catch((e) => {
+    const code = e && typeof e.code === 'string' ? e.code : ''
+    if (code === 'EDUPLICATEWORKSPACE' || code === 'EWORKSPACESCONFIG' || code === 'EJSONPARSE') {
+      out({ error_code: code })
+      process.exit(4)
+    }
+    process.exit(3)
+  })
 } else {
   process.exit(2)
 }
 JS
+}
+
+# Maps workspace members on the verified snapshot using npm's own @npmcli/map-workspaces.
+# $1 snapshot directory, $2 output file.
+# Returns 0 when the probe answered with a validated {members: [{name, path}, ...]} document;
+# returns 4 when @npmcli/map-workspaces rejected the project itself with a structured {error_code};
+# returns 1 when the probe failed (load error, runtime failure, or unexpected shape).
+safe_gate_lane_map_workspaces() {
+  local snap_dir="$1" out="$2" in="${SAFE_GATE_LANE_SCRATCH}/workspaces-map.in" prc=0
+  jq -cn --arg cwd "${snap_dir}" --slurpfile pkg "${snap_dir}/package.json" '{cwd: $cwd, pkg: $pkg[0]}' > "${in}" 2>/dev/null || return 1
+  safe_gate_lane_probe_node workspaces "${in}" "${out}" || prc=$?
+  if (( prc == 4 )); then
+    jq -e -s 'length == 1 and (.[0] | type == "object" and (.error_code | type == "string" and length > 0))' "${out}" >/dev/null 2>&1 || return 1
+    return 4
+  fi
+  (( prc == 0 )) || return 1
+  jq -e -s 'length == 1 and (.[0] | type == "object" and (.members | type == "array")
+    and ([.members[] | type == "object"
+      and (.name | type == "string" and length > 0)
+      and (.path | type == "string" and length > 0 and (contains("\u0000") | not) and (startswith("/") | not) and (startswith("../") | not))] | all))' "${out}" >/dev/null 2>&1 || return 1
+  return 0
 }
 
 # Runs one mode of the probe script. $1 mode, $2 input document file, $3 output file.
@@ -5219,15 +5300,30 @@ safe_gate_project_lane_admit() {
     safe_gate_project_lane_refuse 100 "${verb}" "admission cannot read its inputs (exit ${rc}; audit-infrastructure breakage, not a package finding)" "repair the manifest or lockfile and retry"
     return $?
   fi
-  if ! jq -e -s 'length == 1 and (.[0] | .schema_version == 1 and (.ok | type == "boolean") and (.refusals | type == "array") and (.names | type == "array")
+  if ! jq -e -s --argjson members "${ws_members_json:-[]}" '
+      (["package.json", "package-lock.json", ".npmrc"] + ($members | map(. + "/package.json"))) as $allowed_files
+      | ($members | map(. + "/package.json")) as $member_files
+      | length == 1 and (.[0] | .schema_version == 1 and (.ok | type == "boolean") and (.refusals | type == "array") and (.names | type == "array")
       and ([.names[] | type == "string"] | all) and (.checked | type == "array")
       and ([.checked[] | (.kind | type == "string") and (.name | type == "string") and (.spec | type == "string")] | all)
-      and (.ok == ((.refusals | length) == 0)))' "${doc}" >/dev/null 2>&1; then
+      and (.ok == ((.refusals | length) == 0))
+      and ([.refusals[] |
+            type == "object"
+            and (.where | type == "string")
+            and (.reason | type == "string")
+            and ((.route | type == "string") and (.route | IN("refuse", "fix_member", "established")))
+            and (.file | type == "string")
+            and (.file as $f |
+                 if .route == "established" then ($allowed_files | index($f) != null)
+                 elif .route == "fix_member" then ($member_files | index($f) != null)
+                 else ($f == "" or ($allowed_files | index($f) != null)) end)
+          ] | all))' "${doc}" >/dev/null 2>&1; then
     safe_gate_project_lane_refuse 100 "${verb}" "admission returned no usable document (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"
     return $?
   fi
   if jq -e '.ok == false' "${doc}" >/dev/null 2>&1; then
-    text="$(jq -r '.refusals[0] | "\(.where): \(.reason)\(if (.text // "") != "" then " (\(.text))" else "" end)"' "${doc}" 2>/dev/null)"
+    local clean_ctrl_def='def clean_ctrl: explode | map(if . < 32 or . == 127 then 32 else . end) | implode;'
+    text="$(jq -r "${clean_ctrl_def}"' .refusals[0] | ("\(.where): \(.reason)\(if (.text // "") != "" then " (\(.text))" else "" end)" | clean_ctrl)' "${doc}" 2>/dev/null)"
     text="${text:-a source that is not a registry package}"
     # Where the refusal comes from decides the route. Only the snapshot's own files can be an
     # ESTABLISHED shape; an argument, workspaces, or anything the projection found is not.
@@ -5235,25 +5331,22 @@ safe_gate_project_lane_admit() {
       safe_gate_project_lane_unsupported "${verb}" "${text}"
       return $?
     fi
-    local wheres kind where_text
-    wheres="$(jq -r '.refusals[].where' "${doc}" 2>/dev/null)"
-    # An argument, workspaces or a setting of the effective configuration refuse at once (safety, not
-    # compatibility). A refusal found in the snapshot's own files is ACCUMULATED here, with its own
-    # text and its own file: the route is decided once every safety check has run.
-    while IFS= read -r kind; do
-      case "${kind}" in
-        argument*|manifest.workspaces*|configuration.*|"") safe_gate_project_lane_unsupported "${verb}" "${text}"; return $? ;;
-        manifest.*|lockfile\[*|.npmrc*) ;;
-        *) safe_gate_project_lane_unsupported "${verb}" "${text}"; return $? ;;
-      esac
-    done <<<"${wheres}"
-    while IFS=$'\t' read -r kind where_text; do
-      case "${kind}" in
-        manifest.*) safe_gate_project_lane_collect "${where_text}" package.json ;;
-        lockfile\[*) safe_gate_project_lane_collect "${where_text}" package-lock.json ;;
-        .npmrc*) safe_gate_project_lane_collect "${where_text}" .npmrc; npmrc_unadmitted=1 ;;
-      esac
-    done < <(jq -r '.refusals[] | [.where, "\(.where): \(.reason)\(if (.text // "") != "" then " (\(.text))" else "" end)"] | @tsv' "${doc}" 2>/dev/null)
+    # Route solely on the structured `route` and `file` fields emitted by project-admit;
+    # never pattern-match `where` to choose a route or derive a filename.
+    local route_text=""
+    if route_text="$(jq -er "${clean_ctrl_def}"' ([.refusals[] | select(.route == "refuse")][0] // empty) | ("\(.where): \(.reason)\(if (.text // "") != "" then " (\(.text))" else "" end)" | clean_ctrl)' "${doc}" 2>/dev/null)"; then
+      safe_gate_project_lane_unsupported "${verb}" "${route_text}"
+      return $?
+    fi
+    if route_text="$(jq -er "${clean_ctrl_def}"' ([.refusals[] | select(.route == "fix_member")][0] // empty) | ("\(.where): \(.reason)\(if (.text // "") != "" then " (\(.text))" else "" end)" | clean_ctrl)' "${doc}" 2>/dev/null)"; then
+      safe_gate_project_lane_refuse 100 "${verb}" "${route_text}" "correct the workspace member manifest and retry"
+      return $?
+    fi
+    local r_file="" where_text=""
+    while IFS= read -r -d '' r_file && IFS= read -r -d '' where_text; do
+      safe_gate_project_lane_collect "${where_text}" "${r_file}"
+      [[ "${r_file}" != ".npmrc" ]] || npmrc_unadmitted=1
+    done < <(jq -j "${clean_ctrl_def}"' .refusals[] | .file, "\u0000", ("\(.where): \(.reason)\(if (.text // "") != "" then " (\(.text))" else "" end)" | clean_ctrl), "\u0000"' "${doc}" 2>/dev/null)
   fi
   return 0
 }
@@ -5369,12 +5462,23 @@ safe_gate_project_lane_socket_cache_request() {
 }
 
 # The ties of the named operands to the projected graph. $1 target graph, $2 roots JSON (the operands as {name, version}),
-# $3 out: {roots, cached: [], untied}. `untied` is the gate's own statement and is never sent.
+# $3 out: {roots, cached: [], untied}, $4 optional target roots JSON ("" for root, member rel for -w/--ws; default []).
+# When target roots are given, each target resolves <member>/node_modules/<name> first, else hoisted node_modules/<name>;
+# a same-named entry under another unselected member never satisfies the tie. `untied` is the gate's own statement and is never sent.
 safe_gate_project_lane_socket_ties() {
-  jq -ec --slurpfile g "$1" --argjson roots "$2" '
+  local targets_json="${4:-[]}"
+  jq -ec --slurpfile g "$1" --argjson roots "$2" --argjson targets "${targets_json}" '
+        def direct_for($occs; $t; $n):
+          if $t == "" then [$occs[] | select(.path == ("node_modules/" + $n) and .name == $n)]
+          else
+            ([$occs[] | select(.path == ($t + "/node_modules/" + $n) and .name == $n)]) as $loc
+            | if ($loc | length) > 0 then $loc
+              else [$occs[] | select(.path == ("node_modules/" + $n) and .name == $n)] end
+          end;
         ([$roots[] | {name, version}] | unique) as $named
+        | (if ($targets | length) > 0 then $targets else [""] end) as $ts
         | ($named | map(. as $r
-            | ([$g[0].graph.occurrences[] | select(.path == ("node_modules/" + $r.name) and .name == $r.name)]) as $direct
+            | ([$ts[] | direct_for($g[0].graph.occurrences; .; $r.name)[]] | unique_by([.path, .name, .version])) as $direct
             | if ($direct | length) == 0 then {tie: "untied", root: $r}
               elif ($direct | all(.public_evidence != true)) then {tie: "private", root: $r}
               else ([$direct[] | select(.public_evidence == true and .kind == "registry"
@@ -5405,8 +5509,8 @@ safe_gate_project_lane_socket_reread_request() {
 # the decision reads (written). Returns 0, 1 when the request cannot be formed, 2 when the operands that could not be tied cannot be recorded,
 # 3 when the evidence cannot be assembled.
 safe_gate_project_lane_socket_roots_read() {
-  local audit="$1" core="$2" scratch="$3" roots_json="$4" base="$5" out="$6" rc=0 why=""
-  safe_gate_project_lane_socket_ties "${scratch}/target-graph.json" "${roots_json}" "${scratch}/socket-ties.json" \
+  local audit="$1" core="$2" scratch="$3" roots_json="$4" base="$5" out="$6" targets_json="${7:-[]}" rc=0 why=""
+  safe_gate_project_lane_socket_ties "${scratch}/target-graph.json" "${roots_json}" "${scratch}/socket-ties.json" "${targets_json}" \
     && safe_gate_project_lane_socket_roots_request "${scratch}/socket-ties.json" "${scratch}/socket-roots-request.json" || return 1
   # the gate's own statement of the operands it could not tie (a file of its own, never sent)
   jq -ec '.untied | select(type == "array")' "${scratch}/socket-ties.json" >"${scratch}/socket-untied.json" 2>/dev/null || return 2
@@ -5606,12 +5710,30 @@ safe_gate_project_lane_audit_bound() { printf 16; }
 # changed, and prints a block or an adverse result the audit sees on a root that was just installed as a finding of its own
 # (the installation is done: the operator must be told which package and why). The exit of the command is not changed.
 # $1 audit, $2 core, $3 report, $4 scratch, $5 the binder's document.
+# True when verification.present_direct holds name@version for at least one selected target root:
+# <member>/node_modules/<name> when present for that member, else hoisted node_modules/<name>.
+# A same-named package under another unselected member never satisfies it.
+# $1 bind report file, $2 name, $3 version, $4 optional targets JSON (default []).
+safe_gate_project_lane_present_for_selection() {
+  local bind="$1" name="$2" version="$3" targets_json="${4:-[]}"
+  jq -e --arg n "${name}" --arg v "${version}" --argjson targets "${targets_json}" '
+    (.verification.present_direct // [] | map(if (.path // "") == "" then . + {path: ("node_modules/" + .name)} else . end)) as $pd
+    | (if ($targets | length) > 0 then $targets else [""] end) as $ts
+    | any($ts[]; . as $t
+        | (if $t == "" then [$pd[] | select(.path == ("node_modules/" + $n))]
+           else
+             ([$pd[] | select(.path == ($t + "/node_modules/" + $n))]) as $loc
+             | if ($loc | length) > 0 then $loc else [$pd[] | select(.path == ("node_modules/" + $n))] end
+           end)
+        | any(.[]; .name == $n and .version == $v))' "${bind}" >/dev/null 2>&1
+}
+
 safe_gate_project_lane_audit_roots() {
-  local audit="$1" core="$2" report="$3" scratch="$4" bind="$5" word name version host n=0 skipped=0 absent=0 rc before after errfile label
+  local audit="$1" core="$2" report="$3" scratch="$4" bind="$5" targets_json="${6:-[]}" word name version host n=0 skipped=0 absent=0 rc before after errfile label
   jq -e '(.records | type == "array") and (.records | length > 0)' "${report}" >/dev/null 2>&1 || return 0
   while IFS=$'\t' read -r name version host; do
     [[ -n "${name}" ]] || continue
-    if ! jq -e --arg n "${name}" --arg v "${version}" 'any(.verification.present_direct[]?; .name == $n and .version == $v)' "${bind}" >/dev/null 2>&1; then
+    if ! safe_gate_project_lane_present_for_selection "${bind}" "${name}" "${version}" "${targets_json}"; then
       absent=$((absent + 1))
       continue
     fi
@@ -5699,7 +5821,7 @@ safe_gate_project_lane_late_evidence() {
   # of the projected graph (npm may resolve `1.0.0+build.1` to `1.0.0`) and that occurrence's public identity is
   # asked. An operand that cannot be tied is missing evidence, never skipped; a root from a non-public origin is not
   # asked (Socket evidence is never applied to a private-origin artifact).
-  safe_gate_project_lane_socket_roots_read "${lane_audit}" "${safe_core}" "${scratch}" "${roots_json}" "${socket_cache}" "${socket}"
+  safe_gate_project_lane_socket_roots_read "${lane_audit}" "${safe_core}" "${scratch}" "${roots_json}" "${socket_cache}" "${socket}" "${ws_tie_targets_json:-[]}"
   case $? in
     0) ;;
     1) safe_gate_project_lane_refuse 100 "${verb}" "the Socket request cannot be formed (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"; return $? ;;
@@ -6193,7 +6315,7 @@ safe_gate_project_lane_prompt_gap() {
 # Only a root the binder reported present is recorded, and the line says what the writer did. $1 audit, $2 scratch, $3 the
 # binder's document, $4 the final report.
 safe_gate_project_lane_record_confirmed() {
-  local audit="$1" scratch="$2" bind="$3" final="$4" name version token exit_code row_
+  local audit="$1" scratch="$2" bind="$3" final="$4" targets_json="${5:-[]}" name version token exit_code row_
   local -a rows_=()
   jq -e '(.confirmed_records | type == "array") and (.confirmed_records | length > 0)' "${final}" >/dev/null 2>&1 || return 0
   # the terminal stays the stdin of today's record-installed: no loop here reads its rows from stdin
@@ -6201,7 +6323,7 @@ safe_gate_project_lane_record_confirmed() {
   for row_ in "${rows_[@]}"; do
     IFS=$'\t' read -r name version token exit_code <<<"${row_}"
     [[ -n "${name}" ]] || continue
-    jq -e --arg n "${name}" --arg v "${version}" 'any(.verification.present_direct[]?; .name == $n and .version == $v)' "${bind}" >/dev/null 2>&1 || continue
+    safe_gate_project_lane_present_for_selection "${bind}" "${name}" "${version}" "${targets_json}" || continue
     safe_gate_project_lane_approve "${audit}" "${scratch}" "${token}" "${exit_code}" "${name}" "${version}" "" '[]' || true
     if [[ "$(safe_gate_project_lane_receipt "${name}" "${version}" | jq -r '.verdict // empty')" == "${token}" ]]; then
       safe_gate_err "safe: project lane: recorded $(safe_gate_lane_clean_controls "${name}@${version}") as ${token} (your confirmation; exportable)"
@@ -6340,7 +6462,9 @@ safe_gate_project_lane_scripts_lines() {
     def nmch: "[A-Za-z0-9~][A-Za-z0-9._~-]*";
     def nm: "(@" + nmch + "/)?" + nmch;
     def ver: "((0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?|\\?)";
-    def okpath: type == "string" and test("\\Anode_modules/" + nm + "(/node_modules/" + nm + ")*\\z");
+    def wsrel: type == "string" and test("\\A[A-Za-z0-9._~@+-]+(/[A-Za-z0-9._~@+-]+)*\\z") and (split("/") | all(.[]; . != "." and . != ".." and . != "node_modules"));
+    def nmchain: test("\\Anode_modules/" + nm + "(/node_modules/" + nm + ")*\\z");
+    def okpath: type == "string" and (nmchain or (contains("/node_modules/") and (split("/node_modules/") | (.[0] | wsrel) and (("node_modules/" + (.[1:] | join("/node_modules/"))) | nmchain))));
     def pkgev: ["preinstall", "install", "postinstall"];
     def rootev: ["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"];
     def checkpkg:
@@ -6357,11 +6481,18 @@ safe_gate_project_lane_scripts_lines() {
       if (type == "object") and (.gyp | type == "boolean")
          and (.events | type == "array" and all(.[]; type == "string" and (. as $e | rootev | index($e) != null)))
       then . else bad("a token outside its grammar") end;
+    def checkmemberroot:
+      if (type == "object") and (.rel | wsrel)
+         and (.name | type == "string" and test("\\A" + nm + "\\z"))
+         and (.gyp | type == "boolean")
+         and (.events | type == "array" and all(.[]; type == "string" and (. as $e | rootev | index($e) != null)))
+      then . else bad("a token outside its grammar") end;
     (if length == 1 then .[0] else bad("no document or more than one document") end)
     | if (type != "object") or .schema_version != 3 or ((.source // "") | IN("tree", "lockfile") | not) or ((.previous // "") | IN("read", "none", "unreadable") | not)
       then bad("the document is not the report of this version") else . end
     | . as $d | .packages = ($d.packages | checkgroup($d.total)) | .unread = ($d.unread | checkgroup($d.unread_total))
     | (if .root != null then (.root |= checkroot) else . end)
+    | (if .member_roots != null then (if (.member_roots | type) == "array" then (.member_roots |= map(checkmemberroot)) else bad("the document is not the report") end) else . end)
     | .packages |= .[:25] | .unread |= .[:25]
     | def lbl: .name + "@" + .version;
       def host: if (.host // "") != "" then "bundled in " + .host else empty end;
@@ -6393,6 +6524,13 @@ safe_gate_project_lane_scripts_lines() {
          "safe: project lane: this project'"'"'s own install-time scripts did not run either (" + (.root.events | join(", ")) + "); to run them: " + runs
          + "; an explicitly named script runs whatever npm'"'"'s script policy says and its pre- and post- scripts do not (measured on npm 11.20.0 and 12.2.1, also with ignore-scripts=true in the user configuration)"
        else empty end),
+      ((.member_roots // [])[] | . as $m |
+        (if (.events | length) > 0 then
+           "safe: project lane: workspace member " + $m.rel + " (" + $m.name + ") has install-time scripts that did not run (" + ($m.events | join(", ")) + "); to run them: " + ($m.events | map("npm run " + . + " -w " + $m.rel + " --ignore-scripts") | join("; "))
+         else empty end),
+        (if .gyp then
+           "safe: project lane: workspace member " + $m.rel + " (" + $m.name + ") has a binding.gyp file, which the lane did not build"
+         else empty end)),
       (if .root != null and .root.gyp then
          "safe: project lane: this project has a binding.gyp file, which the lane did not build"
        else empty end)'
@@ -6417,6 +6555,14 @@ safe_gate_project_lane_scripts_report() {
     *) args+=(--previous "${previous}") ;;
   esac
   (( ! want_root )) || args+=(--manifest "${proj}/package.json" --project "${project_dir}")
+  if (( ${ws_mode:-0} )); then
+    (( want_root )) || args+=(--project "${project_dir}")
+    local ws_m
+    for ws_m in ${ws_members[@]+"${ws_members[@]}"}; do
+      args+=(--member "${ws_m}")
+      (( ! want_root )) || args+=(--member-manifest "${ws_m}=${proj}/${ws_m}/package.json")
+    done
+  fi
   if command -v timeout >/dev/null 2>&1; then
     doc="$(timeout --kill-after=2s 60s "${safe_core}" "${args[@]}" </dev/null 2>/dev/null)" || rc=$?
   else
@@ -6722,24 +6868,21 @@ safe_gate_project_lane_private_names() {
   return 0
 }
 
-# An ancestor of the project, up to the git top level, whose manifest declares
-# workspaces. Prints its directory. An ancestor manifest that cannot be read counts.
+# An ancestor of the project, up to the filesystem root, whose manifest declares
+# workspaces. Prints its directory. An ancestor manifest that cannot be read counts
+# (a symbolic link to nothing, a directory, a file the lane may not read, text that is not JSON).
 safe_gate_project_lane_workspace_ancestor() {
-  local project_dir="$1" top="" dir parent
-  # Inside a git work tree the search stops at its top level; outside one (or when git
-  # cannot say) it walks to the filesystem root: the workspace refusal does not depend on git.
-  if top="$(safe_gate_project_lane_git "${project_dir}" rev-parse --show-toplevel 2>/dev/null)"; then
-    top="$(realpath -- "${top}" 2>/dev/null)" || top=""
-  else
-    top=""
-  fi
+  local project_dir="$1" dir parent
+  # Walk to the filesystem root without consulting git: npm ignores .git boundaries
+  # when locating a workspace root, so a member or directory with its own .git
+  # directory or file (nested repo, submodule, worktree) under a workspace root
+  # must still be refused as inside that workspace root.
   dir="${project_dir}"
   while [[ "${dir}" != "/" ]]; do
-    [[ -z "${top}" || "${dir}" != "${top}" ]] || break
     parent="$(dirname -- "${dir}")"
     dir="${parent}"
-    if [[ -f "${dir}/package.json" ]]; then
-      if ! jq -e '.workspaces == null' "${dir}/package.json" >/dev/null 2>&1; then
+    if [[ -e "${dir}/package.json" || -L "${dir}/package.json" ]]; then
+      if [[ ! -f "${dir}/package.json" || ! -r "${dir}/package.json" ]] || ! jq -e '.workspaces == null' "${dir}/package.json" >/dev/null 2>&1; then
         printf '%s' "${dir}"
         return 0
       fi
@@ -7030,13 +7173,85 @@ safe_gate_project_lane_releases_missing() {
            status: $status, published: "", gap: ("the publish time could not be read (" + $cause + ")")}] else [] end)}' "$1" >"$3" 2>/dev/null
 }
 
+# Workspace selection environment variables (`npm_config_workspace`, `npm_config_workspaces`,
+# `npm_config_include_workspace_root`, any case or hyphen/underscore spelling): refused by name
+# before npm runs, because npm config list fails with ENOWORKSPACES when one is set and workspace
+# selection must come from the command line. Kept separate from safe_gate_lane_env_selectors.
+safe_gate_lane_env_workspace_selector() {
+  local name key
+  while IFS= read -r name; do
+    key="${name,,}"
+    key="${key//-/_}"
+    case "${key}" in
+      npm_config_workspace|npm_config_workspaces|npm_config_include_workspace_root)
+        if [[ -n "$(safe_caller_val "${name}")" ]]; then
+          printf '%s' "${name}"
+          return 0
+        fi
+        ;;
+    esac
+  done < <(safe_caller_names)
+  return 1
+}
+
+# Single jq definition of ValidWorkspaceRel (matches internal/projectlane/workspaces.go:ValidWorkspaceRel).
+# Written without ^/$ regex anchors (jq's $ matches before a trailing newline): a segment is valid iff it is
+# non-empty, does not start with '-', holds no character outside [A-Za-z0-9._@+~-], and is not a reserved name.
+safe_gate_project_lane_ws_rel_jq_def() {
+  printf '%s' '
+    def valid_ws_rel:
+      type == "string" and length > 0
+      and (startswith("/") | not) and (endswith("/") | not)
+      and (split("/") | to_entries | all(
+        (.value | length > 0)
+        and (.value | startswith("-") | not)
+        and (.value | test("[^A-Za-z0-9._@+~-]") | not)
+        and .value != "." and .value != ".." and .value != "node_modules" and .value != ".git"
+        and (if .key == 0 then (.value | startswith(".safe-bind-") | not) else true end)
+      ));'
+}
+
+# Prints valid relative workspace member paths targeted by top-level link entries in $1 (a lockfile)
+# that are NOT in $2 (JSON array of current workspace member paths). Used to admit an older lockfile
+# when a member was removed from workspaces and to warn about its untouched <member>/node_modules.
+safe_gate_project_lane_dropped_members() {
+  local lockfile="$1" current_json="$2"
+  [[ -f "${lockfile}" ]] || return 0
+  jq -r --argjson cur "${current_json}" "$(safe_gate_project_lane_ws_rel_jq_def)"'
+    (.packages // {}) as $p
+    | [ $p | to_entries[]
+        | select(.key | test("^node_modules/(@[^/]+/)?[^/]+$"))
+        | select(.value | type == "object" and .link == true and (.resolved | type == "string") and (.resolved | length > 0))
+        | .value.resolved
+        | select(. as $r | ($p[$r] | type == "object")
+            and ($r | valid_ws_rel)
+            and ($cur | index($r) == null)) ]
+    | unique | .[]' "${lockfile}" 2>/dev/null || true
+}
+
+# Copies each workspace member's snapshotted package.json from $1 into $2.
+safe_gate_project_lane_copy_ws_manifests() {
+  local src="$1" dst="$2" m
+  shift 2
+  for m in "$@"; do
+    mkdir -p -- "${dst}/${m}" 2>/dev/null || return 1
+    safe_gate_lane_cp "${src}/${m}/package.json" "${dst}/${m}/package.json" || return 1
+  done
+  return 0
+}
+
 safe_gate_project_lane_run() {
   local subcommand="${SAFE_GATE_SUBCMD}" verb="" lane_sub="" arg="" value="" first=1 dry_run=0
   local project_dir="" scratch="" snap="" proj="" frozen="" rc=0 safe_core="" safe_core_version="" lock_only=0 lane_audit=""
   local state_dir="" config_json="" frozen_json="" differing="" data_root="${SAFE_ROOT_DATA}"
-  local -a specs=() carry=() proj_args=() probe_args=() frozen_args=() orig_args=("$@")
-  local -a compat_reasons=() compat_cause_files=()
-  local npmrc_unadmitted=0
+  local -a specs=() carry=() proj_args=() probe_user_args=() probe_args=() frozen_args=() orig_args=("$@")
+  local -a compat_reasons=() compat_cause_start=() compat_cause_count=() compat_cause_files=()
+  local npmrc_unadmitted=0 has_save_flag=0
+  local ws_mode=0 ws_any_flag=0 ws_all=0 ws_none=0 ws_include_root=0 ws_exclude_root=0
+  local -a ws_selected_raw=() ws_cli_args=() ws_members=() ws_member_flags=() ws_member_bins=()
+  local -a ws_selected_members=() ws_selected_roots=() ws_dropped_members=()
+  local -A ws_member_name=() ws_member_sha=()
+  local ws_members_json="[]" ws_tie_targets_json="[]"
   local read_failed=0 lane_ask_rc=0 prompted=0 gap_confirmed=0 evidence_read_at="${SECONDS}" decline_text="" late_unread=0 late_rc=0
 
   verb="$(safe_gate_npm_canonical_command "${subcommand}")" || verb="${subcommand}"
@@ -7149,6 +7364,10 @@ safe_gate_project_lane_run() {
     safe_gate_project_lane_unsupported "${verb}" "the environment variable ${value}, which selects where npm reads its configuration from and would be dropped from the environment the lane gives npm; unset it and retry"
     return $?
   fi
+  if value="$(safe_gate_lane_env_workspace_selector)"; then
+    safe_gate_project_lane_unsupported_kind command_form "${verb}" "a workspace selection set by environment variable ${value} (unset it and pass -w or --workspaces on the command line)"
+    return $?
+  fi
   # The operator-level destinations of npm in the environment are checked as
   # strings, without npm, before the first npm run.
   if value="$(safe_gate_lane_env_destinations "${project_dir}")"; then
@@ -7244,10 +7463,10 @@ safe_gate_project_lane_run() {
       return $?
       ;;
   esac
-  # A project inside a workspace root: npm would select the ancestor, and the lane would
-  # judge the member alone. Refused, before anything else is read from the project.
+  # A project inside a workspace root: npm would select the ancestor, and the lane judges
+  # workspaces from their root. Refused (never confirmable), naming the root and -w remedy.
   if value="$(safe_gate_project_lane_workspace_ancestor "${project_dir}")"; then
-    safe_gate_project_lane_unsupported "${verb}" "a project inside the workspace root ${value}"
+    safe_gate_project_lane_refuse 100 "${verb}" "a project inside the workspace root ${value}" "run the command from ${value} and select the workspace member with -w <member>"
     return $?
   fi
   # One exclusive kernel lock on the project directory, held until this process
@@ -7271,20 +7490,106 @@ safe_gate_project_lane_run() {
   fi
 
   # --- arguments ------------------------------------------------------------
-  for arg in "$@"; do
+  # Workspace selection flags are identified here by the lane's own command-line parser
+  # (never by a text pattern later): they stay in proj_args (and in frozen_args for ci only)
+  # and are omitted from probe_user_args so npm config list --json compares everything else.
+  local arg_i=0
+  local -a argv_all=("$@")
+  for (( arg_i=0; arg_i<${#argv_all[@]}; arg_i++ )); do
+    arg="${argv_all[arg_i]}"
     if (( first )); then
       first=0
+      proj_args+=("${arg}")
+      probe_user_args+=("${arg}")
       continue
     fi
     case "${arg}" in
-      --dry-run|--dry-run=true) dry_run=1 ;;
-      --omit=dev|--omit=optional|--omit=peer) carry+=("${arg}") ;;
-      --include=dev|--include=optional|--include=peer) carry+=("${arg}") ;;
-      --os=?*|--cpu=?*|--libc=?*) carry+=("${arg}") ;;
-      --ignore-scripts|--ignore-scripts=true|--no-audit|--audit=false|--no-fund|--fund=false) ;;
-      --save-exact|-E|--save|-S|--save-dev|-D|--save-prod|-P|--save-optional|-O|--save-peer) ;;
-      -w|--workspace|--workspace=*|-ws|--workspaces|--workspaces=*|--include-workspace-root|--include-workspace-root=*)
-        safe_gate_project_lane_unsupported_kind command_form "${verb}" "a workspace selection"
+      --dry-run|--dry-run=true)
+        dry_run=1
+        ;;
+      --omit=dev|--omit=optional|--omit=peer)
+        carry+=("${arg}")
+        proj_args+=("${arg}")
+        probe_user_args+=("${arg}")
+        ;;
+      --include=dev|--include=optional|--include=peer)
+        carry+=("${arg}")
+        proj_args+=("${arg}")
+        probe_user_args+=("${arg}")
+        ;;
+      --os=?*|--cpu=?*|--libc=?*)
+        carry+=("${arg}")
+        proj_args+=("${arg}")
+        probe_user_args+=("${arg}")
+        ;;
+      --ignore-scripts|--ignore-scripts=true|--no-audit|--audit=false|--no-fund|--fund=false)
+        proj_args+=("${arg}")
+        probe_user_args+=("${arg}")
+        ;;
+      --save-exact|-E|--save|-S|--save-dev|-D|--save-prod|-P|--save-optional|-O|--save-peer)
+        has_save_flag=1
+        proj_args+=("${arg}")
+        probe_user_args+=("${arg}")
+        ;;
+      -w|--workspace)
+        if (( arg_i + 1 >= ${#argv_all[@]} )) || [[ -z "${argv_all[arg_i+1]}" ]]; then
+          safe_gate_project_lane_unsupported_kind command_form "${verb}" "${arg} without a workspace member value"
+          return $?
+        fi
+        arg_i=$(( arg_i + 1 ))
+        ws_any_flag=1
+        ws_selected_raw+=("${argv_all[arg_i]}")
+        ws_cli_args+=("${arg}" "${argv_all[arg_i]}")
+        proj_args+=("${arg}" "${argv_all[arg_i]}")
+        ;;
+      --workspace=?*)
+        ws_any_flag=1
+        ws_selected_raw+=("${arg#--workspace=}")
+        ws_cli_args+=("${arg}")
+        proj_args+=("${arg}")
+        ;;
+      --workspace=)
+        safe_gate_project_lane_unsupported_kind command_form "${verb}" "--workspace with an empty value"
+        return $?
+        ;;
+      -ws)
+        safe_gate_project_lane_unsupported_kind command_form "${verb}" "-ws is not accepted (use --ws or --workspaces)"
+        return $?
+        ;;
+      --ws|--workspaces|--workspaces=true)
+        ws_any_flag=1
+        ws_all=1
+        ws_none=0
+        ws_cli_args+=("${arg}")
+        proj_args+=("${arg}")
+        ;;
+      --no-workspaces|--workspaces=false)
+        ws_any_flag=1
+        ws_none=1
+        ws_all=0
+        ws_cli_args+=("${arg}")
+        proj_args+=("${arg}")
+        ;;
+      --workspaces=*)
+        safe_gate_project_lane_unsupported_kind command_form "${verb}" "${arg%%=*} with a value other than true or false"
+        return $?
+        ;;
+      --include-workspace-root|--include-workspace-root=true|--iwr|--iwr=true)
+        ws_any_flag=1
+        ws_include_root=1
+        ws_exclude_root=0
+        ws_cli_args+=("--include-workspace-root")
+        proj_args+=("--include-workspace-root")
+        ;;
+      --no-include-workspace-root|--include-workspace-root=false|--no-iwr|--iwr=false)
+        ws_any_flag=1
+        ws_exclude_root=1
+        ws_include_root=0
+        ws_cli_args+=("--no-include-workspace-root")
+        proj_args+=("--no-include-workspace-root")
+        ;;
+      --include-workspace-root=*|--iwr=*)
+        safe_gate_project_lane_unsupported_kind command_form "${verb}" "${arg%%=*} with a value other than true or false"
         return $?
         ;;
       --package-lock-only|--package-lock-only=true)
@@ -7299,6 +7604,8 @@ safe_gate_project_lane_run() {
           return $?
         fi
         lock_only=1
+        proj_args+=("${arg}")
+        probe_user_args+=("${arg}")
         ;;
       --package-lock-only=*)
         safe_gate_project_lane_unsupported_kind command_form "${verb}" "${arg%%=*} with a value other than true"
@@ -7314,15 +7621,10 @@ safe_gate_project_lane_run() {
           ci|dedupe|prune) safe_gate_project_lane_unsupported_kind command_form "${verb}" "naming packages to npm ${verb}"; return $? ;;
         esac
         specs+=("${arg}")
+        proj_args+=("${arg}")
+        probe_user_args+=("${arg}")
         ;;
     esac
-  done
-  # The projection runs the original arguments with --dry-run removed.
-  for arg in "$@"; do
-    case "${arg}" in
-      --dry-run|--dry-run=true) continue ;;
-    esac
-    proj_args+=("${arg}")
   done
 
   # --- 3. one snapshot --------------------------------------------------------
@@ -7383,6 +7685,175 @@ safe_gate_project_lane_run() {
     return $?
   fi
   SAFE_GATE_LANE_CORE="${safe_core}"
+  # --- workspace discovery and member map (ticket 1654) -------------------------
+  # Go lists candidate manifests (strict superset by construction, no symlinks,
+  # bounded by exported caps) into ${snap}; npm's own @npmcli/map-workspaces
+  # decides the exact member set on the verified snapshot.
+  local ws_doc="${scratch}/workspaces.json" ws_map="${scratch}/map-workspaces.json"
+  rc=0
+  "${safe_core}" project-workspaces --project "${project_dir}" --snapshot-dir "${snap}" >"${ws_doc}" 2>"${scratch}/workspaces.err" || rc=$?
+  if (( rc != 0 )) || ! jq -e -s 'length == 1 and (.[0] | .schema_version == 1 and (.ok | type == "boolean") and (.has_workspaces | type == "boolean") and (.candidates | type == "array"))' "${ws_doc}" >/dev/null 2>&1; then
+    safe_gate_project_lane_refuse 100 "${verb}" "workspace discovery failed or returned no usable document (exit ${rc}; audit-infrastructure breakage, not a package finding)" "rerun install.sh or repair package.json and retry"
+    return $?
+  fi
+  if jq -e '.ok == false' "${ws_doc}" >/dev/null 2>&1; then
+    local ws_reason ws_detail
+    ws_reason="$(jq -r '.reason // "workspace_invalid"' "${ws_doc}" 2>/dev/null)"
+    ws_detail="$(jq -r '.detail // "invalid workspace configuration"' "${ws_doc}" 2>/dev/null)"
+    safe_gate_project_lane_refuse 100 "${verb}" "workspace discovery (${ws_reason}: ${ws_detail}) is not covered by the project lane" "correct the workspace configuration or symlinks in the project and retry"
+    return $?
+  fi
+  if jq -e '.has_workspaces == true' "${ws_doc}" >/dev/null 2>&1; then
+    ws_mode=1
+    local ws_map_rc=0
+    safe_gate_lane_map_workspaces "${snap}" "${ws_map}" || ws_map_rc=$?
+    if (( ws_map_rc == 4 )); then
+      local ws_proj_code="" ws_proj_clean=""
+      ws_proj_code="$(jq -r '.error_code // ""' "${ws_map}" 2>/dev/null)"
+      ws_proj_clean="$(safe_gate_lane_clean "${ws_proj_code}")"
+      case "${ws_proj_code}" in
+        EDUPLICATEWORKSPACE)
+          safe_gate_project_lane_refuse 100 "${verb}" "workspace configuration rejected by npm (${ws_proj_clean}: two or more workspace members share the same name)" "give each workspace member a unique name in its package.json and retry"
+          return $?
+          ;;
+        EWORKSPACESCONFIG)
+          safe_gate_project_lane_refuse 100 "${verb}" "workspace configuration rejected by npm (${ws_proj_clean}: invalid workspaces field in package.json)" "fix the workspaces field in package.json and retry"
+          return $?
+          ;;
+        EJSONPARSE)
+          safe_gate_project_lane_refuse 100 "${verb}" "workspace member manifest rejected by npm (${ws_proj_clean}: malformed JSON in a workspace member package.json)" "repair the malformed workspace member package.json and retry"
+          return $?
+          ;;
+        *)
+          safe_gate_project_lane_refuse 100 "${verb}" "workspace configuration rejected by npm (${ws_proj_clean})" "fix package.json and workspace member manifests and retry"
+          return $?
+          ;;
+      esac
+    elif (( ws_map_rc != 0 )); then
+      safe_gate_project_lane_refuse 100 "${verb}" "npm's @npmcli/map-workspaces probe failed or returned an unexpected shape (audit-infrastructure breakage, not a package finding)" "rerun install.sh or run safe doctor, then retry"
+      return $?
+    fi
+    # Every member @npmcli/map-workspaces named must be in Go's verified snapshot candidates,
+    # with no duplicate paths.
+    if ! jq -e --slurpfile disc "${ws_doc}" '
+        ([$disc[0].candidates[].path]) as $cands
+        | (.members | map(.path) | length == (unique | length))
+        and ([.members[].path | . as $p | $cands | index($p) != null] | all)' "${ws_map}" >/dev/null 2>&1; then
+      safe_gate_project_lane_refuse 100 "${verb}" "workspace discovery and @npmcli/map-workspaces disagreed on the member set (audit-infrastructure breakage, not a package finding)" "retry or report this workspace pattern"
+      return $?
+    fi
+    # Character rule (matches Go's ValidWorkspaceRel): applied BEFORE any member path enters
+    # --member-manifest, --live, --member, --member-bin, or git lookups. A member outside
+    # the rule is a project shape the lane does not cover, never a probe failure or breakage of safe.
+    local bad_ws_path=""
+    bad_ws_path="$(jq -r "$(safe_gate_project_lane_ws_rel_jq_def)"'
+      [.members[].path | select(valid_ws_rel | not)][0] // empty' "${ws_map}" 2>/dev/null)"
+    if [[ -n "${bad_ws_path}" ]]; then
+      safe_gate_project_lane_unsupported_kind project_shape "${verb}" "workspace member path $(safe_gate_lane_clean "${bad_ws_path}") (unsupported characters or leading -)"
+      return $?
+    fi
+    if [[ "${verb}" == "update" ]] && (( has_save_flag )); then
+      safe_gate_project_lane_refuse_kind command_form 100 "${verb}" "npm update with --save/-S in a workspace rewrites manifests across all workspace members regardless of -w/--workspaces, which the lane cannot bound to a selection" "run npm update without --save to update only the lockfile, or edit the intended package.json ranges directly and run npm install"
+      return $?
+    fi
+    local wm_path wm_name wm_sha wm_bin
+    while IFS= read -r -d '' wm_path && IFS= read -r -d '' wm_name; do
+      [[ -n "${wm_path}" ]] || continue
+      ws_members+=("${wm_path}")
+      ws_member_flags+=(--member "${wm_path}")
+      ws_member_name["${wm_path}"]="${wm_name}"
+      wm_sha="$(jq -r --arg p "${wm_path}" '.candidates[] | select(.path == $p) | .sha256' "${ws_doc}" 2>/dev/null)"
+      ws_member_sha["${wm_path}"]="${wm_sha}"
+      while IFS= read -r -d '' wm_bin; do
+        [[ -n "${wm_bin}" ]] || continue
+        ws_member_bins+=("${wm_path}=${wm_bin}")
+      done < <(jq -j --arg p "${wm_path}" '.candidates[] | select(.path == $p) | (.bins // [])[] | ., "\u0000"' "${ws_doc}" 2>/dev/null)
+      if (( ! lock_only )) && { [[ -L "${project_dir}/${wm_path}/node_modules" ]] || { [[ -e "${project_dir}/${wm_path}/node_modules" ]] && [[ ! -d "${project_dir}/${wm_path}/node_modules" ]]; }; }; then
+        safe_gate_project_lane_unsupported "${verb}" "${wm_path}/node_modules is a symbolic link or not a directory"
+        return $?
+      fi
+    done < <(jq -j '.members[] | .path, "\u0000", .name, "\u0000"' "${ws_map}" 2>/dev/null)
+    if (( ${#ws_members[@]} )); then
+      ws_members_json="$(jq -cn '$ARGS.positional' --args -- "${ws_members[@]}")"
+    else
+      ws_members_json="[]"
+    fi
+    # Resolve CLI workspace selection against the verified member set.
+    if (( ${#ws_selected_raw[@]} > 0 )) && (( ws_all || ws_none )); then
+      safe_gate_project_lane_unsupported_kind command_form "${verb}" "combining -w/--workspace with --workspaces/--no-workspaces"
+      return $?
+    fi
+    if (( ${#ws_selected_raw[@]} > 0 )); then
+      local -A ws_sel_seen=()
+      local raw_sel norm_sel matched_sel cand_m suffix_m
+      for raw_sel in "${ws_selected_raw[@]}"; do
+        # Match npm's lib/utils/get-workspaces.js exactly for accepted forms; refuse forms
+        # whose npm meaning the lane does not model (glob/escape characters, absolute paths,
+        # or '..' path traversal segments).
+        if [[ "${raw_sel}" == *[\*\?\[\]\{\}\(\)\!\\]* ]]; then
+          safe_gate_project_lane_unsupported_kind command_form "${verb}" "workspace selection $(safe_gate_lane_clean "${raw_sel}") (contains a glob or escape character that the lane does not evaluate as npm does)"
+          return $?
+        fi
+        if [[ "${raw_sel}" == /* ]]; then
+          safe_gate_project_lane_unsupported_kind command_form "${verb}" "workspace selection $(safe_gate_lane_clean "${raw_sel}") (an absolute path; use the member name or a project-relative path)"
+          return $?
+        fi
+        norm_sel="${raw_sel}"
+        while [[ "${norm_sel}" == *"//"* ]]; do norm_sel="${norm_sel//\/\//\/}"; done
+        while [[ "${norm_sel}" == ./* ]]; do norm_sel="${norm_sel#./}"; done
+        while [[ "${norm_sel}" == */ ]]; do norm_sel="${norm_sel%/}"; done
+        if [[ "${norm_sel}" == ".." || "${norm_sel}" == ../* || "${norm_sel}" == */.. || "${norm_sel}" == */../* ]]; then
+          safe_gate_project_lane_unsupported_kind command_form "${verb}" "workspace selection $(safe_gate_lane_clean "${raw_sel}") (contains a .. segment; use the member name or a clean relative path)"
+          return $?
+        fi
+        matched_sel=0
+        for cand_m in ${ws_members[@]+"${ws_members[@]}"}; do
+          # 1. Exact member name, OR 2. Exact normalized member path, OR
+          # 3. Direct child (EXACTLY ONE segment below norm_sel), matching minimatch(rel, filter + '/*').
+          # A value that is both a member name and a directory matches both, just as npm does.
+          if [[ "${ws_member_name[${cand_m}]}" == "${raw_sel}" || ( -n "${norm_sel}" && "${cand_m}" == "${norm_sel}" ) ]]; then
+            ws_sel_seen["${cand_m}"]=1
+            matched_sel=1
+          elif [[ -n "${norm_sel}" && "${cand_m}" == "${norm_sel}/"* ]]; then
+            suffix_m="${cand_m#"${norm_sel}/"}"
+            if [[ "${suffix_m}" != */* ]]; then
+              ws_sel_seen["${cand_m}"]=1
+              matched_sel=1
+            fi
+          fi
+        done
+        if (( ! matched_sel )); then
+          safe_gate_project_lane_unsupported_kind command_form "${verb}" "workspace selection $(safe_gate_lane_clean "${raw_sel}") matches no workspace member"
+          return $?
+        fi
+      done
+      for cand_m in ${ws_members[@]+"${ws_members[@]}"}; do
+        [[ -z "${ws_sel_seen[${cand_m}]:-}" ]] || ws_selected_members+=("${cand_m}")
+      done
+      if (( ws_include_root )); then
+        ws_selected_roots=("" "${ws_selected_members[@]}")
+      else
+        ws_selected_roots=("${ws_selected_members[@]}")
+      fi
+      ws_tie_targets_json="$(jq -cn '$ARGS.positional' --args -- "${ws_selected_roots[@]}")"
+    elif (( ws_all )); then
+      ws_selected_members=(${ws_members[@]+"${ws_members[@]}"})
+      if (( ws_include_root )); then
+        ws_selected_roots=("" ${ws_members[@]+"${ws_members[@]}"})
+      else
+        ws_selected_roots=(${ws_members[@]+"${ws_members[@]}"})
+      fi
+      if (( ${#ws_selected_roots[@]} )); then
+        ws_tie_targets_json="$(jq -cn '$ARGS.positional' --args -- "${ws_selected_roots[@]}")"
+      fi
+    elif (( ws_none )); then
+      ws_selected_roots=("")
+      ws_tie_targets_json='[""]'
+    fi
+  elif (( ws_any_flag )); then
+    safe_gate_project_lane_unsupported_kind command_form "${verb}" "a workspace selection on a project whose package.json declares no workspaces"
+    return $?
+  fi
   # --- the cooldown's selection aid, on every npm command line of the lane -------------------------------
   # npm's release-age filter at install.cooldown_days; a version the caller names EXACTLY is excluded from
   # it by name (npm refuses an exact version inside the window with ETARGET, which would hide the wait
@@ -7487,6 +7958,34 @@ safe_gate_project_lane_run() {
     safe_gate_err "safe: project lane: $(safe_gate_lane_clean "${ignored_note#safe-core: project-baseline: }"); the lockfile on disk is therefore not a recorded baseline, and the baseline used instead is the ${baseline_kind} one"
   fi
   [[ -z "${baseline_file}" ]] || baseline_args=(--baseline "${baseline_file}")
+  # Detect directories that left the workspace member set since the baseline/disk lockfile:
+  # admit them on the OLD lockfile so the lane can update away from them, and print one stderr
+  # notice per dropped directory that still holds a node_modules (never deleted, never silent).
+  local -a old_lock_member_flags=(${ws_member_flags[@]+"${ws_member_flags[@]}"})
+  local -A ws_dropped_seen=()
+  local drop_lock drop_dir
+  for drop_lock in "${baseline_file}" "$( (( disk_lock && ! disk_is_baseline )) && printf '%s' "${snap}/package-lock.json")"; do
+    [[ -n "${drop_lock}" && -f "${drop_lock}" ]] || continue
+    while IFS= read -r drop_dir; do
+      [[ -n "${drop_dir}" ]] || continue
+      if [[ -z "${ws_dropped_seen[${drop_dir}]:-}" ]]; then
+        ws_dropped_seen["${drop_dir}"]=1
+        ws_dropped_members+=("${drop_dir}")
+        old_lock_member_flags+=(--member "${drop_dir}")
+      fi
+    done < <(safe_gate_project_lane_dropped_members "${drop_lock}" "${ws_members_json}")
+  done
+  if (( ${#ws_dropped_members[@]} )); then
+    for drop_dir in "${ws_dropped_members[@]}"; do
+      if [[ -e "${project_dir}/${drop_dir}/node_modules" || -L "${project_dir}/${drop_dir}/node_modules" ]]; then
+        safe_gate_err "safe: project lane: $(safe_gate_lane_clean "${drop_dir}") is no longer a workspace member; its $(safe_gate_lane_clean "${drop_dir}")/node_modules is left as it is and is not verified"
+      fi
+    done
+  fi
+  local old_members_json="${ws_members_json}"
+  if (( ${#ws_dropped_members[@]} )); then
+    old_members_json="$(printf '%s\n' ${ws_members[@]+"${ws_members[@]}"} "${ws_dropped_members[@]}" | jq -R . | jq -sc 'unique')"
+  fi
   # What is read must decode, and be a version the lane binds, whichever it is.
   local lock_label admit_text
   local -A lock_packages=([baseline]=0 [disk]=0) lock_unrecognised=()
@@ -7531,7 +8030,7 @@ safe_gate_project_lane_run() {
     # tree, no link entry) on what npm is about to read: Arborist loads EVERY entry of the
     # package map, whether or not anything references it.
     rc=0
-    admit_text="$("${safe_core}" project-lockfile-admit "${lock_path}" 2>&1)" || rc=$?
+    admit_text="$("${safe_core}" project-lockfile-admit ${old_lock_member_flags[@]+"${old_lock_member_flags[@]}"} "${lock_path}" 2>&1)" || rc=$?
     # the core's admission names its findings by CODE, one "<code>: <detail>" per line: the shell branches on the code only, and an
     # unsafe result takes precedence over an unreadable one (the core reports every finding, an undecodable entry included)
     local admit_codes=" " admit_line
@@ -7561,6 +8060,13 @@ safe_gate_project_lane_run() {
   # Sources: the arguments, the manifest and its typed overrides, and every
   # dependency edge the committed lockfile carries, as npm classifies them.
   local -a admit_args=(--manifest "${snap}/package.json")
+  if (( ws_mode )); then
+    admit_args+=(--allow-workspaces)
+    local admit_m
+    for admit_m in ${ws_members[@]+"${ws_members[@]}"}; do
+      admit_args+=(--member-manifest "${admit_m}=${snap}/${admit_m}/package.json")
+    done
+  fi
   (( ! disk_lock )) || admit_args+=(--lockfile "${snap}/package-lock.json")
   for arg in ${specs[@]+"${specs[@]}"}; do
     admit_args+=(--arg "${arg}")
@@ -7609,7 +8115,9 @@ safe_gate_project_lane_run() {
     fi
     if jq -e '.bindability.bound == false' <<<"${graph_json}" >/dev/null 2>&1; then
       safe_gate_project_lane_collect "${graph_which} with an entry safe cannot bind ($(jq -r '.bindability.unbound[0] | "\(.name)@\(.version): \(.reason)"' <<<"${graph_json}" 2>/dev/null))" package-lock.json
-    elif jq -e '[.graph.occurrences[] | select(.kind == "link" or .kind == "local")] | length > 0' <<<"${graph_json}" >/dev/null 2>&1; then
+    elif jq -e --argjson allowed "${old_members_json}" '
+        [.graph.occurrences[] | select(.kind == "link" or .kind == "local")
+         | select((.origin | . as $o | $allowed | index($o)) == null)] | length > 0' <<<"${graph_json}" >/dev/null 2>&1; then
       safe_gate_project_lane_collect "${graph_which} with in-project links" package-lock.json
     fi
   done
@@ -7664,7 +8172,9 @@ safe_gate_project_lane_run() {
   fi
   # --- 4. guards and projection, on the snapshot ------------------------------
   # The guards probe the projection's own settings, git sources disabled included.
-  probe_args=("--git=${SAFE_GATE_LANE_GIT}" --allow-git=none "${dest[@]}" "${proj_args[@]}")
+  # Workspace selection flags parsed from the caller's command line are omitted from
+  # probe_user_args so npm config list --json compares every other setting cleanly.
+  probe_args=("--git=${SAFE_GATE_LANE_GIT}" --allow-git=none "${dest[@]}" "${probe_user_args[@]}")
   safe_gate_lane_guard safe_gate_npm_lockdiff_config_path_guard "${lane_sub}" "$@" || return $?
   safe_gate_lane_guard safe_gate_npm_lockdiff_effective_config "${snap}" "${lane_sub}" "${probe_args[@]}" || return $?
   safe_gate_lane_guard safe_gate_npm_lockdiff_hidden_config_guard "${snap}" "${lane_sub}" "${probe_args[@]}" || return $?
@@ -7695,17 +8205,22 @@ safe_gate_project_lane_run() {
   SAFE_GATE_LANE_ADMIT_SNAPSHOT=0
   (( rc == 0 )) || return "${rc}"
   safe_gate_lane_cp "${snap}/package.json" "${proj}/package.json" && { (( ! disk_lock )) || safe_gate_lane_cp "${snap}/package-lock.json" "${proj}/package-lock.json"; } \
-    && { [[ ! -f "${snap}/.npmrc" ]] || safe_gate_lane_cp "${snap}/.npmrc" "${proj}/.npmrc"; } || {
+    && { [[ ! -f "${snap}/.npmrc" ]] || safe_gate_lane_cp "${snap}/.npmrc" "${proj}/.npmrc"; } \
+    && { (( ! ws_mode || ${#ws_members[@]} == 0 )) || safe_gate_project_lane_copy_ws_manifests "${snap}" "${proj}" "${ws_members[@]}"; } || {
     safe_gate_project_lane_refuse 100 "${verb}" "cannot prepare the projection (audit-infrastructure breakage, not a package finding)" "fix temporary storage and retry"
     return $?
   }
   safe_gate_lane_guard safe_gate_npm_lockdiff_config_parity "${proj}" "${lane_sub}" "${probe_args[@]}" || return $?
 
   # The frozen invocation, probed as npm will see it, with the same settings
-  # as the projection.
+  # as the projection. Workspace selection carries to materialisation for ci only.
   frozen_args=(ci --ignore-scripts --no-audit --no-fund "--git=${SAFE_GATE_LANE_GIT}" --allow-git=none "${dest[@]}" ${carry[@]+"${carry[@]}"})
+  if [[ "${verb}" == "ci" ]] && (( ${#ws_cli_args[@]} )); then
+    frozen_args+=("${ws_cli_args[@]}")
+  fi
   safe_gate_lane_cp "${snap}/package.json" "${frozen}/package.json" && { (( ! disk_lock )) || safe_gate_lane_cp "${snap}/package-lock.json" "${frozen}/package-lock.json"; } \
-    && { [[ ! -f "${snap}/.npmrc" ]] || safe_gate_lane_cp "${snap}/.npmrc" "${frozen}/.npmrc"; } || {
+    && { [[ ! -f "${snap}/.npmrc" ]] || safe_gate_lane_cp "${snap}/.npmrc" "${frozen}/.npmrc"; } \
+    && { (( ! ws_mode || ${#ws_members[@]} == 0 )) || safe_gate_project_lane_copy_ws_manifests "${snap}" "${frozen}" "${ws_members[@]}"; } || {
     safe_gate_project_lane_refuse 100 "${verb}" "cannot prepare the frozen probe (audit-infrastructure breakage, not a package finding)" "fix temporary storage and retry"
     return $?
   }
@@ -7802,6 +8317,58 @@ safe_gate_project_lane_run() {
   if ! jq -e '(.lockfileVersion == 2 or .lockfileVersion == 3) and (.packages | type == "object")' "${proj}/package-lock.json" >/dev/null 2>&1; then
     safe_gate_project_lane_refuse_kind project_shape 100 "${verb}" "the plan is a lockfile that is not version 2 or 3" "retry after repairing the project"
     return $?
+  fi
+  # Changed-manifest belt (ticket 1654, plan answer #8): determine which manifests
+  # the projection changed and refuse if any manifest outside the selection's allowed
+  # set was modified; nothing is written.
+  local -a ws_publish_manifests=() ws_copy_manifests=()
+  if (( ws_mode )); then
+    local allow_root_change=0
+    local -A allow_member_change=()
+    if [[ "${verb}" == "install" ]] && (( ${#specs[@]} > 0 )); then
+      if (( ${#ws_selected_raw[@]} > 0 )); then
+        (( ! ws_include_root )) || allow_root_change=1
+        local am
+        for am in ${ws_selected_members[@]+"${ws_selected_members[@]}"}; do allow_member_change["${am}"]=1; done
+      elif (( ws_all )); then
+        (( ! ws_include_root )) || allow_root_change=1
+        local am
+        for am in ${ws_members[@]+"${ws_members[@]}"}; do allow_member_change["${am}"]=1; done
+      else
+        allow_root_change=1
+      fi
+    fi
+    if [[ ! -f "${proj}/package.json" ]] || ! cmp -s -- "${snap}/package.json" "${proj}/package.json"; then
+      if (( ! allow_root_change )); then
+        if [[ "${verb}" == "update" ]]; then
+          safe_gate_project_lane_refuse 100 "${verb}" "npm update with save enabled rewrote root package.json (in a workspace npm update --save rewrites manifests across the whole workspace regardless of selection)" "run npm update without --save to update only the lockfile, or edit the intended package.json ranges directly and run npm install; nothing was written"
+          return $?
+        else
+          safe_gate_project_lane_refuse 100 "${verb}" "the projection modified root package.json outside what this workspace selection may change" "retry with the intended workspace selection; nothing was written"
+          return $?
+        fi
+      fi
+      ws_publish_manifests+=("package.json")
+    else
+      ws_copy_manifests+=("package.json")
+    fi
+    local cm
+    for cm in ${ws_members[@]+"${ws_members[@]}"}; do
+      if [[ ! -f "${proj}/${cm}/package.json" ]] || ! cmp -s -- "${snap}/${cm}/package.json" "${proj}/${cm}/package.json"; then
+        if [[ -z "${allow_member_change[${cm}]:-}" ]]; then
+          if [[ "${verb}" == "update" ]]; then
+            safe_gate_project_lane_refuse 100 "${verb}" "npm update with save enabled rewrote ${cm}/package.json (in a workspace npm update --save rewrites manifests across the whole workspace regardless of selection)" "run npm update without --save to update only the lockfile, or edit the intended package.json ranges directly and run npm install; nothing was written"
+            return $?
+          else
+            safe_gate_project_lane_refuse 100 "${verb}" "the projection modified ${cm}/package.json outside what this workspace selection may change" "retry with the intended workspace selection; nothing was written"
+            return $?
+          fi
+        fi
+        ws_publish_manifests+=("${cm}/package.json")
+      else
+        ws_copy_manifests+=("${cm}/package.json")
+      fi
+    done
   fi
   # What resolution discovered: the scopes and registries of every package of
   # the projected graph are decided BEFORE any public evidence is asked for one;
@@ -8027,6 +8594,17 @@ safe_gate_project_lane_run() {
     return $?
   fi
   # The decision is clear: the projected graph's sources are held to the rules now.
+  if (( ws_mode )); then
+    rc=0
+    admit_text="$("${safe_core}" project-lockfile-admit ${ws_member_flags[@]+"${ws_member_flags[@]}"} "${proj}/package-lock.json" 2>&1)" || rc=$?
+    if (( rc == 30 )); then
+      safe_gate_project_lane_refuse 100 "${verb}" "the projected lockfile cannot be admitted ($(printf '%s' "${admit_text}" | tr '\n' ';'))" "repair the workspace configuration and retry"
+      return $?
+    elif (( rc != 0 )); then
+      safe_gate_project_lane_refuse 100 "${verb}" "the projected lockfile could not be checked (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"
+      return $?
+    fi
+  fi
   safe_gate_project_lane_admit "${verb}" --lockfile "${proj}/package-lock.json" --config "${scratch}/config.json" || return $?
   # ... and npm's own parser reads what this final admission admitted, before a dry run
   # returns and before anything is bound.
@@ -8079,8 +8657,39 @@ safe_gate_project_lane_run() {
   fi
   local previous_tree=""
   (( lock_only )) || previous_tree="$(safe_gate_project_lane_previous_tree)"
-  local -a bind_cmd=("${safe_core}" project-bind --project "${project_dir}" --lock-fd "${SAFE_GATE_LANE_LOCKFD}" --state-dir "${state_dir}"
-    --publish "package.json=${proj}/package.json" --publish "package-lock.json=${proj}/package-lock.json")
+  local -a bind_cmd=("${safe_core}" project-bind --project "${project_dir}" --lock-fd "${SAFE_GATE_LANE_LOCKFD}" --state-dir "${state_dir}")
+  if (( ws_mode && ${#ws_members[@]} > 0 )); then
+    local bm
+    bind_cmd+=(--publish "package-lock.json=${proj}/package-lock.json")
+    for bm in ${ws_publish_manifests[@]+"${ws_publish_manifests[@]}"}; do
+      bind_cmd+=(--publish "${bm}=${proj}/${bm}")
+    done
+    for bm in ${ws_copy_manifests[@]+"${ws_copy_manifests[@]}"}; do
+      copy_args+=(--copy "${bm}=${snap}/${bm}")
+    done
+    for bm in ${ws_members[@]+"${ws_members[@]}"}; do
+      live_args+=(--live "${bm}/package.json=${ws_member_sha[${bm}]}")
+    done
+    bind_cmd+=(${ws_member_flags[@]+"${ws_member_flags[@]}"})
+    if (( ! lock_only )); then
+      if [[ "${verb}" == "ci" ]] && (( ${#ws_selected_roots[@]} )); then
+        local sr
+        for sr in "${ws_selected_roots[@]}"; do
+          if [[ -z "${sr}" ]]; then
+            bind_selection+=(--select-root)
+          else
+            bind_selection+=(--selected-root "${sr}")
+          fi
+        done
+      fi
+      local mb
+      for mb in ${ws_member_bins[@]+"${ws_member_bins[@]}"}; do
+        bind_selection+=(--member-bin "${mb}")
+      done
+    fi
+  else
+    bind_cmd+=(--publish "package.json=${proj}/package.json" --publish "package-lock.json=${proj}/package-lock.json")
+  fi
   if (( lock_only )); then
     # npm install --package-lock-only: the judged files are published and nothing is
     # installed (no command, no environment, no selection, no tree).
@@ -8140,15 +8749,19 @@ safe_gate_project_lane_run() {
     rc2=$?
     (( rc2 == 127 )) || bind_rc="${rc2}"
   fi
+  local expected_published_json='["package-lock.json","package.json"]'
+  if (( ws_mode && ${#ws_members[@]} > 0 )); then
+    expected_published_json="$(printf '%s\n' "package-lock.json" ${ws_publish_manifests[@]+"${ws_publish_manifests[@]}"} | jq -R . | jq -sc 'sort')"
+  fi
   safe_gate_lane_render "${scratch}/bind.err"
-  safe_gate_project_lane_bind_result "${verb}" "${bind_rc}" "${scratch}/bind.json" "${lock_only}"
+  safe_gate_project_lane_bind_result "${verb}" "${bind_rc}" "${scratch}/bind.json" "${lock_only}" "${expected_published_json}"
   rc=$?
   # the publication is verified: the fact is set at once (a signal from here on ends the command with the publication in the document)
   if (( rc == 0 && lock_only )); then SAFE_GATE_LANE_FACT_PUBLISHED=lockfile; elif (( rc == 0 )); then SAFE_GATE_LANE_FACT_PUBLISHED=tree; fi
   if (( rc == 0 && ! lock_only )); then
     # the tree is verified and published: only now are the install records written (still under the deferral: they complete)
-    safe_gate_project_lane_record_confirmed "${lane_audit}" "${scratch}" "${scratch}/bind.json" "${report}"
-    safe_gate_project_lane_audit_roots "${lane_audit}" "${safe_core}" "${report}" "${scratch}" "${scratch}/bind.json"
+    safe_gate_project_lane_record_confirmed "${lane_audit}" "${scratch}" "${scratch}/bind.json" "${report}" "${ws_tie_targets_json}"
+    safe_gate_project_lane_audit_roots "${lane_audit}" "${safe_core}" "${report}" "${scratch}" "${scratch}/bind.json" "${ws_tie_targets_json}"
   fi
   # The binder has returned and what it left is recorded: the deferral that protected it ends HERE, and a signal that came in while it
   # was running (and that it did not carry) is acted on now, before the scripts are read.
@@ -8172,8 +8785,12 @@ safe_gate_project_lane_run() {
 # Reads the locals of safe_gate_project_lane_run (scratch, frozen, dest, carry, capture_flags).
 safe_gate_project_lane_frozen_check() {
   local verb="$1" todo="$2" rc=0
+  local -a check_ws=()
+  if [[ "${verb}" == "ci" ]] && (( ${#ws_cli_args[@]} )); then
+    check_ws=("${ws_cli_args[@]}")
+  fi
   safe_gate_lane_npm_in "${frozen}" ci --dry-run --ignore-scripts --no-audit --no-fund \
-    "--git=${SAFE_GATE_LANE_GIT}" --allow-git=none "${dest[@]}" "${capture_flags[@]}" ${carry[@]+"${carry[@]}"} >"${scratch}/npm-frozen-check.log" 2>&1 || rc=$?
+    "--git=${SAFE_GATE_LANE_GIT}" --allow-git=none "${dest[@]}" "${capture_flags[@]}" ${carry[@]+"${carry[@]}"} ${check_ws[@]+"${check_ws[@]}"} >"${scratch}/npm-frozen-check.log" 2>&1 || rc=$?
   if (( rc != 0 )); then
     safe_gate_lane_show_npm_error "${scratch}/npm-frozen-check.log"
     safe_gate_project_lane_refuse "${rc}" "${verb}" "npm's own frozen check failed with npm exit ${rc}${SAFE_GATE_LANE_NPM_CODE:+ (code ${SAFE_GATE_LANE_NPM_CODE})}; ${SAFE_GATE_LANE_NPM_SHOWN_TEXT}" "${todo}"
@@ -8184,7 +8801,7 @@ safe_gate_project_lane_frozen_check() {
 
 # What the binder reported, to the operator, and the command's exit status.
 safe_gate_project_lane_bind_result() {
-  local verb="$1" rc="$2" doc="$3" files_only="${4:-0}" outcome="" line="" detail="" npm_status=""
+  local verb="$1" rc="$2" doc="$3" files_only="${4:-0}" expected_published="${5:-[\"package-lock.json\",\"package.json\"]}" outcome="" line="" detail="" npm_status=""
   # One document whose outcome and exit agree with each other and with the
   # process status; a success also shows the strict verification and a
   # committed publication (the empty-tree success is a verified empty install).
@@ -8194,7 +8811,7 @@ safe_gate_project_lane_bind_result() {
     safe_gate_project_lane_refuse "${rc}" "${verb}" "interrupted before the binder reported anything; the project is as it was" "rerun the command"
     return $?
   fi
-  if ! jq -e -s --argjson rc "${rc}" --argjson lo "${files_only}" '
+  if ! jq -e -s --argjson rc "${rc}" --argjson lo "${files_only}" --argjson exp "${expected_published}" '
       length == 1 and (.[0] | . as $d
       | $d.schema_version == 1 and ($d.outcome | type == "string") and ($d.exit | type == "number") and $d.exit == $rc
       and ($d.recovery.left | type == "array") and ($d.publication.retained | type == "array")
@@ -8204,7 +8821,7 @@ safe_gate_project_lane_bind_result() {
            then $rc == 0 and (if $lo == 1 then ($d.verification == null and $d.install.ran == false)
                               else ($d.verification.ok == true) and ($d.verification.problems | type == "array") and ($d.verification.problems | length) == 0 end)
                 and ($d.publication.state == "committed") and ($d.publication.retained | length) == 0
-                and (($d.publication.published | sort) == ["package-lock.json", "package.json"]) and ($d.inputs_changed | type == "array") and ($d.inputs_changed | length) == 0
+                and (($d.publication.published | sort) == ($exp | sort)) and ($d.inputs_changed | type == "array") and ($d.inputs_changed | length) == 0
            else $rc != 0 end))' "${doc}" >/dev/null 2>&1; then
     safe_gate_project_lane_refuse 100 "${verb}" "project-bind returned no usable result (exit ${rc}); the project may hold a leftover staging directory" "rerun the command; run safe doctor if it repeats"
     return $?
@@ -8404,6 +9021,51 @@ safe_gate_project_lane_committed() {
   else
     tree_sha="$(g rev-parse --verify --quiet "${commit}^{tree}" 2>/dev/null)" || { safe_gate_lane_why "the head commit's tree cannot be read"; unset -f g; return 2; }
   fi
+  # Walk literal path segments from the project's head tree: every intermediate segment must be
+  # a git tree (raw mode 40000; a symlink 120000 or submodule 160000 is refused as unreadable,
+  # never absent/established), and the final segment must be a regular file.
+  local -a segs=()
+  local seg_i seg_name
+  IFS='/' read -r -a segs <<<"${name}"
+  if (( ${#segs[@]} == 0 )); then
+    safe_gate_lane_why "empty committed path"
+    unset -f g
+    return 2
+  fi
+  for seg_name in "${segs[@]}"; do
+    if [[ -z "${seg_name}" || "${seg_name}" == "." || "${seg_name}" == ".." ]]; then
+      safe_gate_lane_why "invalid path segment in ${name}"
+      unset -f g
+      return 2
+    fi
+  done
+  for (( seg_i=0; seg_i<${#segs[@]}-1; seg_i++ )); do
+    seg_name="${segs[seg_i]}"
+    raw="${SAFE_GATE_LANE_SCRATCH:-${TMPDIR:-/tmp}}/committed-tree.$$"
+    if ! g cat-file tree "${tree_sha}" >"${raw}" 2>/dev/null; then
+      rm -f -- "${raw}"
+      safe_gate_lane_why "the head commit's tree object is missing or corrupt"
+      unset -f g
+      return 2
+    fi
+    entry="$("${SAFE_GATE_LANE_CORE}" git-tree-entry --hash-bytes "${hashlen}" --name "${seg_name}" <"${raw}" 2>/dev/null)"
+    status=$?
+    rm -f -- "${raw}"
+    case "${status}" in
+      0) ;;
+      4) unset -f g; return 1 ;;
+      *) safe_gate_lane_why "the head commit's tree is malformed"; unset -f g; return 2 ;;
+    esac
+    mode="${entry%% *}"
+    sha="${entry#* }"
+    if [[ "${mode}" != "40000" && "${mode}" != "040000" ]]; then
+      safe_gate_lane_why "${seg_name} in ${name} is not a directory in the head commit (raw mode ${mode})"
+      unset -f g
+      return 2
+    fi
+    tree_sha="${sha}"
+  done
+  seg_name="${segs[${#segs[@]}-1]}"
   raw="${SAFE_GATE_LANE_SCRATCH:-${TMPDIR:-/tmp}}/committed-tree.$$"
   if ! g cat-file tree "${tree_sha}" >"${raw}" 2>/dev/null; then
     rm -f -- "${raw}"
@@ -8411,7 +9073,7 @@ safe_gate_project_lane_committed() {
     unset -f g
     return 2
   fi
-  entry="$("${SAFE_GATE_LANE_CORE}" git-tree-entry --hash-bytes "${hashlen}" --name "${name}" <"${raw}" 2>/dev/null)"
+  entry="$("${SAFE_GATE_LANE_CORE}" git-tree-entry --hash-bytes "${hashlen}" --name "${seg_name}" <"${raw}" 2>/dev/null)"
   status=$?
   rm -f -- "${raw}"
   case "${status}" in
@@ -8426,9 +9088,9 @@ safe_gate_project_lane_committed() {
     unset -f g
     return 2
   fi
-  g cat-file blob "${sha}" >"${out}" 2>/dev/null || { safe_gate_lane_why "the committed lockfile's object is missing or corrupt"; unset -f g; return 2; }
+  g cat-file blob "${sha}" >"${out}" 2>/dev/null || { safe_gate_lane_why "the committed ${name}'s object is missing or corrupt"; unset -f g; return 2; }
   if [[ "$(g hash-object -t blob --stdin <"${out}" 2>/dev/null)" != "${sha}" ]]; then
-    safe_gate_lane_why "the committed lockfile's object does not match its name"
+    safe_gate_lane_why "the committed ${name}'s object does not match its name"
     unset -f g
     return 2
   fi

@@ -279,11 +279,21 @@ func ExactArg(arg string) bool {
 	return class == ClassVersion && name != "" && StrictVersion(spec) && strings.HasSuffix(arg, "@"+spec)
 }
 
+// Refusal route classes emitted by project-admit so the gate routes on
+// structured fields rather than pattern-matching the human-readable Where text.
+const (
+	RouteRefuse      = "refuse"
+	RouteFixMember   = "fix_member"
+	RouteEstablished = "established"
+)
+
 // Refusal is one thing admission does not take.
 type Refusal struct {
 	Where  string `json:"where"`
 	Text   string `json:"text"`
 	Reason string `json:"reason"`
+	File   string `json:"file"`
+	Route  string `json:"route"`
 }
 
 // Admission is the document of project-admit.
@@ -307,6 +317,12 @@ type Checked struct {
 	Spec string `json:"spec"`
 }
 
+// MemberManifest is one workspace member's package.json handed to Admit.
+type MemberManifest struct {
+	Rel  string
+	File string
+}
+
 // AdmitInput is what one admission reads. Every part is optional.
 type AdmitInput struct {
 	Args         []string
@@ -314,6 +330,10 @@ type AdmitInput struct {
 	LockfileFile string
 	ConfigFile   string
 	NpmrcFile    string
+	// AllowWorkspaces permits a root manifest `workspaces` field (validated
+	// against the lane's pattern rules) and admits MemberManifests.
+	AllowWorkspaces bool
+	MemberManifests []MemberManifest
 	// RegistriesOnly skips the classification of dependency specs and applies
 	// only the registry rules to the names found (the projected lockfile, before
 	// public evidence is asked for anything).
@@ -345,9 +365,23 @@ func Admit(in AdmitInput) (Admission, error) {
 		}
 	}
 	names := map[string]struct{}{}
-	refuse := func(where, text, reason string) {
-		result.Refusals = append(result.Refusals, Refusal{Where: where, Text: text, Reason: reason})
+	refuseAt := func(file, route string) func(where, text, reason string) {
+		return func(where, text, reason string) {
+			result.Refusals = append(result.Refusals, Refusal{
+				Where:  where,
+				Text:   text,
+				Reason: reason,
+				File:   file,
+				Route:  route,
+			})
+		}
 	}
+	refuseArg := refuseAt("", RouteRefuse)
+	refuseWS := refuseAt("package.json", RouteRefuse)
+	refuseManifest := refuseAt("package.json", RouteEstablished)
+	refuseLock := refuseAt("package-lock.json", RouteEstablished)
+	refuseNpmrc := refuseAt(".npmrc", RouteEstablished)
+	refuseConfig := refuseAt("", RouteRefuse)
 	addName := func(name string) {
 		if name != "" {
 			names[name] = struct{}{}
@@ -356,7 +390,7 @@ func Admit(in AdmitInput) (Admission, error) {
 
 	for i, arg := range in.Args {
 		if !ExactArg(arg) {
-			refuse(fmt.Sprintf("argument %d", i+1), arg, "not an exact name@version registry spec")
+			refuseArg(fmt.Sprintf("argument %d", i+1), arg, "not an exact name@version registry spec")
 			continue
 		}
 		_, name, _ := ClassifyArg(arg)
@@ -377,7 +411,11 @@ func Admit(in AdmitInput) (Admission, error) {
 			return result, fmt.Errorf("manifest: not a JSON object")
 		}
 		if value, ok := manifest["workspaces"]; ok && string(value) != "null" {
-			refuse("manifest.workspaces", "", "a project with workspaces")
+			if !in.AllowWorkspaces {
+				refuseWS("manifest.workspaces", "", "a project with workspaces")
+			} else if _, _, reason, detail := ParseWorkspacePatterns(raw); reason != "" {
+				refuseWS("manifest.workspaces", "", detail)
+			}
 		}
 		for _, section := range []string{"dependencies", "devDependencies", "optionalDependencies", "peerDependencies"} {
 			value, ok := manifest[section]
@@ -386,17 +424,17 @@ func Admit(in AdmitInput) (Admission, error) {
 			}
 			var deps map[string]any
 			if err := json.Unmarshal(value, &deps); err != nil || deps == nil {
-				refuse("manifest."+section, "", "not a map")
+				refuseManifest("manifest."+section, "", "not a map")
 				continue
 			}
 			for _, name := range sortedStringKeys(deps) {
 				where := "manifest." + section + "." + name
 				text, isString := deps[name].(string)
 				if !isString {
-					refuse(where, "", "a dependency spec that is not a string")
+					refuseManifest(where, "", "a dependency spec that is not a string")
 					continue
 				}
-				checkDep(where, name, text, refuse, addName, note)
+				checkDep(where, name, text, refuseManifest, addName, note)
 			}
 		}
 		rootDeps := map[string]string{}
@@ -417,7 +455,74 @@ func Admit(in AdmitInput) (Admission, error) {
 			if err := json.Unmarshal(value, &overrides); err != nil {
 				return result, fmt.Errorf("manifest: overrides: %w", err)
 			}
-			walkOverrides("manifest.overrides", overrides, "", 0, rootDeps, refuse, addName, note)
+			walkOverrides("manifest.overrides", overrides, "", 0, rootDeps, refuseManifest, addName, note)
+		}
+	}
+
+	for _, mm := range in.MemberManifests {
+		if !ValidWorkspaceRel(mm.Rel) {
+			return result, fmt.Errorf("member manifest %q: not a project-relative workspace path", mm.Rel)
+		}
+		mraw, err := os.ReadFile(mm.File)
+		if err != nil {
+			return result, err
+		}
+		if err := strictjson.RejectRepeatedMembers(mraw); err != nil {
+			return result, fmt.Errorf("member %s: %w", mm.Rel, err)
+		}
+		var mmObj map[string]json.RawMessage
+		if err := json.Unmarshal(mraw, &mmObj); err != nil || mmObj == nil {
+			return result, fmt.Errorf("member %s: not a JSON object", mm.Rel)
+		}
+		prefix := "member." + mm.Rel
+		memberFile := mm.Rel + "/package.json"
+		refuseMemberFix := refuseAt(memberFile, RouteFixMember)
+		refuseMemberDep := refuseAt(memberFile, RouteEstablished)
+		if nameRaw, ok := mmObj["name"]; ok && strings.TrimSpace(string(nameRaw)) != "null" {
+			var mname string
+			if err := json.Unmarshal(nameRaw, &mname); err != nil || !ValidPackageName(mname) {
+				refuseMemberFix(prefix+".name", mname, "a workspace member name that is not a valid package name")
+			} else {
+				addName(mname)
+			}
+		}
+		if value, ok := mmObj["overrides"]; ok && strings.TrimSpace(string(value)) != "null" {
+			refuseMemberFix(prefix+".overrides", "", "member overrides are not covered by the project lane")
+		}
+		for _, bfield := range []string{"bundleDependencies", "bundledDependencies"} {
+			if value, ok := mmObj[bfield]; ok && memberBundleNonEmpty(value) {
+				refuseMemberFix(prefix+"."+bfield, "", "member "+bfield+" is not covered by the project lane")
+			}
+		}
+		if _, hasDirBin, badBins, berr := ExtractMemberBins(mraw); berr != nil {
+			return result, fmt.Errorf("member %s: %w", mm.Rel, berr)
+		} else {
+			if hasDirBin {
+				refuseMemberFix(prefix+".directories.bin", "", "member directories.bin is not covered by the project lane; remove directories.bin from the manifest")
+			}
+			for _, bad := range badBins {
+				refuseMemberFix(prefix+"."+bad.Entry, bad.Text, bad.Reason)
+			}
+		}
+		for _, section := range []string{"dependencies", "devDependencies", "optionalDependencies", "peerDependencies"} {
+			value, ok := mmObj[section]
+			if !ok || strings.TrimSpace(string(value)) == "null" {
+				continue
+			}
+			var deps map[string]any
+			if err := json.Unmarshal(value, &deps); err != nil || deps == nil {
+				refuseMemberDep(prefix+"."+section, "", "not a map")
+				continue
+			}
+			for _, name := range sortedStringKeys(deps) {
+				where := prefix + "." + section + "." + name
+				text, isString := deps[name].(string)
+				if !isString {
+					refuseMemberDep(where, "", "a dependency spec that is not a string")
+					continue
+				}
+				checkDep(where, name, text, refuseMemberDep, addName, note)
+			}
 		}
 	}
 
@@ -473,10 +578,10 @@ func Admit(in AdmitInput) (Admission, error) {
 					}
 					text, isString := deps[name].(string)
 					if !isString {
-						refuse(where, "", "a dependency spec that is not a string")
+						refuseLock(where, "", "a dependency spec that is not a string")
 						continue
 					}
-					checkDep(where, name, text, refuse, addName, note)
+					checkDep(where, name, text, refuseLock, addName, note)
 				}
 			}
 		}
@@ -488,7 +593,7 @@ func Admit(in AdmitInput) (Admission, error) {
 			return result, err
 		}
 		for _, refusal := range AdmitNpmrc(raw) {
-			refuse(refusal.Where, refusal.Text, refusal.Reason)
+			refuseNpmrc(refusal.Where, refusal.Text, refusal.Reason)
 		}
 	}
 
@@ -501,7 +606,7 @@ func Admit(in AdmitInput) (Admission, error) {
 		if err := json.Unmarshal(raw, &config); err != nil || config == nil {
 			return result, fmt.Errorf("configuration: not a JSON object")
 		}
-		checkRegistries(config, names, refuse)
+		checkRegistries(config, names, refuseConfig)
 	}
 
 	for name := range names {
@@ -707,4 +812,19 @@ func checkRegistries(config map[string]any, names map[string]struct{}, refuse fu
 		reported[key] = true
 		refuse("configuration.registry", picked, "the package "+name+" resolves through a registry other than the canonical public one")
 	}
+}
+
+// memberBundleNonEmpty reports whether a member manifest's bundleDependencies
+// or bundledDependencies field enables bundling (true, a non-empty array, or an
+// unrecognised non-null value).
+func memberBundleNonEmpty(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" || trimmed == "false" {
+		return false
+	}
+	var list []any
+	if json.Unmarshal(raw, &list) == nil {
+		return len(list) > 0
+	}
+	return true
 }

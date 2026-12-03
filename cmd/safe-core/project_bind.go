@@ -46,20 +46,22 @@ import (
 const (
 	projectBindUsage = "safe-core: usage: safe-core project-bind --project <dir> (--lock-fd <n> | --take-lock)\n" +
 		"    --publish <rel>=<judged-file>... --copy <rel>=<judged-file>... --live <rel>=(sha256:<hex>|absent)...\n" +
+		"    [--member <rel>]... [--select-root] [--selected-root <member>]... [--member-bin <member>=<rel>]...\n" +
 		"    --env-file <file> --state-dir <dir> [--omit dev|optional|peer]... --os <os> --cpu <cpu> [--libc <libc>] -- <absolute-command> [<arg>...]\n" +
-		"    safe-core project-bind --files-only --project <dir> (--lock-fd <n> | --take-lock) --publish <rel>=<judged-file>... --copy <rel>=<judged-file>... --live <rel>=(sha256:<hex>|absent)... --state-dir <dir>"
+		"    safe-core project-bind --files-only --project <dir> (--lock-fd <n> | --take-lock) --publish <rel>=<judged-file>... --copy <rel>=<judged-file>... --live <rel>=(sha256:<hex>|absent)... [--member <rel>]... --state-dir <dir>"
 )
 
 type bindArgs struct {
-	project  string
-	publish  []string
-	copy     []string
-	live     []string
-	envFile  string
-	stateDir string
-	lockFD   int
-	take     bool
-	hasFD    bool
+	project    string
+	publish    []string
+	copy       []string
+	live       []string
+	memberBins []string
+	envFile    string
+	stateDir   string
+	lockFD     int
+	take       bool
+	hasFD      bool
 	// filesOnly publishes the judged files and installs nothing (--package-lock-only).
 	filesOnly bool
 	argv      []string
@@ -85,7 +87,7 @@ func parseBindArgs(args []string) (bindArgs, bool) {
 			parsed.take = true
 		case "--files-only":
 			parsed.filesOnly = true
-		case "--project", "--publish", "--copy", "--live", "--env-file", "--lock-fd", "--state-dir":
+		case "--project", "--publish", "--copy", "--live", "--member-bin", "--env-file", "--lock-fd", "--state-dir":
 			if i+1 >= len(args) || args[i+1] == "" {
 				return bindArgs{}, false
 			}
@@ -102,6 +104,8 @@ func parseBindArgs(args []string) (bindArgs, bool) {
 				parsed.copy = append(parsed.copy, value)
 			case "--live":
 				parsed.live = append(parsed.live, value)
+			case "--member-bin":
+				parsed.memberBins = append(parsed.memberBins, value)
 			case "--state-dir":
 				if parsed.stateDir != "" {
 					return bindArgs{}, false
@@ -128,8 +132,8 @@ func parseBindArgs(args []string) (bindArgs, bool) {
 		return bindArgs{}, false
 	}
 	if parsed.filesOnly {
-		// no install command, environment or selection: nothing runs
-		if parsed.envFile != "" || len(parsed.argv) != 0 || parsed.selected.os != "" || parsed.selected.cpu != "" || parsed.selected.lib != "" || len(parsed.selected.omit) != 0 {
+		// no install command, environment, platform selection or bin stubs: nothing runs
+		if parsed.envFile != "" || len(parsed.argv) != 0 || parsed.selected.os != "" || parsed.selected.cpu != "" || parsed.selected.lib != "" || len(parsed.selected.omit) != 0 || len(parsed.selected.selectedRoots) != 0 || len(parsed.memberBins) != 0 {
 			return bindArgs{}, false
 		}
 	} else if parsed.envFile == "" || len(parsed.argv) == 0 || parsed.selected.os == "" || parsed.selected.cpu == "" {
@@ -220,6 +224,14 @@ func projectBind(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		request.Live[rel] = digest
+	}
+	for _, item := range parsed.memberBins {
+		member, rel, ok := splitPair(item)
+		if !ok {
+			fmt.Fprintln(stderr, projectBindUsage)
+			return 2
+		}
+		request.MemberBins = append(request.MemberBins, projectlane.MemberBin{Member: member, Rel: rel})
 	}
 	if !parsed.filesOnly {
 		rawEnv, err := os.ReadFile(parsed.envFile)
