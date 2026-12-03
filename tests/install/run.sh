@@ -27,6 +27,9 @@ ZSH_BIN="$(command -v zsh)"
 TEST_ROOT="$(mktemp -d)"
 PASS_COUNT=0
 FAIL_COUNT=0
+# A number no other scratch name of this run has: a loop over sub-cases names each one's directory with `$(( ++SCRATCH_SEQ ))`. Never `$RANDOM`:
+# it has 32768 values, two draws of one loop were once equal, and the second sub-case ran on the first one's files (ticket 2220).
+SCRATCH_SEQ=0
 SAFE_CORE_TEST_BIN="${TEST_ROOT}/safe-core"
 SAFE_CORE_TEST_AVAILABLE=0
 
@@ -1155,6 +1158,12 @@ prepare_case() {
   local name="$1"
   local with_safe_audit="${2:-yes}"
   CASE_DIR="${TEST_ROOT}/${name}"
+  # One directory per sub-case, and never one that is already there: a name prepared twice hands the second sub-case the first one's files, and
+  # what the program then answers is an answer for those files (ticket 2220). That is a defect of this suite's text, so the suite stops here.
+  if [[ -e "${CASE_DIR}" ]]; then
+    printf 'not ok - %s: the scratch name %s is prepared a second time in this run; the suite stops\n' "${FUNCNAME[1]:-prepare_case}" "${name}" >&2
+    exit 1
+  fi
   BIN_DIR="${CASE_DIR}/bin"
   WRAPPER_DIR="${CASE_DIR}/wrappers"
   WORK_DIR="${CASE_DIR}/work"
@@ -1243,7 +1252,7 @@ prepare_lockdiff_case() {
   cp "${ROOT_DIR}/bin/safe" "${BIN_DIR}/safe"
   chmod +x "${BIN_DIR}/safe"
   harness_lower_floor "${BIN_DIR}/safe"
-  ln -s "${ROOT_DIR}/lib" "${CASE_DIR}/lib"
+  ln -sT "${ROOT_DIR}/lib" "${CASE_DIR}/lib"
   # The F3 guard refuses when node_modules is absent (the real command would
   # materialize every lockfile artifact unaudited); lockdiff cases model a
   # populated project unless they test the guard itself.
@@ -4319,7 +4328,7 @@ case_scan_scope_unattributed_or_inconsistent_gates() {
 case_yarn_version_or_help_is_not_an_install() {
   local script
   for script in 'yarn --version' 'yarn -v' 'yarn --help' 'yarn --cwd sub -h'; do
-    prepare_case "yarn-flag-only"
+    prepare_case "yarn-flag-only-$(( ++SCRATCH_SEQ ))"
     touch "${WORK_DIR}/package.json"
     mkdir -p "${WORK_DIR}/sub"
     SAFE_AUDIT_SCAN_CRITICAL=1 SAFE_INSTALL_TEST_SCRIPT="${script}" run_zsh
@@ -4329,7 +4338,7 @@ case_yarn_version_or_help_is_not_an_install() {
   done
   # A value-taking flag's value is not a version or help flag: these install.
   for script in 'yarn --cwd -v' 'yarn --modules-folder --help'; do
-    prepare_case "yarn-flag-value"
+    prepare_case "yarn-flag-value-$(( ++SCRATCH_SEQ ))"
     touch "${WORK_DIR}/package.json"
     mkdir -p -- "${WORK_DIR}/-v"
     touch "${WORK_DIR}/-v/package.json"
@@ -10178,7 +10187,7 @@ case_project_lane_committed_lockfile_entries_are_admitted_before_npm_runs() {
       '.packages["node_modules/kept"].resolved = "git+ssh://git@example.invalid/kept.git#abc"' \
       'del(.packages["node_modules/kept"].integrity)' \
       '.packages["node_modules/kept"] = {"resolved": "../kept", "link": true}'; do
-    label="lane-admit-lock-${RANDOM}"
+    label="lane-admit-lock-$(( ++SCRATCH_SEQ ))"
     lane_prepare "${label}" kept@1.0.0
     lane_lock kept@1.0.0 | jq -c "${mutate}" > "${WORK_DIR}/package-lock.json"
     lane_commit
@@ -10716,13 +10725,13 @@ case_project_lane_unsupported_project_shapes_refuse() {
   local spec
   for spec in 'git+https://example.invalid/x.git' 'github:user/repo' 'https://example.invalid/x.tgz' 'file:../elsewhere' 'file:./local' \
       'user/repo' 'fixture.tgz' './fixture.tgz' 'npm:other@1.0.0' 'workspace:*' '1.0.0 || ../x' 'link:../x' 'git@github.com:u/r.git'; do
-    lane_prepare "lane-shape-manifest-source-${spec//[^a-z]/}${RANDOM}" kept@1.0.0
+    lane_prepare "lane-shape-manifest-source-${spec//[^a-z]/}$(( ++SCRATCH_SEQ ))" kept@1.0.0
     jq -c --arg s "${spec}" '.dependencies.odd = $s' "${WORK_DIR}/package.json" > "${WORK_DIR}/package.json.new"
     mv "${WORK_DIR}/package.json.new" "${WORK_DIR}/package.json"
     lane_commit
     # committed: today's gate; the same in uncommitted changes: a refusal
     lane_oneshot_case "$FUNCNAME" install 'manifest.dependencies.odd' 'npm install clean@2.0.0' || return
-    lane_prepare "lane-shape-manifest-source-dirty-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-shape-manifest-source-dirty-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     jq -c --arg s "${spec}" '.dependencies.odd = $s' "${WORK_DIR}/package.json" > "${WORK_DIR}/package.json.new"
     mv "${WORK_DIR}/package.json.new" "${WORK_DIR}/package.json"
     lane_run 'npm install clean@2.0.0'
@@ -10731,7 +10740,7 @@ case_project_lane_unsupported_project_shapes_refuse() {
   # Ranges that are registry ranges stay admitted.
   local range
   for range in '^1.0.0' '~1.2.3' '>=1.0.0 <2.0.0' '1.x' '*' 'latest' '1.0.0 - 2.0.0' '^1.0.0 || ^2.0.0' ''; do
-    lane_prepare "lane-shape-range-ok-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-shape-range-ok-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     jq -c --arg s "${range}" '.dependencies.kept = $s' "${WORK_DIR}/package.json" > "${WORK_DIR}/package.json.new"
     mv "${WORK_DIR}/package.json.new" "${WORK_DIR}/package.json"
     lane_commit
@@ -10741,7 +10750,7 @@ case_project_lane_unsupported_project_shapes_refuse() {
   # Overrides are admitted the same way: selectors and values.
   for spec in '{"kept":{"inner":"git+https://example.invalid/x.git"}}' '{"kept":"file:../x"}' '{"git+https://example.invalid/x.git":"1.0.0"}' \
       '{"kept@https://example.invalid/x":"1.0.0"}'; do
-    lane_prepare "lane-shape-override-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-shape-override-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     jq -c --argjson o "${spec}" '.overrides = $o' "${WORK_DIR}/package.json" > "${WORK_DIR}/package.json.new"
     mv "${WORK_DIR}/package.json.new" "${WORK_DIR}/package.json"
     lane_commit
@@ -10814,7 +10823,7 @@ case_project_lane_registry_must_be_the_canonical_public_one() {
   # npm configuration the lane cannot carry: it refuses, naming it (the lane does not try to tell the
   # host's choice from the caller's; a host on which the lane is turned on has a configuration it supports).
   for registry in 'http://registry.npmjs.org/' 'https://registry.npmjs.org:8443/' 'https://registry.npmjs.org/prefix/' 'https://npm.private.example/'; do
-    lane_prepare "lane-registry-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-registry-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     lane_refusal_case "$FUNCNAME" install 'a registry other than the canonical public one over https' 'npm install clean@2.0.0' \
       "NPM_LOCKDIFF_REGISTRY_CONFIG_JSON={\"registry\":\"${registry}\"}" || return
   done
@@ -11384,7 +11393,7 @@ case_project_lane_admission_is_npms_not_a_pattern() {
   local body
   for body in '.dependencies.odd = "1.2.3-X.TGZ"' '.overrides = {"kept": 7}' '.overrides = {"kept": {"inner": ["1.0.0"]}}' \
       '.overrides = {"kept": {".": "file:../x"}}' '.dependencies.odd = "workspace:*"' '.dependencies.odd = "npm:other@^1"'; do
-    lane_prepare "lane-admission-manifest-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-admission-manifest-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     jq -c "${body}" "${WORK_DIR}/package.json" > "${WORK_DIR}/package.json.new"
     mv "${WORK_DIR}/package.json.new" "${WORK_DIR}/package.json"
     lane_commit
@@ -11422,7 +11431,7 @@ case_project_lane_malformed_output_of_every_producer_refuses() {
   done
   # npm's configuration probe, and the platform query of the selected node
   for kind in 'config:{"a":1}{"b":2}' 'config:not json' 'config:[]'; do
-    lane_prepare "lane-producer-config-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-producer-config-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     before="$(lane_digests)"
     NPM_CONFIG_LIST_RAW="${kind#config:}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
     assert_status 100 "$FUNCNAME: ${kind}" || return
@@ -11430,7 +11439,7 @@ case_project_lane_malformed_output_of_every_producer_refuses() {
     assert_lane_untouched "${before}" "$FUNCNAME: ${kind}" || return
   done
   for kind in 'garbage' '{"os":"linux"}{"os":"linux","cpu":"x64","libc":null}' '{"os":"","cpu":"x64","libc":null}' '{"os":"linux","cpu":7,"libc":null}'; do
-    lane_prepare "lane-producer-selection-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-producer-selection-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     before="$(lane_digests)"
     NODE_SELECTION_RAW="${kind}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
     lane_unsupported_case "$FUNCNAME" install "selection ${kind}" || return
@@ -11621,7 +11630,7 @@ case_project_lane_capability_is_read_from_the_npms_definitions() {
   local json
   # an npm that lacks them is a property of the host (see the routing cases); one whose probe cannot be read is breakage
   for json in 'not json' '{"version":"11.20.0","atFloor":true}'; do
-    lane_prepare "lane-capability-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-capability-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     : > "${LOG_FILE}"
     NODE_CAPABILITY_JSON="${json}" lane_run 'npm install clean@2.0.0'
     [[ "${STATUS}" -ne 0 ]] || { fail "$FUNCNAME: ${json} was accepted"; return; }
@@ -12015,7 +12024,7 @@ case_project_lane_a_committed_lockfile_of_the_wrong_shape_is_missing_evidence() 
   local body before
   for body in '{"lockfileVersion":3,"packages":{"":{},"node_modules/kept":{"version":"1.0.0","dependencies":["x"]}}}' \
       '{"lockfileVersion":3,"packages":{"":{}},"packages":{"":{}}}'; do
-    lane_prepare "lane-wrong-shape-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-wrong-shape-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     printf '%s\n' "${body}" > "${WORK_DIR}/package-lock.json"
     lane_commit
     before="$(lane_digests)"
@@ -12989,7 +12998,7 @@ case_project_lane_routing_no_refusal_tells_the_caller_to_turn_the_lane_off() {
   local script
   for script in 'npm ci --package-lock-only' 'npm dedupe clean' 'npm prune clean' 'npm install clean' 'npm install clean@2.0.0 --workspaces' 'npm install clean@2.0.0 --' \
       'npm install clean@2.0.0 --prefix .' 'npm update clean'; do
-    lane_prepare "lane-no-switch-hint-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-no-switch-hint-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     lane_run "${script}"
     assert_status 100 "$FUNCNAME: ${script}" || return
     ! grep -qiE 'lane off|turn the lane|switch it|install\.project_lane|while the lane|wait for the ticket' "${ERR_FILE}" || { fail "$FUNCNAME: ${script}: the refusal mentions the switch: $(cat "${ERR_FILE}")"; return; }
@@ -13001,7 +13010,7 @@ case_project_lane_routing_the_install_test_families_keep_todays_gate_with_a_one_
   skip_lockdiff_case "$FUNCNAME" || return
   local pair
   for pair in 'install-test|install-test' 'it|install-test' 'cit|install-ci-test' 'install-ci-test|install-ci-test' 'sit|install-ci-test' 'clean-install-test|install-ci-test'; do
-    lane_prepare "lane-route-testfam-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-route-testfam-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     lane_oneshot_case "$FUNCNAME: ${pair%%|*}" "${pair#*|}" 'its test phase runs project code' "npm ${pair%%|*}" || return
   done
   pass "$FUNCNAME"
@@ -13248,7 +13257,7 @@ case_project_lane_routing_capability_metadata_that_is_malformed_is_a_failed_prob
   local json
   for json in '{"version":"banana","atFloor":false,"missing":["allow-git"]}' '{"version":"11.20.0","atFloor":false,"missing":["not-an-option"]}' \
       '{"version":"11.20.0","atFloor":false,"missing":"allow-git"}' '[]'; do
-    lane_prepare "lane-cap-malformed-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-cap-malformed-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     : > "${LOG_FILE}"
     NODE_CAPABILITY_JSON="${json}" lane_run 'npm install clean@2.0.0'
     assert_status 100 "$FUNCNAME: ${json}" || return
@@ -13355,7 +13364,7 @@ case_project_lane_routing_mise_exec_with_a_lane_command_refuses() {
   skip_lockdiff_case "$FUNCNAME" || return
   local script
   for script in 'mise exec -- npm install clean@2.0.0' 'mise x -- npm install clean@2.0.0' 'mise -C . exec -- npm update' 'mise exec node@20 -- npm install clean@2.0.0'; do
-    lane_prepare "lane-mise-refuses-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-mise-refuses-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     : > "${LOG_FILE}"
     NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run "${script}"
     assert_status 100 "$FUNCNAME: ${script}" || return
@@ -13404,7 +13413,7 @@ case_project_lane_routing_with_the_switch_off_the_delegate_environment_is_untouc
   local mode script line
   for mode in absent false; do
     for script in 'mise --version' 'mise exec -- npm view kept' 'npm view kept' 'mise exec -- npm install -g okpkg'; do
-      lane_prepare "lane-env-off-${mode}-${RANDOM}" kept@1.0.0
+      lane_prepare "lane-env-off-${mode}-$(( ++SCRATCH_SEQ ))" kept@1.0.0
       if [[ "${mode}" == absent ]]; then rm -f "${HOME_DIR}/.config/safe/run/config.json"; else printf '{"install":{"project_lane":false}}\n' > "${HOME_DIR}/.config/safe/run/config.json"; fi
       : > "${HOME_DIR}/.stub-log-env"
       : > "${LOG_FILE}"
@@ -13428,7 +13437,7 @@ case_project_lane_routing_global_mode_is_read_from_the_arguments_in_the_plain_fo
   skip_lockdiff_case "$FUNCNAME" || return
   local flags script
   for flags in '-g' '--global'; do
-    lane_prepare "lane-global-plain-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-global-plain-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     : > "${LOG_FILE}"
     lane_run "npm install ${flags} clean@2.0.0"
     assert_status 0 "$FUNCNAME: ${flags}" || return
@@ -13439,7 +13448,7 @@ case_project_lane_routing_global_mode_is_read_from_the_arguments_in_the_plain_fo
   for script in 'npm install --global=false clean@2.0.0' 'npm install --global=true clean@2.0.0' 'npm install -g=true clean@2.0.0' \
       'npm install --global false clean@2.0.0' 'npm install -g true clean@2.0.0' 'npm install --no-global clean@2.0.0' \
       'npm install --location=global clean@2.0.0' 'npm install --location project clean@2.0.0' 'npm install --location=project clean@2.0.0'; do
-    lane_prepare "lane-global-forms-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-global-forms-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     : > "${LOG_FILE}"
     lane_run "${script}"
     lane_unsupported_case "$FUNCNAME: ${script}" install "${script}" || return
@@ -13473,7 +13482,7 @@ case_project_lane_routing_the_decision_comes_after_the_frozen_probe() {
   lane_oneshot_case "$FUNCNAME: the cause alone" install 'is not a version 2 or 3 lockfile' 'npm install clean@2.0.0' || return
   for frozen in '{"package-lock":true,"ignore-scripts":true,"legacy-peer-deps":true}' '{"package-lock":true,"ignore-scripts":true,"package-lock-only":true}' \
       '{"package-lock":true,"ignore-scripts":true,"omit":["dev"]}'; do
-    lane_prepare "lane-frozen-after-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-frozen-after-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     lane_lock kept@1.0.0 | jq -c '.lockfileVersion = 1' > "${WORK_DIR}/package-lock.json"
     lane_commit
     : > "${LOG_FILE}"
@@ -13495,7 +13504,7 @@ case_project_lane_routing_lockfile_reasons_are_all_reported_and_never_depend_on_
     '.packages["node_modules/a"] = {"version":"^1.0.0","resolved":"https://registry.npmjs.org/a/-/a-1.0.0.tgz"}' \
     '.packages["node_modules/a"] = {"version":"^1.0.0","resolved":"https://registry.npmjs.org/a/-/a-1.0.0.tgz","hasShrinkwrap":true}'; do
     for how in committed uncommitted; do
-      lane_prepare "lane-reasons-${how}-${RANDOM}" kept@1.0.0
+      lane_prepare "lane-reasons-${how}-$(( ++SCRATCH_SEQ ))" kept@1.0.0
       lane_lock kept@1.0.0 | jq -c "${filter}" > "${WORK_DIR}/package-lock.json"
       [[ "${how}" == committed ]] && lane_commit
       : > "${LOG_FILE}"
@@ -13528,7 +13537,7 @@ case_project_lane_routing_lockfile_reasons_are_all_reported_and_never_depend_on_
   lane_oneshot_case "$FUNCNAME: link inside" install 'in-project links' 'npm install clean@2.0.0' || return
   # (c) the legacy route is for a RECOGNISED legacy lockfile only
   for label in '{"lockfileVersion":4,"packages":{"":{}}}' '{"lockfileVersion":"3","packages":{"":{}}}' '{"name":"x"}' '{"lockfileVersion":0,"dependencies":{}}'; do
-    lane_prepare "lane-legacy-unknown-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-legacy-unknown-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     printf '%s\n' "${label}" > "${WORK_DIR}/package-lock.json"
     lane_commit
     : > "${LOG_FILE}"
@@ -13538,7 +13547,7 @@ case_project_lane_routing_lockfile_reasons_are_all_reported_and_never_depend_on_
     assert_err_not_contains_fragment '[lane: one-shot' "$FUNCNAME: ${label}" || return
   done
   for label in '{"lockfileVersion":1,"dependencies":{}}' '{"dependencies":{}}'; do
-    lane_prepare "lane-legacy-known-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-legacy-known-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     printf '%s\n' "${label}" > "${WORK_DIR}/package-lock.json"
     lane_commit
     lane_oneshot_case "$FUNCNAME: ${label}" install 'is not a version 2 or 3 lockfile' 'npm install clean@2.0.0' || return
@@ -13622,7 +13631,7 @@ case_project_lane_routing_the_delegates_environment_keeps_the_callers_values() {
   local state='bash -c "export SAFE_GATE_HANDOVER_STATUS=mine npm_test_family=mine lane_rc=mine; ' mode script line
   for mode in absent false; do
     for script in 'npm view kept' 'mise --version'; do
-      lane_prepare "lane-env-sentinel-${mode}-${RANDOM}" kept@1.0.0
+      lane_prepare "lane-env-sentinel-${mode}-$(( ++SCRATCH_SEQ ))" kept@1.0.0
       if [[ "${mode}" == absent ]]; then rm -f "${HOME_DIR}/.config/safe/run/config.json"; else printf '{"install":{"project_lane":false}}\n' > "${HOME_DIR}/.config/safe/run/config.json"; fi
       : > "${HOME_DIR}/.stub-log-env"
       : > "${LOG_FILE}"
@@ -14410,7 +14419,7 @@ case_project_lane_routing_an_option_before_the_verb_refuses_before_npm_is_asked(
   skip_lockdiff_case "$FUNCNAME" || return
   local script before
   for script in 'npm --loglevel=error de' 'npm --loglevel=error clean' 'npm -- de' 'npm --loglevel=error ci' 'npm --loglevel=error dedupe' 'npm --loglevel=error install clean'; do
-    lane_prepare "lane-option-before-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-option-before-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     lane_consistent_graph kept@1.0.0
     mkdir -p "${WORK_DIR}/node_modules/marker"
     printf '{"name":"marker","version":"1.0.0"}\n' > "${WORK_DIR}/node_modules/marker/package.json"
@@ -14426,7 +14435,7 @@ case_project_lane_routing_an_option_before_the_verb_refuses_before_npm_is_asked(
   done
   # the forms npm reads differently (a Boolean's value is the command) never reach the lane: the front door refuses them
   for script in 'npm --json=prefix de' 'npm --json=install de' 'npm --json=prefix clean' 'npm --json=prefix ci' 'npm --json=prefix dedupe'; do
-    lane_prepare "lane-option-before-fd-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-option-before-fd-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     : > "${LOG_FILE}"
     lane_run "${script}"
     assert_status 100 "$FUNCNAME: ${script}" || return
@@ -14444,7 +14453,7 @@ case_project_lane_ci_error_survives_the_callers_presentation_settings() {
   skip_lockdiff_case "$FUNCNAME" || return
   local setting
   for setting in 'npm_config_heading=review-npm' 'npm_config_color=always' 'npm_config_loglevel=silent' 'npm_config_loglevel=silly'; do
-    lane_prepare "lane-ci-present-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-ci-present-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     rm -f "${WORK_DIR}/package-lock.json"
     : > "${LOG_FILE}"
     export "${setting?}"
@@ -15068,7 +15077,7 @@ case_project_lane_cooldown_cannot_be_widened_by_configuration() {
   # a project .npmrc that sets the window, the exclusions or a date is not on the lane's allow-list: the command goes to
   # today's gate on the one-shot route (which has its own cooldown), and the lane's projection never runs
   for cfg in 'before=2030-01-01' 'min-release-age=0' 'min-release-age-exclude[]=evil'; do
-    lane_prepare "lane-cooldown-rc-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-cooldown-rc-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     printf '%s\n' "${cfg}" > "${WORK_DIR}/.npmrc"
     lane_commit
     lane_run 'npm update'
@@ -15097,7 +15106,7 @@ case_project_lane_cooldown_cannot_be_widened_by_configuration() {
   local base='{"package-lock":true,"ignore-scripts":true}' probe config fragment
   for probe in effective frozen; do
     while IFS='|' read -r fragment config; do
-      lane_prepare "lane-cooldown-${probe}-${RANDOM}" kept@1.0.0
+      lane_prepare "lane-cooldown-${probe}-$(( ++SCRATCH_SEQ ))" kept@1.0.0
       : > "${LOG_FILE}"
       config="$(jq -c "${config}" <<<"${base}")"
       if [[ "${probe}" == effective ]]; then NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON="${config}" lane_run 'npm update'
@@ -15122,7 +15131,7 @@ CONFIGS
   # that is not an object
   for config in '{"package-lock":true,"ignore-scripts":true,"min-release-age":3}|min-release-age-exclude absent' \
       '{"package-lock":true,"ignore-scripts":true,"min-release-age-exclude":[""]}|min-release-age absent' '[1]|an effective configuration that is not an object'; do
-    lane_prepare "lane-cooldown-absent-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-cooldown-absent-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     NPM_CONFIG_LIST_RAW="${config%%|*}" lane_run 'npm update'
     [[ "${STATUS}" -ne 0 ]] || { fail "$FUNCNAME: ${config} was accepted"; return; }
     assert_lane_no_delegate "$FUNCNAME: ${config}" || return
@@ -15240,7 +15249,7 @@ case_project_lane_cooldown_every_other_failure_is_missing_evidence() {
   local cause want
   # name|how the registry misbehaves|the cause the report names
   while IFS='|' read -r cause want; do
-    lane_prepare "lane-cooldown-fail-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-cooldown-fail-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     cooldown_registry_start "${CASE_DIR}" "kept@1.0.0=2400"
     case "${cause}" in
       status) printf '503\n' > "${CASE_DIR}/reg/packuments/fresh.status" ;;
@@ -15455,7 +15464,7 @@ case_project_lane_cooldown_days_are_validated_before_arithmetic() {
   local value want
   # JSON value|the window on the command line (honoured), "refuse" when the lane cannot honour it
   while IFS='|' read -r value want; do
-    lane_prepare "lane-cooldown-days-${RANDOM}" kept@1.0.0
+    lane_prepare "lane-cooldown-days-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     printf '{"install":{"project_lane":true,"cooldown_days":%s}}\n' "${value}" > "${HOME_DIR}/.config/safe/run/config.json"
     : > "${LOG_FILE}"
     NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm update'
@@ -18212,7 +18221,7 @@ case_project_lane_oneshot_a_start_up_input_or_a_destination_is_never_confirmable
              'cache abbreviation|npm install clean@2.0.0 --save-peer-x --cach=/x' \
              'logs-dir|npm install clean@2.0.0 --save-peer-x --logs-dir=/x'; do
     label="${row%%|*}"; script="${row#*|}"
-    lane_prepare "lane-never-${RANDOM}" kept@1.0.0; lane_safe_run_stub
+    lane_prepare "lane-never-$(( ++SCRATCH_SEQ ))" kept@1.0.0; lane_safe_run_stub
     oneshot_never_case "$FUNCNAME: ${label}" 100 "${script}" || return
   done
   lane_prepare "lane-never-env-node-options" kept@1.0.0; lane_safe_run_stub

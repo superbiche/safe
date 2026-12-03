@@ -240,9 +240,10 @@ case_empty_tools_file_normalizes_to_an_object() {
 case_garbage_and_array_tools_files_normalize_to_an_object() {
   # Garbage does not parse; `[]` parses but still breaks `.[$m] = $entry`.
   # `jq -e type=="object"` rejects both, so both self-heal.
-  local ok=1 shape
+  local ok=1 shape n=0
   for shape in 'not json at all' '[]' '42' 'null'; do
-    local config_dir="$TEST_ROOT/config-shape-$RANDOM"
+    # a directory of its own for each shape, named by a counter: never `$RANDOM`, whose two draws can be equal (ticket 2220)
+    local config_dir="$TEST_ROOT/config-shape-$(( ++n ))"
     mkdir -p "$config_dir"
     printf '%s' "$shape" > "$config_dir/tools.json"
     source_and_run "$config_dir" 'ensure_tools_file'

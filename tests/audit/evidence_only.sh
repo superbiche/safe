@@ -326,9 +326,11 @@ if [[ "$(jq -r .outcome <<<"$OUT")" == clear && -e "$CASE/helper.ran" ]]; then p
 # --- 9. the lane's call: bounded, owned scratch, completed results survive -----------------------------------------------
 # shellcheck source=lib/gate-lib.sh
 ( . "$ROOT/tests/lib/gate-lib-under-test.sh"; declare -F safe_gate_project_lane_socket_call >/dev/null ) && pass 'the lane helpers load' || fail 'the lane helpers do not load'
+# each call has a directory of its own, named by a counter: never `$RANDOM`, whose two draws can be equal (ticket 2220)
+CALL_SEQ=0
 lane_call() { # <mode> <request-json> <deadline> <extra env...> ; sets CALL_RC, CALL_OUT, CALL_PROGRESS, CALL_DIR, CALL_TMP
   local mode="$1" request="$2" deadline="$3"; shift 3
-  prepare_case "call-$RANDOM"
+  prepare_case "call-$(( ++CALL_SEQ ))"
   CALL_DIR="$CASE/lane-scratch"; CALL_TMP="$CASE/auditor-tmp"; mkdir -p "$CALL_DIR" "$CALL_TMP"
   printf '%s' "$request" > "$CASE/req.json"; : > "$CALL_DIR/progress"
   CALL_RC=0
