@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 1.77.0 - 2026-12-02
+
+- Upgrading to this release (ticket 1682, the four parts below): what an operator has to know before the first command.
+  - A machine whose layout was given by a variable (`SAFE_CONFIG_DIR`, `SAFE_DATA_DIR`, `SAFE_BIN_DIR` and the others, or a `HOME` that is not the account's) is refused until `install.sh` has been re-run at a terminal with the layout as arguments (`--config-dir`, `--data-dir`, `--bin-dir`, ...): the roots are one record beside the dispatcher.
+  - What safe takes from the environment is the short list in `share/env.list` (`safe doctor` shows which of its names are set). Any other `SAFE_*` name changes nothing and is named on one line; a proxy and a certificate bundle are the configuration keys `install.network.proxy`, `install.network.no_proxy` and `install.network.ca_file`.
+  - A Socket token exported in the environment is ignored: the credential is the operator's, the vault mapping read by the credential helper or `socket login`. A machine whose only Socket credential was an exported token loses authenticated scores until its operator stores the credential one of the two ways.
+  - A deadline variable can lengthen its deadline, never shorten it: a shorter value is dropped with one line that says so.
+
 - Gate: where safe keeps its configuration, stores, receipts, logs, caches and state is one record beside the dispatcher, and no environment variable, `HOME` or `XDG_*` variable names it (ticket 1682, B2).
   Until now `SAFE_CONFIG_DIR=<dir> safe ...` (and `SAFE_RUN_CONFIG_DIR`, `SAFE_DATA_DIR`, `SAFE_AUDIT_*_DIR`, `SAFE_BIN_DIR`, `SAFE_AUDIT_SOCKET_CACHE_DIR`, `SAFE_RUN_SEED_DIR`, ...) or a `HOME` that a project
   file could set decided which host-allow, scripts-allow, blocklist and follow ledger the gate read; the blessing token `SAFE_RUN_TRUST_OVERRIDE`, the canonical-versus-redirected comparison and the

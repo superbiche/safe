@@ -197,7 +197,7 @@ safe_budget_arg() { # <option> <seconds> <variable>
 SAFE_AUDIT_VERSION="0.3.0"
 # safe-audit is installed as its own executable and is a documented compatibility entry point: it knows its own release and pins itself to it. No variable names the version
 # (an inherited SAFE_VERSION was read here until ticket 1682, B3). Guarded against the VERSION file by tests/contract/drift.sh.
-SAFE_VERSION="1.76.0"
+SAFE_VERSION="1.77.0"
 # Initialisation of first-run state is skipped by the leading ARGUMENT --no-init only (a probe must not seed audit state on a fresh machine); no variable asks for it.
 SAFE_AUDIT_NO_INIT=0
 SAFE_AUDIT_ALLOW_MISSING_TOOLS=0
