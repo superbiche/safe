@@ -44,6 +44,7 @@ SUITES=(
   tests/install/gate_adverse_warn_override.sh
   tests/install/reuse.sh
   tests/install/gate_block_override.sh
+  tests/install/lane_clean.sh
   tests/install/private_registry.sh
   tests/audit/check_version_aware.sh
   tests/audit/socket_tier.sh

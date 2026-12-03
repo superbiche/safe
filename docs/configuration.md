@@ -908,10 +908,30 @@ pass and warnings under `environment.release_follow`.
   identities of the committed lockfile, the names the projection adds) before any
   public evidence is requested, and a project that touches an entry of a non-empty
   store refuses (trusted private origins are not supported yet). Everything npm, the
-  binder or the project prints is cleaned (control characters, bearer and basic
-  authorisation, credentials in URLs, queries and fragments; headers in any case; Unicode
-  format characters) at the lane's boundary,
-  the last partial line included; npm's exit status is kept; a signal to the shell,
+  binder, the caller's arguments or the project prints is cleaned (control characters
+  and Unicode format characters removed in bash, then credentials redacted by
+  `safe-core lane-redact` (`internal/laneredact`): headers ending in `authorization`
+  with any prefix in any case with no exception, space-separated scheme words
+  `bearer`/`basic`/`token`, credentials in URL userinfo/query/fragment, `key=value`
+  and `key: value` settings, quoted JSON/object credential keys, and
+  credential-carrying CLI options including separate-word values and `--otp`) at the
+  lane's boundary without redacting ordinary package names, the last partial line
+  included; if `safe-core` cannot run, exits non-zero, or does not write exactly one
+  non-empty record terminated by a single newline for non-empty input, the cleaner
+  fails closed with a fixed breakage notice pointing to `rerun install.sh` and never
+  prints the input. After a package-shaped name (an all-lower-case keyword preceded
+  by a lower-case letter or digit, or `-`, `.`, `/` preceded by a lower-case letter
+  or digit) or a bare lower-case scheme word (`bearer`, `basic`, `token`), only
+  values containing a credential-shaped run (at least 6 characters of
+  `[A-Za-z0-9._~+/=-]` with an upper-case letter, or at least 16 with both a letter
+  and a digit) are redacted: a short lower-case secret after such a word is printed,
+  and conversely a word with an upper-case letter or a word of 16 characters or more
+  with both a letter and a digit — such as a long version (`1.2.3-beta.123456`) or a
+  long lower-case package name with digits (`longpackage1234567`) — is still shown as
+  `***` there (for example, `node_modules/jsonwebtoken: ENOENT` prints `***`). Lines
+  the lane builds from tokens already constrained to a character set (validated
+  `name@version` labels and closed-set option kinds) get control-character and
+  one-line cleaning only; npm's exit status is kept; a signal to the shell,
   from before the binder starts until its report is delivered, is forwarded to it,
   and a binder that dies of it before it produced a document is an interruption
   (128 plus the signal), not a refusal.
