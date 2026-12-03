@@ -29,6 +29,7 @@ mkdir -p "$TEST_ROOT/mockbin"
 MOCKBIN="$TEST_ROOT/mockbin"   # the layout looks for its tools here first (the programs read no PATH of the caller's)
 LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN" --floor 1)"
 SAFE_AUDIT="$(safe_test_front "$LAYOUT")/safe-audit"
+SAFE_RUN="$(safe_test_front "$LAYOUT")/safe-run"
 mkdir -p "$MOCKBIN"
 
 cat > "$MOCKBIN/curl" <<'MOCK'
@@ -1072,6 +1073,28 @@ expect_rc 12 'a rate-limited Socket outage is gate exit 12'
 prepare_case infra-only-preflight
 run_check fail
 expect_rc 10 'the same infra outage in plain preflight stays exit 10'
+
+# Ticket 2126 (finding 1 / Case 5): GO_PENDING_CONFIRMED survives a subsequent
+# still-pending Socket run instead of being overwritten by non-exportable GO_PENDING_SOCKET.
+prepare_case t2126-pending-confirmed-survives
+printf '{"install":{"cooldown_days":3,"socket":{"mode":"always","cache_ttl_days":7}}}\n' > "$CASE_RUN_CONFIG/config.json"
+run_check pending MOCK_RELEASE_FRESH=1 MOCK_COOLDOWN_FIX=1 SAFE_AUDIT_SOCKET_TIMEOUT=1 SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=1 SAFE_AUDIT_RESULT_OUT="$CASE/result.json" --gate install
+expect_rc 14 '2126-5: first pending-Socket run exits 14'
+HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" \
+  safe_test_operator_receipt_fixture "$SAFE_AUDIT" record-installed --result "$CASE/result.json" --verdict GO_PENDING_CONFIRMED --source-id implicit-default >/dev/null
+before_slot="$(jq -cS '.packages["npm:fixture"] // null' "$CASE_RUN_CONFIG/install-known.json")"
+before_appr="$(jq -cS '(.approvals // {}) | map_values(sort_by([.version,.source]))' "$CASE_RUN_CONFIG/install-known.json")"
+run_check pending MOCK_RELEASE_FRESH=1 MOCK_COOLDOWN_FIX=1 SAFE_AUDIT_SOCKET_TIMEOUT=1 SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=1 --gate install
+expect_rc 22 '2126-5: second pending-Socket run passes via local approval (exit 22)'
+after_slot="$(jq -cS '.packages["npm:fixture"] // null' "$CASE_RUN_CONFIG/install-known.json")"
+after_appr="$(jq -cS '(.approvals // {}) | map_values(sort_by([.version,.source]))' "$CASE_RUN_CONFIG/install-known.json")"
+[[ "$after_slot" == "$before_slot" && "$after_appr" == "$before_appr" ]] \
+  && pass '2126-5: GO_PENDING_CONFIRMED receipt and approvals unchanged (not overwritten by GO_PENDING_SOCKET)' \
+  || fail "2126-5: slot changed from $before_slot to $after_slot"
+exported_2126="$(HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" "$SAFE_RUN" host-allow export --json | jq -r '.install_allowances | map(select(.ecosystem=="npm" and .name=="fixture" and .version=="1.0.0" and .verdict=="GO_PENDING_CONFIRMED")) | length')"
+[[ "$exported_2126" == "1" ]] \
+  && pass '2126-5: export still carries GO_PENDING_CONFIRMED after subsequent pending run' \
+  || fail "2126-5: export dropped GO_PENDING_CONFIRMED (count=$exported_2126)"
 
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

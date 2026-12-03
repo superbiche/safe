@@ -439,6 +439,30 @@ case_root_audit_and_revoke() {
   else
     pass "revoke: non-boolean own_cleared is refused"
   fi
+  # ticket 2126 (Case 12): project-lane Form B parity — confirmed receipt + approval survives clean root audit (does not overwrite with GO) and subsequent lane-revoke own_cleared=true
+  prepare_case t2126-form-b-lane
+  mkdir -p "$CASE_RUN_CONFIG"
+  jq -cn '{packages:{"npm:other":{version:"2.0.0",verdict:"WARN_TTY_OVERRIDE",reasons:["warn_tty_override"],evidence:"",source:"implicit-default",first_allowed:"2026-11-01T00:00:00Z",last_used:"2026-11-01",times_used:1}},approvals:{"npm:other":[{version:"2.0.0",source:"implicit-default"}]}}' \
+    > "$CASE_RUN_CONFIG/install-known.json"
+  local b_slot a_slot b_appr a_appr exp_cnt
+  b_slot="$(jq -cS '.packages["npm:other"]' "$CASE_RUN_CONFIG/install-known.json")"
+  b_appr="$(jq -cS '(.approvals // {}) | map_values(sort_by([.version,.source]))' "$CASE_RUN_CONFIG/install-known.json")"
+  gate_fn safe_gate_project_lane_audit_identity "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other@2.0.0 "$CASE/audit.err" || true
+  a_slot="$(jq -cS '.packages["npm:other"] // null' "$CASE_RUN_CONFIG/install-known.json")"
+  a_appr="$(jq -cS '(.approvals // {}) | map_values(sort_by([.version,.source]))' "$CASE_RUN_CONFIG/install-known.json")"
+  [[ "$a_slot" == "$b_slot" && "$a_appr" == "$b_appr" ]] \
+    && pass "2126-12 (lane Form B): clean root audit leaves protected WARN_TTY_OVERRIDE and approvals unchanged" \
+    || fail "2126-12 (lane Form B): clean root audit changed slot ($a_slot != $b_slot)"
+  printf '{"identities":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org","own_cleared":true}]}\n' > "$CASE/revoke-own.json"
+  gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-own.json" "$CASE/revoke-own.out" 30 || true
+  a_slot="$(jq -cS '.packages["npm:other"] // null' "$CASE_RUN_CONFIG/install-known.json")"
+  [[ "$a_slot" == "$b_slot" && "$(jq -r '.revoked | length' "$CASE/revoke-own.out" 2>/dev/null)" == "0" ]] \
+    && pass "2126-12 (lane Form B): subsequent lane-revoke own_cleared=true keeps WARN_TTY_OVERRIDE" \
+    || fail "2126-12 (lane Form B): lane-revoke changed slot ($a_slot)"
+  exp_cnt="$(HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" "$SAFE_RUN" host-allow export --json | jq -r '.install_allowances | map(select(.ecosystem=="npm" and .name=="other" and .version=="2.0.0" and .verdict=="WARN_TTY_OVERRIDE")) | length')"
+  [[ "$exp_cnt" == "1" ]] \
+    && pass "2126-12 (lane Form B): export still carries npm:other@2.0.0" \
+    || fail "2126-12 (lane Form B): export dropped allowance (count=$exp_cnt)"
 }
 
 # ---- 6. package-audit <spec> --ecosystem npm --json: the audit a host-allow grant runs, read by `safe-run host-allow review` ----------------------
