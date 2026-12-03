@@ -10509,7 +10509,7 @@ lane_delegation_of_log() {
     /^(REAL|AUDIT|MISEQ|MISE_REACHED|PROJECTION|EVIDENCE_INPUT|EVIDENCE_NAMES|CORE_BIND_ARGS)\t/ { skip = 0; flush(); print; next }
     { flush(); print }
     END { flush() }
-  ' | sed -E 's#(safe-gate-scan\.)[A-Za-z0-9]+#\1X#' | { if [[ -n "${2:-}" ]]; then sed "s#${2}#${3}#g"; else cat; fi; }
+  ' | sed -E 's#(safe-gate-scan\.)[A-Za-z0-9]+#\1X#; s#(safe-npm-opcfg\.)[A-Za-z0-9]+#\1X#g; s#(/_cache\.)[A-Za-z0-9]+#\1X#g' | { if [[ -n "${2:-}" ]]; then sed "s#${2}#${3}#g"; else cat; fi; }
 }
 
 # The one-shot route: today's gate, after ONE line naming the reason, and EXACTLY what it does with the
@@ -14626,6 +14626,7 @@ safe_gate_scan_project() { printf 'SCAN\n' >> "${REC}"; return 0; }
 safe_gate_private_npm_project() { return 0; }
 safe_gate_project_lane_enabled() { return 1; }
 safe_gate_npm_scripts_env() { return 0; }
+safe_gate_npm_operator_ignore_scripts() { SAFE_GATE_NPM_OP_IGNORE_SCRIPTS=true; return 0; }
 safe_gate_err() { printf 'ERR %s\n' "$*" >> "${REC}"; }
 while IFS= read -r line; do
   : > "${REC}"
@@ -18526,6 +18527,74 @@ case_project_lane_standing_a_withdrawn_project_takes_the_lane_and_the_switch_off
   pass "$FUNCNAME"
 }
 
+case_npm_script_hold_and_approval_commands_with_lane_off_and_on() {
+  prepare_case "npm-script-hold-wrapper"
+  mkdir -p "${HOME_DIR}/.config/safe/run"
+  printf '{"name":"hold-test","version":"1.0.0","allowScripts":{"kept":true}}\n' > "${WORK_DIR}/package.json"
+  local mode verb
+  for mode in false true; do
+    printf '{"install":{"project_lane":%s}}\n' "${mode}" > "${HOME_DIR}/.config/safe/run/config.json"
+
+    # Plain rebuild under operator ignore-scripts=true: passes, no audit, holds npm_config_ignore_scripts=true through SAFE_ENTRY=1.
+    : > "${LOG_FILE}"
+    SAFE_INSTALL_TEST_SCRIPT='npm rebuild ./node_modules/kept' run_zsh
+    assert_status 0 "$FUNCNAME (lane=${mode}): plain rebuild" || return
+    assert_log_not_contains_fragment 'AUDIT' "$FUNCNAME (lane=${mode}): plain rebuild" || return
+    assert_log_contains $'REAL\tnpm\trebuild\t./node_modules/kept' "$FUNCNAME (lane=${mode}): plain rebuild" || return
+    grep -q '^npm_config_ignore_scripts=true$' "${LOG_FILE}.env.command" \
+      || { fail "$FUNCNAME (lane=${mode}): plain rebuild did not hold npm_config_ignore_scripts=true"; return; }
+
+    # Widening env on rebuild: removed, held at true, notice printed.
+    : > "${LOG_FILE}"
+    SAFE_INSTALL_TEST_SCRIPT='npm_config_ignore_scripts=false npm rebuild ./node_modules/kept' run_zsh
+    assert_status 0 "$FUNCNAME (lane=${mode}): widening env rebuild" || return
+    assert_err_contains_fragment 'ignored widening script-policy environment' "$FUNCNAME (lane=${mode}): widening env" || return
+    grep -q '^npm_config_ignore_scripts=true$' "${LOG_FILE}.env.command" \
+      || { fail "$FUNCNAME (lane=${mode}): widening env rebuild did not hold npm_config_ignore_scripts=true"; return; }
+
+    # Every verb of the script-hold class refuses widening CLI 102 unattended through the full wrapper.
+    for verb in rebuild rb edit link patch uninstall audit; do
+      : > "${LOG_FILE}"
+      SAFE_INSTALL_TEST_SCRIPT="npm ${verb} --ignore-scripts=false kept" run_zsh
+      assert_status 102 "$FUNCNAME (lane=${mode}): ${verb} widening" || return
+      assert_err_contains_fragment "safe: BLOCKED npm ${verb} —" "$FUNCNAME (lane=${mode}): ${verb} refusal" || return
+      assert_log_not_contains_fragment $'REAL\tnpm\t'"${verb}" "$FUNCNAME (lane=${mode}): ${verb} must not run" || return
+    done
+
+    # Script-approval writing commands refuse 102 unattended; read-only ls passes.
+    for script in 'npm install-scripts approve kept' 'npm approve-scripts kept' 'npm deny-scripts kept'; do
+      : > "${LOG_FILE}"
+      SAFE_INSTALL_TEST_SCRIPT="${script}" run_zsh
+      assert_status 102 "$FUNCNAME (lane=${mode}): ${script}" || return
+      assert_log_not_contains_fragment $'REAL\tnpm\t' "$FUNCNAME (lane=${mode}): ${script} must not run" || return
+    done
+    : > "${LOG_FILE}"
+    SAFE_INSTALL_TEST_SCRIPT='npm install-scripts ls' run_zsh
+    assert_status 0 "$FUNCNAME (lane=${mode}): install-scripts ls" || return
+    assert_log_contains $'REAL\tnpm\tinstall-scripts\tls' "$FUNCNAME (lane=${mode}): install-scripts ls" || return
+  done
+
+  # Caller narrowing npm_config_ignore_scripts=true survives through SAFE_ENTRY=1 on gated install.
+  printf '{"install":{"project_lane":false}}\n' > "${HOME_DIR}/.config/safe/run/config.json"
+  : > "${LOG_FILE}"
+  SAFE_INSTALL_TEST_SCRIPT='npm_config_ignore_scripts=true npm install -g okpkg@1.0.0' run_zsh
+  assert_status 0 "$FUNCNAME: narrowing env on gated install" || return
+  grep -q '^npm_config_ignore_scripts=true$' "${LOG_FILE}.env.command" \
+    || { fail "$FUNCNAME: narrowing npm_config_ignore_scripts=true was dropped on gated install"; return; }
+
+  # mise exec -- npm rebuild: plain passes without audit, widening CLI refuses 102 unattended.
+  : > "${LOG_FILE}"
+  SAFE_INSTALL_TEST_SCRIPT='mise exec -- npm rebuild --ignore-scripts=false ./node_modules/kept' run_zsh
+  assert_status 102 "$FUNCNAME: mise exec rebuild widening" || return
+  assert_log_not_contains_fragment $'REAL\tmise' "$FUNCNAME: mise exec rebuild widening must not run" || return
+  : > "${LOG_FILE}"
+  SAFE_INSTALL_TEST_SCRIPT='mise exec -- npm rebuild ./node_modules/kept' run_zsh
+  assert_status 0 "$FUNCNAME: mise exec plain rebuild" || return
+  assert_log_not_contains_fragment 'AUDIT' "$FUNCNAME: mise exec plain rebuild" || return
+  assert_log_contains $'REAL\tmise\texec\t--\tnpm\trebuild\t./node_modules/kept' "$FUNCNAME: mise exec plain rebuild" || return
+  pass "$FUNCNAME"
+}
+
 main() {
   local case defined
   local -A registered=()
@@ -19101,7 +19170,8 @@ main() {
     case_uninstall_removes_only_runner_links_safe_made \
     case_uninstall_restores_mise_shims \
     case_uninstall_cleans_shell_and_legacy_binaries \
-    case_safe_run_gated_tool_delegation
+    case_safe_run_gated_tool_delegation \
+    case_npm_script_hold_and_approval_commands_with_lane_off_and_on
   do
     registered["$case"]=1
     "$case"

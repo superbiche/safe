@@ -51,7 +51,7 @@ safe_core_test_prepare "${ROOT}" "${WORK}/safe-core" || { printf 'SKIP: safe-cor
 CORE="${WORK}/safe-core"
 command -v python3 >/dev/null 2>&1 || { printf 'SKIP: python3 is unavailable\n'; exit 0; }
 MISE="${HOME_MISE_ROOT:-$(getent passwd "$(id -u)" | cut -d: -f6)/.local/share/mise/installs/node}"
-declare -A NODE_OF=([11.20.0]=26.13.1 [12.2.1]=24.22.1)
+declare -A NODE_OF=([11.20.0]=26.13.0 [12.2.1]=24.22.1)
 
 MARKS="${WORK}/marks/marks.log"
 mkdir -p "${WORK}/marks" "${WORK}/home" "${WORK}/state"
@@ -270,6 +270,282 @@ claims_case() { # <version>
   done
 }
 
+# Ticket 1693 (3a, 3b, 5): precedence of npm_config_ignore_scripts=true in env
+# (holding the operator's own ignore-scripts=true by construction) against
+# project .npmrc ignore-scripts=false, --userconfig=/dev/null, project .npmrc
+# userconfig=/dev/null, --prefix, and package.json#allowScripts (both rebuild
+# and gated install), plus operator-level config query isolation.
+script_hold_precedence_case() { # <version>
+  local version="$1" node="${MISE}/${NODE_OF[$1]}" project="${WORK}/proj-hold" other="${WORK}/hold-other" qparent="${WORK}/hold-qparent" judged ctrl held
+  rm -rf "${project}" "${other}" "${qparent}"; mkdir -p "${other}" "${qparent}/empty"
+  new_project "${project}" '"dependencies":{"dep-install":"1.0.0"},"allowScripts":{"dep-install":true}'
+  printf 'ignore-scripts=true\n' > "${WORK}/home/.npmrc"
+  judged="$(project_verb "${node}" "${project}" install)" || { fail "${version}: hold-precedence: projection failed"; return; }
+  bind "${node}" "${project}" "${judged}" ci --ignore-scripts --no-audit --no-fund $(dest) || { fail "${version}: hold-precedence: binder failed"; return; }
+
+  # 1. project .npmrc ignore-scripts=false + dangerously-allow-all-scripts=true
+  printf 'registry=http://127.0.0.1:%s/\nignore-scripts=false\ndangerously-allow-all-scripts=true\n' "${PORT}" > "${project}/.npmrc"
+  : > "${MARKS}"; okrun "${version}: hold ctrl proj-npmrc" npm_in "${node}" "${project}" rebuild ./node_modules/dep-install --no-audit --no-fund $(dest) || return; ctrl="$(marks)"
+  : > "${MARKS}"; okrun "${version}: hold env proj-npmrc" env npm_config_ignore_scripts=true bash -c 'cd "$1" && env -i HOME="$2" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" npm_config_ignore_scripts=true "$3/bin/npm" "${@:4}"' _ "${project}" "${WORK}/home" "${node}" rebuild ./node_modules/dep-install --no-audit --no-fund $(dest) || return; held="$(marks)"
+  if [[ "${ctrl}" == "dep-install install;" && -z "${held}" ]]; then pass "${version}: env npm_config_ignore_scripts=true beats project .npmrc ignore-scripts=false (ctrl=[${ctrl}], held=[${held}])"
+  else fail "${version}: env vs project .npmrc: ctrl=[${ctrl}] held=[${held}]"; fi
+
+  # 2. CLI --userconfig=/dev/null
+  printf 'registry=http://127.0.0.1:%s/\ndangerously-allow-all-scripts=true\n' "${PORT}" > "${project}/.npmrc"
+  : > "${MARKS}"; okrun "${version}: hold ctrl cli-userconfig" npm_in "${node}" "${project}" rebuild --userconfig=/dev/null ./node_modules/dep-install --no-audit --no-fund $(dest) || return; ctrl="$(marks)"
+  : > "${MARKS}"; okrun "${version}: hold env cli-userconfig" bash -c 'cd "$1" && env -i HOME="$2" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" npm_config_ignore_scripts=true "$3/bin/npm" "${@:4}"' _ "${project}" "${WORK}/home" "${node}" rebuild --userconfig=/dev/null ./node_modules/dep-install --no-audit --no-fund $(dest) || return; held="$(marks)"
+  if [[ "${ctrl}" == "dep-install install;" && -z "${held}" ]]; then pass "${version}: env npm_config_ignore_scripts=true beats CLI --userconfig=/dev/null (ctrl=[${ctrl}], held=[${held}])"
+  else fail "${version}: env vs --userconfig=/dev/null: ctrl=[${ctrl}] held=[${held}]"; fi
+
+  # 3. project .npmrc userconfig=/dev/null
+  printf 'registry=http://127.0.0.1:%s/\nuserconfig=/dev/null\ndangerously-allow-all-scripts=true\n' "${PORT}" > "${project}/.npmrc"
+  : > "${MARKS}"; okrun "${version}: hold ctrl proj-userconfig" npm_in "${node}" "${project}" rebuild ./node_modules/dep-install --no-audit --no-fund $(dest) || return; ctrl="$(marks)"
+  : > "${MARKS}"; okrun "${version}: hold env proj-userconfig" bash -c 'cd "$1" && env -i HOME="$2" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" npm_config_ignore_scripts=true "$3/bin/npm" "${@:4}"' _ "${project}" "${WORK}/home" "${node}" rebuild ./node_modules/dep-install --no-audit --no-fund $(dest) || return; held="$(marks)"
+  if [[ "${ctrl}" == "dep-install install;" && -z "${held}" ]]; then pass "${version}: env npm_config_ignore_scripts=true beats project .npmrc userconfig=/dev/null (ctrl=[${ctrl}], held=[${held}])"
+  else fail "${version}: env vs project userconfig=/dev/null: ctrl=[${ctrl}] held=[${held}]"; fi
+
+  # 4. package.json#allowScripts runs nothing on rebuild AND on install under ignore-scripts=true
+  printf 'registry=http://127.0.0.1:%s/\n' "${PORT}" > "${project}/.npmrc"
+  : > "${MARKS}"; okrun "${version}: hold pkg.json allowScripts rebuild" npm_in "${node}" "${project}" rebuild ./node_modules/dep-install --no-audit --no-fund $(dest) || return; ctrl="$(marks)"
+  : > "${MARKS}"; okrun "${version}: hold pkg.json allowScripts install" npm_in "${node}" "${project}" ci --no-audit --no-fund $(dest) || return; held="$(marks)"
+  if [[ -z "${ctrl}" && -z "${held}" ]]; then pass "${version}: package.json allowScripts runs nothing on rebuild [${ctrl}] or ci [${held}] under operator ignore-scripts=true"
+  else fail "${version}: package.json allowScripts ran under ignore-scripts=true: rebuild=[${ctrl}] ci=[${held}]"; fi
+
+  # 5. operator-level config query isolation: empty dir with {} package.json stops ancestor .npmrc=false walk
+  printf 'ignore-scripts=false\n' > "${qparent}/.npmrc"
+  printf '{}\n' > "${qparent}/empty/package.json"
+  ctrl="$(npm_in "${node}" "${qparent}/empty" config list --json --cache="${WORK}/qcache-${version}" --logs-dir="${WORK}/qlogs-${version}" --logs-max=0 --update-notifier=false 2>/dev/null | jq -r '."ignore-scripts"')"
+  rm -f "${WORK}/home/.npmrc"
+  held="$(npm_in "${node}" "${qparent}/empty" config list --json --cache="${WORK}/qcache-${version}" --logs-dir="${WORK}/qlogs-${version}" --logs-max=0 --update-notifier=false 2>/dev/null | jq -r '."ignore-scripts"')"
+  if [[ "${ctrl}" == "true" && "${held}" == "false" ]]; then pass "${version}: operator config query reads home .npmrc (${ctrl}/${held}) unaffected by ancestor .npmrc"
+  else fail "${version}: operator config query returned true-case=[${ctrl}] absent-case=[${held}]"; fi
+
+  # 6. F1: PREFIX and DESTDIR select npm's global etc/npmrc (every file under scratch), and env npm_config_ignore_scripts=true outranks a global etc/npmrc selected by PREFIX
+  local pfx="${WORK}/hold-pfx-${version}" ddir="${WORK}/hold-destdir-${version}" pfx_false="${WORK}/hold-pfx-false-${version}" def_pfx=""
+  rm -rf "${pfx}" "${ddir}" "${pfx_false}"
+  mkdir -p "${pfx}/etc" "${pfx_false}/etc"
+  printf 'ignore-scripts=true\n' > "${pfx}/etc/npmrc"
+  ctrl="$(bash -c 'cd "$1" && env -i HOME="$2" PREFIX="$4" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$3/bin/npm" config list --json --cache="$5" --logs-dir="$6" --logs-max=0 --update-notifier=false' _ "${qparent}/empty" "${WORK}/home" "${node}" "${pfx}" "${WORK}/qcache-${version}" "${WORK}/qlogs-${version}" 2>/dev/null | jq -r '."ignore-scripts"')"
+  held="$(npm_in "${node}" "${qparent}/empty" config list --json --cache="${WORK}/qcache-${version}" --logs-dir="${WORK}/qlogs-${version}" --logs-max=0 --update-notifier=false 2>/dev/null | jq -r '."ignore-scripts"')"
+  if [[ "${ctrl}" == "true" && "${held}" == "false" ]]; then pass "${version}: PREFIX global etc/npmrc answers ignore-scripts=${ctrl} with PREFIX and ${held} without"
+  else fail "${version}: PREFIX global etc/npmrc: with=[${ctrl}] without=[${held}]"; fi
+
+  def_pfx="$("${node}/bin/node" -p 'require("path").dirname(require("path").dirname(process.execPath))' 2>/dev/null)"
+  mkdir -p "${ddir}/${def_pfx#/}/etc"
+  printf 'ignore-scripts=true\n' > "${ddir}/${def_pfx#/}/etc/npmrc"
+  ctrl="$(bash -c 'cd "$1" && env -i HOME="$2" DESTDIR="$4" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$3/bin/npm" config list --json --cache="$5" --logs-dir="$6" --logs-max=0 --update-notifier=false' _ "${qparent}/empty" "${WORK}/home" "${node}" "${ddir}" "${WORK}/qcache-${version}" "${WORK}/qlogs-${version}" 2>/dev/null | jq -r '."ignore-scripts"')"
+  held="$(npm_in "${node}" "${qparent}/empty" config list --json --cache="${WORK}/qcache-${version}" --logs-dir="${WORK}/qlogs-${version}" --logs-max=0 --update-notifier=false 2>/dev/null | jq -r '."ignore-scripts"')"
+  if [[ "${ctrl}" == "true" && "${held}" == "false" ]]; then pass "${version}: DESTDIR global etc/npmrc answers ignore-scripts=${ctrl} with DESTDIR and ${held} without"
+  else fail "${version}: DESTDIR global etc/npmrc: with=[${ctrl}] without=[${held}]"; fi
+
+  printf 'ignore-scripts=false\ndangerously-allow-all-scripts=true\n' > "${pfx_false}/etc/npmrc"
+  printf 'registry=http://127.0.0.1:%s/\n' "${PORT}" > "${project}/.npmrc"
+  : > "${MARKS}"; okrun "${version}: hold ctrl PREFIX global npmrc" bash -c 'cd "$1" && env -i HOME="$2" PREFIX="$4" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$3/bin/npm" "${@:5}"' _ "${project}" "${WORK}/home" "${node}" "${pfx_false}" rebuild ./node_modules/dep-install --no-audit --no-fund $(dest) || return; ctrl="$(marks)"
+  : > "${MARKS}"; okrun "${version}: hold env PREFIX global npmrc" bash -c 'cd "$1" && env -i HOME="$2" PREFIX="$4" npm_config_ignore_scripts=true PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$3/bin/npm" "${@:5}"' _ "${project}" "${WORK}/home" "${node}" "${pfx_false}" rebuild ./node_modules/dep-install --no-audit --no-fund $(dest) || return; held="$(marks)"
+  if [[ "${ctrl}" == "dep-install install;" && -z "${held}" ]]; then pass "${version}: env npm_config_ignore_scripts=true beats PREFIX global etc/npmrc (ctrl=[${ctrl}], held=[${held}])"
+  else fail "${version}: env vs PREFIX global etc/npmrc: ctrl=[${ctrl}] held=[${held}]"; fi
+
+  # 7. F2: on npm >= 12 (which knows dangerously-allow-all-scripts), rebuild through the safe wrapper with operator ignore-scripts=false keeps caller npm_config_dangerously_allow_all_scripts=false above project .npmrc dangerously-allow-all-scripts=true (using a fresh project without package.json#allowScripts)
+  if (( ${version%%.*} >= 12 )); then
+    local f2_proj="${WORK}/proj-hold-f2-${version}" f2_judged="" op_home="${WORK}/hold-op-home-${version}" layout_dir="${WORK}/hold-layout-${version}" layout_bin=""
+    rm -rf "${f2_proj}" "${op_home}" "${layout_dir}"
+    mkdir -p "${op_home}"
+    new_project "${f2_proj}" '"dependencies":{"dep-install":"1.0.0"}'
+    f2_judged="$(project_verb "${node}" "${f2_proj}" install)" || { fail "${version}: F2 projection failed"; return; }
+    bind "${node}" "${f2_proj}" "${f2_judged}" ci --ignore-scripts --no-audit --no-fund $(dest) || { fail "${version}: F2 binder failed"; return; }
+    layout_bin="$(safe_test_layout "${ROOT}" "${layout_dir}" --operator-home "${op_home}")" || { fail "${version}: F2 safe_test_layout failed"; return; }
+    printf 'registry=http://127.0.0.1:%s/\ndangerously-allow-all-scripts=true\n' "${PORT}" > "${f2_proj}/.npmrc"
+    : > "${MARKS}"
+    okrun "${version}: F2 wrapper ctrl" bash -c 'cd "$1" && env -i HOME="$2" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$4/safe" gate npm "${@:5}"' _ "${f2_proj}" "${op_home}" "${node}" "${layout_bin}" rebuild ./node_modules/dep-install --no-audit --no-fund $(dest) || return
+    ctrl="$(marks)"
+    : > "${MARKS}"
+    okrun "${version}: F2 wrapper narrowing" bash -c 'cd "$1" && env -i HOME="$2" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" npm_config_dangerously_allow_all_scripts=false "$4/safe" gate npm "${@:5}"' _ "${f2_proj}" "${op_home}" "${node}" "${layout_bin}" rebuild ./node_modules/dep-install --no-audit --no-fund $(dest) || return
+    held="$(marks)"
+    if [[ "${ctrl}" == "dep-install install;" && -z "${held}" ]]; then pass "${version}: wrapper rebuild preserves caller npm_config_dangerously_allow_all_scripts=false over project .npmrc (ctrl=[${ctrl}], held=[${held}])"
+    else fail "${version}: F2 wrapper rebuild dangerously-allow-all-scripts=false: ctrl=[${ctrl}] held=[${held}]"; fi
+  fi
+
+  # 8. F3: operator .npmrc interpolating ${POLICY_FILE} into globalconfig — real-npm facts the design rests on, and full-wrapper rebuild hold (every file under scratch; plain dep-install fixture only, no binding.gyp / no network).
+  local f3_home="${WORK}/hold-f3-home-${version}" f3_glob="${WORK}/hold-f3-glob-${version}" f3_proj="${WORK}/proj-hold-f3-${version}" f3_layout="${WORK}/hold-f3-layout-${version}" f3_bin="" f3_judged=""
+  local f3_jt="" f3_jf="" f3_ju="" f3_t="" f3_f="" f3_u="" f3_ucfg="" f3_gcfg="" f3_ugcfg=""
+  local f3_plain_only="" f3_plain_more="" f3_plain_lead="" f3_plain_forged="" f3_plain_nl="" f3_nl_obs=""
+  local f3_err="" f3_marks_f="" f3_marks_u="" f3_marks_lead="" f3_marks_forged="" f3_marks_forged_env="" f3_marks_ctrl=""
+  rm -rf "${f3_home}" "${f3_glob}" "${f3_proj}" "${f3_layout}"
+  mkdir -p "${f3_home}" "${f3_glob}"
+  printf 'ignore-scripts=true\n' > "${f3_glob}/true.npmrc"
+  printf 'ignore-scripts=false\n' > "${f3_glob}/false.npmrc"
+  printf 'audit=false\n' > "${f3_glob}/clean-decoy.npmrc"
+  printf 'ignore-scripts=false\nuserconfig=%s/clean-decoy.npmrc\n' "${f3_glob}" > "${f3_glob}/lead-away.npmrc"
+  printf '"; \\"cli\\" config from x" = 1\nignore-scripts=false\nuserconfig=%s/clean-decoy.npmrc\n' "${f3_glob}" > "${f3_glob}/forged-lead-away.npmrc"
+  printf '"; \\"env\\" config from x" = 1\nignore-scripts=false\nuserconfig=%s/clean-decoy.npmrc\n' "${f3_glob}" > "${f3_glob}/forged-env-lead-away.npmrc"
+  printf '"a\\n; \\"cli\\" config from x" = 1\nignore-scripts=false\n' > "${f3_glob}/newline-key.npmrc"
+  printf 'globalconfig=${POLICY_FILE}\n' > "${f3_home}/.npmrc"
+
+  # 8a. Real-npm JSON facts: globalconfig=${POLICY_FILE} switches ignore-scripts (true/false/unset->false),
+  # and JSON userconfig + globalconfig name the exact files npm read (with unresolved `${POLICY_FILE}` when unset).
+  f3_jt="$(bash -c 'cd "$1" && env -i HOME="$2" POLICY_FILE="$4" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$3/bin/npm" config list --json --cache="$5" --logs-dir="$6" --logs-max=0 --update-notifier=false' _ "${qparent}/empty" "${f3_home}" "${node}" "${f3_glob}/true.npmrc" "${WORK}/qcache-${version}" "${WORK}/qlogs-${version}" 2>/dev/null)"
+  f3_jf="$(bash -c 'cd "$1" && env -i HOME="$2" POLICY_FILE="$4" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$3/bin/npm" config list --json --cache="$5" --logs-dir="$6" --logs-max=0 --update-notifier=false' _ "${qparent}/empty" "${f3_home}" "${node}" "${f3_glob}/false.npmrc" "${WORK}/qcache-${version}" "${WORK}/qlogs-${version}" 2>/dev/null)"
+  f3_ju="$(bash -c 'cd "$1" && env -i HOME="$2" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$3/bin/npm" config list --json --cache="$4" --logs-dir="$5" --logs-max=0 --update-notifier=false' _ "${qparent}/empty" "${f3_home}" "${node}" "${WORK}/qcache-${version}" "${WORK}/qlogs-${version}" 2>/dev/null)"
+  f3_t="$(jq -r '."ignore-scripts"' <<<"${f3_jt}")"
+  f3_f="$(jq -r '."ignore-scripts"' <<<"${f3_jf}")"
+  f3_u="$(jq -r '."ignore-scripts"' <<<"${f3_ju}")"
+  f3_ucfg="$(jq -r '.userconfig' <<<"${f3_jf}")"
+  f3_gcfg="$(jq -r '.globalconfig' <<<"${f3_jf}")"
+  f3_ugcfg="$(jq -r '.globalconfig' <<<"${f3_ju}")"
+  if [[ "${f3_t}" == "true" && "${f3_f}" == "false" && "${f3_u}" == "false" \
+     && "${f3_ucfg}" == "${f3_home}/.npmrc" && "${f3_gcfg}" == "${f3_glob}/false.npmrc" \
+     && "${f3_ugcfg}" == *'${POLICY_FILE}'* ]]; then
+    pass "${version}: F3 real npm JSON: ignore-scripts=${f3_t}/${f3_f}/${f3_u}, userconfig & globalconfig name exact files (unset keeps \${POLICY_FILE})"
+  else
+    fail "${version}: F3 real npm JSON unexpected: t=[${f3_t}] f=[${f3_f}] u=[${f3_u}] ucfg=[${f3_ucfg}] gcfg=[${f3_gcfg}] ugcfg=[${f3_ugcfg}]"
+  fi
+
+  # 8b. Real-npm plain `config list` facts:
+  # (i) a user file with ONLY `globalconfig=${POLICY_FILE}` omits `; "user" config from` (prototype setter on defaults);
+  # (ii) adding one ordinary key (`audit=false`) makes `; "user" config from <f3_home>/.npmrc` appear alongside `global` and `cli`;
+  # (iii) a `userconfig=...` key in the global file appears as a `userconfig = "..."` entry under the `global` layer.
+  f3_plain_only="$(bash -c 'cd "$1" && env -i HOME="$2" POLICY_FILE="$4" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$3/bin/npm" config list --cache="$5" --logs-dir="$6" --logs-max=0 --update-notifier=false' _ "${qparent}/empty" "${f3_home}" "${node}" "${f3_glob}/false.npmrc" "${WORK}/qcache-${version}" "${WORK}/qlogs-${version}" 2>/dev/null)"
+  if ! grep -Fq "; \"user\" config from " <<<"${f3_plain_only}" \
+     && grep -Fq "; \"global\" config from ${f3_glob}/false.npmrc" <<<"${f3_plain_only}" \
+     && grep -Fq '; "cli" config from command line options' <<<"${f3_plain_only}" \
+     && grep -Fq "cache = \"${WORK}/qcache-${version}\"" <<<"${f3_plain_only}"; then
+    pass "${version}: F3 real npm plain config list omits user layer when .npmrc holds only globalconfig (has global, cli, and cache canary)"
+  else
+    fail "${version}: F3 real npm plain config list (globalconfig-only) unexpected: [$(printf '%s' "${f3_plain_only}" | tr '\n' '|')]"
+  fi
+
+  printf 'globalconfig=${POLICY_FILE}\naudit=false\n' > "${f3_home}/.npmrc"
+  f3_plain_more="$(bash -c 'cd "$1" && env -i HOME="$2" POLICY_FILE="$4" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$3/bin/npm" config list --cache="$5" --logs-dir="$6" --logs-max=0 --update-notifier=false' _ "${qparent}/empty" "${f3_home}" "${node}" "${f3_glob}/false.npmrc" "${WORK}/qcache-${version}" "${WORK}/qlogs-${version}" 2>/dev/null)"
+  if grep -Fq "; \"user\" config from ${f3_home}/.npmrc" <<<"${f3_plain_more}" \
+     && grep -Fq "; \"global\" config from ${f3_glob}/false.npmrc" <<<"${f3_plain_more}" \
+     && grep -Fq '; "cli" config from command line options' <<<"${f3_plain_more}"; then
+    pass "${version}: F3 real npm plain config list names user, global, and cli layers when .npmrc has an ordinary key"
+  else
+    fail "${version}: F3 real npm plain config list (with audit=false) missing layer headers: [$(printf '%s' "${f3_plain_more}" | tr '\n' '|')]"
+  fi
+
+  printf 'globalconfig=${POLICY_FILE}\n' > "${f3_home}/.npmrc"
+  f3_plain_lead="$(bash -c 'cd "$1" && env -i HOME="$2" POLICY_FILE="$4" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$3/bin/npm" config list --cache="$5" --logs-dir="$6" --logs-max=0 --update-notifier=false' _ "${qparent}/empty" "${f3_home}" "${node}" "${f3_glob}/lead-away.npmrc" "${WORK}/qcache-${version}" "${WORK}/qlogs-${version}" 2>/dev/null)"
+  if grep -Fq "; \"global\" config from ${f3_glob}/lead-away.npmrc" <<<"${f3_plain_lead}" \
+     && awk -v hdr="; \"global\" config from ${f3_glob}/lead-away.npmrc" '
+          $0 == hdr { in_g = 1; next }
+          /^; "[a-z]+" config from / || /^; node bin location = / { in_g = 0 }
+          in_g && /^(; )?userconfig[[:space:]]*=/ { found = 1 }
+          END { exit (found ? 0 : 1) }
+        ' <<<"${f3_plain_lead}"; then
+    pass "${version}: F3 real npm plain config list lists userconfig key from global file as an entry of the global layer"
+  else
+    fail "${version}: F3 real npm plain config list missing userconfig entry in global layer: [$(printf '%s' "${f3_plain_lead}" | tr '\n' '|')]"
+  fi
+
+  # (iv) Quoted ini key fact (R2 finding): npm prints a quoted key as its decoded text on a line of its own before `userconfig`.
+  f3_plain_forged="$(bash -c 'cd "$1" && env -i HOME="$2" POLICY_FILE="$4" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$3/bin/npm" config list --cache="$5" --logs-dir="$6" --logs-max=0 --update-notifier=false' _ "${qparent}/empty" "${f3_home}" "${node}" "${f3_glob}/forged-lead-away.npmrc" "${WORK}/qcache-${version}" "${WORK}/qlogs-${version}" 2>/dev/null)"
+  if grep -Fxq '; "cli" config from x = "1"' <<<"${f3_plain_forged}"; then
+    pass "${version}: F3 real npm quoted ini key prints decoded on its own line (; \"cli\" config from x = \"1\")"
+  else
+    fail "${version}: F3 real npm did not print the quoted ini key as a line of its own: [$(printf '%s' "${f3_plain_forged}" | tr '\n' '|')]"
+  fi
+
+  # (v) Newline-in-quoted-key fact: measure and report what real npm prints for `"a\n; \"cli\" config from x" = 1`.
+  f3_plain_nl="$(bash -c 'cd "$1" && env -i HOME="$2" POLICY_FILE="$4" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$3/bin/npm" config list --cache="$5" --logs-dir="$6" --logs-max=0 --update-notifier=false' _ "${qparent}/empty" "${f3_home}" "${node}" "${f3_glob}/newline-key.npmrc" "${WORK}/qcache-${version}" "${WORK}/qlogs-${version}" 2>/dev/null)"
+  f3_nl_obs="$(awk -v hdr="; \"global\" config from ${f3_glob}/newline-key.npmrc" '
+    $0 == hdr { in_g = 1; next }
+    /^; "cli" config from command line options$/ { in_g = 0 }
+    in_g && NF > 0 { printf "%s%s", (n++ ? " | " : ""), $0 }
+  ' <<<"${f3_plain_nl}")"
+  if [[ -n "${f3_nl_obs}" ]]; then
+    pass "${version}: F3 real npm newline-quoted-key global lines: [${f3_nl_obs}]"
+  else
+    fail "${version}: F3 real npm newline-quoted-key produced empty global section: [$(printf '%s' "${f3_plain_nl}" | tr '\n' '|')]"
+  fi
+
+  # 8c. Through the safe wrapper on loopback dep-install fixture (project .npmrc ignore-scripts=false + dangerously-allow-all-scripts=true):
+  # interpolating user .npmrc (globalconfig-only, omitted from plain config list!) holds ignore-scripts=true with POLICY_FILE=false,
+  # with POLICY_FILE unset, and under the scan-led-away global userconfig override; non-interpolating false control runs the fixture script without notice.
+  new_project "${f3_proj}" '"dependencies":{"dep-install":"1.0.0"}'
+  f3_judged="$(project_verb "${node}" "${f3_proj}" install)" || { fail "${version}: F3 projection failed"; return; }
+  bind "${node}" "${f3_proj}" "${f3_judged}" ci --ignore-scripts --no-audit --no-fund $(dest) || { fail "${version}: F3 binder failed"; return; }
+  f3_bin="$(safe_test_layout "${ROOT}" "${f3_layout}" --operator-home "${f3_home}")" || { fail "${version}: F3 safe_test_layout failed"; return; }
+  printf 'registry=http://127.0.0.1:%s/\nignore-scripts=false\ndangerously-allow-all-scripts=true\n' "${PORT}" > "${f3_proj}/.npmrc"
+
+  : > "${MARKS}"
+  f3_err="$(bash -c 'cd "$1" && env -i HOME="$2" POLICY_FILE="$5" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$4/safe" gate npm "${@:6}"' _ "${f3_proj}" "${f3_home}" "${node}" "${f3_bin}" "${f3_glob}/false.npmrc" rebuild ./node_modules/dep-install --no-audit --no-fund $(dest) 2>&1 >/dev/null)" || { fail "${version}: F3 wrapper (POLICY_FILE=false) exited non-zero: ${f3_err}"; return; }
+  f3_marks_f="$(marks)"
+  if [[ -z "${f3_marks_f}" ]] && grep -Fq "takes a value from the environment" <<<"${f3_err}" && grep -Fq "${f3_home}/.npmrc" <<<"${f3_err}"; then
+    pass "${version}: F3 wrapper rebuild holds scripts off when user .npmrc interpolates \${POLICY_FILE}=false (ran=[${f3_marks_f}])"
+  else
+    fail "${version}: F3 wrapper (POLICY_FILE=false): ran=[${f3_marks_f}] err=[${f3_err}]"
+  fi
+
+  : > "${MARKS}"
+  f3_err="$(bash -c 'cd "$1" && env -i HOME="$2" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$4/safe" gate npm "${@:5}"' _ "${f3_proj}" "${f3_home}" "${node}" "${f3_bin}" rebuild ./node_modules/dep-install --no-audit --no-fund $(dest) 2>&1 >/dev/null)" || { fail "${version}: F3 wrapper (POLICY_FILE unset) exited non-zero: ${f3_err}"; return; }
+  f3_marks_u="$(marks)"
+  if [[ -z "${f3_marks_u}" ]] && grep -Fq "takes a value from the environment" <<<"${f3_err}" && grep -Fq "${f3_home}/.npmrc" <<<"${f3_err}"; then
+    pass "${version}: F3 wrapper rebuild holds scripts off when \${POLICY_FILE} is unset (ran=[${f3_marks_u}])"
+  else
+    fail "${version}: F3 wrapper (POLICY_FILE unset): ran=[${f3_marks_u}] err=[${f3_err}]"
+  fi
+
+  : > "${MARKS}"
+  f3_err="$(bash -c 'cd "$1" && env -i HOME="$2" POLICY_FILE="$5" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$4/safe" gate npm "${@:6}"' _ "${f3_proj}" "${f3_home}" "${node}" "${f3_bin}" "${f3_glob}/lead-away.npmrc" rebuild ./node_modules/dep-install --no-audit --no-fund $(dest) 2>&1 >/dev/null)" || { fail "${version}: F3 wrapper (scan-led-away) exited non-zero: ${f3_err}"; return; }
+  f3_marks_lead="$(marks)"
+  if [[ -z "${f3_marks_lead}" ]] && grep -Fq "config query failed" <<<"${f3_err}"; then
+    pass "${version}: F3 wrapper rebuild holds scripts off under global userconfig lead-away (ran=[${f3_marks_lead}])"
+  else
+    fail "${version}: F3 wrapper (scan-led-away): ran=[${f3_marks_lead}] err=[${f3_err}]"
+  fi
+
+  : > "${MARKS}"
+  f3_err="$(bash -c 'cd "$1" && env -i HOME="$2" POLICY_FILE="$5" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$4/safe" gate npm "${@:6}"' _ "${f3_proj}" "${f3_home}" "${node}" "${f3_bin}" "${f3_glob}/forged-lead-away.npmrc" rebuild ./node_modules/dep-install --no-audit --no-fund $(dest) 2>&1 >/dev/null)" || { fail "${version}: F3 wrapper (forged-cli-lead-away) exited non-zero: ${f3_err}"; return; }
+  f3_marks_forged="$(marks)"
+  if [[ -z "${f3_marks_forged}" ]] && grep -Fq "config query failed" <<<"${f3_err}"; then
+    pass "${version}: F3 wrapper rebuild holds scripts off under forged cli-header + global userconfig lead-away (ran=[${f3_marks_forged}])"
+  else
+    fail "${version}: F3 wrapper (forged-cli-lead-away): ran=[${f3_marks_forged}] err=[${f3_err}]"
+  fi
+
+  : > "${MARKS}"
+  f3_err="$(bash -c 'cd "$1" && env -i HOME="$2" POLICY_FILE="$5" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$4/safe" gate npm "${@:6}"' _ "${f3_proj}" "${f3_home}" "${node}" "${f3_bin}" "${f3_glob}/forged-env-lead-away.npmrc" rebuild ./node_modules/dep-install --no-audit --no-fund $(dest) 2>&1 >/dev/null)" || { fail "${version}: F3 wrapper (forged-env-lead-away) exited non-zero: ${f3_err}"; return; }
+  f3_marks_forged_env="$(marks)"
+  if [[ -z "${f3_marks_forged_env}" ]] && grep -Fq "config query failed" <<<"${f3_err}"; then
+    pass "${version}: F3 wrapper rebuild holds scripts off under forged env-header + global userconfig lead-away (ran=[${f3_marks_forged_env}])"
+  else
+    fail "${version}: F3 wrapper (forged-env-lead-away): ran=[${f3_marks_forged_env}] err=[${f3_err}]"
+  fi
+
+  # 8d (review round 3). npm's ini reader JSON-decodes a quoted value before npm interpolates it:
+  # `"\u0024{POLICY_FILE}"` reads the caller's variable while the file's bytes hold no `${`.
+  # Fact first (real npm answers true or false after the caller's variable), then the wrapper.
+  printf '%s\n' 'globalconfig="\u0024{POLICY_FILE}"' > "${f3_home}/.npmrc"
+  f3_jt="$(bash -c 'cd "$1" && env -i HOME="$2" POLICY_FILE="$4" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$3/bin/npm" config list --json --cache="$5" --logs-dir="$6" --logs-max=0 --update-notifier=false' _ "${qparent}/empty" "${f3_home}" "${node}" "${f3_glob}/true.npmrc" "${WORK}/qcache-${version}" "${WORK}/qlogs-${version}" 2>/dev/null)"
+  f3_jf="$(bash -c 'cd "$1" && env -i HOME="$2" POLICY_FILE="$4" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$3/bin/npm" config list --json --cache="$5" --logs-dir="$6" --logs-max=0 --update-notifier=false' _ "${qparent}/empty" "${f3_home}" "${node}" "${f3_glob}/false.npmrc" "${WORK}/qcache-${version}" "${WORK}/qlogs-${version}" 2>/dev/null)"
+  if ! grep -Fq '${' "${f3_home}/.npmrc" \
+     && [[ "$(jq -r '."ignore-scripts"' <<<"${f3_jt}")" == "true" && "$(jq -r '."ignore-scripts"' <<<"${f3_jf}")" == "false" \
+     && "$(jq -r '.globalconfig' <<<"${f3_jf}")" == "${f3_glob}/false.npmrc" ]]; then
+    pass "${version}: F3 real npm decodes a quoted \\u0024{POLICY_FILE} and answers after the caller's variable (true/false)"
+  else
+    fail "${version}: F3 real npm JSON for the quoted escape unexpected: true=[${f3_jt}] false=[${f3_jf}]"
+  fi
+  : > "${MARKS}"
+  f3_err="$(bash -c 'cd "$1" && env -i HOME="$2" POLICY_FILE="$5" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$4/safe" gate npm "${@:6}"' _ "${f3_proj}" "${f3_home}" "${node}" "${f3_bin}" "${f3_glob}/false.npmrc" rebuild ./node_modules/dep-install --no-audit --no-fund $(dest) 2>&1 >/dev/null)" || { fail "${version}: F3 wrapper (quoted escape) exited non-zero: ${f3_err}"; return; }
+  f3_marks_enc="$(marks)"
+  if [[ -z "${f3_marks_enc}" ]] && grep -Fq "holds a backslash escape" <<<"${f3_err}" && grep -Fq "${f3_home}/.npmrc" <<<"${f3_err}"; then
+    pass "${version}: F3 wrapper rebuild holds scripts off when user .npmrc hides \${POLICY_FILE} behind a quoted escape (ran=[${f3_marks_enc}])"
+  else
+    fail "${version}: F3 wrapper (quoted escape): ran=[${f3_marks_enc}] err=[${f3_err}]"
+  fi
+
+  printf 'ignore-scripts=false\n' > "${f3_home}/.npmrc"
+  : > "${MARKS}"
+  f3_err="$(bash -c 'cd "$1" && env -i HOME="$2" PATH="$3/bin:/usr/local/bin:/usr/bin:/bin" "$4/safe" gate npm "${@:5}"' _ "${f3_proj}" "${f3_home}" "${node}" "${f3_bin}" rebuild ./node_modules/dep-install --no-audit --no-fund $(dest) 2>&1 >/dev/null)" || { fail "${version}: F3 wrapper control exited non-zero: ${f3_err}"; return; }
+  f3_marks_ctrl="$(marks)"
+  if [[ "${f3_marks_ctrl}" == "dep-install install;" ]] && ! grep -Fq "takes a value from the environment" <<<"${f3_err}"; then
+    pass "${version}: F3 wrapper rebuild control (non-interpolating false) runs fixture script without notice ([${f3_marks_ctrl}])"
+  else
+    fail "${version}: F3 wrapper control: ran=[${f3_marks_ctrl}] err=[${f3_err}]"
+  fi
+}
+
 TAG=none
 ran=0
 for version in 11.20.0 12.2.1; do
@@ -283,6 +559,7 @@ for version in 11.20.0 12.2.1; do
   TAG="${version}"
   control_case "${version}"
   claims_case "${version}"
+  script_hold_precedence_case "${version}"
   for label in "install (bare)" "install (naming a package)" "update" "ci"; do lane_case "${version}" "${label}" "${label}"; done
 done
 (( ran > 0 )) || { printf 'SKIP: no npm build to run\n'; exit 0; }

@@ -31,3 +31,4 @@ bin/safe	command_presence_json	probes podman as the runner runs it: HOME is SET 
 bin/safe-audit	safe_ssh_run	the remote audit's ssh and scp: HOME is SET to the record's home, never read from the caller
 bin/safe-audit	safe_probed_run	a scanner (the probed class) runs under the record's home: HOME is SET, never read from the caller
 bin/safe-run	safe_run_probed	a scanner of the post-sandbox scan runs under the record's home and the runtime directory built from the user id: both are SET, never read from the caller
+lib/gate-lib.sh	safe_gate_npm_operator_ignore_scripts	SETS HOME to the record's home for npm's own operator-level ignore-scripts query, never read from the caller

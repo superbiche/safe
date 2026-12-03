@@ -293,7 +293,14 @@ pass and warnings under `environment.release_follow`.
   npm decides what it runs, its own script policy applies, and it can skip a script that a lockfile entry does not declare. That last
   clause is the one measure every party made (npm 11.20.0 and 12.2.1, on the tree the lane publishes: `npm ci` and `npm rebuild <path>`
   with scripts on run nothing for a package whose only install-time script is a script that its lockfile entry does not declare); the
-  live suite holds it. **The project's own scripts**, for a bare `install` and for `ci` and not for an install that names packages: one
+  live suite holds it. A script-policy option on `rebuild` is confirmed at the operator's terminal and refused
+  anywhere else; when an npm configuration file read for the operator's value interpolates an environment variable
+  other than `HOME` (`${HOME}` or `${HOME?}`, comments and escaped forms included), or holds a backslash escape
+  other than the ones that stand for one fixed character (npm decodes a quoted `\u0024{NAME}` into `${NAME}`), the
+  gate cannot establish the operator's value independently of the session and holds `ignore-scripts=true` with a
+  notice naming the file and the two ways out (a script-policy option on the command line at an operator terminal,
+  or a configuration file that does not interpolate and holds no such escape), while nothing is added when the
+  operator's value is `false` or absent and no file interpolates. **The project's own scripts**, for a bare `install` and for `ci` and not for an install that names packages: one
   `npm run <event> --ignore-scripts` per defined event in npm's order (measured on both versions, also with `ignore-scripts=true` in the
   user configuration: an explicitly named script runs whatever npm's script policy says, and its pre- and post- scripts do not run,
   which a plain `npm run <event>` would). **The project's own `binding.gyp`** is stated as a fact ("this project has a binding.gyp file,
