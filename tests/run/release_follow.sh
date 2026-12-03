@@ -50,7 +50,7 @@ git -C "$checkout" config commit.gpgSign false
 # Exercise one coherent tracked candidate, including uncommitted release
 # metadata. Overlaying only the CLI mixed its new version with HEAD's old
 # VERSION and made the pre-commit release gate fail before testing followers.
-git -C "$ROOT" diff --binary HEAD -- | git -C "$checkout" apply --allow-empty
+git -C "$ROOT" diff --binary HEAD -- | git -C "$checkout" apply --index --allow-empty
 git -C "$checkout" add -u
 if ! git -C "$checkout" diff --cached --quiet; then
   git -C "$checkout" commit --quiet -m 'fixture tracked working-tree candidate'
@@ -648,9 +648,17 @@ make_release_for_home() { # <fake passwd home>: a signed release whose installer
 }
 digest_tree() { ( cd "$1" && find . -type f -o -type l | LC_ALL=C sort | xargs -r -d '\n' sha256sum | sha256sum ); }
 old_updater_case() { # <pin> <equal|relocated>
-  local pin="$1" kind="$2" t="$tmp/old-$1-$2" H cfg data out rc=0 before after
+  local pin="$1" kind="$2" t="$tmp/old-$1-$2" H cfg data out rc=0 before after pin_version
   H="$t/home"; mkdir -p "$H" "$t/tree" "$t/tmp"
   git -C "$ROOT" archive "$pin" | tar -x -C "$t/tree"
+  # the old installation answers the version of ITS release: this tree's version moves at every release, a pin's never does (the first release after these cases were written failed here)
+  pin_version="$(tr -d '[:space:]' < "$t/tree/VERSION")"
+  [[ "$pin_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$pin: the pinned release carries no readable VERSION"
+  # the updater of the pin refuses unless the tag of ITS version names an ancestor of the candidate: the real repository has that tag, the fixture's ladder starts at this tree's version
+  if ! git -C "$checkout" rev-parse --verify --quiet "refs/tags/v$pin_version^{commit}" >/dev/null; then
+    git -c gpg.format=openpgp -c gpg.program=/usr/bin/gpg -C "$checkout" tag -s -u "$fingerprint" -m "$pin_version" "v$pin_version" "v$base_version^{commit}"
+    git -C "$checkout" push --quiet origin "refs/tags/v$pin_version"
+  fi
   cfg="$H/.config/safe"; data="$H/.local/share/safe"
   local -a reloc=()
   if [[ "$kind" == relocated ]]; then cfg="$t/reloc-config"; reloc=(SAFE_CONFIG_DIR="$cfg"); fi
@@ -661,7 +669,7 @@ old_updater_case() { # <pin> <equal|relocated>
   # the updater of those releases reads its signers from the CANONICAL run store, under the passwd home, whatever root the installation was relocated to
   mkdir -p "$H/.config/safe/run"; printf '{"follow":{"signers":["%s"]}}\n' "$fingerprint" > "$H/.config/safe/run/config.json"
   printf '{"packages":{"kept-pkg":{"version":"1.0.0","ecosystem":"npm","added":"2026-08-27"}}}\n' > "$cfg/run/host-allow.json"
-  [[ "$(env -i HOME="$H" PATH=/usr/bin:/bin "${reloc[@]}" "$H/.local/bin/safe" --version | sed -n '1s/^safe //p')" == "$base_version" ]] || fail "$pin: the old dispatcher is not at $base_version"
+  [[ "$(env -i HOME="$H" PATH=/usr/bin:/bin "${reloc[@]}" "$H/.local/bin/safe" --version | sed -n '1s/^safe //p')" == "$pin_version" ]] || fail "$pin: the old dispatcher is not at $pin_version"
   ln -sfn "$GNUPGHOME" "$H/.gnupg"
   make_release_for_home "$H"
   before="$(digest_tree "$H/.local/bin")$(sha256sum "$cfg/run/host-allow.json" "$cfg/run/config.json")"   # the old programs and its stores (the refusal itself is audited and logged: those are not what must stay)
@@ -689,7 +697,7 @@ zshrc=$H/.zshrc"
     after="$(digest_tree "$H/.local/bin")$(sha256sum "$cfg/run/host-allow.json" "$cfg/run/config.json")"
     [[ "$rc" != 0 ]] || fail "$pin: the old updater installed over a relocated root: it must be refused"
     grep -q "SAFE_CONFIG_DIR=$cfg is set and differs" "$t/follow.out" && grep -q -- '--config-dir' "$t/follow.out" || fail "$pin: the refusal does not name the variable, the values and the arguments: $(tail -n 5 "$t/follow.out")"
-    [[ "$(env -i HOME="$H" PATH=/usr/bin:/bin "${reloc[@]}" "$H/.local/bin/safe" --version | sed -n '1s/^safe //p')" == "$base_version" && ! -e "$H/.local/bin/safe-roots" ]] || fail "$pin: the refused installation changed the old one"
+    [[ "$(env -i HOME="$H" PATH=/usr/bin:/bin "${reloc[@]}" "$H/.local/bin/safe" --version | sed -n '1s/^safe //p')" == "$pin_version" && ! -e "$H/.local/bin/safe-roots" ]] || fail "$pin: the refused installation changed the old one"
     [[ "$before" == "$after" ]] || fail "$pin: the refused installation changed the old programs or stores"
     pass "$pin: the updater in the field is refused, with the way out on the line, when the roots it passes are not the defaults; nothing is changed"
   fi
