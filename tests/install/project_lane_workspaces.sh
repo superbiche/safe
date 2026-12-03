@@ -116,6 +116,11 @@ if [[ "${1:-}" == */lane-probe.cjs ]]; then
         /usr/bin/printf '{"members":"not-an-array"}'
         exit 0
       fi
+      if [[ -f "${STATE_DIR}/map-workspaces-by-name.json" ]]; then
+        pkg_name="$(/usr/bin/jq -r '.pkg.name // ""' <<<"${body}")"
+        /usr/bin/jq -c --arg n "${pkg_name}" '.[$n] // {"members":[]}' "${STATE_DIR}/map-workspaces-by-name.json"
+        exit 0
+      fi
       if [[ -f "${STATE_DIR}/map-workspaces.json" ]]; then
         /usr/bin/cat "${STATE_DIR}/map-workspaces.json"
         exit 0
@@ -139,12 +144,15 @@ if [[ "${1:-}" == */npm-cli.js ]]; then
   # Determine subcommand (first non-flag word, or config/ci/install)
   sub=""
   has_ws_flag=0
+  has_no_ws=0
   is_lock_only=0
   is_dry_run=0
   for a in "$@"; do
     case "${a}" in
-      -w|--workspace|--workspace=*|-ws|--ws|--workspaces|--workspaces=*|--no-workspaces|--include-workspace-root|--include-workspace-root=*|--no-include-workspace-root|--iwr|--iwr=*|--no-iwr)
+      -w|--workspace|--workspace=*|-ws|--ws|--workspaces|--workspaces=true|--include-workspace-root|--include-workspace-root=true|--iwr|--iwr=true)
         has_ws_flag=1 ;;
+      --no-workspaces|--workspaces=false)
+        has_no_ws=1 ;;
       --package-lock-only|--package-lock-only=true) is_lock_only=1 ;;
       --dry-run|--dry-run=true) is_dry_run=1 ;;
     esac
@@ -154,7 +162,9 @@ if [[ "${1:-}" == */npm-cli.js ]]; then
   done
 
   if [[ "${sub}" == "config" ]]; then
-    # Mirror real npm 11/12: `npm config list` fails with ENOWORKSPACES if a CLI workspace flag leaks!
+    # Mirror real npm 11/12: `npm config list` fails with ENOWORKSPACES for active workspace flags
+    # (-w/--workspace/--workspaces/--ws), while `--no-workspaces` / `--workspaces=false` succeeds and
+    # sets workspaces=false (npm/lib/npm.js: hasWsConfig = get('workspaces') || get('workspace').length).
     if (( has_ws_flag )); then
       /usr/bin/printf 'npm error code ENOWORKSPACES\n' >&2
       exit 1
@@ -179,8 +189,12 @@ if [[ "${1:-}" == */npm-cli.js ]]; then
         fi
       done < "${HOME}/.npmrc"
     fi
-    /usr/bin/jq -cn --argjson ex "${ex_json}" --argjson ws "${ws_json}" \
-      '{"registry":"https://registry.npmjs.org/","package-lock":true,"os":null,"cpu":null,"min-release-age":0,"min-release-age-exclude":$ex,"omit":[],"include":[],"ignore-scripts":true,"install-strategy":"hoisted"} + (if ($ws | length) > 0 then {workspace: $ws} else {} end)'
+    ws_enabled_json="null"
+    if (( has_no_ws )) && [[ ! -f "${STATE_DIR}/ignore-no-workspaces" ]]; then
+      ws_enabled_json="false"
+    fi
+    /usr/bin/jq -cn --argjson ex "${ex_json}" --argjson ws "${ws_json}" --argjson wse "${ws_enabled_json}" \
+      '{"registry":"https://registry.npmjs.org/","package-lock":true,"os":null,"cpu":null,"min-release-age":0,"min-release-age-exclude":$ex,"omit":[],"include":[],"ignore-scripts":true,"install-strategy":"hoisted","workspaces":$wse} + (if ($ws | length) > 0 then {workspace: $ws} else {} end)'
     exit 0
   fi
 
@@ -200,7 +214,14 @@ if [[ "${1:-}" == */npm-cli.js ]]; then
   fi
 
   if [[ "${sub}" == "ci" ]]; then
-    # Frozen materialisation inside staging: copy fixture tree prepared in STATE_DIR.
+    # Frozen materialisation inside staging: record whether node_modules already
+    # exists in cwd (invariant: no pinned reifying call ever runs on a populated tree).
+    if (( has_no_ws && ! is_lock_only && ! is_dry_run )); then
+      nm_present=0
+      [[ ! -e ./node_modules && ! -L ./node_modules ]] || nm_present=1
+      /usr/bin/printf 'PINNED_REIFY_NM=%d\n' "${nm_present}" >> "${STATE_DIR}/pinned-reify.log"
+    fi
+    # Copy fixture tree prepared in STATE_DIR.
     printf 'FROZEN_CI_CALL:' >> "${STATE_DIR}/frozen.log"
     printf ' %q' "$@" >> "${STATE_DIR}/frozen.log"
     printf '\n' >> "${STATE_DIR}/frozen.log"
@@ -208,6 +229,11 @@ if [[ "${1:-}" == */npm-cli.js ]]; then
       ( cd "${STATE_DIR}/ci-tree" && /usr/bin/cp -a . "${OLDPWD}/" )
     fi
     exit 0
+  fi
+  if (( has_no_ws && ! is_lock_only && ! is_dry_run )) && [[ "${sub}" != "config" ]]; then
+    nm_present=0
+    [[ ! -e ./node_modules && ! -L ./node_modules ]] || nm_present=1
+    /usr/bin/printf 'PINNED_REIFY_NM=%d\n' "${nm_present}" >> "${STATE_DIR}/pinned-reify.log"
   fi
   exit 0
 fi
@@ -221,6 +247,18 @@ cat > "${FAKE_NPM_DIR}/bin/npm-cli.js" <<'STUB'
 #!/usr/bin/env bash
 set -eu
 STATE_DIR="__STUB_STATE__"
+sub=""
+for a in "$@"; do
+  if [[ "${a}" != -* ]]; then sub="${a}"; break; fi
+done
+if [[ "${sub}" == "prefix" ]]; then
+  pwd -P
+  exit 0
+fi
+if [[ "${sub}" == "root" ]]; then
+  printf '%s/node_modules\n' "$(pwd -P)"
+  exit 0
+fi
 printf 'DELEGATE_NPM:' >> "${STATE_DIR}/delegate.log"
 printf ' %q' "$@" >> "${STATE_DIR}/delegate.log"
 printf '\n' >> "${STATE_DIR}/delegate.log"
@@ -234,6 +272,12 @@ printf '{"name":"npm","version":"12.2.1"}\n' > "${FAKE_NPM_DIR}/package.json"
 # --- Stand-in safe-core wrapper (quoted heredoc, builtins & absolute paths only) ---
 # Delegates every call to the real safe-core binary, rewriting ONLY when a case
 # explicitly arms rewrite-bind-published or admit-override.json in STUB_STATE.
+# vanish-ancestor-manifest changes no reply. Its first line is an ancestor directory:
+# for the ancestor read of that one directory, and only while the real program runs,
+# one file is taken away and then put back as it was, which is the window ticket
+# 2123's reviews found (an entry listed in one shape and read in another). The file
+# is the directory's package.json, or the path on the second line (a link's target);
+# it is moved aside, or made unreadable when the third line says `unreadable`.
 mv -- "${LAYOUT}/safe-core" "${LAYOUT}/safe-core.real"
 cat > "${LAYOUT}/safe-core" <<'STUB'
 #!/usr/bin/env bash
@@ -253,6 +297,39 @@ if [[ "${1:-}" == "project-bind" && -f "${STATE_DIR}/rewrite-bind-published" ]];
   fi
   /usr/bin/printf '%s\n' "${out}"
   exit "${rc}"
+fi
+if [[ "${1:-}" == "project-workspaces" && -f "${STATE_DIR}/vanish-ancestor-manifest" ]]; then
+  vanish_dir=""
+  vanish_file=""
+  vanish_how=""
+  { IFS= read -r vanish_dir || true; IFS= read -r vanish_file || true; IFS= read -r vanish_how || true; } < "${STATE_DIR}/vanish-ancestor-manifest"
+  [[ -n "${vanish_file}" ]] || vanish_file="${vanish_dir}/package.json"
+  vanish_mode=""
+  vanish_project=""
+  vanish_prev=""
+  for vanish_arg in "$@"; do
+    case "${vanish_arg}" in
+      --ancestor | --strict-ancestor) vanish_mode="${vanish_arg}" ;;
+    esac
+    [[ "${vanish_prev}" != "--project" ]] || vanish_project="${vanish_arg}"
+    vanish_prev="${vanish_arg}"
+  done
+  if [[ -n "${vanish_dir}" && -n "${vanish_mode}" && "${vanish_project}" == "${vanish_dir}" && -f "${vanish_file}" && ! -L "${vanish_file}" ]]; then
+    rc=0
+    if [[ "${vanish_how}" == "unreadable" ]]; then
+      vanish_perm="$(/usr/bin/stat -c '%a' -- "${vanish_file}")"
+      /usr/bin/chmod 000 -- "${vanish_file}"
+      "${REAL_CORE}" "$@" || rc=$?
+      /usr/bin/chmod "${vanish_perm}" -- "${vanish_file}"
+      /usr/bin/printf 'UNREADABLE: %s\n' "${vanish_mode}" >> "${STATE_DIR}/vanish.log"
+    else
+      /usr/bin/mv -- "${vanish_file}" "${vanish_file}.aside"
+      "${REAL_CORE}" "$@" || rc=$?
+      /usr/bin/mv -- "${vanish_file}.aside" "${vanish_file}"
+      /usr/bin/printf 'VANISHED: %s\n' "${vanish_mode}" >> "${STATE_DIR}/vanish.log"
+    fi
+    exit "${rc}"
+  fi
 fi
 exec "${REAL_CORE}" "$@"
 STUB
@@ -312,11 +389,17 @@ verify_standins() {
   probe_out="$(printf '{"token":"ci"}' | "${FAKEBIN}/node" "/tmp/lane-probe.cjs" "${FAKE_NPM_DIR}" deref)"
   [[ "${probe_out}" == '{"command":"ci"}' ]] || { fail "stand-in node deref mismatch: ${probe_out}"; return 1; }
   cfg_out="$("${FAKEBIN}/node" "${FAKE_NPM_DIR}/bin/npm-cli.js" config list --json --min-release-age=0 --min-release-age-exclude=)"
-  jq -e '.registry == "https://registry.npmjs.org/" and ."package-lock" == true and ."min-release-age" == 0' <<<"${cfg_out}" >/dev/null 2>&1 || { fail "stand-in npm config mismatch: ${cfg_out}"; return 1; }
+  jq -e '.registry == "https://registry.npmjs.org/" and ."package-lock" == true and ."min-release-age" == 0 and .workspaces == null' <<<"${cfg_out}" >/dev/null 2>&1 || { fail "stand-in npm config mismatch: ${cfg_out}"; return 1; }
+  cfg_out="$("${FAKEBIN}/node" "${FAKE_NPM_DIR}/bin/npm-cli.js" config list --no-workspaces --json --min-release-age=0 --min-release-age-exclude=)"
+  jq -e '.workspaces == false' <<<"${cfg_out}" >/dev/null 2>&1 || { fail "stand-in npm config --no-workspaces mismatch: ${cfg_out}"; return 1; }
   if "${FAKEBIN}/node" "${FAKE_NPM_DIR}/bin/npm-cli.js" config list -w alpha --json >/dev/null 2>&1; then
     fail "stand-in npm config list did not reject -w with ENOWORKSPACES"
     return 1
   fi
+  local pfx_out root_out
+  pfx_out="$(cd "${WORK}" && "${FAKEBIN}/npm" prefix)"
+  root_out="$(cd "${WORK}" && "${FAKEBIN}/npm" root)"
+  [[ "${pfx_out}" == "$(cd "${WORK}" && pwd -P)" && "${root_out}" == "${pfx_out}/node_modules" ]] || { fail "stand-in npm prefix/root mismatch: pfx=${pfx_out} root=${root_out}"; return 1; }
   audit_out="$(printf '{"packages":[{"name":"x","version":"1.0.0"}],"blocklist_names":["x"]}' | "${LAYOUT}/safe-audit" scanner-batch --evidence)"
   jq -e '.schema_version == 1 and .identities[0].coverage == "complete"' <<<"${audit_out}" >/dev/null 2>&1 || { fail "stand-in safe-audit mismatch: ${audit_out}"; return 1; }
   local sock_out core_ver ws_err_out ws_err_rc=0
@@ -336,6 +419,66 @@ verify_standins() {
   admit_ovr="$("${LAYOUT}/safe-core" project-admit)"
   rm -f "${STUB_STATE}/admit-override.json"
   jq -e '.refusals[0].where == "x"' <<<"${admit_ovr}" >/dev/null 2>&1 || { fail "stand-in safe-core admit override mismatch: ${admit_ovr}"; return 1; }
+  # The vanish arm: only the ancestor read of the armed directory loses the manifest, and only while the
+  # real program runs; the file is back afterwards with its bytes, and any other call is untouched.
+  local vanish_probe="${WORK}/standin-vanish" vanish_before vanish_doc vanish_other
+  mkdir -p "${vanish_probe}/armed" "${vanish_probe}/other" "${vanish_probe}/snap-a" "${vanish_probe}/snap-b" "${vanish_probe}/snap-c"
+  printf '{"name":"armed","workspaces":["packages/*"]}\n' > "${vanish_probe}/armed/package.json"
+  printf '{"name":"other","workspaces":["packages/*"]}\n' > "${vanish_probe}/other/package.json"
+  vanish_before="$(sha256sum < "${vanish_probe}/armed/package.json")"
+  printf '%s\n' "${vanish_probe}/armed" > "${STUB_STATE}/vanish-ancestor-manifest"
+  vanish_other="$("${LAYOUT}/safe-core" project-workspaces --strict-ancestor --project "${vanish_probe}/other" --snapshot-dir "${vanish_probe}/snap-a")"
+  if [[ -e "${STUB_STATE}/vanish.log" ]] || ! jq -e '.ok == true and .has_workspaces == true' <<<"${vanish_other}" >/dev/null 2>&1; then
+    fail "stand-in safe-core vanish arm touched a directory it was not armed for: ${vanish_other}"
+    return 1
+  fi
+  vanish_other="$("${LAYOUT}/safe-core" project-workspaces --check-only --project "${vanish_probe}/armed")"
+  if [[ -e "${STUB_STATE}/vanish.log" ]] || ! jq -e '.has_workspaces == true' <<<"${vanish_other}" >/dev/null 2>&1; then
+    fail "stand-in safe-core vanish arm touched a call that is not an ancestor read: ${vanish_other}"
+    return 1
+  fi
+  vanish_doc="$("${LAYOUT}/safe-core" project-workspaces --strict-ancestor --project "${vanish_probe}/armed" --snapshot-dir "${vanish_probe}/snap-b")"
+  vanish_other="$("${LAYOUT}/safe-core" project-workspaces --ancestor --project "${vanish_probe}/armed" --snapshot-dir "${vanish_probe}/snap-c")"
+  rm -f "${STUB_STATE}/vanish-ancestor-manifest"
+  if [[ "$(cat "${STUB_STATE}/vanish.log" 2>/dev/null)" != $'VANISHED: --strict-ancestor\nVANISHED: --ancestor' ]] \
+      || [[ "$(sha256sum < "${vanish_probe}/armed/package.json" 2>/dev/null)" != "${vanish_before}" ]] \
+      || [[ -e "${vanish_probe}/armed/package.json.aside" ]] \
+      || ! jq -e '.has_workspaces == false' <<<"${vanish_doc}" >/dev/null 2>&1 \
+      || ! jq -e '.has_workspaces == false' <<<"${vanish_other}" >/dev/null 2>&1; then
+    fail "stand-in safe-core vanish arm mismatch: log=$(cat "${STUB_STATE}/vanish.log" 2>/dev/null) strict=${vanish_doc} plain=${vanish_other}"
+    return 1
+  fi
+  rm -f "${STUB_STATE}/vanish.log"
+  # The two other forms of the arm: a named file (a link's target) moved aside, and the manifest made unreadable.
+  # Each puts the file back as it was (bytes and mode), and the real program saw the shape for the time of its read.
+  local vanish_mode_before
+  mkdir -p "${vanish_probe}/linked" "${vanish_probe}/snap-d" "${vanish_probe}/snap-e"
+  printf '{"name":"linked","workspaces":["packages/*"]}\n' > "${vanish_probe}/linked/target.json"
+  ln -s target.json "${vanish_probe}/linked/package.json"
+  vanish_before="$(sha256sum < "${vanish_probe}/linked/target.json")"
+  printf '%s\n%s\n' "${vanish_probe}/linked" "${vanish_probe}/linked/target.json" > "${STUB_STATE}/vanish-ancestor-manifest"
+  vanish_doc="$("${LAYOUT}/safe-core" project-workspaces --ancestor --project "${vanish_probe}/linked" --snapshot-dir "${vanish_probe}/snap-d")"
+  if [[ "$(cat "${STUB_STATE}/vanish.log" 2>/dev/null)" != 'VANISHED: --ancestor' ]] \
+      || [[ ! -L "${vanish_probe}/linked/package.json" || "$(sha256sum < "${vanish_probe}/linked/target.json" 2>/dev/null)" != "${vanish_before}" ]] \
+      || ! jq -e '.ok == true and .has_workspaces == false and .skipped == "dangling_symlink"' <<<"${vanish_doc}" >/dev/null 2>&1; then
+    fail "stand-in safe-core vanish arm (link target) mismatch: log=$(cat "${STUB_STATE}/vanish.log" 2>/dev/null) doc=${vanish_doc}"
+    return 1
+  fi
+  rm -f "${STUB_STATE}/vanish.log" "${STUB_STATE}/vanish-ancestor-manifest"
+  if (( EUID != 0 )); then
+    vanish_before="$(sha256sum < "${vanish_probe}/armed/package.json")"
+    vanish_mode_before="$(stat -c '%a' -- "${vanish_probe}/armed/package.json")"
+    printf '%s\n%s\nunreadable\n' "${vanish_probe}/armed" "${vanish_probe}/armed/package.json" > "${STUB_STATE}/vanish-ancestor-manifest"
+    vanish_doc="$("${LAYOUT}/safe-core" project-workspaces --ancestor --project "${vanish_probe}/armed" --snapshot-dir "${vanish_probe}/snap-e")"
+    if [[ "$(cat "${STUB_STATE}/vanish.log" 2>/dev/null)" != 'UNREADABLE: --ancestor' ]] \
+        || [[ "$(stat -c '%a' -- "${vanish_probe}/armed/package.json")" != "${vanish_mode_before}" ]] \
+        || [[ "$(sha256sum < "${vanish_probe}/armed/package.json" 2>/dev/null)" != "${vanish_before}" ]] \
+        || ! jq -e '.ok == true and .has_workspaces == false and .skipped == "manifest_permission"' <<<"${vanish_doc}" >/dev/null 2>&1; then
+      fail "stand-in safe-core vanish arm (unreadable) mismatch: log=$(cat "${STUB_STATE}/vanish.log" 2>/dev/null) doc=${vanish_doc}"
+      return 1
+    fi
+    rm -f "${STUB_STATE}/vanish.log" "${STUB_STATE}/vanish-ancestor-manifest"
+  fi
   "${FAKEBIN}/npm" --version >/dev/null 2>&1
   grep -q 'DELEGATE_NPM:' "${STUB_STATE}/delegate.log" 2>/dev/null || { fail "stand-in npm-cli.js did not log delegate call"; return 1; }
   rm -f "${STUB_STATE}/delegate.log"
@@ -398,26 +541,31 @@ set_default_ws_map() {
   printf '{"members":[{"name":"@ws/alpha","path":"packages/alpha"},{"name":"beta","path":"packages/beta"}]}\n' > "${STUB_STATE}/map-workspaces.json"
 }
 
-# --- Case 1: Cwd inside workspace root (member, non-member subdir, standalone project) ---
+# --- Case 1: Cwd inside workspace root (member refuses; non-member subdir without package.json refuses missing manifest; standalone served in ticket 2123) ---
 case_cwd_inside_workspace_root() {
   local ws="${WORK}/ws-cwd"
   make_ws_repo "${ws}"
   reset_stub_state; set_default_ws_map
 
-  local sub label
-  for pair in "packages/alpha|member dir" "tools/unrelated|non-member subdir" "subproj|standalone project (2123)"; do
-    sub="${pair%%|*}"
-    label="${pair#*|}"
-    run_gate_npm "${ws}/${sub}" install clean@2.0.0
-    if (( GATE_RC == 100 )) \
-        && grep -q "a project inside the workspace root ${ws}" "${WORK}/err" \
-        && grep -q -- "-w <member>" "${WORK}/err" \
-        && ! grep -q "this directory is a workspace member" "${WORK}/err"; then
-      pass "cwd refusal (${label}): exit 100, names root ${ws} and -w remedy"
-    else
-      fail "cwd refusal (${label}): rc=${GATE_RC} err=$(cat "${WORK}/err")"
-    fi
-  done
+  run_gate_npm "${ws}/packages/alpha" install clean@2.0.0
+  if (( GATE_RC == 100 )) \
+      && grep -q "a project inside the workspace root ${ws}" "${WORK}/err" \
+      && grep -q -- "-w <member>" "${WORK}/err" \
+      && ! grep -q "this directory is a workspace member" "${WORK}/err"; then
+    pass "cwd refusal (member dir): exit 100, names root ${ws} and -w remedy"
+  else
+    fail "cwd refusal (member dir): rc=${GATE_RC} err=$(cat "${WORK}/err")"
+  fi
+
+  # Non-member subdir WITHOUT package.json refuses as missing regular package.json (not misleading -w <member>).
+  run_gate_npm "${ws}/tools/unrelated" install clean@2.0.0
+  if (( GATE_RC == 100 )) \
+      && grep -q "a project without a regular package.json" "${WORK}/err" \
+      && ! grep -q -- "-w <member>" "${WORK}/err"; then
+    pass "cwd refusal (non-member subdir without package.json): exit 100, missing package.json (not misleading -w)"
+  else
+    fail "cwd refusal (non-member subdir without package.json): rc=${GATE_RC} err=$(cat "${WORK}/err")"
+  fi
 
   # Verify never confirmable even on an operator PTY (agent markers cleared).
   local pty_out
@@ -1358,18 +1506,19 @@ case_section_g_h_i_j() {
     fail "G2 failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
   fi
 
-  # G3: non-member directory with its own .git directory under workspace root -> exit 100, names root, npm never called
+  # G3: standalone project with its own .git directory under workspace root, outside patterns -> served (2123) with --no-workspaces
   make_ws_repo "${ws}"
-  ( cd "${ws}/subproj" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q -b main )
+  printf '{"name":"subproj","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"subproj","version":"1.0.0"}}}\n' > "${ws}/subproj/package-lock.json"
+  ( cd "${ws}/subproj" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q -b main && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m init )
   reset_stub_state; set_default_ws_map
-  run_gate_npm "${ws}/subproj" install clean@2.0.0
-  if (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${ws}" "${WORK}/err" && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/delegate.log" ]]; then
-    pass "G3: non-member directory with own .git under workspace root refuses 100 naming root (npm never called)"
+  run_gate_npm "${ws}/subproj" ci
+  if (( GATE_RC == 0 )) && grep -q -- '--no-workspaces' "${STUB_STATE}/frozen.log" 2>/dev/null; then
+    pass "G3: standalone project with own .git outside workspace patterns is served with --no-workspaces (2123)"
   else
-    fail "G3 failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+    fail "G3 failed: rc=${GATE_RC} err=$(cat "${WORK}/err") frozen=$(cat "${STUB_STATE}/frozen.log" 2>/dev/null)"
   fi
 
-  # G4: standalone project in a git repo with NO workspace ancestor -> unchanged (passes ci)
+  # G4: standalone project in a git repo with NO workspace ancestor -> unchanged (passes ci, NO --no-workspaces pin)
   local solo="${WORK}/solo-git"
   rm -rf "${solo}"; mkdir -p "${solo}"
   printf '{"name":"solo","version":"1.0.0"}\n' > "${solo}/package.json"
@@ -1377,32 +1526,59 @@ case_section_g_h_i_j() {
   ( cd "${solo}" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q -b main && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m init )
   reset_stub_state
   run_gate_npm "${solo}" ci
-  if (( GATE_RC == 0 )); then
-    pass "G4: standalone project in a git repo with no workspace ancestor is unchanged"
+  if (( GATE_RC == 0 )) && ! grep -q -- '--no-workspaces' "${STUB_STATE}/frozen.log" 2>/dev/null && ! grep -q -- '--no-workspaces' "${STUB_STATE}/npm.log" 2>/dev/null; then
+    pass "G4: standalone project in a git repo with no workspace ancestor is unchanged (no pin added)"
   else
-    fail "G4 failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+    fail "G4 failed: rc=${GATE_RC} err=$(cat "${WORK}/err") npm=$(cat "${STUB_STATE}/npm.log" 2>/dev/null)"
   fi
 
-  # G5: an ancestor manifest that is not a regular file the lane can read counts as one that may declare
-  # workspaces (a symbolic link to nothing, a directory): exit 100 naming the ancestor, npm never called.
+  # G5 (updated for ticket 2123):
+  # - For N (non-workspace project): ancestor manifest shapes npm ignores (dangling symlink, directory, chmod 0000, not JSON)
+  #   are SERVED with --no-workspaces pin.
+  # - For W (workspace root): dangling symlink and directory STAY REFUSED exit 100 with a true line naming <anc>/package.json
+  #   (never claiming <anc> is a workspace root with -w <member>), 0 npm calls.
   local odd_shape odd
-  for odd_shape in dangling_link directory; do
-    odd="${WORK}/odd-ancestor-${odd_shape}"
+  for odd_shape in dangling_link directory chmod000 not_json; do
+    odd="${WORK}/odd-ancestor-n-${odd_shape}"
     rm -rf "${odd}"; mkdir -p "${odd}/proj"
     case "${odd_shape}" in
       dangling_link) ln -s "${odd}/nowhere.json" "${odd}/package.json" ;;
       directory) mkdir "${odd}/package.json" ;;
+      chmod000) printf '{"name":"locked","workspaces":["*"]}\n' > "${odd}/package.json"; chmod 000 "${odd}/package.json" ;;
+      not_json) printf 'not valid json {{{' > "${odd}/package.json" ;;
     esac
     printf '{"name":"solo","version":"1.0.0"}\n' > "${odd}/proj/package.json"
     printf '{"name":"solo","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"solo","version":"1.0.0"}}}\n' > "${odd}/proj/package-lock.json"
     ( cd "${odd}/proj" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q -b main && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m init )
     reset_stub_state
     run_gate_npm "${odd}/proj" ci
-    if (( GATE_RC == 100 )) && grep -qF "${odd}" "${WORK}/err" && ! grep -qF "${odd}/proj" "${WORK}/err" \
-        && [[ "$(wc -l < "${WORK}/err" | tr -d ' ')" == 1 ]] && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/delegate.log" ]]; then
-      pass "G5 (${odd_shape}): an ancestor manifest that cannot be read refuses 100 naming the ancestor (npm never called)"
+    [[ "${odd_shape}" != "chmod000" ]] || chmod 600 "${odd}/package.json"
+    if (( GATE_RC == 0 )) && grep -q -- '--no-workspaces' "${STUB_STATE}/frozen.log" 2>/dev/null; then
+      pass "G5-N (${odd_shape}): non-workspace project under npm-ignored ancestor manifest is served with --no-workspaces"
     else
-      fail "G5 (${odd_shape}) failed: rc=${GATE_RC} err=$(cat "${WORK}/err") npm=$(cat "${STUB_STATE}/npm.log" 2>/dev/null)"
+      fail "G5-N (${odd_shape}) failed: rc=${GATE_RC} err=$(cat "${WORK}/err") frozen=$(cat "${STUB_STATE}/frozen.log" 2>/dev/null)"
+    fi
+  done
+
+  for odd_shape in dangling_link directory; do
+    odd="${WORK}/odd-ancestor-w-${odd_shape}"
+    rm -rf "${odd}"; mkdir -p "${odd}/ws/packages/alpha"
+    case "${odd_shape}" in
+      dangling_link) ln -s "${odd}/nowhere.json" "${odd}/package.json" ;;
+      directory) mkdir "${odd}/package.json" ;;
+    esac
+    printf '{"name":"ws-child","version":"1.0.0","workspaces":["packages/*"]}\n' > "${odd}/ws/package.json"
+    printf '{"name":"@ws/alpha","version":"1.0.0"}\n' > "${odd}/ws/packages/alpha/package.json"
+    reset_stub_state
+    SSL_CERT_FILE="" run_gate_npm "${odd}/ws" ci
+    if (( GATE_RC == 100 )) && grep -qF "${odd}/package.json" "${WORK}/err" \
+        && ! grep -q "a project inside the workspace root" "${WORK}/err" \
+        && ! grep -q -- "-w <member>" "${WORK}/err" \
+        && [[ "$(wc -l < "${WORK}/err" | tr -d ' ')" == 1 ]] \
+        && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/delegate.log" ]]; then
+      pass "G5-W (${odd_shape}): workspace root under unreadable ancestor refuses 100 naming ${odd}/package.json (never claims workspace root, 0 npm calls)"
+    else
+      fail "G5-W (${odd_shape}) failed: rc=${GATE_RC} err=$(cat "${WORK}/err") npm=$(cat "${STUB_STATE}/npm.log" 2>/dev/null)"
     fi
   done
 
@@ -1859,6 +2035,605 @@ JSON
   rm -f -- "${store}"
 }
 
+# --- Case 15: Ticket 2123 — standalone projects under workspace roots, nested roots, caps, unreadable ancestors, pins, ways out ---
+case_ticket_2123_standalone_and_ancestors() {
+  local clean_sri kept_sri
+  clean_sri="$(fake_sri "clean@2.0.0")"
+  kept_sri="$(fake_sri "kept@1.0.0")"
+
+  # Helper: prepare a standalone project's stand-in projection + ci-tree for `install clean@2.0.0`.
+  prep_standalone_install() {
+    local proj_name="$1"
+    cat > "${STUB_STATE}/proj-lock.json" <<JSON
+{
+  "name": "${proj_name}",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "packages": {
+    "": {"name": "${proj_name}", "version": "1.0.0", "dependencies": {"clean": "2.0.0"}},
+    "node_modules/clean": {"version": "2.0.0", "resolved": "https://registry.npmjs.org/clean/-/clean-2.0.0.tgz", "integrity": "${clean_sri}"}
+  }
+}
+JSON
+    mkdir -p "${STUB_STATE}/proj-files" "${STUB_STATE}/ci-tree/node_modules/clean"
+    printf '{"name":"%s","version":"1.0.0","dependencies":{"clean":"2.0.0"}}\n' "${proj_name}" > "${STUB_STATE}/proj-files/package.json"
+    printf '{"name":"clean","version":"2.0.0"}\n' > "${STUB_STATE}/ci-tree/node_modules/clean/package.json"
+  }
+
+  # T1: Standalone project under a workspace root -> served; root manifest, lockfile, node_modules byte-identical;
+  #     every lane npm invocation (projection, frozen probe, binder ci) carries --no-workspaces.
+  local ws="${WORK}/t2123-standalone"
+  make_ws_repo "${ws}"
+  mkdir -p "${ws}/node_modules/root-sentinel" "${ws}/examples/app"
+  printf '{"name":"root-sentinel","version":"1.0.0"}\n' > "${ws}/node_modules/root-sentinel/package.json"
+  printf '{"name":"example-app","version":"1.0.0"}\n' > "${ws}/examples/app/package.json"
+  local root_pkg_before root_lock_before root_nm_before
+  root_pkg_before="$(sha256sum "${ws}/package.json")"
+  root_lock_before="$(sha256sum "${ws}/package-lock.json")"
+  root_nm_before="$(sha256sum "${ws}/node_modules/root-sentinel/package.json")"
+  reset_stub_state; set_default_ws_map; prep_standalone_install "example-app"
+  run_gate_npm "${ws}/examples/app" install clean@2.0.0
+  local proj_has_pin=0 frozen_probe_has_pin=0 bind_has_pin=0
+  grep -qE '^NPM_CALL:.*--package-lock-only.*--no-workspaces' "${STUB_STATE}/npm.log" 2>/dev/null && proj_has_pin=1
+  grep -qE '^NPM_CALL: config list --ignore-scripts.*--no-workspaces' "${STUB_STATE}/npm.log" 2>/dev/null && frozen_probe_has_pin=1
+  grep -qE '^FROZEN_CI_CALL: ci .*--no-workspaces' "${STUB_STATE}/frozen.log" 2>/dev/null && bind_has_pin=1
+  if (( GATE_RC == 0 && proj_has_pin && frozen_probe_has_pin && bind_has_pin )) \
+      && [[ "$(sha256sum "${ws}/package.json")" == "${root_pkg_before}" ]] \
+      && [[ "$(sha256sum "${ws}/package-lock.json")" == "${root_lock_before}" ]] \
+      && [[ "$(sha256sum "${ws}/node_modules/root-sentinel/package.json")" == "${root_nm_before}" ]] \
+      && [[ -f "${ws}/examples/app/node_modules/clean/package.json" ]]; then
+    pass "T1: standalone under workspace root served, root bytes unchanged, --no-workspaces on projection/frozen-probe/binder"
+  else
+    fail "T1 failed: rc=${GATE_RC} proj=${proj_has_pin} fprobe=${frozen_probe_has_pin} bind=${bind_has_pin} err=$(cat "${WORK}/err") npm=$(cat "${STUB_STATE}/npm.log" 2>/dev/null)"
+  fi
+
+  # T2: Workspace root W under another workspace root stays refused with true lines (Decision 3).
+  local w_outer="${WORK}/t2123-w-nested"
+  make_ws_repo "${w_outer}"
+  mkdir -p "${w_outer}/examples/sub-mono/sub/a" "${w_outer}/packages/alpha/sub/b"
+  printf '{"name":"sub-mono","version":"1.0.0","workspaces":["sub/*"]}\n' > "${w_outer}/examples/sub-mono/package.json"
+  printf '{"name":"sub-a","version":"1.0.0"}\n' > "${w_outer}/examples/sub-mono/sub/a/package.json"
+  # W outside outer's members:
+  reset_stub_state; set_default_ws_map
+  run_gate_npm "${w_outer}/examples/sub-mono" install clean@2.0.0
+  if (( GATE_RC == 100 )) \
+      && grep -q "a workspace root under the workspace root ${w_outer}, outside its members" "${WORK}/err" \
+      && ! grep -q -- "-w <member>" "${WORK}/err" \
+      && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/delegate.log" ]]; then
+    pass "T2a: W under outer workspace root (outside members) refuses 100 with true nested-root line (0 npm calls)"
+  else
+    fail "T2a failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+  fi
+  # W that IS a member of outer:
+  printf '{"name":"@ws/alpha","version":"1.0.0","workspaces":["sub/*"]}\n' > "${w_outer}/packages/alpha/package.json"
+  printf '{"name":"sub-b","version":"1.0.0"}\n' > "${w_outer}/packages/alpha/sub/b/package.json"
+  reset_stub_state; set_default_ws_map
+  run_gate_npm "${w_outer}/packages/alpha" install clean@2.0.0
+  if (( GATE_RC == 100 )) \
+      && grep -q "a project inside the workspace root ${w_outer}" "${WORK}/err" \
+      && grep -q -- "-w <member>" "${WORK}/err" \
+      && [[ ! -s "${STUB_STATE}/npm.log" ]]; then
+    pass "T2b: W that IS a member of outer workspace root refuses 100 with member line and -w <member>"
+  else
+    fail "T2b failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+  fi
+  # W under a plain non-workspace ancestor manifest -> unchanged (still served, no --no-workspaces pin!)
+  local w_plain="${WORK}/t2123-w-under-plain"
+  rm -rf "${w_plain}"; mkdir -p "${w_plain}/mono"
+  printf '{"name":"plain-ancestor","version":"1.0.0"}\n' > "${w_plain}/package.json"
+  make_ws_repo "${w_plain}/mono"
+  reset_stub_state; set_default_ws_map
+  mkdir -p "${STUB_STATE}/ci-tree/node_modules/@ws" "${STUB_STATE}/ci-tree/node_modules/.bin" "${STUB_STATE}/ci-tree/node_modules/kept"
+  ln -s "../../packages/alpha" "${STUB_STATE}/ci-tree/node_modules/@ws/alpha"
+  ln -s "../packages/beta" "${STUB_STATE}/ci-tree/node_modules/beta"
+  ln -s "../@ws/alpha/bin/cli.js" "${STUB_STATE}/ci-tree/node_modules/.bin/alpha-cli"
+  printf '{"name":"kept","version":"1.0.0"}\n' > "${STUB_STATE}/ci-tree/node_modules/kept/package.json"
+  run_gate_npm "${w_plain}/mono" ci
+  if (( GATE_RC == 0 )) && ! grep -q -- '--no-workspaces' "${STUB_STATE}/frozen.log" 2>/dev/null; then
+    pass "T2c: W under plain non-workspace ancestor is still served unchanged (no --no-workspaces pin)"
+  else
+    fail "T2c failed: rc=${GATE_RC} err=$(cat "${WORK}/err") frozen=$(cat "${STUB_STATE}/frozen.log" 2>/dev/null)"
+  fi
+
+  # T3: Pattern with negation (member vs excluded)
+  local ws_neg="${WORK}/t2123-negation"
+  rm -rf "${ws_neg}"; mkdir -p "${ws_neg}/packages/alpha" "${ws_neg}/packages/excluded"
+  printf '{"name":"ws-neg","version":"1.0.0","workspaces":["packages/*","!packages/excluded"]}\n' > "${ws_neg}/package.json"
+  printf '{"name":"alpha","version":"1.0.0"}\n' > "${ws_neg}/packages/alpha/package.json"
+  printf '{"name":"excluded","version":"1.0.0"}\n' > "${ws_neg}/packages/excluded/package.json"
+  local neg_root_before; neg_root_before="$(sha256sum "${ws_neg}/package.json")"
+  reset_stub_state
+  printf '{"members":[{"name":"alpha","path":"packages/alpha"}]}\n' > "${STUB_STATE}/map-workspaces.json"
+  run_gate_npm "${ws_neg}/packages/alpha" install clean@2.0.0
+  if (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${ws_neg}" "${WORK}/err"; then
+    pass "T3a: negated-pattern workspace still refuses included member packages/alpha"
+  else
+    fail "T3a failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+  fi
+  reset_stub_state
+  printf '{"members":[{"name":"alpha","path":"packages/alpha"}]}\n' > "${STUB_STATE}/map-workspaces.json"
+  prep_standalone_install "excluded"
+  run_gate_npm "${ws_neg}/packages/excluded" install clean@2.0.0
+  if (( GATE_RC == 0 )) && [[ "$(sha256sum "${ws_neg}/package.json")" == "${neg_root_before}" ]] \
+      && grep -q -- '--no-workspaces' "${STUB_STATE}/frozen.log" 2>/dev/null; then
+    pass "T3b: negated-pattern workspace serves excluded packages/excluded as standalone with root unchanged"
+  else
+    fail "T3b failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+  fi
+
+  # T4: Two nested roots (outer-only selects; neither selects; both select)
+  local nested="${WORK}/t2123-nested"
+  rm -rf "${nested}"
+  mkdir -p "${nested}/inner/packages/alpha" "${nested}/inner/apps/web" "${nested}/inner/examples/solo"
+  printf '{"name":"outer-root","version":"1.0.0","workspaces":["inner/apps/*","inner/packages/*"]}\n' > "${nested}/package.json"
+  printf '{"name":"inner-root","version":"1.0.0","workspaces":["packages/*"]}\n' > "${nested}/inner/package.json"
+  printf '{"name":"alpha","version":"1.0.0"}\n' > "${nested}/inner/packages/alpha/package.json"
+  printf '{"name":"web","version":"1.0.0"}\n' > "${nested}/inner/apps/web/package.json"
+  printf '{"name":"solo","version":"1.0.0"}\n' > "${nested}/inner/examples/solo/package.json"
+  write_nested_maps() {
+    cat > "${STUB_STATE}/map-workspaces-by-name.json" <<'JSON'
+{
+  "inner-root": {"members":[{"name":"alpha","path":"packages/alpha"}]},
+  "outer-root": {"members":[{"name":"web","path":"inner/apps/web"},{"name":"alpha","path":"inner/packages/alpha"}]}
+}
+JSON
+  }
+  # T4a: only outer selects inner/apps/web -> refuses naming outer!
+  reset_stub_state; write_nested_maps
+  run_gate_npm "${nested}/inner/apps/web" install clean@2.0.0
+  if (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${nested};" "${WORK}/err"; then
+    pass "T4a: nested roots (only outer selects) refuses naming outer root ${nested}"
+  else
+    fail "T4a failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+  fi
+  # T4b: neither selects inner/examples/solo -> served standalone, neither root modified!
+  local outer_b inner_b
+  outer_b="$(sha256sum "${nested}/package.json")"
+  inner_b="$(sha256sum "${nested}/inner/package.json")"
+  reset_stub_state; write_nested_maps; prep_standalone_install "solo"
+  run_gate_npm "${nested}/inner/examples/solo" install clean@2.0.0
+  if (( GATE_RC == 0 )) && [[ "$(sha256sum "${nested}/package.json")" == "${outer_b}" ]] \
+      && [[ "$(sha256sum "${nested}/inner/package.json")" == "${inner_b}" ]] \
+      && grep -q -- '--no-workspaces' "${STUB_STATE}/frozen.log" 2>/dev/null; then
+    pass "T4b: nested roots (neither selects) serves solo as standalone, both roots untouched"
+  else
+    fail "T4b failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+  fi
+  # T4c: both select inner/packages/alpha -> refuses naming inner (nearest) root!
+  reset_stub_state; write_nested_maps
+  run_gate_npm "${nested}/inner/packages/alpha" install clean@2.0.0
+  if (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${nested}/inner;" "${WORK}/err"; then
+    pass "T4c: nested roots (both select) refuses naming nearest (inner) root"
+  else
+    fail "T4c failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+  fi
+
+  # T5: Ancestor hits discovery cap (> 512 members) + timing measurement + one-shot way out exercised
+  local capped="${WORK}/t2123-capped"
+  rm -rf "${capped}"; mkdir -p "${capped}/examples/app"
+  printf '{"name":"capped-root","version":"1.0.0","workspaces":["packages/*"]}\n' > "${capped}/package.json"
+  printf '{"name":"app","version":"1.0.0"}\n' > "${capped}/examples/app/package.json"
+  local i
+  for (( i=1; i<=513; i++ )); do
+    mkdir -p "${capped}/packages/m${i}"
+    printf '{"name":"m%d","version":"1.0.0"}\n' "${i}" > "${capped}/packages/m${i}/package.json"
+  done
+  reset_stub_state
+  local t0 t1 cap_ms
+  t0="$(date +%s%3N)"
+  run_gate_npm "${capped}/examples/app" install clean@2.0.0
+  t1="$(date +%s%3N)"
+  cap_ms=$(( t1 - t0 ))
+  if (( GATE_RC == 100 )) && grep -q 'workspace_cap_exceeded' "${WORK}/err" \
+      && grep -qF "${capped}" "${WORK}/err" \
+      && grep -q 'one-shot-project add' "${WORK}/err" \
+      && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/delegate.log" ]]; then
+    pass "T5a: ancestor exceeding max_members (513) refuses 100 (workspace_cap_exceeded, ${cap_ms}ms, 0 npm calls)"
+  else
+    fail "T5a failed: rc=${GATE_RC} (${cap_ms}ms) err=$(cat "${WORK}/err")"
+  fi
+
+  # T5b: Exercise the one-shot-project way out named by T5a!
+  local pty_pin_rc=0
+  env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE python3 -c '
+import os, pty, select, sys
+pid, master = pty.fork()
+if pid == 0:
+    os.chdir(sys.argv[2])
+    os.environ["PATH"] = sys.argv[3]
+    os.execv(sys.argv[1], [sys.argv[1], "run", "one-shot-project", "add"])
+buf = b""
+sent = False
+while True:
+    r, _, _ = select.select([master], [], [], 5.0)
+    if not r: break
+    try:
+        d = os.read(master, 4096)
+        if not d: break
+        buf += d
+        if (not sent) and (b"[y/N]" in buf or b"?" in buf):
+            os.write(master, b"y\n")
+            sent = True
+    except OSError:
+        break
+_, st = os.waitpid(pid, 0)
+os.close(master)
+sys.exit(os.waitstatus_to_exitcode(st))
+' "${LAYOUT}/safe" "${capped}/examples/app" "${FAKEBIN}:/usr/bin:/bin" || pty_pin_rc=$?
+  reset_stub_state
+  run_gate_npm "${capped}/examples/app" install clean@2.0.0
+  if (( pty_pin_rc == 0 && GATE_RC == 0 )) && grep -q 'one-shot route' "${WORK}/err" \
+      && grep -q 'DELEGATE_NPM:' "${STUB_STATE}/delegate.log" 2>/dev/null; then
+    pass "T5b: way out exercised — safe run one-shot-project add under capped ancestor hands command to today's gate"
+  else
+    fail "T5b failed: pin_rc=${pty_pin_rc} gate_rc=${GATE_RC} err=$(cat "${WORK}/err") delegate=$(cat "${STUB_STATE}/delegate.log" 2>/dev/null)"
+  fi
+
+  # T5c: Exercise way out #2 (remove workspaces from ancestor) + measure ancestor-check overhead vs no ancestor
+  mkdir -p "${capped}/examples/app2" "${WORK}/t2123-no-ancestor"
+  printf '{"name":"app2","version":"1.0.0"}\n' > "${capped}/examples/app2/package.json"
+  printf '{"name":"app2","version":"1.0.0"}\n' > "${WORK}/t2123-no-ancestor/package.json"
+  printf '{"name":"capped-root","version":"1.0.0"}\n' > "${capped}/package.json"
+  reset_stub_state; prep_standalone_install "app2"
+  local t_no0 t_no1 no_anc_ms t_plain0 t_plain1 plain_ms t_core0 t_core1 core_plain_ms
+  t_no0="$(date +%s%3N)"
+  run_gate_npm "${WORK}/t2123-no-ancestor" install clean@2.0.0
+  t_no1="$(date +%s%3N)"
+  no_anc_ms=$(( t_no1 - t_no0 ))
+  reset_stub_state; prep_standalone_install "app2"
+  t_plain0="$(date +%s%3N)"
+  run_gate_npm "${capped}/examples/app2" install clean@2.0.0
+  t_plain1="$(date +%s%3N)"
+  plain_ms=$(( t_plain1 - t_plain0 ))
+  t_core0="$(date +%s%3N)"
+  "${LAYOUT}/safe-core.real" project-workspaces --ancestor --project "${capped}" >/dev/null 2>&1
+  t_core1="$(date +%s%3N)"
+  core_plain_ms=$(( t_core1 - t_core0 ))
+  if (( GATE_RC == 0 )); then
+    pass "T5c: way out exercised — removing workspaces lets lane serve app2 (no-ancestor=${no_anc_ms}ms, 1-plain-ancestor=${plain_ms}ms, delta=$(( plain_ms - no_anc_ms ))ms, core-only=${core_plain_ms}ms)"
+  else
+    fail "T5c failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+  fi
+
+  # T6: Cannot-tell shapes on N (symlink-to-regular-file, malformed workspaces, BOM+workspaces, map-workspaces exit 4,
+  #     and unreadable inner ancestor under a REAL outer workspace root that selects proj)
+  local sym_dir="${WORK}/t2123-sym-file"
+  rm -rf "${sym_dir}"; mkdir -p "${sym_dir}/proj"
+  printf '{"name":"real-ws","workspaces":["*"]}\n' > "${sym_dir}/real.json"
+  ln -s "${sym_dir}/real.json" "${sym_dir}/package.json"
+  printf '{"name":"proj","version":"1.0.0"}\n' > "${sym_dir}/proj/package.json"
+  reset_stub_state
+  run_gate_npm "${sym_dir}/proj" install clean@2.0.0
+  if (( GATE_RC == 100 )) && grep -qF "${sym_dir}/package.json is a symbolic link" "${WORK}/err" \
+      && ! grep -q "a project inside the workspace root" "${WORK}/err" \
+      && [[ ! -s "${STUB_STATE}/npm.log" ]]; then
+    pass "T6a: ancestor package.json symlink to regular file refuses 100 naming symlink (never claims workspace root)"
+  else
+    fail "T6a failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+  fi
+
+  local bad_ws="${WORK}/t2123-bad-ws"
+  rm -rf "${bad_ws}"; mkdir -p "${bad_ws}/proj"
+  printf '{"name":"bad","workspaces":true}\n' > "${bad_ws}/package.json"
+  printf '{"name":"proj","version":"1.0.0"}\n' > "${bad_ws}/proj/package.json"
+  reset_stub_state
+  run_gate_npm "${bad_ws}/proj" install clean@2.0.0
+  if (( GATE_RC == 100 )) && grep -q 'workspace_malformed' "${WORK}/err" && ! grep -q 'one-shot-project add' "${WORK}/err"; then
+    pass "T6b: ancestor with malformed truthy workspaces refuses 100 without offering one-shot-project add"
+  else
+    fail "T6b failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+  fi
+
+  local bom_ws="${WORK}/t2123-bom-ws"
+  rm -rf "${bom_ws}"; mkdir -p "${bom_ws}/proj"
+  printf '\xef\xbb\xbf{"name":"bom","workspaces":["proj"]}\n' > "${bom_ws}/package.json"
+  printf '{"name":"proj","version":"1.0.0"}\n' > "${bom_ws}/proj/package.json"
+  reset_stub_state
+  run_gate_npm "${bom_ws}/proj" install clean@2.0.0
+  if (( GATE_RC == 100 )) && grep -q 'workspace_malformed' "${WORK}/err"; then
+    pass "T6c: ancestor with UTF-8 BOM + workspaces refuses 100 (never silently skipped as non-JSON)"
+  else
+    fail "T6c failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+  fi
+
+  local dup_anc="${WORK}/t2123-dup-anc"
+  make_ws_repo "${dup_anc}"
+  reset_stub_state
+  printf 'EDUPLICATEWORKSPACE' > "${STUB_STATE}/project-error-code"
+  run_gate_npm "${dup_anc}/subproj" install clean@2.0.0
+  if (( GATE_RC == 100 )) && grep -q 'EDUPLICATEWORKSPACE' "${WORK}/err" && ! grep -q 'one-shot-project add' "${WORK}/err"; then
+    pass "T6d: ancestor rejected by @npmcli/map-workspaces (exit 4) refuses 100 naming code without offering one-shot"
+  else
+    fail "T6d failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+  fi
+
+  local inner_bad="${WORK}/t2123-inner-bad-outer-real"
+  rm -rf "${inner_bad}"; mkdir -p "${inner_bad}/mid/proj"
+  printf '{"name":"outer","version":"1.0.0","workspaces":["mid/proj"]}\n' > "${inner_bad}/package.json"
+  printf '{"name":"mid-locked"}\n' > "${inner_bad}/mid/package.json"
+  chmod 000 "${inner_bad}/mid/package.json"
+  printf '{"name":"proj","version":"1.0.0"}\n' > "${inner_bad}/mid/proj/package.json"
+  reset_stub_state
+  printf '{"members":[{"name":"proj","path":"mid/proj"}]}\n' > "${STUB_STATE}/map-workspaces.json"
+  run_gate_npm "${inner_bad}/mid/proj" install clean@2.0.0
+  chmod 600 "${inner_bad}/mid/package.json"
+  if (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${inner_bad};" "${WORK}/err"; then
+    pass "T6e: unreadable inner ancestor (chmod 000) is skipped while real outer workspace root still refuses member"
+  else
+    fail "T6e failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+  fi
+
+  # T7 (Decision 2): --no-workspaces and --workspaces=false typed by user
+  make_ws_repo "${ws}"
+  mkdir -p "${ws}/examples/app"
+  printf '{"name":"example-app","version":"1.0.0"}\n' > "${ws}/examples/app/package.json"
+  local uflag
+  for uflag in --no-workspaces --workspaces=false; do
+    reset_stub_state; set_default_ws_map
+    run_gate_npm "${ws}/packages/alpha" install "${uflag}" clean@2.0.0
+    if (( GATE_RC == 100 )) && grep -q "a project inside the workspace root ${ws}" "${WORK}/err" && grep -q -- "-w <member>" "${WORK}/err"; then
+      pass "T7a (${uflag}): from member directory, member line wins (names root and -w <member>)"
+    else
+      fail "T7a (${uflag}) failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+    fi
+    reset_stub_state; set_default_ws_map
+    run_gate_npm "${ws}/examples/app" install "${uflag}" clean@2.0.0
+    if (( GATE_RC == 100 )) && grep -q "a workspace selection on a project whose package.json declares no workspaces" "${WORK}/err"; then
+      pass "T7b (${uflag}): from standalone directory, 1654's non-workspace selection line wins"
+    else
+      fail "T7b (${uflag}) failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+    fi
+  done
+
+  # T8 (Layer b pin verification refusal): if npm ignores --no-workspaces in frozen probe, lane refuses exit 100!
+  reset_stub_state; set_default_ws_map; prep_standalone_install "example-app"
+  : > "${STUB_STATE}/ignore-no-workspaces"
+  run_gate_npm "${ws}/examples/app" install clean@2.0.0
+  if (( GATE_RC == 100 )) && grep -q 'did not honour --no-workspaces' "${WORK}/err" \
+      && [[ ! -s "${STUB_STATE}/frozen.log" ]]; then
+    pass "T8: Layer (b) pin verification refuses exit 100 when frozen probe reports workspaces != false (binder never started)"
+  else
+    fail "T8 failed: rc=${GATE_RC} err=$(cat "${WORK}/err") frozen=$(cat "${STUB_STATE}/frozen.log" 2>/dev/null)"
+  fi
+
+  # T9 (Requirement #7 observation): {"workspaces": {}} on root manifest today -> probe exit 4 EWORKSPACESCONFIG refusal
+  local empty_obj="${WORK}/t2123-empty-ws-obj"
+  rm -rf "${empty_obj}"; mkdir -p "${empty_obj}"
+  printf '{"name":"empty-ws-obj","version":"1.0.0","workspaces":{}}\n' > "${empty_obj}/package.json"
+  reset_stub_state
+  printf 'EWORKSPACESCONFIG' > "${STUB_STATE}/project-error-code"
+  run_gate_npm "${empty_obj}" install clean@2.0.0
+  if (( GATE_RC == 100 )) && grep -q 'EWORKSPACESCONFIG' "${WORK}/err"; then
+    pass "T9 (observation): {\"workspaces\":{}} on project root triggers map-workspaces EWORKSPACESCONFIG refusal (exit 100)"
+  else
+    fail "T9 failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+  fi
+
+  # T10 (Prune-answer Requirement #3 invariant): across all 6 verbs (install <spec>, bare install, ci, update, dedupe, prune)
+  # on a standalone project WITH an existing populated node_modules on disk under an ancestor manifest,
+  # EVERY pinned reifying npm call sees PINNED_REIFY_NM=0 (no node_modules in its cwd) and carries --no-workspaces.
+  local inv_ws="${WORK}/t2123-reify-inv"
+  rm -rf "${inv_ws}"; mkdir -p "${inv_ws}/app/node_modules/old-pkg"
+  printf '{"name":"home-stray","version":"1.0.0"}\n' > "${inv_ws}/package.json"
+  printf '{"name":"app","version":"1.0.0","dependencies":{"clean":"2.0.0"}}\n' > "${inv_ws}/app/package.json"
+  cat > "${inv_ws}/app/package-lock.json" <<JSON
+{
+  "name": "app",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "packages": {
+    "": {"name": "app", "version": "1.0.0", "dependencies": {"clean": "2.0.0"}},
+    "node_modules/clean": {"version": "2.0.0", "resolved": "https://registry.npmjs.org/clean/-/clean-2.0.0.tgz", "integrity": "${clean_sri}"}
+  }
+}
+JSON
+  printf '{"name":"old-pkg","version":"1.0.0"}\n' > "${inv_ws}/app/node_modules/old-pkg/package.json"
+  ( cd "${inv_ws}/app" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q -b main && git add package.json package-lock.json && git -c user.name=t -c user.email=t@example.invalid commit -q -m init )
+  local v_item v_label v_args_str
+  for v_item in \
+    'install_spec|install clean@2.0.0' \
+    'install_bare|install' \
+    'ci|ci' \
+    'update|update' \
+    'dedupe|dedupe' \
+    'prune|prune'; do
+    v_label="${v_item%%|*}"
+    v_args_str="${v_item#*|}"
+    mkdir -p "${inv_ws}/app/node_modules/old-pkg"
+    printf '{"name":"old-pkg","version":"1.0.0"}\n' > "${inv_ws}/app/node_modules/old-pkg/package.json"
+    reset_stub_state
+    prep_standalone_install "app"
+    # shellcheck disable=SC2086
+    run_gate_npm "${inv_ws}/app" ${v_args_str}
+    if (( GATE_RC == 0 )) \
+        && grep -q '^PINNED_REIFY_NM=0$' "${STUB_STATE}/pinned-reify.log" 2>/dev/null \
+        && ! grep -q '^PINNED_REIFY_NM=1$' "${STUB_STATE}/pinned-reify.log" 2>/dev/null \
+        && grep -qE '^FROZEN_CI_CALL: ci .*--no-workspaces' "${STUB_STATE}/frozen.log" 2>/dev/null; then
+      pass "T10 (${v_label}): pinned reifying npm never sees pre-existing node_modules (PINNED_REIFY_NM=0, --no-workspaces on binder)"
+    else
+      fail "T10 (${v_label}) failed: rc=${GATE_RC} reify=$(cat "${STUB_STATE}/pinned-reify.log" 2>/dev/null) frozen=$(cat "${STUB_STATE}/frozen.log" 2>/dev/null) err=$(cat "${WORK}/err")"
+    fi
+  done
+
+  # T11 (review round 1, blocking finding): an ancestor manifest the gate listed, gone only while safe-core
+  # reads it and back afterwards, is "cannot tell", never "declares no workspaces". The outer root's pattern
+  # selects the directory the binder stages in (examples/mono/.safe-bind-*): skipped, the nested workspace
+  # root was served WITHOUT a pin, and the real npm run from that staging directory wrote into the outer root.
+  local race="${WORK}/t2123-vanish"
+  rm -rf "${race}"; mkdir -p "${race}/examples"
+  make_ws_repo "${race}/examples/mono"
+  mkdir -p "${race}/examples/solo"
+  printf '{"name":"outer","version":"1.0.0","workspaces":["examples/mono/.safe-bind-*","examples/member"]}\n' > "${race}/package.json"
+  printf '{"name":"solo","version":"1.0.0"}\n' > "${race}/examples/solo/package.json"
+  # The outer root's patterns select nothing that exists while the lane checks; the nested root keeps its two members.
+  write_race_maps() {
+    cat > "${STUB_STATE}/map-workspaces-by-name.json" <<'JSON'
+{
+  "ws-root": {"members":[{"name":"@ws/alpha","path":"packages/alpha"},{"name":"beta","path":"packages/beta"}]},
+  "outer": {"members":[]}
+}
+JSON
+  }
+  local race_outer_before race_line
+  race_outer_before="$(sha256sum < "${race}/package.json")"
+  race_line="ancestor manifest ${race}/package.json changed between the lane's listing and its reading (it was there, then gone), so the lane cannot tell whether ${race} is a workspace root"
+  # T11a: the nested workspace root W (strict read): refused 100 before any npm call, the outer root untouched.
+  reset_stub_state; write_race_maps
+  mkdir -p "${STUB_STATE}/ci-tree/node_modules/@ws" "${STUB_STATE}/ci-tree/node_modules/.bin" "${STUB_STATE}/ci-tree/node_modules/kept"
+  ln -s "../../packages/alpha" "${STUB_STATE}/ci-tree/node_modules/@ws/alpha"
+  ln -s "../packages/beta" "${STUB_STATE}/ci-tree/node_modules/beta"
+  ln -s "../@ws/alpha/bin/cli.js" "${STUB_STATE}/ci-tree/node_modules/.bin/alpha-cli"
+  printf '{"name":"kept","version":"1.0.0"}\n' > "${STUB_STATE}/ci-tree/node_modules/kept/package.json"
+  printf '%s\n' "${race}" > "${STUB_STATE}/vanish-ancestor-manifest"
+  run_gate_npm "${race}/examples/mono" ci
+  if (( GATE_RC == 100 )) \
+      && [[ "$(cat "${STUB_STATE}/vanish.log" 2>/dev/null)" == "VANISHED: --strict-ancestor" ]] \
+      && grep -qF -- "${race_line}" "${WORK}/err" \
+      && grep -qF -- "retry the command once nothing is moving or rewriting ${race} or its package.json" "${WORK}/err" \
+      && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/frozen.log" && ! -s "${STUB_STATE}/delegate.log" ]] \
+      && [[ "$(sha256sum < "${race}/package.json")" == "${race_outer_before}" ]] \
+      && [[ ! -e "${race}/node_modules" && ! -e "${race}/examples/mono/node_modules" ]]; then
+    pass "T11a: nested workspace root whose outer manifest vanishes only during the ancestor read refuses 100 (0 npm calls, outer root untouched)"
+  else
+    fail "T11a failed: rc=${GATE_RC} vanish=$(cat "${STUB_STATE}/vanish.log" 2>/dev/null) err=$(cat "${WORK}/err") npm=$(cat "${STUB_STATE}/npm.log" 2>/dev/null) frozen=$(cat "${STUB_STATE}/frozen.log" 2>/dev/null)"
+  fi
+  # T11b: a project N under the same root (plain read): refused the same way; the pin is no reason to guess.
+  reset_stub_state; write_race_maps; prep_standalone_install "solo"
+  printf '%s\n' "${race}" > "${STUB_STATE}/vanish-ancestor-manifest"
+  run_gate_npm "${race}/examples/solo" install clean@2.0.0
+  if (( GATE_RC == 100 )) \
+      && [[ "$(cat "${STUB_STATE}/vanish.log" 2>/dev/null)" == "VANISHED: --ancestor" ]] \
+      && grep -qF -- "${race_line}" "${WORK}/err" \
+      && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/frozen.log" && ! -s "${STUB_STATE}/delegate.log" ]] \
+      && [[ "$(sha256sum < "${race}/package.json")" == "${race_outer_before}" ]] \
+      && [[ ! -e "${race}/examples/solo/node_modules" ]]; then
+    pass "T11b: project under a root whose manifest vanishes only during the ancestor read refuses 100 (0 npm calls, nothing installed)"
+  else
+    fail "T11b failed: rc=${GATE_RC} vanish=$(cat "${STUB_STATE}/vanish.log" 2>/dev/null) err=$(cat "${WORK}/err") npm=$(cat "${STUB_STATE}/npm.log" 2>/dev/null)"
+  fi
+  # T11c: the same two commands with nothing vanishing keep their standing answers: the fixture, not the
+  # refusal, would otherwise carry T11a and T11b (the nested root refuses as a nested root; the project is served).
+  reset_stub_state; write_race_maps
+  run_gate_npm "${race}/examples/mono" ci
+  local race_w_rc="${GATE_RC}" race_w_ok=0
+  grep -q "a workspace root under the workspace root ${race}, outside its members" "${WORK}/err" && race_w_ok=1
+  reset_stub_state; write_race_maps; prep_standalone_install "solo"
+  run_gate_npm "${race}/examples/solo" install clean@2.0.0
+  if (( race_w_rc == 100 && race_w_ok == 1 && GATE_RC == 0 )) && [[ ! -e "${STUB_STATE}/vanish.log" ]] \
+      && grep -qE '^FROZEN_CI_CALL: ci .*--no-workspaces' "${STUB_STATE}/frozen.log" 2>/dev/null; then
+    pass "T11c: with the manifest in place the nested root keeps its nested-root line and the project is served pinned"
+  else
+    fail "T11c failed: w_rc=${race_w_rc} w_line=${race_w_ok} n_rc=${GATE_RC} err=$(cat "${WORK}/err")"
+  fi
+
+  # T11d (review round 2, blocking finding): the root's manifest is a link to a regular file that selects the
+  # project as a member; only the link's TARGET is away while safe-core reads, and back afterwards. At the read
+  # the entry is a dangling link, a shape npm ignores and the lane skips when it stands; the listing saw it
+  # resolve a moment before, so it is a change, and the member is never served for it.
+  local linked="${WORK}/t2123-link-race"
+  rm -rf "${linked}"; mkdir -p "${linked}/examples/solo"
+  printf '{"name":"outer","version":"1.0.0","workspaces":["examples/solo"]}\n' > "${linked}/outer-target.json"
+  ln -s outer-target.json "${linked}/package.json"
+  printf '{"name":"solo","version":"1.0.0"}\n' > "${linked}/examples/solo/package.json"
+  write_member_maps() {
+    cat > "${STUB_STATE}/map-workspaces-by-name.json" <<'JSON'
+{
+  "outer": {"members":[{"name":"solo","path":"examples/solo"}]}
+}
+JSON
+  }
+  local linked_before
+  linked_before="$(sha256sum < "${linked}/outer-target.json")"
+  reset_stub_state; write_member_maps; prep_standalone_install "solo"
+  printf '%s\n%s\n' "${linked}" "${linked}/outer-target.json" > "${STUB_STATE}/vanish-ancestor-manifest"
+  run_gate_npm "${linked}/examples/solo" install clean@2.0.0
+  if (( GATE_RC == 100 )) \
+      && [[ "$(cat "${STUB_STATE}/vanish.log" 2>/dev/null)" == "VANISHED: --ancestor" ]] \
+      && grep -qF -- "ancestor manifest ${linked}/package.json changed between the lane's listing and its reading (its link's target was there, then not), so the lane cannot tell whether ${linked} is a workspace root" "${WORK}/err" \
+      && grep -qF -- "retry the command once nothing is moving or rewriting ${linked} or its package.json" "${WORK}/err" \
+      && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/frozen.log" && ! -s "${STUB_STATE}/delegate.log" ]] \
+      && [[ -L "${linked}/package.json" && "$(sha256sum < "${linked}/outer-target.json")" == "${linked_before}" ]] \
+      && [[ ! -e "${linked}/examples/solo/node_modules" ]]; then
+    pass "T11d: member under a root whose linked manifest loses its target only during the ancestor read refuses 100 (0 npm calls, nothing installed)"
+  else
+    fail "T11d failed: rc=${GATE_RC} vanish=$(cat "${STUB_STATE}/vanish.log" 2>/dev/null) err=$(cat "${WORK}/err") npm=$(cat "${STUB_STATE}/npm.log" 2>/dev/null)"
+  fi
+  # T11e: the control of T11d. A link that dangles when listed and when read is the standing shape npm ignores:
+  # the project under it is served, pinned. (A link to a regular file that stays is T6a: refused.)
+  local dangling="${WORK}/t2123-link-dangling"
+  rm -rf "${dangling}"; mkdir -p "${dangling}/examples/solo"
+  ln -s nowhere.json "${dangling}/package.json"
+  printf '{"name":"solo","version":"1.0.0"}\n' > "${dangling}/examples/solo/package.json"
+  reset_stub_state; write_member_maps; prep_standalone_install "solo"
+  run_gate_npm "${dangling}/examples/solo" install clean@2.0.0
+  if (( GATE_RC == 0 )) && [[ ! -e "${STUB_STATE}/vanish.log" ]] \
+      && grep -qE '^FROZEN_CI_CALL: ci .*--no-workspaces' "${STUB_STATE}/frozen.log" 2>/dev/null \
+      && [[ -L "${dangling}/package.json" && ! -e "${dangling}/package.json" ]] \
+      && [[ -f "${dangling}/examples/solo/node_modules/clean/package.json" ]]; then
+    pass "T11e: project under an ancestor whose package.json is a link that dangles throughout is served pinned"
+  else
+    fail "T11e failed: rc=${GATE_RC} err=$(cat "${WORK}/err") frozen=$(cat "${STUB_STATE}/frozen.log" 2>/dev/null)"
+  fi
+
+  if (( EUID != 0 )); then
+    # T11f: the same window by permission. The root's manifest selects the project; it is readable when listed,
+    # unreadable only while safe-core reads it, readable again afterwards. A manifest nobody may read is skipped
+    # when it stands (T6e); read like that after the listing found it readable, it is a change.
+    local locked="${WORK}/t2123-unreadable-race"
+    rm -rf "${locked}"; mkdir -p "${locked}/examples/solo"
+    printf '{"name":"outer","version":"1.0.0","workspaces":["examples/solo"]}\n' > "${locked}/package.json"
+    printf '{"name":"solo","version":"1.0.0"}\n' > "${locked}/examples/solo/package.json"
+    local locked_before locked_mode
+    locked_before="$(sha256sum < "${locked}/package.json")"
+    locked_mode="$(stat -c '%a' -- "${locked}/package.json")"
+    reset_stub_state; write_member_maps; prep_standalone_install "solo"
+    printf '%s\n%s\nunreadable\n' "${locked}" "${locked}/package.json" > "${STUB_STATE}/vanish-ancestor-manifest"
+    run_gate_npm "${locked}/examples/solo" install clean@2.0.0
+    if (( GATE_RC == 100 )) \
+        && [[ "$(cat "${STUB_STATE}/vanish.log" 2>/dev/null)" == "UNREADABLE: --ancestor" ]] \
+        && grep -qF -- "ancestor manifest ${locked}/package.json changed between the lane's listing and its reading (it was readable, then not), so the lane cannot tell whether ${locked} is a workspace root" "${WORK}/err" \
+        && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/frozen.log" && ! -s "${STUB_STATE}/delegate.log" ]] \
+        && [[ "$(stat -c '%a' -- "${locked}/package.json")" == "${locked_mode}" && "$(sha256sum < "${locked}/package.json")" == "${locked_before}" ]] \
+        && [[ ! -e "${locked}/examples/solo/node_modules" ]]; then
+      pass "T11f: member under a root whose manifest is unreadable only during the ancestor read refuses 100 (0 npm calls, nothing installed)"
+    else
+      fail "T11f failed: rc=${GATE_RC} vanish=$(cat "${STUB_STATE}/vanish.log" 2>/dev/null) err=$(cat "${WORK}/err") npm=$(cat "${STUB_STATE}/npm.log" 2>/dev/null)"
+    fi
+    # The same command with nothing changing is the member refusal: the fixture selects the project.
+    reset_stub_state; write_member_maps; prep_standalone_install "solo"
+    run_gate_npm "${locked}/examples/solo" install clean@2.0.0
+    if (( GATE_RC == 100 )) && [[ ! -e "${STUB_STATE}/vanish.log" ]] \
+        && grep -q "a project inside the workspace root ${locked};" "${WORK}/err" && grep -q -- "-w <member>" "${WORK}/err"; then
+      pass "T11f (control): with the manifest readable throughout, the same command is the member refusal"
+    else
+      fail "T11f (control) failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+    fi
+
+    # T11g: a root this user may search and not read. npm reads <root>/package.json by its path all the same,
+    # and the lane's reader, which opens the directory first, cannot. It stands like that with no change at all,
+    # so the line does not say "changed": the lane cannot tell, and the member is not served for it.
+    local xonly="${WORK}/t2123-search-only"
+    [[ ! -d "${xonly}" ]] || chmod -R u+rwx "${xonly}"
+    rm -rf "${xonly}"; mkdir -p "${xonly}/root/app"
+    printf '{"name":"outer","version":"1.0.0","workspaces":["app"]}\n' > "${xonly}/root/package.json"
+    printf '{"name":"app","version":"1.0.0"}\n' > "${xonly}/root/app/package.json"
+    reset_stub_state; prep_standalone_install "app"
+    printf '{"outer": {"members":[{"name":"app","path":"app"}]}}\n' > "${STUB_STATE}/map-workspaces-by-name.json"
+    chmod 111 "${xonly}/root"
+    run_gate_npm "${xonly}/root/app" install clean@2.0.0
+    chmod 755 "${xonly}/root"
+    if (( GATE_RC == 100 )) \
+        && grep -qF -- "the lane cannot open ancestor directory ${xonly}/root, whose package.json is readable by its path, so the lane cannot tell whether ${xonly}/root is a workspace root" "${WORK}/err" \
+        && grep -qF -- "safe run one-shot-project add" "${WORK}/err" \
+        && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/frozen.log" && ! -s "${STUB_STATE}/delegate.log" ]] \
+        && [[ ! -e "${xonly}/root/app/node_modules" ]]; then
+      pass "T11g: member under a root that can be searched and not opened refuses 100 with a line that claims no change (0 npm calls)"
+    else
+      fail "T11g failed: rc=${GATE_RC} err=$(cat "${WORK}/err") npm=$(cat "${STUB_STATE}/npm.log" 2>/dev/null)"
+    fi
+  fi
+}
+
 case_cwd_inside_workspace_root
 case_selection_options_and_env
 case_failed_map_workspaces_probe
@@ -1873,6 +2648,7 @@ case_section_c_d_f
 case_section_g_h_i_j
 case_section_l_m_n_p
 case_private_origin_in_workspace
+case_ticket_2123_standalone_and_ancestors
 
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
 [[ "${FAIL}" -eq 0 ]]

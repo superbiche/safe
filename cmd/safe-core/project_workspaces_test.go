@@ -209,3 +209,61 @@ func TestParseBindArgsWorkspaces(t *testing.T) {
 		t.Fatalf("expected --files-only with --member-bin to be rejected")
 	}
 }
+
+func TestProjectWorkspacesAncestorAndCheckOnlyCLI(t *testing.T) {
+	dir := t.TempDir()
+	snap := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "package.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Non-strict --ancestor skips directory package.json
+	var out, errBuf bytes.Buffer
+	code := run([]string{"project-workspaces", "--ancestor", "--project", dir, "--snapshot-dir", snap}, bytes.NewReader(nil), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("--ancestor code=%d stderr=%s", code, errBuf.String())
+	}
+	var doc projectlane.WorkspaceDiscovery
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil || !doc.Ok || doc.HasWorkspaces {
+		t.Fatalf("--ancestor directory: got doc=%+v err=%v", doc, err)
+	}
+	// Strict --strict-ancestor refuses directory package.json
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"project-workspaces", "--strict-ancestor", "--project", dir, "--snapshot-dir", snap}, bytes.NewReader(nil), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("--strict-ancestor code=%d stderr=%s", code, errBuf.String())
+	}
+	doc = projectlane.WorkspaceDiscovery{}
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil || doc.Ok || doc.Reason != projectlane.ReasonWorkspaceUnreadable {
+		t.Fatalf("--strict-ancestor directory: got doc=%+v err=%v", doc, err)
+	}
+	// An ancestor whose package.json is not there (the gate listed it, so it
+	// vanished during the check) is a refusal document in both modes, exit 0.
+	bare := t.TempDir()
+	for _, flag := range []string{"--ancestor", "--strict-ancestor"} {
+		out.Reset()
+		errBuf.Reset()
+		code = run([]string{"project-workspaces", flag, "--project", bare, "--snapshot-dir", snap}, bytes.NewReader(nil), &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("%s on an absent manifest: code=%d stderr=%s", flag, code, errBuf.String())
+		}
+		doc = projectlane.WorkspaceDiscovery{}
+		if err := json.Unmarshal(out.Bytes(), &doc); err != nil || doc.Ok || doc.HasWorkspaces || doc.Reason != projectlane.ReasonWorkspaceUnreadable || doc.Detail != projectlane.AncestorManifestVanished {
+			t.Fatalf("%s on an absent manifest: got doc=%+v err=%v", flag, doc, err)
+		}
+	}
+	// --check-only with --snapshot-dir is a usage error (exit 2)
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"project-workspaces", "--check-only", "--project", dir, "--snapshot-dir", snap}, bytes.NewReader(nil), &out, &errBuf)
+	if code != 2 {
+		t.Fatalf("--check-only + --snapshot-dir: want exit 2, got %d", code)
+	}
+	// Combining --ancestor and --strict-ancestor is exit 2
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"project-workspaces", "--ancestor", "--strict-ancestor", "--project", dir}, bytes.NewReader(nil), &out, &errBuf)
+	if code != 2 {
+		t.Fatalf("--ancestor + --strict-ancestor: want exit 2, got %d", code)
+	}
+}
