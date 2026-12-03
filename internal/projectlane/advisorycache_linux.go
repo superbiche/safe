@@ -47,6 +47,14 @@ const (
 // look at the store between the two. It does nothing in the program.
 var advisoryHook = func(stage string) {}
 
+// advisoryCreate writes one entry's temporary file before it is renamed into place: createExclusive, which syncs it. A seam for the tests that fill
+// the store to its cap, tens of thousands of entries in all: they write through createExclusiveScratch, the same creation without the sync, because
+// what they hold is how many entries a Put leaves and in what order it works, never that an entry survives a power cut (ticket 2208).
+var advisoryCreate = func(dir *dirHandle, name string, content []byte) error {
+	_, err := dir.createExclusive(name, content, 0o600)
+	return err
+}
+
 // advisoryLockWait is how long a writer waits for the store's lock before it gives up (and writes nothing): bounded, so that a writer that cannot take
 // it fails without failing the command. A variable only so that a test can shorten it.
 var advisoryLockWait = 10 * time.Second
@@ -216,7 +224,7 @@ func (c AdvisoryCache) Put(classifier string, readings []AdvisoryReading, now ti
 			continue
 		}
 		temp := ".new-" + random
-		if _, err := dir.createExclusive(temp, append(raw, '\n'), 0o600); err != nil {
+		if err := advisoryCreate(dir, temp, append(raw, '\n')); err != nil {
 			continue
 		}
 		if err := renameat2(dir, temp, dir, advisoryEntryName(classifier, reading.AdvisoryKey), 0); err != nil {

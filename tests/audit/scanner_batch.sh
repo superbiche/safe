@@ -1919,12 +1919,13 @@ case_cache_a_withdrawal_that_is_not_a_timestamp_is_not_a_fact() {
   # F4. In the evidence mode a `withdrawn` member that is not a timestamp makes the record malformed: missing evidence for the identity and
   # nothing stored; once the service repairs the record under the same stamp the next command reads it as it is. A timestamp (with a fraction
   # of a second) still withdraws it.
-  local value out ok=1
+  local value out ok=1 n=0
   # (and the dates that never existed, which a conversion alone takes for dates: jq turns 29 February 2025 into 1 March and 31 April into 1 May)
   for value in '""' '"garbage"' '5' 'null' '{"a":1}' '"2026-13-45T00:00:00Z"' '"2026-10-01 00:00:00"' '"2026-10-01T00:00:00+02:00"' \
       '"2025-02-29T00:00:00Z"' '"2026-04-31T12:00:00Z"' '"2026-02-30T01:02:03.123Z"' '"2026-01-32T00:00:00Z"' '"2026-00-10T00:00:00Z"' \
       '"2026-01-01T24:00:00Z"' '"2026-01-01T25:00:00Z"' '"2026-01-01T00:60:00Z"' '"2026-01-01T00:00:61Z"'; do
-    setup_cache_case "cache-withdrawn-$RANDOM"
+    # a directory of its own for each value, named by a counter: never `$RANDOM`, whose two draws can be equal (ticket 2220)
+    setup_cache_case "cache-withdrawn-$(( ++n ))"
     printf '%s' '{"packages":[{"name":"a","version":"1.0.0"}]}' > "$CASE_HOME/req.json"
     jq --argjson w "$value" '.records["GHSA-c-1"].withdrawn = $w' "$OSV_DB" > "$OSV_DB.new" && mv "$OSV_DB.new" "$OSV_DB"
     out=$(run_ev2 --state-dir "$STATE" < "$CASE_HOME/req.json" 2>/dev/null) || ok=0

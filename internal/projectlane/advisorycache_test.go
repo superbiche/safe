@@ -29,6 +29,19 @@ func advPath(state, classifier string, key AdvisoryKey) string {
 	return filepath.Join(state, advisoryDir, advisoryEntryName(classifier, key))
 }
 
+// unsynced makes Put write its entries without the sync, for the length of one test. The tests that fill the store to its cap write more than
+// forty thousand entries between them: synced one by one, that took the package past Go's ten-minute budget on a loaded machine (ticket 2208).
+// What they hold is how many entries a Put leaves and what it does first, which the sync changes nothing to; the other tests of the cache keep the
+// program's own writer.
+func unsynced(t *testing.T) {
+	t.Helper()
+	old := advisoryCreate
+	advisoryCreate = func(dir *dirHandle, name string, content []byte) error {
+		return dir.createExclusiveScratch(name, content, 0o600)
+	}
+	t.Cleanup(func() { advisoryCreate = old })
+}
+
 func TestAdvisoryCacheRoundTripAndWhatTheKeyHolds(t *testing.T) {
 	state := privateState(t)
 	cache := AdvisoryCache{StateDir: state}
@@ -275,6 +288,7 @@ func TestAdvisoryCacheAHitWritesNothing(t *testing.T) {
 }
 
 func TestAdvisoryCacheIsBoundedAndPruned(t *testing.T) {
+	unsynced(t)
 	state := privateState(t)
 	cache := AdvisoryCache{StateDir: state}
 	dir := filepath.Join(state, advisoryDir)
@@ -344,6 +358,7 @@ func TestAdvisoryCacheRemovesOnlyWhatItWrote(t *testing.T) {
 }
 
 func TestAdvisoryCacheMakesRoomBeforeItWrites(t *testing.T) {
+	unsynced(t)
 	state := privateState(t)
 	cache := AdvisoryCache{StateDir: state}
 	dir := filepath.Join(state, advisoryDir)
@@ -426,6 +441,7 @@ func joinComma(parts []string) string {
 }
 
 func TestAdvisoryCachePutNeverWritesPastTheCap(t *testing.T) {
+	unsynced(t)
 	state := privateState(t)
 	cache := AdvisoryCache{StateDir: state}
 	dir := filepath.Join(state, advisoryDir)
@@ -488,6 +504,7 @@ func fresh(from, n int) []AdvisoryReading {
 
 // Two writers (two projects' commands share the store) took a store of 9,600 to 10,400: one writer at a time, the count, the room and the writes under one lock.
 func TestAdvisoryCacheTwoWritersKeepTheCap(t *testing.T) {
+	unsynced(t)
 	state := privateState(t)
 	prefill(t, state, "c", 0, 9600)
 	cache := AdvisoryCache{StateDir: state}
@@ -507,6 +524,7 @@ func TestAdvisoryCacheTwoWritersKeepTheCap(t *testing.T) {
 
 // Refreshing entries that exist takes no room: a full store stays full of what it held, the refreshed ones included.
 func TestAdvisoryCacheRefreshingEvictsNothing(t *testing.T) {
+	unsynced(t)
 	state := privateState(t)
 	prefill(t, state, "c", 0, AdvisoryCap)
 	cache := AdvisoryCache{StateDir: state}
