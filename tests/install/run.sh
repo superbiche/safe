@@ -148,6 +148,40 @@ case "${1:-}" in
                omit: (($c.omit // []) - ($c.include // []))}' <<<"${input}"
         fi
         ;;
+      registries)
+        [[ "${NODE_REGISTRIES_STATUS:-0}" == "0" ]] || exit "${NODE_REGISTRIES_STATUS}"
+        if [[ -n "${NODE_REGISTRIES_JSON:-}" ]]; then
+          printf '%s' "${NODE_REGISTRIES_JSON}"
+        else
+          reg_base='{"registry":"https://registry.npmjs.org/","scope":""}'
+          for rc_f in "${HOME}/.npmrc" ".npmrc"; do
+            [[ -r "${rc_f}" ]] || continue
+            while IFS= read -r rc_line || [[ -n "${rc_line}" ]]; do
+              rc_line="${rc_line#"${rc_line%%[![:space:]]*}"}"
+              [[ -z "${rc_line}" || "${rc_line}" == \#* || "${rc_line}" == \;* || "${rc_line}" != *=* ]] && continue
+              rk="${rc_line%%=*}"; rv="${rc_line#*=}"
+              rk="${rk%"${rk##*[![:space:]]}"}"; rv="${rv#"${rv%%[![:space:]]*}"}"; rv="${rv%"${rv##*[![:space:]]}"}"
+              case "${rk}" in
+                registry|scope|@*:registry)
+                  reg_base="$(jq -cn --argjson b "${reg_base}" --arg k "${rk}" --arg v "${rv}" '$b + {($k): $v}')"
+                  ;;
+              esac
+            done < "${rc_f}"
+          done
+          eff_ov="${NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON:-}"
+          is_frozen="$(jq -r '(.argv[0] // "") == "ci"' <<<"${input}" 2>/dev/null || echo false)"
+          [[ "${is_frozen}" != true || -z "${NPM_FROZEN_CONFIG_JSON:-}" ]] || eff_ov="${NPM_FROZEN_CONFIG_JSON}"
+          [[ -n "${eff_ov}" ]] || eff_ov='{}'
+          reg_ov="${NPM_LOCKDIFF_REGISTRY_CONFIG_JSON:-}"
+          [[ -n "${reg_ov}" ]] || reg_ov='{}'
+          jq -cn --argjson b "${reg_base}" --argjson e "${eff_ov}" --argjson r "${reg_ov}" '
+            ($b + $e + $r) as $m
+            | {schema_version: 1,
+               registry: (if ($m.registry | type) == "string" then $m.registry else "https://registry.npmjs.org/" end),
+               scope: (if ($m.scope | type) == "string" then $m.scope else "" end),
+               scoped: ($m | to_entries | map(select((.key | test("^@[^/]+:registry$")) and (.value | type == "string") and (.value != ""))) | from_entries)}'
+        fi
+        ;;
     esac
     exit 0
     ;;
@@ -10995,9 +11029,8 @@ lane_private_store() {
     --id p-npm --ecosystem npm --origin https://npm.private.example --namespace '@p/*' >/dev/null || return 1
 }
 
-# A project that touches an entry of a non-empty private store refuses BEFORE the
-# auditor runs anything (it resolves an npm of its own): trusted private origins
-# are the routing ticket's.
+# A registered scope that npm does not map to its origin blocks 104 (ruling a43)
+# BEFORE projection and BEFORE the auditor runs anything.
 case_project_lane_project_touching_the_private_store_refuses_before_the_auditor() {
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-private-touch" kept@1.0.0
@@ -11009,9 +11042,9 @@ case_project_lane_project_touching_the_private_store_refuses_before_the_auditor(
   before="$(lane_digests)"
   SAFE_AUDIT_REAL_PRIVATE=1 NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" \
     lane_run 'npm install clean@2.0.0'
-  assert_status 100 "$FUNCNAME" || return
+  assert_status 104 "$FUNCNAME" || return
   assert_lane_final_line install "$FUNCNAME" || return
-  assert_err_contains_fragment 'touches the private-registry store (@p/lib)' "$FUNCNAME" || return
+  assert_err_contains_fragment 'configuration.private_scope' "$FUNCNAME" || return
   assert_log_not_contains_fragment 'private-npm-project' "$FUNCNAME" || return
   assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME" || return
   assert_lane_untouched "${before}" "$FUNCNAME" || return
@@ -11866,43 +11899,42 @@ lane_private_case() { # <name> -- prepares a project and a registered namespace 
 
 case_project_lane_the_private_store_is_matched_over_every_name_without_an_auditor() {
   skip_lockdiff_case "$FUNCNAME" || return
-  local before kind
-  # by the manifest
+  local before
+  # unmapped registered scope blocks 104 (ruling a43) before projection and without an auditor
   lane_private_case "lane-pm-manifest" || { fail "$FUNCNAME: store"; return; }
   jq -c '.dependencies["@p/lib"] = "^1.0.0"' "${WORK_DIR}/package.json" > "${WORK_DIR}/package.json.new"
   mv "${WORK_DIR}/package.json.new" "${WORK_DIR}/package.json"
   lane_commit
   before="$(lane_digests)"
   SAFE_AUDIT_REAL_PRIVATE=1 lane_run 'npm install clean@2.0.0'
-  assert_status 100 "$FUNCNAME" || return
+  assert_status 104 "$FUNCNAME" || return
   assert_lane_final_line install "$FUNCNAME" || return
-  assert_err_contains_fragment 'touches the private-registry store' "$FUNCNAME" || return
+  assert_err_contains_fragment 'configuration.private_scope' "$FUNCNAME" || return
   assert_log_not_contains_fragment 'private-npm-project' "$FUNCNAME" || return
   assert_lane_untouched "${before}" "$FUNCNAME" || return
-  # by a nested entry path of the committed lockfile
+  # mapped scope + nested entry on registry.npmjs.org (public namesake) blocks 104 before anything is written, never entering EVIDENCE_INPUT
   lane_private_case "lane-pm-path" || { fail "$FUNCNAME: store"; return; }
+  printf '@p:registry=https://npm.private.example/\n' > "${WORK_DIR}/.npmrc"
   lane_lock kept@1.0.0 | jq -c '.packages["node_modules/kept/node_modules/@p/inner"] = {"version":"1.0.0","resolved":"https://registry.npmjs.org/@p/inner/-/inner-1.0.0.tgz","integrity":"'"$(lane_integrity inner)"'"}' > "${WORK_DIR}/package-lock.json"
   lane_commit
-  lane_run 'npm install clean@2.0.0'
-  assert_status 100 "$FUNCNAME" || return
-  assert_err_contains_fragment 'touches the private-registry store' "$FUNCNAME" || return
-  # by a legacy (version 2) identity
-  lane_private_case "lane-pm-legacy" || { fail "$FUNCNAME: store"; return; }
-  lane_lock kept@1.0.0 | jq -c '.lockfileVersion = 2 | .dependencies = {"legacyone": {"version": "1.0.0", "dependencies": {"x": {"version": "npm:@p/aliased@1.0.0"}}}}' > "${WORK_DIR}/package-lock.json"
-  lane_commit
-  lane_run 'npm install clean@2.0.0'
-  assert_status 100 "$FUNCNAME" || return
-  assert_err_contains_fragment 'touches the private-registry store' "$FUNCNAME" || return
-  # by a name first found by the projection, before any public evidence is asked for
+  NPM_LOCK_MUTATION_JSON="$(cat "${WORK_DIR}/package-lock.json")" lane_run 'npm install clean@2.0.0'
+  assert_status 104 "$FUNCNAME" || return
+  assert_err_contains_fragment 'private-origin violation' "$FUNCNAME" || return
+  ! grep -E '^(EVIDENCE_INPUT|SOCKET_REQUEST)	' "${LOG_FILE}" | grep -qF '@p/inner' || { fail "$FUNCNAME: @p/inner leaked into public evidence"; return; }
+  # mapped scope + projected @p/found on public registry blocks 104 without asking public evidence for @p/found
   lane_private_case "lane-pm-projected" || { fail "$FUNCNAME: store"; return; }
+  printf '@p:registry=https://npm.private.example/\n' > "${WORK_DIR}/.npmrc"
+  lane_commit
   before="$(lane_digests)"
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0 @p/found@1.0.0)" lane_run 'npm install clean@2.0.0'
-  assert_status 100 "$FUNCNAME" || return
-  assert_err_contains_fragment 'touches the private-registry store' "$FUNCNAME" || return
-  assert_log_not_contains_fragment 'EVIDENCE_INPUT' "$FUNCNAME" || return
+  assert_status 104 "$FUNCNAME" || return
+  assert_err_contains_fragment 'private-origin violation' "$FUNCNAME" || return
+  ! grep -E '^(EVIDENCE_INPUT|SOCKET_REQUEST)	' "${LOG_FILE}" | grep -qF '@p/found' || { fail "$FUNCNAME: @p/found leaked into public evidence"; return; }
   assert_lane_untouched "${before}" "$FUNCNAME" || return
-  # a project that touches nothing goes on, with no auditor at all
+  # a project with mapped scope that touches nothing private goes on, with no private-npm-project auditor at all
   lane_private_case "lane-pm-untouched" || { fail "$FUNCNAME: store"; return; }
+  printf '@p:registry=https://npm.private.example/\n' > "${WORK_DIR}/.npmrc"
+  lane_commit
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
     SAFE_AUDIT_REAL_PRIVATE=1 lane_run 'npm install clean@2.0.0'
   assert_status 0 "$FUNCNAME" || return
@@ -12403,17 +12435,14 @@ case_project_lane_baseline_a_private_name_only_the_baseline_carries_never_reache
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-private-baseline-only" kept@1.0.0 @p/lib@1.0.0
   lane_private_store || { fail "$FUNCNAME: cannot seed the private store"; return; }
+  printf '@p:registry=https://npm.private.example/\n' > "${WORK_DIR}/.npmrc"
+  lane_commit
   # the edit removes it from the lockfile on disk (the manifest never named it)
   lane_lock kept@1.0.0 > "${WORK_DIR}/package-lock.json"
-  local before
-  before="$(lane_digests)"
   : > "${LOG_FILE}"
-  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-  assert_status 100 "$FUNCNAME" || return
-  assert_lane_final_line install "$FUNCNAME" || return
-  assert_err_contains_fragment 'touches the private-registry store (@p/lib)' "$FUNCNAME" || return
-  assert_log_not_contains_fragment 'EVIDENCE_INPUT' "$FUNCNAME" || return
-  assert_lane_untouched "${before}" "$FUNCNAME" || return
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0'
+  assert_status 0 "$FUNCNAME" || return
+  assert_log_not_contains_fragment '@p/lib' "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
 
@@ -12710,12 +12739,14 @@ case_project_lane_baseline_the_evidence_request_never_carries_a_private_name_in_
       "${SAFE_CORE_TEST_BIN}" private-trust registry-add --policy "${HOME_DIR}/.config/safe/run/private-registries.json" \
         --id p-exact --ecosystem npm --origin https://npm.private.example --namespace '@q/internal-tool' >/dev/null || { fail "$FUNCNAME: exact grant"; return; }
     fi
+    printf '@p:registry=https://npm.private.example/\n' > "${WORK_DIR}/.npmrc"
     if [[ "${how}" == bundled-version ]]; then
       # a bundled member of a public package whose version field names something else
       lane_lock kept@1.0.0 | jq -c '.packages["node_modules/kept/node_modules/inner"] = {"version":"npm:@p/secret@1.0.0","inBundle":true}' > "${WORK_DIR}/package-lock.json"
       lane_commit
     fi
-    # the edit drops it from the lockfile on disk: it is on the baseline side of the request only
+    # the edit drops it from the manifest and lockfile on disk: it is on the baseline side of the request only
+    printf '{"name":"app","version":"1.0.0","dependencies":{"kept":"1.0.0"}}\n' > "${WORK_DIR}/package.json"
     lane_lock kept@1.0.0 > "${WORK_DIR}/package-lock.json"
     before="$(lane_digests)"
     : > "${LOG_FILE}"
@@ -12727,7 +12758,7 @@ case_project_lane_baseline_the_evidence_request_never_carries_a_private_name_in_
     if [[ "${how}" == bundled-version ]]; then
       assert_err_contains_fragment 'whose version is not an exact version' "$FUNCNAME: ${how}" || return
     else
-      assert_err_contains_fragment 'touches the private-registry store' "$FUNCNAME: ${how}" || return
+      assert_err_contains_fragment 'private_case_mismatch' "$FUNCNAME: ${how}" || return
     fi
   done
   pass "$FUNCNAME"
@@ -12783,8 +12814,9 @@ case_project_lane_baseline_a_mixed_case_private_name_in_the_manifest_refuses_bef
   before="$(lane_digests)"
   : > "${LOG_FILE}"
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-  lane_unsupported_case "$FUNCNAME" install 'a mixed-case private name' || return
-  assert_err_contains_fragment 'touches the private-registry store' "$FUNCNAME" || return
+  assert_status 100 "$FUNCNAME" || return
+  assert_lane_final_line install "$FUNCNAME" || return
+  assert_err_contains_fragment 'configuration.private_name_case' "$FUNCNAME" || return
   assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME" || return
   assert_log_not_contains_fragment 'EVIDENCE_INPUT' "$FUNCNAME" || return
   assert_lane_untouched "${before}" "$FUNCNAME" || return
@@ -13036,17 +13068,18 @@ case_project_lane_routing_a_compatibility_reason_never_outranks_a_safety_check()
   lane_run 'npm install clean'
   lane_unsupported_case "$FUNCNAME" install 'a refused argument beside a v1 lockfile' || return
   assert_err_not_contains_fragment '[lane: one-shot' "$FUNCNAME" || return
-  # ... with a private name: the private-name guard refuses
+  # ... with a mixed-case private name beside a v1 lockfile: the mixed-case private-name guard refuses
   lane_prepare "lane-safety-private" kept@1.0.0
   lane_private_store || { fail "$FUNCNAME: store"; return; }
   lane_lock kept@1.0.0 | jq -c '.lockfileVersion = 1' > "${WORK_DIR}/package-lock.json"
-  jq -c '.dependencies["@p/lib"] = "^1.0.0"' "${WORK_DIR}/package.json" > "${WORK_DIR}/package.json.new"
+  jq -c '.dependencies["@P/Lib"] = "^1.0.0"' "${WORK_DIR}/package.json" > "${WORK_DIR}/package.json.new"
   mv "${WORK_DIR}/package.json.new" "${WORK_DIR}/package.json"
   lane_commit
   : > "${LOG_FILE}"
   lane_run 'npm install clean@2.0.0'
-  lane_unsupported_case "$FUNCNAME" install 'a private name beside a v1 lockfile' || return
-  assert_err_contains_fragment 'touches the private-registry store' "$FUNCNAME" || return
+  assert_status 100 "$FUNCNAME" || return
+  assert_lane_final_line install "$FUNCNAME" || return
+  assert_err_contains_fragment 'configuration.private_name_case' "$FUNCNAME" || return
   assert_err_not_contains_fragment '[lane: one-shot' "$FUNCNAME" || return
   # ... with an .npmrc that is not admitted: both are compatibility reasons, both established, and NO npm of
   # the lane reads that project (only the route probe, in a scratch directory, ran) before today's gate
@@ -17854,17 +17887,15 @@ case_project_lane_oneshot_a_nested_route_ends_the_lane_at_its_owner() {
   [[ "$(grep -cP '^REAL\tnpm\tinstall' "${LOG_FILE}")" -eq 1 ]] || { fail "$FUNCNAME: not one delegation"; return; }
   assert_no_lane_operation "$FUNCNAME: nested" || return
   [[ "$(lane_record_count)" == 0 ]] || { fail "$FUNCNAME: a baseline was written"; return; }
-  # the private-registry store touched: hand-over before any public evidence reading
-  lane_prepare "lane-oneshot-private" kept@1.0.0
+  # a project with a non-admitted lockfile shape (v1 lockfile) hands over before any public evidence reading
+  lane_prepare "lane-oneshot-v1" kept@1.0.0
   lane_safe_run_stub
-  lane_private_store || { fail "$FUNCNAME: cannot seed the private store"; return; }
-  jq -c '.dependencies["@p/lib"] = "^1.0.0"' "${WORK_DIR}/package.json" > "${WORK_DIR}/package.json.new" && mv "${WORK_DIR}/package.json.new" "${WORK_DIR}/package.json"
-  lane_commit
+  lane_lock kept@1.0.0 | jq -c '.lockfileVersion = 1' > "${WORK_DIR}/package-lock.json"
   : > "${LOG_FILE}"
   SAFE_INSTALL_REAL_STATUS=7 LANE_PTY=1 LANE_PTY_ANSWERS=$'y\n' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
   unset SAFE_INSTALL_REAL_STATUS
-  assert_status 7 "$FUNCNAME: private store touched, confirmed" || return
-  assert_no_lane_operation "$FUNCNAME: no public evidence past a private-name decision" || return
+  assert_status 7 "$FUNCNAME: v1 lockfile, confirmed" || return
+  assert_no_lane_operation "$FUNCNAME: no public evidence past a v1 lockfile decision" || return
   pass "$FUNCNAME"
 }
 

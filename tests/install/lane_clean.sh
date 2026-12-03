@@ -95,6 +95,7 @@ case "${3:-}" in
   capability) printf '{"version":"11.12.1","atFloor":true,"missing":[]}\n'; exit 0 ;;
   agreement) printf '{"disagreements":[]}\n'; exit 0 ;;
   selection) printf '{"os":"linux","cpu":"x64","libc":"glibc","omit":[]}\n'; exit 0 ;;
+  registries) printf '{"schema_version":1,"registry":"https://registry.npmjs.org/","scope":"","scoped":{}}\n'; exit 0 ;;
 esac
 case "${1:-}" in
   */npm-cli.js)

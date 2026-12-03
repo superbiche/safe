@@ -162,14 +162,43 @@ The lane runs before the package manager is delegated to:
 - **npm, explicit specs and `-g`.** The scope mapping check. With the lock-diff
   lane (`dedupe`, `prune`), the projected lockfile entries of the name are
   checked too.
-  With the project lane switched on (`install.project_lane`) a registry that is
-  not the canonical public one, or a package of a scope mapped to another
-  registry, is refused after this check, not judged: the lane does not support
-  private origins yet. The lane runs no auditor for the private store: one matcher
-  (the store's namespace rules) is applied in the shell to every name the lane
-  knows (manifest, lockfile paths and legacy identities, projected names) before
-  any public evidence is asked for, and a project that touches a registered name
-  refuses.
+  With the project lane switched on (`install.project_lane`), trusted private
+  origins are handled directly by the lane (ticket 1653). `safe-core` reads the
+  private-registry stores (`private-registries.json`, `private-follow-state.json`,
+  and pinned signers from `config.json`) from the installation's roots record
+  (unreadable stores or a malformed `follow.signers` setting fail closed 100
+  before npm runs). A project's `.npmrc` may map a registered
+  scope (`@scope:registry`) to its canonical registered origin (with or without a
+  single trailing slash); the default `registry` remains the canonical public
+  registry. Before projection, the lane probes npm's effective registry mappings
+  through npm's own `@npmcli/config` loader across snapshot, projection, and
+  frozen environments (stripping inline credentials inside Node so no secret
+  leaves the process) and enforces ruling a43: any registered scope not mapped to
+  its registered origin blocks 104 before projection runs. Registered private
+  namespaces are appended to npm's `--min-release-age-exclude` filter and
+  asserted back so private packages are not subjected to the public cooldown.
+  In the projected graph, private artifacts (and anything bundled inside them)
+  are excluded from every public request (advisories, Socket, publish dates)
+  regardless of outcome; a trusted private artifact is bound to its registered
+  origin (path-prefix boundary, SRI integrity, no userinfo/query/fragment/backslash/dot-segment,
+  no own shrinkwrap) and logged as `ALLOWED_VIA_PRIVATE_REGISTRY` (plus a
+  `private_registry` JSONL event) only after a verified publication; a resolved
+  URL outside the registered origin (including a public namesake) is a
+  `private_origin` malice block (104) decided before anything is written (with a
+  per-command typed override at an operator terminal warning that no public
+  evidence is read, never recorded or exported); conflicting trusted origins or
+  a private package bundled inside another package stop as
+  `private_origin_review` (102 unattended, `[y/N]` once at an operator terminal,
+  never recorded). The post-publication scan passes `--filter-private-npm` to
+  `safe audit repo-audit . --deps-only --allow-missing-tools`, which queries
+  `safe-core` (strict store load) and, whenever at least one npm private
+  namespace is registered, filters registered private npm entries (and covered
+  bundled members) out of the npm inputs handed to `osv-scanner`, `npm audit`
+  (run in a fresh directory holding only the filtered lockfile and manifest,
+  with no `.npmrc`), and the staged `syft`/`grype` manifests while scanning
+  every other ecosystem in the project normally, recording the filter state and
+  omitted count in both the scan result and the lane report document, and
+  reporting other ecosystems' critical findings on stderr.
 - **npm projects (`install`, `ci`, `update`, `dedupe`, `prune`).** On a host
   with an npm private registry, two checks run:
   - **Scope mapping (ruling a43).** Every registered scope must map to its

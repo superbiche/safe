@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/superbiche/safe/internal/privtrust"
 )
 
 // The project's own .npmrc is read by safe, as text, before any npm run, and
@@ -39,7 +41,7 @@ var npmrcSettings = map[string]func(string) bool{
 	"registry": func(v string) bool { return v == CanonicalRegistry },
 }
 
-var reNpmrcKey = regexp.MustCompile(`^(?:@[A-Za-z0-9][A-Za-z0-9._~-]*:registry|[a-z][a-z0-9-]*)$`)
+var reNpmrcKey = regexp.MustCompile(`^(?:@[A-Za-z0-9~][A-Za-z0-9._~-]*:registry|[a-z][a-z0-9-]*)$`)
 
 func isBool(v string) bool { return v == "true" || v == "false" }
 
@@ -57,6 +59,16 @@ func NpmrcAllowList() []string {
 // AdmitNpmrc reads a project .npmrc and returns what it does not admit. The text
 // of a refusal is the setting's name, never its value: a value may be a credential.
 func AdmitNpmrc(raw []byte) []Refusal {
+	return AdmitNpmrcWithPrivate(raw, nil)
+}
+
+// AdmitNpmrcWithPrivate is AdmitNpmrc with the operator's effective private
+// registry view: a scoped registry setting (@scope:registry) also admits the
+// exact canonical origin (with an optional single trailing slash) of a
+// non-conflicting npm registry registered for that scope. The default registry
+// setting stays strictly canonical public.
+func AdmitNpmrcWithPrivate(raw []byte, private *privtrust.View) []Refusal {
+	scopeOrigins := private.NpmScopeOrigins()
 	var refusals []Refusal
 	refuse := func(line int, text, reason string) {
 		refusals = append(refusals, Refusal{Where: fmt.Sprintf(".npmrc line %d", line), Text: text, Reason: reason})
@@ -107,7 +119,19 @@ func AdmitNpmrc(raw []byte) []Refusal {
 		}
 		check := npmrcSettings[key]
 		if strings.HasPrefix(key, "@") {
-			check = npmrcSettings["registry"]
+			scope := strings.TrimSuffix(key, ":registry")
+			origins := scopeOrigins[scope]
+			check = func(v string) bool {
+				if v == CanonicalRegistry {
+					return true
+				}
+				for _, origin := range origins {
+					if v == origin || v == origin+"/" {
+						return true
+					}
+				}
+				return false
+			}
 		}
 		if check == nil {
 			refuse(number, key, "a setting that is not on the allow-list")

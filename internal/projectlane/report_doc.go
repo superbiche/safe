@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/superbiche/safe/internal/privtrust"
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
@@ -36,10 +37,10 @@ var (
 	promptEnded  = map[string]bool{"accepted": true, "declined": true, "unread": true}
 	severities   = map[string]bool{"critical": true, "high": true, "moderate": true, "low": true, "unknown": true}
 	advClasses   = map[string]bool{AdvisoryBlocking: true, AdvisoryAdverse: true, AdvisoryBelowHigh: true}
-	maliceSignal = map[string]bool{"blocklist": true, "malware_record": true, "socket_block": true}
+	maliceSignal = map[string]bool{"blocklist": true, "malware_record": true, "socket_block": true, MaliceSignalPrivateOrigin: true}
 	baselines    = map[string]bool{baselineGraph: true, baselineEmpty: true, baselineUnreadable: true}
 	outcomeState = map[string]bool{"clear": true, "stopped": true, "unbound": true}
-	classNames   = map[string]bool{ClassMalice: true, ClassBlockingAdvisory: true, ClassAdverseAdvisory: true, ClassMissingEvidence: true, "wait": true, ClassSocketRoot: true}
+	classNames   = map[string]bool{ClassMalice: true, ClassBlockingAdvisory: true, ClassAdverseAdvisory: true, ClassPrivateReview: true, ClassMissingEvidence: true, "wait": true, ClassSocketRoot: true}
 	socketOut    = map[string]bool{SocketClear: true, SocketAdverse: true, SocketUnavailable: true, SocketRateLimited: true, SocketConsentRequired: true, SocketPending: true, SocketBlocked: true}
 	gapCauses    = map[string]bool{GapAdvisoryReading: true, GapPublishTime: true, GapSocketUntied: true, GapSocketCache: true, GapBaselineUnreadable: true}
 	gapSides     = map[string]bool{"baseline": true, "target": true}
@@ -123,26 +124,37 @@ type ReportLockfiles struct {
 
 // ReportDecision is what the decision found, as typed values.
 type ReportDecision struct {
-	Baseline        string           `json:"baseline"`
-	Outcome         ReportOutcome    `json:"outcome"`
-	Classes         []ReportClass    `json:"classes"`
-	Entries         *int             `json:"entries"`
-	Difference      ReportDifference `json:"difference"`
-	Fixed           []ReportAdvisory `json:"fixed"`
-	AlreadyPresent  []ReportPresent  `json:"already_present"`
-	PresentBy       map[string]int   `json:"already_present_by_severity"`
-	IntroducedAdv   []ReportAdvisory `json:"introduced_advisories"`
-	AdvisoriesOther int              `json:"advisories_other"`
-	Malice          []ReportMalice   `json:"malice"`
-	MaliceOther     int              `json:"malice_other"`
-	Coverage        ReportCoverage   `json:"coverage"`
-	Cooldown        ReportCooldown   `json:"cooldown"`
-	Socket          []ReportSocket   `json:"socket"`
-	SocketOther     int              `json:"socket_other"`
-	Adverse         []ReportAdverse  `json:"adverse"`
-	AdverseOther    int              `json:"adverse_other"`
-	Unjudged        bool             `json:"unjudged"`
-	GapConfirmed    bool             `json:"gap_confirmed"`
+	Baseline         string                  `json:"baseline"`
+	Outcome          ReportOutcome           `json:"outcome"`
+	Classes          []ReportClass           `json:"classes"`
+	Entries          *int                    `json:"entries"`
+	Difference       ReportDifference        `json:"difference"`
+	Fixed            []ReportAdvisory        `json:"fixed"`
+	AlreadyPresent   []ReportPresent         `json:"already_present"`
+	PresentBy        map[string]int          `json:"already_present_by_severity"`
+	IntroducedAdv    []ReportAdvisory        `json:"introduced_advisories"`
+	AdvisoriesOther  int                     `json:"advisories_other"`
+	Malice           []ReportMalice          `json:"malice"`
+	MaliceOther      int                     `json:"malice_other"`
+	Coverage         ReportCoverage          `json:"coverage"`
+	Cooldown         ReportCooldown          `json:"cooldown"`
+	Socket           []ReportSocket          `json:"socket"`
+	SocketOther      int                     `json:"socket_other"`
+	Adverse          []ReportAdverse         `json:"adverse"`
+	AdverseOther     int                     `json:"adverse_other"`
+	Unjudged         bool                    `json:"unjudged"`
+	GapConfirmed     bool                    `json:"gap_confirmed"`
+	PrivateArtifacts []ReportPrivateArtifact `json:"private_artifacts,omitempty"`
+	PrivateOther     int                     `json:"private_other,omitempty"`
+}
+
+// ReportPrivateArtifact is a trusted private artifact bound to a registered
+// origin (host only, never a location or credential).
+type ReportPrivateArtifact struct {
+	Name       string   `json:"name"`
+	Version    string   `json:"version"`
+	Host       string   `json:"host"`
+	Registries []string `json:"registries"`
 }
 
 // ReportOutcome is where the decision stood.
@@ -646,6 +658,23 @@ func decisionOf(r Report, countsOnly bool) ReportDecision {
 			d.AdverseOther++
 		}
 	}
+	for _, p := range r.PrivateArtifacts {
+		host := reportHostOf(p.Origin)
+		regsOK := len(p.Registries) > 0
+		for _, id := range p.Registries {
+			if !privtrust.ValidRegistryID(id) {
+				regsOK = false
+				break
+			}
+		}
+		if goodName(p.Name) && goodVersion(p.Version) && host != "" && regsOK {
+			d.PrivateArtifacts = append(d.PrivateArtifacts, ReportPrivateArtifact{
+				Name: p.Name, Version: p.Version, Host: host, Registries: append([]string(nil), p.Registries...),
+			})
+		} else {
+			d.PrivateOther++
+		}
+	}
 	return d
 }
 
@@ -828,7 +857,8 @@ func scanOf(raw []byte) *ReportScan {
 	if s.Summary != nil {
 		in := *s.Summary
 		clean := ScanSummary{SchemaVersion: 1, CriticalTotal: capped(in.CriticalTotal), Critical: map[string]int{}, Unattributed: capped(in.Unattributed),
-			CoverageGaps: []ScanGap{}, CoverageOther: capped(in.CoverageOther), CoverageUnreadable: in.CoverageUnreadable}
+			CoverageGaps: []ScanGap{}, CoverageOther: capped(in.CoverageOther), CoverageUnreadable: in.CoverageUnreadable,
+			PrivateNpmFiltered: in.PrivateNpmFiltered, PrivateNpmOmitted: capped(in.PrivateNpmOmitted)}
 		known := map[string]bool{}
 		for _, e := range ScanEcosystems {
 			known[e] = true
@@ -898,7 +928,7 @@ func ValidateReportDocument(d ReportDocument) error {
 		return bad("the entries")
 	}
 	for _, n := range []int{df.DroppedCount, dec.Cooldown.Skipped, df.AddedCount, df.RemovedCount, df.ChangedCount, df.IntroducedCount, df.Other, dec.AdvisoriesOther, dec.MaliceOther, dec.Coverage.Gaps,
-		dec.Coverage.Other, dec.Cooldown.Days, dec.Cooldown.Checked, dec.Cooldown.Other, dec.Cooldown.Missing, dec.SocketOther, dec.AdverseOther} {
+		dec.Coverage.Other, dec.Cooldown.Days, dec.Cooldown.Checked, dec.Cooldown.Other, dec.Cooldown.Missing, dec.SocketOther, dec.AdverseOther, dec.PrivateOther} {
 		if n < 0 {
 			return bad("a count")
 		}
@@ -980,6 +1010,16 @@ func ValidateReportDocument(d ReportDocument) error {
 	for _, a := range dec.Adverse {
 		if !goodName(a.Name) || !goodVersion(a.Version) || !hostGrammar.MatchString(a.Host) {
 			return bad("an adverse artifact")
+		}
+	}
+	for _, p := range dec.PrivateArtifacts {
+		if !goodName(p.Name) || !goodVersion(p.Version) || !hostGrammar.MatchString(p.Host) || len(p.Registries) == 0 {
+			return bad("a private artifact")
+		}
+		for _, id := range p.Registries {
+			if !privtrust.ValidRegistryID(id) {
+				return bad("a private artifact registry")
+			}
 		}
 	}
 	for _, p := range d.Prompts {

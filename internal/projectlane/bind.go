@@ -3,26 +3,32 @@ package projectlane
 import (
 	"encoding/base64"
 	"fmt"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/superbiche/safe/internal/privtrust"
 )
 
 // Reasons an occurrence cannot be bound. They are stable identifiers: the gate
 // and the report name them, and a later ticket may route on them.
 const (
-	ReasonKindNotAdmitted    = "kind_not_admitted"
-	ReasonIntegrityMissing   = "integrity_missing"
-	ReasonIntegrityMalformed = "integrity_malformed"
-	ReasonOriginMissing      = "origin_missing"
-	ReasonOriginNotCanonical = "origin_not_canonical"
-	ReasonOwnShrinkwrap      = "own_shrinkwrap"
-	ReasonParentUnbound      = "bundled_parent_unbound"
-	ReasonLinkOutsideProject = "link_outside_project"
-	ReasonIdentityInvalid    = "identity_invalid"
+	ReasonKindNotAdmitted       = "kind_not_admitted"
+	ReasonIntegrityMissing      = "integrity_missing"
+	ReasonIntegrityMalformed    = "integrity_malformed"
+	ReasonOriginMissing         = "origin_missing"
+	ReasonOriginNotCanonical    = "origin_not_canonical"
+	ReasonOwnShrinkwrap         = "own_shrinkwrap"
+	ReasonParentUnbound         = "bundled_parent_unbound"
+	ReasonLinkOutsideProject    = "link_outside_project"
+	ReasonIdentityInvalid       = "identity_invalid"
+	ReasonPrivateOriginMismatch = "private_origin_mismatch"
+	ReasonPrivateOriginConflict = "private_origin_conflict"
+	ReasonPrivateCaseMismatch   = "private_case_mismatch"
 )
 
 // DefaultRegistryHost is npm's public registry, always an expected host.
@@ -62,6 +68,10 @@ type Bindability struct {
 // registryHosts adds expected hosts to npm's public registry. The result is
 // deterministic: unbound occurrences are sorted by path.
 func CheckBindable(graph Graph, registryHosts []string) Bindability {
+	return checkBindable(graph, registryHosts, nil, nil)
+}
+
+func checkBindable(graph Graph, registryHosts []string, overriddenPrivate, confirmedConflict map[Identity]bool) Bindability {
 	expected := map[string]struct{}{DefaultRegistryHost: {}}
 	for _, host := range registryHosts {
 		if host = strings.ToLower(strings.TrimSpace(host)); host != "" {
@@ -88,6 +98,9 @@ func CheckBindable(graph Graph, registryHosts []string) Bindability {
 			// the bundle from the registry, by name and version. Every reason
 			// that holds is reported, not the first: an invalid identity is
 			// not hidden by a shrinkwrap marker.
+			if occurrence.PrivateLane == PrivateLaneCaseMismatch {
+				result = append(result, ReasonPrivateCaseMismatch)
+			}
 			if !validPackageName(occurrence.Name) {
 				result = append(result, ReasonIdentityInvalid)
 			}
@@ -107,7 +120,7 @@ func CheckBindable(graph Graph, registryHosts []string) Bindability {
 		default:
 			// Everything else, a bundled entry that names a location of its own
 			// included, is bound on its own evidence.
-			result = bindReasons(occurrence, expected)
+			result = bindReasons(occurrence, expected, overriddenPrivate, confirmedConflict)
 		}
 		memo[occurrence.Path] = result
 		return result
@@ -138,7 +151,7 @@ func indexByPath(graph Graph) map[string]int {
 // bindReasons is EVERY reason an occurrence cannot be bound, in a stable order: what makes one
 // unsafe to read (an identity that cannot stand in a URL, a link that leaves the project) is
 // never hidden by a reason that only makes it unsupported.
-func bindReasons(occurrence Occurrence, expected map[string]struct{}) []string {
+func bindReasons(occurrence Occurrence, expected map[string]struct{}, overriddenPrivate, confirmedConflict map[Identity]bool) []string {
 	var out []string
 	switch occurrence.Kind {
 	case KindLink, KindLocal:
@@ -149,6 +162,9 @@ func bindReasons(occurrence Occurrence, expected map[string]struct{}) []string {
 	case KindRegistry:
 	default:
 		return []string{ReasonKindNotAdmitted}
+	}
+	if occurrence.PrivateLane == PrivateLaneCaseMismatch {
+		out = append(out, ReasonPrivateCaseMismatch)
 	}
 	if !validPackageName(occurrence.Name) || !validVersion(occurrence.Version) {
 		out = append(out, ReasonIdentityInvalid)
@@ -163,10 +179,81 @@ func bindReasons(occurrence Occurrence, expected map[string]struct{}) []string {
 	}
 	if occurrence.descriptor == "" {
 		out = append(out, ReasonOriginMissing)
-	} else if (validPackageName(occurrence.Name) && validVersion(occurrence.Version)) && !canonicalTarball(occurrence.descriptor, occurrence.Name, occurrence.Version, expected) {
-		out = append(out, ReasonOriginNotCanonical)
+		return out
+	}
+	validID := validPackageName(occurrence.Name) && validVersion(occurrence.Version)
+	privID := Identity{Name: occurrence.privateIdentityName(), Version: occurrence.Version}
+	switch occurrence.PrivateLane {
+	case PrivateLaneTrusted:
+		if !privateTarball(occurrence.descriptor, occurrence.PrivateOrigin) {
+			if !(overriddenPrivate[privID] && validID && canonicalTarball(occurrence.descriptor, occurrence.Name, occurrence.Version, expected)) {
+				out = append(out, ReasonPrivateOriginMismatch)
+			}
+		}
+	case PrivateLaneConflict:
+		if privateTarballAny(occurrence.descriptor, occurrence.PrivateOrigins) {
+			if !confirmedConflict[privID] {
+				out = append(out, ReasonPrivateOriginConflict)
+			}
+		} else if !(overriddenPrivate[privID] && validID && canonicalTarball(occurrence.descriptor, occurrence.Name, occurrence.Version, expected)) {
+			out = append(out, ReasonPrivateOriginMismatch)
+		}
+	case PrivateLaneCaseMismatch:
+		// Already recorded ReasonPrivateCaseMismatch above; never bind.
+	default:
+		if validID && !canonicalTarball(occurrence.descriptor, occurrence.Name, occurrence.Version, expected) {
+			out = append(out, ReasonOriginNotCanonical)
+		}
 	}
 	return out
+}
+
+// privateTarball reports whether resolved, AS WRITTEN in the lockfile, lies
+// strictly below privateOrigin with no userinfo, query, fragment, backslash or
+// dot-segment. The canonical-tarball rule stays exclusively for public hosts;
+// private registries use path-prefix binding plus SRI integrity and tree
+// verification against the judged lockfile.
+func privateTarball(resolved, privateOrigin string) bool {
+	if resolved == "" || privateOrigin == "" {
+		return false
+	}
+	if strings.ContainsAny(resolved, "\\?# \t\r\n") {
+		return false
+	}
+	if strings.Contains(strings.ToLower(resolved), "%5c") {
+		return false
+	}
+	u, err := url.Parse(resolved)
+	if err != nil || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg == "." || seg == ".." {
+			return false
+		}
+	}
+	if u.RawPath != "" {
+		for _, seg := range strings.Split(u.RawPath, "/") {
+			if seg == "." || seg == ".." {
+				return false
+			}
+		}
+	}
+	canon := privtrust.CanonicalURL(resolved)
+	base := privtrust.CanonicalURL(privateOrigin)
+	if canon == "" || base == "" {
+		return false
+	}
+	return strings.HasPrefix(canon, base+"/")
+}
+
+func privateTarballAny(resolved string, origins []string) bool {
+	for _, origin := range origins {
+		if privateTarball(resolved, origin) {
+			return true
+		}
+	}
+	return false
 }
 
 // bundledParentPath names the entry whose tarball carries a bundled entry:

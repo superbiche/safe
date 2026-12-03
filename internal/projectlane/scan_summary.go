@@ -40,6 +40,11 @@ type ScanSummary struct {
 	CoverageGaps       []ScanGap `json:"coverage_gaps"`
 	CoverageOther      int       `json:"coverage_other"`
 	CoverageUnreadable bool      `json:"coverage_unreadable"`
+	// PrivateNpmFiltered and PrivateNpmOmitted reflect the auditor's
+	// private_npm_filter block when repo-audit ran with --filter-private-npm
+	// and omitted registered private npm entries from npm scanners.
+	PrivateNpmFiltered bool `json:"private_npm_filtered,omitempty"`
+	PrivateNpmOmitted  int  `json:"private_npm_omitted,omitempty"`
 }
 
 // ScanGap is a scanner that did not give its whole coverage.
@@ -169,6 +174,18 @@ func ReadScanSummary(raw []byte) (ScanSummary, error) {
 		summary.CoverageGaps = summary.CoverageGaps[:maxScanFailures]
 	}
 	summary.CoverageOther = other
+	if raw, present := members["private_npm_filter"]; present {
+		var pf struct {
+			Filtered *bool `json:"filtered"`
+			Omitted  *int  `json:"omitted"`
+		}
+		if json.Unmarshal(raw, &pf) != nil || pf.Filtered == nil || pf.Omitted == nil || *pf.Omitted < 0 {
+			summary.CoverageUnreadable = true
+		} else if *pf.Filtered {
+			summary.PrivateNpmFiltered = true
+			summary.PrivateNpmOmitted = *pf.Omitted
+		}
+	}
 	return summary, nil
 }
 

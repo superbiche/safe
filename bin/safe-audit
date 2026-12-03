@@ -517,6 +517,17 @@ SCAN_RESULT_OUT=""
 # (--pip-requirement): audited by the pip-audit lane whatever their
 # basename, and part of the scan-cache evidence.
 declare -a SCAN_PIP_REQUIREMENTS=()
+# Private-npm filtering (--filter-private-npm on repo-audit): omits registered
+# private npm entries from npm-reading scanners (osv-scanner, npm audit, and
+# the staged syft/grype inputs) while keeping every other ecosystem's inputs
+# untouched.
+SCAN_FILTER_PRIVATE_NPM=0
+SCAN_PRIVATE_NPM_HAS_NS=0
+SCAN_PRIVATE_NPM_FILTERED=0
+SCAN_PRIVATE_NPM_OMITTED=0
+declare -A SCAN_PRIVATE_NPM_LOCK_MAP=()
+declare -A SCAN_PRIVATE_NPM_DIR_MAP=()
+declare -a SCAN_PRIVATE_NPM_UNFILTERABLE=()
 # Which evidence tiers came back degraded on the last scan. The result JSON has
 # carried this in tool_status all along, but the surface's closing line said
 # "finished" either way, so a lost tier read as a completed audit.
@@ -3022,7 +3033,17 @@ run_project_ecosystem_audits() {
     scanner="${PROJECT_SCANNERS[$ecosystem]}"
     output="$output_dir/${ecosystem}.json"
     case "$scanner" in
-      npm-audit) run_npm_audit_dir "$project_root" "$output" ;;
+      npm-audit)
+        local npm_dir="$project_root"
+        if (( SCAN_FILTER_PRIVATE_NPM )); then
+          local npm_root_abs=""
+          npm_root_abs="$(path_abs "$project_root" 2>/dev/null || printf '%s' "$project_root")"
+          if [[ -n "${SCAN_PRIVATE_NPM_DIR_MAP[$npm_root_abs]:-}" ]]; then
+            npm_dir="${SCAN_PRIVATE_NPM_DIR_MAP[$npm_root_abs]}"
+          fi
+        fi
+        run_npm_audit_dir "$npm_dir" "$output"
+        ;;
       pip-audit) run_pip_audit_dir "$project_root" "$output" ;;
       composer-audit) run_composer_audit_dir "$project_root" "$output" ;;
       cargo-audit) run_cargo_audit_dir "$project_root" "$output" ;;
@@ -3261,6 +3282,10 @@ render_scan_summary() {
   printf 'Mode: %s (%s)\n' \
     "$(jq -r '.scan_mode // "source"' "$result_path")" \
     "$(jq -r '.strategy' "$result_path")"
+  if jq -e '.private_npm_filter.filtered == true' "$result_path" >/dev/null 2>&1; then
+    printf 'Private npm filter: %s private-registry lockfile entry(ies) omitted from npm scanners\n' \
+      "$(jq -r '.private_npm_filter.omitted // 0' "$result_path")"
+  fi
   printf 'SBOM: %s packages cataloged (npm: %s, python: %s, go: %s, php: %s, rust: %s)\n\n' \
     "$(jq -r '.summary.packages_total' "$result_path")" \
     "$(jq -r '.summary.ecosystems.npm' "$result_path")" \
@@ -3644,6 +3669,13 @@ build_scan_result_from_artifacts() {
     verdict="WARN"
   fi
 
+  local priv_filter_active=false priv_filtered=false priv_omitted=0
+  if (( SCAN_FILTER_PRIVATE_NPM )); then
+    priv_filter_active=true
+    (( SCAN_PRIVATE_NPM_FILTERED )) && priv_filtered=true
+    priv_omitted="$SCAN_PRIVATE_NPM_OMITTED"
+  fi
+
   # Scanner payloads can exceed the OS per-argument limit; preserve them through stdin, never argv.
   printf '%s\n' "$ecosystem_audits_json" "$source_scan_json" "$tool_status_json" "$audit_totals_json" "$findings_json" | jq -s \
     --arg machine "$machine" \
@@ -3664,8 +3696,11 @@ build_scan_result_from_artifacts() {
     --argjson medium "$medium" \
     --argjson low "$low" \
     --arg verdict "$verdict" \
+    --argjson priv_filter_active "$priv_filter_active" \
+    --argjson priv_filtered "$priv_filtered" \
+    --argjson priv_omitted "$priv_omitted" \
     '.[0] as $ecosystem_audits | .[1] as $source_scan | .[2] as $tool_status
-    | .[3] as $audit_totals | .[4] as $findings | {
+    | .[3] as $audit_totals | .[4] as $findings | ({
       machine: $machine,
       date: $date,
       timestamp: $timestamp,
@@ -3695,7 +3730,7 @@ build_scan_result_from_artifacts() {
       ecosystem_audits: $ecosystem_audits,
       source_scan: $source_scan,
       verdict: $verdict
-    }' > "$build_tmp"
+    } + (if $priv_filter_active then {private_npm_filter: {filtered: $priv_filtered, omitted: $priv_omitted}} else {} end))' > "$build_tmp"
 
   # The document is assembled in a private file and only then published to the
   # shared per-day path: `<date>-scan.json` is one file per machine per day, so
@@ -3906,10 +3941,13 @@ scan_cache_key() {
   local tmp file digest rel
   tmp=$(safe_scratch_ensure; mktemp) || return 1
   printf '%s\n%s\n%s\n' "$machine" "$target" "$scan_mode" > "$tmp"
+  if (( SCAN_FILTER_PRIVATE_NPM )); then
+    printf 'filter-private-npm\t%s\t%s\t%s\n' "$SCAN_PRIVATE_NPM_HAS_NS" "$SCAN_PRIVATE_NPM_FILTERED" "$SCAN_PRIVATE_NPM_OMITTED" >> "$tmp"
+  fi
   scan_cache_scanner_fingerprint >> "$tmp"
   local -a evidence=()
   mapfile -t evidence < <(printf '%s\n' "$@" | LC_ALL=C sort -u)
-  local counted=0
+  local counted=0 hash_file file_abs dir_abs
   for file in "${evidence[@]}"; do
     [[ -n "$file" ]] || continue
     if [[ ! -r "$file" ]]; then
@@ -3918,7 +3956,19 @@ scan_cache_key() {
     fi
     rel="$file"
     [[ -n "$root" ]] && rel="${file#"$root"/}"
-    printf '%s  %s\n' "$(sha256sum "$file" | awk '{print $1}')" "$rel" >> "$tmp"
+    hash_file="$file"
+    if (( SCAN_FILTER_PRIVATE_NPM )); then
+      file_abs="$(path_abs "$file" 2>/dev/null || printf '%s' "$file")"
+      if [[ -n "${SCAN_PRIVATE_NPM_LOCK_MAP[$file_abs]:-}" ]]; then
+        hash_file="${SCAN_PRIVATE_NPM_LOCK_MAP[$file_abs]}"
+      elif [[ "$(basename -- "$file_abs")" == "package.json" ]]; then
+        dir_abs="$(dirname -- "$file_abs")"
+        if [[ -n "${SCAN_PRIVATE_NPM_DIR_MAP[$dir_abs]:-}" && -r "${SCAN_PRIVATE_NPM_DIR_MAP[$dir_abs]}/package.json" ]]; then
+          hash_file="${SCAN_PRIVATE_NPM_DIR_MAP[$dir_abs]}/package.json"
+        fi
+      fi
+    fi
+    printf '%s  %s\n' "$(sha256sum "$hash_file" | awk '{print $1}')" "$rel" >> "$tmp"
     counted=$((counted + 1))
   done
   if (( counted == 0 )); then
@@ -4016,10 +4066,131 @@ scan_cache_store() {
   return 0
 }
 
+# Under --filter-private-npm, filter every npm lockfile (package-lock.json and
+# npm-shrinkwrap.json) through `safe-core project-filter-lockfile --private-origins`
+# into per-root scratch directories so no registered private npm identity reaches
+# public scanners (osv-scanner, npm audit) or the staged SBOM inputs (syft/grype),
+# while leaving every other ecosystem's inputs untouched. Any filter failure fails
+# the scan immediately (never falling back to unfiltered npm files).
+prepare_private_npm_filter() {
+  local source="$1" filter_scratch="$2"
+  SCAN_PRIVATE_NPM_HAS_NS=0
+  SCAN_PRIVATE_NPM_FILTERED=0
+  SCAN_PRIVATE_NPM_OMITTED=0
+  SCAN_PRIVATE_NPM_LOCK_MAP=()
+  SCAN_PRIVATE_NPM_DIR_MAP=()
+  SCAN_PRIVATE_NPM_UNFILTERABLE=()
+
+  if [[ ! -x "${CORE_EXE:-}" ]]; then
+    warn "repo-audit --filter-private-npm: safe-core is unavailable beside safe-audit; refusing to scan unfiltered npm lockfiles"
+    return 1
+  fi
+
+  # Ask safe-core (strict store load: private-registries.json, private-follow-state.json,
+  # follow.signers) whether any npm private namespace is registered. An unreadable store,
+  # or an answer that is not the document the core writes (the key absent when nothing is
+  # registered, else a list of names), fails the scan (never "nothing registered"). Where no npm namespace is registered,
+  # nothing can be private and no lockfile (yarn.lock, pnpm-lock.yaml, bun.lock, ...) is
+  # left out or marked partial.
+  local ns_out="" ns_err="$filter_scratch/ns.err" ns_rc=0
+  ns_out="$("$CORE_EXE" project-admit --private-origins </dev/null 2>"$ns_err")" || ns_rc=$?
+  if (( ns_rc != 0 )) || ! jq -e 'type == "object" and .schema_version == 1 and .ok == true
+      and (if has("private_namespaces") then ((.private_namespaces | type) == "array" and all(.private_namespaces[]; type == "string" and length > 0)) else true end)' <<<"$ns_out" >/dev/null 2>&1; then
+    warn "repo-audit --filter-private-npm: cannot read private-registry stores (exit $ns_rc): $(first_line_summary "$(cat "$ns_err" 2>/dev/null || true)" 200)"
+    return 1
+  fi
+  if ! jq -e '((.private_namespaces // []) | length) > 0' <<<"$ns_out" >/dev/null 2>&1; then
+    return 0
+  fi
+  SCAN_PRIVATE_NPM_HAS_NS=1
+
+  local lf lf_abs base dir_abs root root_abs name idx=0
+  declare -A seen_locks=()
+
+  # One npm lockfile, once, named as npm names it: <directory>/<file name>. The filter
+  # reads through a symbolic link, as npm does.
+  private_npm_filter_lock() {
+    local lock_dir="$1" lock_base="$2"
+    local lock="$lock_dir/$lock_base" out_tmp filter_out filter_err filter_rc=0 omitted stage_dir
+    [[ -z "${seen_locks[$lock]:-}" ]] || return 0
+    seen_locks["$lock"]=1
+    idx=$((idx + 1))
+    out_tmp="$filter_scratch/lock-$idx"
+    filter_err="$filter_scratch/lock-$idx.err"
+    local -a fargs=(project-filter-lockfile --private-origins --lock "$lock" --out-dir "$out_tmp")
+    [[ ! -f "$lock_dir/package.json" || -L "$lock_dir/package.json" ]] || fargs+=(--manifest "$lock_dir/package.json")
+    filter_out="$("$CORE_EXE" "${fargs[@]}" </dev/null 2>"$filter_err")" || filter_rc=$?
+    if (( filter_rc != 0 )) || ! jq -e '.schema_version == 1 and (.filtered | type == "boolean") and (.omitted | type == "number") and (.omitted >= 0)' <<<"$filter_out" >/dev/null 2>&1; then
+      warn "repo-audit --filter-private-npm: failed to filter $lock (exit $filter_rc): $(first_line_summary "$(cat "$filter_err" 2>/dev/null || true)" 200)"
+      return 1
+    fi
+    if jq -e '.filtered == true' <<<"$filter_out" >/dev/null 2>&1; then
+      omitted="$(jq -r '.omitted' <<<"$filter_out" 2>/dev/null)"
+      SCAN_PRIVATE_NPM_FILTERED=1
+      SCAN_PRIVATE_NPM_OMITTED=$(( SCAN_PRIVATE_NPM_OMITTED + omitted ))
+      stage_dir="${SCAN_PRIVATE_NPM_DIR_MAP[$lock_dir]:-}"
+      if [[ -z "$stage_dir" ]]; then
+        stage_dir="$filter_scratch/root-$idx"
+        mkdir -p "$stage_dir"
+        SCAN_PRIVATE_NPM_DIR_MAP["$lock_dir"]="$stage_dir"
+      fi
+      cp -f "$out_tmp/package-lock.json" "$stage_dir/$lock_base"
+      if [[ -f "$out_tmp/package.json" ]]; then
+        cp -f "$out_tmp/package.json" "$stage_dir/package.json"
+      fi
+      SCAN_PRIVATE_NPM_LOCK_MAP["$lock"]="$stage_dir/$lock_base"
+    fi
+    return 0
+  }
+
+  for lf in ${CURRENT_LOCKFILES[@]+"${CURRENT_LOCKFILES[@]}"}; do
+    [[ -n "$lf" ]] || continue
+    lf_abs="$(path_abs "$lf" 2>/dev/null || printf '%s' "$lf")"
+    base="$(basename -- "$lf_abs")"
+    dir_abs="$(path_abs "$(dirname -- "$lf_abs")" 2>/dev/null || dirname -- "$lf_abs")"
+    case "$base" in
+      package-lock.json|npm-shrinkwrap.json)
+        private_npm_filter_lock "$dir_abs" "$base" || return 1
+        ;;
+      pnpm-lock.yaml|yarn.lock|bun.lock|bun.lockb)
+        [[ -z "${seen_locks[$lf_abs]:-}" ]] || continue
+        seen_locks["$lf_abs"]=1
+        SCAN_PRIVATE_NPM_UNFILTERABLE+=("$lf_abs")
+        ;;
+    esac
+  done
+
+  # npm audit runs in every project root and reads the npm lockfile it finds there,
+  # listed by discovery or not: discovery lists regular files a project's .safe-audit
+  # does not ignore, so a lockfile that is a symbolic link, or an ignored one, is not in
+  # CURRENT_LOCKFILES. Each root is asked with the test run_npm_audit_dir applies.
+  for root in ${CURRENT_PROJECT_ROOTS[@]+"${CURRENT_PROJECT_ROOTS[@]}"}; do
+    [[ -n "$root" ]] || continue
+    root_abs="$(path_abs "$root" 2>/dev/null || printf '%s' "$root")"
+    for name in package-lock.json npm-shrinkwrap.json; do
+      [[ -f "$root_abs/$name" ]] || continue
+      private_npm_filter_lock "$root_abs" "$name" || return 1
+    done
+  done
+  return 0
+}
+
 scan_source_into_result() {
   local machine="$1" source="$2" original_target="$3" strategy="$4" scan_mode="${5:-source}" allow_source_fallback="${6:-1}"
   vinfo "$machine: scan source=$(printf '%q' "$source") target=$(printf '%q' "$original_target") strategy=$strategy mode=$scan_mode fallback=$allow_source_fallback"
+  SCAN_PRIVATE_NPM_HAS_NS=0
+  SCAN_PRIVATE_NPM_FILTERED=0
+  SCAN_PRIVATE_NPM_OMITTED=0
+  SCAN_PRIVATE_NPM_LOCK_MAP=()
+  SCAN_PRIVATE_NPM_DIR_MAP=()
+  SCAN_PRIVATE_NPM_UNFILTERABLE=()
   gather_projects_from_source "$source" "$allow_source_fallback"
+
+  local filter_scratch=""
+  if (( SCAN_FILTER_PRIVATE_NPM )); then
+    new_scratch_dir filter_scratch
+    prepare_private_npm_filter "$source" "$filter_scratch" || return 1
+  fi
 
   local cache_key=""
   local -a cache_evidence=()
@@ -4056,9 +4227,53 @@ scan_source_into_result() {
   if [[ "$scan_mode" != "full" ]]; then
     syft_source="$scratch/source-stage"
     gather_scan_stage_from_current_files "$source" "$syft_source" "$scan_mode"
+    if (( SCAN_FILTER_PRIVATE_NPM && SCAN_PRIVATE_NPM_FILTERED )); then
+      local src_abs fdir frel fsub ffile
+      src_abs="$(path_abs "$source")"
+      for fdir in "${!SCAN_PRIVATE_NPM_DIR_MAP[@]}"; do
+        frel="$(relative_to "$src_abs" "$fdir")"
+        fsub="$syft_source"
+        [[ "$frel" == "." ]] || fsub="$syft_source/$frel"
+        mkdir -p "$fsub"
+        for ffile in package-lock.json npm-shrinkwrap.json package.json; do
+          [[ -f "${SCAN_PRIVATE_NPM_DIR_MAP[$fdir]}/$ffile" ]] && cp -f "${SCAN_PRIVATE_NPM_DIR_MAP[$fdir]}/$ffile" "$fsub/$ffile"
+        done
+      done
+    fi
   fi
 
-  osv_scan_lockfiles "$machine" "$osv_json" "${CURRENT_LOCKFILES[@]}"
+  local -a osv_lockfiles=()
+  if (( SCAN_FILTER_PRIVATE_NPM )); then
+    local lf lf_abs unfilt skip_lf
+    for lf in ${CURRENT_LOCKFILES[@]+"${CURRENT_LOCKFILES[@]}"}; do
+      lf_abs="$(path_abs "$lf" 2>/dev/null || printf '%s' "$lf")"
+      skip_lf=0
+      for unfilt in ${SCAN_PRIVATE_NPM_UNFILTERABLE[@]+"${SCAN_PRIVATE_NPM_UNFILTERABLE[@]}"}; do
+        [[ "$lf_abs" == "$unfilt" ]] && { skip_lf=1; break; }
+      done
+      (( skip_lf )) && continue
+      if [[ -n "${SCAN_PRIVATE_NPM_LOCK_MAP[$lf_abs]:-}" ]]; then
+        osv_lockfiles+=("${SCAN_PRIVATE_NPM_LOCK_MAP[$lf_abs]}")
+      else
+        osv_lockfiles+=("$lf")
+      fi
+    done
+    osv_scan_lockfiles "$machine" "$osv_json" ${osv_lockfiles[@]+"${osv_lockfiles[@]}"}
+    if (( ${#SCAN_PRIVATE_NPM_UNFILTERABLE[@]} > 0 )); then
+      local unfilt_labels
+      unfilt_labels="$(osv_uncovered_labels "${SCAN_PRIVATE_NPM_UNFILTERABLE[@]}")"
+      warn "osv-scanner skipped unfilterable npm lockfile(s) under --filter-private-npm: $unfilt_labels; those dependencies are not covered by this scan"
+      local prev_partial
+      prev_partial="$(jq -r '.partial // ""' "$osv_json" 2>/dev/null || true)"
+      if [[ -n "$prev_partial" ]]; then
+        osv_mark_partial "$osv_json" "${prev_partial}; unfilterable under --filter-private-npm: ${unfilt_labels}"
+      else
+        osv_mark_partial "$osv_json" "unfilterable under --filter-private-npm: ${unfilt_labels}"
+      fi
+    fi
+  else
+    osv_scan_lockfiles "$machine" "$osv_json" "${CURRENT_LOCKFILES[@]}"
+  fi
   run_source_risk_scan "$syft_source" "$source_scan_tmp" "$scan_mode"
   syft_generate_sbom "$machine" "$syft_source" "$sbom_tmp"
   grype_scan_sbom "$machine" "$sbom_tmp" "$grype_json"
@@ -13017,6 +13232,10 @@ repo_audit_command() {
       --project)
         die "repo-audit takes the project path as its argument: safe audit repo-audit [<path>]"
         ;;
+      --filter-private-npm)
+        SCAN_FILTER_PRIVATE_NPM=1
+        shift
+        ;;
       --*)
         local have_next=0
         [[ $# -ge 2 ]] && have_next=1
@@ -13312,7 +13531,7 @@ USAGE
   safe audit package-audit <pkg>@<version> [--ecosystem <name>] [--json]
 
   repo-audit — one project tree on this machine
-  safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools]
+  safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--filter-private-npm]
 
   machine-audit — whole machine roots, local or across the fleet
   safe audit machine-audit [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--project <path>] [--all | --machine <csv>]

@@ -93,6 +93,16 @@ if [[ "${1:-}" == */lane-probe.cjs ]]; then
       /usr/bin/printf '{"os":"linux","cpu":"x64","libc":"glibc","omit":[]}'
       exit 0
       ;;
+    registries)
+      # npm's registry configuration as the lane's probe reports it: the document a case wrote,
+      # else the public registry with no scope mapped.
+      if [[ -f "${STATE_DIR}/registries.json" ]]; then
+        /usr/bin/cat "${STATE_DIR}/registries.json"
+        exit 0
+      fi
+      /usr/bin/printf '{"schema_version":1,"registry":"https://registry.npmjs.org/","scope":"","scoped":{}}'
+      exit 0
+      ;;
     workspaces)
       if [[ -f "${STATE_DIR}/fail-map-workspaces" ]]; then
         exit 3
@@ -253,14 +263,17 @@ chmod +x "${LAYOUT}/safe-core"
 cat > "${LAYOUT}/safe-audit" <<'STUB'
 #!/usr/bin/env bash
 set -eu
+STATE_DIR="__STUB_STATE__"
 for a in "$@"; do
   if [[ "${a}" == "scanner-batch" ]]; then
     req="$(/usr/bin/cat)"
+    /usr/bin/printf 'EVIDENCE_INPUT\t%s\n' "${req}" >> "${STATE_DIR}/audit-requests.log"
     /usr/bin/jq -c '{schema_version: 1, policy: {block_severities: ["critical"]}, identities: [.packages[] | {name, version, coverage: "complete", gap: "", advisories: []}], blocklist: []}' <<<"${req}"
     exit 0
   fi
   if [[ "${a}" == "--evidence-only" ]]; then
     req="$(/usr/bin/cat)"
+    /usr/bin/printf 'SOCKET_INPUT\t%s\n' "${req}" >> "${STATE_DIR}/audit-requests.log"
     /usr/bin/jq -c '{schema_version: 1, roots: [.roots[] | {name, version, outcome: "clear", gate_exit: 0, line: "ok", causes: [], cached: false}], cached_blocks: [], cache_gap: ""}' <<<"${req}"
     exit 0
   fi
@@ -273,6 +286,7 @@ for a in "$@"; do
     exit 0
   fi
   if [[ "${a}" == "repo-audit" ]]; then
+    /usr/bin/printf 'REPO_AUDIT\t%s\n' "$*" >> "${STATE_DIR}/audit-requests.log"
     # Find --result-out
     out=""
     prev=""
@@ -288,6 +302,7 @@ for a in "$@"; do
 done
 exit 0
 STUB
+sed -i "s|__STUB_STATE__|${STUB_STATE}|g" "${LAYOUT}/safe-audit"
 chmod +x "${LAYOUT}/safe-audit"
 
 # --- Assert stand-in behaviour BEFORE relying on any stand-in ---
@@ -1679,6 +1694,171 @@ JSON
   done
 }
 
+# --- Case 14: a registered private origin inside a workspace (tickets 1653 and 1654 together) ---
+# A member takes a package of a registered private namespace. The store is the layout's own;
+# the registry mapping is the project's committed .npmrc, reported by the stand-in registries probe.
+case_private_origin_in_workspace() {
+  local ws="${WORK}/ws-private" store="${RUN_CFG_DIR}/private-registries.json"
+  local corp_sri clean_sri kept_sri audit_log
+  corp_sri="$(fake_sri "@corp/lib@1.0.0")"
+  clean_sri="$(fake_sri "clean@2.0.0")"
+  kept_sri="$(fake_sri "kept@1.0.0")"
+  audit_log="$(safe_test_root "${LAYOUT}" data)/run/audit.log"
+  if ! "${LAYOUT}/safe-core.real" private-trust registry-add --policy "${store}" \
+      --id corp --ecosystem npm --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null; then
+    fail "X: the private namespace could not be registered in the layout's store"
+    return 0
+  fi
+
+  make_private_ws() {
+    make_ws_repo "${ws}"
+    printf '@corp:registry=https://npm.corp.example/api/npm/\n' > "${ws}/.npmrc"
+    ( cd "${ws}" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git add -A \
+      && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -c user.name=t -c user.email=t@example.invalid commit -q -m npmrc )
+  }
+  # $1: the registry npm resolved @corp/lib from in the projection.
+  write_private_projection() {
+    local corp_resolved="$1"
+    cat > "${STUB_STATE}/proj-lock.json" <<JSON
+{
+  "name": "ws-root",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "packages": {
+    "": {"name": "ws-root", "version": "1.0.0", "workspaces": ["packages/*"]},
+    "packages/alpha": {"name": "@ws/alpha", "version": "1.0.0", "bin": {"alpha-cli": "bin/cli.js"}, "dependencies": {"@corp/lib": "1.0.0", "clean": "2.0.0"}},
+    "node_modules/@ws/alpha": {"resolved": "packages/alpha", "link": true},
+    "packages/beta": {"name": "beta", "version": "1.0.0", "dependencies": {"kept": "1.0.0"}},
+    "node_modules/beta": {"resolved": "packages/beta", "link": true},
+    "node_modules/@corp/lib": {"version": "1.0.0", "resolved": "${corp_resolved}/@corp/lib/-/lib-1.0.0.tgz", "integrity": "${corp_sri}"},
+    "node_modules/clean": {"version": "2.0.0", "resolved": "https://registry.npmjs.org/clean/-/clean-2.0.0.tgz", "integrity": "${clean_sri}"},
+    "node_modules/kept": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/kept/-/kept-1.0.0.tgz", "integrity": "${kept_sri}"}
+  }
+}
+JSON
+    mkdir -p "${STUB_STATE}/proj-files/packages/alpha"
+    printf '{"name":"@ws/alpha","version":"1.0.0","bin":{"alpha-cli":"bin/cli.js"},"dependencies":{"@corp/lib":"1.0.0","clean":"2.0.0"}}\n' > "${STUB_STATE}/proj-files/packages/alpha/package.json"
+    mkdir -p "${STUB_STATE}/ci-tree/node_modules/@ws" "${STUB_STATE}/ci-tree/node_modules/.bin" \
+      "${STUB_STATE}/ci-tree/node_modules/@corp/lib" "${STUB_STATE}/ci-tree/node_modules/clean" "${STUB_STATE}/ci-tree/node_modules/kept"
+    ln -s "../../packages/alpha" "${STUB_STATE}/ci-tree/node_modules/@ws/alpha"
+    ln -s "../packages/beta" "${STUB_STATE}/ci-tree/node_modules/beta"
+    ln -s "../@ws/alpha/bin/cli.js" "${STUB_STATE}/ci-tree/node_modules/.bin/alpha-cli"
+    printf '{"name":"@corp/lib","version":"1.0.0"}\n' > "${STUB_STATE}/ci-tree/node_modules/@corp/lib/package.json"
+    printf '{"name":"clean","version":"2.0.0"}\n' > "${STUB_STATE}/ci-tree/node_modules/clean/package.json"
+    printf '{"name":"kept","version":"1.0.0"}\n' > "${STUB_STATE}/ci-tree/node_modules/kept/package.json"
+  }
+  write_mapped_registries() {
+    printf '{"schema_version":1,"registry":"https://registry.npmjs.org/","scope":"","scoped":{"@corp:registry":"https://npm.corp.example/api/npm/"}}\n' > "${STUB_STATE}/registries.json"
+  }
+  # 0 when $1 is among the identities a public reader is asked about: the advisory request's packages,
+  # the Socket request's roots and cached identities. (The blocklist names are checked against the
+  # operator's own list, on this machine: a private name stays among them.)
+  asked_of_public_evidence() {
+    local wanted="$1" kind payload
+    [[ -r "${STUB_STATE}/audit-requests.log" ]] || return 1
+    while IFS=$'\t' read -r kind payload; do
+      case "${kind}" in
+        EVIDENCE_INPUT)
+          jq -e --arg n "${wanted}" '[.packages[].name] | index($n) != null' <<<"${payload}" >/dev/null 2>&1 && return 0
+          ;;
+        SOCKET_INPUT)
+          jq -e --arg n "${wanted}" '[(.roots // [])[].name, (.cached // [])[].name] | index($n) != null' <<<"${payload}" >/dev/null 2>&1 && return 0
+          ;;
+      esac
+    done < "${STUB_STATE}/audit-requests.log"
+    return 1
+  }
+
+  # X1: the scope is mapped to its registered origin and npm resolved the package from it: served.
+  make_private_ws
+  reset_stub_state; set_default_ws_map; write_mapped_registries
+  write_private_projection "https://npm.corp.example/api/npm"
+  : > "${audit_log}" 2>/dev/null || true
+  run_gate_npm "${ws}" install -w @ws/alpha @corp/lib@1.0.0 clean@2.0.0
+  if (( GATE_RC == 0 )) \
+      && grep -q '"@corp/lib":"1.0.0"' "${ws}/packages/alpha/package.json" \
+      && [[ -f "${ws}/node_modules/@corp/lib/package.json" && -f "${ws}/node_modules/clean/package.json" ]] \
+      && ! grep -q '"@corp/lib"' "${ws}/packages/beta/package.json" \
+      && asked_of_public_evidence clean \
+      && ! asked_of_public_evidence '@corp/lib' \
+      && grep -E '^REPO_AUDIT' "${STUB_STATE}/audit-requests.log" | grep -q -- '--filter-private-npm' \
+      && grep -q 'ALLOWED_VIA_PRIVATE_REGISTRY.*registry=corp origin=https://npm.corp.example/api/npm name=@corp/lib version=1.0.0' "${audit_log}"; then
+    pass "X1: install -w @ws/alpha @corp/lib@1.0.0 clean@2.0.0 is served: the private package is bound to its origin, only clean is asked of public evidence, the scan is asked filtered"
+  else
+    fail "X1 failed: rc=${GATE_RC} err=$(cat "${WORK}/err") requests=$(cat "${STUB_STATE}/audit-requests.log" 2>/dev/null) audit=$(cat "${audit_log}" 2>/dev/null)"
+  fi
+
+  # X2: the registered scope is not mapped (npm would ask the public registry for it): 104 before the projection.
+  make_private_ws
+  reset_stub_state; set_default_ws_map
+  write_private_projection "https://npm.corp.example/api/npm"
+  run_gate_npm "${ws}" install -w @ws/alpha @corp/lib@1.0.0 clean@2.0.0
+  if (( GATE_RC == 104 )) && grep -q 'configuration.private_scope' "${WORK}/err" \
+      && [[ "$(wc -l < "${WORK}/err" | tr -d ' ')" == 1 ]] \
+      && grep -q '^NPM_CALL: config list ' "${STUB_STATE}/npm.log" \
+      && ! grep -qv '^NPM_CALL: config list ' "${STUB_STATE}/npm.log" \
+      && ! grep -q '"@corp/lib"' "${ws}/packages/alpha/package.json" \
+      && [[ ! -e "${ws}/node_modules" ]] \
+      && ! grep -qE '^(EVIDENCE_INPUT|SOCKET_INPUT)' "${STUB_STATE}/audit-requests.log" 2>/dev/null; then
+    pass "X2: an unmapped registered scope in a workspace blocks 104 before the projection (one line, npm asked for its configuration only, nothing written)"
+  else
+    fail "X2 failed: rc=${GATE_RC} err=$(cat "${WORK}/err") npm=$(cat "${STUB_STATE}/npm.log" 2>/dev/null)"
+  fi
+
+  # X3: the scope is mapped, yet npm resolved the member's private package from the public registry: 104, nothing written.
+  make_private_ws
+  reset_stub_state; set_default_ws_map; write_mapped_registries
+  write_private_projection "https://registry.npmjs.org"
+  run_gate_npm "${ws}" install -w @ws/alpha @corp/lib@1.0.0 clean@2.0.0
+  if (( GATE_RC == 104 )) \
+      && grep -q 'private-origin violation on @corp/lib@1.0.0 (resolved from https://registry.npmjs.org/' "${WORK}/err" \
+      && ! grep -q '"@corp/lib"' "${ws}/packages/alpha/package.json" \
+      && [[ ! -e "${ws}/node_modules" ]] \
+      && asked_of_public_evidence clean \
+      && ! asked_of_public_evidence '@corp/lib'; then
+    pass "X3: a member's private package resolved from the public registry blocks 104 (nothing written, the name asked of no public evidence)"
+  else
+    fail "X3 failed: rc=${GATE_RC} err=$(cat "${WORK}/err") requests=$(cat "${STUB_STATE}/audit-requests.log" 2>/dev/null)"
+  fi
+
+  # X4: the committed lockfile of the workspace already holds a member's private package from the public registry.
+  # The entry is the decision's to block (104), not a lockfile "safe cannot bind": npm ci writes nothing.
+  make_ws_repo "${ws}"
+  printf '@corp:registry=https://npm.corp.example/api/npm/\n' > "${ws}/.npmrc"
+  printf '{"name":"@ws/alpha","version":"1.0.0","bin":{"alpha-cli":"bin/cli.js"},"dependencies":{"@corp/lib":"1.0.0"}}\n' > "${ws}/packages/alpha/package.json"
+  cat > "${ws}/package-lock.json" <<JSON
+{
+  "name": "ws-root",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "packages": {
+    "": {"name": "ws-root", "version": "1.0.0", "workspaces": ["packages/*"]},
+    "packages/alpha": {"name": "@ws/alpha", "version": "1.0.0", "bin": {"alpha-cli": "bin/cli.js"}, "dependencies": {"@corp/lib": "1.0.0"}},
+    "node_modules/@ws/alpha": {"resolved": "packages/alpha", "link": true},
+    "packages/beta": {"name": "beta", "version": "1.0.0", "dependencies": {"kept": "1.0.0"}},
+    "node_modules/beta": {"resolved": "packages/beta", "link": true},
+    "node_modules/@corp/lib": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/@corp/lib/-/lib-1.0.0.tgz", "integrity": "${corp_sri}"},
+    "node_modules/kept": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/kept/-/kept-1.0.0.tgz", "integrity": "${kept_sri}"}
+  }
+}
+JSON
+  ( cd "${ws}" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git add -A \
+    && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -c user.name=t -c user.email=t@example.invalid commit -q -m private-from-public )
+  reset_stub_state; set_default_ws_map; write_mapped_registries
+  run_gate_npm "${ws}" ci
+  if (( GATE_RC == 104 )) \
+      && grep -q 'private-origin violation on @corp/lib@1.0.0 (resolved from https://registry.npmjs.org/' "${WORK}/err" \
+      && ! grep -q 'safe cannot bind' "${WORK}/err" \
+      && [[ ! -e "${ws}/node_modules" ]] \
+      && ! asked_of_public_evidence '@corp/lib'; then
+    pass "X4: npm ci on a workspace whose committed lockfile holds a member's private package from the public registry blocks 104 (the decision's block, nothing written)"
+  else
+    fail "X4 failed: rc=${GATE_RC} err=$(cat "${WORK}/err") npm=$(cat "${STUB_STATE}/npm.log" 2>/dev/null)"
+  fi
+
+  rm -f -- "${store}"
+}
+
 case_cwd_inside_workspace_root
 case_selection_options_and_env
 case_failed_map_workspaces_probe
@@ -1692,6 +1872,7 @@ case_section_b_mutation_guards
 case_section_c_d_f
 case_section_g_h_i_j
 case_section_l_m_n_p
+case_private_origin_in_workspace
 
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
 [[ "${FAIL}" -eq 0 ]]

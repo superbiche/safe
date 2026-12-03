@@ -5077,6 +5077,55 @@ if (mode === 'capability') {
     }
     process.exit(3)
   })
+} else if (mode === 'registries') {
+  // npm's own @npmcli/config loader with the lane's environment, cwd and argv;
+  // userinfo is stripped inside Node so no credential ever leaves this process.
+  let Config, defs
+  try {
+    Config = mod('@npmcli/config')
+    defs = mod('@npmcli/config/lib/definitions')
+  } catch (e) { process.exit(3) }
+  if (typeof Config !== 'function' || !defs || !defs.definitions || !defs.flatten || !defs.shorthands) process.exit(3)
+  if (!Array.isArray(input.argv) || !input.argv.every((a) => typeof a === 'string')) process.exit(3)
+  const strip = (raw) => {
+    if (typeof raw !== 'string') return ''
+    const s = raw.trim()
+    if (!s) return ''
+    try {
+      const u = new URL(s)
+      if (u.search !== '' || u.hash !== '') return 'invalid://query-or-fragment'
+      u.username = ''
+      u.password = ''
+      return u.href
+    } catch (e) {
+      return 'invalid://unparseable'
+    }
+  }
+  ;(async () => {
+    const cfg = new Config({
+      npmPath: npmDir,
+      definitions: defs.definitions,
+      flatten: defs.flatten,
+      shorthands: defs.shorthands,
+      argv: ['node', 'npm', ...input.argv],
+      cwd: process.cwd(),
+      env: process.env,
+    })
+    await cfg.load()
+    if (!cfg.flat || typeof cfg.flat !== 'object') process.exit(3)
+    const registry = strip(cfg.flat.registry)
+    const scope = typeof cfg.flat.scope === 'string' ? cfg.flat.scope : ''
+    const scoped = {}
+    for (const key of Object.keys(cfg.flat).sort()) {
+      if (key.startsWith('@') && key.endsWith(':registry') && key.length > '@:registry'.length) {
+        const val = cfg.flat[key]
+        if (typeof val === 'string' && val.trim() !== '') {
+          scoped[key] = strip(val)
+        }
+      }
+    }
+    out({ schema_version: 1, registry, scope, scoped })
+  })().catch(() => process.exit(3))
 } else {
   process.exit(2)
 }
@@ -5113,6 +5162,28 @@ safe_gate_lane_probe_node() {
     [[ ! "${SAFE_GATE_LANE_LOCKFD:-}" =~ ^[0-9]+$ ]] || eval "exec ${SAFE_GATE_LANE_LOCKFD}<&-"
     exec "${SAFE_GATE_LANE_ENV[@]}" "${SAFE_GATE_LANE_NODE}" "${script}" "${SAFE_GATE_LANE_NPM_DIR}" "${mode}" < "${input}" > "${output}" 2>/dev/null
   )
+}
+
+# Runs one mode of the probe script in a given working directory (snap, proj, frozen).
+safe_gate_lane_probe_node_in() {
+  local cwd="$1" mode="$2" input="$3" output="$4" script="${SAFE_GATE_LANE_SCRATCH}/lane-probe.cjs"
+  [[ -f "${script}" ]] || safe_gate_lane_write_probe_script "${script}" || return 1
+  safe_gate_lane_node_in "${cwd}" "${script}" "${SAFE_GATE_LANE_NPM_DIR}" "${mode}" < "${input}" > "${output}" 2>/dev/null
+}
+
+# Probes npm's effective registry configuration directly through @npmcli/config
+# in a given directory with the lane's exact environment and arguments. Credentials
+# are stripped inside Node before anything is written to $2. Fails closed on any
+# load/shape error (never returns "no scope mapped").
+safe_gate_project_lane_registries_probe() {
+  local dir="$1" out="$2" in="${SAFE_GATE_LANE_SCRATCH}/registries.in"
+  shift 2
+  jq -cn '$ARGS.positional | {argv: .}' --args -- "$@" > "${in}" || return 1
+  safe_gate_lane_probe_node_in "${dir}" registries "${in}" "${out}" || return 1
+  jq -e -s 'length == 1 and (.[0] | .schema_version == 1
+    and (.registry | type == "string") and (.scope | type == "string")
+    and (.scoped | type == "object")
+    and ([.scoped | to_entries[] | (.key | test("^@[^/]+:registry$")) and (.value | type == "string")] | all))' "${out}" >/dev/null 2>&1
 }
 
 # The command the SELECTED npm itself resolves a token to (its own resolution: exact name, alias,
@@ -5282,6 +5353,16 @@ safe_gate_project_lane_paths_reason() {
   return 1
 }
 
+# Refusal when safe-core exits 100 loading the operator's private-registry trust
+# inputs (private-registries.json, private-follow-state.json, or follow.signers
+# in the run configuration). One unified refusal names all three inputs and the
+# repair path without parsing stderr text. $1 verb.
+safe_gate_project_lane_refuse_private_store() {
+  local verb="$1"
+  safe_gate_project_lane_refuse 100 "${verb}" "the private-registry stores cannot be read (private-registries.json, private-follow-state.json, or follow.signers in the run configuration; audit-infrastructure breakage, not a package finding)" "repair the store files or set follow.signers to a list of fingerprints at an operator terminal, then retry"
+  return $?
+}
+
 # Admission, in Go (internal/projectlane/admit.go): every source the arguments,
 # the manifest and its typed overrides, and the lockfile's dependency edges name
 # is a registry package as npm classifies it, and the registry rules hold for
@@ -5290,10 +5371,14 @@ safe_gate_project_lane_paths_reason() {
 safe_gate_project_lane_admit() {
   local verb="$1" doc="${SAFE_GATE_LANE_SCRATCH}/admit.json" rc=0 text=""
   shift
-  "${SAFE_GATE_LANE_CORE}" project-admit "$@" >"${doc}" 2>"${SAFE_GATE_LANE_SCRATCH}/admit.err" || rc=$?
+  "${SAFE_GATE_LANE_CORE}" project-admit --private-origins "$@" >"${doc}" 2>"${SAFE_GATE_LANE_SCRATCH}/admit.err" || rc=$?
   if (( rc == 4 )) && [[ "${SAFE_GATE_LANE_ADMIT_BASELINE:-0}" == "1" ]]; then
     # A committed lockfile the core cannot decode is missing evidence, whichever step meets it.
     safe_gate_project_lane_refuse 102 "${verb}" "the committed lockfile cannot be decoded, so what the command introduces cannot be told (audit-infrastructure breakage, not a package finding)" "repair the lockfile and retry"
+    return $?
+  fi
+  if (( rc == 100 )); then
+    safe_gate_project_lane_refuse_private_store "${verb}"
     return $?
   fi
   if (( rc != 0 )); then
@@ -5317,12 +5402,35 @@ safe_gate_project_lane_admit() {
                  if .route == "established" then ($allowed_files | index($f) != null)
                  elif .route == "fix_member" then ($member_files | index($f) != null)
                  else ($f == "" or ($allowed_files | index($f) != null)) end)
+            and ((has("exit") | not) or (.exit | IN(100, 102, 104)))
           ] | all))' "${doc}" >/dev/null 2>&1; then
     safe_gate_project_lane_refuse 100 "${verb}" "admission returned no usable document (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"
     return $?
   fi
   if jq -e '.ok == false' "${doc}" >/dev/null 2>&1; then
     local clean_ctrl_def='def clean_ctrl: explode | map(if . < 32 or . == 127 then 32 else . end) | implode;'
+    local priv_exit="" priv_where="" priv_text=""
+    IFS=$'\t' read -r priv_exit priv_where priv_text < <(jq -r "${clean_ctrl_def}"'
+      [.refusals[] | select((.exit // 0) > 0)]
+      | sort_by(if .exit == 104 then 0 elif .exit == 102 then 1 else 2 end)
+      | if length > 0 then .[0] | [(.exit | tostring), (.where | clean_ctrl), ("\(.where): \(.reason)\(if (.text // "") != "" then " (\(.text))" else "" end)" | clean_ctrl)] | @tsv else empty end' "${doc}" 2>/dev/null)
+    if [[ "${priv_exit}" == 104 || "${priv_exit}" == 102 || "${priv_exit}" == 100 ]]; then
+      priv_text="$(safe_gate_lane_clean "${priv_text}")"
+      case "${priv_where}" in
+        configuration.private_scope)
+          safe_gate_project_lane_refuse 104 "${verb}" "${priv_text}" "map the scope to its registered private origin in ~/.npmrc or project .npmrc (or remove the stale registry via safe run private-registry remove), then retry"
+          return $?
+          ;;
+        configuration.private_name_case)
+          safe_gate_project_lane_refuse 100 "${verb}" "${priv_text}" "use the exact lowercase package name matching the registered private namespace, then retry"
+          return $?
+          ;;
+        *)
+          safe_gate_project_lane_refuse "${priv_exit}" "${verb}" "${priv_text}" "fix the private-registry configuration and retry"
+          return $?
+          ;;
+      esac
+    fi
     text="$(jq -r "${clean_ctrl_def}"' .refusals[0] | ("\(.where): \(.reason)\(if (.text // "") != "" then " (\(.text))" else "" end)" | clean_ctrl)' "${doc}" 2>/dev/null)"
     text="${text:-a source that is not a registry package}"
     # Where the refusal comes from decides the route. Only the snapshot's own files can be an
@@ -5864,11 +5972,11 @@ safe_gate_project_lane_as_operator() {
 }
 
 # A result document of the shape `safe audit record-installed` and the block prompt read.
-# $1 file, $2 name, $3 version, $4 gate exit, $5 block class ("" for none), $6 advisories (JSON list).
+# $1 file, $2 name, $3 version, $4 gate exit, $5 block class ("" for none), $6 advisories (JSON list), $7 optional detail.
 safe_gate_project_lane_result_doc() {
-  jq -cn --arg n "$2" --arg v "$3" --argjson e "$4" --arg c "$5" --argjson ids "${6:-[]}" '
+  jq -cn --arg n "$2" --arg v "$3" --argjson e "$4" --arg c "$5" --argjson ids "${6:-[]}" --arg d "${7:-}" '
     {ecosystem: "npm", package: $n, resolved_versions: [$v], gate_exit: $e, source_identity: "implicit-default", warn_causes: []}
-    + (if $c != "" then {block: {class: $c, advisories: $ids}} else {} end)' >"$1"
+    + (if $c != "" then {block: ({class: $c, advisories: $ids} + (if $d != "" then {detail: $d} else {} end))} else {} end)' >"$1"
 }
 
 # Whether the store now holds a local approval of this exact artifact.
@@ -5928,11 +6036,12 @@ safe_gate_project_lane_grant() { # <block|grant> <name> <version>
 }
 
 # The confirmations document of this command, rebuilt from the plain lists. $1 file, $2 malice tsv, $3 socket tsv, $4 gap 0|1,
-# $5 answered tsv (name, version, class, token).
+# $5 answered tsv (name, version, class, token), $6 optional private_review tsv.
 safe_gate_project_lane_confirmations() {
-  jq -cn --rawfile m "$2" --rawfile s "$3" --rawfile a "$5" --argjson g "$4" '
+  local priv_file="${6:-/dev/null}"
+  jq -cn --rawfile m "$2" --rawfile s "$3" --rawfile a "$5" --rawfile pr "${priv_file}" --argjson g "$4" '
     def pairs($t): [$t | split("\n")[] | select(length > 0) | split("\t") | {name: .[0], version: .[1]}];
-    {schema_version: 1, malice: pairs($m), evidence_gap: ($g == 1), socket: pairs($s),
+    {schema_version: 1, malice: pairs($m), evidence_gap: ($g == 1), socket: pairs($s), private_review: pairs($pr),
      answered: [$a | split("\n")[] | select(length > 0) | split("\t") | {name: .[0], version: .[1], class: .[2], token: (.[3] // "")}]}' >"$1"
 }
 
@@ -6025,14 +6134,14 @@ safe_gate_project_lane_query() { # <decline text> <function> [args...]
 # arguments of `project-decide` come before the lockfile.
 safe_gate_project_lane_decide_final() {
   rc=0
-  safe_gate_project_lane_judge "${safe_core}" "${lane_audit}" "${scratch}" "${scratch}/target-graph.json" "${report}" "${baseline_args[@]}" \
+  safe_gate_project_lane_judge "${safe_core}" "${lane_audit}" "${scratch}" "${scratch}/target-graph.json" "${report}" --private-origins "${baseline_args[@]}" \
     --evidence "${evidence}" --releases "${releases}" --socket "${socket}" "$@" "${proj}/package-lock.json" || rc=$?
   if (( rc == 3 )) && [[ -z "${releases_failure}" ]]; then
     # the decision could not read the reader's document: the evidence is judged all the same, the readings missing
     releases_failure="the decision could not read the reader's document"
     if safe_gate_project_lane_releases_missing "${release_request}" "${releases_failure}" "${releases}"; then
       rc=0
-      safe_gate_project_lane_judge "${safe_core}" "${lane_audit}" "${scratch}" "${scratch}/target-graph.json" "${report}" "${baseline_args[@]}" \
+      safe_gate_project_lane_judge "${safe_core}" "${lane_audit}" "${scratch}" "${scratch}/target-graph.json" "${report}" --private-origins "${baseline_args[@]}" \
         --evidence "${evidence}" --releases "${releases}" --socket "${socket}" "$@" "${proj}/package-lock.json" || rc=$?
     fi
   fi
@@ -6065,10 +6174,10 @@ safe_gate_project_lane_window_refuse() {
 # when the operator declined or nothing could be resolved (rc is the exit of the class left; read_failed makes it 102), 3 when
 # a late reading refused the command (late_rc is the status).
 safe_gate_project_lane_prompts() {
-  local conf="${scratch}/confirmations.json" mal_file="${scratch}/confirm-malice.tsv" sock_file="${scratch}/confirm-socket.tsv" ans_file="${scratch}/answered.tsv"
+  local conf="${scratch}/confirmations.json" mal_file="${scratch}/confirm-malice.tsv" sock_file="${scratch}/confirm-socket.tsv" ans_file="${scratch}/answered.tsv" priv_file="${scratch}/confirm-private-review.tsv"
   local iter=0 status class signature previous="" sub=0 rate_given=0 ended="" socket_declined=0
-  : >"${mal_file}"; : >"${sock_file}"; : >"${ans_file}"
-  safe_gate_project_lane_confirmations "${conf}" "${mal_file}" "${sock_file}" 0 "${ans_file}"
+  : >"${mal_file}"; : >"${sock_file}"; : >"${ans_file}"; : >"${priv_file}"
+  safe_gate_project_lane_confirmations "${conf}" "${mal_file}" "${sock_file}" 0 "${ans_file}" "${priv_file}"
   while (( iter < 20 )); do
     iter=$((iter + 1))
     status="$(jq -r '.outcome.status' "${report}")"
@@ -6095,12 +6204,13 @@ safe_gate_project_lane_prompts() {
         blocking_advisory) safe_gate_project_lane_prompt_blocking || sub=$? ;;
         adverse_advisory|wait) safe_gate_project_lane_prompt_adverse "${class}" || sub=$? ;;
         socket_root) safe_gate_project_lane_prompt_socket "${sock_file}" || sub=$? ;;
+        private_origin_review) safe_gate_project_lane_prompt_private_review "${priv_file}" || sub=$? ;;
         missing_evidence) safe_gate_project_lane_prompt_gap || sub=$? ;;
         *) sub=1 ;;
       esac
       # the class the operator was asked about and how it ended (the report document's record of the answers)
       case "${class}" in
-        malice|blocking_advisory|adverse_advisory|wait|socket_root|missing_evidence)
+        malice|blocking_advisory|adverse_advisory|wait|socket_root|private_origin_review|missing_evidence)
           if (( sub == 0 )); then ended=accepted; elif (( read_failed )); then ended=unread; else ended=declined; fi
           # a command that goes on after a NO (the Socket scoring question) is a declined answer, whatever the handler returned
           (( socket_declined == 0 )) || ended=declined
@@ -6113,7 +6223,7 @@ safe_gate_project_lane_prompts() {
       (( read_failed == 0 )) || rc=102
       return 1
     fi
-    safe_gate_project_lane_confirmations "${conf}" "${mal_file}" "${sock_file}" "${gap_confirmed}" "${ans_file}"
+    safe_gate_project_lane_confirmations "${conf}" "${mal_file}" "${sock_file}" "${gap_confirmed}" "${ans_file}" "${priv_file}"
     if (( late_unread )); then
       # a block ended the evidence early: what it put off (publish times, Socket on the named roots) is read now that the
       # operator has answered it, before the decision goes on to the classes after it
@@ -6138,21 +6248,31 @@ safe_gate_project_lane_prompts() {
 
 # Malice: ONE typed override per artifact (every signal shown), for this command, never recorded.
 safe_gate_project_lane_prompt_malice() {
-  local mal_file="$1" name version signals doc class row_ choice
+  local mal_file="$1" name version signals doc class row_ choice clean_sig
   local -a rows_=()
   mapfile -t rows_ < <(jq -r '.outstanding[] | select(.class == "malice") | .items[] | [.name, .version, .signal, .detail] | @tsv' "${report}")
   for row_ in "${rows_[@]}"; do
     IFS=$'\t' read -r name version class signals <<<"${row_}"
     [[ -n "${name}" ]] || continue
-    [[ "${class}" == blocklist ]] || class=malware
+    clean_sig="$(safe_gate_lane_clean "${signals}")"
+    case "${class}" in
+      blocklist) ;;
+      private_origin) class=private ;;
+      *) class=malware ;;
+    esac
     doc="${scratch}/malice-${name//\//_}-${version}.json"
-    safe_gate_project_lane_result_doc "${doc}" "${name}" "${version}" 20 "${class}" '[]' || return 1
-    safe_gate_tty_printf '%s\n' "safe: ${name}@${version} carries: $(safe_gate_lane_clean "${signals}")"
-    safe_gate_project_lane_query "no override was typed for ${name}@${version}; the command is not installed" safe_gate_confirm_block npm "${doc}" || return $?
+    safe_gate_project_lane_result_doc "${doc}" "${name}" "${version}" 20 "${class}" '[]' "${clean_sig}" || return 1
+    if [[ "${class}" == private ]]; then
+      safe_gate_tty_printf '%s\n' "safe: $(safe_gate_lane_clean "${name}@${version}"): ${clean_sig}"
+      safe_gate_tty_printf '%s\n' "safe: typing the override installs a public namesake of a private name on which NO public evidence (advisories, Socket, publish dates) is read; this override is for this command only, never recorded and never exported."
+    else
+      safe_gate_tty_printf '%s\n' "safe: $(safe_gate_lane_clean "${name}@${version}") carries: ${clean_sig}"
+    fi
+    safe_gate_project_lane_query "no override was typed for $(safe_gate_lane_clean "${name}@${version}"); the command is not installed" safe_gate_confirm_block npm "${doc}" || return $?
     choice="$(cat "${scratch}/ask.out")"
-    [[ "${choice}" == once ]] || { decline_text="no override was typed for ${name}@${version}; the command is not installed"; return 1; }
+    [[ "${choice}" == once ]] || { decline_text="no override was typed for $(safe_gate_lane_clean "${name}@${version}"); the command is not installed"; return 1; }
     printf '%s\t%s\n' "${name}" "${version}" >>"${mal_file}"
-    safe_gate_err "safe: ${name}@${version}: malice overridden for this command by your typed answer; nothing is recorded"
+    safe_gate_err "safe: $(safe_gate_lane_clean "${name}@${version}"): malice overridden for this command by your typed answer; nothing is recorded"
   done
   return 0
 }
@@ -6309,6 +6429,27 @@ safe_gate_project_lane_prompt_gap() {
   return 0
 }
 
+# Private-origin review (today's exit 19): conflict across two trusted private
+# origins, or a private package bundled inside another package. Confirmed once at
+# the operator's terminal ([y/N]), never recorded, never exported, never [a].
+safe_gate_project_lane_prompt_private_review() {
+  local priv_file="$1" name version detail row_ label clean_detail
+  local -a rows_=()
+  mapfile -t rows_ < <(jq -r '.outstanding[] | select(.class == "private_origin_review") | .items[] | [.name, .version, .detail] | @tsv' "${report}")
+  for row_ in "${rows_[@]}"; do
+    IFS=$'\t' read -r name version detail <<<"${row_}"
+    [[ -n "${name}" ]] || continue
+    label="$(safe_gate_lane_clean "${name}@${version}")"
+    clean_detail="$(safe_gate_lane_clean "${detail}")"
+    safe_gate_project_lane_query "private-registry decision for ${label} was declined; resolve the conflict via safe run private-registry list / remove or retry at a terminal" safe_gate_confirm_infra "${label}" \
+      "safe: ${label}: ${clean_detail}." \
+      "safe: proceeding installs ${label} for this command only; nothing is recorded and no install allowance is exported (resolve conflicting registrations with safe run private-registry list / remove)." \
+      "safe: install ${label} once anyway? [y/N] " || return $?
+    printf '%s\t%s\n' "${name}" "${version}" >>"${priv_file}"
+  done
+  return 0
+}
+
 # After a verified publication: the named roots whose outcome the operator confirmed, as the FINAL decision leaves them eligible
 # (`confirmed_records`: introduced by this command, named, not resting on a followed authority, in a command nothing excludes),
 # are recorded through today's operator-terminal record path (`record-installed`), which the 2026-10-13 ruling makes exportable.
@@ -6362,7 +6503,8 @@ safe_gate_project_lane_report_ok() {
     and (if $rc == 0 then
            $r.outcome.status == "clear" and $r.bindability.bound
            and ($r.baseline.source == "graph" or $r.baseline.source == "empty")
-           and ([$r.classes[] | .class] | sort) == ["adverse_advisory", "blocking_advisory", "malice", "missing_evidence", "socket_root", "wait"]
+           and (([$r.classes[] | .class] | sort) == ["adverse_advisory", "blocking_advisory", "malice", "missing_evidence", "socket_root", "wait"]
+                or ([$r.classes[] | .class] | sort) == ["adverse_advisory", "blocking_advisory", "malice", "missing_evidence", "private_origin_review", "socket_root", "wait"])
            and ([$r.cooldown.waits[] | select(.cleared | not)] | length) == 0 and (($r.cooldown.missing | length) == 0 or $r.gap_confirmed == true)
            and (($r.cooldown.skipped // 0) == 0)
            and ([$r.classes[] | .outstanding] | add) == 0
@@ -6429,6 +6571,14 @@ safe_gate_project_lane_report() {
       + (if .socket.cache_gap != "" then "; the cache could not be read" else "" end)
   ' "${report}" 2>/dev/null)" && [[ -n "${lines}" ]] || return 1
   safe_gate_err_lines_clean "${lines}"
+  if jq -e '((.private_artifacts // []) | length) > 0' "${report}" >/dev/null 2>&1; then
+    lines="$(jq -r '
+      "safe: project lane: private origins: \(.private_artifacts | length) trusted artifact(s) bound to their registered origin (no public evidence read: advisories, Socket, publish dates): "
+      + ([.private_artifacts[:10][] | "\(.name)@\(.version) (\(.registries | join(",")), \(.origin))"] | join(", "))
+      + (if (.private_artifacts | length) > 10 then ", and \((.private_artifacts | length) - 10) more" else "" end)
+    ' "${report}" 2>/dev/null)" || lines=""
+    [[ -z "${lines}" ]] || safe_gate_err_lines_clean "${lines}"
+  fi
   return 0
 }
 
@@ -6628,15 +6778,20 @@ safe_gate_project_lane_scan_lines() {
     | (if .status == "not_completed" then (if (.reason | type == "string") and (reasons[.reason] != null) then . else bad("a token outside its grammar") end)
        else (if (.summary | type == "object") and (.summary.critical_total | count) and (.summary.unattributed | count) and (.summary.coverage_other | count)
                 and (.summary.coverage_unreadable | type == "boolean")
+                and ((.summary.private_npm_filtered // false) | type == "boolean")
+                and ((.summary.private_npm_omitted // 0) | count)
                 and (.summary.critical | type == "object") and ([.summary.critical | to_entries[] | (.key | IN(eco[])) and (.value | count)] | all)
                 and (.summary.coverage_gaps | type == "array") and ([.summary.coverage_gaps[] | type == "object" and (.scanner | sname) and (.status | sstatus)] | all)
              then . else bad("a token outside its grammar") end) end)
     | (if .status == "not_completed" then
          "safe: project lane: project scan: did not complete (" + reasons[.reason] + "); the project'"'"'s other ecosystems were not reported"
        else
+         (if (.summary.private_npm_filtered // false) then
+            "safe: project lane: project scan: " + ((.summary.private_npm_omitted // 0) | tostring) + " private-registry lockfile entry(ies) omitted from npm scanners so no private identity reaches public scanners"
+          else empty end),
          ((.summary.critical | to_entries | sort_by(.key) | map(.key + " " + (.value | tostring))) as $by
           | (if .summary.critical_total > 0 then
-               "safe: project lane: project scan: critical findings: " + (($by + (if .summary.unattributed > 0 then [(.summary.unattributed | tostring) + " not attributed to an ecosystem"] else [] end)) | join(", ")) + "; detail: safe audit repo-audit ."
+               "safe: project lane: project scan: critical findings: " + (($by + (if .summary.unattributed > 0 then [(.summary.unattributed | tostring) + " not attributed to an ecosystem"] else [] end)) | join(", ")) + "; detail: safe audit repo-audit ." + (if (.summary.private_npm_filtered // false) then " --filter-private-npm" else "" end)
              else empty end)),
          (((.summary.coverage_gaps | map(.scanner + " " + .status)) + (if .summary.coverage_other > 0 then [(.summary.coverage_other | tostring) + " other"] else [] end)) as $gaps
           | if .summary.coverage_unreadable and ($gaps | length) == 0 then
@@ -6667,7 +6822,9 @@ safe_gate_project_lane_scan_report() {
     # The scan runs in the background and the lane WAITS for it, so that a signal is acted on at once: the handler stops the scan and
     # everything it started (timeout puts its command in a process group of its own, which a signal to the lane does not reach: the handler
     # walks the scan's process tree, from this process down, and ends every process of it).
-    ( cd -- "${project}" && safe_start timeout --kill-after=5s "$(safe_gate_project_lane_scan_deadline)s" "${audit}" repo-audit . --deps-only --allow-missing-tools --result-out "${result}" ) </dev/null >/dev/null 2>&1 &
+    # --filter-private-npm makes repo-audit filter private npm lockfile entries before osv-scanner/npm-audit/syft while scanning every other
+    # ecosystem in the project normally.
+    ( cd -- "${project}" && safe_start timeout --kill-after=5s "$(safe_gate_project_lane_scan_deadline)s" "${audit}" repo-audit . --deps-only --allow-missing-tools --filter-private-npm --result-out "${result}" ) </dev/null >/dev/null 2>&1 &
     SAFE_GATE_LANE_SCAN_PID=$!
     while :; do
       wait "${SAFE_GATE_LANE_SCAN_PID}"
@@ -6769,16 +6926,16 @@ safe_gate_project_lane_outcome_text() {
         | "the projected graph holds \(.bindability.unbound | length) entry(ies) safe cannot bind (\($u.name // $u.path)@\($u.version // "?"): \($u.reason))|the lane cannot bind this graph, which has no confirmation for one command; the operator can put this project on the one-shot route, a standing decision at their terminal; no file was written"
       elif $o.class == "malice" then
         (.malice[0]) as $m
-        | "\(if $m.signal == "blocklist" then "blocklist entry" elif $m.signal == "socket_block" then "Socket BLOCK" else "known-malware record" end) on \($m.name)@\($m.versions | join(",")) (\($m.id // $m.reason))\(if (.malice | length) > 1 then " and \((.malice | length) - 1) more" else "" end)|remove it from the dependency graph; nothing clears malice"
+        | "\(if $m.signal == "blocklist" then "blocklist entry" elif $m.signal == "socket_block" then "Socket BLOCK" elif $m.signal == "private_origin" then "private-origin violation" else "known-malware record" end) on \($m.name)@\($m.versions | join(",")) (\(if ($m.id // "") != "" then $m.id else $m.reason end))\(if (.malice | length) > 1 then " and \((.malice | length) - 1) more" else "" end)|\(if $m.signal == "private_origin" then "configure npm to fetch it from its registered private origin, or run at an operator terminal to type the one-command override (no public evidence is read for it)" else "remove it from the dependency graph; nothing clears malice" end)"
       elif $o.class == "blocking_advisory" then
         (gating("blocking")) as $a
-        | "the command introduces a blocking advisory: \(ident($a[0])) carries \($a[0].id) (\($a[0].severity))\(if ($a | length) > 1 then " and \(($a | length) - 1) more" else "" end)|choose a version without it, or have the operator accept that exact artifact (a local exact approval or a followed advisory override); the terminal prompt of the lane comes with the operator-terminal ticket"
+        | "the command introduces a blocking advisory: \(ident($a[0])) carries \($a[0].id) (\($a[0].severity))\(if ($a | length) > 1 then " and \(($a | length) - 1) more" else "" end)|choose a version without it, or run the command at an operator terminal to accept that exact artifact (a local exact approval or a followed advisory override also clears it)"
       elif $o.class == "adverse_advisory" then
         (gating("adverse")) as $a
-        | "the command introduces a high-severity advisory: \(ident($a[0])) carries \($a[0].id) (\($a[0].severity))\(if ($a | length) > 1 then " and \(($a | length) - 1) more" else "" end)|choose a version without it, or have the operator accept that exact artifact (a local exact approval, a followed grant or a followed install allowance); the terminal prompt of the lane comes with the operator-terminal ticket"
+        | "the command introduces a high-severity advisory: \(ident($a[0])) carries \($a[0].id) (\($a[0].severity))\(if ($a | length) > 1 then " and \(($a | length) - 1) more" else "" end)|choose a version without it, or run the command at an operator terminal to accept that exact artifact (a local exact approval, a followed grant or a followed install allowance also clears it)"
       elif $o.class == "wait" then
         ([.cooldown.waits[] | select(.cleared | not)]) as $w
-        | "\($w[0].name)@\($w[0].version) \(if $w[0].bounded then "has no publish time of its own in the registry'"'"'s document (last modified \($w[0].published)), so it may be inside the \(.cooldown.days)-day cooldown; it is certainly old enough on \($w[0].installable)" else "was published \($w[0].published) and is inside the \(.cooldown.days)-day cooldown; it becomes installable on \($w[0].installable)" end)\(if $w[0].enforced then " (it fixes \($w[0].remediates | join(", ")), but install.cooldown_security_fix is enforce)" else "" end)\(if ($w | length) > 1 then " (and \(($w | length) - 1) more)" else "" end)|retry on or after that date, or name an older exact version; a standing acceptance of that exact artifact also clears it; the terminal prompt of the lane comes with the operator-terminal ticket"
+        | "\($w[0].name)@\($w[0].version) \(if $w[0].bounded then "has no publish time of its own in the registry'"'"'s document (last modified \($w[0].published)), so it may be inside the \(.cooldown.days)-day cooldown; it is certainly old enough on \($w[0].installable)" else "was published \($w[0].published) and is inside the \(.cooldown.days)-day cooldown; it becomes installable on \($w[0].installable)" end)\(if $w[0].enforced then " (it fixes \($w[0].remediates | join(", ")), but install.cooldown_security_fix is enforce)" else "" end)\(if ($w | length) > 1 then " (and \(($w | length) - 1) more)" else "" end)|retry on or after that date, name an older exact version, or run the command at an operator terminal (a standing acceptance of that exact artifact also clears it)"
       elif $o.class == "socket_root" then
         ([.socket.roots[] | select(.cleared | not)] | (map(select(.exit == $o.exit)) + .)[0]) as $r
         | ([.socket.roots[] | select(.cleared | not)] | length) as $n
@@ -6788,11 +6945,14 @@ safe_gate_project_lane_outcome_text() {
             elif $r.outcome == "consent_required" then "fresh release inside the Socket window: Socket'"'"'s behavioral check needs the operator'"'"'s consent before it is called"
             elif $r.outcome == "pending" then "the Socket score for the fresh release is still pending, so this install is not all-green"
             else "audit infrastructure is unavailable (not a package finding)" end)\(if $n > 1 then " (and \($n - 1) more named root(s))" else "" end)|\(
-            if $r.outcome == "adverse" then "name a version without the finding, or have the operator run the same install with install.project_lane off, where today'"'"'s gate offers the override at a terminal (the lane'"'"'s own terminal answer comes with the overrides ticket)"
-            elif $r.outcome == "unavailable" then "fix the infra (socket login / wait / safe doctor), then retry"
-            elif $r.outcome == "rate_limited" then "retry once the rate limit clears, or have the operator run the same install with install.project_lane off, where today'"'"'s gate takes the terminal approval (the lane'"'"'s own terminal answer comes with the overrides ticket)"
-            elif $r.outcome == "pending" then "retry once Socket has scored the release, or have the operator run the same install with install.project_lane off (the lane'"'"'s own terminal answer comes with the overrides ticket)"
-            else "retry once the release is older than the Socket window, or have the operator run the same install with install.project_lane off, where today'"'"'s gate asks at a terminal (the lane'"'"'s own terminal answer comes with the overrides ticket)" end)"
+            if $r.outcome == "adverse" then "name a version without the finding, or run the command at an operator terminal to answer the lane'"'"'s prompt"
+            elif $r.outcome == "unavailable" then "fix the infra (socket login / wait / safe doctor), or run the command at an operator terminal to proceed without it"
+            elif $r.outcome == "rate_limited" then "retry once the rate limit clears, or run the command at an operator terminal to approve this command without Socket"
+            elif $r.outcome == "pending" then "retry once Socket has scored the release, or run the command at an operator terminal to confirm the pending score"
+            else "retry once the release is older than the Socket window, or run the command at an operator terminal to answer the Socket consent prompt" end)"
+      elif $o.class == "private_origin_review" then
+        ([.private_review[] | select(.confirmed | not)]) as $pr
+        | "\($pr[0].name)@\($pr[0].version): \($pr[0].reason)\(if ($pr | length) > 1 then " (and \(($pr | length) - 1) more)" else "" end)|run the command at an operator terminal to confirm once, or resolve the conflicting registrations with safe run private-registry list / remove"
       elif $o.class == "missing_evidence" then
         ([.coverage[] | select((.gap | startswith("publish time not read: ") | not) and (.gap | startswith("socket cache not read") | not) and (.gap | startswith("socket root not tied") | not))]) as $adv
         | ([.coverage[] | select(.gap | startswith("socket cache not read"))]) as $sc
@@ -6831,14 +6991,13 @@ safe_gate_project_lane_cleanup() {
   return 0
 }
 
-# The lane does not run the private-registry auditor (it resolves an npm of its own).
-# With a non-empty private store, ONE matcher, the store's own namespace rules
-# (`safe-core private-trust match-names`), is applied to every name the lane knows:
-# the manifest's, the lockfile's entry names and the names their paths carry, the legacy
-# identities, and, after the projection and before any public evidence is asked for,
-# every projected name. A project that touches the store refuses (trusted private
-# origins are the routing ticket's); one that touches nothing goes on.
-# $1 verb, $2 an admission document (its names).
+# Defense-in-depth last check before any public evidence is requested: verifies
+# that no name in the outgoing public evidence or cooldown request matches a
+# registered private namespace (exact or case-folded), should safe-core have
+# left one in. A hit here is a defect of the lane (audit-infrastructure
+# breakage, exit 100), never a project-shape refusal; nothing is asked of a
+# public service and nothing is written.
+# $1 verb, $2 a JSON document carrying {"names":[...]} of outgoing public names.
 safe_gate_project_lane_private_names() {
   local verb="$1" names_doc="$2" d any_store=0 matches="" name
   for d in "$(safe_gate_run_config_dir)"; do
@@ -6846,25 +7005,55 @@ safe_gate_project_lane_private_names() {
   done
   (( any_store )) || return 0
   if jq -e -s 'any(.[0].names[]; test("[\n\r]"))' "${names_doc}" >/dev/null 2>&1; then
-    safe_gate_project_lane_unsupported "${verb}" "a package name that cannot be matched against the private-registry store"
+    safe_gate_project_lane_refuse 100 "${verb}" "a public evidence request carries a name that cannot be checked against the private-registry store (audit-infrastructure breakage, not a package finding)" "rerun install.sh and report this defect; nothing was sent to public services"
     return $?
   fi
-  # For the purpose of REFUSING only, every name is also compared case-folded (the store holds
-  # lowercase namespaces, npm's graph and manifests accept other spellings): this matcher is the
-  # one every call site uses, the first one (before any npm run) included. No grant is widened.
+  # Compare both exact and case-folded spellings so a mixed-case leak cannot pass.
   matches="$(jq -r -s '.[0].names | map(., ascii_downcase) | unique | .[]' "${names_doc}" 2>/dev/null | "${SAFE_GATE_LANE_CORE}" private-trust match-names --ecosystem npm \
     --policy "$(safe_gate_trust_store_file private-registries.json)" \
     --follow-state "$(safe_gate_trust_store_file private-follow-state.json)" \
     --config "$(safe_gate_trust_store_file config.json)" 2>/dev/null)" || matches=""
   if ! safe_gate_lane_one_doc 'type == "array"' "${matches}"; then
-    safe_gate_project_lane_refuse 100 "${verb}" "the private-registry stores cannot be read (audit-infrastructure breakage, not a package finding)" "repair them at an operator terminal and retry"
+    safe_gate_project_lane_refuse_private_store "${verb}"
     return $?
   fi
   if jq -e 'length > 0' <<<"${matches}" >/dev/null 2>&1; then
     name="$(jq -r '.[0].name // .[0].package // empty' <<<"${matches}" 2>/dev/null)"
-    safe_gate_project_lane_unsupported_kind project_shape "${verb}" "a project that touches the private-registry store (${name:-a registered name})"
+    name="$(safe_gate_lane_clean "${name}")"
+    safe_gate_project_lane_refuse 100 "${verb}" "private name ${name:-a registered name} reached the public evidence request (audit-infrastructure breakage, not a package finding)" "rerun install.sh and report this defect; nothing was sent to public services"
     return $?
   fi
+  return 0
+}
+
+# After a verified publication, log every trusted private artifact
+# (ALLOWED_VIA_PRIVATE_REGISTRY to audit.log and one private_registry JSONL line
+# to audit-log.jsonl), plus any one-command private-review confirmation or
+# private-origin malice override. $1 report file.
+safe_gate_project_lane_log_private() {
+  local report="$1" name version origin regs extra jsonl_file="${SAFE_ROOT_AUDIT_DATA:-}/audit-log.jsonl" cause
+  [[ -r "${report}" ]] || return 0
+  while IFS=$'\t' read -r name version origin regs; do
+    [[ -n "${name}" ]] || continue
+    extra="registry=${regs} origin=${origin} name=${name} version=${version}"
+    safe_gate_audit_log npm "${name}@${version}" "ALLOWED_VIA_PRIVATE_REGISTRY" "${extra}"
+    if [[ -n "${SAFE_ROOT_AUDIT_DATA:-}" ]] && mkdir -p -- "${SAFE_ROOT_AUDIT_DATA}" 2>/dev/null; then
+      jq -cn --arg ts "$(date -Iseconds)" --arg sv "${SAFE_VERSION:-}" --arg pkg "${name}" --arg v "${version}" \
+        --arg origin "${origin}" --arg regs "${regs}" --arg extra "${extra}" \
+        '{ts: $ts, event: "private_registry", safe_version: $sv, package: $pkg, ecosystem: "npm",
+          resolved_versions: [$v], verdict: "PRIVATE",
+          private_registry: {decision: "private_registry_allow", registry_ids: ($regs | split(",")), origin: $origin, audit_extra: $extra}}' \
+        >> "${jsonl_file}" 2>/dev/null || true
+    fi
+  done < <(jq -r '.private_artifacts[]? | [.name, .version, .origin, ((.registries // []) | join(","))] | @tsv' "${report}" 2>/dev/null)
+  while IFS=$'\t' read -r name version cause; do
+    [[ -n "${name}" ]] || continue
+    safe_gate_audit_log npm "${name}@${version}" "PRIVATE_TTY_OVERRIDE" "cause=${cause}"
+  done < <(jq -r '.private_review[]? | select(.confirmed == true) | [.name, .version, .cause] | @tsv' "${report}" 2>/dev/null)
+  while IFS=$'\t' read -r name version; do
+    [[ -n "${name}" ]] || continue
+    safe_gate_audit_log npm "${name}@${version}" "BLOCK_TTY_OVERRIDE" "signal=private_origin"
+  done < <(jq -r '.malice[]? | select(.signal == "private_origin" and .overridden == true) | .name as $n | .versions[] | [$n, .] | @tsv' "${report}" 2>/dev/null)
   return 0
 }
 
@@ -7885,12 +8074,6 @@ safe_gate_project_lane_run() {
       cooldown_excludes+=("${root_name}")
     done < <(jq -r '[.[].name] | unique | .[]' <<<"${roots_json}")
   fi
-  dest+=("--min-release-age=${cooldown_days}")
-  if (( ${#cooldown_excludes[@]} )); then
-    for root_name in "${cooldown_excludes[@]}"; do dest+=("--min-release-age-exclude=${root_name}"); done
-  else
-    dest+=("--min-release-age-exclude=")
-  fi
   # The advisory reader is the one installed beside safe's own dispatcher, like safe-core: never one the environment
   # or PATH names, because what a security-fix waiver rests on is its evidence.
   lane_audit="${SAFE_DIR}/safe-audit"
@@ -8084,6 +8267,24 @@ safe_gate_project_lane_run() {
     return "${rc}"
   fi
   cp -- "${scratch}/admit.json" "${scratch}/admit1.json" || return 100
+  # Append registered private namespaces (e.g. @corp/*) to npm's release-age
+  # exclusions: private registries are not subject to the public cooldown and
+  # may not serve publish timestamps; every exclusion pattern is asserted back
+  # by safe_gate_project_lane_cooldown_reason below.
+  local priv_ns=""
+  while IFS= read -r priv_ns; do
+    [[ -n "${priv_ns}" ]] || continue
+    cooldown_excludes+=("${priv_ns}")
+  done < <(jq -r '(.private_namespaces // [])[]' "${scratch}/admit1.json" 2>/dev/null)
+  if (( ${#cooldown_excludes[@]} )); then
+    mapfile -t cooldown_excludes < <(printf '%s\n' "${cooldown_excludes[@]}" | LC_ALL=C sort -u)
+  fi
+  dest+=("--min-release-age=${cooldown_days}")
+  if (( ${#cooldown_excludes[@]} )); then
+    for root_name in "${cooldown_excludes[@]}"; do dest+=("--min-release-age-exclude=${root_name}"); done
+  else
+    dest+=("--min-release-age-exclude=")
+  fi
   # Every entry of the baseline is bound, and none is a link: what is established
   # is a shape the lane supports. A baseline graph that cannot be read is missing
   # evidence, not a policy refusal. The lockfile on disk, when it is not the
@@ -8093,7 +8294,11 @@ safe_gate_project_lane_run() {
     [[ "${graph_label#*|}" != "" ]] || continue
     [[ "${lock_packages[${graph_label%%|*}]}" == 1 ]] || continue
     rc=0
-    graph_json="$("${safe_core}" project-graph --any-version --project-root "${project_dir}" "${graph_label#*|}" 2>/dev/null)" || rc=$?
+    graph_json="$("${safe_core}" project-graph --private-origins --any-version --project-root "${project_dir}" "${graph_label#*|}" 2>/dev/null)" || rc=$?
+    if (( rc == 100 )); then
+      safe_gate_project_lane_refuse_private_store "${verb}"
+      return $?
+    fi
     if (( rc != 0 )) || ! safe_gate_lane_one_doc '.schema_version == 1 and (.bindability.bound | type == "boolean") and (.bindability.unbound | type == "array") and ((.bindability.bound) == ((.bindability.unbound | length) == 0)) and (.graph.occurrences | type == "array")' "${graph_json}"; then
       local graph_live=1 graph_text="lockfile on disk"
       if [[ "${graph_label%%|*}" == baseline ]]; then
@@ -8108,13 +8313,13 @@ safe_gate_project_lane_run() {
     # a refusal after it. (What the projection itself adds is the decision's.)
     graph_which="a ${baseline_kind} lockfile"
     [[ "${graph_label%%|*}" == baseline ]] || graph_which="the lockfile on disk"
-    if jq -e '[.bindability.unbound[] | select(.reason == "link_outside_project" or .reason == "identity_invalid")] | length > 0' <<<"${graph_json}" >/dev/null 2>&1; then
-      # UNSAFE, committed or not: a link that leaves the project, an identity that cannot stand in a URL
-      safe_gate_project_lane_refuse 100 "${verb}" "${graph_which} with an entry that is not safe to read ($(jq -r '[.bindability.unbound[] | select(.reason == "link_outside_project" or .reason == "identity_invalid")][0] | "\(.name)@\(.version): \(.reason)"' <<<"${graph_json}" 2>/dev/null)), which is not covered by the project lane" "repair the lockfile and retry"
+    if jq -e '[.bindability.unbound[] | select(.reason == "link_outside_project" or .reason == "identity_invalid" or .reason == "private_case_mismatch")] | length > 0' <<<"${graph_json}" >/dev/null 2>&1; then
+      # UNSAFE, committed or not: a link that leaves the project, an identity that cannot stand in a URL, or a mixed-case private name
+      safe_gate_project_lane_refuse 100 "${verb}" "${graph_which} with an entry that is not safe to read ($(jq -r '[.bindability.unbound[] | select(.reason == "link_outside_project" or .reason == "identity_invalid" or .reason == "private_case_mismatch")][0] | "\(.name)@\(.version): \(.reason)"' <<<"${graph_json}" 2>/dev/null)), which is not covered by the project lane" "repair the lockfile and retry"
       return $?
     fi
-    if jq -e '.bindability.bound == false' <<<"${graph_json}" >/dev/null 2>&1; then
-      safe_gate_project_lane_collect "${graph_which} with an entry safe cannot bind ($(jq -r '.bindability.unbound[0] | "\(.name)@\(.version): \(.reason)"' <<<"${graph_json}" 2>/dev/null))" package-lock.json
+    if jq -e '[.bindability.unbound[] | select(.reason != "private_origin_mismatch" and .reason != "private_origin_conflict")] | length > 0' <<<"${graph_json}" >/dev/null 2>&1; then
+      safe_gate_project_lane_collect "${graph_which} with an entry safe cannot bind ($(jq -r '[.bindability.unbound[] | select(.reason != "private_origin_mismatch" and .reason != "private_origin_conflict")][0] | "\(.name)@\(.version): \(.reason)"' <<<"${graph_json}" 2>/dev/null))" package-lock.json
     elif jq -e --argjson allowed "${old_members_json}" '
         [.graph.occurrences[] | select(.kind == "link" or .kind == "local")
          | select((.origin | . as $o | $allowed | index($o)) == null)] | length > 0' <<<"${graph_json}" >/dev/null 2>&1; then
@@ -8130,13 +8335,6 @@ safe_gate_project_lane_run() {
       return $?
     fi
   done
-
-  # --- private origins: today's check, first, as in today's gate --------------
-  safe_gate_project_lane_private_names "${verb}" "${scratch}/admit1.json"
-  rc=$?
-  if (( rc != 0 )); then
-    return "${rc}"
-  fi
 
   # --- a project whose .npmrc was not admitted: no npm of the lane reads it ----------
   # The checks that need no npm have all run; the route is decided now and today's gate applies its own.
@@ -8199,8 +8397,14 @@ safe_gate_project_lane_run() {
     safe_gate_project_lane_unsupported "${verb}" "${value}"
     return $?
   fi
-  # Scopes and registries by parsed identity, over everything named so far.
-  safe_gate_project_lane_admit "${verb}" "${admit_args[@]}" --config "${scratch}/config.json"
+  # Effective registry configuration read through npm's own @npmcli/config loader
+  # (inline credentials stripped inside Node); compared across snap, proj, frozen.
+  if ! safe_gate_project_lane_registries_probe "${snap}" "${scratch}/registries-snap.json" --package-lock-only --ignore-scripts --no-audit --no-fund "${probe_args[@]}"; then
+    safe_gate_project_lane_refuse 100 "${verb}" "npm's registry configuration cannot be read (audit-infrastructure breakage, not a package finding)" "fix npm configuration or rerun install.sh, then retry"
+    return $?
+  fi
+  # Scopes and registries by parsed identity, over everything named so far (including ruling a43).
+  safe_gate_project_lane_admit "${verb}" "${admit_args[@]}" --registries "${scratch}/registries-snap.json"
   rc=$?
   SAFE_GATE_LANE_ADMIT_SNAPSHOT=0
   (( rc == 0 )) || return "${rc}"
@@ -8211,6 +8415,14 @@ safe_gate_project_lane_run() {
     return $?
   }
   safe_gate_lane_guard safe_gate_npm_lockdiff_config_parity "${proj}" "${lane_sub}" "${probe_args[@]}" || return $?
+  if ! safe_gate_project_lane_registries_probe "${proj}" "${scratch}/registries-proj.json" --package-lock-only --ignore-scripts --no-audit --no-fund "${probe_args[@]}"; then
+    safe_gate_project_lane_refuse 100 "${verb}" "npm's registry configuration for the projection cannot be read (audit-infrastructure breakage, not a package finding)" "fix npm configuration or rerun install.sh, then retry"
+    return $?
+  fi
+  if [[ "$(jq -cS . "${scratch}/registries-snap.json" 2>/dev/null)" != "$(jq -cS . "${scratch}/registries-proj.json" 2>/dev/null)" ]]; then
+    safe_gate_project_lane_unsupported "${verb}" "an npm registry configuration that differs between the snapshot and the projection"
+    return $?
+  fi
 
   # The frozen invocation, probed as npm will see it, with the same settings
   # as the projection. Workspace selection carries to materialisation for ci only.
@@ -8228,6 +8440,14 @@ safe_gate_project_lane_run() {
   safe_gate_project_lane_config_seen "${frozen_json}"
   if ! safe_gate_lane_one_doc 'type == "object"' "${frozen_json}"; then
     safe_gate_project_lane_refuse 100 "${verb}" "npm's configuration for the frozen installation cannot be read (audit-infrastructure breakage, not a package finding)" "fix npm configuration and retry — safe doctor"
+    return $?
+  fi
+  if ! safe_gate_project_lane_registries_probe "${frozen}" "${scratch}/registries-frozen.json" "${frozen_args[@]}"; then
+    safe_gate_project_lane_refuse 100 "${verb}" "npm's registry configuration for the frozen installation cannot be read (audit-infrastructure breakage, not a package finding)" "fix npm configuration or rerun install.sh, then retry"
+    return $?
+  fi
+  if [[ "$(jq -cS . "${scratch}/registries-snap.json" 2>/dev/null)" != "$(jq -cS . "${scratch}/registries-frozen.json" 2>/dev/null)" ]]; then
+    safe_gate_project_lane_unsupported "${verb}" "an npm registry configuration the frozen installation reads differently from the projection"
     return $?
   fi
   if (( ! lock_only )) && jq -e '."package-lock-only" == true' <<<"${frozen_json}" >/dev/null 2>&1; then
@@ -8374,18 +8594,16 @@ safe_gate_project_lane_run() {
   # the projected graph are decided BEFORE any public evidence is asked for one;
   # the sources its dependency edges name are held to the same rules after the
   # decision (a known block outranks an unsupported edge).
-  safe_gate_project_lane_admit "${verb}" --registries-only --lockfile "${proj}/package-lock.json" --config "${scratch}/config.json" || return $?
-  # every projected name is matched against the private store before public evidence is requested
-  safe_gate_project_lane_private_names "${verb}" "${scratch}/admit.json"
-  rc=$?
-  if (( rc != 0 )); then
-    return "${rc}"
-  fi
+  safe_gate_project_lane_admit "${verb}" --registries-only --lockfile "${proj}/package-lock.json" --registries "${scratch}/registries-proj.json" || return $?
 
   # --- 5. judging ---------------------------------------------------------------
   local target_graph="" diff_json="" request="" evidence="${scratch}/evidence.json" report="${scratch}/report.json"
   rc=0
-  target_graph="$("${safe_core}" project-graph --project-root "${project_dir}" "${proj}/package-lock.json" 2>/dev/null)" || rc=$?
+  target_graph="$("${safe_core}" project-graph --private-origins --project-root "${project_dir}" "${proj}/package-lock.json" 2>/dev/null)" || rc=$?
+  if (( rc == 100 )); then
+    safe_gate_project_lane_refuse_private_store "${verb}"
+    return $?
+  fi
   if (( rc != 0 )) || ! safe_gate_lane_one_doc '.schema_version == 1 and (.bindability.bound | type == "boolean") and (.bindability.unbound | type == "array") and (.graph.occurrences | type == "array")' "${target_graph}"; then
     safe_gate_project_lane_refuse 100 "${verb}" "the projected lockfile cannot be analysed (audit-infrastructure breakage, not a package finding)" "retry after repairing the project"
     return $?
@@ -8394,8 +8612,11 @@ safe_gate_project_lane_run() {
   # rule on (a known block outranks it), not refused here; the binder refuses
   # links when nothing else is at stake.
   rc=0
-  diff_json="$("${safe_core}" project-diff "${baseline_args[@]}" "${proj}/package-lock.json" 2>"${scratch}/diff.err")" || rc=$?
-  if (( rc == 3 )); then
+  diff_json="$("${safe_core}" project-diff --private-origins "${baseline_args[@]}" "${proj}/package-lock.json" 2>"${scratch}/diff.err")" || rc=$?
+  if (( rc == 100 )); then
+    safe_gate_project_lane_refuse_private_store "${verb}"
+    return $?
+  elif (( rc == 3 )); then
     # A baseline that cannot be read is missing evidence about the project.
     local diff_live=1
     if [[ "${baseline_kind}" == committed ]] && (( ! disk_is_baseline )); then diff_live=0; fi
@@ -8411,22 +8632,17 @@ safe_gate_project_lane_run() {
   printf '%s\n' "${target_graph}" > "${scratch}/target-graph.json"
   printf '%s\n' "${diff_json}" > "${scratch}/diff.json"
   if ! request="$(jq -ec --slurpfile g "${scratch}/target-graph.json" '{packages: [.evidence_request[] | {name, version}],
-        blocklist_names: ([$g[0].graph.occurrences[].name] | unique)}' "${scratch}/diff.json" 2>/dev/null)"; then
+        blocklist_names: ([$g[0].graph.occurrences[] | .name, (.private_name // empty)] | unique)}' "${scratch}/diff.json" 2>/dev/null)"; then
     safe_gate_project_lane_refuse 100 "${verb}" "the lockfile analysis returned an unreadable result (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"
     return $?
   fi
-  # No private name goes to a public advisory service: the matcher runs over the identities
-  # of the request itself, the baseline side included (a name only the baseline carries is
-  # in the request when the command drops it), before anything is sent.
-  # Every identity in it has an exact version (the whole string, checked by safe-core with the
-  # binder's own grammar, a bundled member's included): a version string is sent verbatim and could name something else. For
-  # the purpose of REFUSING only, names are compared case-folded as well (the store holds
-  # lowercase namespaces; npm's graph admits other spellings); no grant is widened by it.
+  # Defense in depth: no private name may reach a public advisory or publish-time
+  # service (blocklist_names is local-only and never sent off-machine).
   if ! "${safe_core}" exact-versions <<<"${request}" >/dev/null 2>&1; then
     safe_gate_project_lane_unsupported_kind command_form "${verb}" "a package in the evidence request whose version is not an exact version"
     return $?
   fi
-  if ! jq -ec '{names: ([.packages[].name] + .blocklist_names | map(., ascii_downcase) | unique)}' <<<"${request}" >"${scratch}/evidence-names.json" 2>/dev/null; then
+  if ! jq -ec --slurpfile d "${scratch}/diff.json" '{names: (([.packages[].name] + [$d[0].cooldown_request[].name]) | map(., ascii_downcase) | unique)}' <<<"${request}" >"${scratch}/evidence-names.json" 2>/dev/null; then
     safe_gate_project_lane_refuse 100 "${verb}" "the evidence request cannot be read back (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"
     return $?
   fi
@@ -8536,7 +8752,7 @@ safe_gate_project_lane_run() {
     local ci_line=""
     ci_line="$(jq -r --slurpfile g "${scratch}/target-graph.json" --slurpfile e "${evidence}" --arg kind "${baseline_kind}" '
       def n($s): [.advisories.already_present[] | select(.severity == $s)] | length;
-      ([$g[0].graph.occurrences[] | select(.kind == "registry") | "\(.name)@\(.version)"] | unique) as $t
+      ([$g[0].graph.occurrences[] | select(.kind == "registry" and .public_evidence == true) | "\(.name)@\(.version)"] | unique) as $t
       | ([$e[0].identities[] | select(.coverage == "complete") | "\(.name)@\(.version)" | select(. as $k | $t | index($k) != null)] | length) as $ok
       | ($t | length) as $all
       | "safe: project lane: npm ci: \($g[0].graph.occurrences | length) entries of the lockfile "
@@ -8556,7 +8772,7 @@ safe_gate_project_lane_run() {
   esac
   if (( disk_lock && ! disk_is_baseline )); then
     local disk_json="" disk_count=""
-    disk_json="$("${safe_core}" project-diff "${baseline_args[@]}" "${snap}/package-lock.json" 2>/dev/null)" \
+    disk_json="$("${safe_core}" project-diff --private-origins "${baseline_args[@]}" "${snap}/package-lock.json" 2>/dev/null)" \
       && jq --slurpfile g "${scratch}/target-graph.json" '
            ([$g[0].graph.occurrences[] | [.name, .version, .origin, .integrity]]) as $target
            | .difference.introduced | map(select([.name, .version, .origin, .integrity] as $k | any($target[]; . == $k)))' \
@@ -8605,7 +8821,7 @@ safe_gate_project_lane_run() {
       return $?
     fi
   fi
-  safe_gate_project_lane_admit "${verb}" --lockfile "${proj}/package-lock.json" --config "${scratch}/config.json" || return $?
+  safe_gate_project_lane_admit "${verb}" --lockfile "${proj}/package-lock.json" --registries "${scratch}/registries-proj.json" || return $?
   # ... and npm's own parser reads what this final admission admitted, before a dry run
   # returns and before anything is bound.
   rc=0
@@ -8710,9 +8926,13 @@ safe_gate_project_lane_run() {
     return $?
   fi
   if (( gap_confirmed )) || [[ "$(jq -r '.unjudged // false' "${report}" 2>/dev/null)" == true ]]; then
-    # missing evidence or a Socket outage was confirmed for this command: what could not be judged is not recorded as judged,
-    # so the next command judges it again instead of reading it as already present
-    safe_gate_err "safe: project lane: the lockfile is not recorded as judged: evidence was missing and you confirmed this command without it"
+    # missing evidence, a Socket outage, or a one-command private-origin review was confirmed:
+    # the lockfile is not recorded as judged so the next command judges it again
+    if jq -e 'any(.private_review[]?; .confirmed == true)' "${report}" >/dev/null 2>&1 && (( ! gap_confirmed )); then
+      safe_gate_err "safe: project lane: the lockfile is not recorded as judged: a private-origin review was confirmed for this command only"
+    else
+      safe_gate_err "safe: project lane: the lockfile is not recorded as judged: evidence was missing and you confirmed this command without it"
+    fi
   else
   "${safe_core}" project-baseline record "${record_args[@]}" --file "${proj}/package-lock.json" >/dev/null 2>"${scratch}/baseline-write.err" || rc=$?
   fi
@@ -8758,6 +8978,9 @@ safe_gate_project_lane_run() {
   rc=$?
   # the publication is verified: the fact is set at once (a signal from here on ends the command with the publication in the document)
   if (( rc == 0 && lock_only )); then SAFE_GATE_LANE_FACT_PUBLISHED=lockfile; elif (( rc == 0 )); then SAFE_GATE_LANE_FACT_PUBLISHED=tree; fi
+  if (( rc == 0 )); then
+    safe_gate_project_lane_log_private "${report}"
+  fi
   if (( rc == 0 && ! lock_only )); then
     # the tree is verified and published: only now are the install records written (still under the deferral: they complete)
     safe_gate_project_lane_record_confirmed "${lane_audit}" "${scratch}" "${scratch}/bind.json" "${report}" "${ws_tie_targets_json}"

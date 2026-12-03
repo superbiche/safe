@@ -486,7 +486,7 @@ gate_scan() { # <project dir> <scratch dir> <safe dir>: prints the gate's lines 
     export HOME="$CASE_HOME" PATH="$SCANBIN:$OSVBIN:$SOCKET_MOCKBIN:/usr/bin:/bin" SOCKET_MOCKBIN="$SOCKET_MOCKBIN" OSV_DB="$OSV_DB" SAFE_AUDIT_CONFIG_DIR="$CASE_AUDIT_CONFIG" \
       SAFE_AUDIT_DATA_DIR="$CASE_DATA/audit" SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" SAFE_RUN_TRUST_OVERRIDE=1 TMPDIR="$CASE_TMP" STUB_OSV_FAIL="${STUB_OSV_FAIL:-}"
     unset SOCKET_SECURITY_API_TOKEN CLAUDECODE CODEX_THREAD_ID CODEX_CI OPENCODE
-    SAFE_DIR="$3" SAFE_GATE_LANE_SCRATCH="$2" SAFE_GATE_LANE_CORE="$SAFE_TEST_CORE" SAFE_GATE_LANE_FACT_PROJECT="$1"
+    SAFE_DIR="$3" SAFE_GATE_LANE_SCRATCH="$2" SAFE_GATE_LANE_CORE="$LAYOUT/safe-core" SAFE_GATE_LANE_FACT_PROJECT="$1"
     printf '{"target":"sha256:%s","baseline":""}\n' "$(sha256sum "$1/package-lock.json" 2>/dev/null | cut -d' ' -f1)" > "$2/judged.json"
     safe_gate_project_lane_scan_report ) 2>&1 >/dev/null
 }

@@ -363,7 +363,12 @@ package, a committed `.npmrc` setting outside the allow-list) goes to the checks
 and `prune` have no other gate and refuse. A flag or environment setting, a failed guard, an npm without
 the capabilities the lane needs, `mise exec -- npm <lane command>`, `ci` or `prune` with `--package-lock-only` and the same
 shapes in uncommitted changes refuse with `[lane: project]`; a global command, in the plain form `-g` or
-`--global` only, keeps the checks below ([routing](configuration.md)). With the switch off, `dedupe` and
+`--global` only, keeps the checks below ([routing](configuration.md)). Private names matching an
+operator-authorized private registry are judged inside the lane by their origin binding without
+sending them to public audit services, and the post-publication scan passes `--filter-private-npm`
+to `repo-audit` so private npm entries are filtered out of npm scanners (`npm audit` runs in a
+fresh directory holding only the filtered lockfile and manifest, with no `.npmrc`) while every other
+ecosystem in the project is still scanned and reported ([private registries](private-registries.md)). With the switch off, `dedupe` and
 `prune` keep the older lock-diff path.
 
 When an operator-authorized private registry exists, project operations also

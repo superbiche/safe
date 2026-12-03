@@ -367,7 +367,7 @@ func commandExcluded(report Report, in Input) bool {
 	if in.Confirmations.EvidenceGap && len(report.Coverage) > 0 {
 		return true
 	}
-	if len(in.Confirmations.Socket) > 0 {
+	if len(in.Confirmations.Socket) > 0 || len(in.Confirmations.PrivateReview) > 0 {
 		return true
 	}
 	for _, item := range report.Malice {

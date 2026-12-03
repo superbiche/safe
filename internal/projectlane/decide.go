@@ -14,7 +14,17 @@ const (
 	ClassMalice           = "malice"
 	ClassBlockingAdvisory = "blocking_advisory"
 	ClassAdverseAdvisory  = "adverse_advisory"
+	ClassPrivateReview    = "private_origin_review"
 	ClassMissingEvidence  = "missing_evidence"
+)
+
+// MaliceSignalPrivateOrigin names a private-origin violation in MaliceItem.Signal.
+const MaliceSignalPrivateOrigin = "private_origin"
+
+// Causes of a private-registry operator review (today's exit 19).
+const (
+	PrivateReviewConflict = "conflict"
+	PrivateReviewBundled  = "bundled"
 )
 
 // Exit statuses of a class left outstanding after a decline or in an
@@ -103,8 +113,36 @@ type Report struct {
 	// GapConfirmed is true when the operator confirmed missing evidence for this command: the gaps stay listed, and nothing
 	// of this command may be recorded as judged (the baseline is not advanced).
 	GapConfirmed bool `json:"gap_confirmed"`
+	// PrivateArtifacts lists the trusted private-registry artifacts bound to
+	// their registered origin in the target graph (for reporting and audit
+	// logging after verified publication).
+	PrivateArtifacts []PrivateArtifact `json:"private_artifacts,omitempty"`
+	// PrivateReview lists private-registry occurrences needing an operator
+	// terminal decision (conflict, bundled, or missing resolved URL).
+	PrivateReview []PrivateReviewItem `json:"private_review,omitempty"`
 
 	coverBlocking map[string]map[string]struct{}
+}
+
+// PrivateArtifact is one trusted private artifact bound to its registered origin.
+type PrivateArtifact struct {
+	Name       string   `json:"name"`
+	Version    string   `json:"version"`
+	Origin     string   `json:"origin"`
+	Registries []string `json:"registries"`
+}
+
+// PrivateReviewItem is a private-registry occurrence needing an operator
+// decision (today's exit 19: conflict, bundled, or missing resolved URL).
+type PrivateReviewItem struct {
+	Name      string   `json:"name"`
+	Version   string   `json:"version"`
+	Cause     string   `json:"cause"`
+	Origin    string   `json:"origin,omitempty"`
+	Origins   []string `json:"origins,omitempty"`
+	CarriedBy string   `json:"carried_by,omitempty"`
+	Reason    string   `json:"reason"`
+	Confirmed bool     `json:"confirmed"`
 }
 
 // AdverseItem is an exact artifact (name, version, source host) the decision established adverse evidence on: the
@@ -259,10 +297,11 @@ type Outcome struct {
 // allowance.
 func Decide(in Input) Report {
 	evidence := indexEvidence(in.Evidence)
+	privMalice, privReviews, privArtifacts, overriddenPrivate, confirmedConflict := judgePrivateOrigins(in.Target, in.Confirmations)
 
 	report := Report{
 		SchemaVersion:    ReportSchema,
-		Bindability:      CheckBindable(in.Target, in.RegistryHosts),
+		Bindability:      checkBindable(in.Target, in.RegistryHosts, overriddenPrivate, confirmedConflict),
 		Advisories:       AdvisoryReport{Fixed: []FixedAdvisory{}, AlreadyPresent: []PresentAdvisory{}, Introduced: []IntroducedAdvice{}},
 		Malice:           []MaliceItem{},
 		Coverage:         []CoverageGap{},
@@ -271,6 +310,8 @@ func Decide(in Input) Report {
 		Wanted:           []WantedAcceptance{},
 		Outstanding:      []OutstandingClass{},
 		ConfirmedRecords: []ConfirmedRecord{},
+		PrivateArtifacts: privArtifacts,
+		PrivateReview:    privReviews,
 	}
 	baseline := in.Baseline
 	switch {
@@ -284,7 +325,8 @@ func Decide(in Input) Report {
 	}
 	report.Difference = Diff(baseline, in.Target)
 
-	report.Malice = maliceItems(in.Target, in.Evidence, evidence)
+	report.Malice = append(maliceItems(in.Target, in.Evidence, evidence), privMalice...)
+	sortMalice(report.Malice)
 	for i := range report.Malice {
 		report.Malice[i].Overridden = in.Confirmations.maliceOverridden(report.Malice[i])
 	}
@@ -292,16 +334,7 @@ func Decide(in Input) Report {
 	if in.Socket != nil {
 		blocks, socketReport, class := judgeSocket(in)
 		report.Malice = append(report.Malice, blocks...)
-		sort.Slice(report.Malice, func(i, j int) bool {
-			a, b := report.Malice[i], report.Malice[j]
-			if a.Name != b.Name {
-				return a.Name < b.Name
-			}
-			if a.Signal != b.Signal {
-				return a.Signal < b.Signal
-			}
-			return a.ID < b.ID
-		})
+		sortMalice(report.Malice)
 		report.Socket, socketClass = &socketReport, &class
 		for _, untied := range in.Socket.Untied {
 			report.Coverage = append(report.Coverage, CoverageGap{Name: "", Version: "", Sides: []string{"target"},
@@ -355,6 +388,11 @@ func Decide(in Input) Report {
 	if socketClass != nil {
 		report.Classes = append(report.Classes, *socketClass)
 	}
+	if len(report.PrivateReview) > 0 {
+		report.Classes = append(report.Classes, ClassOutcome{
+			Class: ClassPrivateReview, Exit: ExitOperator, AtStake: len(report.PrivateReview), Outstanding: unconfirmedPrivateReviews(report.PrivateReview),
+		})
+	}
 	report.Classes = append(report.Classes,
 		ClassOutcome{Class: ClassMissingEvidence, Exit: ExitOperator, AtStake: len(report.Coverage), Outstanding: unconfirmedGaps(report.Coverage, in.Confirmations)})
 	report.GapConfirmed = in.Confirmations.EvidenceGap && len(report.Coverage) > 0
@@ -362,11 +400,12 @@ func Decide(in Input) Report {
 	report.Adverse = adverseIdentities(report, in)
 	report.Wanted = wantedAcceptances(report, in)
 	report.Outcome = Outcome{Status: "clear"}
+	hardUnbound := permanentlyUnbound(report.Bindability)
 	for _, class := range report.Classes {
 		if class.Outstanding == 0 {
 			continue
 		}
-		if class.Exit != ExitBlock && !report.Bindability.Bound {
+		if class.Exit != ExitBlock && hardUnbound {
 			break
 		}
 		report.Outcome = Outcome{Status: "stopped", Class: class.Class, Exit: class.Exit}
@@ -375,7 +414,7 @@ func Decide(in Input) Report {
 	if !report.Bindability.Bound {
 		report.Outcome = Outcome{Status: "unbound", Exit: ExitOperator}
 	}
-	report.Unjudged = report.GapConfirmed || (len(in.Confirmations.Socket) > 0 && report.Outcome.Status == "clear")
+	report.Unjudged = report.GapConfirmed || ((len(in.Confirmations.Socket) > 0 || len(in.Confirmations.PrivateReview) > 0) && report.Outcome.Status == "clear")
 	report.Records = recordsFor(report, in, evidence)
 	report.ConfirmedRecords = confirmedRecordsFor(report, in, evidence)
 	return report
@@ -830,6 +869,12 @@ func maliceItems(target Graph, doc Evidence, evidence evidenceIndex) []MaliceIte
 			versionsByName[occurrence.Name] = map[string]struct{}{}
 		}
 		versionsByName[occurrence.Name][occurrence.Version] = struct{}{}
+		if privName := occurrence.privateIdentityName(); privName != "" && privName != occurrence.Name {
+			if versionsByName[privName] == nil {
+				versionsByName[privName] = map[string]struct{}{}
+			}
+			versionsByName[privName][occurrence.Version] = struct{}{}
+		}
 	}
 	seen := map[string]struct{}{}
 	for _, hit := range doc.Blocklist {
@@ -849,6 +894,11 @@ func maliceItems(target Graph, doc Evidence, evidence evidenceIndex) []MaliceIte
 			}
 		}
 	}
+	sortMalice(items)
+	return items
+}
+
+func sortMalice(items []MaliceItem) {
 	sort.Slice(items, func(i, j int) bool {
 		a, b := items[i], items[j]
 		if a.Name != b.Name {
@@ -857,9 +907,189 @@ func maliceItems(target Graph, doc Evidence, evidence evidenceIndex) []MaliceIte
 		if a.Signal != b.Signal {
 			return a.Signal < b.Signal
 		}
-		return a.ID < b.ID
+		if a.ID != b.ID {
+			return a.ID < b.ID
+		}
+		return a.Reason < b.Reason
 	})
-	return items
+}
+
+// judgePrivateOrigins applies the private-origin rules to every private
+// occurrence in the target graph:
+//   - a resolved URL outside the registered origin (including a public
+//     namesake) is a private_origin malice block (exit 104);
+//   - a conflict, bundled private package, or missing resolved URL is a
+//     private_origin_review item (exit 102 unattended, [y/N] once at TTY);
+//   - a registry artifact under its registered origin is a trusted
+//     PrivateArtifact (no public evidence, logged after verified publication).
+func judgePrivateOrigins(target Graph, confirmations Confirmations) (
+	malice []MaliceItem,
+	reviews []PrivateReviewItem,
+	artifacts []PrivateArtifact,
+	overriddenPrivate map[Identity]bool,
+	confirmedConflict map[Identity]bool,
+) {
+	overriddenPrivate = map[Identity]bool{}
+	confirmedConflict = map[Identity]bool{}
+	violated := map[Identity]bool{}
+
+	type maliceKey struct{ name, reason string }
+	maliceVersions := map[maliceKey]map[string]struct{}{}
+	addViolation := func(name, version, reason string) {
+		id := Identity{Name: name, Version: version}
+		violated[id] = true
+		if confirmations.has(confirmations.Malice, id) {
+			overriddenPrivate[id] = true
+		}
+		k := maliceKey{name, reason}
+		if maliceVersions[k] == nil {
+			maliceVersions[k] = map[string]struct{}{}
+		}
+		maliceVersions[k][version] = struct{}{}
+	}
+
+	type reviewKey struct{ name, version, cause string }
+	seenReviews := map[reviewKey]bool{}
+	addReview := func(item PrivateReviewItem) {
+		k := reviewKey{item.Name, item.Version, item.Cause}
+		if seenReviews[k] {
+			return
+		}
+		seenReviews[k] = true
+		reviews = append(reviews, item)
+	}
+
+	type artifactKey struct{ name, version, origin string }
+	seenArtifacts := map[artifactKey]PrivateArtifact{}
+
+	for _, occ := range target.Occurrences {
+		if occ.Kind == KindLink || occ.Kind == KindLocal {
+			continue
+		}
+		if occ.PrivateLane != PrivateLaneTrusted && occ.PrivateLane != PrivateLaneConflict {
+			continue
+		}
+		name := occ.privateIdentityName()
+		id := Identity{Name: name, Version: occ.Version}
+		if occ.covered() {
+			carried := ""
+			if occ.coverName != "" {
+				carried = occ.coverName + "@" + occ.coverVersion
+			}
+			reason := "bundled inside another package, not fetched from its registered private origin"
+			if carried != "" && occ.PrivateOrigin != "" {
+				reason = "bundled inside " + carried + ", not fetched from " + occ.PrivateOrigin
+			} else if carried != "" {
+				reason = "bundled inside " + carried + ", not fetched from a registered private origin"
+			}
+			addReview(PrivateReviewItem{
+				Name: name, Version: occ.Version, Cause: PrivateReviewBundled,
+				Origin: occ.PrivateOrigin, Origins: append([]string(nil), occ.PrivateOrigins...),
+				CarriedBy: carried, Reason: reason,
+				Confirmed: confirmations.has(confirmations.PrivateReview, id),
+			})
+			continue
+		}
+		if occ.descriptor == "" {
+			// An entry with no resolved URL cannot be bound by project-bind;
+			// leave it to Bindability (ReasonOriginMissing, exit 102) instead
+			// of presenting a confirmation prompt that cannot lead to a build.
+			continue
+		}
+		originLabel := stripCredentials(occ.Origin)
+		if originLabel == "" {
+			originLabel = "an unknown location"
+		}
+		switch occ.PrivateLane {
+		case PrivateLaneTrusted:
+			if occ.Kind == KindRegistry && privateTarball(occ.descriptor, occ.PrivateOrigin) {
+				if !occ.Shrinkwrap && validIntegrity(occ.Integrity) && validPackageName(occ.Name) && validVersion(occ.Version) {
+					k := artifactKey{name, occ.Version, occ.PrivateOrigin}
+					if _, exists := seenArtifacts[k]; !exists {
+						seenArtifacts[k] = PrivateArtifact{
+							Name: name, Version: occ.Version, Origin: occ.PrivateOrigin,
+							Registries: append([]string(nil), occ.PrivateRegistries...),
+						}
+					}
+				}
+			} else {
+				addViolation(name, occ.Version, "resolved from "+originLabel+", not registered origin "+occ.PrivateOrigin)
+			}
+		case PrivateLaneConflict:
+			if occ.Kind == KindRegistry && privateTarballAny(occ.descriptor, occ.PrivateOrigins) {
+				confirmed := confirmations.has(confirmations.PrivateReview, id)
+				if confirmed {
+					confirmedConflict[id] = true
+				}
+				addReview(PrivateReviewItem{
+					Name: name, Version: occ.Version, Cause: PrivateReviewConflict,
+					Origins:   append([]string(nil), occ.PrivateOrigins...),
+					Reason:    "two trusted sources declare this name private on different origins (" + strings.Join(occ.PrivateOrigins, ", ") + ")",
+					Confirmed: confirmed,
+				})
+			} else {
+				addViolation(name, occ.Version, "resolved from "+originLabel+", not any registered origin ("+strings.Join(occ.PrivateOrigins, ", ")+")")
+			}
+		}
+	}
+
+	for k, versions := range maliceVersions {
+		malice = append(malice, MaliceItem{
+			Signal:   MaliceSignalPrivateOrigin,
+			Name:     k.name,
+			Versions: sortedIDs(versions),
+			Reason:   k.reason,
+		})
+	}
+	sortMalice(malice)
+
+	sort.Slice(reviews, func(i, j int) bool {
+		a, b := reviews[i], reviews[j]
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		if a.Version != b.Version {
+			return a.Version < b.Version
+		}
+		return a.Cause < b.Cause
+	})
+
+	for k, art := range seenArtifacts {
+		if violated[Identity{Name: k.name, Version: k.version}] {
+			continue
+		}
+		artifacts = append(artifacts, art)
+	}
+	sort.Slice(artifacts, func(i, j int) bool {
+		a, b := artifacts[i], artifacts[j]
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		if a.Version != b.Version {
+			return a.Version < b.Version
+		}
+		return a.Origin < b.Origin
+	})
+	return malice, reviews, artifacts, overriddenPrivate, confirmedConflict
+}
+
+func permanentlyUnbound(b Bindability) bool {
+	for _, u := range b.Unbound {
+		if u.Reason != ReasonPrivateOriginConflict {
+			return true
+		}
+	}
+	return false
+}
+
+func unconfirmedPrivateReviews(items []PrivateReviewItem) int {
+	n := 0
+	for _, item := range items {
+		if !item.Confirmed {
+			n++
+		}
+	}
+	return n
 }
 
 func (c Confirmations) maliceOverridden(item MaliceItem) bool {

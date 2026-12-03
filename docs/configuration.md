@@ -270,6 +270,7 @@ pass and warnings under `environment.release_follow`.
   advisory, 102 missing evidence or a graph safe cannot bind), for the operator
   too: this first pass has no prompt, no install record and no scripts. Any
   command or project it does not cover goes one of three ways (**routing**).
+  **Private origins.** When private npm registries are registered (`safe run private-registry add`, or followed with a pinned signer), the lane admits `@scope:registry` mappings in project `.npmrc` to the registered canonical origin (default `registry` stays `https://registry.npmjs.org/`), probes npm's effective registry config directly via `@npmcli/config` across snapshot/projection/frozen (stripping inline credentials inside Node), enforces ruling a43 (104 before projection if a registered scope is unmapped or mismapped), excludes registered private namespaces from npm's `--min-release-age` filter and asserts them back, keeps all private artifacts and what they cover out of public evidence requests (advisories, Socket, publish dates) and out of the post-publication scan copy, blocks private-origin violations (104, `private_origin` malice) before writing, asks on conflicting origins or bundled private packages (102, `private_origin_review`), and logs `ALLOWED_VIA_PRIVATE_REGISTRY` after verified publication ([private registries](private-registries.md)).
   **Scripts.** The lane runs no lifecycle script: not a dependency's, not a bundled member's, not the project's own, and no implicit
   native build (the frozen installation carries `--ignore-scripts`; the lane starts no other npm, never `rebuild`, and never reads
   `allowScripts` or asks npm about `ignore-scripts`). A separate step that runs them afterwards was tried on npm 11.20.0 and 12.2.1: it
@@ -446,7 +447,7 @@ pass and warnings under `environment.release_follow`.
   the lane does not carry, a package named to `update`, `ci`, `dedupe` or `prune`, a name with a glob character, a version that is not
   exact, `mise exec`); *project shape* (an unsupported source or a legacy lockfile in uncommitted changes or outside git, a regular
   `npm-shrinkwrap.json` (the question says npm would use it), no lockfile, a plan that is not lockfile version 2 or 3, an unrecognised
-  lockfile version, a private-registry name); *npm capability* (an npm that lacks what the lane needs); *baseline history* (the
+  lockfile version); *npm capability* (an npm that lacks what the lane needs); *baseline history* (the
   lockfile committed at the head cannot be read, when it is not the file on disk); *npm setting* (an ordinary setting the lane cannot
   carry). **Never confirmable**, whatever names it (an option, the environment, an effective configuration): an input npm or Node would
   load at start-up or a storage destination, which are the configuration keys `node-options`, `script-shell`, `onload-script`,
@@ -650,7 +651,8 @@ pass and warnings under `environment.release_follow`.
   URL; every reason of every entry is reported, a link target is judged on the path it resolves to on the
   filesystem, and none of this depends on the declared lockfile version; a lockfile that declares version 2
   or 3 and has no package map cannot be decoded: 102), the
-  private-name guard and, when the project's `.npmrc` was admitted, the effective npm configuration, the
+  private-registry stores (read the strict way; every registered scope must map to its registered origin) and,
+  when the project's `.npmrc` was admitted, the effective npm configuration, the
   capability and parser probes and the guards of the lane's own invocation. A refusal from any of them ends
   the command. A cause that is only *unsupported* is accumulated with its own text and its own source
   files. **One decision after all of them:** the **one-shot route** is for an *established project shape*
@@ -846,8 +848,9 @@ pass and warnings under `environment.release_follow`.
   admitted against a short allow-list, and anything else refuses naming the
   setting (never its value): `save-exact`, `engine-strict`, `fund`, `audit`
   and `progress` (`true` or `false`), `save-prefix` (`^`, `~` or
-  empty), `loglevel` (npm's levels), `registry` and `@scope:registry` (exactly
-  `https://registry.npmjs.org/`). The reader takes the ini subset npm writes (one
+  empty), `loglevel` (npm's levels), `registry` (exactly
+  `https://registry.npmjs.org/`) and `@scope:registry` (that value, or the registered origin of a scope
+  registered as private, with or without one trailing slash). The reader takes the ini subset npm writes (one
   `key=value` per line, `;` and `#` comments, blank lines): a section,
   interpolation (`${`), a continuation, a quote or an inline comment, a repeated
   setting, a byte-order mark or a line it cannot parse refuses. Not admitted, among
@@ -923,11 +926,14 @@ pass and warnings under `environment.release_follow`.
   once, by the selected Node with npm's own modules over npm's effective settings
   (libc judged against the effective os), and passed as one checked document. A
   platform value carrying a NUL refuses. The lane runs no auditor of its own for the
-  private-registry store: one matcher (the store's namespace rules) is applied to
-  every name the lane knows (manifest names and ranges, the paths and legacy
-  identities of the committed lockfile, the names the projection adds) before any
-  public evidence is requested, and a project that touches an entry of a non-empty
-  store refuses (trusted private origins are not supported yet). Everything npm, the
+  private-registry store: `safe-core` reads the store, the followed statements and
+  `follow.signers` itself, the strict way (one that cannot be read ends 100 before npm
+  runs, never as an empty store), and one matcher (the store's namespace rules) is
+  applied to every name the lane knows (manifest names and ranges, the paths and legacy
+  identities of the committed lockfile, the names the projection adds). A package of a
+  registered namespace is decided on its origin (**Private origins**, above). Before any
+  public evidence is requested the same matcher runs over the request: a private name
+  found there is a defect of the lane and refuses (100), with nothing asked. Everything npm, the
   binder, the caller's arguments or the project prints is cleaned (control characters
   and Unicode format characters removed in bash, then credentials redacted by
   `safe-core lane-redact` (`internal/laneredact`): headers ending in `authorization`

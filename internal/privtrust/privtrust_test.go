@@ -2,6 +2,7 @@ package privtrust
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -370,5 +371,105 @@ func TestMalformedStoresFailClosed(t *testing.T) {
 	}
 	if _, err := Load(f.s); err == nil {
 		t.Error("a pin-model /1 policy loaded")
+	}
+}
+
+func TestStoresForConfigRootAndNpmHelpers(t *testing.T) {
+	s := StoresForConfigRoot("/tmp/safe-cfg")
+	if s.Policy != "/tmp/safe-cfg/run/private-registries.json" ||
+		s.FollowState != "/tmp/safe-cfg/run/private-follow-state.json" ||
+		s.Config != "/tmp/safe-cfg/run/config.json" {
+		t.Fatalf("StoresForConfigRoot = %+v", s)
+	}
+	var nilView *View
+	if nilView.NpmScopeOrigins() != nil || nilView.NpmNamespaces() != nil || nilView.NpmHosts() != nil {
+		t.Fatal("nil view helpers must return nil")
+	}
+	pol := Policy{Schema: PolicySchema, Registries: map[string]Registry{
+		"a": {Ecosystem: "npm", Origin: "https://npm.a.example/sub", Namespace: []string{"@a/*", "@exact/one"}},
+		"b": {Ecosystem: "npm", Origin: "http://127.0.0.1:18443/npm", Namespace: []string{"@loop/*"}},
+		"g": {Ecosystem: "go", Origin: "https://go.a.example", Namespace: []string{"a.example/mod"}},
+	}}
+	v := Build(pol, FollowState{Origins: map[string]FollowedOrigin{
+		"peer": {
+			Accepted: "2026-10-01T00:00:00Z", Signer: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+			Registries: map[string]Registry{
+				"a2": {Ecosystem: "npm", Origin: "https://npm.b.example", Namespace: []string{"@a/*"}},
+			},
+		},
+	}}, []string{"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"})
+
+	scopes := v.NpmScopeOrigins()
+	if len(scopes["@a"]) != 2 || len(scopes["@exact"]) != 1 || scopes["@exact"][0] != "https://npm.a.example/sub" ||
+		len(scopes["@loop"]) != 1 || scopes["@loop"][0] != "http://127.0.0.1:18443/npm" {
+		t.Fatalf("NpmScopeOrigins = %+v", scopes)
+	}
+	ns := v.NpmNamespaces()
+	if len(ns) != 3 || ns[0] != "@a/*" || ns[1] != "@exact/one" || ns[2] != "@loop/*" {
+		t.Fatalf("NpmNamespaces = %+v", ns)
+	}
+	hosts := v.NpmHosts()
+	if len(hosts) != 3 || hosts[0] != "127.0.0.1:18443" || hosts[1] != "npm.a.example" || hosts[2] != "npm.b.example" {
+		t.Fatalf("NpmHosts = %+v", hosts)
+	}
+}
+
+func TestLoadStrictSigners(t *testing.T) {
+	f := newFixture(t)
+	st := statement(t, "rainbow", "2026-10-10T10:00:00Z", map[string]Registry{"p": npmReg()})
+	if _, err := ApplyStatement(f.s.FollowState, "rainbow", signerA, st, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Malformed follow.signers (string instead of array, bad hex, broken JSON)
+	// fails LoadStrict with ErrInvalidSigners while Load keeps its legacy fallback.
+	for name, body := range map[string]string{
+		"string":  `{"install":{"project_lane":true},"follow":{"signers":"` + signerA + `"}}`,
+		"bad_hex": `{"follow":{"signers":["not-a-fingerprint"]}}`,
+		"bad_obj": `{"follow":"nope"}`,
+		"corrupt": `{"follow":`,
+	} {
+		if err := os.WriteFile(f.s.Config, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadStrict(f.s); !errors.Is(err, ErrInvalidSigners) {
+			t.Errorf("%s: LoadStrict err = %v, want ErrInvalidSigners", name, err)
+		}
+		v, err := Load(f.s)
+		if err != nil {
+			t.Errorf("%s: legacy Load unexpectedly failed: %v", name, err)
+		} else if v.Match("npm", "@p/x").Lane != "none" {
+			t.Errorf("%s: legacy Load kept followed statement on invalid signers", name)
+		}
+	}
+
+	// A well-formed list that does not hold the statement's signer is valid and
+	// makes that statement invisible (2026-09-29 ruling).
+	f.signers(t, signerB)
+	v, err := LoadStrict(f.s)
+	if err != nil {
+		t.Fatalf("LoadStrict with other signer: %v", err)
+	}
+	if v.Match("npm", "@p/x").Lane != "none" {
+		t.Errorf("unpinned signer statement must be invisible: %+v", v.Match("npm", "@p/x"))
+	}
+
+	// A well-formed list holding the signer loads the followed namespace.
+	f.signers(t, signerA)
+	v, err = LoadStrict(f.s)
+	if err != nil {
+		t.Fatalf("LoadStrict with pinned signer: %v", err)
+	}
+	if m := v.Match("npm", "@p/x"); m.Lane != "private" || m.Origin != npmOrigin {
+		t.Errorf("LoadStrict match = %+v", m)
+	}
+
+	// Missing config file is not an error.
+	if err := os.Remove(f.s.Config); err != nil {
+		t.Fatal(err)
+	}
+	v, err = LoadStrict(f.s)
+	if err != nil || v.Match("npm", "@p/x").Lane != "none" {
+		t.Errorf("missing config: v=%+v err=%v", v, err)
 	}
 }
