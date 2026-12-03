@@ -744,12 +744,40 @@ proceed:
 
 - **GO** proceeds and records the pinned resolved version in
   `~/.config/safe/run/install-known.json` (machine-written evidence with a
-  pointer to the check receipt) — no operator terminal involved.
+  pointer to the check receipt) — no operator terminal involved. When the slot
+  already holds an operator-decision receipt (`WARN_TTY_OVERRIDE`,
+  `GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED`, `WARN_TOLERATED`) for that
+  exact version and source and the operator's own local authority stands (local
+  approval or a local non-followed `host-allow` pin on the default source), the
+  protected receipt is left untouched instead of being overwritten by `GO` or
+  `GO_PENDING_SOCKET`; because no `GO` receipt is written while it is
+  protected, the offline/timeout fallback (which reads `GO` only) does not
+  serve that artifact.
 - **WARN** proceeds when prior source-bound gate consent applies, a followed
   allowance applies, a pinned `host-allow` entry matches the
   **resolved** version, or when every WARN cause is listed in the opt-in
   `install.auto_allow_tolerate` config and no advisory affects the resolved
-  version. Otherwise it refuses with an actionable, always-pinned hint —
+  version. Adverse evidence still removes a clean `GO` receipt (as well as
+  `GO_PENDING_SOCKET`, followed verdicts, and unknown verdicts), while leaving
+  a protected operator-decision receipt untouched across adverse `WARN` checks
+  and non-terminal writers (`WARN_TOLERATED`, followed passes) whenever the
+  operator's own local authority stands and the blocklist passes; a `BLOCK`
+  (even an advisory-only `BLOCK` passed locally on an approval), an unreadable
+  blocklist, the operator's own authority gone (neither a matching local
+  approval nor a matching local non-followed `host-allow` pin on the default
+  source), a different source or version, or a followed-only pass without
+  local authority still removes or replaces it. A confirmation's receipt
+  (`WARN_TTY_OVERRIDE`, `GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED`) already
+  removed (including one lost before this change, after a
+  blocking advisory or unreadable blocklist, or evicted by another version of
+  the same package in the single slot per `ecosystem:name`) is not written
+  again without an operator terminal; the origin keeps passing on its approval
+  with no second prompt. A clean (`GO`) or tolerated (`WARN_TOLERATED`) receipt
+  is written again by the next check that earns it. When a local approval promotes a `WARN` or `BLOCK` to
+  exit 22 (`ALLOWED_VIA_LOCAL_APPROVAL`), refusal hints (`host-allow add`,
+  `operator review required`, recorded-block terminal notice) are suppressed;
+  audit-infrastructure recovery lines on exits 11 and 12 still print. Otherwise
+  it refuses with an actionable, always-pinned hint —
   suggestions never use `@latest`. The refusal code distinguishes the cause: a
   WARN whose causes are **entirely** audit-infrastructure outages (Socket/OSV
   unreachable) with no adverse package evidence exits **11** (or **12** when

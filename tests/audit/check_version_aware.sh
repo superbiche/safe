@@ -36,6 +36,7 @@ mkdir -p "$TEST_ROOT/mockbin"
 MOCKBIN="$TEST_ROOT/mockbin"   # the layout looks for its tools here first (the programs read no PATH of the caller's)
 LAYOUT="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN" --floor 1)"
 SAFE_AUDIT="$(safe_test_front "$LAYOUT")/safe-audit"
+SAFE_RUN="$(safe_test_front "$LAYOUT")/safe-run"
 
 
 # --- mock curl ---------------------------------------------------------------
@@ -103,6 +104,7 @@ success_envelope() {
 case "${MOCK_SOCKET_MODE:-ok}" in
   ok) success_envelope 95; exit 0 ;;
   low) success_envelope 40; exit 0 ;;
+  malware) printf '{"ok":true,"data":{"purl":"pkg:npm/brace-expansion@2.1.4","self":{"alerts":[{"name":"malware","severity":"critical","category":"supplyChainRisk","example":"npm/brace-expansion@2.1.4"}],"capabilities":[],"purl":"pkg:npm/brace-expansion@2.1.4","score":{"overall":95,"supplyChain":95,"quality":95,"maintenance":95,"vulnerability":95,"license":95}},"transitively":{"dependencyCount":0,"alerts":[],"score":{"overall":100}}}}\n'; exit 0 ;;
   auth) printf '{"message":"Unauthorized","cause":"401 Unauthorized"}\n'; exit 1 ;;
   # First call: auth failure (triggers the vault-injected retry); retry: ok.
   auth-then-ok)
@@ -3740,6 +3742,498 @@ run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$fi
   MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
   -- brace-expansion@2.1.4 --ecosystem npm --gate install
 if expect_status 20 "malware still blocks a locally approved identity"; then pass "malware still blocks a locally approved identity"; fi
+
+# ---------------------------------------------------------------------------
+# Ticket 2126: operator-decision receipts survive approval passes & clean GO
+# ---------------------------------------------------------------------------
+export_allowances_2126() {
+  HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" \
+    "$SAFE_RUN" host-allow export --json | jq -c '.install_allowances'
+}
+slot_snap_2126() {
+  jq -cS --arg k "$1" '.packages[$k] // null' "$CASE_RUN_CONFIG/install-known.json"
+}
+approvals_snap_2126() {
+  jq -cS '(.approvals // {}) | map_values(sort_by([.version,.source]))' "$CASE_RUN_CONFIG/install-known.json"
+}
+osv_fixture_high_for() {
+  local osv_eco="$1" pkg="$2" slug="$3"
+  jq -cn --arg eco "$osv_eco" --arg name "$pkg" '{vulns:[{id:"GHSA-HIGH-2126",database_specific:{severity:"HIGH"},affected:[{package:{ecosystem:$eco,name:$name},ranges:[{type:"SEMVER",events:[{introduced:"0"}]}]}]}]}' \
+    > "$FIXTURES/osv-high-${slug}.json"
+  printf '%s' "$FIXTURES/osv-high-${slug}.json"
+}
+record_operator_2126() {
+  local res="$1" tok="$2" src="${3:-implicit-default}"
+  HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" \
+    safe_test_operator_receipt_fixture "$SAFE_AUDIT" record-installed --result "$res" --verdict "$tok" --source-id "$src" >/dev/null
+}
+
+# 2126-1: Form A (npm, WARN_TTY_OVERRIDE) + unchanged jq -S slot/approvals + suppressed refusal hint + export
+prepare_case t2126-form-a-npm
+fixture="$(osv_fixture_affecting_high)"
+result="$CASE_DIR/result.json"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$fixture" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok SAFE_AUDIT_RESULT_OUT="$result" \
+  -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 10 "2126-1: first adverse install exits 10" && pass "2126-1: first adverse install exits 10"
+record_operator_2126 "$result" WARN_TTY_OVERRIDE
+before_slot="$(slot_snap_2126 npm:brace-expansion)"
+before_appr="$(approvals_snap_2126)"
+for attempt in 1 2; do
+  run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$fixture" \
+    MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
+    -- brace-expansion@2.1.4 --ecosystem npm --gate install
+  expect_status 22 "2126-1: unattended run $attempt exits 22" && pass "2126-1: unattended run $attempt exits 22"
+  [[ "$(slot_snap_2126 npm:brace-expansion)" == "$before_slot" ]] \
+    && pass "2126-1: slot object unchanged (jq -S) after run $attempt" \
+    || fail "2126-1: slot changed after run $attempt: got $(slot_snap_2126 npm:brace-expansion) want $before_slot"
+  [[ "$(approvals_snap_2126)" == "$before_appr" ]] \
+    && pass "2126-1: approvals set unchanged after run $attempt" \
+    || fail "2126-1: approvals changed after run $attempt"
+  expect_no_grep "$ERR_FILE" 'safe audit: to allow this exact version:' "2126-1: no refusal hint on exit 22 (run $attempt)" \
+    && pass "2126-1: no refusal hint on exit 22 (run $attempt)"
+  expect_grep "$ERR_FILE" 'ALLOWED_VIA_LOCAL_APPROVAL' "2126-1: ALLOWED_VIA_LOCAL_APPROVAL logged (run $attempt)" \
+    && pass "2126-1: ALLOWED_VIA_LOCAL_APPROVAL logged (run $attempt)"
+done
+if [[ "$(export_allowances_2126 | jq -r 'map(select(.ecosystem=="npm" and .name=="brace-expansion" and .version=="2.1.4" and .verdict=="WARN_TTY_OVERRIDE")) | length')" == "1" ]]; then
+  pass "2126-1: export carries npm:brace-expansion@2.1.4 after unattended passes"
+else
+  fail "2126-1: export missing allowance: $(export_allowances_2126)"
+fi
+
+# 2126-2: Form A for the other three decision verdicts (GO_SOCKET_DECLINED, GO_PENDING_CONFIRMED, WARN_TOLERATED)
+for dec_v in GO_SOCKET_DECLINED GO_PENDING_CONFIRMED WARN_TOLERATED; do
+  prepare_case "t2126-form-a-${dec_v}"
+  jq -cn --arg v "$dec_v" '{packages:{"npm:brace-expansion":{version:"2.1.4",verdict:$v,reasons:["test"],evidence:"",source:"implicit-default",first_allowed:"2026-11-01T00:00:00Z",last_used:"2026-11-01",times_used:1}},approvals:{"npm:brace-expansion":[{version:"2.1.4",source:"implicit-default"}]}}' \
+    > "$CASE_RUN_CONFIG/install-known.json"
+  before_slot="$(slot_snap_2126 npm:brace-expansion)"
+  before_appr="$(approvals_snap_2126)"
+  run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_high)" \
+    MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
+    -- brace-expansion@2.1.4 --ecosystem npm --gate install
+  expect_status 22 "2126-2 ($dec_v): adverse run exits 22" && pass "2126-2 ($dec_v): adverse run exits 22"
+  [[ "$(slot_snap_2126 npm:brace-expansion)" == "$before_slot" && "$(approvals_snap_2126)" == "$before_appr" ]] \
+    && pass "2126-2 ($dec_v): slot and approvals unchanged" \
+    || fail "2126-2 ($dec_v): slot or approvals changed"
+  [[ "$(export_allowances_2126 | jq -r --arg v "$dec_v" 'map(select(.ecosystem=="npm" and .name=="brace-expansion" and .version=="2.1.4" and .verdict==$v)) | length')" == "1" ]] \
+    && pass "2126-2 ($dec_v): export carries allowance" \
+    || fail "2126-2 ($dec_v): export missing allowance"
+done
+
+# 2126-3: Form A across non-npm ecosystems (python and rust/cargo)
+prepare_case t2126-form-a-python
+py_high="$(osv_fixture_high_for PyPI requests py)"
+result="$CASE_DIR/result.json"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$py_high" \
+  MOCK_OSV_MATCH_VERSION=2.32.0 MOCK_SOCKET_MODE=ok SAFE_AUDIT_RESULT_OUT="$result" \
+  -- requests@2.32.0 --ecosystem python --gate install
+expect_status 10 "2126-3 (python): first adverse exits 10" && pass "2126-3 (python): first adverse exits 10"
+record_operator_2126 "$result" WARN_TTY_OVERRIDE
+before_slot="$(slot_snap_2126 python:requests)"
+before_appr="$(approvals_snap_2126)"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$py_high" \
+  MOCK_OSV_MATCH_VERSION=2.32.0 MOCK_SOCKET_MODE=ok \
+  -- requests@2.32.0 --ecosystem python --gate install
+expect_status 22 "2126-3 (python): unattended exits 22" && pass "2126-3 (python): unattended exits 22"
+[[ "$(slot_snap_2126 python:requests)" == "$before_slot" && "$(approvals_snap_2126)" == "$before_appr" ]] \
+  && pass "2126-3 (python): slot and approvals unchanged" || fail "2126-3 (python): slot or approvals changed"
+expect_no_grep "$ERR_FILE" 'safe audit: to allow this exact version:' "2126-3 (python): no refusal hint" \
+  && pass "2126-3 (python): no refusal hint"
+[[ "$(export_allowances_2126 | jq -r 'map(select(.ecosystem=="python" and .name=="requests" and .version=="2.32.0" and .verdict=="WARN_TTY_OVERRIDE")) | length')" == "1" ]] \
+  && pass "2126-3 (python): export carries allowance" || fail "2126-3 (python): export missing allowance"
+
+prepare_case t2126-form-a-rust
+rs_high="$(osv_fixture_high_for crates.io ripgrep rs)"
+result="$CASE_DIR/result.json"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/crates.json" MOCK_OSV_FIXTURE="$rs_high" \
+  MOCK_OSV_MATCH_VERSION=14.1.1 MOCK_SOCKET_MODE=ok SAFE_AUDIT_RESULT_OUT="$result" \
+  -- ripgrep@14.1.1 --ecosystem cargo --gate install
+expect_status 10 "2126-3 (rust/cargo): first adverse exits 10" && pass "2126-3 (rust/cargo): first adverse exits 10"
+record_operator_2126 "$result" WARN_TTY_OVERRIDE
+before_slot="$(slot_snap_2126 rust:ripgrep)"
+before_appr="$(approvals_snap_2126)"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/crates.json" MOCK_OSV_FIXTURE="$rs_high" \
+  MOCK_OSV_MATCH_VERSION=14.1.1 MOCK_SOCKET_MODE=ok \
+  -- ripgrep@14.1.1 --ecosystem cargo --gate install
+expect_status 22 "2126-3 (rust/cargo): unattended exits 22" && pass "2126-3 (rust/cargo): unattended exits 22"
+[[ "$(slot_snap_2126 rust:ripgrep)" == "$before_slot" && "$(approvals_snap_2126)" == "$before_appr" ]] \
+  && pass "2126-3 (rust/cargo): slot and approvals unchanged" || fail "2126-3 (rust/cargo): slot or approvals changed"
+expect_no_grep "$ERR_FILE" 'safe audit: operator review:' "2126-3 (rust/cargo): no refusal hint" \
+  && pass "2126-3 (rust/cargo): no refusal hint"
+[[ "$(export_allowances_2126 | jq -r 'map(select(.ecosystem=="rust" and .name=="ripgrep" and .version=="14.1.1" and .verdict=="WARN_TTY_OVERRIDE")) | length')" == "1" ]] \
+  && pass "2126-3 (rust/cargo): export carries allowance" || fail "2126-3 (rust/cargo): export missing allowance"
+
+# 2126-4: Form B (confirm -> clean GO -> adverse WARN, npm + python) + unchanged jq -S slot/approvals
+for pair in "npm:brace-expansion:2.1.4:$(osv_fixture_affecting_high)" "python:requests:2.32.0:${py_high}"; do
+  IFS=: read -r fb_eco fb_pkg fb_ver fb_fix <<<"$pair"
+  prepare_case "t2126-form-b-${fb_eco}"
+  result="$CASE_DIR/result.json"
+  run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$fb_fix" \
+    MOCK_OSV_MATCH_VERSION="$fb_ver" MOCK_SOCKET_MODE=ok SAFE_AUDIT_RESULT_OUT="$result" \
+    -- "${fb_pkg}@${fb_ver}" --ecosystem "$fb_eco" --gate install
+  expect_status 10 "2126-4 ($fb_eco): step 1 adverse exits 10" && pass "2126-4 ($fb_eco): step 1 adverse exits 10"
+  record_operator_2126 "$result" WARN_TTY_OVERRIDE
+  before_slot="$(slot_snap_2126 "${fb_eco}:${fb_pkg}")"
+  before_appr="$(approvals_snap_2126)"
+  run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_empty)" \
+    MOCK_OSV_MATCH_VERSION="$fb_ver" MOCK_SOCKET_MODE=ok \
+    -- "${fb_pkg}@${fb_ver}" --ecosystem "$fb_eco" --gate install
+  expect_status 0 "2126-4 ($fb_eco): step 2 clean GO exits 0" && pass "2126-4 ($fb_eco): step 2 clean GO exits 0"
+  [[ "$(slot_snap_2126 "${fb_eco}:${fb_pkg}")" == "$before_slot" && "$(approvals_snap_2126)" == "$before_appr" ]] \
+    && pass "2126-4 ($fb_eco): clean GO leaves protected receipt & approvals unchanged" \
+    || fail "2126-4 ($fb_eco): clean GO modified slot/approvals: $(slot_snap_2126 "${fb_eco}:${fb_pkg}")"
+  run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$fb_fix" \
+    MOCK_OSV_MATCH_VERSION="$fb_ver" MOCK_SOCKET_MODE=ok \
+    -- "${fb_pkg}@${fb_ver}" --ecosystem "$fb_eco" --gate install
+  expect_status 22 "2126-4 ($fb_eco): step 3 adverse exits 22" && pass "2126-4 ($fb_eco): step 3 adverse exits 22"
+  [[ "$(slot_snap_2126 "${fb_eco}:${fb_pkg}")" == "$before_slot" && "$(approvals_snap_2126)" == "$before_appr" ]] \
+    && pass "2126-4 ($fb_eco): slot & approvals unchanged after adverse again" \
+    || fail "2126-4 ($fb_eco): slot/approvals changed after adverse again"
+  [[ "$(export_allowances_2126 | jq -r --arg e "$fb_eco" --arg n "$fb_pkg" --arg v "$fb_ver" 'map(select(.ecosystem==$e and .name==$n and .version==$v and .verdict=="WARN_TTY_OVERRIDE")) | length')" == "1" ]] \
+    && pass "2126-4 ($fb_eco): export carries allowance" || fail "2126-4 ($fb_eco): export missing allowance"
+done
+
+# 2126-6: Point 3 — GO receipt is STILL removed on adverse even when local approval stands
+prepare_case t2126-go-still-revoked
+jq -cn '{packages:{"npm:brace-expansion":{version:"2.1.4",verdict:"GO",reasons:["osv_clean_for_version"],evidence:"x",source:"implicit-default",first_allowed:"2026-11-01T00:00:00Z",last_used:"2026-11-01",times_used:1}},approvals:{"npm:brace-expansion":[{version:"2.1.4",source:"implicit-default"}]}}' \
+  > "$CASE_RUN_CONFIG/install-known.json"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_high)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
+  -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 22 "2126-6: GO receipt + approval still exits 22" && pass "2126-6: GO receipt + approval still exits 22"
+[[ "$(slot_snap_2126 npm:brace-expansion)" == "null" ]] \
+  && pass "2126-6: GO receipt removed on adverse despite local approval" \
+  || fail "2126-6: GO receipt survived adverse check: $(slot_snap_2126 npm:brace-expansion)"
+
+# 2126-7: Point 4a — every BLOCK removes decision receipt (malware, blocklist, socket malware, advisory BLOCK->22, recorded block->22)
+seed_confirmed_2126() {
+  jq -cn '{packages:{"npm:brace-expansion":{version:"2.1.4",verdict:"WARN_TTY_OVERRIDE",reasons:["warn_tty_override"],evidence:"",source:"implicit-default",first_allowed:"2026-11-01T00:00:00Z",last_used:"2026-11-01",times_used:1}},approvals:{"npm:brace-expansion":[{version:"2.1.4",source:"implicit-default"}]}}' \
+    > "$CASE_RUN_CONFIG/install-known.json"
+}
+
+prepare_case t2126-block-osv-malware
+seed_confirmed_2126
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_malware)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
+  -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 20 "2126-7(i): OSV malware exits 20" && pass "2126-7(i): OSV malware exits 20"
+[[ "$(slot_snap_2126 npm:brace-expansion)" == "null" && "$(export_allowances_2126)" == "[]" ]] \
+  && pass "2126-7(i): OSV malware removes decision receipt" || fail "2126-7(i): receipt survived OSV malware"
+
+prepare_case t2126-block-blocklist
+seed_confirmed_2126
+printf '{"packages":{"brace-expansion":{"reason":"blocked-test"}}}\n' > "$CASE_RUN_CONFIG/blocked.json"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_empty)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
+  -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 20 "2126-7(ii): blocklist exits 20" && pass "2126-7(ii): blocklist exits 20"
+[[ "$(slot_snap_2126 npm:brace-expansion)" == "null" && "$(export_allowances_2126)" == "[]" ]] \
+  && pass "2126-7(ii): blocklist removes decision receipt" || fail "2126-7(ii): receipt survived blocklist"
+
+prepare_case t2126-block-socket-malware
+seed_confirmed_2126
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_empty)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=malware \
+  -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 20 "2126-7(iii): Socket malware exits 20" && pass "2126-7(iii): Socket malware exits 20"
+[[ "$(slot_snap_2126 npm:brace-expansion)" == "null" && "$(export_allowances_2126)" == "[]" ]] \
+  && pass "2126-7(iii): Socket malware removes decision receipt" || fail "2126-7(iii): receipt survived Socket malware"
+
+prepare_case t2126-block-advisory-22
+seed_confirmed_2126
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_critical)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
+  -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 22 "2126-7(iv): advisory BLOCK with approval exits 22" && pass "2126-7(iv): advisory BLOCK with approval exits 22"
+[[ "$(slot_snap_2126 npm:brace-expansion)" == "null" && "$(export_allowances_2126)" == "[]" ]] \
+  && pass "2126-7(iv): advisory BLOCK removes decision receipt even on exit 22" || fail "2126-7(iv): receipt survived advisory BLOCK"
+expect_no_grep "$ERR_FILE" 'to allow this exact version:|operator review required:|known-malware record' \
+  "2126-7(iv): advisory BLOCK promoted to 22 suppresses refusal lines" \
+  && pass "2126-7(iv): advisory BLOCK promoted to 22 suppresses refusal lines"
+
+prepare_case t2126-block-recorded-17-to-22
+seed_confirmed_2126
+printf '{"packages":{"brace-expansion":{"ecosystem":"npm","version":"2.1.4","block_override":{"advisories":["GHSA-AFFECTS-CRIT"],"accepted":"2026-10-01"}}}}\n' \
+  > "$CASE_RUN_CONFIG/host-allow.json"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_critical)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
+  -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 22 "2126-7(v): recorded block override exits 22" && pass "2126-7(v): recorded block override exits 22"
+[[ "$(slot_snap_2126 npm:brace-expansion)" == "null" ]] \
+  && pass "2126-7(v): recorded block override removes decision receipt" || fail "2126-7(v): receipt survived recorded block"
+expect_no_grep "$ERR_FILE" 'an operator confirms the install at an interactive terminal' \
+  "2126-7(v): 17->22 suppresses misleading terminal-confirm phrase" \
+  && pass "2126-7(v): 17->22 suppresses misleading terminal-confirm phrase"
+expect_grep "$ERR_FILE" 'BLOCK covered by the operator override recorded on this host' \
+  "2126-7(v): 17->22 still names recorded override" \
+  && pass "2126-7(v): 17->22 still names recorded override"
+
+# 2126-8: Point 4b — withdrawn approval, wrong source (both directions), blocklist_unreadable, non-string/unknown verdict, wrong version
+prepare_case t2126-withdrawn-approval
+jq -cn '{packages:{"npm:brace-expansion":{version:"2.1.4",verdict:"WARN_TTY_OVERRIDE",reasons:["warn_tty_override"],evidence:"",source:"implicit-default",first_allowed:"2026-11-01T00:00:00Z",last_used:"2026-11-01",times_used:1}}}' \
+  > "$CASE_RUN_CONFIG/install-known.json"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_high)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
+  -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 10 "2126-8(i): withdrawn approval exits 10" && pass "2126-8(i): withdrawn approval exits 10"
+[[ "$(slot_snap_2126 npm:brace-expansion)" == "null" ]] \
+  && pass "2126-8(i): withdrawn approval removes receipt" || fail "2126-8(i): receipt survived withdrawn approval"
+
+prepare_case t2126-wrong-source-receipt
+jq -cn '{packages:{"npm:brace-expansion":{version:"2.1.4",verdict:"WARN_TTY_OVERRIDE",reasons:["warn_tty_override"],evidence:"",source:"explicit:https://other.example",first_allowed:"2026-11-01T00:00:00Z",last_used:"2026-11-01",times_used:1}},approvals:{"npm:brace-expansion":[{version:"2.1.4",source:"implicit-default"}]}}' \
+  > "$CASE_RUN_CONFIG/install-known.json"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_high)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
+  -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 22 "2126-8(ii): implicit-default approval exits 22" && pass "2126-8(ii): implicit-default approval exits 22"
+[[ "$(slot_snap_2126 npm:brace-expansion)" == "null" ]] \
+  && pass "2126-8(ii): wrong-source receipt is not protected and is removed" || fail "2126-8(ii): wrong-source receipt survived"
+
+prepare_case t2126-other-registry-run
+seed_confirmed_2126
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_high)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
+  -- brace-expansion@2.1.4 --ecosystem npm --registry https://changed.example --gate install
+expect_status 10 "2126-8(iii): changed registry exits 10" && pass "2126-8(iii): changed registry exits 10"
+[[ "$(slot_snap_2126 npm:brace-expansion)" == "null" ]] \
+  && pass "2126-8(iii): changed registry is not protected and revokes receipt" || fail "2126-8(iii): receipt survived changed registry"
+
+prepare_case t2126-blocklist-unreadable
+seed_confirmed_2126
+printf '{not valid json\n' > "$CASE_RUN_CONFIG/blocked.json"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_empty)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
+  -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 22 "2126-8(iv): unreadable blocklist exits 22 with approval" && pass "2126-8(iv): unreadable blocklist exits 22 with approval"
+[[ "$(slot_snap_2126 npm:brace-expansion)" == "null" ]] \
+  && pass "2126-8(iv): unreadable blocklist removes receipt" || fail "2126-8(iv): receipt survived unreadable blocklist"
+
+for bad_v in '["WARN_TTY_OVERRIDE"]' '"UNKNOWN_VERDICT"'; do
+  prepare_case "t2126-bad-verdict"
+  jq -cn --argjson v "$bad_v" '{packages:{"npm:brace-expansion":{version:"2.1.4",verdict:$v,reasons:[],evidence:"",source:"implicit-default",first_allowed:"2026-11-01T00:00:00Z",last_used:"2026-11-01",times_used:1}},approvals:{"npm:brace-expansion":[{version:"2.1.4",source:"implicit-default"}]}}' \
+    > "$CASE_RUN_CONFIG/install-known.json"
+  run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_high)" \
+    MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
+    -- brace-expansion@2.1.4 --ecosystem npm --gate install
+  expect_status 22 "2126-8(v) ($bad_v): exits 22" && pass "2126-8(v) ($bad_v): exits 22"
+  [[ "$(slot_snap_2126 npm:brace-expansion)" == "null" ]] \
+    && pass "2126-8(v) ($bad_v): non-string/unknown verdict removed" || fail "2126-8(v) ($bad_v): bad verdict survived"
+done
+
+prepare_case t2126-wrong-version
+jq -cn '{packages:{"npm:brace-expansion":{version:"5.0.1",verdict:"WARN_TTY_OVERRIDE",reasons:[],evidence:"",source:"implicit-default",first_allowed:"2026-11-01T00:00:00Z",last_used:"2026-11-01",times_used:1}},approvals:{"npm:brace-expansion":[{version:"2.1.4",source:"implicit-default"}]}}' \
+  > "$CASE_RUN_CONFIG/install-known.json"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_high)" \
+  MOCK_OSV_MATCH_VERSION=5.0.1 MOCK_SOCKET_MODE=ok \
+  -- brace-expansion@5.0.1 --ecosystem npm --gate install
+expect_status 10 "2126-8(vi): unapproved version exits 10" && pass "2126-8(vi): unapproved version exits 10"
+[[ "$(slot_snap_2126 npm:brace-expansion)" == "null" ]] \
+  && pass "2126-8(vi): unapproved version receipt removed" || fail "2126-8(vi): unapproved version receipt survived"
+
+# 2126-9: Both authorities (16 & 21 keep protected receipt + log event) & Controls (no local authority overwrites with ALLOWED_VIA_FOLLOWED_*) & Tolerance writer & Non-exportable approvals
+SIGNER_2126="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+seed_follow_config_2126() {
+  jq -cn --arg s "$SIGNER_2126" '{install:{socket:{mode:"always"}},follow:{signers:[$s]}}' > "$CASE_RUN_CONFIG/config.json"
+}
+
+prepare_case t2126-both-auth-16
+seed_follow_config_2126
+seed_confirmed_2126
+printf '{"packages":{"brace-expansion":{"ecosystem":"npm","version":"2.1.4","followed_from":"origin-a"}}}\n' > "$CASE_RUN_CONFIG/host-allow.json"
+jq -cn --arg s "$SIGNER_2126" '{origins:{"origin-a":{accepted:"2026-11-01T00:00:00Z",signer:$s,applied:["brace-expansion@2.1.4"],granted:["npm:brace-expansion@2.1.4"]}}}' \
+  > "$CASE_RUN_CONFIG/follow-state.json"
+before_slot="$(slot_snap_2126 npm:brace-expansion)"
+before_appr="$(approvals_snap_2126)"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_high)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
+  -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 16 "2126-9(a): both authorities (followed grant + approval) exits 16" && pass "2126-9(a): both authorities (followed grant + approval) exits 16"
+[[ "$(slot_snap_2126 npm:brace-expansion)" == "$before_slot" && "$(approvals_snap_2126)" == "$before_appr" ]] \
+  && pass "2126-9(a): protected receipt & approvals unchanged on exit 16" || fail "2126-9(a): slot changed: $(slot_snap_2126 npm:brace-expansion)"
+[[ "$(export_allowances_2126 | jq -r 'map(select(.name=="brace-expansion" and .version=="2.1.4" and .verdict=="WARN_TTY_OVERRIDE")) | length')" == "1" ]] \
+  && pass "2126-9(a): export still carries allowance" || fail "2126-9(a): export missing allowance"
+tail -n 1 "$CASE_DIR/audit-data/audit-log.jsonl" | jq -e '.event == "followed_grant" and .decision == "ALLOWED_VIA_FOLLOWED_GRANT" and .package == "brace-expansion"' >/dev/null 2>&1 \
+  && pass "2126-9(a): followed_grant audit-log event still written" || fail "2126-9(a): missing followed_grant audit-log event"
+
+prepare_case t2126-ctrl-followed-16
+seed_follow_config_2126
+jq -cn '{packages:{"npm:brace-expansion":{version:"2.1.4",verdict:"WARN_TTY_OVERRIDE",reasons:["stale"],evidence:"",source:"implicit-default",first_allowed:"2026-11-01T00:00:00Z",last_used:"2026-11-01",times_used:1}}}' \
+  > "$CASE_RUN_CONFIG/install-known.json"
+printf '{"packages":{"brace-expansion":{"ecosystem":"npm","version":"2.1.4","followed_from":"origin-a"}}}\n' > "$CASE_RUN_CONFIG/host-allow.json"
+jq -cn --arg s "$SIGNER_2126" '{origins:{"origin-a":{accepted:"2026-11-01T00:00:00Z",signer:$s,applied:["brace-expansion@2.1.4"],granted:["npm:brace-expansion@2.1.4"]}}}' \
+  > "$CASE_RUN_CONFIG/follow-state.json"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_high)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
+  -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 16 "2126-9(b): control followed grant (no approval) exits 16" && pass "2126-9(b): control followed grant (no approval) exits 16"
+jq -e '.packages["npm:brace-expansion"].verdict == "ALLOWED_VIA_FOLLOWED_GRANT"' "$CASE_RUN_CONFIG/install-known.json" >/dev/null 2>&1 \
+  && [[ "$(export_allowances_2126)" == "[]" ]] \
+  && pass "2126-9(b): control replaces receipt with ALLOWED_VIA_FOLLOWED_GRANT and exports []" \
+  || fail "2126-9(b): control failed: $(slot_snap_2126 npm:brace-expansion) export=$(export_allowances_2126)"
+
+prepare_case t2126-both-auth-21
+seed_follow_config_2126
+seed_confirmed_2126
+jq -cn --arg s "$SIGNER_2126" '{origins:{"origin-a":{accepted:"2026-11-01T00:00:00Z",signer:$s,installed:["npm:brace-expansion@2.1.4"]}}}' \
+  > "$CASE_RUN_CONFIG/follow-state.json"
+before_slot="$(slot_snap_2126 npm:brace-expansion)"
+before_appr="$(approvals_snap_2126)"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_high)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
+  -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 21 "2126-9(c): both authorities (followed install + approval) exits 21" && pass "2126-9(c): both authorities (followed install + approval) exits 21"
+[[ "$(slot_snap_2126 npm:brace-expansion)" == "$before_slot" && "$(approvals_snap_2126)" == "$before_appr" ]] \
+  && pass "2126-9(c): protected receipt & approvals unchanged on exit 21" || fail "2126-9(c): slot changed: $(slot_snap_2126 npm:brace-expansion)"
+[[ "$(export_allowances_2126 | jq -r 'map(select(.name=="brace-expansion" and .version=="2.1.4" and .verdict=="WARN_TTY_OVERRIDE")) | length')" == "1" ]] \
+  && pass "2126-9(c): export still carries allowance" || fail "2126-9(c): export missing allowance"
+tail -n 1 "$CASE_DIR/audit-data/audit-log.jsonl" | jq -e '.event == "followed_install" and .decision == "ALLOWED_VIA_FOLLOWED_INSTALL" and .package == "brace-expansion"' >/dev/null 2>&1 \
+  && pass "2126-9(c): followed_install audit-log event still written" || fail "2126-9(c): missing followed_install audit-log event"
+
+prepare_case t2126-ctrl-followed-21
+seed_follow_config_2126
+jq -cn '{packages:{"npm:brace-expansion":{version:"2.1.4",verdict:"WARN_TTY_OVERRIDE",reasons:["stale"],evidence:"",source:"implicit-default",first_allowed:"2026-11-01T00:00:00Z",last_used:"2026-11-01",times_used:1}}}' \
+  > "$CASE_RUN_CONFIG/install-known.json"
+jq -cn --arg s "$SIGNER_2126" '{origins:{"origin-a":{accepted:"2026-11-01T00:00:00Z",signer:$s,installed:["npm:brace-expansion@2.1.4"]}}}' \
+  > "$CASE_RUN_CONFIG/follow-state.json"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_high)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
+  -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 21 "2126-9(d): control followed install (no approval) exits 21" && pass "2126-9(d): control followed install (no approval) exits 21"
+jq -e '.packages["npm:brace-expansion"].verdict == "ALLOWED_VIA_FOLLOWED_INSTALL"' "$CASE_RUN_CONFIG/install-known.json" >/dev/null 2>&1 \
+  && [[ "$(export_allowances_2126)" == "[]" ]] \
+  && pass "2126-9(d): control replaces receipt with ALLOWED_VIA_FOLLOWED_INSTALL and exports []" \
+  || fail "2126-9(d): control failed: $(slot_snap_2126 npm:brace-expansion) export=$(export_allowances_2126)"
+
+prepare_case t2126-non-exportable-approvals
+result="$CASE_DIR/result.json"
+printf '{"gate_exit":11,"ecosystem":"npm","package":"brace-expansion","resolved_versions":["2.1.4"],"warn_causes":["socket_auth_failed"]}\n' > "$result"
+record_operator_2126 "$result" INFRA_TTY_OVERRIDE
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_high)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
+  -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 22 "2126-9(e): infra approval passes locally (22)" && pass "2126-9(e): infra approval passes locally (22)"
+[[ "$(slot_snap_2126 npm:brace-expansion)" == "null" && "$(export_allowances_2126)" == "[]" ]] \
+  && pass "2126-9(e): non-exportable approval never creates a receipt or export" \
+  || fail "2126-9(e): non-exportable approval created receipt/export"
+
+prepare_case t2126-tolerate-keeps-protected
+printf '{"install":{"socket":{"mode":"always"},"auto_allow_tolerate":["socket_not_found"]}}\n' > "$CASE_RUN_CONFIG/config.json"
+seed_confirmed_2126
+before_slot="$(slot_snap_2126 npm:brace-expansion)"
+before_appr="$(approvals_snap_2126)"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_empty)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=not-found \
+  -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 22 "2126-9(f): tolerated WARN with protected receipt exits 22" && pass "2126-9(f): tolerated WARN with protected receipt exits 22"
+[[ "$(slot_snap_2126 npm:brace-expansion)" == "$before_slot" && "$(approvals_snap_2126)" == "$before_appr" ]] \
+  && pass "2126-9(f): tolerance writer leaves protected WARN_TTY_OVERRIDE untouched" \
+  || fail "2126-9(f): tolerance writer overwrote slot: $(slot_snap_2126 npm:brace-expansion)"
+
+# 2126-10: The pin as the own authority (local host-allow pin protects WARN_TOLERATED; followed pin does not)
+prepare_case t2126-pin-as-own-authority
+jq -cn '{packages:{"npm:brace-expansion":{version:"2.1.4",verdict:"WARN_TOLERATED",reasons:["release_too_new"],evidence:"",source:"implicit-default",first_allowed:"2026-11-01T00:00:00Z",last_used:"2026-11-01",times_used:1}}}' \
+  > "$CASE_RUN_CONFIG/install-known.json"
+printf '{"packages":{"brace-expansion":{"ecosystem":"npm","version":"2.1.4"}}}\n' > "$CASE_RUN_CONFIG/host-allow.json"
+before_slot="$(slot_snap_2126 npm:brace-expansion)"
+before_appr="$(approvals_snap_2126)"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_high)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
+  -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 22 "2126-10(a): local pin + WARN_TOLERATED exits 22" && pass "2126-10(a): local pin + WARN_TOLERATED exits 22"
+[[ "$(slot_snap_2126 npm:brace-expansion)" == "$before_slot" && "$(approvals_snap_2126)" == "$before_appr" ]] \
+  && pass "2126-10(a): local pin protects WARN_TOLERATED without .approvals" \
+  || fail "2126-10(a): local pin did not protect receipt: $(slot_snap_2126 npm:brace-expansion)"
+
+prepare_case t2126-pin-followed-not-own
+jq -cn '{packages:{"npm:brace-expansion":{version:"2.1.4",verdict:"WARN_TOLERATED",reasons:["release_too_new"],evidence:"",source:"implicit-default",first_allowed:"2026-11-01T00:00:00Z",last_used:"2026-11-01",times_used:1}}}' \
+  > "$CASE_RUN_CONFIG/install-known.json"
+printf '{"packages":{"brace-expansion":{"ecosystem":"npm","version":"2.1.4","followed_from":"origin-a"}}}\n' > "$CASE_RUN_CONFIG/host-allow.json"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_high)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok \
+  -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 15 "2126-10(b): followed pin without ledger exits 15" && pass "2126-10(b): followed pin without ledger exits 15"
+[[ "$(slot_snap_2126 npm:brace-expansion)" == "null" ]] \
+  && pass "2126-10(b): followed pin is NOT own authority and removes receipt" \
+  || fail "2126-10(b): followed pin falsely protected receipt"
+
+# 2126-11: Refusals byte-for-byte unchanged vs base 903f525 (10, 20 advisory, 20 malware, 11, 12, non-reusable 15, non-reusable 17) + infra recovery kept on 11->22 & 12->22
+expect_stderr_exact_2126() {
+  local want="$1" label="$2" got
+  got="$(cat "$ERR_FILE")"
+  if [[ "$got" == "$want" ]]; then
+    pass "$label"
+  else
+    printf 'stderr mismatch (%s):\n--- want ---\n%s\n--- got ---\n%s\n' "$label" "$want" "$got" >&2
+    fail "$label"
+  fi
+}
+
+prepare_case t2126-refusal-10
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_high)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 10 "2126-11(10): exits 10" && expect_stderr_exact_2126 \
+  'safe audit: to allow this exact version: safe run host-allow add brace-expansion@2.1.4' \
+  "2126-11(10): stderr byte-for-byte identical to base 903f525"
+
+prepare_case t2126-refusal-20-adv
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_critical)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 20 "2126-11(20-adv): exits 20" && expect_stderr_exact_2126 \
+  $'safe audit: to allow this exact version: safe run host-allow add brace-expansion@2.1.4\nsafe audit: operator review required: safe audit package-audit brace-expansion@2.1.4 --ecosystem npm --json' \
+  "2126-11(20-adv): stderr byte-for-byte identical to base 903f525"
+
+prepare_case t2126-refusal-20-mal
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_malware)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 20 "2126-11(20-mal): exits 20" && expect_stderr_exact_2126 \
+  $'safe audit: known-malware record (OSV MAL-*) — do not install, do not pin around it; operator review only\nsafe audit: known-malware record (OSV MAL-*) — do not install, do not pin around it; operator review only\nsafe audit: operator review required: safe audit package-audit brace-expansion@2.1.4 --ecosystem npm --json' \
+  "2126-11(20-mal): stderr byte-for-byte identical to base 903f525"
+
+prepare_case t2126-refusal-11
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_empty)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=auth -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 11 "2126-11(11): exits 11" && expect_stderr_exact_2126 \
+  $'safe audit: socket score unavailable (socket authentication required) — infrastructure failure, NOT a package finding\nsafe audit: fix now: socket login (auth) / wait and retry (rate limit) / safe doctor (wiring); escalate to the operator if it persists' \
+  "2126-11(11): stderr byte-for-byte identical to base 903f525"
+
+prepare_case t2126-refusal-12
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_empty)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=rate -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 12 "2126-11(12): exits 12" && expect_stderr_exact_2126 \
+  $'safe audit: socket score unavailable (socket rate-limited) — infrastructure failure, NOT a package finding\nsafe audit: fix now: socket login (auth) / wait and retry (rate limit) / safe doctor (wiring); escalate to the operator if it persists' \
+  "2126-11(12): stderr byte-for-byte identical to base 903f525"
+
+prepare_case t2126-refusal-15
+printf '{"packages":{"brace-expansion":{"ecosystem":"npm","version":"2.1.4"}}}\n' > "$CASE_RUN_CONFIG/host-allow.json"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_high)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok -- brace-expansion@2.1.4 --ecosystem npm --registry https://changed.example --gate install
+expect_status 15 "2126-11(15): exits 15" && expect_stderr_exact_2126 \
+  '[safe audit] host-allow entry brace-expansion@2.1.4 matches every warned resolved version; allowing' \
+  "2126-11(15): stderr byte-for-byte identical to base 903f525"
+
+prepare_case t2126-refusal-17
+printf '{"packages":{"brace-expansion":{"ecosystem":"npm","version":"2.1.4","block_override":{"advisories":["GHSA-AFFECTS-CRIT"],"accepted":"2026-10-01"}}}}\n' > "$CASE_RUN_CONFIG/host-allow.json"
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_affecting_critical)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok -- brace-expansion@2.1.4 --ecosystem npm --registry https://changed.example --gate install
+expect_status 17 "2126-11(17): exits 17" && expect_stderr_exact_2126 \
+  '[safe audit] BLOCK covered by the operator override recorded on this host for brace-expansion@2.1.4 (accepted: GHSA-AFFECTS-CRIT); an operator confirms the install at an interactive terminal' \
+  "2126-11(17): stderr byte-for-byte identical to base 903f525"
+
+prepare_case t2126-infra-11-to-22
+seed_confirmed_2126
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_empty)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=auth -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 22 "2126-11(11->22): exits 22" && pass "2126-11(11->22): exits 22"
+expect_grep "$ERR_FILE" 'safe audit: fix now: socket login' "2126-11(11->22): infra recovery lines still print" \
+  && pass "2126-11(11->22): infra recovery lines still print"
+
+prepare_case t2126-infra-12-to-22
+seed_confirmed_2126
+run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$(osv_fixture_empty)" \
+  MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=rate -- brace-expansion@2.1.4 --ecosystem npm --gate install
+expect_status 22 "2126-11(12->22): exits 22" && pass "2126-11(12->22): exits 22"
+expect_grep "$ERR_FILE" 'safe audit: fix now: socket login' "2126-11(12->22): rate-limit recovery lines still print" \
+  && pass "2126-11(12->22): rate-limit recovery lines still print"
 
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

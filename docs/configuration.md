@@ -138,8 +138,33 @@ corresponding `approvals` entry withdraws that local consent. Legacy
 selectors, not a content digest: replaced bytes under the same registry version
 are not detected by this consent store. Package-manager integrity checks remain
 responsible for artifact integrity. Clean evidence still supports the separate
-offline/timeout fallback within `install.auto_allow_ttl_days`; no `safe run`
-exec path consults install consent. Operator
+offline/timeout fallback within `install.auto_allow_ttl_days` (it reads `GO`
+receipts only, and still does); no `safe run` exec path consults install
+consent. Across both today's install gate and the project lane, a receipt that
+states clean evidence (`GO`) is always removed when evidence on its artifact is
+adverse, whereas an operator-decision receipt (`WARN_TTY_OVERRIDE`,
+`GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED`, `WARN_TOLERATED`) is protected
+while the artifact resolves to one version, is not `BLOCK`ed, passes the
+blocklist, and still has the operator's own local authority on this machine
+(local approval or a local non-followed `host-allow` pin on the default
+source): adverse `WARN` checks leave it in place, and non-terminal writers
+(`GO`, `GO_PENDING_SOCKET`, `WARN_TOLERATED`, and the receipt writes of
+followed passes) leave it untouched so signed exports keep carrying the
+allowance. Any `BLOCK` (including an advisory-only `BLOCK` that passes locally
+on an approval), an unreadable blocklist, the operator's own authority gone
+(neither a matching local approval nor a matching local non-followed
+`host-allow` pin on the default source), another source or version, or a
+followed-only pass with no local authority still removes or overwrites the
+receipt. While a confirmation's receipt is protected, a clean
+check of that exact artifact records no `GO`, so the timeout fallback does not
+serve that artifact. A confirmation's receipt (`WARN_TTY_OVERRIDE`,
+`GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED`) that is already gone is never
+written again without an operator terminal — that covers a machine that lost
+it before this change, a blocking advisory that later stops blocking, an unreadable blocklist,
+and a receipt evicted by another version of the same package (one `.packages`
+slot per `ecosystem:name`): the origin keeps passing on its approval and no
+prompt asks again. A clean (`GO`) or tolerated (`WARN_TOLERATED`) receipt is
+written again by the next check that earns it. Operator
 host-execution trust stays in `host-allow.json`, which is TTY-gated and
 unchanged.
 
