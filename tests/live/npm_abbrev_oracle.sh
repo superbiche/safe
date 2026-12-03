@@ -69,7 +69,11 @@ fi
 # classifier. This is read-only: Node imports cmd-list.js only.
 if ! node - "$cmd_list" > "$WORK/camel" <<'NODE'
 const { commands, aliases, deref } = require(process.argv[2])
-const gated = new Set(['install', 'install-test', 'ci', 'install-ci-test', 'update', 'exec', 'dedupe', 'prune'])
+const gated = new Set([
+  'install', 'install-test', 'ci', 'install-ci-test', 'update', 'exec', 'dedupe', 'prune',
+  'rebuild', 'edit', 'link', 'patch', 'uninstall', 'audit',
+  'install-scripts', 'approve-scripts', 'deny-scripts',
+])
 const camelize = token => token.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())
 for (const token of [...commands, ...Object.keys(aliases)]) {
   const variant = camelize(token)
@@ -91,6 +95,46 @@ else
     pass "camel-case gated dispatch matches the real npm dereference"
   else
     fail "npm camel-case classifier drift:${camel_bad}"
+  fi
+fi
+
+# Ticket 1693: every npm command whose source reifies, rebuilds, or runs
+# audit-fix/dedupe/prune must be classified in safe_gate_npm_target_class
+# (either a gated install route or the script-hold class), so a new npm
+# command that can run dependency install scripts cannot slip past unrouted.
+cmd_dir="${prefix%/}/lib/node_modules/npm/lib/commands"
+if [[ ! -d "$cmd_dir" ]]; then
+  fail "npm commands directory is unavailable at $cmd_dir"
+elif ! node - "$cmd_dir" > "$WORK/reify_cmds" <<'NODE'
+const fs = require('fs')
+const path = require('path')
+const cmdDir = process.argv[2]
+for (const file of fs.readdirSync(cmdDir).filter(f => f.endsWith('.js')).sort()) {
+  const name = file.slice(0, -3)
+  const src = fs.readFileSync(path.join(cmdDir, file), 'utf8')
+  if (/\.reify\s*\(|\.rebuild\s*\(|\.exec\s*\(\s*['"]rebuild['"]|\.audit\s*\(\s*\{\s*fix\b|\.dedupe\s*\(|\.prune\s*\(/.test(src)) {
+    process.stdout.write(`${name}\n`)
+  }
+}
+NODE
+then
+  fail "installed npm command sources could not be scanned by Node"
+else
+  reify_missing=""
+  reify_count=0
+  while IFS= read -r cmd_name; do
+    [[ -n "$cmd_name" ]] || continue
+    reify_count=$((reify_count + 1))
+    if ! safe_gate_npm_target_class "$cmd_name" >/dev/null 2>&1; then
+      reify_missing="${reify_missing} ${cmd_name}"
+    fi
+  done < "$WORK/reify_cmds"
+  if (( reify_count == 0 )); then
+    fail "reify/rebuild command scan found zero commands in $cmd_dir"
+  elif [[ -z "$reify_missing" ]]; then
+    pass "every npm command that reifies or rebuilds (${reify_count}) is routed by safe_gate_npm_target_class"
+  else
+    fail "unrouted npm command(s) that reify or rebuild:${reify_missing}"
   fi
 fi
 

@@ -942,6 +942,7 @@ safe_gate_nopt_parse() {
   for (( i=0; i<$#; i++ )); do ne+=(0); ng+=(0); nat+=("$((i + 1))"); done
   SAFE_GATE_NOPT_REMAIN=() SAFE_GATE_NOPT_REMAIN_AT=() SAFE_GATE_NOPT_LOOSE=() SAFE_GATE_NOPT_UNKNOWN=() SAFE_GATE_NOPT_UNKNOWN_AT=() SAFE_GATE_NOPT_UNKNOWN_ABBREV=()
   SAFE_GATE_NOPT_NEGATED=() SAFE_GATE_NOPT_CLUSTER=() SAFE_GATE_NOPT_UNSTABLE=() SAFE_GATE_NOPT_SEEN="|" SAFE_GATE_NOPT_GLOBAL=0 SAFE_GATE_NOPT_LOCGLOBAL=0 SAFE_GATE_NOPT_NEGWORD=()
+  SAFE_GATE_NOPT_SCRIPT_WIDEN=() SAFE_GATE_NOPT_IGNORE_SCRIPTS="" SAFE_GATE_NOPT_USAGE=0 SAFE_GATE_NOPT_DRY_RUN=0 SAFE_GATE_NOPT_ALLOW_SCRIPTS_PENDING=0 SAFE_GATE_NOPT_ALL=0 SAFE_GATE_NOPT_PREFIX=""
   i=0
   while (( i < ${#na[@]} )); do
     arg="${na[i]}"
@@ -1070,6 +1071,23 @@ safe_gate_nopt_parse() {
           SAFE_GATE_NOPT_UNSTABLE+=("${name}")
         fi
       fi
+      case "${name}" in
+        ignore-scripts)
+          SAFE_GATE_NOPT_IGNORE_SCRIPTS="${val}"
+          if (( val == 0 )); then
+            if (( ! had_eq && consume )) && [[ "${la}" == "false" && "${no}" != "1" ]]; then
+              SAFE_GATE_NOPT_SCRIPT_WIDEN+=("$(safe_gate_nopt_show_name "${orig}") false")
+            else
+              SAFE_GATE_NOPT_SCRIPT_WIDEN+=("$(safe_gate_nopt_show_name "${orig}")")
+            fi
+          fi ;;
+        allow-scripts|strict-allow-scripts|dangerously-allow-all-scripts)
+          SAFE_GATE_NOPT_SCRIPT_WIDEN+=("$(safe_gate_nopt_show_name "${orig}")") ;;
+        usage) SAFE_GATE_NOPT_USAGE="${val}" ;;
+        dry-run) SAFE_GATE_NOPT_DRY_RUN="${val}" ;;
+        allow-scripts-pending) SAFE_GATE_NOPT_ALLOW_SCRIPTS_PENDING="${val}" ;;
+        all) SAFE_GATE_NOPT_ALL="${val}" ;;
+      esac
       i=$((i + 1 + consume))
       continue
     fi
@@ -1090,6 +1108,9 @@ safe_gate_nopt_parse() {
           SAFE_GATE_NOPT_UNSTABLE+=("${name}")
         fi ;;
     esac
+    if [[ "${name}" == "allow-scripts" ]]; then
+      SAFE_GATE_NOPT_SCRIPT_WIDEN+=("$(safe_gate_nopt_show_name "${orig}")")
+    fi
     if (( consume )); then
       ne[i+1]=2
       # an option a shorthand expanded to taking another shorthand's option as its value (`-Cq`: --prefix --loglevel)
@@ -1097,6 +1118,8 @@ safe_gate_nopt_parse() {
       if [[ "${name}" == location ]]; then
         lval="${la}"
         if [[ "${la}" == global ]]; then SAFE_GATE_NOPT_LOCGLOBAL=1; else gmodes+=(0); fi
+      elif [[ "${name}" == prefix ]]; then
+        SAFE_GATE_NOPT_PREFIX="${la}"
       fi
     elif [[ "${name}" == location ]]; then
       gmodes+=(0)
@@ -1492,6 +1515,11 @@ safe_gate_npm_target_class() {
     update) printf '%s' update ;;
     exec) printf '%s' exec ;;
     dedupe|prune) printf '%s' lockdiff ;;
+    # Verbs that can rebuild or reinstall a dependency without being a gated install route
+    # (ticket 1693): routed for script-policy enforcement only (no scan, no audit, no lane).
+    rebuild|edit|link|patch|uninstall|audit) printf '%s' script-hold ;;
+    # Script-approval commands (npm 11.17+/12): writing forms require operator-terminal confirmation.
+    install-scripts|approve-scripts|deny-scripts) printf '%s' scripts-policy ;;
     *) return 1 ;;
   esac
 }
@@ -1541,7 +1569,7 @@ safe_gate_npm_subcommand_class() {
   fi
 
   (( ${#token} >= 2 )) || return 1
-  for class in ci lockdiff install update install-test install-ci-test exec; do
+  for class in ci lockdiff install update install-test install-ci-test exec script-hold scripts-policy; do
     for candidate in "${SAFE_GATE_NPM_COMMANDS[@]}"; do
       [[ "${candidate}" == "${token}"* ]] || continue
       target="$(safe_gate_npm_deref_alias "${candidate}")" || return 1
@@ -2167,39 +2195,562 @@ safe_gate_scripts_allow_version() {
   printf '%s' "${version}"
 }
 
-# Scrub inherited npm script-policy env from THIS process. npm accepts
-# npm_config_* keys in any case and with hyphen or underscore spellings;
-# hyphenated names are not valid shell identifiers and cannot be unset from
-# bash, so they are recorded in SAFE_GATE_ENV_SCRUB and stripped at exec
-# time via env -u (safe_gate_exec_real). Must run in the process that will
+# Trimmed lowercase value test for npm boolean environment variables.
+safe_gate_npm_env_val_eq() {
+  local want="$1" v="$2"
+  v="${v#"${v%%[![:space:]]*}"}"
+  v="${v%"${v##*[![:space:]]}"}"
+  [[ "${v,,}" == "${want}" ]]
+}
+
+# The environment variables, besides npm_config_* and HOME, from which npm's
+# configuration loader (@npmcli/config lib/index.js: loadGlobalPrefix) selects
+# where it reads configuration files: PREFIX picks the global prefix (etc/npmrc)
+# and DESTDIR is prepended to it. Single source shared by the project lane's
+# selector refusal (safe_gate_lane_env_selectors) and the operator ignore-scripts
+# question (safe_gate_npm_operator_ignore_scripts).
+safe_gate_npm_config_env_selectors() {
+  printf '%s\n' PREFIX DESTDIR
+}
+
+# Scrub inherited widening npm script-policy env from THIS process while
+# preserving a caller's narrowing values (ignore_scripts=true,
+# dangerously_allow_all_scripts=false, strict_allow_scripts=true; ticket 1693).
+# For the three boolean names, a narrowing value is kept in the canonical
+# lower-case underscore spelling (safe_delegate_set) and every other spelling
+# is removed; a widening value is removed and recorded in
+# SAFE_GATE_NPM_SCRUBBED_WIDENING; when two spellings of one name disagree, the
+# narrowing one wins. Empty/whitespace values (ignored by npm) are removed
+# silently. allow_scripts is a list: any non-empty value widens.
+# npm accepts npm_config_* keys in any case and with hyphen or underscore
+# spellings; hyphenated names are not valid shell identifiers and cannot be
+# unset from bash, so they are recorded in SAFE_GATE_ENV_SCRUB and stripped at
+# exec time via env -u (safe_gate_exec_real). Must run in the process that will
 # exec the delegate — a subshell's scrub dies with the subshell.
+# Sets:
+#   SAFE_GATE_NPM_SCRUBBED_WIDENING        names whose widening values were removed
+#   SAFE_GATE_NPM_ENV_IGNORE_SCRIPTS_TRUE  1 when caller's env narrowed ignore-scripts=true
 safe_gate_npm_scrub_script_env() {
   SAFE_GATE_ENV_SCRUB=()
-  local env_name env_key
-  while IFS='=' read -r env_name _; do
-    env_key="${env_name,,}"
-    env_key="${env_key//-/_}"
-    case "${env_key}" in
-      npm_config_ignore_scripts|npm_config_allow_scripts|npm_config_strict_allow_scripts|npm_config_dangerously_allow_all_scripts)
-        if [[ "${env_name}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
-          unset "${env_name}" 2>/dev/null || true
+  SAFE_GATE_NPM_SCRUBBED_WIDENING=()
+  SAFE_GATE_NPM_ENV_IGNORE_SCRIPTS_TRUE=0
+  local narrow_dangerously=0 narrow_strict=0
+  local env_name env_val
+  local -A seen_widen=()
+  _safe_gate_scrub_one_script_env() {
+    local name="$1" val="$2" in_caller="$3" key="${1,,}"
+    key="${key//-/_}"
+    local trimmed="${val#"${val%%[![:space:]]*}"}"
+    trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+    local widens=0
+    case "${key}" in
+      npm_config_ignore_scripts)
+        if [[ -z "${trimmed}" ]]; then
+          :
+        elif safe_gate_npm_env_val_eq "true" "${val}"; then
+          SAFE_GATE_NPM_ENV_IGNORE_SCRIPTS_TRUE=1
         else
-          SAFE_GATE_ENV_SCRUB+=("${env_name}")
+          widens=1
         fi
         ;;
+      npm_config_dangerously_allow_all_scripts)
+        if [[ -z "${trimmed}" ]]; then
+          :
+        elif safe_gate_npm_env_val_eq "false" "${val}"; then
+          narrow_dangerously=1
+        else
+          widens=1
+        fi
+        ;;
+      npm_config_strict_allow_scripts)
+        if [[ -z "${trimmed}" ]]; then
+          :
+        elif safe_gate_npm_env_val_eq "true" "${val}"; then
+          narrow_strict=1
+        else
+          widens=1
+        fi
+        ;;
+      npm_config_allow_scripts)
+        [[ -n "${trimmed}" ]] && widens=1
+        ;;
+      *) return 0 ;;
     esac
+    if (( widens )) && [[ -z "${seen_widen[${name}]+set}" ]]; then
+      seen_widen["${name}"]=1
+      SAFE_GATE_NPM_SCRUBBED_WIDENING+=("${name}")
+    fi
+    if (( in_caller )); then
+      unset "SAFE_CALLER_ENV[$name]"
+    elif [[ "${name}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+      unset "${name}" 2>/dev/null || true
+    else
+      SAFE_GATE_ENV_SCRUB+=("${name}")
+    fi
+  }
+  while IFS='=' read -r env_name env_val; do
+    _safe_gate_scrub_one_script_env "${env_name}" "${env_val}" 0
   done < <(env)
-  # The caller's environment is kept aside by the entry and given back to the delegate (ticket 1682, B3): the names that are identifiers are removed from THAT copy too, or the
-  # delegate would get the script policy the caller exported back.
+  # The caller's environment is kept aside by the entry and given back to the delegate (ticket 1682, B3):
+  # inspect and clean THAT copy too, or the delegate would get the script policy the caller exported back.
   if [[ "${SAFE_ENTRY:-0}" == 1 ]]; then
     for env_name in "${!SAFE_CALLER_ENV[@]}"; do
+      _safe_gate_scrub_one_script_env "${env_name}" "${SAFE_CALLER_ENV[$env_name]}" 1
+    done
+  fi
+  unset -f _safe_gate_scrub_one_script_env
+  if (( SAFE_GATE_NPM_ENV_IGNORE_SCRIPTS_TRUE )); then
+    safe_delegate_set npm_config_ignore_scripts true
+  fi
+  if (( narrow_dangerously )); then
+    safe_delegate_set npm_config_dangerously_allow_all_scripts false
+  fi
+  if (( narrow_strict )); then
+    safe_delegate_set npm_config_strict_allow_scripts true
+  fi
+}
+
+# Return 0 iff file $1's raw bytes are what npm interpolates and every `${` in
+# them is exactly `${HOME}` or `${HOME?}` (the only env variable the operator
+# config query sets itself from SAFE_ROOT_HOME). Two rules, both on raw bytes:
+# - any other `${` returns 1: comments, escaped forms, unclosed `${`, any other
+#   variable name (safe direction: treat as env-dependent);
+# - npm's ini reader decodes a value or a key before npm interpolates it (a
+#   quoted one through JSON.parse, where `\u0024{NAME}` becomes `${NAME}` with
+#   no `${` in the file's bytes; review round 3 of ticket 1693), so the bytes
+#   say what npm reads only while every backslash starts a sequence that decodes
+#   to one fixed character other than `$` and `{`: `\\`, `\n`, `\r`, `\t`, `\"`,
+#   `\/`, `\b`, `\f` (JSON) and `\;`, `\#` (unquoted ini). Any other backslash
+#   (`\u`, `\x`, one before `${`, one at the end of the file) returns 1.
+# Sets SAFE_GATE_NPM_OP_INTERP_KIND to "env" or "escape" when it returns 1 for
+# one of those two rules, to "" otherwise.
+safe_gate_npm_file_only_home_interp() {
+  local file="$1" rc=0
+  SAFE_GATE_NPM_OP_INTERP_KIND=""
+  [[ "${file}" == /* && -f "${file}" && -r "${file}" ]] || return 1
+  LC_ALL=C awk '
+    BEGIN { RS = "\\$\\{"; bad = 0; trailing = 0 }
+    NR > 1 { if ($0 !~ /^HOME\??\}/) { bad = 1; exit 1 } }
+    {
+      rest = $0
+      gsub(/\\[\\nrt"\/bf;#]/, "", rest)
+      if (index(rest, "\\") > 0) { bad = 2; exit 2 }
+    }
+    { trailing = (RT != "") }
+    END { if (bad) exit bad; if (trailing) exit 1; exit 0 }
+  ' < "${file}" 2>/dev/null || rc=$?
+  case "${rc}" in
+    0) return 0 ;;
+    2) SAFE_GATE_NPM_OP_INTERP_KIND="escape" ;;
+    *) SAFE_GATE_NPM_OP_INTERP_KIND="env" ;;
+  esac
+  return 1
+}
+
+# Ask the delegate npm for the operator's OWN ignore-scripts setting (user/global
+# config and npm defaults), once per command: from an empty private scratch
+# directory of the gate's own (under TMPDIR, holding a minimal package.json that
+# stops ancestor .npmrc walks), with HOME set to the record's home
+# (SAFE_ROOT_HOME), with NO caller npm_config_* variables, NO npm config-file
+# environment selectors (safe_gate_npm_config_env_selectors: PREFIX, DESTDIR),
+# NO NODE_OPTIONS, and NO command arguments. Reuses safe_gate_resolve_delegate
+# and the bounded scratch/argv0 pattern of safe_gate_project_lane_pin_npm_line.
+# Only when the JSON answer is false, verifies (1) `userconfig` and
+# `globalconfig` from the JSON are non-empty absolute paths without `${`, (2) a
+# second call to the same npm (`config list` without `--json`, same directory,
+# env and four options) includes the exact `cli` header AND this call's random
+# `cache` entry (an unforgeable per-call canary), has no `project` or unknown
+# layer, has no `userconfig` entry anywhere in the listing (no layer state;
+# this also rejects an npm installation whose builtin file sets `userconfig`),
+# and every listed `builtin`, `user` and `global` file is an absolute path to a
+# readable regular file, (3) any existing file named by `userconfig` or
+# `globalconfig` is also a readable regular file (catching user/global files
+# omitted from `config list` by npm's `globalconfig` prototype setter), and (4)
+# every scanned file's bytes contain no `${` other than `${HOME}` or `${HOME?}`
+# and no backslash sequence npm could decode into one (ticket 1693, F3;
+# safe_gate_npm_file_only_home_interp).
+# Invariant for the plain listing: lines can be added to the listing by a file
+# npm read (quoted ini keys print raw), so no rule may depend on where a line
+# stands in the listing, and adding lines may only move the answer to unknown.
+# Does NOT establish which npm answers under a version-manager shim (tracked
+# separately in Fibery 2121); the npm installation's own `builtin` file is read
+# only when npm lists it — one holding nothing but `globalconfig` (and, on npm
+# 12, `global-ignore-file`) is not listed (also Fibery 2121).
+# Sets SAFE_GATE_NPM_OP_IGNORE_SCRIPTS to true, false, or unknown, and
+# SAFE_GATE_NPM_OP_INTERP_FILE to the first file the byte scan refused (or ""),
+# with SAFE_GATE_NPM_OP_INTERP_KIND saying which of its two rules refused it.
+# Returns 0 when answered (true/false), 1 when unknown.
+safe_gate_npm_operator_ignore_scripts() {
+  local real="" argv0="" scratch="" cache_dir="" expected_cache_line="" val="" ucfg="" gcfg="" rc=0 line="" layer="" src="" cfg_path=""
+  local seen_cli_hdr=0 seen_cli_cache=0 bad_layer=0 usercfg_entry=0
+  local -a cfg_files=()
+  SAFE_GATE_NPM_OP_IGNORE_SCRIPTS="unknown"
+  SAFE_GATE_NPM_OP_INTERP_FILE=""
+  [[ -n "${SAFE_ROOT_HOME:-}" && -d "${SAFE_ROOT_HOME}" ]] || return 1
+  safe_gate_resolve_real npm >/dev/null 2>&1 || return 1
+  safe_gate_resolve_delegate npm real argv0 >/dev/null 2>&1 || return 1
+  safe_scratch_ensure
+  scratch="$(mktemp -d "${TMPDIR:-/tmp}/safe-npm-opcfg.XXXXXXXX" 2>/dev/null)" || return 1
+  chmod 700 "${scratch}" 2>/dev/null || { rm -rf -- "${scratch}"; return 1; }
+  cache_dir="$(mktemp -d "${scratch}/_cache.XXXXXXXX" 2>/dev/null)" || { rm -rf -- "${scratch}"; return 1; }
+  expected_cache_line="$(jq -rn --arg p "${cache_dir}" '"cache = " + ($p | tojson)' 2>/dev/null)" || { rm -rf -- "${scratch}"; return 1; }
+  printf '{}\n' > "${scratch}/package.json" 2>/dev/null || { rm -rf -- "${scratch}"; return 1; }
+
+  (
+    trap 'rm -rf -- "${scratch}"; exit 1' HUP INT TERM
+    cd -- "${scratch}" || exit 125
+    safe_gate_prepare_delegate_env
+    local -a env_u=() launch=() cmd_prefix=() common_args=()
+    local env_name env_key sel_name qval
+    while IFS='=' read -r env_name _; do
       env_key="${env_name,,}"
       env_key="${env_key//-/_}"
       case "${env_key}" in
-        npm_config_ignore_scripts|npm_config_allow_scripts|npm_config_strict_allow_scripts|npm_config_dangerously_allow_all_scripts) unset "SAFE_CALLER_ENV[$env_name]" ;;
+        npm_config_*)
+          if [[ "${env_name}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+            unset "${env_name}" 2>/dev/null || true
+          fi
+          env_u+=(-u "${env_name}")
+          ;;
       esac
-    done
+    done < <(env)
+    if [[ "${SAFE_ENTRY:-0}" == 1 ]]; then
+      for env_name in "${!SAFE_CALLER_ENV[@]}"; do
+        env_key="${env_name,,}"
+        env_key="${env_key//-/_}"
+        case "${env_key}" in
+          npm_config_*)
+            unset "SAFE_CALLER_ENV[$env_name]"
+            env_u+=(-u "${env_name}")
+            ;;
+        esac
+      done
+    fi
+    while IFS= read -r sel_name; do
+      unset "${sel_name}" 2>/dev/null || true
+      [[ "${SAFE_ENTRY:-0}" == 1 ]] && unset "SAFE_CALLER_ENV[${sel_name}]"
+      env_u+=(-u "${sel_name}")
+    done < <(safe_gate_npm_config_env_selectors)
+    unset NODE_OPTIONS 2>/dev/null || true
+    [[ "${SAFE_ENTRY:-0}" == 1 ]] && unset "SAFE_CALLER_ENV[NODE_OPTIONS]"
+    env_u+=(-u NODE_OPTIONS)
+    local env_exe
+    env_exe="$(command -v env)" || exit 125
+    if command -v timeout >/dev/null 2>&1; then
+      cmd_prefix=("$(command -v timeout)" --kill-after=2s 10s)
+    fi
+    launch=("${cmd_prefix[@]}" "${env_exe}" "${env_u[@]}" "HOME=${SAFE_ROOT_HOME}")
+    if [[ -n "${argv0}" ]]; then
+      launch+=("${BASH}" --norc --noprofile -p -c 'exec -a "$1" "$2" "${@:3}"' safe-gate "${argv0}" "${real}")
+    else
+      launch+=("${real}")
+    fi
+    common_args=("--cache=${cache_dir}" "--logs-dir=${scratch}/_logs" --logs-max=0 --update-notifier=false)
+    safe_gate_as_delegate "${launch[@]}" config list --json "${common_args[@]}" \
+      </dev/null >"${scratch}/_json" 2>/dev/null || exit 1
+    qval="$(jq -er 'if type == "object" and (."ignore-scripts" | type == "boolean") then (if ."ignore-scripts" then "true" else "false" end) else error("unreadable") end' <"${scratch}/_json" 2>/dev/null)" || exit 1
+    printf '%s\n' "${qval}" > "${scratch}/_val"
+    if [[ "${qval}" == "false" ]]; then
+      safe_gate_as_delegate "${launch[@]}" config list "${common_args[@]}" \
+        </dev/null >"${scratch}/_list" 2>/dev/null || exit 2
+    fi
+  ) || rc=$?
+
+  if (( rc != 0 )); then
+    rm -rf -- "${scratch}"
+    return 1
   fi
+  IFS= read -r val < "${scratch}/_val" 2>/dev/null || { rm -rf -- "${scratch}"; return 1; }
+  if [[ "${val}" == "true" ]]; then
+    rm -rf -- "${scratch}"
+    SAFE_GATE_NPM_OP_IGNORE_SCRIPTS="true"
+    return 0
+  fi
+  if [[ "${val}" != "false" || ! -f "${scratch}/_list" ]]; then
+    rm -rf -- "${scratch}"
+    return 1
+  fi
+
+  # Clause 1: userconfig and globalconfig from JSON must be non-empty absolute paths without `${`.
+  ucfg="$(jq -er 'if (.userconfig | type == "string") and (.userconfig | length > 0) then .userconfig else error("bad") end' < "${scratch}/_json" 2>/dev/null)" || { rm -rf -- "${scratch}"; return 1; }
+  gcfg="$(jq -er 'if (.globalconfig | type == "string") and (.globalconfig | length > 0) then .globalconfig else error("bad") end' < "${scratch}/_json" 2>/dev/null)" || { rm -rf -- "${scratch}"; return 1; }
+  if [[ "${ucfg}" != /* || "${ucfg}" == *'${'* ]]; then
+    rm -rf -- "${scratch}"
+    return 1
+  fi
+  if [[ "${gcfg}" != /* || "${gcfg}" == *'${'* ]]; then
+    # When an unset variable leaves `${...}` in globalconfig, check whether the
+    # user file is the source so the notice names it instead of a generic failure.
+    if [[ "${gcfg}" == *'${'* && -f "${ucfg}" && -r "${ucfg}" ]] && ! safe_gate_npm_file_only_home_interp "${ucfg}"; then
+      SAFE_GATE_NPM_OP_INTERP_FILE="${ucfg}"
+    fi
+    rm -rf -- "${scratch}"
+    return 1
+  fi
+
+  # Clauses 2 & 3 (position-independent — no layer state):
+  # - canary: exact `cli` header AND this call's random `cache` entry;
+  # - header lines only add files to scan or set bad_layer;
+  # - any `userconfig` entry (or overridden form) anywhere in the listing is unknown.
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    if [[ "${line}" == '; "cli" config from command line options' ]]; then
+      seen_cli_hdr=1
+    elif [[ "${line}" == "${expected_cache_line}" ]]; then
+      seen_cli_cache=1
+    elif [[ "${line}" =~ ^'; "'([a-z]+)'" config from '(.*)$ ]]; then
+      layer="${BASH_REMATCH[1]}"
+      src="${BASH_REMATCH[2]}"
+      case "${layer}" in
+        builtin|user|global) cfg_files+=("${src}") ;;
+        project) bad_layer=1 ;;
+        env|default) ;;
+        *) bad_layer=1 ;;
+      esac
+    fi
+    if [[ "${line}" =~ ^('; ')?userconfig[[:space:]]*= ]]; then
+      usercfg_entry=1
+    fi
+  done < "${scratch}/_list"
+  rm -rf -- "${scratch}"
+
+  if (( ! seen_cli_hdr || ! seen_cli_cache || bad_layer || usercfg_entry )); then
+    return 1
+  fi
+
+  # Clause 2 + 5: every listed builtin/user/global file must be an absolute readable regular file without non-HOME `${`.
+  for src in ${cfg_files[@]+"${cfg_files[@]}"}; do
+    if [[ "${src}" != /* || ! -f "${src}" || ! -r "${src}" ]]; then
+      return 1
+    fi
+    if ! safe_gate_npm_file_only_home_interp "${src}"; then
+      SAFE_GATE_NPM_OP_INTERP_FILE="${src}"
+      return 1
+    fi
+  done
+
+  # Clause 4 + 5: userconfig and globalconfig from JSON, when they exist on disk,
+  # must be readable regular files without non-HOME `${` (listed or not).
+  for cfg_path in "${ucfg}" "${gcfg}"; do
+    if [[ -e "${cfg_path}" || -L "${cfg_path}" ]]; then
+      if [[ ! -f "${cfg_path}" || ! -r "${cfg_path}" ]]; then
+        return 1
+      fi
+      if ! safe_gate_npm_file_only_home_interp "${cfg_path}"; then
+        SAFE_GATE_NPM_OP_INTERP_FILE="${cfg_path}"
+        return 1
+      fi
+    fi
+  done
+
+  SAFE_GATE_NPM_OP_IGNORE_SCRIPTS="false"
+  return 0
+}
+
+# Read package.json#allowScripts entries from the effective project root (walking up
+# from --prefix or cwd, matching npm's prefix lookup) so an operator confirmation
+# prompt can display what the project already approves. Read-only; prints cleaned
+# key=value list or nothing.
+safe_gate_npm_project_allow_scripts_summary() {
+  local dir="${SAFE_GATE_NOPT_PREFIX:-$PWD}" cur="" summary=""
+  command -v jq >/dev/null 2>&1 || return 0
+  if [[ -d "${dir}" ]]; then
+    cur="$(CDPATH= cd -P -- "${dir}" 2>/dev/null && pwd -P)" || return 0
+  else
+    return 0
+  fi
+  while [[ -n "${cur}" ]]; do
+    if [[ -f "${cur}/package.json" && ! -L "${cur}/package.json" && -r "${cur}/package.json" ]]; then
+      summary="$(jq -r 'if (.allowScripts | type == "object") and ((.allowScripts | length) > 0) then (.allowScripts | to_entries | map("\(.key)=\(.value)") | join(", ")) else empty end' "${cur}/package.json" 2>/dev/null || true)"
+      if [[ -n "${summary}" ]]; then
+        safe_gate_lane_clean "${summary}"
+      fi
+      return 0
+    fi
+    [[ "${cur}" == "/" ]] && break
+    cur="$(dirname -- "${cur}")"
+  done
+}
+
+# Script-policy hold for npm verbs that can rebuild or reinstall a dependency
+# without being a gated install route (rebuild, edit, link, patch, uninstall, audit;
+# ticket 1693). Holds the operator's OWN level of ignore-scripts by construction:
+# - widening CLI options require deliberate operator-terminal confirmation (102
+#   unattended, 100 on decline); on confirmation the command runs as typed;
+# - widening environment names are removed with one notice naming the operator's lane;
+# - narrowing ignore-scripts=true in the caller's environment is preserved;
+# - when the operator's own config sets ignore-scripts=true (or the config query
+#   fails), npm_config_ignore_scripts=true is set for the delegate, outranking
+#   project .npmrc, userconfig=, --userconfig, --prefix and -C by construction.
+safe_gate_npm_script_hold_gate() {
+  local subcommand="$1"
+  shift
+  safe_gate_nopt_parse "$@"
+  if (( SAFE_GATE_NOPT_USAGE )); then
+    safe_gate_exec_real npm "$@"
+    return $?
+  fi
+
+  if (( ${#SAFE_GATE_NOPT_SCRIPT_WIDEN[@]} > 0 )); then
+    local cause="" flag seen_f target_desc="" allow_summary="" reply="" t cleaned
+    local -a uniq_flags=() clean_targets=()
+    for flag in "${SAFE_GATE_NOPT_SCRIPT_WIDEN[@]}"; do
+      seen_f=0
+      for t in ${uniq_flags[@]+"${uniq_flags[@]}"}; do [[ "${t}" == "${flag}" ]] && seen_f=1; done
+      (( seen_f )) || uniq_flags+=("${flag}")
+    done
+    cause="$(IFS=', '; printf '%s' "${uniq_flags[*]}")"
+    if (( ${#SAFE_GATE_NOPT_REMAIN[@]} > 1 )); then
+      for (( t=1; t<${#SAFE_GATE_NOPT_REMAIN[@]}; t++ )); do
+        cleaned="$(safe_gate_lane_clean "${SAFE_GATE_NOPT_REMAIN[t]}")"
+        clean_targets+=("${cleaned}")
+      done
+      target_desc="targets: $(IFS=' '; printf '%s' "${clean_targets[*]}")"
+    else
+      target_desc="targets: every package of the tree (no target named)"
+    fi
+    allow_summary="$(safe_gate_npm_project_allow_scripts_summary)"
+
+    if safe_gate_operator_terminal; then
+      safe_gate_tty_printf '%s\n' "safe: npm ${subcommand} passes a script-policy option (${cause}) — dependency install scripts may run (${target_desc})."
+      if [[ -n "${allow_summary}" ]]; then
+        safe_gate_tty_printf '%s\n' "safe: package.json allowScripts: ${allow_summary}."
+      fi
+      safe_gate_tty_printf 'safe: run this command as typed and allow install scripts, this once? [y/N] '
+      if ! IFS= read -r reply </dev/tty; then
+        safe_gate_err "safe: BLOCKED npm ${subcommand} — ${cause} is a script-policy option that requires confirmation (could not read operator terminal); to allow: run this command in an operator terminal to confirm; details: safe explain"
+        return 102
+      fi
+      case "${reply}" in
+        y|Y|yes|YES)
+          safe_gate_audit_log "npm" "${subcommand}" "SCRIPT_HOLD_CONFIRMED"
+          safe_gate_exec_real npm "$@"
+          return $?
+          ;;
+        *)
+          safe_gate_err "safe: BLOCKED npm ${subcommand} — operator declined script-policy option (${cause}); details: safe explain"
+          return 100
+          ;;
+      esac
+    fi
+
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — ${cause} is a script-policy option that requires confirmation; to allow: run this command in an operator terminal to confirm; details: safe explain"
+    return 102
+  fi
+
+  safe_gate_npm_scrub_script_env
+  if (( ${#SAFE_GATE_NPM_SCRUBBED_WIDENING[@]} > 0 )); then
+    local removed_env
+    removed_env="$(IFS=', '; printf '%s' "${SAFE_GATE_NPM_SCRUBBED_WIDENING[*]}")"
+    safe_gate_err "safe: npm ${subcommand}: ignored widening script-policy environment (${removed_env}); to run install scripts, pass a script-policy option on the command line at an operator terminal"
+  fi
+
+  if [[ "${SAFE_GATE_NO_EXEC:-}" != "1" ]]; then
+    safe_gate_npm_apply_script_hold "${subcommand}"
+  fi
+
+  safe_gate_exec_real npm "$@"
+}
+
+# Apply the operator's own ignore-scripts hold to the delegate environment:
+# inject npm_config_ignore_scripts=true when the operator's own config says
+# true or when the value is unknown (config query failed, or a config file npm
+# read interpolates an env variable other than HOME — each with its own notice).
+safe_gate_npm_apply_script_hold() {
+  local verb="$1"
+  [[ -n "${verb}" ]] || return 0
+  if safe_gate_npm_operator_ignore_scripts; then
+    if [[ "${SAFE_GATE_NPM_OP_IGNORE_SCRIPTS}" == "true" ]]; then
+      safe_delegate_set npm_config_ignore_scripts true
+    fi
+  elif [[ -n "${SAFE_GATE_NPM_OP_INTERP_FILE:-}" ]]; then
+    local clean_file
+    clean_file="$(safe_gate_lane_clean "${SAFE_GATE_NPM_OP_INTERP_FILE}")"
+    safe_delegate_set npm_config_ignore_scripts true
+    if [[ "${SAFE_GATE_NPM_OP_INTERP_KIND:-}" == "escape" ]]; then
+      safe_gate_err "safe: npm ${verb}: operator npm configuration (${clean_file}) holds a backslash escape safe does not read, which can hide a value taken from the environment — holding ignore-scripts=true for this command; to allow scripts, pass a script-policy option on the command line at an operator terminal or write that file without the escape"
+    else
+      safe_gate_err "safe: npm ${verb}: operator npm configuration (${clean_file}) takes a value from the environment — holding ignore-scripts=true for this command; to allow scripts, pass a script-policy option on the command line at an operator terminal or use a configuration file that does not interpolate environment variables"
+    fi
+  else
+    safe_delegate_set npm_config_ignore_scripts true
+    safe_gate_err "safe: npm ${verb}: could not read the operator's npm ignore-scripts setting (config query failed, not a package finding) — holding ignore-scripts=true for this command"
+  fi
+}
+
+# Gate for npm script-approval commands (install-scripts, approve-scripts,
+# deny-scripts; ticket 1693). Read-only listings pass through; writing forms
+# (and unknown install-scripts subcommands) require operator-terminal confirmation.
+safe_gate_npm_scripts_policy_gate() {
+  local subcommand="$1" canon="" action="" target_desc="" reply="" t cleaned
+  shift
+  safe_gate_nopt_parse "$@"
+  if (( SAFE_GATE_NOPT_USAGE )); then
+    safe_gate_exec_real npm "$@"
+    return $?
+  fi
+
+  canon="$(safe_gate_npm_canonical_command "${subcommand}" 2>/dev/null || safe_gate_npm_normalize_subcommand "${subcommand}")"
+  case "${canon}" in
+    install-scripts)
+      action="${SAFE_GATE_NOPT_REMAIN[1]-}"
+      case "${action}" in
+        ""|ls|list)
+          safe_gate_exec_real npm "$@"
+          return $?
+          ;;
+        prune)
+          if (( SAFE_GATE_NOPT_DRY_RUN )); then
+            safe_gate_exec_real npm "$@"
+            return $?
+          fi
+          ;;
+      esac
+      ;;
+    approve-scripts)
+      if (( SAFE_GATE_NOPT_ALLOW_SCRIPTS_PENDING && ! SAFE_GATE_NOPT_ALL && ${#SAFE_GATE_NOPT_REMAIN[@]} <= 1 )); then
+        safe_gate_exec_real npm "$@"
+        return $?
+      fi
+      ;;
+  esac
+
+  local -a clean_targets=()
+  local start_idx=1
+  [[ "${canon}" == "install-scripts" ]] && start_idx=2
+  if (( SAFE_GATE_NOPT_ALL )); then
+    target_desc="targets: --all (every package with unreviewed install scripts)"
+  elif (( ${#SAFE_GATE_NOPT_REMAIN[@]} > start_idx )); then
+    for (( t=start_idx; t<${#SAFE_GATE_NOPT_REMAIN[@]}; t++ )); do
+      cleaned="$(safe_gate_lane_clean "${SAFE_GATE_NOPT_REMAIN[t]}")"
+      clean_targets+=("${cleaned}")
+    done
+    target_desc="targets: $(IFS=' '; printf '%s' "${clean_targets[*]}")"
+  else
+    target_desc="targets: none named"
+  fi
+
+  if safe_gate_operator_terminal; then
+    safe_gate_tty_printf '%s\n' "safe: npm ${subcommand}${action:+ ${action}} writes package.json#allowScripts (install-script approval policy; ${target_desc})."
+    safe_gate_tty_printf 'safe: allow this script-approval change at your terminal? [y/N] '
+    if ! IFS= read -r reply </dev/tty; then
+      safe_gate_err "safe: BLOCKED npm ${subcommand} — writes package.json#allowScripts against the operator's script policy (could not read operator terminal); to allow: run this command in an operator terminal to confirm; details: safe explain"
+      return 102
+    fi
+    case "${reply}" in
+      y|Y|yes|YES)
+        safe_gate_audit_log "npm" "${subcommand}${action:+:${action}}" "SCRIPTS_POLICY_CONFIRMED"
+        safe_gate_exec_real npm "$@"
+        return $?
+        ;;
+      *)
+        safe_gate_err "safe: BLOCKED npm ${subcommand} — operator declined script-approval change; details: safe explain"
+        return 100
+        ;;
+    esac
+  fi
+
+  safe_gate_err "safe: BLOCKED npm ${subcommand} — writes package.json#allowScripts against the operator's script policy; to allow: run this command in an operator terminal to confirm; details: safe explain"
+  return 102
 }
 
 # True when a mise [env] overlay (name b64 lines) defines an npm
@@ -4185,7 +4736,7 @@ safe_gate_npm_canonical_command() {
     return 0
   fi
   (( ${#token} >= 2 )) || return 1
-  for class in ci lockdiff install update install-test install-ci-test exec; do
+  for class in ci lockdiff install update install-test install-ci-test exec script-hold scripts-policy; do
     for candidate in "${SAFE_GATE_NPM_COMMANDS[@]}"; do
       [[ "${candidate}" == "${token}"* ]] || continue
       target="$(safe_gate_npm_deref_alias "${candidate}")" || return 1
@@ -6429,13 +6980,13 @@ safe_gate_lane_env_destinations() {
 # does not have (a global npmrc setting omit=dev, say). They refuse by name instead. Prints the name
 # of the first one that is exported with a value.
 safe_gate_lane_env_selectors() {
-  local name
-  for name in PREFIX DESTDIR; do
-    if [[ -n "$(safe_caller_val "${name}")" ]]; then
-      printf '%s' "${name}"
+  local sel
+  while IFS= read -r sel; do
+    if [[ -n "$(safe_caller_val "${sel}")" ]]; then
+      printf '%s' "${sel}"
       return 0
     fi
-  done
+  done < <(safe_gate_npm_config_env_selectors)
   return 1
 }
 
@@ -10196,6 +10747,14 @@ safe_gate_npm_like() {
 
   if [[ "${tool}" == "npm" ]]; then
     case "${npm_class}" in
+      script-hold)
+        safe_gate_npm_script_hold_gate "${subcommand}" "$@"
+        return $?
+        ;;
+      scripts-policy)
+        safe_gate_npm_scripts_policy_gate "${subcommand}" "$@"
+        return $?
+        ;;
       install|ci|update|lockdiff) ;;
       *) (( npm_lockdiff_lane == 0 )) || safe_gate_exec_real "${tool}" "$@" ;;
     esac
@@ -10219,29 +10778,14 @@ safe_gate_npm_like() {
   if [[ "${tool}" == "npm" ]]; then
     # Script-policy argv on a gated install could widen or replace the
     # operator's script policy (npm gives CLI config precedence over env):
-    # refuse legibly. An explicit narrowing --ignore-scripts (bare, =true)
-    # stays allowed; the widening forms (=false, separated false,
-    # --no-ignore-scripts) are refused like the rest.
-    local -a gate_args=("$@")
-    local arg_i scripts_flag
-    for (( arg_i=0; arg_i<${#gate_args[@]}; arg_i++ )); do
-      scripts_flag="${gate_args[$arg_i]}"
-      case "${scripts_flag}" in
-        --allow-scripts|--allow-scripts=*|--no-allow-scripts|--no-allow-scripts=*|\
-        --strict-allow-scripts|--strict-allow-scripts=*|--no-strict-allow-scripts|--no-strict-allow-scripts=*|\
-        --dangerously-allow-all-scripts|--dangerously-allow-all-scripts=*|--no-dangerously-allow-all-scripts|--no-dangerously-allow-all-scripts=*|\
-        --ignore-scripts=false|--no-ignore-scripts|--no-ignore-scripts=*)
-          safe_gate_err "safe: BLOCKED npm ${subcommand} — ${scripts_flag%%=*} overrides the operator's script policy; install scripts run only via an operator grant (safe run scripts-allow add <pkg>@<x.y.z>); details: safe explain"
-          return 100
-          ;;
-        --ignore-scripts)
-          if (( arg_i + 1 < ${#gate_args[@]} )) && [[ "${gate_args[$((arg_i+1))]}" == "false" ]]; then
-            safe_gate_err "safe: BLOCKED npm ${subcommand} — --ignore-scripts false overrides the operator's script policy; install scripts run only via an operator grant (safe run scripts-allow add <pkg>@<x.y.z>); details: safe explain"
-            return 100
-          fi
-          ;;
-      esac
-    done
+    # refuse legibly via npm's own option reader (nopt), catching every dash
+    # count, negation chain, separated value, and abbreviation before `--`.
+    # An explicit narrowing --ignore-scripts (bare, =true) stays allowed.
+    safe_gate_nopt_parse "$@"
+    if (( ${#SAFE_GATE_NOPT_SCRIPT_WIDEN[@]} > 0 )); then
+      safe_gate_err "safe: BLOCKED npm ${subcommand} — ${SAFE_GATE_NOPT_SCRIPT_WIDEN[0]} overrides the operator's script policy; install scripts run only via an operator grant (safe run scripts-allow add <pkg>@<x.y.z>); details: safe explain"
+      return 100
+    fi
     # Inherited script-policy env survives into the delegate with
     # env-over-rc precedence: scrub it. The gate's own injection re-exports
     # after this.
@@ -12435,6 +12979,18 @@ safe_gate_mise_gate_exec() {
       shift
       safe_gate_dispatch "$@"
     ) || return $?
+    # The inner script-hold gate ran in a subshell (audit/confirmation only):
+    # propagate the operator's ignore-scripts hold into the outer mise delegate
+    # when the command is a plain script-hold verb (no --help, no confirmed CLI
+    # widening).
+    if [[ "${cmd[0]}" == "npm" ]]; then
+      safe_gate_nopt_parse "${cmd[@]:1}"
+      local inner_sub="${SAFE_GATE_NOPT_REMAIN[0]-}"
+      if (( ! SAFE_GATE_NOPT_USAGE && ${#SAFE_GATE_NOPT_SCRIPT_WIDEN[@]} == 0 )) \
+         && [[ "$(safe_gate_npm_subcommand_class "${inner_sub}" 2>/dev/null || true)" == "script-hold" ]]; then
+        SAFE_GATE_MISE_NPM_SCRIPT_HOLD="${inner_sub}"
+      fi
+    fi
   fi
   return 0
 }
@@ -12554,6 +13110,7 @@ safe_gate_mise() {
     return $?
   fi
 
+  local SAFE_GATE_MISE_NPM_SCRIPT_HOLD=""
   case "$subcommand" in
     install|i)
       safe_gate_mise_gate_install install ${rest[@]+"${rest[@]}"} || return $?
@@ -12574,6 +13131,7 @@ safe_gate_mise() {
   # mise, or inherited script-policy env reaches mise's managed npm intact
   # (delta-2 finding F3).
   safe_gate_npm_scrub_script_env
+  [[ -n "${SAFE_GATE_MISE_NPM_SCRIPT_HOLD}" ]] && safe_gate_npm_apply_script_hold "${SAFE_GATE_MISE_NPM_SCRIPT_HOLD}"
   safe_gate_exec_real mise "$@"
 }
 

@@ -114,6 +114,7 @@ safe_gate_scan_project() { printf 'SCAN|\n' >> "${REC}"; return 0; }
 safe_gate_private_npm_project() { return 0; }
 safe_gate_project_lane_enabled() { return 1; }
 safe_gate_npm_scripts_env() { return 0; }
+safe_gate_npm_operator_ignore_scripts() { SAFE_GATE_NPM_OP_IGNORE_SCRIPTS=true; return 0; }
 safe_gate_err() { printf '%s\n' "$*" >> "${WORK}/err"; }
 eval "$(declare -f safe_gate_npm_global_true | sed '1s/safe_gate_npm_global_true/safe_gate_npm_global_true_real/')"
 safe_gate_npm_global_true() { local rc; safe_gate_npm_global_true_real "$@"; rc=$?; printf 'GLOBAL|%d\n' "$(( rc == 0 ? 1 : 0 ))" >> "${REC}"; return "${rc}"; }

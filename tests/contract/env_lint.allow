@@ -10,3 +10,4 @@ lib/gate-lib.sh	value="$(safe_caller_val "${name}")"	the caller's names that mat
 lib/gate-lib.sh	safe_caller_val "${want}"	the effective value of one selector variable (mise overlay first); every caller passes a literal name
 lib/gate-lib.sh	lc_*) SAFE_GATE_LANE_ENV+=("${name}=$(safe_caller_val "${name}")")	the caller's LC_* names, carried into the environment the project lane builds for its own npm (the delegate's locale); no check of safe reads them
 lib/gate-lib.sh	npm_config_*) SAFE_GATE_LANE_ENV+=("${name}=$(safe_caller_val "${name}")")	the caller's npm_config_* names (npm's own variables, the script and git settings excluded by the arm above), carried into the environment the project lane builds for its own npm
+lib/gate-lib.sh	safe_caller_val "${sel}"	the npm config-file environment selectors from safe_gate_npm_config_env_selectors (single source shared with safe_gate_npm_operator_ignore_scripts)
