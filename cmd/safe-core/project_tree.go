@@ -14,22 +14,34 @@ import (
 // document lists the problems), 30 for a lockfile it refuses (link entries,
 // flags its own edges contradict), 3 for input that cannot be read and 2 for
 // usage.
-const projectTreeUsage = "safe-core: usage: safe-core project-tree [--omit dev|optional|peer]... --os <os> --cpu <cpu> [--libc <libc>] <lockfile> <dir-holding-node_modules>"
+const projectTreeUsage = "safe-core: usage: safe-core project-tree [--omit dev|optional|peer]... [--member <rel>]... [--select-root] [--selected-root <member>]... --os <os> --cpu <cpu> [--libc <libc>] <lockfile> <dir-holding-node_modules>"
 
 type projectlaneSelection struct {
-	omit         []string
-	os, cpu, lib string
+	omit          []string
+	os, cpu, lib  string
+	members       []string
+	selectedRoots []string
 }
 
 func (s projectlaneSelection) selection() projectlane.Selection {
-	return projectlane.Selection{Omit: s.omit, OS: s.os, CPU: s.cpu, Libc: s.lib}
+	return projectlane.Selection{
+		Omit:          s.omit,
+		OS:            s.os,
+		CPU:           s.cpu,
+		Libc:          s.lib,
+		Members:       s.members,
+		SelectedRoots: s.selectedRoots,
+	}
 }
 
 // parseSelectionFlag consumes one selection flag at args[i], reporting the
 // index of its last argument.
 func parseSelectionFlag(sel *projectlaneSelection, args []string, i int) (int, bool, bool) {
 	switch args[i] {
-	case "--omit", "--os", "--cpu", "--libc":
+	case "--select-root":
+		sel.selectedRoots = append(sel.selectedRoots, "")
+		return i, true, true
+	case "--omit", "--os", "--cpu", "--libc", "--member", "--selected-root":
 		if i+1 >= len(args) || args[i+1] == "" {
 			return i, true, false
 		}
@@ -52,6 +64,10 @@ func parseSelectionFlag(sel *projectlaneSelection, args []string, i int) (int, b
 				return i, true, false
 			}
 			sel.lib = value
+		case "--member":
+			sel.members = append(sel.members, value)
+		case "--selected-root":
+			sel.selectedRoots = append(sel.selectedRoots, value)
 		}
 		return i + 1, true, true
 	}

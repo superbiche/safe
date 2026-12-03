@@ -61,6 +61,7 @@ const (
 	// regular file, inside the tree, of a package whose lockfile entry
 	// declares that command under that name.
 	TreeBinInvalid                 = "bin_invalid"
+	TreeLinkInvalid                = "link_invalid"
 	TreeHiddenLockfileUnreadable   = "hidden_lockfile_unreadable"
 	TreeHiddenLockfileInconsistent = "hidden_lockfile_inconsistent"
 )
@@ -84,6 +85,12 @@ type Selection struct {
 	OS   string `json:"os"`
 	CPU  string `json:"cpu"`
 	Libc string `json:"libc"`
+	// Members are the verified workspace member relative paths (e.g.
+	// "packages/alpha"). Empty for a non-workspace project.
+	Members []string `json:"members,omitempty"`
+	// SelectedRoots are the lockfile root keys selected by workspace flags
+	// ("" for root, or a member path). Empty means all roots are selected.
+	SelectedRoots []string `json:"selected_roots,omitempty"`
 }
 
 // Validate refuses a selection the verifier cannot interpret.
@@ -100,7 +107,42 @@ func (s Selection) Validate() error {
 		}
 		seen[kind] = true
 	}
+	members := map[string]bool{}
+	for _, m := range s.Members {
+		if !ValidWorkspaceRel(m) {
+			return fmt.Errorf("member %q is not a valid project-relative workspace path", m)
+		}
+		if members[m] {
+			return fmt.Errorf("member %q is given twice", m)
+		}
+		members[m] = true
+	}
+	seenRoots := map[string]bool{}
+	for _, r := range s.SelectedRoots {
+		if r != "" && !members[r] {
+			return fmt.Errorf("selected root %q is not a declared workspace member", r)
+		}
+		if seenRoots[r] {
+			return fmt.Errorf("selected root %q is given twice", r)
+		}
+		seenRoots[r] = true
+	}
 	return nil
+}
+
+func (s Selection) memberSet() map[string]bool {
+	return memberSetOf(s.Members)
+}
+
+func memberSetOf(members []string) map[string]bool {
+	if len(members) == 0 {
+		return nil
+	}
+	set := make(map[string]bool, len(members))
+	for _, m := range members {
+		set[m] = true
+	}
+	return set
 }
 
 func (s Selection) omits(kind string) bool {
@@ -118,6 +160,20 @@ func (s Selection) normalized() Selection {
 	omit := append([]string{}, s.Omit...)
 	sort.Strings(omit)
 	s.Omit = omit
+	if len(s.Members) > 0 {
+		members := append([]string{}, s.Members...)
+		sort.Strings(members)
+		s.Members = members
+	} else {
+		s.Members = nil
+	}
+	if len(s.SelectedRoots) > 0 {
+		roots := append([]string{}, s.SelectedRoots...)
+		sort.Strings(roots)
+		s.SelectedRoots = roots
+	} else {
+		s.SelectedRoots = nil
+	}
 	return s
 }
 
@@ -190,18 +246,29 @@ type lockEntry struct {
 	// HasInstallScript is the member as written (the scripts report reads it, nothing else does)
 	HasInstallScript json.RawMessage
 
+	dependencies         map[string]string
+	devDependencies      map[string]string
+	optionalDependencies map[string]string
+	peerDependencies     map[string]string
+
 	path         string
 	expectedName string
 }
 
 // judgedLock is a lockfile read for verification: the entries that stand for
-// a directory of the tree, and the keys that cannot.
+// a directory of the tree, verified workspace members and links, and the keys
+// that cannot.
 type judgedLock struct {
-	root    lockEntry
-	entries map[string]*lockEntry
-	paths   []string
+	root        lockEntry
+	entries     map[string]*lockEntry
+	paths       []string
+	members     map[string]*lockEntry
+	memberPaths []string
+	links       map[string]*lockEntry
+	linkPaths   []string
 	// outside lists the keys that are not a chain of node_modules/<package>
-	// segments. They are never joined to a directory.
+	// segments (or a verified member's own node_modules chain). They are never
+	// joined to a directory.
 	outside []string
 }
 
@@ -266,6 +333,21 @@ func decodeEntry(raw json.RawMessage) (lockEntry, error) {
 	}
 	entry.OS, entry.CPU, entry.Libc, entry.Bin = members["os"], members["cpu"], members["libc"], members["bin"]
 	entry.HasInstallScript = members["hasInstallScript"]
+	decodeDepMap := func(key string) map[string]string {
+		rawMap, ok := members[key]
+		if !ok {
+			return nil
+		}
+		var m map[string]string
+		if json.Unmarshal(rawMap, &m) == nil {
+			return m
+		}
+		return nil
+	}
+	entry.dependencies = decodeDepMap("dependencies")
+	entry.devDependencies = decodeDepMap("devDependencies")
+	entry.optionalDependencies = decodeDepMap("optionalDependencies")
+	entry.peerDependencies = decodeDepMap("peerDependencies")
 	return entry, nil
 }
 
@@ -273,6 +355,10 @@ func decodeEntry(raw json.RawMessage) (lockEntry, error) {
 // JSON document with exactly named members and no repeated member, version 2
 // or 3. A lockfile with link entries is ErrLinkEntries.
 func parseJudgedLockfile(raw []byte, anyVersion bool) (*judgedLock, error) {
+	return parseJudgedLockfileWithMembers(raw, anyVersion, nil)
+}
+
+func parseJudgedLockfileWithMembers(raw []byte, anyVersion bool, members map[string]bool) (*judgedLock, error) {
 	if err := strictjson.RejectConflictMarkers(raw); err != nil {
 		return nil, fmt.Errorf("lockfile: %w", err)
 	}
@@ -293,7 +379,11 @@ func parseJudgedLockfile(raw []byte, anyVersion bool) (*judgedLock, error) {
 	if err := json.Unmarshal(root["packages"], &packages); err != nil || packages == nil {
 		return nil, errors.New("lockfile: no packages member")
 	}
-	lock := &judgedLock{entries: map[string]*lockEntry{}}
+	lock := &judgedLock{
+		entries: map[string]*lockEntry{},
+		members: map[string]*lockEntry{},
+		links:   map[string]*lockEntry{},
+	}
 	links := false
 	var undecoded error
 	undecodedKey := ""
@@ -302,7 +392,7 @@ func parseJudgedLockfile(raw []byte, anyVersion bool) (*judgedLock, error) {
 		if err != nil {
 			// an entry that does not decode does not end the walk: the keys are still checked, so an unsafe key is never hidden
 			// by an unreadable entry (the smallest key's error is the one reported, for a stable message)
-			if key != "" && !validTreeKey(key) {
+			if key != "" && !members[key] && !validTreeKeyForMembers(key, members) {
 				lock.outside = append(lock.outside, key)
 			}
 			if undecoded == nil || key < undecodedKey {
@@ -310,14 +400,39 @@ func parseJudgedLockfile(raw []byte, anyVersion bool) (*judgedLock, error) {
 			}
 			continue
 		}
-		if entry.Link {
-			links = true
-		}
 		if key == "" {
+			if entry.Link {
+				links = true
+			}
 			lock.root = entry
 			continue
 		}
-		if !validTreeKey(key) {
+		if members != nil && members[key] {
+			if entry.Link || entry.Resolved != "" {
+				links = true
+				continue
+			}
+			entry.path = key
+			entry.expectedName = entry.Name
+			if entry.expectedName == "" {
+				entry.expectedName = path.Base(key)
+			}
+			lock.members[key] = &entry
+			lock.memberPaths = append(lock.memberPaths, key)
+			continue
+		}
+		if entry.Link {
+			if members != nil && isTopLevelNodeModulesKey(key) && entry.Resolved != "" && members[entry.Resolved] {
+				entry.path = key
+				entry.expectedName = packageNameOfPath(key)
+				lock.links[key] = &entry
+				lock.linkPaths = append(lock.linkPaths, key)
+				continue
+			}
+			links = true
+			continue
+		}
+		if !validTreeKeyForMembers(key, members) {
 			lock.outside = append(lock.outside, key)
 			continue
 		}
@@ -330,9 +445,23 @@ func parseJudgedLockfile(raw []byte, anyVersion bool) (*judgedLock, error) {
 		lock.paths = append(lock.paths, key)
 	}
 	sort.Strings(lock.paths)
+	sort.Strings(lock.memberPaths)
+	sort.Strings(lock.linkPaths)
 	sort.Strings(lock.outside)
 	if undecoded != nil {
 		return lock, undecoded
+	}
+	if !links && members != nil {
+		seenTarget := map[string]bool{}
+		for _, lk := range lock.linkPaths {
+			le := lock.links[lk]
+			me, ok := lock.members[le.Resolved]
+			if !ok || me.expectedName != le.expectedName || seenTarget[le.Resolved] {
+				links = true
+				break
+			}
+			seenTarget[le.Resolved] = true
+		}
 	}
 	if links {
 		return lock, ErrLinkEntries
@@ -348,7 +477,19 @@ type AdmitFinding struct{ Reason, Detail string }
 // key inside the tree. A link entry never hides an outside key (or the other way round): a
 // router that refuses on any unsafe reason sees them all.
 func AdmitLockfileFindings(raw []byte) []AdmitFinding {
-	lock, err := parseJudgedLockfile(raw, true)
+	return AdmitLockfileFindingsWithMembers(raw, nil)
+}
+
+// AdmitLockfileFindingsWithMembers is AdmitLockfileFindings allowing verified
+// workspace member entries, their member-local node_modules keys, and their
+// top-level node_modules/<pkg> links, and nothing else.
+func AdmitLockfileFindingsWithMembers(raw []byte, members []string) []AdmitFinding {
+	for _, m := range members {
+		if !ValidWorkspaceRel(m) {
+			return []AdmitFinding{{ReasonLockfilePathsOutside, fmt.Sprintf("member %q is not inside the project", m)}}
+		}
+	}
+	lock, err := parseJudgedLockfileWithMembers(raw, true, memberSetOf(members))
 	var findings []AdmitFinding
 	switch {
 	case err != nil && !errors.Is(err, ErrLinkEntries):
@@ -368,10 +509,47 @@ func AdmitLockfileFindings(raw []byte) []AdmitFinding {
 // AdmitLockfile is the first finding of AdmitLockfileFindings, in the order the binder has always
 // refused in (a link, then a path outside the tree), or "".
 func AdmitLockfile(raw []byte) (reason, detail string) {
-	if findings := AdmitLockfileFindings(raw); len(findings) > 0 {
+	return AdmitLockfileWithMembers(raw, nil)
+}
+
+// AdmitLockfileWithMembers is the first finding of AdmitLockfileFindingsWithMembers, or "".
+func AdmitLockfileWithMembers(raw []byte, members []string) (reason, detail string) {
+	if findings := AdmitLockfileFindingsWithMembers(raw, members); len(findings) > 0 {
 		return findings[0].Reason, findings[0].Detail
 	}
 	return "", ""
+}
+
+func isTopLevelNodeModulesKey(key string) bool {
+	rest, ok := strings.CutPrefix(key, "node_modules/")
+	if !ok || strings.Contains(rest, "node_modules/") {
+		return false
+	}
+	return validTreeKey(key)
+}
+
+// splitMemberTreeKey splits "<member>/node_modules/..." into (member, "node_modules/...").
+func splitMemberTreeKey(key string, members map[string]bool) (member, rest string, ok bool) {
+	if members == nil {
+		return "", "", false
+	}
+	idx := strings.Index(key, "/node_modules/")
+	if idx <= 0 {
+		return "", "", false
+	}
+	prefix := key[:idx]
+	if !members[prefix] {
+		return "", "", false
+	}
+	return prefix, key[idx+1:], true
+}
+
+func validTreeKeyForMembers(key string, members map[string]bool) bool {
+	if validTreeKey(key) {
+		return true
+	}
+	_, rest, ok := splitMemberTreeKey(key, members)
+	return ok && validTreeKey(rest)
 }
 
 // validTreeKey accepts exactly a chain node_modules/<package>[/node_modules/
@@ -495,7 +673,7 @@ const (
 // (ErrLinkEntries included); everything about the tree is a problem in the
 // report.
 func VerifyTree(lockfile []byte, treeParent string, selection Selection) (TreeReport, error) {
-	return verifyTree(lockfile, treeParent, "", selection)
+	return verifyTree(lockfile, treeParent, treeParent, "", nil, selection)
 }
 
 // VerifyHeldTree verifies a node_modules directory the caller holds open,
@@ -504,14 +682,22 @@ func VerifyTree(lockfile []byte, treeParent string, selection Selection) (TreeRe
 // it is still resolved by an Lstat per component (no link followed); it is not
 // an openat chain.
 func VerifyHeldTree(lockfile []byte, treeRoot string, selection Selection) (TreeReport, error) {
-	return verifyTree(lockfile, "", treeRoot, selection)
+	return verifyTree(lockfile, "", "", treeRoot, nil, selection)
 }
 
-func verifyTree(lockfile []byte, treeParent, treeRoot string, selection Selection) (TreeReport, error) {
+// VerifyWorkspaceTree verifies a workspace's root node_modules and per-member
+// <member>/node_modules trees (anchored on held staging/tree descriptors when
+// non-empty) while verifying workspace member directories, manifests and bin
+// targets against projectRoot (held project directory descriptor).
+func VerifyWorkspaceTree(lockfile []byte, projectRoot, stagingRoot, rootTree string, memberTrees map[string]string, selection Selection) (TreeReport, error) {
+	return verifyTree(lockfile, projectRoot, stagingRoot, rootTree, memberTrees, selection)
+}
+
+func verifyTree(lockfile []byte, projectRoot, treeParent, treeRoot string, memberTrees map[string]string, selection Selection) (TreeReport, error) {
 	if err := selection.Validate(); err != nil {
 		return TreeReport{}, fmt.Errorf("selection: %w", err)
 	}
-	lock, err := parseJudgedLockfile(lockfile, false)
+	lock, err := parseJudgedLockfileWithMembers(lockfile, false, selection.memberSet())
 	if err != nil {
 		return TreeReport{}, err
 	}
@@ -529,7 +715,30 @@ func verifyTree(lockfile []byte, treeParent, treeRoot string, selection Selectio
 	if !info.IsDir() {
 		return TreeReport{}, fmt.Errorf("%q is not a directory", checked)
 	}
-	v := &verifier{root: treeParent, treeRoot: treeRoot, lock: lock, sel: selection, seen: map[string]bool{}, present: map[string]bool{}}
+	if projectRoot == "" {
+		projectRoot = treeParent
+	} else if projectRoot != checked {
+		pinfo, err := os.Stat(projectRoot)
+		if err != nil {
+			return TreeReport{}, err
+		}
+		if !pinfo.IsDir() {
+			return TreeReport{}, fmt.Errorf("%q is not a directory", projectRoot)
+		}
+	}
+	v := &verifier{
+		projectRoot:  projectRoot,
+		root:         treeParent,
+		treeRoot:     treeRoot,
+		memberTrees:  memberTrees,
+		lock:         lock,
+		sel:          selection,
+		memberSet:    selection.memberSet(),
+		reachable:    computeReachable(lock, selection),
+		seen:         map[string]bool{},
+		present:      map[string]bool{},
+		presentLinks: map[string]bool{},
+	}
 	report := TreeReport{SchemaVersion: TreeSchema, Selection: selection.normalized(), Problems: []TreeProblem{}, Present: []TreePresent{}, Limits: append([]string{}, VerifierLimits...)}
 	v.report = &report
 	v.run()
@@ -544,7 +753,7 @@ func verifyTree(lockfile []byte, treeParent, treeRoot string, selection Selectio
 	if report.Ok {
 		for _, key := range lock.paths {
 			entry := lock.entries[key]
-			if !v.present[key] || !strings.HasPrefix(key, "node_modules/") || strings.Contains(strings.TrimPrefix(key, "node_modules/"), "node_modules/") {
+			if !v.present[key] || !isDirectPackageKey(key, v.memberSet) {
 				continue
 			}
 			report.Present = append(report.Present, TreePresent{Name: entry.expectedName, Version: entry.Version, Path: key})
@@ -553,17 +762,158 @@ func verifyTree(lockfile []byte, treeParent, treeRoot string, selection Selectio
 	return report, nil
 }
 
+// isDirectPackageKey reports whether key is a direct package of root
+// ("node_modules/<name>") or of a workspace member ("<member>/node_modules/<name>"),
+// with no nested node_modules segment.
+func isDirectPackageKey(key string, members map[string]bool) bool {
+	if rest, ok := strings.CutPrefix(key, "node_modules/"); ok {
+		return !strings.Contains(rest, "node_modules/")
+	}
+	if _, rest, ok := splitMemberTreeKey(key, members); ok {
+		if inner, ok := strings.CutPrefix(rest, "node_modules/"); ok {
+			return !strings.Contains(inner, "node_modules/")
+		}
+	}
+	return false
+}
+
+// computeReachable returns the set of lockfile keys reachable from
+// sel.SelectedRoots (or nil when all roots are selected).
+func computeReachable(lock *judgedLock, sel Selection) map[string]bool {
+	if len(sel.SelectedRoots) == 0 {
+		return nil
+	}
+	reachable := map[string]bool{}
+	linkByTarget := map[string]string{}
+	for lk, le := range lock.links {
+		linkByTarget[le.Resolved] = lk
+	}
+	type item struct {
+		path      string
+		entry     *lockEntry
+		isProject bool // root "" or workspace member: devDependencies apply
+	}
+	var queue []item
+	visited := map[string]bool{}
+	enqueue := func(p string, e *lockEntry, isProject bool) {
+		if visited[p] {
+			return
+		}
+		visited[p] = true
+		reachable[p] = true
+		queue = append(queue, item{path: p, entry: e, isProject: isProject})
+	}
+	for _, r := range sel.SelectedRoots {
+		if r == "" {
+			rootCopy := lock.root
+			enqueue("", &rootCopy, true)
+			continue
+		}
+		if me, ok := lock.members[r]; ok {
+			if lk, has := linkByTarget[r]; has {
+				reachable[lk] = true
+			}
+			enqueue(r, me, true)
+		}
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		deps := map[string]struct{}{}
+		for name := range cur.entry.dependencies {
+			deps[name] = struct{}{}
+		}
+		if cur.isProject && !sel.omits("dev") {
+			for name := range cur.entry.devDependencies {
+				deps[name] = struct{}{}
+			}
+		}
+		if !sel.omits("optional") {
+			for name := range cur.entry.optionalDependencies {
+				deps[name] = struct{}{}
+			}
+		}
+		if !sel.omits("peer") {
+			for name := range cur.entry.peerDependencies {
+				deps[name] = struct{}{}
+			}
+		}
+		for dep := range deps {
+			hit := resolveLockDep(lock, cur.path, dep)
+			if hit == "" {
+				continue
+			}
+			if le, isLink := lock.links[hit]; isLink {
+				reachable[hit] = true
+				if me, ok := lock.members[le.Resolved]; ok {
+					enqueue(le.Resolved, me, true)
+				}
+				continue
+			}
+			if target, ok := lock.entries[hit]; ok {
+				enqueue(hit, target, false)
+				prefix := hit + "/node_modules/"
+				for _, p := range lock.paths {
+					if strings.HasPrefix(p, prefix) && lock.entries[p].InBundle {
+						enqueue(p, lock.entries[p], false)
+					}
+				}
+			}
+		}
+	}
+	return reachable
+}
+
+// resolveLockDep resolves depName upward from fromPath through the lockfile's
+// node_modules hierarchy (matching Node/Arborist resolution).
+func resolveLockDep(lock *judgedLock, fromPath, depName string) string {
+	tryAt := func(base string) string {
+		cand := "node_modules/" + depName
+		if base != "" {
+			cand = base + "/node_modules/" + depName
+		}
+		if _, ok := lock.entries[cand]; ok {
+			return cand
+		}
+		if _, ok := lock.links[cand]; ok {
+			return cand
+		}
+		return ""
+	}
+	cur := fromPath
+	for {
+		if hit := tryAt(cur); hit != "" {
+			return hit
+		}
+		if cur == "" {
+			return ""
+		}
+		if parent := parentEntry(cur); parent != "" {
+			cur = parent
+		} else {
+			cur = ""
+		}
+	}
+}
+
 type verifier struct {
-	// root is the directory that holds node_modules. When treeRoot is set the
-	// verifier is anchored on a held descriptor of the node_modules directory
-	// itself (a /proc/self/fd path) and every name below it resolves from there.
-	root     string
-	treeRoot string
-	lock     *judgedLock
-	sel      Selection
-	report   *TreeReport
-	seen     map[string]bool // problem dedup
-	present  map[string]bool // entry paths found as directories
+	// projectRoot is the directory that holds workspace member directories and
+	// manifests. root is the directory that holds staged/installed node_modules.
+	// When treeRoot is set the verifier is anchored on a held descriptor of the
+	// root node_modules directory; memberTrees maps member rel -> held descriptor
+	// of <member>/node_modules.
+	projectRoot  string
+	root         string
+	treeRoot     string
+	memberTrees  map[string]string
+	lock         *judgedLock
+	sel          Selection
+	memberSet    map[string]bool
+	reachable    map[string]bool
+	report       *TreeReport
+	seen         map[string]bool // problem dedup
+	present      map[string]bool // entry paths found as directories
+	presentLinks map[string]bool // verified workspace link paths
 }
 
 func (v *verifier) problem(p TreeProblem) {
@@ -575,6 +925,14 @@ func (v *verifier) problem(p TreeProblem) {
 	v.report.Problems = append(v.report.Problems, p)
 }
 
+func (v *verifier) isSelectionDeselected(key string) bool {
+	return v.reachable != nil && !v.reachable[key]
+}
+
+func (v *verifier) projectAbs(rel string) string {
+	return filepath.Join(v.projectRoot, filepath.FromSlash(rel))
+}
+
 func (v *verifier) abs(rel string) string {
 	if v.treeRoot != "" {
 		if rel == "node_modules" {
@@ -582,6 +940,20 @@ func (v *verifier) abs(rel string) string {
 		}
 		if rest, ok := strings.CutPrefix(rel, "node_modules/"); ok {
 			return filepath.Join(v.treeRoot, filepath.FromSlash(rest))
+		}
+	}
+	if len(v.memberTrees) > 0 {
+		for member, held := range v.memberTrees {
+			if held == "" {
+				continue
+			}
+			nm := member + "/node_modules"
+			if rel == nm {
+				return held
+			}
+			if rest, ok := strings.CutPrefix(rel, nm+"/"); ok {
+				return filepath.Join(held, filepath.FromSlash(rest))
+			}
 		}
 	}
 	return filepath.Join(v.root, filepath.FromSlash(rel))
@@ -594,24 +966,231 @@ func (v *verifier) run() {
 	rootState := v.rootState()
 	if rootState == stateDirectory {
 		for _, key := range v.lock.paths {
-			v.checkEntry(v.lock.entries[key])
+			if strings.HasPrefix(key, "node_modules/") {
+				v.checkEntry(v.lock.entries[key])
+			}
+		}
+		for _, lk := range v.lock.linkPaths {
+			v.checkLinkEntry(v.lock.links[lk])
 		}
 		v.walk("node_modules")
-		v.checkHiddenLockfile()
-		return
-	}
-	if rootState == stateAbsent {
+	} else if rootState == stateAbsent {
 		for _, key := range v.lock.paths {
+			if !strings.HasPrefix(key, "node_modules/") {
+				continue
+			}
 			entry := v.lock.entries[key]
-			if entry.deselected(v.sel) || v.ancestorDeselected(key) {
+			if v.isSelectionDeselected(key) || entry.deselected(v.sel) || v.ancestorDeselected(key) {
 				v.report.Absent++
 				continue
 			}
 			v.problem(TreeProblem{Path: key, Problem: TreeMissing, Name: entry.expectedName, Version: entry.Version})
 		}
+		for _, lk := range v.lock.linkPaths {
+			link := v.lock.links[lk]
+			if v.isSelectionDeselected(lk) {
+				v.report.Absent++
+				continue
+			}
+			v.problem(TreeProblem{Path: lk, Problem: TreeMissing, Name: link.expectedName})
+		}
 	}
-	// A root that is a link, a file or unreadable has been reported; nothing
-	// below it is read.
+
+	// Verify per-member <member>/node_modules trees for every declared member
+	// (including any member that happens to have no lockfile entry, so stray
+	// directories in its node_modules cannot slip past).
+	membersToCheck := append([]string{}, v.sel.Members...)
+	sort.Strings(membersToCheck)
+	for _, member := range membersToCheck {
+		nm := member + "/node_modules"
+		mState := v.memberTreeState(member)
+		if mState == stateDirectory {
+			prefix := nm + "/"
+			for _, key := range v.lock.paths {
+				if strings.HasPrefix(key, prefix) {
+					v.checkEntry(v.lock.entries[key])
+				}
+			}
+			v.walk(nm)
+		} else if mState == stateAbsent {
+			prefix := nm + "/"
+			for _, key := range v.lock.paths {
+				if !strings.HasPrefix(key, prefix) {
+					continue
+				}
+				entry := v.lock.entries[key]
+				if v.isSelectionDeselected(key) || entry.deselected(v.sel) || v.ancestorDeselected(key) {
+					v.report.Absent++
+					continue
+				}
+				v.problem(TreeProblem{Path: key, Problem: TreeMissing, Name: entry.expectedName, Version: entry.Version})
+			}
+		}
+	}
+
+	if rootState == stateDirectory {
+		v.checkHiddenLockfile()
+	}
+}
+
+func (v *verifier) memberTreeState(member string) pathState {
+	if v.memberTrees != nil {
+		held, ok := v.memberTrees[member]
+		if ok && held != "" {
+			return stateDirectory
+		}
+		if ok && held == "" {
+			return stateAbsent
+		}
+	}
+	prefix := ""
+	for _, part := range strings.Split(member, "/") {
+		if prefix == "" {
+			prefix = part
+		} else {
+			prefix += "/" + part
+		}
+		if state := v.lstatDir(prefix, false); state != stateDirectory {
+			return state
+		}
+	}
+	return v.lstatDir(member+"/node_modules", false)
+}
+
+func expectedWorkspaceLinkText(linkKey, target string) string {
+	// node_modules/foo -> ../<target>; node_modules/@scope/foo -> ../../<target>
+	rest := strings.TrimPrefix(linkKey, "node_modules/")
+	if strings.Contains(rest, "/") {
+		return "../../" + target
+	}
+	return "../" + target
+}
+
+func (v *verifier) checkLinkEntry(link *lockEntry) {
+	key := link.path
+	member := link.Resolved
+	memberEntry := v.lock.members[member]
+	base := TreeProblem{Path: key, Name: link.expectedName}
+	if memberEntry != nil {
+		base.Version = memberEntry.Version
+	}
+	// Verify parent directories of the link (node_modules, and @scope if scoped) are real dirs.
+	parent := path.Dir(key)
+	if parent != "node_modules" {
+		if state := v.lstatDir(parent, false); state == stateAbsent {
+			if v.isSelectionDeselected(key) {
+				v.report.Absent++
+				return
+			}
+			missing := base
+			missing.Problem = TreeMissing
+			v.problem(missing)
+			return
+		} else if state != stateDirectory {
+			return
+		}
+	}
+	info, err := os.Lstat(v.abs(key))
+	if errors.Is(err, os.ErrNotExist) {
+		if v.isSelectionDeselected(key) {
+			v.report.Absent++
+			return
+		}
+		missing := base
+		missing.Problem = TreeMissing
+		v.problem(missing)
+		return
+	}
+	if err != nil {
+		p := base
+		p.Problem, p.Detail = TreeUnreadable, err.Error()
+		v.problem(p)
+		return
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		p := base
+		p.Problem, p.Detail = TreeLinkInvalid, "expected a symbolic link for workspace member"
+		v.problem(p)
+		return
+	}
+	text, err := os.Readlink(v.abs(key))
+	if err != nil {
+		p := base
+		p.Problem, p.Detail = TreeUnreadable, err.Error()
+		v.problem(p)
+		return
+	}
+	expected := expectedWorkspaceLinkText(key, member)
+	if text != expected {
+		p := base
+		cleaned := path.Clean(path.Join(path.Dir(key), text))
+		if path.IsAbs(text) || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+			p.Problem = TreePathOutside
+			p.Detail = fmt.Sprintf("workspace symlink target %q leaves the project", text)
+		} else {
+			p.Problem = TreeLinkInvalid
+			p.Detail = fmt.Sprintf("workspace symlink target %q is not the canonical relative path %q", text, expected)
+		}
+		v.problem(p)
+		return
+	}
+	// Verify the target member directory in projectRoot component by component (no symlinks).
+	parts := strings.Split(member, "/")
+	prefix := ""
+	for _, part := range parts {
+		if prefix == "" {
+			prefix = part
+		} else {
+			prefix += "/" + part
+		}
+		tinfo, terr := os.Lstat(v.projectAbs(prefix))
+		switch {
+		case errors.Is(terr, os.ErrNotExist):
+			p := base
+			p.Problem, p.Detail = TreeMissing, fmt.Sprintf("workspace member directory %s does not exist", prefix)
+			v.problem(p)
+			return
+		case terr != nil:
+			p := base
+			p.Problem, p.Detail = TreeUnreadable, terr.Error()
+			v.problem(p)
+			return
+		case tinfo.Mode()&os.ModeSymlink != 0:
+			p := base
+			p.Problem, p.Detail = TreeSymlink, fmt.Sprintf("workspace member path %s is a symbolic link", prefix)
+			v.problem(p)
+			return
+		case !tinfo.IsDir():
+			p := base
+			p.Problem, p.Detail = TreeNotADirectory, fmt.Sprintf("workspace member path %s is not a directory", prefix)
+			v.problem(p)
+			return
+		}
+	}
+	name, version, problem, detail := readManifestAt(v.projectAbs(member))
+	if problem != "" {
+		p := base
+		p.Problem, p.Detail = problem, detail
+		v.problem(p)
+		return
+	}
+	foundName := name
+	if foundName == "" {
+		foundName = path.Base(member)
+	}
+	base.FoundName, base.FoundVersion = foundName, version
+	if memberEntry == nil || foundName != memberEntry.expectedName {
+		base.Problem = TreeWrongName
+		v.problem(base)
+		return
+	}
+	if version != memberEntry.Version {
+		base.Problem = TreeWrongVersion
+		v.problem(base)
+		return
+	}
+	v.report.Checked++
+	v.presentLinks[key] = true
 }
 
 type pathState int
@@ -663,6 +1242,13 @@ func (v *verifier) lstatDir(rel string, quiet bool) pathState {
 // the first that is a link, a file or unreadable is reported.
 func (v *verifier) chain(rel string) pathState {
 	parts := strings.Split(rel, "/")
+	start := 0
+	for i, part := range parts {
+		if part == "node_modules" {
+			start = i
+			break
+		}
+	}
 	prefix := ""
 	for i, part := range parts {
 		if prefix == "" {
@@ -670,8 +1256,8 @@ func (v *verifier) chain(rel string) pathState {
 		} else {
 			prefix += "/" + part
 		}
-		if i == 0 {
-			continue // node_modules: classified by rootState
+		if i <= start {
+			continue // node_modules (or <member>/node_modules): classified by rootState/memberTreeState
 		}
 		if state := v.lstatDir(prefix, false); state != stateDirectory {
 			return state
@@ -710,7 +1296,7 @@ func parentEntry(key string) string {
 func (v *verifier) checkEntry(entry *lockEntry) {
 	key := entry.path
 	base := TreeProblem{Path: key, Name: entry.expectedName, Version: entry.Version}
-	deselected := entry.deselected(v.sel) || v.ancestorDeselected(key)
+	deselected := v.isSelectionDeselected(key) || entry.deselected(v.sel) || v.ancestorDeselected(key)
 	state := v.chain(key)
 	switch state {
 	case stateAbsent:
@@ -758,8 +1344,12 @@ func (v *verifier) checkEntry(entry *lockEntry) {
 // readManifest reads the package.json of a package directory the chain walk
 // found real. The manifest is a regular file read without following a link.
 func (v *verifier) readManifest(dir string) (name, version, problem, detail string) {
-	manifest := dir + "/package.json"
-	info, err := os.Lstat(v.abs(manifest))
+	return readManifestAt(v.abs(dir))
+}
+
+func readManifestAt(dirAbs string) (name, version, problem, detail string) {
+	manifest := filepath.Join(dirAbs, "package.json")
+	info, err := os.Lstat(manifest)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", "", TreeManifestMissing, "the directory has no package.json"
 	}
@@ -769,7 +1359,7 @@ func (v *verifier) readManifest(dir string) (name, version, problem, detail stri
 	if !info.Mode().IsRegular() {
 		return "", "", TreeManifestUnusable, "package.json is not a regular file"
 	}
-	raw, err := readFileNoFollow(v.abs(manifest), maxManifestBytes)
+	raw, err := readFileNoFollow(manifest, maxManifestBytes)
 	if err != nil {
 		return "", "", TreeManifestUnusable, err.Error()
 	}
@@ -895,7 +1485,14 @@ func (e *lockEntry) binCommands() map[string]string {
 // file opens without following one.
 func (v *verifier) regularFileBeneath(rel string) string {
 	parts := strings.Split(rel, "/")
-	for i := 1; i < len(parts); i++ {
+	start := 0
+	for i, part := range parts {
+		if part == "node_modules" {
+			start = i
+			break
+		}
+	}
+	for i := start + 1; i < len(parts); i++ {
 		info, err := os.Lstat(v.abs(strings.Join(parts[:i+1], "/")))
 		switch {
 		case err != nil:
@@ -909,6 +1506,32 @@ func (v *verifier) regularFileBeneath(rel string) string {
 		}
 	}
 	file, err := os.OpenFile(v.abs(rel), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "the target cannot be opened without following a link: " + err.Error()
+	}
+	defer file.Close()
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		return "the target is not a regular file"
+	}
+	return ""
+}
+
+func (v *verifier) regularFileBeneathProject(rel string) string {
+	parts := strings.Split(rel, "/")
+	for i := 0; i < len(parts); i++ {
+		info, err := os.Lstat(v.projectAbs(strings.Join(parts[:i+1], "/")))
+		switch {
+		case err != nil:
+			return "the target does not exist"
+		case info.Mode()&os.ModeSymlink != 0:
+			return "the target is reached through a link"
+		case i < len(parts)-1 && !info.IsDir():
+			return "the target is below a file"
+		case i == len(parts)-1 && !info.Mode().IsRegular():
+			return "the target is not a regular file"
+		}
+	}
+	file, err := os.OpenFile(v.projectAbs(rel), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "the target cannot be opened without following a link: " + err.Error()
 	}
@@ -951,7 +1574,7 @@ func (v *verifier) checkBin(binRel string) {
 			bad(TreeUnreadable, err.Error())
 			continue
 		}
-		if cleaned := path.Join(binRel, text); path.IsAbs(text) || !strings.HasPrefix(cleaned, "node_modules/") {
+		if cleaned := path.Join(binRel, text); path.IsAbs(text) || !strings.HasPrefix(cleaned, nm+"/") {
 			bad(TreePathOutside, "the link leaves the tree")
 			continue
 		}
@@ -966,6 +1589,28 @@ func (v *verifier) checkBin(binRel string) {
 			pkg += "/" + segments[1]
 		}
 		entry, known := v.lock.entries[nm+"/"+pkg]
+		if !known && nm == "node_modules" {
+			if link, isLink := v.lock.links[nm+"/"+pkg]; isLink {
+				member := v.lock.members[link.Resolved]
+				if member == nil {
+					bad(TreeBinInvalid, "the link points into an unknown workspace member")
+					continue
+				}
+				declared, ok := member.binCommands()[command]
+				if !ok {
+					bad(TreeBinInvalid, "the workspace member's lockfile entry does not declare this command")
+					continue
+				}
+				if text != "../"+pkg+"/"+declared {
+					bad(TreeBinInvalid, "the link text is not the path npm writes for the declared command")
+					continue
+				}
+				if detail := v.regularFileBeneathProject(link.Resolved + "/" + declared); detail != "" {
+					bad(TreeBinInvalid, detail)
+				}
+				continue
+			}
+		}
 		if !known {
 			bad(TreeBinInvalid, "the link points into a package the lockfile does not name")
 			continue
@@ -1002,6 +1647,14 @@ func (v *verifier) scope(rel string, item os.DirEntry) {
 		}
 	}
 	if !known {
+		for _, lk := range v.lock.linkPaths {
+			if strings.HasPrefix(lk, rel+"/") {
+				known = true
+				break
+			}
+		}
+	}
+	if !known {
 		v.problem(TreeProblem{Path: rel, Problem: TreeNotInLockfile, Detail: "a scope the lockfile has no package in"})
 		return
 	}
@@ -1021,6 +1674,10 @@ func (v *verifier) scope(rel string, item os.DirEntry) {
 }
 
 func (v *verifier) packageDir(rel string, item os.DirEntry) {
+	if _, isLink := v.lock.links[rel]; isLink {
+		// Workspace link entries are verified by checkLinkEntry; never descend through a symlink.
+		return
+	}
 	entry, known := v.lock.entries[rel]
 	if !known {
 		v.problem(TreeProblem{Path: rel, Problem: TreeNotInLockfile, Detail: "the lockfile has no entry for it"})
@@ -1105,9 +1762,26 @@ func (v *verifier) checkHiddenLockfile() {
 			fail(TreeHiddenLockfileInconsistent, fmt.Sprintf("record %q: %v", key, err))
 			continue
 		}
+		if wantLink, isLink := v.lock.links[key]; isLink {
+			if !record.Link || record.Resolved != wantLink.Resolved {
+				v.problem(TreeProblem{Path: key, Problem: TreeHiddenLockfileInconsistent, Name: wantLink.expectedName, Detail: "npm's record disagrees on workspace link target"})
+				continue
+			}
+			recorded[key] = true
+			if !v.presentLinks[key] && !v.isSelectionDeselected(key) {
+				v.problem(TreeProblem{Path: key, Problem: TreeHiddenLockfileInconsistent, Name: wantLink.expectedName, Detail: "npm recorded a workspace link the tree does not hold"})
+			}
+			continue
+		}
+		if wantMember, isMember := v.lock.members[key]; isMember {
+			if record.Link || record.Name != wantMember.Name || record.Version != wantMember.Version {
+				v.problem(TreeProblem{Path: key, Problem: TreeHiddenLockfileInconsistent, Name: wantMember.expectedName, Version: wantMember.Version, Detail: "npm's record disagrees on workspace member identity"})
+			}
+			continue
+		}
 		want, ok := v.lock.entries[key]
 		switch {
-		case !validTreeKey(key):
+		case !validTreeKeyForMembers(key, v.memberSet):
 			v.problem(TreeProblem{Path: key, Problem: TreeHiddenLockfileInconsistent, Detail: "npm's record names a path that is not in the tree"})
 			continue
 		case !ok:
@@ -1124,7 +1798,7 @@ func (v *verifier) checkHiddenLockfile() {
 			// is absent and provably deselected, by the same rule the tree
 			// walk applies, is consistent with the tree; the flag npm wrote
 			// is not what excuses it.
-			if want.deselected(v.sel) || v.ancestorDeselected(key) {
+			if v.isSelectionDeselected(key) || want.deselected(v.sel) || v.ancestorDeselected(key) {
 				continue
 			}
 			v.problem(TreeProblem{Path: key, Problem: TreeHiddenLockfileInconsistent, Name: want.expectedName, Version: want.Version, Detail: "npm recorded an entry the tree does not hold"})
@@ -1160,6 +1834,12 @@ func (v *verifier) checkHiddenLockfile() {
 		if !recorded[key] {
 			entry := v.lock.entries[key]
 			v.problem(TreeProblem{Path: key, Problem: TreeHiddenLockfileInconsistent, Name: entry.expectedName, Version: entry.Version, Detail: "the tree holds an entry npm did not record"})
+		}
+	}
+	for key := range v.presentLinks {
+		if !recorded[key] {
+			link := v.lock.links[key]
+			v.problem(TreeProblem{Path: key, Problem: TreeHiddenLockfileInconsistent, Name: link.expectedName, Detail: "the tree holds a workspace link npm did not record"})
 		}
 	}
 }

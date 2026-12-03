@@ -30,6 +30,7 @@ SUITES=(
   tests/live/npm_config_oracle.sh
   tests/live/standing_pin_npm_oracle.sh
   tests/live/project_lane_no_scripts.sh
+  tests/live/project_lane_workspaces.sh
   tests/live/npm_spec_oracle.sh
   tests/live/npm_abbrev_oracle.sh
   tests/live/npm_option_oracle.sh
@@ -46,6 +47,7 @@ SUITES=(
   tests/install/gate_block_override.sh
   tests/install/lane_clean.sh
   tests/install/private_registry.sh
+  tests/install/project_lane_workspaces.sh
   tests/audit/check_version_aware.sh
   tests/audit/socket_tier.sh
   tests/audit/evidence_only.sh
@@ -103,6 +105,7 @@ EXCLUDED=(
   tests/lib/lane_shape.sh           # the one definition of the lane's auditor answers (tests/lib/lane_auditor_shapes.json), sourced by suites, not a suite
   tests/lib/lane_stand_in_auditor.sh # the live binding suite's stand-in auditor, run by it and held to the contract by tests/contract/lane_auditor.sh, not a suite
   tests/lib/real-tool.sh            # shared helper (real-toolchain resolver), not a suite
+  tests/lib/node-by-npm-version.sh  # shared helper (resolve mise Node dir by npm version), not a suite
   tests/lib/npm-option-gate-oracle.sh # the gate-level half of tests/live/npm_option_oracle.sh (SAFE_ORACLE_GATE=1), not a suite
   tests/lib/npm-option-judge.sh     # the judge the gate-level oracle sources, not a suite
   tests/lib/npm-option-corpus.sh    # the corpus decoder the gate-level oracle sources, not a suite

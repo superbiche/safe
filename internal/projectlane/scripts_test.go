@@ -401,3 +401,106 @@ func TestScriptsKeepEveryVersionTheLaneAdmits(t *testing.T) {
 		}
 	}
 }
+
+func TestScriptsWorkspaceTreeAndMemberRoots(t *testing.T) {
+	dir := t.TempDir()
+	// Root manifest and member manifests.
+	rootManifest := []byte(`{"name":"ws-root","version":"1.0.0","workspaces":["packages/*"]}`)
+	alphaManifest := []byte(`{"name":"@ws/alpha","version":"1.0.0","scripts":{"prepare":"echo build"}}`)
+	betaManifest := []byte(`{"name":"beta","version":"1.0.0"}`)
+	quietManifest := []byte(`{"name":"quiet","version":"1.0.0"}`)
+
+	write := func(rel, content string) {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("package.json", string(rootManifest))
+	write("packages/alpha/package.json", string(alphaManifest))
+	write("packages/beta/package.json", string(betaManifest))
+	write("packages/beta/binding.gyp", "{}")
+	write("packages/quiet/package.json", string(quietManifest))
+	// Installed packages: hoisted shared@1.0.0 (postinstall) and beta-local shared@2.0.0 (install + gyp).
+	write("node_modules/shared/package.json", `{"name":"shared","version":"1.0.0","scripts":{"postinstall":"node p.js"}}`)
+	write("packages/beta/node_modules/shared/package.json", `{"name":"shared","version":"2.0.0","scripts":{"install":"node i.js"}}`)
+	write("packages/beta/node_modules/shared/binding.gyp", "{}")
+
+	lock := lockOf(map[string]string{
+		"packages/alpha":                    `{"name":"@ws/alpha","version":"1.0.0"}`,
+		"node_modules/@ws/alpha":            `{"resolved":"packages/alpha","link":true}`,
+		"packages/beta":                     `{"name":"beta","version":"1.0.0"}`,
+		"node_modules/beta":                 `{"resolved":"packages/beta","link":true}`,
+		"packages/quiet":                    `{"name":"quiet","version":"1.0.0"}`,
+		"node_modules/quiet":                `{"resolved":"packages/quiet","link":true}`,
+		"node_modules/shared":               entryOf("1.0.0", `,"hasInstallScript":true`),
+		"packages/beta/node_modules/shared": entryOf("2.0.0", `,"hasInstallScript":true`),
+	})
+	prev := lockOf(map[string]string{
+		"node_modules/shared": entryOf("1.0.0", `,"hasInstallScript":true`),
+	})
+
+	req := ScriptsRequest{
+		Lock:         lock,
+		TreeRoot:     filepath.Join(dir, "node_modules"),
+		Previous:     prev,
+		RootManifest: rootManifest,
+		RootDir:      dir,
+		Members:      []string{"packages/alpha", "packages/beta", "packages/quiet"},
+		MemberManifests: []MemberScriptInput{
+			{Rel: "packages/alpha", Manifest: alphaManifest},
+			{Rel: "packages/beta", Manifest: betaManifest},
+			{Rel: "packages/quiet", Manifest: quietManifest},
+		},
+	}
+	report, err := ReadScripts(req)
+	if err != nil {
+		t.Fatalf("ReadScripts: %v", err)
+	}
+	if report.Previous != "read" {
+		t.Fatalf("previous = %q, want read", report.Previous)
+	}
+	// Only packages/beta/node_modules/shared was introduced (node_modules/shared was in prev).
+	if len(report.Packages) != 1 || report.Packages[0].Path != "packages/beta/node_modules/shared" || !report.Packages[0].Gyp || !reflect.DeepEqual(report.Packages[0].Events, []string{"install"}) {
+		t.Fatalf("packages = %+v, want only packages/beta/node_modules/shared with install+gyp", report.Packages)
+	}
+	// MemberRoots: alpha (prepare) and beta (gyp); quiet omitted.
+	wantMR := []MemberRootScripts{
+		{Rel: "packages/alpha", Name: "@ws/alpha", Events: []string{"prepare"}, Gyp: false},
+		{Rel: "packages/beta", Name: "beta", Events: []string{}, Gyp: true},
+	}
+	if !reflect.DeepEqual(report.MemberRoots, wantMR) {
+		t.Fatalf("member_roots = %+v, want %+v", report.MemberRoots, wantMR)
+	}
+
+	// Lockfile-only mode also reads workspace lockfile cleanly without ErrLinkEntries.
+	reqLockOnly := ScriptsRequest{
+		Lock:    lock,
+		Members: []string{"packages/alpha", "packages/beta", "packages/quiet"},
+	}
+	lockRep, err := ReadScripts(reqLockOnly)
+	if err != nil {
+		t.Fatalf("ReadScripts lockfile-only: %v", err)
+	}
+	if got := pathsOf(lockRep); !reflect.DeepEqual(got, []string{"node_modules/shared", "packages/beta/node_modules/shared"}) {
+		t.Fatalf("lockfile-only paths = %v", got)
+	}
+
+	// Symlink in member node_modules is reported as unread, never followed.
+	outside := t.TempDir()
+	_ = os.WriteFile(filepath.Join(outside, "package.json"), []byte(`{"name":"shared","version":"2.0.0","scripts":{"postinstall":"evil"}}`), 0o644)
+	_ = os.RemoveAll(filepath.Join(dir, "packages/beta/node_modules/shared"))
+	if err := os.Symlink(outside, filepath.Join(dir, "packages/beta/node_modules/shared")); err != nil {
+		t.Fatal(err)
+	}
+	unreadRep, err := ReadScripts(req)
+	if err != nil {
+		t.Fatalf("ReadScripts with symlink: %v", err)
+	}
+	if unreadRep.UnreadTotal != 1 || unreadRep.Unread[0].Path != "packages/beta/node_modules/shared" {
+		t.Fatalf("expected symlinked member package in Unread, got %+v", unreadRep)
+	}
+}

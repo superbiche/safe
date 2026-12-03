@@ -373,7 +373,7 @@ func repeatedMembers(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 	return 0
 }
 
-const projectAdmitUsage = "safe-core: usage: safe-core project-admit [--arg <package-arg>]... [--manifest <file>] [--lockfile <file>] [--npmrc <file>] [--config <effective-config.json>]\n" +
+const projectAdmitUsage = "safe-core: usage: safe-core project-admit [--allow-workspaces] [--member-manifest <rel>=<file>]... [--arg <package-arg>]... [--manifest <file>] [--lockfile <file>] [--npmrc <file>] [--config <effective-config.json>]\n" +
 	"       safe-core project-admit --classify < NUL-separated-specs"
 
 // projectAdmit checks that every source a command names is a registry package,
@@ -393,7 +393,9 @@ func projectAdmit(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 			classify = true
 		case "--registries-only":
 			in.RegistriesOnly = true
-		case "--arg", "--manifest", "--lockfile", "--config", "--npmrc":
+		case "--allow-workspaces":
+			in.AllowWorkspaces = true
+		case "--arg", "--manifest", "--lockfile", "--config", "--npmrc", "--member-manifest":
 			if i+1 >= len(args) || args[i+1] == "" {
 				fmt.Fprintln(stderr, projectAdmitUsage)
 				return 2
@@ -411,6 +413,13 @@ func projectAdmit(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 				in.ConfigFile = value
 			case "--npmrc":
 				in.NpmrcFile = value
+			case "--member-manifest":
+				rel, file, ok := strings.Cut(value, "=")
+				if !ok || rel == "" || file == "" {
+					fmt.Fprintln(stderr, projectAdmitUsage)
+					return 2
+				}
+				in.MemberManifests = append(in.MemberManifests, projectlane.MemberManifest{Rel: rel, File: file})
 			}
 		default:
 			fmt.Fprintln(stderr, projectAdmitUsage)

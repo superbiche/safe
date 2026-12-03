@@ -10693,13 +10693,13 @@ case_project_lane_unsupported_project_shapes_refuse() {
     lane_commit
     lane_oneshot_case "$FUNCNAME" install 'manifest.overrides' 'npm install clean@2.0.0' || return
   done
-  # A workspaces project.
+  # A workspaces project with an unsafe escaping pattern (valid workspaces are covered by ticket 1654).
   lane_prepare "lane-shape-workspaces" kept@1.0.0
-  jq -c '.workspaces = ["packages/*"]' "${WORK_DIR}/package.json" > "${WORK_DIR}/package.json.new"
+  jq -c '.workspaces = ["../outside"]' "${WORK_DIR}/package.json" > "${WORK_DIR}/package.json.new"
   mv "${WORK_DIR}/package.json.new" "${WORK_DIR}/package.json"
   lane_commit
   lane_run 'npm install clean@2.0.0'
-  lane_unsupported_case "$FUNCNAME" install 'workspaces' || return
+  lane_unsupported_case "$FUNCNAME" install 'unsafe workspace pattern' || return
   # A symbolic-link manifest and a symbolic-link tree root.
   lane_prepare "lane-shape-symlink-manifest" kept@1.0.0
   mv "${WORK_DIR}/package.json" "${WORK_DIR}/real-package.json"
@@ -11839,9 +11839,22 @@ case_project_lane_a_project_inside_a_workspace_root_refuses() {
   local before
   before="$(lane_digests)"
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-  lane_unsupported_case "$FUNCNAME" install 'a workspace member' || return
-  assert_err_contains_fragment 'a project inside the workspace root' "$FUNCNAME" || return
+  assert_status 100 "$FUNCNAME" || return
+  assert_lane_final_line install "$FUNCNAME" || return
+  [[ "$(wc -l < "${ERR_FILE}")" -eq 1 ]] || { fail "$FUNCNAME: more than one stderr line"; return; }
+  assert_err_contains_fragment "a project inside the workspace root ${root}" "$FUNCNAME" || return
+  assert_err_contains_fragment "with -w <member>" "$FUNCNAME" || return
+  ! grep -q 'one-shot route' "${ERR_FILE}" || { fail "$FUNCNAME: offered one-shot route"; return; }
+  assert_lane_no_delegate "$FUNCNAME" || return
+  assert_log_not_contains_fragment $'PROJECTION\tnpm' "$FUNCNAME" || return
+  assert_log_not_contains_fragment 'AUDIT' "$FUNCNAME" || return
   assert_lane_untouched "${before}" "$FUNCNAME" || return
+  : > "${LOG_FILE}"
+  LANE_PTY=1 LANE_PTY_ANSWERS=$'y\n' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+  assert_status 100 "$FUNCNAME: tty" || return
+  assert_no_prompt "$FUNCNAME: tty" || return
+  assert_lane_no_delegate "$FUNCNAME: tty" || return
+  assert_lane_untouched "${before}" "$FUNCNAME: tty" || return
   pass "$FUNCNAME"
 }
 
@@ -12418,9 +12431,22 @@ case_project_lane_a_member_of_a_workspace_that_is_not_a_repository_refuses() {
   local before
   before="$(lane_digests)"
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-  lane_unsupported_case "$FUNCNAME" install 'a workspace member outside git' || return
-  assert_err_contains_fragment 'a project inside the workspace root' "$FUNCNAME" || return
+  assert_status 100 "$FUNCNAME" || return
+  assert_lane_final_line install "$FUNCNAME" || return
+  [[ "$(wc -l < "${ERR_FILE}")" -eq 1 ]] || { fail "$FUNCNAME: more than one stderr line"; return; }
+  assert_err_contains_fragment "a project inside the workspace root ${root}" "$FUNCNAME" || return
+  assert_err_contains_fragment "with -w <member>" "$FUNCNAME" || return
+  ! grep -q 'one-shot route' "${ERR_FILE}" || { fail "$FUNCNAME: offered one-shot route"; return; }
+  assert_lane_no_delegate "$FUNCNAME" || return
+  assert_log_not_contains_fragment $'PROJECTION\tnpm' "$FUNCNAME" || return
+  assert_log_not_contains_fragment 'AUDIT' "$FUNCNAME" || return
   assert_lane_untouched "${before}" "$FUNCNAME" || return
+  : > "${LOG_FILE}"
+  LANE_PTY=1 LANE_PTY_ANSWERS=$'y\n' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+  assert_status 100 "$FUNCNAME: tty" || return
+  assert_no_prompt "$FUNCNAME: tty" || return
+  assert_lane_no_delegate "$FUNCNAME: tty" || return
+  assert_lane_untouched "${before}" "$FUNCNAME: tty" || return
   pass "$FUNCNAME"
 }
 

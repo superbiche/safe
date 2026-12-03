@@ -154,7 +154,11 @@ type BindRequest struct {
 	// inspected, the last check of everything. Argv and Env must then be empty
 	// and the tree root is not looked at: it is neither read nor touched.
 	FilesOnly bool
-	Lock      LockMode
+	// MemberBins are declared workspace-member bin target paths to stub as
+	// 0-byte regular files in staging (only when verified live regular files
+	// inside the member directory via O_NOFOLLOW; never published).
+	MemberBins []MemberBin
+	Lock       LockMode
 	// ChildOutput receives the child's stdout and stderr.
 	ChildOutput io.Writer
 }
@@ -199,9 +203,10 @@ type FileState struct {
 
 // PublicationReport says how far publication went and what it left.
 type PublicationReport struct {
-	State string      `json:"state"`
-	Tree  string      `json:"tree"`
-	Files []FileState `json:"files"`
+	State       string      `json:"state"`
+	Tree        string      `json:"tree"`
+	MemberTrees []FileState `json:"member_trees,omitempty"`
+	Files       []FileState `json:"files"`
 	// Published lists the files replaced (only meaningful for "committed").
 	Published []string `json:"published"`
 	// Conflicts lists what an undo left alone because it had been changed
@@ -306,6 +311,8 @@ type transaction struct {
 	stagedTree   *dirHandle // held staged tree
 	noTree       bool       // nothing to publish: no old tree and the install selected none
 	treeSwapped  bool       // the tree exchange or move succeeded (recorded the moment it did)
+	memberTrees  []*managedTree
+	memberBins   []MemberBin
 
 	filesOnly   bool // publish the files alone
 	releaseLock func()
@@ -395,6 +402,11 @@ func (t *transaction) finish(report *BindReport) {
 	}
 	for _, handle := range []*dirHandle{t.stagedTree, t.liveTree, t.records, t.project} {
 		handle.Close()
+	}
+	for _, mt := range t.memberTrees {
+		for _, handle := range []*dirHandle{mt.stagedTree, mt.stagedDir, mt.liveTree, mt.parentDir} {
+			handle.Close()
+		}
 	}
 	if t.releaseLock != nil {
 		t.releaseLock()
@@ -488,6 +500,12 @@ func (t *transaction) admit() (BindReport, bool) {
 		if len(req.Argv) != 0 || len(req.Env) != 0 {
 			return t.refuse(ReasonRequestInvalid, "a files-only publication runs no install command and takes no environment"), false
 		}
+		if len(req.MemberBins) != 0 {
+			return t.refuse(ReasonRequestInvalid, "a files-only publication takes no member bin stubs"), false
+		}
+		if err := req.Selection.Validate(); err != nil {
+			return t.refuse(ReasonRequestInvalid, "selection: %v", err), false
+		}
 	} else {
 		if err := req.Selection.Validate(); err != nil {
 			return t.refuse(ReasonRequestInvalid, "selection: %v", err), false
@@ -517,13 +535,63 @@ func (t *transaction) admit() (BindReport, bool) {
 			t.judgedL = append(t.judgedL, file)
 		}
 	}
-	for _, file := range req.Publish {
-		if base := path.Base(file.Rel); base != "package.json" && file.Rel != "package-lock.json" {
-			return t.refuse(ReasonRequestInvalid, "%q is neither a manifest nor the lockfile", file.Rel), false
+	memberSet := req.Selection.memberSet()
+	if len(memberSet) == 0 {
+		for _, file := range req.Publish {
+			if base := path.Base(file.Rel); base != "package.json" && file.Rel != "package-lock.json" {
+				return t.refuse(ReasonRequestInvalid, "%q is neither a manifest nor the lockfile", file.Rel), false
+			}
 		}
-	}
-	if !containsFile(req.Publish, "package-lock.json") || !containsFile(req.Publish, "package.json") {
-		return t.refuse(ReasonRequestInvalid, "the root package.json and package-lock.json must be published"), false
+		if !containsFile(req.Publish, "package-lock.json") || !containsFile(req.Publish, "package.json") {
+			return t.refuse(ReasonRequestInvalid, "the root package.json and package-lock.json must be published"), false
+		}
+		if len(req.MemberBins) > 0 {
+			return t.refuse(ReasonRequestInvalid, "member bin stubs require declared workspace members"), false
+		}
+	} else {
+		for _, file := range req.Publish {
+			if file.Rel == "package-lock.json" || file.Rel == "package.json" {
+				continue
+			}
+			dir, base := splitRel(file.Rel)
+			if base != "package.json" || !memberSet[dir] {
+				return t.refuse(ReasonRequestInvalid, "%q is not the lockfile or a declared workspace manifest", file.Rel), false
+			}
+		}
+		if !containsFile(req.Publish, "package-lock.json") {
+			return t.refuse(ReasonRequestInvalid, "package-lock.json must be published"), false
+		}
+		if _, ok := t.judged["package.json"]; !ok {
+			return t.refuse(ReasonRequestInvalid, "the root package.json must be judged"), false
+		}
+		sortedMembers := append([]string{}, req.Selection.Members...)
+		sort.Strings(sortedMembers)
+		for i, m := range sortedMembers {
+			if _, ok := t.judged[m+"/package.json"]; !ok {
+				return t.refuse(ReasonRequestInvalid, "workspace member manifest %q must be judged", m+"/package.json"), false
+			}
+			if !t.filesOnly {
+				t.memberTrees = append(t.memberTrees, &managedTree{
+					member: m,
+					idx:    i,
+					oldTmp: "old-member-tree-" + strconv.Itoa(i),
+					state:  StateOld,
+				})
+			}
+		}
+		seenBins := map[MemberBin]bool{}
+		for _, mb := range req.MemberBins {
+			if !memberSet[mb.Member] {
+				return t.refuse(ReasonRequestInvalid, "member bin %q names undeclared workspace member %q", mb.Rel, mb.Member), false
+			}
+			if !validRel(mb.Rel) || mb.Rel == "package.json" {
+				return t.refuse(ReasonRequestInvalid, "member bin %q in %q is not a valid relative file path", mb.Rel, mb.Member), false
+			}
+			if !seenBins[mb] {
+				seenBins[mb] = true
+				t.memberBins = append(t.memberBins, mb)
+			}
+		}
 	}
 	required := map[string]bool{"npm-shrinkwrap.json": true}
 	for rel := range t.judged {
@@ -550,7 +618,7 @@ func (t *transaction) admit() (BindReport, bool) {
 		return t.refuse(ReasonCompetingLockfile, "npm-shrinkwrap.json existed when the project was judged: npm would read it before package-lock.json"), false
 	}
 	t.lockfile = t.judged["package-lock.json"].Content
-	if reason, detail := AdmitLockfile(t.lockfile); reason != "" {
+	if reason, detail := AdmitLockfileWithMembers(t.lockfile, req.Selection.Members); reason != "" {
 		return t.refuse(reason, "%s", detail), false
 	}
 	return BindReport{}, true
@@ -967,8 +1035,13 @@ func ownedByUs(info os.FileInfo) bool {
 func (t *transaction) checkProject() (BindReport, bool) {
 	if t.filesOnly {
 		t.report.Publication.Tree = StateOld
-	} else if reason, detail := t.checkTreeRoot(); reason != "" {
-		return t.refuse(reason, "%s", detail), false
+	} else {
+		if reason, detail := t.checkTreeRoot(); reason != "" {
+			return t.refuse(reason, "%s", detail), false
+		}
+		if reason, detail := t.checkMemberTrees(); reason != "" {
+			return t.refuse(reason, "%s", detail), false
+		}
 	}
 	changes, unsafe := t.liveChanges(nil)
 	if unsafe != "" {
@@ -1170,6 +1243,11 @@ func (t *transaction) createStaging() (BindReport, bool) {
 		dir.Close()
 		if err != nil {
 			return fail(ReasonStagingFailed, err)
+		}
+	}
+	if !t.filesOnly && len(t.memberBins) > 0 {
+		if reason, detail := t.stageMemberBinStubs(); reason != "" {
+			return t.refuse(reason, "%s", detail), false
 		}
 	}
 	return BindReport{}, true
@@ -1374,9 +1452,38 @@ func (t *transaction) verify() (BindReport, bool) {
 	} else if errors.Is(err, os.ErrNotExist) {
 		absent = true
 	}
+	mtAbsent := map[string]bool{}
+	memberTreesProc := map[string]string{}
+	for _, mt := range t.memberTrees {
+		sdir, serr := t.staging.walk(mt.member)
+		if serr != nil {
+			if errors.Is(serr, os.ErrNotExist) {
+				mtAbsent[mt.member] = true
+				memberTreesProc[mt.member] = ""
+			}
+			continue
+		}
+		mt.stagedDir = sdir
+		if handle, err := sdir.openDirNoFollow("node_modules"); err == nil {
+			mt.stagedTree = handle
+			if id, err := handle.id(); err == nil {
+				mt.treeID = &id
+			}
+			memberTreesProc[mt.member] = handle.procPath("")
+		} else if errors.Is(err, os.ErrNotExist) {
+			mtAbsent[mt.member] = true
+			memberTreesProc[mt.member] = ""
+		}
+	}
 	var verification TreeReport
 	var err error
-	if t.stagedTree != nil {
+	if len(t.memberTrees) > 0 {
+		rootTreeProc := ""
+		if t.stagedTree != nil {
+			rootTreeProc = t.stagedTree.procPath("")
+		}
+		verification, err = VerifyWorkspaceTree(t.lockfile, t.project.procPath(""), t.staging.procPath(""), rootTreeProc, memberTreesProc, t.req.Selection)
+	} else if t.stagedTree != nil {
 		verification, err = VerifyHeldTree(t.lockfile, t.stagedTree.procPath(""), t.req.Selection)
 	} else {
 		verification, err = VerifyTree(t.lockfile, t.staging.procPath(""), t.req.Selection)
@@ -1415,7 +1522,16 @@ func (t *transaction) verify() (BindReport, bool) {
 			t.noTree = true
 		}
 	}
-	if !t.stagedTreeIsVerified() {
+	for _, mt := range t.memberTrees {
+		if mtAbsent[mt.member] {
+			if mt.initial == "present" {
+				mt.removeOld = true
+			} else {
+				mt.noTree = true
+			}
+		}
+	}
+	if !t.stagedTreesAreVerified() {
 		return t.end(OutcomeVerificationFailed, ReasonVerification, "the staged tree is not the object that was verified"), false
 	}
 	return BindReport{}, true
@@ -1512,6 +1628,17 @@ func (t *transaction) publish() BindReport {
 	if t.initial == "absent" && !t.filesOnly {
 		t.report.Publication.Tree = StateNone
 	}
+	for _, mt := range t.memberTrees {
+		st := StateOld
+		if mt.initial == "absent" {
+			st = StateNone
+		}
+		mt.state = st
+		t.report.Publication.MemberTrees = append(t.report.Publication.MemberTrees, FileState{
+			Path:  mt.member + "/node_modules",
+			State: st,
+		})
+	}
 	// Prepare every replacement file in staging. Interruptible: nothing in the
 	// project has been touched.
 	var plan []*plannedFile
@@ -1553,8 +1680,13 @@ func (t *transaction) publish() BindReport {
 	// The last pass over the live inputs, and the last look at the tree root.
 	if t.filesOnly {
 		// the tree root is not this command's: it is not looked at
-	} else if reason, detail := t.checkTreeRoot(); reason != "" {
-		return t.end(OutcomeInputsChanged, ReasonInputsChanged, "before publication: "+detail)
+	} else {
+		if reason, detail := t.checkTreeRoot(); reason != "" {
+			return t.end(OutcomeInputsChanged, ReasonInputsChanged, "before publication: "+detail)
+		}
+		if reason, detail := t.checkMemberTrees(); reason != "" {
+			return t.end(OutcomeInputsChanged, ReasonInputsChanged, "before publication: "+detail)
+		}
 	}
 	changes, unsafe := t.liveChanges(nil)
 	if unsafe != "" {
@@ -1564,7 +1696,7 @@ func (t *transaction) publish() BindReport {
 		t.report.Changed = changes
 		return t.end(OutcomeInputsChanged, ReasonInputsChanged, "a project input changed since it was judged; nothing was published")
 	}
-	if !t.stagedTreeIsVerified() {
+	if !t.stagedTreesAreVerified() {
 		return t.end(OutcomeVerificationFailed, ReasonVerification, "the staged tree is not the object that was verified")
 	}
 	if err := hook("publish:digested"); err != nil {
@@ -1642,6 +1774,26 @@ func (t *transaction) publish() BindReport {
 	}
 	if err := hook("publish:tree"); err != nil {
 		return failure(OutcomePublicationFailed, ReasonPublication, err)
+	}
+	// Then each workspace member tree, in sorted order.
+	for i, mt := range t.memberTrees {
+		if err := hook(fmt.Sprintf("publish:member-tree:%d:before", i)); err != nil {
+			return failure(OutcomePublicationFailed, ReasonPublication, err)
+		}
+		if !t.memberStagedTreeIsVerified(mt) {
+			return failure(OutcomeVerificationFailed, ReasonVerification, fmt.Errorf("the staged tree for %s is not the object that was verified", mt.member))
+		}
+		if err := t.publishMemberTree(mt); err != nil {
+			var changed *changedError
+			if errors.As(err, &changed) {
+				t.report.Changed = append(t.report.Changed, changed.change)
+				return failure(OutcomeInputsChanged, ReasonInputsChanged, err)
+			}
+			return failure(OutcomePublicationFailed, ReasonPublication, err)
+		}
+		if err := hook(fmt.Sprintf("publish:member-tree:%d", i)); err != nil {
+			return failure(OutcomePublicationFailed, ReasonPublication, err)
+		}
 	}
 	// The final check covers everything: what publication did not replace
 	// (configuration, the competing lockfile name), what it did (each
@@ -1847,6 +1999,28 @@ func (t *transaction) finalCheck(plan []*plannedFile) []InputChange {
 	case err != nil || !info.IsDir() || t.treeID == nil || idOf(info) != *t.treeID:
 		changes = append(changes, InputChange{Path: "node_modules", Judged: "the verified tree", Found: "another object"})
 	}
+	for _, mt := range t.memberTrees {
+		cur, werr := t.project.walk(mt.member)
+		if werr != nil {
+			changes = append(changes, InputChange{Path: mt.member, Judged: "workspace member directory", Found: "unreachable"})
+			continue
+		}
+		curID, ierr := cur.id()
+		cur.Close()
+		if ierr != nil || curID != mt.parentID {
+			changes = append(changes, InputChange{Path: mt.member, Judged: "workspace member directory", Found: "another object"})
+			continue
+		}
+		minfo, merr := mt.parentDir.lstat("node_modules")
+		switch {
+		case mt.noTree || mt.removeOld:
+			if !errors.Is(merr, os.ErrNotExist) {
+				changes = append(changes, InputChange{Path: mt.member + "/node_modules", Judged: "absent", Found: "present"})
+			}
+		case merr != nil || !minfo.IsDir() || mt.treeID == nil || idOf(minfo) != *mt.treeID:
+			changes = append(changes, InputChange{Path: mt.member + "/node_modules", Judged: "the verified tree", Found: "another object"})
+		}
+	}
 	return changes
 }
 
@@ -1862,6 +2036,12 @@ func (t *transaction) undo(plan []*plannedFile) bool {
 	pub := &t.report.Publication
 	conflict := func(what string) { pub.Conflicts = append(pub.Conflicts, what) }
 
+	for i := len(t.memberTrees) - 1; i >= 0; i-- {
+		mt := t.memberTrees[i]
+		if mt.swapped {
+			complete = t.undoMemberTree(mt, conflict) && complete
+		}
+	}
 	if t.treeSwapped && !t.noTree {
 		complete = t.undoTree(conflict) && complete
 	}
@@ -1999,6 +2179,386 @@ func (t *transaction) undoTree(conflict func(string)) bool {
 	t.treeSwapped = true
 	if err := t.xchg("tree:undo-again", t.staging, "node_modules", t.project, "node_modules"); err != nil {
 		t.retain("node_modules", "the object found at the tree root is not the verified tree and could not be put back ("+err.Error()+")")
+		return false
+	}
+	return true
+}
+
+// --- workspace member trees and bin stubs ------------------------------------
+
+type managedTree struct {
+	member     string
+	idx        int
+	parentDir  *dirHandle // held live <member> directory
+	parentID   fileID
+	initial    string     // "", "absent", "present"
+	oldTree    *fileID    // live <member>/node_modules inode when initial == "present"
+	liveTree   *dirHandle // held live <member>/node_modules
+	stagedDir  *dirHandle // held staging/<member>
+	stagedTree *dirHandle // held staging/<member>/node_modules
+	treeID     *fileID    // verified staged <member>/node_modules inode
+	noTree     bool       // live absent and staged absent
+	removeOld  bool       // live present and staged absent: move live aside
+	oldTmp     string     // staging name for moved-aside live tree
+	swapped    bool       // exchange/move/remove succeeded
+	state      string
+}
+
+func (t *transaction) checkMemberTrees() (reason, detail string) {
+	for _, mt := range t.memberTrees {
+		if mt.parentDir == nil {
+			handle, err := t.project.walk(mt.member)
+			if err != nil {
+				if errors.Is(err, syscall.ELOOP) {
+					return ReasonTreeRootSymlink, mt.member + " is or lies below a symbolic link; nothing was run"
+				}
+				return ReasonTreeRootInvalid, "workspace member directory " + mt.member + " cannot be opened: " + err.Error()
+			}
+			id, err := handle.id()
+			if err != nil {
+				handle.Close()
+				return ReasonTreeRootInvalid, "workspace member directory " + mt.member + " cannot be inspected: " + err.Error()
+			}
+			if id.dev != t.projectID.dev {
+				handle.Close()
+				return ReasonTreeRootInvalid, "workspace member directory " + mt.member + " is on another device than the project"
+			}
+			mount, err := handle.mountID()
+			if err != nil || mount != t.projectMount {
+				handle.Close()
+				return ReasonTreeRootInvalid, "workspace member directory " + mt.member + " is on another mount than the project"
+			}
+			mt.parentDir, mt.parentID = handle, id
+		} else {
+			cur, err := t.project.walk(mt.member)
+			if err != nil {
+				return ReasonTreeRootInvalid, "workspace member directory " + mt.member + " is gone or is a link now"
+			}
+			curID, idErr := cur.id()
+			cur.Close()
+			if idErr != nil || curID != mt.parentID {
+				return ReasonTreeRootInvalid, "workspace member directory " + mt.member + " was replaced"
+			}
+		}
+
+		nmPath := mt.member + "/node_modules"
+		info, err := mt.parentDir.lstat("node_modules")
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			if mt.initial == "present" {
+				return ReasonTreeRootInvalid, nmPath + " that was there at the start is gone"
+			}
+			mt.initial = "absent"
+			continue
+		case err != nil:
+			return ReasonTreeRootInvalid, nmPath + " cannot be read: " + err.Error()
+		case info.Mode()&os.ModeSymlink != 0:
+			return ReasonTreeRootSymlink, nmPath + " is a symbolic link; nothing was run and nothing behind the link was touched"
+		case !info.IsDir():
+			return ReasonTreeRootInvalid, nmPath + " is not a directory"
+		}
+		if mt.initial == "absent" {
+			return ReasonTreeRootInvalid, nmPath + " appeared during the run; it is left exactly as it is"
+		}
+		id := idOf(info)
+		if mt.liveTree != nil {
+			if held, err := mt.liveTree.id(); err != nil || id != held {
+				return ReasonTreeRootInvalid, nmPath + " is not the one that was there at the start (replaced)"
+			}
+			continue
+		}
+		if id.dev != t.projectID.dev {
+			return ReasonTreeRootInvalid, nmPath + " is a mount point of another device and cannot be moved aside"
+		}
+		handle, err := mt.parentDir.openDirNoFollow("node_modules")
+		if err != nil {
+			return ReasonTreeRootInvalid, nmPath + " cannot be opened: " + err.Error()
+		}
+		if mount, err := handle.mountID(); err != nil || mount != t.projectMount {
+			handle.Close()
+			return ReasonTreeRootInvalid, nmPath + " is on another mount than the project and cannot be moved aside"
+		}
+		if now, err := handle.id(); err != nil || now != id {
+			handle.Close()
+			return ReasonTreeRootInvalid, nmPath + " was replaced while it was checked"
+		}
+		mt.liveTree, mt.oldTree, mt.initial = handle, &id, "present"
+	}
+	return "", ""
+}
+
+func (t *transaction) memberTreeByRel(member string) *managedTree {
+	for _, mt := range t.memberTrees {
+		if mt.member == member {
+			return mt
+		}
+	}
+	return nil
+}
+
+// stageMemberBinStubs creates 0-byte regular stubs in staging for declared
+// workspace-member bin targets that are verified live regular files inside
+// their member directory (checked via O_NOFOLLOW; never published).
+func (t *transaction) stageMemberBinStubs() (reason, detail string) {
+	for _, mb := range t.memberBins {
+		mt := t.memberTreeByRel(mb.Member)
+		if mt == nil || mt.parentDir == nil {
+			return ReasonStagingFailed, "workspace member " + mb.Member + " is not held"
+		}
+		exists, err := verifyLiveBinRegular(mt.parentDir, mb.Rel)
+		if err != nil {
+			return ReasonInputUnsafe, fmt.Sprintf("workspace member bin %s/%s: %v", mb.Member, mb.Rel, err)
+		}
+		if !exists {
+			continue
+		}
+		parent, base := splitRel(mb.Rel)
+		stageDirPath := mb.Member
+		if parent != "" {
+			stageDirPath = mb.Member + "/" + parent
+		}
+		dir, err := t.stagingParent(stageDirPath)
+		if err != nil {
+			return ReasonStagingFailed, err.Error()
+		}
+		_, err = dir.createExclusive(base, nil, 0o600)
+		dir.Close()
+		if err != nil {
+			return ReasonStagingFailed, err.Error()
+		}
+	}
+	return "", ""
+}
+
+// verifyLiveBinRegular checks rel inside memberDir without following any
+// symbolic link. Missing files return (false, nil); symlinks or non-regular
+// files return an error.
+func verifyLiveBinRegular(memberDir *dirHandle, rel string) (bool, error) {
+	parent, base := splitRel(rel)
+	dir, err := memberDir.walk(parent)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("a parent component is a symbolic link or not a directory: %w", err)
+	}
+	defer dir.Close()
+	if !validName(base) {
+		return false, fmt.Errorf("%q is not a plain file name", base)
+	}
+	fd, err := syscall.Openat(dir.fd(), base, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("cannot be opened without following a link: %w", err)
+	}
+	f := os.NewFile(uintptr(fd), base)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, errors.New("not a regular file")
+	}
+	if info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
+		return false, errors.New("has set-id or sticky mode bits")
+	}
+	return true, nil
+}
+
+func (t *transaction) stagedTreesAreVerified() bool {
+	if !t.stagedTreeIsVerified() {
+		return false
+	}
+	for _, mt := range t.memberTrees {
+		if !t.memberStagedTreeIsVerified(mt) {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *transaction) memberStagedTreeIsVerified(mt *managedTree) bool {
+	if t.filesOnly {
+		return true
+	}
+	if mt.stagedDir == nil {
+		return mt.noTree || mt.removeOld
+	}
+	info, err := mt.stagedDir.lstat("node_modules")
+	if mt.noTree || mt.removeOld {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	if err != nil || !info.IsDir() || mt.treeID == nil || mt.stagedTree == nil {
+		return false
+	}
+	held, herr := mt.stagedTree.id()
+	return herr == nil && idOf(info) == *mt.treeID && held == *mt.treeID
+}
+
+func (t *transaction) setMemberTreeState(mt *managedTree, state string) {
+	mt.state = state
+	target := mt.member + "/node_modules"
+	for i := range t.report.Publication.MemberTrees {
+		if t.report.Publication.MemberTrees[i].Path == target {
+			t.report.Publication.MemberTrees[i].State = state
+		}
+	}
+}
+
+func (t *transaction) observeIn(dir *dirHandle, name string) string {
+	info, err := dir.lstat(name)
+	if err != nil {
+		return "cannot be inspected: " + err.Error()
+	}
+	text := fmt.Sprintf("%s, mode %o, device %d inode %d", info.Mode().Type().String(), info.Mode().Perm(), idOf(info).dev, idOf(info).ino)
+	if info.Mode().IsRegular() {
+		if raw, _, err := dir.readRegular(name, maxInputBytes); err == nil {
+			text += ", " + digestOf(raw)
+		}
+	}
+	return text
+}
+
+func (t *transaction) retainIn(dir *dirHandle, rel, name, why string) {
+	t.keep = true
+	for _, object := range t.report.Publication.Retained {
+		if object.Name == rel {
+			return
+		}
+	}
+	t.report.Publication.Retained = append(t.report.Publication.Retained, RetainedObject{
+		Name:     rel,
+		Location: t.stagingName + "/" + rel,
+		Observed: why + "; " + t.observeIn(dir, name),
+	})
+}
+
+func (t *transaction) publishMemberTree(mt *managedTree) error {
+	if mt.noTree || t.filesOnly {
+		return nil
+	}
+	nmPath := mt.member + "/node_modules"
+	if mt.removeOld {
+		if err := t.mv("member-tree:"+mt.member+":remove", mt.parentDir, "node_modules", t.staging, mt.oldTmp); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return &changedError{InputChange{Path: nmPath, Judged: "directory", Found: "absent"}, nmPath + " disappeared during publication"}
+			}
+			return fmt.Errorf("moving old %s aside: %w", nmPath, err)
+		}
+		mt.swapped = true
+		info, err := t.staging.lstat(mt.oldTmp)
+		if held, herr := mt.liveTree.id(); err == nil && herr == nil && info.IsDir() && idOf(info) == held {
+			t.setMemberTreeState(mt, StateNone)
+			return nil
+		}
+		if err := t.mv("member-tree:"+mt.member+":remove-back", t.staging, mt.oldTmp, mt.parentDir, "node_modules"); err != nil {
+			t.retain(mt.oldTmp, "the object displaced from "+nmPath+" is not the old tree and could not be put back ("+err.Error()+")")
+			return fmt.Errorf("%s was replaced during publication and could not be put back: %w", nmPath, err)
+		}
+		mt.swapped = false
+		return &changedError{InputChange{Path: nmPath, Judged: "the tree checked at the start", Found: "another object"}, nmPath + " was replaced during publication; it was kept"}
+	}
+	if mt.initial == "absent" {
+		if err := t.mv("member-tree:"+mt.member, mt.stagedDir, "node_modules", mt.parentDir, "node_modules"); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return &changedError{InputChange{Path: nmPath, Judged: "absent", Found: "present"}, nmPath + " appeared during publication; it was kept"}
+			}
+			return fmt.Errorf("moving %s in: %w", nmPath, err)
+		}
+		mt.swapped = true
+		t.setMemberTreeState(mt, StateVerified)
+		return nil
+	}
+	if err := t.xchg("member-tree:"+mt.member, mt.stagedDir, "node_modules", mt.parentDir, "node_modules"); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return &changedError{InputChange{Path: nmPath, Judged: "directory", Found: "absent"}, nmPath + " disappeared during publication"}
+		}
+		return fmt.Errorf("exchanging %s: %w", nmPath, err)
+	}
+	mt.swapped = true
+	info, err := mt.stagedDir.lstat("node_modules")
+	if held, herr := mt.liveTree.id(); err == nil && herr == nil && info.IsDir() && idOf(info) == held {
+		t.setMemberTreeState(mt, StateVerified)
+		return nil
+	}
+	if err := t.xchg("member-tree:"+mt.member+":back", mt.stagedDir, "node_modules", mt.parentDir, "node_modules"); err != nil {
+		t.retainIn(mt.stagedDir, nmPath, "node_modules", "the object displaced from "+nmPath+" is not the old tree and could not be exchanged back ("+err.Error()+")")
+		return fmt.Errorf("%s was replaced during publication and could not be put back: %w", nmPath, err)
+	}
+	mt.swapped = false
+	return &changedError{InputChange{Path: nmPath, Judged: "the tree checked at the start", Found: "another object"}, nmPath + " was replaced during publication; it was kept"}
+}
+
+func (t *transaction) undoMemberTree(mt *managedTree, conflict func(string)) bool {
+	nmPath := mt.member + "/node_modules"
+	// Check that <member> in the live project still refers to the held parentDir
+	// before putting anything back into it.
+	cur, werr := t.project.walk(mt.member)
+	parentValid := false
+	if werr == nil {
+		if curID, ierr := cur.id(); ierr == nil && curID == mt.parentID {
+			parentValid = true
+		}
+		cur.Close()
+	}
+	if !parentValid {
+		conflict(nmPath)
+		t.setMemberTreeState(mt, StateChanged)
+		if mt.removeOld {
+			t.retain(mt.oldTmp, "workspace member "+mt.member+" cannot be reached to put its old tree back")
+		} else if mt.initial == "present" && mt.stagedDir != nil {
+			t.retainIn(mt.stagedDir, nmPath, "node_modules", "workspace member "+mt.member+" cannot be reached to put its old tree back")
+		}
+		return false
+	}
+
+	if mt.removeOld {
+		if err := t.mv("member-tree:"+mt.member+":remove-undo", t.staging, mt.oldTmp, mt.parentDir, "node_modules"); err != nil {
+			conflict(nmPath)
+			t.setMemberTreeState(mt, StateChanged)
+			t.retain(mt.oldTmp, "the old tree of "+mt.member+" could not be put back ("+err.Error()+")")
+			return false
+		}
+		mt.swapped = false
+		t.setMemberTreeState(mt, StateOld)
+		return true
+	}
+	if mt.initial == "absent" {
+		if err := t.mv("member-tree:"+mt.member+":undo", mt.parentDir, "node_modules", mt.stagedDir, "node_modules"); err != nil {
+			conflict(nmPath)
+			return false
+		}
+		if info, err := mt.stagedDir.lstat("node_modules"); err == nil && mt.treeID != nil && info.IsDir() && idOf(info) == *mt.treeID {
+			t.setMemberTreeState(mt, StateNone)
+			mt.swapped = false
+			return true
+		}
+		conflict(nmPath)
+		t.setMemberTreeState(mt, StateChanged)
+		if err := t.mv("member-tree:"+mt.member+":undo-back", mt.stagedDir, "node_modules", mt.parentDir, "node_modules"); err != nil {
+			t.retainIn(mt.stagedDir, nmPath, "node_modules", "the object found at "+nmPath+" is not the verified tree and could not be put back ("+err.Error()+")")
+			return false
+		}
+		return true
+	}
+	if err := t.xchg("member-tree:"+mt.member+":undo", mt.stagedDir, "node_modules", mt.parentDir, "node_modules"); err != nil {
+		conflict(nmPath)
+		t.retainIn(mt.stagedDir, nmPath, "node_modules", "the old tree of "+mt.member+" could not be put back ("+err.Error()+")")
+		return false
+	}
+	mt.swapped = false
+	if info, err := mt.stagedDir.lstat("node_modules"); err == nil && mt.treeID != nil && info.IsDir() && idOf(info) == *mt.treeID {
+		t.setMemberTreeState(mt, StateOld)
+		return true
+	}
+	conflict(nmPath)
+	t.setMemberTreeState(mt, StateChanged)
+	mt.swapped = true
+	if err := t.xchg("member-tree:"+mt.member+":undo-again", mt.stagedDir, "node_modules", mt.parentDir, "node_modules"); err != nil {
+		t.retainIn(mt.stagedDir, nmPath, "node_modules", "the object found at "+nmPath+" is not the verified tree and could not be put back ("+err.Error()+")")
 		return false
 	}
 	return true

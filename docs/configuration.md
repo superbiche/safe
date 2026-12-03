@@ -442,7 +442,7 @@ pass and warnings under `environment.release_follow`.
   itself and returns; the final line is printed once, at the lane's top level, after the lane's lock and scratch are freed. A refusal
   is **confirmable** only when the site gives it an explicit kind from a closed list, and only in the routing phase (before the first
   evidence reading); there is no default. The kinds, which are what the lane loses by not judging the closure: *command form* (a spelling
-  of global mode, an option before the verb, the option terminator, a workspace selection, a `--prefix`/`--cwd` selection, a combination
+  of global mode, an option before the verb, the option terminator, a workspace selection the lane does not carry, a `--prefix`/`--cwd` selection, a combination
   the lane does not carry, a package named to `update`, `ci`, `dedupe` or `prune`, a name with a glob character, a version that is not
   exact, `mise exec`); *project shape* (an unsupported source or a legacy lockfile in uncommitted changes or outside git, a regular
   `npm-shrinkwrap.json` (the question says npm would use it), no lockfile, a plan that is not lockfile version 2 or 3, an unrecognised
@@ -658,7 +658,7 @@ pass and warnings under `environment.release_follow`.
   disk (the bounded git reader). The causes: a *recognised legacy* lockfile (version 1, or no version declared
   with the legacy dependency map and no package map; any other version is refused), lockfile entries the
   lane cannot bind (a source that is not a registry package, no integrity, another host, an in-project
-  link, an entry with its own shrinkwrap), committed dependencies or overrides that are not registry
+  link that is not a workspace member's, an entry with its own shrinkwrap), committed dependencies or overrides that are not registry
   packages and a committed `.npmrc` setting outside the allow-list. With an admitted `.npmrc` the decision
   is taken after every configuration probe (effective, parity, frozen, platform selection) has refused
   nothing. **An npm without the capabilities the lane needs refuses**: what selects a tool version (a
@@ -680,7 +680,9 @@ pass and warnings under `environment.release_follow`.
   reads its files from, refuse by name before the environment is replaced); an npm configuration the lane
   cannot carry, global mode set by configuration included; a failed guard; the same shapes when one of the
   files they come from exists only in uncommitted changes (mixed causes included) or the project is not in
-  a git work tree; an unsupported option; a workspace; a launcher the lane cannot follow; a failed probe;
+  a git work tree; an unsupported option; a workspace selection or a workspace shape the lane does not carry, and any
+  command run from a directory under a workspace root ([architecture](architecture.md#workspaces-in-the-project-lane));
+  a launcher the lane cannot follow; a failed probe;
   `npm ci --package-lock-only`; and naming packages to `ci`, `dedupe` or `prune`. **Unchanged**: a global command, which is only a command whose
   arguments say so in the plain form (`-g` or `--global`, with no value; no npm run decides the route, and
   any other spelling that selects or negates global mode, `--global=…`, a separate boolean value,
@@ -834,7 +836,7 @@ pass and warnings under `environment.release_follow`.
   repository can also make a commit, which is a baseline by ruling). Only an established absence
   lets the empty baseline apply. Every lockfile on disk, the baseline or not,
   gets the binding and link checks and the binder's own lockfile admission (every key a chain
-  of package segments inside the tree, no link entry, whether or not anything references it)
+  of package segments inside the tree, no link entry but a workspace member's, whether or not anything references it)
   before npm uses it. No private-registry name goes to the public advisory service: the matcher
   runs, case-folded for the purpose of refusing only (no grant is widened), over the evidence
   request itself, the baseline side included, and every identity in it must have an exact
@@ -892,8 +894,9 @@ pass and warnings under `environment.release_follow`.
   after that (blank, `~`, `${…}`, relative, a control character) or that lies inside
   the project refuses; the storage paths of the lane are made canonical and absolute
   once, and a link in them is judged by where it leads. A project that sits inside
-  a workspace root (an ancestor up to the git top level declaring `workspaces`)
-  refuses. safe's data directory
+  a workspace root (an ancestor, up to the filesystem root and whatever git says,
+  whose `package.json` declares `workspaces` or cannot be read) refuses, and its
+  line names that root. safe's data directory
   and the temporary directory must not overlap the project in either direction, the
   lane's directories are private and not links before they are used, the committed
   lockfile comparison reads the git objects with replacement refs disabled, and

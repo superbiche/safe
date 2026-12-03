@@ -17,24 +17,48 @@ import (
 // and no entry is a link. Exits 0 (admitted), 30 (refused: EVERY reason, one "<reason>: <detail>"
 // line each, on stderr; reason lockfile_unreadable means it cannot be read at all), 3 (unreadable
 // input), 2 (usage).
-const projectLockfileAdmitUsage = "safe-core: usage: safe-core project-lockfile-admit <lockfile>"
+const projectLockfileAdmitUsage = "safe-core: usage: safe-core project-lockfile-admit [--member <rel>]... <lockfile>"
 
 func projectLockfileAdmit(args []string, _, stderr io.Writer) int {
-	if len(args) != 1 {
+	var members []string
+	var positional []string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--member" {
+			if i+1 >= len(args) || args[i+1] == "" {
+				fmt.Fprintln(stderr, projectLockfileAdmitUsage)
+				return 2
+			}
+			members = append(members, args[i+1])
+			i++
+			continue
+		}
+		if len(args[i]) > 1 && args[i][0] == '-' {
+			fmt.Fprintln(stderr, projectLockfileAdmitUsage)
+			return 2
+		}
+		positional = append(positional, args[i])
+	}
+	if len(positional) != 1 {
 		fmt.Fprintln(stderr, projectLockfileAdmitUsage)
 		return 2
 	}
-	info, err := os.Lstat(args[0])
+	for _, m := range members {
+		if !projectlane.ValidWorkspaceRel(m) {
+			fmt.Fprintf(stderr, "safe-core: project-lockfile-admit: invalid workspace member path %q\n", m)
+			return 2
+		}
+	}
+	info, err := os.Lstat(positional[0])
 	if err != nil || !info.Mode().IsRegular() {
 		fmt.Fprintln(stderr, "safe-core: project-lockfile-admit: not a regular file")
 		return 3
 	}
-	raw, err := os.ReadFile(args[0])
+	raw, err := os.ReadFile(positional[0])
 	if err != nil {
 		fmt.Fprintf(stderr, "safe-core: project-lockfile-admit: %v\n", err)
 		return 3
 	}
-	if findings := projectlane.AdmitLockfileFindings(raw); len(findings) > 0 {
+	if findings := projectlane.AdmitLockfileFindingsWithMembers(raw, members); len(findings) > 0 {
 		for _, finding := range findings {
 			fmt.Fprintf(stderr, "%s: %s\n", finding.Reason, finding.Detail)
 		}
