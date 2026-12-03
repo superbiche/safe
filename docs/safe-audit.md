@@ -163,6 +163,26 @@ Dependency-only scan:
 safe audit repo-audit . --deps-only
 ```
 
+Passing `--filter-private-npm` to `repo-audit` first asks `safe-core` (strict store load)
+whether any npm private namespace is registered (an unreadable store, a malformed
+`follow.signers`, or an answer that is not the document `safe-core` writes aborts `repo-audit`). When no npm private namespace is registered, no
+lockfile is left out and the result records `private_npm_filter: {"filtered": false, "omitted": 0}`.
+When at least one npm private namespace is registered, `repo-audit` runs
+`safe-core project-filter-lockfile --private-origins` over every `package-lock.json` and
+`npm-shrinkwrap.json` a scanner can read, before invoking any scanner: the ones discovery lists,
+and the one `npm audit` reads in each project root even when discovery does not list it (a
+symbolic link, or a file the project's `.safe-audit` ignores). For each lockfile the filter omitted an
+entry from, `osv-scanner` receives the filtered lockfile, `npm audit` runs in a fresh directory
+holding only the filtered lockfile and manifest (no `.npmrc`), and the staged `syft`/`grype`
+manifests are replaced with the filtered copies; a lockfile with no private entry is scanned
+where it lies, as without the option. Every other ecosystem's manifests and lockfiles are
+scanned normally. A filter failure
+aborts `repo-audit` immediately rather than scanning unfiltered npm files, unfilterable
+npm-ecosystem lockfiles (`pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb`) are omitted
+from `osv-scanner` and marked `partial` rather than sent out, and the result document records
+`private_npm_filter: {"filtered": <bool>, "omitted": <int>}` under a cache key distinct from
+unfiltered scans. Without `--filter-private-npm`, `repo-audit` behaves unchanged.
+
 ### Nested repositories
 
 A repository nested inside the target is skipped: linked git worktrees (a `.git`

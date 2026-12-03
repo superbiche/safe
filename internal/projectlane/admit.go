@@ -1,6 +1,7 @@
 package projectlane
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -9,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/superbiche/safe/internal/privtrust"
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
@@ -294,6 +296,7 @@ type Refusal struct {
 	Reason string `json:"reason"`
 	File   string `json:"file"`
 	Route  string `json:"route"`
+	Exit   int    `json:"exit,omitempty"`
 }
 
 // Admission is the document of project-admit.
@@ -308,6 +311,9 @@ type Admission struct {
 	// it read them, so that the selected npm's own parser can be asked about the
 	// same ones (kind: arg, dep, override-key, override-value, name).
 	Checked []Checked `json:"checked"`
+	// PrivateNamespaces lists the registered npm private namespaces when private
+	// origins are active (used by the gate for npm's release-age exclusions).
+	PrivateNamespaces []string `json:"private_namespaces,omitempty"`
 }
 
 // Checked is one string admission admitted.
@@ -323,17 +329,70 @@ type MemberManifest struct {
 	File string
 }
 
+// RegistriesSchema is the schema version of the @npmcli/config registry probe document.
+const RegistriesSchema = 1
+
+// RegistriesConfig is the effective registry configuration read from npm's own
+// @npmcli/config loader (with credentials stripped before leaving Node).
+type RegistriesConfig struct {
+	SchemaVersion int               `json:"schema_version"`
+	Registry      string            `json:"registry"`
+	Scope         string            `json:"scope"`
+	Scoped        map[string]string `json:"scoped"`
+}
+
+// ReadRegistriesConfig decodes the registry probe document strictly: one JSON
+// document, no repeated or unknown member, required keys present, valid scoped
+// registry keys.
+func ReadRegistriesConfig(raw []byte) (RegistriesConfig, error) {
+	if err := strictjson.RejectRepeatedMembers(raw); err != nil {
+		return RegistriesConfig{}, fmt.Errorf("registries: %w", err)
+	}
+	var shape map[string]any
+	if err := json.Unmarshal(raw, &shape); err != nil || shape == nil {
+		return RegistriesConfig{}, fmt.Errorf("registries: not a JSON object")
+	}
+	if err := requireKeys(shape, "", "schema_version", "registry", "scope", "scoped"); err != nil {
+		return RegistriesConfig{}, fmt.Errorf("registries: %w", err)
+	}
+	if _, ok := shape["scoped"].(map[string]any); !ok {
+		return RegistriesConfig{}, fmt.Errorf("registries: scoped must be an object")
+	}
+	var doc RegistriesConfig
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil {
+		return RegistriesConfig{}, fmt.Errorf("registries: %w", err)
+	}
+	if dec.More() {
+		return RegistriesConfig{}, fmt.Errorf("registries: more than one JSON document")
+	}
+	if doc.SchemaVersion != RegistriesSchema {
+		return RegistriesConfig{}, fmt.Errorf("registries: unsupported schema_version %d (this reader knows %d)", doc.SchemaVersion, RegistriesSchema)
+	}
+	for key := range doc.Scoped {
+		if !strings.HasPrefix(key, "@") || !strings.HasSuffix(key, ":registry") || len(key) <= len("@:registry") {
+			return RegistriesConfig{}, fmt.Errorf("registries: invalid scoped key %q", key)
+		}
+	}
+	return doc, nil
+}
+
 // AdmitInput is what one admission reads. Every part is optional.
 type AdmitInput struct {
-	Args         []string
-	ManifestFile string
-	LockfileFile string
-	ConfigFile   string
-	NpmrcFile    string
+	Args           []string
+	ManifestFile   string
+	LockfileFile   string
+	ConfigFile     string
+	RegistriesFile string
+	NpmrcFile      string
 	// AllowWorkspaces permits a root manifest `workspaces` field (validated
 	// against the lane's pattern rules) and admits MemberManifests.
 	AllowWorkspaces bool
 	MemberManifests []MemberManifest
+	// Private is the operator's effective private-registry view when private
+	// origins are active; nil keeps strict public-only rules.
+	Private *privtrust.View
 	// RegistriesOnly skips the classification of dependency specs and applies
 	// only the registry rules to the names found (the projected lockfile, before
 	// public evidence is asked for anything).
@@ -381,7 +440,11 @@ func Admit(in AdmitInput) (Admission, error) {
 	refuseManifest := refuseAt("package.json", RouteEstablished)
 	refuseLock := refuseAt("package-lock.json", RouteEstablished)
 	refuseNpmrc := refuseAt(".npmrc", RouteEstablished)
-	refuseConfig := refuseAt("", RouteRefuse)
+	// A registry refusal that carries its own exit (a private-origin block is 104): the configuration is
+	// no file of the snapshot, so it is never an established shape.
+	refuseConfigExit := func(where, text, reason string, exit int) {
+		result.Refusals = append(result.Refusals, Refusal{Where: where, Text: text, Reason: reason, File: "", Route: RouteRefuse, Exit: exit})
+	}
 	addName := func(name string) {
 		if name != "" {
 			names[name] = struct{}{}
@@ -592,13 +655,43 @@ func Admit(in AdmitInput) (Admission, error) {
 		if err != nil {
 			return result, err
 		}
-		for _, refusal := range AdmitNpmrc(raw) {
+		for _, refusal := range AdmitNpmrcWithPrivate(raw, in.Private) {
 			refuseNpmrc(refusal.Where, refusal.Text, refusal.Reason)
 		}
 	}
 
+	if in.Private != nil {
+		result.PrivateNamespaces = in.Private.NpmNamespaces()
+		sortedNames := make([]string, 0, len(names))
+		for name := range names {
+			sortedNames = append(sortedNames, name)
+		}
+		sort.Strings(sortedNames)
+		for _, name := range sortedNames {
+			if in.Private.Match("npm", name).Lane == "none" && in.Private.Match("npm", strings.ToLower(name)).Lane != "none" {
+				refuseConfigExit("configuration.private_name_case", name, "matches a registered private namespace only by case folding", ExitPolicy)
+			}
+		}
+	}
+
 	var config map[string]any
-	if in.ConfigFile != "" {
+	if in.RegistriesFile != "" {
+		raw, err := os.ReadFile(in.RegistriesFile)
+		if err != nil {
+			return result, err
+		}
+		rc, err := ReadRegistriesConfig(raw)
+		if err != nil {
+			return result, err
+		}
+		config = make(map[string]any, len(rc.Scoped)+2)
+		config["registry"] = rc.Registry
+		config["scope"] = rc.Scope
+		for k, v := range rc.Scoped {
+			config[k] = v
+		}
+		checkRegistries(config, names, in.Private, refuseConfigExit)
+	} else if in.ConfigFile != "" {
 		raw, err := os.ReadFile(in.ConfigFile)
 		if err != nil {
 			return result, err
@@ -606,7 +699,7 @@ func Admit(in AdmitInput) (Admission, error) {
 		if err := json.Unmarshal(raw, &config); err != nil || config == nil {
 			return result, fmt.Errorf("configuration: not a JSON object")
 		}
-		checkRegistries(config, names, refuseConfig)
+		checkRegistries(config, names, in.Private, refuseConfigExit)
 	}
 
 	for name := range names {
@@ -781,15 +874,64 @@ func canonicalRegistry(raw string) bool {
 		u.RawQuery == "" && u.Fragment == "" && strings.EqualFold(raw, CanonicalRegistry)
 }
 
+func validRegistryMapping(raw, origin string) bool {
+	if raw == "" || origin == "" {
+		return false
+	}
+	if strings.ContainsAny(raw, "?#\\ \t\r\n") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Opaque != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	return privtrust.UnderOrigin(raw, origin)
+}
+
 // checkRegistries decides registries on parsed identities: the default
-// registry must be the canonical public one; every package name found picks a
-// registry by npm's rule, and that must be canonical too (a scope mapped to the
-// canonical registry is accepted; one mapped elsewhere refuses when a package
-// of that scope is in the judged graph).
-func checkRegistries(config map[string]any, names map[string]struct{}, refuse func(w, t, r string)) {
+// registry must be the canonical public one; when private origins are active,
+// every registered npm scope must map to its registered origin (ruling a43,
+// blocking every npm project operation even when the project names no private
+// package); every non-private package name found must pick the canonical public
+// registry.
+func checkRegistries(config map[string]any, names map[string]struct{}, private *privtrust.View, refuse func(w, t, r string, exit int)) {
 	registry, _ := config["registry"].(string)
 	if !canonicalRegistry(registry) {
-		refuse("configuration.registry", registry, "a registry other than the canonical public one over https")
+		refuse("configuration.registry", stripCredentials(registry), "a registry other than the canonical public one over https", 0)
+	}
+	badScopes := map[string]bool{}
+	if private != nil {
+		scopeOrigins := private.NpmScopeOrigins()
+		scopes := make([]string, 0, len(scopeOrigins))
+		for scope := range scopeOrigins {
+			scopes = append(scopes, scope)
+		}
+		sort.Strings(scopes)
+		for _, scope := range scopes {
+			origins := scopeOrigins[scope]
+			mapped, _ := config[scope+":registry"].(string)
+			matched := false
+			for _, origin := range origins {
+				if validRegistryMapping(mapped, origin) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				badScopes[scope] = true
+				label := "the default public registry"
+				if mapped != "" {
+					label = stripCredentials(mapped)
+				}
+				if len(origins) == 1 {
+					refuse("configuration.private_scope", scope,
+						"npm maps "+scope+" to "+label+", not to its registered private origin "+origins[0], ExitBlock)
+				} else {
+					refuse("configuration.private_scope", scope,
+						"npm maps "+scope+" to "+label+", not to any of its registered private origins ("+strings.Join(origins, ", ")+")", ExitBlock)
+				}
+			}
+		}
 	}
 	sorted := make([]string, 0, len(names))
 	for name := range names {
@@ -798,6 +940,46 @@ func checkRegistries(config map[string]any, names map[string]struct{}, refuse fu
 	sort.Strings(sorted)
 	reported := map[string]bool{}
 	for _, name := range sorted {
+		if private != nil {
+			match := private.Match("npm", name)
+			switch match.Lane {
+			case "conflict":
+				picked, scope := pickRegistry(config, name)
+				matched := false
+				for _, origin := range match.Origins {
+					if validRegistryMapping(picked, origin) {
+						matched = true
+						break
+					}
+				}
+				if !matched && !badScopes[scope] {
+					badScopes[scope] = true
+					label := "the default public registry"
+					if picked != "" {
+						label = stripCredentials(picked)
+					}
+					refuse("configuration.private_scope", name,
+						"npm maps "+name+" to "+label+", not to any of its registered private origins ("+strings.Join(match.Origins, ", ")+")", ExitBlock)
+				}
+				continue
+			case "private":
+				picked, scope := pickRegistry(config, name)
+				if !validRegistryMapping(picked, match.Origin) && !badScopes[scope] {
+					badScopes[scope] = true
+					label := "the default public registry"
+					if picked != "" {
+						label = stripCredentials(picked)
+					}
+					refuse("configuration.private_scope", name,
+						"npm maps "+name+" to "+label+", not to its registered private origin "+match.Origin, ExitBlock)
+				}
+				continue
+			default:
+				if private.Match("npm", strings.ToLower(name)).Lane != "none" {
+					continue
+				}
+			}
+		}
 		picked, scope := pickRegistry(config, name)
 		if picked == "" || canonicalRegistry(picked) {
 			continue
@@ -810,7 +992,7 @@ func checkRegistries(config map[string]any, names map[string]struct{}, refuse fu
 			continue
 		}
 		reported[key] = true
-		refuse("configuration.registry", picked, "the package "+name+" resolves through a registry other than the canonical public one")
+		refuse("configuration.registry", stripCredentials(picked), "the package "+name+" resolves through a registry other than the canonical public one", 0)
 	}
 }
 

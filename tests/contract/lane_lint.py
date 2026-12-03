@@ -57,7 +57,8 @@ KINDED = ("safe_gate_project_lane_refuse_kind", "safe_gate_project_lane_unsuppor
 HAND_OVERS = ("safe_gate_project_lane_hand_over_silent", "safe_gate_project_lane_unresolved_silent")
 HAND_OVER_CALLERS = {"safe_gate_project_lane_oneshot", "safe_gate_project_lane_conclude", "safe_gate_project_lane_run"}
 EXEMPT_BODIES = set(REFUSALS) | {"safe_gate_project_lane_decide"}  # the wrappers' own last statement is the call
-ASKERS = {"safe_gate_project_lane_one_shot_question", "safe_gate_project_lane_prompt_gap", "safe_gate_project_lane_prompt_socket"}
+ASKERS = {"safe_gate_project_lane_one_shot_question", "safe_gate_project_lane_prompt_gap", "safe_gate_project_lane_prompt_socket",
+          "safe_gate_project_lane_prompt_private_review"}
 PASS_OWNERS = {"safe_gate_project_lane_hand_over_silent", "safe_gate_project_lane_unresolved_silent", "safe_gate_project_lane_in_subshell"}
 QUESTION_WORDING = "run this command on the one-shot route"
 # R6: name -> {value pattern -> the functions that may assign it}; any other mention of the bare name is a violation
@@ -106,9 +107,10 @@ HANDLER = ("safe_gate_project_lane_query", "safe_gate_project_lane_ask", "safe_g
 HANDLER_CALLERS = {"safe_gate_project_lane_query", "safe_gate_project_lane_one_shot_question", "safe_gate_project_lane_grant",
                    "safe_gate_project_lane_prompt_malice", "safe_gate_project_lane_prompt_blocking",
                    "safe_gate_project_lane_prompt_adverse", "safe_gate_project_lane_prompt_socket",
-                   "safe_gate_project_lane_prompt_gap"}
+                   "safe_gate_project_lane_prompt_gap", "safe_gate_project_lane_prompt_private_review"}
 PROMPTS = ("safe_gate_project_lane_prompt_malice", "safe_gate_project_lane_prompt_blocking",
-           "safe_gate_project_lane_prompt_adverse", "safe_gate_project_lane_prompt_socket", "safe_gate_project_lane_prompt_gap")
+           "safe_gate_project_lane_prompt_adverse", "safe_gate_project_lane_prompt_socket", "safe_gate_project_lane_prompt_gap",
+           "safe_gate_project_lane_prompt_private_review")
 PROMPT_CALLERS = {"safe_gate_project_lane_prompts"}
 GRANT_CALLERS = {"safe_gate_project_lane_prompt_blocking", "safe_gate_project_lane_prompt_adverse",
                  "safe_gate_project_lane_prompt_socket"}

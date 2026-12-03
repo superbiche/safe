@@ -106,3 +106,21 @@ func TestScanSummaryBoundsTheFailureNames(t *testing.T) {
 		t.Fatalf("%d %d %v", len(got.CoverageGaps), got.CoverageOther, err)
 	}
 }
+
+func TestScanSummaryReadsPrivateNpmFilter(t *testing.T) {
+	got, err := ReadScanSummary([]byte(`{"audit_totals":{"critical":1,"by_ecosystem":{"composer":{"critical":1}}},"tool_status":{},"ecosystem_audits":[],"private_npm_filter":{"filtered":true,"omitted":2}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.PrivateNpmFiltered || got.PrivateNpmOmitted != 2 || got.Critical["composer"] != 1 || got.CoverageUnreadable {
+		t.Fatalf("filtered summary = %+v", got)
+	}
+	got2, err := ReadScanSummary([]byte(`{"audit_totals":{"critical":0},"tool_status":{},"ecosystem_audits":[],"private_npm_filter":{"filtered":false,"omitted":0}}`))
+	if err != nil || got2.PrivateNpmFiltered || got2.PrivateNpmOmitted != 0 || got2.CoverageUnreadable {
+		t.Fatalf("unfiltered summary = %+v %v", got2, err)
+	}
+	got3, err := ReadScanSummary([]byte(`{"audit_totals":{"critical":0},"tool_status":{},"ecosystem_audits":[],"private_npm_filter":{"filtered":"yes","omitted":-1}}`))
+	if err != nil || !got3.CoverageUnreadable || got3.PrivateNpmFiltered {
+		t.Fatalf("malformed filter block must mark coverage unreadable: %+v %v", got3, err)
+	}
+}

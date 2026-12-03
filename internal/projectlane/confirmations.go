@@ -30,6 +30,9 @@ type Confirmations struct {
 	Malice        []Identity `json:"malice"`
 	EvidenceGap   bool       `json:"evidence_gap"`
 	Socket        []Identity `json:"socket"`
+	// PrivateReview holds per-command confirmations for private_origin_review
+	// items (conflicting origins, bundled private package). Never recorded.
+	PrivateReview []Identity `json:"private_review,omitempty"`
 	// Answered are the answers given during this command that were RECORDED when given (an approval, a host-allow entry):
 	// the next command reuses them as standing acceptances, but within this one an answer clears its own class only, so
 	// that every class at stake is shown to the operator.
@@ -57,10 +60,16 @@ func ReadConfirmations(raw []byte) (Confirmations, error) {
 	if err := json.Unmarshal(raw, &shape); err != nil || shape == nil {
 		return Confirmations{}, fmt.Errorf("confirmations: not a JSON object")
 	}
-	if err := requireKeys(shape, "", "schema_version", "malice", "evidence_gap", "socket", "answered"); err != nil {
+	topKeys := []string{"schema_version", "malice", "evidence_gap", "socket", "answered"}
+	listKeys := []string{"malice", "socket"}
+	if _, hasPrivateReview := shape["private_review"]; hasPrivateReview {
+		topKeys = append(topKeys, "private_review")
+		listKeys = append(listKeys, "private_review")
+	}
+	if err := requireKeys(shape, "", topKeys...); err != nil {
 		return Confirmations{}, fmt.Errorf("confirmations: %w", err)
 	}
-	for _, key := range []string{"malice", "socket"} {
+	for _, key := range listKeys {
 		items, ok := shape[key].([]any)
 		if !ok {
 			return Confirmations{}, fmt.Errorf("confirmations: %s must be a list", key)
@@ -100,7 +109,7 @@ func ReadConfirmations(raw []byte) (Confirmations, error) {
 	if confirmations.SchemaVersion != ConfirmationsSchema {
 		return Confirmations{}, fmt.Errorf("confirmations: unsupported schema_version %d (this reader knows %d)", confirmations.SchemaVersion, ConfirmationsSchema)
 	}
-	for _, list := range [][]Identity{confirmations.Malice, confirmations.Socket} {
+	for _, list := range [][]Identity{confirmations.Malice, confirmations.Socket, confirmations.PrivateReview} {
 		for i, identity := range list {
 			if identity.Name == "" || identity.Version == "" {
 				return Confirmations{}, fmt.Errorf("confirmations: item %d: name and version are required", i)
@@ -218,11 +227,15 @@ func outstandingClasses(report Report, in Input) []OutstandingClass {
 			for _, item := range merged {
 				item.Signals = sortedUnique(item.Signals)
 				item.Detail = strings.Join(item.Signals, "; ")
-				// the strongest signal names the prompt: a malware record or a Socket block, otherwise the blocklist
+				// the strongest signal names the prompt: a malware record or a Socket block,
+				// then a private-origin violation, otherwise the blocklist
 				item.Signal = "blocklist"
 				for _, label := range item.Signals {
-					if !strings.HasPrefix(label, "blocklist") {
+					switch {
+					case strings.HasPrefix(label, "malware_record"), strings.HasPrefix(label, "socket_block"):
 						item.Signal = "malware"
+					case strings.HasPrefix(label, MaliceSignalPrivateOrigin) && item.Signal != "malware":
+						item.Signal = MaliceSignalPrivateOrigin
 					}
 				}
 				entry.Items = append(entry.Items, *item)
@@ -291,6 +304,20 @@ func outstandingClasses(report Report, in Input) []OutstandingClass {
 					entry.Items = append(entry.Items, OutstandingItem{Name: root.Name, Version: root.Version, Host: hostOf(root.Name, root.Version),
 						Advisories: causes, Carried: []string{}, Outcome: root.Outcome, Detail: root.Line, Root: true, Class: class.Class})
 				}
+			}
+		case ClassPrivateReview:
+			for _, item := range report.PrivateReview {
+				if item.Confirmed {
+					continue
+				}
+				carried := []string{}
+				if item.CarriedBy != "" {
+					carried = []string{item.CarriedBy}
+				}
+				entry.Items = append(entry.Items, OutstandingItem{
+					Name: item.Name, Version: item.Version, Host: hostOf(item.Name, item.Version),
+					Advisories: []string{}, Carried: carried, Signal: item.Cause, Detail: item.Reason, Class: class.Class,
+				})
 			}
 		case ClassMissingEvidence:
 			for _, gap := range report.Coverage {

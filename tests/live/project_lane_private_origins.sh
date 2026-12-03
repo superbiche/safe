@@ -1,0 +1,613 @@
+#!/usr/bin/env bash
+# LIVE suite (ticket 1653): trusted private origins in the npm project lane
+# with REAL node, REAL npm (11.20.0 and 12.2.1), REAL @npmcli/config probe,
+# REAL safe-core and the extended loopback fixture registry.
+#
+# Everything stays on 127.0.0.1 (no real private registry, no real credentials,
+# operator ~/.npmrc and stores never read, safe runs only from a layout with an
+# empty scratch --operator-home, no lifecycle script of any real-registry package).
+set -uo pipefail
+
+# SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
+# shellcheck source=tests/lib/test-isolation.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
+safe_test_setup_isolation || exit 1
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+PASS=0
+FAIL=0
+pass() { printf 'ok - %s\n' "$1"; PASS=$((PASS + 1)); }
+fail() { printf 'FAIL - %s\n' "$1" >&2; FAIL=$((FAIL + 1)); }
+
+for bin in jq python3 git sha256sum; do
+  command -v "${bin}" >/dev/null 2>&1 || { printf 'SKIP: missing %s\n' "${bin}"; exit 0; }
+done
+
+# shellcheck source=tests/lib/safe-core.sh
+source "${ROOT}/tests/lib/safe-core.sh"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/safe-live-lane-priv.XXXXXX")" || exit 1
+REG_PID=""
+safe_test_compose_exit_trap "[[ -z \"\${REG_PID:-}\" ]] || kill \"\${REG_PID}\" 2>/dev/null; rm -rf -- \"\${WORK}\""
+
+if ! safe_core_test_prepare "${ROOT}" "${WORK}/safe-core"; then
+  [[ "${SAFE_TEST_STRICT:-}" == "1" ]] && { fail "safe-core build failed under SAFE_TEST_STRICT=1"; exit 1; }
+  printf 'SKIP: safe-core unavailable\n'
+  exit 0
+fi
+
+MISE="${HOME_MISE_ROOT:-$(getent passwd "$(id -u)" | cut -d: -f6)/.local/share/mise/installs/node}"
+declare -A NODE_OF=([11.20.0]=26.13.1 [12.2.1]=24.22.1)
+
+EMPTY_OP_HOME="${WORK}/empty-op-home"
+mkdir -p "${EMPTY_OP_HOME}" "${WORK}/reg" "${WORK}/marks"
+MARKS="${WORK}/marks/marks.log"
+REQ_LOG="${WORK}/req.jsonl"
+: > "${MARKS}"
+: > "${REQ_LOG}"
+
+TODAY_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+cat > "${WORK}/spec1.json" <<JSON
+[
+  {"name": "@corp/lib", "version": "1.0.0", "scripts": {"install": "node m.js"}, "time": "2020-01-01T00:00:00.000Z"},
+  {"name": "@corp/fresh", "version": "1.0.0", "time": "${TODAY_ISO}"},
+  {"name": "@conf/lib", "version": "1.0.0", "time": "2020-01-01T00:00:00.000Z"}
+]
+JSON
+cat > "${WORK}/spec2.json" <<JSON
+[
+  {"name": "@conf/lib", "version": "1.0.0", "time": "2020-01-01T00:00:00.000Z"}
+]
+JSON
+
+python3 -I "${ROOT}/tests/live/fixture_registry.py" "${WORK}/reg" "${MARKS}" \
+  --prefix /api/packages/org/npm --log "${REQ_LOG}" --spec "${WORK}/spec1.json" \
+  --second-port --second-prefix /api/packages/org2/npm --second-spec "${WORK}/spec2.json" \
+  > "${WORK}/ports" 2>"${WORK}/reg.err" &
+REG_PID=$!
+for _ in $(seq 1 50); do
+  [[ "$(wc -l < "${WORK}/ports" 2>/dev/null || echo 0)" -ge 2 ]] && break
+  sleep 0.1
+done
+PORT1="$(sed -n '1p' "${WORK}/ports")"
+PORT2="$(sed -n '2p' "${WORK}/ports")"
+if [[ ! "${PORT1}" =~ ^[0-9]+$ || ! "${PORT2}" =~ ^[0-9]+$ ]]; then
+  printf 'SKIP: fixture_registry.py did not start (%s)\n' "$(cat "${WORK}/reg.err" 2>/dev/null)"
+  exit 0
+fi
+
+ORIGIN1="http://127.0.0.1:${PORT1}/api/packages/org/npm"
+ORIGIN2="http://127.0.0.1:${PORT2}/api/packages/org2/npm"
+CORP_SRI="$(jq -r '."@corp/lib@1.0.0".integrity' "${WORK}/reg/index.json")"
+CONF_SRI="$(jq -r '."@conf/lib@1.0.0".integrity' "${WORK}/reg/index.json")"
+
+setup_live_case() {
+  local name="$1"
+  CASE="${WORK}/${name}"
+  rm -rf -- "${CASE}"
+  ROOTS="${CASE}/roots"
+  RUN_CFG="${ROOTS}/config/run"
+  RUN_DATA="${ROOTS}/data/run"
+  AUDIT_DATA="${ROOTS}/data/audit"
+  PROJ="${CASE}/proj"
+  STUB_HOME="${CASE}/home"
+  LOG="${CASE}/audit.stub.log"
+  SCAN_BIN="${CASE}/scan-bin"
+  mkdir -p "${RUN_CFG}" "${RUN_DATA}" "${AUDIT_DATA}" "${PROJ}" "${STUB_HOME}" "${SCAN_BIN}"
+  : > "${LOG}"
+  printf 'STUB_LOG=%q\nPORT2=%q\n' "${LOG}" "${PORT2}" > "${STUB_HOME}/.stub-knobs"
+  printf '{"install":{"project_lane":true,"cooldown_days":3}}\n' > "${RUN_CFG}/config.json"
+
+  LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${EMPTY_OP_HOME}" --roots-under "${ROOTS}" --tools-dir "${SCAN_BIN}" --probe-dir "${SCAN_BIN}")" || return 1
+  mv "${LAYOUT}/safe-audit" "${LAYOUT}/safe-audit.real"
+
+  cat > "${SCAN_BIN}/osv-scanner" <<'STUB'
+#!/usr/bin/env bash
+set -u
+[[ ! -r "${HOME:-}/.stub-knobs" ]] || source "${HOME}/.stub-knobs"
+LOG="${STUB_LOG:-/dev/null}"
+if [[ "${1:-}" == "--version" ]]; then printf 'osv-scanner version: 2.7.1\n'; exit 0; fi
+for a in "$@"; do
+  case "$a" in
+    --lockfile=*)
+      lf="${a#--lockfile=}"
+      if [[ -r "${lf}" ]]; then
+        printf 'OSV_LOCK\t%s\t%s\n' "${lf}" "$(/usr/bin/tr '\n' ' ' < "${lf}")" >> "${LOG}"
+      fi
+      ;;
+  esac
+done
+printf '{"results":[]}\n'
+exit 0
+STUB
+  cat > "${SCAN_BIN}/syft" <<'STUB'
+#!/usr/bin/env bash
+set -u
+[[ ! -r "${HOME:-}/.stub-knobs" ]] || source "${HOME}/.stub-knobs"
+LOG="${STUB_LOG:-/dev/null}"
+src=""
+for a in "$@"; do
+  case "$a" in dir:*) src="${a#dir:}" ;; esac
+done
+if [[ -n "${src}" && -d "${src}" ]]; then
+  while IFS= read -r -d '' f; do
+    rel="${f#"${src}/"}"
+    printf 'SYFT_FILE\t%s\t%s\n' "${rel}" "$(/usr/bin/tr '\n' ' ' < "${f}")" >> "${LOG}"
+  done < <(/usr/bin/find "${src}" -type f -print0 | /usr/bin/sort -z)
+fi
+printf '{"components":[],"metadata":{"tools":[{"name":"syft"}]}}\n'
+exit 0
+STUB
+  cat > "${SCAN_BIN}/grype" <<'STUB'
+#!/usr/bin/env bash
+set -u
+if [[ "${1:-}" == "db" ]]; then printf '{"status":"valid"}\n'; exit 0; fi
+printf '{"matches":[]}\n'
+exit 0
+STUB
+  chmod +x "${SCAN_BIN}/osv-scanner" "${SCAN_BIN}/syft" "${SCAN_BIN}/grype"
+
+  # Stand-in safe-audit (records public evidence; repo-audit runs real safe-audit.real with real npm audit pointed at loopback PORT2)
+  cat > "${LAYOUT}/safe-audit" <<'STUB'
+#!/usr/bin/env bash
+set -u
+ORIG_ARGS=("$@")
+[[ ! -r "${HOME:-}/.stub-knobs" ]] || source "${HOME}/.stub-knobs"
+LOG="${STUB_LOG:-/dev/null}"
+if [[ "${1:-}" == "--self-test" ]]; then printf 'STUB_AUDIT_OK\n'; exit 0; fi
+while [[ "${1:-}" == --* ]]; do
+  case "$1" in
+    --result-out) RESULT_OUT="$2"; shift 2 ;;
+    --socket-budget|--fresh-budget|--scratch) shift 2 ;;
+    *) shift ;;
+  esac
+done
+cmd="${1:-}"
+shift || true
+case "${cmd}" in
+  scanner-batch)
+    in="$(/bin/cat)"
+    printf 'EVIDENCE_INPUT\t%s\n' "${in}" >> "${LOG}"
+    /usr/bin/jq -c '{
+      schema_version: 1,
+      policy: {block_severities: ["critical"]},
+      identities: [.packages[] | {name, version, coverage: "complete", gap: "", advisories: []}],
+      blocklist: []
+    }' <<<"${in}"
+    exit 0
+    ;;
+  package-audit)
+    is_ev=0
+    for a in "$@"; do [[ "${a}" == "--evidence-only" ]] && is_ev=1; done
+    if (( is_ev )); then
+      in="$(/bin/cat)"
+      printf 'SOCKET_INPUT\t%s\n' "${in}" >> "${LOG}"
+      /usr/bin/jq -c '{
+        schema_version: 1,
+        roots: [.roots[] | {name, version, outcome: "clear", line: "score 100", gate_exit: 0, cached: true}],
+        cached_blocks: [],
+        cache_gap: ""
+      }' <<<"${in}"
+      exit 0
+    fi
+    exit 0
+    ;;
+  lane-acceptances) printf '{"schema_version":1,"acceptances":[]}\n'; exit 0 ;;
+  lane-revoke) printf '{"revoked":[]}\n'; exit 0 ;;
+  repo-audit)
+    npm_config_registry="http://127.0.0.1:${PORT2}/" exec "${0}.real" "${ORIG_ARGS[@]}"
+    ;;
+  *) exit 0 ;;
+esac
+STUB
+  chmod +x "${LAYOUT}/safe-audit"
+  [[ "$("${LAYOUT}/safe-audit" --self-test)" == "STUB_AUDIT_OK" ]] || return 1
+
+  (
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+    cd "${PROJ}" && git init -q && git config user.email test@example.invalid && git config user.name test
+  )
+}
+
+commit_live() {
+  (
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+    cd "${PROJ}" && git add -A && git commit -q -m "snap"
+  )
+}
+
+run_live_gate() {
+  local node_bin_dir="$1"; shift
+  local rc=0
+  (
+    cd "${PROJ}" || exit 125
+    env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE -u SSL_CERT_FILE \
+      HOME="${STUB_HOME}" PATH="${node_bin_dir}:/usr/local/bin:/usr/bin:/bin" STUB_LOG="${LOG}" \
+      "${LAYOUT}/safe" gate npm -- "$@"
+  ) >"${CASE}/stdout" 2>"${CASE}/stderr" </dev/null || rc=$?
+  LAST_RC="${rc}"
+}
+
+run_live_pty() {
+  local node_bin_dir="$1" answers="$2"; shift 2
+  local rc=0
+  python3 -I - "${PROJ}" "${STUB_HOME}" "${node_bin_dir}" "${LOG}" "${LAYOUT}/safe" "${answers}" "${CASE}/pty.out" "$@" <<'PY' || rc=$?
+import os, pty, select, signal, sys, time
+proj, home, nbin, log, safe_bin, answers, out_path = sys.argv[1:8]
+args = sys.argv[8:]
+pid, master = pty.fork()
+if pid == 0:
+    os.chdir(proj)
+    for k in ("CODEX_THREAD_ID", "CODEX_CI", "CLAUDECODE", "OPENCODE", "SSL_CERT_FILE"):
+        os.environ.pop(k, None)
+    os.environ["HOME"] = home
+    os.environ["PATH"] = f"{nbin}:/usr/local/bin:/usr/bin:/bin"
+    os.environ["STUB_LOG"] = log
+    os.execv(safe_bin, [safe_bin, "gate", "npm", "--"] + args)
+    os._exit(127)
+buf = bytearray()
+lines = answers.splitlines(True)
+sent_idx = 0
+deadline = time.time() + 45
+status = None
+while True:
+    r, _, _ = select.select([master], [], [], 0.05)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+            if not chunk:
+                break
+            buf.extend(chunk)
+        except OSError:
+            break
+    if sent_idx < len(lines) and (b"[y/N]" in buf or b"anything else cancels:" in buf):
+        time.sleep(0.05)
+        os.write(master, lines[sent_idx].encode())
+        sent_idx += 1
+        time.sleep(0.05)
+    wpid, st = os.waitpid(pid, os.WNOHANG)
+    if wpid == pid:
+        status = st
+        while True:
+            r2, _, _ = select.select([master], [], [], 0.05)
+            if not r2:
+                break
+            try:
+                chunk = os.read(master, 4096)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+            except OSError:
+                break
+        break
+    if time.time() > deadline:
+        os.kill(pid, signal.SIGKILL)
+        _, status = os.waitpid(pid, 0)
+        break
+os.close(master)
+open(out_path, "wb").write(buf)
+if status is None:
+    _, status = os.waitpid(pid, 0)
+sys.exit(os.waitstatus_to_exitcode(status))
+PY
+  LAST_RC="${rc}"
+}
+
+assert_no_public_name() {
+  local needle="$1"
+  if grep '^EVIDENCE_INPUT' "${LOG}" | cut -f2- | jq -e --arg n "${needle}" 'any(.packages[]; .name == $n)' >/dev/null 2>&1; then
+    return 1
+  fi
+  if grep '^SOCKET_INPUT' "${LOG}" | cut -f2- | jq -e --arg n "${needle}" 'any((.roots + .cached)[]; .name == $n)' >/dev/null 2>&1; then
+    return 1
+  fi
+  return 0
+}
+
+TESTED_VERSIONS=0
+for ver in 11.20.0 12.2.1; do
+  node_dir="${MISE}/${NODE_OF[${ver}]}"
+  if [[ ! -x "${node_dir}/bin/npm" || ! -x "${node_dir}/bin/node" ]]; then
+    printf '# SKIP npm %s (node %s not installed under %s)\n' "${ver}" "${NODE_OF[${ver}]}" "${MISE}"
+    continue
+  fi
+  TESTED_VERSIONS=$((TESTED_VERSIONS + 1))
+  tag="npm-${ver}"
+
+  # L1: Trusted private install + fresh-release cooldown exclusion + zero lifecycle scripts + audit log + filtered scan
+  setup_live_case "${tag}_l1" || exit 1
+  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${PROJ}/.npmrc"
+  printf '{"name":"live-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
+  commit_live
+  : > "${MARKS}"; : > "${REQ_LOG}"
+  run_live_gate "${node_dir}/bin" install @corp/lib@1.0.0 @corp/fresh@1.0.0
+  if (( LAST_RC == 0 )) \
+    && [[ -f "${PROJ}/node_modules/@corp/lib/package.json" && -f "${PROJ}/node_modules/@corp/fresh/package.json" ]] \
+    && [[ ! -s "${MARKS}" ]] \
+    && grep -q "ALLOWED_VIA_PRIVATE_REGISTRY.*registry=corp origin=${ORIGIN1} name=@corp/lib version=1.0.0" "${RUN_DATA}/audit.log" \
+    && grep -q "ALLOWED_VIA_PRIVATE_REGISTRY.*registry=corp origin=${ORIGIN1} name=@corp/fresh version=1.0.0" "${RUN_DATA}/audit.log" \
+    && grep -q '"event":"private_registry"' "${AUDIT_DATA}/audit-log.jsonl" \
+    && assert_no_public_name '@corp/lib' && assert_no_public_name '@corp/fresh' \
+    && ! grep -E '^(OSV_LOCK|SYFT_FILE)' "${LOG}" | grep -qE '@corp/lib|@corp/fresh|\.npmrc' \
+    && grep -q '"server": "primary"' "${REQ_LOG}" \
+    && ! grep '"server": "second"' "${REQ_LOG}" | grep -qE '@corp/lib|@corp/fresh' \
+    && grep -q '2 private-registry lockfile entry(ies) omitted from npm scanners' "${CASE}/stderr"; then
+    pass "${ver}: L1 trusted private install + fresh cooldown exclusion + zero scripts + audit log + filtered scan"
+  else
+    fail "${ver}: L1 rc=${LAST_RC} marks=$(cat "${MARKS}") stderr=$(cat "${CASE}/stderr") reqs=$(cat "${REQ_LOG}")"
+  fi
+
+  # L1b: Mixed lockfile (public + private) through real safe-audit repo-audit --filter-private-npm + real npm audit
+  # proves on the loopback registry's request log that real npm audit sends pub and NEVER sends @corp/lib!
+  setup_live_case "${tag}_l1b_scan_wire" || exit 1
+  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  printf '{"name":"wire-app","version":"1.0.0","dependencies":{"pub":"1.0.0","@corp/lib":"1.0.0"}}\n' > "${PROJ}/package.json"
+  cat > "${PROJ}/package-lock.json" <<JSON
+{
+  "name": "wire-app", "version": "1.0.0", "lockfileVersion": 3, "requires": true,
+  "packages": {
+    "": {"name": "wire-app", "version": "1.0.0", "dependencies": {"pub": "1.0.0", "@corp/lib": "1.0.0"}},
+    "node_modules/pub": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/pub/-/pub-1.0.0.tgz", "integrity": "${CORP_SRI}"},
+    "node_modules/@corp/lib": {"version": "1.0.0", "resolved": "${ORIGIN1}/@corp/lib/-/lib-1.0.0.tgz", "integrity": "${CORP_SRI}"}
+  }
+}
+JSON
+  : > "${REQ_LOG}"; : > "${LOG}"
+  scan_rc=0
+  (
+    cd "${PROJ}" || exit 125
+    env -u SSL_CERT_FILE HOME="${STUB_HOME}" PATH="${node_dir}/bin:/usr/local/bin:/usr/bin:/bin" \
+      STUB_LOG="${LOG}" npm_config_registry="http://127.0.0.1:${PORT2}/" npm_config_update_notifier=false \
+      "${LAYOUT}/safe-audit.real" repo-audit . --deps-only --allow-missing-tools --filter-private-npm --result-out "${CASE}/scan-res.json"
+  ) >"${CASE}/scan.out" 2>"${CASE}/scan.err" </dev/null || scan_rc=$?
+  if (( scan_rc == 0 )) \
+    && jq -e '.private_npm_filter.filtered == true and .private_npm_filter.omitted == 1' "${CASE}/scan-res.json" >/dev/null 2>&1 \
+    && jq -se 'any(.[]; .method == "POST" and (.body // "" | contains("\"pub\"")))' "${REQ_LOG}" >/dev/null 2>&1 \
+    && ! grep -q '@corp/lib' "${REQ_LOG}" \
+    && grep -E '^OSV_LOCK' "${LOG}" | grep -q '"pub"' \
+    && ! grep -E '^OSV_LOCK' "${LOG}" | grep -q '@corp/lib'; then
+    pass "${ver}: L1b real npm audit + repo-audit --filter-private-npm sends pub to loopback registry and never sends @corp/lib"
+  else
+    fail "${ver}: L1b scan_rc=${scan_rc} reqs=$(cat "${REQ_LOG}") err=$(cat "${CASE}/scan.err") res=$(cat "${CASE}/scan-res.json" 2>/dev/null)"
+  fi
+
+  # L2: AC3 / Condition 5 — inline password + user _authToken -> works AND zero secret leakage anywhere!
+  setup_live_case "${tag}_l2_creds" || exit 1
+  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  SECRET_PW="SUPER_SECRET_INLINE_PW_1653"
+  SECRET_TOK="SUPER_SECRET_AUTH_TOKEN_1653"
+  cat > "${STUB_HOME}/.npmrc" <<NPMRC
+@corp:registry=http://u:${SECRET_PW}@127.0.0.1:${PORT1}/api/packages/org/npm/
+//127.0.0.1:${PORT1}/api/packages/org/npm/:_authToken=${SECRET_TOK}
+NPMRC
+  printf '{"name":"cred-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
+  commit_live
+  : > "${MARKS}"; : > "${REQ_LOG}"
+  # Verify the registries probe output directly on real Node + @npmcli/config first
+  l2_probe_js="${CASE}/probe.cjs"
+  ( source "${ROOT}/tests/lib/gate-lib-under-test.sh"; safe_gate_lane_write_probe_script "${l2_probe_js}" )
+  l2_npm_dir="$(realpath -- "${node_dir}/lib/node_modules/npm")"
+  l2_probe_out="$(cd "${PROJ}" && env -i HOME="${STUB_HOME}" PATH="${node_dir}/bin:/usr/bin:/bin" \
+    "${node_dir}/bin/node" "${l2_probe_js}" "${l2_npm_dir}" registries <<<'{"argv":["install","--package-lock-only"]}' 2>/dev/null)" || l2_probe_out=""
+  probe_ok=0
+  if jq -e --arg o "${ORIGIN1}/" '.schema_version == 1 and .scoped["@corp:registry"] == $o' <<<"${l2_probe_out}" >/dev/null 2>&1 \
+    && ! grep -qE "${SECRET_PW}|${SECRET_TOK}" <<<"${l2_probe_out}"; then
+    probe_ok=1
+  fi
+  run_live_gate "${node_dir}/bin" install @corp/lib@1.0.0
+  # Check every safe-owned file (state, reports, logs, scratch, streams, project, fixture log);
+  # exclude input home/.npmrc and npm's own 0700 _cacache index (npm keys its HTTP cache by raw URL).
+  leaked=0
+  leaked_files=""
+  if leaked_files="$(grep -rnl --exclude-dir='home' --exclude-dir='npm-cache' -E "${SECRET_PW}|${SECRET_TOK}" "${CASE}" "${REQ_LOG}" 2>/dev/null)"; then
+    leaked=1
+  fi
+  if (( LAST_RC == 0 && probe_ok == 1 && leaked == 0 )) \
+    && [[ -f "${PROJ}/node_modules/@corp/lib/package.json" ]] \
+    && grep -q '"auth_present": true' "${REQ_LOG}"; then
+    pass "${ver}: L2 inline password + user _authToken authenticates to private registry with zero secret leakage in probe/state/reports/logs/streams"
+  else
+    fail "${ver}: L2 rc=${LAST_RC} probe_ok=${probe_ok} leaked=${leaked} leaked_files=${leaked_files} stderr=$(cat "${CASE}/stderr")"
+  fi
+
+  # L3: AC2 — Public namesake block 104 before write on real npm ci
+  setup_live_case "${tag}_l3_namesake" || exit 1
+  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${PROJ}/.npmrc"
+  printf '{"name":"ns-app","version":"1.0.0","dependencies":{"@corp/lib":"1.0.0"}}\n' > "${PROJ}/package.json"
+  cat > "${PROJ}/package-lock.json" <<JSON
+{
+  "name": "ns-app", "version": "1.0.0", "lockfileVersion": 3,
+  "packages": {
+    "": {"name": "ns-app", "version": "1.0.0", "dependencies": {"@corp/lib": "1.0.0"}},
+    "node_modules/@corp/lib": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/@corp/lib/-/lib-1.0.0.tgz", "integrity": "${CORP_SRI}"}
+  }
+}
+JSON
+  commit_live
+  : > "${REQ_LOG}"
+  run_live_gate "${node_dir}/bin" ci
+  if (( LAST_RC == 104 )) && [[ ! -d "${PROJ}/node_modules" ]] \
+    && grep -q 'private-origin violation' "${CASE}/stderr" \
+    && assert_no_public_name '@corp/lib' \
+    && [[ ! -s "${REQ_LOG}" ]]; then
+    pass "${ver}: L3 public namesake blocks 104 before write with zero public evidence or fetches"
+  else
+    fail "${ver}: L3 rc=${LAST_RC} stderr=$(cat "${CASE}/stderr")"
+  fi
+
+  # L4: Conflict across two trusted origins -> unattended 102, PTY [y] -> verified publication!
+  setup_live_case "${tag}_l4_conflict" || exit 1
+  SIGNER="FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+    --id conf1 --ecosystem npm --origin "${ORIGIN1}" --namespace '@conf/*' >/dev/null || exit 1
+  cat > "${RUN_CFG}/private-follow-state.json" <<JSON
+{
+  "origins": {
+    "peer": {
+      "accepted": "2026-10-01T00:00:00Z",
+      "signer": "${SIGNER}",
+      "registries": {
+        "conf2": {"ecosystem": "npm", "origin": "${ORIGIN2}", "namespace": ["@conf/*"]}
+      }
+    }
+  }
+}
+JSON
+  printf '{"install":{"project_lane":true,"cooldown_days":3},"follow":{"signers":["%s"]}}\n' "${SIGNER}" > "${RUN_CFG}/config.json"
+  printf '@conf:registry=%s/\n' "${ORIGIN1}" > "${PROJ}/.npmrc"
+  printf '{"name":"conf-app","version":"1.0.0","dependencies":{"@conf/lib":"1.0.0"}}\n' > "${PROJ}/package.json"
+  cat > "${PROJ}/package-lock.json" <<JSON
+{
+  "name": "conf-app", "version": "1.0.0", "lockfileVersion": 3,
+  "packages": {
+    "": {"name": "conf-app", "version": "1.0.0", "dependencies": {"@conf/lib": "1.0.0"}},
+    "node_modules/@conf/lib": {"version": "1.0.0", "resolved": "${ORIGIN1}/@conf/lib/-/lib-1.0.0.tgz", "integrity": "${CONF_SRI}"}
+  }
+}
+JSON
+  commit_live
+  run_live_gate "${node_dir}/bin" ci
+  if (( LAST_RC == 102 )) && [[ ! -d "${PROJ}/node_modules" ]] && assert_no_public_name '@conf/lib'; then
+    pass "${ver}: L4 conflict stops 102 unattended with zero public evidence"
+  else
+    fail "${ver}: L4 unattended rc=${LAST_RC} stderr=$(cat "${CASE}/stderr")"
+  fi
+  run_live_pty "${node_dir}/bin" $'y\n' ci
+  if (( LAST_RC == 0 )) && [[ -f "${PROJ}/node_modules/@conf/lib/package.json" ]] \
+    && grep -q 'PRIVATE_TTY_OVERRIDE.*cause=conflict' "${RUN_DATA}/audit.log" \
+    && [[ ! -e "${RUN_CFG}/install-known.json" ]] && assert_no_public_name '@conf/lib'; then
+    pass "${ver}: L4 conflict confirmed at operator terminal ends in verified publication"
+  else
+    fail "${ver}: L4 PTY confirm rc=${LAST_RC} out=$(cat "${CASE}/pty.out")"
+  fi
+
+  # L5: Choice 3A — ${VAR} in hidden credential setting in user ~/.npmrc refused 100 with literal-value guidance
+  setup_live_case "${tag}_l5_envvar" || exit 1
+  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  cat > "${STUB_HOME}/.npmrc" <<NPMRC
+@corp:registry=${ORIGIN1}/
+//127.0.0.1:${PORT1}/api/packages/org/npm/:_authToken=\${CORP_TOKEN_VAR}
+NPMRC
+  printf '{"name":"env-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
+  commit_live
+  run_live_gate "${node_dir}/bin" install @corp/lib@1.0.0
+  if (( LAST_RC == 100 )) && [[ ! -d "${PROJ}/node_modules" ]] && grep -q 'use a literal value' "${CASE}/stderr"; then
+    pass "${ver}: L5 \${VAR} interpolation in user .npmrc refused 100 with literal-value guidance"
+  else
+    fail "${ver}: L5 rc=${LAST_RC} stderr=$(cat "${CASE}/stderr")"
+  fi
+
+  # L7 (where this lane meets workspaces, ticket 1654): a workspace one of whose members is itself named in the
+  # registered namespace, and a private package added to another member, through the whole gate with the real npm.
+  setup_live_case "${tag}_l7_workspace" || exit 1
+  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${PROJ}/.npmrc"
+  mkdir -p "${PROJ}/packages/ui" "${PROJ}/packages/web"
+  printf '{"name":"ws-live","version":"1.0.0","workspaces":["packages/*"]}\n' > "${PROJ}/package.json"
+  printf '{"name":"@corp/ui","version":"1.0.0"}\n' > "${PROJ}/packages/ui/package.json"
+  printf '{"name":"web","version":"1.0.0","dependencies":{"@corp/ui":"1.0.0"}}\n' > "${PROJ}/packages/web/package.json"
+  commit_live
+  : > "${MARKS}"; : > "${REQ_LOG}"; : > "${LOG}"
+  run_live_gate "${node_dir}/bin" install -w web @corp/lib@1.0.0
+  if (( LAST_RC == 0 )) \
+    && [[ -f "${PROJ}/node_modules/@corp/lib/package.json" ]] \
+    && [[ -L "${PROJ}/node_modules/@corp/ui" && "$(realpath -- "${PROJ}/node_modules/@corp/ui")" == "$(realpath -- "${PROJ}/packages/ui")" ]] \
+    && jq -e '.dependencies["@corp/lib"] != null' "${PROJ}/packages/web/package.json" >/dev/null 2>&1 \
+    && [[ "$(cat "${PROJ}/packages/ui/package.json")" == '{"name":"@corp/ui","version":"1.0.0"}' ]] \
+    && [[ ! -s "${MARKS}" ]] \
+    && grep -q "ALLOWED_VIA_PRIVATE_REGISTRY.*registry=corp origin=${ORIGIN1} name=@corp/lib version=1.0.0" "${RUN_DATA}/audit.log" \
+    && ! grep -q 'name=@corp/ui' "${RUN_DATA}/audit.log" \
+    && assert_no_public_name '@corp/lib' && assert_no_public_name '@corp/ui' \
+    && grep -q '^OSV_LOCK' "${LOG}" && ! grep -E '^OSV_LOCK' "${LOG}" | grep -q '@corp/' \
+    && ! grep '"server": "second"' "${REQ_LOG}" | grep -q '@corp' \
+    && grep -q '3 private-registry lockfile entry(ies) omitted from npm scanners' "${CASE}/stderr"; then
+    pass "${ver}: L7 a private package added to a member of a workspace that has a member in the registered namespace: served, the member is no private artifact, neither name reaches public evidence or osv-scanner"
+  else
+    fail "${ver}: L7 rc=${LAST_RC} marks=$(cat "${MARKS}") stderr=$(cat "${CASE}/stderr") log=$(cat "${LOG}") reqs=$(cat "${REQ_LOG}") audit=$(cat "${RUN_DATA}/audit.log" 2>/dev/null)"
+  fi
+
+  # L7b: the scan of such a workspace on the wire, with the real npm audit against the loopback registry. A member's
+  # public dependency is asked about; the private package and the member named in the namespace are not. The control
+  # is the same project without the option: npm then names what the filter keeps in.
+  setup_live_case "${tag}_l7b_workspace_scan_wire" || exit 1
+  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  mkdir -p "${PROJ}/packages/ui" "${PROJ}/packages/web"
+  printf '{"name":"ws-wire","version":"1.0.0","workspaces":["packages/*"]}\n' > "${PROJ}/package.json"
+  printf '{"name":"@corp/ui","version":"1.0.0"}\n' > "${PROJ}/packages/ui/package.json"
+  printf '{"name":"web","version":"1.0.0","dependencies":{"pub":"1.0.0","@corp/lib":"1.0.0","@corp/ui":"1.0.0"}}\n' > "${PROJ}/packages/web/package.json"
+  cat > "${PROJ}/package-lock.json" <<JSON
+{
+  "name": "ws-wire", "version": "1.0.0", "lockfileVersion": 3, "requires": true,
+  "packages": {
+    "": {"name": "ws-wire", "version": "1.0.0", "workspaces": ["packages/*"]},
+    "node_modules/@corp/lib": {"version": "1.0.0", "resolved": "${ORIGIN1}/@corp/lib/-/lib-1.0.0.tgz", "integrity": "${CORP_SRI}"},
+    "node_modules/@corp/ui": {"resolved": "packages/ui", "link": true},
+    "node_modules/pub": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/pub/-/pub-1.0.0.tgz", "integrity": "${CORP_SRI}"},
+    "node_modules/web": {"resolved": "packages/web", "link": true},
+    "packages/ui": {"name": "@corp/ui", "version": "1.0.0"},
+    "packages/web": {"version": "1.0.0", "dependencies": {"pub": "1.0.0", "@corp/lib": "1.0.0", "@corp/ui": "1.0.0"}}
+  }
+}
+JSON
+  for l7b_mode in control filtered; do
+    l7b_flag=()
+    [[ "${l7b_mode}" == control ]] || l7b_flag=(--filter-private-npm)
+    : > "${REQ_LOG}"; : > "${LOG}"
+    scan_rc=0
+    (
+      cd "${PROJ}" || exit 125
+      env -u SSL_CERT_FILE HOME="${STUB_HOME}" PATH="${node_dir}/bin:/usr/local/bin:/usr/bin:/bin" \
+        STUB_LOG="${LOG}" npm_config_registry="http://127.0.0.1:${PORT2}/" npm_config_update_notifier=false \
+        "${LAYOUT}/safe-audit.real" repo-audit . --deps-only --allow-missing-tools "${l7b_flag[@]}" --result-out "${CASE}/scan-${l7b_mode}.json"
+    ) >"${CASE}/scan-${l7b_mode}.out" 2>"${CASE}/scan-${l7b_mode}.err" </dev/null || scan_rc=$?
+    cp -- "${REQ_LOG}" "${CASE}/reqs-${l7b_mode}.jsonl"
+    cp -- "${LOG}" "${CASE}/log-${l7b_mode}"
+    printf '%s\n' "${scan_rc}" > "${CASE}/rc-${l7b_mode}"
+  done
+  l7b_posted() { # <mode> <name>: 0 when the real npm audit named <name> in a bulk advisory request of that run
+    jq -se --arg n "$2" 'any(.[]; .method == "POST" and ((.body // "{}") | fromjson? | has($n)))' "${CASE}/reqs-$1.jsonl" >/dev/null 2>&1
+  }
+  if [[ "$(cat "${CASE}/rc-control")" == 0 && "$(cat "${CASE}/rc-filtered")" == 0 ]] \
+    && l7b_posted control '@corp/lib' && l7b_posted control pub \
+    && jq -e '.private_npm_filter.filtered == true and .private_npm_filter.omitted == 3' "${CASE}/scan-filtered.json" >/dev/null 2>&1 \
+    && l7b_posted filtered pub \
+    && ! grep -q '@corp' "${CASE}/reqs-filtered.jsonl" \
+    && grep -E '^OSV_LOCK' "${CASE}/log-filtered" | grep -q '"pub"' \
+    && ! grep -E '^OSV_LOCK' "${CASE}/log-filtered" | grep -q '@corp/'; then
+    pass "${ver}: L7b the scan of a workspace on the wire: the real npm audit still asks about a member's public dependency and names neither the private package nor the member of the namespace (without the option it names the private package)"
+  else
+    fail "${ver}: L7b rc=$(cat "${CASE}/rc-control")/$(cat "${CASE}/rc-filtered") control=$(cat "${CASE}/reqs-control.jsonl") filtered=$(cat "${CASE}/reqs-filtered.jsonl") doc=$(jq -c '.private_npm_filter' "${CASE}/scan-filtered.json" 2>/dev/null) osv=$(grep -E '^OSV_LOCK' "${CASE}/log-filtered" | cut -c1-600)"
+  fi
+
+  # L6: Condition 5 negative check — broken @npmcli/config exits non-zero (3), never empty scoped map
+  broken_dir="${WORK}/${tag}_broken_npm"
+  mkdir -p "${broken_dir}/node_modules/@npmcli/config/lib"
+  printf 'throw new Error("boom")\n' > "${broken_dir}/node_modules/@npmcli/config/index.js"
+  printf 'throw new Error("boom")\n' > "${broken_dir}/node_modules/@npmcli/config/lib/definitions.js"
+  probe_js="${WORK}/${tag}_probe.cjs"
+  ( source "${ROOT}/tests/lib/gate-lib-under-test.sh"; safe_gate_lane_write_probe_script "${probe_js}" )
+  probe_out=""
+  probe_rc=0
+  probe_out="$(printf '{"argv":["ci"]}' | "${node_dir}/bin/node" "${probe_js}" "${broken_dir}" registries 2>/dev/null)" || probe_rc=$?
+  if (( probe_rc == 3 )) && [[ -z "${probe_out}" ]]; then
+    pass "${ver}: L6 broken @npmcli/config exits 3 with empty stdout (never 'no scope mapped')"
+  else
+    fail "${ver}: L6 probe_rc=${probe_rc} probe_out=${probe_out}"
+  fi
+done
+
+if (( TESTED_VERSIONS == 0 )); then
+  printf 'SKIP: neither npm 11.20.0 nor 12.2.1 installed under %s\n' "${MISE}"
+  exit 0
+fi
+
+printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
+(( FAIL == 0 ))

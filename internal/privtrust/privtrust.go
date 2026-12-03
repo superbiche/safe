@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -460,6 +461,11 @@ func LoadFollowState(file string) (FollowState, error) {
 	return s, nil
 }
 
+// ErrInvalidSigners is returned by LoadSigners and LoadStrict when
+// follow.signers in the run configuration cannot be read or parsed as a list
+// of 40- or 64-hex-character fingerprints.
+var ErrInvalidSigners = errors.New("invalid follow.signers")
+
 // LoadSigners reads follow.signers from the run config, upper-cased. A
 // missing config or key is no signers; an invalid value is an error (the
 // follow code treats it the same way).
@@ -472,7 +478,7 @@ func LoadSigners(configFile string) ([]string, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrInvalidSigners, err)
 	}
 	var cfg struct {
 		Follow struct {
@@ -480,13 +486,13 @@ func LoadSigners(configFile string) ([]string, error) {
 		} `json:"follow"`
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return nil, fmt.Errorf("invalid follow.signers")
+		return nil, ErrInvalidSigners
 	}
 	fpr := regexp.MustCompile(`^([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})$`)
 	var out []string
 	for _, s := range cfg.Follow.Signers {
 		if !fpr.MatchString(s) {
-			return nil, fmt.Errorf("invalid follow.signers")
+			return nil, ErrInvalidSigners
 		}
 		out = append(out, strings.ToUpper(s))
 	}
@@ -533,6 +539,17 @@ type Stores struct {
 	Config      string
 }
 
+// StoresForConfigRoot returns the private-registry store paths under the
+// configuration root from the roots record (<config>/run/...).
+func StoresForConfigRoot(configRoot string) Stores {
+	runDir := filepath.Join(configRoot, "run")
+	return Stores{
+		Policy:      filepath.Join(runDir, "private-registries.json"),
+		FollowState: filepath.Join(runDir, "private-follow-state.json"),
+		Config:      filepath.Join(runDir, "config.json"),
+	}
+}
+
 // Load builds the effective view. Any malformed store is an error: the
 // caller refuses rather than deciding from partial trust.
 func Load(s Stores) (*View, error) {
@@ -549,6 +566,27 @@ func Load(s Stores) (*View, error) {
 		// Invalid signer config withdraws every followed statement; local
 		// trust still applies.
 		signers = nil
+	}
+	return Build(pol, fs, signers), nil
+}
+
+// LoadStrict builds the effective view and fails when follow.signers in the
+// run configuration cannot be read or parsed, rather than silently dropping
+// followed statements. A well-formed list that does not contain a statement's
+// signer is not an error: that statement stays invisible per the 2026-09-29
+// ruling.
+func LoadStrict(s Stores) (*View, error) {
+	pol, err := LoadPolicy(s.Policy)
+	if err != nil {
+		return nil, err
+	}
+	fs, err := LoadFollowState(s.FollowState)
+	if err != nil {
+		return nil, err
+	}
+	signers, err := LoadSigners(s.Config)
+	if err != nil {
+		return nil, err
 	}
 	return Build(pol, fs, signers), nil
 }
@@ -645,6 +683,9 @@ func (v *View) Match(eco, name string) Match {
 // Registries returns the effective registries of one ecosystem, in view order
 // (local first, then followed origins).
 func (v *View) Registries(eco string) []ListEntry {
+	if v == nil {
+		return nil
+	}
 	var out []ListEntry
 	for _, r := range v.registries {
 		if r.Ecosystem == eco {
@@ -653,6 +694,86 @@ func (v *View) Registries(eco string) []ListEntry {
 		}
 	}
 	return out
+}
+
+// NpmScopeOrigins maps every registered npm scope ("@scope", from either
+// "@scope/*" or an exact "@scope/name" namespace) to its sorted distinct
+// canonical origins. A scope with more than one origin is in conflict.
+func (v *View) NpmScopeOrigins() map[string][]string {
+	if v == nil {
+		return nil
+	}
+	sets := map[string]map[string]bool{}
+	for _, r := range v.registries {
+		if r.Ecosystem != "npm" {
+			continue
+		}
+		for _, ns := range r.Namespace {
+			if !strings.HasPrefix(ns, "@") {
+				continue
+			}
+			scope, _, ok := strings.Cut(ns, "/")
+			if !ok || scope == "@" {
+				continue
+			}
+			if sets[scope] == nil {
+				sets[scope] = map[string]bool{}
+			}
+			sets[scope][r.Origin] = true
+		}
+	}
+	if len(sets) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(sets))
+	for scope, origins := range sets {
+		out[scope] = sortedKeys(origins)
+	}
+	return out
+}
+
+// NpmNamespaces returns the sorted distinct registered npm namespaces
+// ("@scope/*" and "@scope/name").
+func (v *View) NpmNamespaces() []string {
+	if v == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, r := range v.registries {
+		if r.Ecosystem != "npm" {
+			continue
+		}
+		for _, ns := range r.Namespace {
+			seen[ns] = true
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	return sortedKeys(seen)
+}
+
+// NpmHosts returns the sorted distinct lower-case host[:port] values of all
+// registered npm origins.
+func (v *View) NpmHosts() []string {
+	if v == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, r := range v.registries {
+		if r.Ecosystem != "npm" {
+			continue
+		}
+		u, err := url.Parse(r.Origin)
+		if err != nil || u.Host == "" {
+			continue
+		}
+		seen[strings.ToLower(u.Host)] = true
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	return sortedKeys(seen)
 }
 
 // ---------------------------------------------------------------------------

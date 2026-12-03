@@ -108,7 +108,7 @@ safe audit package-audit <pkg>@<version> [--ecosystem <name>] [--installer <name
 safe audit private-go --project-dir <dir> [--gate install] [-- <go argv>]
 safe audit private-npm-project --tool <npm|pnpm|yarn|bun> --class <class> --project-dir <dir> [--gate install] -- <argv>
 safe audit private-python-project [--gate install] -- <requirement files>
-safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools]
+safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--filter-private-npm]
 safe audit tools-scan [--publish [--out <file>]] [--host <name>]
 safe audit ioc <identifier> [--all | --machine <csv>]
 safe audit ioc --list <ioc.json> [--all | --machine <csv>]

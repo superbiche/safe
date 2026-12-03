@@ -117,7 +117,10 @@ lockfile, or the one safe stored after its own last command) and installed
 exactly as judged (a staged, verified tree published by `safe-core project-bind`).
 `npm ci` introduces nothing: its lockfile is read whole for malice and installed the
 same way; see [configuration](configuration.md). The lane asks nothing of the project scan at install time: after a
-verified publication it runs the scan and prints its findings as a report that never changes the command's status.
+verified publication it runs the scan with `--filter-private-npm` (filtering private npm entries
+out of npm scanners, with `npm audit` run in a fresh directory holding only the filtered lockfile
+and manifest and no `.npmrc`, while still scanning every other ecosystem in the project) and prints its findings as a report that never
+changes the command's status.
 Each lane command that reaches its decision also leaves one report document in safe's data directory, written once at
 the end by `safe-core project-report` and never read by the gate (see [configuration](configuration.md)).
 

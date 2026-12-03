@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/superbiche/safe/internal/privtrust"
 	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/strictjson"
 )
@@ -23,32 +24,56 @@ import (
 // carries its outcome (0 clear, otherwise the class's 100, 102 or 104).
 
 const (
-	projectGraphUsage  = "safe-core: usage: safe-core project-graph [--any-version] [--project-root <dir>] [--registry-host <host>]... [--public-evidence-host <host>]... <lockfile>"
-	projectDiffUsage   = "safe-core: usage: safe-core project-diff [--registry-host <host>]... [--public-evidence-host <host>]... (--baseline <lockfile> | --no-baseline) <target-lockfile>"
-	projectDecideUsage = "safe-core: usage: safe-core project-decide [--registry-host <host>]... [--public-evidence-host <host>]... (--baseline <lockfile> | --no-baseline) --evidence <file> [--acceptances <file>] [--releases <file>] [--socket <file>] [--confirmations <file>] <target-lockfile>"
+	projectGraphUsage  = "safe-core: usage: safe-core project-graph [--any-version] [--project-root <dir>] [--private-origins] [--registry-host <host>]... [--public-evidence-host <host>]... <lockfile>"
+	projectDiffUsage   = "safe-core: usage: safe-core project-diff [--private-origins] [--registry-host <host>]... [--public-evidence-host <host>]... (--baseline <lockfile> | --no-baseline) <target-lockfile>"
+	projectDecideUsage = "safe-core: usage: safe-core project-decide [--private-origins] [--registry-host <host>]... [--public-evidence-host <host>]... (--baseline <lockfile> | --no-baseline) --evidence <file> [--acceptances <file>] [--releases <file>] [--socket <file>] [--confirmations <file>] <target-lockfile>"
 )
 
 // projectLaneSchema versions the documents the graph and diff commands print.
 const projectLaneSchema = 1
 
+// loadPrivateOrigins reads the operator's private-registry stores from the
+// roots record beside this program (never from caller-supplied paths). An
+// unreadable roots record, store, or follow.signers setting exits 100 with a
+// repair line, never "nothing is registered".
+func loadPrivateOrigins(stderr io.Writer) (*privtrust.View, int) {
+	rts, rerr := loadRoots()
+	if rerr != nil {
+		fmt.Fprintln(stderr, rerr)
+		return nil, 100
+	}
+	view, err := privtrust.LoadStrict(privtrust.StoresForConfigRoot(rts.Config))
+	if err != nil {
+		if errors.Is(err, privtrust.ErrInvalidSigners) {
+			fmt.Fprintf(stderr, "safe-core: BLOCKED — follow.signers in the run configuration cannot be read (%v); repair follow.signers to a list of fingerprints and retry; details: safe explain\n", err)
+		} else {
+			fmt.Fprintf(stderr, "safe-core: BLOCKED — the private-registry stores cannot be read (%v); repair them at an operator terminal and retry; details: safe explain\n", err)
+		}
+		return nil, 100
+	}
+	return view, 0
+}
+
 type projectArgs struct {
-	registryHosts []string
-	publicHosts   []string
-	baseline      string
-	noBaseline    bool
-	evidence      string
-	acceptances   string
-	releases      string
-	socket        string
-	confirmations string
-	target        string
+	registryHosts  []string
+	publicHosts    []string
+	privateOrigins bool
+	baseline       string
+	noBaseline     bool
+	evidence       string
+	acceptances    string
+	releases       string
+	socket         string
+	confirmations  string
+	target         string
 }
 
 // hosts are the two host sets the core takes: where artifacts may be bound
 // (--registry-host) and whose artifacts public evidence may speak for
-// (--public-evidence-host), each in addition to npm's public registry.
-func (p projectArgs) hosts() projectlane.Hosts {
-	return projectlane.Hosts{Registry: p.registryHosts, PublicEvidence: p.publicHosts}
+// (--public-evidence-host), each in addition to npm's public registry, plus
+// the operator's effective private-registry view when --private-origins is set.
+func (p projectArgs) hosts(private *privtrust.View) projectlane.Hosts {
+	return projectlane.Hosts{Registry: p.registryHosts, PublicEvidence: p.publicHosts, Private: private}
 }
 
 func parseProjectArgs(args []string, allowBaseline, needEvidence bool) (projectArgs, bool) {
@@ -102,6 +127,8 @@ func parseProjectArgs(args []string, allowBaseline, needEvidence bool) (projectA
 				return projectArgs{}, false
 			}
 			parsed.noBaseline = true
+		case "--private-origins":
+			parsed.privateOrigins = true
 		default:
 			if len(args[i]) > 1 && args[i][0] == '-' || parsed.target != "" {
 				return projectArgs{}, false
@@ -159,11 +186,19 @@ func projectGraph(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, projectGraphUsage)
 		return 2
 	}
+	var private *privtrust.View
+	if parsed.privateOrigins {
+		var code int
+		private, code = loadPrivateOrigins(stderr)
+		if code != 0 {
+			return code
+		}
+	}
 	load := projectlane.LoadGraph
 	if anyVersion {
 		load = projectlane.LoadGraphAnyVersion
 	}
-	graph, err := load(parsed.target, parsed.hosts())
+	graph, err := load(parsed.target, parsed.hosts(private))
 	if err != nil {
 		fmt.Fprintf(stderr, "safe-core: project-graph: %v\n", err)
 		return 3
@@ -187,11 +222,11 @@ func projectGraph(args []string, stdout, stderr io.Writer) int {
 // is the empty graph; a baseline that was named and cannot be read is returned
 // as an error text for the decision to carry as missing evidence, never as an
 // empty graph.
-func loadBaseline(parsed projectArgs) (graph projectlane.Graph, unreadable string) {
+func loadBaseline(parsed projectArgs, private *privtrust.View) (graph projectlane.Graph, unreadable string) {
 	if parsed.noBaseline {
 		return projectlane.Graph{}, ""
 	}
-	graph, err := projectlane.LoadGraph(parsed.baseline, parsed.hosts())
+	graph, err := projectlane.LoadGraph(parsed.baseline, parsed.hosts(private))
 	if err != nil {
 		return projectlane.Graph{}, err.Error()
 	}
@@ -206,12 +241,20 @@ func projectDiff(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, projectDiffUsage)
 		return 2
 	}
-	target, err := projectlane.LoadGraph(parsed.target, parsed.hosts())
+	var private *privtrust.View
+	if parsed.privateOrigins {
+		var code int
+		private, code = loadPrivateOrigins(stderr)
+		if code != 0 {
+			return code
+		}
+	}
+	target, err := projectlane.LoadGraph(parsed.target, parsed.hosts(private))
 	if err != nil {
 		fmt.Fprintf(stderr, "safe-core: project-diff: %v\n", err)
 		return 3
 	}
-	baseline, unreadable := loadBaseline(parsed)
+	baseline, unreadable := loadBaseline(parsed, private)
 	if unreadable != "" {
 		fmt.Fprintf(stderr, "safe-core: project-diff: baseline: %s\n", unreadable)
 		return 3
@@ -326,12 +369,20 @@ func projectDecide(args []string, stdout, stderr io.Writer) int {
 		}
 		evidence.Answered = confirmations.Answered
 	}
-	target, err := projectlane.LoadGraph(parsed.target, parsed.hosts())
+	var private *privtrust.View
+	if parsed.privateOrigins {
+		var code int
+		private, code = loadPrivateOrigins(stderr)
+		if code != 0 {
+			return code
+		}
+	}
+	target, err := projectlane.LoadGraph(parsed.target, parsed.hosts(private))
 	if err != nil {
 		fmt.Fprintf(stderr, "safe-core: project-decide: %v\n", err)
 		return 3
 	}
-	baseline, unreadable := loadBaseline(parsed)
+	baseline, unreadable := loadBaseline(parsed, private)
 	report := projectlane.Decide(projectlane.Input{
 		Baseline: baseline, BaselineError: unreadable, HasBaseline: !parsed.noBaseline,
 		Target: target, Evidence: evidence, RegistryHosts: parsed.registryHosts, Releases: releases, Socket: socket, Confirmations: confirmations,
@@ -373,7 +424,7 @@ func repeatedMembers(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 	return 0
 }
 
-const projectAdmitUsage = "safe-core: usage: safe-core project-admit [--allow-workspaces] [--member-manifest <rel>=<file>]... [--arg <package-arg>]... [--manifest <file>] [--lockfile <file>] [--npmrc <file>] [--config <effective-config.json>]\n" +
+const projectAdmitUsage = "safe-core: usage: safe-core project-admit [--private-origins] [--registries-only] [--allow-workspaces] [--member-manifest <rel>=<file>]... [--arg <package-arg>]... [--manifest <file>] [--lockfile <file>] [--npmrc <file>] [--config <effective-config.json>] [--registries <registries.json>]\n" +
 	"       safe-core project-admit --classify < NUL-separated-specs"
 
 // projectAdmit checks that every source a command names is a registry package,
@@ -387,6 +438,7 @@ const projectAdmitUsage = "safe-core: usage: safe-core project-admit [--allow-wo
 func projectAdmit(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var in projectlane.AdmitInput
 	classify := false
+	privateOrigins := false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--classify":
@@ -395,7 +447,9 @@ func projectAdmit(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 			in.RegistriesOnly = true
 		case "--allow-workspaces":
 			in.AllowWorkspaces = true
-		case "--arg", "--manifest", "--lockfile", "--config", "--npmrc", "--member-manifest":
+		case "--private-origins":
+			privateOrigins = true
+		case "--arg", "--manifest", "--lockfile", "--config", "--registries", "--npmrc", "--member-manifest":
 			if i+1 >= len(args) || args[i+1] == "" {
 				fmt.Fprintln(stderr, projectAdmitUsage)
 				return 2
@@ -411,6 +465,12 @@ func projectAdmit(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 				in.LockfileFile = value
 			case "--config":
 				in.ConfigFile = value
+			case "--registries":
+				if in.RegistriesFile != "" {
+					fmt.Fprintln(stderr, projectAdmitUsage)
+					return 2
+				}
+				in.RegistriesFile = value
 			case "--npmrc":
 				in.NpmrcFile = value
 			case "--member-manifest":
@@ -449,6 +509,13 @@ func projectAdmit(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		}
 		return printJSON(stdout, "project-admit", stderr, rows)
 	}
+	if privateOrigins {
+		var code int
+		in.Private, code = loadPrivateOrigins(stderr)
+		if code != 0 {
+			return code
+		}
+	}
 	result, err := projectlane.Admit(in)
 	if err != nil {
 		fmt.Fprintf(stderr, "safe-core: project-admit: %v\n", err)
@@ -460,4 +527,59 @@ func projectAdmit(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		return 3
 	}
 	return printJSON(stdout, "project-admit", stderr, result)
+}
+
+const projectFilterLockfileUsage = "safe-core: usage: safe-core project-filter-lockfile --private-origins --lock <file> [--manifest <file>] --out-dir <dir>"
+
+func projectFilterLockfile(args []string, stdout, stderr io.Writer) int {
+	var lockPath, manifestPath, outDir string
+	privateOrigins := false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--private-origins":
+			privateOrigins = true
+		case "--lock":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, projectFilterLockfileUsage)
+				return 2
+			}
+			i++
+			lockPath = args[i]
+		case "--manifest":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, projectFilterLockfileUsage)
+				return 2
+			}
+			i++
+			manifestPath = args[i]
+		case "--out-dir":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, projectFilterLockfileUsage)
+				return 2
+			}
+			i++
+			outDir = args[i]
+		default:
+			fmt.Fprintln(stderr, projectFilterLockfileUsage)
+			return 2
+		}
+	}
+	if lockPath == "" || outDir == "" {
+		fmt.Fprintln(stderr, projectFilterLockfileUsage)
+		return 2
+	}
+	var priv *privtrust.View
+	if privateOrigins {
+		var code int
+		priv, code = loadPrivateOrigins(stderr)
+		if code != 0 {
+			return code
+		}
+	}
+	res, err := projectlane.FilterForScan(lockPath, manifestPath, outDir, priv)
+	if err != nil {
+		fmt.Fprintf(stderr, "safe-core: project-filter-lockfile: %v\n", err)
+		return 3
+	}
+	return printJSON(stdout, "project-filter-lockfile", stderr, res)
 }

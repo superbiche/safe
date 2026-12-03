@@ -31,6 +31,7 @@ SUITES=(
   tests/live/standing_pin_npm_oracle.sh
   tests/live/project_lane_no_scripts.sh
   tests/live/project_lane_workspaces.sh
+  tests/live/project_lane_private_origins.sh
   tests/live/npm_spec_oracle.sh
   tests/live/npm_abbrev_oracle.sh
   tests/live/npm_option_oracle.sh
@@ -48,6 +49,7 @@ SUITES=(
   tests/install/lane_clean.sh
   tests/install/private_registry.sh
   tests/install/project_lane_workspaces.sh
+  tests/install/project_lane_private_origins.sh
   tests/audit/check_version_aware.sh
   tests/audit/socket_tier.sh
   tests/audit/evidence_only.sh

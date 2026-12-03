@@ -26,6 +26,7 @@ import (
 	"strings"
 
 	"github.com/superbiche/safe/internal/lockdiff"
+	"github.com/superbiche/safe/internal/privtrust"
 )
 
 // Artifact kinds. Registry is the only kind that is bound by its own origin
@@ -42,6 +43,11 @@ const (
 	KindFile    = "file"
 	KindRemote  = "remote"
 	KindUnknown = "unknown"
+
+	// Private lanes attached to an occurrence when private origins are active.
+	PrivateLaneTrusted      = "private"
+	PrivateLaneConflict     = "conflict"
+	PrivateLaneCaseMismatch = "case_mismatch"
 )
 
 // Occurrence is one lockfile entry: an artifact at a path.
@@ -74,8 +80,23 @@ type Occurrence struct {
 	// Public is whether public advisory evidence speaks for this occurrence
 	// (see Hosts.PublicEvidence); a bundled entry follows its covering
 	// artifact. It is the only door into the advisory reading and the
-	// identity request.
+	// identity request. Private occurrences are always false.
 	Public bool `json:"public_evidence"`
+
+	// PrivateLane is "private", "conflict" or "case_mismatch" when the
+	// occurrence's name, alias or declared name matches a registered npm
+	// private namespace; empty for public occurrences.
+	PrivateLane string `json:"private_lane,omitempty"`
+	// PrivateOrigin is the canonical registered origin when PrivateLane == "private".
+	PrivateOrigin string `json:"private_origin,omitempty"`
+	// PrivateOrigins are the conflicting origins when PrivateLane == "conflict".
+	PrivateOrigins []string `json:"private_origins,omitempty"`
+	// PrivateRegistries are the matching registered registry IDs, sorted.
+	PrivateRegistries []string `json:"private_registries,omitempty"`
+	// PrivateName is the matched private package name when it differs from Name
+	// (e.g. an alias mounting a public package under a private name, or a
+	// non-registry entry whose declared name is private).
+	PrivateName string `json:"private_name,omitempty"`
 
 	// coverName and coverVersion name the covering artifact of a covered
 	// member: the identity a standing acceptance has to match.
@@ -84,6 +105,16 @@ type Occurrence struct {
 	// descriptor is the resolved string as written in the lockfile, before any
 	// redaction: binding judges what npm would fetch, not what is reported.
 	descriptor string
+}
+
+// privateIdentityName returns the matched private package name of the
+// occurrence (PrivateName when the match came from an alias or declared name,
+// otherwise Name).
+func (o Occurrence) privateIdentityName() string {
+	if o.PrivateName != "" {
+		return o.PrivateName
+	}
+	return o.Name
 }
 
 // ArtifactKey identifies the bytes an occurrence stands for. A different
@@ -139,11 +170,28 @@ type Graph struct {
 type Hosts struct {
 	Registry       []string
 	PublicEvidence []string
+	// Private is the operator's effective private-registry view when private
+	// origins are active; nil keeps public-only graph loading.
+	Private *privtrust.View
+}
+
+func (h Hosts) loadRegistryHosts() []string {
+	if h.Private == nil {
+		return h.Registry
+	}
+	privateHosts := h.Private.NpmHosts()
+	if len(privateHosts) == 0 {
+		return h.Registry
+	}
+	out := make([]string, 0, len(h.Registry)+len(privateHosts))
+	out = append(out, h.Registry...)
+	out = append(out, privateHosts...)
+	return out
 }
 
 // LoadGraph reads an npm lockfile (version 2 or 3) into its artifact graph.
 func LoadGraph(lockfile string, hosts Hosts) (Graph, error) {
-	records, err := lockdiff.LoadRecords(lockfile, hosts.Registry)
+	records, err := lockdiff.LoadRecords(lockfile, hosts.loadRegistryHosts())
 	if err != nil {
 		return Graph{}, err
 	}
@@ -158,7 +206,7 @@ func LoadGraph(lockfile string, hosts Hosts) (Graph, error) {
 // package map is read whatever the version says, so that the safety checks on its entries never
 // depend on a declared version.
 func LoadGraphAnyVersion(lockfile string, hosts Hosts) (Graph, error) {
-	records, err := lockdiff.LoadRecordsAnyVersion(lockfile, hosts.Registry)
+	records, err := lockdiff.LoadRecordsAnyVersion(lockfile, hosts.loadRegistryHosts())
 	if err != nil {
 		return Graph{}, err
 	}
@@ -196,7 +244,7 @@ func graphFromRecords(records []lockdiff.Record, locals []lockdiff.LocalPackage,
 			// read for the package, the mount name is the alias.
 			name, alias = record.DeclaredName, name
 		}
-		graph.Occurrences = append(graph.Occurrences, Occurrence{
+		occ := Occurrence{
 			Path:       record.Path,
 			Name:       name,
 			Alias:      alias,
@@ -210,7 +258,11 @@ func graphFromRecords(records []lockdiff.Record, locals []lockdiff.LocalPackage,
 			Shrinkwrap: record.HasShrinkwrap,
 			Host:       hostOf(origin),
 			descriptor: record.Resolved,
-		})
+		}
+		if hosts.Private != nil {
+			annotatePrivate(&occ, hosts.Private, name, alias, record.DeclaredName)
+		}
+		graph.Occurrences = append(graph.Occurrences, occ)
 	}
 	for _, local := range locals {
 		graph.Occurrences = append(graph.Occurrences, Occurrence{
@@ -225,26 +277,15 @@ func graphFromRecords(records []lockdiff.Record, locals []lockdiff.LocalPackage,
 	for i, occurrence := range graph.Occurrences {
 		byPath[occurrence.Path] = i
 	}
+	// Pass 1: standalone (non-covered) occurrences. Any private occurrence is
+	// excluded from public evidence regardless of its resolved URL or outcome.
 	for i := range graph.Occurrences {
 		occurrence := &graph.Occurrences[i]
 		if occurrence.covered() {
-			// One covering rule for binding, identity, evidence eligibility and
-			// the artifact key: a member with no location of its own is its
-			// covering artifact's bytes, so it takes that artifact's host,
-			// eligibility and key.
-			root, ok := coveringRoot(graph.Occurrences, byPath, occurrence.Path)
-			if ok {
-				cover := graph.Occurrences[root]
-				occurrence.CoveredBy = keyText(cover.Key())
-				occurrence.coverName, occurrence.coverVersion = cover.Name, cover.Version
-				occurrence.Member = strings.TrimPrefix(occurrence.Path, cover.Path+"/")
-				occurrence.Host = cover.Host
-				_, occurrence.Public = eligible[cover.Host]
-			} else {
-				// A bundled entry whose covering artifact is not in the lockfile
-				// is unbound anyway; it stays in the evidence request.
-				occurrence.Public = true
-			}
+			continue
+		}
+		if occurrence.PrivateLane != "" {
+			occurrence.Public = false
 			continue
 		}
 		switch {
@@ -256,7 +297,98 @@ func graphFromRecords(records []lockdiff.Record, locals []lockdiff.LocalPackage,
 			occurrence.Public = true
 		}
 	}
+	// Pass 2: covered (bundled) occurrences follow their covering artifact's
+	// host, key and public eligibility, except a private name is never public.
+	for i := range graph.Occurrences {
+		occurrence := &graph.Occurrences[i]
+		if !occurrence.covered() {
+			continue
+		}
+		root, ok := coveringRoot(graph.Occurrences, byPath, occurrence.Path)
+		if ok {
+			cover := graph.Occurrences[root]
+			occurrence.CoveredBy = keyText(cover.Key())
+			occurrence.coverName, occurrence.coverVersion = cover.Name, cover.Version
+			occurrence.Member = strings.TrimPrefix(occurrence.Path, cover.Path+"/")
+			occurrence.Host = cover.Host
+			_, hostEligible := eligible[cover.Host]
+			occurrence.Public = hostEligible && cover.PrivateLane == "" && occurrence.PrivateLane == ""
+		} else {
+			// A bundled entry whose covering artifact is not in the lockfile
+			// is unbound anyway; public ones stay in the evidence request,
+			// private ones never do.
+			occurrence.Public = occurrence.PrivateLane == ""
+		}
+	}
 	return graph
+}
+
+// annotatePrivate matches an occurrence's name, alias and declared name against
+// the operator's effective private-registry view. Different origins across the
+// names are a conflict; a match only by case folding is marked case_mismatch.
+func annotatePrivate(occ *Occurrence, view *privtrust.View, candidates ...string) {
+	origins := map[string]struct{}{}
+	ids := map[string]struct{}{}
+	matchedName := ""
+	seen := map[string]bool{}
+	for _, candidate := range candidates {
+		if candidate == "" || seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		m := view.Match("npm", candidate)
+		switch m.Lane {
+		case "private":
+			if matchedName == "" {
+				matchedName = candidate
+			}
+			origins[m.Origin] = struct{}{}
+			for _, id := range m.RegistryIDs {
+				ids[id] = struct{}{}
+			}
+		case "conflict":
+			if matchedName == "" {
+				matchedName = candidate
+			}
+			for _, o := range m.Origins {
+				origins[o] = struct{}{}
+			}
+			for _, id := range m.RegistryIDs {
+				ids[id] = struct{}{}
+			}
+		}
+	}
+	switch len(origins) {
+	case 0:
+		for _, candidate := range candidates {
+			if candidate == "" {
+				continue
+			}
+			if view.Match("npm", strings.ToLower(candidate)).Lane != "none" {
+				occ.PrivateLane = PrivateLaneCaseMismatch
+				if candidate != occ.Name {
+					occ.PrivateName = candidate
+				}
+				return
+			}
+		}
+	case 1:
+		occ.PrivateLane = PrivateLaneTrusted
+		for o := range origins {
+			occ.PrivateOrigin = o
+		}
+		occ.PrivateRegistries = sortedIDs(ids)
+		if matchedName != "" && matchedName != occ.Name {
+			occ.PrivateName = matchedName
+		}
+	default:
+		occ.PrivateLane = PrivateLaneConflict
+		occ.PrivateOrigins = sortedIDs(origins)
+		occ.PrivateRegistries = sortedIDs(ids)
+		if matchedName != "" && matchedName != occ.Name {
+			occ.PrivateName = matchedName
+		}
+	}
 }
 
 // coveringRoot walks up the bundled chain of a path to the first entry that is
