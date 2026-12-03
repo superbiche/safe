@@ -297,3 +297,45 @@ func TestFollowedAuthorityOnABundledMemberIsTheRootsAuthority(t *testing.T) {
 		t.Fatalf("followed: %+v %+v", r.Outcome, r.ConfirmedRecords)
 	}
 }
+
+// A named root whose Socket reading was rate_limited or unavailable and passed on a command override never produces a
+// confirmed record (2026-10-13 ruling), even when an adverse advisory on the same root was confirmed in the same command.
+func TestConfirmedRecordsExcludeRateLimitedAndUnavailableSocketOverrides(t *testing.T) {
+	target := graphOf(t, pkgs("a", "1.0.0"))
+	approval := accept(AcceptLocalExact, "a", "1.0.0")
+	// control: adverse advisory confirmed with clear Socket -> recorded
+	controlEv := evidenceOf(read("a", "1.0.0", hit("GHSA-h", SeverityHigh))).accepting(approval)
+	controlEv.Answered = []Answered{{Name: "a", Version: "1.0.0", Class: ClassAdverseAdvisory, Token: "WARN_TTY_OVERRIDE"}}
+	if r := Decide(Input{Target: target, Evidence: controlEv, Socket: socketOf(sroot("a", "1.0.0", SocketClear)),
+		Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: controlEv.Answered}}); r.Outcome.Status != "clear" || len(r.ConfirmedRecords) != 1 {
+		t.Fatalf("control: %+v %+v", r.Outcome, r.ConfirmedRecords)
+	}
+	// rate_limited on the same root alongside the confirmed adverse advisory: no confirmed record
+	rateRoot := sroot("a", "1.0.0", SocketRateLimited)
+	rateRoot.Causes = []string{"socket_rate_limited"}
+	rateEv := evidenceOf(read("a", "1.0.0", hit("GHSA-h", SeverityHigh))).accepting(approval)
+	rateEv.Answered = []Answered{
+		{Name: "a", Version: "1.0.0", Class: ClassAdverseAdvisory, Token: "WARN_TTY_OVERRIDE"},
+		{Name: "a", Version: "1.0.0", Class: ClassSocketRoot, Token: ""},
+	}
+	if r := Decide(Input{Target: target, Evidence: rateEv, Socket: socketOf(rateRoot),
+		Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: rateEv.Answered}}); r.Outcome.Status != "clear" || len(r.ConfirmedRecords) != 0 {
+		t.Fatalf("rate_limited: %+v %+v", r.Outcome, r.ConfirmedRecords)
+	}
+	// unavailable confirmed via Confirmations.Socket (already excluded by commandExcluded): no confirmed record
+	unavailRoot := sroot("a", "1.0.0", SocketUnavailable)
+	if r := Decide(Input{Target: target, Evidence: controlEv, Socket: socketOf(unavailRoot),
+		Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{{Name: "a", Version: "1.0.0"}}, Answered: controlEv.Answered}}); r.Outcome.Status != "clear" || len(r.ConfirmedRecords) != 0 || !r.Unjudged {
+		t.Fatalf("unavailable via command confirmation: %+v %+v unjudged=%v", r.Outcome, r.ConfirmedRecords, r.Unjudged)
+	}
+	// unavailable cleared without Confirmations.Socket (per-root guard): still no confirmed record
+	unavailEv := evidenceOf(read("a", "1.0.0", hit("GHSA-h", SeverityHigh))).accepting(approval)
+	unavailEv.Answered = []Answered{
+		{Name: "a", Version: "1.0.0", Class: ClassAdverseAdvisory, Token: "WARN_TTY_OVERRIDE"},
+		{Name: "a", Version: "1.0.0", Class: ClassSocketRoot, Token: ""},
+	}
+	if r := Decide(Input{Target: target, Evidence: unavailEv, Socket: socketOf(unavailRoot),
+		Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: unavailEv.Answered}}); r.Outcome.Status != "clear" || len(r.ConfirmedRecords) != 0 {
+		t.Fatalf("unavailable per-root guard: %+v %+v", r.Outcome, r.ConfirmedRecords)
+	}
+}

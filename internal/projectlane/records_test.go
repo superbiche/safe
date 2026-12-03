@@ -313,3 +313,185 @@ func TestARootNeedsItsPublishTimeOnlyWhenACooldownIsSet(t *testing.T) {
 		}
 	}
 }
+
+// OwnCleared on AdverseItem (ticket 2116): true only when the operator's own authority (local_exact_approval or
+// local_tolerance) clears EVERY adverse signal on the exact artifact and on the bytes it covers. Malice, a blocking advisory,
+// a signal nothing clears and one only a followed authority clears are false.
+func TestAdverseIdentitiesOwnClearedByClassAndClearance(t *testing.T) {
+	find := func(t *testing.T, r Report, name, version string) AdverseItem {
+		t.Helper()
+		for _, item := range r.Adverse {
+			if item.Name == name && item.Version == version {
+				return item
+			}
+		}
+		t.Fatalf("%s@%s missing from report.Adverse: %+v", name, version, r.Adverse)
+		return AdverseItem{}
+	}
+	low := sroot("pk", "1.0.0", SocketAdverse)
+	low.Causes = []string{"socket_low_score"}
+	young := releasesOf(3, SecurityFixExempt, reading("pk", "1.0.0", 10))
+	cleanEv := evidenceOf(read("pk", "1.0.0"))
+	advEv := evidenceOf(read("pk", "1.0.0", hit("GHSA-h1", SeverityHigh)))
+	blkEv := evidenceOf(read("pk", "1.0.0", hit("GHSA-c1", SeverityCritical)))
+	malEv := evidenceOf(read("pk", "1.0.0", mal("MAL-1")))
+	blEv := evidenceOf(read("pk", "1.0.0")).blocklisted("pk")
+	pkGraph := graphOf(t, pkgs("pk", "1.0.0"))
+	overridePk := confirmationsOf([]Identity{{Name: "pk", Version: "1.0.0"}}, false, nil)
+
+	cases := []struct {
+		name string
+		in   Input
+		want bool
+	}{
+		// Malice: always false, overridden or not
+		{"malice blocklist none", Input{Target: pkGraph, Evidence: blEv}, false},
+		{"malice blocklist overridden", Input{Target: pkGraph, Evidence: blEv, Confirmations: overridePk}, false},
+		{"malice malware overridden", Input{Target: pkGraph, Evidence: malEv, Confirmations: overridePk}, false},
+		{"malice socket blocked none", Input{Target: pkGraph, Evidence: cleanEv, Socket: socketOf(sroot("pk", "1.0.0", SocketBlocked))}, false},
+		{"malice socket blocked overridden", Input{Target: pkGraph, Evidence: cleanEv, Socket: socketOf(sroot("pk", "1.0.0", SocketBlocked)), Confirmations: overridePk}, false},
+		// ... and with the operator's approval of the artifact in place: an approval never makes malice the operator's own
+		{"malice blocklist with a local approval", Input{Target: pkGraph, Evidence: blEv.accepting(accept(AcceptLocalExact, "pk", "1.0.0")), Confirmations: overridePk}, false},
+		{"malice malware with a local approval", Input{Target: pkGraph, Evidence: malEv.accepting(accept(AcceptLocalExact, "pk", "1.0.0")), Confirmations: overridePk}, false},
+		{"malice socket blocked with a local approval", Input{Target: pkGraph, Evidence: cleanEv.accepting(accept(AcceptLocalExact, "pk", "1.0.0")), Socket: socketOf(sroot("pk", "1.0.0", SocketBlocked)), Confirmations: overridePk}, false},
+		// Blocking advisory: always false, cleared or not
+		{"blocking none", Input{Target: pkGraph, Evidence: blkEv}, false},
+		{"blocking local approval", Input{Target: pkGraph, Evidence: blkEv.accepting(accept(AcceptLocalExact, "pk", "1.0.0"))}, false},
+		{"blocking followed override", Input{Target: pkGraph, Evidence: blkEv.accepting(accept(AcceptFollowedOverride, "pk", "1.0.0", "GHSA-c1"))}, false},
+		// Adverse advisory: true only on local approval
+		{"adverse advisory none", Input{Target: pkGraph, Evidence: advEv}, false},
+		{"adverse advisory local approval", Input{Target: pkGraph, Evidence: advEv.accepting(accept(AcceptLocalExact, "pk", "1.0.0"))}, true},
+		{"adverse advisory followed grant", Input{Target: pkGraph, Evidence: advEv.accepting(accept(AcceptFollowedGrant, "pk", "1.0.0"))}, false},
+		{"adverse advisory followed install", Input{Target: pkGraph, Evidence: advEv.accepting(accept(AcceptFollowedInstall, "pk", "1.0.0"))}, false},
+		// Socket adverse: true on local approval or local tolerance, false on none or followed
+		{"socket adverse none", Input{Target: pkGraph, Evidence: cleanEv, Socket: socketOf(low)}, false},
+		{"socket adverse local approval", Input{Target: pkGraph, Evidence: cleanEv.accepting(accept(AcceptLocalExact, "pk", "1.0.0")), Socket: socketOf(low)}, true},
+		{"socket adverse tolerance", Input{Target: pkGraph, Evidence: cleanEv.accepting(tolerance("pk", "1.0.0", "socket_low_score")), Socket: socketOf(low)}, true},
+		{"socket adverse followed grant", Input{Target: pkGraph, Evidence: cleanEv.accepting(accept(AcceptFollowedGrant, "pk", "1.0.0")), Socket: socketOf(low)}, false},
+		{"socket adverse followed install", Input{Target: pkGraph, Evidence: cleanEv.accepting(accept(AcceptFollowedInstall, "pk", "1.0.0")), Socket: socketOf(low)}, false},
+		// Cooldown wait: true on local approval or local tolerance, false on none or followed
+		{"wait none", Input{Target: pkGraph, Evidence: cleanEv, Releases: young}, false},
+		{"wait local approval", Input{Target: pkGraph, Evidence: cleanEv.accepting(accept(AcceptLocalExact, "pk", "1.0.0")), Releases: young}, true},
+		{"wait tolerance", Input{Target: pkGraph, Evidence: cleanEv.accepting(tolerance("pk", "1.0.0", "release_too_new")), Releases: young}, true},
+		{"wait followed grant", Input{Target: pkGraph, Evidence: cleanEv.accepting(accept(AcceptFollowedGrant, "pk", "1.0.0")), Releases: young}, false},
+		{"wait followed install", Input{Target: pkGraph, Evidence: cleanEv.accepting(accept(AcceptFollowedInstall, "pk", "1.0.0")), Releases: young}, false},
+	}
+	for _, tc := range cases {
+		r := Decide(tc.in)
+		got := find(t, r, "pk", "1.0.0")
+		if got.OwnCleared != tc.want {
+			t.Errorf("%s: OwnCleared = %v, want %v (outcome=%+v)", tc.name, got.OwnCleared, tc.want, r.Outcome)
+		}
+	}
+
+	// A receipt is of ONE artifact, and so is the flag. An advisory item names every version of the package that carries the
+	// advisory and is cleared for all of them or for none: the flag is not read off it.
+	twoVersions := map[string]map[string]any{
+		"node_modules/pk":                   entry("pk", "1.0.0"),
+		"node_modules/host/node_modules/pk": entry("pk", "2.0.0"),
+		"node_modules/host":                 entry("host", "1.0.0"),
+	}
+	sameAdvisory := evidenceOf(read("pk", "1.0.0", hit("GHSA-h1", SeverityHigh)), read("pk", "2.0.0", hit("GHSA-h1", SeverityHigh)), read("host", "1.0.0"))
+	siblings := []struct {
+		name         string
+		ev           Evidence
+		first, other bool
+		cleared      bool
+	}{
+		// the approved version keeps its flag beside a sibling version nothing clears (the item is not cleared, the command stops)
+		{"approved beside an unaccepted sibling", sameAdvisory.accepting(accept(AcceptLocalExact, "pk", "1.0.0")), true, false, false},
+		// ... and beside a sibling version only a followed authority clears (the item is cleared, by both kinds)
+		{"approved beside a followed sibling", sameAdvisory.accepting(accept(AcceptLocalExact, "pk", "1.0.0"), accept(AcceptFollowedInstall, "pk", "2.0.0")), true, false, true},
+		{"both approved", sameAdvisory.accepting(accept(AcceptLocalExact, "pk", "1.0.0"), accept(AcceptLocalExact, "pk", "2.0.0")), true, true, true},
+		{"both followed", sameAdvisory.accepting(accept(AcceptFollowedGrant, "pk", "1.0.0"), accept(AcceptFollowedInstall, "pk", "2.0.0")), false, false, true},
+	}
+	for _, tc := range siblings {
+		r := Decide(Input{Target: graphOf(t, twoVersions), Evidence: tc.ev})
+		if len(r.Advisories.Introduced) != 1 || r.Advisories.Introduced[0].Cleared != tc.cleared {
+			t.Fatalf("%s: one advisory item for both versions, cleared=%v, is the premise: %+v", tc.name, tc.cleared, r.Advisories.Introduced)
+		}
+		if got := find(t, r, "pk", "1.0.0"); got.OwnCleared != tc.first {
+			t.Errorf("%s: pk@1.0.0 OwnCleared = %v, want %v", tc.name, got.OwnCleared, tc.first)
+		}
+		if got := find(t, r, "pk", "2.0.0"); got.OwnCleared != tc.other {
+			t.Errorf("%s: pk@2.0.0 OwnCleared = %v, want %v", tc.name, got.OwnCleared, tc.other)
+		}
+	}
+
+	// Two advisories on one artifact, the second also on a sibling version nothing clears: the approval clears both on the
+	// artifact it is of, and the sibling stays uncleared.
+	twoAdvEv := evidenceOf(
+		read("pk", "1.0.0", hit("GHSA-h1", SeverityHigh), hit("GHSA-h2", SeverityHigh)),
+		read("pk", "2.0.0", hit("GHSA-h2", SeverityHigh)),
+		read("host", "1.0.0"),
+	).accepting(accept(AcceptLocalExact, "pk", "1.0.0"))
+	r := Decide(Input{Target: graphOf(t, twoVersions), Evidence: twoAdvEv})
+	if got := find(t, r, "pk", "1.0.0"); !got.OwnCleared {
+		t.Errorf("two advisories under one approval: pk@1.0.0 OwnCleared = false, want true")
+	}
+	if got := find(t, r, "pk", "2.0.0"); got.OwnCleared {
+		t.Errorf("two advisories, the sibling not accepted: pk@2.0.0 OwnCleared = true, want false")
+	}
+
+	// Two signals on one artifact, one of them cleared by nothing of the operator's: an adverse advisory under the approval's
+	// answer for its own class only, and a wait no answer was given for in this command.
+	twoSignals := evidenceOf(read("pk", "1.0.0", hit("GHSA-h1", SeverityHigh))).accepting(accept(AcceptLocalExact, "pk", "1.0.0"))
+	twoSignals.Answered = []Answered{{Name: "pk", Version: "1.0.0", Class: ClassAdverseAdvisory, Token: "WARN_TTY_OVERRIDE"}}
+	r = Decide(Input{Target: pkGraph, Evidence: twoSignals, Releases: young,
+		Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: twoSignals.Answered}})
+	if got := find(t, r, "pk", "1.0.0"); got.OwnCleared {
+		t.Errorf("an advisory answered and a wait not yet answered: pk@1.0.0 OwnCleared = true, want false")
+	}
+
+	// The operator's own authority and a followed one on the SAME artifact: the approval or the tolerance alone clears it, so
+	// it is the operator's own, in whatever order the acceptances are listed.
+	both := []struct {
+		name string
+		in   Input
+	}{
+		{"advisory: followed listed first", Input{Target: pkGraph, Evidence: advEv.accepting(accept(AcceptFollowedInstall, "pk", "1.0.0"), accept(AcceptLocalExact, "pk", "1.0.0"))}},
+		{"advisory: approval listed first", Input{Target: pkGraph, Evidence: advEv.accepting(accept(AcceptLocalExact, "pk", "1.0.0"), accept(AcceptFollowedGrant, "pk", "1.0.0"))}},
+		{"socket: followed and tolerance", Input{Target: pkGraph, Evidence: cleanEv.accepting(accept(AcceptFollowedInstall, "pk", "1.0.0"), tolerance("pk", "1.0.0", "socket_low_score")), Socket: socketOf(low)}},
+		{"wait: followed and tolerance", Input{Target: pkGraph, Evidence: cleanEv.accepting(accept(AcceptFollowedGrant, "pk", "1.0.0"), tolerance("pk", "1.0.0", "release_too_new")), Releases: young}},
+	}
+	for _, tc := range both {
+		if got := find(t, Decide(tc.in), "pk", "1.0.0"); !got.OwnCleared {
+			t.Errorf("%s: OwnCleared = false, want true", tc.name)
+		}
+	}
+	// a tolerance that does not list the cause clears nothing of the operator's, whatever a followed authority clears
+	if got := find(t, Decide(Input{Target: pkGraph, Evidence: cleanEv.accepting(accept(AcceptFollowedInstall, "pk", "1.0.0"), tolerance("pk", "1.0.0", "release_too_new")), Socket: socketOf(low)}), "pk", "1.0.0"); got.OwnCleared {
+		t.Errorf("socket: followed, and a tolerance of another cause: OwnCleared = true, want false")
+	}
+
+	// Bundled member cleared by covering artifact's approval, while covering artifact itself has an uncleared Socket adverse
+	// (e.g. during a prompt loop where the advisory was answered for its own class only and Socket is still outstanding): false
+	bundled := bundledGraph("parent", "member")
+	parentLow := sroot("parent", "2.0.0", SocketAdverse)
+	parentLow.Causes = []string{"socket_low_score"}
+	bundEv := evidenceOf(read("parent", "2.0.0"), read("member", "2.0.0", hit("GHSA-b1", SeverityHigh))).
+		accepting(accept(AcceptLocalExact, "parent", "2.0.0"))
+	bundEv.Answered = []Answered{{Name: "parent", Version: "2.0.0", Class: ClassAdverseAdvisory, Token: "WARN_TTY_OVERRIDE"}}
+	r = Decide(Input{Target: graphOf(t, bundled), Evidence: bundEv, Socket: socketOf(parentLow),
+		Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: bundEv.Answered}})
+	if got := find(t, r, "parent", "2.0.0"); got.OwnCleared {
+		t.Errorf("member cleared, covering artifact uncleared: parent OwnCleared = true, want false")
+	}
+
+	// A member only a followed authority of its covering artifact clears, nothing adverse on the covering artifact itself:
+	// the artifact carries those bytes, so it is not the operator's own
+	bundFollowed := evidenceOf(read("parent", "2.0.0"), read("member", "2.0.0", hit("GHSA-b1", SeverityHigh))).
+		accepting(accept(AcceptFollowedInstall, "parent", "2.0.0"))
+	r = Decide(Input{Target: graphOf(t, bundled), Evidence: bundFollowed, Socket: socketOf(sroot("parent", "2.0.0", SocketClear))})
+	if got := find(t, r, "parent", "2.0.0"); got.OwnCleared {
+		t.Errorf("member cleared by a followed authority alone: parent OwnCleared = true, want false")
+	}
+
+	// Bundled member cleared by covering artifact's standing approval, nothing uncleared on covering artifact: true
+	bundStanding := evidenceOf(read("parent", "2.0.0"), read("member", "2.0.0", hit("GHSA-b1", SeverityHigh))).
+		accepting(accept(AcceptLocalExact, "parent", "2.0.0"))
+	r = Decide(Input{Target: graphOf(t, bundled), Evidence: bundStanding, Socket: socketOf(sroot("parent", "2.0.0", SocketClear))})
+	if got := find(t, r, "parent", "2.0.0"); !got.OwnCleared {
+		t.Errorf("member own-cleared and covering artifact clear: parent OwnCleared = false, want true")
+	}
+}

@@ -387,6 +387,58 @@ case_root_audit_and_revoke() {
   gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || true
   show revoke "$CASE/revoke.json"
   collect lane_revoke revoked "$CASE/revoke.json"
+  # ticket 2116: own_cleared true keeps operator-decision verdicts only; false/absent removes every verdict; GO and unknown are always removed
+  local verdict mode req want_revoked got_revoked ok_v=1
+  for verdict in WARN_TTY_OVERRIDE GO_SOCKET_DECLINED GO_PENDING_CONFIRMED WARN_TOLERATED GO GO_PENDING_SOCKET ALLOWED_VIA_FOLLOWED_GRANT ALLOWED_VIA_FOLLOWED_INSTALL UNKNOWN_VERDICT; do
+    for mode in true false absent; do
+      prepare_case "revoke-verdict-${verdict}-${mode}"
+      mkdir -p "$CASE_RUN_CONFIG"
+      jq -cn --arg v "$verdict" '{"packages":{"npm:other":{"version":"2.0.0","verdict":$v,"reasons":[],"evidence":"","source":"implicit-default","first_allowed":"2026-11-01T00:00:00Z","last_used":"2026-11-01","times_used":1}}}' > "$CASE_RUN_CONFIG/install-known.json"
+      case "$mode" in
+        true)   req='{"identities":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org","own_cleared":true}]}' ;;
+        false)  req='{"identities":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org","own_cleared":false}]}' ;;
+        absent) req='{"identities":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org"}]}' ;;
+      esac
+      want_revoked=1
+      if [[ "$mode" == true ]]; then
+        case "$verdict" in WARN_TTY_OVERRIDE|GO_SOCKET_DECLINED|GO_PENDING_CONFIRMED|WARN_TOLERATED) want_revoked=0 ;; esac
+      fi
+      printf '%s\n' "$req" > "$CASE/revoke-request.json"
+      gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || { ok_v=0; fail "revoke (${verdict}/${mode}): door failed"; continue; }
+      got_revoked="$(jq -r '.revoked | length' "$CASE/revoke.json" 2>/dev/null || echo bad)"
+      local present
+      present="$(jq -r 'if .packages["npm:other"] == null then 0 else 1 end' "$CASE_RUN_CONFIG/install-known.json" 2>/dev/null || echo bad)"
+      if [[ "$got_revoked" != "$want_revoked" || "$present" != "$((1 - want_revoked))" ]]; then
+        ok_v=0
+        fail "revoke (${verdict}/${mode}): revoked=${got_revoked} (want ${want_revoked}), present=${present}"
+      fi
+    done
+  done
+  (( ok_v )) && pass "revoke (own_cleared matrix): true keeps only WARN_TTY_OVERRIDE/GO_SOCKET_DECLINED/GO_PENDING_CONFIRMED/WARN_TOLERATED; GO, unknown and false/absent remove"
+  # a verdict that is not a string is an unknown verdict, whatever it holds: removed with the flag true (security review, round 1:
+  # a list that holds a kept verdict, or nothing, was found IN the list of kept verdicts as a sub-list and survived)
+  local shape ok_s=1
+  for shape in '["WARN_TTY_OVERRIDE"]' '["WARN_TTY_OVERRIDE","GO_SOCKET_DECLINED"]' '[]' '7' '{"verdict":"WARN_TOLERATED"}' 'true' 'null'; do
+    prepare_case "revoke-verdict-shape"
+    mkdir -p "$CASE_RUN_CONFIG"
+    jq -cn --argjson v "$shape" '{"packages":{"npm:other":{"version":"2.0.0","verdict":$v,"reasons":[],"evidence":"","source":"implicit-default","first_allowed":"2026-11-01T00:00:00Z","last_used":"2026-11-01","times_used":1}}}' > "$CASE_RUN_CONFIG/install-known.json"
+    printf '{"identities":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org","own_cleared":true}]}\n' > "$CASE/revoke-request.json"
+    gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || { ok_s=0; fail "revoke (verdict ${shape}): door failed"; continue; }
+    got_revoked="$(jq -r '.revoked | length' "$CASE/revoke.json" 2>/dev/null || echo bad)"
+    present="$(jq -r 'if .packages["npm:other"] == null then 0 else 1 end' "$CASE_RUN_CONFIG/install-known.json" 2>/dev/null || echo bad)"
+    if [[ "$got_revoked" != 1 || "$present" != 0 ]]; then
+      ok_s=0
+      fail "revoke (verdict ${shape}, own_cleared true): revoked=${got_revoked} (want 1), present=${present}"
+    fi
+  done
+  (( ok_s )) && pass "revoke (own_cleared true): a verdict that is not a string is removed (a list holding a kept verdict, an empty list, a number, an object, a boolean, null)"
+  # malformed own_cleared (non-boolean) is refused
+  printf '{"identities":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org","own_cleared":"yes"}]}\n' > "$CASE/revoke-bad.json"
+  if gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-bad.json" "$CASE/revoke-bad.out" 30; then
+    fail "revoke: non-boolean own_cleared was accepted"
+  else
+    pass "revoke: non-boolean own_cleared is refused"
+  fi
 }
 
 # ---- 6. package-audit <spec> --ecosystem npm --json: the audit a host-allow grant runs, read by `safe-run host-allow review` ----------------------
@@ -647,6 +699,12 @@ case_live_stand_in() {
   chk "acceptances" lane_acceptances
   printf '{"identities":[{"name":"a","version":"1.0.0","host":"registry.npmjs.org"}]}' | LIVE_REVOKED=a bash "$stand_in" lane-revoke > "$out"
   chk "revoke" lane_revoke
+  printf '{"identities":[{"name":"a","version":"1.0.0","host":"registry.npmjs.org","own_cleared":true}]}' | LIVE_REVOKED=a LIVE_REVOKED_VERDICT=GO bash "$stand_in" lane-revoke > "$out"
+  chk "revoke (own_cleared true, GO)" lane_revoke
+  printf '{"identities":[{"name":"a","version":"1.0.0","host":"registry.npmjs.org","own_cleared":true}]}' | LIVE_REVOKED=a LIVE_REVOKED_VERDICT=WARN_TTY_OVERRIDE bash "$stand_in" lane-revoke > "$out"
+  chk "revoke (own_cleared true, kept)" lane_revoke
+  [[ "$(jq -r '.revoked | length' "$out")" == 0 ]] || ok=0
+  if printf '{"identities":[{"name":"a","version":"1.0.0","host":"registry.npmjs.org","own_cleared":"yes"}]}' | LIVE_REVOKED=a bash "$stand_in" lane-revoke >/dev/null 2>&1; then ok=0; fi
   ( cd "$CASE" && bash "$stand_in" repo-audit . --deps-only --allow-missing-tools --result-out "$out" ) >/dev/null
   chk "scan" scan_result
   ( cd "$CASE" && LIVE_SCAN_PYTHON_CRITICAL=2 LIVE_SCAN_PARTIAL=1 bash "$stand_in" repo-audit . --deps-only --allow-missing-tools --result-out "$out" ) >/dev/null
@@ -1021,6 +1079,24 @@ case_stand_in_doors() {
   si_audit_wrapper "$CASE/standin-revoke-none" LIVE_REVOKED=
   line_stand="$(gate_fn safe_gate_project_lane_revoke "$CASE/standin-revoke-none" "$CASE/revoke-report.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
   [[ "$line_real" == "$line_stand" ]] && pass "equivalence (live stand-in, nothing to revoke): the gate says the same of both" || fail "equivalence (live stand-in, nothing to revoke): the real door gave '$line_real', the stand-in '$line_stand'"
+  # own_cleared: true forwarded by the gate — WARN_TTY_OVERRIDE kept by both, GO revoked by both
+  prepare_case equiv-revoke-own-kept
+  mkdir -p "$CASE_RUN_CONFIG"
+  printf '{"packages":{"npm:other":{"version":"2.0.0","verdict":"WARN_TTY_OVERRIDE","reasons":[],"evidence":"","source":"implicit-default","first_allowed":"2026-11-01T00:00:00Z","last_used":"2026-11-01","times_used":1}}}\n' > "$CASE_RUN_CONFIG/install-known.json"
+  printf '{"adverse":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org","own_cleared":true}]}\n' > "$CASE/revoke-own.json"
+  line_real="$(gate_fn safe_gate_project_lane_revoke "$SAFE_AUDIT" "$CASE/revoke-own.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
+  si_audit_wrapper "$CASE/standin-revoke-own-kept" LIVE_REVOKED=other LIVE_REVOKED_VERDICT=WARN_TTY_OVERRIDE
+  line_stand="$(gate_fn safe_gate_project_lane_revoke "$CASE/standin-revoke-own-kept" "$CASE/revoke-own.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
+  [[ -z "$line_real" && "$line_real" == "$line_stand" ]] && pass "equivalence (live stand-in, own_cleared keeps WARN_TTY_OVERRIDE): the gate says the same of both" \
+    || fail "equivalence (live stand-in, own_cleared keeps WARN_TTY_OVERRIDE): real='$line_real', stand-in='$line_stand'"
+  prepare_case equiv-revoke-own-go
+  gate_fn safe_gate_project_lane_audit_identity "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other@2.0.0 "$CASE/audit.err" || true
+  printf '{"adverse":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org","own_cleared":true}]}\n' > "$CASE/revoke-own.json"
+  line_real="$(gate_fn safe_gate_project_lane_revoke "$SAFE_AUDIT" "$CASE/revoke-own.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
+  si_audit_wrapper "$CASE/standin-revoke-own-go" LIVE_REVOKED=other LIVE_REVOKED_VERDICT=GO
+  line_stand="$(gate_fn safe_gate_project_lane_revoke "$CASE/standin-revoke-own-go" "$CASE/revoke-own.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
+  [[ -n "$line_real" && "$line_real" == "$line_stand" ]] && pass "equivalence (live stand-in, own_cleared revokes GO): the gate says the same of both" \
+    || fail "equivalence (live stand-in, own_cleared revokes GO): real='$line_real', stand-in='$line_stand'"
 }
 
 

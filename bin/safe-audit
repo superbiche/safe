@@ -8948,19 +8948,27 @@ lane_acceptances_command() {
 }
 
 # `lane-revoke`: the project lane's REMOVE-ONLY operation on the install receipts. It takes exact identities (name, version,
-# host) on stdin and removes the receipt of each through revoke_install_known, the function today's audit calls when its
-# evidence supersedes a receipt. It never audits, never touches the network and never calls a writer of receipts or approvals:
-# every path through it deletes an entry or does nothing, so it grants nothing, and it can neither create, promote nor refresh
-# a receipt. A receipt is removed only when its version is the one asked and its source is implicit-default (the source of an
-# artifact of the default registry); an identity from any other host, or whose receipt is of another source, is left alone.
+# host, and optional boolean own_cleared) on stdin and removes the receipt of each through revoke_install_known, the function
+# today's audit calls when its evidence supersedes a receipt. It never audits, never touches the network and never calls a
+# writer of receipts or approvals: every path through it deletes an entry or does nothing, so it grants nothing, and it can
+# neither create, promote nor refresh a receipt. A receipt is removed only when its version is the one asked and its source is
+# implicit-default (the source of an artifact of the default registry); an identity from any other host, or whose receipt is
+# of another source, is left alone. When own_cleared is absent or false, every matching receipt is removed whatever its verdict;
+# when own_cleared is true (every adverse signal on the artifact and the bytes it covers is an adverse advisory, adverse Socket
+# outcome or cooldown wait that the operator's own local approval or tolerance clears), operator-decision receipts
+# (WARN_TTY_OVERRIDE, GO_SOCKET_DECLINED, GO_PENDING_CONFIRMED, WARN_TOLERATED) are kept, while clean GO receipts (read by the
+# timeout fallback as clean evidence), GO_PENDING_SOCKET, followed verdicts and any unknown verdict are still removed. The
+# verdict is compared for equality with each of the four (IN), never searched for in the list: a verdict that is not a string
+# (a list that holds one of the four, an empty list) is an unknown verdict and is removed.
 # Operator approvals (the `.approvals` map) are not receipts and are untouched. No limit on the number of identities.
-#   lane-revoke < {"identities":[{"name","version","host"}]}  ->  {"revoked":[{"name","version"}]}
+#   lane-revoke < {"identities":[{"name","version","host","own_cleared"?}]}  ->  {"revoked":[{"name","version"}]}
 lane_revoke_command() {
-  local input item name version host file revoked='[]'
+  local input item name version host own_cleared file revoked='[]'
   if [[ -t 0 ]]; then die "lane-revoke: the request is read from stdin; refusing to wait on a terminal"; fi
   input=$(cat 2>/dev/null) || input=""
   if ! jq -e '(type == "object") and ((.identities | type) == "array")
-      and ([.identities[] | (.name | type == "string") and (.version | type == "string") and (.host | type == "string")] | all)' \
+      and ([.identities[] | (.name | type == "string") and (.version | type == "string") and (.host | type == "string")
+            and ((has("own_cleared") | not) or (.own_cleared | type == "boolean"))] | all)' \
       <<<"$input" >/dev/null 2>&1; then
     die "lane-revoke: expected {\"identities\":[{\"name\",\"version\",\"host\"}]} on stdin"
   fi
@@ -8968,9 +8976,11 @@ lane_revoke_command() {
   if [[ -f "$file" ]]; then
     while IFS= read -r item; do
       name=$(jq -r '.name' <<<"$item"); version=$(jq -r '.version' <<<"$item"); host=$(jq -r '.host' <<<"$item")
+      own_cleared=$(jq -r 'if .own_cleared == true then "true" else "false" end' <<<"$item")
       [[ -n "$name" && -n "$version" && "${host,,}" == "registry.npmjs.org" ]] || continue
-      jq -e --arg k "npm:$name" --arg v "$version" '(.packages[$k] // null) as $r
-        | $r != null and $r.version == $v and (($r.source // "implicit-default") == "implicit-default")' "$file" >/dev/null 2>&1 || continue
+      jq -e --arg k "npm:$name" --arg v "$version" --argjson own "$own_cleared" '(.packages[$k] // null) as $r
+        | $r != null and $r.version == $v and (($r.source // "implicit-default") == "implicit-default")
+        and (if $own then ($r.verdict | IN("WARN_TTY_OVERRIDE","GO_SOCKET_DECLINED","GO_PENDING_CONFIRMED","WARN_TOLERATED") | not) else true end)' "$file" >/dev/null 2>&1 || continue
       revoke_install_known npm "$name" "$version"
       if ! jq -e --arg k "npm:$name" --arg v "$version" '(.packages[$k] // null) | . != null and .version == $v' "$file" >/dev/null 2>&1; then
         revoked=$(jq -c --arg n "$name" --arg v "$version" '. + [{name: $n, version: $v}]' <<<"$revoked")

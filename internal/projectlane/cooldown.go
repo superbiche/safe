@@ -365,11 +365,15 @@ func judgeCooldown(in Input, baseline Graph, decided *Report) (CooldownReport, e
 		if len(fixes) > 0 {
 			wait.Remediates, wait.Enforced = fixes, true
 		}
-		wait.Cleared, wait.ClearedBy = waitCleared(candidate.Identity, in, []string{"release_too_new"}, ClassWait)
+		wait.Cleared, wait.ClearedBy = waitCleared(candidate.Identity, in, waitCauses(), ClassWait)
 		report.Waits = append(report.Waits, wait)
 	}
 	return report, nil
 }
+
+// waitCauses is what a standing tolerance has to list to clear a wait: the cause today's audit gives a version inside the
+// cooldown window. One definition for the decision (judgeCooldown) and for what it says of its own clearing (adverseIdentities).
+func waitCauses() []string { return []string{"release_too_new"} }
 
 // waitCleared says whether a standing acceptance clears a wait on every
 // artifact that carries the identity. The authorities are the adverse
