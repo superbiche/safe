@@ -73,6 +73,13 @@ def default_fixtures(marker_js):
                               [("dep-bundled", "1.0.0", S("postinstall"))])],
         "dep-both": [package("dep-both", "1.0.0", marker_js, S("postinstall"), None, {"binding.gyp": GYP})],
         "dep-plain": [package("dep-plain", "1.0.0", marker_js)],
+        # Depth-4 chain, optional, and peer dependency fixtures (ticket 2123 pin-invariance checks).
+        "dep-deep-1": [package("dep-deep-1", "1.0.0", marker_js, None, {"dependencies": {"dep-deep-2": "1.0.0"}})],
+        "dep-deep-2": [package("dep-deep-2", "1.0.0", marker_js, None, {"dependencies": {"dep-deep-3": "1.0.0"}})],
+        "dep-deep-3": [package("dep-deep-3", "1.0.0", marker_js, None, {"dependencies": {"dep-deep-4": "1.0.0"}})],
+        "dep-deep-4": [package("dep-deep-4", "1.0.0", marker_js)],
+        "dep-opt": [package("dep-opt", "1.0.0", marker_js)],
+        "dep-peer-host": [package("dep-peer-host", "1.0.0", marker_js, None, {"peerDependencies": {"dep-plain": "^1.0.0"}})],
     }
 
 

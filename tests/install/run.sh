@@ -182,6 +182,26 @@ case "${1:-}" in
                scoped: ($m | to_entries | map(select((.key | test("^@[^/]+:registry$")) and (.value | type == "string") and (.value != ""))) | from_entries)}'
         fi
         ;;
+      workspaces)
+        [[ "${NODE_WORKSPACES_STATUS:-0}" == "0" ]] || exit "${NODE_WORKSPACES_STATUS}"
+        if [[ -n "${NODE_WORKSPACES_JSON:-}" ]]; then
+          printf '%s' "${NODE_WORKSPACES_JSON}"
+        else
+          ws_cwd="$(/usr/bin/jq -r '.cwd // ""' <<<"${input}")"
+          ws_members="[]"
+          if [[ -n "${ws_cwd}" && -d "${ws_cwd}" ]]; then
+            while IFS= read -r ws_rel; do
+              [[ -n "${ws_rel}" ]] || continue
+              ws_rel="${ws_rel#./}"
+              ws_rel="${ws_rel%/package.json}"
+              ws_name="$(/usr/bin/jq -r '.name // ""' "${ws_cwd}/${ws_rel}/package.json" 2>/dev/null || true)"
+              [[ -n "${ws_name}" ]] || ws_name="${ws_rel##*/}"
+              ws_members="$(/usr/bin/jq -cn --argjson cur "${ws_members}" --arg n "${ws_name}" --arg p "${ws_rel}" '$cur + [{name:$n,path:$p}]')"
+            done < <(cd -- "${ws_cwd}" && /usr/bin/find . -mindepth 2 -name package.json -print 2>/dev/null | /usr/bin/sort)
+          fi
+          /usr/bin/jq -cn --argjson m "${ws_members}" '{members:$m}'
+        fi
+        ;;
     esac
     exit 0
     ;;
@@ -11869,6 +11889,9 @@ case_project_lane_a_project_inside_a_workspace_root_refuses() {
   (cd "${root}" && export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null && git init -q -b main && git add -A \
     && git -c user.name=l -c user.email=l@example.invalid commit -q -m base) >/dev/null 2>&1
   WORK_DIR="${member}"
+  local ws_probe_reply
+  ws_probe_reply="$(jq -cn --arg cwd "${root}" --slurpfile pkg "${root}/package.json" '{cwd:$cwd,pkg:$pkg[0]}' | "${NODE_BIN}/node" "${CASE_DIR}/lane-probe.cjs" "${NODE_DIR}/lib/node_modules/npm" workspaces)"
+  jq -e '.members == [{"name":"proj","path":"packages/member"}] or ((.members | length) == 1 and .members[0].path == "packages/member")' <<<"${ws_probe_reply}" >/dev/null 2>&1 || { fail "$FUNCNAME: fake node workspaces reply mismatch: ${ws_probe_reply}"; return; }
   local before
   before="$(lane_digests)"
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
@@ -12457,6 +12480,9 @@ case_project_lane_a_member_of_a_workspace_that_is_not_a_repository_refuses() {
   rm -rf "${member}/.git"
   printf '{"name":"root","private":true,"workspaces":["packages/*"]}\n' > "${root}/package.json"
   WORK_DIR="${member}"
+  local ws_probe_reply
+  ws_probe_reply="$(jq -cn --arg cwd "${root}" --slurpfile pkg "${root}/package.json" '{cwd:$cwd,pkg:$pkg[0]}' | "${NODE_BIN}/node" "${CASE_DIR}/lane-probe.cjs" "${NODE_DIR}/lib/node_modules/npm" workspaces)"
+  jq -e '.members == [{"name":"proj","path":"packages/member"}] or ((.members | length) == 1 and .members[0].path == "packages/member")' <<<"${ws_probe_reply}" >/dev/null 2>&1 || { fail "$FUNCNAME: fake node workspaces reply mismatch: ${ws_probe_reply}"; return; }
   local before
   before="$(lane_digests)"
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'

@@ -455,7 +455,8 @@ pass and warnings under `environment.release_follow`.
   ordinary setting; a key in doubt is on the list), a project `.npmrc` setting, a launcher the lane cannot identify; a link or special
   file where the lane needs a regular one; a live lockfile that is unsafe (a key outside the tree, an unsafe link) or not completely
   decoded (an entry that does not decode never hides an unsafe key: the core's admission reports every finding by code and the shell
-  branches on the code, an unsafe one first); a project inside a workspace root; the lane's own safety (its project, storage, lock and
+  branches on the code, an unsafe one first); a project that a workspace root above it selects as a member, a workspace root under
+  another workspace root, an ancestor `package.json` the lane cannot read as npm would; the lane's own safety (its project, storage, lock and
   programs), the reused guards, npm's own errors, and everything at or after the first evidence reading, after a decision or in the bind
   phase. Their way out is to remove the cause, and their line names no confirmation. At the operator's terminal the lane asks once
   (through the same outcome handler as every prompt: a failed read is 102 and no answer, an agent session is never asked) what is not
@@ -682,8 +683,9 @@ pass and warnings under `environment.release_follow`.
   reads its files from, refuse by name before the environment is replaced); an npm configuration the lane
   cannot carry, global mode set by configuration included; a failed guard; the same shapes when one of the
   files they come from exists only in uncommitted changes (mixed causes included) or the project is not in
-  a git work tree; an unsupported option; a workspace selection or a workspace shape the lane does not carry, and any
-  command run from a directory under a workspace root ([architecture](architecture.md#workspaces-in-the-project-lane));
+  a git work tree; an unsupported option; a workspace selection or a workspace shape the lane does not carry, and a
+  command run from a member of a workspace root above it, from a workspace root under another one, or under an ancestor
+  `package.json` the lane cannot read as npm would ([architecture](architecture.md#workspaces-in-the-project-lane));
   a launcher the lane cannot follow; a failed probe;
   `npm ci --package-lock-only`; and naming packages to `ci`, `dedupe` or `prune`. **Unchanged**: a global command, which is only a command whose
   arguments say so in the plain form (`-g` or `--global`, with no value; no npm run decides the route, and
@@ -896,10 +898,18 @@ pass and warnings under `environment.release_follow`.
   (trimmed, nothing else interpolated): one that is not a plain absolute path
   after that (blank, `~`, `${…}`, relative, a control character) or that lies inside
   the project refuses; the storage paths of the lane are made canonical and absolute
-  once, and a link in them is judged by where it leads. A project that sits inside
-  a workspace root (an ancestor, up to the filesystem root and whatever git says,
-  whose `package.json` declares `workspaces` or cannot be read) refuses, and its
-  line names that root. safe's data directory
+  once, and a link in them is judged by where it leads. The directories above the
+  project are read up to the filesystem root, whatever git says. A project that
+  declares no `workspaces` is served under them unless one of them is a workspace
+  root that selects it as a member, or holds a `package.json` the lane cannot read
+  as npm would (the line names that directory); once served, every npm command of
+  the lane carries `--no-workspaces`. A workspace root keeps the stricter rule: any
+  ancestor whose `package.json` declares `workspaces` or cannot be read refuses.
+  An ancestor entry that the lane's listing and its reading do not see alike
+  (gone, a link whose target is away, no longer regular or readable) refuses in
+  both cases, and the way out is to retry. The content is read once: a regular
+  `package.json` that appears or is rewritten above the project while the command
+  runs is not held (ticket 2134). safe's data directory
   and the temporary directory must not overlap the project in either direction, the
   lane's directories are private and not links before they are used, the committed
   lockfile comparison reads the git objects with replacement refs disabled, and

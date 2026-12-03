@@ -5201,12 +5201,12 @@ safe_gate_lane_resolve_command() {
 safe_gate_lane_capability() {
   local in="${SAFE_GATE_LANE_SCRATCH}/capability.in" out="${SAFE_GATE_LANE_SCRATCH}/capability.out" floor="11.12.1"
   jq -n --arg floor "${floor}" '$ARGS.positional as $o | {floor: $floor, options: $o}' \
-    --args allow-git git replace-registry-host cache logs-dir logs-max heading color loglevel min-release-age min-release-age-exclude > "${in}" || return 1
+    --args allow-git git replace-registry-host cache logs-dir logs-max heading color loglevel min-release-age min-release-age-exclude workspaces > "${in}" || return 1
   safe_gate_lane_probe_node capability "${in}" "${out}" || return 1
   # a positive "this npm lacks them" needs a semantic version and options that were asked about
   jq -e -s 'length == 1 and (.[0] | (.version | type == "string") and (.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.+-]*)?$"))
       and (.atFloor | type == "boolean") and (.missing | type == "array")
-      and ([.missing[] | . as $m | ["allow-git","git","replace-registry-host","cache","logs-dir","logs-max","heading","color","loglevel","min-release-age","min-release-age-exclude"] | index($m) != null] | all))' "${out}" >/dev/null 2>&1 || return 1
+      and ([.missing[] | . as $m | ["allow-git","git","replace-registry-host","cache","logs-dir","logs-max","heading","color","loglevel","min-release-age","min-release-age-exclude","workspaces"] | index($m) != null] | all))' "${out}" >/dev/null 2>&1 || return 1
   SAFE_GATE_LANE_CAP_VERSION="$(jq -r -s '.[0].version' "${out}")"
   jq -e -s '.[0] | .atFloor == true and (.missing | length) == 0' "${out}" >/dev/null 2>&1 || {
     SAFE_GATE_LANE_REASON="an npm (${SAFE_GATE_LANE_CAP_VERSION}) that is older than ${floor} or does not define $(jq -r -s '.[0].missing | join(", ")' "${out}") — it cannot be shown to keep git sources out"
@@ -5470,11 +5470,16 @@ safe_gate_project_lane_frozen_probe() {
 }
 
 # Compares two effective configurations, ignoring the settings the projection
-# sets on purpose. Prints the differing keys.
+# sets on purpose (and, when $3 == 1, the `workspaces` key pinned on purpose by
+# --no-workspaces for a standalone project under an ancestor manifest). Prints
+# the differing keys.
 safe_gate_project_lane_config_diff() {
-  jq -rn --argjson a "$1" --argjson b "$2" '
-    [ (($a | keys) + ($b | keys)) | unique | .[]
-      | select(. as $k | ["package-lock-only","dry-run","save","save-exact","save-dev","save-prod","save-optional","save-peer"] | index($k) | not)
+  local pin_no_ws="${3:-0}"
+  jq -rn --argjson a "$1" --argjson b "$2" --argjson pin_ws "${pin_no_ws}" '
+    (["package-lock-only","dry-run","save","save-exact","save-dev","save-prod","save-optional","save-peer"]
+     + (if $pin_ws == 1 then ["workspaces"] else [] end)) as $ignore
+    | [ (($a | keys) + ($b | keys)) | unique | .[]
+      | select(. as $k | $ignore | index($k) | not)
       | select($a[.] != $b[.]) ] | join(", ")' 2>/dev/null
 }
 
@@ -7057,27 +7062,229 @@ safe_gate_project_lane_log_private() {
   return 0
 }
 
-# An ancestor of the project, up to the filesystem root, whose manifest declares
-# workspaces. Prints its directory. An ancestor manifest that cannot be read counts
-# (a symbolic link to nothing, a directory, a file the lane may not read, text that is not JSON).
-safe_gate_project_lane_workspace_ancestor() {
-  local project_dir="$1" dir parent
-  # Walk to the filesystem root without consulting git: npm ignores .git boundaries
-  # when locating a workspace root, so a member or directory with its own .git
-  # directory or file (nested repo, submodule, worktree) under a workspace root
-  # must still be refused as inside that workspace root.
+# Validates safe-core beside SAFE_DIR once and sets SAFE_GATE_LANE_CORE (and caller's safe_core).
+safe_gate_project_lane_init_core() {
+  local verb="$1"
+  if [[ -n "${SAFE_GATE_LANE_CORE:-}" ]]; then
+    safe_core="${SAFE_GATE_LANE_CORE}"
+    return 0
+  fi
+  safe_core="${SAFE_DIR:-}/safe-core"
+  if [[ -z "${SAFE_DIR:-}" || ! -x "${safe_core}" ]]; then
+    safe_gate_project_lane_refuse 100 "${verb}" "safe-core is not installed, so the closure cannot be judged" "rerun install.sh"
+    return $?
+  fi
+  if ! safe_core_version="$("${safe_core}" --version 2>/dev/null)" || [[ -z "${SAFE_VERSION:-}" || "${safe_core_version}" != "${SAFE_VERSION}" ]]; then
+    safe_gate_project_lane_refuse 100 "${verb}" "safe-core ${safe_core_version:-unreadable} does not match safe ${SAFE_VERSION:-unknown} (audit-infrastructure breakage, not a package finding)" "rerun install.sh"
+    return $?
+  fi
+  SAFE_GATE_LANE_CORE="${safe_core}"
+  return 0
+}
+
+# Checks every ancestor of project_dir up to `/` (without consulting `.git`,
+# matching npm's @npmcli/config loadLocalPrefix). Sets caller locals
+# ancestor_manifest_seen and lane_pin_no_workspaces.
+# - When no ancestor has a package.json entry, returns 0 immediately (zero extra
+#   processes, no pin, nothing changed for projects without ancestor manifests).
+# - For a non-workspace project N: skips ancestor shapes npm ignores, evaluates
+#   membership via bounded Go snapshot + npm's own @npmcli/map-workspaces, refuses
+#   members with the workspace-root line and "cannot tell" ancestors with a true
+#   line, and otherwise sets lane_pin_no_workspaces=1 (Layer b) so every npm
+#   invocation of the lane carries --no-workspaces.
+# - For a workspace root W: keeps 1654's conservative rule (refused whenever any
+#   ancestor declares workspaces or cannot be read), with true lines naming why.
+safe_gate_project_lane_check_ancestors() {
+  local verb="$1" project_dir="$2" dir parent seen
+  local -a ancestors=() ancestors_seen=()
+  ancestor_manifest_seen=0
+  lane_pin_no_workspaces=0
+
+  # The listing keeps what it saw of each entry, through a link when it is one: that it resolves (e), to a
+  # regular file (f), that this user may read (r). safe-core reads the entry a moment later, and one reading
+  # cannot tell a shape that stands (a dangling link, a manifest nobody may read: npm ignores both) from the
+  # same shape held only for the time of the read. The two observations are compared below, and a shape the
+  # listing contradicts refuses (ticket 2123, review round 2).
   dir="${project_dir}"
   while [[ "${dir}" != "/" ]]; do
     parent="$(dirname -- "${dir}")"
     dir="${parent}"
     if [[ -e "${dir}/package.json" || -L "${dir}/package.json" ]]; then
-      if [[ ! -f "${dir}/package.json" || ! -r "${dir}/package.json" ]] || ! jq -e '.workspaces == null' "${dir}/package.json" >/dev/null 2>&1; then
-        printf '%s' "${dir}"
-        return 0
-      fi
+      seen=""
+      [[ ! -e "${dir}/package.json" ]] || seen+="e"
+      [[ ! -f "${dir}/package.json" ]] || seen+="f"
+      [[ ! -r "${dir}/package.json" ]] || seen+="r"
+      ancestors+=("${dir}")
+      ancestors_seen+=("${seen}")
     fi
   done
-  return 1
+  (( ${#ancestors[@]} > 0 )) || return 0
+
+  ancestor_manifest_seen=1
+  safe_gate_project_lane_init_core "${verb}" || return $?
+
+  local proj_is_ws=0 check_doc="${SAFE_GATE_LANE_SCRATCH}/project-has-ws.json" check_rc=0
+  if [[ -f "${project_dir}/package.json" && ! -L "${project_dir}/package.json" ]]; then
+    "${SAFE_GATE_LANE_CORE}" project-workspaces --check-only --project "${project_dir}" >"${check_doc}" 2>/dev/null || check_rc=$?
+    if (( check_rc == 0 )) && jq -e -s 'length == 1 and (.[0] | .schema_version == 1 and .has_workspaces == true)' "${check_doc}" >/dev/null 2>&1; then
+      proj_is_ws=1
+    fi
+  fi
+
+  local anc_flag="--ancestor"
+  (( ! proj_is_ws )) || anc_flag="--strict-ancestor"
+
+  local anc anc_idx=0 anc_snap anc_doc anc_map anc_rc anc_map_rc anc_clean anc_reason anc_detail anc_reason_clean anc_detail_clean anc_code anc_code_clean project_rel
+  local anc_seen anc_skipped anc_changed
+  local first_ws_nonmember=""
+  for anc in "${ancestors[@]}"; do
+    anc_idx=$(( anc_idx + 1 ))
+    anc_snap="${SAFE_GATE_LANE_SCRATCH}/ancestor-${anc_idx}"
+    anc_doc="${SAFE_GATE_LANE_SCRATCH}/ancestor-${anc_idx}.json"
+    anc_map="${SAFE_GATE_LANE_SCRATCH}/ancestor-${anc_idx}-map.json"
+    anc_clean="$(safe_gate_lane_clean "${anc}")"
+    if ! mkdir -m 700 -- "${anc_snap}" 2>/dev/null; then
+      safe_gate_project_lane_refuse 100 "${verb}" "cannot prepare ancestor workspace check for ${anc_clean} (audit-infrastructure breakage, not a package finding)" "fix temporary storage and retry"
+      return $?
+    fi
+    anc_rc=0
+    "${SAFE_GATE_LANE_CORE}" project-workspaces "${anc_flag}" --project "${anc}" --snapshot-dir "${anc_snap}" >"${anc_doc}" 2>"${SAFE_GATE_LANE_SCRATCH}/ancestor-${anc_idx}.err" || anc_rc=$?
+    if (( anc_rc != 0 )) || ! jq -e -s 'length == 1 and (.[0] | .schema_version == 1 and (.ok | type == "boolean") and (.has_workspaces | type == "boolean") and (.candidates | type == "array"))' "${anc_doc}" >/dev/null 2>&1; then
+      safe_gate_project_lane_refuse 100 "${verb}" "cannot check ancestor workspace root ${anc_clean} (audit-infrastructure breakage, not a package finding)" "rerun install.sh or run safe doctor, then retry"
+      return $?
+    fi
+    # What the listing saw against what safe-core read. Listed above and not there at the read (the entry, or
+    # its directory), or read in a shape the listing contradicts: the entry changed under the check and may be
+    # back, or itself again, when npm runs. Never "declares no workspaces", for a workspace root (which carries
+    # no pin: review round 1, the root was served and npm wrote above it) as for a project (review round 2: a
+    # member was served while the target of the root's linked manifest was away).
+    anc_seen="${ancestors_seen[anc_idx - 1]}"
+    anc_changed=""
+    if jq -e '.ok == false' "${anc_doc}" >/dev/null 2>&1; then
+      case "$(jq -r '.detail // ""' "${anc_doc}" 2>/dev/null)" in
+        "ancestor package.json vanished during the check") anc_changed="it was there, then gone" ;;
+        "ancestor directory vanished during the check") anc_changed="its directory was there, then gone or replaced" ;;
+      esac
+    elif jq -e '.has_workspaces == false' "${anc_doc}" >/dev/null 2>&1; then
+      anc_skipped="$(jq -r '.skipped // ""' "${anc_doc}" 2>/dev/null)"
+      case "${anc_skipped}" in
+        dangling_symlink | symlink_target_permission)
+          [[ -z "${anc_seen}" ]] || anc_changed="its link's target was there, then not" ;;
+        symlink_to_non_regular | not_regular)
+          [[ "${anc_seen}" != *f* ]] || anc_changed="it was a regular file, then not" ;;
+        manifest_permission)
+          [[ "${anc_seen}" != *r* ]] || anc_changed="it was readable, then not" ;;
+        directory_permission)
+          # Not a change for sure: a directory this user may search and not read stands like that, and npm
+          # reads the manifest by its path all the same. The lane's reader opens the directory first.
+          if [[ "${anc_seen}" == *r* ]]; then
+            safe_gate_project_lane_refuse 100 "${verb}" "the lane cannot open ancestor directory ${anc_clean}, whose package.json is readable by its path, so the lane cannot tell whether ${anc_clean} is a workspace root" "give this user read access to ${anc_clean}, move the project outside ${anc_clean}, or put this project on the one-shot route (safe run one-shot-project add)"
+            return $?
+          fi ;;
+        not_json | not_object | no_workspaces_key | falsy_workspaces) ;;
+        *)
+          # For a project every "declares no workspaces" answer names its reading; one that does not is not
+          # an answer the gate knows how to hold against its listing.
+          if (( ! proj_is_ws )); then
+            safe_gate_project_lane_refuse 100 "${verb}" "cannot check ancestor workspace root ${anc_clean} (audit-infrastructure breakage, not a package finding)" "rerun install.sh or run safe doctor, then retry"
+            return $?
+          fi ;;
+      esac
+    fi
+    if [[ -n "${anc_changed}" ]]; then
+      safe_gate_project_lane_refuse 100 "${verb}" "ancestor manifest ${anc_clean}/package.json changed between the lane's listing and its reading (${anc_changed}), so the lane cannot tell whether ${anc_clean} is a workspace root" "retry the command once nothing is moving or rewriting ${anc_clean} or its package.json"
+      return $?
+    fi
+    if jq -e '.ok == false' "${anc_doc}" >/dev/null 2>&1; then
+      anc_reason="$(jq -r '.reason // "workspace_invalid"' "${anc_doc}" 2>/dev/null)"
+      anc_detail="$(jq -r '.detail // "invalid workspace configuration"' "${anc_doc}" 2>/dev/null)"
+      anc_reason_clean="$(safe_gate_lane_clean "${anc_reason}")"
+      anc_detail_clean="$(safe_gate_lane_clean "${anc_detail}")"
+      if (( proj_is_ws )); then
+        if [[ "${anc_detail}" == "ancestor package.json is a dangling symbolic link" ]]; then
+          safe_gate_project_lane_refuse 100 "${verb}" "ancestor manifest ${anc_clean}/package.json is a dangling symbolic link, so the lane cannot verify this workspace root has no workspace ancestor" "remove or repair ${anc_clean}/package.json, or move this workspace outside ${anc_clean}"
+          return $?
+        elif [[ "${anc_detail}" == "ancestor package.json is a symbolic link" ]]; then
+          safe_gate_project_lane_refuse 100 "${verb}" "ancestor manifest ${anc_clean}/package.json is a symbolic link, so the lane cannot verify this workspace root has no workspace ancestor" "replace ${anc_clean}/package.json with a regular file (or remove it), or move this workspace outside ${anc_clean}"
+          return $?
+        elif [[ "${anc_detail}" == "ancestor package.json is a directory" || "${anc_detail}" == "ancestor package.json is not a regular file" ]]; then
+          safe_gate_project_lane_refuse 100 "${verb}" "ancestor manifest ${anc_clean}/package.json is not a regular file (${anc_detail_clean}), so the lane cannot verify this workspace root has no workspace ancestor" "remove or replace ${anc_clean}/package.json, or move this workspace outside ${anc_clean}"
+          return $?
+        elif [[ "${anc_reason}" == "workspace_cap_exceeded" ]]; then
+          safe_gate_project_lane_refuse 100 "${verb}" "cannot tell whether this workspace root is a member of ${anc_clean} (${anc_reason_clean}: ${anc_detail_clean})" "narrow or remove workspaces in ${anc_clean}/package.json, or move this workspace outside ${anc_clean}"
+          return $?
+        elif [[ "${anc_reason}" == "workspace_malformed" && "${anc_detail}" == "root package.json:"* ]]; then
+          safe_gate_project_lane_refuse 100 "${verb}" "ancestor manifest ${anc_clean}/package.json cannot be parsed (${anc_detail_clean}), so the lane cannot verify this workspace root has no workspace ancestor" "fix or remove ${anc_clean}/package.json, or move this workspace outside ${anc_clean}"
+          return $?
+        elif [[ "${anc_reason}" == "workspace_unreadable" && "${anc_detail}" == "ancestor package.json:"* ]]; then
+          safe_gate_project_lane_refuse 100 "${verb}" "ancestor manifest ${anc_clean}/package.json cannot be read (${anc_detail_clean}), so the lane cannot verify this workspace root has no workspace ancestor" "fix permissions on ${anc_clean}/package.json, or move this workspace outside ${anc_clean}"
+          return $?
+        else
+          safe_gate_project_lane_refuse 100 "${verb}" "cannot tell whether this workspace root is a member of ${anc_clean} (${anc_reason_clean}: ${anc_detail_clean})" "fix ${anc_clean}/package.json or the workspace tree under ${anc_clean}, or move this workspace outside ${anc_clean}"
+          return $?
+        fi
+      else
+        if [[ "${anc_detail}" == "ancestor package.json is a symbolic link to a regular file" ]]; then
+          safe_gate_project_lane_refuse 100 "${verb}" "ancestor manifest ${anc_clean}/package.json is a symbolic link, so the lane cannot tell whether ${anc_clean} is a workspace root" "replace ${anc_clean}/package.json with a regular file, move the project outside ${anc_clean}, or put this project on the one-shot route (safe run one-shot-project add)"
+          return $?
+        elif [[ "${anc_reason}" == "workspace_cap_exceeded" ]]; then
+          safe_gate_project_lane_refuse 100 "${verb}" "cannot tell whether this project is a workspace member of ${anc_clean} (${anc_reason_clean}: ${anc_detail_clean})" "narrow or remove workspaces in ${anc_clean}/package.json, move the project outside ${anc_clean}, or put this project on the one-shot route (safe run one-shot-project add)"
+          return $?
+        elif [[ "${anc_reason}" == "workspace_malformed" ]]; then
+          safe_gate_project_lane_refuse 100 "${verb}" "cannot tell whether this project is a workspace member of ${anc_clean} (${anc_reason_clean}: ${anc_detail_clean})" "fix ${anc_clean}/package.json, or move the project outside ${anc_clean}"
+          return $?
+        else
+          safe_gate_project_lane_refuse 100 "${verb}" "cannot tell whether this project is a workspace member of ${anc_clean} (${anc_reason_clean}: ${anc_detail_clean})" "fix ${anc_clean}/package.json or the workspace tree under ${anc_clean}, move the project outside ${anc_clean}, or put this project on the one-shot route (safe run one-shot-project add)"
+          return $?
+        fi
+      fi
+    fi
+    if jq -e '.has_workspaces == false' "${anc_doc}" >/dev/null 2>&1; then
+      continue
+    fi
+    # Ancestor declares workspaces: evaluate exact membership with npm's own @npmcli/map-workspaces.
+    anc_map_rc=0
+    safe_gate_lane_map_workspaces "${anc_snap}" "${anc_map}" || anc_map_rc=$?
+    if (( anc_map_rc == 4 )); then
+      anc_code="$(jq -r '.error_code // ""' "${anc_map}" 2>/dev/null)"
+      anc_code_clean="$(safe_gate_lane_clean "${anc_code}")"
+      safe_gate_project_lane_refuse 100 "${verb}" "ancestor workspace root ${anc_clean} was rejected by npm (${anc_code_clean}), so the lane cannot tell whether this project is a member" "fix the workspace configuration or member manifests under ${anc_clean}, or move the project outside ${anc_clean}"
+      return $?
+    elif (( anc_map_rc != 0 )); then
+      safe_gate_project_lane_refuse 100 "${verb}" "cannot check ancestor workspace root ${anc_clean} (audit-infrastructure breakage, not a package finding)" "rerun install.sh or run safe doctor, then retry"
+      return $?
+    fi
+    if ! jq -e --slurpfile disc "${anc_doc}" '
+        ([$disc[0].candidates[].path]) as $cands
+        | (.members | map(.path) | length == (unique | length))
+        and ([.members[].path | . as $p | $cands | index($p) != null] | all)' "${anc_map}" >/dev/null 2>&1; then
+      safe_gate_project_lane_refuse 100 "${verb}" "cannot check ancestor workspace root ${anc_clean} (workspace discovery and @npmcli/map-workspaces disagreed; audit-infrastructure breakage, not a package finding)" "retry or report this workspace pattern"
+      return $?
+    fi
+    if [[ "${anc}" == "/" ]]; then
+      project_rel="${project_dir#/}"
+    else
+      project_rel="${project_dir#"${anc}/"}"
+    fi
+    if jq -e --arg rel "${project_rel}" 'any(.members[]; .path == $rel)' "${anc_map}" >/dev/null 2>&1; then
+      safe_gate_project_lane_refuse 100 "${verb}" "a project inside the workspace root ${anc_clean}" "run the command from ${anc_clean} and select the workspace member with -w <member>"
+      return $?
+    fi
+    if (( proj_is_ws )) && [[ -z "${first_ws_nonmember}" ]]; then
+      first_ws_nonmember="${anc}"
+    fi
+  done
+
+  if (( proj_is_ws )) && [[ -n "${first_ws_nonmember}" ]]; then
+    local ws_anc_clean
+    ws_anc_clean="$(safe_gate_lane_clean "${first_ws_nonmember}")"
+    safe_gate_project_lane_refuse 100 "${verb}" "a workspace root under the workspace root ${ws_anc_clean}, outside its members (the lane serves a workspace root only when no directory above it declares workspaces)" "move this workspace outside ${ws_anc_clean}, or remove workspaces from ${ws_anc_clean}/package.json"
+    return $?
+  fi
+  if (( ! proj_is_ws )); then
+    lane_pin_no_workspaces=1
+  fi
+  return 0
 }
 
 # The reserved status of the lane's subshell: "hand this command to today's gate". The lane's own
@@ -7437,6 +7644,8 @@ safe_gate_project_lane_run() {
   local -a compat_reasons=() compat_cause_start=() compat_cause_count=() compat_cause_files=()
   local npmrc_unadmitted=0 has_save_flag=0
   local ws_mode=0 ws_any_flag=0 ws_all=0 ws_none=0 ws_include_root=0 ws_exclude_root=0
+  local ancestor_manifest_seen=0 lane_pin_no_workspaces=0
+  local -a pin_args=()
   local -a ws_selected_raw=() ws_cli_args=() ws_members=() ws_member_flags=() ws_member_bins=()
   local -a ws_selected_members=() ws_selected_roots=() ws_dropped_members=()
   local -A ws_member_name=() ws_member_sha=()
@@ -7652,11 +7861,26 @@ safe_gate_project_lane_run() {
       return $?
       ;;
   esac
-  # A project inside a workspace root: npm would select the ancestor, and the lane judges
-  # workspaces from their root. Refused (never confirmable), naming the root and -w remedy.
-  if value="$(safe_gate_project_lane_workspace_ancestor "${project_dir}")"; then
-    safe_gate_project_lane_refuse 100 "${verb}" "a project inside the workspace root ${value}" "run the command from ${value} and select the workspace member with -w <member>"
-    return $?
+  # Ancestor workspace check (ticket 2123): runs before argument parsing so from
+  # a workspace member directory the member line wins even if --no-workspaces was
+  # typed, while standalone non-workspace projects outside every ancestor's patterns
+  # proceed with Layer (b) --no-workspaces pinning.
+  #
+  # Invariant the --no-workspaces pin rests on: NO pinned npm invocation of the
+  # lane reifies onto an existing node_modules (projections use --package-lock-only
+  # in a scratch copy without node_modules; frozen probes/checks use config list /
+  # ci --dry-run; project-bind runs npm ci in a fresh empty .safe-bind-* staging
+  # directory). On npm 11.20.0, 12.2.1 and 12.2.2, --no-workspaces sets
+  # workspacesEnabled=false in @npmcli/arborist, which makes diffTrees()
+  # (arborist/lib/arborist/reify.js) filter diffs via root.edgesOut (leaving
+  # extraneous top-level node_modules entries unpruned on disk) and makes prune()
+  # (arborist/lib/arborist/build-ideal-tree.js) call excludeWorkspacesDependencySet()
+  # (arborist/lib/arborist/index.js), whose getChildren walks tree.edgesOut instead
+  # of node.edgesOut. Both affect only reifying onto an existing node_modules,
+  # which no pinned lane invocation ever does (enforced by tests/install/project_lane_workspaces.sh).
+  safe_gate_project_lane_check_ancestors "${verb}" "${project_dir}" || return $?
+  if (( lane_pin_no_workspaces )); then
+    pin_args=(--no-workspaces)
   fi
   # One exclusive kernel lock on the project directory, held until this process
   # exits, dry runs included.
@@ -7864,16 +8088,7 @@ safe_gate_project_lane_run() {
     return $?
   fi
 
-  safe_core="${SAFE_DIR:-}/safe-core"
-  if [[ -z "${SAFE_DIR:-}" || ! -x "${safe_core}" ]]; then
-    safe_gate_project_lane_refuse 100 "${verb}" "safe-core is not installed, so the closure cannot be judged" "rerun install.sh"
-    return $?
-  fi
-  if ! safe_core_version="$("${safe_core}" --version 2>/dev/null)" || [[ -z "${SAFE_VERSION:-}" || "${safe_core_version}" != "${SAFE_VERSION}" ]]; then
-    safe_gate_project_lane_refuse 100 "${verb}" "safe-core ${safe_core_version:-unreadable} does not match safe ${SAFE_VERSION:-unknown} (audit-infrastructure breakage, not a package finding)" "rerun install.sh"
-    return $?
-  fi
-  SAFE_GATE_LANE_CORE="${safe_core}"
+  safe_gate_project_lane_init_core "${verb}" || return $?
   # --- workspace discovery and member map (ticket 1654) -------------------------
   # Go lists candidate manifests (strict superset by construction, no symlinks,
   # bounded by exported caps) into ${snap}; npm's own @npmcli/map-workspaces
@@ -7893,6 +8108,10 @@ safe_gate_project_lane_run() {
     return $?
   fi
   if jq -e '.has_workspaces == true' "${ws_doc}" >/dev/null 2>&1; then
+    if (( lane_pin_no_workspaces )); then
+      safe_gate_project_lane_refuse 100 "${verb}" "package.json declared workspaces after the ancestor check (concurrent modification)" "retry the command"
+      return $?
+    fi
     ws_mode=1
     local ws_map_rc=0
     safe_gate_lane_map_workspaces "${snap}" "${ws_map}" || ws_map_rc=$?
@@ -8426,7 +8645,7 @@ safe_gate_project_lane_run() {
 
   # The frozen invocation, probed as npm will see it, with the same settings
   # as the projection. Workspace selection carries to materialisation for ci only.
-  frozen_args=(ci --ignore-scripts --no-audit --no-fund "--git=${SAFE_GATE_LANE_GIT}" --allow-git=none "${dest[@]}" ${carry[@]+"${carry[@]}"})
+  frozen_args=(ci --ignore-scripts --no-audit --no-fund "--git=${SAFE_GATE_LANE_GIT}" --allow-git=none "${dest[@]}" ${pin_args[@]+"${pin_args[@]}"} ${carry[@]+"${carry[@]}"})
   if [[ "${verb}" == "ci" ]] && (( ${#ws_cli_args[@]} )); then
     frozen_args+=("${ws_cli_args[@]}")
   fi
@@ -8436,7 +8655,7 @@ safe_gate_project_lane_run() {
     safe_gate_project_lane_refuse 100 "${verb}" "cannot prepare the frozen probe (audit-infrastructure breakage, not a package finding)" "fix temporary storage and retry"
     return $?
   }
-  frozen_json="$(safe_gate_project_lane_frozen_probe "${frozen}" "${dest[@]}" ${carry[@]+"${carry[@]}"})" || frozen_json=""
+  frozen_json="$(safe_gate_project_lane_frozen_probe "${frozen}" "${dest[@]}" ${pin_args[@]+"${pin_args[@]}"} ${carry[@]+"${carry[@]}"})" || frozen_json=""
   safe_gate_project_lane_config_seen "${frozen_json}"
   if ! safe_gate_lane_one_doc 'type == "object"' "${frozen_json}"; then
     safe_gate_project_lane_refuse 100 "${verb}" "npm's configuration for the frozen installation cannot be read (audit-infrastructure breakage, not a package finding)" "fix npm configuration and retry — safe doctor"
@@ -8448,6 +8667,10 @@ safe_gate_project_lane_run() {
   fi
   if [[ "$(jq -cS . "${scratch}/registries-snap.json" 2>/dev/null)" != "$(jq -cS . "${scratch}/registries-frozen.json" 2>/dev/null)" ]]; then
     safe_gate_project_lane_unsupported "${verb}" "an npm registry configuration the frozen installation reads differently from the projection"
+    return $?
+  fi
+  if (( lane_pin_no_workspaces )) && ! jq -e '.workspaces == false' <<<"${frozen_json}" >/dev/null 2>&1; then
+    safe_gate_project_lane_refuse 100 "${verb}" "npm did not honour --no-workspaces in its effective configuration, so the lane cannot guarantee npm will stay inside this project" "run safe doctor or update npm, then retry"
     return $?
   fi
   if (( ! lock_only )) && jq -e '."package-lock-only" == true' <<<"${frozen_json}" >/dev/null 2>&1; then
@@ -8468,7 +8691,7 @@ safe_gate_project_lane_run() {
     safe_gate_project_lane_unsupported "${verb}" "${value}"
     return $?
   fi
-  differing="$(safe_gate_project_lane_config_diff "${config_json}" "${frozen_json}")" || differing="?"
+  differing="$(safe_gate_project_lane_config_diff "${config_json}" "${frozen_json}" "${lane_pin_no_workspaces}")" || differing="?"
   if [[ -n "${differing}" ]]; then
     safe_gate_project_lane_unsupported "${verb}" "an npm configuration the frozen installation reads differently from the projection (${differing})"
     return $?
@@ -8514,7 +8737,7 @@ safe_gate_project_lane_run() {
       return $?
     fi
     safe_gate_lane_npm_in "${proj}" --package-lock-only --ignore-scripts --no-audit --no-fund \
-      "--git=${SAFE_GATE_LANE_GIT}" --allow-git=none "${dest[@]}" "${capture_flags[@]}" "${proj_args[@]}" >"${scratch}/npm-projection.log" 2>&1 || rc=$?
+      "--git=${SAFE_GATE_LANE_GIT}" --allow-git=none "${dest[@]}" "${capture_flags[@]}" ${pin_args[@]+"${pin_args[@]}"} "${proj_args[@]}" >"${scratch}/npm-projection.log" 2>&1 || rc=$?
     if (( rc != 0 )); then
       safe_gate_lane_show_npm_error "${scratch}/npm-projection.log"
       safe_gate_project_lane_refuse "${rc}" "${verb}" "the projection failed with npm exit ${rc}${SAFE_GATE_LANE_NPM_CODE:+ (code ${SAFE_GATE_LANE_NPM_CODE})}; ${SAFE_GATE_LANE_NPM_SHOWN_TEXT}" "fix the cause npm printed and retry"
@@ -9013,7 +9236,7 @@ safe_gate_project_lane_frozen_check() {
     check_ws=("${ws_cli_args[@]}")
   fi
   safe_gate_lane_npm_in "${frozen}" ci --dry-run --ignore-scripts --no-audit --no-fund \
-    "--git=${SAFE_GATE_LANE_GIT}" --allow-git=none "${dest[@]}" "${capture_flags[@]}" ${carry[@]+"${carry[@]}"} ${check_ws[@]+"${check_ws[@]}"} >"${scratch}/npm-frozen-check.log" 2>&1 || rc=$?
+    "--git=${SAFE_GATE_LANE_GIT}" --allow-git=none "${dest[@]}" "${capture_flags[@]}" ${pin_args[@]+"${pin_args[@]}"} ${carry[@]+"${carry[@]}"} ${check_ws[@]+"${check_ws[@]}"} >"${scratch}/npm-frozen-check.log" 2>&1 || rc=$?
   if (( rc != 0 )); then
     safe_gate_lane_show_npm_error "${scratch}/npm-frozen-check.log"
     safe_gate_project_lane_refuse "${rc}" "${verb}" "npm's own frozen check failed with npm exit ${rc}${SAFE_GATE_LANE_NPM_CODE:+ (code ${SAFE_GATE_LANE_NPM_CODE})}; ${SAFE_GATE_LANE_NPM_SHOWN_TEXT}" "${todo}"

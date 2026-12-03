@@ -3,11 +3,16 @@
 package projectlane
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"sort"
 	"strings"
+	"syscall"
+
+	"github.com/superbiche/safe/internal/strictjson"
 )
 
 // DiscoverWorkspaces inspects projectDir's root package.json and, when it
@@ -53,6 +58,244 @@ func DiscoverWorkspaces(projectDir, snapshotDir string, limits WorkspaceLimits) 
 		return refuse(ReasonWorkspaceUnreadable, fmt.Sprintf("root package.json: %v", err))
 	}
 
+	return discoverWorkspacesFromRoot(root, rootRaw, snapshotDir, lim)
+}
+
+// ProjectHasWorkspaces inspects only projectDir/package.json (without walking
+// any member directories) to report whether the project itself declares a
+// non-null `workspaces` field. Used before ancestor inspection so a workspace
+// root (W) keeps its conservative ancestor rule while a non-workspace project
+// (N) takes the pinned standalone rule.
+func ProjectHasWorkspaces(projectDir string, limits WorkspaceLimits) (WorkspaceDiscovery, error) {
+	lim := limits.effective()
+	doc := WorkspaceDiscovery{
+		SchemaVersion: WorkspaceSchema,
+		Patterns:      []string{},
+		Candidates:    []WorkspaceCandidate{},
+	}
+	refuse := func(reason, detail string) (WorkspaceDiscovery, error) {
+		doc.Ok = false
+		doc.Reason = reason
+		doc.Detail = detail
+		return doc, nil
+	}
+	root, err := openDirPath(projectDir)
+	if err != nil {
+		return doc, fmt.Errorf("open project directory: %w", err)
+	}
+	defer root.Close()
+
+	info, err := root.lstat("package.json")
+	if err != nil {
+		return refuse(ReasonWorkspaceUnreadable, fmt.Sprintf("root package.json: %v", err))
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return refuse(ReasonWorkspaceSymlink, "root package.json is a symbolic link")
+	}
+	if !info.Mode().IsRegular() {
+		return refuse(ReasonWorkspaceUnreadable, "root package.json is not a regular file")
+	}
+	if info.Size() > lim.MaxManifestBytes {
+		return refuse(ReasonWorkspaceCap, fmt.Sprintf("root package.json exceeded max_manifest_bytes (%d > %d)", info.Size(), lim.MaxManifestBytes))
+	}
+	rootRaw, _, err := root.readRegular("package.json", lim.MaxManifestBytes)
+	if err != nil {
+		return refuse(ReasonWorkspaceUnreadable, fmt.Sprintf("root package.json: %v", err))
+	}
+	hasWS, patterns, reason, detail := ParseWorkspacePatterns(rootRaw)
+	doc.HasWorkspaces = hasWS
+	if reason != "" {
+		return refuse(reason, detail)
+	}
+	if patterns != nil {
+		doc.Patterns = patterns
+	}
+	doc.Ok = true
+	return doc, nil
+}
+
+// DiscoverWorkspaceAncestor inspects an ancestor directory's package.json to
+// decide whether it declares workspaces and, if so, collects a bounded
+// candidate snapshot into snapshotDir without following symlinks.
+//
+// When strict is false (used for a non-workspace project N pinned with
+// --no-workspaces), shapes that npm's @npmcli/config loadLocalPrefix ignores
+// (directory/special file, dangling symlink or symlink to non-regular
+// target, EACCES/EPERM, non-JSON, non-object JSON, object without "workspaces",
+// or JS-falsy workspaces: null/false/""/0) return ok=true, has_workspaces=false,
+// and `skipped` names the shape: the gate refuses a shape of the entry that
+// contradicts what its listing saw (see the Skipped constants).
+// Shapes where npm might read workspaces or where safe cannot verify (symlink
+// to a regular file, >16 MiB manifest, other read error, valid JSON object with
+// "workspaces" that strictjson rejects such as BOM/duplicate keys, malformed
+// truthy workspaces, or discovery failures/caps) return ok=false ("cannot tell").
+//
+// When strict is true (used for a workspace root W, which carries no pin),
+// only a readable regular strict-JSON manifest with no/null workspaces returns
+// ok=true, has_workspaces=false; every unreadable or symlink or malformed
+// shape returns ok=false naming the exact problem.
+//
+// An entry that is not there is "cannot tell" in both modes, never a shape npm
+// ignores. The gate asks only about an ancestor whose package.json entry it has
+// just listed (a project with no such ancestor never comes here), so an entry
+// that is absent now changed under the check, and may be back when npm runs.
+// Skipped, it let a workspace root be served, without a pin, under a root whose
+// manifest was moved aside for the time of this read (ticket 2123, review round 1).
+func DiscoverWorkspaceAncestor(ancestorDir, snapshotDir string, strict bool, limits WorkspaceLimits) (WorkspaceDiscovery, error) {
+	lim := limits.effective()
+	doc := WorkspaceDiscovery{
+		SchemaVersion: WorkspaceSchema,
+		Patterns:      []string{},
+		Candidates:    []WorkspaceCandidate{},
+	}
+	skip := func(why string) (WorkspaceDiscovery, error) {
+		doc.Ok = true
+		doc.HasWorkspaces = false
+		doc.Skipped = why
+		return doc, nil
+	}
+	refuse := func(reason, detail string) (WorkspaceDiscovery, error) {
+		doc.Ok = false
+		doc.Reason = reason
+		doc.Detail = detail
+		return doc, nil
+	}
+
+	root, err := openDirPath(ancestorDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return refuse(ReasonWorkspaceUnreadable, AncestorDirectoryVanished)
+		}
+		if !strict && errors.Is(err, os.ErrPermission) {
+			return skip(SkippedDirectoryPermission)
+		}
+		return refuse(ReasonWorkspaceUnreadable, fmt.Sprintf("ancestor directory: %v", err))
+	}
+	defer root.Close()
+
+	info, err := root.lstat("package.json")
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return refuse(ReasonWorkspaceUnreadable, AncestorManifestVanished)
+		}
+		if !strict && errors.Is(err, os.ErrPermission) {
+			return skip(SkippedManifestPermission)
+		}
+		return refuse(ReasonWorkspaceUnreadable, fmt.Sprintf("ancestor package.json: %v", err))
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		targetInfo, serr := os.Stat(root.procPath("package.json"))
+		if strict {
+			if serr != nil && (errors.Is(serr, os.ErrNotExist) || errors.Is(serr, syscall.ENOTDIR) || errors.Is(serr, syscall.ELOOP)) {
+				return refuse(ReasonWorkspaceSymlink, "ancestor package.json is a dangling symbolic link")
+			}
+			return refuse(ReasonWorkspaceSymlink, "ancestor package.json is a symbolic link")
+		}
+		if serr != nil {
+			if errors.Is(serr, os.ErrNotExist) || errors.Is(serr, syscall.ENOTDIR) || errors.Is(serr, syscall.ELOOP) {
+				return skip(SkippedDanglingSymlink)
+			}
+			if errors.Is(serr, os.ErrPermission) {
+				return skip(SkippedSymlinkTargetPermission)
+			}
+			return refuse(ReasonWorkspaceUnreadable, fmt.Sprintf("ancestor package.json: %v", serr))
+		}
+		if !targetInfo.Mode().IsRegular() {
+			return skip(SkippedSymlinkToNonRegular)
+		}
+		return refuse(ReasonWorkspaceSymlink, "ancestor package.json is a symbolic link to a regular file")
+	}
+	if !info.Mode().IsRegular() {
+		if strict {
+			if info.IsDir() {
+				return refuse(ReasonWorkspaceUnreadable, "ancestor package.json is a directory")
+			}
+			return refuse(ReasonWorkspaceUnreadable, "ancestor package.json is not a regular file")
+		}
+		return skip(SkippedNotRegular)
+	}
+	if info.Size() > lim.MaxManifestBytes {
+		return refuse(ReasonWorkspaceCap, fmt.Sprintf("ancestor package.json exceeded max_manifest_bytes (%d > %d)", info.Size(), lim.MaxManifestBytes))
+	}
+	rootRaw, _, err := root.readRegular("package.json", lim.MaxManifestBytes)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return refuse(ReasonWorkspaceUnreadable, AncestorManifestVanished)
+		}
+		if !strict && errors.Is(err, os.ErrPermission) {
+			return skip(SkippedManifestPermission)
+		}
+		if strings.Contains(err.Error(), "is larger than") {
+			return refuse(ReasonWorkspaceCap, fmt.Sprintf("ancestor package.json exceeded max_manifest_bytes (> %d)", lim.MaxManifestBytes))
+		}
+		return refuse(ReasonWorkspaceUnreadable, fmt.Sprintf("ancestor package.json: %v", err))
+	}
+
+	if strict {
+		return discoverWorkspacesFromRoot(root, rootRaw, snapshotDir, lim)
+	}
+
+	// Non-strict (for N): match @npmcli/config loadLocalPrefix + json-parse-even-better-errors.
+	// Strip optional leading UTF-8 BOM before checking whether standard JSON parses.
+	bomStripped := bytes.TrimPrefix(rootRaw, []byte{0xEF, 0xBB, 0xBF})
+	var parsed any
+	if err := json.Unmarshal(bomStripped, &parsed); err != nil {
+		if strings.Contains(err.Error(), "exceeded max depth") {
+			return refuse(ReasonWorkspaceMalformed, fmt.Sprintf("ancestor package.json: %v", err))
+		}
+		return skip(SkippedNotJSON)
+	}
+	obj, isObj := parsed.(map[string]any)
+	if !isObj {
+		return skip(SkippedNotObject)
+	}
+	wsVal, hasKey := obj["workspaces"]
+	if !hasKey {
+		return skip(SkippedNoWorkspacesKey)
+	}
+	// "workspaces" key is present: never silently skip if strictjson disagrees with raw JSON
+	// (e.g. BOM or duplicate keys) because npm's JSON.parse would succeed and read it.
+	members, serr := strictjson.ParseObject(rootRaw)
+	if serr != nil {
+		return refuse(ReasonWorkspaceMalformed, fmt.Sprintf("ancestor package.json: %v", serr))
+	}
+	if verr := strictjson.RejectVariants(members, "workspaces"); verr != nil {
+		return refuse(ReasonWorkspaceMalformed, fmt.Sprintf("ancestor package.json: %v", verr))
+	}
+	if isJSFalsyWorkspace(wsVal) {
+		return skip(SkippedFalsyWorkspaces)
+	}
+	return discoverWorkspacesFromRoot(root, rootRaw, snapshotDir, lim)
+}
+
+func isJSFalsyWorkspace(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return true
+	case bool:
+		return !x
+	case string:
+		return x == ""
+	case float64:
+		return x == 0
+	default:
+		return false
+	}
+}
+
+func discoverWorkspacesFromRoot(root *dirHandle, rootRaw []byte, snapshotDir string, lim WorkspaceLimits) (WorkspaceDiscovery, error) {
+	doc := WorkspaceDiscovery{
+		SchemaVersion: WorkspaceSchema,
+		Patterns:      []string{},
+		Candidates:    []WorkspaceCandidate{},
+	}
+	refuse := func(reason, detail string) (WorkspaceDiscovery, error) {
+		doc.Ok = false
+		doc.Reason = reason
+		doc.Detail = detail
+		return doc, nil
+	}
+
 	hasWS, patterns, reason, detail := ParseWorkspacePatterns(rootRaw)
 	doc.HasWorkspaces = hasWS
 	if reason != "" {
@@ -71,13 +314,14 @@ func DiscoverWorkspaces(projectDir, snapshotDir string, limits WorkspaceLimits) 
 
 	var snap *dirHandle
 	if snapshotDir != "" {
+		var err error
 		snap, err = openDirPath(snapshotDir)
 		if err != nil {
 			return doc, fmt.Errorf("open snapshot directory: %w", err)
 		}
 		defer snap.Close()
 		if snap.hasNo("package.json") {
-			if _, err := snap.createExclusive("package.json", rootRaw, 0o600); err != nil {
+			if err := snap.createExclusiveScratch("package.json", rootRaw, 0o600); err != nil {
 				return doc, fmt.Errorf("snapshot root package.json: %w", err)
 			}
 		}
@@ -292,7 +536,7 @@ func (w *wsWalker) writeSnapshot(rel string, raw []byte) error {
 		current.Close()
 		current = next
 	}
-	if _, err := current.createExclusive("package.json", raw, 0o600); err != nil {
+	if err := current.createExclusiveScratch("package.json", raw, 0o600); err != nil {
 		return fmt.Errorf("snapshot write %s/package.json: %w", rel, err)
 	}
 	return nil

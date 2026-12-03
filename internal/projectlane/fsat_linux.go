@@ -226,6 +226,37 @@ func (d *dirHandle) createExclusive(name string, content []byte, perm os.FileMod
 	return idOf(info), file.Close()
 }
 
+// createExclusiveScratch writes an ephemeral scratch file (O_EXCL|O_NOFOLLOW)
+// without calling fsync; never used for durable state or published project files.
+func (d *dirHandle) createExclusiveScratch(name string, content []byte, perm os.FileMode) error {
+	if !validName(name) {
+		return fmt.Errorf("%q is not a plain name", name)
+	}
+	fd, err := syscall.Openat(d.fd(), name, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o666)
+	if err != nil {
+		return &os.PathError{Op: "openat", Path: name, Err: err}
+	}
+	file := os.NewFile(uintptr(fd), name)
+	fail := func(err error) error {
+		file.Close()
+		_ = os.Remove(d.procPath(name))
+		return err
+	}
+	if _, err := file.Write(content); err != nil {
+		return fail(err)
+	}
+	if perm != 0 {
+		if err := file.Chmod(perm); err != nil {
+			return fail(err)
+		}
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(d.procPath(name))
+		return err
+	}
+	return nil
+}
+
 // afterCreateMode is a test seam: called with the file the moment it exists, before anything else is done to it.
 var afterCreateMode func(*os.File)
 

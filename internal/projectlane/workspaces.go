@@ -28,6 +28,36 @@ const (
 	ReasonWorkspaceUnreadable = "workspace_unreadable"
 )
 
+// The details of an ancestor whose package.json the gate listed and that is gone
+// when it is read (DiscoverWorkspaceAncestor). The gate matches these two strings
+// to print a line that says so and names the way out, which is to retry.
+const (
+	AncestorManifestVanished  = "ancestor package.json vanished during the check"
+	AncestorDirectoryVanished = "ancestor directory vanished during the check"
+)
+
+// Why the non-strict reading of an ancestor answered "declares no workspaces"
+// (WorkspaceDiscovery.Skipped). The first six are shapes of the entry, as found at
+// the read. One reading cannot tell a shape that stands from one that held only
+// for the time of the read (a link whose target was moved aside and put back, a
+// manifest made unreadable and readable again), so the gate holds each of them
+// against what its own listing saw a moment before, and refuses when the two
+// disagree (ticket 2123, review round 2: a member was served while the target of
+// the root's linked manifest was away). The last four are readings of a regular
+// manifest's content, which no listing can contradict.
+const (
+	SkippedDirectoryPermission     = "directory_permission"
+	SkippedManifestPermission      = "manifest_permission"
+	SkippedDanglingSymlink         = "dangling_symlink"
+	SkippedSymlinkTargetPermission = "symlink_target_permission"
+	SkippedSymlinkToNonRegular     = "symlink_to_non_regular"
+	SkippedNotRegular              = "not_regular"
+	SkippedNotJSON                 = "not_json"
+	SkippedNotObject               = "not_object"
+	SkippedNoWorkspacesKey         = "no_workspaces_key"
+	SkippedFalsyWorkspaces         = "falsy_workspaces"
+)
+
 // WorkspaceLimits overrides the discovery caps (zero values use the constants).
 type WorkspaceLimits struct {
 	MaxDirs          int
@@ -70,6 +100,9 @@ type WorkspaceDiscovery struct {
 	Candidates    []WorkspaceCandidate `json:"candidates"`
 	Reason        string               `json:"reason"`
 	Detail        string               `json:"detail"`
+	// Skipped says why DiscoverWorkspaceAncestor, in its non-strict mode, answered
+	// "declares no workspaces" for an ancestor it did not read as a workspace manifest.
+	Skipped string `json:"skipped,omitempty"`
 }
 
 // ValidWorkspaceRel reports whether rel is a clean, project-relative member

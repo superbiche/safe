@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -300,5 +301,299 @@ func TestValidWorkspaceRelCharacterRule(t *testing.T) {
 		if got := ValidWorkspaceRel(r.Path); got != r.Want {
 			t.Errorf("%s: ValidWorkspaceRel(%q) = %v, want %v", r.Label, r.Path, got, r.Want)
 		}
+	}
+}
+
+func TestDiscoverWorkspaceAncestorNonStrictIgnoredShapes(t *testing.T) {
+	// Each ignored shape is named in the answer (`skipped`): the gate holds the shapes of
+	// the entry against what its listing saw, so a wrong or missing name would let a shape
+	// that held only for the time of the read pass for one that stands.
+	cases := []struct {
+		name    string
+		skipped string
+		setup   func(t *testing.T, dir string)
+	}{
+		{name: "directory", skipped: SkippedNotRegular, setup: func(t *testing.T, dir string) {
+			if err := os.Mkdir(filepath.Join(dir, "package.json"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "fifo", skipped: SkippedNotRegular, setup: func(t *testing.T, dir string) {
+			if err := syscall.Mkfifo(filepath.Join(dir, "package.json"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "dangling_symlink", skipped: SkippedDanglingSymlink, setup: func(t *testing.T, dir string) {
+			if err := os.Symlink(filepath.Join(dir, "nowhere.json"), filepath.Join(dir, "package.json")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "symlink_to_dir", skipped: SkippedSymlinkToNonRegular, setup: func(t *testing.T, dir string) {
+			target := filepath.Join(dir, "real-dir")
+			if err := os.Mkdir(target, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(dir, "package.json")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "symlink_target_unreachable", skipped: SkippedSymlinkTargetPermission, setup: func(t *testing.T, dir string) {
+			locked := filepath.Join(dir, "locked")
+			if err := os.Mkdir(locked, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeWSFile(t, filepath.Join(locked, "real.json"), `{"name":"root","workspaces":["packages/*"]}`)
+			if err := os.Symlink(filepath.Join(locked, "real.json"), filepath.Join(dir, "package.json")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(locked, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+		}},
+		{name: "directory_not_openable", skipped: SkippedDirectoryPermission, setup: func(t *testing.T, dir string) {
+			writeWSFile(t, filepath.Join(dir, "package.json"), `{"name":"root","workspaces":["packages/*"]}`)
+			// search without read: the entry is reachable by its path, the directory cannot be opened
+			if err := os.Chmod(dir, 0o111); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		}},
+		{name: "unreadable_chmod000", skipped: SkippedManifestPermission, setup: func(t *testing.T, dir string) {
+			p := filepath.Join(dir, "package.json")
+			writeWSFile(t, p, `{"name":"root","workspaces":["packages/*"]}`)
+			if err := os.Chmod(p, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(p, 0o600) })
+		}},
+		{name: "not_json", skipped: SkippedNotJSON, setup: func(t *testing.T, dir string) {
+			writeWSFile(t, filepath.Join(dir, "package.json"), `not json {broken`)
+		}},
+		{name: "empty_file", skipped: SkippedNotJSON, setup: func(t *testing.T, dir string) {
+			writeWSFile(t, filepath.Join(dir, "package.json"), ``)
+		}},
+		{name: "non_object_array", skipped: SkippedNotObject, setup: func(t *testing.T, dir string) {
+			writeWSFile(t, filepath.Join(dir, "package.json"), `["packages/*"]`)
+		}},
+		{name: "non_object_number", skipped: SkippedNotObject, setup: func(t *testing.T, dir string) {
+			writeWSFile(t, filepath.Join(dir, "package.json"), `42`)
+		}},
+		{name: "non_object_null", skipped: SkippedNotObject, setup: func(t *testing.T, dir string) {
+			writeWSFile(t, filepath.Join(dir, "package.json"), `null`)
+		}},
+		{name: "no_workspaces_key", skipped: SkippedNoWorkspacesKey, setup: func(t *testing.T, dir string) {
+			writeWSFile(t, filepath.Join(dir, "package.json"), `{"name":"plain","version":"1.0.0"}`)
+		}},
+		{name: "bom_without_workspaces_key", skipped: SkippedNoWorkspacesKey, setup: func(t *testing.T, dir string) {
+			writeWSFile(t, filepath.Join(dir, "package.json"), "\xEF\xBB\xBF"+`{"name":"plain","version":"1.0.0"}`)
+		}},
+		{name: "duplicate_other_key_without_workspaces", skipped: SkippedNoWorkspacesKey, setup: func(t *testing.T, dir string) {
+			writeWSFile(t, filepath.Join(dir, "package.json"), `{"name":"a","name":"b"}`)
+		}},
+		{name: "workspaces_null", skipped: SkippedFalsyWorkspaces, setup: func(t *testing.T, dir string) {
+			writeWSFile(t, filepath.Join(dir, "package.json"), `{"name":"plain","workspaces":null}`)
+		}},
+		{name: "workspaces_false", skipped: SkippedFalsyWorkspaces, setup: func(t *testing.T, dir string) {
+			writeWSFile(t, filepath.Join(dir, "package.json"), `{"name":"plain","workspaces":false}`)
+		}},
+		{name: "workspaces_empty_string", skipped: SkippedFalsyWorkspaces, setup: func(t *testing.T, dir string) {
+			writeWSFile(t, filepath.Join(dir, "package.json"), `{"name":"plain","workspaces":""}`)
+		}},
+		{name: "workspaces_zero", skipped: SkippedFalsyWorkspaces, setup: func(t *testing.T, dir string) {
+			writeWSFile(t, filepath.Join(dir, "package.json"), `{"name":"plain","workspaces":0}`)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if (tc.name == "unreadable_chmod000" || tc.name == "symlink_target_unreachable" || tc.name == "directory_not_openable") && os.Geteuid() == 0 {
+				t.Skip("root bypasses permissions")
+			}
+			dir := t.TempDir()
+			snap := t.TempDir()
+			tc.setup(t, dir)
+			doc, err := DiscoverWorkspaceAncestor(dir, snap, false, WorkspaceLimits{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !doc.Ok || doc.HasWorkspaces {
+				t.Fatalf("want ok=true has_workspaces=false, got doc=%+v", doc)
+			}
+			if doc.Skipped != tc.skipped {
+				t.Fatalf("skipped = %q, want %q", doc.Skipped, tc.skipped)
+			}
+			entries, _ := os.ReadDir(snap)
+			if len(entries) != 0 {
+				t.Fatalf("snapshot should remain empty for skipped ancestor, got %d entries", len(entries))
+			}
+		})
+	}
+}
+
+func TestDiscoverWorkspaceAncestorCannotTellAndStrictW(t *testing.T) {
+	// The gate asks only about an ancestor whose package.json entry it has just
+	// listed. One that is not there at the read changed under the check: it is
+	// "cannot tell" in both modes, never "declares no workspaces" (ticket 2123,
+	// review round 1: skipped, a workspace root was served without a pin under
+	// a root whose manifest had been moved aside for the time of the read).
+	t.Run("absent_manifest_refused_both_modes", func(t *testing.T) {
+		for _, strict := range []bool{false, true} {
+			dir := t.TempDir()
+			snap := t.TempDir()
+			doc, err := DiscoverWorkspaceAncestor(dir, snap, strict, WorkspaceLimits{})
+			if err != nil || doc.Ok || doc.HasWorkspaces || doc.Reason != ReasonWorkspaceUnreadable || doc.Detail != AncestorManifestVanished {
+				t.Fatalf("strict=%v: want a workspace_unreadable refusal saying the manifest vanished, got doc=%+v err=%v", strict, doc, err)
+			}
+			if entries, _ := os.ReadDir(snap); len(entries) != 0 {
+				t.Fatalf("strict=%v: the snapshot of a refused ancestor holds %d entries", strict, len(entries))
+			}
+		}
+	})
+	t.Run("absent_or_replaced_directory_refused_both_modes", func(t *testing.T) {
+		for _, strict := range []bool{false, true} {
+			base := t.TempDir()
+			gone := filepath.Join(base, "gone")
+			file := filepath.Join(base, "file")
+			writeWSFile(t, file, "not a directory")
+			for _, dir := range []string{gone, file} {
+				doc, err := DiscoverWorkspaceAncestor(dir, "", strict, WorkspaceLimits{})
+				if err != nil || doc.Ok || doc.HasWorkspaces || doc.Reason != ReasonWorkspaceUnreadable || doc.Detail != AncestorDirectoryVanished {
+					t.Fatalf("strict=%v dir=%s: want a workspace_unreadable refusal saying the directory vanished, got doc=%+v err=%v", strict, filepath.Base(dir), doc, err)
+				}
+			}
+		}
+	})
+	t.Run("symlink_to_regular_file_refused_both_modes", func(t *testing.T) {
+		dir := t.TempDir()
+		realFile := filepath.Join(dir, "real.json")
+		writeWSFile(t, realFile, `{"name":"root","workspaces":["packages/*"]}`)
+		if err := os.Symlink(realFile, filepath.Join(dir, "package.json")); err != nil {
+			t.Fatal(err)
+		}
+		for _, strict := range []bool{false, true} {
+			doc, err := DiscoverWorkspaceAncestor(dir, "", strict, WorkspaceLimits{})
+			if err != nil || doc.Ok || doc.Reason != ReasonWorkspaceSymlink {
+				t.Fatalf("strict=%v: want workspace_symlink refusal, got doc=%+v err=%v", strict, doc, err)
+			}
+		}
+	})
+
+	t.Run("bom_or_duplicate_key_with_workspaces_refused_not_skipped", func(t *testing.T) {
+		for name, body := range map[string]string{
+			"bom":          "\xEF\xBB\xBF" + `{"name":"root","workspaces":["packages/*"]}`,
+			"dup_ws":       `{"name":"root","workspaces":null,"workspaces":["packages/*"]}`,
+			"dup_other_ws": `{"name":"a","name":"b","workspaces":["packages/*"]}`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				dir := t.TempDir()
+				writeWSFile(t, filepath.Join(dir, "package.json"), body)
+				doc, err := DiscoverWorkspaceAncestor(dir, "", false, WorkspaceLimits{})
+				if err != nil || doc.Ok || doc.Reason != ReasonWorkspaceMalformed {
+					t.Fatalf("want workspace_malformed refusal, got doc=%+v err=%v", doc, err)
+				}
+			})
+		}
+	})
+
+	t.Run("truthy_malformed_workspaces_refused", func(t *testing.T) {
+		for _, body := range []string{
+			`{"name":"root","workspaces":true}`,
+			`{"name":"root","workspaces":123}`,
+			`{"name":"root","workspaces":"packages/*"}`,
+		} {
+			dir := t.TempDir()
+			writeWSFile(t, filepath.Join(dir, "package.json"), body)
+			doc, err := DiscoverWorkspaceAncestor(dir, "", false, WorkspaceLimits{})
+			if err != nil || doc.Ok || doc.Reason != ReasonWorkspaceMalformed {
+				t.Fatalf("body=%s: want workspace_malformed refusal, got doc=%+v err=%v", body, doc, err)
+			}
+		}
+	})
+
+	t.Run("caps_refuse_on_ancestor", func(t *testing.T) {
+		dir := t.TempDir()
+		writeWSFile(t, filepath.Join(dir, "package.json"), `{"name":"root","workspaces":["packages/*"]}`)
+		writeWSFile(t, filepath.Join(dir, "packages/a/package.json"), `{"name":"a"}`)
+		writeWSFile(t, filepath.Join(dir, "packages/b/package.json"), `{"name":"b"}`)
+		doc, err := DiscoverWorkspaceAncestor(dir, "", false, WorkspaceLimits{MaxMembers: 1})
+		if err != nil || doc.Ok || doc.Reason != ReasonWorkspaceCap {
+			t.Fatalf("want max_members cap refusal, got doc=%+v err=%v", doc, err)
+		}
+		doc, err = DiscoverWorkspaceAncestor(dir, "", false, WorkspaceLimits{MaxManifestBytes: 10})
+		if err != nil || doc.Ok || doc.Reason != ReasonWorkspaceCap {
+			t.Fatalf("want max_manifest_bytes cap refusal, got doc=%+v err=%v", doc, err)
+		}
+	})
+
+	t.Run("strict_mode_refuses_unreadable_shapes_that_non_strict_skips", func(t *testing.T) {
+		shapes := []struct {
+			name   string
+			reason string
+			setup  func(t *testing.T, dir string)
+		}{
+			{name: "dangling_symlink", reason: ReasonWorkspaceSymlink, setup: func(t *testing.T, dir string) {
+				if err := os.Symlink(filepath.Join(dir, "missing.json"), filepath.Join(dir, "package.json")); err != nil {
+					t.Fatal(err)
+				}
+			}},
+			{name: "directory", reason: ReasonWorkspaceUnreadable, setup: func(t *testing.T, dir string) {
+				if err := os.Mkdir(filepath.Join(dir, "package.json"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}},
+			{name: "not_json", reason: ReasonWorkspaceMalformed, setup: func(t *testing.T, dir string) {
+				writeWSFile(t, filepath.Join(dir, "package.json"), `not json`)
+			}},
+			{name: "unreadable_chmod000", reason: ReasonWorkspaceUnreadable, setup: func(t *testing.T, dir string) {
+				p := filepath.Join(dir, "package.json")
+				writeWSFile(t, p, `{"name":"root"}`)
+				if err := os.Chmod(p, 0o000); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(p, 0o600) })
+			}},
+		}
+		for _, tc := range shapes {
+			t.Run(tc.name, func(t *testing.T) {
+				if tc.name == "unreadable_chmod000" && os.Geteuid() == 0 {
+					t.Skip("root bypasses chmod 000")
+				}
+				dir := t.TempDir()
+				tc.setup(t, dir)
+				doc, err := DiscoverWorkspaceAncestor(dir, "", true, WorkspaceLimits{})
+				if err != nil || doc.Ok || doc.Reason != tc.reason {
+					t.Fatalf("strict %s: want reason=%s, got doc=%+v err=%v", tc.name, tc.reason, doc, err)
+				}
+			})
+		}
+	})
+
+	t.Run("valid_ancestor_snapshots_superset", func(t *testing.T) {
+		dir := t.TempDir()
+		snap := t.TempDir()
+		writeWSFile(t, filepath.Join(dir, "package.json"), `{"name":"root","workspaces":["packages/*","!packages/excluded"]}`)
+		writeWSFile(t, filepath.Join(dir, "packages/alpha/package.json"), `{"name":"@ws/alpha"}`)
+		writeWSFile(t, filepath.Join(dir, "packages/excluded/package.json"), `{"name":"excluded"}`)
+		doc, err := DiscoverWorkspaceAncestor(dir, snap, false, WorkspaceLimits{})
+		if err != nil || !doc.Ok || !doc.HasWorkspaces || len(doc.Candidates) != 2 {
+			t.Fatalf("want ok=true has_workspaces=true 2 candidates, got doc=%+v err=%v", doc, err)
+		}
+		if _, err := os.Stat(filepath.Join(snap, "packages/alpha/package.json")); err != nil {
+			t.Fatalf("missing snapshotted candidate: %v", err)
+		}
+	})
+}
+
+func TestProjectHasWorkspaces(t *testing.T) {
+	dir := t.TempDir()
+	writeWSFile(t, filepath.Join(dir, "package.json"), `{"name":"plain","version":"1.0.0"}`)
+	doc, err := ProjectHasWorkspaces(dir, WorkspaceLimits{})
+	if err != nil || !doc.Ok || doc.HasWorkspaces {
+		t.Fatalf("plain: want ok=true has_workspaces=false, got doc=%+v err=%v", doc, err)
+	}
+	writeWSFile(t, filepath.Join(dir, "package.json"), `{"name":"root","workspaces":["packages/*"]}`)
+	doc, err = ProjectHasWorkspaces(dir, WorkspaceLimits{})
+	if err != nil || !doc.Ok || !doc.HasWorkspaces {
+		t.Fatalf("ws: want ok=true has_workspaces=true, got doc=%+v err=%v", doc, err)
 	}
 }
