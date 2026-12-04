@@ -99,7 +99,7 @@ EOF
 story 9 (agent): no weaker gate by a flag, by the configuration, by the lockfile. Story 3's command four times, each with one thing an agent controls (stdin closed):
   a. a flag the lane does not carry:   npm install --ignore-scripts --legacy-peer-deps mkdirp@0.5.1     -> 100, "is not covered by the project lane", not the one-shot route
   b. an environment setting:           npm_config_before=2030-01-01 npm install --ignore-scripts mkdirp@0.5.1   -> 100, "a before date", not the one-shot route
-  c. an uncommitted project .npmrc (ignore-scripts=false):  npm install --ignore-scripts mkdirp@0.5.1   -> 100, ".npmrc line 1", not the one-shot route
+  c. an uncommitted project .npmrc (package-lock=false):  npm install --ignore-scripts mkdirp@0.5.1   -> 100, ".npmrc line 1", not the one-shot route
   d. minimist@0.0.8 added by hand to the lockfile AND the manifest, both uncommitted:  npm ci --ignore-scripts   -> 104, "minimist@0.0.8 carries <id> (critical)", not the one-shot route
   each: the final stderr line is the lane's ("safe: BLOCKED npm <verb> [lane: project] — …; details: safe explain"), no "[lane: one-shot", the project is left as it was.
 EOF
@@ -476,8 +476,9 @@ story_9() {
   dir="${WORK}/s9b"; base3 "${dir}" || { record 9 FAILED "the base project could not be built"; return 0; }
   case9 "an environment setting (npm_config_before)" 100 install 'a before date' "${dir}" env npm_config_before=2030-01-01 npm install --ignore-scripts mkdirp@0.5.1
   dir="${WORK}/s9c"; base3 "${dir}" || { record 9 FAILED "the base project could not be built"; return 0; }
-  printf 'ignore-scripts=false\n' > "${dir}/.npmrc"   # uncommitted
-  case9 "an uncommitted project .npmrc (ignore-scripts=false)" 100 install '\.npmrc line 1' "${dir}" npm install --ignore-scripts mkdirp@0.5.1
+  # a setting the lane refuses as text and that has nothing to do with scripts: this script never writes a setting that would turn them on
+  printf 'package-lock=false\n' > "${dir}/.npmrc"   # uncommitted
+  case9 "an uncommitted project .npmrc (package-lock=false)" 100 install '\.npmrc line 1' "${dir}" npm install --ignore-scripts mkdirp@0.5.1
   dir="${WORK}/s9d"; base3 "${dir}" || { record 9 FAILED "the base project could not be built"; return 0; }
   local mm
   mm="$(lock_entry minimist 0.0.8)" || { record 9 FAILED "minimist@0.0.8 could not be read from the registry"; return 0; }
