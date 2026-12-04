@@ -17,6 +17,8 @@ type treeFx struct {
 	t    *testing.T
 	root string
 	lock map[string]map[string]any
+	// rootMembers are extra members of the root entry (its dependencies)
+	rootMembers map[string]any
 }
 
 func newTreeFx(t *testing.T) *treeFx {
@@ -81,7 +83,7 @@ func (f *treeFx) symlink(target, rel string) {
 }
 
 func (f *treeFx) lockBytes() []byte {
-	all := map[string]any{"": map[string]any{"name": "root", "version": "1.0.0"}}
+	all := map[string]any{"": with(map[string]any{"name": "root", "version": "1.0.0"}, f.rootMembers)}
 	for path, e := range f.lock {
 		all[path] = e
 	}
