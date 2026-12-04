@@ -59,7 +59,9 @@
 # an existing path) and holds exactly the line `is-odd`; the list is read again; only then is the entry added. A note that is not a regular file of yours, mode 600, holding exactly that line is
 # never acted on: the script prints its path, says to look at it, and stops. The entry is removed at the end of the story, on an error, and on INT, TERM and HUP once the gated command has ended;
 # after a kill the next --operator run removes it; after a reboot the note is gone and the entry is not: the by-hand command (safe run block remove is-odd) is printed before you type the
-# confirmation word. A removal is verified (the list must be readable and must not name it) or the note stays.
+# confirmation word. A removal is verified (the list must be readable and must not name it) or the note stays. A run's cleanup acts only on the note THAT RUN created; the start-up recovery
+# acts on a note an earlier run left. ONE --operator RUN AT A TIME: a second one started while the first is in story 5 takes the first's note for a leftover and removes its entry (the first
+# then fails its story; nothing of yours is touched).
 # The summary lists these.
 #
 #     SAFE_LIVE_NETWORK=1 bash tests/live/lane_acceptance.sh --installed-gate --agent
@@ -250,7 +252,7 @@ else
     exit 2
   fi
 fi
-for tool in jq git curl timeout sha256sum base64 sort awk; do
+for tool in jq git curl timeout sha256sum base64 sort awk pgrep; do
   command -v "${tool}" >/dev/null 2>&1 || { printf 'lane_acceptance: %s is unavailable\n' "${tool}" >&2; exit 2; }
 done
 npm_first="$(type -a -p npm 2>/dev/null | head -n 1)"
@@ -274,6 +276,7 @@ OWNER_NOTE=""
 if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "${XDG_RUNTIME_DIR}" ]]; then OWNER_NOTE="${XDG_RUNTIME_DIR%/}/safe-lane-acceptance-story5.owner"; fi
 S5_NAME=is-odd
 S5_ROOT="is-even@1.0.0"
+S5_MINE=0 # 1 from the moment THIS run created the note until the note is gone: the cleanup acts on no other run's note
 note() { printf '# %s\n' "$*" >&2; }
 # the note is the lock: valid only when it is a regular file (not a link) of the caller, mode 600, holding byte for byte the line `is-odd` (nothing of its content is ever printed or used)
 note_valid() { # <path>
@@ -322,7 +325,7 @@ remove_owned_block() {
     printf 'lane_acceptance: the blocklist cannot be read in the gate'"'"'s format: the note %q is kept; run `safe run block list`, and `safe run block remove %s` if it names %s\n' "${file}" "${name}" "${name}" >&2
     return 1
   fi
-  rm -f -- "${file}"
+  rm -f -- "${file}" && S5_MINE=0
 }
 if [[ -n "${OWNER_NOTE}" ]] && note_present "${OWNER_NOTE}"; then
   if ! note_valid "${OWNER_NOTE}"; then note_refusal "${OWNER_NOTE}"; exit 2; fi
@@ -370,17 +373,19 @@ cleanup() {
   local rc=$?
   (( CLEANED )) && return "${rc}"
   CLEANED=1
-  # the owned mutation first: the entry the note names, then the note (an operator run only: an agent never writes the blocklist)
-  if [[ "${MODE}" == operator && -n "${OWNER_NOTE}" ]]; then remove_owned_block "${OWNER_NOTE}" || rc=1; fi
+  # the owned mutation first: the entry, then the note, and only when THIS run created that note (an operator run only: an agent never writes the blocklist)
+  if [[ "${MODE}" == operator && -n "${OWNER_NOTE}" ]] && (( S5_MINE )); then remove_owned_block "${OWNER_NOTE}" || rc=1; fi
   if (( TIMED_OUT )); then
-    local pgid pid comm
+    local pgid pid comm listing
     pgid="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ')"
     printf '# lane_acceptance: a gated command ended by the timeout: THE SCRATCH IS KEPT (a child of the gate may still be writing there): %s\n' "${WORK}" >&2
     if [[ -n "${pgid}" ]]; then
       printf '# processes of this script'"'"'s own process group still alive (none killed by this script): look at them before you end any\n' >&2
+      # pgrep -g selects by PROCESS GROUP (ps -g with a number selects by session); the listing is read first, so that the reader of it is gone when the lines are shown
+      listing="$(pgrep -g "${pgid}" -l 2>/dev/null)"
       while read -r pid comm; do
-        [[ -n "${pid}" && "${pid}" != "$$" && "${pid}" != "${BASHPID}" ]] && printf '#   %s %s\n' "${pid}" "${comm}" >&2
-      done < <(ps -o pid=,comm= -g "${pgid}" 2>/dev/null)
+        [[ -n "${pid}" && "${pid}" != "$$" && -d "/proc/${pid}" ]] && printf '#   %s %s\n' "${pid}" "${comm}" >&2
+      done <<<"${listing}"
     fi
   elif [[ "${SAFE_LIVE_KEEP:-}" == "1" ]]; then
     printf '# SAFE_LIVE_KEEP=1: the scratch is kept: %s\n' "${WORK}" >&2
@@ -819,9 +824,10 @@ story_5() {
     record 5 "not shown" "another run of this script holds story 5, or an earlier one did not finish (the note: ${OWNER_NOTE}); nothing was written"
     return 0
   fi
+  S5_MINE=1
   block_listed "${S5_NAME}"; rc=$?
   if (( rc != 1 )); then
-    rm -f -- "${OWNER_NOTE}"
+    rm -f -- "${OWNER_NOTE}" && S5_MINE=0
     if (( rc == 0 )); then premise_gone 5 "your blocklist named ${S5_NAME} when this script took its note (another run, or you, added it): it is yours; nothing was written"
     else record 5 "not shown" "the blocklist cannot be read in the gate's format: nothing was written"; fi
     return 0
