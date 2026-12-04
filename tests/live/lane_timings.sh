@@ -29,8 +29,11 @@
 # Isolation, as scenario R: an environment built from nothing (`env -i`), a PATH of the Node/npm directory above and a directory linking /usr/bin and /bin without any
 # `socket`, stdin closed, one home per (fixture, lane state) so that the first run of a block finds NO npm cache and no store of safe's own, and the
 # premise "no Socket program is reachable" checked before and after each block (tests/lib/lane_no_socket.sh). THE MACHINE'S OWN `socket` TOOL IS NEVER RUN.
-# The advisory reading is the real one (OSV, over the network); Socket is not set up in the home. The npm cache is `<home>/.npm` (npm's default under that
-# HOME); the script asserts it is empty before a cold run and that it exists after it.
+# The advisory reading is the real one (OSV, over the network); Socket is not set up in the home. The npm cache of a block is under its home: `<home>/.npm`
+# with the lane off (npm's default under that HOME), and the lane's own cache under safe's data root with the lane on
+# (`<home>/.local/share/safe/project-lane/npm-cache`); the script asserts that both hold nothing before a cold run and that the block's one exists after it.
+# Today's gate scans the project with the machine's scanners (osv-scanner, syft, grype): the layout names the machine's real programs, found through the
+# version manager as npm is, in a probe directory of its own; they run under the block's scratch home. Without them a lane-off run is a refusal, not a time.
 #
 # NO INSTALL-TIME SCRIPT MAY RUN. Every command carries --ignore-scripts, and every project's own package.json defines preinstall/postinstall/prepare scripts that
 # append a line to a marker file under the scratch (the marker path is shell-quoted with jq's @sh when each command is built, and the script refuses to start when the
@@ -160,6 +163,7 @@ safe_test_setup_isolation || exit 1
 # (`mise which`) behind a shim, or SAFE_LIVE_NPM.
 real_npm_bin=""
 real_node_bin=""
+real_mise_bin=""
 while IFS= read -r candidate; do
   [[ -x "${candidate}" ]] || continue
   head=$(LC_ALL=C head -n 2 -- "${candidate}" 2>/dev/null)
@@ -168,7 +172,7 @@ while IFS= read -r candidate; do
       while IFS= read -r m; do
         [[ -x "${m}" ]] || continue
         LC_ALL=C head -n 2 -- "${m}" 2>/dev/null | grep -q '^# safe-gate-wrapper' && continue
-        real_npm_bin="$(bounded 20 "${m}" which npm 2>/dev/null)" && real_node_bin="$(bounded 20 "${m}" which node 2>/dev/null)" && break
+        real_npm_bin="$(bounded 20 "${m}" which npm 2>/dev/null)" && real_node_bin="$(bounded 20 "${m}" which node 2>/dev/null)" && { real_mise_bin="${m}"; break; }
         real_npm_bin=""
       done < <(type -a -p mise 2>/dev/null)
     fi
@@ -208,7 +212,37 @@ lane_timings_exit() {
   rm -rf -- "${WORK}"
 }
 safe_test_compose_exit_trap lane_timings_exit
-mkdir -p "${WORK}/runs" "${WORK}/rbin" "${WORK}/rnode/bin"
+mkdir -p "${WORK}/runs" "${WORK}/rbin" "${WORK}/rnode/bin" "${WORK}/probe"
+# Today's gate scans the project with the machine's scanners, and safe never takes a scanner from the caller's PATH: it reads its tool cache, then its probe
+# directories, which in a layout with a scratch home hold nothing. So the layout gets a probe directory of its own that names the machine's real programs,
+# found through the version manager as npm is. Without it every lane-off run ends in "repo-audit failed" (seen on the first live run), which is a refusal
+# for a missing scanner and not today's gate. The layout runs them under the block's scratch home, as it runs every scanner. No Socket program goes there.
+SCANNERS_FOUND=()
+for scanner in osv-scanner syft grype; do
+  scanner_path=""
+  if [[ -n "${real_mise_bin}" ]]; then scanner_path="$(bounded 20 "${real_mise_bin}" which "${scanner}" 2>/dev/null)" || scanner_path=""; fi
+  [[ -n "${scanner_path}" && -x "${scanner_path}" ]] || continue
+  ln -s -- "${scanner_path}" "${WORK}/probe/${scanner}" && SCANNERS_FOUND+=("${scanner}")
+done
+# A scanner's vulnerability database is a machine's, not a project's: a machine that installs has one, refreshed now and then. In a fresh home every first scan
+# would download it (grype's is several gigabytes and took about a minute on the first live run, in BOTH lane states), and "cold" would measure that download
+# instead of npm's cache and safe's stores. So it is downloaded ONCE, here, under a scratch home of its own, timed and reported apart; each block's home then
+# gets it by hard links before its cold run. This is the machine's own grype, run by this script with a scratch HOME and nothing of the operator's.
+SCANNER_HOME="${WORK}/scanner-home"
+SCANNER_DB_NOTE="no grype among the scanners: no database to prepare"
+mkdir -p "${SCANNER_HOME}"
+if [[ -e "${WORK}/probe/grype" ]]; then
+  db_t0="${EPOCHREALTIME//[.,]/}"
+  if bounded 1200 env -i HOME="${SCANNER_HOME}" PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C "${WORK}/probe/grype" db update >"${WORK}/grype-db.out" 2>&1 </dev/null \
+      && [[ -d "${SCANNER_HOME}/.cache/grype" ]]; then
+    db_t1="${EPOCHREALTIME//[.,]/}"
+    SCANNER_DB_NOTE="grype's database downloaded once in $(awk -v us="$(( db_t1 - db_t0 ))" 'BEGIN{printf "%.0f", us/1000000}') s ($(du -sh "${SCANNER_HOME}/.cache/grype" 2>/dev/null | cut -f1)), outside every row: a machine pays it at each refresh of the database, not at each install"
+  else
+    SCANNER_DB_NOTE="grype's database could NOT be prepared (see grype-db.out in the scratch): each block's first scan downloads it, and the cold rows include that"
+    rm -rf -- "${SCANNER_HOME}/.cache/grype"
+  fi
+  printf '# %s\n' "${SCANNER_DB_NOTE}" >&2
+fi
 # shellcheck source=tests/lib/safe-core.sh
 . "${ROOT}/tests/lib/safe-core.sh"
 # shellcheck source=tests/lib/lane_no_socket.sh
@@ -289,21 +323,33 @@ printf '# npm %s (%s), node %s (%s); launcher overhead %s ms per npm call (an `n
   "${NPM_VERSION}" "${npm_cli}" "${NODE_VERSION}" "${real_node_bin}" "${LAUNCHER_OVERHEAD_MS}" "${NPM_VERSION_MS}"
 
 # --- the layout of one block (a fixture, a lane state): programs from a layout with scratch roots, a home of its own ---------------------------------
-H="" ; L="" ; MARKS="${WORK}/script-markers.log"
+H="" ; L="" ; NPM_CACHE="" ; MARKS="${WORK}/script-markers.log"
 : > "${MARKS}"
 setup_block() { # <name> <true|false>
   local name="$1" lane="$2"
   H="${WORK}/${name}-home"; L="${WORK}/${name}-bin"
   mkdir -p "${H}/.config/safe/run" "${H}/tmp"
-  safe_test_layout "${ROOT}" "${L}" --root "home=${H}" --root "config=${H}/.config/safe" --root "data=${H}/.local/share/safe" --root "cache=${H}/.cache/safe" \
+  safe_test_layout "${ROOT}" "${L}" --probe-dir "${WORK}/probe" --root "home=${H}" --root "config=${H}/.config/safe" --root "data=${H}/.local/share/safe" --root "cache=${H}/.cache/safe" \
     --root "completions=${H}/.local/share/zsh/site-functions" >/dev/null || { printf 'lane_timings: the layout of %s cannot be laid out\n' "${name}" >&2; return 1; }
   printf '{"install":{"project_lane":%s}}\n' "${lane}" > "${H}/.config/safe/run/config.json"
-  lane_no_socket_check "${R_PATH}" "${H}" "${L}/safe-audit" || { printf 'lane_timings: a Socket program is reachable before %s (the premise does not hold)\n' "${name}" >&2; return 1; }
-  # cold means cold: the npm cache of the block is under its home, and holds nothing
-  if [[ -e "${H}/.npm" ]] && [[ -n "$(find "${H}/.npm" -mindepth 1 -print -quit 2>/dev/null)" ]]; then
-    printf 'lane_timings: the npm cache %s is not empty before the cold run\n' "${H}/.npm" >&2
-    return 1
+  # the machine's scanner database, as a machine that installs has it (see where it is downloaded)
+  if [[ -d "${SCANNER_HOME}/.cache/grype" ]]; then
+    if ! { mkdir -p "${H}/.cache" && cp -al -- "${SCANNER_HOME}/.cache/grype" "${H}/.cache/grype"; }; then
+      printf 'lane_timings: the scanner database cannot be given to %s\n' "${name}" >&2
+      return 1
+    fi
   fi
+  lane_no_socket_check "${R_PATH}" "${H}" "${L}/safe-audit" || { printf 'lane_timings: a Socket program is reachable before %s (the premise does not hold)\n' "${name}" >&2; return 1; }
+  # cold means cold: the npm cache of the block is under its home, and holds nothing. Today's gate leaves npm its default cache; the lane gives npm one
+  # of its own under safe's data root (seen on the first live run).
+  if [[ "${lane}" == true ]]; then NPM_CACHE="${H}/.local/share/safe/project-lane/npm-cache"; else NPM_CACHE="${H}/.npm"; fi
+  local cache_dir
+  for cache_dir in "${H}/.npm" "${H}/.local/share/safe/project-lane/npm-cache"; do
+    if [[ -e "${cache_dir}" ]] && [[ -n "$(find "${cache_dir}" -mindepth 1 -print -quit 2>/dev/null)" ]]; then
+      printf 'lane_timings: the npm cache %s is not empty before the cold run\n' "${cache_dir}" >&2
+      return 1
+    fi
+  done
 }
 
 # --- projects --------------------------------------------------------------------------------------------------------------------------------
@@ -387,8 +433,8 @@ run_block() { # <fixture> <on|off>
   # 1. cold
   run_one "${fixture}" "${lane}" "install roots, no lockfile" cold "${proj_a}" install --ignore-scripts --no-audit --no-fund "${roots[@]}"
   [[ "${SCRIPT_RAN}" == 0 ]] || return 0
-  if [[ ! -d "${H}/.npm/_cacache" ]]; then
-    ROWS+=("| ${fixture} | (note) | - | ${lane} | - | - | - | - | - | the npm cache is not at ${H##*/}/.npm/_cacache after the cold run: cold and warm labels of this block are NOT trusted |")
+  if [[ ! -d "${NPM_CACHE}/_cacache" ]]; then
+    ROWS+=("| ${fixture} | (note) | - | ${lane} | - | - | - | - | - | the npm cache is not at ${NPM_CACHE#"${WORK}"/}/_cacache after the cold run: cold and warm labels of this block are NOT trusted |")
     FAILED=$(( FAILED + 1 ))
   fi
   if [[ "${lane}" == on ]]; then hold="$(judged_lane_on "${WORK}/runs/${fixture}-${lane}-install_roots,_no_lockfile-cold.err")"
@@ -403,7 +449,8 @@ run_block() { # <fixture> <on|off>
     ROWS+=("| ${fixture} | ci | warm | ${lane} | - | - | - | - | - | SKIPPED: the cold run left no lockfile |" "| ${fixture} | add ${ADD_ROOT} | warm | ${lane} | - | - | - | - | - | SKIPPED: the cold run left no lockfile |")
     return 0
   fi
-  if ! { ( cd "${proj_a}" && git add package-lock.json && git -c user.name=lane -c user.email=lane@example.invalid commit -q -m lock ) && git clone -q "${proj_a}" "${clone}"; }; then
+  # the manifest too: the install wrote the roots into it, and a clone whose manifest lacks them is not the project the lockfile describes
+  if ! { ( cd "${proj_a}" && git add package.json package-lock.json && git -c user.name=lane -c user.email=lane@example.invalid commit -q -m lock ) && git clone -q "${proj_a}" "${clone}"; }; then
     FAILED=$(( FAILED + 2 )); ROWS+=("| ${fixture} | ci | warm | ${lane} | - | - | - | - | - | FAILED: the lockfile cannot be committed and cloned |"); return 0
   fi
   run_one "${fixture}" "${lane}" "ci" warm "${clone}" ci --ignore-scripts --no-audit --no-fund
@@ -439,6 +486,8 @@ REPORT="${WORK}/lane-timings.md"
   printf '%s\n' "${JUDGED[@]}"
   printf '\n- npm %s (%s), node %s (%s)\n' "${NPM_VERSION}" "${npm_cli}" "${NODE_VERSION}" "${real_node_bin}"
   printf -- '- safe %s (%s), git %s\n' "$(tr -d '[:space:]' < "${ROOT}/VERSION")" "$(git -C "${ROOT}" rev-parse --short HEAD 2>/dev/null || printf '?')" "$(git --version | cut -d' ' -f3)"
+  printf -- '- scanners of the project scan, the machine'"'"'s own, under the scratch home: %s\n' "${SCANNERS_FOUND[*]:-none found (the lane-off runs then refuse)}"
+  printf -- '- %s\n' "${SCANNER_DB_NOTE}"
   printf -- '- launcher overhead: %s ms per npm call (measured: 10 x `npm --version` direct vs through the launcher; one costs %s ms)\n' "${LAUNCHER_OVERHEAD_MS}" "${NPM_VERSION_MS}"
   printf -- '- date: %s (UTC)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf -- '- failed runs: %s\n' "${FAILED}"
