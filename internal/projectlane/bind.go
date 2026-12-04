@@ -36,8 +36,10 @@ const DefaultRegistryHost = "registry.npmjs.org"
 
 // Unbound is an occurrence safe cannot bind, with the reason.
 type Unbound struct {
-	Path    string `json:"path"`
-	Name    string `json:"name"`
+	Path string `json:"path"`
+	Name string `json:"name"`
+	// Alias is the directory name the package is installed under when it is not the package's own name.
+	Alias   string `json:"alias,omitempty"`
 	Version string `json:"version"`
 	Origin  string `json:"origin"`
 	Reason  string `json:"reason"`
@@ -131,7 +133,7 @@ func checkBindable(graph Graph, registryHosts []string, overriddenPrivate, confi
 		for _, why := range reasons(occurrence, 0) {
 			out.Bound = false
 			out.Unbound = append(out.Unbound, Unbound{
-				Path: occurrence.Path, Name: occurrence.Name, Version: occurrence.Version,
+				Path: occurrence.Path, Name: occurrence.Name, Alias: occurrence.Alias, Version: occurrence.Version,
 				Origin: occurrence.Origin, Reason: why,
 			})
 		}

@@ -598,6 +598,7 @@ func Admit(in AdmitInput) (Admission, error) {
 			Legacy   map[string]any `json:"dependencies"`
 			Packages map[string]struct {
 				Name                 string         `json:"name"`
+				Link                 bool           `json:"link"`
 				Dependencies         map[string]any `json:"dependencies"`
 				DevDependencies      map[string]any `json:"devDependencies"`
 				OptionalDependencies map[string]any `json:"optionalDependencies"`
@@ -616,6 +617,10 @@ func Admit(in AdmitInput) (Admission, error) {
 			paths = append(paths, path)
 		}
 		sort.Strings(paths)
+		lockIndex := make(map[string]lockEntryIdentity, len(lock.Packages))
+		for path, entry := range lock.Packages {
+			lockIndex[path] = lockEntryIdentity{name: entry.Name, link: entry.Link}
+		}
 		for _, path := range paths {
 			entry := lock.Packages[path]
 			if path != "" {
@@ -633,15 +638,25 @@ func Admit(in AdmitInput) (Admission, error) {
 				"optionalDependencies": entry.OptionalDependencies, "peerDependencies": entry.PeerDependencies} {
 				for _, name := range sortedStringKeys(deps) {
 					where := fmt.Sprintf("lockfile[%s].%s.%s", path, kind, name)
+					text, isString := deps[name].(string)
 					if in.RegistriesOnly {
 						if ValidPackageName(name) {
 							addName(name)
 						}
+						// an alias names a second package: the registry rules apply to it too
+						if isString && lockEntryMayAlias(path) {
+							if target, ok := aliasTarget(text); ok {
+								addName(target.Name)
+							}
+						}
 						continue
 					}
-					text, isString := deps[name].(string)
 					if !isString {
 						refuseLock(where, "", "a dependency spec that is not a string")
+						continue
+					}
+					if lockEntryMayAlias(path) && ClassifySpec(text) == ClassAlias {
+						checkAliasDep(where, name, text, path, lockIndex, refuseLock, addName, note)
 						continue
 					}
 					checkDep(where, name, text, refuseLock, addName, note)
@@ -772,6 +787,116 @@ func checkDep(where, name, spec string, refuse func(w, t, r string), addName fun
 	}
 	note("name", name, "")
 	note("dep", name, spec)
+}
+
+// lockEntryMayAlias reports whether a lockfile entry's dependency edges may
+// name an alias: an installed package (a path with a node_modules segment).
+// The root entry and a workspace member's own entry mirror a manifest, whose
+// aliases stay outside the lane, like an alias in an override or on the
+// command line.
+func lockEntryMayAlias(path string) bool {
+	return strings.Contains(path, "node_modules/")
+}
+
+// AliasTarget is what the spec of an npm alias names: a registry package.
+type AliasTarget struct {
+	Name string
+	Spec string
+}
+
+// aliasTarget reads the target of an `npm:` dependency spec the way npm-package-arg
+// does: one valid package name with a registry version, range or tag, or none.
+func aliasTarget(spec string) (AliasTarget, bool) {
+	target, reason := parseAliasTarget(spec)
+	return target, reason == ""
+}
+
+// parseAliasTarget returns the target of an alias spec, or the reason it is not
+// a registry package.
+func parseAliasTarget(spec string) (AliasTarget, string) {
+	if len(spec) < 4 || !strings.EqualFold(spec[:4], "npm:") {
+		return AliasTarget{}, "not an npm: alias"
+	}
+	inner := spec[4:]
+	class, name, rest := ClassifyArg(inner)
+	switch {
+	case strings.HasPrefix(strings.ToLower(inner), "npm:"):
+		return AliasTarget{}, "a nested alias (npm: inside npm:)"
+	case name == "" && class == ClassInvalid:
+		return AliasTarget{}, "an alias target npm would reject"
+	case name == "":
+		return AliasTarget{}, "an alias target that names no registry package (" + class + ")"
+	case class == ClassInvalid:
+		return AliasTarget{}, "an alias target npm would reject"
+	case !IsRegistry(class):
+		return AliasTarget{}, "an alias target that is not a registry package (" + class + ")"
+	}
+	return AliasTarget{Name: name, Spec: rest}, ""
+}
+
+// lockEntryIdentity is what the admission needs of a lockfile entry to follow an edge to it.
+type lockEntryIdentity struct {
+	name string
+	link bool
+}
+
+// resolveLockEdge is Node's resolution of a dependency from an installed
+// package upward through the lockfile's node_modules chain.
+func resolveLockEdge(index map[string]lockEntryIdentity, fromPath, dep string) (string, bool) {
+	cur := fromPath
+	for {
+		candidate := "node_modules/" + dep
+		if cur != "" {
+			candidate = cur + "/node_modules/" + dep
+		}
+		if _, ok := index[candidate]; ok {
+			return candidate, true
+		}
+		if cur == "" {
+			return "", false
+		}
+		if i := strings.LastIndex(cur, "/node_modules/"); i >= 0 {
+			cur = cur[:i]
+		} else {
+			cur = ""
+		}
+	}
+}
+
+// checkAliasDep admits an alias dependency of an installed lockfile entry when
+// it is a registry package: the target is valid, both names enter the set the
+// registry rules apply to, and the entry the edge resolves to is the target
+// package (an entry that is another package under that directory is refused).
+func checkAliasDep(where, dirName, spec, fromPath string, index map[string]lockEntryIdentity, refuse func(w, t, r string), addName func(string), note func(k, n, s string)) {
+	if !ValidPackageName(dirName) {
+		refuse(where, dirName, "a dependency name that is not a registry package name")
+		return
+	}
+	addName(dirName)
+	target, reason := parseAliasTarget(spec)
+	if reason != "" {
+		refuse(where, spec, "a dependency that is not a registry package: "+reason)
+		return
+	}
+	addName(target.Name)
+	if hit, ok := resolveLockEdge(index, fromPath, dirName); ok {
+		entry := index[hit]
+		real := entry.name
+		if real == "" {
+			real = packageNameOfPath(hit)
+		}
+		switch {
+		case entry.link:
+			refuse(where, spec, "an alias that resolves to a link ("+hit+"), not to the registry package "+target.Name)
+			return
+		case real != target.Name:
+			refuse(where, spec, "an alias for "+target.Name+" that resolves to "+hit+", which is the package "+real)
+			return
+		}
+	}
+	note("name", dirName, "")
+	note("name", target.Name, "")
+	note("dep", target.Name, target.Spec)
 }
 
 // walkOverrides checks an overrides tree as npm's Arborist reads it: an object

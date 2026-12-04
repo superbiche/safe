@@ -709,7 +709,7 @@ pass and warnings under `environment.release_follow`.
   with the legacy dependency map and no package map; any other version is refused), lockfile entries the
   lane cannot bind (a source that is not a registry package, no integrity, another host, an in-project
   link that is not a workspace member's, an entry with its own shrinkwrap), committed dependencies or overrides that are not registry
-  packages and a committed `.npmrc` setting outside the allow-list. With an admitted `.npmrc` the decision
+  packages (an alias on an installed lockfile entry that names a registry package is one: see Admission below) and a committed `.npmrc` setting outside the allow-list. With an admitted `.npmrc` the decision
   is taken after every configuration probe (effective, parity, frozen, platform selection) has refused
   nothing. **An npm without the capabilities the lane needs refuses**: what selects a tool version (a
   lockfile of the version manager, a profile, the environment) cannot be established from the project, so
@@ -968,7 +968,35 @@ pass and warnings under `environment.release_follow`.
   reference is resolved against the root's own declared dependencies as npm
   resolves it, and refuses when the root does not declare it), and the dependency
   edges of the committed lockfile must be registry packages, or the command
-  refuses. The agreement is asked again on the **final** admission (the
+  refuses. **An npm alias is a registry package under another directory name**
+  (`"string-width-cjs": "npm:string-width@^4.2.0"`, as `@isaacs/cliui` and jest 30's
+  `pretty-format` write it), and a dependency edge of an *installed* lockfile entry
+  (a path with a `node_modules/` segment) is admitted when its target is one valid
+  package name with a registry version, range or tag, or none. A nested alias
+  (`npm:npm:x@1`), a target that is a file, a URL or git, an invalid name and a
+  spelling npm would reject refuse with that reason. The entry the edge resolves to
+  (npm's lookup upward through the `node_modules` chain) must be the target package:
+  an entry that is another package, or a link, under that directory refuses; a
+  directory that is not installed (an optional dependency npm left out) is not an
+  edge to judge. **Both names** enter the set the registry rules apply to (private
+  namespaces, case folding included, the blocklist), and everything after
+  admission judges, binds, installs and verifies the real identity: the occurrence is
+  `string-width@4.2.3` with the alias `string-width-cjs`, bound on the canonical
+  tarball of `string-width` and its integrity; advisories, publish date, the Socket
+  cache and the difference are read for `string-width@4.2.3`, so an alias added over
+  a package already present under its own name introduces nothing; the tree
+  verifier accepts the real package's `package.json` under the alias directory and
+  follows the edge by the directory's name (the optional set, the workspace
+  selection); the report lists the artifact once, with the directories it is
+  installed as (`installed_as`), and a refusal on an alias entry says
+  `string-width@4.2.3 installed as string-width-cjs`; a blocklist entry on either
+  name stops the command (104), and one on the directory's name says which
+  package the directory is. **Not covered, as before:** an alias in the root
+  manifest, in a workspace member's manifest (and the root's and members' own
+  lockfile entries, which mirror them), in an override, or on the command line.
+  A committed project whose manifest (or whose overrides) holds one takes the
+  one-shot route with its line (`manifest.dependencies.<name>: … (alias)`); an alias
+  on the command line refuses. The agreement is asked again on the **final** admission (the
   projection's manifest), before a dry run returns and before binding. A committed
   lockfile that safe's core cannot decode (a wrong shape, a repeated member) is
   missing evidence (exit 102); one it reads but cannot support stays a policy

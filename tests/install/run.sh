@@ -10115,6 +10115,152 @@ case_project_lane_blocklisted_untouched_package_blocks() {
   pass "$FUNCNAME"
 }
 
+# ---- ticket 2327: an npm alias dependency of an installed package is a registry package under another directory ----------------
+# lane_lock_alias <lock> <parent> <directory> <real@version> <range>: the lockfile with a directory that holds the real package, and
+# the parent's dependency on it (the way npm writes `"string-width-cjs": "npm:string-width@^4.2.0"`).
+lane_lock_alias() {
+  local lock="$1" parent="$2" dir="$3" real="${4%@*}" version="${4##*@}" range="$5"
+  jq -c --arg parent "node_modules/${parent}" --arg dir "${dir}" --arg real "${real}" --arg v "${version}" --arg range "${range}" \
+    --arg r "https://registry.npmjs.org/${real}/-/${real##*/}-${version}.tgz" --arg i "$(lane_integrity "${real}@${version}")" '
+    .packages["node_modules/" + $dir] = {name: $real, version: $v, resolved: $r, integrity: $i}
+    | .packages[$parent].dependencies[$dir] = "npm:" + $real + "@" + $range' <<<"${lock}"
+}
+
+# Lane on, a project whose baseline holds `kept`, and whose command projects a graph where `kept` depends on `string-width-cjs`, which is
+# string-width@4.2.3: the command installs through the lane, the tree is verified, and the evidence and the report are of the REAL package.
+case_project_lane_alias_dependency_installs_through_the_lane() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  lane_prepare "lane-alias-installs" kept@1.0.0
+  local target
+  target="$(lane_lock_alias "$(lane_lock kept@1.0.0)" kept string-width-cjs string-width@4.2.3 '^4.2.0')"
+  NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm update'
+  assert_status 0 "$FUNCNAME" || return
+  # the evidence is read for the real identity, and the blocklist for the real name and the directory's
+  assert_log_contains $'EVIDENCE_INPUT\t["kept@1.0.0","string-width@4.2.3"]' "$FUNCNAME" || return
+  assert_log_contains $'EVIDENCE_NAMES\t["kept","string-width","string-width-cjs"]' "$FUNCNAME" || return
+  grep -qP '^REAL\tnpm\tci\t--ignore-scripts\t--no-audit\t--no-fund\t' "${LOG_FILE}" || { fail "$FUNCNAME: no frozen ci"; return; }
+  [[ "$(cat "${WORK_DIR}/package-lock.json")" == "${target}" ]] || { fail "$FUNCNAME: lockfile is not the judged one"; return; }
+  # the tree holds the real package under the directory, and the lane verified it
+  jq -e '.name == "string-width" and .version == "4.2.3"' "${WORK_DIR}/node_modules/string-width-cjs/package.json" >/dev/null || { fail "$FUNCNAME: tree"; return; }
+  [[ ! -e "${WORK_DIR}/node_modules/string-width" ]] || { fail "$FUNCNAME: the real package's own directory was made"; return; }
+  # the report names the real identity and the directory it is installed as
+  [[ "$(report_jq '[.end, .passed, .binder.outcome] | join(" ")')" == "published true published" ]] || { fail "$FUNCNAME: report: $(report_jq ".")"; return; }
+  [[ "$(report_jq '.decision.difference.introduced | map(select(.name == "string-width") | .installed_as | join(",")) | join(";")')" == "string-width-cjs" ]] \
+    || { fail "$FUNCNAME: the report does not name both: $(report_jq '.decision.difference.introduced')"; return; }
+  [[ "$(report_jq '[.decision.difference.introduced[] | select(.name == "kept") | has("installed_as")] | any')" == false ]] || { fail "$FUNCNAME: a package under its own name carries a directory"; return; }
+  assert_lane_no_leftover "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+# The converse of the admission (obligations 1 and 3): a target that is not a registry package, a nested alias, and an entry that is another
+# package than the alias names are refused with the lane's one final line, and nothing is written.
+case_project_lane_alias_dependency_that_is_not_a_registry_package_refuses_untouched() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local label target before
+  for label in file-target nested-alias url-target entry-is-another-package directory-named-entry; do
+    lane_prepare "lane-alias-refuses-${label}" kept@1.0.0
+    before="$(lane_digests)"
+    target="$(lane_lock_alias "$(lane_lock kept@1.0.0)" kept string-width-cjs string-width@4.2.3 '^4.2.0')"
+    case "${label}" in
+      file-target) target="$(jq -c '.packages["node_modules/kept"].dependencies["string-width-cjs"] = "npm:string-width@file:../string-width"' <<<"${target}")" ;;
+      nested-alias) target="$(jq -c '.packages["node_modules/kept"].dependencies["string-width-cjs"] = "npm:npm:string-width@^4.2.0"' <<<"${target}")" ;;
+      url-target) target="$(jq -c '.packages["node_modules/kept"].dependencies["string-width-cjs"] = "npm:string-width@https://example.invalid/string-width.tgz"' <<<"${target}")" ;;
+      entry-is-another-package) target="$(jq -c '.packages["node_modules/string-width-cjs"] |= (.name = "strip-ansi" | .resolved = "https://registry.npmjs.org/strip-ansi/-/strip-ansi-4.2.3.tgz")' <<<"${target}")" ;;
+      directory-named-entry) target="$(jq -c '.packages["node_modules/string-width-cjs"] |= (del(.name) | .resolved = "https://registry.npmjs.org/string-width-cjs/-/string-width-cjs-4.2.3.tgz")' <<<"${target}")" ;;
+    esac
+    NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm update'
+    assert_status 100 "$FUNCNAME: ${label}" || return
+    assert_lane_final_line update "$FUNCNAME: ${label}" || return
+    assert_err_contains_fragment 'string-width-cjs' "$FUNCNAME: ${label}" || return
+    assert_lane_untouched "${before}" "$FUNCNAME: ${label}" || return
+  done
+  pass "$FUNCNAME"
+}
+
+# Obligation 7: the blocklist is read on the real name and on the directory's (104, the line names what the directory is); an introduced high
+# advisory on the real package refuses (100) and names the real package.
+case_project_lane_alias_dependency_blocklist_and_advisory_judge_the_real_package() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local name before target
+  target="$(lane_lock_alias "$(lane_lock kept@1.0.0)" kept string-width-cjs string-width@4.2.3 '^4.2.0')"
+  for name in string-width string-width-cjs; do
+    lane_prepare "lane-alias-blocklist-${name}" kept@1.0.0
+    before="$(lane_digests)"
+    NPM_LOCK_MUTATION_JSON="${target}" SAFE_AUDIT_EVIDENCE_BLOCKLIST="[{\"name\":\"${name}\",\"reason\":\"operator blocklist\"}]" lane_run 'npm update'
+    assert_status 104 "$FUNCNAME: ${name}" || return
+    assert_lane_final_line update "$FUNCNAME: ${name}" || return
+    assert_err_contains_fragment "blocklist entry on ${name}@4.2.3" "$FUNCNAME: ${name}" || return
+    [[ "${name}" == string-width ]] || assert_err_contains_fragment '(the directory name of string-width@4.2.3)' "$FUNCNAME: ${name}" || return
+    assert_lane_untouched "${before}" "$FUNCNAME: ${name}" || return
+  done
+  lane_prepare "lane-alias-high" kept@1.0.0
+  before="$(lane_digests)"
+  NPM_LOCK_MUTATION_JSON="${target}" SAFE_AUDIT_EVIDENCE_HITS="{\"string-width@4.2.3\":${LANE_HIT_HIGH}}" lane_run 'npm update'
+  assert_status 100 "$FUNCNAME: high" || return
+  assert_lane_final_line update "$FUNCNAME: high" || return
+  assert_err_contains_fragment 'string-width' "$FUNCNAME: high" || return
+  assert_err_not_contains_fragment 'string-width-cjs@' "$FUNCNAME: high names the directory as a package" || return
+  assert_lane_untouched "${before}" "$FUNCNAME: high" || return
+  pass "$FUNCNAME"
+}
+
+# A COMMITTED lockfile that holds alias edges (npm ci, a bare npm install): admitted by the same rules as a projected one, so the command
+# goes through the lane. The root manifest's own alias, the one shape that stays outside the lane, takes the one-shot route with its line.
+case_project_lane_committed_lockfile_with_alias_edges_goes_through_the_lane() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local committed
+  lane_prepare "lane-alias-committed" kept@1.0.0
+  committed="$(lane_lock_alias "$(lane_lock kept@1.0.0)" kept string-width-cjs string-width@4.2.3 '^4.2.0')"
+  printf '%s\n' "${committed}" > "${WORK_DIR}/package-lock.json"
+  lane_commit
+  lane_run 'npm ci'
+  assert_status 0 "$FUNCNAME: npm ci" || return
+  grep -qP '^REAL\tnpm\tci\t--ignore-scripts\t--no-audit\t--no-fund\t' "${LOG_FILE}" || { fail "$FUNCNAME: no frozen ci"; return; }
+  assert_err_not_contains_fragment 'one-shot' "$FUNCNAME: npm ci" || return
+  jq -e '.name == "string-width" and .version == "4.2.3"' "${WORK_DIR}/node_modules/string-width-cjs/package.json" >/dev/null || { fail "$FUNCNAME: tree"; return; }
+  # the root manifest's own alias is not covered: the committed project goes the one-shot route, with its line
+  lane_prepare "lane-alias-root-manifest" kept@1.0.0
+  printf '%s\n' '{"name":"lane-test","version":"1.0.0","dependencies":{"kept":"^1.0.0","string-width-cjs":"npm:string-width@^4.2.0"}}' > "${WORK_DIR}/package.json"
+  lane_lock_alias "$(lane_lock kept@1.0.0)" kept string-width-cjs string-width@4.2.3 '^4.2.0' > "${WORK_DIR}/package-lock.json"
+  lane_commit
+  : > "${LOG_FILE}"
+  lane_run 'npm ci'
+  assert_err_contains_fragment 'one-shot' "$FUNCNAME: root manifest alias" || return
+  pass "$FUNCNAME"
+}
+
+# An alias entry whose resolved location is the tarball of the DIRECTORY's name is not bound under the real name: the lane cannot bind it,
+# and the line names both.
+case_project_lane_alias_entry_with_the_directorys_tarball_is_not_bound() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  lane_prepare "lane-alias-unbound" kept@1.0.0
+  local before target
+  before="$(lane_digests)"
+  target="$(lane_lock_alias "$(lane_lock kept@1.0.0)" kept string-width-cjs string-width@4.2.3 '^4.2.0')"
+  target="$(jq -c '.packages["node_modules/string-width-cjs"].resolved = "https://registry.npmjs.org/string-width-cjs/-/string-width-cjs-4.2.3.tgz"' <<<"${target}")"
+  NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm update'
+  assert_lane_final_line update "$FUNCNAME" || return
+  assert_err_contains_fragment 'string-width@4.2.3 installed as string-width-cjs: origin_not_canonical' "$FUNCNAME: projected" || return
+  assert_err_not_contains_fragment 'string-width-cjs@' "$FUNCNAME: the directory is named as a package" || return
+  assert_lane_untouched "${before}" "$FUNCNAME" || return
+  # the same entry in the COMMITTED lockfile: the one-shot route's line names both
+  lane_prepare "lane-alias-unbound-committed" kept@1.0.0
+  printf '%s\n' "${target}" > "${WORK_DIR}/package-lock.json"
+  lane_commit
+  lane_run 'npm ci'
+  assert_err_contains_fragment 'string-width@4.2.3 installed as string-width-cjs: origin_not_canonical' "$FUNCNAME: committed" || return
+  # an entry that is not safe to read (an identity npm cannot spell in a URL), under a directory nothing depends on
+  lane_prepare "lane-alias-unsafe-committed" kept@1.0.0
+  lane_lock_alias "$(lane_lock kept@1.0.0)" kept string-width-cjs string-width@4.2.3 '^4.2.0' \
+    | jq -c 'del(.packages["node_modules/kept"].dependencies) | .packages["node_modules/string-width-cjs"].name = "x?y"' > "${WORK_DIR}/package-lock.json"
+  lane_commit
+  lane_run 'npm ci'
+  assert_status 100 "$FUNCNAME: unsafe committed" || return
+  assert_lane_final_line ci "$FUNCNAME: unsafe committed" || return
+  assert_err_contains_fragment 'x?y@4.2.3 installed as string-width-cjs: identity_invalid' "$FUNCNAME: unsafe committed" || return
+  pass "$FUNCNAME"
+}
+
 # The evidence reaches the decision as the reader wrote it: a partial, a
 # duplicated-member or a missing document is a refusal, never a pass.
 case_project_lane_helper_output_that_is_not_a_complete_document_refuses() {
@@ -19127,6 +19273,11 @@ main() {
     case_project_lane_below_high_introduction_informs_and_passes \
     case_project_lane_known_malware_on_an_untouched_package_blocks \
     case_project_lane_blocklisted_untouched_package_blocks \
+    case_project_lane_alias_dependency_installs_through_the_lane \
+    case_project_lane_alias_dependency_that_is_not_a_registry_package_refuses_untouched \
+    case_project_lane_alias_dependency_blocklist_and_advisory_judge_the_real_package \
+    case_project_lane_alias_entry_with_the_directorys_tarball_is_not_bound \
+    case_project_lane_committed_lockfile_with_alias_edges_goes_through_the_lane \
     case_project_lane_helper_output_that_is_not_a_complete_document_refuses \
     case_project_lane_missing_evidence_refuses_102 \
     case_project_lane_unbound_entry_refuses_before_any_write \
