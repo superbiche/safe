@@ -175,7 +175,11 @@ exit 21): the origin's signed statement lists the exact versions safe allowed
 to install there; a newer statement replaces the set, and unpinning the signer
 ends the pass. Allowances refresh whenever the origin re-signs its export —
 after installing something new on the origin, run
-`safe run host-allow export --sign` there to publish it fleet-wide. After upgrading a follower, run `safe run host-allow follow` once so the
+`safe run host-allow export --sign` there to publish it fleet-wide. The statement also carries, under the same signer
+condition, the npm project lane's closure confirmations (`closure_allowances`): the origin operator's answers for
+dependencies a project command did not name, which a follower's project lane uses for the advisories or the wait that were
+answered and for nothing else, never as an install allowance (see
+[Closure confirmations](safe-run.md#closure-confirmations-the-npm-project-lane)). After upgrading a follower, run `safe run host-allow follow` once so the
 ledger records the signer; until then followed grants keep asking for a
 terminal. The same conditions govern a BLOCK override the origin recorded
 (`host-allow add --accept-block`): the next `follow` carries it to pins taken

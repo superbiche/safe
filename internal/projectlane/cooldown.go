@@ -384,6 +384,7 @@ func waitCleared(identity Identity, in Input, causes []string, clearClass string
 	used := map[string]struct{}{}
 	carried := 0
 	seen := map[string]struct{}{}
+	namedRoots := namedRootSet(in)
 	for _, occurrence := range in.Target.Occurrences {
 		if occurrence.Name != identity.Name || occurrence.Version != identity.Version || !occurrence.Public {
 			continue
@@ -394,7 +395,7 @@ func waitCleared(identity Identity, in Input, causes []string, clearClass string
 		}
 		seen[marker] = struct{}{}
 		carried++
-		kind, ok := clearingAcceptance(AdvisoryAdverse, clearClass, occurrence, in.Evidence, nil)
+		kind, ok := clearingAcceptance(AdvisoryAdverse, clearClass, "", occurrence, in.Evidence, nil, namedRoots)
 		if !ok {
 			kind, ok = tolerates(occurrence, in.Evidence, in.Target, causes)
 		}

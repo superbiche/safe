@@ -1093,6 +1093,270 @@ case_acceptance_kinds() {
   expect "acceptances (followed_install_allowance): an allowance does not clear a block (104)" "$rc_on" 104
 }
 
+# ---- ticket 1711: the closure confirmation records, through the three doors ------------------------------------------------------------------------
+# record-installed writes .closure_confirmed (operator terminal only, nothing else), lane-acceptances answers it back on a follower (from the ledger of
+# a followed statement, signer still pinned) as `followed_closure_allowance`, and lane-revoke removes it by the rule of the operator-decision receipts.
+# Each is the REAL entry; the answer goes to the gate's judging or the store is read back.
+seed_closure_ledger() { # <origin> <signer> <gid> <advisories json> <wait json> [<entry jq filter>]: the ledger a follow of a statement with this record leaves
+  local origin="$1" signer="$2" gid="$3" adv="$4" wait="$5" filter="${6:-.}" cfg
+  cfg="$(jq -c --arg s "$ACC_SIGNER" '. + {follow: {signers: [$s]}}' "$CASE_RUN_CONFIG/config.json")"
+  printf '%s\n' "$cfg" > "$CASE_RUN_CONFIG/config.json"
+  jq -cn --arg o "$origin" --arg s "$signer" --arg g "$gid" --argjson a "$adv" --argjson w "$wait" \
+    '{origins: {($o): {applied: [], granted: [], installed: [], accepted: "gen1", signer: $s, block_overrides: {},
+      closure_allowances: {($g): {advisories: $a, wait: $w}}}}}' \
+    | jq -c --arg o "$origin" ".origins[\$o].closure_allowances |= with_entries(.value |= ($filter))" > "$CASE_RUN_CONFIG/follow-state.json"
+}
+closure_door() { # <name> <version> <host>: the real door's answer for one candidate, in $CASE/door.json
+  door_answer "$(jq -cn --arg n "$1" --arg v "$2" --arg h "$3" '{candidates: [{name: $n, version: $v, host: $h, blocking_advisories: []}]}')" "$CASE/door.json"
+}
+closure_judge() { # <lockfile> <evidence> [<socket>]: the exit of the gate's judging with the real door's acceptances in the case's stores
+  local rc=0 args=(--no-baseline --evidence "$2")
+  [[ -z "${3:-}" ]] || args+=(--socket "$3")
+  printf '{}' > "$CASE/graph.json"
+  gate_fn safe_gate_project_lane_judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report.json" "${args[@]}" "$1" || rc=$?
+  printf '%s' "$rc"
+}
+case_closure_records() {
+  once case_socket
+  local rc_off rc_on gid="npm:high@1.0.0"
+  # ---- lane-acceptances: the follower's door ----
+  prepare_case clo-door
+  lockfile_of "$CASE/lock.json" high@1.0.0
+  printf '{"packages":[{"name":"high","version":"1.0.0"}]}' | lane_env "$SAFE_AUDIT" scanner-batch --evidence > "$CASE/ev.json" 2>/dev/null || true
+  printf '{"schema_version":1,"roots":[],"untied":[],"cached_blocks":[],"cache_gap":""}\n' > "$CASE/socket-none.json"
+  jq -c '{schema_version: 1, roots: (.roots | map(.name = "high" | .version = "1.0.0")), untied: .untied, cached_blocks: [], cache_gap: ""}' "$TEST_ROOT/socket-clear/roots-doc.json" > "$CASE/socket-named.json"
+  rc_off="$(closure_judge "$CASE/lock.json" "$CASE/ev.json")"
+  expect "closure door: the introduced high advisory stands with no acceptance (100)" "$rc_off" 100
+  seed_closure_ledger origin1 "$ACC_SIGNER" "$gid" '["GHSA-high-0001"]' false
+  closure_door high 1.0.0 registry.npmjs.org
+  collect lane_acceptances closure_advisory "$CASE/door.json"
+  jq -e '.acceptances == [{kind: "followed_closure_allowance", name: "high", version: "1.0.0", host: "registry.npmjs.org", advisories: ["GHSA-high-0001"], causes: []}]' "$CASE/door.json" >/dev/null 2>&1 \
+    && pass "closure door: the real door answers the followed record as followed_closure_allowance, with the advisories answered and no cause" || fail "closure door: the answer: $(cat "$CASE/door.json")"
+  expect "closure door: the gate's judging clears the advisory the record lists (0)" "$(closure_judge "$CASE/lock.json" "$CASE/ev.json" "$CASE/socket-none.json")" 0
+  # G2 (round 1): the Socket document is what names the command's roots; without it the core lets the record clear nothing
+  expect "closure door: without the Socket document, which names the command's roots, the record clears nothing (100)" "$(closure_judge "$CASE/lock.json" "$CASE/ev.json")" 100
+  expect "closure door: a named root of the command is never cleared by the record (100)" "$(closure_judge "$CASE/lock.json" "$CASE/ev.json" "$CASE/socket-named.json")" 100
+  seed_closure_ledger origin1 "$ACC_SIGNER" "$gid" '["GHSA-other-0001"]' false
+  expect "closure door: an advisory the record does not list stays (100)" "$(closure_judge "$CASE/lock.json" "$CASE/ev.json" "$CASE/socket-none.json")" 100
+  seed_closure_ledger origin1 "$ACC_SIGNER" "$gid" '[]' true
+  closure_door high 1.0.0 registry.npmjs.org
+  collect lane_acceptances closure_wait "$CASE/door.json"
+  jq -e '.acceptances == [{kind: "followed_closure_allowance", name: "high", version: "1.0.0", host: "registry.npmjs.org", advisories: [], causes: ["release_too_new"]}]' "$CASE/door.json" >/dev/null 2>&1 \
+    && pass "closure door: a record of the wait alone is answered with the cause release_too_new and no advisory" || fail "closure door: the wait's answer: $(cat "$CASE/door.json")"
+  expect "closure door: a record of the wait does not clear an advisory (100)" "$(closure_judge "$CASE/lock.json" "$CASE/ev.json" "$CASE/socket-none.json")" 100
+  # a blocking advisory is never cleared by a record, even one that lists it
+  prepare_case clo-door-block
+  lockfile_of "$CASE/lock.json" crit@1.0.0
+  printf '{"packages":[{"name":"crit","version":"1.0.0"}]}' | lane_env "$SAFE_AUDIT" scanner-batch --evidence > "$CASE/ev.json" 2>/dev/null || true
+  seed_closure_ledger origin1 "$ACC_SIGNER" "npm:crit@1.0.0" '["GHSA-crit-0001"]' true
+  expect "closure door: a critical advisory is a block whatever a record lists (104)" "$(closure_judge "$CASE/lock.json" "$CASE/ev.json")" 104
+  # what the door never answers: a signer no longer pinned, another registry, another version, and every entry that is not what record-installed writes
+  local label filter host="registry.npmjs.org" ver=1.0.0 signer="$ACC_SIGNER" adv='["GHSA-high-0001"]' wait=false ok=1 n
+  for label in "unpinned signer" "other registry" "other version" "extra member" "wait as a string" "duplicate advisory" "malware identifier" "malformed identifier" "identifier with a final newline" "65 identifiers" "empty record" "advisories not a list"; do
+    prepare_case clo-door-refused
+    filter="."; host="registry.npmjs.org"; ver=1.0.0; signer="$ACC_SIGNER"; adv='["GHSA-high-0001"]'; wait=false
+    case "$label" in
+      "unpinned signer") signer=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB ;;
+      "other registry") host=registry.example.test ;;
+      "other version") ver=1.0.1 ;;
+      "extra member") filter='. + {reason: "x"}' ;;
+      "wait as a string") wait='"true"' ;;
+      "duplicate advisory") adv='["GHSA-high-0001","GHSA-high-0001"]' ;;
+      "malware identifier") adv='["MAL-2026-1"]' ;;
+      "malformed identifier") adv='["GHSA high"]' ;;
+      "identifier with a final newline") adv='["GHSA-high-0001\n"]' ;;
+      "65 identifiers") adv="$(jq -cn '[range(65) | "GHSA-\(.)"]')" ;;
+      "empty record") adv='[]' ;;
+      "advisories not a list") adv='"GHSA-high-0001"' ;;
+    esac
+    seed_closure_ledger origin1 "$signer" "$gid" "$adv" "$wait" "$filter"
+    closure_door high "$ver" "$host"
+    n="$(jq -r '.acceptances | length' "$CASE/door.json" 2>/dev/null || echo bad)"
+    [[ "$n" == 0 ]] || { ok=0; fail "closure door ($label): the door answered $(cat "$CASE/door.json")"; }
+  done
+  (( ok )) && pass "closure door: the door answers nothing for an unpinned signer, another registry, another version, an extra member, a mistyped wait, a duplicate, malware or malformed or 65 identifiers, an empty record, a non-list"
+  # a signer that was never in follow.signers (no list at all)
+  prepare_case clo-door-nosigners
+  seed_closure_ledger origin1 "$ACC_SIGNER" "$gid" '["GHSA-high-0001"]' false
+  jq -c 'del(.follow)' "$CASE_RUN_CONFIG/config.json" > "$CASE/config.tmp" && mv "$CASE/config.tmp" "$CASE_RUN_CONFIG/config.json"
+  closure_door high 1.0.0 registry.npmjs.org
+  expect "closure door: with no signer pinned at all the door answers nothing" "$(jq -r '.acceptances | length' "$CASE/door.json" 2>/dev/null)" 0
+
+  # ---- record-installed CLOSURE_TTY_OVERRIDE: the operator terminal, and nothing but .closure_confirmed ----
+  prepare_case clo-record
+  local store="$CASE_RUN_CONFIG/install-known.json" rc out
+  rec() { # <result> [<verdict>] [<source id>]: the fixture terminal, as the other suites play the operator's
+    HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" SAFE_AUDIT_DATA_DIR="$CASE_DATA/audit" SAFE_AUDIT_CONFIG_DIR="$CASE_AUDIT_CONFIG" SAFE_RUN_DATA_DIR="$CASE/run-data" SAFE_RUN_TRUST_OVERRIDE=1 \
+      safe_test_operator_receipt_fixture "$SAFE_AUDIT" record-installed --result "$1" --verdict "${2:-CLOSURE_TTY_OVERRIDE}" --source-id "${3:-implicit-default}"
+  }
+  doc() { # <package> <version> <closure json> [<gate_exit>]
+    jq -cn --arg p "$1" --arg v "$2" --argjson c "$3" --argjson g "${4:-10}" '{ecosystem: "npm", package: $p, resolved_versions: [$v], gate_exit: $g, source_identity: "implicit-default", warn_causes: [], closure: $c}' > "$CASE/result.json"
+  }
+  jq -n '{packages: {"npm:other": {version: "9.9.9", verdict: "GO", reasons: [], evidence: "", source: "implicit-default", first_allowed: "2026-11-01T00:00:00Z", last_used: "2026-11-01", times_used: 1}},
+          approvals: {"npm:dep": [{version: "1.2.3", source: "implicit-default"}]}}' > "$store"
+  local base; base="$(jq -S -c '[.packages, .approvals]' "$store")"
+  doc dep 1.2.3 '{"advisories":["GHSA-aaaa-0001"],"wait":false}'
+  rc=0; SAFE_TEST_OPERATOR_AGENT_MARKER=1 rec "$CASE/result.json" >"$CASE/rec.out" 2>&1 || rc=$?
+  [[ "$rc" == 102 ]] && jq -e '.closure_confirmed == null' "$store" >/dev/null && pass "closure record: in an agent session record-installed refuses (102) and writes nothing" || fail "closure record: agent session: status $rc, store $(cat "$store")"
+  rc=0; rec "$CASE/result.json" >"$CASE/rec.out" 2>&1 || rc=$?
+  [[ "$rc" == 0 ]] && grep -q 'recorded closure confirmation: npm:dep@1.2.3 (GHSA-aaaa-0001)' "$CASE/rec.out" \
+    && pass "closure record: at the operator terminal the record is written and its line says what was recorded" || { cat "$CASE/rec.out" >&2; fail "closure record: status $rc"; }
+  jq -e '.closure_confirmed["npm:dep@1.2.3"] | .ecosystem == "npm" and .name == "dep" and .version == "1.2.3" and .source == "implicit-default" and .advisories == ["GHSA-aaaa-0001"] and .wait == false' "$store" >/dev/null \
+    && pass "closure record: the entry holds the exact artifact, the default registry, the advisories answered and the wait flag" || fail "closure record: the entry: $(jq -c .closure_confirmed "$store")"
+  [[ "$(jq -S -c '[.packages, .approvals]' "$store")" == "$base" ]] && pass "closure record: .packages and .approvals are untouched (no receipt, no approval, no install allowance)" || fail "closure record: a receipt or an approval changed"
+  # a second answer for the same artifact widens the record by what was answered, never beyond
+  doc dep 1.2.3 '{"advisories":["GHSA-aaaa-0002"],"wait":true}'
+  rec "$CASE/result.json" >/dev/null 2>&1 || fail "closure record: the second answer was refused"
+  jq -e '.closure_confirmed["npm:dep@1.2.3"] | .advisories == ["GHSA-aaaa-0001","GHSA-aaaa-0002"] and .wait == true' "$store" >/dev/null \
+    && pass "closure record: a second answer for the same artifact is merged (the advisories joined, the wait kept)" || fail "closure record: merge: $(jq -c .closure_confirmed "$store")"
+  # ---- F1 (round 1): an earlier entry is prior authority only when it is exactly what record-installed writes ----
+  local f1 f1_store="$store" f1_good='{ecosystem: "npm", name: "dep", version: "1.0.0", source: "implicit-default", advisories: ["GHSA-unshown"], wait: true, first_allowed: "2026-11-01T00:00:00+01:00", last_used: "2026-11-02"}'
+  # (round 2, F5: "what record-installed writes" is also the advisories as `unique` leaves them and two dates that exist; and a JSON
+  # false or null under the key is an earlier entry like any other)
+  for f1 in loose extra-member non-string-id key-mismatch no-such-month no-such-day no-such-last-day hour-24 offset-25 unsorted repeated json-false json-null \
+            writer-shaped writer-shaped-quarter-offset writer-shaped-leap-day; do
+    local prior f1_first="2026-11-01T00:00:00+01:00"
+    case "$f1" in
+      no-such-month) f1_first="9999-99-99T99:99:99+99:99"; prior="$f1_good + {first_allowed: \"$f1_first\", last_used: \"9999-99-99\"}" ;;
+      no-such-day) f1_first="2027-02-29T10:00:00+01:00"; prior="$f1_good + {first_allowed: \"$f1_first\"}" ;;
+      no-such-last-day) prior="$f1_good + {last_used: \"2026-11-31\"}" ;;
+      hour-24) f1_first="2026-11-01T24:00:00+01:00"; prior="$f1_good + {first_allowed: \"$f1_first\"}" ;;
+      offset-25) f1_first="2026-11-01T00:00:00+25:00"; prior="$f1_good + {first_allowed: \"$f1_first\"}" ;;
+      unsorted) prior="$f1_good + {advisories: [\"GHSA-unshown\", \"GHSA-also-unshown\"]}" ;;
+      repeated) prior="$f1_good + {advisories: [\"GHSA-unshown\", \"GHSA-unshown\"]}" ;;
+      json-false) prior='false' ;;
+      json-null) prior='null' ;;
+      writer-shaped-quarter-offset) f1_first="2026-11-01T00:00:00+05:45"; prior="$f1_good + {first_allowed: \"$f1_first\"}" ;;
+      writer-shaped-leap-day) f1_first="2028-02-29T23:59:59-03:30"; prior="$f1_good + {first_allowed: \"$f1_first\", last_used: \"2028-02-29\"}" ;;
+      loose) prior='{source: "implicit-default", advisories: ["GHSA-unshown"], wait: true}' ;;
+      extra-member) prior="$f1_good + {reason: \"x\"}" ;;
+      non-string-id) prior="$f1_good + {advisories: [\"GHSA-unshown\", 7]}" ;;
+      key-mismatch) prior="$f1_good + {version: \"1.0.1\"}" ;;
+      writer-shaped) prior="$f1_good" ;;
+    esac
+    jq -n "{packages: {}, closure_confirmed: {\"npm:dep@1.0.0\": ($prior)}}" > "$store"
+    doc dep 1.0.0 '{"advisories":["GHSA-shown"],"wait":false}'
+    rc=0; rec "$CASE/result.json" >"$CASE/rec.out" 2>&1 || rc=$?
+    if [[ "$f1" == writer-shaped* ]]; then
+      [[ "$rc" == 0 ]] && jq -e --arg first "$f1_first" '.closure_confirmed["npm:dep@1.0.0"] | .advisories == ["GHSA-shown","GHSA-unshown"] and .wait == true and .first_allowed == $first' "$store" >/dev/null \
+        && ! grep -q 'was not what record-installed writes' "$CASE/rec.out" \
+        && pass "closure record F1 ($f1): an earlier entry of the writer's own shape is merged as before (advisories joined, wait kept, first_allowed kept), with no replacement line" || fail "closure record F1 ($f1): $rc $(jq -c .closure_confirmed "$store") $(cat "$CASE/rec.out")"
+    else
+      [[ "$rc" == 0 ]] && jq -e --arg first "$f1_first" '.closure_confirmed["npm:dep@1.0.0"] | .advisories == ["GHSA-shown"] and .wait == false and .first_allowed != $first and (keys | length) == 8' "$store" >/dev/null \
+        && grep -qF 'an earlier closure confirmation entry for npm:dep@1.0.0 was not what record-installed writes and was replaced by this answer alone' "$CASE/rec.out" \
+        && ! grep -q 'GHSA-unshown' "$CASE/rec.out" \
+        && pass "closure record F1 ($f1): an earlier entry that is not what record-installed writes is replaced by this answer alone (the unshown advisory and the wait are not carried), one fixed line says so and prints nothing of it" || fail "closure record F1 ($f1): $rc $(jq -c .closure_confirmed "$store") $(cat "$CASE/rec.out")"
+    fi
+  done
+  jq -n '{packages: {"npm:other": {version: "9.9.9", verdict: "GO", reasons: [], evidence: "", source: "implicit-default", first_allowed: "2026-11-01T00:00:00Z", last_used: "2026-11-01", times_used: 1}},
+          approvals: {"npm:dep": [{version: "1.2.3", source: "implicit-default"}]},
+          closure_confirmed: {"npm:dep@1.2.3": {ecosystem: "npm", name: "dep", version: "1.2.3", source: "implicit-default", advisories: ["GHSA-aaaa-0001","GHSA-aaaa-0002"], wait: true, first_allowed: "2026-12-01T00:00:00+00:00", last_used: "2026-12-01"}}}' > "$store"
+  doc dep 1.2.4 '{"advisories":[],"wait":true}'; rec "$CASE/result.json" >/dev/null 2>&1 || fail "closure record: a record of the wait alone was refused"
+  jq -e '(.closure_confirmed | keys) == ["npm:dep@1.2.3","npm:dep@1.2.4"]' "$store" >/dev/null && pass "closure record: another version of the package is another record (one record per exact artifact)" || fail "closure record: keys $(jq -c '.closure_confirmed|keys' "$store")"
+  local snap bad ok_b=1
+  snap="$(jq -S -c . "$store")"
+  for bad in 'closure-absent' 'extra-member' 'wait-string' 'malware' 'bad-id' 'dup' 'sixty-five' 'empty' 'newline-id' 'newline-version' 'bad-version' 'range-version' 'bad-name' 'source' 'gate-exit' 'verdict'; do
+    doc dep 1.2.3 '{"advisories":["GHSA-aaaa-0001"],"wait":false}'
+    case "$bad" in
+      closure-absent) jq 'del(.closure)' "$CASE/result.json" > "$CASE/r.tmp" && mv "$CASE/r.tmp" "$CASE/result.json" ;;
+      extra-member) doc dep 1.2.3 '{"advisories":["GHSA-aaaa-0001"],"wait":false,"reason":"x"}' ;;
+      wait-string) doc dep 1.2.3 '{"advisories":["GHSA-aaaa-0001"],"wait":"false"}' ;;
+      malware) doc dep 1.2.3 '{"advisories":["MAL-2026-1"],"wait":false}' ;;
+      bad-id) doc dep 1.2.3 '{"advisories":["GHSA aaaa"],"wait":false}' ;;
+      dup) doc dep 1.2.3 '{"advisories":["GHSA-aaaa-0001","GHSA-aaaa-0001"],"wait":false}' ;;
+      sixty-five) doc dep 1.2.3 "$(jq -cn '{advisories: [range(65) | "GHSA-\(.)"], wait: false}')" ;;
+      empty) doc dep 1.2.3 '{"advisories":[],"wait":false}' ;;
+      newline-id) doc dep 1.2.3 '{"advisories":["GHSA-aaaa-0001\n"],"wait":false}' ;;
+      newline-version) doc dep $'1.2.3\n' '{"advisories":["GHSA-aaaa-0001"],"wait":false}' ;;
+      bad-version) doc dep '1.x' '{"advisories":["GHSA-aaaa-0001"],"wait":false}' ;;
+      range-version) doc dep '^1.2.3' '{"advisories":["GHSA-aaaa-0001"],"wait":false}' ;;
+      bad-name) doc 'de p' 1.2.3 '{"advisories":["GHSA-aaaa-0001"],"wait":false}' ;;
+      gate-exit) doc dep 1.2.3 '{"advisories":["GHSA-aaaa-0001"],"wait":false}' 13 ;;
+    esac
+    rc=0
+    case "$bad" in
+      source) rec "$CASE/result.json" CLOSURE_TTY_OVERRIDE "https://mirror.example/" >/dev/null 2>&1 || rc=$? ;;
+      verdict) rec "$CASE/result.json" WARN_TTY_OVERRIDE >/dev/null 2>&1 || rc=$? ;;
+      *) rec "$CASE/result.json" >/dev/null 2>&1 || rc=$? ;;
+    esac
+    if [[ "$bad" == verdict ]]; then
+      # a WARN_TTY_OVERRIDE document carrying a closure member is a receipt like any other: it never writes .closure_confirmed
+      [[ "$(jq -S -c .closure_confirmed "$store")" == "$(jq -S -c .closure_confirmed <<<"$snap")" ]] || { ok_b=0; fail "closure record ($bad): changed .closure_confirmed"; }
+      continue
+    fi
+    if [[ "$rc" == 0 || "$(jq -S -c . "$store")" != "$snap" ]]; then ok_b=0; fail "closure record ($bad): status $rc, store changed: $(jq -c .closure_confirmed "$store")"; fi
+  done
+  (( ok_b )) && pass "closure record: refused, and the store left as it was, for a document with no closure member, an extra member, a mistyped wait, malware or malformed or duplicate or 65 identifiers, an empty record, an inexact version or a bad name, another source, another gate exit"
+
+  # ---- lane-revoke: the rule of the operator-decision receipts ----
+  local mode req want_present
+  for mode in true false absent; do
+    prepare_case "clo-revoke-$mode"
+    jq -n '{packages: {"npm:other": {version: "9.9.9", verdict: "GO", reasons: [], evidence: "", source: "implicit-default", first_allowed: "2026-11-01T00:00:00Z", last_used: "2026-11-01", times_used: 1}},
+            approvals: {"npm:dep": [{version: "1.0.0", source: "implicit-default"}]},
+            closure_confirmed: {
+              "npm:dep@1.0.0": {ecosystem: "npm", name: "dep", version: "1.0.0", source: "implicit-default", advisories: ["GHSA-aaaa-0001"], wait: false, first_allowed: "2026-12-01T00:00:00+00:00", last_used: "2026-12-01"},
+              "npm:dep@2.0.0": {ecosystem: "npm", name: "dep", version: "2.0.0", source: "implicit-default", advisories: [], wait: true, first_allowed: "2026-12-01T00:00:00+00:00", last_used: "2026-12-01"}}}' > "$CASE_RUN_CONFIG/install-known.json"
+    case "$mode" in
+      true)   req='{"identities":[{"name":"dep","version":"1.0.0","host":"registry.npmjs.org","own_cleared":true}]}'; want_present=1 ;;
+      false)  req='{"identities":[{"name":"dep","version":"1.0.0","host":"registry.npmjs.org","own_cleared":false}]}'; want_present=0 ;;
+      absent) req='{"identities":[{"name":"dep","version":"1.0.0","host":"registry.npmjs.org"}]}'; want_present=0 ;;
+    esac
+    printf '%s\n' "$req" > "$CASE/revoke-request.json"
+    gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || { fail "closure revoke ($mode): the door failed"; continue; }
+    [[ "$mode" != false ]] || collect lane_revoke closure "$CASE/revoke.json"
+    jq -e --argjson want "$want_present" '(.closure_confirmed | has("npm:dep@1.0.0")) == ($want == 1) and (.closure_confirmed | has("npm:dep@2.0.0")) and (.packages | has("npm:other")) and (.approvals | has("npm:dep"))' "$CASE_RUN_CONFIG/install-known.json" >/dev/null \
+      && [[ "$(jq -r '.revoked | length' "$CASE/revoke.json")" == "$((1 - want_present))" ]] \
+      && pass "closure revoke (own_cleared $mode): the record of the exact artifact is $([[ $want_present == 1 ]] && echo kept || echo "removed and reported"); its sibling version, the receipt of another package and the approvals stay" \
+      || fail "closure revoke ($mode): $(jq -c . "$CASE_RUN_CONFIG/install-known.json") / $(cat "$CASE/revoke.json")"
+  done
+  prepare_case clo-revoke-other-host
+  jq -n '{packages: {}, closure_confirmed: {"npm:dep@1.0.0": {ecosystem: "npm", name: "dep", version: "1.0.0", source: "implicit-default", advisories: ["GHSA-aaaa-0001"], wait: false}}}' > "$CASE_RUN_CONFIG/install-known.json"
+  printf '{"identities":[{"name":"dep","version":"1.0.0","host":"registry.example.test","own_cleared":false}]}\n' > "$CASE/revoke-request.json"
+  gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || true
+  jq -e '.closure_confirmed | has("npm:dep@1.0.0")' "$CASE_RUN_CONFIG/install-known.json" >/dev/null && [[ "$(jq -r '.revoked | length' "$CASE/revoke.json")" == 0 ]] \
+    && pass "closure revoke: a record is of the default registry: a request for another registry's artifact leaves it" || fail "closure revoke: another registry removed the record"
+  # a store whose member is not an object is left alone by the removal (the export refuses it), and the receipts still go
+  prepare_case clo-revoke-malformed
+  jq -n '{packages: {"npm:dep": {version: "1.0.0", verdict: "GO", reasons: [], evidence: "", source: "implicit-default", first_allowed: "2026-11-01T00:00:00Z", last_used: "2026-11-01", times_used: 1}}, closure_confirmed: []}' > "$CASE_RUN_CONFIG/install-known.json"
+  printf '{"identities":[{"name":"dep","version":"1.0.0","host":"registry.npmjs.org","own_cleared":false}]}\n' > "$CASE/revoke-request.json"
+  gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || fail "closure revoke: a malformed member broke the door"
+  jq -e '(.packages | has("npm:dep") | not) and (.closure_confirmed == [])' "$CASE_RUN_CONFIG/install-known.json" >/dev/null && pass "closure revoke: a malformed member is left as it is and the receipt is still removed" || fail "closure revoke: malformed member: $(jq -c . "$CASE_RUN_CONFIG/install-known.json")"
+  # G4 (round 1): a receipt AND a closure record of the same identity, own_cleared true and false; only a record of the writer's shape is kept, and only on true
+  local g4_mode g4_shape
+  for g4_shape in writer other-source loose; do
+    for g4_mode in true false; do
+      prepare_case "clo-revoke-same-$g4_shape-$g4_mode"
+      case "$g4_shape" in
+        writer) g4_rec='{ecosystem: "npm", name: "dep", version: "1.0.0", source: "implicit-default", advisories: ["GHSA-aaaa-0001"], wait: false, first_allowed: "2026-12-01T00:00:00+00:00", last_used: "2026-12-01"}' ;;
+        other-source) g4_rec='{ecosystem: "npm", name: "dep", version: "1.0.0", source: "https://mirror.example/", advisories: ["GHSA-aaaa-0001"], wait: false, first_allowed: "2026-12-01T00:00:00+00:00", last_used: "2026-12-01"}' ;;
+        loose) g4_rec='{ecosystem: "npm", name: "dep", version: "1.0.0", source: "implicit-default", advisories: ["GHSA-aaaa-0001"], wait: false}' ;;
+      esac
+      jq -n "{packages: {\"npm:dep\": {version: \"1.0.0\", verdict: \"WARN_TTY_OVERRIDE\", reasons: [], evidence: \"\", source: \"implicit-default\", first_allowed: \"2026-12-01T00:00:00+00:00\", last_used: \"2026-12-01\", times_used: 1}},
+          approvals: {\"npm:dep\": [{version: \"1.0.0\", source: \"implicit-default\"}]}, closure_confirmed: {\"npm:dep@1.0.0\": $g4_rec}}" > "$CASE_RUN_CONFIG/install-known.json"
+      printf '{"identities":[{"name":"dep","version":"1.0.0","host":"registry.npmjs.org","own_cleared":%s}]}\n' "$g4_mode" > "$CASE/revoke-request.json"
+      gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || { fail "closure revoke G4 ($g4_shape/$g4_mode): the door failed"; continue; }
+      want_present=0; [[ "$g4_shape" == writer && "$g4_mode" == true ]] && want_present=1
+      jq -e --argjson want "$want_present" --argjson own "$([[ $g4_mode == true ]] && echo 1 || echo 0)" '
+        ((.closure_confirmed | has("npm:dep@1.0.0")) == ($want == 1)) and ((.packages | has("npm:dep")) == ($own == 1)) and (.approvals | has("npm:dep"))
+        and (if $want == 1 then .closure_confirmed["npm:dep@1.0.0"].advisories == ["GHSA-aaaa-0001"] else true end)' "$CASE_RUN_CONFIG/install-known.json" >/dev/null \
+        && pass "closure revoke G4 ($g4_shape record, receipt of the same identity, own_cleared $g4_mode): the record is $([[ $want_present == 1 ]] && echo kept || echo removed), the receipt $([[ $g4_mode == true ]] && echo kept || echo removed), the approval stays, nothing is created" \
+        || fail "closure revoke G4 ($g4_shape/$g4_mode): $(jq -c . "$CASE_RUN_CONFIG/install-known.json")"
+    done
+  done
+  # ticket 1711 E: the writers of today's gate keep the member (a receipt, an approval, a revocation of a receipt)
+  prepare_case clo-writers
+  jq -n '{packages: {}, closure_confirmed: {"npm:dep@1.0.0": {ecosystem: "npm", name: "dep", version: "1.0.0", source: "implicit-default", advisories: ["GHSA-aaaa-0001"], wait: false}}}' > "$CASE_RUN_CONFIG/install-known.json"
+  doc other 2.0.0 '{"advisories":[],"wait":false}' 13
+  jq 'del(.closure)' "$CASE/result.json" > "$CASE/r.tmp" && mv "$CASE/r.tmp" "$CASE/result.json"
+  rec "$CASE/result.json" GO_SOCKET_DECLINED >/dev/null 2>&1 || fail "closure writers: record-installed of a receipt failed"
+  gate_fn safe_gate_project_lane_audit_identity "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other@2.0.0 "$CASE/audit.err" || true
+  printf '{"identities":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org","own_cleared":false}]}\n' > "$CASE/revoke-request.json"
+  gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || true
+  jq -e '.closure_confirmed["npm:dep@1.0.0"].advisories == ["GHSA-aaaa-0001"]' "$CASE_RUN_CONFIG/install-known.json" >/dev/null \
+    && pass "closure writers: a receipt written, refreshed and revoked by today's gate leaves the closure records as they were" || fail "closure writers: $(jq -c . "$CASE_RUN_CONFIG/install-known.json")"
+}
+
 # ---- the live stand-in's acceptance and its revocation, given to the gate beside the real door's ----------------------------------------------------
 si_audit_wrapper() { # <file> <VAR=val ...>: an auditor that is the live stand-in with the variables set
   local file="$1"; shift
@@ -1300,7 +1564,7 @@ case_no_socket_helper() {
 
 # LANE_AUDITOR_CASES names the cases to run (a mutation run of one entry does not need the others); the default is all of them, and only then is the
 # generated file compared as a whole (an entry nobody generated is then a failure too)
-ALL_CASES="case_evidence case_socket case_acceptances case_root_audit_and_revoke case_preflight case_scan case_requests_the_lane_sends case_acceptance_kinds case_writers_are_reached case_roots_document_rests_on_what_it_needs case_accept_block_reads_the_members_it_names case_operator_only case_final_answer_against_rows case_no_socket_helper case_shapes_are_the_real_ones case_live_stand_in case_stand_in_evidence case_stand_in_socket case_stand_in_scan case_stand_in_doors"
+ALL_CASES="case_evidence case_socket case_acceptances case_root_audit_and_revoke case_preflight case_scan case_requests_the_lane_sends case_acceptance_kinds case_closure_records case_writers_are_reached case_roots_document_rests_on_what_it_needs case_accept_block_reads_the_members_it_names case_operator_only case_final_answer_against_rows case_no_socket_helper case_shapes_are_the_real_ones case_live_stand_in case_stand_in_evidence case_stand_in_socket case_stand_in_scan case_stand_in_doors"
 for case_name in ${LANE_AUDITOR_CASES:-$ALL_CASES}; do
   declare -F "$case_name" >/dev/null || { printf 'the suite has no case %s\n' "$case_name" >&2; exit 2; }
   once "$case_name"

@@ -6041,19 +6041,22 @@ safe_gate_project_lane_grant() { # <block|grant> <name> <version>
 }
 
 # The confirmations document of this command, rebuilt from the plain lists. $1 file, $2 malice tsv, $3 socket tsv, $4 gap 0|1,
-# $5 answered tsv (name, version, class, token), $6 optional private_review tsv.
+# $5 answered tsv (name, version, class, token, comma-separated advisory ids shown), $6 optional private_review tsv.
 safe_gate_project_lane_confirmations() {
   local priv_file="${6:-/dev/null}"
   jq -cn --rawfile m "$2" --rawfile s "$3" --rawfile a "$5" --rawfile pr "${priv_file}" --argjson g "$4" '
     def pairs($t): [$t | split("\n")[] | select(length > 0) | split("\t") | {name: .[0], version: .[1]}];
     {schema_version: 1, malice: pairs($m), evidence_gap: ($g == 1), socket: pairs($s), private_review: pairs($pr),
-     answered: [$a | split("\n")[] | select(length > 0) | split("\t") | {name: .[0], version: .[1], class: .[2], token: (.[3] // "")}]}' >"$1"
+     answered: [$a | split("\n")[] | select(length > 0) | split("\t")
+       | {name: .[0], version: .[1], class: .[2], token: (.[3] // "")}
+         + (if (.[4] // "") != "" then {advisories: (.[4] | split(","))} else {} end)]}' >"$1"
 }
 
 # Remember a recorded answer: the artifact, the class it answered, and the token of the record a confirmed named root gets
-# after a verified publication ("" when nothing is recorded for it).
-safe_gate_project_lane_note_answered() { # <name> <version> <class> [token]
-  printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-}" >>"${scratch}/answered.tsv"
+# after a verified publication ("" when nothing is recorded for it), and for an adverse-advisory answer the advisory
+# identifiers the operator was shown for the artifact (what a closure confirmation may record, and nothing beyond it).
+safe_gate_project_lane_note_answered() { # <name> <version> <class> [token] [advisory ids, comma-separated: the ones shown at the prompt]
+  printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-}" "${5:-}" >>"${scratch}/answered.tsv"
 }
 
 # A named root's Socket consent was given (Y): read its Socket result again, with the consent, through the evidence door,
@@ -6317,25 +6320,29 @@ safe_gate_project_lane_prompt_blocking() {
 # Adverse advisories (and a wait): ONE prompt lists every unresolved artifact, and one answer accepts the listed exact artifacts:
 # [y] each is recorded as an acceptance, [a] (npm/python, as today) also a host-allow grant, [N] declines.
 safe_gate_project_lane_prompt_adverse() {
-  local class="$1" count answer name version row_ grant
+  local class="$1" count answer name version row_ grant shown_ids
   local -a rows_=()
   count="$(jq -r --arg c "${class}" '[.outstanding[] | select(.class == $c) | .items[]] | length' "${report}")"
   safe_gate_tty_printf '%s\n' "safe: the command introduces $( [[ "${class}" == wait ]] && printf 'a version inside the cooldown' || printf 'high-severity advisories' ) — ${count} artifact(s):"
   safe_gate_project_lane_say_items "${report}" "${class}"
+  if [[ "$(jq -r --arg c "${class}" '[.outstanding[] | select(.class == $c) | .items[] | select(.root | not)] | length' "${report}")" != 0 ]]; then
+    # the unnamed dependencies are not asked about by name: say what an accepting answer records for them
+    safe_gate_tty_printf '%s\n' "safe: project lane: an answer for a dependency this command did not name is recorded after the install; your next signed statement carries it, and a follower's project lane uses it for these advisories or this wait only, never to install it by name"
+  fi
   safe_gate_project_lane_query "you declined the override of the listed artifact(s); details: safe explain" safe_gate_confirm_warn "these ${count} artifact(s)" npm || return $?
   answer="$(cat "${scratch}/ask.out")"
   case "${answer}" in
     once|allow) ;;
     *) decline_text="you declined the override of the listed artifact(s); details: safe explain"; return 1 ;;
   esac
-  mapfile -t rows_ < <(jq -r --arg c "${class}" '.outstanding[] | select(.class == $c) | .items[] | [.name, .version] | @tsv' "${report}")
+  mapfile -t rows_ < <(jq -r --arg c "${class}" '.outstanding[] | select(.class == $c) | .items[] | [.name, .version, (.advisories | join(","))] | @tsv' "${report}")
   for row_ in "${rows_[@]}"; do
-    IFS=$'\t' read -r name version <<<"${row_}"
+    IFS=$'\t' read -r name version shown_ids <<<"${row_}"
     [[ -n "${name}" ]] || continue
     if ! safe_gate_project_lane_approve "${lane_audit}" "${scratch}" TOLERATED_WARN_TTY_OVERRIDE 15 "${name}" "${version}"; then
       safe_gate_err "safe: project lane: the acceptance of ${name}@${version} could not be recorded (the writer reported no approval)"
     fi
-    safe_gate_project_lane_note_answered "${name}" "${version}" "${class}" WARN_TTY_OVERRIDE
+    safe_gate_project_lane_note_answered "${name}" "${version}" "${class}" WARN_TTY_OVERRIDE "${shown_ids}"
     if [[ "${answer}" == allow ]]; then
       safe_gate_project_lane_grant grant "${name}" "${version}"
     fi
@@ -6480,6 +6487,54 @@ safe_gate_project_lane_record_confirmed() {
   return 0
 }
 
+# Whether the verified tree holds this exact package at any depth (the binder's `verification.present_all`).
+safe_gate_project_lane_present_all() { # <bind> <name> <version>
+  jq -e --arg n "$2" --arg v "$3" 'any((.verification.present_all // [])[]; .name == $n and .version == $v)' "$1" >/dev/null 2>&1
+}
+
+# After a verified publication: the unnamed dependencies whose findings (advisories shown at the prompt, a cooldown wait) the operator
+# confirmed, as the FINAL decision lists them (`confirmed_closure_records`), are recorded through `record-installed` as closure
+# confirmations: a record of the answer, exported in the signed statement, that a follower's project lane reads for exactly those
+# findings and nothing else. Only a dependency the binder reported present in the tree is recorded; the lines say what the writer
+# did, and what could not be recorded and why. $1 audit, $2 scratch, $3 the binder's document, $4 the final report.
+safe_gate_project_lane_record_closures() {
+  local audit="$1" scratch="$2" bind="$3" final="$4" name version advisories wait doc row_ got what_
+  local -a rows_=()
+  if jq -e '(.skipped_closure_records | type == "array") and (.skipped_closure_records | length > 0)' "${final}" >/dev/null 2>&1; then
+    while IFS=$'\t' read -r name version row_; do
+      safe_gate_err "safe: project lane: your confirmation of $(safe_gate_lane_clean_controls "${name}@${version}") could NOT be recorded: $(safe_gate_lane_clean "${row_}"); the answer stays local"
+    done < <(jq -r '.skipped_closure_records[] | [.name, .version, .reason] | @tsv' "${final}")
+  fi
+  jq -e '(.confirmed_closure_records | type == "array") and (.confirmed_closure_records | length > 0)' "${final}" >/dev/null 2>&1 || return 0
+  mapfile -t rows_ < <(jq -r '.confirmed_closure_records[] | [.name, .version, (.wait | tostring), (.advisories | join(","))] | @tsv' "${final}")
+  for row_ in "${rows_[@]}"; do
+    # (the list that may be empty is the LAST field: a read splits runs of tabs, so an empty field in the middle would shift the rest)
+    IFS=$'\t' read -r name version wait advisories <<<"${row_}"
+    [[ -n "${name}" ]] || continue
+    if ! safe_gate_project_lane_present_all "${bind}" "${name}" "${version}"; then
+      safe_gate_err "safe: project lane: your confirmation of $(safe_gate_lane_clean_controls "${name}@${version}") could NOT be recorded: the verified tree does not hold it; the answer stays local"
+      continue
+    fi
+    doc="${scratch}/closure-${name//\//_}-${version}.json"
+    jq -cn --arg n "${name}" --arg v "${version}" --arg a "${advisories}" --argjson w "${wait}" '
+      {ecosystem: "npm", package: $n, resolved_versions: [$v], gate_exit: 10, source_identity: "implicit-default", warn_causes: [],
+       closure: {advisories: ($a | split(",") | map(select(length > 0))), wait: $w}}' >"${doc}" || continue
+    safe_gate_project_lane_as_operator "${audit}" safe_gate_mark_installed "${name}@${version}" npm "${doc}" CLOSURE_TTY_OVERRIDE || true
+    got="$(jq -r --arg k "npm:${name}@${version}" --argjson adv "$(jq -cn --arg a "${advisories}" '$a | split(",") | map(select(length > 0))')" --argjson w "${wait}" '
+      (.closure_confirmed[$k] // null) as $r
+      | if $r != null and (($adv - ($r.advisories // [])) | length) == 0 and ((($w | not)) or $r.wait == true) then "yes" else "no" end' \
+      "$(safe_gate_project_lane_operator_root)/install-known.json" 2>/dev/null)" || got=no
+    what_="${advisories//,/, }"
+    if [[ "${wait}" == true ]]; then what_="${what_:+${what_}; }wait"; fi
+    if [[ "${got}" == yes ]]; then
+      safe_gate_err "safe: project lane: recorded your confirmation of $(safe_gate_lane_clean_controls "${name}@${version}") (${what_}) for followers' project installs only"
+    else
+      safe_gate_err "safe: project lane: your confirmation of $(safe_gate_lane_clean_controls "${name}@${version}") could NOT be recorded (the writer left no such record); the answer stays local"
+    fi
+  done
+  return 0
+}
+
 # A decision report that is complete and consistent, or nothing: ONE document,
 # every member the rendering reads, the exit status the outcome's, and a
 # "clear" only when nothing is outstanding anywhere (no class, no coverage gap,
@@ -6503,6 +6558,7 @@ safe_gate_project_lane_report_ok() {
     and ($r.socket | type == "object") and ($r.socket.roots | type == "array")
     and ($r.records | type == "array") and (if $rc == 0 then true else ($r.records | length) == 0 end)
     and ($r.adverse | type == "array") and ($r.wanted | type == "array")
+    and ($r.confirmed_closure_records | type == "array") and ($r.skipped_closure_records | type == "array")
     and ($r.outcome.exit == $rc)
     and (($r.outcome.status == "clear") == ($rc == 0))
     and (if $rc == 0 then
@@ -9207,6 +9263,7 @@ safe_gate_project_lane_run() {
   if (( rc == 0 && ! lock_only )); then
     # the tree is verified and published: only now are the install records written (still under the deferral: they complete)
     safe_gate_project_lane_record_confirmed "${lane_audit}" "${scratch}" "${scratch}/bind.json" "${report}" "${ws_tie_targets_json}"
+    safe_gate_project_lane_record_closures "${lane_audit}" "${scratch}" "${scratch}/bind.json" "${report}"
     safe_gate_project_lane_audit_roots "${lane_audit}" "${safe_core}" "${report}" "${scratch}" "${scratch}/bind.json" "${ws_tie_targets_json}"
   fi
   # The binder has returned and what it left is recorded: the deferral that protected it ends HERE, and a signal that came in while it
@@ -10141,6 +10198,19 @@ safe_gate_mark_installed() {
   if [[ -z "$source_id" ]] && ! source_id="$("${SAFE_GATE_AUDIT_EXE}" effective-sources "${es_args[@]}" 2>/dev/null)" \
      || [[ -z "${source_id}" ]]; then
     safe_gate_err "safe: could not record the confirmed install of ${package} for fleet follow (no source identity); the install proceeds"
+    return 0
+  fi
+  if [[ "${verdict}" == CLOSURE_TTY_OVERRIDE ]]; then
+    # Of the auditor's stderr, one fixed line reaches the terminal, said in the lane's own words: that an earlier entry under the key
+    # was not what record-installed writes and was replaced by this answer. The auditor prints nothing of the old entry; nothing else
+    # of its stderr is shown, as for every record.
+    local record_err="" record_rc=0
+    record_err="$(safe_start "${SAFE_GATE_AUDIT_EXE}" record-installed --result "${result_out}" \
+      --verdict "${verdict}" --source-id "${source_id}" 2>&1 >/dev/null)" || record_rc=$?
+    (( record_rc == 0 )) || safe_gate_err "safe: could not record the confirmed install of ${package} for fleet follow; the install proceeds"
+    if [[ "${record_err}" == *'was not what record-installed writes and was replaced by this answer alone'* ]]; then
+      safe_gate_err "safe: project lane: an earlier closure confirmation entry for npm:$(safe_gate_lane_clean_controls "${package}") was not what record-installed writes and was replaced by this answer alone"
+    fi
     return 0
   fi
   safe_start "${SAFE_GATE_AUDIT_EXE}" record-installed --result "${result_out}" \

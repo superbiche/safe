@@ -107,6 +107,14 @@ type Report struct {
 	// ConfirmedRecords are the named roots whose outcome the operator confirmed at the terminal and that the final decision
 	// leaves eligible for the record today's operator-terminal path writes after a verified publication.
 	ConfirmedRecords []ConfirmedRecord `json:"confirmed_records"`
+	// ConfirmedClosureRecords are the unnamed dependencies (for a bundled member, its covering artifact) whose
+	// introduced adverse advisories and/or cooldown wait the operator confirmed at the terminal, eligible to be
+	// recorded after a verified publication as closure-only confirmations (never named-install allowances).
+	ConfirmedClosureRecords []ConfirmedClosureRecord `json:"confirmed_closure_records"`
+	// SkippedClosureRecords are otherwise-eligible confirmed unnamed dependencies that could not be recorded
+	// because an advisory identifier, package name/version, or advisory count fell outside the closure record's
+	// grammar; the command still completes and the gate prints why after publication.
+	SkippedClosureRecords []SkippedClosureRecord `json:"skipped_closure_records"`
 	// Unjudged is true when this command went on with something that could not be judged (missing evidence, a Socket outage)
 	// on the operator's confirmation: nothing of it is recorded, and the lockfile is not recorded as judged.
 	Unjudged bool `json:"unjudged"`
@@ -300,19 +308,22 @@ func Decide(in Input) Report {
 	privMalice, privReviews, privArtifacts, overriddenPrivate, confirmedConflict := judgePrivateOrigins(in.Target, in.Confirmations)
 
 	report := Report{
-		SchemaVersion:    ReportSchema,
-		Bindability:      checkBindable(in.Target, in.RegistryHosts, overriddenPrivate, confirmedConflict),
-		Advisories:       AdvisoryReport{Fixed: []FixedAdvisory{}, AlreadyPresent: []PresentAdvisory{}, Introduced: []IntroducedAdvice{}},
-		Malice:           []MaliceItem{},
-		Coverage:         []CoverageGap{},
-		Records:          []RecordItem{},
-		Adverse:          []AdverseItem{},
-		Wanted:           []WantedAcceptance{},
-		Outstanding:      []OutstandingClass{},
-		ConfirmedRecords: []ConfirmedRecord{},
-		PrivateArtifacts: privArtifacts,
-		PrivateReview:    privReviews,
+		SchemaVersion:           ReportSchema,
+		Bindability:             checkBindable(in.Target, in.RegistryHosts, overriddenPrivate, confirmedConflict),
+		Advisories:              AdvisoryReport{Fixed: []FixedAdvisory{}, AlreadyPresent: []PresentAdvisory{}, Introduced: []IntroducedAdvice{}},
+		Malice:                  []MaliceItem{},
+		Coverage:                []CoverageGap{},
+		Records:                 []RecordItem{},
+		Adverse:                 []AdverseItem{},
+		Wanted:                  []WantedAcceptance{},
+		Outstanding:             []OutstandingClass{},
+		ConfirmedRecords:        []ConfirmedRecord{},
+		ConfirmedClosureRecords: []ConfirmedClosureRecord{},
+		SkippedClosureRecords:   []SkippedClosureRecord{},
+		PrivateArtifacts:        privArtifacts,
+		PrivateReview:           privReviews,
 	}
+	namedRoots := namedRootSet(in)
 	baseline := in.Baseline
 	switch {
 	case in.BaselineError != "":
@@ -354,7 +365,7 @@ func Decide(in Input) Report {
 			Name: "", Version: "", Sides: []string{"baseline"}, Gap: "baseline unreadable: " + in.BaselineError, Cause: GapBaselineUnreadable,
 		})
 	} else {
-		differential(&report, baseline, in.Target, evidence, in.Evidence)
+		differential(&report, baseline, in.Target, evidence, in.Evidence, namedRoots)
 	}
 	sort.Slice(report.Coverage, func(i, j int) bool {
 		a, b := report.Coverage[i], report.Coverage[j]
@@ -417,6 +428,7 @@ func Decide(in Input) Report {
 	report.Unjudged = report.GapConfirmed || ((len(in.Confirmations.Socket) > 0 || len(in.Confirmations.PrivateReview) > 0) && report.Outcome.Status == "clear")
 	report.Records = recordsFor(report, in, evidence)
 	report.ConfirmedRecords = confirmedRecordsFor(report, in, evidence)
+	report.ConfirmedClosureRecords, report.SkippedClosureRecords = confirmedClosureRecordsFor(report, in, evidence)
 	return report
 }
 
@@ -517,7 +529,7 @@ func (f *advisoryFacts) versionList() []string {
 	return versions
 }
 
-func differential(report *Report, baseline, target Graph, evidence evidenceIndex, doc Evidence) {
+func differential(report *Report, baseline, target Graph, evidence evidenceIndex, doc Evidence, namedRoots map[Identity]bool) {
 	before := sideOf(baseline)
 	after := sideOf(target)
 
@@ -620,7 +632,7 @@ func differential(report *Report, baseline, target Graph, evidence evidenceIndex
 	}
 	for _, item := range pending {
 		report.Advisories.Introduced = append(report.Advisories.Introduced,
-			introducedAdvisories(item.name, item.introduced, target, doc, blockSet, report.coverBlocking)...)
+			introducedAdvisories(item.name, item.introduced, target, doc, blockSet, report.coverBlocking, namedRoots)...)
 	}
 }
 
@@ -731,7 +743,7 @@ func severityClass(severity string, blockSet map[string]struct{}) string {
 // advisory that is critical at one version and high at another is a blocking
 // item for the first and an adverse item for the second, each cleared (or
 // not) by an authority of its own class and only for the artifacts it names.
-func introducedAdvisories(name string, introduced map[string]*advisoryFacts, target Graph, doc Evidence, blockSet map[string]struct{}, coverBlocking map[string]map[string]struct{}) []IntroducedAdvice {
+func introducedAdvisories(name string, introduced map[string]*advisoryFacts, target Graph, doc Evidence, blockSet map[string]struct{}, coverBlocking map[string]map[string]struct{}, namedRoots map[Identity]bool) []IntroducedAdvice {
 	ids := make([]string, 0, len(introduced))
 	for id := range introduced {
 		ids = append(ids, id)
@@ -783,7 +795,7 @@ func introducedAdvisories(name string, introduced map[string]*advisoryFacts, tar
 				}
 				seen[marker] = struct{}{}
 				carried++
-				kind, ok := clearingAcceptance(class, classOfAdvisory(class), occurrence, doc, coverBlocking[coverKey(occurrence)])
+				kind, ok := clearingAcceptance(class, classOfAdvisory(class), id, occurrence, doc, coverBlocking[coverKey(occurrence)], namedRoots)
 				if !ok {
 					cleared = false
 					continue
@@ -800,11 +812,50 @@ func introducedAdvisories(name string, introduced map[string]*advisoryFacts, tar
 	return items
 }
 
+// namedRootSet returns the identities explicitly named by the command
+// (from Socket roots and release-reading Root markers). Closure confirmations
+// never clear a named root, even inside the project lane.
+//
+// The Socket document is what names them: the gate ties every exact public
+// operand of the command to one of its roots, or states it untied, which is
+// missing evidence. The release reading marks a root only while the cooldown
+// is on. So without the Socket document nothing says which artifacts the
+// command named: the answer is nil (not an empty set), a followed closure
+// confirmation clears nothing and no closure record is written (ticket 1711,
+// G2). The core does not rely on its caller for this.
+func namedRootSet(in Input) map[Identity]bool {
+	if in.Socket == nil {
+		return nil
+	}
+	roots := map[Identity]bool{}
+	for _, root := range in.Socket.Roots {
+		roots[Identity{Name: root.Name, Version: root.Version}] = true
+	}
+	if in.Releases != nil {
+		for _, reading := range in.Releases.Identities {
+			if reading.Root {
+				roots[Identity{Name: reading.Name, Version: reading.Version}] = true
+			}
+		}
+	}
+	return roots
+}
+
+func containsString(list []string, target string) bool {
+	for _, item := range list {
+		if item == target {
+			return true
+		}
+	}
+	return false
+}
+
 // clearingAcceptance finds the standing acceptance that clears one artifact
 // for an advisory class, by the class's own authority list. introducedBlocking
 // is the introduced blocking advisories of the artifact: what a followed
-// advisory override has to cover.
-func clearingAcceptance(class, clearClass string, occurrence Occurrence, doc Evidence, introducedBlocking map[string]struct{}) (string, bool) {
+// advisory override has to cover. advID is the introduced advisory identifier
+// when clearClass is ClassAdverseAdvisory ("" otherwise).
+func clearingAcceptance(class, clearClass, advID string, occurrence Occurrence, doc Evidence, introducedBlocking map[string]struct{}, namedRoots map[Identity]bool) (string, bool) {
 	// A covered member's bytes are its covering artifact's: only an acceptance
 	// of that artifact (its name, version and host) has authority over them,
 	// never one of a standalone artifact that merely shares the member's name
@@ -833,12 +884,33 @@ func clearingAcceptance(class, clearClass string, occurrence Occurrence, doc Evi
 					return acceptance.Kind, true
 				}
 			}
-			// A followed install allowance, and a followed grant, never clear a
-			// blocking advisory.
+			// A followed install allowance, a followed grant, and a followed
+			// closure allowance never clear a blocking advisory.
 		case AdvisoryAdverse:
 			switch acceptance.Kind {
 			case AcceptLocalExact, AcceptFollowedGrant, AcceptFollowedInstall:
 				return acceptance.Kind, true
+			case AcceptFollowedClosure:
+				// Closure-only confirmation: default public registry only,
+				// unnamed dependencies only (never a named root), and scoped
+				// strictly to the listed adverse advisory IDs or cooldown wait
+				// (never Socket).
+				if !strings.EqualFold(occurrence.Host, DefaultRegistryHost) {
+					continue
+				}
+				if namedRoots == nil || namedRoots[Identity{Name: name, Version: version}] {
+					continue
+				}
+				switch clearClass {
+				case ClassAdverseAdvisory:
+					if advID != "" && containsString(acceptance.Advisories, advID) {
+						return acceptance.Kind, true
+					}
+				case ClassWait:
+					if containsString(acceptance.Causes, "release_too_new") {
+						return acceptance.Kind, true
+					}
+				}
 			}
 		}
 	}

@@ -1,0 +1,20 @@
+{"label": "plain", "name": "dep", "ok": true}
+{"label": "scoped", "name": "@scope/pkg", "ok": true}
+{"label": "no-break space", "name": "a\u00a0b", "ok": false}
+{"label": "combining character", "name": "a\u0301b", "ok": false}
+{"label": "214 ASCII bytes", "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "ok": true}
+{"label": "215 ASCII bytes", "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "ok": false}
+{"label": "108 two-byte characters (216 bytes, 108 code points)", "name": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9", "ok": false}
+{"label": "one two-byte character", "name": "\u00e9", "ok": false}
+{"label": "dot", "name": ".", "ok": false}
+{"label": "dot dot", "name": "..", "ok": false}
+{"label": "empty", "name": "", "ok": false}
+{"label": "empty scope", "name": "@/pkg", "ok": false}
+{"label": "scope only", "name": "@scope/", "ok": false}
+{"label": "space", "name": "a b", "ok": false}
+{"label": "colon", "name": "a:b", "ok": false}
+{"label": "at sign inside", "name": "a@b", "ok": false}
+{"label": "slash unscoped", "name": "a/b", "ok": false}
+{"label": "DEL byte", "name": "a\u007fb", "ok": false}
+{"label": "tab", "name": "a\tb", "ok": false}
+{"label": "trailing newline", "name": "dep\n", "ok": false}

@@ -31,10 +31,26 @@ const (
 	AcceptFollowedGrant    = "followed_grant"
 	AcceptFollowedOverride = "followed_advisory_override"
 	AcceptFollowedInstall  = "followed_install_allowance"
+	// AcceptFollowedClosure is a closure-scoped confirmation of an unnamed
+	// dependency from a followed origin's signed statement (closure_allowances):
+	// clears only the listed introduced adverse advisories and/or cooldown wait
+	// (causes: ["release_too_new"]) on that exact unnamed default-registry
+	// artifact in the project lane, never a named root, Socket, blocking
+	// advisory, malice or missing evidence.
+	AcceptFollowedClosure = "followed_closure_allowance"
 	// AcceptLocalTolerance is the operator's standing install.auto_allow_tolerate: it covers the listed WARN
 	// causes of an artifact (a young release, a Socket result short of a block) and nothing else: never an
 	// advisory, never malice.
 	AcceptLocalTolerance = "local_tolerance"
+)
+
+// Bounds for closure confirmation records (origin store, signed statement,
+// follower ledger, and followed_closure_allowance acceptances).
+const (
+	MaxClosureAdvisories    = 64
+	MaxClosureAdvisoryIDLen = 128
+	MaxClosureNameLen       = 214
+	MaxClosureVersionLen    = 256
 )
 
 // Severity labels of the existing ladder. "unknown" is the ladder's label for
@@ -341,8 +357,8 @@ func ReadAcceptances(raw []byte) ([]Acceptance, error) {
 
 func validateAcceptances(acceptances []Acceptance) error {
 	for i, acceptance := range acceptances {
-		if acceptance.Kind != AcceptLocalTolerance && len(acceptance.Causes) != 0 {
-			return fmt.Errorf("acceptances[%d]: only a local tolerance lists causes", i)
+		if acceptance.Kind != AcceptLocalTolerance && acceptance.Kind != AcceptFollowedClosure && len(acceptance.Causes) != 0 {
+			return fmt.Errorf("acceptances[%d]: only a local tolerance or followed closure allowance lists causes", i)
 		}
 		switch acceptance.Kind {
 		case AcceptLocalExact, AcceptFollowedGrant, AcceptFollowedInstall:
@@ -367,6 +383,29 @@ func validateAcceptances(acceptances []Acceptance) error {
 					return fmt.Errorf("acceptances[%d]: malformed advisory id", i)
 				}
 			}
+		case AcceptFollowedClosure:
+			if !strings.EqualFold(acceptance.Host, DefaultRegistryHost) {
+				return fmt.Errorf("acceptances[%d]: %s applies only to %s", i, acceptance.Kind, DefaultRegistryHost)
+			}
+			if len(acceptance.Advisories) > MaxClosureAdvisories {
+				return fmt.Errorf("acceptances[%d]: %s lists more than %d advisories", i, acceptance.Kind, MaxClosureAdvisories)
+			}
+			seenIDs := map[string]struct{}{}
+			for _, id := range acceptance.Advisories {
+				if !isValidClosureAdvisoryID(id) {
+					return fmt.Errorf("acceptances[%d]: malformed closure advisory id", i)
+				}
+				if _, dup := seenIDs[id]; dup {
+					return fmt.Errorf("acceptances[%d]: duplicate advisory id %s", i, id)
+				}
+				seenIDs[id] = struct{}{}
+			}
+			if len(acceptance.Causes) > 1 || (len(acceptance.Causes) == 1 && acceptance.Causes[0] != "release_too_new") {
+				return fmt.Errorf("acceptances[%d]: %s causes may only be empty or [\"release_too_new\"]", i, acceptance.Kind)
+			}
+			if len(acceptance.Advisories) == 0 && len(acceptance.Causes) == 0 {
+				return fmt.Errorf("acceptances[%d]: %s must cover at least one advisory or release_too_new", i, acceptance.Kind)
+			}
 		default:
 			return fmt.Errorf("acceptances[%d]: unknown kind %q", i, acceptance.Kind)
 		}
@@ -375,6 +414,10 @@ func validateAcceptances(acceptances []Acceptance) error {
 		}
 	}
 	return nil
+}
+
+func isValidClosureAdvisoryID(id string) bool {
+	return len(id) > 0 && len(id) <= MaxClosureAdvisoryIDLen && advisoryID.MatchString(id) && !strings.HasPrefix(id, "MAL-")
 }
 
 func validSeverity(severity string) bool {

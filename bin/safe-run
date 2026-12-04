@@ -2348,6 +2348,103 @@ host_allow_export_allowances() {
     ] | sort_by([.ecosystem, .name, .version])' "$INSTALL_KNOWN_FILE"
 }
 
+# Text from a statement or a store that reaches the operator's terminal: controls removed, whitespace flattened, then credentials
+# redacted by `safe-core lane-redact`, exactly as the lane's `safe_gate_lane_clean` does (one line in, one line out; a fixed text when the
+# core does not answer with exactly one line). Nothing of an entry that failed a check is printed through here: those are named by position.
+closure_clean() {
+  local LC_ALL=C cleaned raw="" body="" rc=0
+  cleaned="$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\010\013-\037\177' | LC_ALL=C tr '\t\n' '  ' \
+    | LC_ALL=C sed -E $'s/\xc2[\x80-\x9f]//g; s/\xe2\x80[\x8b-\x8f\xa8-\xae]//g; s/\xe2\x81[\xa0-\xaf]//g; s/\xef\xbb\xbf//g; s/\xd8\x9c//g')"
+  [[ -n "$cleaned" ]] || return 0
+  if [[ -x "$CORE_EXE" ]]; then
+    raw="$(
+      rc=0
+      printf '%s\n' "$cleaned" | "$CORE_EXE" lane-redact 2>/dev/null || rc=$?
+      printf 'x'
+      exit "$rc"
+    )" || rc=$?
+    if (( rc == 0 )) && [[ "$raw" == *$'\nx' ]]; then
+      body="${raw%$'\nx'}"
+      if [[ -n "$body" && "$body" != *$'\n'* ]]; then
+        printf '%s' "$body"
+        return 0
+      fi
+    fi
+  fi
+  printf '%s' "(redacted: safe-core unavailable — safe breakage, not a package finding; rerun install.sh)"
+}
+
+# closure-record-jq begin: the ONE definition of what `record-installed` writes into .closure_confirmed (ticket 1711).
+# Held byte-identical in bin/safe-audit and bin/safe-run by tests/contract/drift.sh; change both or neither.
+# It accepts what the writer can produce and nothing near it: the advisories as `unique` leaves them (sorted, none repeated), the two
+# dates as `date -Iseconds` and `date +%F` print them AND naming a day and a time that exist (a month of 1 to 12, a day the month has,
+# an hour up to 23, an offset up to 24:59, the widest a TZ value can state).
+CLOSURE_RECORD_JQ_DEFS='
+def closure_name_ok: type == "string" and length > 0 and length <= 214 and . != "." and . != ".."
+  and test("^[!-~]+\\z")
+  and test("^(@[^/@[:space:][:cntrl:]:]+/)?[^/@[:space:][:cntrl:]:]+\\z");
+def closure_version_ok: type == "string" and length > 0 and length <= 256 and test("^[0-9][A-Za-z0-9.+_!-]*\\z")
+  and (split("-")[0] | split("+")[0] | split(".") | map(select(. == "x" or . == "X")) | length == 0);
+def closure_id_ok: type == "string" and length > 0 and length <= 128 and test("^[A-Za-z0-9][A-Za-z0-9._-]*\\z") and (test("^MAL-") | not);
+def closure_advisories_ok: type == "array" and length <= 64 and all(.[]; closure_id_ok) and (. == unique);
+def closure_two($s; $i): ($s[$i:($i + 2)] | ltrimstr("0") | tonumber);
+def closure_day_ok: type == "string" and test("^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}\\z")
+  and (. as $s | (.[0:4] | tonumber) as $y | closure_two($s; 5) as $m | closure_two($s; 8) as $d
+       | $m >= 1 and $m <= 12 and $d >= 1
+         and $d <= (if $m == 2 then (if ($y % 4 == 0 and ($y % 100 != 0 or $y % 400 == 0)) then 29 else 28 end)
+                    elif ($m == 4 or $m == 6 or $m == 9 or $m == 11) then 30 else 31 end));
+def closure_stamp_ok: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}\\z")
+  and (.[0:10] | closure_day_ok)
+  and (. as $s | closure_two($s; 11) <= 23 and closure_two($s; 14) <= 59 and closure_two($s; 17) <= 60
+       and closure_two($s; 20) <= 24 and closure_two($s; 23) <= 59);
+def closure_record_ok($k): type == "object"
+  and (keys == ["advisories","ecosystem","first_allowed","last_used","name","source","version","wait"])
+  and .ecosystem == "npm" and .source == "implicit-default"
+  and (.name | closure_name_ok) and (.version | closure_version_ok)
+  and ($k == "npm:\(.name)@\(.version)")
+  and (.advisories | closure_advisories_ok) and (.wait | type == "boolean")
+  and (((.advisories | length) > 0) or .wait)
+  and (.first_allowed | closure_stamp_ok) and (.last_used | closure_day_ok);
+'
+# closure-record-jq end
+
+# The closure confirmations this machine holds, as the statement's `closure_allowances` member (ticket 1711): what the operator
+# answered at the project lane's prompt for an unnamed dependency (the advisories shown, or the wait), one entry per exact artifact
+# of the default registry, in the one shape `record-installed` writes (install-known.json .closure_confirmed). A follower's project
+# lane uses an entry for those advisories or that wait and for nothing else; it is not an install allowance. Only a lane that is
+# switched on has records and reads them: with `install.project_lane` off the member is empty. A member that is not an object is a
+# legible error, never an empty set; ONE entry that fails the checks the follower makes is skipped with a line that names its
+# key, and the others are exported.
+host_allow_export_closure_allowances() {
+  [[ -r "$INSTALL_KNOWN_FILE" ]] || { printf '[]'; return 0; }
+  jq -s -e 'length == 1 and (.[0] | type == "object") and (.[0].install.project_lane? == true)' "$CONFIG_FILE" >/dev/null 2>&1 \
+    || { printf '[]'; return 0; }
+  jq -e '(.closure_confirmed == null) or (.closure_confirmed | type == "object")' "$INSTALL_KNOWN_FILE" >/dev/null 2>&1 \
+    || die "install-known file is malformed: closure_confirmed is not an object: $INSTALL_KNOWN_FILE"
+  local doc key unprintable
+  # An entry is exported only when it is exactly what `record-installed` writes (closure_record_ok, the one definition held identical in
+  # bin/safe-audit): no default for any member, no member more, the key agreeing with its fields.
+  doc=$(jq -c "$CLOSURE_RECORD_JQ_DEFS"'
+    def printable_key: (capture("^npm:(?<n>.+)@(?<v>[^@]+)\\z")? // null) as $c
+      | $c != null and ($c.n | closure_name_ok) and ($c.v | closure_version_ok);
+    ((.closure_confirmed // {}) | to_entries) as $all
+    | [ $all[] | . as $e | {key: $e.key, value: $e.value, ok: ($e.value | closure_record_ok($e.key))} ] as $rows
+    | { records: ([ $rows[] | select(.ok) | .value
+                    | { ecosystem: "npm", name, version, advisories: (.advisories | sort), wait, allowed: .first_allowed } ]
+                  | sort_by([.ecosystem, .name, .version])),
+        skipped: [ $rows[] | select(.ok | not) | .key | select(printable_key) ],
+        unprintable: ([ $rows[] | select(.ok | not) | .key | select(printable_key | not) ] | length) }' "$INSTALL_KNOWN_FILE") \
+    || die "install-known file is malformed: cannot read closure_confirmed: $INSTALL_KNOWN_FILE"
+  while IFS= read -r key; do
+    warn "WARN export: skipped closure confirmation '$(closure_clean "$key")' (not what record-installed writes: fix or remove it in $INSTALL_KNOWN_FILE)"
+  done < <(jq -r '.skipped[]' <<<"$doc")
+  unprintable=$(jq -r '.unprintable' <<<"$doc")
+  if (( unprintable > 0 )); then
+    warn "WARN export: skipped $unprintable closure confirmation(s) whose store key is not an npm:<name>@<version> key (not printed; fix or remove them in $INSTALL_KNOWN_FILE)"
+  fi
+  jq -c '.records' <<<"$doc"
+}
+
 # Fetch integrity for a version import intends to grant, verifying the registry
 # echoes back that EXACT version. A range or dist-tag that slipped the format
 # check resolves to a different version and is rejected here; a version the
@@ -2398,14 +2495,15 @@ cmd_host_allow_export() {
       | map_values({version, sha, ecosystem, added}
           + (if .block_override == null then {} else {block_override} end))' "$HOST_ALLOW_FILE")
   fi
-  local allowances
+  local allowances closures
   allowances=$(host_allow_export_allowances)
+  closures=$(host_allow_export_closure_allowances)
   local document
   document=$(jq -n --arg schema "$HOST_ALLOW_EXPORT_SCHEMA" --arg exported "$(date -I)" \
-     --argjson packages "$packages" --argjson allowances "$allowances" \
-     '{schema: $schema, exported: $exported, packages: $packages, install_allowances: $allowances}')
+     --argjson packages "$packages" --argjson allowances "$allowances" --argjson closures "$closures" \
+     '{schema: $schema, exported: $exported, packages: $packages, install_allowances: $allowances, closure_allowances: $closures}')
   if (( sign )); then
-    info "signed statement carries $(jq -r 'length' <<<"$allowances") install allowance(s) (exact versions safe allowed to install here; followers install them without a second confirmation)"
+    info "signed statement carries $(jq -r 'length' <<<"$allowances") install allowance(s) (exact versions safe allowed to install here; followers install them without a second confirmation); $(jq -r 'length' <<<"$closures") closure confirmation(s) (a follower's project lane uses each for the advisories or the wait answered, nothing else)"
   fi
   if (( sign )); then
     host_allow_export_signed "$document" "$out_dir"
@@ -2873,6 +2971,74 @@ follow_collect_install_allowances() {
   (( failures == 0 ))
 }
 
+# Collect a statement's closure confirmations (ticket 1711) into $follow_statement_closures as {"npm:<name>@<version>": {advisories, wait}}.
+# They are the origin operator's answers at the project lane's prompt for dependencies the command did not name; the follower's project
+# lane uses one for those advisories or that wait and for nothing else, so this collector holds each entry to exactly what the origin's
+# `record-installed` and `export --sign` write: one member set, types, an exact version of the default registry, the identifier grammar
+# and count, no duplicate identifier, no entry that answers nothing, and one entry per artifact. An entry that fails any check grants
+# nothing (a duplicated artifact grants nothing through either entry), warns, and fails the collection; the valid entries of the
+# statement still commit. An absent member is an older origin: the commit's snapshot rewrite withdraws earlier ones.
+# A repeated key is looked for in every statement that carries the member, by the core's own checker: when the checker is not there
+# the member grants nothing and one line says so (the other members of a statement are not read this way today: jq keeps the last of a
+# repeated key for `packages` and `install_allowances`, and nothing here checks).
+follow_collect_closure_allowances() {
+  local file="$1" repeated rc=0 result error
+  follow_statement_closures='{}'
+  jq -e 'has("closure_allowances")' "$file" >/dev/null 2>&1 || return 0
+  if [[ ! -x "$CORE_EXE" ]]; then
+    warn "WARN follow: closure_allowances not followed (safe-core is not beside the runner, so repeated JSON keys cannot be ruled out); granting nothing"
+    return 1
+  fi
+  repeated=$("$CORE_EXE" repeated-members < "$file" 2>/dev/null) || rc=$?
+  if (( rc > 1 )); then
+    warn "WARN follow: closure_allowances not followed (the repeated-key check could not read the statement); granting nothing"
+    return 1
+  fi
+  if jq -e 'any(.[]; .[0] == "closure_allowances")' <<<"${repeated:-[]}" >/dev/null 2>&1; then
+    warn "WARN follow: closure_allowances contains repeated JSON keys; ignoring the field"
+    return 1
+  fi
+  if ! jq -e '.closure_allowances | type == "array"' "$file" >/dev/null 2>&1; then
+    warn "WARN follow: closure_allowances is not an array; ignoring the field"
+    return 1
+  fi
+  # Nothing of an entry that failed a check is printed: it is named by its position ("entry 3 of 7") and a fixed reason. The duplicates
+  # are read FIRST, from every entry that is an object whose ecosystem, name and version are strings, whatever else is wrong with it,
+  # and compared as the three strings: every entry of a duplicated artifact is dropped, the valid ones included.
+  result=$(jq -c "$CLOSURE_RECORD_JQ_DEFS"'
+    def reason:
+      if type != "object" then "the entry is not an object"
+      elif (keys != ["advisories","allowed","ecosystem","name","version","wait"]) then "the members are not exactly advisories, allowed, ecosystem, name, version, wait"
+      elif (.ecosystem != "npm") then "the ecosystem is not npm"
+      elif (.name | closure_name_ok | not) then "the name is not a package name"
+      elif (.version | closure_version_ok | not) then "the version is not an exact version"
+      elif (.wait | type != "boolean") then "wait is not a boolean"
+      elif (.advisories | type != "array") then "advisories is not a list"
+      elif (.advisories | length > 64) then "more than 64 advisories"
+      elif (.advisories | all(.[]; closure_id_ok) | not) then "an advisory identifier is outside the record grammar"
+      elif (.advisories | length != (unique | length)) then "an advisory identifier is repeated"
+      elif ((.advisories | length) == 0 and (.wait | not)) then "the entry answers nothing"
+      elif (.allowed | type != "string" or length > 64 or test("[[:space:][:cntrl:]]")) then "allowed is not a plain timestamp string"
+      else null end;
+    (.closure_allowances | length) as $n
+    | [ .closure_allowances | to_entries[] | {pos: (.key + 1), entry: .value, why: (.value | reason)} ] as $rows
+    | [ $rows[] | select(.entry | type == "object" and (.ecosystem | type) == "string" and (.name | type) == "string" and (.version | type) == "string")
+        | {pos, id: [.entry.ecosystem, .entry.name, .entry.version]} ] as $ids
+    | ($ids | group_by(.id) | map(select(length > 1))) as $dupgroups
+    | ($dupgroups | map(.[].pos)) as $duppos
+    | { valid: ([ $rows[] | select(.why == null and (.pos | IN($duppos[]) | not)) | .entry
+                 | {key: "npm:\(.name)@\(.version)", value: {advisories: (.advisories | sort), wait: .wait}} ] | from_entries),
+        errors: ( [ $rows[] | select(.why != null and (.pos | IN($duppos[]) | not))
+                    | "skipped malformed closure confirmation (entry \(.pos) of \($n): \(.why))" ]
+                  + [ $dupgroups[] | "skipped closure confirmations for one artifact (entries \([.[].pos | tostring] | join(", ")) of \($n): two or more entries for one artifact; granting nothing)" ] ) }' "$file") \
+    || { warn "WARN follow: closure_allowances could not be read; granting nothing"; return 1; }
+  follow_statement_closures=$(jq -c '.valid' <<<"$result")
+  while IFS= read -r error; do
+    warn "WARN follow: $error"
+  done < <(jq -r '.errors[]' <<<"$result")
+  [[ "$(jq -r '.errors | length' <<<"$result")" == 0 ]]
+}
+
 # Package identity for followed authority: the ecosystem is part of it, so a
 # Python grant never vouches for an npm package of the same name@version.
 follow_canonical_eco() {
@@ -2886,7 +3052,7 @@ follow_canonical_eco() {
 # No registry calls here. The caller holds the shared writer lock for real
 # writes; dry-run reads atomic snapshots without creating a lock or ledger.
 follow_commit_generation() {
-  local dry_run="$1" origin="$2" ha_file="$3" stamp="$4" candidates="$5" signer="${6:-}" statement_ids="${7:-[]}" statement_overrides="${8:-\{\}}" statement_sha="${9:-}" statement_installs="${10:-[]}"
+  local dry_run="$1" origin="$2" ha_file="$3" stamp="$4" candidates="$5" signer="${6:-}" statement_ids="${7:-[]}" statement_overrides="${8:-\{\}}" statement_sha="${9:-}" statement_installs="${10:-[]}" statement_closures="${11:-\{\}}"
   local state_file state selected next entry name version sha ecosystem added disposition id override_changed local_entry local_generation local_origin statement_generation planned_entry replacement replace_local generation_rc already_refused
   local changed=0 failures=0
   state_file="$(dirname "$ha_file")/follow-state.json"
@@ -3071,12 +3237,13 @@ follow_commit_generation() {
   if [[ -n "$signer" ]]; then
     next=$(jq -c --arg host "$origin" --arg signer "$signer" --argjson ids "$statement_ids" \
       --argjson ovr "$statement_overrides" --arg digest "$statement_sha" \
-      --argjson installs "$statement_installs" '
+      --argjson installs "$statement_installs" --argjson closures "$statement_closures" '
       (.origins[$host].applied // []) as $applied
       | ([ $ids[] | select((split(":")[1:] | join(":")) as $id | $applied | index($id) != null) ] | unique) as $granted
       | .origins[$host].signer = $signer
       | .origins[$host].granted = $granted
       | .origins[$host].installed = ($installs | unique)
+      | .origins[$host].closure_allowances = $closures
       | .origins[$host].block_overrides = ($ovr | with_entries(select(.key as $k | $granted | index($k) != null)))
       | if $digest == "" then . else .origins[$host].statement_sha256 = $digest end' <<<"$state") || return 1
     if (( dry_run )); then
@@ -3094,9 +3261,21 @@ follow_commit_generation() {
         | ($new.origins[$host].installed // []) as $cur
         | if $old == $cur then empty
           else "  would-follow-installs from \($host): \($cur | length) allowance(s) (\($old | length) before)" end' <<<"$pre_state" >&2 || true
+      jq -r --arg host "$origin" --argjson new "$next" '
+        (.origins[$host].closure_allowances // {}) as $old
+        | ($new.origins[$host].closure_allowances // {}) as $cur
+        | if $old == $cur then empty
+          else "  would-follow-closure-confirmations from \($host): \($cur | length) closure confirmation(s) (\($old | length) before; used by the project lane only)" end' <<<"$pre_state" >&2 || true
     fi
     if [[ "$next" != "$state" ]]; then
       (( dry_run )) || follow_publish_state "$state_file" "$next" || return 1
+      if (( ! dry_run )); then
+        jq -r --arg host "$origin" --argjson new "$next" '
+          (.origins[$host].closure_allowances // {}) as $old
+          | ($new.origins[$host].closure_allowances // {}) as $cur
+          | if $old == $cur then empty
+            else "followed \($cur | length) closure confirmation(s) from \($host) (\($old | length) before; used by the project lane only)" end' <<<"$pre_state" >&2 || true
+      fi
       changed=1
       state="$next"
     fi
@@ -3107,7 +3286,7 @@ follow_commit_generation() {
 
 follow_apply_generation() {
   local file="$1" dry_run="$2" origin="$3" ha_file="$4" signer="${5:-}"
-  local state stamp applied collect_rc=0 commit_rc=0 follow_candidates='[]' follow_statement_ids='[]' follow_statement_overrides='{}' follow_statement_installs='[]'
+  local state stamp applied collect_rc=0 commit_rc=0 follow_candidates='[]' follow_statement_ids='[]' follow_statement_overrides='{}' follow_statement_installs='[]' follow_statement_closures='{}'
   if ! stamp=$(jq -er '.exported_at | select(type == "string" and (test("[[:space:][:cntrl:]]") | not))' "$file") ||
      ! follow_exported_epoch "$stamp" >/dev/null; then
     warn "WARN follow: skipped $origin (invalid exported_at; expected a real ISO-8601 timestamp with timezone)"
@@ -3125,10 +3304,11 @@ follow_apply_generation() {
   # Validation and all bounded registry I/O happen before acquiring the lock.
   host_allow_apply_export "$file" "$dry_run" "$origin" "$ha_file" follow_collect_entry "$applied" || collect_rc=$?
   follow_collect_install_allowances "$file" || collect_rc=1
+  follow_collect_closure_allowances "$file" || collect_rc=1
   if (( dry_run )); then
-    follow_commit_generation "$dry_run" "$origin" "$ha_file" "$stamp" "$follow_candidates" "$signer" "$follow_statement_ids" "$follow_statement_overrides" "$statement_sha" "$follow_statement_installs" || commit_rc=$?
+    follow_commit_generation "$dry_run" "$origin" "$ha_file" "$stamp" "$follow_candidates" "$signer" "$follow_statement_ids" "$follow_statement_overrides" "$statement_sha" "$follow_statement_installs" "$follow_statement_closures" || commit_rc=$?
   else
-    with_host_allow_lock "$ha_file" follow_commit_generation "$dry_run" "$origin" "$ha_file" "$stamp" "$follow_candidates" "$signer" "$follow_statement_ids" "$follow_statement_overrides" "$statement_sha" "$follow_statement_installs" || commit_rc=$?
+    with_host_allow_lock "$ha_file" follow_commit_generation "$dry_run" "$origin" "$ha_file" "$stamp" "$follow_candidates" "$signer" "$follow_statement_ids" "$follow_statement_overrides" "$statement_sha" "$follow_statement_installs" "$follow_statement_closures" || commit_rc=$?
   fi
   (( commit_rc != 2 )) || return 2
   (( collect_rc == 0 )) || return 1

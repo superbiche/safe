@@ -378,6 +378,34 @@ case_infra_cause_sets_match_between_gates() {
   fi
 }
 
+case_closure_record_definition_is_identical_and_agrees_with_the_name_table() {
+  # ticket 1711 (F1/F2/G1): `record-installed` (bin/safe-audit) writes a closure record and `export --sign` (bin/safe-run) exports one only
+  # when it is of that shape. The jq definition of the shape is ONE text in both programs; if the two drift, an entry one writes and the
+  # other refuses (or the reverse) reaches a follower. The name grammar is also held to tests/lib/closure_names.jsonl, which the Go
+  # test of the lane reads too, so that a name cannot pass one reading and not another.
+  local audit_def run_def defs row rc=0 want got n=0 bad=""
+  audit_def="$(sed -n '/^# closure-record-jq begin/,/^# closure-record-jq end/p' "$ROOT/bin/safe-audit")"
+  run_def="$(sed -n '/^# closure-record-jq begin/,/^# closure-record-jq end/p' "$ROOT/bin/safe-run")"
+  if [[ -z "$audit_def" || "$audit_def" != "$run_def" ]]; then
+    fail "$FUNCNAME (the definition differs between bin/safe-audit and bin/safe-run, or is missing)"
+    return
+  fi
+  defs="$(sed -n "/^CLOSURE_RECORD_JQ_DEFS='\$/,/^'\$/p" "$ROOT/bin/safe-run" | sed '1d;$d')"
+  [[ -n "$defs" ]] || { fail "$FUNCNAME (no definition text)"; return; }
+  while IFS= read -r row; do
+    [[ -n "$row" ]] || continue
+    want="$(jq -r '.ok' <<<"$row")"
+    got="$(jq -n --argjson r "$row" "$defs"' $r.name | closure_name_ok' 2>/dev/null)" || got=error
+    n=$((n + 1))
+    [[ "$got" == "$want" ]] || bad+=" $(jq -r '.label' <<<"$row")(want $want got $got)"
+  done < "$ROOT/tests/lib/closure_names.jsonl"
+  if (( n >= 15 )) && [[ -z "$bad" ]]; then
+    pass "$FUNCNAME"
+  else
+    fail "$FUNCNAME ($n rows;$bad)"
+  fi
+}
+
 case_operator_terminal_helpers_match_between_gates() {
   # bin/safe loads lib/gate-lib.sh lazily, so it carries its own copy of the
   # operator-terminal predicate and prompt writer. Both copies must stay
@@ -756,6 +784,7 @@ case_gated_tool_lists_stay_in_sync
 case_npm_classifier_snapshot_routes_every_alias
 case_npm_literal_sites_consult_the_classifier
 case_infra_cause_sets_match_between_gates
+case_closure_record_definition_is_identical_and_agrees_with_the_name_table
 case_operator_terminal_helpers_match_between_gates
 case_roots_reader_is_identical_in_the_three_programs
 case_environment_entry_is_identical_in_the_three_programs

@@ -595,6 +595,40 @@ is_tty() { [[ -t 0 && -t 1 ]]; }
 now_iso() { date -Iseconds; }
 today_date() { date +%F; }
 
+# closure-record-jq begin: the ONE definition of what `record-installed` writes into .closure_confirmed (ticket 1711).
+# Held byte-identical in bin/safe-audit and bin/safe-run by tests/contract/drift.sh; change both or neither.
+# It accepts what the writer can produce and nothing near it: the advisories as `unique` leaves them (sorted, none repeated), the two
+# dates as `date -Iseconds` and `date +%F` print them AND naming a day and a time that exist (a month of 1 to 12, a day the month has,
+# an hour up to 23, an offset up to 24:59, the widest a TZ value can state).
+CLOSURE_RECORD_JQ_DEFS='
+def closure_name_ok: type == "string" and length > 0 and length <= 214 and . != "." and . != ".."
+  and test("^[!-~]+\\z")
+  and test("^(@[^/@[:space:][:cntrl:]:]+/)?[^/@[:space:][:cntrl:]:]+\\z");
+def closure_version_ok: type == "string" and length > 0 and length <= 256 and test("^[0-9][A-Za-z0-9.+_!-]*\\z")
+  and (split("-")[0] | split("+")[0] | split(".") | map(select(. == "x" or . == "X")) | length == 0);
+def closure_id_ok: type == "string" and length > 0 and length <= 128 and test("^[A-Za-z0-9][A-Za-z0-9._-]*\\z") and (test("^MAL-") | not);
+def closure_advisories_ok: type == "array" and length <= 64 and all(.[]; closure_id_ok) and (. == unique);
+def closure_two($s; $i): ($s[$i:($i + 2)] | ltrimstr("0") | tonumber);
+def closure_day_ok: type == "string" and test("^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}\\z")
+  and (. as $s | (.[0:4] | tonumber) as $y | closure_two($s; 5) as $m | closure_two($s; 8) as $d
+       | $m >= 1 and $m <= 12 and $d >= 1
+         and $d <= (if $m == 2 then (if ($y % 4 == 0 and ($y % 100 != 0 or $y % 400 == 0)) then 29 else 28 end)
+                    elif ($m == 4 or $m == 6 or $m == 9 or $m == 11) then 30 else 31 end));
+def closure_stamp_ok: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}\\z")
+  and (.[0:10] | closure_day_ok)
+  and (. as $s | closure_two($s; 11) <= 23 and closure_two($s; 14) <= 59 and closure_two($s; 17) <= 60
+       and closure_two($s; 20) <= 24 and closure_two($s; 23) <= 59);
+def closure_record_ok($k): type == "object"
+  and (keys == ["advisories","ecosystem","first_allowed","last_used","name","source","version","wait"])
+  and .ecosystem == "npm" and .source == "implicit-default"
+  and (.name | closure_name_ok) and (.version | closure_version_ok)
+  and ($k == "npm:\(.name)@\(.version)")
+  and (.advisories | closure_advisories_ok) and (.wait | type == "boolean")
+  and (((.advisories | length) > 0) or .wait)
+  and (.first_allowed | closure_stamp_ok) and (.last_used | closure_day_ok);
+'
+# closure-record-jq end
+
 # The remote audit's ssh, scp and the terminal ssh run under the operator's home, the record's (ticket 1682, B3). ssh itself reads its configuration, its identities and the known hosts the remote
 # host is checked against from the account's home (the passwd entry), whatever HOME says: what HOME decides is the home of the programs ssh starts (a ProxyCommand, a `Match exec`, an askpass
 # helper), which must not be the home that holds nothing. The agent socket is the one name taken from the caller (SSH_AUTH_SOCK, on share/env.list), handed to these programs and to no other tool of safe's own.
@@ -9133,6 +9167,78 @@ install_known_is_own_decision() {
   ' "$INSTALL_KNOWN_FILE" >/dev/null 2>&1
 }
 
+# Remove-only helper for closure confirmation records (ticket 1711).
+# Deletes .closure_confirmed["<canon_eco>:<name>@<version>"] atomically; never
+# creates, promotes or refreshes a record and leaves .packages/.approvals intact.
+revoke_closure_confirmed() {
+  local ecosystem="$1" name="$2" version="$3"
+  [[ -f "$INSTALL_KNOWN_FILE" ]] || return 0
+  local canon_eco key tmp
+  canon_eco="$(host_allow_canonical_eco "$ecosystem")"
+  key="$canon_eco:$name@$version"
+  jq -e --arg k "$key" '(.closure_confirmed | type == "object") and (.closure_confirmed | has($k))' "$INSTALL_KNOWN_FILE" >/dev/null 2>&1 || return 0
+  tmp=$(safe_scratch_ensure; mktemp "$INSTALL_KNOWN_FILE.XXXXXX") \
+    || die "cannot stage a write next to $INSTALL_KNOWN_FILE — audit-infrastructure breakage, not a package finding; check the config directory and rerun"
+  if jq --arg k "$key" 'del(.closure_confirmed[$k])' "$INSTALL_KNOWN_FILE" > "$tmp" && mv "$tmp" "$INSTALL_KNOWN_FILE"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+# Record a project-lane closure confirmation for one exact unnamed artifact
+# into install-known.json .closure_confirmed["<canon_eco>:<name>@<version>"].
+# Called only from record_installed_command (operator terminal only) for
+# CLOSURE_TTY_OVERRIDE on implicit-default. Never touches .packages or .approvals.
+# Union-merges advisories and ORs wait if a valid default-source record for the
+# exact artifact already exists (refusing if the union exceeds 64 advisories).
+record_closure_confirmation() {
+  local ecosystem="$1" name="$2" version="$3" advisories_json="$4" wait_bool="$5"
+  local canon_eco key file tmp
+  canon_eco="$(host_allow_canonical_eco "$ecosystem")"
+  [[ "$canon_eco" == "npm" ]] || die "record-installed: closure confirmations support npm only"
+  key="$canon_eco:$name@$version"
+  file="$(trust_store_file install-known.json)"
+  mkdir -p "$(dirname "$file")" || return 1
+  [[ -f "$file" ]] || printf '{"packages":{}}\n' > "$file"
+  jq -e 'type == "object" and ((.closure_confirmed == null) or (.closure_confirmed | type == "object"))' "$file" >/dev/null 2>&1 \
+    || die "cannot record closure confirmation: malformed $file"
+  tmp=$(safe_scratch_ensure; mktemp "$file.XXXXXX") \
+    || die "cannot stage a write next to $file — audit-infrastructure breakage, not a package finding; check the config directory and rerun"
+  # An earlier entry under this key is prior authority only when it is exactly what this writer writes. Anything else is replaced by
+  # this answer alone, and the operator is told so with a fixed line that prints nothing of the old entry.
+  if jq -e --arg k "$key" "$CLOSURE_RECORD_JQ_DEFS"'
+    (.closure_confirmed // {}) as $cc | ($cc | has($k)) and ($cc[$k] | closure_record_ok($k) | not)' "$file" >/dev/null 2>&1; then
+    printf '[safe audit] an earlier closure confirmation entry for %s was not what record-installed writes and was replaced by this answer alone\n' "$key" >&2
+  fi
+  if jq --arg k "$key" --arg eco "$canon_eco" --arg n "$name" --arg v "$version" \
+    --argjson adv "$advisories_json" --argjson wait "$wait_bool" \
+    --arg now "$(now_iso)" --arg d "$(today_date)" "$CLOSURE_RECORD_JQ_DEFS"'
+    (.closure_confirmed // {}) as $cc
+    | ($cc[$k] // null) as $old
+    | (if ($old != null and ($old | closure_record_ok($k))) then $old else null end) as $prev
+    | ((if $prev != null then $prev.advisories else [] end) + $adv | unique | sort) as $merged_adv
+    | ((if $prev != null then $prev.wait else false end) or $wait) as $merged_wait
+    | if ($merged_adv | length) > 64 then error("more than 64 advisories after merge") else . end
+    | if (($merged_adv | length) == 0 and ($merged_wait | not)) then error("empty closure confirmation") else . end
+    | .closure_confirmed = ($cc + {
+        ($k): {
+          ecosystem: $eco,
+          name: $n,
+          version: $v,
+          source: "implicit-default",
+          advisories: $merged_adv,
+          wait: $merged_wait,
+          first_allowed: (if $prev != null then $prev.first_allowed else $now end),
+          last_used: $d
+        }
+      })' "$file" > "$tmp" && mv "$tmp" "$file"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
 mark_install_known() {
   local ecosystem="$1" name="$2" version="$3" verdict="$4" reasons_json="$5" evidence="$6"
   local tmp key source_id
@@ -9333,6 +9439,47 @@ followed_grant_record() {
     "$FOLLOWED_GRANT_ORIGIN" "$FOLLOWED_GRANT_SIGNER" "$name" "$version" "$FOLLOWED_GRANT_GENERATION" >&2
 }
 
+# Read followed closure confirmations from follow-state.json (.origins[].closure_allowances)
+# for one default-registry npm artifact across all origins whose verified signer
+# is still pinned in config.json .follow.signers. Read-only; prints a JSON array
+# of Acceptance objects (kind: "followed_closure_allowance"). Never called by
+# today's named-install gate (package_audit_command).
+followed_closure_acceptances_json() {
+  local ecosystem="$1" name="$2" version="$3" host="$4"
+  [[ -n "$ecosystem" && -n "$name" && -n "$version" && "${host,,}" == "registry.npmjs.org" ]] || { printf '[]'; return 0; }
+  local canon_eco
+  canon_eco="$(host_allow_canonical_eco "$ecosystem")"
+  [[ "$canon_eco" == "npm" ]] || { printf '[]'; return 0; }
+  local state_file config_file
+  state_file="$(followed_grant_ledger_file)"
+  config_file="$(trust_store_file config.json)"
+  [[ -f "$state_file" && -f "$config_file" ]] || { printf '[]'; return 0; }
+  jq -cn --arg gid "$canon_eco:$name@$version" --arg n "$name" --arg v "$version" --arg h "$host" \
+    --slurpfile ledger "$state_file" --slurpfile config "$config_file" "$CLOSURE_RECORD_JQ_DEFS"'
+    def valid_adv: closure_id_ok;
+    select(($n | closure_name_ok) and ($v | closure_version_ok))
+    | ($config[0].follow.signers // []) as $raw
+    | (if ($raw | type) == "array"
+          and ($raw | all(.[]; type == "string" and test("^([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})$")))
+       then ($raw | map(ascii_upcase)) else [] end) as $signers
+    | [ ($ledger[0].origins // {}) | to_entries | sort_by(.key)[]
+        | select((.value | type) == "object")
+        | select((.value.accepted | type) == "string")
+        | select((.value.signer | type) == "string")
+        | select((.value.signer | ascii_upcase) as $f | $signers | index($f) != null)
+        | select((.value.closure_allowances | type) == "object")
+        | (.value.closure_allowances[$gid] // null) as $e
+        | select(($e | type) == "object" and ($e | keys) == ["advisories","wait"])
+        | select(($e.wait | type) == "boolean")
+        | select(($e.advisories | type) == "array" and ($e.advisories | length) <= 64
+                 and ($e.advisories | all(.[]; valid_adv))
+                 and (($e.advisories | length) == ($e.advisories | unique | length)))
+        | select((($e.advisories | length) > 0) or $e.wait)
+        | {kind: "followed_closure_allowance", name: $n, version: $v, host: $h,
+           advisories: ($e.advisories | sort),
+           causes: (if $e.wait then ["release_too_new"] else [] end)} ]' 2>/dev/null || printf '[]'
+}
+
 # Followed install allowance (operator ruling 2026-10-13): an exact version
 # safe allowed to install on an exporting machine — a clean GO, a tolerated
 # WARN, or an operator-confirmed install recorded in that machine's
@@ -9523,6 +9670,7 @@ record_installed_command() {
   local want_gate_exit
   case "$verdict" in
     WARN_TTY_OVERRIDE) want_gate_exit=10 ;;
+    CLOSURE_TTY_OVERRIDE) want_gate_exit=10 ;;
     INFRA_TTY_OVERRIDE) want_gate_exit=11 ;;
     SOCKET_RATE_LIMIT_COMMAND_OVERRIDE) want_gate_exit=12 ;;
     GO_SOCKET_DECLINED|GO_SOCKET_CONFIRMED) want_gate_exit=13 ;;
@@ -9552,6 +9700,35 @@ record_installed_command() {
     || die "record-installed: result has no package"
   version=$(jq -er '.resolved_versions[0] | select(type == "string" and length > 0)' "$result_file" 2>/dev/null) \
     || die "record-installed: result has no resolved version"
+  if [[ "$verdict" == "CLOSURE_TTY_OVERRIDE" ]]; then
+    [[ "$source_id" == "implicit-default" ]] \
+      || die "record-installed: closure confirmations apply only to implicit-default"
+    [[ "$(host_allow_canonical_eco "$ecosystem")" == "npm" ]] \
+      || die "record-installed: closure confirmations support npm only"
+    # read from the document itself: a shell variable would lose a final newline the document holds
+    jq -e "$CLOSURE_RECORD_JQ_DEFS"'
+      (.package | closure_name_ok) and (.resolved_versions[0] | closure_version_ok)' "$result_file" >/dev/null 2>&1 \
+      || die "record-installed: closure package name or version is malformed"
+    jq -e "$CLOSURE_RECORD_JQ_DEFS"'
+      (.closure | type == "object" and keys == ["advisories","wait"])
+      and (.closure.wait | type == "boolean")
+      and (.closure.advisories | closure_advisories_ok)
+      and (((.closure.advisories | length) > 0) or .closure.wait)' "$result_file" >/dev/null 2>&1 \
+      || die "record-installed: result carries no valid closure confirmation"
+    local closure_adv_json closure_wait closure_what
+    closure_adv_json=$(jq -c '.closure.advisories | sort' "$result_file")
+    closure_wait=$(jq -r '.closure.wait' "$result_file")
+    record_closure_confirmation "$ecosystem" "$name" "$version" "$closure_adv_json" "$closure_wait" \
+      || die "cannot record closure confirmation"
+    closure_what=$(jq -r --argjson adv "$closure_adv_json" --argjson w "$closure_wait" '
+      (($adv | join(", ")) as $a
+      | if ($a != "" and $w) then "\($a); wait"
+        elif $a != "" then $a
+        else "wait" end)' <<<null)
+    printf '[safe audit] recorded closure confirmation: npm:%s@%s (%s)\n' \
+      "$name" "$version" "$closure_what" >&2
+    return 0
+  fi
   reasons_json=$(jq -cn --arg v "$verdict" --slurpfile doc "$result_file" \
     '[($v | ascii_downcase)] + (($doc[0].warn_causes // []) | map(tostring))')
   # Preserve the original receipt/export behavior for existing outcomes.
@@ -9616,6 +9793,14 @@ lane_acceptances_command() {
     if [[ -f "$(followed_grant_ledger_file)" ]] && followed_install_lookup "$eco" "$name" "$version"; then
       out=$(jq -c --arg n "$name" --arg v "$version" --arg h "$host" '. + [{kind:"followed_install_allowance",name:$n,version:$v,host:$h,advisories:[],causes:[]}]' <<<"$out")
     fi
+    # followed closure confirmations (unnamed project-lane dependencies only; never named installs or Socket)
+    if [[ -f "$(followed_grant_ledger_file)" ]]; then
+      local closure_acc
+      closure_acc=$(followed_closure_acceptances_json "$eco" "$name" "$version" "$host")
+      if [[ -n "$closure_acc" && "$closure_acc" != "[]" ]]; then
+        out=$(jq -c --argjson ca "$closure_acc" '. + $ca' <<<"$out")
+      fi
+    fi
     # the standing tolerance
     if [[ "$auto_allow" == "true" && "$tol" != "[]" ]]; then
       out=$(jq -c --arg n "$name" --arg v "$version" --arg h "$host" --argjson c "$tol" '. + [{kind:"local_tolerance",name:$n,version:$v,host:$h,advisories:[],causes:$c}]' <<<"$out")
@@ -9651,17 +9836,32 @@ lane_revoke_command() {
   fi
   file="$INSTALL_KNOWN_FILE"
   if [[ -f "$file" ]]; then
+    local did_revoke
     while IFS= read -r item; do
       name=$(jq -r '.name' <<<"$item"); version=$(jq -r '.version' <<<"$item"); host=$(jq -r '.host' <<<"$item")
       own_cleared=$(jq -r 'if .own_cleared == true then "true" else "false" end' <<<"$item")
       [[ -n "$name" && -n "$version" && "${host,,}" == "registry.npmjs.org" ]] || continue
-      if [[ "$own_cleared" == "true" ]] && install_known_is_own_decision npm "$name" "$version" "implicit-default"; then
-        continue
+      did_revoke=0
+      if ! { [[ "$own_cleared" == "true" ]] && install_known_is_own_decision npm "$name" "$version" "implicit-default"; } \
+        && jq -e --arg k "npm:$name" --arg v "$version" '(.packages[$k] // null) as $r
+          | $r != null and $r.version == $v and (($r.source // "implicit-default") == "implicit-default")' "$file" >/dev/null 2>&1; then
+        revoke_install_known npm "$name" "$version"
+        if ! jq -e --arg k "npm:$name" --arg v "$version" '(.packages[$k] // null) | . != null and .version == $v' "$file" >/dev/null 2>&1; then
+          did_revoke=1
+        fi
       fi
-      jq -e --arg k "npm:$name" --arg v "$version" '(.packages[$k] // null) as $r
-        | $r != null and $r.version == $v and (($r.source // "implicit-default") == "implicit-default")' "$file" >/dev/null 2>&1 || continue
-      revoke_install_known npm "$name" "$version"
-      if ! jq -e --arg k "npm:$name" --arg v "$version" '(.packages[$k] // null) | . != null and .version == $v' "$file" >/dev/null 2>&1; then
+      # Closure confirmations (.closure_confirmed["npm:<name>@<version>"]): a record is kept only when it is exactly what
+      # record-installed writes AND the operator's own approval still clears the artifact (own_cleared true); anything else under
+      # the key is removed (ticket 1711). Removal only: nothing is created, widened or refreshed.
+      if jq -e --arg ck "npm:$name@$version" --argjson own "$own_cleared" "$CLOSURE_RECORD_JQ_DEFS"'
+        (.closure_confirmed | type == "object") and (.closure_confirmed | has($ck))
+        and (.closure_confirmed[$ck] | (closure_record_ok($ck) and $own) | not)' "$file" >/dev/null 2>&1; then
+        revoke_closure_confirmed npm "$name" "$version"
+        if ! jq -e --arg ck "npm:$name@$version" '(.closure_confirmed | type == "object") and (.closure_confirmed | has($ck))' "$file" >/dev/null 2>&1; then
+          did_revoke=1
+        fi
+      fi
+      if (( did_revoke )); then
         revoked=$(jq -c --arg n "$name" --arg v "$version" '. + [{name: $n, version: $v}]' <<<"$revoked")
       fi
     done < <(jq -c '.identities[]' <<<"$input")

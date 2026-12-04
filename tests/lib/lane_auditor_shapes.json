@@ -317,6 +317,7 @@
     "values": {
       ".acceptances[].kind": [
         "followed_advisory_override",
+        "followed_closure_allowance",
         "followed_grant",
         "followed_install_allowance",
         "local_exact_approval",

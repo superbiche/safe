@@ -205,6 +205,9 @@ type TreeReport struct {
 	// checked against its lockfile name and version: what a caller may take as installed, and the only list of it. It is
 	// empty when the verification fails.
 	Present []TreePresent `json:"present_direct"`
+	// PresentAll are all non-covered packages (direct, nested, or workspace-member) the verification found in the tree,
+	// each checked against its lockfile name and version. Empty when the verification fails.
+	PresentAll []TreePresent `json:"present_all"`
 	// Limits says what a passing verification does not attest.
 	Limits []string `json:"limits"`
 }
@@ -739,7 +742,7 @@ func verifyTree(lockfile []byte, projectRoot, treeParent, treeRoot string, membe
 		present:      map[string]bool{},
 		presentLinks: map[string]bool{},
 	}
-	report := TreeReport{SchemaVersion: TreeSchema, Selection: selection.normalized(), Problems: []TreeProblem{}, Present: []TreePresent{}, Limits: append([]string{}, VerifierLimits...)}
+	report := TreeReport{SchemaVersion: TreeSchema, Selection: selection.normalized(), Problems: []TreeProblem{}, Present: []TreePresent{}, PresentAll: []TreePresent{}, Limits: append([]string{}, VerifierLimits...)}
 	v.report = &report
 	v.run()
 	sort.SliceStable(report.Problems, func(i, j int) bool {
@@ -753,10 +756,15 @@ func verifyTree(lockfile []byte, projectRoot, treeParent, treeRoot string, membe
 	if report.Ok {
 		for _, key := range lock.paths {
 			entry := lock.entries[key]
-			if !v.present[key] || !isDirectPackageKey(key, v.memberSet) {
+			if !v.present[key] {
 				continue
 			}
-			report.Present = append(report.Present, TreePresent{Name: entry.expectedName, Version: entry.Version, Path: key})
+			if !(entry.InBundle && entry.Resolved == "" && entry.Integrity == "") {
+				report.PresentAll = append(report.PresentAll, TreePresent{Name: entry.expectedName, Version: entry.Version, Path: key})
+			}
+			if isDirectPackageKey(key, v.memberSet) {
+				report.Present = append(report.Present, TreePresent{Name: entry.expectedName, Version: entry.Version, Path: key})
+			}
 		}
 	}
 	return report, nil
