@@ -1,6 +1,9 @@
 package projectlane
 
-import "sort"
+import (
+	"sort"
+	"strings"
+)
 
 // The optional set (ticket 2296).
 //
@@ -55,6 +58,165 @@ func lockEdges(e *lockEntry, project bool) map[string]bool {
 	return edges
 }
 
+// The directories of a lockfile: the root, the workspace members, the entries, and the directories that are only on
+// the way to one of them. A directory's parent is what parentEntry cuts it down to.
+type dirKind uint8
+
+const (
+	dirOnTheWay dirKind = iota
+	dirRoot
+	dirMember
+	dirEntry
+)
+
+type dirNode struct {
+	parent      int
+	firstChild  int    // 0: none (the root, 0, is nobody's child)
+	nextSibling int    // 0: none
+	component   string // what parentEntry cut off below the parent: a package name, or the whole path below the root
+	key         string // the lockfile key or member path of this very directory ("" for the root or a directory on the way)
+	kind        dirKind
+}
+
+type dirChild struct {
+	parent    int
+	component string
+}
+
+type dirTree struct {
+	nodes []dirNode
+	index map[dirChild]int
+}
+
+// add records a key, cutting it from its last component to its first exactly as parentEntry does: one pass over the
+// key's bytes, however deep it is.
+func (t *dirTree) add(key string, kind dirKind) {
+	const marker = "/node_modules/"
+	var components []string
+	for cur := key; ; {
+		i := strings.LastIndex(cur, marker)
+		if i < 0 {
+			components = append(components, cur)
+			break
+		}
+		components = append(components, cur[i+len(marker):])
+		cur = cur[:i]
+	}
+	node := 0
+	for i := len(components) - 1; i >= 0; i-- {
+		at := dirChild{parent: node, component: components[i]}
+		child, known := t.index[at]
+		if !known {
+			child = len(t.nodes)
+			t.nodes = append(t.nodes, dirNode{parent: node, component: components[i], nextSibling: t.nodes[node].firstChild})
+			t.nodes[node].firstChild = child
+			t.index[at] = child
+		}
+		node = child
+	}
+	t.nodes[node].key = key
+	t.nodes[node].kind = kind
+}
+
+// heldName is the package name under which the parent's node_modules holds this directory, when it is an entry:
+// its component, or below the root what follows "node_modules/".
+func (t *dirTree) heldName(id int) (string, bool) {
+	node := &t.nodes[id]
+	if node.kind != dirEntry {
+		return "", false
+	}
+	if node.parent != 0 {
+		return node.component, true
+	}
+	return strings.CutPrefix(node.component, "node_modules/")
+}
+
+// lockGraph returns the edges of the lockfile's dependency graph, from each node to the entries it names (out) and
+// back (in, where to holds the source).
+//
+// Node finds a dependency by its name in the package's own node_modules, then its parent's, to the top, and the
+// nearest wins: resolveLockDep answers that for one name by building each candidate key in turn, which costs the
+// depth of the key times its length for EVERY edge. A lockfile is input: one deeply nested key with a few thousand
+// dependency names made that minutes for a lockfile of 90 KB. Here every edge is resolved in ONE walk of the
+// directories, from the top: on the way down each package name has the stack of the entries of that name the
+// directories above hold, and the nearest is the top of the stack. The work is bounded by the lockfile's bytes: each
+// key is cut once, each entry is pushed and popped once, each edge is one lookup.
+//
+// Same answers as resolveLockDep for every dependency name that is one package name. A name that is not (it holds
+// "/node_modules/", or starts with "node_modules/") names nothing here, as in npm, whose children are looked up by
+// package name; resolveLockDep can join such a name across two levels.
+//
+// Workspace links are not in the walk. A link is a key at the top of the tree and nowhere else (the parser refuses any
+// other), so it is the last candidate for its name: a name that reaches it names no entry, with the link or without.
+// A project node is never a member of a set either way.
+func lockGraph(lock *judgedLock) (out, in map[string][]setEdge) {
+	tree := &dirTree{nodes: []dirNode{{kind: dirRoot}}, index: map[dirChild]int{}}
+	for _, key := range lock.paths {
+		tree.add(key, dirEntry)
+	}
+	for _, key := range lock.memberPaths {
+		tree.add(key, dirMember)
+	}
+	out = map[string][]setEdge{}
+	in = map[string][]setEdge{}
+	held := map[string][]int{} // package name -> the entries of that name above, nearest last
+	type step struct {
+		node  int
+		leave bool
+	}
+	walk := []step{{node: 0}}
+	for len(walk) > 0 {
+		cur := walk[len(walk)-1]
+		walk = walk[:len(walk)-1]
+		if cur.leave {
+			for child := tree.nodes[cur.node].firstChild; child != 0; child = tree.nodes[child].nextSibling {
+				if name, ok := tree.heldName(child); ok {
+					held[name] = held[name][:len(held[name])-1]
+				}
+			}
+			continue
+		}
+		// what this directory's own node_modules holds is nearer than anything above, for itself and for all below
+		walk = append(walk, step{node: cur.node, leave: true})
+		for child := tree.nodes[cur.node].firstChild; child != 0; child = tree.nodes[child].nextSibling {
+			if name, ok := tree.heldName(child); ok {
+				held[name] = append(held[name], child)
+			}
+			walk = append(walk, step{node: child})
+		}
+		var entry *lockEntry
+		isProject := false
+		from := tree.nodes[cur.node].key
+		switch tree.nodes[cur.node].kind {
+		case dirRoot:
+			root := lock.root
+			entry, isProject = &root, true
+		case dirMember:
+			entry, isProject = lock.members[from], true
+		case dirEntry:
+			entry = lock.entries[from]
+		default:
+			continue
+		}
+		names := lockEdges(entry, isProject)
+		sorted := make([]string, 0, len(names))
+		for name := range names {
+			sorted = append(sorted, name)
+		}
+		sort.Strings(sorted)
+		for _, name := range sorted {
+			above := held[name]
+			if len(above) == 0 {
+				continue
+			}
+			hit := &tree.nodes[above[len(above)-1]]
+			out[from] = append(out[from], setEdge{to: hit.key, optional: names[name]})
+			in[hit.key] = append(in[hit.key], setEdge{to: from, optional: names[name]})
+		}
+	}
+	return out, in
+}
+
 // computeOptionalSet returns the keys of the optional set of the lockfile for the stated platform (nil when empty).
 func computeOptionalSet(lock *judgedLock, sel Selection) map[string]bool {
 	var seeds []string
@@ -71,32 +233,7 @@ func computeOptionalSet(lock *judgedLock, sel Selection) map[string]bool {
 	for key := range lock.members {
 		project[key] = true
 	}
-	out := map[string][]setEdge{} // from -> edges to entries
-	in := map[string][]setEdge{}  // to -> edges (to holds the source)
-	addNode := func(from string, e *lockEntry, isProject bool) {
-		names := lockEdges(e, isProject)
-		sorted := make([]string, 0, len(names))
-		for name := range names {
-			sorted = append(sorted, name)
-		}
-		sort.Strings(sorted)
-		for _, name := range sorted {
-			hit := resolveLockDep(lock, from, name)
-			if _, isEntry := lock.entries[hit]; !isEntry {
-				continue // nothing, or a workspace link: a project node is never a member
-			}
-			out[from] = append(out[from], setEdge{to: hit, optional: names[name]})
-			in[hit] = append(in[hit], setEdge{to: from, optional: names[name]})
-		}
-	}
-	rootCopy := lock.root
-	addNode("", &rootCopy, true)
-	for _, key := range lock.memberPaths {
-		addNode(key, lock.members[key], true)
-	}
-	for _, key := range lock.paths {
-		addNode(key, lock.entries[key], false)
-	}
+	out, in := lockGraph(lock)
 
 	// A seed proves nothing when a project node needs it through non-optional edges only. "Its upward part reaches a
 	// project node" and "a project node reaches it along non-optional edges" are the same statement, so one forward

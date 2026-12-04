@@ -3,14 +3,16 @@ package projectlane
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
 
-// A lockfile is input: its shape must not decide how long the verifier runs. Each shape below has 100 000 entries and
-// takes a number of steps quadratic in that count when the optional set is computed one seed at a time, or by whole
-// passes until nothing leaves: minutes, against a fraction of a second. The deadline is far from both, so a loaded
-// machine does not fail it and a quadratic computation does. The sets are asserted too: the rule, on large shapes.
+// A lockfile is input: its shape must not decide how long the verifier runs. The first two shapes below have 100 000
+// entries and take a number of steps quadratic in that count when the optional set is computed one seed at a time, or
+// by whole passes until nothing leaves: minutes, against a fraction of a second. The third is small (300 KB) and takes
+// minutes when each edge is resolved by walking up the key that names it. The deadline is far from both sides, so a
+// loaded machine does not fail it and such a computation does. The sets are asserted too: the rule, on large shapes.
 
 const (
 	costEntries  = 100000
@@ -18,6 +20,11 @@ const (
 )
 
 func costSet(t *testing.T, root map[string]any, packages map[string]any) map[string]bool {
+	t.Helper()
+	return costSetOf(t, costEntries, root, packages)
+}
+
+func costSetOf(t *testing.T, entries int, root map[string]any, packages map[string]any) map[string]bool {
 	t.Helper()
 	packages[""] = with(map[string]any{"name": "root", "version": "1.0.0"}, root)
 	raw, err := json.Marshal(map[string]any{"lockfileVersion": 3, "packages": packages})
@@ -28,8 +35,8 @@ func costSet(t *testing.T, root map[string]any, packages map[string]any) map[str
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(lock.entries) != costEntries {
-		t.Fatalf("the shape has %d entries, want %d", len(lock.entries), costEntries)
+	if len(lock.entries) != entries {
+		t.Fatalf("the shape has %d entries, want %d", len(lock.entries), entries)
 	}
 	done := make(chan map[string]bool, 1)
 	go func() { done <- computeOptionalSet(lock, linuxX64Glibc) }()
@@ -37,7 +44,7 @@ func costSet(t *testing.T, root map[string]any, packages map[string]any) map[str
 	case set := <-done:
 		return set
 	case <-time.After(costDeadline):
-		t.Fatalf("the optional set of %d entries was not computed in %s", costEntries, costDeadline)
+		t.Fatalf("the optional set of %d entries was not computed in %s", entries, costDeadline)
 		return nil
 	}
 }
@@ -103,5 +110,35 @@ func TestOptionalSetCostAChainLeavesOneEntryAtATime(t *testing.T) {
 	set = costSet(t, root, packages)
 	if len(set) != costEntries {
 		t.Fatalf("the set has %d members, want every one of the %d entries", len(set), costEntries)
+	}
+}
+
+// One key nested 5 000 levels deep whose entry names 20 000 dependencies: half are held at the top, half nowhere. A
+// resolver that walks up from the key for each name builds 5 000 candidate keys of up to 75 KB for every one of them.
+func TestOptionalSetCostOneDeepKeyWithManyNames(t *testing.T) {
+	const depth, names = 5000, 20000
+	deep := strings.TrimSuffix(strings.Repeat("node_modules/a/", depth), "/")
+	needs := map[string]any{}
+	packages := map[string]any{}
+	for i := 0; i < names; i++ {
+		name := fmt.Sprintf("held%05d", i)
+		if i%2 == 1 {
+			name = fmt.Sprintf("lost%05d", i)
+		} else {
+			packages["node_modules/"+name] = costEntry(name, nil)
+		}
+		needs[name] = "1.0.0"
+	}
+	// the deep entry is the seed: nothing needs it, and it is the only one to need the entries held at the top
+	packages[deep] = costEntry("a", map[string]any{"cpu": []string{"wasm32"}, "dependencies": needs})
+	set := costSetOf(t, names/2+1, nil, packages)
+	if len(set) != names/2+1 || !set[deep] || !set["node_modules/held00000"] {
+		t.Fatalf("the set has %d members, want the seed and the %d entries only it needs", len(set), names/2)
+	}
+
+	// the root needs one of them: that one is required, the others are still what only the seed needed
+	set = costSetOf(t, names/2+1, map[string]any{"dependencies": map[string]any{"held00000": "1.0.0"}}, packages)
+	if len(set) != names/2 || set["node_modules/held00000"] {
+		t.Fatalf("the set has %d members, want %d: the root needs one", len(set), names/2)
 	}
 }
