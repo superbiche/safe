@@ -551,6 +551,8 @@ story_4() {
    THIS LEAVES one approval for lodash@4.17.20 (and a receipt) in YOUR stores: the 'approvals' map of install-known.json, in the run directory under safe's configuration root
    (docs/configuration.md: removing that entry withdraws the consent; no command does it). The receipt: echo '{\"identities\":[{\"name\":\"lodash\",\"version\":\"4.17.20\",\"host\":\"registry.npmjs.org\"}]}' | safe audit lane-revoke
    This script runs neither.
+   ON A MACHINE THAT SIGNS EXPORTS: an install you confirm is an install allowance in your NEXT signed statement (safe run host-allow export --sign), and
+   followers then install lodash@4.17.20 unattended. Withdraw the approval and the receipt BEFORE you sign again, or skip this story.
    The gate will list the artifact and ask:  safe: override deliberately? [y] accept this exact artifact  [a] accept and grant host execution  [N] cancel:
    ANSWER  y   (accepts this exact artifact and nothing else; NOT a, which also records a standing host-allow grant)."
   answer="$(ask_tty 'Type "go" to run the first command (anything else skips story 4): ')" || answer=""
