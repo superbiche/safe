@@ -5036,6 +5036,10 @@ if (mode === 'capability') {
       } else if (c.kind === 'override-key') {
         const r = npa(c.spec, '/')
         ok = r.registry === true && !!r.name && REGISTRY.has(r.type)
+      } else if (c.kind === 'alias') {
+        // an alias dependency exactly as the lockfile spells it: an alias for that same registry package
+        const r = npa.resolve('alias', c.spec, '/')
+        ok = r.type === 'alias' && !!r.subSpec && r.subSpec.registry === true && r.subSpec.name === c.name && REGISTRY.has(r.subSpec.type)
       }
     } catch (e) {
       ok = false

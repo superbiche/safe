@@ -976,7 +976,9 @@ pass and warnings under `environment.release_follow`.
   (`npm:npm:x@1`), a target that is a file, a URL or git, an invalid name and a
   spelling npm would reject refuse with that reason. The entry the edge resolves to
   (npm's lookup upward through the `node_modules` chain) must be the target package:
-  an entry that is another package, or a link, under that directory refuses; a
+  an entry that is another package, or a link, under that directory refuses (npm
+  itself checks only the version there, so a package published under the name of an
+  alias directory could take the alias's place); a
   directory that is not installed (an optional dependency npm left out) is not an
   edge to judge. **Both names** enter the set the registry rules apply to (private
   namespaces, case folding included, the blocklist), and everything after

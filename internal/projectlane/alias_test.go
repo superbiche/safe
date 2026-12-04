@@ -1,11 +1,13 @@
 package projectlane
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/superbiche/safe/internal/privtrust"
 )
@@ -228,18 +230,129 @@ func TestAliasAdmissionPutsBothNamesUnderTheRegistryRules(t *testing.T) {
 	})
 }
 
+// npm's own parser is asked about the alias exactly as the lockfile spells it (it must read an alias for the package
+// the admission read), and about the target as a dependency of its own.
 func TestAliasAdmissionNamesWhatNpmsParserIsAskedAbout(t *testing.T) {
-	result := admitLock(t, map[string]map[string]any{"node_modules/p": aliasParent("dependencies", "x-cjs", "npm:x@^1.0.0"), "node_modules/x-cjs": aliasEntry("x", "1.2.0")}, AdmitInput{})
-	want := Checked{Kind: "dep", Name: "x", Spec: "^1.0.0"}
+	result := admitLock(t, map[string]map[string]any{"node_modules/p": aliasParent("dependencies", "x-cjs", "npm:@s/x@^1.0.0"), "node_modules/x-cjs": aliasEntry("@s/x", "1.2.0")}, AdmitInput{})
+	if !result.Ok {
+		t.Fatal(refusalText(result))
+	}
+	got := map[Checked]bool{}
 	for _, c := range result.Checked {
-		if c == want {
-			return
-		}
-		if strings.HasPrefix(c.Spec, "npm:") {
-			t.Fatalf("admission asks npm's parser about the alias spelling itself: %+v", c)
+		got[c] = true
+		if c.Kind == "dep" && strings.HasPrefix(strings.ToLower(c.Spec), "npm:") {
+			t.Fatalf("the alias spelling is handed over as a plain dependency, which npm's parser would refuse: %+v", c)
 		}
 	}
-	t.Fatalf("checked = %+v, want %+v", result.Checked, want)
+	for _, want := range []Checked{
+		{Kind: "alias", Name: "@s/x", Spec: "npm:@s/x@^1.0.0"},
+		{Kind: "dep", Name: "@s/x", Spec: "^1.0.0"},
+		{Kind: "name", Name: "x-cjs"},
+		{Kind: "name", Name: "@s/x"},
+	} {
+		if !got[want] {
+			t.Fatalf("checked = %+v, want %+v in it", result.Checked, want)
+		}
+	}
+}
+
+// The entry an alias reaches is npm's lookup (arborist's node.js: the node's own node_modules, then its resolve
+// parent's, the nearest directory above that is itself a node), by the walk the tree verifier uses.
+func TestAliasEdgeReachesTheEntryNpmsLookupReaches(t *testing.T) {
+	member := func(name string) map[string]any { return map[string]any{"name": name, "version": "1.0.0"} }
+	for _, tc := range []struct {
+		name     string
+		packages map[string]map[string]any
+		refuse   string
+	}{
+		{name: "a package of a member inside a member finds the enclosing member's entry before the root's: another package there is refused",
+			packages: map[string]map[string]any{"packages/a": member("a"), "packages/a/packages/b": member("b"),
+				"packages/a/packages/b/node_modules/p": aliasParent("dependencies", "x-cjs", "npm:x@^1.0.0"),
+				"packages/a/node_modules/x-cjs":        aliasEntry("other", "1.2.0"),
+				"node_modules/x-cjs":                   aliasEntry("x", "1.2.0")},
+			refuse: "packages/a/node_modules/x-cjs"},
+		{name: "and the right package there is admitted, whatever the root holds under that name",
+			packages: map[string]map[string]any{"packages/a": member("a"), "packages/a/packages/b": member("b"),
+				"packages/a/packages/b/node_modules/p": aliasParent("dependencies", "x-cjs", "npm:x@^1.0.0"),
+				"packages/a/node_modules/x-cjs":        aliasEntry("x", "1.2.0"),
+				"node_modules/x-cjs":                   aliasEntry("other", "1.2.0")}},
+		{name: "a member's package does not look in a sibling member",
+			packages: map[string]map[string]any{"packages/a": member("a"), "packages/b": member("b"),
+				"packages/b/node_modules/p":     aliasParent("dependencies", "x-cjs", "npm:x@^1.0.0"),
+				"packages/a/node_modules/x-cjs": aliasEntry("other", "1.2.0"),
+				"node_modules/x-cjs":            aliasEntry("x", "1.2.0")}},
+		{name: "an entry whose parent directory the lockfile does not list is held by nobody: the root's is the one reached",
+			packages: map[string]map[string]any{"node_modules/ghost/node_modules/p": aliasParent("dependencies", "x-cjs", "npm:x@^1.0.0"),
+				"node_modules/ghost/node_modules/x-cjs": aliasEntry("other", "1.2.0"),
+				"node_modules/x-cjs":                    aliasEntry("x", "1.2.0")}},
+		{name: "and the root's own wrong package is refused from there",
+			packages: map[string]map[string]any{"node_modules/ghost/node_modules/p": aliasParent("dependencies", "x-cjs", "npm:x@^1.0.0"),
+				"node_modules/ghost/node_modules/x-cjs": aliasEntry("x", "1.2.0"),
+				"node_modules/x-cjs":                    aliasEntry("other", "1.2.0")},
+			refuse: "resolves to node_modules/x-cjs,"},
+		{name: "one name in two dependency maps of one entry, each with its own target: each is held to the entry",
+			packages: map[string]map[string]any{"node_modules/p": with(entry("p", "1.0.0"), map[string]any{
+				"dependencies": map[string]any{"x-cjs": "npm:x@^1.0.0"}, "peerDependencies": map[string]any{"x-cjs": "npm:other@^1.0.0"}}),
+				"node_modules/x-cjs": aliasEntry("x", "1.2.0")},
+			refuse: "lockfile[node_modules/p].peerDependencies.x-cjs: an alias for other"},
+		{name: "a scoped directory name and a scoped target",
+			packages: map[string]map[string]any{"node_modules/@p/q": with(entry("@p/q", "1.0.0"), map[string]any{"dependencies": map[string]any{"@d/x-cjs": "npm:@s/x@^1.0.0"}}),
+				"node_modules/@p/q/node_modules/@d/x-cjs": aliasEntry("@s/x", "1.2.0"), "node_modules/@d/x-cjs": aliasEntry("other", "1.2.0")}},
+		{name: "a workspace member in a directory whose name ends in node_modules is a member: its alias stays outside the lane",
+			packages: map[string]map[string]any{"x_node_modules/m": {"name": "m", "version": "1.0.0", "dependencies": map[string]any{"x-cjs": "npm:x@1"}}, "node_modules/x-cjs": aliasEntry("x", "1.2.0")},
+			refuse:   "(alias)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := admitLock(t, tc.packages, AdmitInput{})
+			switch {
+			case tc.refuse == "" && !result.Ok:
+				t.Fatalf("refused: %s", refusalText(result))
+			case tc.refuse != "" && (result.Ok || len(result.Refusals) != 1 || !strings.Contains(refusalText(result), tc.refuse)):
+				t.Fatalf("refusals = %s, want one that says %q", refusalText(result), tc.refuse)
+			}
+		})
+	}
+}
+
+// A lockfile is input: one key nested 5 000 levels deep whose entry names 20 000 alias dependencies (half held at the
+// top, half nowhere) is 1 MB. Looking each one up by walking the key upward builds 5 000 candidate keys of up to 75 KB
+// for every name: hours. The admission resolves them all in one walk of the lockfile.
+func TestAliasAdmissionCostOneDeepKeyWithManyAliases(t *testing.T) {
+	const depth, names = 5000, 20000
+	deep := strings.TrimSuffix(strings.Repeat("node_modules/a/", depth), "/")
+	needs := map[string]any{}
+	packages := map[string]map[string]any{}
+	for i := 0; i < names; i++ {
+		dir, real := fmt.Sprintf("dir%05d", i), fmt.Sprintf("real%05d", i)
+		if i%2 == 0 {
+			packages["node_modules/"+dir] = aliasEntry(real, "1.0.0")
+		}
+		needs[dir] = "npm:" + real + "@^1.0.0"
+	}
+	// one of them is another package than its alias names: the walk must reach it
+	packages["node_modules/dir00042"] = aliasEntry("other", "1.0.0")
+	packages[deep] = with(entry("a", "1.0.0"), map[string]any{"dependencies": needs})
+	file := writeLock(t, packages)
+	type answer struct {
+		result Admission
+		err    error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		result, err := Admit(AdmitInput{LockfileFile: file})
+		done <- answer{result, err}
+	}()
+	select {
+	case got := <-done:
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		if len(got.result.Refusals) != 1 || !strings.Contains(got.result.Refusals[0].Reason, "an alias for real00042 that resolves to node_modules/dir00042, which is the package other") {
+			t.Fatalf("%d refusals, want the one entry that is another package", len(got.result.Refusals))
+		}
+	case <-time.After(costDeadline):
+		t.Fatalf("%d alias dependencies of one key %d levels deep were not admitted in %s", names, depth, costDeadline)
+	}
 }
 
 // The real lockfile npm 12.2.3 wrote for the large fixture: five alias entries.

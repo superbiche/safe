@@ -188,8 +188,11 @@ func (t *dirTree) heldName(id int) (string, bool) {
 	return strings.CutPrefix(node.component, "node_modules/")
 }
 
-// lockGraph returns the edges of the lockfile's dependency graph, from each node to the entries it names (out) and
-// back (in, where to holds the source).
+// walkLockEdges resolves the dependency names of every node of a lockfile to the entries they reach, and calls edge
+// for each one that reaches an entry. members are the workspace members' paths and keys the keys of the entries (each
+// a chain of node_modules/<package> segments, below the root or below a member); names is asked once for each node
+// (the root as "", a member by its path, an entry by its key) and answers the names to look up, in the order to
+// report them.
 //
 // The edges are npm's: Arborist looks a name up among the children of the node (the entries its own node_modules
 // holds), then of the node's resolve parent, to the root (node.js, resolve); and the resolve parent of a node is the
@@ -204,28 +207,17 @@ func (t *dirTree) heldName(id int) (string, bool) {
 // in turn: the depth of the key times its length for EVERY edge; one deeply nested key with a few thousand dependency
 // names made that half a minute for a lockfile of 90 KB.)
 //
-// Same answers as resolveLockDep on a lockfile npm wrote for a workspace whose members do not enclose one another.
-// Three stated differences, each on npm's side:
-//   - a name that is not one package name (it holds "/node_modules/") names nothing; resolveLockDep joins it across
-//     two levels;
-//   - a member inside another member looks in the enclosing member's node_modules before the root's; resolveLockDep
-//     goes from any member straight to the root;
-//   - an entry whose parent directory is not an entry is held by nobody; resolveLockDep finds it from below.
-//
-// Workspace links are not in the walk. A link is a key at the top of the tree and nowhere else (the parser refuses any
-// other), so it is the last candidate for its name: a name that reaches it names no entry, with the link or without.
-// A project node is never a member of a set either way.
-func lockGraph(lock *judgedLock) (out, in map[string][]setEdge) {
+// It has two callers, which must not answer differently for one lockfile: the tree verifier's optional set
+// (lockGraph) and the admission of an alias dependency (admit.go, which has to know which entry an alias reaches).
+func walkLockEdges(memberPaths, keys []string, names func(key string, kind dirKind) []string, edge func(from, name, to string)) {
 	tree := &dirTree{nodes: []dirNode{{kind: dirRoot}}, index: map[dirChild]int{}, members: map[string]int{}}
-	members, enclosing := membersOuterFirst(lock.memberPaths)
+	members, enclosing := membersOuterFirst(memberPaths)
 	for _, path := range members {
 		tree.addMember(path, enclosing[path])
 	}
-	for _, key := range lock.paths {
+	for _, key := range keys {
 		tree.addEntry(key)
 	}
-	out = map[string][]setEdge{}
-	in = map[string][]setEdge{}
 	held := map[string][]int{} // package name -> the entries of that name above, nearest last
 	type step struct {
 		node  int
@@ -253,36 +245,61 @@ func lockGraph(lock *judgedLock) (out, in map[string][]setEdge) {
 			}
 			walk = append(walk, step{node: child})
 		}
-		var entry *lockEntry
-		isProject := false
-		from := tree.nodes[cur.node].key
-		switch tree.nodes[cur.node].kind {
-		case dirRoot:
-			root := lock.root
-			entry, isProject = &root, true
-		case dirMember:
-			entry, isProject = lock.members[from], true
-		case dirEntry:
-			entry = lock.entries[from]
-		default:
+		if !holds {
 			continue
 		}
-		names := lockEdges(entry, isProject)
-		sorted := make([]string, 0, len(names))
-		for name := range names {
-			sorted = append(sorted, name)
-		}
-		sort.Strings(sorted)
-		for _, name := range sorted {
+		from := tree.nodes[cur.node].key
+		for _, name := range names(from, tree.nodes[cur.node].kind) {
 			above := held[name]
 			if len(above) == 0 {
 				continue
 			}
-			hit := &tree.nodes[above[len(above)-1]]
-			out[from] = append(out[from], setEdge{to: hit.key, optional: names[name]})
-			in[hit.key] = append(in[hit.key], setEdge{to: from, optional: names[name]})
+			edge(from, name, tree.nodes[above[len(above)-1]].key)
 		}
 	}
+}
+
+// lockGraph returns the edges of the lockfile's dependency graph, from each node to the entries it names (out) and
+// back (in, where to holds the source), resolved by walkLockEdges.
+//
+// Same answers as resolveLockDep on a lockfile npm wrote for a workspace whose members do not enclose one another.
+// Three stated differences, each on npm's side:
+//   - a name that is not one package name (it holds "/node_modules/") names nothing; resolveLockDep joins it across
+//     two levels;
+//   - a member inside another member looks in the enclosing member's node_modules before the root's; resolveLockDep
+//     goes from any member straight to the root;
+//   - an entry whose parent directory is not an entry is held by nobody; resolveLockDep finds it from below.
+//
+// Workspace links are not in the walk. A link is a key at the top of the tree and nowhere else (the parser refuses any
+// other), so it is the last candidate for its name: a name that reaches it names no entry, with the link or without.
+// A project node is never a member of a set either way.
+func lockGraph(lock *judgedLock) (out, in map[string][]setEdge) {
+	out = map[string][]setEdge{}
+	in = map[string][]setEdge{}
+	var optional map[string]bool // of the node whose names were asked last: its edges follow at once
+	walkLockEdges(lock.memberPaths, lock.paths, func(key string, kind dirKind) []string {
+		var entry *lockEntry
+		isProject := false
+		switch kind {
+		case dirRoot:
+			root := lock.root
+			entry, isProject = &root, true
+		case dirMember:
+			entry, isProject = lock.members[key], true
+		default:
+			entry = lock.entries[key]
+		}
+		optional = lockEdges(entry, isProject)
+		sorted := make([]string, 0, len(optional))
+		for name := range optional {
+			sorted = append(sorted, name)
+		}
+		sort.Strings(sorted)
+		return sorted
+	}, func(from, name, to string) {
+		out[from] = append(out[from], setEdge{to: to, optional: optional[name]})
+		in[to] = append(in[to], setEdge{to: from, optional: optional[name]})
+	})
 	return out, in
 }
 

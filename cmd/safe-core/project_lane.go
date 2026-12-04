@@ -433,7 +433,9 @@ const projectAdmitUsage = "safe-core: usage: safe-core project-admit [--private-
 // exit 3 is an input that cannot be read, never an admission.
 //
 // --classify reads NUL-separated spellings on stdin and prints how each is
-// classified as a dependency spec ("spec") and as a command argument ("arg"):
+// classified as a dependency spec ("spec") and as a command argument ("arg"),
+// and the package it names as the target of an alias, `npm:` before it
+// ("alias_target", "" when the admission does not take it):
 // the table tests/live/npm_spec_oracle.sh compares with npm's own classifier.
 func projectAdmit(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var in projectlane.AdmitInput
@@ -499,13 +501,15 @@ func projectAdmit(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 			Exact bool   `json:"exact"`
 			Name  bool   `json:"name"`
 			Key   bool   `json:"override_key"`
+			Alias string `json:"alias_target"`
 		}
 		rows := []row{}
 		for _, text := range strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00") {
 			argClass, _, _ := projectlane.ClassifyArg(text)
 			keyClass, keyName, _ := projectlane.ClassifyArg(text)
+			alias, _ := projectlane.AliasTargetOf("npm:" + text)
 			rows = append(rows, row{text, projectlane.ClassifySpec(text), argClass, projectlane.ExactArg(text),
-				projectlane.ValidPackageName(text), keyName != "" && projectlane.IsRegistry(keyClass)})
+				projectlane.ValidPackageName(text), keyName != "" && projectlane.IsRegistry(keyClass), alias.Name})
 		}
 		return printJSON(stdout, "project-admit", stderr, rows)
 	}
