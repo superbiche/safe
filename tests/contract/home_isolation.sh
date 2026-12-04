@@ -16,8 +16,30 @@ fixture_allowlist=(
   "$ROOT/tests/fixtures/release_follow_pre_fix.sh"
 )
 
+# A script whose SUBJECT is the gate installed on the machine cannot isolate the home it is about. It is allowed here by name, and only while it says
+# so (its marker), refuses to start without its two explicit opt-ins (the variable and the flag), sources no isolation it would then not honour, and
+# is kept out of the aggregate (the exclusion list of tests/run-all.sh). Everything else under tests/ isolates.
+installed_gate_allowlist=(
+  "$ROOT/tests/live/lane_acceptance.sh"
+)
+
 while IFS= read -r -d '' suite; do
   [[ "$suite" == "$ROOT/tests/lib/"* ]] && continue
+  installed_known=0
+  for installed in "${installed_gate_allowlist[@]}"; do
+    [[ "$suite" == "$installed" ]] && installed_known=1
+  done
+  if (( installed_known )); then
+    rel="${suite#"$ROOT"/}"
+    grep -Eq '^[[:space:]]*#[[:space:]]*SAFE_TEST_INSTALLED_GATE_MARKER([[:space:]:]|$)' "$suite" || fail "installed-gate script lacks its marker: $rel"
+    grep -Fxq 'if [[ "${SAFE_LIVE_NETWORK:-}" != "1" || "${INSTALLED}" != 1 ]]; then' "$suite" || \
+      fail "installed-gate script does not hold its two opt-ins (SAFE_LIVE_NETWORK=1 and --installed-gate): $rel"
+    ! grep -Eq '^[[:space:]]*(source|\.)[[:space:]].*test-isolation\.sh' "$suite" || fail "installed-gate script sources an isolation it does not honour: $rel"
+    sed -n '/^EXCLUDED=(/,/^)/p' "$ROOT/tests/run-all.sh" | grep -Eq "^[[:space:]]*${rel//./\\.}([[:space:]]|\$)" || \
+      fail "installed-gate script is not in the aggregate's exclusion list: $rel"
+    ! sed -n '/^SUITES=(/,/^)/p' "$ROOT/tests/run-all.sh" | grep -Fq "$rel" || fail "installed-gate script is registered as a suite of the aggregate: $rel"
+    continue
+  fi
   if [[ "$suite" == "$ROOT/tests/fixtures/"* ]]; then
     fixture_known=0
     for fixture in "${fixture_allowlist[@]}"; do
@@ -56,6 +78,43 @@ case_fixture_allowlist_rejects_unknown_fixture() {
 }
 
 case_fixture_allowlist_rejects_unknown_fixture
+
+# The installed-gate exception is by name and conditional: a second script that claims the marker is refused, and the allowed one is refused as soon
+# as it loses an opt-in or enters the aggregate.
+case_installed_gate_exception_is_by_name_and_holds_its_conditions() {
+  local variant sandbox contract target why
+  for variant in rogue no-opt-in in-suites not-excluded no-marker; do
+    sandbox="$SAFE_TEST_ROOT/installed-gate-$variant"
+    mkdir -p "$sandbox"
+    cp -rL "$ROOT/tests" "$sandbox/"
+    contract="$sandbox/tests/contract/home_isolation.sh"
+    target="$sandbox/tests/live/lane_acceptance.sh"
+    sed -i -e '/^case_fixture_allowlist_rejects_unknown_fixture$/d' -e '/^case_installed_gate_exception_is_by_name_and_holds_its_conditions$/d' "$contract"
+    bash "$contract" >"$sandbox/control" 2>&1 || fail "installed-gate exception: the untouched copy is refused ($variant): $(tail -n 1 "$sandbox/control")"
+    case "$variant" in
+      rogue) printf '%s\n' '#!/usr/bin/env bash' '# SAFE_TEST_INSTALLED_GATE_MARKER: not on the list' > "$sandbox/tests/live/rogue_installed.sh" ;;
+      no-opt-in) sed -i 's/^if \[\[ "\${SAFE_LIVE_NETWORK:-}" != "1" || "\${INSTALLED}" != 1 \]\]; then$/if [[ "${INSTALLED}" != 1 ]]; then/' "$target" ;;
+      in-suites) sed -i 's#^SUITES=(#SUITES=(\n  tests/live/lane_acceptance.sh#' "$sandbox/tests/run-all.sh" ;;
+      not-excluded) sed -i '/^  tests\/live\/lane_acceptance\.sh /d' "$sandbox/tests/run-all.sh" ;;
+      no-marker) sed -i '/SAFE_TEST_INSTALLED_GATE_MARKER/d' "$target" ;;
+    esac
+    if bash "$contract" >"$sandbox/output" 2>&1; then
+      fail "installed-gate exception accepted the variant: $variant"
+    fi
+    # refused for ITS reason, not for another
+    case "$variant" in
+      rogue) why='missing isolation marker: tests/live/rogue_installed.sh' ;;
+      no-opt-in) why='does not hold its two opt-ins' ;;
+      in-suites) why='is registered as a suite of the aggregate' ;;
+      not-excluded) why="is not in the aggregate's exclusion list" ;;
+      no-marker) why='installed-gate script lacks its marker' ;;
+    esac
+    grep -Fq "$why" "$sandbox/output" || fail "installed-gate exception: $variant is refused for another reason: $(tail -n 1 "$sandbox/output")"
+  done
+  pass 'the installed-gate exception is by name and holds its marker, its two opt-ins and its exclusion from the aggregate'
+}
+
+case_installed_gate_exception_is_by_name_and_holds_its_conditions
 
 grep -Eq '^[[:space:]]*unset SAFE_TEST_ISOLATION_KEEP_TOOLS$' "$ROOT/tests/run-all.sh" || fail 'aggregate does not clear ambient live-tool opt'
 grep -Eq '^[[:space:]]*env -u SAFE_TEST_ISOLATION_KEEP_TOOLS bash ' "$ROOT/tests/run-all.sh" || fail 'aggregate does not clear live-tool opt for child suites'

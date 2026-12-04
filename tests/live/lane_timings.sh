@@ -196,15 +196,18 @@ if ! safe_curl -fsS -o /dev/null https://registry.npmjs.org/express; then
 fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/safe-live-timings.XXXXXX")" || exit 1
+# The scratch's own end, composed with the isolation's (safe_test_compose_exit_trap: the isolation's cleanup always runs after it and checks that no
+# development roots directory appeared). SAFE_LIVE_KEEP=1 keeps the scratch, which lives under the isolation's root: the root is then taken out of
+# that cleanup's hands, and nothing else of it is skipped.
 lane_timings_exit() {
   if [[ "${SAFE_LIVE_KEEP:-}" == "1" ]]; then
     printf '# SAFE_LIVE_KEEP=1: the scratch is kept: %s\n' "${WORK}" >&2
+    SAFE_TEST_ROOT=""
     return 0
   fi
   rm -rf -- "${WORK}"
-  safe_test_cleanup || exit 1
 }
-trap lane_timings_exit EXIT
+safe_test_compose_exit_trap lane_timings_exit
 mkdir -p "${WORK}/runs" "${WORK}/rbin" "${WORK}/rnode/bin"
 # shellcheck source=tests/lib/safe-core.sh
 . "${ROOT}/tests/lib/safe-core.sh"

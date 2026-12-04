@@ -4,6 +4,8 @@
 # Unlike every other suite of this repository, this script has no layout and no scratch roots: its subject is the gate installed on THIS machine (`npm` and `safe`
 # on the caller's PATH), with the machine's own npm and npm configuration, the real registry and the real advisory reading (OSV). Run it after a release is
 # installed (each machine of the fleet, each ecosystem's slice), never from the hermetic aggregate (tests/run-all.sh excludes it).
+# SAFE_TEST_INSTALLED_GATE_MARKER: the one script that does not isolate the home, on purpose; tests/contract/home_isolation.sh allows it by name and holds
+# its two opt-ins and its exclusion from the aggregate.
 #
 # It needs BOTH `SAFE_LIVE_NETWORK=1` and `--installed-gate`; without them it prints SKIP and exits 0 (`--plan` starts nothing and needs neither).
 #
