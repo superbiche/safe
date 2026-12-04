@@ -2986,7 +2986,7 @@ safe_gate_scan_project() {
     safe_gate_tty_printf '%s\n' "${scan_output}"
   fi
 
-  local critical=0 broken="" have_verdict=0 scope="" scoped="" other_critical=0 other_ecosystems=""
+  local critical=0 broken="" coverage="" coverage_unreadable=false have_verdict=0 scope="" scoped="" other_critical=0 other_ecosystems=""
   # Non-empty is not the same as readable. Against a truncated or malformed
   # document every jq expression below falls back to its default, and a
   # defaulted 0 criticals with no broken scanners is indistinguishable from
@@ -3027,13 +3027,30 @@ safe_gate_scan_project() {
         other_ecosystems="${BASH_REMATCH[3]}"
       fi
     fi
-    broken="$(jq -r '
-      def broken: (.status // "ok") as $s
-        | ($s == "error") or (($s != "ok") and (((.note // "") | test("fail|error"; "i"))));
-      [ (.tool_status // {} | to_entries[]? | select(.value | broken) | .key),
-        (.ecosystem_audits[]? | select(broken) | (.scanner // "unknown"))
-      ] | unique | join(", ")
-    ' "${result_file}" 2>/dev/null || printf '')"
+    # Coverage is read the producer's way (ticket 1695), as the project lane reads the same document: a scanner whose status is not "ok" (on an
+    # ecosystem audit row, nor "covered": an enclosing workspace root's audit covers that member) did not give its whole coverage, whatever its
+    # note says, and no note is read (a note is written for people). The status word is kept from a closed list and the scanner's name only
+    # when it reads as a name; anything else is counted. A section that is absent or cannot be read is coverage nobody can read, not zero gaps.
+    # A tool the scan went without under --allow-missing-tools (status "skipped") is a gap like the others: said in the same line.
+    coverage="$(jq -r '
+      def sname: type == "string" and test("\\A[a-z][a-z0-9._-]{0,31}\\z");
+      def sstatus: type == "string" and IN("partial", "skipped", "unavailable", "error", "unsupported");
+      def word: if type != "object" then null elif (has("status") | not) then "ok" elif (.status | type) == "string" then .status else null end;
+      (if (.tool_status | type) != "object" then {u: true, g: []}
+       else {u: ([.tool_status[] | word | select(. == null)] | length > 0),
+             g: [.tool_status | to_entries[] | {s: .key, w: (.value | word)} | select(.w != null and .w != "ok")]} end) as $t
+      | (if (.ecosystem_audits | type) != "array" then {u: true, g: []}
+         else {u: ([.ecosystem_audits[] | word | select(. == null)] | length > 0),
+               g: [.ecosystem_audits[] | {s: (if type == "object" then .scanner else null end), w: word}
+                   | select(.w != null and .w != "ok" and .w != "covered")]} end) as $e
+      | ($t.g + $e.g) as $all
+      | ([$all[] | select((.s | sname) and (.w | sstatus))] | unique | sort_by(.s, .w) | map(.s + " " + .w)) as $named
+      | ([$all[] | select(((.s | sname) and (.w | sstatus)) | not)] | length) as $other
+      | (($named + (if $other > 0 then ["\($other) other"] else [] end)) | join(", ")) + "\t" + (($t.u or $e.u) | tostring)
+    ' "${result_file}" 2>/dev/null)" || coverage=$'\ttrue'
+    [[ "${coverage}" == *$'\t'* ]] || coverage=$'\ttrue'
+    broken="${coverage%%$'\t'*}"
+    coverage_unreadable="${coverage##*$'\t'}"
   fi
   rm -f "${result_file}"
 
@@ -3058,10 +3075,15 @@ safe_gate_scan_project() {
       safe_gate_scan_no_verdict "safe audit repo-audit produced no readable result"
       return $?
     fi
-    # A scanner that broke does not stop an install — the documented policy is
-    # that non-critical scan failures warn and continue — but it is never
-    # silent: what was not checked is said out loud.
-    [[ -n "${broken}" ]] && safe_gate_err "safe install: scanner failure (${broken}); that coverage is missing — safe doctor"
+    # A scanner that broke, or gave only part of its coverage, does not stop an install — the documented policy is that non-critical scan
+    # failures warn and continue — but it is never silent: what was not checked is said out loud, in one line.
+    if [[ -n "${broken}" ]]; then
+      local rest=""
+      [[ "${coverage_unreadable}" != true ]] || rest="; the rest of it could not be read"
+      safe_gate_err "safe install: scanner coverage: ${broken}${rest}; that coverage is missing — safe doctor"
+    elif [[ "${coverage_unreadable}" == true ]]; then
+      safe_gate_err "safe install: scanner coverage could not be read; that coverage is unknown — safe doctor"
+    fi
     return 0
   fi
 
@@ -5250,36 +5272,30 @@ safe_gate_lane_selection() {
 
 # --- admission ---------------------------------------------------------------
 
-# The cooldown's policy, from the operator's canonical configuration, read as today's auditor reads it
-# (bin/safe-audit: `jq -r '.cooldown_days // 3'`, then 3 unless the text is decimal digits): install.cooldown_days
-# is a whole number of days, 0 disables, and a missing value, a negative or genuinely fractional number, a string
-# that is not digits and any other type read as 3; install.cooldown_security_fix is exempt or enforce (exempt
-# otherwise). Unlike the auditor, whose shell arithmetic wraps a value of 19 digits or more and which reads a
-# number written with an exponent or a decimal point (4e3, 36500.0) as 3, the value is read BY VALUE and checked
-# before any arithmetic: a JSON number is a whole number of days when it equals its integer part (4e3 is 4000,
-# 36500.0 is 36500), a digit string is read as decimal; a value beyond the longest window the lane honours
-# (MaxCooldownDays = 36500; 4e4, 1e50, 19 digits) is a configuration error, never capped or wrapped.
-# Prints "<days> <mode>" and returns 0, or prints the configured text and returns 2 (out of range).
-safe_gate_project_lane_cooldown_policy() {
-  local config days=3 fix=exempt digits
-  config="$(safe_gate_trust_store_file config.json)"
-  if [[ -f "${config}" ]]; then
-    days="$(jq -r '
-      (.install.cooldown_days? // 3) as $v
-      | if ($v | type) == "number" then
-          (if $v < 0 or $v != ($v | floor) then "3"
-           elif $v > 36500 then "large:" + ($v | tojson)
-           else ($v | floor | tostring) end)
-        elif ($v | type) == "string" then $v
-        else "3" end' "${config}" 2>/dev/null)" || days=3
-    fix="$(jq -r '(.install.cooldown_security_fix? // "exempt") | tostring' "${config}" 2>/dev/null)" || fix=exempt
-  fi
+# install.cooldown_days and install.cooldown_security_fix, read ONE way by the auditor and the project lane (ticket 1681): the same text in bin/safe-audit and lib/gate-lib.sh
+# (tests/contract/drift.sh holds the copies identical). Argument: the configuration's `install` object as JSON. install.cooldown_days is a whole number of days, 0 disables, and a
+# missing value, a negative or genuinely fractional number, a string that is not digits and any other type read as 3; install.cooldown_security_fix is exempt or enforce (exempt
+# otherwise). The value is read BY VALUE and checked before any arithmetic: a JSON number is a whole number of days when it equals its integer part (4e3 is 4000, 36500.0 is 36500),
+# a digit string is decimal (leading zeros are not part of the value: "08" is 8); a value beyond the longest window the gate honours (36500 days; 4e4, 1e50, 19 digits) is a
+# configuration error, never capped or wrapped (shell arithmetic would wrap a value of 19 digits or more, and turn the cooldown off without a word).
+# Prints "<days> <mode>" and returns 0, or prints the configured text (40 characters at most) and returns 2 (out of range).
+safe_cooldown_policy_read() {
+  local install="$1" days=3 fix=exempt digits
+  days="$(jq -r '
+    (.cooldown_days? // 3) as $v
+    | if ($v | type) == "number" then
+        (if $v < 0 or $v != ($v | floor) then "3"
+         elif $v > 36500 then "large:" + ($v | tojson)
+         else ($v | floor | tostring) end)
+      elif ($v | type) == "string" then $v
+      else "3" end' <<<"${install}" 2>/dev/null)" || days=3
+  fix="$(jq -r '(.cooldown_security_fix? // "exempt") | tostring' <<<"${install}" 2>/dev/null)" || fix=exempt
   if [[ "${days}" == large:* ]]; then
-    printf '%s' "${days#large:}" | cut -c1-40
+    days="${days#large:}"
+    printf '%s' "${days:0:40}"
     return 2
   fi
   [[ "${days}" =~ ^[0-9]+$ ]] || days=3
-  # leading zeros are not part of the value (the digits are decimal); what remains must fit the longest window
   digits="${days#"${days%%[!0]*}"}"
   [[ -n "${digits}" ]] || digits=0
   if (( ${#digits} > 5 )) || (( 10#${digits} > 36500 )); then
@@ -5289,6 +5305,17 @@ safe_gate_project_lane_cooldown_policy() {
   days=$((10#${digits}))
   [[ "${fix}" == exempt || "${fix}" == enforce ]] || fix=exempt
   printf '%s %s' "${days}" "${fix}"
+}
+
+# The cooldown's policy, from the operator's canonical configuration (the run configuration's `install` object), read by the one reader the auditor shares
+# (safe_cooldown_policy_read). Prints "<days> <mode>" and returns 0, or prints the configured text and returns 2 (out of range).
+safe_gate_project_lane_cooldown_policy() {
+  local config install='{}'
+  config="$(safe_gate_trust_store_file config.json)"
+  if [[ -f "${config}" ]]; then
+    install="$(jq -c '.install // {}' "${config}" 2>/dev/null)" || install='{}'
+  fi
+  safe_cooldown_policy_read "${install}"
 }
 
 # The effective release-age filter, asserted: npm's effective configuration holds EXACTLY the window and the

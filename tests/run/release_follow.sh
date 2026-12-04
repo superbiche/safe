@@ -42,6 +42,9 @@ printf '{"follow":{"signers":["%s"]}}\n' "$fingerprint" > "$SAFE_RUN_CONFIG_DIR/
 checkout="$tmp/checkout"
 origin="$tmp/origin.git"
 git clone --quiet --no-hardlinks "$ROOT" "$checkout"
+# The fixture names the branch it pushes (ticket 2137): a clone of a checkout whose HEAD is detached (a detached worktree, a commit, a tag)
+# is detached too, and a push of HEAD by name then has no branch to push. release-follow is the branch the origin's HEAD names below.
+git -C "$checkout" checkout --quiet -B release-follow
 git init --bare --quiet "$origin"
 git -C "$checkout" remote set-url origin "$origin"
 git -C "$checkout" config user.name 'L7 test'
@@ -69,7 +72,7 @@ for __i in $(seq 1 23); do
   RV[$__i]="$(printf '%s.%d' "${base_version%.*}" "$(( ${base_version##*.} + __i ))")"
 done
 git -C "$checkout" tag -s -u "$fingerprint" -m "$base_version" "v$base_version"
-git -C "$checkout" push --quiet --set-upstream origin HEAD
+git -C "$checkout" push --quiet --set-upstream origin release-follow
 git -C "$checkout" push --quiet origin "refs/tags/v$base_version"
 git --git-dir "$origin" symbolic-ref HEAD refs/heads/release-follow
 git -C "$checkout" remote set-head origin -a >/dev/null 2>&1 || true

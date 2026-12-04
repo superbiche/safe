@@ -98,8 +98,8 @@
     },
     {
       "code": 30,
-      "meaning": "`safe audit package-audit` could not produce a verdict at all — audit-infrastructure breakage (the verdict engine is missing, version-skewed, or failed; or the evidence could not be assembled). This is NOT a package finding and carries no evidence about the package.",
-      "agent_action": "Do not read this as a refusal about the package, and do not retry the install. Repair the tooling: rerun install.sh, then `safe doctor`. Escalate to the operator if it persists. Via the gate this refuses with exit 100."
+      "meaning": "`safe audit package-audit` could not produce a verdict at all — audit-infrastructure breakage (the verdict engine is missing, version-skewed, or failed; or the evidence could not be assembled), or a value of the operator's configuration it cannot honour (`install.cooldown_days` beyond 36500 days; its stderr line names the key). This is NOT a package finding and carries no evidence about the package.",
+      "agent_action": "Do not read this as a refusal about the package, and do not retry the install. When its stderr line names a configuration key, hand that line to the operator: the configuration is theirs to correct. Otherwise repair the tooling: rerun install.sh, then `safe doctor`. Escalate to the operator if it persists. Via the gate this refuses with exit 100."
     },
     {
       "code": 100,
