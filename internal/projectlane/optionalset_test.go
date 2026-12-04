@@ -303,6 +303,32 @@ func TestOptionalSetObligations(t *testing.T) {
 			t.Fatalf("absent = %d, want 1", report.Absent)
 		}
 	})
+	t.Run("a seed the root needs through other packages proves nothing beyond itself", func(t *testing.T) {
+		f := newTreeFx(t)
+		f.rootNeeds(map[string]any{"dependencies": map[string]any{"host": "1.0.0"}})
+		f.pkg("node_modules/host", "host", "1.0.0", map[string]any{"dependencies": map[string]any{"mid": "1.0.0"}})
+		f.pkg("node_modules/mid", "mid", "1.0.0", map[string]any{"dependencies": map[string]any{"bind": "1.0.0"}})
+		f.entry("node_modules/bind", "bind", "1.0.0", optEntry(map[string]any{"cpu": []string{"wasm32"}, "dependencies": map[string]any{"runtime": "1.0.0"}}))
+		f.entry("node_modules/runtime", "runtime", "1.0.0", optEntry(nil))
+		report := f.verify(linux)
+		expectProblems(t, report, map[string]string{"node_modules/runtime": "missing"})
+		if report.Absent != 1 { // the seed itself, by its own fields
+			t.Fatalf("absent = %d, want 1", report.Absent)
+		}
+	})
+	t.Run("what a member that leaves the set needed leaves with it, in both orders of the keys", func(t *testing.T) {
+		for _, names := range [][2]string{{"first", "second"}, {"second", "first"}} {
+			head, tail := names[0], names[1]
+			f := newTreeFx(t)
+			f.pkg("node_modules/host", "host", "1.0.0", map[string]any{"optionalDependencies": map[string]any{"bind": "1.0.0"}})
+			f.entry("node_modules/bind", "bind", "1.0.0", optEntry(map[string]any{"cpu": []string{"wasm32"}, "dependencies": map[string]any{head: "1.0.0"}}))
+			f.entry("node_modules/"+head, head, "1.0.0", optEntry(map[string]any{"dependencies": map[string]any{tail: "1.0.0"}}))
+			f.entry("node_modules/"+tail, tail, "1.0.0", optEntry(nil))
+			// a present package outside the set needs the head: the head is required, and so is what the head needs
+			f.pkg("node_modules/other", "other", "1.0.0", map[string]any{"dependencies": map[string]any{head: "1.0.0"}})
+			expectProblems(t, f.verify(linux), map[string]string{"node_modules/" + head: "missing", "node_modules/" + tail: "missing"})
+		}
+	})
 	t.Run("a non-optional dependent above the seed joins the set", func(t *testing.T) {
 		f := newTreeFx(t)
 		f.pkg("node_modules/host", "host", "1.0.0", map[string]any{"optionalDependencies": map[string]any{"mid": "1.0.0"}})

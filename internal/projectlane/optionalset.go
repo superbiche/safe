@@ -98,42 +98,51 @@ func computeOptionalSet(lock *judgedLock, sel Selection) map[string]bool {
 		addNode(key, lock.entries[key], false)
 	}
 
+	// A seed proves nothing when a project node needs it through non-optional edges only. "Its upward part reaches a
+	// project node" and "a project node reaches it along non-optional edges" are the same statement, so one forward
+	// pass from the project nodes marks every such node (held), whatever the number of seeds.
+	held := map[string]bool{}
+	var queue []string
+	for key := range project {
+		queue = append(queue, key)
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, edge := range out[cur] {
+			if edge.optional || held[edge.to] {
+				continue
+			}
+			held[edge.to] = true
+			queue = append(queue, edge.to)
+		}
+	}
+	// U: the seeds that are not held and, transitively, every node with a non-optional edge to a member. One backward
+	// pass from all of them: none of these nodes is held or a project node, or the seed below it would be held.
 	upper := map[string]bool{}
 	for _, seed := range seeds {
-		part := map[string]bool{seed: true}
-		queue := []string{seed}
-		reachesProject := false
-		for len(queue) > 0 && !reachesProject {
-			cur := queue[0]
-			queue = queue[1:]
-			for _, edge := range in[cur] {
-				if edge.optional {
-					continue
-				}
-				if project[edge.to] {
-					reachesProject = true
-					break
-				}
-				if !part[edge.to] {
-					part[edge.to] = true
-					queue = append(queue, edge.to)
-				}
-			}
-		}
-		if reachesProject {
-			continue
-		}
-		for key := range part {
-			upper[key] = true
+		if !held[seed] {
+			upper[seed] = true
+			queue = append(queue, seed)
 		}
 	}
 	if len(upper) == 0 {
 		return nil
 	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, edge := range in[cur] {
+			if edge.optional || upper[edge.to] {
+				continue
+			}
+			upper[edge.to] = true
+			queue = append(queue, edge.to)
+		}
+	}
 
-	// everything reachable from U, then remove what has a dependent outside, until nothing changes
+	// everything reachable from U ...
 	deps := map[string]bool{}
-	var queue []string
 	for key := range upper {
 		deps[key] = true
 		queue = append(queue, key)
@@ -142,24 +151,42 @@ func computeOptionalSet(lock *judgedLock, sel Selection) map[string]bool {
 		cur := queue[0]
 		queue = queue[1:]
 		for _, edge := range out[cur] {
-			if !upper[edge.to] && !deps[edge.to] {
+			if !deps[edge.to] {
 				deps[edge.to] = true
 				queue = append(queue, edge.to)
 			}
 		}
 	}
-	for changed := true; changed; {
-		changed = false
-		for key := range deps {
-			if upper[key] {
-				continue
+	// ... then remove what has a dependent outside, until nothing changes. A worklist: every node outside U is looked
+	// at once, and again only when a node that points to it has just left the set, so the whole computation is linear
+	// in the size of the lockfile's graph (a lockfile is input: its shape must not decide how long the verifier runs).
+	// The set is the same in any order; the order is the lockfile's sorted keys so that a run repeats exactly.
+	var work []string
+	for _, key := range lock.paths {
+		if deps[key] && !upper[key] {
+			work = append(work, key)
+		}
+	}
+	for len(work) > 0 {
+		key := work[len(work)-1]
+		work = work[:len(work)-1]
+		if !deps[key] {
+			continue
+		}
+		outside := false
+		for _, edge := range in[key] {
+			if !deps[edge.to] {
+				outside = true
+				break
 			}
-			for _, edge := range in[key] {
-				if !deps[edge.to] {
-					delete(deps, key)
-					changed = true
-					break
-				}
+		}
+		if !outside {
+			continue
+		}
+		delete(deps, key)
+		for _, edge := range out[key] {
+			if deps[edge.to] && !upper[edge.to] {
+				work = append(work, edge.to)
 			}
 		}
 	}
