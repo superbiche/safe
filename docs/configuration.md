@@ -297,10 +297,13 @@ pass and warnings under `environment.release_follow`.
   through the gate again, with Node's start-up options removed), decides, and
   hands the judged files to `safe-core project-bind`, which stages the tree,
   verifies it strictly and publishes it ([architecture](architecture.md)). Until
-  publication the project is untouched; the user's own verb is never run. Every
-  class at stake refuses (104 malice or a blocking advisory, 100 a high-severity
-  advisory, 102 missing evidence or a graph safe cannot bind), for the operator
-  too: this first pass has no prompt, no install record and no scripts. Any
+  publication the project is untouched; the user's own verb is never run. In a
+  session with no operator every class at stake refuses (104 malice or a blocking
+  advisory, 100 a high-severity advisory, 102 missing evidence or a graph safe
+  cannot bind). At the operator's terminal each class that has a confirmation is
+  asked with today's prompts, and no record of an answer is written before a
+  verified publication (**The operator's terminal** and **Closure
+  confirmations**, below). The lane runs no install-time script (**Scripts**). Any
   command or project it does not cover goes one of three ways (**routing**).
   **Private origins.** When private npm registries are registered (`safe run private-registry add`, or followed with a pinned signer), the lane admits `@scope:registry` mappings in project `.npmrc` to the registered canonical origin (default `registry` stays `https://registry.npmjs.org/`), probes npm's effective registry config directly via `@npmcli/config` across snapshot/projection/frozen (stripping inline credentials inside Node), enforces ruling a43 (104 before projection if a registered scope is unmapped or mismapped), excludes registered private namespaces from npm's `--min-release-age` filter and asserts them back, keeps all private artifacts and what they cover out of public evidence requests (advisories, Socket, publish dates) and out of the post-publication scan copy, blocks private-origin violations (104, `private_origin` malice) before writing, asks on conflicting origins or bundled private packages (102, `private_origin_review`), and logs `ALLOWED_VIA_PRIVATE_REGISTRY` after verified publication ([private registries](private-registries.md)).
   **Scripts.** The lane runs no lifecycle script: not a dependency's, not a bundled member's, not the project's own, and no implicit
