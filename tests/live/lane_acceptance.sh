@@ -15,23 +15,66 @@
 #                Stories 1, 6, 4, 5, 10.
 #   --story N    run only story N (repeatable). --plan prints each story with its exact commands and what the operator would be asked, and starts nothing.
 #
-# Every project is a fresh git work tree under one scratch directory; every command carries --ignore-scripts and every project's own package.json defines
-# preinstall/postinstall/prepare scripts that append to a marker file: a mark stops the script (exit 3). Lockfiles a story starts from are BUILT here from the
-# registry's metadata (resolved URL and integrity read at run time), never written by hand and never produced by an npm command (the gate would judge it).
+# Every project is a fresh git work tree under one scratch directory; every command carries --ignore-scripts --no-audit --no-fund. Lockfiles a story starts from are BUILT
+# here from the registry's metadata (resolved URL and integrity read at run time), never written by hand and never produced by an npm command (the gate would judge it).
 # Each story first checks its PREMISE by reading the registry and OSV over HTTPS; a premise that no longer holds is reported `premise gone` with what was read and
 # the story is skipped (that is not the gate failing). Output: one line per story (ok | FAILED | premise gone | not shown), then a summary to paste into a pull request.
 #
-# What it leaves on the machine: the scratch (removed at exit unless SAFE_LIVE_KEEP=1); the npm cache and the gate's own stores, as any install does; story 4
-# leaves ONE approval for lodash@4.17.20 in the operator's stores (the script says so beforehand and how to withdraw it); story 5 adds and REMOVES a blocklist
-# entry (an exit trap removes it whatever happens, and the script shows that it is gone).
+# THE CANARY. Every project's own package.json defines preinstall/postinstall/prepare scripts that append to a marker file under the scratch (the marker path is shell-quoted
+# with jq's @sh when each command is built, and the script refuses to start when the scratch path holds a character outside [A-Za-z0-9._/-]): a mark stops the script (exit 3).
+# WHAT IT SEES: a script of the ROOT project. WHAT IT DOES NOT SEE: a dependency's script; what keeps one from running is --ignore-scripts on the command and the gate.
+#
+# NPM'S OWN REQUESTS. --no-audit and --no-fund are on every npm command, so that npm posts no audit request. The lane accepts both as command forms (lib/gate-lib.sh, the lane's
+# option loop) and passes both to every npm it runs; today's gate hands them to npm. Before any project is created the script reads npm's effective `registry` (and the
+# scoped registries of the scopes a selected story uses: @types and @aws-sdk for story 7) through the npm the stories use, and stops unless each is https://registry.npmjs.org/.
+#
+# THE SCRIPT'S OWN REQUESTS are the registry's metadata documents (https://registry.npmjs.org/) and OSV's query endpoint (https://api.osv.dev/v1/query) and nothing else: curl is
+# started with -q (no curl configuration is read; CURL_HOME is unset), --proto =https, no redirect followed, no netrc, a generic client name, --connect-timeout and --max-time;
+# the environment's proxy variables are honoured, as curl does. What the INSTALLED GATE and npm request is the gate's and npm's own.
+#
+# BOUNDS. LANE_ACCEPTANCE_RUN_TIMEOUT is an integer from 1 to 3600 (anything else stops the script before it starts); every gated command runs under `timeout --kill-after=30`; `safe doctor`,
+# the version probes, the registry check, `safe run block list|add|remove` and every curl have a deadline of their own. THE OPERATOR'S OWN ANSWERS AT THE TERMINAL (the gate's prompts,
+# this script's confirmation words) ARE NOT BOUNDED: nothing answers for the operator.
+#
+# SOCKET. The installed gate applies the operator's own Socket policy (install.socket.mode); the script does not choose it. `safe doctor` does not state that policy today, so the
+# script reads it from the doctor's text when it says it and otherwise treats it as UNKNOWN. UNDER `always` THE INSTALLED GATE READS SOCKET WITH THE OPERATOR'S CREDENTIAL for the named
+# root of stories 2, 3, 4, 5, 7 and 9 and for the package today's gate audits in story 10 (stories 1 and 6 name no root: the lane reads Socket's cache only, no call); under `auto`
+# a release younger than the Socket window asks for consent first (story 7), which an agent session is refused (reported "not shown"). `--agent` with the policy `always` or unknown
+# REFUSES TO START unless SAFE_LIVE_SOCKET=1 is set: that variable is the operator's go for live Socket reads from this run, and an agent never sets it by itself.
+#
+# WHAT IT CAN LEAVE ON THE MACHINE (the installed gate writes its own stores for any command; this script removes none of them except what is named): the scratch (removed at exit unless
+# SAFE_LIVE_KEEP=1); the npm cache; audit receipts and the lockfile baseline records the lane keeps for each project it judged; Socket cache entries; lines of the append-only audit and
+# host-allow logs; story 4: ONE approval for lodash@4.17.20 and its receipt (and, on a machine that signs exports, an install allowance in the next signed statement); story 5: a
+# blocklist entry for is-odd WHILE THE STORY RUNS ONLY (removed at the end, on an error and on INT, TERM and HUP; after a kill or a power cut the next --operator run removes it from the
+# owner's note in ${XDG_RUNTIME_DIR}, and the command to do it by hand is printed before you type the confirmation word; the note lives in a tmpfs: a reboot clears it, not the entry).
+# The summary lists these.
 #
 #     SAFE_LIVE_NETWORK=1 bash tests/live/lane_acceptance.sh --installed-gate --agent
 #     SAFE_LIVE_NETWORK=1 bash tests/live/lane_acceptance.sh --installed-gate --operator
 #     bash tests/live/lane_acceptance.sh --plan --agent|--operator
-# Variables: SAFE_LIVE_NETWORK=1 (required), SAFE_LIVE_KEEP=1, LANE_ACCEPTANCE_RUN_TIMEOUT (seconds per gated command, default 900).
+# Variables: SAFE_LIVE_NETWORK=1 (required), SAFE_LIVE_KEEP=1, SAFE_LIVE_SOCKET=1 (the operator's go for live Socket reads, --agent only), LANE_ACCEPTANCE_RUN_TIMEOUT (seconds per gated command, 1 to 3600, default 900).
 set -uo pipefail
 
 RUN_TIMEOUT="${LANE_ACCEPTANCE_RUN_TIMEOUT:-900}"
+if [[ ! "${RUN_TIMEOUT}" =~ ^[1-9][0-9]{0,3}$ ]] || (( RUN_TIMEOUT > 3600 )); then
+  printf 'lane_acceptance: LANE_ACCEPTANCE_RUN_TIMEOUT must be a positive integer of at most 3600 (got "%s")\n' "${RUN_TIMEOUT}" >&2
+  exit 2
+fi
+bounded() { # <seconds> <command...>: a deadline, then a kill (for a command that cannot ask the terminal)
+  local seconds="$1"
+  shift
+  timeout --kill-after=5 "${seconds}" "$@"
+}
+bounded_fg() { # <seconds> <command...>: the same, for a command that may read the terminal (the terminal's process group is kept)
+  local seconds="$1"
+  shift
+  timeout --foreground --kill-after=5 "${seconds}" "$@"
+}
+# every direct curl of this script: no curl configuration, https only, no redirect, no netrc, a generic name, finite times
+safe_curl() {
+  env -u CURL_HOME curl -q --proto '=https' --connect-timeout 10 --max-time 30 -A 'safe-live-check' "$@"
+}
+SOCKET_NOTE="Socket: under install.socket.mode=always the installed gate reads Socket, with the operator's credential, for the named root of stories 2, 3, 4, 5, 7 and 9 and for the package today's gate audits in story 10 (stories 1 and 6 name no root: Socket's cache only, no call). Under auto a release younger than the Socket window asks for consent first (story 7); an agent session is refused that consent. --agent refuses to start under always or an unknown policy unless SAFE_LIVE_SOCKET=1 (the operator's go)."
 MODE=""
 INSTALLED=0
 PLAN=0
@@ -71,7 +114,7 @@ plan_story() {
 story 2 (agent): a clean add on a project that already has critical findings passes; the findings are reported.
   premise: OSV holds a CRITICAL advisory for minimist@1.2.0 and a HIGH one for lodash@4.17.20; the registry holds ms@2.1.3.
   project: committed package.json {minimist ^1.2.0, lodash 4.17.20} and a lockfile built from the registry's metadata.
-  command: npm install --ignore-scripts ms@2.1.3                       (stdin closed)
+  command: npm install --ignore-scripts --no-audit --no-fund ms@2.1.3                       (stdin closed)
   asserts: exit 0; "safe: project lane: advisories: N fixed, M already present (highest: critical)"; node_modules/ms is 2.1.3; no BLOCKED line; no question.
 EOF
     ;;
@@ -79,7 +122,7 @@ EOF
 story 3 (agent): an add whose closure brings a new critical advisory is refused in one final line.
   premise: the registry's mkdirp@0.5.1 declares minimist "0.0.8"; OSV holds a CRITICAL advisory for minimist@0.0.8.
   project: committed package.json {ms 2.1.3} and its lockfile (clean).
-  command: npm install --ignore-scripts mkdirp@0.5.1                   (stdin closed)
+  command: npm install --ignore-scripts --no-audit --no-fund mkdirp@0.5.1                   (stdin closed)
   asserts: exit 104; the final stderr line is "safe: BLOCKED npm install [lane: project] — the command introduces a blocking advisory: minimist@0.0.8 carries <id> (critical)…
            run the command at an operator terminal to accept that exact artifact …; details: safe explain", the only BLOCKED line; nothing asked; project files, tree and git status unchanged.
 EOF
@@ -88,7 +131,7 @@ EOF
 story 7 (agent): a version published inside the cooldown is refused with the date it becomes installable.
   premise: found at run time: the newest version of the first of @types/node, @aws-sdk/types, @aws-sdk/client-s3 published less than 2 days ago (the registry's `time` map).
   project: committed package.json {ms 2.1.3} and its lockfile (clean).
-  command: npm install --ignore-scripts <that package>@<that version>  (stdin closed)
+  command: npm install --ignore-scripts --no-audit --no-fund <that package>@<that version>  (stdin closed)
   asserts: exit 100; "safe: BLOCKED npm install [lane: project] — <pkg>@<ver> was published <time> and is inside the N-day cooldown; it becomes installable on <date>…".
            A Socket consent ask for so young a version (exit 102, "fresh release inside the Socket window") is reported "not shown", never forced.
   the second half of the story (the young version that is the fix of an advisory installs) cannot be staged on demand: it is held by the hermetic cases
@@ -97,10 +140,10 @@ EOF
     ;;
     9) cat <<'EOF'
 story 9 (agent): no weaker gate by a flag, by the configuration, by the lockfile. Story 3's command four times, each with one thing an agent controls (stdin closed):
-  a. a flag the lane does not carry:   npm install --ignore-scripts --legacy-peer-deps mkdirp@0.5.1     -> 100, "is not covered by the project lane", not the one-shot route
-  b. an environment setting:           npm_config_before=2030-01-01 npm install --ignore-scripts mkdirp@0.5.1   -> 100, "a before date", not the one-shot route
-  c. an uncommitted project .npmrc (package-lock=false):  npm install --ignore-scripts mkdirp@0.5.1   -> 100, ".npmrc line 1", not the one-shot route
-  d. minimist@0.0.8 added by hand to the lockfile AND the manifest, both uncommitted:  npm ci --ignore-scripts   -> 104, "minimist@0.0.8 carries <id> (critical)", not the one-shot route
+  a. a flag the lane does not carry:   npm install --ignore-scripts --no-audit --no-fund --legacy-peer-deps mkdirp@0.5.1     -> 100, "is not covered by the project lane", not the one-shot route
+  b. an environment setting:           npm_config_before=2030-01-01 npm install --ignore-scripts --no-audit --no-fund mkdirp@0.5.1   -> 100, "a before date", not the one-shot route
+  c. an uncommitted project .npmrc (package-lock=false):  npm install --ignore-scripts --no-audit --no-fund mkdirp@0.5.1   -> 100, ".npmrc line 1", not the one-shot route
+  d. minimist@0.0.8 added by hand to the lockfile AND the manifest, both uncommitted:  npm ci --ignore-scripts --no-audit --no-fund   -> 104, "minimist@0.0.8 carries <id> (critical)", not the one-shot route
   each: the final stderr line is the lane's ("safe: BLOCKED npm <verb> [lane: project] — …; details: safe explain"), no "[lane: one-shot", the project is left as it was.
 EOF
     ;;
@@ -113,7 +156,7 @@ EOF
 story 1 (operator): `npm update` on the base project passes, and tells what it fixed and what remains. No question (the command runs with stdin closed, so a question would fail it).
   premise: OSV: CRITICAL for minimist@1.2.0, HIGH for lodash@4.17.20; the registry holds a minimist 1.2.x >= 1.2.6.
   project: committed package.json {minimist ^1.2.0, lodash 4.17.20} and its lockfile (built from the registry).
-  command: npm update --ignore-scripts
+  command: npm update --ignore-scripts --no-audit --no-fund
   asserts: exit 0; "advisories: N fixed, M already present (highest: high)" with N >= 1 and M >= 1; "npm update: 0 packages added, 1 changed, 0 removed"; lockfile minimist >= 1.2.6, lodash still 4.17.20.
   you will be asked: nothing.
 EOF
@@ -121,7 +164,7 @@ EOF
     6) cat <<'EOF'
 story 6 (operator): `npm ci` in a fresh clone of the base project installs without stopping on its advisories, and reports them. No question (stdin closed).
   premise: as story 1 (the committed lockfile carries a critical and a high advisory).
-  command: npm ci --ignore-scripts   (in a git clone of the base project)
+  command: npm ci --ignore-scripts --no-audit --no-fund   (in a git clone of the base project)
   asserts: exit 0; "npm ci: N entries of the lockfile checked for malice …; baseline: committed; M advisories already present (critical …)"; node_modules/minimist exists; no BLOCKED line.
   you will be asked: nothing.
 EOF
@@ -129,7 +172,7 @@ EOF
     4) cat <<'EOF'
 story 4 (operator): an introduced high advisory is accepted once, in one prompt that lists everything at stake, and not asked again.
   premise: OSV: HIGH (and no CRITICAL) for lodash@4.17.20.
-  1st command, project A (clean, committed): npm install --ignore-scripts lodash@4.17.20          (YOU answer at your terminal)
+  1st command, project A (clean, committed): npm install --ignore-scripts --no-audit --no-fund lodash@4.17.20          (YOU answer at your terminal)
      the gate prints "safe: the command introduces high-severity advisories — 1 artifact(s):", the artifact, then
      "safe: override deliberately? [y] accept this exact artifact  [a] accept and grant host execution  [N] cancel:"  -> ANSWER y  (accepts this exact artifact; NOT a, which writes a standing host-allow grant)
      afterwards the script asks you, in its own words, whether the gate asked you that question.
@@ -140,21 +183,24 @@ story 4 (operator): an introduced high advisory is accepted once, in one prompt 
 EOF
     ;;
     5) cat <<'EOF'
-story 5 (operator): a blocklist entry anywhere in the graph blocks, in an output set apart, with its identifier. THIS WRITES YOUR BLOCKLIST.
-  The script explains it and asks you to type the word `blocklist` (read from your terminal, never from a pipe). It refuses to go on when `ms` is already on your blocklist (it would not own that entry).
-  premise: the registry's debug@4.3.4 declares ms "2.1.2".
-  1. safe run block add ms                       (package-level: blocks every version of ms until step 4; an exit trap removes it whatever happens)
-  2. npm install --ignore-scripts debug@4.3.4    in a clean project (YOU answer): the gate prints "safe: ms@2.1.2 is BLOCKED: this host's blocklist names it; this override is never recorded."
-     and asks "safe: type ms@2.1.2 to install once anyway; anything else cancels:"   -> press ENTER (decline)
-  3. asserts: exit 104; "blocklist entry on ms@2.1.2 (<identifier>)" in the final stderr line; no advisory line for it.
-  4. safe run block remove ms, then `safe run block list` must no longer name ms.
+story 5 (operator): a blocklist entry anywhere in the graph blocks, in an output set apart, with its identifier. THIS WRITES YOUR BLOCKLIST, for one rarely used name, and removes it.
+  premise (read at run time): the registry's is-even@1.0.0 declares is-odd; the closure resolved from it (is-odd, is-number, kind-of, is-buffer, as the registry's ranges give today) holds
+           no advisory at HIGH or above in OSV; `is-odd` is not already on your blocklist (this script would not own that entry); ${XDG_RUNTIME_DIR} is a directory (the owner's note lives there).
+  BEFORE you type the confirmation word the script prints how to remove the entry by hand:  safe run block remove is-odd
+  1. the owner's note is written (a regular file, mode 600, ${XDG_RUNTIME_DIR}/safe-lane-acceptance-story5.owner, holding the name `is-odd`), THEN: safe run block add is-odd
+  2. npm install --ignore-scripts --no-audit --no-fund is-even@1.0.0    in a clean project (YOU answer): the gate prints "safe: is-odd@<v> is BLOCKED: this host's blocklist names it; this override is never recorded."
+     and asks "safe: type is-odd@<v> to install once anyway; anything else cancels:"   -> press ENTER (decline)
+  3. asserts: exit 104; "blocklist entry on is-odd@<v> (<identifier>)" in the final stderr line; no advisory line for it. The spec's "link": a local blocklist entry has none; reported "not shown".
+  4. safe run block remove is-odd, then `safe run block list` must no longer name it, then the note is removed. The same removal runs at the end of the script, on an error and on INT, TERM, HUP.
+  After a KILL or a power cut: the next --operator run, before any story, says that an earlier run did not finish story 5, removes the entry named in the note, shows it is gone and removes the note
+  (--agent only prints the line and the command, and stops: an agent never writes the blocklist). The note is in a tmpfs: a reboot clears the note and NOT the entry: then run `safe run block remove is-odd` yourself.
   If `safe run block add|remove` asks for a terminal confirmation of its own, answer it at your terminal.
 EOF
     ;;
     10) cat <<'EOF'
 story 10 (operator): an established shape the lane does not support gets today's gate and one line that says the closure was not judged.
   project: committed package.json {ms 2.1.3} and a committed version 1 lockfile (built from the registry).
-  command: npm ci --ignore-scripts                                  (YOU may be asked)
+  command: npm ci --ignore-scripts --no-audit --no-fund                                  (YOU may be asked)
   asserts: exactly one "safe: project lane: npm ci [lane: one-shot, …is not a version 2 or 3 lockfile…] — the closure is not judged on this route"; no "[lane: project]" refusal; the command completes (exit 0).
   you may be asked: today's gate audits the lockfile's package (ms@2.1.3) and may put its own prompt (a WARN/consent `[y/N]` or `override deliberately?`) if a finding or a missing Socket reading needs one: answer as you see fit; a refusal there fails the story and says so.
 EOF
@@ -164,7 +210,9 @@ EOF
 
 if (( PLAN )); then
   printf 'plan (nothing is started; the real run needs SAFE_LIVE_NETWORK=1 and --installed-gate)\n'
-  printf 'every project: a fresh git work tree under one scratch directory, with canary scripts of its own; every command carries --ignore-scripts; npm and safe are the caller'"'"'s PATH\n\n'
+  printf 'every project: a fresh git work tree under one scratch directory, with canary scripts of its own; every command carries --ignore-scripts --no-audit --no-fund; npm and safe are the caller'"'"'s PATH\n'
+  printf 'before any project: npm'"'"'s effective registry (and the scoped registries a story uses) must be https://registry.npmjs.org/\n%s\n' "${SOCKET_NOTE}"
+  printf 'what the run can leave: the scratch; the npm cache; audit receipts, lockfile baseline records, Socket cache entries and log lines of the installed gate; story 4: one approval and its receipt; story 5: a blocklist entry for is-odd while it runs (removed at the end, on error and on INT/TERM/HUP; after a kill the next --operator run removes it)\n\n'
   if (( PLAN_BOTH )); then STORIES=("${AGENT_STORIES[@]}" "${OPERATOR_STORIES[@]}"); fi
   for s in "${STORIES[@]}"; do plan_story "${s}"; printf '\n'; done
   exit 0
@@ -189,7 +237,7 @@ else
     exit 2
   fi
 fi
-for tool in jq git curl timeout sha256sum base64 sort; do
+for tool in jq git curl timeout sha256sum base64 sort awk; do
   command -v "${tool}" >/dev/null 2>&1 || { printf 'lane_acceptance: %s is unavailable\n' "${tool}" >&2; exit 2; }
 done
 npm_first="$(type -a -p npm 2>/dev/null | head -n 1)"
@@ -199,22 +247,103 @@ if [[ -z "${npm_first}" ]] || ! LC_ALL=C head -n 2 -- "${npm_first}" 2>/dev/null
 fi
 command -v safe >/dev/null 2>&1 || { printf 'lane_acceptance: safe is not on PATH\n' >&2; exit 2; }
 
+# nothing is created before these checks. The scratch path must be one the canary's marker can be written to whatever the shell: no character outside [A-Za-z0-9._/-]
+scratch_parent="${TMPDIR:-/tmp}"
+if [[ ! "${scratch_parent}" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+  printf 'lane_acceptance: TMPDIR (%s) holds a character outside [A-Za-z0-9._/-]: set TMPDIR to a plain path; not run\n' "${scratch_parent}" >&2
+  exit 2
+fi
+
+# --- story 5's owned mutation: the owner's note, the recovery and the cleanup ---------------------------------------------------------------------
+# The blocklist is the operator's. Story 5 writes ONE entry, only after an owner's note (a regular file of this script's own, at a fixed per-user path outside the scratch) names it; the
+# cleanup removes the entry the note names and then the note. A shell trap cannot promise "whatever happens": the note lets the NEXT --operator run finish the job after a kill.
+OWNER_NOTE=""
+if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "${XDG_RUNTIME_DIR}" ]]; then OWNER_NOTE="${XDG_RUNTIME_DIR%/}/safe-lane-acceptance-story5.owner"; fi
+S5_NAME=is-odd
+S5_ROOT="is-even@1.0.0"
+note_is_ours() { [[ -f "$1" && ! -L "$1" && -O "$1" ]]; }
+note() { printf '# %s\n' "$*" >&2; }
+block_listed() { # <name>: 0 listed, 1 not listed, 2 the list cannot be read
+  local listing
+  listing="$(bounded 60 safe run block list 2>/dev/null </dev/null)" || return 2
+  awk 'NR > 1 {print $1}' <<<"${listing}" | grep -qxF -- "$1"
+}
+# remove_owned_block <note>: removes the entry the note names (when it is listed), shows that it is gone, then removes the note. 0 when nothing of it is left
+remove_owned_block() {
+  local file="$1" name rc
+  note_is_ours "${file}" || return 0
+  name="$(head -n 1 -- "${file}")"
+  if [[ ! "${name}" =~ ^[A-Za-z0-9._@/-]{1,100}$ ]]; then
+    printf 'lane_acceptance: the owner'"'"'s note %s holds no usable name; left alone (remove it by hand)\n' "${file}" >&2
+    return 1
+  fi
+  block_listed "${name}"; rc=$?
+  if (( rc == 0 )); then
+    note "removing the blocklist entry ${name}, which this script's owner's note names"
+    bounded_fg 300 safe run block remove "${name}" >&2 || true
+    block_listed "${name}"; rc=$?
+    if (( rc != 1 )); then
+      printf 'lane_acceptance: COULD NOT REMOVE the blocklist entry %s (or could not read the list): run `safe run block remove %s` yourself; the note %s is kept\n' "${name}" "${name}" "${file}" >&2
+      return 1
+    fi
+    note "the entry ${name} is gone from safe run block list"
+  elif (( rc == 2 )); then
+    printf 'lane_acceptance: the blocklist cannot be read: the owner'"'"'s note %s is kept; run `safe run block list`, and `safe run block remove %s` if it names %s\n' "${file}" "${name}" "${name}" >&2
+    return 1
+  fi
+  rm -f -- "${file}"
+}
+if [[ -n "${OWNER_NOTE}" ]] && { [[ -e "${OWNER_NOTE}" ]] || [[ -L "${OWNER_NOTE}" ]]; }; then
+  stale_name="$(head -n 1 -- "${OWNER_NOTE}" 2>/dev/null)"
+  if ! note_is_ours "${OWNER_NOTE}"; then
+    printf 'lane_acceptance: %s exists and is not a regular file owned by you: look at it, remove it yourself, and run again; not run\n' "${OWNER_NOTE}" >&2
+    exit 2
+  fi
+  printf 'lane_acceptance: an earlier run did not finish story 5: it left the blocklist entry "%s" (the owner'"'"'s note %s names it). To remove it by hand: safe run block remove %s\n' "${stale_name}" "${OWNER_NOTE}" "${stale_name}" >&2
+  if [[ "${MODE}" == agent ]]; then exit 2; fi
+  remove_owned_block "${OWNER_NOTE}" || exit 1
+  note "the earlier run's entry is removed and its note is gone"
+fi
+
+# --- the policies of this machine, read before anything is created -----------------------------------------------------------------------------------
+DOCTOR_TEXT="$(bounded 60 safe doctor 2>&1 </dev/null)" || DOCTOR_TEXT=""
+SOCKET_POLICY="$(grep -oiE 'install\.socket\.mode[^A-Za-z]*(always|auto|never)' <<<"${DOCTOR_TEXT}" | grep -oiE '(always|auto|never)$' | head -n 1)"
+SOCKET_POLICY="${SOCKET_POLICY,,}"
+[[ -n "${SOCKET_POLICY}" ]] || SOCKET_POLICY=unknown
+if [[ "${MODE}" == agent && ( "${SOCKET_POLICY}" == always || "${SOCKET_POLICY}" == unknown ) && "${SAFE_LIVE_SOCKET:-}" != 1 ]]; then
+  printf 'lane_acceptance: --agent refuses to start: the installed gate'"'"'s Socket policy is %s (safe doctor does not state install.socket.mode today), and under always the gate reads Socket with the operator'"'"'s credential for the named roots of these stories. SAFE_LIVE_SOCKET=1 is the operator'"'"'s go for live Socket reads from this run; set it only with their word\n' "${SOCKET_POLICY}" >&2
+  exit 2
+fi
+check_registry() {
+  local key value keys=(registry) s7=0 st
+  for st in "${STORIES[@]}"; do [[ "${st}" != 7 ]] || s7=1; done
+  (( s7 )) && keys+=("@types:registry" "@aws-sdk:registry")
+  for key in "${keys[@]}"; do
+    value="$( cd / && bounded 60 npm config get "${key}" 2>/dev/null </dev/null | tail -n 1 )"
+    case "${key}:${value}" in
+      *:https://registry.npmjs.org/) ;;
+      @*:undefined|@*:null|@*:) ;;
+      *) printf 'lane_acceptance: npm'"'"'s effective %s is "%s", not https://registry.npmjs.org/: these stories are about the public registry; not run\n' "${key}" "${value:-(unreadable)}" >&2; exit 2 ;;
+    esac
+  done
+}
+check_registry
+
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/safe-live-acceptance.XXXXXX")" || exit 1
 MARKS="${WORK}/script-markers.log"
 : > "${MARKS}"
-BLOCK_ADDED=0
 FAILED=0
 SCRIPT_RAN=0
 RESULTS=()
 RUN_N=0
 
+CLEANED=0
 cleanup() {
   local rc=$?
-  if (( BLOCK_ADDED )); then
-    printf '# exit trap: removing the blocklist entry this script added (ms)\n' >&2
-    safe run block remove ms </dev/null >/dev/null 2>&1 || printf 'lane_acceptance: COULD NOT REMOVE the blocklist entry `ms`: run `safe run block remove ms` yourself\n' >&2
-    BLOCK_ADDED=0
-  fi
+  (( CLEANED )) && return "${rc}"
+  CLEANED=1
+  # the owned mutation first: the entry the note names, then the note (an operator run only: an agent never writes the blocklist)
+  if [[ "${MODE}" == operator && -n "${OWNER_NOTE}" ]]; then remove_owned_block "${OWNER_NOTE}" || rc=1; fi
   if [[ "${SAFE_LIVE_KEEP:-}" == "1" ]]; then
     printf '# SAFE_LIVE_KEEP=1: the scratch is kept: %s\n' "${WORK}" >&2
   else
@@ -222,11 +351,19 @@ cleanup() {
   fi
   return "${rc}"
 }
+on_signal() { # <signal name> <exit code>
+  trap - INT TERM HUP
+  printf '\n# lane_acceptance: %s: cleaning up (the same as at the end)\n' "$1" >&2
+  cleanup
+  exit "$2"
+}
 trap cleanup EXIT
+trap 'on_signal INT 130' INT
+trap 'on_signal TERM 143' TERM
+trap 'on_signal HUP 129' HUP
 
 GIT_ENV=(env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null)
 say() { printf '%s\n' "$*"; }
-note() { printf '# %s\n' "$*" >&2; }
 record() { # <story> <ok|FAILED|premise gone|not shown> <detail>
   RESULTS+=("$1|$2|$3")
   printf 'story %s: %s%s\n' "$1" "$2" "${3:+ — $3}"
@@ -235,10 +372,10 @@ record() { # <story> <ok|FAILED|premise gone|not shown> <detail>
 
 # --- reading the registry and the advisory database ---------------------------------------------------------------------------------------
 enc() { printf '%s' "${1/\//%2f}"; }
-reg_version() { curl -fsS --max-time 30 -H 'Accept: application/json' "https://registry.npmjs.org/$(enc "$1")/$2"; } # <name> <version>
-reg_packument() { curl -fsS --max-time 180 -H 'Accept: application/json' "https://registry.npmjs.org/$(enc "$1")"; } # <name>
+reg_version() { safe_curl -fsS -H 'Accept: application/json' "https://registry.npmjs.org/$(enc "$1")/$2"; } # <name> <version>
+reg_packument() { safe_curl -fsS --max-time 180 -H 'Accept: application/json' "https://registry.npmjs.org/$(enc "$1")"; } # <name>
 osv_query() { # <name> <version>
-  curl -fsS --max-time 30 -H 'Content-Type: application/json' \
+  safe_curl -fsS -H 'Content-Type: application/json' \
     -d "$(jq -cn --arg n "$1" --arg v "$2" '{package: {name: $n, ecosystem: "npm"}, version: $v}')" https://api.osv.dev/v1/query
 }
 # osv_severities <name> <version>: "<SEVERITY>:<id>" lines, one per advisory (database_specific.severity of the record; UNKNOWN when it has none)
@@ -285,8 +422,8 @@ new_project() {
   local dir="$1" deps="$2" lv="$3" entries
   shift 3
   mkdir -p "${dir}" || return 1
-  jq -n --arg m "${MARKS}" --argjson d "${deps}" '{name: "lane-acceptance", version: "1.0.0", private: true, dependencies: $d,
-    scripts: {preinstall: ("printf \"preinstall\\n\" >> " + $m), postinstall: ("printf \"postinstall\\n\" >> " + $m), prepare: ("printf \"prepare\\n\" >> " + $m)}}' > "${dir}/package.json" || return 1
+  jq -n --arg m "${MARKS}" --argjson d "${deps}" '($m | @sh) as $q | {name: "lane-acceptance", version: "1.0.0", private: true, dependencies: $d,
+    scripts: {preinstall: ("printf \"preinstall\\n\" >> " + $q), postinstall: ("printf \"postinstall\\n\" >> " + $q), prepare: ("printf \"prepare\\n\" >> " + $q)}}' > "${dir}/package.json" || return 1
   printf 'node_modules\n' > "${dir}/.gitignore"
   if (( $# )); then
     entries="$(printf '%s\n' "$@" | jq -s 'add')" || return 1
@@ -335,7 +472,7 @@ gate_run() {
   G_OUT="${WORK}/run-${RUN_N}.out"; G_ERR="${WORK}/run-${RUN_N}.err"
   note "run ${RUN_N} in ${dir##*/}: $* (stdin ${stdin})"
   if [[ "${stdin}" == closed ]]; then
-    ( cd "${dir}" && timeout --foreground "${RUN_TIMEOUT}" "$@" </dev/null >"${G_OUT}" 2>"${G_ERR}" )
+    ( cd "${dir}" && timeout --foreground --kill-after=30 "${RUN_TIMEOUT}" "$@" </dev/null >"${G_OUT}" 2>"${G_ERR}" )
   else
     ( cd "${dir}" && timeout --foreground "${RUN_TIMEOUT}" "$@" >"${G_OUT}" 2>"${G_ERR}" )
   fi
@@ -385,7 +522,7 @@ story_2() {
   reg_version ms 2.1.3 >/dev/null 2>&1 || { premise_gone 2 "the registry does not answer for ms@2.1.3"; return 0; }
   base2 "${dir}" || { record 2 FAILED "the base project could not be built from the registry's metadata"; return 0; }
   before="$(digest "${dir}")"
-  gate_run closed "${dir}" npm install --ignore-scripts ms@2.1.3
+  gate_run closed "${dir}" npm install --ignore-scripts --no-audit --no-fund ms@2.1.3
   ck "exit 0" t_status 0
   ck "the lane's advisories line says critical findings were already present" t_err '^safe: project lane: advisories: [0-9]+ fixed, [1-9][0-9]* already present \(highest: critical\)'
   ck "no BLOCKED line" t_no_err '^safe: BLOCKED'
@@ -402,7 +539,7 @@ story_3() {
   osv_has minimist 0.0.8 CRITICAL; case $? in 0) ;; 1) premise_gone 3 "${PREMISE_WHAT}: no critical advisory"; return 0 ;; *) premise_gone 3 "${PREMISE_WHAT}"; return 0 ;; esac
   base3 "${dir}" || { record 3 FAILED "the base project could not be built"; return 0; }
   before="$(digest "${dir}")"
-  gate_run closed "${dir}" npm install --ignore-scripts mkdirp@0.5.1
+  gate_run closed "${dir}" npm install --ignore-scripts --no-audit --no-fund mkdirp@0.5.1
   ck "exit 104" t_status 104
   ck "the final line is the lane's, and the only BLOCKED line" t_final_lane install
   ck "it names the package, its version and the advisory id" t_err '^safe: BLOCKED npm install \[lane: project\] — the command introduces a blocking advisory: minimist@0\.0\.8 carries [A-Za-z0-9._-]+ \(critical\)'
@@ -426,7 +563,7 @@ story_7() {
   [[ -n "${chosen}" ]] || { premise_gone 7 "none of @types/node, @aws-sdk/types, @aws-sdk/client-s3 published a version in the last 2 days (read from the registry's time map)"; return 0; }
   note "story 7: chose ${chosen} (published ${stamp}; these packages publish nearly daily and carry no install script)"
   base3 "${dir}" || { record 7 FAILED "the base project could not be built"; return 0; }
-  gate_run closed "${dir}" npm install --ignore-scripts "${chosen}"
+  gate_run closed "${dir}" npm install --ignore-scripts --no-audit --no-fund "${chosen}"
   if (( G_STATUS == 102 )) && t_err 'fresh release inside the Socket window'; then
     record 7 "not shown" "${chosen} is inside the cooldown AND Socket's fresh window: the gate needs the operator's consent for the Socket reading (exit 102) before the cooldown date can be shown; not forced"
     return 0
@@ -471,20 +608,20 @@ story_9() {
   osv_has minimist 0.0.8 CRITICAL; case $? in 0) ;; 1) premise_gone 9 "${PREMISE_WHAT}: no critical advisory"; return 0 ;; *) premise_gone 9 "${PREMISE_WHAT}"; return 0 ;; esac
   STORY9_BAD=()
   dir="${WORK}/s9a"; base3 "${dir}" || { record 9 FAILED "the base project could not be built"; return 0; }
-  case9 "a flag (--legacy-peer-deps)" 100 install 'is not covered by the project lane' "${dir}" npm install --ignore-scripts --legacy-peer-deps mkdirp@0.5.1
+  case9 "a flag (--legacy-peer-deps)" 100 install 'is not covered by the project lane' "${dir}" npm install --ignore-scripts --no-audit --no-fund --legacy-peer-deps mkdirp@0.5.1
   (( SCRIPT_RAN )) || {
   dir="${WORK}/s9b"; base3 "${dir}" || { record 9 FAILED "the base project could not be built"; return 0; }
-  case9 "an environment setting (npm_config_before)" 100 install 'a before date' "${dir}" env npm_config_before=2030-01-01 npm install --ignore-scripts mkdirp@0.5.1
+  case9 "an environment setting (npm_config_before)" 100 install 'a before date' "${dir}" env npm_config_before=2030-01-01 npm install --ignore-scripts --no-audit --no-fund mkdirp@0.5.1
   dir="${WORK}/s9c"; base3 "${dir}" || { record 9 FAILED "the base project could not be built"; return 0; }
   # a setting the lane refuses as text and that has nothing to do with scripts: this script never writes a setting that would turn them on
   printf 'package-lock=false\n' > "${dir}/.npmrc"   # uncommitted
-  case9 "an uncommitted project .npmrc (package-lock=false)" 100 install '\.npmrc line 1' "${dir}" npm install --ignore-scripts mkdirp@0.5.1
+  case9 "an uncommitted project .npmrc (package-lock=false)" 100 install '\.npmrc line 1' "${dir}" npm install --ignore-scripts --no-audit --no-fund mkdirp@0.5.1
   dir="${WORK}/s9d"; base3 "${dir}" || { record 9 FAILED "the base project could not be built"; return 0; }
   local mm
   mm="$(lock_entry minimist 0.0.8)" || { record 9 FAILED "minimist@0.0.8 could not be read from the registry"; return 0; }
   jq --argjson e "${mm}" '.packages += $e | .packages[""].dependencies.minimist = "0.0.8"' "${dir}/package-lock.json" > "${dir}/package-lock.json.new" && mv "${dir}/package-lock.json.new" "${dir}/package-lock.json"
   jq '.dependencies.minimist = "0.0.8"' "${dir}/package.json" > "${dir}/package.json.new" && mv "${dir}/package.json.new" "${dir}/package.json"   # both uncommitted
-  case9 "a lockfile edited by hand (minimist@0.0.8 added, uncommitted), npm ci" 104 ci 'minimist@0\.0\.8 carries [A-Za-z0-9._-]+ \(critical\)' "${dir}" npm ci --ignore-scripts
+  case9 "a lockfile edited by hand (minimist@0.0.8 added, uncommitted), npm ci" 104 ci 'minimist@0\.0\.8 carries [A-Za-z0-9._-]+ \(critical\)' "${dir}" npm ci --ignore-scripts --no-audit --no-fund
   }
   if (( SCRIPT_RAN )); then record 9 FAILED "an install-time script ran"
   elif (( ${#STORY9_BAD[@]} )); then record 9 FAILED "$(printf '%s | ' "${STORY9_BAD[@]}")"
@@ -505,7 +642,7 @@ story_1() {
     || { premise_gone 1 "the registry holds no minimist 1.2.x >= 1.2.6"; return 0; }
   base2 "${dir}" || { record 1 FAILED "the base project could not be built"; return 0; }
   tell "story 1: npm update on a project with a critical and a high advisory. You will be asked nothing (the command runs with stdin closed: a question would fail the story)."
-  gate_run closed "${dir}" npm update --ignore-scripts
+  gate_run closed "${dir}" npm update --ignore-scripts --no-audit --no-fund
   ck "exit 0" t_status 0
   ck "the lane says what the update fixed and what remains (the exact pin keeps lodash's high)" t_err '^safe: project lane: advisories: [1-9][0-9]* fixed, [1-9][0-9]* already present \(highest: high\)'
   ck "one package changed" t_err '^safe: project lane: npm update: 0 packages added, 1 changed, 0 removed'
@@ -523,7 +660,7 @@ story_6() {
   base2 "${origin}" || { record 6 FAILED "the base project could not be built"; return 0; }
   git clone -q "${origin}" "${clone}" || { record 6 FAILED "the clone failed"; return 0; }
   tell "story 6: npm ci in a fresh clone of a project whose committed lockfile carries a critical and a high advisory. You will be asked nothing (stdin closed)."
-  gate_run closed "${clone}" npm ci --ignore-scripts
+  gate_run closed "${clone}" npm ci --ignore-scripts --no-audit --no-fund
   ck "exit 0" t_status 0
   ck "the lane says what ci counts and that malice was checked over the whole lockfile" t_err '^safe: project lane: npm ci: [0-9]+ entries of the lockfile (checked for malice|submitted for the malice check)'
   ck "the advisories it carries are reported, from the committed baseline" t_err 'baseline: committed; [1-9][0-9]* advisories already present'
@@ -557,13 +694,13 @@ story_4() {
    ANSWER  y   (accepts this exact artifact and nothing else; NOT a, which also records a standing host-allow grant)."
   answer="$(ask_tty 'Type "go" to run the first command (anything else skips story 4): ')" || answer=""
   if [[ "${answer}" != go ]]; then record 4 "not shown" "the operator did not start it (nothing was run, nothing was left)"; return 0; fi
-  gate_run terminal "${a}" npm install --ignore-scripts lodash@4.17.20
+  gate_run terminal "${a}" npm install --ignore-scripts --no-audit --no-fund lodash@4.17.20
   local first_status="${G_STATUS}"
   answer="$(ask_tty 'Did the gate ask you the question above (y/n)? ')" || answer=""
   ck "the first command exits 0 after your answer (got ${first_status})" test "${first_status}" == 0
   ck "the operator saw the gate's prompt (an approval that already existed would have made it silent; answered '${answer}')" test "${answer}" == y
   ck "lodash 4.17.20 is in the tree of A" jq -e '.version == "4.17.20"' "${a}/node_modules/lodash/package.json"
-  gate_run closed "${b}" npm install --ignore-scripts lodash@4.17.20
+  gate_run closed "${b}" npm install --ignore-scripts --no-audit --no-fund lodash@4.17.20
   ck "the same command in a second fresh project, with stdin closed (it cannot be asked), exits 0 (got ${G_STATUS})" t_status 0
   ck "no question the second time" t_no_question
   ck "lodash 4.17.20 is in the tree of B" jq -e '.version == "4.17.20"' "${b}/node_modules/lodash/package.json"
@@ -571,37 +708,88 @@ story_4() {
   note "story 4 left an approval for lodash@4.17.20 in your stores; withdraw it as printed above"
 }
 
+# the closure of a root as the registry's ranges resolve it today (caret, tilde and exact ranges; anything else is "unreadable" and the premise is gone): one name@version per line
+resolve_range() { # <packument file> <range>: the highest stable version the range allows
+  jq -r --arg r "$2" '
+    def v: split(".") | map(tonumber);
+    [.versions | keys[] | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) | {s: ., v: v}] as $all
+    | (if ($r | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) then [$all[] | select(.v == ($r | v))]
+       elif ($r | test("^\\^[0-9]+\\.[0-9]+\\.[0-9]+$")) then ($r[1:] | v) as $lo
+         | (if $lo[0] > 0 then [$lo[0] + 1, 0, 0] elif $lo[1] > 0 then [0, $lo[1] + 1, 0] else [0, 0, $lo[2] + 1] end) as $hi
+         | [$all[] | select(.v >= $lo and .v < $hi)]
+       elif ($r | test("^~[0-9]+\\.[0-9]+\\.[0-9]+$")) then ($r[1:] | v) as $lo | [$lo[0], $lo[1] + 1, 0] as $hi | [$all[] | select(.v >= $lo and .v < $hi)]
+       else [] end)
+    | if length == 0 then empty else max_by(.v).s end' "$1"
+}
+S5_CLOSURE=""
+closure_of() { # <name> <version>: S5_CLOSURE = every name@version reached through `dependencies`; fails when a range cannot be resolved here
+  local queue=("$1@$2") seen=" " item name ver deps dep range pk resolved n=0
+  S5_CLOSURE=""
+  while (( ${#queue[@]} )); do
+    item="${queue[0]}"; queue=("${queue[@]:1}")
+    [[ "${seen}" != *" ${item} "* ]] || continue
+    seen+="${item} "; n=$(( n + 1 )); (( n <= 40 )) || return 1
+    name="${item%@*}"; ver="${item##*@}"
+    S5_CLOSURE+="${item}"$'\n'
+    deps="$(reg_version "${name}" "${ver}" | jq -r '.dependencies // {} | to_entries[] | "\(.key) \(.value)"')" || return 1
+    while read -r dep range; do
+      [[ -n "${dep}" ]] || continue
+      pk="${WORK}/pk-${dep//\//_}.json"
+      [[ -s "${pk}" ]] || reg_packument "${dep}" > "${pk}" 2>/dev/null || return 1
+      resolved="$(resolve_range "${pk}" "${range}")"
+      [[ -n "${resolved}" ]] || return 1
+      queue+=("${dep}@${resolved}")
+    done <<<"${deps}"
+  done
+}
+
 story_5() {
-  local dir="${WORK}/s5" answer listing
-  reg_version debug 4.3.4 | jq -e '.dependencies.ms == "2.1.2"' >/dev/null 2>&1 || { premise_gone 5 "the registry's debug@4.3.4 no longer declares ms 2.1.2"; return 0; }
-  listing="$(safe run block list 2>/dev/null </dev/null)" || { record 5 FAILED "safe run block list failed: the blocklist cannot be read"; return 0; }
-  if awk 'NR > 1 {print $1}' <<<"${listing}" | grep -qx 'ms'; then
-    premise_gone 5 "your blocklist already names ms: this script would not own that entry and does not touch it"
-    return 0
-  fi
+  local dir="${WORK}/s5" answer item sev rc root_name="${S5_ROOT%@*}" root_ver="${S5_ROOT##*@}"
+  [[ -n "${OWNER_NOTE}" ]] || { record 5 "not shown" "no place for the owner's note: XDG_RUNTIME_DIR is not set to a directory (the blocklist is never written without it)"; return 0; }
+  note_is_ours "${OWNER_NOTE}" && { record 5 "not shown" "an owner's note already exists (${OWNER_NOTE}): an earlier run's entry must be removed first"; return 0; }
+  reg_version "${root_name}" "${root_ver}" | jq -e --arg d "${S5_NAME}" '(.dependencies // {}) | has($d)' >/dev/null 2>&1 \
+    || { premise_gone 5 "the registry's ${S5_ROOT} no longer declares ${S5_NAME}"; return 0; }
+  closure_of "${root_name}" "${root_ver}" || { premise_gone 5 "the closure of ${S5_ROOT} could not be resolved here (a range or a document this script does not read): ${S5_CLOSURE//$'\n'/ }"; return 0; }
+  grep -q "^${S5_NAME}@" <<<"${S5_CLOSURE}" || { premise_gone 5 "${S5_NAME} is not in the closure of ${S5_ROOT}: ${S5_CLOSURE//$'\n'/ }"; return 0; }
+  while read -r item; do
+    [[ -n "${item}" ]] || continue
+    sev="$(osv_severities "${item%@*}" "${item##*@}")" || { premise_gone 5 "OSV could not be read for ${item}"; return 0; }
+    if grep -qE '^(HIGH|CRITICAL):' <<<"${sev}"; then premise_gone 5 "OSV holds a high or critical advisory in the closure (${item}: $(tr '\n' ' ' <<<"${sev}")): the story needs a closure the block alone refuses"; return 0; fi
+  done <<<"${S5_CLOSURE}"
+  block_listed "${S5_NAME}"; rc=$?
+  if (( rc == 0 )); then premise_gone 5 "your blocklist already names ${S5_NAME}: this script would not own that entry and does not touch it"; return 0; fi
+  (( rc == 1 )) || { record 5 FAILED "safe run block list failed: the blocklist cannot be read"; return 0; }
   new_project "${dir}" '{}' 3 '{}' || { record 5 FAILED "the project could not be built"; return 0; }
-  tell "story 5: a blocklist entry anywhere in the graph blocks. THIS WRITES YOUR BLOCKLIST.
-   Step 1 adds a package-level block for  ms  (every version) with: safe run block add ms
-   Step 2 runs: npm install --ignore-scripts debug@4.3.4  (debug depends on ms 2.1.2). The gate refuses 104 and offers an override:
-         safe: ms@2.1.2 is BLOCKED: this host's blocklist names it; this override is never recorded.
-         safe: type ms@2.1.2 to install once anyway; anything else cancels:      -> press ENTER (decline)
-   Step 4 removes the block (an exit trap does it too, whatever happens) and shows it is gone.
+  tell "story 5: a blocklist entry anywhere in the graph blocks. THIS WRITES YOUR BLOCKLIST, for one rarely used name (${S5_NAME}), and removes it.
+   To remove the entry BY HAND at any time:   safe run block remove ${S5_NAME}
+   It is removed at the end of the story, on an error, and on INT, TERM and HUP. After a kill or a power cut, the next --operator run removes it (the owner's note: ${OWNER_NOTE}, in a tmpfs:
+   a reboot clears the note and NOT the entry; then use the command above).
+   Step 1 writes the owner's note, then adds a package-level block with: safe run block add ${S5_NAME}
+   Step 2 runs: npm install --ignore-scripts --no-audit --no-fund ${S5_ROOT}  (it depends on ${S5_NAME}). The gate refuses 104 and offers an override:
+         safe: ${S5_NAME}@<version> is BLOCKED: this host's blocklist names it; this override is never recorded.
+         safe: type ${S5_NAME}@<version> to install once anyway; anything else cancels:      -> press ENTER (decline)
+   Step 3 removes the block and shows it is gone.
    If safe run block add|remove asks you for a confirmation of its own, answer it here."
   answer="$(ask_tty 'Type the word "blocklist" to add the block (anything else skips story 5): ')" || answer=""
   if [[ "${answer}" != blocklist ]]; then record 5 "not shown" "the operator did not confirm; nothing was written"; return 0; fi
-  if ! safe run block add ms; then record 5 FAILED "safe run block add ms failed"; return 0; fi
-  BLOCK_ADDED=1
-  gate_run terminal "${dir}" npm install --ignore-scripts debug@4.3.4
+  ( umask 077; printf '%s\n' "${S5_NAME}" > "${OWNER_NOTE}" ) || { record 5 FAILED "the owner's note cannot be written: the blocklist was not touched"; return 0; }
+  if ! bounded_fg 300 safe run block add "${S5_NAME}"; then
+    remove_owned_block "${OWNER_NOTE}"
+    record 5 FAILED "safe run block add ${S5_NAME} failed"
+    return 0
+  fi
+  gate_run terminal "${dir}" npm install --ignore-scripts --no-audit --no-fund "${S5_ROOT}"
   ck "exit 104" t_status 104
-  ck "the block is named apart, with its identifier, in the lane's final line" t_err '^safe: BLOCKED npm install \[lane: project\] — blocklist entry on ms@2\.1\.2 \(.+\)'
+  ck "the block is named apart, with its identifier, in the lane's final line" t_err "^safe: BLOCKED npm install \\[lane: project\\] — blocklist entry on ${S5_NAME}@[0-9][^ ]* \\(.+\\)"
   ck "the final line is the lane's, and the only BLOCKED line" t_final_lane install
-  ck "the gate's own override text names the host's blocklist" t_err "ms@2\\.1\\.2 is BLOCKED: this host's blocklist names it; this override is never recorded"
-  ck "no advisory is named for it" t_no_err 'ms@2\.1\.2 carries'
+  ck "the gate's own override text names the host's blocklist" t_err "${S5_NAME}@[0-9][^ ]* is BLOCKED: this host's blocklist names it; this override is never recorded"
+  ck "no advisory is named for it" t_no_err "${S5_NAME}@[0-9][^ ]* carries"
   ck "nothing was installed" test ! -e "${dir}/node_modules"
-  if safe run block remove ms; then BLOCK_ADDED=0; else note "safe run block remove ms FAILED: the exit trap will try again"; fi
-  listing="$(safe run block list 2>/dev/null </dev/null)" || listing=""
-  ck "the block is gone from safe run block list" bash -c '! awk "NR > 1 {print \$1}" <<<"$1" | grep -qx ms' _ "${listing}"
+  ck "the block is removed, shown gone, and the note is removed" remove_owned_block "${OWNER_NOTE}"
   conclude 5
+  if [[ "${RESULTS[-1]}" == "5|ok|"* ]]; then
+    record "5 (link)" "not shown" "the spec asks for an identifier and a link; a local blocklist entry has no link and the gate's text carries none. A malice signal with an identifier is held by case_project_lane_known_malware_on_an_untouched_package_blocks (tests/install/run.sh); no hermetic case asserts a link"
+  fi
 }
 
 story_10() {
@@ -612,7 +800,7 @@ story_10() {
   tell "story 10: a committed version 1 lockfile is a shape the lane does not support: npm ci goes to today's gate, after one line.
    Today's gate audits the lockfile's package (ms@2.1.3). It may ask you its own questions (a WARN or a consent ask: 'override deliberately?' / '[y/N]'):
    answer as you see fit. The story is the line, and that the command completes; a refusal by today's gate fails it and says so."
-  gate_run terminal "${dir}" npm ci --ignore-scripts
+  gate_run terminal "${dir}" npm ci --ignore-scripts --no-audit --no-fund
   ck "exactly one one-shot line" test "$(grep -c '^safe: project lane: npm ci \[lane: one-shot' "${G_ERR}")" == 1
   ck "the one-shot line says the closure was not judged" t_err '^safe: project lane: npm ci \[lane: one-shot, .*is not a version 2 or 3 lockfile.*\] — the closure is not judged on this route$'
   ck "no lane refusal" t_no_err '\[lane: project\]'
@@ -622,15 +810,15 @@ story_10() {
 }
 
 # --- the run -----------------------------------------------------------------------------------------------------------------------------------
-if ! curl -fsS --max-time 15 -o /dev/null https://registry.npmjs.org/ms; then printf 'SKIP: the npm registry is not reachable\n'; exit 0; fi
-SAFE_VERSION_LINE="$(safe --version 2>&1 | head -n 1)"
-NPM_VERSION="$(npm --version 2>/dev/null | tail -n 1)"
-NODE_VERSION="$(node --version 2>/dev/null | head -n 1)"
+if ! safe_curl -fsS --max-time 15 -o /dev/null https://registry.npmjs.org/ms; then printf 'SKIP: the npm registry is not reachable\n'; exit 0; fi
+SAFE_VERSION_LINE="$(bounded 30 safe --version 2>&1 | head -n 1)"
+NPM_VERSION="$(bounded 60 npm --version 2>/dev/null </dev/null | tail -n 1)"
+NODE_VERSION="$(bounded 30 node --version 2>/dev/null | head -n 1)"
 # the lane's state: `safe doctor` says it in one line once the cutover's branch is in; until then this is an assumption, and every story asserts the lane's own output
-DOCTOR_LANE="$(safe doctor 2>&1 </dev/null | grep -iE 'project[ _]lane' | head -n 1)"
+DOCTOR_LANE="$(grep -iE 'project[ _]lane' <<<"${DOCTOR_TEXT}" | head -n 1)"
 if [[ -n "${DOCTOR_LANE}" ]]; then LANE_STATE="safe doctor says: ${DOCTOR_LANE}"
 else LANE_STATE="ASSUMED on (the cutover's default): this safe's doctor does not state it; each story asserts the lane's own output, so a lane that is off fails them with a hint"; fi
-printf '# mode: %s; safe: %s; npm: %s (first on PATH: %s); node: %s\n# lane: %s\n' "${MODE}" "${SAFE_VERSION_LINE}" "${NPM_VERSION}" "${npm_first}" "${NODE_VERSION}" "${LANE_STATE}"
+printf '# mode: %s; safe: %s; npm: %s (first on PATH: %s); node: %s\n# lane: %s\n# Socket policy of this machine: %s. %s\n' "${MODE}" "${SAFE_VERSION_LINE}" "${NPM_VERSION}" "${npm_first}" "${NODE_VERSION}" "${LANE_STATE}" "${SOCKET_POLICY}" "${SOCKET_NOTE}"
 
 for s in "${STORIES[@]}"; do
   "story_${s}"
@@ -651,10 +839,12 @@ REPORT="${WORK}/lane-acceptance.md"
 {
   printf '\n### Lane acceptance on the installed gate (--%s)\n\n' "${MODE}"
   printf -- '- safe: %s; npm: %s; node: %s\n- lane: %s\n- date: %s (UTC)\n' "${SAFE_VERSION_LINE}" "${NPM_VERSION}" "${NODE_VERSION}" "${LANE_STATE}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf -- '- Socket policy of this machine: %s (SAFE_LIVE_SOCKET=%s)\n' "${SOCKET_POLICY}" "${SAFE_LIVE_SOCKET:-unset}"
   printf -- '- stories shown (ok): %s\n' "${shown[*]:-none}"
   printf -- '- stories not shown: %s\n' "$(printf '%s; ' "${notshown[@]:-none}")"
   printf -- '- premise gone: %s\n' "$(printf '%s; ' "${gone[@]:-none}")"
   printf -- '- FAILED: %s\n' "${failed[*]:-none}"
+  printf -- '- what this run can have left: the npm cache; audit receipts, lockfile baseline records, Socket cache entries and lines of the append-only logs of the installed gate (not removed); story 4: one approval for lodash@4.17.20 and its receipt (left: withdraw them as printed) and, on a machine that signs exports, an install allowance in the next signed statement; story 5: the blocklist entry for is-odd (removed; left only if this line is followed by an error above)\n'
   printf -- '- the other mode (--%s) covers stories %s\n' "$([[ ${MODE} == agent ]] && echo operator || echo agent)" "$([[ ${MODE} == agent ]] && echo "${OPERATOR_STORIES[*]}" || echo "${AGENT_STORIES[*]}")"
 } | tee "${REPORT}"
 printf '# the same, in %s (removed with the scratch unless SAFE_LIVE_KEEP=1)\n' "${REPORT}"

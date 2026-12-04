@@ -33,9 +33,26 @@
 # HOME); the script asserts it is empty before a cold run and that it exists after it.
 #
 # NO INSTALL-TIME SCRIPT MAY RUN. Every command carries --ignore-scripts, and every project's own package.json defines preinstall/postinstall/prepare scripts that
-# append a line to a marker file under the scratch: a script that ran (npm would run the root project's own on `install` and `ci` when scripts are not ignored)
-# leaves a line, the script stops at once and says so. That canary covers the flag; it does not read what a registry package's own scripts would have done
-# (the loopback suite tests/live/project_lane_no_scripts.sh holds that scripts do run when they are on, and that the lane runs none).
+# append a line to a marker file under the scratch (the marker path is shell-quoted with jq's @sh when each command is built, and the script refuses to start when the
+# scratch path holds a character outside [A-Za-z0-9._/-]): a script that ran (npm would run the root project's own on `install` and `ci` when scripts are not ignored)
+# leaves a line, the script stops at once and says so. WHAT THE CANARY SEES: the root project's own scripts. IT DOES NOT SEE a dependency's script: what keeps one from
+# running is --ignore-scripts on the command and the gate (the loopback suite tests/live/project_lane_no_scripts.sh holds that scripts do run when they are on, and that the lane runs none).
+#
+# npm's own requests: every npm command carries --no-audit and --no-fund on BOTH sides, so that npm posts no audit request (the lane accepts both as command forms:
+# lib/gate-lib.sh, the lane's option loop; it already passes both to every npm it runs). The rows of the table are therefore comparable, and today's gate is
+# measured with npm's audit off, not as an operator who did not pass the flag would see it.
+#
+# The script's own requests are the registry check (https://registry.npmjs.org/express) and nothing else: curl is started with -q (no curl configuration is read; CURL_HOME is
+# unset), --proto =https, no redirect followed, no netrc, a generic client name, --connect-timeout and --max-time. The environment's proxy variables are honoured, as curl does.
+#
+# What it touches outside its scratch: TOOL DISCOVERY reads the version manager's state (`mise which npm|node`) and nothing else of the operator's; the three mise
+# directories (config, data, cache) must EXIST before it starts (the shared isolation helper, in its keep-tools mode, would create a missing one under the operator's
+# home: the script checks first, and stops with one line instead; --plan and the SKIP path create nothing and source nothing that does); the Go build of the
+# checkout's safe-core uses the machine's own Go caches, as every suite of this repository does, with GOTOOLCHAIN=local (nothing is fetched: a resident toolchain
+# that is too old stops the script with one line). Everything else (HOME, the npm cache, safe's roots, the layout) is under the scratch.
+#
+# Bounds: LANE_TIMINGS_RUN_TIMEOUT is a positive integer of at most 3600 (anything else stops the script before it starts); every gated command runs under
+# `timeout --kill-after=30`; every other step that can hang (`mise which`, the version probes, the calibration, the Go build, each curl) has a deadline of its own.
 #
 # Output: one Markdown table, one line per fixture on what each gate judged, the versions and the date; the same is written to a file under the scratch (kept
 # with SAFE_LIVE_KEEP=1, removed with the scratch otherwise) and its path printed. A run that fails is a row with its exit status and the last line of its stderr;
@@ -46,21 +63,32 @@
 #     SAFE_LIVE_NETWORK=1 bash tests/live/lane_timings.sh            # all three
 #     bash tests/live/lane_timings.sh --plan [small|medium|large]     # the runs it would make, none started, no network
 # Variables: SAFE_LIVE_NETWORK=1 (required), SAFE_LIVE_KEEP=1 (keep the scratch), SAFE_LIVE_NPM (a real npm when none is found on PATH),
-# LANE_TIMINGS_RUN_TIMEOUT (seconds per gated command, default 1800).
+# LANE_TIMINGS_RUN_TIMEOUT (seconds per gated command, an integer from 1 to 3600, default 1800).
 # Excluded from tests/run-all.sh because it makes real network calls.
 set -uo pipefail
 
-# SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
+# SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state (set up below, after --plan and the SKIP path: sourcing the helper only defines functions).
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
-export SAFE_TEST_ISOLATION_KEEP_TOOLS=1
-safe_test_setup_isolation || exit 1
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 FIXTURES_DIR="${ROOT}/tests/live/fixtures/lane-timings"
 ADD_ROOT="ms@2.1.3"
 ADD_ROOT_FALLBACK="is-number@7.0.0"
 RUN_TIMEOUT="${LANE_TIMINGS_RUN_TIMEOUT:-1800}"
+if [[ ! "${RUN_TIMEOUT}" =~ ^[1-9][0-9]{0,3}$ ]] || (( RUN_TIMEOUT > 3600 )); then
+  printf 'lane_timings: LANE_TIMINGS_RUN_TIMEOUT must be a positive integer of at most 3600 (got "%s")\n' "${RUN_TIMEOUT}" >&2
+  exit 2
+fi
+bounded() { # <seconds> <command...>: a deadline, then a kill
+  local seconds="$1"
+  shift
+  timeout --kill-after=5 "${seconds}" "$@"
+}
+# every direct curl of this script: no curl configuration, https only, no redirect, no netrc, a generic name, finite times
+safe_curl() {
+  env -u CURL_HOME curl -q --proto '=https' --connect-timeout 10 --max-time 15 -A 'safe-live-check' "$@"
+}
 
 plan_only=0
 selected=()
@@ -88,10 +116,10 @@ if (( plan_only )); then
   for f in "${selected[@]}"; do
     n="$(read_roots "${f}" | wc -l)"
     for lane in off on; do
-      printf '| %s | %s | %s | 1 | npm install --ignore-scripts <%s roots>, no lockfile | cold |\n' "${f}" "${n}" "${lane}" "${n}"
-      printf '| %s | %s | %s | 2 | npm install --ignore-scripts <%s roots>, no lockfile, a second fresh project | warm |\n' "${f}" "${n}" "${lane}" "${n}"
-      printf '| %s | %s | %s | 3 | npm ci --ignore-scripts, fresh clone of step 1 with its lockfile committed | warm |\n' "${f}" "${n}" "${lane}"
-      printf '| %s | %s | %s | 4 | npm install --ignore-scripts %s (or %s), in the clone of step 3 | warm |\n' "${f}" "${n}" "${lane}" "${ADD_ROOT}" "${ADD_ROOT_FALLBACK}"
+      printf '| %s | %s | %s | 1 | npm install --ignore-scripts --no-audit --no-fund <%s roots>, no lockfile | cold |\n' "${f}" "${n}" "${lane}" "${n}"
+      printf '| %s | %s | %s | 2 | npm install --ignore-scripts --no-audit --no-fund <%s roots>, no lockfile, a second fresh project | warm |\n' "${f}" "${n}" "${lane}" "${n}"
+      printf '| %s | %s | %s | 3 | npm ci --ignore-scripts --no-audit --no-fund, fresh clone of step 1 with its lockfile committed | warm |\n' "${f}" "${n}" "${lane}"
+      printf '| %s | %s | %s | 4 | npm install --ignore-scripts --no-audit --no-fund %s (or %s), in the clone of step 3 | warm |\n' "${f}" "${n}" "${lane}" "${ADD_ROOT}" "${ADD_ROOT_FALLBACK}"
     done
   done
   printf 'runs: %s (none started)\n' "$(( ${#selected[@]} * 8 ))"
@@ -107,6 +135,27 @@ for tool in jq git curl flock timeout; do
 done
 if (( BASH_VERSINFO[0] < 5 )); then printf 'SKIP: bash 5 is needed ($EPOCHREALTIME)\n'; exit 0; fi
 
+# nothing is created before these checks. The scratch path must be one the canary's marker can be written to whatever the shell: no character outside [A-Za-z0-9._/-]
+scratch_parent="${TMPDIR:-/tmp}"
+if [[ ! "${scratch_parent}" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+  printf 'lane_timings: TMPDIR (%s) holds a character outside [A-Za-z0-9._/-]: set TMPDIR to a plain path; not run\n' "${scratch_parent}" >&2
+  exit 2
+fi
+# the isolation helper, in keep-tools mode, mkdir -p's the version manager's three directories (MISE_CONFIG_DIR, MISE_DATA_DIR, MISE_CACHE_DIR, or their defaults under the
+# passwd home): it creates nothing when they exist. Say so BEFORE it runs, and run it only when it has nothing to create.
+tool_home="$(safe_test_real_home)"
+tool_home="${tool_home:-${HOME:-}}"
+for mise_dir in "${SAFE_TEST_ORIGINAL_MISE_CONFIG_DIR:-${MISE_CONFIG_DIR:-${tool_home}/.config/mise}}" \
+    "${SAFE_TEST_ORIGINAL_MISE_DATA_DIR:-${MISE_DATA_DIR:-${tool_home}/.local/share/mise}}" \
+    "${SAFE_TEST_ORIGINAL_MISE_CACHE_DIR:-${MISE_CACHE_DIR:-${tool_home}/.cache/mise}}"; do
+  if [[ -z "${mise_dir}" || ! -d "${mise_dir}" ]]; then
+    printf 'lane_timings: this machine has no %s: the isolation helper would create it under the operator'"'"'s home; not run (create it yourself if you accept that)\n' "${mise_dir:-version manager directory}" >&2
+    exit 2
+  fi
+done
+export SAFE_TEST_ISOLATION_KEEP_TOOLS=1
+safe_test_setup_isolation || exit 1
+
 # The genuine node and npm, found the way the gate finds them (as tests/live/project_lane_binding.sh): a real npm on PATH, or the real version manager's answer
 # (`mise which`) behind a shim, or SAFE_LIVE_NPM.
 real_npm_bin=""
@@ -119,7 +168,7 @@ while IFS= read -r candidate; do
       while IFS= read -r m; do
         [[ -x "${m}" ]] || continue
         LC_ALL=C head -n 2 -- "${m}" 2>/dev/null | grep -q '^# safe-gate-wrapper' && continue
-        real_npm_bin="$("${m}" which npm 2>/dev/null)" && real_node_bin="$("${m}" which node 2>/dev/null)" && break
+        real_npm_bin="$(bounded 20 "${m}" which npm 2>/dev/null)" && real_node_bin="$(bounded 20 "${m}" which node 2>/dev/null)" && break
         real_npm_bin=""
       done < <(type -a -p mise 2>/dev/null)
     fi
@@ -141,7 +190,7 @@ npm_dir="$(cd -- "$(dirname -- "${real_npm_bin}")/../lib/node_modules/npm" 2>/de
   || npm_dir="$(cd -- "$(dirname -- "$(realpath -- "${real_npm_bin}")")/.." && pwd -P)"
 npm_cli="${npm_dir}/bin/npm-cli.js"
 [[ -f "${npm_cli}" ]] || { printf 'SKIP: npm-cli.js not found for %s\n' "${real_npm_bin}"; exit 0; }
-if ! curl -fsS --max-time 15 -o /dev/null https://registry.npmjs.org/express; then
+if ! safe_curl -fsS -o /dev/null https://registry.npmjs.org/express; then
   printf 'SKIP: the npm registry is not reachable\n'
   exit 0
 fi
@@ -161,10 +210,18 @@ mkdir -p "${WORK}/runs" "${WORK}/rbin" "${WORK}/rnode/bin"
 . "${ROOT}/tests/lib/safe-core.sh"
 # shellcheck source=tests/lib/lane_no_socket.sh
 . "${ROOT}/tests/lib/lane_no_socket.sh"
-if ! safe_core_test_prepare "${ROOT}" "${WORK}/safe-core"; then
-  printf 'lane_timings: safe-core does not build\n' >&2
+# the Go build of the checkout's safe-core: the resident toolchain only (GOTOOLCHAIN=local: nothing is fetched), under a deadline, with the machine's own Go caches
+if ! GO_BIN="$(real_tool go)"; then
+  printf 'SKIP: Go is unavailable; safe-core cannot be built\n'
+  exit 0
+fi
+if ! ( cd "${ROOT}" && GOTOOLCHAIN=local bounded 900 "${GO_BIN}" build -trimpath -ldflags "-X main.version=$(tr -d '[:space:]' < VERSION)" \
+    -o "${WORK}/safe-core" ./cmd/safe-core ) 2>"${WORK}/go-build.err"; then
+  printf 'lane_timings: the resident Go toolchain cannot build this checkout (GOTOOLCHAIN=local, nothing is fetched): %s\n' "$(grep -v '^[[:space:]]*$' "${WORK}/go-build.err" | tail -n 1 | cut -c1-200)" >&2
   exit 1
 fi
+SAFE_TEST_CORE="${WORK}/safe-core"
+export SAFE_TEST_CORE
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 
 # --- the recording launcher: the Node of the scenario's PATH ---------------------------------------------------------------------------------
@@ -210,10 +267,10 @@ calibrate() {
   mkdir -p "${cal_home}"
   : > "${CALL_LOG}"
   t0="${EPOCHREALTIME//[.,]/}"
-  for (( i = 0; i < n; i++ )); do env -i HOME="${cal_home}" PATH="${R_PATH}" LANG=C LC_ALL=C "${real_node_bin}" "${npm_cli}" --version >/dev/null 2>&1; done
+  for (( i = 0; i < n; i++ )); do bounded 60 env -i HOME="${cal_home}" PATH="${R_PATH}" LANG=C LC_ALL=C "${real_node_bin}" "${npm_cli}" --version >/dev/null 2>&1; done
   t1="${EPOCHREALTIME//[.,]/}"; direct=$(( t1 - t0 ))
   t0="${EPOCHREALTIME//[.,]/}"
-  for (( i = 0; i < n; i++ )); do env -i HOME="${cal_home}" PATH="${R_PATH}" LANG=C LC_ALL=C "${WORK}/rnode/bin/node" "${npm_cli}" --version >/dev/null 2>&1; done
+  for (( i = 0; i < n; i++ )); do bounded 60 env -i HOME="${cal_home}" PATH="${R_PATH}" LANG=C LC_ALL=C "${WORK}/rnode/bin/node" "${npm_cli}" --version >/dev/null 2>&1; done
   t1="${EPOCHREALTIME//[.,]/}"; wrapped=$(( t1 - t0 ))
   lines="$(wc -l < "${CALL_LOG}")"
   : > "${CALL_LOG}"
@@ -223,9 +280,9 @@ calibrate() {
   NPM_VERSION_MS="$(awk -v b="${direct}" -v n="${n}" 'BEGIN{printf "%.0f", b/n/1000}')"
 }
 calibrate || exit 1
-NPM_VERSION="$("${real_node_bin}" "${npm_cli}" --version 2>/dev/null || printf '?')"
-NODE_VERSION="$("${real_node_bin}" --version 2>/dev/null || printf '?')"
-printf '# npm %s (%s), node %s (%s); launcher overhead %s ms per npm call (an `npm --version` costs %s ms)\n' \
+NPM_VERSION="$(bounded 60 "${real_node_bin}" "${npm_cli}" --version 2>/dev/null || printf '?')"
+NODE_VERSION="$(bounded 30 "${real_node_bin}" --version 2>/dev/null || printf '?')"
+printf '# npm %s (%s), node %s (%s); launcher overhead %s ms per npm call (an `npm --version` costs %s ms, the deadline wrapper of the probe included)\n' \
   "${NPM_VERSION}" "${npm_cli}" "${NODE_VERSION}" "${real_node_bin}" "${LAUNCHER_OVERHEAD_MS}" "${NPM_VERSION_MS}"
 
 # --- the layout of one block (a fixture, a lane state): programs from a layout with scratch roots, a home of its own ---------------------------------
@@ -251,8 +308,8 @@ setup_block() { # <name> <true|false>
 new_project() { # <dir>
   mkdir -p "$1"
   ( cd "$1" || exit 1
-    jq -n --arg m "${MARKS}" '{name:"lane-timings",version:"1.0.0",private:true,
-      scripts:{preinstall:("printf \"preinstall\\n\" >> " + $m), postinstall:("printf \"postinstall\\n\" >> " + $m), prepare:("printf \"prepare\\n\" >> " + $m)}}' > package.json
+    jq -n --arg m "${MARKS}" '($m | @sh) as $q | {name:"lane-timings",version:"1.0.0",private:true,
+      scripts:{preinstall:("printf \"preinstall\\n\" >> " + $q), postinstall:("printf \"postinstall\\n\" >> " + $q), prepare:("printf \"prepare\\n\" >> " + $q)}}' > package.json
     printf 'node_modules\n' > .gitignore
     git init -q -b main && git add package.json .gitignore && git -c user.name=lane -c user.email=lane@example.invalid commit -q -m base ) || return 1
 }
@@ -272,7 +329,7 @@ run_one() {
   out="${WORK}/runs/${id}.out"; err="${WORK}/runs/${id}.err"
   : > "${CALL_LOG}"
   t0="${EPOCHREALTIME//[.,]/}"
-  ( cd "${dir}" && timeout "${RUN_TIMEOUT}" env -i HOME="${H}" PATH="${R_PATH}" LANG=C.UTF-8 LC_ALL=C TMPDIR="${H}/tmp" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+  ( cd "${dir}" && timeout --kill-after=30 "${RUN_TIMEOUT}" env -i HOME="${H}" PATH="${R_PATH}" LANG=C.UTF-8 LC_ALL=C TMPDIR="${H}/tmp" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
       "${L}/safe" gate npm "$@" </dev/null >"${out}" 2>"${err}" )
   status=$?
   t1="${EPOCHREALTIME//[.,]/}"
@@ -325,7 +382,7 @@ run_block() { # <fixture> <on|off>
     FAILED=$(( FAILED + 1 )); ROWS+=("| ${fixture} | (block) | - | ${lane} | - | - | - | - | - | FAILED: the projects cannot be written |"); return 0
   fi
   # 1. cold
-  run_one "${fixture}" "${lane}" "install roots, no lockfile" cold "${proj_a}" install --ignore-scripts "${roots[@]}"
+  run_one "${fixture}" "${lane}" "install roots, no lockfile" cold "${proj_a}" install --ignore-scripts --no-audit --no-fund "${roots[@]}"
   [[ "${SCRIPT_RAN}" == 0 ]] || return 0
   if [[ ! -d "${H}/.npm/_cacache" ]]; then
     ROWS+=("| ${fixture} | (note) | - | ${lane} | - | - | - | - | - | the npm cache is not at ${H##*/}/.npm/_cacache after the cold run: cold and warm labels of this block are NOT trusted |")
@@ -335,7 +392,7 @@ run_block() { # <fixture> <on|off>
   else hold="$(judged_lane_off "${WORK}/runs/${fixture}-${lane}-install_roots,_no_lockfile-cold.err")"; fi
   JUDGED+=("- ${fixture}, lane ${lane}: ${hold}")
   # 2. warm: a second fresh project, the cache as the first run left it
-  run_one "${fixture}" "${lane}" "install roots, no lockfile" warm "${proj_b}" install --ignore-scripts "${roots[@]}"
+  run_one "${fixture}" "${lane}" "install roots, no lockfile" warm "${proj_b}" install --ignore-scripts --no-audit --no-fund "${roots[@]}"
   [[ "${SCRIPT_RAN}" == 0 ]] || return 0
   # 3. ci in a fresh clone of the cold run's project, its lockfile committed
   if [[ ! -s "${proj_a}/package-lock.json" ]]; then
@@ -346,7 +403,7 @@ run_block() { # <fixture> <on|off>
   if ! { ( cd "${proj_a}" && git add package-lock.json && git -c user.name=lane -c user.email=lane@example.invalid commit -q -m lock ) && git clone -q "${proj_a}" "${clone}"; }; then
     FAILED=$(( FAILED + 2 )); ROWS+=("| ${fixture} | ci | warm | ${lane} | - | - | - | - | - | FAILED: the lockfile cannot be committed and cloned |"); return 0
   fi
-  run_one "${fixture}" "${lane}" "ci" warm "${clone}" ci --ignore-scripts
+  run_one "${fixture}" "${lane}" "ci" warm "${clone}" ci --ignore-scripts --no-audit --no-fund
   [[ "${SCRIPT_RAN}" == 0 ]] || return 0
   # 4. one more exact root on that committed project (with its tree, after the ci)
   add="${ADD_ROOT}"
@@ -354,7 +411,7 @@ run_block() { # <fixture> <on|off>
     add="${ADD_ROOT_FALLBACK}"
     ROWS+=("| ${fixture} | (note) | - | ${lane} | - | - | - | - | - | the fixture's lockfile already holds ${ADD_ROOT} at top level: the added root is ${ADD_ROOT_FALLBACK} |")
   fi
-  run_one "${fixture}" "${lane}" "add ${add}" warm "${clone}" install --ignore-scripts "${add}"
+  run_one "${fixture}" "${lane}" "add ${add}" warm "${clone}" install --ignore-scripts --no-audit --no-fund "${add}"
   lane_no_socket_check "${R_PATH}" "${H}" "${L}/safe-audit" || { FAILED=$(( FAILED + 1 )); ROWS+=("| ${fixture} | (block) | - | ${lane} | - | - | - | - | - | FAILED: a Socket program was reachable or discovered during the block |"); }
   # the trees are large: nothing keeps them but SAFE_LIVE_KEEP
   [[ "${SAFE_LIVE_KEEP:-}" == "1" ]] || rm -rf -- "${proj_a}" "${proj_b}" "${clone}" "${H}"
@@ -374,7 +431,7 @@ REPORT="${WORK}/lane-timings.md"
   printf '| fixture | command | cache | lane | wall (s) | npm (s) | npm calls | gate (s) | lockfile entries | exit |\n'
   printf '|---|---|---|---|---:|---:|---:|---:|---:|---|\n'
   printf '%s\n' "${ROWS[@]}"
-  printf '\nwall = the whole gated command; npm = the sum of the wall clock of every npm process the gate started (recorded by the launcher in front of the real Node); gate = wall - npm. Cold = a home with no npm cache and no store of safe'"'"'s own; warm = the same home after the cold run. `ci` and `add` run in a fresh clone of the cold run'"'"'s project (the add after the ci, on the tree the ci built). Order: the lane off, then the lane on.\n'
+  printf '\nwall = the whole gated command; npm = the sum of the wall clock of every npm process the gate started (recorded by the launcher in front of the real Node); gate = wall - npm. Cold = a home with no npm cache and no store of safe'"'"'s own; warm = the same home after the cold run. `ci` and `add` run in a fresh clone of the cold run'"'"'s project (the add after the ci, on the tree the ci built). Order: the lane off, then the lane on. --ignore-scripts, --no-audit and --no-fund are passed on both sides: npm posts no audit request, on either gate.\n'
   printf '\nWhat each gate judged (the work is not the same: today'"'"'s gate audits the named roots one by one and scans the project; the lane judges the whole introduced closure and installs frozen):\n'
   printf '%s\n' "${JUDGED[@]}"
   printf '\n- npm %s (%s), node %s (%s)\n' "${NPM_VERSION}" "${npm_cli}" "${NODE_VERSION}" "${real_node_bin}"
