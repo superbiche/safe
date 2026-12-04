@@ -5007,7 +5007,9 @@ if (mode === 'capability') {
   try { defs = mod('@npmcli/config/lib/definitions').definitions } catch (e) { process.exit(3) }
   if (!defs || typeof defs !== 'object' || Array.isArray(defs)) process.exit(3)
   const missing = input.options.filter((k) => !Object.prototype.hasOwnProperty.call(defs, k))
-  out({ version, atFloor, missing })
+  // options the lane passes only where the npm defines them (not required: an npm without them is still served)
+  const defined = (Array.isArray(input.optional) ? input.optional : []).filter((k) => Object.prototype.hasOwnProperty.call(defs, k))
+  out({ version, atFloor, missing, defined })
 } else if (mode === 'selection') {
   const env = mod('npm-install-checks/lib/current-env.js')
   const cfg = input.config
@@ -5197,17 +5199,41 @@ safe_gate_lane_resolve_command() {
   jq -r -s '.[0].command // ""' "${out}"
 }
 
+# The remote-source argument each npm call of the lane carries: ONE source, which the gate's calls and the live suites both read
+# (ticket 2330). $1 the call (projection, frozen_check, frozen_install, probe), $2 whether the npm defines `allow-remote` (1/0).
+# Prints one argument per line. Only the projection (`npm install --package-lock-only`) opens a registry tarball outside npm's install
+# path: for a complete ideal tree arborist cracks open every package that declares bundled dependencies with pacote on the bare
+# tarball URL, which npm 12 (allow-remote defaults to `none`) reads as a remote source and refuses (EALLOWREMOTE). The install path
+# (reify) exempts a registry-resolved tarball itself, and a frozen check or a frozen installation builds no complete tree, so those
+# keep npm's default. The lane's value is on the command line, which outranks the environment and every configuration file; the
+# caller's own `--allow-remote` is refused as an option the lane cannot carry. An npm without the option has no gate to open.
+safe_gate_lane_remote_args() {
+  local call="$1" has="${2:-0}"
+  case "${call}" in
+    projection) [[ "${has}" != 1 ]] || printf '%s\n' "--allow-remote=all" ;;
+    frozen_check|frozen_install|probe) ;;
+    *) return 1 ;;
+  esac
+  return 0
+}
+
 # The npm is new enough and defines every option the lane passes.
 safe_gate_lane_capability() {
   local in="${SAFE_GATE_LANE_SCRATCH}/capability.in" out="${SAFE_GATE_LANE_SCRATCH}/capability.out" floor="11.12.1"
   jq -n --arg floor "${floor}" '$ARGS.positional as $o | {floor: $floor, options: $o}' \
-    --args allow-git git replace-registry-host cache logs-dir logs-max heading color loglevel min-release-age min-release-age-exclude workspaces > "${in}" || return 1
+    --args allow-git git replace-registry-host cache logs-dir logs-max heading color loglevel min-release-age min-release-age-exclude workspaces \
+    | jq -c --argjson opt '["allow-remote"]' '. + {optional: $opt}' > "${in}" || return 1
   safe_gate_lane_probe_node capability "${in}" "${out}" || return 1
   # a positive "this npm lacks them" needs a semantic version and options that were asked about
   jq -e -s 'length == 1 and (.[0] | (.version | type == "string") and (.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.+-]*)?$"))
       and (.atFloor | type == "boolean") and (.missing | type == "array")
+      and ((.defined // []) | type == "array" and ([.[] | . == "allow-remote"] | all))
       and ([.missing[] | . as $m | ["allow-git","git","replace-registry-host","cache","logs-dir","logs-max","heading","color","loglevel","min-release-age","min-release-age-exclude","workspaces"] | index($m) != null] | all))' "${out}" >/dev/null 2>&1 || return 1
   SAFE_GATE_LANE_CAP_VERSION="$(jq -r -s '.[0].version' "${out}")"
+  # whether this npm defines allow-remote (npm 11.17 and later; its default is `all` to 11.x and `none` from 12): read from its own
+  # definitions, never from its version
+  SAFE_GATE_LANE_HAS_ALLOW_REMOTE=0
+  if jq -e -s '.[0] | (.defined // []) | index("allow-remote") != null' "${out}" >/dev/null 2>&1; then SAFE_GATE_LANE_HAS_ALLOW_REMOTE=1; fi
   jq -e -s '.[0] | .atFloor == true and (.missing | length) == 0' "${out}" >/dev/null 2>&1 || {
     SAFE_GATE_LANE_REASON="an npm (${SAFE_GATE_LANE_CAP_VERSION}) that is older than ${floor} or does not define $(jq -r -s '.[0].missing | join(", ")' "${out}") — it cannot be shown to keep git sources out"
     return 2
@@ -7048,7 +7074,7 @@ safe_gate_project_lane_cleanup() {
   safe_gate_project_lane_unlock
   unset SAFE_GATE_LANE_SCRATCH SAFE_GATE_LANE_LOCKFD SAFE_GATE_LANE_NPM SAFE_GATE_LANE_ENV SAFE_GATE_LANE_NODE \
     SAFE_GATE_LANE_NPM_DIR SAFE_GATE_LANE_GIT SAFE_GATE_LANE_REASON SAFE_GATE_LANE_CORE SAFE_GATE_LANE_BIND_PID \
-    SAFE_GATE_LANE_SEL SAFE_GATE_LANE_ADMIT_BASELINE SAFE_GATE_LANE_ADMIT_SNAPSHOT SAFE_GATE_LANE_NOGIT SAFE_GATE_LANE_NPM_LAUNCHER SAFE_GATE_LANE_SIGNAL SAFE_GATE_LANE_DEFER SAFE_GATE_LANE_CAP_VERSION SAFE_GATE_LANE_PROMPT_PID
+    SAFE_GATE_LANE_SEL SAFE_GATE_LANE_ADMIT_BASELINE SAFE_GATE_LANE_ADMIT_SNAPSHOT SAFE_GATE_LANE_NOGIT SAFE_GATE_LANE_NPM_LAUNCHER SAFE_GATE_LANE_SIGNAL SAFE_GATE_LANE_DEFER SAFE_GATE_LANE_CAP_VERSION SAFE_GATE_LANE_HAS_ALLOW_REMOTE SAFE_GATE_LANE_PROMPT_PID
   return 0
 }
 
@@ -8792,8 +8818,10 @@ safe_gate_project_lane_run() {
       safe_gate_project_lane_refuse_kind project_shape 100 "${verb}" "npm ${verb} on a project with no lockfile is not covered by the project lane: without one npm works from the installed tree, which the lane does not read" "run npm install first, so that the project has a lockfile, then retry"
       return $?
     fi
+    local -a remote_args=()
+    mapfile -t remote_args < <(safe_gate_lane_remote_args projection "${SAFE_GATE_LANE_HAS_ALLOW_REMOTE:-0}")
     safe_gate_lane_npm_in "${proj}" --package-lock-only --ignore-scripts --no-audit --no-fund \
-      "--git=${SAFE_GATE_LANE_GIT}" --allow-git=none "${dest[@]}" "${capture_flags[@]}" ${pin_args[@]+"${pin_args[@]}"} "${proj_args[@]}" >"${scratch}/npm-projection.log" 2>&1 || rc=$?
+      "--git=${SAFE_GATE_LANE_GIT}" --allow-git=none "${dest[@]}" "${capture_flags[@]}" ${pin_args[@]+"${pin_args[@]}"} "${proj_args[@]}" ${remote_args[@]+"${remote_args[@]}"} >"${scratch}/npm-projection.log" 2>&1 || rc=$?
     if (( rc != 0 )); then
       safe_gate_lane_show_npm_error "${scratch}/npm-projection.log"
       safe_gate_project_lane_refuse "${rc}" "${verb}" "the projection failed with npm exit ${rc}${SAFE_GATE_LANE_NPM_CODE:+ (code ${SAFE_GATE_LANE_NPM_CODE})}; ${SAFE_GATE_LANE_NPM_SHOWN_TEXT}" "fix the cause npm printed and retry"
