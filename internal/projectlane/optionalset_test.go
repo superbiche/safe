@@ -536,3 +536,28 @@ func TestOptionalSetOnTheRealHiddenLockfileSizes(t *testing.T) {
 		}
 	}
 }
+
+// The set under a workspace member's own node_modules, when npm created no such directory: that site of the verifier
+// asks the same question as every other, and a member is a project node (what it needs is never in a set).
+func TestOptionalSetUnderAnAbsentMemberNodeModules(t *testing.T) {
+	f, sel := makeWorkspaceTreeFx(t, true)
+	before := f.verify(sel)
+	expectProblems(t, before, nil)
+	f.write("packages/alpha/package.json", `{"name":"@ws/alpha","version":"1.0.0","bin":{"alpha-cli":"bin/cli.js"},"dependencies":{"shared":"1.0.0"},"optionalDependencies":{"bind":"1.0.0"}}`)
+	f.lock["packages/alpha"]["optionalDependencies"] = map[string]string{"bind": "1.0.0"}
+	f.entry("packages/alpha/node_modules/bind", "bind", "1.0.0", optEntry(map[string]any{"cpu": []string{"wasm32"}, "dependencies": map[string]any{"runtime": "1.0.0"}}))
+	f.entry("packages/alpha/node_modules/runtime", "runtime", "1.0.0", optEntry(nil))
+	report := f.verify(sel)
+	expectProblems(t, report, nil)
+	if report.Absent != before.Absent+2 {
+		t.Fatalf("absent = %d, want %d: the binding and what only it needed", report.Absent, before.Absent+2)
+	}
+	// the platform unstated: no seed, and both are required
+	expectProblems(t, f.verify(Selection{Members: sel.Members}), map[string]string{
+		"packages/alpha/node_modules/bind": "missing", "packages/alpha/node_modules/runtime": "missing",
+	})
+	// the member itself needs the runtime: a project node is outside every set
+	f.write("packages/alpha/package.json", `{"name":"@ws/alpha","version":"1.0.0","bin":{"alpha-cli":"bin/cli.js"},"dependencies":{"shared":"1.0.0","runtime":"1.0.0"},"optionalDependencies":{"bind":"1.0.0"}}`)
+	f.lock["packages/alpha"]["dependencies"] = map[string]string{"shared": "1.0.0", "runtime": "1.0.0"}
+	expectProblems(t, f.verify(sel), map[string]string{"packages/alpha/node_modules/runtime": "missing"})
+}
