@@ -751,6 +751,29 @@ case_registry_config_is_part_of_the_key() {
   pass "$FUNCNAME"
 }
 
+case_python_build_config_is_part_of_the_key() {
+  # Ticket 313: pip-audit audits a pyproject by path, and resolving a project with dynamic dependencies reads setup.cfg or setup.py beside it.
+  # A change to either alone, pyproject.toml unchanged, must not replay the earlier pip-audit verdict.
+  prepare_case "python-build-config"
+  printf '[build-system]\nrequires = ["setuptools"]\nbuild-backend = "setuptools.build_meta"\n[project]\nname = "demo"\nversion = "1.0.0"\ndynamic = ["dependencies"]\n' > "$CASE_PROJECT/pyproject.toml"
+  printf '[options]\ninstall_requires =\n    requests==2.31.0\n' > "$CASE_PROJECT/setup.cfg"
+  run_scan
+  run_scan
+  assert_hit "$FUNCNAME" || return
+  printf '[options]\ninstall_requires =\n    requests==2.0.0\n' > "$CASE_PROJECT/setup.cfg"
+  run_scan
+  assert_no_hit "$FUNCNAME (setup.cfg changed)" || return
+  assert_scanners_ran "$FUNCNAME (setup.cfg changed)" || return
+  grep -q '^pip-audit' "$SCANNER_LOG" || { printf 'pip-audit did not run again:\n%s\n' "$(cat "$SCANNER_LOG")" >&2; fail "$FUNCNAME (setup.cfg changed: pip-audit)"; return; }
+  run_scan
+  assert_hit "$FUNCNAME (setup.cfg unchanged since)" || return
+  printf 'from setuptools import setup\nsetup(install_requires=["urllib3==1.26.0"])\n' > "$CASE_PROJECT/setup.py"
+  run_scan
+  assert_no_hit "$FUNCNAME (setup.py appeared)" || return
+  assert_scanners_ran "$FUNCNAME (setup.py appeared)" || return
+  pass "$FUNCNAME"
+}
+
 case_scanner_set_change_invalidates() {
   prepare_case "scanner-set"
   printf 'requests==2.32.0\n' > "$CASE_PROJECT/requirements.txt"
@@ -947,6 +970,7 @@ main() {
     case_key_is_independent_of_the_staging_directory \
     case_symlinked_evidence_is_hashed \
     case_registry_config_is_part_of_the_key \
+    case_python_build_config_is_part_of_the_key \
     case_scanner_set_change_invalidates \
     case_config_created_during_the_scan_is_not_cached \
     case_installed_tree_composer_result_is_never_cached \

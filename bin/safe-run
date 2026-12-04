@@ -1502,7 +1502,7 @@ run_sandbox() {
     sh -c "$in_cmd"
   )
 
-  local container_id exit_code=0 sbom_tmp="" grype_json="" critical_count=0 grype_output=""
+  local container_id exit_code=0 sbom_tmp="" grype_json="" critical_count=0 grype_output="" prior_exit_trap=""
   container_id=$(safe_podman "${podman_args[@]}")
   [[ -n "$container_id" ]] || die "failed to create sandbox container"
 
@@ -1520,7 +1520,13 @@ run_sandbox() {
   syft_exe="$(safe_run_scanner syft || true)"
   grype_exe="$(safe_run_scanner grype || true)"
   if [[ -n "$syft_exe" ]]; then
-    sbom_tmp="/tmp/safe-run-sbom-${container_id:0:12}.json"
+    # The SBOM is a result file the runner writes and reads back: made by mktemp under safe's own scratch (ticket 2106), never a name in a shared directory that another process
+    # could know from the container id and place first. Removed on every exit path: the trap covers an interruption between syft's write and grype's read.
+    sbom_tmp=$(safe_scratch_ensure; mktemp) || sbom_tmp=""
+  fi
+  if [[ -n "$sbom_tmp" ]]; then
+    prior_exit_trap="$(trap -p EXIT)"
+    trap 'rm -f -- "$sbom_tmp" ${grype_json:+"$grype_json"}' EXIT
     if safe_run_probed "$syft_exe" "podman:$container_id" -o cyclonedx-json > "$sbom_tmp" 2>/dev/null; then
       if [[ -n "$grype_exe" ]]; then
         grype_json=$(safe_scratch_ensure; mktemp)
@@ -1535,10 +1541,10 @@ run_sandbox() {
             SANDBOX_AUDIT_EXTRA="sbom_vulns=0"
           fi
         fi
-        [[ -n "$grype_json" ]] && rm -f "$grype_json"
       fi
     fi
-    [[ -n "$sbom_tmp" ]] && rm -f "$sbom_tmp"
+    rm -f -- "$sbom_tmp" ${grype_json:+"$grype_json"}
+    if [[ -n "$prior_exit_trap" ]]; then eval "$prior_exit_trap"; else trap - EXIT; fi
   fi
 
   safe_podman rm "$container_id" >/dev/null 2>&1 || true
@@ -2333,7 +2339,7 @@ host_allow_export_allowances() {
     [ .packages | to_entries[]
       | .value as $val
       | select(($val | type) == "object")
-      | select($verdicts | index($val.verdict // "") != null)
+      | select($val.verdict | IN($verdicts[]))   # equality with an exportable verdict: a verdict that is not a string (a list, ticket 2130) is never selected
       | select(($val.source // "implicit-default") == "implicit-default")
       | select(($val.version | type) == "string" and ($val.version | test("^v?[0-9][A-Za-z0-9.+_!-]*$"))
                and ($val.version | sub("^v"; "") | split("-")[0] | split("+")[0] | split(".") | map(select(. == "x" or . == "X")) | length == 0))

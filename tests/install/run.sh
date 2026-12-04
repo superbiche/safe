@@ -4435,8 +4435,33 @@ case_broken_scanner_warns_and_proceeds() {
     SAFE_AUDIT_SCAN_ECOSYSTEM_AUDITS='[{"scanner":"npm-audit","status":"error","total":0,"critical":0,"high":0,"medium":0,"low":0,"unknown":0,"note":"npm-audit failed (exit 1)"}]' \
     SAFE_INSTALL_TEST_SCRIPT='npm ci' run_zsh
   assert_status 0 "$FUNCNAME" || return
-  assert_err_contains_fragment 'scanner failure (npm-audit)' "$FUNCNAME" || return
+  assert_err_contains_fragment 'safe install: scanner coverage: npm-audit error; that coverage is missing — safe doctor' "$FUNCNAME" || return
   assert_log_contains $'REAL\tnpm\tci' "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+# Ticket 1695: the coverage line is decided from the scanner's STATUS, the producer's rule, never from its note. A partial osv-scanner whose note
+# says neither "fail" nor "error", an unavailable syft and a tool the scan went without under --allow-missing-tools (skipped) are each named
+# with their status word; a note that says "failed" under a status that is ok is not a gap; a coverage section that cannot be read is said as
+# unknown, never as no gap. The install proceeds in every case (the documented policy: only critical findings stop it).
+case_scan_coverage_line_reads_the_status_not_the_note() {
+  prepare_case "scan-coverage-status"
+  touch "${WORK_DIR}/package.json"
+  SAFE_AUDIT_SCAN_STATUS=0 SAFE_AUDIT_SCAN_VERDICT=WARN \
+    SAFE_AUDIT_SCAN_TOOL_STATUS='{"osv-scanner":{"status":"partial","note":"osv-scanner could not read a lockfile"},"syft":{"status":"unavailable","note":"syft unavailable"},"grype":{"status":"ok","note":"it failed with an error"}}' \
+    SAFE_AUDIT_SCAN_ECOSYSTEM_AUDITS='[{"scanner":"npm-audit","status":"covered","note":null},{"scanner":"cargo-audit","status":"skipped","note":"cargo-audit unavailable"},{"scanner":"pip-audit","status":"ok","note":"no error"}]' \
+    SAFE_INSTALL_TEST_SCRIPT='npm ci' run_zsh
+  assert_status 0 "$FUNCNAME" || return
+  assert_err_contains_fragment 'safe install: scanner coverage: cargo-audit skipped, osv-scanner partial, syft unavailable; that coverage is missing — safe doctor' "$FUNCNAME" || return
+  assert_err_not_contains_fragment 'grype' "$FUNCNAME: an ok status with a note that says failed is not a gap" || return
+  assert_err_not_contains_fragment 'npm-audit' "$FUNCNAME: a covered workspace member is not a gap" || return
+  assert_log_contains $'REAL\tnpm\tci' "$FUNCNAME" || return
+  prepare_case "scan-coverage-unreadable"
+  touch "${WORK_DIR}/package.json"
+  SAFE_AUDIT_SCAN_STATUS=0 SAFE_AUDIT_SCAN_NO_COVERAGE=1 SAFE_INSTALL_TEST_SCRIPT='npm ci' run_zsh
+  assert_status 0 "$FUNCNAME: unreadable" || return
+  assert_err_contains_fragment 'safe install: scanner coverage could not be read; that coverage is unknown — safe doctor' "$FUNCNAME: unreadable" || return
+  assert_log_contains $'REAL\tnpm\tci' "$FUNCNAME: unreadable" || return
   pass "$FUNCNAME"
 }
 
@@ -19427,6 +19452,7 @@ main() {
     case_uv_plural_spellings_and_format_control \
     case_pnpm_run_verbs_cannot_auto_install \
     case_broken_scanner_warns_and_proceeds \
+    case_scan_coverage_line_reads_the_status_not_the_note \
     case_malformed_result_document_is_not_read_as_clean \
     case_unwritable_result_destination_blocks_without_operator \
     case_no_verdict_scan_warns_and_proceeds_at_operator_terminal \

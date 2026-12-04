@@ -42,6 +42,9 @@ printf '{"follow":{"signers":["%s"]}}\n' "$fingerprint" > "$SAFE_RUN_CONFIG_DIR/
 checkout="$tmp/checkout"
 origin="$tmp/origin.git"
 git clone --quiet --no-hardlinks "$ROOT" "$checkout"
+# The fixture names the branch it pushes (ticket 2137): a clone of a checkout whose HEAD is detached (a detached worktree, a commit, a tag)
+# is detached too, and a push of HEAD by name then has no branch to push. release-follow is the branch the origin's HEAD names below.
+git -C "$checkout" checkout --quiet -B release-follow
 git init --bare --quiet "$origin"
 git -C "$checkout" remote set-url origin "$origin"
 git -C "$checkout" config user.name 'L7 test'
@@ -69,7 +72,7 @@ for __i in $(seq 1 23); do
   RV[$__i]="$(printf '%s.%d' "${base_version%.*}" "$(( ${base_version##*.} + __i ))")"
 done
 git -C "$checkout" tag -s -u "$fingerprint" -m "$base_version" "v$base_version"
-git -C "$checkout" push --quiet --set-upstream origin HEAD
+git -C "$checkout" push --quiet --set-upstream origin release-follow
 git -C "$checkout" push --quiet origin "refs/tags/v$base_version"
 git --git-dir "$origin" symbolic-ref HEAD refs/heads/release-follow
 git -C "$checkout" remote set-head origin -a >/dev/null 2>&1 || true
@@ -274,6 +277,10 @@ pass 'older release tags cannot downgrade'
 bad_repo="$tmp/bad-repo"
 git clone --quiet --no-hardlinks "$checkout" "$bad_repo"
 git -C "$bad_repo" remote set-url origin "$origin"
+# A clone does not carry the checkout's identity, and the scratch HOME has none: on a host whose name has no domain, git cannot
+# make one up and the commit below fails (ticket 2137's proof run, on tuxedo). The fixture names its own author, as $checkout does.
+git -C "$bad_repo" config user.name 'L7 unrelated'
+git -C "$bad_repo" config user.email unrelated@example.invalid
 git -C "$bad_repo" checkout --quiet --orphan unrelated
 git -C "$bad_repo" rm -rf --quiet .
 printf "${RV[9]}\n" > "$bad_repo/VERSION"

@@ -276,20 +276,36 @@ if grep -q 'HOME=' "$SC" && ! grep -vq "HOME=$RH\$" "$SC"; then pass "the same r
 else fail "same run, scanners: [$(sort -u "$SC" | tr '\n' ';')]"; fi
 
 # --- 17. the remote audit's ssh runs under the operator's home and takes the agent socket from the caller; no other tool does -----------------------------------------------------------
-# A real ssh (a plain tool of the system directories) runs with a ProxyCommand that is a recorder: it is given ssh's own environment (the host word of the stand-in machine is the option that names it).
-if [[ ! -x /usr/bin/ssh ]]; then
-  pass "remote audit ssh: skipped (no /usr/bin/ssh on this machine)"
-elif [[ "$(env -i PATH=/usr/bin:/bin HOME=/tmp /usr/bin/ssh -G probe.example.test 2>&1)" == *"Bad owner or permissions"* ]]; then
-  pass "remote audit ssh: skipped (ssh refuses the system configuration here: a user namespace shows root-owned files as another owner)"
-else
-  SSHSEEN="$W/ssh.seen"; : > "$SSHSEEN"; mkdir -p "$RH/.ssh"; chmod 700 "$RH/.ssh"
-  printf '#!/usr/bin/bash\nprintf "HOME=%%s SOCK=%%s\\n" "$HOME" "${SSH_AUTH_SOCK-unset}" >> %q\nexit 1\n' "$SSHSEEN" > "$W/ssh-recorder"; chmod +x "$W/ssh-recorder"
-  mkdir -p "$(safe_test_root "$L" config)/audit"
-  printf '{"machines":{"local":{"type":"local"},"remote1":{"type":"ssh","host":"-oProxyCommand=%s"}}}\n' "$W/ssh-recorder" > "$(safe_test_root "$L" config)/audit/machines.json"
-  ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$W/caller-home" SSH_AUTH_SOCK="$W/agent-of-the-caller.sock" "$L/safe-audit" machine-audit --deps-only --machine remote1 ) >"$W/out" 2>"$W/err"; RC=$?
-  if grep -qx "HOME=$RH SOCK=$W/agent-of-the-caller.sock" "$SSHSEEN"; then pass "remote audit: ssh runs under the operator's home (its configuration was read there) and is handed the caller's SSH_AUTH_SOCK"
-  else fail "remote audit ssh: rc=$RC seen=[$(cat "$SSHSEEN" | tr "\n" ";")] $(head -c 1500 "$W/err" | tr "\n" "|")"; fi
-fi
+# An ssh stand-in in the layout's tool directory records the environment and the words it is given (ticket 2107: the host word is no longer the option that names a recorder).
+SSHSEEN="$W/ssh.seen"; : > "$SSHSEEN"; mkdir -p "$RH/.ssh"; chmod 700 "$RH/.ssh"
+printf '#!/usr/bin/bash\nprintf "HOME=%%s SOCK=%%s\\n" "$HOME" "${SSH_AUTH_SOCK-unset}" >> %q\nprintf "ARGV" >> %q; printf " [%%s]" "$@" >> %q; printf "\\n" >> %q\nexit 255\n' "$SSHSEEN" "$SSHSEEN" "$SSHSEEN" "$SSHSEEN" > "$TOOLS/ssh"; chmod +x "$TOOLS/ssh"
+mkdir -p "$(safe_test_root "$L" config)/audit"
+MACHINES="$(safe_test_root "$L" config)/audit/machines.json"
+printf '{"machines":{"local":{"type":"local"},"remote1":{"type":"ssh","host":"remote1.example.test"}}}\n' > "$MACHINES"
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$W/caller-home" SSH_AUTH_SOCK="$W/agent-of-the-caller.sock" "$L/safe-audit" machine-audit --deps-only --machine remote1 ) >"$W/out" 2>"$W/err"; RC=$?
+if grep -qx "HOME=$RH SOCK=$W/agent-of-the-caller.sock" "$SSHSEEN"; then pass "remote audit: ssh runs under the operator's home (its configuration is read there) and is handed the caller's SSH_AUTH_SOCK"
+else fail "remote audit ssh: rc=$RC seen=[$(cat "$SSHSEEN" | tr "\n" ";")] $(head -c 1500 "$W/err" | tr "\n" "|")"; fi
+if grep -q '^ARGV' "$SSHSEEN" && ! grep '^ARGV' "$SSHSEEN" | grep -vq ' \[--\] \[remote1.example.test\]'; then pass "remote audit: every ssh call takes the host word after the end-of-options marker (ticket 2107)"
+else fail "remote audit ssh argv: [$(grep '^ARGV' "$SSHSEEN" | tr "\n" ";")]"; fi
+
+# --- 17b. a host word that starts with a dash is refused with one line where the machine is resolved, and ssh never starts (ticket 2107) --------------------------------------------------
+PROXYRAN="$W/proxy.ran"; rm -f "$PROXYRAN"
+printf '#!/usr/bin/bash\nprintf "ran\\n" >> %q\nexit 1\n' "$PROXYRAN" > "$W/proxy-program"; chmod +x "$W/proxy-program"
+printf '{"machines":{"local":{"type":"local"},"remote1":{"type":"ssh","host":"-oProxyCommand=%s"}}}\n' "$W/proxy-program" > "$MACHINES"
+dash_refused() { # <label> <expected phrase> <auditor args...>: refused 1 with one line naming the dash, no ssh, no proxy program
+  local label="$1" phrase="$2"; shift 2
+  : > "$SSHSEEN"
+  ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$W/caller-home" "$L/safe-audit" "$@" ) >"$W/out" 2>"$W/err"; RC=$?
+  if [[ "$RC" == 1 && "$(wc -l < "$W/err")" -eq 1 ]] && grep -q "$phrase" "$W/err" && grep -q 'starts with a dash, which ssh would read as an option; refused' "$W/err" \
+     && [[ ! -s "$SSHSEEN" && ! -e "$PROXYRAN" ]]; then pass "dash host refused: $label (one line, no ssh started)"
+  else fail "dash host $label: rc=$RC ssh=[$(tr "\n" ";" < "$SSHSEEN")] proxy=$([[ -e "$PROXYRAN" ]] && echo ran || echo no) err=[$(head -c 600 "$W/err" | tr "\n" "|")]"; fi
+}
+dash_refused "a configured machine's host, machine-audit --machine" "its host" machine-audit --deps-only --machine remote1
+dash_refused "a configured machine's host, machine-audit --all" "its host" machine-audit --deps-only --all
+dash_refused "a configured machine's host, setup <machine>" "its host" setup remote1
+dash_refused "a configured machine's host, ioc --machine" "its host" ioc some-identifier --machine remote1
+dash_refused "an unconfigured machine name taken as the host" "machine -oProxyCommand" machine-audit --deps-only --machine "-oProxyCommand=$W/proxy-program"
+rm -f "$TOOLS/ssh" "$MACHINES"
 
 # --- 18. doctor --json: the probes of the report run as the tools run (podman under the record's home), and the components record is shown -------------------------------------------------
 ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe" doctor --json ) >"$W/out" 2>"$W/err"; RC=$?

@@ -229,9 +229,15 @@ scanners could not attribute to an ecosystem: a `yarn install` does not stop on
 a PHP advisory it cannot change. Critical findings of the project's other
 ecosystems are named on stderr, never dropped silently. A document without that
 breakdown, or whose breakdown does not add up to its total, gates on the total. A scanner that ran
-and failed does not stop the install, and it is named in a warning rather than
+and failed, or gave only part of its coverage, does not stop the install, and it is named in a warning rather than
 passing silently: the install proceeds, but what was not checked is said out
-loud.
+loud, in one line read from each scanner's status (never from its note): every
+scanner whose status is not `ok` (on an ecosystem audit row, nor `covered`) with
+its status word, a tool the scan went without under `--allow-missing-tools`
+(`skipped`) included — `safe install: scanner coverage: osv-scanner partial,
+syft unavailable; that coverage is missing — safe doctor` — or `scanner coverage
+could not be read; that coverage is unknown` when the document's coverage
+sections cannot be read.
 
 A scan that produced **no verdict at all** is different, and it is one terminus
 whatever the cause (ruled 2026-11-17): the scan failed outright (a non-zero exit

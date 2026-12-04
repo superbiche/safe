@@ -642,12 +642,16 @@ safe_ssh_run() {
   fi
 }
 
+# ssh and scp take the host word after an end-of-options marker (ticket 2107): a word that starts with a dash is an operand, never an option such as `-oProxyCommand=<program>`.
+# The machine's host is refused before it gets here (machine_host_refusal); the marker is the second wall. ssh_batch <host> [command...]; scp_batch <source>... <target>.
 ssh_batch() {
-  safe_ssh_run ssh -o BatchMode=yes -o ConnectTimeout="$SSH_CONNECT_TIMEOUT" -o ConnectionAttempts=1 "$@"
+  local host="$1"
+  shift
+  safe_ssh_run ssh -o BatchMode=yes -o ConnectTimeout="$SSH_CONNECT_TIMEOUT" -o ConnectionAttempts=1 -- "$host" "$@"
 }
 
 scp_batch() {
-  safe_ssh_run scp -o BatchMode=yes -o ConnectTimeout="$SSH_CONNECT_TIMEOUT" -o ConnectionAttempts=1 "$@"
+  safe_ssh_run scp -o BatchMode=yes -o ConnectTimeout="$SSH_CONNECT_TIMEOUT" -o ConnectionAttempts=1 -q -- "$@"
 }
 
 descendant_pids() {
@@ -954,12 +958,42 @@ machine_type() {
   fi
 }
 
-machine_host() {
+# A machine's host word: the configured `host`, or the name itself for a machine the machines file does not hold. A word that starts with a dash would reach ssh as an option
+# (`-oProxyCommand=<program>` starts that program, ticket 2107): machine_host prints nothing for it and fails, and the commands that resolve a machine refuse it first (machine_host_refusal).
+machine_host_word() {
   if machine_is_configured "$1"; then
     jq -r --arg m "$1" '.machines[$m].host // empty' "$MACHINES_FILE"
   else
     printf '%s' "$1"
   fi
+}
+
+machine_host() {
+  local host
+  host="$(machine_host_word "$1")"
+  [[ "$host" != -* ]] || return 1
+  printf '%s' "$host"
+}
+
+# machine_host_refusal <machine>: the one refusal line for an ssh machine whose host word starts with a dash, empty when the machine may be reached.
+machine_host_refusal() {
+  local machine="$1" host
+  [[ "$(machine_type "$machine")" == "ssh" ]] || return 0
+  host="$(machine_host_word "$machine")"
+  [[ "$host" == -* ]] || return 0
+  if machine_is_configured "$machine"; then
+    printf 'machine %s: its host %s in %s starts with a dash, which ssh would read as an option; refused' "$(printf '%q' "$machine")" "$(printf '%q' "$host")" "$MACHINES_FILE"
+  else
+    printf 'machine %s starts with a dash, which ssh would read as an option; refused' "$(printf '%q' "$machine")"
+  fi
+}
+
+refuse_unsafe_machine_hosts() {
+  local m refusal
+  for m in "$@"; do
+    refusal="$(machine_host_refusal "$m")"
+    [[ -z "$refusal" ]] || die "$refusal"
+  done
 }
 
 machine_scan_root() {
@@ -1020,6 +1054,7 @@ parse_machine_targets() {
   for m in "${MACHINE_TARGETS[@]}"; do
     [[ "$(machine_type "$m")" == "local" || "$(machine_type "$m")" == "ssh" ]] || die "unknown machine: $m"
   done
+  refuse_unsafe_machine_hosts "${MACHINE_TARGETS[@]}"
 }
 
 run_machine_capture() {
@@ -1042,7 +1077,7 @@ run_machine_stream() {
   else
     local host
     host=$(machine_host "$machine")
-    safe_ssh_run ssh -t -o ConnectTimeout="$SSH_CONNECT_TIMEOUT" -o ConnectionAttempts=1 "$host" "bash -lc $(printf '%q' "$cmd")"
+    safe_ssh_run ssh -t -o ConnectTimeout="$SSH_CONNECT_TIMEOUT" -o ConnectionAttempts=1 -- "$host" "bash -lc $(printf '%q' "$cmd")"
   fi
 }
 
@@ -4349,10 +4384,12 @@ scan_cache_result_is_cacheable() {
 # by `npm audit` while being invisible to the hash, and it has no reason to
 # track files that are not dependency evidence but still change what a scanner
 # asks (`.npmrc` selects the registry npm audit queries; `.safe-audit` decides
-# which ecosystems are audited at all). This enumerates both.
+# which ecosystems are audited at all; `setup.cfg` and `setup.py` hold the
+# dynamic dependencies pip-audit resolves when it audits a pyproject by path,
+# ticket 313). This enumerates both.
 SCAN_CACHE_EXTRA_EVIDENCE=(
   package.json package-lock.json npm-shrinkwrap.json pnpm-lock.yaml yarn.lock bun.lock bun.lockb .npmrc
-  requirements.txt requirements-dev.txt pyproject.toml uv.lock poetry.lock Pipfile.lock
+  requirements.txt requirements-dev.txt pyproject.toml setup.cfg setup.py uv.lock poetry.lock Pipfile.lock
   composer.json composer.lock Cargo.toml Cargo.lock go.mod go.sum
   pom.xml gradle.lockfile build.gradle build.gradle.kts .safe-audit
 )
@@ -6598,7 +6635,7 @@ scan_remote_with_local_bundles_into_result() {
   remote_tmp=$(ssh_batch "$host" 'tmp=$(mktemp -d); mkdir -p "$tmp/bin"; printf "%s" "$tmp"')
   [[ -n "$remote_tmp" ]] || return 1
 
-  if ! scp_batch -q \
+  if ! scp_batch \
     "$(local_scanner_path "syft")" \
     "$host:$remote_tmp/bin/"; then
     ssh_batch "$host" "rm -rf $(printf '%q' "$remote_tmp")" >/dev/null 2>&1 || true
@@ -7395,6 +7432,41 @@ def vge($a; $b): ($a | vparse) >= ($b | vparse);
 def vgt($a; $b): ($a | vparse) > ($b | vparse);
 def veq($a; $b): ($a | vparse) == ($b | vparse);
 '
+
+# install.cooldown_days and install.cooldown_security_fix, read ONE way by the auditor and the project lane (ticket 1681): the same text in bin/safe-audit and lib/gate-lib.sh
+# (tests/contract/drift.sh holds the copies identical). Argument: the configuration's `install` object as JSON. install.cooldown_days is a whole number of days, 0 disables, and a
+# missing value, a negative or genuinely fractional number, a string that is not digits and any other type read as 3; install.cooldown_security_fix is exempt or enforce (exempt
+# otherwise). The value is read BY VALUE and checked before any arithmetic: a JSON number is a whole number of days when it equals its integer part (4e3 is 4000, 36500.0 is 36500),
+# a digit string is decimal (leading zeros are not part of the value: "08" is 8); a value beyond the longest window the gate honours (36500 days; 4e4, 1e50, 19 digits) is a
+# configuration error, never capped or wrapped (shell arithmetic would wrap a value of 19 digits or more, and turn the cooldown off without a word).
+# Prints "<days> <mode>" and returns 0, or prints the configured text (40 characters at most) and returns 2 (out of range).
+safe_cooldown_policy_read() {
+  local install="$1" days=3 fix=exempt digits
+  days="$(jq -r '
+    (.cooldown_days? // 3) as $v
+    | if ($v | type) == "number" then
+        (if $v < 0 or $v != ($v | floor) then "3"
+         elif $v > 36500 then "large:" + ($v | tojson)
+         else ($v | floor | tostring) end)
+      elif ($v | type) == "string" then $v
+      else "3" end' <<<"${install}" 2>/dev/null)" || days=3
+  fix="$(jq -r '(.cooldown_security_fix? // "exempt") | tostring' <<<"${install}" 2>/dev/null)" || fix=exempt
+  if [[ "${days}" == large:* ]]; then
+    days="${days#large:}"
+    printf '%s' "${days:0:40}"
+    return 2
+  fi
+  [[ "${days}" =~ ^[0-9]+$ ]] || days=3
+  digits="${days#"${days%%[!0]*}"}"
+  [[ -n "${digits}" ]] || digits=0
+  if (( ${#digits} > 5 )) || (( 10#${digits} > 36500 )); then
+    printf '%s' "${days:0:40}"
+    return 2
+  fi
+  days=$((10#${digits}))
+  [[ "${fix}" == exempt || "${fix}" == enforce ]] || fix=exempt
+  printf '%s %s' "${days}" "${fix}"
+}
 
 install_policy_json() {
   jq -c '.install // {}' "$SAFE_RUN_CONFIG_FILE" 2>/dev/null || printf '{}'
@@ -11279,10 +11351,15 @@ package_audit_command() {
   # primary score.
   local cooldown_days cooldown_security_fix release_line="" release_age="" release_version="" release_published=""
   local release_security_fix_ids="" release_exempt=0 release_ages_json='{}' primary_release_age="" release_info="" release_rc=2
-  cooldown_days=$(install_policy_json | jq -r '.cooldown_days // 3')
-  [[ "$cooldown_days" =~ ^[0-9]+$ ]] || cooldown_days=3
-  cooldown_security_fix=$(install_policy_json | jq -r '.cooldown_security_fix // "exempt"')
-  case "$cooldown_security_fix" in exempt|enforce) ;; *) cooldown_security_fix="exempt" ;; esac
+  # One reading with the project lane (ticket 1681): a value the gate cannot honour is a configuration error that names the key, never a cooldown silently wrapped or turned off.
+  local cooldown_policy="" cooldown_policy_rc=0
+  cooldown_policy="$(safe_cooldown_policy_read "$(install_policy_json)")" || cooldown_policy_rc=$?
+  if (( cooldown_policy_rc != 0 )); then
+    printf 'safe audit: the configuration key install.cooldown_days is %s, which safe cannot honour (a whole number of days from 0 to 36500); set it in the operator'"'"'s run configuration to a whole number of days from 0 to 36500 (0 disables the cooldown), then retry; nothing was decided\n' "$(printf '%q' "$cooldown_policy")" >&2
+    rm -rf "$scratch"
+    return 30
+  fi
+  read -r cooldown_days cooldown_security_fix <<<"$cooldown_policy"
   local release_needed=0
   if (( cooldown_days > 0 )); then
     release_needed=1
@@ -13691,7 +13768,7 @@ install_scanner_bundle_remote() {
   host=$(machine_host "$machine")
   remote_tmp=$(ssh_batch "$host" 'tmp=$(mktemp -d); printf "%s" "$tmp"')
   [[ -n "$remote_tmp" ]] || return 1
-  if ! scp_batch -q "$bundle_path" "$host:$remote_tmp/scanners.tar.gz"; then
+  if ! scp_batch "$bundle_path" "$host:$remote_tmp/scanners.tar.gz"; then
     ssh_batch "$host" "rm -rf $(printf '%q' "$remote_tmp")" >/dev/null 2>&1 || true
     return 1
   fi
@@ -14192,6 +14269,7 @@ setup_command() {
   fi
   if [[ -n "$positional" ]]; then
     MACHINE_TARGETS=("$positional")
+    refuse_unsafe_machine_hosts "${MACHINE_TARGETS[@]}"
   else
     parse_machine_targets default "${args[@]}"
   fi

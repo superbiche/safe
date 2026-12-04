@@ -466,6 +466,13 @@ case_socket_cache_resolver_is_identical_in_safe_and_safe_audit() {
   def_audit="$(sed -n '/^safe_socket_cache_resolve() {/,/^}$/p' "$ROOT/bin/safe-audit")"
   if [[ -n "$def_safe" && "$def_safe" == "$def_audit" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (safe_socket_cache_resolve differs between bin/safe and bin/safe-audit)"; fi
 }
+case_cooldown_reader_is_identical_in_safe_audit_and_gate_lib() {
+  # ONE reading of install.cooldown_days (ticket 1681): the auditor and the project lane must not be able to disagree on the window, or on what is a configuration error.
+  local def_audit def_lib
+  def_audit="$(sed -n '/^safe_cooldown_policy_read() {/,/^}$/p' "$ROOT/bin/safe-audit")"
+  def_lib="$(sed -n '/^safe_cooldown_policy_read() {/,/^}$/p' "$ROOT/lib/gate-lib.sh")"
+  if [[ -n "$def_audit" && "$def_audit" == "$def_lib" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (safe_cooldown_policy_read differs between bin/safe-audit and lib/gate-lib.sh)"; fi
+}
 case_environment_entry_is_identical_in_the_three_programs() {
   # The environment entry (ticket 1682, B3) is one text in safe, safe-run and safe-audit, from its marker to its end marker: a copy that drifts is a program that keeps another environment.
   local a b c
@@ -791,6 +798,7 @@ case_environment_entry_is_identical_in_the_three_programs
 case_deadline_floors_equal_the_defaults_the_gate_computes
 case_roots_layout_is_identical_in_installer_and_uninstaller
 case_socket_cache_resolver_is_identical_in_safe_and_safe_audit
+case_cooldown_reader_is_identical_in_safe_audit_and_gate_lib
 case_npm_option_snapshot_is_consistent_and_reads_like_nopt
 case_lane_structure_lint_is_clean
 case_lane_structure_lint_rejects_the_known_mutations
