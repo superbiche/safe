@@ -281,8 +281,10 @@ pass and warnings under `environment.release_follow`.
   `<config root>/run/config.json` (`~/.config/safe/run/config.json`), is exactly one JSON document, an object, whose
   `install.project_lane` is the boolean `false`.** No file, no key, a file that does not parse, several documents,
   `"false"`, `0` or `null` leave it on: only the plain `false` of one object turns it off, and only that file counts (no
-  variable names another and the caller's home is not read). `bin/safe-run` and `safe doctor` read the same rule; `safe doctor`
-  says the state in one line. With the lane off, an npm project command takes today's gate and says so once, on stderr:
+  variable names another and the caller's home is not read; a link at that path is followed, as for every other key of the
+  file: whoever can write the configuration root can write the switch). `bin/safe-run` and `safe doctor` read the same rule; `safe doctor`
+  says the state in one line. With the lane off, an npm project command takes today's gate and says so once, on stderr (under `mise exec -- npm …` too, where
+  the gate sees the inner command once):
   `safe: project lane: npm <verb> [lane: one-shot, the operator turned the project lane off in the configuration …] — the closure
   is not judged on this route`. On (the default), `npm
   install` (bare or with exact `name@version` registry specs), `npm update`, `npm ci`, `npm dedupe` and
@@ -1121,14 +1123,14 @@ at stake>; <what to do>; details: safe explain`, with exit 100, 102 or 104 (130 
 without a way out. **The last way out of every lane-specific refusal below is the operator's off-switch**, `install.project_lane` set to
 `false` in the run configuration (machine-wide, so it is the last one, and refusal lines never suggest it to an agent). The table
 groups the refusals by what they are, not by site (the lane has some 170 of them, most with their own wording); `tests/contract/lane_lint.py`
-holds it to the code by kind and by exit (a confirmable kind or an exit that is not in the table fails), and `tests/install/run.sh` holds
-each row with a case, named in the last column. "Confirm" is the operator's deliberate confirmation at their terminal (stdin a terminal and
+holds that every confirmable kind of the code has a row here and that the table names the lane's exits and no other; what a row says of its
+exit, of the terminal and of the way out is held by the case named in its last column (`tests/install/run.sh`). "Confirm" is the operator's deliberate confirmation at their terminal (stdin a terminal and
 no agent marker): never asked of an agent session, never recorded as an approval. "Pin" is `safe run one-shot-project add` for the project,
 which serves plain project commands, not a workspace selection, a global command or one under `mise exec`.
 
 | Refusal | Exit | At the operator's terminal | Way out (besides the off-switch) | Case |
 | --- | --- | --- | --- | --- |
-| **`command_form`**: a form of the command the lane does not cover (an option before the verb, `--`, a selector, a workspace selection it cannot read, naming packages to `ci`, `dedupe` or `prune`, `mise exec -- npm …`, a spelling of global mode other than `-g`) | 100 | confirm, once, in the routing phase: the command runs on the one-shot route (today's gate; the closure is not judged) | change the command to a covered form; pin | `case_project_lane_oneshot_each_confirmable_kind_hands_the_command_over` |
+| **`command_form`**: a form of the command the lane does not cover (an option before the verb, `--`, a selector, a workspace selection it cannot read, naming packages to `ci`, `dedupe` or `prune`, `mise exec -- npm …`, a spelling of global mode other than `-g`) | 100 | confirm, once, in the routing phase: the command runs on the one-shot route (today's gate; the closure is not judged) | change the command to a covered form; pin, for a plain project command only (the standing decision serves no workspace selection, global spelling or `mise exec`) | `case_project_lane_oneshot_each_confirmable_kind_hands_the_command_over` |
 | **`project_shape`**: a project shape the lane cannot bind that is not established (an unsupported entry or a shape only in uncommitted changes) | 100 | confirm | commit or remove the cause; pin | same |
 | **`npm_capability`**: the selected npm lacks what the lane needs (it needs 11.17.0 or later) | 100 | confirm | use an npm the lane can drive; pin | same |
 | **`npm_setting`**: an ordinary npm setting the lane cannot carry (host, project or environment) | 100 | confirm | remove the setting; pin | same |
@@ -1136,7 +1138,7 @@ which serves plain project commands, not a workspace selection, a global command
 | a start-up input or a storage destination named by an option, the environment or the configuration (`NODE_OPTIONS`, `--userconfig`, `--cache`, `--logs-dir`, `--script-shell`, `--onload-script`, and the like) | 100 | never | remove it; pin | `case_project_lane_oneshot_a_start_up_input_or_a_destination_is_never_confirmable_however_it_is_named` |
 | a live lockfile or project file that is unsafe or cannot be decoded completely, a link or a special file where a regular one is needed | 100, 102 | never | repair the file; pin | `case_project_lane_oneshot_a_live_input_that_is_unsafe_or_not_completely_decoded_is_never_confirmable` |
 | a workspace shape the lane does not carry, or an ancestor `package.json` it cannot read as npm would | 100 | never | fix the workspace configuration, run from the workspace root, or move the project; pin (not for a workspace selection) | `case_section_a_routing_and_member_paths` (tests/install/project_lane_workspaces.sh) |
-| the lane's own safety: its lock held by another command, its storage, its programs (`safe-core` missing or of another version), an evidence read older than its window | 100, 102 | never | fix the cause and run again (`safe doctor`, `install.sh`, wait for the other command); pin | `case_project_lane_oneshot_a_refusal_that_is_never_confirmable_is_never_asked` |
+| the lane's own safety: its lock held by another command, its storage, its programs (`safe-core` missing or of another version), an evidence read older than its window | 100, 102 | never | fix the cause and run again (`safe doctor`, `install.sh` for a missing or mismatched `safe-core`, wait for the other command); pin, but not while `safe-core` is missing or of another version (the standing decision is read through it) | `case_project_lane_oneshot_a_refusal_that_is_never_confirmable_is_never_asked` |
 | a private-origin finding (a scope not mapped to its registered origin, a name that differs by case, a registry the stores cannot read) | 100, 102, 104 | per [private registries](private-registries.md) | fix the mapping or the store | `tests/install/project_lane_private_origins.sh` |
 | **missing evidence** about what the command introduces (the advisory reading, the baseline, a publish time) | 102 | confirm for this command: nothing is recorded, the lockfile is not recorded as judged | fix the audit infrastructure and run again (breakage, not a package finding) | `case_project_lane_tty_missing_evidence_is_confirmed_for_this_command_only_and_unjudged_advisories_stay_unjudged` |
 | a **malice signal** in the graph (blocklist, malware advisory, a blocking Socket result) | 104 | typed override per artifact, per install, never recorded | none for an agent; choose another package | `case_project_lane_tty_an_agent_session_is_never_prompted_at_any_class` |

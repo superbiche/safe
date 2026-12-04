@@ -1278,7 +1278,8 @@ lane_default() { LANE_STATED=1; } # this case runs on the default and holds some
 lane_state_guard() {
   local script="${SAFE_INSTALL_TEST_SCRIPT:-}" cfg="${HOME_DIR}/.config/safe/run/config.json"
   [[ "${LANE_STATED}" != 1 ]] || return 0
-  [[ "${script}" =~ (^|[;\&|\(]|[[:space:]])npm([[:space:]]+-[^[:space:];\&|]*)*[[:space:]]+(install|i|add|isntall|ins|update|up|upgrade|udpate|ci|clean-install|ic|dedupe|ddp|prune)([[:space:]\;\&|\)]|$) ]] || return 0
+  # options before the verb, each with or without a value of its own (`npm --loglevel info install`): a word that follows an option may be its value
+  [[ "${script}" =~ (^|[;\&|\(]|[[:space:]])npm([[:space:]]+-[^[:space:];\&|]*([[:space:]]+[^-[:space:];\&|][^[:space:];\&|]*)?)*[[:space:]]+(install|i|add|isntall|ins|update|up|upgrade|udpate|ci|clean-install|ic|dedupe|ddp|prune)([[:space:]\;\&|\)]|$) ]] || return 0
   [[ ! "${script}" =~ [[:space:]](-g|--global)([[:space:]=]|$) ]] || return 0
   ! jq -e '.install.project_lane? != null' "${cfg}" >/dev/null 2>&1 || return 0
   local who="" fn
@@ -8604,11 +8605,36 @@ case_project_lane_is_the_default_and_only_one_object_with_false_turns_it_off() {
       fi
     done
   done
+  # A LINK at the operator's path is followed, as for every other key of that file, on purpose and not by accident of `-f`: whoever can write the
+  # configuration root can write the switch, and an operator who keeps the file elsewhere (a dotfiles checkout) keeps their off-switch. The rule
+  # is read through the link exactly as it is read in a file.
+  local kept="${CASE_DIR}/kept-elsewhere.json"
+  rm -f "${HOME_DIR}/.config/safe/run/config.json"
+  ln -s "${kept}" "${HOME_DIR}/.config/safe/run/config.json"
+  for value in '{"install":{"project_lane":false}}' '{"install":{}}' '{"install":{"project_lane":"false"}}'; do
+    printf '%s\n' "${value}" > "${kept}"
+    : > "${LOG_FILE}"
+    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0)" lane_run 'npm dedupe --dry-run'
+    if [[ "${value}" == '{"install":{"project_lane":false}}' ]]; then
+      grep -qP '^REAL\tnpm\tdedupe' "${LOG_FILE}" || { fail "$FUNCNAME: a link to a file that says false: today's gate did not run it"; return; }
+      [[ "$(grep -Fc '[lane: one-shot, the operator turned the project lane off in the configuration' "${ERR_FILE}")" == 1 ]] || { fail "$FUNCNAME: a link to a file that says false: the off line is not said exactly once"; return; }
+    else
+      ! grep -qP '^REAL\tnpm\tdedupe' "${LOG_FILE}" || { fail "$FUNCNAME: a link to ${value}: today's gate ran it"; return; }
+      assert_err_not_contains_fragment 'the operator turned the project lane off' "$FUNCNAME: a link to ${value}" || return
+    fi
+  done
+  # a link that leads nowhere is no file: the lane
+  rm -f "${kept}"
+  : > "${LOG_FILE}"
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0)" lane_run 'npm dedupe --dry-run'
+  ! grep -qP '^REAL\tnpm\tdedupe' "${LOG_FILE}" || { fail "$FUNCNAME: a dangling link: today's gate ran it"; return; }
+  rm -f "${HOME_DIR}/.config/safe/run/config.json"
   pass "$FUNCNAME"
 }
 
 # Off is visible, and nowhere else: one line, once per command, on stderr, ahead of everything today's gate says, so that it is never the
-# final line of a refusal; no line for a global command, an install-test family, the audit-only pass of mise exec or another tool.
+# final line of a refusal; no line for a global command, an install-test family or another tool. Under `mise exec -- npm ...` the gate sees the
+# inner command once, in its audit-only pass, and mise then runs its own npm: the line is said in that pass, once.
 case_project_lane_off_says_so_once_on_stderr_and_never_as_the_final_line() {
   skip_lockdiff_case "$FUNCNAME" || return
   prepare_lockdiff_case "lane-off-line"
@@ -8631,11 +8657,19 @@ case_project_lane_off_says_so_once_on_stderr_and_never_as_the_final_line() {
     SAFE_INSTALL_TEST_SCRIPT="${script}" run_zsh
     [[ "$(grep -Fc '[lane: one-shot, the operator turned the project lane off in the configuration' "${ERR_FILE}")" == 1 ]] || { fail "$FUNCNAME: ${script}: not said once: $(cat "${ERR_FILE}")"; return; }
   done
-  for script in 'npm install -g leftpad@1.3.0' 'npm install-test' 'pnpm install' 'mise exec -- npm install okpkg'; do
+  for script in 'npm install -g leftpad@1.3.0' 'npm install-test' 'pnpm install' 'mise exec -- node script.js' 'mise exec -- npm install -g leftpad@1.3.0'; do
     : > "${LOG_FILE}"
     SAFE_INSTALL_TEST_SCRIPT="${script}" run_zsh
     ! grep -Fq 'the operator turned the project lane off' "${ERR_FILE}" || { fail "$FUNCNAME: ${script}: said it"; return; }
   done
+  # under mise exec: said once (the audit-only pass is the gate's only sight of the inner command), on stderr, and the original mise command runs
+  : > "${LOG_FILE}"
+  SAFE_INSTALL_TEST_SCRIPT='mise exec -- npm install okpkg' run_zsh
+  assert_status 0 "$FUNCNAME: mise exec" || return
+  [[ "$(grep -Fc '[lane: one-shot, the operator turned the project lane off in the configuration' "${ERR_FILE}")" == 1 ]] || { fail "$FUNCNAME: mise exec -- npm install: not said exactly once: $(cat "${ERR_FILE}")"; return; }
+  [[ ! -s "${OUT_FILE}" ]] || { fail "$FUNCNAME: mise exec: something on stdout"; return; }
+  assert_log_contains $'REAL\tmise\texec\t--\tnpm\tinstall\tokpkg' "$FUNCNAME: mise exec" || return
+  assert_log_not_contains_fragment $'REAL\tnpm' "$FUNCNAME: mise exec" || return
   pass "$FUNCNAME"
 }
 
@@ -8690,7 +8724,8 @@ case_critical_scan_in_an_agent_session_refuses_102_on_todays_gate() {
 case_lane_state_guard_refuses_a_case_that_says_nothing() {
   prepare_case "lane-state-guard"
   local before="${FAIL_COUNT}" script got
-  for script in 'npm install' 'npm i left-pad@1.0.0' 'cd x && npm ci' 'FOO=1 npm --silent update' 'mise exec -- npm dedupe' 'npm prune'; do
+  for script in 'npm install' 'npm i left-pad@1.0.0' 'cd x && npm ci' 'FOO=1 npm --silent update' 'mise exec -- npm dedupe' 'npm prune' \
+      'npm --loglevel info install' 'npm --prefix /x ci' 'npm --silent --loglevel info update left-pad'; do
     LANE_STATED=0
     SAFE_INSTALL_TEST_SCRIPT="${script}"; got=0
     lane_state_guard 2>"${CASE_DIR}/guard.err" && got=1
@@ -8698,7 +8733,8 @@ case_lane_state_guard_refuses_a_case_that_says_nothing() {
     grep -q "$FUNCNAME" "${CASE_DIR}/guard.err" || { FAIL_COUNT="${before}"; fail "$FUNCNAME: ${script}: the refusal does not name the case: $(cat "${CASE_DIR}/guard.err")"; return; }
   done
   FAIL_COUNT="${before}"
-  for script in 'npm install -g leftpad@1.3.0' 'npm install --global x' 'npm view left-pad' 'npm exec cowsay' 'pnpm install' 'npm install-test' 'echo npm installed'; do
+  for script in 'npm install -g leftpad@1.3.0' 'npm install --global x' 'npm view left-pad' 'npm exec cowsay' 'pnpm install' 'npm install-test' 'echo npm installed' \
+      'npm --loglevel info view left-pad' 'npm --silent exec cowsay' 'npm --loglevel info install-test'; do
     LANE_STATED=0
     SAFE_INSTALL_TEST_SCRIPT="${script}"
     lane_state_guard 2>/dev/null || { FAIL_COUNT="${before}"; fail "$FUNCNAME: ${script}: refused"; return; }

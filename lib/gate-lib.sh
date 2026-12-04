@@ -11858,10 +11858,11 @@ safe_gate_npm_like() {
           fi
         else
           # Off is visible (ticket 1641): today's gate runs the command, and says once, before it does anything, that the operator
-          # turned the lane off and the closure is not judged. Not for a command global by the plain rule (no project), and not in
-          # an audit-only pass under mise exec, which keeps today's output.
+          # turned the lane off and the closure is not judged. Not for a command global by the plain rule (no project).
+          # Under `mise exec -- npm ...` this audit-only pass is the ONLY time the gate sees the inner command (mise then runs its
+          # own npm, which is no wrapper of the gate): the line is said here, once, or it would never be said.
           # (the install-test families are today's gate whatever the switch says: no line)
-          if [[ "${SAFE_GATE_NO_EXEC:-}" != "1" && -z "${npm_test_family}" ]]; then
+          if [[ -z "${npm_test_family}" ]]; then
             local -a off_args=()
             local +x off_arg
             for off_arg in "$@"; do
