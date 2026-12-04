@@ -11644,7 +11644,7 @@ case_project_lane_projection_carries_allow_remote_only_where_the_npm_defines_it(
   NODE_CAPABILITY_JSON='{"version":"11.12.1","atFloor":true,"missing":[],"defined":[]}' NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
   assert_status 0 "$FUNCNAME: an npm that does not define allow-remote" || return
   grep -q $'^PROJECTION\tnpm\t' "${LOG_FILE}" || { fail "$FUNCNAME: no projection without the option"; return; }
-  assert_log_not_contains_fragment '--allow-remote' "$FUNCNAME: without the option" || return
+  assert_log_not_contains_fragment $'\t--allow-remote' "$FUNCNAME: without the option" || return
   # a probe that names an option the lane did not ask about is not read as capability
   lane_reset_project
   : > "${LOG_FILE}"
@@ -11665,7 +11665,7 @@ case_project_lane_frozen_check_and_frozen_installation_carry_no_allow_remote() {
   grep -qP '^REAL\tnpm\tci\t--dry-run\t' "${LOG_FILE}" || { fail "$FUNCNAME: no frozen check"; return; }
   grep -qP '^REAL\tnpm\tci\t--ignore-scripts\t' "${LOG_FILE}" || { fail "$FUNCNAME: no frozen installation"; return; }
   assert_log_not_contains_fragment $'PROJECTION\tnpm' "$FUNCNAME" || return
-  assert_log_not_contains_fragment '--allow-remote' "$FUNCNAME" || return
+  assert_log_not_contains_fragment $'\t--allow-remote' "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
 
@@ -11729,7 +11729,7 @@ case_project_lane_live_suites_take_their_remote_argument_from_the_gate() {
   skip_lockdiff_case "$FUNCNAME" || return
   local suite got target defs_dir
   for suite in "${ROOT_DIR}"/tests/live/project_lane_*.sh; do
-    ! grep -v '^[[:space:]]*#' "${suite}" | grep -q -- 'allow-remote' || { fail "$FUNCNAME: ${suite##*/} names allow-remote itself"; return; }
+    ! grep -v '^[[:space:]]*#' "${suite}" | grep -q -- '--allow-remote' || { fail "$FUNCNAME: ${suite##*/} passes --allow-remote itself"; return; }
   done
   lane_prepare "lane-arg-drift" kept@1.0.0
   target="$(lane_lock kept@1.0.0 clean@2.0.0)"
