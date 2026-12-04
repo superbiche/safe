@@ -7,7 +7,7 @@
 # SAFE_TEST_INSTALLED_GATE_MARKER: the one script that does not isolate the home, on purpose; tests/contract/home_isolation.sh allows it by name and holds
 # its two opt-ins and its exclusion from the aggregate.
 #
-# It needs BOTH `SAFE_LIVE_NETWORK=1` and `--installed-gate`; without them it prints SKIP and exits 0 (`--plan` starts nothing and needs neither).
+# It needs BOTH `SAFE_LIVE_NETWORK=1` and `--installed-gate`; with a mode and without both opt-ins it prints SKIP and exits 0 (`--plan` starts nothing and needs neither); with no mode it exits 2.
 #
 #   --agent      for an agent session (an agent marker is set, or stdin is not a terminal). Holds that NO story asks a question: every command runs with stdin closed
 #                and a story that would need an answer fails. Stories 2, 3, 7, 9 (and 8, which it names and does not stage).
@@ -30,11 +30,18 @@
 # option loop) and passes both to every npm it runs; today's gate hands them to npm. Before any project is created the script reads npm's effective `registry` (and the
 # scoped registries of the scopes a selected story uses: @types and @aws-sdk for story 7) through the npm the stories use, and stops unless each is https://registry.npmjs.org/.
 #
+# THE REGISTRY CHECK is on npm's EFFECTIVE registry settings (the default registry and story 7's two scopes), not on every transitive package's tarball host; the lane, on its side, refuses an
+# artifact resolved from another host. The stories' closures come from registry.npmjs.org metadata documents that this script reads itself.
+#
 # THE SCRIPT'S OWN REQUESTS are the registry's metadata documents (https://registry.npmjs.org/) and OSV's query endpoint (https://api.osv.dev/v1/query) and nothing else: curl is
 # started with -q (no curl configuration is read; CURL_HOME is unset), --proto =https, no redirect followed, no netrc, a generic client name, --connect-timeout and --max-time;
 # the environment's proxy variables are honoured, as curl does. What the INSTALLED GATE and npm request is the gate's and npm's own.
 #
-# BOUNDS. LANE_ACCEPTANCE_RUN_TIMEOUT is an integer from 1 to 3600 (anything else stops the script before it starts); every gated command runs under `timeout --kill-after=30`; `safe doctor`,
+# BOUNDS. LANE_ACCEPTANCE_RUN_TIMEOUT is an integer from 1 to 3600 (anything else stops the script before it starts); every gated command runs under `timeout --kill-after=30`
+# (a command with stdin closed in its own process group, so that its children end with it; a command that may read the terminal with --foreground, which keeps the terminal and does NOT
+# signal the children on their own). A GATED COMMAND THAT ENDS BY THE TIMEOUT (exit 124 or 137) ENDS THE RUN: its story is FAILED, no later story starts, the scratch is KEPT (its path is printed:
+# a child of the gate may still be writing there) and the processes of this script's own process group still alive are listed, none killed: look at them before you end any. Bash defers a trap
+# while it waits for a gated command, so INT, TERM and HUP act once that command has ended; `safe doctor`,
 # the version probes, the registry check, `safe run block list|add|remove` and every curl have a deadline of their own. THE OPERATOR'S OWN ANSWERS AT THE TERMINAL (the gate's prompts,
 # this script's confirmation words) ARE NOT BOUNDED: nothing answers for the operator.
 #
@@ -47,8 +54,12 @@
 # WHAT IT CAN LEAVE ON THE MACHINE (the installed gate writes its own stores for any command; this script removes none of them except what is named): the scratch (removed at exit unless
 # SAFE_LIVE_KEEP=1); the npm cache; audit receipts and the lockfile baseline records the lane keeps for each project it judged; Socket cache entries; lines of the append-only audit and
 # host-allow logs; story 4: ONE approval for lodash@4.17.20 and its receipt (and, on a machine that signs exports, an install allowance in the next signed statement); story 5: a
-# blocklist entry for is-odd WHILE THE STORY RUNS ONLY (removed at the end, on an error and on INT, TERM and HUP; after a kill or a power cut the next --operator run removes it from the
-# owner's note in ${XDG_RUNTIME_DIR}, and the command to do it by hand is printed before you type the confirmation word; the note lives in a tmpfs: a reboot clears it, not the entry).
+# blocklist entry for is-odd WHILE THE STORY RUNS ONLY. A blocklist entry is the operator's until this script holds an exclusive, verified claim to exactly `is-odd`: the list must be readable
+# in the gate's own format (header PACKAGE ADDED, then two fields a line) and not name it; the owner's note (${XDG_RUNTIME_DIR}/safe-lane-acceptance-story5.owner) is created atomically (never over
+# an existing path) and holds exactly the line `is-odd`; the list is read again; only then is the entry added. A note that is not a regular file of yours, mode 600, holding exactly that line is
+# never acted on: the script prints its path, says to look at it, and stops. The entry is removed at the end of the story, on an error, and on INT, TERM and HUP once the gated command has ended;
+# after a kill the next --operator run removes it; after a reboot the note is gone and the entry is not: the by-hand command (safe run block remove is-odd) is printed before you type the
+# confirmation word. A removal is verified (the list must be readable and must not name it) or the note stays.
 # The summary lists these.
 #
 #     SAFE_LIVE_NETWORK=1 bash tests/live/lane_acceptance.sh --installed-gate --agent
@@ -187,13 +198,13 @@ EOF
     5) cat <<'EOF'
 story 5 (operator): a blocklist entry anywhere in the graph blocks, in an output set apart, with its identifier. THIS WRITES YOUR BLOCKLIST, for one rarely used name, and removes it.
   premise (read at run time): the registry's is-even@1.0.0 declares is-odd; the closure resolved from it (is-odd, is-number, kind-of, is-buffer, as the registry's ranges give today) holds
-           no advisory at HIGH or above in OSV; `is-odd` is not already on your blocklist (this script would not own that entry); ${XDG_RUNTIME_DIR} is a directory (the owner's note lives there).
+           no advisory at HIGH or above in OSV; `is-odd` is not already on your blocklist, and the list is readable in the gate's format (an entry you own is never touched); ${XDG_RUNTIME_DIR} is a directory (the owner's note lives there).
   BEFORE you type the confirmation word the script prints how to remove the entry by hand:  safe run block remove is-odd
-  1. the owner's note is written (a regular file, mode 600, ${XDG_RUNTIME_DIR}/safe-lane-acceptance-story5.owner, holding the name `is-odd`), THEN: safe run block add is-odd
+  1. the owner's note is created atomically (never over an existing path; a regular file, mode 600, ${XDG_RUNTIME_DIR}/safe-lane-acceptance-story5.owner, holding exactly the line `is-odd`), the list is read again, THEN: safe run block add is-odd
   2. npm install --ignore-scripts --no-audit --no-fund is-even@1.0.0    in a clean project (YOU answer): the gate prints "safe: is-odd@<v> is BLOCKED: this host's blocklist names it; this override is never recorded."
      and asks "safe: type is-odd@<v> to install once anyway; anything else cancels:"   -> press ENTER (decline)
   3. asserts: exit 104; "blocklist entry on is-odd@<v> (<identifier>)" in the final stderr line; no advisory line for it. The spec's "link": a local blocklist entry has none; reported "not shown".
-  4. safe run block remove is-odd, then `safe run block list` must no longer name it, then the note is removed. The same removal runs at the end of the script, on an error and on INT, TERM, HUP.
+  4. safe run block remove is-odd, then `safe run block list` must no longer name it, then the note is removed. The same removal runs at the end of the script, on an error and on INT, TERM, HUP once the gated command has ended.
   After a KILL or a power cut: the next --operator run, before any story, says that an earlier run did not finish story 5, removes the entry named in the note, shows it is gone and removes the note
   (--agent only prints the line and the command, and stops: an agent never writes the blocklist). The note is in a tmpfs: a reboot clears the note and NOT the entry: then run `safe run block remove is-odd` yourself.
   If `safe run block add|remove` asks for a terminal confirmation of its own, answer it at your terminal.
@@ -263,45 +274,59 @@ OWNER_NOTE=""
 if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "${XDG_RUNTIME_DIR}" ]]; then OWNER_NOTE="${XDG_RUNTIME_DIR%/}/safe-lane-acceptance-story5.owner"; fi
 S5_NAME=is-odd
 S5_ROOT="is-even@1.0.0"
-note_is_ours() { [[ -f "$1" && ! -L "$1" && -O "$1" ]]; }
 note() { printf '# %s\n' "$*" >&2; }
-block_listed() { # <name>: 0 listed, 1 not listed, 2 the list cannot be read
-  local listing
-  listing="$(bounded 60 safe run block list 2>/dev/null </dev/null)" || return 2
-  awk 'NR > 1 {print $1}' <<<"${listing}" | grep -qxF -- "$1"
+# the note is the lock: valid only when it is a regular file (not a link) of the caller, mode 600, holding byte for byte the line `is-odd` (nothing of its content is ever printed or used)
+note_valid() { # <path>
+  local content
+  [[ -f "$1" && ! -L "$1" && -O "$1" ]] || return 1
+  [[ "$(stat -c %a -- "$1" 2>/dev/null)" == 600 ]] || return 1
+  content="$(head -c 64 -- "$1" 2>/dev/null; printf x)"
+  [[ "${content}" == "${S5_NAME}"$'\nx' ]]
 }
-# remove_owned_block <note>: removes the entry the note names (when it is listed), shows that it is gone, then removes the note. 0 when nothing of it is left
+note_refusal() { printf 'lane_acceptance: the note %q is not what this script wrote (a regular file of yours, mode 600, holding exactly the line %s): look at it and remove it yourself; the blocklist was not touched\n' "$1" "${S5_NAME}" >&2; }
+note_present() { [[ -e "$1" || -L "$1" ]]; }
+# block_listed <name>: 0 listed, 1 not listed, 2 the list cannot be read. FAIL-CLOSED: the output is accepted only as the gate prints it (bin/safe-run, cmd_block_list): the header line `PACKAGE ADDED`,
+# then one line per entry of exactly two fields, a package name and a date. Anything else is "cannot be read", never "not listed".
+block_listed() {
+  local listing line first=1 found=1 name date extra
+  listing="$(bounded 60 safe run block list 2>/dev/null </dev/null)" || return 2
+  while IFS= read -r line; do
+    if (( first )); then
+      [[ "${line}" =~ ^PACKAGE[[:space:]]+ADDED$ ]] || return 2
+      first=0; continue
+    fi
+    read -r name date extra <<<"${line}"
+    [[ -n "${name}" && "${date}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && -z "${extra}" ]] || return 2
+    [[ "${name}" != "$1" ]] || found=0
+  done <<<"${listing}"
+  (( first == 0 )) || return 2
+  return "${found}"
+}
+# remove_owned_block <note>: removes the entry `is-odd` (the script's constant, never a name read from a file) only when the note is valid and the entry is listed, shows that it is gone, then
+# removes the note. 0 when nothing of it is left; 1 when the note is refused or a removal could not be verified (the note stays then)
 remove_owned_block() {
-  local file="$1" name rc
-  note_is_ours "${file}" || return 0
-  name="$(head -n 1 -- "${file}")"
-  if [[ ! "${name}" =~ ^[A-Za-z0-9._@/-]{1,100}$ ]]; then
-    printf 'lane_acceptance: the owner'"'"'s note %s holds no usable name; left alone (remove it by hand)\n' "${file}" >&2
-    return 1
-  fi
+  local file="$1" name="${S5_NAME}" rc
+  note_present "${file}" || return 0
+  note_valid "${file}" || { note_refusal "${file}"; return 1; }
   block_listed "${name}"; rc=$?
   if (( rc == 0 )); then
-    note "removing the blocklist entry ${name}, which this script's owner's note names"
+    note "removing the blocklist entry ${name}, which this script added"
     bounded_fg 300 safe run block remove "${name}" >&2 || true
     block_listed "${name}"; rc=$?
     if (( rc != 1 )); then
-      printf 'lane_acceptance: COULD NOT REMOVE the blocklist entry %s (or could not read the list): run `safe run block remove %s` yourself; the note %s is kept\n' "${name}" "${name}" "${file}" >&2
+      printf 'lane_acceptance: COULD NOT VERIFY THE REMOVAL of the blocklist entry %s (still listed, or the list cannot be read): run `safe run block remove %s` yourself; the note %q is kept\n' "${name}" "${name}" "${file}" >&2
       return 1
     fi
     note "the entry ${name} is gone from safe run block list"
   elif (( rc == 2 )); then
-    printf 'lane_acceptance: the blocklist cannot be read: the owner'"'"'s note %s is kept; run `safe run block list`, and `safe run block remove %s` if it names %s\n' "${file}" "${name}" "${name}" >&2
+    printf 'lane_acceptance: the blocklist cannot be read in the gate'"'"'s format: the note %q is kept; run `safe run block list`, and `safe run block remove %s` if it names %s\n' "${file}" "${name}" "${name}" >&2
     return 1
   fi
   rm -f -- "${file}"
 }
-if [[ -n "${OWNER_NOTE}" ]] && { [[ -e "${OWNER_NOTE}" ]] || [[ -L "${OWNER_NOTE}" ]]; }; then
-  stale_name="$(head -n 1 -- "${OWNER_NOTE}" 2>/dev/null)"
-  if ! note_is_ours "${OWNER_NOTE}"; then
-    printf 'lane_acceptance: %s exists and is not a regular file owned by you: look at it, remove it yourself, and run again; not run\n' "${OWNER_NOTE}" >&2
-    exit 2
-  fi
-  printf 'lane_acceptance: an earlier run did not finish story 5: it left the blocklist entry "%s" (the owner'"'"'s note %s names it). To remove it by hand: safe run block remove %s\n' "${stale_name}" "${OWNER_NOTE}" "${stale_name}" >&2
+if [[ -n "${OWNER_NOTE}" ]] && note_present "${OWNER_NOTE}"; then
+  if ! note_valid "${OWNER_NOTE}"; then note_refusal "${OWNER_NOTE}"; exit 2; fi
+  printf 'lane_acceptance: an earlier run did not finish story 5 (the note %q holds the line %s). To remove the entry by hand: safe run block remove %s\n' "${OWNER_NOTE}" "${S5_NAME}" "${S5_NAME}" >&2
   if [[ "${MODE}" == agent ]]; then exit 2; fi
   remove_owned_block "${OWNER_NOTE}" || exit 1
   note "the earlier run's entry is removed and its note is gone"
@@ -340,13 +365,24 @@ RESULTS=()
 RUN_N=0
 
 CLEANED=0
+TIMED_OUT=0
 cleanup() {
   local rc=$?
   (( CLEANED )) && return "${rc}"
   CLEANED=1
   # the owned mutation first: the entry the note names, then the note (an operator run only: an agent never writes the blocklist)
   if [[ "${MODE}" == operator && -n "${OWNER_NOTE}" ]]; then remove_owned_block "${OWNER_NOTE}" || rc=1; fi
-  if [[ "${SAFE_LIVE_KEEP:-}" == "1" ]]; then
+  if (( TIMED_OUT )); then
+    local pgid pid comm
+    pgid="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ')"
+    printf '# lane_acceptance: a gated command ended by the timeout: THE SCRATCH IS KEPT (a child of the gate may still be writing there): %s\n' "${WORK}" >&2
+    if [[ -n "${pgid}" ]]; then
+      printf '# processes of this script'"'"'s own process group still alive (none killed by this script): look at them before you end any\n' >&2
+      while read -r pid comm; do
+        [[ -n "${pid}" && "${pid}" != "$$" && "${pid}" != "${BASHPID}" ]] && printf '#   %s %s\n' "${pid}" "${comm}" >&2
+      done < <(ps -o pid=,comm= -g "${pgid}" 2>/dev/null)
+    fi
+  elif [[ "${SAFE_LIVE_KEEP:-}" == "1" ]]; then
     printf '# SAFE_LIVE_KEEP=1: the scratch is kept: %s\n' "${WORK}" >&2
   else
     rm -rf -- "${WORK}"
@@ -470,15 +506,19 @@ gate_run() {
   local stdin="$1" dir="$2"
   shift 2
   if [[ "${MODE}" == agent ]]; then stdin=closed; fi
+  if (( TIMED_OUT )); then G_STATUS=125; G_OUT=/dev/null; G_ERR=/dev/null; return 0; fi
   RUN_N=$(( RUN_N + 1 ))
   G_OUT="${WORK}/run-${RUN_N}.out"; G_ERR="${WORK}/run-${RUN_N}.err"
   note "run ${RUN_N} in ${dir##*/}: $* (stdin ${stdin})"
   if [[ "${stdin}" == closed ]]; then
-    ( cd "${dir}" && timeout --foreground --kill-after=30 "${RUN_TIMEOUT}" "$@" </dev/null >"${G_OUT}" 2>"${G_ERR}" )
+    # its own process group (no --foreground): the deadline signals the gate AND the npm processes under it
+    ( cd "${dir}" && timeout --kill-after=30 "${RUN_TIMEOUT}" "$@" </dev/null >"${G_OUT}" 2>"${G_ERR}" )
   else
-    ( cd "${dir}" && timeout --foreground "${RUN_TIMEOUT}" "$@" >"${G_OUT}" 2>"${G_ERR}" )
+    # the gate must be able to read the terminal: --foreground keeps it, so the deadline reaches the gate only (its children are looked at by the final listing)
+    ( cd "${dir}" && timeout --foreground --kill-after=30 "${RUN_TIMEOUT}" "$@" >"${G_OUT}" 2>"${G_ERR}" )
   fi
   G_STATUS=$?
+  if (( G_STATUS == 124 || G_STATUS == 137 )); then TIMED_OUT=1; fi
   if [[ -s "${MARKS}" ]]; then
     printf 'lane_acceptance: ABORT: an install-time script ran (%s): this script never lets one run\n' "$(tr '\n' ' ' < "${MARKS}")" >&2
     SCRIPT_RAN=1
@@ -503,6 +543,7 @@ t_same() { [[ "$1" == "$2" ]]; }
 LANE_HINT=" (no line of the lane in the output: is the lane on, and is this the cutover's gate?)"
 conclude() { # <story>: records ok or FAILED from WHY
   local s="$1"
+  if (( TIMED_OUT )); then record "${s}" FAILED "timed out: a gated command ran past ${RUN_TIMEOUT}s and was ended; the run stops here and keeps the scratch"; WHY=""; return; fi
   if (( SCRIPT_RAN )); then record "${s}" FAILED "an install-time script ran"; WHY=""; return; fi
   if [[ -z "${WHY}" ]]; then record "${s}" ok ""; return; fi
   grep -qE 'safe: project lane:|\[lane: project\]|\[lane: one-shot' "${G_ERR}" 2>/dev/null || WHY+="${LANE_HINT}"
@@ -748,7 +789,7 @@ closure_of() { # <name> <version>: S5_CLOSURE = every name@version reached throu
 story_5() {
   local dir="${WORK}/s5" answer item sev rc root_name="${S5_ROOT%@*}" root_ver="${S5_ROOT##*@}"
   [[ -n "${OWNER_NOTE}" ]] || { record 5 "not shown" "no place for the owner's note: XDG_RUNTIME_DIR is not set to a directory (the blocklist is never written without it)"; return 0; }
-  note_is_ours "${OWNER_NOTE}" && { record 5 "not shown" "an owner's note already exists (${OWNER_NOTE}): an earlier run's entry must be removed first"; return 0; }
+  note_present "${OWNER_NOTE}" && { record 5 "not shown" "another run of this script holds story 5, or an earlier one did not finish (the note: ${OWNER_NOTE})"; return 0; }
   reg_version "${root_name}" "${root_ver}" | jq -e --arg d "${S5_NAME}" '(.dependencies // {}) | has($d)' >/dev/null 2>&1 \
     || { premise_gone 5 "the registry's ${S5_ROOT} no longer declares ${S5_NAME}"; return 0; }
   closure_of "${root_name}" "${root_ver}" || { premise_gone 5 "the closure of ${S5_ROOT} could not be resolved here (a range or a document this script does not read): ${S5_CLOSURE//$'\n'/ }"; return 0; }
@@ -759,14 +800,14 @@ story_5() {
     if grep -qE '^(HIGH|CRITICAL):' <<<"${sev}"; then premise_gone 5 "OSV holds a high or critical advisory in the closure (${item}: $(tr '\n' ' ' <<<"${sev}")): the story needs a closure the block alone refuses"; return 0; fi
   done <<<"${S5_CLOSURE}"
   block_listed "${S5_NAME}"; rc=$?
-  if (( rc == 0 )); then premise_gone 5 "your blocklist already names ${S5_NAME}: this script would not own that entry and does not touch it"; return 0; fi
-  (( rc == 1 )) || { record 5 FAILED "safe run block list failed: the blocklist cannot be read"; return 0; }
+  if (( rc == 0 )); then premise_gone 5 "your blocklist already names ${S5_NAME}: it is yours; this script does not touch it"; return 0; fi
+  (( rc == 1 )) || { record 5 "not shown" "the blocklist cannot be read in the gate's format (PACKAGE ADDED header, two fields a line): nothing was written"; return 0; }
   new_project "${dir}" '{}' 3 '{}' || { record 5 FAILED "the project could not be built"; return 0; }
   tell "story 5: a blocklist entry anywhere in the graph blocks. THIS WRITES YOUR BLOCKLIST, for one rarely used name (${S5_NAME}), and removes it.
    To remove the entry BY HAND at any time:   safe run block remove ${S5_NAME}
-   It is removed at the end of the story, on an error, and on INT, TERM and HUP. After a kill or a power cut, the next --operator run removes it (the owner's note: ${OWNER_NOTE}, in a tmpfs:
+   It is removed at the end of the story, on an error, and on INT, TERM and HUP once the gated command has ended. After a kill, the next --operator run removes it (the note: ${OWNER_NOTE}, in a tmpfs:
    a reboot clears the note and NOT the entry; then use the command above).
-   Step 1 writes the owner's note, then adds a package-level block with: safe run block add ${S5_NAME}
+   Step 1 creates the note atomically (never over an existing path), reads the list again, then adds a package-level block with: safe run block add ${S5_NAME}
    Step 2 runs: npm install --ignore-scripts --no-audit --no-fund ${S5_ROOT}  (it depends on ${S5_NAME}). The gate refuses 104 and offers an override:
          safe: ${S5_NAME}@<version> is BLOCKED: this host's blocklist names it; this override is never recorded.
          safe: type ${S5_NAME}@<version> to install once anyway; anything else cancels:      -> press ENTER (decline)
@@ -774,7 +815,17 @@ story_5() {
    If safe run block add|remove asks you for a confirmation of its own, answer it here."
   answer="$(ask_tty 'Type the word "blocklist" to add the block (anything else skips story 5): ')" || answer=""
   if [[ "${answer}" != blocklist ]]; then record 5 "not shown" "the operator did not confirm; nothing was written"; return 0; fi
-  ( umask 077; printf '%s\n' "${S5_NAME}" > "${OWNER_NOTE}" ) || { record 5 FAILED "the owner's note cannot be written: the blocklist was not touched"; return 0; }
+  if ! ( set -o noclobber; umask 077; printf '%s\n' "${S5_NAME}" > "${OWNER_NOTE}" ) 2>/dev/null; then
+    record 5 "not shown" "another run of this script holds story 5, or an earlier one did not finish (the note: ${OWNER_NOTE}); nothing was written"
+    return 0
+  fi
+  block_listed "${S5_NAME}"; rc=$?
+  if (( rc != 1 )); then
+    rm -f -- "${OWNER_NOTE}"
+    if (( rc == 0 )); then premise_gone 5 "your blocklist named ${S5_NAME} when this script took its note (another run, or you, added it): it is yours; nothing was written"
+    else record 5 "not shown" "the blocklist cannot be read in the gate's format: nothing was written"; fi
+    return 0
+  fi
   if ! bounded_fg 300 safe run block add "${S5_NAME}"; then
     remove_owned_block "${OWNER_NOTE}"
     record 5 FAILED "safe run block add ${S5_NAME} failed"
@@ -824,7 +875,7 @@ printf '# mode: %s; safe: %s; npm: %s (first on PATH: %s); node: %s\n# lane: %s\
 
 for s in "${STORIES[@]}"; do
   "story_${s}"
-  (( SCRIPT_RAN == 0 )) || break
+  (( SCRIPT_RAN == 0 && TIMED_OUT == 0 )) || break
 done
 
 shown=(); notshown=(); gone=(); failed=()
@@ -851,4 +902,4 @@ REPORT="${WORK}/lane-acceptance.md"
 } | tee "${REPORT}"
 printf '# the same, in %s (removed with the scratch unless SAFE_LIVE_KEEP=1)\n' "${REPORT}"
 (( SCRIPT_RAN == 0 )) || exit 3
-(( FAILED == 0 ))
+(( TIMED_OUT == 0 && FAILED == 0 ))
