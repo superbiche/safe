@@ -351,7 +351,7 @@ delegate without a package audit (the bytes are already on this machine),
 and the gate audit log gains one `LOCAL_ARTIFACT` line per archive naming
 its resolved path and sha256, so the log proves what was installed.
 
-With `install.project_lane` on ([configuration](configuration.md)), npm
+The project lane is the gate of npm project commands unless the operator turned it off (`install.project_lane` is `false`, [configuration](configuration.md)); today's gate described below is the one-shot route of those commands and the gate of every other tool. npm
 `install`, `update`, `ci`, `dedupe` and `prune` (with `--dry-run`; with `--package-lock-only` for
 `install`, `update` and `dedupe` only) take the project lane instead — including npm workspace roots run from the workspace root with `-w`/`--workspaces` and standalone projects kept under an ancestor workspace root outside its `workspaces` patterns ([architecture](architecture.md#workspaces-in-the-project-lane)): judged on what they introduce, installed by
 `safe-core project-bind` from the judged lockfile, with scripts off: the lane runs no lifecycle script and, after the publication, says which
@@ -360,7 +360,7 @@ disk, and malice is read over the whole graph. A shape the lane cannot judge tha
 file it comes from committed and unchanged: a recognised legacy lockfile, a source that is not a registry
 package, a committed `.npmrc` setting outside the allow-list) goes to the checks below after a
 `[lane: one-shot, …]` line for `install`, `update` and `ci`, as do the `install-test` families; `dedupe`
-and `prune` have no other gate and refuse. A flag or environment setting, a failed guard, an npm without
+and `prune` go to today's older differential path, which judges them where it can and refuses the rest in its own words, with no override of its own. A flag or environment setting, a failed guard, an npm without
 the capabilities the lane needs, `mise exec -- npm <lane command>`, `ci` or `prune` with `--package-lock-only` and the same
 shapes in uncommitted changes refuse with `[lane: project]`; a global command, in the plain form `-g` or
 `--global` only, keeps the checks below ([routing](configuration.md)). Private names matching an
@@ -368,8 +368,8 @@ operator-authorized private registry are judged inside the lane by their origin 
 sending them to public audit services, and the post-publication scan passes `--filter-private-npm`
 to `repo-audit` so private npm entries are filtered out of npm scanners (`npm audit` runs in a
 fresh directory holding only the filtered lockfile and manifest, with no `.npmrc`) while every other
-ecosystem in the project is still scanned and reported ([private registries](private-registries.md)). With the switch off, `dedupe` and
-`prune` keep the older lock-diff path.
+ecosystem in the project is still scanned and reported ([private registries](private-registries.md)). The older lock-diff path of `dedupe` and
+`prune` is their one-shot route (a confirmed command, a pinned project, an established shape the lane cannot bind) and their whole gate with the lane switched off.
 
 When an operator-authorized private registry exists, project operations also
 check the origin binding of their private identities before delegating

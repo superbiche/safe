@@ -111,7 +111,7 @@ Flow:
 
 Equivalent gate routing exists for pnpm, pnpx, yarn, bun, uv, pip, pip3, cargo, go, composer, and mise (Volta is retired).
 
-With `install.project_lane` on, `npm install`, `update`, `dedupe` and `prune` in a
+On the project lane (the default for npm project commands unless the operator switched it off), `npm install`, `update`, `dedupe` and `prune` in a
 project are judged on what they introduce over an established baseline (the committed
 lockfile, or the one safe stored after its own last command) and installed
 exactly as judged (a staged, verified tree published by `safe-core project-bind`).

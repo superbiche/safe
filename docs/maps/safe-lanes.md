@@ -51,8 +51,8 @@ exists today, and what each lane builds on:
 - One differential lane: `npm dedupe` and `npm prune` are projected to a
   lockfile in a scratch directory, the two lockfiles are diffed by
   `safe-core lockdiff`, and only the introduced set is audited (one audit process per
-  introduced artifact). With `install.project_lane` on, the project lane carries both verbs and this
-  path is not entered; it stays reachable with the switch off until the cutover deletes it.
+  introduced artifact). The project lane (the default since ticket 1641) carries both verbs; this
+  path is their one-shot route (a confirmed command, a pinned project, an established shape the lane cannot bind, or the lane switched off) and was not deleted.
 - Severity rules: an advisory below high informs and never gates; high is an
   adverse WARN; critical blocks.
 - Consent that travels: an exact artifact accepted once is reused locally, and

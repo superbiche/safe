@@ -159,10 +159,10 @@ Each allow or refusal also writes a `private_registry` event to the verdict log
 
 The lane runs before the package manager is delegated to:
 
-- **npm, explicit specs and `-g`.** The scope mapping check. With the lock-diff
-  lane (`dedupe`, `prune`), the projected lockfile entries of the name are
+- **npm, explicit specs and `-g`.** The scope mapping check. With the older
+  differential path (the one-shot route of `dedupe` and `prune`), the projected lockfile entries of the name are
   checked too.
-  With the project lane switched on (`install.project_lane`), trusted private
+  On the project lane (the gate of npm project commands unless the operator switched it off with `install.project_lane`), trusted private
   origins are handled directly by the lane (ticket 1653). `safe-core` reads the
   private-registry stores (`private-registries.json`, `private-follow-state.json`,
   and pinned signers from `config.json`) from the installation's roots record
