@@ -8180,6 +8180,7 @@ JSON
   assert_log_not_contains_fragment 'okpkg@1.0.0' "$FUNCNAME pnpm global" || return
   # npm has no catalogs: its specs are never rewritten.
   prepare_case "catalog-npm-untouched-$((++CASE_SEQ))"
+  lane_off
   printf '{"name":"root","catalog":{"okpkg":"5.0.0"}}\n' > "${WORK_DIR}/package.json"
   SAFE_INSTALL_TEST_SCRIPT='npm install okpkg@catalog:' run_zsh
   assert_log_not_contains_fragment 'okpkg@5.0.0' "$FUNCNAME npm" || return
