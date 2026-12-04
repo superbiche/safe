@@ -270,6 +270,31 @@ carries `optional: true`; a member that is present is verified like any entry; n
 membership is read from the tree or the environment. Limit, kept as a refusal: npm
 also drops an optional package whose `engines` reject the running Node or npm, with
 its set; the verifier does not read `engines`, so such an entry stays `missing`.
+**The extraneous entries** (ticket 2339): npm's projection can write entries that
+nothing needs. When an optional peer conflicts with a version the graph already
+holds (`webpack-cli`'s optional peer on `js-yaml` 4 or 5 beside the `js-yaml` 3 of
+jest's coverage loader), arborist resolves the peer and places it where only that
+optional peer edge reaches it; a new ideal tree is not pruned, so
+`npm install --package-lock-only` writes the node, and what only it needs, with
+`extraneous: true`. A frozen installation of that lockfile installs neither: it
+loads the lockfile with a root, which makes every flag suspect
+(`load-virtual.js`), computes the flags again from the lockfile's edges
+(`calc-dep-flags.js`: a node stays extraneous unless a node that is not
+extraneous reaches it through an edge that is not an optional peer) and prunes
+what stays extraneous; the flag written in the lockfile is not what decides. The
+verifier proves that absence from the judged lockfile alone, on the edges of the
+optional set (`lockGraph`): the set is every entry that no project node (the root,
+a workspace member) reaches through edges that are not optional peers
+(`computeExtraneousSet` in `optionalset.go`). An absent entry is excused by the set
+only when it is in it and carries `extraneous: true`: an unreachable entry
+without the flag is a stale lockfile and keeps its refusal and its advice, and
+the flag on an entry the project needs excuses nothing. A member that is present
+(the tree of ticket 2296's fixture, which npm built, holds both) is verified like
+any entry. The entries stay in the judged graph: admission, binding, evidence,
+the cooldown and the decision read them like every entry, though the frozen
+installation leaves them out, and nothing is recorded for an artifact the
+verified tree does not hold. `TestExtraneousOracle` holds the computed set to
+npm's own flags on the lockfiles npm wrote.
 The flags are not checked against the lockfile's dependency edges (that
 check refused lockfiles npm 11 writes). Limit: a lockfile whose flags lie yields
 an incomplete tree, never a foreign or an extra package. Extras include hidden

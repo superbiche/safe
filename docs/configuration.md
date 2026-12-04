@@ -656,6 +656,15 @@ pass and warnings under `environment.release_follow`.
   the command introduces them.
   A lockfile entry the frozen installation does not build (one nothing in the manifest needs) is caught by the
   binder's tree verification before anything is published, and the refusal says to run `npm install` first.
+  The exception is the entry npm itself writes with `extraneous: true`: when an optional peer conflicts with a
+  version the graph already holds, npm's projection writes the peer it resolved, and what only that peer needs,
+  flagged so, and a frozen installation installs neither (a project with jest 30 and `webpack-cli` has two,
+  `js-yaml` 5 and `argparse` 3). The verifier excuses the absence of an entry that carries the flag **and** that
+  no dependency of the root or of a workspace member reaches other than through optional peers, computed from the
+  judged lockfile alone; the flag alone excuses nothing, and neither does being unreachable without the flag (the
+  stale lockfile above). Such an entry is still judged like every entry of the graph (evidence, the cooldown, the
+  decision), so a finding on it stops the command although npm will not install it; the published lockfile
+  carries it as npm wrote it.
   npm's `prune` writes its lockfile in every case where one exists. Every npm run whose output the lane reads
   (the frozen check, the projections) carries its own heading, no colour and a log level that shows errors
   (the selected npm must define them), so the caller's presentation settings cannot hide npm's error; when no
