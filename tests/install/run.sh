@@ -1061,6 +1061,18 @@ case "$sub" in
 esac
 log_line REAL mise "$@"
 [[ -z "${pnpm_config_verify_deps_before_run:-}" ]] || log_line VERIFYDEPS "${pnpm_config_verify_deps_before_run}"
+# MISE_EXEC_INNER_DIR (a test parameter): a mise that manages no tool of its own for the inner command runs the first one of its PATH. Given the wrappers'
+# directory, `mise exec -- <tool> ...` hands the inner command back to the gate's wrapper, by its absolute path.
+if [[ "$sub" == exec && -n "${MISE_EXEC_INNER_DIR:-}" ]]; then
+  inner=()
+  seen=0
+  for arg in "$@"; do
+    if (( seen )); then inner+=("$arg"); elif [[ "$arg" == "--" ]]; then seen=1; fi
+  done
+  if (( ${#inner[@]} )) && [[ -x "${MISE_EXEC_INNER_DIR}/${inner[0]}" ]]; then
+    exec "${MISE_EXEC_INNER_DIR}/${inner[0]}" "${inner[@]:1}"
+  fi
+fi
 exit "${SAFE_INSTALL_REAL_STATUS:-0}"
 STUB
   chmod +x "${bin_dir}/mise"
@@ -1278,8 +1290,13 @@ lane_default() { LANE_STATED=1; } # this case runs on the default and holds some
 lane_state_guard() {
   local script="${SAFE_INSTALL_TEST_SCRIPT:-}" cfg="${HOME_DIR}/.config/safe/run/config.json"
   [[ "${LANE_STATED}" != 1 ]] || return 0
-  # options before the verb, each with or without a value of its own (`npm --loglevel info install`): a word that follows an option may be its value
-  [[ "${script}" =~ (^|[;\&|\(]|[[:space:]])npm([[:space:]]+-[^[:space:];\&|]*([[:space:]]+[^-[:space:];\&|][^[:space:];\&|]*)?)*[[:space:]]+(install|i|add|isntall|ins|update|up|upgrade|udpate|ci|clean-install|ic|dedupe|ddp|prune)([[:space:]\;\&|\)]|$) ]] || return 0
+  # options before the verb, each with or without a value of its own, bare or quoted (`npm --loglevel info install`, `npm --prefix "my dir" ci`). This is a
+  # reading of the case's text, not a shell parser, and it errs on the side of asking: a word after an option is read as the verb when it is one, so an ordinary
+  # command such as `npm --prefix install view` is refused too, and its case states its gate like any other.
+  local opt_value='("[^"]*"|'"'"'[^'"'"']*'"'"'|[^-[:space:];&|][^[:space:];&|]*)'
+  local verbs='(install|i|add|isntall|ins|update|up|upgrade|udpate|ci|clean-install|ic|dedupe|ddp|prune)'
+  local install_class='(^|[;&|(]|[[:space:]])npm([[:space:]]+-[^[:space:];&|]*([[:space:]]+'"${opt_value}"')?)*[[:space:]]+'"${verbs}"'([[:space:];&|)]|$)'
+  [[ "${script}" =~ ${install_class} ]] || return 0
   [[ ! "${script}" =~ [[:space:]](-g|--global)([[:space:]=]|$) ]] || return 0
   ! jq -e '.install.project_lane? != null' "${cfg}" >/dev/null 2>&1 || return 0
   local who="" fn
@@ -8670,6 +8687,17 @@ case_project_lane_off_says_so_once_on_stderr_and_never_as_the_final_line() {
   [[ ! -s "${OUT_FILE}" ]] || { fail "$FUNCNAME: mise exec: something on stdout"; return; }
   assert_log_contains $'REAL\tmise\texec\t--\tnpm\tinstall\tokpkg' "$FUNCNAME: mise exec" || return
   assert_log_not_contains_fragment $'REAL\tnpm' "$FUNCNAME: mise exec" || return
+  # a mise that manages no npm of its own runs the first npm of its PATH, the gate's wrapper: the gate then passes a SECOND time, as for any command, and that
+  # pass says its line too. One line per pass of the gate, two here, each before anything else of its pass. Kept on purpose: telling the second pass about the
+  # first would take a signal the caller could set as well, and a caller must not be able to silence the line.
+  : > "${LOG_FILE}"
+  MISE_EXEC_INNER_DIR="${WRAPPER_DIR}" SAFE_INSTALL_TEST_SCRIPT='mise exec -- npm install okpkg' run_zsh
+  assert_status 0 "$FUNCNAME: mise exec through the wrapper" || return
+  [[ "$(grep -Fc '[lane: one-shot, the operator turned the project lane off in the configuration' "${ERR_FILE}")" == 2 ]] || { fail "$FUNCNAME: mise exec through the wrapper: not one line per pass: $(cat "${ERR_FILE}")"; return; }
+  [[ "$(grep -Fn 'the operator turned the project lane off' "${ERR_FILE}" | head -n1 | cut -d: -f1)" == 1 ]] || { fail "$FUNCNAME: mise exec through the wrapper: the first pass's line is not the first"; return; }
+  [[ ! -s "${OUT_FILE}" ]] || { fail "$FUNCNAME: mise exec through the wrapper: something on stdout"; return; }
+  assert_log_contains $'REAL\tmise\texec\t--\tnpm\tinstall\tokpkg' "$FUNCNAME: mise exec through the wrapper" || return
+  assert_log_contains $'REAL\tnpm\tinstall\tokpkg' "$FUNCNAME: mise exec through the wrapper" || return
   pass "$FUNCNAME"
 }
 
@@ -8725,7 +8753,8 @@ case_lane_state_guard_refuses_a_case_that_says_nothing() {
   prepare_case "lane-state-guard"
   local before="${FAIL_COUNT}" script got
   for script in 'npm install' 'npm i left-pad@1.0.0' 'cd x && npm ci' 'FOO=1 npm --silent update' 'mise exec -- npm dedupe' 'npm prune' \
-      'npm --loglevel info install' 'npm --prefix /x ci' 'npm --silent --loglevel info update left-pad'; do
+      'npm --loglevel info install' 'npm --prefix /x ci' 'npm --silent --loglevel info update left-pad' \
+      'npm --prefix "my dir" install' "npm --prefix 'my dir' ci" 'npm --prefix="my dir" update' 'npm --prefix install view'; do
     LANE_STATED=0
     SAFE_INSTALL_TEST_SCRIPT="${script}"; got=0
     lane_state_guard 2>"${CASE_DIR}/guard.err" && got=1

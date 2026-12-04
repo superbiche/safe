@@ -68,7 +68,7 @@ contract: safe explain`.
 ## npm project commands
 
 `npm install`, `update`, `ci`, `dedupe` and `prune` in a project go through the project lane unless the operator turned it off. It
-judges what the command introduces (an advisory already present never refuses), installs exactly what it judged, runs no install-time
+judges what the command introduces (an advisory already present that is not a malware record never refuses), installs exactly what it judged, runs no install-time
 script and prints a short report. Its refusals end on one line, `safe: BLOCKED npm <verb> [lane: project] — <stake>; <what to do>;
 details: safe explain`, with exit 100, 102 or 104; an agent is never asked a question, and hands the operator the exact original command.
 A line `[lane: one-shot, <reason>]` says today's gate ran the command and the closure was not judged. The whole rule is in the agent rules

@@ -283,8 +283,9 @@ pass and warnings under `environment.release_follow`.
   `"false"`, `0` or `null` leave it on: only the plain `false` of one object turns it off, and only that file counts (no
   variable names another and the caller's home is not read; a link at that path is followed, as for every other key of the
   file: whoever can write the configuration root can write the switch). `bin/safe-run` and `safe doctor` read the same rule; `safe doctor`
-  says the state in one line. With the lane off, an npm project command takes today's gate and says so once, on stderr (under `mise exec -- npm …` too, where
-  the gate sees the inner command once):
+  says the state in one line. With the lane off, an npm project command takes today's gate and says so on stderr, once for each pass of the gate. A command
+  passes the gate once; under `mise exec -- npm …` the pass is the gate's audit of the inner command, and where mise manages no npm of its own and
+  runs the gate's wrapper, that wrapper is a second pass of the gate, which says its line too (nothing a caller could set silences it):
   `safe: project lane: npm <verb> [lane: one-shot, the operator turned the project lane off in the configuration …] — the closure
   is not judged on this route`. On (the default), `npm
   install` (bare or with exact `name@version` registry specs), `npm update`, `npm ci`, `npm dedupe` and
