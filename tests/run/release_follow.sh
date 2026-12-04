@@ -277,6 +277,10 @@ pass 'older release tags cannot downgrade'
 bad_repo="$tmp/bad-repo"
 git clone --quiet --no-hardlinks "$checkout" "$bad_repo"
 git -C "$bad_repo" remote set-url origin "$origin"
+# A clone does not carry the checkout's identity, and the scratch HOME has none: on a host whose name has no domain, git cannot
+# make one up and the commit below fails (ticket 2137's proof run, on tuxedo). The fixture names its own author, as $checkout does.
+git -C "$bad_repo" config user.name 'L7 unrelated'
+git -C "$bad_repo" config user.email unrelated@example.invalid
 git -C "$bad_repo" checkout --quiet --orphan unrelated
 git -C "$bad_repo" rm -rf --quiet .
 printf "${RV[9]}\n" > "$bad_repo/VERSION"
