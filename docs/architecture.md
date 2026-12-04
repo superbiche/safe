@@ -249,7 +249,21 @@ or libc constraint excludes a stated platform (a constraint deselects only
 against a stated os, cpu and libc: leave the libc out and an entry that carries
 one must be present), or when the occurrence it is nested under is itself absent
 and deselected; an entry nested under a *present* occurrence is never excused by
-it. The flags are not checked against the lockfile's dependency edges (that
+it. **The optional set**: npm also leaves out what only an excluded optional package
+needed (`@emnapi/core`, `tslib`, ... below `@rolldown/binding-wasm32-wasi`), which
+carry no platform field of their own. The verifier proves that from the judged
+lockfile alone, as arborist's `optional-set.js` does: the seeds are the entries
+excluded by a stated platform (never the `--omit` clauses); each seed is joined by
+every package with a non-optional edge (prod, dev, peer) to a member, and a seed
+whose upward part reaches the root or a workspace member proves nothing beyond
+itself; the set is then everything reachable from those, minus, until nothing
+changes, what a package outside the set still depends on (a cycle inside a set
+stays in it). An absent entry is excused by the set only when it is in it and
+carries `optional: true`; a member that is present is verified like any entry; no
+membership is read from the tree or the environment. Limit, kept as a refusal: npm
+also drops an optional package whose `engines` reject the running Node or npm, with
+its set; the verifier does not read `engines`, so such an entry stays `missing`.
+The flags are not checked against the lockfile's dependency edges (that
 check refused lockfiles npm 11 writes). Limit: a lockfile whose flags lie yields
 an incomplete tree, never a foreign or an extra package. Extras include hidden
 entries apart from npm's `.package-lock.json` and `.bin`. Each `.bin` entry that
