@@ -35,6 +35,10 @@ L="$(safe_test_layout "$ROOT" "$W/layout" --strict-env --tools-dir "$TOOLS" --ro
 CFG="$(safe_test_root "$L" config)"; DATA="$(safe_test_root "$L" data)"
 mkdir -p "$CFG/run" "$DATA/run"
 printf '{"packages":{"malice-pkg":{"reason":"known-bad","added":"2026-08-27"}}}\n' > "$CFG/run/blocked.json"
+# the gates of this suite run `npm install` from a scratch directory under the record's data root, which the project lane refuses; they hold what
+# today's gate does with the environment, so the lane is off in every layout's configuration (the switch is read from the record's root alone)
+OFF='{"install":{"project_lane":false}}'
+printf '%s\n' "$OFF" > "$CFG/run/config.json"
 
 # --- the second tree: what a caller's environment can name ----------------------------------------------------------------------------------------------------------
 X="$W/second"; RAN="$W/ran.log"; : > "$RAN"
@@ -125,6 +129,7 @@ else fail "delegate environment differs (rc=$DRC): $(diff <(printf '%s\n' "$want
 # --- 6. a dispatcher with no auditor beside it (ticket 1949): the components record decides what that means -----------------------------------------------------------------
 LC="$(safe_test_layout "$ROOT" "$W/layout-noaudit" --strict-env --roots-under "$W/roots-noaudit" --operator-home "$RH")" || fail "layout without an auditor"
 rm -f "$LC/safe-audit"
+mkdir -p "$(safe_test_root "$LC" config)/run"; printf '%s\n' "$OFF" > "$(safe_test_root "$LC" config)/run/config.json"
 comp() { printf 'schema=1\ncomponents=%s\n' "$1" > "$LC/safe-components"; }
 gate_noaudit() { ( cd "$W" && env -i PATH="$DEL:/usr/bin:/bin" HOME="$RH" "$LC/safe" gate npm install fixture@1.0.0 ) >"$W/out" 2>"$W/err" </dev/null; RC=$?; }
 comp audit,run,wrappers; gate_noaudit
@@ -151,7 +156,7 @@ printf '{"install":{"network":{"proxy":"not a url","ca_file":"relative.pem"}}}\n
 run_env "$L/safe-audit" ioc GHSA-aaaa-bbbb-cccc
 if [[ -z "$(env_of https_proxy)" && -z "$(env_of CURL_CA_BUNDLE)" && "$(grep -c 'is not an http(s) URL\|is not an absolute file' "$W/err")" == 2 ]]; then pass "network: a proxy that is no http(s) URL and a bundle that is no absolute file are ignored, with one line each"
 else fail "bad network configuration: $(head -c 300 "$W/err")"; fi
-rm -f "$CFG/run/config.json"
+printf '%s\n' "$OFF" > "$CFG/run/config.json"
 
 # --- 8. doctor shows what is set from the list and what safe cannot hold -------------------------------------------------------------------------------------------------------------
 ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" LD_PRELOAD=/nonexistent.so 'BASH_FUNC_probe%%=() { :; }' SAFE_AUDIT_VERBOSE=1 SAFE_AUDIT_SCAN_MODE=deps "$L/safe" doctor --json ) >"$W/out" 2>"$W/err"; RC=$?

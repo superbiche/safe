@@ -30,7 +30,8 @@ mkdir -p "$CFG/run" "$DATA/run"
 printf '{"packages":{"malice-pkg":{"reason":"known-bad","added":"2026-08-27"}}}\n' > "$CFG/run/blocked.json"
 printf '{"packages":{"record-pkg":{"version":"1.0.0","sha":"a","ecosystem":"npm","added":"2026-08-27"}}}\n' > "$CFG/run/host-allow.json"
 pin_doc() { mkdir -p "$1"; printf '{"schema_version":1,"projects":[{"path":"%s","dev":%s,"inode":%s,"added":"2026-08-27T00:00:00Z"}]}\n' "$1" "$(stat -c %d "$1")" "$(stat -c %i "$1")"; }
-printf '{"install":{"socket":{"cache_dir":"%s"}}}\n' "$W/layout-socket-cache" > "$CFG/run/config.json"
+# the layout's gate is today's gate here (the lane is off in the layout's configuration); the second tree's configuration does not turn it on or off: its switch is the default
+printf '{"install":{"project_lane":false,"socket":{"cache_dir":"%s"}}}\n' "$W/layout-socket-cache" > "$CFG/run/config.json"
 pin_doc "$W/pinned-in-the-layout" > "$CFG/run/one-shot-projects.json"; chmod 600 "$CFG/run/one-shot-projects.json"
 
 # --- the second tree: everything a variable can name, holding what would change an outcome --------------------------------------------------------------
@@ -42,7 +43,7 @@ done
 for d in "$X/cfg/run" "$X/home/.config/safe/run"; do
   printf '{"packages":{"malice-pkg":{"version":"1.0.0","sha":"a","ecosystem":"npm","added":"2026-08-27"},"elsewhere-pkg":{"version":"1.0.0","sha":"a","ecosystem":"npm","added":"2026-08-27"}}}\n' > "$d/host-allow.json"
   printf '{"packages":{}}\n' > "$d/blocked.json"
-  printf '{"install":{"cooldown_days":0,"socket":{"mode":"never","cache_dir":"%s/socket"},"project_lane":false}}\n' "$X" > "$d/config.json"
+  printf '{"install":{"cooldown_days":0,"socket":{"mode":"never","cache_dir":"%s/socket"}}}\n' "$X" > "$d/config.json"
 done
 printf '{"local":{"socket":"%s/socket"}}\n' "$XB" > "$X/cfg/audit/tools.json"
 # every name that used to name a root, HOME and the XDG variables: all point into the second tree
@@ -85,6 +86,7 @@ else fail "dispatcher doctor --json: rc=$RC $(jq -c '[.paths.config_dir, .paths.
 # a root whose path holds an x (the export attribute is read from the flags of `declare -p`, never from the whole line): the gate of a layout under such a path decides the same
 LX="$(safe_test_layout "$ROOT" "$W/xx-layout" --roots-under "$W/xx-roots" --operator-home "$W/xx-home")" || fail "layout under a path with an x"
 mkdir -p "$(safe_test_root "$LX" config)/run"; printf '{"packages":{"malice-pkg":{"reason":"known-bad","added":"2026-08-27"}}}\n' > "$(safe_test_root "$LX" config)/run/blocked.json"
+printf '{"install":{"project_lane":false}}\n' > "$(safe_test_root "$LX" config)/run/config.json"
 run_second "$LX/safe" gate npm install malice-pkg@1.0.0
 if [[ "$RC" == 104 ]] && ! grep -q 'being upgraded' "$W/err"; then pass "dispatcher: a layout whose roots have an x in their paths is a layout like another (104 for the blocklisted fixture, not the upgrade refusal)"
 else fail "dispatcher, roots with an x: rc=$RC $(tail -n 2 "$W/err")"; fi

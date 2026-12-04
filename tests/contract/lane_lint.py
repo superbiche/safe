@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Structural lint of the npm project lane's refusals and hand-overs (ticket 1686).
 
-Usage: python3 -I lane_lint.py <gate-lib.sh>. Prints one line per violation ("line:function:rule: text") and exits 1 when
+Usage: python3 -I lane_lint.py <gate-lib.sh> [<configuration.md>]. Prints one line per violation ("line:function:rule: text") and exits 1 when
 there is any. It reads SHELL COMMANDS and where they sit: a logical line is a command line with its continuations joined,
 quoted text is blanked before a command is looked for (so a diagnostic that contains the word `return` is not a `return`), and the
 function a line belongs to is tracked.
@@ -15,6 +15,11 @@ Rules
       lane's entry.
   R3  the hand-over status is raised only by the functions that own it, by assignment and by calling its helpers.
   R4  a refusal that carries a kind passes a kind of the closed list (safe_gate_project_lane_kinds), as a bare word.
+  R15 the refusal table of docs/configuration.md ("The npm project lane: where each refusal leaves the operator", ticket 1641) is held to the
+      code: every kind of the closed list (safe_gate_project_lane_kinds) is a bold row of the table and every bold kind of the table is in
+      the list, and every literal exit given at a refusal site is 100, 102, 104 or 130, the four the table says. The table is by class, not by
+      site (about 170 sites, most with their own prose): it cannot be tied to each site, only to the kinds, the exits and the way-out
+      column; the sites themselves are held by R1, R4 and R9. Skipped when no document is given (the mutation runs of drift.sh).
   R10 no step of the standing route runs under timeout(1): the command would sit in a process group of its own and outlive the
       route's one deadline, which stops the route's group.
   R11 the lane runs no lifecycle script (ticket 1638): every npm the lane starts carries --ignore-scripts on its own command line (the
@@ -230,7 +235,47 @@ def closed_kinds(logical):
     return set()
 
 
-def main(path):
+TABLE_HEADING = "### The npm project lane: where each refusal leaves the operator"
+EXIT_SITE = re.compile(r"safe_gate_project_lane_(?:refuse_kind\s+[a-z_]+|refuse|baseline_refuse\s+\S+)\s+(?:\"?\$\{[A-Za-z_]+\}\"?|(\d+))(?![A-Za-z0-9_])")
+
+
+def refusal_table_problems(logical, kinds, doc):
+    problems = []
+    try:
+        text = open(doc, encoding="utf-8").read()
+    except OSError as exc:
+        return [f"0::R15: the document {doc} cannot be read ({exc.strerror})"]
+    if TABLE_HEADING not in text:
+        return [f"0::R15: {doc} has no section '{TABLE_HEADING[4:]}'"]
+    section = text.split(TABLE_HEADING, 1)[1].split("\n## ", 1)[0].split("\n### ", 1)[0]
+    rows = [r for r in section.splitlines() if r.startswith("| **`")]
+    named = set()
+    for row in rows:
+        named.update(re.findall(r"\*\*`([a-z_]+)`", row))
+    for kind in sorted(kinds - named):
+        problems.append(f"0::R15: the kind {kind} is not a bold row of the refusal table in {doc}: add its row (kind, exit, whether the operator's terminal can confirm it, the way out, a case)")
+    for kind in sorted(named - kinds):
+        problems.append(f"0::R15: the refusal table names the kind {kind}, which safe_gate_project_lane_kinds does not list")
+    exits = set()
+    for line in section.splitlines():
+        if line.startswith("|") and not line.startswith("| ---") and not line.startswith("| Refusal"):
+            cells = [c.strip() for c in line.strip("|").split("|")]
+            if len(cells) >= 2:
+                exits.update(re.findall(r"\b(1\d\d)\b", cells[1]))
+    for number, fn, text_ in logical:
+        if not fn.startswith("safe_gate_project_lane_"):
+            continue
+        for match in EXIT_SITE.finditer(strip(text_)):
+            code = match.group(1)
+            if code and code not in {"100", "102", "104", "130"}:
+                problems.append(f"{number}:{fn}:R15: a refusal with the exit {code}, which the table does not say (100, 102, 104 and 130)")
+    for code in ("100", "102", "104", "130"):
+        if code not in exits:
+            problems.append(f"0::R15: no row of the refusal table says the exit {code}")
+    return problems
+
+
+def main(path, doc=None):
     problems = []
     logical = logical_lines(path)
     kinds = closed_kinds(logical)
@@ -432,11 +477,13 @@ def main(path):
         problems.append("0::R2: the lane has no top-level question")
     elif not any(command_at(b, "safe_gate_project_lane_one_shot_question") and fn == "safe_gate_project_lane_conclude" for _, fn, _, b in lane):
         problems.append("0::R2: conclude does not ask the question")
+    if doc:
+        problems.extend(refusal_table_problems(logical, kinds, doc))
     return problems
 
 
 if __name__ == "__main__":
-    found = main(sys.argv[1])
+    found = main(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None)
     for line in found:
         print(line)
     sys.exit(1 if found else 0)

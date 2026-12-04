@@ -68,7 +68,7 @@ setup_case() {
   mkdir -p "${RUN_CFG}" "${RUN_DATA}" "${AUDIT_DATA}" "${PROJ}" "${STUB_HOME}" "${STUB_BIN}" "${SCAN_BIN}" "${CASE}/lib/node_modules/npm/bin"
   : > "${LOG}"
   printf 'STUB_LOG=%q\n' "${LOG}" > "${STUB_HOME}/.stub-knobs"
-  printf '{"install":{"project_lane":true,"cooldown_days":0}}\n' > "${RUN_CFG}/config.json"
+  printf '{"install":{"cooldown_days":0}}\n' > "${RUN_CFG}/config.json"
 
   LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${EMPTY_OP_HOME}" --roots-under "${ROOTS}" --tools-dir "${SCAN_BIN}" --probe-dir "${SCAN_BIN}")" || return 1
   mv "${LAYOUT}/safe-audit" "${LAYOUT}/safe-audit.real"
@@ -586,7 +586,7 @@ SIGNER_FOLLOW="0123456789ABCDEF0123456789ABCDEF01234567"
 seed_follower() { # <advisory json for hdep> [signer in config 1|0]
   local pinned="${2:-1}" signers='[]'
   [[ "${pinned}" != 1 ]] || signers="$(jq -cn --arg s "${SIGNER_FOLLOW}" '[$s]')"
-  jq -cn --argjson s "${signers}" '{install: {project_lane: true, cooldown_days: 0}, follow: {signers: $s}}' > "${RUN_CFG}/config.json"
+  jq -cn --argjson s "${signers}" '{install: {cooldown_days: 0}, follow: {signers: $s}}' > "${RUN_CFG}/config.json"
   jq -cn --arg s "${SIGNER_FOLLOW}" --argjson h "$1" '{origins: {originfix: {applied: [], granted: [], installed: [], accepted: "gen1", signer: $s, block_overrides: {},
     closure_allowances: {
       "npm:hdep@1.0.0": {advisories: $h, wait: false},
@@ -678,7 +678,7 @@ WRAP
 setup_wait_project() { # <name>
   setup_project "$1" || return 1
   young_core "${LAYOUT}" || { fail "$1: the release reader stand-in did not wrap the core"; return 1; }
-  printf '{"install":{"project_lane":true,"cooldown_days":3}}\n' > "${RUN_CFG}/config.json"
+  printf '{"install":{"cooldown_days":3}}\n' > "${RUN_CFG}/config.json"
   write_lock "${CASE}/projected-lock.json" '{"kept":"1.0.0","inherited":"1.0.0","parent":"1.0.0"}' \
     "$(lock_entry node_modules/kept kept 1.0.0)" "$(lock_entry node_modules/inherited inherited 1.0.0)" \
     "$(lock_entry node_modules/parent parent 1.0.0)" \
@@ -699,7 +699,7 @@ else
 fi
 wait_follower() { # <name> <wait flag for young> <expected: pass|refuse>
   setup_wait_project "$1" || exit 1
-  jq -cn --arg s "${SIGNER_FOLLOW}" --argjson w "$2" '{install: {project_lane: true, cooldown_days: 3}, follow: {signers: [$s]}}' > "${RUN_CFG}/config.json"
+  jq -cn --arg s "${SIGNER_FOLLOW}" --argjson w "$2" '{install: {cooldown_days: 3}, follow: {signers: [$s]}}' > "${RUN_CFG}/config.json"
   jq -cn --arg s "${SIGNER_FOLLOW}" --argjson w "$2" '{origins: {originfix: {applied: [], granted: [], installed: [], accepted: "gen1", signer: $s, block_overrides: {},
     closure_allowances: {"npm:young@1.0.0": {advisories: [], wait: $w}, "npm:combo@1.0.0": {advisories: ["GHSA-c1"], wait: true}}}}}' > "${RUN_CFG}/follow-state.json"
   set_knobs "STUB_PROJECTED_LOCK=${CASE}/projected-lock.json" "STUB_PROJECTED_MANIFEST=${CASE}/projected-manifest.json" "STUB_ADVISORIES=${WAIT_ADV}" "STUB_YOUNG=young combo"

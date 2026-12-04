@@ -574,7 +574,7 @@ case_npm_option_snapshot_is_consistent_and_reads_like_nopt() {
 # COMMANDS and where they sit (quoted text blanked, continuations joined, the function tracked), not substrings of a line.
 case_lane_structure_lint_is_clean() {
   local found
-  if found="$(python3 -I "${ROOT}/tests/contract/lane_lint.py" "${ROOT}/lib/gate-lib.sh")"; then
+  if found="$(python3 -I "${ROOT}/tests/contract/lane_lint.py" "${ROOT}/lib/gate-lib.sh" "${ROOT}/docs/configuration.md")"; then
     pass "$FUNCNAME"
   else
     fail "$FUNCNAME (${found//$'\n'/; })"
@@ -764,6 +764,67 @@ PY
 }
 
 
+# The switch of the npm project lane (ticket 1641): ONE rule, three readings (the gate, the signed export of bin/safe-run, `safe doctor`). The
+# lane is on unless the run configuration is exactly one JSON object whose install.project_lane is the boolean false. The three programs do not
+# call each other (the gate library is not loaded to say a state), so the text is held identical here and the gate's own function is run on every
+# spelling; the behaviours of the other two are held by tests/run/host_allow_follow.sh (the export) and the case below (doctor).
+lane_switch_program() { # <file>: the jq program of the switch's reading
+  sed -n "s/.*jq -\(e -s\|s -e\) '\(length == 1 and (\.\[0\] | type == \"object\") and (\.\[0\]\.install\.project_lane? == false)\)'.*/\2/p" "$1" | head -n1
+}
+case_project_lane_switch_has_one_reading() {
+  local gate run doctor value dir expect got bad="" n=0
+  gate="$(lane_switch_program "$ROOT/lib/gate-lib.sh")"
+  run="$(lane_switch_program "$ROOT/bin/safe-run")"
+  doctor="$(lane_switch_program "$ROOT/bin/safe")"
+  if [[ -z "$gate" || "$gate" != "$run" || "$gate" != "$doctor" ]]; then
+    fail "$FUNCNAME (the program differs between lib/gate-lib.sh, bin/safe-run and bin/safe, or is missing)"
+    return
+  fi
+  # the gate's own function, on every spelling of the file (no file: the roots of the suite name a directory with none)
+  for value in NOFILE '{}' '{"install":{}}' '{"install":{"project_lane":true}}' '{"install":{"project_lane":"false"}}' '{"install":{"project_lane":0}}' '{"install":{"project_lane":null}}' \
+      '{"install":"false"}' '[]' '' '{"install":{"project_lane":false}}{}' '{"install":{"project_lane":false}}{"install"' '{"install":{"project_lane":false}} trailing' '{"install":{"project_lane":false}}'; do
+    dir="$TEST_ROOT/switch-$((++n))"; mkdir -p "$dir"
+    [[ "$value" == NOFILE ]] || printf '%s\n' "$value" > "$dir/config.json"
+    expect=on; [[ "$value" == '{"install":{"project_lane":false}}' ]] && expect=off
+    got="$(SAFE_RUN_CONFIG_DIR="$dir" bash -c 'source "$1"; if safe_gate_project_lane_switched_off; then echo off; else echo on; fi; if safe_gate_project_lane_enabled; then echo enabled; else echo disabled; fi' _ "$ROOT/tests/lib/gate-lib-under-test.sh" 2>&1 | tr '\n' ' ')"
+    if [[ "$expect" == on && "$got" != "on enabled " ]] || [[ "$expect" == off && "$got" != "off disabled " ]]; then bad+=" [${value:-EMPTY}: want $expect, got $got]"; fi
+  done
+  if [[ -z "$bad" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME ($bad)"; fi
+}
+
+case_doctor_says_the_state_of_the_project_lane_in_one_line() {
+  local w="$TEST_ROOT/doctor-lane" layout cfg value got line bad="" n=0 rh
+  rh="$w/record-home"; mkdir -p "$rh"
+  layout="$(safe_test_layout "$ROOT" "$w/layout" --roots-under "$w/roots" --operator-home "$rh")" || { fail "$FUNCNAME (layout)"; return; }
+  cfg="$(safe_test_root "$layout" config)"; mkdir -p "$cfg/run"
+  for value in NOFILE '{"install":{}}' '{"install":{"project_lane":"false"}}' '{"install":{"project_lane":false}}{}' '{"install":{"project_lane":false}}'; do
+    if [[ "$value" == NOFILE ]]; then rm -f "$cfg/run/config.json"; else printf '%s\n' "$value" > "$cfg/run/config.json"; fi
+    got="$(env -i PATH=/usr/bin:/bin HOME="$rh" SAFE_RUN_NO_INIT=1 "$layout/safe" doctor --json 2>/dev/null | jq -r '.features.npm_project_lane')" || got=error
+    line="$(env -i PATH=/usr/bin:/bin HOME="$rh" SAFE_RUN_NO_INIT=1 "$layout/safe" doctor 2>/dev/null | grep -c '^  npm project lane: ')" || line=0
+    n=$((n + 1))
+    if [[ "$value" == '{"install":{"project_lane":false}}' ]]; then [[ "$got" == off && "$line" == 1 ]] || bad+=" [$value: $got/$line]"
+    else [[ "$got" == on && "$line" == 1 ]] || bad+=" [${value}: $got/$line]"; fi
+  done
+  if [[ -z "$bad" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME ($bad)"; fi
+}
+
+case_lane_lint_holds_the_refusal_table_to_the_code() {
+  local dir="$TEST_ROOT/refusal-table" doc="$ROOT/docs/configuration.md" bad="" lib="$ROOT/lib/gate-lib.sh"
+  mkdir -p "$dir"
+  python3 -I "$ROOT/tests/contract/lane_lint.py" "$lib" "$doc" >/dev/null || bad+=" (the table is not clean)"
+  # a kind that has no row
+  sed '/^| \*\*`npm_setting`\*\*/d' "$doc" > "$dir/no-row.md"
+  ! python3 -I "$ROOT/tests/contract/lane_lint.py" "$lib" "$dir/no-row.md" >/dev/null || bad+=" (a kind without a row was accepted)"
+  # a row for a kind the code does not have
+  sed 's/^| \*\*`npm_setting`\*\*/| **`made_up_kind`**/' "$doc" > "$dir/extra-row.md"
+  ! python3 -I "$ROOT/tests/contract/lane_lint.py" "$lib" "$dir/extra-row.md" >/dev/null || bad+=" (a row for an unknown kind was accepted)"
+  # an exit the table does not say
+  sed 's/safe_gate_project_lane_refuse 100 "${verb}" "the project directory cannot be read"/safe_gate_project_lane_refuse 105 "${verb}" "the project directory cannot be read"/' "$lib" > "$dir/gate-lib.sh"
+  ! python3 -I "$ROOT/tests/contract/lane_lint.py" "$dir/gate-lib.sh" "$doc" >/dev/null || bad+=" (an exit outside the table was accepted)"
+  if [[ -z "$bad" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME ($bad)"; fi
+}
+
+
 case_contract_is_valid_json
 case_contract_has_every_required_key
 case_every_exit_code_tells_an_agent_what_to_do
@@ -794,6 +855,9 @@ case_socket_cache_resolver_is_identical_in_safe_and_safe_audit
 case_npm_option_snapshot_is_consistent_and_reads_like_nopt
 case_lane_structure_lint_is_clean
 case_lane_structure_lint_rejects_the_known_mutations
+case_project_lane_switch_has_one_reading
+case_doctor_says_the_state_of_the_project_lane_in_one_line
+case_lane_lint_holds_the_refusal_table_to_the_code
 
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]
