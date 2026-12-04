@@ -84,13 +84,40 @@ type dirChild struct {
 }
 
 type dirTree struct {
-	nodes []dirNode
-	index map[dirChild]int
+	nodes   []dirNode
+	index   map[dirChild]int
+	members map[string]int // member path -> its directory
 }
 
-// add records a key, cutting it from its last component to its first exactly as parentEntry does: one pass over the
-// key's bytes, however deep it is.
-func (t *dirTree) add(key string, kind dirKind) {
+// child returns the directory of that component below parent, created when it is new.
+func (t *dirTree) child(parent int, component string) int {
+	at := dirChild{parent: parent, component: component}
+	child, known := t.index[at]
+	if !known {
+		child = len(t.nodes)
+		t.nodes = append(t.nodes, dirNode{parent: parent, component: component, nextSibling: t.nodes[parent].firstChild})
+		t.nodes[parent].firstChild = child
+		t.index[at] = child
+	}
+	return child
+}
+
+// addMember records a workspace member below the nearest member that encloses it, or below the root: where npm looks
+// next when the member's own node_modules does not hold a name. The enclosing member is recorded first.
+func (t *dirTree) addMember(path, enclosing string) {
+	parent := 0
+	if enclosing != "" {
+		parent = t.members[enclosing]
+	}
+	node := t.child(parent, path)
+	t.nodes[node].key = path
+	t.nodes[node].kind = dirMember
+	t.members[path] = node
+}
+
+// addEntry records an entry's key, cutting it from its last component to its first exactly as parentEntry does: one
+// pass over the key's bytes, however deep it is. A key under a member's node_modules starts at that member.
+func (t *dirTree) addEntry(key string) {
 	const marker = "/node_modules/"
 	var components []string
 	for cur := key; ; {
@@ -102,20 +129,50 @@ func (t *dirTree) add(key string, kind dirKind) {
 		components = append(components, cur[i+len(marker):])
 		cur = cur[:i]
 	}
-	node := 0
-	for i := len(components) - 1; i >= 0; i-- {
-		at := dirChild{parent: node, component: components[i]}
-		child, known := t.index[at]
-		if !known {
-			child = len(t.nodes)
-			t.nodes = append(t.nodes, dirNode{parent: node, component: components[i], nextSibling: t.nodes[node].firstChild})
-			t.nodes[node].firstChild = child
-			t.index[at] = child
-		}
-		node = child
+	node, i := 0, len(components)-1
+	if member, isMember := t.members[components[i]]; isMember {
+		node, i = member, i-1
+	}
+	for ; i >= 0; i-- {
+		node = t.child(node, components[i])
 	}
 	t.nodes[node].key = key
-	t.nodes[node].kind = kind
+	t.nodes[node].kind = dirEntry
+}
+
+// membersOuterFirst returns the member paths with a member right before the members inside it, and for each its
+// nearest enclosing member ("" when none). The order compares bytes with "/" before every other one, so that
+// everything under a/ follows a at once, before a-b.
+func membersOuterFirst(paths []string) (ordered []string, enclosing map[string]string) {
+	ordered = append([]string(nil), paths...)
+	sort.Slice(ordered, func(i, j int) bool {
+		a, b := ordered[i], ordered[j]
+		for k := 0; k < len(a) && k < len(b); k++ {
+			if a[k] != b[k] {
+				if a[k] == '/' || b[k] == '/' {
+					return a[k] == '/'
+				}
+				return a[k] < b[k]
+			}
+		}
+		return len(a) < len(b)
+	})
+	enclosing = map[string]string{}
+	var open []string // the members the current path is inside, outermost first
+	for _, path := range ordered {
+		for len(open) > 0 {
+			outer := open[len(open)-1]
+			if len(path) > len(outer) && path[len(outer)] == '/' && strings.HasPrefix(path, outer) {
+				break
+			}
+			open = open[:len(open)-1]
+		}
+		if len(open) > 0 {
+			enclosing[path] = open[len(open)-1]
+		}
+		open = append(open, path)
+	}
+	return ordered, enclosing
 }
 
 // heldName is the package name under which the parent's node_modules holds this directory, when it is an entry:
@@ -134,28 +191,38 @@ func (t *dirTree) heldName(id int) (string, bool) {
 // lockGraph returns the edges of the lockfile's dependency graph, from each node to the entries it names (out) and
 // back (in, where to holds the source).
 //
-// Node finds a dependency by its name in the package's own node_modules, then its parent's, to the top, and the
-// nearest wins: resolveLockDep answers that for one name by building each candidate key in turn, which costs the
-// depth of the key times its length for EVERY edge. A lockfile is input: one deeply nested key with a few thousand
-// dependency names made that minutes for a lockfile of 90 KB. Here every edge is resolved in ONE walk of the
-// directories, from the top: on the way down each package name has the stack of the entries of that name the
-// directories above hold, and the nearest is the top of the stack. The work is bounded by the lockfile's bytes: each
-// key is cut once, each entry is pushed and popped once, each edge is one lookup.
+// The edges are npm's: Arborist looks a name up among the children of the node (the entries its own node_modules
+// holds), then of the node's resolve parent, to the root (node.js, resolve); and the resolve parent of a node is the
+// nearest directory above it that is itself a node (node.js, the root setter): the entry whose node_modules holds it,
+// the workspace member it lives under, the member that ENCLOSES a member, or the root. A directory that is no node (a
+// key's parent that the lockfile does not list) holds nothing a name can reach.
 //
-// Same answers as resolveLockDep for every dependency name that is one package name. A name that is not (it holds
-// "/node_modules/", or starts with "node_modules/") names nothing here, as in npm, whose children are looked up by
-// package name; resolveLockDep can join such a name across two levels.
+// Every edge is resolved in ONE walk of the directories, from the top: on the way down each package name has the
+// stack of the entries of that name the nodes above hold, and the nearest is the top of the stack. The work is
+// bounded by the lockfile's bytes: each key is cut once, each entry is pushed and popped once, each edge is one
+// lookup. (resolveLockDep, which serves the workspace selection, answers for one name by building each candidate key
+// in turn: the depth of the key times its length for EVERY edge; one deeply nested key with a few thousand dependency
+// names made that half a minute for a lockfile of 90 KB.)
+//
+// Same answers as resolveLockDep on a lockfile npm wrote for a workspace whose members do not enclose one another.
+// Three stated differences, each on npm's side:
+//   - a name that is not one package name (it holds "/node_modules/") names nothing; resolveLockDep joins it across
+//     two levels;
+//   - a member inside another member looks in the enclosing member's node_modules before the root's; resolveLockDep
+//     goes from any member straight to the root;
+//   - an entry whose parent directory is not an entry is held by nobody; resolveLockDep finds it from below.
 //
 // Workspace links are not in the walk. A link is a key at the top of the tree and nowhere else (the parser refuses any
 // other), so it is the last candidate for its name: a name that reaches it names no entry, with the link or without.
 // A project node is never a member of a set either way.
 func lockGraph(lock *judgedLock) (out, in map[string][]setEdge) {
-	tree := &dirTree{nodes: []dirNode{{kind: dirRoot}}, index: map[dirChild]int{}}
-	for _, key := range lock.paths {
-		tree.add(key, dirEntry)
+	tree := &dirTree{nodes: []dirNode{{kind: dirRoot}}, index: map[dirChild]int{}, members: map[string]int{}}
+	members, enclosing := membersOuterFirst(lock.memberPaths)
+	for _, path := range members {
+		tree.addMember(path, enclosing[path])
 	}
-	for _, key := range lock.memberPaths {
-		tree.add(key, dirMember)
+	for _, key := range lock.paths {
+		tree.addEntry(key)
 	}
 	out = map[string][]setEdge{}
 	in = map[string][]setEdge{}
@@ -168,18 +235,20 @@ func lockGraph(lock *judgedLock) (out, in map[string][]setEdge) {
 	for len(walk) > 0 {
 		cur := walk[len(walk)-1]
 		walk = walk[:len(walk)-1]
+		// only a node holds names: a directory that is merely on the way to an entry is nobody's parent
+		holds := tree.nodes[cur.node].kind != dirOnTheWay
 		if cur.leave {
-			for child := tree.nodes[cur.node].firstChild; child != 0; child = tree.nodes[child].nextSibling {
+			for child := tree.nodes[cur.node].firstChild; holds && child != 0; child = tree.nodes[child].nextSibling {
 				if name, ok := tree.heldName(child); ok {
 					held[name] = held[name][:len(held[name])-1]
 				}
 			}
 			continue
 		}
-		// what this directory's own node_modules holds is nearer than anything above, for itself and for all below
+		// what this node's own node_modules holds is nearer than anything above, for itself and for all below
 		walk = append(walk, step{node: cur.node, leave: true})
 		for child := tree.nodes[cur.node].firstChild; child != 0; child = tree.nodes[child].nextSibling {
-			if name, ok := tree.heldName(child); ok {
+			if name, ok := tree.heldName(child); holds && ok {
 				held[name] = append(held[name], child)
 			}
 			walk = append(walk, step{node: child})

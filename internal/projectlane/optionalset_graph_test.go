@@ -7,15 +7,55 @@ import (
 	"math/rand"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 )
 
 // The graph of the optional set resolves every edge in one walk of the lockfile's directories (lockGraph). These tests
-// hold it to the resolver that answers one name at a time by walking up from the key (resolveLockDep), which the
-// workspace selection uses: same edges on the real lockfiles, on a workspace, and on lockfiles drawn at random.
+// hold it to two references that answer one name at a time: Arborist's own rule, transcribed below, on every lockfile;
+// and resolveLockDep, which the workspace selection uses, on the lockfiles where the two say the same (a lockfile npm
+// wrote, for a workspace whose members do not enclose one another).
 
-// referenceGraph builds the graph the slow way: one resolveLockDep per edge.
-func referenceGraph(lock *judgedLock) (out, in map[string][]setEdge) {
+// arboristParent is the resolve parent of a node as Arborist's root setter finds it (node.js): the nearest directory
+// above the node's path that is itself a node: an entry, a member, or the root.
+func arboristParent(lock *judgedLock, key string) string {
+	for cur := key; ; {
+		i := strings.LastIndex(cur, "/")
+		if i < 0 {
+			return ""
+		}
+		cur = cur[:i]
+		if _, isEntry := lock.entries[cur]; isEntry {
+			return cur
+		}
+		if _, isMember := lock.members[cur]; isMember {
+			return cur
+		}
+	}
+}
+
+// arboristResolve is Node.resolve (node.js) on the lockfile's nodes: the child of that name the node holds, or its
+// resolve parent's, to the root. "" when the name reaches nothing, or a workspace link (a project node, not an entry).
+func arboristResolve(lock *judgedLock, from, name string) string {
+	if !validPackageName(name) {
+		return "" // children are looked up by package name
+	}
+	for cur := from; ; cur = arboristParent(lock, cur) {
+		candidate := "node_modules/" + name
+		if cur != "" {
+			candidate = cur + "/node_modules/" + name
+		}
+		if _, isEntry := lock.entries[candidate]; isEntry {
+			return candidate
+		}
+		if _, isLink := lock.links[candidate]; isLink || cur == "" {
+			return ""
+		}
+	}
+}
+
+// slowGraph builds the graph one edge at a time with the given resolver.
+func slowGraph(lock *judgedLock, resolve func(lock *judgedLock, from, name string) string) (out, in map[string][]setEdge) {
 	out, in = map[string][]setEdge{}, map[string][]setEdge{}
 	add := func(from string, e *lockEntry, project bool) {
 		names := lockEdges(e, project)
@@ -25,7 +65,7 @@ func referenceGraph(lock *judgedLock) (out, in map[string][]setEdge) {
 		}
 		sort.Strings(sorted)
 		for _, name := range sorted {
-			hit := resolveLockDep(lock, from, name)
+			hit := resolve(lock, from, name)
 			if _, isEntry := lock.entries[hit]; !isEntry {
 				continue
 			}
@@ -59,24 +99,25 @@ func sortedEdges(edges map[string][]setEdge) map[string][]setEdge {
 	return sorted
 }
 
-func expectSameGraph(t *testing.T, what string, lock *judgedLock) int {
+// expectGraph holds lockGraph to one reference and returns the number of edges.
+func expectGraph(t *testing.T, what, reference string, lock *judgedLock, resolve func(lock *judgedLock, from, name string) string) int {
 	t.Helper()
 	out, in := lockGraph(lock)
-	wantOut, wantIn := referenceGraph(lock)
+	wantOut, wantIn := slowGraph(lock, resolve)
 	if !reflect.DeepEqual(out, wantOut) {
 		for from, want := range wantOut {
 			if !reflect.DeepEqual(out[from], want) {
-				t.Fatalf("%s: edges of %q = %v, want %v", what, from, out[from], want)
+				t.Fatalf("%s: edges of %q = %v, %s gives %v", what, from, out[from], reference, want)
 			}
 		}
 		for from, got := range out {
 			if _, known := wantOut[from]; !known {
-				t.Fatalf("%s: edges of %q = %v, want none", what, from, got)
+				t.Fatalf("%s: edges of %q = %v, %s gives none", what, from, got, reference)
 			}
 		}
 	}
 	if !reflect.DeepEqual(sortedEdges(in), sortedEdges(wantIn)) {
-		t.Fatalf("%s: the edges read backwards differ", what)
+		t.Fatalf("%s: the edges read backwards differ from what %s gives", what, reference)
 	}
 	edges := 0
 	for _, list := range out {
@@ -85,13 +126,19 @@ func expectSameGraph(t *testing.T, what string, lock *judgedLock) int {
 	return edges
 }
 
+func expectBothReferences(t *testing.T, what string, lock *judgedLock) int {
+	t.Helper()
+	expectGraph(t, what, "resolveLockDep", lock, resolveLockDep)
+	return expectGraph(t, what, "Arborist's rule", lock, arboristResolve)
+}
+
 func TestLockGraphOnTheRealLockfiles(t *testing.T) {
 	for _, size := range []string{"medium", "large"} {
 		lock, err := parseJudgedLockfile(buildRealTree(t, size).lock, false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if edges := expectSameGraph(t, size, lock); edges < len(lock.paths) {
+		if edges := expectBothReferences(t, size, lock); edges < len(lock.paths) {
 			t.Fatalf("%s: %d edges for %d entries: the graph is not what the lockfile says", size, edges, len(lock.paths))
 		}
 	}
@@ -112,7 +159,7 @@ func TestLockGraphOnAWorkspace(t *testing.T) {
 	if len(lock.members) != 2 || len(lock.links) != 2 {
 		t.Fatalf("members = %d, links = %d: the fixture is not a workspace", len(lock.members), len(lock.links))
 	}
-	expectSameGraph(t, "workspace", lock)
+	expectBothReferences(t, "workspace", lock)
 	out, _ := lockGraph(lock)
 	want := []setEdge{
 		{to: "node_modules/root-only", optional: true},
@@ -123,8 +170,9 @@ func TestLockGraphOnAWorkspace(t *testing.T) {
 	}
 }
 
-// Lockfiles drawn at random from few names, so that the same name is held at several depths, by a member, at the top,
-// by a link, or nowhere: the nearest holder wins, whatever the order of the keys.
+// Lockfiles drawn at random from few names, so that the same name is held at several depths, by a member, by the
+// member that encloses it, at the top, by a link, or nowhere; some keys have a parent the lockfile does not list. The
+// walk gives Arborist's edges on every one, and resolveLockDep's on those where the two rules say the same.
 func TestLockGraphOnRandomLockfiles(t *testing.T) {
 	names := []string{"a", "b", "c", "@s/a", "@s/b", "node_modules", "@s/node_modules"}
 	for _, name := range names {
@@ -153,26 +201,47 @@ func TestLockGraphOnRandomLockfiles(t *testing.T) {
 		}
 		return e
 	}
-	edges, nested, linked := 0, 0, 0
-	for round := 0; round < 400; round++ {
+	edges, nested, linked, enclosed, orphans, agreeing := 0, 0, 0, 0, 0, 0
+	for round := 0; round < 600; round++ {
 		packages := map[string]any{"": entry("root")}
 		members := map[string]bool{}
 		bases := []string{""}
-		if rng.Intn(2) == 0 {
-			members["packages/alpha"] = true
-			packages["packages/alpha"] = entry("alpha")
-			bases = append(bases, "packages/alpha/")
+		member := func(path string) {
+			members[path] = true
+			packages[path] = entry(strings.ReplaceAll(path, "/", "-"))
+			bases = append(bases, path+"/")
 			if rng.Intn(2) == 0 {
 				// the member is linked at the top under its own name, one of the drawn names
 				name := pick()
-				packages["packages/alpha"] = entry(name)
-				packages["node_modules/"+name] = map[string]any{"resolved": "packages/alpha", "link": true}
-				linked++
+				if _, taken := packages["node_modules/"+name]; !taken {
+					packages[path] = entry(name)
+					packages["node_modules/"+name] = map[string]any{"resolved": path, "link": true}
+					linked++
+				}
 			}
 		}
+		hasEnclosed := false
+		if rng.Intn(2) == 0 {
+			member("packages/alpha")
+			if rng.Intn(2) == 0 {
+				member("packages/alpha-b") // sorts between alpha and what alpha encloses
+			}
+			if rng.Intn(2) == 0 {
+				member("packages/alpha/sub")
+				hasEnclosed = true
+				enclosed++
+				if rng.Intn(2) == 0 {
+					member("packages/alpha/sub/inner")
+				}
+			}
+		}
+		complete := rng.Intn(2) == 0 // every key's parent directory is an entry too
 		for n := 3 + rng.Intn(25); n > 0; n-- {
 			key := bases[rng.Intn(len(bases))] + "node_modules/" + pick()
 			for depth := rng.Intn(4); depth > 0; depth-- {
+				if _, taken := packages[key]; !taken && complete {
+					packages[key] = entry(packageNameOfPath(key))
+				}
 				key += "/node_modules/" + pick()
 				nested++
 			}
@@ -191,10 +260,26 @@ func TestLockGraphOnRandomLockfiles(t *testing.T) {
 		if len(lock.outside) != 0 {
 			t.Fatalf("round %d: keys outside the tree %v: the draw is not what it says", round, lock.outside)
 		}
-		edges += expectSameGraph(t, fmt.Sprintf("round %d: %s", round, raw), lock)
+		what := fmt.Sprintf("round %d: %s", round, raw)
+		edges += expectGraph(t, what, "Arborist's rule", lock, arboristResolve)
+		orphan := false
+		for _, key := range lock.paths {
+			parent := parentEntry(key)
+			if _, isEntry := lock.entries[parent]; parent != "" && !isEntry && !members[parent] {
+				orphan = true
+			}
+		}
+		if orphan {
+			orphans++
+		}
+		if !orphan && !hasEnclosed {
+			expectGraph(t, what, "resolveLockDep", lock, resolveLockDep)
+			agreeing++
+		}
 	}
-	if edges < 2000 || nested < 2000 || linked < 50 {
-		t.Fatalf("%d edges, %d nested components, %d links: the draw does not exercise the walk", edges, nested, linked)
+	if edges < 3000 || nested < 3000 || linked < 50 || enclosed < 50 || orphans < 50 || agreeing < 100 {
+		t.Fatalf("%d edges, %d nested components, %d links, %d workspaces with an enclosed member, %d lockfiles with an unlisted parent, %d where both rules agree: the draw does not exercise the walk",
+			edges, nested, linked, enclosed, orphans, agreeing)
 	}
 }
 
@@ -217,27 +302,73 @@ func TestLockGraphRestsOnLinksAtTheTopOnly(t *testing.T) {
 	}
 }
 
-// A dependency name that is not one package name names nothing, as in npm; the one-name resolver joins it across two
-// levels of the tree. This is the one stated difference between the two.
-func TestLockGraphLooksANameUpAsOnePackageName(t *testing.T) {
-	raw, err := json.Marshal(map[string]any{"lockfileVersion": 3, "packages": map[string]any{
-		"":                              map[string]any{"name": "root", "version": "1.0.0"},
-		"node_modules/x":                map[string]any{"version": "1.0.0", "dependencies": map[string]string{"a/node_modules/b": "1.0.0", "a": "1.0.0"}},
-		"node_modules/a":                map[string]any{"version": "1.0.0"},
-		"node_modules/a/node_modules/b": map[string]any{"version": "1.0.0"},
-	}})
-	if err != nil {
-		t.Fatal(err)
+// The three places where the walk and the one-name resolver differ, each on npm's side. Each case holds both answers:
+// when resolveLockDep comes to agree, lockGraph's comment says so too.
+func TestLockGraphStatedDifferencesWithTheOneNameResolver(t *testing.T) {
+	parse := func(t *testing.T, members map[string]bool, packages map[string]any) *judgedLock {
+		t.Helper()
+		packages[""] = map[string]any{"name": "root", "version": "1.0.0"}
+		raw, err := json.Marshal(map[string]any{"lockfileVersion": 3, "packages": packages})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lock, err := parseJudgedLockfileWithMembers(raw, false, members)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lock
 	}
-	lock, err := parseJudgedLockfile(raw, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, _ := lockGraph(lock)
-	if want := []setEdge{{to: "node_modules/a"}}; !reflect.DeepEqual(out["node_modules/x"], want) {
-		t.Fatalf("edges = %v, want %v", out["node_modules/x"], want)
-	}
-	if got := resolveLockDep(lock, "node_modules/x", "a/node_modules/b"); got != "node_modules/a/node_modules/b" {
-		t.Fatalf("the one-name resolver gives %q: the stated difference is gone, say so in lockGraph's comment", got)
-	}
+	t.Run("a name that is not one package name names nothing", func(t *testing.T) {
+		lock := parse(t, nil, map[string]any{
+			"node_modules/x":                map[string]any{"version": "1.0.0", "dependencies": map[string]string{"a/node_modules/b": "1.0.0", "a": "1.0.0"}},
+			"node_modules/a":                map[string]any{"version": "1.0.0"},
+			"node_modules/a/node_modules/b": map[string]any{"version": "1.0.0"},
+		})
+		out, _ := lockGraph(lock)
+		if want := []setEdge{{to: "node_modules/a"}}; !reflect.DeepEqual(out["node_modules/x"], want) {
+			t.Fatalf("edges = %v, want %v", out["node_modules/x"], want)
+		}
+		if got := resolveLockDep(lock, "node_modules/x", "a/node_modules/b"); got != "node_modules/a/node_modules/b" {
+			t.Fatalf("the one-name resolver gives %q: the stated difference is gone", got)
+		}
+	})
+	t.Run("a member inside another member looks in the enclosing member's node_modules before the root's", func(t *testing.T) {
+		lock := parse(t, map[string]bool{"packages/a": true, "packages/a-b": true, "packages/a/sub": true}, map[string]any{
+			"packages/a":                map[string]any{"name": "a", "version": "1.0.0"},
+			"packages/a-b":              map[string]any{"name": "a-b", "version": "1.0.0", "dependencies": map[string]string{"x": "1.0.0"}},
+			"packages/a/sub":            map[string]any{"name": "sub", "version": "1.0.0", "dependencies": map[string]string{"x": "1.0.0"}},
+			"node_modules/x":            map[string]any{"version": "1.0.0"},
+			"packages/a/node_modules/x": map[string]any{"version": "2.0.0"},
+			// what lives in the inner member's own node_modules goes through the inner member, then the enclosing one
+			"packages/a/sub/node_modules/y": map[string]any{"version": "1.0.0", "dependencies": map[string]string{"x": "1.0.0"}},
+		})
+		out, _ := lockGraph(lock)
+		for from, want := range map[string]string{
+			"packages/a/sub":                "packages/a/node_modules/x",
+			"packages/a/sub/node_modules/y": "packages/a/node_modules/x",
+			"packages/a-b":                  "node_modules/x", // beside a, not inside it
+		} {
+			if got := out[from]; !reflect.DeepEqual(got, []setEdge{{to: want}}) {
+				t.Fatalf("edges of %s = %v, want one to %s", from, got, want)
+			}
+		}
+		if got := resolveLockDep(lock, "packages/a/sub", "x"); got != "node_modules/x" {
+			t.Fatalf("the one-name resolver gives %q: the stated difference is gone", got)
+		}
+	})
+	t.Run("an entry whose parent directory is not an entry is held by nobody", func(t *testing.T) {
+		lock := parse(t, nil, map[string]any{
+			// node_modules/gone is not listed: Arborist makes its two children top nodes, which no name reaches
+			"node_modules/gone/node_modules/x": map[string]any{"version": "1.0.0", "dependencies": map[string]string{"y": "1.0.0"}},
+			"node_modules/gone/node_modules/y": map[string]any{"version": "1.0.0"},
+			"node_modules/y":                   map[string]any{"version": "2.0.0"},
+		})
+		out, _ := lockGraph(lock)
+		if want := []setEdge{{to: "node_modules/y"}}; !reflect.DeepEqual(out["node_modules/gone/node_modules/x"], want) {
+			t.Fatalf("edges = %v, want %v", out["node_modules/gone/node_modules/x"], want)
+		}
+		if got := resolveLockDep(lock, "node_modules/gone/node_modules/x", "y"); got != "node_modules/gone/node_modules/y" {
+			t.Fatalf("the one-name resolver gives %q: the stated difference is gone", got)
+		}
+	})
 }

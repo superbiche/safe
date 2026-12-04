@@ -561,3 +561,46 @@ func TestOptionalSetUnderAnAbsentMemberNodeModules(t *testing.T) {
 	f.lock["packages/alpha"]["dependencies"] = map[string]string{"shared": "1.0.0", "runtime": "1.0.0"}
 	expectProblems(t, f.verify(sel), map[string]string{"packages/alpha/node_modules/runtime": "missing"})
 }
+
+// A member inside another member (security review, round 2, F2). npm resolves what the inner member needs through the
+// node_modules of the member that encloses it before the root's: the inner member's resolve parent is that member, not
+// the root. So what the inner member needs there is required, and the same name at the top is not what it needs.
+func TestOptionalSetWithAMemberInsideAMember(t *testing.T) {
+	nested := func(t *testing.T, needs string) (*treeFx, Selection) {
+		f := newTreeFx(t)
+		f.lock[""] = map[string]any{"name": "root", "version": "1.0.0", "workspaces": []string{"packages/a", "packages/a/sub"}}
+		f.write("package.json", `{"name":"root","version":"1.0.0","workspaces":["packages/a","packages/a/sub"]}`)
+		f.lock["packages/a"] = map[string]any{"name": "a", "version": "1.0.0"}
+		f.write("packages/a/package.json", `{"name":"a","version":"1.0.0"}`)
+		f.lock["packages/a/sub"] = map[string]any{"name": "sub", "version": "1.0.0", "dependencies": map[string]string{"x": needs}}
+		f.write("packages/a/sub/package.json", `{"name":"sub","version":"1.0.0","dependencies":{"x":"`+needs+`"}}`)
+		f.lock["node_modules/a"] = map[string]any{"resolved": "packages/a", "link": true}
+		f.lock["node_modules/sub"] = map[string]any{"resolved": "packages/a/sub", "link": true}
+		f.symlink("../packages/a", "node_modules/a")
+		f.symlink("../packages/a/sub", "node_modules/sub")
+		return f, Selection{OS: "linux", CPU: "x64", Members: []string{"packages/a", "packages/a/sub"}}
+	}
+	wasm := map[string]any{"cpu": []string{"wasm32"}, "dependencies": map[string]any{"x": "1.0.0"}}
+	t.Run("what the inner member needs in the enclosing member's node_modules is required", func(t *testing.T) {
+		f, sel := nested(t, "1.0.0")
+		f.entry("packages/a/node_modules/seed", "seed", "1.0.0", optEntry(wasm))
+		f.entry("packages/a/node_modules/x", "x", "1.0.0", optEntry(nil))
+		report := f.verify(sel)
+		expectProblems(t, report, map[string]string{"packages/a/node_modules/x": "missing"})
+		if report.Absent != 1 { // the seed, by its own fields
+			t.Fatalf("absent = %d, want 1", report.Absent)
+		}
+	})
+	t.Run("the same name at the top is not what the inner member needs", func(t *testing.T) {
+		f, sel := nested(t, "2.0.0")
+		f.lock[""]["optionalDependencies"] = map[string]string{"seed": "1.0.0"}
+		f.entry("node_modules/seed", "seed", "1.0.0", optEntry(wasm))
+		f.entry("node_modules/x", "x", "1.0.0", optEntry(nil))
+		f.pkg("packages/a/node_modules/x", "x", "2.0.0") // the enclosing member's own copy, installed
+		report := f.verify(sel)
+		expectProblems(t, report, nil)
+		if report.Absent != 2 { // the seed and the copy at the top that only the seed needed
+			t.Fatalf("absent = %d, want 2", report.Absent)
+		}
+	})
+}

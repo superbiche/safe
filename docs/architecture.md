@@ -258,7 +258,14 @@ every package with a non-optional edge (prod, dev, peer) to a member, and a seed
 whose upward part reaches the root or a workspace member proves nothing beyond
 itself; the set is then everything reachable from those, minus, until nothing
 changes, what a package outside the set still depends on (a cycle inside a set
-stays in it). An absent entry is excused by the set only when it is in it and
+stays in it). The edges are the lockfile's, and a name is looked up as arborist
+looks it up: in the node's own `node_modules`, then in those of the nearest
+directory above that is itself a node (the entry that holds it, the workspace
+member it lives under, the member that encloses a member), to the root; a
+directory the lockfile does not list holds nothing a name can reach. All edges
+are resolved in one walk of the lockfile's directories and the set in linear
+passes, so the work is bounded by the lockfile's size, whatever its shape. An
+absent entry is excused by the set only when it is in it and
 carries `optional: true`; a member that is present is verified like any entry; no
 membership is read from the tree or the environment. Limit, kept as a refusal: npm
 also drops an optional package whose `engines` reject the running Node or npm, with
