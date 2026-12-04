@@ -3798,15 +3798,14 @@ safe_gate_lockdiff_scan_project() {
 # audit only the package identities introduced by that projection. Existing
 # project findings are deliberately not decisions in this lane.
 #
-# CUTOVER (ticket 1641): this is the OLD differential path. The project lane (install.project_lane)
-# carries npm dedupe and prune now (one process for the whole closure, the plan frozen and bound), and
-# never calls this function or the per-artifact audit loop at its end. It stays reachable ONLY with the
-# switch off, where today's behaviour is kept (the case_npm_*lockdiff* suite is its parity belt); the
-# cutover commit that turns the switch on by default deletes it, with the functions only it uses
-# (safe_gate_npm_lockdiff_unsafe_argv, _mirror_manifests, _member_set_belt, _registry_hosts,
-# safe_gate_lockdiff_scan_project; safe-core's `lockdiff` and `reify-candidates` commands) and those
-# cases. What the project lane reuses stays: safe_gate_npm_lockdiff_config_path_guard, _effective_config,
-# _hidden_config_guard, _config_parity and safe_gate_lockdiff_restore_oldpwd.
+# This is the OLDER differential path, and the ONE-SHOT route of npm dedupe and prune (since ticket 1686, kept at the cutover of
+# ticket 1641): the project lane (install.project_lane, on unless the operator turned it off) judges these two verbs in one
+# process for the whole closure, with the plan frozen and bound, and calls neither this function nor the per-artifact audit loop
+# at its end. They reach it only when the lane hands the command over: a confirmed command, a project the operator put on the
+# one-shot lane, an established project shape the lane cannot bind, or the switch off. It judges the introduced artifacts one by
+# one where it can and refuses otherwise, with no override of its own. The case_npm_*lockdiff* suite is its parity belt. What the
+# project lane reuses from here: safe_gate_npm_lockdiff_config_path_guard, _effective_config, _hidden_config_guard,
+# _config_parity and safe_gate_lockdiff_restore_oldpwd.
 safe_gate_npm_lockdiff_preflight() {
   local subcommand="$1"
   shift
@@ -4106,11 +4105,11 @@ safe_gate_npm_lockdiff_preflight() {
 }
 
 # ---------------------------------------------------------------------------
-# Project lane (npm), behind the install.project_lane switch
+# Project lane (npm): the gate of npm project commands unless the operator turned it off (install.project_lane)
 # ---------------------------------------------------------------------------
 #
 # Spec 1625 (Safe Lanes slice 1), "Binding", as revised after the critical
-# review of the first pass. With the switch on, an npm install or update is
+# review of the first pass. Unless the operator switched it off, an npm install or update is
 # judged on what it INTRODUCES and installed exactly as judged. The gate owns
 # the projection, the decision and the materialisation; the materialisation is
 # `safe-core project-bind`, which stages the tree, verifies it and publishes it
@@ -4132,17 +4131,20 @@ safe_gate_npm_lockdiff_preflight() {
 #      its outcome decides the exit; what it reports reaches the operator
 # No script runs in this lane (ticket 1638): after step 6 it says which install-time scripts the command left unrun.
 
-# One configuration key under install: the switch is on only when the file is
-# exactly one JSON document that sets install.project_lane to the boolean true.
-safe_gate_project_lane_enabled() {
+# One configuration key under install: the switch of the lane (ticket 1641). THE RULE, stated once: the lane is ON unless the
+# operator's run configuration is exactly one JSON document, an object, whose `install.project_lane` is the boolean `false`. No file,
+# no key, a file that does not parse, several documents, "false", 0 or null leave it on. `bin/safe-run` reads the same rule
+# (host_allow_export_closure_allowances); tests/contract/drift.sh holds the two programs to one text and one behaviour.
+# The operator's configuration only: the run directory under the record's configuration root. No variable names another and
+# the caller's home is not read, so neither a directory a project names nor a changed home can turn the lane off.
+safe_gate_project_lane_switched_off() {
   local config out
-  # The operator's configuration only: the run directory under the record's configuration
-  # root. No variable names another, so a directory a project names cannot opt it in.
   config="$(safe_gate_trust_store_file config.json)"
   [[ -f "${config}" ]] || return 1
-  out="$(jq -e -s 'length == 1 and (.[0] | type == "object") and (.[0].install.project_lane? == true)' "${config}" 2>/dev/null)" || return 1
+  out="$(jq -e -s 'length == 1 and (.[0] | type == "object") and (.[0].install.project_lane? == false)' "${config}" 2>/dev/null)" || return 1
   [[ "${out}" == "true" ]]
 }
+safe_gate_project_lane_enabled() { ! safe_gate_project_lane_switched_off; }
 
 # Control-character and one-line cleaning only, for text built from validated
 # tokens (no credential redaction).
@@ -11852,6 +11854,22 @@ safe_gate_npm_like() {
               # a project dedupe or prune handed over (a standing decision, a confirmation, an established shape): the older
               # differential path runs it exactly as with the switch off, and refuses what it cannot judge on its own
               :
+            fi
+          fi
+        else
+          # Off is visible (ticket 1641): today's gate runs the command, and says once, before it does anything, that the operator
+          # turned the lane off and the closure is not judged. Not for a command global by the plain rule (no project), and not in
+          # an audit-only pass under mise exec, which keeps today's output.
+          # (the install-test families are today's gate whatever the switch says: no line)
+          if [[ "${SAFE_GATE_NO_EXEC:-}" != "1" && -z "${npm_test_family}" ]]; then
+            local -a off_args=()
+            local +x off_arg
+            for off_arg in "$@"; do
+              [[ "${off_arg}" != "--" ]] || break
+              off_args+=("${off_arg}")
+            done
+            if ! { (( ${#off_args[@]} )) && safe_gate_npm_global_true "${off_args[@]}"; }; then
+              safe_gate_project_lane_oneshot_line "$(safe_gate_npm_canonical_command "${subcommand}" 2>/dev/null || printf '%s' "${subcommand}")" "the operator turned the project lane off in the configuration (install.project_lane is false)"
             fi
           fi
         fi

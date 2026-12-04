@@ -2412,13 +2412,16 @@ def closure_record_ok($k): type == "object"
 # answered at the project lane's prompt for an unnamed dependency (the advisories shown, or the wait), one entry per exact artifact
 # of the default registry, in the one shape `record-installed` writes (install-known.json .closure_confirmed). A follower's project
 # lane uses an entry for those advisories or that wait and for nothing else; it is not an install allowance. Only a lane that is
-# switched on has records and reads them: with `install.project_lane` off the member is empty. A member that is not an object is a
+# on has records and reads them: with `install.project_lane` switched off the member is empty. THE RULE is the gate's
+# (safe_gate_project_lane_switched_off in lib/gate-lib.sh): the lane is on unless this file is exactly one JSON object whose
+# install.project_lane is the boolean false; tests/contract/drift.sh holds the two readings to one text. A member that is not an object is a
 # legible error, never an empty set; ONE entry that fails the checks the follower makes is skipped with a line that names its
 # key, and the others are exported.
 host_allow_export_closure_allowances() {
   [[ -r "$INSTALL_KNOWN_FILE" ]] || { printf '[]'; return 0; }
-  jq -s -e 'length == 1 and (.[0] | type == "object") and (.[0].install.project_lane? == true)' "$CONFIG_FILE" >/dev/null 2>&1 \
-    || { printf '[]'; return 0; }
+  if [[ -f "$CONFIG_FILE" ]] && jq -s -e 'length == 1 and (.[0] | type == "object") and (.[0].install.project_lane? == false)' "$CONFIG_FILE" >/dev/null 2>&1; then
+    printf '[]'; return 0
+  fi
   jq -e '(.closure_confirmed == null) or (.closure_confirmed | type == "object")' "$INSTALL_KNOWN_FILE" >/dev/null 2>&1 \
     || die "install-known file is malformed: closure_confirmed is not an object: $INSTALL_KNOWN_FILE"
   local doc key unprintable
