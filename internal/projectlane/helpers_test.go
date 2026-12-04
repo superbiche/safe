@@ -72,7 +72,12 @@ func writeLock(t *testing.T, packages map[string]map[string]any) string {
 
 func graphOf(t *testing.T, packages map[string]map[string]any) Graph {
 	t.Helper()
-	graph, err := LoadGraph(writeLock(t, packages), Hosts{})
+	return graphWithHosts(t, packages, Hosts{})
+}
+
+func graphWithHosts(t *testing.T, packages map[string]map[string]any, hosts Hosts) Graph {
+	t.Helper()
+	graph, err := LoadGraph(writeLock(t, packages), hosts)
 	if err != nil {
 		t.Fatalf("LoadGraph() error = %v", err)
 	}

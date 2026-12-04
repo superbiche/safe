@@ -1276,3 +1276,53 @@ func TestAdmitLockfileWithMembers(t *testing.T) {
 		t.Fatalf("link name != member name: VerifyTree err = %v, want ErrLinkEntries", err)
 	}
 }
+
+func TestTreeReportPresentAll(t *testing.T) {
+	f := newTreeFx(t)
+	f.lock[""] = map[string]any{"name": "app", "version": "1.0.0"}
+	f.lock["node_modules/parent"] = entry("parent", "1.0.0")
+	f.lock["node_modules/parent/node_modules/nested"] = entry("nested", "2.0.0")
+	f.lock["node_modules/cover"] = entry("cover", "1.0.0")
+	f.lock["node_modules/cover/node_modules/bundled"] = map[string]any{"version": "0.1.0", "inBundle": true}
+	f.lock["node_modules/devonly"] = with(entry("devonly", "1.0.0"), map[string]any{"dev": true})
+	f.install("node_modules/parent", "parent", "1.0.0")
+	f.install("node_modules/parent/node_modules/nested", "nested", "2.0.0")
+	f.install("node_modules/cover", "cover", "1.0.0")
+	f.install("node_modules/cover/node_modules/bundled", "bundled", "0.1.0")
+	// devonly omitted via Omit: ["dev"] -> not installed
+
+	report := f.verify(Selection{OS: "linux", CPU: "x64", Omit: []string{"dev"}})
+	if !report.Ok {
+		t.Fatalf("expected ok, got problems: %+v", report.Problems)
+	}
+	var direct, all []string
+	for _, p := range report.Present {
+		direct = append(direct, p.Name+"@"+p.Version+" "+p.Path)
+	}
+	for _, p := range report.PresentAll {
+		all = append(all, p.Name+"@"+p.Version+" "+p.Path)
+	}
+	sort.Strings(direct)
+	sort.Strings(all)
+	wantDirect := []string{"cover@1.0.0 node_modules/cover", "parent@1.0.0 node_modules/parent"}
+	wantAll := []string{
+		"cover@1.0.0 node_modules/cover",
+		"nested@2.0.0 node_modules/parent/node_modules/nested",
+		"parent@1.0.0 node_modules/parent",
+	}
+	if !reflect.DeepEqual(direct, wantDirect) {
+		t.Fatalf("present_direct = %v, want %v", direct, wantDirect)
+	}
+	if !reflect.DeepEqual(all, wantAll) {
+		t.Fatalf("present_all = %v, want %v", all, wantAll)
+	}
+
+	// Failing verification leaves PresentAll empty.
+	if err := os.RemoveAll(filepath.Join(f.root, "node_modules/parent/node_modules/nested")); err != nil {
+		t.Fatal(err)
+	}
+	failed := f.verify(Selection{OS: "linux", CPU: "x64", Omit: []string{"dev"}})
+	if failed.Ok || len(failed.PresentAll) != 0 {
+		t.Fatalf("failed verification: ok=%v present_all=%+v", failed.Ok, failed.PresentAll)
+	}
+}

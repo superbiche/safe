@@ -1,6 +1,8 @@
 package projectlane
 
 import (
+	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -193,7 +195,7 @@ func ownClears(occurrence Occurrence, signal adverseSignal, own Evidence, target
 	if signal.never {
 		return false
 	}
-	if _, ok := clearingAcceptance(AdvisoryAdverse, signal.clearClass, occurrence, own, nil); ok {
+	if _, ok := clearingAcceptance(AdvisoryAdverse, signal.clearClass, "", occurrence, own, nil, nil); ok {
 		return true
 	}
 	_, ok := tolerates(occurrence, own, target, signal.causes)
@@ -417,14 +419,7 @@ func confirmedRecordsFor(report Report, in Input, evidence evidenceIndex) []Conf
 	for _, root := range report.Socket.Roots {
 		roots[Identity{Name: root.Name, Version: root.Version}] = root
 	}
-	followed := func(kinds []string) bool {
-		for _, kind := range kinds {
-			if kind == AcceptFollowedGrant || kind == AcceptFollowedInstall || kind == AcceptFollowedOverride {
-				return true
-			}
-		}
-		return false
-	}
+	followed := hasFollowedAcceptance
 	// the authority used for each occurrence on the root's bytes, through the covering relation: a member's followed advisory
 	// clearance is the root's
 	reliesOnFollowed := func(identity Identity, host string) bool {
@@ -539,4 +534,275 @@ func confirmedRecordsFor(report Report, in Input, evidence evidenceIndex) []Conf
 		return out[i].Version < out[j].Version
 	})
 	return out
+}
+
+// ConfirmedClosureRecord is an unnamed dependency (or for a bundled member,
+// its covering artifact) whose introduced adverse advisories and/or cooldown
+// wait the operator confirmed at the terminal, eligible to be recorded after a
+// verified publication as a closure-only confirmation (exported in
+// closure_allowances; never a named-install allowance).
+type ConfirmedClosureRecord struct {
+	Name       string   `json:"name"`
+	Version    string   `json:"version"`
+	Host       string   `json:"host"`
+	Advisories []string `json:"advisories"`
+	Wait       bool     `json:"wait"`
+}
+
+// SkippedClosureRecord records why an otherwise-eligible confirmed unnamed
+// dependency could not be recorded for followers (e.g. more than 64 advisories
+// or an identifier outside the closure record's grammar); the command still
+// succeeds and the gate prints the reason after publication.
+type SkippedClosureRecord struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	Reason  string `json:"reason"`
+}
+
+var closureNamePattern = regexp.MustCompile(`^(@[^/@[:space:][:cntrl:]:]+/)?[^/@[:space:][:cntrl:]:]+$`)
+var closureVersionPattern = regexp.MustCompile(`^[0-9][A-Za-z0-9.+_!-]*$`)
+
+func isValidClosureName(name string) bool {
+	if len(name) == 0 || len(name) > MaxClosureNameLen || name == "." || name == ".." {
+		return false
+	}
+	// ASCII only (every byte 0x21-0x7E): the jq side counts code points and its classes are Unicode, so a name outside ASCII
+	// could pass one reading and not the other (ticket 1711, G1). tests/lib/closure_names.jsonl holds both sides to one table.
+	for i := 0; i < len(name); i++ {
+		if name[i] < 0x21 || name[i] > 0x7e {
+			return false
+		}
+	}
+	return closureNamePattern.MatchString(name)
+}
+
+func isExactClosureVersion(version string) bool {
+	if len(version) == 0 || len(version) > MaxClosureVersionLen || !closureVersionPattern.MatchString(version) {
+		return false
+	}
+	core := version
+	if idx := strings.IndexByte(core, '-'); idx >= 0 {
+		core = core[:idx]
+	}
+	if idx := strings.IndexByte(core, '+'); idx >= 0 {
+		core = core[:idx]
+	}
+	for _, part := range strings.Split(core, ".") {
+		if part == "x" || part == "X" {
+			return false
+		}
+	}
+	return true
+}
+
+func hasFollowedAcceptance(kinds []string) bool {
+	for _, kind := range kinds {
+		if kind == AcceptFollowedGrant || kind == AcceptFollowedInstall ||
+			kind == AcceptFollowedOverride || kind == AcceptFollowedClosure {
+			return true
+		}
+	}
+	return false
+}
+
+// confirmedClosureRecordsFor lists, from the FINAL clear decision, the unnamed
+// dependencies the operator confirmed for an introduced adverse advisory, a
+// cooldown wait, or both, bound strictly to the advisory identifiers shown at
+// the prompt. Named roots belong in confirmedRecordsFor, never here.
+func confirmedClosureRecordsFor(report Report, in Input, evidence evidenceIndex) ([]ConfirmedClosureRecord, []SkippedClosureRecord) {
+	out := []ConfirmedClosureRecord{}
+	skipped := []SkippedClosureRecord{}
+	if report.Outcome.Status != "clear" || commandExcluded(report, in) || report.Socket == nil {
+		return out, skipped
+	}
+	// (the Socket document is in the report, so the command's named artifacts are known: see namedRootSet)
+	namedRoots := namedRootSet(in)
+	introducedKeys := map[ArtifactKey]struct{}{}
+	for _, item := range report.Difference.Introduced {
+		introducedKeys[item.ArtifactKey] = struct{}{}
+	}
+	introduced := map[Identity]struct{}{}
+	defaultHostOnly := map[Identity]bool{}
+	for _, occurrence := range in.Target.Occurrences {
+		if occurrence.covered() {
+			continue
+		}
+		identity := occurrence.Identity()
+		isDefaultPublic := occurrence.Public && occurrence.Kind == KindRegistry && strings.EqualFold(occurrence.Host, DefaultRegistryHost)
+		if prev, seen := defaultHostOnly[identity]; !seen {
+			defaultHostOnly[identity] = isDefaultPublic
+		} else {
+			defaultHostOnly[identity] = prev && isDefaultPublic
+		}
+		if _, isNew := introducedKeys[occurrence.Key()]; isNew && isDefaultPublic {
+			introduced[identity] = struct{}{}
+		}
+	}
+	reliesOnFollowed := func(identity Identity, host string) bool {
+		bytes := map[Identity]struct{}{}
+		for _, member := range rootBytes(in, identity, host) {
+			bytes[member] = struct{}{}
+		}
+		for _, item := range report.Advisories.Introduced {
+			if !hasFollowedAcceptance(item.ClearedBy) {
+				continue
+			}
+			for _, version := range item.Versions {
+				if _, carried := bytes[Identity{Name: item.Name, Version: version}]; carried {
+					return true
+				}
+			}
+		}
+		if report.Cooldown != nil {
+			for _, wait := range report.Cooldown.Waits {
+				if _, carried := bytes[Identity{Name: wait.Name, Version: wait.Version}]; carried && hasFollowedAcceptance(wait.ClearedBy) {
+					return true
+				}
+			}
+		}
+		for _, root := range report.Socket.Roots {
+			if _, carried := bytes[Identity{Name: root.Name, Version: root.Version}]; carried && hasFollowedAcceptance(root.ClearedBy) {
+				return true
+			}
+		}
+		return false
+	}
+	blockSet := map[string]struct{}{}
+	for _, severity := range in.Evidence.Policy.BlockSeverities {
+		blockSet[severity] = struct{}{}
+	}
+	needsPublishTime := in.Releases != nil && in.Releases.Policy.CooldownDays > 0
+	published := map[Identity]struct{}{}
+	if in.Releases != nil {
+		for _, reading := range in.Releases.Identities {
+			if reading.Status == ReadingRead {
+				published[Identity{Name: reading.Name, Version: reading.Version}] = struct{}{}
+			}
+		}
+	}
+	waitedUnfollowed := map[Identity]bool{}
+	if report.Cooldown != nil {
+		for _, wait := range report.Cooldown.Waits {
+			if !hasFollowedAcceptance(wait.ClearedBy) {
+				waitedUnfollowed[Identity{Name: wait.Name, Version: wait.Version}] = true
+			}
+		}
+	}
+	shownAdvisories := map[Identity]map[string]struct{}{}
+	answeredWait := map[Identity]bool{}
+	candidates := map[Identity]struct{}{}
+	for _, answer := range in.Evidence.Answered {
+		if answer.Token == "" {
+			continue
+		}
+		identity := Identity{Name: answer.Name, Version: answer.Version}
+		switch answer.Class {
+		case ClassAdverseAdvisory:
+			candidates[identity] = struct{}{}
+			if shownAdvisories[identity] == nil {
+				shownAdvisories[identity] = map[string]struct{}{}
+			}
+			for _, id := range answer.Advisories {
+				shownAdvisories[identity][id] = struct{}{}
+			}
+		case ClassWait:
+			candidates[identity] = struct{}{}
+			answeredWait[identity] = true
+		}
+	}
+	for identity := range candidates {
+		if namedRoots[identity] {
+			continue
+		}
+		if _, isNew := introduced[identity]; !isNew || !defaultHostOnly[identity] {
+			continue
+		}
+		if reliesOnFollowed(identity, DefaultRegistryHost) {
+			continue
+		}
+		shown := shownAdvisories[identity]
+		accepted := func(member Identity, id string) bool {
+			if _, wasShown := shown[id]; !wasShown {
+				return false
+			}
+			for _, item := range report.Advisories.Introduced {
+				if item.ID != id || item.Name != member.Name || item.Class != AdvisoryAdverse || hasFollowedAcceptance(item.ClearedBy) {
+					continue
+				}
+				for _, version := range item.Versions {
+					if version == member.Version {
+						return true
+					}
+				}
+			}
+			return false
+		}
+		if !rootBytesEligible(in, evidence, blockSet, identity, DefaultRegistryHost, needsPublishTime, published, accepted) {
+			continue
+		}
+		advSet := map[string]struct{}{}
+		for _, member := range rootBytes(in, identity, DefaultRegistryHost) {
+			for _, hit := range evidence[member].Advisories {
+				if !hit.Malware && severityClass(hit.Severity, blockSet) == AdvisoryBelowHigh {
+					continue
+				}
+				if accepted(member, hit.ID) {
+					advSet[hit.ID] = struct{}{}
+				}
+			}
+		}
+		advisories := sortedIDs(advSet)
+		waitConfirmed := answeredWait[identity] && waitedUnfollowed[identity]
+		if len(advisories) == 0 && !waitConfirmed {
+			continue
+		}
+		if !isValidClosureName(identity.Name) || !isExactClosureVersion(identity.Version) {
+			skipped = append(skipped, SkippedClosureRecord{
+				Name: identity.Name, Version: identity.Version,
+				Reason: "package name or version outside the closure record's grammar",
+			})
+			continue
+		}
+		if len(advisories) > MaxClosureAdvisories {
+			skipped = append(skipped, SkippedClosureRecord{
+				Name: identity.Name, Version: identity.Version,
+				Reason: fmt.Sprintf("more than %d advisories (%d); closure confirmations record at most %d", MaxClosureAdvisories, len(advisories), MaxClosureAdvisories),
+			})
+			continue
+		}
+		badAdv := false
+		for _, id := range advisories {
+			if !isValidClosureAdvisoryID(id) {
+				badAdv = true
+				break
+			}
+		}
+		if badAdv {
+			skipped = append(skipped, SkippedClosureRecord{
+				Name: identity.Name, Version: identity.Version,
+				Reason: "advisory identifier outside the closure record's grammar",
+			})
+			continue
+		}
+		out = append(out, ConfirmedClosureRecord{
+			Name:       identity.Name,
+			Version:    identity.Version,
+			Host:       DefaultRegistryHost,
+			Advisories: advisories,
+			Wait:       waitConfirmed,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Version < out[j].Version
+	})
+	sort.Slice(skipped, func(i, j int) bool {
+		if skipped[i].Name != skipped[j].Name {
+			return skipped[i].Name < skipped[j].Name
+		}
+		return skipped[i].Version < skipped[j].Version
+	})
+	return out, skipped
 }

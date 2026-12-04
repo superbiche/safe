@@ -339,3 +339,38 @@ func TestConfirmedRecordsExcludeRateLimitedAndUnavailableSocketOverrides(t *test
 		t.Fatalf("unavailable per-root guard: %+v %+v", r.Outcome, r.ConfirmedRecords)
 	}
 }
+
+func TestReadConfirmationsAdvisoriesValidation(t *testing.T) {
+	good := `{"schema_version":1,"malice":[],"evidence_gap":false,"socket":[],"answered":[{"name":"dep","version":"1.0.0","class":"adverse_advisory","token":"WARN_TTY_OVERRIDE","advisories":["GHSA-1","GHSA-2"]}]}`
+	got, err := ReadConfirmations([]byte(good))
+	if err != nil || len(got.Answered) != 1 || !reflect.DeepEqual(got.Answered[0].Advisories, []string{"GHSA-1", "GHSA-2"}) {
+		t.Fatalf("good: %+v err=%v", got, err)
+	}
+	// Change D: an over-limit (>64) or overlong advisory ID must NOT make
+	// confirmations.json unreadable and break the command; records.go skips
+	// recording it instead.
+	var many []string
+	for i := 0; i < 65; i++ {
+		many = append(many, `"GHSA-`+strings.Repeat("a", 4)+`-`+string(rune('A'+i/26))+string(rune('A'+i%26))+`"`)
+	}
+	overLimit := `{"schema_version":1,"malice":[],"evidence_gap":false,"socket":[],"answered":[{"name":"dep","version":"1.0.0","class":"adverse_advisory","token":"WARN_TTY_OVERRIDE","advisories":[` + strings.Join(many, ",") + `]}]}`
+	if got, err := ReadConfirmations([]byte(overLimit)); err != nil || len(got.Answered[0].Advisories) != 65 {
+		t.Fatalf("over-limit must still read cleanly (Change D): len=%d err=%v", len(got.Answered[0].Advisories), err)
+	}
+	overlong := `{"schema_version":1,"malice":[],"evidence_gap":false,"socket":[],"answered":[{"name":"dep","version":"1.0.0","class":"adverse_advisory","token":"WARN_TTY_OVERRIDE","advisories":["` + strings.Repeat("A", 140) + `"]}]}`
+	if _, err := ReadConfirmations([]byte(overlong)); err != nil {
+		t.Fatalf("overlong advisory id must still read cleanly (Change D): %v", err)
+	}
+	for name, doc := range map[string]string{
+		"advisories not a list":  strings.Replace(good, `["GHSA-1","GHSA-2"]`, `"GHSA-1"`, 1),
+		"advisories non-string":  strings.Replace(good, `"GHSA-1"`, `42`, 1),
+		"advisories on wait":     strings.Replace(good, `"adverse_advisory"`, `"wait"`, 1),
+		"advisories on blocking": strings.Replace(good, `"adverse_advisory"`, `"blocking_advisory"`, 1),
+		"advisories on socket":   strings.Replace(good, `"adverse_advisory"`, `"socket_root"`, 1),
+		"unknown field":          strings.Replace(good, `"token":"WARN_TTY_OVERRIDE"`, `"token":"WARN_TTY_OVERRIDE","extra":1`, 1),
+	} {
+		if _, err := ReadConfirmations([]byte(doc)); err == nil {
+			t.Errorf("%s: expected error, got nil", name)
+		}
+	}
+}

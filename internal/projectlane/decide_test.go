@@ -2,6 +2,7 @@ package projectlane
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -441,5 +442,222 @@ func TestDecideIsDeterministic(t *testing.T) {
 		if again := Decide(Input{Target: graphOf(t, target), Evidence: evidence}); !reflect.DeepEqual(first, again) {
 			t.Fatalf("Decide is not deterministic:\n%+v\n%+v", first, again)
 		}
+	}
+}
+
+func TestFollowedClosureAllowanceClearingRules(t *testing.T) {
+	closureAdv := func(name, version string, advs ...string) Acceptance {
+		return Acceptance{Kind: AcceptFollowedClosure, Name: name, Version: version, Host: DefaultRegistryHost, Advisories: advs, Causes: []string{}}
+	}
+	closureWait := func(name, version string) Acceptance {
+		return Acceptance{Kind: AcceptFollowedClosure, Name: name, Version: version, Host: DefaultRegistryHost, Advisories: []string{}, Causes: []string{"release_too_new"}}
+	}
+
+	// (a) Clears listed high advisory on unnamed dep.
+	r := Decide(Input{
+		Target:   graphOf(t, pkgs("dep", "1.0.0")),
+		Evidence: evidenceOf(read("dep", "1.0.0", hit("GHSA-1", SeverityHigh))).accepting(closureAdv("dep", "1.0.0", "GHSA-1")),
+		Socket:   socketOf(),
+	})
+	if r.Outcome.Status != "clear" || !reflect.DeepEqual(r.Advisories.Introduced[0].ClearedBy, []string{AcceptFollowedClosure}) {
+		t.Fatalf("(a) listed advisory: outcome=%+v adv=%+v", r.Outcome, r.Advisories.Introduced)
+	}
+
+	// (b) Does NOT clear an unseen second high advisory on the same dep; outstanding lists only the unseen one.
+	r = Decide(Input{
+		Target:   graphOf(t, pkgs("dep", "1.0.0")),
+		Evidence: evidenceOf(read("dep", "1.0.0", hit("GHSA-1", SeverityHigh), hit("GHSA-2", SeverityHigh))).accepting(closureAdv("dep", "1.0.0", "GHSA-1")),
+		Socket:   socketOf(),
+	})
+	if r.Outcome.Status != "stopped" || r.Outcome.Class != ClassAdverseAdvisory ||
+		len(r.Outstanding) != 1 || !reflect.DeepEqual(r.Outstanding[0].Items[0].Advisories, []string{"GHSA-2"}) {
+		t.Fatalf("(b) unseen advisory: outcome=%+v outstanding=%+v", r.Outcome, r.Outstanding)
+	}
+
+	// (c) Clears cooldown wait iff release_too_new is in causes; advisory-only closure does NOT clear wait.
+	young := releasesOf(3, SecurityFixExempt, reading("dep", "1.0.0", 10))
+	r = Decide(Input{
+		Target:   graphOf(t, pkgs("dep", "1.0.0")),
+		Evidence: evidenceOf(read("dep", "1.0.0")).accepting(closureWait("dep", "1.0.0")),
+		Releases: young,
+		Socket:   socketOf(),
+	})
+	if r.Outcome.Status != "clear" || !reflect.DeepEqual(r.Cooldown.Waits[0].ClearedBy, []string{AcceptFollowedClosure}) {
+		t.Fatalf("(c) wait with release_too_new: outcome=%+v waits=%+v", r.Outcome, r.Cooldown.Waits)
+	}
+	r = Decide(Input{
+		Target:   graphOf(t, pkgs("dep", "1.0.0")),
+		Evidence: evidenceOf(read("dep", "1.0.0")).accepting(closureAdv("dep", "1.0.0", "GHSA-1")),
+		Releases: young,
+		Socket:   socketOf(),
+	})
+	if r.Outcome.Status != "stopped" || r.Outcome.Class != ClassWait {
+		t.Fatalf("(c) advisory-only closure cleared wait: %+v", r.Outcome)
+	}
+
+	// (d) NEVER clears a named root (neither via Socket.Roots nor Releases.Root), even when Socket is clear.
+	r = Decide(Input{
+		Target:   graphOf(t, pkgs("dep", "1.0.0")),
+		Evidence: evidenceOf(read("dep", "1.0.0", hit("GHSA-1", SeverityHigh))).accepting(closureAdv("dep", "1.0.0", "GHSA-1")),
+		Socket:   socketOf(sroot("dep", "1.0.0", SocketClear)),
+	})
+	if r.Outcome.Status != "stopped" || r.Outcome.Class != ClassAdverseAdvisory {
+		t.Fatalf("(d) named root (Socket.Roots) cleared by closure allowance: %+v", r.Outcome)
+	}
+	youngRoot := releasesOf(3, SecurityFixExempt, reading("dep", "1.0.0", 10).root())
+	r = Decide(Input{
+		Target:   graphOf(t, pkgs("dep", "1.0.0")),
+		Evidence: evidenceOf(read("dep", "1.0.0")).accepting(closureWait("dep", "1.0.0")),
+		Releases: youngRoot,
+		Socket:   socketOf(),
+	})
+	if r.Outcome.Status != "stopped" || r.Outcome.Class != ClassWait {
+		t.Fatalf("(d) named root (Releases.Root) wait cleared by closure allowance: %+v", r.Outcome)
+	}
+
+	// (e) NEVER clears any Socket outcome (adverse, consent_required, pending).
+	for _, out := range []string{SocketAdverse, SocketConsentRequired, SocketPending} {
+		r = Decide(Input{
+			Target:   graphOf(t, pkgs("dep", "1.0.0")),
+			Evidence: evidenceOf(read("dep", "1.0.0")).accepting(Acceptance{Kind: AcceptFollowedClosure, Name: "dep", Version: "1.0.0", Host: DefaultRegistryHost, Advisories: []string{"GHSA-1"}, Causes: []string{"release_too_new"}}),
+			Socket:   socketOf(sroot("dep", "1.0.0", out)),
+		})
+		if r.Outcome.Status != "stopped" || r.Outcome.Class != ClassSocketRoot {
+			t.Fatalf("(e) socket %s cleared by closure allowance: %+v", out, r.Outcome)
+		}
+	}
+
+	// (f) NEVER clears blocking advisory, malice, missing evidence, or non-default host.
+	if r = Decide(Input{Target: graphOf(t, pkgs("dep", "1.0.0")), Evidence: evidenceOf(read("dep", "1.0.0", hit("GHSA-c", SeverityCritical))).accepting(closureAdv("dep", "1.0.0", "GHSA-c")), Socket: socketOf()}); r.Outcome.Class != ClassBlockingAdvisory {
+		t.Fatalf("(f) blocking advisory cleared: %+v", r.Outcome)
+	}
+	if r = Decide(Input{Target: graphOf(t, pkgs("dep", "1.0.0")), Evidence: evidenceOf(read("dep", "1.0.0", mal("MAL-1"))).accepting(closureAdv("dep", "1.0.0", "GHSA-1")), Socket: socketOf()}); r.Outcome.Class != ClassMalice {
+		t.Fatalf("(f) malice cleared: %+v", r.Outcome)
+	}
+	if r = Decide(Input{Target: graphOf(t, pkgs("dep", "1.0.0")), Evidence: evidenceOf(gap("dep", "1.0.0")).accepting(closureAdv("dep", "1.0.0", "GHSA-1")), Socket: socketOf()}); r.Outcome.Class != ClassMissingEvidence {
+		t.Fatalf("(f) missing evidence cleared: %+v", r.Outcome)
+	}
+	mirrorTarget := map[string]map[string]any{"node_modules/dep": with(entry("dep", "1.0.0"), map[string]any{"resolved": "https://mirror.example/dep/-/dep-1.0.0.tgz"})}
+	if r = Decide(Input{
+		Target:        graphWithHosts(t, mirrorTarget, Hosts{Registry: []string{"mirror.example"}, PublicEvidence: []string{"mirror.example"}}),
+		RegistryHosts: []string{"mirror.example"},
+		Evidence:      evidenceOf(read("dep", "1.0.0", hit("GHSA-1", SeverityHigh))).accepting(Acceptance{Kind: AcceptFollowedClosure, Name: "dep", Version: "1.0.0", Host: "mirror.example", Advisories: []string{"GHSA-1"}, Causes: []string{}}),
+		Socket:        socketOf(),
+	}); r.Outcome.Class != ClassAdverseAdvisory {
+		t.Fatalf("(f) non-default host cleared: %+v", r.Outcome)
+	}
+
+	// (g) Bundled member: cleared ONLY by closure allowance on covering artifact, never on bundled member name.
+	bundled := bundledGraph("cover", "inner")
+	bundEv := evidenceOf(read("cover", "2.0.0"), read("inner", "2.0.0", hit("GHSA-b", SeverityHigh)))
+	if r = Decide(Input{Target: graphOf(t, bundled), Evidence: bundEv.accepting(closureAdv("inner", "2.0.0", "GHSA-b")), Socket: socketOf()}); r.Outcome.Status == "clear" {
+		t.Fatalf("(g) closure allowance on bundled member cleared covering bytes: %+v", r.Outcome)
+	}
+	if r = Decide(Input{Target: graphOf(t, bundled), Evidence: bundEv.accepting(closureAdv("cover", "2.0.0", "GHSA-b")), Socket: socketOf()}); r.Outcome.Status != "clear" {
+		t.Fatalf("(g) closure allowance on covering artifact did not clear: %+v", r.Outcome)
+	}
+}
+
+func TestReadAcceptancesFollowedClosureValidation(t *testing.T) {
+	good := `{"schema_version":1,"acceptances":[{"kind":"followed_closure_allowance","name":"dep","version":"1.0.0","host":"registry.npmjs.org","advisories":["GHSA-1"],"causes":["release_too_new"]}]}`
+	got, err := ReadAcceptances([]byte(good))
+	if err != nil || len(got) != 1 || got[0].Kind != AcceptFollowedClosure {
+		t.Fatalf("good: %+v err=%v", got, err)
+	}
+	// Wait-only and advisory-only both valid
+	if _, err := ReadAcceptances([]byte(strings.Replace(good, `["GHSA-1"]`, `[]`, 1))); err != nil {
+		t.Fatalf("wait-only: %v", err)
+	}
+	if _, err := ReadAcceptances([]byte(strings.Replace(good, `["release_too_new"]`, `[]`, 1))); err != nil {
+		t.Fatalf("advisory-only: %v", err)
+	}
+	var tooMany []string
+	for i := 0; i < 65; i++ {
+		tooMany = append(tooMany, `"GHSA-`+strings.Repeat("x", 4)+`-`+string(rune('A'+i/26))+string(rune('A'+i%26))+`"`)
+	}
+	for name, doc := range map[string]string{
+		"non-default host":   strings.Replace(good, `"registry.npmjs.org"`, `"mirror.example"`, 1),
+		"MAL advisory":       strings.Replace(good, `"GHSA-1"`, `"MAL-2026-1"`, 1),
+		"bad advisory id":    strings.Replace(good, `"GHSA-1"`, `"bad id"`, 1),
+		"overlong advisory":  strings.Replace(good, `"GHSA-1"`, `"`+strings.Repeat("A", 129)+`"`, 1),
+		"duplicate advisory": strings.Replace(good, `["GHSA-1"]`, `["GHSA-1","GHSA-1"]`, 1),
+		"65 advisories":      strings.Replace(good, `["GHSA-1"]`, `[`+strings.Join(tooMany, ",")+`]`, 1),
+		"socket cause":       strings.Replace(good, `"release_too_new"`, `"socket_low_score"`, 1),
+		"duplicate cause":    strings.Replace(good, `["release_too_new"]`, `["release_too_new","release_too_new"]`, 1),
+		"empty both":         strings.Replace(strings.Replace(good, `["GHSA-1"]`, `[]`, 1), `["release_too_new"]`, `[]`, 1),
+	} {
+		if _, err := ReadAcceptances([]byte(doc)); err == nil {
+			t.Errorf("%s: expected error, got nil", name)
+		}
+	}
+}
+
+// G2 (ticket 1711): the core does not rely on its caller for the named roots. The Socket document is what names the command's
+// artifacts (the release reading marks a root only while the cooldown is on): without it a followed closure confirmation clears
+// nothing, whatever the release reading holds, and no closure record is written for an answer.
+func TestFollowedClosureConfirmationClearsNothingWithoutTheSocketDocument(t *testing.T) {
+	adv := Acceptance{Kind: AcceptFollowedClosure, Name: "dep", Version: "1.0.0", Host: DefaultRegistryHost, Advisories: []string{"GHSA-1"}, Causes: []string{}}
+	for _, tc := range []struct {
+		label    string
+		releases *Releases
+		socket   *SocketEvidence
+		want     string
+	}{
+		{"no Socket document, no release reading", nil, nil, "stopped"},
+		{"no Socket document, an empty release reading (the cooldown off)", releasesOf(0, SecurityFixExempt), nil, "stopped"},
+		{"no Socket document, a release reading that marks no root", releasesOf(3, SecurityFixExempt, reading("dep", "1.0.0", 2400)), nil, "stopped"},
+		{"a Socket document with no root, no release reading", nil, socketOf(), "clear"},
+		{"a Socket document with no root, an empty release reading", releasesOf(0, SecurityFixExempt), socketOf(), "clear"},
+		{"a Socket document that names the artifact", releasesOf(0, SecurityFixExempt), socketOf(sroot("dep", "1.0.0", SocketClear)), "stopped"},
+	} {
+		r := Decide(Input{
+			Target:   graphOf(t, pkgs("dep", "1.0.0")),
+			Evidence: evidenceOf(read("dep", "1.0.0", hit("GHSA-1", SeverityHigh))).accepting(adv),
+			Releases: tc.releases,
+			Socket:   tc.socket,
+		})
+		if r.Outcome.Status != tc.want {
+			t.Errorf("%s: outcome=%+v, want %s", tc.label, r.Outcome, tc.want)
+		}
+	}
+	// the origin's side: an operator's answer for an unnamed dependency is a closure record with the Socket document, and none without
+	ans := []Answered{{Name: "dep", Version: "1.0.0", Class: ClassAdverseAdvisory, Token: "WARN_TTY_OVERRIDE", Advisories: []string{"GHSA-1"}}}
+	origin := func(socket *SocketEvidence) Report {
+		ev := evidenceOf(read("dep", "1.0.0", hit("GHSA-1", SeverityHigh))).accepting(accept(AcceptLocalExact, "dep", "1.0.0"))
+		ev.Answered = ans
+		return Decide(Input{Target: graphOf(t, pkgs("dep", "1.0.0")), Evidence: ev, Socket: socket,
+			Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: ans}})
+	}
+	if r := origin(socketOf()); r.Outcome.Status != "clear" || len(r.ConfirmedClosureRecords) != 1 {
+		t.Fatalf("with a Socket document that names nothing: outcome=%+v records=%+v", r.Outcome, r.ConfirmedClosureRecords)
+	}
+	if r := origin(nil); r.Outcome.Status != "clear" || len(r.ConfirmedClosureRecords) != 0 || len(r.SkippedClosureRecords) != 0 {
+		t.Fatalf("without the Socket document: outcome=%+v records=%+v skipped=%+v", r.Outcome, r.ConfirmedClosureRecords, r.SkippedClosureRecords)
+	}
+	if r := origin(socketOf(sroot("dep", "1.0.0", SocketClear))); len(r.ConfirmedClosureRecords) != 0 {
+		t.Fatalf("a named root got a closure record: %+v", r.ConfirmedClosureRecords)
+	}
+}
+
+// G3 (ticket 1711): with several followed origins, each advisory is cleared by any origin whose record lists it for that exact
+// artifact; an advisory no origin lists is not. The documents promise nothing more.
+func TestFollowedClosureConfirmationsOfTwoOriginsClearEachAdvisoryTheyListAndNothingElse(t *testing.T) {
+	a := Acceptance{Kind: AcceptFollowedClosure, Name: "dep", Version: "1.0.0", Host: DefaultRegistryHost, Advisories: []string{"GHSA-1"}, Causes: []string{}}
+	b := Acceptance{Kind: AcceptFollowedClosure, Name: "dep", Version: "1.0.0", Host: DefaultRegistryHost, Advisories: []string{"GHSA-2"}, Causes: []string{}}
+	decide := func(hits ...AdvisoryHit) Report {
+		return Decide(Input{
+			Target:   graphOf(t, pkgs("dep", "1.0.0")),
+			Evidence: evidenceOf(read("dep", "1.0.0", hits...)).accepting(a, b),
+			Releases: releasesOf(0, SecurityFixExempt),
+			Socket:   socketOf(),
+		})
+	}
+	if r := decide(hit("GHSA-1", SeverityHigh), hit("GHSA-2", SeverityHigh)); r.Outcome.Status != "clear" {
+		t.Fatalf("two origins listing one identifier each: outcome=%+v", r.Outcome)
+	}
+	r := decide(hit("GHSA-1", SeverityHigh), hit("GHSA-2", SeverityHigh), hit("GHSA-3", SeverityHigh))
+	if r.Outcome.Status != "stopped" || r.Outcome.Class != ClassAdverseAdvisory || len(r.Outstanding) != 1 ||
+		!reflect.DeepEqual(r.Outstanding[0].Items[0].Advisories, []string{"GHSA-3"}) {
+		t.Fatalf("a third identifier no origin lists: outcome=%+v outstanding=%+v", r.Outcome, r.Outstanding)
 	}
 }

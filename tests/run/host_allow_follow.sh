@@ -33,6 +33,8 @@ export SAFE_AUDIT_DATA_DIR="$tmp/audit" SAFE_RUN_TRUST_OVERRIDE=0 SAFE_RUN_NO_IN
 mkdir -p "$GNUPGHOME" "$SAFE_RUN_CONFIG_DIR" "$tmp/bin"
 chmod 700 "$GNUPGHOME"
 export PATH="$tmp/bin:$PATH"
+# the core is built once for the layout: a statement that carries closure_allowances is read through its repeated-key checker (ticket 1711)
+safe_core_test_prepare "$ROOT" "$tmp/safe-core" || fail 'the core could not be built'
 # a copy of safe-run that looks for its plain tools (the stub hostname, curl, mv) in $tmp/bin first: the programs read no PATH of the caller's
 SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin" --seam SAFE_RUN_NO_INIT)")/safe-run"
 cat > "$tmp/bin/hostname" <<'STUB'
@@ -1095,4 +1097,272 @@ grep -q 'signed export was not refreshed' "$tmp/output" || fail 'publication fai
 if grep -q 'signed export: ' "$tmp/output"; then fail 'publication failure still reported a signed export'; fi
 jq -e '.packages | has("gone-pkg") | not' "$SAFE_RUN_CONFIG_DIR/host-allow.json" >/dev/null || fail 'publication failure rolled back the trust change'
 pass 'a publication failure after signing warns instead of reporting success'
+# ---- Ticket 1711: closure confirmations ride the signed statement as their own member -------------------------------------------------------------
+# An origin that answered the project lane's prompt for an unnamed dependency holds a record in install-known.json (.closure_confirmed). The
+# signed statement carries it as `closure_allowances`, and only that: never as an install allowance. A follower on this release keeps the entries
+# per origin in its ledger, bound to the signer, rewritten at each verified statement, and never re-exports them.
+printf '#!/usr/bin/env bash\nprintf "rainbow\\n"\n' > "$tmp/bin/hostname"
+chmod +x "$tmp/bin/hostname"
+cl_fp="$auto_fingerprint"   # a signing key the earlier cases left usable
+cl_origin_dir="$tmp/cl-origin"; cl_in="$tmp/cl-in"; mkdir -p "$cl_origin_dir" "$cl_in"
+cl_entry() { # <name> <version> <advisories json> <wait json> [<jq filter>]: one record as record-installed writes it
+  jq -cn --arg n "$1" --arg v "$2" --argjson a "$3" --argjson w "$4" '{ecosystem: "npm", name: $n, version: $v, source: "implicit-default", advisories: $a, wait: $w, first_allowed: "2026-12-01T00:00:00+00:00", last_used: "2026-12-01"}' | jq -c "${5:-.}"
+}
+cl_store() { # <closure_confirmed json>: the origin's install-known.json
+  jq -n --argjson c "$1" '{packages: {}, closure_confirmed: $c}' > "$SAFE_RUN_CONFIG_DIR/install-known.json"
+}
+cl_config() { # <project_lane json>: the origin's configuration
+  printf '{"install":{"project_lane":%s},"follow":{"signing_key":"%s"}}\n' "$1" "$cl_fp" > "$SAFE_RUN_CONFIG_DIR/config.json"
+}
+printf '{"packages":{}}\n' > "$SAFE_RUN_CONFIG_DIR/host-allow.json"
+rm -f -- "$export_file" "$export_file.asc" "$SAFE_RUN_CONFIG_DIR/follow-state.json"
+cl_valid="$(jq -cn --argjson a "$(cl_entry dep 1.2.3 '["GHSA-aaaa-0001"]' false)" --argjson b "$(cl_entry young 1.0.0 '[]' true)" --argjson c "$(cl_entry @scope/pkg 2.0.0 '["GHSA-bbbb-0001","GHSA-bbbb-0002"]' true)" \
+  '{"npm:dep@1.2.3": $a, "npm:young@1.0.0": $b, "npm:@scope/pkg@2.0.0": $c}')"
+# entries the follower would refuse: each is skipped on the origin with a line that names its key, and the rest is exported
+cl_bad="$(jq -cn \
+  --argjson mismatch "$(cl_entry other 1.0.0 '["GHSA-cccc-0001"]' false)" \
+  --argjson custom "$(cl_entry custom 1.0.0 '["GHSA-cccc-0001"]' false '.source = "explicit:https://example.invalid"')" \
+  --argjson range "$(cl_entry ranged 1.x '["GHSA-cccc-0001"]' false)" \
+  --argjson mal "$(cl_entry mal 1.0.0 '["MAL-2026-1"]' false)" \
+  --argjson wstr "$(cl_entry wstr 1.0.0 '["GHSA-cccc-0001"]' false '.wait = "true"')" \
+  --argjson empty "$(cl_entry empty 1.0.0 '[]' false)" \
+  --argjson py "$(cl_entry pyp 1.0.0 '["GHSA-cccc-0001"]' false '.ecosystem = "python"')" \
+  --argjson many "$(cl_entry many 1.0.0 "$(jq -cn '[range(65) | "GHSA-\(.)"]')" false)" \
+  --argjson dupid "$(cl_entry dupid 1.0.0 '["GHSA-cccc-0001","GHSA-cccc-0001"]' false)" \
+  --argjson nl "$(cl_entry nlid 1.0.0 '["GHSA-cccc-0001\n"]' false)" \
+  --argjson notobj '"text"' \
+  --argjson loose "$(cl_entry loose 1.0.0 '["GHSA-cccc-0001"]' false 'del(.source, .first_allowed, .last_used)')" \
+  --argjson extra "$(cl_entry extra 1.0.0 '["GHSA-cccc-0001"]' false '. + {reason: "x"}')" \
+  --argjson nolast "$(cl_entry nolast 1.0.0 '["GHSA-cccc-0001"]' false 'del(.last_used)')" \
+  --argjson redact "$(cl_entry 'a?token=Zq7fakeSECRET0value9' 1.0.0 '["GHSA-cccc-0001"]' false '.advisories = "x"')" \
+  --argjson secret "$(cl_entry other 1.0.0 '["GHSA-cccc-0001"]' false)" \
+  --argjson nodate "$(cl_entry nodate 1.0.0 '["GHSA-cccc-0001"]' false '.first_allowed = "9999-99-99T99:99:99+99:99" | .last_used = "9999-99-99"')" \
+  --argjson noday "$(cl_entry noday 1.0.0 '["GHSA-cccc-0001"]' false '.first_allowed = "2027-02-29T10:00:00+01:00"')" \
+  --argjson nolastday "$(cl_entry nolastday 1.0.0 '["GHSA-cccc-0001"]' false '.last_used = "2026-11-31"')" \
+  --argjson unsorted "$(cl_entry unsorted 1.0.0 '["GHSA-cccc-0002","GHSA-cccc-0001"]' false)" \
+  '{"Authorization: Bearer DEMO123456789": $secret, "npm:loose@1.0.0": $loose, "npm:extra@1.0.0": $extra, "npm:nolast@1.0.0": $nolast, "npm:a?token=Zq7fakeSECRET0value9@1.0.0": $redact,
+    "npm:nodate@1.0.0": $nodate, "npm:noday@1.0.0": $noday, "npm:nolastday@1.0.0": $nolastday, "npm:unsorted@1.0.0": $unsorted,
+    "npm:mismatch@9.9.9": $mismatch, "npm:custom@1.0.0": $custom, "npm:ranged@1.x": $range, "npm:mal@1.0.0": $mal, "npm:wstr@1.0.0": $wstr, "npm:empty@1.0.0": $empty, "npm:pyp@1.0.0": $py, "npm:many@1.0.0": $many, "npm:dupid@1.0.0": $dupid, "npm:nlid@1.0.0": $nl, "npm:notobj@1.0.0": $notobj}')"
+cl_store "$(jq -cn --argjson v "$cl_valid" --argjson b "$cl_bad" '$v + $b')"
+cl_config true
+pty_run "$SAFE_RUN" host-allow export --sign > "$tmp/output" 2>&1 || { cat "$tmp/output" >&2; fail 'closure export failed'; }
+jq -e '.schema == "safe-host-allow-export/2" and .closure_allowances == [
+  {"ecosystem":"npm","name":"@scope/pkg","version":"2.0.0","advisories":["GHSA-bbbb-0001","GHSA-bbbb-0002"],"wait":true,"allowed":"2026-12-01T00:00:00+00:00"},
+  {"ecosystem":"npm","name":"dep","version":"1.2.3","advisories":["GHSA-aaaa-0001"],"wait":false,"allowed":"2026-12-01T00:00:00+00:00"},
+  {"ecosystem":"npm","name":"young","version":"1.0.0","advisories":[],"wait":true,"allowed":"2026-12-01T00:00:00+00:00"}
+] and .install_allowances == []' "$export_file" >/dev/null || fail "closure export: the member differs: $(jq -c '.closure_allowances' "$export_file")"
+grep -q '3 closure confirmation(s) (a follower.s project lane uses each for the advisories or the wait answered, nothing else)' "$tmp/output" || fail 'closure export: the sentence lacks the closure confirmations'
+[[ "$(grep -c 'WARN export: skipped closure confirmation' "$tmp/output")" == 18 ]] || fail "closure export: expected one line per refused entry with a printable key: $(grep 'WARN export' "$tmp/output")"
+for k in 'npm:mismatch@9.9.9' 'npm:custom@1.0.0' 'npm:mal@1.0.0' 'npm:wstr@1.0.0' 'npm:empty@1.0.0' 'npm:pyp@1.0.0' 'npm:many@1.0.0' 'npm:dupid@1.0.0' 'npm:nlid@1.0.0' 'npm:notobj@1.0.0' 'npm:loose@1.0.0' 'npm:extra@1.0.0' 'npm:nolast@1.0.0' 'npm:nodate@1.0.0' 'npm:noday@1.0.0' 'npm:nolastday@1.0.0' 'npm:unsorted@1.0.0'; do
+  grep -qF "skipped closure confirmation '$k'" "$tmp/output" || fail "closure export: no line names $k"
+done
+# F5 (round 2): a record whose dates name no day or no time that exists, or whose advisories are not as `unique` leaves them, is not what
+# record-installed writes either (nodate, noday, nolastday, unsorted above): skipped, never signed
+# F2: an entry that is not what record-installed writes (no source, no timestamps, a member more, a member fewer) is skipped, whatever a default would make of it
+# F4: a key inside the grammar that the redactor cuts prints its redacted form; a key outside the grammar is counted and never printed
+grep -qF "skipped closure confirmation 'npm:a?token=***'" "$tmp/output" || fail "closure export: the redacted form of a store key is not what the line holds: $(grep 'a?token' "$tmp/output")"
+! grep -q 'Zq7fakeSECRET0value9\|DEMO123456789\|Authorization' "$tmp/output" || fail "closure export: a byte of a secret-shaped store key reached the terminal"
+grep -qF 'skipped 2 closure confirmation(s) whose store key is not an npm:<name>@<version> key (not printed;' "$tmp/output" || fail "closure export: the count of the keys not printed: $(grep 'WARN export' "$tmp/output" | tail -n 2)"
+gpg --no-options --batch --verify "$export_file.asc" "$export_file" > "$tmp/verify.log" 2>&1 || fail 'closure export: the signature does not verify'
+pass 'the signed statement carries the closure confirmations as closure_allowances, one entry per exact artifact, and says so; an entry a follower would refuse is skipped with a line that names its key'
+"$SAFE_RUN" host-allow export 2>/dev/null | jq -e '.schema == "safe-host-allow-export/1" and (.closure_allowances | length == 3) and (.install_allowances == [])' >/dev/null || fail 'closure export: the unsigned document'
+# the member is the project lane's: with the switch off nothing reads it
+cl_config false
+pty_run "$SAFE_RUN" host-allow export --sign --out "$tmp/cl-off" > "$tmp/output" 2>&1 || fail 'closure export (switch off) failed'
+jq -e '.closure_allowances == []' "$tmp/cl-off/host-allow.rainbow.json" >/dev/null && grep -q ' 0 closure confirmation(s)' "$tmp/output" && ! grep -q 'WARN export' "$tmp/output" || fail 'closure export: with install.project_lane off the member is not empty and silent'
+printf '{"follow":{"signing_key":"%s"}}\n' "$cl_fp" > "$SAFE_RUN_CONFIG_DIR/config.json"
+pty_run "$SAFE_RUN" host-allow export --sign --out "$tmp/cl-unset" > "$tmp/output" 2>&1 || fail 'closure export (switch unset) failed'
+jq -e '.closure_allowances == []' "$tmp/cl-unset/host-allow.rainbow.json" >/dev/null || fail 'closure export: with install.project_lane unset the member is not empty'
+# a member that is not an object stops the export: never an empty set
+cl_config true
+jq -n '{packages: {}, closure_confirmed: []}' > "$SAFE_RUN_CONFIG_DIR/install-known.json"
+rc=0; pty_run "$SAFE_RUN" host-allow export --sign --out "$tmp/cl-malformed" > "$tmp/output" 2>&1 || rc=$?
+[[ "$rc" != 0 && ! -e "$tmp/cl-malformed/host-allow.rainbow.json" ]] && grep -q 'closure_confirmed is not an object' "$tmp/output" || fail "closure export: a malformed member did not stop the export: $(cat "$tmp/output")"
+pass 'with the lane switch off the member is empty; a malformed .closure_confirmed stops the export'
+cp "$export_file" "$cl_in/host-allow.rainbow.json"; cp "$export_file.asc" "$cl_in/host-allow.rainbow.json.asc"
+cp "$export_file" "$tmp/cl-base.json"
+
+# the follower: this release keeps the entries per origin, bound to the signer, and says what it did
+printf '#!/usr/bin/env bash\nprintf "agent-dev\\n"\n' > "$tmp/bin/hostname"
+printf '{"follow":{"signers":["%s"]}}\n' "$cl_fp" > "$SAFE_RUN_CONFIG_DIR/config.json"
+printf '{"packages":{},"closure_confirmed":{"npm:local@1.0.0":{"ecosystem":"npm","name":"local","version":"1.0.0","source":"implicit-default","advisories":["GHSA-zzzz-0001"],"wait":false,"first_allowed":"2026-12-01T00:00:00+00:00","last_used":"2026-12-01"}}}\n' > "$SAFE_RUN_CONFIG_DIR/install-known.json"
+printf '{"packages":{}}\n' > "$SAFE_RUN_CONFIG_DIR/host-allow.json"
+rm -f -- "$SAFE_RUN_CONFIG_DIR/follow-state.json"
+cl_want='{"npm:dep@1.2.3":{"advisories":["GHSA-aaaa-0001"],"wait":false},"npm:young@1.0.0":{"advisories":[],"wait":true},"npm:@scope/pkg@2.0.0":{"advisories":["GHSA-bbbb-0001","GHSA-bbbb-0002"],"wait":true}}'
+expect_rc 0 "$SAFE_RUN" host-allow follow --dry-run --from "$cl_in"
+grep -q 'would-follow-closure-confirmations from rainbow: 3 closure confirmation(s) (0 before; used by the project lane only)' "$tmp/output" || fail "closure follow: the dry-run does not preview the confirmations: $(cat "$tmp/output")"
+[[ ! -e "$SAFE_RUN_CONFIG_DIR/follow-state.json" ]] || fail 'closure follow: the dry-run wrote the ledger'
+expect_rc 0 "$SAFE_RUN" host-allow follow --from "$cl_in"
+grep -q 'followed 3 closure confirmation(s) from rainbow (0 before; used by the project lane only)' "$tmp/output" || fail "closure follow: the line is missing: $(cat "$tmp/output")"
+! grep -q 'WARN' "$tmp/output" || fail 'closure follow: a clean statement warned'
+jq -e --argjson want "$cl_want" --arg fp "$cl_fp" '.origins.rainbow | (.closure_allowances == $want) and .signer == $fp and .granted == [] and .installed == [] and .applied == []' "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail "closure follow: the ledger differs: $(jq -c .origins.rainbow "$SAFE_RUN_CONFIG_DIR/follow-state.json")"
+jq -e '.packages == {}' "$SAFE_RUN_CONFIG_DIR/host-allow.json" >/dev/null || fail 'closure follow: a closure confirmation became a host-allow pin'
+expect_rc 0 "$SAFE_RUN" host-allow follow --from "$cl_in"
+grep -q 'already at the current generation' "$tmp/output" && [[ $(wc -l < "$tmp/output") == 1 ]] || fail 'closure follow: the repeat is not a quiet no-op'
+pass 'a follower keeps the closure confirmations per origin, bound to the signer, as entries of the ledger and nothing else (no pin, no grant, no install allowance); the dry-run writes nothing'
+# the follower's own export never carries what it followed, nor the origin's records as its own
+cl_config true
+pty_run "$SAFE_RUN" host-allow export --sign --out "$tmp/cl-follower-export" > "$tmp/output" 2>&1 || { cat "$tmp/output" >&2; fail 'follower export failed'; }
+jq -e '.closure_allowances == [{"ecosystem":"npm","name":"local","version":"1.0.0","advisories":["GHSA-zzzz-0001"],"wait":false,"allowed":"2026-12-01T00:00:00+00:00"}]' "$tmp/cl-follower-export/host-allow.agent-dev.json" >/dev/null || fail "closure export: a follower's statement carries more than its own records: $(jq -c .closure_allowances "$tmp/cl-follower-export/host-allow.agent-dev.json")"
+! grep -q 'dep\|young\|scope' "$tmp/cl-follower-export/host-allow.agent-dev.json" || fail 'closure export: a followed confirmation was re-exported'
+printf '{"follow":{"signers":["%s"]}}\n' "$cl_fp" > "$SAFE_RUN_CONFIG_DIR/config.json"
+pass 'a follower never re-exports a followed closure confirmation (its statement holds only its own records)'
+# a later statement rewrites the origin's entries (an entry absent from it is gone), another origin's are left, a statement without the member withdraws them
+cl_n=0
+cl_sign() { # <jq filter over the base statement> [<host>]: a newer generation, signed, in $cl_in
+  local host="${2:-rainbow}" stamp
+  cl_n=$((cl_n + 60))
+  stamp="$(date -u -d "$(jq -r '.exported_at' "$tmp/cl-base.json") + $cl_n seconds" +%Y-%m-%dT%H:%M:%SZ)"
+  jq --arg stamp "$stamp" --arg host "$host" ".exported_at = \$stamp | .host = \$host | $1" "$tmp/cl-base.json" > "$cl_in/host-allow.$host.json"
+  sign_document "$cl_fp" "$cl_in/host-allow.$host.json"
+}
+cl_sign 'del(.closure_allowances[] | select(.name == "young"))'
+expect_rc 0 "$SAFE_RUN" host-allow follow --from "$cl_in"
+grep -q 'followed 2 closure confirmation(s) from rainbow (3 before; used by the project lane only)' "$tmp/output" || fail "closure follow: the rewrite line: $(cat "$tmp/output")"
+jq -e '.origins.rainbow.closure_allowances | keys == ["npm:@scope/pkg@2.0.0","npm:dep@1.2.3"]' "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail 'closure follow: an entry absent from the next statement is still in the ledger'
+cl_sign '.closure_allowances = [.closure_allowances[] | select(.name == "dep")] | .host = "tuxedo"' tuxedo
+expect_rc 0 "$SAFE_RUN" host-allow follow --from "$cl_in"
+jq -e '(.origins.rainbow.closure_allowances | length == 2) and (.origins.tuxedo.closure_allowances | keys == ["npm:dep@1.2.3"])' "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail 'closure follow: another origin changed the first origin entries'
+rm -f "$cl_in/host-allow.tuxedo.json" "$cl_in/host-allow.tuxedo.json.asc"
+cl_sign 'del(.closure_allowances)'
+expect_rc 0 "$SAFE_RUN" host-allow follow --from "$cl_in"
+grep -q 'followed 0 closure confirmation(s) from rainbow (2 before; used by the project lane only)' "$tmp/output" || fail "closure follow: a statement without the member did not withdraw: $(cat "$tmp/output")"
+jq -e '.origins.rainbow.closure_allowances == {}' "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail 'closure follow: an older origin left entries'
+pass 'each verified statement rewrites its origin entries (an absent entry is withdrawn, an absent member too) and leaves another origin alone'
+
+# an entry the follower refuses grants nothing, warns, and fails the follow; the valid entries of the same statement are kept
+cl_refused() { # <label> <jq filter making the statement> <the gid that must be absent> <the line the follow prints>
+  cl_sign "$2"
+  rc=0; "$SAFE_RUN" host-allow follow --from "$cl_in" > "$tmp/output" 2>&1 </dev/null || rc=$?
+  [[ "$rc" == 1 ]] || fail "closure follow ($1): exit $rc, want 1: $(cat "$tmp/output")"
+  grep -F -- "$4" "$tmp/output" | grep -q 'WARN follow: ' || fail "closure follow ($1): the line '$4' is missing: $(grep WARN "$tmp/output")"
+  grep -q 'operator override:' "$tmp/output" || fail "closure follow ($1): no operator override hint"
+  # F4: an entry that failed a check is named by its position, never by its content
+  grep 'WARN follow: skipped' "$tmp/output" | grep -Eq 'entr(y|ies) [0-9]+( of [0-9]+|, )' || fail "closure follow ($1): the line does not name the entry by its position: $(grep WARN "$tmp/output")"
+  ! grep -Eq 'name=|ecosystem=|version=' "$tmp/output" || fail "closure follow ($1): a member of the entry is printed: $(grep WARN "$tmp/output")"
+  jq -e --arg gid "$3" '(.origins.rainbow.closure_allowances | has($gid) | not)' "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail "closure follow ($1): $3 is in the ledger"
+}
+bad_entry='{"ecosystem":"npm","name":"bad","version":"1.0.0","advisories":["GHSA-cccc-0001"],"wait":false,"allowed":"2026-12-01T00:00:00+00:00"}'
+cl_refused 'extra member' ".closure_allowances += [$bad_entry + {reason: \"x\"}]" 'npm:bad@1.0.0' ': the members are not exactly advisories, allowed, ecosystem, name, version, wait)'
+jq -e '.origins.rainbow.closure_allowances | has("npm:dep@1.2.3") and has("npm:young@1.0.0")' "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail 'closure follow: the valid entries of a statement with a refused one were not kept'
+cl_refused 'missing member' ".closure_allowances += [$bad_entry | del(.allowed)]" 'npm:bad@1.0.0' ': the members are not exactly'
+cl_refused 'wait as a string' ".closure_allowances += [$bad_entry | .wait = \"true\"]" 'npm:bad@1.0.0' ': wait is not a boolean)'
+cl_refused 'a range' ".closure_allowances += [$bad_entry | .version = \"^1.0.0\"]" 'npm:bad@^1.0.0' ': the version is not an exact version)'
+cl_refused 'a wildcard' ".closure_allowances += [$bad_entry | .version = \"1.x\"]" 'npm:bad@1.x' ': the version is not an exact version)'
+cl_refused 'a newline in the version' ".closure_allowances += [$bad_entry | .version = \"1.0.0\\n\"]" 'npm:bad@1.0.0' 'the version is not an exact version)'
+cl_refused 'another ecosystem' ".closure_allowances += [$bad_entry | .ecosystem = \"python\"]" 'npm:bad@1.0.0' ': the ecosystem is not npm)'
+cl_refused 'a name with a space' ".closure_allowances += [$bad_entry | .name = \"b ad\"]" 'npm:b ad@1.0.0' 'the name is not a package name)'
+cl_refused 'a malware identifier' ".closure_allowances += [$bad_entry | .advisories = [\"MAL-2026-1\"]]" 'npm:bad@1.0.0' 'an advisory identifier is outside the record grammar)'
+cl_refused 'a malformed identifier' ".closure_allowances += [$bad_entry | .advisories = [\"GHSA cccc\"]]" 'npm:bad@1.0.0' 'an advisory identifier is outside the record grammar)'
+cl_refused 'a newline in an identifier' ".closure_allowances += [$bad_entry | .advisories = [\"GHSA-cccc-0001\\n\"]]" 'npm:bad@1.0.0' 'an advisory identifier is outside the record grammar)'
+cl_refused '65 identifiers' ".closure_allowances += [$bad_entry | .advisories = [range(65) | \"GHSA-\\(.)\"]]" 'npm:bad@1.0.0' 'more than 64 advisories)'
+cl_refused 'a repeated identifier' ".closure_allowances += [$bad_entry | .advisories = [\"GHSA-cccc-0001\",\"GHSA-cccc-0001\"]]" 'npm:bad@1.0.0' 'an advisory identifier is repeated)'
+cl_refused 'an entry that answers nothing' ".closure_allowances += [$bad_entry | .advisories = []]" 'npm:bad@1.0.0' 'the entry answers nothing)'
+cl_refused 'advisories not a list' ".closure_allowances += [$bad_entry | .advisories = \"GHSA-cccc-0001\"]" 'npm:bad@1.0.0' 'advisories is not a list)'
+cl_refused 'an entry that is not an object' '.closure_allowances += ["npm:bad@1.0.0"]' 'npm:bad@1.0.0' 'the entry is not an object)'
+cl_refused 'a timestamp with a space' ".closure_allowances += [$bad_entry | .allowed = \"2026 12\"]" 'npm:bad@1.0.0' 'allowed is not a plain timestamp string)'
+# two entries for one artifact: neither grants (an origin writes one record per exact artifact)
+cl_refused 'two entries for one artifact' ".closure_allowances += [$bad_entry, $bad_entry | .advisories = [\"GHSA-cccc-0002\"]]" 'npm:bad@1.0.0' 'two or more entries for one artifact; granting nothing)'
+cl_refused 'two entries for a stored artifact' '.closure_allowances += [.closure_allowances[] | select(.name == "dep")]' 'npm:dep@1.2.3' 'skipped closure confirmations for one artifact (entries'
+# F3 (round 1): the duplicates are read before anything else: a valid entry and a second one for the same artifact that fails another check grant nothing
+cl_refused 'a valid entry and a second one with a wait that is a string' ".closure_allowances += [$bad_entry, ($bad_entry | .wait = \"true\")]" 'npm:bad@1.0.0' 'two or more entries for one artifact; granting nothing)'
+jq -e '.origins.rainbow.closure_allowances | has("npm:dep@1.2.3")' "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail 'closure follow (valid+invalid duplicate): the other artifacts of the statement were not kept'
+cl_refused 'a valid entry and a second one with a member more' ".closure_allowances += [$bad_entry, ($bad_entry + {reason: \"x\"})]" 'npm:bad@1.0.0' 'two or more entries for one artifact; granting nothing)'
+cl_refused 'two entries that differ only by an invalid duplicate of a stored artifact' '.closure_allowances += [(.closure_allowances[] | select(.name == "dep") | .advisories = "GHSA-x")]' 'npm:dep@1.2.3' 'skipped closure confirmations for one artifact (entries'
+# F4 (round 1): no byte of a malformed entry reaches the terminal, whatever its members hold (made-up values, not credentials)
+cl_refused 'a secret-shaped name' ".closure_allowances += [$bad_entry | .name = \"Authorization: Bearer DEMO123456789\"]" 'npm:bad@1.0.0' ': the name is not a package name)'
+! grep -q 'DEMO123456789\|Authorization' "$tmp/output" || fail "closure follow: a byte of a malformed entry reached the terminal: $(grep WARN "$tmp/output")"
+cl_refused 'a secret-shaped version and ecosystem' ".closure_allowances += [$bad_entry | .version = \"Zq7fakeSECRET0value9\" | .ecosystem = \"Bearer DEMO123456789\"]" 'npm:bad@1.0.0' ': the ecosystem is not npm)'
+! grep -q 'Zq7fakeSECRET0value9\|DEMO123456789' "$tmp/output" || fail "closure follow: a byte of a malformed entry reached the terminal: $(grep WARN "$tmp/output")"
+# a member that is not an array grants nothing
+cl_sign '.closure_allowances = {"npm:bad@1.0.0": {"advisories": ["GHSA-cccc-0001"], "wait": false}}'
+rc=0; "$SAFE_RUN" host-allow follow --from "$cl_in" > "$tmp/output" 2>&1 </dev/null || rc=$?
+[[ "$rc" == 1 ]] && grep -qF 'WARN follow: closure_allowances is not an array; ignoring the field' "$tmp/output" && jq -e '.origins.rainbow.closure_allowances == {}' "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail "closure follow: a member that is not an array: $rc $(cat "$tmp/output")"
+# a repeated JSON key (in an entry, and the member itself) is never read as one of its values
+cl_repeat() { # <label> <sed expression over the compact statement>
+  cl_sign '.'
+  jq -c . "$cl_in/host-allow.rainbow.json" | sed "$2" > "$cl_in/host-allow.rainbow.json.new"
+  cmp -s "$cl_in/host-allow.rainbow.json" "$cl_in/host-allow.rainbow.json.new" && fail "closure follow ($1): the fixture did not change"
+  mv "$cl_in/host-allow.rainbow.json.new" "$cl_in/host-allow.rainbow.json"
+  sign_document "$cl_fp" "$cl_in/host-allow.rainbow.json"
+  rc=0; "$SAFE_RUN" host-allow follow --from "$cl_in" > "$tmp/output" 2>&1 </dev/null || rc=$?
+  [[ "$rc" == 1 ]] && grep -qF 'WARN follow: closure_allowances contains repeated JSON keys; ignoring the field' "$tmp/output" && jq -e '.origins.rainbow.closure_allowances == {}' "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail "closure follow ($1): $rc $(cat "$tmp/output")"
+}
+cl_repeat 'a repeated key in an entry' 's/"wait":true,/"wait":true,"wait":false,/'
+cl_repeat 'a repeated member' 's/}$/,"closure_allowances":[]}/'
+# no checker, no confirmations: the member grants nothing and one line says why (the runner finds the core beside itself)
+cl_sign '.'
+cl_core="$tmp/layout"   # the suite's own copy of the programs (safe_test_layout above)
+[[ -x "$cl_core/safe-core" ]] || fail "closure follow: the layout's core is not where the case looks ($cl_core)"
+mv "$cl_core/safe-core" "$cl_core/safe-core.off"
+rc=0; "$SAFE_RUN" host-allow follow --from "$cl_in" > "$tmp/output" 2>&1 </dev/null || rc=$?
+mv "$cl_core/safe-core.off" "$cl_core/safe-core"
+[[ "$rc" == 1 ]] && [[ "$(grep -c 'safe-core is not beside the runner' "$tmp/output")" == 1 ]] && jq -e '.origins.rainbow.closure_allowances == {}' "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail "closure follow: without the core: $rc $(cat "$tmp/output")"
+pass 'a refused closure confirmation grants nothing, warns with its reason, and fails the follow while the valid entries commit; two entries for one artifact grant nothing; a member that is not a list, a repeated key and a missing checker grant nothing'
+
+# ---- Ticket 1711: the followers in the field ignore the member cleanly -----------------------------------------------------------------------------
+# A statement of this tree, with a closure_allowances member and an install allowance, is followed by the releases in the field (1.76.0, 1.77.0) as it
+# is today: exit 0, no warning, the install allowance kept, nothing granted from the new member. Their programs run only as release_follow.sh plays
+# an old one: extracted by `git archive` under this case's scratch, installed by their own installer, every command under `env -i` with HOME a
+# directory of the case. 1.76.0 takes its roots from HOME and the environment (the case asserts first that the stores it reads are under the case's
+# home and that it writes no roots record); 1.77.0 asks the system for the user's home, so its installer is a COPY whose lookup answers the case's
+# home (checked by safe_test_installer_copy) and every root is an argument, and the case reads the record it wrote and fails unless every path in it
+# is under the case.
+printf '#!/usr/bin/env bash\nprintf "cl-oldfix\\n"\n' > "$tmp/bin/hostname"
+printf '{"packages":{}}\n' > "$SAFE_RUN_CONFIG_DIR/host-allow.json"
+jq -n --argjson c "$cl_valid" '{packages: {"npm:fresh-tool": {version: "2.0.0", verdict: "GO", reasons: [], evidence: "x", source: "implicit-default", first_allowed: "2026-10-01T00:00:00+00:00", last_used: "2026-10-01", times_used: 1}}, closure_confirmed: $c}' > "$SAFE_RUN_CONFIG_DIR/install-known.json"
+cl_config true
+rm -rf "$tmp/cl-old-in" && mkdir -p "$tmp/cl-old-in"
+pty_run "$SAFE_RUN" host-allow export --sign --out "$tmp/cl-old-in" > "$tmp/output" 2>&1 || { cat "$tmp/output" >&2; fail 'the statement for the released followers was not exported'; }
+cl_old_statement="$tmp/cl-old-in/host-allow.cl-oldfix.json"
+jq -e '(.closure_allowances | length == 3) and (.install_allowances | length == 1) and .schema == "safe-host-allow-export/2" and .host == "cl-oldfix"' "$cl_old_statement" >/dev/null || fail 'the statement for the released followers lacks its members'
+printf '#!/usr/bin/env bash\nprintf "agent-dev\\n"\n' > "$tmp/bin/hostname"
+[[ "$(hostname -s)" != cl-oldfix ]] || fail 'the machine is named like the fixture origin'
+. "$ROOT/tests/lib/safe-core.sh"
+old_follower_case() { # <commit> <version>
+  local pin="$1" version="$2" t="$tmp/cl-old-$2" H rc=0 out key path
+  if ! git -C "$ROOT" cat-file -e "$pin^{commit}" 2>/dev/null; then
+    [[ "${SAFE_TEST_STRICT:-0}" != 1 ]] || fail "$version: the release commit $pin is not in this clone (SAFE_TEST_STRICT=1)"
+    pass "$version: skipped, the release commit $pin is not in this clone"; return 0
+  fi
+  H="$t/home"; rm -rf "$t"; mkdir -p "$H" "$t/tree" "$t/tmp" "$t/in"
+  git -C "$ROOT" archive "$pin" | tar -x -C "$t/tree" || fail "$version: git archive failed"
+  [[ "$(tr -d '[:space:]' < "$t/tree/VERSION")" == "$version" ]] || fail "$version: $pin is not that release"
+  local installer="$t/tree"
+  local -a rootargs=()
+  if grep -q '^safe_installer_passwd_home()' "$t/tree/install.sh"; then
+    safe_test_installer_copy "$t/tree" "$t/installer" "$H" || fail "$version: the passwd-home lookup of the installer copy was not replaced"
+    installer="$t/installer"
+    rootargs=(--home-dir "$H" --bin-dir "$H/.local/bin" --config-dir "$H/.config/safe" --data-dir "$H/.local/share/safe")
+  fi
+  env -i HOME="$H" PATH=/usr/bin:/bin TMPDIR="$t/tmp" GOCACHE="$t/gocache" bash "$installer/install.sh" "${rootargs[@]}" --run > "$t/install.log" 2>&1 || fail "$version: the release's own installation failed: $(tail -n 3 "$t/install.log")"
+  # first, where it reads and writes: nothing outside the case
+  if [[ -e "$H/.local/bin/safe-roots" ]]; then
+    while IFS='=' read -r key path; do
+      [[ -z "$path" || "$key" == schema ]] && continue
+      [[ "$path" == "$t"/* ]] || fail "$version: the roots record names $key=$path, outside the case"
+    done < "$H/.local/bin/safe-roots"
+  else
+    [[ "$version" == 1.76.0 ]] || fail "$version: the installer wrote no roots record"
+  fi
+  mkdir -p "$H/.config/safe/run"
+  [[ "$(cd "$H/.config/safe/run" && pwd -P)" == "$(cd "$t" && pwd -P)"/home/.config/safe/run ]] || fail "$version: the stores it will read are not under the case's home"
+  printf '{"follow":{"signers":["%s"]}}\n' "$cl_fp" > "$H/.config/safe/run/config.json"
+  ln -sfn "$GNUPGHOME" "$H/.gnupg"
+  cp "$cl_old_statement" "$cl_old_statement.asc" "$t/in/"
+  [[ "$(env -i HOME="$H" PATH=/usr/bin:/bin "$H/.local/bin/safe" --version | sed -n '1s/^safe //p')" == "$version" ]] || fail "$version: the installed dispatcher is not that release"
+  out="$(cd "$t" && env -i HOME="$H" PATH=/usr/bin:/bin TMPDIR="$t/tmp" "$H/.local/bin/safe-run" host-allow follow --from "$t/in" 2>&1)" || rc=$?
+  printf '%s\n' "$out" > "$t/follow.out"
+  [[ "$rc" == 0 ]] || fail "$version: the released follower exited $rc on a statement with closure_allowances: $out"
+  ! grep -q 'WARN' "$t/follow.out" || fail "$version: the released follower warned: $out"
+  grep -q 'follow complete: 1 verified, 0 signature skips, 0 freshness skips, 0 files with validation errors or conflicts' "$t/follow.out" || fail "$version: the released follower did not end as before: $out"
+  jq -e '.origins["cl-oldfix"] | .installed == ["npm:fresh-tool@2.0.0"] and .granted == [] and .applied == [] and ((tojson | contains("closure")) | not)' "$H/.config/safe/run/follow-state.json" >/dev/null || fail "$version: the ledger: $(cat "$H/.config/safe/run/follow-state.json")"
+  [[ ! -e "$H/.config/safe/run/host-allow.json" ]] || jq -e '.packages == {}' "$H/.config/safe/run/host-allow.json" >/dev/null || fail "$version: the released follower granted a pin"
+  out="$(grep -rIl closure "$H/.config/safe/run" "$H/.local/share/safe/run" 2>/dev/null || true)"
+  [[ -z "$out" ]] || fail "$version: something under the case's stores names the closure member: $out"
+  pass "$version: a follower of the release in the field follows a statement with closure_allowances as before (exit 0, no warning, the install allowance kept) and grants nothing from the new member"
+}
+old_follower_case 1ac02fe 1.76.0
+old_follower_case 00b3a47 1.77.0
+
 printf 'all host-allow signed export/follow tests passed\n'

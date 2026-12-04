@@ -183,7 +183,7 @@ verification never fetches keys. Unrelated expired/revoked subkeys do not
 invalidate a good signature. A subkey fingerprint passed to `follow-signer add`
 is refused with the matching primary fingerprint to use instead. `follow-state.json`, beside the guard-selected
 host-allow store, records per-origin `{accepted, applied:["pkg@version"],
-replaced:["pkg@old->new"], refused:["pkg@version"], signer:"<fingerprint>", granted:["ecosystem:pkg@version"], installed:["ecosystem:pkg@version"], block_overrides:{"ecosystem:pkg@version":["advisory id"]}}` and must remain local. `installed` holds the origin's install allowances (exact versions safe allowed to install there), rewritten from each verified statement like `granted`; under a still-pinned signer the gate installs them unattended (exit 21; see [followed install allowances](safe-run.md#followed-install-allowances-at-the-install-gate)). `signer` is
+replaced:["pkg@old->new"], refused:["pkg@version"], signer:"<fingerprint>", granted:["ecosystem:pkg@version"], installed:["ecosystem:pkg@version"], closure_allowances:{"npm:pkg@version":{"advisories":["advisory id"],"wait":false}}, block_overrides:{"ecosystem:pkg@version":["advisory id"]}}` and must remain local. `installed` holds the origin's install allowances (exact versions safe allowed to install there), rewritten from each verified statement like `granted`; under a still-pinned signer the gate installs them unattended (exit 21; see [followed install allowances](safe-run.md#followed-install-allowances-at-the-install-gate)). `signer` is
 the verified primary fingerprint of the accepted generation: while it stays in
 `follow.signers`, the install gate lets an applied identity with a matching
 local pin install unattended. `granted` binds that pass to the canonical
@@ -552,15 +552,15 @@ pass and warnings under `environment.release_follow`.
   adverse advisory, a wait and a Socket outcome of that artifact; a **followed advisory override** (signer, generation,
   ecosystem and source checks of the follow ledger) clears a blocking advisory only when it covers every blocking advisory
   of the artifact; a **followed grant** and a **followed install allowance** clear an adverse advisory, a wait and a Socket
-  outcome, never a blocking advisory; the standing **tolerance** (`install.auto_allow_tolerate`) clears a wait or a Socket
+  outcome, never a blocking advisory; a **followed closure confirmation** (below) clears only the listed adverse advisory identifiers and the cooldown wait of the exact version it names, never a Socket outcome, a blocking advisory, malice, missing evidence or an artifact the command names; the standing **tolerance** (`install.auto_allow_tolerate`) clears a wait or a Socket
   result that is a WARN only when every cause of it is listed and the artifact has no affecting advisory at all, on the artifact or on a member its bytes carry (today's
   predicate), never an advisory, never a consent ask or a pending score. Bundled bytes are judged under their covering
   artifact: an acceptance is for the artifact whose bytes carry the advisory, and a followed override must cover every
   blocking advisory the evidence shows under those bytes, inherited or new, once one is introduced (the trigger stays
   differential). The tolerance's veto covers the artifact and every member its bytes carry.
   Nothing clears malice, a graph that cannot be bound or missing evidence. What nothing clears ends the command with its
-  own exit, in the decision's order. There is no terminal prompt for these classes yet (the operator terminal is its own
-  ticket).
+  own exit, in the decision's order. At the operator's terminal each of these classes has its prompt (above); an agent
+  session is never prompted.
 
   **Install records.** The lane writes no record itself and takes no verdict from its caller: no command turns a caller's
   statement into a receipt. After the binder reports a verified, published tree, and only then (a refusal, a failed
@@ -578,6 +578,28 @@ pass and warnings under `environment.release_follow`.
   or prune names no root), a root cleared by a local approval, a followed grant or a followed install allowance, one that
   passed only because its advisories were already present, anything after missing evidence, a block override or the one-shot
   route. At most 16 roots are audited per command; the lane reads back what the store holds and says what was recorded.
+  **Closure confirmations (unnamed dependencies).** An answer `[y]` or `[a]` at the adverse-advisory or the wait prompt is for
+  every artifact the prompt lists. For a dependency the command did not name, the prompt says first that the answer is
+  recorded after the install, carried by the operator's next signed statement, and used by a follower's project lane for those
+  advisories or that wait only, never to install it by name. After a verified, published tree (never for `--package-lock-only`,
+  a dry run, a refusal or a failed install; never after confirmed missing evidence, a confirmed Socket outage or a block or
+  malice override in the same command), each such dependency whose advisories at high or above were all shown at the prompt,
+  and that relies on no followed authority, is recorded through `safe audit record-installed` (`CLOSURE_TTY_OVERRIDE`, the
+  operator terminal only) as `closure_confirmed["npm:<name>@<version>"]` in `install-known.json`: the advisory identifiers
+  shown, and whether the wait was answered. A bundled member is recorded under its covering artifact. An earlier entry under the
+  same key is merged only when it is exactly what `record-installed` writes; any other is replaced by this answer alone (one fixed
+  line says so), and the removal of `lane-revoke` keeps only such an entry, and only while the operator's own approval clears the artifact. The record is
+  never a receipt, a host-allow pin or an install allowance, and no other command reads it as one. A dependency whose
+  identifier or count is outside the record's grammar (at most 64 advisories) gets no record: the answer stands for this
+  command, the line after the publication says why, and the command is unchanged. The line for each record says what was
+  recorded (`recorded your confirmation of <name>@<version> (<what>) for followers' project installs only`) or that it could
+  not be (`the answer stays local`). With `install.project_lane` off, the export carries no closure confirmation. The local
+  record is kept by `lane-revoke` while the operator's own approval of that exact artifact still clears everything adverse on
+  it, and removed when it does not (malice, a blocking advisory, an uncleared signal): it only ever removes. Limits: an
+  advisory published after the answer is not covered (the origin keeps passing on its local approval without a question; a
+  follower stops and asks its own operator); a follower on 1.77 or older ignores the member and keeps refusing; an install of
+  that artifact by name is covered neither in the follower's lane nor at today's gate; and the record enters the statement
+  the next time the operator signs one.
   **Revocation:** when the decision establishes adverse evidence on an artifact (malice, a blocking or adverse advisory, a
   Socket finding, a young version), the exact identity the evidence is on and the artifact whose bytes carry it (a bundled
   member's covering artifact) are sent to `safe audit lane-revoke`, bound to the exact version and the default registry

@@ -162,7 +162,9 @@ The exported document (`schema: safe-host-allow-export/1`) carries only
 `name@version`, ecosystem, the public registry integrity hash, and the
 add date, plus `install_allowances` — the exact versions
 safe allowed to install on this machine (see Followed install allowances,
-below). There are no secrets in it. Unsigned `import` applies the packages
+below) — and `closure_allowances`, the operator's confirmations in the npm
+project lane for dependencies the command did not name (see Closure
+confirmations, below). There are no secrets in it. Unsigned `import` applies the packages
 and ignores the allowances; they gain authority only through a verified
 signed statement.
 
@@ -408,6 +410,33 @@ passes as usage of the entry.
 
 The exporting machine gains nothing from its own export: its pins were typed
 at its terminal and keep the terminal requirement there.
+
+#### Closure confirmations (the npm project lane)
+
+When the operator answers `[y]` or `[a]` for a dependency an `npm install` did not name, the lane records the answer after a
+verified publication (`safe audit record-installed`, `CLOSURE_TTY_OVERRIDE`, operator terminal only) as
+`closure_confirmed["npm:<name>@<version>"]` in the origin's `install-known.json`: the exact advisory identifiers shown (at most
+64) and whether a cooldown wait was answered, default registry only. `export --sign` reads that member only while
+`install.project_lane` is on, writes one `closure_allowances` entry per exact artifact
+(`{ecosystem, name, version, advisories, wait, allowed}`) and says how many the statement carries. An entry is exported only when it is
+exactly what `record-installed` writes (the members `advisories, ecosystem, first_allowed, last_used, name, source, version, wait`, no
+more and no fewer, `source` `implicit-default`, the advisories sorted with none repeated, both dates in the formats the writer prints and naming a day
+and a time that exist, the key agreeing with the fields; one jq
+definition, held identical in `safe-audit` and `safe-run`); any other entry is skipped with one line, which prints the key redacted like
+the lane's lines, or, for a key that is not an `npm:<name>@<version>` key, only a count. A store whose member is not an object stops the
+export. `record-installed` merges an earlier entry only when it is of that shape; any other entry under the key is replaced by the
+answer alone, with one fixed line.
+`follow` validates each entry strictly (npm only, the exact grammar of names, versions and identifiers, no duplicate, no
+repeated key, not empty; every entry of an artifact that appears twice is dropped, valid or not, whatever else is wrong with it; a refused
+entry is named by its position in the statement and a fixed reason, never by its content) and rewrites the ledger's per-origin
+`closure_allowances`, bound to the verifying signer, from each verified statement (`followed N closure confirmation(s) from
+<host> (M before; used by the project lane only)`). A refused entry warns, grants nothing and makes the follow exit 1 while the
+valid ones commit; with no core beside the runner the member grants nothing and one line says so. A follower never
+re-exports a followed confirmation. The project lane alone reads the ledger: for the exact version named, under a still-pinned
+signer, it clears the listed adverse advisories and the wait (with several followed origins, each advisory, and the wait, is cleared by any
+origin whose record lists it for that exact artifact; an advisory no origin lists is not), never an advisory outside the list, a blocking advisory,
+malice, a blocklist hit, missing evidence or a Socket outcome, and never a package the command names. It is not an install
+allowance (never exit 21) and grants no host execution. An older follower ignores the member.
 
 #### Followed install allowances at the install gate
 

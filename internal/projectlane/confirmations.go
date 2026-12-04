@@ -39,13 +39,16 @@ type Confirmations struct {
 	Answered []Answered `json:"answered"`
 }
 
-// Answered is one recorded answer: the artifact, the class it answered and, for a named root the operator confirmed, the
-// token today's record path writes after a verified publication ("" when nothing is recorded for the answer).
+// Answered is one recorded answer: the artifact, the class it answered, the
+// token today's record path writes after a verified publication ("" when
+// nothing is recorded for the answer), and for ClassAdverseAdvisory the exact
+// advisory identifiers shown to the operator at that prompt.
 type Answered struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-	Class   string `json:"class"`
-	Token   string `json:"token"`
+	Name       string   `json:"name"`
+	Version    string   `json:"version"`
+	Class      string   `json:"class"`
+	Token      string   `json:"token"`
+	Advisories []string `json:"advisories,omitempty"`
 }
 
 // ConfirmedByOperator is the kind recorded as the authority that cleared an item for this command.
@@ -93,8 +96,23 @@ func ReadConfirmations(raw []byte) (Confirmations, error) {
 		if !ok {
 			return Confirmations{}, fmt.Errorf("confirmations: answered[%d] must be an object", i)
 		}
-		if err := requireKeys(object, fmt.Sprintf("answered[%d].", i), "name", "version", "class", "token"); err != nil {
+		ansKeys := []string{"name", "version", "class", "token"}
+		if _, hasAdv := object["advisories"]; hasAdv {
+			ansKeys = append(ansKeys, "advisories")
+		}
+		if err := requireKeys(object, fmt.Sprintf("answered[%d].", i), ansKeys...); err != nil {
 			return Confirmations{}, fmt.Errorf("confirmations: %w", err)
+		}
+		if rawAdv, hasAdv := object["advisories"]; hasAdv {
+			advList, ok := rawAdv.([]any)
+			if !ok {
+				return Confirmations{}, fmt.Errorf("confirmations: answered[%d].advisories must be a list", i)
+			}
+			for j, elem := range advList {
+				if _, ok := elem.(string); !ok {
+					return Confirmations{}, fmt.Errorf("confirmations: answered[%d].advisories[%d] must be a string", i, j)
+				}
+			}
 		}
 	}
 	var confirmations Confirmations
@@ -129,6 +147,9 @@ func ReadConfirmations(raw []byte) (Confirmations, error) {
 		case "", "WARN_TTY_OVERRIDE", "GO_SOCKET_DECLINED", "GO_PENDING_CONFIRMED":
 		default:
 			return Confirmations{}, fmt.Errorf("confirmations: answered[%d]: unknown token %q", i, item.Token)
+		}
+		if item.Class != ClassAdverseAdvisory && len(item.Advisories) > 0 {
+			return Confirmations{}, fmt.Errorf("confirmations: answered[%d]: advisories apply only to %s", i, ClassAdverseAdvisory)
 		}
 	}
 	return confirmations, nil
@@ -197,6 +218,7 @@ func outstandingClasses(report Report, in Input) []OutstandingClass {
 		coverName, coverVersion := coverArtifact(occurrence)
 		maliceCarriedBy[Identity{Name: coverName, Version: coverVersion}] = struct{}{}
 	}
+	namedRoots := namedRootSet(in)
 	out := []OutstandingClass{}
 	for _, class := range report.Classes {
 		if class.Outstanding == 0 {
@@ -258,14 +280,14 @@ func outstandingClasses(report Report, in Input) []OutstandingClass {
 						}
 						// only the occurrences nothing has cleared yet: an artifact the operator (or a standing acceptance) cleared
 						// is not asked about again
-						if _, cleared := clearingAcceptance(item.Class, classOfAdvisory(item.Class), occurrence, in.Evidence, report.coverBlocking[coverKey(occurrence)]); cleared {
+						if _, cleared := clearingAcceptance(item.Class, classOfAdvisory(item.Class), item.ID, occurrence, in.Evidence, report.coverBlocking[coverKey(occurrence)], namedRoots); cleared {
 							continue
 						}
 						coverName, coverVersion := coverArtifact(occurrence)
 						k := key{coverName, coverVersion, occurrence.Host}
 						if merged[k] == nil {
 							_, mixed := maliceCarriedBy[Identity{Name: coverName, Version: coverVersion}]
-							merged[k] = &OutstandingItem{Name: coverName, Version: coverVersion, Host: occurrence.Host, Advisories: []string{}, Carried: []string{}, Class: class.Class, Mixed: mixed}
+							merged[k] = &OutstandingItem{Name: coverName, Version: coverVersion, Host: occurrence.Host, Advisories: []string{}, Carried: []string{}, Root: namedRoots[Identity{Name: coverName, Version: coverVersion}], Class: class.Class, Mixed: mixed}
 						}
 						target := merged[k]
 						target.Advisories = append(target.Advisories, item.ID)
@@ -289,7 +311,7 @@ func outstandingClasses(report Report, in Input) []OutstandingClass {
 						continue
 					}
 					entry.Items = append(entry.Items, OutstandingItem{Name: wait.Name, Version: wait.Version, Host: hostOf(wait.Name, wait.Version),
-						Advisories: []string{}, Carried: []string{}, Root: wait.Root, Class: class.Class,
+						Advisories: []string{}, Carried: []string{}, Root: wait.Root || namedRoots[Identity{Name: wait.Name, Version: wait.Version}], Class: class.Class,
 						Detail: "published " + wait.Published + ", installable " + wait.Installable})
 				}
 			}

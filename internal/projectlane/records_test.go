@@ -1,6 +1,9 @@
 package projectlane
 
 import (
+	"encoding/json"
+	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -363,6 +366,7 @@ func TestAdverseIdentitiesOwnClearedByClassAndClearance(t *testing.T) {
 		{"adverse advisory local approval", Input{Target: pkGraph, Evidence: advEv.accepting(accept(AcceptLocalExact, "pk", "1.0.0"))}, true},
 		{"adverse advisory followed grant", Input{Target: pkGraph, Evidence: advEv.accepting(accept(AcceptFollowedGrant, "pk", "1.0.0"))}, false},
 		{"adverse advisory followed install", Input{Target: pkGraph, Evidence: advEv.accepting(accept(AcceptFollowedInstall, "pk", "1.0.0"))}, false},
+		{"adverse advisory followed closure", Input{Target: pkGraph, Evidence: advEv.accepting(accept(AcceptFollowedClosure, "pk", "1.0.0", "GHSA-h1"))}, false},
 		// Socket adverse: true on local approval or local tolerance, false on none or followed
 		{"socket adverse none", Input{Target: pkGraph, Evidence: cleanEv, Socket: socketOf(low)}, false},
 		{"socket adverse local approval", Input{Target: pkGraph, Evidence: cleanEv.accepting(accept(AcceptLocalExact, "pk", "1.0.0")), Socket: socketOf(low)}, true},
@@ -375,6 +379,7 @@ func TestAdverseIdentitiesOwnClearedByClassAndClearance(t *testing.T) {
 		{"wait tolerance", Input{Target: pkGraph, Evidence: cleanEv.accepting(tolerance("pk", "1.0.0", "release_too_new")), Releases: young}, true},
 		{"wait followed grant", Input{Target: pkGraph, Evidence: cleanEv.accepting(accept(AcceptFollowedGrant, "pk", "1.0.0")), Releases: young}, false},
 		{"wait followed install", Input{Target: pkGraph, Evidence: cleanEv.accepting(accept(AcceptFollowedInstall, "pk", "1.0.0")), Releases: young}, false},
+		{"wait followed closure", Input{Target: pkGraph, Evidence: cleanEv.accepting(Acceptance{Kind: AcceptFollowedClosure, Name: "pk", Version: "1.0.0", Host: DefaultRegistryHost, Advisories: []string{}, Causes: []string{"release_too_new"}}), Releases: young}, false},
 	}
 	for _, tc := range cases {
 		r := Decide(tc.in)
@@ -493,5 +498,274 @@ func TestAdverseIdentitiesOwnClearedByClassAndClearance(t *testing.T) {
 	r = Decide(Input{Target: graphOf(t, bundled), Evidence: bundStanding, Socket: socketOf(sroot("parent", "2.0.0", SocketClear))})
 	if got := find(t, r, "parent", "2.0.0"); !got.OwnCleared {
 		t.Errorf("member own-cleared and covering artifact clear: parent OwnCleared = false, want true")
+	}
+
+	// Ticket 1711: followed_closure_allowance is a followed authority and NEVER counts as OwnCleared.
+	closureAcc := Acceptance{Kind: AcceptFollowedClosure, Name: "pk", Version: "1.0.0", Host: DefaultRegistryHost, Advisories: []string{"GHSA-h1"}, Causes: []string{"release_too_new"}}
+	r = Decide(Input{Target: pkGraph, Evidence: advEv.accepting(closureAcc)})
+	if got := find(t, r, "pk", "1.0.0"); got.OwnCleared {
+		t.Errorf("adverse advisory cleared only by followed_closure_allowance: OwnCleared = true, want false")
+	}
+	r = Decide(Input{Target: pkGraph, Evidence: cleanEv.accepting(closureAcc), Releases: young})
+	if got := find(t, r, "pk", "1.0.0"); got.OwnCleared {
+		t.Errorf("wait cleared only by followed_closure_allowance: OwnCleared = true, want false")
+	}
+}
+
+func TestConfirmedClosureRecordsEligibleAndScoping(t *testing.T) {
+	target := map[string]map[string]any{
+		"node_modules/root":                       entry("root", "1.0.0"),
+		"node_modules/hdep":                       entry("hdep", "1.0.0"),
+		"node_modules/root/node_modules/ndep":     entry("ndep", "2.0.0"),
+		"node_modules/cover":                      entry("cover", "1.0.0"),
+		"node_modules/cover/node_modules/bundled": {"version": "0.1.0", "inBundle": true},
+		"node_modules/unconfirmed":                entry("unconfirmed", "1.0.0"),
+		"node_modules/mirror":                     with(entry("mirror", "1.0.0"), map[string]any{"resolved": "https://mirror.example/mirror/-/mirror-1.0.0.tgz"}),
+	}
+	ev := evidenceOf(
+		read("root", "1.0.0", hit("GHSA-root", SeverityHigh)),
+		read("hdep", "1.0.0", hit("GHSA-h1", SeverityHigh)),
+		read("ndep", "2.0.0", hit("GHSA-n1", SeverityHigh)),
+		read("cover", "1.0.0"),
+		read("bundled", "0.1.0", hit("GHSA-b1", SeverityHigh)),
+		read("unconfirmed", "1.0.0"),
+		read("mirror", "1.0.0", hit("GHSA-m1", SeverityHigh)),
+	).accepting(
+		accept(AcceptLocalExact, "root", "1.0.0"),
+		accept(AcceptLocalExact, "hdep", "1.0.0"),
+		accept(AcceptLocalExact, "ndep", "2.0.0"),
+		accept(AcceptLocalExact, "cover", "1.0.0"),
+		Acceptance{Kind: AcceptLocalExact, Name: "mirror", Version: "1.0.0", Host: "mirror.example", Advisories: []string{}, Causes: []string{}},
+	)
+	answered := []Answered{
+		{Name: "root", Version: "1.0.0", Class: ClassAdverseAdvisory, Token: "WARN_TTY_OVERRIDE", Advisories: []string{"GHSA-root"}},
+		{Name: "hdep", Version: "1.0.0", Class: ClassAdverseAdvisory, Token: "WARN_TTY_OVERRIDE", Advisories: []string{"GHSA-h1"}},
+		{Name: "ndep", Version: "2.0.0", Class: ClassAdverseAdvisory, Token: "WARN_TTY_OVERRIDE", Advisories: []string{"GHSA-n1"}},
+		{Name: "ndep", Version: "2.0.0", Class: ClassWait, Token: "WARN_TTY_OVERRIDE"},
+		{Name: "cover", Version: "1.0.0", Class: ClassAdverseAdvisory, Token: "WARN_TTY_OVERRIDE", Advisories: []string{"GHSA-b1"}},
+		{Name: "mirror", Version: "1.0.0", Class: ClassAdverseAdvisory, Token: "WARN_TTY_OVERRIDE", Advisories: []string{"GHSA-m1"}},
+	}
+	ev.Answered = answered
+	rel := releasesOf(3, SecurityFixExempt,
+		reading("root", "1.0.0", 2400).root(),
+		reading("hdep", "1.0.0", 2400),
+		reading("ndep", "2.0.0", 10),
+		reading("cover", "1.0.0", 2400),
+		reading("unconfirmed", "1.0.0", 2400),
+		reading("mirror", "1.0.0", 2400),
+	)
+	r := Decide(Input{
+		Target:        graphWithHosts(t, target, Hosts{Registry: []string{"mirror.example"}, PublicEvidence: []string{"mirror.example"}}),
+		Evidence:      ev,
+		RegistryHosts: []string{"mirror.example"},
+		Releases:      rel,
+		Socket:        socketOf(sroot("root", "1.0.0", SocketClear)),
+		Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: answered},
+	})
+	if r.Outcome.Status != "clear" {
+		t.Fatalf("outcome = %+v", r.Outcome)
+	}
+	if len(r.ConfirmedRecords) != 1 || r.ConfirmedRecords[0].Name != "root" {
+		t.Fatalf("ConfirmedRecords = %+v, want only root", r.ConfirmedRecords)
+	}
+	want := []ConfirmedClosureRecord{
+		{Name: "cover", Version: "1.0.0", Host: DefaultRegistryHost, Advisories: []string{"GHSA-b1"}, Wait: false},
+		{Name: "hdep", Version: "1.0.0", Host: DefaultRegistryHost, Advisories: []string{"GHSA-h1"}, Wait: false},
+		{Name: "ndep", Version: "2.0.0", Host: DefaultRegistryHost, Advisories: []string{"GHSA-n1"}, Wait: true},
+	}
+	if !reflect.DeepEqual(r.ConfirmedClosureRecords, want) {
+		t.Fatalf("ConfirmedClosureRecords = %+v, want %+v", r.ConfirmedClosureRecords, want)
+	}
+	if len(r.SkippedClosureRecords) != 0 {
+		t.Fatalf("SkippedClosureRecords = %+v, want empty", r.SkippedClosureRecords)
+	}
+}
+
+func TestConfirmedClosureRecordsPromptBinding(t *testing.T) {
+	target := graphOf(t, pkgs("dep", "1.0.0"))
+	ev := evidenceOf(read("dep", "1.0.0", hit("GHSA-1", SeverityHigh), hit("GHSA-2", SeverityHigh))).
+		accepting(accept(AcceptLocalExact, "dep", "1.0.0"))
+	// Only GHSA-1 was shown at the prompt -> GHSA-2 was NOT accepted -> rootBytesEligible rejects dep.
+	partial := ev
+	partial.Answered = []Answered{{Name: "dep", Version: "1.0.0", Class: ClassAdverseAdvisory, Token: "WARN_TTY_OVERRIDE", Advisories: []string{"GHSA-1"}}}
+	r := Decide(Input{Target: target, Evidence: partial, Socket: socketOf(), Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: partial.Answered}})
+	if r.Outcome.Status != "clear" || len(r.ConfirmedClosureRecords) != 0 {
+		t.Fatalf("partial shown list must not record: outcome=%+v records=%+v", r.Outcome, r.ConfirmedClosureRecords)
+	}
+	// Both shown + bogus GHSA-999 not in evidence + bogus wait answer when no wait exists -> records only GHSA-1, GHSA-2 with wait=false.
+	full := ev
+	full.Answered = []Answered{
+		{Name: "dep", Version: "1.0.0", Class: ClassAdverseAdvisory, Token: "WARN_TTY_OVERRIDE", Advisories: []string{"GHSA-1", "GHSA-2", "GHSA-999"}},
+		{Name: "dep", Version: "1.0.0", Class: ClassWait, Token: "WARN_TTY_OVERRIDE"},
+	}
+	r = Decide(Input{Target: target, Evidence: full, Socket: socketOf(), Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: full.Answered}})
+	want := []ConfirmedClosureRecord{{Name: "dep", Version: "1.0.0", Host: DefaultRegistryHost, Advisories: []string{"GHSA-1", "GHSA-2"}, Wait: false}}
+	if !reflect.DeepEqual(r.ConfirmedClosureRecords, want) {
+		t.Fatalf("ConfirmedClosureRecords = %+v, want %+v", r.ConfirmedClosureRecords, want)
+	}
+}
+
+func TestConfirmedClosureRecordsExclusionsAndNoLaundering(t *testing.T) {
+	baseTarget := graphOf(t, pkgs("dep", "1.0.0", "other", "1.0.0"))
+	ans := []Answered{{Name: "dep", Version: "1.0.0", Class: ClassAdverseAdvisory, Token: "WARN_TTY_OVERRIDE", Advisories: []string{"GHSA-1"}}}
+	mkEv := func(acc ...Acceptance) Evidence {
+		e := evidenceOf(read("dep", "1.0.0", hit("GHSA-1", SeverityHigh)), read("other", "1.0.0")).accepting(acc...)
+		e.Answered = ans
+		return e
+	}
+	// Control: eligible -> recorded
+	ctrl := Decide(Input{Target: baseTarget, Evidence: mkEv(accept(AcceptLocalExact, "dep", "1.0.0")), Socket: socketOf(),
+		Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: ans}})
+	if len(ctrl.ConfirmedClosureRecords) != 1 {
+		t.Fatalf("control failed: %+v", ctrl.ConfirmedClosureRecords)
+	}
+	// Missing evidence confirmed -> excluded
+	gapEv := evidenceOf(read("dep", "1.0.0", hit("GHSA-1", SeverityHigh)), gap("other", "1.0.0")).accepting(accept(AcceptLocalExact, "dep", "1.0.0"))
+	gapEv.Answered = ans
+	if r := Decide(Input{Target: baseTarget, Evidence: gapEv, Socket: socketOf(), Confirmations: Confirmations{SchemaVersion: 1, EvidenceGap: true, Malice: []Identity{}, Socket: []Identity{}, Answered: ans}}); len(r.ConfirmedClosureRecords) != 0 {
+		t.Fatalf("missing evidence confirmed must not record: %+v", r.ConfirmedClosureRecords)
+	}
+	// Malice override -> excluded
+	malEv := mkEv(accept(AcceptLocalExact, "dep", "1.0.0")).blocklisted("other")
+	if r := Decide(Input{Target: baseTarget, Evidence: malEv, Socket: socketOf(), Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{{Name: "other", Version: "1.0.0"}}, Socket: []Identity{}, Answered: ans}}); len(r.ConfirmedClosureRecords) != 0 {
+		t.Fatalf("malice override must not record: %+v", r.ConfirmedClosureRecords)
+	}
+	// Blocking advisory override -> excluded
+	blkAns := append(append([]Answered{}, ans...), Answered{Name: "other", Version: "1.0.0", Class: ClassBlockingAdvisory})
+	blkEv := mkEv(accept(AcceptLocalExact, "dep", "1.0.0"))
+	blkEv.Answered = blkAns
+	if r := Decide(Input{Target: baseTarget, Evidence: blkEv, Socket: socketOf(), Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: blkAns}}); len(r.ConfirmedClosureRecords) != 0 {
+		t.Fatalf("blocking advisory override must not record: %+v", r.ConfirmedClosureRecords)
+	}
+	// Socket outage confirmed -> excluded
+	if r := Decide(Input{Target: baseTarget, Evidence: mkEv(accept(AcceptLocalExact, "dep", "1.0.0")), Socket: socketOf(sroot("other", "1.0.0", SocketUnavailable)),
+		Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{{Name: "other", Version: "1.0.0"}}, Answered: ans}}); len(r.ConfirmedClosureRecords) != 0 {
+		t.Fatalf("socket outage confirmed must not record: %+v", r.ConfirmedClosureRecords)
+	}
+	// Already-present high advisory -> excluded
+	inherited := evidenceOf(read("dep", "1.0.0", hit("GHSA-1", SeverityHigh), hit("GHSA-old", SeverityHigh)), read("dep", "0.9.0", hit("GHSA-old", SeverityHigh)), read("other", "1.0.0")).
+		accepting(accept(AcceptLocalExact, "dep", "1.0.0"))
+	inherited.Answered = ans
+	if r := Decide(Input{Baseline: graphOf(t, pkgs("dep", "0.9.0", "other", "1.0.0")), HasBaseline: true, Target: baseTarget, Evidence: inherited, Socket: socketOf(),
+		Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: ans}}); len(r.ConfirmedClosureRecords) != 0 {
+		t.Fatalf("already-present high advisory must not record: %+v", r.ConfirmedClosureRecords)
+	}
+	// Bounded publish time with cooldown > 0 -> excluded
+	boundedRel := releasesOf(3, SecurityFixExempt, reading("dep", "1.0.0", 2400).bounded(2400), reading("other", "1.0.0", 2400))
+	if r := Decide(Input{Target: baseTarget, Evidence: mkEv(accept(AcceptLocalExact, "dep", "1.0.0")), Releases: boundedRel, Socket: socketOf(),
+		Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: ans}}); len(r.ConfirmedClosureRecords) != 0 {
+		t.Fatalf("bounded publish time with cooldown>0 must not record: %+v", r.ConfirmedClosureRecords)
+	}
+	// No laundering: artifact cleared by AcceptFollowedClosure / AcceptFollowedInstall / AcceptFollowedGrant
+	for name, acc := range map[string]Acceptance{
+		"followed_closure": {Kind: AcceptFollowedClosure, Name: "dep", Version: "1.0.0", Host: DefaultRegistryHost, Advisories: []string{"GHSA-1"}, Causes: []string{}},
+		"followed_install": accept(AcceptFollowedInstall, "dep", "1.0.0"),
+		"followed_grant":   accept(AcceptFollowedGrant, "dep", "1.0.0"),
+	} {
+		if r := Decide(Input{Target: baseTarget, Evidence: mkEv(acc), Socket: socketOf(),
+			Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: ans}}); len(r.ConfirmedClosureRecords) != 0 {
+			t.Errorf("%s must not launder into closure record: %+v", name, r.ConfirmedClosureRecords)
+		}
+	}
+}
+
+// Change D: more than 64 advisories or an advisory identifier outside the closure
+// record's grammar must NOT fail the command; it is skipped with an explicit reason.
+func TestConfirmedClosureRecordsOverLimitOrBadGrammarSkipped(t *testing.T) {
+	target := graphOf(t, pkgs("dep", "1.0.0"))
+	// Case 1: 65 high advisories
+	var hits []AdvisoryHit
+	var ids []string
+	for i := 0; i < 65; i++ {
+		id := fmt.Sprintf("GHSA-%04d-aaaa-bbbb", i)
+		hits = append(hits, hit(id, SeverityHigh))
+		ids = append(ids, id)
+	}
+	ev65 := evidenceOf(read("dep", "1.0.0", hits...)).accepting(accept(AcceptLocalExact, "dep", "1.0.0"))
+	ev65.Answered = []Answered{{Name: "dep", Version: "1.0.0", Class: ClassAdverseAdvisory, Token: "WARN_TTY_OVERRIDE", Advisories: ids}}
+	r := Decide(Input{Target: target, Evidence: ev65, Socket: socketOf(),
+		Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: ev65.Answered}})
+	if r.Outcome.Status != "clear" {
+		t.Fatalf("65 advisories: command must still clear, got %+v", r.Outcome)
+	}
+	if len(r.ConfirmedClosureRecords) != 0 {
+		t.Fatalf("65 advisories must not emit ConfirmedClosureRecords: %+v", r.ConfirmedClosureRecords)
+	}
+	if len(r.SkippedClosureRecords) != 1 || r.SkippedClosureRecords[0].Name != "dep" || !strings.Contains(r.SkippedClosureRecords[0].Reason, "64") {
+		t.Fatalf("65 advisories SkippedClosureRecords = %+v", r.SkippedClosureRecords)
+	}
+
+	// Case 2: advisory identifier longer than 128 bytes
+	longID := "GHSA-" + strings.Repeat("x", 130)
+	evLong := evidenceOf(read("dep", "1.0.0", hit(longID, SeverityHigh))).accepting(accept(AcceptLocalExact, "dep", "1.0.0"))
+	evLong.Answered = []Answered{{Name: "dep", Version: "1.0.0", Class: ClassAdverseAdvisory, Token: "WARN_TTY_OVERRIDE", Advisories: []string{longID}}}
+	r = Decide(Input{Target: target, Evidence: evLong, Socket: socketOf(),
+		Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: evLong.Answered}})
+	if r.Outcome.Status != "clear" || len(r.ConfirmedClosureRecords) != 0 || len(r.SkippedClosureRecords) != 1 || !strings.Contains(r.SkippedClosureRecords[0].Reason, "grammar") {
+		t.Fatalf("overlong ID: outcome=%+v records=%+v skipped=%+v", r.Outcome, r.ConfirmedClosureRecords, r.SkippedClosureRecords)
+	}
+}
+
+// Ticket 1711: a pass that rests on a followed closure allowance for one class of an artifact (here the wait) writes no
+// record for the same artifact's other class, and an identity that is also resolved from another registry is never recorded.
+func TestConfirmedClosureRecordsFollowedWaitAndMixedHosts(t *testing.T) {
+	ans := []Answered{{Name: "dep", Version: "1.0.0", Class: ClassAdverseAdvisory, Token: "WARN_TTY_OVERRIDE", Advisories: []string{"GHSA-1"}}}
+	rel := releasesOf(3, SecurityFixExempt, reading("dep", "1.0.0", 10))
+	ev := evidenceOf(read("dep", "1.0.0", hit("GHSA-1", SeverityHigh))).accepting(
+		Acceptance{Kind: AcceptFollowedClosure, Name: "dep", Version: "1.0.0", Host: DefaultRegistryHost, Advisories: []string{}, Causes: []string{"release_too_new"}},
+		accept(AcceptLocalExact, "dep", "1.0.0"))
+	ev.Answered = ans
+	r := Decide(Input{Target: graphOf(t, pkgs("dep", "1.0.0")), Evidence: ev, Releases: rel, Socket: socketOf(),
+		Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: ans}})
+	if r.Outcome.Status != "clear" {
+		t.Fatalf("outcome = %+v", r.Outcome)
+	}
+	if len(r.ConfirmedClosureRecords) != 0 {
+		t.Fatalf("a wait cleared by a followed closure allowance must keep the artifact out of the record: %+v", r.ConfirmedClosureRecords)
+	}
+
+	mixed := map[string]map[string]any{
+		"node_modules/dep":                   entry("dep", "1.0.0"),
+		"node_modules/host":                  entry("host", "1.0.0"),
+		"node_modules/host/node_modules/dep": with(entry("dep", "1.0.0"), map[string]any{"resolved": "https://mirror.example/dep/-/dep-1.0.0.tgz"}),
+	}
+	mev := evidenceOf(read("dep", "1.0.0", hit("GHSA-1", SeverityHigh)), read("host", "1.0.0")).accepting(accept(AcceptLocalExact, "dep", "1.0.0"),
+		Acceptance{Kind: AcceptLocalExact, Name: "dep", Version: "1.0.0", Host: "mirror.example", Advisories: []string{}, Causes: []string{}})
+	mev.Answered = ans
+	r = Decide(Input{Target: graphWithHosts(t, mixed, Hosts{Registry: []string{"mirror.example"}, PublicEvidence: []string{"mirror.example"}}),
+		Evidence: mev, RegistryHosts: []string{"mirror.example"}, Socket: socketOf(),
+		Confirmations: Confirmations{SchemaVersion: 1, Malice: []Identity{}, Socket: []Identity{}, Answered: ans}})
+	if r.Outcome.Status != "clear" {
+		t.Fatalf("mixed hosts: outcome = %+v", r.Outcome)
+	}
+	if len(r.ConfirmedClosureRecords) != 0 {
+		t.Fatalf("an identity also resolved from another registry must not be recorded: %+v", r.ConfirmedClosureRecords)
+	}
+}
+
+// G1 (ticket 1711): one table of names and expected answers, read here and by tests/contract/drift.sh against the jq definition both
+// programs carry, so that a name cannot pass one reading and not the other.
+func TestClosureNameGrammarMatchesTheSharedTable(t *testing.T) {
+	raw, err := os.ReadFile("../../tests/lib/closure_names.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var row struct {
+			Label string `json:"label"`
+			Name  string `json:"name"`
+			OK    bool   `json:"ok"`
+		}
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatalf("table row %q: %v", line, err)
+		}
+		rows++
+		if got := isValidClosureName(row.Name); got != row.OK {
+			t.Errorf("%s: isValidClosureName(%q) = %v, want %v", row.Label, row.Name, got, row.OK)
+		}
+	}
+	if rows < 15 {
+		t.Fatalf("the table has %d rows", rows)
 	}
 }

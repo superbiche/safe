@@ -725,6 +725,11 @@ says so (`ALLOWED_VIA_FOLLOWED_INSTALL` receipt and a `followed_install`
 verdict-log event, both naming origin and signer). The audit still ran, so a
 BLOCK on fresh evidence remains exit 20. See
 [Followed install allowances at the install gate](safe-run.md#followed-install-allowances-at-the-install-gate).
+A closure confirmation of the npm project lane (a dependency the command did not name; see
+[Closure confirmations](safe-run.md#closure-confirmations-the-npm-project-lane)) is not an install allowance and never yields exit 21.
+`record-installed --verdict CLOSURE_TTY_OVERRIDE` (operator terminal only; the result document carries
+`closure: {advisories, wait}`) writes it to `closure_confirmed` and touches no receipt or approval; `lane-acceptances` reads the
+follower's ledger for the lane, and `lane-revoke` keeps a local record only while the operator's own approval still clears the artifact.
 Exits 18 and 19 are the private-registry lane (below).
 
 The result document (`--json`, and the receipt) carries `package` and, on a
