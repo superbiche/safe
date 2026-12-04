@@ -124,3 +124,34 @@ func TestScanSummaryReadsPrivateNpmFilter(t *testing.T) {
 		t.Fatalf("malformed filter block must mark coverage unreadable: %+v %v", got3, err)
 	}
 }
+
+func TestScanSummaryTreatsCoveredEcosystemAuditAsNonGap(t *testing.T) {
+	doc := `{"audit_totals":{"critical":0,"by_ecosystem":{}},"tool_status":{"osv-scanner":{"status":"ok"},"syft":{"status":"ok"},"grype":{"status":"ok"}},"ecosystem_audits":[{"scanner":"npm-audit","status":"ok","root":"."},{"scanner":"npm-audit","status":"covered","root":"packages/ui","covered_by":".","note":"covered by the workspace root's lockfile"},{"scanner":"npm-audit","status":"covered","root":"packages/web","covered_by":".","note":"covered by the workspace root's lockfile"}]}`
+	got, err := ReadScanSummary([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.CoverageGaps) != 0 || got.CoverageOther != 0 || got.CoverageUnreadable {
+		t.Fatalf("covered workspace members must not be a coverage gap: %+v", got)
+	}
+
+	mixed := `{"audit_totals":{"critical":0,"by_ecosystem":{}},"tool_status":{"osv-scanner":{"status":"ok"}},"ecosystem_audits":[{"scanner":"npm-audit","status":"ok","root":"."},{"scanner":"npm-audit","status":"covered","root":"packages/ui","covered_by":"."},{"scanner":"npm-audit","status":"unsupported","root":"examples/solo"}]}`
+	gotMixed, err := ReadScanSummary([]byte(mixed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantMixed := []ScanGap{{Scanner: "npm-audit", Status: "unsupported"}}
+	if !reflect.DeepEqual(gotMixed.CoverageGaps, wantMixed) || gotMixed.CoverageOther != 0 || gotMixed.CoverageUnreadable {
+		t.Fatalf("mixed workspace summary = %+v, want gaps %+v", gotMixed, wantMixed)
+	}
+
+	// tool_status does not accept "covered" as non-gap: it stays counted in CoverageOther.
+	coreCovered := `{"audit_totals":{"critical":0,"by_ecosystem":{}},"tool_status":{"osv-scanner":{"status":"covered"}},"ecosystem_audits":[]}`
+	gotCore, err := ReadScanSummary([]byte(coreCovered))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotCore.CoverageGaps) != 0 || gotCore.CoverageOther != 1 || gotCore.CoverageUnreadable {
+		t.Fatalf("tool_status covered must be counted as CoverageOther: %+v", gotCore)
+	}
+}

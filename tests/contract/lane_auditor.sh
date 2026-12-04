@@ -501,6 +501,15 @@ project_ok() { printf '{"name":"demo","version":"1.0.0"}\n' > "$CASE/project/pac
 project_nolock() { printf '{"name":"demo","version":"1.0.0"}\n' > "$CASE/project/package.json"; }
 project_python() { project_ok; printf 'requests==2.0.0\n' > "$CASE/project/requirements.txt"; }
 project_osv_error() { project_ok; STUB_OSV_FAIL=1; export STUB_OSV_FAIL; }
+project_workspace() { # a root lockfile that lists two members, whose manifests it holds; <ahead>: the first member's manifest declares a dependency the lockfile does not hold
+  mkdir -p "$CASE/project/packages/ui" "$CASE/project/packages/web"
+  printf '{"name":"ws","version":"1.0.0","workspaces":["packages/*"]}\n' > "$CASE/project/package.json"
+  printf '{"name":"@ws/ui","version":"1.0.0","dependencies":{"kept":"1.0.0"%s}}\n' "${WS_AHEAD:+,\"ahead\":\"2.0.0\"}" > "$CASE/project/packages/ui/package.json"
+  printf '{"name":"@ws/web","version":"1.0.0","dependencies":{"kept":"1.0.0"}}\n' > "$CASE/project/packages/web/package.json"
+  printf '{"lockfileVersion":3,"packages":{"":{"name":"ws","version":"1.0.0","workspaces":["packages/*"]},"packages/ui":{"name":"@ws/ui","version":"1.0.0","dependencies":{"kept":"1.0.0"}},"node_modules/@ws/ui":{"resolved":"packages/ui","link":true},"packages/web":{"name":"@ws/web","version":"1.0.0","dependencies":{"kept":"1.0.0"}},"node_modules/@ws/web":{"resolved":"packages/web","link":true},"node_modules/kept":{"version":"1.0.0"}}}\n' > "$CASE/project/package-lock.json"
+}
+project_workspace_ahead() { WS_AHEAD=1 project_workspace; }
+project_workspace_unresolved() { project_workspace; jq -c 'del(.packages["node_modules/kept"])' "$CASE/project/package-lock.json" > "$CASE/project/lock.tmp" && mv "$CASE/project/lock.tmp" "$CASE/project/package-lock.json"; }
 project_partial() { project_ok; printf 'x' > "$CASE/project/bun.lockb"; }
 project_syft_skipped() { project_ok; STUB_SYFT_NOTE="syft unavailable"; export STUB_SYFT_NOTE; }
 
@@ -514,12 +523,18 @@ gate_scan() { # <project dir> <scratch dir> <safe dir>: prints the gate's lines 
     printf '{"target":"sha256:%s","baseline":""}\n' "$(sha256sum "$1/package-lock.json" 2>/dev/null | cut -d' ' -f1)" > "$2/judged.json"
     safe_gate_project_lane_scan_report ) 2>&1 >/dev/null
 }
+gate_scan_result() { # <project dir>: the real scan's result document of the project
+  ( cd "$1" && lane_env env PATH="$SCANBIN:$OSVBIN:$SOCKET_MOCKBIN:/usr/bin:/bin" "$SAFE_AUDIT" repo-audit . --deps-only --allow-missing-tools --no-cache --result-out "$CASE/gate-scan-result.json" </dev/null >/dev/null 2>&1 ) || true
+  cat "$CASE/gate-scan-result.json" 2>/dev/null || printf 'null\n'
+}
 case_scan() {
   local err
   scan_variant ok project_ok || return
   scan_variant unsupported project_nolock || return
   scan_variant error project_osv_error || return
   unset STUB_OSV_FAIL
+  scan_variant workspace_covered project_workspace || return
+  scan_variant workspace_ahead project_workspace_ahead || return
   scan_variant skipped project_python || return
   unset STUB_OSV_FAIL
   scan_variant partial project_partial || return
@@ -528,9 +543,9 @@ case_scan() {
   # the statuses of the scan's own results, taken from the fixtures (no second list), against the summary the core makes of them and the
   # lines the gate prints from the summary: every scanner that is not ok is named, with its status, and none is "other"
   local variant ok=1 gaps summary lines
-  for variant in ok unsupported error skipped partial syft_skipped; do
+  for variant in ok unsupported workspace_covered workspace_ahead error skipped partial syft_skipped; do
     gaps="$(jq -c '[((.tool_status // {}) | to_entries[] | select(.value.status != "ok") | {scanner: .key, status: .value.status}),
-                    (.ecosystem_audits[]? | select(.status != "ok") | {scanner, status})] | unique' "$REAL_DIR/scan_result/$variant.json")"
+                    (.ecosystem_audits[]? | select(.status != "ok" and .status != "covered") | {scanner, status})] | unique' "$REAL_DIR/scan_result/$variant.json")"
     summary="$("$SAFE_TEST_CORE" project-scan-summary --result "$REAL_DIR/scan_result/$variant.json" 2>/dev/null)" || { printf 'scan %s: the summary failed\n' "$variant" >&2; ok=0; continue; }
     [[ "$(jq -c '.coverage_gaps | sort_by(.scanner, .status)' <<<"$summary")" == "$(jq -c 'sort_by(.scanner, .status)' <<<"$gaps")" && "$(jq '.coverage_other' <<<"$summary")" == 0 ]] \
       || { printf 'scan %s: the scan says %s, the summary names %s (other: %s)\n' "$variant" "$gaps" "$(jq -c .coverage_gaps <<<"$summary")" "$(jq .coverage_other <<<"$summary")" >&2; ok=0; }
@@ -565,6 +580,24 @@ WRAP
   err="$(STUB_OSV_FAIL=1 gate_scan "$CASE/project" "$CASE/gate-scratch" "$safe_dir")"
   grep -q "project scan: scanner coverage: osv-scanner error; that coverage is missing" <<<"$err" && ! grep -q "did not complete" <<<"$err" \
     && pass "scan: through the gate's handling, the real scan's failed scanner is named with its status" || { printf '%s\n' "$err" >&2; fail "scan: the gate's line for a failed scanner"; }
+  # a workspace whose members the root lockfile covers: the real scan's rows, through the real summary, print no coverage line; a member whose
+  # manifest is ahead of the lockfile is a gap and is named (the line the base printed on every workspace)
+  prepare_case scan-gate-workspace
+  mkdir -p "$CASE/project" "$CASE/gate-scratch"; project_workspace
+  jq -e '[.ecosystem_audits[] | select(.root != ".") | .status] == ["covered","covered"]' <<<"$(gate_scan_result "$CASE/project")" >/dev/null \
+    || { fail "scan: the workspace fixture's members are not covered by the real scan"; }
+  err="$(gate_scan "$CASE/project" "$CASE/gate-scratch" "$safe_dir")"
+  [[ -z "$err" ]] && pass "scan: through the gate's handling, a workspace whose members are covered prints no coverage line" || { printf '%s\n' "$err" >&2; fail "scan: the gate's line for a covered workspace"; }
+  prepare_case scan-gate-workspace-ahead
+  mkdir -p "$CASE/project" "$CASE/gate-scratch"; project_workspace_ahead
+  err="$(gate_scan "$CASE/project" "$CASE/gate-scratch" "$safe_dir")"
+  grep -q "project scan: scanner coverage: npm-audit unsupported; that coverage is missing" <<<"$err" \
+    && pass "scan: through the gate's handling, a workspace member ahead of its lockfile is still named as missing coverage" || { printf '%s\n' "$err" >&2; fail "scan: the gate's line for a workspace member ahead of the lockfile"; }
+  prepare_case scan-gate-workspace-unresolved
+  mkdir -p "$CASE/project" "$CASE/gate-scratch"; project_workspace_unresolved
+  err="$(gate_scan "$CASE/project" "$CASE/gate-scratch" "$safe_dir")"
+  grep -q "project scan: scanner coverage: npm-audit unsupported; that coverage is missing" <<<"$err" \
+    && pass "scan: through the gate's handling, a workspace member whose declared dependency has no record is named as missing coverage" || { printf '%s\n' "$err" >&2; fail "scan: the gate's line for a workspace member with an unresolved dependency"; }
   prepare_case scan-gate-exit7
   mkdir -p "$CASE/project" "$CASE/gate-scratch"; project_ok
   err="$(SCAN_EXIT_AFTER=7 gate_scan "$CASE/project" "$CASE/gate-scratch" "$safe_dir")"

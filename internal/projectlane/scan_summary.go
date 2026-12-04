@@ -33,8 +33,8 @@ type ScanSummary struct {
 	// Unattributed are the critical findings not attributed to an ecosystem of the known set: those of any other key, or all of them
 	// when the document has no breakdown, or one that does not add up to the total.
 	Unattributed int `json:"unattributed"`
-	// CoverageGaps are the scanners whose status is not "ok" (the producer's own rule: bin/safe-audit treats every scanner whose status is
-	// not ok as a gap), as the scanner's name and the status WORD, from the closed list ScanStatuses. No note is read. CoverageOther
+	// CoverageGaps are the scanners whose status is not "ok" (or "covered" on an ecosystem audit row, where an enclosing workspace root's
+	// ok audit covers that member), as the scanner's name and the status WORD, from the closed list ScanStatuses. No note is read. CoverageOther
 	// counts a gap whose name does not read as one, whose status is another word, or that does not fit the bound. CoverageUnreadable is
 	// true when a coverage section is there and cannot be read: that is not zero gaps.
 	CoverageGaps       []ScanGap `json:"coverage_gaps"`
@@ -53,9 +53,10 @@ type ScanGap struct {
 	Status  string `json:"status"`
 }
 
-// ScanStatuses is the closed list of the producer's non-ok statuses: every status the real scan writes for a scanner (a tool of the
-// scan's core, or an ecosystem's audit). tests/contract/lane_auditor.sh holds this list to the statuses of the scan's own results,
-// taken from fixtures, and the gate's reading of the summary (sstatus in lib/gate-lib.sh) to this one.
+// ScanStatuses is the closed list of the producer's gap statuses: every non-covered status the real scan writes for a scanner (a tool of
+// the scan's core, or an ecosystem's audit). "covered" on an ecosystem_audits row is skipped beside "ok" and never enters CoverageGaps.
+// tests/contract/lane_auditor.sh holds this list to the statuses of the scan's own results, taken from fixtures, and the gate's reading of
+// the summary (sstatus in lib/gate-lib.sh) to this one.
 var ScanStatuses = map[string]bool{"partial": true, "skipped": true, "unavailable": true, "error": true, "unsupported": true}
 
 // ErrNoVerdict: the document is not one that carries a verdict.
@@ -149,7 +150,7 @@ func ReadScanSummary(raw []byte) (ScanSummary, error) {
 				summary.CoverageUnreadable = true
 				continue
 			}
-			if word == "ok" {
+			if word == "ok" || word == "covered" {
 				continue
 			}
 			var named struct {

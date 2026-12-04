@@ -35,6 +35,7 @@ cat > "$TEST_ROOT/grype.json" <<'JSON'
 ]}
 JSON
 jq -n '[range(0;40) | {scanner:"npm-audit",status:"unsupported",root:("packages/" + tostring),note:"no lockfile: these npm dependencies are not audited",total:0,critical:0,high:0,medium:0,low:0}]
+ + [range(0;3) | {scanner:"npm-audit",status:"covered",root:("members/" + tostring),covered_by:".",note:"covered by the workspace root'\''s lockfile",total:0,critical:0,high:0,medium:0,low:0}]
  + [{scanner:"npm-audit",status:"unsupported",root:"pnpm",note:"pnpm lockfile unsupported",total:0,critical:0,high:0,medium:0,low:0},
     {scanner:"cargo-audit",status:"error",root:"rust",note:"scanner broke",total:0,critical:0,high:0,medium:0,low:0},
     {scanner:"composer-audit",status:"ok",root:"php",total:1,critical:0,high:1,medium:0,low:0}]' > "$TEST_ROOT/audits.json"
@@ -42,11 +43,14 @@ build_scan_result_from_artifacts test /fixture local-direct "$TEST_ROOT/sbom.jso
 result="$LAST_SCAN_RESULT_SNAPSHOT"
 assert_line 'npm-audit: unsupported (no lockfile: these npm dependencies are not audited) across 40 roots' "$TEST_ROOT/fresh.txt"
 [[ $(grep -c 'no lockfile:' "$TEST_ROOT/fresh.txt") == 1 ]] || fail 'unsupported roots repeated'
+assert_line "npm-audit: covered (covered by the workspace root's lockfile) across 3 roots" "$TEST_ROOT/fresh.txt"
+[[ $(grep -c "covered by the workspace root's lockfile" "$TEST_ROOT/fresh.txt") == 1 ]] || fail 'covered roots repeated'
 assert_line 'npm-audit: unsupported (pnpm lockfile unsupported)' "$TEST_ROOT/fresh.txt"
 assert_line 'cargo-audit [rust]: error (scanner broke)' "$TEST_ROOT/fresh.txt"
 assert_line 'composer-audit [php]: 1 advisories' "$TEST_ROOT/fresh.txt"
-jq -e '.ecosystem_audits | length == 43' "$result" >/dev/null || fail 'grouping lost JSON roots'
-pass 'unsupported scanner/reason grouping retains separate failures, successes and JSON roots'
+jq -e '.ecosystem_audits | length == 46' "$result" >/dev/null || fail 'grouping lost JSON roots'
+jq -e '[.audit_totals.ecosystem[] | .root] == ["php"]' "$result" >/dev/null || fail 'covered rows entered audit_totals.ecosystem'
+pass 'unsupported and covered scanner/reason grouping retains separate failures, successes and JSON roots'
 assert_line '[CRITICAL] CVE-2099-0001 example@1.2.3 (osv) — Remote code execution' "$TEST_ROOT/fresh.txt"
 assert_line '[CRITICAL] CVE-2099-0002 native@2.0 (grype) — Heap overflow when parsing' "$TEST_ROOT/fresh.txt"
 assert_line '[HIGH] CVE-2099-0003 native@2.1 (grype) — Related description' "$TEST_ROOT/fresh.txt"
