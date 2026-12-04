@@ -284,6 +284,114 @@ case_manifest_change_invalidates() {
   pass "$FUNCNAME"
 }
 
+case_workspace_covered_rows_follow_the_root_lockfile_and_member_manifest() {
+  prepare_case "ws-covered"
+  mkdir -p "$CASE_PROJECT/packages/ui"
+  printf '{"name":"ws","version":"1.0.0","workspaces":["packages/*"]}\n' > "$CASE_PROJECT/package.json"
+  printf '{"name":"@ws/ui","version":"1.0.0","dependencies":{"kept":"1.0.0"}}\n' > "$CASE_PROJECT/packages/ui/package.json"
+  local lock_ok='{"lockfileVersion":3,"packages":{"":{"name":"ws","workspaces":["packages/*"]},"packages/ui":{"name":"@ws/ui","version":"1.0.0","dependencies":{"kept":"1.0.0"}},"node_modules/@ws/ui":{"resolved":"packages/ui","link":true},"node_modules/kept":{"version":"1.0.0"}}}'
+  printf '%s\n' "$lock_ok" > "$CASE_PROJECT/package-lock.json"
+  local covered_line="npm-audit: covered (covered by the workspace root's lockfile)"
+
+  run_scan
+  [[ "$STATUS" -eq 0 ]] || { printf 'scan exited %s\n%s\n' "$STATUS" "$(cat "$OUT_FILE")" >&2; fail "$FUNCNAME"; return; }
+  grep -Fq "$covered_line" "$OUT_FILE" || { printf 'cold scan: no covered row\n%s\n' "$(cat "$OUT_FILE")" >&2; fail "$FUNCNAME"; return; }
+  [[ "$(cache_entries)" -eq 1 ]] || { printf 'a covered result must be cached (entries: %s)\n' "$(cache_entries)" >&2; fail "$FUNCNAME"; return; }
+  run_scan
+  assert_hit "$FUNCNAME" || return
+  assert_no_scanners "$FUNCNAME" || return
+  grep -Fq "$covered_line" "$OUT_FILE" || { printf 'cached replay: no covered row\n%s\n' "$(cat "$OUT_FILE")" >&2; fail "$FUNCNAME"; return; }
+
+  # (a) The member leaves the root lockfile: the cached "covered" must not be replayed.
+  printf '{"lockfileVersion":3,"packages":{"":{"name":"ws","workspaces":["packages/*"]}}}\n' > "$CASE_PROJECT/package-lock.json"
+  run_scan
+  assert_no_hit "$FUNCNAME (member removed from the lockfile)" || return
+  assert_scanners_ran "$FUNCNAME (member removed from the lockfile)" || return
+  grep -Fq "$covered_line" "$OUT_FILE" && { printf 'stale covered after the member left the lockfile\n%s\n' "$(cat "$OUT_FILE")" >&2; fail "$FUNCNAME"; return; }
+  grep -Fq 'npm-audit: unsupported (no lockfile: these npm dependencies are not audited)' "$OUT_FILE" \
+    || { printf 'member not a gap after removal\n%s\n' "$(cat "$OUT_FILE")" >&2; fail "$FUNCNAME"; return; }
+
+  # (b) The member's entry in the lockfile changes: its manifest is now ahead of the lockfile.
+  printf '%s\n' "$lock_ok" | sed 's/"kept":"1.0.0"}},"node_modules/"kept":"0.9.0"}},"node_modules/' > "$CASE_PROJECT/package-lock.json"
+  run_scan
+  assert_no_hit "$FUNCNAME (member entry changed)" || return
+  grep -Fq "$covered_line" "$OUT_FILE" && { printf 'stale covered after the entry changed\n' >&2; fail "$FUNCNAME"; return; }
+
+  # (c) Back to the matching lockfile: covered again, then cached.
+  printf '%s\n' "$lock_ok" > "$CASE_PROJECT/package-lock.json"
+  run_scan
+  grep -Fq "$covered_line" "$OUT_FILE" || { printf 'covered not restored\n%s\n' "$(cat "$OUT_FILE")" >&2; fail "$FUNCNAME"; return; }
+  run_scan
+  assert_hit "$FUNCNAME (restored)" || return
+
+  # (d) The member's manifest moves ahead of the lockfile after a cached covered result.
+  printf '{"name":"@ws/ui","version":"1.0.0","dependencies":{"kept":"1.0.0","ahead":"2.0.0"}}\n' > "$CASE_PROJECT/packages/ui/package.json"
+  run_scan
+  assert_no_hit "$FUNCNAME (manifest ahead)" || return
+  assert_scanners_ran "$FUNCNAME (manifest ahead)" || return
+  grep -Fq "$covered_line" "$OUT_FILE" && { printf 'stale covered after the manifest moved ahead\n%s\n' "$(cat "$OUT_FILE")" >&2; fail "$FUNCNAME"; return; }
+  grep -Fq "npm-audit: unsupported (workspace member manifest out of step with the workspace root's lockfile: these npm dependencies are not audited)" "$OUT_FILE" \
+    || { printf 'out-of-step member not named a gap\n%s\n' "$(cat "$OUT_FILE")" >&2; fail "$FUNCNAME"; return; }
+
+  # (d2) A dependency's record leaves the lockfile (the member's entry still agrees with its manifest): the cached covered is not replayed
+  printf '%s\n' "${lock_ok/,\"node_modules\/kept\":\{\"version\":\"1.0.0\"\}/}" > "$CASE_PROJECT/package-lock.json"
+  jq -e '.packages["node_modules/kept"] == null' "$CASE_PROJECT/package-lock.json" >/dev/null || { fail "$FUNCNAME (setup: the record was not removed)"; return; }
+  printf '{"name":"@ws/ui","version":"1.0.0","dependencies":{"kept":"1.0.0"}}\n' > "$CASE_PROJECT/packages/ui/package.json"
+  run_scan
+  assert_no_hit "$FUNCNAME (dependency record removed)" || return
+  grep -Fq "$covered_line" "$OUT_FILE" && { printf 'stale covered after the record left the lockfile\n%s\n' "$(cat "$OUT_FILE")" >&2; fail "$FUNCNAME"; return; }
+  grep -Fq "npm-audit: unsupported (workspace member declares a dependency the workspace root's lockfile does not resolve: these npm dependencies are not audited)" "$OUT_FILE" \
+    || { printf 'unresolved member not named a gap\n%s\n' "$(cat "$OUT_FILE")" >&2; fail "$FUNCNAME"; return; }
+  printf '%s\n' "$lock_ok" > "$CASE_PROJECT/package-lock.json"
+
+  # (e) The root lockfile becomes a symbolic link to identical bytes: a different kind of evidence, never a hit,
+  # and a symbolic-link lockfile covers nothing.
+  printf '{"name":"@ws/ui","version":"1.0.0","dependencies":{"kept":"1.0.0"}}\n' > "$CASE_PROJECT/packages/ui/package.json"
+  run_scan
+  grep -Fq "$covered_line" "$OUT_FILE" || { fail "$FUNCNAME (setup)"; return; }
+  cp -- "$CASE_PROJECT/package-lock.json" "$CASE_DIR/real-lock.json"
+  rm -- "$CASE_PROJECT/package-lock.json"
+  ln -s "$CASE_DIR/real-lock.json" "$CASE_PROJECT/package-lock.json"
+  run_scan
+  assert_no_hit "$FUNCNAME (lockfile became a symbolic link)" || return
+  grep -Fq "$covered_line" "$OUT_FILE" && { printf 'stale covered after a symlink swap\n' >&2; fail "$FUNCNAME"; return; }
+  pass "$FUNCNAME"
+}
+
+case_workspace_private_filter_keys_the_original_lockfile() {
+  # Under --filter-private-npm the scanners read a copy of the root lockfile from which the private dependency is gone (also from the member's
+  # entry); the member's coverage still compares the manifest with the original. A change only the original shows must not replay a cached "covered".
+  prepare_case "ws-private-filter"
+  local saved_audit="$SAFE_AUDIT" layout cfg
+  safe_core_test_prepare "$ROOT" "$CASE_DIR/safe-core" || { fail "$FUNCNAME: safe-core cannot be built"; return; }
+  layout="$(safe_test_layout "$ROOT" "$CASE_DIR/layout" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN")"
+  cfg="$CASE_DIR/run-config"
+  mkdir -p "$cfg"
+  "$layout/safe-core" private-trust registry-add --policy "$cfg/private-registries.json" --id corp --ecosystem npm \
+    --origin https://npm.corp.example/api/npm --namespace '@corp/*' >/dev/null || { fail "$FUNCNAME: cannot register the private namespace"; return; }
+  SAFE_AUDIT="$(safe_test_front "$layout")/safe-audit"
+  export SAFE_RUN_CONFIG_DIR="$cfg"
+  mkdir -p "$CASE_PROJECT/packages/ui"
+  printf '{"name":"ws","version":"1.0.0","workspaces":["packages/*"]}\n' > "$CASE_PROJECT/package.json"
+  printf '{"name":"@ws/ui","version":"1.0.0","dependencies":{"@corp/lib":"^1.0.0","kept":"1.0.0"}}\n' > "$CASE_PROJECT/packages/ui/package.json"
+  local lock='{"lockfileVersion":3,"packages":{"":{"name":"ws","workspaces":["packages/*"]},"packages/ui":{"name":"@ws/ui","version":"1.0.0","dependencies":{"@corp/lib":"SPEC","kept":"1.0.0"}},"node_modules/@ws/ui":{"resolved":"packages/ui","link":true},"node_modules/@corp/lib":{"version":"1.0.0","resolved":"https://npm.corp.example/api/npm/@corp/lib/-/lib-1.0.0.tgz","integrity":"sha512-x"},"node_modules/kept":{"version":"1.0.0"}}}'
+  printf '%s\n' "${lock/SPEC/^1.0.0}" > "$CASE_PROJECT/package-lock.json"
+  local covered_line="npm-audit: covered (covered by the workspace root's lockfile)"
+  run_scan --filter-private-npm
+  grep -Fq "$covered_line" "$OUT_FILE" || { printf 'cold scan: no covered row\n%s\n' "$(cat "$OUT_FILE")" >&2; SAFE_AUDIT="$saved_audit"; unset SAFE_RUN_CONFIG_DIR; fail "$FUNCNAME"; return; }
+  grep -Fq 'Private npm filter: 1 private-registry lockfile entry(ies) omitted' "$OUT_FILE" \
+    || { printf 'the filter did not run on the fixture\n%s\n' "$(cat "$OUT_FILE")" >&2; SAFE_AUDIT="$saved_audit"; unset SAFE_RUN_CONFIG_DIR; fail "$FUNCNAME"; return; }
+  run_scan --filter-private-npm
+  assert_hit "$FUNCNAME" || { SAFE_AUDIT="$saved_audit"; unset SAFE_RUN_CONFIG_DIR; return; }
+  # only the original differs: the private dependency's spec in the member's entry
+  printf '%s\n' "${lock/SPEC/^2.0.0}" > "$CASE_PROJECT/package-lock.json"
+  run_scan --filter-private-npm
+  SAFE_AUDIT="$saved_audit"; unset SAFE_RUN_CONFIG_DIR
+  assert_no_hit "$FUNCNAME (original lockfile changed, filtered copy the same)" || return
+  grep -Fq "$covered_line" "$OUT_FILE" && { printf 'stale covered\n%s\n' "$(cat "$OUT_FILE")" >&2; fail "$FUNCNAME"; return; }
+  pass "$FUNCNAME"
+}
+
 case_no_cache_flag_bypasses() {
   prepare_case "no-cache-flag"
   run_scan
@@ -818,6 +926,8 @@ main() {
     case_cold_scan_runs_scanners_and_caches \
     case_unchanged_evidence_hits_cache_without_scanners \
     case_lockfile_change_invalidates \
+    case_workspace_covered_rows_follow_the_root_lockfile_and_member_manifest \
+    case_workspace_private_filter_keys_the_original_lockfile \
     case_manifest_change_invalidates \
     case_no_cache_flag_bypasses \
     case_source_mode_is_never_cached \

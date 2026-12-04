@@ -327,8 +327,11 @@ represented by the key. Nothing is cached when:
 - **an ecosystem audit failed, was absent, or returned partial coverage**, or
   any of osv-scanner, syft and grype is in a non-ok state. Missing coverage is
   not a cacheable answer. (A deterministic `unsupported` record — npm audit
-  facing a pnpm lockfile — *is* cacheable: it is decided by files that are in
-  the key.)
+  facing a pnpm lockfile — and a `covered` record — an npm workspace member
+  covered by an enclosing workspace root's `ok` lockfile audit — *are*
+  cacheable: both are decided by files that are in the key, including each
+  file's regular-versus-symlink kind and, under `--filter-private-npm`, the
+  on-disk root lockfile alongside its filtered copy.)
 
 Beyond the manifests and lockfiles discovery finds, the key also hashes the
 per-root inputs that decide what a scanner *asks*: `.npmrc` (which registry
@@ -388,6 +391,48 @@ record with per-severity counts. Four rules govern that normalization:
   project behind an operator prompt for a tool that was never going to answer.
   A `package.json` with **no lockfile at all** is different: nothing covers
   those dependencies, so that WARNs rather than reporting a clean project.
+- An **npm workspace member** (`package.json` with no lockfile beside it) whose
+  exact case-sensitive relative path under an enclosing project root inside the
+  scanned tree (with no symbolic link on the path, manifest, or lockfile) is
+  listed as a non-link `.packages[<rel>]` target of a `node_modules/*` `link`
+  entry in a readable npm lockfile (version 2 or 3) is recorded as `covered`
+  (with fixed note `covered by the workspace root's lockfile` and a
+  `covered_by` field naming the enclosing root relative to the scan target)
+  only when these further conditions hold: every dependency declared by the
+  member's `package.json` (`dependencies`, `devDependencies`,
+  `optionalDependencies`, `peerDependencies`, `bundleDependencies`/`bundledDependencies`,
+  and matching `name` when both state one) is held at the same spec in that
+  lockfile entry, every dependency it declares (the four maps; a peer only when
+  `peerDependenciesMeta` does not mark it `optional: true`) has a resolved record
+  in that lockfile, the root's own npm configuration names no workspace, and the
+  enclosing root's own `npm-audit` row is `ok`. A record
+  is looked for as Node resolves: `<member>/node_modules/<name>`, then each
+  ancestor directory's, then the root's `node_modules/<name>`; the first key
+  present decides and must be a version (with no `link` member, or `false`), or
+  a link (`link: true`) to a local record that is not itself a link and is not
+  under a `node_modules` (a sibling member, a local directory): npm reads every
+  truthy `link` as a link and audits no link as a registry package. A name that
+  is not a package name has none. A project `.npmrc` beside the root lockfile can
+  make the root's audit read some workspaces only (`workspace`, `workspaces`,
+  `include-workspace-root`): no member is `covered` when that file is anything
+  but a regular readable file, or when a line of it holds the word `workspace`,
+  a backslash or a `$` before its first `=` (a comment line included). If the
+  member's manifest is ahead of or out of step with the lockfile entry, if a
+  declared dependency has no such record, if the root's npm configuration may
+  select workspaces, or if the root's `npm-audit` row did not return `ok`, the
+  member stays `unsupported` with a fixed note explaining why. The
+  check is of the member's own declared dependencies: the dependencies of those
+  records are not walked (a lockfile that omits a transitive record is audited as
+  written, for a member as for the root), and it does not test that the resolved
+  version satisfies the declared spec. `covered` says the member's dependencies
+  are among what the root's `npm audit` was asked to read; apart from the three
+  workspace settings above, what that audit reads is decided by the project's own
+  npm configuration for a member exactly as for the root's own dependencies (a
+  project `.npmrc` that omits development dependencies, or that names another
+  registry, narrows both the same way). Scanning a member alone never
+  reads above the scan target; pnpm, yarn and bun workspaces keep their
+  `unsupported` rows. `covered` rows are not counted in `audit_totals` (the
+  root's `ok` row already carries the counts) and are not coverage gaps. Under `--filter-private-npm` the member is compared with the on-disk lockfile while the root's `npm audit` reads the filtered one: `covered`, like the root's `ok`, then speaks of the public dependencies only, the private packages being withheld from that audit by design.
 - `cargo audit` receives `--file Cargo.lock` and never generates a lockfile.
   A Rust root without its own `Cargo.lock` is reported as skipped with a missing
   coverage warning, including a workspace member whose lock lives at another

@@ -3775,7 +3775,7 @@ safe_gate_lockdiff_scan_project() {
 
   if broken="$(jq -er '
     [ (.tool_status | to_entries[] | select(.value.status != "ok") | .key),
-      (.ecosystem_audits[] | select(.status != "ok") | .scanner)
+      (.ecosystem_audits[] | select(.status != "ok" and .status != "covered") | .scanner)
     ] | unique | join(", ")
   ' "${result_file}" 2>/dev/null)"; then
     :

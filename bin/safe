@@ -3664,6 +3664,7 @@ cmd_install_project() {
   unrun_tools="$(jq -r '
     [ (.ecosystem_audits[]?
        | select((.status // "ok") != "ok")
+       | select((.status // "") != "covered")
        | select((.status // "") != "error")
        | (.scanner // "unknown") + " (" + ((.note // "not run")) + ")"),
       (.tool_status // {} | to_entries[]?

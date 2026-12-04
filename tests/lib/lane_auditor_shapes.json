@@ -986,6 +986,9 @@
       ".ecosystem_audits[]": [
         "object"
       ],
+      ".ecosystem_audits[].covered_by": [
+        "string"
+      ],
       ".ecosystem_audits[].critical": [
         "number"
       ],
@@ -1359,6 +1362,7 @@
         "ok"
       ],
       ".ecosystem_audits[].status": [
+        "covered",
         "ok",
         "unsupported"
       ],

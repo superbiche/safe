@@ -1108,6 +1108,619 @@ case_local_and_remote_normalizers_stay_identical() {
   pass "$FUNCNAME"
 }
 
+case_npm_workspace_members_covered_by_root_lockfile() {
+  prepare_case "ws-covered"
+  mkdir -p "$CASE_PROJECT/packages/ui" "$CASE_PROJECT/packages/web"
+  printf '{"name":"ws","version":"1.0.0","workspaces":["packages/*"]}\n' > "$CASE_PROJECT/package.json"
+  printf '{"name":"@ws/ui","version":"1.0.0","dependencies":{"kept":"^1.0.0"}}\n' > "$CASE_PROJECT/packages/ui/package.json"
+  printf '{"name":"@ws/web","version":"1.0.0","devDependencies":{"tool":"^2.0.0"}}\n' > "$CASE_PROJECT/packages/web/package.json"
+  cat > "$CASE_PROJECT/package-lock.json" <<'JSON'
+{
+  "name": "ws",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "packages": {
+    "": {"name": "ws", "version": "1.0.0", "workspaces": ["packages/*"]},
+    "packages/ui": {"name": "@ws/ui", "version": "1.0.0", "dependencies": {"kept": "^1.0.0"}},
+    "node_modules/@ws/ui": {"resolved": "packages/ui", "link": true},
+    "packages/web": {"name": "@ws/web", "version": "1.0.0", "devDependencies": {"tool": "^2.0.0"}},
+    "node_modules/@ws/web": {"resolved": "packages/web", "link": true},
+    "node_modules/kept": {"version": "1.2.0"},
+    "node_modules/tool": {"version": "2.1.0"}
+  }
+}
+JSON
+  local clean_npm='{"metadata":{"vulnerabilities":{"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}}}'
+  run_scan NPM_RC=0 NPM_OUT="$clean_npm"
+  assert_jq "$FUNCNAME" '
+    .verdict == "GO"
+    and (.ecosystem_audits | length) == 3
+    and (.ecosystem_audits[] | select(.root == ".") | .status == "ok")
+    and (.ecosystem_audits[] | select(.root == "packages/ui")
+         | .status == "covered"
+           and .covered_by == "."
+           and .note == "covered by the workspace root'\''s lockfile")
+    and (.ecosystem_audits[] | select(.root == "packages/web")
+         | .status == "covered"
+           and .covered_by == "."
+           and .note == "covered by the workspace root'\''s lockfile")
+    and ([.audit_totals.ecosystem[] | .root] == ["."])
+  ' || return
+  grep -Fq "npm-audit: covered (covered by the workspace root's lockfile) across 2 roots" "$CASE_DIR/scan.out" \
+    || { cat "$CASE_DIR/scan.out" >&2; fail "$FUNCNAME: missing grouped covered summary"; return; }
+  ! grep -Fq 'unsupported' "$CASE_DIR/scan.out" \
+    || { cat "$CASE_DIR/scan.out" >&2; fail "$FUNCNAME: unexpected unsupported in summary"; return; }
+
+  # Nested workspace root inside a multi-repo scan: covered_by names the nested root,
+  # while the note stays fixed with no repository path in its prose.
+  prepare_case "ws-nested-root"
+  mkdir -p "$CASE_PROJECT/apps/mono/packages/ui"
+  printf '{"name":"mono","version":"1.0.0","workspaces":["packages/*"]}\n' > "$CASE_PROJECT/apps/mono/package.json"
+  printf '{"name":"@mono/ui","version":"1.0.0"}\n' > "$CASE_PROJECT/apps/mono/packages/ui/package.json"
+  cat > "$CASE_PROJECT/apps/mono/package-lock.json" <<'JSON'
+{"lockfileVersion":2,"packages":{"":{"name":"mono"},"packages/ui":{"name":"@mono/ui"},"node_modules/@mono/ui":{"resolved":"packages/ui","link":true}}}
+JSON
+  run_scan NPM_RC=0 NPM_OUT="$clean_npm"
+  assert_jq "$FUNCNAME (nested root)" '
+    (.ecosystem_audits[] | select(.root == "apps/mono/packages/ui")
+      | .status == "covered"
+        and .covered_by == "apps/mono"
+        and .note == "covered by the workspace root'\''s lockfile")
+  ' || return
+
+  # Out-of-scope package managers (pnpm, yarn, bun workspaces) keep unsupported rows.
+  local pm lf
+  for pm in "pnpm:pnpm-lock.yaml:lockfileVersion: '9.0'" "yarn:yarn.lock:# yarn lockfile v1" "bun:bun.lock:{\"lockfileVersion\":1,\"packages\":{}}"; do
+    local p_name="${pm%%:*}" rest="${pm#*:}"
+    lf="${rest%%:*}"
+    local lf_body="${rest#*:}"
+    prepare_case "ws-other-$p_name"
+    mkdir -p "$CASE_PROJECT/packages/ui"
+    printf '{"name":"ws","version":"1.0.0","workspaces":["packages/*"]}\n' > "$CASE_PROJECT/package.json"
+    printf '%s\n' "$lf_body" > "$CASE_PROJECT/$lf"
+    printf '{"name":"ui","version":"1.0.0"}\n' > "$CASE_PROJECT/packages/ui/package.json"
+    run_scan NPM_RC=0 NPM_OUT="$clean_npm"
+    assert_jq "$FUNCNAME ($p_name)" '
+      (.ecosystem_audits[] | select(.root == "packages/ui")
+        | .status == "unsupported" and ((.note // "") | test("no lockfile")))
+    ' || return
+  done
+  pass "$FUNCNAME"
+}
+
+case_npm_workspace_non_members_and_boundaries_stay_unsupported() {
+  local clean_npm='{"metadata":{"vulnerabilities":{"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}}}'
+  prepare_case "ws-boundaries"
+  mkdir -p \
+    "$CASE_PROJECT/packages/ui" \
+    "$CASE_PROJECT/packages/ui-extra" \
+    "$CASE_PROJECT/packages/UI" \
+    "$CASE_PROJECT/packages/newpkg" \
+    "$CASE_PROJECT/packages/nolink" \
+    "$CASE_PROJECT/packages/noentry" \
+    "$CASE_PROJECT/packages/fakelink" \
+    "$CASE_PROJECT/examples/solo"
+  printf '{"name":"ws","version":"1.0.0","workspaces":["packages/*"]}\n' > "$CASE_PROJECT/package.json"
+  printf '{"name":"ui","version":"1.0.0"}\n' > "$CASE_PROJECT/packages/ui/package.json"
+  printf '{"name":"ui-extra","version":"1.0.0"}\n' > "$CASE_PROJECT/packages/ui-extra/package.json"
+  printf '{"name":"UI","version":"1.0.0"}\n' > "$CASE_PROJECT/packages/UI/package.json"
+  printf '{"name":"newpkg","version":"1.0.0"}\n' > "$CASE_PROJECT/packages/newpkg/package.json"
+  printf '{"name":"nolink","version":"1.0.0"}\n' > "$CASE_PROJECT/packages/nolink/package.json"
+  printf '{"name":"noentry","version":"1.0.0"}\n' > "$CASE_PROJECT/packages/noentry/package.json"
+  printf '{"name":"fakelink","version":"1.0.0"}\n' > "$CASE_PROJECT/packages/fakelink/package.json"
+  printf '{"name":"solo","version":"1.0.0"}\n' > "$CASE_PROJECT/examples/solo/package.json"
+  cat > "$CASE_PROJECT/package-lock.json" <<'JSON'
+{
+  "lockfileVersion": 3,
+  "packages": {
+    "": {"name": "ws"},
+    "packages/ui": {"name": "ui", "version": "1.0.0"},
+    "node_modules/ui": {"resolved": "packages/ui", "link": true},
+    "packages/nolink": {"name": "nolink", "version": "1.0.0"},
+    "node_modules/noentry": {"resolved": "packages/noentry", "link": true},
+    "packages/fakelink": {"name": "fakelink", "version": "1.0.0"},
+    "node_modules/fakelink": {"resolved": "packages/fakelink", "version": "1.0.0"}
+  }
+}
+JSON
+  run_scan NPM_RC=0 NPM_OUT="$clean_npm"
+  assert_jq "$FUNCNAME" '
+    (.ecosystem_audits[] | select(.root == "packages/ui") | .status == "covered")
+    and (.ecosystem_audits[] | select(.root == "examples/solo") | .status == "unsupported" and .note == "no lockfile: these npm dependencies are not audited")
+    and (.ecosystem_audits[] | select(.root == "packages/ui-extra") | .status == "unsupported" and .note == "no lockfile: these npm dependencies are not audited")
+    and (.ecosystem_audits[] | select(.root == "packages/UI") | .status == "unsupported" and .note == "no lockfile: these npm dependencies are not audited")
+    and (.ecosystem_audits[] | select(.root == "packages/newpkg") | .status == "unsupported" and .note == "no lockfile: these npm dependencies are not audited")
+    and (.ecosystem_audits[] | select(.root == "packages/nolink") | .status == "unsupported" and .note == "no lockfile: these npm dependencies are not audited")
+    and (.ecosystem_audits[] | select(.root == "packages/noentry") | .status == "unsupported" and .note == "no lockfile: these npm dependencies are not audited")
+    and (.ecosystem_audits[] | select(.root == "packages/fakelink") | .status == "unsupported" and .note == "no lockfile: these npm dependencies are not audited")
+  ' || return
+
+  # A scan of a directory BELOW the workspace root (the members' parent) never reads the root's lockfile above it.
+  set +e
+  (
+    cd "$CASE_PROJECT/packages" || exit 99
+    env HOME="$CASE_DIR/home" PATH="$MOCKBIN:/usr/bin:/bin" \
+      SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" \
+      SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
+      SAFE_AUDIT_SCAN_NO_CACHE=1 NPM_RC=0 NPM_OUT="$clean_npm" \
+      "$SAFE_AUDIT" repo-audit . --deps-only --result-out "$RESULT"
+  ) > "$CASE_DIR/scan-below.out" 2>&1
+  set -e
+  assert_jq "$FUNCNAME (scan below the root)" '
+    (.ecosystem_audits | length) > 0
+    and ([.ecosystem_audits[] | select(.status == "covered")] | length) == 0
+    and (.ecosystem_audits[] | select(.root == "ui") | .status == "unsupported" and .note == "no lockfile: these npm dependencies are not audited")
+  ' || return
+
+  # Scanning a member alone never reads above the scan target.
+  set +e
+  (
+    cd "$CASE_PROJECT/packages/ui" || exit 99
+    env HOME="$CASE_DIR/home" PATH="$MOCKBIN:/usr/bin:/bin" \
+      SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" \
+      SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
+      SAFE_AUDIT_SCAN_NO_CACHE=1 NPM_RC=0 NPM_OUT="$clean_npm" \
+      "$SAFE_AUDIT" repo-audit . --deps-only --result-out "$RESULT"
+  ) > "$CASE_DIR/scan-alone.out" 2>&1
+  set -e
+  assert_jq "$FUNCNAME (member alone)" '
+    .verdict == "WARN"
+    and (.ecosystem_audits[] | select(.root == ".") | .status == "unsupported" and .note == "no lockfile: these npm dependencies are not audited")
+  ' || return
+
+  # Lockfile v1 does not cover workspace members.
+  prepare_case "ws-v1"
+  mkdir -p "$CASE_PROJECT/packages/ui"
+  printf '{"name":"ws"}\n' > "$CASE_PROJECT/package.json"
+  printf '{"name":"ui"}\n' > "$CASE_PROJECT/packages/ui/package.json"
+  printf '{"lockfileVersion":1,"packages":{"":{},"packages/ui":{"name":"ui"},"node_modules/ui":{"resolved":"packages/ui","link":true}}}\n' > "$CASE_PROJECT/package-lock.json"
+  run_scan NPM_RC=0 NPM_OUT="$clean_npm"
+  assert_jq "$FUNCNAME (v1 lockfile)" '
+    (.ecosystem_audits[] | select(.root == "packages/ui") | .status == "unsupported")
+  ' || return
+
+  # Symlinked root lockfile does not cover workspace members.
+  prepare_case "ws-symlink-lock"
+  mkdir -p "$CASE_PROJECT/packages/ui"
+  printf '{"name":"ws"}\n' > "$CASE_PROJECT/package.json"
+  printf '{"name":"ui"}\n' > "$CASE_PROJECT/packages/ui/package.json"
+  printf '{"lockfileVersion":3,"packages":{"":{},"packages/ui":{"name":"ui"},"node_modules/ui":{"resolved":"packages/ui","link":true}}}\n' > "$CASE_DIR/real-lock.json"
+  ln -s "$CASE_DIR/real-lock.json" "$CASE_PROJECT/package-lock.json"
+  run_scan NPM_RC=0 NPM_OUT="$clean_npm"
+  assert_jq "$FUNCNAME (symlink lockfile)" '
+    (.ecosystem_audits[] | select(.root == "packages/ui") | .status == "unsupported")
+  ' || return
+
+  pass "$FUNCNAME"
+}
+
+case_npm_workspace_manifest_ahead_of_lockfile_stays_gap() {
+  local clean_npm='{"metadata":{"vulnerabilities":{"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}}}'
+  prepare_case "ws-ahead"
+  mkdir -p "$CASE_PROJECT/packages/added" "$CASE_PROJECT/packages/bumped" "$CASE_PROJECT/packages/devadded" "$CASE_PROJECT/packages/optdedup"
+  printf '{"name":"ws","workspaces":["packages/*"]}\n' > "$CASE_PROJECT/package.json"
+  printf '{"name":"added","dependencies":{"a":"^1.0.0","newdep":"^3.0.0"}}\n' > "$CASE_PROJECT/packages/added/package.json"
+  printf '{"name":"bumped","dependencies":{"a":"^2.0.0"}}\n' > "$CASE_PROJECT/packages/bumped/package.json"
+  printf '{"name":"devadded","devDependencies":{"lint":"^1.0.0"}}\n' > "$CASE_PROJECT/packages/devadded/package.json"
+  printf '{"name":"optdedup","dependencies":{"opt":"^1.0.0"},"optionalDependencies":{"opt":"^1.0.0"}}\n' > "$CASE_PROJECT/packages/optdedup/package.json"
+  cat > "$CASE_PROJECT/package-lock.json" <<'JSON'
+{
+  "lockfileVersion": 3,
+  "packages": {
+    "": {"name": "ws"},
+    "packages/added": {"name": "added", "dependencies": {"a": "^1.0.0"}},
+    "node_modules/added": {"resolved": "packages/added", "link": true},
+    "packages/bumped": {"name": "bumped", "dependencies": {"a": "^1.0.0"}},
+    "node_modules/bumped": {"resolved": "packages/bumped", "link": true},
+    "packages/devadded": {"name": "devadded"},
+    "node_modules/devadded": {"resolved": "packages/devadded", "link": true},
+    "packages/optdedup": {"name": "optdedup", "optionalDependencies": {"opt": "^1.0.0"}},
+    "node_modules/optdedup": {"resolved": "packages/optdedup", "link": true},
+    "node_modules/opt": {"version": "1.0.0"}
+  }
+}
+JSON
+  run_scan NPM_RC=0 NPM_OUT="$clean_npm"
+  assert_jq "$FUNCNAME" '
+    (.ecosystem_audits[] | select(.root == "packages/added")
+      | .status == "unsupported"
+        and .note == "workspace member manifest out of step with the workspace root'\''s lockfile: these npm dependencies are not audited")
+    and (.ecosystem_audits[] | select(.root == "packages/bumped")
+      | .status == "unsupported"
+        and .note == "workspace member manifest out of step with the workspace root'\''s lockfile: these npm dependencies are not audited")
+    and (.ecosystem_audits[] | select(.root == "packages/devadded")
+      | .status == "unsupported"
+        and .note == "workspace member manifest out of step with the workspace root'\''s lockfile: these npm dependencies are not audited")
+    and (.ecosystem_audits[] | select(.root == "packages/optdedup")
+      | .status == "covered" and .covered_by == ".")
+  ' || return
+  pass "$FUNCNAME"
+}
+
+case_npm_workspace_unresolved_dependency_stays_gap() {
+  # The review's reproduction: the member's spec and its lockfile entry agree, and no record says which version it is.
+  prepare_case "ws-unresolved"
+  local clean_npm='{"metadata":{"vulnerabilities":{"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}}}'
+  mkdir -p "$CASE_PROJECT/packages/ui" "$CASE_PROJECT/packages/web"
+  printf '{"name":"ws","workspaces":["packages/*"]}\n' > "$CASE_PROJECT/package.json"
+  printf '{"name":"ui","dependencies":{"missing":"^1.0.0"}}\n' > "$CASE_PROJECT/packages/ui/package.json"
+  printf '{"name":"web","dependencies":{"present":"^1.0.0"}}\n' > "$CASE_PROJECT/packages/web/package.json"
+  cat > "$CASE_PROJECT/package-lock.json" <<'JSON'
+{"lockfileVersion":3,"packages":{"":{"name":"ws"},
+ "packages/ui":{"name":"ui","dependencies":{"missing":"^1.0.0"}},"node_modules/ui":{"resolved":"packages/ui","link":true},
+ "packages/web":{"name":"web","dependencies":{"present":"^1.0.0"}},"node_modules/web":{"resolved":"packages/web","link":true},
+ "node_modules/present":{"version":"1.3.0"}}}
+JSON
+  run_scan NPM_RC=0 NPM_OUT="$clean_npm"
+  assert_jq "$FUNCNAME" '
+    (.ecosystem_audits[] | select(.root == "packages/ui")
+      | .status == "unsupported"
+        and .note == "workspace member declares a dependency the workspace root'\''s lockfile does not resolve: these npm dependencies are not audited")
+    and (.ecosystem_audits[] | select(.root == "packages/web") | .status == "covered")
+  ' || return
+  pass "$FUNCNAME"
+}
+
+case_npm_workspace_root_configuration_selecting_workspaces_stays_gap() {
+  # Review round 2: a project .npmrc that names workspaces makes the root's audit read the selected ones only. The root's row is `ok` and no
+  # member is `covered`; the same tree with a configuration that names none is covered, so the configuration is the only difference.
+  prepare_case "ws-root-selects"
+  local clean_npm='{"metadata":{"vulnerabilities":{"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}}}'
+  mkdir -p "$CASE_PROJECT/packages/ui" "$CASE_PROJECT/packages/web"
+  printf '{"name":"ws","workspaces":["packages/*"]}\n' > "$CASE_PROJECT/package.json"
+  printf '{"name":"ui","dependencies":{"x":"^1.0.0"}}\n' > "$CASE_PROJECT/packages/ui/package.json"
+  printf '{"name":"web","dependencies":{"only-web":"^1.0.0"}}\n' > "$CASE_PROJECT/packages/web/package.json"
+  cat > "$CASE_PROJECT/package-lock.json" <<'JSON'
+{"lockfileVersion":3,"packages":{"":{"name":"ws"},
+ "packages/ui":{"name":"ui","dependencies":{"x":"^1.0.0"}},"node_modules/ui":{"resolved":"packages/ui","link":true},
+ "packages/web":{"name":"web","dependencies":{"only-web":"^1.0.0"}},"node_modules/web":{"resolved":"packages/web","link":true},
+ "node_modules/x":{"version":"1.2.0"},"node_modules/only-web":{"version":"1.3.0"}}}
+JSON
+  printf 'save-exact=true\nworkspace=ui\n' > "$CASE_PROJECT/.npmrc"
+  run_scan NPM_RC=0 NPM_OUT="$clean_npm"
+  assert_jq "$FUNCNAME (a configuration that names a workspace)" '
+    ([.ecosystem_audits[] | select(.root == "." and .scanner == "npm-audit" and .status == "ok")] | length) == 1
+    and ([.ecosystem_audits[] | select(.root == "packages/ui" or .root == "packages/web")
+          | select(.status == "unsupported"
+                   and .note == "workspace root npm configuration may select workspaces, so its audit may not read this member: these npm dependencies are not audited"
+                   and (has("covered_by") | not))] | length) == 2
+  ' || return
+  printf 'save-exact=true\n' > "$CASE_PROJECT/.npmrc"
+  run_scan NPM_RC=0 NPM_OUT="$clean_npm"
+  assert_jq "$FUNCNAME (a configuration that names none)" '
+    ([.ecosystem_audits[] | select(.root == "packages/ui" or .root == "packages/web") | select(.status == "covered")] | length) == 2
+  ' || return
+  pass "$FUNCNAME"
+}
+
+case_npm_workspace_root_not_ok_leaves_members_uncovered() {
+  prepare_case "ws-root-error"
+  mkdir -p "$CASE_PROJECT/packages/ui"
+  printf '{"name":"ws","workspaces":["packages/*"]}\n' > "$CASE_PROJECT/package.json"
+  printf '{"name":"ui","version":"1.0.0"}\n' > "$CASE_PROJECT/packages/ui/package.json"
+  printf '{"lockfileVersion":3,"packages":{"":{"name":"ws"},"packages/ui":{"name":"ui","version":"1.0.0"},"node_modules/ui":{"resolved":"packages/ui","link":true}}}\n' > "$CASE_PROJECT/package-lock.json"
+
+  # 1. Root npm audit returns error -> member stays unsupported with root-not-ok note.
+  run_scan NPM_RC=1 NPM_OUT=''
+  assert_jq "$FUNCNAME (root error)" '
+    (.ecosystem_audits[] | select(.root == ".") | .status == "error")
+    and (.ecosystem_audits[] | select(.root == "packages/ui")
+      | .status == "unsupported"
+        and .note == "workspace root npm-audit did not produce an ok result: these npm dependencies are not audited")
+  ' || return
+
+  # 2. npm unavailable -> both root and member stay skipped (never covered).
+  set +e
+  (
+    cd "$CASE_PROJECT" || exit 99
+    local no_npm="$CASE_DIR/no-npm-bin"
+    mkdir -p "$no_npm"
+    cp "$MOCKBIN/osv-scanner" "$MOCKBIN/grype" "$MOCKBIN/syft" "$no_npm/"
+    local no_npm_audit
+    no_npm_audit="$(safe_test_front "$(safe_test_layout "$ROOT" "$CASE_DIR/no-npm-layout" --tools-dir "$no_npm" --probe-dir "$no_npm" --seam SAFE_AUDIT_SCAN_NO_CACHE)")/safe-audit"
+    env HOME="$CASE_DIR/home" PATH="$no_npm:/usr/bin:/bin" \
+      SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" \
+      SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
+      SAFE_AUDIT_SCAN_NO_CACHE=1 \
+      "$no_npm_audit" repo-audit . --deps-only --allow-missing-tools --result-out "$RESULT"
+  ) > "$CASE_DIR/scan-nonpm.out" 2>&1
+  set -e
+  assert_jq "$FUNCNAME (npm unavailable)" '
+    (.ecosystem_audits[] | select(.root == ".") | .status == "skipped")
+    and (.ecosystem_audits[] | select(.root == "packages/ui") | .status == "skipped")
+  ' || return
+
+  # 3. Root .safe-audit disables npm while member enables it -> root has no npm-audit row, member stays unsupported.
+  prepare_case "ws-root-disabled"
+  mkdir -p "$CASE_PROJECT/packages/ui"
+  printf '{"name":"ws","workspaces":["packages/*"]}\n' > "$CASE_PROJECT/package.json"
+  printf 'ecosystems:\n  npm: false\n' > "$CASE_PROJECT/.safe-audit"
+  printf '{"name":"ui","version":"1.0.0"}\n' > "$CASE_PROJECT/packages/ui/package.json"
+  printf 'ecosystems:\n  npm: true\n' > "$CASE_PROJECT/packages/ui/.safe-audit"
+  printf '{"lockfileVersion":3,"packages":{"":{"name":"ws"},"packages/ui":{"name":"ui","version":"1.0.0"},"node_modules/ui":{"resolved":"packages/ui","link":true}}}\n' > "$CASE_PROJECT/package-lock.json"
+  local clean_npm='{"metadata":{"vulnerabilities":{"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}}}'
+  run_scan NPM_RC=0 NPM_OUT="$clean_npm"
+  assert_jq "$FUNCNAME (root npm disabled)" '
+    ([.ecosystem_audits[] | select(.root == "." and .scanner == "npm-audit")] | length) == 0
+    and (.ecosystem_audits[] | select(.root == "packages/ui")
+      | .status == "unsupported"
+        and .note == "workspace root npm-audit did not produce an ok result: these npm dependencies are not audited")
+  ' || return
+  pass "$FUNCNAME"
+}
+
+case_npm_workspace_membership_and_comparison_table() {
+  prepare_case "ws-table"
+  # Table-driven unit check of the single membership + manifest-comparison function
+  # (`npm_workspace_member_classify_one`) and symlink path guard (`npm_ws_path_has_no_symlinks`).
+  local tbl_rc=0
+  (
+    set -euo pipefail
+    export SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data"
+    set -- --version
+    # shellcheck source=/dev/null
+    source "$SAFE_AUDIT" >/dev/null
+    local d="$CASE_DIR/tbl"
+    mkdir -p "$d"
+    check_row() {
+      local label="$1" lock_json="$2" rel="$3" man_json="$4" root_ok="$5" want="$6" scope_ok="${7:-true}"
+      printf '%s\n' "$lock_json" > "$d/lock.json"
+      printf '%s\n' "$man_json" > "$d/man.json"
+      local got
+      got="$(npm_workspace_member_classify_one "$d/lock.json" "$rel" "$d/man.json" "$root_ok" "$scope_ok")"
+      if [[ "$got" != "$want" ]]; then
+        printf 'table case %s: got %s, want %s\n' "$label" "$got" "$want" >&2
+        exit 1
+      fi
+    }
+    local base_lock='{"lockfileVersion":3,"packages":{"":{},"packages/ui":{"name":"@ws/ui","dependencies":{"a":"^1.0.0"},"devDependencies":{"d":"1.0.0"},"optionalDependencies":{"o":"2.0.0"},"peerDependencies":{"p":"^3.0.0"},"bundleDependencies":["a"]},"node_modules/@ws/ui":{"resolved":"packages/ui","link":true},"node_modules/a":{"version":"1.0.0"},"node_modules/d":{"version":"1.0.0"},"node_modules/o":{"version":"2.0.0"},"node_modules/p":{"version":"3.0.0"}}}'
+    local v2_lock='{"lockfileVersion":2,"packages":{"":{},"packages/ui":{"name":"@ws/ui","dependencies":{"a":"^1.0.0"}},"node_modules/@ws/ui":{"resolved":"packages/ui","link":true},"node_modules/a":{"version":"1.0.0"}}}'
+    local v1_lock='{"lockfileVersion":1,"packages":{"":{},"packages/ui":{"name":"@ws/ui"},"node_modules/@ws/ui":{"resolved":"packages/ui","link":true}}}'
+    local link_to_link='{"lockfileVersion":3,"packages":{"":{},"packages/ui":{"link":true,"resolved":"other"},"node_modules/@ws/ui":{"resolved":"packages/ui","link":true}}}'
+    local no_link='{"lockfileVersion":3,"packages":{"":{},"packages/ui":{"name":"@ws/ui"}}}'
+    local no_entry='{"lockfileVersion":3,"packages":{"":{},"node_modules/@ws/ui":{"resolved":"packages/ui","link":true}}}'
+
+    check_row "v3-exact" "$base_lock" "packages/ui" '{"name":"@ws/ui","dependencies":{"a":"^1.0.0"},"devDependencies":{"d":"1.0.0"},"optionalDependencies":{"o":"2.0.0"},"peerDependencies":{"p":"^3.0.0"},"bundleDependencies":["a"]}' true covered
+    check_row "v2-exact" "$v2_lock" "packages/ui" '{"name":"@ws/ui","dependencies":{"a":"^1.0.0"}}' true covered
+    check_row "v3-empty-deps" "$base_lock" "packages/ui" '{"name":"@ws/ui","dependencies":{}}' true covered
+    check_row "v3-opt-dedup" "$base_lock" "packages/ui" '{"name":"@ws/ui","dependencies":{"o":"2.0.0"},"optionalDependencies":{"o":"2.0.0"}}' true covered
+    check_row "v3-bundled-ok" "$base_lock" "packages/ui" '{"name":"@ws/ui","bundledDependencies":["a"]}' true covered
+    check_row "v1-rejected" "$v1_lock" "packages/ui" '{"name":"@ws/ui"}' true not_member
+    check_row "bad-lock-json" '{bad' "packages/ui" '{"name":"@ws/ui"}' true not_member
+    check_row "link-to-link" "$link_to_link" "packages/ui" '{"name":"@ws/ui"}' true not_member
+    check_row "missing-link" "$no_link" "packages/ui" '{"name":"@ws/ui"}' true not_member
+    check_row "link-without-link-flag" '{"lockfileVersion":3,"packages":{"":{},"packages/ui":{"name":"@ws/ui"},"node_modules/@ws/ui":{"resolved":"packages/ui","version":"1.0.0"}}}' "packages/ui" '{"name":"@ws/ui"}' true not_member
+    check_row "missing-entry" "$no_entry" "packages/ui" '{"name":"@ws/ui"}' true not_member
+    check_row "prefix-mismatch" "$base_lock" "packages/ui-2" '{"name":"@ws/ui"}' true not_member
+    check_row "case-mismatch" "$base_lock" "packages/UI" '{"name":"@ws/ui"}' true not_member
+    check_row "dep-added" "$base_lock" "packages/ui" '{"name":"@ws/ui","dependencies":{"a":"^1.0.0","extra":"1.0.0"}}' true out_of_step
+    check_row "dep-spec-changed" "$base_lock" "packages/ui" '{"name":"@ws/ui","dependencies":{"a":"^2.0.0"}}' true out_of_step
+    check_row "devdep-missing" "$base_lock" "packages/ui" '{"name":"@ws/ui","devDependencies":{"d":"2.0.0"}}' true out_of_step
+    check_row "optdep-missing" "$base_lock" "packages/ui" '{"name":"@ws/ui","optionalDependencies":{"o":"3.0.0"}}' true out_of_step
+    check_row "peerdep-missing" "$base_lock" "packages/ui" '{"name":"@ws/ui","peerDependencies":{"p":"^4.0.0"}}' true out_of_step
+    check_row "bundled-missing" "$base_lock" "packages/ui" '{"name":"@ws/ui","bundleDependencies":["missing"]}' true out_of_step
+    check_row "name-mismatch" "$base_lock" "packages/ui" '{"name":"other"}' true out_of_step
+    check_row "bad-manifest" "$base_lock" "packages/ui" '{bad' true out_of_step
+    check_row "root-not-ok" "$base_lock" "packages/ui" '{"name":"@ws/ui","dependencies":{"a":"^1.0.0"}}' false root_not_ok
+
+    # Change G: a resolved record for every declared dependency, found as Node resolves, the first candidate deciding
+    lock_of() { printf '{"lockfileVersion":3,"packages":{"":{},"packages/ui":%s,"node_modules/@ws/ui":{"resolved":"packages/ui","link":true},"packages/web":{"name":"@ws/web","version":"1.0.0"},"node_modules/@ws/web":{"resolved":"packages/web","link":true}%s}}' "$1" "$2"; }
+    local E_X='{"name":"@ws/ui","dependencies":{"x":"^1.0.0"}}' M_X='{"name":"@ws/ui","dependencies":{"x":"^1.0.0"}}'
+    check_row "g-no-record" "$(lock_of "$E_X" '')" "packages/ui" "$M_X" true unresolved
+    check_row "g-nested-record" "$(lock_of "$E_X" ',"packages/ui/node_modules/x":{"version":"1.0.0"}')" "packages/ui" "$M_X" true covered
+    check_row "g-ancestor-record" "$(lock_of "$E_X" ',"packages/node_modules/x":{"version":"1.0.0"}')" "packages/ui" "$M_X" true covered
+    check_row "g-hoisted-record" "$(lock_of "$E_X" ',"node_modules/x":{"version":"1.0.0"}')" "packages/ui" "$M_X" true covered
+    check_row "g-both-nested-decides" "$(lock_of "$E_X" ',"packages/ui/node_modules/x":{"version":"1.0.0"},"node_modules/x":{}')" "packages/ui" "$M_X" true covered
+    check_row "g-nearest-no-version" "$(lock_of "$E_X" ',"packages/ui/node_modules/x":{"resolved":"https://r/x.tgz"},"node_modules/x":{"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
+    check_row "g-nearest-empty-version" "$(lock_of "$E_X" ',"packages/ui/node_modules/x":{"version":""},"node_modules/x":{"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
+    check_row "g-nearest-not-object" "$(lock_of "$E_X" ',"packages/ui/node_modules/x":"1.0.0","node_modules/x":{"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
+    check_row "g-nearest-link-missing-target" "$(lock_of "$E_X" ',"packages/ui/node_modules/x":{"resolved":"packages/gone","link":true},"node_modules/x":{"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
+    check_row "g-nearest-link-to-link" "$(lock_of "$E_X" ',"packages/ui/node_modules/x":{"resolved":"node_modules/@ws/web","link":true},"node_modules/x":{"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
+    check_row "g-sibling-member" "$(lock_of '{"name":"@ws/ui","dependencies":{"@ws/web":"*"}}' '')" "packages/ui" '{"name":"@ws/ui","dependencies":{"@ws/web":"*"}}' true covered
+    check_row "g-optional-peer" "$(lock_of '{"name":"@ws/ui","peerDependencies":{"x":"*"},"peerDependenciesMeta":{"x":{"optional":true}}}' '')" "packages/ui" '{"name":"@ws/ui","peerDependencies":{"x":"*"},"peerDependenciesMeta":{"x":{"optional":true}}}' true covered
+    check_row "g-required-peer" "$(lock_of '{"name":"@ws/ui","peerDependencies":{"x":"*"},"peerDependenciesMeta":{"x":{"optional":false}}}' '')" "packages/ui" '{"name":"@ws/ui","peerDependencies":{"x":"*"},"peerDependenciesMeta":{"x":{"optional":false}}}' true unresolved
+    check_row "g-peer-no-meta" "$(lock_of '{"name":"@ws/ui","peerDependencies":{"x":"*"}}' '')" "packages/ui" '{"name":"@ws/ui","peerDependencies":{"x":"*"}}' true unresolved
+    check_row "g-alias" "$(lock_of '{"name":"@ws/ui","dependencies":{"x":"npm:other@1"}}' ',"node_modules/x":{"name":"other","version":"1.0.0"}')" "packages/ui" '{"name":"@ws/ui","dependencies":{"x":"npm:other@1"}}' true covered
+    check_row "g-name-dotdot" "$(lock_of '{"name":"@ws/ui","dependencies":{"../x":"1"}}' ',"node_modules/../x":{"version":"1.0.0"}')" "packages/ui" '{"name":"@ws/ui","dependencies":{"../x":"1"}}' true unresolved
+    check_row "g-name-slash" "$(lock_of '{"name":"@ws/ui","dependencies":{"a/b":"1"}}' ',"node_modules/a/b":{"version":"1.0.0"}')" "packages/ui" '{"name":"@ws/ui","dependencies":{"a/b":"1"}}' true unresolved
+    check_row "g-name-backslash" "$(lock_of '{"name":"@ws/ui","dependencies":{"a\\b":"1"}}' ',"node_modules/a\\b":{"version":"1.0.0"}')" "packages/ui" '{"name":"@ws/ui","dependencies":{"a\\b":"1"}}' true unresolved
+    check_row "g-name-empty" "$(lock_of '{"name":"@ws/ui","dependencies":{"":"1"}}' ',"node_modules/":{"version":"1.0.0"}')" "packages/ui" '{"name":"@ws/ui","dependencies":{"":"1"}}' true unresolved
+    # jq's `$` also matches before a final newline: the name test ends on `\z` (the class of ticket 2224)
+    check_row "g-name-final-newline" "$(lock_of '{"name":"@ws/ui","dependencies":{"x\n":"1"}}' ',"node_modules/x\n":{"version":"1.0.0"}')" "packages/ui" '{"name":"@ws/ui","dependencies":{"x\n":"1"}}' true unresolved
+    check_row "g-dev-only-no-record" "$(lock_of '{"name":"@ws/ui","devDependencies":{"x":"1"}}' '')" "packages/ui" '{"name":"@ws/ui","devDependencies":{"x":"1"}}' true unresolved
+    check_row "g-optional-only-no-record" "$(lock_of '{"name":"@ws/ui","optionalDependencies":{"x":"1"}}' '')" "packages/ui" '{"name":"@ws/ui","optionalDependencies":{"x":"1"}}' true unresolved
+    check_row "g-dev-only-with-record" "$(lock_of '{"name":"@ws/ui","devDependencies":{"x":"1"}}' ',"node_modules/x":{"version":"1.0.0","dev":true}')" "packages/ui" '{"name":"@ws/ui","devDependencies":{"x":"1"}}' true covered
+    check_row "g-scoped-record" "$(lock_of '{"name":"@ws/ui","dependencies":{"@s/x":"1"}}' ',"node_modules/@s/x":{"version":"1.0.0"}')" "packages/ui" '{"name":"@ws/ui","dependencies":{"@s/x":"1"}}' true covered
+    check_row "g-unresolved-before-root-status" "$(lock_of "$E_X" '')" "packages/ui" "$M_X" false unresolved
+
+    # Review round 2: npm reads every truthy `link` as a link, and audits no link as a registry package. A versioned record is a resolved
+    # record only with no `link` member or `false`; a link only when it is `true` and names a local record that is not itself a link.
+    check_row "g-link-truthy-string" "$(lock_of "$E_X" ',"node_modules/x":{"link":"yes","version":"1.0.0","resolved":"node_modules/other"},"node_modules/other":{"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
+    check_row "g-link-null-on-versioned" "$(lock_of "$E_X" ',"node_modules/x":{"link":null,"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
+    check_row "g-link-false-on-versioned" "$(lock_of "$E_X" ',"node_modules/x":{"link":false,"version":"1.0.0"}')" "packages/ui" "$M_X" true covered
+    check_row "g-link-to-node-modules-record" "$(lock_of "$E_X" ',"node_modules/x":{"link":true,"resolved":"node_modules/other"},"node_modules/other":{"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
+    check_row "g-link-to-local-directory" "$(lock_of "$E_X" ',"node_modules/x":{"link":true,"resolved":"libs/x"},"libs/x":{"name":"x","version":"1.0.0"}')" "packages/ui" "$M_X" true covered
+    check_row "g-link-to-local-truthy-link" "$(lock_of "$E_X" ',"node_modules/x":{"link":true,"resolved":"libs/x"},"libs/x":{"link":"yes","version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
+    check_row "g-member-entry-truthy-link" '{"lockfileVersion":3,"packages":{"":{},"packages/ui":{"name":"@ws/ui","link":"yes"},"node_modules/@ws/ui":{"resolved":"packages/ui","link":true}}}' "packages/ui" '{"name":"@ws/ui"}' true not_member
+
+    # Review round 2: the root's own npm configuration can make its audit read some workspaces only. The outcome, and its place in the order.
+    local R_X=',"node_modules/x":{"version":"1.0.0"}'
+    check_row "s-root-selects" "$(lock_of "$E_X" "$R_X")" "packages/ui" "$M_X" true root_selects false
+    check_row "s-root-selects-before-root-status" "$(lock_of "$E_X" "$R_X")" "packages/ui" "$M_X" false root_selects false
+    check_row "s-unresolved-before-root-selects" "$(lock_of "$E_X" '')" "packages/ui" "$M_X" true unresolved false
+    check_row "s-root-does-not-select" "$(lock_of "$E_X" "$R_X")" "packages/ui" "$M_X" true covered true
+
+    # ... and the reading of that configuration: `selects` when no claim can be made, `silent` when nothing in the file names workspaces.
+    local cfg_n=0
+    rc_says() {
+      local label="$1" want="$2" content="$3" got=silent cfg
+      cfg="$d/cfg-$(( ++cfg_n ))"
+      mkdir -p "$cfg"
+      [[ "$content" == "-" ]] || printf '%b' "$content" > "$cfg/.npmrc"
+      if npm_ws_root_config_may_select_workspaces "$cfg"; then got=selects; fi
+      if [[ "$got" != "$want" ]]; then
+        printf 'npm configuration %s: got %s, want %s\n' "$label" "$got" "$want" >&2
+        exit 1
+      fi
+    }
+    rc_says "no-file" silent "-"
+    rc_says "empty-file" silent ""
+    rc_says "ordinary-settings" silent 'save-exact=true\n@s:registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=${NOT_A_CREDENTIAL}\n'
+    rc_says "the-word-in-a-value-only" silent 'registry=https://workspace.example.invalid/\ncache=/workspaces/repo/.npm\nx=https://r.example.invalid/?workspace=1\n'
+    rc_says "workspace" selects 'workspace=@ws/ui\n'
+    rc_says "workspaces-false" selects 'workspaces=false\n'
+    rc_says "include-workspace-root" selects 'include-workspace-root=true\n'
+    rc_says "spaces-and-case" selects '  WorkSpace = a\n'
+    rc_says "array-form" selects 'workspace[]=a\n'
+    rc_says "no-equals-sign" selects 'save-exact=true\nworkspaces\n'
+    rc_says "after-a-carriage-return" selects 'registry=https://registry.npmjs.org/\rworkspace=a\n'
+    rc_says "quoted-key-with-an-escape" selects '"work\\u0073pace"=a\n'
+    rc_says "interpolated-key" selects '${X}=a\n'
+    rc_says "comment-line" selects '; workspace=a\n'
+    mkdir -p "$d/cfg-link" "$d/cfg-dir/.npmrc"
+    : > "$d/cfg-link/target"
+    ln -s target "$d/cfg-link/.npmrc"
+    npm_ws_root_config_may_select_workspaces "$d/cfg-link" || { printf 'npm configuration that is a link: a claim was made\n' >&2; exit 1; }
+    npm_ws_root_config_may_select_workspaces "$d/cfg-dir" || { printf 'npm configuration that is a directory: a claim was made\n' >&2; exit 1; }
+    if (( EUID != 0 )); then
+      mkdir -p "$d/cfg-unreadable"
+      printf 'save-exact=true\n' > "$d/cfg-unreadable/.npmrc"
+      chmod 000 "$d/cfg-unreadable/.npmrc"
+      npm_ws_root_config_may_select_workspaces "$d/cfg-unreadable" || { printf 'npm configuration that cannot be read: a claim was made\n' >&2; exit 1; }
+      chmod 600 "$d/cfg-unreadable/.npmrc"
+    fi
+
+    # Symlink path guard
+    mkdir -p "$d/tree/real" "$d/tree/packages"
+    ln -s ../real "$d/tree/packages/sym"
+    npm_ws_path_has_no_symlinks "$d/tree" "packages/sym" && { printf 'symlink segment not rejected\n' >&2; exit 1; }
+    npm_ws_path_has_no_symlinks "$d/tree" "packages/../real" && { printf 'dotdot segment not rejected\n' >&2; exit 1; }
+    npm_ws_path_has_no_symlinks "$d/tree" "real" || { printf 'clean path rejected\n' >&2; exit 1; }
+  ) || tbl_rc=$?
+  [[ "$tbl_rc" -eq 0 ]] || { fail "$FUNCNAME"; return; }
+  pass "$FUNCNAME"
+}
+
+case_npm_workspace_gate_readers_and_non_workspace_control() {
+  # Change A: verify all three live gate-side readers on a covered 2-member workspace
+  # and a non-workspace control project (plus an out-of-step workspace member refusal).
+  prepare_case "ws-gate-readers"
+  local clean_npm='{"metadata":{"vulnerabilities":{"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}}}'
+  local ws="$CASE_DIR/ws" single="$CASE_DIR/single" ws_ahead="$CASE_DIR/ws-ahead" ws_unres="$CASE_DIR/ws-unres" ws_sel="$CASE_DIR/ws-sel"
+  mkdir -p "$ws/packages/ui" "$ws/packages/web" "$single" "$ws_ahead/packages/ui" "$ws_unres" "$ws_sel"
+
+  printf '{"name":"ws","version":"1.0.0","workspaces":["packages/*"]}\n' > "$ws/package.json"
+  printf '{"name":"@ws/ui","version":"1.0.0","dependencies":{"kept":"1.0.0"}}\n' > "$ws/packages/ui/package.json"
+  printf '{"name":"@ws/web","version":"1.0.0","dependencies":{"kept":"1.0.0"}}\n' > "$ws/packages/web/package.json"
+  cat > "$ws/package-lock.json" <<'JSON'
+{"lockfileVersion":3,"packages":{"":{"name":"ws","workspaces":["packages/*"]},"packages/ui":{"name":"@ws/ui","version":"1.0.0","dependencies":{"kept":"1.0.0"}},"node_modules/@ws/ui":{"resolved":"packages/ui","link":true},"packages/web":{"name":"@ws/web","version":"1.0.0","dependencies":{"kept":"1.0.0"}},"node_modules/@ws/web":{"resolved":"packages/web","link":true},"node_modules/kept":{"version":"1.0.0"}}}
+JSON
+
+  printf '{"name":"single","version":"1.0.0","dependencies":{"kept":"1.0.0"}}\n' > "$single/package.json"
+  printf '{"lockfileVersion":3,"packages":{"":{"name":"single","dependencies":{"kept":"1.0.0"}}}}\n' > "$single/package-lock.json"
+
+  cp -a "$ws/package.json" "$ws/package-lock.json" "$ws_ahead/"
+  printf '{"name":"@ws/ui","version":"1.0.0","dependencies":{"kept":"1.0.0","ahead":"2.0.0"}}\n' > "$ws_ahead/packages/ui/package.json"
+
+  # the review's reproduction: spec and entry agree, no record says which version `kept` is
+  cp -a "$ws/package.json" "$ws/packages" "$ws_unres/"
+  jq -c 'del(.packages["node_modules/kept"])' "$ws/package-lock.json" > "$ws_unres/package-lock.json"
+
+  # review round 2: the same covered workspace, with a project .npmrc that makes the root's audit read one workspace only
+  cp -a "$ws/package.json" "$ws/package-lock.json" "$ws/packages" "$ws_sel/"
+  printf 'workspace=@ws/ui\n' > "$ws_sel/.npmrc"
+
+  local layout_dir="${SAFE_AUDIT%/*}"
+  local rc=0
+
+  # 1. safe_gate_lockdiff_scan_project (today's npm dedupe/prune path, lane off):
+  #    covered workspace passes (was false rc=100 on base), non-workspace passes, out-of-step refuses 100.
+  local ld_ws="$CASE_DIR/ld-ws" ld_single="$CASE_DIR/ld-single" ld_ahead="$CASE_DIR/ld-ahead"
+  mkdir -p "$ld_ws" "$ld_single" "$ld_ahead"
+  run_ld_reader() {
+    local proj="$1" scratch="$2" out="$3" err="$4"
+    (
+      export HOME="$CASE_DIR/home" PATH="$MOCKBIN:/usr/bin:/bin" \
+        SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
+        SAFE_AUDIT_SCAN_NO_CACHE=1 NPM_RC=0 NPM_OUT="$clean_npm"
+      # shellcheck source=/dev/null
+      source "$ROOT/tests/lib/gate-lib-under-test.sh"
+      SAFE_DIR="$layout_dir"
+      SAFE_GATE_AUDIT_EXE="$SAFE_AUDIT"
+      SAFE_GATE_TOOL=npm
+      cp -- "$proj/package.json" "$scratch/package.json"
+      cp -- "$proj/package-lock.json" "$scratch/package-lock.json"
+      # as the gate does before it mirrors the manifests: the projection is scanned under the project's own npm configuration
+      [[ ! -f "$proj/.npmrc" ]] || cp -- "$proj/.npmrc" "$scratch/.npmrc"
+      safe_gate_npm_lockdiff_mirror_manifests "$proj" "$scratch" dedupe
+      safe_gate_lockdiff_scan_project "$scratch" dedupe
+    ) >"$out" 2>"$err"
+  }
+  rc=0; run_ld_reader "$ws" "$ld_ws" "$CASE_DIR/ld-ws.out" "$CASE_DIR/ld-ws.err" || rc=$?
+  [[ "$rc" -eq 0 && ! -s "$CASE_DIR/ld-ws.err" ]] || { printf 'lockdiff ws rc=%s err=%s\n' "$rc" "$(cat "$CASE_DIR/ld-ws.err")" >&2; fail "$FUNCNAME (lockdiff ws)"; return; }
+  rc=0; run_ld_reader "$single" "$ld_single" "$CASE_DIR/ld-s.out" "$CASE_DIR/ld-s.err" || rc=$?
+  [[ "$rc" -eq 0 && ! -s "$CASE_DIR/ld-s.err" ]] || { printf 'lockdiff single rc=%s err=%s\n' "$rc" "$(cat "$CASE_DIR/ld-s.err")" >&2; fail "$FUNCNAME (lockdiff single)"; return; }
+  rc=0; run_ld_reader "$ws_ahead" "$ld_ahead" "$CASE_DIR/ld-a.out" "$CASE_DIR/ld-a.err" || rc=$?
+  [[ "$rc" -eq 100 ]] && grep -Fq 'projected dependency scanner failure (npm-audit' "$CASE_DIR/ld-a.err" \
+    || { printf 'lockdiff ahead rc=%s err=%s\n' "$rc" "$(cat "$CASE_DIR/ld-a.err")" >&2; fail "$FUNCNAME (lockdiff ahead)"; return; }
+
+  local ld_unres="$CASE_DIR/ld-unres"; mkdir -p "$ld_unres"
+  rc=0; run_ld_reader "$ws_unres" "$ld_unres" "$CASE_DIR/ld-u.out" "$CASE_DIR/ld-u.err" || rc=$?
+  [[ "$rc" -eq 100 ]] && grep -Fq 'projected dependency scanner failure (npm-audit' "$CASE_DIR/ld-u.err" \
+    || { printf 'lockdiff unresolved rc=%s err=%s\n' "$rc" "$(cat "$CASE_DIR/ld-u.err")" >&2; fail "$FUNCNAME (lockdiff unresolved)"; return; }
+
+  local ld_sel="$CASE_DIR/ld-sel"; mkdir -p "$ld_sel"
+  rc=0; run_ld_reader "$ws_sel" "$ld_sel" "$CASE_DIR/ld-sel.out" "$CASE_DIR/ld-sel.err" || rc=$?
+  [[ "$rc" -eq 100 ]] && grep -Fq 'projected dependency scanner failure (npm-audit' "$CASE_DIR/ld-sel.err" \
+    || { printf 'lockdiff root-selects rc=%s err=%s\n' "$rc" "$(cat "$CASE_DIR/ld-sel.err")" >&2; fail "$FUNCNAME (lockdiff root selects)"; return; }
+
+  # 2. safe_gate_scan_project (today's project preflight broken check): both pass with empty stderr.
+  run_gs_reader() {
+    local proj="$1" out="$2" err="$3"
+    (
+      cd "$proj"
+      export HOME="$CASE_DIR/home" PATH="$MOCKBIN:/usr/bin:/bin" \
+        SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
+        SAFE_AUDIT_SCAN_NO_CACHE=1 NPM_RC=0 NPM_OUT="$clean_npm"
+      # shellcheck source=/dev/null
+      source "$ROOT/tests/lib/gate-lib-under-test.sh"
+      SAFE_DIR="$layout_dir"
+      SAFE_GATE_AUDIT_EXE="$SAFE_AUDIT"
+      SAFE_GATE_TOOL=npm
+      safe_gate_scan_project npm
+    ) >"$out" 2>"$err"
+  }
+  rc=0; run_gs_reader "$ws" "$CASE_DIR/gs-ws.out" "$CASE_DIR/gs-ws.err" || rc=$?
+  [[ "$rc" -eq 0 && ! -s "$CASE_DIR/gs-ws.err" ]] || { printf 'gate_scan ws rc=%s err=%s\n' "$rc" "$(cat "$CASE_DIR/gs-ws.err")" >&2; fail "$FUNCNAME (gate_scan ws)"; return; }
+  rc=0; run_gs_reader "$single" "$CASE_DIR/gs-s.out" "$CASE_DIR/gs-s.err" || rc=$?
+  [[ "$rc" -eq 0 && ! -s "$CASE_DIR/gs-s.err" ]] || { printf 'gate_scan single rc=%s err=%s\n' "$rc" "$(cat "$CASE_DIR/gs-s.err")" >&2; fail "$FUNCNAME (gate_scan single)"; return; }
+
+  # 3. safe install --project --yes (bin/safe broken_tools/unrun_tools): covered workspace has no `not run:` line.
+  run_si_reader() {
+    local proj="$1" out="$2" err="$3"
+    (
+      cd "$proj"
+      env HOME="$CASE_DIR/home" PATH="$MOCKBIN:/usr/bin:/bin" \
+        SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
+        SAFE_DATA_DIR="$CASE_DIR/safe-data" SAFE_AUDIT_SCAN_NO_CACHE=1 NPM_RC=0 NPM_OUT="$clean_npm" \
+        "$layout_dir/safe" install --project --yes
+    ) >"$out" 2>"$err"
+  }
+  rc=0; run_si_reader "$ws" "$CASE_DIR/si-ws.out" "$CASE_DIR/si-ws.err" || rc=$?
+  [[ "$rc" -eq 0 ]] && ! grep -Fq 'not run:' "$CASE_DIR/si-ws.out" \
+    || { printf 'safe install ws rc=%s out=%s err=%s\n' "$rc" "$(cat "$CASE_DIR/si-ws.out")" "$(cat "$CASE_DIR/si-ws.err")" >&2; fail "$FUNCNAME (safe install ws)"; return; }
+  rc=0; run_si_reader "$single" "$CASE_DIR/si-s.out" "$CASE_DIR/si-s.err" || rc=$?
+  [[ "$rc" -eq 0 ]] && ! grep -Fq 'not run:' "$CASE_DIR/si-s.out" \
+    || { printf 'safe install single rc=%s out=%s\n' "$rc" "$(cat "$CASE_DIR/si-s.out")" >&2; fail "$FUNCNAME (safe install single)"; return; }
+  rc=0; run_si_reader "$ws_unres" "$CASE_DIR/si-u.out" "$CASE_DIR/si-u.err" || rc=$?
+  [[ "$rc" -eq 0 ]] && grep -Fq 'not run:' "$CASE_DIR/si-u.out" \
+    || { printf 'safe install unresolved rc=%s out=%s\n' "$rc" "$(cat "$CASE_DIR/si-u.out")" >&2; fail "$FUNCNAME (safe install unresolved)"; return; }
+  rc=0; run_si_reader "$ws_sel" "$CASE_DIR/si-sel.out" "$CASE_DIR/si-sel.err" || rc=$?
+  [[ "$rc" -eq 0 ]] && grep -Fq 'not run:' "$CASE_DIR/si-sel.out" \
+    || { printf 'safe install root-selects rc=%s out=%s\n' "$rc" "$(cat "$CASE_DIR/si-sel.out")" >&2; fail "$FUNCNAME (safe install root selects)"; return; }
+  pass "$FUNCNAME"
+}
+
 main() {
   local case
   for case in \
@@ -1147,7 +1760,15 @@ main() {
     case_composer_refusal_without_a_lock_stays_an_error \
     case_composer_no_packages_is_a_clean_result_not_an_error \
     case_ecosystem_audits_carry_the_root_they_ran_in \
-    case_local_and_remote_normalizers_stay_identical
+    case_local_and_remote_normalizers_stay_identical \
+    case_npm_workspace_members_covered_by_root_lockfile \
+    case_npm_workspace_non_members_and_boundaries_stay_unsupported \
+    case_npm_workspace_manifest_ahead_of_lockfile_stays_gap \
+    case_npm_workspace_unresolved_dependency_stays_gap \
+    case_npm_workspace_root_configuration_selecting_workspaces_stays_gap \
+    case_npm_workspace_root_not_ok_leaves_members_uncovered \
+    case_npm_workspace_membership_and_comparison_table \
+    case_npm_workspace_gate_readers_and_non_workspace_control
   do
     "$case"
   done
