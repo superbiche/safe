@@ -253,6 +253,8 @@ type lockEntry struct {
 	devDependencies      map[string]string
 	optionalDependencies map[string]string
 	peerDependencies     map[string]string
+	// peerOptional names the peers peerDependenciesMeta marks optional (edge type peerOptional)
+	peerOptional map[string]bool
 
 	path         string
 	expectedName string
@@ -351,6 +353,22 @@ func decodeEntry(raw json.RawMessage) (lockEntry, error) {
 	entry.devDependencies = decodeDepMap("devDependencies")
 	entry.optionalDependencies = decodeDepMap("optionalDependencies")
 	entry.peerDependencies = decodeDepMap("peerDependencies")
+	if rawMeta, ok := members["peerDependenciesMeta"]; ok {
+		var meta map[string]json.RawMessage
+		if json.Unmarshal(rawMeta, &meta) == nil {
+			for name, one := range meta {
+				var flags struct {
+					Optional bool `json:"optional"`
+				}
+				if json.Unmarshal(one, &flags) == nil && flags.Optional {
+					if entry.peerOptional == nil {
+						entry.peerOptional = map[string]bool{}
+					}
+					entry.peerOptional[name] = true
+				}
+			}
+		}
+	}
 	return entry, nil
 }
 
@@ -598,16 +616,19 @@ func (e *lockEntry) deselected(sel Selection) bool {
 	if e.Peer && sel.omits("peer") {
 		return true
 	}
-	if e.Optional {
-		// Platform deselection is provable only against a platform that was
-		// stated: an empty field proves nothing, and the entry stays required.
-		if sel.OS != "" && !constraintMatches(e.OS, sel.OS) ||
-			sel.CPU != "" && !constraintMatches(e.CPU, sel.CPU) ||
-			sel.Libc != "" && !constraintMatches(e.Libc, sel.Libc) {
-			return true
-		}
+	return e.platformExcluded(sel)
+}
+
+// platformExcluded: an optional entry whose own os, cpu or libc constraint excludes the platform that was stated.
+// Platform deselection is provable only against a platform that was stated: an empty field proves nothing, and the
+// entry stays required. These entries are the seeds of the optional set (optionalset.go).
+func (e *lockEntry) platformExcluded(sel Selection) bool {
+	if !e.Optional {
+		return false
 	}
-	return false
+	return sel.OS != "" && !constraintMatches(e.OS, sel.OS) ||
+		sel.CPU != "" && !constraintMatches(e.CPU, sel.CPU) ||
+		sel.Libc != "" && !constraintMatches(e.Libc, sel.Libc)
 }
 
 func stringList(raw json.RawMessage) []string {
@@ -738,6 +759,7 @@ func verifyTree(lockfile []byte, projectRoot, treeParent, treeRoot string, membe
 		sel:          selection,
 		memberSet:    selection.memberSet(),
 		reachable:    computeReachable(lock, selection),
+		optSet:       computeOptionalSet(lock, selection),
 		seen:         map[string]bool{},
 		present:      map[string]bool{},
 		presentLinks: map[string]bool{},
@@ -918,6 +940,7 @@ type verifier struct {
 	sel          Selection
 	memberSet    map[string]bool
 	reachable    map[string]bool
+	optSet       map[string]bool // the optional set of the judged lockfile (optionalset.go)
 	report       *TreeReport
 	seen         map[string]bool // problem dedup
 	present      map[string]bool // entry paths found as directories
@@ -935,6 +958,17 @@ func (v *verifier) problem(p TreeProblem) {
 
 func (v *verifier) isSelectionDeselected(key string) bool {
 	return v.reachable != nil && !v.reachable[key]
+}
+
+// entryDeselected: the entry's own fields deselect it, or it belongs to the optional set and says so (optional: true).
+func (v *verifier) entryDeselected(key string, entry *lockEntry) bool {
+	return entry.deselected(v.sel) || v.optSet[key] && entry.Optional
+}
+
+// provenAbsent is the one question every site asks before it excuses an entry the tree does not hold: the
+// selection deselects it, its own fields or the optional set do, or an ancestor it lives in is deselected and absent.
+func (v *verifier) provenAbsent(key string, entry *lockEntry) bool {
+	return v.isSelectionDeselected(key) || v.entryDeselected(key, entry) || v.ancestorDeselected(key)
 }
 
 func (v *verifier) projectAbs(rel string) string {
@@ -988,7 +1022,7 @@ func (v *verifier) run() {
 				continue
 			}
 			entry := v.lock.entries[key]
-			if v.isSelectionDeselected(key) || entry.deselected(v.sel) || v.ancestorDeselected(key) {
+			if v.provenAbsent(key, entry) {
 				v.report.Absent++
 				continue
 			}
@@ -1027,7 +1061,7 @@ func (v *verifier) run() {
 					continue
 				}
 				entry := v.lock.entries[key]
-				if v.isSelectionDeselected(key) || entry.deselected(v.sel) || v.ancestorDeselected(key) {
+				if v.provenAbsent(key, entry) {
 					v.report.Absent++
 					continue
 				}
@@ -1281,7 +1315,7 @@ func (v *verifier) chain(rel string) pathState {
 func (v *verifier) ancestorDeselected(key string) bool {
 	for parent := parentEntry(key); parent != ""; parent = parentEntry(parent) {
 		entry, ok := v.lock.entries[parent]
-		if !ok || !entry.deselected(v.sel) {
+		if !ok || !v.entryDeselected(parent, entry) {
 			continue
 		}
 		if _, err := os.Lstat(v.abs(parent)); errors.Is(err, os.ErrNotExist) {
@@ -1304,7 +1338,7 @@ func parentEntry(key string) string {
 func (v *verifier) checkEntry(entry *lockEntry) {
 	key := entry.path
 	base := TreeProblem{Path: key, Name: entry.expectedName, Version: entry.Version}
-	deselected := v.isSelectionDeselected(key) || entry.deselected(v.sel) || v.ancestorDeselected(key)
+	deselected := v.provenAbsent(key, entry)
 	state := v.chain(key)
 	switch state {
 	case stateAbsent:
@@ -1806,7 +1840,7 @@ func (v *verifier) checkHiddenLockfile() {
 			// is absent and provably deselected, by the same rule the tree
 			// walk applies, is consistent with the tree; the flag npm wrote
 			// is not what excuses it.
-			if v.isSelectionDeselected(key) || want.deselected(v.sel) || v.ancestorDeselected(key) {
+			if v.provenAbsent(key, want) {
 				continue
 			}
 			v.problem(TreeProblem{Path: key, Problem: TreeHiddenLockfileInconsistent, Name: want.expectedName, Version: want.Version, Detail: "npm recorded an entry the tree does not hold"})
