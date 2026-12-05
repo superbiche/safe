@@ -335,9 +335,12 @@ represented by the key. Nothing is cached when:
 
 Beyond the manifests and lockfiles discovery finds, the key also hashes the
 per-root inputs that decide what a scanner *asks*: `.npmrc` (which registry
-`npm audit` queries), `.safe-audit` (which ecosystems are audited at all), and
-every known evidence name that exists as a **symlink** — discovery walks
-regular files, but `npm audit` reads the link happily.
+`npm audit` queries), `.safe-audit` (which ecosystems are audited at all),
+`setup.cfg` and `setup.py` (the dynamic dependencies pip-audit resolves when it
+audits a `pyproject.toml` by path: a change there alone, the pyproject
+unchanged, is a miss), and every known evidence name that exists as a
+**symlink** — discovery walks regular files, but `npm audit` reads the link
+happily.
 
 The **scanner set** is part of the key too: each tool's presence and, when
 present, its path, size and mtime. Installing pip-audit gains a project Python
