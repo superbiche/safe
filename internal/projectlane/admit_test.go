@@ -126,6 +126,41 @@ func TestAdmitLockfileDependencyEdges(t *testing.T) {
 	}
 }
 
+// An `npm:` alias is refused by default (the lane cannot bind it); with AllowRegistryAliases (the gate's lockfile-only route,
+// ticket 2479) an alias whose target is a registry package is admitted and its target is the name the registry rules check,
+// while an alias to a git, file or remote source, a nameless target or a nested alias stays refused.
+func TestAdmitRegistryAliasesOnlyWhenAllowed(t *testing.T) {
+	lock := writeAdmitFile(t, "package-lock.json", `{"lockfileVersion":3,"packages":{"":{"dependencies":{"@isaacs/cliui":"^8.0.2"}},
+	  "node_modules/@isaacs/cliui":{"version":"8.0.2","dependencies":{"string-width":"^5.1.2","string-width-cjs":"npm:string-width@^4.2.0"}},
+	  "node_modules/string-width-cjs":{"name":"string-width","version":"4.2.3"}}}`)
+	if got, err := Admit(AdmitInput{LockfileFile: lock}); err != nil || got.Ok || !strings.Contains(refusalWheres(got), "string-width-cjs") {
+		t.Fatalf("an alias was admitted without the option: %+v err=%v", got, err)
+	}
+	got, err := Admit(AdmitInput{LockfileFile: lock, AllowRegistryAliases: true})
+	if err != nil || !got.Ok {
+		t.Fatalf("a registry alias was refused with the option: %+v err=%v", got, err)
+	}
+	found := false
+	for _, name := range got.Names {
+		found = found || name == "string-width"
+	}
+	if !found {
+		t.Fatalf("the alias target is not among the names the registry rules check: %v", got.Names)
+	}
+	for _, target := range []string{"npm:x@github:user/repo", "npm:x@file:../x", "npm:x@https://example.invalid/x.tgz", "npm:@1.0.0", "npm:npm:x@1.0.0", "npm:"} {
+		manifest := writeAdmitFile(t, "package.json", `{"name":"p","version":"1.0.0","dependencies":{"y":"`+target+`"}}`)
+		got, err := Admit(AdmitInput{ManifestFile: manifest, AllowRegistryAliases: true})
+		if err != nil || got.Ok {
+			t.Fatalf("alias %q was admitted: %+v err=%v", target, got, err)
+		}
+	}
+	// overrides stay strict
+	manifest := writeAdmitFile(t, "package.json", `{"name":"p","version":"1.0.0","dependencies":{"y":"^1.0.0"},"overrides":{"y":"npm:z@1.0.0"}}`)
+	if got, err := Admit(AdmitInput{ManifestFile: manifest, AllowRegistryAliases: true}); err != nil || got.Ok {
+		t.Fatalf("an alias in overrides was admitted: %+v err=%v", got, err)
+	}
+}
+
 func TestAdmitRegistriesOnParsedIdentities(t *testing.T) {
 	cfg := func(body string) string { return writeAdmitFile(t, "config.json", body) }
 	manifest := writeAdmitFile(t, "package.json", `{"dependencies":{"@priv/lib":"^1.0.0","plain":"^1.0.0"}}`)

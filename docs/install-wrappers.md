@@ -235,8 +235,9 @@ command line) is the way out of such a lockfile, so in a session with no
 operator it is judged on the lockfile it would write rather than refused
 (ticket 2479; with `install.project_lane` off — the lane judges these commands
 on what they introduce). Before anything is written: every source the
-arguments, `package.json` and `package-lock.json` name is a registry package
-(no workspace root, no shrinkwrap); the npm that projects is 12 or later
+arguments, `package.json` and `package-lock.json` name is a registry package,
+an `npm:` alias counting when its target is one and being audited as that
+target (no workspace root, no shrinkwrap); the npm that projects is 12 or later
 (older ones run a git dependency's preparation scripts while they resolve,
 `--ignore-scripts` or not); a scan of the root files alone finds the critical
 there (one in another lockfile of the project is not this command's to

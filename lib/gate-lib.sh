@@ -4188,7 +4188,7 @@ safe_gate_npm_lockdiff_preflight() {
 #   - the command is one npm reads as lockfile-only (`--package-lock-only` on the command line, and npm's effective
 #     configuration for the projection says so), in a project with package.json and package-lock.json and no shrinkwrap;
 #   - every source the arguments, the manifest and the lockfile name is a registry package (safe-core project-admit, before the
-#     projection and again on its result); a workspace root is not judged (the projection holds the root files only);
+#     projection and again on its result; an `npm:` alias counts when its target is one); a workspace root is not judged (the projection holds the root files only);
 #   - the npm that projects is 12 or later: older ones run a git dependency's preparation (its scripts) while they resolve, even
 #     with --ignore-scripts, and resolution can meet a git dependency in fresh registry metadata;
 #   - the project's own lockfile holds the critical (a scan of the root files alone), so the command can remove it;
@@ -4239,7 +4239,9 @@ safe_gate_npm_lock_only_route_refuse() {
 safe_gate_npm_lock_only_route_admit() {
   local subcommand="$1" safe_core="$2" what="$3" doc="" rc=0 first=""
   shift 3
-  doc="$("${safe_core}" project-admit "$@" 2>/dev/null)" || rc=$?
+  # An `npm:` alias whose target is a registry package is admitted (it is in most trees, @isaacs/cliui's string-width-cjs):
+  # lockdiff audits it under the registry name it points at, and the scans read it as that package.
+  doc="$("${safe_core}" project-admit --allow-registry-aliases "$@" 2>/dev/null)" || rc=$?
   if (( rc != 0 )) || ! jq -e 'type == "object" and .schema_version == 1 and (.ok | type == "boolean") and (.refusals | type == "array")
       and (.ok == ((.refusals | length) == 0))' <<<"${doc}" >/dev/null 2>&1; then
     safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — the sources of ${what} cannot be read (project-admit exit ${rc}; audit-infrastructure breakage, not a package finding); repair the manifest or lockfile and retry; details: safe explain"

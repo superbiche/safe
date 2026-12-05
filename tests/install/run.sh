@@ -4067,6 +4067,49 @@ case_npm_lock_only_remediation_refuses_a_critical_outside_the_root_lockfile() {
   pass "$FUNCNAME"
 }
 
+case_npm_lock_only_remediation_admits_a_registry_alias() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local manifest before after bumped gitalias
+  # an `npm:` alias to a registry package (@isaacs/cliui's string-width-cjs, in most trees) does not stop the route; what an
+  # alias introduces is audited under the registry name it points at; an alias to a git source stays refused
+  manifest='{"name":"lockonly-test","version":"1.0.0","dependencies":{"fixme":"^1.0.0","@isaacs/cliui":"^8.0.2"}}'
+  before="$(jq -c '.packages[""].dependencies["@isaacs/cliui"] = "^8.0.2"
+    | .packages["node_modules/@isaacs/cliui"] = {"version":"8.0.2","resolved":"https://registry.npmjs.org/@isaacs/cliui/-/cliui-8.0.2.tgz","integrity":"sha512-EEEE","dependencies":{"string-width-cjs":"npm:string-width@^4.2.0"}}
+    | .packages["node_modules/string-width-cjs"] = {"name":"string-width","version":"4.2.3","resolved":"https://registry.npmjs.org/string-width/-/string-width-4.2.3.tgz","integrity":"sha512-DDDD"}' <<<"${LOCK_ONLY_BEFORE}")"
+  after="$(jq -c '.packages["node_modules/fixme"] = {"version":"1.0.1","resolved":"https://registry.npmjs.org/fixme/-/fixme-1.0.1.tgz","integrity":"sha512-BBBB"}' <<<"${before}")"
+  prepare_lock_only_case "npm-lock-only-remediation-alias"
+  printf '%s\n' "${manifest}" > "${WORK_DIR}/package.json"
+  printf '%s\n' "${before}" > "${WORK_DIR}/package-lock.json"
+  SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCK_MUTATION_JSON="${after}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+  assert_status 0 "$FUNCNAME" || return
+  assert_project_lockfile_is "${after}" "$FUNCNAME" || return
+  assert_npm_ran_only_probes "$FUNCNAME" || return
+  # the alias moves: the audit is of the package it points at, never of the install-path name
+  bumped="$(jq -c '.packages["node_modules/string-width-cjs"] = {"name":"string-width","version":"4.2.4","resolved":"https://registry.npmjs.org/string-width/-/string-width-4.2.4.tgz","integrity":"sha512-FFFF"}' <<<"${after}")"
+  prepare_lock_only_case "npm-lock-only-remediation-alias-moves"
+  printf '%s\n' "${manifest}" > "${WORK_DIR}/package.json"
+  printf '%s\n' "${before}" > "${WORK_DIR}/package-lock.json"
+  SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCK_MUTATION_JSON="${bumped}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+  assert_status 0 "$FUNCNAME (alias moves)" || return
+  assert_log_contains $'AUDIT\tpackage-audit\tstring-width@4.2.4\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall' "$FUNCNAME (alias moves)" || return
+  assert_log_not_contains_fragment 'string-width-cjs@' "$FUNCNAME (alias moves)" || return
+  assert_project_lockfile_is "${bumped}" "$FUNCNAME (alias moves)" || return
+  # an alias to a git source: not judged, nothing runs
+  gitalias="$(jq -c '.packages["node_modules/@isaacs/cliui"].dependencies["string-width-cjs"] = "npm:string-width@github:someone/string-width"' <<<"${before}")"
+  prepare_lock_only_case "npm-lock-only-remediation-alias-git"
+  printf '%s\n' "${manifest}" > "${WORK_DIR}/package.json"
+  printf '%s\n' "${gitalias}" > "${WORK_DIR}/package-lock.json"
+  SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCK_MUTATION_JSON="${after}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+  assert_status 102 "$FUNCNAME (git alias)" || return
+  [[ "$(tail -n 1 "${ERR_FILE}")" == *'an alias whose target is not a registry package (git)'* ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME (git alias, final line)"; return 1; }
+  assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME (git alias)" || return
+  assert_project_lockfile_is "${gitalias}" "$FUNCNAME (git alias)" || return
+  pass "$FUNCNAME"
+}
+
 case_npm_lock_only_remediation_keeps_git_off() {
   skip_lockdiff_case "$FUNCNAME" || return
   local script label
@@ -19423,6 +19466,7 @@ main() {
     case_npm_lock_only_remediation_refuses_a_critical_outside_the_root_lockfile \
     case_npm_lock_only_remediation_needs_npm_audit_coverage \
     case_npm_lock_only_remediation_keeps_git_off \
+    case_npm_lock_only_remediation_admits_a_registry_alias \
     case_npm_lockdiff_refuses_cwd_dependent_config \
     case_npm_lockdiff_refuses_hidden_config_expansion \
     case_npm_lockdiff_refuses_nonregistry_reify_candidate \
