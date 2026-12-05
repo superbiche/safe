@@ -89,14 +89,17 @@ npm_dir_of() {
 }
 
 lane_env_file() { printf 'PATH=%s:/usr/local/bin:/usr/bin:/bin\0HOME=%s\0' "$1/bin" "${WORK}/home" > "${WORK}/env"; }
+# the remote-source argument of a call is the gate's own (safe_gate_lane_remote_args): a projection carries it, no other call does
+# shellcheck source=tests/lib/lane-npm-args.sh
+source "${ROOT}/tests/lib/lane-npm-args.sh"
 npm_in() { # <node dir> <cwd> <npm args…>
-  local node="$1" cwd="$2"
+  local node="$1" cwd="$2" gate_extra=()
   shift 2
-  ( cd "${cwd}" && env -i HOME="${WORK}/home" PATH="${node}/bin:/usr/local/bin:/usr/bin:/bin" "${node}/bin/npm" "$@" )
+  mapfile -t gate_extra < <(lane_args_for "${node}" "$@")
+  ( cd "${cwd}" && env -i HOME="${WORK}/home" PATH="${node}/bin:/usr/local/bin:/usr/bin:/bin" "${node}/bin/npm" "$@" ${gate_extra[@]+"${gate_extra[@]}"} )
 }
 dest_flags() {
   local ver="$1"
-  [[ "${ver}" != 12.* ]] || printf '%s\n' "--allow-remote=all"
   printf '%s\n' "--git=/bin/false" "--allow-git=none" "--cache=${WORK}/npm-cache-${ver}" "--logs-dir=${WORK}/npm-logs-${ver}" "--logs-max=0" "--replace-registry-host=never" "--update-notifier=false"
 }
 
@@ -915,7 +918,9 @@ STUB
   }
   bare_npm_live() { # <cwd> <npm args...>
     local bcwd="$1"; shift
-    ( cd "${bcwd}" && env -i HOME="${live_home}" TMPDIR="${TMPDIR:-/tmp}" PATH="${real_bin}:/usr/bin:/bin" "${real_bin}/npm" "$@" </dev/null )
+    local gate_extra=()
+    mapfile -t gate_extra < <(lane_args_for "${node}" "$@")
+    ( cd "${bcwd}" && env -i HOME="${live_home}" TMPDIR="${TMPDIR:-/tmp}" PATH="${real_bin}:/usr/bin:/bin" "${real_bin}/npm" "$@" ${gate_extra[@]+"${gate_extra[@]}"} </dev/null )
   }
 
   # Rich standalone fixture: plain dep + depth-4 transitive chain + optional dep + peer dep!
