@@ -242,11 +242,14 @@ arguments, `package.json` and `package-lock.json` name is a registry package
 there (one in another lockfile of the project is not this command's to
 remove); the command is projected in a scratch copy exactly as `npm dedupe`
 and `npm prune` are (the same configuration guards, scripts off, and npm's own
-configuration must read it as lockfile-only), and npm, asked `npm prefix` with
+configuration must read it as lockfile-only), with git off as the project lane
+runs npm (`--git=/bin/false --allow-git=none`, which the command's arguments
+must not undo), and npm, asked `npm prefix` with
 the command's own arguments inside the copy, must name the copy, so no
 spelling of a prefix or a global location moves it; the projected lockfile is
 scanned afresh (no scan cache) and must carry no critical finding in npm
-dependencies (nor unattributed), with npm's own audit among the scanners and
+dependencies (nor unattributed, nor in npm audit's own rows), with
+osv-scanner having read the lockfile and npm's own audit run at its root, and
 every scanner complete; every artifact it introduces passes the ordinary
 package audit. Then the judged
 `package.json` and `package-lock.json` are published by `safe-core
