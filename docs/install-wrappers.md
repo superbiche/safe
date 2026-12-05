@@ -249,11 +249,13 @@ must not undo), and npm, asked `npm prefix` with
 the command's own arguments inside the copy, must name the copy, so no
 spelling of a prefix or a global location moves it; every entry of the
 projected lockfile, changed or not, is bindable by the project lane's rule
-(`safe-core project-graph`): a registry tarball with its integrity at the
-canonical location of the very name and version the audit and the scans read,
-so a `resolved` or an alias's `name` that points elsewhere, an entry with no
-integrity or a source that is not a registry one stops the route (102); the
-projected lockfile is scanned afresh (no scan cache) and must carry no critical finding in npm
+(`safe-core project-graph`) with the public registry as the only expected
+host: a tarball with its integrity at the canonical location, on
+registry.npmjs.org, of the very name and version the audit and the scans
+read, or a bundled entry its bound parent covers; a `resolved` or an alias's
+`name` that points elsewhere, a tarball on a registry configured for a scope,
+an entry with no integrity, or any other source, a link or a local directory
+included, stops the route (102); the projected lockfile is scanned afresh (no scan cache) and must carry no critical finding in npm
 dependencies (nor unattributed, nor in npm audit's own rows), with
 osv-scanner having read the lockfile and npm's own audit run at its root, and
 every scanner complete; every artifact it introduces passes the ordinary

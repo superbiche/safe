@@ -4462,21 +4462,32 @@ safe_gate_npm_lock_only_route_in() {
     introduced+=("${name}@${version}")
   done <<<"${introduced_rows}"
 
-  # What is audited and scanned is each entry's name@version; the lockfile must name exactly those artifacts. Every entry of the
-  # lockfile it would write is held to the project lane's binding rule (project-graph): a registry tarball with an integrity, at
-  # the canonical location of that name and version on an expected host, or a bundled entry its bound parent covers. A `resolved`
-  # or a `name` that points elsewhere (an alias entry included), an entry with no integrity, or a source that is not a registry
-  # one, changed or not, is not judged.
-  if ! graph_doc="$("${safe_core}" project-graph ${registry_host_args[@]+"${registry_host_args[@]}"} "${proj}/package-lock.json" 2>/dev/null)" \
+  # What is audited and scanned is each entry's name@version, as the public registry serves it; the lockfile must name exactly
+  # those artifacts. Every entry of the lockfile it would write, changed or not, is held to the project lane's binding rule
+  # (project-graph) with the public registry as the only expected host: a registry tarball with an integrity at the canonical
+  # location of that name and version on registry.npmjs.org, or a bundled entry its bound parent covers. A `resolved` or a
+  # `name` that points elsewhere (an alias entry included), a tarball on another configured registry (a scope's), an entry with
+  # no integrity, or a source that is not a registry one, link or local directory included, is not judged.
+  if ! graph_doc="$("${safe_core}" project-graph "${proj}/package-lock.json" 2>/dev/null)" \
       || ! jq -e '.schema_version == 1 and (.bindability.bound | type == "boolean") and (.bindability.unbound | type == "array")
-        and (.bindability.bound == (.bindability.unbound | length == 0))' <<<"${graph_doc}" >/dev/null 2>&1; then
+        and (.bindability.bound == (.bindability.unbound | length == 0)) and (.graph.occurrences | type == "array")
+        and all(.graph.occurrences[]; (.path | type == "string") and (.kind | type == "string") and (.bundled | type == "boolean"))' \
+        <<<"${graph_doc}" >/dev/null 2>&1; then
     safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — the lockfile it would write cannot be analysed (audit-infrastructure breakage, not a package finding); repair the lockfile and retry; details: safe explain"
     return 100
   fi
   if ! jq -e '.bindability.bound == true' <<<"${graph_doc}" >/dev/null 2>&1; then
     unbound="$(jq -r '(.bindability.unbound | length) as $n | .bindability.unbound[0]
       | "\(.path): \(.name)@\(.version), \(.reason)" + (if $n > 1 then " (and \($n - 1) more)" else "" end)' <<<"${graph_doc}" 2>/dev/null)"
-    safe_gate_npm_lock_only_route_refuse "${subcommand}" "the lockfile it would write names an artifact that is not the registry tarball, with its integrity, of the name and version its audit reads ($(safe_gate_lane_clean "${unbound}")), so it cannot be judged; nothing was written"
+    safe_gate_npm_lock_only_route_refuse "${subcommand}" "the lockfile it would write names an artifact that is not the public registry's tarball, with its integrity, of the name and version its audit reads ($(safe_gate_lane_clean "${unbound}")), so it cannot be judged; nothing was written"
+    return $?
+  fi
+  # The binder admits a link or a local directory inside the project; this route judges registry artifacts only.
+  unbound="$(jq -r '[.graph.occurrences[] | select((.kind == "registry" or (.bundled and .kind == "unknown")) | not)]
+    | if length == 0 then "" else "\(.[0].path): \(.[0].kind)" + (if length > 1 then " (and \(length - 1) more)" else "" end) end' <<<"${graph_doc}" 2>/dev/null)" \
+    || unbound="unreadable"
+  if [[ -n "${unbound}" ]]; then
+    safe_gate_npm_lock_only_route_refuse "${subcommand}" "the lockfile it would write holds an entry that is not a registry artifact ($(safe_gate_lane_clean "${unbound}")), so it cannot be judged; nothing was written"
     return $?
   fi
 
