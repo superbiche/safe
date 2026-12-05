@@ -507,13 +507,20 @@ func Admit(in AdmitInput) (Admission, error) {
 				checkDep(where, name, text, in.AllowRegistryAliases, refuseManifest, addName, note)
 			}
 		}
+		// A `$name` reference denotes the spec npm itself reads for it: the first non-empty one in the root's
+		// devDependencies, optionalDependencies, dependencies, then peerDependencies (Arborist's edge.js,
+		// #calculateReferentialOverrideSpec). Another order would admit one spec while npm applies another, an
+		// alias declared twice included. A spec that is not a string is refused above, with the whole manifest.
 		rootDeps := map[string]string{}
-		for _, section := range []string{"peerDependencies", "devDependencies", "optionalDependencies", "dependencies"} {
+		for _, section := range []string{"devDependencies", "optionalDependencies", "dependencies", "peerDependencies"} {
 			if value, ok := manifest[section]; ok {
 				var deps map[string]any
 				if json.Unmarshal(value, &deps) == nil {
 					for name, spec := range deps {
-						if text, ok := spec.(string); ok {
+						if _, taken := rootDeps[name]; taken {
+							continue
+						}
+						if text, ok := spec.(string); ok && text != "" {
 							rootDeps[name] = text
 						}
 					}
