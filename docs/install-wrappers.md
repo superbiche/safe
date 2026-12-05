@@ -247,8 +247,13 @@ configuration must read it as lockfile-only), with git off as the project lane
 runs npm (`--git=/bin/false --allow-git=none`, which the command's arguments
 must not undo), and npm, asked `npm prefix` with
 the command's own arguments inside the copy, must name the copy, so no
-spelling of a prefix or a global location moves it; the projected lockfile is
-scanned afresh (no scan cache) and must carry no critical finding in npm
+spelling of a prefix or a global location moves it; every entry of the
+projected lockfile, changed or not, is bindable by the project lane's rule
+(`safe-core project-graph`): a registry tarball with its integrity at the
+canonical location of the very name and version the audit and the scans read,
+so a `resolved` or an alias's `name` that points elsewhere, an entry with no
+integrity or a source that is not a registry one stops the route (102); the
+projected lockfile is scanned afresh (no scan cache) and must carry no critical finding in npm
 dependencies (nor unattributed, nor in npm audit's own rows), with
 osv-scanner having read the lockfile and npm's own audit run at its root, and
 every scanner complete; every artifact it introduces passes the ordinary

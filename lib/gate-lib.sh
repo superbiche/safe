@@ -4274,6 +4274,7 @@ safe_gate_npm_lock_only_route_in() {
   local project_dir="" safe_core="" safe_core_version="" real_npm="" registry_hosts="" registry_host="" diff_json="" introduced_rows=""
   local proj="${scratch}/proj" manifest_sum="" lock_sum="" npmrc_sum="absent" rc=0 after="" state_dir="" bind_doc="" line=""
   local npm_version="" npm_major="" question="${scratch}/question" proj_physical="" prefix_answer="" root_critical="" route_config="" remaining=""
+  local graph_doc="" unbound=""
   # The projection's own settings, first on its command line (the user's arguments follow and are checked not to undo them): no
   # lockfile-only, no scripts, and no git at all — the project lane's pair (an unusable git binary and no git source allowed), so
   # no resolution step can clone, prepare or run a configured git, whatever the project's .npmrc names.
@@ -4460,6 +4461,24 @@ safe_gate_npm_lock_only_route_in() {
     fi
     introduced+=("${name}@${version}")
   done <<<"${introduced_rows}"
+
+  # What is audited and scanned is each entry's name@version; the lockfile must name exactly those artifacts. Every entry of the
+  # lockfile it would write is held to the project lane's binding rule (project-graph): a registry tarball with an integrity, at
+  # the canonical location of that name and version on an expected host, or a bundled entry its bound parent covers. A `resolved`
+  # or a `name` that points elsewhere (an alias entry included), an entry with no integrity, or a source that is not a registry
+  # one, changed or not, is not judged.
+  if ! graph_doc="$("${safe_core}" project-graph ${registry_host_args[@]+"${registry_host_args[@]}"} "${proj}/package-lock.json" 2>/dev/null)" \
+      || ! jq -e '.schema_version == 1 and (.bindability.bound | type == "boolean") and (.bindability.unbound | type == "array")
+        and (.bindability.bound == (.bindability.unbound | length == 0))' <<<"${graph_doc}" >/dev/null 2>&1; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — the lockfile it would write cannot be analysed (audit-infrastructure breakage, not a package finding); repair the lockfile and retry; details: safe explain"
+    return 100
+  fi
+  if ! jq -e '.bindability.bound == true' <<<"${graph_doc}" >/dev/null 2>&1; then
+    unbound="$(jq -r '(.bindability.unbound | length) as $n | .bindability.unbound[0]
+      | "\(.path): \(.name)@\(.version), \(.reason)" + (if $n > 1 then " (and \($n - 1) more)" else "" end)' <<<"${graph_doc}" 2>/dev/null)"
+    safe_gate_npm_lock_only_route_refuse "${subcommand}" "the lockfile it would write names an artifact that is not the registry tarball, with its integrity, of the name and version its audit reads ($(safe_gate_lane_clean "${unbound}")), so it cannot be judged; nothing was written"
+    return $?
+  fi
 
   # The lockfile it would write must hold no critical finding at all in npm's dependencies, on a scan of its own that npm's audit
   # covered.
