@@ -508,8 +508,21 @@ if [[ "${tool}" == "npm" && "${1:-}" == "config" && "${2:-}" == "list" ]]; then
     # platform reading of the same key, and an explicit fixture override wins
     # over everything.
     release_json="$(stub_release_age_json "$@")"
+    # npm reports package-lock-only in every `config list --json`, as the boolean it resolved: the environment, then the
+    # command line, the last occurrence winning (the lockfile-only route reads it, ticket 2479).
+    stub_plo=false
+    [[ "${npm_config_package_lock_only:-}" != "true" ]] || stub_plo=true
+    for arg in "$@"; do
+      [[ "${arg}" != "--" ]] || break
+      case "${arg}" in
+        --package-lock-only|--package-lock-only=true) stub_plo=true ;;
+        --no-package-lock-only|--package-lock-only=false) stub_plo=false ;;
+      esac
+    done
+    plo_json="{\"package-lock-only\":${stub_plo}}"
     jq -cn --argjson a "${effective_json}" --argjson b "${registry_json}" --argjson c "${platform_json}" --argjson r "${release_json}" \
-      --argjson d "${cwd_json}" --argjson e "${files_json}" --argjson g "${global_json}" --argjson h "${git_json}" '$b * $e * $c * $d * $r * $a * $g * $h' 2>/dev/null \
+      --argjson d "${cwd_json}" --argjson e "${files_json}" --argjson g "${global_json}" --argjson h "${git_json}" --argjson p "${plo_json}" \
+      '$b * $p * $e * $c * $d * $r * $a * $g * $h' 2>/dev/null \
       || printf '%s\n' "${effective_json}"
   else
     printf 'package-lock=true\nignore-scripts=true\n'
@@ -3793,6 +3806,163 @@ case_npm_lockdiff_manifest_copy_failure_is_one_line() {
   assert_err_contains_fragment 'cannot mirror in-project package.json manifests' "$FUNCNAME" || return
   [[ "$(wc -l < "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
   assert_count 0 $'REAL\tnpm\tdedupe' "${LOG_FILE}" "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+# Ticket 2479: with the lane off, a lockfile-only npm command in a project whose lockfile carries a critical finding is judged
+# on the lockfile it would write. The project scan (run in the project) reports the critical; the scan of the projection (run
+# in the scratch) reports none unless the case says so (SAFE_AUDIT_SCAN_CRITICAL makes every scan report one).
+LOCK_ONLY_MANIFEST='{"name":"lockonly-test","version":"1.0.0","dependencies":{"fixme":"^1.0.0"}}'
+LOCK_ONLY_BEFORE='{"name":"lockonly-test","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"lockonly-test","version":"1.0.0","dependencies":{"fixme":"^1.0.0"}},"node_modules/fixme":{"version":"1.0.0","resolved":"https://registry.npmjs.org/fixme/-/fixme-1.0.0.tgz","integrity":"sha512-AAAA"}}}'
+LOCK_ONLY_AFTER='{"name":"lockonly-test","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"lockonly-test","version":"1.0.0","dependencies":{"fixme":"^1.0.0"}},"node_modules/fixme":{"version":"1.0.1","resolved":"https://registry.npmjs.org/fixme/-/fixme-1.0.1.tgz","integrity":"sha512-BBBB"}}}'
+
+prepare_lock_only_case() {
+  prepare_lockdiff_case "$1"
+  # a lockfile-only command materialises nothing: the route needs no tree and leaves none
+  rmdir "${WORK_DIR}/node_modules"
+  printf '%s\n' "${LOCK_ONLY_MANIFEST}" > "${WORK_DIR}/package.json"
+  printf '%s\n' "${LOCK_ONLY_BEFORE}" > "${WORK_DIR}/package-lock.json"
+}
+
+# npm ran in the project for its configuration probes only (`npm config list`), never for the command.
+assert_npm_ran_only_probes() {
+  local label="$1"
+  if grep -P '^REAL\tnpm\t' "${LOG_FILE}" | grep -vqP '^REAL\tnpm\tconfig\tlist\t'; then
+    printf 'npm ran in the project:\n%s\n' "$(grep -P '^REAL\tnpm\t' "${LOG_FILE}")" >&2
+    fail "${label}"
+    return 1
+  fi
+}
+
+assert_project_lockfile_is() {
+  local expected="$1" label="$2"
+  if [[ "$(cat "${WORK_DIR}/package-lock.json")" != "${expected}" ]]; then
+    printf 'package-lock.json is:\n%s\nexpected:\n%s\nstderr:\n%s\n' "$(cat "${WORK_DIR}/package-lock.json")" "${expected}" "$(cat "${ERR_FILE}")" >&2
+    fail "${label}"
+    return 1
+  fi
+}
+
+case_npm_lock_only_remediation_publishes_the_judged_lockfile() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  prepare_lock_only_case "npm-lock-only-remediation-publishes"
+  SAFE_AUDIT_SCAN_CRITICAL_PROJECT="${WORK_DIR}" NPM_LOCK_MUTATION_JSON="${LOCK_ONLY_AFTER}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+  assert_status 0 "$FUNCNAME" || return
+  # judged in a projection, its scan, its introduced artifact audited; npm never ran in the project
+  assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\tinstall\t--package-lock-only' "$FUNCNAME" || return
+  assert_count 2 "$(printf 'AUDIT\trepo-audit\t.\t--deps-only\t--allow-missing-tools')" <(grep -F $'AUDIT\trepo-audit\t' "${LOG_FILE}" | cut -f1-5) "$FUNCNAME" || return
+  assert_log_contains $'AUDIT\tpackage-audit\tfixme@1.0.1\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall' "$FUNCNAME" || return
+  assert_npm_ran_only_probes "$FUNCNAME" || return
+  # the project holds the judged lockfile, byte for byte, and still no tree
+  assert_project_lockfile_is "${LOCK_ONLY_AFTER}" "$FUNCNAME" || return
+  [[ ! -e "${WORK_DIR}/node_modules" ]] || { printf 'a tree appeared\n' >&2; fail "$FUNCNAME"; return 1; }
+  assert_err_contains_fragment 'installs nothing and runs no script, so it is judged on the lockfile it would write' "$FUNCNAME" || return
+  [[ "$(tail -n 1 "${ERR_FILE}")" == *'the judged package.json and package-lock.json were published; nothing was installed and no script ran' ]] \
+    || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME (final line)"; return 1; }
+  # npm update takes the same route
+  prepare_lock_only_case "npm-lock-only-remediation-update"
+  SAFE_AUDIT_SCAN_CRITICAL_PROJECT="${WORK_DIR}" NPM_LOCK_MUTATION_JSON="${LOCK_ONLY_AFTER}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm update --package-lock-only' run_zsh
+  assert_status 0 "$FUNCNAME (update)" || return
+  assert_project_lockfile_is "${LOCK_ONLY_AFTER}" "$FUNCNAME (update)" || return
+  assert_npm_ran_only_probes "$FUNCNAME (update)" || return
+  pass "$FUNCNAME"
+}
+
+case_npm_lock_only_remediation_refuses_a_remaining_critical() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  prepare_lock_only_case "npm-lock-only-remediation-remaining"
+  # every scan reports a critical: the lockfile the command would write still carries one
+  SAFE_AUDIT_SCAN_CRITICAL=1 NPM_LOCK_MUTATION_JSON="${LOCK_ONLY_AFTER}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+  assert_status 102 "$FUNCNAME" || return
+  [[ "$(tail -n 1 "${ERR_FILE}")" == *'still carries 1 critical finding(s) in its npm dependencies (1 now), so nothing was written'* ]] \
+    || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME (final line)"; return 1; }
+  assert_project_lockfile_is "${LOCK_ONLY_BEFORE}" "$FUNCNAME" || return
+  assert_log_not_contains_fragment $'AUDIT\tpackage-audit' "$FUNCNAME" || return
+  assert_npm_ran_only_probes "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+case_npm_lock_only_remediation_audits_what_it_introduces() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  prepare_lock_only_case "npm-lock-only-remediation-introduced-block"
+  # the critical leaves, but the command introduces an artifact the ordinary audit blocks
+  local blocked
+  blocked="$(jq -c '.packages["node_modules/blockme"] = {"version":"2.0.0","resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-CCCC"}
+    | .packages[""].dependencies.blockme = "^2.0.0"' <<<"${LOCK_ONLY_AFTER}")"
+  SAFE_AUDIT_SCAN_CRITICAL_PROJECT="${WORK_DIR}" NPM_LOCK_MUTATION_JSON="${blocked}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+  assert_status 104 "$FUNCNAME" || return
+  assert_log_contains $'AUDIT\tpackage-audit\tblockme@2.0.0\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall' "$FUNCNAME" || return
+  assert_project_lockfile_is "${LOCK_ONLY_BEFORE}" "$FUNCNAME" || return
+  assert_npm_ran_only_probes "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+case_npm_lock_only_remediation_is_only_for_lockfile_only_commands() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local script label
+  # an install, a ci, an install-test and a negated lockfile-only flag keep the refusal of the project scan, and nothing is projected
+  for script in 'npm install' 'npm ci' 'npm install-test --package-lock-only' 'npm install --package-lock-only --no-package-lock-only'; do
+    label="$FUNCNAME (${script})"
+    prepare_lock_only_case "npm-lock-only-remediation-not-lock-only-$(( ++SCRATCH_SEQ ))"
+    SAFE_AUDIT_SCAN_CRITICAL_PROJECT="${WORK_DIR}" NPM_LOCK_MUTATION_JSON="${LOCK_ONLY_AFTER}" \
+      SAFE_INSTALL_TEST_SCRIPT="${script}" run_zsh
+    assert_status 102 "${label}" || return
+    [[ "$(tail -n 1 "${ERR_FILE}")" == *'safe audit repo-audit found critical findings and this shell is non-interactive'* ]] \
+      || { cat "${ERR_FILE}" >&2; fail "${label} (final line)"; return 1; }
+    assert_project_lockfile_is "${LOCK_ONLY_BEFORE}" "${label}" || return
+    assert_npm_ran_only_probes "${label}" || return
+    if [[ "${script}" == *--no-package-lock-only ]]; then
+      # read as npm reads it: the projection's configuration says it would install
+      assert_err_contains_fragment 'npm does not read this command as lockfile-only' "${label}" || return
+    else
+      assert_log_not_contains_fragment 'PROJECTION' "${label}" || return
+    fi
+  done
+  pass "$FUNCNAME"
+}
+
+case_npm_lock_only_remediation_keeps_the_operator_prompt() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  prepare_lock_only_case "npm-lock-only-remediation-operator"
+  # at the operator's terminal the critical prompt is unchanged: declined, nothing is projected or written
+  LANE_PTY=1 LANE_PTY_ANSWERS=$'n\n' SAFE_AUDIT_SCAN_CRITICAL_PROJECT="${WORK_DIR}" NPM_LOCK_MUTATION_JSON="${LOCK_ONLY_AFTER}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+  [[ "${STATUS}" -ne 0 ]] || { fail "$FUNCNAME (status)"; return 1; }
+  grep -Fq 'proceed despite the critical findings' "${OUT_FILE}" "${ERR_FILE}" || { cat "${OUT_FILE}" "${ERR_FILE}" >&2; fail "$FUNCNAME (prompt)"; return 1; }
+  assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME" || return
+  assert_project_lockfile_is "${LOCK_ONLY_BEFORE}" "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+case_npm_lock_only_remediation_refuses_a_source_that_is_not_a_registry_package() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  prepare_lock_only_case "npm-lock-only-remediation-git-source"
+  # a git dependency would be fetched (and could be prepared) by the projection: not judged, nothing runs
+  printf '%s\n' '{"name":"lockonly-test","version":"1.0.0","dependencies":{"fixme":"^1.0.0","gitdep":"github:someone/gitdep"}}' > "${WORK_DIR}/package.json"
+  SAFE_AUDIT_SCAN_CRITICAL_PROJECT="${WORK_DIR}" NPM_LOCK_MUTATION_JSON="${LOCK_ONLY_AFTER}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+  assert_status 102 "$FUNCNAME" || return
+  [[ "$(tail -n 1 "${ERR_FILE}")" == *'every source is a registry package, and the project names another'* ]] \
+    || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME (final line)"; return 1; }
+  assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME" || return
+  assert_project_lockfile_is "${LOCK_ONLY_BEFORE}" "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+case_npm_lock_only_remediation_publishes_nothing_when_an_input_changed() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  prepare_lock_only_case "npm-lock-only-remediation-input-changed"
+  # the project's lockfile changes while the command is judged: the binder refuses to publish over it
+  SAFE_AUDIT_SCAN_CRITICAL_PROJECT="${WORK_DIR}" NPM_LOCK_MUTATION_JSON="${LOCK_ONLY_AFTER}" NPM_LANE_MUTATE_FILE="${WORK_DIR}/package-lock.json" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+  assert_status 100 "$FUNCNAME" || return
+  [[ "$(tail -n 1 "${ERR_FILE}")" == *'a project file changed since it was judged (package-lock.json); nothing was published'* ]] \
+    || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME (final line)"; return 1; }
+  assert_project_lockfile_is "${LOCK_ONLY_BEFORE}" "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
 
@@ -19074,6 +19244,13 @@ main() {
     case_npm_lockdiff_member_set_belt_refuses_dropped_member \
     case_npm_lockdiff_mirrors_file_dependency_manifest \
     case_npm_lockdiff_manifest_copy_failure_is_one_line \
+    case_npm_lock_only_remediation_publishes_the_judged_lockfile \
+    case_npm_lock_only_remediation_refuses_a_remaining_critical \
+    case_npm_lock_only_remediation_audits_what_it_introduces \
+    case_npm_lock_only_remediation_is_only_for_lockfile_only_commands \
+    case_npm_lock_only_remediation_keeps_the_operator_prompt \
+    case_npm_lock_only_remediation_refuses_a_source_that_is_not_a_registry_package \
+    case_npm_lock_only_remediation_publishes_nothing_when_an_input_changed \
     case_npm_lockdiff_refuses_cwd_dependent_config \
     case_npm_lockdiff_refuses_hidden_config_expansion \
     case_npm_lockdiff_refuses_nonregistry_reify_candidate \

@@ -228,7 +228,28 @@ read from the document's `audit_totals.by_ecosystem`, plus every finding the
 scanners could not attribute to an ecosystem: a `yarn install` does not stop on
 a PHP advisory it cannot change. Critical findings of the project's other
 ecosystems are named on stderr, never dropped silently. A document without that
-breakdown, or whose breakdown does not add up to its total, gates on the total. A scanner that ran
+breakdown, or whose breakdown does not add up to its total, gates on the total.
+
+A lockfile-only `npm install` or `npm update` (`--package-lock-only` on the
+command line) is the way out of such a lockfile, so in a session with no
+operator it is judged on the lockfile it would write rather than refused
+(ticket 2479; with `install.project_lane` off — the lane judges these commands
+on what they introduce). Before anything is written: every source the
+arguments, `package.json` and `package-lock.json` name is a registry package
+(no workspaces, no shrinkwrap, no `--prefix`); the command is projected in a
+scratch copy exactly as `npm dedupe` and `npm prune` are (the same
+configuration guards, scripts off, and npm's own configuration must read it as
+lockfile-only); the projected lockfile is scanned and must carry no critical
+finding in npm dependencies (nor unattributed), with every scanner complete;
+every artifact it introduces passes the ordinary package audit. Then the judged
+`package.json` and `package-lock.json` are published by `safe-core
+project-bind --files-only`, which refuses when a project file changed since it
+was copied; npm does not run in the project, nothing is installed and no script
+runs. A projection that still carries a critical keeps the 102 refusal (a
+partial remediation does not pass), and the operator's terminal keeps its
+prompt.
+
+A scanner that ran
 and failed, or gave only part of its coverage, does not stop the install, and it is named in a warning rather than
 passing silently: the install proceeds, but what was not checked is said out
 loud, in one line read from each scanner's status (never from its note): every
