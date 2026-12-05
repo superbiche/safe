@@ -4188,7 +4188,7 @@ safe_gate_npm_lockdiff_preflight() {
 #   - the command is one npm reads as lockfile-only (`--package-lock-only` on the command line, and npm's effective
 #     configuration for the projection says so), in a project with package.json and package-lock.json and no shrinkwrap;
 #   - every source the arguments, the manifest and the lockfile name is a registry package (safe-core project-admit, before the
-#     projection and again on its result); a workspace root is not judged (the projection holds the root files only);
+#     projection and again on its result; an `npm:` alias counts when its target is one); a workspace root is not judged (the projection holds the root files only);
 #   - the npm that projects is 12 or later: older ones run a git dependency's preparation (its scripts) while they resolve, even
 #     with --ignore-scripts, and resolution can meet a git dependency in fresh registry metadata;
 #   - the project's own lockfile holds the critical (a scan of the root files alone), so the command can remove it;
@@ -4239,7 +4239,9 @@ safe_gate_npm_lock_only_route_refuse() {
 safe_gate_npm_lock_only_route_admit() {
   local subcommand="$1" safe_core="$2" what="$3" doc="" rc=0 first=""
   shift 3
-  doc="$("${safe_core}" project-admit "$@" 2>/dev/null)" || rc=$?
+  # An `npm:` alias whose target is a registry package is admitted (it is in most trees, @isaacs/cliui's string-width-cjs):
+  # lockdiff audits it under the registry name it points at, and the scans read it as that package.
+  doc="$("${safe_core}" project-admit --allow-registry-aliases "$@" 2>/dev/null)" || rc=$?
   if (( rc != 0 )) || ! jq -e 'type == "object" and .schema_version == 1 and (.ok | type == "boolean") and (.refusals | type == "array")
       and (.ok == ((.refusals | length) == 0))' <<<"${doc}" >/dev/null 2>&1; then
     safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — the sources of ${what} cannot be read (project-admit exit ${rc}; audit-infrastructure breakage, not a package finding); repair the manifest or lockfile and retry; details: safe explain"
@@ -4272,6 +4274,7 @@ safe_gate_npm_lock_only_route_in() {
   local project_dir="" safe_core="" safe_core_version="" real_npm="" registry_hosts="" registry_host="" diff_json="" introduced_rows=""
   local proj="${scratch}/proj" manifest_sum="" lock_sum="" npmrc_sum="absent" rc=0 after="" state_dir="" bind_doc="" line=""
   local npm_version="" npm_major="" question="${scratch}/question" proj_physical="" prefix_answer="" root_critical="" route_config="" remaining=""
+  local graph_doc="" unbound=""
   # The projection's own settings, first on its command line (the user's arguments follow and are checked not to undo them): no
   # lockfile-only, no scripts, and no git at all — the project lane's pair (an unusable git binary and no git source allowed), so
   # no resolution step can clone, prepare or run a configured git, whatever the project's .npmrc names.
@@ -4458,6 +4461,35 @@ safe_gate_npm_lock_only_route_in() {
     fi
     introduced+=("${name}@${version}")
   done <<<"${introduced_rows}"
+
+  # What is audited and scanned is each entry's name@version, as the public registry serves it; the lockfile must name exactly
+  # those artifacts. Every entry of the lockfile it would write, changed or not, is held to the project lane's binding rule
+  # (project-graph) with the public registry as the only expected host: a registry tarball with an integrity at the canonical
+  # location of that name and version on registry.npmjs.org, or a bundled entry its bound parent covers. A `resolved` or a
+  # `name` that points elsewhere (an alias entry included), a tarball on another configured registry (a scope's), an entry with
+  # no integrity, or a source that is not a registry one, link or local directory included, is not judged.
+  if ! graph_doc="$("${safe_core}" project-graph "${proj}/package-lock.json" 2>/dev/null)" \
+      || ! jq -e '.schema_version == 1 and (.bindability.bound | type == "boolean") and (.bindability.unbound | type == "array")
+        and (.bindability.bound == (.bindability.unbound | length == 0)) and (.graph.occurrences | type == "array")
+        and all(.graph.occurrences[]; (.path | type == "string") and (.kind | type == "string") and (.bundled | type == "boolean"))' \
+        <<<"${graph_doc}" >/dev/null 2>&1; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — the lockfile it would write cannot be analysed (audit-infrastructure breakage, not a package finding); repair the lockfile and retry; details: safe explain"
+    return 100
+  fi
+  if ! jq -e '.bindability.bound == true' <<<"${graph_doc}" >/dev/null 2>&1; then
+    unbound="$(jq -r '(.bindability.unbound | length) as $n | .bindability.unbound[0]
+      | "\(.path): \(.name)@\(.version), \(.reason)" + (if $n > 1 then " (and \($n - 1) more)" else "" end)' <<<"${graph_doc}" 2>/dev/null)"
+    safe_gate_npm_lock_only_route_refuse "${subcommand}" "the lockfile it would write names an artifact that is not the public registry's tarball, with its integrity, of the name and version its audit reads ($(safe_gate_lane_clean "${unbound}")), so it cannot be judged; nothing was written"
+    return $?
+  fi
+  # The binder admits a link or a local directory inside the project; this route judges registry artifacts only.
+  unbound="$(jq -r '[.graph.occurrences[] | select((.kind == "registry" or (.bundled and .kind == "unknown")) | not)]
+    | if length == 0 then "" else "\(.[0].path): \(.[0].kind)" + (if length > 1 then " (and \(length - 1) more)" else "" end) end' <<<"${graph_doc}" 2>/dev/null)" \
+    || unbound="unreadable"
+  if [[ -n "${unbound}" ]]; then
+    safe_gate_npm_lock_only_route_refuse "${subcommand}" "the lockfile it would write holds an entry that is not a registry artifact ($(safe_gate_lane_clean "${unbound}")), so it cannot be judged; nothing was written"
+    return $?
+  fi
 
   # The lockfile it would write must hold no critical finding at all in npm's dependencies, on a scan of its own that npm's audit
   # covered.

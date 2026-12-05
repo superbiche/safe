@@ -235,8 +235,9 @@ command line) is the way out of such a lockfile, so in a session with no
 operator it is judged on the lockfile it would write rather than refused
 (ticket 2479; with `install.project_lane` off — the lane judges these commands
 on what they introduce). Before anything is written: every source the
-arguments, `package.json` and `package-lock.json` name is a registry package
-(no workspace root, no shrinkwrap); the npm that projects is 12 or later
+arguments, `package.json` and `package-lock.json` name is a registry package,
+an `npm:` alias counting when its target is one and being audited as that
+target (no workspace root, no shrinkwrap); the npm that projects is 12 or later
 (older ones run a git dependency's preparation scripts while they resolve,
 `--ignore-scripts` or not); a scan of the root files alone finds the critical
 there (one in another lockfile of the project is not this command's to
@@ -246,8 +247,15 @@ configuration must read it as lockfile-only), with git off as the project lane
 runs npm (`--git=/bin/false --allow-git=none`, which the command's arguments
 must not undo), and npm, asked `npm prefix` with
 the command's own arguments inside the copy, must name the copy, so no
-spelling of a prefix or a global location moves it; the projected lockfile is
-scanned afresh (no scan cache) and must carry no critical finding in npm
+spelling of a prefix or a global location moves it; every entry of the
+projected lockfile, changed or not, is bindable by the project lane's rule
+(`safe-core project-graph`) with the public registry as the only expected
+host: a tarball with its integrity at the canonical location, on
+registry.npmjs.org, of the very name and version the audit and the scans
+read, or a bundled entry its bound parent covers; a `resolved` or an alias's
+`name` that points elsewhere, a tarball on a registry configured for a scope,
+an entry with no integrity, or any other source, a link or a local directory
+included, stops the route (102); the projected lockfile is scanned afresh (no scan cache) and must carry no critical finding in npm
 dependencies (nor unattributed, nor in npm audit's own rows), with
 osv-scanner having read the lockfile and npm's own audit run at its root, and
 every scanner complete; every artifact it introduces passes the ordinary

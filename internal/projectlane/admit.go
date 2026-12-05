@@ -397,6 +397,13 @@ type AdmitInput struct {
 	// only the registry rules to the names found (the projected lockfile, before
 	// public evidence is asked for anything).
 	RegistriesOnly bool
+	// AllowRegistryAliases admits a dependency spec `npm:<name>@<spec>` (an
+	// alias) when its target is a registry package as npm reads it (a valid
+	// name, and a version, range or tag); the target's name is the one the
+	// registry rules check. Overrides stay strict. The lane never sets it; the
+	// gate's lockfile-only route (ticket 2479) does, whose lockdiff audits an
+	// alias under the registry name it points at.
+	AllowRegistryAliases bool
 }
 
 // LockfileError is a lockfile that cannot be read or decoded (wrong shape,
@@ -497,16 +504,23 @@ func Admit(in AdmitInput) (Admission, error) {
 					refuseManifest(where, "", "a dependency spec that is not a string")
 					continue
 				}
-				checkDep(where, name, text, refuseManifest, addName, note)
+				checkDep(where, name, text, in.AllowRegistryAliases, refuseManifest, addName, note)
 			}
 		}
+		// A `$name` reference denotes the spec npm itself reads for it: the first non-empty one in the root's
+		// devDependencies, optionalDependencies, dependencies, then peerDependencies (Arborist's edge.js,
+		// #calculateReferentialOverrideSpec). Another order would admit one spec while npm applies another, an
+		// alias declared twice included. A spec that is not a string is refused above, with the whole manifest.
 		rootDeps := map[string]string{}
-		for _, section := range []string{"peerDependencies", "devDependencies", "optionalDependencies", "dependencies"} {
+		for _, section := range []string{"devDependencies", "optionalDependencies", "dependencies", "peerDependencies"} {
 			if value, ok := manifest[section]; ok {
 				var deps map[string]any
 				if json.Unmarshal(value, &deps) == nil {
 					for name, spec := range deps {
-						if text, ok := spec.(string); ok {
+						if _, taken := rootDeps[name]; taken {
+							continue
+						}
+						if text, ok := spec.(string); ok && text != "" {
 							rootDeps[name] = text
 						}
 					}
@@ -584,7 +598,7 @@ func Admit(in AdmitInput) (Admission, error) {
 					refuseMemberDep(where, "", "a dependency spec that is not a string")
 					continue
 				}
-				checkDep(where, name, text, refuseMemberDep, addName, note)
+				checkDep(where, name, text, in.AllowRegistryAliases, refuseMemberDep, addName, note)
 			}
 		}
 	}
@@ -644,7 +658,7 @@ func Admit(in AdmitInput) (Admission, error) {
 						refuseLock(where, "", "a dependency spec that is not a string")
 						continue
 					}
-					checkDep(where, name, text, refuseLock, addName, note)
+					checkDep(where, name, text, in.AllowRegistryAliases, refuseLock, addName, note)
 				}
 			}
 		}
@@ -760,13 +774,26 @@ func sortedStringKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-func checkDep(where, name, spec string, refuse func(w, t, r string), addName func(string), note func(k, n, s string)) {
+func checkDep(where, name, spec string, allowAlias bool, refuse func(w, t, r string), addName func(string), note func(k, n, s string)) {
 	if !ValidPackageName(name) {
 		refuse(where, name, "a dependency name that is not a registry package name")
 		return
 	}
 	addName(name)
-	if class := ClassifySpec(spec); !IsRegistry(class) {
+	class := ClassifySpec(spec)
+	if class == ClassAlias && allowAlias {
+		// npm-package-arg reads the part after `npm:` as a package argument that must name a registry package.
+		targetClass, target, targetSpec := ClassifyArg(spec[len("npm:"):])
+		if target == "" || !IsRegistry(targetClass) {
+			refuse(where, spec, "an alias whose target is not a registry package ("+targetClass+")")
+			return
+		}
+		addName(target)
+		note("name", target, "")
+		note("dep", target, targetSpec)
+		return
+	}
+	if !IsRegistry(class) {
 		refuse(where, spec, "a dependency that is not a registry package ("+class+")")
 		return
 	}

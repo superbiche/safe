@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -123,6 +124,80 @@ func TestAdmitLockfileDependencyEdges(t *testing.T) {
 	got, err := Admit(AdmitInput{LockfileFile: bad})
 	if err != nil || got.Ok || !strings.Contains(refusalWheres(got), "optionalDependencies.b") {
 		t.Fatalf("a lockfile edge to a git source was admitted: %+v err=%v", got, err)
+	}
+}
+
+// An `npm:` alias is refused by default (the lane cannot bind it); with AllowRegistryAliases (the gate's lockfile-only route,
+// ticket 2479) an alias whose target is a registry package is admitted and its target is the name the registry rules check,
+// while an alias to a git, file or remote source, a nameless target or a nested alias stays refused.
+func TestAdmitRegistryAliasesOnlyWhenAllowed(t *testing.T) {
+	lock := writeAdmitFile(t, "package-lock.json", `{"lockfileVersion":3,"packages":{"":{"dependencies":{"@isaacs/cliui":"^8.0.2"}},
+	  "node_modules/@isaacs/cliui":{"version":"8.0.2","dependencies":{"string-width":"^5.1.2","string-width-cjs":"npm:string-width@^4.2.0"}},
+	  "node_modules/string-width-cjs":{"name":"string-width","version":"4.2.3"}}}`)
+	if got, err := Admit(AdmitInput{LockfileFile: lock}); err != nil || got.Ok || !strings.Contains(refusalWheres(got), "string-width-cjs") {
+		t.Fatalf("an alias was admitted without the option: %+v err=%v", got, err)
+	}
+	got, err := Admit(AdmitInput{LockfileFile: lock, AllowRegistryAliases: true})
+	if err != nil || !got.Ok {
+		t.Fatalf("a registry alias was refused with the option: %+v err=%v", got, err)
+	}
+	found := false
+	for _, name := range got.Names {
+		found = found || name == "string-width"
+	}
+	if !found {
+		t.Fatalf("the alias target is not among the names the registry rules check: %v", got.Names)
+	}
+	for _, target := range []string{"npm:x@github:user/repo", "npm:x@file:../x", "npm:x@https://example.invalid/x.tgz", "npm:@1.0.0", "npm:npm:x@1.0.0", "npm:"} {
+		manifest := writeAdmitFile(t, "package.json", `{"name":"p","version":"1.0.0","dependencies":{"y":"`+target+`"}}`)
+		got, err := Admit(AdmitInput{ManifestFile: manifest, AllowRegistryAliases: true})
+		if err != nil || got.Ok {
+			t.Fatalf("alias %q was admitted: %+v err=%v", target, got, err)
+		}
+	}
+	// The registry rules judge the target, a name that appears nowhere but in the alias spec: a scope mapped elsewhere refuses
+	// it, one mapped to the public registry admits it.
+	cfg := func(body string) string { return writeAdmitFile(t, "config.json", body) }
+	aliasOnly := writeAdmitFile(t, "package.json", `{"name":"p","version":"1.0.0","dependencies":{"y":"npm:@priv/lib@^1.0.0"}}`)
+	got, err = Admit(AdmitInput{ManifestFile: aliasOnly, AllowRegistryAliases: true,
+		ConfigFile: cfg(`{"registry":"https://registry.npmjs.org/","@priv:registry":"https://npm.private.example/"}`)})
+	if err != nil || got.Ok {
+		t.Fatalf("an alias to a scope mapped elsewhere was admitted: %+v err=%v", got, err)
+	}
+	got, err = Admit(AdmitInput{ManifestFile: aliasOnly, AllowRegistryAliases: true,
+		ConfigFile: cfg(`{"registry":"https://registry.npmjs.org/","@priv:registry":"https://registry.npmjs.org/"}`)})
+	if err != nil || !got.Ok || !slices.Contains(got.Names, "@priv/lib") {
+		t.Fatalf("an alias to a scope mapped to the public registry: %+v err=%v", got, err)
+	}
+	// overrides stay strict
+	manifest := writeAdmitFile(t, "package.json", `{"name":"p","version":"1.0.0","dependencies":{"y":"^1.0.0"},"overrides":{"y":"npm:z@1.0.0"}}`)
+	if got, err := Admit(AdmitInput{ManifestFile: manifest, AllowRegistryAliases: true}); err != nil || got.Ok {
+		t.Fatalf("an alias in overrides was admitted: %+v err=%v", got, err)
+	}
+}
+
+// A `$name` override reference is judged on the spec npm reads for it: devDependencies, optionalDependencies, dependencies,
+// then peerDependencies, the first non-empty one (Arborist's edge.js). A registry spec declared later cannot vouch for an
+// alias npm would apply.
+func TestAdmitOverrideReferenceReadsNpmOrder(t *testing.T) {
+	for _, tc := range []struct {
+		manifest string
+		ok       bool
+	}{
+		{`{"dependencies":{"y":"^1.0.0"},"devDependencies":{"y":"npm:z@1.0.0"},"overrides":{"y":"$y"}}`, false},
+		{`{"dependencies":{"y":"npm:z@1.0.0"},"devDependencies":{"y":"^1.0.0"},"overrides":{"y":"$y"}}`, true},
+		{`{"peerDependencies":{"y":"npm:z@1.0.0"},"optionalDependencies":{"y":"^1.0.0"},"overrides":{"y":"$y"}}`, true},
+		{`{"dependencies":{"y":"^1.0.0"},"optionalDependencies":{"y":"npm:z@1.0.0"},"overrides":{"y":"$y"}}`, false},
+		{`{"devDependencies":{"y":""},"dependencies":{"y":"npm:z@1.0.0"},"overrides":{"y":"$y"}}`, false},
+	} {
+		manifest := writeAdmitFile(t, "package.json", tc.manifest)
+		got, err := Admit(AdmitInput{ManifestFile: manifest, AllowRegistryAliases: true})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.manifest, err)
+		}
+		if refused := strings.Contains(refusalWheres(got), "manifest.overrides"); refused == tc.ok {
+			t.Errorf("%s: the reference was %s: %+v", tc.manifest, map[bool]string{true: "refused", false: "admitted"}[refused], got)
+		}
 	}
 }
 

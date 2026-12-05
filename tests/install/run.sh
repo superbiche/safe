@@ -3829,8 +3829,8 @@ case_npm_lockdiff_manifest_copy_failure_is_one_line() {
 # the projection does not, unless the case says otherwise (SAFE_AUDIT_SCAN_CRITICAL makes every scan report one).
 LOCK_ONLY_CRITICAL='fixme/-/fixme-1.0.0.tgz' 
 LOCK_ONLY_MANIFEST='{"name":"lockonly-test","version":"1.0.0","dependencies":{"fixme":"^1.0.0"}}'
-LOCK_ONLY_BEFORE='{"name":"lockonly-test","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"lockonly-test","version":"1.0.0","dependencies":{"fixme":"^1.0.0"}},"node_modules/fixme":{"version":"1.0.0","resolved":"https://registry.npmjs.org/fixme/-/fixme-1.0.0.tgz","integrity":"sha512-AAAA"}}}'
-LOCK_ONLY_AFTER='{"name":"lockonly-test","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"lockonly-test","version":"1.0.0","dependencies":{"fixme":"^1.0.0"}},"node_modules/fixme":{"version":"1.0.1","resolved":"https://registry.npmjs.org/fixme/-/fixme-1.0.1.tgz","integrity":"sha512-BBBB"}}}'
+LOCK_ONLY_BEFORE='{"name":"lockonly-test","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"lockonly-test","version":"1.0.0","dependencies":{"fixme":"^1.0.0"}},"node_modules/fixme":{"version":"1.0.0","resolved":"https://registry.npmjs.org/fixme/-/fixme-1.0.0.tgz","integrity":"sha512-QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ=="}}}'
+LOCK_ONLY_AFTER='{"name":"lockonly-test","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"lockonly-test","version":"1.0.0","dependencies":{"fixme":"^1.0.0"}},"node_modules/fixme":{"version":"1.0.1","resolved":"https://registry.npmjs.org/fixme/-/fixme-1.0.1.tgz","integrity":"sha512-QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQg=="}}}'
 
 prepare_lock_only_case() {
   prepare_lockdiff_case "$1"
@@ -3914,7 +3914,7 @@ case_npm_lock_only_remediation_audits_what_it_introduces() {
   prepare_lock_only_case "npm-lock-only-remediation-introduced-block"
   # the critical leaves, but the command introduces an artifact the ordinary audit blocks
   local blocked
-  blocked="$(jq -c '.packages["node_modules/blockme"] = {"version":"2.0.0","resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-CCCC"}
+  blocked="$(jq -c '.packages["node_modules/blockme"] = {"version":"2.0.0","resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":"sha512-Q0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQw=="}
     | .packages[""].dependencies.blockme = "^2.0.0"' <<<"${LOCK_ONLY_AFTER}")"
   SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCK_MUTATION_JSON="${blocked}" \
     SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
@@ -4064,6 +4064,127 @@ case_npm_lock_only_remediation_refuses_a_critical_outside_the_root_lockfile() {
     || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME (final line)"; return 1; }
   assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME" || return
   assert_project_lockfile_is "${LOCK_ONLY_BEFORE}" "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+case_npm_lock_only_remediation_admits_a_registry_alias() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local manifest before after bumped gitalias
+  # an `npm:` alias to a registry package (@isaacs/cliui's string-width-cjs, in most trees) does not stop the route; what an
+  # alias introduces is audited under the registry name it points at; an alias to a git source stays refused
+  manifest='{"name":"lockonly-test","version":"1.0.0","dependencies":{"fixme":"^1.0.0","@isaacs/cliui":"^8.0.2"}}'
+  before="$(jq -c '.packages[""].dependencies["@isaacs/cliui"] = "^8.0.2"
+    | .packages["node_modules/@isaacs/cliui"] = {"version":"8.0.2","resolved":"https://registry.npmjs.org/@isaacs/cliui/-/cliui-8.0.2.tgz","integrity":"sha512-RUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRQ==","dependencies":{"string-width-cjs":"npm:string-width@^4.2.0"}}
+    | .packages["node_modules/string-width-cjs"] = {"name":"string-width","version":"4.2.3","resolved":"https://registry.npmjs.org/string-width/-/string-width-4.2.3.tgz","integrity":"sha512-RERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERA=="}' <<<"${LOCK_ONLY_BEFORE}")"
+  after="$(jq -c '.packages["node_modules/fixme"] = {"version":"1.0.1","resolved":"https://registry.npmjs.org/fixme/-/fixme-1.0.1.tgz","integrity":"sha512-QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQg=="}' <<<"${before}")"
+  prepare_lock_only_case "npm-lock-only-remediation-alias"
+  printf '%s\n' "${manifest}" > "${WORK_DIR}/package.json"
+  printf '%s\n' "${before}" > "${WORK_DIR}/package-lock.json"
+  SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCK_MUTATION_JSON="${after}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+  assert_status 0 "$FUNCNAME" || return
+  assert_project_lockfile_is "${after}" "$FUNCNAME" || return
+  assert_npm_ran_only_probes "$FUNCNAME" || return
+  # the alias moves: the audit is of the package it points at, never of the install-path name
+  bumped="$(jq -c '.packages["node_modules/string-width-cjs"] = {"name":"string-width","version":"4.2.4","resolved":"https://registry.npmjs.org/string-width/-/string-width-4.2.4.tgz","integrity":"sha512-RkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRg=="}' <<<"${after}")"
+  prepare_lock_only_case "npm-lock-only-remediation-alias-moves"
+  printf '%s\n' "${manifest}" > "${WORK_DIR}/package.json"
+  printf '%s\n' "${before}" > "${WORK_DIR}/package-lock.json"
+  SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCK_MUTATION_JSON="${bumped}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+  assert_status 0 "$FUNCNAME (alias moves)" || return
+  assert_log_contains $'AUDIT\tpackage-audit\tstring-width@4.2.4\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall' "$FUNCNAME (alias moves)" || return
+  assert_log_not_contains_fragment 'string-width-cjs@' "$FUNCNAME (alias moves)" || return
+  assert_project_lockfile_is "${bumped}" "$FUNCNAME (alias moves)" || return
+  # an alias to a git source: not judged, nothing runs
+  gitalias="$(jq -c '.packages["node_modules/@isaacs/cliui"].dependencies["string-width-cjs"] = "npm:string-width@github:someone/string-width"' <<<"${before}")"
+  prepare_lock_only_case "npm-lock-only-remediation-alias-git"
+  printf '%s\n' "${manifest}" > "${WORK_DIR}/package.json"
+  printf '%s\n' "${gitalias}" > "${WORK_DIR}/package-lock.json"
+  SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCK_MUTATION_JSON="${after}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+  assert_status 102 "$FUNCNAME (git alias)" || return
+  [[ "$(tail -n 1 "${ERR_FILE}")" == *'an alias whose target is not a registry package (git)'* ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME (git alias, final line)"; return 1; }
+  assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME (git alias)" || return
+  assert_project_lockfile_is "${gitalias}" "$FUNCNAME (git alias)" || return
+  pass "$FUNCNAME"
+}
+
+case_npm_lock_only_remediation_binds_each_artifact_to_its_audit() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local manifest before after variant label base sri_b sri_d sri_e sri_g fragment config
+  # what is audited and scanned is each entry's name@version as the public registry serves it: every entry of the lockfile it
+  # would write, changed or not, must be the public registry's canonical tarball of that name and version with its integrity
+  # (or a bundled entry its bound parent covers), or nothing is judged and nothing is written
+  sri_b="sha512-$(head -c 64 </dev/zero | tr '\0' B | base64 -w0)"
+  sri_d="sha512-$(head -c 64 </dev/zero | tr '\0' D | base64 -w0)"
+  sri_e="sha512-$(head -c 64 </dev/zero | tr '\0' E | base64 -w0)"
+  sri_g="sha512-$(head -c 64 </dev/zero | tr '\0' G | base64 -w0)"
+  manifest='{"name":"lockonly-test","version":"1.0.0","dependencies":{"fixme":"^1.0.0","@isaacs/cliui":"^8.0.2"}}'
+  base="$(jq -c --arg sri_d "${sri_d}" --arg sri_e "${sri_e}" '.packages[""].dependencies["@isaacs/cliui"] = "^8.0.2"
+    | .packages["node_modules/@isaacs/cliui"] = {"version":"8.0.2","resolved":"https://registry.npmjs.org/@isaacs/cliui/-/cliui-8.0.2.tgz","integrity":$sri_e,"dependencies":{"string-width-cjs":"npm:string-width@^4.2.0"}}
+    | .packages["node_modules/string-width-cjs"] = {"name":"string-width","version":"4.2.3","resolved":"https://registry.npmjs.org/string-width/-/string-width-4.2.3.tgz","integrity":$sri_d}' <<<"${LOCK_ONLY_BEFORE}")"
+  for variant in alias-elsewhere alias-unnamed no-integrity git-unchanged scoped-registry link-unchanged; do
+    label="$FUNCNAME (${variant})"
+    before="${base}"
+    config=""
+    after="$(jq -c --arg sri_b "${sri_b}" '.packages["node_modules/fixme"] = {"version":"1.0.1","resolved":"https://registry.npmjs.org/fixme/-/fixme-1.0.1.tgz","integrity":$sri_b}' <<<"${base}")"
+    case "${variant}" in
+      alias-elsewhere)
+        # the alias moves, its name says string-width, its tarball is another package's
+        after="$(jq -c --arg sri "${sri_g}" '.packages["node_modules/string-width-cjs"] = {"name":"string-width","version":"4.2.4","resolved":"https://registry.npmjs.org/other/-/other-4.2.4.tgz","integrity":$sri}' <<<"${after}")"
+        fragment="is not the public registry's tarball, with its integrity, of the name and version its audit reads (node_modules/string-width-cjs: string-width@4.2.4, origin_not_canonical)" ;;
+      alias-unnamed)
+        # an alias entry with no name reads as its install path, which is not the package its tarball holds
+        after="$(jq -c --arg sri "${sri_g}" '.packages["node_modules/string-width-cjs"] = {"version":"4.2.4","resolved":"https://registry.npmjs.org/string-width/-/string-width-4.2.4.tgz","integrity":$sri}' <<<"${after}")"
+        fragment="is not the public registry's tarball, with its integrity, of the name and version its audit reads (node_modules/string-width-cjs: string-width-cjs@4.2.4, origin_not_canonical)" ;;
+      no-integrity)
+        # same name and version, no integrity on either side: the comparison cannot see the tarball change, the binding can
+        before="$(jq -c '.packages["node_modules/plain"] = {"version":"2.0.0","resolved":"https://registry.npmjs.org/plain/-/plain-2.0.0.tgz"}' <<<"${base}")"
+        after="$(jq -c '.packages["node_modules/plain"] = {"version":"2.0.0","resolved":"https://registry.npmjs.org/other/-/other-2.0.0.tgz"}' <<<"${after}")"
+        fragment="is not the public registry's tarball, with its integrity, of the name and version its audit reads (node_modules/plain: plain@2.0.0, integrity_missing (and 1 more))" ;;
+      git-unchanged)
+        # a git entry the command does not change is still not a registry artifact
+        before="$(jq -c '.packages["node_modules/gitdep"] = {"version":"1.0.0","resolved":"git+ssh://git@github.com/someone/gitdep.git#0123456789abcdef0123456789abcdef01234567"}' <<<"${base}")"
+        after="$(jq -c '.packages["node_modules/gitdep"] = {"version":"1.0.0","resolved":"git+ssh://git@github.com/someone/gitdep.git#0123456789abcdef0123456789abcdef01234567"}' <<<"${after}")"
+        fragment="is not the public registry's tarball, with its integrity, of the name and version its audit reads (node_modules/gitdep: gitdep@1.0.0, kind_not_admitted)" ;;
+      scoped-registry)
+        # a registry the project configures for a scope serves a public name at its canonical path: the audit reads the public
+        # registry's package, so that tarball is not the one judged
+        config='{"registry":"https://registry.npmjs.org/","@corp:registry":"https://npm.corp.example/"}'
+        after="$(jq -c '.packages["node_modules/fixme"].resolved = "https://npm.corp.example/fixme/-/fixme-1.0.1.tgz"' <<<"${after}")"
+        fragment="is not the public registry's tarball, with its integrity, of the name and version its audit reads (node_modules/fixme: fixme@1.0.1, kind_not_admitted)" ;;
+      link-unchanged)
+        # a link the command does not change binds in the project lane, but is not a registry artifact
+        before="$(jq -c '.packages["node_modules/local"] = {"resolved":"vendor/local","link":true} | .packages["vendor/local"] = {"version":"1.0.0"}' <<<"${base}")"
+        after="$(jq -c '.packages["node_modules/local"] = {"resolved":"vendor/local","link":true} | .packages["vendor/local"] = {"version":"1.0.0"}' <<<"${after}")"
+        fragment='holds an entry that is not a registry artifact (node_modules/local: link (and 1 more))' ;;
+    esac
+    prepare_lock_only_case "npm-lock-only-remediation-bind-${variant}"
+    printf '%s\n' "${manifest}" > "${WORK_DIR}/package.json"
+    printf '%s\n' "${before}" > "${WORK_DIR}/package-lock.json"
+    SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCK_MUTATION_JSON="${after}" NPM_LOCKDIFF_REGISTRY_CONFIG_JSON="${config}" \
+      SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+    assert_status 102 "${label}" || return
+    [[ "$(tail -n 1 "${ERR_FILE}")" == *"${fragment}, so it cannot be judged; nothing was written"* ]] \
+      || { cat "${ERR_FILE}" >&2; fail "${label} (final line)"; return 1; }
+    assert_log_not_contains_fragment 'package-audit' "${label}" || return
+    assert_project_lockfile_is "${before}" "${label}" || return
+    assert_npm_ran_only_probes "${label}" || return
+  done
+  # an alias is audited as its target: a blocked target blocks, whatever the install path is called
+  label="$FUNCNAME (blocked alias target)"
+  manifest='{"name":"lockonly-test","version":"1.0.0","dependencies":{"fixme":"^1.0.0","shield":"npm:blockme@^2.0.0"}}'
+  after="$(jq -c --arg sri "${sri_g}" '.packages[""].dependencies.shield = "npm:blockme@^2.0.0"
+    | .packages["node_modules/shield"] = {"name":"blockme","version":"2.0.0","resolved":"https://registry.npmjs.org/blockme/-/blockme-2.0.0.tgz","integrity":$sri}' <<<"${LOCK_ONLY_AFTER}")"
+  prepare_lock_only_case "npm-lock-only-remediation-bind-blocked-alias"
+  printf '%s\n' "${manifest}" > "${WORK_DIR}/package.json"
+  SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCK_MUTATION_JSON="${after}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+  assert_status 104 "${label}" || return
+  assert_log_contains $'AUDIT\tpackage-audit\tblockme@2.0.0\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall' "${label}" || return
+  assert_log_not_contains_fragment 'shield@' "${label}" || return
+  assert_project_lockfile_is "${LOCK_ONLY_BEFORE}" "${label}" || return
   pass "$FUNCNAME"
 }
 
@@ -19423,6 +19544,8 @@ main() {
     case_npm_lock_only_remediation_refuses_a_critical_outside_the_root_lockfile \
     case_npm_lock_only_remediation_needs_npm_audit_coverage \
     case_npm_lock_only_remediation_keeps_git_off \
+    case_npm_lock_only_remediation_admits_a_registry_alias \
+    case_npm_lock_only_remediation_binds_each_artifact_to_its_audit \
     case_npm_lockdiff_refuses_cwd_dependent_config \
     case_npm_lockdiff_refuses_hidden_config_expansion \
     case_npm_lockdiff_refuses_nonregistry_reify_candidate \
