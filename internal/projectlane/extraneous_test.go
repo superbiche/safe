@@ -314,6 +314,15 @@ func TestExtraneousInAWorkspace(t *testing.T) {
 			expectProblems(t, f.verify(sel), map[string]string{"node_modules/yaml": "missing"})
 		})
 	}
+	t.Run("a workspace link is never excused by the flag: only the selection excuses a link", func(t *testing.T) {
+		f, sel := workspace(t, optionalPeer("yaml", "^5.0.0"))
+		f.lock["node_modules/a"]["extraneous"] = true
+		expectProblems(t, f.verify(sel), nil)
+		if err := os.Remove(filepath.Join(f.root, "node_modules", "a")); err != nil {
+			t.Fatal(err)
+		}
+		expectProblems(t, f.verify(sel), map[string]string{"node_modules/a": "missing"})
+	})
 	t.Run("an extraneous entry under a member's own node_modules", func(t *testing.T) {
 		f, sel := workspace(t, optionalPeer("yaml", "^5.0.0"))
 		f.entry("packages/a/node_modules/yaml", "yaml", "5.0.0", extraEntry(nil))
