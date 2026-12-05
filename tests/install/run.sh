@@ -4226,6 +4226,11 @@ REALMISE
     || { grep '^MISE_REACHED' "${LOG_FILE}" >&2; fail "$FUNCNAME: the projection did not run as the delegate"; return 1; }
   grep -qx $'MISE_REACHED\t--version' "${LOG_FILE}" || { grep '^MISE_REACHED' "${LOG_FILE}" >&2; fail "$FUNCNAME: the version was not asked of the delegate"; return 1; }
   grep -qP '^MISE_REACHED\tconfig list --package-lock-only' "${LOG_FILE}" || { grep '^MISE_REACHED' "${LOG_FILE}" >&2; fail "$FUNCNAME: the configuration was not asked of the delegate"; return 1; }
+  # A script double cannot see argv[0] (the kernel rebuilds argv for a script's interpreter); the real mise multiplexes on it. Pin the
+  # argv0-preserving form of the launcher itself, as the exec's case does.
+  sed -n '/^safe_gate_npm_delegate_run() {$/,/^}$/p' "${ROOT_DIR}/lib/gate-lib.sh" \
+    | grep -Fq "launch+=(\"\${BASH}\" --norc --noprofile -p -c 'exec -a \"\$1\" \"\$2\" \"\${@:3}\"' safe-gate \"\${argv0}\" \"\${real}\")" \
+    || { fail "$FUNCNAME: the launcher does not run the real mise under npm's argv0"; return 1; }
   assert_project_lockfile_is "${LOCK_ONLY_AFTER}" "$FUNCNAME" || return
   pass "$FUNCNAME"
 }

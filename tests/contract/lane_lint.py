@@ -22,7 +22,9 @@ Rules
       only, no word that runs or enables scripts (rebuild, run-script, install-scripts, --allow-scripts, ...) appears as a command word or
       an option of the lane, and the binder is given the frozen command and nothing else. npm is never a bare command word of the lane
       (it is started through the owners' resolved command only), and what an owner starts is one of the lane's three commands (config,
-      a --package-lock-only projection, ci): `npm run`, `npm exec` and the like run code whatever --ignore-scripts says. The words
+      a --package-lock-only projection, ci): `npm run`, `npm exec` and the like run code whatever --ignore-scripts says. The generic
+      launcher the lane shares with the lockfile-only route (safe_gate_npm_delegate_run) is started in the lane by the pinned project's
+      npm question only. The words
       that run scripts are written in one function, the text of the report (safe_gate_project_lane_scripts_lines), which is one jq
       program (`jq -rs`) from its first line to its last, holding exactly one jq: it names no variable, function or substitution of the shell.
   R12 the scan after the lane is a report (ticket 1639): its report function returns 0 and never exits, it is called once, from the
@@ -128,6 +130,8 @@ RUN_ENDERS = REFUSALS
 PIN_CORE_USERS = {"safe_gate_project_lane_pin_here", "safe_gate_project_lane_pin_ask_npm"}
 # Functions the lane runs that are named outside its prefixes, because another route shares them: every rule holds them as lane code.
 LANE_SHARED = {"safe_gate_npm_delegate_run"}
+# R11: the generic npm launcher takes any arguments; in the lane, only the pinned project's npm question starts it
+DELEGATE_RUN, DELEGATE_RUN_LANE_CALLER = "safe_gate_npm_delegate_run", "safe_gate_project_lane_pin_npm_line"
 
 # R10: the functions the route's one deadline bounds; none of them may run a command under timeout(1)
 PIN_BOUNDED = {"safe_gate_project_lane_pin_core", "safe_gate_project_lane_pin_here", "safe_gate_project_lane_pin_npm_line",
@@ -352,6 +356,8 @@ def main(path):
         if bare.lstrip().startswith("frozen_args=(") and not bare.lstrip().startswith("frozen_args=(ci "):
             problems.append(f"{number}:{fn}:R11: the frozen command is not npm ci")
         launches = command_at(bare, "safe_gate_lane_npm_in") or bare.lstrip().startswith("frozen_args=(")
+        if command_at(bare, DELEGATE_RUN) and not FN.match(text) and fn != DELEGATE_RUN_LANE_CALLER:
+            problems.append(f"{number}:{fn}:R11: the generic npm launcher is started by the lane outside the pinned project's npm question")
         if (launches or "SAFE_GATE_LANE_NPM[@]" in text) and fn not in NPM_OWNERS and fn != "safe_gate_npm_probe_run":
             problems.append(f"{number}:{fn}:R11: npm is started outside the owners that carry --ignore-scripts")
         if launches and not FN.match(text) and "--ignore-scripts" not in bare.split():
