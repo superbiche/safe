@@ -984,13 +984,21 @@ pass and warnings under `environment.release_follow`.
   (`npm_config_allow_remote`, which the lane carries to every run), which changes nothing there, since an admitted graph holds
   no remote entry. For the projection the value is on the command line, which outranks the environment and every configuration
   file, so the caller's value does not decide it; the caller's own `--allow-remote` option is refused as one the lane cannot carry
-  to the frozen installation, and a project `.npmrc` that sets it is refused by its allow-list. **Residual, before the graph is
-  admitted:** the projection can request, and keep in the lane's own npm cache, a tarball the lane then refuses: a remote tarball
-  that a registry package depends on (a URL dependency found by resolution), and the tarball a registry's packument names for a
-  package with bundled dependencies, wherever it points. Such a package's tarball is unpacked by npm in a temporary directory of
-  that cache, read for its bundled members and removed; nothing of it is unpacked into the project, written to the lockfile the
-  lane publishes, recorded or run (scripts are off), and a remote entry in the projected lockfile ends as the lane's own refusal
-  (`kind_not_admitted`) with nothing written. These are requests as well as bytes: one to a registered private registry carries
+  to the frozen installation, and a project `.npmrc` that sets it is refused by its allow-list. **What the projection does
+  before the graph is admitted, and what follows.** For every package that declares bundled dependencies, npm requests the
+  tarball its packument names, keeps it in the lane's own npm cache, unpacks it in a temporary directory of that cache, reads its
+  bundled members and removes the directory; no script runs. Three outcomes follow. *The tarball is the registry artifact the
+  binding expects* (the canonical tarball of its name and version on the public registry, or one strictly under a registered
+  private origin): the graph is admitted and bound like any other, the bundled members covered by their parent's integrity, and
+  the frozen installation installs the package with them; this is what the argument is for (held live, under npm 11.20.0, 12.2.1
+  and 12.2.3: case G1 of `tests/live/project_lane_private_origins.sh`). *A remote tarball that a registry package depends on* (a
+  URL dependency found by resolution), which the same permission lets npm request and cache: the graph is refused by the lane's
+  own line, `kind_not_admitted`, exit 102, with nothing written (held live: cases G2 and G3). *A packument that names its tarball
+  somewhere else*: requested before the admission too, then refused by the binding with nothing written, `kind_not_admitted`
+  when its host is not an expected registry's, `origin_not_canonical` or `private_origin_mismatch` when it is on one and not at
+  the artifact's own place (held by the binding's own tests and one case of the install suite; no live case requests such a
+  tarball). Of a refused tarball nothing is unpacked into the project, written to the lockfile the lane publishes, recorded or
+  run. These are requests as well as bytes: one to a registered private registry carries
   its token, as that registry's packument requests in the same projection do, and npm keeps the token on a redirect to another
   port or scheme of the same hostname (it drops it only when the hostname changes). That is npm's standing policy for every
   authenticated request, the frozen installation's included, and only the registered origin's own server can send such a
