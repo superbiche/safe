@@ -12306,6 +12306,8 @@ case_project_lane_every_npm_command_line_fixes_its_destinations() {
 # every package that declares bundled dependencies through a path with no registry exemption (arborist's complete ideal tree): EALLOWREMOTE. The
 # projection carries `--allow-remote=all` where the npm defines the option (its own definitions say so, read by the capability probe), and no
 # other call of the lane does. Lane state: on (lane_prepare writes install.project_lane = true). The default stand-in npm is an 11.20 that defines it.
+# Every npm the lane serves defines it (the working floor is 11.17.0, which does): an answer of the probe without it is one no npm of this machine
+# gives, and what is held is the gate's reading of the probe's document, never a version.
 case_project_lane_projection_carries_allow_remote_only_where_the_npm_defines_it() {
   skip_lockdiff_case "$FUNCNAME" || return
   local target
@@ -12314,16 +12316,28 @@ case_project_lane_projection_carries_allow_remote_only_where_the_npm_defines_it(
   NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
   assert_status 0 "$FUNCNAME: an npm that defines allow-remote" || return
   grep -qP '^PROJECTION\tnpm\t.*\tinstall\tclean@2\.0\.0\t--allow-remote=all$' "${LOG_FILE}" || { fail "$FUNCNAME: the projection does not end with --allow-remote=all"; return; }
-  # the one place: the frozen installation, the configuration probes and every other npm call of the run keep npm's own default
+  # the one place: the frozen installation, the configuration probes and every other npm call of the run are given no value
   [[ "$(grep -c -- '--allow-remote' "${LOG_FILE}")" == 1 ]] || { fail "$FUNCNAME: allow-remote reached a call other than the projection: $(grep -- '--allow-remote' "${LOG_FILE}" | cut -c1-120)"; return; }
   grep -qP '^REAL\tnpm\tci\t--ignore-scripts\t' "${LOG_FILE}" || { fail "$FUNCNAME: no frozen installation"; return; }
-  # an npm that does not define the option (the lane's floor, 11.12.1, does not) is not handed it
+  # a probe that passes and reports the option as not defined, or reports nothing about it (an older probe's document): the npm is served and
+  # is not handed an option it does not know
+  local doc
+  for doc in '{"version":"11.20.0","atFloor":true,"missing":[],"defined":[]}' '{"version":"11.20.0","atFloor":true,"missing":[]}' '{"version":"11.20.0","atFloor":true,"missing":[],"defined":null}'; do
+    lane_reset_project
+    : > "${LOG_FILE}"
+    NODE_CAPABILITY_JSON="${doc}" NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
+    assert_status 0 "$FUNCNAME: a probe without the option (${doc})" || return
+    grep -q $'^PROJECTION\tnpm\t' "${LOG_FILE}" || { fail "$FUNCNAME: no projection without the option (${doc})"; return; }
+    assert_log_not_contains_fragment $'\t--allow-remote' "$FUNCNAME: without the option (${doc})" || return
+  done
+  # what npm 11.12.1 really answers (it defines neither allow-remote nor min-release-age-exclude, which the lane requires): refused by the
+  # capability, as before, whatever it says about the optional one
   lane_reset_project
   : > "${LOG_FILE}"
-  NODE_CAPABILITY_JSON='{"version":"11.12.1","atFloor":true,"missing":[],"defined":[]}' NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
-  assert_status 0 "$FUNCNAME: an npm that does not define allow-remote" || return
-  grep -q $'^PROJECTION\tnpm\t' "${LOG_FILE}" || { fail "$FUNCNAME: no projection without the option"; return; }
-  assert_log_not_contains_fragment $'\t--allow-remote' "$FUNCNAME: without the option" || return
+  NODE_CAPABILITY_JSON='{"version":"11.12.1","atFloor":true,"missing":["min-release-age-exclude"],"defined":[]}' NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
+  [[ "${STATUS}" -ne 0 ]] || { fail "$FUNCNAME: npm 11.12.1's own answer was served"; return; }
+  assert_err_contains_fragment 'min-release-age-exclude' "$FUNCNAME: npm 11.12.1's own answer" || return
+  assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME: npm 11.12.1's own answer" || return
   # a probe that names an option the lane did not ask about is not read as capability
   lane_reset_project
   : > "${LOG_FILE}"
@@ -12357,9 +12371,31 @@ case_project_lane_a_caller_allow_remote_does_not_decide() {
   local target
   lane_prepare "lane-arg-caller" kept@1.0.0
   target="$(lane_lock kept@1.0.0 clean@2.0.0)"
-  NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install --allow-remote=none clean@2.0.0'
-  lane_unsupported_case "$FUNCNAME: command line" install 'npm install --allow-remote=none clean@2.0.0' || return
-  assert_err_contains_fragment 'the option --allow-remote' "$FUNCNAME: command line" || return
+  # every spelling npm reads as the option. With the whole name and a value attached (the lane's own value included), or negated: the lane's refusal
+  local spelling
+  for spelling in '--allow-remote=none' '--no-allow-remote' '--allow-remote=all'; do
+    lane_reset_project
+    : > "${LOG_FILE}"
+    NPM_LOCK_MUTATION_JSON="${target}" lane_run "npm install ${spelling} clean@2.0.0"
+    lane_unsupported_case "$FUNCNAME: command line (${spelling})" install "npm install ${spelling} clean@2.0.0" || return
+    assert_err_contains_fragment "the option ${spelling%%=*}" "$FUNCNAME: command line (${spelling})" || return
+    [[ "$(lane_project_npm_runs)" == "0" ]] || { fail "$FUNCNAME: command line (${spelling}): npm ran in the project's context"; return; }
+  done
+  # With the value as the next word, or abbreviated: the gate refuses before the lane is asked, since the npm versions it vouches for do not read
+  # those words alike. One line, no npm run.
+  local reason
+  for spelling in '--allow-remote none' '--allow-remot=none'; do
+    reason="the option '--allow-remote' is read differently by the npm versions the gate vouches for"
+    [[ "${spelling}" != '--allow-remot=none' ]] || reason="the option '--allow-remot' is an abbreviation"
+    lane_reset_project
+    : > "${LOG_FILE}"
+    NPM_LOCK_MUTATION_JSON="${target}" lane_run "npm install ${spelling} clean@2.0.0"
+    assert_status 100 "$FUNCNAME: command line (${spelling})" || return
+    assert_err_contains_fragment "${reason}" "$FUNCNAME: command line (${spelling})" || return
+    [[ "$(wc -l < "${ERR_FILE}")" -eq 1 ]] || { fail "$FUNCNAME: command line (${spelling}): more than one stderr line"; return; }
+    [[ "$(lane_project_npm_runs)" == "0" ]] || { fail "$FUNCNAME: command line (${spelling}): npm ran in the project's context"; return; }
+    assert_lane_no_delegate "$FUNCNAME: command line (${spelling})" || return
+  done
   lane_reset_project
   : > "${LOG_FILE}"
   npm_config_allow_remote=none NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'

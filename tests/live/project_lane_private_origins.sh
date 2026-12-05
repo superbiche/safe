@@ -716,7 +716,7 @@ for ver in 11.20.0 12.2.1 12.2.3; do
     g_rc="${LAST_RC}"
     g_after="$(cd "${PROJ}" && find . -path ./.git -prune -o -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum)"
     g_final="$(tail -n 1 "${CASE}/stderr")"
-    if (( g_rc != 0 )) && grep -q '^safe: BLOCKED npm install \[lane: project\]' <<<"${g_final}" && ! grep -q 'EALLOWREMOTE' "${CASE}/stderr" \
+    if (( g_rc == 102 )) && grep -q '^safe: BLOCKED npm install \[lane: project\]' <<<"${g_final}" && grep -q 'kind_not_admitted' <<<"${g_final}" && ! grep -q 'EALLOWREMOTE' "${CASE}/stderr" \
       && [[ "${g_before}" == "${g_after}" ]] && [[ ! -e "${PROJ}/node_modules" && ! -e "${PROJ}/package-lock.json" ]] && [[ ! -s "${MARKS}" ]]; then
       pass "${ver}: ${g_name^^} a registry package that depends on a tarball URL${g_name_note}: the lane's own refusal (exit ${g_rc}), nothing written to the project, no script ran"
       printf '# %s %s: %s\n' "${ver}" "${g_name}" "${g_final}"

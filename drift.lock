@@ -48,7 +48,7 @@ sig = "292bf0445a1fedec"
 [[bindings]]
 doc = "docs/install-wrappers.md"
 target = "lib/gate-lib.sh"
-sig = "d5a0ac6303048fad"
+sig = "89c42427667ce678"
 
 [[bindings]]
 doc = "docs/installation.md"
@@ -68,7 +68,7 @@ sig = "292bf0445a1fedec"
 [[bindings]]
 doc = "docs/integration-flows.md"
 target = "lib/gate-lib.sh"
-sig = "d5a0ac6303048fad"
+sig = "89c42427667ce678"
 
 [[bindings]]
 doc = "docs/operations.md"
@@ -103,7 +103,7 @@ sig = "777d4d9bbd15aa2a"
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "lib/gate-lib.sh"
-sig = "d5a0ac6303048fad"
+sig = "89c42427667ce678"
 
 [[bindings]]
 doc = "docs/safe-audit.md"

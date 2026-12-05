@@ -5679,8 +5679,10 @@ safe_gate_lane_resolve_command() {
 # path: for a complete ideal tree arborist cracks open every package that declares bundled dependencies with pacote on the bare
 # tarball URL, which npm 12 (allow-remote defaults to `none`) reads as a remote source and refuses (EALLOWREMOTE). The install path
 # (reify) exempts a registry-resolved tarball itself, and a frozen check or a frozen installation builds no complete tree, so those
-# keep npm's default. The lane's value is on the command line, which outranks the environment and every configuration file; the
-# caller's own `--allow-remote` is refused as an option the lane cannot carry. An npm without the option has no gate to open.
+# are given no value (the caller's environment and user or global configuration decide there, where an admitted graph holds no
+# remote entry). The lane's value is on the command line, which outranks the environment and every configuration file; the
+# caller's own `--allow-remote` is refused as an option the lane cannot carry. An npm without the option has no gate to open
+# (none the lane serves today: the working floor, 11.17.0, defines it; the answer is read from the definitions all the same).
 safe_gate_lane_remote_args() {
   local call="$1" has="${2:-0}"
   case "${call}" in
