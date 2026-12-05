@@ -69,8 +69,8 @@ func slowGraph(lock *judgedLock, resolve func(lock *judgedLock, from, name strin
 			if _, isEntry := lock.entries[hit]; !isEntry {
 				continue
 			}
-			out[from] = append(out[from], setEdge{to: hit, optional: names[name]})
-			in[hit] = append(in[hit], setEdge{to: from, optional: names[name]})
+			out[from] = append(out[from], setEdge{to: hit, edgeKind: names[name]})
+			in[hit] = append(in[hit], setEdge{to: from, edgeKind: names[name]})
 		}
 	}
 	root := lock.root
@@ -162,7 +162,7 @@ func TestLockGraphOnAWorkspace(t *testing.T) {
 	expectBothReferences(t, "workspace", lock)
 	out, _ := lockGraph(lock)
 	want := []setEdge{
-		{to: "node_modules/root-only", optional: true},
+		{to: "node_modules/root-only", edgeKind: edgeKind{optional: true}},
 		{to: "packages/beta/node_modules/shared"},
 	}
 	if !reflect.DeepEqual(out["packages/beta"], want) {

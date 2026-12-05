@@ -110,7 +110,13 @@ for (const row of rows) {
   // override selectors: Arborist parses the whole key with npa and needs a name
   let key = false
   try { const r = npa(s, '/tmp/w'); key = !!(r.name && r.registry && registry.has(r.type)) } catch { key = false }
-  out.push({ raw: s, spec, arg, ours: row.spec, ourArg: row.arg, exact: row.exact, name, ourName: row.name, key, ourKey: row.override_key })
+  // alias targets: `npm:` before the spelling, as a lockfile entry's dependency spells an alias
+  let alias = ''
+  try {
+    const r = npa.resolve('x', 'npm:' + s, '/tmp/w')
+    alias = r.type === 'alias' && r.subSpec && r.subSpec.registry === true && registry.has(r.subSpec.type) ? r.subSpec.name : ''
+  } catch { alias = '' }
+  out.push({ raw: s, spec, arg, ours: row.spec, ourArg: row.arg, exact: row.exact, name, ourName: row.name, key, ourKey: row.override_key, alias, ourAlias: row.alias_target })
 }
 process.stdout.write(JSON.stringify(out))
 JS
@@ -151,6 +157,15 @@ if [[ "${wrong}" == "[]" ]]; then
 else
   fail "override selectors admitted that npm does not read so: $(jq -c '.[0:8] | map(.raw)' <<<"${wrong}")"
 fi
+# An alias target: never admitted unless npm reads `npm:<spelling>` as an alias for that same registry package.
+wrong="$(jq -c '[.[] | select(.ourAlias != "" and .alias != .ourAlias)]' "${WORK}/both.json")"
+admitted="$(jq '[.[] | select(.ourAlias != "")] | length' "${WORK}/both.json")"
+if [[ "${wrong}" == "[]" && "${admitted}" -gt 0 ]]; then
+  pass "every alias target safe admits (${admitted} of ${total} spellings after npm:) is the registry package npm's parser reads there"
+else
+  fail "alias targets admitted (${admitted}) that npm reads otherwise: $(jq -c '.[0:8] | map({raw, alias, ourAlias})' <<<"${wrong}")"
+fi
+printf '# safe refuses %s alias targets that npm takes\n' "$(jq '[.[] | select(.ourAlias == "" and .alias != "")] | length' "${WORK}/both.json")"
 refused="$(jq '[.[] | select(.ours == "invalid" and (.spec | IN("version","range","tag")))] | length' "${WORK}/both.json")"
 printf '# safe refuses %s of %s spellings that npm takes for the registry (loose or non-ASCII forms)\n' "${refused}" "${total}"
 # --- the probe script the gate runs with the selected node (capability, selection,
@@ -210,6 +225,26 @@ if [[ "$(jq '.disagreements | length' <<<"${out}")" == "4" ]]; then
   pass "agreement: npm's parsers refuse a git dependency, a range as an exact argument, an unnamed selector and a bad name"
 else
   fail "agreement on refused strings: ${out}"
+fi
+# agreement on the alias dependencies of a lockfile's installed entries (ticket 2327): the probe is asked about each
+# alias exactly as the lockfile spells it, and must read an alias for the package the admission read
+cat > "${WORK}/alias-lock.json" <<'JSON'
+{"name":"p","lockfileVersion":3,"packages":{"":{"name":"p","version":"1.0.0"},
+ "node_modules/q":{"version":"1.0.0","dependencies":{"a-cjs":"npm:a@^1.0.0","b-cjs":"npm:@s/b@1.2.3","c-cjs":"NPM:c","d-cjs":"npm:d@latest","@s/e-old":"npm:@s/e@=0.4.14"},
+  "peerDependencies":{"f-native":"npm:@s/f@>=7.0.0-dev.20260606.1 || ^7.0.0"}}}}
+JSON
+"${WORK}/safe-core" project-admit --lockfile "${WORK}/alias-lock.json" > "${WORK}/alias-admit.json"
+out="$(run_probe "${npm_dir}" agreement "$(jq -c '{checked}' "${WORK}/alias-admit.json")")"
+if jq -e '.disagreements == []' <<<"${out}" >/dev/null 2>&1 && jq -e '.ok == true and ([.checked[] | select(.kind == "alias")] | length == 6)' "${WORK}/alias-admit.json" >/dev/null; then
+  pass "agreement: npm's parser reads each of the 6 admitted alias dependencies as an alias for the same registry package"
+else
+  fail "agreement on admitted alias dependencies: ${out} $(jq -c '.refusals' "${WORK}/alias-admit.json")"
+fi
+out="$(run_probe "${npm_dir}" agreement '{"checked":[{"kind":"alias","name":"b","spec":"npm:a@^1"},{"kind":"alias","name":"a","spec":"^1.0.0"},{"kind":"alias","name":"a","spec":"npm:a@file:../x"},{"kind":"alias","name":"a","spec":"npm:npm:a@1"},{"kind":"alias","name":"","spec":"npm:^1.0.0"},{"kind":"alias","name":"a","spec":"npm:a@^1"}]}')"
+if [[ "$(jq -c '[.disagreements[].spec]' <<<"${out}")" == '["npm:a@^1","^1.0.0","npm:a@file:../x","npm:npm:a@1","npm:^1.0.0"]' ]]; then
+  pass "agreement: npm's parser refuses an alias for another package than the admission read, a spec that is no alias, a file target, a nested alias and a target with no name"
+else
+  fail "agreement on refused alias strings: ${out}"
 fi
 
 exit "${FAILED}"

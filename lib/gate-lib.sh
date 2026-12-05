@@ -5506,6 +5506,10 @@ if (mode === 'capability') {
       } else if (c.kind === 'override-key') {
         const r = npa(c.spec, '/')
         ok = r.registry === true && !!r.name && REGISTRY.has(r.type)
+      } else if (c.kind === 'alias') {
+        // an alias dependency exactly as the lockfile spells it: an alias for that same registry package
+        const r = npa.resolve('alias', c.spec, '/')
+        ok = r.type === 'alias' && !!r.subSpec && r.subSpec.registry === true && r.subSpec.name === c.name && REGISTRY.has(r.subSpec.type)
       }
     } catch (e) {
       ok = false
@@ -7459,10 +7463,10 @@ safe_gate_project_lane_outcome_text() {
     .outcome as $o
     | if $o.status == "unbound" then
         (.bindability.unbound[0]) as $u
-        | "the projected graph holds \(.bindability.unbound | length) entry(ies) safe cannot bind (\($u.name // $u.path)@\($u.version // "?"): \($u.reason))|the lane cannot bind this graph, which has no confirmation for one command; the operator can put this project on the one-shot route, a standing decision at their terminal; no file was written"
+        | "the projected graph holds \(.bindability.unbound | length) entry(ies) safe cannot bind (\($u.name // $u.path)@\($u.version // "?")\(if ($u.alias // "") != "" then " installed as \($u.alias)" else "" end): \($u.reason))|the lane cannot bind this graph, which has no confirmation for one command; the operator can put this project on the one-shot route, a standing decision at their terminal; no file was written"
       elif $o.class == "malice" then
         (.malice[0]) as $m
-        | "\(if $m.signal == "blocklist" then "blocklist entry" elif $m.signal == "socket_block" then "Socket BLOCK" elif $m.signal == "private_origin" then "private-origin violation" else "known-malware record" end) on \($m.name)@\($m.versions | join(",")) (\(if ($m.id // "") != "" then $m.id else $m.reason end))\(if (.malice | length) > 1 then " and \((.malice | length) - 1) more" else "" end)|\(if $m.signal == "private_origin" then "configure npm to fetch it from its registered private origin, or run at an operator terminal to type the one-command override (no public evidence is read for it)" else "remove it from the dependency graph; nothing clears malice" end)"
+        | "\(if $m.signal == "blocklist" then "blocklist entry" elif $m.signal == "socket_block" then "Socket BLOCK" elif $m.signal == "private_origin" then "private-origin violation" else "known-malware record" end) on \($m.name)@\($m.versions | join(","))\(if (($m.mounts // []) | length) > 0 then " (the directory name of \($m.mounts | join(", ")))" else "" end) (\(if ($m.id // "") != "" then $m.id else $m.reason end))\(if (.malice | length) > 1 then " and \((.malice | length) - 1) more" else "" end)|\(if $m.signal == "private_origin" then "configure npm to fetch it from its registered private origin, or run at an operator terminal to type the one-command override (no public evidence is read for it)" else "remove it from the dependency graph; nothing clears malice" end)"
       elif $o.class == "blocking_advisory" then
         (gating("blocking")) as $a
         | "the command introduces a blocking advisory: \(ident($a[0])) carries \($a[0].id) (\($a[0].severity))\(if ($a | length) > 1 then " and \(($a | length) - 1) more" else "" end)|choose a version without it, or run the command at an operator terminal to accept that exact artifact (a local exact approval or a followed advisory override also clears it)"
@@ -9065,11 +9069,11 @@ safe_gate_project_lane_run() {
     [[ "${graph_label%%|*}" == baseline ]] || graph_which="the lockfile on disk"
     if jq -e '[.bindability.unbound[] | select(.reason == "link_outside_project" or .reason == "identity_invalid" or .reason == "private_case_mismatch")] | length > 0' <<<"${graph_json}" >/dev/null 2>&1; then
       # UNSAFE, committed or not: a link that leaves the project, an identity that cannot stand in a URL, or a mixed-case private name
-      safe_gate_project_lane_refuse 100 "${verb}" "${graph_which} with an entry that is not safe to read ($(jq -r '[.bindability.unbound[] | select(.reason == "link_outside_project" or .reason == "identity_invalid" or .reason == "private_case_mismatch")][0] | "\(.name)@\(.version): \(.reason)"' <<<"${graph_json}" 2>/dev/null)), which is not covered by the project lane" "repair the lockfile and retry"
+      safe_gate_project_lane_refuse 100 "${verb}" "${graph_which} with an entry that is not safe to read ($(jq -r '[.bindability.unbound[] | select(.reason == "link_outside_project" or .reason == "identity_invalid" or .reason == "private_case_mismatch")][0] | "\(.name)@\(.version)\(if (.alias // "") != "" then " installed as \(.alias)" else "" end): \(.reason)"' <<<"${graph_json}" 2>/dev/null)), which is not covered by the project lane" "repair the lockfile and retry"
       return $?
     fi
     if jq -e '[.bindability.unbound[] | select(.reason != "private_origin_mismatch" and .reason != "private_origin_conflict")] | length > 0' <<<"${graph_json}" >/dev/null 2>&1; then
-      safe_gate_project_lane_collect "${graph_which} with an entry safe cannot bind ($(jq -r '[.bindability.unbound[] | select(.reason != "private_origin_mismatch" and .reason != "private_origin_conflict")][0] | "\(.name)@\(.version): \(.reason)"' <<<"${graph_json}" 2>/dev/null))" package-lock.json
+      safe_gate_project_lane_collect "${graph_which} with an entry safe cannot bind ($(jq -r '[.bindability.unbound[] | select(.reason != "private_origin_mismatch" and .reason != "private_origin_conflict")][0] | "\(.name)@\(.version)\(if (.alias // "") != "" then " installed as \(.alias)" else "" end): \(.reason)"' <<<"${graph_json}" 2>/dev/null))" package-lock.json
     elif jq -e --argjson allowed "${old_members_json}" '
         [.graph.occurrences[] | select(.kind == "link" or .kind == "local")
          | select((.origin | . as $o | $allowed | index($o)) == null)] | length > 0' <<<"${graph_json}" >/dev/null 2>&1; then
@@ -9386,7 +9390,7 @@ safe_gate_project_lane_run() {
   printf '%s\n' "${target_graph}" > "${scratch}/target-graph.json"
   printf '%s\n' "${diff_json}" > "${scratch}/diff.json"
   if ! request="$(jq -ec --slurpfile g "${scratch}/target-graph.json" '{packages: [.evidence_request[] | {name, version}],
-        blocklist_names: ([$g[0].graph.occurrences[] | .name, (.private_name // empty)] | unique)}' "${scratch}/diff.json" 2>/dev/null)"; then
+        blocklist_names: ([$g[0].graph.occurrences[] | .name, (.alias // empty), (.private_name // empty)] | unique)}' "${scratch}/diff.json" 2>/dev/null)"; then
     safe_gate_project_lane_refuse 100 "${verb}" "the lockfile analysis returned an unreadable result (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"
     return $?
   fi

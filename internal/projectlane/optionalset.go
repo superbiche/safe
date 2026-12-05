@@ -30,29 +30,36 @@ import (
 // Stated limit, kept as a refusal: npm also drops an optional package whose `engines` reject the running Node or npm,
 // with its set. The verifier does not read `engines`; such an entry stays missing.
 
-// setEdge is one edge of the lockfile's dependency graph: to is an entry key, optional is arborist's edge.optional
-// (types optional and peerOptional).
+// edgeKind is what the verifier needs of arborist's type of an edge: optional is edge.optional (types optional and
+// peerOptional), peerOptional is that last type alone (a peer that peerDependenciesMeta marks optional).
+type edgeKind struct {
+	optional     bool
+	peerOptional bool
+}
+
+// setEdge is one edge of the lockfile's dependency graph: to is an entry key, with the kind of the edge.
 type setEdge struct {
-	to       string
-	optional bool
+	to string
+	edgeKind
 }
 
 // lockEdges returns the edges of an entry in arborist's order, a later type replacing an earlier one of the same
 // name: peer or peerOptional, prod, optional, and for a project node dev.
-func lockEdges(e *lockEntry, project bool) map[string]bool {
-	edges := map[string]bool{} // name -> optional
+func lockEdges(e *lockEntry, project bool) map[string]edgeKind {
+	edges := map[string]edgeKind{}
 	for name := range e.peerDependencies {
-		edges[name] = e.peerOptional[name]
+		optional := e.peerOptional[name]
+		edges[name] = edgeKind{optional: optional, peerOptional: optional}
 	}
 	for name := range e.dependencies {
-		edges[name] = false
+		edges[name] = edgeKind{}
 	}
 	for name := range e.optionalDependencies {
-		edges[name] = true
+		edges[name] = edgeKind{optional: true}
 	}
 	if project {
 		for name := range e.devDependencies {
-			edges[name] = false
+			edges[name] = edgeKind{}
 		}
 	}
 	return edges
@@ -188,8 +195,11 @@ func (t *dirTree) heldName(id int) (string, bool) {
 	return strings.CutPrefix(node.component, "node_modules/")
 }
 
-// lockGraph returns the edges of the lockfile's dependency graph, from each node to the entries it names (out) and
-// back (in, where to holds the source).
+// walkLockEdges resolves the dependency names of every node of a lockfile to the entries they reach, and calls edge
+// for each one that reaches an entry. members are the workspace members' paths and keys the keys of the entries (each
+// a chain of node_modules/<package> segments, below the root or below a member); names is asked once for each node
+// (the root as "", a member by its path, an entry by its key) and answers the names to look up, in the order to
+// report them.
 //
 // The edges are npm's: Arborist looks a name up among the children of the node (the entries its own node_modules
 // holds), then of the node's resolve parent, to the root (node.js, resolve); and the resolve parent of a node is the
@@ -204,28 +214,17 @@ func (t *dirTree) heldName(id int) (string, bool) {
 // in turn: the depth of the key times its length for EVERY edge; one deeply nested key with a few thousand dependency
 // names made that half a minute for a lockfile of 90 KB.)
 //
-// Same answers as resolveLockDep on a lockfile npm wrote for a workspace whose members do not enclose one another.
-// Three stated differences, each on npm's side:
-//   - a name that is not one package name (it holds "/node_modules/") names nothing; resolveLockDep joins it across
-//     two levels;
-//   - a member inside another member looks in the enclosing member's node_modules before the root's; resolveLockDep
-//     goes from any member straight to the root;
-//   - an entry whose parent directory is not an entry is held by nobody; resolveLockDep finds it from below.
-//
-// Workspace links are not in the walk. A link is a key at the top of the tree and nowhere else (the parser refuses any
-// other), so it is the last candidate for its name: a name that reaches it names no entry, with the link or without.
-// A project node is never a member of a set either way.
-func lockGraph(lock *judgedLock) (out, in map[string][]setEdge) {
+// It has two callers, which must not answer differently for one lockfile: the tree verifier's optional set
+// (lockGraph) and the admission of an alias dependency (admit.go, which has to know which entry an alias reaches).
+func walkLockEdges(memberPaths, keys []string, names func(key string, kind dirKind) []string, edge func(from, name, to string)) {
 	tree := &dirTree{nodes: []dirNode{{kind: dirRoot}}, index: map[dirChild]int{}, members: map[string]int{}}
-	members, enclosing := membersOuterFirst(lock.memberPaths)
+	members, enclosing := membersOuterFirst(memberPaths)
 	for _, path := range members {
 		tree.addMember(path, enclosing[path])
 	}
-	for _, key := range lock.paths {
+	for _, key := range keys {
 		tree.addEntry(key)
 	}
-	out = map[string][]setEdge{}
-	in = map[string][]setEdge{}
 	held := map[string][]int{} // package name -> the entries of that name above, nearest last
 	type step struct {
 		node  int
@@ -253,37 +252,125 @@ func lockGraph(lock *judgedLock) (out, in map[string][]setEdge) {
 			}
 			walk = append(walk, step{node: child})
 		}
-		var entry *lockEntry
-		isProject := false
-		from := tree.nodes[cur.node].key
-		switch tree.nodes[cur.node].kind {
-		case dirRoot:
-			root := lock.root
-			entry, isProject = &root, true
-		case dirMember:
-			entry, isProject = lock.members[from], true
-		case dirEntry:
-			entry = lock.entries[from]
-		default:
+		if !holds {
 			continue
 		}
-		names := lockEdges(entry, isProject)
-		sorted := make([]string, 0, len(names))
-		for name := range names {
-			sorted = append(sorted, name)
-		}
-		sort.Strings(sorted)
-		for _, name := range sorted {
+		from := tree.nodes[cur.node].key
+		for _, name := range names(from, tree.nodes[cur.node].kind) {
 			above := held[name]
 			if len(above) == 0 {
 				continue
 			}
-			hit := &tree.nodes[above[len(above)-1]]
-			out[from] = append(out[from], setEdge{to: hit.key, optional: names[name]})
-			in[hit.key] = append(in[hit.key], setEdge{to: from, optional: names[name]})
+			edge(from, name, tree.nodes[above[len(above)-1]].key)
 		}
 	}
+}
+
+// lockGraph returns the edges of the lockfile's dependency graph, from each node to the entries it names (out) and
+// back (in, where to holds the source), resolved by walkLockEdges.
+//
+// Same answers as resolveLockDep on a lockfile npm wrote for a workspace whose members do not enclose one another.
+// Three stated differences, each on npm's side:
+//   - a name that is not one package name (it holds "/node_modules/") names nothing; resolveLockDep joins it across
+//     two levels;
+//   - a member inside another member looks in the enclosing member's node_modules before the root's; resolveLockDep
+//     goes from any member straight to the root;
+//   - an entry whose parent directory is not an entry is held by nobody; resolveLockDep finds it from below.
+//
+// Workspace links are not in the walk. A link is a key at the top of the tree and nowhere else (the parser refuses any
+// other), so it is the last candidate for its name: a name that reaches it names no entry, with the link or without.
+// A project node is never a member of a set either way.
+func lockGraph(lock *judgedLock) (out, in map[string][]setEdge) {
+	out = map[string][]setEdge{}
+	in = map[string][]setEdge{}
+	var kinds map[string]edgeKind // of the node whose names were asked last: its edges follow at once
+	walkLockEdges(lock.memberPaths, lock.paths, func(key string, kind dirKind) []string {
+		var entry *lockEntry
+		isProject := false
+		switch kind {
+		case dirRoot:
+			root := lock.root
+			entry, isProject = &root, true
+		case dirMember:
+			entry, isProject = lock.members[key], true
+		default:
+			entry = lock.entries[key]
+		}
+		kinds = lockEdges(entry, isProject)
+		sorted := make([]string, 0, len(kinds))
+		for name := range kinds {
+			sorted = append(sorted, name)
+		}
+		sort.Strings(sorted)
+		return sorted
+	}, func(from, name, to string) {
+		out[from] = append(out[from], setEdge{to: to, edgeKind: kinds[name]})
+		in[to] = append(in[to], setEdge{to: from, edgeKind: kinds[name]})
+	})
 	return out, in
+}
+
+// The extraneous entries (ticket 2339).
+//
+// npm does not install an entry of the lockfile that nothing needs. A frozen installation loads the lockfile with a
+// root (build-ideal-tree.js, loadVirtual({ root })), which makes every flag suspect (load-virtual.js): the flags are
+// reset and computed again from the lockfile's edges (calc-dep-flags.js), and every node left extraneous is pruned
+// (#fixDepFlags, #idealTreePrune). The flag written in the lockfile is not what decides. The computation: a node is
+// extraneous unless a node that is not extraneous reaches it through an edge that is not an optional peer ("only
+// optional peer dependencies should stay extraneous").
+//
+// npm itself writes such entries: when an optional peer conflicts with a version the graph already holds, Arborist
+// resolves the peer and places it where only that optional peer edge reaches it; a fresh ideal tree is not pruned, so
+// `npm install --package-lock-only` (the lane's projection) writes the node, and what only it needs, with
+// extraneous: true. An ordinary project that holds jest 30 and webpack-cli has two (js-yaml 5 and argparse 3).
+//
+// The verifier proves their absence from the judged lockfile alone: the set is every entry that no project node (the
+// root, a workspace member) reaches through edges that are not optional peers, the edges being the ones the optional
+// set uses (lockGraph). An absent entry is excused by the set only when it is in it AND carries extraneous: true: an
+// unreachable entry without the flag is a stale lockfile, which keeps its refusal and its advice. A member that is
+// present is verified like any entry.
+//
+// (calc-dep-flags.js also clears the flag of every directory above a node that is not extraneous. That adds nothing
+// here: a name is looked up from a node upward, so an entry below a directory is reached only from that directory or
+// from below it, and none of those is reached before the directory itself is.)
+//
+// It is nil, and nothing is computed, when no entry carries the flag.
+func computeExtraneousSet(lock *judgedLock) map[string]bool {
+	for _, key := range lock.paths {
+		if lock.entries[key].Extraneous {
+			return unneededEntries(lock)
+		}
+	}
+	return nil
+}
+
+// unneededEntries is the computation itself: the entries no project node reaches through edges that are not optional
+// peers, whatever their flags say.
+func unneededEntries(lock *judgedLock) map[string]bool {
+	out, _ := lockGraph(lock)
+	needed := map[string]bool{}
+	queue := []string{""}
+	for key := range lock.members {
+		queue = append(queue, key)
+	}
+	for len(queue) > 0 {
+		cur := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		for _, edge := range out[cur] {
+			if edge.peerOptional || needed[edge.to] {
+				continue
+			}
+			needed[edge.to] = true
+			queue = append(queue, edge.to)
+		}
+	}
+	set := map[string]bool{}
+	for _, key := range lock.paths {
+		if !needed[key] {
+			set[key] = true
+		}
+	}
+	return set
 }
 
 // computeOptionalSet returns the keys of the optional set of the lockfile for the stated platform (nil when empty).

@@ -242,10 +242,12 @@ type lockEntry struct {
 	Optional    bool
 	DevOptional bool
 	Peer        bool
-	OS          json.RawMessage
-	CPU         json.RawMessage
-	Libc        json.RawMessage
-	Bin         json.RawMessage
+	// Extraneous is the member as written. It excuses nothing by itself: the verifier computes the set (optionalset.go).
+	Extraneous bool
+	OS         json.RawMessage
+	CPU        json.RawMessage
+	Libc       json.RawMessage
+	Bin        json.RawMessage
 	// HasInstallScript is the member as written (the scripts report reads it, nothing else does)
 	HasInstallScript json.RawMessage
 
@@ -331,6 +333,7 @@ func decodeEntry(raw json.RawMessage) (lockEntry, error) {
 		func() error { return flag("optional", &entry.Optional) },
 		func() error { return flag("devOptional", &entry.DevOptional) },
 		func() error { return flag("peer", &entry.Peer) },
+		func() error { return flag("extraneous", &entry.Extraneous) },
 	} {
 		if err := step(); err != nil {
 			return entry, err
@@ -760,6 +763,7 @@ func verifyTree(lockfile []byte, projectRoot, treeParent, treeRoot string, membe
 		memberSet:    selection.memberSet(),
 		reachable:    computeReachable(lock, selection),
 		optSet:       computeOptionalSet(lock, selection),
+		extraneous:   computeExtraneousSet(lock),
 		seen:         map[string]bool{},
 		present:      map[string]bool{},
 		presentLinks: map[string]bool{},
@@ -941,6 +945,7 @@ type verifier struct {
 	memberSet    map[string]bool
 	reachable    map[string]bool
 	optSet       map[string]bool // the optional set of the judged lockfile (optionalset.go)
+	extraneous   map[string]bool // the entries of the judged lockfile nothing needs (optionalset.go)
 	report       *TreeReport
 	seen         map[string]bool // problem dedup
 	present      map[string]bool // entry paths found as directories
@@ -960,9 +965,10 @@ func (v *verifier) isSelectionDeselected(key string) bool {
 	return v.reachable != nil && !v.reachable[key]
 }
 
-// entryDeselected: the entry's own fields deselect it, or it belongs to the optional set and says so (optional: true).
+// entryDeselected: the entry's own fields deselect it, or it belongs to the optional set and says so (optional: true),
+// or nothing needs it and it says so (extraneous: true).
 func (v *verifier) entryDeselected(key string, entry *lockEntry) bool {
-	return entry.deselected(v.sel) || v.optSet[key] && entry.Optional
+	return entry.deselected(v.sel) || v.optSet[key] && entry.Optional || v.extraneous[key] && entry.Extraneous
 }
 
 // provenAbsent is the one question every site asks before it excuses an entry the tree does not hold: the

@@ -397,12 +397,17 @@ type AdmitInput struct {
 	// only the registry rules to the names found (the projected lockfile, before
 	// public evidence is asked for anything).
 	RegistriesOnly bool
-	// AllowRegistryAliases admits a dependency spec `npm:<name>@<spec>` (an
-	// alias) when its target is a registry package as npm reads it (a valid
-	// name, and a version, range or tag); the target's name is the one the
-	// registry rules check. Overrides stay strict. The lane never sets it; the
-	// gate's lockfile-only route (ticket 2479) does, whose lockdiff audits an
-	// alias under the registry name it points at.
+	// AllowRegistryAliases extends the admission of an alias (a dependency spec
+	// `npm:<name>@<spec>`) to the places the lane keeps outside it: the root
+	// manifest, a workspace member's manifest, and the lockfile's root and member
+	// entries, which mirror them. An alias dependency of an INSTALLED lockfile
+	// entry needs no option: the lane's rule admits it, with or without this
+	// (checkAliasDep and checkAliasEdges, ticket 2327). There is one reading of an
+	// alias target for both (parseAliasTarget): one valid package name with a
+	// registry version, range or tag, or none, and both names are the registry
+	// rules' to check. Overrides stay strict. The lane never sets it; the gate's
+	// lockfile-only route (ticket 2479) does, whose lockdiff audits an alias under
+	// the registry name it points at.
 	AllowRegistryAliases bool
 }
 
@@ -612,6 +617,7 @@ func Admit(in AdmitInput) (Admission, error) {
 			Legacy   map[string]any `json:"dependencies"`
 			Packages map[string]struct {
 				Name                 string         `json:"name"`
+				Link                 bool           `json:"link"`
 				Dependencies         map[string]any `json:"dependencies"`
 				DevDependencies      map[string]any `json:"devDependencies"`
 				OptionalDependencies map[string]any `json:"optionalDependencies"`
@@ -630,6 +636,11 @@ func Admit(in AdmitInput) (Admission, error) {
 			paths = append(paths, path)
 		}
 		sort.Strings(paths)
+		lockIndex := make(map[string]lockEntryIdentity, len(lock.Packages))
+		for path, entry := range lock.Packages {
+			lockIndex[path] = lockEntryIdentity{name: entry.Name, link: entry.Link}
+		}
+		aliasEdges := map[string]map[string][]aliasEdge{} // entry key -> directory name -> the alias edges admitted for it
 		for _, path := range paths {
 			entry := lock.Packages[path]
 			if path != "" {
@@ -647,20 +658,40 @@ func Admit(in AdmitInput) (Admission, error) {
 				"optionalDependencies": entry.OptionalDependencies, "peerDependencies": entry.PeerDependencies} {
 				for _, name := range sortedStringKeys(deps) {
 					where := fmt.Sprintf("lockfile[%s].%s.%s", path, kind, name)
+					text, isString := deps[name].(string)
 					if in.RegistriesOnly {
 						if ValidPackageName(name) {
 							addName(name)
 						}
+						// an alias names a second package: the registry rules apply to it too
+						if isString && (lockEntryMayAlias(path) || in.AllowRegistryAliases) {
+							if target, ok := AliasTargetOf(text); ok {
+								addName(target.Name)
+							}
+						}
 						continue
 					}
-					text, isString := deps[name].(string)
 					if !isString {
 						refuseLock(where, "", "a dependency spec that is not a string")
 						continue
 					}
+					if lockEntryMayAlias(path) && ClassifySpec(text) == ClassAlias {
+						if target, ok := checkAliasDep(where, name, text, refuseLock, addName, note); ok {
+							if aliasEdges[path] == nil {
+								aliasEdges[path] = map[string][]aliasEdge{}
+							}
+							// one name can be in two dependency maps of one entry, with two specs
+							aliasEdges[path][name] = append(aliasEdges[path][name], aliasEdge{kind: kind, spec: text, target: target})
+						}
+						continue
+					}
+					// (the root's and a member's own entry: an alias there is the option's, as in a manifest)
 					checkDep(where, name, text, in.AllowRegistryAliases, refuseLock, addName, note)
 				}
 			}
+		}
+		if len(aliasEdges) > 0 {
+			checkAliasEdges(lockIndex, aliasEdges, refuseLock)
 		}
 	}
 
@@ -774,31 +805,159 @@ func sortedStringKeys[V any](m map[string]V) []string {
 	return keys
 }
 
+// checkDep admits one dependency: a registry package, or, where the caller allows an alias (allowAlias: a manifest or
+// the root's or a member's lockfile entry under AllowRegistryAliases), an alias for one, by the one reading of an alias
+// (checkAliasDep). An alias dependency of an installed lockfile entry does not come here: its edge is held to the entry
+// it reaches (checkAliasEdges).
 func checkDep(where, name, spec string, allowAlias bool, refuse func(w, t, r string), addName func(string), note func(k, n, s string)) {
+	if allowAlias && ClassifySpec(spec) == ClassAlias {
+		checkAliasDep(where, name, spec, refuse, addName, note)
+		return
+	}
 	if !ValidPackageName(name) {
 		refuse(where, name, "a dependency name that is not a registry package name")
 		return
 	}
 	addName(name)
-	class := ClassifySpec(spec)
-	if class == ClassAlias && allowAlias {
-		// npm-package-arg reads the part after `npm:` as a package argument that must name a registry package.
-		targetClass, target, targetSpec := ClassifyArg(spec[len("npm:"):])
-		if target == "" || !IsRegistry(targetClass) {
-			refuse(where, spec, "an alias whose target is not a registry package ("+targetClass+")")
-			return
-		}
-		addName(target)
-		note("name", target, "")
-		note("dep", target, targetSpec)
-		return
-	}
-	if !IsRegistry(class) {
+	if class := ClassifySpec(spec); !IsRegistry(class) {
 		refuse(where, spec, "a dependency that is not a registry package ("+class+")")
 		return
 	}
 	note("name", name, "")
 	note("dep", name, spec)
+}
+
+// lockEntryMayAlias reports whether a lockfile entry's dependency edges may
+// name an alias: an installed package (a key with a node_modules SEGMENT; a
+// workspace member in a directory whose name merely ends that way is not one).
+// The root entry and a workspace member's own entry mirror a manifest, whose
+// aliases stay outside the lane, like an alias in an override or on the
+// command line.
+func lockEntryMayAlias(path string) bool {
+	return strings.HasPrefix(path, "node_modules/") || strings.Contains(path, "/node_modules/")
+}
+
+// AliasTarget is what the spec of an npm alias names: a registry package.
+type AliasTarget struct {
+	Name string
+	Spec string
+}
+
+// AliasTargetOf reads the target of an `npm:` dependency spec the way npm-package-arg
+// does: one valid package name with a registry version, range or tag, or none.
+func AliasTargetOf(spec string) (AliasTarget, bool) {
+	target, reason := parseAliasTarget(spec)
+	return target, reason == ""
+}
+
+// parseAliasTarget returns the target of an alias spec, or the reason it is not
+// a registry package.
+func parseAliasTarget(spec string) (AliasTarget, string) {
+	if len(spec) < 4 || !strings.EqualFold(spec[:4], "npm:") {
+		return AliasTarget{}, "not an npm: alias"
+	}
+	inner := spec[4:]
+	class, name, rest := ClassifyArg(inner)
+	switch {
+	case strings.HasPrefix(strings.ToLower(inner), "npm:"):
+		return AliasTarget{}, "a nested alias (npm: inside npm:)"
+	case name == "" && class == ClassInvalid:
+		return AliasTarget{}, "an alias target npm would reject"
+	case name == "":
+		return AliasTarget{}, "an alias target that names no registry package (" + class + ")"
+	case class == ClassInvalid:
+		return AliasTarget{}, "an alias target npm would reject"
+	case !IsRegistry(class):
+		return AliasTarget{}, "an alias target that is not a registry package (" + class + ")"
+	}
+	return AliasTarget{Name: name, Spec: rest}, ""
+}
+
+// lockEntryIdentity is what the admission needs of a lockfile entry an edge reaches.
+type lockEntryIdentity struct {
+	name string
+	link bool
+}
+
+// aliasEdge is one admitted alias dependency of an installed lockfile entry, kept until the entry it reaches is known
+// (its place is the entry's key, the dependency map named by kind and the directory's name: never a copy of the key).
+type aliasEdge struct {
+	kind   string
+	spec   string
+	target string
+}
+
+// checkAliasDep admits the spec of an alias dependency when it names a registry
+// package: the target is valid and both names enter the set the registry rules
+// apply to. It returns the target's name. For an installed lockfile entry, the
+// entry the edge reaches is then held to it by checkAliasEdges, for every edge
+// at once; a manifest's alias (AllowRegistryAliases) has no entry to hold here.
+// npm's own parser is asked about the alias exactly as the lockfile spells it
+// (kind alias: it must read an alias for that same package) and about the target
+// (kind dep).
+func checkAliasDep(where, dirName, spec string, refuse func(w, t, r string), addName func(string), note func(k, n, s string)) (string, bool) {
+	if !ValidPackageName(dirName) {
+		refuse(where, dirName, "a dependency name that is not a registry package name")
+		return "", false
+	}
+	addName(dirName)
+	target, reason := parseAliasTarget(spec)
+	if reason != "" {
+		refuse(where, spec, "a dependency that is not a registry package: "+reason)
+		return "", false
+	}
+	addName(target.Name)
+	note("name", dirName, "")
+	note("name", target.Name, "")
+	note("dep", target.Name, target.Spec)
+	note("alias", target.Name, spec)
+	return target.Name, true
+}
+
+// checkAliasEdges holds every admitted alias edge to the entry it reaches: the
+// package the alias names, under its real name, and not a link. npm itself
+// checks only the version there (arborist's dep-valid.js: an alias edge is
+// satisfied by whatever its directory holds at a version in range), so that a
+// package published under the name of an alias DIRECTORY (string-width-cjs is
+// one) and required by anything else in the graph would take the alias's place.
+// An edge that reaches no entry (an optional or a peer dependency npm did not
+// install) is left as a plain dependency of the same kind is.
+//
+// The entry an edge reaches is npm's lookup, by the walk the tree verifier uses
+// (walkLockEdges): one walk for all the edges, bounded by the lockfile's bytes.
+// The members are the keys with no node_modules segment; a link is a key like
+// any other here, so that an alias that reaches one is refused.
+func checkAliasEdges(index map[string]lockEntryIdentity, edges map[string]map[string][]aliasEdge, refuse func(w, t, r string)) {
+	var members, keys []string
+	for key := range index {
+		switch {
+		case key == "":
+		case lockEntryMayAlias(key):
+			keys = append(keys, key)
+		default:
+			members = append(members, key)
+		}
+	}
+	sort.Strings(members)
+	sort.Strings(keys)
+	walkLockEdges(members, keys, func(key string, _ dirKind) []string {
+		return sortedStringKeys(edges[key]) // only an installed entry has any
+	}, func(from, name, to string) {
+		hit := index[to]
+		real := hit.name
+		if real == "" {
+			real = packageNameOfPath(to)
+		}
+		for _, e := range edges[from][name] {
+			where := fmt.Sprintf("lockfile[%s].%s.%s", from, e.kind, name)
+			switch {
+			case hit.link:
+				refuse(where, e.spec, "an alias that resolves to a link ("+to+"), not to the registry package "+e.target)
+			case real != e.target:
+				refuse(where, e.spec, "an alias for "+e.target+" that resolves to "+to+", which is the package "+real)
+			}
+		}
+	})
 }
 
 // walkOverrides checks an overrides tree as npm's Arborist reads it: an object

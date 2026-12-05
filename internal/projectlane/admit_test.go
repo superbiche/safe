@@ -127,26 +127,55 @@ func TestAdmitLockfileDependencyEdges(t *testing.T) {
 	}
 }
 
-// An `npm:` alias is refused by default (the lane cannot bind it); with AllowRegistryAliases (the gate's lockfile-only route,
-// ticket 2479) an alias whose target is a registry package is admitted and its target is the name the registry rules check,
-// while an alias to a git, file or remote source, a nameless target or a nested alias stays refused.
+// An `npm:` alias dependency of an installed lockfile entry is admitted by the lane's own rule, with or without the option
+// (ticket 2327). AllowRegistryAliases (the gate's lockfile-only route, ticket 2479) extends the admission to the places the
+// lane keeps outside it, a manifest and the lockfile's root and member entries: there an alias whose target is a registry
+// package is admitted and its target is a name the registry rules check, while an alias to a git, file or remote source, a
+// nameless target or a nested alias stays refused.
 func TestAdmitRegistryAliasesOnlyWhenAllowed(t *testing.T) {
 	lock := writeAdmitFile(t, "package-lock.json", `{"lockfileVersion":3,"packages":{"":{"dependencies":{"@isaacs/cliui":"^8.0.2"}},
 	  "node_modules/@isaacs/cliui":{"version":"8.0.2","dependencies":{"string-width":"^5.1.2","string-width-cjs":"npm:string-width@^4.2.0"}},
 	  "node_modules/string-width-cjs":{"name":"string-width","version":"4.2.3"}}}`)
-	if got, err := Admit(AdmitInput{LockfileFile: lock}); err != nil || got.Ok || !strings.Contains(refusalWheres(got), "string-width-cjs") {
-		t.Fatalf("an alias was admitted without the option: %+v err=%v", got, err)
+	for _, allowed := range []bool{false, true} {
+		got, err := Admit(AdmitInput{LockfileFile: lock, AllowRegistryAliases: allowed})
+		if err != nil || !got.Ok {
+			t.Fatalf("option %v: a registry alias of an installed entry was refused: %+v err=%v", allowed, got, err)
+		}
+		if !slices.Contains(got.Names, "string-width") || !slices.Contains(got.Names, "string-width-cjs") {
+			t.Fatalf("option %v: the alias's two names are not both among the names the registry rules check: %v", allowed, got.Names)
+		}
 	}
-	got, err := Admit(AdmitInput{LockfileFile: lock, AllowRegistryAliases: true})
-	if err != nil || !got.Ok {
-		t.Fatalf("a registry alias was refused with the option: %+v err=%v", got, err)
+	// the option does not loosen the rule of an installed entry: the entry the alias reaches must be its target
+	other := writeAdmitFile(t, "package-lock.json", `{"lockfileVersion":3,"packages":{"":{"dependencies":{"@isaacs/cliui":"^8.0.2"}},
+	  "node_modules/@isaacs/cliui":{"version":"8.0.2","dependencies":{"string-width-cjs":"npm:string-width@^4.2.0"}},
+	  "node_modules/string-width-cjs":{"version":"4.2.3"}}}`)
+	for _, allowed := range []bool{false, true} {
+		got, err := Admit(AdmitInput{LockfileFile: other, AllowRegistryAliases: allowed})
+		if err != nil || got.Ok || !strings.Contains(refusalWheres(got), "string-width-cjs") {
+			t.Fatalf("option %v: an alias whose directory holds another package was admitted: %+v err=%v", allowed, got, err)
+		}
 	}
-	found := false
-	for _, name := range got.Names {
-		found = found || name == "string-width"
-	}
-	if !found {
-		t.Fatalf("the alias target is not among the names the registry rules check: %v", got.Names)
+	// the root's own alias, in the manifest and in the lockfile's root entry that mirrors it, is the option's
+	rootEntry := writeAdmitFile(t, "package-lock.json", `{"lockfileVersion":3,"packages":{"":{"dependencies":{"y":"npm:z@^1.0.0"}},
+	  "node_modules/y":{"name":"z","version":"1.0.0"}}}`)
+	rootManifest := writeAdmitFile(t, "package.json", `{"name":"p","version":"1.0.0","dependencies":{"y":"npm:z@^1.0.0"}}`)
+	for what, in := range map[string]AdmitInput{"the lockfile's root entry": {LockfileFile: rootEntry}, "the manifest": {ManifestFile: rootManifest}} {
+		if got, err := Admit(in); err != nil || got.Ok || !strings.Contains(refusalWheres(got), "dependencies.y") {
+			t.Fatalf("%s: an alias was admitted without the option: %+v err=%v", what, got, err)
+		}
+		in.AllowRegistryAliases = true
+		got, err := Admit(in)
+		if err != nil || !got.Ok {
+			t.Fatalf("%s: a registry alias was refused with the option: %+v err=%v", what, got, err)
+		}
+		if !slices.Contains(got.Names, "z") || !slices.Contains(got.Names, "y") {
+			t.Fatalf("%s: the alias's two names are not both among the names the registry rules check: %v", what, got.Names)
+		}
+		// the registries-only reading takes the target's name too
+		in.RegistriesOnly = true
+		if got, err := Admit(in); err != nil || (in.LockfileFile != "" && !slices.Contains(got.Names, "z")) {
+			t.Fatalf("%s: registries only: %+v err=%v", what, got, err)
+		}
 	}
 	for _, target := range []string{"npm:x@github:user/repo", "npm:x@file:../x", "npm:x@https://example.invalid/x.tgz", "npm:@1.0.0", "npm:npm:x@1.0.0", "npm:"} {
 		manifest := writeAdmitFile(t, "package.json", `{"name":"p","version":"1.0.0","dependencies":{"y":"`+target+`"}}`)
@@ -159,7 +188,7 @@ func TestAdmitRegistryAliasesOnlyWhenAllowed(t *testing.T) {
 	// it, one mapped to the public registry admits it.
 	cfg := func(body string) string { return writeAdmitFile(t, "config.json", body) }
 	aliasOnly := writeAdmitFile(t, "package.json", `{"name":"p","version":"1.0.0","dependencies":{"y":"npm:@priv/lib@^1.0.0"}}`)
-	got, err = Admit(AdmitInput{ManifestFile: aliasOnly, AllowRegistryAliases: true,
+	got, err := Admit(AdmitInput{ManifestFile: aliasOnly, AllowRegistryAliases: true,
 		ConfigFile: cfg(`{"registry":"https://registry.npmjs.org/","@priv:registry":"https://npm.private.example/"}`)})
 	if err != nil || got.Ok {
 		t.Fatalf("an alias to a scope mapped elsewhere was admitted: %+v err=%v", got, err)

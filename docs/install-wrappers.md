@@ -237,7 +237,11 @@ operator it is judged on the lockfile it would write rather than refused
 on what they introduce). Before anything is written: every source the
 arguments, `package.json` and `package-lock.json` name is a registry package,
 an `npm:` alias counting when its target is one and being audited as that
-target (no workspace root, no shrinkwrap); the npm that projects is 12 or later
+target (one reading of an alias target, the project lane's: for the alias
+dependency of an installed lockfile entry the lane's own rule, under which the
+entry the alias reaches must be that package; `--allow-registry-aliases`
+extends the reading to the manifest and to the lockfile's root entry, for this
+route only) (no workspace root, no shrinkwrap); the npm that projects is 12 or later
 (older ones run a git dependency's preparation scripts while they resolve,
 `--ignore-scripts` or not); a scan of the root files alone finds the critical
 there (one in another lockfile of the project is not this command's to
