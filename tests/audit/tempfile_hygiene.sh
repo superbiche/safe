@@ -167,5 +167,42 @@ run_release_follow_refusal_case() {
 
 run_release_follow_refusal_case
 
+# The runner's post-sandbox scan (ticket 2106): the SBOM syft writes and grype reads back is made by mktemp under safe's own scratch (the cache root's tmp), never a fixed name
+# in the system's temporary directory that another process could know from the container id; and it is gone after the run. Driven through the real entry of a layout: a podman
+# stand-in in the layout's tool directory makes the container, and the operator's syft and grype stand-ins record where the SBOM was written and read.
+run_sandbox_sbom_case() {
+  local d L pod oph seen cid cache out rc syft_out grype_in leftover
+  d="$SAFE_TEST_ROOT/sbom"; pod="$d/tools"; oph="$d/ophome"; seen="$d/seen"
+  mkdir -p "$pod" "$oph/.local/bin" "$d/proj" "$d/caller-home"; : > "$seen"
+  cid="c2106$$${RANDOM}0123456789abcdef"
+  printf '#!/usr/bin/bash -p\ncase "$1" in image|rm|start) exit 0 ;; create) printf "%%s\\n" %q ;; esac\n' "$cid" > "$pod/podman"
+  printf '#!/usr/bin/bash -p\nprintf "syft-out=%%s\\n" "$(readlink /proc/$$/fd/1)" >> %q\nprintf "{}\\n"\n' "$seen" > "$oph/.local/bin/syft"
+  printf '#!/usr/bin/bash -p\nprintf "grype-in=%%s\\n" "${1#sbom:}" >> %q\nprintf "{\\"matches\\":[]}\\n"\n' "$seen" > "$oph/.local/bin/grype"
+  chmod +x "$pod/podman" "$oph/.local/bin/syft" "$oph/.local/bin/grype"
+  L="$(safe_test_layout "$ROOT" "$d/layout" --tools-dir "$pod" --operator-home "$oph" --roots-under "$d/roots")" || { fail "sandbox SBOM: layout"; return; }
+  mkdir -p "$(safe_test_root "$L" config)/run"
+  printf '{"packages":{"knownpkg":{"last_version":"1.0.0","last_used":"2026-12-04","times_used":1}}}\n' > "$(safe_test_root "$L" config)/run/sandbox-known.json"
+  cache="$(realpath -m -- "$(safe_test_root "$L" cache)/tmp")"
+  out="$( cd "$d/proj" && env -i PATH=/usr/bin:/bin HOME="$d/caller-home" "$L/safe-run" --runner-name npx knownpkg@1.0.0 </dev/null 2>&1 )"; rc=$?
+  syft_out="$(sed -n 's/^syft-out=//p' "$seen")"; grype_in="$(sed -n 's/^grype-in=//p' "$seen" | head -n1)"
+  syft_out="$(realpath -m -- "$syft_out")"; grype_in="$(realpath -m -- "$grype_in")"
+  leftover="$(find "$cache" -mindepth 1 2>/dev/null | wc -l)"
+  if [[ "$rc" == 0 && "$syft_out" == "$cache"/* && "$grype_in" == "$syft_out" && ! -e "$syft_out" && "$leftover" == 0 && ! -e "/tmp/safe-run-sbom-${cid:0:12}.json" ]]; then
+    pass "sandboxed run: the SBOM is written and read under safe's scratch (mktemp), not a fixed name in the system's temporary directory, and removed after the run (ticket 2106)"
+  else
+    fail "sandboxed run SBOM: rc=$rc syft-out=$syft_out grype-in=$grype_in scratch=$cache left=$leftover out=[$(printf '%s' "$out" | tail -n 3 | tr '\n' '|')]"
+  fi
+}
+run_sandbox_sbom_case
+
+# Lint (ticket 2106): no program of safe names a file directly in a directory every user and process shares (/tmp, /var/tmp, /dev/shm); its scratch goes through mktemp under
+# safe's own scratch. A comment may name such a path; code may not. The rule has a fixture that fails it.
+lint_shared_tmp_names() { grep -nE '(/tmp|/var/tmp|/dev/shm)/[^[:space:]"'"'"')]' "$@" | grep -vE '^([^:]+:)?[0-9]+:[[:space:]]*#' || true; }
+shared_hits="$(lint_shared_tmp_names "$ROOT/bin/safe" "$ROOT/bin/safe-audit" "$ROOT/bin/safe-run" "$ROOT/lib/gate-lib.sh")"
+if [[ -z "$shared_hits" ]]; then pass "lint: no program names a fixed file in a shared temporary directory"
+else printf '%s\n' "$shared_hits" >&2; fail "lint: a program names a fixed file in a shared temporary directory"; fi
+printf '    sbom_tmp="/tmp/safe-run-sbom-${container_id:0:12}.json"\n' > "$SAFE_TEST_ROOT/shared-tmp-mutant"
+[[ -n "$(lint_shared_tmp_names "$SAFE_TEST_ROOT/shared-tmp-mutant")" ]] && pass "lint mutation: the old fixed SBOM name is seen" || fail "lint mutation: the old fixed SBOM name is not seen"
+
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

@@ -424,7 +424,7 @@ func repeatedMembers(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 	return 0
 }
 
-const projectAdmitUsage = "safe-core: usage: safe-core project-admit [--private-origins] [--registries-only] [--allow-workspaces] [--member-manifest <rel>=<file>]... [--arg <package-arg>]... [--manifest <file>] [--lockfile <file>] [--npmrc <file>] [--config <effective-config.json>] [--registries <registries.json>]\n" +
+const projectAdmitUsage = "safe-core: usage: safe-core project-admit [--private-origins] [--registries-only] [--allow-workspaces] [--allow-registry-aliases] [--member-manifest <rel>=<file>]... [--arg <package-arg>]... [--manifest <file>] [--lockfile <file>] [--npmrc <file>] [--config <effective-config.json>] [--registries <registries.json>]\n" +
 	"       safe-core project-admit --classify < NUL-separated-specs"
 
 // projectAdmit checks that every source a command names is a registry package,
@@ -433,7 +433,9 @@ const projectAdmitUsage = "safe-core: usage: safe-core project-admit [--private-
 // exit 3 is an input that cannot be read, never an admission.
 //
 // --classify reads NUL-separated spellings on stdin and prints how each is
-// classified as a dependency spec ("spec") and as a command argument ("arg"):
+// classified as a dependency spec ("spec") and as a command argument ("arg"),
+// and the package it names as the target of an alias, `npm:` before it
+// ("alias_target", "" when the admission does not take it):
 // the table tests/live/npm_spec_oracle.sh compares with npm's own classifier.
 func projectAdmit(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var in projectlane.AdmitInput
@@ -447,6 +449,8 @@ func projectAdmit(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 			in.RegistriesOnly = true
 		case "--allow-workspaces":
 			in.AllowWorkspaces = true
+		case "--allow-registry-aliases":
+			in.AllowRegistryAliases = true
 		case "--private-origins":
 			privateOrigins = true
 		case "--arg", "--manifest", "--lockfile", "--config", "--registries", "--npmrc", "--member-manifest":
@@ -499,13 +503,15 @@ func projectAdmit(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 			Exact bool   `json:"exact"`
 			Name  bool   `json:"name"`
 			Key   bool   `json:"override_key"`
+			Alias string `json:"alias_target"`
 		}
 		rows := []row{}
 		for _, text := range strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00") {
 			argClass, _, _ := projectlane.ClassifyArg(text)
 			keyClass, keyName, _ := projectlane.ClassifyArg(text)
+			alias, _ := projectlane.AliasTargetOf("npm:" + text)
 			rows = append(rows, row{text, projectlane.ClassifySpec(text), argClass, projectlane.ExactArg(text),
-				projectlane.ValidPackageName(text), keyName != "" && projectlane.IsRegistry(keyClass)})
+				projectlane.ValidPackageName(text), keyName != "" && projectlane.IsRegistry(keyClass), alias.Name})
 		}
 		return printJSON(stdout, "project-admit", stderr, rows)
 	}

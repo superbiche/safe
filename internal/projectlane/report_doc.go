@@ -208,6 +208,8 @@ type ReportIntroduced struct {
 	Reason  string `json:"reason"`
 	// CoveredBy is name@version of the artifact whose tarball supplies a bundled member's bytes ("" for any other entry).
 	CoveredBy string `json:"covered_by"`
+	// InstalledAs names the directories (npm aliases) the artifact is installed under when they are not its own name; absent otherwise.
+	InstalledAs []string `json:"installed_as,omitempty"`
 }
 
 // ReportAdvisory is an advisory of a package.
@@ -708,12 +710,44 @@ func differenceOf(r Difference, countsOnly bool) ReportDifference {
 	for _, i := range r.Introduced {
 		covered := strings.SplitN(i.CoveredBy, "\x00", 2)[0]
 		if goodName(i.Name) && goodVersion(i.Version) && introReasons[i.Reason] && hostPackageOK(covered) {
-			d.Introduced = append(d.Introduced, ReportIntroduced{Name: i.Name, Version: i.Version, Host: reportHostOf(i.Origin), Reason: i.Reason, CoveredBy: covered})
+			d.Introduced = append(d.Introduced, ReportIntroduced{Name: i.Name, Version: i.Version, Host: reportHostOf(i.Origin), Reason: i.Reason, CoveredBy: covered, InstalledAs: installedAs(i.Name, i.Occurrences)})
 		} else {
 			d.Other++
 		}
 	}
 	return d
+}
+
+// validateIntroducedDirs checks the directories (npm aliases) the introduced artifacts are installed under: each one a package name that
+// is not the artifact's own.
+func validateIntroducedDirs(df ReportDifference) error {
+	for _, i := range df.Introduced {
+		for _, dir := range i.InstalledAs {
+			if !goodName(dir) || dir == i.Name {
+				return errors.New("a directory an artifact is installed under")
+			}
+		}
+	}
+	return nil
+}
+
+// installedAs is the distinct directory names an artifact's occurrences carry that are not its own name (npm aliases), sorted.
+func installedAs(name string, paths []string) []string {
+	seen := map[string]struct{}{}
+	for _, p := range paths {
+		if dir := packageNameOfPath(p); dir != name && goodName(dir) {
+			seen[dir] = struct{}{}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for dir := range seen {
+		out = append(out, dir)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func coverageOf(gaps []CoverageGap) ReportCoverage {
@@ -945,6 +979,9 @@ func ValidateReportDocument(d ReportDocument) error {
 		if !goodName(i.Name) || !goodVersion(i.Version) || !introReasons[i.Reason] || (i.Host != "" && !hostGrammar.MatchString(i.Host)) || !hostPackageOK(i.CoveredBy) {
 			return bad("an introduced artifact")
 		}
+	}
+	if err := validateIntroducedDirs(df); err != nil {
+		return bad("a directory an artifact is installed under")
 	}
 	if !df.Listed && (len(df.Added)+len(df.Removed)+len(df.Changed)+len(df.Introduced) > 0) {
 		return errors.New("a difference that is counts only lists identities")

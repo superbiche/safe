@@ -233,6 +233,9 @@ type MaliceItem struct {
 	Versions []string `json:"versions"`
 	ID       string   `json:"id"`
 	Reason   string   `json:"reason"`
+	// Mounts names (as name@version) the real packages a blocklisted DIRECTORY name stands for, when the entry is an npm alias:
+	// the blocklist is read on the real name and on the name the package is installed under.
+	Mounts []string `json:"mounts,omitempty"`
 	// Overridden is true when the operator typed an override of every artifact it names, for this command.
 	Overridden bool `json:"overridden"`
 }
@@ -936,11 +939,23 @@ func covers(listed []string, required map[string]struct{}) bool {
 func maliceItems(target Graph, doc Evidence, evidence evidenceIndex) []MaliceItem {
 	items := []MaliceItem{}
 	versionsByName := map[string]map[string]struct{}{}
+	mountsByAlias := map[string]map[string]struct{}{}
 	for _, occurrence := range target.Occurrences {
 		if versionsByName[occurrence.Name] == nil {
 			versionsByName[occurrence.Name] = map[string]struct{}{}
 		}
 		versionsByName[occurrence.Name][occurrence.Version] = struct{}{}
+		if occurrence.Alias != "" {
+			// the directory's name is a name of the target too: the blocklist knows it
+			if versionsByName[occurrence.Alias] == nil {
+				versionsByName[occurrence.Alias] = map[string]struct{}{}
+			}
+			versionsByName[occurrence.Alias][occurrence.Version] = struct{}{}
+			if mountsByAlias[occurrence.Alias] == nil {
+				mountsByAlias[occurrence.Alias] = map[string]struct{}{}
+			}
+			mountsByAlias[occurrence.Alias][occurrence.Name+"@"+occurrence.Version] = struct{}{}
+		}
 		if privName := occurrence.privateIdentityName(); privName != "" && privName != occurrence.Name {
 			if versionsByName[privName] == nil {
 				versionsByName[privName] = map[string]struct{}{}
@@ -955,7 +970,14 @@ func maliceItems(target Graph, doc Evidence, evidence evidenceIndex) []MaliceIte
 			continue
 		}
 		seen[hit.Name] = struct{}{}
-		items = append(items, MaliceItem{Signal: "blocklist", Name: hit.Name, Versions: sortedIDs(versions), Reason: hit.Reason})
+		item := MaliceItem{Signal: "blocklist", Name: hit.Name, Versions: sortedIDs(versions), Reason: hit.Reason}
+		if _, isAlias := mountsByAlias[hit.Name]; isAlias {
+			for mount := range mountsByAlias[hit.Name] {
+				item.Mounts = append(item.Mounts, mount)
+			}
+			sort.Strings(item.Mounts)
+		}
+		items = append(items, item)
 	}
 	for _, identity := range target.Identities() {
 		for _, hit := range evidence[identity].Advisories {

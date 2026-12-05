@@ -373,8 +373,8 @@ pass and warnings under `environment.release_follow`.
   **Cooldown.** `install.cooldown_days` (3 by default, 0 disables, at most 36500) and `install.cooldown_security_fix`
   apply on the lane on what a command introduces. The days are read by value before any arithmetic: a JSON number is a
   whole number of days when it equals its integer part (`4e3` is 4000, `36500.0` is 36500), a digit string is read as
-  decimal; a negative or fractional number, a string that is not digits and any other type read as 3 (as in today's
-  gate); a value above 36500 (`4e4`, `1e50`, 19 digits) refuses 100 with a configuration error naming the key, and is
+  decimal; a negative or fractional number, a string that is not digits and any other type read as 3 (the auditor
+  reads the key the same way); a value above 36500 (`4e4`, `1e50`, 19 digits) refuses 100 with a configuration error naming the key, and is
   never capped or wrapped. npm's release-age filter is set to the same window, on the command line of every npm run of
   the lane (`--min-release-age`), with the exact versions the command names excluded by name
   (`--min-release-age-exclude`; npm refuses an exact version inside the window with its own error, which would hide the
@@ -660,10 +660,19 @@ pass and warnings under `environment.release_follow`.
   requested entry on its own: a blocking result already cached for any of them is malice (104) whatever else fails; an
   entry that is present and cannot be read, or is dated in the future, is a gap (102), never a clean cache. The
   reading writes nothing, from a cold start (no registry, no log, no cache entry, no audit-log event). At the operator's terminal a named root's Socket outcome has its prompt, with today's wording (rate limit, consent ask, pending
-  score, adverse finding, unavailable infrastructure; `case_project_lane_acceptances_clear_an_adverse_advisory_a_wait_and_a_socket_outcome_where_the_table_says`); unattended each stops with the exit above, and the install gate's host-allow hint does not apply on the lane. A named root's own advisories gate only when
+  score, adverse finding, unavailable infrastructure; `case_project_lane_acceptances_clear_an_adverse_advisory_a_wait_and_a_socket_outcome_where_the_table_says`); unattended each stops with the exit above unless an acceptance the operator recorded clears it, and the install gate's host-allow hint does not apply on the lane. A named root's own advisories gate only when
   the command introduces them.
   A lockfile entry the frozen installation does not build (one nothing in the manifest needs) is caught by the
   binder's tree verification before anything is published, and the refusal says to run `npm install` first.
+  The exception is the entry npm itself writes with `extraneous: true`: when an optional peer conflicts with a
+  version the graph already holds, npm's projection writes the peer it resolved, and what only that peer needs,
+  flagged so, and a frozen installation installs neither (a project with jest 30 and `webpack-cli` has two,
+  `js-yaml` 5 and `argparse` 3). The verifier excuses the absence of an entry that carries the flag **and** that
+  no dependency of the root or of a workspace member reaches other than through optional peers, computed from the
+  judged lockfile alone; the flag alone excuses nothing, and neither does being unreachable without the flag (the
+  stale lockfile above). Such an entry is still judged like every entry of the graph (evidence, the cooldown, the
+  decision), so a finding on it stops the command although npm will not install it; the published lockfile
+  carries it as npm wrote it.
   npm's `prune` writes its lockfile in every case where one exists. Every npm run whose output the lane reads
   (the frozen check, the projections) carries its own heading, no colour and a log level that shows errors
   (the selected npm must define them), so the caller's presentation settings cannot hide npm's error; when no
@@ -719,7 +728,7 @@ pass and warnings under `environment.release_follow`.
   with the legacy dependency map and no package map; any other version is refused), lockfile entries the
   lane cannot bind (a source that is not a registry package, no integrity, another host, an in-project
   link that is not a workspace member's, an entry with its own shrinkwrap), committed dependencies or overrides that are not registry
-  packages and a committed `.npmrc` setting outside the allow-list. With an admitted `.npmrc` the decision
+  packages (an alias on an installed lockfile entry that names a registry package is one: see Admission below) and a committed `.npmrc` setting outside the allow-list. With an admitted `.npmrc` the decision
   is taken after every configuration probe (effective, parity, frozen, platform selection) has refused
   nothing. **An npm without the capabilities the lane needs refuses**: what selects a tool version (a
   lockfile of the version manager, a profile, the environment) cannot be established from the project, so
@@ -970,7 +979,32 @@ pass and warnings under `environment.release_follow`.
   and the temporary directory must not overlap the project in either direction, the
   lane's directories are private and not links before they are used, the committed
   lockfile comparison reads the git objects with replacement refs disabled, and
-  every copy is verified. **Admission** is npm's own classification: in Go
+  every copy is verified. **Remote sources (ticket 2330).** The projection (`npm install --package-lock-only`, which also
+  serves `update`, `dedupe` and `prune`) carries `--allow-remote=all` when the selected npm defines the option: the capability
+  probe reads the npm's own definitions, never its version. Every npm the lane serves today defines it (the lane's working floor
+  is 11.17.0, the first npm that defines every option the probe requires, and 11.17.0 defines `allow-remote`); its default is
+  `all` in npm 11 and `none` from npm 12. The projection needs it because npm 12 builds a complete ideal tree for a lockfile-only
+  run and opens the tarball of every package that declares bundled dependencies with its `pacote` on the bare tarball URL, which
+  it reads as a remote source and refuses (`EALLOWREMOTE`); the install path exempts a registry tarball itself. No other npm call
+  of the lane is given a value: the configuration probes, npm's own frozen check (`npm ci --dry-run`) and the binder's frozen
+  installation build no complete tree; they run with whatever the caller's environment and user or global configuration say
+  (`npm_config_allow_remote`, which the lane carries to every run), which changes nothing there, since an admitted graph holds
+  no remote entry. For the projection the value is on the command line, which outranks the environment and every configuration
+  file, so the caller's value does not decide it; the caller's own `--allow-remote` option is refused as one the lane cannot carry
+  to the frozen installation, and a project `.npmrc` that sets it is refused by its allow-list. **Residual, before the graph is
+  admitted:** the projection can request, and keep in the lane's own npm cache, a tarball the lane then refuses: a remote tarball
+  that a registry package depends on (a URL dependency found by resolution), and the tarball a registry's packument names for a
+  package with bundled dependencies, wherever it points. Such a package's tarball is unpacked by npm in a temporary directory of
+  that cache, read for its bundled members and removed; nothing of it is unpacked into the project, written to the lockfile the
+  lane publishes, recorded or run (scripts are off), and a remote entry in the projected lockfile ends as the lane's own refusal
+  (`kind_not_admitted`) with nothing written. These are requests as well as bytes: one to a registered private registry carries
+  its token, as that registry's packument requests in the same projection do, and npm keeps the token on a redirect to another
+  port or scheme of the same hostname (it drops it only when the hostname changes). That is npm's standing policy for every
+  authenticated request, the frozen installation's included, and only the registered origin's own server can send such a
+  redirect: it is inside the [trust perimeter](private-registries.md#trust-perimeter) of a registered origin, which covers every
+  URL the origin directs the client to. Read from npm's source and not measured here (ticket 2757). Which
+  call carries the argument is decided in one place, `safe_gate_lane_remote_args` in `lib/gate-lib.sh`, which the live suites ask
+  instead of keeping a copy (`tests/lib/lane-npm-args.sh`). **Admission** is npm's own classification: in Go
   (`safe-core project-admit`, checked against npm's classifier by
   `tests/live/npm_spec_oracle.sh`) and then again by the selected npm's own
   `npm-package-arg` and `validate-npm-package-name`, over the same strings: command
@@ -978,7 +1012,37 @@ pass and warnings under `environment.release_follow`.
   reference is resolved against the root's own declared dependencies as npm
   resolves it, and refuses when the root does not declare it), and the dependency
   edges of the committed lockfile must be registry packages, or the command
-  refuses. The agreement is asked again on the **final** admission (the
+  refuses. **An npm alias is a registry package under another directory name**
+  (`"string-width-cjs": "npm:string-width@^4.2.0"`, as `@isaacs/cliui` and jest 30's
+  `pretty-format` write it), and a dependency edge of an *installed* lockfile entry
+  (a path with a `node_modules/` segment) is admitted when its target is one valid
+  package name with a registry version, range or tag, or none. A nested alias
+  (`npm:npm:x@1`), a target that is a file, a URL or git, an invalid name and a
+  spelling npm would reject refuse with that reason. The entry the edge resolves to
+  (npm's lookup upward through the `node_modules` chain) must be the target package:
+  an entry that is another package, or a link, under that directory refuses (npm
+  itself checks only the version there, so a package published under the name of an
+  alias directory could take the alias's place); a
+  directory that is not installed (an optional dependency npm left out) is not an
+  edge to judge. **Both names** enter the set the registry rules apply to (private
+  namespaces, case folding included, the blocklist), and everything after
+  admission judges, binds, installs and verifies the real identity: the occurrence is
+  `string-width@4.2.3` with the alias `string-width-cjs`, bound on the canonical
+  tarball of `string-width` and its integrity; advisories, publish date, the Socket
+  cache and the difference are read for `string-width@4.2.3`, so an alias added over
+  a package already present under its own name introduces nothing; the tree
+  verifier accepts the real package's `package.json` under the alias directory and
+  follows the edge by the directory's name (the optional set, the workspace
+  selection); the report lists the artifact once, with the directories it is
+  installed as (`installed_as`), and a refusal on an alias entry says
+  `string-width@4.2.3 installed as string-width-cjs`; a blocklist entry on either
+  name stops the command (104), and one on the directory's name says which
+  package the directory is. **Not covered, as before:** an alias in the root
+  manifest, in a workspace member's manifest (and the root's and members' own
+  lockfile entries, which mirror them), in an override, or on the command line.
+  A committed project whose manifest (or whose overrides) holds one takes the
+  one-shot route with its line (`manifest.dependencies.<name>: … (alias)`); an alias
+  on the command line refuses. The agreement is asked again on the **final** admission (the
   projection's manifest), before a dry run returns and before binding. A committed
   lockfile that safe's core cannot decode (a wrong shape, a repeated member) is
   missing evidence (exit 102); one it reads but cannot support stays a policy
@@ -1042,10 +1106,17 @@ pass and warnings under `environment.release_follow`.
   reads as `moderate`), so write the ladder words.
 - `cooldown_days`: WARN when any resolved version was published fewer than
   this many days ago (the compromised-release window; malicious versions are
-  usually caught and yanked within days). Default: `3`; `0` disables. The
-  WARN is overridable (exact host-allow pin, or `release_too_new` in
+  usually caught and yanked within days). Default: `3`; `0` disables; at most
+  `36500`. The WARN is overridable (exact host-allow pin, or `release_too_new` in
   `auto_allow_tolerate`); a failed publish-date lookup skips the check with
-  a disclosed note, never a refusal.
+  a disclosed note, never a refusal. The auditor and the project lane read the
+  value one way, before any arithmetic: a JSON number by value (`4e3` is 4000,
+  `36500.0` is 36500), a digit string as decimal (`"08"` is 8); a negative or
+  fractional number, a string that is not digits and any other type read as 3.
+  A value above 36500 (19 digits included, which shell arithmetic would wrap)
+  is a configuration error naming the key — `safe audit package-audit` exits 30
+  and decides nothing, the lane refuses 100 — never a cooldown capped, wrapped or
+  silently turned off.
 - `cooldown_security_fix`: `exempt` (default) or `enforce`. A cooldown that
   blocks the release fixing a published CVE recreates the catch-22 this gate
   was built to end. When the resolved version IS the remediation — an
@@ -1170,7 +1241,7 @@ Default machine config:
 }
 ```
 
-Unknown machine names are treated as SSH host names.
+Unknown machine names are treated as SSH host names. A host word that starts with a dash (a configured `host`, or a machine name taken as the host) is refused with one line where the machine is resolved, before `ssh` or `scp` starts: `ssh` would read it as an option (`-oProxyCommand=<program>` starts that program). `ssh` and `scp` also get the host after an end-of-options marker (`--`).
 
 `tools.json` records scanner paths per machine. `safe audit setup` updates it after installing or detecting scanners, and every scan refreshes detection — but a refresh that finds what the cache already records does not rewrite the file. Replacements are atomic, so a concurrent reader never sees a partial cache. See [safe audit](safe-audit.md) for how the cache is read and what an unreadable one means.
 

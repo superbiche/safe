@@ -459,7 +459,7 @@ func packageLess(a, b Package) bool {
 // Unrelated npm members stay allowed.
 var EntryFields = []string{
 	"name", "version", "resolved", "integrity", "link", "inBundle", "hasShrinkwrap",
-	"dev", "optional", "devOptional", "peer", "os", "cpu", "libc", "bin",
+	"dev", "optional", "devOptional", "peer", "extraneous", "os", "cpu", "libc", "bin",
 	"dependencies", "optionalDependencies", "peerDependencies", "devDependencies",
 	"peerDependenciesMeta", "bundleDependencies", "bundledDependencies",
 }
@@ -470,7 +470,7 @@ var EntryFields = []string{
 // would let "absent" stand for a value somebody wrote.
 var IdentityFields = []string{
 	"name", "version", "resolved", "integrity", "link", "inBundle", "hasShrinkwrap",
-	"dev", "optional", "devOptional", "peer",
+	"dev", "optional", "devOptional", "peer", "extraneous",
 }
 
 // CheckEntry refuses a lockfile entry that carries a second spelling of one of

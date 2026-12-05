@@ -139,8 +139,12 @@ func TestVerifyTreeOptionalSetOracle(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// the converse: every directory npm installed, removed alone, is missing
+			// the converse: every directory npm installed, removed alone, is missing. All but the entries npm itself flags
+			// extraneous (ticket 2339): this tree holds them because it is a first `npm install`, and a frozen installation
+			// of the same lockfile does not install them, so their absence is no difference (TestExtraneousOracle).
+			flagged := flaggedExtraneous(t, rt.lock)
 			held := t.TempDir()
+			excused := 0
 			for _, key := range rt.keys {
 				from := filepath.Join(rt.root, filepath.FromSlash(key))
 				to := filepath.Join(held, "held")
@@ -151,11 +155,21 @@ func TestVerifyTreeOptionalSetOracle(t *testing.T) {
 				if err := os.Rename(to, from); err != nil {
 					t.Fatal(err)
 				}
+				if flagged[key] {
+					excused++
+					if len(got) != 0 {
+						t.Fatalf("removing %s, which npm flags extraneous: problems = %v, want none", key, got)
+					}
+					continue
+				}
 				if got[key] != "missing" {
 					t.Fatalf("removing %s: problems = %v, want %s missing", key, got, key)
 				}
 			}
-			t.Logf("%s: converse over %d installed keys", size, len(rt.keys))
+			if excused != len(flagged) {
+				t.Fatalf("%d flagged entries were in the tree, the lockfile flags %d", excused, len(flagged))
+			}
+			t.Logf("%s: converse over %d installed keys, %d of them extraneous", size, len(rt.keys), excused)
 
 			// the platform unstated: with no cpu the wasm32 bindings are no seed, so the family is missing again. With no os
 			// the cpu constraint (wasm32) alone still excludes them, so the set stands (the brief's "no os" does not hold).

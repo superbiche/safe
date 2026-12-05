@@ -59,7 +59,9 @@ cat > "$SAFE_RUN_CONFIG_DIR/install-known.json" <<'JSON'
  "npm:borrowed-tool":{"version":"1.0.0","verdict":"ALLOWED_VIA_FOLLOWED_GRANT","reasons":[],"evidence":"x","source":"implicit-default","first_allowed":"2026-10-01T00:00:00+00:00","last_used":"2026-10-01","times_used":1},
  "go:example.invalid/tool":{"version":"v1.2.3","verdict":"WARN_TOLERATED","reasons":["socket_not_found"],"evidence":"x","source":"implicit-default","first_allowed":"2026-10-01T00:00:00+00:00","last_used":"2026-10-01","times_used":1},
  "npm:range-tool":{"version":"1.x","verdict":"GO","reasons":[],"evidence":"x","source":"implicit-default","first_allowed":"2026-10-01T00:00:00+00:00","last_used":"2026-10-01","times_used":1},
- "python:py-tool":{"version":"1!2.0","verdict":"WARN_TTY_OVERRIDE","reasons":[],"evidence":"x","source":"implicit-default","first_allowed":"2026-10-01T00:00:00+00:00","last_used":"2026-10-01","times_used":1}
+ "python:py-tool":{"version":"1!2.0","verdict":"WARN_TTY_OVERRIDE","reasons":[],"evidence":"x","source":"implicit-default","first_allowed":"2026-10-01T00:00:00+00:00","last_used":"2026-10-01","times_used":1},
+ "npm:list-verdict-tool":{"version":"1.0.0","verdict":["WARN_TTY_OVERRIDE"],"reasons":[],"evidence":"x","source":"implicit-default","first_allowed":"2026-10-01T00:00:00+00:00","last_used":"2026-10-01","times_used":1},
+ "npm:empty-list-verdict-tool":{"version":"1.0.0","verdict":[],"reasons":[],"evidence":"x","source":"implicit-default","first_allowed":"2026-10-01T00:00:00+00:00","last_used":"2026-10-01","times_used":1}
 }}
 JSON
 pty_run() {
@@ -84,7 +86,7 @@ jq -e '.install_allowances == [
   {"ecosystem":"go","name":"example.invalid/tool","version":"v1.2.3","verdict":"WARN_TOLERATED","allowed":"2026-10-01T00:00:00+00:00"},
   {"ecosystem":"npm","name":"fresh-tool","version":"2.0.0","verdict":"GO","allowed":"2026-10-01T00:00:00+00:00"},
   {"ecosystem":"python","name":"py-tool","version":"1!2.0","verdict":"WARN_TTY_OVERRIDE","allowed":"2026-10-01T00:00:00+00:00"}
-]' "$export_file" >/dev/null || fail 'signed export install allowances differ (pending/custom-source/borrowed/range entries must not ride)'
+]' "$export_file" >/dev/null || fail 'signed export install allowances differ (pending/custom-source/borrowed/range entries and verdicts that are lists (ticket 2130) must not ride)'
 pass 'signed export carries exactly the origin-allowed exact versions as install allowances'
 pty_run "$SAFE_RUN" host-allow export --sign --out "$tmp/custom output" > "$tmp/output" 2>&1 || fail 'custom directory failed'
 [[ -s "$tmp/custom output/host-allow.rainbow.json.asc" ]] || fail 'custom directory ignored'
@@ -249,14 +251,19 @@ r1_restore
 r1_sign "$fingerprint" ".exported_at = \"$r1_later\" | .install_allowances = [
   {\"ecosystem\":\"npm\",\"name\":\"fresh-tool\",\"version\":\"2.0.0\",\"verdict\":\"GO\",\"allowed\":\"2026-10-01T00:00:00+00:00\"},
   {\"ecosystem\":\"npm\",\"name\":\"range-tool\",\"version\":\"1.x\",\"verdict\":\"GO\",\"allowed\":\"\"},
-  {\"ecosystem\":\"npm\",\"name\":\"pending-tool\",\"version\":\"1.0.0\",\"verdict\":\"GO_PENDING_SOCKET\",\"allowed\":\"\"}
+  {\"ecosystem\":\"npm\",\"name\":\"pending-tool\",\"version\":\"1.0.0\",\"verdict\":\"GO_PENDING_SOCKET\",\"allowed\":\"\"},
+  {\"ecosystem\":\"npm\",\"name\":\"list-verdict-tool\",\"version\":\"1.0.0\",\"verdict\":[\"GO\"],\"allowed\":\"2026-10-01T00:00:00+00:00\"}
 ]"
+# A statement whose allowances include malformed ones (a verdict outside the set, a range, a verdict that is a list: ticket 2130): the follower takes the good entries of the same
+# statement, names the malformed ones and exits 1; a malformed entry grants nothing.
 expect_rc 1 "$SAFE_RUN" host-allow follow --from "$tmp/r1-in"
 grep -q 'skipped malformed install allowance' "$tmp/output" || fail 'malformed allowance was silent'
+[[ "$(grep -c 'skipped malformed install allowance' "$tmp/output")" -ge 3 ]] || fail "each malformed allowance is not named: $(cat "$tmp/output")"
 jq -e '.origins.rainbow.installed == ["npm:fresh-tool@2.0.0"]' \
   "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail 'malformed allowances reached the ledger'
 gate_followed_install fresh-tool 2.0.0 >/dev/null || fail 'valid allowance did not survive malformed siblings'
 ! gate_followed_install range-tool 1.x >/dev/null || fail 'range allowance grants authority'
+! gate_followed_install list-verdict-tool 1.0.0 >/dev/null || fail 'an allowance whose verdict is a list grants authority'
 r1_restore
 r1_sign "$fingerprint" ".exported_at = \"$r1_later\" | del(.install_allowances)"
 expect_rc 0 "$SAFE_RUN" host-allow follow --from "$tmp/r1-in"

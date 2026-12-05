@@ -110,7 +110,13 @@ for (const row of rows) {
   // override selectors: Arborist parses the whole key with npa and needs a name
   let key = false
   try { const r = npa(s, '/tmp/w'); key = !!(r.name && r.registry && registry.has(r.type)) } catch { key = false }
-  out.push({ raw: s, spec, arg, ours: row.spec, ourArg: row.arg, exact: row.exact, name, ourName: row.name, key, ourKey: row.override_key })
+  // alias targets: `npm:` before the spelling, as a lockfile entry's dependency spells an alias
+  let alias = ''
+  try {
+    const r = npa.resolve('x', 'npm:' + s, '/tmp/w')
+    alias = r.type === 'alias' && r.subSpec && r.subSpec.registry === true && registry.has(r.subSpec.type) ? r.subSpec.name : ''
+  } catch { alias = '' }
+  out.push({ raw: s, spec, arg, ours: row.spec, ourArg: row.arg, exact: row.exact, name, ourName: row.name, key, ourKey: row.override_key, alias, ourAlias: row.alias_target })
 }
 process.stdout.write(JSON.stringify(out))
 JS
@@ -151,6 +157,15 @@ if [[ "${wrong}" == "[]" ]]; then
 else
   fail "override selectors admitted that npm does not read so: $(jq -c '.[0:8] | map(.raw)' <<<"${wrong}")"
 fi
+# An alias target: never admitted unless npm reads `npm:<spelling>` as an alias for that same registry package.
+wrong="$(jq -c '[.[] | select(.ourAlias != "" and .alias != .ourAlias)]' "${WORK}/both.json")"
+admitted="$(jq '[.[] | select(.ourAlias != "")] | length' "${WORK}/both.json")"
+if [[ "${wrong}" == "[]" && "${admitted}" -gt 0 ]]; then
+  pass "every alias target safe admits (${admitted} of ${total} spellings after npm:) is the registry package npm's parser reads there"
+else
+  fail "alias targets admitted (${admitted}) that npm reads otherwise: $(jq -c '.[0:8] | map({raw, alias, ourAlias})' <<<"${wrong}")"
+fi
+printf '# safe refuses %s alias targets that npm takes\n' "$(jq '[.[] | select(.ourAlias == "" and .alias != "")] | length' "${WORK}/both.json")"
 refused="$(jq '[.[] | select(.ours == "invalid" and (.spec | IN("version","range","tag")))] | length' "${WORK}/both.json")"
 printf '# safe refuses %s of %s spellings that npm takes for the registry (loose or non-ASCII forms)\n' "${refused}" "${total}"
 # --- the probe script the gate runs with the selected node (capability, selection,
@@ -181,6 +196,28 @@ if [[ -n "${old_npm}" && -d "${old_npm}" ]]; then
 else
   printf '# note: no older npm installed to show the refusal on\n'
 fi
+# allow-remote (ticket 2330): reported from the npm's own definitions, never from its version. This npm defines it; the floor release (11.12.1), when
+# installed beside, does not (and is still served: it is at the floor and misses nothing the lane requires).
+out="$(run_probe "${npm_dir}" capability "{\"floor\":\"11.12.1\",\"options\":${opts},\"optional\":[\"allow-remote\"]}")"
+if jq -e '.defined == ["allow-remote"]' <<<"${out}" >/dev/null 2>&1; then
+  pass "capability: this npm defines allow-remote (reported in defined)"
+else
+  fail "capability allow-remote on this npm: ${out}"
+fi
+floor_npm=""
+for d in "$(cd "${npm_dir}/../../../.." 2>/dev/null && pwd)"/*/lib/node_modules/npm; do
+  [[ -f "${d}/package.json" ]] && grep -q '"version": "11\.12\.1"' "${d}/package.json" && { floor_npm="${d}"; break; }
+done
+if [[ -n "${floor_npm}" ]]; then
+  out="$(run_probe "${floor_npm}" capability "{\"floor\":\"11.12.1\",\"options\":${opts},\"optional\":[\"allow-remote\"]}")"
+  if jq -e '.atFloor == true and (.missing | length) == 0 and .defined == []' <<<"${out}" >/dev/null 2>&1; then
+    pass "capability: npm 11.12.1 (the floor) is served and does not define allow-remote, so it is given none"
+  else
+    fail "capability allow-remote on the floor npm: ${out}"
+  fi
+else
+  printf '# note: npm 11.12.1 is not installed beside to show an npm without allow-remote\n'
+fi
 out="$(run_probe "${npm_dir}" selection '{"config":{"os":"darwin","cpu":null,"libc":null,"omit":["dev","optional"],"include":["optional"]}}')"
 if jq -e '.os == "darwin" and .libc == null and .omit == ["dev"]' <<<"${out}" >/dev/null 2>&1; then
   pass "selection: libc is judged against the effective os (none for darwin), include removes an omission"
@@ -210,6 +247,26 @@ if [[ "$(jq '.disagreements | length' <<<"${out}")" == "4" ]]; then
   pass "agreement: npm's parsers refuse a git dependency, a range as an exact argument, an unnamed selector and a bad name"
 else
   fail "agreement on refused strings: ${out}"
+fi
+# agreement on the alias dependencies of a lockfile's installed entries (ticket 2327): the probe is asked about each
+# alias exactly as the lockfile spells it, and must read an alias for the package the admission read
+cat > "${WORK}/alias-lock.json" <<'JSON'
+{"name":"p","lockfileVersion":3,"packages":{"":{"name":"p","version":"1.0.0"},
+ "node_modules/q":{"version":"1.0.0","dependencies":{"a-cjs":"npm:a@^1.0.0","b-cjs":"npm:@s/b@1.2.3","c-cjs":"NPM:c","d-cjs":"npm:d@latest","@s/e-old":"npm:@s/e@=0.4.14"},
+  "peerDependencies":{"f-native":"npm:@s/f@>=7.0.0-dev.20260606.1 || ^7.0.0"}}}}
+JSON
+"${WORK}/safe-core" project-admit --lockfile "${WORK}/alias-lock.json" > "${WORK}/alias-admit.json"
+out="$(run_probe "${npm_dir}" agreement "$(jq -c '{checked}' "${WORK}/alias-admit.json")")"
+if jq -e '.disagreements == []' <<<"${out}" >/dev/null 2>&1 && jq -e '.ok == true and ([.checked[] | select(.kind == "alias")] | length == 6)' "${WORK}/alias-admit.json" >/dev/null; then
+  pass "agreement: npm's parser reads each of the 6 admitted alias dependencies as an alias for the same registry package"
+else
+  fail "agreement on admitted alias dependencies: ${out} $(jq -c '.refusals' "${WORK}/alias-admit.json")"
+fi
+out="$(run_probe "${npm_dir}" agreement '{"checked":[{"kind":"alias","name":"b","spec":"npm:a@^1"},{"kind":"alias","name":"a","spec":"^1.0.0"},{"kind":"alias","name":"a","spec":"npm:a@file:../x"},{"kind":"alias","name":"a","spec":"npm:npm:a@1"},{"kind":"alias","name":"","spec":"npm:^1.0.0"},{"kind":"alias","name":"a","spec":"npm:a@^1"}]}')"
+if [[ "$(jq -c '[.disagreements[].spec]' <<<"${out}")" == '["npm:a@^1","^1.0.0","npm:a@file:../x","npm:npm:a@1","npm:^1.0.0"]' ]]; then
+  pass "agreement: npm's parser refuses an alias for another package than the admission read, a spec that is no alias, a file target, a nested alias and a target with no name"
+else
+  fail "agreement on refused alias strings: ${out}"
 fi
 
 exit "${FAILED}"

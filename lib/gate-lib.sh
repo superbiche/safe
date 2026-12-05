@@ -2909,6 +2909,30 @@ safe_gate_scan_scope() {
   esac
 }
 
+# The critical findings of a scan result ($1) that gate an install of ecosystem
+# $2, given the document's total $3: those of that ecosystem plus every finding
+# the scanners could not attribute to one of the known ecosystems. Prints
+# "<gating>\t<other>\t<other ecosystems with a critical>", or nothing when the
+# document has no breakdown or its breakdown does not add up to the total (the
+# caller then gates on the total). One reading for the project scan and for the
+# scan of a projected lockfile.
+safe_gate_scan_scoped_critical() {
+  local result_file="$1" scope="$2" total="$3"
+  jq -r --arg scope "${scope}" --argjson total "${total}" '
+    .audit_totals.by_ecosystem as $b
+    | if ($b | type) != "object" then empty
+      elif ([$b[] | .critical // 0] | add // 0) != $total then empty
+      else
+        ([$b | to_entries[]
+          | select(.key == $scope or ([.key] | inside(["npm","composer","python","go","rust"]) | not))
+          | .value.critical // 0] | add // 0) as $mine
+        | ([$b | to_entries[] | select((.value.critical // 0) > 0 and .key != $scope
+             and ([.key] | inside(["npm","composer","python","go","rust"])))
+            | .key] | join(", ")) as $others
+        | "\($mine)\t\($total - $mine)\t\($others)"
+      end' "${result_file}" 2>/dev/null || true
+}
+
 # The one terminus for a project scan that produced no verdict, whatever the
 # reason ($1): the scan failed outright, exited 0 without a readable result
 # document, or had nowhere to write one (operator ruling 2026-11-17). An
@@ -2986,7 +3010,7 @@ safe_gate_scan_project() {
     safe_gate_tty_printf '%s\n' "${scan_output}"
   fi
 
-  local critical=0 broken="" have_verdict=0 scope="" scoped="" other_critical=0 other_ecosystems=""
+  local critical=0 broken="" coverage="" coverage_unreadable=false have_verdict=0 scope="" scoped="" other_critical=0 other_ecosystems=""
   # Non-empty is not the same as readable. Against a truncated or malformed
   # document every jq expression below falls back to its default, and a
   # defaulted 0 criticals with no broken scanners is indistinguishable from
@@ -3008,32 +3032,37 @@ safe_gate_scan_project() {
     # breakdown does not add up to the total, gates on the total.
     scope="$(safe_gate_scan_scope)"
     if [[ -n "${scope}" ]]; then
-      scoped="$(jq -r --arg scope "${scope}" --argjson total "${critical}" '
-        .audit_totals.by_ecosystem as $b
-        | if ($b | type) != "object" then empty
-          elif ([$b[] | .critical // 0] | add // 0) != $total then empty
-          else
-            ([$b | to_entries[]
-              | select(.key == $scope or ([.key] | inside(["npm","composer","python","go","rust"]) | not))
-              | .value.critical // 0] | add // 0) as $mine
-            | ([$b | to_entries[] | select((.value.critical // 0) > 0 and .key != $scope
-                 and ([.key] | inside(["npm","composer","python","go","rust"])))
-                | .key] | join(", ")) as $others
-            | "\($mine)\t\($total - $mine)\t\($others)"
-          end' "${result_file}" 2>/dev/null || true)"
+      scoped="$(safe_gate_scan_scoped_critical "${result_file}" "${scope}" "${critical}")"
       if [[ "${scoped}" =~ ^([0-9]+)$'\t'([0-9]+)$'\t'(.*)$ ]]; then
         critical="${BASH_REMATCH[1]}"
         other_critical="${BASH_REMATCH[2]}"
         other_ecosystems="${BASH_REMATCH[3]}"
       fi
     fi
-    broken="$(jq -r '
-      def broken: (.status // "ok") as $s
-        | ($s == "error") or (($s != "ok") and (((.note // "") | test("fail|error"; "i"))));
-      [ (.tool_status // {} | to_entries[]? | select(.value | broken) | .key),
-        (.ecosystem_audits[]? | select(broken) | (.scanner // "unknown"))
-      ] | unique | join(", ")
-    ' "${result_file}" 2>/dev/null || printf '')"
+    # Coverage is read the producer's way (ticket 1695), as the project lane reads the same document: a scanner whose status is not "ok" (on an
+    # ecosystem audit row, nor "covered": an enclosing workspace root's audit covers that member) did not give its whole coverage, whatever its
+    # note says, and no note is read (a note is written for people). The status word is kept from a closed list and the scanner's name only
+    # when it reads as a name; anything else is counted. A section that is absent or cannot be read is coverage nobody can read, not zero gaps.
+    # A tool the scan went without under --allow-missing-tools (status "skipped") is a gap like the others: said in the same line.
+    coverage="$(jq -r '
+      def sname: type == "string" and test("\\A[a-z][a-z0-9._-]{0,31}\\z");
+      def sstatus: type == "string" and IN("partial", "skipped", "unavailable", "error", "unsupported");
+      def word: if type != "object" then null elif (has("status") | not) then "ok" elif (.status | type) == "string" then .status else null end;
+      (if (.tool_status | type) != "object" then {u: true, g: []}
+       else {u: ([.tool_status[] | word | select(. == null)] | length > 0),
+             g: [.tool_status | to_entries[] | {s: .key, w: (.value | word)} | select(.w != null and .w != "ok")]} end) as $t
+      | (if (.ecosystem_audits | type) != "array" then {u: true, g: []}
+         else {u: ([.ecosystem_audits[] | word | select(. == null)] | length > 0),
+               g: [.ecosystem_audits[] | {s: (if type == "object" then .scanner else null end), w: word}
+                   | select(.w != null and .w != "ok" and .w != "covered")]} end) as $e
+      | ($t.g + $e.g) as $all
+      | ([$all[] | select((.s | sname) and (.w | sstatus))] | unique | sort_by(.s, .w) | map(.s + " " + .w)) as $named
+      | ([$all[] | select(((.s | sname) and (.w | sstatus)) | not)] | length) as $other
+      | (($named + (if $other > 0 then ["\($other) other"] else [] end)) | join(", ")) + "\t" + (($t.u or $e.u) | tostring)
+    ' "${result_file}" 2>/dev/null)" || coverage=$'\ttrue'
+    [[ "${coverage}" == *$'\t'* ]] || coverage=$'\ttrue'
+    broken="${coverage%%$'\t'*}"
+    coverage_unreadable="${coverage##*$'\t'}"
   fi
   rm -f "${result_file}"
 
@@ -3041,6 +3070,12 @@ safe_gate_scan_project() {
     safe_gate_err "safe install: ${other_critical} critical finding(s) in this project's ${other_ecosystems} dependencies do not gate this ${SAFE_GATE_TOOL:-} install (it changes only ${scope} dependencies); review them: safe audit repo-audit ."
   fi
   if (( critical > 0 )); then
+    # A lockfile-only npm command in a session with no operator is judged on the lockfile it would write
+    # (safe_gate_npm_lock_only_route, ticket 2479): its caller asked for the decision to be handed back.
+    if [[ "${SAFE_GATE_SCAN_DEFER_CRITICAL:-0}" == 1 ]] && ! safe_gate_operator_terminal; then
+      SAFE_GATE_SCAN_CRITICAL_DEFERRED="${critical}"
+      return 0
+    fi
     if safe_gate_operator_terminal; then
       safe_gate_tty_printf '%s\n' "safe install: safe audit repo-audit reported ${critical} critical finding(s) in this project's ${scope:+${scope} }dependencies"
     fi
@@ -3058,10 +3093,15 @@ safe_gate_scan_project() {
       safe_gate_scan_no_verdict "safe audit repo-audit produced no readable result"
       return $?
     fi
-    # A scanner that broke does not stop an install — the documented policy is
-    # that non-critical scan failures warn and continue — but it is never
-    # silent: what was not checked is said out loud.
-    [[ -n "${broken}" ]] && safe_gate_err "safe install: scanner failure (${broken}); that coverage is missing — safe doctor"
+    # A scanner that broke, or gave only part of its coverage, does not stop an install — the documented policy is that non-critical scan
+    # failures warn and continue — but it is never silent: what was not checked is said out loud, in one line.
+    if [[ -n "${broken}" ]]; then
+      local rest=""
+      [[ "${coverage_unreadable}" != true ]] || rest="; the rest of it could not be read"
+      safe_gate_err "safe install: scanner coverage: ${broken}${rest}; that coverage is missing — safe doctor"
+    elif [[ "${coverage_unreadable}" == true ]]; then
+      safe_gate_err "safe install: scanner coverage could not be read; that coverage is unknown — safe doctor"
+    fi
     return 0
   fi
 
@@ -3728,8 +3768,11 @@ safe_gate_npm_lockdiff_registry_hosts() {
 # lanes. A lock-diff projection must fail closed instead: without a readable
 # scratch verdict, the introduced set cannot be scoped safely.
 safe_gate_lockdiff_scan_project() {
-  local project_dir="$1" subcommand="$2"
+  local project_dir="$1" subcommand="$2" fresh="${3:-}"
   local result_file scan_log scan_status=0 broken=""
+  local -a cache_args=()
+  # the lockfile-only route (ticket 2479) decides on a scan of its own, never on a cached result
+  [[ "${fresh}" != fresh ]] || cache_args=(--no-cache)
 
   if ! safe_gate_audit_available; then
     safe_gate_err "safe: BLOCKED npm ${subcommand} — projected dependency scan is unavailable (audit-infrastructure breakage, not a package finding); rerun install.sh; details: safe explain"
@@ -3748,7 +3791,7 @@ safe_gate_lockdiff_scan_project() {
 
   (
     cd -- "${project_dir}" || exit 125
-    safe_start "${SAFE_GATE_AUDIT_EXE}" repo-audit . --deps-only --allow-missing-tools \
+    safe_start "${SAFE_GATE_AUDIT_EXE}" repo-audit . --deps-only --allow-missing-tools ${cache_args[@]+"${cache_args[@]}"} \
       --result-out "${result_file}"
   ) >"${scan_log}" 2>&1 || scan_status=$?
 
@@ -3784,6 +3827,34 @@ safe_gate_lockdiff_scan_project() {
     safe_gate_err "safe: BLOCKED npm ${subcommand} — projected dependency scan status is unreadable (audit-infrastructure breakage, not a package finding); fix the scanner and retry — safe doctor; details: safe explain"
     return 100
   fi
+  # The critical findings of the projected lockfile that would gate an npm install, read as the project scan
+  # reads them (npm's own plus the unattributed; the total when the breakdown is absent or does not add up).
+  # The lockfile-only route (ticket 2479) decides on it; dedupe and prune do not read it.
+  # A count that is not a whole number of at most nine digits is no count (empty), never zero (nor a value bash arithmetic
+  # wraps). SAFE_GATE_LOCKDIFF_SCAN_NPM_COVERED is 1 only when the totals are the scanner's own (not the CVE-only fallback),
+  # osv-scanner read the lockfile (ok, with no note: not "no lockfiles") and npm's own audit ran at the scan root;
+  # SAFE_GATE_LOCKDIFF_SCAN_NPM_AUDIT_CRITICAL is the critical count npm's audit rows report themselves.
+  local total_critical scoped_critical npm_audit_critical
+  SAFE_GATE_LOCKDIFF_SCAN_CRITICAL=""
+  SAFE_GATE_LOCKDIFF_SCAN_NPM_COVERED=0
+  SAFE_GATE_LOCKDIFF_SCAN_NPM_AUDIT_CRITICAL=""
+  total_critical="$(jq -r '.audit_totals.critical // .cve_scan.critical' "${result_file}" 2>/dev/null)" || total_critical=""
+  if [[ "${total_critical}" =~ ^[0-9]{1,9}$ ]]; then
+    SAFE_GATE_LOCKDIFF_SCAN_CRITICAL="${total_critical}"
+    scoped_critical="$(safe_gate_scan_scoped_critical "${result_file}" npm "${total_critical}")"
+    if [[ "${scoped_critical}" =~ ^([0-9]{1,9})$'\t'[0-9]+$'\t' ]]; then
+      SAFE_GATE_LOCKDIFF_SCAN_CRITICAL="${BASH_REMATCH[1]}"
+    fi
+  fi
+  if jq -e '(.audit_totals.critical | type) == "number"
+      and .tool_status["osv-scanner"].status == "ok" and .tool_status["osv-scanner"].note == null
+      and ([.ecosystem_audits[] | select(.scanner == "npm-audit" and .status == "ok" and .root == "." and (.critical | type) == "number")]
+           | length) > 0' "${result_file}" >/dev/null 2>&1; then
+    SAFE_GATE_LOCKDIFF_SCAN_NPM_COVERED=1
+  fi
+  npm_audit_critical="$(jq -r '[.ecosystem_audits[]? | select(.scanner == "npm-audit") | .critical // 0] | add // 0' "${result_file}" 2>/dev/null)" \
+    || npm_audit_critical=""
+  [[ ! "${npm_audit_critical}" =~ ^[0-9]{1,9}$ ]] || SAFE_GATE_LOCKDIFF_SCAN_NPM_AUDIT_CRITICAL="${npm_audit_critical}"
   rm -f -- "${result_file}" "${scan_log}"
 
   if [[ -n "${broken}" ]]; then
@@ -3803,9 +3874,10 @@ safe_gate_lockdiff_scan_project() {
 # process for the whole closure, with the plan frozen and bound, and calls neither this function nor the per-artifact audit loop
 # at its end. They reach it only when the lane hands the command over: a confirmed command, a project the operator put on the
 # one-shot lane, an established project shape the lane cannot bind, or the switch off. It judges the introduced artifacts one by
-# one where it can and refuses otherwise, with no override of its own. The case_npm_*lockdiff* suite is its parity belt. What the
-# project lane reuses from here: safe_gate_npm_lockdiff_config_path_guard, _effective_config, _hidden_config_guard,
-# _config_parity and safe_gate_lockdiff_restore_oldpwd.
+# one where it can and refuses otherwise, with no override of its own. The case_npm_*lockdiff* suite is its parity belt. The
+# lockfile-only route below (safe_gate_npm_lock_only_route*, ticket 2479) projects the same way and stays with it; it is taken
+# only with the switch off. What the project lane reuses from here: safe_gate_npm_lockdiff_config_path_guard,
+# _effective_config, _hidden_config_guard, _config_parity and safe_gate_lockdiff_restore_oldpwd.
 safe_gate_npm_lockdiff_preflight() {
   local subcommand="$1"
   shift
@@ -4102,6 +4174,393 @@ safe_gate_npm_lockdiff_preflight() {
 
   rm -rf -- "${scratch}"
   return 0
+}
+
+# ---------------------------------------------------------------------------
+# Lockfile-only remediation of a critical finding (ticket 2479)
+# ---------------------------------------------------------------------------
+#
+# With the project lane off, the project scan gates on the critical findings of the lockfile AS IT STANDS. In a session with no
+# operator that refused every npm command of a project whose lockfile carries a critical, the lockfile-only command that would
+# remove it included, and agents got out by editing lockfiles by hand. A lockfile-only `npm install` or `npm update` installs
+# nothing and runs no script, so it is judged on the lockfile it WOULD write, before anything is written:
+#   - the command is one npm reads as lockfile-only (`--package-lock-only` on the command line, and npm's effective
+#     configuration for the projection says so), in a project with package.json and package-lock.json and no shrinkwrap;
+#   - every source the arguments, the manifest and the lockfile name is a registry package (safe-core project-admit, before the
+#     projection and again on its result; an `npm:` alias counts when its target is one); a workspace root is not judged (the projection holds the root files only);
+#   - the npm that projects is 12 or later: older ones run a git dependency's preparation (its scripts) while they resolve, even
+#     with --ignore-scripts, and resolution can meet a git dependency in fresh registry metadata;
+#   - the project's own lockfile holds the critical (a scan of the root files alone), so the command can remove it;
+#   - it is projected in a scratch copy as dedupe and prune are (the same configuration guards and parity check, scripts off),
+#     with git off as the project lane runs npm (`--git=/bin/false --allow-git=none`, checked in npm's effective settings), and
+#     npm, asked `npm prefix` with the command's own arguments inside the copy, names the copy: no
+#     spelling of a prefix or of a global location sends the projection to another directory;
+#   - the projected lockfile is scanned afresh (no cache): it must hold NO critical finding in npm's dependencies (nor
+#     unattributed), npm's own audit must have covered it, and every scanner must have given its whole coverage; a partial
+#     remediation keeps the refusal;
+#   - every artifact it introduces passes the ordinary audit (malice, advisories, cooldown, Socket), as dedupe and prune's do;
+#   - the judged package.json and package-lock.json are then published by the binder's files-only mode (the project's inputs must
+#     still be the bytes that were copied; npm does not run again in the project, so nothing resolves twice).
+# Whatever ends the route before the publication leaves the project as it was. The operator's terminal keeps its prompt. With
+# the lane on (the default since the cutover of ticket 1641) the lane owns these commands (an advisory already there never gates
+# in it) and this route is not taken: it is the switch-off gate's, and stays with the older differential path. A command the
+# lane hands to the one-shot route does not take it either (ticket 2758).
+
+# The command may take the route: $1 npm's class of the verb, $2 the install-test family it belongs to (empty for none), rest:
+# the whole npm argument vector. Answers from the arguments and the files present, without running anything.
+safe_gate_npm_lock_only_route_candidate() {
+  local class="$1" test_family="$2" arg seen=0
+  shift 2
+  [[ "${class}" == "install" || "${class}" == "update" ]] || return 1
+  [[ -z "${test_family}" ]] || return 1
+  # an audit-only pass (mise exec) publishes nothing: the wrapping tool runs the original command afterwards
+  [[ "${SAFE_GATE_NO_EXEC:-}" != "1" ]] || return 1
+  [[ -z "${SAFE_GATE_PROJECT_DIR:-}" ]] || return 1
+  ! safe_gate_project_lane_enabled || return 1
+  for arg in "$@"; do
+    [[ "${arg}" != "--" ]] || return 1
+    [[ "${arg}" == "--package-lock-only" || "${arg}" == "--package-lock-only=true" ]] && seen=1
+  done
+  (( seen )) || return 1
+  [[ -f package.json && ! -L package.json && -f package-lock.json && ! -L package-lock.json ]] || return 1
+  [[ ! -e npm-shrinkwrap.json && ! -L npm-shrinkwrap.json ]]
+}
+
+# The refusal the project scan would have given, with the reason this command could not be judged on its result ($2): one final
+# line, exit 102 (the operator's terminal keeps its prompt). $1 the verb.
+safe_gate_npm_lock_only_route_refuse() {
+  local subcommand="$1" reason="$2"
+  safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — safe audit repo-audit found critical findings and this shell is non-interactive; ${reason}; to allow: ask the operator to re-run interactively and review; details: safe explain"
+  return 102
+}
+
+# Admission of the sources (safe-core project-admit): $1 verb, $2 safe-core, $3 what is admitted (for the refusal), rest: the
+# project-admit arguments. 0 admitted; otherwise the route's refusal (102) or, for an admission that cannot run, 100.
+safe_gate_npm_lock_only_route_admit() {
+  local subcommand="$1" safe_core="$2" what="$3" doc="" rc=0 first=""
+  shift 3
+  # An `npm:` alias whose target is a registry package is admitted (it is in most trees, @isaacs/cliui's string-width-cjs):
+  # lockdiff audits it under the registry name it points at, and the scans read it as that package.
+  doc="$("${safe_core}" project-admit --allow-registry-aliases "$@" 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) || ! jq -e 'type == "object" and .schema_version == 1 and (.ok | type == "boolean") and (.refusals | type == "array")
+      and (.ok == ((.refusals | length) == 0))' <<<"${doc}" >/dev/null 2>&1; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — the sources of ${what} cannot be read (project-admit exit ${rc}; audit-infrastructure breakage, not a package finding); repair the manifest or lockfile and retry; details: safe explain"
+    return 100
+  fi
+  jq -e '.ok == true' <<<"${doc}" >/dev/null 2>&1 && return 0
+  first="$(jq -r '.refusals[0] | "\(.where): \(.reason)"' <<<"${doc}" 2>/dev/null | head -n 1)"
+  safe_gate_npm_lock_only_route_refuse "${subcommand}" "this lockfile-only command can be judged on its result only when every source is a registry package, and ${what} names another ($(safe_gate_lane_clean "${first}"))"
+}
+
+# $1 verb, $2 the critical count of the project scan, rest: the whole npm argument vector. Called after every other check of the
+# command (the named roots included) has passed; the scratch is removed whatever the end.
+safe_gate_npm_lock_only_route() {
+  local subcommand="$1" before="$2"
+  shift 2
+  local scratch="" rc=0
+  safe_gate_err "safe install: safe audit repo-audit reported ${before} critical finding(s) in this project's npm dependencies; npm ${subcommand} --package-lock-only installs nothing and runs no script, so it is judged on the lockfile it would write"
+  scratch="$(safe_scratch_ensure; mktemp -d "${TMPDIR:-/tmp}/safe-gate-lock-only.XXXXXX" 2>/dev/null)" || {
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — cannot allocate projection storage (audit-infrastructure breakage, not a package finding); retry after fixing temporary storage; details: safe explain"
+    return 100
+  }
+  safe_gate_npm_lock_only_route_in "${scratch}" "${subcommand}" "${before}" "$@" || rc=$?
+  rm -rf -- "${scratch}"
+  return "${rc}"
+}
+
+safe_gate_npm_lock_only_route_in() {
+  local scratch="$1" subcommand="$2" before="$3"
+  shift 3
+  local project_dir="" safe_core="" safe_core_version="" registry_hosts="" registry_host="" diff_json="" introduced_rows=""
+  local proj="${scratch}/proj" manifest_sum="" lock_sum="" npmrc_sum="absent" rc=0 after="" state_dir="" bind_doc="" line=""
+  local npm_version="" npm_major="" question="${scratch}/question" proj_physical="" prefix_answer="" root_critical="" route_config="" remaining=""
+  local graph_doc="" unbound=""
+  # The projection's own settings, first on its command line (the user's arguments follow and are checked not to undo them): no
+  # lockfile-only, no scripts, and no git at all — the project lane's pair (an unusable git binary and no git source allowed), so
+  # no resolution step can clone, prepare or run a configured git, whatever the project's .npmrc names.
+  local -a invariants=(--package-lock-only --ignore-scripts --no-audit --no-fund --git=/bin/false --allow-git=none)
+  local had_oldpwd=0 ambient_oldpwd=""
+  if [[ -n "${OLDPWD+x}" ]]; then
+    had_oldpwd=1
+    ambient_oldpwd="${OLDPWD}"
+  fi
+  local -a registry_host_args=() admit_args=() raw=() introduced=()
+
+  if ! project_dir="$(pwd -P)"; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — project directory cannot be read (audit-infrastructure breakage, not a package finding); retry from the project root; details: safe explain"
+    return 100
+  fi
+  safe_core="${SAFE_DIR:-}/safe-core"
+  if [[ -z "${SAFE_DIR:-}" || ! -x "${safe_core}" ]]; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — safe-core is not installed, so the lockfile this command would write cannot be judged; rerun install.sh; details: safe explain"
+    return 100
+  fi
+  if ! safe_core_version="$("${safe_core}" --version 2>/dev/null)" || [[ -z "${SAFE_VERSION:-}" || "${safe_core_version}" != "${SAFE_VERSION}" ]]; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — safe-core version ${safe_core_version:-unknown} does not match safe ${SAFE_VERSION:-unknown} (audit-infrastructure breakage, not a package finding); rerun install.sh; details: safe explain"
+    return 100
+  fi
+  # Every npm run of this route is the delegate's (safe_gate_npm_delegate_run): npm's delegate is often a mise shim bound to the
+  # gate's mise wrapper, and running that shim for the projection sends `npm install` back into the gate, into this route again.
+  # shellcheck disable=SC2034 # both are set by name; only that npm resolves is checked here
+  local npm_delegate="" npm_argv0=""
+  safe_gate_resolve_delegate npm npm_delegate npm_argv0 || return $?
+  # The projection holds the root files only; at a workspace root npm would drop every member from the lockfile it writes.
+  if ! jq -e 'type == "object" and (has("workspaces") | not)' "${project_dir}/package.json" >/dev/null 2>&1; then
+    safe_gate_npm_lock_only_route_refuse "${subcommand}" "package.json declares workspaces (or cannot be read), and the lockfile of a workspace root cannot be judged from the root files alone"
+    return $?
+  fi
+
+  # Every source named before anything runs: the arguments, the manifest (its overrides included) and the lockfile.
+  safe_gate_collect raw "$(safe_gate_npm_packages "${@:SAFE_GATE_SUBCMD_IDX+1}")"
+  local spec
+  for spec in ${raw[@]+"${raw[@]}"}; do
+    admit_args+=(--arg "${spec}")
+  done
+  safe_gate_npm_lock_only_route_admit "${subcommand}" "${safe_core}" "the project" \
+    --manifest "${project_dir}/package.json" --lockfile "${project_dir}/package-lock.json" ${admit_args[@]+"${admit_args[@]}"} || return $?
+
+  # The projection of dedupe and prune, its guards in the same order (see safe_gate_npm_lockdiff_preflight).
+  safe_gate_npm_lockdiff_config_path_guard "${subcommand}" "$@" || return $?
+  safe_gate_npm_lockdiff_effective_config "${project_dir}" "${subcommand}" "$@" || return $?
+  if ! jq -e '."package-lock-only" == true' <<<"${SAFE_GATE_LOCKDIFF_CONFIG_JSON:-}" >/dev/null 2>&1; then
+    safe_gate_npm_lock_only_route_refuse "${subcommand}" "npm does not read this command as lockfile-only (a later setting turns --package-lock-only off), so it would install"
+    return $?
+  fi
+  safe_gate_npm_lockdiff_hidden_config_guard "${project_dir}" "${subcommand}" "$@" || return $?
+  registry_hosts="$(safe_gate_npm_lockdiff_registry_hosts "${project_dir}" "${subcommand}" "$@")" || return $?
+  while IFS= read -r registry_host; do
+    [[ -n "${registry_host}" ]] && registry_host_args+=(--registry-host "${registry_host}")
+  done <<<"${registry_hosts}"
+
+  # The inputs are copied once; what is published later must find the project's files still byte for byte these.
+  if ! mkdir -m 700 -- "${proj}" 2>/dev/null \
+      || ! cp -- "${project_dir}/package.json" "${proj}/package.json" 2>/dev/null \
+      || ! cp -- "${project_dir}/package-lock.json" "${proj}/package-lock.json" 2>/dev/null \
+      || { [[ -f "${project_dir}/.npmrc" ]] && ! cp -- "${project_dir}/.npmrc" "${proj}/.npmrc" 2>/dev/null; } \
+      || ! cp -- "${proj}/package-lock.json" "${scratch}/before-lock.json" 2>/dev/null; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — cannot copy the projection inputs (audit-infrastructure breakage, not a package finding); verify project files and retry; details: safe explain"
+    return 100
+  fi
+  manifest_sum="$(safe_gate_sha256_file "${proj}/package.json")"
+  lock_sum="$(safe_gate_sha256_file "${proj}/package-lock.json")"
+  [[ ! -f "${proj}/.npmrc" ]] || npmrc_sum="$(safe_gate_sha256_file "${proj}/.npmrc")"
+  if [[ ! "${manifest_sum}" =~ ^[0-9a-f]{64}$ || ! "${lock_sum}" =~ ^[0-9a-f]{64}$ || ! "${npmrc_sum}" =~ ^([0-9a-f]{64}|absent)$ ]]; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — cannot digest the projection inputs (audit-infrastructure breakage, not a package finding); retry; details: safe explain"
+    return 100
+  fi
+  [[ "${npmrc_sum}" == absent ]] || npmrc_sum="sha256:${npmrc_sum}"
+  safe_gate_npm_lockdiff_config_parity "${proj}" "${subcommand}" "$@" || return $?
+  # npm's effective settings for the projection, read in the copy with the projection's exact command line: the invariants hold.
+  rc=0
+  route_config="$(
+    cd -- "${proj}" || exit 125
+    safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
+    safe_gate_npm_delegate_run config list "${invariants[@]}" "$@" --json 2>/dev/null
+  )" || rc=$?
+  if (( rc != 0 )) || ! jq -e 'type == "object"' <<<"${route_config}" >/dev/null 2>&1; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — npm's configuration for the projection cannot be read (audit-infrastructure breakage, not a package finding); fix npm configuration and retry — safe doctor; details: safe explain"
+    return 100
+  fi
+  if ! jq -e '."package-lock-only" == true and ."ignore-scripts" == true and .git == "/bin/false" and ."allow-git" == "none"' \
+      <<<"${route_config}" >/dev/null 2>&1; then
+    safe_gate_npm_lock_only_route_refuse "${subcommand}" "its arguments undo a setting the projection needs (package-lock-only, ignore-scripts, git=/bin/false, allow-git=none), or npm does not define them"
+    return $?
+  fi
+
+  # Resolution can meet a git dependency in registry metadata nobody has read yet. npm 12 (pacote 22) honours --ignore-scripts
+  # when it prepares one; older ones run its install and prepare scripts while they resolve. The npm asked is the one that
+  # projects: the same launch in the same directory (a version manager's shim picks npm by directory).
+  npm_version="$(
+    cd -- "${proj}" || exit 125
+    safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
+    safe_gate_npm_delegate_run --version 2>/dev/null </dev/null
+  )" || npm_version=""
+  npm_major="${npm_version%%.*}"
+  if [[ ! "${npm_major}" =~ ^[0-9]+$ ]] || (( 10#${npm_major} < 12 )); then
+    safe_gate_npm_lock_only_route_refuse "${subcommand}" "npm $(safe_gate_lane_clean "${npm_version:-unknown}") can run a git dependency's scripts while it resolves, even with --ignore-scripts; this route needs npm 12 or later"
+    return $?
+  fi
+
+  # npm, not an argument scanner, says which directory this command writes: asked `npm prefix` with the command's own arguments
+  # (its word replaced, safe_gate_project_lane_pin_npm_line) inside the copy, it must name the copy. Any spelling of a prefix, a
+  # global location or a workspace selection answers otherwise (or fails), and the projection never runs.
+  rc=0
+  if ! mkdir -m 700 -- "${question}" 2>/dev/null || ! proj_physical="$(cd -- "${proj}" && pwd -P)"; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — cannot prepare the projection (audit-infrastructure breakage, not a package finding); retry after fixing temporary storage; details: safe explain"
+    return 100
+  fi
+  prefix_answer="$(
+    cd -- "${proj}" || exit 125
+    safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
+    safe_gate_project_lane_pin_npm_line prefix "${question}" "$@" || exit $?
+    printf '%sx' "${SAFE_GATE_PIN_ANSWER}"
+  )" || rc=$?
+  prefix_answer="${prefix_answer%x}"
+  if (( rc != 0 )); then
+    safe_gate_npm_lock_only_route_refuse "${subcommand}" "npm cannot say which directory this command writes (npm prefix with its arguments exited ${rc}), so it cannot be judged in a copy; nothing ran"
+    return $?
+  fi
+  if [[ "${prefix_answer}" != "${proj_physical}"$'\n' ]]; then
+    safe_gate_npm_lock_only_route_refuse "${subcommand}" "its arguments send npm to another directory than the one it is judged in (npm prefix), so it cannot be judged in a copy; nothing ran"
+    return $?
+  fi
+
+  # The critical must be one this command can remove: in the project's own lockfile, not in a nested project the scan also read.
+  SAFE_GATE_LOCKDIFF_SCAN_CRITICAL=""
+  safe_gate_lockdiff_scan_project "${proj}" "${subcommand}" || return $?
+  root_critical="${SAFE_GATE_LOCKDIFF_SCAN_CRITICAL}"
+  if [[ ! "${root_critical}" =~ ^[0-9]+$ ]]; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — the scan of the project's lockfile gave no critical count (audit-infrastructure breakage, not a package finding); fix the scanner and retry — safe doctor; details: safe explain"
+    return 100
+  fi
+  if (( root_critical == 0 )); then
+    safe_gate_npm_lock_only_route_refuse "${subcommand}" "the critical finding is not in this project's package-lock.json (another lockfile in the project carries it), so this command cannot remove it"
+    return $?
+  fi
+
+  # No SAFE_GATE_LOCKDIFF_PROJECTION marker here (only the test stub reads it): the projection's environment is the probes' own.
+  rc=0
+  (
+    cd -- "${proj}" || exit 125
+    safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
+    safe_gate_npm_delegate_run "${invariants[@]}" "$@"
+  ) >"${scratch}/npm-projection.log" 2>&1 || rc=$?
+  if (( rc != 0 )); then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — npm could not write the lockfile in the projection (exit ${rc}; nothing was written to the project); fix the manifest and retry; details: safe explain"
+    return 100
+  fi
+  if [[ ! -f "${proj}/package-lock.json" || -L "${proj}/package-lock.json" || ! -f "${proj}/package.json" || -L "${proj}/package.json" \
+      || -e "${proj}/npm-shrinkwrap.json" || -L "${proj}/npm-shrinkwrap.json" ]]; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — the projection did not leave one package.json and one package-lock.json (audit-infrastructure breakage, not a package finding); retry; details: safe explain"
+    return 100
+  fi
+  safe_gate_npm_lock_only_route_admit "${subcommand}" "${safe_core}" "the lockfile it would write" \
+    --manifest "${proj}/package.json" --lockfile "${proj}/package-lock.json" || return $?
+
+  # What it introduces, from the two lockfiles.
+  if ! diff_json="$("${safe_core}" lockdiff ${registry_host_args[@]+"${registry_host_args[@]}"} "${scratch}/before-lock.json" "${proj}/package-lock.json" 2>/dev/null)" \
+      || ! jq -e '
+        def optional_integrity: (has("integrity") | not) or (.integrity | type == "string");
+        def package_entry: type == "object" and (.name | type == "string") and (.version | type == "string") and (.source | type == "string") and optional_integrity;
+        def change_entry: type == "object" and (.name | type == "string") and (.from | type == "string") and (.to | type == "string") and (.source | type == "string") and optional_integrity;
+        type == "object" and (.schema == 1) and (.added | type == "array") and (.removed | type == "array") and (.changed | type == "array")
+        and ([ (.added[] | package_entry), (.removed[] | package_entry) ] | all) and ([.changed[] | change_entry] | all)' <<<"${diff_json}" >/dev/null 2>&1 \
+      || ! introduced_rows="$(jq -er '
+        [ .added[], (.changed[] | {name, version: .to, source, integrity}) ]
+        | unique_by(.name, .version, .source) | sort_by(.name, .version, .source)
+        | map([ .name, .version, .source ] | @tsv) | join("\n")' <<<"${diff_json}")"; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — the lockfile it would write cannot be compared with the project's (audit-infrastructure breakage, not a package finding); repair the lockfile and retry; details: safe explain"
+    return 100
+  fi
+  local name version source
+  while IFS=$'\t' read -r name version source; do
+    [[ -n "${name}" ]] || continue
+    if [[ "${source}" != "registry" ]]; then
+      safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — ${name}@${version} is a ${source} artifact, not a registry artifact; not audit-gated; details: safe explain"
+      return 100
+    fi
+    introduced+=("${name}@${version}")
+  done <<<"${introduced_rows}"
+
+  # What is audited and scanned is each entry's name@version, as the public registry serves it; the lockfile must name exactly
+  # those artifacts. Every entry of the lockfile it would write, changed or not, is held to the project lane's binding rule
+  # (project-graph) with the public registry as the only expected host: a registry tarball with an integrity at the canonical
+  # location of that name and version on registry.npmjs.org, or a bundled entry its bound parent covers. A `resolved` or a
+  # `name` that points elsewhere (an alias entry included), a tarball on another configured registry (a scope's), an entry with
+  # no integrity, or a source that is not a registry one, link or local directory included, is not judged.
+  if ! graph_doc="$("${safe_core}" project-graph "${proj}/package-lock.json" 2>/dev/null)" \
+      || ! jq -e '.schema_version == 1 and (.bindability.bound | type == "boolean") and (.bindability.unbound | type == "array")
+        and (.bindability.bound == (.bindability.unbound | length == 0)) and (.graph.occurrences | type == "array")
+        and all(.graph.occurrences[]; (.path | type == "string") and (.kind | type == "string") and (.bundled | type == "boolean"))' \
+        <<<"${graph_doc}" >/dev/null 2>&1; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — the lockfile it would write cannot be analysed (audit-infrastructure breakage, not a package finding); repair the lockfile and retry; details: safe explain"
+    return 100
+  fi
+  if ! jq -e '.bindability.bound == true' <<<"${graph_doc}" >/dev/null 2>&1; then
+    unbound="$(jq -r '(.bindability.unbound | length) as $n | .bindability.unbound[0]
+      | "\(.path): \(.name)@\(.version), \(.reason)" + (if $n > 1 then " (and \($n - 1) more)" else "" end)' <<<"${graph_doc}" 2>/dev/null)"
+    safe_gate_npm_lock_only_route_refuse "${subcommand}" "the lockfile it would write names an artifact that is not the public registry's tarball, with its integrity, of the name and version its audit reads ($(safe_gate_lane_clean "${unbound}")), so it cannot be judged; nothing was written"
+    return $?
+  fi
+  # The binder admits a link or a local directory inside the project; this route judges registry artifacts only.
+  unbound="$(jq -r '[.graph.occurrences[] | select((.kind == "registry" or (.bundled and .kind == "unknown")) | not)]
+    | if length == 0 then "" else "\(.[0].path): \(.[0].kind)" + (if length > 1 then " (and \(length - 1) more)" else "" end) end' <<<"${graph_doc}" 2>/dev/null)" \
+    || unbound="unreadable"
+  if [[ -n "${unbound}" ]]; then
+    safe_gate_npm_lock_only_route_refuse "${subcommand}" "the lockfile it would write holds an entry that is not a registry artifact ($(safe_gate_lane_clean "${unbound}")), so it cannot be judged; nothing was written"
+    return $?
+  fi
+
+  # The lockfile it would write must hold no critical finding at all in npm's dependencies, on a scan of its own that npm's audit
+  # covered.
+  SAFE_GATE_LOCKDIFF_SCAN_CRITICAL=""
+  SAFE_GATE_LOCKDIFF_SCAN_NPM_COVERED=0
+  safe_gate_lockdiff_scan_project "${proj}" "${subcommand}" fresh || return $?
+  after="${SAFE_GATE_LOCKDIFF_SCAN_CRITICAL}"
+  if [[ ! "${after}" =~ ^[0-9]+$ ]]; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — the scan of the lockfile it would write gave no critical count (audit-infrastructure breakage, not a package finding); fix the scanner and retry — safe doctor; details: safe explain"
+    return 100
+  fi
+  if [[ "${SAFE_GATE_LOCKDIFF_SCAN_NPM_COVERED}" != 1 ]]; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — npm's audit did not cover the lockfile it would write, so its zero critical findings prove nothing (audit-infrastructure breakage, not a package finding); fix the scanner and retry — safe doctor; details: safe explain"
+    return 100
+  fi
+  if [[ "${SAFE_GATE_LOCKDIFF_SCAN_NPM_AUDIT_CRITICAL}" =~ ^[0-9]+$ ]] && (( SAFE_GATE_LOCKDIFF_SCAN_NPM_AUDIT_CRITICAL > after )); then
+    after="${SAFE_GATE_LOCKDIFF_SCAN_NPM_AUDIT_CRITICAL}"
+  fi
+  if (( after > 0 )); then
+    safe_gate_npm_lock_only_route_refuse "${subcommand}" "the lockfile this command would write still carries ${after} critical finding(s) in its npm dependencies (${before} now), so nothing was written; a command that leaves none passes unattended"
+    return $?
+  fi
+
+  # The package audit passes silently when the auditor is gone; here that is no audit at all.
+  if ! safe_gate_audit_available; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — the package auditor is unavailable, so what the command introduces cannot be audited (audit-infrastructure breakage, not a package finding); rerun install.sh; details: safe explain"
+    return 100
+  fi
+  local package
+  for package in ${introduced[@]+"${introduced[@]}"}; do
+    SAFE_GATE_ARTIFACT_LOCKFILE="${proj}/package-lock.json" safe_gate_check "${package}" npm || return $?
+  done
+
+  # Publication: the binder's files-only mode (no command, no tree). The binder takes the project's lock and refuses when a
+  # project file is no longer what was copied.
+  state_dir="$(realpath -m -- "${SAFE_ROOT_DATA}/project-lane/state" 2>/dev/null)" || state_dir=""
+  if [[ "${state_dir}" == /* && ! -d "${state_dir}" ]]; then
+    mkdir -p -- "${state_dir%/*}" 2>/dev/null && mkdir -m 700 -- "${state_dir}" 2>/dev/null
+  fi
+  if [[ "${state_dir}" != /* || ! -d "${state_dir}" ]]; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — safe's state directory cannot be prepared (audit-infrastructure breakage, not a package finding); nothing was written; fix safe's data directory and retry; details: safe explain"
+    return 100
+  fi
+  rc=0
+  bind_doc="${scratch}/bind.json"
+  "${safe_core}" project-bind --files-only --project "${project_dir}" --take-lock --state-dir "${state_dir}" \
+    --publish "package.json=${proj}/package.json" --publish "package-lock.json=${proj}/package-lock.json" \
+    --live "package.json=sha256:${manifest_sum}" --live "package-lock.json=sha256:${lock_sum}" \
+    --live "npm-shrinkwrap.json=absent" --live ".npmrc=${npmrc_sum}" \
+    >"${bind_doc}" 2>"${scratch}/bind.err" </dev/null || rc=$?
+  while IFS= read -r line; do
+    [[ -n "${line}" ]] && safe_gate_err "safe install: left in the project, not removed: $(safe_gate_lane_clean "${line}")"
+  done < <(jq -r '.recovery.left[]? | "\(.name) (\(.reason))"' "${bind_doc}" 2>/dev/null)
+  while IFS= read -r line; do
+    [[ -n "${line}" ]] && safe_gate_err "safe install: RETAINED, inspect it: $(safe_gate_lane_clean "${line}")"
+  done < <(jq -r '.publication.retained[]? | "\(.name) at \(.location): \(.observed)"' "${bind_doc}" 2>/dev/null)
+  if (( rc == 0 )) && jq -e 'type == "object" and .schema_version == 1 and .outcome == "published" and .exit == 0
+      and .install.ran == false and .publication.state == "committed" and (.publication.retained | length) == 0
+      and ((.publication.published | sort) == ["package-lock.json", "package.json"]) and (.inputs_changed | length) == 0' "${bind_doc}" >/dev/null 2>&1; then
+    if [[ "${before}" =~ ^[0-9]+$ ]] && (( before > root_critical )); then
+      remaining="; $(( before - root_critical )) other critical finding(s) remain in other lockfiles of the project"
+    fi
+    safe_gate_err "safe: npm ${subcommand} --package-lock-only: the lockfile it wrote carries no critical finding in npm dependencies (${root_critical} before${remaining}); the judged package.json and package-lock.json were published; nothing was installed and no script ran"
+    return 0
+  fi
+  if (( rc == 33 )) && jq -e '.outcome == "inputs_changed"' "${bind_doc}" >/dev/null 2>&1; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — a project file changed since it was judged ($(safe_gate_lane_clean "$(jq -r '[.inputs_changed[]? | .path] | join(", ")' "${bind_doc}" 2>/dev/null)")); nothing was published; retry the command; details: safe explain"
+    return 100
+  fi
+  safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — the judged files were not published (project-bind exit ${rc}: $(safe_gate_lane_clean "$(jq -r '"\(.outcome // "no result"): \(.reason // "")"' "${bind_doc}" 2>/dev/null | head -n 1)")); check the project and retry; details: safe explain"
+  return 100
 }
 
 # ---------------------------------------------------------------------------
@@ -4405,23 +4864,15 @@ safe_gate_project_lane_pin_here() {
   case "${rc}" in 0) return 0 ;; 2) return 2 ;; *) return 1 ;; esac
 }
 
-# One answer of npm: $1 the command word to put in place of the command's own (prefix or root), $2 the scratch directory, then the
-# command's arguments. The question's own options are the FIRST arguments npm gets, each with its value attached
-# (`--cache=<scratch> --logs-dir=<scratch>/_logs --update-notifier=false`): nothing precedes them, so no option of the command can
-# take one as its value and no option terminator can turn them into operands; an option of the command later on the line still wins,
-# as it does for the command itself. They point npm's cache and logs at the scratch directory, so npm neither writes nor cleans
-# anything of the operator's (a debug log, an update-check stamp, a cache), and the update check stays off. No argument boundary is
-# computed. The environment is the delegate's (safe_gate_prepare_delegate_env after the same scrub as the exec), in a subshell, so
-# nothing leaks into the lane. Sets SAFE_GATE_PIN_ANSWER to npm's exact standard output (every byte) and returns npm's own status.
-safe_gate_project_lane_pin_npm_line() {
-  local word="$1" scratch="$2" real="" argv0="" out rc
-  shift 2
-  local -a argv=("$@")
-  SAFE_GATE_PIN_ANSWER=""
-  (( SAFE_GATE_SUBCMD_IDX >= 1 && SAFE_GATE_SUBCMD_IDX <= ${#argv[@]} )) || return 125
-  argv[SAFE_GATE_SUBCMD_IDX-1]="${word}"
+# npm run as the delegate runs it, in the current directory, with npm's arguments: what safe_gate_resolve_delegate names (the real
+# mise under npm's argv0 when npm's delegate is a mise shim, whose own argv0 dispatch would send a gated command back into the
+# gate: wrapper -> gate -> shim -> wrapper), in the delegate's environment after the same scrub as the exec
+# (safe_gate_npm_scrub_script_env, safe_gate_prepare_delegate_env), in a subshell so nothing leaks. 125 when npm cannot be resolved;
+# npm's own status otherwise. The project lane's question to npm and every npm run of the lockfile-only route go through it.
+safe_gate_npm_delegate_run() {
+  local real="" argv0=""
   safe_gate_resolve_delegate npm real argv0 >/dev/null 2>&1 || return 125
-  out="$(
+  (
     safe_gate_npm_scrub_script_env
     safe_gate_prepare_delegate_env
     local -a launch=() env_u=()
@@ -4433,7 +4884,27 @@ safe_gate_project_lane_pin_npm_line() {
     else
       launch+=("${real}")
     fi
-    safe_gate_as_delegate "${launch[@]}" "--cache=${scratch}" "--logs-dir=${scratch}/_logs" --update-notifier=false "${argv[@]}" </dev/null 2>/dev/null | head -c 4097
+    safe_gate_as_delegate "${launch[@]}" "$@"
+  )
+}
+
+# One answer of npm: $1 the command word to put in place of the command's own (prefix or root), $2 the scratch directory, then the
+# command's arguments. The question's own options are the FIRST arguments npm gets, each with its value attached
+# (`--cache=<scratch> --logs-dir=<scratch>/_logs --update-notifier=false`): nothing precedes them, so no option of the command can
+# take one as its value and no option terminator can turn them into operands; an option of the command later on the line still wins,
+# as it does for the command itself. They point npm's cache and logs at the scratch directory, so npm neither writes nor cleans
+# anything of the operator's (a debug log, an update-check stamp, a cache), and the update check stays off. No argument boundary is
+# computed. The environment is the delegate's (safe_gate_prepare_delegate_env after the same scrub as the exec), in a subshell, so
+# nothing leaks into the lane. Sets SAFE_GATE_PIN_ANSWER to npm's exact standard output (every byte) and returns npm's own status.
+safe_gate_project_lane_pin_npm_line() {
+  local word="$1" scratch="$2" out rc
+  shift 2
+  local -a argv=("$@")
+  SAFE_GATE_PIN_ANSWER=""
+  (( SAFE_GATE_SUBCMD_IDX >= 1 && SAFE_GATE_SUBCMD_IDX <= ${#argv[@]} )) || return 125
+  argv[SAFE_GATE_SUBCMD_IDX-1]="${word}"
+  out="$(
+    safe_gate_npm_delegate_run "--cache=${scratch}" "--logs-dir=${scratch}/_logs" --update-notifier=false "${argv[@]}" </dev/null 2>/dev/null | head -c 4097
     printf 'x%d' "${PIPESTATUS[0]}"
   )"
   rc="${out##*x}"
@@ -5009,7 +5480,9 @@ if (mode === 'capability') {
   try { defs = mod('@npmcli/config/lib/definitions').definitions } catch (e) { process.exit(3) }
   if (!defs || typeof defs !== 'object' || Array.isArray(defs)) process.exit(3)
   const missing = input.options.filter((k) => !Object.prototype.hasOwnProperty.call(defs, k))
-  out({ version, atFloor, missing })
+  // options the lane passes only where the npm defines them (not required: an npm without them is still served)
+  const defined = (Array.isArray(input.optional) ? input.optional : []).filter((k) => Object.prototype.hasOwnProperty.call(defs, k))
+  out({ version, atFloor, missing, defined })
 } else if (mode === 'selection') {
   const env = mod('npm-install-checks/lib/current-env.js')
   const cfg = input.config
@@ -5038,6 +5511,10 @@ if (mode === 'capability') {
       } else if (c.kind === 'override-key') {
         const r = npa(c.spec, '/')
         ok = r.registry === true && !!r.name && REGISTRY.has(r.type)
+      } else if (c.kind === 'alias') {
+        // an alias dependency exactly as the lockfile spells it: an alias for that same registry package
+        const r = npa.resolve('alias', c.spec, '/')
+        ok = r.type === 'alias' && !!r.subSpec && r.subSpec.registry === true && r.subSpec.name === c.name && REGISTRY.has(r.subSpec.type)
       }
     } catch (e) {
       ok = false
@@ -5199,17 +5676,43 @@ safe_gate_lane_resolve_command() {
   jq -r -s '.[0].command // ""' "${out}"
 }
 
+# The remote-source argument each npm call of the lane carries: ONE source, which the gate's calls and the live suites both read
+# (ticket 2330). $1 the call (projection, frozen_check, frozen_install, probe), $2 whether the npm defines `allow-remote` (1/0).
+# Prints one argument per line. Only the projection (`npm install --package-lock-only`) opens a registry tarball outside npm's install
+# path: for a complete ideal tree arborist cracks open every package that declares bundled dependencies with pacote on the bare
+# tarball URL, which npm 12 (allow-remote defaults to `none`) reads as a remote source and refuses (EALLOWREMOTE). The install path
+# (reify) exempts a registry-resolved tarball itself, and a frozen check or a frozen installation builds no complete tree, so those
+# are given no value (the caller's environment and user or global configuration decide there, where an admitted graph holds no
+# remote entry). The lane's value is on the command line, which outranks the environment and every configuration file; the
+# caller's own `--allow-remote` is refused as an option the lane cannot carry. An npm without the option has no gate to open
+# (none the lane serves today: the working floor, 11.17.0, defines it; the answer is read from the definitions all the same).
+safe_gate_lane_remote_args() {
+  local call="$1" has="${2:-0}"
+  case "${call}" in
+    projection) [[ "${has}" != 1 ]] || printf '%s\n' "--allow-remote=all" ;;
+    frozen_check|frozen_install|probe) ;;
+    *) return 1 ;;
+  esac
+  return 0
+}
+
 # The npm is new enough and defines every option the lane passes.
 safe_gate_lane_capability() {
   local in="${SAFE_GATE_LANE_SCRATCH}/capability.in" out="${SAFE_GATE_LANE_SCRATCH}/capability.out" floor="11.12.1"
   jq -n --arg floor "${floor}" '$ARGS.positional as $o | {floor: $floor, options: $o}' \
-    --args allow-git git replace-registry-host cache logs-dir logs-max heading color loglevel min-release-age min-release-age-exclude workspaces > "${in}" || return 1
+    --args allow-git git replace-registry-host cache logs-dir logs-max heading color loglevel min-release-age min-release-age-exclude workspaces \
+    | jq -c --argjson opt '["allow-remote"]' '. + {optional: $opt}' > "${in}" || return 1
   safe_gate_lane_probe_node capability "${in}" "${out}" || return 1
   # a positive "this npm lacks them" needs a semantic version and options that were asked about
   jq -e -s 'length == 1 and (.[0] | (.version | type == "string") and (.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.+-]*)?$"))
       and (.atFloor | type == "boolean") and (.missing | type == "array")
+      and ((.defined // []) | type == "array" and ([.[] | . == "allow-remote"] | all))
       and ([.missing[] | . as $m | ["allow-git","git","replace-registry-host","cache","logs-dir","logs-max","heading","color","loglevel","min-release-age","min-release-age-exclude","workspaces"] | index($m) != null] | all))' "${out}" >/dev/null 2>&1 || return 1
   SAFE_GATE_LANE_CAP_VERSION="$(jq -r -s '.[0].version' "${out}")"
+  # whether this npm defines allow-remote (npm 11.17 and later; its default is `all` to 11.x and `none` from 12): read from its own
+  # definitions, never from its version
+  SAFE_GATE_LANE_HAS_ALLOW_REMOTE=0
+  if jq -e -s '.[0] | (.defined // []) | index("allow-remote") != null' "${out}" >/dev/null 2>&1; then SAFE_GATE_LANE_HAS_ALLOW_REMOTE=1; fi
   jq -e -s '.[0] | .atFloor == true and (.missing | length) == 0' "${out}" >/dev/null 2>&1 || {
     SAFE_GATE_LANE_REASON="an npm (${SAFE_GATE_LANE_CAP_VERSION}) that is older than ${floor} or does not define $(jq -r -s '.[0].missing | join(", ")' "${out}") — it cannot be shown to keep git sources out"
     return 2
@@ -5252,36 +5755,30 @@ safe_gate_lane_selection() {
 
 # --- admission ---------------------------------------------------------------
 
-# The cooldown's policy, from the operator's canonical configuration, read as today's auditor reads it
-# (bin/safe-audit: `jq -r '.cooldown_days // 3'`, then 3 unless the text is decimal digits): install.cooldown_days
-# is a whole number of days, 0 disables, and a missing value, a negative or genuinely fractional number, a string
-# that is not digits and any other type read as 3; install.cooldown_security_fix is exempt or enforce (exempt
-# otherwise). Unlike the auditor, whose shell arithmetic wraps a value of 19 digits or more and which reads a
-# number written with an exponent or a decimal point (4e3, 36500.0) as 3, the value is read BY VALUE and checked
-# before any arithmetic: a JSON number is a whole number of days when it equals its integer part (4e3 is 4000,
-# 36500.0 is 36500), a digit string is read as decimal; a value beyond the longest window the lane honours
-# (MaxCooldownDays = 36500; 4e4, 1e50, 19 digits) is a configuration error, never capped or wrapped.
-# Prints "<days> <mode>" and returns 0, or prints the configured text and returns 2 (out of range).
-safe_gate_project_lane_cooldown_policy() {
-  local config days=3 fix=exempt digits
-  config="$(safe_gate_trust_store_file config.json)"
-  if [[ -f "${config}" ]]; then
-    days="$(jq -r '
-      (.install.cooldown_days? // 3) as $v
-      | if ($v | type) == "number" then
-          (if $v < 0 or $v != ($v | floor) then "3"
-           elif $v > 36500 then "large:" + ($v | tojson)
-           else ($v | floor | tostring) end)
-        elif ($v | type) == "string" then $v
-        else "3" end' "${config}" 2>/dev/null)" || days=3
-    fix="$(jq -r '(.install.cooldown_security_fix? // "exempt") | tostring' "${config}" 2>/dev/null)" || fix=exempt
-  fi
+# install.cooldown_days and install.cooldown_security_fix, read ONE way by the auditor and the project lane (ticket 1681): the same text in bin/safe-audit and lib/gate-lib.sh
+# (tests/contract/drift.sh holds the copies identical). Argument: the configuration's `install` object as JSON. install.cooldown_days is a whole number of days, 0 disables, and a
+# missing value, a negative or genuinely fractional number, a string that is not digits and any other type read as 3; install.cooldown_security_fix is exempt or enforce (exempt
+# otherwise). The value is read BY VALUE and checked before any arithmetic: a JSON number is a whole number of days when it equals its integer part (4e3 is 4000, 36500.0 is 36500),
+# a digit string is decimal (leading zeros are not part of the value: "08" is 8); a value beyond the longest window the gate honours (36500 days; 4e4, 1e50, 19 digits) is a
+# configuration error, never capped or wrapped (shell arithmetic would wrap a value of 19 digits or more, and turn the cooldown off without a word).
+# Prints "<days> <mode>" and returns 0, or prints the configured text (40 characters at most) and returns 2 (out of range).
+safe_cooldown_policy_read() {
+  local install="$1" days=3 fix=exempt digits
+  days="$(jq -r '
+    (.cooldown_days? // 3) as $v
+    | if ($v | type) == "number" then
+        (if $v < 0 or $v != ($v | floor) then "3"
+         elif $v > 36500 then "large:" + ($v | tojson)
+         else ($v | floor | tostring) end)
+      elif ($v | type) == "string" then $v
+      else "3" end' <<<"${install}" 2>/dev/null)" || days=3
+  fix="$(jq -r '(.cooldown_security_fix? // "exempt") | tostring' <<<"${install}" 2>/dev/null)" || fix=exempt
   if [[ "${days}" == large:* ]]; then
-    printf '%s' "${days#large:}" | cut -c1-40
+    days="${days#large:}"
+    printf '%s' "${days:0:40}"
     return 2
   fi
   [[ "${days}" =~ ^[0-9]+$ ]] || days=3
-  # leading zeros are not part of the value (the digits are decimal); what remains must fit the longest window
   digits="${days#"${days%%[!0]*}"}"
   [[ -n "${digits}" ]] || digits=0
   if (( ${#digits} > 5 )) || (( 10#${digits} > 36500 )); then
@@ -5291,6 +5788,17 @@ safe_gate_project_lane_cooldown_policy() {
   days=$((10#${digits}))
   [[ "${fix}" == exempt || "${fix}" == enforce ]] || fix=exempt
   printf '%s %s' "${days}" "${fix}"
+}
+
+# The cooldown's policy, from the operator's canonical configuration (the run configuration's `install` object), read by the one reader the auditor shares
+# (safe_cooldown_policy_read). Prints "<days> <mode>" and returns 0, or prints the configured text and returns 2 (out of range).
+safe_gate_project_lane_cooldown_policy() {
+  local config install='{}'
+  config="$(safe_gate_trust_store_file config.json)"
+  if [[ -f "${config}" ]]; then
+    install="$(jq -c '.install // {}' "${config}" 2>/dev/null)" || install='{}'
+  fi
+  safe_cooldown_policy_read "${install}"
 }
 
 # The effective release-age filter, asserted: npm's effective configuration holds EXACTLY the window and the
@@ -6986,10 +7494,10 @@ safe_gate_project_lane_outcome_text() {
     .outcome as $o
     | if $o.status == "unbound" then
         (.bindability.unbound[0]) as $u
-        | "the projected graph holds \(.bindability.unbound | length) entry(ies) safe cannot bind (\($u.name // $u.path)@\($u.version // "?"): \($u.reason))|the lane cannot bind this graph, which has no confirmation for one command; the operator can put this project on the one-shot route, a standing decision at their terminal; no file was written"
+        | "the projected graph holds \(.bindability.unbound | length) entry(ies) safe cannot bind (\($u.name // $u.path)@\($u.version // "?")\(if ($u.alias // "") != "" then " installed as \($u.alias)" else "" end): \($u.reason))|the lane cannot bind this graph, which has no confirmation for one command; the operator can put this project on the one-shot route, a standing decision at their terminal; no file was written"
       elif $o.class == "malice" then
         (.malice[0]) as $m
-        | "\(if $m.signal == "blocklist" then "blocklist entry" elif $m.signal == "socket_block" then "Socket BLOCK" elif $m.signal == "private_origin" then "private-origin violation" else "known-malware record" end) on \($m.name)@\($m.versions | join(",")) (\(if ($m.id // "") != "" then $m.id else $m.reason end))\(if (.malice | length) > 1 then " and \((.malice | length) - 1) more" else "" end)|\(if $m.signal == "private_origin" then "configure npm to fetch it from its registered private origin, or run at an operator terminal to type the one-command override (no public evidence is read for it)" else "remove it from the dependency graph; nothing clears malice" end)"
+        | "\(if $m.signal == "blocklist" then "blocklist entry" elif $m.signal == "socket_block" then "Socket BLOCK" elif $m.signal == "private_origin" then "private-origin violation" else "known-malware record" end) on \($m.name)@\($m.versions | join(","))\(if (($m.mounts // []) | length) > 0 then " (the directory name of \($m.mounts | join(", ")))" else "" end) (\(if ($m.id // "") != "" then $m.id else $m.reason end))\(if (.malice | length) > 1 then " and \((.malice | length) - 1) more" else "" end)|\(if $m.signal == "private_origin" then "configure npm to fetch it from its registered private origin, or run at an operator terminal to type the one-command override (no public evidence is read for it)" else "remove it from the dependency graph; nothing clears malice" end)"
       elif $o.class == "blocking_advisory" then
         (gating("blocking")) as $a
         | "the command introduces a blocking advisory: \(ident($a[0])) carries \($a[0].id) (\($a[0].severity))\(if ($a | length) > 1 then " and \(($a | length) - 1) more" else "" end)|choose a version without it, or run the command at an operator terminal to accept that exact artifact (a local exact approval or a followed advisory override also clears it)"
@@ -7050,7 +7558,7 @@ safe_gate_project_lane_cleanup() {
   safe_gate_project_lane_unlock
   unset SAFE_GATE_LANE_SCRATCH SAFE_GATE_LANE_LOCKFD SAFE_GATE_LANE_NPM SAFE_GATE_LANE_ENV SAFE_GATE_LANE_NODE \
     SAFE_GATE_LANE_NPM_DIR SAFE_GATE_LANE_GIT SAFE_GATE_LANE_REASON SAFE_GATE_LANE_CORE SAFE_GATE_LANE_BIND_PID \
-    SAFE_GATE_LANE_SEL SAFE_GATE_LANE_ADMIT_BASELINE SAFE_GATE_LANE_ADMIT_SNAPSHOT SAFE_GATE_LANE_NOGIT SAFE_GATE_LANE_NPM_LAUNCHER SAFE_GATE_LANE_SIGNAL SAFE_GATE_LANE_DEFER SAFE_GATE_LANE_CAP_VERSION SAFE_GATE_LANE_PROMPT_PID
+    SAFE_GATE_LANE_SEL SAFE_GATE_LANE_ADMIT_BASELINE SAFE_GATE_LANE_ADMIT_SNAPSHOT SAFE_GATE_LANE_NOGIT SAFE_GATE_LANE_NPM_LAUNCHER SAFE_GATE_LANE_SIGNAL SAFE_GATE_LANE_DEFER SAFE_GATE_LANE_CAP_VERSION SAFE_GATE_LANE_HAS_ALLOW_REMOTE SAFE_GATE_LANE_PROMPT_PID
   return 0
 }
 
@@ -8592,11 +9100,11 @@ safe_gate_project_lane_run() {
     [[ "${graph_label%%|*}" == baseline ]] || graph_which="the lockfile on disk"
     if jq -e '[.bindability.unbound[] | select(.reason == "link_outside_project" or .reason == "identity_invalid" or .reason == "private_case_mismatch")] | length > 0' <<<"${graph_json}" >/dev/null 2>&1; then
       # UNSAFE, committed or not: a link that leaves the project, an identity that cannot stand in a URL, or a mixed-case private name
-      safe_gate_project_lane_refuse 100 "${verb}" "${graph_which} with an entry that is not safe to read ($(jq -r '[.bindability.unbound[] | select(.reason == "link_outside_project" or .reason == "identity_invalid" or .reason == "private_case_mismatch")][0] | "\(.name)@\(.version): \(.reason)"' <<<"${graph_json}" 2>/dev/null)), which is not covered by the project lane" "repair the lockfile and retry"
+      safe_gate_project_lane_refuse 100 "${verb}" "${graph_which} with an entry that is not safe to read ($(jq -r '[.bindability.unbound[] | select(.reason == "link_outside_project" or .reason == "identity_invalid" or .reason == "private_case_mismatch")][0] | "\(.name)@\(.version)\(if (.alias // "") != "" then " installed as \(.alias)" else "" end): \(.reason)"' <<<"${graph_json}" 2>/dev/null)), which is not covered by the project lane" "repair the lockfile and retry"
       return $?
     fi
     if jq -e '[.bindability.unbound[] | select(.reason != "private_origin_mismatch" and .reason != "private_origin_conflict")] | length > 0' <<<"${graph_json}" >/dev/null 2>&1; then
-      safe_gate_project_lane_collect "${graph_which} with an entry safe cannot bind ($(jq -r '[.bindability.unbound[] | select(.reason != "private_origin_mismatch" and .reason != "private_origin_conflict")][0] | "\(.name)@\(.version): \(.reason)"' <<<"${graph_json}" 2>/dev/null))" package-lock.json
+      safe_gate_project_lane_collect "${graph_which} with an entry safe cannot bind ($(jq -r '[.bindability.unbound[] | select(.reason != "private_origin_mismatch" and .reason != "private_origin_conflict")][0] | "\(.name)@\(.version)\(if (.alias // "") != "" then " installed as \(.alias)" else "" end): \(.reason)"' <<<"${graph_json}" 2>/dev/null))" package-lock.json
     elif jq -e --argjson allowed "${old_members_json}" '
         [.graph.occurrences[] | select(.kind == "link" or .kind == "local")
          | select((.origin | . as $o | $allowed | index($o)) == null)] | length > 0' <<<"${graph_json}" >/dev/null 2>&1; then
@@ -8794,8 +9302,10 @@ safe_gate_project_lane_run() {
       safe_gate_project_lane_refuse_kind project_shape 100 "${verb}" "npm ${verb} on a project with no lockfile is not covered by the project lane: without one npm works from the installed tree, which the lane does not read" "run npm install first, so that the project has a lockfile, then retry"
       return $?
     fi
+    local -a remote_args=()
+    mapfile -t remote_args < <(safe_gate_lane_remote_args projection "${SAFE_GATE_LANE_HAS_ALLOW_REMOTE:-0}")
     safe_gate_lane_npm_in "${proj}" --package-lock-only --ignore-scripts --no-audit --no-fund \
-      "--git=${SAFE_GATE_LANE_GIT}" --allow-git=none "${dest[@]}" "${capture_flags[@]}" ${pin_args[@]+"${pin_args[@]}"} "${proj_args[@]}" >"${scratch}/npm-projection.log" 2>&1 || rc=$?
+      "--git=${SAFE_GATE_LANE_GIT}" --allow-git=none "${dest[@]}" "${capture_flags[@]}" ${pin_args[@]+"${pin_args[@]}"} "${proj_args[@]}" ${remote_args[@]+"${remote_args[@]}"} >"${scratch}/npm-projection.log" 2>&1 || rc=$?
     if (( rc != 0 )); then
       safe_gate_lane_show_npm_error "${scratch}/npm-projection.log"
       safe_gate_project_lane_refuse "${rc}" "${verb}" "the projection failed with npm exit ${rc}${SAFE_GATE_LANE_NPM_CODE:+ (code ${SAFE_GATE_LANE_NPM_CODE})}; ${SAFE_GATE_LANE_NPM_SHOWN_TEXT}" "fix the cause npm printed and retry"
@@ -8913,7 +9423,7 @@ safe_gate_project_lane_run() {
   printf '%s\n' "${target_graph}" > "${scratch}/target-graph.json"
   printf '%s\n' "${diff_json}" > "${scratch}/diff.json"
   if ! request="$(jq -ec --slurpfile g "${scratch}/target-graph.json" '{packages: [.evidence_request[] | {name, version}],
-        blocklist_names: ([$g[0].graph.occurrences[] | .name, (.private_name // empty)] | unique)}' "${scratch}/diff.json" 2>/dev/null)"; then
+        blocklist_names: ([$g[0].graph.occurrences[] | .name, (.alias // empty), (.private_name // empty)] | unique)}' "${scratch}/diff.json" 2>/dev/null)"; then
     safe_gate_project_lane_refuse 100 "${verb}" "the lockfile analysis returned an unreadable result (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"
     return $?
   fi
@@ -12037,8 +12547,17 @@ safe_gate_npm_like() {
     bun) safe_gate_bun_project_present; project_present=$? ;;
   esac
 
+  # A lockfile-only npm install or update in a session with no operator is judged on the lockfile it would write when the
+  # project's lockfile carries a critical finding (ticket 2479): the scan hands that decision back, and the route below takes
+  # it once every other check of the command has passed.
+  SAFE_GATE_SCAN_CRITICAL_DEFERRED=""
   if (( project_present == 0 )); then
+    SAFE_GATE_SCAN_DEFER_CRITICAL=0
+    if [[ "${tool}" == "npm" ]] && safe_gate_npm_lock_only_route_candidate "${npm_class}" "${npm_test_family}" "$@"; then
+      SAFE_GATE_SCAN_DEFER_CRITICAL=1
+    fi
     safe_gate_scan_project || return $?
+    SAFE_GATE_SCAN_DEFER_CRITICAL=0
   fi
   # Private-registry origin binding for the operation (the public scan above
   # does not know which names are trusted origins).
@@ -12068,6 +12587,10 @@ safe_gate_npm_like() {
     safe_gate_check_many npm "${packages[@]}" || return $?
   fi
 
+  if [[ -n "${SAFE_GATE_SCAN_CRITICAL_DEFERRED}" ]]; then
+    safe_gate_npm_lock_only_route "${subcommand}" "${SAFE_GATE_SCAN_CRITICAL_DEFERRED}" "$@"
+    return $?
+  fi
   safe_gate_exec_real "${tool}" "$@"
 }
 

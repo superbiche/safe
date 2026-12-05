@@ -111,6 +111,7 @@ EXCLUDED=(
   tests/lib/lane_stand_in_auditor.sh # the live binding suite's stand-in auditor, run by it and held to the contract by tests/contract/lane_auditor.sh, not a suite
   tests/lib/real-tool.sh            # shared helper (real-toolchain resolver), not a suite
   tests/lib/node-by-npm-version.sh  # shared helper (resolve mise Node dir by npm version), not a suite
+  tests/lib/lane-npm-args.sh        # the live suites' source of the lane's remote-source argument (asks lib/gate-lib.sh), sourced by them and held by tests/install/run.sh, not a suite
   tests/lib/npm-option-gate-oracle.sh # the gate-level half of tests/live/npm_option_oracle.sh (SAFE_ORACLE_GATE=1), not a suite
   tests/lib/npm-option-judge.sh     # the judge the gate-level oracle sources, not a suite
   tests/lib/npm-option-corpus.sh    # the corpus decoder the gate-level oracle sources, not a suite

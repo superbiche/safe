@@ -108,6 +108,11 @@ Flow:
    proceeds unattended (gate-only exit 18), asks the operator (19) or
    BLOCKs (20, class `private`) — see [private registries](private-registries.md).
 5. The real command runs through the first non-wrapper `npm` on PATH.
+   One exception, with `install.project_lane` off: a lockfile-only
+   `npm install` or `npm update` in a project whose lockfile carries a
+   critical finding, in a session with no operator, is judged on the
+   lockfile it would write, and the judged files are published without npm
+   running in the project ([install wrappers](install-wrappers.md)).
 
 Equivalent gate routing exists for pnpm, pnpx, yarn, bun, uv, pip, pip3, cargo, go, composer, and mise (Volta is retired).
 

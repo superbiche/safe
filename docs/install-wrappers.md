@@ -228,10 +228,64 @@ read from the document's `audit_totals.by_ecosystem`, plus every finding the
 scanners could not attribute to an ecosystem: a `yarn install` does not stop on
 a PHP advisory it cannot change. Critical findings of the project's other
 ecosystems are named on stderr, never dropped silently. A document without that
-breakdown, or whose breakdown does not add up to its total, gates on the total. A scanner that ran
-and failed does not stop the install, and it is named in a warning rather than
+breakdown, or whose breakdown does not add up to its total, gates on the total.
+
+A lockfile-only `npm install` or `npm update` (`--package-lock-only` on the
+command line) is the way out of such a lockfile, so in a session with no
+operator it is judged on the lockfile it would write rather than refused
+(ticket 2479; with `install.project_lane` off — the lane, the default, judges
+these commands on what they introduce, and a command it hands to the one-shot
+route does not take this route: ticket 2758). Before anything is written: every source the
+arguments, `package.json` and `package-lock.json` name is a registry package,
+an `npm:` alias counting when its target is one and being audited as that
+target (one reading of an alias target, the project lane's: for the alias
+dependency of an installed lockfile entry the lane's own rule, under which the
+entry the alias reaches must be that package; `--allow-registry-aliases`
+extends the reading to the manifest and to the lockfile's root entry, for this
+route only) (no workspace root, no shrinkwrap); the npm that projects is 12 or later
+(older ones run a git dependency's preparation scripts while they resolve,
+`--ignore-scripts` or not); a scan of the root files alone finds the critical
+there (one in another lockfile of the project is not this command's to
+remove); the command is projected in a scratch copy as `npm dedupe` and
+`npm prune` are (the same configuration guards, scripts off, and npm's own
+configuration must read it as lockfile-only), the route's own npm runs in the
+copy (its configuration and version questions and the projection) launched as
+the delegate is (the real mise under npm's name when npm is a mise shim bound
+to the gate's wrapper, never the shim, whose dispatch would send the
+projection back into the gate), with git off as the project lane
+runs npm (`--git=/bin/false --allow-git=none`, which the command's arguments
+must not undo), and npm, asked `npm prefix` with
+the command's own arguments inside the copy, must name the copy, so no
+spelling of a prefix or a global location moves it; every entry of the
+projected lockfile, changed or not, is bindable by the project lane's rule
+(`safe-core project-graph`) with the public registry as the only expected
+host: a tarball with its integrity at the canonical location, on
+registry.npmjs.org, of the very name and version the audit and the scans
+read, or a bundled entry its bound parent covers; a `resolved` or an alias's
+`name` that points elsewhere, a tarball on a registry configured for a scope,
+an entry with no integrity, or any other source, a link or a local directory
+included, stops the route (102); the projected lockfile is scanned afresh (no scan cache) and must carry no critical finding in npm
+dependencies (nor unattributed, nor in npm audit's own rows), with
+osv-scanner having read the lockfile and npm's own audit run at its root, and
+every scanner complete; every artifact it introduces passes the ordinary
+package audit. Then the judged
+`package.json` and `package-lock.json` are published by `safe-core
+project-bind --files-only`, which refuses when a project file changed since it
+was copied; npm does not run in the project, nothing is installed and no script
+runs. A projection that still carries a critical keeps the 102 refusal (a
+partial remediation does not pass), and the operator's terminal keeps its
+prompt.
+
+A scanner that ran
+and failed, or gave only part of its coverage, does not stop the install, and it is named in a warning rather than
 passing silently: the install proceeds, but what was not checked is said out
-loud.
+loud, in one line read from each scanner's status (never from its note): every
+scanner whose status is not `ok` (on an ecosystem audit row, nor `covered`) with
+its status word, a tool the scan went without under `--allow-missing-tools`
+(`skipped`) included — `safe install: scanner coverage: osv-scanner partial,
+syft unavailable; that coverage is missing — safe doctor` — or `scanner coverage
+could not be read; that coverage is unknown` when the document's coverage
+sections cannot be read.
 
 A scan that produced **no verdict at all** is different, and it is one terminus
 whatever the cause (ruled 2026-11-17): the scan failed outright (a non-zero exit
