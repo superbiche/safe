@@ -12743,20 +12743,29 @@ case_project_lane_a_caller_allow_remote_does_not_decide() {
 
 # The residual the spec states: a registry package may depend on a tarball URL, and the projection (now permitted a remote tarball) resolves it, so the
 # tarball can reach npm's cache. The graph check then refuses it with the lane's own line, and, when that tarball's package declares bundled
-# dependencies, the same. Nothing is written to the project and nothing runs: no frozen installation, no script report, no scan.
+# dependencies, the same (kind_not_admitted). A registry package with bundled dependencies whose tarball is named on the registry's host and not at
+# its own place is refused by the binding's origin rule instead (origin_not_canonical). In the three, nothing is written to the project and nothing
+# runs: no frozen installation, no script report, no scan. (That a bundled package on its expected origin is admitted and installed is the live case G1.)
 case_project_lane_a_url_dependency_found_by_resolution_ends_as_the_lanes_refusal() {
   skip_lockdiff_case "$FUNCNAME" || return
-  local before target mode
-  for mode in plain bundled; do
+  local before target mode reason
+  for mode in plain bundled misplaced; do
     lane_prepare "lane-arg-url-${mode}" kept@1.0.0
     before="$(lane_digests)"
+    reason=kind_not_admitted
     target="$(lane_lock kept@1.0.0 clean@1.0.0 | jq -c '.packages["node_modules/clean"].resolved = "https://example.invalid/tarballs/clean-1.0.0.tgz"')"
-    [[ "${mode}" != bundled ]] || target="$(jq -c '.packages["node_modules/clean"] += {bundleDependencies: ["inner"]} | .packages["node_modules/clean/node_modules/inner"] = {version: "1.0.0", inBundle: true}' <<<"${target}")"
+    [[ "${mode}" == plain ]] || target="$(jq -c '.packages["node_modules/clean"] += {bundleDependencies: ["inner"]} | .packages["node_modules/clean/node_modules/inner"] = {version: "1.0.0", inBundle: true}' <<<"${target}")"
+    # a registry package with bundled dependencies whose tarball is named on the registry's host and not at its own place (a packument that names its
+    # tarball somewhere else): the projection opens it too, and the binding refuses the graph by the origin, not by the kind
+    if [[ "${mode}" == misplaced ]]; then
+      reason=origin_not_canonical
+      target="$(jq -c '.packages["node_modules/clean"].resolved = "https://registry.npmjs.org/other/-/other-1.0.0.tgz"' <<<"${target}")"
+    fi
     : > "${LOG_FILE}"
     NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@1.0.0'
     assert_status 102 "$FUNCNAME ${mode}" || return
     assert_lane_final_line install "$FUNCNAME ${mode}" || return
-    assert_err_contains_fragment 'safe cannot bind (clean@1.0.0: kind_not_admitted)' "$FUNCNAME ${mode}" || return
+    assert_err_contains_fragment "safe cannot bind (clean@1.0.0: ${reason})" "$FUNCNAME ${mode}" || return
     grep -qP '^PROJECTION\tnpm\t.*\t--allow-remote=all$' "${LOG_FILE}" || { fail "$FUNCNAME ${mode}: the projection that found it did not carry the option"; return; }
     assert_lane_untouched "${before}" "$FUNCNAME ${mode}" || return
     assert_log_not_contains_fragment $'REAL\tnpm\tci' "$FUNCNAME ${mode}" || return
