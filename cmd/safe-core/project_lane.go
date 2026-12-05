@@ -424,7 +424,7 @@ func repeatedMembers(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 	return 0
 }
 
-const projectAdmitUsage = "safe-core: usage: safe-core project-admit [--private-origins] [--registries-only] [--allow-workspaces] [--member-manifest <rel>=<file>]... [--arg <package-arg>]... [--manifest <file>] [--lockfile <file>] [--npmrc <file>] [--config <effective-config.json>] [--registries <registries.json>]\n" +
+const projectAdmitUsage = "safe-core: usage: safe-core project-admit [--private-origins] [--registries-only] [--allow-workspaces] [--allow-registry-aliases] [--member-manifest <rel>=<file>]... [--arg <package-arg>]... [--manifest <file>] [--lockfile <file>] [--npmrc <file>] [--config <effective-config.json>] [--registries <registries.json>]\n" +
 	"       safe-core project-admit --classify < NUL-separated-specs"
 
 // projectAdmit checks that every source a command names is a registry package,
@@ -449,6 +449,8 @@ func projectAdmit(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 			in.RegistriesOnly = true
 		case "--allow-workspaces":
 			in.AllowWorkspaces = true
+		case "--allow-registry-aliases":
+			in.AllowRegistryAliases = true
 		case "--private-origins":
 			privateOrigins = true
 		case "--arg", "--manifest", "--lockfile", "--config", "--registries", "--npmrc", "--member-manifest":

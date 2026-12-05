@@ -4235,5 +4235,52 @@ expect_status 22 "2126-11(12->22): exits 22" && pass "2126-11(12->22): exits 22"
 expect_grep "$ERR_FILE" 'safe audit: fix now: socket login' "2126-11(12->22): rate-limit recovery lines still print" \
   && pass "2126-11(12->22): rate-limit recovery lines still print"
 
+# ---------------------------------------------------------------------------
+# Ticket 1681: install.cooldown_days is read by the reader the project lane shares (safe_cooldown_policy_read), checked before any arithmetic.
+#     A value the gate cannot honour (19 digits that shell arithmetic would wrap, a window beyond 36500 days) is a configuration error that names the
+#     key (exit 30: nothing was decided), never a cooldown silently turned off; a zero-padded digit string is decimal ("08" is 8 days, not an
+#     arithmetic error); a whole number written with a decimal point is read by value (36500.0 is 36500). The release is 4 days old, Socket off.
+# ---------------------------------------------------------------------------
+cat > "$FIXTURES/packument-cooldown-1681.json" <<'JSON'
+{
+  "dist-tags": {"latest": "2.1.4"},
+  "versions": {"2.1.4": {}},
+  "time": {"2.1.4": "__FRESH_TIME__"}
+}
+JSON
+"$(command -v python3 || command -v python)" - "$FIXTURES/packument-cooldown-1681.json" <<'PY'
+import sys, datetime
+path = sys.argv[1]
+with open(path) as f:
+    body = f.read().replace("__FRESH_TIME__", (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=4)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+with open(path, "w") as f:
+    f.write(body)
+PY
+cooldown_1681_case() { # <label> <cooldown_days JSON> <expected exit> [jq assertion on the JSON verdict]
+  local label="$1" value="$2" want="$3" assertion="${4:-}"
+  prepare_case "cooldown-1681-$label"
+  printf '{"install": {"cooldown_days": %s, "socket": {"mode": "never"}}}\n' "$value" > "$CASE_RUN_CONFIG/config.json"
+  run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument-cooldown-1681.json" MOCK_OSV_FIXTURE="$(osv_fixture_empty)" \
+    -- brace-expansion@2.1.4 --ecosystem npm --json
+  expect_status "$want" "1681 $label: cooldown_days $value exits $want" || return 0
+  if [[ "$want" == 30 ]]; then
+    if grep -q 'safe audit: the configuration key install.cooldown_days is .*, which safe cannot honour (a whole number of days from 0 to 36500)' "$ERR_FILE" \
+       && [[ ! -s "$CASE_RUN_CONFIG/install-known.json" ]]; then
+      pass "1681 $label: cooldown_days $value is a configuration error that names the key; nothing was decided"
+    else fail "1681 $label: the configuration error: $(tail -n 3 "$ERR_FILE" | tr '\n' '|')"; fi
+  elif [[ -z "$assertion" ]] || jq -e "$assertion" "$OUT_FILE" >/dev/null 2>&1; then
+    pass "1681 $label: cooldown_days $value is honoured as the ticket reads it"
+  else fail "1681 $label: $assertion on $(jq -c '{verdict, release}' "$OUT_FILE" 2>&1 | head -c 400)"; fi
+}
+cooldown_1681_case wraps 12345678901234567890 30
+cooldown_1681_case wraps-positive 99999999999999999999 30
+cooldown_1681_case beyond-window 36501 30
+cooldown_1681_case beyond-window-string '"0036501"' 30
+# Socket is off (mode never), so every verdict is at least WARN socket_disabled (exit 10): the window is read from the verdict's release section and its cause.
+cooldown_1681_case zero-padded '"08"' 10 '.release.cooldown_days == 8 and any(.warn_causes[]; . == "release_too_new")'
+cooldown_1681_case by-value '36500.0' 10 '.release.cooldown_days == 36500 and any(.warn_causes[]; . == "release_too_new")'
+cooldown_1681_case window-past '"0002"' 10 '.release.cooldown_days == 2 and (any(.warn_causes[]; . == "release_too_new") | not)'
+cooldown_1681_case disabled 0 10 '((.release.cooldown_days // 0) == 0) and (any(.warn_causes[]; . == "release_too_new") | not)'
+
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

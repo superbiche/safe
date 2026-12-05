@@ -291,9 +291,12 @@ pass and warnings under `environment.release_follow`.
   hands the judged files to `safe-core project-bind`, which stages the tree,
   verifies it strictly and publishes it ([architecture](architecture.md)). Until
   publication the project is untouched; the user's own verb is never run. Every
-  class at stake refuses (104 malice or a blocking advisory, 100 a high-severity
-  advisory, 102 missing evidence or a graph safe cannot bind), for the operator
-  too: this first pass has no prompt, no install record and no scripts. Any
+  class at stake refuses unattended (104 malice or a blocking advisory, 100 a high-severity
+  advisory, 102 missing evidence or a graph safe cannot bind); at the operator's terminal each
+  class has its way out, an acceptance is recorded in today's stores, and a verified publication
+  records what the decision left eligible (**The operator's terminal** and **Install records**,
+  below). The lane runs no lifecycle script: after a verified publication it says which ones did
+  not run and gives the command that runs them (**Scripts**, below). Any
   command or project it does not cover goes one of three ways (**routing**).
   **Private origins.** When private npm registries are registered (`safe run private-registry add`, or followed with a pinned signer), the lane admits `@scope:registry` mappings in project `.npmrc` to the registered canonical origin (default `registry` stays `https://registry.npmjs.org/`), probes npm's effective registry config directly via `@npmcli/config` across snapshot/projection/frozen (stripping inline credentials inside Node), enforces ruling a43 (104 before projection if a registered scope is unmapped or mismapped), excludes registered private namespaces from npm's `--min-release-age` filter and asserts them back, keeps all private artifacts and what they cover out of public evidence requests (advisories, Socket, publish dates) and out of the post-publication scan copy, blocks private-origin violations (104, `private_origin` malice) before writing, asks on conflicting origins or bundled private packages (102, `private_origin_review`), and logs `ALLOWED_VIA_PRIVATE_REGISTRY` after verified publication ([private registries](private-registries.md)).
   **Scripts.** The lane runs no lifecycle script: not a dependency's, not a bundled member's, not the project's own, and no implicit
@@ -363,8 +366,8 @@ pass and warnings under `environment.release_follow`.
   **Cooldown.** `install.cooldown_days` (3 by default, 0 disables, at most 36500) and `install.cooldown_security_fix`
   apply on the lane on what a command introduces. The days are read by value before any arithmetic: a JSON number is a
   whole number of days when it equals its integer part (`4e3` is 4000, `36500.0` is 36500), a digit string is read as
-  decimal; a negative or fractional number, a string that is not digits and any other type read as 3 (as in today's
-  gate); a value above 36500 (`4e4`, `1e50`, 19 digits) refuses 100 with a configuration error naming the key, and is
+  decimal; a negative or fractional number, a string that is not digits and any other type read as 3 (the auditor
+  reads the key the same way); a value above 36500 (`4e4`, `1e50`, 19 digits) refuses 100 with a configuration error naming the key, and is
   never capped or wrapped. npm's release-age filter is set to the same window, on the command line of every npm run of
   the lane (`--min-release-age`), with the exact versions the command names excluded by name
   (`--min-release-age-exclude`; npm refuses an exact version inside the window with its own error, which would hide the
@@ -649,10 +652,10 @@ pass and warnings under `environment.release_follow`.
   identity of the target graph, bundled members included, is read from Socket's cache alone, with no call, each
   requested entry on its own: a blocking result already cached for any of them is malice (104) whatever else fails; an
   entry that is present and cannot be read, or is dated in the future, is a gap (102), never a clean cache. The
-  reading writes nothing, from a cold start (no registry, no log, no cache entry, no audit-log event). The lane has no
-  terminal prompt for these results yet and no acceptance clears them yet: the consent ask and the rate-limit approval
-  are stops, and the install gate's host-allow hint does not apply on the lane; to take the terminal answer, run the
-  same install with `install.project_lane` off, where today's gate asks. A named root's own advisories gate only when
+  reading writes nothing, from a cold start (no registry, no log, no cache entry, no audit-log event). Unattended these
+  results stop as above unless an acceptance the operator recorded clears them (the install gate's host-allow hint does not
+  apply on the lane); at the operator's terminal each has its prompt (**The operator's terminal**, above: the rate-limit
+  approval, the consent ask, the pending-score confirmation, the adverse override, the outage confirmation). A named root's own advisories gate only when
   the command introduces them.
   A lockfile entry the frozen installation does not build (one nothing in the manifest needs) is caught by the
   binder's tree verification before anything is published, and the refusal says to run `npm install` first.
@@ -1071,10 +1074,17 @@ pass and warnings under `environment.release_follow`.
   reads as `moderate`), so write the ladder words.
 - `cooldown_days`: WARN when any resolved version was published fewer than
   this many days ago (the compromised-release window; malicious versions are
-  usually caught and yanked within days). Default: `3`; `0` disables. The
-  WARN is overridable (exact host-allow pin, or `release_too_new` in
+  usually caught and yanked within days). Default: `3`; `0` disables; at most
+  `36500`. The WARN is overridable (exact host-allow pin, or `release_too_new` in
   `auto_allow_tolerate`); a failed publish-date lookup skips the check with
-  a disclosed note, never a refusal.
+  a disclosed note, never a refusal. The auditor and the project lane read the
+  value one way, before any arithmetic: a JSON number by value (`4e3` is 4000,
+  `36500.0` is 36500), a digit string as decimal (`"08"` is 8); a negative or
+  fractional number, a string that is not digits and any other type read as 3.
+  A value above 36500 (19 digits included, which shell arithmetic would wrap)
+  is a configuration error naming the key — `safe audit package-audit` exits 30
+  and decides nothing, the lane refuses 100 — never a cooldown capped, wrapped or
+  silently turned off.
 - `cooldown_security_fix`: `exempt` (default) or `enforce`. A cooldown that
   blocks the release fixing a published CVE recreates the catch-22 this gate
   was built to end. When the resolved version IS the remediation — an
@@ -1162,7 +1172,7 @@ Default machine config:
 }
 ```
 
-Unknown machine names are treated as SSH host names.
+Unknown machine names are treated as SSH host names. A host word that starts with a dash (a configured `host`, or a machine name taken as the host) is refused with one line where the machine is resolved, before `ssh` or `scp` starts: `ssh` would read it as an option (`-oProxyCommand=<program>` starts that program). `ssh` and `scp` also get the host after an end-of-options marker (`--`).
 
 `tools.json` records scanner paths per machine. `safe audit setup` updates it after installing or detecting scanners, and every scan refreshes detection — but a refresh that finds what the cache already records does not rewrite the file. Replacements are atomic, so a concurrent reader never sees a partial cache. See [safe audit](safe-audit.md) for how the cache is read and what an unreadable one means.
 
