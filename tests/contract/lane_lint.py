@@ -126,9 +126,12 @@ RUNNER = "safe_gate_project_lane_run"
 # a call that ends the run (a refusal or a hand-over): none may come before the pin lookup but the two that capture the directory
 RUN_ENDERS = REFUSALS
 PIN_CORE_USERS = {"safe_gate_project_lane_pin_here", "safe_gate_project_lane_pin_ask_npm"}
+# Functions the lane runs that are named outside its prefixes, because another route shares them: every rule holds them as lane code.
+LANE_SHARED = {"safe_gate_npm_delegate_run"}
+
 # R10: the functions the route's one deadline bounds; none of them may run a command under timeout(1)
 PIN_BOUNDED = {"safe_gate_project_lane_pin_core", "safe_gate_project_lane_pin_here", "safe_gate_project_lane_pin_npm_line",
-               "safe_gate_project_lane_pin_ask_npm", "safe_gate_project_lane_pin_lookup"}
+               "safe_gate_project_lane_pin_ask_npm", "safe_gate_project_lane_pin_lookup", "safe_gate_npm_delegate_run"}
 
 # R11
 NPM_OWNERS = {"safe_gate_lane_npm_in", "safe_gate_project_lane_run", "safe_gate_project_lane_frozen_probe", "safe_gate_project_lane_frozen_check"}
@@ -236,7 +239,7 @@ def main(path):
     kinds = closed_kinds(logical)
     if not kinds:
         return ["0::R4: the closed list of kinds is not found"]
-    lane = [(n, fn, text, strip(text)) for n, fn, text in logical if fn.startswith(("safe_gate_project_lane_", "safe_gate_lane_"))]
+    lane = [(n, fn, text, strip(text)) for n, fn, text in logical if fn.startswith(("safe_gate_project_lane_", "safe_gate_lane_")) or fn in LANE_SHARED]
     for index, (number, fn, text, bare) in enumerate(lane):
         if bare.lstrip().startswith("#") or FN.match(text):
             continue

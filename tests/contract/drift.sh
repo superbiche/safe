@@ -748,7 +748,7 @@ write("an-unsupported-refusal-before-the-pin-lookup", src[:blk.start()] + '  saf
 def under_timeout(name, plain):
     assert src.count(plain) == 1, plain
     write(name, src.replace(plain, plain.replace('"${', 'timeout --kill-after=2s 10s "${', 1)))
-under_timeout("the-question-under-timeout", '    safe_gate_as_delegate "${launch[@]}" "--cache=${scratch}"')
+under_timeout("the-question-under-timeout", '    safe_gate_as_delegate "${launch[@]}" "$@"')
 under_timeout("the-data-question-under-timeout", '  "${core}" one-shot-store check </dev/null')
 under_timeout("the-verification-under-timeout", '  "${core}" one-shot-store verify "${prefix_answer}"')
 PY

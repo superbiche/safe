@@ -241,9 +241,12 @@ target (no workspace root, no shrinkwrap); the npm that projects is 12 or later
 (older ones run a git dependency's preparation scripts while they resolve,
 `--ignore-scripts` or not); a scan of the root files alone finds the critical
 there (one in another lockfile of the project is not this command's to
-remove); the command is projected in a scratch copy exactly as `npm dedupe`
-and `npm prune` are (the same configuration guards, scripts off, and npm's own
-configuration must read it as lockfile-only), with git off as the project lane
+remove); the command is projected in a scratch copy as `npm dedupe` and
+`npm prune` are (the same configuration guards, scripts off, and npm's own
+configuration must read it as lockfile-only), every npm run of the route
+launched as the delegate is (the real mise under npm's name when npm is a mise
+shim bound to the gate's wrapper, never the shim, whose dispatch would send
+the projection back into the gate), with git off as the project lane
 runs npm (`--git=/bin/false --allow-git=none`, which the command's arguments
 must not undo), and npm, asked `npm prefix` with
 the command's own arguments inside the copy, must name the copy, so no
