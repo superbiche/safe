@@ -743,12 +743,13 @@ fn_ = find(r'  SAFE_GATE_LANE_SETTLED=1\n  safe_gate_project_lane_cleanup\n')
 assert rw.end() < fn_.start()
 write("the-report-is-written-after-the-scratch-is-freed", src[:rw.start()] + src[rw.end():fn_.end()] + '  safe_gate_project_lane_report_write "${public}" "${bound}" || true\n' + src[fn_.end():])
 write("the-finish-signal-written-outside-its-owners", src[:fz.end()] + '  SAFE_GATE_LANE_FINISH_SIGNAL=143\n' + src[fz.end():])
+write("the-generic-npm-launcher-started-by-another-lane-function", src[:fz.end()] + '  safe_gate_npm_delegate_run install x\n' + src[fz.end():])
 write("an-unsupported-refusal-before-the-pin-lookup", src[:blk.start()] + '  safe_gate_project_lane_unsupported 100 "${verb}" "x" "y"\n  return $?\n' + src[blk.start():])
 # R10: a step of the standing route under timeout(1) sits in a process group of its own and outlives the route's one deadline
 def under_timeout(name, plain):
     assert src.count(plain) == 1, plain
     write(name, src.replace(plain, plain.replace('"${', 'timeout --kill-after=2s 10s "${', 1)))
-under_timeout("the-question-under-timeout", '    safe_gate_as_delegate "${launch[@]}" "--cache=${scratch}"')
+under_timeout("the-question-under-timeout", '    safe_gate_as_delegate "${launch[@]}" "$@"')
 under_timeout("the-data-question-under-timeout", '  "${core}" one-shot-store check </dev/null')
 under_timeout("the-verification-under-timeout", '  "${core}" one-shot-store verify "${prefix_answer}"')
 PY

@@ -4188,6 +4188,53 @@ case_npm_lock_only_remediation_binds_each_artifact_to_its_audit() {
   pass "$FUNCNAME"
 }
 
+case_npm_lock_only_remediation_runs_npm_as_the_delegate() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  prepare_lock_only_case "npm-lock-only-remediation-delegate"
+  local shims="${CASE_DIR}/route-shims" real="${CASE_DIR}/route-real"
+  mkdir -p "${shims}" "${real}"
+  # npm's delegate is a version manager's shim bound to the gate's mise wrapper, as installed: its argv0 dispatch sends a gated
+  # command back into the gate (wrapper -> gate -> shim -> wrapper). npm's questions pass the gate untouched, as live; an install
+  # or an update re-enters it, which live recurses until something kills it. Here it is recorded and stopped.
+  cat > "${shims}/npm" <<SHIM
+#!/usr/bin/env bash
+# safe-gate-wrapper v1 tool=mise
+# npm's command is its first word that is not an option, as the gate reads it
+for arg in "\$@"; do
+  [[ "\${arg}" == -* ]] && continue
+  case "\${arg}" in
+    install|update) printf 'SHIM_REENTRY\t%s\n' "\$*" >> "${LOG_FILE}"; exit 97 ;;
+  esac
+  break
+done
+exec "${BIN_DIR}/npm" "\$@"
+SHIM
+  chmod +x "${shims}/npm"
+  # the real mise, run under npm's argv0, runs npm
+  cat > "${real}/mise" <<REALMISE
+#!/usr/bin/env bash
+printf 'MISE_REACHED\t%s\n' "\$*" >> "${LOG_FILE}"
+exec "${BIN_DIR}/npm" "\$@"
+REALMISE
+  chmod +x "${real}/mise"
+  SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCK_MUTATION_JSON="${LOCK_ONLY_AFTER}" SAFE_TEST_PATH_MID="${shims}:${real}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+  assert_status 0 "$FUNCNAME" || return
+  assert_log_not_contains_fragment 'SHIM_REENTRY' "$FUNCNAME" || return
+  # the projection, the version and the configuration npm is asked for in the copy all run as the delegate runs
+  grep -qP '^MISE_REACHED\t--package-lock-only\t?.*\binstall\b' "${LOG_FILE}" || grep -qP '^MISE_REACHED\t--package-lock-only .*install' "${LOG_FILE}" \
+    || { grep '^MISE_REACHED' "${LOG_FILE}" >&2; fail "$FUNCNAME: the projection did not run as the delegate"; return 1; }
+  grep -qx $'MISE_REACHED\t--version' "${LOG_FILE}" || { grep '^MISE_REACHED' "${LOG_FILE}" >&2; fail "$FUNCNAME: the version was not asked of the delegate"; return 1; }
+  grep -qP '^MISE_REACHED\tconfig list --package-lock-only' "${LOG_FILE}" || { grep '^MISE_REACHED' "${LOG_FILE}" >&2; fail "$FUNCNAME: the configuration was not asked of the delegate"; return 1; }
+  # A script double cannot see argv[0] (the kernel rebuilds argv for a script's interpreter); the real mise multiplexes on it. Pin the
+  # argv0-preserving form of the launcher itself, as the exec's case does.
+  sed -n '/^safe_gate_npm_delegate_run() {$/,/^}$/p' "${ROOT_DIR}/lib/gate-lib.sh" \
+    | grep -Fq "launch+=(\"\${BASH}\" --norc --noprofile -p -c 'exec -a \"\$1\" \"\$2\" \"\${@:3}\"' safe-gate \"\${argv0}\" \"\${real}\")" \
+    || { fail "$FUNCNAME: the launcher does not run the real mise under npm's argv0"; return 1; }
+  assert_project_lockfile_is "${LOCK_ONLY_AFTER}" "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
 case_npm_lock_only_remediation_keeps_git_off() {
   skip_lockdiff_case "$FUNCNAME" || return
   local script label
@@ -19546,6 +19593,7 @@ main() {
     case_npm_lock_only_remediation_keeps_git_off \
     case_npm_lock_only_remediation_admits_a_registry_alias \
     case_npm_lock_only_remediation_binds_each_artifact_to_its_audit \
+    case_npm_lock_only_remediation_runs_npm_as_the_delegate \
     case_npm_lockdiff_refuses_cwd_dependent_config \
     case_npm_lockdiff_refuses_hidden_config_expansion \
     case_npm_lockdiff_refuses_nonregistry_reify_candidate \

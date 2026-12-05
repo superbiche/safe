@@ -4271,7 +4271,7 @@ safe_gate_npm_lock_only_route() {
 safe_gate_npm_lock_only_route_in() {
   local scratch="$1" subcommand="$2" before="$3"
   shift 3
-  local project_dir="" safe_core="" safe_core_version="" real_npm="" registry_hosts="" registry_host="" diff_json="" introduced_rows=""
+  local project_dir="" safe_core="" safe_core_version="" registry_hosts="" registry_host="" diff_json="" introduced_rows=""
   local proj="${scratch}/proj" manifest_sum="" lock_sum="" npmrc_sum="absent" rc=0 after="" state_dir="" bind_doc="" line=""
   local npm_version="" npm_major="" question="${scratch}/question" proj_physical="" prefix_answer="" root_critical="" route_config="" remaining=""
   local graph_doc="" unbound=""
@@ -4299,11 +4299,11 @@ safe_gate_npm_lock_only_route_in() {
     safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — safe-core version ${safe_core_version:-unknown} does not match safe ${SAFE_VERSION:-unknown} (audit-infrastructure breakage, not a package finding); rerun install.sh; details: safe explain"
     return 100
   fi
-  real_npm="$(safe_gate_resolve_real npm)" || real_npm=""
-  if [[ -z "${real_npm}" ]]; then
-    safe_gate_err "safe: gate: npm: command not found (no non-wrapper npm on PATH)"
-    return 127
-  fi
+  # Every npm run of this route is the delegate's (safe_gate_npm_delegate_run): npm's delegate is often a mise shim bound to the
+  # gate's mise wrapper, and running that shim for the projection sends `npm install` back into the gate, into this route again.
+  # shellcheck disable=SC2034 # both are set by name; only that npm resolves is checked here
+  local npm_delegate="" npm_argv0=""
+  safe_gate_resolve_delegate npm npm_delegate npm_argv0 || return $?
   # The projection holds the root files only; at a workspace root npm would drop every member from the lockfile it writes.
   if ! jq -e 'type == "object" and (has("workspaces") | not)' "${project_dir}/package.json" >/dev/null 2>&1; then
     safe_gate_npm_lock_only_route_refuse "${subcommand}" "package.json declares workspaces (or cannot be read), and the lockfile of a workspace root cannot be judged from the root files alone"
@@ -4355,7 +4355,7 @@ safe_gate_npm_lock_only_route_in() {
   route_config="$(
     cd -- "${proj}" || exit 125
     safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
-    safe_gate_npm_probe_run "${real_npm}" config list "${invariants[@]}" "$@" --json 2>/dev/null
+    safe_gate_npm_delegate_run config list "${invariants[@]}" "$@" --json 2>/dev/null
   )" || rc=$?
   if (( rc != 0 )) || ! jq -e 'type == "object"' <<<"${route_config}" >/dev/null 2>&1; then
     safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — npm's configuration for the projection cannot be read (audit-infrastructure breakage, not a package finding); fix npm configuration and retry — safe doctor; details: safe explain"
@@ -4373,7 +4373,7 @@ safe_gate_npm_lock_only_route_in() {
   npm_version="$(
     cd -- "${proj}" || exit 125
     safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
-    safe_gate_as_delegate "${real_npm}" --version 2>/dev/null </dev/null
+    safe_gate_npm_delegate_run --version 2>/dev/null </dev/null
   )" || npm_version=""
   npm_major="${npm_version%%.*}"
   if [[ ! "${npm_major}" =~ ^[0-9]+$ ]] || (( 10#${npm_major} < 12 )); then
@@ -4423,7 +4423,7 @@ safe_gate_npm_lock_only_route_in() {
   (
     cd -- "${proj}" || exit 125
     safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
-    safe_gate_as_delegate "${real_npm}" "${invariants[@]}" "$@"
+    safe_gate_npm_delegate_run "${invariants[@]}" "$@"
   ) >"${scratch}/npm-projection.log" 2>&1 || rc=$?
   if (( rc != 0 )); then
     safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — npm could not write the lockfile in the projection (exit ${rc}; nothing was written to the project); fix the manifest and retry; details: safe explain"
@@ -4861,23 +4861,15 @@ safe_gate_project_lane_pin_here() {
   case "${rc}" in 0) return 0 ;; 2) return 2 ;; *) return 1 ;; esac
 }
 
-# One answer of npm: $1 the command word to put in place of the command's own (prefix or root), $2 the scratch directory, then the
-# command's arguments. The question's own options are the FIRST arguments npm gets, each with its value attached
-# (`--cache=<scratch> --logs-dir=<scratch>/_logs --update-notifier=false`): nothing precedes them, so no option of the command can
-# take one as its value and no option terminator can turn them into operands; an option of the command later on the line still wins,
-# as it does for the command itself. They point npm's cache and logs at the scratch directory, so npm neither writes nor cleans
-# anything of the operator's (a debug log, an update-check stamp, a cache), and the update check stays off. No argument boundary is
-# computed. The environment is the delegate's (safe_gate_prepare_delegate_env after the same scrub as the exec), in a subshell, so
-# nothing leaks into the lane. Sets SAFE_GATE_PIN_ANSWER to npm's exact standard output (every byte) and returns npm's own status.
-safe_gate_project_lane_pin_npm_line() {
-  local word="$1" scratch="$2" real="" argv0="" out rc
-  shift 2
-  local -a argv=("$@")
-  SAFE_GATE_PIN_ANSWER=""
-  (( SAFE_GATE_SUBCMD_IDX >= 1 && SAFE_GATE_SUBCMD_IDX <= ${#argv[@]} )) || return 125
-  argv[SAFE_GATE_SUBCMD_IDX-1]="${word}"
+# npm run as the delegate runs it, in the current directory, with npm's arguments: what safe_gate_resolve_delegate names (the real
+# mise under npm's argv0 when npm's delegate is a mise shim, whose own argv0 dispatch would send a gated command back into the
+# gate: wrapper -> gate -> shim -> wrapper), in the delegate's environment after the same scrub as the exec
+# (safe_gate_npm_scrub_script_env, safe_gate_prepare_delegate_env), in a subshell so nothing leaks. 125 when npm cannot be resolved;
+# npm's own status otherwise. The project lane's question to npm and every npm run of the lockfile-only route go through it.
+safe_gate_npm_delegate_run() {
+  local real="" argv0=""
   safe_gate_resolve_delegate npm real argv0 >/dev/null 2>&1 || return 125
-  out="$(
+  (
     safe_gate_npm_scrub_script_env
     safe_gate_prepare_delegate_env
     local -a launch=() env_u=()
@@ -4889,7 +4881,27 @@ safe_gate_project_lane_pin_npm_line() {
     else
       launch+=("${real}")
     fi
-    safe_gate_as_delegate "${launch[@]}" "--cache=${scratch}" "--logs-dir=${scratch}/_logs" --update-notifier=false "${argv[@]}" </dev/null 2>/dev/null | head -c 4097
+    safe_gate_as_delegate "${launch[@]}" "$@"
+  )
+}
+
+# One answer of npm: $1 the command word to put in place of the command's own (prefix or root), $2 the scratch directory, then the
+# command's arguments. The question's own options are the FIRST arguments npm gets, each with its value attached
+# (`--cache=<scratch> --logs-dir=<scratch>/_logs --update-notifier=false`): nothing precedes them, so no option of the command can
+# take one as its value and no option terminator can turn them into operands; an option of the command later on the line still wins,
+# as it does for the command itself. They point npm's cache and logs at the scratch directory, so npm neither writes nor cleans
+# anything of the operator's (a debug log, an update-check stamp, a cache), and the update check stays off. No argument boundary is
+# computed. The environment is the delegate's (safe_gate_prepare_delegate_env after the same scrub as the exec), in a subshell, so
+# nothing leaks into the lane. Sets SAFE_GATE_PIN_ANSWER to npm's exact standard output (every byte) and returns npm's own status.
+safe_gate_project_lane_pin_npm_line() {
+  local word="$1" scratch="$2" out rc
+  shift 2
+  local -a argv=("$@")
+  SAFE_GATE_PIN_ANSWER=""
+  (( SAFE_GATE_SUBCMD_IDX >= 1 && SAFE_GATE_SUBCMD_IDX <= ${#argv[@]} )) || return 125
+  argv[SAFE_GATE_SUBCMD_IDX-1]="${word}"
+  out="$(
+    safe_gate_npm_delegate_run "--cache=${scratch}" "--logs-dir=${scratch}/_logs" --update-notifier=false "${argv[@]}" </dev/null 2>/dev/null | head -c 4097
     printf 'x%d' "${PIPESTATUS[0]}"
   )"
   rc="${out##*x}"
