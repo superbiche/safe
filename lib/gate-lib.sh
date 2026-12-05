@@ -3843,7 +3843,7 @@ safe_gate_lockdiff_scan_project() {
       SAFE_GATE_LOCKDIFF_SCAN_CRITICAL="${BASH_REMATCH[1]}"
     fi
   fi
-  if jq -e '(.tool_status | length) > 0 and ([.ecosystem_audits[] | select(.scanner == "npm-audit" and .status == "ok")] | length) > 0' \
+  if jq -e '(.tool_status | length) > 0 and ([.ecosystem_audits[] | select(.scanner == "npm-audit" and .status == "ok" and ((.root // ".") == "."))] | length) > 0' \
       "${result_file}" >/dev/null 2>&1; then
     SAFE_GATE_LOCKDIFF_SCAN_NPM_COVERED=1
   fi
@@ -4288,14 +4288,6 @@ safe_gate_npm_lock_only_route_in() {
     safe_gate_err "safe: gate: npm: command not found (no non-wrapper npm on PATH)"
     return 127
   fi
-  # Resolution can meet a git dependency in registry metadata nobody has read yet. npm 12 (pacote 22) honours --ignore-scripts
-  # when it prepares one; older ones run its install and prepare scripts while they resolve.
-  npm_version="$(safe_gate_as_delegate "${real_npm}" --version 2>/dev/null </dev/null)" || npm_version=""
-  npm_major="${npm_version%%.*}"
-  if [[ ! "${npm_major}" =~ ^[0-9]+$ ]] || (( 10#${npm_major} < 12 )); then
-    safe_gate_npm_lock_only_route_refuse "${subcommand}" "npm $(safe_gate_lane_clean "${npm_version:-unknown}") can run a git dependency's scripts while it resolves, even with --ignore-scripts; this route needs npm 12 or later"
-    return $?
-  fi
   # The projection holds the root files only; at a workspace root npm would drop every member from the lockfile it writes.
   if ! jq -e 'type == "object" and (has("workspaces") | not)' "${project_dir}/package.json" >/dev/null 2>&1; then
     safe_gate_npm_lock_only_route_refuse "${subcommand}" "package.json declares workspaces (or cannot be read), and the lockfile of a workspace root cannot be judged from the root files alone"
@@ -4342,6 +4334,20 @@ safe_gate_npm_lock_only_route_in() {
   fi
   [[ "${npmrc_sum}" == absent ]] || npmrc_sum="sha256:${npmrc_sum}"
   safe_gate_npm_lockdiff_config_parity "${proj}" "${subcommand}" "$@" || return $?
+
+  # Resolution can meet a git dependency in registry metadata nobody has read yet. npm 12 (pacote 22) honours --ignore-scripts
+  # when it prepares one; older ones run its install and prepare scripts while they resolve. The npm asked is the one that
+  # projects: the same launch in the same directory (a version manager's shim picks npm by directory).
+  npm_version="$(
+    cd -- "${proj}" || exit 125
+    safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
+    safe_gate_as_delegate "${real_npm}" --version 2>/dev/null </dev/null
+  )" || npm_version=""
+  npm_major="${npm_version%%.*}"
+  if [[ ! "${npm_major}" =~ ^[0-9]+$ ]] || (( 10#${npm_major} < 12 )); then
+    safe_gate_npm_lock_only_route_refuse "${subcommand}" "npm $(safe_gate_lane_clean "${npm_version:-unknown}") can run a git dependency's scripts while it resolves, even with --ignore-scripts; this route needs npm 12 or later"
+    return $?
+  fi
 
   # npm, not an argument scanner, says which directory this command writes: asked `npm prefix` with the command's own arguments
   # (its word replaced, safe_gate_project_lane_pin_npm_line) inside the copy, it must name the copy. Any spelling of a prefix, a

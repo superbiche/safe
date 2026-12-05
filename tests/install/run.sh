@@ -286,8 +286,12 @@ is_projection=0
   done
 } >> "${SAFE_INSTALL_COMMAND_LOG}"
 
-# npm's own version (the lockfile-only route needs 12 or later, ticket 2479): NPM_STUB_VERSION, else a current 12.x.
-if [[ "${tool}" == "npm" && "$#" -eq 1 && "${1}" == "--version" ]]; then printf '%s\n' "${NPM_STUB_VERSION:-12.2.3}"; exit 0; fi
+# npm's own version (the lockfile-only route needs 12 or later, ticket 2479): NPM_STUB_VERSION, else a current 12.x. A version
+# manager picks npm by directory: NPM_STUB_VERSION_BY_DIR="<dir>=<version>" answers <version> in <dir> only.
+if [[ "${tool}" == "npm" && "$#" -eq 1 && "${1}" == "--version" ]]; then
+  if [[ -n "${NPM_STUB_VERSION_BY_DIR:-}" && "$(pwd -P)" == "${NPM_STUB_VERSION_BY_DIR%=*}" ]]; then printf '%s\n' "${NPM_STUB_VERSION_BY_DIR##*=}"; exit 0; fi
+  printf '%s\n' "${NPM_STUB_VERSION:-12.2.3}"; exit 0
+fi
 
 # Emulate npm 12's REAL config output shapes, not a convenient fiction: only
 # `config list --json` emits JSON; `config get` always emits key=value text
@@ -1365,6 +1369,7 @@ run_zsh() {
     SAFE_AUDIT_SCAN_CRITICAL_PROJECT="${SAFE_AUDIT_SCAN_CRITICAL_PROJECT:-}" \
     SAFE_AUDIT_SCAN_CRITICAL_LOCK="${SAFE_AUDIT_SCAN_CRITICAL_LOCK:-}" \
     NPM_STUB_VERSION="${NPM_STUB_VERSION:-}" \
+    NPM_STUB_VERSION_BY_DIR="${NPM_STUB_VERSION_BY_DIR:-}" \
     NPM_LOCK_MUTATION_JSON="${NPM_LOCK_MUTATION_JSON:-}" \
     NPM_CI_MATERIALISE="${NPM_CI_MATERIALISE:-}" \
     NPM_CI_PKG_EXTRA="${NPM_CI_PKG_EXTRA:-}" \
@@ -4035,6 +4040,13 @@ case_npm_lock_only_remediation_needs_npm_12() {
     || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME (final line)"; return 1; }
   assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME" || return
   assert_project_lockfile_is "${LOCK_ONLY_BEFORE}" "$FUNCNAME" || return
+  # the npm asked is the one that projects, in the copy: npm 12 in the project does not vouch for npm 11 where it resolves
+  prepare_lock_only_case "npm-lock-only-remediation-old-npm-in-copy"
+  SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCK_MUTATION_JSON="${LOCK_ONLY_AFTER}" NPM_STUB_VERSION=11.20.0 \
+    NPM_STUB_VERSION_BY_DIR="$(cd "${WORK_DIR}" && pwd -P)=12.2.3" SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+  assert_status 102 "$FUNCNAME (in the copy)" || return
+  [[ "$(tail -n 1 "${ERR_FILE}")" == *'npm 11.20.0 can run a git dependency'* ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME (in the copy, final line)"; return 1; }
+  assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME (in the copy)" || return
   pass "$FUNCNAME"
 }
 
