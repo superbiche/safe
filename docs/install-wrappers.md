@@ -236,12 +236,19 @@ operator it is judged on the lockfile it would write rather than refused
 (ticket 2479; with `install.project_lane` off — the lane judges these commands
 on what they introduce). Before anything is written: every source the
 arguments, `package.json` and `package-lock.json` name is a registry package
-(no workspaces, no shrinkwrap, no `--prefix`); the command is projected in a
-scratch copy exactly as `npm dedupe` and `npm prune` are (the same
-configuration guards, scripts off, and npm's own configuration must read it as
-lockfile-only); the projected lockfile is scanned and must carry no critical
-finding in npm dependencies (nor unattributed), with every scanner complete;
-every artifact it introduces passes the ordinary package audit. Then the judged
+(no workspace root, no shrinkwrap); the npm that projects is 12 or later
+(older ones run a git dependency's preparation scripts while they resolve,
+`--ignore-scripts` or not); a scan of the root files alone finds the critical
+there (one in another lockfile of the project is not this command's to
+remove); the command is projected in a scratch copy exactly as `npm dedupe`
+and `npm prune` are (the same configuration guards, scripts off, and npm's own
+configuration must read it as lockfile-only), and npm, asked `npm prefix` with
+the command's own arguments inside the copy, must name the copy, so no
+spelling of a prefix or a global location moves it; the projected lockfile is
+scanned afresh (no scan cache) and must carry no critical finding in npm
+dependencies (nor unattributed), with npm's own audit among the scanners and
+every scanner complete; every artifact it introduces passes the ordinary
+package audit. Then the judged
 `package.json` and `package-lock.json` are published by `safe-core
 project-bind --files-only`, which refuses when a project file changed since it
 was copied; npm does not run in the project, nothing is installed and no script
