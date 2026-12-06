@@ -972,7 +972,40 @@ pass and warnings under `environment.release_follow`.
   and the temporary directory must not overlap the project in either direction, the
   lane's directories are private and not links before they are used, the committed
   lockfile comparison reads the git objects with replacement refs disabled, and
-  every copy is verified. **Admission** is npm's own classification: in Go
+  every copy is verified. **Remote sources (ticket 2330).** The projection (`npm install --package-lock-only`, which also
+  serves `update`, `dedupe` and `prune`) carries `--allow-remote=all` when the selected npm defines the option: the capability
+  probe reads the npm's own definitions, never its version. Every npm the lane serves today defines it (the lane's working floor
+  is 11.17.0, the first npm that defines every option the probe requires, and 11.17.0 defines `allow-remote`); its default is
+  `all` in npm 11 and `none` from npm 12. The projection needs it because npm 12 builds a complete ideal tree for a lockfile-only
+  run and opens the tarball of every package that declares bundled dependencies with its `pacote` on the bare tarball URL, which
+  it reads as a remote source and refuses (`EALLOWREMOTE`); the install path exempts a registry tarball itself. No other npm call
+  of the lane is given a value: the configuration probes, npm's own frozen check (`npm ci --dry-run`) and the binder's frozen
+  installation build no complete tree; they run with whatever the caller's environment and user or global configuration say
+  (`npm_config_allow_remote`, which the lane carries to every run), which changes nothing there, since an admitted graph holds
+  no remote entry. For the projection the value is on the command line, which outranks the environment and every configuration
+  file, so the caller's value does not decide it; the caller's own `--allow-remote` option is refused as one the lane cannot carry
+  to the frozen installation, and a project `.npmrc` that sets it is refused by its allow-list. **What the projection does
+  before the graph is admitted, and what follows.** For every package that declares bundled dependencies, npm requests the
+  tarball its packument names, keeps it in the lane's own npm cache, unpacks it in a temporary directory of that cache, reads its
+  bundled members and removes the directory; no script runs. Three outcomes follow. *The tarball is the registry artifact the
+  binding expects* (the canonical tarball of its name and version on the public registry, or one strictly under a registered
+  private origin): the graph is admitted and bound like any other, the bundled members covered by their parent's integrity, and
+  the frozen installation installs the package with them; this is what the argument is for (held live, under npm 11.20.0, 12.2.1
+  and 12.2.3: case G1 of `tests/live/project_lane_private_origins.sh`). *A remote tarball that a registry package depends on* (a
+  URL dependency found by resolution), which the same permission lets npm request and cache: the graph is refused by the lane's
+  own line, `kind_not_admitted`, exit 102, with nothing written (held live: cases G2 and G3). *A packument that names its tarball
+  somewhere else*: requested before the admission too, then refused by the binding with nothing written, `kind_not_admitted`
+  when its host is not an expected registry's, `origin_not_canonical` or `private_origin_mismatch` when it is on one and not at
+  the artifact's own place (held by the binding's own tests and one case of the install suite; no live case requests such a
+  tarball). Of a refused tarball nothing is unpacked into the project, written to the lockfile the lane publishes, recorded or
+  run. These are requests as well as bytes: one to a registered private registry carries
+  its token, as that registry's packument requests in the same projection do, and npm keeps the token on a redirect to another
+  port or scheme of the same hostname (it drops it only when the hostname changes). That is npm's standing policy for every
+  authenticated request, the frozen installation's included, and only the registered origin's own server can send such a
+  redirect: it is inside the [trust perimeter](private-registries.md#trust-perimeter) of a registered origin, which covers every
+  URL the origin directs the client to. Read from npm's source and not measured here (ticket 2757). Which
+  call carries the argument is decided in one place, `safe_gate_lane_remote_args` in `lib/gate-lib.sh`, which the live suites ask
+  instead of keeping a copy (`tests/lib/lane-npm-args.sh`). **Admission** is npm's own classification: in Go
   (`safe-core project-admit`, checked against npm's classifier by
   `tests/live/npm_spec_oracle.sh`) and then again by the selected npm's own
   `npm-package-arg` and `validate-npm-package-name`, over the same strings: command

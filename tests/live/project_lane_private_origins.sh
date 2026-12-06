@@ -27,7 +27,7 @@ done
 source "${ROOT}/tests/lib/safe-core.sh"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/safe-live-lane-priv.XXXXXX")" || exit 1
 REG_PID=""
-safe_test_compose_exit_trap "[[ -z \"\${REG_PID:-}\" ]] || kill \"\${REG_PID}\" 2>/dev/null; rm -rf -- \"\${WORK}\""
+safe_test_compose_exit_trap "[[ -z \"\${REG_PID:-}\" ]] || kill \"\${REG_PID}\" 2>/dev/null; [[ -z \"\${REG3_PID:-}\" ]] || kill \"\${REG3_PID}\" 2>/dev/null; rm -rf -- \"\${WORK}\""
 
 if ! safe_core_test_prepare "${ROOT}" "${WORK}/safe-core"; then
   [[ "${SAFE_TEST_STRICT:-}" == "1" ]] && { fail "safe-core build failed under SAFE_TEST_STRICT=1"; exit 1; }
@@ -50,7 +50,10 @@ cat > "${WORK}/spec1.json" <<JSON
 [
   {"name": "@corp/lib", "version": "1.0.0", "scripts": {"install": "node m.js"}, "time": "2020-01-01T00:00:00.000Z"},
   {"name": "@corp/fresh", "version": "1.0.0", "time": "${TODAY_ISO}"},
-  {"name": "@conf/lib", "version": "1.0.0", "time": "2020-01-01T00:00:00.000Z"}
+  {"name": "@conf/lib", "version": "1.0.0", "time": "2020-01-01T00:00:00.000Z"},
+  {"name": "@corp/bundled", "version": "1.0.0", "scripts": {"install": "node m.js"}, "time": "2020-01-01T00:00:00.000Z",
+   "dependencies": {"inner-member": "1.0.0"}, "bundleDependencies": ["inner-member"],
+   "bundled": [{"name": "inner-member", "version": "1.0.0", "scripts": {"install": "node m.js"}}]}
 ]
 JSON
 cat > "${WORK}/spec2.json" <<JSON
@@ -607,6 +610,124 @@ done
 if (( TESTED_VERSIONS == 0 )); then
   printf 'SKIP: neither npm 11.20.0 nor 12.2.1 installed under %s\n' "${MISE}"
   exit 0
+fi
+
+# --- G (ticket 2330): the gate's OWN projection on a graph with bundled dependencies, under npm 12 ------------------------------------------
+# With npm 12 `allow-remote` defaults to `none`, and arborist's complete ideal tree (what `--package-lock-only` asks for) opens every package that
+# declares bundled dependencies with pacote on the bare tarball URL, which it reads as a remote source: the projection of such a package used to fail
+# with EALLOWREMOTE. The gate itself runs here (a layout, the real node and npm of the machine, the loopback registry, the real safe-core): an install
+# that names the package, with no lockfile, then `npm ci`; the bundled member is in the published tree and no script ran. G2 and G3 prove the
+# residual the spec states ("a remote tarball a registry package depends on can be downloaded to npm's cache during the projection before the graph check
+# refuses it; it is never unpacked into the project nor run"): a registry package that depends on a tarball URL, then on a tarball URL whose package
+# declares bundled dependencies, end as the lane's own refusal, with nothing written to the project and no script run.
+# The npm of each tag is the one that npm itself reports (the table above names 11.20.0 by another Node; this part does not rely on it).
+declare -A G_NODE_OF=([11.20.0]=26.13.0 [12.2.1]=24.22.1 [12.2.3]=26.13.1)
+G_TESTED=0
+# a third loopback registry for G2/G3: registry packages that depend on a tarball URL (of a package of the first registry, with and without bundled dependencies)
+mkdir -p "${WORK}/reg3"
+cat > "${WORK}/spec3.json" <<JSON
+[
+  {"name": "@urlc/dep", "version": "1.0.0", "time": "2020-01-01T00:00:00.000Z", "dependencies": {"urlpkg": "${ORIGIN1}/@corp/lib/-/lib-1.0.0.tgz"}},
+  {"name": "@urlc/depb", "version": "1.0.0", "time": "2020-01-01T00:00:00.000Z", "dependencies": {"urlbundled": "${ORIGIN1}/@corp/bundled/-/bundled-1.0.0.tgz"}}
+]
+JSON
+python3 -I "${ROOT}/tests/live/fixture_registry.py" "${WORK}/reg3" "${MARKS}" --prefix /api/packages/org3/npm --log "${WORK}/req3.jsonl" --spec "${WORK}/spec3.json" \
+  > "${WORK}/port3" 2>"${WORK}/reg3.err" &
+REG3_PID=$!
+for _ in $(seq 1 50); do [[ -s "${WORK}/port3" ]] && break; sleep 0.1; done
+PORT3="$(head -n 1 "${WORK}/port3")"
+[[ "${PORT3}" =~ ^[0-9]+$ ]] || { fail "G: the third fixture registry did not start ($(cat "${WORK}/reg3.err" 2>/dev/null))"; PORT3=""; }
+ORIGIN3="http://127.0.0.1:${PORT3}/api/packages/org3/npm"
+for ver in 11.20.0 12.2.1 12.2.3; do
+  node_dir="${MISE}/${G_NODE_OF[${ver}]}"
+  if [[ ! -x "${node_dir}/bin/npm" || ! -x "${node_dir}/bin/node" ]]; then
+    printf '# SKIP G npm %s (node %s not installed under %s)\n' "${ver}" "${G_NODE_OF[${ver}]}" "${MISE}"
+    continue
+  fi
+  g_reported="$("${node_dir}/bin/node" -p "require(process.argv[1]).version" "${node_dir}/lib/node_modules/npm/package.json" 2>/dev/null)"
+  if [[ "${g_reported}" != "${ver}" ]]; then
+    fail "${ver}: G the Node ${G_NODE_OF[${ver}]} runs npm ${g_reported:-?}, not ${ver}"
+    continue
+  fi
+  G_TESTED=$((G_TESTED + 1))
+  tag="npm-${ver}"
+  # direct links to the Node and to npm's own CLI file, the form the lane follows (a version manager's reshim wrapper is not one)
+  g_bin="${WORK}/g-bin-${ver}"
+  mkdir -p "${g_bin}" && ln -sf "${node_dir}/bin/node" "${g_bin}/node" && ln -sf "${node_dir}/lib/node_modules/npm/bin/npm-cli.js" "${g_bin}/npm" || exit 1
+
+  setup_live_case "${tag}_g1" || exit 1
+  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${PROJ}/.npmrc"
+  printf '{"name":"bundled-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
+  commit_live
+  : > "${MARKS}"; : > "${REQ_LOG}"
+  run_live_gate "${g_bin}" install @corp/bundled@1.0.0 --ignore-scripts
+  g1_rc="${LAST_RC}"
+  g1_member="${PROJ}/node_modules/@corp/bundled/node_modules/inner-member/package.json"
+  if (( g1_rc == 0 )) && [[ -f "${PROJ}/node_modules/@corp/bundled/package.json" && -f "${g1_member}" && -f "${PROJ}/package-lock.json" ]] \
+    && jq -e '.packages["node_modules/@corp/bundled/node_modules/inner-member"].inBundle == true' "${PROJ}/package-lock.json" >/dev/null 2>&1 \
+    && [[ ! -s "${MARKS}" ]] && ! grep -q 'EALLOWREMOTE' "${CASE}/stderr"; then
+    pass "${ver}: G1 the gate's projection of a package with bundled dependencies, no lockfile: installed, the bundled member is in the published tree, no script ran"
+  else
+    fail "${ver}: G1 rc=${g1_rc} marks=$(cat "${MARKS}") stderr=$(tail -n 8 "${CASE}/stderr" | tr "\n" "~")"
+  fi
+  rm -rf -- "${PROJ}/node_modules"
+  commit_live
+  : > "${MARKS}"
+  run_live_gate "${g_bin}" ci --ignore-scripts
+  if (( LAST_RC == 0 )) && [[ -f "${g1_member}" ]] && [[ ! -s "${MARKS}" ]] && ! grep -q 'EALLOWREMOTE' "${CASE}/stderr"; then
+    pass "${ver}: G1 then npm ci through the gate: the bundled member is in the published tree, no script ran"
+  else
+    fail "${ver}: G1 npm ci rc=${LAST_RC} marks=$(cat "${MARKS}") stderr=$(tail -n 8 "${CASE}/stderr" | tr "\n" "~")"
+  fi
+
+  # G4: a caller's value does not decide: `allow-remote=none` in the environment AND in the user's configuration, and the projection still opens the bundled package
+  # (the lane's command-line value outranks both), the frozen installation, which has no value of the lane's, installs it under the caller's own `none` (npm exempts a registry tarball there).
+  setup_live_case "${tag}_g4" || exit 1
+  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  printf '@corp:registry=%s/\nallow-remote=none\n' "${ORIGIN1}" > "${STUB_HOME}/.npmrc"
+  printf '{"name":"bundled-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
+  printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${PROJ}/.npmrc"
+  commit_live
+  : > "${MARKS}"
+  npm_config_allow_remote=none run_live_gate "${g_bin}" install @corp/bundled@1.0.0 --ignore-scripts
+  if (( LAST_RC == 0 )) && [[ -f "${PROJ}/node_modules/@corp/bundled/node_modules/inner-member/package.json" ]] && [[ ! -s "${MARKS}" ]] && ! grep -q 'EALLOWREMOTE' "${CASE}/stderr"; then
+    pass "${ver}: G4 allow-remote=none from the environment and the user configuration does not decide: the bundled package is projected and installed, no script ran"
+  else
+    fail "${ver}: G4 rc=${LAST_RC} marks=$(cat "${MARKS}") stderr=$(tail -n 8 "${CASE}/stderr" | tr "\n" "~")"
+  fi
+
+  # G2/G3: the residual. A registry package that depends on a tarball URL (G3: one whose package declares bundled dependencies) is resolved by the
+  # projection, which may download that tarball to npm's cache; the graph check then refuses it. Nothing reaches the project and nothing runs.
+  for g_case in g2:@urlc/dep g3:@urlc/depb; do
+    g_name="${g_case%%:*}"; g_pkg="${g_case#*:}"
+    g_name_note=""; [[ "${g_name}" != g3 ]] || g_name_note=" whose package declares bundled dependencies"
+    setup_live_case "${tag}_${g_name}" || exit 1
+    "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+      --id urlc --ecosystem npm --origin "${ORIGIN3}" --namespace '@urlc/*' >/dev/null || exit 1
+    printf '@urlc:registry=%s/\n' "${ORIGIN3}" > "${PROJ}/.npmrc"
+    printf '{"name":"url-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
+    commit_live
+    g_before="$(cd "${PROJ}" && find . -path ./.git -prune -o -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum)"
+    : > "${MARKS}"; : > "${REQ_LOG}"; : > "${WORK}/req3.jsonl"
+    run_live_gate "${g_bin}" install "${g_pkg}@1.0.0" --ignore-scripts
+    g_rc="${LAST_RC}"
+    g_after="$(cd "${PROJ}" && find . -path ./.git -prune -o -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum)"
+    g_final="$(tail -n 1 "${CASE}/stderr")"
+    if (( g_rc == 102 )) && grep -q '^safe: BLOCKED npm install \[lane: project\]' <<<"${g_final}" && grep -q 'kind_not_admitted' <<<"${g_final}" && ! grep -q 'EALLOWREMOTE' "${CASE}/stderr" \
+      && [[ "${g_before}" == "${g_after}" ]] && [[ ! -e "${PROJ}/node_modules" && ! -e "${PROJ}/package-lock.json" ]] && [[ ! -s "${MARKS}" ]]; then
+      pass "${ver}: ${g_name^^} a registry package that depends on a tarball URL${g_name_note}: the lane's own refusal (exit ${g_rc}), nothing written to the project, no script ran"
+      printf '# %s %s: %s\n' "${ver}" "${g_name}" "${g_final}"
+      printf '# %s %s: tarball requests on the first loopback registry: %s\n' "${ver}" "${g_name}" "$(jq -rs '[.[] | select(.path | endswith(".tgz")) | .path] | join(" ")' "${REQ_LOG}" 2>/dev/null)"
+    else
+      fail "${ver}: ${g_name^^} rc=${g_rc} unchanged=$([[ "${g_before}" == "${g_after}" ]] && echo yes || echo no) marks=$(cat "${MARKS}") stderr=$(tail -n 8 "${CASE}/stderr" | tr "\n" "~")"
+    fi
+  done
+done
+if (( G_TESTED == 0 )); then
+  printf 'SKIP: none of npm 11.20.0, 12.2.1, 12.2.3 is installed under %s for G\n' "${MISE}"
 fi
 
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"

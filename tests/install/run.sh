@@ -99,7 +99,7 @@ case "${1:-}" in
       capability)
         [[ "${NODE_CAPABILITY_STATUS:-0}" == "0" ]] || exit "${NODE_CAPABILITY_STATUS}"
         out="${NODE_CAPABILITY_JSON:-}"
-        [[ -n "${out}" ]] || out='{"version":"11.20.0","atFloor":true,"missing":[]}'
+        [[ -n "${out}" ]] || out='{"version":"11.20.0","atFloor":true,"missing":[],"defined":["allow-remote"]}'
         printf '%s' "${out}"
         ;;
       deref)
@@ -10564,7 +10564,7 @@ case_project_lane_clean_add_in_a_project_with_findings_passes() {
   # the tree this fixture publishes carries no script of any package: nothing is said about scripts, and the old decision-time line is gone
   assert_err_not_contains_fragment 'install scripts' "$FUNCNAME" || return
   assert_err_not_contains_fragment 'scripts do not run on this lane yet' "$FUNCNAME" || return
-  grep -qP '^PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--git=/bin/false\t--allow-git=none\t--cache=\S+\t--logs-dir=\S+\t--logs-max=0\t--replace-registry-host=never\t--update-notifier=false\t--min-release-age=3\t--min-release-age-exclude=clean\t--heading=npm\t--no-color\t--loglevel=error\tinstall\tclean@2.0.0$' "${LOG_FILE}" || { fail "$FUNCNAME: the projection's command line"; return; }
+  grep -qP '^PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--git=/bin/false\t--allow-git=none\t--cache=\S+\t--logs-dir=\S+\t--logs-max=0\t--replace-registry-host=never\t--update-notifier=false\t--min-release-age=3\t--min-release-age-exclude=clean\t--heading=npm\t--no-color\t--loglevel=error\tinstall\tclean@2.0.0\t--allow-remote=all$' "${LOG_FILE}" || { fail "$FUNCNAME: the projection's command line"; return; }
   assert_log_not_contains_fragment $'REAL\tnpm\tinstall' "$FUNCNAME" || return
   [[ "$(cat "${WORK_DIR}/package.json")" == "${LANE_CLEAN_ADD_MANIFEST}" ]] || { fail "$FUNCNAME: manifest is not the judged one"; return; }
   [[ "$(cat "${WORK_DIR}/package-lock.json")" == "${target}" ]] || { fail "$FUNCNAME: lockfile is not the judged one"; return; }
@@ -12299,6 +12299,189 @@ case_project_lane_every_npm_command_line_fixes_its_destinations() {
   assert_err_contains_fragment 'overlaps the project' "$FUNCNAME" || return
   [[ "$(lane_listing)" == "${before}" ]] || { fail "$FUNCNAME: the project was written to"; return; }
   [[ -z "$(ls -A "${CASE_DIR}/dr/project-lane" | grep -v '^work$')" ]] || { fail "$FUNCNAME: something was created beside the project in the lane's directory"; return; }
+  pass "$FUNCNAME"
+}
+
+# Ticket 2330. With npm 12 `allow-remote` defaults to `none`, and the projection (`npm install --package-lock-only`) opens the registry tarball of
+# every package that declares bundled dependencies through a path with no registry exemption (arborist's complete ideal tree): EALLOWREMOTE. The
+# projection carries `--allow-remote=all` where the npm defines the option (its own definitions say so, read by the capability probe), and no
+# other call of the lane does. Lane state: on (lane_prepare writes install.project_lane = true). The default stand-in npm is an 11.20 that defines it.
+# Every npm the lane serves defines it (the working floor is 11.17.0, which does): an answer of the probe without it is one no npm of this machine
+# gives, and what is held is the gate's reading of the probe's document, never a version.
+case_project_lane_projection_carries_allow_remote_only_where_the_npm_defines_it() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local target
+  lane_prepare "lane-arg-defined" kept@1.0.0
+  target="$(lane_lock kept@1.0.0 clean@2.0.0)"
+  NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
+  assert_status 0 "$FUNCNAME: an npm that defines allow-remote" || return
+  grep -qP '^PROJECTION\tnpm\t.*\tinstall\tclean@2\.0\.0\t--allow-remote=all$' "${LOG_FILE}" || { fail "$FUNCNAME: the projection does not end with --allow-remote=all"; return; }
+  # the one place: the frozen installation, the configuration probes and every other npm call of the run are given no value
+  [[ "$(grep -c -- '--allow-remote' "${LOG_FILE}")" == 1 ]] || { fail "$FUNCNAME: allow-remote reached a call other than the projection: $(grep -- '--allow-remote' "${LOG_FILE}" | cut -c1-120)"; return; }
+  grep -qP '^REAL\tnpm\tci\t--ignore-scripts\t' "${LOG_FILE}" || { fail "$FUNCNAME: no frozen installation"; return; }
+  # a probe that passes and reports the option as not defined, or reports nothing about it (an older probe's document): the npm is served and
+  # is not handed an option it does not know
+  local doc
+  for doc in '{"version":"11.20.0","atFloor":true,"missing":[],"defined":[]}' '{"version":"11.20.0","atFloor":true,"missing":[]}' '{"version":"11.20.0","atFloor":true,"missing":[],"defined":null}'; do
+    lane_reset_project
+    : > "${LOG_FILE}"
+    NODE_CAPABILITY_JSON="${doc}" NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
+    assert_status 0 "$FUNCNAME: a probe without the option (${doc})" || return
+    grep -q $'^PROJECTION\tnpm\t' "${LOG_FILE}" || { fail "$FUNCNAME: no projection without the option (${doc})"; return; }
+    assert_log_not_contains_fragment $'\t--allow-remote' "$FUNCNAME: without the option (${doc})" || return
+  done
+  # what npm 11.12.1 really answers (it defines neither allow-remote nor min-release-age-exclude, which the lane requires): refused by the
+  # capability, as before, whatever it says about the optional one
+  lane_reset_project
+  : > "${LOG_FILE}"
+  NODE_CAPABILITY_JSON='{"version":"11.12.1","atFloor":true,"missing":["min-release-age-exclude"],"defined":[]}' NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
+  [[ "${STATUS}" -ne 0 ]] || { fail "$FUNCNAME: npm 11.12.1's own answer was served"; return; }
+  assert_err_contains_fragment 'min-release-age-exclude' "$FUNCNAME: npm 11.12.1's own answer" || return
+  assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME: npm 11.12.1's own answer" || return
+  # a probe that names an option the lane did not ask about is not read as capability
+  lane_reset_project
+  : > "${LOG_FILE}"
+  NODE_CAPABILITY_JSON='{"version":"11.20.0","atFloor":true,"missing":[],"defined":["allow-everything"]}' NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
+  [[ "${STATUS}" -ne 0 ]] || { fail "$FUNCNAME: a capability document with an unknown option was accepted"; return; }
+  assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME: unknown option" || return
+  pass "$FUNCNAME"
+}
+
+# The frozen paths: `npm ci` runs npm's own frozen check (`npm ci --dry-run`) and the binder's frozen installation, and neither builds the complete
+# ideal tree that opens a bundled package's tarball (the install path exempts a registry tarball itself): neither carries the option.
+case_project_lane_frozen_check_and_frozen_installation_carry_no_allow_remote() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  lane_prepare "lane-arg-frozen" kept@1.0.0
+  : > "${LOG_FILE}"
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0)" lane_run 'npm ci'
+  assert_status 0 "$FUNCNAME" || return
+  grep -qP '^REAL\tnpm\tci\t--dry-run\t' "${LOG_FILE}" || { fail "$FUNCNAME: no frozen check"; return; }
+  grep -qP '^REAL\tnpm\tci\t--ignore-scripts\t' "${LOG_FILE}" || { fail "$FUNCNAME: no frozen installation"; return; }
+  assert_log_not_contains_fragment $'PROJECTION\tnpm' "$FUNCNAME" || return
+  assert_log_not_contains_fragment $'\t--allow-remote' "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+# The caller's value does not decide. On the command line the lane refuses the option before any npm run (it cannot be carried to the frozen
+# installation); in the environment the lane carries it to every run, and the projection's own command-line value outranks it (npm reads the command
+# line over the environment and every configuration file); in the project's .npmrc the allow-list refuses it. The live case G4 of
+# tests/live/project_lane_private_origins.sh holds the environment and the user configuration against the real npm 12.
+case_project_lane_a_caller_allow_remote_does_not_decide() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local target
+  lane_prepare "lane-arg-caller" kept@1.0.0
+  target="$(lane_lock kept@1.0.0 clean@2.0.0)"
+  # every spelling npm reads as the option. With the whole name and a value attached (the lane's own value included), or negated: the lane's refusal
+  local spelling
+  for spelling in '--allow-remote=none' '--no-allow-remote' '--allow-remote=all'; do
+    lane_reset_project
+    : > "${LOG_FILE}"
+    NPM_LOCK_MUTATION_JSON="${target}" lane_run "npm install ${spelling} clean@2.0.0"
+    lane_unsupported_case "$FUNCNAME: command line (${spelling})" install "npm install ${spelling} clean@2.0.0" || return
+    assert_err_contains_fragment "the option ${spelling%%=*}" "$FUNCNAME: command line (${spelling})" || return
+    [[ "$(lane_project_npm_runs)" == "0" ]] || { fail "$FUNCNAME: command line (${spelling}): npm ran in the project's context"; return; }
+  done
+  # With the value as the next word, or abbreviated: the gate refuses before the lane is asked, since the npm versions it vouches for do not read
+  # those words alike. One line, no npm run.
+  local reason
+  for spelling in '--allow-remote none' '--allow-remot=none'; do
+    reason="the option '--allow-remote' is read differently by the npm versions the gate vouches for"
+    [[ "${spelling}" != '--allow-remot=none' ]] || reason="the option '--allow-remot' is an abbreviation"
+    lane_reset_project
+    : > "${LOG_FILE}"
+    NPM_LOCK_MUTATION_JSON="${target}" lane_run "npm install ${spelling} clean@2.0.0"
+    assert_status 100 "$FUNCNAME: command line (${spelling})" || return
+    assert_err_contains_fragment "${reason}" "$FUNCNAME: command line (${spelling})" || return
+    [[ "$(wc -l < "${ERR_FILE}")" -eq 1 ]] || { fail "$FUNCNAME: command line (${spelling}): more than one stderr line"; return; }
+    [[ "$(lane_project_npm_runs)" == "0" ]] || { fail "$FUNCNAME: command line (${spelling}): npm ran in the project's context"; return; }
+    assert_lane_no_delegate "$FUNCNAME: command line (${spelling})" || return
+  done
+  lane_reset_project
+  : > "${LOG_FILE}"
+  npm_config_allow_remote=none NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
+  assert_status 0 "$FUNCNAME: environment" || return
+  grep -qP '^PROJECTION\tnpm\t.*\tinstall\tclean@2\.0\.0\t--allow-remote=all$' "${LOG_FILE}" || { fail "$FUNCNAME: the environment's value displaced the projection's"; return; }
+  lane_reset_project
+  : > "${LOG_FILE}"
+  printf 'allow-remote=all\n' > "${WORK_DIR}/.npmrc"
+  NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
+  [[ "${STATUS}" -ne 0 ]] || { fail "$FUNCNAME: a project .npmrc with allow-remote was accepted"; return; }
+  assert_lane_final_line install "$FUNCNAME: .npmrc" || return
+  assert_err_contains_fragment 'allow-remote' "$FUNCNAME: .npmrc" || return
+  assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME: .npmrc" || return
+  pass "$FUNCNAME"
+}
+
+# The residual the spec states: a registry package may depend on a tarball URL, and the projection (now permitted a remote tarball) resolves it, so the
+# tarball can reach npm's cache. The graph check then refuses it with the lane's own line, and, when that tarball's package declares bundled
+# dependencies, the same (kind_not_admitted). A registry package with bundled dependencies whose tarball is named on the registry's host and not at
+# its own place is refused by the binding's origin rule instead (origin_not_canonical). In the three, nothing is written to the project and nothing
+# runs: no frozen installation, no script report, no scan. (That a bundled package on its expected origin is admitted and installed is the live case G1.)
+case_project_lane_a_url_dependency_found_by_resolution_ends_as_the_lanes_refusal() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local before target mode reason
+  for mode in plain bundled misplaced; do
+    lane_prepare "lane-arg-url-${mode}" kept@1.0.0
+    before="$(lane_digests)"
+    reason=kind_not_admitted
+    target="$(lane_lock kept@1.0.0 clean@1.0.0 | jq -c '.packages["node_modules/clean"].resolved = "https://example.invalid/tarballs/clean-1.0.0.tgz"')"
+    [[ "${mode}" == plain ]] || target="$(jq -c '.packages["node_modules/clean"] += {bundleDependencies: ["inner"]} | .packages["node_modules/clean/node_modules/inner"] = {version: "1.0.0", inBundle: true}' <<<"${target}")"
+    # a registry package with bundled dependencies whose tarball is named on the registry's host and not at its own place (a packument that names its
+    # tarball somewhere else): the projection opens it too, and the binding refuses the graph by the origin, not by the kind
+    if [[ "${mode}" == misplaced ]]; then
+      reason=origin_not_canonical
+      target="$(jq -c '.packages["node_modules/clean"].resolved = "https://registry.npmjs.org/other/-/other-1.0.0.tgz"' <<<"${target}")"
+    fi
+    : > "${LOG_FILE}"
+    NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@1.0.0'
+    assert_status 102 "$FUNCNAME ${mode}" || return
+    assert_lane_final_line install "$FUNCNAME ${mode}" || return
+    assert_err_contains_fragment "safe cannot bind (clean@1.0.0: ${reason})" "$FUNCNAME ${mode}" || return
+    grep -qP '^PROJECTION\tnpm\t.*\t--allow-remote=all$' "${LOG_FILE}" || { fail "$FUNCNAME ${mode}: the projection that found it did not carry the option"; return; }
+    assert_lane_untouched "${before}" "$FUNCNAME ${mode}" || return
+    assert_log_not_contains_fragment $'REAL\tnpm\tci' "$FUNCNAME ${mode}" || return
+    assert_lane_no_leftover "$FUNCNAME ${mode}" || return
+  done
+  pass "$FUNCNAME"
+}
+
+# The live suites that run what the lane runs (no_scripts, workspaces) keep no copy of the remote-source argument: they ask the gate's own function
+# (safe_gate_lane_remote_args) through tests/lib/lane-npm-args.sh, per call and for the npm under test. Held here: no non-comment line of a live suite
+# names the option; the function answers what the gate's projection really carried (read back from the stand-in npm's record) and nothing for the other
+# calls; the suites' helper reads an npm's definitions the way the capability probe does and agrees with the function. Lane state: on.
+case_project_lane_live_suites_take_their_remote_argument_from_the_gate() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local suite got target defs_dir
+  for suite in "${ROOT_DIR}"/tests/live/project_lane_*.sh; do
+    ! grep -v '^[[:space:]]*#' "${suite}" | grep -q -- '--allow-remote' || { fail "$FUNCNAME: ${suite##*/} passes --allow-remote itself"; return; }
+  done
+  lane_prepare "lane-arg-drift" kept@1.0.0
+  target="$(lane_lock kept@1.0.0 clean@2.0.0)"
+  NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
+  assert_status 0 "$FUNCNAME" || return
+  got="$(grep -P '^PROJECTION\tnpm\t' "${LOG_FILE}" | head -n 1 | awk -F'\t' '{print $NF}')"
+  [[ "${got}" == "$(env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" bash -c 'source "${GATE_LIB}" >/dev/null 2>&1; safe_gate_lane_remote_args projection 1')" ]] \
+    || { fail "$FUNCNAME: the function does not give what the projection carried (${got})"; return; }
+  for call in frozen_check frozen_install probe; do
+    [[ -z "$(env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" bash -c 'source "${GATE_LIB}" >/dev/null 2>&1; safe_gate_lane_remote_args "$1" 1' _ "${call}")" ]] \
+      || { fail "$FUNCNAME: ${call} is given an argument"; return; }
+  done
+  [[ -z "$(env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" bash -c 'source "${GATE_LIB}" >/dev/null 2>&1; safe_gate_lane_remote_args projection 0')" ]] \
+    || { fail "$FUNCNAME: the projection of an npm without the option is given it"; return; }
+  ! env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" bash -c 'source "${GATE_LIB}" >/dev/null 2>&1; safe_gate_lane_remote_args nonsense 1' >/dev/null 2>&1 \
+    || { fail "$FUNCNAME: an unknown call is answered"; return; }
+  # the suites' helper: an npm whose definitions hold the option gets the gate's answer; one whose definitions do not gets none
+  for defs_dir in with without; do
+    mkdir -p "${CASE_DIR}/fakenode-${defs_dir}/lib/node_modules/npm/node_modules/@npmcli/config/lib/definitions"
+  done
+  printf "  'allow-remote': new Definition('allow-remote', {\n" > "${CASE_DIR}/fakenode-with/lib/node_modules/npm/node_modules/@npmcli/config/lib/definitions/definitions.js"
+  printf "  'allow-git': new Definition('allow-git', {\n" > "${CASE_DIR}/fakenode-without/lib/node_modules/npm/node_modules/@npmcli/config/lib/definitions/definitions.js"
+  [[ "$(env ROOT="${ROOT_DIR}" HOME="${HOME_DIR}" bash -c 'source "${ROOT}/tests/lib/lane-npm-args.sh"; lane_args_for "$1" install --package-lock-only x' _ "${CASE_DIR}/fakenode-with")" == "${got}" ]] \
+    || { fail "$FUNCNAME: the suites' helper does not give the gate's answer for an npm that defines the option"; return; }
+  [[ -z "$(env ROOT="${ROOT_DIR}" HOME="${HOME_DIR}" bash -c 'source "${ROOT}/tests/lib/lane-npm-args.sh"; lane_args_for "$1" install --package-lock-only x' _ "${CASE_DIR}/fakenode-without")" ]] \
+    || { fail "$FUNCNAME: the suites' helper gives an npm without the option the argument"; return; }
+  [[ -z "$(env ROOT="${ROOT_DIR}" HOME="${HOME_DIR}" bash -c 'source "${ROOT}/tests/lib/lane-npm-args.sh"; lane_args_for "$1" ci --ignore-scripts' _ "${CASE_DIR}/fakenode-with")" ]] \
+    || { fail "$FUNCNAME: the suites' helper gives a frozen call the argument"; return; }
   pass "$FUNCNAME"
 }
 
@@ -14637,7 +14820,7 @@ case_project_lane_dedupe_and_prune_are_judged_and_bound_like_install() {
     : > "${LOG_FILE}"
     NPM_LOCK_MUTATION_JSON="${target}" lane_run "npm ${verb}"
     assert_status 0 "$FUNCNAME: ${verb}" || return
-    grep -qP "^PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t.*\t${verb}\$" "${LOG_FILE}" || { fail "$FUNCNAME: ${verb}: the projection's command line"; return; }
+    grep -qP "^PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t.*\t${verb}\t--allow-remote=all\$" "${LOG_FILE}" || { fail "$FUNCNAME: ${verb}: the projection's command line"; return; }
     assert_err_contains_fragment '0 packages added, 1 changed, 0 removed' "$FUNCNAME: ${verb}" || return
     # nothing the old path does: no per-artifact audit, no scan of a scratch project, no delegated verb
     assert_log_not_contains_fragment $'REAL\tnpm\t'"${verb}" "$FUNCNAME: ${verb}" || return
@@ -15151,7 +15334,7 @@ case_project_lane_ci_error_survives_the_callers_presentation_settings() {
   NPM_PROJECTION_FAIL=1 lane_run 'npm install clean@2.0.0'
   unset npm_config_heading
   assert_err_contains_fragment 'npm: code E404' "$FUNCNAME: projection" || return
-  grep -qP '^PROJECTION\tnpm\t--package-lock-only\t.*\t--heading=npm\t--no-color\t--loglevel=error\tinstall\tclean@2.0.0$' "${LOG_FILE}" || { fail "$FUNCNAME: the projection does not carry its own presentation flags"; return; }
+  grep -qP '^PROJECTION\tnpm\t--package-lock-only\t.*\t--heading=npm\t--no-color\t--loglevel=error\tinstall\tclean@2.0.0\t--allow-remote=all$' "${LOG_FILE}" || { fail "$FUNCNAME: the projection does not carry its own presentation flags"; return; }
   # no error line to read: the end of npm's output is shown, and the final line says so; nothing printed is said too
   lane_prepare "lane-ci-nolines" kept@1.0.0
   lane_consistent_graph kept@1.0.0
@@ -19878,6 +20061,11 @@ main() {
     case_project_lane_signal_to_the_shell_is_forwarded_and_the_report_still_arrives \
     case_project_lane_project_npmrc_is_admitted_as_text_before_any_npm_run \
     case_project_lane_every_npm_command_line_fixes_its_destinations \
+    case_project_lane_projection_carries_allow_remote_only_where_the_npm_defines_it \
+    case_project_lane_frozen_check_and_frozen_installation_carry_no_allow_remote \
+    case_project_lane_a_caller_allow_remote_does_not_decide \
+    case_project_lane_a_url_dependency_found_by_resolution_ends_as_the_lanes_refusal \
+    case_project_lane_live_suites_take_their_remote_argument_from_the_gate \
     case_project_lane_capability_is_read_from_the_npms_definitions \
     case_project_lane_launcher_that_cannot_be_followed_refuses \
     case_project_lane_the_selected_npms_parser_must_agree \

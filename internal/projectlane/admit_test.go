@@ -205,6 +205,63 @@ func TestAdmitRegistryAliasesOnlyWhenAllowed(t *testing.T) {
 	}
 }
 
+// The same option on a workspace member (review of ticket 2327, round 2, N1): a member's manifest and the lockfile's entry for
+// the member mirror each other like the root's two. Without the option an alias there is refused, where it is; with it the
+// alias is admitted and both names are the registry rules' to check, in the registries-only reading of the lockfile too.
+func TestAdmitRegistryAliasesOfAWorkspaceMember(t *testing.T) {
+	root := writeAdmitFile(t, "package.json", `{"name":"p","version":"1.0.0","workspaces":["apps/*"]}`)
+	member := writeAdmitFile(t, "member.json", `{"name":"m","version":"1.0.0","dependencies":{"y":"npm:z@^1.0.0"}}`)
+	lock := writeAdmitFile(t, "package-lock.json", `{"lockfileVersion":3,"packages":{"":{"name":"p","version":"1.0.0","workspaces":["apps/*"]},
+	  "apps/m":{"name":"m","version":"1.0.0","dependencies":{"y":"npm:z@^1.0.0"}},
+	  "node_modules/m":{"resolved":"apps/m","link":true},
+	  "node_modules/y":{"name":"z","version":"1.0.0"}}}`)
+	for what, tc := range map[string]struct {
+		in    AdmitInput
+		where string
+	}{
+		"the member's manifest":       {AdmitInput{AllowWorkspaces: true, ManifestFile: root, MemberManifests: []MemberManifest{{Rel: "apps/m", File: member}}}, "member.apps/m.dependencies.y"},
+		"the lockfile's member entry": {AdmitInput{AllowWorkspaces: true, LockfileFile: lock}, "lockfile[apps/m].dependencies.y"},
+	} {
+		in := tc.in
+		if got, err := Admit(in); err != nil || got.Ok || !slices.Contains(strings.Split(refusalWheres(got), ","), tc.where) {
+			t.Fatalf("%s: an alias was admitted without the option, or refused elsewhere than at %s: %+v err=%v", what, tc.where, got, err)
+		}
+		in.AllowRegistryAliases = true
+		got, err := Admit(in)
+		if err != nil || !got.Ok {
+			t.Fatalf("%s: a registry alias was refused with the option: %+v err=%v", what, got, err)
+		}
+		if !slices.Contains(got.Names, "z") || !slices.Contains(got.Names, "y") {
+			t.Fatalf("%s: the alias's two names are not both among the names the registry rules check: %v", what, got.Names)
+		}
+	}
+	// The registries-only reading of the lockfile takes the directory's name whatever the option, and the target's name with
+	// it. The entry node_modules/y carries the name z by itself, so the edge's own reading is seen on a lockfile without it.
+	for _, allowed := range []bool{false, true} {
+		got, err := Admit(AdmitInput{AllowWorkspaces: true, LockfileFile: lock, RegistriesOnly: true, AllowRegistryAliases: allowed})
+		if err != nil || !slices.Contains(got.Names, "y") {
+			t.Fatalf("option %v: registries only: the directory's name is not among the names: %+v err=%v", allowed, got, err)
+		}
+	}
+	bare := writeAdmitFile(t, "package-lock.json", `{"lockfileVersion":3,"packages":{"":{"name":"p","version":"1.0.0","workspaces":["apps/*"]},
+	  "apps/m":{"name":"m","version":"1.0.0","dependencies":{"y":"npm:z@^1.0.0"}},
+	  "node_modules/m":{"resolved":"apps/m","link":true}}}`)
+	for _, allowed := range []bool{false, true} {
+		got, err := Admit(AdmitInput{AllowWorkspaces: true, LockfileFile: bare, RegistriesOnly: true, AllowRegistryAliases: allowed})
+		if err != nil || slices.Contains(got.Names, "z") != allowed {
+			t.Fatalf("option %v: registries only: the target's name is among the names: %v, want %v (%+v err=%v)", allowed, slices.Contains(got.Names, "z"), allowed, got, err)
+		}
+	}
+	// a target that is not a registry package stays refused in a member with the option
+	for _, target := range []string{"npm:x@github:user/repo", "npm:npm:x@1.0.0", "npm:@1.0.0"} {
+		bad := writeAdmitFile(t, "member.json", `{"name":"m","version":"1.0.0","dependencies":{"y":"`+target+`"}}`)
+		got, err := Admit(AdmitInput{AllowWorkspaces: true, ManifestFile: root, AllowRegistryAliases: true, MemberManifests: []MemberManifest{{Rel: "apps/m", File: bad}}})
+		if err != nil || got.Ok {
+			t.Fatalf("member alias %q was admitted: %+v err=%v", target, got, err)
+		}
+	}
+}
+
 // A `$name` override reference is judged on the spec npm reads for it: devDependencies, optionalDependencies, dependencies,
 // then peerDependencies, the first non-empty one (Arborist's edge.js). A registry spec declared later cannot vouch for an
 // alias npm would apply.

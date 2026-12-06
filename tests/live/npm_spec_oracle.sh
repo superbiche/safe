@@ -196,6 +196,28 @@ if [[ -n "${old_npm}" && -d "${old_npm}" ]]; then
 else
   printf '# note: no older npm installed to show the refusal on\n'
 fi
+# allow-remote (ticket 2330): reported from the npm's own definitions, never from its version. This npm defines it; the floor release (11.12.1), when
+# installed beside, does not (and is still served: it is at the floor and misses nothing the lane requires).
+out="$(run_probe "${npm_dir}" capability "{\"floor\":\"11.12.1\",\"options\":${opts},\"optional\":[\"allow-remote\"]}")"
+if jq -e '.defined == ["allow-remote"]' <<<"${out}" >/dev/null 2>&1; then
+  pass "capability: this npm defines allow-remote (reported in defined)"
+else
+  fail "capability allow-remote on this npm: ${out}"
+fi
+floor_npm=""
+for d in "$(cd "${npm_dir}/../../../.." 2>/dev/null && pwd)"/*/lib/node_modules/npm; do
+  [[ -f "${d}/package.json" ]] && grep -q '"version": "11\.12\.1"' "${d}/package.json" && { floor_npm="${d}"; break; }
+done
+if [[ -n "${floor_npm}" ]]; then
+  out="$(run_probe "${floor_npm}" capability "{\"floor\":\"11.12.1\",\"options\":${opts},\"optional\":[\"allow-remote\"]}")"
+  if jq -e '.atFloor == true and (.missing | length) == 0 and .defined == []' <<<"${out}" >/dev/null 2>&1; then
+    pass "capability: npm 11.12.1 (the floor) is served and does not define allow-remote, so it is given none"
+  else
+    fail "capability allow-remote on the floor npm: ${out}"
+  fi
+else
+  printf '# note: npm 11.12.1 is not installed beside to show an npm without allow-remote\n'
+fi
 out="$(run_probe "${npm_dir}" selection '{"config":{"os":"darwin","cpu":null,"libc":null,"omit":["dev","optional"],"include":["optional"]}}')"
 if jq -e '.os == "darwin" and .libc == null and .omit == ["dev"]' <<<"${out}" >/dev/null 2>&1; then
   pass "selection: libc is judged against the effective os (none for darwin), include removes an omission"
