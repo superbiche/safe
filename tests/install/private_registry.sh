@@ -295,6 +295,9 @@ source "$ROOT/tests/lib/gate-lib-under-test.sh"
 SAFE_GATE_AUDIT_EXE="$FRONT/safe-audit"
 safe_gate_audit_available() { return 0; }
 safe_gate_operator_terminal() { return 1; }
+# this route holds today's gate (the private-origin check of the command's own closure); the project lane has its own suite of private origins
+safe_gate_project_lane_switched_off() { return 0; }
+safe_gate_project_lane_oneshot_line() { return 0; }
 safe_gate_scan_project() { printf 'SCAN\n' >> "$tmp/scanned"; return 0; }
 [[ "${ROUTE_REAL_CHECK:-0}" == 1 ]] || safe_gate_check_many() { printf 'SPEC %s\n' "$*" > "$tmp/spec"; return 0; }
 safe_gate_exec_real() { printf 'DELEGATED %s PIP_CONFIG_FILE=%s PIP_INDEX_URL=%s UV_NO_CONFIG=%s UV_INDEX=%s UV_INDEX_P_PASSWORD=%s\n' "$*" "${PIP_CONFIG_FILE:-}" "${PIP_INDEX_URL:-}" "${UV_NO_CONFIG:-}" "${UV_INDEX:-}" "${UV_INDEX_P_PASSWORD:+set}" > "$tmp/delegated"; exit 0; }

@@ -77,7 +77,7 @@ setup_case() {
   mkdir -p "${RUN_CFG}" "${RUN_DATA}" "${AUDIT_DATA}" "${PROJ}" "${STUB_HOME}" "${STUB_BIN}" "${SCAN_BIN}" "${CASE}/lib/node_modules/npm/bin"
   : > "${LOG}"
   printf 'STUB_LOG=%q\n' "${LOG}" > "${STUB_HOME}/.stub-knobs"
-  printf '{"install":{"project_lane":true,"cooldown_days":3}}\n' > "${RUN_CFG}/config.json"
+  printf '{"install":{"cooldown_days":3}}\n' > "${RUN_CFG}/config.json"
 
   LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${EMPTY_OP_HOME}" --roots-under "${ROOTS}" --tools-dir "${SCAN_BIN}" --probe-dir "${SCAN_BIN}")" || return 1
   mv "${LAYOUT}/safe-audit" "${LAYOUT}/safe-audit.real"
@@ -671,7 +671,7 @@ cat > "${RUN_CFG}/private-follow-state.json" <<JSON
   }
 }
 JSON
-printf '{"install":{"project_lane":true,"cooldown_days":3},"follow":{"signers":["%s"]}}\n' "${SIGNER}" > "${RUN_CFG}/config.json"
+printf '{"install":{"cooldown_days":3},"follow":{"signers":["%s"]}}\n' "${SIGNER}" > "${RUN_CFG}/config.json"
 printf '@conf:registry=https://one.corp.example/\n' > "${PROJ}/.npmrc"
 printf '{"name":"app","version":"1.0.0","dependencies":{"@conf/lib":"1.0.0","pub":"1.0.0"}}\n' > "${PROJ}/package.json"
 cat > "${PROJ}/package-lock.json" <<JSON
@@ -759,7 +759,7 @@ else
 fi
 # Pin signer -> succeeds (0) and logs ALLOWED_VIA_PRIVATE_REGISTRY
 commit_proj
-printf '{"install":{"project_lane":true,"cooldown_days":3},"follow":{"signers":["%s"]}}\n' "${SIGNER}" > "${RUN_CFG}/config.json"
+printf '{"install":{"cooldown_days":3},"follow":{"signers":["%s"]}}\n' "${SIGNER}" > "${RUN_CFG}/config.json"
 run_gate ci
 if (( LAST_RC == 0 )) && grep -q 'ALLOWED_VIA_PRIVATE_REGISTRY' "${RUN_DATA}/audit.log"; then
   pass "c5_followed_signer: pinned followed signer activates private origin and publishes"
@@ -795,7 +795,7 @@ cat > "${RUN_CFG}/private-follow-state.json" <<JSON
   }
 }
 JSON
-printf '{"install":{"project_lane":true,"cooldown_days":3},"follow":{"signers":"%s"}}\n' "${SIGNER_F1}" > "${RUN_CFG}/config.json"
+printf '{"install":{"cooldown_days":3},"follow":{"signers":"%s"}}\n' "${SIGNER_F1}" > "${RUN_CFG}/config.json"
 printf '{"name":"app","version":"1.0.0","dependencies":{"@corp/lib":"1.0.0"}}\n' > "${PROJ}/package.json"
 commit_proj
 run_gate install @corp/lib@1.0.0
@@ -1097,7 +1097,7 @@ cat > "${RUN_CFG}/private-follow-state.json" <<JSON
   }
 }
 JSON
-printf '{"install":{"project_lane":true,"cooldown_days":3},"follow":{"signers":"%s"}}\n' "${SIGNER_C13}" > "${RUN_CFG}/config.json"
+printf '{"install":{"cooldown_days":3},"follow":{"signers":"%s"}}\n' "${SIGNER_C13}" > "${RUN_CFG}/config.json"
 write_c13_project
 ( cd "${PROJ}" && env -u SSL_CERT_FILE HOME="${STUB_HOME}" PATH="${STUB_BIN}:/usr/bin:/bin" STUB_LOG="${LOG}" \
     "${LAYOUT}/safe-audit.real" repo-audit . --deps-only --allow-missing-tools --filter-private-npm --result-out "${CASE}/ns-i.json" >/dev/null 2>"${CASE}/ns-i.err" )

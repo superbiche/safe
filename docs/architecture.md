@@ -68,9 +68,8 @@ as not advisory-audited.
 
 ### Project lane: the binding transaction
 
-Behind the `install.project_lane` switch (off by default, see
-[configuration](configuration.md)) the gate calls these commands for `npm install`
-and `npm update`; with the switch off nothing calls them. The lane's own order of
+Unless the operator switched it off (`install.project_lane` is `false`, see
+[configuration](configuration.md)) the gate calls these commands for npm project commands (`install`, `update`, `ci`, `dedupe`, `prune`); with the switch off nothing calls them. Where each refusal of the lane leaves the operator is the table in [configuration](configuration.md#the-npm-project-lane-where-each-refusal-leaves-the-operator). The lane's own order of
 steps is the header comment of "Project lane (npm)" in `lib/gate-lib.sh`. The
 project lane judges an npm command on what it introduces and must then
 install exactly what was judged. That last step is `safe-core project-bind`

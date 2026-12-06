@@ -1177,9 +1177,27 @@ pass 'the signed statement carries the closure confirmations as closure_allowanc
 cl_config false
 pty_run "$SAFE_RUN" host-allow export --sign --out "$tmp/cl-off" > "$tmp/output" 2>&1 || fail 'closure export (switch off) failed'
 jq -e '.closure_allowances == []' "$tmp/cl-off/host-allow.rainbow.json" >/dev/null && grep -q ' 0 closure confirmation(s)' "$tmp/output" && ! grep -q 'WARN export' "$tmp/output" || fail 'closure export: with install.project_lane off the member is not empty and silent'
-printf '{"follow":{"signing_key":"%s"}}\n' "$cl_fp" > "$SAFE_RUN_CONFIG_DIR/config.json"
-pty_run "$SAFE_RUN" host-allow export --sign --out "$tmp/cl-unset" > "$tmp/output" 2>&1 || fail 'closure export (switch unset) failed'
-jq -e '.closure_allowances == []' "$tmp/cl-unset/host-allow.rainbow.json" >/dev/null || fail 'closure export: with install.project_lane unset the member is not empty'
+# the lane is the DEFAULT (ticket 1641): the switch off is exactly one object with the boolean false, and nothing else turns the member off. No key, no file, a
+# string, a number, null, a file that does not parse and two documents all leave the lane on, so the statement carries the three confirmations; each of the
+# gate's readings is held to this one by tests/contract/drift.sh.
+for cl_variant in nokey '"false"' 0 null nofile twodocs unparsable; do
+  case "$cl_variant" in
+    nokey) printf '{"follow":{"signing_key":"%s"}}\n' "$cl_fp" > "$SAFE_RUN_CONFIG_DIR/config.json" ;;
+    nofile) rm -f -- "$SAFE_RUN_CONFIG_DIR/config.json" ;;
+    twodocs) printf '{"install":{"project_lane":false},"follow":{"signing_key":"%s"}}\n{}\n' "$cl_fp" > "$SAFE_RUN_CONFIG_DIR/config.json" ;;
+    unparsable) printf '{"install":{"project_lane":false}' > "$SAFE_RUN_CONFIG_DIR/config.json" ;;
+    *) cl_config "$cl_variant" ;;
+  esac
+  rm -rf -- "$tmp/cl-unset"
+  # (a configuration without the signing key has none to sign with: the unsigned document is read instead)
+  if [[ "$cl_variant" == nokey || "$cl_variant" == nofile || "$cl_variant" == twodocs || "$cl_variant" == unparsable ]]; then
+    "$SAFE_RUN" host-allow export 2>/dev/null | jq -e '.closure_allowances | length == 3' >/dev/null || fail "closure export: with the switch '$cl_variant' (the default) the member does not carry the three confirmations"
+  else
+    pty_run "$SAFE_RUN" host-allow export --sign --out "$tmp/cl-unset" > "$tmp/output" 2>&1 || fail "closure export (switch '$cl_variant') failed"
+    jq -e '.closure_allowances | length == 3' "$tmp/cl-unset/host-allow.rainbow.json" >/dev/null || fail "closure export: with the switch '$cl_variant' (the default) the member does not carry the three confirmations"
+  fi
+done
+pass 'the closure confirmations travel by default: only exactly one object with install.project_lane false turns the member off'
 # a member that is not an object stops the export: never an empty set
 cl_config true
 jq -n '{packages: {}, closure_confirmed: []}' > "$SAFE_RUN_CONFIG_DIR/install-known.json"

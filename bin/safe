@@ -1976,6 +1976,20 @@ doctor_feature_json() {
     '{supported: $supported, ready: $ready, missing: $missing}'
 }
 
+# The state of the npm project lane, for doctor: the SAME rule as safe_gate_project_lane_switched_off (lib/gate-lib.sh) and as
+# host_allow_export_closure_allowances (bin/safe-run): on unless the run configuration is exactly one JSON object whose
+# install.project_lane is the boolean false. A third reading of one text: this program does not load the gate library to say a state
+# (tests/contract/drift.sh holds the three to one text and one behaviour). Only the state: whether this host's npm and npm
+# configuration are ones the lane supports is another check.
+doctor_project_lane_state() {
+  local cfg="$SAFE_ROOT_RUN_CONFIG/config.json"
+  if [[ -f "$cfg" ]] && jq -s -e 'length == 1 and (.[0] | type == "object") and (.[0].install.project_lane? == false)' "$cfg" >/dev/null 2>&1; then
+    printf 'off'
+  else
+    printf 'on'
+  fi
+}
+
 doctor_payload_json() {
   command -v jq >/dev/null 2>&1 || die "doctor requires jq"
 
@@ -2192,6 +2206,7 @@ doctor_payload_json() {
     --argjson sandbox_timeout "$sandbox_timeout_json" \
     --argjson feature_capabilities "$feature_capabilities_json" \
     --argjson safe_run_sandbox "$safe_run_sandbox_json" \
+    --arg npm_project_lane "$(doctor_project_lane_state)" \
     --argjson osv_lockfile_support "$lockfile_support_json" \
     --argjson eco_govulncheck "$eco_govulncheck_json" \
     --argjson eco_pip_audit "$eco_pip_audit_json" \
@@ -2263,6 +2278,7 @@ doctor_payload_json() {
       features: {
         safe_audit_capabilities: $feature_capabilities,
         safe_run_sandbox: $safe_run_sandbox,
+        npm_project_lane: $npm_project_lane,
         osv_lockfile_support: $osv_lockfile_support,
         ecosystem_auditors: {
           govulncheck: $eco_govulncheck,
@@ -2365,6 +2381,7 @@ print_doctor_human() {
       then " (podman present but unprobed: this doctor runs no-new-privs — sandboxed execs fail from THIS process, unaffected outside it)"
       else "" end) as $podman_caveat
     | "  safe run sandbox: " + (if .features.safe_run_sandbox.ready then "ready" else "not ready" end) + $podman_caveat),
+    "  npm project lane: " + (if .features.npm_project_lane == "off" then "off, by the operator'"'"'s configuration (install.project_lane is false): npm project commands take today'"'"'s gate and the closure is not judged" else "on (the gate of npm project commands)" end),
     "  osv lockfile formats: " + (
       if .features.osv_lockfile_support.scanner == null then "osv-scanner unavailable"
       elif .features.osv_lockfile_support.ok then

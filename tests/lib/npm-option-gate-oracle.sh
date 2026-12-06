@@ -112,7 +112,7 @@ safe_gate_check() { printf 'AUDIT|%s\n' "$(enc "$1")" >> "${REC}"; return 0; }
 safe_gate_check_many() { shift; local p; for p in "$@"; do printf 'AUDIT|%s\n' "$(enc "${p}")" >> "${REC}"; done; return 0; }
 safe_gate_scan_project() { printf 'SCAN|\n' >> "${REC}"; return 0; }
 safe_gate_private_npm_project() { return 0; }
-safe_gate_project_lane_enabled() { return 1; }
+safe_gate_project_lane_switched_off() { return 0; }   # the operator turned the lane off: these suites hold today's gate (ticket 1641)
 safe_gate_npm_scripts_env() { return 0; }
 safe_gate_npm_operator_ignore_scripts() { SAFE_GATE_NPM_OP_IGNORE_SCRIPTS=true; return 0; }
 safe_gate_err() { printf '%s\n' "$*" >> "${WORK}/err"; }

@@ -56,7 +56,7 @@ safe_test_layout "${ROOT}" "${LAYOUT}" --operator-home "${OP_HOME}" --roots-unde
 # Enable the project lane (with cooldown_days=0 for offline hermetic judging) in the layout's run config root.
 RUN_CFG_DIR="$(safe_test_root "${LAYOUT}" config)/run"
 mkdir -p "${RUN_CFG_DIR}"
-printf '{"install":{"project_lane":true,"cooldown_days":0}}\n' > "${RUN_CFG_DIR}/config.json"
+printf '{"install":{"cooldown_days":0}}\n' > "${RUN_CFG_DIR}/config.json"
 
 # --- Stand-in node + npm-cli.js (quoted heredocs, absolute paths & builtins only) ---
 # Driven via files in STUB_STATE (not env vars, because safe_gate_lane_build_env uses env -i!).

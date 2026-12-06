@@ -416,8 +416,8 @@ at its terminal and keep the terminal requirement there.
 When the operator answers `[y]` or `[a]` for a dependency an `npm install` did not name, the lane records the answer after a
 verified publication (`safe audit record-installed`, `CLOSURE_TTY_OVERRIDE`, operator terminal only) as
 `closure_confirmed["npm:<name>@<version>"]` in the origin's `install-known.json`: the exact advisory identifiers shown (at most
-64) and whether a cooldown wait was answered, default registry only. `export --sign` reads that member only while
-`install.project_lane` is on, writes one `closure_allowances` entry per exact artifact
+64) and whether a cooldown wait was answered, default registry only. `export --sign` reads that member unless the lane is switched off
+(`install.project_lane` is `false`; with it off the member is empty), writes one `closure_allowances` entry per exact artifact
 (`{ecosystem, name, version, advisories, wait, allowed}`) and says how many the statement carries. An entry is exported only when it is
 exactly what `record-installed` writes (the members `advisories, ecosystem, first_allowed, last_used, name, source, version, wait`, no
 more and no fewer, `source` `implicit-default`, the advisories sorted with none repeated, both dates in the formats the writer prints and naming a day
@@ -632,8 +632,7 @@ safe run one-shot-project list                    # read-only; exit 3: the store
 agent markers; 102 otherwise, before the store is touched, even if `safe-core` is called directly), shows the identity it will commit,
 asks, and commits under a lock. A failed terminal read is 102, never a cancellation. The entry is the physical path of the directory with
 its device and inode, in `one-shot-projects.json` under the run store of the roots record (`~/.config/safe/run` by default), with no reason: the audit log
-(`ONE_SHOT_PROJECT_ADD` / `ONE_SHOT_PROJECT_REMOVE`, written after the commit) records who and when. `list` creates nothing. It matters only
-while `install.project_lane` is on. The pin serves plain project commands: not served are a command that selects a workspace, a pin on a
+(`ONE_SHOT_PROJECT_ADD` / `ONE_SHOT_PROJECT_REMOVE`, written after the commit) records who and when. `list` creates nothing. It matters unless the operator switched the lane off (`install.project_lane` is `false`, where every project is already on today's gate). The pin serves plain project commands: not served are a command that selects a workspace, a pin on a
 workspace member where npm acts on the root above, a command under `mise exec`, and a global command. The lane asks the npm that will run
 (`npm prefix` and `npm root`, with a cache and a logs directory of safe's own in a scratch directory, the caller's environment and files untouched, under one deadline); the only anchor of the store is `HOME`. Accepted residuals: a remount at the same path with the same device and inode, or a reused inode, cannot be told from the
 pinned directory; a process allowed to write files as the operator can write the store.

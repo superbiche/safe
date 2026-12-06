@@ -174,11 +174,12 @@ safe_test_write_roots "$tmp/bin" "$tmp/bin.roots" || exit 1   # this directory i
 sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=$tmp/bin:/usr/bin:/bin#" "$tmp/bin/safe-run"
 SAFE_RUN="$(safe_test_front "$tmp/bin")/safe-run"
 
+# this suite holds what today's gate does with script policy (the lane judges and installs with --ignore-scripts and has its own suites), so the lane is off here
 run_gate() {
   PATH="$tmp/bin:/usr/bin:/bin" \
   SAFE_RUN_CONFIG_DIR="$tmp/config" \
   SAFE_RUN_DATA_DIR="$tmp/data" \
-    bash -c "SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; safe_gate_main npm \"\$@\"" gate "$@"
+    bash -c "SAFE_DIR='$tmp/bin'; source '$GATE_LIB'; safe_gate_project_lane_switched_off() { return 0; }; safe_gate_main npm \"\$@\"" gate "$@"
 }
 
 make_npm_stub 12.0.2

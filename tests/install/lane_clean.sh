@@ -81,7 +81,7 @@ prepare_lane_layout() {
     || { fail "safe_test_layout failed"; return 1; }
   SAFE_DIR="${LAYOUT}"
   mkdir -p "${roots_dir}/config/run" "${roots_dir}/data"
-  printf '{"install":{"project_lane":true,"cooldown_days":0}}\n' > "${roots_dir}/config/run/config.json"
+  printf '{"install":{"cooldown_days":0}}\n' > "${roots_dir}/config/run/config.json"
 
   # Minimal fake node + npm-cli.js for runtime resolution and probes
   # (only bash builtins, no external tools).

@@ -248,7 +248,6 @@ pass and warnings under `environment.release_follow`.
     "cooldown_days": 3,
     "cooldown_security_fix": "exempt",
     "reuse": { "enabled": false },
-    "project_lane": false,
     "socket": {
       "mode": "auto",
       "cache_ttl_days": 7,
@@ -278,9 +277,17 @@ pass and warnings under `environment.release_follow`.
   registry belongs in `safe run private-registry add`, whose lane decides
   its namespace whatever this list says ([private registries](private-registries.md)).
 - `auto_allow_ttl_days`: freshness window for the offline/timeout fallback.
-- `project_lane`: switch for the npm project lane (default `false`; on only when
-  the operator's run config, `<config root>/run/config.json` (`~/.config/safe/run/config.json`), is
-  exactly one JSON document that sets it to the boolean `true`). With it off the gate behaves exactly as before. With it on, `npm
+- `project_lane`: the operator's off-switch of the npm project lane. **The lane is on unless the operator's run config,
+  `<config root>/run/config.json` (`~/.config/safe/run/config.json`), is exactly one JSON document, an object, whose
+  `install.project_lane` is the boolean `false`.** No file, no key, a file that does not parse, several documents,
+  `"false"`, `0` or `null` leave it on: only the plain `false` of one object turns it off, and only that file counts (no
+  variable names another and the caller's home is not read; a link at that path is followed, as for every other key of the
+  file: whoever can write the configuration root can write the switch). `bin/safe-run` and `safe doctor` read the same rule; `safe doctor`
+  says the state in one line. With the lane off, an npm project command takes today's gate and says so on stderr, once for each pass of the gate. A command
+  passes the gate once; under `mise exec -- npm …` the pass is the gate's audit of the inner command, and where mise manages no npm of its own and
+  runs the gate's wrapper, that wrapper is a second pass of the gate, which says its line too (nothing a caller could set silences it):
+  `safe: project lane: npm <verb> [lane: one-shot, the operator turned the project lane off in the configuration …] — the closure
+  is not judged on this route`. On (the default), `npm
   install` (bare or with exact `name@version` registry specs), `npm update`, `npm ci`, `npm dedupe` and
   `npm prune` in a project are judged on what they introduce over an established baseline (see
   below) and installed exactly as judged: the
@@ -290,13 +297,13 @@ pass and warnings under `environment.release_follow`.
   through the gate again, with Node's start-up options removed), decides, and
   hands the judged files to `safe-core project-bind`, which stages the tree,
   verifies it strictly and publishes it ([architecture](architecture.md)). Until
-  publication the project is untouched; the user's own verb is never run. Every
-  class at stake refuses unattended (104 malice or a blocking advisory, 100 a high-severity
-  advisory, 102 missing evidence or a graph safe cannot bind); at the operator's terminal each
-  class has its way out, an acceptance is recorded in today's stores, and a verified publication
-  records what the decision left eligible (**The operator's terminal** and **Install records**,
-  below). The lane runs no lifecycle script: after a verified publication it says which ones did
-  not run and gives the command that runs them (**Scripts**, below). Any
+  publication the project is untouched; the user's own verb is never run. In a
+  session with no operator every class at stake refuses (104 malice or a blocking
+  advisory, 100 a high-severity advisory, 102 missing evidence or a graph safe
+  cannot bind). At the operator's terminal each class that has a confirmation is
+  asked with today's prompts, and no record of an answer is written before a
+  verified publication (**The operator's terminal** and **Closure
+  confirmations**, below). The lane runs no install-time script (**Scripts**). Any
   command or project it does not cover goes one of three ways (**routing**).
   **Private origins.** When private npm registries are registered (`safe run private-registry add`, or followed with a pinned signer), the lane admits `@scope:registry` mappings in project `.npmrc` to the registered canonical origin (default `registry` stays `https://registry.npmjs.org/`), probes npm's effective registry config directly via `@npmcli/config` across snapshot/projection/frozen (stripping inline credentials inside Node), enforces ruling a43 (104 before projection if a registered scope is unmapped or mismapped), excludes registered private namespaces from npm's `--min-release-age` filter and asserts them back, keeps all private artifacts and what they cover out of public evidence requests (advisories, Socket, publish dates) and out of the post-publication scan copy, blocks private-origin violations (104, `private_origin` malice) before writing, asks on conflicting origins or bundled private packages (102, `private_origin_review`), and logs `ALLOWED_VIA_PRIVATE_REGISTRY` after verified publication ([private registries](private-registries.md)).
   **Scripts.** The lane runs no lifecycle script: not a dependency's, not a bundled member's, not the project's own, and no implicit
@@ -490,7 +497,7 @@ pass and warnings under `environment.release_follow`.
   (through the same outcome handler as every prompt: a failed read is 102 and no answer, an agent session is never asked) what is not
   judged and whether to run the command on the one-shot route. The question writes nothing and hands the command to today's gate as
   written, so it is asked whether or not the command is a dry run. Yes ends the lane at once (nothing is projected, read, recorded or
-  published) and today's gate runs the command exactly as with the switch off, its own receipts included, after the line `[lane:
+  published) and today's gate runs the command as it does on its own, its own receipts included, after the line `[lane:
   one-shot, …] — the closure is not judged on this route` (for `dedupe` and `prune`, the older differential path, which judges them
   where it can, refuses the rest and has no override of its own). A confirmable refusal's final line says the operator can confirm at
   their terminal. A graph the lane cannot bind has no confirmation for one command: its way out is the standing decision below.
@@ -596,7 +603,7 @@ pass and warnings under `environment.release_follow`.
   identifier or count is outside the record's grammar (at most 64 advisories) gets no record: the answer stands for this
   command, the line after the publication says why, and the command is unchanged. The line for each record says what was
   recorded (`recorded your confirmation of <name>@<version> (<what>) for followers' project installs only`) or that it could
-  not be (`the answer stays local`). With `install.project_lane` off, the export carries no closure confirmation. The local
+  not be (`the answer stays local`). With the lane switched off (`install.project_lane` is `false`), the export carries no closure confirmation. The local
   record is kept by `lane-revoke` while the operator's own approval of that exact artifact still clears everything adverse on
   it, and removed when it does not (malice, a blocking advisory, an uncleared signal): it only ever removes. Limits: an
   advisory published after the answer is not covered (the origin keeps passing on its local approval without a question; a
@@ -652,10 +659,8 @@ pass and warnings under `environment.release_follow`.
   identity of the target graph, bundled members included, is read from Socket's cache alone, with no call, each
   requested entry on its own: a blocking result already cached for any of them is malice (104) whatever else fails; an
   entry that is present and cannot be read, or is dated in the future, is a gap (102), never a clean cache. The
-  reading writes nothing, from a cold start (no registry, no log, no cache entry, no audit-log event). Unattended these
-  results stop as above unless an acceptance the operator recorded clears them (the install gate's host-allow hint does not
-  apply on the lane); at the operator's terminal each has its prompt (**The operator's terminal**, above: the rate-limit
-  approval, the consent ask, the pending-score confirmation, the adverse override, the outage confirmation). A named root's own advisories gate only when
+  reading writes nothing, from a cold start (no registry, no log, no cache entry, no audit-log event). At the operator's terminal a named root's Socket outcome has its prompt, with today's wording (rate limit, consent ask, pending
+  score, adverse finding, unavailable infrastructure; `case_project_lane_acceptances_clear_an_adverse_advisory_a_wait_and_a_socket_outcome_where_the_table_says`); unattended each stops with the exit above unless an acceptance the operator recorded clears it, and the install gate's host-allow hint does not apply on the lane. A named root's own advisories gate only when
   the command introduces them.
   A lockfile entry the frozen installation does not build (one nothing in the manifest needs) is caught by the
   binder's tree verification before anything is published, and the refusal says to run `npm install` first.
@@ -676,7 +681,7 @@ pass and warnings under `environment.release_follow`.
   can differ there). The lane substitutes a canonical verb only when the selected npm itself
   resolves the caller's token to it: a token the gate's conservative classifier takes for one of the
   lane's verbs and npm does not resolve (`clean`, `install-c`, an ambiguous prefix) is left to npm
-  (today's gate exactly as with the switch off, which delegates it for npm's own rejection); the lane
+  (today's gate, which delegates it for npm's own rejection); the lane
   does nothing with the project and refuses nothing in npm's place. That holds only for a token npm
   resolves to no command: a token npm resolves to another command than safe's table does refuses (the
   table does not match that npm, and nothing says npm would reject the command; none does on the npm
@@ -696,11 +701,13 @@ pass and warnings under `environment.release_follow`.
   --package-lock-only` refuses (npm does not define it), and so does `prune --package-lock-only` (the
   lockfile-only caller mode belongs to `install`, `update` and `dedupe`); `--dry-run` decides, reports and writes nothing.
   A clear `ci` records its lockfile as judged, like the other verbs. `dedupe` and `prune` name no
-  packages (that refuses), and have no gate other than the lane: an established shape the lane cannot
-  judge, which sends `install` and `ci` to today's gate, refuses for them. The older differential path
-  (one audit process per introduced artifact, resolved again by npm after its checks) is reachable only
-  with the switch off, until the cutover deletes it.
-  **Condition for turning the lane on:** the host's npm configuration (the operator's user and global
+  packages (that refuses). Their one-shot route is today's **older differential path** (one audit process per introduced
+  artifact, resolved again by npm after its checks; it judges them where it can, refuses the rest in its own words and has no
+  override of its own): an established shape the lane cannot judge, a confirmed command, a project the operator put on the
+  one-shot lane and the switched-off lane send them there, as they send `install` and `ci` to today's gate. Nothing of that
+  path was deleted at the cutover (ticket 1641; held by `case_project_lane_routing_ci_dedupe_and_prune_follow_the_routing_rule`
+  and `case_project_lane_oneshot_dedupe_and_prune_go_to_the_older_differential_path`).
+  **Condition of the default:** the host's npm configuration (the operator's user and global
   configuration, the environment) must be one the lane supports (the canonical public registry, no
   install strategy other than hoisted, no workspaces, no `legacy-peer-deps`, no cache or log destination
   inside a project, and so on). The lane makes **no attempt to tell the host's choice from the caller's**:
@@ -729,8 +736,8 @@ pass and warnings under `environment.release_follow`.
   (see **The one-shot route, by the operator** below). Capability metadata that is
   malformed (a version that is not a semantic version, definitions that are not a map of options) is a
   failed probe: a refusal. When the project's `.npmrc` was not admitted no npm of the lane reads that project: the decision
-  is taken at once and today's gate applies its own checks. The command then goes to today's gate exactly
-  as with the switch off, after ONE stderr line `safe: project lane: npm <verb> [lane: one-shot, <reason>]
+  is taken at once and today's gate applies its own checks. The command then goes to today's gate as
+  it runs on its own, after ONE stderr line `safe: project lane: npm <verb> [lane: one-shot, <reason>]
   — the closure is not judged on this route`; the lane ran in a subshell, so nothing it set, exported or
   trapped reaches the delegate (the lane's parent acts only on its exit status, one reserved value of which,
   253, means "hand this command to today's gate"). The `install-test` families (`install-test`,
@@ -1191,6 +1198,43 @@ Common sandbox settings include:
   }
 }
 ```
+
+### The npm project lane: where each refusal leaves the operator
+
+Every end of the project lane that is not a pass is a refusal on one final line, `safe: BLOCKED npm <verb> [lane: project] — <what is
+at stake>; <what to do>; details: safe explain`, with exit 100, 102 or 104 (130 for a command interrupted before publication). The 2026-09-07 ruling asks that no refusal leave the operator
+without a way out. **The last way out of every lane-specific refusal below is the operator's off-switch**, `install.project_lane` set to
+`false` in the run configuration (machine-wide, so it is the last one, and refusal lines never suggest it to an agent). The table
+groups the refusals by what they are, not by site (the lane has some 170 of them, most with their own wording); `tests/contract/lane_lint.py`
+holds that every confirmable kind of the code has a row here and that the table names the lane's exits and no other; what a row says of its
+exit, of the terminal and of the way out is held by the case named in its last column (`tests/install/run.sh`). "Confirm" is the operator's deliberate confirmation at their terminal (stdin a terminal and
+no agent marker): never asked of an agent session, never recorded as an approval. "Pin" is `safe run one-shot-project add` for the project,
+which serves plain project commands, not a workspace selection, a global command or one under `mise exec`.
+
+| Refusal | Exit | At the operator's terminal | Way out (besides the off-switch) | Case |
+| --- | --- | --- | --- | --- |
+| **`command_form`**: a form of the command the lane does not cover (an option before the verb, `--`, a selector, a workspace selection it cannot read, naming packages to `ci`, `dedupe` or `prune`, `mise exec -- npm …`, a spelling of global mode other than `-g`) | 100 | confirm, once, in the routing phase: the command runs on the one-shot route (today's gate; the closure is not judged) | change the command to a covered form; pin, for a plain project command only (the standing decision serves no workspace selection, global spelling or `mise exec`) | `case_project_lane_oneshot_each_confirmable_kind_hands_the_command_over` |
+| **`project_shape`**: a project shape the lane cannot bind that is not established (an unsupported entry or a shape only in uncommitted changes) | 100 | confirm | commit or remove the cause; pin | same |
+| **`npm_capability`**: the selected npm lacks what the lane needs (it needs 11.17.0 or later) | 100 | confirm | use an npm the lane can drive; pin | same |
+| **`npm_setting`**: an ordinary npm setting the lane cannot carry (host, project or environment) | 100 | confirm | remove the setting; pin | same |
+| **`baseline_history`**: the lockfile committed at the head of the git work tree cannot be read or decoded | 102 | confirm | repair the repository or the lockfile | same |
+| a start-up input or a storage destination named by an option, the environment or the configuration (`NODE_OPTIONS`, `--userconfig`, `--cache`, `--logs-dir`, `--script-shell`, `--onload-script`, and the like) | 100 | never | remove it; pin | `case_project_lane_oneshot_a_start_up_input_or_a_destination_is_never_confirmable_however_it_is_named` |
+| a live lockfile or project file that is unsafe or cannot be decoded completely, a link or a special file where a regular one is needed | 100, 102 | never | repair the file; pin | `case_project_lane_oneshot_a_live_input_that_is_unsafe_or_not_completely_decoded_is_never_confirmable` |
+| a workspace shape the lane does not carry, or an ancestor `package.json` it cannot read as npm would | 100 | never | fix the workspace configuration, run from the workspace root, or move the project; pin (not for a workspace selection) | `case_section_a_routing_and_member_paths` (tests/install/project_lane_workspaces.sh) |
+| the lane's own safety: its lock held by another command, its storage, its programs (`safe-core` missing or of another version), an evidence read older than its window | 100, 102 | never | fix the cause and run again (`safe doctor`, `install.sh` for a missing or mismatched `safe-core`, wait for the other command); pin, but not while `safe-core` is missing or of another version (the standing decision is read through it) | `case_project_lane_oneshot_a_refusal_that_is_never_confirmable_is_never_asked` |
+| a private-origin finding (a scope not mapped to its registered origin, a name that differs by case, a registry the stores cannot read) | 100, 102, 104 | per [private registries](private-registries.md) | fix the mapping or the store | `tests/install/project_lane_private_origins.sh` |
+| **missing evidence** about what the command introduces (the advisory reading, the baseline, a publish time) | 102 | confirm for this command: nothing is recorded, the lockfile is not recorded as judged | fix the audit infrastructure and run again (breakage, not a package finding) | `case_project_lane_tty_missing_evidence_is_confirmed_for_this_command_only_and_unjudged_advisories_stay_unjudged` |
+| a **malice signal** in the graph (blocklist, malware advisory, a blocking Socket result) | 104 | typed override per artifact, per install, never recorded | none for an agent; choose another package | `case_project_lane_tty_an_agent_session_is_never_prompted_at_any_class` |
+| an introduced **blocking advisory** (critical, or `install.block_severities`) | 104 | typed `name@version`, may be recorded as an advisory override | choose a version without it; a local exact approval or a followed advisory override clears it | same |
+| an introduced **adverse advisory** (high or unreadable severity) | 100 | one prompt lists every artifact and advisory: `[y]`, `[a]` (npm and python), `[N]` | choose a version without it | `case_project_lane_tty_a_declined_adverse_prompt_ends_with_the_adverse_exit_and_records_nothing` |
+| a **wait**: an introduced version inside the cooldown | 100 | today's adverse override | retry on or after the date the refusal names, or name an older exact version | `case_project_lane_tty_a_wait_is_answered_with_todays_adverse_override` |
+| a **graph the lane cannot bind** (an entry without integrity, another host, an in-project link outside the project) | 102 | none for one command | pin (the standing decision for the project) | `case_project_lane_tty_an_unbound_graph_ends_at_the_terminal_as_it_does_unattended` |
+| a **Socket outcome on a named root** (rate limit, consent, pending, unavailable) | 102 | today's prompts | retry later; take the one-shot route | `case_project_lane_tty_an_agent_session_is_never_prompted_at_any_class` |
+| a **signal** (INT, TERM, HUP) before publication | 130 | not asked | rerun the command: the project is as it was | `case_project_lane_report_an_interruption_is_its_own_end_and_a_command_before_the_decision_leaves_none` |
+
+An agent session gets the same exits and the same line and is never asked. **Refusals of today's gate** (the one-shot route, the lane
+switched off, every other tool) keep their own words and their own ways out; the older differential path of `npm dedupe` and
+`npm prune` is the one that refuses what it cannot judge with no override of its own (it predates the lane).
 
 ## Audit Machine Config
 
