@@ -926,6 +926,35 @@ MANAGER
       fail "L5 mise bash launcher ${rc_layer} npmrc rc=${LAST_RC}"
     fi
   done
+
+  # Ticket 2829, the `mise activate` shape: the installation's own bin directory is on PATH with no shim in front of it, so the npm
+  # found is mise's bash launcher itself (no shim marker, not npm's CLI file). The stand-in manager, after it on PATH, names that same
+  # file: the lane follows it as the manager's launcher, and a credential referenced from the user npmrc authenticates byte for byte.
+  manager_bin="${WORK}/launcher-manager"
+  mkdir -p "${manager_bin}" || exit 1
+  cp "${shim_bin}/mise" "${manager_bin}/mise" || exit 1
+  printf '%s/bin/npm\n' "${launcher_install}" > "${manager_bin}/launcher"
+  : > "${launcher_install}/etc/npmrc"
+  setup_live_case "launcher-activate" || exit 1
+  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${STUB_HOME}/.npmrc"
+  printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=${CORP_TOKEN_VAR}\n' "${PORT1}" >> "${STUB_HOME}/.npmrc"
+  printf '{"name":"launcher-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
+  : > "${REQ_LOG}"
+  (
+    unset npm_config_prefix NPM_CONFIG_PREFIX
+    CORP_TOKEN_VAR="${L5_TOKEN}" run_live_secret_watch "${launcher_install}/bin:${manager_bin}" install @corp/auth-only@1.0.0
+    exit "${LAST_RC}"
+  )
+  LAST_RC=$?
+  if (( LAST_RC == 0 )) && [[ -f "${PROJ}/node_modules/@corp/auth-only/package.json" && -f "${CASE}/leak-check" && ! -s "${CASE}/leak-check" ]] \
+    && jq -se 'any(.[]; .status == 200 and (.decoded_path | endswith("/@corp/auth-only"))) and
+               any(.[]; .status == 200 and (.decoded_path | endswith("/auth-only-1.0.0.tgz")))' "${REQ_LOG}" >/dev/null; then
+    pass "L5 mise activate: the launcher on PATH, named by the manager, is followed and authenticates from the user npmrc"
+  else
+    fail "L5 mise activate rc=${LAST_RC} stderr=$(tail -n 4 "${CASE}/stderr" 2>/dev/null | tr "\n" "~")"
+  fi
 fi
 
 # --- G (ticket 2330): the gate's OWN projection on a graph with bundled dependencies, under npm 12 ------------------------------------------

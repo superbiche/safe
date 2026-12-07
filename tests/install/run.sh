@@ -11419,6 +11419,136 @@ REALMISE
   SAFE_TEST_PATH_MID="${shims}:${real}"
 }
 
+# Ticket 2829, the `mise activate` shape: the Node installation's own bin directory is on PATH, with no shim in front, and its npm is the
+# version manager's launcher script (a regular file with no shim marker, neither npm's CLI file nor a link to it). The real manager (a
+# stand-in here, first on PATH) answers `which npm` from what the case writes: the answer (mise-which, absent: nothing printed) and its
+# exit status (mise-which-status, absent: 0).
+lane_activate_layout() {
+  local name="$1"
+  shift
+  lane_prepare "${name}" "$@"
+  local real="${CASE_DIR}/realmise" other="${CASE_DIR}/other"
+  mkdir -p "${real}" "${other}/bin" "${other}/lib/node_modules/npm/bin"
+  rm -f "${NODE_BIN}/npm"
+  cat > "${NODE_BIN}/npm" <<'LAUNCHER'
+#!/usr/bin/env bash
+# a version manager's npm launcher, as its activation leaves it on PATH
+printf 'ACTIVATE_LAUNCHER\t%s\n' "$0" >> "@LOG@"
+d="${0%/*}"
+exec "${d}/node" "${d}/../lib/node_modules/npm/bin/npm-cli.js" "$@"
+LAUNCHER
+  sed -i "s#@LOG@#${LOG_FILE}#" "${NODE_BIN}/npm"
+  chmod +x "${NODE_BIN}/npm"
+  # another installation, whose launcher would itself be acceptable
+  cp "${NODE_BIN}/node" "${other}/bin/node"
+  cp "${NODE_DIR}/lib/node_modules/npm/bin/npm-cli.js" "${other}/lib/node_modules/npm/bin/npm-cli.js"
+  cp "${NODE_BIN}/npm" "${other}/bin/npm"
+  cat > "${real}/mise" <<'REALMISE'
+#!/usr/bin/env bash
+printf 'MISE_REACHED\t%s\t%s\n' "$*" "$PWD" >> "@LOG@"
+if [[ "${1:-}" == "which" ]]; then
+  [[ ! -r "@CASE@/mise-which" ]] || printf '%s\n' "$(< "@CASE@/mise-which")"
+  status=0
+  [[ ! -r "@CASE@/mise-which-status" ]] || status="$(< "@CASE@/mise-which-status")"
+  exit "${status}"
+fi
+exit 98
+REALMISE
+  sed -i "s#@LOG@#${LOG_FILE}#; s#@CASE@#${CASE_DIR}#g" "${real}/mise"
+  chmod +x "${real}/mise"
+  rm -f "${BIN_DIR}/mise"
+  SAFE_TEST_PATH_MID="${real}"
+}
+
+# Runs one lane command that is expected to refuse, without and with an agent marker (CLAUDECODE=1); the two outcomes must be
+# identical. Sets STATUS, and LANE_ACTIVATE_ERR to the stderr both gave; the log is the second run's.
+lane_activate_run_both() {
+  local label="$1" script="$2" saved="${CLAUDECODE-__unset__}" first_status="" first_err="" marker
+  for marker in unset 1; do
+    : > "${LOG_FILE}"
+    if [[ "${marker}" == 1 ]]; then export CLAUDECODE=1; else unset CLAUDECODE; fi
+    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run "${script}"
+    if [[ -z "${first_status}" ]]; then
+      first_status="${STATUS}"; first_err="$(cat "${ERR_FILE}")"
+    fi
+  done
+  if [[ "${saved}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved}"; fi
+  [[ "${STATUS}" == "${first_status}" ]] || { fail "${label}: exit ${first_status} without a marker, ${STATUS} with CLAUDECODE=1"; return 1; }
+  [[ "$(cat "${ERR_FILE}")" == "${first_err}" ]] || { fail "${label}: stderr differs with CLAUDECODE=1"; return 1; }
+  LANE_ACTIVATE_ERR="${first_err}"
+  return 0
+}
+
+# Ticket 2829. A launcher found on PATH that is neither the manager's shim nor npm's own CLI file is the manager's launcher when the real
+# manager, asked once in the project, names THIS SAME FILE: the lane runs it as it is (form a). Anything else keeps today's refusal, byte
+# for byte: the manager names another file (even an acceptable one: a project cannot move the lane to another npm on this path), no
+# manager, a failing manager, no answer, a relative answer. A launcher with no Node beside it keeps form (a)'s refusal. Each outcome is
+# the same with and without an agent marker.
+case_project_lane_a_managers_launcher_on_path_is_followed_when_the_manager_names_it() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local saved="${CLAUDECODE-__unset__}" marker expected before label
+  expected='safe: BLOCKED npm install [lane: project] — an npm launcher the lane cannot follow (it is neither a version manager'"'"'s launcher nor npm'"'"'s own CLI file with a Node beside it): npm is not covered by the project lane; change the command, or the project, to a form the lane covers (npm install or npm update on registry packages), then retry; details: safe explain'
+  # (1) the manager names the launcher found on PATH: the story runs to its end through that launcher
+  for marker in unset 1; do
+    lane_activate_layout "lane-activate-ok-${marker}" kept@1.0.0
+    printf '%s\n' "${NODE_BIN}/npm" > "${CASE_DIR}/mise-which"
+    if [[ "${marker}" == 1 ]]; then export CLAUDECODE=1; else unset CLAUDECODE; fi
+    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0'
+    if [[ "${saved}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved}"; fi
+    local status_now="${STATUS}"
+    unset SAFE_TEST_PATH_MID
+    STATUS="${status_now}"
+    label="$FUNCNAME: the manager names it (CLAUDECODE ${marker})"
+    assert_status 0 "${label}" || return
+    grep -q $'^PROJECTION\tnpm' "${LOG_FILE}" || { fail "${label}: the projection did not reach npm"; return; }
+    grep -qP '^REAL\tnpm\tci\t' "${LOG_FILE}" || { fail "${label}: the frozen install did not reach npm"; return; }
+    [[ "$(grep -c $'^MISE_REACHED\twhich ' "${LOG_FILE}")" -eq 1 ]] || { fail "${label}: the manager was not asked exactly once"; return; }
+    [[ "$(grep $'^MISE_REACHED\twhich ' "${LOG_FILE}" | cut -f3)" == "$(cd "${WORK_DIR}" && pwd -P)" ]] || { fail "${label}: the manager was not asked in the project"; return; }
+    # every npm run went through the launcher, executed as it is, and reached this installation's npm and Node
+    [[ "$(grep '^ACTIVATE_LAUNCHER' "${LOG_FILE}" | cut -f2 | sort -u)" == "${NODE_BIN}/npm" ]] || { fail "${label}: the lane did not run the launcher: $(grep '^ACTIVATE_LAUNCHER' "${LOG_FILE}" | sort -u)"; return; }
+    # (the configuration reads emulate npm's in-Node loader with the CLI file directly, as lane-config-stub.sh does: not npm runs of the lane)
+    awk -F'\t' '$1 == "NODEBIN" { next } $1 == "PROJECTION" || ($1 == "REAL" && $2 == "npm" && $3 != "config") { if (last != "ACTIVATE_LAUNCHER") bad = 1; runs++ } { last = $1 } END { exit (bad || runs < 2) }' "${LOG_FILE}" \
+      || { grep -E '^(ACTIVATE_LAUNCHER|NPMBIN|PROJECTION|REAL)' "${LOG_FILE}" | cut -c1-160 >&2; fail "${label}: an npm run of the lane did not go through the launcher"; return; }
+    [[ "$(grep '^NPMBIN' "${LOG_FILE}" | sort -u)" == $'NPMBIN\t'"${NODE_DIR}/lib/node_modules/npm/bin/npm-cli.js" ]] || { fail "${label}: runs used another npm"; return; }
+    jq -e '.version == "2.0.0"' "${WORK_DIR}/node_modules/clean/package.json" >/dev/null || { fail "${label}: tree"; return; }
+  done
+  # (2)-(4) today's refusal, exact, with nothing written to the project
+  local variant
+  for variant in other none failing failing-right empty relative; do
+    lane_activate_layout "lane-activate-${variant}" kept@1.0.0
+    case "${variant}" in
+      other) printf '%s\n' "${CASE_DIR}/other/bin/npm" > "${CASE_DIR}/mise-which" ;;
+      none) rm -f "${CASE_DIR}/realmise/mise"; unset SAFE_TEST_PATH_MID ;;
+      failing) printf '3\n' > "${CASE_DIR}/mise-which-status" ;;
+      failing-right) printf '%s\n' "${NODE_BIN}/npm" > "${CASE_DIR}/mise-which"; printf '1\n' > "${CASE_DIR}/mise-which-status" ;;
+      empty) : ;;
+      relative) printf '../node/bin/npm\n' > "${CASE_DIR}/mise-which" ;;
+    esac
+    before="$(lane_digests)"
+    lane_activate_run_both "$FUNCNAME: ${variant}" 'npm install clean@2.0.0' || { unset SAFE_TEST_PATH_MID; return; }
+    unset SAFE_TEST_PATH_MID
+    label="$FUNCNAME: ${variant}"
+    lane_unsupported_case "${label}" install "${variant}" || return
+    [[ "${LANE_ACTIVATE_ERR}" == "${expected}" ]] || { printf 'got:  %s\nwant: %s\n' "${LANE_ACTIVATE_ERR}" "${expected}" >&2; fail "${label}: not today's refusal, byte for byte"; return; }
+    assert_lane_untouched "${before}" "${label}" || return
+    assert_log_not_contains_fragment 'ACTIVATE_LAUNCHER' "${label}" || return
+    if [[ "${variant}" != none ]]; then
+      grep -q $'^MISE_REACHED\twhich npm' "${LOG_FILE}" || { fail "${label}: the manager was not asked"; return; }
+    fi
+  done
+  # (5) the manager names it but there is no Node beside it: form (a)'s refusal
+  lane_activate_layout "lane-activate-no-node" kept@1.0.0
+  printf '%s\n' "${NODE_BIN}/npm" > "${CASE_DIR}/mise-which"
+  rm -f "${NODE_BIN}/node"
+  before="$(lane_digests)"
+  lane_activate_run_both "$FUNCNAME: no node" 'npm install clean@2.0.0' || { unset SAFE_TEST_PATH_MID; return; }
+  unset SAFE_TEST_PATH_MID
+  lane_unsupported_case "$FUNCNAME: no node" install 'a launcher with no node' || return
+  assert_err_contains_fragment "a version manager's npm launcher with no Node beside it" "$FUNCNAME: no node" || return
+  assert_lane_untouched "${before}" "$FUNCNAME: no node" || return
+  pass "$FUNCNAME"
+}
+
 case_project_lane_reaches_one_npm_through_a_version_manager_shim() {
   skip_lockdiff_case "$FUNCNAME" || return
   lane_mise_layout "lane-mise-layout" kept@1.0.0
@@ -20468,6 +20598,7 @@ main() {
     case_project_lane_every_npm_run_gets_exactly_the_listed_environment \
     case_project_lane_carries_only_the_discovered_set_names \
     case_project_lane_reaches_one_npm_through_a_version_manager_shim \
+    case_project_lane_a_managers_launcher_on_path_is_followed_when_the_manager_names_it \
     case_gate_exec_hop_reads_no_rc_file_or_profile \
     case_project_lane_audit_only_mode_refuses \
     case_project_lane_controls_the_npm_startup_environment \
