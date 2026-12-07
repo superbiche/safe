@@ -533,6 +533,25 @@ def main(path, doc=None):
         for n, t, b in readiness_lines:
             if "SAFE_ROOT_DATA" in t or command_at(b, "safe_gate_lane_private_dir"):
                 problems.append(f"{n}:{readiness_fn}:R16: the readiness reading must be read-only and never touch safe's data root")
+        # R16 (wording): a configuration cause is worded in ONE place (safe_gate_lane_config_cause_detail),
+        # called by both safe_gate_lane_config_issue and safe_gate_lane_readiness_config_cause; neither
+        # caller may re-word a cause description.
+        detail_fn = "safe_gate_lane_config_cause_detail"
+        if detail_fn not in names:
+            problems.append(f"0:{detail_fn}:R16: the shared configuration cause wording function is missing")
+        else:
+            for owner in ("safe_gate_lane_config_issue", "safe_gate_lane_readiness_config_cause"):
+                owner_lines = [(n, t, b) for n, fn, t, b in lane if fn == owner and not FN.match(t) and not b.lstrip().startswith("#")]
+                if not any(called_in(t, b, detail_fn) for _, t, b in owner_lines):
+                    problems.append(f"0:{owner}:R16: {owner} does not call {detail_fn} for cause wording")
+                for n, t, b in owner_lines:
+                    stripped = t.strip()
+                    if re.search(r"(?<![A-Za-z0-9_])SAFE_GATE_LANE_CONFIG_DETAIL=", stripped):
+                        problems.append(f"{n}:{owner}:R16: assigns SAFE_GATE_LANE_CONFIG_DETAIL outside {detail_fn}")
+                    if re.search(r"(?<![A-Za-z0-9_])detail=", stripped) and stripped != 'detail="${SAFE_GATE_LANE_CONFIG_DETAIL}"':
+                        problems.append(f"{n}:{owner}:R16: words a configuration cause outside {detail_fn}")
+                    if owner == "safe_gate_lane_config_issue" and re.match(r'^case\s+"?\$\{?cause\}?"?\s+in\b', stripped):
+                        problems.append(f"{n}:{owner}:R16: dispatches cause wording in {owner} instead of {detail_fn}")
     if doc:
         problems.extend(refusal_table_problems(logical, kinds, doc))
     return problems

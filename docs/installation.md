@@ -21,7 +21,7 @@ Default install mode is `--all`, which installs:
 - zsh completion `~/.local/share/zsh/site-functions/_safe`;
 - `.zshrc` source and completion `fpath` lines when missing.
 
-When wrappers are installed and the npm project lane is on, the installer checks machine readiness via `safe doctor --json` and prints one warning line if this machine is not ready (silent when ready or off; never fails installation).
+When wrappers are installed and the npm project lane is on, the installer checks machine readiness via `safe doctor --json` and prints one warning line with the number of causes pointing to `safe doctor` if this machine is not ready (silent when ready or off; never fails installation).
 
 The installer is idempotent. It refreshes installed files, seeds only missing config, and preserves existing data.
 

@@ -13,7 +13,7 @@ sig = "eabbb0c056fe84d1"
 [[bindings]]
 doc = "docs/command-reference.md"
 target = "install.sh"
-sig = "1f6311f831afd0bd"
+sig = "7f3da06db7f2484f"
 
 [[bindings]]
 doc = "docs/command-reference.md"
@@ -38,22 +38,22 @@ sig = "9b0fb4dbefaf48c4"
 [[bindings]]
 doc = "docs/index.md"
 target = "install.sh"
-sig = "1f6311f831afd0bd"
+sig = "7f3da06db7f2484f"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
 target = "install.sh"
-sig = "1f6311f831afd0bd"
+sig = "7f3da06db7f2484f"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
 target = "lib/gate-lib.sh"
-sig = "b51a36fe11035c1d"
+sig = "f3ff24e82a83e6e8"
 
 [[bindings]]
 doc = "docs/installation.md"
 target = "install.sh"
-sig = "1f6311f831afd0bd"
+sig = "7f3da06db7f2484f"
 
 [[bindings]]
 doc = "docs/installation.md"
@@ -63,12 +63,12 @@ sig = "e72b7aefedb58955"
 [[bindings]]
 doc = "docs/integration-flows.md"
 target = "install.sh"
-sig = "1f6311f831afd0bd"
+sig = "7f3da06db7f2484f"
 
 [[bindings]]
 doc = "docs/integration-flows.md"
 target = "lib/gate-lib.sh"
-sig = "b51a36fe11035c1d"
+sig = "f3ff24e82a83e6e8"
 
 [[bindings]]
 doc = "docs/operations.md"
@@ -103,7 +103,7 @@ sig = "777d4d9bbd15aa2a"
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "lib/gate-lib.sh"
-sig = "b51a36fe11035c1d"
+sig = "f3ff24e82a83e6e8"
 
 [[bindings]]
 doc = "docs/safe-audit.md"

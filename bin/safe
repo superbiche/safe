@@ -2448,7 +2448,8 @@ print_doctor_human() {
     else
       "  npm project lane: on, NOT READY for this machine" + (if (.features.npm_project_lane_readiness.npm_version // "") != "" then " (npm " + .features.npm_project_lane_readiness.npm_version + ")" else "" end),
       (.features.npm_project_lane_readiness.causes[]? |
-        "    - " + .detail + " [" + .code + "] — remedy: " + .remedy)
+        "    - " + .detail + " [" + .code + "] — remedy: " + .remedy),
+      "    other ways out are described in docs/configuration.md (\"The npm project lane: where each refusal leaves the operator\")"
     end),
     "  osv lockfile formats: " + (
       if .features.osv_lockfile_support.scanner == null then "osv-scanner unavailable"

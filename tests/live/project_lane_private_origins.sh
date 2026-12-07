@@ -1052,16 +1052,19 @@ JSON
       .features.npm_project_lane_readiness
       | .state == "not_ready" and .ready == false
       and any(.causes[]; .code == "startup" and .key == "node-options" and .layer == "user")
+      and all(.causes[]; (.remedy | contains("install.project_lane") | not) and (.remedy | contains("one-shot-project") | not))
     ' <<<"${doc_json}" >/dev/null 2>&1 \
     && grep -Fq '  npm project lane: on, NOT READY for this machine' <<<"${DOC_OUT}" \
     && grep -Fq 'node-options' <<<"${DOC_OUT}" \
+    && grep -Fq 'docs/configuration.md ("The npm project lane: where each refusal leaves the operator")' <<<"${DOC_OUT}" \
+    && ! grep -Fq 'install.project_lane' <<<"${DOC_OUT}" \
     && ! grep -Fq "${doc_uuid}" <<<"${doc_json}${doc_jerr}${DOC_OUT}${DOC_ERR}"; then
     pass "${ver}: L8b hidden start-up setting (node-options) reads not ready, names node-options, hides value"
   else
     fail "${ver}: L8b rc=${doc_jrc}/${DOC_RC} readiness=$(jq -c '.features.npm_project_lane_readiness' <<<"${doc_json}" 2>/dev/null)"
   fi
 
-  # L8c: reference to a control variable (${PWD}) -> not ready, names variable PWD
+  # L8c: reference to a control variable (${PWD}) -> not ready, names variable PWD, shares lane wording
   printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=${PWD}\n' "${PORT1}" > "${STUB_HOME}/.npmrc"
   doc_run json
   doc_json="${DOC_OUT}"; doc_jrc="${DOC_RC}"
@@ -1070,9 +1073,10 @@ JSON
     && jq -e '
       .features.npm_project_lane_readiness
       | .state == "not_ready" and .ready == false
-      and any(.causes[]; .code == "control_variable" and .variable == "PWD" and .layer == "user")
+      and any(.causes[]; .code == "control_variable" and .variable == "PWD" and .layer == "user" and (.detail | contains("(use another variable name)")))
     ' <<<"${doc_json}" >/dev/null 2>&1 \
-    && grep -Fq '${PWD}' <<<"${DOC_OUT}"; then
+    && grep -Fq '${PWD}' <<<"${DOC_OUT}" \
+    && grep -Fq '(use another variable name)' <<<"${DOC_OUT}"; then
     pass "${ver}: L8c control variable reference (\${PWD}) reads not ready and names PWD"
   else
     fail "${ver}: L8c rc=${doc_jrc}/${DOC_RC} readiness=$(jq -c '.features.npm_project_lane_readiness' <<<"${doc_json}" 2>/dev/null)"
@@ -1099,6 +1103,70 @@ JSON
     pass "${ver}: L8d env-referenced credential in user npmrc (unset) reads ready"
   else
     fail "${ver}: L8d (unset) rc=${doc_jrc}/${DOC_RC} readiness=$(jq -c '.features.npm_project_lane_readiness' <<<"${doc_json}" 2>/dev/null)"
+  fi
+
+  # L8e: conventional ${NPM_TOKEN} reference in user npmrc -> ready (set and unset), never leaks secret
+  doc_npm_token="MADEUP_NPM_TOKEN_SECRET_62f4e1"
+  printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=${NPM_TOKEN}\n' "${PORT1}" > "${STUB_HOME}/.npmrc"
+  doc_run json NPM_TOKEN="${doc_npm_token}"
+  doc_json="${DOC_OUT}"; doc_jerr="${DOC_ERR}"; doc_jrc="${DOC_RC}"
+  doc_run text NPM_TOKEN="${doc_npm_token}"
+  if (( doc_jrc == 0 && DOC_RC == 0 )) \
+    && jq -e --arg v "${ver}" '.features.npm_project_lane_readiness | .state == "ready" and .ready == true and .npm_version == $v and (.causes | length == 0)' <<<"${doc_json}" >/dev/null 2>&1 \
+    && grep -Fq "  npm project lane: on, ready (npm ${ver})" <<<"${DOC_OUT}" \
+    && ! grep -Fq "${doc_npm_token}" <<<"${doc_json}${doc_jerr}${DOC_OUT}${DOC_ERR}"; then
+    pass "${ver}: L8e \${NPM_TOKEN} in user npmrc (set) reads ready and hides value"
+  else
+    fail "${ver}: L8e (set) rc=${doc_jrc}/${DOC_RC} readiness=$(jq -c '.features.npm_project_lane_readiness' <<<"${doc_json}" 2>/dev/null)"
+  fi
+  doc_run json
+  doc_json="${DOC_OUT}"; doc_jrc="${DOC_RC}"
+  if (( doc_jrc == 0 )) \
+    && jq -e --arg v "${ver}" '.features.npm_project_lane_readiness | .state == "ready" and .ready == true and .npm_version == $v and (.causes | length == 0)' <<<"${doc_json}" >/dev/null 2>&1; then
+    pass "${ver}: L8e \${NPM_TOKEN} in user npmrc (unset) reads ready"
+  else
+    fail "${ver}: L8e (unset) rc=${doc_jrc} readiness=$(jq -c '.features.npm_project_lane_readiness' <<<"${doc_json}" 2>/dev/null)"
+  fi
+
+  # L8f: globalconfig= in user npmrc -> not ready (startup), names globalconfig, hides path
+  doc_gc_marker="MADEUP_GLOBALCFG_PATH_91a8d2"
+  printf 'globalconfig=/madeup/%s/npmrc\n' "${doc_gc_marker}" > "${STUB_HOME}/.npmrc"
+  doc_run json
+  doc_json="${DOC_OUT}"; doc_jerr="${DOC_ERR}"; doc_jrc="${DOC_RC}"
+  doc_run text
+  if (( doc_jrc == 0 && DOC_RC == 0 )) \
+    && jq -e '
+      .features.npm_project_lane_readiness
+      | .state == "not_ready" and .ready == false
+      and any(.causes[]; .code == "startup" and .key == "globalconfig" and .layer == "user")
+    ' <<<"${doc_json}" >/dev/null 2>&1 \
+    && grep -Fq 'globalconfig' <<<"${DOC_OUT}" \
+    && ! grep -Fq "${doc_gc_marker}" <<<"${doc_json}${doc_jerr}${DOC_OUT}${DOC_ERR}"; then
+    pass "${ver}: L8f globalconfig= in user npmrc reads not ready and names globalconfig"
+  else
+    fail "${ver}: L8f rc=${doc_jrc}/${DOC_RC} readiness=$(jq -c '.features.npm_project_lane_readiness' <<<"${doc_json}" 2>/dev/null)"
+  fi
+
+  # L8g: absolute npm_config_globalconfig naming a scratch file holding a credential reference -> not ready (alternate_config), names key & variable, hides value
+  : > "${STUB_HOME}/.npmrc"
+  doc_alt_global="${CASE}/alt-global-npmrc"
+  doc_alt_secret="MADEUP_ALT_GLOBAL_TOKEN_53c9b7"
+  printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=${ALT_GLOBAL_TOKEN}\n' "${PORT1}" > "${doc_alt_global}"
+  doc_run json npm_config_globalconfig="${doc_alt_global}" ALT_GLOBAL_TOKEN="${doc_alt_secret}"
+  doc_json="${DOC_OUT}"; doc_jerr="${DOC_ERR}"; doc_jrc="${DOC_RC}"
+  doc_run text npm_config_globalconfig="${doc_alt_global}" ALT_GLOBAL_TOKEN="${doc_alt_secret}"
+  if (( doc_jrc == 0 && DOC_RC == 0 )) \
+    && jq -e '
+      .features.npm_project_lane_readiness
+      | .state == "not_ready" and .ready == false
+      and any(.causes[]; .code == "alternate_config" and (.key | contains("_authToken")) and .variable == "ALT_GLOBAL_TOKEN" and .layer == "global")
+    ' <<<"${doc_json}" >/dev/null 2>&1 \
+    && grep -Fq '_authToken' <<<"${DOC_OUT}" \
+    && grep -Fq '${ALT_GLOBAL_TOKEN}' <<<"${DOC_OUT}" \
+    && ! grep -Fq "${doc_alt_secret}" <<<"${doc_json}${doc_jerr}${DOC_OUT}${DOC_ERR}"; then
+    pass "${ver}: L8g npm_config_globalconfig credential ref reads not ready, names key and variable, hides value"
+  else
+    fail "${ver}: L8g rc=${doc_jrc}/${DOC_RC} readiness=$(jq -c '.features.npm_project_lane_readiness' <<<"${doc_json}" 2>/dev/null)"
   fi
 done
 

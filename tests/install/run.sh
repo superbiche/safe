@@ -20675,11 +20675,14 @@ case_doctor_project_lane_session_env_readiness() {
       and any($r.causes[]; .code == "env_node_options" and .key == "NODE_OPTIONS")
       and any($r.causes[]; .code == "env_destination" and .key == "npm_config_cache")
       and any($r.causes[]; .code == "env_destination" and .key == "npm_config_logs_dir")
+      and all($r.causes[]; (.remedy | contains("install.project_lane") | not) and (.remedy | contains("one-shot-project") | not))
     ' <<<"${out_json}" >/dev/null 2>&1 \
     || ! grep -Fq '[env_selector]' <<<"${out_text}" \
     || ! grep -Fq '[env_workspace_selector]' <<<"${out_text}" \
     || ! grep -Fq '[env_node_options]' <<<"${out_text}" \
-    || ! grep -Fq '[env_destination]' <<<"${out_text}"; then
+    || ! grep -Fq '[env_destination]' <<<"${out_text}" \
+    || [[ "$(grep -cF 'docs/configuration.md ("The npm project lane: where each refusal leaves the operator")' <<<"${out_text}")" -ne 1 ]] \
+    || grep -Fq 'install.project_lane' <<<"${out_text}"; then
     fail "$FUNCNAME (refused env: ${out_json})"; return
   fi
 
@@ -20706,9 +20709,10 @@ case_doctor_project_lane_config_audit_readiness() {
   out_json="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
   out_text="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor 2>/dev/null)" || rc=$?
   if (( rc != 0 )) \
-    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "control_variable" and .key == "//registry.example/:_authToken" and .variable == "PWD" and .layer == "user")' <<<"${out_json}" >/dev/null 2>&1 \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "control_variable" and .key == "//registry.example/:_authToken" and .variable == "PWD" and .layer == "user" and (.detail | contains("(use another variable name)"))) and all(.causes[]; (.remedy | contains("install.project_lane") | not))' <<<"${out_json}" >/dev/null 2>&1 \
     || ! grep -Fq '[control_variable]' <<<"${out_text}" \
-    || ! grep -Fq '${PWD}' <<<"${out_text}"; then
+    || ! grep -Fq '${PWD}' <<<"${out_text}" \
+    || ! grep -Fq '(use another variable name)' <<<"${out_text}"; then
     fail "$FUNCNAME (control_variable: ${out_json})"; return
   fi
   rm -f "${rh}/.stub-discovery.json"
@@ -20807,17 +20811,31 @@ case_install_sh_project_lane_readiness_warning() {
   doctor_lane_make_fake_npm "${fake_npm}"
   inst_path="${fake_npm}/bin:${go_dir}:/usr/bin:/bin"
 
-  # 1. Wrappers installed, lane on, machine NOT READY -> exactly ONE warning line, exit 0, no leaked value
+  # 1. Wrappers installed, lane on, machine NOT READY -> exactly ONE warning line with cause count and safe doctor, exit 0, no leaked value
   rc=0
   HOME="${HOME_DIR}" PATH="${inst_path}" PREFIX="/opt/MADEUP_INST_PREFIX_6u7v8w" \
     bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" --go-cache-dir "${go_cache}" \
     >"${OUT_FILE}" 2>"${ERR_FILE}" || rc=$?
   warn_count="$(grep -c 'npm project lane is on but NOT READY for this machine' "${ERR_FILE}" || true)"
   if (( rc != 0 || warn_count != 1 )) \
-    || ! grep -Fq 'PREFIX (env_selector)' "${ERR_FILE}" \
+    || ! grep -Fq '(1 cause)' "${ERR_FILE}" \
     || ! grep -Fq "safe doctor" "${ERR_FILE}" \
+    || grep -Fq 'install.project_lane' "${ERR_FILE}" \
     || grep -Fq 'MADEUP_INST_PREFIX_6u7v8w' "${OUT_FILE}" "${ERR_FILE}"; then
-    fail "$FUNCNAME (not-ready warning rc=${rc} count=${warn_count} err=$(cat "${ERR_FILE}"))"; return
+    fail "$FUNCNAME (not-ready 1-cause warning rc=${rc} count=${warn_count} err=$(cat "${ERR_FILE}"))"; return
+  fi
+
+  # 1b. Two causes -> plural count in one line
+  rc=0
+  HOME="${HOME_DIR}" PATH="${inst_path}" PREFIX="/opt/MADEUP_INST_PREFIX_6u7v8w" DESTDIR="/opt/MADEUP_INST_DEST_9x0y1z" \
+    bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" --go-cache-dir "${go_cache}" \
+    >"${OUT_FILE}" 2>"${ERR_FILE}" || rc=$?
+  warn_count="$(grep -c 'npm project lane is on but NOT READY for this machine' "${ERR_FILE}" || true)"
+  if (( rc != 0 || warn_count != 1 )) \
+    || ! grep -Fq '(2 causes)' "${ERR_FILE}" \
+    || ! grep -Fq "safe doctor" "${ERR_FILE}" \
+    || grep -Fq 'MADEUP_INST_DEST_9x0y1z' "${OUT_FILE}" "${ERR_FILE}"; then
+    fail "$FUNCNAME (not-ready 2-cause warning rc=${rc} count=${warn_count} err=$(cat "${ERR_FILE}"))"; return
   fi
 
   # 2. Wrappers installed, lane on, machine READY -> ZERO warning lines, exit 0

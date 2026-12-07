@@ -6038,72 +6038,99 @@ safe_gate_lane_probe_node_in() {
   safe_gate_lane_node_in "${cwd}" "${script}" "${SAFE_GATE_LANE_NPM_DIR}" "${mode}" < "${input}" > "${output}" 2>/dev/null
 }
 
-# Decode only the loader's diagnostic metadata. An ordinary setting can route
-# to the terminal's one-shot choice. Start-up inputs and unauthorized
-# expansions must refuse before any npm command can act on them.
-safe_gate_lane_config_issue() {
-  local verb="$1" doc="$2" cause key variable layer detail confirmable=0
-  cause="$(jq -er '.cause | strings' "${doc}" 2>/dev/null)" || cause="unknown"
-  key="$(jq -er '.key | strings' "${doc}")" || key="unknown"
-  variable="$(jq -r '.variable // ""' "${doc}")"
-  layer="$(jq -r '.layer // ""' "${doc}")"
+# Single source of wording for a config-discover / config-audit cause (ticket 2831).
+# Args: $1 cause, $2 key, $3 layer, $4 variable
+# Sets SAFE_GATE_LANE_CONFIG_DETAIL, SAFE_GATE_LANE_CONFIG_CONFIRMABLE (0|1),
+# SAFE_GATE_LANE_CONFIG_STARTUP (0|1).
+# Returns:
+#   0 = standard cause with detail text
+#   2 = workspaces invariant refusal (lane prints its dedicated message)
+#   1 = unknown cause
+safe_gate_lane_config_cause_detail() {
+  local cause="$1" key="$2" layer="$3" variable="$4"
+  SAFE_GATE_LANE_CONFIG_DETAIL=""
+  SAFE_GATE_LANE_CONFIG_CONFIRMABLE=0
+  SAFE_GATE_LANE_CONFIG_STARTUP=0
   case "${cause}" in
     startup)
-      SAFE_GATE_LANE_CONFIG_NEVER=1
-      detail="the npm start-up setting ${key} in the ${layer} configuration"
+      SAFE_GATE_LANE_CONFIG_STARTUP=1
+      SAFE_GATE_LANE_CONFIG_DETAIL="the npm start-up setting ${key} in the ${layer} configuration"
       ;;
     control_variable)
-      detail="npm setting ${key} in the ${layer} configuration expands \${${variable}}, which the lane cannot carry (use another variable name)"
+      SAFE_GATE_LANE_CONFIG_DETAIL="npm setting ${key} in the ${layer} configuration expands \${${variable}}, which the lane cannot carry (use another variable name)"
       ;;
     alternate_config|untrusted_expansion)
-      detail="npm setting ${key} in the ${layer} configuration expands \${${variable}}, which the lane cannot carry"
+      SAFE_GATE_LANE_CONFIG_DETAIL="npm setting ${key} in the ${layer} configuration expands \${${variable}}, which the lane cannot carry"
       ;;
     setting_expansion)
-      confirmable=1
-      detail="npm setting ${key} expands \${${variable}}, which can only be carried to credential and transport settings"
+      SAFE_GATE_LANE_CONFIG_CONFIRMABLE=1
+      SAFE_GATE_LANE_CONFIG_DETAIL="npm setting ${key} expands \${${variable}}, which can only be carried to credential and transport settings"
       ;;
     relative_tls_file)
-      confirmable=1
-      detail="npm setting ${key} in the ${layer} configuration uses a relative path"
+      SAFE_GATE_LANE_CONFIG_CONFIRMABLE=1
+      SAFE_GATE_LANE_CONFIG_DETAIL="npm setting ${key} in the ${layer} configuration uses a relative path"
       ;;
     parity)
-      confirmable=1
-      detail="npm configuration depends on PWD (${key})"
+      SAFE_GATE_LANE_CONFIG_CONFIRMABLE=1
+      SAFE_GATE_LANE_CONFIG_DETAIL="npm configuration depends on PWD (${key})"
       ;;
     projection_parity)
-      confirmable=1
-      detail="npm configuration differs between the snapshot and the projection (${key})"
+      SAFE_GATE_LANE_CONFIG_CONFIRMABLE=1
+      SAFE_GATE_LANE_CONFIG_DETAIL="npm configuration differs between the snapshot and the projection (${key})"
       ;;
     frozen_parity)
-      confirmable=1
-      detail="npm configuration the frozen installation reads differently from the projection (${key})"
+      SAFE_GATE_LANE_CONFIG_CONFIRMABLE=1
+      SAFE_GATE_LANE_CONFIG_DETAIL="npm configuration the frozen installation reads differently from the projection (${key})"
       ;;
     setting)
-      confirmable=1
+      SAFE_GATE_LANE_CONFIG_CONFIRMABLE=1
       case "${key}" in
-        global) detail="global mode set by configuration (use the plain form -g or --global on the command line)" ;;
-        workspace|workspaces|include-workspace-root) detail="a workspace selection set by configuration (${key})" ;;
-        before) detail="a before date set by configuration" ;;
-        *) detail="the npm setting (${key})" ;;
+        global) SAFE_GATE_LANE_CONFIG_DETAIL="global mode set by configuration (use the plain form -g or --global on the command line)" ;;
+        workspace|workspaces|include-workspace-root) SAFE_GATE_LANE_CONFIG_DETAIL="a workspace selection set by configuration (${key})" ;;
+        before) SAFE_GATE_LANE_CONFIG_DETAIL="a before date set by configuration" ;;
+        *) SAFE_GATE_LANE_CONFIG_DETAIL="the npm setting (${key})" ;;
       esac
       ;;
     invariant|changed_config)
       if [[ "${key}" == workspaces ]]; then
-        safe_gate_project_lane_refuse 100 "${verb}" "npm did not honour --no-workspaces in its effective configuration, so the lane cannot guarantee npm will stay inside this project" "run safe doctor or update npm, then retry"
-        return $?
+        SAFE_GATE_LANE_CONFIG_DETAIL="npm did not honour --no-workspaces in its effective configuration, so the lane cannot guarantee npm will stay inside this project"
+        return 2
       fi
-      detail="the npm setting (${key}) cannot be held across the lane's runs"
+      SAFE_GATE_LANE_CONFIG_DETAIL="the npm setting (${key}) cannot be held across the lane's runs"
       ;;
     *)
-      safe_gate_project_lane_refuse 100 "${verb}" "npm's configuration probe returned an unknown result (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"
-      return $?
+      SAFE_GATE_LANE_CONFIG_DETAIL="npm's configuration probe returned an unknown result (audit-infrastructure breakage, not a package finding)"
+      return 1
       ;;
   esac
-  if (( confirmable )); then
-    safe_gate_project_lane_unsupported_kind npm_setting "${verb}" "${detail}"
+  return 0
+}
+
+# Decode only the loader's diagnostic metadata. An ordinary setting can route
+# to the terminal's one-shot choice. Start-up inputs and unauthorized
+# expansions must refuse before any npm command can act on them.
+safe_gate_lane_config_issue() {
+  local verb="$1" doc="$2" cause key variable layer rc=0
+  cause="$(jq -er '.cause | strings' "${doc}" 2>/dev/null)" || cause="unknown"
+  key="$(jq -er '.key | strings' "${doc}")" || key="unknown"
+  variable="$(jq -r '.variable // ""' "${doc}")"
+  layer="$(jq -r '.layer // ""' "${doc}")"
+  safe_gate_lane_config_cause_detail "${cause}" "${key}" "${layer}" "${variable}" || rc=$?
+  if (( rc == 2 )); then
+    safe_gate_project_lane_refuse 100 "${verb}" "${SAFE_GATE_LANE_CONFIG_DETAIL}" "run safe doctor or update npm, then retry"
+    return $?
+  elif (( rc != 0 )); then
+    safe_gate_project_lane_refuse 100 "${verb}" "${SAFE_GATE_LANE_CONFIG_DETAIL}" "rerun install.sh and retry"
     return $?
   fi
-  safe_gate_project_lane_unsupported "${verb}" "${detail}"
+  if (( SAFE_GATE_LANE_CONFIG_STARTUP )); then
+    SAFE_GATE_LANE_CONFIG_NEVER=1
+  fi
+  if (( SAFE_GATE_LANE_CONFIG_CONFIRMABLE )); then
+    safe_gate_project_lane_unsupported_kind npm_setting "${verb}" "${SAFE_GATE_LANE_CONFIG_DETAIL}"
+    return $?
+  fi
+  safe_gate_project_lane_unsupported "${verb}" "${SAFE_GATE_LANE_CONFIG_DETAIL}"
   return $?
 }
 
@@ -6176,71 +6203,72 @@ safe_gate_lane_readiness_cause_json() {
 }
 
 # Decodes a config-discover / config-audit issue document into a structured
-# readiness cause object. Mirrors safe_gate_lane_config_issue's cause vocabulary
-# (held identical by tests/contract/drift.sh) and never prints any config value.
+# readiness cause object. Takes the cause wording solely from
+# safe_gate_lane_config_cause_detail (the same function safe_gate_lane_config_issue
+# uses, held by tests/contract/drift.sh and tests/contract/lane_lint.py R16) and
+# adds only the readiness code, metadata names, and specific remedy.
 safe_gate_lane_readiness_config_cause() {
-  local doc="$1" cause key variable layer detail remedy
+  local doc="$1" cause key variable layer detail remedy rc=0
   cause="$(jq -er '.cause | strings' "${doc}" 2>/dev/null)" || cause="unknown"
   key="$(jq -er '.key | strings' "${doc}" 2>/dev/null)" || key="unknown"
   variable="$(jq -r '.variable // ""' "${doc}" 2>/dev/null)" || variable=""
   layer="$(jq -r '.layer // ""' "${doc}" 2>/dev/null)" || layer=""
+  safe_gate_lane_config_cause_detail "${cause}" "${key}" "${layer}" "${variable}" || rc=$?
+  detail="${SAFE_GATE_LANE_CONFIG_DETAIL}"
   case "${cause}" in
     startup)
-      detail="the npm start-up setting ${key} in the ${layer:-npm} configuration"
-      remedy="remove ${key} from the ${layer:-npm} configuration, pin a project (safe run one-shot-project add), or set install.project_lane to false in the run configuration"
+      remedy="remove ${key} from the ${layer:-npm} configuration"
       ;;
-    control_variable|alternate_config|untrusted_expansion)
-      detail="npm setting ${key} in the ${layer:-npm} configuration expands \${${variable}}, which the lane cannot carry"
-      remedy="replace or remove the \${${variable}} reference in ${key}, pin a project (safe run one-shot-project add), or set install.project_lane to false in the run configuration"
+    control_variable)
+      remedy="rename \${${variable}} in ${key} to a variable name that is not a control variable"
+      ;;
+    alternate_config)
+      remedy="move ${key} to the default user or global npm configuration, or unset the alternate configuration selector"
+      ;;
+    untrusted_expansion)
+      remedy="move the \${${variable}} reference in ${key} to the default user or global npm configuration"
       ;;
     setting_expansion)
-      detail="npm setting ${key} expands \${${variable}}, which can only be carried to credential and transport settings"
-      remedy="remove the \${${variable}} reference from ${key}, pin a project (safe run one-shot-project add), or set install.project_lane to false in the run configuration"
+      remedy="remove the \${${variable}} reference from ${key} (only credential and transport settings can expand environment variables)"
       ;;
     relative_tls_file)
-      detail="npm setting ${key} in the ${layer:-npm} configuration uses a relative path"
-      remedy="set ${key} to an absolute path, pin a project (safe run one-shot-project add), or set install.project_lane to false in the run configuration"
+      remedy="set ${key} in the ${layer:-npm} configuration to an absolute path"
       ;;
     parity)
-      detail="npm configuration depends on PWD (${key})"
-      remedy="remove the PWD-dependent setting ${key}, pin a project (safe run one-shot-project add), or set install.project_lane to false in the run configuration"
+      remedy="remove the PWD-dependent setting ${key} from npm configuration"
       ;;
     projection_parity)
-      detail="npm configuration differs between the snapshot and the projection (${key})"
-      remedy="remove the location-dependent setting ${key}, pin a project (safe run one-shot-project add), or set install.project_lane to false in the run configuration"
+      remedy="remove the location-dependent setting ${key} from npm configuration"
       ;;
     frozen_parity)
-      detail="npm configuration the frozen installation reads differently from the projection (${key})"
-      remedy="remove the conflicting setting ${key}, pin a project (safe run one-shot-project add), or set install.project_lane to false in the run configuration"
+      remedy="remove the conflicting setting ${key} from npm configuration"
       ;;
     setting)
       case "${key}" in
         global)
-          detail="global mode set by configuration (use the plain form -g or --global on the command line)"
-          remedy="remove global/location from npm configuration, pin a project (safe run one-shot-project add), or set install.project_lane to false in the run configuration"
+          remedy="remove global or location from npm configuration and pass -g or --global on the command line"
           ;;
         workspace|workspaces|include-workspace-root)
-          detail="a workspace selection set by configuration (${key})"
-          remedy="remove ${key} from npm configuration and pass -w or --workspaces on the command line, or set install.project_lane to false in the run configuration"
+          remedy="remove ${key} from npm configuration and pass -w or --workspaces on the command line"
           ;;
         before)
-          detail="a before date set by configuration"
-          remedy="remove before from npm configuration, pin a project (safe run one-shot-project add), or set install.project_lane to false in the run configuration"
+          remedy="remove before from npm configuration"
           ;;
         *)
-          detail="the npm setting (${key}) in the ${layer:-npm} configuration"
-          remedy="remove ${key} from npm configuration, pin a project (safe run one-shot-project add), or set install.project_lane to false in the run configuration"
+          remedy="remove ${key} from npm configuration"
           ;;
       esac
       ;;
     invariant|changed_config)
-      detail="the npm setting (${key}) cannot be held across the lane's runs"
-      remedy="fix the npm configuration for ${key} or rerun install.sh, or set install.project_lane to false in the run configuration"
+      if (( rc == 2 )); then
+        remedy="update npm and retry"
+      else
+        remedy="fix or remove ${key} in npm configuration, or rerun install.sh"
+      fi
       ;;
     *)
       cause="config_probe_unknown"
-      detail="npm's configuration probe returned an unknown result"
-      remedy="rerun install.sh or set install.project_lane to false in the run configuration"
+      remedy="rerun install.sh and retry"
       ;;
   esac
   safe_gate_lane_readiness_cause_json "${cause}" "${key}" "${layer}" "${variable}" "${detail}" "${remedy}"
@@ -6291,7 +6319,7 @@ safe_gate_lane_readiness() {
     [[ -n "${value}" ]] || continue
     causes+=("$(safe_gate_lane_readiness_cause_json "env_selector" "${value}" "env" "" \
       "the environment variable ${value} selects where npm reads its configuration from and would be dropped from the lane's environment" \
-      "unset ${value}, pin a project (safe run one-shot-project add), or set install.project_lane to false in the run configuration")")
+      "unset ${value}")")
   done < <(safe_gate_lane_env_selectors --all || true)
 
   while IFS= read -r value; do
@@ -6299,7 +6327,7 @@ safe_gate_lane_readiness() {
     has_ws_env=1
     causes+=("$(safe_gate_lane_readiness_cause_json "env_workspace_selector" "${value}" "env" "" \
       "a workspace selection is set by environment variable ${value}" \
-      "unset ${value} and pass -w or --workspaces on the command line, or set install.project_lane to false in the run configuration")")
+      "unset ${value} and pass -w or --workspaces on the command line")")
   done < <(safe_gate_lane_env_workspace_selector --all || true)
 
   while IFS= read -r value; do
@@ -6311,7 +6339,7 @@ safe_gate_lane_readiness() {
     fi
     causes+=("$(safe_gate_lane_readiness_cause_json "env_destination" "${value}" "env" "" \
       "the environment setting ${value} is not a plain absolute path outside the current directory" \
-      "unset ${value} or set it to a plain absolute path outside the project, pin a project (safe run one-shot-project add), or set install.project_lane to false in the run configuration")")
+      "unset ${value} or set it to a plain absolute path outside the project")")
   done < <(safe_gate_lane_env_destinations "${project_dir}" --all || true)
 
   # Launcher resolution (the same function the lane calls).
@@ -6322,11 +6350,11 @@ safe_gate_lane_readiness() {
   elif (( rc == 1 )); then
     causes+=("$(safe_gate_lane_readiness_cause_json "npm_not_found" "npm" "runtime" "" \
       "no non-wrapper npm on PATH, or none that answers in this directory" \
-      "install npm 11.17.0 or later on PATH (or check your version manager), or set install.project_lane to false in the run configuration")")
+      "install npm 11.17.0 or later on PATH (or check your version manager)")")
   else
     causes+=("$(safe_gate_lane_readiness_cause_json "unsupported_launcher" "npm" "runtime" "" \
       "${SAFE_GATE_LANE_REASON:-an npm launcher the lane cannot follow}" \
-      "use npm's own CLI file with Node beside it or a supported version-manager launcher, pin a project (safe run one-shot-project add), or set install.project_lane to false in the run configuration")")
+      "use npm's own CLI file with Node beside it or a supported version-manager launcher")")
   fi
 
   # Allow-listed environment and NODE_OPTIONS (the same function the lane calls).
@@ -6334,13 +6362,13 @@ safe_gate_lane_readiness() {
     if ! safe_gate_lane_build_env; then
       causes+=("$(safe_gate_lane_readiness_cause_json "env_node_options" "NODE_OPTIONS" "env" "" \
         "${SAFE_GATE_LANE_REASON:-NODE_OPTIONS has an option that cannot be carried to the npm runs of the lane}" \
-        "unset NODE_OPTIONS or keep only --max-old-space-size, --max-http-header-size, --stack-trace-limit and --no-warnings, pin a project (safe run one-shot-project add), or set install.project_lane to false in the run configuration")")
+        "unset NODE_OPTIONS or keep only --max-old-space-size, --max-http-header-size, --stack-trace-limit and --no-warnings")")
     fi
   else
     if ! safe_gate_lane_check_node_options; then
       causes+=("$(safe_gate_lane_readiness_cause_json "env_node_options" "NODE_OPTIONS" "env" "" \
         "${SAFE_GATE_LANE_REASON:-NODE_OPTIONS has an option that cannot be carried to the npm runs of the lane}" \
-        "unset NODE_OPTIONS or keep only --max-old-space-size, --max-http-header-size, --stack-trace-limit and --no-warnings, pin a project (safe run one-shot-project add), or set install.project_lane to false in the run configuration")")
+        "unset NODE_OPTIONS or keep only --max-old-space-size, --max-http-header-size, --stack-trace-limit and --no-warnings")")
     fi
   fi
 
@@ -6395,11 +6423,11 @@ safe_gate_lane_readiness() {
         elif (( rc == 2 )); then
           causes+=("$(safe_gate_lane_readiness_cause_json "npm_capability" "npm" "capability" "" \
             "${SAFE_GATE_LANE_REASON:-selected npm lacks required options}" \
-            "use npm 11.17.0 or later, pin a project (safe run one-shot-project add), or set install.project_lane to false in the run configuration")")
+            "use npm 11.17.0 or later")")
         else
           causes+=("$(safe_gate_lane_readiness_cause_json "capability_probe_failed" "npm" "capability" "" \
             "the selected npm's definitions cannot be read" \
-            "repair the Node/npm installation or rerun install.sh, or set install.project_lane to false in the run configuration")")
+            "repair the Node/npm installation or rerun install.sh")")
         fi
 
         # Operator npm configuration discovery and audit (the same functions the lane calls).
@@ -6425,7 +6453,7 @@ safe_gate_lane_readiness() {
           elif (( rc != 0 )); then
             causes+=("$(safe_gate_lane_readiness_cause_json "config_discover_failed" "npmrc" "config" "" \
               "npm's configuration references cannot be read" \
-              "fix npm configuration or rerun install.sh, or set install.project_lane to false in the run configuration")")
+              "fix npm configuration or rerun install.sh")")
           else
             rc=0
             safe_gate_lane_config_audit "${snap}" "${proj}" "${frozen}" "${cache_dir}" "${logs_dir}" \
@@ -6443,14 +6471,14 @@ safe_gate_lane_readiness() {
             elif (( rc != 0 )); then
               causes+=("$(safe_gate_lane_readiness_cause_json "config_audit_failed" "npmrc" "config" "" \
                 "npm's effective configuration cannot be read" \
-                "fix npm configuration or rerun install.sh, or set install.project_lane to false in the run configuration")")
+                "fix npm configuration or rerun install.sh")")
             else
               local eff_reg=""
               eff_reg="$(jq -r '.registries.registry // ""' "${config_answer}" 2>/dev/null)" || eff_reg=""
-              if [[ "${eff_reg}" != "https://registry.npmjs.org/" ]]; then
+              if [[ "${eff_reg}" != "https://registry.npmjs.org/" && "${eff_reg}" != "https://registry.npmjs.org" ]]; then
                 causes+=("$(safe_gate_lane_readiness_cause_json "non_canonical_registry" "registry" "config" "" \
                   "the default npm registry is not the canonical public registry (https://registry.npmjs.org/)" \
-                  "remove the default registry override from npm configuration (scope private registries with safe run private-registry add), pin a project (safe run one-shot-project add), or set install.project_lane to false in the run configuration")")
+                  "remove the default registry override from npm configuration (scope private registries with safe run private-registry add)")")
               fi
             fi
           fi
