@@ -6012,7 +6012,7 @@ safe_gate_lane_config_issue() {
     setting)
       confirmable=1
       case "${key}" in
-        global) detail="global mode set by configuration" ;;
+        global) detail="global mode set by configuration (use the plain form -g or --global on the command line)" ;;
         workspace|workspaces|include-workspace-root) detail="a workspace selection set by configuration (${key})" ;;
         before) detail="a before date set by configuration" ;;
         *) detail="the npm setting (${key})" ;;

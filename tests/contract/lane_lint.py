@@ -407,12 +407,6 @@ def main(path, doc=None):
             problems.append(f"{number}:{fn}:R11: npm is started outside the owners that carry --ignore-scripts")
         if launches and not FN.match(text) and "--ignore-scripts" not in bare.split():
             problems.append(f"{number}:{fn}:R11: an npm of the lane is started without --ignore-scripts")
-        if fn == RUNNER and 'bind_cmd+=(' in text and '${live_args[@]}' in text and '--files-only' not in text and (
-            not re.search(r'(?<!\S)--env-fd\s+3(?!\S)', bare) or
-            'config-stage "${config_input}"' not in text or
-            '"${SAFE_GATE_LANE_NPM[@]}" "${frozen_args[@]}"' not in text
-        ):
-            problems.append(f"{number}:{fn}:R11: the binder must check staging config and then run the frozen command")
         if "one-shot-store" in text and fn not in PIN_CORE_USERS:
             problems.append(f"{number}:{fn}:R9: the standing decision's store is named outside the two questions")
         if re.search(r"(?:^|[;&|({]|\bthen\b|\bdo\b|\belse\b)\s*(?:return|exit)\s+25[23](?![0-9])", bare):
@@ -443,10 +437,17 @@ def main(path, doc=None):
     for n, fn, t, b in lane:
         if command_at(b, FINISH) and not FN.match(t) and fn not in FINISH_CALLERS:
             problems.append(f"{n}:{fn}:R12: the finishing path is started outside the entry and the signal handler")
-    binder_commands = [t for _, fn, t in logical if fn == RUNNER and 'bind_cmd+=(' in t
-                       and '${live_args[@]}' in t and '--files-only' not in t]
+    # Identify the tree binding independently of the options it must carry.
+    binder_commands = [(n, t, b) for n, fn, t, b in lane if fn == RUNNER and 'bind_cmd+=(' in b
+                       and '${live_args[@]}' in t and '--files-only' not in b]
     if len(binder_commands) != 1:
         problems.append(f"0:{RUNNER}:R11: expected one binder command for a tree installation")
+    else:
+        number, text, bare = binder_commands[0]
+        if (not re.search(r'(?<!\S)--env-fd\s+3(?!\S)', bare)
+                or 'config-stage "${config_input}"' not in text
+                or '"${SAFE_GATE_LANE_NPM[@]}" "${frozen_args[@]}"' not in text):
+            problems.append(f"{number}:{RUNNER}:R11: the binder must take the environment, check staging config and run the frozen command")
     # R12/R13, over the whole file (the shared helpers included, not only the lane's own functions): the scan and the writer are called
     # only from the finishing path, the finishing path only from its callers
     for n, fn, t in logical:

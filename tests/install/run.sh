@@ -19511,9 +19511,10 @@ case_project_lane_oneshot_a_live_input_that_is_unsafe_or_not_completely_decoded_
   lane_prepare "lane-live-committed-same" kept@1.0.0; lane_safe_run_stub
   lane_lock kept@1.0.0 | head -c 60 > "${WORK_DIR}/package-lock.json"; lane_commit
   oneshot_never_case "$FUNCNAME: the unreadable committed lockfile is the live one" 102 'npm install clean@2.0.0' || return
-  # a cache destination inside the project, by configuration
+  # npm's environment config names a cache destination inside the project
   lane_prepare "lane-live-cache-inside" kept@1.0.0; lane_safe_run_stub
-  NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON="{\"package-lock\":true,\"ignore-scripts\":true,\"cache\":\"${WORK_DIR}/.cache\"}" oneshot_never_case "$FUNCNAME: a cache destination inside the project" 100 'npm install clean@2.0.0' || return
+  npm_config_cache="${WORK_DIR}/.cache" oneshot_never_case "$FUNCNAME: a cache destination inside the project" 100 'npm install clean@2.0.0' || return
+  assert_err_contains_fragment 'npm_config_cache' "$FUNCNAME: a cache destination inside the project" || return
   # a project .npmrc cause: in doubt, never
   lane_prepare "lane-live-npmrc" kept@1.0.0; lane_safe_run_stub
   printf 'strict-ssl=false\n' > "${WORK_DIR}/.npmrc"
