@@ -756,6 +756,24 @@ def under_timeout(name, plain):
 under_timeout("the-question-under-timeout", '    safe_gate_as_delegate "${launch[@]}" "$@"')
 under_timeout("the-data-question-under-timeout", '  "${core}" one-shot-store check </dev/null')
 under_timeout("the-verification-under-timeout", '  "${core}" one-shot-store verify "${prefix_answer}"')
+# R16: the lane and the readiness reading cannot disagree on early checks
+r_body = find(r'safe_gate_lane_readiness\(\) \{\n')
+sel_call = find(r'  if value="\$\(safe_gate_lane_env_selectors\)"; then\n')
+write("a-lane-env-check-the-readiness-reading-does-not-call",
+      src[:sel_call.start()] + '  safe_gate_lane_env_extra || true\n' + src[sel_call.start():]
+      + '\nsafe_gate_lane_env_extra() {\n  return 1\n}\n')
+cap_in_r = re.search(r'        safe_gate_lane_capability \|\| rc=\$\?\n', src)
+assert cap_in_r is not None
+write("readiness-skips-capability-check", src[:cap_in_r.start()] + '        rc=0\n' + src[cap_in_r.end():])
+audit_in_r = re.search(r'            safe_gate_lane_config_audit "\$\{snap\}"[^\n]+\n[^\n]+\n[^\n]+\n', src)
+assert audit_in_r is not None
+write("readiness-skips-config-audit", src[:audit_in_r.start()] + '            rc=0\n' + src[audit_in_r.end():])
+audit_in_lane = re.search(r'  safe_gate_lane_config_audit "\$\{snap\}"', src)
+assert audit_in_lane is not None
+write("lane-bypasses-shared-config-audit",
+      src[:audit_in_lane.start()] + '  safe_gate_lane_probe_node config-audit "${config_input}" "${config_answer}"\n' + src[audit_in_lane.start():])
+write("readiness-touches-lane-data-dir",
+      src[:r_body.end()] + '  safe_gate_lane_private_dir "${SAFE_ROOT_DATA}/project-lane"\n' + src[r_body.end():])
 PY
   # every fixture the program above wrote is checked: a fixture cannot be written and left out of a list
   local file count=0
@@ -767,7 +785,7 @@ PY
       bad="${bad} ${name%.sh}"
     fi
   done
-  (( count >= 79 )) || bad="${bad} (only ${count} fixtures were written)"
+  (( count >= 84 )) || bad="${bad} (only ${count} fixtures were written)"
   if [[ -z "${bad}" ]]; then
     pass "$FUNCNAME"
   else
@@ -881,9 +899,11 @@ for left, right in re.findall(r"cause: [^\n]+? \? '([a-z_]+)' : '([a-z_]+)'", pr
     emitted.update((left, right))
 handler = source.split('safe_gate_lane_config_issue() {', 1)[1].split('\n}', 1)[0]
 handled = {cause for arm in re.findall(r'^    ([a-z_|]+)\)$', handler, re.M) for cause in arm.split('|')}
+readiness_handler = source.split('safe_gate_lane_readiness_config_cause() {', 1)[1].split('\n}', 1)[0]
+readiness_handled = {cause for arm in re.findall(r'^    ([a-z_|]+)\)$', readiness_handler, re.M) for cause in arm.split('|')}
 stub = set(sys.argv[2].split())
-if not emitted or emitted != handled or emitted != stub:
-    sys.exit(f"config cause mismatch: probe={sorted(emitted)}, stub={sorted(stub)}, handler={sorted(handled)}")
+if not emitted or emitted != handled or emitted != readiness_handled or emitted != stub:
+    sys.exit(f"config cause mismatch: probe={sorted(emitted)}, stub={sorted(stub)}, handler={sorted(handled)}, readiness={sorted(readiness_handled)}")
 VOCAB
   then
     pass "$FUNCNAME"
@@ -892,7 +912,25 @@ VOCAB
   fi
 }
 
+case_doctor_readiness_delegates_to_lane_helper() {
+  if python3 -I - "${ROOT}/bin/safe" <<'DOC'
+from pathlib import Path
+import sys
+
+src = Path(sys.argv[1]).read_text()
+fn = src.split("doctor_project_lane_readiness_json() {", 1)[1].split("\n}", 1)[0]
+if 'safe_gate_lane_readiness "."' not in fn:
+    sys.exit("doctor_project_lane_readiness_json does not call safe_gate_lane_readiness")
+DOC
+  then
+    pass "$FUNCNAME"
+  else
+    fail "$FUNCNAME"
+  fi
+}
+
 case_lane_config_cause_vocabulary
+case_doctor_readiness_delegates_to_lane_helper
 case_lane_structure_lint_is_clean
 case_lane_structure_lint_rejects_the_known_mutations
 case_project_lane_switch_has_one_reading

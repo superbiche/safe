@@ -1418,6 +1418,13 @@ if (( DO_WRAPPERS )); then
     } >> "$ZSHRC"
     info "added wrapper source line to $ZSHRC"
   fi
+  # Warn in one line when the npm project lane is on and this machine is not
+  # ready (ticket 2831); silent when ready or off, and never fails installation.
+  _lane_doc="$(PATH="$(safe_caller_path)" "$BIN_DIR/safe" doctor --json 2>/dev/null)" || _lane_doc=""
+  if [[ -n "$_lane_doc" ]] && jq -e '.features.npm_project_lane == "on" and .features.npm_project_lane_readiness.state == "not_ready"' <<<"$_lane_doc" >/dev/null 2>&1; then
+    _lane_summary="$(jq -r '[.features.npm_project_lane_readiness.causes[] | "\(.key) (\(.code))"] | unique | join(", ")' <<<"$_lane_doc" 2>/dev/null)" || _lane_summary=""
+    warn "npm project lane is on but NOT READY for this machine (${_lane_summary:-see details}); run 'safe doctor' for remedies"
+  fi
 fi
 
 mkdir -p "$COMPLETION_DIR"

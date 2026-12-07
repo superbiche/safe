@@ -823,6 +823,107 @@ JSON
   else
     fail "${ver}: L6 probe_rc=${probe_rc} probe_out=${probe_out}"
   fi
+
+  # L8 (ticket 2831): safe doctor project-lane readiness under the REAL npm loader.
+  setup_live_case "${tag}_l8_doctor_readiness" || exit 1
+  doc_cwd="${CASE}/doc-cwd"
+  mkdir -p "${doc_cwd}"
+  doc_run() {
+    local mode="$1"; shift
+    local out_f="${CASE}/doc-${mode}.out" err_f="${CASE}/doc-${mode}.err" rc=0
+    (
+      cd "${doc_cwd}" || exit 125
+      env -i PATH="${l_bin}:/usr/bin:/bin" HOME="${STUB_HOME}" "$@" \
+        "${LAYOUT}/safe" doctor $([[ "${mode}" == json ]] && printf -- '--json')
+    ) >"${out_f}" 2>"${err_f}" </dev/null || rc=$?
+    DOC_RC="${rc}"
+    DOC_OUT="$(cat "${out_f}")"
+    DOC_ERR="$(cat "${err_f}")"
+  }
+
+  # L8a: clean machine -> ready with the real npm version (same with and without CLAUDECODE=1)
+  : > "${STUB_HOME}/.npmrc"
+  for doc_marker in "" "1"; do
+    doc_env=()
+    [[ -z "${doc_marker}" ]] || doc_env=(CLAUDECODE="${doc_marker}")
+    doc_run json "${doc_env[@]}"
+    doc_json="${DOC_OUT}"; doc_jrc="${DOC_RC}"
+    doc_run text "${doc_env[@]}"
+    if (( doc_jrc == 0 && DOC_RC == 0 )) \
+      && jq -e --arg v "${ver}" '
+        .features.npm_project_lane == "on"
+        and .features.npm_project_lane_readiness.state == "ready"
+        and .features.npm_project_lane_readiness.ready == true
+        and .features.npm_project_lane_readiness.npm_version == $v
+        and (.features.npm_project_lane_readiness.causes | length == 0)
+      ' <<<"${doc_json}" >/dev/null 2>&1 \
+      && grep -Fq "  npm project lane: on, ready (npm ${ver})" <<<"${DOC_OUT}" \
+      && [[ -z "$(find "${doc_cwd}" -mindepth 1 2>/dev/null)" ]]; then
+      pass "${ver}: L8a clean user npmrc reads ready (CLAUDECODE=${doc_marker:-unset})"
+    else
+      fail "${ver}: L8a rc=${doc_jrc}/${DOC_RC} (CLAUDECODE=${doc_marker:-unset}) readiness=$(jq -c '.features.npm_project_lane_readiness' <<<"${doc_json}" 2>/dev/null)"
+    fi
+  done
+
+  # L8b: start-up setting hidden by npm's redaction (node-options=--title=<uuid>) -> not ready, names node-options, never prints uuid
+  doc_uuid="7c4a9b1e-3d2f-4e8a-9b1c-5f6e7d8c9a0b"
+  printf 'node-options=--title=%s\n' "${doc_uuid}" > "${STUB_HOME}/.npmrc"
+  doc_run json
+  doc_json="${DOC_OUT}"; doc_jerr="${DOC_ERR}"; doc_jrc="${DOC_RC}"
+  doc_run text
+  if (( doc_jrc == 0 && DOC_RC == 0 )) \
+    && jq -e '
+      .features.npm_project_lane_readiness
+      | .state == "not_ready" and .ready == false
+      and any(.causes[]; .code == "startup" and .key == "node-options" and .layer == "user")
+    ' <<<"${doc_json}" >/dev/null 2>&1 \
+    && grep -Fq '  npm project lane: on, NOT READY for this machine' <<<"${DOC_OUT}" \
+    && grep -Fq 'node-options' <<<"${DOC_OUT}" \
+    && ! grep -Fq "${doc_uuid}" <<<"${doc_json}${doc_jerr}${DOC_OUT}${DOC_ERR}"; then
+    pass "${ver}: L8b hidden start-up setting (node-options) reads not ready, names node-options, hides value"
+  else
+    fail "${ver}: L8b rc=${doc_jrc}/${DOC_RC} readiness=$(jq -c '.features.npm_project_lane_readiness' <<<"${doc_json}" 2>/dev/null)"
+  fi
+
+  # L8c: reference to a control variable (${PWD}) -> not ready, names variable PWD
+  printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=${PWD}\n' "${PORT1}" > "${STUB_HOME}/.npmrc"
+  doc_run json
+  doc_json="${DOC_OUT}"; doc_jrc="${DOC_RC}"
+  doc_run text
+  if (( doc_jrc == 0 && DOC_RC == 0 )) \
+    && jq -e '
+      .features.npm_project_lane_readiness
+      | .state == "not_ready" and .ready == false
+      and any(.causes[]; .code == "control_variable" and .variable == "PWD" and .layer == "user")
+    ' <<<"${doc_json}" >/dev/null 2>&1 \
+    && grep -Fq '${PWD}' <<<"${DOC_OUT}"; then
+    pass "${ver}: L8c control variable reference (\${PWD}) reads not ready and names PWD"
+  else
+    fail "${ver}: L8c rc=${doc_jrc}/${DOC_RC} readiness=$(jq -c '.features.npm_project_lane_readiness' <<<"${doc_json}" 2>/dev/null)"
+  fi
+
+  # L8d: environment-backed credential in user npmrc, set or unset -> ready, never leaks secret
+  doc_secret="MADEUP_LIVE_DOCTOR_SECRET_84a1b2"
+  printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=${CORP_TOKEN_VAR}\n' "${PORT1}" > "${STUB_HOME}/.npmrc"
+  doc_run json CORP_TOKEN_VAR="${doc_secret}"
+  doc_json="${DOC_OUT}"; doc_jerr="${DOC_ERR}"; doc_jrc="${DOC_RC}"
+  doc_run text CORP_TOKEN_VAR="${doc_secret}"
+  if (( doc_jrc == 0 && DOC_RC == 0 )) \
+    && jq -e --arg v "${ver}" '.features.npm_project_lane_readiness | .state == "ready" and .ready == true and .npm_version == $v and (.causes | length == 0)' <<<"${doc_json}" >/dev/null 2>&1 \
+    && ! grep -Fq "${doc_secret}" <<<"${doc_json}${doc_jerr}${DOC_OUT}${DOC_ERR}"; then
+    pass "${ver}: L8d env-referenced credential in user npmrc (set) reads ready and hides value"
+  else
+    fail "${ver}: L8d (set) rc=${doc_jrc}/${DOC_RC} readiness=$(jq -c '.features.npm_project_lane_readiness' <<<"${doc_json}" 2>/dev/null)"
+  fi
+  doc_run json
+  doc_json="${DOC_OUT}"; doc_jrc="${DOC_RC}"
+  doc_run text
+  if (( doc_jrc == 0 && DOC_RC == 0 )) \
+    && jq -e --arg v "${ver}" '.features.npm_project_lane_readiness | .state == "ready" and .ready == true and .npm_version == $v and (.causes | length == 0)' <<<"${doc_json}" >/dev/null 2>&1; then
+    pass "${ver}: L8d env-referenced credential in user npmrc (unset) reads ready"
+  else
+    fail "${ver}: L8d (unset) rc=${doc_jrc}/${DOC_RC} readiness=$(jq -c '.features.npm_project_lane_readiness' <<<"${doc_json}" 2>/dev/null)"
+  fi
 done
 
 if (( TESTED_VERSIONS == 0 )); then
