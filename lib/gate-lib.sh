@@ -6312,11 +6312,12 @@ safe_gate_lane_readiness_cleanup() {
 # session environment selectors/destinations/NODE_OPTIONS, private storage,
 # required binaries, cooldown policy, private-registry stores, and the
 # user/global npm configuration discovery, audit, and platform selection.
-# Writes temporary probe files only under TMPDIR (safe's cache tmp) and removes
-# them on normal exit and on HUP/INT/TERM.
+# Writes temporary probe files only in the scratch directory its caller made
+# under TMPDIR (safe's cache tmp) and passes as $2; removes it on normal exit
+# and on HUP/INT/TERM, and the caller removes it again whatever ended the reading.
 # Prints one JSON object: {state, ready, npm_version, causes}.
 safe_gate_lane_readiness() {
-  local check_dir="${1:-.}"
+  local check_dir="${1:-.}" given_scratch="${2:-}" entry=""
   local -a causes=()
   local npm_version="" scratch="" rc=0 value="" t=""
   local has_ws_env=0 has_bad_cfg_dest=0 runtime_ok=0 cap_ok=0
@@ -6474,7 +6475,21 @@ safe_gate_lane_readiness() {
         "temporary directory cannot be resolved to an absolute path" \
         "give TMPDIR an absolute path and retry")")
     else
-      scratch="$(safe_scratch_ensure; mktemp -d "${tmp_root}/safe-gate-project-lane.XXXXXX" 2>/dev/null)" || scratch=""
+      # The scratch directory is the caller's ($2; bin/safe makes it and removes it whatever ends this reading,
+      # the deadline's KILL included, which no trap here survives). It is taken only as that caller makes it: a
+      # real directory of the user's, empty, directly under safe's temporary directory, with the lane's own name.
+      # This function never makes one: with none given, the reading says it has no scratch.
+      scratch=""
+      if [[ -n "${given_scratch}" && -d "${given_scratch}" && ! -L "${given_scratch}" && -O "${given_scratch}" ]]; then
+        scratch="$(realpath -- "${given_scratch}" 2>/dev/null)" || scratch=""
+        if [[ "${scratch}" != "${tmp_root}/safe-gate-project-lane."* || "${scratch#"${tmp_root}/"}" == */* ]]; then
+          scratch=""
+        else
+          for entry in "${scratch}"/* "${scratch}"/.[!.]* "${scratch}"/..?*; do
+            if [[ -e "${entry}" || -L "${entry}" ]]; then scratch=""; break; fi
+          done
+        fi
+      fi
       if [[ -z "${scratch}" || ! -d "${scratch}" ]]; then
         causes+=("$(safe_gate_lane_readiness_cause_json "scratch_unavailable" "TMPDIR" "runtime" "" \
           "cannot allocate temporary probe directory" \

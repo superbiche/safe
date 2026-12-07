@@ -2042,17 +2042,27 @@ doctor_project_lane_readiness_json() {
   local deadline="${SAFE_DOCTOR_LANE_READINESS_TIMEOUT}"
   local out="" rc=0
   out="$(
-    probe_pid=""
+    probe_pid="" probe_scratch=""
     probe_stop() {
       if [[ -n "$probe_pid" ]]; then
         kill -TERM -- "-$probe_pid" 2>/dev/null || kill -TERM "$probe_pid" 2>/dev/null || true
         wait "$probe_pid" 2>/dev/null || true
       fi
     }
+    # The scratch directory is this shell's, not the reading's (review round 2, F4). When a child of the reading
+    # ignores TERM, `timeout --kill-after` kills the reading's whole process group and no trap of the reading runs.
+    # This shell is outside that group: it makes the directory, hands it over, and removes it whatever ends the
+    # reading. A doctor killed alone by its pid leaves this shell and the reading to the deadline, which ends both.
+    probe_done() {
+      [[ -z "$probe_scratch" ]] || rm -rf -- "$probe_scratch" 2>/dev/null || true
+    }
+    trap 'probe_done' EXIT
     trap 'probe_stop; exit 129' HUP
     trap 'probe_stop; exit 130' INT
     trap 'probe_stop; exit 143' TERM
-    ( safe_exec "$timeout_bin" --kill-after=2s "${deadline}s" "$SAFE_DIR/safe" doctor --lane-readiness-probe ) 2>/dev/null &
+    safe_scratch_ensure
+    probe_scratch="$(mktemp -d "${TMPDIR:-/tmp}/safe-gate-project-lane.XXXXXX" 2>/dev/null)" || probe_scratch=""
+    ( safe_exec "$timeout_bin" --kill-after=2s "${deadline}s" "$SAFE_DIR/safe" doctor --lane-readiness-probe "$probe_scratch" ) 2>/dev/null &
     probe_pid=$!
     wait "$probe_pid"
   )" || rc=$?
@@ -2613,14 +2623,16 @@ cmd_doctor() {
         shift
         ;;
       --lane-readiness-probe)
+        # Internal: the reading itself, started by doctor_project_lane_readiness_json under its deadline, with
+        # the scratch directory that caller made and will remove. Without one the reading reports that it has none.
         shift
-        [[ $# -eq 0 ]] || die "unexpected argument for doctor --lane-readiness-probe: $1"
-        local lib=""
+        [[ $# -le 1 ]] || die "unexpected argument for doctor --lane-readiness-probe: $2"
+        local lib="" probe_scratch="${1-}"
         lib="$(gate_lib_path)" || exit 1
         set +e
         # shellcheck source=/dev/null
         source "$lib" >/dev/null 2>&1 || exit 1
-        safe_gate_lane_readiness "."
+        safe_gate_lane_readiness "." "${probe_scratch}"
         exit $?
         ;;
       -*)

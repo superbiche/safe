@@ -20449,7 +20449,8 @@ if [[ "${1:-}" == */lane-probe.cjs ]]; then
       safe_test_lane_config_reply "$1" "$2" "$3" "$(/usr/bin/cat)"
       rc=$?
       if [[ "${mode}" == "config-audit" && -n "${HOME:-}" && -f "${HOME}/.stub-pause-after-audit" ]]; then
-        printf 'PAUSED\n' > "${HOME}/.stub-paused"
+        [[ ! -f "${HOME}/.stub-pause-ignores-term" ]] || trap '' TERM
+        printf '%s\n' "$$" > "${HOME}/.stub-paused"
         exec /usr/bin/sleep 60
       fi
       exit "${rc}"
@@ -21077,6 +21078,58 @@ case_doctor_project_lane_interrupt_cleans_scratch() {
   leftover="$(find "${cache}/tmp" -maxdepth 1 -name 'safe-gate-project-lane.*' 2>/dev/null || true)"
   if [[ -n "${leftover}" ]]; then
     fail "$FUNCNAME (scratch left behind after SIGTERM: ${leftover})"; return
+  fi
+
+  # 2. The deadline's KILL (review round 2, F4). The stand-in ignores TERM, so `timeout --kill-after` kills the
+  # reading's whole process group and no trap of the reading runs. The doctor owns the scratch directory from
+  # outside that group and removes it: exit 0, the deadline's cause, no process and no scratch left.
+  local layout_k cache_k out_json rc=0 paused_pid=""
+  layout_k="$(SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}" safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/layout-k" \
+    --seam SAFE_DOCTOR_LANE_READINESS_TIMEOUT \
+    --roots-under "${CASE_DIR}/roots-k" --operator-home "${rh}")" || { fail "$FUNCNAME (layout-k)"; return; }
+  cache_k="$(safe_test_root "${layout_k}" cache)"
+  : > "${rh}/.stub-pause-ignores-term"
+  rm -f "${rh}/.stub-paused"
+  out_json="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" \
+    SAFE_DOCTOR_LANE_READINESS_TIMEOUT=2 "${layout_k}/safe" doctor --json 2>"${ERR_FILE}")" || rc=$?
+  [[ -r "${rh}/.stub-paused" ]] && IFS= read -r paused_pid < "${rh}/.stub-paused" || paused_pid=""
+  leftover="$(find "${cache_k}/tmp" -maxdepth 1 -name 'safe-gate-project-lane.*' 2>/dev/null || true)"
+  if (( rc != 0 )) || [[ ! "${paused_pid}" =~ ^[0-9]+$ ]] \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "readiness_timeout")' <<<"${out_json}" >/dev/null 2>&1 \
+    || kill -0 "${paused_pid}" 2>/dev/null || [[ -n "${leftover}" ]]; then
+    [[ ! "${paused_pid}" =~ ^[0-9]+$ ]] || kill -9 "${paused_pid}" 2>/dev/null || true
+    fail "$FUNCNAME (the deadline's KILL: rc=${rc} paused=${paused_pid} leftover=${leftover} reading=$(jq -c '.features.npm_project_lane_readiness' <<<"${out_json}" 2>/dev/null))"; return
+  fi
+
+  # 3. The doctor killed alone, by its pid. Nothing forwards that signal, so the reading goes on to its deadline,
+  # which ends it; nothing is left then. A bound (the deadline and its two seconds), not an immediate removal.
+  rm -f "${rh}/.stub-pause-ignores-term" "${rh}/.stub-paused"
+  (
+    cd -- "${cwd}" || exit 125
+    exec setsid env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" SAFE_DOCTOR_LANE_READINESS_TIMEOUT=3 "${layout_k}/safe" doctor --json
+  ) >"${OUT_FILE}" 2>"${ERR_FILE}" </dev/null &
+  doc_pid=$!
+  for (( i = 0; i < 100; i++ )); do
+    [[ -s "${rh}/.stub-paused" ]] && break
+    sleep 0.1
+  done
+  paused_pid=""
+  [[ -r "${rh}/.stub-paused" ]] && IFS= read -r paused_pid < "${rh}/.stub-paused" || paused_pid=""
+  if [[ ! "${paused_pid}" =~ ^[0-9]+$ ]]; then
+    kill -9 -- "-${doc_pid}" 2>/dev/null || kill -9 "${doc_pid}" 2>/dev/null || true
+    wait "${doc_pid}" 2>/dev/null || true
+    fail "$FUNCNAME (killed alone: the reading never reached its pause)"; return
+  fi
+  kill -TERM "${doc_pid}" 2>/dev/null || true
+  wait "${doc_pid}" 2>/dev/null || true
+  for (( i = 0; i < 120; i++ )); do
+    leftover="$(find "${cache_k}/tmp" -maxdepth 1 -name 'safe-gate-project-lane.*' 2>/dev/null || true)"
+    [[ -z "${leftover}" ]] && ! kill -0 "${paused_pid}" 2>/dev/null && break
+    sleep 0.1
+  done
+  if [[ -n "${leftover}" ]] || kill -0 "${paused_pid}" 2>/dev/null; then
+    kill -9 "${paused_pid}" 2>/dev/null || true
+    fail "$FUNCNAME (killed alone: after the deadline, leftover=${leftover} paused=${paused_pid})"; return
   fi
   pass "$FUNCNAME"
 }
