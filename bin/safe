@@ -325,6 +325,9 @@ safe_tools_missing_note() {
 # the default the code names applies; checked once, at the start, for the names this program reads.
 SAFE_DEADLINE_FLOOR=5
 SAFE_DEADLINE_DEFAULT_FLOORS=1   # 0 only in the copy a test lays out with --floor: its short deadlines
+# Deadline (seconds) for the npm project lane readiness reading in `safe doctor` (ticket 2831, F2).
+# Overridden only in test layouts via `safe_test_layout --seam SAFE_DOCTOR_LANE_READINESS_TIMEOUT`.
+SAFE_DOCTOR_LANE_READINESS_TIMEOUT=15
 safe_deadlines_normalize() {
   local name value floor default
   for name in SAFE_AUDIT_SOCKET_TIMEOUT SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT SAFE_INSTALL_TIMEOUT_SECONDS SAFE_HOST_ALLOW_REVIEW_TIMEOUT SAFE_RUN_PREFLIGHT_TIMEOUT SAFE_AUDIT_SSH_CONNECT_TIMEOUT; do
@@ -1992,9 +1995,9 @@ doctor_project_lane_state() {
 
 # Read-only, offline readiness reading for the npm project lane (ticket 2831).
 # When the lane is off, returns state "off" without loading the gate library or
-# running any probe. When on, sources the gate library beside safe in a subshell
-# and calls safe_gate_lane_readiness so the reading and the lane call the same
-# functions and cannot disagree.
+# running any probe. When on, runs `safe doctor --lane-readiness-probe` under a
+# bounded timeout (`safe_start timeout --kill-after=2s`) so a stalled version
+# manager or probe cannot hang `safe doctor` or `install.sh`.
 doctor_project_lane_readiness_json() {
   local lane_state="$1"
   if [[ "$lane_state" == "off" ]]; then
@@ -2018,13 +2021,57 @@ doctor_project_lane_readiness_json() {
     }'
     return 0
   fi
-  local out=""
+  local timeout_bin=""
+  timeout_bin="$(command -v timeout 2>/dev/null)" || timeout_bin=""
+  if [[ -z "$timeout_bin" || ! -x "$timeout_bin" ]]; then
+    jq -cn '{
+      state: "not_ready",
+      ready: false,
+      npm_version: null,
+      causes: [{
+        code: "missing_tool",
+        key: "timeout",
+        layer: "runtime",
+        variable: null,
+        detail: "required plain tool timeout is missing from safe'\''s system PATH",
+        remedy: "install coreutils and retry"
+      }]
+    }'
+    return 0
+  fi
+  local deadline="${SAFE_DOCTOR_LANE_READINESS_TIMEOUT}"
+  local out="" rc=0
   out="$(
-    set +e
-    # shellcheck source=/dev/null
-    source "$lib" >/dev/null 2>&1 || exit 1
-    safe_gate_lane_readiness "."
-  )" || out=""
+    probe_pid=""
+    probe_stop() {
+      if [[ -n "$probe_pid" ]]; then
+        kill -TERM -- "-$probe_pid" 2>/dev/null || kill -TERM "$probe_pid" 2>/dev/null || true
+        wait "$probe_pid" 2>/dev/null || true
+      fi
+    }
+    trap 'probe_stop; exit 129' HUP
+    trap 'probe_stop; exit 130' INT
+    trap 'probe_stop; exit 143' TERM
+    ( safe_exec "$timeout_bin" --kill-after=2s "${deadline}s" "$SAFE_DIR/safe" doctor --lane-readiness-probe ) 2>/dev/null &
+    probe_pid=$!
+    wait "$probe_pid"
+  )" || rc=$?
+  if (( rc == 124 || rc == 137 )); then
+    jq -cn --arg d "${deadline}" '{
+      state: "not_ready",
+      ready: false,
+      npm_version: null,
+      causes: [{
+        code: "readiness_timeout",
+        key: "npm",
+        layer: "runtime",
+        variable: null,
+        detail: ("the npm project lane readiness check did not finish within " + $d + "s (a version manager or npm probe may be hanging)"),
+        remedy: "run mise which npm (or npm --version) in this directory to see what hangs"
+      }]
+    }'
+    return 0
+  fi
   if jq -e -s 'length == 1 and (.[0] | type == "object" and (.state | type == "string") and (.ready | type == "boolean") and (.causes | type == "array"))' <<<"$out" >/dev/null 2>&1; then
     printf '%s\n' "$out"
   else
@@ -2038,7 +2085,7 @@ doctor_project_lane_readiness_json() {
         layer: "runtime",
         variable: null,
         detail: "the npm project lane readiness check could not complete",
-        remedy: "rerun install.sh or set install.project_lane to false in the run configuration"
+        remedy: "rerun install.sh"
       }]
     }'
   fi
@@ -2564,6 +2611,17 @@ cmd_doctor() {
       --json)
         json_mode=1
         shift
+        ;;
+      --lane-readiness-probe)
+        shift
+        [[ $# -eq 0 ]] || die "unexpected argument for doctor --lane-readiness-probe: $1"
+        local lib=""
+        lib="$(gate_lib_path)" || exit 1
+        set +e
+        # shellcheck source=/dev/null
+        source "$lib" >/dev/null 2>&1 || exit 1
+        safe_gate_lane_readiness "."
+        exit $?
         ;;
       -*)
         die "unknown doctor flag: $1"

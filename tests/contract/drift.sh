@@ -782,6 +782,14 @@ issue_call = re.search(r'(?m)^  safe_gate_lane_config_cause_detail "\$\{cause\}"
 assert issue_call is not None
 write("lane-config-issue-bypasses-shared-wording",
       src[:issue_call.start()] + '  rc=0\n' + src[issue_call.end():])
+issue_arg = re.search(r'safe_gate_project_lane_unsupported "\$\{verb\}" "\$\{SAFE_GATE_LANE_CONFIG_DETAIL\}"', src)
+assert issue_arg is not None
+write("lane-config-issue-appends-to-detail",
+      src[:issue_arg.start()] + 'safe_gate_project_lane_unsupported "${verb}" "${SAFE_GATE_LANE_CONFIG_DETAIL} extra"' + src[issue_arg.end():])
+ro_storage = re.search(r'safe_gate_lane_storage_check readonly', src)
+assert ro_storage is not None
+write("readiness-creates-lane-storage",
+      src[:ro_storage.start()] + 'safe_gate_lane_storage_check create' + src[ro_storage.end():])
 PY
   # every fixture the program above wrote is checked: a fixture cannot be written and left out of a list
   local file count=0
@@ -793,7 +801,7 @@ PY
       bad="${bad} ${name%.sh}"
     fi
   done
-  (( count >= 86 )) || bad="${bad} (only ${count} fixtures were written)"
+  (( count >= 88 )) || bad="${bad} (only ${count} fixtures were written)"
   if [[ -z "${bad}" ]]; then
     pass "$FUNCNAME"
   else
@@ -939,8 +947,11 @@ import sys
 
 src = Path(sys.argv[1]).read_text()
 fn = src.split("doctor_project_lane_readiness_json() {", 1)[1].split("\n}", 1)[0]
-if 'safe_gate_lane_readiness "."' not in fn:
-    sys.exit("doctor_project_lane_readiness_json does not call safe_gate_lane_readiness")
+if 'safe_exec "$timeout_bin" --kill-after=2s' not in fn or 'doctor --lane-readiness-probe' not in fn:
+    sys.exit("doctor_project_lane_readiness_json does not run bounded doctor --lane-readiness-probe via safe_exec timeout")
+cmd = src.split("cmd_doctor() {", 1)[1].split("\n}", 1)[0]
+if '--lane-readiness-probe)' not in cmd or 'safe_gate_lane_readiness "."' not in cmd:
+    sys.exit("cmd_doctor --lane-readiness-probe does not call safe_gate_lane_readiness")
 DOC
   then
     pass "$FUNCNAME"

@@ -5678,7 +5678,25 @@ if (mode === 'npm-run') {
   const runtimeEnv = { ...process.env }
   const layers = ['builtin', 'global', 'user', 'project', 'env', 'cli']
   const expandLayers = layers.slice(1)
-  const safeLabel = (label) => /^[A-Za-z0-9_@./:-]+$/.test(label) ? label : '(unprintable)'
+  const safeLabel = (label) => {
+    if (typeof label !== 'string' || !label || /[\s\x00-\x1f\x7f\\]/.test(label)) return '(unprintable)'
+    if (label.startsWith('//')) {
+      const idx = label.lastIndexOf('/:')
+      if (idx < 2) return '(unprintable)'
+      const prefix = label.slice(0, idx + 1)
+      const setting = label.slice(idx + 2)
+      if (!/^[A-Za-z0-9_.-]+$/.test(setting)) return '(unprintable)'
+      try {
+        const u = new URL('https:' + prefix)
+        if (!u.host || !/^[A-Za-z0-9._:\[\]-]+$/.test(u.host)) return '(unprintable)'
+        const hasPath = u.pathname !== '/' || u.search !== '' || u.hash !== ''
+        return `//${u.host}${hasPath ? '/.../' : '/'}:${setting}`
+      } catch {
+        return '(unprintable)'
+      }
+    }
+    return /^[A-Za-z0-9_@./:-]+$/.test(label) ? label : '(unprintable)'
+  }
   const active = (value) => value != null && value !== '' && value !== false
   const getKeys = (cfg) => new Set([...cfg.data.values()].flatMap(({ data }) => Object.keys(data)))
   const load = async (cwd, argv, pwd) => {
@@ -6274,22 +6292,33 @@ safe_gate_lane_readiness_config_cause() {
   safe_gate_lane_readiness_cause_json "${cause}" "${key}" "${layer}" "${variable}" "${detail}" "${remedy}"
 }
 
+# Removes the readiness reading's temporary scratch directory (ticket 2831, F4).
+safe_gate_lane_readiness_cleanup() {
+  if [[ -n "${SAFE_GATE_LANE_SCRATCH:-}" ]]; then
+    rm -rf -- "${SAFE_GATE_LANE_SCRATCH}" 2>/dev/null || true
+    SAFE_GATE_LANE_SCRATCH=""
+  fi
+}
+
 # Read-only, offline readiness reading for the npm project lane (ticket 2831).
 # Runs the lane's own early checks against this machine, this session, and the
 # directory safe doctor is run in ($1): launcher resolution, capability floor,
-# session environment selectors/destinations/NODE_OPTIONS, cooldown policy, and
-# the user/global npm configuration discovery and audit. Writes nothing outside
-# its temporary scratch directory under TMPDIR, which it removes before returning.
+# session environment selectors/destinations/NODE_OPTIONS, private storage,
+# required binaries, cooldown policy, private-registry stores, and the
+# user/global npm configuration discovery, audit, and platform selection.
+# Writes temporary probe files only under TMPDIR (safe's cache tmp) and removes
+# them on normal exit and on HUP/INT/TERM.
 # Prints one JSON object: {state, ready, npm_version, causes}.
 safe_gate_lane_readiness() {
   local check_dir="${1:-.}"
   local -a causes=()
   local npm_version="" scratch="" rc=0 value="" t=""
-  local has_ws_env=0 has_bad_cfg_dest=0 runtime_ok=0 cap_ok=0
+  local has_ws_env=0 has_bad_cfg_dest=0 runtime_ok=0 cap_ok=0 storage_paths_rc=0
 
   safe_gate_lane_discard_inherited
+  SAFE_GATE_LANE_SCRATCH=""
 
-  for t in mktemp realpath rm grep sed head tr dirname basename; do
+  for t in mktemp realpath rm grep sed head tr dirname basename stat id; do
     if ! command -v "${t}" >/dev/null 2>&1; then
       causes+=("$(safe_gate_lane_readiness_cause_json "missing_tool" "${t}" "runtime" "" \
         "required plain tool ${t} is missing from safe's system PATH" \
@@ -6300,6 +6329,12 @@ safe_gate_lane_readiness() {
     jq -cn --argjson causes "$(printf '%s\n' "${causes[@]}" | jq -sc '.')" \
       '{state: "not_ready", ready: false, npm_version: null, causes: $causes}'
     return 0
+  fi
+
+  if ! command -v flock >/dev/null 2>&1; then
+    causes+=("$(safe_gate_lane_readiness_cause_json "missing_tool" "flock" "runtime" "" \
+      "flock is unavailable, so the lane cannot lock projects" \
+      "install util-linux and retry")")
   fi
 
   local project_dir=""
@@ -6313,6 +6348,30 @@ safe_gate_lane_readiness() {
   fi
   project_dir="${project_dir%x}"
   project_dir="${project_dir%$'\n'}"
+  if [[ "${project_dir}" == *$'\n'* ]]; then
+    causes+=("$(safe_gate_lane_readiness_cause_json "cwd_newline" "cwd" "runtime" "" \
+      "the working directory path contains a newline, so the lane cannot capture it exactly" \
+      "run from a directory whose path contains no newline")")
+  fi
+
+  # Lane data/temp path and private storage checks (the same functions the lane calls,
+  # in read-only mode so nothing is created or modified under the data root).
+  storage_paths_rc=0
+  safe_gate_lane_storage_paths_ok "${project_dir}" || storage_paths_rc=$?
+  if (( storage_paths_rc == 2 )); then
+    causes+=("$(safe_gate_lane_readiness_cause_json "storage_path_invalid" "data_root" "runtime" "" \
+      "safe's data or temporary directory cannot be made absolute" \
+      "give TMPDIR an absolute path or rerun install.sh with an absolute --data-dir")")
+  elif (( storage_paths_rc == 3 )); then
+    causes+=("$(safe_gate_lane_readiness_cause_json "storage_overlaps_cwd" "data_root" "runtime" "" \
+      "safe's data directory or temporary directory overlaps the current directory" \
+      "run from a directory outside safe's data root and set TMPDIR outside the project")")
+  fi
+  if ! safe_gate_lane_storage_check readonly; then
+    causes+=("$(safe_gate_lane_readiness_cause_json "lane_storage_unavailable" "data_root" "runtime" "" \
+      "safe's lane storage cannot be established as private" \
+      "ensure safe's data directory and project-lane subdirectories are writable, user-owned directories (not symlinks)")")
+  fi
 
   # Session environment checks (the same functions the lane calls).
   while IFS= read -r value; do
@@ -6386,6 +6445,22 @@ safe_gate_lane_readiness() {
     core_ok=1
   fi
 
+  if [[ -z "${SAFE_DIR:-}" || ! -x "${SAFE_DIR}/safe-audit" ]]; then
+    causes+=("$(safe_gate_lane_readiness_cause_json "safe_audit_unavailable" "safe-audit" "runtime" "" \
+      "the advisory reader (safe-audit) is missing beside safe" \
+      "rerun install.sh")")
+  fi
+
+  if (( core_ok )); then
+    rc=0
+    "${safe_core}" project-admit --private-origins >/dev/null 2>&1 || rc=$?
+    if (( rc == 100 )); then
+      causes+=("$(safe_gate_lane_readiness_cause_json "private_store_unreadable" "private-registries" "config" "" \
+        "the private-registry stores cannot be read (private-registries.json, private-follow-state.json, or follow.signers)" \
+        "repair the store files or set follow.signers to a list of fingerprints at an operator terminal")")
+    fi
+  fi
+
   local cooldown_days=3 cooldown_fix=exempt policy_out="" policy_rc=0
   policy_out="$(safe_gate_project_lane_cooldown_policy)" || policy_rc=$?
   if (( policy_rc != 0 )); then
@@ -6411,6 +6486,10 @@ safe_gate_lane_readiness() {
           "fix temporary storage and retry")")
       else
         SAFE_GATE_LANE_SCRATCH="${scratch}"
+        trap 'safe_gate_lane_readiness_cleanup' EXIT
+        trap 'safe_gate_lane_readiness_cleanup; exit 129' HUP
+        trap 'safe_gate_lane_readiness_cleanup; exit 130' INT
+        trap 'safe_gate_lane_readiness_cleanup; exit 143' TERM
         local snap="${scratch}/snapshot" proj="${scratch}/projection" frozen="${scratch}/frozen"
         mkdir -p -- "${scratch}/neutral" "${snap}" "${proj}" "${frozen}" 2>/dev/null || true
 
@@ -6473,6 +6552,11 @@ safe_gate_lane_readiness() {
                 "npm's effective configuration cannot be read" \
                 "fix npm configuration or rerun install.sh")")
             else
+              if ! safe_gate_lane_selection "$(jq -c '.platform' "${config_answer}" 2>/dev/null)"; then
+                causes+=("$(safe_gate_lane_readiness_cause_json "platform_selection_unreadable" "npm" "runtime" "" \
+                  "an npm whose platform selection cannot be read from its Node runtime" \
+                  "repair the Node/npm installation and retry")")
+              fi
               local eff_reg=""
               eff_reg="$(jq -r '.registries.registry // ""' "${config_answer}" 2>/dev/null)" || eff_reg=""
               if [[ "${eff_reg}" != "https://registry.npmjs.org/" && "${eff_reg}" != "https://registry.npmjs.org" ]]; then
@@ -6483,7 +6567,7 @@ safe_gate_lane_readiness() {
             fi
           fi
         fi
-        rm -rf -- "${scratch}" 2>/dev/null || true
+        safe_gate_lane_readiness_cleanup
       fi
     fi
   fi
@@ -8778,16 +8862,76 @@ safe_gate_lane_replay_signal() {
   safe_gate_lane_signal "${SAFE_GATE_LANE_SIGNAL}" "${SAFE_GATE_LANE_SIGNAL_STATUS}"
 }
 
+# Shared check for safe's private lane storage (ticket 2831, F3):
+#   $1 = create   -> establishes the directory (mkdir -p -m 700, chmod 700) and verifies it
+#   $1 = readonly -> creates and changes nothing; judges what exists as the lane does
+#                    (real directory, never a link, owned by the user) and checks whether
+#                    a missing path can be created under its nearest existing ancestor.
+safe_gate_lane_private_dir_verify() {
+  local mode="$1" path="$2" uid=""
+  uid="$(id -u 2>/dev/null)" || return 1
+  [[ ! -L "${path}" ]] || return 1
+  if [[ "${mode}" == "create" ]]; then
+    mkdir -p -m 700 -- "${path}" 2>/dev/null || return 1
+    [[ -d "${path}" && ! -L "${path}" ]] || return 1
+    [[ "$(stat -c '%u' -- "${path}" 2>/dev/null)" == "${uid}" ]] || return 1
+    chmod 700 -- "${path}" 2>/dev/null || return 1
+    [[ "$(stat -c '%a' -- "${path}" 2>/dev/null)" == "700" ]]
+    return $?
+  fi
+  if [[ -e "${path}" || -L "${path}" ]]; then
+    [[ -d "${path}" && ! -L "${path}" ]] || return 1
+    [[ "$(stat -c '%u' -- "${path}" 2>/dev/null)" == "${uid}" ]] || return 1
+    return 0
+  fi
+  local anc="${path%/*}"
+  [[ -n "${anc}" ]] || anc="/"
+  while [[ ! -e "${anc}" && ! -L "${anc}" && "${anc}" != "/" ]]; do
+    anc="${anc%/*}"
+    [[ -n "${anc}" ]] || anc="/"
+  done
+  [[ -d "${anc}" && ! -L "${anc}" && -w "${anc}" && -x "${anc}" ]]
+}
+
 # Private storage of safe's own, outside the project, checked before use: a real
 # directory (never a link), the user's, closed to group and others.
 safe_gate_lane_private_dir() {
-  local path="$1"
-  [[ ! -L "${path}" ]] || return 1
-  mkdir -p -m 700 -- "${path}" 2>/dev/null || return 1
-  [[ -d "${path}" && ! -L "${path}" ]] || return 1
-  [[ "$(stat -c '%u' -- "${path}" 2>/dev/null)" == "$(id -u)" ]] || return 1
-  chmod 700 -- "${path}" 2>/dev/null || return 1
-  [[ "$(stat -c '%a' -- "${path}" 2>/dev/null)" == "700" ]]
+  safe_gate_lane_private_dir_verify create "$1"
+}
+
+# Checks (mode=readonly) or establishes (mode=create) safe's private lane
+# storage (data_root and its four project-lane directories). Both the lane
+# runner and the readiness reading call this one function (ticket 2831, F3).
+safe_gate_lane_storage_check() {
+  local mode="$1" data_root="${2:-}"
+  if [[ -z "${data_root}" ]]; then
+    data_root="$(realpath -m -- "${SAFE_ROOT_DATA:-}" 2>/dev/null)" || data_root=""
+  fi
+  [[ "${data_root}" == /* ]] || return 1
+  local lane_dir="${data_root}/project-lane"
+  [[ ! -L "${data_root}" ]] || return 1
+  safe_gate_lane_private_dir_verify "${mode}" "${lane_dir}" \
+    && safe_gate_lane_private_dir_verify "${mode}" "${lane_dir}/npm-cache" \
+    && safe_gate_lane_private_dir_verify "${mode}" "${lane_dir}/npm-logs" \
+    && safe_gate_lane_private_dir_verify "${mode}" "${lane_dir}/state"
+}
+
+# Shared path/overlap check for safe's data root and temporary directory against
+# a working directory ($1). Returns 0 if both are absolute and do not overlap $1,
+# 2 if either cannot be resolved to an absolute path, 3 if either overlaps $1.
+safe_gate_lane_storage_paths_ok() {
+  local project_dir="$1" data_root="" tmp_root="" lane_dir=""
+  data_root="$(realpath -m -- "${SAFE_ROOT_DATA:-}" 2>/dev/null)" || data_root=""
+  tmp_root="$(realpath -m -- "${TMPDIR:-/tmp}" 2>/dev/null)" || tmp_root=""
+  if [[ "${data_root}" != /* || "${tmp_root}" != /* ]]; then
+    return 2
+  fi
+  lane_dir="${data_root}/project-lane"
+  if safe_gate_lane_inside "${data_root}" "${project_dir}" || safe_gate_lane_inside "${tmp_root}" "${project_dir}" \
+      || safe_gate_lane_project_inside "${project_dir}" "${lane_dir}" || safe_gate_lane_project_inside "${project_dir}" "${tmp_root}/safe-gate-project-lane."; then
+    return 3
+  fi
+  return 0
 }
 
 # True when a path is, or lies inside, the project directory.
@@ -9120,8 +9264,7 @@ safe_gate_project_lane_run() {
   fi
   # safe's own storage, established private and outside the project before the
   # first npm run: npm's cache and logs live there for every phase.
-  if [[ -L "${data_root}" ]] || ! safe_gate_lane_private_dir "${lane_dir}" || ! safe_gate_lane_private_dir "${lane_dir}/npm-cache" \
-      || ! safe_gate_lane_private_dir "${lane_dir}/npm-logs" || ! safe_gate_lane_private_dir "${lane_dir}/state"; then
+  if ! safe_gate_lane_storage_check create "${data_root}"; then
     safe_gate_project_lane_refuse 100 "${verb}" "safe's lane storage cannot be established as private (audit-infrastructure breakage, not a package finding)" "fix the safe data directory and retry — safe doctor"
     return $?
   fi

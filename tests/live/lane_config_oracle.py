@@ -202,6 +202,19 @@ def run_cases(node, npm_dir, original, root, never):
     check("exception does not match NPM_TOKEN prefix",
           (TOKEN_EXCEPTION, TOKEN_PREFIX),
           discover("control_variable", auth, auth + "=${NPM_TOKENS}\n"))
+    check("registry key path and userinfo redacted in label",
+          ("if (label.startsWith('//')) {", "if (false && label.startsWith('//')) {"),
+          lambda: (
+              matches(run("config-discover", discover_input,
+                          "//registry.example/MADEUP_PATH_TOK/:_authToken=${PWD}\n"),
+                      "control_variable", "//registry.example/.../:_authToken")
+              and matches(run("config-discover", discover_input,
+                              "//user:MADEUP_USER_TOK@registry.example:8443/:_authToken=${PWD}\n"),
+                          "control_variable", "//registry.example:8443/:_authToken")
+              and matches(run("config-discover", discover_input,
+                              "//bad host/MADEUP_BAD_TOK/:_authToken=${PWD}\n"),
+                          "control_variable", "(unprintable)")
+          ))
 
     checks = [
         ("relative TLS path", ("if (/^(?:\\/\\/.*:)?(?:certfile|keyfile)$/.test(key)", "if (false && /^(?:\\/\\/.*:)?(?:certfile|keyfile)$/.test(key)"),

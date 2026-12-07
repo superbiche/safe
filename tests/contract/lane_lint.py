@@ -52,11 +52,18 @@ Rules
   R7  a question has askers: the lane's outcome handler (query, ask, answer) is called only from the prompt functions and the
       one-shot question, and the prompt functions only from the loop that owns them.
   R8  the reserved statuses are never written as literals: they are raised through their helpers only.
-  R16 the project-lane readiness reading (safe_gate_lane_readiness, ticket 2831) cannot disagree with the lane: every early-step
-      check the lane runs before judging a project (every safe_gate_lane_env_* function in the file, plus runtime resolution,
-      allow-listed env builder, cooldown policy, capability probe, and the factored config-discover and config-audit helpers)
-      is called by BOTH safe_gate_project_lane_run and safe_gate_lane_readiness; neither calls config-discover or config-audit
-      directly through safe_gate_lane_probe_node*; and safe_gate_lane_readiness never writes to safe's data root.
+  R16 structural wiring of the project-lane readiness reading (safe_gate_lane_readiness, ticket 2831):
+      - What this lint holds: both safe_gate_project_lane_run and safe_gate_lane_readiness call every shared early helper
+        (every safe_gate_lane_env_* function in the file, runtime resolution, allow-listed env builder, private storage check,
+        cooldown policy, capability probe, factored config-discover/config-audit helpers, and platform selection); neither calls
+        config-discover or config-audit directly through safe_gate_lane_probe_node*; safe_gate_lane_readiness never writes
+        under safe's data root (no SAFE_ROOT_DATA, no safe_gate_lane_private_dir, no safe_gate_lane_storage_check create); and
+        configuration causes are worded in one function (safe_gate_lane_config_cause_detail) whose detail the lane caller passes
+        only as a whole argument.
+      - What this lint does NOT prove: runtime/semantic agreement (extra independent checks, dead branches, or differing exit
+        decisions). Semantic agreement is held behaviourally by the hermetic agreement table in tests/install/run.sh
+        (case_doctor_project_lane_agrees_with_lane) and the real-loader live agreement table in
+        tests/live/project_lane_private_origins.sh (L8).
 """
 import re
 import sys
@@ -500,7 +507,8 @@ def main(path, doc=None):
         problems.append("0::R2: the lane has no top-level question")
     elif not any(command_at(b, "safe_gate_project_lane_one_shot_question") and fn == "safe_gate_project_lane_conclude" for _, fn, _, b in lane):
         problems.append("0::R2: conclude does not ask the question")
-    # R16: the readiness reading and the lane call the same early-step checks
+    # R16: structural wiring of the readiness reading against the lane (semantic
+    # agreement is held behaviourally by the hermetic and live agreement tables).
     readiness_fn = "safe_gate_lane_readiness"
     if readiness_fn not in names:
         problems.append(f"0:{readiness_fn}:R16: the project-lane readiness function is missing")
@@ -509,10 +517,12 @@ def main(path, doc=None):
         shared_checks = env_checks + [
             "safe_gate_lane_resolve_runtime",
             "safe_gate_lane_build_env",
+            "safe_gate_lane_storage_check",
             "safe_gate_project_lane_cooldown_policy",
             "safe_gate_lane_capability",
             "safe_gate_lane_config_discover",
             "safe_gate_lane_config_audit",
+            "safe_gate_lane_selection",
         ]
         run_lines = [(n, t, b) for n, fn, t, b in lane if fn == RUNNER and not FN.match(t) and not b.lstrip().startswith("#")]
         readiness_lines = [(n, t, b) for n, fn, t, b in lane if fn == readiness_fn and not FN.match(t) and not b.lstrip().startswith("#")]
@@ -531,11 +541,12 @@ def main(path, doc=None):
                 if re.search(r"(?<![A-Za-z0-9_])safe_gate_lane_probe_node(?:_in)?\b.*\bconfig-(?:discover|audit)\b", b):
                     problems.append(f"{n}:{owner}:R16: calls config-discover/config-audit directly instead of the shared helper")
         for n, t, b in readiness_lines:
-            if "SAFE_ROOT_DATA" in t or command_at(b, "safe_gate_lane_private_dir"):
+            if "SAFE_ROOT_DATA" in t or command_at(b, "safe_gate_lane_private_dir") \
+                    or re.search(r"(?<![A-Za-z0-9_])safe_gate_lane_storage_check\s+(?!readonly(?![A-Za-z0-9_]))", b):
                 problems.append(f"{n}:{readiness_fn}:R16: the readiness reading must be read-only and never touch safe's data root")
         # R16 (wording): a configuration cause is worded in ONE place (safe_gate_lane_config_cause_detail),
         # called by both safe_gate_lane_config_issue and safe_gate_lane_readiness_config_cause; neither
-        # caller may re-word a cause description.
+        # caller may re-word or append to a cause description.
         detail_fn = "safe_gate_lane_config_cause_detail"
         if detail_fn not in names:
             problems.append(f"0:{detail_fn}:R16: the shared configuration cause wording function is missing")
@@ -550,8 +561,16 @@ def main(path, doc=None):
                         problems.append(f"{n}:{owner}:R16: assigns SAFE_GATE_LANE_CONFIG_DETAIL outside {detail_fn}")
                     if re.search(r"(?<![A-Za-z0-9_])detail=", stripped) and stripped != 'detail="${SAFE_GATE_LANE_CONFIG_DETAIL}"':
                         problems.append(f"{n}:{owner}:R16: words a configuration cause outside {detail_fn}")
-                    if owner == "safe_gate_lane_config_issue" and re.match(r'^case\s+"?\$\{?cause\}?"?\s+in\b', stripped):
-                        problems.append(f"{n}:{owner}:R16: dispatches cause wording in {owner} instead of {detail_fn}")
+                    if owner == "safe_gate_lane_config_issue":
+                        if re.match(r'^case\s+"?\$\{?cause\}?"?\s+in\b', stripped):
+                            problems.append(f"{n}:{owner}:R16: dispatches cause wording in {owner} instead of {detail_fn}")
+                        if "SAFE_GATE_LANE_CONFIG_DETAIL" in stripped:
+                            for m in re.finditer(r"SAFE_GATE_LANE_CONFIG_DETAIL", stripped):
+                                before = stripped[:m.start()]
+                                after = stripped[m.end():]
+                                if not (before.endswith('"${') and (len(before) == 3 or before[-4] in " \t")
+                                        and after.startswith('}"') and (len(after) == 2 or after[2] in " \t;")):
+                                    problems.append(f"{n}:{owner}:R16: alters SAFE_GATE_LANE_CONFIG_DETAIL instead of passing it as a whole argument")
     if doc:
         problems.extend(refusal_table_problems(logical, kinds, doc))
     return problems
