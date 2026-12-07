@@ -969,8 +969,16 @@ pass and warnings under `environment.release_follow`.
   phase, so the same configuration can serve an unrelated public project
   when a vault has not injected a private token. Caller-selected config paths
   cannot grant variables. Only POSIX variable names are eligible. References
-  to controls such as `PWD`, `BASH_ENV`, `LD_PRELOAD`, `NODE_OPTIONS`, or
-  `npm_config_*` refuse by key and variable name. Expansion from project
+  to control variables refuse by key and variable name. The matching is
+  case-insensitive for shell, dynamic loader, Node, npm, transport, version
+  manager, locale and agent controls. This includes individual names such
+  as `PWD`, `HOME` and `PATH`, the suffixes `_PROXY` and `_CI`, and the
+  prefixes `BASH`, `ZSH_`, `KSH_`, `LD_`, `DYLD_`, `MALLOC_`, `NODE_`,
+  `UV_`, `V8_`, `OPENSSL_`, `SSL_`, `CURL_`, `GIT_`, `SSH_`, `NPM_`,
+  `SAFE_`, `MISE_`, `ASDF_`, `COREPACK_`, `NVM_`, `VOLTA_`, `FNM_`,
+  `NODENV_`, `LC_`, `CI_`, and `CODEX_`. Exactly `NPM_TOKEN`
+  and `NODE_AUTH_TOKEN` can be carried when eligible. Other names under the
+  control prefixes need renaming. Expansion from project
   configuration, command-line options or `npm_config_*` settings also refuses.
   The lane carries this environment through anonymous pipes and process
   environments. It keeps values out of the transport arguments and scratch

@@ -5706,6 +5706,7 @@ if (mode === 'npm-run') {
   ])
   const controlPrefix = /^(?:BASH|ZSH_|KSH_|LD_|DYLD_|MALLOC_|NODE_|UV_|V8_|OPENSSL_|SSL_|CURL_|GIT_|SSH_|NPM_|SAFE_|MISE_|ASDF_|COREPACK_|NVM_|VOLTA_|FNM_|NODENV_|LC_|CI_|CODEX_)/
   const control = (name) => {
+    if (name === 'NPM_TOKEN' || name === 'NODE_AUTH_TOKEN') return false
     const upper = name.toUpperCase()
     return controlNames.has(upper) || controlPrefix.test(upper) || /_(?:PROXY|CI)$/.test(upper)
   }
@@ -5986,7 +5987,10 @@ safe_gate_lane_config_issue() {
       SAFE_GATE_LANE_CONFIG_NEVER=1
       detail="the npm start-up setting ${key} in the ${layer} configuration"
       ;;
-    control_variable|alternate_config|untrusted_expansion)
+    control_variable)
+      detail="npm setting ${key} in the ${layer} configuration expands \${${variable}}, which the lane cannot carry (use another variable name)"
+      ;;
+    alternate_config|untrusted_expansion)
       detail="npm setting ${key} in the ${layer} configuration expands \${${variable}}, which the lane cannot carry"
       ;;
     setting_expansion)

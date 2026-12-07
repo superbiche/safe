@@ -388,6 +388,8 @@ Then configure each client:
   In the operator's default user or global npmrc, the matching auth key can
   take its value from a vault-exported variable, for example
   `//git.superbiche.me:8443/api/packages/superbiche-packages/npm/:_authToken=${FORGEJO_REGISTRY_TOKEN}`.
+  The conventional names `NPM_TOKEN` and `NODE_AUTH_TOKEN` also work in
+  exactly that case.
 - **Go:** use `GONOSUMDB=superbiche.me` with the Forgejo proxy first in
   `GOPROXY`. Local `file://` module trees may come before it:
 

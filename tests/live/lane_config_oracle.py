@@ -5,21 +5,38 @@ import subprocess
 import sys
 import tempfile
 
+STAGE_GUARD = "if (key || !equal(configFiles(stage.cfg), expected))"
+STAGE_DISABLED = "if (false)"
+TOKEN_EXCEPTION = "if (name === 'NPM_TOKEN' || name === 'NODE_AUTH_TOKEN') return false"
+TOKEN_PREFIX = TOKEN_EXCEPTION.replace("name === 'NPM_TOKEN'", "name.startsWith('NPM_TOKEN')")
+
 
 def main():
-    node, npm_dir, script, scratch = sys.argv[1:]
+    mutations = {"--disable-stage": (STAGE_GUARD, STAGE_DISABLED),
+                 "--remove-token-exception": (TOKEN_EXCEPTION, ""),
+                 "--widen-token-exception": (TOKEN_EXCEPTION, TOKEN_PREFIX)}
+    if sys.argv[1] in mutations:
+        path = Path(sys.argv[2])
+        text = path.read_text()
+        old, new = mutations[sys.argv[1]]
+        if text.count(old) != 1:
+            sys.exit(f"{sys.argv[1]} no longer identifies one check")
+        path.write_text(text.replace(old, new, 1))
+        return
+    node, npm_dir, script, scratch, never = sys.argv[1:]
     original = Path(script).read_text()
     with tempfile.TemporaryDirectory(dir=scratch) as root:
-        run_cases(node, npm_dir, original, Path(root))
+        run_cases(node, npm_dir, original, Path(root), never.splitlines())
 
 
-def run_cases(node, npm_dir, original, root):
-    home, snap, proj, frozen = (root / name for name in ("home", "snapshot", "projection", "frozen"))
-    for directory in (home, snap, proj, frozen):
+def run_cases(node, npm_dir, original, root, never):
+    home, snap, proj, frozen, stage = (root / name for name in ("home", "snapshot", "projection", "frozen", "stage"))
+    for directory in (home, snap, proj, frozen, stage):
         directory.mkdir()
         (directory / "package.json").write_text('{"name":"audit-fixture","version":"1.0.0"}\n')
     user_rc = home / ".npmrc"
     probe = root / "probe.cjs"
+    audit_out, stage_input = root / "audit.json", root / "stage.json"
     cache, logs = str(root / "cache"), str(root / "logs")
     argv = ["--ignore-scripts", "--no-audit", "--no-fund", "--git=/bin/false", "--allow-git=none",
             "--replace-registry-host=never", "--logs-max=0", f"--cache={cache}", f"--logs-dir={logs}",
@@ -27,8 +44,7 @@ def run_cases(node, npm_dir, original, root):
     doc = dict(snap=str(snap), proj=str(proj), frozen=str(frozen), cache=cache, logs=logs, names=[],
                git="/bin/false", cooldownDays=0, cooldownExcludes=[], pinNoWorkspaces=0, lockOnly=0,
                projectionArgv=["install", "--package-lock-only", *argv], frozenArgv=["ci", *argv],
-               never=["node-options", "script-shell", "onload-script", "extension-file",
-                      "userconfig", "globalconfig", "cache", "logs-dir"])
+               never=never, audit=str(audit_out))
     auth = "//example.invalid/:_authToken"
 
     def run(mode, config, rc="", env=None):
@@ -51,22 +67,41 @@ def run_cases(node, npm_dir, original, root):
     def disable(condition):
         return "if (" + condition + ")", "if (false && (" + condition + "))"
 
-    def check(name, mutation, case):
-        probe.write_text(original)
+    def check(name, mutation, case, fixture=lambda source: source):
+        baseline = fixture(original)
+        probe.write_text(baseline)
         if not case():
             sys.exit(f"{name}: production probe failed")
         old, new = mutation
-        if original.count(old) != 1:
+        if baseline.count(old) != 1:
             sys.exit(f"{name}: mutation no longer identifies one check")
         try:
-            probe.write_text(original.replace(old, new, 1))
+            probe.write_text(baseline.replace(old, new, 1))
             if case():
                 sys.exit(f"{name}: mutation survived")
         finally:
-            probe.write_text(original)
+            probe.write_text(baseline)
         if not case():
             sys.exit(f"{name}: restored probe failed")
+        probe.write_text(original)
         print(f"{name}: production pass, mutation fails, restored pass", flush=True)
+
+    def inject(source, anchor, code):
+        if source.count(anchor) != 1:
+            sys.exit("config race fixture no longer identifies one injection point")
+        return source.replace(anchor, anchor + "\n    " + code, 1)
+
+    def with_project_configs(case, *directories):
+        def test():
+            paths = [directory / ".npmrc" for directory in directories]
+            for path in paths:
+                path.write_text("fetch-retries=7\n")
+            try:
+                return case()
+            finally:
+                for path in paths:
+                    path.unlink()
+        return test
 
     def project_reference():
         rc = snap / ".npmrc"
@@ -94,13 +129,27 @@ def run_cases(node, npm_dir, original, root):
     check("control variable", (" || control(name)", ""), discover("control_variable", auth, auth + '="\\u0024{PWD}"\n'))
     check("alternate npmrc", disable("!operatorLayer(cfg, layer)"),
           discover("alternate_config", auth, env={"npm_config_userconfig": str(alternate)}))
+    prefix = root / "redirect"
+    (prefix / "etc").mkdir(parents=True)
+    (prefix / "etc/npmrc").write_text(auth + "=${FIXTURE_TOKEN}\n")
+    prefix_check = "return layer !== 'global' || ['default', 'builtin'].includes(cfg.find('prefix'))"
+    check("redirected global npmrc", (prefix_check, "return true"),
+          discover("alternate_config", auth, f"prefix={prefix}\n"))
     for key, cause in (("os", "setting_expansion"), ("node-options", "startup")):
         check(f"runtime-only expansion {key}", disable("!runtimeSetting.test(rawKey)"),
               discover(cause, key, key + "=${FIXTURE_TOKEN}\n"))
+    check("registry expansion", ("const runtimeSetting = /^(?:", "const runtimeSetting = /^(?:registry|"),
+          discover("setting_expansion", "registry", "registry=https://${FIXTURE_HOST}/\n"))
+
+    for name in ("NPM_TOKEN", "NODE_AUTH_TOKEN"):
+        check(f"exact exception {name}", (TOKEN_EXCEPTION, ""),
+              lambda: run("config-discover", {"argv": ["install"]}, f"{auth}=${{{name}}}\n") ==
+              (0, {"names": [name]}))
+    check("exception does not match NPM_TOKEN prefix",
+          (TOKEN_EXCEPTION, TOKEN_PREFIX),
+          discover("control_variable", auth, auth + "=${NPM_TOKENS}\n"))
 
     checks = [
-        ("hidden startup", disable("input.never.includes(key) && active(data[key])"),
-         audit("startup", "node-options", "node-options=--title=550e8400-e29b-41d4-a716-446655440000\n")),
         ("relative TLS path", ("if (/^(?:\\/\\/.*:)?(?:certfile|keyfile)$/.test(key)", "if (false && /^(?:\\/\\/.*:)?(?:certfile|keyfile)$/.test(key)"),
          audit("relative_tls_file", "//example.invalid/:certfile", "//example.invalid/:certfile=./relative.pem\n")),
         ("workspace by config", ("if (['workspace', 'workspaces', 'include-workspace-root'].includes(key)", "if (false && ['workspace', 'workspaces', 'include-workspace-root'].includes(key)"),
@@ -120,6 +169,26 @@ def run_cases(node, npm_dir, original, root):
         ("release exclusions", disable("!Array.isArray(excludes) || !equal(excludes.filter((x) => x !== '').sort(), input.cooldownExcludes)"),
          audit("setting", "min-release-age-exclude", cooldownExcludes=["wrong"])),
     ]
+    startup_values = {"node-options": "--title=550e8400-e29b-41d4-a716-446655440000",
+                      "script-shell": "/bin/sh", "onload-script": "/fixture.cjs",
+                      "extension-file": "/fixture.json", "userconfig": "/fixture/npmrc"}
+    startup_guard = disable("input.never.includes(key) && active(data[key])")
+    # Cache and logs-dir use the effective pins above. These loaders store
+    # globalconfig in their default object via a setter. Present it as a
+    # user-layer property to exercise the guard if a loader retains it there.
+    global_file = root / "empty-global.npmrc"
+    global_file.touch()
+    assert set(never) == set(startup_values) | {"cache", "logs-dir", "globalconfig"}
+    for key in never:
+        if key in startup_values:
+            checks.append((f"never key {key}", startup_guard,
+                           audit("startup", key, f"{key}={startup_values[key]}\n")))
+        elif key == "globalconfig":
+            check("never key globalconfig", startup_guard,
+                  audit("startup", "globalconfig", f"globalconfig={global_file}\n"), fixture=lambda source:
+                  source.replace("await cfg.load()\n    return cfg", "await cfg.load()\n"
+                                 "    Object.defineProperty(cfg.data.get('user').data, 'globalconfig', "
+                                 "{ value: cfg.get('globalconfig'), enumerable: true })\n    return cfg", 1))
     for key, value, condition in [
         ("package-lock", "false", "get('package-lock') !== true"),
         ("save", "false", "get('save') === false"),
@@ -147,6 +216,67 @@ def run_cases(node, npm_dir, original, root):
         checks.append((f"pinned {key}", (old, ""), audit("invariant", key, **overrides)))
     for row in checks:
         check(*row)
+
+    check("name absent from discovery", disable("observed.names.some((name) => !input.names.includes(name))"),
+          audit("changed_config", "userconfig", auth + "=${FIXTURE_TOKEN}\n"))
+    # Exercise the PWD backstop after the independent control gate. Only
+    # this test's input probe bypasses that earlier refusal.
+    check("synthesized PWD changes a credential",
+          ("return key ? { issue: { cause: 'parity', key } }", "return false ? { issue: { cause: 'parity', key } }"),
+          lambda: matches(run("config-audit", doc | {"names": ["PWD"]}, auth + "=${PWD}\n", {"PWD": str(snap)}),
+                          "parity", auth),
+          fixture=lambda source: source.replace(" || control(name)", "", 1))
+    check("snapshot differs from projection", disable("projectionDifference"),
+          with_project_configs(audit("projection_parity", "fetch-retries"), proj, frozen))
+    check("projection differs from frozen installation", disable("frozenDifference"),
+          with_project_configs(audit("frozen_parity", "fetch-retries"), frozen))
+    # Supply a different setting only at the frozen-check read boundary.
+    # Keep npm's loader and the equality checks unchanged.
+    check("frozen check differs from frozen installation", disable("checkDifference"),
+          audit("frozen_parity", "fetch-retries"), fixture=lambda source:
+          inject(source, "const load = async (cwd, argv, pwd) => {",
+                 "if (argv[1] === '--dry-run') argv = [...argv, '--fetch-retries=7']"))
+    check("operator file changes during identity collection",
+          ("if (!equal(files, configFiles(snap.cfg)) || !equal(files, configFiles(frozen.cfg)) || !equal(files, configFiles(frozenCheck.cfg)))",
+           "if (false)"), audit("changed_config", "userconfig"), fixture=lambda source:
+          inject(source, "const files = configFiles(proj.cfg)",
+                 "fs.renameSync(" + json.dumps(str(user_rc)) + ", " + json.dumps(str(home / "previous")) + "); "
+                 "fs.writeFileSync(" + json.dumps(str(user_rc)) + ", '')"))
+
+    def stage_case(change, refuses):
+        status, reply = run("config-audit", doc, "fetch-retries=4\n")
+        if status != 0 or "files" not in reply:
+            return False
+        audit_out.write_text(json.dumps(reply))
+        stage_input.write_text(json.dumps(doc))
+        change()
+        try:
+            result = subprocess.run([node, str(probe), npm_dir, "config-stage", str(stage_input),
+                                     "/bin/echo", "STAGED-COMMAND-RAN"], cwd=stage, text=True,
+                                    capture_output=True, timeout=15, env={"HOME": str(home), "PATH": "/usr/bin:/bin"})
+        finally:
+            (stage / ".npmrc").unlink(missing_ok=True)
+        if refuses:
+            return (result.returncode == 100 and not result.stdout
+                    and "npm staging configuration differs" in result.stderr)
+        return result.returncode == 0 and result.stdout == "STAGED-COMMAND-RAN\n"
+
+    def replace_user_rc(content):
+        replacement = home / "replacement"
+        replacement.write_text(content)
+        replacement.replace(user_rc)
+
+    if not stage_case(lambda: None, refuses=False):
+        sys.exit("unchanged staging configuration did not run the command")
+    print("unchanged staging configuration runs the command", flush=True)
+    for name, change in (
+        ("staging user npmrc gained a setting", lambda: replace_user_rc("fetch-retries=4\nfetch-timeout=1234\n")),
+        ("staging user npmrc replaced with identical bytes", lambda: replace_user_rc("fetch-retries=4\n")),
+        ("staging user npmrc gained a startup setting", lambda: replace_user_rc("node-options=--title=x\n")),
+        ("staging project npmrc gained a setting", lambda: (stage / ".npmrc").write_text("fetch-retries=7\n")),
+        ("staging project npmrc expands a variable", lambda: (stage / ".npmrc").write_text(auth + "=${FIXTURE_TOKEN}\n")),
+    ):
+        check(name, (STAGE_GUARD, STAGE_DISABLED), lambda: stage_case(change, refuses=True))
 
 
 if __name__ == "__main__":
