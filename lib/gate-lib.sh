@@ -5685,13 +5685,33 @@ if (mode === 'npm-run') {
     }
   }
 
+  const rawHasKey = (cfg, layer, key) => {
+    const raw = cfg.data.get(layer)?.raw
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    return Object.keys(raw).some((rawKey) => expand(rawKey, cfg.env) === key)
+  }
+
+  const defaultGlobalFile = (cfg) => {
+    // npm's default globalconfig setter absorbs assignments from other
+    // layers, so find() can still report "default". Check what npm read.
+    if (!['cli', 'env', 'project', 'user'].every((layer) => rawHasKey(cfg, layer, 'globalconfig') === false)) {
+      return false
+    }
+    const slot = Object.getOwnPropertyDescriptor(cfg.data.get('default')?.data ?? {}, 'globalconfig')
+    if (typeof slot?.get === 'function') return true
+    // A builtin assignment belongs to the installation. A global file's
+    // own assignment is diagnosed by check(), after reading that file.
+    return !!slot && Object.hasOwn(slot, 'value') &&
+      ['builtin', 'global'].some((layer) => rawHasKey(cfg, layer, 'globalconfig') === true)
+  }
+
   // Only config selected by the installed npm and the lane's home may grant
   // names. An explicit npm_config_userconfig, globalconfig or prefix can
   // still be audited as an ordinary config path but cannot grant names.
   const operatorLayer = (cfg, layer) => {
     const source = cfg.find(layer + 'config')
     if (source !== 'default' && source !== 'builtin') return false
-    return layer !== 'global' || ['default', 'builtin'].includes(cfg.find('prefix'))
+    return layer !== 'global' || (['default', 'builtin'].includes(cfg.find('prefix')) && defaultGlobalFile(cfg))
   }
   // Shells, dynamic loaders, Node, npm, transport, version managers and
   // safe can all give an environment name meaning outside npmrc expansion.
@@ -5744,12 +5764,18 @@ if (mode === 'npm-run') {
     const reason = (cause, key, layer = cfg.find(key)) => ({ cause, key: safeLabel(key), layer })
     for (const layer of layers) {
       const { data } = cfg.data.get(layer)
+      if (['global', 'user', 'project'].includes(layer)) {
+        for (const key of ['userconfig', 'globalconfig']) {
+          if (input.never.includes(key) && (rawHasKey(cfg, layer, key) === true ||
+              Object.hasOwn(data, key) && active(data[key]))) return reason('startup', key, layer)
+        }
+      }
       for (const key of Object.keys(data)) {
         if (input.never.includes(key) && active(data[key])) {
           // Storage is pinned by the lane. The shell checks explicit
           // config-file paths before npm's loader reads them.
           if (key === 'cache' || key === 'logs-dir') continue
-          if (['userconfig', 'globalconfig'].includes(key) && ['cli', 'env'].includes(layer)) continue
+          if (['userconfig', 'globalconfig'].includes(key) && layer !== 'builtin') continue
           return reason('startup', key, layer)
         }
         if (/^(?:\/\/.*:)?(?:certfile|keyfile)$/.test(key) && data[key] != null && data[key] !== '' &&

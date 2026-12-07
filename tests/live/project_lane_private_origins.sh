@@ -270,6 +270,8 @@ proj, home, node, log, safe, case, token_name = sys.argv[1:8]
 env = os.environ.copy()
 for key in ("CODEX_THREAD_ID", "CODEX_CI", "CLAUDECODE", "OPENCODE", "SSL_CERT_FILE"):
     env.pop(key, None)
+if env.pop("LIVE_GATE_AGENT", None) == "1":
+    env["CLAUDECODE"] = "1"
 env.update(HOME=home, PATH=f"{node}:/usr/local/bin:/usr/bin:/bin", STUB_LOG=log)
 token = os.fsencode(env[token_name])
 case = Path(case)
@@ -765,6 +767,46 @@ CONFIG
   else
     fail "${ver}: L5 caller-selected npmrc rc=${LAST_RC}"
   fi
+  for selector_trial in unmarked agent unchecked; do
+    setup_live_case "${tag}_l5_global_selector_${selector_trial}" || exit 1
+    "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+      --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+    printf '{"name":"selected-global-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
+    printf '@corp:registry=%s/\n//127.0.0.1:%s/api/packages/org/npm/:_authToken=${CORP_TOKEN_VAR}\n' \
+      "${ORIGIN1}" "${PORT1}" > "${STUB_HOME}/selected-global.npmrc"
+    if [[ "${selector_trial}" == unchecked ]]; then
+      cp -- "${LAYOUT}/safe-gate-lib.sh" "${CASE}/original-gate-lib"
+      python3 -I "${ROOT}/tests/live/lane_config_oracle.py" --disable-global-authority "${LAYOUT}/safe-gate-lib.sh" || exit 1
+    fi
+    : > "${REQ_LOG}"
+    (
+      # Exercise globalconfig on its own, without the isolation helper's
+      # explicit prefix overriding the authority decision.
+      unset npm_config_prefix NPM_CONFIG_PREFIX
+      selector_agent=""
+      [[ "${selector_trial}" != agent ]] || selector_agent=1
+      LIVE_GATE_AGENT="${selector_agent}" npm_config_globalconfig="${STUB_HOME}/selected-global.npmrc" \
+        CORP_TOKEN_VAR="${L5_TOKEN}" run_live_secret_watch "${l_bin}" install @corp/auth-only@1.0.0
+      exit "${LAST_RC}"
+    )
+    selector_rc=$?
+    if [[ "${selector_trial}" == unchecked ]]; then
+      mv -- "${CASE}/original-gate-lib" "${LAYOUT}/safe-gate-lib.sh"
+      if (( selector_rc == 0 )) && [[ -f "${PROJ}/node_modules/@corp/auth-only/package.json" ]] \
+        && jq -se 'any(.[]; .auth_present and .status == 200 and (.decoded_path | endswith("/auth-only-1.0.0.tgz")))' "${REQ_LOG}" >/dev/null; then
+        pass "${ver}: L5 disabling global authority lets the selected file authenticate"
+      else
+        fail "${ver}: L5 global authority mutation did not reach authenticated publication (rc=${selector_rc})"
+      fi
+    elif (( selector_rc == 100 )) && [[ ! -s "${REQ_LOG}" && -f "${CASE}/leak-check" && ! -s "${CASE}/leak-check" ]] \
+      && [[ "$(grep -c '^safe: BLOCKED ' "${CASE}/stderr")" == 1 ]] \
+      && [[ "$(tail -n1 "${CASE}/stderr")" == 'safe: BLOCKED npm install [lane: project] — '*':_authToken '*"global configuration expands \${CORP_TOKEN_VAR}"*'; details: safe explain' ]] \
+      && ! grep -ralF -f <(printf '%s\n' "${L5_TOKEN}") "${CASE}" "${REQ_LOG}" >/dev/null; then
+      pass "${ver}: L5 caller-selected global npmrc cannot grant a credential (${selector_trial})"
+    else
+      fail "${ver}: L5 caller-selected global npmrc did not refuse safely (${selector_trial}, rc=${selector_rc})"
+    fi
+  done
   for test_marker in '' 1; do
     printf '%s\n' 'node-options=--title=550e8400-e29b-41d4-a716-446655440000' > "${STUB_HOME}/.npmrc"
     SAFE_TEST_PTY_AGENT="${test_marker}" run_live_pty "${l_bin}" '' install

@@ -9,12 +9,14 @@ STAGE_GUARD = "if (key || !equal(configFiles(stage.cfg), expected))"
 STAGE_DISABLED = "if (false)"
 TOKEN_EXCEPTION = "if (name === 'NPM_TOKEN' || name === 'NODE_AUTH_TOKEN') return false"
 TOKEN_PREFIX = TOKEN_EXCEPTION.replace("name === 'NPM_TOKEN'", "name.startsWith('NPM_TOKEN')")
+GLOBAL_AUTHORITY = (" && defaultGlobalFile(cfg)", "")
 
 
 def main():
     mutations = {"--disable-stage": (STAGE_GUARD, STAGE_DISABLED),
                  "--remove-token-exception": (TOKEN_EXCEPTION, ""),
-                 "--widen-token-exception": (TOKEN_EXCEPTION, TOKEN_PREFIX)}
+                 "--widen-token-exception": (TOKEN_EXCEPTION, TOKEN_PREFIX),
+                 "--disable-global-authority": GLOBAL_AUTHORITY}
     if sys.argv[1] in mutations:
         path = Path(sys.argv[2])
         text = path.read_text()
@@ -47,9 +49,9 @@ def run_cases(node, npm_dir, original, root, never):
                never=never, audit=str(audit_out))
     auth = "//example.invalid/:_authToken"
 
-    def run(mode, config, rc="", env=None):
+    def run(mode, config, rc="", env=None, npm_path=npm_dir):
         user_rc.write_text(rc)
-        result = subprocess.run([node, str(probe), npm_dir, mode], input=json.dumps(config),
+        result = subprocess.run([node, str(probe), str(npm_path), mode], input=json.dumps(config),
                                 text=True, capture_output=True, timeout=15, cwd=snap,
                                 env={"HOME": str(home), "PATH": "/usr/bin:/bin", **(env or {})})
         return result.returncode, json.loads(result.stdout) if result.stdout else {}
@@ -67,7 +69,7 @@ def run_cases(node, npm_dir, original, root, never):
     def disable(condition):
         return "if (" + condition + ")", "if (false && (" + condition + "))"
 
-    def check(name, mutation, case, fixture=lambda source: source):
+    def check(name, mutation, case, fixture=lambda source: source, mutant_pass=None):
         baseline = fixture(original)
         probe.write_text(baseline)
         if not case():
@@ -79,6 +81,8 @@ def run_cases(node, npm_dir, original, root, never):
             probe.write_text(baseline.replace(old, new, 1))
             if case():
                 sys.exit(f"{name}: mutation survived")
+            if mutant_pass is not None and not mutant_pass():
+                sys.exit(f"{name}: mutation failed without exercising the bypass")
         finally:
             probe.write_text(baseline)
         if not case():
@@ -132,9 +136,47 @@ def run_cases(node, npm_dir, original, root, never):
     prefix = root / "redirect"
     (prefix / "etc").mkdir(parents=True)
     (prefix / "etc/npmrc").write_text(auth + "=${FIXTURE_TOKEN}\n")
-    prefix_check = "return layer !== 'global' || ['default', 'builtin'].includes(cfg.find('prefix'))"
-    check("redirected global npmrc", (prefix_check, "return true"),
-          discover("alternate_config", auth, f"prefix={prefix}\n"))
+    discover_input = {"argv": ["install"]}
+    def selected_global_name(rc="", env=None):
+        return lambda: run("config-discover", discover_input, rc, env) == (0, {"names": ["FIXTURE_TOKEN"]})
+
+    prefix_check = ("['default', 'builtin'].includes(cfg.find('prefix'))", "true")
+    check("redirected global npmrc", prefix_check,
+          discover("alternate_config", auth, f"prefix={prefix}\n"),
+          mutant_pass=selected_global_name(f"prefix={prefix}\n"))
+    prefix_env = {"npm_config_prefix": str(prefix)}
+    check("environment prefix selects global npmrc", prefix_check,
+          discover("alternate_config", auth, env=prefix_env), mutant_pass=selected_global_name(env=prefix_env))
+    global_env = {"npm_config_globalconfig": str(alternate)}
+    check("environment selector grants no global names", GLOBAL_AUTHORITY,
+          discover("alternate_config", auth, env=global_env), mutant_pass=selected_global_name(env=global_env))
+    check("user selector grants no global names", GLOBAL_AUTHORITY,
+          discover("alternate_config", auth, f"globalconfig={alternate}\n"),
+          mutant_pass=selected_global_name(f"globalconfig={alternate}\n"))
+    ordinary = root / "ordinary-global.npmrc"
+    ordinary.write_text("fetch-retries=7\n")
+    status, reply = run("config-audit", doc, env={"npm_config_globalconfig": str(ordinary)})
+    observed_file = reply.get("files", {}).get("global")
+    if status != 0 or not observed_file or observed_file[1] != str(ordinary.stat().st_ino):
+        sys.exit("selected ordinary global configuration was not accepted and audited")
+    print("environment-selected ordinary global configuration is audited and accepted", flush=True)
+
+    builtin = root / "npm"
+    builtin.mkdir()
+    (builtin / "node_modules").symlink_to(Path(npm_dir) / "node_modules", target_is_directory=True)
+    (builtin / "npmrc").write_text(f"globalconfig={alternate}\n")
+    if run("config-discover", discover_input, npm_path=builtin) != (0, {"names": ["FIXTURE_TOKEN"]}):
+        sys.exit("builtin-selected global configuration did not grant its name")
+    status, reply = run("config-audit", doc | {"names": ["FIXTURE_TOKEN"]}, npm_path=builtin)
+    if status != 0 or "files" not in reply:
+        sys.exit("builtin-selected global configuration was not accepted")
+    print("builtin-selected global configuration grants its name and is audited", flush=True)
+    check("missing raw selector evidence fails closed",
+          ("rawHasKey(cfg, layer, 'globalconfig') === false", "rawHasKey(cfg, layer, 'globalconfig') !== true"),
+          lambda: matches(run("config-discover", discover_input, npm_path=builtin), "alternate_config", auth),
+          fixture=lambda source: source.replace("await cfg.load()\n    return cfg", "await cfg.load()\n"
+                                                "    Object.defineProperty(cfg.data.get('env'), 'raw', { value: null })\n"
+                                                "    return cfg", 1))
     for key, cause in (("os", "setting_expansion"), ("node-options", "startup")):
         check(f"runtime-only expansion {key}", disable("!runtimeSetting.test(rawKey)"),
               discover(cause, key, key + "=${FIXTURE_TOKEN}\n"))
@@ -171,24 +213,24 @@ def run_cases(node, npm_dir, original, root, never):
     ]
     startup_values = {"node-options": "--title=550e8400-e29b-41d4-a716-446655440000",
                       "script-shell": "/bin/sh", "onload-script": "/fixture.cjs",
-                      "extension-file": "/fixture.json", "userconfig": "/fixture/npmrc"}
+                      "extension-file": "/fixture.json"}
     startup_guard = disable("input.never.includes(key) && active(data[key])")
-    # Cache and logs-dir use the effective pins above. These loaders store
-    # globalconfig in their default object via a setter. Present it as a
-    # user-layer property to exercise the guard if a loader retains it there.
-    global_file = root / "empty-global.npmrc"
-    global_file.touch()
-    assert set(never) == set(startup_values) | {"cache", "logs-dir", "globalconfig"}
+    # Cache and logs-dir use the effective pins above.
+    selector_guard = ("if (input.never.includes(key) && (rawHasKey",
+                      "if (false && input.never.includes(key) && (rawHasKey")
+    assert set(never) == set(startup_values) | {"cache", "logs-dir", "globalconfig", "userconfig"}
     for key in never:
         if key in startup_values:
             checks.append((f"never key {key}", startup_guard,
                            audit("startup", key, f"{key}={startup_values[key]}\n")))
-        elif key == "globalconfig":
-            check("never key globalconfig", startup_guard,
-                  audit("startup", "globalconfig", f"globalconfig={global_file}\n"), fixture=lambda source:
-                  source.replace("await cfg.load()\n    return cfg", "await cfg.load()\n"
-                                 "    Object.defineProperty(cfg.data.get('user').data, 'globalconfig', "
-                                 "{ value: cfg.get('globalconfig'), enumerable: true })\n    return cfg", 1))
+        elif key in ("globalconfig", "userconfig"):
+            empty_file = root / "empty.npmrc"
+            empty_file.touch()
+            selector_rc = f"{key}={empty_file}\n"
+            check(f"never key {key}", selector_guard, lambda:
+                  run("config-audit", doc, selector_rc) ==
+                  (0, {"cause": "startup", "key": key, "layer": "user"}),
+                  mutant_pass=lambda: "files" in run("config-audit", doc, selector_rc)[1])
     for key, value, condition in [
         ("package-lock", "false", "get('package-lock') !== true"),
         ("save", "false", "get('save') === false"),

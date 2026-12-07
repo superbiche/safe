@@ -958,8 +958,11 @@ pass and warnings under `environment.release_follow`.
   to learn which variable names the default user and global configuration
   files actually expand, then adds their set values to the lane environment.
   npm finds the user configuration from the session's `HOME` and the global
-  configuration from the selected Node's installation. Explicit configuration
-  selectors do not grant variable names. When `npm dedupe` or `npm prune`
+  configuration from the selected Node's installation. Files selected through
+  `userconfig`, `globalconfig` or `prefix` outside the installation's own
+  configuration cannot grant variable names. A `globalconfig` or `userconfig`
+  line in a user, global or project npmrc refuses as a startup setting.
+  When `npm dedupe` or `npm prune`
   takes the one-shot route, its older guard still refuses hidden credential
   references pending ticket 2828.
   It supports credential and transport settings, including proxy and CA
