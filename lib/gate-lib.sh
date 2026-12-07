@@ -5307,10 +5307,11 @@ safe_gate_lane_resolve_runtime() {
   # manager's launcher script). The manager is then asked, once, which npm it runs in
   # the project, and its answer only VOUCHES: it is accepted when it is an absolute
   # path to THIS SAME FILE (`-ef`: same device and inode, whatever the spelling), and
-  # then nothing of its spelling is used. The runtime on this branch is always the one
-  # beside the PATH entry, which the caller owns, exactly as in form (b): the launcher
-  # at the path it was found, the Node beside that path, the npm directory of that
-  # path. The manager only says the file is its launcher; an alias of it elsewhere (in
+  # then nothing of its spelling is used. The runtime on this branch is always that of
+  # the PATH entry, which the caller owns: the launcher at the path it was found, the
+  # Node beside that path (as form (b) takes its Node), and the npm directory of that
+  # path (`<bin>/../lib/node_modules/npm`; form (b) takes its npm directory from the
+  # resolved CLI file instead). The manager only says the file is its launcher; an alias of it elsewhere (in
   # the project, say) cannot bring its own Node or npm. An answer naming any other
   # file, a relative one, none, or a failing or absent manager keeps the refusal below.
   if (( ! via_manager )) && [[ ! ( "${npm_real}" == */npm-cli.js && -f "${npm_real}" && -x "${node_bin}" ) ]]; then
