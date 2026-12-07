@@ -5676,6 +5676,8 @@ if (mode === 'npm-run') {
     }
     try {
       observe('safe-env-observation-a', null)
+      // Both sentinels can parse to the same invalid Date. The audit
+      // separately refuses any explicit before date, even in that case.
       return [...seen].filter((name) =>
         !equal(observe('safe-env-observation-a', name), observe('safe-env-observation-b', name)))
     } finally {

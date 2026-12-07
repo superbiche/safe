@@ -957,6 +957,11 @@ pass and warnings under `environment.release_follow`.
   Export the variable before running safe. Safe uses the selected npm's loader
   to learn which variable names the default user and global configuration
   files actually expand, then adds their set values to the lane environment.
+  npm finds the user configuration from the session's `HOME` and the global
+  configuration from the selected Node's installation. Explicit configuration
+  selectors do not grant variable names. When `npm dedupe` or `npm prune`
+  takes the one-shot route, its older guard still refuses hidden credential
+  references pending ticket 2828.
   It supports credential and transport settings, including proxy and CA
   settings. A setting that could copy a value into a lockfile, a registry
   mapping or the binding command's arguments refuses.

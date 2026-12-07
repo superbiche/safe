@@ -407,7 +407,8 @@ def main(path, doc=None):
             problems.append(f"{number}:{fn}:R11: npm is started outside the owners that carry --ignore-scripts")
         if launches and not FN.match(text) and "--ignore-scripts" not in bare.split():
             problems.append(f"{number}:{fn}:R11: an npm of the lane is started without --ignore-scripts")
-        if fn == RUNNER and '--env-fd' in text and (
+        if fn == RUNNER and 'bind_cmd+=(' in text and '${live_args[@]}' in text and '--files-only' not in text and (
+            not re.search(r'(?<!\S)--env-fd\s+3(?!\S)', bare) or
             'config-stage "${config_input}"' not in text or
             '"${SAFE_GATE_LANE_NPM[@]}" "${frozen_args[@]}"' not in text
         ):
@@ -442,6 +443,10 @@ def main(path, doc=None):
     for n, fn, t, b in lane:
         if command_at(b, FINISH) and not FN.match(t) and fn not in FINISH_CALLERS:
             problems.append(f"{n}:{fn}:R12: the finishing path is started outside the entry and the signal handler")
+    binder_commands = [t for _, fn, t in logical if fn == RUNNER and 'bind_cmd+=(' in t
+                       and '${live_args[@]}' in t and '--files-only' not in t]
+    if len(binder_commands) != 1:
+        problems.append(f"0:{RUNNER}:R11: expected one binder command for a tree installation")
     # R12/R13, over the whole file (the shared helpers included, not only the lane's own functions): the scan and the writer are called
     # only from the finishing path, the finishing path only from its callers
     for n, fn, t in logical:

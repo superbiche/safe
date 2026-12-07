@@ -231,7 +231,9 @@ description both pass the proof.
 
 During projection and the frozen check, `safe-core env-exec --env-fd <n>`
 reads and closes an anonymous pipe and replaces itself with the selected Node
-process using the supplied environment. The Node runner starts the selected
+process using the supplied environment. The binder seals inherited descriptors
+for its child. `env-exec` closes the environment pipe and preserves the other
+inherited descriptors. The Node runner starts the selected
 npm with that same environment. In staging the Node runner rechecks the
 complete configuration against the frozen check and the operator config
 files against the identities recorded at the audit. The runner holds staging
