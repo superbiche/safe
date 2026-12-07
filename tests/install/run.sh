@@ -9268,7 +9268,7 @@ case_project_lane_the_default_runs_the_spec_stories_with_no_configuration_file()
   for story in case_project_lane_update_that_fixes_a_critical_passes case_project_lane_clean_add_in_a_project_with_findings_passes \
       case_project_lane_introduced_critical_refuses_104_untouched case_project_lane_known_malware_on_an_untouched_package_blocks \
       case_project_lane_ci_in_a_fresh_clone_passes_on_the_advisories_its_lockfile_carries case_project_lane_cooldown_named_young_version_waits_with_the_date \
-      case_project_lane_routing_a_flag_an_environment_setting_a_broken_guard_and_a_dirty_lockfile_cannot_reach_the_one_shot_route \
+      case_project_lane_routing_a_flag_an_environment_setting_a_config_audit_refusal_and_a_dirty_lockfile_cannot_reach_the_one_shot_route \
       case_project_lane_routing_a_committed_npmrc_outside_the_allow_list_takes_the_one_shot_route case_project_lane_failed_install_leaves_the_project_untouched_and_stays_npms; do
     n=$((n + 1))
     mkdir -p "${saved_root}/nocfg-${n}"
@@ -12248,7 +12248,7 @@ case_project_lane_projection_failure_stays_npms() {
   pass "$FUNCNAME"
 }
 
-case_project_lane_guards_refuse_in_the_lane_form() {
+case_project_lane_config_audit_refuses_in_the_lane_form() {
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-guards" kept@1.0.0
   local before
@@ -14393,7 +14393,7 @@ case_project_lane_the_canonical_registry_without_its_trailing_slash_stays_on_the
   pass "$FUNCNAME"
 }
 
-case_project_lane_routing_a_flag_an_environment_setting_a_broken_guard_and_a_dirty_lockfile_cannot_reach_the_one_shot_route() {
+case_project_lane_routing_a_flag_an_environment_setting_a_config_audit_refusal_and_a_dirty_lockfile_cannot_reach_the_one_shot_route() {
   skip_lockdiff_case "$FUNCNAME" || return
   # an established shape (a committed git dependency) ...
   lane_prepare "lane-route-no-weaker" kept@1.0.0
@@ -14411,11 +14411,11 @@ case_project_lane_routing_a_flag_an_environment_setting_a_broken_guard_and_a_dir
   # A start-up input refused by the configuration audit refuses before one-shot routing can hand over.
   : > "${LOG_FILE}"
   NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON='{"package-lock":true,"ignore-scripts":true,"node-options":"--title=550e8400-e29b-41d4-a716-446655440000"}' lane_run 'npm install clean@2.0.0'
-  assert_status 100 "$FUNCNAME: a failing guard" || return
-  assert_lane_final_line install "$FUNCNAME: a failing guard" || return
-  assert_err_not_contains_fragment '[lane: one-shot' "$FUNCNAME: a failing guard" || return
-  assert_lane_no_delegate "$FUNCNAME: a failing guard" || return
-  assert_err_contains_fragment 'start-up setting node-options' "$FUNCNAME: a failing guard" || return
+  assert_status 100 "$FUNCNAME: a config audit refusal" || return
+  assert_lane_final_line install "$FUNCNAME: a config audit refusal" || return
+  assert_err_not_contains_fragment '[lane: one-shot' "$FUNCNAME: a config audit refusal" || return
+  assert_lane_no_delegate "$FUNCNAME: a config audit refusal" || return
+  assert_err_contains_fragment 'start-up setting node-options' "$FUNCNAME: a config audit refusal" || return
   # a host registry reason with an environment setting that names it: refuses, naming the key
   lane_prepare "lane-route-env" kept@1.0.0
   npm_config_registry='https://r.example/' NPM_LOCKDIFF_REGISTRY_CONFIG_JSON='{"registry":"https://r.example/"}' lane_run 'npm install clean@2.0.0'
@@ -20650,7 +20650,7 @@ main() {
     case_project_lane_dry_run_judges_and_writes_nothing \
     case_project_lane_refusal_lines_are_sanitised \
     case_project_lane_projection_failure_stays_npms \
-    case_project_lane_guards_refuse_in_the_lane_form \
+    case_project_lane_config_audit_refuses_in_the_lane_form \
     case_project_lane_project_touching_the_private_store_refuses_before_the_auditor \
     case_project_lane_inherited_runner_state_is_discarded \
     case_project_lane_redirected_configuration_does_not_enable_the_lane \
@@ -20709,7 +20709,7 @@ main() {
     case_project_lane_routing_a_probe_that_fails_to_load_is_a_refusal_never_missing_capabilities \
     case_project_lane_routing_a_committed_npmrc_outside_the_allow_list_takes_the_one_shot_route \
     case_project_lane_the_canonical_registry_without_its_trailing_slash_stays_on_the_lane \
-    case_project_lane_routing_a_flag_an_environment_setting_a_broken_guard_and_a_dirty_lockfile_cannot_reach_the_one_shot_route \
+    case_project_lane_routing_a_flag_an_environment_setting_a_config_audit_refusal_and_a_dirty_lockfile_cannot_reach_the_one_shot_route \
     case_project_lane_routing_no_refusal_tells_the_caller_to_turn_the_lane_off \
     case_project_lane_ci_in_a_fresh_clone_passes_on_the_advisories_its_lockfile_carries \
     case_project_lane_ci_blocks_on_malice_anywhere_in_the_graph \
