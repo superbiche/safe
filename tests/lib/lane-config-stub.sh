@@ -1,6 +1,21 @@
-# The hermetic node stand-ins use the existing npm and registry fixtures to
-# answer the full-config audit. The live suites exercise npm's real loader.
-safe_test_lane_config_reply() (
+# Canned answers from the hermetic Node stand-in. The install suites use
+# them to test Bash routing and diagnostics, while the live suite exercises
+# the real policy and npm loader.
+safe_test_lane_config_causes() {
+  printf '%s\n' alternate_config changed_config control_variable frozen_parity invariant parity projection_parity relative_tls_file setting setting_expansion startup untrusted_expansion
+}
+
+safe_test_lane_config_reply() {
+  local answer cause
+  answer="$(safe_test_lane_config_answer "$@")" || return "$?"
+  cause="$(/usr/bin/jq -r '.cause // ""' <<<"${answer}" 2>/dev/null)" || return 3
+  if [[ -n "${cause}" ]]; then
+    safe_test_lane_config_causes | /usr/bin/grep -Fxq -- "${cause}" || return 3
+  fi
+  printf '%s' "${answer}"
+}
+
+safe_test_lane_config_answer() (
   local script="$1" npm_dir="$2" mode="$3" input="$4"
   if [[ "${mode}" == config-discover ]]; then
     if [[ -f "${HOME}/.stub-discovery.json" ]]; then
@@ -23,6 +38,7 @@ safe_test_lane_config_reply() (
       if (( skip )); then skip=0; continue; fi
       case "${a}" in
         -w|--workspace) skip=1 ;;
+        --allow-remote=*) ;; # The real audit passes this to the loader, not to an npm command.
         --workspace=*|--workspaces|--workspaces=true|--ws|--include-workspace-root|--no-include-workspace-root) ;;
         *) opts+=("${a}") ;;
       esac

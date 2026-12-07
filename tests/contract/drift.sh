@@ -697,6 +697,8 @@ bd = find(r'"\$\{SAFE_GATE_LANE_NPM\[@\]\}" "\$\{frozen_args\[@\]\}"\)')
 write("binder-given-something-else", src[:bd.start()] + '"${SAFE_GATE_LANE_NPM[@]}" "${proj_args[@]}")' + src[bd.end():])
 staged = find(r' config-stage "\$\{config_input\}"')
 write("binder-skips-staging-config", src[:staged.start()] + ' npm-run "${config_input}"' + src[staged.end():])
+pipe = find(r'( --env-fd 3) "\$\{bind_selection\[@\]\}"')
+write("binder-without-environment-pipe", src[:pipe.start(1)] + src[pipe.end(1):])
 # R12 (ticket 1639): the scan after the lane is a report: it returns 0 and never exits, it is called once from the one path every end goes
 # through, as `|| true`, after the lock is released and before the report and the scratch; the facts it rests on have owners
 sc = find(r'(safe_gate_project_lane_scan_report\(\) \{\n)')
@@ -864,6 +866,33 @@ case_roots_layout_is_identical_in_installer_and_uninstaller
 case_socket_cache_resolver_is_identical_in_safe_and_safe_audit
 case_cooldown_reader_is_identical_in_safe_audit_and_gate_lib
 case_npm_option_snapshot_is_consistent_and_reads_like_nopt
+case_lane_config_cause_vocabulary() {
+  local stub_causes
+  stub_causes="$(source "${ROOT}/tests/lib/lane-config-stub.sh"; safe_test_lane_config_causes)"
+  if python3 -I - "${ROOT}/lib/gate-lib.sh" "${stub_causes}" <<'VOCAB'
+from pathlib import Path
+import re
+import sys
+
+source = Path(sys.argv[1]).read_text()
+probe = source.split("const inspectReferences = ", 1)[1].split("} else if (mode === 'registries')", 1)[0]
+emitted = set(re.findall(r"(?:cause: |reason\()'([a-z_]+)'", probe))
+for left, right in re.findall(r"cause: [^\n]+? \? '([a-z_]+)' : '([a-z_]+)'", probe):
+    emitted.update((left, right))
+handler = source.split('safe_gate_lane_config_issue() {', 1)[1].split('\n}', 1)[0]
+handled = {cause for arm in re.findall(r'^    ([a-z_|]+)\)$', handler, re.M) for cause in arm.split('|')}
+stub = set(sys.argv[2].split())
+if not emitted or emitted != handled or emitted != stub:
+    sys.exit(f"config cause mismatch: probe={sorted(emitted)}, stub={sorted(stub)}, handler={sorted(handled)}")
+VOCAB
+  then
+    pass "$FUNCNAME"
+  else
+    fail "$FUNCNAME"
+  fi
+}
+
+case_lane_config_cause_vocabulary
 case_lane_structure_lint_is_clean
 case_lane_structure_lint_rejects_the_known_mutations
 case_project_lane_switch_has_one_reading

@@ -11390,7 +11390,7 @@ SHIM
   rm -f "${NODE_BIN}/npm"
   lane_forwarding_launcher "${NODE_DIR}"
   # A second installation, the one a project pins: its launcher, its Node, its npm-cli.js.
-  cp "${NODE_BIN}/node" "${pinned}/bin/node"
+  cp "${NODE_BIN}/node" "${NODE_BIN}/lane-config-stub.sh" "${pinned}/bin/"
   cp "${NODE_DIR}/lib/node_modules/npm/bin/npm-cli.js" "${pinned}/lib/node_modules/npm/bin/npm-cli.js"
   lane_forwarding_launcher "${pinned}"
   # The real mise answers `which` in the directory it is run in: a project that
@@ -12087,8 +12087,8 @@ case_project_lane_guards_refuse_in_the_lane_form() {
   lane_prepare "lane-guards" kept@1.0.0
   local before
   before="$(lane_digests)"
-  # A hidden-config guard of the dedupe/prune lane, reused unchanged, speaks in the lane's form.
-  printf '//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n' > "${HOME_DIR}/.npmrc"
+  # A refusal from the audit protocol speaks in the lane's form.
+  printf '%s\n' '{"cause":"control_variable","key":"_authToken","variable":"PWD","layer":"user"}' > "${HOME_DIR}/.stub-discovery.json"
   lane_run 'npm install clean@2.0.0'
   assert_status 100 "$FUNCNAME" || return
   assert_lane_final_line install "$FUNCNAME" || return
@@ -14242,15 +14242,14 @@ case_project_lane_routing_a_flag_an_environment_setting_a_broken_guard_and_a_dir
   : > "${LOG_FILE}"
   lane_run 'npm install clean@2.0.0 --save-peer-x'
   lane_unsupported_case "$FUNCNAME" install 'an unknown flag' || return
-  # ... with a failing guard (a hidden credential interpolation in the user's npmrc): refuses, never one-shot
-  printf '//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n' > "${HOME_DIR}/.npmrc"
+  # A start-up input refused by the configuration audit refuses before one-shot routing can hand over.
   : > "${LOG_FILE}"
-  lane_run 'npm install clean@2.0.0'
+  NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON='{"package-lock":true,"ignore-scripts":true,"node-options":"--title=550e8400-e29b-41d4-a716-446655440000"}' lane_run 'npm install clean@2.0.0'
   assert_status 100 "$FUNCNAME: a failing guard" || return
   assert_lane_final_line install "$FUNCNAME: a failing guard" || return
   assert_err_not_contains_fragment '[lane: one-shot' "$FUNCNAME: a failing guard" || return
   assert_lane_no_delegate "$FUNCNAME: a failing guard" || return
-  rm -f "${HOME_DIR}/.npmrc"
+  assert_err_contains_fragment 'start-up setting node-options' "$FUNCNAME: a failing guard" || return
   # a host registry reason with an environment setting that names it: refuses, naming the key
   lane_prepare "lane-route-env" kept@1.0.0
   npm_config_registry='https://r.example/' NPM_LOCKDIFF_REGISTRY_CONFIG_JSON='{"registry":"https://r.example/"}' lane_run 'npm install clean@2.0.0'
@@ -19553,9 +19552,10 @@ case_project_lane_oneshot_a_live_input_that_is_unsafe_or_not_completely_decoded_
   lane_prepare "lane-live-committed-same" kept@1.0.0; lane_safe_run_stub
   lane_lock kept@1.0.0 | head -c 60 > "${WORK_DIR}/package-lock.json"; lane_commit
   oneshot_never_case "$FUNCNAME: the unreadable committed lockfile is the live one" 102 'npm install clean@2.0.0' || return
-  # a cache destination inside the project, by configuration
+  # npm's environment config names a cache destination inside the project
   lane_prepare "lane-live-cache-inside" kept@1.0.0; lane_safe_run_stub
-  NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON="{\"package-lock\":true,\"ignore-scripts\":true,\"cache\":\"${WORK_DIR}/.cache\"}" oneshot_never_case "$FUNCNAME: a cache destination inside the project" 100 'npm install clean@2.0.0' || return
+  npm_config_cache="${WORK_DIR}/.cache" oneshot_never_case "$FUNCNAME: a cache destination inside the project" 100 'npm install clean@2.0.0' || return
+  assert_err_contains_fragment 'npm_config_cache' "$FUNCNAME: a cache destination inside the project" || return
   # a project .npmrc cause: in doubt, never
   lane_prepare "lane-live-npmrc" kept@1.0.0; lane_safe_run_stub
   printf 'strict-ssl=false\n' > "${WORK_DIR}/.npmrc"

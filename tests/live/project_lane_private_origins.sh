@@ -20,8 +20,25 @@ pass() { printf 'ok - %s\n' "$1"; PASS=$((PASS + 1)); }
 fail() { printf 'FAIL - %s\n' "$1" >&2; FAIL=$((FAIL + 1)); }
 
 for bin in jq python3 git sha256sum; do
-  command -v "${bin}" >/dev/null 2>&1 || { printf 'SKIP: missing %s\n' "${bin}"; exit 0; }
+  if ! command -v "${bin}" >/dev/null 2>&1; then
+    [[ "${SAFE_TEST_STRICT:-}" != 1 ]] || { fail "required tool missing: ${bin}"; exit 1; }
+    printf 'SKIP: missing %s\n' "${bin}"
+    exit 0
+  fi
 done
+
+MISE="${HOME_MISE_ROOT:-$(getent passwd "$(id -u)" | cut -d: -f6)/.local/share/mise/installs/node}"
+declare -A NODE_OF=([11.20.0]=26.13.0 [12.2.1]=24.22.1)
+
+declare -A G_NODE_OF=([11.20.0]=26.13.0 [12.2.1]=24.22.1 [12.2.3]=26.13.1)
+if [[ "${SAFE_TEST_STRICT:-}" == 1 ]]; then
+  for version in "${G_NODE_OF[@]}"; do
+    if [[ ! -x "${MISE}/${version}/bin/node" || ! -x "${MISE}/${version}/bin/npm" ]]; then
+      fail "required Node ${version} unavailable under ${MISE} with SAFE_TEST_STRICT=1"
+      exit 1
+    fi
+  done
+fi
 
 # shellcheck source=tests/lib/safe-core.sh
 source "${ROOT}/tests/lib/safe-core.sh"
@@ -34,9 +51,6 @@ if ! safe_core_test_prepare "${ROOT}" "${WORK}/safe-core"; then
   printf 'SKIP: safe-core unavailable\n'
   exit 0
 fi
-
-MISE="${HOME_MISE_ROOT:-$(getent passwd "$(id -u)" | cut -d: -f6)/.local/share/mise/installs/node}"
-declare -A NODE_OF=([11.20.0]=26.13.0 [12.2.1]=24.22.1)
 
 EMPTY_OP_HOME="${WORK}/empty-op-home"
 mkdir -p "${EMPTY_OP_HOME}" "${WORK}/reg" "${WORK}/marks"
@@ -82,6 +96,7 @@ done
 PORT1="$(sed -n '1p' "${WORK}/ports")"
 PORT2="$(sed -n '2p' "${WORK}/ports")"
 if [[ ! "${PORT1}" =~ ^[0-9]+$ || ! "${PORT2}" =~ ^[0-9]+$ ]]; then
+  [[ "${SAFE_TEST_STRICT:-}" != 1 ]] || { fail 'required fixture registry did not start'; exit 1; }
   printf 'SKIP: fixture_registry.py did not start (%s)\n' "$(cat "${WORK}/reg.err" 2>/dev/null)"
   exit 0
 fi
@@ -590,6 +605,15 @@ JSON
     fail "${ver}: L4 PTY confirm rc=${LAST_RC} out=$(cat "${CASE}/pty.out")"
   fi
 
+  # The policy belt exercises the production audit with the real loader.
+  if [[ "${ver}" == 12.2.1 ]]; then
+    if python3 -I "${ROOT}/tests/live/lane_config_oracle.py" "${node_dir}/bin/node" "${l2_npm_dir}" "${l2_probe_js}" "${WORK}"; then
+      pass "${ver}: L5 production config audit rejects each policy mutation"
+    else
+      fail "${ver}: L5 production config audit policy mutation survived or could not run"
+    fi
+  fi
+
   # L5: real npm must get the exact header for both packument and tarball.
   setup_live_case "${tag}_l5_envvar" || exit 1
   "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
@@ -670,6 +694,7 @@ NPMRC
 os=${CORP_TOKEN_VAR}|can only be carried to credential and transport settings
 node-options=--title=550e8400-e29b-41d4-a716-446655440000|node-options
 cafile=./local.pem|cafile
+before=${CORP_TOKEN_VAR}|before
 CONFIG
   # Npm looks up even escaped references internally. The lane must not
   # conclude from a lookup alone that a control variable was expanded.
@@ -819,8 +844,88 @@ JSON
 done
 
 if (( TESTED_VERSIONS == 0 )); then
+  if [[ "${SAFE_TEST_STRICT:-}" == 1 ]] || (( FAIL )); then
+    fail "no required npm runtime was tested"
+    exit 1
+  fi
   printf 'SKIP: neither npm 11.20.0 nor 12.2.1 installed under %s\n' "${MISE}"
   exit 0
+fi
+
+# Exercise mise's actual bash launcher with the default global npmrc of
+# a relocated Node. Copying Node gives it a scratch prefix even when it
+# resolves its own executable. The npm library is read from the installation.
+if [[ -x "${MISE}/26.13.0/bin/node" && -x "${MISE}/26.13.0/bin/npm" ]]; then
+  launcher_source="${MISE}/26.13.0"
+  launcher_install="${WORK}/launcher-node"
+  shim_bin="${WORK}/launcher-shims"
+  mkdir -p "${launcher_install}/"{bin,etc,lib} "${shim_bin}" || exit 1
+  cp --reflink=auto "${launcher_source}/bin/"{node,npm} "${launcher_install}/bin/" || exit 1
+  ln -s "${launcher_source}/lib/node_modules" "${launcher_install}/lib/node_modules" || exit 1
+  IFS= read -r launcher_header < "${launcher_source}/bin/npm"
+  if [[ "${launcher_header}" != '#!/usr/bin/env bash' && "${launcher_header}" != '#!/bin/bash' ]]; then
+    fail "L5 expected mise's bash npm launcher"
+    exit 1
+  fi
+  cat > "${shim_bin}/npm" <<'SHIM'
+#!/bin/bash
+# safe-gate-wrapper v1 tool=mise
+exit 98
+SHIM
+  cat > "${shim_bin}/mise" <<'MANAGER'
+#!/bin/bash
+[[ "$*" == "which npm" ]] || exit 98
+IFS= read -r launcher < "${0%/*}/launcher" || exit 98
+printf '%s\n' "$launcher"
+MANAGER
+  chmod +x "${shim_bin}/"{npm,mise}
+
+  for rc_layer in user global pwd; do
+    setup_live_case "launcher-${rc_layer}" || exit 1
+    "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+      --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+    printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${STUB_HOME}/.npmrc"
+    printf '{"name":"launcher-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
+    auth_rc="${STUB_HOME}/.npmrc"
+    auth_variable=CORP_TOKEN_VAR
+    # The user/PWD cases use the installed launcher only with no global
+    # npmrc at its prefix. The global case owns its prefix and config.
+    if [[ "${rc_layer}" == global ]]; then
+      printf '%s/bin/npm\n' "${launcher_install}" > "${shim_bin}/launcher"
+    else
+      if [[ -e "${launcher_source}/etc/npmrc" || -L "${launcher_source}/etc/npmrc" ]]; then
+        fail "L5 the installed launcher has a global npmrc outside the fixture"
+        exit 1
+      fi
+      printf '%s/bin/npm\n' "${launcher_source}" > "${shim_bin}/launcher"
+    fi
+    : > "${launcher_install}/etc/npmrc"
+    [[ "${rc_layer}" != global ]] || auth_rc="${launcher_install}/etc/npmrc"
+    [[ "${rc_layer}" != pwd ]] || auth_variable=PWD
+    printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=${%s}\n' "${PORT1}" "${auth_variable}" >> "${auth_rc}"
+    : > "${REQ_LOG}"
+    (
+      # The isolation helper pins a scratch prefix for general npm tests.
+      # This case needs npm to derive its global prefix from the actual Node.
+      unset npm_config_prefix NPM_CONFIG_PREFIX
+      CORP_TOKEN_VAR="${L5_TOKEN}" run_live_secret_watch "${shim_bin}" install @corp/auth-only@1.0.0
+      exit "${LAST_RC}"
+    )
+    LAST_RC=$?
+    if [[ "${rc_layer}" == pwd ]]; then
+      if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] && grep -qF 'expands ${PWD}' "${CASE}/stderr"; then
+        pass "L5 mise bash launcher refuses a hidden PWD reference"
+      else
+        fail "L5 mise bash launcher PWD rc=${LAST_RC}"
+      fi
+    elif (( LAST_RC == 0 )) && [[ -f "${PROJ}/node_modules/@corp/auth-only/package.json" && -f "${CASE}/leak-check" && ! -s "${CASE}/leak-check" ]] \
+      && jq -se 'any(.[]; .status == 200 and (.decoded_path | endswith("/@corp/auth-only"))) and
+                 any(.[]; .status == 200 and (.decoded_path | endswith("/auth-only-1.0.0.tgz")))' "${REQ_LOG}" >/dev/null; then
+      pass "L5 mise bash launcher authenticates from default ${rc_layer} npmrc"
+    else
+      fail "L5 mise bash launcher ${rc_layer} npmrc rc=${LAST_RC}"
+    fi
+  done
 fi
 
 # --- G (ticket 2330): the gate's OWN projection on a graph with bundled dependencies, under npm 12 ------------------------------------------
@@ -832,7 +937,6 @@ fi
 # refuses it; it is never unpacked into the project nor run"): a registry package that depends on a tarball URL, then on a tarball URL whose package
 # declares bundled dependencies, end as the lane's own refusal, with nothing written to the project and no script run.
 # The npm of each tag is the one that npm itself reports.
-declare -A G_NODE_OF=([11.20.0]=26.13.0 [12.2.1]=24.22.1 [12.2.3]=26.13.1)
 G_TESTED=0
 # a third loopback registry for G2/G3: registry packages that depend on a tarball URL (of a package of the first registry, with and without bundled dependencies)
 mkdir -p "${WORK}/reg3"
@@ -938,6 +1042,10 @@ for ver in 11.20.0 12.2.1 12.2.3; do
   done
 done
 if (( G_TESTED == 0 )); then
+  if [[ "${SAFE_TEST_STRICT:-}" == 1 ]] || (( FAIL )); then
+    fail "no required npm runtime was tested"
+    exit 1
+  fi
   printf 'SKIP: none of npm 11.20.0, 12.2.1, 12.2.3 is installed under %s for G\n' "${MISE}"
 fi
 

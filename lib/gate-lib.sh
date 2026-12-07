@@ -5676,6 +5676,8 @@ if (mode === 'npm-run') {
     }
     try {
       observe('safe-env-observation-a', null)
+      // Both sentinels can parse to the same invalid Date. The audit
+      // separately refuses any explicit before date, even in that case.
       return [...seen].filter((name) =>
         !equal(observe('safe-env-observation-a', name), observe('safe-env-observation-b', name)))
     } finally {
@@ -6010,7 +6012,7 @@ safe_gate_lane_config_issue() {
     setting)
       confirmable=1
       case "${key}" in
-        global) detail="global mode set by configuration" ;;
+        global) detail="global mode set by configuration (use the plain form -g or --global on the command line)" ;;
         workspace|workspaces|include-workspace-root) detail="a workspace selection set by configuration (${key})" ;;
         before) detail="a before date set by configuration" ;;
         *) detail="the npm setting (${key})" ;;
