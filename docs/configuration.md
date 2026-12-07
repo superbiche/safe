@@ -917,7 +917,9 @@ pass and warnings under `environment.release_follow`.
   setting (never its value): `save-exact`, `engine-strict`, `fund`, `audit`
   and `progress` (`true` or `false`), `save-prefix` (`^`, `~` or
   empty), `loglevel` (npm's levels), `registry` (exactly
-  `https://registry.npmjs.org/`) and `@scope:registry` (that value, or the registered origin of a scope
+  `https://registry.npmjs.org/`, or the same without its trailing slash, `https://registry.npmjs.org`:
+  npm adds the slash, and the lane treats the two as one registry in every later comparison; nothing
+  else that resembles it, not another host, path, port, scheme or userinfo) and `@scope:registry` (either value, or the registered origin of a scope
   registered as private, with or without one trailing slash). The reader takes the ini subset npm writes (one
   `key=value` per line, `;` and `#` comments, blank lines): a section,
   interpolation (`${`), a continuation, a quote or an inline comment, a repeated

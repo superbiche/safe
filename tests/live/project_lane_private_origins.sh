@@ -424,6 +424,24 @@ for ver in 11.20.0 12.2.1; do
     fail "${ver}: L1 rc=${LAST_RC} marks=$(cat "${MARKS}") stderr=$(cat "${CASE}/stderr") reqs=$(cat "${REQ_LOG}")"
   fi
 
+  # L1r (ticket 2830): the project's committed .npmrc names the canonical public registry WITHOUT its trailing slash. Real npm reads it, the
+  # registries probe, the graph admission and the binding all take it as the canonical registry: the command stays on the lane (no one-shot line).
+  setup_live_case "${tag}_l1r_bare_registry" || exit 1
+  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  printf 'registry=https://registry.npmjs.org\n@corp:registry=%s/\n' "${ORIGIN1}" > "${PROJ}/.npmrc"
+  printf '{"name":"live-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
+  commit_live
+  : > "${MARKS}"; : > "${REQ_LOG}"
+  run_live_gate "${l_bin}" install @corp/lib@1.0.0
+  if (( LAST_RC == 0 )) && [[ -f "${PROJ}/node_modules/@corp/lib/package.json" ]] && [[ ! -s "${MARKS}" ]] \
+    && ! grep -q 'lane: one-shot' "${CASE}/stderr" && ! grep -q 'not covered by the project lane' "${CASE}/stderr" \
+    && grep -q "ALLOWED_VIA_PRIVATE_REGISTRY.*registry=corp origin=${ORIGIN1} name=@corp/lib version=1.0.0" "${RUN_DATA}/audit.log"; then
+    pass "${ver}: L1r a committed .npmrc with registry=https://registry.npmjs.org (no trailing slash) stays on the lane through the whole command"
+  else
+    fail "${ver}: L1r rc=${LAST_RC} marks=$(cat "${MARKS}") stderr=$(tail -n 8 "${CASE}/stderr" | tr "\n" "~")"
+  fi
+
   # L1b: Mixed lockfile (public + private) through real safe-audit repo-audit --filter-private-npm + real npm audit
   # proves on the loopback registry's request log that real npm audit sends pub and NEVER sends @corp/lib!
   setup_live_case "${tag}_l1b_scan_wire" || exit 1

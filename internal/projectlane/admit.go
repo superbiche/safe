@@ -422,6 +422,18 @@ func (e *LockfileError) Unwrap() error { return e.Err }
 // CanonicalRegistry is the one registry the lane supports.
 const CanonicalRegistry = "https://registry.npmjs.org/"
 
+// canonicalRegistryBare is the same registry written without its trailing
+// slash: npm appends the slash before it builds a request, so the two
+// spellings name one registry (ticket 2830). No other variant is that registry
+// here: not another host, scheme, port or path, not credentials.
+const canonicalRegistryBare = "https://registry.npmjs.org"
+
+// isCanonicalRegistryText reports whether a configuration value, as written,
+// is the canonical public registry, with or without its trailing slash.
+func isCanonicalRegistryText(v string) bool {
+	return v == CanonicalRegistry || v == canonicalRegistryBare
+}
+
 // Admit checks the command arguments, the manifest (dependency sections and
 // typed overrides), the lockfile's dependency edges and the registry rules on
 // every package name found.
@@ -1057,7 +1069,7 @@ func canonicalRegistry(raw string) bool {
 		return false
 	}
 	return u.Scheme == "https" && u.Host == "registry.npmjs.org" && u.User == nil && (u.Path == "/" || u.Path == "") &&
-		u.RawQuery == "" && u.Fragment == "" && strings.EqualFold(raw, CanonicalRegistry)
+		u.RawQuery == "" && u.Fragment == "" && (strings.EqualFold(raw, CanonicalRegistry) || strings.EqualFold(raw, canonicalRegistryBare))
 }
 
 func validRegistryMapping(raw, origin string) bool {

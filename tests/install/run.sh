@@ -14186,6 +14186,47 @@ case_project_lane_routing_a_committed_npmrc_outside_the_allow_list_takes_the_one
   pass "$FUNCNAME"
 }
 
+# Ticket 2830. The canonical public registry written without its trailing slash (`registry=https://registry.npmjs.org`, common in
+# real repositories) is the canonical registry: a project whose committed .npmrc says so stays on the lane through a whole command,
+# for `registry` and `@scope:registry` alike, and an uncommitted one is admitted too. A value that only resembles it (another host,
+# a path, a port, http, userinfo) is still not on the allow-list: refused when uncommitted, the one-shot route when committed.
+case_project_lane_the_canonical_registry_without_its_trailing_slash_stays_on_the_lane() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local text value
+  for text in 'registry=https://registry.npmjs.org' '@scope:registry=https://registry.npmjs.org' \
+      $'registry=https://registry.npmjs.org\n@scope:registry=https://registry.npmjs.org'; do
+    lane_prepare "lane-bare-registry-$(( ++SCRATCH_SEQ ))" kept@1.0.0
+    printf '%s\n' "${text}" > "${WORK_DIR}/.npmrc"
+    lane_commit
+    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0'
+    assert_status 0 "$FUNCNAME: committed ${text}" || return
+    assert_err_not_contains_fragment '[lane: one-shot' "$FUNCNAME: committed ${text}" || return
+    assert_log_has $'PROJECTION\tnpm' "$FUNCNAME: committed ${text}" || return
+    grep -q $'^REAL\tnpm\tci\t' "${LOG_FILE}" || { fail "$FUNCNAME: committed ${text}: no frozen install"; return; }
+    # in uncommitted changes it is admitted too
+    lane_prepare "lane-bare-registry-dirty-$(( ++SCRATCH_SEQ ))" kept@1.0.0
+    printf '%s\n' "${text}" > "${WORK_DIR}/.npmrc"
+    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0'
+    assert_status 0 "$FUNCNAME: uncommitted ${text}" || return
+    assert_log_has $'PROJECTION\tnpm' "$FUNCNAME: uncommitted ${text}" || return
+  done
+  for value in 'https://registry.npmjs.org.evil.example' 'https://evil.example/registry.npmjs.org' 'https://registry.npmjs.org/npm' \
+      'https://registry.npmjs.org:443' 'http://registry.npmjs.org' 'https://user@registry.npmjs.org' 'https://registry.npmjs.org//'; do
+    for text in "registry=${value}" "@scope:registry=${value}"; do
+      lane_prepare "lane-bare-registry-lookalike-$(( ++SCRATCH_SEQ ))" kept@1.0.0
+      printf '%s\n' "${text}" > "${WORK_DIR}/.npmrc"
+      lane_run 'npm install clean@2.0.0'
+      lane_unsupported_case "$FUNCNAME: uncommitted ${text}" install "${text}" || return
+      assert_err_contains_fragment 'a value that is not on the allow-list for this setting' "$FUNCNAME: uncommitted ${text}" || return
+    done
+  done
+  lane_prepare "lane-bare-registry-lookalike-committed" kept@1.0.0
+  printf 'registry=https://registry.npmjs.org.evil.example\n' > "${WORK_DIR}/.npmrc"
+  lane_commit
+  lane_oneshot_case "$FUNCNAME: a committed lookalike" install '.npmrc line 1' 'npm install clean@2.0.0' || return
+  pass "$FUNCNAME"
+}
+
 case_project_lane_routing_a_flag_an_environment_setting_a_broken_guard_and_a_dirty_lockfile_cannot_reach_the_one_shot_route() {
   skip_lockdiff_case "$FUNCNAME" || return
   # an established shape (a committed git dependency) ...
@@ -20500,6 +20541,7 @@ main() {
     case_project_lane_routing_the_one_shot_route_carries_todays_gates_own_refusal \
     case_project_lane_routing_a_probe_that_fails_to_load_is_a_refusal_never_missing_capabilities \
     case_project_lane_routing_a_committed_npmrc_outside_the_allow_list_takes_the_one_shot_route \
+    case_project_lane_the_canonical_registry_without_its_trailing_slash_stays_on_the_lane \
     case_project_lane_routing_a_flag_an_environment_setting_a_broken_guard_and_a_dirty_lockfile_cannot_reach_the_one_shot_route \
     case_project_lane_routing_no_refusal_tells_the_caller_to_turn_the_lane_off \
     case_project_lane_ci_in_a_fresh_clone_passes_on_the_advisories_its_lockfile_carries \
