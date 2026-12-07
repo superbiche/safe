@@ -938,11 +938,15 @@ pass and warnings under `environment.release_follow`.
   without a shim (ticket 2829: `mise activate` puts the installation's own `bin`
   directory on `PATH`, and its `npm` is the manager's launcher script): when the
   `npm` found is neither the shim nor form (b), the real manager, if one is on
-  `PATH`, is asked once in the project which npm it runs there, and its answer is
-  accepted only when it is an absolute path to that same file (same device and
-  inode). A project cannot move the lane to another npm this way: an answer naming
-  another file, a relative one, none, or a failing or absent manager keeps the
-  refusal. That one npm is used for
+  `PATH`, is asked once in the project which npm it runs there. Its answer only
+  confirms that the file found on `PATH` is its launcher: it must be an absolute
+  path to that same file (same device and inode), and nothing of its spelling is
+  used after that comparison. The lane then runs the file found on `PATH`, at the
+  path it was found, with the Node beside that path and the npm directory of that
+  path, as in form (b); a link to the launcher placed elsewhere (inside the project,
+  say) brings no Node or npm of its own. A project cannot move the lane to another
+  npm this way: an answer naming another file, a relative one, none, or a failing
+  or absent manager keeps the refusal. That one npm is used for
   every probe, the projection and the frozen install, from the project, a scratch
   directory and the binder's staging directory alike; nothing is resolved again.
   Every one of those runs gets exactly this environment and nothing else of the

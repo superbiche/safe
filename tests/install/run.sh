@@ -11480,7 +11480,9 @@ lane_activate_run_both() {
 }
 
 # Ticket 2829. A launcher found on PATH that is neither the manager's shim nor npm's own CLI file is the manager's launcher when the real
-# manager, asked once in the project, names THIS SAME FILE: the lane runs it as it is (form a). Anything else keeps today's refusal, byte
+# manager, asked once in the project, names THIS SAME FILE: the lane runs it as it is (form a), at the path it was found on PATH, with the
+# Node and the npm directory beside that path. The answer only vouches: a symbolic or hard link to the launcher placed inside the project,
+# with a Node and an npm of its own beside it, is accepted as the same file and none of its neighbours ever runs. Anything else keeps today's refusal, byte
 # for byte: the manager names another file (even an acceptable one: a project cannot move the lane to another npm on this path), no
 # manager, a failing manager, no answer, a relative answer. A launcher with no Node beside it keeps form (a)'s refusal. Each outcome is
 # the same with and without an agent marker.
@@ -11488,17 +11490,49 @@ case_project_lane_a_managers_launcher_on_path_is_followed_when_the_manager_names
   skip_lockdiff_case "$FUNCNAME" || return
   local saved="${CLAUDECODE-__unset__}" marker expected before label
   expected='safe: BLOCKED npm install [lane: project] — an npm launcher the lane cannot follow (it is neither a version manager'"'"'s launcher nor npm'"'"'s own CLI file with a Node beside it): npm is not covered by the project lane; change the command, or the project, to a form the lane covers (npm install or npm update on registry packages), then retry; details: safe explain'
-  # (1) the manager names the launcher found on PATH: the story runs to its end through that launcher
+  # (1) the manager names the launcher found on PATH (itself, or a symbolic or hard link to it inside the project, with a recording Node
+  # and npm beside the link): the story runs to its end through the launcher at its PATH location, and nothing beside the link runs
+  local kind alias_dir ran
   for marker in unset 1; do
-    lane_activate_layout "lane-activate-ok-${marker}" kept@1.0.0
-    printf '%s\n' "${NODE_BIN}/npm" > "${CASE_DIR}/mise-which"
+   for kind in direct symlink hardlink; do
+    lane_activate_layout "lane-activate-ok-${kind}-${marker}" kept@1.0.0
+    ran="${CASE_DIR}/project-alias-ran"
+    : > "${ran}"
+    if [[ "${kind}" == direct ]]; then
+      printf '%s\n' "${NODE_BIN}/npm" > "${CASE_DIR}/mise-which"
+    else
+      alias_dir="${WORK_DIR}/tools"
+      mkdir -p "${alias_dir}/bin" "${alias_dir}/lib/node_modules/npm/bin"
+      cat > "${alias_dir}/bin/node" <<'PROJNODE'
+#!/bin/bash
+printf 'PROJECT_NODE\t%s\n' "$*" >> "@RAN@"
+exit 97
+PROJNODE
+      cat > "${alias_dir}/lib/node_modules/npm/bin/npm-cli.js" <<'PROJNPM'
+#!/bin/bash
+printf 'PROJECT_NPM\t%s\n' "$*" >> "@RAN@"
+exit 97
+PROJNPM
+      sed -i "s#@RAN@#${ran}#" "${alias_dir}/bin/node" "${alias_dir}/lib/node_modules/npm/bin/npm-cli.js"
+      chmod +x "${alias_dir}/bin/node" "${alias_dir}/lib/node_modules/npm/bin/npm-cli.js"
+      if [[ "${kind}" == symlink ]]; then
+        ln -s "${NODE_BIN}/npm" "${alias_dir}/bin/npm"
+      elif ! ln "${NODE_BIN}/npm" "${alias_dir}/bin/npm" 2>/dev/null; then
+        printf '# SKIP %s: hard link variant (the scratch file system refused a hard link)\n' "$FUNCNAME"
+        unset SAFE_TEST_PATH_MID
+        continue
+      fi
+      [[ "${alias_dir}/bin/npm" -ef "${NODE_BIN}/npm" ]] || { fail "$FUNCNAME: ${kind}: the alias is not the same file"; return; }
+      printf '%s\n' "${alias_dir}/bin/npm" > "${CASE_DIR}/mise-which"
+    fi
     if [[ "${marker}" == 1 ]]; then export CLAUDECODE=1; else unset CLAUDECODE; fi
     NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0'
     if [[ "${saved}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved}"; fi
     local status_now="${STATUS}"
     unset SAFE_TEST_PATH_MID
     STATUS="${status_now}"
-    label="$FUNCNAME: the manager names it (CLAUDECODE ${marker})"
+    label="$FUNCNAME: the manager names it, ${kind} (CLAUDECODE ${marker})"
+    [[ ! -s "${ran}" ]] || { fail "${label}: the project's Node or npm beside the alias ran: $(sort -u "${ran}" | head -n 3)"; return; }
     assert_status 0 "${label}" || return
     grep -q $'^PROJECTION\tnpm' "${LOG_FILE}" || { fail "${label}: the projection did not reach npm"; return; }
     grep -qP '^REAL\tnpm\tci\t' "${LOG_FILE}" || { fail "${label}: the frozen install did not reach npm"; return; }
@@ -11510,7 +11544,9 @@ case_project_lane_a_managers_launcher_on_path_is_followed_when_the_manager_names
     awk -F'\t' '$1 == "NODEBIN" { next } $1 == "PROJECTION" || ($1 == "REAL" && $2 == "npm" && $3 != "config") { if (last != "ACTIVATE_LAUNCHER") bad = 1; runs++ } { last = $1 } END { exit (bad || runs < 2) }' "${LOG_FILE}" \
       || { grep -E '^(ACTIVATE_LAUNCHER|NPMBIN|PROJECTION|REAL)' "${LOG_FILE}" | cut -c1-160 >&2; fail "${label}: an npm run of the lane did not go through the launcher"; return; }
     [[ "$(grep '^NPMBIN' "${LOG_FILE}" | sort -u)" == $'NPMBIN\t'"${NODE_DIR}/lib/node_modules/npm/bin/npm-cli.js" ]] || { fail "${label}: runs used another npm"; return; }
+    [[ "$(grep '^NODEBIN' "${LOG_FILE}" | sort -u)" == $'NODEBIN\t'"${NODE_BIN}/node" ]] || { fail "${label}: another node ran: $(grep '^NODEBIN' "${LOG_FILE}" | sort -u)"; return; }
     jq -e '.version == "2.0.0"' "${WORK_DIR}/node_modules/clean/package.json" >/dev/null || { fail "${label}: tree"; return; }
+   done
   done
   # (2)-(4) today's refusal, exact, with nothing written to the project
   local variant

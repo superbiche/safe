@@ -5305,16 +5305,17 @@ safe_gate_lane_resolve_runtime() {
   # when the npm on the caller's PATH is neither the shim nor form (b) (the
   # `mise activate` shape: the installation's own bin directory on PATH, its npm the
   # manager's launcher script). The manager is then asked, once, which npm it runs in
-  # the project, and its answer is accepted only when it is an absolute path to THIS
-  # SAME FILE (`-ef`: same device and inode, whatever the spelling). Invariant: on this
-  # path a project cannot move the lane to another npm; an answer naming any other
+  # the project, and its answer only VOUCHES: it is accepted when it is an absolute
+  # path to THIS SAME FILE (`-ef`: same device and inode, whatever the spelling), and
+  # then nothing of its spelling is used. The runtime on this branch is always the one
+  # beside the PATH entry, which the caller owns, exactly as in form (b): the launcher
+  # at the path it was found, the Node beside that path, the npm directory of that
+  # path. The manager only says the file is its launcher; an alias of it elsewhere (in
+  # the project, say) cannot bring its own Node or npm. An answer naming any other
   # file, a relative one, none, or a failing or absent manager keeps the refusal below.
   if (( ! via_manager )) && [[ ! ( "${npm_real}" == */npm-cli.js && -f "${npm_real}" && -x "${node_bin}" ) ]]; then
     if answer="$(safe_gate_lane_manager_npm "${project_dir}")" \
         && [[ "${answer}" == /* && -f "${answer}" && -x "${answer}" && "${answer}" -ef "${npm_bin}" ]]; then
-      npm_bin="${answer}"
-      bindir="$(dirname -- "${npm_bin}")"
-      node_bin="${bindir}/node"
       via_manager=1
     fi
   fi
