@@ -1,6 +1,6 @@
-# Canned answers from the hermetic Node stand-in. The install suites use
-# them to test Bash routing and diagnostics, while the live suite exercises
-# the real policy and npm loader.
+# The hermetic Node stand-in supplies canned replies and copies part of the
+# settings policy to exercise Bash routing and diagnostics. The live suite
+# holds the production policy against npm's actual loader.
 safe_test_lane_config_causes() {
   printf '%s\n' alternate_config changed_config control_variable frozen_parity invariant parity projection_parity relative_tls_file setting setting_expansion startup untrusted_expansion
 }

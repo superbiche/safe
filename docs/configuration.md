@@ -918,7 +918,9 @@ pass and warnings under `environment.release_follow`.
   setting (never its value): `save-exact`, `engine-strict`, `fund`, `audit`
   and `progress` (`true` or `false`), `save-prefix` (`^`, `~` or
   empty), `loglevel` (npm's levels), `registry` (exactly
-  `https://registry.npmjs.org/`) and `@scope:registry` (that value, or the registered origin of a scope
+  `https://registry.npmjs.org/`, or the same without its trailing slash, `https://registry.npmjs.org`:
+  npm adds the slash, and the lane treats the two as one registry in every later comparison; nothing
+  else that resembles it, not another host, path, port, scheme or userinfo) and `@scope:registry` (either value, or the registered origin of a scope
   registered as private, with or without one trailing slash). The reader takes the ini subset npm writes (one
   `key=value` per line, `;` and `#` comments, blank lines): a section,
   interpolation (`${`), a continuation, a quote or an inline comment, a repeated
@@ -933,7 +935,20 @@ pass and warnings under `environment.release_follow`.
   installation with its Node beside it, **executed as it is** in every phase (it
   picks its own Node, so the npm that runs is the one the manager chose), the
   sibling Node serving only the lane's own Node runs (probes); (b) npm's own CLI
-  file, or a link to it, run by the Node beside the link. That one npm is used for
+  file, or a link to it, run by the Node beside the link. Form (a) is also reached
+  without a shim (ticket 2829: `mise activate` puts the installation's own `bin`
+  directory on `PATH`, and its `npm` is the manager's launcher script): when the
+  `npm` found is neither the shim nor form (b), the real manager, if one is on
+  `PATH`, is asked once in the project which npm it runs there. Its answer only
+  confirms that the file found on `PATH` is its launcher: it must be an absolute
+  path to that same file (same device and inode), and nothing of its spelling is
+  used after that comparison. The lane then runs the file found on `PATH`, at the
+  path it was found, with the Node beside that path (as form (b) takes its Node)
+  and the npm directory of that path (`lib/node_modules/npm` of its installation,
+  where form (b) reads it from the resolved CLI file); a link to the launcher placed elsewhere (inside the project,
+  say) brings no Node or npm of its own. A project cannot move the lane to another
+  npm this way: an answer naming another file, a relative one, none, or a failing
+  or absent manager keeps the refusal. That one npm is used for
   every probe, the projection and the frozen install, from the project, a scratch
   directory and the binder's staging directory alike; nothing is resolved again.
   Every one of those runs gets exactly this environment and nothing else of the
@@ -959,8 +974,11 @@ pass and warnings under `environment.release_follow`.
   to learn which variable names the default user and global configuration
   files actually expand, then adds their set values to the lane environment.
   npm finds the user configuration from the session's `HOME` and the global
-  configuration from the selected Node's installation. Explicit configuration
-  selectors do not grant variable names. When `npm dedupe` or `npm prune`
+  configuration from the selected Node's installation. Files selected through
+  `userconfig`, `globalconfig` or `prefix` outside the installation's own
+  configuration cannot grant variable names. A `globalconfig` or `userconfig`
+  line in a user, global or project npmrc refuses as a startup setting.
+  When `npm dedupe` or `npm prune`
   takes the one-shot route, its older guard still refuses hidden credential
   references pending ticket 2828.
   It supports credential and transport settings, including proxy and CA
@@ -970,8 +988,16 @@ pass and warnings under `environment.release_follow`.
   phase, so the same configuration can serve an unrelated public project
   when a vault has not injected a private token. Caller-selected config paths
   cannot grant variables. Only POSIX variable names are eligible. References
-  to controls such as `PWD`, `BASH_ENV`, `LD_PRELOAD`, `NODE_OPTIONS`, or
-  `npm_config_*` refuse by key and variable name. Expansion from project
+  to control variables refuse by key and variable name. The matching is
+  case-insensitive for shell, dynamic loader, Node, npm, transport, version
+  manager, locale and agent controls. This includes individual names such
+  as `PWD`, `HOME` and `PATH`, the suffixes `_PROXY` and `_CI`, and the
+  prefixes `BASH`, `ZSH_`, `KSH_`, `LD_`, `DYLD_`, `MALLOC_`, `NODE_`,
+  `UV_`, `V8_`, `OPENSSL_`, `SSL_`, `CURL_`, `GIT_`, `SSH_`, `NPM_`,
+  `SAFE_`, `MISE_`, `ASDF_`, `COREPACK_`, `NVM_`, `VOLTA_`, `FNM_`,
+  `NODENV_`, `LC_`, `CI_`, and `CODEX_`. Exactly `NPM_TOKEN`
+  and `NODE_AUTH_TOKEN` can be carried when eligible. Other names under the
+  control prefixes need renaming. Expansion from project
   configuration, command-line options or `npm_config_*` settings also refuses.
   The lane carries this environment through anonymous pipes and process
   environments. It keeps values out of the transport arguments and scratch

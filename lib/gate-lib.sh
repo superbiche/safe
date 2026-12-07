@@ -5270,16 +5270,24 @@ safe_gate_lane_abs() {
   esac
 }
 
+# The one question put to the version manager: which npm it runs in the project
+# directory (the real manager, never a wrapper; as the delegate, stdin closed).
+# Prints its answer as given; fails when no manager resolves or it fails.
+safe_gate_lane_manager_npm() {
+  local project_dir="$1" real_mise=""
+  real_mise="$(safe_gate_resolve_real mise)" || return 1
+  real_mise="$(safe_gate_lane_abs "${real_mise}")" || return 1
+  (cd -- "${project_dir}" 2>/dev/null && safe_gate_as_delegate "${real_mise}" which npm 2>/dev/null </dev/null)
+}
+
 safe_gate_lane_resolve_runtime() {
-  local project_dir="$1" real="" real_mise="" npm_bin="" bindir="" npm_real="" node_bin="" npm_dir="" via_manager=0
+  local project_dir="$1" real="" npm_bin="" bindir="" npm_real="" node_bin="" npm_dir="" via_manager=0 answer=""
   SAFE_GATE_LANE_NPM=()
   real="$(safe_gate_resolve_real npm)" || return 1
   real="$(safe_gate_lane_abs "${real}")" || return 1
   if [[ "$(safe_gate_wrapper_marker_tool "${real}")" == "mise" ]]; then
     # A version manager's shim: the real manager answers, once, in the project's context.
-    real_mise="$(safe_gate_resolve_real mise)" || return 1
-    real_mise="$(safe_gate_lane_abs "${real_mise}")" || return 1
-    npm_bin="$(cd -- "${project_dir}" 2>/dev/null && safe_gate_as_delegate "${real_mise}" which npm 2>/dev/null </dev/null)" || return 1
+    npm_bin="$(safe_gate_lane_manager_npm "${project_dir}")" || return 1
     via_manager=1
   else
     npm_bin="${real}"
@@ -5293,6 +5301,25 @@ safe_gate_lane_resolve_runtime() {
   #      installation directory with its Node beside it: executed as it is, in every
   #      phase (it picks its own Node); the sibling Node serves the lane's own Node runs;
   #  (b) npm's own CLI file, or a link to it, run by the Node beside the link.
+  # Form (a) is reached two ways: through the manager's shim (above), or, ticket 2829,
+  # when the npm on the caller's PATH is neither the shim nor form (b) (the
+  # `mise activate` shape: the installation's own bin directory on PATH, its npm the
+  # manager's launcher script). The manager is then asked, once, which npm it runs in
+  # the project, and its answer only VOUCHES: it is accepted when it is an absolute
+  # path to THIS SAME FILE (`-ef`: same device and inode, whatever the spelling), and
+  # then nothing of its spelling is used. The runtime on this branch is always that of
+  # the PATH entry, which the caller owns: the launcher at the path it was found, the
+  # Node beside that path (as form (b) takes its Node), and the npm directory of that
+  # path (`<bin>/../lib/node_modules/npm`; form (b) takes its npm directory from the
+  # resolved CLI file instead). The manager only says the file is its launcher; an alias of it elsewhere (in
+  # the project, say) cannot bring its own Node or npm. An answer naming any other
+  # file, a relative one, none, or a failing or absent manager keeps the refusal below.
+  if (( ! via_manager )) && [[ ! ( "${npm_real}" == */npm-cli.js && -f "${npm_real}" && -x "${node_bin}" ) ]]; then
+    if answer="$(safe_gate_lane_manager_npm "${project_dir}")" \
+        && [[ "${answer}" == /* && -f "${answer}" && -x "${answer}" && "${answer}" -ef "${npm_bin}" ]]; then
+      via_manager=1
+    fi
+  fi
   if (( via_manager )); then
     if [[ ! -x "${node_bin}" ]]; then
       SAFE_GATE_LANE_REASON="a version manager's npm launcher with no Node beside it"
@@ -5697,13 +5724,33 @@ if (mode === 'npm-run') {
     }
   }
 
+  const rawHasKey = (cfg, layer, key) => {
+    const raw = cfg.data.get(layer)?.raw
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    return Object.keys(raw).some((rawKey) => expand(rawKey, cfg.env) === key)
+  }
+
+  const defaultGlobalFile = (cfg) => {
+    // npm's default globalconfig setter absorbs assignments from other
+    // layers, so find() can still report "default". Check what npm read.
+    if (!['cli', 'env', 'project', 'user'].every((layer) => rawHasKey(cfg, layer, 'globalconfig') === false)) {
+      return false
+    }
+    const slot = Object.getOwnPropertyDescriptor(cfg.data.get('default')?.data ?? {}, 'globalconfig')
+    if (typeof slot?.get === 'function') return true
+    // A builtin assignment belongs to the installation. A global file's
+    // own assignment is diagnosed by check(), after reading that file.
+    return !!slot && Object.hasOwn(slot, 'value') &&
+      ['builtin', 'global'].some((layer) => rawHasKey(cfg, layer, 'globalconfig') === true)
+  }
+
   // Only config selected by the installed npm and the lane's home may grant
   // names. An explicit npm_config_userconfig, globalconfig or prefix can
   // still be audited as an ordinary config path but cannot grant names.
   const operatorLayer = (cfg, layer) => {
     const source = cfg.find(layer + 'config')
     if (source !== 'default' && source !== 'builtin') return false
-    return layer !== 'global' || ['default', 'builtin'].includes(cfg.find('prefix'))
+    return layer !== 'global' || (['default', 'builtin'].includes(cfg.find('prefix')) && defaultGlobalFile(cfg))
   }
   // Shells, dynamic loaders, Node, npm, transport, version managers and
   // safe can all give an environment name meaning outside npmrc expansion.
@@ -5718,6 +5765,7 @@ if (mode === 'npm-run') {
   ])
   const controlPrefix = /^(?:BASH|ZSH_|KSH_|LD_|DYLD_|MALLOC_|NODE_|UV_|V8_|OPENSSL_|SSL_|CURL_|GIT_|SSH_|NPM_|SAFE_|MISE_|ASDF_|COREPACK_|NVM_|VOLTA_|FNM_|NODENV_|LC_|CI_|CODEX_)/
   const control = (name) => {
+    if (name === 'NPM_TOKEN' || name === 'NODE_AUTH_TOKEN') return false
     const upper = name.toUpperCase()
     return controlNames.has(upper) || controlPrefix.test(upper) || /_(?:PROXY|CI)$/.test(upper)
   }
@@ -5755,12 +5803,18 @@ if (mode === 'npm-run') {
     const reason = (cause, key, layer = cfg.find(key)) => ({ cause, key: safeLabel(key), layer })
     for (const layer of layers) {
       const { data } = cfg.data.get(layer)
+      if (['global', 'user', 'project'].includes(layer)) {
+        for (const key of ['userconfig', 'globalconfig']) {
+          if (input.never.includes(key) && (rawHasKey(cfg, layer, key) === true ||
+              Object.hasOwn(data, key) && active(data[key]))) return reason('startup', key, layer)
+        }
+      }
       for (const key of Object.keys(data)) {
         if (input.never.includes(key) && active(data[key])) {
           // Storage is pinned by the lane. The shell checks explicit
           // config-file paths before npm's loader reads them.
           if (key === 'cache' || key === 'logs-dir') continue
-          if (['userconfig', 'globalconfig'].includes(key) && ['cli', 'env'].includes(layer)) continue
+          if (['userconfig', 'globalconfig'].includes(key) && layer !== 'builtin') continue
           return reason('startup', key, layer)
         }
         if (/^(?:\/\/.*:)?(?:certfile|keyfile)$/.test(key) && data[key] != null && data[key] !== '' &&
@@ -5998,7 +6052,10 @@ safe_gate_lane_config_issue() {
       SAFE_GATE_LANE_CONFIG_NEVER=1
       detail="the npm start-up setting ${key} in the ${layer} configuration"
       ;;
-    control_variable|alternate_config|untrusted_expansion)
+    control_variable)
+      detail="npm setting ${key} in the ${layer} configuration expands \${${variable}}, which the lane cannot carry (use another variable name)"
+      ;;
+    alternate_config|untrusted_expansion)
       detail="npm setting ${key} in the ${layer} configuration expands \${${variable}}, which the lane cannot carry"
       ;;
     setting_expansion)
