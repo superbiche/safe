@@ -215,6 +215,12 @@ def run_cases(node, npm_dir, original, root, never):
                               "//bad host/MADEUP_BAD_TOK/:_authToken=${PWD}\n"),
                           "control_variable", "(unprintable)")
           ))
+    check("a key with a slash that is not a registry key is not printed",
+          ("return /^[A-Za-z0-9_@.:-]+$/.test(label) ? label : '(unprintable)'",
+           "return /^[A-Za-z0-9_@./:-]+$/.test(label) ? label : '(unprintable)'"),
+          lambda: matches(run("config-discover", discover_input,
+                              "https://registry.example/MADEUP_SCHEME_TOK/:_authToken=${PWD}\n"),
+                          "control_variable", "(unprintable)"))
 
     checks = [
         ("relative TLS path", ("if (/^(?:\\/\\/.*:)?(?:certfile|keyfile)$/.test(key)", "if (false && /^(?:\\/\\/.*:)?(?:certfile|keyfile)$/.test(key)"),

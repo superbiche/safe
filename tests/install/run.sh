@@ -20552,6 +20552,16 @@ case_doctor_project_lane_ready_and_off() {
     fail "$FUNCNAME (ready JSON rc=${rc}: ${out_json} err=$(cat "${ERR_FILE}"))"; return
   fi
 
+  # Run from a directory that holds safe's own roots, as a home directory does, with a destination of the
+  # environment inside it (npm_config_prefix under the home directory is common): where doctor is run is not a
+  # property of the machine. The lane refuses a PROJECT placed there; the reading judges no project and says ready.
+  rc=0
+  out_json="$(cd -- "${CASE_DIR}/roots" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" \
+    npm_config_prefix="${CASE_DIR}/roots/npm-global" "${layout}/safe" doctor --json 2>"${ERR_FILE}")" || rc=$?
+  if (( rc != 0 )) || ! jq -e '.features.npm_project_lane_readiness | .state == "ready" and (.causes | length == 0)' <<<"${out_json}" >/dev/null 2>&1; then
+    fail "$FUNCNAME (run from the directory holding safe's roots rc=${rc}: $(jq -c '.features.npm_project_lane_readiness' <<<"${out_json}" 2>/dev/null))"; return
+  fi
+
   out_text="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor 2>"${ERR_FILE}")" || rc=$?
   if (( rc != 0 )) \
     || [[ "$(grep -c '^  npm project lane: ' <<<"${out_text}")" != 1 ]] \
@@ -20680,14 +20690,14 @@ case_doctor_project_lane_session_env_readiness() {
     npm_config_workspace="member-a" \
     NODE_OPTIONS="--require=/tmp/hook.js" \
     npm_config_cache="./rel-cache" \
-    npm_config_logs_dir="${cwd}/sub-logs" \
+    npm_config_logs_dir='~/sub-logs' \
     "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
   out_text="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" \
     PREFIX="/opt/custom-prefix" DESTDIR="/opt/custom-dest" \
     npm_config_workspace="member-a" \
     NODE_OPTIONS="--require=/tmp/hook.js" \
     npm_config_cache="./rel-cache" \
-    npm_config_logs_dir="${cwd}/sub-logs" \
+    npm_config_logs_dir='~/sub-logs' \
     "${layout}/safe" doctor 2>/dev/null)" || rc=$?
   if (( rc != 0 )) \
     || ! jq -e '

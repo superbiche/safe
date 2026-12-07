@@ -5678,6 +5678,9 @@ if (mode === 'npm-run') {
   const runtimeEnv = { ...process.env }
   const layers = ['builtin', 'global', 'user', 'project', 'env', 'cli']
   const expandLayers = layers.slice(1)
+  // What a diagnostic may print of a key or a variable name. A registry key
+  // (//host/path/:setting) is reduced to its host and its setting: a path or a
+  // user part can hold a secret. Used for every label the probe emits.
   const safeLabel = (label) => {
     if (typeof label !== 'string' || !label || /[\s\x00-\x1f\x7f\\]/.test(label)) return '(unprintable)'
     if (label.startsWith('//')) {
@@ -5695,7 +5698,9 @@ if (mode === 'npm-run') {
         return '(unprintable)'
       }
     }
-    return /^[A-Za-z0-9_@./:-]+$/.test(label) ? label : '(unprintable)'
+    // No slash outside a registry key: a key written with a scheme
+    // (https://host/<secret>/:_authToken) would carry its path into a label.
+    return /^[A-Za-z0-9_@.:-]+$/.test(label) ? label : '(unprintable)'
   }
   const active = (value) => value != null && value !== '' && value !== false
   const getKeys = (cfg) => new Set([...cfg.data.values()].flatMap(({ data }) => Object.keys(data)))
@@ -6301,8 +6306,9 @@ safe_gate_lane_readiness_cleanup() {
 }
 
 # Read-only, offline readiness reading for the npm project lane (ticket 2831).
-# Runs the lane's own early checks against this machine, this session, and the
-# directory safe doctor is run in ($1): launcher resolution, capability floor,
+# Runs the lane's own early checks against this machine and this session; the
+# directory safe doctor is run in ($1) only tells the version manager which npm
+# to name, and is never judged as a project: launcher resolution, capability floor,
 # session environment selectors/destinations/NODE_OPTIONS, private storage,
 # required binaries, cooldown policy, private-registry stores, and the
 # user/global npm configuration discovery, audit, and platform selection.
@@ -6313,7 +6319,7 @@ safe_gate_lane_readiness() {
   local check_dir="${1:-.}"
   local -a causes=()
   local npm_version="" scratch="" rc=0 value="" t=""
-  local has_ws_env=0 has_bad_cfg_dest=0 runtime_ok=0 cap_ok=0 storage_paths_rc=0
+  local has_ws_env=0 has_bad_cfg_dest=0 runtime_ok=0 cap_ok=0
 
   safe_gate_lane_discard_inherited
   SAFE_GATE_LANE_SCRATCH=""
@@ -6348,25 +6354,14 @@ safe_gate_lane_readiness() {
   fi
   project_dir="${project_dir%x}"
   project_dir="${project_dir%$'\n'}"
-  if [[ "${project_dir}" == *$'\n'* ]]; then
-    causes+=("$(safe_gate_lane_readiness_cause_json "cwd_newline" "cwd" "runtime" "" \
-      "the working directory path contains a newline, so the lane cannot capture it exactly" \
-      "run from a directory whose path contains no newline")")
-  fi
 
-  # Lane data/temp path and private storage checks (the same functions the lane calls,
-  # in read-only mode so nothing is created or modified under the data root).
-  storage_paths_rc=0
-  safe_gate_lane_storage_paths_ok "${project_dir}" || storage_paths_rc=$?
-  if (( storage_paths_rc == 2 )); then
-    causes+=("$(safe_gate_lane_readiness_cause_json "storage_path_invalid" "data_root" "runtime" "" \
-      "safe's data or temporary directory cannot be made absolute" \
-      "give TMPDIR an absolute path or rerun install.sh with an absolute --data-dir")")
-  elif (( storage_paths_rc == 3 )); then
-    causes+=("$(safe_gate_lane_readiness_cause_json "storage_overlaps_cwd" "data_root" "runtime" "" \
-      "safe's data directory or temporary directory overlaps the current directory" \
-      "run from a directory outside safe's data root and set TMPDIR outside the project")")
-  fi
+  # The reading judges the machine and the session, never a project: the directory it is run in
+  # only tells the version manager which npm to name. What the lane refuses about WHERE a project
+  # is (inside safe's own roots, holding a destination named by the environment, a path with a
+  # newline) is not read here: `safe doctor` run from a home directory, which holds safe's roots,
+  # would otherwise say "not ready" on a machine the lane serves.
+  # The lane's private storage (the same function the lane calls, in its read-only form: nothing
+  # is created or changed under the data root; a data root that is not absolute fails it too).
   if ! safe_gate_lane_storage_check readonly; then
     causes+=("$(safe_gate_lane_readiness_cause_json "lane_storage_unavailable" "data_root" "runtime" "" \
       "safe's lane storage cannot be established as private" \
@@ -6397,9 +6392,9 @@ safe_gate_lane_readiness() {
       has_bad_cfg_dest=1
     fi
     causes+=("$(safe_gate_lane_readiness_cause_json "env_destination" "${value}" "env" "" \
-      "the environment setting ${value} is not a plain absolute path outside the current directory" \
-      "unset ${value} or set it to a plain absolute path outside the project")")
-  done < <(safe_gate_lane_env_destinations "${project_dir}" --all || true)
+      "the environment setting ${value} is not a plain absolute path" \
+      "unset ${value} or set it to a plain absolute path, outside the projects npm is run in")")
+  done < <(safe_gate_lane_env_destinations "" --all || true)
 
   # Launcher resolution (the same function the lane calls).
   rc=0
@@ -8916,24 +8911,6 @@ safe_gate_lane_storage_check() {
     && safe_gate_lane_private_dir_verify "${mode}" "${lane_dir}/state"
 }
 
-# Shared path/overlap check for safe's data root and temporary directory against
-# a working directory ($1). Returns 0 if both are absolute and do not overlap $1,
-# 2 if either cannot be resolved to an absolute path, 3 if either overlaps $1.
-safe_gate_lane_storage_paths_ok() {
-  local project_dir="$1" data_root="" tmp_root="" lane_dir=""
-  data_root="$(realpath -m -- "${SAFE_ROOT_DATA:-}" 2>/dev/null)" || data_root=""
-  tmp_root="$(realpath -m -- "${TMPDIR:-/tmp}" 2>/dev/null)" || tmp_root=""
-  if [[ "${data_root}" != /* || "${tmp_root}" != /* ]]; then
-    return 2
-  fi
-  lane_dir="${data_root}/project-lane"
-  if safe_gate_lane_inside "${data_root}" "${project_dir}" || safe_gate_lane_inside "${tmp_root}" "${project_dir}" \
-      || safe_gate_lane_project_inside "${project_dir}" "${lane_dir}" || safe_gate_lane_project_inside "${project_dir}" "${tmp_root}/safe-gate-project-lane."; then
-    return 3
-  fi
-  return 0
-}
-
 # True when a path is, or lies inside, the project directory.
 safe_gate_lane_inside() {
   local path="$1" project_dir="$2" resolved
@@ -8945,6 +8922,9 @@ safe_gate_lane_inside() {
 # user and global configuration files, in either case), checked as strings,
 # without npm: none may lie inside the project. A relative one is relative to the
 # project, where the command runs. Prints the name of the first that does.
+# An empty project directory means no project is judged (the readiness reading of
+# `safe doctor`): only the plain-absolute-path rule applies then. The lane always
+# passes its project directory.
 safe_gate_lane_env_destinations() {
   local project_dir="$1" all=0 name key value found=0
   [[ "${2:-}" != "--all" ]] || all=1
@@ -8963,7 +8943,7 @@ safe_gate_lane_env_destinations() {
     value="${value#"${value%%[![:space:]]*}"}"
     value="${value%"${value##*[![:space:]]}"}"
     if [[ ! "${value}" =~ ^/[^[:cntrl:]\$\{\}]*$ ]] || ! LC_ALL=C grep -q -- '^[ -~]*$' <<<"${value}" \
-        || safe_gate_lane_inside "${value}" "${project_dir}"; then
+        || { [[ -n "${project_dir}" ]] && safe_gate_lane_inside "${value}" "${project_dir}"; }; then
       if (( all )); then
         printf '%s\n' "${name}"
         found=1
