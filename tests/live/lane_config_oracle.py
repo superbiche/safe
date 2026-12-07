@@ -95,11 +95,11 @@ def run_cases(node, npm_dir, original, root, never):
             sys.exit("config race fixture no longer identifies one injection point")
         return source.replace(anchor, anchor + "\n    " + code, 1)
 
-    def with_project_configs(case, *directories):
+    def with_project_configs(case, *directories, contents="fetch-retries=7\n"):
         def test():
             paths = [directory / ".npmrc" for directory in directories]
             for path in paths:
-                path.write_text("fetch-retries=7\n")
+                path.write_text(contents)
             try:
                 return case()
             finally:
@@ -153,6 +153,18 @@ def run_cases(node, npm_dir, original, root, never):
     check("user selector grants no global names", GLOBAL_AUTHORITY,
           discover("alternate_config", auth, f"globalconfig={alternate}\n"),
           mutant_pass=selected_global_name(f"globalconfig={alternate}\n"))
+    project_selector = f"globalconfig={alternate}\n"
+    project_refused = with_project_configs(
+        lambda: run("config-discover", discover_input) ==
+        (0, {"cause": "alternate_config", "key": auth, "variable": "FIXTURE_TOKEN", "layer": "global"}),
+        snap, contents=project_selector)
+    # Dropping project from the raw check alone still leaves the default
+    # slot check. Model a project-specific grant that bypasses both checks.
+    authority_start = "const defaultGlobalFile = (cfg) => {"
+    check("project selector grants no global names",
+          (authority_start, authority_start + "\n    if (rawHasKey(cfg, 'project', 'globalconfig') === true) return true"),
+          project_refused,
+          mutant_pass=with_project_configs(selected_global_name(), snap, contents=project_selector))
     ordinary = root / "ordinary-global.npmrc"
     ordinary.write_text("fetch-retries=7\n")
     status, reply = run("config-audit", doc, env={"npm_config_globalconfig": str(ordinary)})
@@ -231,6 +243,15 @@ def run_cases(node, npm_dir, original, root, never):
                   run("config-audit", doc, selector_rc) ==
                   (0, {"cause": "startup", "key": key, "layer": "user"}),
                   mutant_pass=lambda: "files" in run("config-audit", doc, selector_rc)[1])
+    project_startup = ("if (['global', 'user', 'project'].includes(layer))",
+                       "if (['global', 'user'].includes(layer))")
+    for key in ("globalconfig", "userconfig"):
+        selector_rc = f"{key}={empty_file}\n"
+        check(f"project startup key {key}", project_startup, with_project_configs(
+            lambda: run("config-audit", doc) == (0, {"cause": "startup", "key": key, "layer": "project"}),
+            snap, proj, frozen, contents=selector_rc),
+            mutant_pass=with_project_configs(lambda: "files" in run("config-audit", doc)[1],
+                                             snap, proj, frozen, contents=selector_rc))
     for key, value, condition in [
         ("package-lock", "false", "get('package-lock') !== true"),
         ("save", "false", "get('save') === false"),
