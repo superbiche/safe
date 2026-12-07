@@ -305,10 +305,10 @@ pass and warnings under `environment.release_follow`.
   verified publication (**The operator's terminal** and **Closure
   confirmations**, below). The lane runs no install-time script (**Scripts**). Any
   command or project it does not cover goes one of three ways (**routing**).
-  **Private origins.** When private npm registries are registered (`safe run private-registry add`, or followed with a pinned signer), the lane admits `@scope:registry` mappings in project `.npmrc` to the registered canonical origin (default `registry` stays `https://registry.npmjs.org/`), probes npm's effective registry config directly via `@npmcli/config` across snapshot/projection/frozen (stripping inline credentials inside Node), enforces ruling a43 (104 before projection if a registered scope is unmapped or mismapped), excludes registered private namespaces from npm's `--min-release-age` filter and asserts them back, keeps all private artifacts and what they cover out of public evidence requests (advisories, Socket, publish dates) and out of the post-publication scan copy, blocks private-origin violations (104, `private_origin` malice) before writing, asks on conflicting origins or bundled private packages (102, `private_origin_review`), and logs `ALLOWED_VIA_PRIVATE_REGISTRY` after verified publication ([private registries](private-registries.md)).
+  **Private origins.** When private npm registries are registered (`safe run private-registry add`, or followed with a pinned signer), the lane admits `@scope:registry` mappings in project `.npmrc` to the registered canonical origin (default `registry` stays `https://registry.npmjs.org/`), checks npm's effective registry config directly via `@npmcli/config` across the snapshot, projection, frozen check and staging (stripping inline credentials inside Node), enforces ruling a43 (104 before projection if a registered scope is unmapped or mismapped), excludes registered private namespaces from npm's `--min-release-age` filter and asserts them back, keeps all private artifacts and what they cover out of public evidence requests (advisories, Socket, publish dates) and out of the post-publication scan copy, blocks private-origin violations (104, `private_origin` malice) before writing, asks on conflicting origins or bundled private packages (102, `private_origin_review`), and logs `ALLOWED_VIA_PRIVATE_REGISTRY` after verified publication ([private registries](private-registries.md)).
   **Scripts.** The lane runs no lifecycle script: not a dependency's, not a bundled member's, not the project's own, and no implicit
   native build (the frozen installation carries `--ignore-scripts`; the lane starts no other npm, never `rebuild`, and never reads
-  `allowScripts` or asks npm about `ignore-scripts`). A separate step that runs them afterwards was tried on npm 11.20.0 and 12.2.1: it
+  `allowScripts`, and the config audit verifies that `ignore-scripts` is set). A separate step that runs them afterwards was tried on npm 11.20.0 and 12.2.1: it
   runs the same set of dependency scripts as a plain install, but not the project's own, not in npm's order and not with npm's handling
   of a failure, so it cannot be shown to run exactly what today's policy runs. On a host that follows the operator's standing policy
   (`ignore-scripts=true`) today's gate runs none either. After a verified publication the lane says which scripts did not run, from
@@ -485,7 +485,7 @@ pass and warnings under `environment.release_follow`.
   lockfile version); *npm capability* (an npm that lacks what the lane needs); *baseline history* (the
   lockfile committed at the head cannot be read, when it is not the file on disk); *npm setting* (an ordinary setting the lane cannot
   carry). **Never confirmable**, whatever names it (an option, the environment, an effective configuration): an input npm or Node would
-  load at start-up or a storage destination, which are the configuration keys `node-options`, `script-shell`, `onload-script`,
+  load at start-up or a storage destination, which are the configuration keys `node-options`, `script-shell`, `onload-script`, `extension-file`,
   `userconfig`, `globalconfig`, `cache` and `logs-dir` and the environment's `NODE_OPTIONS`, `PREFIX` and `DESTDIR` (every other key is an
   ordinary setting; a key in doubt is on the list), a project `.npmrc` setting, a launcher the lane cannot identify; a link or special
   file where the lane needs a regular one; a live lockfile that is unsafe (a key outside the tree, an unsafe link) or not completely
@@ -947,9 +947,37 @@ pass and warnings under `environment.release_follow`.
   parity probes compare it); and `NODE_OPTIONS` only when it carries
   `--max-old-space-size`, `--max-http-header-size`, `--stack-trace-limit` or
   `--no-warnings`. A Node option that would load code (`--require`, `--import`, a
-  loader, an inspector) cannot be carried, and the command refuses. `MISE_*`,
-  `NODE_*`, `SAFE_*`, `BASH_ENV`, `LD_*`, `SSH_AUTH_SOCK`, `CI` and the rest are
-  dropped. The lock descriptor is closed in every child.
+  loader, an inspector) cannot be carried, and the command refuses. The lane
+  drops other variables unless the operator's configuration references can
+  carry them under the rules below.
+  The lock descriptor is closed in every npm and Node child.
+
+  **Environment-backed operator npm settings.** The lane can use a user or
+  global npmrc setting such as `//registry.example/:_authToken=${CORP_REGISTRY_TOKEN}`.
+  Export the variable before running safe. Safe uses the selected npm's loader
+  to learn which variable names the default user and global configuration
+  files actually expand, then adds their set values to the lane environment.
+  It supports credential and transport settings, including proxy and CA
+  settings. A setting that could copy a value into a lockfile, a registry
+  mapping or the binding command's arguments refuses.
+  An empty value is carried as empty. An unset value stays unset in every
+  phase, so the same configuration can serve an unrelated public project
+  when a vault has not injected a private token. Caller-selected config paths
+  cannot grant variables. Only POSIX variable names are eligible. References
+  to controls such as `PWD`, `BASH_ENV`, `LD_PRELOAD`, `NODE_OPTIONS`, or
+  `npm_config_*` refuse by key and variable name. Expansion from project
+  configuration, command-line options or `npm_config_*` settings also refuses.
+  The lane carries this environment through anonymous pipes and process
+  environments. It keeps values out of the transport arguments and scratch
+  files, and filters exact carried values from npm's captured output.
+  Npm still handles credentials and makes the registry requests.
+
+  The loader audit compares the complete effective configuration, including
+  keys npm omits from its public config listing. It checks the lane's setting
+  policy, requires absolute paths for nonempty `certfile` and `keyfile`
+  settings, and compares readings with and without a shell-synthesized
+  `PWD`. Staging rechecks the configuration before running npm.
+
   **Nothing is written into the project before publication.** Every npm command of
   the lane carries an explicit cache and log destination in safe's own private
   directory (`project-lane/npm-cache`, `npm-logs`, under the data directory) and

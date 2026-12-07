@@ -4,7 +4,7 @@
 usage:
   fixture_registry.py <dir> <marker-file>
       [--prefix <path-prefix>] [--log <requests.jsonl>]
-      [--spec <packages.json>]
+      [--spec <packages.json>] [--auth-route <decoded path>] [--auth-sha256 <hex>]
       [--second-port] [--second-prefix <path-prefix>] [--second-spec <packages.json>]
 
 Without optional flags, serves the 11 no-script fixtures on 127.0.0.1:<port>
@@ -181,7 +181,7 @@ def build_routes(root, port, prefix, fixtures, sub_label):
     return routes
 
 
-def make_server(port, routes, server_label, log_path, log_lock):
+def make_server(port, routes, server_label, log_path, log_lock, auth_route="", auth_sha256=""):
     class Handler(http.server.BaseHTTPRequestHandler):
         def _record(self, status, body_text=None):
             if not log_path:
@@ -207,6 +207,15 @@ def make_server(port, routes, server_label, log_path, log_lock):
 
         def do_GET(self):
             path = self.path.split("?", 1)[0]
+            decoded = urllib.parse.unquote(path)
+            if auth_route and (decoded == auth_route or decoded.startswith(auth_route + "/")):
+                auth = self.headers.get("Authorization", "")
+                if hashlib.sha256(auth.encode("latin-1")).hexdigest() != auth_sha256:
+                    self._record(401)
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", "Bearer")
+                    self.end_headers()
+                    return
             hit = routes.get(path)
             if hit is None:
                 self._record(404)
@@ -257,6 +266,8 @@ def main():
     ap.add_argument("--prefix", default="")
     ap.add_argument("--log", default="")
     ap.add_argument("--spec", default="")
+    ap.add_argument("--auth-route", default="")
+    ap.add_argument("--auth-sha256", default="")
     ap.add_argument("--second-port", action="store_true")
     ap.add_argument("--second-prefix", default="")
     ap.add_argument("--second-spec", default="")
@@ -267,7 +278,7 @@ def main():
     port1 = free_port()
     routes1 = build_routes(args.dir, port1, args.prefix, fixtures, "primary")
     log_lock = threading.Lock()
-    srv1 = make_server(port1, routes1, "primary", args.log, log_lock)
+    srv1 = make_server(port1, routes1, "primary", args.log, log_lock, args.auth_route, args.auth_sha256)
 
     srv2 = None
     port2 = None

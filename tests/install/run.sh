@@ -81,6 +81,18 @@ case "${1:-}" in
     exec bash "$@"
     ;;
 esac
+# These modes must see the actual lane environment before other stub
+# modes restore their fixture knobs.
+if [[ "${1:-}" == */lane-probe.cjs ]]; then
+  case "${3:-}" in
+    config-stage|npm-run) shift 4; exec "$@" ;;
+    config-discover|config-audit)
+      source "${0%/*}/lane-config-stub.sh"
+      safe_test_lane_config_reply "$1" "$2" "$3" "$(/usr/bin/cat)"
+      exit $?
+      ;;
+  esac
+fi
 if [[ -n "${HOME:-}" && -r "${HOME}/.stub-env0" ]]; then
   while IFS= read -r -d '' kv; do
     name="${kv%%=*}"
@@ -211,7 +223,8 @@ case "${1:-}" in
 esac
 exit 0
 NODE
-  chmod +x "$1/node"
+  cp -- "${ROOT_DIR}/tests/lib/lane-config-stub.sh" "$1"
+chmod +x "$1/node"
 }
 
 write_tool_stub() {
@@ -238,6 +251,10 @@ fi
 if [[ -n "${HOME:-}" && -e "${HOME}/.stub-log-env" && -n "${SAFE_INSTALL_COMMAND_LOG:-}" ]]; then
   printf 'ENVNAMES\t%s\n' "${stub_env_names_before}" >> "${SAFE_INSTALL_COMMAND_LOG}"
   printf 'ENVSAFE\t%s\n' "${stub_env_safe_before}" >> "${SAFE_INSTALL_COMMAND_LOG}"
+  if [[ -f "${HOME}/.stub-discovery.json" && "${LANE_FIXTURE_TOKEN-}" == $'fake-value=#;\n' \
+      && -v LANE_FIXTURE_EMPTY && -z "${LANE_FIXTURE_EMPTY}" ]]; then
+    printf 'ENV_FIXTURE_OK\n' >> "${SAFE_INSTALL_COMMAND_LOG}"
+  fi
 fi
 is_projection=0
 [[ "${SAFE_GATE_LOCKDIFF_PROJECTION:-0}" == "1" || "${1:-}" == "--package-lock-only" ]] && is_projection=1
@@ -11510,7 +11527,7 @@ case_project_lane_controls_the_npm_startup_environment() {
   NODE_OPTIONS='--require /tmp/preload.js' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
   assert_status 100 "$FUNCNAME" || return
   assert_lane_final_line install "$FUNCNAME" || return
-  assert_err_contains_fragment 'NODE_OPTIONS carrying --require' "$FUNCNAME" || return
+  assert_err_contains_fragment 'NODE_OPTIONS has an option that cannot be carried' "$FUNCNAME" || return
   assert_lane_untouched "${before}" "$FUNCNAME" || return
   assert_log_not_contains_fragment 'REAL' "$FUNCNAME" || return
   : > "${LOG_FILE}"
@@ -11552,6 +11569,31 @@ case_project_lane_every_npm_run_gets_exactly_the_listed_environment() {
   [[ "$(grep '^ENVNAMES' "${LOG_FILE}" | grep -c 'HTTPS_PROXY')" == "$(grep -c '^ENVNAMES' "${LOG_FILE}")" ]] || { fail "$FUNCNAME: the proxy was not carried to every run"; return; }
   # The lock descriptor is closed in every child, the reused probes included.
   assert_log_not_contains_fragment 'LOCKFD_INHERITED' "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+case_project_lane_carries_only_the_discovered_set_names() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  lane_prepare "lane-env-discovery" kept@1.0.0
+  : > "${HOME_DIR}/.stub-log-env"
+  printf '{"names":["LANE_FIXTURE_TOKEN","LANE_FIXTURE_EMPTY","LANE_FIXTURE_UNSET"]}' > "${HOME_DIR}/.stub-discovery.json"
+  (
+    unset LANE_FIXTURE_UNSET
+    LANE_FIXTURE_TOKEN=$'fake-value=#;\n' LANE_FIXTURE_EMPTY='' LANE_FIXTURE_OTHER='do not carry' \
+      NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
+      lane_run 'npm install clean@2.0.0'
+    exit "${STATUS}"
+  ) || { fail "$FUNCNAME: command failed"; return; }
+  local launch
+  while IFS= read -r launch; do
+    [[ "${launch}" == *'LANE_FIXTURE_TOKEN '* && "${launch}" == *'LANE_FIXTURE_EMPTY '* \
+      && "${launch}" != *'LANE_FIXTURE_UNSET '* && "${launch}" != *'LANE_FIXTURE_OTHER '* ]] \
+      || { fail "$FUNCNAME: wrong environment names"; return; }
+  done < <(grep '^ENVNAMES' "${LOG_FILE}")
+  [[ "$(grep -c '^ENV_FIXTURE_OK$' "${LOG_FILE}")" == "$(grep -c '^ENVNAMES' "${LOG_FILE}")" ]] \
+    || { fail "$FUNCNAME: a set value changed before npm ran"; return; }
+  grep -q $'^CORE_BIND_ARGS\t.*--env-fd\t3' "${LOG_FILE}" || { fail "$FUNCNAME: binder was not given the environment pipe"; return; }
+  assert_log_not_contains_fragment 'fake-value' "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
 
@@ -12318,7 +12360,7 @@ case_project_lane_nothing_is_written_to_the_project_before_publication() {
   NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON="{\"package-lock\":true,\"ignore-scripts\":true,\"cache\":\"${WORK_DIR}/.npm\"}" \
     NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
   assert_status 100 "$FUNCNAME" || return
-  assert_err_contains_fragment 'npm setting cache inside the project' "$FUNCNAME" || return
+  assert_err_contains_fragment 'start-up setting cache' "$FUNCNAME" || return
   [[ "$(lane_listing)" == "${before}" ]] || { fail "$FUNCNAME: wrote into the project"; return; }
   # a dry run
   : > "${LOG_FILE}"
@@ -12494,9 +12536,10 @@ case_project_lane_frozen_diagnostics_are_cleaned_and_npms_status_kept() {
   assert_err_not_contains_fragment 'hunter2' "$FUNCNAME" || return
   assert_err_not_contains_fragment 'abc123' "$FUNCNAME" || return
   ! grep -qP '[\x00-\x08\x0b-\x1f\x7f]' "${ERR_FILE}" || { fail "$FUNCNAME: a control character reached stderr"; return; }
-  # the reused guard's own text is cleaned too
-  lane_prepare "lane-guard-clean" kept@1.0.0
-  printf '\033[31mevil=${FOO}\n' > "${HOME_DIR}/.npmrc"
+  # Diagnostic metadata from the configuration probe is cleaned too.
+  lane_prepare "lane-config-clean" kept@1.0.0
+  printf '%s\n' '{"cause":"setting_expansion","layer":"user","key":"\u001b[31mevil","variable":"FOO"}' \
+    > "${HOME_DIR}/.stub-discovery.json"
   lane_run 'npm install clean@2.0.0'
   assert_status 100 "$FUNCNAME" || return
   assert_lane_final_line install "$FUNCNAME" || return
@@ -13533,7 +13576,7 @@ case_project_lane_package_lock_only_publishes_the_judged_files_and_installs_noth
   [[ "$(cat "${WORK_DIR}/node_modules/precious/file")" == keep && ! -e "${WORK_DIR}/node_modules/clean" ]] || { fail "$FUNCNAME: the tree was touched"; return; }
   assert_log_not_contains_fragment $'REAL\tnpm\tci' "$FUNCNAME" || return
   grep -q $'^CORE_BIND_ARGS\t.*--files-only' "${LOG_FILE}" || { fail "$FUNCNAME: the binder was not asked for a files-only publication"; return; }
-  ! grep -q $'^CORE_BIND_ARGS\t.*--env-file' "${LOG_FILE}" || { fail "$FUNCNAME: a files-only publication was given an environment"; return; }
+  ! grep -qE $'^CORE_BIND_ARGS\t.*--env-(file|fd)' "${LOG_FILE}" || { fail "$FUNCNAME: a files-only publication was given an environment"; return; }
   assert_lane_no_leftover "$FUNCNAME" || return
   [[ "$(lane_stored_digest)" == "$(sha256sum < "${WORK_DIR}/package-lock.json" | cut -d' ' -f1)" ]] || { fail "$FUNCNAME: the baseline was not advanced"; return; }
   # the next command starts from it
@@ -14483,7 +14526,7 @@ case_project_lane_routing_capability_metadata_that_is_malformed_is_a_failed_prob
 case_project_lane_routing_an_npm_configuration_the_lane_cannot_carry_refuses_naming_it() {
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-config-refuses" kept@1.0.0
-  lane_refusal_case "$FUNCNAME: an install strategy" install 'install-strategy nested' 'npm install clean@2.0.0' \
+  lane_refusal_case "$FUNCNAME: an install strategy" install 'the npm setting (install-strategy)' 'npm install clean@2.0.0' \
     'NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON={"package-lock":true,"ignore-scripts":true,"install-strategy":"nested"}' || return
   lane_prepare "lane-config-refuses-env" kept@1.0.0
   lane_refusal_case "$FUNCNAME: a registry" install 'a registry other than the canonical public one' 'npm install clean@2.0.0' \
@@ -16322,13 +16365,13 @@ case_project_lane_cooldown_cannot_be_widened_by_configuration() {
       assert_err_contains_fragment "${fragment}" "$FUNCNAME: ${probe}: ${fragment}" || return
       assert_log_not_contains_fragment $'PROJECTION\tnpm' "$FUNCNAME: ${probe}: ${fragment}" || return
     done <<'CONFIGS'
-min-release-age 0 where the cooldown sets 3|. + {"min-release-age": 0}
-min-release-age of type string where the cooldown sets 3|. + {"min-release-age": "3"}
-min-release-age 30 where the cooldown sets 3|. + {"min-release-age": 30}
-min-release-age-exclude that is not a list of names|. + {"min-release-age-exclude": "evil"}
-min-release-age-exclude that is not a list of names|. + {"min-release-age-exclude": null}
-min-release-age-exclude that is not a list of names|. + {"min-release-age-exclude": [1]}
-min-release-age-exclude that is not the list of the exact versions the command names|. + {"min-release-age-exclude": ["evil"]}
+min-release-age|. + {"min-release-age": 0}
+min-release-age|. + {"min-release-age": "3"}
+min-release-age|. + {"min-release-age": 30}
+min-release-age-exclude|. + {"min-release-age-exclude": "evil"}
+min-release-age-exclude|. + {"min-release-age-exclude": null}
+min-release-age-exclude|. + {"min-release-age-exclude": [1]}
+min-release-age-exclude|. + {"min-release-age-exclude": ["evil"]}
 a before date|. + {"before": "2030-01-01T00:00:00.000Z"}
 a before date|. + {"before": false}
 a before date|. + {"before": 0}
@@ -16336,7 +16379,7 @@ CONFIGS
   done
   # a field that is ABSENT is a refusal too (an absent exclusion field is not the empty list), and so is a configuration
   # that is not an object
-  for config in '{"package-lock":true,"ignore-scripts":true,"min-release-age":3}|min-release-age-exclude absent' \
+  for config in '{"package-lock":true,"ignore-scripts":true,"min-release-age":3}|min-release-age-exclude' \
       '{"package-lock":true,"ignore-scripts":true,"min-release-age-exclude":[""]}|min-release-age absent' '[1]|an effective configuration that is not an object'; do
     lane_prepare "lane-cooldown-absent-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     NPM_CONFIG_LIST_RAW="${config%%|*}" lane_run 'npm update'
@@ -16346,7 +16389,7 @@ CONFIGS
   done
   lane_prepare "lane-cooldown-absent-diagnostic" kept@1.0.0
   NPM_CONFIG_LIST_RAW='{"package-lock":true,"ignore-scripts":true,"min-release-age":3}' lane_run 'npm update'
-  assert_err_contains_fragment 'min-release-age-exclude absent' "$FUNCNAME: absent exclusion" || return
+  assert_err_contains_fragment 'min-release-age-exclude' "$FUNCNAME: absent exclusion" || return
   # exclusions and a zero window in the operator's own npmrc cannot widen it: the command line outranks them, and the
   # exclusion list npm reports is the lane's own
   lane_prepare "lane-cooldown-user-exclusions" kept@1.0.0
@@ -20382,6 +20425,7 @@ main() {
     case_project_lane_binder_report_reaches_the_operator \
     case_project_lane_pinned_project_runs_one_pair_in_every_phase \
     case_project_lane_every_npm_run_gets_exactly_the_listed_environment \
+    case_project_lane_carries_only_the_discovered_set_names \
     case_project_lane_reaches_one_npm_through_a_version_manager_shim \
     case_gate_exec_hop_reads_no_rc_file_or_profile \
     case_project_lane_audit_only_mode_refuses \

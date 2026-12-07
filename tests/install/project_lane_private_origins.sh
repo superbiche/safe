@@ -244,7 +244,13 @@ if [[ "${1:-}" == "--version" ]]; then printf 'v24.0.0\n'; exit 0; fi
 if [[ "${1:-}" == *npm-cli.js ]]; then cli="$1"; shift; exec "${cli}" "$@"; fi
 if [[ "${1:-}" == *lane-probe.cjs ]]; then
   mode="${3:-}"
+  if [[ "${mode}" == config-stage || "${mode}" == npm-run ]]; then shift 4; exec "$@"; fi
   input="$(/bin/cat)"
+  if [[ "${mode}" == config-discover || "${mode}" == config-audit ]]; then
+    source "${0%/*}/lane-config-stub.sh"
+    safe_test_lane_config_reply "$1" "$2" "${mode}" "${input}"
+    exit $?
+  fi
   case "${mode}" in
     capability)
       printf '{"version":"11.20.0","atFloor":true,"missing":[]}'
@@ -307,7 +313,8 @@ if [[ "${1:-}" == *lane-probe.cjs ]]; then
 fi
 exit 0
 STUB
-  chmod +x "${STUB_BIN}/node"
+  cp -- "${ROOT}/tests/lib/lane-config-stub.sh" "${STUB_BIN}"
+chmod +x "${STUB_BIN}/node"
   [[ "$("${STUB_BIN}/node" --self-test)" == "STUB_NODE_OK" ]] || { fail "${name}: stub node self-test failed"; return 1; }
 
   # Stand-in npm (npm-cli.js with bin/npm -> ../lib/node_modules/npm/bin/npm-cli.js, matching real Node layout)
@@ -816,7 +823,7 @@ commit_proj
 set_knobs "STUB_REG_PROBE_FAIL=1"
 run_gate install pub@1.0.0
 set_knobs
-if (( LAST_RC == 100 )) && grep -q "npm's registry configuration cannot be read" "${CASE}/stderr"; then
+if (( LAST_RC == 100 )) && grep -q "npm's effective configuration cannot be read" "${CASE}/stderr"; then
   pass "c7_probe: probe load failure refuses 100 (never 'no scope mapped')"
 else
   fail "c7_probe fail: rc=${LAST_RC} stderr=$(cat "${CASE}/stderr")"

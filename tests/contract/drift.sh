@@ -693,8 +693,10 @@ fr = find(r'  frozen_args=\(ci --ignore-scripts ')
 write("frozen-install-without-ignore-scripts", src[:fr.start()] + '  frozen_args=(ci ' + src[fr.end():])
 pj = find(r'    safe_gate_lane_npm_in "\$\{proj\}" --package-lock-only --ignore-scripts ')
 write("projection-without-ignore-scripts", src[:pj.start()] + '    safe_gate_lane_npm_in "${proj}" --package-lock-only ' + src[pj.end():])
-bd = find(r'-- "\$\{SAFE_GATE_LANE_NPM\[@\]\}" "\$\{frozen_args\[@\]\}"\)')
-write("binder-given-something-else", src[:bd.start()] + '-- "${SAFE_GATE_LANE_NPM[@]}" "${proj_args[@]}")' + src[bd.end():])
+bd = find(r'"\$\{SAFE_GATE_LANE_NPM\[@\]\}" "\$\{frozen_args\[@\]\}"\)')
+write("binder-given-something-else", src[:bd.start()] + '"${SAFE_GATE_LANE_NPM[@]}" "${proj_args[@]}")' + src[bd.end():])
+staged = find(r' config-stage "\$\{config_input\}"')
+write("binder-skips-staging-config", src[:staged.start()] + ' npm-run "${config_input}"' + src[staged.end():])
 # R12 (ticket 1639): the scan after the lane is a report: it returns 0 and never exits, it is called once from the one path every end goes
 # through, as `|| true`, after the lock is released and before the report and the scratch; the facts it rests on have owners
 sc = find(r'(safe_gate_project_lane_scan_report\(\) \{\n)')
