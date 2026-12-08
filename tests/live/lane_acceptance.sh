@@ -17,6 +17,8 @@
 #                safe_gate_tty_printf, safe_gate_mirror_stderr in lib/gate-lib.sh). This script never answers for the operator and never manufactures a terminal.
 #                Stories 1, 6, 4, 5, 10.
 #   --story N    run only story N (repeatable). --plan prints each story with its exact commands and what the operator would be asked, and starts nothing.
+#                Naming story 4 or 5 this way is the confirmation of what it leaves or writes: the script asks no word of its own (a full --operator run does),
+#                so the only question the operator answers is the gate's.
 #
 # Every project is a fresh git work tree under one scratch directory; every command carries --ignore-scripts --no-audit --no-fund. Lockfiles a story starts from are BUILT
 # here from the registry's metadata (resolved URL and integrity read at run time), never written by hand and never produced by an npm command (the gate would judge it).
@@ -122,6 +124,12 @@ if (( ${#ONLY[@]} )); then
   done
   STORIES=("${picked[@]}")
 fi
+# story_named N: the operator named story N with --story (and did not merely reach it in a full run).
+story_named() {
+  local s
+  for s in "${ONLY[@]}"; do [[ "${s}" == "$1" ]] && return 0; done
+  return 1
+}
 
 # --- the plan: what each story runs and asks, nothing started --------------------------------------------------------------------------------
 plan_story() {
@@ -188,6 +196,7 @@ EOF
     4) cat <<'EOF'
 story 4 (operator): an introduced high advisory is accepted once, in one prompt that lists everything at stake, and not asked again.
   premise: OSV: HIGH (and no CRITICAL) for lodash@4.17.20.
+  ONE confirmation: `--story 4` on the command line is it (no word is asked); a full --operator run, which reaches the story among others, asks for the word `go`.
   1st command, project A (clean, committed): npm install --ignore-scripts --no-audit --no-fund lodash@4.17.20          (YOU answer at your terminal)
      the gate prints "safe: the command introduces high-severity advisories — 1 artifact(s):", the artifact, then
      "safe: override deliberately? [y] accept this exact artifact  [a] accept and grant host execution  [N] cancel:"  -> ANSWER y  (accepts this exact artifact; NOT a, which writes a standing host-allow grant)
@@ -204,7 +213,8 @@ EOF
 story 5 (operator): a blocklist entry anywhere in the graph blocks, in an output set apart, with its identifier. THIS WRITES YOUR BLOCKLIST, for one rarely used name, and removes it.
   premise (read at run time): the registry's is-even@1.0.0 declares is-odd; the closure resolved from it (is-odd, is-number, kind-of, is-buffer, as the registry's ranges give today) holds
            no advisory at HIGH or above in OSV; `is-odd` is not already on your blocklist, and the list is readable in the gate's format (an entry you own is never touched); ${XDG_RUNTIME_DIR} is a directory (the owner's note lives there).
-  BEFORE you type the confirmation word the script prints how to remove the entry by hand:  safe run block remove is-odd
+  ONE confirmation: `--story 5` on the command line is it (no word is asked); a full --operator run, which reaches the story among others, asks for the word `blocklist`.
+  BEFORE that the script prints how to remove the entry by hand:  safe run block remove is-odd
   1. the owner's note is created atomically (never over an existing path; a regular file, mode 600, ${XDG_RUNTIME_DIR}/safe-lane-acceptance-story5.owner, holding exactly the line `is-odd`), the list is read again, THEN: safe run block add is-odd
   2. npm install --ignore-scripts --no-audit --no-fund is-even@1.0.0    in a clean project (YOU answer): the gate prints "safe: is-odd@<v> is BLOCKED: this host's blocklist names it; this override is never recorded."
      and asks "safe: type is-odd@<v> to install once despite the BLOCK; anything else cancels:"   -> press ENTER and type nothing (decline); printed again, alone, right before the command starts.
@@ -763,8 +773,13 @@ story_4() {
      - ON A MACHINE THAT SIGNS EXPORTS: an install you confirm is an install allowance in your NEXT signed statement (safe run host-allow export --sign), and
        followers then install lodash@4.17.20 unattended. Withdraw the approval and the receipt BEFORE you sign again, or skip this story.
    The gate will list the artifact and ask ONE question. The answer to give is printed alone, right before the command starts."
-  answer="$(ask_tty 'Type "go" to run the first command (anything else skips story 4): ')" || answer=""
-  if [[ "${answer}" != go ]]; then record 4 "not shown" "the operator did not start it (nothing was run, nothing was left)"; return 0; fi
+  # One confirmation, not two (see story 5): `--story 4` on the command line is it; a full run asks for the word.
+  if story_named 4; then
+    printf '\n>>> --story 4 on the command line is the confirmation: no word is asked, the first command starts now. The only question left is the gate'"'"'s.\n' >&2
+  else
+    answer="$(ask_tty 'Type "go" to run the first command (anything else skips story 4): ')" || answer=""
+    if [[ "${answer}" != go ]]; then record 4 "not shown" "the operator did not start it (nothing was run, nothing was left; alone, with no word to type: --story 4)"; return 0; fi
+  fi
   expect_answer 'override deliberately? [y] accept this exact artifact  [a] accept and grant host execution  [N] cancel:' 'y' 'not a: a also records a standing host-allow grant'
   gate_run terminal "${a}" npm install --ignore-scripts --no-audit --no-fund lodash@4.17.20
   local first_status="${G_STATUS}"
@@ -853,8 +868,14 @@ story_5() {
       and offers an override, which this story DECLINES (exit 104, nothing installed). The answer to give is printed alone, right before the command starts.
    Step 3 removes the block and shows it is gone.
    If safe run block add|remove asks you for a confirmation of its own, answer it here."
-  answer="$(ask_tty 'Type the word "blocklist" to add the block (anything else skips story 5): ')" || answer=""
-  if [[ "${answer}" != blocklist ]]; then record 5 "not shown" "the operator did not confirm; nothing was written"; return 0; fi
+  # One confirmation, not two. Naming the story on the command line IS the confirmation: the operator typed `--story 5` for a story whose plan and first line say
+  # it writes the blocklist. A full run reaches it among other stories, so there it asks for a word. The gate's own question, later, is the story itself.
+  if story_named 5; then
+    printf '\n>>> --story 5 on the command line is the confirmation: no word is asked, the block is added now. The only question left is the gate'"'"'s.\n' >&2
+  else
+    answer="$(ask_tty 'Type the word "blocklist" to add the block (anything else skips story 5): ')" || answer=""
+    if [[ "${answer}" != blocklist ]]; then record 5 "not shown" "the operator did not confirm; nothing was written (alone, with no word to type: --story 5)"; return 0; fi
+  fi
   if ! ( set -o noclobber; umask 077; printf '%s\n' "${S5_NAME}" > "${OWNER_NOTE}" ) 2>/dev/null; then
     record 5 "not shown" "another run of this script holds story 5, or an earlier one did not finish (the note: ${OWNER_NOTE}); nothing was written"
     return 0
