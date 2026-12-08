@@ -981,9 +981,27 @@ case_lane_acceptance_reads_lines_the_gate_prints() {
   fi
 }
 
+# One confirmation, not two (operator, 2026-12-08: a story he named with --story was skipped by the script's own word before the gate's question came). A word the
+# acceptance script asks of its own is asked only where the operator did not name the story: every `ask_tty` call sits in the `else` of an `if story_named N`.
+case_lane_acceptance_asks_no_word_for_a_named_story() {
+  local script="${ROOT}/tests/live/lane_acceptance.sh" bad=""
+  bad="$(awk '
+    /^[[:space:]]*if story_named [0-9]+; then$/ { guard = NR }
+    /"\$\(ask_tty / { if (!(guard && NR - guard <= 4)) printf "%s ", NR }
+  ' "${script}")"
+  if [[ -n "${bad}" ]]; then
+    fail "$FUNCNAME: tests/live/lane_acceptance.sh asks a word of its own outside the else of an \`if story_named N\` (line ${bad% })"
+  elif ! grep -q '^story_named() {$' "${script}"; then
+    fail "$FUNCNAME: story_named is gone from tests/live/lane_acceptance.sh"
+  else
+    pass "$FUNCNAME"
+  fi
+}
+
 case_lane_config_cause_vocabulary
 case_doctor_readiness_delegates_to_lane_helper
 case_lane_acceptance_reads_lines_the_gate_prints
+case_lane_acceptance_asks_no_word_for_a_named_story
 case_lane_structure_lint_is_clean
 case_lane_structure_lint_rejects_the_known_mutations
 case_project_lane_switch_has_one_reading
