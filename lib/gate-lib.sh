@@ -6035,11 +6035,16 @@ if (mode === 'npm-run') {
     return { names: [...names].sort() }
   }
 
+  // The older differential path's reading of the rule check() holds for the lane
+  // (a certfile or keyfile is empty or absolute), over every layer. Kept apart,
+  // and its pattern named, so that check() stays the lane's own text and the
+  // lane's mutation oracle still finds exactly one check to disable.
+  const tlsFileKey = /^(?:\/\/.*:)?(?:certfile|keyfile)$/
   const relativeTls = (cfg) => {
     for (const layer of layers) {
       const { data } = cfg.data.get(layer)
       for (const key of Object.keys(data)) {
-        if (/^(?:\/\/.*:)?(?:certfile|keyfile)$/.test(key) && data[key] != null && data[key] !== '' &&
+        if (tlsFileKey.test(key) && data[key] != null && data[key] !== '' &&
             (typeof data[key] !== 'string' || !path.isAbsolute(data[key]))) {
           return { cause: 'relative_tls_file', key: safeLabel(key), layer }
         }
