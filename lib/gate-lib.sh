@@ -3203,12 +3203,12 @@ safe_gate_npm_lockdiff_unsafe_argv() {
 safe_gate_npm_lockdiff_effective_config() {
   local project_dir="$1" subcommand="$2"
   shift 2
-  local real_npm="" config_json="" raw_target=""
+  local npm_delegate="" npm_argv0="" config_json="" raw_target=""
   SAFE_GATE_LOCKDIFF_TARGET_OS=""
   SAFE_GATE_LOCKDIFF_TARGET_CPU=""
 
-  real_npm="$(safe_gate_resolve_real npm)" || real_npm=""
-  if [[ -z "${real_npm}" ]]; then
+  # shellcheck disable=SC2034 # both are set by name; only that npm resolves as the delegate is checked here
+  if ! safe_gate_resolve_delegate npm npm_delegate npm_argv0 >/dev/null 2>&1; then
     safe_gate_err "safe: BLOCKED npm ${subcommand} — effective npm config probe cannot resolve npm (audit-infrastructure breakage, not a package finding); rerun install.sh; details: safe explain"
     return 100
   fi
@@ -3224,7 +3224,7 @@ safe_gate_npm_lockdiff_effective_config() {
     # is what this probe measures), but `--json` LAST: it is the probe's own
     # transport, and a user's ordinary `--json=false`/`--no-json` disabled it
     # and made every such command unreadable (PR#70 delta-4 F2).
-    safe_gate_npm_probe_run "${real_npm}" config list \
+    safe_gate_npm_probe_run config list \
       --package-lock-only --ignore-scripts --no-audit --no-fund "$@" --json 2>/dev/null
   )"; then
     :
@@ -3542,7 +3542,11 @@ safe_gate_npm_lockdiff_config_audit() {
       if [[ -n "${SAFE_DIR:-}" && -f "${SAFE_DIR}/safe-scanner.mjs" ]]; then
         real_env="$(jq -cn --argjson base "${real_env}" --arg v "${SAFE_DIR}/safe-scanner.mjs" '$base + {AUBE_SECURITY_SCANNER: $v}')"
       fi
-      proj_env='{"SAFE_GATE_LOCKDIFF_PROJECTION":"1"}'
+      # The projection is launched as the delegate is (safe_gate_npm_delegate_run, ticket 2882): it gets the real command's script-policy
+      # scrub and scanner variable. Only the directory and the projection's marker tell the two runs apart (the marker reaches npm only
+      # where the library is sourced without the dispatcher; modelled for both).
+      proj_unset="$(jq -c '.unset' <<<"${scrub_json}" 2>/dev/null)" || proj_unset='[]'
+      proj_env="$(jq -cn --argjson base "${real_env}" '$base + {SAFE_GATE_LOCKDIFF_PROJECTION: "1"}' 2>/dev/null)" || proj_env='{"SAFE_GATE_LOCKDIFF_PROJECTION":"1"}'
     fi
 
     # Anchor the in-Node project load to the launcher's project report on the
@@ -3648,10 +3652,10 @@ safe_gate_npm_lockdiff_config_audit() {
 safe_gate_npm_lockdiff_config_parity() {
   local scratch="$1" subcommand="$2"
   shift 2
-  local real_npm="" scratch_json="" differing=""
+  local npm_delegate="" npm_argv0="" scratch_json="" differing=""
 
-  real_npm="$(safe_gate_resolve_real npm)" || real_npm=""
-  if [[ -z "${real_npm}" ]]; then
+  # shellcheck disable=SC2034 # both are set by name; only that npm resolves as the delegate is checked here
+  if ! safe_gate_resolve_delegate npm npm_delegate npm_argv0 >/dev/null 2>&1; then
     safe_gate_err "safe: BLOCKED npm ${subcommand} — projected npm config probe cannot resolve npm (audit-infrastructure breakage, not a package finding); rerun install.sh; details: safe explain"
     return 100
   fi
@@ -3663,7 +3667,7 @@ safe_gate_npm_lockdiff_config_parity() {
   if scratch_json="$(
     cd -- "${scratch}" || exit 125
     safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
-    safe_gate_npm_probe_run "${real_npm}" config list \
+    safe_gate_npm_probe_run config list \
       --package-lock-only --ignore-scripts --no-audit --no-fund "$@" --json 2>/dev/null
   )"; then
     :
@@ -3906,11 +3910,11 @@ safe_gate_valid_registry_host() {
 safe_gate_npm_lockdiff_registry_hosts() {
   local project_dir="$1" subcommand="$2"
   shift 2
-  local real_npm="" registry_json="" registry_urls="" registry_url authority host known
+  local npm_delegate="" npm_argv0="" registry_json="" registry_urls="" registry_url authority host known
   local -a hosts=()
 
-  real_npm="$(safe_gate_resolve_real npm)" || real_npm=""
-  if [[ -z "${real_npm}" ]]; then
+  # shellcheck disable=SC2034 # both are set by name; only that npm resolves as the delegate is checked here
+  if ! safe_gate_resolve_delegate npm npm_delegate npm_argv0 >/dev/null 2>&1; then
     safe_gate_err "safe: BLOCKED npm ${subcommand} — effective npm registry probe cannot resolve npm (audit-infrastructure breakage, not a package finding); rerun install.sh; details: safe explain"
     return 100
   fi
@@ -3922,7 +3926,7 @@ safe_gate_npm_lockdiff_registry_hosts() {
   if registry_json="$(
     cd -- "${project_dir}" || exit 125
     safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
-    safe_gate_as_delegate "${real_npm}" config list "$@" --json 2>/dev/null
+    safe_gate_npm_delegate_run config list "$@" --json 2>/dev/null
   )"; then
     :
   else
@@ -4112,7 +4116,7 @@ safe_gate_npm_lockdiff_preflight() {
   local subcommand="$1"
   shift
   local project_dir="${SAFE_GATE_PROJECT_DIR:-.}" lockfile_name=""
-  local real_npm="" safe_core="" safe_core_version="" scratch="" diff_json="" introduced_rows="" registry_hosts="" rc=0
+  local npm_delegate="" npm_argv0="" safe_core="" safe_core_version="" scratch="" diff_json="" introduced_rows="" registry_hosts="" rc=0
   local reify_json="" candidate_rows=""
   local had_oldpwd=0 ambient_oldpwd=""
   if [[ -n "${OLDPWD+x}" ]]; then
@@ -4185,11 +4189,12 @@ safe_gate_npm_lockdiff_preflight() {
     safe_gate_err "safe: BLOCKED npm ${subcommand} — safe-core version ${safe_core_version:-unknown} does not match safe ${SAFE_VERSION:-unknown} (audit-infrastructure breakage, not a package finding); rerun install.sh; details: safe explain"
     return 100
   fi
-  real_npm="$(safe_gate_resolve_real npm)" || real_npm=""
-  if [[ -z "${real_npm}" ]]; then
-    safe_gate_err "safe: gate: npm: command not found (no non-wrapper npm on PATH)"
-    return 127
-  fi
+  # Every npm run of this route is the delegate's (safe_gate_npm_delegate_run):
+  # npm's delegate is often a mise shim bound to the gate's mise wrapper, and
+  # running that shim for the projection sends `npm dedupe`/`npm prune` back
+  # into the gate.
+  # shellcheck disable=SC2034 # both are set by name; only that npm resolves as the delegate is checked here
+  safe_gate_resolve_delegate npm npm_delegate npm_argv0 || return $?
 
   scratch="$(safe_scratch_ensure; mktemp -d "${TMPDIR:-/tmp}/safe-gate-lockdiff.XXXXXX" 2>/dev/null)" || {
     safe_gate_err "safe: BLOCKED npm ${subcommand} — cannot allocate lock-diff projection storage (audit-infrastructure breakage, not a package finding); retry after fixing temporary storage; details: safe explain"
@@ -4246,7 +4251,7 @@ safe_gate_npm_lockdiff_preflight() {
     cd -- "${scratch}" || exit 125
     safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
     SAFE_GATE_LOCKDIFF_PROJECTION=1 \
-      safe_gate_as_delegate "${real_npm}" --package-lock-only --ignore-scripts --no-audit --no-fund "$@"
+      safe_gate_npm_delegate_run --package-lock-only --ignore-scripts --no-audit --no-fund "$@"
   ) >"${scratch}/npm-projection.log" 2>&1 || rc=$?
   if (( rc != 0 )); then
     rm -rf -- "${scratch}"
@@ -5087,7 +5092,7 @@ safe_gate_project_lane_pin_here() {
 # mise under npm's argv0 when npm's delegate is a mise shim, whose own argv0 dispatch would send a gated command back into the
 # gate: wrapper -> gate -> shim -> wrapper), in the delegate's environment after the same scrub as the exec
 # (safe_gate_npm_scrub_script_env, safe_gate_prepare_delegate_env), in a subshell so nothing leaks. 125 when npm cannot be resolved;
-# npm's own status otherwise. The project lane's question to npm and every npm run of the lockfile-only route go through it.
+# npm's own status otherwise. The project lane's question to npm, the lockfile-only route, and the lock-diff projection and probes go through it.
 safe_gate_npm_delegate_run() {
   local real="" argv0=""
   safe_gate_resolve_delegate npm real argv0 >/dev/null 2>&1 || return 125
@@ -5677,17 +5682,16 @@ safe_gate_lane_node_in() {
 }
 
 # Reused by the dedupe/prune lane's probes: with the lane's runtime armed they
-# reach it (lock descriptor closed); otherwise the delegate they resolved.
+# reach it (lock descriptor closed); otherwise npm runs as the delegate does
+# (real mise under npm's argv[0] when npm is a mise shim).
 safe_gate_npm_probe_run() {
-  local real="$1"
-  shift
   if safe_gate_lane_armed; then
     (
       [[ ! "${SAFE_GATE_LANE_LOCKFD:-}" =~ ^[0-9]+$ ]] || eval "exec ${SAFE_GATE_LANE_LOCKFD}<&-"
       exec "${SAFE_GATE_LANE_CORE:-${SAFE_DIR}/safe-core}" env-exec --env-fd 3 -- "${SAFE_GATE_LANE_NPM[@]}" "$@" 3< <(safe_gate_lane_emit_env)
     )
   else
-    safe_gate_as_delegate "${real}" "$@"
+    safe_gate_npm_delegate_run "$@"
   fi
 }
 

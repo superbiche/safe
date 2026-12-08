@@ -248,8 +248,9 @@ route only) (no workspace root, no shrinkwrap); the npm that projects is 12 or l
 there (one in another lockfile of the project is not this command's to
 remove); the command is projected in a scratch copy as `npm dedupe` and
 `npm prune` are (the same `@npmcli/config` configuration audit and launcher
-parity check, scripts off, and npm's own configuration must read it as lockfile-only), the route's own npm runs in the
-copy (its configuration and version questions and the projection) launched as
+parity check, scripts off, and npm's own configuration must read it as lockfile-only), with every npm run in the
+project and copy (the configuration and version questions and the projection, on
+both this route and the older lock-diff path of `npm dedupe` and `npm prune`) launched as
 the delegate is (the real mise under npm's name when npm is a mise shim bound
 to the gate's wrapper, never the shim, whose dispatch would send the
 projection back into the gate), with git off as the project lane
@@ -423,7 +424,7 @@ sending them to public audit services, and the post-publication scan passes `--f
 to `repo-audit` so private npm entries are filtered out of npm scanners (`npm audit` runs in a
 fresh directory holding only the filtered lockfile and manifest, with no `.npmrc`) while every other
 ecosystem in the project is still scanned and reported ([private registries](private-registries.md)). The older lock-diff path of `dedupe` and
-`prune` is their one-shot route (a confirmed command, a pinned project, an established shape the lane cannot bind) and their whole gate with the lane switched off.
+`prune` is their one-shot route (a confirmed command, a pinned project, an established shape the lane cannot bind) and their whole gate with the lane switched off; its configuration probes and scratch projection launch npm as the delegate is launched (the real mise under npm's name when npm is a mise shim bound to the gate's wrapper, never the shim itself).
 
 When an operator-authorized private registry exists, project operations also
 check the origin binding of their private identities before delegating
