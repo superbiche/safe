@@ -4093,7 +4093,7 @@ case_npm_lockdiff_config_audit_interrupt_and_no_disk_argv() {
   local token="MADEUP_ARGV_SECRET_2828_F1"
   local route sig gate_pid i hits leftovers
   for route in dedupe lock-only; do
-    for sig in TERM INT; do
+    for sig in TERM INT HUP; do
       if [[ "${route}" == "dedupe" ]]; then
         prepare_lockdiff_case "npm-lockdiff-interrupt-${route}-${sig}"
         lane_off
@@ -4120,7 +4120,7 @@ case_npm_lockdiff_config_audit_interrupt_and_no_disk_argv() {
           SAFE_INSTALL_COMMAND_LOG="${LOG_FILE}" \
           SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" \
           NPM_LOCK_MUTATION_JSON="${lock}" \
-          python3 -I -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGTERM, signal.SIG_DFL); os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' \
+          python3 -I -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGTERM, signal.SIG_DFL); signal.signal(signal.SIGHUP, signal.SIG_DFL); os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' \
           "${BIN_DIR}/safe" gate npm -- "${gate_cmd[@]}"
       ) >"${OUT_FILE}" 2>"${ERR_FILE}" </dev/null &
       gate_pid=$!
@@ -4157,6 +4157,142 @@ case_npm_lockdiff_config_audit_interrupt_and_no_disk_argv() {
         return 1
       fi
     done
+  done
+  pass "$FUNCNAME"
+}
+
+# A project of the older differential path whose npm on PATH is a launcher the gate must ask the version manager about, and a
+# stand-in manager that never answers `which`: it writes its pid, then sleeps (TERM ignored when the case says so).
+# Sets LOCKDIFF_HANG_DIR (the directory to put on PATH) and LOCKDIFF_HANG_PIDFILE.
+lockdiff_hanging_manager_layout() {
+  prepare_lockdiff_case "$1"
+  lane_off
+  install_lockdiff_package kept 1.0.0
+  printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
+  printf '%s\n' '{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/kept":{"version":"1.0.0"}}}' > "${WORK_DIR}/package-lock.json"
+  LOCKDIFF_HANG_DIR="${CASE_DIR}/hanging-manager"
+  LOCKDIFF_HANG_PIDFILE="${CASE_DIR}/mise-hang.pid"
+  mkdir -p "${LOCKDIFF_HANG_DIR}"
+  cp "${BIN_DIR}/npm" "${LOCKDIFF_HANG_DIR}/npm"
+  cat > "${LOCKDIFF_HANG_DIR}/mise" <<'HANGMISE'
+#!/bin/bash
+# a version manager that never answers `which`
+[[ "${1:-}" == "which" ]] || exit 98
+[[ ! -e "@CASE@/mise-hang-ignore-term" ]] || trap '' TERM
+printf '%s\n' "$$" > "@CASE@/mise-hang.pid"
+exec /usr/bin/sleep 60
+HANGMISE
+  sed -i "s#@CASE@#${CASE_DIR}#g" "${LOCKDIFF_HANG_DIR}/mise"
+  chmod +x "${LOCKDIFF_HANG_DIR}/npm" "${LOCKDIFF_HANG_DIR}/mise"
+}
+
+# 0 when the process is gone (or only awaits its parent's wait) within $2 tenths of a second.
+lockdiff_pid_gone() {
+  local pid="$1" tries="$2" i state=""
+  for (( i = 0; i < tries; i++ )); do
+    { read -r _ _ state _ < "/proc/${pid}/stat"; } 2>/dev/null || return 0
+    [[ "${state}" != Z ]] || return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+# Ends a stand-in manager a failed case left behind, and only that: the pid is the one the stand-in wrote, and it still is its sleep.
+lockdiff_end_stand_in() {
+  local pid="$1" cmd=""
+  cmd="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null)" || return 0
+  [[ "${cmd}" == "/usr/bin/sleep 60 " ]] || return 0
+  kill -KILL "${pid}" 2>/dev/null || true
+}
+
+case_npm_lockdiff_config_audit_hanging_manager_is_bounded_and_stopped() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  # Ticket 2828. The configuration audit asks the version manager which npm it runs when the npm on PATH is neither the gate's shim
+  # nor npm's own CLI file. A manager that never answers is stopped at the audit's deadline, whether it ignores TERM or not, and the
+  # command refuses as audit infrastructure. A HUP, INT or TERM delivered to the gate meanwhile stops the manager as well: nothing
+  # of the lookup outlives the gate, and the audit's scratch directory is removed.
+  local lock='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/kept":{"version":"1.0.0"}}}'
+  local resist row sig gate_pid mise_pid i leftovers label
+
+  # (1) the deadline (patched in the case's copy of the library only, never through the environment)
+  for resist in no yes; do
+    label="$FUNCNAME (deadline, TERM ignored: ${resist})"
+    lockdiff_hanging_manager_layout "npm-lockdiff-hanging-manager-deadline-${resist}"
+    [[ "${resist}" == no ]] || : > "${CASE_DIR}/mise-hang-ignore-term"
+    rm -f "${BIN_DIR}/safe-gate-lib.sh"
+    cp "${ROOT_DIR}/lib/gate-lib.sh" "${BIN_DIR}/safe-gate-lib.sh"
+    sed -i 's/^SAFE_GATE_LOCKDIFF_AUDIT_TIMEOUT=15$/SAFE_GATE_LOCKDIFF_AUDIT_TIMEOUT=2/' "${BIN_DIR}/safe-gate-lib.sh"
+    grep -q '^SAFE_GATE_LOCKDIFF_AUDIT_TIMEOUT=2$' "${BIN_DIR}/safe-gate-lib.sh" || { fail "${label}: patch timeout"; return 1; }
+    SAFE_TEST_PATH_MID="${LOCKDIFF_HANG_DIR}" NPM_LOCK_MUTATION_JSON="${lock}" SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
+    [[ -s "${LOCKDIFF_HANG_PIDFILE}" ]] || { cat "${ERR_FILE}" >&2; fail "${label}: the manager was never asked"; return 1; }
+    mise_pid="$(< "${LOCKDIFF_HANG_PIDFILE}")"
+    if ! lockdiff_pid_gone "${mise_pid}" 30; then
+      lockdiff_end_stand_in "${mise_pid}"
+      fail "${label}: the manager outlived the deadline"
+      return 1
+    fi
+    assert_status 100 "${label}" || return
+    assert_err_contains_fragment 'npm runtime resolution for the configuration audit timed out after 2s (audit-infrastructure breakage, not a package finding)' "${label}" || return
+    [[ "$(err_lines)" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "${label}: lines"; return 1; }
+    assert_log_not_contains_fragment $'PROJECTION\tnpm\t' "${label}" || return
+    assert_count 0 $'REAL\tnpm\tdedupe' "${LOG_FILE}" "${label}" || return
+    leftovers="$(find "${HOME_DIR}/.cache/safe/tmp" -maxdepth 1 -name 'safe-gate-lockdiff-audit.*' 2>/dev/null || true)"
+    [[ -z "${leftovers}" ]] || { printf 'leftover audit scratch: %s\n' "${leftovers}" >&2; fail "${label}: scratch left behind"; return 1; }
+  done
+
+  # (2) a signal to the gate while the manager hangs (the gate is its own session's leader, signalled as a terminal or a
+  # supervisor does: by its process group, which the lookup's own group is not part of)
+  for row in TERM:no INT:no HUP:no TERM:yes; do
+    sig="${row%%:*}"
+    resist="${row##*:}"
+    label="$FUNCNAME (SIG${sig}, TERM ignored: ${resist})"
+    lockdiff_hanging_manager_layout "npm-lockdiff-hanging-manager-${sig}-${resist}"
+    [[ "${resist}" == no ]] || : > "${CASE_DIR}/mise-hang-ignore-term"
+    harness_tools_dir "${LOCKDIFF_HANG_DIR}" "${BIN_DIR}/safe" "${BIN_DIR}/safe-run" "${CASE_DIR}/real/safe-audit"
+    (
+      cd -- "${WORK_DIR}" || exit 125
+      exec env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE -u SSL_CERT_FILE \
+        HOME="${HOME_DIR}" \
+        PATH="${WRAPPER_DIR}:${LOCKDIFF_HANG_DIR}:${NODE_BIN:+${NODE_BIN}:}${BIN_DIR}:/usr/bin:/bin" \
+        SAFE_INSTALL_REAL_AUDIT="${CASE_DIR}/real/safe-audit" \
+        SAFE_INSTALL_COMMAND_LOG="${LOG_FILE}" \
+        NPM_LOCK_MUTATION_JSON="${lock}" \
+        python3 -I -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGTERM, signal.SIG_DFL); signal.signal(signal.SIGHUP, signal.SIG_DFL); os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' \
+        "${BIN_DIR}/safe" gate npm -- dedupe
+    ) >"${OUT_FILE}" 2>"${ERR_FILE}" </dev/null &
+    gate_pid=$!
+    for (( i = 0; i < 150; i++ )); do
+      [[ -s "${LOCKDIFF_HANG_PIDFILE}" ]] && break
+      sleep 0.1
+    done
+    if [[ ! -s "${LOCKDIFF_HANG_PIDFILE}" ]]; then
+      kill -KILL -- "-${gate_pid}" 2>/dev/null || kill -KILL "${gate_pid}" 2>/dev/null || true
+      wait "${gate_pid}" 2>/dev/null || true
+      cat "${ERR_FILE}" >&2
+      fail "${label}: the manager was never asked"
+      return 1
+    fi
+    mise_pid="$(< "${LOCKDIFF_HANG_PIDFILE}")"
+    if lockdiff_pid_gone "${mise_pid}" 1; then
+      kill -KILL -- "-${gate_pid}" 2>/dev/null || true
+      wait "${gate_pid}" 2>/dev/null || true
+      fail "${label}: the manager is not running when the signal is due"
+      return 1
+    fi
+    kill "-${sig}" -- "-${gate_pid}" 2>/dev/null || true
+    wait "${gate_pid}" 2>/dev/null || true
+    if ! lockdiff_pid_gone "${mise_pid}" 30; then
+      lockdiff_end_stand_in "${mise_pid}"
+      fail "${label}: the manager outlived the gate"
+      return 1
+    fi
+    for (( i = 0; i < 40; i++ )); do
+      leftovers="$(find "${HOME_DIR}/.cache/safe/tmp" -maxdepth 1 -name 'safe-gate-lockdiff-audit.*' 2>/dev/null || true)"
+      [[ -z "${leftovers}" ]] && break
+      sleep 0.1
+    done
+    [[ -z "${leftovers}" ]] || { printf 'leftover audit scratch after SIG%s: %s\n' "${sig}" "${leftovers}" >&2; fail "${label}: scratch left behind"; return 1; }
+    assert_log_not_contains_fragment $'PROJECTION\tnpm\t' "${label}" || return
   done
   pass "$FUNCNAME"
 }
@@ -21613,6 +21749,7 @@ main() {
     case_npm_lockdiff_refuses_hidden_config_expansion \
     case_npm_lockdiff_config_audit_infra_and_bounds \
     case_npm_lockdiff_config_audit_interrupt_and_no_disk_argv \
+    case_npm_lockdiff_config_audit_hanging_manager_is_bounded_and_stopped \
     case_npm_lockdiff_refuses_nonregistry_reify_candidate \
     case_npm_lockdiff_projection_sees_project_npmrc \
     case_npm_dedupe_lockdiff_introduced_block_refuses_without_delegation \

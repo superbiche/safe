@@ -3404,10 +3404,16 @@ safe_gate_npm_lockdiff_scrub_delta() {
 # Resolve Node and npmDir via safe_gate_lane_resolve_runtime in a bounded
 # process group so no SAFE_GATE_LANE_* globals leak into this route and a
 # hanging version manager (`mise which npm`) cannot outlive the deadline.
-# Args: $1 project_dir, $2 deadline_seconds, $3 output_file (in caller-owned scratch).
+# While the lookup runs, the pid of its process group stands in the caller's
+# variable named by $4, so that the caller's HUP/INT/TERM traps stop that same
+# group. The caller runs this function in the shell that holds those traps,
+# never behind a subshell of its own: a signal would end that subshell, and
+# with it the deadline, while the version manager went on.
+# Args: $1 project_dir, $2 deadline_seconds, $3 output_file (in caller-owned scratch),
+#       $4 name of the caller's variable for the group's pid.
 # Returns 0 on success, 1 not found, 2 unsupported launcher, 124 timeout.
 safe_gate_npm_lockdiff_resolve_runtime_bounded() {
-  local project_dir="$1" timeout_s="$2" out_file="$3"
+  local project_dir="$1" timeout_s="$2" out_file="$3" pid_var="$4"
   local pid="" rc=0 deadline=0 monitor=0
   deadline=$(( $(safe_gate_project_lane_pin_now_ms) + timeout_s * 1000 ))
   [[ $- != *m* ]] || monitor=1
@@ -3419,6 +3425,7 @@ safe_gate_npm_lockdiff_resolve_runtime_bounded() {
     exit "${rrc}"
   ) </dev/null >/dev/null 2>&1 &
   pid=$!
+  printf -v "${pid_var}" '%s' "${pid}"
   (( monitor )) || set +m
   while kill -0 "${pid}" 2>/dev/null; do
     if (( $(safe_gate_project_lane_pin_now_ms) >= deadline )); then
@@ -3426,11 +3433,13 @@ safe_gate_npm_lockdiff_resolve_runtime_bounded() {
       sleep 0.3
       kill -KILL -- "-${pid}" 2>/dev/null || true
       wait "${pid}" 2>/dev/null || true
+      printf -v "${pid_var}" '%s' ""
       return 124
     fi
     sleep 0.05
   done
   wait "${pid}" 2>/dev/null || rc=$?
+  printf -v "${pid_var}" '%s' ""
   return "${rc}"
 }
 
@@ -3466,10 +3475,19 @@ safe_gate_npm_lockdiff_config_audit() {
     local monitor=0 had_oldpwd=0 ambient_oldpwd="" proj_count=0
     local -a proj_argv=() real_argv=("$@")
 
+    # probe_pid names the process group this shell is waiting for: the runtime
+    # lookup's, then the probe's. A member of the lookup's group that ignores
+    # TERM (a version manager) is killed, as the deadline does. The probe itself
+    # runs under timeout(1), which moves it to a group of its own: after a
+    # signal it ends by itself or at its deadline, and what it writes goes to a
+    # file this shell has already removed.
     _lockdiff_audit_stop() {
-      if [[ -n "${probe_pid}" ]]; then
-        kill -TERM -- "-${probe_pid}" 2>/dev/null || kill -TERM "${probe_pid}" 2>/dev/null || true
-        wait "${probe_pid}" 2>/dev/null || true
+      [[ -n "${probe_pid}" ]] || return 0
+      kill -TERM -- "-${probe_pid}" 2>/dev/null || kill -TERM "${probe_pid}" 2>/dev/null || true
+      wait "${probe_pid}" 2>/dev/null || true
+      if kill -0 -- "-${probe_pid}" 2>/dev/null; then
+        sleep 0.3
+        kill -KILL -- "-${probe_pid}" 2>/dev/null || true
       fi
     }
     _lockdiff_audit_done() {
@@ -3486,13 +3504,7 @@ safe_gate_npm_lockdiff_config_audit() {
     }
 
     rc=0
-    monitor=0
-    [[ $- != *m* ]] || monitor=1
-    set -m
-    ( safe_gate_npm_lockdiff_resolve_runtime_bounded "${project_dir}" "${deadline}" "${probe_dir}/runtime.out" ) &
-    probe_pid=$!
-    (( monitor )) || set +m
-    wait "${probe_pid}" || rc=$?
+    safe_gate_npm_lockdiff_resolve_runtime_bounded "${project_dir}" "${deadline}" "${probe_dir}/runtime.out" probe_pid || rc=$?
     probe_pid=""
     if [[ -r "${probe_dir}/runtime.out" ]]; then
       { IFS= read -r -d '' node_bin; IFS= read -r -d '' npm_dir; IFS= read -r -d '' runtime_reason; } < "${probe_dir}/runtime.out" || true
