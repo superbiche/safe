@@ -4082,6 +4082,84 @@ case_npm_lockdiff_config_audit_infra_and_bounds() {
   fi
   pass "$FUNCNAME"
 }
+
+case_npm_lockdiff_config_audit_interrupt_and_no_disk_argv() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  # Review round 1 F1 (ticket 2828): nothing from the command line may be
+  # written to disk while config-lockdiff runs (pipe only, no config.in), and
+  # HUP/INT/TERM delivered to the gate while the probe hangs must remove the
+  # safe-gate-lockdiff-audit.* scratch directory on both dedupe and lock-only.
+  local lock='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/kept":{"version":"1.0.0"}}}'
+  local token="MADEUP_ARGV_SECRET_2828_F1"
+  local route sig gate_pid i hits leftovers
+  for route in dedupe lock-only; do
+    for sig in TERM INT; do
+      if [[ "${route}" == "dedupe" ]]; then
+        prepare_lockdiff_case "npm-lockdiff-interrupt-${route}-${sig}"
+        lane_off
+        install_lockdiff_package kept 1.0.0
+        printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
+        printf '%s\n' "${lock}" > "${WORK_DIR}/package-lock.json"
+      else
+        prepare_lock_only_case "npm-lockdiff-interrupt-${route}-${sig}"
+      fi
+      printf '30\n' > "${HOME_DIR}/.stub-lockdiff-sleep"
+      rm -f "${HOME_DIR}/.stub-lockdiff-paused"
+      (
+        cd -- "${WORK_DIR}" || exit 125
+        local -a gate_cmd=()
+        if [[ "${route}" == "dedupe" ]]; then
+          gate_cmd=(dedupe "--//registry.example/:_authToken=${token}")
+        else
+          gate_cmd=(install --package-lock-only "--//registry.example/:_authToken=${token}")
+        fi
+        exec env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE -u SSL_CERT_FILE \
+          HOME="${HOME_DIR}" \
+          PATH="${WRAPPER_DIR}:${NODE_BIN:+${NODE_BIN}:}${BIN_DIR}:/usr/bin:/bin" \
+          SAFE_INSTALL_REAL_AUDIT="${CASE_DIR}/real/safe-audit" \
+          SAFE_INSTALL_COMMAND_LOG="${LOG_FILE}" \
+          SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" \
+          NPM_LOCK_MUTATION_JSON="${lock}" \
+          python3 -I -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGTERM, signal.SIG_DFL); os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' \
+          "${BIN_DIR}/safe" gate npm -- "${gate_cmd[@]}"
+      ) >"${OUT_FILE}" 2>"${ERR_FILE}" </dev/null &
+      gate_pid=$!
+      for (( i = 0; i < 100; i++ )); do
+        [[ -f "${HOME_DIR}/.stub-lockdiff-paused" ]] && break
+        sleep 0.1
+      done
+      if [[ ! -f "${HOME_DIR}/.stub-lockdiff-paused" ]]; then
+        kill -9 -- "-${gate_pid}" 2>/dev/null || kill -9 "${gate_pid}" 2>/dev/null || true
+        wait "${gate_pid}" 2>/dev/null || true
+        rm -f "${HOME_DIR}/.stub-lockdiff-sleep" "${HOME_DIR}/.stub-lockdiff-paused"
+        fail "$FUNCNAME (${route} ${sig}: probe never reached pause)"
+        return 1
+      fi
+      # While the probe is hanging, no file under the scratch root may hold the argv token.
+      hits="$(grep -rlF "${token}" "${HOME_DIR}/.cache/safe/tmp" 2>/dev/null || true)"
+      kill "-${sig}" -- "-${gate_pid}" 2>/dev/null || kill "-${sig}" "${gate_pid}" 2>/dev/null || true
+      wait "${gate_pid}" 2>/dev/null || true
+      rm -f "${HOME_DIR}/.stub-lockdiff-sleep" "${HOME_DIR}/.stub-lockdiff-paused"
+      if [[ -n "${hits}" ]]; then
+        printf 'argv token found on disk while probe hung (%s %s): %s\n' "${route}" "${sig}" "${hits}" >&2
+        fail "$FUNCNAME (${route} ${sig}: token on disk)"
+        return 1
+      fi
+      for (( i = 0; i < 40; i++ )); do
+        leftovers="$(find "${HOME_DIR}/.cache/safe/tmp" -maxdepth 1 -name 'safe-gate-lockdiff-audit.*' 2>/dev/null || true)"
+        [[ -z "${leftovers}" ]] && break
+        sleep 0.1
+      done
+      leftovers="$(find "${HOME_DIR}/.cache/safe/tmp" -maxdepth 1 -name 'safe-gate-lockdiff-audit.*' 2>/dev/null || true)"
+      if [[ -n "${leftovers}" ]]; then
+        printf 'leftover probe scratch after SIG%s (%s): %s\n' "${sig}" "${route}" "${leftovers}" >&2
+        fail "$FUNCNAME (${route} ${sig}: scratch left behind)"
+        return 1
+      fi
+    done
+  done
+  pass "$FUNCNAME"
+}
 case_npm_lockdiff_manifest_copy_failure_is_one_line() {
   skip_lockdiff_case "$FUNCNAME" || return
   prepare_lockdiff_case "npm-lockdiff-manifest-copy-failure"
@@ -21534,6 +21612,7 @@ main() {
     case_npm_lockdiff_parity_catches_launcher_divergence_in_scratch \
     case_npm_lockdiff_refuses_hidden_config_expansion \
     case_npm_lockdiff_config_audit_infra_and_bounds \
+    case_npm_lockdiff_config_audit_interrupt_and_no_disk_argv \
     case_npm_lockdiff_refuses_nonregistry_reify_candidate \
     case_npm_lockdiff_projection_sees_project_npmrc \
     case_npm_dedupe_lockdiff_introduced_block_refuses_without_delegation \

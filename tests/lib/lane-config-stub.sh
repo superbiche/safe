@@ -38,6 +38,7 @@ safe_test_lane_config_answer() (
       trap '' TERM
     fi
     if [[ -f "${HOME}/.stub-lockdiff-sleep" ]]; then
+      : > "${HOME}/.stub-lockdiff-paused"
       /usr/bin/sleep "$(/usr/bin/cat "${HOME}/.stub-lockdiff-sleep")"
     fi
     if [[ -f "${HOME}/.stub-lockdiff-status" ]]; then

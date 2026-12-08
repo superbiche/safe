@@ -706,6 +706,54 @@ NPMRC
     fail "${ver}: L_lockdiff_c4_escaped_visible_passes rc=${LAST_RC} err=$(cat "${CASE}/stderr")"
   fi
 
+  # --- F2: Date-typed `before` reference in project .npmrc (dedupe/prune/lock-only) and env (dedupe) ---
+  local f2_date="2026-01-01"
+  for route in "${routes[@]}"; do
+    setup_case "${tag}_f2_before_proj_${route}" || exit 1
+    case "${route}" in
+      dedupe) write_dedupe_project "${ORIGIN2}/"; cmd=(dedupe) ;;
+      prune) write_prune_project "${ORIGIN2}/"; cmd=(prune) ;;
+      lock-only) write_lock_only_project "${ORIGIN2}/"; cmd=(install --package-lock-only) ;;
+    esac
+    printf 'before=${REVIEW_DATE_VAR}\n' > "${PROJ}/.npmrc"
+    : > "${REQ_LOG}"
+    REVIEW_DATE_VAR="${f2_date}" run_gate "${l_bin}" -- "${cmd[@]}"
+    if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
+      && [[ "$(final_err_line)" == 'safe: BLOCKED npm '* ]] \
+      && [[ "$(final_err_line)" == *'npm setting before in the project configuration expands ${REVIEW_DATE_VAR}, which cannot be verified on this route'* ]] \
+      && [[ "$(non_notice_err_lines)" -eq 1 ]] \
+      && ! grep -Fq "${f2_date}" "${CASE}/stderr"; then
+      pass "${ver}: L_lockdiff_f2_before_project_ref (${route})"
+    else
+      fail "${ver}: L_lockdiff_f2_before_project_ref (${route}) rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+    fi
+  done
+
+  setup_case "${tag}_f2_before_env_dedupe" || exit 1
+  write_dedupe_project "${ORIGIN2}/"
+  : > "${REQ_LOG}"
+  REVIEW_DATE_VAR="${f2_date}" run_gate "${l_bin}" 'npm_config_before=${REVIEW_DATE_VAR}' -- dedupe
+  if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
+    && [[ "$(final_err_line)" == 'safe: BLOCKED npm dedupe — '* ]] \
+    && [[ "$(final_err_line)" == *'npm setting before in the env configuration expands ${REVIEW_DATE_VAR}, which cannot be verified on this route'* ]] \
+    && [[ "$(non_notice_err_lines)" -eq 1 ]] \
+    && ! grep -Fq "${f2_date}" "${CASE}/stderr"; then
+    pass "${ver}: L_lockdiff_f2_before_env_ref (dedupe)"
+  else
+    fail "${ver}: L_lockdiff_f2_before_env_ref (dedupe) rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+  fi
+
+  # Positive F2 row: literal `before` in project .npmrc still passes on npm dedupe.
+  setup_case "${tag}_f2_before_literal" || exit 1
+  write_dedupe_project "${ORIGIN2}/"
+  printf 'before=%s\n' "${f2_date}" > "${PROJ}/.npmrc"
+  run_gate "${l_bin}" -- dedupe
+  if (( LAST_RC == 0 )); then
+    pass "${ver}: L_lockdiff_f2_before_literal_passes (dedupe)"
+  else
+    fail "${ver}: L_lockdiff_f2_before_literal_passes (dedupe) rc=${LAST_RC} err=$(cat "${CASE}/stderr")"
+  fi
+
   setup_case "${tag}_user_proj_marker" || exit 1
   write_dedupe_project "${ORIGIN2}/"
   printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=${SAFE_GATE_LOCKDIFF_PROJECTION}\n' "${PORT1}" >> "${STUB_HOME}/.npmrc"

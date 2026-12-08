@@ -988,10 +988,18 @@ pass and warnings under `environment.release_follow`.
   afterward to observe the launcher's own public view in both directories
   (catching both directory-dependent settings and a version-manager shim that
   starts another npm or another environment in the scratch directory).
+  The probe input document (carrying the caller's command line) travels on an
+  anonymous pipe rather than a scratch file; the audit subshell owns its
+  temporary probe directory outside each deadline-killed child process group
+  and removes it from `EXIT`, `HUP`, `INT`, and `TERM` traps.
   References (`${VAR}`, set or unset) in the operator's default `user`
   or `global` npmrc pass for any variable and setting when the project load and
   the scratch projection load agree key by key, including keys npm omits from
-  its public config report. Those paths refuse (exit 100, single stderr line,
+  its public config report. A raw entry counts as an active reference whenever
+  changing a candidate variable alters either npm's `env-replace` text or the
+  parsed value (so Date-typed `before` and path-typed settings cannot hide an
+  expansion, while literal values such as `before=2026-01-01` and escaped
+  `\${...}` still pass). Those paths refuse (exit 100, single stderr line,
   no prompt) when: a configuration file in the `project`, `user`, or `global`
   layer cannot be read (audit-infrastructure breakage naming the layer); the
   in-Node project load disagrees with the launcher's own project report on
@@ -1001,11 +1009,11 @@ pass and warnings under `environment.release_follow`.
   the project run and the scratch projection (including differences from `PWD`,
   `SAFE_GATE_LOCKDIFF_PROJECTION`, or scrubbed script-policy variables) or
   changes with a shell-synthesized `PWD`; **any** active `${...}` expansion —
-  visible or hidden, including JSON-escaped `"\u0024{...}"` and
-  `npm_config_//host/:...` — appears in a `project`, `env`, or `cli` layer (the
-  way out for a visible expansion in a project `.npmrc`, environment variable,
-  or CLI option is to write a literal value or move the reference to the
-  operator's default `user` or `global` npmrc); an expansion comes from an
+  visible or hidden, including Date-typed `before`, JSON-escaped `"\u0024{...}"`,
+  and `npm_config_//host/:...` — appears in a `project`, `env`, or `cli` layer
+  (the way out for a visible expansion in a project `.npmrc`, environment
+  variable, or CLI option is to write a literal value or move the reference to
+  the operator's default `user` or `global` npmrc); an expansion comes from an
   alternate configuration file (`userconfig`, `globalconfig`, or `prefix`
   outside the default operator files); a non-empty `certfile` or `keyfile`
   (bare or per-registry) is relative rather than absolute; the launcher's own
