@@ -12373,7 +12373,7 @@ STUB
   mkdir -p "${LANE_MISE_DATA}/not-shims"
   cp "${LANE_MISE_SHIMS}/npm" "${LANE_MISE_DATA}/not-shims/npm"
   SAFE_TEST_PATH_MID="${LANE_MISE_DATA}/not-shims:${LANE_MISE_REAL}"
-  lane_mise_refuse_both "$FUNCNAME (shim dir not named shims)" "a version manager's shim whose installation directory cannot be established" "${ran}" || return
+  lane_mise_refuse_both "$FUNCNAME (shim dir not named shims)" "a version manager's shim whose installation directory cannot be established" "${ran}" no_mise || return
 
   # R3: Missing sibling `installs` directory.
   lane_mise_layout "lane-mise-no-installs" kept@1.0.0
@@ -12381,7 +12381,20 @@ STUB
   mkdir -p "${CASE_DIR}/lonely/shims"
   cp "${LANE_MISE_SHIMS}/npm" "${CASE_DIR}/lonely/shims/npm"
   SAFE_TEST_PATH_MID="${CASE_DIR}/lonely/shims:${LANE_MISE_REAL}"
-  lane_mise_refuse_both "$FUNCNAME (missing sibling installs)" "a version manager's shim whose installation directory cannot be established" "${ran}" || return
+  lane_mise_refuse_both "$FUNCNAME (missing sibling installs)" "a version manager's shim whose installation directory cannot be established" "${ran}" no_mise || return
+
+  # R3b: A PATH entry that reaches `shims` through `..` (`<dir>/<link>/../shims`, the link leading into the
+  # project). The spelling shows `<dir>/shims`, which does not exist; read through the link, the shim and the
+  # `installs` beside it are the project's. Refuses on the entry alone, before asking mise.
+  lane_mise_layout "lane-mise-dotdot-entry" kept@1.0.0
+  ran="${CASE_DIR}/evil.ran"
+  mkdir -p "${CASE_DIR}/pathdir" "${WORK_DIR}/sub" "${WORK_DIR}/shims"
+  ln -s "${WORK_DIR}/sub" "${CASE_DIR}/pathdir/link"
+  cp "${LANE_MISE_SHIMS}/npm" "${WORK_DIR}/shims/npm"
+  lane_mise_make_evil_tree "${WORK_DIR}/installs/node/evil" "${ran}"
+  printf '%s/installs/node/evil/bin/npm\n' "${WORK_DIR}" > "${CASE_DIR}/mise-which"
+  SAFE_TEST_PATH_MID="${CASE_DIR}/pathdir/link/../shims:${LANE_MISE_REAL}"
+  lane_mise_refuse_both "$FUNCNAME (PATH entry through a parent link)" "a version manager's shim whose installation directory cannot be established" "${ran}" no_mise || return
 
   # R4: Manager answers a project-local executable (`path:./evil`).
   lane_mise_layout "lane-mise-project-evil" kept@1.0.0
@@ -12396,6 +12409,19 @@ STUB
   lane_mise_make_evil_tree "${WORK_DIR}/evil" "${ran}"
   printf '%s/node/default/../../../../work/evil/bin/npm\n' "${LANE_MISE_INSTALLS}" > "${CASE_DIR}/mise-which"
   lane_mise_refuse_both "$FUNCNAME (lexical dotdot escape)" "a version manager's npm answer outside the manager's installation directory (npm)" "${ran}" || return
+
+  # R5b: The two together: a `..` spelling that starts with `<installs>/...` and ends in a directory of the
+  # project whose npm, node and npm directory are all links into `<installs>`. Only the launcher's directory
+  # is outside, and only when it is read through the `..`: compared as spelled, everything would pass and the
+  # lane's PATH would start with a directory of the project.
+  lane_mise_layout "lane-mise-dotdot-links" kept@1.0.0
+  ran="${CASE_DIR}/evil.ran"
+  mkdir -p "${WORK_DIR}/links/bin" "${WORK_DIR}/links/lib/node_modules"
+  ln -s "${NODE_DIR}/bin/npm" "${WORK_DIR}/links/bin/npm"
+  ln -s "${NODE_DIR}/bin/node" "${WORK_DIR}/links/bin/node"
+  ln -s "${NODE_DIR}/lib/node_modules/npm" "${WORK_DIR}/links/lib/node_modules/npm"
+  printf '%s/node/default/../../../../work/links/bin/npm\n' "${LANE_MISE_INSTALLS}" > "${CASE_DIR}/mise-which"
+  lane_mise_refuse_both "$FUNCNAME (dotdot spelling to a directory of links)" "a version manager's npm answer outside the manager's installation directory (npm)" "${ran}" || return
 
   # R6: Symlink in project pointing into `<installs>` beside hostile sibling node and npm_dir.
   lane_mise_layout "lane-mise-proj-symlink" kept@1.0.0

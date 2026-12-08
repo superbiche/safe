@@ -5524,11 +5524,29 @@ safe_gate_lane_resolve_runtime() {
   SAFE_GATE_LANE_NPM=()
   real_raw="$(safe_gate_resolve_real npm)" || return 1
   if [[ "$(safe_gate_wrapper_marker_tool "${real_raw}")" == "mise" ]]; then
-    # A version manager's shim (ticket 2883): the PATH entry itself must be
-    # absolute (an empty or relative PATH entry resolves in the project) and
-    # its own `shims` directory anchors the sibling `installs` directory.
+    # A version manager's shim (ticket 2883). What the PATH entry alone decides
+    # is decided before the manager is asked. The entry must be absolute (an
+    # empty or relative entry resolves in the project), hold no `..` component
+    # (through a link, the directory `..` names is not the one the spelling
+    # shows: "beside it" must read one way) and end in `shims` (trailing
+    # slashes ignored). The `installs` directory beside it, canonicalized, is
+    # the manager's installation directory: nothing of the environment or of
+    # the project is read for it.
     if [[ "${real_raw}" != /* ]]; then
       SAFE_GATE_LANE_REASON="a version manager's shim found through a relative PATH entry"
+      return 2
+    fi
+    shim_entry="${real_raw%/*}"
+    while [[ "${shim_entry}" == */ && "${shim_entry}" != "/" ]]; do
+      shim_entry="${shim_entry%/}"
+    done
+    if [[ "${shim_entry##*/}" != "shims" || "${shim_entry}/" == */../* ]]; then
+      SAFE_GATE_LANE_REASON="a version manager's shim whose installation directory cannot be established"
+      return 2
+    fi
+    installs_dir="$(cd -- "${shim_entry%/*}/installs" 2>/dev/null && pwd -P)" || installs_dir=""
+    if [[ -z "${installs_dir}" || "${installs_dir}" == "/" ]]; then
+      SAFE_GATE_LANE_REASON="a version manager's shim whose installation directory cannot be established"
       return 2
     fi
     # The real manager answers, once, in the project's context.
@@ -5543,22 +5561,10 @@ safe_gate_lane_resolve_runtime() {
   bindir="$(dirname -- "${npm_bin}")"
   npm_real="$(realpath -- "${npm_bin}" 2>/dev/null)" || return 1
   if (( from_shim )); then
-    # Establish the manager's installation directory from the PATH entry as
-    # spelled: last component `shims` (trailing slashes ignored), lexical
-    # sibling `../installs`, then canonicalized.
-    shim_entry="${real_raw%/*}"
-    while [[ "${shim_entry}" == */ && "${shim_entry}" != "/" ]]; do
-      shim_entry="${shim_entry%/}"
-    done
-    if [[ "${shim_entry##*/}" != "shims" ]]; then
-      SAFE_GATE_LANE_REASON="a version manager's shim whose installation directory cannot be established"
-      return 2
-    fi
-    installs_dir="$(cd -L -- "${shim_entry}/../installs" 2>/dev/null && pwd -P)" || installs_dir=""
-    if [[ -z "${installs_dir}" || "${installs_dir}" == "/" ]]; then
-      SAFE_GATE_LANE_REASON="a version manager's shim whose installation directory cannot be established"
-      return 2
-    fi
+    # The answer must lie inside that directory, read through every link: the
+    # launcher's directory and the launcher file here, the Node beside it and
+    # npm's directory below. The launcher is then run at that canonical
+    # directory, never at the spelling the manager gave.
     bindir_real="$(cd -P -- "${bindir}" 2>/dev/null && pwd -P)" || bindir_real=""
     if [[ -z "${bindir_real}" || "${bindir_real}" != "${installs_dir}/"* || "${npm_real}" != "${installs_dir}/"* ]]; then
       SAFE_GATE_LANE_REASON="a version manager's npm answer outside the manager's installation directory (${npm_bin##*/})"
@@ -5604,7 +5610,6 @@ safe_gate_lane_resolve_runtime() {
         return 2
       fi
     fi
-    SAFE_GATE_LANE_NPM=("${npm_bin}")
     npm_dir="$(cd -- "${bindir}/../lib/node_modules/npm" 2>/dev/null && pwd -P)" || npm_dir=""
     if [[ -z "${npm_dir}" ]]; then
       SAFE_GATE_LANE_REASON="a version manager's npm installation whose npm directory cannot be found (${npm_bin##*/})"
@@ -5614,6 +5619,7 @@ safe_gate_lane_resolve_runtime() {
       SAFE_GATE_LANE_REASON="a version manager's npm answer outside the manager's installation directory (${npm_bin##*/})"
       return 2
     fi
+    SAFE_GATE_LANE_NPM=("${npm_bin}")
   elif [[ "${npm_real}" == */npm-cli.js && -f "${npm_real}" && -x "${node_bin}" ]]; then
     SAFE_GATE_LANE_NPM=("${node_bin}" "${npm_real}")
     npm_dir="$(cd -- "$(dirname -- "${npm_real}")/.." 2>/dev/null && pwd -P)" || return 2

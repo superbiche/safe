@@ -12,7 +12,8 @@
 # Most rows record what the installed mise version answered rather than
 # asserting behaviour that could change across mise releases; hard assertions
 # are reserved for the invariants the gate's installation-directory design
-# rests on.
+# rests on, and for the boundary of the limit its document states (project
+# code runs at the question only in a project the manager trusts).
 
 set -uo pipefail
 
@@ -176,6 +177,17 @@ probe_row() {
   shown_err="${shown_err//"$scratch"/<SCRATCH>}"
   printf 'row  %-44s | rc=%-3d | ran=%-3s | out=%s | err=%s\n' \
     "$label" "$LAST_RC" "$LAST_RAN" "$shown_out" "$shown_err"
+}
+
+# The limit the gate's document states has a boundary: the manager runs a project's code before it answers
+# only in a project it trusts. Both sides of that boundary are asserted, so that a manager release that
+# moves it turns this suite red instead of leaving a table nobody reads.
+expect_ran() { # <no|YES> <what>
+  if [[ "$LAST_RAN" == "$1" ]]; then
+    pass "$2"
+  else
+    fail "$2: ran=$LAST_RAN rc=$LAST_RC"
+  fi
 }
 
 installs_real="$(cd -- "$scratch/data/installs" && pwd -P)"
@@ -380,34 +392,43 @@ printf '#!/bin/sh\ntouch %s/ran\n' "$p" > "$p/evil.sh"
 chmod +x "$p/evil.sh"
 printf '[env]\n_.source = "./evil.sh"\n[tools]\nnode = "24.0.0"\n' > "$p/mise.toml"
 probe_row "19a_env_source_untrusted" "$p" "$p/ran" which npm
+expect_ran no "untrusted project: [env] _.source runs nothing when the manager is asked"
 run_mise_in "$p" trust "$p/mise.toml" >/dev/null 2>&1 || true
 probe_row "19b_env_source_trusted" "$p" "$p/ran" which npm
+expect_ran YES "trusted project: [env] _.source runs before the manager answers (the stated limit)"
 probe_row "19c_env_source_trusted_noenv" "$p" "$p/ran" MISE_NO_ENV=1 which npm
 
 p="$(new_proj tera_env)"
 printf '[env]\nFOO = "{{ exec(command='\''touch %s/ran && echo hi'\'') }}"\n[tools]\nnode = "24.0.0"\n' "$p" > "$p/mise.toml"
 probe_row "20a_tera_env_exec_untrusted" "$p" "$p/ran" which npm
+expect_ran no "untrusted project: exec() in [env] runs nothing when the manager is asked"
 run_mise_in "$p" trust "$p/mise.toml" >/dev/null 2>&1 || true
 probe_row "20b_tera_env_exec_trusted" "$p" "$p/ran" which npm
+expect_ran YES "trusted project: exec() in [env] runs before the manager answers (the stated limit)"
 probe_row "20c_tera_env_exec_trusted_noenv" "$p" "$p/ran" MISE_NO_ENV=1 which npm
 
 p="$(new_proj tera_tools)"
 printf '[tools]\nnode = "{{ exec(command='\''touch %s/ran && echo 24.0.0'\'') }}"\n' "$p" > "$p/mise.toml"
 probe_row "21a_tera_tools_exec_untrusted" "$p" "$p/ran" which npm
+expect_ran no "untrusted project: exec() in [tools] runs nothing when the manager is asked"
 run_mise_in "$p" trust "$p/mise.toml" >/dev/null 2>&1 || true
 probe_row "21b_tera_tools_exec_trusted" "$p" "$p/ran" which npm
+expect_ran YES "trusted project: exec() in [tools] runs before the manager answers (the stated limit)"
 probe_row "21c_tera_tools_exec_trusted_noenv" "$p" "$p/ran" MISE_NO_ENV=1 MISE_NO_HOOKS=1 which npm
 
 p="$(new_proj tera_vars)"
 printf '[vars]\nV = "{{ exec(command='\''touch %s/ran && echo 24.0.0'\'') }}"\n[tools]\nnode = "{{ vars.V }}"\n' "$p" > "$p/mise.toml"
 probe_row "22a_tera_vars_exec_untrusted" "$p" "$p/ran" which npm
+expect_ran no "untrusted project: exec() in [vars] runs nothing when the manager is asked"
 run_mise_in "$p" trust "$p/mise.toml" >/dev/null 2>&1 || true
 probe_row "22b_tera_vars_exec_trusted" "$p" "$p/ran" which npm
+expect_ran YES "trusted project: exec() in [vars] runs before the manager answers (the stated limit)"
 probe_row "22c_tera_vars_exec_trusted_noenv" "$p" "$p/ran" MISE_NO_ENV=1 MISE_NO_HOOKS=1 which npm
 
 p="$(new_proj hooks)"
 printf '[hooks]\nenter = "touch %s/ran"\ncd = "touch %s/ran"\n' "$p" "$p" > "$p/mise.toml"
 probe_row "23a_hooks_untrusted" "$p" "$p/ran" which npm
+expect_ran no "untrusted project: [hooks] run nothing when the manager is asked"
 run_mise_in "$p" trust "$p/mise.toml" >/dev/null 2>&1 || true
 probe_row "23b_hooks_trusted" "$p" "$p/ran" which npm
 
@@ -417,6 +438,7 @@ printf '[tools]\nnode = "24.0.0"\n' > "$p/mise.toml"
 run_mise_in "$p" trust "$p/mise.toml" >/dev/null 2>&1 || true
 printf '[tools]\nnode = "path:./evil"\n[env]\nFOO = "{{ exec(command='\''touch %s/ran && echo hi'\'') }}"\n' "$p" > "$p/mise.toml"
 probe_row "24a_trust_then_modify_normal" "$p" "$p/ran" which npm
+expect_ran YES "a file edited after it was trusted still runs (trust is bound to the path; the stated limit)"
 
 p="$(new_proj trust_mod_para)"
 printf '[tools]\nnode = "24.0.0"\n' > "$p/mise.toml"
@@ -473,6 +495,23 @@ probe_row "25g_ambient_MISE_YES_0_untrusted" "$p" "$p/ran" "MISE_YES=0" which np
 
 # Ask again in p_yes1 without MISE_YES to observe whether MISE_YES=1 persisted trust in mise's state.
 probe_row "25h_after_MISE_YES_1_without_MISE_YES" "$p_yes1" "$p_yes1/ran" which npm
+
+# 10. The same ambient variables, with a project file that runs a command: the environment-only routes of the
+# stated limit (no `mise trust` was ever run for these projects). One fresh project per row.
+p="$(new_proj amb_global_cfg_exec)"
+printf '[env]\nFOO = "{{ exec(command='\''touch %s/ran && echo hi'\'') }}"\n' "$p" > "$p/evil_global.toml"
+probe_row "26a_ambient_GLOBAL_CONFIG_FILE_exec" "$p" "$p/ran" "MISE_GLOBAL_CONFIG_FILE=$p/evil_global.toml" which npm
+expect_ran YES "a project file named as the global configuration runs before the manager answers (the stated limit)"
+
+p="$(new_proj amb_trusted_paths_exec)"
+printf '[env]\nFOO = "{{ exec(command='\''touch %s/ran && echo hi'\'') }}"\n[tools]\nnode = "24.0.0"\n' "$p" > "$p/mise.toml"
+probe_row "26b_ambient_TRUSTED_CONFIG_PATHS_exec" "$p" "$p/ran" "MISE_TRUSTED_CONFIG_PATHS=$p" which npm
+expect_ran YES "MISE_TRUSTED_CONFIG_PATHS makes an untrusted project run before the manager answers (the stated limit)"
+
+p="$(new_proj amb_yes_1_exec)"
+printf '[env]\nFOO = "{{ exec(command='\''touch %s/ran && echo hi'\'') }}"\n[tools]\nnode = "24.0.0"\n' "$p" > "$p/mise.toml"
+probe_row "26c_ambient_MISE_YES_1_exec" "$p" "$p/ran" "MISE_YES=1" which npm
+expect_ran YES "MISE_YES=1 makes an untrusted project run before the manager answers (the stated limit)"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

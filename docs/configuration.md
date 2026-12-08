@@ -936,31 +936,40 @@ pass and warnings under `environment.release_follow`.
   picks its own Node, so the npm that runs is the one the manager chose), the
   sibling Node serving only the lane's own Node runs (probes); (b) npm's own CLI
   file, or a link to it, run by the Node beside the link. Behind a shim (ticket 2883),
-  the `PATH` entry where the shim was found must be absolute (an empty or relative
-  `PATH` entry resolves in the project and refuses before the manager is asked), its
-  own last component must be `shims` (trailing slashes ignored), and its lexical
-  sibling `../installs`, canonicalized, establishes the manager's installation
-  directory from the caller's `PATH` alone without reading any environment variable
+  what the `PATH` entry where the shim was found decides is decided before the manager
+  is asked: the entry must be absolute (an empty or relative `PATH` entry resolves in
+  the project), hold no `..` component (through a link, the directory `..` names is not
+  the one the spelling shows), and end in `shims` (trailing slashes ignored); the
+  `installs` directory beside it, canonicalized, establishes the manager's installation
+  directory from the caller's `PATH` alone, without reading any environment variable
   or project file (a linked `shims`, `installs` or data directory works). The manager's
   answer must be an executable regular file whose canonical directory, canonical file
   target, sibling `node` target, and `lib/node_modules/npm` directory all lie strictly
   inside that installation directory, and the lane executes the launcher at its
-  canonical directory. Any other answer — a `path:` target in a trusted project file,
-  a `..` or symlink escape, an ambient `MISE_*` redirection outside the installations,
-  a `mise link` to a directory outside the installations, `shims` and `installs` not
-  side by side, or a `shims` directory under another name — refuses through the
-  existing unsupported-launcher refusal (shared by the project lane, `safe doctor`,
-  and the configuration audit of ticket 2828; ways out: keep `shims` and `installs`
-  together under one data directory, use a manager-managed Node installation, put the
-  Node installation's `bin` directly on `PATH`, `safe run one-shot-project add`, or
-  `install.project_lane: false`). **Limit:** in a project the manager trusts (mise
-  ties its default non-paranoid trust to the file's path, not its content, and a
-  linked git worktree inherits the main checkout's trust), or under an environment
-  that tells the manager to trust (such as `MISE_YES=1` or
-  `MISE_TRUSTED_CONFIG_PATHS`), the manager runs what the project's configuration
-  tells it to (`[env] _.source`, Tera `exec(...)` in `[env]`, `[tools]` or `[vars]`)
-  before it answers; the gate asks it as the caller's own shim would; what this check
-  holds is that the answer is then run only inside the manager's installation
+  canonical directory, never at the spelling the manager gave. What stands inside the
+  installation directory is taken as the operator's: the checks hold where the files
+  are, not what they contain. Any other answer — a `path:` target in a trusted project
+  file, a `..` or symlink escape, an ambient `MISE_*` redirection outside the
+  installations, a `mise link` to a directory outside the installations — and any other
+  entry — `shims` and `installs` not side by side, a `shims` directory under another
+  name, an entry spelled with `..` — refuses through the existing unsupported-launcher
+  refusal (shared by the project lane, `safe doctor`, and the configuration audit of
+  ticket 2828). Three ways out hold for every command: keep `shims` and `installs`
+  together under one data directory, use a Node installation the manager manages, or
+  put the Node installation's `bin` directly on `PATH`. `safe run one-shot-project add`
+  and `install.project_lane: false` lead out for `npm install`, `update` and `ci` only:
+  `npm dedupe`, `npm prune` and a `--package-lock-only` command then take the older
+  paths, whose configuration audit uses the same resolver and refuses the same answer.
+  **Limit:** the manager runs what a project's configuration tells it to (`[env]
+  _.source`, Tera `exec(...)` in `[env]`, `[tools]` or `[vars]`) before it answers, in
+  a project it trusts (mise ties its default non-paranoid trust to the file's path, not
+  its content, and a linked git worktree inherits the main checkout's trust), under an
+  environment that tells it to trust (such as `MISE_YES=1`, which also leaves the
+  project trusted afterwards, or `MISE_TRUSTED_CONFIG_PATHS`), or under one that names
+  a project file as its global configuration (`MISE_GLOBAL_CONFIG_FILE`). The gate asks
+  it as the caller's own shim would, with the caller's environment: in those cases a
+  project's code still runs when an npm command goes through the gate. What this check
+  holds is that the manager's answer is then run only inside the manager's installation
   directory. Form (a) is also reached
   without a shim (ticket 2829: `mise activate` puts the installation's own `bin`
   directory on `PATH`, and its `npm` is the manager's launcher script): when the
