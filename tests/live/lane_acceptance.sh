@@ -11,7 +11,8 @@
 #
 #   --agent      for an agent session (an agent marker is set, or stdin is not a terminal). Holds that NO story asks a question: every command runs with stdin closed
 #                and a story that would need an answer fails. Stories 2, 3, 7, 9 (and 8, which it names and does not stage).
-#   --operator   for the operator at their terminal (stdin is a terminal, no agent marker). Before each command it says what the gate will ask and what to answer;
+#   --operator   for the operator at their terminal (stdin is a terminal, no agent marker). Before each command it says what the gate will ask and what to answer
+#                (the answer alone, as the last lines before the command starts); what happened at the terminal is read from the gate's own lines, never asked;
 #                the operator answers the gate's own prompt (the gate reads /dev/tty, and mirrors its stderr there when it is captured: safe_gate_operator_terminal,
 #                safe_gate_tty_printf, safe_gate_mirror_stderr in lib/gate-lib.sh). This script never answers for the operator and never manufactures a terminal.
 #                Stories 1, 6, 4, 5, 10.
@@ -190,7 +191,9 @@ story 4 (operator): an introduced high advisory is accepted once, in one prompt 
   1st command, project A (clean, committed): npm install --ignore-scripts --no-audit --no-fund lodash@4.17.20          (YOU answer at your terminal)
      the gate prints "safe: the command introduces high-severity advisories — 1 artifact(s):", the artifact, then
      "safe: override deliberately? [y] accept this exact artifact  [a] accept and grant host execution  [N] cancel:"  -> ANSWER y  (accepts this exact artifact; NOT a, which writes a standing host-allow grant)
-     afterwards the script asks you, in its own words, whether the gate asked you that question.
+     the answer to give is printed again, alone, right before the command starts. The script asks you nothing afterwards: it reads the gate's own line
+     "safe: project lane: every class left was resolved at your terminal; the decision is clear". A gate that installs without a question is reported `premise gone`
+     (this machine already lets lodash@4.17.20 pass: an earlier run of this story leaves an approval); an answer that declines is reported `not shown`.
   2nd command, project B (a second fresh project): the same command with stdin closed -> must pass without any question (exit 0).
   LEAVES: one approval for npm lodash@4.17.20 in YOUR stores (the `approvals` map of install-known.json in the run directory under the configuration root, docs/configuration.md) and a receipt.
   WITHDRAW: delete that lodash@4.17.20 entry of `approvals` (docs/configuration.md says removing it withdraws the consent; there is no command for it); the receipt:
@@ -204,7 +207,8 @@ story 5 (operator): a blocklist entry anywhere in the graph blocks, in an output
   BEFORE you type the confirmation word the script prints how to remove the entry by hand:  safe run block remove is-odd
   1. the owner's note is created atomically (never over an existing path; a regular file, mode 600, ${XDG_RUNTIME_DIR}/safe-lane-acceptance-story5.owner, holding exactly the line `is-odd`), the list is read again, THEN: safe run block add is-odd
   2. npm install --ignore-scripts --no-audit --no-fund is-even@1.0.0    in a clean project (YOU answer): the gate prints "safe: is-odd@<v> is BLOCKED: this host's blocklist names it; this override is never recorded."
-     and asks "safe: type is-odd@<v> to install once anyway; anything else cancels:"   -> press ENTER (decline)
+     and asks "safe: type is-odd@<v> to install once despite the BLOCK; anything else cancels:"   -> press ENTER and type nothing (decline); printed again, alone, right before the command starts.
+     Typing the name installs it once, as the gate's override allows (nothing recorded): the story is then reported `not shown`, the block is removed, and it is run again with --story 5.
   3. asserts: exit 104; "blocklist entry on is-odd@<v> (<identifier>)" in the final stderr line; no advisory line for it. The spec's "link": a local blocklist entry has none; reported "not shown".
   4. safe run block remove is-odd, then `safe run block list` must no longer name it, then the note is removed. The same removal runs at the end of the script, on an error and on INT, TERM, HUP once the gated command has ended.
   After a KILL or a power cut: the next --operator run, before any story, says that an earlier run did not finish story 5, removes the entry named in the note, shows it is gone and removes the note
@@ -546,6 +550,12 @@ ck() { # <what must hold> <test command...>
 }
 t_status() { [[ "${G_STATUS}" == "$1" ]]; }
 t_err() { grep -qE -- "$1" "${G_ERR}"; }
+t_err_fixed() { grep -qF -- "$1" "${G_ERR}"; }
+# Lines of the gate's stderr this script reads to know what happened at the operator's terminal, so that no story rests on the operator saying so. Each is the text
+# between the quotes, verbatim in lib/gate-lib.sh: tests/contract/drift.sh (case_lane_acceptance_reads_lines_the_gate_prints) fails when the gate stops printing one.
+GATE_SAYS_RESOLVED='safe: project lane: every class left was resolved at your terminal; the decision is clear'
+GATE_SAYS_DECLINED='you declined the override of the listed artifact(s)'
+GATE_SAYS_MALICE_OVERRIDDEN='malice overridden for this command by your typed answer; nothing is recorded'
 t_no_err() { ! grep -qE -- "$1" "${G_ERR}"; }
 t_final_lane() { # <verb>: the final stderr line is the lane's refusal, and the only BLOCKED line
   [[ "$(final_line)" =~ ^safe:\ BLOCKED\ npm\ $1\ \[lane:\ project\]\ —\ .*\;\ details:\ safe\ explain$ ]] && [[ "$(grep -c '^safe: BLOCKED' "${G_ERR}")" == 1 ]]
@@ -690,6 +700,11 @@ story_8() {
 
 # --- operator stories -----------------------------------------------------------------------------------------------------------------------------
 tell() { printf '\n=== %s\n' "$*" >&2; }
+# expect_answer <the gate's question> <the answer to give> [<why>]: the last thing printed before a gated command that asks, alone between two empty lines. A story's
+# own text is long; an answer named in the middle of it is not read (the operator's run of 2026-12-08 answered a, then typed the name story 5 declines).
+expect_answer() {
+  printf '\n>>> THE GATE WILL ASK:  %s\n>>> ANSWER:  %s%s\n\n' "$1" "$2" "${3:+     (${3})}" >&2
+}
 
 story_1() {
   local dir="${WORK}/s1" v
@@ -741,20 +756,32 @@ story_4() {
   new_project "${a}" '{}' 3 '{}' || { record 4 FAILED "project A could not be built"; return 0; }
   new_project "${b}" '{}' 3 '{}' || { record 4 FAILED "project B could not be built"; return 0; }
   tell "story 4: an introduced HIGH advisory is accepted once.
-   THIS LEAVES one approval for lodash@4.17.20 (and a receipt) in YOUR stores: the 'approvals' map of install-known.json, in the run directory under safe's configuration root
-   (docs/configuration.md: removing that entry withdraws the consent; no command does it). The receipt: echo '{\"identities\":[{\"name\":\"lodash\",\"version\":\"4.17.20\",\"host\":\"registry.npmjs.org\"}]}' | safe audit lane-revoke
-   This script runs neither.
-   ON A MACHINE THAT SIGNS EXPORTS: an install you confirm is an install allowance in your NEXT signed statement (safe run host-allow export --sign), and
-   followers then install lodash@4.17.20 unattended. Withdraw the approval and the receipt BEFORE you sign again, or skip this story.
-   The gate will list the artifact and ask:  safe: override deliberately? [y] accept this exact artifact  [a] accept and grant host execution  [N] cancel:
-   ANSWER  y   (accepts this exact artifact and nothing else; NOT a, which also records a standing host-allow grant)."
+   WHAT IT LEAVES in YOUR stores (this script removes neither):
+     - one approval for lodash@4.17.20: the 'approvals' map of install-known.json, in the run directory under safe's configuration root
+       (docs/configuration.md: removing that entry withdraws the consent; no command does it)
+     - a receipt. To remove it:  echo '{\"identities\":[{\"name\":\"lodash\",\"version\":\"4.17.20\",\"host\":\"registry.npmjs.org\"}]}' | safe audit lane-revoke
+     - ON A MACHINE THAT SIGNS EXPORTS: an install you confirm is an install allowance in your NEXT signed statement (safe run host-allow export --sign), and
+       followers then install lodash@4.17.20 unattended. Withdraw the approval and the receipt BEFORE you sign again, or skip this story.
+   The gate will list the artifact and ask ONE question. The answer to give is printed alone, right before the command starts."
   answer="$(ask_tty 'Type "go" to run the first command (anything else skips story 4): ')" || answer=""
   if [[ "${answer}" != go ]]; then record 4 "not shown" "the operator did not start it (nothing was run, nothing was left)"; return 0; fi
+  expect_answer 'override deliberately? [y] accept this exact artifact  [a] accept and grant host execution  [N] cancel:' 'y' 'not a: a also records a standing host-allow grant'
   gate_run terminal "${a}" npm install --ignore-scripts --no-audit --no-fund lodash@4.17.20
   local first_status="${G_STATUS}"
-  answer="$(ask_tty 'Did the gate ask you the question above (y/n)? ')" || answer=""
+  # What happened at the terminal is read from the gate's own lines, never asked of the operator: a gate that found an approval installs without a question, and an
+  # operator who saw the question in an earlier run answers "yes, it asked" all the same (the run of 2026-12-08).
+  if (( ! TIMED_OUT && ! SCRIPT_RAN )); then
+    if [[ "${first_status}" == 0 ]] && ! t_err_fixed "${GATE_SAYS_RESOLVED}"; then
+      premise_gone 4 "the gate installed lodash@4.17.20 without a question: this machine already lets it pass (an approval, a grant or a tolerance from before this command; an earlier run of this story leaves an approval). Withdraw it as printed above to show the story again"
+      return 0
+    fi
+    if [[ "${first_status}" != 0 ]] && t_err_fixed "${GATE_SAYS_DECLINED}"; then
+      record 4 "not shown" "you declined at the gate's question (the story shows the answer y); nothing was accepted. Run it again with --story 4"
+      return 0
+    fi
+  fi
   ck "the first command exits 0 after your answer (got ${first_status})" test "${first_status}" == 0
-  ck "the operator saw the gate's prompt (an approval that already existed would have made it silent; answered '${answer}')" test "${answer}" == y
+  ck "the gate says its question was put and resolved at your terminal" t_err_fixed "${GATE_SAYS_RESOLVED}"
   ck "lodash 4.17.20 is in the tree of A" jq -e '.version == "4.17.20"' "${a}/node_modules/lodash/package.json"
   gate_run closed "${b}" npm install --ignore-scripts --no-audit --no-fund lodash@4.17.20
   ck "the same command in a second fresh project, with stdin closed (it cannot be asked), exits 0 (got ${G_STATUS})" t_status 0
@@ -821,9 +848,9 @@ story_5() {
    It is removed at the end of the story, on an error, and on INT, TERM and HUP once the gated command has ended. After a kill, the next --operator run removes it (the note: ${OWNER_NOTE}, in a tmpfs:
    a reboot clears the note and NOT the entry; then use the command above).
    Step 1 creates the note atomically (never over an existing path), reads the list again, then adds a package-level block with: safe run block add ${S5_NAME}
-   Step 2 runs: npm install --ignore-scripts --no-audit --no-fund ${S5_ROOT}  (it depends on ${S5_NAME}). The gate refuses 104 and offers an override:
+   Step 2 runs: npm install --ignore-scripts --no-audit --no-fund ${S5_ROOT}  (it depends on ${S5_NAME}). The gate says
          safe: ${S5_NAME}@<version> is BLOCKED: this host's blocklist names it; this override is never recorded.
-         safe: type ${S5_NAME}@<version> to install once anyway; anything else cancels:      -> press ENTER (decline)
+      and offers an override, which this story DECLINES (exit 104, nothing installed). The answer to give is printed alone, right before the command starts.
    Step 3 removes the block and shows it is gone.
    If safe run block add|remove asks you for a confirmation of its own, answer it here."
   answer="$(ask_tty 'Type the word "blocklist" to add the block (anything else skips story 5): ')" || answer=""
@@ -845,7 +872,17 @@ story_5() {
     record 5 FAILED "safe run block add ${S5_NAME} failed"
     return 0
   fi
+  expect_answer "type ${S5_NAME}@<version> to install once despite the BLOCK; anything else cancels:" 'press ENTER and type nothing' 'typing the name installs it once: the story shows the refusal'
   gate_run terminal "${dir}" npm install --ignore-scripts --no-audit --no-fund "${S5_ROOT}"
+  # The operator typed the name: the gate did what its override allows (one install, nothing recorded). That is not the gate failing and not the story either.
+  if (( ! TIMED_OUT && ! SCRIPT_RAN )) && t_status 0 && t_err_fixed "${GATE_SAYS_MALICE_OVERRIDDEN}"; then
+    if remove_owned_block "${OWNER_NOTE}"; then
+      record 5 "not shown" "you typed the name at the gate's question: the gate installed once, as its override allows, and recorded nothing; the block this script added is removed. The story shows the DECLINE: run it again with --story 5 and press ENTER"
+    else
+      record 5 FAILED "you typed the name at the gate's question (the story shows the decline), and the block this script added could not be removed or shown gone: see the lines above"
+    fi
+    return 0
+  fi
   ck "exit 104" t_status 104
   ck "the block is named apart, with its identifier, in the lane's final line" t_err "^safe: BLOCKED npm install \\[lane: project\\] — blocklist entry on ${S5_NAME}@[0-9][^ ]* \\(.+\\)"
   ck "the final line is the lane's, and the only BLOCKED line" t_final_lane install
