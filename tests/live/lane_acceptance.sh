@@ -237,6 +237,11 @@ if [[ "${SAFE_LIVE_NETWORK:-}" != "1" || "${INSTALLED}" != 1 ]]; then
   printf 'SKIP: lane_acceptance runs the INSTALLED gate with real registry and advisory calls; set SAFE_LIVE_NETWORK=1 and pass --installed-gate to run it\n'
   exit 0
 fi
+# The opt-ins are this script's own, not the gate's. The installed gate names every SAFE_* variable it finds and does not read (one stderr line on each of its commands,
+# and the first line of `safe --version`), so the three leave the environment here, before any program is started; what they said is kept in plain variables.
+LIVE_SOCKET="${SAFE_LIVE_SOCKET:-}"
+LIVE_KEEP="${SAFE_LIVE_KEEP:-}"
+unset SAFE_LIVE_NETWORK SAFE_LIVE_SOCKET SAFE_LIVE_KEEP
 
 # --- the mode refuses to start in the wrong session -----------------------------------------------------------------------------------------
 agent_marker=0
@@ -340,7 +345,7 @@ DOCTOR_TEXT="$(bounded 60 safe doctor 2>&1 </dev/null)" || DOCTOR_TEXT=""
 SOCKET_POLICY="$(grep -oiE 'install\.socket\.mode[^A-Za-z]*(always|auto|never)' <<<"${DOCTOR_TEXT}" | grep -oiE '(always|auto|never)$' | head -n 1)"
 SOCKET_POLICY="${SOCKET_POLICY,,}"
 [[ -n "${SOCKET_POLICY}" ]] || SOCKET_POLICY=unknown
-if [[ "${MODE}" == agent && ( "${SOCKET_POLICY}" == always || "${SOCKET_POLICY}" == unknown ) && "${SAFE_LIVE_SOCKET:-}" != 1 ]]; then
+if [[ "${MODE}" == agent && ( "${SOCKET_POLICY}" == always || "${SOCKET_POLICY}" == unknown ) && "${LIVE_SOCKET}" != 1 ]]; then
   printf 'lane_acceptance: --agent refuses to start: the installed gate'"'"'s Socket policy is %s (safe doctor does not state install.socket.mode today), and under always the gate reads Socket with the operator'"'"'s credential for the named roots of these stories. SAFE_LIVE_SOCKET=1 is the operator'"'"'s go for live Socket reads from this run; set it only with their word\n' "${SOCKET_POLICY}" >&2
   exit 2
 fi
@@ -387,7 +392,7 @@ cleanup() {
         [[ -n "${pid}" && "${pid}" != "$$" && -d "/proc/${pid}" ]] && printf '#   %s %s\n' "${pid}" "${comm}" >&2
       done <<<"${listing}"
     fi
-  elif [[ "${SAFE_LIVE_KEEP:-}" == "1" ]]; then
+  elif [[ "${LIVE_KEEP}" == "1" ]]; then
     printf '# SAFE_LIVE_KEEP=1: the scratch is kept: %s\n' "${WORK}" >&2
   else
     rm -rf -- "${WORK}"
@@ -529,7 +534,10 @@ gate_run() {
     SCRIPT_RAN=1
   fi
 }
-last_line() { grep -v '^[[:space:]]*$' "${G_ERR}" 2>/dev/null | tail -n 1 | cut -c1-200; }
+# final_line is the whole line and is what a check reads; last_line is its first 200 characters and is only what a report shows (a refusal of the lane is longer than that,
+# and a check on the cut line never saw how it ends).
+final_line() { grep -v '^[[:space:]]*$' "${G_ERR}" 2>/dev/null | tail -n 1; }
+last_line() { final_line | cut -c1-200; }
 WHY=""
 ck() { # <what must hold> <test command...>
   local d="$1"
@@ -540,7 +548,7 @@ t_status() { [[ "${G_STATUS}" == "$1" ]]; }
 t_err() { grep -qE -- "$1" "${G_ERR}"; }
 t_no_err() { ! grep -qE -- "$1" "${G_ERR}"; }
 t_final_lane() { # <verb>: the final stderr line is the lane's refusal, and the only BLOCKED line
-  [[ "$(last_line)" =~ ^safe:\ BLOCKED\ npm\ $1\ \[lane:\ project\]\ —\ .*\;\ details:\ safe\ explain$ ]] && [[ "$(grep -c '^safe: BLOCKED' "${G_ERR}")" == 1 ]]
+  [[ "$(final_line)" =~ ^safe:\ BLOCKED\ npm\ $1\ \[lane:\ project\]\ —\ .*\;\ details:\ safe\ explain$ ]] && [[ "$(grep -c '^safe: BLOCKED' "${G_ERR}")" == 1 ]]
 }
 t_no_question() { ! grep -qE '\[y/N\]|override deliberately|accept this exact artifact  \[|anything else cancels' "${G_ERR}" "${G_OUT}" 2>/dev/null; }
 t_no_oneshot() { ! grep -qE '\[lane: one-shot|run this command on the one-shot route' "${G_ERR}"; }
@@ -898,7 +906,7 @@ REPORT="${WORK}/lane-acceptance.md"
 {
   printf '\n### Lane acceptance on the installed gate (--%s)\n\n' "${MODE}"
   printf -- '- safe: %s; npm: %s; node: %s\n- lane: %s\n- date: %s (UTC)\n' "${SAFE_VERSION_LINE}" "${NPM_VERSION}" "${NODE_VERSION}" "${LANE_STATE}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  printf -- '- Socket policy of this machine: %s (SAFE_LIVE_SOCKET=%s)\n' "${SOCKET_POLICY}" "${SAFE_LIVE_SOCKET:-unset}"
+  printf -- '- Socket policy of this machine: %s (SAFE_LIVE_SOCKET=%s)\n' "${SOCKET_POLICY}" "${LIVE_SOCKET:-unset}"
   printf -- '- stories shown (ok): %s\n' "${shown[*]:-none}"
   printf -- '- stories not shown: %s\n' "$(printf '%s; ' "${notshown[@]:-none}")"
   printf -- '- premise gone: %s\n' "$(printf '%s; ' "${gone[@]:-none}")"
