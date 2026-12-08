@@ -5,12 +5,20 @@ safe_test_lane_config_causes() {
   printf '%s\n' alternate_config changed_config control_variable frozen_parity invariant parity projection_parity relative_tls_file setting setting_expansion startup untrusted_expansion
 }
 
+safe_test_lockdiff_config_causes() {
+  printf '%s\n' alternate_config changed_config parity projection_parity relative_tls_file runtime_mismatch unreadable_config untrusted_expansion
+}
+
 safe_test_lane_config_reply() {
-  local answer cause
+  local mode="${3:-}" answer cause
   answer="$(safe_test_lane_config_answer "$@")" || return "$?"
   cause="$(/usr/bin/jq -r '.cause // ""' <<<"${answer}" 2>/dev/null)" || return 3
   if [[ -n "${cause}" ]]; then
-    safe_test_lane_config_causes | /usr/bin/grep -Fxq -- "${cause}" || return 3
+    if [[ "${mode}" == config-lockdiff ]]; then
+      safe_test_lockdiff_config_causes | /usr/bin/grep -Fxq -- "${cause}" || return 3
+    else
+      safe_test_lane_config_causes | /usr/bin/grep -Fxq -- "${cause}" || return 3
+    fi
   fi
   printf '%s' "${answer}"
 }
@@ -23,6 +31,25 @@ safe_test_lane_config_answer() (
     else
       printf '{"names":[]}'
     fi
+    return
+  fi
+  if [[ "${mode}" == config-lockdiff ]]; then
+    if [[ -f "${HOME}/.stub-lockdiff-trap-term" ]]; then
+      trap '' TERM
+    fi
+    if [[ -f "${HOME}/.stub-lockdiff-sleep" ]]; then
+      : > "${HOME}/.stub-lockdiff-paused"
+      /usr/bin/sleep "$(/usr/bin/cat "${HOME}/.stub-lockdiff-sleep")"
+    fi
+    if [[ -f "${HOME}/.stub-lockdiff-status" ]]; then
+      exit "$(/usr/bin/cat "${HOME}/.stub-lockdiff-status")"
+    fi
+    if [[ -f "${HOME}/.stub-lockdiff-audit.json" ]]; then
+      /usr/bin/cat "${HOME}/.stub-lockdiff-audit.json"
+      return
+    fi
+    /usr/bin/jq -e 'type == "object" and (.projectDir | type == "string") and (.scratchDir | type == "string") and (.launcher | type == "object")' <<<"${input}" >/dev/null || return 3
+    printf '{"ok":true}'
     return
   fi
   local phase dir cfg reg snap_cfg="" snap_reg="" scope key
