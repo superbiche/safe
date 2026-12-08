@@ -79,7 +79,7 @@ ruled.
 
 ## Git
 
-`main` is push-protected; land via squash-merge PRs. Non-default branches are fine to push.
+`main` is push-protected; land via pull requests merged as merge commits (the ruleset allows no other method; operator ruling 2026-12-08). Read `main` one line per pull request with `git log --first-parent`. Non-default branches are fine to push.
 
 ## Inbox
 

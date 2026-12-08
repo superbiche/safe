@@ -22,9 +22,9 @@ git commit -m "Release vX.Y.Z"
 ```
 
 Open a pull request, wait for review/checks, and merge it into `main` before
-creating any tag or release assets. This repository uses squash-only merges, so
-tagging the pre-merge release branch would produce a tag that is not in the
-published `main` history.
+creating any tag or release assets. Pull requests land as merge commits: the tag
+goes on the merged `main` commit, never on the release branch before it is
+merged and its checks have passed.
 
 After the PR is merged, fetch and check out the merged default branch:
 
