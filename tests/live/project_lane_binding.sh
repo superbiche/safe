@@ -120,7 +120,7 @@ fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/safe-live-lane.XXXXXX")" || exit 1
 safe_test_compose_exit_trap "rm -rf -- \"\${WORK}\""
-mkdir -p "${WORK}/safe/bin" "${WORK}/control" "${WORK}/independent" "${WORK}/delegate"
+mkdir -p "${WORK}/safe/bin" "${WORK}/control" "${WORK}/independent" "${WORK}/installs/node/delegate"
 cp "${ROOT}/bin/safe" "${WORK}/safe/bin/safe"
 cp "${ROOT}/bin/safe-run" "${WORK}/safe/bin/safe-run"
 ln -s "${ROOT}/lib/gate-lib.sh" "${WORK}/safe/bin/safe-gate-lib.sh"   # beside the programs: an installed layout, whose record (ticket 1682, B2) names the suite's own scratch roots
@@ -609,21 +609,22 @@ fi
 exec "${real_node_bin}" "\$@"
 DELEGATE
   chmod +x "${d}/bin/npm" "${d}/bin/node"
-  ln -sfn "${npm_dir}" "${d}/lib/node_modules/npm"
+  rm -rf "${d}/lib/node_modules/npm"
+  cp -a --reflink=auto "${npm_dir}" "${d}/lib/node_modules/npm"
 }
-mkdir -p "${WORK}/shims" "${WORK}/realmise"
+mkdir -p "${WORK}/shims" "${WORK}/realmise" "${WORK}/installs/node"
 printf '#!/usr/bin/env bash\n# safe-gate-wrapper v1 tool=mise\nexit 97\n' > "${WORK}/shims/npm"
 chmod +x "${WORK}/shims/npm"
 cat > "${WORK}/realmise/mise" <<REALMISE
 #!/usr/bin/env bash
 if [[ "\${1:-}" == "which" ]]; then
-  printf '%s/bin/%s\\n' "${WORK}/delegate" "\${2:-}"
+  printf '%s/bin/%s\\n' "${WORK}/installs/node/delegate" "\${2:-}"
   exit 0
 fi
 exit 98
 REALMISE
 chmod +x "${WORK}/realmise/mise"
-make_delegate "${WORK}/delegate" forward
+make_delegate "${WORK}/installs/node/delegate" forward
 
 run_b() { # <name> <lib dir>
   local name="$1" lib="$2"
@@ -717,9 +718,9 @@ fi
 
 # 3. the launcher the manager names is the one that runs: a launcher that exits 99 ends
 #    the command and leaves its mark, and no assertion of B can pass on what it left
-make_delegate "${WORK}/delegate99" exit99
+make_delegate "${WORK}/installs/node/delegate99" exit99
 rm -f "${WORK}/launcher99.ran"
-sed -i "s|${WORK}/delegate|${WORK}/delegate99|" "${WORK}/realmise/mise"
+sed -i "s|${WORK}/installs/node/delegate|${WORK}/installs/node/delegate99|" "${WORK}/realmise/mise"
 run_b launcher99 "${ROOT}/lib"
 status=$?
 problems="$(assert_b launcher99 2>&1)"
