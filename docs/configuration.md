@@ -1006,8 +1006,10 @@ pass and warnings under `environment.release_follow`.
   `npm-version`, `prefix`, `globalconfig`, or `userconfig` (audit-infrastructure
   breakage naming the key, e.g. when an earlier `node` on `PATH` differs from
   the Node beside `npm`); any loaded setting (hidden or visible) differs between
-  the project run and the scratch projection (including differences from `PWD`,
-  `SAFE_GATE_LOCKDIFF_PROJECTION`, or scrubbed script-policy variables) or
+  the project run and the scratch projection (including differences from `PWD`
+  or `SAFE_GATE_LOCKDIFF_PROJECTION`; a script-policy variable the gate removes
+  is removed for both runs, the projection being launched as the delegate is,
+  so a reference to one agrees) or
   changes with a shell-synthesized `PWD`; **any** active `${...}` expansion —
   visible or hidden, including Date-typed `before`, JSON-escaped `"\u0024{...}"`,
   and `npm_config_//host/:...` — appears in a `project`, `env`, or `cli` layer

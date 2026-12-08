@@ -4739,6 +4739,78 @@ REALMISE
   pass "$FUNCNAME"
 }
 
+case_npm_lockdiff_runs_npm_as_the_delegate() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local lock='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/kept":{"version":"1.0.0"}}}'
+  local verb shims real
+  for verb in dedupe prune; do
+    prepare_lockdiff_case "npm-lockdiff-delegate-${verb}"
+    lane_off
+    install_lockdiff_package kept 1.0.0
+    printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
+    printf '%s\n' "${lock}" > "${WORK_DIR}/package-lock.json"
+    shims="${CASE_DIR}/route-shims"
+    real="${CASE_DIR}/route-real"
+    mkdir -p "${shims}" "${real}"
+    # npm's delegate is a version manager's shim bound to the gate's mise wrapper,
+    # as installed: its argv0 dispatch sends a gated command back into the gate
+    # (wrapper -> gate -> shim -> wrapper). Here a gated dedupe/prune re-entry is
+    # recorded and stopped.
+    {
+      printf '#!/bin/bash\n'
+      printf '# safe-gate-wrapper v1 tool=mise\n'
+      printf '__log=%q\n__npm=%q\n' "${LOG_FILE}" "${BIN_DIR}/npm"
+      cat <<'SHIM'
+for arg in "$@"; do
+  [[ "${arg}" == -* ]] && continue
+  case "${arg}" in
+    dedupe|prune) printf 'SHIM_REENTRY\t%s\n' "$*" >> "${__log}"; exit 97 ;;
+  esac
+  break
+done
+exec "${__npm}" "$@"
+SHIM
+    } > "${shims}/npm"
+    chmod +x "${shims}/npm"
+    # The real mise, run under npm's argv0, runs npm (and answers `which npm` for
+    # the configuration audit's runtime lookup).
+    {
+      printf '#!/bin/bash\n'
+      printf '__log=%q\n__node_npm=%q\n__npm=%q\n' "${LOG_FILE}" "${NODE_BIN}/npm" "${BIN_DIR}/npm"
+      cat <<'REALMISE'
+if [[ "$*" == "which npm" ]]; then
+  printf '%s\n' "${__node_npm}"
+  exit 0
+fi
+printf 'MISE_REACHED\t%s\n' "$*" >> "${__log}"
+exec "${__npm}" "$@"
+REALMISE
+    } > "${real}/mise"
+    chmod +x "${real}/mise"
+
+    NPM_LOCK_MUTATION_JSON="${lock}" SAFE_TEST_PATH_MID="${shims}:${real}" \
+      SAFE_INSTALL_TEST_SCRIPT="npm ${verb}" run_zsh
+    if [[ "${STATUS}" -ne 0 ]]; then
+      grep -E '^(SHIM_REENTRY|MISE_REACHED)' "${LOG_FILE}" >&2 || true
+    fi
+    assert_status 0 "$FUNCNAME (${verb})" || return
+    assert_log_not_contains_fragment 'SHIM_REENTRY' "$FUNCNAME (${verb})" || return
+    # The projection, the three configuration probes (effective config, registry
+    # hosts, and scratch parity), and the real command all run as the delegate.
+    grep -qP "^MISE_REACHED\t--package-lock-only .*\\b${verb}\\b" "${LOG_FILE}" \
+      || { grep -E '^(MISE_REACHED|SHIM_REENTRY)' "${LOG_FILE}" >&2; fail "$FUNCNAME (${verb}): the projection did not run as the delegate"; return 1; }
+    [[ "$(grep -cP "^MISE_REACHED\tconfig list --package-lock-only .*\\b${verb}\\b --json\$" "${LOG_FILE}")" -eq 2 ]] \
+      || { grep -E '^(MISE_REACHED|SHIM_REENTRY)' "${LOG_FILE}" >&2; fail "$FUNCNAME (${verb}): effective/parity config probes did not run as the delegate"; return 1; }
+    grep -qx $'MISE_REACHED\t'"config list ${verb} --json" "${LOG_FILE}" \
+      || { grep -E '^(MISE_REACHED|SHIM_REENTRY)' "${LOG_FILE}" >&2; fail "$FUNCNAME (${verb}): registry hosts probe did not run as the delegate"; return 1; }
+    grep -qx $'MISE_REACHED\t'"${verb}" "${LOG_FILE}" \
+      || { grep -E '^(MISE_REACHED|SHIM_REENTRY)' "${LOG_FILE}" >&2; fail "$FUNCNAME (${verb}): the real command did not run as the delegate"; return 1; }
+    assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t'"${verb}" "$FUNCNAME (${verb})" || return
+    assert_log_contains $'REAL\tnpm\t'"${verb}" "$FUNCNAME (${verb})" || return
+  done
+  pass "$FUNCNAME"
+}
+
 case_npm_lock_only_remediation_keeps_git_off() {
   skip_lockdiff_case "$FUNCNAME" || return
   local script label
@@ -21743,6 +21815,7 @@ main() {
     case_npm_lock_only_remediation_admits_a_registry_alias \
     case_npm_lock_only_remediation_binds_each_artifact_to_its_audit \
     case_npm_lock_only_remediation_runs_npm_as_the_delegate \
+    case_npm_lockdiff_runs_npm_as_the_delegate \
     case_npm_lock_only_remediation_config_audit \
     case_npm_lockdiff_refuses_cwd_dependent_config \
     case_npm_lockdiff_parity_catches_launcher_divergence_in_scratch \
