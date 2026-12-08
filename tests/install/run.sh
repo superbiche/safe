@@ -20417,6 +20417,816 @@ case_npm_script_hold_and_approval_commands_with_lane_off_and_on() {
   pass "$FUNCNAME"
 }
 
+# Helper for ticket 2831 hermetic doctor readiness cases: creates a self-contained
+# fake node + npm-cli.js + lane-config-stub.sh under $1 using only bash builtins
+# and absolute paths. Fixture overrides live under $HOME/.stub-*.
+doctor_lane_make_fake_npm() {
+  local prefix="$1"
+  mkdir -p "${prefix}/bin" "${prefix}/lib/node_modules/npm/bin"
+  cp -- "${ROOT_DIR}/tests/lib/lane-config-stub.sh" "${prefix}/bin/lane-config-stub.sh"
+  cat > "${prefix}/bin/node" <<'NODE'
+#!/usr/bin/env bash
+if [[ -n "${HOME:-}" && -f "${HOME}/.stub-probe-sentinel" ]]; then
+  printf 'RAN\n' >> "${HOME}/.stub-probe-sentinel"
+fi
+if [[ "${1:-}" == */lane-probe.cjs ]]; then
+  mode="${3:-}"
+  case "${mode}" in
+    capability)
+      if [[ -n "${HOME:-}" && -r "${HOME}/.stub-capability-rc" ]]; then
+        IFS= read -r rc < "${HOME}/.stub-capability-rc"
+        exit "${rc:-1}"
+      fi
+      if [[ -n "${HOME:-}" && -r "${HOME}/.stub-capability.json" ]]; then
+        /usr/bin/cat "${HOME}/.stub-capability.json"
+      else
+        printf '{"version":"11.20.0","atFloor":true,"missing":[],"defined":["allow-remote"]}'
+      fi
+      exit 0
+      ;;
+    config-discover|config-audit)
+      source "${0%/*}/lane-config-stub.sh"
+      safe_test_lane_config_reply "$1" "$2" "$3" "$(/usr/bin/cat)"
+      rc=$?
+      if [[ "${mode}" == "config-audit" && -n "${HOME:-}" && -f "${HOME}/.stub-pause-after-audit" ]]; then
+        [[ ! -f "${HOME}/.stub-pause-ignores-term" ]] || trap '' TERM
+        printf '%s\n' "$$" > "${HOME}/.stub-paused"
+        exec /usr/bin/sleep 60
+      fi
+      exit "${rc}"
+      ;;
+    selection)
+      printf '{"os":"linux","cpu":"x64","libc":"glibc","omit":[]}'
+      exit 0
+      ;;
+    deref)
+      tok="$(/usr/bin/jq -r '.token // ""')"
+      case "${tok}" in
+        ci|install|update|dedupe|prune) printf '{"command":"%s"}' "${tok}" ;;
+        *) printf '{"command":null}' ;;
+      esac
+      exit 0
+      ;;
+    config-stage|npm-run)
+      shift 4
+      exec "$@"
+      ;;
+    agreement)
+      printf '{"disagreements":[]}'
+      exit 0
+      ;;
+    registries)
+      if [[ -n "${HOME:-}" && -r "${HOME}/.stub-registries.json" ]]; then
+        /usr/bin/cat "${HOME}/.stub-registries.json"
+        exit 0
+      fi
+      reg="https://registry.npmjs.org/"
+      if [[ -n "${HOME:-}" && -r "${HOME}/.npmrc" ]]; then
+        while IFS= read -r line || [[ -n "${line}" ]]; do
+          case "${line}" in
+            registry=*) reg="${line#registry=}" ;;
+          esac
+        done < "${HOME}/.npmrc"
+      fi
+      /usr/bin/jq -cn --arg r "${reg}" '{schema_version:1,registry:$r,scope:"",scoped:{}}'
+      exit 0
+      ;;
+  esac
+  exit 2
+fi
+if [[ "${1:-}" == */npm-cli.js ]]; then
+  age=3
+  cache="/tmp/safe-cache"
+  for a in "$@"; do
+    case "${a}" in
+      --min-release-age=*) age="${a#--min-release-age=}" ;;
+      --cache=*) cache="${a#--cache=}" ;;
+    esac
+  done
+  extra='{}'
+  if [[ -n "${HOME:-}" && -r "${HOME}/.npmrc" ]]; then
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+      case "${line}" in
+        node-options=*) extra="$(/usr/bin/jq -cn --argjson e "${extra}" --arg v "${line#*=}" '$e + {"node-options":$v}')" ;;
+        legacy-peer-deps=true) extra="$(/usr/bin/jq -cn --argjson e "${extra}" '$e + {"legacy-peer-deps":true}')" ;;
+        install-strategy=*) extra="$(/usr/bin/jq -cn --argjson e "${extra}" --arg v "${line#*=}" '$e + {"install-strategy":$v}')" ;;
+      esac
+    done < "${HOME}/.npmrc"
+  fi
+  if [[ -n "${HOME:-}" && -r "${HOME}/.stub-config-list.json" ]]; then
+    extra="$(/usr/bin/jq -cs '.[0] + .[1]' <(printf '%s' "${extra}") "${HOME}/.stub-config-list.json")"
+  fi
+  /usr/bin/jq -cn --argjson age "${age}" --arg cache "${cache}" --argjson extra "${extra}" \
+    '{"package-lock":true,"ignore-scripts":true,"os":null,"cpu":null,"libc":null,"omit":[],"include":[],"cache":$cache,"min-release-age":$age,"min-release-age-exclude":[]} + $extra'
+  exit 0
+fi
+exit 1
+NODE
+  chmod +x "${prefix}/bin/node"
+  cat > "${prefix}/lib/node_modules/npm/bin/npm-cli.js" <<'NPMCLI'
+#!/usr/bin/env bash
+exit 0
+NPMCLI
+  chmod +x "${prefix}/lib/node_modules/npm/bin/npm-cli.js"
+  ln -sf "${prefix}/lib/node_modules/npm/bin/npm-cli.js" "${prefix}/bin/npm"
+}
+
+case_doctor_project_lane_ready_and_off() {
+  prepare_case "doctor-lane-ready-and-off"
+  local fake_npm="${CASE_DIR}/fake-npm" cwd="${CASE_DIR}/cwd" rh="${CASE_DIR}/op-home"
+  local layout cfg data cache out_json out_text rc=0
+  mkdir -p "${cwd}" "${rh}"
+  doctor_lane_make_fake_npm "${fake_npm}"
+  layout="$(SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}" safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/layout" --roots-under "${CASE_DIR}/roots" --operator-home "${rh}")" || { fail "$FUNCNAME (layout)"; return; }
+  cfg="$(safe_test_root "${layout}" config)"
+  data="$(safe_test_root "${layout}" data)"
+  cache="$(safe_test_root "${layout}" cache)"
+
+  out_json="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json 2>"${ERR_FILE}")" || rc=$?
+  if (( rc != 0 )) || ! jq -e '
+    .features.npm_project_lane == "on"
+    and .features.npm_project_lane_readiness.state == "ready"
+    and .features.npm_project_lane_readiness.ready == true
+    and .features.npm_project_lane_readiness.npm_version == "11.20.0"
+    and (.features.npm_project_lane_readiness.causes | length == 0)
+  ' <<<"${out_json}" >/dev/null 2>&1; then
+    fail "$FUNCNAME (ready JSON rc=${rc}: ${out_json} err=$(cat "${ERR_FILE}"))"; return
+  fi
+
+  # Run from a directory that holds safe's own roots, as a home directory does, with a destination of the
+  # environment inside it (npm_config_prefix under the home directory is common): where doctor is run is not a
+  # property of the machine. The lane refuses a PROJECT placed there; the reading judges no project and says ready.
+  rc=0
+  out_json="$(cd -- "${CASE_DIR}/roots" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" \
+    npm_config_prefix="${CASE_DIR}/roots/npm-global" "${layout}/safe" doctor --json 2>"${ERR_FILE}")" || rc=$?
+  if (( rc != 0 )) || ! jq -e '.features.npm_project_lane_readiness | .state == "ready" and (.causes | length == 0)' <<<"${out_json}" >/dev/null 2>&1; then
+    fail "$FUNCNAME (run from the directory holding safe's roots rc=${rc}: $(jq -c '.features.npm_project_lane_readiness' <<<"${out_json}" 2>/dev/null))"; return
+  fi
+
+  out_text="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor 2>"${ERR_FILE}")" || rc=$?
+  if (( rc != 0 )) \
+    || [[ "$(grep -c '^  npm project lane: ' <<<"${out_text}")" != 1 ]] \
+    || ! grep -Fq '  npm project lane: on, ready (npm 11.20.0)' <<<"${out_text}"; then
+    fail "$FUNCNAME (ready text rc=${rc}: $(grep -A2 'npm project lane' <<<"${out_text}"))"; return
+  fi
+
+  # Nothing written to cwd, config, data, or left in cache/tmp.
+  if [[ -n "$(find "${cwd}" "${data}" "${cfg}" -mindepth 1 ! -type d 2>/dev/null)" ]] \
+    || [[ -n "$(find "${cache}" -name 'safe-gate-project-lane.*' 2>/dev/null)" ]]; then
+    fail "$FUNCNAME (doctor left files behind)"; return
+  fi
+
+  # Lane off: unchanged line, reading does NOT run even with hostile env.
+  mkdir -p "${cfg}/run"
+  printf '{"install":{"project_lane":false}}\n' > "${cfg}/run/config.json"
+  : > "${rh}/.stub-probe-sentinel"
+  out_json="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" PREFIX=/bad NODE_OPTIONS=--inspect "${layout}/safe" doctor --json 2>"${ERR_FILE}")" || rc=$?
+  out_text="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" PREFIX=/bad NODE_OPTIONS=--inspect "${layout}/safe" doctor 2>"${ERR_FILE}")" || rc=$?
+  if (( rc != 0 )) \
+    || ! jq -e '.features.npm_project_lane == "off" and .features.npm_project_lane_readiness.state == "off" and .features.npm_project_lane_readiness.ready == false and (.features.npm_project_lane_readiness.causes | length == 0)' <<<"${out_json}" >/dev/null 2>&1 \
+    || ! grep -Fq "  npm project lane: off, by the operator's configuration (install.project_lane is false): npm project commands take today's gate and the closure is not judged" <<<"${out_text}" \
+    || [[ -s "${rh}/.stub-probe-sentinel" ]]; then
+    fail "$FUNCNAME (lane off failed: json=${out_json} sentinel=$(cat "${rh}/.stub-probe-sentinel"))"; return
+  fi
+  pass "$FUNCNAME"
+}
+
+case_doctor_project_lane_launcher_readiness() {
+  prepare_case "doctor-lane-launcher"
+  local cwd="${CASE_DIR}/cwd" rh="${CASE_DIR}/op-home" layout out_json out_text rc=0
+  mkdir -p "${cwd}" "${rh}"
+  layout="$(SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}" safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/layout" --roots-under "${CASE_DIR}/roots" --operator-home "${rh}")" || { fail "$FUNCNAME (layout)"; return; }
+
+  # 1. No npm on PATH
+  out_json="$(cd -- "${cwd}" && env -i PATH=/usr/bin:/bin HOME="${rh}" "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
+  out_text="$(cd -- "${cwd}" && env -i PATH=/usr/bin:/bin HOME="${rh}" "${layout}/safe" doctor 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and .ready == false and any(.causes[]; .code == "npm_not_found" and .key == "npm")' <<<"${out_json}" >/dev/null 2>&1 \
+    || ! grep -Fq '  npm project lane: on, NOT READY for this machine' <<<"${out_text}" \
+    || ! grep -Fq '[npm_not_found]' <<<"${out_text}"; then
+    fail "$FUNCNAME (npm_not_found: ${out_json})"; return
+  fi
+
+  # 2. Unsupported npm launcher (plain shell script, neither mise nor npm-cli.js)
+  local bad_bin="${CASE_DIR}/bad-bin"
+  mkdir -p "${bad_bin}"
+  cat > "${bad_bin}/npm" <<'NPM'
+#!/usr/bin/env bash
+exit 0
+NPM
+  chmod +x "${bad_bin}/npm"
+  out_json="$(cd -- "${cwd}" && env -i PATH="${bad_bin}:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
+  out_text="$(cd -- "${cwd}" && env -i PATH="${bad_bin}:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "unsupported_launcher" and .key == "npm")' <<<"${out_json}" >/dev/null 2>&1 \
+    || ! grep -Fq '[unsupported_launcher]' <<<"${out_text}"; then
+    fail "$FUNCNAME (unsupported_launcher: ${out_json})"; return
+  fi
+
+  # 3. Mise shim resolving to a launcher with no sibling node
+  local mise_bin="${CASE_DIR}/mise-bin" orphan="${CASE_DIR}/orphan-npm"
+  mkdir -p "${mise_bin}" "${orphan}"
+  cat > "${orphan}/npm" <<'NPM'
+#!/usr/bin/env bash
+exit 0
+NPM
+  chmod +x "${orphan}/npm"
+  cat > "${mise_bin}/npm" <<'SHIM'
+#!/usr/bin/env bash
+# safe-gate-wrapper v1 tool=mise
+exit 98
+SHIM
+  cat > "${mise_bin}/mise" <<'MISE'
+#!/usr/bin/env bash
+[[ "$*" == "which npm" ]] || exit 1
+printf '%s\n' "${0%/*}/../orphan-npm/npm"
+MISE
+  chmod +x "${mise_bin}/npm" "${mise_bin}/mise"
+  out_json="$(cd -- "${cwd}" && env -i PATH="${mise_bin}:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "unsupported_launcher" and .key == "npm" and (.detail | contains("no Node beside it")))' <<<"${out_json}" >/dev/null 2>&1; then
+    fail "$FUNCNAME (mise no sibling node: ${out_json})"; return
+  fi
+  pass "$FUNCNAME"
+}
+
+case_doctor_project_lane_capability_readiness() {
+  prepare_case "doctor-lane-capability"
+  local fake_npm="${CASE_DIR}/fake-npm" cwd="${CASE_DIR}/cwd" rh="${CASE_DIR}/op-home" layout out_json out_text rc=0
+  mkdir -p "${cwd}" "${rh}"
+  doctor_lane_make_fake_npm "${fake_npm}"
+  layout="$(SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}" safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/layout" --roots-under "${CASE_DIR}/roots" --operator-home "${rh}")" || { fail "$FUNCNAME (layout)"; return; }
+
+  # 1. npm older than floor (10.9.2)
+  printf '{"version":"10.9.2","atFloor":false,"missing":["allow-git","min-release-age-exclude"],"defined":[]}\n' > "${rh}/.stub-capability.json"
+  out_json="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
+  out_text="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and .npm_version == "10.9.2" and any(.causes[]; .code == "npm_capability" and .key == "npm" and (.detail | contains("allow-git")) and (.remedy | contains("11.17.0")))' <<<"${out_json}" >/dev/null 2>&1 \
+    || ! grep -Fq '  npm project lane: on, NOT READY for this machine (npm 10.9.2)' <<<"${out_text}" \
+    || ! grep -Fq '[npm_capability]' <<<"${out_text}"; then
+    fail "$FUNCNAME (old npm: ${out_json})"; return
+  fi
+
+  # 2. npm above 11.12.1 floor but missing min-release-age-exclude (11.14.0)
+  printf '{"version":"11.14.0","atFloor":true,"missing":["min-release-age-exclude"],"defined":[]}\n' > "${rh}/.stub-capability.json"
+  out_json="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and .npm_version == "11.14.0" and any(.causes[]; .code == "npm_capability" and (.detail | contains("min-release-age-exclude")))' <<<"${out_json}" >/dev/null 2>&1; then
+    fail "$FUNCNAME (missing option: ${out_json})"; return
+  fi
+  pass "$FUNCNAME"
+}
+
+case_doctor_project_lane_session_env_readiness() {
+  prepare_case "doctor-lane-session-env"
+  local fake_npm="${CASE_DIR}/fake-npm" cwd="${CASE_DIR}/cwd" rh="${CASE_DIR}/op-home" layout out_json out_text rc=0
+  mkdir -p "${cwd}" "${rh}"
+  doctor_lane_make_fake_npm "${fake_npm}"
+  layout="$(SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}" safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/layout" --roots-under "${CASE_DIR}/roots" --operator-home "${rh}")" || { fail "$FUNCNAME (layout)"; return; }
+
+  # PREFIX + DESTDIR + npm_config_workspace + NODE_OPTIONS + relative npm_config_cache + inside-cwd npm_config_logs_dir
+  out_json="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" \
+    PREFIX="/opt/custom-prefix" DESTDIR="/opt/custom-dest" \
+    npm_config_workspace="member-a" \
+    NODE_OPTIONS="--require=/tmp/hook.js" \
+    npm_config_cache="./rel-cache" \
+    npm_config_logs_dir='~/sub-logs' \
+    "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
+  out_text="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" \
+    PREFIX="/opt/custom-prefix" DESTDIR="/opt/custom-dest" \
+    npm_config_workspace="member-a" \
+    NODE_OPTIONS="--require=/tmp/hook.js" \
+    npm_config_cache="./rel-cache" \
+    npm_config_logs_dir='~/sub-logs' \
+    "${layout}/safe" doctor 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) \
+    || ! jq -e '
+      .features.npm_project_lane_readiness as $r
+      | $r.state == "not_ready"
+      and any($r.causes[]; .code == "env_selector" and .key == "PREFIX")
+      and any($r.causes[]; .code == "env_selector" and .key == "DESTDIR")
+      and any($r.causes[]; .code == "env_workspace_selector" and .key == "npm_config_workspace")
+      and ([ $r.causes[] | select(.key == "workspace" or .key == "npm_config_workspace") ] | length == 1)
+      and any($r.causes[]; .code == "env_node_options" and .key == "NODE_OPTIONS")
+      and any($r.causes[]; .code == "env_destination" and .key == "npm_config_cache")
+      and any($r.causes[]; .code == "env_destination" and .key == "npm_config_logs_dir")
+      and all($r.causes[]; (.remedy | contains("install.project_lane") | not) and (.remedy | contains("one-shot-project") | not))
+    ' <<<"${out_json}" >/dev/null 2>&1 \
+    || ! grep -Fq '[env_selector]' <<<"${out_text}" \
+    || ! grep -Fq '[env_workspace_selector]' <<<"${out_text}" \
+    || ! grep -Fq '[env_node_options]' <<<"${out_text}" \
+    || ! grep -Fq '[env_destination]' <<<"${out_text}" \
+    || [[ "$(grep -cF 'docs/configuration.md ("The npm project lane: where each refusal leaves the operator")' <<<"${out_text}")" -ne 1 ]] \
+    || grep -Fq 'install.project_lane' <<<"${out_text}"; then
+    fail "$FUNCNAME (refused env: ${out_json})"; return
+  fi
+
+  # Allowed NODE_OPTIONS keeps ready
+  out_json="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" \
+    NODE_OPTIONS="--max-old-space-size=4096 --no-warnings" \
+    "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "ready" and .ready == true and (.causes | length == 0)' <<<"${out_json}" >/dev/null 2>&1; then
+    fail "$FUNCNAME (allowed NODE_OPTIONS: ${out_json})"; return
+  fi
+  pass "$FUNCNAME"
+}
+
+case_doctor_project_lane_config_audit_readiness() {
+  prepare_case "doctor-lane-config-audit"
+  local fake_npm="${CASE_DIR}/fake-npm" cwd="${CASE_DIR}/cwd" rh="${CASE_DIR}/op-home" layout out_json out_text rc=0
+  mkdir -p "${cwd}" "${rh}"
+  doctor_lane_make_fake_npm "${fake_npm}"
+  layout="$(SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}" safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/layout" --roots-under "${CASE_DIR}/roots" --operator-home "${rh}")" || { fail "$FUNCNAME (layout)"; return; }
+
+  # 1. config-discover: control variable reference
+  printf '{"cause":"control_variable","key":"//registry.example/:_authToken","variable":"PWD","layer":"user"}\n' > "${rh}/.stub-discovery.json"
+  out_json="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
+  out_text="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "control_variable" and .key == "//registry.example/:_authToken" and .variable == "PWD" and .layer == "user" and (.detail | contains("(use another variable name)"))) and all(.causes[]; (.remedy | contains("install.project_lane") | not))' <<<"${out_json}" >/dev/null 2>&1 \
+    || ! grep -Fq '[control_variable]' <<<"${out_text}" \
+    || ! grep -Fq '${PWD}' <<<"${out_text}" \
+    || ! grep -Fq '(use another variable name)' <<<"${out_text}"; then
+    fail "$FUNCNAME (control_variable: ${out_json})"; return
+  fi
+  rm -f "${rh}/.stub-discovery.json"
+
+  # 2. config-audit: startup setting (node-options) in user npmrc
+  printf 'node-options=--title=demo-title\n' > "${rh}/.npmrc"
+  out_json="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
+  out_text="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "startup" and .key == "node-options" and .layer == "user")' <<<"${out_json}" >/dev/null 2>&1 \
+    || ! grep -Fq '[startup]' <<<"${out_text}"; then
+    fail "$FUNCNAME (startup node-options: ${out_json})"; return
+  fi
+
+  # 3. config-audit: ordinary unsupported setting (legacy-peer-deps) in user npmrc
+  printf 'legacy-peer-deps=true\n' > "${rh}/.npmrc"
+  out_json="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "setting" and .key == "legacy-peer-deps")' <<<"${out_json}" >/dev/null 2>&1; then
+    fail "$FUNCNAME (legacy-peer-deps: ${out_json})"; return
+  fi
+
+  # 4. Non-canonical default registry in user npmrc (must name key "registry" and never print the URL value)
+  printf 'registry=https://mirror.madeup.invalid/secret-path-9182/\n' > "${rh}/.npmrc"
+  out_json="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
+  out_text="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "non_canonical_registry" and .key == "registry")' <<<"${out_json}" >/dev/null 2>&1 \
+    || grep -Fq 'mirror.madeup.invalid' <<<"${out_json}${out_text}" \
+    || grep -Fq 'secret-path-9182' <<<"${out_json}${out_text}"; then
+    fail "$FUNCNAME (non_canonical_registry: ${out_json})"; return
+  fi
+  pass "$FUNCNAME"
+}
+
+case_doctor_project_lane_never_leaks_values() {
+  prepare_case "doctor-lane-no-leak"
+  local fake_npm="${CASE_DIR}/fake-npm" cwd="${CASE_DIR}/cwd" rh="${CASE_DIR}/op-home" layout
+  local out_json err_json out_text err_text combined secret rc=0
+  mkdir -p "${cwd}" "${rh}"
+  doctor_lane_make_fake_npm "${fake_npm}"
+  layout="$(SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}" safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/layout" --roots-under "${CASE_DIR}/roots" --operator-home "${rh}")" || { fail "$FUNCNAME (layout)"; return; }
+
+  local tok_lit="MADEUP_LITERAL_NPMRC_TOKEN_9f8e7d"
+  local tok_ref="MADEUP_REF_ENV_VALUE_4c3b2a"
+  local val_rc="MADEUP_REFUSED_RC_VAL_3d4e5f"
+  local val_pref="MADEUP_PREFIX_VAL_7a6b5c"
+  local val_nopt="MADEUP_NODEOPT_VAL_1z2y3x"
+  local val_ws="MADEUP_WS_VAL_5m6n7p"
+  local val_cache="MADEUP_CACHE_VAL_8q9r0s"
+
+  cat > "${rh}/.npmrc" <<EOF
+//registry.example/:_authToken=${tok_lit}
+//corp.example/:_authToken=\${CORP_REF_VAR}
+node-options=--title=${val_rc}
+EOF
+  printf '{"names":["CORP_REF_VAR"]}\n' > "${rh}/.stub-discovery.json"
+
+  out_json="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" \
+    CORP_REF_VAR="${tok_ref}" \
+    PREFIX="/opt/${val_pref}" \
+    NODE_OPTIONS="--require=/tmp/${val_nopt}.js" \
+    npm_config_workspace="${val_ws}" \
+    npm_config_cache="./${val_cache}" \
+    "${layout}/safe" doctor --json 2>"${CASE_DIR}/json.err")" || rc=$?
+  err_json="$(cat "${CASE_DIR}/json.err")"
+  out_text="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" \
+    CORP_REF_VAR="${tok_ref}" \
+    PREFIX="/opt/${val_pref}" \
+    NODE_OPTIONS="--require=/tmp/${val_nopt}.js" \
+    npm_config_workspace="${val_ws}" \
+    npm_config_cache="./${val_cache}" \
+    "${layout}/safe" doctor 2>"${CASE_DIR}/text.err")" || rc=$?
+  err_text="$(cat "${CASE_DIR}/text.err")"
+
+  if (( rc != 0 )) \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "startup" and .key == "node-options") and any(.causes[]; .code == "env_selector" and .key == "PREFIX") and any(.causes[]; .code == "env_node_options" and .key == "NODE_OPTIONS")' <<<"${out_json}" >/dev/null 2>&1; then
+    fail "$FUNCNAME (expected not_ready causes, got rc=${rc}: ${out_json})"; return
+  fi
+
+  combined="${out_json}${err_json}${out_text}${err_text}"
+  for secret in "${tok_lit}" "${tok_ref}" "${val_rc}" "${val_pref}" "${val_nopt}" "${val_ws}" "${val_cache}"; do
+    if [[ "${combined}" == *"${secret}"* ]]; then
+      fail "$FUNCNAME (leaked secret value ${secret})"; return
+    fi
+  done
+  pass "$FUNCNAME"
+}
+
+case_install_sh_project_lane_readiness_warning() {
+  prepare_case "install-sh-lane-warning"
+  local fake_npm="${CASE_DIR}/fake-npm" go_dir go_cache="${CASE_DIR}/gocache"
+  local inst_path warn_count rc=0
+  go_dir="$(dirname -- "$(real_tool go)")" || { fail "$FUNCNAME (no real go)"; return; }
+  mkdir -p "${go_cache}"
+  doctor_lane_make_fake_npm "${fake_npm}"
+  inst_path="${fake_npm}/bin:${go_dir}:/usr/bin:/bin"
+
+  # 1. Wrappers installed, lane on, machine NOT READY -> exactly ONE warning line with cause count and safe doctor, exit 0, no leaked value
+  rc=0
+  HOME="${HOME_DIR}" PATH="${inst_path}" PREFIX="/opt/MADEUP_INST_PREFIX_6u7v8w" \
+    bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" --go-cache-dir "${go_cache}" \
+    >"${OUT_FILE}" 2>"${ERR_FILE}" || rc=$?
+  warn_count="$(grep -c 'npm project lane is on but NOT READY for this machine' "${ERR_FILE}" || true)"
+  if (( rc != 0 || warn_count != 1 )) \
+    || ! grep -Fq '(1 cause)' "${ERR_FILE}" \
+    || ! grep -Fq "safe doctor" "${ERR_FILE}" \
+    || grep -Fq 'install.project_lane' "${ERR_FILE}" \
+    || grep -Fq 'MADEUP_INST_PREFIX_6u7v8w' "${OUT_FILE}" "${ERR_FILE}"; then
+    fail "$FUNCNAME (not-ready 1-cause warning rc=${rc} count=${warn_count} err=$(cat "${ERR_FILE}"))"; return
+  fi
+
+  # 1b. Two causes -> plural count in one line
+  rc=0
+  HOME="${HOME_DIR}" PATH="${inst_path}" PREFIX="/opt/MADEUP_INST_PREFIX_6u7v8w" DESTDIR="/opt/MADEUP_INST_DEST_9x0y1z" \
+    bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" --go-cache-dir "${go_cache}" \
+    >"${OUT_FILE}" 2>"${ERR_FILE}" || rc=$?
+  warn_count="$(grep -c 'npm project lane is on but NOT READY for this machine' "${ERR_FILE}" || true)"
+  if (( rc != 0 || warn_count != 1 )) \
+    || ! grep -Fq '(2 causes)' "${ERR_FILE}" \
+    || ! grep -Fq "safe doctor" "${ERR_FILE}" \
+    || grep -Fq 'MADEUP_INST_DEST_9x0y1z' "${OUT_FILE}" "${ERR_FILE}"; then
+    fail "$FUNCNAME (not-ready 2-cause warning rc=${rc} count=${warn_count} err=$(cat "${ERR_FILE}"))"; return
+  fi
+
+  # 2. Wrappers installed, lane on, machine READY -> ZERO warning lines, exit 0
+  rc=0
+  HOME="${HOME_DIR}" PATH="${inst_path}" \
+    bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" --go-cache-dir "${go_cache}" \
+    >"${OUT_FILE}" 2>"${ERR_FILE}" || rc=$?
+  warn_count="$(grep -c 'npm project lane' "${ERR_FILE}" || true)"
+  if (( rc != 0 || warn_count != 0 )); then
+    fail "$FUNCNAME (ready should emit no warning rc=${rc} count=${warn_count} err=$(cat "${ERR_FILE}"))"; return
+  fi
+
+  # 3. Wrappers installed, lane OFF (even with refused env) -> ZERO warning lines, exit 0
+  mkdir -p "${HOME_DIR}/.config/safe/run"
+  printf '{"install":{"project_lane":false}}\n' > "${HOME_DIR}/.config/safe/run/config.json"
+  rc=0
+  HOME="${HOME_DIR}" PATH="${inst_path}" PREFIX="/opt/MADEUP_INST_PREFIX_6u7v8w" \
+    bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" --go-cache-dir "${go_cache}" \
+    >"${OUT_FILE}" 2>"${ERR_FILE}" || rc=$?
+  warn_count="$(grep -c 'npm project lane' "${ERR_FILE}" || true)"
+  if (( rc != 0 || warn_count != 0 )); then
+    fail "$FUNCNAME (lane off should emit no warning rc=${rc} count=${warn_count} err=$(cat "${ERR_FILE}"))"; return
+  fi
+
+  # 4. --no-wrappers with lane ON and refused env -> ZERO warning lines, exit 0
+  printf '{}\n' > "${HOME_DIR}/.config/safe/run/config.json"
+  rc=0
+  HOME="${HOME_DIR}" PATH="${inst_path}" PREFIX="/opt/MADEUP_INST_PREFIX_6u7v8w" \
+    bash "${ROOT_DIR}/install.sh" --home-dir "${HOME_DIR}" --go-cache-dir "${go_cache}" --no-wrappers \
+    >"${OUT_FILE}" 2>"${ERR_FILE}" || rc=$?
+  warn_count="$(grep -c 'npm project lane' "${ERR_FILE}" || true)"
+  if (( rc != 0 || warn_count != 0 )); then
+    fail "$FUNCNAME (--no-wrappers should emit no warning rc=${rc} count=${warn_count} err=$(cat "${ERR_FILE}"))"; return
+  fi
+  pass "$FUNCNAME"
+}
+
+case_doctor_project_lane_timeout_deadline() {
+  prepare_case "doctor-lane-timeout"
+  local cwd="${CASE_DIR}/cwd" rh="${CASE_DIR}/op-home" mgr_bin="${CASE_DIR}/mgr-bin"
+  local layout cache out_json rc=0 t0=0 t1=0 elapsed=0 hung_pid=""
+  mkdir -p "${cwd}" "${rh}" "${mgr_bin}"
+  # Stand-in mise shim + hung manager (builtins and absolute paths only, quoted heredoc).
+  cat > "${mgr_bin}/npm" <<'SHIM'
+#!/usr/bin/env bash
+# mise-shim
+exit 1
+SHIM
+  cat > "${mgr_bin}/mise" <<'MISE'
+#!/usr/bin/env bash
+printf '%s\n' "$$" > "${HOME}/.stub-hung-pid"
+exec /usr/bin/sleep 60
+MISE
+  chmod +x "${mgr_bin}/npm" "${mgr_bin}/mise"
+
+  layout="$(SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}" safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/layout" \
+    --seam SAFE_DOCTOR_LANE_READINESS_TIMEOUT \
+    --roots-under "${CASE_DIR}/roots" --operator-home "${rh}")" || { fail "$FUNCNAME (layout)"; return; }
+  cache="$(safe_test_root "${layout}" cache)"
+
+  # 1. safe doctor returns within short deadline (2s), exit 0, names readiness_timeout, leaves no process or scratch
+  t0="${SECONDS}"
+  out_json="$(cd -- "${cwd}" && env -i PATH="${mgr_bin}:/usr/bin:/bin" HOME="${rh}" \
+    SAFE_DOCTOR_LANE_READINESS_TIMEOUT=2 "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
+  t1="${SECONDS}"
+  elapsed=$((t1 - t0))
+  [[ -r "${rh}/.stub-hung-pid" ]] && IFS= read -r hung_pid < "${rh}/.stub-hung-pid" || hung_pid=""
+  if (( rc != 0 || elapsed > 12 )) \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and .ready == false and any(.causes[]; .code == "readiness_timeout" and (.detail | contains("2s")) and (.remedy | contains("mise which npm")))' <<<"${out_json}" >/dev/null 2>&1 \
+    || { [[ -n "${hung_pid}" ]] && kill -0 "${hung_pid}" 2>/dev/null; } \
+    || [[ -n "$(find "${cache}/tmp" -maxdepth 1 -name 'safe-gate-project-lane.*' 2>/dev/null)" ]]; then
+    [[ -n "${hung_pid}" ]] && kill -9 "${hung_pid}" 2>/dev/null || true
+    fail "$FUNCNAME (doctor timeout rc=${rc} elapsed=${elapsed}s pid=${hung_pid} out=${out_json})"; return
+  fi
+
+  # 2. Missing timeout tool: returns immediately with missing_tool (timeout) without invoking the hung manager
+  local notime="${CASE_DIR}/notime" layout_nt="" bin_t
+  mkdir -p "${notime}"
+  for bin_t in /usr/bin/*; do
+    [[ "${bin_t##*/}" == "timeout" ]] && continue
+    [[ -x "${bin_t}" && ! -d "${bin_t}" ]] && ln -sf "${bin_t}" "${notime}/${bin_t##*/}"
+  done
+  rm -f "${rh}/.stub-hung-pid"
+  layout_nt="$(SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}" safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/layout-nt" \
+    --system-path "${notime}" --roots-under "${CASE_DIR}/roots-nt" --operator-home "${rh}")" || { fail "$FUNCNAME (layout-nt)"; return; }
+  rc=0
+  out_json="$(cd -- "${cwd}" && env -i PATH="${mgr_bin}:/usr/bin:/bin" HOME="${rh}" \
+    "${layout_nt}/safe" doctor --json 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) \
+    || [[ -e "${rh}/.stub-hung-pid" ]] \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "missing_tool" and .key == "timeout")' <<<"${out_json}" >/dev/null 2>&1; then
+    fail "$FUNCNAME (missing timeout rc=${rc} out=${out_json})"; return
+  fi
+
+  # 3. install.sh with a hung manager completes within the short deadline and emits its one warning line
+  local inst_copy="${CASE_DIR}/inst-copy" go_dir go_cache="${CASE_DIR}/gocache" warn_count
+  go_dir="$(dirname -- "$(real_tool go)")" || { fail "$FUNCNAME (no real go)"; return; }
+  mkdir -p "${go_cache}"
+  safe_test_installer_copy "${ROOT_DIR}" "${inst_copy}" "${HOME_DIR}" || { fail "$FUNCNAME (installer copy)"; return; }
+  sed -i 's/^SAFE_DOCTOR_LANE_READINESS_TIMEOUT=15$/SAFE_DOCTOR_LANE_READINESS_TIMEOUT=2/' "${inst_copy}/bin/safe"
+  grep -q '^SAFE_DOCTOR_LANE_READINESS_TIMEOUT=2$' "${inst_copy}/bin/safe" || { fail "$FUNCNAME (patch timeout)"; return; }
+  rm -f "${HOME_DIR}/.stub-hung-pid"
+  rc=0
+  t0="${SECONDS}"
+  HOME="${HOME_DIR}" PATH="${mgr_bin}:${go_dir}:/usr/bin:/bin" \
+    bash "${inst_copy}/install.sh" --home-dir "${HOME_DIR}" --go-cache-dir "${go_cache}" \
+    >"${OUT_FILE}" 2>"${ERR_FILE}" || rc=$?
+  t1="${SECONDS}"
+  elapsed=$((t1 - t0))
+  [[ -r "${HOME_DIR}/.stub-hung-pid" ]] && IFS= read -r hung_pid < "${HOME_DIR}/.stub-hung-pid" || hung_pid=""
+  warn_count="$(grep -c 'npm project lane is on but NOT READY for this machine' "${ERR_FILE}" || true)"
+  if (( rc != 0 || warn_count != 1 || elapsed > 120 )) \
+    || ! grep -Fq '(1 cause)' "${ERR_FILE}" \
+    || ! grep -Fq "safe doctor" "${ERR_FILE}" \
+    || { [[ -n "${hung_pid}" ]] && kill -0 "${hung_pid}" 2>/dev/null; }; then
+    [[ -n "${hung_pid}" ]] && kill -9 "${hung_pid}" 2>/dev/null || true
+    fail "$FUNCNAME (install.sh hung manager rc=${rc} count=${warn_count} elapsed=${elapsed}s err=$(cat "${ERR_FILE}"))"; return
+  fi
+  pass "$FUNCNAME"
+}
+
+case_doctor_project_lane_storage_readiness() {
+  prepare_case "doctor-lane-storage"
+  local fake_npm="${CASE_DIR}/fake-npm" proj="${CASE_DIR}/proj" rh="${CASE_DIR}/op-home"
+  local layout data out_json lane_err rc=0 lane_rc=0
+  mkdir -p "${proj}" "${rh}"
+  doctor_lane_make_fake_npm "${fake_npm}"
+  printf '{"name":"stor-app","version":"1.0.0"}\n' > "${proj}/package.json"
+  printf '{"name":"stor-app","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"stor-app","version":"1.0.0"}}}\n' > "${proj}/package-lock.json"
+  git -C "${proj}" init -q && git -C "${proj}" config user.email t@t && git -C "${proj}" config user.name t && git -C "${proj}" add -A && git -C "${proj}" commit -qm init
+
+  layout="$(SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}" safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/layout" --roots-under "${CASE_DIR}/roots" --operator-home "${rh}")" || { fail "$FUNCNAME (layout)"; return; }
+  data="$(safe_test_root "${layout}" data)"
+
+  # 1. Mode 0500 data root with no project-lane dir -> doctor says not_ready (lane_storage_unavailable), writes nothing, and lane refuses 100
+  chmod 0500 "${data}"
+  out_json="$(cd -- "${proj}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
+  lane_rc=0
+  lane_err="$(cd -- "${proj}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" gate npm -- ci --dry-run 2>&1 >/dev/null)" || lane_rc=$?
+  chmod 0700 "${data}"
+  if (( rc != 0 || lane_rc != 100 )) \
+    || [[ -e "${data}/project-lane" ]] \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and .ready == false and any(.causes[]; .code == "lane_storage_unavailable" and .key == "data_root")' <<<"${out_json}" >/dev/null 2>&1 \
+    || ! grep -Fq "lane storage cannot be established as private" <<<"${lane_err}"; then
+    fail "$FUNCNAME (mode 0500 data root rc=${rc} lane_rc=${lane_rc} out=${out_json} lane_err=${lane_err})"; return
+  fi
+
+  # 2. Symlinked project-lane dir -> doctor says not_ready, lane refuses 100
+  mkdir -p "${CASE_DIR}/link-target"
+  ln -s "${CASE_DIR}/link-target" "${data}/project-lane"
+  rc=0; lane_rc=0
+  out_json="$(cd -- "${proj}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
+  lane_err="$(cd -- "${proj}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" gate npm -- ci --dry-run 2>&1 >/dev/null)" || lane_rc=$?
+  rm -f "${data}/project-lane"
+  if (( rc != 0 || lane_rc != 100 )) \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "lane_storage_unavailable")' <<<"${out_json}" >/dev/null 2>&1; then
+    fail "$FUNCNAME (symlink project-lane rc=${rc} lane_rc=${lane_rc} out=${out_json})"; return
+  fi
+
+  # 3. Clean writable data root -> doctor says ready AND still creates nothing under data root
+  rc=0
+  out_json="$(cd -- "${proj}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) \
+    || [[ -e "${data}/project-lane" ]] \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "ready" and .ready == true' <<<"${out_json}" >/dev/null 2>&1; then
+    fail "$FUNCNAME (clean data root rc=${rc} out=${out_json})"; return
+  fi
+  pass "$FUNCNAME"
+}
+
+case_doctor_project_lane_interrupt_cleans_scratch() {
+  prepare_case "doctor-lane-interrupt"
+  local fake_npm="${CASE_DIR}/fake-npm" cwd="${CASE_DIR}/cwd" rh="${CASE_DIR}/op-home"
+  local layout cache doc_pid i leftover
+  mkdir -p "${cwd}" "${rh}"
+  doctor_lane_make_fake_npm "${fake_npm}"
+  layout="$(SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}" safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/layout" --roots-under "${CASE_DIR}/roots" --operator-home "${rh}")" || { fail "$FUNCNAME (layout)"; return; }
+  cache="$(safe_test_root "${layout}" cache)"
+
+  # Pause inside the fake node right after config-audit writes config.out, then send SIGTERM to its process group.
+  : > "${rh}/.stub-pause-after-audit"
+  rm -f "${rh}/.stub-paused"
+  (
+    cd -- "${cwd}" || exit 125
+    exec setsid env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json
+  ) >"${OUT_FILE}" 2>"${ERR_FILE}" </dev/null &
+  doc_pid=$!
+  for (( i = 0; i < 100; i++ )); do
+    [[ -f "${rh}/.stub-paused" ]] && break
+    sleep 0.1
+  done
+  if [[ ! -f "${rh}/.stub-paused" ]]; then
+    kill -9 -- "-${doc_pid}" 2>/dev/null || kill -9 "${doc_pid}" 2>/dev/null || true
+    wait "${doc_pid}" 2>/dev/null || true
+    fail "$FUNCNAME (reading never reached post-audit pause)"; return
+  fi
+  kill -TERM -- "-${doc_pid}" 2>/dev/null || kill -TERM "${doc_pid}" 2>/dev/null || true
+  wait "${doc_pid}" 2>/dev/null || true
+  for (( i = 0; i < 40; i++ )); do
+    leftover="$(find "${cache}/tmp" -maxdepth 1 -name 'safe-gate-project-lane.*' 2>/dev/null || true)"
+    [[ -z "${leftover}" ]] && break
+    sleep 0.1
+  done
+  leftover="$(find "${cache}/tmp" -maxdepth 1 -name 'safe-gate-project-lane.*' 2>/dev/null || true)"
+  if [[ -n "${leftover}" ]]; then
+    fail "$FUNCNAME (scratch left behind after SIGTERM: ${leftover})"; return
+  fi
+
+  # 2. The deadline's KILL (review round 2, F4). The stand-in ignores TERM, so `timeout --kill-after` kills the
+  # reading's whole process group and no trap of the reading runs. The doctor owns the scratch directory from
+  # outside that group and removes it: exit 0, the deadline's cause, no process and no scratch left.
+  local layout_k cache_k out_json rc=0 paused_pid=""
+  layout_k="$(SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}" safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/layout-k" \
+    --seam SAFE_DOCTOR_LANE_READINESS_TIMEOUT \
+    --roots-under "${CASE_DIR}/roots-k" --operator-home "${rh}")" || { fail "$FUNCNAME (layout-k)"; return; }
+  cache_k="$(safe_test_root "${layout_k}" cache)"
+  : > "${rh}/.stub-pause-ignores-term"
+  rm -f "${rh}/.stub-paused"
+  out_json="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" \
+    SAFE_DOCTOR_LANE_READINESS_TIMEOUT=2 "${layout_k}/safe" doctor --json 2>"${ERR_FILE}")" || rc=$?
+  [[ -r "${rh}/.stub-paused" ]] && IFS= read -r paused_pid < "${rh}/.stub-paused" || paused_pid=""
+  leftover="$(find "${cache_k}/tmp" -maxdepth 1 -name 'safe-gate-project-lane.*' 2>/dev/null || true)"
+  if (( rc != 0 )) || [[ ! "${paused_pid}" =~ ^[0-9]+$ ]] \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "readiness_timeout")' <<<"${out_json}" >/dev/null 2>&1 \
+    || kill -0 "${paused_pid}" 2>/dev/null || [[ -n "${leftover}" ]]; then
+    [[ ! "${paused_pid}" =~ ^[0-9]+$ ]] || kill -9 "${paused_pid}" 2>/dev/null || true
+    fail "$FUNCNAME (the deadline's KILL: rc=${rc} paused=${paused_pid} leftover=${leftover} reading=$(jq -c '.features.npm_project_lane_readiness' <<<"${out_json}" 2>/dev/null))"; return
+  fi
+
+  # 3. The doctor killed alone, by its pid. Nothing forwards that signal, so the reading goes on to its deadline,
+  # which ends it; nothing is left then. A bound (the deadline and its two seconds), not an immediate removal.
+  rm -f "${rh}/.stub-pause-ignores-term" "${rh}/.stub-paused"
+  (
+    cd -- "${cwd}" || exit 125
+    exec setsid env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" SAFE_DOCTOR_LANE_READINESS_TIMEOUT=3 "${layout_k}/safe" doctor --json
+  ) >"${OUT_FILE}" 2>"${ERR_FILE}" </dev/null &
+  doc_pid=$!
+  for (( i = 0; i < 100; i++ )); do
+    [[ -s "${rh}/.stub-paused" ]] && break
+    sleep 0.1
+  done
+  paused_pid=""
+  [[ -r "${rh}/.stub-paused" ]] && IFS= read -r paused_pid < "${rh}/.stub-paused" || paused_pid=""
+  if [[ ! "${paused_pid}" =~ ^[0-9]+$ ]]; then
+    kill -9 -- "-${doc_pid}" 2>/dev/null || kill -9 "${doc_pid}" 2>/dev/null || true
+    wait "${doc_pid}" 2>/dev/null || true
+    fail "$FUNCNAME (killed alone: the reading never reached its pause)"; return
+  fi
+  kill -TERM "${doc_pid}" 2>/dev/null || true
+  wait "${doc_pid}" 2>/dev/null || true
+  for (( i = 0; i < 120; i++ )); do
+    leftover="$(find "${cache_k}/tmp" -maxdepth 1 -name 'safe-gate-project-lane.*' 2>/dev/null || true)"
+    [[ -z "${leftover}" ]] && ! kill -0 "${paused_pid}" 2>/dev/null && break
+    sleep 0.1
+  done
+  if [[ -n "${leftover}" ]] || kill -0 "${paused_pid}" 2>/dev/null; then
+    kill -9 "${paused_pid}" 2>/dev/null || true
+    fail "$FUNCNAME (killed alone: after the deadline, leftover=${leftover} paused=${paused_pid})"; return
+  fi
+  pass "$FUNCNAME"
+}
+
+case_doctor_project_lane_agrees_with_lane() {
+  prepare_case "doctor-lane-agreement-table"
+  local fake_npm="${CASE_DIR}/fake-npm" proj="${CASE_DIR}/proj" rh="${CASE_DIR}/op-home"
+  local layout cfg data out_json lane_err doc_state doc_rc lane_rc row_ok=1
+  mkdir -p "${proj}" "${rh}"
+  doctor_lane_make_fake_npm "${fake_npm}"
+  printf '{"name":"agree-app","version":"1.0.0"}\n' > "${proj}/package.json"
+  printf '{"name":"agree-app","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"agree-app","version":"1.0.0"}}}\n' > "${proj}/package-lock.json"
+  git -C "${proj}" init -q && git -C "${proj}" config user.email t@t && git -C "${proj}" config user.name t && git -C "${proj}" add -A && git -C "${proj}" commit -qm init
+
+  layout="$(SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}" safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/layout" --roots-under "${CASE_DIR}/roots" --operator-home "${rh}")" || { fail "$FUNCNAME (layout)"; return; }
+  cfg="$(safe_test_root "${layout}" config)"
+  data="$(safe_test_root "${layout}" data)"
+  mkdir -p "${cfg}/run"
+
+  # Run BOTH doctor and the lane on the exact same layout/state and assert agreement.
+  agree_row() {
+    local label="$1" expect_ready="$2" want_code="$3" want_key="$4" want_lane_sub="$5"
+    shift 5
+    local p="${AGREE_PATH:-${fake_npm}/bin:/usr/bin:/bin}"
+    doc_rc=0; lane_rc=0
+    out_json="$(cd -- "${proj}" && env -i PATH="${p}" HOME="${rh}" "$@" "${layout}/safe" doctor --json 2>/dev/null)" || doc_rc=$?
+    lane_err="$(cd -- "${proj}" && env -i PATH="${p}" HOME="${rh}" "$@" "${layout}/safe" gate npm -- ci --dry-run 2>&1 >/dev/null)" || lane_rc=$?
+    doc_state="$(jq -r '.features.npm_project_lane_readiness.state // "invalid"' <<<"${out_json}" 2>/dev/null)"
+    if (( doc_rc != 0 )); then
+      fail "$FUNCNAME [${label}] doctor exited ${doc_rc}"; row_ok=0; return 1
+    fi
+    if (( expect_ready )); then
+      if [[ "${doc_state}" != "ready" ]] || (( lane_rc != 0 )); then
+        fail "$FUNCNAME [${label}] expected ready+serve, got doc=${doc_state} lane_rc=${lane_rc} lane_err=${lane_err} doc=${out_json}"
+        row_ok=0; return 1
+      fi
+    else
+      if [[ "${doc_state}" != "not_ready" ]] || (( lane_rc == 0 )) \
+        || ! jq -e --arg c "${want_code}" --arg k "${want_key}" 'any(.features.npm_project_lane_readiness.causes[]; .code == $c and .key == $k)' <<<"${out_json}" >/dev/null 2>&1 \
+        || [[ -n "${want_lane_sub}" && "${lane_err}" != *"${want_lane_sub}"* ]]; then
+        fail "$FUNCNAME [${label}] expected not_ready(${want_code}/${want_key})+refuse(${want_lane_sub}), got doc=${doc_state} lane_rc=${lane_rc} lane_err=${lane_err} causes=$(jq -c '.features.npm_project_lane_readiness.causes' <<<"${out_json}" 2>/dev/null)"
+        row_ok=0; return 1
+      fi
+    fi
+    return 0
+  }
+
+  # Serving (ready) rows
+  agree_row "clean" 1 "" "" "" || return
+  agree_row "node-options-no-warnings" 1 "" "" "" NODE_OPTIONS="--no-warnings" || return
+  agree_row "node-options-max-old-space" 1 "" "" "" NODE_OPTIONS="--max-old-space-size=4096 --no-warnings" || return
+
+  # Session environment refusing rows
+  agree_row "env-prefix" 0 "env_selector" "PREFIX" "PREFIX" PREFIX="/opt/madeup" || return
+  agree_row "env-destdir" 0 "env_selector" "DESTDIR" "DESTDIR" DESTDIR="/opt/madeup" || return
+  agree_row "env-workspace" 0 "env_workspace_selector" "npm_config_workspace" "npm_config_workspace" npm_config_workspace="member-a" || return
+  agree_row "env-rel-cache" 0 "env_destination" "npm_config_cache" "npm_config_cache" npm_config_cache="./rel-cache" || return
+  agree_row "env-node-options-bad" 0 "env_node_options" "NODE_OPTIONS" "NODE_OPTIONS" NODE_OPTIONS="--inspect" || return
+
+  # Launcher refusing rows
+  AGREE_PATH="/usr/bin:/bin" agree_row "npm-missing" 0 "npm_not_found" "npm" "command not found" || return
+  local bad_bin="${CASE_DIR}/bad-launcher"
+  mkdir -p "${bad_bin}"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "${bad_bin}/npm"
+  chmod +x "${bad_bin}/npm"
+  AGREE_PATH="${bad_bin}:/usr/bin:/bin" agree_row "unsupported-launcher" 0 "unsupported_launcher" "npm" "launcher the lane cannot follow" || return
+  AGREE_PATH=""
+
+  # Capability floor refusing row
+  printf '{"version":"10.9.0","atFloor":false,"missing":["allow-git"],"defined":[]}\n' > "${rh}/.stub-capability.json"
+  agree_row "capability-old-npm" 0 "npm_capability" "npm" "10.9.0" || return
+  rm -f "${rh}/.stub-capability.json"
+
+  # Storage refusing row (mode 0500 data root)
+  rm -rf "${data}/project-lane"
+  chmod 0500 "${data}"
+  agree_row "storage-unwritable" 0 "lane_storage_unavailable" "data_root" "lane storage cannot be established as private" || { chmod 0700 "${data}"; return; }
+  chmod 0700 "${data}"
+
+  # Cooldown policy refusing row
+  printf '{"install":{"cooldown_days":999999}}\n' > "${cfg}/run/config.json"
+  agree_row "cooldown-out-of-range" 0 "cooldown_policy" "install.cooldown_days" "install.cooldown_days" || return
+  rm -f "${cfg}/run/config.json"
+
+  # Unreadable private-registry store refusing row
+  printf '{malformed-json\n' > "${cfg}/run/private-registries.json"
+  agree_row "private-store-unreadable" 0 "private_store_unreadable" "private-registries" "private-registry stores cannot be read" || return
+  rm -f "${cfg}/run/private-registries.json"
+
+  # Missing safe-audit refusing row
+  mv "${layout}/safe-audit" "${layout}/safe-audit.bak"
+  agree_row "safe-audit-missing" 0 "safe_audit_unavailable" "safe-audit" "advisory reader is unavailable" || { mv "${layout}/safe-audit.bak" "${layout}/safe-audit"; return; }
+  mv "${layout}/safe-audit.bak" "${layout}/safe-audit"
+
+  (( row_ok )) && pass "$FUNCNAME"
+}
+
 main() {
   local case defined
   local -A registered=()
@@ -21036,7 +21846,18 @@ main() {
     case_uninstall_restores_mise_shims \
     case_uninstall_cleans_shell_and_legacy_binaries \
     case_safe_run_gated_tool_delegation \
-    case_npm_script_hold_and_approval_commands_with_lane_off_and_on
+    case_npm_script_hold_and_approval_commands_with_lane_off_and_on \
+    case_doctor_project_lane_ready_and_off \
+    case_doctor_project_lane_launcher_readiness \
+    case_doctor_project_lane_capability_readiness \
+    case_doctor_project_lane_session_env_readiness \
+    case_doctor_project_lane_config_audit_readiness \
+    case_doctor_project_lane_never_leaks_values \
+    case_install_sh_project_lane_readiness_warning \
+    case_doctor_project_lane_timeout_deadline \
+    case_doctor_project_lane_storage_readiness \
+    case_doctor_project_lane_interrupt_cleans_scratch \
+    case_doctor_project_lane_agrees_with_lane
   do
     registered["$case"]=1
     "$case"

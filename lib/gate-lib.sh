@@ -5363,8 +5363,28 @@ safe_gate_lane_resolve_runtime() {
 #                     preload, a loader, an inspector) cannot be carried and refuses
 # Everything else (MISE_*, NODE_*, SAFE_*, BASH_ENV, LD_*, SSH_AUTH_SOCK, CI, ...)
 # is dropped. Sets SAFE_GATE_LANE_REASON and fails when a setting cannot be carried.
+# Checks NODE_OPTIONS against the lane's allow-list. Sets
+# SAFE_GATE_LANE_NODE_OPTIONS on success, or SAFE_GATE_LANE_REASON and
+# returns 1 when any token cannot be carried.
+safe_gate_lane_check_node_options() {
+  local node_options token
+  SAFE_GATE_LANE_NODE_OPTIONS=""
+  node_options="$(safe_caller_var NODE_OPTIONS && printf .)" || node_options=""
+  node_options="${node_options%.}"
+  if [[ -n "${node_options}" ]]; then
+    for token in ${node_options}; do
+      if [[ ! "${token}" =~ ^(--max-old-space-size=[0-9]+|--max-http-header-size=[0-9]+|--stack-trace-limit=[0-9]+|--no-warnings)$ ]]; then
+        SAFE_GATE_LANE_REASON="NODE_OPTIONS has an option that cannot be carried to the npm runs of the lane"
+        return 1
+      fi
+    done
+    SAFE_GATE_LANE_NODE_OPTIONS="${node_options}"
+  fi
+  return 0
+}
+
 safe_gate_lane_build_env() {
-  local name key token
+  local name key
   SAFE_GATE_LANE_ENV=("PATH=$(dirname -- "${SAFE_GATE_LANE_NODE}"):/usr/local/bin:/usr/bin:/bin")
   for name in HOME USER LOGNAME LANG LANGUAGE TZ TMPDIR NODE_ENV SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS \
       HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY http_proxy https_proxy no_proxy all_proxy; do
@@ -5379,17 +5399,9 @@ safe_gate_lane_build_env() {
       npm_config_*) safe_gate_lane_add_env "${name}" || true ;;
     esac
   done < <(safe_caller_names)
-  local node_options
-  node_options="$(safe_caller_var NODE_OPTIONS && printf .)" || node_options=""
-  node_options="${node_options%.}"
-  if [[ -n "${node_options}" ]]; then
-    for token in ${node_options}; do
-      if [[ ! "${token}" =~ ^(--max-old-space-size=[0-9]+|--max-http-header-size=[0-9]+|--stack-trace-limit=[0-9]+|--no-warnings)$ ]]; then
-        SAFE_GATE_LANE_REASON="NODE_OPTIONS has an option that cannot be carried to the npm runs of the lane"
-        return 1
-      fi
-    done
-    SAFE_GATE_LANE_ENV+=("NODE_OPTIONS=${node_options}")
+  safe_gate_lane_check_node_options || return 1
+  if [[ -n "${SAFE_GATE_LANE_NODE_OPTIONS}" ]]; then
+    SAFE_GATE_LANE_ENV+=("NODE_OPTIONS=${SAFE_GATE_LANE_NODE_OPTIONS}")
   fi
   return 0
 }
@@ -5666,7 +5678,30 @@ if (mode === 'npm-run') {
   const runtimeEnv = { ...process.env }
   const layers = ['builtin', 'global', 'user', 'project', 'env', 'cli']
   const expandLayers = layers.slice(1)
-  const safeLabel = (label) => /^[A-Za-z0-9_@./:-]+$/.test(label) ? label : '(unprintable)'
+  // What a diagnostic may print of a key or a variable name. A registry key
+  // (//host/path/:setting) is reduced to its host and its setting: a path or a
+  // user part can hold a secret. Used for every label the probe emits.
+  const safeLabel = (label) => {
+    if (typeof label !== 'string' || !label || /[\s\x00-\x1f\x7f\\]/.test(label)) return '(unprintable)'
+    if (label.startsWith('//')) {
+      const idx = label.lastIndexOf('/:')
+      if (idx < 2) return '(unprintable)'
+      const prefix = label.slice(0, idx + 1)
+      const setting = label.slice(idx + 2)
+      if (!/^[A-Za-z0-9_.-]+$/.test(setting)) return '(unprintable)'
+      try {
+        const u = new URL('https:' + prefix)
+        if (!u.host || !/^[A-Za-z0-9._:\[\]-]+$/.test(u.host)) return '(unprintable)'
+        const hasPath = u.pathname !== '/' || u.search !== '' || u.hash !== ''
+        return `//${u.host}${hasPath ? '/.../' : '/'}:${setting}`
+      } catch {
+        return '(unprintable)'
+      }
+    }
+    // No slash outside a registry key: a key written with a scheme
+    // (https://host/<secret>/:_authToken) would carry its path into a label.
+    return /^[A-Za-z0-9_@.:-]+$/.test(label) ? label : '(unprintable)'
+  }
   const active = (value) => value != null && value !== '' && value !== false
   const getKeys = (cfg) => new Set([...cfg.data.values()].flatMap(({ data }) => Object.keys(data)))
   const load = async (cwd, argv, pwd) => {
@@ -6026,73 +6061,536 @@ safe_gate_lane_probe_node_in() {
   safe_gate_lane_node_in "${cwd}" "${script}" "${SAFE_GATE_LANE_NPM_DIR}" "${mode}" < "${input}" > "${output}" 2>/dev/null
 }
 
-# Decode only the loader's diagnostic metadata. An ordinary setting can route
-# to the terminal's one-shot choice. Start-up inputs and unauthorized
-# expansions must refuse before any npm command can act on them.
-safe_gate_lane_config_issue() {
-  local verb="$1" doc="$2" cause key variable layer detail confirmable=0
-  cause="$(jq -er '.cause | strings' "${doc}" 2>/dev/null)" || cause="unknown"
-  key="$(jq -er '.key | strings' "${doc}")" || key="unknown"
-  variable="$(jq -r '.variable // ""' "${doc}")"
-  layer="$(jq -r '.layer // ""' "${doc}")"
+# Single source of wording for a config-discover / config-audit cause (ticket 2831).
+# Args: $1 cause, $2 key, $3 layer, $4 variable
+# Sets SAFE_GATE_LANE_CONFIG_DETAIL, SAFE_GATE_LANE_CONFIG_CONFIRMABLE (0|1),
+# SAFE_GATE_LANE_CONFIG_STARTUP (0|1).
+# Returns:
+#   0 = standard cause with detail text
+#   2 = workspaces invariant refusal (lane prints its dedicated message)
+#   1 = unknown cause
+safe_gate_lane_config_cause_detail() {
+  local cause="$1" key="$2" layer="$3" variable="$4"
+  SAFE_GATE_LANE_CONFIG_DETAIL=""
+  SAFE_GATE_LANE_CONFIG_CONFIRMABLE=0
+  SAFE_GATE_LANE_CONFIG_STARTUP=0
   case "${cause}" in
     startup)
-      SAFE_GATE_LANE_CONFIG_NEVER=1
-      detail="the npm start-up setting ${key} in the ${layer} configuration"
+      SAFE_GATE_LANE_CONFIG_STARTUP=1
+      SAFE_GATE_LANE_CONFIG_DETAIL="the npm start-up setting ${key} in the ${layer} configuration"
       ;;
     control_variable)
-      detail="npm setting ${key} in the ${layer} configuration expands \${${variable}}, which the lane cannot carry (use another variable name)"
+      SAFE_GATE_LANE_CONFIG_DETAIL="npm setting ${key} in the ${layer} configuration expands \${${variable}}, which the lane cannot carry (use another variable name)"
       ;;
     alternate_config|untrusted_expansion)
-      detail="npm setting ${key} in the ${layer} configuration expands \${${variable}}, which the lane cannot carry"
+      SAFE_GATE_LANE_CONFIG_DETAIL="npm setting ${key} in the ${layer} configuration expands \${${variable}}, which the lane cannot carry"
       ;;
     setting_expansion)
-      confirmable=1
-      detail="npm setting ${key} expands \${${variable}}, which can only be carried to credential and transport settings"
+      SAFE_GATE_LANE_CONFIG_CONFIRMABLE=1
+      SAFE_GATE_LANE_CONFIG_DETAIL="npm setting ${key} expands \${${variable}}, which can only be carried to credential and transport settings"
       ;;
     relative_tls_file)
-      confirmable=1
-      detail="npm setting ${key} in the ${layer} configuration uses a relative path"
+      SAFE_GATE_LANE_CONFIG_CONFIRMABLE=1
+      SAFE_GATE_LANE_CONFIG_DETAIL="npm setting ${key} in the ${layer} configuration uses a relative path"
       ;;
     parity)
-      confirmable=1
-      detail="npm configuration depends on PWD (${key})"
+      SAFE_GATE_LANE_CONFIG_CONFIRMABLE=1
+      SAFE_GATE_LANE_CONFIG_DETAIL="npm configuration depends on PWD (${key})"
       ;;
     projection_parity)
-      confirmable=1
-      detail="npm configuration differs between the snapshot and the projection (${key})"
+      SAFE_GATE_LANE_CONFIG_CONFIRMABLE=1
+      SAFE_GATE_LANE_CONFIG_DETAIL="npm configuration differs between the snapshot and the projection (${key})"
       ;;
     frozen_parity)
-      confirmable=1
-      detail="npm configuration the frozen installation reads differently from the projection (${key})"
+      SAFE_GATE_LANE_CONFIG_CONFIRMABLE=1
+      SAFE_GATE_LANE_CONFIG_DETAIL="npm configuration the frozen installation reads differently from the projection (${key})"
       ;;
     setting)
-      confirmable=1
+      SAFE_GATE_LANE_CONFIG_CONFIRMABLE=1
       case "${key}" in
-        global) detail="global mode set by configuration (use the plain form -g or --global on the command line)" ;;
-        workspace|workspaces|include-workspace-root) detail="a workspace selection set by configuration (${key})" ;;
-        before) detail="a before date set by configuration" ;;
-        *) detail="the npm setting (${key})" ;;
+        global) SAFE_GATE_LANE_CONFIG_DETAIL="global mode set by configuration (use the plain form -g or --global on the command line)" ;;
+        workspace|workspaces|include-workspace-root) SAFE_GATE_LANE_CONFIG_DETAIL="a workspace selection set by configuration (${key})" ;;
+        before) SAFE_GATE_LANE_CONFIG_DETAIL="a before date set by configuration" ;;
+        *) SAFE_GATE_LANE_CONFIG_DETAIL="the npm setting (${key})" ;;
       esac
       ;;
     invariant|changed_config)
       if [[ "${key}" == workspaces ]]; then
-        safe_gate_project_lane_refuse 100 "${verb}" "npm did not honour --no-workspaces in its effective configuration, so the lane cannot guarantee npm will stay inside this project" "run safe doctor or update npm, then retry"
-        return $?
+        SAFE_GATE_LANE_CONFIG_DETAIL="npm did not honour --no-workspaces in its effective configuration, so the lane cannot guarantee npm will stay inside this project"
+        return 2
       fi
-      detail="the npm setting (${key}) cannot be held across the lane's runs"
+      SAFE_GATE_LANE_CONFIG_DETAIL="the npm setting (${key}) cannot be held across the lane's runs"
       ;;
     *)
-      safe_gate_project_lane_refuse 100 "${verb}" "npm's configuration probe returned an unknown result (audit-infrastructure breakage, not a package finding)" "rerun install.sh and retry"
-      return $?
+      SAFE_GATE_LANE_CONFIG_DETAIL="npm's configuration probe returned an unknown result (audit-infrastructure breakage, not a package finding)"
+      return 1
       ;;
   esac
-  if (( confirmable )); then
-    safe_gate_project_lane_unsupported_kind npm_setting "${verb}" "${detail}"
+  return 0
+}
+
+# Decode only the loader's diagnostic metadata. An ordinary setting can route
+# to the terminal's one-shot choice. Start-up inputs and unauthorized
+# expansions must refuse before any npm command can act on them.
+safe_gate_lane_config_issue() {
+  local verb="$1" doc="$2" cause key variable layer rc=0
+  cause="$(jq -er '.cause | strings' "${doc}" 2>/dev/null)" || cause="unknown"
+  key="$(jq -er '.key | strings' "${doc}")" || key="unknown"
+  variable="$(jq -r '.variable // ""' "${doc}")"
+  layer="$(jq -r '.layer // ""' "${doc}")"
+  safe_gate_lane_config_cause_detail "${cause}" "${key}" "${layer}" "${variable}" || rc=$?
+  if (( rc == 2 )); then
+    safe_gate_project_lane_refuse 100 "${verb}" "${SAFE_GATE_LANE_CONFIG_DETAIL}" "run safe doctor or update npm, then retry"
+    return $?
+  elif (( rc != 0 )); then
+    safe_gate_project_lane_refuse 100 "${verb}" "${SAFE_GATE_LANE_CONFIG_DETAIL}" "rerun install.sh and retry"
     return $?
   fi
-  safe_gate_project_lane_unsupported "${verb}" "${detail}"
+  if (( SAFE_GATE_LANE_CONFIG_STARTUP )); then
+    SAFE_GATE_LANE_CONFIG_NEVER=1
+  fi
+  if (( SAFE_GATE_LANE_CONFIG_CONFIRMABLE )); then
+    safe_gate_project_lane_unsupported_kind npm_setting "${verb}" "${SAFE_GATE_LANE_CONFIG_DETAIL}"
+    return $?
+  fi
+  safe_gate_project_lane_unsupported "${verb}" "${SAFE_GATE_LANE_CONFIG_DETAIL}"
   return $?
+}
+
+# Runs the lane's config-discover probe in $1 (cwd), writing input to $2 and
+# answer to $3, for the npm projection argv in $4...
+# Returns 0 when clean (sets SAFE_GATE_LANE_CONFIG_NAMES to the JSON array of
+# discovered variable names and adds each valid POSIX name to SAFE_GATE_LANE_ENV);
+# returns 2 when the probe reported a structured cause in $3;
+# returns 1 when the probe failed or returned an unexpected shape.
+safe_gate_lane_config_discover() {
+  local cwd="$1" config_input="$2" config_answer="$3" name
+  shift 3
+  SAFE_GATE_LANE_CONFIG_NAMES="[]"
+  if ! jq -cn '$ARGS.positional | {argv: .}' --args -- "$@" > "${config_input}" \
+    || ! safe_gate_lane_probe_node_in "${cwd}" config-discover "${config_input}" "${config_answer}" \
+    || ! jq -es 'length == 1 and (.[0] | type == "object" and (has("cause") or (.names | type == "array")))' "${config_answer}" >/dev/null; then
+    return 1
+  fi
+  if jq -e 'has("cause")' "${config_answer}" >/dev/null; then
+    return 2
+  fi
+  SAFE_GATE_LANE_CONFIG_NAMES="$(jq -c '.names' "${config_answer}")"
+  while IFS= read -r name; do
+    [[ "${name}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    safe_gate_lane_add_env "${name}" || true
+  done < <(jq -r '.[]' <<<"${SAFE_GATE_LANE_CONFIG_NAMES}")
+  return 0
+}
+
+# Runs the lane's config-audit probe with the shared inputs.
+# Args: snap proj frozen cache logs names_json cooldown_days cooldown_excludes_json
+#       pin_no_workspaces lock_only config_input config_answer proj_count <projection_argv...> <frozen_argv...>
+# Returns 0 when clean (answer in config_answer);
+# returns 2 when the probe reported a structured cause in config_answer;
+# returns 1 when the probe failed or returned an unexpected shape.
+safe_gate_lane_config_audit() {
+  local snap="$1" proj="$2" frozen="$3" cache="$4" logs="$5" names_json="$6"
+  local cooldown_days="$7" cooldown_excludes_json="$8" pin_no_workspaces="$9" lock_only="${10}"
+  local config_input="${11}" config_answer="${12}" proj_count="${13}" never_keys
+  shift 13
+  never_keys="$(safe_gate_project_lane_never_keys | jq -R . | jq -sc .)"
+  if ! jq -cn --arg snap "${snap}" --arg proj "${proj}" --arg frozen "${frozen}" \
+      --arg git "${SAFE_GATE_LANE_GIT}" --arg audit "${config_answer}" \
+      --arg cache "${cache}" --arg logs "${logs}" --argjson count "${proj_count}" --argjson names "${names_json}" \
+      --argjson never "${never_keys}" --argjson cooldownDays "${cooldown_days}" --argjson cooldownExcludes "${cooldown_excludes_json}" \
+      --argjson pinNoWorkspaces "${pin_no_workspaces}" --argjson lockOnly "${lock_only}" \
+      '$ARGS.positional as $argv | {$snap,$proj,$frozen,$git,$audit,$cache,$logs,$names,$never,$cooldownDays,$cooldownExcludes,$pinNoWorkspaces,$lockOnly,
+         projectionArgv: $argv[:$count], frozenArgv: $argv[$count:]}' \
+      --args -- "$@" > "${config_input}" \
+    || ! safe_gate_lane_probe_node config-audit "${config_input}" "${config_answer}" \
+    || ! jq -es 'length == 1 and (.[0] | type == "object" and (has("cause") or
+       ((.registries | .schema_version == 1 and (.registry | type == "string") and
+        (.scope | type == "string") and (.scoped | type == "object")) and (.platform | type == "object"))))' "${config_answer}" >/dev/null; then
+    return 1
+  fi
+  if jq -e 'has("cause")' "${config_answer}" >/dev/null; then
+    return 2
+  fi
+  return 0
+}
+
+# Builds one readiness cause JSON object (key/layer/variable names only, never a value).
+safe_gate_lane_readiness_cause_json() {
+  local code="$1" key="$2" layer="$3" variable="$4" detail="$5" remedy="$6"
+  jq -cn --arg code "${code}" --arg key "${key}" --arg layer "${layer}" \
+    --arg variable "${variable}" --arg detail "${detail}" --arg remedy "${remedy}" \
+    '{code: $code, key: $key, layer: (if $layer == "" then null else $layer end),
+      variable: (if $variable == "" then null else $variable end),
+      detail: $detail, remedy: $remedy}'
+}
+
+# Decodes a config-discover / config-audit issue document into a structured
+# readiness cause object. Takes the cause wording solely from
+# safe_gate_lane_config_cause_detail (the same function safe_gate_lane_config_issue
+# uses, held by tests/contract/drift.sh and tests/contract/lane_lint.py R16) and
+# adds only the readiness code, metadata names, and specific remedy.
+safe_gate_lane_readiness_config_cause() {
+  local doc="$1" cause key variable layer detail remedy rc=0
+  cause="$(jq -er '.cause | strings' "${doc}" 2>/dev/null)" || cause="unknown"
+  key="$(jq -er '.key | strings' "${doc}" 2>/dev/null)" || key="unknown"
+  variable="$(jq -r '.variable // ""' "${doc}" 2>/dev/null)" || variable=""
+  layer="$(jq -r '.layer // ""' "${doc}" 2>/dev/null)" || layer=""
+  safe_gate_lane_config_cause_detail "${cause}" "${key}" "${layer}" "${variable}" || rc=$?
+  detail="${SAFE_GATE_LANE_CONFIG_DETAIL}"
+  case "${cause}" in
+    startup)
+      remedy="remove ${key} from the ${layer:-npm} configuration"
+      ;;
+    control_variable)
+      remedy="rename \${${variable}} in ${key} to a variable name that is not a control variable"
+      ;;
+    alternate_config)
+      remedy="move ${key} to the default user or global npm configuration, or unset the alternate configuration selector"
+      ;;
+    untrusted_expansion)
+      remedy="move the \${${variable}} reference in ${key} to the default user or global npm configuration"
+      ;;
+    setting_expansion)
+      remedy="remove the \${${variable}} reference from ${key} (only credential and transport settings can expand environment variables)"
+      ;;
+    relative_tls_file)
+      remedy="set ${key} in the ${layer:-npm} configuration to an absolute path"
+      ;;
+    parity)
+      remedy="remove the PWD-dependent setting ${key} from npm configuration"
+      ;;
+    projection_parity)
+      remedy="remove the location-dependent setting ${key} from npm configuration"
+      ;;
+    frozen_parity)
+      remedy="remove the conflicting setting ${key} from npm configuration"
+      ;;
+    setting)
+      case "${key}" in
+        global)
+          remedy="remove global or location from npm configuration and pass -g or --global on the command line"
+          ;;
+        workspace|workspaces|include-workspace-root)
+          remedy="remove ${key} from npm configuration and pass -w or --workspaces on the command line"
+          ;;
+        before)
+          remedy="remove before from npm configuration"
+          ;;
+        *)
+          remedy="remove ${key} from npm configuration"
+          ;;
+      esac
+      ;;
+    invariant|changed_config)
+      if (( rc == 2 )); then
+        remedy="update npm and retry"
+      else
+        remedy="fix or remove ${key} in npm configuration, or rerun install.sh"
+      fi
+      ;;
+    *)
+      cause="config_probe_unknown"
+      remedy="rerun install.sh and retry"
+      ;;
+  esac
+  safe_gate_lane_readiness_cause_json "${cause}" "${key}" "${layer}" "${variable}" "${detail}" "${remedy}"
+}
+
+# Removes the readiness reading's temporary scratch directory (ticket 2831, F4).
+safe_gate_lane_readiness_cleanup() {
+  if [[ -n "${SAFE_GATE_LANE_SCRATCH:-}" ]]; then
+    rm -rf -- "${SAFE_GATE_LANE_SCRATCH}" 2>/dev/null || true
+    SAFE_GATE_LANE_SCRATCH=""
+  fi
+}
+
+# Read-only, offline readiness reading for the npm project lane (ticket 2831).
+# Runs the lane's own early checks against this machine and this session; the
+# directory safe doctor is run in ($1) only tells the version manager which npm
+# to name, and is never judged as a project: launcher resolution, capability floor,
+# session environment selectors/destinations/NODE_OPTIONS, private storage,
+# required binaries, cooldown policy, private-registry stores, and the
+# user/global npm configuration discovery, audit, and platform selection.
+# Writes temporary probe files only in the scratch directory its caller made
+# under TMPDIR (safe's cache tmp) and passes as $2; removes it on normal exit
+# and on HUP/INT/TERM, and the caller removes it again whatever ended the reading.
+# Prints one JSON object: {state, ready, npm_version, causes}.
+safe_gate_lane_readiness() {
+  local check_dir="${1:-.}" given_scratch="${2:-}" entry=""
+  local -a causes=()
+  local npm_version="" scratch="" rc=0 value="" t=""
+  local has_ws_env=0 has_bad_cfg_dest=0 runtime_ok=0 cap_ok=0
+
+  safe_gate_lane_discard_inherited
+  SAFE_GATE_LANE_SCRATCH=""
+
+  for t in mktemp realpath rm grep sed head tr dirname basename stat id; do
+    if ! command -v "${t}" >/dev/null 2>&1; then
+      causes+=("$(safe_gate_lane_readiness_cause_json "missing_tool" "${t}" "runtime" "" \
+        "required plain tool ${t} is missing from safe's system PATH" \
+        "install ${t} and retry")")
+    fi
+  done
+  if (( ${#causes[@]} )); then
+    jq -cn --argjson causes "$(printf '%s\n' "${causes[@]}" | jq -sc '.')" \
+      '{state: "not_ready", ready: false, npm_version: null, causes: $causes}'
+    return 0
+  fi
+
+  if ! command -v flock >/dev/null 2>&1; then
+    causes+=("$(safe_gate_lane_readiness_cause_json "missing_tool" "flock" "runtime" "" \
+      "flock is unavailable, so the lane cannot lock projects" \
+      "install util-linux and retry")")
+  fi
+
+  local project_dir=""
+  if ! project_dir="$(cd -- "${check_dir}" 2>/dev/null && pwd -P && printf x)"; then
+    causes+=("$(safe_gate_lane_readiness_cause_json "cwd_unreadable" "cwd" "runtime" "" \
+      "the working directory cannot be read" \
+      "run safe doctor from a readable directory")")
+    jq -cn --argjson causes "$(printf '%s\n' "${causes[@]}" | jq -sc '.')" \
+      '{state: "not_ready", ready: false, npm_version: null, causes: $causes}'
+    return 0
+  fi
+  project_dir="${project_dir%x}"
+  project_dir="${project_dir%$'\n'}"
+
+  # The reading judges the machine and the session, never a project: the directory it is run in
+  # only tells the version manager which npm to name. What the lane refuses about WHERE a project
+  # is (inside safe's own roots, holding a destination named by the environment, a path with a
+  # newline) is not read here: `safe doctor` run from a home directory, which holds safe's roots,
+  # would otherwise say "not ready" on a machine the lane serves.
+  # The lane's private storage (the same function the lane calls, in its read-only form: nothing
+  # is created or changed under the data root; a data root that is not absolute fails it too).
+  if ! safe_gate_lane_storage_check readonly; then
+    causes+=("$(safe_gate_lane_readiness_cause_json "lane_storage_unavailable" "data_root" "runtime" "" \
+      "safe's lane storage cannot be established as private" \
+      "ensure safe's data directory and project-lane subdirectories are writable, user-owned directories (not symlinks)")")
+  fi
+
+  # Session environment checks (the same functions the lane calls).
+  while IFS= read -r value; do
+    [[ -n "${value}" ]] || continue
+    causes+=("$(safe_gate_lane_readiness_cause_json "env_selector" "${value}" "env" "" \
+      "the environment variable ${value} selects where npm reads its configuration from and would be dropped from the lane's environment" \
+      "unset ${value}")")
+  done < <(safe_gate_lane_env_selectors --all || true)
+
+  while IFS= read -r value; do
+    [[ -n "${value}" ]] || continue
+    has_ws_env=1
+    causes+=("$(safe_gate_lane_readiness_cause_json "env_workspace_selector" "${value}" "env" "" \
+      "a workspace selection is set by environment variable ${value}" \
+      "unset ${value} and pass -w or --workspaces on the command line")")
+  done < <(safe_gate_lane_env_workspace_selector --all || true)
+
+  while IFS= read -r value; do
+    [[ -n "${value}" ]] || continue
+    local lkey="${value,,}"
+    lkey="${lkey//-/_}"
+    if [[ "${lkey}" == "npm_config_userconfig" || "${lkey}" == "npm_config_globalconfig" ]]; then
+      has_bad_cfg_dest=1
+    fi
+    causes+=("$(safe_gate_lane_readiness_cause_json "env_destination" "${value}" "env" "" \
+      "the environment setting ${value} is not a plain absolute path" \
+      "unset ${value} or set it to a plain absolute path, outside the projects npm is run in")")
+  done < <(safe_gate_lane_env_destinations "" --all || true)
+
+  # Launcher resolution (the same function the lane calls).
+  rc=0
+  safe_gate_lane_resolve_runtime "${project_dir}" || rc=$?
+  if (( rc == 0 )); then
+    runtime_ok=1
+  elif (( rc == 1 )); then
+    causes+=("$(safe_gate_lane_readiness_cause_json "npm_not_found" "npm" "runtime" "" \
+      "no non-wrapper npm on PATH, or none that answers in this directory" \
+      "install npm 11.17.0 or later on PATH (or check your version manager)")")
+  else
+    causes+=("$(safe_gate_lane_readiness_cause_json "unsupported_launcher" "npm" "runtime" "" \
+      "${SAFE_GATE_LANE_REASON:-an npm launcher the lane cannot follow}" \
+      "use npm's own CLI file with Node beside it or a supported version-manager launcher")")
+  fi
+
+  # Allow-listed environment and NODE_OPTIONS (the same function the lane calls).
+  if (( runtime_ok )); then
+    if ! safe_gate_lane_build_env; then
+      causes+=("$(safe_gate_lane_readiness_cause_json "env_node_options" "NODE_OPTIONS" "env" "" \
+        "${SAFE_GATE_LANE_REASON:-NODE_OPTIONS has an option that cannot be carried to the npm runs of the lane}" \
+        "unset NODE_OPTIONS or keep only --max-old-space-size, --max-http-header-size, --stack-trace-limit and --no-warnings")")
+    fi
+  else
+    if ! safe_gate_lane_check_node_options; then
+      causes+=("$(safe_gate_lane_readiness_cause_json "env_node_options" "NODE_OPTIONS" "env" "" \
+        "${SAFE_GATE_LANE_REASON:-NODE_OPTIONS has an option that cannot be carried to the npm runs of the lane}" \
+        "unset NODE_OPTIONS or keep only --max-old-space-size, --max-http-header-size, --stack-trace-limit and --no-warnings")")
+    fi
+  fi
+
+  local safe_core="${SAFE_DIR:-}/safe-core" safe_core_ver="" core_ok=0
+  if [[ -z "${SAFE_DIR:-}" || ! -x "${safe_core}" ]]; then
+    causes+=("$(safe_gate_lane_readiness_cause_json "safe_core_unavailable" "safe-core" "runtime" "" \
+      "safe-core is missing beside safe" \
+      "rerun install.sh")")
+  elif ! safe_core_ver="$("${safe_core}" --version 2>/dev/null)" || [[ -z "${SAFE_VERSION:-}" || "${safe_core_ver}" != "${SAFE_VERSION}" ]]; then
+    causes+=("$(safe_gate_lane_readiness_cause_json "safe_core_unavailable" "safe-core" "runtime" "" \
+      "safe-core ${safe_core_ver:-unreadable} does not match safe ${SAFE_VERSION:-unknown}" \
+      "rerun install.sh")")
+  else
+    SAFE_GATE_LANE_CORE="${safe_core}"
+    core_ok=1
+  fi
+
+  if [[ -z "${SAFE_DIR:-}" || ! -x "${SAFE_DIR}/safe-audit" ]]; then
+    causes+=("$(safe_gate_lane_readiness_cause_json "safe_audit_unavailable" "safe-audit" "runtime" "" \
+      "the advisory reader (safe-audit) is missing beside safe" \
+      "rerun install.sh")")
+  fi
+
+  if (( core_ok )); then
+    rc=0
+    "${safe_core}" project-admit --private-origins >/dev/null 2>&1 || rc=$?
+    if (( rc == 100 )); then
+      causes+=("$(safe_gate_lane_readiness_cause_json "private_store_unreadable" "private-registries" "config" "" \
+        "the private-registry stores cannot be read (private-registries.json, private-follow-state.json, or follow.signers)" \
+        "repair the store files or set follow.signers to a list of fingerprints at an operator terminal")")
+    fi
+  fi
+
+  local cooldown_days=3 cooldown_fix=exempt policy_out="" policy_rc=0
+  policy_out="$(safe_gate_project_lane_cooldown_policy)" || policy_rc=$?
+  if (( policy_rc != 0 )); then
+    causes+=("$(safe_gate_lane_readiness_cause_json "cooldown_policy" "install.cooldown_days" "config" "" \
+      "the configuration key install.cooldown_days is out of range (must be 0..36500)" \
+      "set install.cooldown_days in the operator's run configuration to a whole number of days from 0 to 36500 (0 disables)")")
+  else
+    read -r cooldown_days cooldown_fix <<<"${policy_out}"
+  fi
+
+  if (( runtime_ok && core_ok )); then
+    local tmp_root=""
+    tmp_root="$(realpath -m -- "${TMPDIR:-/tmp}" 2>/dev/null)" || tmp_root=""
+    if [[ "${tmp_root}" != /* ]]; then
+      causes+=("$(safe_gate_lane_readiness_cause_json "scratch_unavailable" "TMPDIR" "runtime" "" \
+        "temporary directory cannot be resolved to an absolute path" \
+        "give TMPDIR an absolute path and retry")")
+    else
+      # The scratch directory is the caller's ($2; bin/safe makes it and removes it whatever ends this reading,
+      # the deadline's KILL included, which no trap here survives). It is taken only as that caller makes it: a
+      # real directory of the user's, empty, directly under safe's temporary directory, with the lane's own name.
+      # This function never makes one: with none given, the reading says it has no scratch.
+      scratch=""
+      if [[ -n "${given_scratch}" && -d "${given_scratch}" && ! -L "${given_scratch}" && -O "${given_scratch}" ]]; then
+        scratch="$(realpath -- "${given_scratch}" 2>/dev/null)" || scratch=""
+        if [[ "${scratch}" != "${tmp_root}/safe-gate-project-lane."* || "${scratch#"${tmp_root}/"}" == */* ]]; then
+          scratch=""
+        else
+          for entry in "${scratch}"/* "${scratch}"/.[!.]* "${scratch}"/..?*; do
+            if [[ -e "${entry}" || -L "${entry}" ]]; then scratch=""; break; fi
+          done
+        fi
+      fi
+      if [[ -z "${scratch}" || ! -d "${scratch}" ]]; then
+        causes+=("$(safe_gate_lane_readiness_cause_json "scratch_unavailable" "TMPDIR" "runtime" "" \
+          "cannot allocate temporary probe directory" \
+          "fix temporary storage and retry")")
+      else
+        SAFE_GATE_LANE_SCRATCH="${scratch}"
+        trap 'safe_gate_lane_readiness_cleanup' EXIT
+        trap 'safe_gate_lane_readiness_cleanup; exit 129' HUP
+        trap 'safe_gate_lane_readiness_cleanup; exit 130' INT
+        trap 'safe_gate_lane_readiness_cleanup; exit 143' TERM
+        local snap="${scratch}/snapshot" proj="${scratch}/projection" frozen="${scratch}/frozen"
+        mkdir -p -- "${scratch}/neutral" "${snap}" "${proj}" "${frozen}" 2>/dev/null || true
+
+        # Capability floor (the same function the lane calls).
+        rc=0
+        safe_gate_lane_capability || rc=$?
+        npm_version="${SAFE_GATE_LANE_CAP_VERSION:-}"
+        if (( rc == 0 )); then
+          cap_ok=1
+        elif (( rc == 2 )); then
+          causes+=("$(safe_gate_lane_readiness_cause_json "npm_capability" "npm" "capability" "" \
+            "${SAFE_GATE_LANE_REASON:-selected npm lacks required options}" \
+            "use npm 11.17.0 or later")")
+        else
+          causes+=("$(safe_gate_lane_readiness_cause_json "capability_probe_failed" "npm" "capability" "" \
+            "the selected npm's definitions cannot be read" \
+            "repair the Node/npm installation or rerun install.sh")")
+        fi
+
+        # Operator npm configuration discovery and audit (the same functions the lane calls).
+        if (( cap_ok && ! has_bad_cfg_dest )); then
+          local d=""
+          for d in "${snap}" "${proj}" "${frozen}"; do
+            printf '{"name":"safe-doctor-probe","version":"0.0.0"}\n' > "${d}/package.json"
+          done
+          local cache_dir="${scratch}/npm-cache" logs_dir="${scratch}/npm-logs"
+          local -a dest=("--cache=${cache_dir}" "--logs-dir=${logs_dir}" "--logs-max=0" "--replace-registry-host=never" "--update-notifier=false" "--min-release-age=${cooldown_days}" "--min-release-age-exclude=")
+          local -a capture_flags=(--heading=npm --no-color --loglevel=error)
+          local -a runtime_flags=(--no-audit --no-fund "--git=${SAFE_GATE_LANE_GIT}" --allow-git=none "${dest[@]}")
+          local -a remote_args=() projection_argv=() probe_frozen_argv=()
+          mapfile -t remote_args < <(safe_gate_lane_remote_args projection "${SAFE_GATE_LANE_HAS_ALLOW_REMOTE:-0}")
+          projection_argv=(--package-lock-only --ignore-scripts "${runtime_flags[@]}" "${capture_flags[@]}" install ${remote_args[@]+"${remote_args[@]}"})
+          probe_frozen_argv=(ci --ignore-scripts "${runtime_flags[@]}")
+
+          local config_input="${scratch}/config.in" config_answer="${scratch}/config.out"
+          rc=0
+          safe_gate_lane_config_discover "${snap}" "${config_input}" "${config_answer}" "${projection_argv[@]}" || rc=$?
+          if (( rc == 2 )); then
+            causes+=("$(safe_gate_lane_readiness_config_cause "${config_answer}")")
+          elif (( rc != 0 )); then
+            causes+=("$(safe_gate_lane_readiness_cause_json "config_discover_failed" "npmrc" "config" "" \
+              "npm's configuration references cannot be read" \
+              "fix npm configuration or rerun install.sh")")
+          else
+            rc=0
+            safe_gate_lane_config_audit "${snap}" "${proj}" "${frozen}" "${cache_dir}" "${logs_dir}" \
+              "${SAFE_GATE_LANE_CONFIG_NAMES}" "${cooldown_days}" '[]' 0 0 \
+              "${config_input}" "${config_answer}" "${#projection_argv[@]}" "${projection_argv[@]}" "${probe_frozen_argv[@]}" || rc=$?
+            if (( rc == 2 )); then
+              local c_cause="" c_key="" c_layer=""
+              c_cause="$(jq -r '.cause // ""' "${config_answer}" 2>/dev/null)" || c_cause=""
+              c_key="$(jq -r '.key // ""' "${config_answer}" 2>/dev/null)" || c_key=""
+              c_layer="$(jq -r '.layer // ""' "${config_answer}" 2>/dev/null)" || c_layer=""
+              if ! (( has_ws_env )) || [[ "${c_cause}" != "setting" || "${c_layer}" != "env" ]] \
+                  || [[ "${c_key}" != "workspace" && "${c_key}" != "workspaces" && "${c_key}" != "include-workspace-root" ]]; then
+                causes+=("$(safe_gate_lane_readiness_config_cause "${config_answer}")")
+              fi
+            elif (( rc != 0 )); then
+              causes+=("$(safe_gate_lane_readiness_cause_json "config_audit_failed" "npmrc" "config" "" \
+                "npm's effective configuration cannot be read" \
+                "fix npm configuration or rerun install.sh")")
+            else
+              if ! safe_gate_lane_selection "$(jq -c '.platform' "${config_answer}" 2>/dev/null)"; then
+                causes+=("$(safe_gate_lane_readiness_cause_json "platform_selection_unreadable" "npm" "runtime" "" \
+                  "an npm whose platform selection cannot be read from its Node runtime" \
+                  "repair the Node/npm installation and retry")")
+              fi
+              local eff_reg=""
+              eff_reg="$(jq -r '.registries.registry // ""' "${config_answer}" 2>/dev/null)" || eff_reg=""
+              if [[ "${eff_reg}" != "https://registry.npmjs.org/" && "${eff_reg}" != "https://registry.npmjs.org" ]]; then
+                causes+=("$(safe_gate_lane_readiness_cause_json "non_canonical_registry" "registry" "config" "" \
+                  "the default npm registry is not the canonical public registry (https://registry.npmjs.org/)" \
+                  "remove the default registry override from npm configuration (scope private registries with safe run private-registry add)")")
+              fi
+            fi
+          fi
+        fi
+        safe_gate_lane_readiness_cleanup
+      fi
+    fi
+  fi
+
+  local causes_json="[]" state="ready" ready="true"
+  if (( ${#causes[@]} )); then
+    causes_json="$(printf '%s\n' "${causes[@]}" | jq -sc '.')"
+    state="not_ready"
+    ready="false"
+  fi
+  jq -cn --arg state "${state}" --argjson ready "${ready}" --arg ver "${npm_version}" --argjson causes "${causes_json}" \
+    '{state: $state, ready: $ready, npm_version: (if $ver == "" then null else $ver end), causes: $causes}'
+  return 0
 }
 
 # The command the SELECTED npm itself resolves a token to (its own resolution: exact name, alias,
@@ -8374,16 +8872,58 @@ safe_gate_lane_replay_signal() {
   safe_gate_lane_signal "${SAFE_GATE_LANE_SIGNAL}" "${SAFE_GATE_LANE_SIGNAL_STATUS}"
 }
 
+# Shared check for safe's private lane storage (ticket 2831, F3):
+#   $1 = create   -> establishes the directory (mkdir -p -m 700, chmod 700) and verifies it
+#   $1 = readonly -> creates and changes nothing; judges what exists as the lane does
+#                    (real directory, never a link, owned by the user) and checks whether
+#                    a missing path can be created under its nearest existing ancestor.
+safe_gate_lane_private_dir_verify() {
+  local mode="$1" path="$2" uid=""
+  uid="$(id -u 2>/dev/null)" || return 1
+  [[ ! -L "${path}" ]] || return 1
+  if [[ "${mode}" == "create" ]]; then
+    mkdir -p -m 700 -- "${path}" 2>/dev/null || return 1
+    [[ -d "${path}" && ! -L "${path}" ]] || return 1
+    [[ "$(stat -c '%u' -- "${path}" 2>/dev/null)" == "${uid}" ]] || return 1
+    chmod 700 -- "${path}" 2>/dev/null || return 1
+    [[ "$(stat -c '%a' -- "${path}" 2>/dev/null)" == "700" ]]
+    return $?
+  fi
+  if [[ -e "${path}" || -L "${path}" ]]; then
+    [[ -d "${path}" && ! -L "${path}" ]] || return 1
+    [[ "$(stat -c '%u' -- "${path}" 2>/dev/null)" == "${uid}" ]] || return 1
+    return 0
+  fi
+  local anc="${path%/*}"
+  [[ -n "${anc}" ]] || anc="/"
+  while [[ ! -e "${anc}" && ! -L "${anc}" && "${anc}" != "/" ]]; do
+    anc="${anc%/*}"
+    [[ -n "${anc}" ]] || anc="/"
+  done
+  [[ -d "${anc}" && ! -L "${anc}" && -w "${anc}" && -x "${anc}" ]]
+}
+
 # Private storage of safe's own, outside the project, checked before use: a real
 # directory (never a link), the user's, closed to group and others.
 safe_gate_lane_private_dir() {
-  local path="$1"
-  [[ ! -L "${path}" ]] || return 1
-  mkdir -p -m 700 -- "${path}" 2>/dev/null || return 1
-  [[ -d "${path}" && ! -L "${path}" ]] || return 1
-  [[ "$(stat -c '%u' -- "${path}" 2>/dev/null)" == "$(id -u)" ]] || return 1
-  chmod 700 -- "${path}" 2>/dev/null || return 1
-  [[ "$(stat -c '%a' -- "${path}" 2>/dev/null)" == "700" ]]
+  safe_gate_lane_private_dir_verify create "$1"
+}
+
+# Checks (mode=readonly) or establishes (mode=create) safe's private lane
+# storage (data_root and its four project-lane directories). Both the lane
+# runner and the readiness reading call this one function (ticket 2831, F3).
+safe_gate_lane_storage_check() {
+  local mode="$1" data_root="${2:-}"
+  if [[ -z "${data_root}" ]]; then
+    data_root="$(realpath -m -- "${SAFE_ROOT_DATA:-}" 2>/dev/null)" || data_root=""
+  fi
+  [[ "${data_root}" == /* ]] || return 1
+  local lane_dir="${data_root}/project-lane"
+  [[ ! -L "${data_root}" ]] || return 1
+  safe_gate_lane_private_dir_verify "${mode}" "${lane_dir}" \
+    && safe_gate_lane_private_dir_verify "${mode}" "${lane_dir}/npm-cache" \
+    && safe_gate_lane_private_dir_verify "${mode}" "${lane_dir}/npm-logs" \
+    && safe_gate_lane_private_dir_verify "${mode}" "${lane_dir}/state"
 }
 
 # True when a path is, or lies inside, the project directory.
@@ -8397,8 +8937,12 @@ safe_gate_lane_inside() {
 # user and global configuration files, in either case), checked as strings,
 # without npm: none may lie inside the project. A relative one is relative to the
 # project, where the command runs. Prints the name of the first that does.
+# An empty project directory means no project is judged (the readiness reading of
+# `safe doctor`): only the plain-absolute-path rule applies then. The lane always
+# passes its project directory.
 safe_gate_lane_env_destinations() {
-  local project_dir="$1" name key value
+  local project_dir="$1" all=0 name key value found=0
+  [[ "${2:-}" != "--all" ]] || all=1
   while IFS= read -r name; do
     key="${name,,}"
     key="${key//-/_}"
@@ -8413,16 +8957,18 @@ safe_gate_lane_env_destinations() {
     [[ -n "${value}" ]] || continue
     value="${value#"${value%%[![:space:]]*}"}"
     value="${value%"${value##*[![:space:]]}"}"
-    if [[ ! "${value}" =~ ^/[^[:cntrl:]\$\{\}]*$ ]] || ! LC_ALL=C grep -q -- '^[ -~]*$' <<<"${value}"; then
-      printf '%s' "${name}"
-      return 0
-    fi
-    if safe_gate_lane_inside "${value}" "${project_dir}"; then
-      printf '%s' "${name}"
-      return 0
+    if [[ ! "${value}" =~ ^/[^[:cntrl:]\$\{\}]*$ ]] || ! LC_ALL=C grep -q -- '^[ -~]*$' <<<"${value}" \
+        || { [[ -n "${project_dir}" ]] && safe_gate_lane_inside "${value}" "${project_dir}"; }; then
+      if (( all )); then
+        printf '%s\n' "${name}"
+        found=1
+      else
+        printf '%s' "${name}"
+        return 0
+      fi
     fi
   done < <(safe_caller_names)
-  return 1
+  (( found ))
 }
 
 # The environment variables, besides npm_config_* and the home directory, from which npm's
@@ -8431,16 +8977,22 @@ safe_gate_lane_env_destinations() {
 # DESTDIR is prepended to it. The lane runs npm with a replaced environment, so a value of one of them
 # would be dropped silently and every probe would agree on a configuration the caller's own command
 # does not have (a global npmrc setting omit=dev, say). They refuse by name instead. Prints the name
-# of the first one that is exported with a value.
+# of the first one that is exported with a value (or all matches, one per line, with --all).
 safe_gate_lane_env_selectors() {
-  local sel
+  local all=0 sel found=0
+  [[ "${1:-}" != "--all" ]] || all=1
   while IFS= read -r sel; do
     if [[ -n "$(safe_caller_val "${sel}")" ]]; then
-      printf '%s' "${sel}"
-      return 0
+      if (( all )); then
+        printf '%s\n' "${sel}"
+        found=1
+      else
+        printf '%s' "${sel}"
+        return 0
+      fi
     fi
   done < <(safe_gate_npm_config_env_selectors)
-  return 1
+  (( found ))
 }
 
 # True when the project directory lies inside (or is) a directory of safe's own.
@@ -8485,20 +9037,26 @@ safe_gate_project_lane_releases_missing() {
 # before npm runs, because npm config list fails with ENOWORKSPACES when one is set and workspace
 # selection must come from the command line. Kept separate from safe_gate_lane_env_selectors.
 safe_gate_lane_env_workspace_selector() {
-  local name key
+  local all=0 name key found=0
+  [[ "${1:-}" != "--all" ]] || all=1
   while IFS= read -r name; do
     key="${name,,}"
     key="${key//-/_}"
     case "${key}" in
       npm_config_workspace|npm_config_workspaces|npm_config_include_workspace_root)
         if [[ -n "$(safe_caller_val "${name}")" ]]; then
-          printf '%s' "${name}"
-          return 0
+          if (( all )); then
+            printf '%s\n' "${name}"
+            found=1
+          else
+            printf '%s' "${name}"
+            return 0
+          fi
         fi
         ;;
     esac
   done < <(safe_caller_names)
-  return 1
+  (( found ))
 }
 
 # Single jq definition of ValidWorkspaceRel (matches internal/projectlane/workspaces.go:ValidWorkspaceRel).
@@ -8701,8 +9259,7 @@ safe_gate_project_lane_run() {
   fi
   # safe's own storage, established private and outside the project before the
   # first npm run: npm's cache and logs live there for every phase.
-  if [[ -L "${data_root}" ]] || ! safe_gate_lane_private_dir "${lane_dir}" || ! safe_gate_lane_private_dir "${lane_dir}/npm-cache" \
-      || ! safe_gate_lane_private_dir "${lane_dir}/npm-logs" || ! safe_gate_lane_private_dir "${lane_dir}/state"; then
+  if ! safe_gate_lane_storage_check create "${data_root}"; then
     safe_gate_project_lane_refuse 100 "${verb}" "safe's lane storage cannot be established as private (audit-infrastructure breakage, not a package finding)" "fix the safe data directory and retry — safe doctor"
     return $?
   fi
@@ -9501,22 +10058,17 @@ safe_gate_project_lane_run() {
     frozen_args+=("${ws_cli_args[@]}")
   fi
 
-  local config_input="${scratch}/config.in" config_answer="${scratch}/config.out" names name
-  if ! jq -cn '$ARGS.positional | {argv: .}' --args -- "${projection_argv[@]}" > "${config_input}" \
-    || ! safe_gate_lane_probe_node_in "${snap}" config-discover "${config_input}" "${config_answer}" \
-    || ! jq -es 'length == 1 and (.[0] | type == "object" and (has("cause") or (.names | type == "array")))' "${config_answer}" >/dev/null; then
+  local config_input="${scratch}/config.in" config_answer="${scratch}/config.out" names
+  rc=0
+  safe_gate_lane_config_discover "${snap}" "${config_input}" "${config_answer}" "${projection_argv[@]}" || rc=$?
+  if (( rc == 2 )); then
+    safe_gate_lane_config_issue "${verb}" "${config_answer}"
+    return $?
+  elif (( rc != 0 )); then
     safe_gate_project_lane_refuse 100 "${verb}" "npm's configuration references cannot be read (audit-infrastructure breakage, not a package finding)" "fix npm configuration or rerun install.sh, then retry"
     return $?
   fi
-  if jq -e 'has("cause")' "${config_answer}" >/dev/null; then
-    safe_gate_lane_config_issue "${verb}" "${config_answer}"
-    return $?
-  fi
-  names="$(jq -c '.names' "${config_answer}")"
-  while IFS= read -r name; do
-    [[ "${name}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
-    safe_gate_lane_add_env "${name}" || true
-  done < <(jq -r '.[]' <<<"${names}")
+  names="${SAFE_GATE_LANE_CONFIG_NAMES}"
 
   safe_gate_lane_cp "${snap}/package.json" "${proj}/package.json" && { (( ! disk_lock )) || safe_gate_lane_cp "${snap}/package-lock.json" "${proj}/package-lock.json"; } \
     && { [[ ! -f "${snap}/.npmrc" ]] || safe_gate_lane_cp "${snap}/.npmrc" "${proj}/.npmrc"; } \
@@ -9530,26 +10082,17 @@ safe_gate_project_lane_run() {
     safe_gate_project_lane_refuse 100 "${verb}" "cannot prepare the frozen probe (audit-infrastructure breakage, not a package finding)" "fix temporary storage and retry"
     return $?
   }
-  local never_keys cooldown_names
-  never_keys="$(safe_gate_project_lane_never_keys | jq -R . | jq -sc .)"
+  local cooldown_names
   cooldown_names="$(printf '%s\n' ${cooldown_excludes[@]+"${cooldown_excludes[@]}"} | jq -R . | jq -sc 'map(select(. != "")) | sort')"
-  if ! jq -cn --arg snap "${snap}" --arg proj "${proj}" --arg frozen "${frozen}" \
-      --arg git "${SAFE_GATE_LANE_GIT}" --arg audit "${config_answer}" \
-      --arg cache "${lane_dir}/npm-cache" --arg logs "${lane_dir}/npm-logs" --argjson count "${#projection_argv[@]}" --argjson names "${names}" \
-      --argjson never "${never_keys}" --argjson cooldownDays "${cooldown_days}" --argjson cooldownExcludes "${cooldown_names}" \
-      --argjson pinNoWorkspaces "${lane_pin_no_workspaces}" --argjson lockOnly "${lock_only}" \
-      '$ARGS.positional as $argv | {$snap,$proj,$frozen,$git,$audit,$cache,$logs,$names,$never,$cooldownDays,$cooldownExcludes,$pinNoWorkspaces,$lockOnly,
-         projectionArgv: $argv[:$count], frozenArgv: $argv[$count:]}' \
-      --args -- "${projection_argv[@]}" "${frozen_args[@]}" > "${config_input}" \
-    || ! safe_gate_lane_probe_node config-audit "${config_input}" "${config_answer}" \
-    || ! jq -es 'length == 1 and (.[0] | type == "object" and (has("cause") or
-       ((.registries | .schema_version == 1 and (.registry | type == "string") and
-        (.scope | type == "string") and (.scoped | type == "object")) and (.platform | type == "object"))))' "${config_answer}" >/dev/null; then
-    safe_gate_project_lane_refuse 100 "${verb}" "npm's effective configuration cannot be read (audit-infrastructure breakage, not a package finding)" "fix npm configuration or rerun install.sh, then retry"
-    return $?
-  fi
-  if jq -e 'has("cause")' "${config_answer}" >/dev/null; then
+  rc=0
+  safe_gate_lane_config_audit "${snap}" "${proj}" "${frozen}" "${lane_dir}/npm-cache" "${lane_dir}/npm-logs" \
+    "${names}" "${cooldown_days}" "${cooldown_names}" "${lane_pin_no_workspaces}" "${lock_only}" \
+    "${config_input}" "${config_answer}" "${#projection_argv[@]}" "${projection_argv[@]}" "${frozen_args[@]}" || rc=$?
+  if (( rc == 2 )); then
     safe_gate_lane_config_issue "${verb}" "${config_answer}"
+    return $?
+  elif (( rc != 0 )); then
+    safe_gate_project_lane_refuse 100 "${verb}" "npm's effective configuration cannot be read (audit-infrastructure breakage, not a package finding)" "fix npm configuration or rerun install.sh, then retry"
     return $?
   fi
   if ! safe_gate_lane_selection "$(jq -c '.platform' "${config_answer}")"; then

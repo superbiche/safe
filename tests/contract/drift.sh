@@ -756,6 +756,40 @@ def under_timeout(name, plain):
 under_timeout("the-question-under-timeout", '    safe_gate_as_delegate "${launch[@]}" "$@"')
 under_timeout("the-data-question-under-timeout", '  "${core}" one-shot-store check </dev/null')
 under_timeout("the-verification-under-timeout", '  "${core}" one-shot-store verify "${prefix_answer}"')
+# R16: the lane and the readiness reading cannot disagree on early checks
+r_body = find(r'safe_gate_lane_readiness\(\) \{\n')
+sel_call = find(r'  if value="\$\(safe_gate_lane_env_selectors\)"; then\n')
+write("a-lane-env-check-the-readiness-reading-does-not-call",
+      src[:sel_call.start()] + '  safe_gate_lane_env_extra || true\n' + src[sel_call.start():]
+      + '\nsafe_gate_lane_env_extra() {\n  return 1\n}\n')
+cap_in_r = re.search(r'        safe_gate_lane_capability \|\| rc=\$\?\n', src)
+assert cap_in_r is not None
+write("readiness-skips-capability-check", src[:cap_in_r.start()] + '        rc=0\n' + src[cap_in_r.end():])
+audit_in_r = re.search(r'            safe_gate_lane_config_audit "\$\{snap\}"[^\n]+\n[^\n]+\n[^\n]+\n', src)
+assert audit_in_r is not None
+write("readiness-skips-config-audit", src[:audit_in_r.start()] + '            rc=0\n' + src[audit_in_r.end():])
+audit_in_lane = re.search(r'  safe_gate_lane_config_audit "\$\{snap\}"', src)
+assert audit_in_lane is not None
+write("lane-bypasses-shared-config-audit",
+      src[:audit_in_lane.start()] + '  safe_gate_lane_probe_node config-audit "${config_input}" "${config_answer}"\n' + src[audit_in_lane.start():])
+write("readiness-touches-lane-data-dir",
+      src[:r_body.end()] + '  safe_gate_lane_private_dir "${SAFE_ROOT_DATA}/project-lane"\n' + src[r_body.end():])
+rcause_arm = re.search(r'(?m)^    startup\)\n      remedy=', src)
+assert rcause_arm is not None
+write("readiness-rewords-a-config-cause",
+      src[:rcause_arm.start()] + '    startup)\n      detail="a second copy of startup wording"\n      remedy=' + src[rcause_arm.end():])
+issue_call = re.search(r'(?m)^  safe_gate_lane_config_cause_detail "\$\{cause\}" "\$\{key\}" "\$\{layer\}" "\$\{variable\}" \|\| rc=\$\?\n', src)
+assert issue_call is not None
+write("lane-config-issue-bypasses-shared-wording",
+      src[:issue_call.start()] + '  rc=0\n' + src[issue_call.end():])
+issue_arg = re.search(r'safe_gate_project_lane_unsupported "\$\{verb\}" "\$\{SAFE_GATE_LANE_CONFIG_DETAIL\}"', src)
+assert issue_arg is not None
+write("lane-config-issue-appends-to-detail",
+      src[:issue_arg.start()] + 'safe_gate_project_lane_unsupported "${verb}" "${SAFE_GATE_LANE_CONFIG_DETAIL} extra"' + src[issue_arg.end():])
+ro_storage = re.search(r'safe_gate_lane_storage_check readonly', src)
+assert ro_storage is not None
+write("readiness-creates-lane-storage",
+      src[:ro_storage.start()] + 'safe_gate_lane_storage_check create' + src[ro_storage.end():])
 PY
   # every fixture the program above wrote is checked: a fixture cannot be written and left out of a list
   local file count=0
@@ -767,7 +801,7 @@ PY
       bad="${bad} ${name%.sh}"
     fi
   done
-  (( count >= 79 )) || bad="${bad} (only ${count} fixtures were written)"
+  (( count >= 88 )) || bad="${bad} (only ${count} fixtures were written)"
   if [[ -z "${bad}" ]]; then
     pass "$FUNCNAME"
   else
@@ -879,11 +913,25 @@ probe = source.split("const inspectReferences = ", 1)[1].split("} else if (mode 
 emitted = set(re.findall(r"(?:cause: |reason\()'([a-z_]+)'", probe))
 for left, right in re.findall(r"cause: [^\n]+? \? '([a-z_]+)' : '([a-z_]+)'", probe):
     emitted.update((left, right))
-handler = source.split('safe_gate_lane_config_issue() {', 1)[1].split('\n}', 1)[0]
-handled = {cause for arm in re.findall(r'^    ([a-z_|]+)\)$', handler, re.M) for cause in arm.split('|')}
+detail_fn = source.split('safe_gate_lane_config_cause_detail() {', 1)[1].split('\n}', 1)[0]
+detail_handled = {cause for arm in re.findall(r'^    ([a-z_|]+)\)$', detail_fn, re.M) for cause in arm.split('|')}
+issue_fn = source.split('safe_gate_lane_config_issue() {', 1)[1].split('\n}', 1)[0]
+readiness_fn = source.split('safe_gate_lane_readiness_config_cause() {', 1)[1].split('\n}', 1)[0]
+readiness_handled = {cause for arm in re.findall(r'^    ([a-z_|]+)\)$', readiness_fn, re.M) for cause in arm.split('|')}
 stub = set(sys.argv[2].split())
-if not emitted or emitted != handled or emitted != stub:
-    sys.exit(f"config cause mismatch: probe={sorted(emitted)}, stub={sorted(stub)}, handler={sorted(handled)}")
+if not emitted or emitted != detail_handled or emitted != readiness_handled or emitted != stub:
+    sys.exit(f"config cause mismatch: probe={sorted(emitted)}, stub={sorted(stub)}, detail={sorted(detail_handled)}, readiness={sorted(readiness_handled)}")
+for owner_name, owner_body in (('safe_gate_lane_config_issue', issue_fn), ('safe_gate_lane_readiness_config_cause', readiness_fn)):
+    if 'safe_gate_lane_config_cause_detail ' not in owner_body:
+        sys.exit(f"{owner_name} does not call safe_gate_lane_config_cause_detail")
+    for line in owner_body.splitlines():
+        s = line.strip()
+        if s.startswith('#'):
+            continue
+        if re.search(r'(?<![A-Za-z0-9_])detail=', s) and s != 'detail="${SAFE_GATE_LANE_CONFIG_DETAIL}"':
+            sys.exit(f"{owner_name} words a cause description outside safe_gate_lane_config_cause_detail: {s}")
+        if re.search(r'(?<![A-Za-z0-9_])SAFE_GATE_LANE_CONFIG_DETAIL=', s):
+            sys.exit(f"{owner_name} writes SAFE_GATE_LANE_CONFIG_DETAIL outside safe_gate_lane_config_cause_detail: {s}")
 VOCAB
   then
     pass "$FUNCNAME"
@@ -892,7 +940,28 @@ VOCAB
   fi
 }
 
+case_doctor_readiness_delegates_to_lane_helper() {
+  if python3 -I - "${ROOT}/bin/safe" <<'DOC'
+from pathlib import Path
+import sys
+
+src = Path(sys.argv[1]).read_text()
+fn = src.split("doctor_project_lane_readiness_json() {", 1)[1].split("\n}", 1)[0]
+if 'safe_exec "$timeout_bin" --kill-after=2s' not in fn or 'doctor --lane-readiness-probe' not in fn:
+    sys.exit("doctor_project_lane_readiness_json does not run bounded doctor --lane-readiness-probe via safe_exec timeout")
+cmd = src.split("cmd_doctor() {", 1)[1].split("\n}", 1)[0]
+if '--lane-readiness-probe)' not in cmd or 'safe_gate_lane_readiness "."' not in cmd:
+    sys.exit("cmd_doctor --lane-readiness-probe does not call safe_gate_lane_readiness")
+DOC
+  then
+    pass "$FUNCNAME"
+  else
+    fail "$FUNCNAME"
+  fi
+}
+
 case_lane_config_cause_vocabulary
+case_doctor_readiness_delegates_to_lane_helper
 case_lane_structure_lint_is_clean
 case_lane_structure_lint_rejects_the_known_mutations
 case_project_lane_switch_has_one_reading

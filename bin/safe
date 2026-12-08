@@ -325,6 +325,9 @@ safe_tools_missing_note() {
 # the default the code names applies; checked once, at the start, for the names this program reads.
 SAFE_DEADLINE_FLOOR=5
 SAFE_DEADLINE_DEFAULT_FLOORS=1   # 0 only in the copy a test lays out with --floor: its short deadlines
+# Deadline (seconds) for the npm project lane readiness reading in `safe doctor` (ticket 2831, F2).
+# Overridden only in test layouts via `safe_test_layout --seam SAFE_DOCTOR_LANE_READINESS_TIMEOUT`.
+SAFE_DOCTOR_LANE_READINESS_TIMEOUT=15
 safe_deadlines_normalize() {
   local name value floor default
   for name in SAFE_AUDIT_SOCKET_TIMEOUT SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT SAFE_INSTALL_TIMEOUT_SECONDS SAFE_HOST_ALLOW_REVIEW_TIMEOUT SAFE_RUN_PREFLIGHT_TIMEOUT SAFE_AUDIT_SSH_CONNECT_TIMEOUT; do
@@ -1979,14 +1982,122 @@ doctor_feature_json() {
 # The state of the npm project lane, for doctor: the SAME rule as safe_gate_project_lane_switched_off (lib/gate-lib.sh) and as
 # host_allow_export_closure_allowances (bin/safe-run): on unless the run configuration is exactly one JSON object whose
 # install.project_lane is the boolean false. A third reading of one text: this program does not load the gate library to say a state
-# (tests/contract/drift.sh holds the three to one text and one behaviour). Only the state: whether this host's npm and npm
-# configuration are ones the lane supports is another check.
+# (tests/contract/drift.sh holds the three to one text and one behaviour). When the state is "on", doctor_project_lane_readiness_json
+# runs the lane's own early readiness reading (safe_gate_lane_readiness in lib/gate-lib.sh).
 doctor_project_lane_state() {
   local cfg="$SAFE_ROOT_RUN_CONFIG/config.json"
   if [[ -f "$cfg" ]] && jq -s -e 'length == 1 and (.[0] | type == "object") and (.[0].install.project_lane? == false)' "$cfg" >/dev/null 2>&1; then
     printf 'off'
   else
     printf 'on'
+  fi
+}
+
+# Read-only, offline readiness reading for the npm project lane (ticket 2831).
+# When the lane is off, returns state "off" without loading the gate library or
+# running any probe. When on, runs `safe doctor --lane-readiness-probe` under a
+# bounded timeout (`safe_start timeout --kill-after=2s`) so a stalled version
+# manager or probe cannot hang `safe doctor` or `install.sh`.
+doctor_project_lane_readiness_json() {
+  local lane_state="$1"
+  if [[ "$lane_state" == "off" ]]; then
+    printf '{"state":"off","ready":false,"npm_version":null,"causes":[]}\n'
+    return 0
+  fi
+  local lib=""
+  if ! lib="$(gate_lib_path)"; then
+    jq -cn '{
+      state: "not_ready",
+      ready: false,
+      npm_version: null,
+      causes: [{
+        code: "gate_lib_missing",
+        key: "safe-gate-lib.sh",
+        layer: "runtime",
+        variable: null,
+        detail: "safe gate library not found beside safe",
+        remedy: "rerun install.sh"
+      }]
+    }'
+    return 0
+  fi
+  local timeout_bin=""
+  timeout_bin="$(command -v timeout 2>/dev/null)" || timeout_bin=""
+  if [[ -z "$timeout_bin" || ! -x "$timeout_bin" ]]; then
+    jq -cn '{
+      state: "not_ready",
+      ready: false,
+      npm_version: null,
+      causes: [{
+        code: "missing_tool",
+        key: "timeout",
+        layer: "runtime",
+        variable: null,
+        detail: "required plain tool timeout is missing from safe'\''s system PATH",
+        remedy: "install coreutils and retry"
+      }]
+    }'
+    return 0
+  fi
+  local deadline="${SAFE_DOCTOR_LANE_READINESS_TIMEOUT}"
+  local out="" rc=0
+  out="$(
+    probe_pid="" probe_scratch=""
+    probe_stop() {
+      if [[ -n "$probe_pid" ]]; then
+        kill -TERM -- "-$probe_pid" 2>/dev/null || kill -TERM "$probe_pid" 2>/dev/null || true
+        wait "$probe_pid" 2>/dev/null || true
+      fi
+    }
+    # The scratch directory is this shell's, not the reading's (review round 2, F4). When a child of the reading
+    # ignores TERM, `timeout --kill-after` kills the reading's whole process group and no trap of the reading runs.
+    # This shell is outside that group: it makes the directory, hands it over, and removes it whatever ends the
+    # reading. A doctor killed alone by its pid leaves this shell and the reading to the deadline, which ends both.
+    probe_done() {
+      [[ -z "$probe_scratch" ]] || rm -rf -- "$probe_scratch" 2>/dev/null || true
+    }
+    trap 'probe_done' EXIT
+    trap 'probe_stop; exit 129' HUP
+    trap 'probe_stop; exit 130' INT
+    trap 'probe_stop; exit 143' TERM
+    safe_scratch_ensure
+    probe_scratch="$(mktemp -d "${TMPDIR:-/tmp}/safe-gate-project-lane.XXXXXX" 2>/dev/null)" || probe_scratch=""
+    ( safe_exec "$timeout_bin" --kill-after=2s "${deadline}s" "$SAFE_DIR/safe" doctor --lane-readiness-probe "$probe_scratch" ) 2>/dev/null &
+    probe_pid=$!
+    wait "$probe_pid"
+  )" || rc=$?
+  if (( rc == 124 || rc == 137 )); then
+    jq -cn --arg d "${deadline}" '{
+      state: "not_ready",
+      ready: false,
+      npm_version: null,
+      causes: [{
+        code: "readiness_timeout",
+        key: "npm",
+        layer: "runtime",
+        variable: null,
+        detail: ("the npm project lane readiness check did not finish within " + $d + "s (a version manager or npm probe may be hanging)"),
+        remedy: "run mise which npm (or npm --version) in this directory to see what hangs"
+      }]
+    }'
+    return 0
+  fi
+  if jq -e -s 'length == 1 and (.[0] | type == "object" and (.state | type == "string") and (.ready | type == "boolean") and (.causes | type == "array"))' <<<"$out" >/dev/null 2>&1; then
+    printf '%s\n' "$out"
+  else
+    jq -cn '{
+      state: "not_ready",
+      ready: false,
+      npm_version: null,
+      causes: [{
+        code: "readiness_probe_failed",
+        key: "npm",
+        layer: "runtime",
+        variable: null,
+        detail: "the npm project lane readiness check could not complete",
+        remedy: "rerun install.sh"
+      }]
+    }'
   fi
 }
 
@@ -2175,6 +2286,10 @@ doctor_payload_json() {
   release_follow_last_status_json=$(release_follow_status_snapshot)
   release_follow_warning=$(release_follow_status_warning "$release_follow_last_status_json")
 
+  local npm_project_lane_state npm_project_lane_readiness_json
+  npm_project_lane_state="$(doctor_project_lane_state)"
+  npm_project_lane_readiness_json="$(doctor_project_lane_readiness_json "$npm_project_lane_state")"
+
   jq -n \
     --arg version "$SAFE_VERSION" \
     --argjson tools "$tools_json" \
@@ -2206,7 +2321,8 @@ doctor_payload_json() {
     --argjson sandbox_timeout "$sandbox_timeout_json" \
     --argjson feature_capabilities "$feature_capabilities_json" \
     --argjson safe_run_sandbox "$safe_run_sandbox_json" \
-    --arg npm_project_lane "$(doctor_project_lane_state)" \
+    --arg npm_project_lane "$npm_project_lane_state" \
+    --argjson npm_project_lane_readiness "$npm_project_lane_readiness_json" \
     --argjson osv_lockfile_support "$lockfile_support_json" \
     --argjson eco_govulncheck "$eco_govulncheck_json" \
     --argjson eco_pip_audit "$eco_pip_audit_json" \
@@ -2279,6 +2395,7 @@ doctor_payload_json() {
         safe_audit_capabilities: $feature_capabilities,
         safe_run_sandbox: $safe_run_sandbox,
         npm_project_lane: $npm_project_lane,
+        npm_project_lane_readiness: $npm_project_lane_readiness,
         osv_lockfile_support: $osv_lockfile_support,
         ecosystem_auditors: {
           govulncheck: $eco_govulncheck,
@@ -2381,7 +2498,16 @@ print_doctor_human() {
       then " (podman present but unprobed: this doctor runs no-new-privs — sandboxed execs fail from THIS process, unaffected outside it)"
       else "" end) as $podman_caveat
     | "  safe run sandbox: " + (if .features.safe_run_sandbox.ready then "ready" else "not ready" end) + $podman_caveat),
-    "  npm project lane: " + (if .features.npm_project_lane == "off" then "off, by the operator'"'"'s configuration (install.project_lane is false): npm project commands take today'"'"'s gate and the closure is not judged" else "on (the gate of npm project commands)" end),
+    (if .features.npm_project_lane == "off" then
+      "  npm project lane: off, by the operator'"'"'s configuration (install.project_lane is false): npm project commands take today'"'"'s gate and the closure is not judged"
+    elif .features.npm_project_lane_readiness.state == "ready" then
+      "  npm project lane: on, ready" + (if (.features.npm_project_lane_readiness.npm_version // "") != "" then " (npm " + .features.npm_project_lane_readiness.npm_version + ")" else "" end) + " (the gate of npm project commands)"
+    else
+      "  npm project lane: on, NOT READY for this machine" + (if (.features.npm_project_lane_readiness.npm_version // "") != "" then " (npm " + .features.npm_project_lane_readiness.npm_version + ")" else "" end),
+      (.features.npm_project_lane_readiness.causes[]? |
+        "    - " + .detail + " [" + .code + "] — remedy: " + .remedy),
+      "    other ways out are described in docs/configuration.md (\"The npm project lane: where each refusal leaves the operator\")"
+    end),
     "  osv lockfile formats: " + (
       if .features.osv_lockfile_support.scanner == null then "osv-scanner unavailable"
       elif .features.osv_lockfile_support.ok then
@@ -2495,6 +2621,19 @@ cmd_doctor() {
       --json)
         json_mode=1
         shift
+        ;;
+      --lane-readiness-probe)
+        # Internal: the reading itself, started by doctor_project_lane_readiness_json under its deadline, with
+        # the scratch directory that caller made and will remove. Without one the reading reports that it has none.
+        shift
+        [[ $# -le 1 ]] || die "unexpected argument for doctor --lane-readiness-probe: $2"
+        local lib="" probe_scratch="${1-}"
+        lib="$(gate_lib_path)" || exit 1
+        set +e
+        # shellcheck source=/dev/null
+        source "$lib" >/dev/null 2>&1 || exit 1
+        safe_gate_lane_readiness "." "${probe_scratch}"
+        exit $?
         ;;
       -*)
         die "unknown doctor flag: $1"

@@ -41,6 +41,7 @@ the reports (`status`, `doctor`, `doctor --json`, `audit tools-report`, `--versi
 `defaults_of_passwd_home` is `true` when every root is the passwd home's default, `false` when some are not (`differing` names them), and `null` when the passwd home could not be read
 (`passwd_home` is `""` and `differing` is `[]`: nothing is said of the defaults, and the text says so). The passwd home is read as the installer reads it, `/etc/passwd` and then the name service.
 `safe doctor --json` also gains, inside its `environment` member (additions only), `list` (the names of `share/env.list`), `set` (which of them the session sets) and `unheld` (`loader`: the `LD_*` and `GLIBC_TUNABLES` names the session sets, `exported_functions`: the exported shell functions it holds; neither can be closed from inside safe), and the text report prints the same under `environment:`.
+Under `features`, `safe doctor --json` reports `npm_project_lane` (`"on"` or `"off"`) and `npm_project_lane_readiness` (`state`, `ready`, `npm_version`, `causes`, never carrying any configuration or environment value); see [npm project lane machine readiness](configuration.md#the-npm-project-lane-machine-readiness-safe-doctor).
 `safe audit tools-report [--json]` is the same report. See [configuration](configuration.md#what-the-gate-looks-up-and-where).
 
 `safe status` includes one release-follow line: `release follow: <verdict>
