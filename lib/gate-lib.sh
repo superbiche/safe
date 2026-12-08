@@ -3271,196 +3271,302 @@ safe_gate_npm_lockdiff_effective_config() {
   return 0
 }
 
-# npm substitutes `${VAR}` references into config values from the environment
-# of whichever process reads them, and it does so for every value — including
-# the secret-bearing keys it omits from its own `config list --json`. Visible
-# settings need no help here: the parity check below compares npm-RESOLVED
-# values, so any expansion syntax, present or future, is verified for every
-# key npm reports. What cannot be verified is a setting npm HIDES from that
-# report, so a hidden setting carrying any `${` refuses. No expansion spelling
-# is modeled anywhere in this gate — three rounds of review broke exactly that
-# modeling (an argv surface, npm's `${VAR?}` form, an escaped `\${VAR}` false
-# refusal), which is why secrecy is now decided by OBSERVATION: a setting is
-# hidden precisely when npm's own report omits its key.
-#
-# Consequence, deliberate and operator-ruled: `_authToken=${NPM_TOKEN}` now
-# refuses on dedupe/prune. The previous design allowed it by classifying
-# ${NPM_TOKEN} as lane-shared, and that classification is the mechanism review
-# kept breaking. A literal value in the config file is the way through.
-#
-# Surfaces are the config files npm will read (the project .npmrc and the
-# effective userconfig/globalconfig, at the paths npm itself reports), every
-# npm_config_* environment value, and the command line. npm's builtin npmrc is
-# out of scope: it ships with the install and is npm's own state, not project
-# or operator state.
-safe_gate_npm_lockdiff_hidden_config_guard() {
-  local project_dir="$1" subcommand="$2"
-  shift 2
-  local visible_keys="" file="" line="" key="" value="" token="" previous=""
-  local -a files=()
+# Deadline (seconds) for the lock-diff / lockfile-only configuration audit probe
+# and its runtime lookup (ticket 2828). Constant in production; tests override
+# only in a copy of safe-gate-lib.sh (never from the caller's environment).
+SAFE_GATE_LOCKDIFF_AUDIT_TIMEOUT=15
 
-  if visible_keys="$(jq -er 'keys | join("\n")' <<<"${SAFE_GATE_LOCKDIFF_CONFIG_JSON:-null}" 2>/dev/null)"; then
-    :
-  else
-    safe_gate_err "safe: BLOCKED npm ${subcommand} — the effective npm config key list cannot be read (audit-infrastructure breakage, not a package finding); rerun install.sh and retry; details: safe explain"
-    return 100
-  fi
+# Closed list of cause codes that the `config-lockdiff` probe mode can emit.
+# Kept aligned with the probe and held by tests/install/run.sh.
+safe_gate_npm_lockdiff_config_causes() {
+  printf '%s\n' untrusted_expansion alternate_config relative_tls_file parity projection_parity changed_config
+}
 
-  files+=("${project_dir}/.npmrc")
-  while IFS= read -r file; do
-    [[ -n "${file}" ]] && files+=("${file}")
-  done < <(jq -r '(.userconfig // empty), (.globalconfig // empty)' \
-    <<<"${SAFE_GATE_LOCKDIFF_CONFIG_JSON}" 2>/dev/null)
-
-  for file in "${files[@]}"; do
-    [[ -e "${file}" ]] || continue
-    # npm will read what this guard cannot: an unreadable config file is
-    # audit-infrastructure breakage, never a silent skip.
-    if [[ ! -f "${file}" || ! -r "${file}" ]]; then
-      safe_gate_err "safe: BLOCKED npm ${subcommand} — npm config file ${file} cannot be read for the lock-diff projection (audit-infrastructure breakage, not a package finding); fix its permissions and retry — safe doctor; details: safe explain"
-      return 100
-    fi
-    while IFS= read -r line || [[ -n "${line}" ]]; do
-      [[ "${line}" =~ ^[[:space:]]*[\;\#] ]] && continue
-      [[ "${line}" == *'${'* ]] || continue
-      if [[ "${line}" != *=* ]]; then
-        safe_gate_err "safe: BLOCKED npm ${subcommand} — ${file} carries a \${...} reference that belongs to no setting npm reports, so the lock-diff projection cannot verify it resolves identically; use a literal value and retry; details: safe explain"
-        return 100
-      fi
-      key="${line%%=*}"
-      key="${key#"${key%%[![:space:]]*}"}"
-      key="${key%"${key##*[![:space:]]}"}"
-      # Matched exactly as written: npm's config keys are case-sensitive, so
-      # a spelling that does not appear in its report is a different setting
-      # and stays hidden.
-      grep -Fxq -- "${key}" <<<"${visible_keys}" && continue
-      safe_gate_err "safe: BLOCKED npm ${subcommand} — ${file} sets ${key}, a setting npm hides from its own config report, with a \${...} reference the lock-diff projection cannot verify resolves identically; use a literal value and retry; details: safe explain"
-      return 100
-    done < "${file}"
-  done
-
-  for key in $(safe_caller_names); do
-    [[ "${key,,}" == npm_config_* ]] || continue
-    value="$(safe_caller_val "${key}")"
-    [[ "${value}" == *'${'* ]] || continue
-    # npm's own environment mapping: strip the prefix, lowercase, and read
-    # underscores as dashes.
-    local env_key="${key,,}"
-    env_key="${env_key#npm_config_}"
-    env_key="${env_key//_/-}"
-    grep -Fxq -- "${env_key}" <<<"${visible_keys}" && continue
-    safe_gate_err "safe: BLOCKED npm ${subcommand} — ${key} sets ${env_key}, a setting npm hides from its own config report, with a \${...} reference the lock-diff projection cannot verify resolves identically; use a literal value and retry; details: safe explain"
-    return 100
-  done
-
-  # The command line carries config too, secret keys included. A reference
-  # that cannot be attributed to a reported setting refuses: over-refusing an
-  # unattributable spelling is the safe direction, and modeling npm's argv
-  # grammar to do better is the modeling this design removed.
-  for token in "$@"; do
-    if [[ "${token}" != *'${'* ]]; then
-      previous="${token}"
-      continue
-    fi
-    key=""
-    if [[ "${token}" == --*=* ]]; then
-      key="${token%%=*}"
-    elif [[ "${previous}" == -* ]]; then
-      key="${previous}"
-    fi
-    key="${key#"${key%%[!-]*}"}"
-    if [[ -n "${key}" ]] && grep -Fxq -- "${key}" <<<"${visible_keys}"; then
-      previous="${token}"
-      continue
-    fi
-    safe_gate_err "safe: BLOCKED npm ${subcommand} — the command line sets ${key:-a positional value}, which npm does not report as a setting, with a \${...} reference the lock-diff projection cannot verify resolves identically; use a literal value and retry; details: safe explain"
-    return 100
-  done
+# Single wording function for configuration audit refusals on the older
+# differential path (dedupe/prune) and the lockfile-only route (ticket 2828).
+# Args: $1 cause, $2 key (probe safeLabel), $3 layer, $4 variable (probe safeLabel)
+# Sets SAFE_GATE_LOCKDIFF_CONFIG_DETAIL and SAFE_GATE_LOCKDIFF_CONFIG_REMEDY.
+# Returns 0 for a cause in the closed list, 1 for any unknown cause.
+safe_gate_npm_lockdiff_config_cause_detail() {
+  local cause="$1" key="$2" layer="$3" variable="$4"
+  SAFE_GATE_LOCKDIFF_CONFIG_DETAIL=""
+  SAFE_GATE_LOCKDIFF_CONFIG_REMEDY=""
+  case "${cause}" in
+    untrusted_expansion)
+      SAFE_GATE_LOCKDIFF_CONFIG_DETAIL="npm setting ${key} in the ${layer} configuration expands \${${variable}}, which cannot be verified on this route"
+      SAFE_GATE_LOCKDIFF_CONFIG_REMEDY="use a literal value or move the reference to the default user or global npm configuration, then retry"
+      ;;
+    alternate_config)
+      SAFE_GATE_LOCKDIFF_CONFIG_DETAIL="npm setting ${key} in the ${layer} configuration expands \${${variable}} from an alternate configuration file"
+      SAFE_GATE_LOCKDIFF_CONFIG_REMEDY="use a literal value or move the reference to the default user or global npm configuration, then retry"
+      ;;
+    relative_tls_file)
+      SAFE_GATE_LOCKDIFF_CONFIG_DETAIL="npm setting ${key} in the ${layer} configuration uses a relative path"
+      SAFE_GATE_LOCKDIFF_CONFIG_REMEDY="set ${key} to an absolute path and retry"
+      ;;
+    parity)
+      SAFE_GATE_LOCKDIFF_CONFIG_DETAIL="npm configuration depends on PWD (${key})"
+      SAFE_GATE_LOCKDIFF_CONFIG_REMEDY="make ${key} independent of the working directory and retry"
+      ;;
+    projection_parity)
+      SAFE_GATE_LOCKDIFF_CONFIG_DETAIL="npm configuration differs between the project and the projection (${key})"
+      SAFE_GATE_LOCKDIFF_CONFIG_REMEDY="make ${key} independent of the working directory and the projection environment, then retry"
+      ;;
+    changed_config)
+      SAFE_GATE_LOCKDIFF_CONFIG_DETAIL="npm configuration file (${key}) changed during the configuration check"
+      SAFE_GATE_LOCKDIFF_CONFIG_REMEDY="retry once configuration changes finish"
+      ;;
+    *)
+      SAFE_GATE_LOCKDIFF_CONFIG_DETAIL="npm's configuration audit returned an unknown result (audit-infrastructure breakage, not a package finding)"
+      SAFE_GATE_LOCKDIFF_CONFIG_REMEDY="rerun install.sh and retry"
+      return 1
+      ;;
+  esac
   return 0
 }
 
-# Copying config files into the scratch does not copy what they RESOLVE to.
-# npm expands ${PWD} in every config source and resolves path-typed values
-# against process.cwd(), so the identical file read from the project and from
-# the scratch can yield different settings — and the projection then vouches
-# for an artifact resolved under settings the delegate never uses (r1 review
-# F3). Rather than enumerate the spellings that can do this, the same probe is
-# run from inside the prepared scratch and the two effective-config objects
-# are compared whole: whatever npm reports differently is caught, including
-# spellings nothing else in this gate models.
-#
-# This comparison is the VISIBLE half of the contract: because it compares
-# npm-resolved values rather than config text, every expansion syntax npm has
-# or gains is verified here for every key npm reports. The hidden half — a
-# setting npm omits from its own report — cannot be verified this way at all,
-# so the guard above refuses any `${` in one instead.
-#
-# One residual is known and deliberate: SAFE_GATE_LOCKDIFF_PROJECTION is set
-# for the projection's npm run and for nothing else, so a VISIBLE config value
-# referencing that exact variable name resolves differently there than in
-# either probe, and both probes agree with each other. It survives because the
-# test harness reads that marker to tell the two lanes apart; reaching it
-# requires naming safe's own internal variable in project config.
-#
-# What npm DOES report, it reports resolved, which is why this check is worth
-# its probe: on npm 12.0.2 under this exact layout a cwd-dependent `cache`
-# (`cache=./cache`) and even a project-rc `os=${PWD}` come back expanded
-# against each probe's own cwd, so both diverge and both are caught here
-# rather than reaching the projection.
-#
-# The differing-key list is not an allowlist: it starts empty because a stock
-# project yields an identical object across two cwds under this probe layout.
-# A key that legitimately differs gets an explicit jq del() naming why it is
-# benign, never a pre-emptive exemption.
-safe_gate_npm_lockdiff_config_parity() {
-  local scratch="$1" subcommand="$2"
-  shift 2
-  local real_npm="" scratch_json="" differing=""
+# Learn, in a subshell (without mutating the caller's state before
+# safe_gate_npm_scrub_script_env runs at lib/gate-lib.sh:13335), the exact
+# environment variable names that safe_gate_npm_scrub_script_env removes and
+# the gate's own fixed narrowing assignments ("true"/"false") it sets for the
+# real command. Emits one JSON object {"unset":[...],"set":{...}} with zero
+# caller values.
+safe_gate_npm_lockdiff_scrub_delta() {
+  (
+    local -A before=() after=() scrubbed_nonid=()
+    local name="" key="" val="" kv=""
+    if [[ -r /proc/self/environ ]]; then
+      while IFS= read -r -d '' kv || [[ -n "${kv}" ]]; do
+        [[ "${kv}" == *=* ]] || continue
+        before["${kv%%=*}"]=1
+      done < /proc/self/environ
+    fi
+    if [[ "${SAFE_ENTRY:-0}" == 1 ]]; then
+      for name in "${!SAFE_CALLER_ENV[@]}"; do
+        before["${name}"]=1
+      done
+    else
+      while IFS= read -r name; do
+        [[ -n "${name}" ]] && before["${name}"]=1
+      done < <(compgen -e)
+    fi
 
-  real_npm="$(safe_gate_resolve_real npm)" || real_npm=""
-  if [[ -z "${real_npm}" ]]; then
-    safe_gate_err "safe: BLOCKED npm ${subcommand} — projected npm config probe cannot resolve npm (audit-infrastructure breakage, not a package finding); rerun install.sh; details: safe explain"
+    safe_gate_npm_scrub_script_env
+
+    for name in ${SAFE_GATE_ENV_SCRUB[@]+"${SAFE_GATE_ENV_SCRUB[@]}"}; do
+      scrubbed_nonid["${name}"]=1
+    done
+    if [[ "${SAFE_ENTRY:-0}" == 1 ]]; then
+      for name in "${!SAFE_CALLER_ENV[@]}"; do
+        after["${name}"]=1
+      done
+    else
+      while IFS= read -r name; do
+        [[ -n "${name}" ]] && after["${name}"]=1
+      done < <(compgen -e)
+    fi
+
+    local -a unset_names=()
+    for name in "${!before[@]}"; do
+      key="${name,,}"
+      key="${key//-/_}"
+      case "${key}" in
+        npm_config_ignore_scripts|npm_config_dangerously_allow_all_scripts|npm_config_strict_allow_scripts|npm_config_allow_scripts)
+          if [[ -n "${scrubbed_nonid[${name}]+x}" || -z "${after[${name}]+x}" ]]; then
+            unset_names+=("${name}")
+          fi
+          ;;
+      esac
+    done
+
+    local unset_json='[]' set_json='{}'
+    if (( ${#unset_names[@]} > 0 )); then
+      unset_json="$(printf '%s\n' "${unset_names[@]}" | LC_ALL=C sort -u | jq -R . | jq -sc .)"
+    fi
+    for name in npm_config_ignore_scripts npm_config_dangerously_allow_all_scripts npm_config_strict_allow_scripts; do
+      val="$(safe_caller_val "${name}")"
+      if [[ "${val}" == "true" || "${val}" == "false" ]]; then
+        set_json="$(jq -cn --argjson base "${set_json}" --arg k "${name}" --arg v "${val}" '$base + {($k): $v}')"
+      fi
+    done
+    jq -cn --argjson unset "${unset_json}" --argjson set "${set_json}" '{unset: $unset, set: $set}'
+  )
+}
+
+# Resolve Node and npmDir via safe_gate_lane_resolve_runtime in a bounded
+# process group so no SAFE_GATE_LANE_* globals leak into this route and a
+# hanging version manager (`mise which npm`) cannot outlive the deadline.
+# Args: $1 project_dir, $2 deadline_seconds, $3 output_file (in caller-owned scratch).
+# Returns 0 on success, 1 not found, 2 unsupported launcher, 124 timeout.
+safe_gate_npm_lockdiff_resolve_runtime_bounded() {
+  local project_dir="$1" timeout_s="$2" out_file="$3"
+  local pid="" rc=0 deadline=0 monitor=0
+  deadline=$(( $(safe_gate_project_lane_pin_now_ms) + timeout_s * 1000 ))
+  [[ $- != *m* ]] || monitor=1
+  set -m
+  (
+    local rrc=0
+    safe_gate_lane_resolve_runtime "${project_dir}" || rrc=$?
+    printf '%s\0%s\0%s\0' "${SAFE_GATE_LANE_NODE:-}" "${SAFE_GATE_LANE_NPM_DIR:-}" "${SAFE_GATE_LANE_REASON:-}" > "${out_file}"
+    exit "${rrc}"
+  ) </dev/null >/dev/null 2>&1 &
+  pid=$!
+  (( monitor )) || set +m
+  while kill -0 "${pid}" 2>/dev/null; do
+    if (( $(safe_gate_project_lane_pin_now_ms) >= deadline )); then
+      kill -TERM -- "-${pid}" 2>/dev/null || true
+      sleep 0.3
+      kill -KILL -- "-${pid}" 2>/dev/null || true
+      wait "${pid}" 2>/dev/null || true
+      return 124
+    fi
+    sleep 0.05
+  done
+  wait "${pid}" 2>/dev/null || rc=$?
+  return "${rc}"
+}
+
+# Full in-Node npm configuration audit for the older differential path
+# (npm dedupe / npm prune) and the lockfile-only route (ticket 2828).
+# Runs npm's own @npmcli/config loader (`lane-probe.cjs config-lockdiff`) on
+# the project and the prepared scratch copy under the exact environment each
+# run receives (including non-identifier `npm_config_//...` entries, never via
+# argv or files). Compares every key (hidden keys included), refuses active
+# expansions in project/env/cli layers and alternate config files, and refuses
+# non-empty relative certfile/keyfile values.
+# Args: $1 project_dir, $2 scratch_dir, $3 subcommand, $4 route (lockdiff|lock-only), $5... user argv
+safe_gate_npm_lockdiff_config_audit() {
+  local project_dir="$1" scratch_dir="$2" subcommand="$3" route="$4"
+  shift 4
+  local deadline="${SAFE_GATE_LOCKDIFF_AUDIT_TIMEOUT}"
+  local timeout_bin="" probe_dir="" node_bin="" npm_dir="" runtime_reason=""
+  local scrub_json='{"unset":[],"set":{}}' real_unset='[]' real_env='{}' proj_unset='[]' proj_env='{}'
+  local ignore_json='[]' out_json="" cause="" key="" layer="" variable="" rc=0
+  local -a proj_argv=() real_argv=("$@")
+
+  timeout_bin="$(command -v timeout 2>/dev/null)" || timeout_bin=""
+  if [[ -z "${timeout_bin}" || ! -x "${timeout_bin}" ]]; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — required plain tool timeout is missing from safe's system PATH (audit-infrastructure breakage, not a package finding); install coreutils and retry; details: safe explain"
     return 100
   fi
+
+  # Owned and removed by this outer shell (outside any deadline-killed group).
+  probe_dir="$(safe_scratch_ensure; mktemp -d "${TMPDIR:-/tmp}/safe-gate-lockdiff-audit.XXXXXX" 2>/dev/null)" || {
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — cannot allocate configuration audit storage (audit-infrastructure breakage, not a package finding); retry after fixing temporary storage; details: safe explain"
+    return 100
+  }
+
+  rc=0
+  safe_gate_npm_lockdiff_resolve_runtime_bounded "${project_dir}" "${deadline}" "${probe_dir}/runtime.out" || rc=$?
+  if [[ -r "${probe_dir}/runtime.out" ]]; then
+    { IFS= read -r -d '' node_bin; IFS= read -r -d '' npm_dir; IFS= read -r -d '' runtime_reason; } < "${probe_dir}/runtime.out" || true
+  fi
+  if (( rc == 124 )); then
+    rm -rf -- "${probe_dir}"
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — npm runtime resolution for the configuration audit timed out after ${deadline}s (audit-infrastructure breakage, not a package finding); check npm or version manager configuration and retry — safe doctor; details: safe explain"
+    return 100
+  elif (( rc == 1 )) || [[ -z "${node_bin}" || -z "${npm_dir}" ]]; then
+    rm -rf -- "${probe_dir}"
+    if (( rc == 2 )); then
+      safe_gate_err "safe: BLOCKED npm ${subcommand} — ${runtime_reason:-an npm launcher the configuration audit cannot follow}; use npm's own CLI file with Node beside it, or a version manager's launcher the gate follows (audit-infrastructure breakage, not a package finding); fix npm installation and retry — safe doctor; details: safe explain"
+    else
+      safe_gate_err "safe: BLOCKED npm ${subcommand} — configuration audit cannot resolve npm and Node (audit-infrastructure breakage, not a package finding); install npm on PATH or check your version manager and retry — safe doctor; details: safe explain"
+    fi
+    return 100
+  elif (( rc != 0 )); then
+    rm -rf -- "${probe_dir}"
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — ${runtime_reason:-an npm launcher the configuration audit cannot follow}; use npm's own CLI file with Node beside it, or a version manager's launcher the gate follows (audit-infrastructure breakage, not a package finding); fix npm installation and retry — safe doctor; details: safe explain"
+    return 100
+  fi
+
+  if [[ "${route}" == "lock-only" ]]; then
+    proj_argv=(--package-lock-only --ignore-scripts --no-audit --no-fund --git=/bin/false --allow-git=none "$@")
+    ignore_json='["package-lock-only","packageLockOnly","ignore-scripts","ignoreScripts","audit","fund","git","allow-git","allowGit"]'
+    if [[ -n "${SAFE_DIR:-}" && -f "${SAFE_DIR}/safe-scanner.mjs" ]]; then
+      proj_env="$(jq -cn --arg v "${SAFE_DIR}/safe-scanner.mjs" '{AUBE_SECURITY_SCANNER: $v}')"
+    fi
+  else
+    proj_argv=(--package-lock-only --ignore-scripts --no-audit --no-fund "$@")
+    ignore_json='["package-lock-only","packageLockOnly","ignore-scripts","ignoreScripts","audit","fund","allow-scripts","allowScripts","dangerously-allow-all-scripts","dangerouslyAllowAllScripts","strict-allow-scripts","strictAllowScripts"]'
+    if ! scrub_json="$(safe_gate_npm_lockdiff_scrub_delta)"; then
+      rm -rf -- "${probe_dir}"
+      safe_gate_err "safe: BLOCKED npm ${subcommand} — cannot inspect script-policy environment delta for the configuration audit (audit-infrastructure breakage, not a package finding); rerun install.sh and retry; details: safe explain"
+      return 100
+    fi
+    real_unset="$(jq -c '.unset + ["SAFE_GATE_LOCKDIFF_PROJECTION"] | unique' <<<"${scrub_json}" 2>/dev/null)" || real_unset='["SAFE_GATE_LOCKDIFF_PROJECTION"]'
+    real_env="$(jq -c '.set' <<<"${scrub_json}" 2>/dev/null)" || real_env='{}'
+    if [[ -n "${SAFE_DIR:-}" && -f "${SAFE_DIR}/safe-scanner.mjs" ]]; then
+      real_env="$(jq -cn --argjson base "${real_env}" --arg v "${SAFE_DIR}/safe-scanner.mjs" '$base + {AUBE_SECURITY_SCANNER: $v}')"
+    fi
+    proj_env='{"SAFE_GATE_LOCKDIFF_PROJECTION":"1"}'
+  fi
+
+  local proj_count="${#proj_argv[@]}"
+  if ! safe_gate_lane_write_probe_script "${probe_dir}/lane-probe.cjs" \
+    || ! jq -cn \
+      --arg projectDir "${project_dir}" \
+      --arg scratchDir "${scratch_dir}" \
+      --argjson count "${proj_count}" \
+      --argjson ignore "${ignore_json}" \
+      --argjson realUnset "${real_unset}" \
+      --argjson realEnv "${real_env}" \
+      --argjson projectionUnset "${proj_unset}" \
+      --argjson projectionEnv "${proj_env}" \
+      '$ARGS.positional as $argv | {$projectDir, $scratchDir, $ignore, $realUnset, $realEnv, $projectionUnset, $projectionEnv,
+         projectionArgv: $argv[:$count], realArgv: $argv[$count:]}' \
+      --args -- "${proj_argv[@]}" "${real_argv[@]}" > "${probe_dir}/config.in" 2>/dev/null; then
+    rm -rf -- "${probe_dir}"
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — cannot prepare npm configuration audit inputs (audit-infrastructure breakage, not a package finding); retry after fixing temporary storage; details: safe explain"
+    return 100
+  fi
+
   local had_oldpwd=0 ambient_oldpwd=""
   if [[ -n "${OLDPWD+x}" ]]; then
     had_oldpwd=1
     ambient_oldpwd="${OLDPWD}"
   fi
-  if scratch_json="$(
-    cd -- "${scratch}" || exit 125
+  rc=0
+  (
     safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
-    safe_gate_npm_probe_run "${real_npm}" config list \
-      --package-lock-only --ignore-scripts --no-audit --no-fund "$@" --json 2>/dev/null
-  )"; then
-    :
-  else
-    safe_gate_err "safe: BLOCKED npm ${subcommand} — projected npm config probe failed (audit-infrastructure breakage, not a package finding); fix npm configuration and retry — safe doctor; details: safe explain"
+    local -a env_u=()
+    local scrub_name=""
+    for scrub_name in ${SAFE_GATE_ENV_SCRUB[@]+"${SAFE_GATE_ENV_SCRUB[@]}"}; do
+      env_u+=(-u "${scrub_name}")
+    done
+    if (( ${#env_u[@]} > 0 )); then
+      safe_gate_as_delegate timeout --kill-after=2s "${deadline}s" "$(command -v env)" "${env_u[@]}" \
+        "${node_bin}" "${probe_dir}/lane-probe.cjs" "${npm_dir}" config-lockdiff
+    else
+      safe_gate_as_delegate timeout --kill-after=2s "${deadline}s" \
+        "${node_bin}" "${probe_dir}/lane-probe.cjs" "${npm_dir}" config-lockdiff
+    fi
+  ) <"${probe_dir}/config.in" >"${probe_dir}/config.out" 2>/dev/null || rc=$?
+
+  out_json=""
+  [[ ! -r "${probe_dir}/config.out" ]] || out_json="$(<"${probe_dir}/config.out")"
+  rm -rf -- "${probe_dir}"
+
+  if (( rc == 124 || rc == 137 )); then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — npm configuration audit timed out after ${deadline}s (audit-infrastructure breakage, not a package finding); fix npm configuration and retry — safe doctor; details: safe explain"
     return 100
   fi
-  if ! jq -e 'type == "object"' <<<"${scratch_json}" >/dev/null 2>&1; then
-    safe_gate_err "safe: BLOCKED npm ${subcommand} — projected npm config probe returned an unreadable result (audit-infrastructure breakage, not a package finding); fix npm configuration and retry — safe doctor; details: safe explain"
+  if (( rc != 0 )) || ! jq -es 'length == 1 and (.[0] | type == "object" and
+      ((.ok == true and (has("cause") | not)) or ((.cause | type == "string") and (.key | type == "string"))))' \
+      <<<"${out_json}" >/dev/null 2>&1; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — npm configuration audit failed or returned an unreadable result (audit-infrastructure breakage, not a package finding); fix npm configuration and retry — safe doctor; details: safe explain"
     return 100
   fi
-  if differing="$(jq -rn \
-    --argjson project "${SAFE_GATE_LOCKDIFF_CONFIG_JSON:-null}" \
-    --argjson projected "${scratch_json}" '
-    [ (($project | keys) + ($projected | keys)) | unique | .[]
-      | select($project[.] != $projected[.]) ]
-    | join(", ")
-  ' 2>/dev/null)"; then
-    :
-  else
-    safe_gate_err "safe: BLOCKED npm ${subcommand} — npm config cannot be compared between the project and the lock-diff projection (audit-infrastructure breakage, not a package finding); rerun install.sh and retry; details: safe explain"
-    return 100
+  if jq -e '.ok == true' <<<"${out_json}" >/dev/null 2>&1; then
+    return 0
   fi
-  # A real project-config finding, not broken infrastructure: the settings are
-  # readable, they simply cannot survive the move into the projection.
-  if [[ -n "${differing}" ]]; then
-    safe_gate_err "safe: BLOCKED npm ${subcommand} — effective npm config resolves differently inside the lock-diff projection (${differing}); working-directory-dependent config (\${PWD}, relative paths) cannot be mirrored; make those values absolute and retry; details: safe explain"
-    return 100
-  fi
-  return 0
+
+  cause="$(jq -er '.cause | strings' <<<"${out_json}" 2>/dev/null)" || cause="unknown"
+  key="$(jq -er '.key | strings' <<<"${out_json}" 2>/dev/null)" || key="unknown"
+  layer="$(jq -r '.layer // ""' <<<"${out_json}" 2>/dev/null)" || layer=""
+  variable="$(jq -r '.variable // ""' <<<"${out_json}" 2>/dev/null)" || variable=""
+  safe_gate_npm_lockdiff_config_cause_detail "${cause}" "${key}" "${layer}" "${variable}" || true
+  safe_gate_err "safe: BLOCKED npm ${subcommand} — ${SAFE_GATE_LOCKDIFF_CONFIG_DETAIL}; ${SAFE_GATE_LOCKDIFF_CONFIG_REMEDY}; details: safe explain"
+  return 100
 }
 
 # npm resolves a userconfig/globalconfig path against the cwd unless it is
@@ -3928,14 +4034,6 @@ safe_gate_npm_lockdiff_preflight() {
     rc=$?
     return "${rc}"
   fi
-  # Reads the config file paths the probe above reported, and runs before the
-  # scratch exists: a lane-divergent expansion must never reach a projection.
-  if safe_gate_npm_lockdiff_hidden_config_guard "${project_dir}" "${subcommand}" "$@"; then
-    :
-  else
-    rc=$?
-    return "${rc}"
-  fi
   if registry_hosts="$(safe_gate_npm_lockdiff_registry_hosts "${project_dir}" "${subcommand}" "$@")"; then
     :
   else
@@ -3995,8 +4093,9 @@ safe_gate_npm_lockdiff_preflight() {
     return "${rc}"
   fi
   # Last preparation step before the projection runs: the scratch is complete,
-  # so what npm resolves inside it is what the projection will resolve.
-  if safe_gate_npm_lockdiff_config_parity "${scratch}" "${subcommand}" "$@"; then
+  # so npm's own @npmcli/config loader audits both the project and the
+  # projection, hidden keys included, under the environment each run receives.
+  if safe_gate_npm_lockdiff_config_audit "${project_dir}" "${scratch}" "${subcommand}" lockdiff "$@"; then
     :
   else
     rc=$?
@@ -4325,7 +4424,6 @@ safe_gate_npm_lock_only_route_in() {
     safe_gate_npm_lock_only_route_refuse "${subcommand}" "npm does not read this command as lockfile-only (a later setting turns --package-lock-only off), so it would install"
     return $?
   fi
-  safe_gate_npm_lockdiff_hidden_config_guard "${project_dir}" "${subcommand}" "$@" || return $?
   registry_hosts="$(safe_gate_npm_lockdiff_registry_hosts "${project_dir}" "${subcommand}" "$@")" || return $?
   while IFS= read -r registry_host; do
     [[ -n "${registry_host}" ]] && registry_host_args+=(--registry-host "${registry_host}")
@@ -4348,7 +4446,7 @@ safe_gate_npm_lock_only_route_in() {
     return 100
   fi
   [[ "${npmrc_sum}" == absent ]] || npmrc_sum="sha256:${npmrc_sum}"
-  safe_gate_npm_lockdiff_config_parity "${proj}" "${subcommand}" "$@" || return $?
+  safe_gate_npm_lockdiff_config_audit "${project_dir}" "${proj}" "${subcommand}" lock-only "$@" || return $?
   # npm's effective settings for the projection, read in the copy with the projection's exact command line: the invariants hold.
   rc=0
   route_config="$(
@@ -5670,7 +5768,7 @@ if (mode === 'npm-run') {
     }
     process.exit(3)
   })
-} else if (['config-discover', 'config-audit', 'config-stage'].includes(mode)) {
+} else if (['config-discover', 'config-audit', 'config-stage', 'config-lockdiff'].includes(mode)) {
   const Config = mod('@npmcli/config')
   const { definitions, flatten, nerfDarts, shorthands } = mod('@npmcli/config/lib/definitions')
   const expand = mod('@npmcli/config/lib/env-replace.js')
@@ -5714,6 +5812,25 @@ if (mode === 'npm-run') {
     })
     await cfg.load()
     return cfg
+  }
+  const loadWith = async (cwd, argv, pwd, unsetNames = [], setVars = {}) => {
+    const saved = Object.create(null)
+    const had = Object.create(null)
+    for (const k of unsetNames) {
+      if (Object.hasOwn(runtimeEnv, k)) { had[k] = true; saved[k] = runtimeEnv[k]; delete runtimeEnv[k] }
+    }
+    for (const [k, v] of Object.entries(setVars || {})) {
+      if (!Object.hasOwn(had, k) && Object.hasOwn(runtimeEnv, k)) { had[k] = true; saved[k] = runtimeEnv[k] }
+      runtimeEnv[k] = v
+    }
+    try {
+      return await load(cwd, argv, pwd)
+    } finally {
+      for (const k of [...unsetNames, ...Object.keys(setVars || {})]) {
+        if (had[k]) runtimeEnv[k] = saved[k]
+        else delete runtimeEnv[k]
+      }
+    }
   }
 
   // Inspect npm's own raw layer entries (after INI parsing, nopt and env-key
@@ -5796,7 +5913,7 @@ if (mode === 'npm-run') {
   // Resolution and selection settings can materialize values in lockfiles,
   // bind arguments or registry admission documents.
   const runtimeSetting = /^(?:(?:\/\/[^{}]+:)?(?:_authToken|_auth|_password|auth|authToken|username|password|email|certfile|keyfile)|ca|cafile|cert|key|proxy|https-proxy|noproxy)$/
-  const inspectReferences = (cfg) => {
+  const inspectReferences = (cfg, { checkControl = true, checkRuntime = true } = {}) => {
     const names = new Set()
     for (const layer of expandLayers) {
       const entry = cfg.data.get(layer)
@@ -5806,19 +5923,36 @@ if (mode === 'npm-run') {
         for (const name of references(cfg, rawKey, rawValue)) {
           const variable = safeLabel(name)
           if (layer !== 'user' && layer !== 'global') return { cause: 'untrusted_expansion', key, variable, layer }
-          if (!/^[A-Za-z_][A-Za-z_0-9]*$/.test(name) || control(name)) {
-            return { cause: 'control_variable', key, variable, layer }
+          if (checkControl) {
+            if (!/^[A-Za-z_][A-Za-z_0-9]*$/.test(name) || control(name)) {
+              return { cause: 'control_variable', key, variable, layer }
+            }
           }
           if (!operatorLayer(cfg, layer)) return { cause: 'alternate_config', key, variable, layer }
-          if (!runtimeSetting.test(rawKey)) {
-            const startup = /^(?:node-options|script-shell|onload-script|extension-file|userconfig|globalconfig|cache|logs-dir|prefix)$/.test(rawKey)
-            return { cause: startup ? 'startup' : 'setting_expansion', key, variable, layer }
+          if (checkRuntime) {
+            if (!runtimeSetting.test(rawKey)) {
+              const startup = /^(?:node-options|script-shell|onload-script|extension-file|userconfig|globalconfig|cache|logs-dir|prefix)$/.test(rawKey)
+              return { cause: startup ? 'startup' : 'setting_expansion', key, variable, layer }
+            }
           }
           names.add(name)
         }
       }
     }
     return { names: [...names].sort() }
+  }
+
+  const relativeTls = (cfg) => {
+    for (const layer of layers) {
+      const { data } = cfg.data.get(layer)
+      for (const key of Object.keys(data)) {
+        if (/^(?:\/\/.*:)?(?:certfile|keyfile)$/.test(key) && data[key] != null && data[key] !== '' &&
+            (typeof data[key] !== 'string' || !path.isAbsolute(data[key]))) {
+          return { cause: 'relative_tls_file', key: safeLabel(key), layer }
+        }
+      }
+    }
+    return null
   }
 
   const check = (cfg, phase) => {
@@ -5840,16 +5974,14 @@ if (mode === 'npm-run') {
           if (['userconfig', 'globalconfig'].includes(key) && layer !== 'builtin') continue
           return reason('startup', key, layer)
         }
-        if (/^(?:\/\/.*:)?(?:certfile|keyfile)$/.test(key) && data[key] != null && data[key] !== '' &&
-            (typeof data[key] !== 'string' || !path.isAbsolute(data[key]))) {
-          return reason('relative_tls_file', key, layer)
-        }
         if (['workspace', 'workspaces', 'include-workspace-root'].includes(key) && layer !== 'cli' &&
             (data[key] === true || Array.isArray(data[key]) && data[key].length > 0)) {
           return reason('setting', key, layer)
         }
       }
     }
+    const tlsIssue = relativeTls(cfg)
+    if (tlsIssue) return tlsIssue
 
     if (get('cache') !== input.cache) return reason('startup', 'cache')
     if (get('logs-dir') !== input.logs) return reason('startup', 'logs-dir')
@@ -5951,6 +6083,34 @@ if (mode === 'npm-run') {
   ;(async () => {
     if (mode === 'config-discover') {
       out(inspectReferences(await load(start, input.argv)))
+      return
+    }
+    if (mode === 'config-lockdiff') {
+      const refOpts = { checkControl: false, checkRuntime: false }
+      const real = await loadWith(input.projectDir, input.realArgv, undefined, input.realUnset || [], input.realEnv || {})
+      const realWithPwd = await loadWith(input.projectDir, input.realArgv, input.projectDir, input.realUnset || [], input.realEnv || {})
+      const realNoPwd = await loadWith(input.projectDir, input.realArgv, undefined, ['PWD', ...(input.realUnset || [])], input.realEnv || {})
+      const proj = await loadWith(input.scratchDir, input.projectionArgv, input.scratchDir, input.projectionUnset || [], input.projectionEnv || {})
+      for (const cfg of [real, proj]) {
+        const observed = inspectReferences(cfg, refOpts)
+        if (observed.cause) return out(observed)
+        const tls = relativeTls(cfg)
+        if (tls) return out(tls)
+      }
+      const pwdDiff = compare(real, realWithPwd) || compare(real, realNoPwd)
+      if (pwdDiff) return out({ cause: 'parity', key: pwdDiff })
+      const ignore = [...(input.ignore || [])]
+      // npm 12's ignore-scripts flattener implies flatOptions.ignoreExtension = true;
+      // excuse only the derived flat key when ignore-extension itself matches.
+      if (real.get('ignore-scripts') !== proj.get('ignore-scripts') && equal(real.get('ignore-extension'), proj.get('ignore-extension'))) {
+        ignore.push('ignoreExtension')
+      }
+      const projDiff = compare(real, proj, ignore)
+      if (projDiff) return out({ cause: 'projection_parity', key: projDiff })
+      if (!equal(configFiles(real), configFiles(proj)) || !equal(configFiles(real), configFiles(realWithPwd))) {
+        return out({ cause: 'changed_config', key: 'userconfig' })
+      }
+      out({ ok: true })
       return
     }
     if (stageFD !== null) {

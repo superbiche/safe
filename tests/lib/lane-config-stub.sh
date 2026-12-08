@@ -25,6 +25,38 @@ safe_test_lane_config_answer() (
     fi
     return
   fi
+  if [[ "${mode}" == config-lockdiff ]]; then
+    if [[ -f "${HOME}/.stub-lockdiff-trap-term" ]]; then
+      trap '' TERM
+    fi
+    if [[ -f "${HOME}/.stub-lockdiff-sleep" ]]; then
+      /usr/bin/sleep "$(/usr/bin/cat "${HOME}/.stub-lockdiff-sleep")"
+    fi
+    if [[ -f "${HOME}/.stub-lockdiff-status" ]]; then
+      exit "$(/usr/bin/cat "${HOME}/.stub-lockdiff-status")"
+    fi
+    if [[ -f "${HOME}/.stub-lockdiff-audit.json" ]]; then
+      /usr/bin/cat "${HOME}/.stub-lockdiff-audit.json"
+      return
+    fi
+    local proj_dir scratch_dir proj_cfg scratch_cfg diff_key
+    local -a proj_argv=()
+    proj_dir="$(/usr/bin/jq -er '.projectDir' <<<"${input}")" || return 3
+    scratch_dir="$(/usr/bin/jq -er '.scratchDir' <<<"${input}")" || return 3
+    mapfile -d '' -t proj_argv < <(/usr/bin/jq -j '.projectionArgv[] | ., "\u0000"' <<<"${input}")
+    proj_cfg="$(cd -- "${proj_dir}" && "$0" "${npm_dir}/bin/npm-cli.js" config list "${proj_argv[@]}" --json 2>/dev/null)" || return 3
+    scratch_cfg="$(cd -- "${scratch_dir}" && "$0" "${npm_dir}/bin/npm-cli.js" config list "${proj_argv[@]}" --json 2>/dev/null)" || return 3
+    /usr/bin/jq -e 'type == "object"' <<<"${proj_cfg}" >/dev/null || return 3
+    /usr/bin/jq -e 'type == "object"' <<<"${scratch_cfg}" >/dev/null || return 3
+    diff_key="$(/usr/bin/jq -rn --argjson a "${proj_cfg}" --argjson b "${scratch_cfg}" '
+      [ (($a|keys) + ($b|keys)) | unique | .[] | select($a[.] != $b[.]) ][0] // empty')" || return 3
+    if [[ -n "${diff_key}" ]]; then
+      /usr/bin/jq -cn --arg key "${diff_key}" '{cause: "projection_parity", key: $key}'
+    else
+      printf '{"ok":true}'
+    fi
+    return
+  fi
   local phase dir cfg reg snap_cfg="" snap_reg="" scope key
   local -a argv=() opts=()
   for phase in snap proj frozen; do

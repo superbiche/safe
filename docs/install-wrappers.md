@@ -247,7 +247,7 @@ route only) (no workspace root, no shrinkwrap); the npm that projects is 12 or l
 `--ignore-scripts` or not); a scan of the root files alone finds the critical
 there (one in another lockfile of the project is not this command's to
 remove); the command is projected in a scratch copy as `npm dedupe` and
-`npm prune` are (the same configuration guards, scripts off, and npm's own
+`npm prune` are (the same `@npmcli/config` configuration audit, scripts off, and npm's own
 configuration must read it as lockfile-only), the route's own npm runs in the
 copy (its configuration and version questions and the projection) launched as
 the delegate is (the real mise under npm's name when npm is a mise shim bound

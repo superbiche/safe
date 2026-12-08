@@ -32,6 +32,7 @@ SUITES=(
   tests/live/project_lane_no_scripts.sh
   tests/live/project_lane_workspaces.sh
   tests/live/project_lane_private_origins.sh
+  tests/live/lockdiff_config_audit.sh
   tests/live/npm_spec_oracle.sh
   tests/live/npm_abbrev_oracle.sh
   tests/live/npm_option_oracle.sh

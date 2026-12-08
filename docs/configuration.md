@@ -978,9 +978,30 @@ pass and warnings under `environment.release_follow`.
   `userconfig`, `globalconfig` or `prefix` outside the installation's own
   configuration cannot grant variable names. A `globalconfig` or `userconfig`
   line in a user, global or project npmrc refuses as a startup setting.
-  When `npm dedupe` or `npm prune`
-  takes the one-shot route, its older guard still refuses hidden credential
-  references pending ticket 2828.
+  When `npm dedupe` or `npm prune` takes the older differential path (their
+  one-shot route, or with `install.project_lane` off) — and when `npm install`
+  or `npm update` with `--package-lock-only` takes the lockfile-only
+  remediation route (`install.project_lane` off) — safe also audits npm's
+  loaded configuration inside Node through the selected npm's own
+  `@npmcli/config` loader instead of scanning `.npmrc` files as text (ticket
+  2828). References (`${VAR}`, set or unset) in the operator's default `user`
+  or `global` npmrc pass for any variable and setting when the project load and
+  the scratch projection load agree key by key, including keys npm omits from
+  its public config report. Those paths refuse (exit 100, single stderr line,
+  no prompt) when: any loaded setting (hidden or visible) differs between the
+  project run and the scratch projection (including differences from `PWD`,
+  `SAFE_GATE_LOCKDIFF_PROJECTION`, or scrubbed script-policy variables) or
+  changes with a shell-synthesized `PWD`; **any** active `${...}` expansion —
+  visible or hidden, including JSON-escaped `"\u0024{...}"` and
+  `npm_config_//host/:...` — appears in a `project`, `env`, or `cli` layer (the
+  way out for a visible expansion in a project `.npmrc`, environment variable,
+  or CLI option is to write a literal value or move the reference to the
+  operator's default `user` or `global` npmrc); an expansion comes from an
+  alternate configuration file (`userconfig`, `globalconfig`, or `prefix`
+  outside the default operator files); a non-empty `certfile` or `keyfile`
+  (bare or per-registry) is relative rather than absolute; or the npm launcher
+  cannot be followed by the runtime resolver (the way out is npm's own CLI file
+  with Node beside it, or a version manager's launcher the gate follows).
   It supports credential and transport settings, including proxy and CA
   settings. A setting that could copy a value into a lockfile, a registry
   mapping or the binding command's arguments refuses.

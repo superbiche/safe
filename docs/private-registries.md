@@ -108,7 +108,13 @@ operator's user or global npmrc. Safe discovers variable names through the
 selected npm's config loader and passes the set values in the lane's process
 environment. The pipe and process environment carry the bytes in memory.
 Safe keeps them out of launch arguments, environment files, and audit records.
-Npm expands the reference and decides when to send the credential.
+Npm expands the reference and decides when to send the credential. The older
+differential path (`npm dedupe`, `npm prune` on the one-shot route or with
+`install.project_lane` off) and the lockfile-only remediation route (with
+`install.project_lane` off) also accept environment-backed credential
+references in the operator's default user or global npmrc, auditing npm's
+loaded configuration through `@npmcli/config` instead of text-scanning `.npmrc`
+files (see [configuration](configuration.md)).
 
 Go uses `GOAUTH` (default `~/.netrc`). Pip and uv use `~/.netrc` or the inline
 credentials of the argv index URL. Under Python isolation, a credential kept

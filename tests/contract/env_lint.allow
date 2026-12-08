@@ -5,7 +5,7 @@ bin/safe	for name in ${names[@]+"${names[@]}"}; do [[ -z "$(safe_caller_val	the 
 bin/safe-audit	safe_caller_val "npm_config_${scope}:registry"	npm's own scoped-registry variable of the package being audited: the audit resolves the registry the delegate will use
 bin/safe-audit	safe_caller_val "NPM_CONFIG_${scope}:registry"	the upper-case spelling of the same npm variable
 lib/gate-lib.sh	if [[ "${!i}" == -- ]]	the positional argument i of the command line safe is gating, not an environment name
-lib/gate-lib.sh	value="$(safe_caller_val "${key}")"	the loop over the caller's names that match npm_config_* (npm's own variables, read to refuse an unverifiable ${...} reference and a relative config path)
+lib/gate-lib.sh	value="$(safe_caller_val "${key}")"	the loop over the caller's names that match npm_config_userconfig/npm_config_globalconfig (read to refuse a relative config path)
 lib/gate-lib.sh	value="$(safe_caller_val "${name}")"	the caller's names that match npm_config_cache/logs_dir/prefix/userconfig/globalconfig, read to find the destination npm will write
 lib/gate-lib.sh	safe_caller_val "${want}"	the effective value of one selector variable (mise overlay first); every caller passes a literal name
 lib/gate-lib.sh	safe_caller_val "${sel}"	the npm config-file environment selectors from safe_gate_npm_config_env_selectors (single source shared with safe_gate_npm_operator_ignore_scripts)
