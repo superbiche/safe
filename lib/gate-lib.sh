@@ -6067,14 +6067,16 @@ if (mode === 'npm-run') {
           if (['userconfig', 'globalconfig'].includes(key) && layer !== 'builtin') continue
           return reason('startup', key, layer)
         }
+        if (/^(?:\/\/.*:)?(?:certfile|keyfile)$/.test(key) && data[key] != null && data[key] !== '' &&
+            (typeof data[key] !== 'string' || !path.isAbsolute(data[key]))) {
+          return reason('relative_tls_file', key, layer)
+        }
         if (['workspace', 'workspaces', 'include-workspace-root'].includes(key) && layer !== 'cli' &&
             (data[key] === true || Array.isArray(data[key]) && data[key].length > 0)) {
           return reason('setting', key, layer)
         }
       }
     }
-    const tlsIssue = relativeTls(cfg)
-    if (tlsIssue) return tlsIssue
 
     if (get('cache') !== input.cache) return reason('startup', 'cache')
     if (get('logs-dir') !== input.logs) return reason('startup', 'logs-dir')
