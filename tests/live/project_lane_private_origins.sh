@@ -1280,14 +1280,19 @@ fi
 
 # Exercise mise's actual bash launcher with the default global npmrc of
 # a relocated Node. Copying Node gives it a scratch prefix even when it
-# resolves its own executable. The npm library is read from the installation.
+# resolves its own executable, and staging shims beside installs matches
+# the version manager's real layout (ticket 2883).
 if [[ -x "${MISE}/26.13.0/bin/node" && -x "${MISE}/26.13.0/bin/npm" ]]; then
   launcher_source="${MISE}/26.13.0"
-  launcher_install="${WORK}/launcher-node"
-  shim_bin="${WORK}/launcher-shims"
-  mkdir -p "${launcher_install}/"{bin,etc,lib} "${shim_bin}" || exit 1
+  mise_data="${WORK}/mise-data"
+  launcher_install="${mise_data}/installs/node/global"
+  launcher_user="${mise_data}/installs/node/user"
+  shim_bin="${mise_data}/shims"
+  mkdir -p "${launcher_install}/"{bin,etc,lib/node_modules} "${launcher_user}/"{bin,lib/node_modules} "${shim_bin}" || exit 1
   cp --reflink=auto "${launcher_source}/bin/"{node,npm} "${launcher_install}/bin/" || exit 1
-  ln -s "${launcher_source}/lib/node_modules" "${launcher_install}/lib/node_modules" || exit 1
+  cp -a --reflink=auto "${launcher_source}/lib/node_modules/npm" "${launcher_install}/lib/node_modules/npm" || exit 1
+  cp --reflink=auto "${launcher_source}/bin/"{node,npm} "${launcher_user}/bin/" || exit 1
+  cp -a --reflink=auto "${launcher_source}/lib/node_modules/npm" "${launcher_user}/lib/node_modules/npm" || exit 1
   IFS= read -r launcher_header < "${launcher_source}/bin/npm"
   if [[ "${launcher_header}" != '#!/usr/bin/env bash' && "${launcher_header}" != '#!/bin/bash' ]]; then
     fail "L5 expected mise's bash npm launcher"
@@ -1314,16 +1319,12 @@ MANAGER
     printf '{"name":"launcher-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
     auth_rc="${STUB_HOME}/.npmrc"
     auth_variable=CORP_TOKEN_VAR
-    # The user/PWD cases use the installed launcher only with no global
-    # npmrc at its prefix. The global case owns its prefix and config.
+    # The user/PWD cases use an install copy with no global npmrc at its prefix.
+    # The global case owns its prefix and global npmrc.
     if [[ "${rc_layer}" == global ]]; then
       printf '%s/bin/npm\n' "${launcher_install}" > "${shim_bin}/launcher"
     else
-      if [[ -e "${launcher_source}/etc/npmrc" || -L "${launcher_source}/etc/npmrc" ]]; then
-        fail "L5 the installed launcher has a global npmrc outside the fixture"
-        exit 1
-      fi
-      printf '%s/bin/npm\n' "${launcher_source}" > "${shim_bin}/launcher"
+      printf '%s/bin/npm\n' "${launcher_user}" > "${shim_bin}/launcher"
     fi
     : > "${launcher_install}/etc/npmrc"
     [[ "${rc_layer}" != global ]] || auth_rc="${launcher_install}/etc/npmrc"

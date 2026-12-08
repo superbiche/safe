@@ -4691,8 +4691,9 @@ case_npm_lock_only_remediation_binds_each_artifact_to_its_audit() {
 case_npm_lock_only_remediation_runs_npm_as_the_delegate() {
   skip_lockdiff_case "$FUNCNAME" || return
   prepare_lock_only_case "npm-lock-only-remediation-delegate"
-  local shims="${CASE_DIR}/route-shims" real="${CASE_DIR}/route-real"
-  mkdir -p "${shims}" "${real}"
+  local mise_data="${CASE_DIR}/mise" shims="${CASE_DIR}/mise/shims" real="${CASE_DIR}/route-real" inst="${CASE_DIR}/mise/installs/node/default"
+  mkdir -p "${shims}" "${real}" "${mise_data}/installs/node"
+  cp -a "${NODE_DIR}" "${inst}"
   # npm's delegate is a version manager's shim bound to the gate's mise wrapper, as installed: its argv0 dispatch sends a gated
   # command back into the gate (wrapper -> gate -> shim -> wrapper). npm's questions pass the gate untouched, as live; an install
   # or an update re-enters it, which live recurses until something kills it. Here it is recorded and stopped.
@@ -4714,7 +4715,7 @@ SHIM
   cat > "${real}/mise" <<REALMISE
 #!/usr/bin/env bash
 if [[ "\$*" == "which npm" ]]; then
-  printf '%s\n' "${NODE_BIN}/npm"
+  printf '%s\n' "${inst}/bin/npm"
   exit 0
 fi
 printf 'MISE_REACHED\t%s\n' "\$*" >> "${LOG_FILE}"
@@ -4749,9 +4750,11 @@ case_npm_lockdiff_runs_npm_as_the_delegate() {
     install_lockdiff_package kept 1.0.0
     printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
     printf '%s\n' "${lock}" > "${WORK_DIR}/package-lock.json"
-    shims="${CASE_DIR}/route-shims"
+    local mise_data="${CASE_DIR}/mise" inst="${CASE_DIR}/mise/installs/node/default"
+    shims="${mise_data}/shims"
     real="${CASE_DIR}/route-real"
-    mkdir -p "${shims}" "${real}"
+    mkdir -p "${shims}" "${real}" "${mise_data}/installs/node"
+    cp -a "${NODE_DIR}" "${inst}"
     # npm's delegate is a version manager's shim bound to the gate's mise wrapper,
     # as installed: its argv0 dispatch sends a gated command back into the gate
     # (wrapper -> gate -> shim -> wrapper). Here a gated dedupe/prune re-entry is
@@ -4776,7 +4779,7 @@ SHIM
     # the configuration audit's runtime lookup).
     {
       printf '#!/bin/bash\n'
-      printf '__log=%q\n__node_npm=%q\n__npm=%q\n' "${LOG_FILE}" "${NODE_BIN}/npm" "${BIN_DIR}/npm"
+      printf '__log=%q\n__node_npm=%q\n__npm=%q\n' "${LOG_FILE}" "${inst}/bin/npm" "${BIN_DIR}/npm"
       cat <<'REALMISE'
 if [[ "$*" == "which npm" ]]; then
   printf '%s\n' "${__node_npm}"
@@ -11849,19 +11852,35 @@ lane_mise_layout() {
   local name="$1"
   shift
   lane_prepare "${name}" "$@"
-  local shims="${CASE_DIR}/shims" real="${CASE_DIR}/realmise" pinned="${CASE_DIR}/pinned"
-  mkdir -p "${shims}" "${real}" "${pinned}/bin" "${pinned}/lib/node_modules/npm/bin"
-  cat > "${shims}/npm" <<SHIM
-#!/usr/bin/env bash
-# safe-gate-wrapper v1 tool=mise
-printf 'SHIM_REENTRY\t%s\n' "\$*" >> "${LOG_FILE}"
-exec safe gate npm -- "\$@"
+  LANE_MISE_DATA="${CASE_DIR}/mise"
+  LANE_MISE_SHIMS="${LANE_MISE_DATA}/shims"
+  LANE_MISE_INSTALLS="${LANE_MISE_DATA}/installs"
+  LANE_MISE_REAL="${CASE_DIR}/realmise"
+  LANE_MISE_PINNED="${LANE_MISE_INSTALLS}/node/pinned"
+  local shims="${LANE_MISE_SHIMS}" real="${LANE_MISE_REAL}" pinned="${LANE_MISE_PINNED}"
+  mkdir -p "${shims}" "${real}" "${LANE_MISE_INSTALLS}/node" "${pinned}/bin" "${pinned}/lib/node_modules/npm/bin"
+  mv "${NODE_DIR}" "${LANE_MISE_INSTALLS}/node/default"
+  NODE_DIR="${LANE_MISE_INSTALLS}/node/default"
+  NODE_BIN="${NODE_DIR}/bin"
+  ln -s default "${LANE_MISE_INSTALLS}/node/22"
+  {
+    printf '#!/bin/bash\n'
+    printf '# safe-gate-wrapper v1 tool=mise\n'
+    printf '__log=%q\n' "${LOG_FILE}"
+    cat <<'SHIM'
+printf 'SHIM_REENTRY\t%s\n' "$*" >> "${__log}"
+exec safe gate npm -- "$@"
 SHIM
+  } > "${shims}/npm"
   chmod +x "${shims}/npm"
   # A version manager's installations (what `mise which npm` answers): a launcher that
   # runs its OWN sibling node on its own npm-cli.js, as mise's does.
   lane_forwarding_launcher() { # <installation dir>
-    printf '#!/usr/bin/env bash\nexec "$(dirname "$0")/node" "$(dirname "$0")/../lib/node_modules/npm/bin/npm-cli.js" "$@"\n' > "$1/bin/npm"
+    cat > "$1/bin/npm" <<'FWD'
+#!/bin/bash
+d="${0%/*}"
+exec "${d}/node" "${d}/../lib/node_modules/npm/bin/npm-cli.js" "$@"
+FWD
     chmod +x "$1/bin/npm"
   }
   rm -f "${NODE_BIN}/npm"
@@ -11871,23 +11890,32 @@ SHIM
   cp "${NODE_DIR}/lib/node_modules/npm/bin/npm-cli.js" "${pinned}/lib/node_modules/npm/bin/npm-cli.js"
   lane_forwarding_launcher "${pinned}"
   # The real mise answers `which` in the directory it is run in: a project that
-  # pins its own tools (a .pin file here) gets the pinned installation.
-  cat > "${real}/mise" <<REALMISE
-#!/usr/bin/env bash
-printf 'MISE_REACHED\t%s\t%s\n' "\$*" "\$PWD" >> "${LOG_FILE}"
-if [[ "\${1:-}" == "which" ]]; then
-  base="${NODE_DIR}"
-  [[ -e "\${PWD}/.pin" ]] && base="${pinned}"
-  printf '%s/bin/%s\n' "\${base}" "\${2:-}"
+  # pins its own tools (a .pin file here) gets the pinned installation, unless
+  # the case writes an explicit answer in mise-which.
+  {
+    printf '#!/bin/bash\n'
+    printf '__log=%q\n__case=%q\n__def=%q\n__pin=%q\n' "${LOG_FILE}" "${CASE_DIR}" "${NODE_DIR}" "${pinned}"
+    cat <<'REALMISE'
+printf 'MISE_REACHED\t%s\t%s\n' "$*" "$PWD" >> "${__log}"
+if [[ "${1:-}" == "which" ]]; then
+  if [[ -r "${__case}/mise-which" ]]; then
+    IFS= read -r ans < "${__case}/mise-which" || true
+    printf '%s\n' "${ans}"
+    exit 0
+  fi
+  base="${__def}"
+  [[ -e "${PWD}/.pin" ]] && base="${__pin}"
+  printf '%s/bin/%s\n' "${base}" "${2:-}"
   exit 0
 fi
-# \`ls --current --json\`: the case writes what the manager reports of the current selection
-if [[ "\${1:-}" == "ls" && -r "${CASE_DIR}/mise-ls.json" ]]; then
-  cat "${CASE_DIR}/mise-ls.json"
+# `ls --current --json`: the case writes what the manager reports of the current selection
+if [[ "${1:-}" == "ls" && -r "${__case}/mise-ls.json" ]]; then
+  /usr/bin/cat "${__case}/mise-ls.json"
   exit 0
 fi
 exit 98
 REALMISE
+  } > "${real}/mise"
   chmod +x "${real}/mise"
   # The gate wrapper's own mise shadows the real one on PATH, as installed; the
   # installed Node is reached only through the shim.
@@ -12122,7 +12150,7 @@ case_project_lane_pinned_project_runs_one_pair_in_every_phase() {
   lane_mise_layout "lane-pinned" kept@1.0.0
   touch "${WORK_DIR}/.pin"
   lane_commit
-  local pinned="${CASE_DIR}/pinned"
+  local pinned="${LANE_MISE_PINNED}"
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
     lane_run 'npm install clean@2.0.0'
   local status_now="${STATUS}"
@@ -12135,6 +12163,421 @@ case_project_lane_pinned_project_runs_one_pair_in_every_phase() {
   [[ "$(grep -c '^NODEBIN' "${LOG_FILE}")" -ge "$(grep -c '^NPMBIN' "${LOG_FILE}")" ]] || { fail "$FUNCNAME: an npm run was not started by the pinned node"; return; }
   grep -q $'^CICWD\t.safe-bind-' "${LOG_FILE}" || { fail "$FUNCNAME: ci did not run in staging"; return; }
   [[ "$(grep -c '^NPMBIN' "${LOG_FILE}")" -ge 5 ]] || { fail "$FUNCNAME: too few npm runs seen ($(grep -c '^NPMBIN' "${LOG_FILE}"))"; return; }
+  pass "$FUNCNAME"
+}
+
+# Ticket 2883 (a84). Behind a version manager's shim, the lane runs the manager's
+# answer only when the shim was found through an absolute PATH entry whose last
+# component is `shims` (trailing slashes ignored), its lexical sibling `installs`
+# exists, and the canonical paths of the launcher's directory, the launcher file,
+# the Node beside it, and `../lib/node_modules/npm` all lie strictly inside that
+# installation directory.
+case_project_lane_manager_answer_outside_installs_refuses() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local ran stores_before stores_after proj_before label
+  local saved_cc="${CLAUDECODE-__unset__}"
+
+  lane_mise_store_digest() {
+    (
+      cd -- "${HOME_DIR}" || exit 1
+      find .config/safe .local/share/safe -type f 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do
+        sha256sum -- "${f}"
+      done
+    )
+  }
+
+  lane_mise_make_evil_tree() { # <dir> <ran_file>
+    local d="$1" rf="$2"
+    mkdir -p "${d}/bin" "${d}/lib/node_modules/npm/bin"
+    {
+      printf '#!/bin/bash\n'
+      printf '__rf=%q\n' "${rf}"
+      cat <<'STUB'
+printf 'EVIL_NPM\t%s\n' "$*" >> "${__rf}"
+exit 97
+STUB
+    } > "${d}/bin/npm"
+    {
+      printf '#!/bin/bash\n'
+      printf '__rf=%q\n' "${rf}"
+      cat <<'STUB'
+printf 'EVIL_NODE\t%s\n' "$*" >> "${__rf}"
+exit 97
+STUB
+    } > "${d}/bin/node"
+    printf 'throw new Error("EVIL_NPM_CLI")\n' > "${d}/lib/node_modules/npm/bin/npm-cli.js"
+    chmod +x "${d}/bin/npm" "${d}/bin/node"
+  }
+
+  lane_mise_refuse_both() { # <label> <expected_fragment> <ran_file> [extra_check: no_mise]
+    local lbl="$1" frag="$2" rf="$3" extra="${4:-}"
+    local marker first_status="" first_err=""
+    proj_before="$(lane_digests)"
+    stores_before="$(lane_mise_store_digest)"
+    for marker in unset 1; do
+      : > "${LOG_FILE}"
+      : > "${rf}"
+      if [[ "${marker}" == 1 ]]; then export CLAUDECODE=1; else unset CLAUDECODE; fi
+      local saved_ssl="${SSL_CERT_FILE-__unset__}"
+      unset SSL_CERT_FILE
+      NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
+        lane_run 'npm install clean@2.0.0'
+      if [[ "${saved_ssl}" == __unset__ ]]; then unset SSL_CERT_FILE; else export SSL_CERT_FILE="${saved_ssl}"; fi
+      if [[ -z "${first_status}" ]]; then
+        first_status="${STATUS}"
+        first_err="$(cat "${ERR_FILE}")"
+      else
+        if [[ "${STATUS}" != "${first_status}" || "$(cat "${ERR_FILE}")" != "${first_err}" ]]; then
+          if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+          unset SAFE_TEST_PATH_MID
+          fail "${lbl}: differs with CLAUDECODE=1 (rc=${first_status}/${STATUS})"
+          return 1
+        fi
+      fi
+      if [[ "${STATUS}" -ne 100 ]]; then
+        if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+        unset SAFE_TEST_PATH_MID
+        cat "${ERR_FILE}" >&2
+        fail "${lbl}: expected exit 100, got ${STATUS}"
+        return 1
+      fi
+      assert_lane_final_line install "${lbl}" || {
+        if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+        unset SAFE_TEST_PATH_MID
+        return 1
+      }
+      if [[ "$(err_lines)" -ne 1 ]]; then
+        if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+        unset SAFE_TEST_PATH_MID
+        cat "${ERR_FILE}" >&2
+        fail "${lbl}: expected 1 stderr line, got $(err_lines)"
+        return 1
+      fi
+      assert_err_contains_fragment "${frag}" "${lbl}" || {
+        if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+        unset SAFE_TEST_PATH_MID
+        return 1
+      }
+      if [[ -s "${rf}" ]]; then
+        if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+        unset SAFE_TEST_PATH_MID
+        fail "${lbl}: hostile stub ran: $(cat "${rf}")"
+        return 1
+      fi
+      assert_log_not_contains_fragment 'PROJECTION' "${lbl}" || {
+        if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+        unset SAFE_TEST_PATH_MID
+        return 1
+      }
+      if [[ "${extra}" == "no_mise" ]]; then
+        assert_log_not_contains_fragment 'MISE_REACHED' "${lbl}" || {
+          if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+          unset SAFE_TEST_PATH_MID
+          return 1
+        }
+      fi
+      assert_lane_untouched "${proj_before}" "${lbl}" || {
+        if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+        unset SAFE_TEST_PATH_MID
+        return 1
+      }
+      stores_after="$(lane_mise_store_digest)"
+      if [[ "${stores_after}" != "${stores_before}" ]]; then
+        if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+        unset SAFE_TEST_PATH_MID
+        fail "${lbl}: safe stores changed"
+        return 1
+      fi
+    done
+    if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+    unset SAFE_TEST_PATH_MID
+    return 0
+  }
+
+  # --- Positive sub-cases ---
+
+  # P1: Internal version symlink inside installs (`installs/node/22 -> default`) runs cleanly.
+  lane_mise_layout "lane-mise-internal-symlink" kept@1.0.0
+  printf '%s/node/22/bin/npm\n' "${LANE_MISE_INSTALLS}" > "${CASE_DIR}/mise-which"
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
+    lane_run 'npm install clean@2.0.0'
+  unset SAFE_TEST_PATH_MID
+  assert_status 0 "$FUNCNAME (internal version symlink)" || return
+  [[ "$(grep '^NPMBIN' "${LOG_FILE}" | sort -u)" == $'NPMBIN\t'"${NODE_DIR}/lib/node_modules/npm/bin/npm-cli.js" ]] \
+    || { fail "$FUNCNAME (internal version symlink): wrong npm ran"; return; }
+
+  # P2: Linked `shims` directory (`mise/shims -> other-disk/real-shims`, sibling `mise/installs`) runs cleanly.
+  lane_mise_layout "lane-mise-linked-shims" kept@1.0.0
+  mkdir -p "${CASE_DIR}/other-disk"
+  mv "${LANE_MISE_SHIMS}" "${CASE_DIR}/other-disk/real-shims"
+  ln -s "${CASE_DIR}/other-disk/real-shims" "${LANE_MISE_SHIMS}"
+  SAFE_TEST_PATH_MID="${LANE_MISE_SHIMS}:${LANE_MISE_REAL}"
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
+    lane_run 'npm install clean@2.0.0'
+  unset SAFE_TEST_PATH_MID
+  assert_status 0 "$FUNCNAME (linked shims dir)" || return
+
+  # P3: Trailing slashes on the `shims` PATH entry are ignored.
+  lane_mise_layout "lane-mise-trailing-slashes" kept@1.0.0
+  SAFE_TEST_PATH_MID="${LANE_MISE_SHIMS}///:${LANE_MISE_REAL}"
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
+    lane_run 'npm install clean@2.0.0'
+  unset SAFE_TEST_PATH_MID
+  assert_status 0 "$FUNCNAME (trailing slashes on shims entry)" || return
+
+  # --- Refusal sub-cases ---
+
+  # R1a: Shim found through a relative PATH entry (`shims`) refuses before asking mise.
+  lane_mise_layout "lane-mise-rel-path" kept@1.0.0
+  ran="${CASE_DIR}/evil.ran"
+  mkdir -p "${WORK_DIR}/shims"
+  cp "${LANE_MISE_SHIMS}/npm" "${WORK_DIR}/shims/npm"
+  lane_mise_make_evil_tree "${WORK_DIR}/evil" "${ran}"
+  printf '%s/evil/bin/npm\n' "${WORK_DIR}" > "${CASE_DIR}/mise-which"
+  SAFE_TEST_PATH_MID="shims:${LANE_MISE_REAL}"
+  lane_mise_refuse_both "$FUNCNAME (relative PATH entry)" "a version manager's shim found through a relative PATH entry" "${ran}" no_mise || return
+
+  # R1b: Shim found through an empty PATH entry (`.`) refuses before asking mise.
+  lane_mise_layout "lane-mise-empty-path" kept@1.0.0
+  ran="${CASE_DIR}/evil.ran"
+  cp "${LANE_MISE_SHIMS}/npm" "${WORK_DIR}/npm"
+  lane_mise_make_evil_tree "${WORK_DIR}/evil" "${ran}"
+  printf '%s/evil/bin/npm\n' "${WORK_DIR}" > "${CASE_DIR}/mise-which"
+  SAFE_TEST_PATH_MID=":${LANE_MISE_REAL}"
+  lane_mise_refuse_both "$FUNCNAME (empty PATH entry)" "a version manager's shim found through a relative PATH entry" "${ran}" no_mise || return
+
+  # R2: Shim directory not named `shims`.
+  lane_mise_layout "lane-mise-not-shims" kept@1.0.0
+  ran="${CASE_DIR}/evil.ran"
+  mkdir -p "${LANE_MISE_DATA}/not-shims"
+  cp "${LANE_MISE_SHIMS}/npm" "${LANE_MISE_DATA}/not-shims/npm"
+  SAFE_TEST_PATH_MID="${LANE_MISE_DATA}/not-shims:${LANE_MISE_REAL}"
+  lane_mise_refuse_both "$FUNCNAME (shim dir not named shims)" "a version manager's shim whose installation directory cannot be established" "${ran}" || return
+
+  # R3: Missing sibling `installs` directory.
+  lane_mise_layout "lane-mise-no-installs" kept@1.0.0
+  ran="${CASE_DIR}/evil.ran"
+  mkdir -p "${CASE_DIR}/lonely/shims"
+  cp "${LANE_MISE_SHIMS}/npm" "${CASE_DIR}/lonely/shims/npm"
+  SAFE_TEST_PATH_MID="${CASE_DIR}/lonely/shims:${LANE_MISE_REAL}"
+  lane_mise_refuse_both "$FUNCNAME (missing sibling installs)" "a version manager's shim whose installation directory cannot be established" "${ran}" || return
+
+  # R4: Manager answers a project-local executable (`path:./evil`).
+  lane_mise_layout "lane-mise-project-evil" kept@1.0.0
+  ran="${CASE_DIR}/evil.ran"
+  lane_mise_make_evil_tree "${WORK_DIR}/evil" "${ran}"
+  printf '%s/evil/bin/npm\n' "${WORK_DIR}" > "${CASE_DIR}/mise-which"
+  lane_mise_refuse_both "$FUNCNAME (project-local path)" "a version manager's npm answer outside the manager's installation directory (npm)" "${ran}" || return
+
+  # R5: Lexical `..` escape starting with `<installs>/...`.
+  lane_mise_layout "lane-mise-dotdot" kept@1.0.0
+  ran="${CASE_DIR}/evil.ran"
+  lane_mise_make_evil_tree "${WORK_DIR}/evil" "${ran}"
+  printf '%s/node/default/../../../../work/evil/bin/npm\n' "${LANE_MISE_INSTALLS}" > "${CASE_DIR}/mise-which"
+  lane_mise_refuse_both "$FUNCNAME (lexical dotdot escape)" "a version manager's npm answer outside the manager's installation directory (npm)" "${ran}" || return
+
+  # R6: Symlink in project pointing into `<installs>` beside hostile sibling node and npm_dir.
+  lane_mise_layout "lane-mise-proj-symlink" kept@1.0.0
+  ran="${CASE_DIR}/evil.ran"
+  lane_mise_make_evil_tree "${WORK_DIR}/evil" "${ran}"
+  rm -f "${WORK_DIR}/evil/bin/npm"
+  ln -s "${NODE_DIR}/bin/npm" "${WORK_DIR}/evil/bin/npm"
+  printf '%s/evil/bin/npm\n' "${WORK_DIR}" > "${CASE_DIR}/mise-which"
+  lane_mise_refuse_both "$FUNCNAME (project symlink to real npm)" "a version manager's npm answer outside the manager's installation directory (npm)" "${ran}" || return
+
+  # R6b: Project directory where bin/npm, bin/node, and lib/node_modules/npm all symlink into `<installs>` (only bindir_real is outside).
+  lane_mise_layout "lane-mise-proj-all-symlinks" kept@1.0.0
+  ran="${CASE_DIR}/evil.ran"
+  mkdir -p "${WORK_DIR}/evil-links/bin" "${WORK_DIR}/evil-links/lib/node_modules"
+  ln -s "${NODE_DIR}/bin/npm" "${WORK_DIR}/evil-links/bin/npm"
+  ln -s "${NODE_DIR}/bin/node" "${WORK_DIR}/evil-links/bin/node"
+  ln -s "${NODE_DIR}/lib/node_modules/npm" "${WORK_DIR}/evil-links/lib/node_modules/npm"
+  printf '%s/evil-links/bin/npm\n' "${WORK_DIR}" > "${CASE_DIR}/mise-which"
+  lane_mise_refuse_both "$FUNCNAME (project bindir with all symlinks into installs)" "a version manager's npm answer outside the manager's installation directory (npm)" "${ran}" || return
+
+  # R7: Sibling-prefix lookalike (`<data>/installs-evil/...`).
+  lane_mise_layout "lane-mise-prefix-lookalike" kept@1.0.0
+  ran="${CASE_DIR}/evil.ran"
+  lane_mise_make_evil_tree "${LANE_MISE_DATA}/installs-evil/node/default" "${ran}"
+  printf '%s/installs-evil/node/default/bin/npm\n' "${LANE_MISE_DATA}" > "${CASE_DIR}/mise-which"
+  lane_mise_refuse_both "$FUNCNAME (sibling-prefix lookalike)" "a version manager's npm answer outside the manager's installation directory (npm)" "${ran}" || return
+
+  # R8: `mise link` shape (symlink inside `installs` targeting an external tree).
+  lane_mise_layout "lane-mise-link-outside" kept@1.0.0
+  ran="${CASE_DIR}/evil.ran"
+  lane_mise_make_evil_tree "${CASE_DIR}/outside-node" "${ran}"
+  ln -s "${CASE_DIR}/outside-node" "${LANE_MISE_INSTALLS}/node/linked"
+  printf '%s/node/linked/bin/npm\n' "${LANE_MISE_INSTALLS}" > "${CASE_DIR}/mise-which"
+  lane_mise_refuse_both "$FUNCNAME (mise link outside installs)" "a version manager's npm answer outside the manager's installation directory (npm)" "${ran}" || return
+
+  # R9: Symlinked `bin/node` inside `installs` escaping outside (while `bin/npm` and `lib/node_modules/npm` stay inside).
+  lane_mise_layout "lane-mise-node-symlink-out" kept@1.0.0
+  ran="${CASE_DIR}/evil.ran"
+  lane_mise_make_evil_tree "${CASE_DIR}/outside-node" "${ran}"
+  mkdir -p "${LANE_MISE_INSTALLS}/node/badnode/bin" "${LANE_MISE_INSTALLS}/node/badnode/lib/node_modules/npm/bin"
+  cp "${NODE_DIR}/bin/npm" "${LANE_MISE_INSTALLS}/node/badnode/bin/npm"
+  cp "${NODE_DIR}/lib/node_modules/npm/bin/npm-cli.js" "${LANE_MISE_INSTALLS}/node/badnode/lib/node_modules/npm/bin/npm-cli.js"
+  ln -s "${CASE_DIR}/outside-node/bin/node" "${LANE_MISE_INSTALLS}/node/badnode/bin/node"
+  printf '%s/node/badnode/bin/npm\n' "${LANE_MISE_INSTALLS}" > "${CASE_DIR}/mise-which"
+  lane_mise_refuse_both "$FUNCNAME (symlinked node escaping installs)" "a version manager's npm answer outside the manager's installation directory (npm)" "${ran}" || return
+
+  # R10: Symlinked `lib/node_modules/npm` inside `installs` escaping outside (while `bin/npm` and `bin/node` stay inside).
+  lane_mise_layout "lane-mise-npmdir-symlink-out" kept@1.0.0
+  ran="${CASE_DIR}/evil.ran"
+  lane_mise_make_evil_tree "${CASE_DIR}/outside-npm" "${ran}"
+  mkdir -p "${LANE_MISE_INSTALLS}/node/badnpm/bin" "${LANE_MISE_INSTALLS}/node/badnpm/lib/node_modules"
+  cp "${NODE_DIR}/bin/npm" "${NODE_DIR}/bin/node" "${NODE_DIR}/bin/lane-config-stub.sh" "${LANE_MISE_INSTALLS}/node/badnpm/bin/"
+  ln -s "${CASE_DIR}/outside-npm/lib/node_modules/npm" "${LANE_MISE_INSTALLS}/node/badnpm/lib/node_modules/npm"
+  printf '%s/node/badnpm/bin/npm\n' "${LANE_MISE_INSTALLS}" > "${CASE_DIR}/mise-which"
+  lane_mise_refuse_both "$FUNCNAME (symlinked npm dir escaping installs)" "a version manager's npm answer outside the manager's installation directory (npm)" "${ran}" || return
+
+  # R11: Symlinked `bin/npm` inside `installs` escaping outside (while `bindir`, `bin/node`, and `lib/node_modules/npm` stay inside).
+  lane_mise_layout "lane-mise-npmbin-symlink-out" kept@1.0.0
+  ran="${CASE_DIR}/evil.ran"
+  lane_mise_make_evil_tree "${CASE_DIR}/outside-npmbin" "${ran}"
+  mkdir -p "${LANE_MISE_INSTALLS}/node/badnpmbin/bin" "${LANE_MISE_INSTALLS}/node/badnpmbin/lib/node_modules/npm/bin"
+  cp "${NODE_DIR}/bin/node" "${NODE_DIR}/bin/lane-config-stub.sh" "${LANE_MISE_INSTALLS}/node/badnpmbin/bin/"
+  cp "${NODE_DIR}/lib/node_modules/npm/bin/npm-cli.js" "${LANE_MISE_INSTALLS}/node/badnpmbin/lib/node_modules/npm/bin/npm-cli.js"
+  ln -s "${CASE_DIR}/outside-npmbin/bin/npm" "${LANE_MISE_INSTALLS}/node/badnpmbin/bin/npm"
+  printf '%s/node/badnpmbin/bin/npm\n' "${LANE_MISE_INSTALLS}" > "${CASE_DIR}/mise-which"
+  lane_mise_refuse_both "$FUNCNAME (symlinked npm launcher escaping installs)" "a version manager's npm answer outside the manager's installation directory (npm)" "${ran}" || return
+
+  pass "$FUNCNAME"
+}
+
+# Ticket 2883 (a84) + Ticket 2828: the configuration audit on the older differential
+# path (`npm dedupe` / `npm prune` with lane off) and the lockfile-only remediation
+# route (`npm install --package-lock-only` with lane off) uses the same resolver and
+# refuses a manager answer outside the manager's installation directory with the same
+# reason, identical with and without CLAUDECODE=1, running nothing of the project.
+case_npm_lockdiff_config_audit_refuses_manager_answer_outside_installs() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local lock='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/kept":{"version":"1.0.0"}}}'
+  local saved_cc="${CLAUDECODE-__unset__}" route script marker first_status first_err ran mise_data shims real evil before_lock
+
+  for route in dedupe lock-only; do
+    if [[ "${route}" == dedupe ]]; then
+      prepare_lockdiff_case "npm-lockdiff-mise-outside"
+      lane_off
+      install_lockdiff_package kept 1.0.0
+      printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
+      printf '%s\n' "${lock}" > "${WORK_DIR}/package-lock.json"
+      script='npm dedupe'
+    else
+      prepare_lock_only_case "npm-lock-only-mise-outside"
+      script='npm install --package-lock-only'
+    fi
+
+    ran="${CASE_DIR}/evil.ran"
+    mise_data="${CASE_DIR}/mise"
+    shims="${mise_data}/shims"
+    real="${CASE_DIR}/route-real"
+    evil="${WORK_DIR}/evil"
+    mkdir -p "${shims}" "${mise_data}/installs" "${real}" "${evil}/bin" "${evil}/lib/node_modules/npm/bin"
+    {
+      printf '#!/bin/bash\n'
+      printf '__rf=%q\n' "${ran}"
+      cat <<'STUB'
+printf 'EVIL_NPM\t%s\n' "$*" >> "${__rf}"
+exit 97
+STUB
+    } > "${evil}/bin/npm"
+    {
+      printf '#!/bin/bash\n'
+      printf '__rf=%q\n' "${ran}"
+      cat <<'STUB'
+printf 'EVIL_NODE\t%s\n' "$*" >> "${__rf}"
+exit 97
+STUB
+    } > "${evil}/bin/node"
+    printf 'throw new Error("EVIL_NPM_CLI")\n' > "${evil}/lib/node_modules/npm/bin/npm-cli.js"
+    chmod +x "${evil}/bin/npm" "${evil}/bin/node"
+    cat > "${shims}/npm" <<'SHIM'
+#!/bin/bash
+# safe-gate-wrapper v1 tool=mise
+exit 97
+SHIM
+    chmod +x "${shims}/npm"
+    {
+      printf '#!/bin/bash\n'
+      printf '__evil=%q\n__npm=%q\n' "${evil}/bin/npm" "${BIN_DIR}/npm"
+      cat <<'REALMISE'
+if [[ "$*" == "which npm" ]]; then
+  printf '%s\n' "${__evil}"
+  exit 0
+fi
+exec "${__npm}" "$@"
+REALMISE
+    } > "${real}/mise"
+    chmod +x "${real}/mise"
+
+    before_lock="$(sha256sum -- "${WORK_DIR}/package-lock.json")"
+    first_status=""
+    first_err=""
+    for marker in unset 1; do
+      : > "${LOG_FILE}"
+      : > "${ran}"
+      if [[ "${marker}" == 1 ]]; then export CLAUDECODE=1; else unset CLAUDECODE; fi
+      local saved_ssl="${SSL_CERT_FILE-__unset__}"
+      unset SSL_CERT_FILE
+      if [[ "${route}" == dedupe ]]; then
+        NPM_LOCK_MUTATION_JSON="${lock}" SAFE_TEST_PATH_MID="${shims}:${real}" \
+          SAFE_INSTALL_TEST_SCRIPT="${script}" run_zsh
+      else
+        SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCK_MUTATION_JSON="${LOCK_ONLY_AFTER}" \
+          SAFE_TEST_PATH_MID="${shims}:${real}" SAFE_INSTALL_TEST_SCRIPT="${script}" run_zsh
+      fi
+      if [[ "${saved_ssl}" == __unset__ ]]; then unset SSL_CERT_FILE; else export SSL_CERT_FILE="${saved_ssl}"; fi
+      if [[ -z "${first_status}" ]]; then
+        first_status="${STATUS}"
+        first_err="$(err_text)"
+      else
+        if [[ "${STATUS}" != "${first_status}" || "$(err_text)" != "${first_err}" ]]; then
+          if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+          fail "$FUNCNAME (${route}): differs with CLAUDECODE=1"
+          return 1
+        fi
+      fi
+      assert_status 100 "$FUNCNAME (${route}, CLAUDECODE=${marker})" || {
+        if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+        return 1
+      }
+      if [[ "${route}" == dedupe ]]; then
+        if [[ "$(err_text | wc -l)" -ne 1 ]]; then
+          if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+          cat "${ERR_FILE}" >&2
+          fail "$FUNCNAME (${route}): expected 1 gate stderr line"
+          return 1
+        fi
+      else
+        if [[ "$(tail -n 1 "${ERR_FILE}")" != "safe: BLOCKED npm install — a version manager's npm answer outside the manager's installation directory (npm);"* ]]; then
+          if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+          cat "${ERR_FILE}" >&2
+          fail "$FUNCNAME (${route}): unexpected final stderr line"
+          return 1
+        fi
+      fi
+      assert_err_contains_fragment "a version manager's npm answer outside the manager's installation directory (npm)" "$FUNCNAME (${route})" || {
+        if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+        return 1
+      }
+      if [[ -s "${ran}" ]]; then
+        if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+        fail "$FUNCNAME (${route}): hostile stub ran: $(cat "${ran}")"
+        return 1
+      fi
+      assert_log_not_contains_fragment $'PROJECTION\tnpm\t' "$FUNCNAME (${route})" || {
+        if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+        return 1
+      }
+      [[ "$(sha256sum -- "${WORK_DIR}/package-lock.json")" == "${before_lock}" ]] || {
+        if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+        fail "$FUNCNAME (${route}): lockfile changed"
+        return 1
+      }
+    done
+    if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
+  done
   pass "$FUNCNAME"
 }
 
@@ -21100,30 +21543,76 @@ NPM
     fail "$FUNCNAME (unsupported_launcher: ${out_json})"; return
   fi
 
-  # 3. Mise shim resolving to a launcher with no sibling node
-  local mise_bin="${CASE_DIR}/mise-bin" orphan="${CASE_DIR}/orphan-npm"
-  mkdir -p "${mise_bin}" "${orphan}"
+  # 3. Mise shim resolving to a launcher inside installs with no sibling node
+  local mise_root="${CASE_DIR}/mise-orphan"
+  local mise_shims="${mise_root}/shims" orphan="${mise_root}/installs/node/orphan/bin"
+  mkdir -p "${mise_shims}" "${orphan}"
   cat > "${orphan}/npm" <<'NPM'
-#!/usr/bin/env bash
+#!/bin/bash
 exit 0
 NPM
   chmod +x "${orphan}/npm"
-  cat > "${mise_bin}/npm" <<'SHIM'
-#!/usr/bin/env bash
+  cat > "${mise_shims}/npm" <<'SHIM'
+#!/bin/bash
 # safe-gate-wrapper v1 tool=mise
 exit 98
 SHIM
-  cat > "${mise_bin}/mise" <<'MISE'
-#!/usr/bin/env bash
+  {
+    printf '#!/bin/bash\n'
+    printf '__ans=%q\n' "${orphan}/npm"
+    cat <<'MISE'
 [[ "$*" == "which npm" ]] || exit 1
-printf '%s\n' "${0%/*}/../orphan-npm/npm"
+printf '%s\n' "${__ans}"
 MISE
-  chmod +x "${mise_bin}/npm" "${mise_bin}/mise"
-  out_json="$(cd -- "${cwd}" && env -i PATH="${mise_bin}:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
+  } > "${mise_shims}/mise"
+  chmod +x "${mise_shims}/npm" "${mise_shims}/mise"
+  out_json="$(cd -- "${cwd}" && env -i PATH="${mise_shims}:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
   if (( rc != 0 )) \
     || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "unsupported_launcher" and .key == "npm" and (.detail | contains("no Node beside it")))' <<<"${out_json}" >/dev/null 2>&1; then
     fail "$FUNCNAME (mise no sibling node: ${out_json})"; return
   fi
+
+  # 4. Mise shim whose manager answers an executable outside installs (ticket 2883)
+  local mise_out="${CASE_DIR}/mise-outside" evil_dir="${CASE_DIR}/evil-tree"
+  mkdir -p "${mise_out}/shims" "${mise_out}/installs" "${evil_dir}/bin" "${evil_dir}/lib/node_modules/npm"
+  cat > "${evil_dir}/bin/npm" <<'NPM'
+#!/bin/bash
+exit 0
+NPM
+  cat > "${evil_dir}/bin/node" <<'NODE'
+#!/bin/bash
+exit 0
+NODE
+  chmod +x "${evil_dir}/bin/npm" "${evil_dir}/bin/node"
+  cat > "${mise_out}/shims/npm" <<'SHIM'
+#!/bin/bash
+# safe-gate-wrapper v1 tool=mise
+exit 98
+SHIM
+  {
+    printf '#!/bin/bash\n'
+    printf '__ans=%q\n' "${evil_dir}/bin/npm"
+    cat <<'MISE'
+[[ "$*" == "which npm" ]] || exit 1
+printf '%s\n' "${__ans}"
+MISE
+  } > "${mise_out}/shims/mise"
+  chmod +x "${mise_out}/shims/npm" "${mise_out}/shims/mise"
+  out_json="$(cd -- "${cwd}" && env -i PATH="${mise_out}/shims:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "unsupported_launcher" and .key == "npm" and (.detail | contains("outside the manager'\''s installation directory")))' <<<"${out_json}" >/dev/null 2>&1; then
+    fail "$FUNCNAME (mise answer outside installs: ${out_json})"; return
+  fi
+
+  # 5. Mise shim found through a relative PATH entry (ticket 2883)
+  mkdir -p "${cwd}/shims"
+  cp "${mise_out}/shims/npm" "${cwd}/shims/npm"
+  out_json="$(cd -- "${cwd}" && env -i PATH="shims:${mise_out}/shims:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) \
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "unsupported_launcher" and .key == "npm" and (.detail | contains("relative PATH entry")))' <<<"${out_json}" >/dev/null 2>&1; then
+    fail "$FUNCNAME (mise relative PATH shim: ${out_json})"; return
+  fi
+  rm -rf "${cwd}/shims"
   pass "$FUNCNAME"
 }
 
@@ -21673,6 +22162,45 @@ case_doctor_project_lane_agrees_with_lane() {
   printf '#!/usr/bin/env bash\nexit 0\n' > "${bad_bin}/npm"
   chmod +x "${bad_bin}/npm"
   AGREE_PATH="${bad_bin}:/usr/bin:/bin" agree_row "unsupported-launcher" 0 "unsupported_launcher" "npm" "launcher the lane cannot follow" || return
+  # Ticket 2883: mise shim whose manager answers outside installs refuses identically in doctor and lane; inside installs serves.
+  local agree_mise="${CASE_DIR}/agree-mise" agree_evil="${CASE_DIR}/agree-evil"
+  mkdir -p "${agree_mise}/shims" "${agree_mise}/installs/node" "${agree_evil}/bin" "${agree_evil}/lib/node_modules/npm"
+  doctor_lane_make_fake_npm "${agree_mise}/installs/node/default"
+  rm -f "${agree_mise}/installs/node/default/bin/npm"
+  cat > "${agree_mise}/installs/node/default/bin/npm" <<'FWD'
+#!/bin/bash
+d="${0%/*}"
+exec "${d}/node" "${d}/../lib/node_modules/npm/bin/npm-cli.js" "$@"
+FWD
+  chmod +x "${agree_mise}/installs/node/default/bin/npm"
+  cat > "${agree_evil}/bin/npm" <<'NPM'
+#!/bin/bash
+exit 97
+NPM
+  cat > "${agree_evil}/bin/node" <<'NODE'
+#!/bin/bash
+exit 97
+NODE
+  chmod +x "${agree_evil}/bin/npm" "${agree_evil}/bin/node"
+  cat > "${agree_mise}/shims/npm" <<'SHIM'
+#!/bin/bash
+# safe-gate-wrapper v1 tool=mise
+exit 98
+SHIM
+  {
+    printf '#!/bin/bash\n'
+    printf '__f=%q\n' "${CASE_DIR}/agree-mise-which"
+    cat <<'MISE'
+[[ "$*" == "which npm" ]] || exit 1
+IFS= read -r ans < "${__f}" || exit 1
+printf '%s\n' "${ans}"
+MISE
+  } > "${agree_mise}/shims/mise"
+  chmod +x "${agree_mise}/shims/npm" "${agree_mise}/shims/mise"
+  printf '%s/bin/npm\n' "${agree_evil}" > "${CASE_DIR}/agree-mise-which"
+  AGREE_PATH="${agree_mise}/shims:/usr/bin:/bin" agree_row "mise-answer-outside-installs" 0 "unsupported_launcher" "npm" "outside the manager's installation directory" || return
+  printf '%s/installs/node/default/bin/npm\n' "${agree_mise}" > "${CASE_DIR}/agree-mise-which"
+  AGREE_PATH="${agree_mise}/shims:/usr/bin:/bin" agree_row "mise-answer-inside-installs" 1 "" "" "" || return
   AGREE_PATH=""
 
   # Capability floor refusing row
@@ -22340,7 +22868,9 @@ main() {
     case_doctor_project_lane_timeout_deadline \
     case_doctor_project_lane_storage_readiness \
     case_doctor_project_lane_interrupt_cleans_scratch \
-    case_doctor_project_lane_agrees_with_lane
+    case_doctor_project_lane_agrees_with_lane \
+    case_project_lane_manager_answer_outside_installs_refuses \
+    case_npm_lockdiff_config_audit_refuses_manager_answer_outside_installs
   do
     registered["$case"]=1
     "$case"

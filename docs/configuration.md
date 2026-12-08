@@ -932,10 +932,36 @@ pass and warnings under `environment.release_follow`.
   context, the npm the gate's delegate would run there (behind a version manager's
   shim, the real manager is asked, `mise which npm`). Two forms are supported and
   anything else refuses: (a) the launcher a version manager names, inside its own
-  installation with its Node beside it, **executed as it is** in every phase (it
+  installation directory with its Node beside it, **executed as it is** in every phase (it
   picks its own Node, so the npm that runs is the one the manager chose), the
   sibling Node serving only the lane's own Node runs (probes); (b) npm's own CLI
-  file, or a link to it, run by the Node beside the link. Form (a) is also reached
+  file, or a link to it, run by the Node beside the link. Behind a shim (ticket 2883),
+  the `PATH` entry where the shim was found must be absolute (an empty or relative
+  `PATH` entry resolves in the project and refuses before the manager is asked), its
+  own last component must be `shims` (trailing slashes ignored), and its lexical
+  sibling `../installs`, canonicalized, establishes the manager's installation
+  directory from the caller's `PATH` alone without reading any environment variable
+  or project file (a linked `shims`, `installs` or data directory works). The manager's
+  answer must be an executable regular file whose canonical directory, canonical file
+  target, sibling `node` target, and `lib/node_modules/npm` directory all lie strictly
+  inside that installation directory, and the lane executes the launcher at its
+  canonical directory. Any other answer — a `path:` target in a trusted project file,
+  a `..` or symlink escape, an ambient `MISE_*` redirection outside the installations,
+  a `mise link` to a directory outside the installations, `shims` and `installs` not
+  side by side, or a `shims` directory under another name — refuses through the
+  existing unsupported-launcher refusal (shared by the project lane, `safe doctor`,
+  and the configuration audit of ticket 2828; ways out: keep `shims` and `installs`
+  together under one data directory, use a manager-managed Node installation, put the
+  Node installation's `bin` directly on `PATH`, `safe run one-shot-project add`, or
+  `install.project_lane: false`). **Limit:** in a project the manager trusts (mise
+  ties its default non-paranoid trust to the file's path, not its content, and a
+  linked git worktree inherits the main checkout's trust), or under an environment
+  that tells the manager to trust (such as `MISE_YES=1` or
+  `MISE_TRUSTED_CONFIG_PATHS`), the manager runs what the project's configuration
+  tells it to (`[env] _.source`, Tera `exec(...)` in `[env]`, `[tools]` or `[vars]`)
+  before it answers; the gate asks it as the caller's own shim would; what this check
+  holds is that the answer is then run only inside the manager's installation
+  directory. Form (a) is also reached
   without a shim (ticket 2829: `mise activate` puts the installation's own `bin`
   directory on `PATH`, and its `npm` is the manager's launcher script): when the
   `npm` found is neither the shim nor form (b), the real manager, if one is on
@@ -1341,7 +1367,7 @@ switched off, every other tool) keep their own words and their own ways out; the
 
 When `install.project_lane` is on (the default), `safe doctor` runs an offline readiness reading (`safe_gate_lane_readiness` in `lib/gate-lib.sh`, bounded by a 15-second `timeout --kill-after=2s` deadline) against this machine and this session. The directory `safe doctor` is run in only tells the version manager which npm to name; it is never judged as a project, so what the lane refuses about where a project is (inside safe's own roots, holding a destination the environment names, a path with a newline) is not part of the reading, and `safe doctor` gives the same answer from a home directory as from anywhere else:
 
-1. **The launcher** (`safe_gate_lane_resolve_runtime`): resolves the non-wrapper `npm` (or version-manager launcher behind a `mise` shim or confirmed on `PATH`) and sibling `node` for the current directory.
+1. **The launcher** (`safe_gate_lane_resolve_runtime`): resolves the non-wrapper `npm` (or version-manager launcher behind a `mise` shim, confined to the `installs` directory beside the shim's absolute `shims` `PATH` entry, or confirmed on `PATH`) and sibling `node` for the current directory.
 2. **The capability floor** (`safe_gate_lane_capability`): checks the selected npm's version and required option definitions (`11.17.0` or later).
 3. **The session's environment** (`safe_gate_lane_env_selectors`, `safe_gate_lane_env_workspace_selector`, `safe_gate_lane_env_destinations`, `safe_gate_lane_build_env` / `safe_gate_lane_check_node_options`): checks `PREFIX`, `DESTDIR`, workspace environment selectors, `npm_config_*` destinations, and `NODE_OPTIONS` outside its allow-list.
 4. **Private storage, prerequisites, and the operator's npm configuration** (`safe_gate_lane_storage_check readonly`, `safe-core` / `safe-audit` / `flock` / `timeout`, `safe-core project-admit --private-origins`, `safe_gate_project_lane_cooldown_policy`, `safe_gate_lane_config_discover`, `safe_gate_lane_config_audit`, `safe_gate_lane_selection`): checks that safe's private lane storage is valid or creatable (without creating or changing anything under the data root), runs npm's own `@npmcli/config` loader on the user and global configuration (with no project `.npmrc`), checks default registry canonicality (`https://registry.npmjs.org/` or `https://registry.npmjs.org`), and reports only key names, layer names, variable names, and cause codes — **never a value**. Registry-scoped key labels (`//...`) emit only the host (with port, without any user part), `/.../` when the path is non-empty, and the setting name (`//registry.example/.../:_authToken`, `//host/:_authToken`), or `(unprintable)` if unparseable; a key that holds a `/` without being a registry key (one written with a scheme, say) is `(unprintable)` — in both `safe doctor` and the lane's own refusals. Configuration cause descriptions come from one shared function (`safe_gate_lane_config_cause_detail`) used by both the lane and `safe doctor`.
