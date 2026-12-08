@@ -5270,16 +5270,24 @@ safe_gate_lane_abs() {
   esac
 }
 
+# The one question put to the version manager: which npm it runs in the project
+# directory (the real manager, never a wrapper; as the delegate, stdin closed).
+# Prints its answer as given; fails when no manager resolves or it fails.
+safe_gate_lane_manager_npm() {
+  local project_dir="$1" real_mise=""
+  real_mise="$(safe_gate_resolve_real mise)" || return 1
+  real_mise="$(safe_gate_lane_abs "${real_mise}")" || return 1
+  (cd -- "${project_dir}" 2>/dev/null && safe_gate_as_delegate "${real_mise}" which npm 2>/dev/null </dev/null)
+}
+
 safe_gate_lane_resolve_runtime() {
-  local project_dir="$1" real="" real_mise="" npm_bin="" bindir="" npm_real="" node_bin="" npm_dir="" via_manager=0
+  local project_dir="$1" real="" npm_bin="" bindir="" npm_real="" node_bin="" npm_dir="" via_manager=0 answer=""
   SAFE_GATE_LANE_NPM=()
   real="$(safe_gate_resolve_real npm)" || return 1
   real="$(safe_gate_lane_abs "${real}")" || return 1
   if [[ "$(safe_gate_wrapper_marker_tool "${real}")" == "mise" ]]; then
     # A version manager's shim: the real manager answers, once, in the project's context.
-    real_mise="$(safe_gate_resolve_real mise)" || return 1
-    real_mise="$(safe_gate_lane_abs "${real_mise}")" || return 1
-    npm_bin="$(cd -- "${project_dir}" 2>/dev/null && safe_gate_as_delegate "${real_mise}" which npm 2>/dev/null </dev/null)" || return 1
+    npm_bin="$(safe_gate_lane_manager_npm "${project_dir}")" || return 1
     via_manager=1
   else
     npm_bin="${real}"
@@ -5293,6 +5301,25 @@ safe_gate_lane_resolve_runtime() {
   #      installation directory with its Node beside it: executed as it is, in every
   #      phase (it picks its own Node); the sibling Node serves the lane's own Node runs;
   #  (b) npm's own CLI file, or a link to it, run by the Node beside the link.
+  # Form (a) is reached two ways: through the manager's shim (above), or, ticket 2829,
+  # when the npm on the caller's PATH is neither the shim nor form (b) (the
+  # `mise activate` shape: the installation's own bin directory on PATH, its npm the
+  # manager's launcher script). The manager is then asked, once, which npm it runs in
+  # the project, and its answer only VOUCHES: it is accepted when it is an absolute
+  # path to THIS SAME FILE (`-ef`: same device and inode, whatever the spelling), and
+  # then nothing of its spelling is used. The runtime on this branch is always that of
+  # the PATH entry, which the caller owns: the launcher at the path it was found, the
+  # Node beside that path (as form (b) takes its Node), and the npm directory of that
+  # path (`<bin>/../lib/node_modules/npm`; form (b) takes its npm directory from the
+  # resolved CLI file instead). The manager only says the file is its launcher; an alias of it elsewhere (in
+  # the project, say) cannot bring its own Node or npm. An answer naming any other
+  # file, a relative one, none, or a failing or absent manager keeps the refusal below.
+  if (( ! via_manager )) && [[ ! ( "${npm_real}" == */npm-cli.js && -f "${npm_real}" && -x "${node_bin}" ) ]]; then
+    if answer="$(safe_gate_lane_manager_npm "${project_dir}")" \
+        && [[ "${answer}" == /* && -f "${answer}" && -x "${answer}" && "${answer}" -ef "${npm_bin}" ]]; then
+      via_manager=1
+    fi
+  fi
   if (( via_manager )); then
     if [[ ! -x "${node_bin}" ]]; then
       SAFE_GATE_LANE_REASON="a version manager's npm launcher with no Node beside it"

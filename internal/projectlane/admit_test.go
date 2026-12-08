@@ -409,6 +409,68 @@ func TestAdmitNpmrcAllowList(t *testing.T) {
 	}
 }
 
+// Ticket 2830: the canonical public registry written without its trailing slash
+// is the same registry, for the default registry and a scope alike, in the
+// project .npmrc admission and in the registry decision on npm's answer. What
+// only resembles it is still refused.
+func TestCanonicalRegistryWithoutTrailingSlash(t *testing.T) {
+	for _, text := range []string{
+		"registry=https://registry.npmjs.org\n",
+		"@scope:registry=https://registry.npmjs.org\n",
+		"registry=https://registry.npmjs.org\n@scope:registry=https://registry.npmjs.org/\n",
+	} {
+		if got := AdmitNpmrc([]byte(text)); len(got) != 0 {
+			t.Errorf("%q refused: %+v", text, got)
+		}
+	}
+	lookalikes := []string{
+		"https://registry.npmjs.org.evil.example",
+		"https://registry.npmjs.org.evil.example/",
+		"https://evil.example/registry.npmjs.org",
+		"https://registry.npmjs.org:443",
+		"https://registry.npmjs.org:8443",
+		"http://registry.npmjs.org",
+		"https://registry.npmjs.org/npm",
+		"https://registry.npmjs.org//",
+		"https://user@registry.npmjs.org",
+		"https://user:pw@registry.npmjs.org",
+		"https://registry.npmjs.org?x=1",
+		"//registry.npmjs.org",
+		"registry.npmjs.org",
+		"https://registry.npmjs.com",
+		"https://registry.yarnpkg.com",
+	}
+	for _, registry := range lookalikes {
+		for _, key := range []string{"registry", "@scope:registry"} {
+			if got := AdmitNpmrc([]byte(key + "=" + registry + "\n")); len(got) == 0 {
+				t.Errorf(".npmrc %s=%s admitted", key, registry)
+			}
+		}
+	}
+	cfg := func(body string) string { return writeAdmitFile(t, "config.json", body) }
+	manifest := writeAdmitFile(t, "package.json", `{"dependencies":{"@scope/lib":"^1.0.0","plain":"^1.0.0"}}`)
+	for _, body := range []string{
+		`{"registry":"https://registry.npmjs.org"}`,
+		`{"registry":"https://registry.npmjs.org","@scope:registry":"https://registry.npmjs.org"}`,
+		`{"registry":"https://registry.npmjs.org/","@scope:registry":"https://registry.npmjs.org"}`,
+	} {
+		got, err := Admit(AdmitInput{ManifestFile: manifest, ConfigFile: cfg(body)})
+		if err != nil || !got.Ok {
+			t.Errorf("%s refused: %+v err=%v", body, got, err)
+		}
+	}
+	for _, registry := range lookalikes {
+		got, _ := Admit(AdmitInput{ManifestFile: manifest, ConfigFile: cfg(`{"registry":"` + registry + `"}`)})
+		if got.Ok {
+			t.Errorf("registry %q admitted", registry)
+		}
+		got, _ = Admit(AdmitInput{ManifestFile: manifest, ConfigFile: cfg(`{"registry":"https://registry.npmjs.org","@scope:registry":"` + registry + `"}`)})
+		if got.Ok {
+			t.Errorf("@scope:registry %q admitted", registry)
+		}
+	}
+}
+
 func TestAdmitNpmrcThroughTheDocument(t *testing.T) {
 	file := writeAdmitFile(t, ".npmrc", "@p:registry=https://user:hunter2@npm.private.example/\n")
 	got, err := Admit(AdmitInput{NpmrcFile: file})

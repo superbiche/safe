@@ -917,7 +917,9 @@ pass and warnings under `environment.release_follow`.
   setting (never its value): `save-exact`, `engine-strict`, `fund`, `audit`
   and `progress` (`true` or `false`), `save-prefix` (`^`, `~` or
   empty), `loglevel` (npm's levels), `registry` (exactly
-  `https://registry.npmjs.org/`) and `@scope:registry` (that value, or the registered origin of a scope
+  `https://registry.npmjs.org/`, or the same without its trailing slash, `https://registry.npmjs.org`:
+  npm adds the slash, and the lane treats the two as one registry in every later comparison; nothing
+  else that resembles it, not another host, path, port, scheme or userinfo) and `@scope:registry` (either value, or the registered origin of a scope
   registered as private, with or without one trailing slash). The reader takes the ini subset npm writes (one
   `key=value` per line, `;` and `#` comments, blank lines): a section,
   interpolation (`${`), a continuation, a quote or an inline comment, a repeated
@@ -932,7 +934,20 @@ pass and warnings under `environment.release_follow`.
   installation with its Node beside it, **executed as it is** in every phase (it
   picks its own Node, so the npm that runs is the one the manager chose), the
   sibling Node serving only the lane's own Node runs (probes); (b) npm's own CLI
-  file, or a link to it, run by the Node beside the link. That one npm is used for
+  file, or a link to it, run by the Node beside the link. Form (a) is also reached
+  without a shim (ticket 2829: `mise activate` puts the installation's own `bin`
+  directory on `PATH`, and its `npm` is the manager's launcher script): when the
+  `npm` found is neither the shim nor form (b), the real manager, if one is on
+  `PATH`, is asked once in the project which npm it runs there. Its answer only
+  confirms that the file found on `PATH` is its launcher: it must be an absolute
+  path to that same file (same device and inode), and nothing of its spelling is
+  used after that comparison. The lane then runs the file found on `PATH`, at the
+  path it was found, with the Node beside that path (as form (b) takes its Node)
+  and the npm directory of that path (`lib/node_modules/npm` of its installation,
+  where form (b) reads it from the resolved CLI file); a link to the launcher placed elsewhere (inside the project,
+  say) brings no Node or npm of its own. A project cannot move the lane to another
+  npm this way: an answer naming another file, a relative one, none, or a failing
+  or absent manager keeps the refusal. That one npm is used for
   every probe, the projection and the frozen install, from the project, a scratch
   directory and the binder's staging directory alike; nothing is resolved again.
   Every one of those runs gets exactly this environment and nothing else of the

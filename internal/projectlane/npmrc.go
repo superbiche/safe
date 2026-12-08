@@ -38,7 +38,7 @@ var npmrcSettings = map[string]func(string) bool{
 		}
 		return false
 	},
-	"registry": func(v string) bool { return v == CanonicalRegistry },
+	"registry": isCanonicalRegistryText,
 }
 
 var reNpmrcKey = regexp.MustCompile(`^(?:@[A-Za-z0-9~][A-Za-z0-9._~-]*:registry|[a-z][a-z0-9-]*)$`)
@@ -66,7 +66,7 @@ func AdmitNpmrc(raw []byte) []Refusal {
 // registry view: a scoped registry setting (@scope:registry) also admits the
 // exact canonical origin (with an optional single trailing slash) of a
 // non-conflicting npm registry registered for that scope. The default registry
-// setting stays strictly canonical public.
+// setting stays strictly canonical public (with or without its trailing slash).
 func AdmitNpmrcWithPrivate(raw []byte, private *privtrust.View) []Refusal {
 	scopeOrigins := private.NpmScopeOrigins()
 	var refusals []Refusal
@@ -122,7 +122,7 @@ func AdmitNpmrcWithPrivate(raw []byte, private *privtrust.View) []Refusal {
 			scope := strings.TrimSuffix(key, ":registry")
 			origins := scopeOrigins[scope]
 			check = func(v string) bool {
-				if v == CanonicalRegistry {
+				if isCanonicalRegistryText(v) {
 					return true
 				}
 				for _, origin := range origins {
