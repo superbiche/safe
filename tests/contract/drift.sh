@@ -960,8 +960,30 @@ DOC
   fi
 }
 
+# The lane's acceptance on the installed gate (tests/live/lane_acceptance.sh, run by the operator, never by a suite) knows what happened at the operator's terminal from
+# lines of the gate's stderr, held in its GATE_SAYS_* constants. A reworded line would make a story report `premise gone` or FAILED on a gate that is right, and nothing
+# hermetic runs that script: hold here that the gate library still prints each constant verbatim.
+case_lane_acceptance_reads_lines_the_gate_prints() {
+  local script="${ROOT}/tests/live/lane_acceptance.sh" lib="${ROOT}/lib/gate-lib.sh" line name text n=0 bad=""
+  while IFS= read -r line; do
+    name="${line%%=*}"
+    text="${line#*=\'}"; text="${text%\'}"
+    n=$(( n + 1 ))
+    [[ -n "${text}" ]] && grep -qF -- "${text}" "${lib}" || bad+="${bad:+; }${name} (${text})"
+    grep -qE "t_err_fixed \"\\$\\{${name}\\}\"" "${script}" || bad+="${bad:+; }${name} is read by no story"
+  done < <(grep -E "^GATE_SAYS_[A-Z_]+='[^']+'\$" "${script}")
+  if (( n < 3 )); then
+    fail "$FUNCNAME: ${n} GATE_SAYS_* constants found in tests/live/lane_acceptance.sh, at least 3 expected (resolved, declined, malice overridden)"
+  elif [[ -n "${bad}" ]]; then
+    fail "$FUNCNAME: lib/gate-lib.sh no longer prints: ${bad}"
+  else
+    pass "$FUNCNAME"
+  fi
+}
+
 case_lane_config_cause_vocabulary
 case_doctor_readiness_delegates_to_lane_helper
+case_lane_acceptance_reads_lines_the_gate_prints
 case_lane_structure_lint_is_clean
 case_lane_structure_lint_rejects_the_known_mutations
 case_project_lane_switch_has_one_reading
