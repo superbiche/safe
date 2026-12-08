@@ -5605,7 +5605,7 @@ safe_gate_lane_resolve_runtime() {
       fi
     fi
     SAFE_GATE_LANE_NPM=("${npm_bin}")
-    npm_dir="$(cd -P -- "${bindir}/../lib/node_modules/npm" 2>/dev/null && pwd -P)" || npm_dir=""
+    npm_dir="$(cd -- "${bindir}/../lib/node_modules/npm" 2>/dev/null && pwd -P)" || npm_dir=""
     if [[ -z "${npm_dir}" ]]; then
       SAFE_GATE_LANE_REASON="a version manager's npm installation whose npm directory cannot be found (${npm_bin##*/})"
       return 2
