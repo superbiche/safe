@@ -94,6 +94,9 @@ case "${3:-}" in
   deref) printf '{"command":"install"}\n'; exit 0 ;;
   capability) printf '{"version":"11.12.1","atFloor":true,"missing":[]}\n'; exit 0 ;;
   agreement) printf '{"disagreements":[]}\n'; exit 0 ;;
+  config-discover) printf '{"names":[]}'; exit 0 ;;
+  config-audit) printf '{"registries":{"schema_version":1,"registry":"https://registry.npmjs.org/","scope":"","scoped":{}},"platform":{}}'; exit 0 ;;
+  config-stage|npm-run) shift 4; exec "$@" ;;
   selection) printf '{"os":"linux","cpu":"x64","libc":"glibc","omit":[]}\n'; exit 0 ;;
   registries) printf '{"schema_version":1,"registry":"https://registry.npmjs.org/","scope":"","scoped":{}}\n'; exit 0 ;;
 esac

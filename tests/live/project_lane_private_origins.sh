@@ -20,8 +20,25 @@ pass() { printf 'ok - %s\n' "$1"; PASS=$((PASS + 1)); }
 fail() { printf 'FAIL - %s\n' "$1" >&2; FAIL=$((FAIL + 1)); }
 
 for bin in jq python3 git sha256sum; do
-  command -v "${bin}" >/dev/null 2>&1 || { printf 'SKIP: missing %s\n' "${bin}"; exit 0; }
+  if ! command -v "${bin}" >/dev/null 2>&1; then
+    [[ "${SAFE_TEST_STRICT:-}" != 1 ]] || { fail "required tool missing: ${bin}"; exit 1; }
+    printf 'SKIP: missing %s\n' "${bin}"
+    exit 0
+  fi
 done
+
+MISE="${HOME_MISE_ROOT:-$(getent passwd "$(id -u)" | cut -d: -f6)/.local/share/mise/installs/node}"
+declare -A NODE_OF=([11.20.0]=26.13.0 [12.2.1]=24.22.1)
+
+declare -A G_NODE_OF=([11.20.0]=26.13.0 [12.2.1]=24.22.1 [12.2.3]=26.13.1)
+if [[ "${SAFE_TEST_STRICT:-}" == 1 ]]; then
+  for version in "${G_NODE_OF[@]}"; do
+    if [[ ! -x "${MISE}/${version}/bin/node" || ! -x "${MISE}/${version}/bin/npm" ]]; then
+      fail "required Node ${version} unavailable under ${MISE} with SAFE_TEST_STRICT=1"
+      exit 1
+    fi
+  done
+fi
 
 # shellcheck source=tests/lib/safe-core.sh
 source "${ROOT}/tests/lib/safe-core.sh"
@@ -35,9 +52,6 @@ if ! safe_core_test_prepare "${ROOT}" "${WORK}/safe-core"; then
   exit 0
 fi
 
-MISE="${HOME_MISE_ROOT:-$(getent passwd "$(id -u)" | cut -d: -f6)/.local/share/mise/installs/node}"
-declare -A NODE_OF=([11.20.0]=26.13.1 [12.2.1]=24.22.1)
-
 EMPTY_OP_HOME="${WORK}/empty-op-home"
 mkdir -p "${EMPTY_OP_HOME}" "${WORK}/reg" "${WORK}/marks"
 MARKS="${WORK}/marks/marks.log"
@@ -45,9 +59,16 @@ REQ_LOG="${WORK}/req.jsonl"
 : > "${MARKS}"
 : > "${REQ_LOG}"
 
+# Fake bearer value with text npm would expand or parse if it were
+# serialized to a new npmrc. The fixture compares the hash of the wire header.
+L5_TOKEN='ticket2767_${HOME}_\${X}_${UNSET?}_#;="'"'"
+L5_AUTH_SHA="$(printf 'Bearer %s' "${L5_TOKEN}" | sha256sum)"
+L5_AUTH_SHA="${L5_AUTH_SHA%% *}"
+
 TODAY_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 cat > "${WORK}/spec1.json" <<JSON
 [
+  {"name": "@corp/auth-only", "version": "1.0.0", "time": "2020-01-01T00:00:00.000Z"},
   {"name": "@corp/lib", "version": "1.0.0", "scripts": {"install": "node m.js"}, "time": "2020-01-01T00:00:00.000Z"},
   {"name": "@corp/fresh", "version": "1.0.0", "time": "${TODAY_ISO}"},
   {"name": "@conf/lib", "version": "1.0.0", "time": "2020-01-01T00:00:00.000Z"},
@@ -63,6 +84,7 @@ cat > "${WORK}/spec2.json" <<JSON
 JSON
 
 python3 -I "${ROOT}/tests/live/fixture_registry.py" "${WORK}/reg" "${MARKS}" \
+  --auth-route /api/packages/org/npm/@corp/auth-only --auth-sha256 "${L5_AUTH_SHA}" \
   --prefix /api/packages/org/npm --log "${REQ_LOG}" --spec "${WORK}/spec1.json" \
   --second-port --second-prefix /api/packages/org2/npm --second-spec "${WORK}/spec2.json" \
   > "${WORK}/ports" 2>"${WORK}/reg.err" &
@@ -74,6 +96,7 @@ done
 PORT1="$(sed -n '1p' "${WORK}/ports")"
 PORT2="$(sed -n '2p' "${WORK}/ports")"
 if [[ ! "${PORT1}" =~ ^[0-9]+$ || ! "${PORT2}" =~ ^[0-9]+$ ]]; then
+  [[ "${SAFE_TEST_STRICT:-}" != 1 ]] || { fail 'required fixture registry did not start'; exit 1; }
   printf 'SKIP: fixture_registry.py did not start (%s)\n' "$(cat "${WORK}/reg.err" 2>/dev/null)"
   exit 0
 fi
@@ -225,8 +248,75 @@ run_live_gate() {
     cd "${PROJ}" || exit 125
     env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE -u SSL_CERT_FILE \
       HOME="${STUB_HOME}" PATH="${node_bin_dir}:/usr/local/bin:/usr/bin:/bin" STUB_LOG="${LOG}" \
-      "${LAYOUT}/safe" gate npm -- "$@"
+      ${LIVE_GATE_AGENT:+CLAUDECODE=1} "${LAYOUT}/safe" gate npm -- "$@"
   ) >"${CASE}/stdout" 2>"${CASE}/stderr" </dev/null || rc=$?
+  LAST_RC="${rc}"
+}
+
+# Inspect the running gate's descendants and transient files before cleanup.
+# The token goes into the gate via execve's environment. The watcher writes
+# only the kinds of surfaces where it found a hit.
+run_live_secret_watch() {
+  local node_bin_dir="$1"; shift
+  local rc=0
+  python3 -I - "${PROJ}" "${STUB_HOME}" "${node_bin_dir}" "${LOG}" "${LAYOUT}/safe" "${CASE}" "${LIVE_TOKEN_NAME:-CORP_TOKEN_VAR}" "$@" <<'PY' || rc=$?
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+proj, home, node, log, safe, case, token_name = sys.argv[1:8]
+env = os.environ.copy()
+for key in ("CODEX_THREAD_ID", "CODEX_CI", "CLAUDECODE", "OPENCODE", "SSL_CERT_FILE"):
+    env.pop(key, None)
+if env.pop("LIVE_GATE_AGENT", None) == "1":
+    env["CLAUDECODE"] = "1"
+env.update(HOME=home, PATH=f"{node}:/usr/local/bin:/usr/bin:/bin", STUB_LOG=log)
+token = os.fsencode(env[token_name])
+case = Path(case)
+hits = set()
+with (case / "stdout").open("wb") as out, (case / "stderr").open("wb") as err:
+    gate = subprocess.Popen([safe, "gate", "npm", "--", *sys.argv[8:]], cwd=proj, env=env,
+                            stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+    seen_files = {}
+    while gate.poll() is None:
+        pending = [gate.pid]
+        seen_pids = set()
+        while pending:
+            pid = pending.pop()
+            if pid in seen_pids:
+                continue
+            seen_pids.add(pid)
+            proc = Path("/proc") / str(pid)
+            try:
+                if token in (proc / "cmdline").read_bytes():
+                    hits.add("argv")
+                for task in (proc / "task").iterdir():
+                    try:
+                        pending.extend(map(int, (task / "children").read_text().split()))
+                    except OSError:
+                        pass
+            except OSError:
+                pass
+        for parent, _, names in os.walk(case):
+            for name in names:
+                file = Path(parent) / name
+                try:
+                    stat = file.lstat()
+                    if not file.is_file() or file.is_symlink() or stat.st_size > 16 << 20:
+                        continue
+                    signature = stat.st_mtime_ns, stat.st_size
+                    if signature != seen_files.get(file):
+                        seen_files[file] = signature
+                        if token in file.read_bytes():
+                            hits.add("file")
+                except OSError:
+                    pass
+        time.sleep(0.005)
+(case / "leak-check").write_text("\n".join(sorted(hits)))
+sys.exit(gate.returncode)
+PY
   LAST_RC="${rc}"
 }
 
@@ -245,6 +335,8 @@ if pid == 0:
     os.environ["HOME"] = home
     os.environ["PATH"] = f"{nbin}:/usr/local/bin:/usr/bin:/bin"
     os.environ["STUB_LOG"] = log
+    if os.environ.get("SAFE_TEST_PTY_AGENT") == "1":
+        os.environ["CLAUDECODE"] = "1"
     os.execv(safe_bin, [safe_bin, "gate", "npm", "--"] + args)
     os._exit(127)
 buf = bytearray()
@@ -307,14 +399,35 @@ assert_no_public_name() {
 }
 
 TESTED_VERSIONS=0
+check_token_control_observation() {
+  local node_dir="$1" ver="$2" npm_rc=0 node_rc=0
+  grep -raFl --include='*.js' --include='*.cjs' --include='*.mjs' --include='*.json' \
+    -e NPM_TOKEN -e NODE_AUTH_TOKEN -- "${node_dir}/lib/node_modules/npm" >/dev/null || npm_rc=$?
+  grep -aFl -e NPM_TOKEN -e NODE_AUTH_TOKEN -- "${node_dir}/bin/node" >/dev/null || node_rc=$?
+  if (( npm_rc == 1 && node_rc == 1 )); then
+    pass "${ver}: L5 conventional credential names are absent from npm code and the Node binary"
+  else
+    fail "${ver}: L5 conventional credential names occur in the runtime or the runtime could not be inspected"
+  fi
+}
+
 for ver in 11.20.0 12.2.1; do
   node_dir="${MISE}/${NODE_OF[${ver}]}"
   if [[ ! -x "${node_dir}/bin/npm" || ! -x "${node_dir}/bin/node" ]]; then
     printf '# SKIP npm %s (node %s not installed under %s)\n' "${ver}" "${NODE_OF[${ver}]}" "${MISE}"
     continue
   fi
+  reported="$("${node_dir}/bin/node" -p 'require(process.argv[1]).version' "${node_dir}/lib/node_modules/npm/package.json" 2>/dev/null)"
+  if [[ "${reported}" != "${ver}" ]]; then
+    fail "${ver}: the selected Node ships npm ${reported:-unknown}"
+    continue
+  fi
+  l_bin="${WORK}/l-bin-${ver}"
+  mkdir -p "${l_bin}" && ln -s "${node_dir}/bin/node" "${l_bin}/node" \
+    && ln -s "${node_dir}/lib/node_modules/npm/bin/npm-cli.js" "${l_bin}/npm" || exit 1
   TESTED_VERSIONS=$((TESTED_VERSIONS + 1))
   tag="npm-${ver}"
+  check_token_control_observation "${node_dir}" "${ver}"
 
   # L1: Trusted private install + fresh-release cooldown exclusion + zero lifecycle scripts + audit log + filtered scan
   setup_live_case "${tag}_l1" || exit 1
@@ -324,7 +437,7 @@ for ver in 11.20.0 12.2.1; do
   printf '{"name":"live-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
   commit_live
   : > "${MARKS}"; : > "${REQ_LOG}"
-  run_live_gate "${node_dir}/bin" install @corp/lib@1.0.0 @corp/fresh@1.0.0
+  run_live_gate "${l_bin}" install @corp/lib@1.0.0 @corp/fresh@1.0.0
   if (( LAST_RC == 0 )) \
     && [[ -f "${PROJ}/node_modules/@corp/lib/package.json" && -f "${PROJ}/node_modules/@corp/fresh/package.json" ]] \
     && [[ ! -s "${MARKS}" ]] \
@@ -400,7 +513,7 @@ NPMRC
     && ! grep -qE "${SECRET_PW}|${SECRET_TOK}" <<<"${l2_probe_out}"; then
     probe_ok=1
   fi
-  run_live_gate "${node_dir}/bin" install @corp/lib@1.0.0
+  run_live_gate "${l_bin}" install @corp/lib@1.0.0
   # Check every safe-owned file (state, reports, logs, scratch, streams, project, fixture log);
   # exclude input home/.npmrc and npm's own 0700 _cacache index (npm keys its HTTP cache by raw URL).
   leaked=0
@@ -433,7 +546,7 @@ NPMRC
 JSON
   commit_live
   : > "${REQ_LOG}"
-  run_live_gate "${node_dir}/bin" ci
+  run_live_gate "${l_bin}" ci
   if (( LAST_RC == 104 )) && [[ ! -d "${PROJ}/node_modules" ]] \
     && grep -q 'private-origin violation' "${CASE}/stderr" \
     && assert_no_public_name '@corp/lib' \
@@ -474,13 +587,13 @@ JSON
 }
 JSON
   commit_live
-  run_live_gate "${node_dir}/bin" ci
+  run_live_gate "${l_bin}" ci
   if (( LAST_RC == 102 )) && [[ ! -d "${PROJ}/node_modules" ]] && assert_no_public_name '@conf/lib'; then
     pass "${ver}: L4 conflict stops 102 unattended with zero public evidence"
   else
     fail "${ver}: L4 unattended rc=${LAST_RC} stderr=$(cat "${CASE}/stderr")"
   fi
-  run_live_pty "${node_dir}/bin" $'y\n' ci
+  run_live_pty "${l_bin}" $'y\n' ci
   if (( LAST_RC == 0 )) && [[ -f "${PROJ}/node_modules/@conf/lib/package.json" ]] \
     && grep -q 'PRIVATE_TTY_OVERRIDE.*cause=conflict' "${RUN_DATA}/audit.log" \
     && [[ ! -e "${RUN_CFG}/install-known.json" ]] && assert_no_public_name '@conf/lib'; then
@@ -489,7 +602,15 @@ JSON
     fail "${ver}: L4 PTY confirm rc=${LAST_RC} out=$(cat "${CASE}/pty.out")"
   fi
 
-  # L5: Choice 3A — ${VAR} in hidden credential setting in user ~/.npmrc refused 100 with literal-value guidance
+  # The policy belt exercises the production audit with the real loader.
+  never_keys="$(source "${ROOT}/tests/lib/gate-lib-under-test.sh"; safe_gate_project_lane_never_keys)"
+  if python3 -I "${ROOT}/tests/live/lane_config_oracle.py" "${node_dir}/bin/node" "${l2_npm_dir}" "${l2_probe_js}" "${WORK}" "${never_keys}"; then
+    pass "${ver}: L5 production config audit rejects each policy mutation"
+  else
+    fail "${ver}: L5 production config audit policy mutation survived or could not run"
+  fi
+
+  # L5: real npm must get the exact header for both packument and tarball.
   setup_live_case "${tag}_l5_envvar" || exit 1
   "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
     --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
@@ -499,12 +620,267 @@ JSON
 NPMRC
   printf '{"name":"env-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
   commit_live
-  run_live_gate "${node_dir}/bin" install @corp/lib@1.0.0
-  if (( LAST_RC == 100 )) && [[ ! -d "${PROJ}/node_modules" ]] && grep -q 'use a literal value' "${CASE}/stderr"; then
-    pass "${ver}: L5 \${VAR} interpolation in user .npmrc refused 100 with literal-value guidance"
+  # The Node runner must redact a value even when the child splits it
+  # between writes. Use only a fake child, with the same token as above.
+  printf '{"names":["CORP_TOKEN_VAR"]}\n' > "${CASE}/diagnostic.in"
+  diagnostic="$(CORP_TOKEN_VAR="${L5_TOKEN}" "${node_dir}/bin/node" "${l2_probe_js}" "${l2_npm_dir}" npm-run \
+    "${CASE}/diagnostic.in" /bin/bash -c 'printf "%s" "${CORP_TOKEN_VAR:0:8}"; /bin/sleep 0.05; printf "%s" "${CORP_TOKEN_VAR:8}"')"
+  if [[ "${diagnostic}" == '[redacted]' ]]; then
+    pass "${ver}: L5 token split between writes is redacted before capture"
   else
-    fail "${ver}: L5 rc=${LAST_RC} stderr=$(cat "${CASE}/stderr")"
+    fail "${ver}: L5 token split between writes was not redacted"
   fi
+  : > "${REQ_LOG}"
+  CORP_TOKEN_VAR="${L5_TOKEN}" run_live_secret_watch "${l_bin}" install @corp/auth-only@1.0.0
+  if (( LAST_RC == 0 )) && [[ -f "${PROJ}/node_modules/@corp/auth-only/package.json" && -f "${CASE}/leak-check" && ! -s "${CASE}/leak-check" ]] \
+    && jq -se 'any(.[]; .status == 200 and (.decoded_path | endswith("/@corp/auth-only")))' "${REQ_LOG}" >/dev/null 2>&1 \
+    && jq -se 'any(.[]; .status == 200 and (.decoded_path | endswith("/auth-only-1.0.0.tgz")))' "${REQ_LOG}" >/dev/null \
+    && ! grep -ralF -f <(printf '%s\n' "${L5_TOKEN}") "${CASE}" "${REQ_LOG}" >/dev/null; then
+    pass "${ver}: L5 set variable authenticates byte for byte without leaving the token in case files or output"
+  else
+    fail "${ver}: L5 set rc=${LAST_RC} leak=$(cat "${CASE}/leak-check" 2>/dev/null)"
+  fi
+
+  token_trials=(NPM_TOKEN NODE_AUTH_TOKEN)
+  if [[ "${ver}" == 11.20.0 ]]; then
+    token_trials+=(removed widened)
+  fi
+  for token_trial in "${token_trials[@]}"; do
+    setup_live_case "${tag}_l5_${token_trial}" || exit 1
+    "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+      --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+    token_name="${token_trial}"
+    mutation=""
+    case "${token_trial}" in
+      removed) token_name=NPM_TOKEN; mutation=--remove-token-exception ;;
+      widened) token_name=NPM_TOKENS; mutation=--widen-token-exception ;;
+    esac
+    if [[ -n "${mutation}" ]]; then
+      cp -- "${LAYOUT}/safe-gate-lib.sh" "${CASE}/original-gate-lib"
+      python3 -I "${ROOT}/tests/live/lane_config_oracle.py" "${mutation}" "${LAYOUT}/safe-gate-lib.sh" || exit 1
+    fi
+    printf '@corp:registry=%s/\n//127.0.0.1:%s/api/packages/org/npm/:_authToken=${%s}\n' \
+      "${ORIGIN1}" "${PORT1}" "${token_name}" > "${STUB_HOME}/.npmrc"
+    printf '{"name":"conventional-token-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
+    : > "${REQ_LOG}"
+    (
+      export "${token_name}=${L5_TOKEN}"
+      LIVE_TOKEN_NAME="${token_name}" run_live_secret_watch "${l_bin}" install @corp/auth-only@1.0.0
+      exit "${LAST_RC}"
+    )
+    token_rc=$?
+    if [[ -n "${mutation}" ]]; then
+      mv -- "${CASE}/original-gate-lib" "${LAYOUT}/safe-gate-lib.sh"
+    fi
+    if [[ "${token_trial}" == removed ]]; then
+      if (( token_rc == 100 )) && [[ ! -s "${REQ_LOG}" ]] && grep -qF 'expands ${NPM_TOKEN}' "${CASE}/stderr"; then
+        pass "${ver}: L5 removing the exact exception makes NPM_TOKEN authentication fail"
+      else
+        fail "${ver}: L5 removing the exact exception did not cause the expected NPM_TOKEN refusal"
+      fi
+    elif [[ "${token_rc}" == 0 && -f "${PROJ}/node_modules/@corp/auth-only/package.json" && -f "${CASE}/leak-check" && ! -s "${CASE}/leak-check" ]] \
+      && jq -se 'any(.[]; .status == 200 and (.decoded_path | endswith("/@corp/auth-only"))) and
+                 any(.[]; .status == 200 and (.decoded_path | endswith("/auth-only-1.0.0.tgz")))' "${REQ_LOG}" >/dev/null \
+      && ! grep -ralF -f <(printf '%s\n' "${L5_TOKEN}") "${CASE}" "${REQ_LOG}" >/dev/null; then
+      if [[ "${token_trial}" == widened ]]; then
+        pass "${ver}: L5 widening the exception lets the NPM_TOKENS neighbour authenticate"
+      else
+        pass "${ver}: L5 ${token_name} authenticates byte for byte without leaks"
+      fi
+    else
+      fail "${ver}: L5 ${token_name} did not authenticate safely"
+    fi
+  done
+
+  setup_live_case "${tag}_l5_unset" || exit 1
+  printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=${CORP_TOKEN_VAR}\n' "${PORT1}" > "${STUB_HOME}/.npmrc"
+  printf '{"name":"public-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
+  ( unset CORP_TOKEN_VAR; run_live_gate "${l_bin}" install; exit "${LAST_RC}" )
+  if [[ "$?" == 0 && -f "${PROJ}/package-lock.json" ]]; then
+    pass "${ver}: L5 unset credential leaves an unrelated public project installable"
+  else
+    fail "${ver}: L5 unset $(cat "${CASE}/stderr")"
+  fi
+
+  setup_live_case "${tag}_l5_empty" || exit 1
+  "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+    --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+  cat > "${STUB_HOME}/.npmrc" <<NPMRC
+@corp:registry=${ORIGIN1}/
+//127.0.0.1:${PORT1}/api/packages/org/npm/:_authToken=\${CORP_TOKEN_VAR}
+NPMRC
+  printf '{"name":"empty-token-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
+  : > "${REQ_LOG}"
+  CORP_TOKEN_VAR='' run_live_gate "${l_bin}" install @corp/auth-only@1.0.0
+  if (( LAST_RC != 0 )) && jq -se 'length > 0 and all(.[]; .status == 401 and .auth_present == false)' "${REQ_LOG}" >/dev/null; then
+    pass "${ver}: L5 set-empty credential sends no header"
+  else
+    fail "${ver}: L5 empty rc=${LAST_RC} reqs=$(cat "${REQ_LOG}")"
+  fi
+
+  setup_live_case "${tag}_l5_config" || exit 1
+  printf '{"name":"config-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
+  while IFS='|' read -r setting diagnostic; do
+    printf '%s\n' "${setting}" > "${STUB_HOME}/.npmrc"
+    : > "${REQ_LOG}"
+    CORP_TOKEN_VAR="${L5_TOKEN}" run_live_gate "${l_bin}" install
+    if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] && grep -qF "${diagnostic}" "${CASE}/stderr" \
+      && { [[ "${diagnostic}" != 'expands ${'* ]] || grep -qF 'use another variable name' "${CASE}/stderr"; } \
+      && ! grep -qF -f <(printf '%s\n' "${L5_TOKEN}") "${CASE}/stderr"; then
+      pass "${ver}: L5 config refuses ${diagnostic}"
+    else
+      fail "${ver}: L5 config rc=${LAST_RC} expected ${diagnostic} stderr=$(cat "${CASE}/stderr")"
+    fi
+  done <<'CONFIG'
+//127.0.0.1/:_authToken=${PWD}|expands ${PWD}
+//127.0.0.1/:_authToken="${PWD}"|expands ${PWD}
+//127.0.0.1/:_authToken=${BASH_ENV}|expands ${BASH_ENV}
+//127.0.0.1/:_authToken=${LD_PRELOAD}|expands ${LD_PRELOAD}
+//127.0.0.1/:_authToken=${NODE_OPTIONS}|expands ${NODE_OPTIONS}
+//127.0.0.1/:_authToken=${npm_token}|expands ${npm_token}
+//127.0.0.1/:_authToken=${NPM_TOKENS}|expands ${NPM_TOKENS}
+//127.0.0.1/:_authToken=${NPM_TOKEN_X}|expands ${NPM_TOKEN_X}
+//127.0.0.1/:_authToken=${NPM_AUTH_TOKEN}|expands ${NPM_AUTH_TOKEN}
+//127.0.0.1/:_authToken=${NPM_CONFIG_CACHE}|expands ${NPM_CONFIG_CACHE}
+//127.0.0.1/:_authToken=${NODE_AUTH_TOKENS}|expands ${NODE_AUTH_TOKENS}
+//127.0.0.1/:_authToken=${NODE_PATH}|expands ${NODE_PATH}
+//127.0.0.1/:certfile=./cert.pem|certfile
+//127.0.0.1/:keyfile=./key.pem|keyfile
+os=${CORP_TOKEN_VAR}|can only be carried to credential and transport settings
+node-options=--title=550e8400-e29b-41d4-a716-446655440000|node-options
+cafile=./local.pem|cafile
+before=${CORP_TOKEN_VAR}|before
+CONFIG
+  # Npm looks up even escaped references internally. The lane must not
+  # conclude from a lookup alone that a control variable was expanded.
+  printf '%s\n' '//127.0.0.1/:_authToken=\${PWD}' > "${STUB_HOME}/.npmrc"
+  run_live_gate "${l_bin}" install
+  if (( LAST_RC == 0 )); then
+    pass "${ver}: L5 escaped control-variable reference is literal"
+  else
+    fail "${ver}: L5 escaped reference rc=${LAST_RC} stderr=$(cat "${CASE}/stderr")"
+  fi
+  printf '%s\n' '//127.0.0.1/:_authToken=${CORP_TOKEN_VAR}' > "${STUB_HOME}/alternate.npmrc"
+  npm_config_userconfig="${STUB_HOME}/alternate.npmrc" CORP_TOKEN_VAR="${L5_TOKEN}" run_live_gate "${l_bin}" install
+  if (( LAST_RC == 100 )) && grep -qF 'user configuration expands ${CORP_TOKEN_VAR}' "${CASE}/stderr"; then
+    pass "${ver}: L5 caller-selected npmrc cannot grant variable names"
+  else
+    fail "${ver}: L5 caller-selected npmrc rc=${LAST_RC}"
+  fi
+  for selector_trial in unmarked agent unchecked; do
+    setup_live_case "${tag}_l5_global_selector_${selector_trial}" || exit 1
+    "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+      --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+    printf '{"name":"selected-global-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
+    printf '@corp:registry=%s/\n//127.0.0.1:%s/api/packages/org/npm/:_authToken=${CORP_TOKEN_VAR}\n' \
+      "${ORIGIN1}" "${PORT1}" > "${STUB_HOME}/selected-global.npmrc"
+    if [[ "${selector_trial}" == unchecked ]]; then
+      cp -- "${LAYOUT}/safe-gate-lib.sh" "${CASE}/original-gate-lib"
+      python3 -I "${ROOT}/tests/live/lane_config_oracle.py" --disable-global-authority "${LAYOUT}/safe-gate-lib.sh" || exit 1
+    fi
+    : > "${REQ_LOG}"
+    (
+      # Exercise globalconfig on its own, without the isolation helper's
+      # explicit prefix overriding the authority decision.
+      unset npm_config_prefix NPM_CONFIG_PREFIX
+      selector_agent=""
+      [[ "${selector_trial}" != agent ]] || selector_agent=1
+      LIVE_GATE_AGENT="${selector_agent}" npm_config_globalconfig="${STUB_HOME}/selected-global.npmrc" \
+        CORP_TOKEN_VAR="${L5_TOKEN}" run_live_secret_watch "${l_bin}" install @corp/auth-only@1.0.0
+      exit "${LAST_RC}"
+    )
+    selector_rc=$?
+    if [[ "${selector_trial}" == unchecked ]]; then
+      mv -- "${CASE}/original-gate-lib" "${LAYOUT}/safe-gate-lib.sh"
+      if (( selector_rc == 0 )) && [[ -f "${PROJ}/node_modules/@corp/auth-only/package.json" ]] \
+        && jq -se 'any(.[]; .auth_present and .status == 200 and (.decoded_path | endswith("/auth-only-1.0.0.tgz")))' "${REQ_LOG}" >/dev/null; then
+        pass "${ver}: L5 disabling global authority lets the selected file authenticate"
+      else
+        fail "${ver}: L5 global authority mutation did not reach authenticated publication (rc=${selector_rc})"
+      fi
+    elif (( selector_rc == 100 )) && [[ ! -s "${REQ_LOG}" && -f "${CASE}/leak-check" && ! -s "${CASE}/leak-check" ]] \
+      && [[ "$(grep -c '^safe: BLOCKED ' "${CASE}/stderr")" == 1 ]] \
+      && [[ "$(tail -n1 "${CASE}/stderr")" == 'safe: BLOCKED npm install [lane: project] — '*':_authToken '*"global configuration expands \${CORP_TOKEN_VAR}"*'; details: safe explain' ]] \
+      && ! grep -ralF -f <(printf '%s\n' "${L5_TOKEN}") "${CASE}" "${REQ_LOG}" >/dev/null; then
+      pass "${ver}: L5 caller-selected global npmrc cannot grant a credential (${selector_trial})"
+    else
+      fail "${ver}: L5 caller-selected global npmrc did not refuse safely (${selector_trial}, rc=${selector_rc})"
+    fi
+  done
+  for test_marker in '' 1; do
+    printf '%s\n' 'node-options=--title=550e8400-e29b-41d4-a716-446655440000' > "${STUB_HOME}/.npmrc"
+    SAFE_TEST_PTY_AGENT="${test_marker}" run_live_pty "${l_bin}" '' install
+    if (( LAST_RC == 100 )) && grep -q 'start-up setting node-options' "${CASE}/pty.out" && ! grep -q '\[y/N\]' "${CASE}/pty.out"; then
+      pass "${ver}: L5 startup setting refuses without a prompt (CLAUDECODE=${test_marker:-unset})"
+    else
+      fail "${ver}: L5 startup PTY rc=${LAST_RC} (CLAUDECODE=${test_marker:-unset})"
+    fi
+  done
+  : > "${STUB_HOME}/.npmrc"
+  npm_config_https_proxy='http://u:${CORP_TOKEN_VAR}@127.0.0.1/' run_live_gate "${l_bin}" install
+  if (( LAST_RC == 100 )) && grep -qF 'https-proxy in the env configuration expands ${CORP_TOKEN_VAR}' "${CASE}/stderr"; then
+    pass "${ver}: L5 env layer cannot expand a credential"
+  else
+    fail "${ver}: L5 env layer rc=${LAST_RC} stderr=$(cat "${CASE}/stderr")"
+  fi
+  run_live_gate "${l_bin}" install '--os=${CORP_TOKEN_VAR}'
+  if (( LAST_RC == 100 )) && grep -qF 'os in the cli configuration expands ${CORP_TOKEN_VAR}' "${CASE}/stderr"; then
+    pass "${ver}: L5 CLI layer cannot expand a credential"
+  else
+    fail "${ver}: L5 CLI layer rc=${LAST_RC} stderr=$(cat "${CASE}/stderr")"
+  fi
+  printf 'save-exact=${CORP_TOKEN_VAR}\n' > "${PROJ}/.npmrc"
+  run_live_gate "${l_bin}" install
+  if (( LAST_RC == 100 )) && grep -qE 'interpolation|expansion' "${CASE}/stderr"; then
+    pass "${ver}: L5 project npmrc cannot expand a credential"
+  else
+    fail "${ver}: L5 project npmrc rc=${LAST_RC} stderr=$(cat "${CASE}/stderr")"
+  fi
+
+  # Interpose only at binder entry, after the audit read the old npmrc.
+  # The wrapper changes the scratch home and execs the real binder with its
+  # arguments and descriptors intact.
+  for stage_trial in unmarked agent unchecked; do
+    setup_live_case "${tag}_l5_stage_${stage_trial}" || exit 1
+    "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+      --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+    printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${STUB_HOME}/.npmrc"
+    printf '{"name":"stage-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
+    cp -- "${PROJ}/package.json" "${CASE}/original-manifest"
+    mv -- "${LAYOUT}/safe-core" "${LAYOUT}/safe-core.real"
+    cat > "${LAYOUT}/safe-core" <<'STUB'
+#!/bin/bash
+if [[ "$1" == project-bind ]]; then
+  printf 'fetch-retries=7\n' >> "${0%/*}/../home/.npmrc" || exit 98
+fi
+exec "${0}.real" "$@"
+STUB
+    chmod +x "${LAYOUT}/safe-core"
+    if [[ "${stage_trial}" == unchecked ]]; then
+      cp -- "${LAYOUT}/safe-gate-lib.sh" "${CASE}/original-gate-lib"
+      python3 -I "${ROOT}/tests/live/lane_config_oracle.py" --disable-stage "${LAYOUT}/safe-gate-lib.sh" || exit 1
+    fi
+    stage_agent=""
+    [[ "${stage_trial}" != agent ]] || stage_agent=1
+    LIVE_GATE_AGENT="${stage_agent}" run_live_gate "${l_bin}" install @corp/lib@1.0.0
+    if [[ "${stage_trial}" == unchecked ]]; then
+      mv -- "${CASE}/original-gate-lib" "${LAYOUT}/safe-gate-lib.sh"
+      if (( LAST_RC == 0 )) && [[ -f "${PROJ}/node_modules/@corp/lib/package.json" ]]; then
+        pass "${ver}: L5 disabling the staging recheck lets the changed npmrc install"
+      else
+        fail "${ver}: L5 staging recheck mutation did not reach publication, rc=${LAST_RC}"
+      fi
+    elif (( LAST_RC == 100 )) && grep -qx 'fetch-retries=7' "${STUB_HOME}/.npmrc" \
+      && grep -qF 'npm staging configuration differs from the checked configuration' "${CASE}/stderr" \
+      && [[ "$(grep -c '^safe: BLOCKED ' "${CASE}/stderr")" == 1 ]] \
+      && [[ "$(tail -n1 "${CASE}/stderr")" == 'safe: BLOCKED npm install [lane: project] — '*'; details: safe explain' ]] \
+      && [[ ! -e "${PROJ}/node_modules" && ! -e "${PROJ}/package-lock.json" ]] \
+      && cmp -s "${PROJ}/package.json" "${CASE}/original-manifest"; then
+      pass "${ver}: L5 staging rejects a user npmrc changed before binding (${stage_trial})"
+    else
+      fail "${ver}: L5 staging change (${stage_trial}) rc=${LAST_RC} stderr=$(cat "${CASE}/stderr")"
+    fi
+  done
 
   # L7 (where this lane meets workspaces, ticket 1654): a workspace one of whose members is itself named in the
   # registered namespace, and a private package added to another member, through the whole gate with the real npm.
@@ -518,7 +894,7 @@ NPMRC
   printf '{"name":"web","version":"1.0.0","dependencies":{"@corp/ui":"1.0.0"}}\n' > "${PROJ}/packages/web/package.json"
   commit_live
   : > "${MARKS}"; : > "${REQ_LOG}"; : > "${LOG}"
-  run_live_gate "${node_dir}/bin" install -w web @corp/lib@1.0.0
+  run_live_gate "${l_bin}" install -w web @corp/lib@1.0.0
   if (( LAST_RC == 0 )) \
     && [[ -f "${PROJ}/node_modules/@corp/lib/package.json" ]] \
     && [[ -L "${PROJ}/node_modules/@corp/ui" && "$(realpath -- "${PROJ}/node_modules/@corp/ui")" == "$(realpath -- "${PROJ}/packages/ui")" ]] \
@@ -607,9 +983,94 @@ JSON
   fi
 done
 
+if [[ ! -x "${MISE}/26.13.0/bin/node" || ! -x "${MISE}/26.13.0/bin/npm" ]]; then
+  printf '# SKIP L5 mise bash launcher: Node 26.13.0 unavailable under %s\n' "${MISE}"
+fi
 if (( TESTED_VERSIONS == 0 )); then
+  if [[ "${SAFE_TEST_STRICT:-}" == 1 ]] || (( FAIL )); then
+    fail "no required npm runtime was tested"
+    exit 1
+  fi
   printf 'SKIP: neither npm 11.20.0 nor 12.2.1 installed under %s\n' "${MISE}"
   exit 0
+fi
+
+# Exercise mise's actual bash launcher with the default global npmrc of
+# a relocated Node. Copying Node gives it a scratch prefix even when it
+# resolves its own executable. The npm library is read from the installation.
+if [[ -x "${MISE}/26.13.0/bin/node" && -x "${MISE}/26.13.0/bin/npm" ]]; then
+  launcher_source="${MISE}/26.13.0"
+  launcher_install="${WORK}/launcher-node"
+  shim_bin="${WORK}/launcher-shims"
+  mkdir -p "${launcher_install}/"{bin,etc,lib} "${shim_bin}" || exit 1
+  cp --reflink=auto "${launcher_source}/bin/"{node,npm} "${launcher_install}/bin/" || exit 1
+  ln -s "${launcher_source}/lib/node_modules" "${launcher_install}/lib/node_modules" || exit 1
+  IFS= read -r launcher_header < "${launcher_source}/bin/npm"
+  if [[ "${launcher_header}" != '#!/usr/bin/env bash' && "${launcher_header}" != '#!/bin/bash' ]]; then
+    fail "L5 expected mise's bash npm launcher"
+    exit 1
+  fi
+  cat > "${shim_bin}/npm" <<'SHIM'
+#!/bin/bash
+# safe-gate-wrapper v1 tool=mise
+exit 98
+SHIM
+  cat > "${shim_bin}/mise" <<'MANAGER'
+#!/bin/bash
+[[ "$*" == "which npm" ]] || exit 98
+IFS= read -r launcher < "${0%/*}/launcher" || exit 98
+printf '%s\n' "$launcher"
+MANAGER
+  chmod +x "${shim_bin}/"{npm,mise}
+
+  for rc_layer in user global pwd; do
+    setup_live_case "launcher-${rc_layer}" || exit 1
+    "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
+      --id corp --ecosystem npm --origin "${ORIGIN1}" --namespace '@corp/*' >/dev/null || exit 1
+    printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${STUB_HOME}/.npmrc"
+    printf '{"name":"launcher-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
+    auth_rc="${STUB_HOME}/.npmrc"
+    auth_variable=CORP_TOKEN_VAR
+    # The user/PWD cases use the installed launcher only with no global
+    # npmrc at its prefix. The global case owns its prefix and config.
+    if [[ "${rc_layer}" == global ]]; then
+      printf '%s/bin/npm\n' "${launcher_install}" > "${shim_bin}/launcher"
+    else
+      if [[ -e "${launcher_source}/etc/npmrc" || -L "${launcher_source}/etc/npmrc" ]]; then
+        fail "L5 the installed launcher has a global npmrc outside the fixture"
+        exit 1
+      fi
+      printf '%s/bin/npm\n' "${launcher_source}" > "${shim_bin}/launcher"
+    fi
+    : > "${launcher_install}/etc/npmrc"
+    [[ "${rc_layer}" != global ]] || auth_rc="${launcher_install}/etc/npmrc"
+    [[ "${rc_layer}" != pwd ]] || auth_variable=PWD
+    printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=${%s}\n' "${PORT1}" "${auth_variable}" >> "${auth_rc}"
+    : > "${REQ_LOG}"
+    (
+      # The isolation helper pins a scratch prefix for general npm tests.
+      # This case needs npm to derive its global prefix from the actual Node.
+      unset npm_config_prefix NPM_CONFIG_PREFIX
+      CORP_TOKEN_VAR="${L5_TOKEN}" run_live_secret_watch "${shim_bin}" install @corp/auth-only@1.0.0
+      exit "${LAST_RC}"
+    )
+    LAST_RC=$?
+    if [[ "${rc_layer}" == pwd ]]; then
+      if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] && grep -qF 'expands ${PWD}' "${CASE}/stderr" \
+        && ! grep -ralF -f <(printf '%s\n' "${L5_TOKEN}") "${CASE}" "${REQ_LOG}" >/dev/null; then
+        pass "L5 mise bash launcher refuses a hidden PWD reference"
+      else
+        fail "L5 mise bash launcher PWD rc=${LAST_RC}"
+      fi
+    elif (( LAST_RC == 0 )) && [[ -f "${PROJ}/node_modules/@corp/auth-only/package.json" && -f "${CASE}/leak-check" && ! -s "${CASE}/leak-check" ]] \
+      && ! grep -ralF -f <(printf '%s\n' "${L5_TOKEN}") "${CASE}" "${REQ_LOG}" >/dev/null \
+      && jq -se 'any(.[]; .status == 200 and (.decoded_path | endswith("/@corp/auth-only"))) and
+                 any(.[]; .status == 200 and (.decoded_path | endswith("/auth-only-1.0.0.tgz")))' "${REQ_LOG}" >/dev/null; then
+      pass "L5 mise bash launcher authenticates from default ${rc_layer} npmrc"
+    else
+      fail "L5 mise bash launcher ${rc_layer} npmrc rc=${LAST_RC}"
+    fi
+  done
 fi
 
 # --- G (ticket 2330): the gate's OWN projection on a graph with bundled dependencies, under npm 12 ------------------------------------------
@@ -620,8 +1081,7 @@ fi
 # residual the spec states ("a remote tarball a registry package depends on can be downloaded to npm's cache during the projection before the graph check
 # refuses it; it is never unpacked into the project nor run"): a registry package that depends on a tarball URL, then on a tarball URL whose package
 # declares bundled dependencies, end as the lane's own refusal, with nothing written to the project and no script run.
-# The npm of each tag is the one that npm itself reports (the table above names 11.20.0 by another Node; this part does not rely on it).
-declare -A G_NODE_OF=([11.20.0]=26.13.0 [12.2.1]=24.22.1 [12.2.3]=26.13.1)
+# The npm of each tag is the one that npm itself reports.
 G_TESTED=0
 # a third loopback registry for G2/G3: registry packages that depend on a tarball URL (of a package of the first registry, with and without bundled dependencies)
 mkdir -p "${WORK}/reg3"
@@ -650,6 +1110,9 @@ for ver in 11.20.0 12.2.1 12.2.3; do
     continue
   fi
   G_TESTED=$((G_TESTED + 1))
+  if [[ "${ver}" == 12.2.3 ]]; then
+    check_token_control_observation "${node_dir}" "${ver}"
+  fi
   tag="npm-${ver}"
   # direct links to the Node and to npm's own CLI file, the form the lane follows (a version manager's reshim wrapper is not one)
   g_bin="${WORK}/g-bin-${ver}"
@@ -727,6 +1190,10 @@ for ver in 11.20.0 12.2.1 12.2.3; do
   done
 done
 if (( G_TESTED == 0 )); then
+  if [[ "${SAFE_TEST_STRICT:-}" == 1 ]] || (( FAIL )); then
+    fail "no required npm runtime was tested"
+    exit 1
+  fi
   printf 'SKIP: none of npm 11.20.0, 12.2.1, 12.2.3 is installed under %s for G\n' "${MISE}"
 fi
 

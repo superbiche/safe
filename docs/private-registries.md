@@ -102,14 +102,20 @@ follow-up: [Superbiche/Tasks/752](https://superbiche.fibery.io/Superbiche/Tasks/
 
 ### Credentials
 
-Safe **never reads, stores or forwards a registry credential**. The package
-manager fetches with its own credentials: npm's `.npmrc` token, Go's `GOAUTH`
-(default `~/.netrc`), pip's and uv's `~/.netrc` or the inline credentials of
-the argv index URL. Under the Python isolation a credential kept in a pip or
-uv configuration file is not read, so use `~/.netrc` or the index URL. The lane
-itself makes no registry request, apart from the Python namesake probe of the
-other argv indexes and PyPI. A missing credential surfaces as the manager's
-own error. Every identity the lane prints goes through the
+The package manager fetches with its own credentials. For the npm project
+lane, safe can carry an exported credential variable referenced by the
+operator's user or global npmrc. Safe discovers variable names through the
+selected npm's config loader and passes the set values in the lane's process
+environment. The pipe and process environment carry the bytes in memory.
+Safe keeps them out of launch arguments, environment files, and audit records.
+Npm expands the reference and decides when to send the credential.
+
+Go uses `GOAUTH` (default `~/.netrc`). Pip and uv use `~/.netrc` or the inline
+credentials of the argv index URL. Under Python isolation, a credential kept
+in a pip or uv configuration file is unavailable to the manager, so use
+`~/.netrc` or the index URL. The Python namesake probe asks the other argv
+indexes and PyPI. A missing credential surfaces as the manager's
+authentication failure. The lane prints identities in their
 credential-stripping canonical form.
 
 ## Install-gate outcomes
@@ -171,9 +177,9 @@ The lane runs before the package manager is delegated to:
   scope (`@scope:registry`) to its canonical registered origin (with or without a
   single trailing slash); the default `registry` remains the canonical public
   registry. Before projection, the lane probes npm's effective registry mappings
-  through npm's own `@npmcli/config` loader across snapshot, projection, and
-  frozen environments (stripping inline credentials inside Node so no secret
-  leaves the process) and enforces ruling a43: any registered scope not mapped to
+  through npm's own `@npmcli/config` loader across the snapshot, projection,
+  and frozen check, and rechecks them in staging. It strips inline credentials
+  inside Node before returning a registry mapping to the gate and enforces ruling a43: any registered scope not mapped to
   its registered origin blocks 104 before projection runs. Registered private
   namespaces are appended to npm's `--min-release-age-exclude` filter and
   asserted back so private packages are not subjected to the public cooldown.
@@ -379,6 +385,11 @@ Then configure each client:
 - **npm:** map the scope in `.npmrc` (required: without it every npm project
   operation on the host BLOCKs):
   `@superbiche-private:registry=https://git.superbiche.me:8443/api/packages/superbiche-packages/npm/`.
+  In the operator's default user or global npmrc, the matching auth key can
+  take its value from a vault-exported variable, for example
+  `//git.superbiche.me:8443/api/packages/superbiche-packages/npm/:_authToken=${FORGEJO_REGISTRY_TOKEN}`.
+  The conventional names `NPM_TOKEN` and `NODE_AUTH_TOKEN` also work in
+  exactly that case.
 - **Go:** use `GONOSUMDB=superbiche.me` with the Forgejo proxy first in
   `GOPROXY`. Local `file://` module trees may come before it:
 

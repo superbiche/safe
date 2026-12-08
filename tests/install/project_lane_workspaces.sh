@@ -59,7 +59,7 @@ mkdir -p "${RUN_CFG_DIR}"
 printf '{"install":{"cooldown_days":0}}\n' > "${RUN_CFG_DIR}/config.json"
 
 # --- Stand-in node + npm-cli.js (quoted heredocs, absolute paths & builtins only) ---
-# Driven via files in STUB_STATE (not env vars, because safe_gate_lane_build_env uses env -i!).
+# Driven via files in STUB_STATE because the lane supplies a restricted environment.
 cat > "${FAKEBIN}/node" <<'STUB'
 #!/usr/bin/env bash
 set -eu
@@ -67,7 +67,13 @@ STATE_DIR="__STUB_STATE__"
 # Case A: lane-probe.cjs <npmDir> <mode>
 if [[ "${1:-}" == */lane-probe.cjs ]]; then
   mode="${3:-}"
+  if [[ "${mode}" == config-stage || "${mode}" == npm-run ]]; then shift 4; exec "$@"; fi
   body="$(/usr/bin/cat)"
+  if [[ "${mode}" == config-discover || "${mode}" == config-audit ]]; then
+    source "${0%/*}/lane-config-stub.sh"
+    safe_test_lane_config_reply "$1" "$2" "${mode}" "${body}"
+    exit $?
+  fi
   case "${mode}" in
     deref)
       tok="$(/usr/bin/jq -r '.token // ""' <<<"${body}")"
@@ -241,6 +247,7 @@ fi
 exit 2
 STUB
 sed -i "s|__STUB_STATE__|${STUB_STATE}|g" "${FAKEBIN}/node"
+cp -- "${ROOT}/tests/lib/lane-config-stub.sh" "${FAKEBIN}"
 chmod +x "${FAKEBIN}/node"
 
 cat > "${FAKE_NPM_DIR}/bin/npm-cli.js" <<'STUB'

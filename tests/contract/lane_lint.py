@@ -75,7 +75,7 @@ STATE = {
                                           "safe_gate_project_lane_in_subshell"}},
     "SAFE_GATE_LANE_REFUSAL_KIND": {"*": {"safe_gate_project_lane_refuse", "safe_gate_project_lane_refuse_kind"}},
     "SAFE_GATE_LANE_PHASE": {"routing": {"safe_gate_project_lane_in_subshell"}, "judging": {"safe_gate_project_lane_run"}},
-    "SAFE_GATE_LANE_CONFIG_NEVER": {"0": {"safe_gate_project_lane_in_subshell"}, "1": {"safe_gate_project_lane_config_seen"}},
+    "SAFE_GATE_LANE_CONFIG_NEVER": {"0": {"safe_gate_project_lane_in_subshell"}, "1": {"safe_gate_lane_config_issue"}},
     # R12: what the scan after the lane rests on (what the lane published, which project) is written by the runner, and cleared at the entry
     "SAFE_GATE_LANE_FACT_PUBLISHED": {"": {"safe_gate_project_lane_in_subshell"}, "tree": {"safe_gate_project_lane_run"},
                                       "lockfile": {"safe_gate_project_lane_run"}},
@@ -143,7 +143,7 @@ PIN_BOUNDED = {"safe_gate_project_lane_pin_core", "safe_gate_project_lane_pin_he
                "safe_gate_project_lane_pin_ask_npm", "safe_gate_project_lane_pin_lookup", "safe_gate_npm_delegate_run"}
 
 # R11
-NPM_OWNERS = {"safe_gate_lane_npm_in", "safe_gate_project_lane_run", "safe_gate_project_lane_frozen_probe", "safe_gate_project_lane_frozen_check"}
+NPM_OWNERS = {"safe_gate_lane_npm_in", "safe_gate_project_lane_run", "safe_gate_project_lane_frozen_check"}
 NPM_FIRST_WORDS = {"config", "--package-lock-only", "ci"}
 SCRIPT_TEXT = "safe_gate_project_lane_scripts_lines"
 SCRIPT_WORDS = re.compile(r"(?<![A-Za-z0-9_\-])(rebuild|run-script|install-scripts|approve-scripts|--allow-scripts|--strict-allow-scripts|"
@@ -407,8 +407,6 @@ def main(path, doc=None):
             problems.append(f"{number}:{fn}:R11: npm is started outside the owners that carry --ignore-scripts")
         if launches and not FN.match(text) and "--ignore-scripts" not in bare.split():
             problems.append(f"{number}:{fn}:R11: an npm of the lane is started without --ignore-scripts")
-        if fn == RUNNER and re.search(r'-- "\$\{SAFE_GATE_LANE_NPM\[@\]\}"', text) and "${frozen_args[@]}" not in text:
-            problems.append(f"{number}:{fn}:R11: the binder is given something other than the frozen command")
         if "one-shot-store" in text and fn not in PIN_CORE_USERS:
             problems.append(f"{number}:{fn}:R9: the standing decision's store is named outside the two questions")
         if re.search(r"(?:^|[;&|({]|\bthen\b|\bdo\b|\belse\b)\s*(?:return|exit)\s+25[23](?![0-9])", bare):
@@ -439,6 +437,17 @@ def main(path, doc=None):
     for n, fn, t, b in lane:
         if command_at(b, FINISH) and not FN.match(t) and fn not in FINISH_CALLERS:
             problems.append(f"{n}:{fn}:R12: the finishing path is started outside the entry and the signal handler")
+    # Identify the tree binding independently of the options it must carry.
+    binder_commands = [(n, t, b) for n, fn, t, b in lane if fn == RUNNER and 'bind_cmd+=(' in b
+                       and '${live_args[@]}' in t and '--files-only' not in b]
+    if len(binder_commands) != 1:
+        problems.append(f"0:{RUNNER}:R11: expected one binder command for a tree installation")
+    else:
+        number, text, bare = binder_commands[0]
+        if (not re.search(r'(?<!\S)--env-fd\s+3(?!\S)', bare)
+                or 'config-stage "${config_input}"' not in text
+                or '"${SAFE_GATE_LANE_NPM[@]}" "${frozen_args[@]}"' not in text):
+            problems.append(f"{number}:{RUNNER}:R11: the binder must take the environment, check staging config and run the frozen command")
     # R12/R13, over the whole file (the shared helpers included, not only the lane's own functions): the scan and the writer are called
     # only from the finishing path, the finishing path only from its callers
     for n, fn, t in logical:
