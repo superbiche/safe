@@ -3542,7 +3542,11 @@ safe_gate_npm_lockdiff_config_audit() {
       if [[ -n "${SAFE_DIR:-}" && -f "${SAFE_DIR}/safe-scanner.mjs" ]]; then
         real_env="$(jq -cn --argjson base "${real_env}" --arg v "${SAFE_DIR}/safe-scanner.mjs" '$base + {AUBE_SECURITY_SCANNER: $v}')"
       fi
-      proj_env='{"SAFE_GATE_LOCKDIFF_PROJECTION":"1"}'
+      # The projection is launched as the delegate is (safe_gate_npm_delegate_run, ticket 2882): it gets the real command's script-policy
+      # scrub and scanner variable. Only the directory and the projection's marker tell the two runs apart (the marker reaches npm only
+      # where the library is sourced without the dispatcher; modelled for both).
+      proj_unset="$(jq -c '.unset' <<<"${scrub_json}" 2>/dev/null)" || proj_unset='[]'
+      proj_env="$(jq -cn --argjson base "${real_env}" '$base + {SAFE_GATE_LOCKDIFF_PROJECTION: "1"}' 2>/dev/null)" || proj_env='{"SAFE_GATE_LOCKDIFF_PROJECTION":"1"}'
     fi
 
     # Anchor the in-Node project load to the launcher's project report on the

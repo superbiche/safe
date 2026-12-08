@@ -765,19 +765,36 @@ NPMRC
     fail "${ver}: L_lockdiff_user_projection_marker_refuses rc=${LAST_RC} err=$(cat "${CASE}/stderr")"
   fi
 
-  # --- D4: Scrubbed script-policy var referenced from default user .npmrc refuses on Caller A ---
+  # --- D4: a script-policy variable the gate scrubs, referenced from the default user .npmrc ---
+  # Since ticket 2882 the projection is launched as the delegate is: the variable is scrubbed for the projection as for the real
+  # command, so the two loads agree and the reference passes as any other reference of the operator's own npmrc does. (Before, the
+  # projection kept the variable and the audit refused the difference.)
   setup_case "${tag}_d4_scrubbed_var" || exit 1
   write_dedupe_project "${ORIGIN2}/"
   printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=${NPM_CONFIG_ALLOW_SCRIPTS}\n' "${PORT1}" >> "${STUB_HOME}/.npmrc"
-  : > "${REQ_LOG}"
   run_gate "${l_bin}" "NPM_CONFIG_ALLOW_SCRIPTS=madeup-scrub-val" -- dedupe
-  if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
-    && [[ "$(final_err_line)" == *':_authToken'* ]] \
-    && [[ "$(final_err_line)" == *'differs between the project and the projection'* ]] \
+  if (( LAST_RC == 0 )) && ! grep -Fq 'differs between the project and the projection' "${CASE}/stderr" \
     && ! grep -Fq 'madeup-scrub-val' "${CASE}/stderr"; then
-    pass "${ver}: L_lockdiff_d4_scrubbed_script_env_refuses"
+    pass "${ver}: L_lockdiff_d4_scrubbed_script_env_agrees_in_both_runs"
   else
-    fail "${ver}: L_lockdiff_d4_scrubbed_script_env_refuses rc=${LAST_RC} err=$(cat "${CASE}/stderr")"
+    fail "${ver}: L_lockdiff_d4_scrubbed_script_env_agrees_in_both_runs rc=${LAST_RC} err=$(cat "${CASE}/stderr")"
+  fi
+
+  # The same reference on the registry that wants the token, the scrubbed variable holding the VALID token: what the audit's model
+  # says of the projection must be what the projection gets. The audit lets the command through (a request arrives), and no request
+  # is authenticated: neither run received the variable. A projection launched with the caller's own environment would fetch the
+  # packument with the valid token (a 200) while the real command would not: the divergence the audit exists to refuse.
+  setup_case "${tag}_d4_scrubbed_token" || exit 1
+  write_dedupe_project "${ORIGIN1}/"
+  printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=${NPM_CONFIG_IGNORE_SCRIPTS}\n' "${PORT1}" >> "${STUB_HOME}/.npmrc"
+  : > "${REQ_LOG}"
+  run_gate "${l_bin}" "NPM_CONFIG_IGNORE_SCRIPTS=${TEST_TOKEN}" -- dedupe
+  if (( LAST_RC == 100 )) && [[ "$(final_err_line)" == *'lock-diff projection failed'* ]] \
+    && jq -se 'length > 0 and all(.[]; .status != 200)' "${REQ_LOG}" >/dev/null 2>&1 \
+    && ! grep -ralF -f <(printf '%s\n' "${TEST_TOKEN}") "${CASE}" "${REQ_LOG}" >/dev/null 2>&1; then
+    pass "${ver}: L_lockdiff_d4_scrubbed_token_reaches_neither_run"
+  else
+    fail "${ver}: L_lockdiff_d4_scrubbed_token_reaches_neither_run rc=${LAST_RC} reqs=$(cat "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
   fi
 
   # --- Alternate config / project globalconfig redirect refuses ---
