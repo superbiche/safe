@@ -3279,7 +3279,7 @@ SAFE_GATE_LOCKDIFF_AUDIT_TIMEOUT=15
 # Closed list of cause codes that the `config-lockdiff` probe mode can emit.
 # Kept aligned with the probe and held by tests/install/run.sh.
 safe_gate_npm_lockdiff_config_causes() {
-  printf '%s\n' untrusted_expansion alternate_config relative_tls_file parity projection_parity changed_config
+  printf '%s\n' untrusted_expansion alternate_config relative_tls_file parity projection_parity changed_config runtime_mismatch unreadable_config
 }
 
 # Single wording function for configuration audit refusals on the older
@@ -3315,6 +3315,14 @@ safe_gate_npm_lockdiff_config_cause_detail() {
     changed_config)
       SAFE_GATE_LOCKDIFF_CONFIG_DETAIL="npm configuration file (${key}) changed during the configuration check"
       SAFE_GATE_LOCKDIFF_CONFIG_REMEDY="retry once configuration changes finish"
+      ;;
+    runtime_mismatch)
+      SAFE_GATE_LOCKDIFF_CONFIG_DETAIL="the npm this command starts does not match the npm whose configuration was read (${key}; audit-infrastructure breakage, not a package finding)"
+      SAFE_GATE_LOCKDIFF_CONFIG_REMEDY="ensure npm and its Node binary resolve to the same installation on PATH and retry — safe doctor"
+      ;;
+    unreadable_config)
+      SAFE_GATE_LOCKDIFF_CONFIG_DETAIL="npm's ${layer} configuration file could not be read (audit-infrastructure breakage, not a package finding)"
+      SAFE_GATE_LOCKDIFF_CONFIG_REMEDY="fix permissions or syntax of the ${layer} npm configuration file and retry — safe doctor"
       ;;
     *)
       SAFE_GATE_LOCKDIFF_CONFIG_DETAIL="npm's configuration audit returned an unknown result (audit-infrastructure breakage, not a package finding)"
@@ -3501,6 +3509,17 @@ safe_gate_npm_lockdiff_config_audit() {
     proj_env='{"SAFE_GATE_LOCKDIFF_PROJECTION":"1"}'
   fi
 
+  # Anchor the in-Node project load to the launcher's project report on the
+  # four public keys that identify the npm installation and its config files.
+  # Nothing else of SAFE_GATE_LOCKDIFF_CONFIG_JSON travels to the probe.
+  local launcher_json=""
+  launcher_json="$(jq -c '{
+    "npm-version": (if has("npm-version") then .["npm-version"] else null end),
+    "prefix": (if has("prefix") then .["prefix"] else null end),
+    "globalconfig": (if has("globalconfig") then .["globalconfig"] else null end),
+    "userconfig": (if has("userconfig") then .["userconfig"] else null end)
+  }' <<<"${SAFE_GATE_LOCKDIFF_CONFIG_JSON:-null}" 2>/dev/null)" || launcher_json='null'
+
   local proj_count="${#proj_argv[@]}"
   if ! safe_gate_lane_write_probe_script "${probe_dir}/lane-probe.cjs" \
     || ! jq -cn \
@@ -3512,7 +3531,8 @@ safe_gate_npm_lockdiff_config_audit() {
       --argjson realEnv "${real_env}" \
       --argjson projectionUnset "${proj_unset}" \
       --argjson projectionEnv "${proj_env}" \
-      '$ARGS.positional as $argv | {$projectDir, $scratchDir, $ignore, $realUnset, $realEnv, $projectionUnset, $projectionEnv,
+      --argjson launcher "${launcher_json}" \
+      '$ARGS.positional as $argv | {$projectDir, $scratchDir, $ignore, $realUnset, $realEnv, $projectionUnset, $projectionEnv, $launcher,
          projectionArgv: $argv[:$count], realArgv: $argv[$count:]}' \
       --args -- "${proj_argv[@]}" "${real_argv[@]}" > "${probe_dir}/config.in" 2>/dev/null; then
     rm -rf -- "${probe_dir}"
@@ -3551,7 +3571,8 @@ safe_gate_npm_lockdiff_config_audit() {
     return 100
   fi
   if (( rc != 0 )) || ! jq -es 'length == 1 and (.[0] | type == "object" and
-      ((.ok == true and (has("cause") | not)) or ((.cause | type == "string") and (.key | type == "string"))))' \
+      ((.ok == true and (has("cause") | not))
+        or ((.cause | type == "string") and ((.key | type == "string") or (.cause == "unreadable_config" and (.layer | type == "string"))))))' \
       <<<"${out_json}" >/dev/null 2>&1; then
     safe_gate_err "safe: BLOCKED npm ${subcommand} — npm configuration audit failed or returned an unreadable result (audit-infrastructure breakage, not a package finding); fix npm configuration and retry — safe doctor; details: safe explain"
     return 100
@@ -3561,12 +3582,70 @@ safe_gate_npm_lockdiff_config_audit() {
   fi
 
   cause="$(jq -er '.cause | strings' <<<"${out_json}" 2>/dev/null)" || cause="unknown"
-  key="$(jq -er '.key | strings' <<<"${out_json}" 2>/dev/null)" || key="unknown"
+  key="$(jq -r '.key // ""' <<<"${out_json}" 2>/dev/null)" || key=""
   layer="$(jq -r '.layer // ""' <<<"${out_json}" 2>/dev/null)" || layer=""
   variable="$(jq -r '.variable // ""' <<<"${out_json}" 2>/dev/null)" || variable=""
   safe_gate_npm_lockdiff_config_cause_detail "${cause}" "${key}" "${layer}" "${variable}" || true
   safe_gate_err "safe: BLOCKED npm ${subcommand} — ${SAFE_GATE_LOCKDIFF_CONFIG_DETAIL}; ${SAFE_GATE_LOCKDIFF_CONFIG_REMEDY}; details: safe explain"
   return 100
+}
+
+# Verify that the prepared scratch yields the same public npm configuration
+# through the launcher itself as the project did (SAFE_GATE_LOCKDIFF_CONFIG_JSON,
+# from safe_gate_npm_lockdiff_effective_config). This holds the launcher's own
+# view of both directories: a version manager's shim can start a different npm
+# installation or inject a different per-project environment in the scratch
+# (which holds no .mise.toml or .tool-versions) than in the project, and
+# directory-dependent settings also diverge here. Hidden keys, expansions,
+# relative TLS paths, and installation anchoring are held by the in-Node audit
+# (safe_gate_npm_lockdiff_config_audit) that runs before this check.
+safe_gate_npm_lockdiff_config_parity() {
+  local scratch="$1" subcommand="$2"
+  shift 2
+  local real_npm="" scratch_json="" differing=""
+
+  real_npm="$(safe_gate_resolve_real npm)" || real_npm=""
+  if [[ -z "${real_npm}" ]]; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — projected npm config probe cannot resolve npm (audit-infrastructure breakage, not a package finding); rerun install.sh; details: safe explain"
+    return 100
+  fi
+  local had_oldpwd=0 ambient_oldpwd=""
+  if [[ -n "${OLDPWD+x}" ]]; then
+    had_oldpwd=1
+    ambient_oldpwd="${OLDPWD}"
+  fi
+  if scratch_json="$(
+    cd -- "${scratch}" || exit 125
+    safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
+    safe_gate_npm_probe_run "${real_npm}" config list \
+      --package-lock-only --ignore-scripts --no-audit --no-fund "$@" --json 2>/dev/null
+  )"; then
+    :
+  else
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — projected npm config probe failed (audit-infrastructure breakage, not a package finding); fix npm configuration and retry — safe doctor; details: safe explain"
+    return 100
+  fi
+  if ! jq -e 'type == "object"' <<<"${scratch_json}" >/dev/null 2>&1; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — projected npm config probe returned an unreadable result (audit-infrastructure breakage, not a package finding); fix npm configuration and retry — safe doctor; details: safe explain"
+    return 100
+  fi
+  if differing="$(jq -rn \
+    --argjson project "${SAFE_GATE_LOCKDIFF_CONFIG_JSON:-null}" \
+    --argjson projected "${scratch_json}" '
+    [ (($project | keys) + ($projected | keys)) | unique | .[]
+      | select($project[.] != $projected[.]) ]
+    | join(", ")
+  ' 2>/dev/null)"; then
+    :
+  else
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — npm config cannot be compared between the project and the lock-diff projection (audit-infrastructure breakage, not a package finding); rerun install.sh and retry; details: safe explain"
+    return 100
+  fi
+  if [[ -n "${differing}" ]]; then
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — effective npm config differs between the project and the lock-diff projection (${differing}); a directory-dependent setting (\${PWD}, relative paths) or a launcher that starts another npm or environment inside the projection cannot be mirrored; make those values absolute or pin one npm installation across both directories and retry; details: safe explain"
+    return 100
+  fi
+  return 0
 }
 
 # npm resolves a userconfig/globalconfig path against the cwd unless it is
@@ -4092,10 +4171,19 @@ safe_gate_npm_lockdiff_preflight() {
     rm -rf -- "${scratch}"
     return "${rc}"
   fi
-  # Last preparation step before the projection runs: the scratch is complete,
+  # Last preparation steps before the projection runs: the scratch is complete,
   # so npm's own @npmcli/config loader audits both the project and the
-  # projection, hidden keys included, under the environment each run receives.
+  # projection, hidden keys included, under the environment each run receives,
+  # and the launcher parity check confirms the launcher itself sees the same
+  # public npm and environment in both directories.
   if safe_gate_npm_lockdiff_config_audit "${project_dir}" "${scratch}" "${subcommand}" lockdiff "$@"; then
+    :
+  else
+    rc=$?
+    rm -rf -- "${scratch}"
+    return "${rc}"
+  fi
+  if safe_gate_npm_lockdiff_config_parity "${scratch}" "${subcommand}" "$@"; then
     :
   else
     rc=$?
@@ -4447,6 +4535,7 @@ safe_gate_npm_lock_only_route_in() {
   fi
   [[ "${npmrc_sum}" == absent ]] || npmrc_sum="sha256:${npmrc_sum}"
   safe_gate_npm_lockdiff_config_audit "${project_dir}" "${proj}" "${subcommand}" lock-only "$@" || return $?
+  safe_gate_npm_lockdiff_config_parity "${proj}" "${subcommand}" "$@" || return $?
   # npm's effective settings for the projection, read in the copy with the projection's exact command line: the invariants hold.
   rc=0
   route_config="$(
@@ -5776,6 +5865,10 @@ if (mode === 'npm-run') {
   const runtimeEnv = { ...process.env }
   const layers = ['builtin', 'global', 'user', 'project', 'env', 'cli']
   const expandLayers = layers.slice(1)
+  // Lockdiff-only cause codes kept above inspectReferences so the project
+  // lane's closed cause-vocabulary drift check stays scoped to lane causes.
+  const LOCKDIFF_CAUSE_RUNTIME = 'runtime_mismatch'
+  const LOCKDIFF_CAUSE_UNREADABLE = 'unreadable_config'
   // What a diagnostic may print of a key or a variable name. A registry key
   // (//host/path/:setting) is reduced to its host and its setting: a path or a
   // user part can hold a secret. Used for every label the probe emits.
@@ -6091,6 +6184,21 @@ if (mode === 'npm-run') {
       const realWithPwd = await loadWith(input.projectDir, input.realArgv, input.projectDir, input.realUnset || [], input.realEnv || {})
       const realNoPwd = await loadWith(input.projectDir, input.realArgv, undefined, ['PWD', ...(input.realUnset || [])], input.realEnv || {})
       const proj = await loadWith(input.scratchDir, input.projectionArgv, input.scratchDir, input.projectionUnset || [], input.projectionEnv || {})
+      for (const cfg of [real, proj]) {
+        for (const layer of ['project', 'user', 'global', 'builtin']) {
+          const entry = cfg.data.get(layer)
+          if (entry && entry.loadError && entry.loadError.code !== 'ENOENT') {
+            return out({ cause: LOCKDIFF_CAUSE_UNREADABLE, key: safeLabel(layer), layer: safeLabel(layer) })
+          }
+        }
+      }
+      const anchorKeys = ['npm-version', 'prefix', 'globalconfig', 'userconfig']
+      const launcher = input.launcher
+      for (const key of anchorKeys) {
+        if (!launcher || typeof launcher !== 'object' || typeof launcher[key] !== 'string' || launcher[key] === '' || !equal(real.get(key), launcher[key])) {
+          return out({ cause: LOCKDIFF_CAUSE_RUNTIME, key: safeLabel(key) })
+        }
+      }
       for (const cfg of [real, proj]) {
         const observed = inspectReferences(cfg, refOpts)
         if (observed.cause) return out(observed)

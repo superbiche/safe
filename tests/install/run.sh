@@ -553,9 +553,18 @@ if [[ "${tool}" == "npm" && "${1:-}" == "config" && "${2:-}" == "list" ]]; then
       esac
     done
     plo_json="{\"package-lock-only\":${stub_plo}}"
+    launcher_ver_json='{}'
+    if [[ -n "${NPM_STUB_SCRATCH_VERSION:-}" ]]; then
+      if [[ -n "${NPM_STUB_PROJECT_DIR:-}" && "$(pwd -P)" == "${NPM_STUB_PROJECT_DIR}" ]]; then
+        launcher_ver_json='{"npm-version":"12.0.0"}'
+      else
+        launcher_ver_json="$(jq -cn --arg v "${NPM_STUB_SCRATCH_VERSION}" '{"npm-version": $v}')"
+      fi
+    fi
     jq -cn --argjson a "${effective_json}" --argjson b "${registry_json}" --argjson c "${platform_json}" --argjson r "${release_json}" \
       --argjson d "${cwd_json}" --argjson e "${files_json}" --argjson g "${global_json}" --argjson h "${git_json}" --argjson p "${plo_json}" \
-      '$b * $p * $e * $c * $d * $r * $a * $g * $h' 2>/dev/null \
+      --argjson v "${launcher_ver_json}" \
+      '$b * $p * $e * $c * $d * $r * $a * $g * $h * $v' 2>/dev/null \
       || printf '%s\n' "${effective_json}"
   else
     printf 'package-lock=true\nignore-scripts=true\n'
@@ -3803,12 +3812,55 @@ case_npm_lockdiff_refuses_cwd_dependent_config() {
   printf '%s\n' "${lock}" > "${WORK_DIR}/package-lock.json"
   NPM_LOCK_MUTATION_JSON="${lock}" SAFE_INSTALL_TEST_SCRIPT='npm dedupe' run_zsh
   assert_status 100 "$FUNCNAME" || return
-  assert_err_contains_fragment 'npm configuration differs between the project and the projection (cache)' "$FUNCNAME" || return
-  assert_err_contains_fragment 'make cache independent of the working directory and the projection environment, then retry' "$FUNCNAME" || return
+  assert_err_contains_fragment 'effective npm config differs between the project and the lock-diff projection (cache)' "$FUNCNAME" || return
+  assert_err_contains_fragment 'make those values absolute or pin one npm installation across both directories and retry' "$FUNCNAME" || return
   [[ "$(err_lines)" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME"; return 1; }
   # The projection must not run on a config the audit cannot vouch for.
   assert_log_not_contains_fragment $'PROJECTION\tnpm\t' "$FUNCNAME" || return
   assert_count 0 $'REAL\tnpm\tdedupe' "${LOG_FILE}" "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+case_npm_lockdiff_parity_catches_launcher_divergence_in_scratch() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  # C1 (ticket 2828): when the launcher starts a different npm installation
+  # inside the prepared scratch (e.g. a version-manager shim selecting another
+  # npm where no .mise.toml/.tool-versions exists), the in-Node audit (which
+  # runs one installation resolved in the project) answers ok, and
+  # safe_gate_npm_lockdiff_config_parity must still refuse on all three routes
+  # (dedupe, prune, and lockfile-only) with zero projection or real run.
+  local verb proj_phys=""
+  for verb in dedupe prune; do
+    prepare_lockdiff_case "npm-lockdiff-parity-launcher-${verb}"
+    lane_off
+    install_lockdiff_package kept 1.0.0
+    printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
+    local lock='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/kept":{"version":"1.0.0"}}}'
+    printf '%s\n' "${lock}" > "${WORK_DIR}/package-lock.json"
+    proj_phys="$(cd -- "${WORK_DIR}" && pwd -P)"
+    NPM_STUB_PROJECT_DIR="${proj_phys}" NPM_STUB_SCRATCH_VERSION="11.9.0" \
+      NPM_LOCK_MUTATION_JSON="${lock}" SAFE_INSTALL_TEST_SCRIPT="npm ${verb}" run_zsh
+    assert_status 100 "$FUNCNAME (${verb})" || return
+    assert_err_contains_fragment 'effective npm config differs between the project and the lock-diff projection (npm-version)' "$FUNCNAME (${verb})" || return
+    assert_err_contains_fragment 'launcher that starts another npm or environment inside the projection' "$FUNCNAME (${verb})" || return
+    [[ "$(err_lines)" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME (${verb} lines)"; return 1; }
+    assert_log_not_contains_fragment $'PROJECTION\tnpm\t' "$FUNCNAME (${verb})" || return
+    assert_count 0 $'REAL\tnpm\t'"${verb}" "${LOG_FILE}" "$FUNCNAME (${verb})" || return
+    assert_project_lockfile_is "${lock}" "$FUNCNAME (${verb})" || return
+  done
+
+  prepare_lock_only_case "npm-lock-only-parity-launcher"
+  proj_phys="$(cd -- "${WORK_DIR}" && pwd -P)"
+  NPM_STUB_PROJECT_DIR="${proj_phys}" NPM_STUB_SCRATCH_VERSION="11.9.0" \
+    SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCK_MUTATION_JSON="${LOCK_ONLY_AFTER}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+  assert_status 100 "$FUNCNAME (lock-only)" || return
+  assert_err_contains_fragment 'effective npm config differs between the project and the lock-diff projection (npm-version)' "$FUNCNAME (lock-only)" || return
+  assert_err_contains_fragment 'launcher that starts another npm or environment inside the projection' "$FUNCNAME (lock-only)" || return
+  [[ "$(grep -c '^safe: BLOCKED ' "${ERR_FILE}")" -eq 1 ]] && [[ "$(tail -n 1 "${ERR_FILE}")" == 'safe: BLOCKED npm install — '* ]] || { cat "${ERR_FILE}" >&2; fail "$FUNCNAME (lock-only lines)"; return 1; }
+  assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME (lock-only)" || return
+  assert_count 0 $'REAL\tnpm\tinstall' "${LOG_FILE}" "$FUNCNAME (lock-only)" || return
+  assert_project_lockfile_is "${LOCK_ONLY_BEFORE}" "$FUNCNAME (lock-only)" || return
   pass "$FUNCNAME"
 }
 
@@ -3831,15 +3883,27 @@ case_npm_lockdiff_refuses_hidden_config_expansion() {
   local closed_check=""
   closed_check="$(bash -c '
     source "$1"
+    source "$2"
     causes="$(safe_gate_npm_lockdiff_config_causes)"
+    stub_causes="$(safe_test_lockdiff_config_causes)"
     [[ -n "${causes}" ]] || { echo "empty causes"; exit 1; }
+    [[ "$(printf "%s\n" ${causes} | sort)" == "$(printf "%s\n" ${stub_causes} | sort)" ]] || {
+      echo "stub causes mismatch: gate=${causes} stub=${stub_causes}"; exit 1
+    }
     while IFS= read -r c; do
       [[ -n "${c}" ]] || continue
       if ! safe_gate_npm_lockdiff_config_cause_detail "${c}" "//registry.example/:_authToken" "project" "VAR_X"; then
         echo "missing arm: ${c}"; exit 1
       fi
       text="${SAFE_GATE_LOCKDIFF_CONFIG_DETAIL}; ${SAFE_GATE_LOCKDIFF_CONFIG_REMEDY}"
-      [[ "${text}" == *"//registry.example/:_authToken"* ]] || { echo "missing key for ${c}: ${text}"; exit 1; }
+      if [[ "${c}" == "unreadable_config" ]]; then
+        [[ "${text}" == *"project"* && "${text}" == *"audit-infrastructure breakage, not a package finding"* ]] || { echo "bad unreadable_config text: ${text}"; exit 1; }
+      else
+        [[ "${text}" == *"//registry.example/:_authToken"* ]] || { echo "missing key for ${c}: ${text}"; exit 1; }
+        if [[ "${c}" == "runtime_mismatch" ]]; then
+          [[ "${text}" == *"audit-infrastructure breakage, not a package finding"* ]] || { echo "bad runtime_mismatch text: ${text}"; exit 1; }
+        fi
+      fi
       if grep -qiE "\b(lane|carry|snapshot)\b" <<<"${text}"; then
         echo "forbidden word in ${c}: ${text}"; exit 1
       fi
@@ -3848,7 +3912,7 @@ case_npm_lockdiff_refuses_hidden_config_expansion() {
       echo "unknown cause returned 0"; exit 1
     fi
     [[ "${SAFE_GATE_LOCKDIFF_CONFIG_DETAIL}" == *"audit-infrastructure breakage, not a package finding"* ]] || { echo "unknown cause not infra: ${SAFE_GATE_LOCKDIFF_CONFIG_DETAIL}"; exit 1; }
-  ' _ "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" 2>&1)" || {
+  ' _ "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" "${ROOT_DIR}/tests/lib/lane-config-stub.sh" 2>&1)" || {
     printf '%s\n' "${closed_check}" >&2
     fail "$FUNCNAME (closed cause list)"
     return 1
@@ -3866,7 +3930,10 @@ case_npm_lockdiff_refuses_hidden_config_expansion() {
     'relative_tls_file|{"cause":"relative_tls_file","key":"//registry.example/:certfile","layer":"project"}|npm setting //registry.example/:certfile in the project configuration uses a relative path' \
     'parity|{"cause":"parity","key":"//registry.example/:_authToken"}|npm configuration depends on PWD (//registry.example/:_authToken)' \
     'projection_parity|{"cause":"projection_parity","key":"//registry.example/:_authToken"}|npm configuration differs between the project and the projection (//registry.example/:_authToken)' \
-    'changed_config|{"cause":"changed_config","key":"userconfig"}|npm configuration file (userconfig) changed during the configuration check'; do
+    'changed_config|{"cause":"changed_config","key":"userconfig"}|npm configuration file (userconfig) changed during the configuration check' \
+    'runtime_mismatch|{"cause":"runtime_mismatch","key":"prefix"}|the npm this command starts does not match the npm whose configuration was read (prefix; audit-infrastructure breakage, not a package finding)' \
+    'unreadable_project|{"cause":"unreadable_config","layer":"project"}|npm'\''s project configuration file could not be read (audit-infrastructure breakage, not a package finding)' \
+    'unreadable_user|{"cause":"unreadable_config","layer":"user"}|npm'\''s user configuration file could not be read (audit-infrastructure breakage, not a package finding)'; do
     IFS='|' read -r cause payload expect <<<"${row}"
     printf '%s\n' "${payload}" > "${HOME_DIR}/.stub-lockdiff-audit.json"
     for verb in dedupe prune; do
@@ -21464,6 +21531,7 @@ main() {
     case_npm_lock_only_remediation_runs_npm_as_the_delegate \
     case_npm_lock_only_remediation_config_audit \
     case_npm_lockdiff_refuses_cwd_dependent_config \
+    case_npm_lockdiff_parity_catches_launcher_divergence_in_scratch \
     case_npm_lockdiff_refuses_hidden_config_expansion \
     case_npm_lockdiff_config_audit_infra_and_bounds \
     case_npm_lockdiff_refuses_nonregistry_reify_candidate \

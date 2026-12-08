@@ -984,12 +984,21 @@ pass and warnings under `environment.release_follow`.
   remediation route (`install.project_lane` off) — safe also audits npm's
   loaded configuration inside Node through the selected npm's own
   `@npmcli/config` loader instead of scanning `.npmrc` files as text (ticket
-  2828). References (`${VAR}`, set or unset) in the operator's default `user`
+  2828), and keeps the launcher parity check (`safe_gate_npm_lockdiff_config_parity`)
+  afterward to observe the launcher's own public view in both directories
+  (catching both directory-dependent settings and a version-manager shim that
+  starts another npm or another environment in the scratch directory).
+  References (`${VAR}`, set or unset) in the operator's default `user`
   or `global` npmrc pass for any variable and setting when the project load and
   the scratch projection load agree key by key, including keys npm omits from
   its public config report. Those paths refuse (exit 100, single stderr line,
-  no prompt) when: any loaded setting (hidden or visible) differs between the
-  project run and the scratch projection (including differences from `PWD`,
+  no prompt) when: a configuration file in the `project`, `user`, or `global`
+  layer cannot be read (audit-infrastructure breakage naming the layer); the
+  in-Node project load disagrees with the launcher's own project report on
+  `npm-version`, `prefix`, `globalconfig`, or `userconfig` (audit-infrastructure
+  breakage naming the key, e.g. when an earlier `node` on `PATH` differs from
+  the Node beside `npm`); any loaded setting (hidden or visible) differs between
+  the project run and the scratch projection (including differences from `PWD`,
   `SAFE_GATE_LOCKDIFF_PROJECTION`, or scrubbed script-policy variables) or
   changes with a shell-synthesized `PWD`; **any** active `${...}` expansion —
   visible or hidden, including JSON-escaped `"\u0024{...}"` and
@@ -999,7 +1008,8 @@ pass and warnings under `environment.release_follow`.
   operator's default `user` or `global` npmrc); an expansion comes from an
   alternate configuration file (`userconfig`, `globalconfig`, or `prefix`
   outside the default operator files); a non-empty `certfile` or `keyfile`
-  (bare or per-registry) is relative rather than absolute; or the npm launcher
+  (bare or per-registry) is relative rather than absolute; the launcher's own
+  public config report differs inside the scratch copy; or the npm launcher
   cannot be followed by the runtime resolver (the way out is npm's own CLI file
   with Node beside it, or a version manager's launcher the gate follows).
   It supports credential and transport settings, including proxy and CA

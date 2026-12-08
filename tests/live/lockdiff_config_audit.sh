@@ -596,7 +596,7 @@ NPMRC
     fail "${ver}: L_lockdiff_user_pwd_refuses rc=${LAST_RC} err=$(cat "${CASE}/stderr")"
   fi
 
-  # --- Unreadable project .npmrc (directory -> EISDIR) fails closed with exit 100 and zero registry requests ---
+  # --- C3: Unreadable project .npmrc (directory -> EISDIR) refuses naming the layer ---
   setup_case "${tag}_unreadable_npmrc" || exit 1
   write_dedupe_project "${ORIGIN2}/"
   rm -rf "${PROJ}/.npmrc"
@@ -605,12 +605,105 @@ NPMRC
   run_gate "${l_bin}" -- dedupe
   rmdir "${PROJ}/.npmrc"
   if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
-    && [[ "$(final_err_line)" == 'safe: BLOCKED npm dedupe — '* ]] \
-    && [[ "$(final_err_line)" == *'configuration audit'* ]] \
+    && [[ "$(final_err_line)" == "safe: BLOCKED npm dedupe — npm's project configuration file could not be read (audit-infrastructure breakage, not a package finding);"* ]] \
     && [[ "$(non_notice_err_lines)" -eq 1 ]]; then
     pass "${ver}: L_lockdiff_unreadable_npmrc_refuses"
   else
     fail "${ver}: L_lockdiff_unreadable_npmrc_refuses rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+  fi
+
+  # --- C4: Plain (non-JSON-escaped) hidden project refs (${NAME} and ${NAME?}) ---
+  local plain_spec
+  for plain_spec in '${PWD}' '${PWD?}' '${CORP_TOKEN_VAR}' '${CORP_TOKEN_VAR?}'; do
+    local ptag="${plain_spec//[^A-Za-z0-9]/_}"
+    local expected_var="${plain_spec#\$\{}"
+    expected_var="${expected_var%\}}"
+    expected_var="${expected_var%\?}"
+    setup_case "${tag}_c4_plain_${ptag}" || exit 1
+    write_dedupe_project "${ORIGIN2}/"
+    printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=%s\n' "${PORT1}" "${plain_spec}" > "${PROJ}/.npmrc"
+    : > "${REQ_LOG}"
+    CORP_TOKEN_VAR="${TEST_TOKEN}" run_gate "${l_bin}" -- dedupe
+    if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
+      && [[ "$(final_err_line)" == 'safe: BLOCKED npm dedupe — '* ]] \
+      && [[ "$(final_err_line)" == *":_authToken in the project configuration expands \${${expected_var}}, which cannot be verified on this route"* ]] \
+      && [[ "$(non_notice_err_lines)" -eq 1 ]] \
+      && ! grep -Fq "${TEST_TOKEN}" "${CASE}/stderr"; then
+      pass "${ver}: L_lockdiff_c4_plain_project_hidden_ref (${plain_spec})"
+    else
+      fail "${ver}: L_lockdiff_c4_plain_project_hidden_ref (${plain_spec}) rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+    fi
+  done
+
+  # --- C4: Command-line hidden reference (--//host/:_authToken=${PWD}, cli layer) ---
+  setup_case "${tag}_c4_cli_hidden" || exit 1
+  write_dedupe_project "${ORIGIN2}/"
+  : > "${REQ_LOG}"
+  run_gate "${l_bin}" -- dedupe "--//127.0.0.1:${PORT1}/api/packages/org/npm/:_authToken=\${PWD}"
+  if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
+    && [[ "$(final_err_line)" == 'safe: BLOCKED npm dedupe — '* ]] \
+    && [[ "$(final_err_line)" == *':_authToken in the cli configuration expands ${PWD}, which cannot be verified on this route'* ]] \
+    && [[ "$(non_notice_err_lines)" -eq 1 ]]; then
+    pass "${ver}: L_lockdiff_c4_cli_hidden_ref"
+  else
+    fail "${ver}: L_lockdiff_c4_cli_hidden_ref rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+  fi
+
+  # --- C4: Identifier environment hidden credential (npm_config__authToken=${PWD}) ---
+  setup_case "${tag}_c4_env_ident_hidden" || exit 1
+  write_dedupe_project "${ORIGIN2}/"
+  : > "${REQ_LOG}"
+  run_gate "${l_bin}" 'npm_config__authToken=${PWD}' -- dedupe
+  if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
+    && [[ "$(final_err_line)" == 'safe: BLOCKED npm dedupe — '* ]] \
+    && [[ "$(final_err_line)" == *'_authtoken in the env configuration expands ${PWD}, which cannot be verified on this route'* ]] \
+    && [[ "$(non_notice_err_lines)" -eq 1 ]]; then
+    pass "${ver}: L_lockdiff_c4_env_ident_hidden_ref"
+  else
+    fail "${ver}: L_lockdiff_c4_env_ident_hidden_ref rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+  fi
+
+  # --- C4: Visible env key expanding ${PWD} (npm_config_globalconfig=/abs/${PWD}/npmrc) ---
+  # Passed at a66ba81 (old guard only scanned hidden keys); now refused by
+  # untrusted_expansion (D2) with zero registry requests.
+  setup_case "${tag}_c4_env_visible_globalconfig" || exit 1
+  write_dedupe_project "${ORIGIN2}/"
+  : > "${REQ_LOG}"
+  run_gate "${l_bin}" 'npm_config_globalconfig=/abs/${PWD}/npmrc' -- dedupe
+  if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
+    && [[ "$(final_err_line)" == 'safe: BLOCKED npm dedupe — '* ]] \
+    && [[ "$(final_err_line)" == *'npm setting globalconfig in the env configuration expands ${PWD}, which cannot be verified on this route'* ]] \
+    && [[ "$(non_notice_err_lines)" -eq 1 ]]; then
+    pass "${ver}: L_lockdiff_c4_env_visible_globalconfig_ref"
+  else
+    fail "${ver}: L_lockdiff_c4_env_visible_globalconfig_ref rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+  fi
+
+  # --- C4: Visible project key expanding ${PWD} (os=${PWD}) ---
+  # Refused by parity at a66ba81; now refused earlier by untrusted_expansion (D2).
+  setup_case "${tag}_c4_project_visible_os" || exit 1
+  write_dedupe_project "${ORIGIN2}/"
+  printf 'os=${PWD}\n' > "${PROJ}/.npmrc"
+  : > "${REQ_LOG}"
+  run_gate "${l_bin}" -- dedupe
+  if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
+    && [[ "$(final_err_line)" == 'safe: BLOCKED npm dedupe — '* ]] \
+    && [[ "$(final_err_line)" == *'npm setting os in the project configuration expands ${PWD}, which cannot be verified on this route'* ]] \
+    && [[ "$(non_notice_err_lines)" -eq 1 ]]; then
+    pass "${ver}: L_lockdiff_c4_project_visible_os_ref"
+  else
+    fail "${ver}: L_lockdiff_c4_project_visible_os_ref rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+  fi
+
+  # --- C4: Escaped reference in visible project key (os=\${PWD}) passes ---
+  setup_case "${tag}_c4_escaped_visible" || exit 1
+  write_prune_project "${ORIGIN2}/"
+  printf 'os=\\${PWD}\n' > "${PROJ}/.npmrc"
+  run_gate "${l_bin}" -- prune
+  if (( LAST_RC == 0 )); then
+    pass "${ver}: L_lockdiff_c4_escaped_visible_passes"
+  else
+    fail "${ver}: L_lockdiff_c4_escaped_visible_passes rc=${LAST_RC} err=$(cat "${CASE}/stderr")"
   fi
 
   setup_case "${tag}_user_proj_marker" || exit 1
@@ -707,6 +800,31 @@ run_for_npm "${npm12_ver}" "${npm12_dir}" 1
 if [[ -n "${NPM11_ENTRY}" ]]; then
   IFS=$'\t' read -r npm11_ver npm11_dir <<<"${NPM11_ENTRY}"
   run_for_npm "${npm11_ver}" "${npm11_dir}" 0
+
+  # --- C2: Earlier `node` on PATH differs from Node beside `npm` (npm-cli.js link) ---
+  # The launcher's `#!/usr/bin/env node` picks early_bin/node (Node of npm11),
+  # so npm reads npm11's prefix/globalconfig; safe_gate_lane_resolve_runtime
+  # picks later_bin/node (beside the npm-cli.js symlink, Node of npm12). The
+  # C2 anchor must detect the mismatch and refuse with exit 100, zero requests.
+  setup_case "c2_earlier_node_mismatch" || exit 1
+  write_dedupe_project "${ORIGIN2}/"
+  early_bin="${CASE}/early-bin"
+  later_bin="${CASE}/later-bin"
+  mkdir -p "${early_bin}" "${later_bin}"
+  ln -s "${npm11_dir}/bin/node" "${early_bin}/node"
+  ln -s "${npm12_dir}/bin/node" "${later_bin}/node"
+  ln -s "${npm12_dir}/lib/node_modules/npm/bin/npm-cli.js" "${later_bin}/npm"
+  : > "${REQ_LOG}"
+  run_gate "${early_bin}:${later_bin}" -- dedupe
+  if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
+    && [[ "$(final_err_line)" == 'safe: BLOCKED npm dedupe — the npm this command starts does not match the npm whose configuration was read (prefix; audit-infrastructure breakage, not a package finding);'* ]] \
+    && [[ "$(non_notice_err_lines)" -eq 1 ]] \
+    && ! grep -Fq "${npm11_dir}" "${CASE}/stderr" \
+    && ! grep -Fq "${npm12_dir}" "${CASE}/stderr"; then
+    pass "cross-node: L_lockdiff_c2_earlier_node_on_path_mismatch"
+  else
+    fail "cross-node: L_lockdiff_c2_earlier_node_on_path_mismatch rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+  fi
 fi
 
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"

@@ -5,12 +5,20 @@ safe_test_lane_config_causes() {
   printf '%s\n' alternate_config changed_config control_variable frozen_parity invariant parity projection_parity relative_tls_file setting setting_expansion startup untrusted_expansion
 }
 
+safe_test_lockdiff_config_causes() {
+  printf '%s\n' alternate_config changed_config parity projection_parity relative_tls_file runtime_mismatch unreadable_config untrusted_expansion
+}
+
 safe_test_lane_config_reply() {
-  local answer cause
+  local mode="${3:-}" answer cause
   answer="$(safe_test_lane_config_answer "$@")" || return "$?"
   cause="$(/usr/bin/jq -r '.cause // ""' <<<"${answer}" 2>/dev/null)" || return 3
   if [[ -n "${cause}" ]]; then
-    safe_test_lane_config_causes | /usr/bin/grep -Fxq -- "${cause}" || return 3
+    if [[ "${mode}" == config-lockdiff ]]; then
+      safe_test_lockdiff_config_causes | /usr/bin/grep -Fxq -- "${cause}" || return 3
+    else
+      safe_test_lane_config_causes | /usr/bin/grep -Fxq -- "${cause}" || return 3
+    fi
   fi
   printf '%s' "${answer}"
 }
@@ -39,22 +47,8 @@ safe_test_lane_config_answer() (
       /usr/bin/cat "${HOME}/.stub-lockdiff-audit.json"
       return
     fi
-    local proj_dir scratch_dir proj_cfg scratch_cfg diff_key
-    local -a proj_argv=()
-    proj_dir="$(/usr/bin/jq -er '.projectDir' <<<"${input}")" || return 3
-    scratch_dir="$(/usr/bin/jq -er '.scratchDir' <<<"${input}")" || return 3
-    mapfile -d '' -t proj_argv < <(/usr/bin/jq -j '.projectionArgv[] | ., "\u0000"' <<<"${input}")
-    proj_cfg="$(cd -- "${proj_dir}" && "$0" "${npm_dir}/bin/npm-cli.js" config list "${proj_argv[@]}" --json 2>/dev/null)" || return 3
-    scratch_cfg="$(cd -- "${scratch_dir}" && "$0" "${npm_dir}/bin/npm-cli.js" config list "${proj_argv[@]}" --json 2>/dev/null)" || return 3
-    /usr/bin/jq -e 'type == "object"' <<<"${proj_cfg}" >/dev/null || return 3
-    /usr/bin/jq -e 'type == "object"' <<<"${scratch_cfg}" >/dev/null || return 3
-    diff_key="$(/usr/bin/jq -rn --argjson a "${proj_cfg}" --argjson b "${scratch_cfg}" '
-      [ (($a|keys) + ($b|keys)) | unique | .[] | select($a[.] != $b[.]) ][0] // empty')" || return 3
-    if [[ -n "${diff_key}" ]]; then
-      /usr/bin/jq -cn --arg key "${diff_key}" '{cause: "projection_parity", key: $key}'
-    else
-      printf '{"ok":true}'
-    fi
+    /usr/bin/jq -e 'type == "object" and (.projectDir | type == "string") and (.scratchDir | type == "string") and (.launcher | type == "object")' <<<"${input}" >/dev/null || return 3
+    printf '{"ok":true}'
     return
   fi
   local phase dir cfg reg snap_cfg="" snap_reg="" scope key
