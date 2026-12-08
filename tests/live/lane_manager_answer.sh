@@ -428,9 +428,10 @@ probe_row "22c_tera_vars_exec_trusted_noenv" "$p" "$p/ran" MISE_NO_ENV=1 MISE_NO
 p="$(new_proj hooks)"
 printf '[hooks]\nenter = "touch %s/ran"\ncd = "touch %s/ran"\n' "$p" "$p" > "$p/mise.toml"
 probe_row "23a_hooks_untrusted" "$p" "$p/ran" which npm
-expect_ran no "untrusted project: [hooks] run nothing when the manager is asked"
+expect_ran no "untrusted project: [hooks] do not run when the manager is asked"
 run_mise_in "$p" trust "$p/mise.toml" >/dev/null 2>&1 || true
 probe_row "23b_hooks_trusted" "$p" "$p/ran" which npm
+expect_ran no "trusted project: [hooks] do not run when the manager is asked either (not a route of the stated limit)"
 
 # 8. Trust granularity: path vs content (normal vs paranoid) and git worktree inheritance.
 p="$(new_proj trust_mod_norm)"

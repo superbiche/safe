@@ -957,9 +957,12 @@ pass and warnings under `environment.release_follow`.
   ticket 2828). Three ways out hold for every command: keep `shims` and `installs`
   together under one data directory, use a Node installation the manager manages, or
   put the Node installation's `bin` directly on `PATH`. `safe run one-shot-project add`
-  and `install.project_lane: false` lead out for `npm install`, `update` and `ci` only:
-  `npm dedupe`, `npm prune` and a `--package-lock-only` command then take the older
-  paths, whose configuration audit uses the same resolver and refuses the same answer.
+  and `install.project_lane: false` lead out for `npm install`, `update` and `ci`. They
+  do not for `npm dedupe` and `npm prune`, which then take the older differential path,
+  whose configuration audit uses the same resolver and refuses the same answer; nor,
+  with the lane off, for a `--package-lock-only` install or update that is judged on the
+  lockfile it would write (a critical finding in the project's lockfile and no operator
+  at the terminal), which runs the same audit.
   **Limit:** the manager runs what a project's configuration tells it to (`[env]
   _.source`, Tera `exec(...)` in `[env]`, `[tools]` or `[vars]`) before it answers, in
   a project it trusts (mise ties its default non-paranoid trust to the file's path, not

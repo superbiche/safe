@@ -12328,6 +12328,15 @@ STUB
   unset SAFE_TEST_PATH_MID
   assert_status 0 "$FUNCNAME (trailing slashes on shims entry)" || return
 
+  # P3b: A component that only contains two dots (`a..b`) is not a `..` component: the entry runs.
+  lane_mise_layout "lane-mise-dots-in-a-name" kept@1.0.0
+  ln -s "${LANE_MISE_DATA}" "${CASE_DIR}/a..b"
+  SAFE_TEST_PATH_MID="${CASE_DIR}/a..b/shims:${LANE_MISE_REAL}"
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
+    lane_run 'npm install clean@2.0.0'
+  unset SAFE_TEST_PATH_MID
+  assert_status 0 "$FUNCNAME (two dots inside a component name)" || return
+
   # P4: An answer spelled through a link of the project to one of the manager's installations
   # (`<project>/link -> <installs>/node/default`) names the manager's own installation: it runs, and at its
   # canonical directory, never through the project's spelling, which the project could point elsewhere
@@ -12382,6 +12391,18 @@ STUB
   cp "${LANE_MISE_SHIMS}/npm" "${CASE_DIR}/lonely/shims/npm"
   SAFE_TEST_PATH_MID="${CASE_DIR}/lonely/shims:${LANE_MISE_REAL}"
   lane_mise_refuse_both "$FUNCNAME (missing sibling installs)" "a version manager's shim whose installation directory cannot be established" "${ran}" no_mise || return
+
+  # R3a: `shims` is a link and `installs` stands only beside the link's target: nothing is beside the entry
+  # as spelled, and the directory beside the target is not looked for.
+  lane_mise_layout "lane-mise-linked-shims-no-installs" kept@1.0.0
+  ran="${CASE_DIR}/evil.ran"
+  mkdir -p "${CASE_DIR}/elsewhere/shims" "${CASE_DIR}/elsewhere/installs/node" "${CASE_DIR}/entry"
+  cp "${LANE_MISE_SHIMS}/npm" "${CASE_DIR}/elsewhere/shims/npm"
+  cp -a "${NODE_DIR}" "${CASE_DIR}/elsewhere/installs/node/default"
+  ln -s "${CASE_DIR}/elsewhere/shims" "${CASE_DIR}/entry/shims"
+  printf '%s/elsewhere/installs/node/default/bin/npm\n' "${CASE_DIR}" > "${CASE_DIR}/mise-which"
+  SAFE_TEST_PATH_MID="${CASE_DIR}/entry/shims:${LANE_MISE_REAL}"
+  lane_mise_refuse_both "$FUNCNAME (linked shims, installs only beside the target)" "a version manager's shim whose installation directory cannot be established" "${ran}" no_mise || return
 
   # R3b: A PATH entry that reaches `shims` through `..` (`<dir>/<link>/../shims`, the link leading into the
   # project). The spelling shows `<dir>/shims`, which does not exist; read through the link, the shim and the
