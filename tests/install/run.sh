@@ -12305,6 +12305,9 @@ STUB
   assert_status 0 "$FUNCNAME (internal version symlink)" || return
   [[ "$(grep '^NPMBIN' "${LOG_FILE}" | sort -u)" == $'NPMBIN\t'"${NODE_DIR}/lib/node_modules/npm/bin/npm-cli.js" ]] \
     || { fail "$FUNCNAME (internal version symlink): wrong npm ran"; return; }
+  # The launcher is run at its canonical directory (the spelling that was checked), not at the one the manager gave.
+  [[ "$(grep '^NODEBIN' "${LOG_FILE}" | sort -u)" == $'NODEBIN\t'"${NODE_DIR}/bin/node" ]] \
+    || { fail "$FUNCNAME (internal version symlink): not run at the canonical directory: $(grep '^NODEBIN' "${LOG_FILE}" | sort -u | cut -c1-200)"; return; }
 
   # P2: Linked `shims` directory (`mise/shims -> other-disk/real-shims`, sibling `mise/installs`) runs cleanly.
   lane_mise_layout "lane-mise-linked-shims" kept@1.0.0
@@ -12324,6 +12327,24 @@ STUB
     lane_run 'npm install clean@2.0.0'
   unset SAFE_TEST_PATH_MID
   assert_status 0 "$FUNCNAME (trailing slashes on shims entry)" || return
+
+  # P4: An answer spelled through a link of the project to one of the manager's installations
+  # (`<project>/link -> <installs>/node/default`) names the manager's own installation: it runs, and at its
+  # canonical directory, never through the project's spelling, which the project could point elsewhere
+  # once it has been checked.
+  lane_mise_layout "lane-mise-project-link-in" kept@1.0.0
+  ln -s "${NODE_DIR}" "${WORK_DIR}/link"
+  printf '%s/link/bin/npm\n' "${WORK_DIR}" > "${CASE_DIR}/mise-which"
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
+    lane_run 'npm install clean@2.0.0'
+  unset SAFE_TEST_PATH_MID
+  assert_status 0 "$FUNCNAME (project link into installs)" || return
+  [[ "$(grep '^NODEBIN' "${LOG_FILE}" | sort -u)" == $'NODEBIN\t'"${NODE_DIR}/bin/node" ]] \
+    || { fail "$FUNCNAME (project link into installs): not run at the canonical directory: $(grep '^NODEBIN' "${LOG_FILE}" | sort -u | cut -c1-200)"; return; }
+  if grep -qF -- "${WORK_DIR}/link/" "${LOG_FILE}"; then
+    fail "$FUNCNAME (project link into installs): a run went through the project's spelling"
+    return
+  fi
 
   # --- Refusal sub-cases ---
 
