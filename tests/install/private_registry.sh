@@ -186,21 +186,29 @@ pass "npm behind a mise shim bound to the mise wrapper: the lane resolves the re
 # the real npm is a file of the current directory, which the caller's own shim, bound to its manager, would never have run. It is not
 # started, the real manager is not asked in its place, npm is not asked, and the lane asks (19) with the reason and the way out,
 # never the "rerun install.sh" of an infrastructure breakage. With the relative entry after the manager's directory nothing changes.
-for placement in dot empty relative after; do
+# trailing: an empty entry is the current directory wherever it stands, the last one included (`read -a` drops the last empty field).
+# No manager may stand before it, and the system directories of this machine may hold one: the suite's programs get a directory of
+# links to the system's tools without it.
+mkdir -p "$tmp/mise-host/sys-no-manager"
+ln -s /usr/bin/* "$tmp/mise-host/sys-no-manager/" 2>/dev/null || true
+rm -f "$tmp/mise-host/sys-no-manager/mise"
+[[ -x "$tmp/mise-host/sys-no-manager/bash" && ! -e "$tmp/mise-host/sys-no-manager/mise" ]] || fail "the system directory without a manager could not be built"
+for placement in dot empty relative trailing after; do
   rm -rf "$tmp/mise-host/proj"
   mkdir -p "$tmp/mise-host/proj"
   rm -f "$tmp/npm.argv" "$tmp/reentered" "$tmp/mise.argv" "$tmp/project-mise.ran"
   case "$placement" in
-    dot) mgr_path="$tmp/mise-host/wrap:$tmp/mise-host/shims:.:$tmp/mise-host/mise"; mgr_file="$tmp/mise-host/proj/mise" ;;
-    empty) mgr_path="$tmp/mise-host/wrap:$tmp/mise-host/shims::$tmp/mise-host/mise"; mgr_file="$tmp/mise-host/proj/mise" ;;
-    relative) mgr_path="$tmp/mise-host/wrap:$tmp/mise-host/shims:tools/bin:$tmp/mise-host/mise"; mgr_file="$tmp/mise-host/proj/tools/bin/mise" ;;
-    after) mgr_path="$tmp/mise-host/wrap:$tmp/mise-host/shims:$tmp/mise-host/mise:."; mgr_file="$tmp/mise-host/proj/mise" ;;
+    dot) mgr_path="$tmp/mise-host/wrap:$tmp/mise-host/shims:.:$tmp/mise-host/mise:/usr/bin:/bin"; mgr_file="$tmp/mise-host/proj/mise" ;;
+    empty) mgr_path="$tmp/mise-host/wrap:$tmp/mise-host/shims::$tmp/mise-host/mise:/usr/bin:/bin"; mgr_file="$tmp/mise-host/proj/mise" ;;
+    relative) mgr_path="$tmp/mise-host/wrap:$tmp/mise-host/shims:tools/bin:$tmp/mise-host/mise:/usr/bin:/bin"; mgr_file="$tmp/mise-host/proj/tools/bin/mise" ;;
+    trailing) mgr_path="$tmp/mise-host/wrap:$tmp/mise-host/shims:$tmp/mise-host/sys-no-manager:"; mgr_file="$tmp/mise-host/proj/mise" ;;
+    after) mgr_path="$tmp/mise-host/wrap:$tmp/mise-host/shims:$tmp/mise-host/mise:.:/usr/bin:/bin"; mgr_file="$tmp/mise-host/proj/mise" ;;
   esac
   mkdir -p "$(dirname -- "$mgr_file")"
   printf '#!/usr/bin/env bash\nprintf "%%s cwd=%%s\\n" "$*" "$PWD" >> "$tmp/project-mise.ran"\nexec "$tmp/mise-host/mise/mise" "$@"\n' > "$mgr_file"
   chmod +x "$mgr_file"
   pushd "$tmp/mise-host/proj" >/dev/null
-  audit @p/x@1.0.0 npm PATH="$mgr_path:/usr/bin:/bin"
+  audit @p/x@1.0.0 npm PATH="$mgr_path"
   popd >/dev/null
   [[ ! -e "$tmp/project-mise.ran" ]] || fail "manager through a relative entry ($placement): the directory's manager file ran: $(head -c 300 "$tmp/project-mise.ran")"
   [[ ! -e "$tmp/reentered" ]] || fail "manager through a relative entry ($placement): a gate wrapper or the shim ran"
@@ -216,6 +224,7 @@ for placement in dot empty relative after; do
     || fail "manager through a relative entry ($placement): the way out is not said: $(cat "$tmp/out")"
   ! grep -q 'rerun install.sh' "$tmp/out" || fail "manager through a relative entry ($placement): read as an infrastructure breakage"
   [[ ! -e "$tmp/mise.argv" && ! -e "$tmp/npm.argv" ]] || fail "manager through a relative entry ($placement): the real manager or npm was asked in its place"
+  ! grep -q 'command not found' "$tmp/out" || fail "manager through a relative entry ($placement): a program of the suite lacked a tool: $(cat "$tmp/out")"
 done
 pass "npm behind a mise shim, the manager found through an empty or relative PATH entry: not started, the lane asks (19) with the reason (ticket 2888)"
 audit '@p/x@^1.0.0' npm

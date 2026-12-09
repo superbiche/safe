@@ -213,12 +213,23 @@ safe_gate_as_delegate() {
 # First executable <tool> on PATH that is not one of our wrappers. For node
 # tools that is normally the version-manager shim (mise), which is what we
 # want: per-project tool versions keep resolving.
+# `read -a` drops a trailing empty field and reads no entry in an empty PATH, where a shell reads the current directory: a tool is
+# never found through such an entry here. The manager's lookup (safe_gate_resolve_manager, ticket 2888) must see it to refuse it and
+# passes `every-entry` as $2: every entry is then read as a shell reads it.
 safe_gate_resolve_real() {
-  local tool="$1" dir candidate
+  local tool="$1" dir candidate rest
   local displaced=""
   local -a dirs=()
 
-  IFS=':' read -r -a dirs <<< "$(safe_caller_path)"
+  if [[ "${2:-}" == every-entry ]]; then
+    rest="$(safe_caller_path):"
+    while [[ -n "${rest}" ]]; do
+      dirs+=("${rest%%:*}")
+      rest="${rest#*:}"
+    done
+  else
+    IFS=':' read -r -a dirs <<< "$(safe_caller_path)"
+  fi
   for dir in "${dirs[@]}"; do
     [[ -n "$dir" ]] || dir="."
     candidate="${dir}/${tool}"
@@ -256,14 +267,15 @@ safe_gate_resolve_real() {
 # (safe_gate_lane_manager_npm): the first `mise` on the caller's PATH that is not one of our wrappers, as safe_gate_resolve_real finds it,
 # and only when it was found through an absolute entry. The shim the caller's command reached is bound to its manager and looks nothing
 # up by name; it is the gate that looks the manager up, so an empty or relative entry before the manager's directory (an empty entry is
-# the current directory) would make the gate start a file of the project as the manager. That is refused, never skipped: skipping would
+# the current directory wherever it stands, the last one included, and so is an empty PATH: the lookup reads every entry, as a shell
+# does) would make the gate start a file of the project as the manager. That is refused, never skipped: skipping would
 # start another program than the one the caller's PATH names. Sets the variable NAMED by $1; returns 1 when no manager is found, 2 when
 # the one found came through an empty or relative entry. The calls where the caller named the manager itself do not come here.
 SAFE_GATE_MANAGER_RELATIVE_REASON="a version manager found through a relative PATH entry (mise)"
 safe_gate_resolve_manager() {
   local __manager=""
   printf -v "$1" '%s' ""
-  __manager="$(safe_gate_resolve_real mise)" || return 1
+  __manager="$(safe_gate_resolve_real mise every-entry)" || return 1
   [[ -n "${__manager}" ]] || return 1
   [[ "${__manager}" == /* ]] || return 2
   printf -v "$1" '%s' "${__manager}"

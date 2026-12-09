@@ -1178,8 +1178,10 @@ if [[ "$__safe_argv0" != "mise" ]]; then
     [[ "$__safe_argv0" == "$__t" ]] || continue
     exec "$__safe_dispatcher" gate "$__safe_argv0" -- "$@"
   done
-  IFS=: read -ra __dirs <<< "$PATH"
-  for __d in "${__dirs[@]}"; do
+  __p="${PATH-}:"
+  while [[ -n "$__p" ]]; do
+    __d="${__p%%:*}"
+    __p="${__p#*:}"
     [[ -n "$__d" ]] || __d="."
     __c="${__d%/}/mise"
     [[ -f "$__c" && -x "$__c" ]] || continue
@@ -8498,13 +8500,18 @@ STUB
   } > "${dir}/real/mise"
   chmod +x "${dir}/real/mise"
   ln -s "${dir}/wrap/mise" "${dir}/wrap/node"
-  for placement in dot empty relative; do
+  # trailing and sole-empty: an empty entry is the current directory wherever it stands, the last one included, and so is an empty
+  # PATH (a shell reads them so; `read -a` drops the last empty field and reads nothing in an empty string). No manager stands
+  # before it there, and no system directory either: the wrapper is run by its path and is made of builtins.
+  for placement in dot empty relative trailing sole-empty; do
     rm -rf "${dir}/cwd"
     mkdir -p "${dir}/cwd"
     case "${placement}" in
-      dot) mid="."; file="${dir}/cwd/mise" ;;
-      empty) mid=""; file="${dir}/cwd/mise" ;;
-      relative) mid="tools/bin"; file="${dir}/cwd/tools/bin/mise" ;;
+      dot) mid="${dir}/wrap:.:${dir}/real:/usr/bin:/bin"; file="${dir}/cwd/mise" ;;
+      empty) mid="${dir}/wrap::${dir}/real:/usr/bin:/bin"; file="${dir}/cwd/mise" ;;
+      relative) mid="${dir}/wrap:tools/bin:${dir}/real:/usr/bin:/bin"; file="${dir}/cwd/tools/bin/mise" ;;
+      trailing) mid="${dir}/wrap:"; file="${dir}/cwd/mise" ;;
+      sole-empty) mid=""; file="${dir}/cwd/mise" ;;
     esac
     mgr_rel_project_manager "${file}" "${dir}/ran" "${dir}/real/mise"
     first=""
@@ -8513,7 +8520,7 @@ STUB
       [[ "${marker}" == unset ]] || agent=(CLAUDECODE=1)
       rm -f "${dir}/ran" "${dir}/real.log"
       st=0
-      out="$(cd -- "${dir}/cwd" && env -i PATH="${dir}/wrap:${mid}:${dir}/real:/usr/bin:/bin" ${agent[@]+"${agent[@]}"} "${dir}/wrap/node" --version 2>&1)" || st=$?
+      out="$(cd -- "${dir}/cwd" && env -i PATH="${mid}" ${agent[@]+"${agent[@]}"} "${dir}/wrap/node" --version 2>&1)" || st=$?
       if [[ "${st}" -ne 100 ]]; then
         printf 'status=%s out=%s\n' "${st}" "${out}" >&2; fail "$FUNCNAME (${placement}, CLAUDECODE=${marker}): expected exit 100"; return
       fi
@@ -13021,6 +13028,76 @@ MISE
     fail "$FUNCNAME (tools report, relative entry after the manager: $(jq -c '.manager_on_relative_path' <<<"${out_json}" 2>&1 | head -c 300))"; return
   fi
   [[ ! -s "${ran}" ]] || { fail "$FUNCNAME (tools report, relative entry after the manager): the directory's manager file ran"; return; }
+  # a trailing empty entry is the current directory too, and no manager stands before it: the same cause, the same report, nothing
+  # started (the layout's programs start through `env bash`: the one directory before the empty entry holds bash and nothing else)
+  : > "${ran}"
+  mkdir -p "${CASE_DIR}/probe-scratch-trailing" "${CASE_DIR}/sysbin"
+  ln -s "$(command -v bash)" "${CASE_DIR}/sysbin/bash"
+  rc=0
+  out_json="$(cd -- "${cwd}" && env -i PATH="${data}/shims:${CASE_DIR}/sysbin:" HOME="${rh}" "${layout}/safe" doctor --lane-readiness-probe "${CASE_DIR}/probe-scratch-trailing" 2>"${CASE_DIR}/trailing.err")" || rc=$?
+  if (( rc != 0 )) || ! jq -e 'any(.causes[]; .code == "unsupported_launcher" and .detail == "a version manager found through a relative PATH entry (mise)")' <<<"${out_json}" >/dev/null 2>&1; then
+    fail "$FUNCNAME (readiness reading, trailing empty entry: exit ${rc}: ${out_json:0:600} $(head -c 400 "${CASE_DIR}/trailing.err"))"; return
+  fi
+  rc=0
+  out_json="$(cd -- "${cwd}" && env -i PATH="${data}/shims:${CASE_DIR}/sysbin:" HOME="${rh}" "${layout}/safe" audit tools-report --json 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) || ! jq -e '(.manager_on_relative_path | index("npm")) != null' <<<"${out_json}" >/dev/null 2>&1; then
+    fail "$FUNCNAME (tools report, trailing empty entry: $(jq -c '.manager_on_relative_path' <<<"${out_json}" 2>&1 | head -c 300))"; return
+  fi
+  [[ ! -s "${ran}" ]] || { fail "$FUNCNAME (trailing empty entry): the directory's manager file ran: $(head -c 300 "${ran}")"; return; }
+  pass "$FUNCNAME"
+}
+
+# Ticket 2888, the lookup itself (review round 1, F1). The manager is looked up on every entry of the caller's PATH as a shell reads
+# it: an empty entry is the current directory wherever it stands, the last one included, and so is an empty PATH. `read -a` drops the
+# last empty field and reads nothing in an empty string, so a `mise` of the project found only there was not seen, and the command
+# ended on "no manager" instead of the refusal. safe_gate_resolve_manager is the one lookup of the delegate and of the lane (their
+# refusals are held by the cases above); it is asked here directly because the harness's own PATH always ends with the system
+# directories, where a real manager may stand. Other tools are looked up as before: nothing is found through a trailing empty entry.
+case_gate_manager_lookup_reads_every_path_entry_as_a_shell_does() {
+  prepare_case "gate-mgr-every-entry"
+  local cwd="${CASE_DIR}/cwd" real="${CASE_DIR}/realmise" none="${CASE_DIR}/nomise" wrap="${CASE_DIR}/wrapdir" ran="${CASE_DIR}/project-mise.ran"
+  local shape path want got
+  mkdir -p "${cwd}" "${real}" "${none}" "${wrap}"
+  printf '#!/bin/bash
+# safe-gate-wrapper v1 tool=mise
+exit 97
+' > "${wrap}/mise"
+  printf '#!/bin/bash
+exit 1
+' > "${real}/mise"
+  chmod +x "${wrap}/mise" "${real}/mise"
+  mgr_rel_project_manager "${cwd}/mise" "${ran}" "${real}/mise"
+  cp "${cwd}/mise" "${cwd}/npm"
+  for shape in trailing sole-empty trailing-after-wrapper leading interior trailing-after-real absolute none; do
+    case "${shape}" in
+      trailing) path="${none}:"; want="2 " ;;
+      sole-empty) path=""; want="2 " ;;
+      trailing-after-wrapper) path="${wrap}:"; want="2 " ;;
+      leading) path=":${real}"; want="2 " ;;
+      interior) path="${none}::${real}"; want="2 " ;;
+      trailing-after-real) path="${real}:"; want="0 ${real}/mise" ;;
+      absolute) path="${wrap}:${none}:${real}"; want="0 ${real}/mise" ;;
+      none) path="${wrap}:${none}"; want="1 " ;;
+    esac
+    got="$(cd -- "${cwd}" && HOME="${HOME_DIR}" bash -c '
+      source "$1" || exit 96
+      SAFE_CALLER_PATH="$2"
+      rc=0; m=""
+      safe_gate_resolve_manager m || rc=$?
+      printf "%s %s" "${rc}" "${m}"' _ "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" "${path}" 2>&1)"
+    [[ "${got}" == "${want}" ]] || { fail "$FUNCNAME (${shape}): got '${got}', expected '${want}'"; return; }
+  done
+  # another tool: nothing is found through a trailing empty entry or in an empty PATH, as before
+  for path in "${none}:" ""; do
+    got="$(cd -- "${cwd}" && HOME="${HOME_DIR}" bash -c '
+      source "$1" || exit 96
+      SAFE_CALLER_PATH="$2"
+      rc=0; t=""
+      t="$(safe_gate_resolve_real npm)" || rc=$?
+      printf "%s %s" "${rc}" "${t}"' _ "${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" "${path}" 2>&1)"
+    [[ "${got}" == "1 " ]] || { fail "$FUNCNAME (npm, PATH '${path}'): got '${got}', expected no tool"; return; }
+  done
+  [[ ! -e "${ran}" ]] || { fail "$FUNCNAME: the directory's file ran: $(head -c 300 "${ran}")"; return; }
   pass "$FUNCNAME"
 }
 
@@ -23332,6 +23409,7 @@ main() {
     case_project_lane_manager_on_absolute_entries_still_runs \
     case_gate_delegate_behind_a_shim_refuses_a_manager_found_through_a_relative_path_entry \
     case_npm_lockdiff_refuses_manager_found_through_relative_path_entry \
+    case_gate_manager_lookup_reads_every_path_entry_as_a_shell_does \
     case_doctor_project_lane_manager_found_through_relative_path_entry
   do
     registered["$case"]=1

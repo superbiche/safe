@@ -1253,11 +1253,11 @@ is_stale_volta_path() {
 # The real version manager the fallback below asks (ticket 2888): the first `mise` on the caller's PATH that is not safe's wrapper,
 # accepted only when it was found through an absolute entry. It is safe that looks it up by name here, not the caller (who typed a
 # runner): with an empty, `.` or relative entry before the manager's directory, that `mise` is a file of the current directory. It is
-# never started and never skipped for the next candidate: returns 2 then, 1 when there is no manager.
+# never started and never skipped for the next candidate: returns 2 then, 1 when there is no manager. Every entry is read as a shell
+# reads it: an empty one is the current directory wherever it stands, the last one included, and so is an empty PATH.
 safe_run_real_manager() {
   local dir candidate rest
   rest="$(safe_caller_path):"
-  [[ "$rest" != ":" ]] || return 1
   while [[ -n "$rest" ]]; do
     dir="${rest%%:*}"
     rest="${rest#*:}"

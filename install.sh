@@ -713,8 +713,10 @@ if [[ "$__safe_argv0" != "mise" ]]; then
     [[ "$__safe_argv0" == "$__t" ]] || continue
     exec "$__safe_dispatcher" gate "$__safe_argv0" -- "$@"
   done
-  IFS=: read -ra __dirs <<< "$PATH"
-  for __d in "${__dirs[@]}"; do
+  __p="${PATH-}:"
+  while [[ -n "$__p" ]]; do
+    __d="${__p%%:*}"
+    __p="${__p#*:}"
     [[ -n "$__d" ]] || __d="."
     __c="${__d%/}/mise"
     [[ -f "$__c" && -x "$__c" ]] || continue

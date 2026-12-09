@@ -10107,12 +10107,22 @@ private_registries() {
 # That real mise is looked up by name by safe, not by the caller (whose shim is bound to its manager and looks nothing up): found
 # through an empty or relative PATH entry (an empty entry is the current directory), it would be a file of the project. It is never
 # started and never skipped for the next candidate (ticket 2888): the function returns 3, and the caller says why nothing was asked.
+# `read -a` drops a trailing empty field and reads no entry in an empty PATH, where a shell reads the current directory: a tool is
+# never found through such an entry. The manager's lookup must see it to refuse it and passes `every-entry` as $3.
 PRIVATE_MANAGER_RELATIVE_REASON='a version manager found through a relative PATH entry (mise)'
 PRIVATE_MANAGER_RELATIVE_HINT="put the manager's directory on PATH as an absolute entry before any empty or relative one"
 private_real_tool() {
-  local tool="$1" dir candidate line i marker mise_bin real
+  local tool="$1" dir candidate line i marker mise_bin real rest
   local -a dirs=()
-  IFS=':' read -r -a dirs <<<"$(safe_caller_path)"
+  if [[ "${3:-}" == every-entry ]]; then
+    rest="$(safe_caller_path):"
+    while [[ -n "$rest" ]]; do
+      dirs+=("${rest%%:*}")
+      rest="${rest#*:}"
+    done
+  else
+    IFS=':' read -r -a dirs <<<"$(safe_caller_path)"
+  fi
   for dir in "${dirs[@]}"; do
     [[ -n "$dir" ]] || dir="."
     candidate="$dir/$tool"
@@ -10124,7 +10134,7 @@ private_real_tool() {
     done < <(LC_ALL=C head -c 4096 -- "$candidate" 2>/dev/null | tr -d '\0')
     if [[ -n "$marker" ]]; then
       [[ "$tool" != mise && "$marker" == '# safe-gate-wrapper '*' tool=mise' ]] || continue
-      mise_bin=$(private_real_tool mise) || continue
+      mise_bin=$(private_real_tool mise "" every-entry) || continue
       [[ "$mise_bin" == /* ]] || return 3
       real=$(cd -- "${2:-.}" 2>/dev/null && safe_as_caller timeout 30 "$mise_bin" which "$tool" 2>/dev/null | tail -n 1) || continue
       [[ -n "$real" && "$real" != "$candidate" && -f "$real" && -x "$real" ]] || continue

@@ -84,7 +84,8 @@ wrapper is not run itself (its dispatch would send the command back into the
 gate): the gate starts the real `mise` under the tool's name, the first one on
 `PATH` that is not a wrapper, and only when it was found through an absolute
 `PATH` entry. One found through an empty, `.` or relative entry would be a file
-of the current directory, which the shim itself would never have started: the
+of the current directory (an empty entry is the current directory wherever it
+stands, the last one included), which the shim itself would never have started: the
 command refuses with one line and exit 100 (put the manager's directory on
 `PATH` as an absolute entry before any empty or relative one). A shim named
 after a tool the gate does not gate (`node`, say) reaches the `mise` wrapper's

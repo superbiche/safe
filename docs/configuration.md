@@ -946,7 +946,9 @@ pass and warnings under `environment.release_follow`.
   the gate asks is the first `mise` on the caller's `PATH` that is not safe's wrapper,
   and it must have been found through an absolute entry (ticket 2888): with an empty, `.`
   or relative entry before the manager's directory, that `mise` is the project's own
-  file, which the caller's shim, bound to its manager, would never have started. It
+  file, which the caller's shim, bound to its manager, would never have started (an
+  empty entry is the current directory wherever it stands, the last one included, and
+  so is an empty `PATH`: the lookup reads every entry as a shell does). It
   refuses before anything runs (`a version manager found through a relative PATH entry
   (mise)`, the same in `safe doctor` and in the configuration audit below; a command the
   gate lets through to a delegate behind the shim refuses with exit 100); the way out

@@ -13,7 +13,7 @@ sig = "eabbb0c056fe84d1"
 [[bindings]]
 doc = "docs/command-reference.md"
 target = "install.sh"
-sig = "2228e93e9c1963da"
+sig = "4e1fdaa8168abf95"
 
 [[bindings]]
 doc = "docs/command-reference.md"
@@ -23,37 +23,37 @@ sig = "a6909aa783ccaec3"
 [[bindings]]
 doc = "docs/configuration.md"
 target = "bin/safe-audit"
-sig = "e2511c0605d04a7d"
+sig = "cafe999424000bfe"
 
 [[bindings]]
 doc = "docs/configuration.md"
 target = "bin/safe-run"
-sig = "502e93f93f4cbc58"
+sig = "3e2e7aeb82fc2525"
 
 [[bindings]]
 doc = "docs/dependencies.md"
 target = "bin/safe-audit"
-sig = "e2511c0605d04a7d"
+sig = "cafe999424000bfe"
 
 [[bindings]]
 doc = "docs/index.md"
 target = "install.sh"
-sig = "2228e93e9c1963da"
+sig = "4e1fdaa8168abf95"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
 target = "install.sh"
-sig = "2228e93e9c1963da"
+sig = "4e1fdaa8168abf95"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
 target = "lib/gate-lib.sh"
-sig = "be383dc90de390b5"
+sig = "ebfe1d0525f6a82c"
 
 [[bindings]]
 doc = "docs/installation.md"
 target = "install.sh"
-sig = "2228e93e9c1963da"
+sig = "4e1fdaa8168abf95"
 
 [[bindings]]
 doc = "docs/installation.md"
@@ -63,27 +63,27 @@ sig = "e72b7aefedb58955"
 [[bindings]]
 doc = "docs/integration-flows.md"
 target = "install.sh"
-sig = "2228e93e9c1963da"
+sig = "4e1fdaa8168abf95"
 
 [[bindings]]
 doc = "docs/integration-flows.md"
 target = "lib/gate-lib.sh"
-sig = "be383dc90de390b5"
+sig = "ebfe1d0525f6a82c"
 
 [[bindings]]
 doc = "docs/operations.md"
 target = "bin/safe-run"
-sig = "502e93f93f4cbc58"
+sig = "3e2e7aeb82fc2525"
 
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "bin/safe-audit"
-sig = "e2511c0605d04a7d"
+sig = "cafe999424000bfe"
 
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "bin/safe-run"
-sig = "502e93f93f4cbc58"
+sig = "3e2e7aeb82fc2525"
 
 [[bindings]]
 doc = "docs/private-registries.md"
@@ -103,12 +103,12 @@ sig = "777d4d9bbd15aa2a"
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "lib/gate-lib.sh"
-sig = "be383dc90de390b5"
+sig = "ebfe1d0525f6a82c"
 
 [[bindings]]
 doc = "docs/safe-audit.md"
 target = "bin/safe-audit"
-sig = "e2511c0605d04a7d"
+sig = "cafe999424000bfe"
 
 [[bindings]]
 doc = "docs/safe-audit.md"
@@ -118,7 +118,7 @@ sig = "06592133c2df48cf"
 [[bindings]]
 doc = "docs/safe-run.md"
 target = "bin/safe-run"
-sig = "502e93f93f4cbc58"
+sig = "3e2e7aeb82fc2525"
 
 [[bindings]]
 doc = "docs/tools-scan.md"
