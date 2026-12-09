@@ -1072,11 +1072,15 @@ pass and warnings under `environment.release_follow`.
   result the judgement or the installation rests on is started with it: the
   configuration probes, the projection, the lockfile-only route's questions
   (`npm --version`, `npm prefix`) and the real `npm dedupe` or `npm prune`.
-  npm's own CLI file runs under the Node beside it; a version manager's launcher
-  that is a link to npm's CLI file has nothing of its own and takes that shape (the
-  file is run by the Node beside the launcher, so its `#!/usr/bin/env node` line
-  picks nothing). A launcher that is a program of its own (a version manager's
-  script, the operator's changes to it included) is started as it is, in the
+  A launcher whose file is npm's CLI file (a Node script named `npm-cli.js`: the
+  file itself or a link to it, on `PATH` or in a version manager's installation)
+  has nothing of its own: the file is run by the Node beside the launcher, so its
+  `#!/usr/bin/env node` line picks nothing. What makes a file a Node script is its
+  first line (`#!/usr/bin/env node`, or `#!` and an absolute path to a `node`,
+  with no option), never its name: a shell launcher whose file is named
+  `npm-cli.js` is a program of its own, and a first line the gate does not read
+  as Node's makes one too. A launcher that is a program of its own (a version
+  manager's script, the operator's changes to it included) is started as it is, in the
   project and in the scratch copy alike: what it sets up for npm stays. Its Node is
   held all the same: a directory of safe's own scratch (`safe-gate-node.*`) that
   holds one name, `node`, a link to the Node beside the launcher, comes first on

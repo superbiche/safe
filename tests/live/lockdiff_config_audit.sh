@@ -946,6 +946,48 @@ LAUNCHER
   else
     fail "cross-node: L_lockdiff_c3_script_launcher_asks_path rc=${LAST_RC} launcher-ran=$([[ -e "${CASE}/launcher-ran" ]] && echo yes || echo no) early-node=$(cat "${CASE}/early-node-used" 2>/dev/null) left=${c3_left} err=$(cat "${CASE}/stderr")"
   fi
+
+  # --- C4: a shell launcher whose file is named npm-cli.js (ticket 2881, review round 3, F4) ---
+  # npm's link on PATH names the CLI file of an npm directory, and that file is a shell launcher: it starts the Node beside
+  # the link and npm's real CLI file. The directory is npm12's, entry by entry, but for that file. No version manager follows
+  # it (the fixture manager first on PATH only stands there so that no real one is ever looked up). A real Node cannot run a
+  # shell program: decided by the file's name, the route handed it to Node and refused, where the command went through
+  # before. Its first line says bash: it is started as it is, its Node held, and the command goes through.
+  setup_case "c4_shell_launcher_named_as_the_cli_file" || exit 1
+  write_dedupe_project "${ORIGIN2}/"
+  early_bin="${CASE}/early-bin"
+  later_bin="${CASE}/inst/bin"
+  c4_npm="${CASE}/inst/lib/node_modules/npm"
+  mkdir -p "${early_bin}" "${later_bin}" "${c4_npm}/bin"
+  printf '#!/bin/bash\nexit 98\n' > "${early_bin}/mise"
+  ln -s "${npm12_dir}/bin/node" "${later_bin}/node"
+  for c4_entry in "${npm12_dir}/lib/node_modules/npm"/* "${npm12_dir}/lib/node_modules/npm"/.[!.]*; do
+    [[ -e "${c4_entry}" && "${c4_entry##*/}" != bin ]] || continue
+    ln -s "${c4_entry}" "${c4_npm}/${c4_entry##*/}"
+  done
+  {
+    printf '#!/bin/bash\n__ran=%q\n__cli=%q\n' "${CASE}/launcher-ran" "${npm12_dir}/lib/node_modules/npm/bin/npm-cli.js"
+    cat <<'LAUNCHER'
+: > "${__ran}"
+exec "${0%/*}/node" "${__cli}" "$@"
+LAUNCHER
+  } > "${c4_npm}/bin/npm-cli.js"
+  ln -s ../lib/node_modules/npm/bin/npm-cli.js "${later_bin}/npm"
+  chmod +x "${early_bin}/mise" "${c4_npm}/bin/npm-cli.js"
+  : > "${REQ_LOG}"
+  run_gate "${early_bin}:${later_bin}" -- dedupe
+  c4_left=""
+  for (( c4_i = 0; c4_i < 50; c4_i++ )); do
+    c4_left="$(find "${ROOTS}" -maxdepth 4 -name 'safe-gate-node.*' 2>/dev/null)"
+    [[ -n "${c4_left}" ]] || break
+    sleep 0.1
+  done
+  if (( LAST_RC == 0 )) && [[ -e "${CASE}/launcher-ran" && -z "${c4_left}" ]] \
+    && ! grep -q '^safe: BLOCKED' "${CASE}/stderr"; then
+    pass "cross-node: L_lockdiff_c4_shell_launcher_named_as_the_cli_file"
+  else
+    fail "cross-node: L_lockdiff_c4_shell_launcher_named_as_the_cli_file rc=${LAST_RC} launcher-ran=$([[ -e "${CASE}/launcher-ran" ]] && echo yes || echo no) left=${c4_left} err=$(cat "${CASE}/stderr")"
+  fi
 fi
 
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"

@@ -72,7 +72,12 @@ write_node_stub() {
 #!/usr/bin/env bash
 # The "npm-cli.js" of the hermetic layout is a shell script of the npm stub; the
 # node that starts it is logged, and nothing else of the case's knobs is read here.
-case "${1:-}" in
+# Its first line is the real one's (`#!/usr/bin/env node`): a link to it that is
+# started as it is reaches this program with the link's own path, and the file
+# behind the link is what is looked at, as the real Node does.
+__script="${1:-}"
+[[ ! -L "${__script}" ]] || __script="$(/usr/bin/readlink -f -- "${__script}")"
+case "${__script}" in
   *npm-cli.js)
     if [[ -n "${HOME:-}" && -r "${HOME}/.stub-env0" ]]; then
       node_log="$(tr '\0' '\n' < "${HOME}/.stub-env0" | sed -n 's/^SAFE_INSTALL_COMMAND_LOG=//p' | head -n1)"
@@ -1273,6 +1278,8 @@ prepare_case() {
   mkdir -p "${NODE_BIN}" "${NODE_DIR}/lib/node_modules/npm/bin"
   write_node_stub "${NODE_BIN}"
   cp "${BIN_DIR}/npm" "${NODE_DIR}/lib/node_modules/npm/bin/npm-cli.js"
+  # npm's CLI file says which program starts it, and the gate reads that line (ticket 2881): the stub says what the real one says.
+  sed -i '1s|.*|#!/usr/bin/env node|' "${NODE_DIR}/lib/node_modules/npm/bin/npm-cli.js"
   ln -s ../lib/node_modules/npm/bin/npm-cli.js "${NODE_BIN}/npm"
 
   # The real dispatcher: `safe gate` is under test, so nothing about it is stubbed. It is a COPY laid out in BIN_DIR with its siblings beside it
@@ -4930,7 +4937,7 @@ TOKEN
 lockdiff_pin_setup() {
   local route="$1" setup="$2" nm="npm-lockdiff-pin-$1-$2${3:+-$3}" dd real inst
   case "${setup}" in
-    plain|nodeopt-*|unfollowable)
+    plain|plain-cli-launcher|nodeopt-*|unfollowable)
       if [[ "${route}" == lock-only ]]; then
         prepare_lock_only_case "${nm}"
       else
@@ -4942,6 +4949,24 @@ lockdiff_pin_setup() {
       fi
       PIN_MID=""
       if [[ "${setup}" == unfollowable ]]; then rm -f "${NODE_BIN}/npm" "${BIN_DIR}/mise"; cp "${BIN_DIR}/npm" "${NODE_BIN}/npm"; fi
+      if [[ "${setup}" == plain-cli-launcher ]]; then
+        # Review of ticket 2881, round 3, F4, with no version manager: a shell launcher written in the place of npm's own CLI
+        # file (npm's link on PATH names it), which starts the Node beside the link and the CLI file kept beside it. Its name
+        # says npm-cli.js and its first line says bash: it is a program of its own, started as it is. Handed to Node (which
+        # a name alone decided before), it would look for its Node beside its own file and find none.
+        dd="${NODE_DIR}/lib/node_modules/npm/bin"
+        mkdir -p "${dd}/real"
+        mv "${dd}/npm-cli.js" "${dd}/real/npm-cli.js"
+        {
+          printf '#!/bin/bash\n__log=%q\n' "${LOG_FILE}"
+          cat <<'CLILAUNCHER'
+printf 'LAUNCHER_RAN\t%s\n' "$0" >> "${__log}"
+d="${0%/*}"
+exec "${d}/node" "${d}/../lib/node_modules/npm/bin/real/npm-cli.js" "$@"
+CLILAUNCHER
+        } > "${dd}/npm-cli.js"
+        chmod +x "${dd}/npm-cli.js"
+      fi
       ;;
     activate)
       lockdiff_pin_setup "${route}" plain "activate${3:+-$3}"
@@ -5039,6 +5064,28 @@ LENV
             chmod +x "${dd}/bin/npm"
           done
           ;;
+        shim-pin-linked-launcher)
+          # Review of ticket 2881, round 3, F4: in a manager's installation, bin/npm is a link to a shell launcher whose file is
+          # named npm-cli.js. It gives npm a variable of its own and starts the Node beside the link. It is a program of its
+          # own, started as it is, whatever its file is called.
+          : > "${WORK_DIR}/.pin"
+          for inst in default pinned; do
+            dd="${PIN_DATA}/installs/node/${inst}"
+            mkdir -p "${dd}/bin/alternate"
+            rm -f "${dd}/bin/npm"
+            {
+              printf '#!/bin/bash\n__log=%q\n' "${LOG_FILE}"
+              cat <<'LINKED'
+printf 'LAUNCHER_RAN\t%s\n' "$0" >> "${__log}"
+d="${0%/*}"
+export LOCKDIFF_PROJECT_TOKEN=from-the-launcher
+exec "${d}/node" "${d}/../lib/node_modules/npm/bin/npm-cli.js" "$@"
+LINKED
+            } > "${dd}/bin/alternate/npm-cli.js"
+            chmod +x "${dd}/bin/alternate/npm-cli.js"
+            ln -s alternate/npm-cli.js "${dd}/bin/npm"
+          done
+          ;;
         shim-pin-differs)
           # the default installation's npm reports another version than the pinned one, in every directory
           : > "${WORK_DIR}/.pin"
@@ -5064,6 +5111,28 @@ LENV
       esac
       ;;
   esac
+}
+
+case_npm_lockdiff_routes_start_a_shell_launcher_named_as_the_cli_file() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  # Review of ticket 2881, round 3, F4. What a launcher's file is called decides nothing of what starts it. A shell launcher
+  # whose file is named npm-cli.js (behind a link of a manager's installation, or written in the place of npm's own CLI file
+  # with no manager) is a program of its own: it went through at d110883, started as it is, and still does. Decided by its
+  # name, it was handed to the Node beside it, and the route refused (100: the configuration probe failed). The rows are the
+  # table's; they stand here alone so that they run against the library of d110883 as they are.
+  local route ok setup
+  for route in dedupe prune lock-only; do
+    if [[ "${route}" == lock-only ]]; then
+      ok='=safe: npm install --package-lock-only: the lockfile it wrote carries no critical finding in npm dependencies (1 before); the judged package.json and package-lock.json were published; nothing was installed and no script ran'
+    else
+      ok="safe: project lane: npm ${route} [lane: one-shot, the operator turned the project lane off"
+    fi
+    for setup in plain-cli-launcher shim-pin-linked-launcher; do
+      lockdiff_pin_row "${route}" "${setup}" 0 "${ok}" || return
+      grep -q '^LAUNCHER_RAN' "${LOG_FILE}" || { fail "$FUNCNAME (${route}, ${setup}): the launcher was not started"; return 1; }
+    done
+  done
+  pass "$FUNCNAME"
 }
 
 # Runs the route's command: $1 route, then VAR=value pairs for the command.
@@ -5126,6 +5195,12 @@ case_npm_lockdiff_routes_run_the_npm_their_audit_loaded() {
         grep -qP "^NODERUN\t[^\t]*/installs/node/${inst}/bin/node\tnpm-cli\.js\t" "${LOG_FILE}" \
           || { grep '^NODERUN' "${LOG_FILE}" >&2; fail "${label}: npm's CLI file was not run by the Node beside it"; return 1; }
       fi
+      if [[ "${setup}" == shim-pin-link ]]; then
+        # npm's own CLI file is a Node script: the Node beside the link runs it at its own path, and no directory is held for it
+        if grep -qP '^NODERUN\t.*/safe-gate-node\.[^/\t]*/node$' "${LOG_FILE}"; then
+          grep '^NODERUN' "${LOG_FILE}" >&2; fail "${label}: npm's own CLI file behind a link was started through a held directory"; return 1
+        fi
+      fi
       if [[ "${setup}" == shim-pin-script ]]; then
         grep -q '^LAUNCHER_RAN' "${LOG_FILE}" || { fail "${label}: the launcher was not started as it is"; return 1; }
         # every npm run of the launcher found its Node through the held directory, which holds that one name and is gone now
@@ -5162,7 +5237,7 @@ case_npm_lockdiff_routes_run_the_npm_their_audit_loaded() {
 lockdiff_pin_row() {
   local route="$1" setup="$2" want_status="$3" want_line="$4" label last
   shift 4
-  label="case_npm_lockdiff_routes_solicitation_table (${route}, ${setup}$([[ $# -eq 0 ]] || printf ', %s' "$*"))"
+  label="${FUNCNAME[1]} (${route}, ${setup}$([[ $# -eq 0 ]] || printf ', %s' "$*"))"
   lockdiff_pin_setup "${route}" "${setup}" "$(( ++SCRATCH_SEQ ))"
   lockdiff_pin_run "${route}" "$@"
   last="$(tail -n 1 "${ERR_FILE}")"
@@ -5183,8 +5258,9 @@ case_npm_lockdiff_routes_solicitation_table() {
   # passes (one runtime for every run); a NODE_OPTIONS token outside the lane's list went through and now refuses (100, its way
   # out in the caller's hands). A launcher with no Node beside it now refuses on its own line before any npm runs. The two
   # launchers a version manager lays out (a link to npm's CLI file, a script that starts `node` by name) go through with an
-  # earlier node on PATH, and so do the two launchers changed by hand of the second review round (one that starts a CLI file
-  # kept elsewhere, one that gives npm a variable of its own): a launcher of its own is started as it is.
+  # earlier node on PATH, and so do the launchers changed by hand of the review rounds (one that starts a CLI file kept
+  # elsewhere, one that gives npm a variable of its own, and a shell launcher whose file is named npm-cli.js, behind a link
+  # of a manager's installation or in the place of npm's own CLI file): a launcher of its own is started as it is.
   local route verb ok sub nodeopt_line refusal
   for route in dedupe prune lock-only; do
     if [[ "${route}" == lock-only ]]; then
@@ -5206,6 +5282,11 @@ case_npm_lockdiff_routes_solicitation_table() {
     lockdiff_pin_row "${route}" shim-pin-script 0 "${ok}" || return
     lockdiff_pin_row "${route}" alt-cli 0 "${ok}" || return
     lockdiff_pin_row "${route}" shim-pin-launcher-env 0 "${ok}" || return
+    local named_cli
+    for named_cli in shim-pin-linked-launcher plain-cli-launcher; do
+      lockdiff_pin_row "${route}" "${named_cli}" 0 "${ok}" || return
+      grep -q '^LAUNCHER_RAN' "${LOG_FILE}" || { fail "case_npm_lockdiff_routes_solicitation_table (${route}, ${named_cli}): the launcher was not started"; return 1; }
+    done
     lockdiff_pin_row "${route}" activate 0 "${ok}" || return
     lockdiff_pin_row "${route}" nodeopt-admitted 0 "${ok}" 'NODE_OPTIONS=--max-old-space-size=4096 --no-warnings' || return
     # an admitted value reaches every npm run and the audit's Node as it is
@@ -5457,7 +5538,7 @@ case_npm_lockdiff_real_command_children_find_the_same_tools() {
     mkdir -p "${cli}/real"
     mv "${cli}/npm-cli.js" "${cli}/real/npm-cli.js"
     {
-      printf '#!/bin/bash\n__log=%q\n' "${LOG_FILE}"
+      printf '#!/usr/bin/env node\n__log=%q\n' "${LOG_FILE}"
       cat <<'CHILD'
 if [[ "${1:-}" == dedupe || "${1:-}" == prune ]]; then
   printf 'CHILD_TOOLS\t%s\t%s\t%s\t%s\t%s\n' "$(type -P npm)" "$(type -P pip)" "$(type -P cargo)" "$(type -P node)" "$(/usr/bin/readlink -f -- "$(type -P node)")" >> "${__log}"
@@ -22663,7 +22744,7 @@ exit 1
 NODE
   chmod +x "${prefix}/bin/node"
   cat > "${prefix}/lib/node_modules/npm/bin/npm-cli.js" <<'NPMCLI'
-#!/usr/bin/env bash
+#!/usr/bin/env node
 exit 0
 NPMCLI
   chmod +x "${prefix}/lib/node_modules/npm/bin/npm-cli.js"
@@ -23565,6 +23646,7 @@ main() {
     case_npm_lockdiff_runs_npm_as_the_delegate \
     case_npm_lockdiff_routes_run_the_npm_their_audit_loaded \
     case_npm_lockdiff_routes_solicitation_table \
+    case_npm_lockdiff_routes_start_a_shell_launcher_named_as_the_cli_file \
     case_npm_lockdiff_routes_without_the_managers_project_environment \
     case_npm_lockdiff_routes_scratch_is_removed_on_a_signal \
     case_npm_lockdiff_pin_stays_on_its_two_routes \

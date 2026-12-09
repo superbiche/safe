@@ -3471,8 +3471,8 @@ safe_gate_npm_lockdiff_scrub_delta() {
 # with it the deadline, while the version manager went on.
 # Args: $1 project_dir, $2 deadline_seconds, $3 output_file (in caller-owned scratch),
 #       $4 name of the caller's variable for the group's pid.
-# The output file holds, NUL-terminated: the Node, npm's directory, the reason of a refusal, then (on success) every word of the
-# launcher the lane runs (SAFE_GATE_LANE_NPM).
+# The output file holds, NUL-terminated: the Node, npm's directory, the reason of a refusal, then (on success) the npm launcher
+# at the path the resolver found it (SAFE_GATE_LANE_NPM_LAUNCHER: the manager's launcher, or the npm of the caller's PATH).
 # Returns 0 on success, 1 not found, 2 unsupported launcher, 124 timeout.
 safe_gate_npm_lockdiff_resolve_runtime_bounded() {
   local project_dir="$1" timeout_s="$2" out_file="$3" pid_var="$4"
@@ -3485,7 +3485,7 @@ safe_gate_npm_lockdiff_resolve_runtime_bounded() {
     safe_gate_scratch_keeper_close
     safe_gate_lane_resolve_runtime "${project_dir}" || rrc=$?
     printf '%s\0%s\0%s\0' "${SAFE_GATE_LANE_NODE:-}" "${SAFE_GATE_LANE_NPM_DIR:-}" "${SAFE_GATE_LANE_REASON:-}" > "${out_file}"
-    (( rrc != 0 )) || printf '%s\0' ${SAFE_GATE_LANE_NPM[@]+"${SAFE_GATE_LANE_NPM[@]}"} >> "${out_file}"
+    (( rrc != 0 )) || printf '%s\0' "${SAFE_GATE_LANE_NPM_LAUNCHER:-}" >> "${out_file}"
     exit "${rrc}"
   ) </dev/null >/dev/null 2>&1 &
   pid=$!
@@ -3513,9 +3513,12 @@ safe_gate_npm_lockdiff_resolve_runtime_bounded() {
 # lockfile-only route's questions, the real command of dedupe and prune) is then started with it, and the configuration audit
 # loads that same Node and npm. Without it, each run went through the delegate (a version manager's shim picks npm by
 # directory): the scratch copy, which holds no project file of the manager, could run another npm than the project.
-# What runs: npm's own CLI file run by the Node beside it (form (b) of the resolver; a version manager's launcher that is a link
-# to npm's CLI file has nothing of its own and takes the same shape, with the Node beside the launcher), or, for a launcher that
-# is a program of its own, that launcher as it is: what it sets up for npm is the operator's and stays. Its Node is held all the
+# What runs is decided here, from the launcher as the resolver found it (the npm of the caller's PATH, or the one a version
+# manager names), for both of the resolver's forms. A launcher whose file is npm's CLI file, a Node script named npm-cli.js
+# (safe_gate_npm_file_is_node_script: the file itself or a link to it, as the Node distribution lays an installation out), has
+# nothing of its own: the file is run by the Node beside the launcher, so that its first line picks nothing. Any other launcher
+# is a program of its own and is started as it is, at the path it was found: what it sets up for npm is the operator's and
+# stays. Its Node is held all the
 # same (review of this ticket, F1: started with the caller's PATH alone, a launcher that asks the PATH for `node` could run npm
 # under another Node than the audit loaded, and the route would pass): safe_gate_npm_route_node_hold_start puts first on the PATH
 # of its runs a directory of safe's own scratch that holds one name, `node`, the Node beside the launcher. Nothing else of the
@@ -3531,7 +3534,7 @@ safe_gate_npm_lockdiff_pin_runtime() {
   out="$(
     safe_gate_scratch_keeper_close
     local probe_dir="" probe_pid="" node_bin="" npm_dir="" runtime_reason="" deadline="${SAFE_GATE_LOCKDIFF_AUDIT_TIMEOUT}" rc=0 word=""
-    local -a words=()
+    local launcher_path=""
     # probe_pid names the lookup's process group: a member that ignores TERM (a version manager) is killed, as the deadline does.
     _lockdiff_runtime_stop() {
       [[ -n "${probe_pid}" ]] || return 0
@@ -3558,7 +3561,7 @@ safe_gate_npm_lockdiff_pin_runtime() {
     if [[ -r "${probe_dir}/runtime.out" ]]; then
       {
         IFS= read -r -d '' node_bin; IFS= read -r -d '' npm_dir; IFS= read -r -d '' runtime_reason
-        while IFS= read -r -d '' word; do words+=("${word}"); done
+        IFS= read -r -d '' launcher_path
       } < "${probe_dir}/runtime.out" || true
     fi
     if (( rc == 124 )); then
@@ -3576,37 +3579,61 @@ safe_gate_npm_lockdiff_pin_runtime() {
       exit 100
     fi
     # One path per line back to the route: a path that holds a newline cannot travel, and is not followed.
-    for word in "${node_bin}" "${npm_dir}" ${words[@]+"${words[@]}"}; do
+    for word in "${node_bin}" "${npm_dir}" "${launcher_path}"; do
       if [[ "${word}" != /* || "${word}" == *$'\n'* ]]; then
         safe_gate_err "safe: BLOCKED npm ${subcommand} — an npm launcher the configuration audit cannot follow; use npm's own CLI file with Node beside it, or a version manager's launcher the gate follows (audit-infrastructure breakage, not a package finding); fix npm installation and retry — safe doctor; details: safe explain"
         exit 100
       fi
     done
-    (( ${#words[@]} == 1 || ${#words[@]} == 2 )) || {
-      safe_gate_err "safe: BLOCKED npm ${subcommand} — configuration audit cannot resolve npm and Node (audit-infrastructure breakage, not a package finding); install npm on PATH or check your version manager and retry — safe doctor; details: safe explain"
-      exit 100
-    }
-    printf '%s\n' "${node_bin}" "${npm_dir}" "${words[@]}"
+    printf '%s\n' "${node_bin}" "${npm_dir}" "${launcher_path}"
   )" || rc=$?
   (( rc == 0 )) || return "${rc}"
   mapfile -t fields <<<"${out}"
-  launcher=("${fields[@]:2}")
-  if (( ${#launcher[@]} == 1 )); then
-    npm_real="$(realpath -- "${launcher[0]}" 2>/dev/null)" || npm_real=""
-    if [[ "${npm_real}" == */npm-cli.js && -f "${npm_real}" ]]; then
-      # A link to npm's CLI file (an installation as the Node distribution lays it out) has nothing of its own: the file is run
-      # by the Node beside the launcher, so that its first line (`#!/usr/bin/env node`) picks nothing.
-      launcher=("${fields[0]}" "${npm_real}")
-    elif ! safe_gate_npm_route_node_hold_start "${fields[0]}"; then
-      # A program of its own is started as it is, its Node held first on PATH; without that hold it is not started at all.
-      safe_gate_err "safe: BLOCKED npm ${subcommand} — cannot allocate configuration audit storage (audit-infrastructure breakage, not a package finding); retry after fixing temporary storage; details: safe explain"
-      return 100
-    fi
+  (( ${#fields[@]} == 3 )) || {
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — configuration audit cannot resolve npm and Node (audit-infrastructure breakage, not a package finding); install npm on PATH or check your version manager and retry — safe doctor; details: safe explain"
+    return 100
+  }
+  npm_real="$(realpath -- "${fields[2]}" 2>/dev/null)" || npm_real=""
+  if [[ "${npm_real}" == */npm-cli.js ]] && safe_gate_npm_file_is_node_script "${npm_real}"; then
+    # npm's CLI file, whatever link named it: run by the Node beside the launcher, so that its first line picks nothing.
+    launcher=("${fields[0]}" "${npm_real}")
+  elif safe_gate_npm_route_node_hold_start "${fields[0]}"; then
+    # A program of its own, a file named npm-cli.js that is no Node script included: started as it is, its Node held first on PATH.
+    launcher=("${fields[2]}")
+  else
+    # Without that hold it is not started at all.
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — cannot allocate configuration audit storage (audit-infrastructure breakage, not a package finding); retry after fixing temporary storage; details: safe explain"
+    return 100
   fi
   SAFE_GATE_NPM_ROUTE_RUN=("${launcher[@]}")
   SAFE_GATE_NPM_ROUTE_NODE="${fields[0]}"
   SAFE_GATE_NPM_ROUTE_NPM_DIR="${fields[1]}"
   return 0
+}
+
+# Whether a file is a script the system starts with a program named `node` and nothing else: its first line is `#!` and a path
+# that ends in `/node`, or `#!/usr/bin/env node` (npm's own CLI file; `/bin/env` too). Only then is "the Node beside the
+# launcher, then this file" the run the file started as it is would be, the choice of the Node apart. A file's name says nothing
+# of it (review of ticket 2881, round 3, F4: a shell launcher whose file is named npm-cli.js was handed to Node, and a command
+# that went through before was refused). What this cannot read as such (no first line of that kind, an option for Node on it,
+# a file it cannot read) is no Node script here, and the launcher is started as it is. The line is read as the system reads
+# it: its first 256 bytes, blanks around the program and around its one argument dropped. $1 the file.
+safe_gate_npm_file_is_node_script() {
+  local file="$1" line="" program="" rest=""
+  [[ -f "${file}" && -r "${file}" ]] || return 1
+  { IFS= read -r -n 256 line < "${file}"; } 2>/dev/null || [[ -n "${line}" ]] || return 1
+  [[ "${line}" == '#!'* ]] || return 1
+  line="${line#'#!'}"
+  line="${line#"${line%%[![:blank:]]*}"}"
+  line="${line%"${line##*[![:blank:]]}"}"
+  program="${line%%[[:blank:]]*}"
+  rest="${line#"${program}"}"
+  rest="${rest#"${rest%%[![:blank:]]*}"}"
+  case "${program}" in
+    /usr/bin/env|/bin/env) [[ "${rest}" == node ]] ;;
+    /*/node|/node) [[ -z "${rest}" ]] ;;
+    *) return 1 ;;
+  esac
 }
 
 # The route's pin is set only by safe_gate_npm_lockdiff_pin_runtime, in this process: an array, which an environment variable
