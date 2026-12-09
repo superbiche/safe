@@ -6419,14 +6419,17 @@ if (mode === 'npm-run') {
       [ci, '--dry-run', '--heading=npm', '--no-color', '--loglevel=error', ...frozenOptions], 'frozen-check')
     const issue = snap.issue || proj.issue || frozen.issue || frozenCheck.issue
     if (issue) return out(issue)
-    const checkDifference = compare(frozen.cfg, frozenCheck.cfg, ['dry-run', 'dryRun', 'heading', 'color', 'loglevel'])
+    // The check's own display flags (--no-color, --loglevel=error) also move the settings npm derives from them
+    // (logColor from color, silent from loglevel): a caller whose configuration says color=always or loglevel=silent
+    // reads them differently from the check, and that difference is the lane's own, as the flags are.
+    const checkDifference = compare(frozen.cfg, frozenCheck.cfg, ['dry-run', 'dryRun', 'heading', 'color', 'logColor', 'loglevel', 'silent'])
     if (checkDifference) return out({ cause: 'frozen_parity', key: checkDifference })
     const projectionDifference = compare(snap.cfg, proj.cfg)
     if (projectionDifference) return out({ cause: 'projection_parity', key: projectionDifference })
     // Only the lane's deliberate command-line differences may vary.
     const ignore = ['package-lock-only', 'dry-run', 'save', 'save-exact', 'save-dev', 'save-prod', 'save-optional', 'save-peer',
       'packageLockOnly', 'dryRun', 'saveExact', 'saveType', 'allow-remote', 'allowRemote', 'workspace', 'workspaces', 'include-workspace-root',
-      'includeWorkspaceRoot', 'userAgent', 'heading', 'color', 'loglevel']
+      'includeWorkspaceRoot', 'userAgent', 'heading', 'color', 'logColor', 'loglevel', 'silent']
     if (proj.cfg.get('save-exact') !== frozen.cfg.get('save-exact')) ignore.push('save-prefix', 'savePrefix')
     const frozenDifference = compare(proj.cfg, frozen.cfg, ignore)
     if (frozenDifference) return out({ cause: 'frozen_parity', key: frozenDifference })

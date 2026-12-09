@@ -514,12 +514,17 @@ printf '{"install":{"project_lane":false}}\n' > "${HOME}/.config/safe/run/config
 gate_in "${WORK}/h-clean" "${WORK}/h-clean-off" clean
 status_off=$?
 printf '{"install":{"project_lane":true}}\n' > "${HOME}/.config/safe/run/config.json"
-if (( status != 0 )) && (( status == status_off )) && cmp -s "${WORK}/h-clean.err" "${WORK}/h-clean-off.err" \
+# Since the cutover (ticket 1641) a project command run with the lane off says so, once, before it does anything: that line is the
+# only difference between the two runs.
+h8_off_line='[lane: one-shot, the operator turned the project lane off in the configuration (install.project_lane is false)]'
+if (( status != 0 )) && (( status == status_off )) \
+    && [[ "$(grep -cF -- "${h8_off_line}" "${WORK}/h-clean-off.err")" == 1 ]] \
+    && cmp -s "${WORK}/h-clean.err" <(grep -vF -- "${h8_off_line}" "${WORK}/h-clean-off.err") \
     && [[ -f "${WORK}/h-clean/node_modules/marker/package.json" && -d "${WORK}/h-clean/node_modules/ms" ]] \
     && [[ "$(sha256sum < "${WORK}/h-clean/package-lock.json")" == "${lock_h}" ]] && ! grep -q 'project lane' "${WORK}/h-clean.err"; then
-  pass "H8 (npm clean): not the lane's, and not npm's to run (exit ${status}, as with the switch off); the tree and the lockfile are as they were"
+  pass "H8 (npm clean): not the lane's, and not npm's to run (exit ${status}, as with the switch off, which adds only its own line); the tree and the lockfile are as they were"
 else
-  fail "H8 (npm clean): exit ${status} (switch off: ${status_off}); $(tail -n 3 "${WORK}/h-clean.err")"
+  fail "H8 (npm clean): exit ${status} (switch off: ${status_off}); on: $(tail -n 3 "${WORK}/h-clean.err" | tr '\n' '~'); off: $(tail -n 4 "${WORK}/h-clean-off.err" | tr '\n' '~')"
 fi
 # an option before the verb: the form npm reads differently (`npm --json=prefix de`: npm takes `prefix` for the command) is
 # refused by the gate's front door before the lane is reached, and an option whose value npm consumes is refused by the
@@ -975,10 +980,10 @@ gate_real "${WORK}/r4" install semver@7.5.4 --ignore-scripts
 status=$?
 r_after r4; premise=$?
 sed 's/^/# R4 gate: /' "${WORK}/r4.err" | tail -n 2
-if (( status == 102 )) && tail -n 1 "${WORK}/r4.err" | grep -qE '^safe: BLOCKED npm install \[lane: project\] — semver@7\.5\.4: audit infrastructure is unavailable \(not a package finding\); fix the infra \(socket login / wait / safe doctor\), then retry' \
+if (( status == 102 )) && tail -n 1 "${WORK}/r4.err" | grep -qE '^safe: BLOCKED npm install \[lane: project\] — semver@7\.5\.4: audit infrastructure is unavailable \(not a package finding\); fix the infra \(socket login / wait / safe doctor\), or run the command at an operator terminal to proceed without it; details: safe explain$' \
     && [[ ! -e "${WORK}/r4/node_modules" ]] \
     && [[ "$(sha256sum "${WORK}/r4/package.json" "${WORK}/r4/package-lock.json" | cut -d' ' -f1 | tr '\n' ' ')" == "${r4_before}" ]]; then
-  (( premise == 0 )) && pass "R4 (real auditor, a named root, no Socket tool anywhere): refused 102 as audit-infrastructure breakage with its way out (socket login / wait / safe doctor); nothing installed, nothing written"
+  (( premise == 0 )) && pass "R4 (real auditor, a named root, no Socket tool anywhere): refused 102 as audit-infrastructure breakage with its two ways out (fix the infra: socket login / wait / safe doctor; or the operator's terminal); nothing installed, nothing written"
 else
   fail "R4 (real auditor, a named root, no Socket tool anywhere): exit ${status}; $(tail -n 2 "${WORK}/r4.err")"
 fi
