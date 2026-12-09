@@ -379,9 +379,12 @@ safe_gate_exec_real() {
 
   # The real command of npm dedupe / npm prune on the older differential path runs with the Node and npm the route pinned and
   # judged with (ticket 2881); only that route sets the pin.
+  local route_node_dir=""
   if [[ "$tool" == "npm" ]] && safe_gate_npm_route_pinned; then
     real="${SAFE_GATE_NPM_ROUTE_RUN[0]}"
     set -- "${SAFE_GATE_NPM_ROUTE_RUN[@]:1}" "$@"
+    # A launcher started as it is: the Node the route holds for it, first on the PATH the real command gets (below).
+    route_node_dir="$(safe_gate_npm_route_node_dir)" || route_node_dir=""
   else
     safe_gate_resolve_delegate "$tool" real exec_argv0 || exit $?
   fi
@@ -393,6 +396,10 @@ safe_gate_exec_real() {
   local env_exe
   env_exe="$(command -v env)" || exit 127
   safe_caller_env_restore delegate
+  if [[ -n "${route_node_dir}" ]]; then
+    PATH="${route_node_dir}${PATH:+:${PATH}}"
+    export PATH
+  fi
 
   # Environment names that are not valid shell identifiers (npm accepts
   # hyphenated npm_config_* keys) cannot be unset from bash: the scrub
@@ -3506,18 +3513,19 @@ safe_gate_npm_lockdiff_resolve_runtime_bounded() {
 # lockfile-only route's questions, the real command of dedupe and prune) is then started with it, and the configuration audit
 # loads that same Node and npm. Without it, each run went through the delegate (a version manager's shim picks npm by
 # directory): the scratch copy, which holds no project file of the manager, could run another npm than the project.
-# What runs, in every case: npm's own CLI file under the Node beside it, the pair the audit loads. Form (b) of the resolver is that
-# pair already. A version manager's launcher (form (a): a link to npm's CLI file, or a script of the manager's that starts it) is
-# not started on these routes: the Node beside it runs the CLI file of its npm directory (<bin>/../lib/node_modules/npm), so
-# that nothing the launcher would look up by name (a Node on PATH) decides which Node runs npm. A launcher's own additions (mise's
-# script reshims after a global install, uninstall or link) concern none of these routes' commands. The caller's PATH is not
-# changed: no directory comes before the gate's wrappers for what npm starts by name.
+# What runs: npm's own CLI file run by the Node beside it (form (b) of the resolver; a version manager's launcher that is a link
+# to npm's CLI file has nothing of its own and takes the same shape, with the Node beside the launcher), or, for a launcher that
+# is a program of its own, that launcher as it is: what it sets up for npm is the operator's and stays. Its Node is held all the
+# same (review of this ticket, F1: started with the caller's PATH alone, a launcher that asks the PATH for `node` could run npm
+# under another Node than the audit loaded, and the route would pass): safe_gate_npm_route_node_hold_start puts first on the PATH
+# of its runs a directory of safe's own scratch that holds one name, `node`, the Node beside the launcher. Nothing else of the
+# caller's PATH is shadowed: no directory that holds a gated tool comes before the gate's wrappers for what npm starts by name.
 # The lookup runs in a subshell that owns its scratch directory and its HUP/INT/TERM traps (no trap in the gate's main shell;
 # a signal stops the lookup's process group, as the configuration audit's own traps did before it). Its refusals are the
 # audit's lines, unchanged. Sets SAFE_GATE_NPM_ROUTE_RUN (array: the program and its leading arguments),
 # SAFE_GATE_NPM_ROUTE_NODE and SAFE_GATE_NPM_ROUTE_NPM_DIR. $1 project directory, $2 the verb.
 safe_gate_npm_lockdiff_pin_runtime() {
-  local project_dir="$1" subcommand="$2" out="" rc=0
+  local project_dir="$1" subcommand="$2" out="" rc=0 npm_real=""
   local -a fields=() launcher=()
   safe_gate_npm_route_unpin
   out="$(
@@ -3578,22 +3586,22 @@ safe_gate_npm_lockdiff_pin_runtime() {
       safe_gate_err "safe: BLOCKED npm ${subcommand} — configuration audit cannot resolve npm and Node (audit-infrastructure breakage, not a package finding); install npm on PATH or check your version manager and retry — safe doctor; details: safe explain"
       exit 100
     }
-    # A launcher file (one word) is not started on these routes: npm's CLI file of the resolved npm directory is, and it must exist.
-    if (( ${#words[@]} == 1 )) && [[ ! -f "${npm_dir}/bin/npm-cli.js" ]]; then
-      safe_gate_err "safe: BLOCKED npm ${subcommand} — a version manager's npm installation whose CLI file cannot be found (npm-cli.js); use npm's own CLI file with Node beside it, or a version manager's launcher the gate follows (audit-infrastructure breakage, not a package finding); fix npm installation and retry — safe doctor; details: safe explain"
-      exit 100
-    fi
     printf '%s\n' "${node_bin}" "${npm_dir}" "${words[@]}"
   )" || rc=$?
   (( rc == 0 )) || return "${rc}"
   mapfile -t fields <<<"${out}"
   launcher=("${fields[@]:2}")
   if (( ${#launcher[@]} == 1 )); then
-    # A launcher file (a version manager's: a link to npm's CLI file, or a script that starts it) is never started here. Which
-    # Node it would run is its own business and the PATH's (a `#!/usr/bin/env node` line, an `exec node`): started as it is, it
-    # could run npm under another Node than the audit loaded, and the route would still pass. What runs is the pair the audit
-    # loads, by construction: the Node beside the launcher and npm's CLI file of the resolved npm directory.
-    launcher=("${fields[0]}" "${fields[1]}/bin/npm-cli.js")
+    npm_real="$(realpath -- "${launcher[0]}" 2>/dev/null)" || npm_real=""
+    if [[ "${npm_real}" == */npm-cli.js && -f "${npm_real}" ]]; then
+      # A link to npm's CLI file (an installation as the Node distribution lays it out) has nothing of its own: the file is run
+      # by the Node beside the launcher, so that its first line (`#!/usr/bin/env node`) picks nothing.
+      launcher=("${fields[0]}" "${npm_real}")
+    elif ! safe_gate_npm_route_node_hold_start "${fields[0]}"; then
+      # A program of its own is started as it is, its Node held first on PATH; without that hold it is not started at all.
+      safe_gate_err "safe: BLOCKED npm ${subcommand} — cannot allocate configuration audit storage (audit-infrastructure breakage, not a package finding); retry after fixing temporary storage; details: safe explain"
+      return 100
+    fi
   fi
   SAFE_GATE_NPM_ROUTE_RUN=("${launcher[@]}")
   SAFE_GATE_NPM_ROUTE_NODE="${fields[0]}"
@@ -3609,7 +3617,51 @@ safe_gate_npm_route_pinned() {
   [[ "${declared}" == "declare -a SAFE_GATE_NPM_ROUTE_RUN="* ]] && (( ${#SAFE_GATE_NPM_ROUTE_RUN[@]} > 0 ))
 }
 safe_gate_npm_route_unpin() {
+  safe_gate_npm_route_node_hold_release
   unset SAFE_GATE_NPM_ROUTE_RUN SAFE_GATE_NPM_ROUTE_NODE SAFE_GATE_NPM_ROUTE_NPM_DIR
+}
+
+# The Node of a launcher that is a program of its own (ticket 2881, the operator's decision after the second review round): the
+# launcher is started as it is, and whatever it looks up by name for its Node (`exec node`, a `#!/usr/bin/env node` line) finds
+# the Node beside it, the one the audit loads. A directory of safe's own scratch holds one name, `node`, a link to that Node,
+# and is put first on the PATH of the launcher's runs and of the real command. It holds nothing else, so no gated tool is
+# shadowed for what npm starts by name. A keeper of its own removes it (safe_gate_scratch_keeper_start): when the route unpins,
+# when the gate's main shell ends however it ends, and, since the real command inherits the keeper's descriptor, when the real
+# command and what holds that descriptor after it have ended. Held in an array (the directory, the keeper's descriptor), which
+# the caller's environment can never name: an inherited value is neither used nor removed. Limit: a launcher that names its Node
+# by an absolute path of its own is not held by this; it then runs that Node in every directory, and the audit's anchors
+# (npm's version, prefix and configuration files, launcher against loader) are what remains. $1 the Node.
+safe_gate_npm_route_node_hold_start() {
+  local node="$1" dir="" fd=""
+  unset SAFE_GATE_NPM_ROUTE_NODE_HOLD
+  [[ "${node}" == /* && -f "${node}" && -x "${node}" ]] || return 1
+  dir="$(safe_scratch_ensure; mktemp -d "${TMPDIR:-/tmp}/safe-gate-node.XXXXXX" 2>/dev/null)" || return 1
+  if ! ln -s -- "${node}" "${dir}/node" 2>/dev/null || ! safe_gate_scratch_keeper_start "${dir}" fd; then
+    rm -rf -- "${dir}"
+    return 1
+  fi
+  SAFE_GATE_NPM_ROUTE_NODE_HOLD=("${dir}" "${fd}")
+}
+# Whether this process holds one: an array of its own, never a value a process inherited.
+safe_gate_npm_route_node_hold_ours() {
+  local declared
+  declared="$(declare -p SAFE_GATE_NPM_ROUTE_NODE_HOLD 2>/dev/null)" || return 1
+  [[ "${declared}" == "declare -a SAFE_GATE_NPM_ROUTE_NODE_HOLD="* ]] && (( ${#SAFE_GATE_NPM_ROUTE_NODE_HOLD[@]} == 2 ))
+}
+# Prints the held directory for a run of the pinned launcher; fails when the pin has none.
+safe_gate_npm_route_node_dir() {
+  safe_gate_npm_route_pinned && safe_gate_npm_route_node_hold_ours || return 1
+  printf '%s' "${SAFE_GATE_NPM_ROUTE_NODE_HOLD[0]}"
+}
+safe_gate_npm_route_node_hold_release() {
+  if safe_gate_npm_route_node_hold_ours; then
+    rm -rf -- "${SAFE_GATE_NPM_ROUTE_NODE_HOLD[0]}"
+    if [[ "${SAFE_GATE_NPM_ROUTE_NODE_HOLD[1]}" =~ ^[0-9]+$ ]]; then
+      printf 'released\n' >&"${SAFE_GATE_NPM_ROUTE_NODE_HOLD[1]}" 2>/dev/null || true
+      eval "exec ${SAFE_GATE_NPM_ROUTE_NODE_HOLD[1]}>&-"
+    fi
+  fi
+  unset SAFE_GATE_NPM_ROUTE_NODE_HOLD
 }
 
 # NODE_OPTIONS on these two routes (ticket 2881): the lane's own rule (safe_gate_lane_check_node_options) decides, before the
@@ -3629,18 +3681,23 @@ safe_gate_npm_route_node_options() {
 # itself and says so on the pipe; when the shell ends first (HUP, INT, TERM, even KILL), the keeper reads the end of the pipe
 # with nothing said and removes exactly the directory mktemp returned. The keeper ignores HUP, INT and TERM, so a signal to the
 # process group does not stop it before it has cleaned; the shell's own status for the signal is untouched.
-# $1 the directory (absolute, as mktemp gave it). Sets SAFE_GATE_SCRATCH_KEEPER_FD.
+# $1 the directory (absolute, as mktemp gave it), $2 the name of the variable that takes the descriptor (the route's scratch:
+# SAFE_GATE_SCRATCH_KEEPER_FD, the default). A keeper does not hold another keeper's descriptor open.
+# The route's descriptor is assigned here whatever the process inherited: an inherited number would be closed in every child.
+SAFE_GATE_SCRATCH_KEEPER_FD=""
 safe_gate_scratch_keeper_start() {
-  local dir="$1"
-  SAFE_GATE_SCRATCH_KEEPER_FD=""
-  [[ "${dir}" == /?* && "${dir}" != */ && -d "${dir}" ]] || return 1
-  exec {SAFE_GATE_SCRATCH_KEEPER_FD}> >(
+  local __keeper_dir="$1" __keeper_var="${2:-SAFE_GATE_SCRATCH_KEEPER_FD}" __keeper_fd=""
+  printf -v "${__keeper_var}" '%s' ""
+  [[ "${__keeper_dir}" == /?* && "${__keeper_dir}" != */ && -d "${__keeper_dir}" ]] || return 1
+  exec {__keeper_fd}> >(
     trap '' HUP INT TERM
     exec >/dev/null 2>&1
+    safe_gate_scratch_keeper_close
     __said=""
     IFS= read -r __said || true
-    [[ "${__said}" == released ]] || rm -rf -- "${dir}"
+    [[ "${__said}" == released ]] || rm -rf -- "${__keeper_dir}"
   )
+  printf -v "${__keeper_var}" '%s' "${__keeper_fd}"
 }
 # The route removes its scratch and releases the keeper. $1 the directory.
 safe_gate_scratch_keeper_done() {
@@ -3651,10 +3708,15 @@ safe_gate_scratch_keeper_done() {
   fi
   SAFE_GATE_SCRATCH_KEEPER_FD=""
 }
-# In a child about to run a program that is not the gate's own: the keeper's descriptor is not handed on. Never in the main shell.
+# In a child about to run a program that is not the gate's own: no keeper's descriptor is handed on. Never in the main shell,
+# whose descriptor of the held Node's keeper is the one the real command inherits.
 safe_gate_scratch_keeper_close() {
   (( BASHPID != $$ )) || return 0
   [[ ! "${SAFE_GATE_SCRATCH_KEEPER_FD:-}" =~ ^[0-9]+$ ]] || eval "exec ${SAFE_GATE_SCRATCH_KEEPER_FD}>&-"
+  if safe_gate_npm_route_node_hold_ours && [[ "${SAFE_GATE_NPM_ROUTE_NODE_HOLD[1]}" =~ ^[0-9]+$ ]]; then
+    eval "exec ${SAFE_GATE_NPM_ROUTE_NODE_HOLD[1]}>&-"
+  fi
+  return 0
 }
 
 # Full in-Node npm configuration audit for the older differential path
@@ -5341,10 +5403,15 @@ safe_gate_npm_delegate_run() {
     safe_gate_npm_scrub_script_env
     safe_gate_prepare_delegate_env
     local -a launch=() env_u=()
-    local scrub_name
+    local scrub_name node_dir=""
     for scrub_name in ${SAFE_GATE_ENV_SCRUB[@]+"${SAFE_GATE_ENV_SCRUB[@]}"}; do env_u+=(-u "${scrub_name}"); done
     (( ${#env_u[@]} == 0 )) || launch=("$(command -v env)" "${env_u[@]}")
     if (( pinned )); then
+      # A launcher started as it is: the Node the route holds for it comes first on its PATH, set once the caller's
+      # environment is back (one bash, as for an argv0).
+      if node_dir="$(safe_gate_npm_route_node_dir)"; then
+        launch+=("${BASH}" --norc --noprofile -p -c 'PATH="$1${PATH:+:${PATH}}"; export PATH; shift; exec "$@"' safe-gate "${node_dir}")
+      fi
       launch+=("${SAFE_GATE_NPM_ROUTE_RUN[@]}")
     elif [[ -n "${argv0}" ]]; then
       launch+=("${BASH}" --norc --noprofile -p -c 'exec -a "$1" "$2" "${@:3}"' safe-gate "${argv0}" "${real}")

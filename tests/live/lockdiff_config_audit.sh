@@ -896,6 +896,56 @@ EARLY
   else
     fail "cross-node: L_lockdiff_c2_earlier_node_on_path_mismatch rc=${LAST_RC} early-node=$(cat "${CASE}/early-node-used" 2>/dev/null) err=$(cat "${CASE}/stderr")"
   fi
+
+  # --- C3: a launcher that is a script of its own and asks the PATH for `node` (ticket 2881, review F1) ---
+  # The npm on PATH is a version manager's launcher script (the manager vouches for it: the fixture manager below, first on
+  # PATH, so that no real one is ever looked up) that starts `node` by name. An earlier `node` on PATH is the Node of npm11.
+  # The launcher is started as it is; the Node beside it (npm12's) is held first on its PATH, in a directory of safe's own
+  # scratch that holds nothing else and is gone when the command has ended. The earlier Node never runs.
+  setup_case "c3_script_launcher_asks_path" || exit 1
+  write_dedupe_project "${ORIGIN2}/"
+  early_bin="${CASE}/early-bin"
+  later_bin="${CASE}/inst/bin"
+  mkdir -p "${early_bin}" "${later_bin}" "${CASE}/inst/lib/node_modules"
+  {
+    printf '#!/bin/bash\n__used=%q\n__node=%q\n' "${CASE}/early-node-used" "${npm11_dir}/bin/node"
+    cat <<'EARLY'
+printf '%s\n' "$(tr '\0' ' ' < "/proc/${PPID}/cmdline" 2>/dev/null)" >> "${__used}"
+exec "${__node}" "$@"
+EARLY
+  } > "${early_bin}/node"
+  {
+    printf '#!/bin/bash\n__npm=%q\n' "${later_bin}/npm"
+    cat <<'MANAGER'
+if [[ "${1:-}" == which && "${2:-}" == npm ]]; then printf '%s\n' "${__npm}"; exit 0; fi
+exit 98
+MANAGER
+  } > "${early_bin}/mise"
+  ln -s "${npm12_dir}/bin/node" "${later_bin}/node"
+  ln -s "${npm12_dir}/lib/node_modules/npm" "${CASE}/inst/lib/node_modules/npm"
+  {
+    printf '#!/bin/bash\n__ran=%q\n' "${CASE}/launcher-ran"
+    cat <<'LAUNCHER'
+: > "${__ran}"
+d="${0%/*}"
+exec node "${d}/../lib/node_modules/npm/bin/npm-cli.js" "$@"
+LAUNCHER
+  } > "${later_bin}/npm"
+  chmod +x "${early_bin}/node" "${early_bin}/mise" "${later_bin}/npm"
+  : > "${REQ_LOG}"
+  run_gate "${early_bin}:${later_bin}" -- dedupe
+  c3_left=""
+  for (( c3_i = 0; c3_i < 50; c3_i++ )); do
+    c3_left="$(find "${ROOTS}" -maxdepth 4 -name 'safe-gate-node.*' 2>/dev/null)"
+    [[ -n "${c3_left}" ]] || break
+    sleep 0.1
+  done
+  if (( LAST_RC == 0 )) && [[ -e "${CASE}/launcher-ran" && ! -e "${CASE}/early-node-used" && -z "${c3_left}" ]] \
+    && ! grep -q '^safe: BLOCKED' "${CASE}/stderr"; then
+    pass "cross-node: L_lockdiff_c3_script_launcher_asks_path"
+  else
+    fail "cross-node: L_lockdiff_c3_script_launcher_asks_path rc=${LAST_RC} launcher-ran=$([[ -e "${CASE}/launcher-ran" ]] && echo yes || echo no) early-node=$(cat "${CASE}/early-node-used" 2>/dev/null) left=${c3_left} err=$(cat "${CASE}/stderr")"
+  fi
 fi
 
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"

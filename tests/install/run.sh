@@ -4829,7 +4829,8 @@ REALMISE
 # Ticket 2881: the older differential path (npm dedupe / npm prune) and the lockfile-only route run the Node and npm their
 # configuration audit loaded. A version manager that picks npm by directory, as mise's shim does: a project holding a .pin file
 # gets the `pinned` installation, any other directory (the scratch copy) the `default` one. Both installations are the stub npm
-# behind a launcher that starts its own Node; each Node logs what it runs (NODERUN: the Node, the script, its mode, NODE_OPTIONS).
+# behind a launcher that starts its own Node; each Node logs what it runs (NODERUN: the Node's own file, the script, its mode,
+# NODE_OPTIONS, and the path it was started through, which is the held directory's link when a launcher asked the PATH for it).
 # The manager logs every question (MISE_WHICH) and every npm it starts under npm's argv0 (MISE_DISPATCH). The shim itself is bound
 # to the gate's wrapper and must never be started (SHIM_REENTRY). With mise-env in the case directory, the manager gives the
 # project directory (and only it) LOCKDIFF_PROJECT_TOKEN, as a per-directory [env] would. With mise-path, the manager puts the
@@ -4854,8 +4855,9 @@ lockdiff_pin_layout() { # <route: dedupe|prune|lock-only> <name>
     {
       printf '#!/bin/bash\n__log=%q\n' "${LOG_FILE}"
       cat <<'NODEW'
-printf 'NODERUN\t%s\t%s\t%s\t%s\n' "$0" "${1##*/}" "${3:-}" "${NODE_OPTIONS-<unset>}" >> "${__log}"
-exec -a "$0" "${0}.stub" "$@"
+__me="$(/usr/bin/readlink -f -- "$0")"
+printf 'NODERUN\t%s\t%s\t%s\t%s\t%s\n' "${__me}" "${1##*/}" "${3:-}" "${NODE_OPTIONS-<unset>}" "$0" >> "${__log}"
+exec -a "${__me}" "${__me}.stub" "$@"
 NODEW
     } > "${d}/bin/node"
     chmod +x "${d}/bin/node"
@@ -4942,7 +4944,7 @@ lockdiff_pin_setup() {
       if [[ "${setup}" == unfollowable ]]; then rm -f "${NODE_BIN}/npm" "${BIN_DIR}/mise"; cp "${BIN_DIR}/npm" "${NODE_BIN}/npm"; fi
       ;;
     activate)
-      lockdiff_pin_setup "${route}" plain activate
+      lockdiff_pin_setup "${route}" plain "activate${3:+-$3}"
       real="${CASE_DIR}/actmise"
       mkdir -p "${real}"
       rm -f "${NODE_BIN}/npm"
@@ -4984,9 +4986,10 @@ SHIMNODE
           ;;
         shim-pin-script)
           # A launcher that is a script of its own and asks the PATH for its Node (review of ticket 2881, F1), behind the shim, whose
-          # directory holds a node shim too. Started as it is with the caller's PATH, the launcher would get that shim, which picks
+          # directory holds a node shim too. Started with the caller's PATH alone, the launcher would get that shim, which picks
           # a Node by directory: here it forwards to the default installation's, so npm would run under another Node than the
-          # audit loaded and the route would still pass. Neither the launcher nor the shim may be started.
+          # audit loaded and the route would still pass. The launcher is started as it is (LAUNCHER_RAN); the shim never is: the
+          # Node beside the launcher is held first on its PATH.
           : > "${WORK_DIR}/.pin"
           : > "${CASE_DIR}/mise-path"
           for inst in default pinned; do
@@ -5011,10 +5014,9 @@ SHIMNODE
           } > "${PIN_SHIMS}/node"
           chmod +x "${PIN_SHIMS}/node"
           ;;
-        no-cli) : > "${WORK_DIR}/.pin"; rm -f "${PIN_DATA}/installs/node/pinned/lib/node_modules/npm/bin/npm-cli.js" ;;
         alt-cli)
           # A launcher changed by hand (review of ticket 2881, round 2, F3): it starts a CLI file kept elsewhere than bin/npm-cli.js
-          # of the npm directory. It works when it is started; these routes do not start it.
+          # of the npm directory. It is started as it is, so it works as it did.
           : > "${WORK_DIR}/.pin"
           dd="${PIN_DATA}/installs/node/pinned"
           mkdir -p "${dd}/lib/node_modules/npm/bin/alternate"
@@ -5023,7 +5025,7 @@ SHIMNODE
           ;;
         shim-pin-launcher-env)
           # A launcher changed by hand (round 2, F2): it gives npm a variable of its own, in every directory, then starts the Node
-          # beside it. These routes do not start it, so the variable reaches no npm run.
+          # beside it. It is started as it is, so the variable reaches every npm run as it did.
           : > "${WORK_DIR}/.pin"
           for inst in default pinned; do
             dd="${PIN_DATA}/installs/node/${inst}"
@@ -5106,8 +5108,10 @@ case_npm_lockdiff_routes_run_the_npm_their_audit_loaded() {
   # the real command the pinned one again. Now every run is the pinned one, started directly: the project's file decides nothing
   # about which npm runs where. Without a .pin, every run is the default one. The last two setups are the launchers a version
   # manager lays out: a link to npm's CLI file, whose first line asks the PATH for a Node, and a script that starts `node` by name.
-  # Neither is started: npm's CLI file is run by the Node beside the launcher, whatever Node the PATH would give.
-  local route setup inst label verb
+  # The link has nothing of its own: npm's CLI file is run by the Node beside it. The script is started as it is, and the `node`
+  # it asks the PATH for is the Node beside it, held first on that PATH in a directory of safe's own scratch that holds nothing
+  # else and is gone once the command has ended.
+  local route setup inst label verb held i
   for route in dedupe prune lock-only; do
     for setup in shim-pin shim shim-pin-link shim-pin-script; do
       label="$FUNCNAME (${route}, ${setup})"
@@ -5117,11 +5121,24 @@ case_npm_lockdiff_routes_run_the_npm_their_audit_loaded() {
       assert_status 0 "${label}" || return
       assert_lockdiff_pin_runs_only "${label}" "${inst}" || return
       if [[ "${setup}" == shim-pin-link || "${setup}" == shim-pin-script ]]; then
-        # npm's CLI file is run by the Node beside the launcher, never through the launcher: it would take the PATH's node (the shim)
+        # the PATH's node (the shim) never runs: the link's file is run by the Node beside it, the script finds that Node first
         assert_log_not_contains_fragment 'SHIM_NODE' "${label}" || return
-        assert_log_not_contains_fragment 'LAUNCHER_RAN' "${label}" || return
         grep -qP "^NODERUN\t[^\t]*/installs/node/${inst}/bin/node\tnpm-cli\.js\t" "${LOG_FILE}" \
           || { grep '^NODERUN' "${LOG_FILE}" >&2; fail "${label}: npm's CLI file was not run by the Node beside it"; return 1; }
+      fi
+      if [[ "${setup}" == shim-pin-script ]]; then
+        grep -q '^LAUNCHER_RAN' "${LOG_FILE}" || { fail "${label}: the launcher was not started as it is"; return 1; }
+        # every npm run of the launcher found its Node through the held directory, which holds that one name and is gone now
+        if grep -P '^NODERUN\t[^\t]*\tnpm-cli\.js\t' "${LOG_FILE}" | grep -vqP '\t[^\t]*/safe-gate-node\.[^/\t]*/node$'; then
+          grep '^NODERUN' "${LOG_FILE}" >&2; fail "${label}: a run of the launcher did not find its Node through the held directory"; return 1
+        fi
+        while IFS= read -r held; do
+          for (( i = 0; i < 50; i++ )); do
+            [[ -e "${held}" ]] || break
+            sleep 0.1
+          done
+          [[ ! -e "${held}" ]] || { printf 'left behind: %s\n' "${held}" >&2; fail "${label}: the held directory was left behind"; return 1; }
+        done < <(grep -oP '^NODERUN\t[^\t]*\tnpm-cli\.js\t.*\t\K[^\t]*/safe-gate-node\.[^/\t]*(?=/node$)' "${LOG_FILE}" | sort -u)
       fi
       if [[ "${route}" == lock-only ]]; then
         grep -qP '^PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--git=/bin/false\t--allow-git=none\tinstall' "${LOG_FILE}" \
@@ -5164,9 +5181,10 @@ case_npm_lockdiff_routes_solicitation_table() {
   # and every outcome of the runtime resolver, on the three commands: the exit status and the final line. Two rows changed on
   # purpose: a project that pins another installation than the manager's default went through parity's refusal (100) and now
   # passes (one runtime for every run); a NODE_OPTIONS token outside the lane's list went through and now refuses (100, its way
-  # out in the caller's hands). A launcher with no Node beside it now refuses on its own line before any npm runs, and so does an
-  # installation whose npm directory holds no CLI file. The two launchers a version manager lays out (a link to npm's CLI file, a
-  # script that starts `node` by name) go through with an earlier node on PATH: neither is started.
+  # out in the caller's hands). A launcher with no Node beside it now refuses on its own line before any npm runs. The two
+  # launchers a version manager lays out (a link to npm's CLI file, a script that starts `node` by name) go through with an
+  # earlier node on PATH, and so do the two launchers changed by hand of the second review round (one that starts a CLI file
+  # kept elsewhere, one that gives npm a variable of its own): a launcher of its own is started as it is.
   local route verb ok sub nodeopt_line refusal
   for route in dedupe prune lock-only; do
     if [[ "${route}" == lock-only ]]; then
@@ -5186,6 +5204,8 @@ case_npm_lockdiff_routes_solicitation_table() {
     lockdiff_pin_row "${route}" shim-pin-differs 0 "${ok}" || return
     lockdiff_pin_row "${route}" shim-pin-link 0 "${ok}" || return
     lockdiff_pin_row "${route}" shim-pin-script 0 "${ok}" || return
+    lockdiff_pin_row "${route}" alt-cli 0 "${ok}" || return
+    lockdiff_pin_row "${route}" shim-pin-launcher-env 0 "${ok}" || return
     lockdiff_pin_row "${route}" activate 0 "${ok}" || return
     lockdiff_pin_row "${route}" nodeopt-admitted 0 "${ok}" 'NODE_OPTIONS=--max-old-space-size=4096 --no-warnings' || return
     # an admitted value reaches every npm run and the audit's Node as it is
@@ -5213,9 +5233,6 @@ case_npm_lockdiff_routes_solicitation_table() {
     lockdiff_pin_row "${route}" outside 100 "=safe: BLOCKED npm ${verb} — a version manager's npm answer outside the manager's installation directory (npm)${refusal}" || return
     lockdiff_pin_row "${route}" no-node 100 "=safe: BLOCKED npm ${verb} — a version manager's npm launcher with no Node beside it${refusal}" || return
     lockdiff_pin_row "${route}" no-npmdir 100 "=safe: BLOCKED npm ${verb} — a version manager's npm installation whose npm directory cannot be found (npm)${refusal}" || return
-    lockdiff_pin_row "${route}" no-cli 100 "=safe: BLOCKED npm ${verb} — a version manager's npm installation whose CLI file cannot be found (npm-cli.js)${refusal}" || return
-    # review round 2, F3, measured: a launcher changed by hand that starts a CLI file kept elsewhere went through at d110883
-    lockdiff_pin_row "${route}" alt-cli 100 "=safe: BLOCKED npm ${verb} — a version manager's npm installation whose CLI file cannot be found (npm-cli.js)${refusal}" || return
     lockdiff_pin_row "${route}" unfollowable 100 "=safe: BLOCKED npm ${verb} — an npm launcher the lane cannot follow (it is neither a version manager's launcher nor npm's own CLI file with a Node beside it): npm${refusal}" || return
     lockdiff_pin_row "${route}" which-fails 100 "=safe: BLOCKED npm ${verb} — configuration audit cannot resolve npm and Node (audit-infrastructure breakage, not a package finding); install npm on PATH or check your version manager and retry — safe doctor; details: safe explain" || return
   done
@@ -5254,24 +5271,17 @@ case_npm_lockdiff_routes_without_the_managers_project_environment() {
   [[ "$(tail -n 1 "${ERR_FILE}")" == 'npm error code E401' ]] || { cat "${ERR_FILE}" >&2; fail "${label}: npm's own line is not the last"; return 1; }
   assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\tdedupe' "${label}" || return
   assert_err_not_contains_fragment 'safe: BLOCKED' "${label}" || return
-  # Review round 2, F2, measured: the same for a variable that a launcher changed by hand exports. The launcher is not started on
-  # these routes (it could run npm under another Node than the audit's), so what it sets reaches no npm run: this row went through
-  # at d110883 and now fails with npm's own status and message. The way out is the same: the variable in the caller's environment.
-  label="$FUNCNAME (dedupe, a launcher changed by hand gives it)"
+  # Review round 2, F2: not so for a variable that the launcher itself gives npm (a launcher changed by hand). The launcher is the
+  # operator's and is started as it is, in the project and in the scratch copy alike: what it sets reaches every npm run, the
+  # real command's included, as it did at d110883.
+  label="$FUNCNAME (dedupe, the launcher itself gives it)"
   lockdiff_pin_setup dedupe shim-pin-launcher-env "token-launcher"
-  lockdiff_pin_needs_token pinned real
-  lockdiff_pin_needs_token default real
+  lockdiff_pin_needs_token pinned all
+  lockdiff_pin_needs_token default all
   lockdiff_pin_run dedupe
-  assert_status 1 "${label}" || return
-  [[ "$(tail -n 1 "${ERR_FILE}")" == 'npm error code E401' ]] || { cat "${ERR_FILE}" >&2; fail "${label}: npm's own line is not the last"; return 1; }
-  assert_err_not_contains_fragment 'safe: BLOCKED' "${label}" || return
-  label="${label}, with the variable in the caller's environment"
-  lockdiff_pin_setup dedupe shim-pin-launcher-env "token-caller"
-  lockdiff_pin_needs_token pinned real
-  lockdiff_pin_needs_token default real
-  lockdiff_pin_run dedupe LOCKDIFF_PROJECT_TOKEN=from-the-caller
   assert_status 0 "${label}" || return
   assert_log_contains $'REAL\tnpm\tdedupe' "${label}" || return
+  assert_lockdiff_pin_runs_only "${label}" pinned || return
   pass "$FUNCNAME"
 }
 
@@ -5279,13 +5289,23 @@ case_npm_lockdiff_routes_scratch_is_removed_on_a_signal() {
   skip_lockdiff_case "$FUNCNAME" || return
   # Limit 4 of ticket 2881. A HUP, INT or TERM to the gate (its process group, as a terminal or a supervisor sends it) while the
   # projection runs: the route's scratch copy (manifest, lockfile, .npmrc) is removed, and the gate's status is the signal's. A
-  # KILL of the gate's main shell alone, where no trap could run, is cleaned the same way by the keeper.
-  local route sig gate_pid i st want leftovers label
+  # KILL of the gate's main shell alone, where no trap could run, is cleaned the same way by the keeper. With a launcher that is
+  # a program of its own (`script`: the `activate` setup), the directory that holds its Node (safe-gate-node.*) exists while the
+  # projection runs and is removed the same way.
+  local route sig gate_pid i st want leftovers label shape
   local -a cmd=()
   for route in dedupe lock-only; do
-    for sig in TERM INT HUP KILL; do
-      label="$FUNCNAME (${route}, SIG${sig})"
-      if [[ "${route}" == dedupe ]]; then
+    for sig in TERM INT HUP KILL TERM-script KILL-script; do
+      shape=plain
+      if [[ "${sig}" == *-script ]]; then shape=script; sig="${sig%-script}"; fi
+      label="$FUNCNAME (${route}, SIG${sig}, ${shape})"
+      PIN_MID=""
+      if [[ "${shape}" == script ]]; then
+        lockdiff_pin_setup "${route}" activate "signal-${sig}"
+        harness_tools_dir "${PIN_MID}" "${BIN_DIR}/safe" "${BIN_DIR}/safe-run" "${CASE_DIR}/real/safe-audit"
+        [[ "${route}" != dedupe ]] || printf 'secret=kept-out\n' > "${WORK_DIR}/.npmrc"
+        [[ "${route}" == dedupe ]] && cmd=(dedupe) || cmd=(install --package-lock-only)
+      elif [[ "${route}" == dedupe ]]; then
         prepare_lockdiff_case "npm-lockdiff-signal-${route}-${sig}"
         lane_off
         install_lockdiff_package kept 1.0.0
@@ -5300,7 +5320,7 @@ case_npm_lockdiff_routes_scratch_is_removed_on_a_signal() {
       (
         cd -- "${WORK_DIR}" || exit 125
         exec env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE -u SSL_CERT_FILE HOME="${HOME_DIR}" \
-          PATH="${WRAPPER_DIR}:${NODE_BIN:+${NODE_BIN}:}${BIN_DIR}:/usr/bin:/bin" SAFE_INSTALL_REAL_AUDIT="${CASE_DIR}/real/safe-audit" \
+          PATH="${WRAPPER_DIR}:${PIN_MID:+${PIN_MID}:}${NODE_BIN:+${NODE_BIN}:}${BIN_DIR}:/usr/bin:/bin" SAFE_INSTALL_REAL_AUDIT="${CASE_DIR}/real/safe-audit" \
           SAFE_INSTALL_COMMAND_LOG="${LOG_FILE}" SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" \
           NPM_LOCK_MUTATION_JSON="${LOCK_ONLY_AFTER}" NPM_PROJECTION_SLEEP=30 \
           python3 -I -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGTERM, signal.SIG_DFL); signal.signal(signal.SIGHUP, signal.SIG_DFL); os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' \
@@ -5317,6 +5337,10 @@ case_npm_lockdiff_routes_scratch_is_removed_on_a_signal() {
       fi
       leftovers="$(find "${HOME_DIR}/.cache/safe/tmp" -maxdepth 1 \( -name 'safe-gate-lockdiff.*' -o -name 'safe-gate-lock-only.*' \) 2>/dev/null)"
       [[ -n "${leftovers}" ]] || { kill -KILL -- "-${gate_pid}" 2>/dev/null; wait "${gate_pid}" 2>/dev/null; fail "${label}: no scratch copy while the projection runs"; return 1; }
+      if [[ "${shape}" == script && -z "$(find "${HOME_DIR}/.cache/safe/tmp" -maxdepth 1 -name 'safe-gate-node.*' 2>/dev/null)" ]]; then
+        kill -KILL -- "-${gate_pid}" 2>/dev/null; wait "${gate_pid}" 2>/dev/null
+        fail "${label}: no directory holds the launcher's Node while the projection runs"; return 1
+      fi
       if [[ "${sig}" == KILL ]]; then
         kill -KILL "${gate_pid}" 2>/dev/null || true   # the main shell alone; the projection it started goes on
         want=137
@@ -5327,7 +5351,7 @@ case_npm_lockdiff_routes_scratch_is_removed_on_a_signal() {
       st=0
       wait "${gate_pid}" 2>/dev/null || st=$?
       for (( i = 0; i < 50; i++ )); do
-        leftovers="$(find "${HOME_DIR}/.cache/safe/tmp" -maxdepth 1 \( -name 'safe-gate-lockdiff*' -o -name 'safe-gate-lock-only.*' \) 2>/dev/null)"
+        leftovers="$(find "${HOME_DIR}/.cache/safe/tmp" -maxdepth 1 \( -name 'safe-gate-lockdiff*' -o -name 'safe-gate-lock-only.*' -o -name 'safe-gate-node.*' \) 2>/dev/null)"
         [[ -z "${leftovers}" ]] && break
         sleep 0.1
       done
@@ -5375,7 +5399,8 @@ case_npm_lockdiff_pin_stays_on_its_two_routes() {
     done
   done
   # The pin is this process's own state: the names of its variables in the caller's environment select nothing, neither on today's
-  # gate (no pin there) nor on the route (the pin is the resolver's answer). The program they name must never be started.
+  # gate (no pin there) nor on the route (the pin is the resolver's answer). The program they name must never be started, the
+  # directory they name as the held Node's is neither used nor removed, and a descriptor number they name is not closed.
   local envpin route
   for route in install dedupe; do
     label="$FUNCNAME (${route}, the pin's names in the caller's environment)"
@@ -5395,6 +5420,7 @@ ENVPIN
       (
         export SAFE_TEST_PATH_MID="${PIN_MID}" SAFE_INSTALL_TEST_SCRIPT="npm install"
         export SAFE_GATE_NPM_ROUTE_RUN="${envpin}/node" SAFE_GATE_NPM_ROUTE_NODE="${envpin}/node" SAFE_GATE_NPM_ROUTE_NPM_DIR="${envpin}"
+        export SAFE_GATE_NPM_ROUTE_NODE_HOLD="${envpin}" SAFE_GATE_SCRATCH_KEEPER_FD=1
         run_zsh
         printf '%s\n' "${STATUS}" > "${CASE_DIR}/pin-status"
       )
@@ -5403,12 +5429,14 @@ ENVPIN
       grep -qP "^MISE_DISPATCH\tpinned\t[^\t]*\tinstall\$" "${LOG_FILE}" \
         || { grep -E '^(MISE_|REAL|NPMBIN|ENV_PIN)' "${LOG_FILE}" >&2; cat "${ERR_FILE}" >&2; fail "${label}: the real command did not run as the delegate"; return 1; }
     else
-      lockdiff_pin_run dedupe "SAFE_GATE_NPM_ROUTE_RUN=${envpin}/node" "SAFE_GATE_NPM_ROUTE_NODE=${envpin}/node" "SAFE_GATE_NPM_ROUTE_NPM_DIR=${envpin}"
+      lockdiff_pin_run dedupe "SAFE_GATE_NPM_ROUTE_RUN=${envpin}/node" "SAFE_GATE_NPM_ROUTE_NODE=${envpin}/node" "SAFE_GATE_NPM_ROUTE_NPM_DIR=${envpin}" \
+        "SAFE_GATE_NPM_ROUTE_NODE_HOLD=${envpin}" "SAFE_GATE_SCRATCH_KEEPER_FD=1"
       assert_status 0 "${label}" || return
       assert_lockdiff_pin_runs_only "${label}" pinned || return
       assert_log_contains $'REAL\tnpm\tdedupe' "${label}" || return
     fi
     assert_log_not_contains_fragment 'ENV_PIN_RAN' "${label}" || return
+    [[ -x "${envpin}/node" && -x "${envpin}/bin/npm-cli.js" ]] || { fail "${label}: the directory the caller's environment named was removed"; return 1; }
   done
   pass "$FUNCNAME"
 }
@@ -5418,10 +5446,13 @@ case_npm_lockdiff_real_command_children_find_the_same_tools() {
   # Ticket 2881, condition 1: pinning the Node puts no directory ahead of the caller's PATH. A program the real command starts by
   # name (a script under an operator's grant, say) finds the gate's wrapper of a gated tool exactly where it found it at d110883,
   # with a plain npm whose Node directory also holds npm (the Node's directory first would have found that npm, not the wrapper).
-  local verb label cli tools
+  # With a launcher that is a program of its own (`activate`), one directory does come first, the one that holds the launcher's
+  # Node and nothing else: `node` by name is found there and is the same Node; every gated tool is found where it was.
+  local verb label cli tools shape
+  for shape in plain activate; do
   for verb in dedupe prune; do
-    label="$FUNCNAME (${verb})"
-    lockdiff_pin_setup "${verb}" plain "children"
+    label="$FUNCNAME (${verb}, ${shape})"
+    lockdiff_pin_setup "${verb}" "${shape}" "children"
     cli="${NODE_DIR}/lib/node_modules/npm/bin"
     mkdir -p "${cli}/real"
     mv "${cli}/npm-cli.js" "${cli}/real/npm-cli.js"
@@ -5429,7 +5460,7 @@ case_npm_lockdiff_real_command_children_find_the_same_tools() {
       printf '#!/bin/bash\n__log=%q\n' "${LOG_FILE}"
       cat <<'CHILD'
 if [[ "${1:-}" == dedupe || "${1:-}" == prune ]]; then
-  printf 'CHILD_TOOLS\t%s\t%s\t%s\t%s\n' "$(type -P npm)" "$(type -P pip)" "$(type -P cargo)" "$(type -P node)" >> "${__log}"
+  printf 'CHILD_TOOLS\t%s\t%s\t%s\t%s\t%s\n' "$(type -P npm)" "$(type -P pip)" "$(type -P cargo)" "$(type -P node)" "$(/usr/bin/readlink -f -- "$(type -P node)")" >> "${__log}"
 fi
 # started through npm's link at d110883, by the Node since: the stub beside the file itself either way
 __self="$(realpath -- "${BASH_SOURCE[0]}")"
@@ -5440,8 +5471,14 @@ CHILD
     lockdiff_pin_run "${verb}"
     assert_status 0 "${label}" || return
     tools="$(grep '^CHILD_TOOLS' "${LOG_FILE}")"
-    [[ "${tools}" == $'CHILD_TOOLS\t'"${WRAPPER_DIR}/npm"$'\t'"${WRAPPER_DIR}/pip"$'\t'"${WRAPPER_DIR}/cargo"$'\t'"${NODE_BIN}/node" ]] \
-      || { printf '%s\n' "${tools}" >&2; fail "${label}: a child of the real command finds other tools"; return 1; }
+    if [[ "${shape}" == plain ]]; then
+      [[ "${tools}" == $'CHILD_TOOLS\t'"${WRAPPER_DIR}/npm"$'\t'"${WRAPPER_DIR}/pip"$'\t'"${WRAPPER_DIR}/cargo"$'\t'"${NODE_BIN}/node"$'\t'"${NODE_BIN}/node" ]] \
+        || { printf '%s\n' "${tools}" >&2; fail "${label}: a child of the real command finds other tools"; return 1; }
+    else
+      [[ "${tools}" == $'CHILD_TOOLS\t'"${WRAPPER_DIR}/npm"$'\t'"${WRAPPER_DIR}/pip"$'\t'"${WRAPPER_DIR}/cargo"$'\t'*/safe-gate-node.*/node$'\t'"${NODE_BIN}/node" ]] \
+        || { printf '%s\n' "${tools}" >&2; fail "${label}: a child of the real command finds other tools, or not the launcher's Node first"; return 1; }
+    fi
+  done
   done
   pass "$FUNCNAME"
 }

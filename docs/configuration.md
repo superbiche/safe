@@ -1072,24 +1072,29 @@ pass and warnings under `environment.release_follow`.
   result the judgement or the installation rests on is started with it: the
   configuration probes, the projection, the lockfile-only route's questions
   (`npm --version`, `npm prefix`) and the real `npm dedupe` or `npm prune`.
-  What runs is always the pair the audit loads: npm's own CLI file under the Node
-  beside it. A version manager's launcher (a link to npm's CLI file, or a script of
-  the manager's that starts it) is not started on these routes: the Node beside it
-  runs the CLI file of its npm directory (`<bin>/../lib/node_modules/npm/bin/npm-cli.js`),
-  so that nothing the launcher would look up by name (a `node` on `PATH`, through a
-  `#!/usr/bin/env node` line or an `exec node`) decides which Node runs npm. What a
-  manager's own launcher adds (mise's script reshims after a global install,
-  uninstall or link) concerns none of these routes' commands. **Limit:** a launcher
-  changed by hand is not followed here, since nothing of it runs. A variable it
-  exports for npm reaches no npm run of these routes (an npm that needs it fails
-  with its own status and message; the way out is the variable in the caller's own
-  environment), and an npm whose CLI file is not `bin/npm-cli.js` of that directory
-  refuses (100, `a version manager's npm installation whose CLI file cannot be
-  found`; the way out is npm's own layout in that installation). Both went through
-  before this change. The configuration audit loads that same Node and
-  npm; the version manager is asked once and starts no npm. The caller's environment is
-  otherwise the delegate's, and `PATH` is not changed: a program the real command
-  starts by name finds what it found before (the gate's wrappers first). What no
+  npm's own CLI file runs under the Node beside it; a version manager's launcher
+  that is a link to npm's CLI file has nothing of its own and takes that shape (the
+  file is run by the Node beside the launcher, so its `#!/usr/bin/env node` line
+  picks nothing). A launcher that is a program of its own (a version manager's
+  script, the operator's changes to it included) is started as it is, in the
+  project and in the scratch copy alike: what it sets up for npm stays. Its Node is
+  held all the same: a directory of safe's own scratch (`safe-gate-node.*`) that
+  holds one name, `node`, a link to the Node beside the launcher, comes first on
+  the `PATH` of the launcher's runs and of the real command, so a launcher that
+  asks the `PATH` for its Node (`exec node`, a `#!/usr/bin/env node` line) gets the
+  one the audit loads, whatever `node` the caller's `PATH` holds earlier (a version
+  manager's shim, which picks by directory, included). That directory is removed
+  when the route ends, when the gate's main shell ends however it ends, and, for
+  `npm dedupe` and `npm prune`, when the real command and what still holds its
+  keeper's descriptor have ended. **Limit:** a launcher that names its Node by an
+  absolute path of its own is not held by this; it runs that Node in every
+  directory, and the audit's anchors (npm's version, prefix and configuration
+  files, launcher against loader) are what remains. The configuration audit loads
+  the Node beside the launcher and its npm; the version manager is asked once and
+  starts no npm. The caller's environment is otherwise the delegate's, and nothing
+  else of `PATH` changes: the held directory holds no gated tool, so a program the
+  real command starts by name finds the gate's wrappers where it found them, and
+  `node` by name is the launcher's own Node. What no
   longer happens: behind a version manager's shim, the scratch copy ran the
   manager's default npm while the project ran the one it pins (a project that pins
   another installation than the default was refused by the parity check, and now

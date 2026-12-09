@@ -54,6 +54,8 @@ lint_selectors() {
 # SAFE_GATE_NPM_ROUTE_NPM_DIR (ticket 2881) is a state the gate assigns, as SAFE_GATE_LANE_NPM_DIR is: npm's directory of the runtime the older npm routes pinned. The caller's
 # environment cannot name it: safe_gate_npm_lockdiff_pin_runtime unsets it, then sets it from the resolver's answer, and its only read (the configuration audit) refuses unless
 # safe_gate_npm_route_pinned holds, which it does only for an array of this process (SAFE_GATE_NPM_ROUTE_RUN), never for a value a process inherited.
+# The same routes put one directory first on the PATH of a launcher that is a program of its own: it holds the launcher's Node alone, is made by the gate in its own scratch, and
+# is kept in an array (SAFE_GATE_NPM_ROUTE_NODE_HOLD), which no environment can name: no read of a SAFE_*_DIR variable, so nothing of it is on this list.
 DIR_OK='SAFE_REPO_DIR|SAFE_AUDIT_SELF_DIR|SAFE_RUN_SELF_DIR|SAFE_GATE_COMPOSER_WORKING_DIR|SAFE_GATE_LANE_NPM_DIR|SAFE_GATE_NPM_ROUTE_NPM_DIR|SAFE_GATE_PROJECT_DIR|SAFE_INSTALL_PROJECT_DIR|SAFE_REUSE_REPORT_DIR'
 lint_dirs() {
   grep -noE '(\$\{?!?|printenv[[:space:]]+|-v[[:space:]]+|process\.env\.|process\.env\[["'"'"'])SAFE_[A-Z0-9_]*_DIR\b' "$1" \
