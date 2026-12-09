@@ -5374,6 +5374,42 @@ case_npm_lockdiff_pin_stays_on_its_two_routes() {
       assert_log_not_contains_fragment 'SHIM_REENTRY' "${label}" || return
     done
   done
+  # The pin is this process's own state: the names of its variables in the caller's environment select nothing, neither on today's
+  # gate (no pin there) nor on the route (the pin is the resolver's answer). The program they name must never be started.
+  local envpin route
+  for route in install dedupe; do
+    label="$FUNCNAME (${route}, the pin's names in the caller's environment)"
+    lockdiff_pin_setup dedupe shim-pin "env-${route}"
+    envpin="${CASE_DIR}/envpin"
+    mkdir -p "${envpin}/bin"
+    {
+      printf '#!/bin/bash\n__log=%q\n' "${LOG_FILE}"
+      cat <<'ENVPIN'
+printf 'ENV_PIN_RAN\t%s\n' "$*" >> "${__log}"
+exit 95
+ENVPIN
+    } > "${envpin}/node"
+    cp "${envpin}/node" "${envpin}/bin/npm-cli.js"
+    chmod +x "${envpin}/node" "${envpin}/bin/npm-cli.js"
+    if [[ "${route}" == install ]]; then
+      (
+        export SAFE_TEST_PATH_MID="${PIN_MID}" SAFE_INSTALL_TEST_SCRIPT="npm install"
+        export SAFE_GATE_NPM_ROUTE_RUN="${envpin}/node" SAFE_GATE_NPM_ROUTE_NODE="${envpin}/node" SAFE_GATE_NPM_ROUTE_NPM_DIR="${envpin}"
+        run_zsh
+        printf '%s\n' "${STATUS}" > "${CASE_DIR}/pin-status"
+      )
+      STATUS="$(< "${CASE_DIR}/pin-status")"
+      assert_status 0 "${label}" || return
+      grep -qP "^MISE_DISPATCH\tpinned\t[^\t]*\tinstall\$" "${LOG_FILE}" \
+        || { grep -E '^(MISE_|REAL|NPMBIN|ENV_PIN)' "${LOG_FILE}" >&2; cat "${ERR_FILE}" >&2; fail "${label}: the real command did not run as the delegate"; return 1; }
+    else
+      lockdiff_pin_run dedupe "SAFE_GATE_NPM_ROUTE_RUN=${envpin}/node" "SAFE_GATE_NPM_ROUTE_NODE=${envpin}/node" "SAFE_GATE_NPM_ROUTE_NPM_DIR=${envpin}"
+      assert_status 0 "${label}" || return
+      assert_lockdiff_pin_runs_only "${label}" pinned || return
+      assert_log_contains $'REAL\tnpm\tdedupe' "${label}" || return
+    fi
+    assert_log_not_contains_fragment 'ENV_PIN_RAN' "${label}" || return
+  done
   pass "$FUNCNAME"
 }
 
