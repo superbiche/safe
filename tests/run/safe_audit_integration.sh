@@ -144,6 +144,75 @@ jq -e 'select(.package == "hostpkg" and .version == "2.0.0" and .runner == "npx"
 [[ "$(wc -l < "$tmp/audit-data-GO/host-allow-log.jsonl")" -eq 1 ]] || fail "host-allow JSONL contains blank lines"
 pass "host-allow JSONL logging"
 
+# Ticket 2888. With no real runner linked, a host run asks the version manager for it (`mise which <runner> --tool=node`). That
+# manager is the first `mise` on the caller's PATH that is not safe's wrapper, and it is safe that looks it up by name: found through
+# an empty, `.` or relative entry it is a file of the current directory. It is never started, and the real manager is not asked in
+# its place: the lookup returns 3 and the host run refuses with one line and exit 100. On absolute entries, or with the relative
+# entry after the manager's directory, the real manager answers and the wrapper named mise is never run.
+mgr="$tmp/mgr-rel"
+runner_name="npx"
+mkdir -p "$mgr/wrap" "$mgr/real" "$mgr/installs/node/24/bin"
+printf '#!/usr/bin/env bash\n# safe-gate-wrapper v1 tool=mise\nprintf reentered >> %q\nexit 99\n' "$mgr/reentered" > "$mgr/wrap/mise"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %q\n' "$mgr/runner.argv" > "$mgr/installs/node/24/bin/$runner_name"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %q\n[[ "$1" == which ]] && { printf "%%s\\n" %q; exit 0; }\nexit 1\n' \
+  "$mgr/real.argv" "$mgr/installs/node/24/bin/$runner_name" > "$mgr/real/mise"
+chmod +x "$mgr/wrap/mise" "$mgr/real/mise" "$mgr/installs/node/24/bin/$runner_name"
+# trailing and sole-empty: an empty entry is the current directory wherever it stands, the last one included, and so is an empty PATH.
+for placement in first dot empty relative trailing sole-empty absolute after; do
+  rm -rf "$mgr/proj"
+  mkdir -p "$mgr/proj"
+  rm -f "$mgr/reentered" "$mgr/real.argv" "$mgr/runner.argv" "$mgr/project-mise.ran"
+  case "$placement" in
+    dot) mgr_path="$mgr/wrap:.:$mgr/real:/usr/bin:/bin"; mgr_file="$mgr/proj/mise" ;;
+    empty) mgr_path="$mgr/wrap::$mgr/real:/usr/bin:/bin"; mgr_file="$mgr/proj/mise" ;;
+    relative) mgr_path="$mgr/wrap:tools/bin:$mgr/real:/usr/bin:/bin"; mgr_file="$mgr/proj/tools/bin/mise" ;;
+    first) mgr_path=".:$mgr/real:/usr/bin:/bin"; mgr_file="$mgr/proj/mise" ;;   # no wrapper before it: the relative entry is the first of PATH
+    trailing) mgr_path="$mgr/wrap:"; mgr_file="$mgr/proj/mise" ;;   # no manager and no system directory before it
+    sole-empty) mgr_path=""; mgr_file="$mgr/proj/mise" ;;
+    absolute) mgr_path="$mgr/wrap:$mgr/real:/usr/bin:/bin"; mgr_file="" ;;
+    after) mgr_path="$mgr/wrap:$mgr/real:.:/usr/bin:/bin"; mgr_file="$mgr/proj/mise" ;;
+  esac
+  if [[ -n "$mgr_file" ]]; then
+    mkdir -p "$(dirname -- "$mgr_file")"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %q\nexec %q "$@"\n' "$mgr/project-mise.ran" "$mgr/real/mise" > "$mgr_file"
+    chmod +x "$mgr_file"
+  fi
+  st=0
+  out="$(MGR_REL_PROJ="$mgr/proj" MGR_REL_PATH="$mgr_path" MGR_REL_RUNNER="$runner_name" run_fixture "MGRREL-$placement" '
+    set -- version
+    source "$SAFE_TEST_RUN" >/dev/null
+    ensure_dirs
+    cd "$MGR_REL_PROJ"
+    SAFE_CALLER_PATH="$MGR_REL_PATH"
+    lookup_rc=0
+    got="$(host_runner_binary "$MGR_REL_RUNNER")" || lookup_rc=$?
+    printf "lookup rc=%s got=%s\n" "$lookup_rc" "$got"
+    cmd_status 2>/dev/null | grep -F "] $MGR_REL_RUNNER " || true
+    RUNNER_KIND=npm
+    run_host_allow hostpkg 2.0.0 --flag
+  ' 2>&1)" || st=$?
+  [[ ! -e "$mgr/project-mise.ran" ]] || fail "manager through a relative entry ($placement): the directory's manager file ran: $(head -c 300 "$mgr/project-mise.ran")"
+  [[ ! -e "$mgr/reentered" ]] || fail "manager lookup ($placement): the wrapper named mise was run"
+  case "$placement" in
+    absolute|after)
+      [[ "$st" == 0 ]] || fail "manager on absolute entries ($placement): exit $st: $out"
+      grep -qxF "lookup rc=0 got=$mgr/installs/node/24/bin/$runner_name" <<<"$out" || fail "manager on absolute entries ($placement): the runner was not resolved: $out"
+      grep -q "^which $runner_name --tool=node\$" "$mgr/real.argv" || fail "manager on absolute entries ($placement): the real manager was not asked"
+      grep -q -- '--package=hostpkg@2.0.0' "$mgr/runner.argv" || fail "manager on absolute entries ($placement): the real runner did not run"
+      ;;
+    *)
+      [[ "$st" == 100 ]] || fail "manager through a relative entry ($placement): expected exit 100, got $st: $out"
+      grep -qxF "lookup rc=3 got=" <<<"$out" || fail "manager through a relative entry ($placement): the lookup did not return 3: $out"
+      grep -q 'not asked of mise: a version manager found through a relative PATH entry' <<<"$out" || fail "manager through a relative entry ($placement): the status row does not say it: $out"
+      [[ "$(grep -c 'BLOCKED' <<<"$out")" -eq 1 ]] || fail "manager through a relative entry ($placement): expected one BLOCKED line: $out"
+      [[ "$(tail -n 1 <<<"$out")" == *"BLOCKED: $runner_name — a version manager found through a relative PATH entry (mise): "*'; details: safe explain' ]] \
+        || fail "manager through a relative entry ($placement): not the expected final line: $out"
+      [[ ! -e "$mgr/real.argv" && ! -e "$mgr/runner.argv" ]] || fail "manager through a relative entry ($placement): the real manager or the runner was started in its place"
+      ;;
+  esac
+done
+pass "host run with no linked runner: a version manager found through an empty or relative PATH entry is never started, and the run refuses 100 (ticket 2888)"
+
 SAFE_RUN_CONFIG_DIR="$tmp/config-update-latest" \
 SAFE_RUN_DATA_DIR="$tmp/data-update-latest" \
 SAFE_TEST_RUN="$SAFE_RUN" \

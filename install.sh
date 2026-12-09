@@ -713,15 +713,21 @@ if [[ "$__safe_argv0" != "mise" ]]; then
     [[ "$__safe_argv0" == "$__t" ]] || continue
     exec "$__safe_dispatcher" gate "$__safe_argv0" -- "$@"
   done
-  IFS=: read -ra __dirs <<< "$PATH"
-  for __d in "${__dirs[@]}"; do
-    [[ -n "$__d" ]] || continue
+  __p="${PATH-}:"
+  while [[ -n "$__p" ]]; do
+    __d="${__p%%:*}"
+    __p="${__p#*:}"
+    [[ -n "$__d" ]] || __d="."
     __c="${__d%/}/mise"
     [[ -f "$__c" && -x "$__c" ]] || continue
     [[ "$__c" -ef "${BASH_SOURCE[0]}" ]] && continue
     __l1="" __l2=""
     { IFS= read -r -n 512 __l1; IFS= read -r -n 512 __l2; } < "$__c" 2>/dev/null
     [[ "$__l1" == '# safe-gate-wrapper'* || "$__l2" == '# safe-gate-wrapper'* ]] && continue
+    if [[ "$__c" != /* ]]; then
+      printf 'safe: BLOCKED %s — a version manager found through a relative PATH entry (mise): this shim is bound to the mise wrapper of safe, which looks the manager up by name, and an empty or relative PATH entry before the manager'"'"'s directory resolves in the current directory; put the manager'"'"'s directory on PATH as an absolute entry before any empty or relative one; details: safe explain\n' "$__safe_argv0" >&2
+      exit 100
+    fi
     exec -a "$0" "$__c" "$@"
   done
   printf 'safe gate: real mise not found on PATH (argv0 dispatch for %s)\n' "$__safe_argv0" >&2

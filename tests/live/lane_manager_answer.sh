@@ -153,7 +153,7 @@ run_mise_in() {
       "XDG_CACHE_HOME=$scratch/xdg_cache" \
       "TMPDIR=$scratch/tmp" \
       "${extra[@]}" \
-      "$MISE_BIN" "$@"
+      "${RUN_PROG:-$MISE_BIN}" "$@"
   )
 }
 
@@ -513,6 +513,91 @@ p="$(new_proj amb_yes_1_exec)"
 printf '[env]\nFOO = "{{ exec(command='\''touch %s/ran && echo hi'\'') }}"\n[tools]\nnode = "24.0.0"\n' "$p" > "$p/mise.toml"
 probe_row "26c_ambient_MISE_YES_1_exec" "$p" "$p/ran" "MISE_YES=1" which npm
 expect_ran YES "MISE_YES=1 makes an untrusted project run before the manager answers (the stated limit)"
+
+# 11. Ticket 2888: what the question does in a project the manager does not trust, beside what the caller's own
+# shim does there with no gate involved. The shim is the manager's own (a link to the manager named npm, as mise
+# makes them), bound to the real manager and started as `npm --version`: it runs the probe's npm file, which
+# prints, and no real tool. Network: the probe runs under loopback-only.sh, so a lookup is an attempt the
+# manager's trace names (MISE_LOG_LEVEL=trace) and that fails; no request leaves the machine.
+mkdir -p "$scratch/data/shims"
+ln -s "$MISE_BIN" "$scratch/data/shims/npm"
+tracked_link_to() { # <file>: does the manager's state hold a tracking link to that file?
+  local l
+  for l in "$scratch/state/tracked-configs"/*; do
+    [[ -L "$l" && "$(readlink -- "$l")" == "$1" ]] && return 0
+  done
+  return 1
+}
+trace_hosts() { # the scheme and host of every URL the last trace names, sorted, one line
+  grep -oE 'https?://[A-Za-z0-9.-]+' "$scratch/tmp/trace.err" 2>/dev/null | sort -u | paste -sd' ' -
+}
+# Question or shim in a fresh untrusted project whose mise.toml says <spec>; sets Q_OUT Q_RC Q_TRACKED Q_HOSTS.
+question_row() { # <label> <how: which|shim> <spec> [VAR=value ...]
+  local label="$1" how="$2" spec="$3"; shift 3
+  local p
+  p="$(new_proj "q_${label}")"
+  printf '[tools]\n%s\n' "$spec" > "$p/mise.toml"
+  if [[ "$how" == shim ]]; then
+    Q_OUT="$(RUN_PROG="$scratch/data/shims/npm" run_mise_in "$p" MISE_LOG_LEVEL=trace "$@" --version 2>"$scratch/tmp/trace.err")"
+  else
+    Q_OUT="$(run_mise_in "$p" MISE_LOG_LEVEL=trace "$@" which npm 2>"$scratch/tmp/trace.err")"
+  fi
+  Q_RC=$?
+  Q_TRACKED=no
+  tracked_link_to "$p/mise.toml" && Q_TRACKED=YES
+  Q_HOSTS="$(trace_hosts)"
+  local shown="${Q_OUT:-<empty>}"
+  printf 'row  %-44s | rc=%-3d | tracked=%-3s | out=%s | hosts=%s\n' "$label" "$Q_RC" "$Q_TRACKED" "${shown//"$scratch"/<SCRATCH>}" "${Q_HOSTS:-<none>}"
+}
+
+question_row 27a_question_untrusted_pin which 'node = "24.0.0"'
+q_out="$Q_OUT"
+if [[ "$Q_TRACKED" == YES ]]; then pass "the question writes a tracking link to an untrusted project's file in the manager's state"; else fail "27a: no tracking link (tracked=$Q_TRACKED)"; fi
+question_row 27b_shim_untrusted_pin shim 'node = "24.0.0"'
+if [[ "$Q_TRACKED" == YES && "$Q_OUT" == "NPM_24.0.0" && "$q_out" == "$scratch/data/installs/node/24.0.0/bin/npm" ]]; then
+  pass "the caller's own shim writes the same tracking link, and runs the npm the question names"
+else
+  fail "27b: shim tracked=$Q_TRACKED out=$Q_OUT question=$q_out"
+fi
+question_row 27c_question_untrusted_pin_offline which 'node = "24.0.0"' MISE_OFFLINE=1
+if [[ "$Q_TRACKED" == YES ]]; then pass "offline mode does not stop the tracking link"; else fail "27c: offline stopped the tracking link"; fi
+
+# Moving versions: the question and the shim attempt the same lookups (an empty cache, as on a first run).
+for spec_row in 'lts|node = "lts"' 'sub|node = "sub-1:lts"' 'prefix_none|node = "prefix:30"' 'prefix_inst|node = "prefix:22"' 'github_latest|"github:cli/cli" = "latest"'; do
+  name="${spec_row%%|*}" spec="${spec_row#*|}"
+  question_row "28_${name}_question" which "$spec"
+  qh="$Q_HOSTS" qrc="$Q_RC" qt="$Q_TRACKED"
+  question_row "28_${name}_shim" shim "$spec"
+  if [[ "$qh" == "$Q_HOSTS" && "$qt" == YES && "$Q_TRACKED" == YES ]]; then
+    pass "${spec}: the question and the caller's shim attempt the same lookups (${qh:-none}) and both track the file"
+  else
+    fail "28 ${spec}: question hosts=[$qh] tracked=$qt rc=$qrc, shim hosts=[$Q_HOSTS] tracked=$Q_TRACKED rc=$Q_RC"
+  fi
+  case "$name" in
+    lts|sub|github_latest)
+      if [[ -n "$qh" ]]; then pass "${spec}: the question attempts a network lookup in an untrusted project"; else fail "28 ${spec}: no lookup attempted"; fi ;;
+  esac
+done
+
+# Which credential the manager takes for those lookups: it reports the token it would use for github.com (the
+# value masked by the manager itself; the sentinel is the probe's own). Whether a request carries it is read
+# from the manager's documentation, not measured here (no request leaves the machine).
+p="$(new_proj token_src)"
+tok_line="$(run_mise_in "$p" GITHUB_TOKEN=probe-sentinel-token token github 2>&1 | head -n 1)"
+printf 'row  %-44s | %s\n' "29_github_token_source" "${tok_line:-<none>}"
+if [[ "$tok_line" == *"source: GITHUB_TOKEN"* ]]; then
+  pass "the manager takes the caller's GITHUB_TOKEN for github.com"
+else
+  fail "29: unexpected token source line: $tok_line"
+fi
+
+# Offline mode beside the default, per moving version: recorded (no network here, so both read the same empty
+# cache; with a network the default fetches once where offline finds no versions).
+for spec_row in 'lts|node = "lts"' 'prefix_none|node = "prefix:30"' 'github_latest|"github:cli/cli" = "latest"' 'latest|node = "latest"'; do
+  name="${spec_row%%|*}" spec="${spec_row#*|}"
+  question_row "30_${name}_default" which "$spec"
+  question_row "30_${name}_offline" which "$spec" MISE_OFFLINE=1
+done
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))
