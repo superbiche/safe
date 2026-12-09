@@ -4832,7 +4832,8 @@ REALMISE
 # behind a launcher that starts its own Node; each Node logs what it runs (NODERUN: the Node, the script, its mode, NODE_OPTIONS).
 # The manager logs every question (MISE_WHICH) and every npm it starts under npm's argv0 (MISE_DISPATCH). The shim itself is bound
 # to the gate's wrapper and must never be started (SHIM_REENTRY). With mise-env in the case directory, the manager gives the
-# project directory (and only it) LOCKDIFF_PROJECT_TOKEN, as a per-directory [env] would.
+# project directory (and only it) LOCKDIFF_PROJECT_TOKEN, as a per-directory [env] would. With mise-path, the manager puts the
+# installation's bin directory first on PATH for what it starts itself, as a real one does.
 lockdiff_pin_layout() { # <route: dedupe|prune|lock-only> <name>
   local route="$1" name="$2" inst d
   if [[ "${route}" == lock-only ]]; then
@@ -4888,6 +4889,7 @@ if [[ "${1:-}" == "which" ]]; then
 fi
 printf 'MISE_DISPATCH\t%s\t%s\t%s\n' "${base##*/}" "${PWD}" "$*" >> "${__log}"
 if [[ -e "${__case}/mise-env" && -e "${PWD}/.pin" ]]; then export LOCKDIFF_PROJECT_TOKEN=from-the-manager; fi
+[[ ! -e "${__case}/mise-path" ]] || export PATH="${base}/bin:${PATH}"
 exec "${base}/bin/npm" "$@"
 REALMISE
   } > "${PIN_REAL}/mise"
@@ -4924,7 +4926,7 @@ TOKEN
 
 # <route> <setup> [name suffix]: prepares the case and sets PIN_MID (the middle of the caller's PATH).
 lockdiff_pin_setup() {
-  local route="$1" setup="$2" nm="npm-lockdiff-pin-$1-$2${3:+-$3}" dd real
+  local route="$1" setup="$2" nm="npm-lockdiff-pin-$1-$2${3:+-$3}" dd real inst
   case "${setup}" in
     plain|nodeopt-*|unfollowable)
       if [[ "${route}" == lock-only ]]; then
@@ -4960,6 +4962,26 @@ LAUNCHER
       case "${setup}" in
         shim) ;;
         shim-pin) : > "${WORK_DIR}/.pin" ;;
+        shim-pin-link)
+          # The installations as a version manager really lays them out: bin/npm is a link to npm's CLI file, whose first line asks
+          # the PATH for a Node. The shims directory holds a node shim too (bound to the gate's wrapper): it must never be started.
+          : > "${WORK_DIR}/.pin"
+          : > "${CASE_DIR}/mise-path"
+          for inst in default pinned; do
+            dd="${PIN_DATA}/installs/node/${inst}"
+            rm -f "${dd}/bin/npm"
+            ln -s ../lib/node_modules/npm/bin/npm-cli.js "${dd}/bin/npm"
+            sed -i '1s|.*|#!/usr/bin/env node|' "${dd}/lib/node_modules/npm/bin/npm-cli.js"
+          done
+          {
+            printf '#!/bin/bash\n# safe-gate-wrapper v1 tool=mise\n__log=%q\n' "${LOG_FILE}"
+            cat <<'SHIMNODE'
+printf 'SHIM_NODE\t%s\n' "$*" >> "${__log}"
+exit 96
+SHIMNODE
+          } > "${PIN_SHIMS}/node"
+          chmod +x "${PIN_SHIMS}/node"
+          ;;
         shim-pin-differs)
           # the default installation's npm reports another version than the pinned one, in every directory
           : > "${WORK_DIR}/.pin"
@@ -5027,16 +5049,23 @@ case_npm_lockdiff_routes_run_the_npm_their_audit_loaded() {
   # Limit 2 of ticket 2881. A project that pins its own installation (.pin) behind the shim: at d110883 the configuration audit
   # loaded the pinned npm, the projection (and the lockfile-only route's questions) ran the default one in the scratch copy, and
   # the real command the pinned one again. Now every run is the pinned one, started directly: the project's file decides nothing
-  # about which npm runs where. Without a .pin, every run is the default one.
+  # about which npm runs where. Without a .pin, every run is the default one. The third setup is the shape a version manager really
+  # lays out (bin/npm is a link to npm's CLI file): that file is run by the Node beside the launcher, not through its first line.
   local route setup inst label verb
   for route in dedupe prune lock-only; do
-    for setup in shim-pin shim; do
+    for setup in shim-pin shim shim-pin-link; do
       label="$FUNCNAME (${route}, ${setup})"
-      [[ "${setup}" == shim-pin ]] && inst=pinned || inst=default
+      [[ "${setup}" == shim ]] && inst=default || inst=pinned
       lockdiff_pin_setup "${route}" "${setup}"
       lockdiff_pin_run "${route}"
       assert_status 0 "${label}" || return
       assert_lockdiff_pin_runs_only "${label}" "${inst}" || return
+      if [[ "${setup}" == shim-pin-link ]]; then
+        # npm's CLI file is run by the Node beside the launcher, never as it is: its first line would take the PATH's node (the shim)
+        assert_log_not_contains_fragment 'SHIM_NODE' "${label}" || return
+        grep -qP "^NODERUN\t[^\t]*/installs/node/${inst}/bin/node\tnpm-cli\.js\t" "${LOG_FILE}" \
+          || { grep '^NODERUN' "${LOG_FILE}" >&2; fail "${label}: npm's CLI file was not run by the Node beside it"; return 1; }
+      fi
       if [[ "${route}" == lock-only ]]; then
         grep -qP '^PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--git=/bin/false\t--allow-git=none\tinstall' "${LOG_FILE}" \
           || { fail "${label}: no projection"; return 1; }
