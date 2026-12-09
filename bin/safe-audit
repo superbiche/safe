@@ -10104,6 +10104,11 @@ private_registries() {
 # shim bound to the mise wrapper (marker tool=mise; gate-lib accepts it as the
 # delegate) would re-enter the gate when run as <tool>, so it resolves through
 # the real mise in directory $2 instead, keeping per-project tool versions.
+# That real mise is looked up by name by safe, not by the caller (whose shim is bound to its manager and looks nothing up): found
+# through an empty or relative PATH entry (an empty entry is the current directory), it would be a file of the project. It is never
+# started and never skipped for the next candidate (ticket 2888): the function returns 3, and the caller says why nothing was asked.
+PRIVATE_MANAGER_RELATIVE_REASON='a version manager found through a relative PATH entry (mise)'
+PRIVATE_MANAGER_RELATIVE_HINT="put the manager's directory on PATH as an absolute entry before any empty or relative one"
 private_real_tool() {
   local tool="$1" dir candidate line i marker mise_bin real
   local -a dirs=()
@@ -10120,6 +10125,7 @@ private_real_tool() {
     if [[ -n "$marker" ]]; then
       [[ "$tool" != mise && "$marker" == '# safe-gate-wrapper '*' tool=mise' ]] || continue
       mise_bin=$(private_real_tool mise) || continue
+      [[ "$mise_bin" == /* ]] || return 3
       real=$(cd -- "${2:-.}" 2>/dev/null && safe_as_caller timeout 30 "$mise_bin" which "$tool" 2>/dev/null | tail -n 1) || continue
       [[ -n "$real" && "$real" != "$candidate" && -f "$real" && -x "$real" ]] || continue
       LC_ALL=C head -c 4096 -- "$real" 2>/dev/null | tr -d '\0' | head -n 2 | grep -q '# safe-gate-wrapper' && continue
@@ -10217,10 +10223,14 @@ private_finish() {
 # the selected --userconfig/--globalconfig, and the argv registry selectors
 # the gate threaded (CHECK_REGISTRY). Prints the URL, or nothing when the
 # scope is not mapped (npm then uses its default registry). Returns 46 when
-# no real npm is found, 42 when npm fails.
+# no real npm is found, 42 when npm fails, 47 when the version manager behind
+# npm's shim was found through an empty or relative PATH entry and nothing was
+# started (ticket 2888, private_real_tool).
 private_npm_scope_registry() {
-  local scope="$1" npm_bin out tok
-  npm_bin=$(private_real_tool npm "${CHECK_PROJECT_DIR:-.}") || return 46
+  local scope="$1" npm_bin out tok rc=0
+  npm_bin=$(private_real_tool npm "${CHECK_PROJECT_DIR:-.}") || rc=$?
+  (( rc != 3 )) || return 47
+  (( rc == 0 )) || return 46
   local -a args=(config get "${scope}:registry")
   for tok in ${CHECK_REGISTRY:-}; do
     [[ "$tok" == "${scope}:registry="* ]] && args+=("--${tok}")
@@ -10233,11 +10243,31 @@ private_npm_scope_registry() {
   printf '%s' "$out"
 }
 
-# One `go env` in the command's context, as JSON.
+# One `go env` in the command's context, as JSON. Returns 46, 42 and 47 as private_npm_scope_registry does.
 private_go_env() {
-  local dir="$1" go_bin
-  go_bin=$(private_real_tool go "$dir") || return 46
+  local dir="$1" go_bin rc=0
+  go_bin=$(private_real_tool go "$dir") || rc=$?
+  (( rc != 3 )) || return 47
+  (( rc == 0 )) || return 46
   (cd -- "$dir" 2>/dev/null && safe_as_caller "$go_bin" env -json GOPROXY GONOPROXY GOPRIVATE GOFLAGS GOWORK 2>/dev/null) || return 42
+}
+
+# The reason and the hint of a question the lane could not put to the ecosystem's client. $1 is the status of the question, $2 what
+# the client could not report. Status 47 (ticket 2888): the client is behind a version manager's shim and that manager was found
+# through an empty or relative PATH entry; it was not started, and rerunning install.sh changes nothing to that.
+private_unasked_reason() {
+  if [[ "$1" == 47 ]]; then
+    printf '%s: %s, which was not started' "$2" "$PRIVATE_MANAGER_RELATIVE_REASON"
+  else
+    printf '%s — audit-infrastructure breakage, not a package finding' "$2"
+  fi
+}
+private_unasked_hint() {
+  if [[ "$1" == 47 ]]; then
+    printf '%s; an operator may confirm at an interactive terminal' "$PRIVATE_MANAGER_RELATIVE_HINT"
+  else
+    printf '%s' 'rerun install.sh; an operator may confirm at an interactive terminal'
+  fi
 }
 
 # Where go would fetch modules under namespace prefix $2 from (origin $3),
@@ -10354,8 +10384,8 @@ private_lane_audit() {
       reg=$(private_npm_scope_registry "$scope") || rc=$?
       if (( rc != 0 )); then
         private_finish 19 private_registry_unreachable \
-          "npm could not report its registry for ${scope} — audit-infrastructure breakage, not a package finding" \
-          "rerun install.sh; an operator may confirm at an interactive terminal" "$base_extra"
+          "$(private_unasked_reason "$rc" "npm could not report its registry for ${scope}")" \
+          "$(private_unasked_hint "$rc")" "$base_extra"
         return $?
       fi
       if [[ -z "$reg" ]] || ! "$core" private-trust under-origin --url "$reg" --origin "$origin" >/dev/null 2>&1; then
@@ -10375,10 +10405,11 @@ private_lane_audit() {
     go)
       local goenv ns res
       ns=$(jq -r '.namespace[0]' <<<"$match")
-      if ! goenv=$(private_go_env "${CHECK_PROJECT_DIR:-.}"); then
+      goenv=$(private_go_env "${CHECK_PROJECT_DIR:-.}") || rc=$?
+      if (( rc != 0 )); then
         private_finish 19 private_registry_unreachable \
-          "go could not report its module routing — audit-infrastructure breakage, not a package finding" \
-          "rerun install.sh; an operator may confirm at an interactive terminal" "$base_extra"
+          "$(private_unasked_reason "$rc" "go could not report its module routing")" \
+          "$(private_unasked_hint "$rc")" "$base_extra"
         return $?
       fi
       res=$(private_go_route "$core" "$ns" "$origin" "$goenv") || res='{}'
@@ -10656,8 +10687,8 @@ private_npm_project_command() {
       (( nvisible > 0 )) || private_npm_unmapped_scope_blocks || continue
       PKG_NAME="$scope"
       private_finish 19 private_registry_unreachable \
-        "npm could not report its registry for ${scope} — audit-infrastructure breakage, not a package finding" \
-        "rerun install.sh; an operator may confirm at an interactive terminal"
+        "$(private_unasked_reason "$rc" "npm could not report its registry for ${scope}")" \
+        "$(private_unasked_hint "$rc")"
       return $?
     fi
     if [[ -z "$reg" ]]; then
@@ -10753,12 +10784,13 @@ private_go_command() {
       *) [[ -n "$sub" ]] || sub="$a" ;;
     esac
   done
-  local goenv
-  if ! goenv=$(private_go_env "$project_dir"); then
+  local goenv goenv_rc=0
+  goenv=$(private_go_env "$project_dir") || goenv_rc=$?
+  if (( goenv_rc != 0 )); then
     PKG_NAME="go" PKG_VERSION="project"
     private_finish 19 private_registry_unreachable \
-      "go could not report its module routing — audit-infrastructure breakage, not a package finding" \
-      "rerun install.sh; an operator may confirm at an interactive terminal"
+      "$(private_unasked_reason "$goenv_rc" "go could not report its module routing")" \
+      "$(private_unasked_hint "$goenv_rc")"
     return $?
   fi
   local ns origin id res
@@ -14091,13 +14123,18 @@ tools_report_command() {
   local json=0
   case "${1:-}" in --json) json=1 ;; "") ;; *) die "usage: safe audit tools-report [--json]" ;; esac
   [[ -n "$SAFE_TOOLS_LIST" ]] || die "tools list not found beside the dispatcher; rerun install.sh"
-  local n c p pd w nb rep path present unrecorded=() delegates=() rows=() on_caller
+  local n c p pd w nb rep path present unrecorded=() delegates=() rows=() on_caller unasked=() lookup_rc=0
   while IFS=$'\t' read -r n c p pd w nb rep; do
     [[ -n "$n" && "$n" != \#* ]] || continue
     path=""
     case "$c" in
       plain) path="$(type -P "$n" 2>/dev/null || true)" ;;
-      delegate|project) path="$(private_real_tool "$n" 2>/dev/null || true)"; delegates+=("$n") ;;
+      delegate|project)
+        # 3: behind a shim whose manager was found through an empty or relative PATH entry; nothing was started (ticket 2888)
+        lookup_rc=0
+        path="$(private_real_tool "$n" 2>/dev/null)" || lookup_rc=$?
+        (( lookup_rc != 3 )) || unasked+=("$n")
+        delegates+=("$n") ;;
       probed)
         path="$(resolve_local_tool "$n")"
         if [[ -z "$path" ]]; then
@@ -14110,19 +14147,23 @@ tools_report_command() {
     rows+=("$(jq -cn --arg name "$n" --arg class "$c" --arg path "$path" --argjson present "$present" --arg package "$p" --arg package_debian "$pd" --arg when "$w" --arg needed_by "$nb" \
       '{name: $name, class: $class, path: (if $path == "" then null else $path end), present: $present, package: $package, package_debian: $package_debian, when: $when, needed_by: $needed_by}')")
   done < "$SAFE_TOOLS_LIST"
-  local tools_json delegates_json unrecorded_json
+  local tools_json delegates_json unrecorded_json unasked_json
+  unasked_json="$(printf '%s\n' ${unasked[@]+"${unasked[@]}"} | jq -R . | jq -s 'map(select(. != ""))')"
   tools_json="$(printf '%s\n' "${rows[@]}" | jq -s '.')"
   delegates_json="$(printf '%s\n' ${delegates[@]+"${delegates[@]}"} | jq -R . | jq -s 'map(select(. != ""))')"
   unrecorded_json="$(printf '%s\n' ${unrecorded[@]+"${unrecorded[@]}"} | jq -R . | jq -s 'map(select(. != ""))')"
   if (( json )); then
-    jq -n --argjson tools "$tools_json" --argjson delegates "$delegates_json" --argjson unrecorded "$unrecorded_json" --arg system_path "$SAFE_SYSTEM_PATH" \
-      '{system_path: $system_path, tools: $tools, looked_up_on_caller_path: $delegates, unrecorded_on_caller_path: $unrecorded}'
+    jq -n --argjson tools "$tools_json" --argjson delegates "$delegates_json" --argjson unrecorded "$unrecorded_json" --argjson unasked "$unasked_json" --arg system_path "$SAFE_SYSTEM_PATH" \
+      '{system_path: $system_path, tools: $tools, looked_up_on_caller_path: $delegates, unrecorded_on_caller_path: $unrecorded, manager_on_relative_path: $unasked}'
     return 0
   fi
-  jq -r --arg system_path "$SAFE_SYSTEM_PATH" '
+  jq -r --arg system_path "$SAFE_SYSTEM_PATH" --argjson unasked "$unasked_json" --arg unasked_reason "$PRIVATE_MANAGER_RELATIVE_REASON" '
     "tools (plain tools are looked up only in " + $system_path + "):",
-    (.[] | "  " + (.name + "                    ")[0:18] + (.class + "         ")[0:9] + (if .present then (.path) else "MISSING (package: " + .package + (if .package_debian != .package then ", Debian: " + .package_debian else "" end) + ")" end))' <<<"$tools_json"
+    (.[] | .name as $n | "  " + (.name + "                    ")[0:18] + (.class + "         ")[0:9] + (if .present then (.path) elif ($unasked | index($n)) != null then "NOT LOOKED UP (" + $unasked_reason + ")" else "MISSING (package: " + .package + (if .package_debian != .package then ", Debian: " + .package_debian else "" end) + ")" end))' <<<"$tools_json"
   printf 'looked up on the caller'"'"'s PATH: %s\n' "$(jq -r 'join(" ")' <<<"$delegates_json")"
+  if [[ "$unasked_json" != "[]" ]]; then
+    printf 'behind a shim and not looked up (%s; %s): %s\n' "$PRIVATE_MANAGER_RELATIVE_REASON" "$PRIVATE_MANAGER_RELATIVE_HINT" "$(jq -r 'join(" ")' <<<"$unasked_json")"
+  fi
   if [[ "$unrecorded_json" != "[]" ]]; then
     printf 'on the caller'"'"'s PATH and NOT found by a scan (not in the tool cache or the probe directories): %s\n' "$(jq -r 'join(" ")' <<<"$unrecorded_json")"
     printf '  record them: install them where `safe audit setup` looks (the probe directories) and run `safe audit setup`\n'

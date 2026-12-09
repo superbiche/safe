@@ -1250,6 +1250,41 @@ is_stale_volta_path() {
   esac
 }
 
+# The real version manager the fallback below asks (ticket 2888): the first `mise` on the caller's PATH that is not safe's wrapper,
+# accepted only when it was found through an absolute entry. It is safe that looks it up by name here, not the caller (who typed a
+# runner): with an empty, `.` or relative entry before the manager's directory, that `mise` is a file of the current directory. It is
+# never started and never skipped for the next candidate: returns 2 then, 1 when there is no manager.
+safe_run_real_manager() {
+  local dir candidate rest
+  rest="$(safe_caller_path):"
+  [[ "$rest" != ":" ]] || return 1
+  while [[ -n "$rest" ]]; do
+    dir="${rest%%:*}"
+    rest="${rest#*:}"
+    [[ -n "$dir" ]] || dir="."
+    candidate="${dir%/}/mise"
+    [[ -f "$candidate" && -x "$candidate" ]] || continue
+    ! safe_run_target_is_gate_bound "$candidate" mise || continue
+    [[ "$candidate" == /* ]] || return 2
+    printf '%s\n' "$candidate"
+    return 0
+  done
+  return 1
+}
+
+# What a host run says when its real runner is not there. Status 3 of host_runner_binary is the refusal of ticket 2888 (one line,
+# exit 100): nothing was started.
+host_runner_unavailable() {
+  local kind="$1" rc="$2"
+  if [[ "$rc" == 3 ]]; then
+    err "BLOCKED: ${kind} — a version manager found through a relative PATH entry (mise): the real ${kind} is not linked, so the manager would be asked for it, and an empty or relative PATH entry before the manager's directory resolves in the current directory; put the manager's directory on PATH as an absolute entry before any empty or relative one, or run: safe run link; details: safe explain"
+    exit 100
+  fi
+  die "real ${kind} not configured. Run: safe run link"
+}
+
+# Prints the real runner. Returns 3, with nothing started, when the fallback's manager was found through an empty or relative PATH
+# entry (safe_run_real_manager), 1 when there is no runner.
 host_runner_binary() {
   local kind="$1"
   local saved
@@ -1274,8 +1309,9 @@ host_runner_binary() {
     uvx) expected_tool="uv" ;;
     *) return 1 ;;
   esac
-  local mise_bin
-  mise_bin="$(PATH="$(safe_caller_path)" type -P mise)"
+  local mise_bin="" mise_rc=0
+  mise_bin="$(safe_run_real_manager)" || mise_rc=$?
+  (( mise_rc != 2 )) || return 3
   if [[ -n "$mise_bin" ]]; then
     local mise_real
     mise_real=$(safe_as_caller "$mise_bin" which "$kind" --tool="$expected_tool" 2>/dev/null || true)
@@ -1298,33 +1334,25 @@ run_host_allow() {
 
   case "$RUNNER_KIND" in
     npm)
-      if ! runner_bin=$(host_runner_binary npx); then
-        die "real npx not configured. Run: safe run link"
-      fi
+      runner_bin=$(host_runner_binary npx) || host_runner_unavailable npx $?
       # --yes silences npx's own confirm; --ignore-scripts blocks lifecycle.
       safe_as_caller "$runner_bin" --yes --ignore-scripts --package="${pkg}@${version}" \
         -- "${pkg##*/}" "${args[@]}"
       return $?
       ;;
     bun)
-      if ! runner_bin=$(host_runner_binary bunx); then
-        die "real bunx not configured. Run: safe run link"
-      fi
+      runner_bin=$(host_runner_binary bunx) || host_runner_unavailable bunx $?
       # bun has no --ignore-scripts on bunx; trust is the whole point of host-allow.
       safe_as_caller "$runner_bin" "${pkg}@${version}" "${args[@]}"
       return $?
       ;;
     uv)
-      if ! runner_bin=$(host_runner_binary uvx); then
-        die "real uvx not configured. Run: safe run link"
-      fi
+      runner_bin=$(host_runner_binary uvx) || host_runner_unavailable uvx $?
       safe_as_caller "$runner_bin" "${pkg}==${version}" "${args[@]}"
       return $?
       ;;
     pipx)
-      if ! runner_bin=$(host_runner_binary pipx); then
-        die "real pipx not configured. Run: safe run link"
-      fi
+      runner_bin=$(host_runner_binary pipx) || host_runner_unavailable pipx $?
       safe_as_caller "$runner_bin" run --spec "${pkg}==${version}" "$pkg" "${args[@]}"
       return $?
       ;;
@@ -4623,6 +4651,8 @@ cmd_status() {
       printf "  [x] %s -> %s\n" "$k" "$path"
     elif fallback=$(host_runner_binary "$k" 2>/dev/null); then
       printf "  [x] %s -> %s (mise, resolved at exec time)\n" "$k" "$fallback"
+    elif [[ $? -eq 3 ]]; then
+      printf "  [ ] %s (not linked, and not asked of mise: a version manager found through a relative PATH entry; run: safe run link)\n" "$k"
     else
       printf "  [ ] %s (not linked; run: safe run link)\n" "$k"
     fi

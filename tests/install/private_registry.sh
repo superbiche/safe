@@ -182,6 +182,42 @@ audit @p/x@1.0.0 npm PATH="$tmp/mise-host/wrap:$tmp/mise-host/shims:$tmp/mise-ho
 grep -q '^which npm ' "$tmp/mise.argv" && grep -q 'config get @p:registry' "$tmp/npm.argv" \
   || fail "the real npm was not resolved through the real mise"
 pass "npm behind a mise shim bound to the mise wrapper: the lane resolves the real npm through the real mise (18), never re-entering the gate"
+# Ticket 2888: with an empty, `.` or relative PATH entry before the manager's directory, the `mise` the lane would start to resolve
+# the real npm is a file of the current directory, which the caller's own shim, bound to its manager, would never have run. It is not
+# started, the real manager is not asked in its place, npm is not asked, and the lane asks (19) with the reason and the way out,
+# never the "rerun install.sh" of an infrastructure breakage. With the relative entry after the manager's directory nothing changes.
+for placement in dot empty relative after; do
+  rm -rf "$tmp/mise-host/proj"
+  mkdir -p "$tmp/mise-host/proj"
+  rm -f "$tmp/npm.argv" "$tmp/reentered" "$tmp/mise.argv" "$tmp/project-mise.ran"
+  case "$placement" in
+    dot) mgr_path="$tmp/mise-host/wrap:$tmp/mise-host/shims:.:$tmp/mise-host/mise"; mgr_file="$tmp/mise-host/proj/mise" ;;
+    empty) mgr_path="$tmp/mise-host/wrap:$tmp/mise-host/shims::$tmp/mise-host/mise"; mgr_file="$tmp/mise-host/proj/mise" ;;
+    relative) mgr_path="$tmp/mise-host/wrap:$tmp/mise-host/shims:tools/bin:$tmp/mise-host/mise"; mgr_file="$tmp/mise-host/proj/tools/bin/mise" ;;
+    after) mgr_path="$tmp/mise-host/wrap:$tmp/mise-host/shims:$tmp/mise-host/mise:."; mgr_file="$tmp/mise-host/proj/mise" ;;
+  esac
+  mkdir -p "$(dirname -- "$mgr_file")"
+  printf '#!/usr/bin/env bash\nprintf "%%s cwd=%%s\\n" "$*" "$PWD" >> "$tmp/project-mise.ran"\nexec "$tmp/mise-host/mise/mise" "$@"\n' > "$mgr_file"
+  chmod +x "$mgr_file"
+  pushd "$tmp/mise-host/proj" >/dev/null
+  audit @p/x@1.0.0 npm PATH="$mgr_path:/usr/bin:/bin"
+  popd >/dev/null
+  [[ ! -e "$tmp/project-mise.ran" ]] || fail "manager through a relative entry ($placement): the directory's manager file ran: $(head -c 300 "$tmp/project-mise.ran")"
+  [[ ! -e "$tmp/reentered" ]] || fail "manager through a relative entry ($placement): a gate wrapper or the shim ran"
+  if [[ "$placement" == after ]]; then
+    [[ "$rc" == 18 ]] || fail "a relative entry after the manager's directory: rc=$rc $(cat "$tmp/out")"
+    grep -q '^which npm ' "$tmp/mise.argv" || fail "a relative entry after the manager's directory: the real manager was not asked"
+    continue
+  fi
+  [[ "$rc" == 19 && "$(decision)" == private_registry_unreachable ]] || fail "manager through a relative entry ($placement): rc=$rc $(cat "$tmp/out")"
+  grep -q 'npm could not report its registry for @p: a version manager found through a relative PATH entry (mise), which was not started' "$tmp/out" \
+    || fail "manager through a relative entry ($placement): the reason is not said: $(cat "$tmp/out")"
+  grep -q "put the manager's directory on PATH as an absolute entry before any empty or relative one" "$tmp/out" \
+    || fail "manager through a relative entry ($placement): the way out is not said: $(cat "$tmp/out")"
+  ! grep -q 'rerun install.sh' "$tmp/out" || fail "manager through a relative entry ($placement): read as an infrastructure breakage"
+  [[ ! -e "$tmp/mise.argv" && ! -e "$tmp/npm.argv" ]] || fail "manager through a relative entry ($placement): the real manager or npm was asked in its place"
+done
+pass "npm behind a mise shim, the manager found through an empty or relative PATH entry: not started, the lane asks (19) with the reason (ticket 2888)"
 audit '@p/x@^1.0.0' npm
 [[ "$rc" == 19 && "$(decision)" == private_version_not_exact ]] || fail "npm range: rc=$rc"
 audit @p/x@1.0.0 npm FAKE_NPM_SCOPE_REG=undefined

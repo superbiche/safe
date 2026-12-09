@@ -951,7 +951,15 @@ pass and warnings under `environment.release_follow`.
   (mise)`, the same in `safe doctor` and in the configuration audit below; a command the
   gate lets through to a delegate behind the shim refuses with exit 100); the way out
   is to put the manager's directory on `PATH` as an absolute entry before any empty or
-  relative one, or to drop that entry. The manager's
+  relative one, or to drop that entry. The rule is the same wherever safe itself looks
+  the manager up by name: the `mise` wrapper's dispatch for a shim of a tool the gate
+  does not gate (`node`, say) refuses with one line and exit 100; `safe run`, when no
+  real runner is linked and it would ask the manager for one, refuses with exit 100
+  (`safe run status` says the runner was not asked of mise); and the auditor never
+  starts that file: the private-registry lane's question to the npm or go behind a
+  shim asks (19) with this reason instead of "rerun install.sh", and `safe audit
+  tools-report`, which `safe doctor` and `safe status` read, names the tools it did
+  not look up (`manager_on_relative_path`, `NOT LOOKED UP`). The manager's
   answer must be an executable regular file whose canonical directory, canonical file
   target, sibling `node` target, and `lib/node_modules/npm` directory all lie strictly
   inside that installation directory, and the lane executes the launcher at its

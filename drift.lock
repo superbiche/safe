@@ -13,7 +13,7 @@ sig = "eabbb0c056fe84d1"
 [[bindings]]
 doc = "docs/command-reference.md"
 target = "install.sh"
-sig = "7f3da06db7f2484f"
+sig = "2228e93e9c1963da"
 
 [[bindings]]
 doc = "docs/command-reference.md"
@@ -23,27 +23,27 @@ sig = "a6909aa783ccaec3"
 [[bindings]]
 doc = "docs/configuration.md"
 target = "bin/safe-audit"
-sig = "9b0fb4dbefaf48c4"
+sig = "e2511c0605d04a7d"
 
 [[bindings]]
 doc = "docs/configuration.md"
 target = "bin/safe-run"
-sig = "b80fbdc09f650e18"
+sig = "502e93f93f4cbc58"
 
 [[bindings]]
 doc = "docs/dependencies.md"
 target = "bin/safe-audit"
-sig = "9b0fb4dbefaf48c4"
+sig = "e2511c0605d04a7d"
 
 [[bindings]]
 doc = "docs/index.md"
 target = "install.sh"
-sig = "7f3da06db7f2484f"
+sig = "2228e93e9c1963da"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
 target = "install.sh"
-sig = "7f3da06db7f2484f"
+sig = "2228e93e9c1963da"
 
 [[bindings]]
 doc = "docs/install-wrappers.md"
@@ -53,7 +53,7 @@ sig = "a093e005722f2b12"
 [[bindings]]
 doc = "docs/installation.md"
 target = "install.sh"
-sig = "7f3da06db7f2484f"
+sig = "2228e93e9c1963da"
 
 [[bindings]]
 doc = "docs/installation.md"
@@ -63,7 +63,7 @@ sig = "e72b7aefedb58955"
 [[bindings]]
 doc = "docs/integration-flows.md"
 target = "install.sh"
-sig = "7f3da06db7f2484f"
+sig = "2228e93e9c1963da"
 
 [[bindings]]
 doc = "docs/integration-flows.md"
@@ -73,17 +73,17 @@ sig = "a093e005722f2b12"
 [[bindings]]
 doc = "docs/operations.md"
 target = "bin/safe-run"
-sig = "b80fbdc09f650e18"
+sig = "502e93f93f4cbc58"
 
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "bin/safe-audit"
-sig = "9b0fb4dbefaf48c4"
+sig = "e2511c0605d04a7d"
 
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "bin/safe-run"
-sig = "b80fbdc09f650e18"
+sig = "502e93f93f4cbc58"
 
 [[bindings]]
 doc = "docs/private-registries.md"
@@ -108,7 +108,7 @@ sig = "a093e005722f2b12"
 [[bindings]]
 doc = "docs/safe-audit.md"
 target = "bin/safe-audit"
-sig = "9b0fb4dbefaf48c4"
+sig = "e2511c0605d04a7d"
 
 [[bindings]]
 doc = "docs/safe-audit.md"
@@ -118,7 +118,7 @@ sig = "06592133c2df48cf"
 [[bindings]]
 doc = "docs/safe-run.md"
 target = "bin/safe-run"
-sig = "b80fbdc09f650e18"
+sig = "502e93f93f4cbc58"
 
 [[bindings]]
 doc = "docs/tools-scan.md"

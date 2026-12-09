@@ -1180,13 +1180,17 @@ if [[ "$__safe_argv0" != "mise" ]]; then
   done
   IFS=: read -ra __dirs <<< "$PATH"
   for __d in "${__dirs[@]}"; do
-    [[ -n "$__d" ]] || continue
+    [[ -n "$__d" ]] || __d="."
     __c="${__d%/}/mise"
     [[ -f "$__c" && -x "$__c" ]] || continue
     [[ "$__c" -ef "${BASH_SOURCE[0]}" ]] && continue
     __l1="" __l2=""
     { IFS= read -r -n 512 __l1; IFS= read -r -n 512 __l2; } < "$__c" 2>/dev/null
     [[ "$__l1" == '# safe-gate-wrapper'* || "$__l2" == '# safe-gate-wrapper'* ]] && continue
+    if [[ "$__c" != /* ]]; then
+      printf 'safe: BLOCKED %s — a version manager found through a relative PATH entry (mise): this shim is bound to the mise wrapper of safe, which looks the manager up by name, and an empty or relative PATH entry before the manager'"'"'s directory resolves in the current directory; put the manager'"'"'s directory on PATH as an absolute entry before any empty or relative one; details: safe explain\n' "$__safe_argv0" >&2
+      exit 100
+    fi
     exec -a "$0" "$__c" "$@"
   done
   printf 'safe gate: real mise not found on PATH (argv0 dispatch for %s)\n' "$__safe_argv0" >&2
@@ -8473,6 +8477,75 @@ case_mise_wrapper_dispatch_without_real_mise_is_legible() {
   pass "$FUNCNAME"
 }
 
+# Ticket 2888 in the mise wrapper itself. A shim named after a tool the gate does not gate (node, say) reaches the wrapper under that
+# name, and the wrapper looks the real manager up by name on PATH. Found through an empty, `.` or relative entry, that manager is a
+# file of the current directory, which the caller's own shim, bound to its manager, would never have started: the wrapper refuses
+# with one line and exit 100, the same with and without an agent marker, and neither that file nor the real manager runs. On absolute
+# entries, with a relative entry that holds no manager before the manager's directory, or with the relative entry after it, the real
+# manager receives the command.
+case_mise_wrapper_dispatch_refuses_a_manager_found_through_a_relative_path_entry() {
+  local dir="${TEST_ROOT}/${FUNCNAME}" placement shape mid file out st marker first
+  local -a agent=()
+  mkdir -p "${dir}/wrap" "${dir}/real"
+  write_gate_wrappers "${dir}/wrap"
+  {
+    printf '#!/bin/bash\n'
+    printf '__log=%q\n' "${dir}/real.log"
+    cat <<'STUB'
+printf 'REALMISE args=%s\n' "$*" >> "${__log}"
+printf 'REALMISE args=%s\n' "$*"
+STUB
+  } > "${dir}/real/mise"
+  chmod +x "${dir}/real/mise"
+  ln -s "${dir}/wrap/mise" "${dir}/wrap/node"
+  for placement in dot empty relative; do
+    rm -rf "${dir}/cwd"
+    mkdir -p "${dir}/cwd"
+    case "${placement}" in
+      dot) mid="."; file="${dir}/cwd/mise" ;;
+      empty) mid=""; file="${dir}/cwd/mise" ;;
+      relative) mid="tools/bin"; file="${dir}/cwd/tools/bin/mise" ;;
+    esac
+    mgr_rel_project_manager "${file}" "${dir}/ran" "${dir}/real/mise"
+    first=""
+    for marker in unset 1; do
+      agent=()
+      [[ "${marker}" == unset ]] || agent=(CLAUDECODE=1)
+      rm -f "${dir}/ran" "${dir}/real.log"
+      st=0
+      out="$(cd -- "${dir}/cwd" && env -i PATH="${dir}/wrap:${mid}:${dir}/real:/usr/bin:/bin" ${agent[@]+"${agent[@]}"} "${dir}/wrap/node" --version 2>&1)" || st=$?
+      if [[ "${st}" -ne 100 ]]; then
+        printf 'status=%s out=%s\n' "${st}" "${out}" >&2; fail "$FUNCNAME (${placement}, CLAUDECODE=${marker}): expected exit 100"; return
+      fi
+      if [[ "$(printf '%s\n' "${out}" | wc -l)" -ne 1 \
+          || "${out}" != 'safe: BLOCKED node — a version manager found through a relative PATH entry (mise): '*'; details: safe explain' ]]; then
+        printf 'out=%s\n' "${out}" >&2; fail "$FUNCNAME (${placement}, CLAUDECODE=${marker}): not the one expected line"; return
+      fi
+      [[ ! -e "${dir}/ran" ]] || { fail "$FUNCNAME (${placement}, CLAUDECODE=${marker}): the directory's manager file ran: $(head -c 300 "${dir}/ran")"; return; }
+      [[ ! -e "${dir}/real.log" ]] || { fail "$FUNCNAME (${placement}, CLAUDECODE=${marker}): the real manager ran in its place"; return; }
+      if [[ -z "${first}" ]]; then first="${out}"; elif [[ "${out}" != "${first}" ]]; then fail "$FUNCNAME (${placement}): differs with CLAUDECODE=1"; return; fi
+    done
+  done
+  for shape in absolute empty-relative-before missing-relative-before relative-after; do
+    rm -rf "${dir}/cwd"
+    mkdir -p "${dir}/cwd"
+    rm -f "${dir}/ran" "${dir}/real.log"
+    case "${shape}" in
+      absolute) mid="${dir}/real" ;;
+      empty-relative-before) mkdir -p "${dir}/cwd/tools/bin"; mid="tools/bin:${dir}/real" ;;
+      missing-relative-before) mid="no/such/dir:${dir}/real" ;;
+      relative-after) mgr_rel_project_manager "${dir}/cwd/mise" "${dir}/ran" "${dir}/real/mise"; mid="${dir}/real:." ;;
+    esac
+    st=0
+    out="$(cd -- "${dir}/cwd" && env -i PATH="${dir}/wrap:${mid}:/usr/bin:/bin" "${dir}/wrap/node" --version 2>&1)" || st=$?
+    if [[ "${st}" -ne 0 || "${out}" != "REALMISE args=--version" ]]; then
+      printf 'status=%s out=%s\n' "${st}" "${out}" >&2; fail "$FUNCNAME (${shape}): the real manager did not receive the command"; return
+    fi
+    [[ ! -e "${dir}/ran" ]] || { fail "$FUNCNAME (${shape}): the directory's manager file ran"; return; }
+  done
+  pass "$FUNCNAME"
+}
+
 case_mise_wrapper_helper_matches_installer_output() {
   # The suite helper duplicates install.sh's mise wrapper body; the two new
   # behavioral cases exercise the helper's copy, so byte-identity with the
@@ -12879,7 +12952,8 @@ REALMISE
 # Ticket 2888 in `safe doctor`: the readiness line of the lane says what the lane says (unsupported_launcher, the same reason), the same
 # with and without an agent marker, and the reading itself (`doctor --lane-readiness-probe`, what the doctor runs under its deadline)
 # never starts the file of the directory it is run in; with the relative entry after the manager's directory, that cause is absent.
-# (The whole doctor also runs `safe audit tools-report`, which looks tools up with a resolver of its own: not held here.)
+# The whole doctor does not start it either: it also runs `safe audit tools-report`, whose own resolver (private_real_tool in
+# bin/safe-audit) refuses the same manager and names the tools it did not look up (`manager_on_relative_path`, NOT LOOKED UP).
 case_doctor_project_lane_manager_found_through_relative_path_entry() {
   prepare_case "doctor-lane-mgr-rel"
   local cwd="${CASE_DIR}/cwd" rh="${CASE_DIR}/op-home" layout out_json rc=0 ran="${CASE_DIR}/project-mise.ran" marker first="" got
@@ -12909,6 +12983,18 @@ MISE
     fi
     got="$(jq -c '.features.npm_project_lane_readiness' <<<"${out_json}")"
     if [[ -z "${first}" ]]; then first="${got}"; elif [[ "${got}" != "${first}" ]]; then fail "$FUNCNAME: the readiness line differs with CLAUDECODE=1"; return; fi
+    [[ ! -s "${ran}" ]] || { fail "$FUNCNAME (CLAUDECODE=${marker}): the whole doctor started the directory's manager file: $(head -c 300 "${ran}")"; return; }
+    rc=0
+    out_json="$(cd -- "${cwd}" && env -i PATH="${data}/shims:.:${realdir}:/usr/bin:/bin" HOME="${rh}" ${agent[@]+"${agent[@]}"} "${layout}/safe" audit tools-report --json 2>/dev/null)" || rc=$?
+    if (( rc != 0 )) || ! jq -e '(.manager_on_relative_path | index("npm")) != null and ([.tools[] | select(.name == "npm")][0] | .present == false and .path == null)' <<<"${out_json}" >/dev/null 2>&1; then
+      fail "$FUNCNAME (tools report, CLAUDECODE=${marker}: $(jq -c '[.manager_on_relative_path, [.tools[]? | select(.name == "npm")]]' <<<"${out_json}" 2>&1 | head -c 400))"; return
+    fi
+    rc=0
+    out_json="$(cd -- "${cwd}" && env -i PATH="${data}/shims:.:${realdir}:/usr/bin:/bin" HOME="${rh}" ${agent[@]+"${agent[@]}"} "${layout}/safe" audit tools-report 2>/dev/null)" || rc=$?
+    if (( rc != 0 )) || ! grep -Eq '^  npm +(delegate|project) +NOT LOOKED UP \(a version manager found through a relative PATH entry \(mise\)\)$' <<<"${out_json}"; then
+      fail "$FUNCNAME (tools report text, CLAUDECODE=${marker}: $(grep -E '^  npm ' <<<"${out_json}" | head -c 300))"; return
+    fi
+    [[ ! -s "${ran}" ]] || { fail "$FUNCNAME (CLAUDECODE=${marker}): the tools report started the directory's manager file: $(head -c 300 "${ran}")"; return; }
     : > "${ran}"
     mkdir -p "${CASE_DIR}/probe-scratch-${marker}"
     rc=0
@@ -12929,6 +13015,12 @@ MISE
     fail "$FUNCNAME (relative entry after the manager: ${out_json:0:600})"; return
   fi
   [[ ! -s "${ran}" ]] || { fail "$FUNCNAME (relative entry after the manager): the directory's manager file ran"; return; }
+  rc=0
+  out_json="$(cd -- "${cwd}" && env -i PATH="${data}/shims:${realdir}:.:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" audit tools-report --json 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) || ! jq -e '.manager_on_relative_path == []' <<<"${out_json}" >/dev/null 2>&1; then
+    fail "$FUNCNAME (tools report, relative entry after the manager: $(jq -c '.manager_on_relative_path' <<<"${out_json}" 2>&1 | head -c 300))"; return
+  fi
+  [[ ! -s "${ran}" ]] || { fail "$FUNCNAME (tools report, relative entry after the manager): the directory's manager file ran"; return; }
   pass "$FUNCNAME"
 }
 
@@ -23196,6 +23288,7 @@ main() {
     case_zsh_stub_warns_on_missing_mise_wrapper \
     case_mise_wrapper_dispatches_foreign_argv0 \
     case_mise_wrapper_dispatch_without_real_mise_is_legible \
+    case_mise_wrapper_dispatch_refuses_a_manager_found_through_a_relative_path_entry \
     case_mise_wrapper_helper_matches_installer_output \
     case_mise_wrapper_gates_a_gated_argv0 \
     case_mise_shims_ahead_of_the_gate_still_audit \

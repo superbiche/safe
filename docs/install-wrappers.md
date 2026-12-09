@@ -86,7 +86,10 @@ gate): the gate starts the real `mise` under the tool's name, the first one on
 `PATH` entry. One found through an empty, `.` or relative entry would be a file
 of the current directory, which the shim itself would never have started: the
 command refuses with one line and exit 100 (put the manager's directory on
-`PATH` as an absolute entry before any empty or relative one).
+`PATH` as an absolute entry before any empty or relative one). A shim named
+after a tool the gate does not gate (`node`, say) reaches the `mise` wrapper's
+own `argv[0]` dispatch, which looks the real `mise` up the same way and refuses
+the same way.
 
 `mise` itself is wrapped too: backend package installs (`npm:*`, `pipx:*`,
 `cargo:*`, `go:*`) are audited on `mise install`/`up`/`use` — bare
