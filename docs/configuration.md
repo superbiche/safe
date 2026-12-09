@@ -982,7 +982,24 @@ pass and warnings under `environment.release_follow`.
   it as the caller's own shim would, with the caller's environment: in those cases a
   project's code still runs when an npm command goes through the gate. What this check
   holds is that the manager's answer is then run only inside the manager's installation
-  directory. Form (a) is also reached
+  directory. In a project the manager does not trust, the question runs nothing of the
+  project and installs nothing, but it is not without effect (ticket 2888, measured with
+  mise 2026.12.5 by `tests/live/lane_manager_answer.sh`): it writes a link to the
+  project's configuration file under `tracked-configs/` in the manager's state directory
+  (the record `mise prune` reads), and when that file names a version the installations
+  do not settle (`lts`, `sub-…`, a `prefix:` no installation matches, a `github:` tool at
+  `latest`) it looks the version list up over the network: `nodejs.org` for Node,
+  `mise-versions.jdx.dev` then `api.github.com` for a GitHub tool. The caller's own shim
+  does both, the same way, in the same project, with no gate involved: the gate adds
+  neither. For `api.github.com` the manager takes the caller's GitHub token (measured: it
+  names `GITHUB_TOKEN` as its source; its documentation, not measured, says it looks at
+  `MISE_GITHUB_TOKEN`, `GITHUB_API_TOKEN`, `GITHUB_TOKEN` and then its own stores, and
+  sends a github.com token only to `api.github.com` and `raw.githubusercontent.com`).
+  No setting of the manager confines the question without changing what it answers: its
+  offline mode stops the lookups but not the link, and where no version list is cached
+  it finds no version where the shim would fetch one, so the gate does not set it. The
+  ways out are the manager's own: pin exact versions in the project, or put a Node
+  installation's `bin` directly on `PATH`. Form (a) is also reached
   without a shim (ticket 2829: `mise activate` puts the installation's own `bin`
   directory on `PATH`, and its `npm` is the manager's launcher script): when the
   `npm` found is neither the shim nor form (b), the real manager, if one is on
