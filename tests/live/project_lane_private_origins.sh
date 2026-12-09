@@ -1059,6 +1059,27 @@ JSON
     fi
   done
 
+  # L8j (ticket 1641): a display setting of the caller's npm configuration (colour always, log level silent), from the environment or
+  # from the user npmrc -> doctor ready AND lane serves. The lane puts its own display flags on the projection and on its check of the
+  # frozen installation; the settings npm derives from them (logColor, silent) then differ between the phases, and that difference is
+  # the lane's own, not the caller's configuration changing under it.
+  for l8j_form in env:npm_config_color=always env:npm_config_loglevel=silent npmrc:color=always npmrc:loglevel=silent; do
+    : > "${STUB_HOME}/.npmrc"
+    doc_env=()
+    if [[ "${l8j_form}" == env:* ]]; then doc_env=("${l8j_form#env:}"); else printf '%s\n' "${l8j_form#npmrc:}" > "${STUB_HOME}/.npmrc"; fi
+    doc_run json "${doc_env[@]}"
+    doc_json="${DOC_OUT}"; doc_jrc="${DOC_RC}"
+    l8_lane_run "${doc_env[@]}"
+    if (( doc_jrc == 0 && L8_LANE_RC == 0 )) \
+      && jq -e '.features.npm_project_lane_readiness.state == "ready"' <<<"${doc_json}" >/dev/null 2>&1 \
+      && ! grep -q 'BLOCKED' <<<"${L8_LANE_ERR}"; then
+      pass "${ver}: L8j display setting ${l8j_form} reads ready and lane serves"
+    else
+      fail "${ver}: L8j ${l8j_form} rc=${doc_jrc}/lane=${L8_LANE_RC} readiness=$(jq -c '.features.npm_project_lane_readiness' <<<"${doc_json}" 2>/dev/null) lane_err=$(tail -n 3 <<<"${L8_LANE_ERR}" | tr '\n' '~')"
+    fi
+  done
+  : > "${STUB_HOME}/.npmrc"
+
   # L8b: start-up setting hidden by npm's redaction (node-options=--title=<uuid>) -> doctor not_ready AND lane refuses with same detail/key
   doc_uuid="7c4a9b1e-3d2f-4e8a-9b1c-5f6e7d8c9a0b"
   printf 'node-options=--title=%s\n' "${doc_uuid}" > "${STUB_HOME}/.npmrc"

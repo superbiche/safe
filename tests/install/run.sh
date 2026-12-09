@@ -19460,6 +19460,19 @@ case_project_lane_tty_a_malice_override_is_for_this_command_and_records_nothing(
   lane_prepare "lane-tty-malice-no" kept@1.0.0
   LANE_PTY=1 LANE_PTY_ANSWERS=$'y\n' SAFE_AUDIT_EVIDENCE_BLOCKLIST='[{"name":"clean","reason":"operator blocklist"}]' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
   assert_status 104 "$FUNCNAME: y is not the typed identity" || return
+  # ENTER declines (what story 5 of tests/live/lane_acceptance.sh shows at the operator's terminal, with stderr captured as here): the
+  # final line is the decline's, naming the exact artifact; the unattended wording ("blocklist entry on ...") is not what a terminal
+  # that declined reads, and nothing is installed.
+  lane_prepare "lane-tty-malice-enter" kept@1.0.0
+  LANE_PTY=1 LANE_PTY_ANSWERS=$'\n' SAFE_AUDIT_EVIDENCE_BLOCKLIST='[{"name":"clean","reason":"operator blocklist"}]' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+  assert_status 104 "$FUNCNAME: ENTER declines" || return
+  assert_lane_final_line install "$FUNCNAME: ENTER declines" || return
+  [[ "$(tail -n 1 "${ERR_FILE}")" == "safe: BLOCKED npm install [lane: project] — no override was typed for clean@2.0.0; the command is not installed; details: safe explain" ]] \
+    || { fail "$FUNCNAME: the decline's final line: $(tail -n 1 "${ERR_FILE}")"; return; }
+  assert_err_not_contains_fragment 'blocklist entry on clean@2.0.0' "$FUNCNAME: the unattended wording at a terminal" || return
+  { cat "${ERR_FILE}"; lane_tty_out; } | grep -qF "clean@2.0.0 is BLOCKED: this host's blocklist names it; this override is never recorded" \
+    || { fail "$FUNCNAME: the block is not set apart by the gate's own text: $(lane_tty_out)"; return; }
+  [[ ! -e "${WORK_DIR}/node_modules/clean" ]] || { fail "$FUNCNAME: a declined override installed the package"; return; }
   pass "$FUNCNAME"
 }
 
