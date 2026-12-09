@@ -437,7 +437,7 @@ sending them to public audit services, and the post-publication scan passes `--f
 to `repo-audit` so private npm entries are filtered out of npm scanners (`npm audit` runs in a
 fresh directory holding only the filtered lockfile and manifest, with no `.npmrc`) while every other
 ecosystem in the project is still scanned and reported ([private registries](private-registries.md)). The older lock-diff path of `dedupe` and
-`prune` is their one-shot route (a confirmed command, a pinned project, an established shape the lane cannot bind) and their whole gate with the lane switched off; its configuration probes, scratch projection and real command start the one Node and npm the configuration audit loads, resolved once in the project by the lane's resolver (ticket 2881; never the shim itself, and never the version manager, which would pick npm by directory), in the delegate's environment with the caller's `PATH` unchanged; a `NODE_OPTIONS` token outside the lane's list refuses (100) before anything runs.
+`prune` is their one-shot route (a confirmed command, a pinned project, an established shape the lane cannot bind) and their whole gate with the lane switched off; its configuration probes, scratch projection and real command start the one Node and npm the configuration audit loads, resolved once in the project by the lane's resolver (ticket 2881; never the shim itself, and never the version manager, which would pick npm by directory), in the delegate's environment with the caller's `PATH` unchanged; a `NODE_OPTIONS` token outside the lane's list refuses (100) before the route's own npm and Node runs.
 
 When an operator-authorized private registry exists, project operations also
 check the origin binding of their private identities before delegating

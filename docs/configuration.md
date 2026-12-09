@@ -1072,10 +1072,17 @@ pass and warnings under `environment.release_follow`.
   result the judgement or the installation rests on is started with it: the
   configuration probes, the projection, the lockfile-only route's questions
   (`npm --version`, `npm prefix`) and the real `npm dedupe` or `npm prune`.
-  npm's own CLI file runs under the Node beside it (a version manager's launcher
-  that links to npm's CLI file included); a launcher that is a program of its own
-  runs as it is. The configuration audit loads that same Node and npm; the
-  version manager is asked once and starts no npm. The caller's environment is
+  What runs is always the pair the audit loads: npm's own CLI file under the Node
+  beside it. A version manager's launcher (a link to npm's CLI file, or a script of
+  the manager's that starts it) is not started on these routes: the Node beside it
+  runs the CLI file of its npm directory (`<bin>/../lib/node_modules/npm/bin/npm-cli.js`),
+  so that nothing the launcher would look up by name (a `node` on `PATH`, through a
+  `#!/usr/bin/env node` line or an `exec node`) decides which Node runs npm. What a
+  launcher adds of its own (mise's script reshims after a global install, uninstall
+  or link) concerns none of these routes' commands. An installation whose npm
+  directory holds no CLI file refuses (100, `a version manager's npm installation
+  whose CLI file cannot be found`). The configuration audit loads that same Node and
+  npm; the version manager is asked once and starts no npm. The caller's environment is
   otherwise the delegate's, and `PATH` is not changed: a program the real command
   starts by name finds what it found before (the gate's wrappers first). What no
   longer happens: behind a version manager's shim, the scratch copy ran the
@@ -1087,7 +1094,9 @@ pass and warnings under `environment.release_follow`.
   the manager's project configuration gives fails with its own status and message
   (the projection, in the scratch copy, never had it). The way out is the variable
   in the caller's own environment (`mise activate` puts it there). The caller's
-  `NODE_OPTIONS` goes through the lane's rule before anything of the command runs:
+  `NODE_OPTIONS` goes through the lane's rule before the route's own npm and Node
+  runs (what today's gate runs before a route is entered, the project scan and the
+  private-registry question, is not held by this rule):
   only `--max-old-space-size`, `--max-http-header-size`, `--stack-trace-limit` and
   `--no-warnings` are carried, as they are; any other token (a preload, a loader,
   an inspector, which would run code inside the gate's own Node and the

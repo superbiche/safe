@@ -3506,16 +3506,18 @@ safe_gate_npm_lockdiff_resolve_runtime_bounded() {
 # lockfile-only route's questions, the real command of dedupe and prune) is then started with it, and the configuration audit
 # loads that same Node and npm. Without it, each run went through the delegate (a version manager's shim picks npm by
 # directory): the scratch copy, which holds no project file of the manager, could run another npm than the project.
-# What runs: npm's own CLI file run by the Node beside it (form (b) of the resolver; a version manager's launcher that is a link
-# to npm's CLI file, as an installation of mise's is, takes the same shape with the Node beside the launcher), or, for a
-# launcher that is a program of its own, that launcher as it is (it picks its own Node, as the resolver requires). The caller's
-# PATH is not changed: no directory comes before the gate's wrappers for what npm starts by name.
+# What runs, in every case: npm's own CLI file under the Node beside it, the pair the audit loads. Form (b) of the resolver is that
+# pair already. A version manager's launcher (form (a): a link to npm's CLI file, or a script of the manager's that starts it) is
+# not started on these routes: the Node beside it runs the CLI file of its npm directory (<bin>/../lib/node_modules/npm), so
+# that nothing the launcher would look up by name (a Node on PATH) decides which Node runs npm. A launcher's own additions (mise's
+# script reshims after a global install, uninstall or link) concern none of these routes' commands. The caller's PATH is not
+# changed: no directory comes before the gate's wrappers for what npm starts by name.
 # The lookup runs in a subshell that owns its scratch directory and its HUP/INT/TERM traps (no trap in the gate's main shell;
 # a signal stops the lookup's process group, as the configuration audit's own traps did before it). Its refusals are the
 # audit's lines, unchanged. Sets SAFE_GATE_NPM_ROUTE_RUN (array: the program and its leading arguments),
 # SAFE_GATE_NPM_ROUTE_NODE and SAFE_GATE_NPM_ROUTE_NPM_DIR. $1 project directory, $2 the verb.
 safe_gate_npm_lockdiff_pin_runtime() {
-  local project_dir="$1" subcommand="$2" out="" rc=0 npm_real=""
+  local project_dir="$1" subcommand="$2" out="" rc=0
   local -a fields=() launcher=()
   safe_gate_npm_route_unpin
   out="$(
@@ -3576,18 +3578,22 @@ safe_gate_npm_lockdiff_pin_runtime() {
       safe_gate_err "safe: BLOCKED npm ${subcommand} — configuration audit cannot resolve npm and Node (audit-infrastructure breakage, not a package finding); install npm on PATH or check your version manager and retry — safe doctor; details: safe explain"
       exit 100
     }
+    # A launcher file (one word) is not started on these routes: npm's CLI file of the resolved npm directory is, and it must exist.
+    if (( ${#words[@]} == 1 )) && [[ ! -f "${npm_dir}/bin/npm-cli.js" ]]; then
+      safe_gate_err "safe: BLOCKED npm ${subcommand} — a version manager's npm installation whose CLI file cannot be found (npm-cli.js); use npm's own CLI file with Node beside it, or a version manager's launcher the gate follows (audit-infrastructure breakage, not a package finding); fix npm installation and retry — safe doctor; details: safe explain"
+      exit 100
+    fi
     printf '%s\n' "${node_bin}" "${npm_dir}" "${words[@]}"
   )" || rc=$?
   (( rc == 0 )) || return "${rc}"
   mapfile -t fields <<<"${out}"
   launcher=("${fields[@]:2}")
   if (( ${#launcher[@]} == 1 )); then
-    # A launcher that is npm's own CLI file, through a link (an installation of a version manager): run by the Node beside the
-    # launcher, which is the audit's Node, so that a `#!/usr/bin/env node` line cannot pick another Node from PATH.
-    npm_real="$(realpath -- "${launcher[0]}" 2>/dev/null)" || npm_real=""
-    if [[ "${npm_real}" == */npm-cli.js && -f "${npm_real}" ]]; then
-      launcher=("${fields[0]}" "${npm_real}")
-    fi
+    # A launcher file (a version manager's: a link to npm's CLI file, or a script that starts it) is never started here. Which
+    # Node it would run is its own business and the PATH's (a `#!/usr/bin/env node` line, an `exec node`): started as it is, it
+    # could run npm under another Node than the audit loaded, and the route would still pass. What runs is the pair the audit
+    # loads, by construction: the Node beside the launcher and npm's CLI file of the resolved npm directory.
+    launcher=("${fields[0]}" "${fields[1]}/bin/npm-cli.js")
   fi
   SAFE_GATE_NPM_ROUTE_RUN=("${launcher[@]}")
   SAFE_GATE_NPM_ROUTE_NODE="${fields[0]}"
@@ -3606,8 +3612,9 @@ safe_gate_npm_route_unpin() {
   unset SAFE_GATE_NPM_ROUTE_RUN SAFE_GATE_NPM_ROUTE_NODE SAFE_GATE_NPM_ROUTE_NPM_DIR
 }
 
-# NODE_OPTIONS on these two routes (ticket 2881): the lane's own rule (safe_gate_lane_check_node_options) decides, before
-# anything of the command runs. An admitted value is carried as it is; any other token (a preload, a loader, an inspector)
+# NODE_OPTIONS on these two routes (ticket 2881): the lane's own rule (safe_gate_lane_check_node_options) decides, before the
+# route's own npm and Node runs (what today's gate ran before the route was entered, the project scan and the private-registry
+# question, is not the route's). An admitted value is carried as it is; any other token (a preload, a loader, an inspector)
 # would run code inside the gate's own Node (the configuration audit) and the projection: one line, exit 100. $1 what is
 # refused ("npm dedupe", "npm install --package-lock-only").
 safe_gate_npm_route_node_options() {

@@ -4982,6 +4982,36 @@ SHIMNODE
           } > "${PIN_SHIMS}/node"
           chmod +x "${PIN_SHIMS}/node"
           ;;
+        shim-pin-script)
+          # A launcher that is a script of its own and asks the PATH for its Node (review of ticket 2881, F1), behind the shim, whose
+          # directory holds a node shim too. Started as it is with the caller's PATH, the launcher would get that shim, which picks
+          # a Node by directory: here it forwards to the default installation's, so npm would run under another Node than the
+          # audit loaded and the route would still pass. Neither the launcher nor the shim may be started.
+          : > "${WORK_DIR}/.pin"
+          : > "${CASE_DIR}/mise-path"
+          for inst in default pinned; do
+            dd="${PIN_DATA}/installs/node/${inst}"
+            rm -f "${dd}/bin/npm"
+            {
+              printf '#!/bin/bash\n__log=%q\n' "${LOG_FILE}"
+              cat <<'BYNAME'
+printf 'LAUNCHER_RAN\t%s\n' "$0" >> "${__log}"
+d="${0%/*}"
+exec node "${d}/../lib/node_modules/npm/bin/npm-cli.js" "$@"
+BYNAME
+            } > "${dd}/bin/npm"
+            chmod +x "${dd}/bin/npm"
+          done
+          {
+            printf '#!/bin/bash\n# safe-gate-wrapper v1 tool=mise\n__log=%q\n__node=%q\n' "${LOG_FILE}" "${PIN_DATA}/installs/node/default/bin/node"
+            cat <<'SHIMNODE'
+printf 'SHIM_NODE\t%s\n' "$*" >> "${__log}"
+exec "${__node}" "$@"
+SHIMNODE
+          } > "${PIN_SHIMS}/node"
+          chmod +x "${PIN_SHIMS}/node"
+          ;;
+        no-cli) : > "${WORK_DIR}/.pin"; rm -f "${PIN_DATA}/installs/node/pinned/lib/node_modules/npm/bin/npm-cli.js" ;;
         shim-pin-differs)
           # the default installation's npm reports another version than the pinned one, in every directory
           : > "${WORK_DIR}/.pin"
@@ -5049,20 +5079,22 @@ case_npm_lockdiff_routes_run_the_npm_their_audit_loaded() {
   # Limit 2 of ticket 2881. A project that pins its own installation (.pin) behind the shim: at d110883 the configuration audit
   # loaded the pinned npm, the projection (and the lockfile-only route's questions) ran the default one in the scratch copy, and
   # the real command the pinned one again. Now every run is the pinned one, started directly: the project's file decides nothing
-  # about which npm runs where. Without a .pin, every run is the default one. The third setup is the shape a version manager really
-  # lays out (bin/npm is a link to npm's CLI file): that file is run by the Node beside the launcher, not through its first line.
+  # about which npm runs where. Without a .pin, every run is the default one. The last two setups are the launchers a version
+  # manager lays out: a link to npm's CLI file, whose first line asks the PATH for a Node, and a script that starts `node` by name.
+  # Neither is started: npm's CLI file is run by the Node beside the launcher, whatever Node the PATH would give.
   local route setup inst label verb
   for route in dedupe prune lock-only; do
-    for setup in shim-pin shim shim-pin-link; do
+    for setup in shim-pin shim shim-pin-link shim-pin-script; do
       label="$FUNCNAME (${route}, ${setup})"
       [[ "${setup}" == shim ]] && inst=default || inst=pinned
       lockdiff_pin_setup "${route}" "${setup}"
       lockdiff_pin_run "${route}"
       assert_status 0 "${label}" || return
       assert_lockdiff_pin_runs_only "${label}" "${inst}" || return
-      if [[ "${setup}" == shim-pin-link ]]; then
-        # npm's CLI file is run by the Node beside the launcher, never as it is: its first line would take the PATH's node (the shim)
+      if [[ "${setup}" == shim-pin-link || "${setup}" == shim-pin-script ]]; then
+        # npm's CLI file is run by the Node beside the launcher, never through the launcher: it would take the PATH's node (the shim)
         assert_log_not_contains_fragment 'SHIM_NODE' "${label}" || return
+        assert_log_not_contains_fragment 'LAUNCHER_RAN' "${label}" || return
         grep -qP "^NODERUN\t[^\t]*/installs/node/${inst}/bin/node\tnpm-cli\.js\t" "${LOG_FILE}" \
           || { grep '^NODERUN' "${LOG_FILE}" >&2; fail "${label}: npm's CLI file was not run by the Node beside it"; return 1; }
       fi
@@ -5107,7 +5139,9 @@ case_npm_lockdiff_routes_solicitation_table() {
   # and every outcome of the runtime resolver, on the three commands: the exit status and the final line. Two rows changed on
   # purpose: a project that pins another installation than the manager's default went through parity's refusal (100) and now
   # passes (one runtime for every run); a NODE_OPTIONS token outside the lane's list went through and now refuses (100, its way
-  # out in the caller's hands). A launcher with no Node beside it now refuses on its own line before any npm runs.
+  # out in the caller's hands). A launcher with no Node beside it now refuses on its own line before any npm runs, and so does an
+  # installation whose npm directory holds no CLI file. The two launchers a version manager lays out (a link to npm's CLI file, a
+  # script that starts `node` by name) go through with an earlier node on PATH: neither is started.
   local route verb ok sub nodeopt_line refusal
   for route in dedupe prune lock-only; do
     if [[ "${route}" == lock-only ]]; then
@@ -5125,6 +5159,8 @@ case_npm_lockdiff_routes_solicitation_table() {
     lockdiff_pin_row "${route}" shim 0 "${ok}" || return
     lockdiff_pin_row "${route}" shim-pin 0 "${ok}" || return
     lockdiff_pin_row "${route}" shim-pin-differs 0 "${ok}" || return
+    lockdiff_pin_row "${route}" shim-pin-link 0 "${ok}" || return
+    lockdiff_pin_row "${route}" shim-pin-script 0 "${ok}" || return
     lockdiff_pin_row "${route}" activate 0 "${ok}" || return
     lockdiff_pin_row "${route}" nodeopt-admitted 0 "${ok}" 'NODE_OPTIONS=--max-old-space-size=4096 --no-warnings' || return
     # an admitted value reaches every npm run and the audit's Node as it is
@@ -5152,6 +5188,7 @@ case_npm_lockdiff_routes_solicitation_table() {
     lockdiff_pin_row "${route}" outside 100 "=safe: BLOCKED npm ${verb} — a version manager's npm answer outside the manager's installation directory (npm)${refusal}" || return
     lockdiff_pin_row "${route}" no-node 100 "=safe: BLOCKED npm ${verb} — a version manager's npm launcher with no Node beside it${refusal}" || return
     lockdiff_pin_row "${route}" no-npmdir 100 "=safe: BLOCKED npm ${verb} — a version manager's npm installation whose npm directory cannot be found (npm)${refusal}" || return
+    lockdiff_pin_row "${route}" no-cli 100 "=safe: BLOCKED npm ${verb} — a version manager's npm installation whose CLI file cannot be found (npm-cli.js)${refusal}" || return
     lockdiff_pin_row "${route}" unfollowable 100 "=safe: BLOCKED npm ${verb} — an npm launcher the lane cannot follow (it is neither a version manager's launcher nor npm's own CLI file with a Node beside it): npm${refusal}" || return
     lockdiff_pin_row "${route}" which-fails 100 "=safe: BLOCKED npm ${verb} — configuration audit cannot resolve npm and Node (audit-infrastructure breakage, not a package finding); install npm on PATH or check your version manager and retry — safe doctor; details: safe explain" || return
   done
