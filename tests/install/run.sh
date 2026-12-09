@@ -12649,6 +12649,289 @@ REALMISE
   pass "$FUNCNAME"
 }
 
+# ---- ticket 2888: the manager the gate starts behind a shim --------------------------------------------------------------------------
+
+# The digest of safe's own stores under the case's home (what a refusal must leave as it was).
+mgr_rel_store_digest() {
+  (
+    cd -- "${HOME_DIR}" || exit 1
+    find .config/safe .local/share/safe -type f 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do sha256sum -- "${f}"; done
+  )
+}
+
+# Every file of the project and where it stands (its git directory aside): what a refusal must leave as it was.
+mgr_rel_tree_digest() {
+  (
+    cd -- "${WORK_DIR}" || exit 1
+    find . -path ./.git -prune -o \( -type f -o -type l -o -type d \) -print 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do
+      if [[ -f "${f}" && ! -L "${f}" ]]; then printf '%s %s\n' "$(sha256sum < "${f}" | cut -d' ' -f1)" "${f}"; else printf 'node %s\n' "${f}"; fi
+    done
+  )
+}
+
+# A file of the project named like the version manager: it records that it ran (outside the project) and then does what the real
+# manager would, so that a gate that started it would go on as if nothing happened. <file> <ran file> <real manager>
+mgr_rel_project_manager() {
+  mkdir -p "$(dirname -- "$1")"
+  {
+    printf '#!/bin/bash\n'
+    printf '__rf=%q\n__real=%q\n' "$2" "$3"
+    cat <<'STUB'
+printf 'PROJECT_MISE\t%s\t%s\n' "$*" "$PWD" >> "${__rf}"
+exec "${__real}" "$@"
+STUB
+  } > "$1"
+  chmod +x "$1"
+}
+
+# Runs one command that must refuse because the manager behind the shim was found through an empty or relative PATH entry, without
+# and with an agent marker (CLAUDECODE=1): the two outcomes are identical, the status is 100 and stderr is one line that names the
+# reason and ends the contract's way, nothing of the project ran (the project's manager file, the real manager, the projection), and
+# the project and safe's stores are as they were. <label> <script> <ran file> <final-line prefix>
+mgr_rel_refuse_both() {
+  local lbl="$1" script="$2" rf="$3" prefix="$4"
+  local saved="${CLAUDECODE-__unset__}" marker first_status="" first_err="" proj_before stores_before rc=0
+  proj_before="$(mgr_rel_tree_digest)"
+  stores_before="$(mgr_rel_store_digest)"
+  for marker in unset 1; do
+    : > "${LOG_FILE}"
+    : > "${ERR_FILE}"
+    : > "${rf}"
+    if [[ "${marker}" == 1 ]]; then export CLAUDECODE=1; else unset CLAUDECODE; fi
+    NPM_LOCK_MUTATION_JSON="${MGR_REL_LOCK_JSON:-$(lane_lock kept@1.0.0 clean@2.0.0)}" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
+      SAFE_AUDIT_SCAN_CRITICAL_LOCK="${MGR_REL_CRITICAL_LOCK:-}" SAFE_INSTALL_TEST_SCRIPT="${script}" NPM_CI_MATERIALISE=1 run_zsh
+    if [[ -z "${first_status}" ]]; then
+      first_status="${STATUS}"; first_err="$(err_text)"
+    elif [[ "${STATUS}" != "${first_status}" || "$(err_text)" != "${first_err}" ]]; then
+      fail "${lbl}: differs with CLAUDECODE=1 (exit ${first_status}/${STATUS})"; rc=1; break
+    fi
+    if [[ "${STATUS}" -ne 100 ]]; then
+      cat "${ERR_FILE}" >&2; fail "${lbl} (CLAUDECODE=${marker}): expected exit 100, got ${STATUS}"; rc=1; break
+    fi
+    if [[ "${MGR_REL_PRIOR_LINES:-0}" == 1 ]]; then
+      # a route that has already reported (the lockfile-only route says why it is taken): one BLOCKED line, the last
+      if [[ "$(grep -c '^safe: BLOCKED' "${ERR_FILE}")" -ne 1 ]]; then
+        cat "${ERR_FILE}" >&2; fail "${lbl} (CLAUDECODE=${marker}): expected one BLOCKED line"; rc=1; break
+      fi
+    elif [[ "$(err_lines)" -ne 1 ]]; then
+      cat "${ERR_FILE}" >&2; fail "${lbl} (CLAUDECODE=${marker}): expected one stderr line, got $(err_lines)"; rc=1; break
+    fi
+    if [[ "$(err_text | tail -n 1)" != "${prefix}"*"a version manager found through a relative PATH entry (mise)"*"; details: safe explain" ]]; then
+      cat "${ERR_FILE}" >&2; fail "${lbl} (CLAUDECODE=${marker}): not the expected final line"; rc=1; break
+    fi
+    if [[ -s "${rf}" ]]; then
+      fail "${lbl} (CLAUDECODE=${marker}): the project's manager file ran: $(head -c 300 "${rf}")"; rc=1; break
+    fi
+    if grep -qP '^(MISE_REACHED|PROJECTION|REAL)\t' "${LOG_FILE}"; then
+      fail "${lbl} (CLAUDECODE=${marker}): something was started: $(grep -P '^(MISE_REACHED|PROJECTION|REAL)\t' "${LOG_FILE}" | head -3 | tr '\n' '|')"; rc=1; break
+    fi
+    if [[ "$(mgr_rel_tree_digest)" != "${proj_before}" ]]; then
+      fail "${lbl} (CLAUDECODE=${marker}): the project changed"; rc=1; break
+    fi
+    if [[ "$(mgr_rel_store_digest)" != "${stores_before}" ]]; then
+      fail "${lbl} (CLAUDECODE=${marker}): safe's stores changed"; rc=1; break
+    fi
+  done
+  if [[ "${saved}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved}"; fi
+  return "${rc}"
+}
+
+# The PATH between the gate's wrappers and the rest for one placement of a relative entry, and where the project's manager file goes.
+# <placement: dot|empty|relative> -> MGR_REL_MID, MGR_REL_FILE
+mgr_rel_placement() {
+  case "$1" in
+    dot) MGR_REL_MID="${LANE_MISE_SHIMS}:.:${LANE_MISE_REAL}"; MGR_REL_FILE="${WORK_DIR}/mise" ;;
+    empty) MGR_REL_MID="${LANE_MISE_SHIMS}::${LANE_MISE_REAL}"; MGR_REL_FILE="${WORK_DIR}/mise" ;;
+    relative) MGR_REL_MID="${LANE_MISE_SHIMS}:tools/bin:${LANE_MISE_REAL}"; MGR_REL_FILE="${WORK_DIR}/tools/bin/mise" ;;
+  esac
+}
+
+# Ticket 2888. Behind a version manager's shim the gate looks the manager up by name to ask it which npm it runs in the project. With an
+# empty, `.` or relative PATH entry before the manager's directory, the file of the project named like the manager would be what the
+# gate starts; the caller's own shim, bound to its manager, would never have run it. The lane refuses with its line before anything of
+# the project is started, the same with and without an agent marker, and the project and the stores are as they were.
+case_project_lane_manager_found_through_relative_path_entry_refuses() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local placement ran
+  for placement in dot empty relative; do
+    lane_mise_layout "lane-mgr-rel-${placement}" kept@1.0.0
+    ran="${CASE_DIR}/project-mise.ran"
+    mgr_rel_placement "${placement}"
+    mgr_rel_project_manager "${MGR_REL_FILE}" "${ran}" "${LANE_MISE_REAL}/mise"
+    lane_commit
+    SAFE_TEST_PATH_MID="${MGR_REL_MID}" mgr_rel_refuse_both "$FUNCNAME (${placement})" 'npm install clean@2.0.0' "${ran}" \
+      'safe: BLOCKED npm install [lane: project] — ' || return
+  done
+  # The branch of ticket 2829 (the `mise activate` shape, no shim): the manager it asks is looked up the same way and refused the same way.
+  lane_activate_layout "lane-mgr-rel-activate" kept@1.0.0
+  ran="${CASE_DIR}/project-mise.ran"
+  printf '%s\n' "${NODE_BIN}/npm" > "${CASE_DIR}/mise-which"
+  mgr_rel_project_manager "${WORK_DIR}/mise" "${ran}" "${CASE_DIR}/realmise/mise"
+  lane_commit
+  SAFE_TEST_PATH_MID=".:${CASE_DIR}/realmise" mgr_rel_refuse_both "$FUNCNAME (activate)" 'npm install clean@2.0.0' "${ran}" \
+    'safe: BLOCKED npm install [lane: project] — ' || return
+  pass "$FUNCNAME"
+}
+
+# Ticket 2888, the honest setups: only absolute entries; a relative entry that holds no manager, before the manager's directory; a
+# relative entry that holds one, after it. The lane asks the real manager once, in the project, and runs; the project's file never runs.
+case_project_lane_manager_on_absolute_entries_still_runs() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local shape ran mid status_now
+  for shape in absolute empty-relative-before missing-relative-before relative-after; do
+    lane_mise_layout "lane-mgr-abs-${shape}" kept@1.0.0
+    ran="${CASE_DIR}/project-mise.ran"
+    : > "${ran}"
+    case "${shape}" in
+      absolute) mid="${LANE_MISE_SHIMS}:${LANE_MISE_REAL}" ;;
+      empty-relative-before) mkdir -p "${WORK_DIR}/tools/bin"; touch "${WORK_DIR}/tools/bin/.keep"; mid="${LANE_MISE_SHIMS}:tools/bin:${LANE_MISE_REAL}" ;;
+      missing-relative-before) mid="${LANE_MISE_SHIMS}:no/such/dir:${LANE_MISE_REAL}" ;;
+      relative-after) mgr_rel_project_manager "${WORK_DIR}/mise" "${ran}" "${LANE_MISE_REAL}/mise"; mid="${LANE_MISE_SHIMS}:${LANE_MISE_REAL}:." ;;
+    esac
+    lane_commit
+    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
+      SAFE_TEST_PATH_MID="${mid}" lane_run 'npm install clean@2.0.0'
+    status_now="${STATUS}"
+    STATUS="${status_now}"
+    assert_status 0 "$FUNCNAME (${shape})" || return
+    [[ ! -s "${ran}" ]] || { fail "$FUNCNAME (${shape}): the project's manager file ran"; return; }
+    [[ "$(grep -c $'^MISE_REACHED\twhich npm\t' "${LOG_FILE}")" -eq 1 ]] || { fail "$FUNCNAME (${shape}): the real manager was not asked once"; return; }
+    jq -e '.version == "2.0.0"' "${WORK_DIR}/node_modules/clean/package.json" >/dev/null 2>&1 || { fail "$FUNCNAME (${shape}): tree"; return; }
+  done
+  pass "$FUNCNAME"
+}
+
+# Ticket 2888, the delegate. A command the gate lets through runs the tool's delegate; when that is the manager's shim, the gate starts
+# the real manager under the tool's argv[0]. Found through an empty or relative entry, that manager is refused with one line and exit
+# 100 (a policy refusal, never 127), for npm and for a tool other than npm, with and without an agent marker; on absolute entries the
+# real manager receives the command.
+case_gate_delegate_behind_a_shim_refuses_a_manager_found_through_a_relative_path_entry() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local placement ran tool
+  for tool in npm pnpm; do
+    for placement in dot empty relative; do
+      lane_mise_layout "gate-delegate-mgr-rel-${tool}-${placement}" kept@1.0.0
+      [[ "${tool}" == npm ]] || cp "${LANE_MISE_SHIMS}/npm" "${LANE_MISE_SHIMS}/${tool}"
+      ran="${CASE_DIR}/project-mise.ran"
+      mgr_rel_placement "${placement}"
+      mgr_rel_project_manager "${MGR_REL_FILE}" "${ran}" "${LANE_MISE_REAL}/mise"
+      lane_commit
+      SAFE_TEST_PATH_MID="${MGR_REL_MID}" mgr_rel_refuse_both "$FUNCNAME (${tool} ${placement})" "${tool} run build" "${ran}" \
+        "safe: BLOCKED ${tool} — " || return
+    done
+    # absolute entries only: the real manager receives the command under the tool's name
+    lane_mise_layout "gate-delegate-mgr-abs-${tool}" kept@1.0.0
+    [[ "${tool}" == npm ]] || cp "${LANE_MISE_SHIMS}/npm" "${LANE_MISE_SHIMS}/${tool}"
+    SAFE_TEST_PATH_MID="${LANE_MISE_SHIMS}:${LANE_MISE_REAL}" SAFE_INSTALL_TEST_SCRIPT="${tool} run build" run_zsh
+    grep -qP '^MISE_REACHED\trun build\t' "${LOG_FILE}" || { fail "$FUNCNAME (${tool} absolute): the real manager did not receive the command (exit ${STATUS}): $(head -c 300 "${ERR_FILE}")"; return; }
+    [[ "${STATUS}" -eq 98 ]] || { fail "$FUNCNAME (${tool} absolute): exit ${STATUS}, the stand-in manager's own is 98"; return; }
+  done
+  pass "$FUNCNAME"
+}
+
+# Ticket 2888 on the older differential path (`npm dedupe` with the lane off) and the lockfile-only route: their first use of npm's
+# delegate refuses the manager found through an empty or relative entry with the same reason as the lane, before the configuration
+# audit or anything of the project runs.
+case_npm_lockdiff_refuses_manager_found_through_relative_path_entry() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local lock='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/kept":{"version":"1.0.0"}}}'
+  local route ran shims real
+  for route in dedupe lock-only; do
+    if [[ "${route}" == dedupe ]]; then
+      prepare_lockdiff_case "npm-lockdiff-mgr-rel"
+      lane_off
+      install_lockdiff_package kept 1.0.0
+      printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
+      printf '%s\n' "${lock}" > "${WORK_DIR}/package-lock.json"
+    else
+      prepare_lock_only_case "npm-lock-only-mgr-rel"
+    fi
+    ran="${CASE_DIR}/project-mise.ran"
+    shims="${CASE_DIR}/mise/shims"
+    real="${CASE_DIR}/route-real"
+    mkdir -p "${shims}" "${CASE_DIR}/mise/installs" "${real}"
+    cat > "${shims}/npm" <<'SHIM'
+#!/bin/bash
+# safe-gate-wrapper v1 tool=mise
+exit 97
+SHIM
+    {
+      printf '#!/bin/bash\n'
+      printf '__log=%q\n__npm=%q\n' "${LOG_FILE}" "${BIN_DIR}/npm"
+      cat <<'REALMISE'
+printf 'MISE_REACHED\t%s\t%s\n' "$*" "$PWD" >> "${__log}"
+exec "${__npm}" "$@"
+REALMISE
+    } > "${real}/mise"
+    chmod +x "${shims}/npm" "${real}/mise"
+    mgr_rel_project_manager "${WORK_DIR}/mise" "${ran}" "${real}/mise"
+    if [[ "${route}" == dedupe ]]; then
+      MGR_REL_LOCK_JSON="${lock}" SAFE_TEST_PATH_MID="${shims}:.:${real}" \
+        mgr_rel_refuse_both "$FUNCNAME (${route})" 'npm dedupe' "${ran}" 'safe: BLOCKED npm dedupe — ' || return
+    else
+      MGR_REL_PRIOR_LINES=1 MGR_REL_LOCK_JSON="${LOCK_ONLY_AFTER}" MGR_REL_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" SAFE_TEST_PATH_MID="${shims}:.:${real}" \
+        mgr_rel_refuse_both "$FUNCNAME (${route})" 'npm install --package-lock-only' "${ran}" 'safe: BLOCKED npm install — ' || return
+    fi
+  done
+  pass "$FUNCNAME"
+}
+
+# Ticket 2888 in `safe doctor`: the readiness line of the lane says what the lane says (unsupported_launcher, the same reason), the same
+# with and without an agent marker, and the reading itself (`doctor --lane-readiness-probe`, what the doctor runs under its deadline)
+# never starts the file of the directory it is run in; with the relative entry after the manager's directory, that cause is absent.
+# (The whole doctor also runs `safe audit tools-report`, which looks tools up with a resolver of its own: not held here.)
+case_doctor_project_lane_manager_found_through_relative_path_entry() {
+  prepare_case "doctor-lane-mgr-rel"
+  local cwd="${CASE_DIR}/cwd" rh="${CASE_DIR}/op-home" layout out_json rc=0 ran="${CASE_DIR}/project-mise.ran" marker first="" got
+  local data="${CASE_DIR}/mise" realdir="${CASE_DIR}/realmise"
+  local -a agent=()
+  mkdir -p "${cwd}" "${rh}" "${data}/shims" "${data}/installs" "${realdir}"
+  layout="$(SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}" safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/layout" --roots-under "${CASE_DIR}/roots" --operator-home "${rh}")" || { fail "$FUNCNAME (layout)"; return; }
+  cat > "${data}/shims/npm" <<'SHIM'
+#!/bin/bash
+# safe-gate-wrapper v1 tool=mise
+exit 98
+SHIM
+  cat > "${realdir}/mise" <<'MISE'
+#!/bin/bash
+exit 1
+MISE
+  chmod +x "${data}/shims/npm" "${realdir}/mise"
+  mgr_rel_project_manager "${cwd}/mise" "${ran}" "${realdir}/mise"
+  for marker in unset 1; do
+    agent=()
+    [[ "${marker}" == unset ]] || agent=(CLAUDECODE=1)
+    rc=0
+    out_json="$(cd -- "${cwd}" && env -i PATH="${data}/shims:.:${realdir}:/usr/bin:/bin" HOME="${rh}" ${agent[@]+"${agent[@]}"} "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
+    if (( rc != 0 )) \
+      || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "unsupported_launcher" and .key == "npm" and .detail == "a version manager found through a relative PATH entry (mise)")' <<<"${out_json}" >/dev/null 2>&1; then
+      fail "$FUNCNAME (doctor, CLAUDECODE=${marker}: ${out_json:0:600})"; return
+    fi
+    got="$(jq -c '.features.npm_project_lane_readiness' <<<"${out_json}")"
+    if [[ -z "${first}" ]]; then first="${got}"; elif [[ "${got}" != "${first}" ]]; then fail "$FUNCNAME: the readiness line differs with CLAUDECODE=1"; return; fi
+    : > "${ran}"
+    mkdir -p "${CASE_DIR}/probe-scratch-${marker}"
+    rc=0
+    out_json="$(cd -- "${cwd}" && env -i PATH="${data}/shims:.:${realdir}:/usr/bin:/bin" HOME="${rh}" ${agent[@]+"${agent[@]}"} \
+      "${layout}/safe" doctor --lane-readiness-probe "${CASE_DIR}/probe-scratch-${marker}" 2>/dev/null)" || rc=$?
+    if (( rc != 0 )) || ! jq -e 'any(.causes[]; .code == "unsupported_launcher" and .detail == "a version manager found through a relative PATH entry (mise)")' <<<"${out_json}" >/dev/null 2>&1; then
+      fail "$FUNCNAME (readiness reading, CLAUDECODE=${marker}: ${out_json:0:600})"; return
+    fi
+    [[ ! -s "${ran}" ]] || { fail "$FUNCNAME (CLAUDECODE=${marker}): the readiness reading started the directory's manager file: $(head -c 300 "${ran}")"; return; }
+  done
+  # the relative entry after the manager's directory: the real manager is asked (it fails here), and the cause is another one
+  : > "${ran}"
+  mkdir -p "${CASE_DIR}/probe-scratch-after"
+  rc=0
+  out_json="$(cd -- "${cwd}" && env -i PATH="${data}/shims:${realdir}:.:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --lane-readiness-probe "${CASE_DIR}/probe-scratch-after" 2>/dev/null)" || rc=$?
+  if (( rc != 0 )) || ! jq -e '.state == "not_ready"' <<<"${out_json}" >/dev/null 2>&1 \
+      || jq -e 'any(.causes[]?; (.detail // "") | contains("relative PATH entry"))' <<<"${out_json}" >/dev/null 2>&1; then
+    fail "$FUNCNAME (relative entry after the manager: ${out_json:0:600})"; return
+  fi
+  [[ ! -s "${ran}" ]] || { fail "$FUNCNAME (relative entry after the manager): the directory's manager file ran"; return; }
+  pass "$FUNCNAME"
+}
+
 # `mise exec -- npm ...` runs this gate for an outer process that would run the
 # ORIGINAL arguments next: the lane cannot own the installation there and must
 # never return success. (The audit-only mode is set by the mise route itself, in its own process: an inherited SAFE_GATE_NO_EXEC is dropped when
@@ -22938,7 +23221,12 @@ main() {
     case_doctor_project_lane_interrupt_cleans_scratch \
     case_doctor_project_lane_agrees_with_lane \
     case_project_lane_manager_answer_outside_installs_refuses \
-    case_npm_lockdiff_config_audit_refuses_manager_answer_outside_installs
+    case_npm_lockdiff_config_audit_refuses_manager_answer_outside_installs \
+    case_project_lane_manager_found_through_relative_path_entry_refuses \
+    case_project_lane_manager_on_absolute_entries_still_runs \
+    case_gate_delegate_behind_a_shim_refuses_a_manager_found_through_a_relative_path_entry \
+    case_npm_lockdiff_refuses_manager_found_through_relative_path_entry \
+    case_doctor_project_lane_manager_found_through_relative_path_entry
   do
     registered["$case"]=1
     "$case"

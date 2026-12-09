@@ -79,7 +79,14 @@ that name exists but safe does not own it).
 A wrapper execs `safe gate <tool> -- "$@"`, which runs a check or scan, then
 delegates to the real tool: the first executable of that name on PATH that is
 not itself a wrapper. For node tools that is normally the mise/asdf shim, so
-per-project tool versions keep resolving.
+per-project tool versions keep resolving. A mise shim bound to the gate's `mise`
+wrapper is not run itself (its dispatch would send the command back into the
+gate): the gate starts the real `mise` under the tool's name, the first one on
+`PATH` that is not a wrapper, and only when it was found through an absolute
+`PATH` entry. One found through an empty, `.` or relative entry would be a file
+of the current directory, which the shim itself would never have started: the
+command refuses with one line and exit 100 (put the manager's directory on
+`PATH` as an absolute entry before any empty or relative one).
 
 `mise` itself is wrapped too: backend package installs (`npm:*`, `pipx:*`,
 `cargo:*`, `go:*`) are audited on `mise install`/`up`/`use` — bare

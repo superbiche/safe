@@ -942,7 +942,16 @@ pass and warnings under `environment.release_follow`.
   the one the spelling shows), and end in `shims` (trailing slashes ignored); the
   `installs` directory beside it, canonicalized, establishes the manager's installation
   directory from the caller's `PATH` alone, without reading any environment variable
-  or project file (a linked `shims`, `installs` or data directory works). The manager's
+  or project file (a linked `shims`, `installs` or data directory works). The manager
+  the gate asks is the first `mise` on the caller's `PATH` that is not safe's wrapper,
+  and it must have been found through an absolute entry (ticket 2888): with an empty, `.`
+  or relative entry before the manager's directory, that `mise` is the project's own
+  file, which the caller's shim, bound to its manager, would never have started. It
+  refuses before anything runs (`a version manager found through a relative PATH entry
+  (mise)`, the same in `safe doctor` and in the configuration audit below; a command the
+  gate lets through to a delegate behind the shim refuses with exit 100); the way out
+  is to put the manager's directory on `PATH` as an absolute entry before any empty or
+  relative one, or to drop that entry. The manager's
   answer must be an executable regular file whose canonical directory, canonical file
   target, sibling `node` target, and `lib/node_modules/npm` directory all lie strictly
   inside that installation directory, and the lane executes the launcher at its
@@ -977,7 +986,8 @@ pass and warnings under `environment.release_follow`.
   without a shim (ticket 2829: `mise activate` puts the installation's own `bin`
   directory on `PATH`, and its `npm` is the manager's launcher script): when the
   `npm` found is neither the shim nor form (b), the real manager, if one is on
-  `PATH`, is asked once in the project which npm it runs there. Its answer only
+  `PATH` (found as above: one found through an empty or relative entry refuses), is
+  asked once in the project which npm it runs there. Its answer only
   confirms that the file found on `PATH` is its launcher: it must be an absolute
   path to that same file (same device and inode), and nothing of its spelling is
   used after that comparison. The lane then runs the file found on `PATH`, at the
