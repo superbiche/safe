@@ -5559,7 +5559,8 @@ safe_gate_lane_manager_npm() {
   safe_gate_resolve_manager real_mise || mrc=$?
   (( mrc != 2 )) || return 3
   (( mrc == 0 )) || return 1
-  (cd -- "${project_dir}" 2>/dev/null && safe_gate_as_delegate "${real_mise}" which npm 2>/dev/null </dev/null)
+  # Any failure of the manager is 1, whatever its own status: 3 says only that it was not started.
+  (cd -- "${project_dir}" 2>/dev/null && safe_gate_as_delegate "${real_mise}" which npm 2>/dev/null </dev/null) || return 1
 }
 
 safe_gate_lane_resolve_runtime() {
