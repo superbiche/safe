@@ -439,7 +439,10 @@ pass and warnings under `environment.release_follow`.
   today's predicate, never loosened; an answer is never read from stdin and `--yes` reaches no prompt), and only there, each
   class the decision leaves at stake is resolved on its own, in the decision's own order, with today's prompts (the lane calls
   the install gate's functions: it has no prompt reader of its own). **Malice:** a typed `name@version` per artifact, for this
-  command, never recorded. **Blocking advisory:** a typed `name@version` per artifact (the acceptance is recorded as today's
+  command, never recorded. A known-malware record is named with its identifier and the public page of its advisory
+  (`https://osv.dev/vulnerability/<identifier>`): at the terminal on a line of its own before the question, and in the final
+  line of a refusal with no terminal. A blocklist entry is the operator's own and has no page to link; an identifier that is
+  not a plain one (letters, digits, hyphens) is printed without a link. **Blocking advisory:** a typed `name@version` per artifact (the acceptance is recorded as today's
   gate records it: a local approval of that exact artifact and source), or `record name@version`, which also records the
   advisory override on the host-allow entry (advisory-only, through `safe-run host-allow add --accept-block`, which asks
   again). **Graph not bound:** no confirmation for one command (it is decided after the evidence is read, so it ends as it does unattended, with its line); its way out is the standing decision per project (`safe run one-shot-project add`, below). **Adverse advisory:** ONE prompt

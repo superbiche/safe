@@ -7996,11 +7996,16 @@ safe_gate_project_lane_prompts() {
 
 # Malice: ONE typed override per artifact (every signal shown), for this command, never recorded.
 safe_gate_project_lane_prompt_malice() {
-  local mal_file="$1" name version signals doc class row_ choice clean_sig
+  local mal_file="$1" name version signals doc class row_ choice clean_sig links
   local -a rows_=()
-  mapfile -t rows_ < <(jq -r '.outstanding[] | select(.class == "malice") | .items[] | [.name, .version, .signal, .detail] | @tsv' "${report}")
+  # the last column: each known-malware record of the artifact with the public page of its advisory (empty when it has none)
+  mapfile -t rows_ < <(jq -r "$(safe_gate_lane_jq_advisory_url)"'.outstanding[] | select(.class == "malice") | .items[]
+    | [.name, .version, .signal, .detail,
+       ([(.signals // [])[] | select(startswith("malware_record: ")) | ltrimstr("malware_record: ") | select(advisory_url != "") | "\(.): \(advisory_url)"] | join("; "))]
+    | @tsv' "${report}")
   for row_ in "${rows_[@]}"; do
-    IFS=$'\t' read -r name version class signals <<<"${row_}"
+    links=""
+    IFS=$'\t' read -r name version class signals links <<<"${row_}"
     [[ -n "${name}" ]] || continue
     clean_sig="$(safe_gate_lane_clean "${signals}")"
     case "${class}" in
@@ -8015,6 +8020,7 @@ safe_gate_project_lane_prompt_malice() {
       safe_gate_tty_printf '%s\n' "safe: typing the override installs a public namesake of a private name on which NO public evidence (advisories, Socket, publish dates) is read; this override is for this command only, never recorded and never exported."
     else
       safe_gate_tty_printf '%s\n' "safe: $(safe_gate_lane_clean "${name}@${version}") carries: ${clean_sig}"
+      [[ -z "${links}" ]] || safe_gate_tty_printf '%s\n' "safe: $(safe_gate_lane_clean "${name}@${version}"): advisory $(safe_gate_lane_clean "${links}")"
     fi
     safe_gate_project_lane_query "no override was typed for $(safe_gate_lane_clean "${name}@${version}"); the command is not installed" safe_gate_confirm_block npm "${doc}" || return $?
     choice="$(cat "${scratch}/ask.out")"
@@ -8717,8 +8723,15 @@ safe_gate_project_lane_report_write() {
 
 # The stake and the way out of the first class left, for the final line.
 # Prints "<stake>|<todo>".
+# The public page of an advisory, from its identifier (the form safe-audit's reports give their advisories), as a jq
+# definition for the two places that name a known-malware record: the final line and the operator's terminal. The identifier
+# comes from the advisory service: nothing is printed for one that is not a plain identifier.
+safe_gate_lane_jq_advisory_url() {
+  printf '%s' 'def advisory_url: if (type == "string" and test("^[A-Za-z0-9][A-Za-z0-9-]{0,79}$")) then "https://osv.dev/vulnerability/\(.)" else "" end;'
+}
+
 safe_gate_project_lane_outcome_text() {
-  jq -r '
+  jq -r "$(safe_gate_lane_jq_advisory_url)"'
     def gating($cls): [.advisories.introduced[] | select(.class == $cls and (.cleared | not))];
     def ident($i): "\($i.name)@\($i.versions | join(","))";
     .outcome as $o
@@ -8727,7 +8740,7 @@ safe_gate_project_lane_outcome_text() {
         | "the projected graph holds \(.bindability.unbound | length) entry(ies) safe cannot bind (\($u.name // $u.path)@\($u.version // "?")\(if ($u.alias // "") != "" then " installed as \($u.alias)" else "" end): \($u.reason))|the lane cannot bind this graph, which has no confirmation for one command; the operator can put this project on the one-shot route, a standing decision at their terminal; no file was written"
       elif $o.class == "malice" then
         (.malice[0]) as $m
-        | "\(if $m.signal == "blocklist" then "blocklist entry" elif $m.signal == "socket_block" then "Socket BLOCK" elif $m.signal == "private_origin" then "private-origin violation" else "known-malware record" end) on \($m.name)@\($m.versions | join(","))\(if (($m.mounts // []) | length) > 0 then " (the directory name of \($m.mounts | join(", ")))" else "" end) (\(if ($m.id // "") != "" then $m.id else $m.reason end))\(if (.malice | length) > 1 then " and \((.malice | length) - 1) more" else "" end)|\(if $m.signal == "private_origin" then "configure npm to fetch it from its registered private origin, or run at an operator terminal to type the one-command override (no public evidence is read for it)" else "remove it from the dependency graph; nothing clears malice" end)"
+        | "\(if $m.signal == "blocklist" then "blocklist entry" elif $m.signal == "socket_block" then "Socket BLOCK" elif $m.signal == "private_origin" then "private-origin violation" else "known-malware record" end) on \($m.name)@\($m.versions | join(","))\(if (($m.mounts // []) | length) > 0 then " (the directory name of \($m.mounts | join(", ")))" else "" end) (\(if ($m.id // "") != "" then $m.id + (if $m.signal == "malware_record" and ($m.id | advisory_url) != "" then ", " + ($m.id | advisory_url) else "" end) else $m.reason end))\(if (.malice | length) > 1 then " and \((.malice | length) - 1) more" else "" end)|\(if $m.signal == "private_origin" then "configure npm to fetch it from its registered private origin, or run at an operator terminal to type the one-command override (no public evidence is read for it)" else "remove it from the dependency graph; nothing clears malice" end)"
       elif $o.class == "blocking_advisory" then
         (gating("blocking")) as $a
         | "the command introduces a blocking advisory: \(ident($a[0])) carries \($a[0].id) (\($a[0].severity))\(if ($a | length) > 1 then " and \(($a | length) - 1) more" else "" end)|choose a version without it, or run the command at an operator terminal to accept that exact artifact (a local exact approval or a followed advisory override also clears it)"
