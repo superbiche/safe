@@ -921,7 +921,7 @@ story_5() {
   ck "the block is removed, shown gone, and the note is removed" remove_owned_block "${OWNER_NOTE}"
   conclude 5
   if [[ "${RESULTS[-1]}" == "5|ok|"* ]]; then
-    record "5 (link)" "not shown" "the spec asks for an identifier and a link; a local blocklist entry has no link and the gate's text carries none. A malice signal with an identifier is held by case_project_lane_known_malware_on_an_untouched_package_blocks (tests/install/run.sh); no hermetic case asserts a link"
+    record "5 (link)" "not shown" "the spec asks for an identifier and a link; a local blocklist entry has no link to show. The link of a known-malware record (the public page of its advisory, beside its identifier) is not shown live, since that would take a real malware record in the graph: it is held by case_project_lane_known_malware_on_an_untouched_package_blocks (the final line) and case_project_lane_tty_a_malice_override_is_for_this_command_and_records_nothing (the terminal), tests/install/run.sh"
   fi
 }
 

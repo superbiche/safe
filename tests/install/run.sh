@@ -11453,7 +11453,21 @@ case_project_lane_known_malware_on_an_untouched_package_blocks() {
   assert_status 104 "$FUNCNAME" || return
   assert_lane_final_line install "$FUNCNAME" || return
   assert_err_contains_fragment 'known-malware record on old@1.0.0' "$FUNCNAME" || return
+  # with its identifier and the link to its advisory (spec 1625, story 5), in the final line
+  [[ "$(tail -n 1 "${ERR_FILE}")" == "safe: BLOCKED npm install [lane: project] — known-malware record on old@1.0.0 (MAL-2026-0001, https://osv.dev/vulnerability/MAL-2026-0001); "* ]] \
+    || { fail "$FUNCNAME: the identifier and the link: $(tail -n 1 "${ERR_FILE}")"; return; }
   assert_lane_untouched "${before}" "$FUNCNAME" || return
+  # the identifier comes from the advisory service. The evidence reader refuses one that holds anything but letters, digits, dots,
+  # underscores and hyphens (the whole reading is then unreadable: 102); of those it lets through, only a plain one (letters, digits,
+  # hyphens) gets a link: nothing else of it is put in a URL, and the block stands with the identifier alone
+  lane_prepare "lane-malware-odd-id" kept@1.0.0 old@1.0.0
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 old@1.0.0 clean@1.0.0)" \
+    SAFE_AUDIT_EVIDENCE_HITS='{"old@1.0.0":[{"id":"MAL-2026-0001..x_y","severity":"critical","malware":true}]}' \
+    lane_run 'npm install clean@1.0.0'
+  assert_status 104 "$FUNCNAME: an identifier that is not a plain one" || return
+  assert_lane_final_line install "$FUNCNAME: an identifier that is not a plain one" || return
+  assert_err_contains_fragment 'known-malware record on old@1.0.0 (MAL-2026-0001..x_y); ' "$FUNCNAME: an identifier that is not a plain one" || return
+  assert_err_not_contains_fragment 'https://' "$FUNCNAME: a link was built from an identifier that is not a plain one" || return
   pass "$FUNCNAME"
 }
 
@@ -19473,6 +19487,15 @@ case_project_lane_tty_a_malice_override_is_for_this_command_and_records_nothing(
   { cat "${ERR_FILE}"; lane_tty_out; } | grep -qF "clean@2.0.0 is BLOCKED: this host's blocklist names it; this override is never recorded" \
     || { fail "$FUNCNAME: the block is not set apart by the gate's own text: $(lane_tty_out)"; return; }
   [[ ! -e "${WORK_DIR}/node_modules/clean" ]] || { fail "$FUNCNAME: a declined override installed the package"; return; }
+  # a known-malware record at the terminal: set apart with its identifier and the link to its advisory (spec 1625, story 5), before the
+  # question; a blocklist entry, above, has no link to show
+  lane_prepare "lane-tty-malware-link" kept@1.0.0
+  LANE_PTY=1 LANE_PTY_ANSWERS=$'\n' SAFE_AUDIT_EVIDENCE_HITS='{"clean@2.0.0":[{"id":"MAL-2026-0001","severity":"critical","malware":true}]}' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+  assert_status 104 "$FUNCNAME: a malware record declined" || return
+  { cat "${ERR_FILE}"; lane_tty_out; } | grep -qF 'safe: clean@2.0.0: advisory MAL-2026-0001: https://osv.dev/vulnerability/MAL-2026-0001' \
+    || { fail "$FUNCNAME: the terminal does not show the advisory's link: $(lane_tty_out)"; return; }
+  lane_tty_out | grep -q 'https://osv.dev/vulnerability/MAL-2026-0001' && [[ "$(lane_tty_out | grep -n 'osv.dev/vulnerability' | head -1 | cut -d: -f1)" -lt "$(lane_tty_out | grep -n 'anything else cancels' | head -1 | cut -d: -f1)" ]] \
+    || { fail "$FUNCNAME: the link is not shown before the question: $(lane_tty_out)"; return; }
   pass "$FUNCNAME"
 }
 
