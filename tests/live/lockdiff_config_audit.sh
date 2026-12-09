@@ -867,28 +867,34 @@ if [[ -n "${NPM11_ENTRY}" ]]; then
   run_for_npm "${npm11_ver}" "${npm11_dir}" 0
 
   # --- C2: Earlier `node` on PATH differs from Node beside `npm` (npm-cli.js link) ---
-  # The launcher's `#!/usr/bin/env node` picks early_bin/node (Node of npm11),
-  # so npm reads npm11's prefix/globalconfig; safe_gate_lane_resolve_runtime
-  # picks later_bin/node (beside the npm-cli.js symlink, Node of npm12). The
-  # C2 anchor must detect the mismatch and refuse with exit 100, zero requests.
+  # The launcher's `#!/usr/bin/env node` would pick early_bin/node (Node of npm11);
+  # safe_gate_lane_resolve_runtime picks later_bin/node (beside the npm-cli.js
+  # symlink, Node of npm12). Until ticket 2881 the C2 anchor refused the mismatch
+  # (100). Since ticket 2881 every run of the route is started with the resolved
+  # runtime (npm's CLI file under the Node beside it), so the audit and the runs
+  # agree and the command goes through: no process ever starts the earlier Node.
   setup_case "c2_earlier_node_mismatch" || exit 1
   write_dedupe_project "${ORIGIN2}/"
   early_bin="${CASE}/early-bin"
   later_bin="${CASE}/later-bin"
   mkdir -p "${early_bin}" "${later_bin}"
-  ln -s "${npm11_dir}/bin/node" "${early_bin}/node"
+  {
+    printf '#!/bin/bash\n__used=%q\n__node=%q\n' "${CASE}/early-node-used" "${npm11_dir}/bin/node"
+    cat <<'EARLY'
+printf '%s\n' "$(tr '\0' ' ' < "/proc/${PPID}/cmdline" 2>/dev/null)" >> "${__used}"
+exec "${__node}" "$@"
+EARLY
+  } > "${early_bin}/node"
+  chmod +x "${early_bin}/node"
   ln -s "${npm12_dir}/bin/node" "${later_bin}/node"
   ln -s "${npm12_dir}/lib/node_modules/npm/bin/npm-cli.js" "${later_bin}/npm"
   : > "${REQ_LOG}"
   run_gate "${early_bin}:${later_bin}" -- dedupe
-  if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
-    && [[ "$(final_err_line)" == 'safe: BLOCKED npm dedupe — the npm this command starts does not match the npm whose configuration was read (prefix; audit-infrastructure breakage, not a package finding);'* ]] \
-    && [[ "$(non_notice_err_lines)" -eq 1 ]] \
-    && ! grep -Fq "${npm11_dir}" "${CASE}/stderr" \
-    && ! grep -Fq "${npm12_dir}" "${CASE}/stderr"; then
+  if (( LAST_RC == 0 )) && [[ ! -e "${CASE}/early-node-used" ]] \
+    && ! grep -q '^safe: BLOCKED' "${CASE}/stderr"; then
     pass "cross-node: L_lockdiff_c2_earlier_node_on_path_mismatch"
   else
-    fail "cross-node: L_lockdiff_c2_earlier_node_on_path_mismatch rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+    fail "cross-node: L_lockdiff_c2_earlier_node_on_path_mismatch rc=${LAST_RC} early-node=$(cat "${CASE}/early-node-used" 2>/dev/null) err=$(cat "${CASE}/stderr")"
   fi
 fi
 

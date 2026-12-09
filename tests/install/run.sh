@@ -4732,13 +4732,17 @@ REALMISE
     SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
   assert_status 0 "$FUNCNAME" || return
   assert_log_not_contains_fragment 'SHIM_REENTRY' "$FUNCNAME" || return
-  # the projection, the version and the configuration npm is asked for in the copy all run as the delegate runs
-  grep -qP '^MISE_REACHED\t--package-lock-only\t?.*\binstall\b' "${LOG_FILE}" || grep -qP '^MISE_REACHED\t--package-lock-only .*install' "${LOG_FILE}" \
-    || { grep '^MISE_REACHED' "${LOG_FILE}" >&2; fail "$FUNCNAME: the projection did not run as the delegate"; return 1; }
-  grep -qx $'MISE_REACHED\t--version' "${LOG_FILE}" || { grep '^MISE_REACHED' "${LOG_FILE}" >&2; fail "$FUNCNAME: the version was not asked of the delegate"; return 1; }
-  grep -qP '^MISE_REACHED\tconfig list --package-lock-only' "${LOG_FILE}" || { grep '^MISE_REACHED' "${LOG_FILE}" >&2; fail "$FUNCNAME: the configuration was not asked of the delegate"; return 1; }
+  # Since ticket 2881 the projection, the version and the configuration npm is asked for in the copy all run the npm the manager
+  # named in the project (its npm-cli.js under the Node beside it), never the shim and never the manager under npm's argv0.
+  assert_log_not_contains_fragment 'MISE_REACHED' "$FUNCNAME" || return
+  grep -qP '^PROJECTION\tnpm\t--package-lock-only\t.*\tinstall\t' "${LOG_FILE}" || { fail "$FUNCNAME: no projection"; return 1; }
+  grep -qx $'REAL\tnpm\t--version' "${LOG_FILE}" || { fail "$FUNCNAME: the version was not asked"; return 1; }
+  grep -qP '^REAL\tnpm\tconfig\tlist\t--package-lock-only' "${LOG_FILE}" || { fail "$FUNCNAME: the configuration was not asked"; return 1; }
+  if grep '^NODEBIN' "${LOG_FILE}" | grep -vqF "${inst}/bin/node" || ! grep -q '^NODEBIN' "${LOG_FILE}"; then
+    grep '^NODEBIN' "${LOG_FILE}" >&2; fail "$FUNCNAME: an npm run did not start the installation the manager named"; return 1
+  fi
   # A script double cannot see argv[0] (the kernel rebuilds argv for a script's interpreter); the real mise multiplexes on it. Pin the
-  # argv0-preserving form of the launcher itself, as the exec's case does.
+  # argv0-preserving form of the launcher itself, as the exec's case does (every other command's delegate).
   sed -n '/^safe_gate_npm_delegate_run() {$/,/^}$/p' "${ROOT_DIR}/lib/gate-lib.sh" \
     | grep -Fq "launch+=(\"\${BASH}\" --norc --noprofile -p -c 'exec -a \"\$1\" \"\$2\" \"\${@:3}\"' safe-gate \"\${argv0}\" \"\${real}\")" \
     || { fail "$FUNCNAME: the launcher does not run the real mise under npm's argv0"; return 1; }
@@ -4804,18 +4808,493 @@ REALMISE
     fi
     assert_status 0 "$FUNCNAME (${verb})" || return
     assert_log_not_contains_fragment 'SHIM_REENTRY' "$FUNCNAME (${verb})" || return
-    # The projection, the three configuration probes (effective config, registry
-    # hosts, and scratch parity), and the real command all run as the delegate.
-    grep -qP "^MISE_REACHED\t--package-lock-only .*\\b${verb}\\b" "${LOG_FILE}" \
-      || { grep -E '^(MISE_REACHED|SHIM_REENTRY)' "${LOG_FILE}" >&2; fail "$FUNCNAME (${verb}): the projection did not run as the delegate"; return 1; }
-    [[ "$(grep -cP "^MISE_REACHED\tconfig list --package-lock-only .*\\b${verb}\\b --json\$" "${LOG_FILE}")" -eq 2 ]] \
-      || { grep -E '^(MISE_REACHED|SHIM_REENTRY)' "${LOG_FILE}" >&2; fail "$FUNCNAME (${verb}): effective/parity config probes did not run as the delegate"; return 1; }
-    grep -qx $'MISE_REACHED\t'"config list ${verb} --json" "${LOG_FILE}" \
-      || { grep -E '^(MISE_REACHED|SHIM_REENTRY)' "${LOG_FILE}" >&2; fail "$FUNCNAME (${verb}): registry hosts probe did not run as the delegate"; return 1; }
-    grep -qx $'MISE_REACHED\t'"${verb}" "${LOG_FILE}" \
-      || { grep -E '^(MISE_REACHED|SHIM_REENTRY)' "${LOG_FILE}" >&2; fail "$FUNCNAME (${verb}): the real command did not run as the delegate"; return 1; }
+    # Since ticket 2881 the projection, the three configuration probes (effective
+    # config, registry hosts, and scratch parity) and the real command all run the
+    # npm the manager named in the project (its npm-cli.js under the Node beside
+    # it), never the shim and never the manager under npm's argv0.
+    assert_log_not_contains_fragment 'MISE_REACHED' "$FUNCNAME (${verb})" || return
+    [[ "$(grep -cP "^REAL\tnpm\tconfig\tlist\t--package-lock-only\t.*\t${verb}\t--json\$" "${LOG_FILE}")" -eq 2 ]] \
+      || { grep -E '^(REAL|PROJECTION)' "${LOG_FILE}" >&2; fail "$FUNCNAME (${verb}): effective/parity config probes did not run"; return 1; }
+    grep -qx $'REAL\tnpm\tconfig\tlist\t'"${verb}"$'\t--json' "${LOG_FILE}" \
+      || { grep -E '^(REAL|PROJECTION)' "${LOG_FILE}" >&2; fail "$FUNCNAME (${verb}): registry hosts probe did not run"; return 1; }
+    if grep '^NODEBIN' "${LOG_FILE}" | grep -vqF "${inst}/bin/node" || [[ "$(grep -c '^NODEBIN' "${LOG_FILE}")" -ne 5 ]]; then
+      grep '^NODEBIN' "${LOG_FILE}" >&2; fail "$FUNCNAME (${verb}): the five npm runs did not all start the installation the manager named"; return 1
+    fi
     assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t'"${verb}" "$FUNCNAME (${verb})" || return
     assert_log_contains $'REAL\tnpm\t'"${verb}" "$FUNCNAME (${verb})" || return
+  done
+  pass "$FUNCNAME"
+}
+
+# Ticket 2881: the older differential path (npm dedupe / npm prune) and the lockfile-only route run the Node and npm their
+# configuration audit loaded. A version manager that picks npm by directory, as mise's shim does: a project holding a .pin file
+# gets the `pinned` installation, any other directory (the scratch copy) the `default` one. Both installations are the stub npm
+# behind a launcher that starts its own Node; each Node logs what it runs (NODERUN: the Node, the script, its mode, NODE_OPTIONS).
+# The manager logs every question (MISE_WHICH) and every npm it starts under npm's argv0 (MISE_DISPATCH). The shim itself is bound
+# to the gate's wrapper and must never be started (SHIM_REENTRY). With mise-env in the case directory, the manager gives the
+# project directory (and only it) LOCKDIFF_PROJECT_TOKEN, as a per-directory [env] would.
+lockdiff_pin_layout() { # <route: dedupe|prune|lock-only> <name>
+  local route="$1" name="$2" inst d
+  if [[ "${route}" == lock-only ]]; then
+    prepare_lock_only_case "${name}"
+  else
+    prepare_lockdiff_case "${name}"
+    lane_off
+    install_lockdiff_package kept 1.0.0
+    printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
+    printf '%s\n' "${LOCKDIFF_PIN_LOCK}" > "${WORK_DIR}/package-lock.json"
+  fi
+  PIN_DATA="${CASE_DIR}/mise"; PIN_SHIMS="${PIN_DATA}/shims"; PIN_REAL="${CASE_DIR}/realmise"
+  mkdir -p "${PIN_SHIMS}" "${PIN_REAL}" "${PIN_DATA}/installs/node"
+  for inst in default pinned; do
+    d="${PIN_DATA}/installs/node/${inst}"
+    cp -a "${NODE_DIR}" "${d}"
+    mv "${d}/bin/node" "${d}/bin/node.stub"
+    {
+      printf '#!/bin/bash\n__log=%q\n' "${LOG_FILE}"
+      cat <<'NODEW'
+printf 'NODERUN\t%s\t%s\t%s\t%s\n' "$0" "${1##*/}" "${3:-}" "${NODE_OPTIONS-<unset>}" >> "${__log}"
+exec -a "$0" "${0}.stub" "$@"
+NODEW
+    } > "${d}/bin/node"
+    chmod +x "${d}/bin/node"
+    rm -f "${d}/bin/npm"
+    cat > "${d}/bin/npm" <<'FWD'
+#!/bin/bash
+d="${0%/*}"
+exec "${d}/node" "${d}/../lib/node_modules/npm/bin/npm-cli.js" "$@"
+FWD
+    chmod +x "${d}/bin/npm"
+  done
+  {
+    printf '#!/bin/bash\n# safe-gate-wrapper v1 tool=mise\n__log=%q\n' "${LOG_FILE}"
+    cat <<'SHIM'
+printf 'SHIM_REENTRY\t%s\n' "$*" >> "${__log}"
+exit 97
+SHIM
+  } > "${PIN_SHIMS}/npm"
+  chmod +x "${PIN_SHIMS}/npm"
+  {
+    printf '#!/bin/bash\n__log=%q\n__data=%q\n__case=%q\n' "${LOG_FILE}" "${PIN_DATA}" "${CASE_DIR}"
+    cat <<'REALMISE'
+base="${__data}/installs/node/default"
+[[ -e "${PWD}/.pin" ]] && base="${__data}/installs/node/pinned"
+[[ ! -r "${__case}/mise-base" ]] || base="$(< "${__case}/mise-base")"
+if [[ "${1:-}" == "which" ]]; then
+  printf 'MISE_WHICH\t%s\t%s\n' "${PWD}" "${base##*/}" >> "${__log}"
+  [[ ! -e "${__case}/mise-which-fails" ]] || exit 1
+  printf '%s/bin/%s\n' "${base}" "${2:-}"
+  exit 0
+fi
+printf 'MISE_DISPATCH\t%s\t%s\t%s\n' "${base##*/}" "${PWD}" "$*" >> "${__log}"
+if [[ -e "${__case}/mise-env" && -e "${PWD}/.pin" ]]; then export LOCKDIFF_PROJECT_TOKEN=from-the-manager; fi
+exec "${base}/bin/npm" "$@"
+REALMISE
+  } > "${PIN_REAL}/mise"
+  chmod +x "${PIN_REAL}/mise"
+  rm -f "${BIN_DIR}/mise"
+  NODE_BIN=""
+  PIN_MID="${PIN_SHIMS}:${PIN_REAL}"
+}
+LOCKDIFF_PIN_LOCK='{"lockfileVersion":3,"packages":{"":{"name":"lockdiff-test","version":"1.0.0"},"node_modules/kept":{"version":"1.0.0"}}}'
+
+# An installation's npm that needs LOCKDIFF_PROJECT_TOKEN (the manager's per-directory variable) to reach the registry: for every
+# run that resolves (`all`), or for the real command only (`real`). Without it, npm's own failure: one line, exit 1.
+lockdiff_pin_needs_token() { # <installation> <all|real>
+  local cli="${PIN_DATA}/installs/node/$1/lib/node_modules/npm/bin"
+  mkdir -p "${cli}/real"
+  mv "${cli}/npm-cli.js" "${cli}/real/npm-cli.js"
+  {
+    printf '#!/bin/bash\n__when=%q\n' "$2"
+    cat <<'TOKEN'
+needs=0
+case " $* " in
+  *" config "*|*" --version "*|*" prefix "*) ;;
+  *" --package-lock-only "*) [[ "${__when}" == all ]] && needs=1 ;;
+  *) needs=1 ;;
+esac
+if (( needs )) && [[ -z "${LOCKDIFF_PROJECT_TOKEN:-}" ]]; then
+  printf 'npm error code E401\n' >&2
+  exit 1
+fi
+exec bash "${BASH_SOURCE[0]%/*}/real/npm-cli.js" "$@"
+TOKEN
+  } > "${cli}/npm-cli.js"
+}
+
+# <route> <setup> [name suffix]: prepares the case and sets PIN_MID (the middle of the caller's PATH).
+lockdiff_pin_setup() {
+  local route="$1" setup="$2" nm="npm-lockdiff-pin-$1-$2${3:+-$3}" dd real
+  case "${setup}" in
+    plain|nodeopt-*|unfollowable)
+      if [[ "${route}" == lock-only ]]; then
+        prepare_lock_only_case "${nm}"
+      else
+        prepare_lockdiff_case "${nm}"
+        lane_off
+        install_lockdiff_package kept 1.0.0
+        printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
+        printf '%s\n' "${LOCKDIFF_PIN_LOCK}" > "${WORK_DIR}/package-lock.json"
+      fi
+      PIN_MID=""
+      if [[ "${setup}" == unfollowable ]]; then rm -f "${NODE_BIN}/npm" "${BIN_DIR}/mise"; cp "${BIN_DIR}/npm" "${NODE_BIN}/npm"; fi
+      ;;
+    activate)
+      lockdiff_pin_setup "${route}" plain activate
+      real="${CASE_DIR}/actmise"
+      mkdir -p "${real}"
+      rm -f "${NODE_BIN}/npm"
+      cat > "${NODE_BIN}/npm" <<'LAUNCHER'
+#!/bin/bash
+d="${0%/*}"
+exec "${d}/node" "${d}/../lib/node_modules/npm/bin/npm-cli.js" "$@"
+LAUNCHER
+      chmod +x "${NODE_BIN}/npm"
+      { printf '#!/bin/bash\n__npm=%q\n' "${NODE_BIN}/npm"; printf '[[ "${1:-}" == which ]] && { printf "%%s\\n" "${__npm}"; exit 0; }\nexit 98\n'; } > "${real}/mise"
+      chmod +x "${real}/mise"
+      rm -f "${BIN_DIR}/mise"
+      PIN_MID="${real}"
+      ;;
+    *)
+      lockdiff_pin_layout "${route}" "${nm}"
+      case "${setup}" in
+        shim) ;;
+        shim-pin) : > "${WORK_DIR}/.pin" ;;
+        shim-pin-differs)
+          # the default installation's npm reports another version than the pinned one, in every directory
+          : > "${WORK_DIR}/.pin"
+          dd="${PIN_DATA}/installs/node/default/lib/node_modules/npm/bin"
+          mkdir -p "${dd}/real"
+          mv "${dd}/npm-cli.js" "${dd}/real/npm-cli.js"
+          printf '#!/bin/bash\nexport NPM_STUB_PROJECT_DIR=/nonexistent NPM_STUB_SCRATCH_VERSION=12.0.0\nexec bash "${BASH_SOURCE[0]%%/*}/real/npm-cli.js" "$@"\n' > "${dd}/npm-cli.js"
+          ;;
+        shim-relative) PIN_MID="../mise/shims:${PIN_REAL}" ;;
+        not-shims) mv "${PIN_SHIMS}" "${PIN_DATA}/bin-shims"; PIN_MID="${PIN_DATA}/bin-shims:${PIN_REAL}" ;;
+        manager-relative) PIN_MID="${PIN_SHIMS}:../realmise" ;;
+        outside)
+          cp -a "${PIN_DATA}/installs/node/pinned" "${CASE_DIR}/outside"
+          printf '%s\n' "${CASE_DIR}/outside" > "${CASE_DIR}/mise-base"
+          ;;
+        no-node) : > "${WORK_DIR}/.pin"; rm -f "${PIN_DATA}/installs/node/pinned/bin/node" ;;
+        no-npmdir)
+          : > "${WORK_DIR}/.pin"
+          mv "${PIN_DATA}/installs/node/pinned/lib/node_modules/npm" "${PIN_DATA}/installs/node/pinned/lib/node_modules/npmx"
+          sed -i 's#lib/node_modules/npm/bin#lib/node_modules/npmx/bin#' "${PIN_DATA}/installs/node/pinned/bin/npm"
+          ;;
+        which-fails) : > "${CASE_DIR}/mise-which-fails" ;;
+      esac
+      ;;
+  esac
+}
+
+# Runs the route's command: $1 route, then VAR=value pairs for the command.
+lockdiff_pin_run() {
+  local route="$1" kv
+  shift
+  local -a env_kv=("NPM_LOCK_MUTATION_JSON=${LOCKDIFF_PIN_LOCK}" "SAFE_TEST_PATH_MID=${PIN_MID}" "SAFE_INSTALL_TEST_SCRIPT=npm ${route}")
+  if [[ "${route}" == lock-only ]]; then
+    env_kv=("SAFE_AUDIT_SCAN_CRITICAL_LOCK=${LOCK_ONLY_CRITICAL}" "NPM_LOCK_MUTATION_JSON=${LOCK_ONLY_AFTER}" "SAFE_TEST_PATH_MID=${PIN_MID}"
+      "SAFE_INSTALL_TEST_SCRIPT=npm install --package-lock-only")
+  fi
+  (
+    for kv in "${env_kv[@]}" "$@"; do export "${kv?}"; done
+    [[ -n "${SAFE_TEST_PATH_MID}" ]] || unset SAFE_TEST_PATH_MID
+    run_zsh
+    printf '%s\n' "${STATUS}" > "${CASE_DIR}/pin-status"
+  )
+  STATUS="$(< "${CASE_DIR}/pin-status")"
+}
+
+# Every npm the route started ran from installation $2 (default|pinned), and from no other; the manager was asked once and
+# started nothing; the shim never ran. $1 label.
+assert_lockdiff_pin_runs_only() {
+  local label="$1" inst="$2" other
+  [[ "${inst}" == pinned ]] && other=default || other=pinned
+  if ! grep -q '^NPMBIN' "${LOG_FILE}" || grep '^NPMBIN' "${LOG_FILE}" | grep -v "/installs/node/${inst}/" | grep -q . \
+      || grep '^NODERUN' "${LOG_FILE}" | grep -v "/installs/node/${inst}/" | grep -q .; then
+    grep -E '^(NPMBIN|NODERUN|MISE_)' "${LOG_FILE}" >&2
+    fail "${label}: an npm or Node outside the ${inst} installation ran"
+    return 1
+  fi
+  assert_log_not_contains_fragment "/installs/node/${other}/" "${label}" || return
+  assert_log_not_contains_fragment 'MISE_DISPATCH' "${label}" || return
+  assert_log_not_contains_fragment 'SHIM_REENTRY' "${label}" || return
+  [[ "$(grep -c '^MISE_WHICH' "${LOG_FILE}")" -eq 1 ]] || { grep '^MISE_' "${LOG_FILE}" >&2; fail "${label}: the manager was not asked exactly once"; return 1; }
+}
+
+case_npm_lockdiff_routes_run_the_npm_their_audit_loaded() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  # Limit 2 of ticket 2881. A project that pins its own installation (.pin) behind the shim: at d110883 the configuration audit
+  # loaded the pinned npm, the projection (and the lockfile-only route's questions) ran the default one in the scratch copy, and
+  # the real command the pinned one again. Now every run is the pinned one, started directly: the project's file decides nothing
+  # about which npm runs where. Without a .pin, every run is the default one.
+  local route setup inst label verb
+  for route in dedupe prune lock-only; do
+    for setup in shim-pin shim; do
+      label="$FUNCNAME (${route}, ${setup})"
+      [[ "${setup}" == shim-pin ]] && inst=pinned || inst=default
+      lockdiff_pin_setup "${route}" "${setup}"
+      lockdiff_pin_run "${route}"
+      assert_status 0 "${label}" || return
+      assert_lockdiff_pin_runs_only "${label}" "${inst}" || return
+      if [[ "${route}" == lock-only ]]; then
+        grep -qP '^PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t--git=/bin/false\t--allow-git=none\tinstall' "${LOG_FILE}" \
+          || { fail "${label}: no projection"; return 1; }
+        grep -qx $'REAL\tnpm\t--version' "${LOG_FILE}" || { fail "${label}: npm's version was not asked"; return 1; }
+        assert_project_lockfile_is "${LOCK_ONLY_AFTER}" "${label}" || return
+      else
+        verb="${route}"
+        assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\t'"${verb}" "${label}" || return
+        assert_log_contains $'REAL\tnpm\t'"${verb}" "${label}" || return
+        # the configuration audit's own Node is the same installation's
+        grep -qP "^NODERUN\t[^\t]*/installs/node/${inst}/bin/node\tlane-probe\.cjs\tconfig-lockdiff\t" "${LOG_FILE}" \
+          || { grep '^NODERUN' "${LOG_FILE}" >&2; fail "${label}: the audit did not load the ${inst} installation"; return 1; }
+      fi
+    done
+  done
+  pass "$FUNCNAME"
+}
+
+# One row of the solicitation table: route, setup, expected status, expected final line (a fragment, or an exact line with =).
+lockdiff_pin_row() {
+  local route="$1" setup="$2" want_status="$3" want_line="$4" label last
+  shift 4
+  label="case_npm_lockdiff_routes_solicitation_table (${route}, ${setup}$([[ $# -eq 0 ]] || printf ', %s' "$*"))"
+  lockdiff_pin_setup "${route}" "${setup}" "$(( ++SCRATCH_SEQ ))"
+  lockdiff_pin_run "${route}" "$@"
+  last="$(tail -n 1 "${ERR_FILE}")"
+  if [[ "${STATUS}" != "${want_status}" ]] || { [[ "${want_line}" == =* ]] && [[ "${last}" != "${want_line#=}" ]]; } \
+      || { [[ "${want_line}" != =* ]] && [[ "${last}" != *"${want_line}"* ]]; }; then
+    printf 'status %s, final line:\n%s\nexpected %s, %s\n' "${STATUS}" "${last}" "${want_status}" "${want_line}" >&2
+    fail "${label}"
+    return 1
+  fi
+  LOCKDIFF_PIN_LAST="${last}"
+}
+
+case_npm_lockdiff_routes_solicitation_table() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  # Ticket 2881, the operator's criterion: does the change ask more or less of him, for more or less security. Every honest setup
+  # and every outcome of the runtime resolver, on the three commands: the exit status and the final line. Two rows changed on
+  # purpose: a project that pins another installation than the manager's default went through parity's refusal (100) and now
+  # passes (one runtime for every run); a NODE_OPTIONS token outside the lane's list went through and now refuses (100, its way
+  # out in the caller's hands). A launcher with no Node beside it now refuses on its own line before any npm runs.
+  local route verb ok sub nodeopt_line refusal
+  for route in dedupe prune lock-only; do
+    if [[ "${route}" == lock-only ]]; then
+      verb=install
+      ok='=safe: npm install --package-lock-only: the lockfile it wrote carries no critical finding in npm dependencies (1 before); the judged package.json and package-lock.json were published; nothing was installed and no script ran'
+      sub='npm install --package-lock-only'
+    else
+      verb="${route}"
+      ok="safe: project lane: npm ${route} [lane: one-shot, the operator turned the project lane off"
+      sub="npm ${route}"
+    fi
+    nodeopt_line="=safe: BLOCKED ${sub} — NODE_OPTIONS has an option that cannot be carried to the npm runs of this command (a preload, a loader or an inspector would run code inside the gate's own Node and the projection); unset NODE_OPTIONS or keep only --max-old-space-size, --max-http-header-size, --stack-trace-limit and --no-warnings, then retry; details: safe explain"
+    refusal="; use npm's own CLI file with Node beside it, or a version manager's launcher the gate follows (audit-infrastructure breakage, not a package finding); fix npm installation and retry — safe doctor; details: safe explain"
+    lockdiff_pin_row "${route}" plain 0 "${ok}" || return
+    lockdiff_pin_row "${route}" shim 0 "${ok}" || return
+    lockdiff_pin_row "${route}" shim-pin 0 "${ok}" || return
+    lockdiff_pin_row "${route}" shim-pin-differs 0 "${ok}" || return
+    lockdiff_pin_row "${route}" activate 0 "${ok}" || return
+    lockdiff_pin_row "${route}" nodeopt-admitted 0 "${ok}" 'NODE_OPTIONS=--max-old-space-size=4096 --no-warnings' || return
+    # an admitted value reaches every npm run and the audit's Node as it is
+    if grep '^NODEOPT' "${LOG_FILE}" | grep -vqx $'NODEOPT\t--max-old-space-size=4096 --no-warnings' || ! grep -q '^NODEOPT' "${LOG_FILE}"; then
+      fail "case_npm_lockdiff_routes_solicitation_table (${route}): the admitted NODE_OPTIONS was not carried as it is"; return 1
+    fi
+    local marker value
+    for value in "--require ${CASE_DIR:-/x}/preload.js" '--import=/tmp/x.mjs' '--inspect=127.0.0.1:9' '--max-old-space-size=4096 --loader ./l.mjs'; do
+      local first=""
+      for marker in "" 1; do
+        lockdiff_pin_row "${route}" plain 100 "${nodeopt_line}" "NODE_OPTIONS=${value}" ${marker:+CLAUDECODE=1} || return
+        [[ "$(grep -c '^safe: BLOCKED ' "${ERR_FILE}")" -eq 1 ]] || { cat "${ERR_FILE}" >&2; fail "case_npm_lockdiff_routes_solicitation_table (${route}, NODE_OPTIONS ${value}): lines"; return 1; }
+        # nothing of the project ran: no npm, no Node, no manager
+        if grep -Eq $'^(REAL\tnpm|PROJECTION|NODEBIN|NODERUN|MISE_)' "${LOG_FILE}"; then
+          grep -E '^(REAL|PROJECTION|NODEBIN|NODERUN|MISE_)' "${LOG_FILE}" >&2
+          fail "case_npm_lockdiff_routes_solicitation_table (${route}, NODE_OPTIONS ${value}): something ran"; return 1
+        fi
+        [[ -z "${first}" || "${first}" == "${LOCKDIFF_PIN_LAST}" ]] || { fail "case_npm_lockdiff_routes_solicitation_table (${route}): CLAUDECODE parity"; return 1; }
+        first="${LOCKDIFF_PIN_LAST}"
+      done
+    done
+    lockdiff_pin_row "${route}" shim-relative 100 "=safe: BLOCKED npm ${verb} — a version manager's shim found through a relative PATH entry${refusal}" || return
+    lockdiff_pin_row "${route}" not-shims 100 "=safe: BLOCKED npm ${verb} — a version manager's shim whose installation directory cannot be established${refusal}" || return
+    lockdiff_pin_row "${route}" manager-relative 100 "=safe: BLOCKED npm ${verb} — a version manager found through a relative PATH entry (mise): the command's delegate is the manager's shim, and an empty or relative PATH entry before the manager's directory resolves in the current directory; put the manager's directory on PATH as an absolute entry before any empty or relative one; details: safe explain" || return
+    lockdiff_pin_row "${route}" outside 100 "=safe: BLOCKED npm ${verb} — a version manager's npm answer outside the manager's installation directory (npm)${refusal}" || return
+    lockdiff_pin_row "${route}" no-node 100 "=safe: BLOCKED npm ${verb} — a version manager's npm launcher with no Node beside it${refusal}" || return
+    lockdiff_pin_row "${route}" no-npmdir 100 "=safe: BLOCKED npm ${verb} — a version manager's npm installation whose npm directory cannot be found (npm)${refusal}" || return
+    lockdiff_pin_row "${route}" unfollowable 100 "=safe: BLOCKED npm ${verb} — an npm launcher the lane cannot follow (it is neither a version manager's launcher nor npm's own CLI file with a Node beside it): npm${refusal}" || return
+    lockdiff_pin_row "${route}" which-fails 100 "=safe: BLOCKED npm ${verb} — configuration audit cannot resolve npm and Node (audit-infrastructure breakage, not a package finding); install npm on PATH or check your version manager and retry — safe doctor; details: safe explain" || return
+  done
+  pass "$FUNCNAME"
+}
+
+case_npm_lockdiff_routes_without_the_managers_project_environment() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  # Ticket 2881, F2 of the plan, measured. Behind the shim, the manager gave the project directory a variable of its own (a
+  # per-directory [env]); the scratch copy never had it. Now no run goes through the manager, so no run has it. An npm that needs
+  # it for every run that resolves failed at the projection already and still does (the route's refusal, 100); an npm that needs it
+  # for the real command only went through and now fails with npm's own status and message. Never a question to the operator.
+  local route label
+  for route in dedupe lock-only; do
+    label="$FUNCNAME (${route}, every resolving run needs it)"
+    lockdiff_pin_setup "${route}" shim-pin "token-all"
+    : > "${CASE_DIR}/mise-env"
+    lockdiff_pin_needs_token pinned all
+    lockdiff_pin_needs_token default all
+    lockdiff_pin_run "${route}"
+    assert_status 100 "${label}" || return
+    if [[ "${route}" == lock-only ]]; then
+      assert_err_contains_fragment 'safe: BLOCKED npm install --package-lock-only — npm could not write the lockfile in the projection (exit 1; nothing was written to the project)' "${label}" || return
+      assert_project_lockfile_is "${LOCK_ONLY_BEFORE}" "${label}" || return
+    else
+      assert_err_contains_fragment 'safe: BLOCKED npm dedupe — lock-diff projection failed with exit 1' "${label}" || return
+    fi
+  done
+  label="$FUNCNAME (dedupe, the real command needs it)"
+  lockdiff_pin_setup dedupe shim-pin "token-real"
+  : > "${CASE_DIR}/mise-env"
+  lockdiff_pin_needs_token pinned real
+  lockdiff_pin_needs_token default real
+  lockdiff_pin_run dedupe
+  assert_status 1 "${label}" || return
+  [[ "$(tail -n 1 "${ERR_FILE}")" == 'npm error code E401' ]] || { cat "${ERR_FILE}" >&2; fail "${label}: npm's own line is not the last"; return 1; }
+  assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\tdedupe' "${label}" || return
+  assert_err_not_contains_fragment 'safe: BLOCKED' "${label}" || return
+  pass "$FUNCNAME"
+}
+
+case_npm_lockdiff_routes_scratch_is_removed_on_a_signal() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  # Limit 4 of ticket 2881. A HUP, INT or TERM to the gate (its process group, as a terminal or a supervisor sends it) while the
+  # projection runs: the route's scratch copy (manifest, lockfile, .npmrc) is removed, and the gate's status is the signal's. A
+  # KILL of the gate's main shell alone, where no trap could run, is cleaned the same way by the keeper.
+  local route sig gate_pid i st want leftovers label
+  local -a cmd=()
+  for route in dedupe lock-only; do
+    for sig in TERM INT HUP KILL; do
+      label="$FUNCNAME (${route}, SIG${sig})"
+      if [[ "${route}" == dedupe ]]; then
+        prepare_lockdiff_case "npm-lockdiff-signal-${route}-${sig}"
+        lane_off
+        install_lockdiff_package kept 1.0.0
+        printf '{"name":"lockdiff-test","version":"1.0.0"}\n' > "${WORK_DIR}/package.json"
+        printf '%s\n' "${LOCKDIFF_PIN_LOCK}" > "${WORK_DIR}/package-lock.json"
+        printf 'secret=kept-out\n' > "${WORK_DIR}/.npmrc"
+        cmd=(dedupe)
+      else
+        prepare_lock_only_case "npm-lockdiff-signal-${route}-${sig}"
+        cmd=(install --package-lock-only)
+      fi
+      (
+        cd -- "${WORK_DIR}" || exit 125
+        exec env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE -u SSL_CERT_FILE HOME="${HOME_DIR}" \
+          PATH="${WRAPPER_DIR}:${NODE_BIN:+${NODE_BIN}:}${BIN_DIR}:/usr/bin:/bin" SAFE_INSTALL_REAL_AUDIT="${CASE_DIR}/real/safe-audit" \
+          SAFE_INSTALL_COMMAND_LOG="${LOG_FILE}" SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" \
+          NPM_LOCK_MUTATION_JSON="${LOCK_ONLY_AFTER}" NPM_PROJECTION_SLEEP=30 \
+          python3 -I -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGTERM, signal.SIG_DFL); signal.signal(signal.SIGHUP, signal.SIG_DFL); os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' \
+          "${BIN_DIR}/safe" gate npm -- "${cmd[@]}"
+      ) >"${OUT_FILE}" 2>"${ERR_FILE}" </dev/null &
+      gate_pid=$!
+      for (( i = 0; i < 150; i++ )); do [[ -f "${HOME_DIR}/.projection-started" ]] && break; sleep 0.1; done
+      if [[ ! -f "${HOME_DIR}/.projection-started" ]]; then
+        kill -KILL -- "-${gate_pid}" 2>/dev/null || true
+        wait "${gate_pid}" 2>/dev/null || true
+        cat "${ERR_FILE}" >&2
+        fail "${label}: the projection never started"
+        return 1
+      fi
+      leftovers="$(find "${HOME_DIR}/.cache/safe/tmp" -maxdepth 1 \( -name 'safe-gate-lockdiff.*' -o -name 'safe-gate-lock-only.*' \) 2>/dev/null)"
+      [[ -n "${leftovers}" ]] || { kill -KILL -- "-${gate_pid}" 2>/dev/null; wait "${gate_pid}" 2>/dev/null; fail "${label}: no scratch copy while the projection runs"; return 1; }
+      if [[ "${sig}" == KILL ]]; then
+        kill -KILL "${gate_pid}" 2>/dev/null || true   # the main shell alone; the projection it started goes on
+        want=137
+      else
+        kill "-${sig}" -- "-${gate_pid}" 2>/dev/null || true
+        case "${sig}" in TERM) want=143 ;; INT) want=130 ;; HUP) want=129 ;; esac
+      fi
+      st=0
+      wait "${gate_pid}" 2>/dev/null || st=$?
+      for (( i = 0; i < 50; i++ )); do
+        leftovers="$(find "${HOME_DIR}/.cache/safe/tmp" -maxdepth 1 \( -name 'safe-gate-lockdiff*' -o -name 'safe-gate-lock-only.*' \) 2>/dev/null)"
+        [[ -z "${leftovers}" ]] && break
+        sleep 0.1
+      done
+      # the projection a KILL of the main shell left running: its process group is the one this case started
+      kill -KILL -- "-${gate_pid}" 2>/dev/null || true
+      [[ "${st}" == "${want}" ]] || { cat "${ERR_FILE}" >&2; fail "${label}: status ${st}, not ${want}"; return 1; }
+      [[ -z "${leftovers}" ]] || { printf 'left behind: %s\n' "${leftovers}" >&2; fail "${label}: scratch left behind"; return 1; }
+      assert_count 0 $'REAL\tnpm\tdedupe' "${LOG_FILE}" "${label}" || return
+      [[ "${route}" == dedupe ]] || assert_project_lockfile_is "${LOCK_ONLY_BEFORE}" "${label}" || return
+    done
+  done
+  pass "$FUNCNAME"
+}
+
+case_npm_lockdiff_pin_stays_on_its_two_routes() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  # Ticket 2881, condition 2: the pin of the older differential path is these routes' only. npm install, ci and update on today's
+  # gate (the switch off, and handed over by the lane) start what they started at d110883: the delegate (the manager under npm's
+  # argv0, in the project).
+  local verb label lane
+  for lane in off handed-over; do
+    for verb in install ci update; do
+      label="$FUNCNAME (${verb}, ${lane})"
+      lockdiff_pin_setup dedupe shim-pin "other-${verb}-${lane}"
+      if [[ "${lane}" == handed-over ]]; then
+        rm -f "${HOME_DIR}/.config/safe/run/config.json"
+        mkdir -p "${HOME_DIR}/.config/safe/run"
+        printf '{"install":{}}\n' > "${HOME_DIR}/.config/safe/run/config.json"
+        # a lockfile the lane does not judge: the command goes to the one-shot route (today's gate)
+        printf '{"name":"lockdiff-test","version":"1.0.0","lockfileVersion":1,"dependencies":{}}\n' > "${WORK_DIR}/package-lock.json"
+        lane_commit
+      fi
+      (
+        export SAFE_TEST_PATH_MID="${PIN_MID}" SAFE_INSTALL_TEST_SCRIPT="npm ${verb}"
+        run_zsh
+        printf '%s\n' "${STATUS}" > "${CASE_DIR}/pin-status"
+      )
+      STATUS="$(< "${CASE_DIR}/pin-status")"
+      assert_status 0 "${label}" || return
+      grep -qP "^MISE_DISPATCH\tpinned\t[^\t]*\t${verb}\$" "${LOG_FILE}" \
+        || { grep -E '^(MISE_|REAL|NPMBIN)' "${LOG_FILE}" >&2; cat "${ERR_FILE}" >&2; fail "${label}: the real command did not run as the delegate"; return 1; }
+      # with the switch off nothing asks the manager which npm it runs (the lane asks it for its own judgement before it hands over)
+      [[ "${lane}" != off ]] || assert_log_not_contains_fragment 'MISE_WHICH' "${label}" || return
+      assert_log_not_contains_fragment 'SHIM_REENTRY' "${label}" || return
+    done
+  done
+  pass "$FUNCNAME"
+}
+
+case_npm_lockdiff_real_command_children_find_the_same_tools() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  # Ticket 2881, condition 1: pinning the Node puts no directory ahead of the caller's PATH. A program the real command starts by
+  # name (a script under an operator's grant, say) finds the gate's wrapper of a gated tool exactly where it found it at d110883,
+  # with a plain npm whose Node directory also holds npm (the Node's directory first would have found that npm, not the wrapper).
+  local verb label cli tools
+  for verb in dedupe prune; do
+    label="$FUNCNAME (${verb})"
+    lockdiff_pin_setup "${verb}" plain "children"
+    cli="${NODE_DIR}/lib/node_modules/npm/bin"
+    mkdir -p "${cli}/real"
+    mv "${cli}/npm-cli.js" "${cli}/real/npm-cli.js"
+    {
+      printf '#!/bin/bash\n__log=%q\n' "${LOG_FILE}"
+      cat <<'CHILD'
+if [[ "${1:-}" == dedupe || "${1:-}" == prune ]]; then
+  printf 'CHILD_TOOLS\t%s\t%s\t%s\t%s\n' "$(type -P npm)" "$(type -P pip)" "$(type -P cargo)" "$(type -P node)" >> "${__log}"
+fi
+# started through npm's link at d110883, by the Node since: the stub beside the file itself either way
+__self="$(realpath -- "${BASH_SOURCE[0]}")"
+exec bash "${__self%/*}/real/npm-cli.js" "$@"
+CHILD
+    } > "${cli}/npm-cli.js"
+    chmod +x "${cli}/npm-cli.js"
+    lockdiff_pin_run "${verb}"
+    assert_status 0 "${label}" || return
+    tools="$(grep '^CHILD_TOOLS' "${LOG_FILE}")"
+    [[ "${tools}" == $'CHILD_TOOLS\t'"${WRAPPER_DIR}/npm"$'\t'"${WRAPPER_DIR}/pip"$'\t'"${WRAPPER_DIR}/cargo"$'\t'"${NODE_BIN}/node" ]] \
+      || { printf '%s\n' "${tools}" >&2; fail "${label}: a child of the real command finds other tools"; return 1; }
   done
   pass "$FUNCNAME"
 }
@@ -22900,6 +23379,12 @@ main() {
     case_npm_lock_only_remediation_binds_each_artifact_to_its_audit \
     case_npm_lock_only_remediation_runs_npm_as_the_delegate \
     case_npm_lockdiff_runs_npm_as_the_delegate \
+    case_npm_lockdiff_routes_run_the_npm_their_audit_loaded \
+    case_npm_lockdiff_routes_solicitation_table \
+    case_npm_lockdiff_routes_without_the_managers_project_environment \
+    case_npm_lockdiff_routes_scratch_is_removed_on_a_signal \
+    case_npm_lockdiff_pin_stays_on_its_two_routes \
+    case_npm_lockdiff_real_command_children_find_the_same_tools \
     case_npm_lock_only_remediation_config_audit \
     case_npm_lockdiff_refuses_cwd_dependent_config \
     case_npm_lockdiff_parity_catches_launcher_divergence_in_scratch \
