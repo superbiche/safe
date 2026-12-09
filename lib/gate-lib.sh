@@ -213,12 +213,23 @@ safe_gate_as_delegate() {
 # First executable <tool> on PATH that is not one of our wrappers. For node
 # tools that is normally the version-manager shim (mise), which is what we
 # want: per-project tool versions keep resolving.
+# `read -a` drops a trailing empty field and reads no entry in an empty PATH, where a shell reads the current directory: a tool is
+# never found through such an entry here. The manager's lookup (safe_gate_resolve_manager, ticket 2888) must see it to refuse it and
+# passes `every-entry` as $2: every entry is then read as a shell reads it.
 safe_gate_resolve_real() {
-  local tool="$1" dir candidate
+  local tool="$1" dir candidate rest
   local displaced=""
   local -a dirs=()
 
-  IFS=':' read -r -a dirs <<< "$(safe_caller_path)"
+  if [[ "${2:-}" == every-entry ]]; then
+    rest="$(safe_caller_path):"
+    while [[ -n "${rest}" ]]; do
+      dirs+=("${rest%%:*}")
+      rest="${rest#*:}"
+    done
+  else
+    IFS=':' read -r -a dirs <<< "$(safe_caller_path)"
+  fi
   for dir in "${dirs[@]}"; do
     [[ -n "$dir" ]] || dir="."
     candidate="${dir}/${tool}"
@@ -252,6 +263,28 @@ safe_gate_resolve_real() {
   printf '%s\n' "$displaced"
 }
 
+# The real version manager the gate starts behind a shim (ticket 2888), for the delegate (below) and for the project lane's question
+# (safe_gate_lane_manager_npm): the first `mise` on the caller's PATH that is not one of our wrappers, as safe_gate_resolve_real finds it,
+# and only when it was found through an absolute entry. The shim the caller's command reached is bound to its manager and looks nothing
+# up by name; it is the gate that looks the manager up, so an empty or relative entry before the manager's directory (an empty entry is
+# the current directory wherever it stands, the last one included, and so is an empty PATH: the lookup reads every entry, as a shell
+# does) would make the gate start a file of the project as the manager. That is refused, never skipped: skipping would
+# start another program than the one the caller's PATH names. Sets the variable NAMED by $1; returns 1 when no manager is found, 2 when
+# the one found came through an empty or relative entry. The calls where the caller named the manager itself do not come here.
+SAFE_GATE_MANAGER_RELATIVE_REASON="a version manager found through a relative PATH entry (mise)"
+safe_gate_resolve_manager() {
+  local __manager=""
+  printf -v "$1" '%s' ""
+  __manager="$(safe_gate_resolve_real mise every-entry)" || return 1
+  [[ -n "${__manager}" ]] || return 1
+  [[ "${__manager}" == /* ]] || return 2
+  printf -v "$1" '%s' "${__manager}"
+}
+# The one final line of that refusal outside the project lane (the lane says it in its own form). $1: what is refused ("npm", "npm dedupe").
+safe_gate_manager_relative_refuse() {
+  safe_gate_err "safe: BLOCKED $1 — ${SAFE_GATE_MANAGER_RELATIVE_REASON}: the command's delegate is the manager's shim, and an empty or relative PATH entry before the manager's directory resolves in the current directory; put the manager's directory on PATH as an absolute entry before any empty or relative one; details: safe explain"
+}
+
 # The delegate of a tool: what the gate execs for a command it lets through. Returns the binary and the argv[0] to run it under ("" for
 # none) through the two variables NAMED by $2 and $3, which are the caller's locals: no global is written, so a variable the caller
 # exported keeps its value and its export attribute in the delegate's environment. The delegate resolve_real hands back for a node tool is often the
@@ -260,10 +293,14 @@ safe_gate_resolve_real() {
 # exec the real mise under the tool's argv[0], which is what mise multiplexes on — and the recursion is broken structurally rather
 # than by a skip switch a caller could forge. ONE function, for the delegate that runs the command and for the question the lane
 # puts to npm about a pinned project (it must be put to the command that will run). Returns 127 with the same diagnostics as before.
+# Returns 100 (policy, with one BLOCKED line, and SAFE_GATE_DELEGATE_REFUSAL set to the reason) when the manager behind the shim was
+# found through an empty or relative PATH entry (ticket 2888, safe_gate_resolve_manager): nothing is started. $4, optional, is what
+# that line says is refused (default: the tool).
 safe_gate_resolve_delegate() {
-  local tool="$1" __out_real="$2" __out_argv0="$3" __real __real_mise __argv0=""
+  local tool="$1" __out_real="$2" __out_argv0="$3" __label="${4:-$1}" __real __real_mise __argv0="" __mrc=0
   printf -v "${__out_real}" '%s' ""
   printf -v "${__out_argv0}" '%s' ""
+  SAFE_GATE_DELEGATE_REFUSAL=""
   __real="$(safe_gate_resolve_real "$tool")"
   if [[ -z "$__real" ]]; then
     # 127 is the agent contract's "genuinely missing command" (safe explain);
@@ -273,7 +310,12 @@ safe_gate_resolve_delegate() {
   fi
   if [[ "$tool" != "mise" ]] \
     && [[ "$(safe_gate_wrapper_marker_tool "$__real")" == "mise" ]]; then
-    __real_mise="$(safe_gate_resolve_real mise)"
+    safe_gate_resolve_manager __real_mise || __mrc=$?
+    if (( __mrc == 2 )); then
+      SAFE_GATE_DELEGATE_REFUSAL="${SAFE_GATE_MANAGER_RELATIVE_REASON}"
+      safe_gate_manager_relative_refuse "${__label}"
+      return 100
+    fi
     if [[ -z "$__real_mise" ]]; then
       safe_gate_err "safe: gate: ${tool}: command not found (its delegate is a mise shim and no non-wrapper mise is on PATH)"
       return 127
@@ -335,7 +377,7 @@ safe_gate_exec_real() {
     exit 0
   fi
 
-  safe_gate_resolve_delegate "$tool" real exec_argv0 || exit 127
+  safe_gate_resolve_delegate "$tool" real exec_argv0 || exit $?
 
   safe_gate_prepare_delegate_env
 
@@ -3209,6 +3251,10 @@ safe_gate_npm_lockdiff_effective_config() {
 
   # shellcheck disable=SC2034 # both are set by name; only that npm resolves as the delegate is checked here
   if ! safe_gate_resolve_delegate npm npm_delegate npm_argv0 >/dev/null 2>&1; then
+    if [[ -n "${SAFE_GATE_DELEGATE_REFUSAL:-}" ]]; then
+      safe_gate_manager_relative_refuse "npm ${subcommand}"
+      return 100
+    fi
     safe_gate_err "safe: BLOCKED npm ${subcommand} — effective npm config probe cannot resolve npm (audit-infrastructure breakage, not a package finding); rerun install.sh; details: safe explain"
     return 100
   fi
@@ -3656,6 +3702,10 @@ safe_gate_npm_lockdiff_config_parity() {
 
   # shellcheck disable=SC2034 # both are set by name; only that npm resolves as the delegate is checked here
   if ! safe_gate_resolve_delegate npm npm_delegate npm_argv0 >/dev/null 2>&1; then
+    if [[ -n "${SAFE_GATE_DELEGATE_REFUSAL:-}" ]]; then
+      safe_gate_manager_relative_refuse "npm ${subcommand}"
+      return 100
+    fi
     safe_gate_err "safe: BLOCKED npm ${subcommand} — projected npm config probe cannot resolve npm (audit-infrastructure breakage, not a package finding); rerun install.sh; details: safe explain"
     return 100
   fi
@@ -3915,6 +3965,10 @@ safe_gate_npm_lockdiff_registry_hosts() {
 
   # shellcheck disable=SC2034 # both are set by name; only that npm resolves as the delegate is checked here
   if ! safe_gate_resolve_delegate npm npm_delegate npm_argv0 >/dev/null 2>&1; then
+    if [[ -n "${SAFE_GATE_DELEGATE_REFUSAL:-}" ]]; then
+      safe_gate_manager_relative_refuse "npm ${subcommand}"
+      return 100
+    fi
     safe_gate_err "safe: BLOCKED npm ${subcommand} — effective npm registry probe cannot resolve npm (audit-infrastructure breakage, not a package finding); rerun install.sh; details: safe explain"
     return 100
   fi
@@ -4194,7 +4248,7 @@ safe_gate_npm_lockdiff_preflight() {
   # running that shim for the projection sends `npm dedupe`/`npm prune` back
   # into the gate.
   # shellcheck disable=SC2034 # both are set by name; only that npm resolves as the delegate is checked here
-  safe_gate_resolve_delegate npm npm_delegate npm_argv0 || return $?
+  safe_gate_resolve_delegate npm npm_delegate npm_argv0 "npm ${subcommand}" || return $?
 
   scratch="$(safe_scratch_ensure; mktemp -d "${TMPDIR:-/tmp}/safe-gate-lockdiff.XXXXXX" 2>/dev/null)" || {
     safe_gate_err "safe: BLOCKED npm ${subcommand} — cannot allocate lock-diff projection storage (audit-infrastructure breakage, not a package finding); retry after fixing temporary storage; details: safe explain"
@@ -4540,7 +4594,7 @@ safe_gate_npm_lock_only_route_in() {
   # gate's mise wrapper, and running that shim for the projection sends `npm install` back into the gate, into this route again.
   # shellcheck disable=SC2034 # both are set by name; only that npm resolves is checked here
   local npm_delegate="" npm_argv0=""
-  safe_gate_resolve_delegate npm npm_delegate npm_argv0 || return $?
+  safe_gate_resolve_delegate npm npm_delegate npm_argv0 "npm ${subcommand}" || return $?
   # The projection holds the root files only; at a workspace root npm would drop every member from the lockfile it writes.
   if ! jq -e 'type == "object" and (has("workspaces") | not)' "${project_dir}/package.json" >/dev/null 2>&1; then
     safe_gate_npm_lock_only_route_refuse "${subcommand}" "package.json declares workspaces (or cannot be read), and the lockfile of a workspace root cannot be judged from the root files alone"
@@ -5510,17 +5564,20 @@ safe_gate_lane_abs() {
 
 # The one question put to the version manager: which npm it runs in the project
 # directory (the real manager, never a wrapper; as the delegate, stdin closed).
-# Prints its answer as given; fails when no manager resolves or it fails.
+# Prints its answer as given; fails when no manager resolves or it fails, and returns 3 without starting anything
+# when the manager was found through an empty or relative PATH entry (ticket 2888, safe_gate_resolve_manager).
 safe_gate_lane_manager_npm() {
-  local project_dir="$1" real_mise=""
-  real_mise="$(safe_gate_resolve_real mise)" || return 1
-  real_mise="$(safe_gate_lane_abs "${real_mise}")" || return 1
-  (cd -- "${project_dir}" 2>/dev/null && safe_gate_as_delegate "${real_mise}" which npm 2>/dev/null </dev/null)
+  local project_dir="$1" real_mise="" mrc=0
+  safe_gate_resolve_manager real_mise || mrc=$?
+  (( mrc != 2 )) || return 3
+  (( mrc == 0 )) || return 1
+  # Any failure of the manager is 1, whatever its own status: 3 says only that it was not started.
+  (cd -- "${project_dir}" 2>/dev/null && safe_gate_as_delegate "${real_mise}" which npm 2>/dev/null </dev/null) || return 1
 }
 
 safe_gate_lane_resolve_runtime() {
   local project_dir="$1" real_raw="" real="" npm_bin="" bindir="" bindir_real="" npm_real="" node_bin="" node_real="" npm_dir=""
-  local via_manager=0 from_shim=0 answer="" shim_entry="" installs_dir=""
+  local via_manager=0 from_shim=0 answer="" shim_entry="" installs_dir="" mrc=0
   SAFE_GATE_LANE_NPM=()
   real_raw="$(safe_gate_resolve_real npm)" || return 1
   if [[ "$(safe_gate_wrapper_marker_tool "${real_raw}")" == "mise" ]]; then
@@ -5550,7 +5607,13 @@ safe_gate_lane_resolve_runtime() {
       return 2
     fi
     # The real manager answers, once, in the project's context.
-    npm_bin="$(safe_gate_lane_manager_npm "${project_dir}")" || return 1
+    mrc=0
+    npm_bin="$(safe_gate_lane_manager_npm "${project_dir}")" || mrc=$?
+    if (( mrc == 3 )); then
+      SAFE_GATE_LANE_REASON="${SAFE_GATE_MANAGER_RELATIVE_REASON}"
+      return 2
+    fi
+    (( mrc == 0 )) || return 1
     via_manager=1
     from_shim=1
   else
@@ -5593,7 +5656,13 @@ safe_gate_lane_resolve_runtime() {
   # the project, say) cannot bring its own Node or npm. An answer naming any other
   # file, a relative one, none, or a failing or absent manager keeps the refusal below.
   if (( ! via_manager )) && [[ ! ( "${npm_real}" == */npm-cli.js && -f "${npm_real}" && -x "${node_bin}" ) ]]; then
-    if answer="$(safe_gate_lane_manager_npm "${project_dir}")" \
+    mrc=0
+    answer="$(safe_gate_lane_manager_npm "${project_dir}")" || mrc=$?
+    if (( mrc == 3 )); then
+      SAFE_GATE_LANE_REASON="${SAFE_GATE_MANAGER_RELATIVE_REASON}"
+      return 2
+    fi
+    if (( mrc == 0 )) \
         && [[ "${answer}" == /* && -f "${answer}" && -x "${answer}" && "${answer}" -ef "${npm_bin}" ]]; then
       via_manager=1
     fi
@@ -6362,14 +6431,17 @@ if (mode === 'npm-run') {
       [ci, '--dry-run', '--heading=npm', '--no-color', '--loglevel=error', ...frozenOptions], 'frozen-check')
     const issue = snap.issue || proj.issue || frozen.issue || frozenCheck.issue
     if (issue) return out(issue)
-    const checkDifference = compare(frozen.cfg, frozenCheck.cfg, ['dry-run', 'dryRun', 'heading', 'color', 'loglevel'])
+    // The check's own display flags (--no-color, --loglevel=error) also move the settings npm derives from them
+    // (logColor from color, silent from loglevel): a caller whose configuration says color=always or loglevel=silent
+    // reads them differently from the check, and that difference is the lane's own, as the flags are.
+    const checkDifference = compare(frozen.cfg, frozenCheck.cfg, ['dry-run', 'dryRun', 'heading', 'color', 'logColor', 'loglevel', 'silent'])
     if (checkDifference) return out({ cause: 'frozen_parity', key: checkDifference })
     const projectionDifference = compare(snap.cfg, proj.cfg)
     if (projectionDifference) return out({ cause: 'projection_parity', key: projectionDifference })
     // Only the lane's deliberate command-line differences may vary.
     const ignore = ['package-lock-only', 'dry-run', 'save', 'save-exact', 'save-dev', 'save-prod', 'save-optional', 'save-peer',
       'packageLockOnly', 'dryRun', 'saveExact', 'saveType', 'allow-remote', 'allowRemote', 'workspace', 'workspaces', 'include-workspace-root',
-      'includeWorkspaceRoot', 'userAgent', 'heading', 'color', 'loglevel']
+      'includeWorkspaceRoot', 'userAgent', 'heading', 'color', 'logColor', 'loglevel', 'silent']
     if (proj.cfg.get('save-exact') !== frozen.cfg.get('save-exact')) ignore.push('save-prefix', 'savePrefix')
     const frozenDifference = compare(proj.cfg, frozen.cfg, ignore)
     if (frozenDifference) return out({ cause: 'frozen_parity', key: frozenDifference })
@@ -7993,11 +8065,16 @@ safe_gate_project_lane_prompts() {
 
 # Malice: ONE typed override per artifact (every signal shown), for this command, never recorded.
 safe_gate_project_lane_prompt_malice() {
-  local mal_file="$1" name version signals doc class row_ choice clean_sig
+  local mal_file="$1" name version signals doc class row_ choice clean_sig links
   local -a rows_=()
-  mapfile -t rows_ < <(jq -r '.outstanding[] | select(.class == "malice") | .items[] | [.name, .version, .signal, .detail] | @tsv' "${report}")
+  # the last column: each known-malware record of the artifact with the public page of its advisory (empty when it has none)
+  mapfile -t rows_ < <(jq -r "$(safe_gate_lane_jq_advisory_url)"'.outstanding[] | select(.class == "malice") | .items[]
+    | [.name, .version, .signal, .detail,
+       ([(.signals // [])[] | select(startswith("malware_record: ")) | ltrimstr("malware_record: ") | select(advisory_url != "") | "\(.): \(advisory_url)"] | join("; "))]
+    | @tsv' "${report}")
   for row_ in "${rows_[@]}"; do
-    IFS=$'\t' read -r name version class signals <<<"${row_}"
+    links=""
+    IFS=$'\t' read -r name version class signals links <<<"${row_}"
     [[ -n "${name}" ]] || continue
     clean_sig="$(safe_gate_lane_clean "${signals}")"
     case "${class}" in
@@ -8012,6 +8089,7 @@ safe_gate_project_lane_prompt_malice() {
       safe_gate_tty_printf '%s\n' "safe: typing the override installs a public namesake of a private name on which NO public evidence (advisories, Socket, publish dates) is read; this override is for this command only, never recorded and never exported."
     else
       safe_gate_tty_printf '%s\n' "safe: $(safe_gate_lane_clean "${name}@${version}") carries: ${clean_sig}"
+      [[ -z "${links}" ]] || safe_gate_tty_printf '%s\n' "safe: $(safe_gate_lane_clean "${name}@${version}"): advisory $(safe_gate_lane_clean "${links}")"
     fi
     safe_gate_project_lane_query "no override was typed for $(safe_gate_lane_clean "${name}@${version}"); the command is not installed" safe_gate_confirm_block npm "${doc}" || return $?
     choice="$(cat "${scratch}/ask.out")"
@@ -8714,8 +8792,15 @@ safe_gate_project_lane_report_write() {
 
 # The stake and the way out of the first class left, for the final line.
 # Prints "<stake>|<todo>".
+# The public page of an advisory, from its identifier (the form safe-audit's reports give their advisories), as a jq
+# definition for the two places that name a known-malware record: the final line and the operator's terminal. The identifier
+# comes from the advisory service: nothing is printed for one that is not a plain identifier.
+safe_gate_lane_jq_advisory_url() {
+  printf '%s' 'def advisory_url: if (type == "string" and test("^[A-Za-z0-9][A-Za-z0-9-]{0,79}$")) then "https://osv.dev/vulnerability/\(.)" else "" end;'
+}
+
 safe_gate_project_lane_outcome_text() {
-  jq -r '
+  jq -r "$(safe_gate_lane_jq_advisory_url)"'
     def gating($cls): [.advisories.introduced[] | select(.class == $cls and (.cleared | not))];
     def ident($i): "\($i.name)@\($i.versions | join(","))";
     .outcome as $o
@@ -8724,7 +8809,7 @@ safe_gate_project_lane_outcome_text() {
         | "the projected graph holds \(.bindability.unbound | length) entry(ies) safe cannot bind (\($u.name // $u.path)@\($u.version // "?")\(if ($u.alias // "") != "" then " installed as \($u.alias)" else "" end): \($u.reason))|the lane cannot bind this graph, which has no confirmation for one command; the operator can put this project on the one-shot route, a standing decision at their terminal; no file was written"
       elif $o.class == "malice" then
         (.malice[0]) as $m
-        | "\(if $m.signal == "blocklist" then "blocklist entry" elif $m.signal == "socket_block" then "Socket BLOCK" elif $m.signal == "private_origin" then "private-origin violation" else "known-malware record" end) on \($m.name)@\($m.versions | join(","))\(if (($m.mounts // []) | length) > 0 then " (the directory name of \($m.mounts | join(", ")))" else "" end) (\(if ($m.id // "") != "" then $m.id else $m.reason end))\(if (.malice | length) > 1 then " and \((.malice | length) - 1) more" else "" end)|\(if $m.signal == "private_origin" then "configure npm to fetch it from its registered private origin, or run at an operator terminal to type the one-command override (no public evidence is read for it)" else "remove it from the dependency graph; nothing clears malice" end)"
+        | "\(if $m.signal == "blocklist" then "blocklist entry" elif $m.signal == "socket_block" then "Socket BLOCK" elif $m.signal == "private_origin" then "private-origin violation" else "known-malware record" end) on \($m.name)@\($m.versions | join(","))\(if (($m.mounts // []) | length) > 0 then " (the directory name of \($m.mounts | join(", ")))" else "" end) (\(if ($m.id // "") != "" then $m.id + (if $m.signal == "malware_record" and ($m.id | advisory_url) != "" then ", " + ($m.id | advisory_url) else "" end) else $m.reason end))\(if (.malice | length) > 1 then " and \((.malice | length) - 1) more" else "" end)|\(if $m.signal == "private_origin" then "configure npm to fetch it from its registered private origin, or run at an operator terminal to type the one-command override (no public evidence is read for it)" else "remove it from the dependency graph; nothing clears malice" end)"
       elif $o.class == "blocking_advisory" then
         (gating("blocking")) as $a
         | "the command introduces a blocking advisory: \(ident($a[0])) carries \($a[0].id) (\($a[0].severity))\(if ($a | length) > 1 then " and \(($a | length) - 1) more" else "" end)|choose a version without it, or run the command at an operator terminal to accept that exact artifact (a local exact approval or a followed advisory override also clears it)"

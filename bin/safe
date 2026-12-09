@@ -1102,7 +1102,9 @@ cmd_status() {
     | (.unrecorded_on_caller_path | join(" ")) as $unrec
     | (if $miss == "" then "ok (" + ($plain | tostring) + " plain tools in " + .system_path + ")" else "MISSING from " + .system_path + ": " + $miss + " — safe refuses 100 until they are installed" end)
       + "\n                looked up on the caller'"'"'s PATH: " + $caller
-      + (if $unrec == "" then "" else "\n                on the caller'"'"'s PATH and NOT found by a scan: " + $unrec end)' 2>/dev/null)" || tools_status=""
+      + (if $unrec == "" then "" else "\n                on the caller'"'"'s PATH and NOT found by a scan: " + $unrec end)
+      + (((.manager_on_relative_path // []) | join(" ")) as $unasked
+         | if $unasked == "" then "" else "\n                behind a shim and NOT looked up (a version manager found through a relative PATH entry (mise)): " + $unasked end)' 2>/dev/null)" || tools_status=""
   [[ -z "$tools_status" ]] || printf 'tools:          %s\n' "$tools_status"
   release_follow_status_line
 }

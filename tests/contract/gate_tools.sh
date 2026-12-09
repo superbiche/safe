@@ -58,10 +58,11 @@ for f in "${ALL_CODE[@]}"; do
 done
 
 # lint_path_reads <file>: no program reads the PATH it was started with as a lookup path: `$PATH` / `${PATH` appears only where it names the caller's PATH (the accessor,
-# the block), in text sent to a remote or login shell (a script, a ssh string, a jq program), or in a comment
+# the block), in text sent to a remote or login shell (a script, a ssh string, a jq program), in the text of the generated mise wrapper (it runs as the
+# caller's own shim and walks the caller's PATH for the real manager: `__p="${PATH-}:"`, ticket 2888), or in a comment
 lint_path_reads() {
   grep -nE '\$\{?PATH\b' "$1" | grep -vE '^[0-9]+:[[:space:]]*#' \
-    | grep -vE 'SAFE_CALLER_PATH|DETECT_EXTRA|ssh_batch|run_machine_capture|PATH="\$scanner_dir:\$PATH"|repair: PATH=|__dirs <<< "\$PATH"' || true
+    | grep -vE 'SAFE_CALLER_PATH|DETECT_EXTRA|ssh_batch|run_machine_capture|PATH="\$scanner_dir:\$PATH"|repair: PATH=|^[0-9]+:  __p="\$\{PATH-\}:"$' || true
 }
 for f in "${ALL_CODE[@]}"; do
   out="$(lint_path_reads "$ROOT/$f")"

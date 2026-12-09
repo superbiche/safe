@@ -439,7 +439,10 @@ pass and warnings under `environment.release_follow`.
   today's predicate, never loosened; an answer is never read from stdin and `--yes` reaches no prompt), and only there, each
   class the decision leaves at stake is resolved on its own, in the decision's own order, with today's prompts (the lane calls
   the install gate's functions: it has no prompt reader of its own). **Malice:** a typed `name@version` per artifact, for this
-  command, never recorded. **Blocking advisory:** a typed `name@version` per artifact (the acceptance is recorded as today's
+  command, never recorded. A known-malware record is named with its identifier and the public page of its advisory
+  (`https://osv.dev/vulnerability/<identifier>`): at the terminal on a line of its own before the question, and in the final
+  line of a refusal with no terminal. A blocklist entry is the operator's own and has no page to link; an identifier that is
+  not a plain one (letters, digits, hyphens) is printed without a link. **Blocking advisory:** a typed `name@version` per artifact (the acceptance is recorded as today's
   gate records it: a local approval of that exact artifact and source), or `record name@version`, which also records the
   advisory override on the host-allow entry (advisory-only, through `safe-run host-allow add --accept-block`, which asks
   again). **Graph not bound:** no confirmation for one command (it is decided after the evidence is read, so it ends as it does unattended, with its line); its way out is the standing decision per project (`safe run one-shot-project add`, below). **Adverse advisory:** ONE prompt
@@ -942,7 +945,26 @@ pass and warnings under `environment.release_follow`.
   the one the spelling shows), and end in `shims` (trailing slashes ignored); the
   `installs` directory beside it, canonicalized, establishes the manager's installation
   directory from the caller's `PATH` alone, without reading any environment variable
-  or project file (a linked `shims`, `installs` or data directory works). The manager's
+  or project file (a linked `shims`, `installs` or data directory works). The manager
+  the gate asks is the first `mise` on the caller's `PATH` that is not safe's wrapper,
+  and it must have been found through an absolute entry (ticket 2888): with an empty, `.`
+  or relative entry before the manager's directory, that `mise` is the project's own
+  file, which the caller's shim, bound to its manager, would never have started (an
+  empty entry is the current directory wherever it stands, the last one included, and
+  so is an empty `PATH`: the lookup reads every entry as a shell does). It
+  refuses before anything runs (`a version manager found through a relative PATH entry
+  (mise)`, the same in `safe doctor` and in the configuration audit below; a command the
+  gate lets through to a delegate behind the shim refuses with exit 100); the way out
+  is to put the manager's directory on `PATH` as an absolute entry before any empty or
+  relative one, or to drop that entry. The rule is the same wherever safe itself looks
+  the manager up by name: the `mise` wrapper's dispatch for a shim of a tool the gate
+  does not gate (`node`, say) refuses with one line and exit 100; `safe run`, when no
+  real runner is linked and it would ask the manager for one, refuses with exit 100
+  (`safe run status` says the runner was not asked of mise); and the auditor never
+  starts that file: the private-registry lane's question to the npm or go behind a
+  shim asks (19) with this reason instead of "rerun install.sh", and `safe audit
+  tools-report`, which `safe doctor` and `safe status` read, names the tools it did
+  not look up (`manager_on_relative_path`, `NOT LOOKED UP`). The manager's
   answer must be an executable regular file whose canonical directory, canonical file
   target, sibling `node` target, and `lib/node_modules/npm` directory all lie strictly
   inside that installation directory, and the lane executes the launcher at its
@@ -973,11 +995,29 @@ pass and warnings under `environment.release_follow`.
   it as the caller's own shim would, with the caller's environment: in those cases a
   project's code still runs when an npm command goes through the gate. What this check
   holds is that the manager's answer is then run only inside the manager's installation
-  directory. Form (a) is also reached
+  directory. In a project the manager does not trust, the question runs nothing of the
+  project and installs nothing, but it is not without effect (ticket 2888, measured with
+  mise 2026.12.5 by `tests/live/lane_manager_answer.sh`): it writes a link to the
+  project's configuration file under `tracked-configs/` in the manager's state directory
+  (the record `mise prune` reads), and when that file names a version the installations
+  do not settle (`lts`, `sub-…`, a `prefix:` no installation matches, a `github:` tool at
+  `latest`) it looks the version list up over the network: `nodejs.org` for Node,
+  `mise-versions.jdx.dev` then `api.github.com` for a GitHub tool. The caller's own shim
+  does both, the same way, in the same project, with no gate involved: the gate adds
+  neither. For `api.github.com` the manager takes the caller's GitHub token (measured: it
+  names `GITHUB_TOKEN` as its source; its documentation, not measured, says it looks at
+  `MISE_GITHUB_TOKEN`, `GITHUB_API_TOKEN`, `GITHUB_TOKEN` and then its own stores, and
+  sends a github.com token only to `api.github.com` and `raw.githubusercontent.com`).
+  No setting of the manager confines the question without changing what it answers: its
+  offline mode stops the lookups but not the link, and where no version list is cached
+  it finds no version where the shim would fetch one, so the gate does not set it. The
+  ways out are the manager's own: pin exact versions in the project, or put a Node
+  installation's `bin` directly on `PATH`. Form (a) is also reached
   without a shim (ticket 2829: `mise activate` puts the installation's own `bin`
   directory on `PATH`, and its `npm` is the manager's launcher script): when the
   `npm` found is neither the shim nor form (b), the real manager, if one is on
-  `PATH`, is asked once in the project which npm it runs there. Its answer only
+  `PATH` (found as above: one found through an empty or relative entry refuses), is
+  asked once in the project which npm it runs there. Its answer only
   confirms that the file found on `PATH` is its launcher: it must be an absolute
   path to that same file (same device and inode), and nothing of its spelling is
   used after that comparison. The lane then runs the file found on `PATH`, at the

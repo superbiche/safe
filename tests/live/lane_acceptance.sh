@@ -219,7 +219,10 @@ story 5 (operator): a blocklist entry anywhere in the graph blocks, in an output
   2. npm install --ignore-scripts --no-audit --no-fund is-even@1.0.0    in a clean project (YOU answer): the gate prints "safe: is-odd@<v> is BLOCKED: this host's blocklist names it; this override is never recorded."
      and asks "safe: type is-odd@<v> to install once despite the BLOCK; anything else cancels:"   -> press ENTER and type nothing (decline); printed again, alone, right before the command starts.
      Typing the name installs it once, as the gate's override allows (nothing recorded): the story is then reported `not shown`, the block is removed, and it is run again with --story 5.
-  3. asserts: exit 104; "blocklist entry on is-odd@<v> (<identifier>)" in the final stderr line; no advisory line for it. The spec's "link": a local blocklist entry has none; reported "not shown".
+  3. asserts: exit 104; the block set apart by the gate's own text ("is-odd@<v> is BLOCKED: this host's blocklist names it; this override is never recorded");
+     the final stderr line "no override was typed for is-odd@<v>; the command is not installed" (a terminal that declined reads that line; "blocklist entry on
+     is-odd@<v> (<identifier>)" is the line of a refusal with no terminal, held by the hermetic suite); no advisory line for it. The spec's "link": a local
+     blocklist entry has none; reported "not shown".
   4. safe run block remove is-odd, then `safe run block list` must no longer name it, then the note is removed. The same removal runs at the end of the script, on an error and on INT, TERM, HUP once the gated command has ended.
   After a KILL or a power cut: the next --operator run, before any story, says that an earlier run did not finish story 5, removes the entry named in the note, shows it is gone and removes the note
   (--agent only prints the line and the command, and stops: an agent never writes the blocklist). The note is in a tmpfs: a reboot clears the note and NOT the entry: then run `safe run block remove is-odd` yourself.
@@ -566,6 +569,7 @@ t_err_fixed() { grep -qF -- "$1" "${G_ERR}"; }
 GATE_SAYS_RESOLVED='safe: project lane: every class left was resolved at your terminal; the decision is clear'
 GATE_SAYS_DECLINED='you declined the override of the listed artifact(s)'
 GATE_SAYS_MALICE_OVERRIDDEN='malice overridden for this command by your typed answer; nothing is recorded'
+GATE_SAYS_MALICE_DECLINED='; the command is not installed'
 t_no_err() { ! grep -qE -- "$1" "${G_ERR}"; }
 t_final_lane() { # <verb>: the final stderr line is the lane's refusal, and the only BLOCKED line
   [[ "$(final_line)" =~ ^safe:\ BLOCKED\ npm\ $1\ \[lane:\ project\]\ —\ .*\;\ details:\ safe\ explain$ ]] && [[ "$(grep -c '^safe: BLOCKED' "${G_ERR}")" == 1 ]]
@@ -905,15 +909,19 @@ story_5() {
     return 0
   fi
   ck "exit 104" t_status 104
-  ck "the block is named apart, with its identifier, in the lane's final line" t_err "^safe: BLOCKED npm install \\[lane: project\\] — blocklist entry on ${S5_NAME}@[0-9][^ ]* \\(.+\\)"
+  # At a terminal the block is set apart by the gate's own override text (asserted below), and the final line is the decline's: it names the exact
+  # artifact and says no override was typed. The unattended wording ("blocklist entry on <name>@<v> (<identifier>)") is the line of a refusal with no
+  # terminal; this story, which declines at one, never reads it (operator's run of 2026-12-09: the gate was right, this check asked for the other line).
+  ck "the gate says no override was typed and the command is not installed" t_err_fixed "${GATE_SAYS_MALICE_DECLINED}"
+  ck "the lane's final line names the blocked artifact, with its version" t_err "^safe: BLOCKED npm install \\[lane: project\\] — no override was typed for ${S5_NAME}@[0-9][^ ;]*; the command is not installed; details: safe explain\$"
   ck "the final line is the lane's, and the only BLOCKED line" t_final_lane install
-  ck "the gate's own override text names the host's blocklist" t_err "${S5_NAME}@[0-9][^ ]* is BLOCKED: this host's blocklist names it; this override is never recorded"
+  ck "the block is set apart by the gate's own override text, which names the artifact and the host's blocklist" t_err "${S5_NAME}@[0-9][^ ]* is BLOCKED: this host's blocklist names it; this override is never recorded"
   ck "no advisory is named for it" t_no_err "${S5_NAME}@[0-9][^ ]* carries"
   ck "nothing was installed" test ! -e "${dir}/node_modules"
   ck "the block is removed, shown gone, and the note is removed" remove_owned_block "${OWNER_NOTE}"
   conclude 5
   if [[ "${RESULTS[-1]}" == "5|ok|"* ]]; then
-    record "5 (link)" "not shown" "the spec asks for an identifier and a link; a local blocklist entry has no link and the gate's text carries none. A malice signal with an identifier is held by case_project_lane_known_malware_on_an_untouched_package_blocks (tests/install/run.sh); no hermetic case asserts a link"
+    record "5 (link)" "not shown" "the spec asks for an identifier and a link; a local blocklist entry has no link to show. The link of a known-malware record (the public page of its advisory, beside its identifier) is not shown live, since that would take a real malware record in the graph: it is held by case_project_lane_known_malware_on_an_untouched_package_blocks (the final line) and case_project_lane_tty_a_malice_override_is_for_this_command_and_records_nothing (the terminal), tests/install/run.sh"
   fi
 }
 
