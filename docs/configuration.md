@@ -1078,10 +1078,15 @@ pass and warnings under `environment.release_follow`.
   runs the CLI file of its npm directory (`<bin>/../lib/node_modules/npm/bin/npm-cli.js`),
   so that nothing the launcher would look up by name (a `node` on `PATH`, through a
   `#!/usr/bin/env node` line or an `exec node`) decides which Node runs npm. What a
-  launcher adds of its own (mise's script reshims after a global install, uninstall
-  or link) concerns none of these routes' commands. An installation whose npm
-  directory holds no CLI file refuses (100, `a version manager's npm installation
-  whose CLI file cannot be found`). The configuration audit loads that same Node and
+  manager's own launcher adds (mise's script reshims after a global install,
+  uninstall or link) concerns none of these routes' commands. **Limit:** a launcher
+  changed by hand is not followed here, since nothing of it runs. A variable it
+  exports for npm reaches no npm run of these routes (an npm that needs it fails
+  with its own status and message; the way out is the variable in the caller's own
+  environment), and an npm whose CLI file is not `bin/npm-cli.js` of that directory
+  refuses (100, `a version manager's npm installation whose CLI file cannot be
+  found`; the way out is npm's own layout in that installation). Both went through
+  before this change. The configuration audit loads that same Node and
   npm; the version manager is asked once and starts no npm. The caller's environment is
   otherwise the delegate's, and `PATH` is not changed: a program the real command
   starts by name finds what it found before (the gate's wrappers first). What no

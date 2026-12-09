@@ -5012,6 +5012,31 @@ SHIMNODE
           chmod +x "${PIN_SHIMS}/node"
           ;;
         no-cli) : > "${WORK_DIR}/.pin"; rm -f "${PIN_DATA}/installs/node/pinned/lib/node_modules/npm/bin/npm-cli.js" ;;
+        alt-cli)
+          # A launcher changed by hand (review of ticket 2881, round 2, F3): it starts a CLI file kept elsewhere than bin/npm-cli.js
+          # of the npm directory. It works when it is started; these routes do not start it.
+          : > "${WORK_DIR}/.pin"
+          dd="${PIN_DATA}/installs/node/pinned"
+          mkdir -p "${dd}/lib/node_modules/npm/bin/alternate"
+          mv "${dd}/lib/node_modules/npm/bin/npm-cli.js" "${dd}/lib/node_modules/npm/bin/alternate/npm-cli.js"
+          sed -i 's#lib/node_modules/npm/bin/npm-cli.js#lib/node_modules/npm/bin/alternate/npm-cli.js#' "${dd}/bin/npm"
+          ;;
+        shim-pin-launcher-env)
+          # A launcher changed by hand (round 2, F2): it gives npm a variable of its own, in every directory, then starts the Node
+          # beside it. These routes do not start it, so the variable reaches no npm run.
+          : > "${WORK_DIR}/.pin"
+          for inst in default pinned; do
+            dd="${PIN_DATA}/installs/node/${inst}"
+            rm -f "${dd}/bin/npm"
+            cat > "${dd}/bin/npm" <<'LENV'
+#!/bin/bash
+d="${0%/*}"
+export LOCKDIFF_PROJECT_TOKEN=from-the-launcher
+exec "${d}/node" "${d}/../lib/node_modules/npm/bin/npm-cli.js" "$@"
+LENV
+            chmod +x "${dd}/bin/npm"
+          done
+          ;;
         shim-pin-differs)
           # the default installation's npm reports another version than the pinned one, in every directory
           : > "${WORK_DIR}/.pin"
@@ -5189,6 +5214,8 @@ case_npm_lockdiff_routes_solicitation_table() {
     lockdiff_pin_row "${route}" no-node 100 "=safe: BLOCKED npm ${verb} — a version manager's npm launcher with no Node beside it${refusal}" || return
     lockdiff_pin_row "${route}" no-npmdir 100 "=safe: BLOCKED npm ${verb} — a version manager's npm installation whose npm directory cannot be found (npm)${refusal}" || return
     lockdiff_pin_row "${route}" no-cli 100 "=safe: BLOCKED npm ${verb} — a version manager's npm installation whose CLI file cannot be found (npm-cli.js)${refusal}" || return
+    # review round 2, F3, measured: a launcher changed by hand that starts a CLI file kept elsewhere went through at d110883
+    lockdiff_pin_row "${route}" alt-cli 100 "=safe: BLOCKED npm ${verb} — a version manager's npm installation whose CLI file cannot be found (npm-cli.js)${refusal}" || return
     lockdiff_pin_row "${route}" unfollowable 100 "=safe: BLOCKED npm ${verb} — an npm launcher the lane cannot follow (it is neither a version manager's launcher nor npm's own CLI file with a Node beside it): npm${refusal}" || return
     lockdiff_pin_row "${route}" which-fails 100 "=safe: BLOCKED npm ${verb} — configuration audit cannot resolve npm and Node (audit-infrastructure breakage, not a package finding); install npm on PATH or check your version manager and retry — safe doctor; details: safe explain" || return
   done
@@ -5227,6 +5254,24 @@ case_npm_lockdiff_routes_without_the_managers_project_environment() {
   [[ "$(tail -n 1 "${ERR_FILE}")" == 'npm error code E401' ]] || { cat "${ERR_FILE}" >&2; fail "${label}: npm's own line is not the last"; return 1; }
   assert_log_contains $'PROJECTION\tnpm\t--package-lock-only\t--ignore-scripts\t--no-audit\t--no-fund\tdedupe' "${label}" || return
   assert_err_not_contains_fragment 'safe: BLOCKED' "${label}" || return
+  # Review round 2, F2, measured: the same for a variable that a launcher changed by hand exports. The launcher is not started on
+  # these routes (it could run npm under another Node than the audit's), so what it sets reaches no npm run: this row went through
+  # at d110883 and now fails with npm's own status and message. The way out is the same: the variable in the caller's environment.
+  label="$FUNCNAME (dedupe, a launcher changed by hand gives it)"
+  lockdiff_pin_setup dedupe shim-pin-launcher-env "token-launcher"
+  lockdiff_pin_needs_token pinned real
+  lockdiff_pin_needs_token default real
+  lockdiff_pin_run dedupe
+  assert_status 1 "${label}" || return
+  [[ "$(tail -n 1 "${ERR_FILE}")" == 'npm error code E401' ]] || { cat "${ERR_FILE}" >&2; fail "${label}: npm's own line is not the last"; return 1; }
+  assert_err_not_contains_fragment 'safe: BLOCKED' "${label}" || return
+  label="${label}, with the variable in the caller's environment"
+  lockdiff_pin_setup dedupe shim-pin-launcher-env "token-caller"
+  lockdiff_pin_needs_token pinned real
+  lockdiff_pin_needs_token default real
+  lockdiff_pin_run dedupe LOCKDIFF_PROJECT_TOKEN=from-the-caller
+  assert_status 0 "${label}" || return
+  assert_log_contains $'REAL\tnpm\tdedupe' "${label}" || return
   pass "$FUNCNAME"
 }
 
