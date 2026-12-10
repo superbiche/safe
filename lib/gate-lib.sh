@@ -5985,7 +5985,7 @@ safe_gate_manager_trust_reading() {
   paths_from=settings
   [[ -z "$(safe_caller_val MISE_TRUSTED_CONFIG_PATHS)" ]] || paths_from=MISE_TRUSTED_CONFIG_PATHS
   jq -cn --arg m "${manager}" --argjson yes "${yes}" --arg yes_from "${yes_from}" --argjson paths "${paths_json}" --arg paths_from "${paths_from}" '
-    def clean: gsub("[\u0000-\u0008\u000b-\u001f\u007f\u0080-\u009f​-‏ -‮⁠-⁯﻿؜]"; "") | gsub("[\t\n]"; " ");
+    def clean: gsub("[\u0000-\u0008\u000b-\u001f\u007f\u0080-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\u061c]"; "") | gsub("[\t\n]"; " ");
     {manager: "found", manager_path: $m, read: true, reason: null, yes: $yes, yes_from: (if $yes_from == "" then null else $yes_from end),
      trusted_config_paths: ($paths | map({path: clean, from: $paths_from}))}'
 }
