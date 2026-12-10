@@ -136,8 +136,10 @@ safe_test_assert_isolated_paths() {
 # a `mise`, the suite runs again, as the same process and with the same arguments, in a user and mount namespace of its own where a stand-in is mounted over each
 # such file: the stand-in answers the two trust questions as a manager that trusts file by file, and refuses everything else (127, one line). Every PATH of the
 # suite then finds the stand-in where the real manager stood, whatever the case spells. Not masked: a live suite that keeps the real tools
-# (SAFE_TEST_ISOLATION_KEEP_TOOLS=1) or asks the real manager itself (SAFE_TEST_REAL_MANAGER=1), a call from a subshell (its suite did it), and a machine where no
-# user namespace can be made, which gets one line on stderr.
+# (SAFE_TEST_ISOLATION_KEEP_TOOLS=1) or asks the real manager itself (SAFE_TEST_REAL_MANAGER=1), and a call from a subshell (its suite did it). Where no user
+# namespace can be made the suite does not run (review round 1, F2: a warning let a suite run alone pass with the real manager in reach): one line on stderr says
+# why and names the way out, SAFE_TEST_REAL_MANAGER=1, which is the deliberate word that the run may reach the machine's manager; the aggregate stays red under it
+# (tests/contract/home_isolation.sh, strict). SAFE_TEST_NAMESPACE_PROBE names the program of the namespace check, for the case that holds the refusal.
 safe_test_mask_system_manager() {
   local d real dir uid gid
   local -a targets=() argv=()
@@ -150,9 +152,9 @@ safe_test_mask_system_manager() {
   done
   (( ${#targets[@]} )) || return 0
   [[ "${BASHPID}" == "$$" ]] || return 0
-  if [[ ! -x /usr/bin/unshare || ! -x /usr/bin/mount ]] || ! /usr/bin/unshare -r -m /usr/bin/true 2>/dev/null; then
-    printf 'safe-test: WARNING: no user namespace here, so %s is not masked: a program of this suite that asks the first mise on its PATH can start it\n' "${targets[*]}" >&2
-    return 0
+  if [[ ! -x /usr/bin/unshare || ! -x /usr/bin/mount ]] || ! "${SAFE_TEST_NAMESPACE_PROBE:-/usr/bin/unshare}" -r -m /usr/bin/true 2>/dev/null; then
+    printf 'safe-test: REFUSED: no user namespace can be made here, so %s cannot be masked, and a program of this suite that asks the first mise on its PATH would start it; make user namespaces available, or set SAFE_TEST_REAL_MANAGER=1 to let this run reach the manager of the machine on purpose\n' "${targets[*]}" >&2
+    return 1
   fi
   dir="$(mktemp -d "${TMPDIR:-/tmp}/safe-test-manager-mask.XXXXXX")" || return 1
   cat > "$dir/mise" <<'STANDIN'

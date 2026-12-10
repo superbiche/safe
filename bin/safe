@@ -2111,7 +2111,9 @@ doctor_project_lane_readiness_json() {
 # safe_gate_manager_trust_reading (lib/gate-lib.sh), run by `safe doctor --manager-trust-probe` with the caller's environment and under a
 # deadline (`timeout` puts it in its own process group and ends the manager with it), so that a hanging manager hangs neither doctor nor
 # install.sh. Without `timeout` the manager is looked up and not started. Whatever goes wrong is "not read", with the reason, never "nothing
-# is trusted". One JSON object: .environment.unheld.version_manager_trust.
+# is trusted". One JSON object: .environment.unheld.version_manager_trust. Its paths are the manager's own strings, unchanged; the line
+# print_doctor_human writes shows them, and the manager's own path, as JSON strings whose DEL, C1, zero-width and direction characters are
+# escapes too (`shown`): nothing of a path acts on the terminal, and no character is removed or replaced (review round 1, F1).
 doctor_manager_trust_json() {
   local timeout_bin="" out="" rc=0 deadline="${SAFE_DOCTOR_MANAGER_TRUST_TIMEOUT}"
   local unread='{manager: $kind, manager_path: null, read: false, reason: $why, yes: null, yes_from: null, trusted_config_paths: null}'
@@ -2130,7 +2132,7 @@ doctor_manager_trust_json() {
     return 0
   fi
   if (( rc == 0 )) && jq -e -s 'length == 1 and (.[0] | type == "object"
-      and (.manager | IN("absent", "found", "relative")) and (.read | type == "boolean")
+      and (.manager | IN("absent", "found", "relative", "unknown")) and (.read | type == "boolean")
       and (if .read then (.yes | type == "boolean") and (.trusted_config_paths | type == "array") and all(.trusted_config_paths[]; (.path | type == "string") and (.from | type == "string"))
            else (.manager == "absent" and .reason == null) or (.reason | type == "string") end))' <<<"$out" >/dev/null 2>&1; then
     jq -c . <<<"$out"
@@ -2495,6 +2497,9 @@ print_doctor_human() {
   printf 'safe %s\n' "$SAFE_VERSION"
   printf 'command: safe doctor\n\n'
   jq -r '
+    def shown: tojson | explode | map(if . == 127 or (. >= 128 and . <= 159) or (. >= 8203 and . <= 8207) or (. >= 8232 and . <= 8238) or (. >= 8288 and . <= 8303) or . == 65279 or . == 1564
+        then "\\u" + ([(. / 4096 | floor), ((. / 256 | floor) % 16), ((. / 16 | floor) % 16), (. % 16)] | map("0123456789abcdef"[.:.+1]) | join(""))
+        else ([.] | implode) end) | join("");
     "roots:",
     "  " + (if .roots.source == "record" then "the record " + .roots.record elif .roots.source == "dev-record" then "a development checkout, the record " + .roots.record else "a development checkout: no record, its own .safe-dev-roots (scanners and stores of the operator are never looked for here)" end),
     "  home " + .roots.home + "; config " + .roots.config + "; data " + .roots.data + "; bin " + .roots.bin + "; completions " + .roots.completions + "; cache " + .roots.cache + "; zshrc " + .roots.zshrc,
@@ -2508,12 +2513,12 @@ print_doctor_human() {
     (if (.environment.unheld.loader | length) > 0 then "  NOT HELD, set in this session (acts before any program of safe runs): " + (.environment.unheld.loader | join(", ")) else empty end),
     (if (.environment.unheld.exported_functions | length) > 0 then "  NOT HELD, exported shell functions in this session (a shell started by one of the tools of safe imports them): " + (.environment.unheld.exported_functions | join(", ")) else empty end),
     (.environment.unheld.version_manager_trust // null | if . == null or .manager == "absent" then empty
-      elif .read | not then "  NOT READ, the trust settings of the version manager (mise" + (if .manager_path then " at " + (.manager_path | tojson) else "" end) + "): " + .reason + "; safe cannot say whether it runs a project'"'"'s configuration nobody decided to trust"
+      elif .read | not then "  NOT READ, the trust settings of the version manager (mise" + (if .manager_path then " at " + (.manager_path | shown) else "" end) + "): " + .reason + "; safe cannot say whether it runs a project'"'"'s configuration nobody decided to trust"
       else
         (if .yes then "  NOT HELD, the version manager (mise) answers yes to its own questions (" + (if .yes_from == "MISE_YES" then "MISE_YES in this session" else "its settings" end) + "): it trusts any project'"'"'s configuration without asking, and that configuration runs when any tool behind a shim is used, before safe is asked anything" else empty end),
         (if (.trusted_config_paths | length) > 0 then
           "  NOT HELD, the version manager (mise) trusts every configuration file under: "
-          + ([.trusted_config_paths[0:16][] | .path | tojson] | join(", "))
+          + ([.trusted_config_paths[0:16][] | .path | shown] | join(", "))
           + (if (.trusted_config_paths | length) > 16 then " and " + ((.trusted_config_paths | length) - 16 | tostring) + " more (safe doctor --json lists them)" else "" end)
           + " (" + (if .trusted_config_paths[0].from == "MISE_TRUSTED_CONFIG_PATHS" then "MISE_TRUSTED_CONFIG_PATHS in this session" else "its settings" end) + ")"
           + ": a project'"'"'s configuration there runs when any tool behind a shim is used, before safe is asked anything"

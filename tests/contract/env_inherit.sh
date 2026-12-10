@@ -424,14 +424,21 @@ D="$(mt_row_dir yes_and_path)"; printf 'true\n' > "$D/bin/yes.answer"; printf '[
 mt_check "yes and a path: two lines" '.read and .yes and (.trusted_config_paths | length) == 1' \
   "  NOT HELD, the version manager (mise) answers yes to its own questions (its settings$MT_YES_TAIL|  NOT HELD, the version manager (mise) trusts every configuration file under: \"/srv/code\" (its settings)$MT_TAIL"
 
-# many paths in every form the real manager prints (its own bytes): a space, a colon, a comma, quotes, a newline, a control character; the JSON lists them all, cleaned;
-# the line names 16 and counts the rest
-D="$(mt_row_dir many_forms)"; cp "$ROOT/tests/fixtures/manager-trust/trusted_config_paths.mise-2026.12.5" "$D/bin/paths.answer"; mt_doctor "$L" "$D" "$D/bin"
-mt_check "24 paths in the manager's own forms: all in the JSON, cleaned of control characters; 16 on the line and the count of the rest" \
-  '.read and (.trusted_config_paths | length) == 24 and ([.trusted_config_paths[].path] | index("/ctl[31mred") != null and index("/new line") != null and index("/a b/c") != null and index("/x, y") != null and index("/both'"'"'and\"") != null and index("~/proj") != null and index("/emoji😀") != null)
-   and all(.trusted_config_paths[].path; explode | all(. > 31 and . != 127))' \
-  "  NOT HELD, the version manager (mise) trusts every configuration file under: \"/a b/c\", \"/back\\\\slash\", \"/both'and\\\"\", \"/co:lon\", \"/crx\", \"/ctl[31mred\", \"/delx\", \"/emoji😀\", \"/end\\\"\", \"/lit'''x\", \"/new line\", \"/nl \\\"end\\\"\", \"/nl and\\\"\\\"\\\"three\", \"/nl2 \\\\back\", \"/nlq '\", \"/quo\\\"te\" and 8 more (safe doctor --json lists them) (its settings)$MT_TAIL"
-grep -q $'\e' "$D/a.txt" && fail "doctor, version manager trust: an escape character reached the terminal" || pass "doctor, version manager trust: no control character of a path reaches the terminal"
+# many paths in every form the real manager prints (its own bytes): a space, a colon, a comma, quotes, a newline, a control character. The JSON lists them all, and each is the
+# manager's own string: not one character removed or replaced (review round 1, F1: a path cleaned for the terminal is another path). The line names 16 and counts the rest, each
+# as a JSON string whose DEL is an escape too: nothing of a path acts on the terminal. The expected list and line are written by hand beside the manager's answer.
+MT_FORMS="$ROOT/tests/fixtures/manager-trust/trusted_config_paths.mise-2026.12.5"
+D="$(mt_row_dir many_forms)"; cp "$MT_FORMS" "$D/bin/paths.answer"; mt_doctor "$L" "$D" "$D/bin"
+mt_check "24 paths in the manager's own forms: each one exact in the JSON; 16 on the line as escaped strings, and the count of the rest" \
+  ".read and ([.trusted_config_paths[].path] == $(<"$MT_FORMS.json")) and all(.trusted_config_paths[]; .from == \"settings\")" \
+  "$(<"$MT_FORMS.line")"
+LC_ALL=C grep -q $'[\x01-\x08\x0b-\x1f\x7f]' "$D/a.txt" && fail "doctor, version manager trust: a control character of a path reached the terminal" || pass "doctor, version manager trust: no control character of a path reaches the terminal"
+
+# a direction character and a C1 control in a path: exact in the JSON, escapes on the line (nothing removed, nothing of them raw on the terminal)
+D="$(mt_row_dir direction)"; printf '["/rtl\342\200\256x", "/c1\\u0085y"]\n' > "$D/bin/paths.answer"; mt_doctor "$L" "$D" "$D/bin"
+mt_check "a direction character and a C1 control in a path: exact in the JSON, escapes on the line" '.read and ([.trusted_config_paths[].path] == ["/rtl\u202ex", "/c1\u0085y"])' \
+  "  NOT HELD, the version manager (mise) trusts every configuration file under: \"/rtl\\u202ex\", \"/c1\\u0085y\" (its settings)$MT_TAIL"
+LC_ALL=C grep -q -e $'\342\200\256' -e $'\302\205' "$D/a.txt" && fail "doctor, version manager trust: a direction or C1 character of a path reached the terminal" || pass "doctor, version manager trust: no direction or C1 character of a path reaches the terminal"
 
 # the manager fails, prints what is not a list, prints neither true nor false: not read, with the reason, never "nothing is trusted"
 MT_UNREAD="  NOT READ, the trust settings of the version manager (mise at "
@@ -458,6 +465,32 @@ for rel in empty relative; do
   if [[ ! -e "$MT_PROJ/project-mise.log" ]] && mt_started_ok "$D" 0; then pass "doctor, version manager trust: ${rel} entry: neither the project's mise nor the one after it was started"
   else fail "doctor, version manager trust: ${rel} entry started: project=[$(cat "$MT_PROJ/project-mise.log" 2>/dev/null)] fake=[$(cat "$D/bin/started.log" 2>/dev/null)]"; fi
 done
+
+# the check that tells safe's own wrapper from the manager cannot work (a plain tool it reads with is missing from safe's system PATH; the reporting commands run without it): nothing
+# is looked up, so that safe's own wrapper, first on the caller's PATH as on an installed machine, is never started as the manager (review round 1, F3). With every tool there, the
+# wrapper is skipped and the manager behind it is asked.
+MT_FARM="$MT/sys-farm"; mkdir -p "$MT_FARM"; for b in /usr/bin/*; do ln -s "$b" "$MT_FARM/${b##*/}" 2>/dev/null || true; done; rm -f "$MT_FARM/mise"
+cat > "$MT/wrapper-mise" <<'WRAPPER'
+#!/usr/bin/bash
+# safe-gate-wrapper tool=mise
+printf 'WRAPPER-RAN %s\n' "$*" >> "${BASH_SOURCE[0]%/*}/wrapper.log"
+exit 99
+WRAPPER
+chmod +x "$MT/wrapper-mise"
+LW="$(safe_test_layout "$ROOT" "$W/layout-farm" --strict-env --system-path "$MT_FARM" --roots-under "$W/roots-farm" --operator-home "$RH")" || { fail "layout-farm"; LW=""; }
+if [[ -n "$LW" ]]; then
+  D="$(mt_row_dir wrapper_first)"; mkdir -p "$D/wrap"; cp "$MT/wrapper-mise" "$D/wrap/mise"; mt_doctor "$LW" "$D" "$D/wrap:$D/bin"
+  mt_check "safe's wrapper first on PATH, every plain tool there: it is skipped and the manager behind it is asked" '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == true and .trusted_config_paths == []' ""
+  [[ ! -e "$D/wrap/wrapper.log" ]] && mt_started_ok "$D" 8 && pass "doctor, version manager trust: the wrapper was not started, the manager behind it was asked" || fail "doctor, version manager trust: wrapper first: wrapper=[$(cat "$D/wrap/wrapper.log" 2>/dev/null)] starts=[$(head -c 300 "$D/bin/started.log" 2>/dev/null)]"
+  for tool in head tr; do
+    rm -f "$MT_FARM/$tool"
+    D="$(mt_row_dir "wrapper_no_${tool}")"; mkdir -p "$D/wrap"; cp "$MT/wrapper-mise" "$D/wrap/mise"; mt_doctor "$LW" "$D" "$D/wrap:$D/bin"
+    mt_check "safe's wrapper first on PATH and ${tool} missing: the manager is not looked up, not read, the reason said" '.manager == "unknown" and .manager_path == null and .read == false and .yes == null and .trusted_config_paths == null and (.reason | contains("does not work here"))' \
+      "  NOT READ, the trust settings of the version manager (mise): the check that tells safe's own wrapper from the version manager does not work here (head or tr is missing from safe's system PATH), so the manager was not looked up; safe cannot say whether it runs a project's configuration nobody decided to trust"
+    [[ ! -e "$D/wrap/wrapper.log" ]] && mt_started_ok "$D" 0 && pass "doctor, version manager trust: ${tool} missing: neither safe's wrapper nor the manager behind it was started" || fail "doctor, version manager trust: ${tool} missing: wrapper=[$(cat "$D/wrap/wrapper.log" 2>/dev/null)] starts=[$(head -c 300 "$D/bin/started.log" 2>/dev/null)]"
+    ln -s "/usr/bin/$tool" "$MT_FARM/$tool"
+  done
+fi
 
 # a manager that hangs: the deadline ends it (a layout with a short deadline), doctor answers in time and says why; nothing is left running
 LT="$(safe_test_layout "$ROOT" "$W/layout-trust" --strict-env --seam SAFE_DOCTOR_MANAGER_TRUST_TIMEOUT --roots-under "$W/roots-trust" --operator-home "$RH")" || { fail "layout-trust"; LT=""; }

@@ -1000,7 +1000,10 @@ pass and warnings under `environment.release_follow`.
   (`MISE_YES` in the session, or its settings), and one that names every trusted path when
   its `trusted_config_paths` is not empty (`MISE_TRUSTED_CONFIG_PATHS` in the session, or its
   settings), each saying where it comes from (the line names 16 paths and counts the rest;
-  `safe doctor --json` lists them all in `.environment.unheld.version_manager_trust`).
+  `safe doctor --json` lists them all in `.environment.unheld.version_manager_trust`). A
+  path is the manager's own string in the JSON, not one character removed or replaced; the
+  line shows it as a JSON string whose DEL, C1, zero-width and direction characters are
+  escapes too, so nothing of a path acts on the terminal.
   No path is judged for its width: a path that names one project still trusts a clone
   placed under it. The facts are the manager's own effective answer (`mise settings get
   yes`, `mise settings get trusted_config_paths`; a non-empty environment value wins over
@@ -1013,7 +1016,10 @@ pass and warnings under `environment.release_follow`.
   no program of any project, trusted and tracked ones included, attempt no network
   connection, and write nothing in the manager's directories. A manager that fails, does
   not answer in time, or answers what cannot be read gives one `NOT READ` line with the
-  reason, never silence and never "nothing is trusted"; no manager on `PATH`, no line. Not
+  reason, never silence and never "nothing is trusted"; so does a machine where the check
+  that tells safe's own wrapper from the manager cannot work (`head` or `tr` missing from
+  safe's system `PATH`): nothing is looked up there, so safe's wrapper is never started as
+  the manager. No manager on `PATH`, no line. Not
   reported, on purpose: files trusted one by one (`mise trust`, each a decision of the
   operator's), a trusted file edited afterwards, a linked git worktree, and
   `MISE_GLOBAL_CONFIG_FILE`. The lines change no exit status, refusal or prompt.

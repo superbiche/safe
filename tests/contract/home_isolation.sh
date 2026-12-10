@@ -255,7 +255,7 @@ for d in /usr/local/bin /usr/bin /bin /usr/local/sbin /usr/sbin /sbin; do [[ -f 
 if (( ${#mask_targets[@]} == 0 )); then
   pass 'no system directory holds a mise here: nothing to mask'
 elif [[ -z "${SAFE_TEST_MANAGER_MASKED:-}" ]]; then
-  if [[ "${SAFE_TEST_STRICT:-}" == 1 ]]; then fail "a system mise (${mask_targets[*]}) is not masked in this suite"; else printf '# SKIP: a system mise (%s) is not masked here (no user namespace)\n' "${mask_targets[*]}"; fi
+  if [[ "${SAFE_TEST_STRICT:-}" == 1 ]]; then fail "a system mise (${mask_targets[*]}) is not masked in this suite"; else printf '# SKIP: a system mise (%s) is not masked here (this run was given the real manager on purpose, SAFE_TEST_REAL_MANAGER=1)\n' "${mask_targets[*]}"; fi
 else
   mask_ok=1
   for t in "${mask_targets[@]}"; do
@@ -266,6 +266,15 @@ else
   [[ "$(/usr/bin/id -u)" == "$(stat -c %u "$SAFE_TEST_ROOT")" ]] || mask_ok=0
   (( mask_ok )) && pass "every system mise (${mask_targets[*]}) is the stand-in under any PATH: it answers the two trust questions as a manager that trusts file by file, refuses the rest (127), and the suite runs as its own user" \
     || fail "the system mise is not masked as it should be (${mask_targets[*]})"
+fi
+# Where no user namespace can be made, the isolation refuses instead of running unmasked (review round 1, F2); SAFE_TEST_REAL_MANAGER=1 is the deliberate way out.
+if (( ${#mask_targets[@]} )); then
+  mask_probe='. "$1"; safe_test_mask_system_manager; printf "rc=%s\n" "$?"'
+  mask_out="$(env -u SAFE_TEST_MANAGER_MASKED -u SAFE_TEST_ISOLATION_KEEP_TOOLS -u SAFE_TEST_REAL_MANAGER SAFE_TEST_NAMESPACE_PROBE=/usr/bin/false /usr/bin/bash -c "$mask_probe" _ "$ROOT/tests/lib/test-isolation.sh" 2>&1)"
+  if [[ "$mask_out" == 'safe-test: REFUSED: no user namespace can be made here, so '*' cannot be masked, '*'SAFE_TEST_REAL_MANAGER=1 '*$'\n''rc=1' ]]; then pass 'no user namespace: the isolation refuses with one line that names the way out, and the suite does not run'
+  else fail "no user namespace: the isolation did not refuse: $mask_out"; fi
+  mask_out="$(env -u SAFE_TEST_MANAGER_MASKED -u SAFE_TEST_ISOLATION_KEEP_TOOLS SAFE_TEST_REAL_MANAGER=1 SAFE_TEST_NAMESPACE_PROBE=/usr/bin/false /usr/bin/bash -c "$mask_probe" _ "$ROOT/tests/lib/test-isolation.sh" 2>&1)"
+  [[ "$mask_out" == 'rc=0' ]] && pass 'no user namespace and SAFE_TEST_REAL_MANAGER=1: the run goes on, on that word' || fail "SAFE_TEST_REAL_MANAGER=1 without a namespace: $mask_out"
 fi
 grep -Eq '^safe_test_setup_isolation aggregate \|\| exit 1$' "$ROOT/tests/run-all.sh" && pass 'the aggregate is not masked: a live suite it starts can keep the real manager' || fail 'the aggregate does not pass `aggregate` to the isolation'
 grep -Eq '^SAFE_TEST_REAL_MANAGER=1$' "$ROOT/tests/live/lane_manager_answer.sh" && pass 'the live probe of the manager opts out of the mask' || fail 'tests/live/lane_manager_answer.sh does not opt out of the mask'

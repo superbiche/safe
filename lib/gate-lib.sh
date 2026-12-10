@@ -5948,10 +5948,20 @@ safe_gate_manager_trust_ask() {
 # found through an empty or relative entry: "relative", nothing started. Its own effective answer for two settings is the one truth: `yes`
 # (it answers its own questions, trust included) and `trusted_config_paths` (every configuration file under them is trusted); the caller's
 # MISE_YES and MISE_TRUSTED_CONFIG_PATHS are read only to say where that answer comes from (the manager takes a non-empty one over its
-# configuration files, measured). Anything unexpected is "not read", with the reason, never "nothing is trusted". Paths are cleaned of
-# control characters. $1 "lookup": the manager is looked up and never started (doctor has no deadline to start it under).
+# configuration files, measured). Anything unexpected is "not read", with the reason, never "nothing is trusted". The paths are the
+# manager's own strings, unchanged: a path made safe for a terminal by removing a character is another path (review round 1, F1), so it
+# is doctor's line that shows them with escapes (print_doctor_human). $1 "lookup": the manager is looked up and never started (doctor
+# has no deadline to start it under). The lookup skips safe's own wrapper by its marker (safe_gate_is_wrapper), and that check answers
+# "not a wrapper" for every file when a plain tool it reads with is missing (head, tr: the reporting commands run without them): the
+# check is tried first on a wrapper's own two lines, and when it does not know them nothing is looked up, so that safe's wrapper is
+# never started as the manager (review round 1, F3): "unknown", not read.
 safe_gate_manager_trust_reading() {
   local mode="${1:-ask}" manager="" mrc=0 why="" yes="" paths_json="" yes_from="" paths_from=""
+  if ! safe_gate_is_wrapper /dev/stdin <<<$'#!/usr/bin/bash\n# safe-gate-wrapper self-test tool=mise' 2>/dev/null; then
+    jq -cn --arg why "the check that tells safe's own wrapper from the version manager does not work here (head or tr is missing from safe's system PATH), so the manager was not looked up" \
+      '{manager: "unknown", manager_path: null, read: false, reason: $why, yes: null, yes_from: null, trusted_config_paths: null}'
+    return 0
+  fi
   safe_gate_resolve_manager manager || mrc=$?
   if (( mrc == 1 )); then
     jq -cn '{manager: "absent", manager_path: null, read: false, reason: null, yes: null, yes_from: null, trusted_config_paths: null}'
@@ -5985,9 +5995,8 @@ safe_gate_manager_trust_reading() {
   paths_from=settings
   [[ -z "$(safe_caller_val MISE_TRUSTED_CONFIG_PATHS)" ]] || paths_from=MISE_TRUSTED_CONFIG_PATHS
   jq -cn --arg m "${manager}" --argjson yes "${yes}" --arg yes_from "${yes_from}" --argjson paths "${paths_json}" --arg paths_from "${paths_from}" '
-    def clean: gsub("[\u0000-\u0008\u000b-\u001f\u007f\u0080-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\u061c]"; "") | gsub("[\t\n]"; " ");
     {manager: "found", manager_path: $m, read: true, reason: null, yes: $yes, yes_from: (if $yes_from == "" then null else $yes_from end),
-     trusted_config_paths: ($paths | map({path: clean, from: $paths_from}))}'
+     trusted_config_paths: ($paths | map({path: ., from: $paths_from}))}'
 }
 
 safe_gate_lane_resolve_runtime() {
