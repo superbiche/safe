@@ -89,6 +89,13 @@ would ask the manager for one, refuses the same way, and `safe run link` is one
 more way out there. An executable the caller may run and not read is never in
 that case: it cannot be one of safe's wrappers, so it is the real tool.
 
+The copy `install.sh` moved aside (`<tool>.original` beside the wrapper, for a
+tool whose only installation sat at the wrapper's path) is read the same way
+before a lookup falls back to it. One that is itself one of safe's wrappers is
+never the tool. One that cannot be read is refused by name when no tool is
+further along `PATH`, and the line then says to make the file readable, not to
+take its directory out of `PATH`: safe's wrappers are in that directory.
+
 ## Behavior
 
 A wrapper execs `safe gate <tool> -- "$@"`, which runs a check or scan, then

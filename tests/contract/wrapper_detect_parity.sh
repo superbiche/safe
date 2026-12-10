@@ -358,6 +358,66 @@ else
   fail "the delegate behind a manager's shim: got [$delegate_reads] ran=[$(cat "$tmp/mgr/ran.log" 2>/dev/null)]"
 fi
 
+# The displaced copy (review round 2, G1). install.sh moves a tool whose only installation sits at the wrapper's path to
+# <tool>.original, and the lookup falls back to it when no tool is further along PATH. It is a candidate like any other: read
+# before it is returned. It was returned after a test of -f and -x only.
+mkdir -p "$tmp/disp" "$tmp/disp2" "$tmp/dispreal"
+printf '#!/usr/bin/bash -p\n# safe-gate-wrapper v1 tool=uv\nexit 98\n' > "$tmp/disp/uv"
+cp "$tmp/cand/go" "$tmp/disp/uv.original"
+cp "$tmp/disp/uv" "$tmp/disp2/uv"
+cp "$tmp/disp/uv" "$tmp/disp2/uv.original"
+cp "$tmp/cand/go" "$tmp/dispreal/uv"
+chmod +x "$tmp/disp/uv" "$tmp/disp/uv.original" "$tmp/disp2/uv" "$tmp/disp2/uv.original" "$tmp/dispreal/uv"
+second_read_fails='reads=0; read() { local a; for a in "$@"; do if [[ "$a" == -u ]]; then reads=$((reads + 1)); (( reads != 2 )) || return 1; fi; done; builtin read "$@"; }'
+disp_clean="$( (
+  eval "$counted_read"
+  unset SAFE_CALLER_PATH
+  PATH="$tmp/disp"
+  rc=0; found=""; safe_gate_resolve_real_into found uv || rc=$?
+  printf 'alone:%s:[%s]:reads=%s ' "$rc" "$found" "$reads"
+  PATH="$tmp/disp:$tmp/dispreal"
+  rc=0; found=""; safe_gate_resolve_real_into found uv || rc=$?
+  printf 'before-a-tool:%s:[%s]' "$rc" "$found"
+) 2>&1 )"
+if [[ "$disp_clean" == "alone:0:[$tmp/disp/uv.original]:reads=2 before-a-tool:0:[$tmp/dispreal/uv]" ]]; then
+  pass "a displaced copy that was read and is not a wrapper is the fallback, and a tool further along PATH still wins"
+else
+  fail "the displaced copy with clean reads: got [$disp_clean]"
+fi
+disp_wrapper="$( (
+  unset SAFE_CALLER_PATH
+  PATH="$tmp/disp2"
+  rc=0; found=""; safe_gate_resolve_real_into found uv || rc=$?
+  printf 'real:%s:[%s] ' "$rc" "$found"
+  rc=0; d_real="" d_argv0=""; safe_gate_resolve_delegate uv d_real d_argv0 2>/dev/null || rc=$?
+  printf 'delegate:%s:[%s]' "$rc" "$d_real"
+) 2>&1 )"
+if [[ "$disp_wrapper" == "real:1:[] delegate:127:[]" ]]; then
+  pass "a displaced copy that is itself one of safe's wrappers is never the tool (lookup 1, delegate 127)"
+else
+  fail "a wrapper at <tool>.original: got [$disp_wrapper]"
+fi
+disp_unread="$( (
+  unset SAFE_CALLER_PATH
+  PATH="$tmp/disp"
+  eval "$second_read_fails"
+  rc=0; found=""; safe_gate_resolve_real_into found uv || rc=$?
+  printf 'real:%s:[%s]:[%s] ' "$rc" "$found" "$SAFE_GATE_UNCLASSIFIED_CANDIDATE"
+  eval "$second_read_fails"
+  rc=0; err="$(safe_gate_resolve_delegate uv d_real d_argv0 2>&1 >/dev/null)" || rc=$?
+  printf 'delegate:%s:[%s] ' "$rc" "$err"
+  PATH="$tmp/disp:$tmp/dispreal"
+  eval "$second_read_fails"
+  rc=0; found=""; safe_gate_resolve_real_into found uv || rc=$?
+  printf 'before-a-tool:%s:[%s]' "$rc" "$found"
+) 2>&1 )"
+want_unread="real:3:[]:[$tmp/disp/uv.original] delegate:100:[safe: BLOCKED uv — $tmp/disp/uv.original could not be read, so safe cannot tell its own wrapper from the real uv, which was moved aside there when safe was installed; nothing was started; run the command again, and if that file still cannot be read, make it readable; details: safe explain] before-a-tool:0:[$tmp/dispreal/uv]"
+if [[ "$disp_unread" == "$want_unread" && ! -e "$tmp/disp/ran.log" ]]; then
+  pass "a displaced copy whose read failed is neither returned nor started, the refusal names it and does not say to take safe's own directory out of PATH, and a tool further along PATH is still the answer"
+else
+  fail "a displaced copy whose read failed: got [$disp_unread] ran=[$(cat "$tmp/disp/ran.log" 2>/dev/null)]"
+fi
+
 # safe-run's own lookup of the manager, and what it says (review round 1, F3 and N2).
 run_failed="$( (
   eval "$failing_read"

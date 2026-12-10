@@ -272,13 +272,22 @@ safe_gate_as_delegate() {
 # (review round 1, F2: a second read that failed made a shim an ordinary wrapper, and the lookup went on to the next npm on PATH).
 # SAFE_GATE_RESOLVED_MANAGER_SHIM is 1 when the tool found is a manager's shim (a wrapper whose marker says tool=mise), so that the
 # caller does not read the file again to know it.
+# The displaced copy (<tool>.original beside a wrapper) is a candidate like any other (review round 2, G1): it is read before it is
+# the fallback. One that is itself a wrapper is never the tool (starting it would start the gate again) and is passed over as a
+# wrapper on PATH is. One that could not be read is neither the fallback nor passed over for a later copy: when no tool is further
+# along PATH the lookup returns 3 and names it, with SAFE_GATE_UNCLASSIFIED_DISPLACED at 1 (the line that refuses must not say to
+# take its directory out of PATH: that directory is the one safe's wrappers are in). A tool further along PATH is the answer
+# whatever the copy is, as it always was, so an unread copy changes nothing then.
 SAFE_GATE_UNCLASSIFIED_CANDIDATE=""
+SAFE_GATE_UNCLASSIFIED_DISPLACED=0
 SAFE_GATE_RESOLVED_MANAGER_SHIM=0
 safe_gate_resolve_real_into() {
   local _rr_out="$1" _rr_tool="$2" _rr_dir _rr_candidate _rr_rest _rr_rc _rr_l1 _rr_l2 _rr_marker _rr_displaced=""
+  local _rr_displaced_unread="" _rr_orc
   local -a _rr_dirs=()
   printf -v "$_rr_out" '%s' ""
   SAFE_GATE_UNCLASSIFIED_CANDIDATE=""
+  SAFE_GATE_UNCLASSIFIED_DISPLACED=0
   SAFE_GATE_RESOLVED_MANAGER_SHIM=0
 
   if [[ "${3:-}" == every-entry ]]; then
@@ -321,8 +330,15 @@ safe_gate_resolve_real_into() {
       # ~/.local/bin/uv). Remember it and keep walking: a real tool further
       # along PATH — a mise shim, say — must still win, so per-project versions
       # are never overridden by the displaced copy.
-      if [[ -z "$_rr_displaced" && -f "${_rr_candidate}.original" && -x "${_rr_candidate}.original" ]]; then
-        _rr_displaced="${_rr_candidate}.original"
+      # The copy is read before it is remembered (review round 2, G1): see above.
+      if [[ -z "$_rr_displaced" && -z "$_rr_displaced_unread" && -f "${_rr_candidate}.original" && -x "${_rr_candidate}.original" ]]; then
+        _rr_orc=0 _rr_l1="" _rr_l2=""
+        safe_gate_read_wrapper_header "${_rr_candidate}.original" _rr_l1 _rr_l2 || _rr_orc=$?
+        if (( _rr_orc != 0 && _rr_orc != 1 )); then
+          _rr_displaced_unread="${_rr_candidate}.original"
+        elif (( _rr_orc == 1 )) || [[ "$_rr_l1" != *'# safe-gate-wrapper'* && "$_rr_l2" != *'# safe-gate-wrapper'* ]]; then
+          _rr_displaced="${_rr_candidate}.original"
+        fi
       fi
       continue
     fi
@@ -330,6 +346,11 @@ safe_gate_resolve_real_into() {
     return 0
   done
 
+  if [[ -n "$_rr_displaced_unread" ]]; then
+    SAFE_GATE_UNCLASSIFIED_CANDIDATE="$_rr_displaced_unread"
+    SAFE_GATE_UNCLASSIFIED_DISPLACED=1
+    return 3
+  fi
   [[ -n "$_rr_displaced" ]] || return 1
   printf -v "$_rr_out" '%s' "$_rr_displaced"
 }
@@ -372,10 +393,16 @@ safe_gate_manager_relative_refuse() {
 # SAFE_GATE_UNCLASSIFIED_CANDIDATE. The line names the file, as a shell word so that no byte of its path acts on the terminal, and
 # says the way through: nothing can be started "anyway" here (a file that cannot be read cannot be told from safe's own wrapper, and
 # a script that cannot be read cannot run), so the way through is the operator's own act on the file or on PATH. $1: the tool
-# that was looked up.
+# that was looked up. For a displaced copy (SAFE_GATE_UNCLASSIFIED_DISPLACED, review round 2, G1) the line says what the file is
+# and does not say to take its directory out of PATH: safe's wrappers are in that directory, and the tool would then run ungated.
 safe_gate_unclassified_refusal() {
   local LC_ALL=C _shown=""
   printf -v _shown '%q' "${SAFE_GATE_UNCLASSIFIED_CANDIDATE}"
+  if (( SAFE_GATE_UNCLASSIFIED_DISPLACED == 1 )); then
+    SAFE_GATE_DELEGATE_REFUSAL="${_shown} could not be read, so safe cannot tell its own wrapper from the real $1, which was moved aside there when safe was installed"
+    SAFE_GATE_DELEGATE_REFUSAL_TAIL="${SAFE_GATE_DELEGATE_REFUSAL}; nothing was started; run the command again, and if that file still cannot be read, make it readable; details: safe explain"
+    return 0
+  fi
   SAFE_GATE_DELEGATE_REFUSAL="${_shown} could not be read, so safe cannot tell its own wrapper from the real $1"
   SAFE_GATE_DELEGATE_REFUSAL_TAIL="${SAFE_GATE_DELEGATE_REFUSAL}; nothing was started; run the command again, and if that file still cannot be read, make it readable or take its directory out of PATH; details: safe explain"
 }
