@@ -59,10 +59,22 @@ done
 
 # lint_path_reads <file>: no program reads the PATH it was started with as a lookup path: `$PATH` / `${PATH` appears only where it names the caller's PATH (the accessor,
 # the block), in text sent to a remote or login shell (a script, a ssh string, a jq program), in the text of the generated mise wrapper (it runs as the
-# caller's own shim and walks the caller's PATH for the real manager: `__p="${PATH-}:"`, ticket 2888), or in a comment
+# caller's own shim and walks the caller's PATH for the real manager: `__p="${PATH-}:"`, ticket 2888), or in a comment.
+# Two lines more, whole and as they are (ticket 2881): where the Node an older npm route holds for a launcher is put first on
+# the PATH the delegate is given back. Each reads PATH once the caller's environment is restored (after
+# safe_caller_env_restore delegate; in the text of the bash that starts a launcher's run), so what it reads is the caller's
+# PATH, in its place, and nothing is looked up through it by the gate. Built from the accessor instead, the value went
+# through a command substitution and lost a trailing newline: a PATH whose last entry is a directory named by a newline then
+# ended in an empty entry, the current directory (the check after the third review, F5). A line close to one of them is seen.
+IFS= read -r -d '' PATH_READS_HELD_NODE <<'LINES' || true
+    PATH="${route_node_dir}${PATH:+:${PATH}}"
+        launch+=("${BASH}" --norc --noprofile -p -c 'PATH="$1${PATH:+:${PATH}}"; export PATH; shift; exec "$@"' safe-gate "${node_dir}")
+LINES
 lint_path_reads() {
+  local hit
   grep -nE '\$\{?PATH\b' "$1" | grep -vE '^[0-9]+:[[:space:]]*#' \
-    | grep -vE 'SAFE_CALLER_PATH|DETECT_EXTRA|ssh_batch|run_machine_capture|PATH="\$scanner_dir:\$PATH"|repair: PATH=|^[0-9]+:  __p="\$\{PATH-\}:"$' || true
+    | grep -vE 'SAFE_CALLER_PATH|DETECT_EXTRA|ssh_batch|run_machine_capture|PATH="\$scanner_dir:\$PATH"|repair: PATH=|^[0-9]+:  __p="\$\{PATH-\}:"$' \
+    | while IFS= read -r hit; do grep -qxF -- "${hit#*:}" <<<"${PATH_READS_HELD_NODE}" || printf '%s\n' "$hit"; done || true
 }
 for f in "${ALL_CODE[@]}"; do
   out="$(lint_path_reads "$ROOT/$f")"
@@ -71,6 +83,9 @@ for f in "${ALL_CODE[@]}"; do
   { cat "$ROOT/$f"; printf '\nx="$PATH:/opt"\n'; } > "$mutant"
   [[ -n "$(lint_path_reads "$mutant")" ]] && pass "lint mutation: a read of \$PATH put in $f is seen" || fail "lint mutation: a read of \$PATH put in $f is not seen"
 done
+mutant="$TEST_ROOT/pathread-near-admitted"
+printf '    PATH="${route_node_dir}${PATH:+:${PATH}}:/opt"\n  PATH="${route_node_dir}${PATH:+:${PATH}}"\n' > "$mutant"
+[[ "$(lint_path_reads "$mutant" | wc -l)" -eq 2 ]] && pass "lint mutation: a line close to an admitted read of \$PATH is seen" || fail "lint mutation: a line close to an admitted read of \$PATH is not seen"
 
 # the constants: SAFE_SYSTEM_PATH is assigned once per program, to the two system directories; the floor is assigned once
 for f in "${SCRIPTS[@]}"; do

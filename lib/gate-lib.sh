@@ -379,12 +379,12 @@ safe_gate_exec_real() {
 
   # The real command of npm dedupe / npm prune on the older differential path runs with the Node and npm the route pinned and
   # judged with (ticket 2881); only that route sets the pin.
-  local route_path=""
+  local route_node_dir=""
   if [[ "$tool" == "npm" ]] && safe_gate_npm_route_pinned; then
     real="${SAFE_GATE_NPM_ROUTE_RUN[0]}"
     set -- "${SAFE_GATE_NPM_ROUTE_RUN[@]:1}" "$@"
     # A launcher started as it is: the Node the route holds for it, first on the PATH the real command gets (below).
-    route_path="$(safe_gate_npm_route_path)" || route_path=""
+    route_node_dir="$(safe_gate_npm_route_node_dir)" || route_node_dir=""
   else
     safe_gate_resolve_delegate "$tool" real exec_argv0 || exit $?
   fi
@@ -396,8 +396,8 @@ safe_gate_exec_real() {
   local env_exe
   env_exe="$(command -v env)" || exit 127
   safe_caller_env_restore delegate
-  if [[ -n "${route_path}" ]]; then
-    PATH="${route_path}"
+  if [[ -n "${route_node_dir}" ]]; then
+    PATH="${route_node_dir}${PATH:+:${PATH}}"
     export PATH
   fi
 
@@ -3669,15 +3669,6 @@ safe_gate_npm_route_node_hold_start() {
   fi
   SAFE_GATE_NPM_ROUTE_NODE_HOLD=("${dir}" "${fd}")
 }
-# The PATH of a launcher the route starts as it is, and of the real command then: the held directory, then the caller's PATH
-# as it came (safe_caller_path: the PATH the delegate is given back; this library reads no other). Prints nothing and returns 1
-# when the route holds no Node.
-safe_gate_npm_route_path() {
-  local dir="" caller=""
-  dir="$(safe_gate_npm_route_node_dir)" || return 1
-  caller="$(safe_caller_path)"
-  printf '%s' "${dir}${caller:+:${caller}}"
-}
 # Whether this process holds one: an array of its own, never a value a process inherited.
 safe_gate_npm_route_node_hold_ours() {
   local declared
@@ -5439,14 +5430,14 @@ safe_gate_npm_delegate_run() {
     safe_gate_npm_scrub_script_env
     safe_gate_prepare_delegate_env
     local -a launch=() env_u=()
-    local scrub_name route_path=""
+    local scrub_name node_dir=""
     for scrub_name in ${SAFE_GATE_ENV_SCRUB[@]+"${SAFE_GATE_ENV_SCRUB[@]}"}; do env_u+=(-u "${scrub_name}"); done
     (( ${#env_u[@]} == 0 )) || launch=("$(command -v env)" "${env_u[@]}")
     if (( pinned )); then
       # A launcher started as it is: the Node the route holds for it comes first on its PATH, set once the caller's
       # environment is back (one bash, as for an argv0).
-      if route_path="$(safe_gate_npm_route_path)"; then
-        launch+=("${BASH}" --norc --noprofile -p -c 'PATH="$1"; export PATH; shift; exec "$@"' safe-gate "${route_path}")
+      if node_dir="$(safe_gate_npm_route_node_dir)"; then
+        launch+=("${BASH}" --norc --noprofile -p -c 'PATH="$1${PATH:+:${PATH}}"; export PATH; shift; exec "$@"' safe-gate "${node_dir}")
       fi
       launch+=("${SAFE_GATE_NPM_ROUTE_RUN[@]}")
     elif [[ -n "${argv0}" ]]; then

@@ -1435,7 +1435,7 @@ run_zsh() {
     cd "${WORK_DIR}" || exit 99
     ROOT_DIR="${ROOT_DIR}" \
     HOME="${SAFE_INSTALL_HOME:-${HOME_DIR}}" \
-    PATH="${SAFE_TEST_SHIMS:+${SAFE_TEST_SHIMS}:}${WRAPPER_DIR}:${SAFE_TEST_PATH_MID:+${SAFE_TEST_PATH_MID}:}${NODE_BIN:+${NODE_BIN}:}${BIN_DIR}:/usr/bin:/bin" \
+    PATH="${SAFE_TEST_SHIMS:+${SAFE_TEST_SHIMS}:}${WRAPPER_DIR}:${SAFE_TEST_PATH_MID:+${SAFE_TEST_PATH_MID}:}${NODE_BIN:+${NODE_BIN}:}${BIN_DIR}:/usr/bin:/bin${SAFE_TEST_PATH_TAIL:+:${SAFE_TEST_PATH_TAIL}}" \
     SAFE_INSTALL_REAL_AUDIT="${CASE_DIR}/real/safe-audit" \
     SAFE_INSTALL_COMMAND_LOG="${LOG_FILE}" \
     SAFE_INSTALL_TEST_SCRIPT="${SAFE_INSTALL_TEST_SCRIPT:-}" \
@@ -5529,11 +5529,16 @@ case_npm_lockdiff_real_command_children_find_the_same_tools() {
   # with a plain npm whose Node directory also holds npm (the Node's directory first would have found that npm, not the wrapper).
   # With a launcher that is a program of its own (`activate`), one directory does come first, the one that holds the launcher's
   # Node and nothing else: `node` by name is found there and is the same Node; every gated tool is found where it was.
-  local verb label cli tools shape
-  for shape in plain activate; do
+  # The rest of the PATH is the caller's byte for byte (`activate-tail`, the check after the third review, F5): its last
+  # entry is a directory named by a newline, and it still is for the real command. Carried through a command substitution,
+  # that byte was lost and the PATH ended in an empty entry, the current directory, which is the project's.
+  local verb label cli tools shape tail
+  for shape in plain activate activate-tail; do
   for verb in dedupe prune; do
     label="$FUNCNAME (${verb}, ${shape})"
-    lockdiff_pin_setup "${verb}" "${shape}" "children"
+    tail=""
+    [[ "${shape}" != activate-tail ]] || tail=$'\n'
+    lockdiff_pin_setup "${verb}" "${shape%-tail}" "children${tail:+-tail}"
     cli="${NODE_DIR}/lib/node_modules/npm/bin"
     mkdir -p "${cli}/real"
     mv "${cli}/npm-cli.js" "${cli}/real/npm-cli.js"
@@ -5541,7 +5546,7 @@ case_npm_lockdiff_real_command_children_find_the_same_tools() {
       printf '#!/usr/bin/env node\n__log=%q\n' "${LOG_FILE}"
       cat <<'CHILD'
 if [[ "${1:-}" == dedupe || "${1:-}" == prune ]]; then
-  printf 'CHILD_TOOLS\t%s\t%s\t%s\t%s\t%s\n' "$(type -P npm)" "$(type -P pip)" "$(type -P cargo)" "$(type -P node)" "$(/usr/bin/readlink -f -- "$(type -P node)")" >> "${__log}"
+  printf 'CHILD_TOOLS\t%s\t%s\t%s\t%s\t%s\t%q\n' "$(type -P npm)" "$(type -P pip)" "$(type -P cargo)" "$(type -P node)" "$(/usr/bin/readlink -f -- "$(type -P node)")" "${PATH: -6}" >> "${__log}"
 fi
 # started through npm's link at d110883, by the Node since: the stub beside the file itself either way
 __self="$(realpath -- "${BASH_SOURCE[0]}")"
@@ -5549,15 +5554,19 @@ exec bash "${__self%/*}/real/npm-cli.js" "$@"
 CHILD
     } > "${cli}/npm-cli.js"
     chmod +x "${cli}/npm-cli.js"
-    lockdiff_pin_run "${verb}"
+    lockdiff_pin_run "${verb}" ${tail:+"SAFE_TEST_PATH_TAIL=${tail}"}
     assert_status 0 "${label}" || return
     tools="$(grep '^CHILD_TOOLS' "${LOG_FILE}")"
     if [[ "${shape}" == plain ]]; then
-      [[ "${tools}" == $'CHILD_TOOLS\t'"${WRAPPER_DIR}/npm"$'\t'"${WRAPPER_DIR}/pip"$'\t'"${WRAPPER_DIR}/cargo"$'\t'"${NODE_BIN}/node"$'\t'"${NODE_BIN}/node" ]] \
+      [[ "${tools}" == $'CHILD_TOOLS\t'"${WRAPPER_DIR}/npm"$'\t'"${WRAPPER_DIR}/pip"$'\t'"${WRAPPER_DIR}/cargo"$'\t'"${NODE_BIN}/node"$'\t'"${NODE_BIN}/node"$'\t''n:/bin' ]] \
         || { printf '%s\n' "${tools}" >&2; fail "${label}: a child of the real command finds other tools"; return 1; }
-    else
-      [[ "${tools}" == $'CHILD_TOOLS\t'"${WRAPPER_DIR}/npm"$'\t'"${WRAPPER_DIR}/pip"$'\t'"${WRAPPER_DIR}/cargo"$'\t'*/safe-gate-node.*/node$'\t'"${NODE_BIN}/node" ]] \
+    elif [[ "${shape}" == activate ]]; then
+      [[ "${tools}" == $'CHILD_TOOLS\t'"${WRAPPER_DIR}/npm"$'\t'"${WRAPPER_DIR}/pip"$'\t'"${WRAPPER_DIR}/cargo"$'\t'*/safe-gate-node.*/node$'\t'"${NODE_BIN}/node"$'\t''n:/bin' ]] \
         || { printf '%s\n' "${tools}" >&2; fail "${label}: a child of the real command finds other tools, or not the launcher's Node first"; return 1; }
+    else
+      # the last six bytes of the child's PATH, as `printf %q` writes them: "/bin:" and the newline
+      [[ "${tools}" == $'CHILD_TOOLS\t'"${WRAPPER_DIR}/npm"$'\t'"${WRAPPER_DIR}/pip"$'\t'"${WRAPPER_DIR}/cargo"$'\t'*/safe-gate-node.*/node$'\t'"${NODE_BIN}/node"$'\t'"\$'/bin:\\n'" ]] \
+        || { printf '%s\n' "${tools}" >&2; fail "${label}: the end of the caller's PATH did not reach a child of the real command as it came"; return 1; }
     fi
   done
   done
