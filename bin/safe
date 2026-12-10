@@ -328,6 +328,10 @@ SAFE_DEADLINE_DEFAULT_FLOORS=1   # 0 only in the copy a test lays out with --flo
 # Deadline (seconds) for the npm project lane readiness reading in `safe doctor` (ticket 2831, F2).
 # Overridden only in test layouts via `safe_test_layout --seam SAFE_DOCTOR_LANE_READINESS_TIMEOUT`.
 SAFE_DOCTOR_LANE_READINESS_TIMEOUT=15
+# Deadline (seconds) for the version manager's trust reading in `safe doctor` (ticket 2884): two short questions to the manager, which answer
+# in milliseconds; a hanging manager must hang neither doctor nor install.sh. Overridden only in test layouts via
+# `safe_test_layout --seam SAFE_DOCTOR_MANAGER_TRUST_TIMEOUT`.
+SAFE_DOCTOR_MANAGER_TRUST_TIMEOUT=5
 safe_deadlines_normalize() {
   local name value floor default
   for name in SAFE_AUDIT_SOCKET_TIMEOUT SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT SAFE_INSTALL_TIMEOUT_SECONDS SAFE_HOST_ALLOW_REVIEW_TIMEOUT SAFE_RUN_PREFLIGHT_TIMEOUT SAFE_AUDIT_SSH_CONNECT_TIMEOUT; do
@@ -2103,6 +2107,40 @@ doctor_project_lane_readiness_json() {
   fi
 }
 
+# What the version manager trusts without a decision of the operator (ticket 2884), for doctor: the reading itself is
+# safe_gate_manager_trust_reading (lib/gate-lib.sh), run by `safe doctor --manager-trust-probe` with the caller's environment and under a
+# deadline (`timeout` puts it in its own process group and ends the manager with it), so that a hanging manager hangs neither doctor nor
+# install.sh. Without `timeout` the manager is looked up and not started. Whatever goes wrong is "not read", with the reason, never "nothing
+# is trusted". One JSON object: .environment.unheld.version_manager_trust. Its paths are the manager's own strings, unchanged; the line
+# print_doctor_human writes shows them, and the manager's own path, as JSON strings whose DEL, C1, zero-width and direction characters are
+# escapes too (`shown`): nothing of a path acts on the terminal, and no character is removed or replaced (review round 1, F1).
+doctor_manager_trust_json() {
+  local timeout_bin="" out="" rc=0 deadline="${SAFE_DOCTOR_MANAGER_TRUST_TIMEOUT}"
+  local unread='{manager: $kind, manager_path: null, read: false, reason: $why, yes: null, yes_from: null, trusted_config_paths: null}'
+  if ! gate_lib_path >/dev/null; then
+    jq -cn --arg kind unknown --arg why "the safe gate library is not beside safe (rerun install.sh), so the version manager was not looked up" "$unread"
+    return 0
+  fi
+  timeout_bin="$(command -v timeout 2>/dev/null)" || timeout_bin=""
+  if [[ -z "$timeout_bin" || ! -x "$timeout_bin" ]]; then
+    out="$(safe_exec "$SAFE_DIR/safe" doctor --manager-trust-probe lookup </dev/null 2>/dev/null)" || rc=$?
+  else
+    out="$(safe_exec "$timeout_bin" --kill-after=2s "${deadline}s" "$SAFE_DIR/safe" doctor --manager-trust-probe </dev/null 2>/dev/null)" || rc=$?
+  fi
+  if (( rc == 124 || rc == 137 )); then
+    jq -cn --arg kind found --arg why "the version manager did not answer within ${deadline}s" "$unread"
+    return 0
+  fi
+  if (( rc == 0 )) && jq -e -s 'length == 1 and (.[0] | type == "object"
+      and (.manager | IN("absent", "found", "relative", "unknown")) and (.read | type == "boolean")
+      and (if .read then (.yes | type == "boolean") and (.trusted_config_paths | type == "array") and all(.trusted_config_paths[]; (.path | type == "string") and (.from | type == "string"))
+           else (.manager == "absent" and .reason == null) or (.reason | type == "string") end))' <<<"$out" >/dev/null 2>&1; then
+    jq -c . <<<"$out"
+  else
+    jq -cn --arg kind unknown --arg why "the reading of the version manager's trust settings failed" "$unread"
+  fi
+}
+
 doctor_payload_json() {
   command -v jq >/dev/null 2>&1 || die "doctor requires jq"
 
@@ -2299,7 +2337,7 @@ doctor_payload_json() {
     --arg data_dir "$base_data" \
     --argjson roots "$(safe_roots_json)" \
     --argjson components "$(safe_components_json)" \
-    --argjson environment_inputs "$(safe_environment_json)" \
+    --argjson environment_inputs "$(safe_environment_json "$(doctor_manager_trust_json)")" \
     --argjson ignored_variables "$(jq -cn '$ARGS.positional' --args ${SAFE_IGNORED_VARIABLES[@]+"${SAFE_IGNORED_VARIABLES[@]}"})" \
     --argjson safe_path "$paths_safe_json" \
     --argjson safe_run_path "$paths_run_json" \
@@ -2459,6 +2497,9 @@ print_doctor_human() {
   printf 'safe %s\n' "$SAFE_VERSION"
   printf 'command: safe doctor\n\n'
   jq -r '
+    def shown: tojson | explode | map(if . == 127 or (. >= 128 and . <= 159) or (. >= 8203 and . <= 8207) or (. >= 8232 and . <= 8238) or (. >= 8288 and . <= 8303) or . == 65279 or . == 1564
+        then "\\u" + ([(. / 4096 | floor), ((. / 256 | floor) % 16), ((. / 16 | floor) % 16), (. % 16)] | map("0123456789abcdef"[.:.+1]) | join(""))
+        else ([.] | implode) end) | join("");
     "roots:",
     "  " + (if .roots.source == "record" then "the record " + .roots.record elif .roots.source == "dev-record" then "a development checkout, the record " + .roots.record else "a development checkout: no record, its own .safe-dev-roots (scanners and stores of the operator are never looked for here)" end),
     "  home " + .roots.home + "; config " + .roots.config + "; data " + .roots.data + "; bin " + .roots.bin + "; completions " + .roots.completions + "; cache " + .roots.cache + "; zshrc " + .roots.zshrc,
@@ -2471,6 +2512,18 @@ print_doctor_human() {
     (if (.environment.set | length) > 0 then "  set in this session: " + (.environment.set | join(", ")) else "  none of them is set in this session" end),
     (if (.environment.unheld.loader | length) > 0 then "  NOT HELD, set in this session (acts before any program of safe runs): " + (.environment.unheld.loader | join(", ")) else empty end),
     (if (.environment.unheld.exported_functions | length) > 0 then "  NOT HELD, exported shell functions in this session (a shell started by one of the tools of safe imports them): " + (.environment.unheld.exported_functions | join(", ")) else empty end),
+    (.environment.unheld.version_manager_trust // null | if . == null or .manager == "absent" then empty
+      elif .read | not then "  NOT READ, the trust settings of the version manager (mise" + (if .manager_path then " at " + (.manager_path | shown) else "" end) + "): " + .reason + "; safe cannot say whether it runs a project'"'"'s configuration nobody decided to trust"
+      else
+        (if .yes then "  NOT HELD, the version manager (mise) answers yes to its own questions (" + (if .yes_from == "MISE_YES" then "MISE_YES in this session" else "its settings" end) + "): it trusts any project'"'"'s configuration without asking, and that configuration runs when any tool behind a shim is used, before safe is asked anything" else empty end),
+        (if (.trusted_config_paths | length) > 0 then
+          "  NOT HELD, the version manager (mise) trusts every configuration file under: "
+          + ([.trusted_config_paths[0:16][] | .path | shown] | join(", "))
+          + (if (.trusted_config_paths | length) > 16 then " and " + ((.trusted_config_paths | length) - 16 | tostring) + " more (safe doctor --json lists them)" else "" end)
+          + " (" + (if .trusted_config_paths[0].from == "MISE_TRUSTED_CONFIG_PATHS" then "MISE_TRUSTED_CONFIG_PATHS in this session" else "its settings" end) + ")"
+          + ": a project'"'"'s configuration there runs when any tool behind a shim is used, before safe is asked anything"
+        else empty end)
+      end),
     "",
     "paths:",
     "  safe: " + .paths.safe.resolved,
@@ -2595,7 +2648,7 @@ safe_components_json() {
 # The environment as `doctor` shows it (ticket 1682, B3): the names of share/env.list, which of them the caller set, and what safe cannot hold when the session has it (a loader-family
 # name, an exported shell function), read from the process's own environment block with builtins (the entry's rebuild does not change that block).
 safe_environment_json() {
-  local list="" c name e n
+  local manager_trust="${1:-null}" list="" c name e n
   local -a names=() set_names=() loader=() funcs=()
   for c in "$SAFE_DIR/safe-env.list" "$SAFE_DIR/../share/env.list"; do [[ -r "$c" ]] && { list="$c"; break; }; done
   if [[ -n "$list" ]]; then
@@ -2613,7 +2666,8 @@ safe_environment_json() {
   fi
   jq -cn --argjson list "$(jq -cn '$ARGS.positional' --args ${names[@]+"${names[@]}"})" --argjson set "$(jq -cn '$ARGS.positional' --args ${set_names[@]+"${set_names[@]}"})" \
     --argjson loader "$(jq -cn '$ARGS.positional' --args ${loader[@]+"${loader[@]}"})" --argjson funcs "$(jq -cn '$ARGS.positional' --args ${funcs[@]+"${funcs[@]}"})" \
-    '{list: $list, set: $set, unheld: {loader: $loader, exported_functions: $funcs}}'
+    --argjson manager_trust "$manager_trust" \
+    '{list: $list, set: $set, unheld: {loader: $loader, exported_functions: $funcs, version_manager_trust: $manager_trust}}'
 }
 
 cmd_doctor() {
@@ -2623,6 +2677,19 @@ cmd_doctor() {
       --json)
         json_mode=1
         shift
+        ;;
+      --manager-trust-probe)
+        # Internal: the version manager's trust reading (ticket 2884), started by doctor_manager_trust_json under its deadline; with
+        # `lookup`, the manager is looked up and not started.
+        shift
+        [[ $# -le 1 ]] || die "unexpected argument for doctor --manager-trust-probe: $2"
+        local trust_lib="" trust_mode="${1:-ask}"
+        trust_lib="$(gate_lib_path)" || exit 1
+        set +e
+        # shellcheck source=/dev/null
+        source "$trust_lib" >/dev/null 2>&1 || exit 1
+        safe_gate_manager_trust_reading "$trust_mode"
+        exit $?
         ;;
       --lane-readiness-probe)
         # Internal: the reading itself, started by doctor_project_lane_readiness_json under its deadline, with

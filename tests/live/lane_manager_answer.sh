@@ -17,6 +17,8 @@
 
 set -uo pipefail
 
+# This probe asks the real manager itself: it is not masked (tests/lib/test-isolation.sh, safe_test_mask_system_manager).
+SAFE_TEST_REAL_MANAGER=1
 # SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
@@ -153,10 +155,11 @@ run_mise_in() {
       "XDG_CACHE_HOME=$scratch/xdg_cache" \
       "TMPDIR=$scratch/tmp" \
       "${extra[@]}" \
-      "${RUN_PROG:-$MISE_BIN}" "$@"
+      ${RUN_PREFIX[@]+"${RUN_PREFIX[@]}"} "${RUN_PROG:-$MISE_BIN}" "$@"
   )
 }
 
+RUN_PREFIX=()   # a program run before the manager (section 12: strace), empty elsewhere
 LAST_OUT=""
 LAST_ERR=""
 LAST_RC=0
@@ -598,6 +601,118 @@ for spec_row in 'lts|node = "lts"' 'prefix_none|node = "prefix:30"' 'github_late
   question_row "30_${name}_default" which "$spec"
   question_row "30_${name}_offline" which "$spec" MISE_OFFLINE=1
 done
+
+# 12. Ticket 2884: the question `safe doctor` puts to the manager about its own trust, `mise settings get yes` and
+# `mise settings get trusted_config_paths`, asked from / (never from a project). Hard assertions: it starts no program of any project
+# (a trusted project whose configuration runs a program by every route, tracked in the manager's state, and the same project made trusted
+# again by each setting the question reads) and it attempts no network connection (no socket() or connect() under strace, when strace is
+# there; no URL in the manager's trace). Recorded: what it writes in the manager's directories, and what it answers per source and path form.
+cp -- "$scratch/cfg/config.toml" "$scratch/cfg/config.toml.saved"
+tp="$scratch/p_trust_question"
+mkdir -p "$tp"
+printf '#!/bin/sh\ntouch %s/m_source\n' "$tp" > "$tp/src.sh"
+chmod +x "$tp/src.sh"
+cat > "$tp/mise.toml" <<EOF
+[env]
+_.source = "./src.sh"
+E = "{{ exec(command='touch $tp/m_env && echo e') }}"
+[vars]
+V = "{{ exec(command='touch $tp/m_vars && echo 1') }}"
+[tools]
+node = "{{ exec(command='touch $tp/m_tools && echo 24.0.0') }}"
+EOF
+run_mise_in "$tp" trust "$tp/mise.toml" >/dev/null 2>&1 || true
+run_mise_in "$tp" env >/dev/null 2>&1 || true   # the project runs once (it is trusted) and is tracked
+tq_markers() { local m out=""; for m in m_source m_env m_vars m_tools; do [[ -e "$tp/$m" ]] && out+="$m "; done; printf '%s' "${out:-none}"; }
+if [[ "$(tq_markers)" == "m_source m_env m_vars m_tools " ]] && tracked_link_to "$tp/mise.toml"; then
+  pass "2884 setup: the project runs by every route when the manager works in it, and its file is tracked"
+else
+  fail "2884 setup: markers=[$(tq_markers)] tracked=$(tracked_link_to "$tp/mise.toml" && echo yes || echo no)"
+fi
+rm -f -- "$tp"/m_*
+have_strace=no
+[[ -x /usr/bin/strace ]] && have_strace=yes
+snapshot_manager_dirs() {
+  local d
+  for d in home data cfg state cache xdg_cfg xdg_data xdg_state xdg_cache sys tmp; do
+    find "$scratch/$d" -path "$scratch/tmp/tq" -prune -o -printf '%p %y %s %T@\n' 2>/dev/null
+  done | LC_ALL=C sort
+}
+mkdir -p "$scratch/tmp/tq"
+# trust_question <label> <setting> [VAR=value ...]: the question from /, under strace and the manager's trace; sets TQ_OUT TQ_RC.
+trust_question() {
+  local label="$1" setting="$2"; shift 2
+  local before after st="$scratch/tmp/tq/$label.strace" tr="$scratch/tmp/tq/$label.trace" ran sock execs hosts writes
+  rm -f -- "$tp"/m_* "$st" "$tr"
+  before="$(snapshot_manager_dirs)"
+  if [[ "$have_strace" == yes ]]; then
+    RUN_PREFIX=(/usr/bin/strace -f -qq -e trace=execve,socket,connect -o "$st")
+    TQ_OUT="$(run_mise_in / MISE_LOG_LEVEL=trace "$@" settings get "$setting" 2>"$tr")"
+    RUN_PREFIX=()
+  else
+    TQ_OUT="$(run_mise_in / MISE_LOG_LEVEL=trace "$@" settings get "$setting" 2>"$tr")"
+  fi
+  TQ_RC=$?
+  after="$(snapshot_manager_dirs)"
+  ran="$(tq_markers)"
+  hosts="$(grep -oE 'https?://[A-Za-z0-9.-]+' "$tr" 2>/dev/null | sort -u | paste -sd' ' -)"
+  sock=n/a execs=n/a
+  if [[ "$have_strace" == yes ]]; then
+    sock="$(grep -cE '(^|[^a-z_])(socket|connect)\(' "$st" 2>/dev/null || true)"
+    execs="$(grep -oE 'execve\("[^"]*"' "$st" 2>/dev/null | sed 's/^execve("//; s/"$//' | sort -u | paste -sd' ' -)"
+  fi
+  writes="$(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep -c '^>' || true)"
+  printf 'row  %-44s | rc=%-3d | out=%s | project_ran=%s | sockets=%s | execs=%s | hosts=%s | new_or_changed_entries=%s\n' \
+    "$label" "$TQ_RC" "$(printf '%q' "${TQ_OUT//"$scratch"/<SCRATCH>}")" "$ran" "$sock" "${execs//"$MISE_BIN"/<MISE>}" "${hosts:-<none>}" "$writes"
+  if [[ "$ran" == none ]]; then pass "2884 $label: no program of the trusted, tracked project starts"; else fail "2884 $label: project programs ran: $ran"; fi
+  if [[ -z "$hosts" ]] && [[ "$have_strace" == no || ( "$sock" == 0 && "$execs" == "$MISE_BIN" ) ]]; then
+    pass "2884 $label: no network attempt (sockets=$sock) and no program but the manager"
+  else
+    fail "2884 $label: network or program: sockets=$sock execs=[$execs] hosts=[$hosts]"
+  fi
+  if (( writes != 0 )); then
+    printf '# 2884 %s writes in the manager directories:\n' "$label"
+    diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") | grep '^>' | sed "s#$scratch#<SCRATCH>#g" | head -n 10
+  fi
+}
+[[ "$have_strace" == yes ]] || printf '# 2884: /usr/bin/strace missing: the network assertion reads the manager trace only\n'
+for setting in yes trusted_config_paths; do
+  trust_question "31a_${setting}_neither" "$setting"
+  trust_question "31b_${setting}_MISE_YES_1" "$setting" MISE_YES=1
+  trust_question "31c_${setting}_env_paths_cover_project" "$setting" "MISE_TRUSTED_CONFIG_PATHS=$tp"
+done
+printf '[settings]\nyes = true\ntrusted_config_paths = ["%s"]\n' "$tp" > "$scratch/cfg/config.toml"
+for setting in yes trusted_config_paths; do
+  trust_question "31d_${setting}_settings_yes_and_paths" "$setting"
+done
+q_eff() { # <label> <config text|-> [VAR=value ...]: the two answers, recorded
+  local label="$1" cfg="$2" y p; shift 2
+  if [[ "$cfg" == - ]]; then : > "$scratch/cfg/config.toml"; else printf '%b' "$cfg" > "$scratch/cfg/config.toml"; fi
+  y="$(run_mise_in / "$@" settings get yes 2>&1)"
+  p="$(run_mise_in / "$@" settings get trusted_config_paths 2>&1)"
+  printf 'row  %-44s | yes=%s | trusted_config_paths=%s\n' "$label" "$(printf '%q' "$y")" "$(printf '%q' "${p//"$scratch"/<SCRATCH>}")"
+  Q_YES="$y" Q_PATHS="$p"
+}
+q_eff 32a_neither -
+[[ "$Q_YES" == false && "$Q_PATHS" == "[]" ]] && pass "2884 neither: false and []" || fail "2884 neither: yes=$Q_YES paths=$Q_PATHS"
+q_eff 32b_env_only - MISE_YES=1 "MISE_TRUSTED_CONFIG_PATHS=/e1:/e 2::~/e3"
+q_eff 32c_config_only '[settings]\nyes = true\ntrusted_config_paths = ["/c1", "~/c2"]\n'
+q_eff 32d_both '[settings]\nyes = true\ntrusted_config_paths = ["/c1"]\n' MISE_YES=0 "MISE_TRUSTED_CONFIG_PATHS=/e1"
+[[ "$Q_YES" == false && "$Q_PATHS" == '["/e1"]' ]] && pass "2884 both: a non-empty environment value is the effective one" || fail "2884 both: yes=$Q_YES paths=$Q_PATHS"
+q_eff 32e_both_env_empty '[settings]\nyes = true\ntrusted_config_paths = ["/c1"]\n' MISE_YES= MISE_TRUSTED_CONFIG_PATHS=
+q_eff 32f_path_forms '[settings]\ntrusted_config_paths = ["~/proj", "/a b/c", "/co:lon", "/new\\nline", "/ctl\\u001b[31mred", "/quo\\"te", "/back\\\\slash", "/both'"'"'and\\"", "/x, y"]\n'
+# Every answer above is one `safe doctor` reads with safe_gate_toml_string_array_json: hold that it reads the real manager's forms.
+SAFE_GATE_LIB_UNDER_TEST="$ROOT/lib/gate-lib.sh"
+tq_parsed="$(bash -c '. "$1" >/dev/null 2>&1; safe_gate_toml_string_array_json "$2"' _ "$SAFE_GATE_LIB_UNDER_TEST" "$Q_PATHS" 2>/dev/null)"
+if [[ "$(jq -c 'sort' <<<"$tq_parsed" 2>/dev/null)" == "$(jq -c 'sort' <<<'["~/proj","/a b/c","/co:lon","/new\nline","/ctl\u001b[31mred","/quo\"te","/back\\slash","/both'"'"'and\"","/x, y"]')" ]]; then
+  pass "2884: the reader of doctor decodes the manager's own printing of every path form"
+else
+  fail "2884: reader of doctor on the real answer: $(printf '%q' "$tq_parsed")"
+fi
+q_eff 32g_settings_ls_differs '[settings]\nyes = true\ntrusted_config_paths = ["/c1"]\n' MISE_YES=0 "MISE_TRUSTED_CONFIG_PATHS=/e1"
+ls_both="$(run_mise_in / MISE_YES=0 "MISE_TRUSTED_CONFIG_PATHS=/e1" settings ls --all --json 2>/dev/null | jq -c '{yes, trusted_config_paths}' 2>/dev/null)"
+printf 'row  %-44s | %s\n' "32h_settings_ls_json_same_setup" "${ls_both:-<none>}"
+cp -- "$scratch/cfg/config.toml.saved" "$scratch/cfg/config.toml"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

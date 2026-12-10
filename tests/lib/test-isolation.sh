@@ -25,6 +25,7 @@ safe_test_cleanup() {
   local root="${SAFE_TEST_ROOT:-}" rc=0
   safe_test_check_dev_roots || rc=1
   [[ "${SAFE_TEST_DEV_ROOTS_STAMP_OWNER:-}" != "$$" || -z "${SAFE_TEST_DEV_ROOTS_STAMP:-}" ]] || rm -f -- "$SAFE_TEST_DEV_ROOTS_STAMP"
+  [[ "${SAFE_TEST_MANAGER_MASK_OWNER:-}" != "$$" || -z "${SAFE_TEST_MANAGER_MASKED:-}" ]] || rm -rf -- "$SAFE_TEST_MANAGER_MASKED"
   if [[ -n "$root" && -f "$root/.safe-test-root" ]]; then
     rm -rf -- "$root"
     SAFE_TEST_ROOT=""
@@ -130,7 +131,56 @@ safe_test_assert_isolated_paths() {
   done
 }
 
+# The machine's own version manager is out of reach of a hermetic suite (ticket 2884). `safe doctor` asks the first `mise` on its caller's PATH about its trust,
+# and a suite's PATH holds the system directories: its default PATH, and the literal /usr/bin:/bin that many cases give a program. When a system directory holds
+# a `mise`, the suite runs again, as the same process and with the same arguments, in a user and mount namespace of its own where a stand-in is mounted over each
+# such file: the stand-in answers the two trust questions as a manager that trusts file by file, and refuses everything else (127, one line). Every PATH of the
+# suite then finds the stand-in where the real manager stood, whatever the case spells. Not masked: a live suite that keeps the real tools
+# (SAFE_TEST_ISOLATION_KEEP_TOOLS=1) or asks the real manager itself (SAFE_TEST_REAL_MANAGER=1), and a call from a subshell (its suite did it). Where no user
+# namespace can be made the suite does not run (review round 1, F2: a warning let a suite run alone pass with the real manager in reach): one line on stderr says
+# why and names the way out, SAFE_TEST_REAL_MANAGER=1, which is the deliberate word that the run may reach the machine's manager; the aggregate stays red under it
+# (tests/contract/home_isolation.sh, strict). SAFE_TEST_NAMESPACE_PROBE names the program of the namespace check, for the case that holds the refusal.
+safe_test_mask_system_manager() {
+  local d real dir uid gid
+  local -a targets=() argv=()
+  [[ -z "${SAFE_TEST_MANAGER_MASKED:-}" ]] || return 0
+  [[ "${SAFE_TEST_ISOLATION_KEEP_TOOLS:-0}" != 1 && "${SAFE_TEST_REAL_MANAGER:-0}" != 1 ]] || return 0
+  for d in /usr/local/bin /usr/bin /bin /usr/local/sbin /usr/sbin /sbin; do
+    [[ -f "$d/mise" ]] || continue
+    real="$(/usr/bin/realpath -e -- "$d/mise" 2>/dev/null)" || continue
+    [[ " ${targets[*]-} " == *" $real "* ]] || targets+=("$real")
+  done
+  (( ${#targets[@]} )) || return 0
+  [[ "${BASHPID}" == "$$" ]] || return 0
+  if [[ ! -x /usr/bin/unshare || ! -x /usr/bin/mount ]] || ! "${SAFE_TEST_NAMESPACE_PROBE:-/usr/bin/unshare}" -r -m /usr/bin/true 2>/dev/null; then
+    printf 'safe-test: REFUSED: no user namespace can be made here, so %s cannot be masked, and a program of this suite that asks the first mise on its PATH would start it; make user namespaces available, or set SAFE_TEST_REAL_MANAGER=1 to let this run reach the manager of the machine on purpose\n' "${targets[*]}" >&2
+    return 1
+  fi
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/safe-test-manager-mask.XXXXXX")" || return 1
+  cat > "$dir/mise" <<'STANDIN'
+#!/usr/bin/bash
+# safe-test stand-in for the version manager of the machine (tests/lib/test-isolation.sh, ticket 2884)
+case "$*" in
+  "settings get yes") printf 'false\n' ;;
+  "settings get trusted_config_paths") printf '[]\n' ;;
+  *) printf 'safe-test: the version manager of the machine is masked in a hermetic suite (asked: %s)\n' "$*" >&2; exit 127 ;;
+esac
+STANDIN
+  chmod 0755 "$dir" "$dir/mise"
+  readarray -d '' argv < "/proc/$$/cmdline"
+  (( ${#argv[@]} )) || { rm -rf -- "$dir"; return 1; }
+  uid="$(/usr/bin/id -u)"; gid="$(/usr/bin/id -g)"
+  export SAFE_TEST_MANAGER_MASKED="$dir" SAFE_TEST_MANAGER_MASK_OWNER="$$"
+  # shellcheck disable=SC2016
+  exec /usr/bin/unshare -r -m /usr/bin/bash -c '
+    uid="$1" gid="$2" standin="$3" n="$4"; shift 4
+    while (( n > 0 )); do /usr/bin/mount --bind "$standin" "$1" || exit 125; shift; n=$((n - 1)); done
+    exec /usr/bin/unshare -U --map-user="$uid" --map-group="$gid" "$@"' _ "$uid" "$gid" "$dir/mise" "${#targets[@]}" "${targets[@]}" "${argv[@]}"
+}
+
 safe_test_setup_isolation() {
+  # The aggregate passes `aggregate`: it is not masked, so that a live suite it starts can keep the real manager; each hermetic suite masks itself.
+  [[ "${1:-}" == aggregate ]] || safe_test_mask_system_manager || return 1
   local parent_tmp root original_home original_path original_mise_config
   local original_mise_data original_mise_cache original_prefix
   local prefix_present=0

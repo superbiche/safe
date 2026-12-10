@@ -5858,6 +5858,147 @@ safe_gate_lane_manager_npm() {
   (cd -- "${project_dir}" 2>/dev/null && safe_gate_as_delegate "${real_mise}" which npm 2>/dev/null </dev/null) || return 1
 }
 
+# The strings of a TOML array as the version manager prints a list setting (`mise settings get`, ticket 2884), as one JSON array: `[]`, or
+# strings separated by ", " between brackets, each basic ("..."), literal ('...'), multi-line basic ("""...""") or multi-line literal
+# ('''...'''), the forms the real manager was measured to print (tests/live/lane_manager_answer.sh). Strict: any other shape, an escape the
+# manager does not print (\e, \U, a line-ending backslash, a lone surrogate) or a raw control character a TOML string cannot hold fails (1)
+# and prints nothing. The strings travel as JSON escapes and are never decoded by the shell; jq checks the result.
+safe_gate_toml_string_array_json() {
+  local LC_ALL=C s="$1" n i=1 k c d dq e hex json="[" body="" ml=0 run sep=""
+  if [[ "${s}" == "[]" ]]; then printf '[]\n'; return 0; fi
+  [[ "${s:0:1}" == "[" && "${s: -1}" == "]" && ${#s} -ge 4 ]] || return 1
+  n=$(( ${#s} - 1 ))
+  while :; do
+    c="${s:i:1}"
+    if [[ "${s:i:3}" == '"""' || "${s:i:3}" == "'''" ]]; then
+      ml=1; d="${c}"; i=$((i + 3))
+      [[ "${s:i:1}" != $'\n' ]] || i=$((i + 1))   # a newline right after the opening delimiter is not part of the string
+    elif [[ "${c}" == '"' || "${c}" == "'" ]]; then
+      ml=0; d="${c}"; i=$((i + 1))
+    else
+      return 1
+    fi
+    if [[ "${d}" == '"' ]]; then dq='\"'; else dq="'"; fi
+    body=""
+    while :; do
+      (( i < n )) || return 1
+      c="${s:i:1}"
+      if [[ "${c}" == "${d}" ]]; then
+        if (( ! ml )); then i=$((i + 1)); break; fi
+        run=0
+        while [[ "${s:i+run:1}" == "${d}" ]]; do run=$((run + 1)); done
+        if (( run < 3 )); then
+          for (( k = 0; k < run; k++ )); do body+="${dq}"; done
+          i=$((i + run))
+          continue
+        fi
+        (( run <= 5 )) || return 1
+        for (( k = 3; k < run; k++ )); do body+="${dq}"; done
+        i=$((i + run))
+        break
+      elif [[ "${c}" == '\' && "${d}" == '"' ]]; then
+        e="${s:i+1:1}"
+        case "${e}" in
+          '"'|'\'|b|t|n|f|r) body+="\\${e}"; i=$((i + 2)) ;;
+          u)
+            hex="${s:i+2:4}"
+            [[ "${hex}" =~ ^[0-9A-Fa-f]{4}$ && ! "${hex}" =~ ^[dD][89abAB-fF] ]] || return 1
+            body+="\\u${hex}"; i=$((i + 6)) ;;
+          *) return 1 ;;
+        esac
+      elif [[ "${c}" == '\' ]]; then body+='\\'; i=$((i + 1))
+      elif [[ "${c}" == '"' ]]; then body+='\"'; i=$((i + 1))
+      elif [[ "${c}" == $'\t' ]]; then body+='\t'; i=$((i + 1))
+      elif [[ "${c}" == $'\n' ]]; then (( ml )) || return 1; body+='\n'; i=$((i + 1))
+      elif [[ "${c}" == [[:cntrl:]] ]]; then return 1
+      else body+="${c}"; i=$((i + 1))
+      fi
+    done
+    json+="${sep}\"${body}\""; sep=","
+    if (( i == n )); then break; fi
+    [[ "${s:i:2}" == ", " ]] || return 1
+    i=$((i + 2))
+  done
+  jq -ce 'if type == "array" and all(.[]; type == "string") then . else error("not a list of strings") end' <<<"${json}]" 2>/dev/null
+}
+
+# The largest answer read from the version manager for one of its trust settings (ticket 2884): a longer one is not read.
+SAFE_GATE_MANAGER_TRUST_ANSWER_MAX=65536
+# One trust setting of the manager $1 (`settings get $2`): asked from /, never from the caller's directory (no project's file is in what it
+# reads), as the delegate is started (the caller's environment), stdin closed. Sets SAFE_GATE_MANAGER_TRUST_ANSWER; on failure returns 1
+# with the reason in SAFE_GATE_MANAGER_TRUST_WHY.
+safe_gate_manager_trust_ask() {
+  local manager="$1" setting="$2" out="" rc=0
+  SAFE_GATE_MANAGER_TRUST_ANSWER=""
+  SAFE_GATE_MANAGER_TRUST_WHY=""
+  out="$(set -o pipefail; cd / && safe_gate_as_delegate "${manager}" settings get "${setting}" </dev/null 2>/dev/null | head -c "$((SAFE_GATE_MANAGER_TRUST_ANSWER_MAX + 1))")" || rc=$?
+  if (( ${#out} > SAFE_GATE_MANAGER_TRUST_ANSWER_MAX )); then
+    SAFE_GATE_MANAGER_TRUST_WHY="its answer to \`mise settings get ${setting}\` is longer than ${SAFE_GATE_MANAGER_TRUST_ANSWER_MAX} bytes"
+    return 1
+  fi
+  if (( rc != 0 )); then
+    SAFE_GATE_MANAGER_TRUST_WHY="\`mise settings get ${setting}\` failed (exit ${rc})"
+    return 1
+  fi
+  SAFE_GATE_MANAGER_TRUST_ANSWER="${out}"
+}
+
+# What `safe doctor` says of the version manager's trust (ticket 2884): one JSON object. The manager is the one the gate starts
+# (safe_gate_resolve_manager: the first real `mise` on the caller's PATH, through an absolute entry); none found: "absent", nothing started;
+# found through an empty or relative entry: "relative", nothing started. Its own effective answer for two settings is the one truth: `yes`
+# (it answers its own questions, trust included) and `trusted_config_paths` (every configuration file under them is trusted); the caller's
+# MISE_YES and MISE_TRUSTED_CONFIG_PATHS are read only to say where that answer comes from (the manager takes a non-empty one over its
+# configuration files, measured). Anything unexpected is "not read", with the reason, never "nothing is trusted". The paths are the
+# manager's own strings, unchanged: a path made safe for a terminal by removing a character is another path (review round 1, F1), so it
+# is doctor's line that shows them with escapes (print_doctor_human). $1 "lookup": the manager is looked up and never started (doctor
+# has no deadline to start it under). The lookup skips safe's own wrapper by its marker (safe_gate_is_wrapper), and that check answers
+# "not a wrapper" for every file when a plain tool it reads with is missing (head, tr: the reporting commands run without them): the
+# check is tried first on a wrapper's own two lines, and when it does not know them nothing is looked up, so that safe's wrapper is
+# never started as the manager (review round 1, F3): "unknown", not read.
+safe_gate_manager_trust_reading() {
+  local mode="${1:-ask}" manager="" mrc=0 why="" yes="" paths_json="" yes_from="" paths_from=""
+  if ! safe_gate_is_wrapper /dev/stdin <<<$'#!/usr/bin/bash\n# safe-gate-wrapper self-test tool=mise' 2>/dev/null; then
+    jq -cn --arg why "the check that tells safe's own wrapper from the version manager does not work here (head or tr is missing from safe's system PATH), so the manager was not looked up" \
+      '{manager: "unknown", manager_path: null, read: false, reason: $why, yes: null, yes_from: null, trusted_config_paths: null}'
+    return 0
+  fi
+  safe_gate_resolve_manager manager || mrc=$?
+  if (( mrc == 1 )); then
+    jq -cn '{manager: "absent", manager_path: null, read: false, reason: null, yes: null, yes_from: null, trusted_config_paths: null}'
+    return 0
+  fi
+  if (( mrc == 2 )); then
+    why="${SAFE_GATE_MANAGER_RELATIVE_REASON}, so it was not started"
+  elif [[ "${mode}" == lookup ]]; then
+    why="the plain tool timeout is missing from safe's system PATH, so it was not asked"
+  elif ! safe_gate_manager_trust_ask "${manager}" yes; then
+    why="${SAFE_GATE_MANAGER_TRUST_WHY}"
+  elif [[ "${SAFE_GATE_MANAGER_TRUST_ANSWER}" != true && "${SAFE_GATE_MANAGER_TRUST_ANSWER}" != false ]]; then
+    why="its answer to \`mise settings get yes\` is neither true nor false"
+  else
+    yes="${SAFE_GATE_MANAGER_TRUST_ANSWER}"
+    if ! safe_gate_manager_trust_ask "${manager}" trusted_config_paths; then
+      why="${SAFE_GATE_MANAGER_TRUST_WHY}"
+    elif ! paths_json="$(safe_gate_toml_string_array_json "${SAFE_GATE_MANAGER_TRUST_ANSWER}")"; then
+      why="its answer to \`mise settings get trusted_config_paths\` is not a list of strings"
+    fi
+  fi
+  if [[ -n "${why}" ]]; then
+    jq -cn --arg kind "$( (( mrc == 2 )) && printf relative || printf found)" --arg m "${manager}" --arg why "${why}" \
+      '{manager: $kind, manager_path: (if $m == "" then null else $m end), read: false, reason: $why, yes: null, yes_from: null, trusted_config_paths: null}'
+    return 0
+  fi
+  if [[ "${yes}" == true ]]; then
+    yes_from=settings
+    [[ -z "$(safe_caller_val MISE_YES)" ]] || yes_from=MISE_YES
+  fi
+  paths_from=settings
+  [[ -z "$(safe_caller_val MISE_TRUSTED_CONFIG_PATHS)" ]] || paths_from=MISE_TRUSTED_CONFIG_PATHS
+  jq -cn --arg m "${manager}" --argjson yes "${yes}" --arg yes_from "${yes_from}" --argjson paths "${paths_json}" --arg paths_from "${paths_from}" '
+    {manager: "found", manager_path: $m, read: true, reason: null, yes: $yes, yes_from: (if $yes_from == "" then null else $yes_from end),
+     trusted_config_paths: ($paths | map({path: ., from: $paths_from}))}'
+}
+
 safe_gate_lane_resolve_runtime() {
   local project_dir="$1" real_raw="" real="" npm_bin="" bindir="" bindir_real="" npm_real="" node_bin="" node_real="" npm_dir=""
   local via_manager=0 from_shim=0 answer="" shim_entry="" installs_dir="" mrc=0

@@ -1,0 +1,1 @@
+["/a b/c", "/back\\slash", "/both'and\"", "/co:lon", "/cr\rx", "/ctl\u001b[31mred", "/del\u007fx", "/emoji😀", "/end\"", "/lit'''x", "/new\nline", "/nl\n\"end\"", "/nl\nand\"\"\"three", "/nl2\n\\back", "/nlq\n'", "/quo\"te", "/tab\tlit'", "/tab\tx", "/two\"\"q", "/unié", "/x, y", "$HOME/x", "rel/path", "~/proj"]
