@@ -328,5 +328,148 @@ printf 'schema=9\n' > "$L/safe-components"
 jq -e '.components.present == true and .components.readable == false' "$W/out" >/dev/null 2>&1 && pass "doctor --json: a record that cannot be read is shown as present and unreadable" || fail "doctor components unreadable: $(jq -c '.components' "$W/out" 2>&1 | head -c 200)"
 rm -f "$L/safe-components"
 
+# --- 19. doctor says when the version manager trusts a project's configuration without a decision (ticket 2884) --------------------------------------------------------------------------
+# A stand-in manager, first (and alone) on the caller's PATH, logs how it was started (its arguments, its directory, its stdin, a variable of the caller's) and answers what the
+# row's files say. The answers of the real manager are the live probe's (tests/live/lane_manager_answer.sh): its forms of a list are in tests/fixtures/manager-trust/. No PATH of
+# a row reaches the machine's own directories: no real manager can be found.
+MT="$W/manager-trust"; mkdir -p "$MT"
+MT_FAKE="$MT/fake-mise"
+cat > "$MT_FAKE" <<'FAKE'
+#!/usr/bin/bash
+d="${BASH_SOURCE[0]%/*}"
+printf 'argv=%s|pwd=%s|stdin=%s|canary=%s\n' "$*" "$(pwd -P)" "$(/usr/bin/readlink /proc/self/fd/0)" "${MT_CANARY-unset}" >> "$d/started.log"
+if [[ -e "$d/hang" ]]; then printf '%s\n' "$$" > "$d/hung.pid"; exec /usr/bin/sleep 60; fi
+[[ ! -e "$d/fail" ]] || exit 3
+case "$*" in
+  "settings get yes") if [[ -e "$d/yes.answer" ]]; then printf '%s\n' "$(<"$d/yes.answer")"; else printf 'false\n'; fi ;;
+  "settings get trusted_config_paths") if [[ -e "$d/paths.answer" ]]; then printf '%s\n' "$(<"$d/paths.answer")"; else printf '[]\n'; fi ;;
+  *) exit 64 ;;
+esac
+FAKE
+chmod +x "$MT_FAKE"
+# A project directory whose own `mise` would log if it ran (the relative-entry rows).
+MT_PROJ="$MT/project"; mkdir -p "$MT_PROJ/rel"
+cat > "$MT_PROJ/mise" <<'PLANTED'
+#!/usr/bin/bash
+printf 'PROJECT-MISE-RAN %s\n' "$*" >> "${BASH_SOURCE[0]%/*}/project-mise.log"
+printf 'false\n'
+PLANTED
+chmod +x "$MT_PROJ/mise"; cp "$MT_PROJ/mise" "$MT_PROJ/rel/mise"
+mt_row_dir() { local d="$MT/$1"; rm -rf "$d"; mkdir -p "$d/bin" "$d/empty"; cp "$MT_FAKE" "$d/bin/mise"; printf '%s' "$d"; }
+# mt_doctor <layout> <row dir> <PATH> [VAR=value ...]: doctor --json and doctor, each with and without CLAUDECODE=1, from the project directory. Sets MT_J (the trust member),
+# MT_H (the human lines that name the version manager), MT_RC (the four exit statuses), MT_SAME (yes when both runs of each form say the same).
+mt_doctor() {
+  local layout="$1" d="$2" path="$3"; shift 3
+  local rcs="" r j1 j2 h1 h2
+  rm -f "$MT_PROJ/project-mise.log"
+  ( cd "$MT_PROJ" && env -i PATH="$path" HOME="$RH" MT_CANARY=caller "$@" "$layout/safe" doctor --json ) >"$d/a.json" 2>"$d/a.err"; r=$?; rcs+="$r "
+  ( cd "$MT_PROJ" && env -i PATH="$path" HOME="$RH" MT_CANARY=caller CLAUDECODE=1 "$@" "$layout/safe" doctor --json ) >"$d/b.json" 2>"$d/b.err"; r=$?; rcs+="$r "
+  ( cd "$MT_PROJ" && env -i PATH="$path" HOME="$RH" MT_CANARY=caller "$@" "$layout/safe" doctor ) >"$d/a.txt" 2>"$d/a.terr"; r=$?; rcs+="$r "
+  ( cd "$MT_PROJ" && env -i PATH="$path" HOME="$RH" MT_CANARY=caller CLAUDECODE=1 "$@" "$layout/safe" doctor ) >"$d/b.txt" 2>"$d/b.terr"; r=$?; rcs+="$r"
+  MT_RC="$rcs"
+  j1="$(jq -c '.environment.unheld.version_manager_trust' "$d/a.json" 2>/dev/null)"; j2="$(jq -c '.environment.unheld.version_manager_trust' "$d/b.json" 2>/dev/null)"
+  h1="$(grep -E '^  NOT (HELD|READ), (the version manager \(mise\)|the trust settings of the version manager)' "$d/a.txt")"
+  h2="$(grep -E '^  NOT (HELD|READ), (the version manager \(mise\)|the trust settings of the version manager)' "$d/b.txt")"
+  MT_J="$j1"; MT_H="$h1"; MT_SAME=no
+  [[ -n "$j1" && "$j1" == "$j2" && "$h1" == "$h2" ]] && MT_SAME=yes
+}
+mt_started_ok() { # <row dir> <expected count>: every start was a question of the two, from /, stdin /dev/null, with the caller's variable
+  local d="$1" n="$2"
+  [[ -f "$d/bin/started.log" ]] || { [[ "$n" == 0 ]]; return; }
+  [[ "$(wc -l < "$d/bin/started.log")" == "$n" ]] || return 1
+  ! grep -qvE '^argv=settings get (yes|trusted_config_paths)\|pwd=/\|stdin=/dev/null\|canary=caller$' "$d/bin/started.log"
+}
+mt_check() { # <label> <jq over the trust member> <expected human lines, joined by |, or "">
+  local label="$1" jqx="$2" want="$3" got
+  got="$(printf '%s' "$MT_H" | paste -sd'|' -)"
+  if [[ "$MT_RC" == "0 0 0 0" && "$MT_SAME" == yes ]] && jq -e "$jqx" <<<"$MT_J" >/dev/null 2>&1 && [[ "$got" == "$want" ]]; then
+    pass "doctor, version manager trust: $label (exit 0, the same with and without CLAUDECODE=1)"
+  else
+    fail "doctor, version manager trust: $label: rc=[$MT_RC] same=$MT_SAME json=$MT_J human=[$got] want=[$want]"
+  fi
+}
+MT_RUNS="the same with and without CLAUDECODE=1"
+MT_TAIL=": a project's configuration there runs when any tool behind a shim is used, before safe is asked anything"
+MT_YES_TAIL="): it trusts any project's configuration without asking, and that configuration runs when any tool behind a shim is used, before safe is asked anything"
+
+# file by file only: nothing is said; the member says it was read and is empty
+D="$(mt_row_dir none)"; mt_doctor "$L" "$D" "$D/bin"
+mt_check "file by file only: no line; read, yes false, no path" '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == true and .yes == false and .yes_from == null and .trusted_config_paths == [] and .reason == null' ""
+mt_started_ok "$D" 8 && pass "doctor, version manager trust: the manager is asked twice per doctor, from /, stdin closed, with the caller's environment" || fail "doctor, version manager trust: starts: $(head -c 600 "$D/bin/started.log")"
+
+# a path from the manager's settings
+D="$(mt_row_dir settings_path)"; printf '["/home/op/projects"]\n' > "$D/bin/paths.answer"; mt_doctor "$L" "$D" "$D/bin"
+mt_check "a trusted path from its settings" '.read and .yes == false and .trusted_config_paths == [{"path":"/home/op/projects","from":"settings"}]' \
+  "  NOT HELD, the version manager (mise) trusts every configuration file under: \"/home/op/projects\" (its settings)$MT_TAIL"
+
+# a path from MISE_TRUSTED_CONFIG_PATHS (the manager's answer is the truth; the session's name says where it comes from)
+D="$(mt_row_dir env_path)"; printf '["/e1", "~/e2"]\n' > "$D/bin/paths.answer"; mt_doctor "$L" "$D" "$D/bin" MISE_TRUSTED_CONFIG_PATHS='/e1:~/e2'
+mt_check "trusted paths from MISE_TRUSTED_CONFIG_PATHS" '.read and .trusted_config_paths == [{"path":"/e1","from":"MISE_TRUSTED_CONFIG_PATHS"},{"path":"~/e2","from":"MISE_TRUSTED_CONFIG_PATHS"}]' \
+  "  NOT HELD, the version manager (mise) trusts every configuration file under: \"/e1\", \"~/e2\" (MISE_TRUSTED_CONFIG_PATHS in this session)$MT_TAIL"
+
+# the session names a path the manager does not report (it is the manager's answer that counts): nothing
+D="$(mt_row_dir env_path_not_effective)"; mt_doctor "$L" "$D" "$D/bin" MISE_TRUSTED_CONFIG_PATHS=/e1
+mt_check "MISE_TRUSTED_CONFIG_PATHS set but the manager reports no path: its answer counts, no line" '.read and .trusted_config_paths == []' ""
+
+# yes from MISE_YES, yes from the settings
+D="$(mt_row_dir yes_env)"; printf 'true\n' > "$D/bin/yes.answer"; mt_doctor "$L" "$D" "$D/bin" MISE_YES=1
+mt_check "yes from MISE_YES" '.read and .yes == true and .yes_from == "MISE_YES" and .trusted_config_paths == []' \
+  "  NOT HELD, the version manager (mise) answers yes to its own questions (MISE_YES in this session$MT_YES_TAIL"
+D="$(mt_row_dir yes_settings)"; printf 'true\n' > "$D/bin/yes.answer"; mt_doctor "$L" "$D" "$D/bin"
+mt_check "yes from its settings" '.read and .yes == true and .yes_from == "settings"' \
+  "  NOT HELD, the version manager (mise) answers yes to its own questions (its settings$MT_YES_TAIL"
+
+# both at once: two lines, yes first
+D="$(mt_row_dir yes_and_path)"; printf 'true\n' > "$D/bin/yes.answer"; printf '["/srv/code"]\n' > "$D/bin/paths.answer"; mt_doctor "$L" "$D" "$D/bin"
+mt_check "yes and a path: two lines" '.read and .yes and (.trusted_config_paths | length) == 1' \
+  "  NOT HELD, the version manager (mise) answers yes to its own questions (its settings$MT_YES_TAIL|  NOT HELD, the version manager (mise) trusts every configuration file under: \"/srv/code\" (its settings)$MT_TAIL"
+
+# many paths in every form the real manager prints (its own bytes): a space, a colon, a comma, quotes, a newline, a control character; the JSON lists them all, cleaned;
+# the line names 16 and counts the rest
+D="$(mt_row_dir many_forms)"; cp "$ROOT/tests/fixtures/manager-trust/trusted_config_paths.mise-2026.12.5" "$D/bin/paths.answer"; mt_doctor "$L" "$D" "$D/bin"
+mt_check "24 paths in the manager's own forms: all in the JSON, cleaned of control characters; 16 on the line and the count of the rest" \
+  '.read and (.trusted_config_paths | length) == 24 and ([.trusted_config_paths[].path] | index("/ctl[31mred") != null and index("/new line") != null and index("/a b/c") != null and index("/x, y") != null and index("/both'"'"'and\"") != null and index("~/proj") != null and index("/emoji😀") != null)
+   and all(.trusted_config_paths[].path; explode | all(. > 31 and . != 127))' \
+  "  NOT HELD, the version manager (mise) trusts every configuration file under: \"/a b/c\", \"/back\\\\slash\", \"/both'and\\\"\", \"/co:lon\", \"/crx\", \"/ctl[31mred\", \"/delx\", \"/emoji😀\", \"/end\\\"\", \"/lit'''x\", \"/new line\", \"/nl \\\"end\\\"\", \"/nl and\\\"\\\"\\\"three\", \"/nl2 \\\\back\", \"/nlq '\", \"/quo\\\"te\" and 8 more (safe doctor --json lists them) (its settings)$MT_TAIL"
+grep -q $'\e' "$D/a.txt" && fail "doctor, version manager trust: an escape character reached the terminal" || pass "doctor, version manager trust: no control character of a path reaches the terminal"
+
+# the manager fails, prints what is not a list, prints neither true nor false: not read, with the reason, never "nothing is trusted"
+MT_UNREAD="  NOT READ, the trust settings of the version manager (mise at "
+D="$(mt_row_dir fails)"; : > "$D/bin/fail"; mt_doctor "$L" "$D" "$D/bin"
+mt_check "the manager fails: not read, with its exit status" '.manager == "found" and .read == false and .yes == null and .trusted_config_paths == null and (.reason | contains("failed (exit 3)"))' \
+  "$MT_UNREAD\"$D/bin/mise\"): \`mise settings get yes\` failed (exit 3); safe cannot say whether it runs a project's configuration nobody decided to trust"
+D="$(mt_row_dir unparseable)"; printf '["/a", garbage]\n' > "$D/bin/paths.answer"; mt_doctor "$L" "$D" "$D/bin"
+mt_check "an answer that is not a list of strings: not read" '.read == false and .trusted_config_paths == null and (.reason | contains("is not a list of strings"))' \
+  "$MT_UNREAD\"$D/bin/mise\"): its answer to \`mise settings get trusted_config_paths\` is not a list of strings; safe cannot say whether it runs a project's configuration nobody decided to trust"
+D="$(mt_row_dir yes_unparseable)"; printf 'maybe\n' > "$D/bin/yes.answer"; mt_doctor "$L" "$D" "$D/bin"
+mt_check "a yes answer that is neither true nor false: not read" '.read == false and .yes == null and (.reason | contains("neither true nor false"))' \
+  "$MT_UNREAD\"$D/bin/mise\"): its answer to \`mise settings get yes\` is neither true nor false; safe cannot say whether it runs a project's configuration nobody decided to trust"
+
+# no manager on the caller's PATH: nothing is started, nothing is said
+D="$(mt_row_dir absent)"; mt_doctor "$L" "$D" "$D/empty"
+mt_check "no manager on the caller's PATH: no line" '.manager == "absent" and .read == false and .reason == null' ""
+
+# a manager found through an empty entry, through a relative entry: never started (the project's own `mise` would log), the reason said
+for rel in empty relative; do
+  D="$(mt_row_dir "rel_${rel}")"
+  if [[ "$rel" == empty ]]; then mt_doctor "$L" "$D" ":$D/bin"; else mt_doctor "$L" "$D" "rel:$D/bin"; fi
+  mt_check "a manager found through an ${rel} PATH entry: not started, not read, the reason said" '.manager == "relative" and .read == false and .manager_path == null and (.reason | contains("relative PATH entry"))' \
+    "  NOT READ, the trust settings of the version manager (mise): a version manager found through a relative PATH entry (mise), so it was not started; safe cannot say whether it runs a project's configuration nobody decided to trust"
+  if [[ ! -e "$MT_PROJ/project-mise.log" ]] && mt_started_ok "$D" 0; then pass "doctor, version manager trust: ${rel} entry: neither the project's mise nor the one after it was started"
+  else fail "doctor, version manager trust: ${rel} entry started: project=[$(cat "$MT_PROJ/project-mise.log" 2>/dev/null)] fake=[$(cat "$D/bin/started.log" 2>/dev/null)]"; fi
+done
+
+# a manager that hangs: the deadline ends it (a layout with a short deadline), doctor answers in time and says why; nothing is left running
+LT="$(safe_test_layout "$ROOT" "$W/layout-trust" --strict-env --seam SAFE_DOCTOR_MANAGER_TRUST_TIMEOUT --roots-under "$W/roots-trust" --operator-home "$RH")" || { fail "layout-trust"; LT=""; }
+if [[ -n "$LT" ]]; then
+  D="$(mt_row_dir hangs)"; : > "$D/bin/hang"
+  t0="$SECONDS"; mt_doctor "$LT" "$D" "$D/bin" SAFE_DOCTOR_MANAGER_TRUST_TIMEOUT=5; t1="$SECONDS"
+  mt_check "a manager that hangs: not read past the deadline" '.read == false and (.reason | contains("did not answer within 5s"))' \
+    "  NOT READ, the trust settings of the version manager (mise): the version manager did not answer within 5s; safe cannot say whether it runs a project's configuration nobody decided to trust"
+  hung=""; [[ -r "$D/bin/hung.pid" ]] && IFS= read -r hung < "$D/bin/hung.pid"
+  if (( t1 - t0 <= 4 * (5 + 2) + 40 )) && [[ -n "$hung" ]] && ! kill -0 "$hung" 2>/dev/null; then pass "doctor, version manager trust: four doctors with a hanging manager took $((t1 - t0))s and the manager is gone"
+  else fail "doctor, version manager trust: hang: $((t1 - t0))s, pid=[$hung] alive=$(kill -0 "$hung" 2>/dev/null && echo yes || echo no)"; fi
+fi
+
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

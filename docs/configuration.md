@@ -995,7 +995,29 @@ pass and warnings under `environment.release_follow`.
   it as the caller's own shim would, with the caller's environment: in those cases a
   project's code still runs when an npm command goes through the gate. What this check
   holds is that the manager's answer is then run only inside the manager's installation
-  directory. In a project the manager does not trust, the question runs nothing of the
+  directory. `safe doctor` says when the manager trusts wider than file by file (ticket
+  2884): in its `environment:` section, one `NOT HELD` line when its `yes` setting is on
+  (`MISE_YES` in the session, or its settings), and one that names every trusted path when
+  its `trusted_config_paths` is not empty (`MISE_TRUSTED_CONFIG_PATHS` in the session, or its
+  settings), each saying where it comes from (the line names 16 paths and counts the rest;
+  `safe doctor --json` lists them all in `.environment.unheld.version_manager_trust`).
+  No path is judged for its width: a path that names one project still trusts a clone
+  placed under it. The facts are the manager's own effective answer (`mise settings get
+  yes`, `mise settings get trusted_config_paths`; a non-empty environment value wins over
+  its configuration files, and `mise settings ls` does not show that); the session's two
+  names only say where it comes from. The manager asked is the one the gate starts (found
+  as above: one found through an empty or relative entry is not started), with the
+  caller's environment and stdin closed, from `/` and never from the current directory,
+  under a 5-second deadline. Measured with mise 2026.12.5
+  (`tests/live/lane_manager_answer.sh`, which asserts the first two): these questions start
+  no program of any project, trusted and tracked ones included, attempt no network
+  connection, and write nothing in the manager's directories. A manager that fails, does
+  not answer in time, or answers what cannot be read gives one `NOT READ` line with the
+  reason, never silence and never "nothing is trusted"; no manager on `PATH`, no line. Not
+  reported, on purpose: files trusted one by one (`mise trust`, each a decision of the
+  operator's), a trusted file edited afterwards, a linked git worktree, and
+  `MISE_GLOBAL_CONFIG_FILE`. The lines change no exit status, refusal or prompt.
+  In a project the manager does not trust, the question runs nothing of the
   project and installs nothing, but it is not without effect (ticket 2888, measured with
   mise 2026.12.5 by `tests/live/lane_manager_answer.sh`): it writes a link to the
   project's configuration file under `tracked-configs/` in the manager's state directory
