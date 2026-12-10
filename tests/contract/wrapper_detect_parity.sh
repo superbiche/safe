@@ -22,6 +22,7 @@ source "$ROOT/tests/lib/real-tool.sh"
 # to each copy, taken from the program's own text.
 eval "$(
   sed -n '/^safe_run_read_wrapper_header() {$/,/^}$/p; /^safe_run_is_wrapper() {$/,/^}$/p; /^safe_run_target_is_gate_bound() {$/,/^}$/p' "$ROOT/bin/safe-run"
+  sed -n '/^safe_run_real_manager() {$/,/^}$/p; /^host_runner_unavailable() {$/,/^}$/p; /^safe_run_find_gate_bound_target() {$/,/^}$/p' "$ROOT/bin/safe-run"
   sed -n '/^private_classify_wrapper() {$/,/^}$/p' "$ROOT/bin/safe-audit"
   sed -n '/^gate_wrapper_marked() {$/,/^}$/p; /^mise_wrapper_routes_runner() {$/,/^}$/p' "$ROOT/bin/safe"
 )"
@@ -31,7 +32,7 @@ FAIL_COUNT=0
 pass() { PASS_COUNT=$((PASS_COUNT + 1)); printf 'ok - %s\n' "$1"; }
 fail() { FAIL_COUNT=$((FAIL_COUNT + 1)); printf 'not ok - %s\n' "$1" >&2; }
 
-for fn in safe_run_read_wrapper_header safe_run_is_wrapper safe_run_target_is_gate_bound private_classify_wrapper gate_wrapper_marked mise_wrapper_routes_runner; do
+for fn in safe_run_read_wrapper_header safe_run_is_wrapper safe_run_target_is_gate_bound safe_run_real_manager host_runner_unavailable safe_run_find_gate_bound_target private_classify_wrapper gate_wrapper_marked mise_wrapper_routes_runner; do
   if declare -F "$fn" >/dev/null; then pass "the copy $fn was found in its program's text"; else fail "the copy $fn was not found in its program's text"; fi
 done
 
@@ -206,6 +207,55 @@ check_failed_read "safe_run_target_is_gate_bound (bin/safe-run)" safe_run_target
 check_failed_read "private_classify_wrapper (bin/safe-audit)" private_classify_wrapper "$tmp/l2" _m
 check_failed_read "gate_wrapper_marked (bin/safe)" gate_wrapper_marked "$tmp/l2" go
 check_failed_read "mise_wrapper_routes_runner (bin/safe)" mise_wrapper_routes_runner "$tmp/l2" npx
+check_failed_read "safe_gate_wrapper_marker_tool (lib/gate-lib.sh): no marker is never said of a file that was not read" safe_gate_wrapper_marker_tool "$tmp/l2"
+
+# A read that fails AFTER some bytes were returned (review round 1, F1): a real failure, no emulation. A child maps one page of 'A'
+# and nothing after it; this shell reads the child's memory from 100 bytes before the end of that page, with the readers' own form.
+# The kernel returns 100 bytes and fails the next read. bash must give a failure status and assign nothing: then a status 1 that
+# comes with bytes is the end of a file and nothing else, and the readers' rule (status 1, no bytes, a file that holds bytes)
+# catches a read that failed at any byte. Skipped, and said, where the child's memory cannot be read.
+mid_dir="$tmp/midstream"; mkdir -p "$mid_dir"
+cat > "$mid_dir/child.py" <<'EOF'
+import ctypes, mmap, sys, time
+mm = mmap.mmap(-1, 8192, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+mm[:4096] = b'A' * 4096
+addr = ctypes.addressof(ctypes.c_char.from_buffer(mm))
+libc = ctypes.CDLL(None, use_errno=True)
+libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+if libc.munmap(addr + 4096, 4096) != 0:
+    sys.exit(3)
+print(addr, flush=True)
+time.sleep(120)
+EOF
+mid_child="" mid_addr="" mid_note=""
+if [[ -x /usr/bin/python3 && -x /usr/bin/dd && -x /usr/bin/mkfifo ]]; then
+  /usr/bin/mkfifo "$mid_dir/addr"
+  /usr/bin/python3 -I "$mid_dir/child.py" > "$mid_dir/addr" 2>/dev/null &
+  mid_child=$!
+  IFS= read -r -t 20 mid_addr < "$mid_dir/addr" || mid_addr=""
+fi
+if [[ "$mid_addr" =~ ^[0-9]+$ ]] && { exec {mid_fd}< "/proc/$mid_child/mem"; } 2>/dev/null; then
+  /usr/bin/dd bs=1 skip=$(( mid_addr + 3096 )) count=0 <&"$mid_fd" 2>/dev/null
+  ctl_buf="" ctl_rc=0
+  IFS= read -r -d '' -n 500 -u "$mid_fd" ctl_buf 2>/dev/null || ctl_rc=$?
+  exec {mid_fd}<&-
+  exec {mid_fd}< "/proc/$mid_child/mem"
+  /usr/bin/dd bs=1 skip=$(( mid_addr + 3996 )) count=0 <&"$mid_fd" 2>/dev/null
+  mid_buf="untouched" mid_rc=0
+  IFS= read -r -d '' -n 4096 -u "$mid_fd" mid_buf 2>/dev/null || mid_rc=$?
+  exec {mid_fd}<&-
+  if (( ctl_rc != 0 )) || [[ "${#ctl_buf}" != 500 ]]; then
+    mid_note="the child's memory was not read as expected (control read: rc=$ctl_rc, ${#ctl_buf} bytes)"
+  elif (( mid_rc != 0 )) && [[ "$mid_buf" == "untouched" ]]; then
+    pass "bash assigns nothing when a read fails after 100 bytes were returned (rc=$mid_rc): a status 1 that comes with bytes is the end of a file"
+  else
+    fail "bash's answer to a read that fails after some bytes changed (rc=$mid_rc, ${#mid_buf} bytes assigned): the readers' failed-read rule must be read again"
+  fi
+else
+  mid_note="the memory of a child cannot be read here"
+fi
+[[ -z "$mid_child" ]] || { kill "$mid_child" 2>/dev/null; wait "$mid_child" 2>/dev/null; }
+[[ -z "$mid_note" ]] || printf 'ok - SKIP: a read that fails after some bytes was not measured: %s\n' "$mid_note"
 
 # The lookups. The candidates are real programs that log when they run; they are readable and executable, so only the failed read
 # makes them unclassifiable. PATH holds their directory alone: the lookups need no program.
@@ -234,15 +284,100 @@ lookup_failed="$( (
   rc=0; out="$(safe_gate_resolve_real go)" || rc=$?
   printf 'real:%s:[%s] ' "$rc" "$out"
   rc=0; m="unset"; safe_gate_resolve_manager m || rc=$?
-  printf 'manager:%s:[%s] ' "$rc" "$m"
+  printf 'manager:%s:[%s]:[%s] ' "$rc" "$m" "$SAFE_GATE_UNCLASSIFIED_CANDIDATE"
   rc=0; err="$(safe_gate_resolve_delegate go d_real d_argv0 2>&1 >/dev/null)" || rc=$?
   printf 'delegate:%s:[%s]' "$rc" "$err"
 ) 2>&1 )"
-want_failed="real:3:[] manager:3:[] delegate:100:[safe: BLOCKED go — a go candidate on PATH could not be read to check for safe's wrapper marker; nothing was started; details: safe explain]"
+want_failed="real:3:[] manager:3:[]:[$tmp/cand/mise] delegate:100:[safe: BLOCKED go — $tmp/cand/go could not be read, so safe cannot tell its own wrapper from the real go; nothing was started; run the command again, and if that file still cannot be read, make it readable or take its directory out of PATH; details: safe explain]"
 if [[ "$lookup_failed" == "$want_failed" && ! -e "$tmp/cand/ran.log" ]]; then
-  pass "a candidate whose read failed is neither returned nor started (lookup 3, manager 3, delegate refused 100 in one line)"
+  pass "a candidate whose read failed is neither returned nor started; the refusal is one line that names the file and the way out (lookup 3, manager 3, delegate 100)"
 else
   fail "a candidate whose read failed: got [$lookup_failed] ran=[$(cat "$tmp/cand/ran.log" 2>/dev/null)]"
+fi
+
+# The file's name is printed as a shell word: a byte of the path does not act on the terminal (review round 1, F3).
+esc_dir="$tmp/ca"$'\033'"[31mnd"; mkdir -p "$esc_dir"; cp "$tmp/cand/go" "$esc_dir/go"; chmod +x "$esc_dir/go"
+esc_line="$( (
+  eval "$failing_read"
+  unset SAFE_CALLER_PATH
+  PATH="$esc_dir"
+  safe_gate_resolve_delegate go d_real d_argv0 2>&1 >/dev/null
+) 2>&1 )" || true
+if [[ "$esc_line" == "safe: BLOCKED go — "*"could not be read"* && "$esc_line" != *$'\033'* && "$esc_line" == *'\E[31mnd/go'* ]]; then
+  pass "the refusal names a file whose path holds an escape character as a shell word, with no raw escape"
+else
+  fail "the refusal for a path with an escape character: [$(printf '%q' "$esc_line")]"
+fi
+
+# The callers that silence the delegate's refusal and say it under their own label say THAT refusal (it was the relative-entry line
+# for every refusal).
+silenced="$( (
+  eval "$failing_read"
+  unset SAFE_CALLER_PATH
+  PATH="$tmp/cand"
+  safe_gate_resolve_delegate go d_real d_argv0 >/dev/null 2>&1 || true
+  safe_gate_delegate_refusal_say "go build" 2>&1
+) 2>&1 )"
+if [[ "$silenced" == "safe: BLOCKED go build — $tmp/cand/go could not be read, so safe cannot tell its own wrapper from the real go; nothing was started; "* ]]; then
+  pass "a caller that silenced the delegate's refusal says the refusal that was recorded, under its own label"
+else
+  fail "the silenced refusal said again: [$silenced]"
+fi
+
+# One read per candidate (review round 1, F2). A manager's shim named npm, then an npm further along PATH: a second read of the shim
+# that fails must not make the lookup go on to the other npm. The read below succeeds once and fails afterwards.
+mkdir -p "$tmp/shimdir" "$tmp/later" "$tmp/mgr"
+printf '#!/usr/bin/bash -p\n# safe-gate-wrapper v1 tool=mise\nexit 98\n' > "$tmp/shimdir/npm"
+printf '#!/usr/bin/bash\nexit 0\n' > "$tmp/later/npm"
+cp "$tmp/cand/go" "$tmp/mgr/mise"
+chmod +x "$tmp/shimdir/npm" "$tmp/later/npm" "$tmp/mgr/mise"
+first_read_only='reads=0; read() { local a; for a in "$@"; do if [[ "$a" == -u ]]; then reads=$((reads + 1)); (( reads == 1 )) || return 1; fi; done; builtin read "$@"; }'
+counted_read='reads=0; read() { local a; for a in "$@"; do [[ "$a" != -u ]] || reads=$((reads + 1)); done; builtin read "$@"; }'
+shim_once="$( (
+  eval "$first_read_only"
+  unset SAFE_CALLER_PATH
+  PATH="$tmp/shimdir:$tmp/later"
+  rc=0; found=""; safe_gate_resolve_real_into found npm || rc=$?
+  printf 'rc=%s found=[%s] shim=%s reads=%s' "$rc" "$found" "$SAFE_GATE_RESOLVED_MANAGER_SHIM" "$reads"
+) 2>&1 )"
+if [[ "$shim_once" == "rc=0 found=[$tmp/shimdir/npm] shim=1 reads=1" ]]; then
+  pass "the lookup reads a manager's shim once and returns it: a read that fails afterwards cannot make it go on to the next npm"
+else
+  fail "the lookup on a manager's shim with only the first read working: got [$shim_once]"
+fi
+delegate_reads="$( (
+  eval "$counted_read"
+  unset SAFE_CALLER_PATH
+  PATH="$tmp/shimdir:$tmp/mgr"
+  rc=0; d_real="" d_argv0=""; safe_gate_resolve_delegate npm d_real d_argv0 || rc=$?
+  printf 'rc=%s real=[%s] argv0=[%s] reads=%s' "$rc" "$d_real" "$d_argv0" "$reads"
+) 2>&1 )"
+if [[ "$delegate_reads" == "rc=0 real=[$tmp/mgr/mise] argv0=[npm] reads=2" && ! -e "$tmp/mgr/ran.log" ]]; then
+  pass "the delegate behind a manager's shim is resolved with one read of the shim and one of the manager, and nothing is started"
+else
+  fail "the delegate behind a manager's shim: got [$delegate_reads] ran=[$(cat "$tmp/mgr/ran.log" 2>/dev/null)]"
+fi
+
+# safe-run's own lookup of the manager, and what it says (review round 1, F3 and N2).
+run_failed="$( (
+  eval "$failing_read"
+  err() { printf '%s\n' "$*" >&2; }
+  unset SAFE_CALLER_PATH
+  PATH="$tmp/cand"
+  rc=0; out="$(safe_run_real_manager)" || rc=$?
+  printf 'manager:%s:[%s] ' "$rc" "$out"
+  rc=0; msg="$( (host_runner_unavailable npx 4 "$out") 2>&1 )" || rc=$?
+  printf 'refusal:%s:[%s] ' "$rc" "$msg"
+  safe_run_first_path_candidate() { printf '%s\n' "$tmp/l2"; }
+  safe_run_target_is_self() { return 1; }
+  rc=0; out="$(safe_run_find_gate_bound_target go)" || rc=$?
+  printf 'gate-target:%s:[%s]' "$rc" "$out"
+) 2>&1 )"
+want_run="manager:3:[$tmp/cand/mise] refusal:100:[BLOCKED: npx — $tmp/cand/mise could not be read, so safe cannot tell its own wrapper from the real mise: the real npx is not linked, so the manager would be asked for it; nothing was started; run the command again, and if that file still cannot be read, make it readable, take its directory out of PATH, or run: safe run link; details: safe explain] gate-target:3:[]"
+if [[ "$run_failed" == "$want_run" && ! -e "$tmp/cand/ran.log" ]]; then
+  pass "safe-run: a mise whose read failed is not the manager, the refusal names it and the way out, and a gate target that could not be read is not called unbound"
+else
+  fail "safe-run with a failed read: got [$run_failed]"
 fi
 
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"

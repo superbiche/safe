@@ -1017,8 +1017,8 @@ pass and warnings under `environment.release_follow`.
   connection, and write nothing in the manager's directories. A manager that fails, does
   not answer in time, or answers what cannot be read gives one `NOT READ` line with the
   reason, never silence and never "nothing is trusted"; so does a `mise` candidate on
-  `PATH` that cannot be read to check whether it is safe's own wrapper (nothing is
-  started; `safe_gate_is_wrapper` uses pure bash builtins since ticket 2938, so missing
+  `PATH` that cannot be read to check whether it is safe's own wrapper (the line names
+  that file, and nothing is started; `safe_gate_is_wrapper` uses pure bash builtins since ticket 2938, so missing
   plain tools such as `head` or `tr` never mistake safe's wrapper for the manager, while a
   missing `head`, which bounds the manager's answer, gives `NOT READ` and the manager is
   not asked). No
