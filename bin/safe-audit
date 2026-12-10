@@ -10109,10 +10109,54 @@ private_registries() {
 # started and never skipped for the next candidate (ticket 2888): the function returns 3, and the caller says why nothing was asked.
 # `read -a` drops a trailing empty field and reads no entry in an empty PATH, where a shell reads the current directory: a tool is
 # never found through such an entry. The manager's lookup must see it to refuse it and passes `every-entry` as $3.
+# Classify whether $1 is a safe gate wrapper using pure bash builtins (ticket 2938):
+# no external tool (`head`, `tr`, `grep`) can be missing or fail during `tools-report`.
+# Bounded to 4096 bytes (`LC_ALL=C` + `read -r -d '' -n 4096`), stopping at the first
+# NUL byte with zero stderr. Sets the variable named by $2 to the matching marker line
+# (line 2 wins if both lines match).
+# Return codes:
+#   0 — wrapper (carries `# safe-gate-wrapper` in its first two lines)
+#   1 — definitively not a wrapper (read cleanly without marker, execute-only binary
+#       which cannot run as a bash script on Linux, or directory/absent)
+#   2 — could not classify (existing non-execute-only file could not be opened or read)
+private_classify_wrapper() {
+  local __path="$1" __out_marker="$2"
+  local LC_ALL=C __buf="" __l1="" __l2="" __rest="" __fd="" __marker="" __read_rc=0
+  printf -v "$__out_marker" '%s' ""
+  [[ -n "$__path" ]] || return 1
+  if [[ -f "$__path" && -x "$__path" && ! -r "$__path" ]]; then
+    return 1
+  fi
+  if [[ -d "$__path" || ! -e "$__path" ]]; then
+    return 1
+  fi
+  if ! { exec {__fd}< "$__path"; } 2>/dev/null; then
+    return 2
+  fi
+  IFS= read -r -d '' -n 4096 -u "$__fd" __buf 2>/dev/null || __read_rc=$?
+  exec {__fd}<&-
+  (( __read_rc <= 1 )) || return 2
+  if [[ "$__buf" == *$'\n'* ]]; then
+    __l1="${__buf%%$'\n'*}"
+    __rest="${__buf#*$'\n'}"
+    __l2="${__rest%%$'\n'*}"
+  else
+    __l1="$__buf"
+  fi
+  [[ "$__l1" == *'# safe-gate-wrapper'* ]] && __marker="$__l1"
+  [[ "$__l2" == *'# safe-gate-wrapper'* ]] && __marker="$__l2"
+  if [[ -n "$__marker" ]]; then
+    printf -v "$__out_marker" '%s' "$__marker"
+    return 0
+  fi
+  return 1
+}
+
 PRIVATE_MANAGER_RELATIVE_REASON='a version manager found through a relative PATH entry (mise)'
 PRIVATE_MANAGER_RELATIVE_HINT="put the manager's directory on PATH as an absolute entry before any empty or relative one"
+PRIVATE_UNCLASSIFIED_REASON="candidate could not be read to check for safe's wrapper marker"
 private_real_tool() {
-  local tool="$1" dir candidate line i marker mise_bin real rest
+  local tool="$1" dir candidate marker mise_bin real rest wrc mise_rc real_wrc _real_marker
   local -a dirs=()
   if [[ "${3:-}" == every-entry ]]; then
     rest="$(safe_caller_path):"
@@ -10127,20 +10171,26 @@ private_real_tool() {
     [[ -n "$dir" ]] || dir="."
     candidate="$dir/$tool"
     [[ -f "$candidate" && -x "$candidate" ]] || continue
-    i=0 marker=""
-    while (( i < 2 )) && IFS= read -r line; do
-      i=$((i + 1))
-      [[ "$line" == *'# safe-gate-wrapper'* ]] && marker="$line"
-    done < <(LC_ALL=C head -c 4096 -- "$candidate" 2>/dev/null | tr -d '\0')
-    if [[ -n "$marker" ]]; then
+    wrc=0 marker=""
+    private_classify_wrapper "$candidate" marker || wrc=$?
+    if (( wrc == 0 )); then
       [[ "$tool" != mise && "$marker" == '# safe-gate-wrapper '*' tool=mise' ]] || continue
-      mise_bin=$(private_real_tool mise "" every-entry) || continue
+      mise_rc=0
+      mise_bin=$(private_real_tool mise "" every-entry) || mise_rc=$?
+      (( mise_rc != 4 )) || return 4
+      (( mise_rc == 0 )) || continue
       [[ "$mise_bin" == /* ]] || return 3
       real=$(cd -- "${2:-.}" 2>/dev/null && safe_as_caller timeout 30 "$mise_bin" which "$tool" 2>/dev/null | tail -n 1) || continue
       [[ -n "$real" && "$real" != "$candidate" && -f "$real" && -x "$real" ]] || continue
-      LC_ALL=C head -c 4096 -- "$real" 2>/dev/null | tr -d '\0' | head -n 2 | grep -q '# safe-gate-wrapper' && continue
+      real_wrc=0 _real_marker=""
+      private_classify_wrapper "$real" _real_marker || real_wrc=$?
+      (( real_wrc == 0 )) && continue
+      (( real_wrc == 1 )) || return 4
       printf '%s' "$real"
       return 0
+    elif (( wrc != 1 )); then
+      # Candidate could not be classified: never return it and never skip past it (ticket 2938).
+      return 4
     fi
     printf '%s' "$candidate"
     return 0
@@ -14133,7 +14183,7 @@ tools_report_command() {
   local json=0
   case "${1:-}" in --json) json=1 ;; "") ;; *) die "usage: safe audit tools-report [--json]" ;; esac
   [[ -n "$SAFE_TOOLS_LIST" ]] || die "tools list not found beside the dispatcher; rerun install.sh"
-  local n c p pd w nb rep path present unrecorded=() delegates=() rows=() on_caller unasked=() lookup_rc=0
+  local n c p pd w nb rep path present unrecorded=() delegates=() rows=() on_caller unasked=() unclassified=() lookup_rc=0
   while IFS=$'\t' read -r n c p pd w nb rep; do
     [[ -n "$n" && "$n" != \#* ]] || continue
     path=""
@@ -14141,9 +14191,11 @@ tools_report_command() {
       plain) path="$(type -P "$n" 2>/dev/null || true)" ;;
       delegate|project)
         # 3: behind a shim whose manager was found through an empty or relative PATH entry; nothing was started (ticket 2888)
+        # 4: a candidate could not be read to check for safe's wrapper marker; nothing was returned or started (ticket 2938)
         lookup_rc=0
         path="$(private_real_tool "$n" 2>/dev/null)" || lookup_rc=$?
         (( lookup_rc != 3 )) || unasked+=("$n")
+        (( lookup_rc != 4 )) || unclassified+=("$n")
         delegates+=("$n") ;;
       probed)
         path="$(resolve_local_tool "$n")"
@@ -14157,22 +14209,26 @@ tools_report_command() {
     rows+=("$(jq -cn --arg name "$n" --arg class "$c" --arg path "$path" --argjson present "$present" --arg package "$p" --arg package_debian "$pd" --arg when "$w" --arg needed_by "$nb" \
       '{name: $name, class: $class, path: (if $path == "" then null else $path end), present: $present, package: $package, package_debian: $package_debian, when: $when, needed_by: $needed_by}')")
   done < "$SAFE_TOOLS_LIST"
-  local tools_json delegates_json unrecorded_json unasked_json
+  local tools_json delegates_json unrecorded_json unasked_json unclassified_json
   unasked_json="$(printf '%s\n' ${unasked[@]+"${unasked[@]}"} | jq -R . | jq -s 'map(select(. != ""))')"
+  unclassified_json="$(printf '%s\n' ${unclassified[@]+"${unclassified[@]}"} | jq -R . | jq -s 'map(select(. != ""))')"
   tools_json="$(printf '%s\n' "${rows[@]}" | jq -s '.')"
   delegates_json="$(printf '%s\n' ${delegates[@]+"${delegates[@]}"} | jq -R . | jq -s 'map(select(. != ""))')"
   unrecorded_json="$(printf '%s\n' ${unrecorded[@]+"${unrecorded[@]}"} | jq -R . | jq -s 'map(select(. != ""))')"
   if (( json )); then
-    jq -n --argjson tools "$tools_json" --argjson delegates "$delegates_json" --argjson unrecorded "$unrecorded_json" --argjson unasked "$unasked_json" --arg system_path "$SAFE_SYSTEM_PATH" \
-      '{system_path: $system_path, tools: $tools, looked_up_on_caller_path: $delegates, unrecorded_on_caller_path: $unrecorded, manager_on_relative_path: $unasked}'
+    jq -n --argjson tools "$tools_json" --argjson delegates "$delegates_json" --argjson unrecorded "$unrecorded_json" --argjson unasked "$unasked_json" --argjson unclassified "$unclassified_json" --arg system_path "$SAFE_SYSTEM_PATH" \
+      '{system_path: $system_path, tools: $tools, looked_up_on_caller_path: $delegates, unrecorded_on_caller_path: $unrecorded, manager_on_relative_path: $unasked, unclassified_on_caller_path: $unclassified}'
     return 0
   fi
-  jq -r --arg system_path "$SAFE_SYSTEM_PATH" --argjson unasked "$unasked_json" --arg unasked_reason "$PRIVATE_MANAGER_RELATIVE_REASON" '
+  jq -r --arg system_path "$SAFE_SYSTEM_PATH" --argjson unasked "$unasked_json" --arg unasked_reason "$PRIVATE_MANAGER_RELATIVE_REASON" --argjson unclassified "$unclassified_json" --arg unclassified_reason "$PRIVATE_UNCLASSIFIED_REASON" '
     "tools (plain tools are looked up only in " + $system_path + "):",
-    (.[] | .name as $n | "  " + (.name + "                    ")[0:18] + (.class + "         ")[0:9] + (if .present then (.path) elif ($unasked | index($n)) != null then "NOT LOOKED UP (" + $unasked_reason + ")" else "MISSING (package: " + .package + (if .package_debian != .package then ", Debian: " + .package_debian else "" end) + ")" end))' <<<"$tools_json"
+    (.[] | .name as $n | "  " + (.name + "                    ")[0:18] + (.class + "         ")[0:9] + (if .present then (.path) elif ($unasked | index($n)) != null then "NOT LOOKED UP (" + $unasked_reason + ")" elif ($unclassified | index($n)) != null then "NOT CLASSIFIED (" + $unclassified_reason + ")" else "MISSING (package: " + .package + (if .package_debian != .package then ", Debian: " + .package_debian else "" end) + ")" end))' <<<"$tools_json"
   printf 'looked up on the caller'"'"'s PATH: %s\n' "$(jq -r 'join(" ")' <<<"$delegates_json")"
   if [[ "$unasked_json" != "[]" ]]; then
     printf 'behind a shim and not looked up (%s; %s): %s\n' "$PRIVATE_MANAGER_RELATIVE_REASON" "$PRIVATE_MANAGER_RELATIVE_HINT" "$(jq -r 'join(" ")' <<<"$unasked_json")"
+  fi
+  if [[ "$unclassified_json" != "[]" ]]; then
+    printf 'not classified (%s): %s\n' "$PRIVATE_UNCLASSIFIED_REASON" "$(jq -r 'join(" ")' <<<"$unclassified_json")"
   fi
   if [[ "$unrecorded_json" != "[]" ]]; then
     printf 'on the caller'"'"'s PATH and NOT found by a scan (not in the tool cache or the probe directories): %s\n' "$(jq -r 'join(" ")' <<<"$unrecorded_json")"

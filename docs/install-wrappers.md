@@ -68,11 +68,16 @@ or overwritten: `install.sh` reports the conflict and leaves the tool ungated,
 because that file may not be ours. And `uninstall.sh` moves the displaced
 binary back when it removes the wrapper — removing the gate must not uninstall
 the tool.
-Check the wiring with `safe status`, which reports one of five states per
+Check the wiring with `safe status`, which reports one of six states per
 tool: `installed`, `shadowed` (something earlier on PATH wins),
 `not-on-path` (the wrapper exists but nothing resolves — the bin directory
-is missing from PATH), `missing` (no wrapper file), or `foreign` (a file of
-that name exists but safe does not own it).
+is missing from PATH), `missing` (no wrapper file), `foreign` (a file of
+that name exists but safe does not own it), or `unreadable` (a regular
+non-executable file exists at the wrapper path and could not be read to
+check for safe's wrapper marker). Wrapper-marker classification uses pure
+bash builtins bounded to 4096 bytes (stopping at the first NUL byte), so
+missing plain tools (`head`, `tr`, `sed`, `grep`) during reporting commands
+never mistake a wrapper for a real tool or a real wrapper for a foreign file.
 
 ## Behavior
 

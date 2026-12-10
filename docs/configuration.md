@@ -1016,10 +1016,12 @@ pass and warnings under `environment.release_follow`.
   no program of any project, trusted and tracked ones included, attempt no network
   connection, and write nothing in the manager's directories. A manager that fails, does
   not answer in time, or answers what cannot be read gives one `NOT READ` line with the
-  reason, never silence and never "nothing is trusted"; so does a machine where the check
-  that tells safe's own wrapper from the manager cannot work (`head` or `tr` missing from
-  safe's system `PATH`): nothing is looked up there, so safe's wrapper is never started as
-  the manager. No manager on `PATH`, no line. Not
+  reason, never silence and never "nothing is trusted"; so does a `mise` candidate on
+  `PATH` that cannot be read to check whether it is safe's own wrapper (nothing is
+  started; `safe_gate_is_wrapper` uses pure bash builtins since ticket 2938, so missing
+  plain tools such as `head` or `tr` never mistake safe's wrapper for the manager, while a
+  missing `head` still surfaces as `NOT READ` when bounding the manager's output). No
+  manager on `PATH`, no line. Not
   reported, on purpose: files trusted one by one (`mise trust`, each a decision of the
   operator's), a trusted file edited afterwards, a linked git worktree, and
   `MISE_GLOBAL_CONFIG_FILE`. The lines change no exit status, refusal or prompt.
