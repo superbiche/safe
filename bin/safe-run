@@ -835,6 +835,10 @@ safe_run_read_wrapper_header() {
   IFS= read -r -d '' -n 4096 -u "$__fd" __buf 2>/dev/null || __read_rc=$?
   exec {__fd}<&-
   (( __read_rc <= 1 )) || return 2
+  # bash gives a failed read the status it gives the end of the file (1) and no bytes (pinned on a directory in
+  # tests/contract/wrapper_detect_parity.sh): a file that holds bytes and gave none was not read. That is "could not
+  # classify", never "not a wrapper" (ticket 2938).
+  if (( __read_rc == 1 )) && [[ -z "$__buf" && -s "$__path" ]]; then return 2; fi
   if [[ "$__buf" == *$'\n'* ]]; then
     __l1="${__buf%%$'\n'*}"
     __rest="${__buf#*$'\n'}"

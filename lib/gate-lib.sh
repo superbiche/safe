@@ -203,6 +203,10 @@ safe_gate_read_wrapper_header() {
   IFS= read -r -d '' -n "$SAFE_GATE_MARKER_PROBE_BYTES" -u "$__fd" __buf 2>/dev/null || __read_rc=$?
   exec {__fd}<&-
   (( __read_rc <= 1 )) || return 2
+  # bash gives a failed read the status it gives the end of the file (1) and no bytes (pinned on a directory in
+  # tests/contract/wrapper_detect_parity.sh): a file that holds bytes and gave none was not read. That is "could not
+  # classify", never "not a wrapper" (ticket 2938).
+  if (( __read_rc == 1 )) && [[ -z "$__buf" && -s "$__path" ]]; then return 2; fi
   if [[ "$__buf" == *$'\n'* ]]; then
     __l1="${__buf%%$'\n'*}"
     __rest="${__buf#*$'\n'}"
@@ -2977,9 +2981,12 @@ safe_gate_npm_scripts_env() {
     fi
   done
 
-  local real npm_version major allow_list
-  real="$(safe_gate_resolve_real npm)" || real=""
-  npm_version="$(safe_gate_as_delegate "${real:-npm}" --version 2>/dev/null || true)"
+  local real="" npm_version="" major allow_list real_rc=0
+  real="$(safe_gate_resolve_real npm)" || real_rc=$?
+  (( real_rc == 0 )) || real=""
+  # Status 3 (ticket 2938): an npm on the caller's PATH could not be classified. Nothing is started then, by its path or by its
+  # name: the version stays unknown and the scripts stay skipped, as the line below says.
+  (( real_rc == 3 )) || npm_version="$(safe_gate_as_delegate "${real:-npm}" --version 2>/dev/null || true)"
   major="${npm_version%%.*}"
   if [[ ! "${major}" =~ ^[0-9]+$ ]] || (( major < 12 )); then
     safe_gate_err "safe: scripts grant matched (${matched}) but npm ${npm_version:-unknown} has no per-command allow-scripts (needs >= 12) — scripts stay skipped; fallback: after the install, run only the audited script from the package directory"
@@ -5989,6 +5996,12 @@ safe_gate_manager_trust_ask() {
   local manager="$1" setting="$2" out="" rc=0
   SAFE_GATE_MANAGER_TRUST_ANSWER=""
   SAFE_GATE_MANAGER_TRUST_WHY=""
+  # head bounds the answer, and the reporting commands run without it (share/tools.list). The manager is not asked for an answer
+  # that could not be read, and the reason names the missing tool, not the manager (ticket 2938).
+  if ! command -v head >/dev/null 2>&1; then
+    SAFE_GATE_MANAGER_TRUST_WHY="the plain tool head is missing from safe's system PATH, so it was not asked"
+    return 1
+  fi
   out="$(set -o pipefail; cd / && safe_gate_as_delegate "${manager}" settings get "${setting}" </dev/null 2>/dev/null | head -c "$((SAFE_GATE_MANAGER_TRUST_ANSWER_MAX + 1))")" || rc=$?
   if (( ${#out} > SAFE_GATE_MANAGER_TRUST_ANSWER_MAX )); then
     SAFE_GATE_MANAGER_TRUST_WHY="its answer to \`mise settings get ${setting}\` is longer than ${SAFE_GATE_MANAGER_TRUST_ANSWER_MAX} bytes"

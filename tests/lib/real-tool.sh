@@ -39,6 +39,10 @@ real_tool_is_wrapper() {
   IFS= read -r -d '' -n 4096 -u "$fd" buf 2>/dev/null || read_rc=$?
   exec {fd}<&-
   (( read_rc <= 1 )) || return 2
+  # bash gives a failed read the status it gives the end of the file (1) and no bytes (pinned on a directory in
+  # tests/contract/wrapper_detect_parity.sh): a file that holds bytes and gave none was not read. That is "could not
+  # classify", never "not a wrapper" (ticket 2938).
+  if (( read_rc == 1 )) && [[ -z "$buf" && -s "$path" ]]; then return 2; fi
   if [[ "$buf" == *$'\n'* ]]; then
     l1="${buf%%$'\n'*}"
     rest="${buf#*$'\n'}"

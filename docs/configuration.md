@@ -1020,7 +1020,8 @@ pass and warnings under `environment.release_follow`.
   `PATH` that cannot be read to check whether it is safe's own wrapper (nothing is
   started; `safe_gate_is_wrapper` uses pure bash builtins since ticket 2938, so missing
   plain tools such as `head` or `tr` never mistake safe's wrapper for the manager, while a
-  missing `head` still surfaces as `NOT READ` when bounding the manager's output). No
+  missing `head`, which bounds the manager's answer, gives `NOT READ` and the manager is
+  not asked). No
   manager on `PATH`, no line. Not
   reported, on purpose: files trusted one by one (`mise trust`, each a decision of the
   operator's), a trusted file edited afterwards, a linked git worktree, and

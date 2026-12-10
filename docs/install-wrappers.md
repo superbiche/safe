@@ -72,8 +72,8 @@ Check the wiring with `safe status`, which reports one of six states per
 tool: `installed`, `shadowed` (something earlier on PATH wins),
 `not-on-path` (the wrapper exists but nothing resolves — the bin directory
 is missing from PATH), `missing` (no wrapper file), `foreign` (a file of
-that name exists but safe does not own it), or `unreadable` (a regular
-non-executable file exists at the wrapper path and could not be read to
+that name exists but safe does not own it), or `unreadable` (a file
+exists at the wrapper path and could not be read to
 check for safe's wrapper marker). Wrapper-marker classification uses pure
 bash builtins bounded to 4096 bytes (stopping at the first NUL byte), so
 missing plain tools (`head`, `tr`, `sed`, `grep`) during reporting commands

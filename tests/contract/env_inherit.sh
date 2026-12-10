@@ -486,15 +486,15 @@ if [[ -n "$LW" ]]; then
     rm -f "$MT_FARM/$tool"
     D="$(mt_row_dir "wrapper_no_${tool}")"; mkdir -p "$D/wrap"; cp "$MT/wrapper-mise" "$D/wrap/mise"; mt_doctor "$LW" "$D" "$D/wrap:$D/bin"
     if [[ "$tool" == head ]]; then
-      mt_check "safe's wrapper first on PATH and head missing: wrapper skipped, real manager found, NOT READ on head failure" \
-        '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == false and .yes == null and .trusted_config_paths == null and (.reason | contains("failed (exit 100)"))' \
-        "$MT_UNREAD\"$D/bin/mise\"): \`mise settings get yes\` failed (exit 100); safe cannot say whether it runs a project's configuration nobody decided to trust"
+      mt_check "safe's wrapper first on PATH and head missing: the wrapper is skipped, the manager behind it is found and not asked, the reason names head" \
+        '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == false and .yes == null and .trusted_config_paths == null and .reason == "the plain tool head is missing from safe'"'"'s system PATH, so it was not asked"' \
+        "$MT_UNREAD\"$D/bin/mise\"): the plain tool head is missing from safe's system PATH, so it was not asked; safe cannot say whether it runs a project's configuration nobody decided to trust"
     else
       mt_check "safe's wrapper first on PATH and ${tool} missing: wrapper skipped and the manager behind it is asked" \
         '.manager == "found" and .manager_path == "'"$D"'/bin/mise" and .read == true and .trusted_config_paths == []' ""
     fi
-    if [[ ! -e "$D/wrap/wrapper.log" ]] && { [[ "$tool" == head ]] || mt_started_ok "$D" 8; }; then
-      pass "doctor, version manager trust: ${tool} missing: safe's wrapper was never started"
+    if [[ ! -e "$D/wrap/wrapper.log" ]] && { if [[ "$tool" == head ]]; then mt_started_ok "$D" 0; else mt_started_ok "$D" 8; fi; }; then
+      pass "doctor, version manager trust: ${tool} missing: safe's wrapper was never started$([[ "$tool" != head ]] || printf ', and the manager was not asked')"
     else
       fail "doctor, version manager trust: ${tool} missing: wrapper=[$(cat "$D/wrap/wrapper.log" 2>/dev/null)] starts=[$(head -c 300 "$D/bin/started.log" 2>/dev/null)]"
     fi

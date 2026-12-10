@@ -18,22 +18,35 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 # defines real_tool_is_wrapper. Both are plain libraries, safe to source.
 source "$ROOT/lib/gate-lib.sh"
 source "$ROOT/tests/lib/real-tool.sh"
+# The three programs carry their own copies of the reader (they share no library). The fixtures and the failed read below are put
+# to each copy, taken from the program's own text.
+eval "$(
+  sed -n '/^safe_run_read_wrapper_header() {$/,/^}$/p; /^safe_run_is_wrapper() {$/,/^}$/p; /^safe_run_target_is_gate_bound() {$/,/^}$/p' "$ROOT/bin/safe-run"
+  sed -n '/^private_classify_wrapper() {$/,/^}$/p' "$ROOT/bin/safe-audit"
+  sed -n '/^gate_wrapper_marked() {$/,/^}$/p; /^mise_wrapper_routes_runner() {$/,/^}$/p' "$ROOT/bin/safe"
+)"
 
 PASS_COUNT=0
 FAIL_COUNT=0
 pass() { PASS_COUNT=$((PASS_COUNT + 1)); printf 'ok - %s\n' "$1"; }
 fail() { FAIL_COUNT=$((FAIL_COUNT + 1)); printf 'not ok - %s\n' "$1" >&2; }
 
-# Both detectors must return the SAME verdict (0=wrapper, 1=real, 2=unreadable)
-# and print nothing on stderr on every fixture.
+for fn in safe_run_read_wrapper_header safe_run_is_wrapper safe_run_target_is_gate_bound private_classify_wrapper gate_wrapper_marked mise_wrapper_routes_runner; do
+  if declare -F "$fn" >/dev/null; then pass "the copy $fn was found in its program's text"; else fail "the copy $fn was not found in its program's text"; fi
+done
+
+# The four checks that answer "is this one of safe's wrappers" (the gate's, the tests' own, safe-run's, safe-audit's) must return the
+# SAME verdict (0=wrapper, 1=not a wrapper, 2=could not classify) and print nothing on stderr on every fixture.
 check_parity() {
-  local name="$1" file="$2" expect="${3:-}" g=0 b=0 g_err="" b_err=""
+  local name="$1" file="$2" expect="${3:-}" g=0 b=0 r=0 a=0 g_err="" b_err="" r_err="" a_err="" _m=""
   g_err="$(safe_gate_is_wrapper "$file" 2>&1 >/dev/null)" || g=$?
   b_err="$(real_tool_is_wrapper "$file" 2>&1 >/dev/null)" || b=$?
-  if [[ "$g" == "$b" && -z "$g_err" && -z "$b_err" ]] && [[ -z "$expect" || "$g" == "$expect" ]]; then
-    pass "$name (both rc=$g, stderr empty)"
+  r_err="$(safe_run_is_wrapper "$file" 2>&1 >/dev/null)" || r=$?
+  a_err="$(private_classify_wrapper "$file" _m 2>&1 >/dev/null)" || a=$?
+  if [[ "$g" == "$b" && "$g" == "$r" && "$g" == "$a" && -z "$g_err$b_err$r_err$a_err" ]] && [[ -z "$expect" || "$g" == "$expect" ]]; then
+    pass "$name (gate, belt, safe-run, safe-audit: rc=$g, stderr empty)"
   else
-    fail "$name (gate rc=$g err=[$g_err], belt rc=$b err=[$b_err], expect=${expect:-any})"
+    fail "$name (gate rc=$g err=[$g_err], belt rc=$b err=[$b_err], safe-run rc=$r err=[$r_err], safe-audit rc=$a err=[$a_err], expect=${expect:-any})"
   fi
 }
 
@@ -158,6 +171,78 @@ if real_tool_is_wrapper "$tmp/l3"; then
   fail "F1 regression: belt still flags a line-3 marker as a wrapper"
 else
   pass "F1 regression: belt treats a line-3 marker as a real toolchain"
+fi
+
+# A read that fails after the file opened (ticket 2938). bash gives it a failure status and no bytes, as it does at the end of a file:
+# pinned here on a directory, the one thing a test can open and not read. Every copy of the reader must then answer 2 on a file that
+# holds bytes, and a lookup must neither return nor start the candidate. The failing read below is that answer of bash put in place
+# of the builtin for the reader's call only (the one that names a descriptor): every other read stays the builtin's.
+pin_rc=0 pin_buf=""
+exec {pin_fd}< "$tmp"
+IFS= read -r -d '' -n 16 -u "$pin_fd" pin_buf 2>/dev/null || pin_rc=$?
+exec {pin_fd}<&-
+if (( pin_rc != 0 )) && [[ -z "$pin_buf" ]]; then
+  pass "bash reports a failed read with a failure status and no bytes (rc=$pin_rc)"
+else
+  fail "bash's answer to a failed read changed (rc=$pin_rc, bytes=[$pin_buf]): read the readers' failed-read rule again"
+fi
+
+failing_read='read() { local a; for a in "$@"; do [[ "$a" != -u ]] || return 1; done; builtin read "$@"; }'
+check_failed_read() {
+  local name="$1" rc=0
+  shift
+  ( eval "$failing_read"; "$@" ) >/dev/null 2>&1 || rc=$?
+  if (( rc == 2 )); then
+    pass "a failed read is \"could not classify\": $name"
+  else
+    fail "a failed read is \"could not classify\": $name (rc=$rc, want 2)"
+  fi
+}
+check_failed_read "safe_gate_is_wrapper (lib/gate-lib.sh), a wrapper" safe_gate_is_wrapper "$tmp/l2"
+check_failed_read "safe_gate_is_wrapper (lib/gate-lib.sh), a file with no marker" safe_gate_is_wrapper "$tmp/none"
+check_failed_read "real_tool_is_wrapper (tests/lib/real-tool.sh)" real_tool_is_wrapper "$tmp/l2"
+check_failed_read "safe_run_is_wrapper (bin/safe-run)" safe_run_is_wrapper "$tmp/l2"
+check_failed_read "safe_run_target_is_gate_bound (bin/safe-run)" safe_run_target_is_gate_bound "$tmp/l2" go
+check_failed_read "private_classify_wrapper (bin/safe-audit)" private_classify_wrapper "$tmp/l2" _m
+check_failed_read "gate_wrapper_marked (bin/safe)" gate_wrapper_marked "$tmp/l2" go
+check_failed_read "mise_wrapper_routes_runner (bin/safe)" mise_wrapper_routes_runner "$tmp/l2" npx
+
+# The lookups. The candidates are real programs that log when they run; they are readable and executable, so only the failed read
+# makes them unclassifiable. PATH holds their directory alone: the lookups need no program.
+mkdir -p "$tmp/cand"
+cat > "$tmp/cand/go" <<'EOF'
+#!/usr/bin/bash
+printf 'RAN %s %s\n' "${0##*/}" "$*" >> "${0%/*}/ran.log"
+EOF
+cp "$tmp/cand/go" "$tmp/cand/mise"
+chmod +x "$tmp/cand/go" "$tmp/cand/mise"
+lookup_clean="$( (
+  unset SAFE_CALLER_PATH
+  PATH="$tmp/cand"
+  rc=0; out="$(safe_gate_resolve_real go)" || rc=$?
+  printf 'real:%s:[%s]' "$rc" "$out"
+) 2>&1 )"
+if [[ "$lookup_clean" == "real:0:[$tmp/cand/go]" ]]; then
+  pass "the lookup returns a candidate it read and found unmarked"
+else
+  fail "the lookup with a clean read: got [$lookup_clean]"
+fi
+lookup_failed="$( (
+  eval "$failing_read"
+  unset SAFE_CALLER_PATH
+  PATH="$tmp/cand"
+  rc=0; out="$(safe_gate_resolve_real go)" || rc=$?
+  printf 'real:%s:[%s] ' "$rc" "$out"
+  rc=0; m="unset"; safe_gate_resolve_manager m || rc=$?
+  printf 'manager:%s:[%s] ' "$rc" "$m"
+  rc=0; err="$(safe_gate_resolve_delegate go d_real d_argv0 2>&1 >/dev/null)" || rc=$?
+  printf 'delegate:%s:[%s]' "$rc" "$err"
+) 2>&1 )"
+want_failed="real:3:[] manager:3:[] delegate:100:[safe: BLOCKED go — a go candidate on PATH could not be read to check for safe's wrapper marker; nothing was started; details: safe explain]"
+if [[ "$lookup_failed" == "$want_failed" && ! -e "$tmp/cand/ran.log" ]]; then
+  pass "a candidate whose read failed is neither returned nor started (lookup 3, manager 3, delegate refused 100 in one line)"
+else
+  fail "a candidate whose read failed: got [$lookup_failed] ran=[$(cat "$tmp/cand/ran.log" 2>/dev/null)]"
 fi
 
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
