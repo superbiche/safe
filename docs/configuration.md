@@ -1064,8 +1064,68 @@ pass and warnings under `environment.release_follow`.
   `@npmcli/config` loader instead of scanning `.npmrc` files as text (ticket
   2828), and keeps the launcher parity check (`safe_gate_npm_lockdiff_config_parity`)
   afterward to observe the launcher's own public view in both directories
-  (catching both directory-dependent settings and a version-manager shim that
-  starts another npm or another environment in the scratch directory).
+  (catching directory-dependent settings, and a launcher that answers otherwise
+  in the scratch directory).
+  **One runtime on these two routes (ticket 2881).** Before their first npm run,
+  they resolve once, in the project, the npm the lane would run there (the same
+  resolver, with the same refusals and the same lines), and every npm run whose
+  result the judgement or the installation rests on is started with it: the
+  configuration probes, the projection, the lockfile-only route's questions
+  (`npm --version`, `npm prefix`) and the real `npm dedupe` or `npm prune`.
+  A launcher whose file is npm's CLI file (a Node script named `npm-cli.js`: the
+  file itself or a link to it, on `PATH` or in a version manager's installation)
+  has nothing of its own: the file is run by the Node beside the launcher, so its
+  `#!/usr/bin/env node` line picks nothing. What makes a file a Node script is its
+  first line (`#!/usr/bin/env node`, or `#!` and an absolute path to a `node`,
+  with no option), never its name: a shell launcher whose file is named
+  `npm-cli.js` is a program of its own, and a first line the gate does not read
+  as Node's makes one too. A launcher that is a program of its own (a version
+  manager's script, the operator's changes to it included) is started as it is, in the
+  project and in the scratch copy alike: what it sets up for npm stays. Its Node is
+  held all the same: a directory of safe's own scratch (`safe-gate-node.*`) that
+  holds one name, `node`, a link to the Node beside the launcher, comes first on
+  the `PATH` of the launcher's runs and of the real command, so a launcher that
+  asks the `PATH` for its Node (`exec node`, a `#!/usr/bin/env node` line) gets the
+  one the audit loads, whatever `node` the caller's `PATH` holds earlier (a version
+  manager's shim, which picks by directory, included). That directory is removed
+  when the route ends, when the gate's main shell ends however it ends, and, for
+  `npm dedupe` and `npm prune`, when the real command and what still holds its
+  keeper's descriptor have ended. **Limit:** a launcher that names its Node by an
+  absolute path of its own is not held by this; it runs that Node in every
+  directory, and the audit's anchors (npm's version, prefix and configuration
+  files, launcher against loader) are what remains. The configuration audit loads
+  the Node beside the launcher and its npm; the version manager is asked once and
+  starts no npm. The caller's environment is otherwise the delegate's, and nothing
+  else of `PATH` changes: the held directory holds no gated tool, so a program the
+  real command starts by name finds the gate's wrappers where it found them, and
+  `node` by name is the launcher's own Node. What no
+  longer happens: behind a version manager's shim, the scratch copy ran the
+  manager's default npm while the project ran the one it pins (a project that pins
+  another installation than the default was refused by the parity check, and now
+  goes through), and the manager's per-directory environment (`[env]` of a project
+  file) reached the real command. That environment reaches no npm run of these
+  routes now, as it reaches none of the lane's: an npm that needs a variable only
+  the manager's project configuration gives fails with its own status and message
+  (the projection, in the scratch copy, never had it). The way out is the variable
+  in the caller's own environment (`mise activate` puts it there). The caller's
+  `NODE_OPTIONS` goes through the lane's rule before the route's own npm and Node
+  runs (what today's gate runs before a route is entered, the project scan and the
+  private-registry question, is not held by this rule):
+  only `--max-old-space-size`, `--max-http-header-size`, `--stack-trace-limit` and
+  `--no-warnings` are carried, as they are; any other token (a preload, a loader,
+  an inspector, which would run code inside the gate's own Node and the
+  projection) refuses with exit 100 and one line (`NODE_OPTIONS has an option that
+  cannot be carried to the npm runs of this command`), never a question to the
+  operator; the way out is to unset it or keep only the listed options. A
+  lockfile-only command meets that rule only when it takes the route. The routes'
+  scratch copies (`safe-gate-lockdiff.*`, `safe-gate-lock-only.*`, holding the
+  project's manifest, lockfile and `.npmrc`) are removed however the gate's main
+  shell ends (HUP, INT, TERM, even KILL): a keeper process holds a pipe that only
+  that shell, and no npm, Node or manager run, holds open, and removes the copy
+  when the pipe closes before the route released it. No trap is set in the main
+  shell, whose status for a signal is unchanged. **Limit:** a program of safe the
+  route starts (the auditor, safe-core) holds the pipe while it runs: after a KILL
+  of the main shell alone, the copy is removed once that program has ended.
   The probe input document (carrying the caller's command line) travels on an
   anonymous pipe rather than a scratch file; the audit subshell owns its
   temporary probe directory outside each deadline-killed child process group
@@ -1082,12 +1142,13 @@ pass and warnings under `environment.release_follow`.
   layer cannot be read (audit-infrastructure breakage naming the layer); the
   in-Node project load disagrees with the launcher's own project report on
   `npm-version`, `prefix`, `globalconfig`, or `userconfig` (audit-infrastructure
-  breakage naming the key, e.g. when an earlier `node` on `PATH` differs from
-  the Node beside `npm`); any loaded setting (hidden or visible) differs between
+  breakage naming the key; an earlier `node` on `PATH` than the Node beside
+  `npm` no longer causes it, since the routes' runs take no Node from `PATH`,
+  ticket 2881); any loaded setting (hidden or visible) differs between
   the project run and the scratch projection (including differences from `PWD`
   or `SAFE_GATE_LOCKDIFF_PROJECTION`; a script-policy variable the gate removes
-  is removed for both runs, the projection being launched as the delegate is,
-  so a reference to one agrees) or
+  is removed for both runs, the projection being launched in the delegate's
+  environment, so a reference to one agrees) or
   changes with a shell-synthesized `PWD`; **any** active `${...}` expansion —
   visible or hidden, including Date-typed `before`, JSON-escaped `"\u0024{...}"`,
   and `npm_config_//host/:...` — appears in a `project`, `env`, or `cli` layer

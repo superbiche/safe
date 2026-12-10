@@ -867,28 +867,126 @@ if [[ -n "${NPM11_ENTRY}" ]]; then
   run_for_npm "${npm11_ver}" "${npm11_dir}" 0
 
   # --- C2: Earlier `node` on PATH differs from Node beside `npm` (npm-cli.js link) ---
-  # The launcher's `#!/usr/bin/env node` picks early_bin/node (Node of npm11),
-  # so npm reads npm11's prefix/globalconfig; safe_gate_lane_resolve_runtime
-  # picks later_bin/node (beside the npm-cli.js symlink, Node of npm12). The
-  # C2 anchor must detect the mismatch and refuse with exit 100, zero requests.
+  # The launcher's `#!/usr/bin/env node` would pick early_bin/node (Node of npm11);
+  # safe_gate_lane_resolve_runtime picks later_bin/node (beside the npm-cli.js
+  # symlink, Node of npm12). Until ticket 2881 the C2 anchor refused the mismatch
+  # (100). Since ticket 2881 every run of the route is started with the resolved
+  # runtime (npm's CLI file under the Node beside it), so the audit and the runs
+  # agree and the command goes through: no process ever starts the earlier Node.
   setup_case "c2_earlier_node_mismatch" || exit 1
   write_dedupe_project "${ORIGIN2}/"
   early_bin="${CASE}/early-bin"
   later_bin="${CASE}/later-bin"
   mkdir -p "${early_bin}" "${later_bin}"
-  ln -s "${npm11_dir}/bin/node" "${early_bin}/node"
+  {
+    printf '#!/bin/bash\n__used=%q\n__node=%q\n' "${CASE}/early-node-used" "${npm11_dir}/bin/node"
+    cat <<'EARLY'
+printf '%s\n' "$(tr '\0' ' ' < "/proc/${PPID}/cmdline" 2>/dev/null)" >> "${__used}"
+exec "${__node}" "$@"
+EARLY
+  } > "${early_bin}/node"
+  chmod +x "${early_bin}/node"
   ln -s "${npm12_dir}/bin/node" "${later_bin}/node"
   ln -s "${npm12_dir}/lib/node_modules/npm/bin/npm-cli.js" "${later_bin}/npm"
   : > "${REQ_LOG}"
   run_gate "${early_bin}:${later_bin}" -- dedupe
-  if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
-    && [[ "$(final_err_line)" == 'safe: BLOCKED npm dedupe — the npm this command starts does not match the npm whose configuration was read (prefix; audit-infrastructure breakage, not a package finding);'* ]] \
-    && [[ "$(non_notice_err_lines)" -eq 1 ]] \
-    && ! grep -Fq "${npm11_dir}" "${CASE}/stderr" \
-    && ! grep -Fq "${npm12_dir}" "${CASE}/stderr"; then
+  if (( LAST_RC == 0 )) && [[ ! -e "${CASE}/early-node-used" ]] \
+    && ! grep -q '^safe: BLOCKED' "${CASE}/stderr"; then
     pass "cross-node: L_lockdiff_c2_earlier_node_on_path_mismatch"
   else
-    fail "cross-node: L_lockdiff_c2_earlier_node_on_path_mismatch rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+    fail "cross-node: L_lockdiff_c2_earlier_node_on_path_mismatch rc=${LAST_RC} early-node=$(cat "${CASE}/early-node-used" 2>/dev/null) err=$(cat "${CASE}/stderr")"
+  fi
+
+  # --- C3: a launcher that is a script of its own and asks the PATH for `node` (ticket 2881, review F1) ---
+  # The npm on PATH is a version manager's launcher script (the manager vouches for it: the fixture manager below, first on
+  # PATH, so that no real one is ever looked up) that starts `node` by name. An earlier `node` on PATH is the Node of npm11.
+  # The launcher is started as it is; the Node beside it (npm12's) is held first on its PATH, in a directory of safe's own
+  # scratch that holds nothing else and is gone when the command has ended. The earlier Node never runs.
+  setup_case "c3_script_launcher_asks_path" || exit 1
+  write_dedupe_project "${ORIGIN2}/"
+  early_bin="${CASE}/early-bin"
+  later_bin="${CASE}/inst/bin"
+  mkdir -p "${early_bin}" "${later_bin}" "${CASE}/inst/lib/node_modules"
+  {
+    printf '#!/bin/bash\n__used=%q\n__node=%q\n' "${CASE}/early-node-used" "${npm11_dir}/bin/node"
+    cat <<'EARLY'
+printf '%s\n' "$(tr '\0' ' ' < "/proc/${PPID}/cmdline" 2>/dev/null)" >> "${__used}"
+exec "${__node}" "$@"
+EARLY
+  } > "${early_bin}/node"
+  {
+    printf '#!/bin/bash\n__npm=%q\n' "${later_bin}/npm"
+    cat <<'MANAGER'
+if [[ "${1:-}" == which && "${2:-}" == npm ]]; then printf '%s\n' "${__npm}"; exit 0; fi
+exit 98
+MANAGER
+  } > "${early_bin}/mise"
+  ln -s "${npm12_dir}/bin/node" "${later_bin}/node"
+  ln -s "${npm12_dir}/lib/node_modules/npm" "${CASE}/inst/lib/node_modules/npm"
+  {
+    printf '#!/bin/bash\n__ran=%q\n' "${CASE}/launcher-ran"
+    cat <<'LAUNCHER'
+: > "${__ran}"
+d="${0%/*}"
+exec node "${d}/../lib/node_modules/npm/bin/npm-cli.js" "$@"
+LAUNCHER
+  } > "${later_bin}/npm"
+  chmod +x "${early_bin}/node" "${early_bin}/mise" "${later_bin}/npm"
+  : > "${REQ_LOG}"
+  run_gate "${early_bin}:${later_bin}" -- dedupe
+  c3_left=""
+  for (( c3_i = 0; c3_i < 50; c3_i++ )); do
+    c3_left="$(find "${ROOTS}" -maxdepth 4 -name 'safe-gate-node.*' 2>/dev/null)"
+    [[ -n "${c3_left}" ]] || break
+    sleep 0.1
+  done
+  if (( LAST_RC == 0 )) && [[ -e "${CASE}/launcher-ran" && ! -e "${CASE}/early-node-used" && -z "${c3_left}" ]] \
+    && ! grep -q '^safe: BLOCKED' "${CASE}/stderr"; then
+    pass "cross-node: L_lockdiff_c3_script_launcher_asks_path"
+  else
+    fail "cross-node: L_lockdiff_c3_script_launcher_asks_path rc=${LAST_RC} launcher-ran=$([[ -e "${CASE}/launcher-ran" ]] && echo yes || echo no) early-node=$(cat "${CASE}/early-node-used" 2>/dev/null) left=${c3_left} err=$(cat "${CASE}/stderr")"
+  fi
+
+  # --- C4: a shell launcher whose file is named npm-cli.js (ticket 2881, review round 3, F4) ---
+  # npm's link on PATH names the CLI file of an npm directory, and that file is a shell launcher: it starts the Node beside
+  # the link and npm's real CLI file. The directory is npm12's, entry by entry, but for that file. No version manager follows
+  # it (the fixture manager first on PATH only stands there so that no real one is ever looked up). A real Node cannot run a
+  # shell program: decided by the file's name, the route handed it to Node and refused, where the command went through
+  # before. Its first line says bash: it is started as it is, its Node held, and the command goes through.
+  setup_case "c4_shell_launcher_named_as_the_cli_file" || exit 1
+  write_dedupe_project "${ORIGIN2}/"
+  early_bin="${CASE}/early-bin"
+  later_bin="${CASE}/inst/bin"
+  c4_npm="${CASE}/inst/lib/node_modules/npm"
+  mkdir -p "${early_bin}" "${later_bin}" "${c4_npm}/bin"
+  printf '#!/bin/bash\nexit 98\n' > "${early_bin}/mise"
+  ln -s "${npm12_dir}/bin/node" "${later_bin}/node"
+  for c4_entry in "${npm12_dir}/lib/node_modules/npm"/* "${npm12_dir}/lib/node_modules/npm"/.[!.]*; do
+    [[ -e "${c4_entry}" && "${c4_entry##*/}" != bin ]] || continue
+    ln -s "${c4_entry}" "${c4_npm}/${c4_entry##*/}"
+  done
+  {
+    printf '#!/bin/bash\n__ran=%q\n__cli=%q\n' "${CASE}/launcher-ran" "${npm12_dir}/lib/node_modules/npm/bin/npm-cli.js"
+    cat <<'LAUNCHER'
+: > "${__ran}"
+exec "${0%/*}/node" "${__cli}" "$@"
+LAUNCHER
+  } > "${c4_npm}/bin/npm-cli.js"
+  ln -s ../lib/node_modules/npm/bin/npm-cli.js "${later_bin}/npm"
+  chmod +x "${early_bin}/mise" "${c4_npm}/bin/npm-cli.js"
+  : > "${REQ_LOG}"
+  run_gate "${early_bin}:${later_bin}" -- dedupe
+  c4_left=""
+  for (( c4_i = 0; c4_i < 50; c4_i++ )); do
+    c4_left="$(find "${ROOTS}" -maxdepth 4 -name 'safe-gate-node.*' 2>/dev/null)"
+    [[ -n "${c4_left}" ]] || break
+    sleep 0.1
+  done
+  if (( LAST_RC == 0 )) && [[ -e "${CASE}/launcher-ran" && -z "${c4_left}" ]] \
+    && ! grep -q '^safe: BLOCKED' "${CASE}/stderr"; then
+    pass "cross-node: L_lockdiff_c4_shell_launcher_named_as_the_cli_file"
+  else
+    fail "cross-node: L_lockdiff_c4_shell_launcher_named_as_the_cli_file rc=${LAST_RC} launcher-ran=$([[ -e "${CASE}/launcher-ran" ]] && echo yes || echo no) left=${c4_left} err=$(cat "${CASE}/stderr")"
   fi
 fi
 

@@ -377,7 +377,17 @@ safe_gate_exec_real() {
     exit 0
   fi
 
-  safe_gate_resolve_delegate "$tool" real exec_argv0 || exit $?
+  # The real command of npm dedupe / npm prune on the older differential path runs with the Node and npm the route pinned and
+  # judged with (ticket 2881); only that route sets the pin.
+  local route_node_dir=""
+  if [[ "$tool" == "npm" ]] && safe_gate_npm_route_pinned; then
+    real="${SAFE_GATE_NPM_ROUTE_RUN[0]}"
+    set -- "${SAFE_GATE_NPM_ROUTE_RUN[@]:1}" "$@"
+    # A launcher started as it is: the Node the route holds for it, first on the PATH the real command gets (below).
+    route_node_dir="$(safe_gate_npm_route_node_dir)" || route_node_dir=""
+  else
+    safe_gate_resolve_delegate "$tool" real exec_argv0 || exit $?
+  fi
 
   safe_gate_prepare_delegate_env
 
@@ -386,6 +396,10 @@ safe_gate_exec_real() {
   local env_exe
   env_exe="$(command -v env)" || exit 127
   safe_caller_env_restore delegate
+  if [[ -n "${route_node_dir}" ]]; then
+    PATH="${route_node_dir}${PATH:+:${PATH}}"
+    export PATH
+  fi
 
   # Environment names that are not valid shell identifiers (npm accepts
   # hyphenated npm_config_* keys) cannot be unset from bash: the scrub
@@ -3457,6 +3471,8 @@ safe_gate_npm_lockdiff_scrub_delta() {
 # with it the deadline, while the version manager went on.
 # Args: $1 project_dir, $2 deadline_seconds, $3 output_file (in caller-owned scratch),
 #       $4 name of the caller's variable for the group's pid.
+# The output file holds, NUL-terminated: the Node, npm's directory, the reason of a refusal, then (on success) the npm launcher
+# at the path the resolver found it (SAFE_GATE_LANE_NPM_LAUNCHER: the manager's launcher, or the npm of the caller's PATH).
 # Returns 0 on success, 1 not found, 2 unsupported launcher, 124 timeout.
 safe_gate_npm_lockdiff_resolve_runtime_bounded() {
   local project_dir="$1" timeout_s="$2" out_file="$3" pid_var="$4"
@@ -3466,8 +3482,10 @@ safe_gate_npm_lockdiff_resolve_runtime_bounded() {
   set -m
   (
     local rrc=0
+    safe_gate_scratch_keeper_close
     safe_gate_lane_resolve_runtime "${project_dir}" || rrc=$?
     printf '%s\0%s\0%s\0' "${SAFE_GATE_LANE_NODE:-}" "${SAFE_GATE_LANE_NPM_DIR:-}" "${SAFE_GATE_LANE_REASON:-}" > "${out_file}"
+    (( rrc != 0 )) || printf '%s\0' "${SAFE_GATE_LANE_NPM_LAUNCHER:-}" >> "${out_file}"
     exit "${rrc}"
   ) </dev/null >/dev/null 2>&1 &
   pid=$!
@@ -3487,6 +3505,245 @@ safe_gate_npm_lockdiff_resolve_runtime_bounded() {
   wait "${pid}" 2>/dev/null || rc=$?
   printf -v "${pid_var}" '%s' ""
   return "${rc}"
+}
+
+# The one Node and npm of the older differential path and the lockfile-only route (ticket 2881). The runtime is resolved ONCE, in
+# the project, by the lane's resolver (safe_gate_lane_resolve_runtime, bounded as above), before the route's first npm run; every
+# npm run of the route whose result the judgement or the installation rests on (the configuration probes, the projection, the
+# lockfile-only route's questions, the real command of dedupe and prune) is then started with it, and the configuration audit
+# loads that same Node and npm. Without it, each run went through the delegate (a version manager's shim picks npm by
+# directory): the scratch copy, which holds no project file of the manager, could run another npm than the project.
+# What runs is decided here, from the launcher as the resolver found it (the npm of the caller's PATH, or the one a version
+# manager names), for both of the resolver's forms. A launcher whose file is npm's CLI file, a Node script named npm-cli.js
+# (safe_gate_npm_file_is_node_script: the file itself or a link to it, as the Node distribution lays an installation out), has
+# nothing of its own: the file is run by the Node beside the launcher, so that its first line picks nothing. Any other launcher
+# is a program of its own and is started as it is, at the path it was found: what it sets up for npm is the operator's and
+# stays. Its Node is held all the
+# same (review of this ticket, F1: started with the caller's PATH alone, a launcher that asks the PATH for `node` could run npm
+# under another Node than the audit loaded, and the route would pass): safe_gate_npm_route_node_hold_start puts first on the PATH
+# of its runs a directory of safe's own scratch that holds one name, `node`, the Node beside the launcher. Nothing else of the
+# caller's PATH is shadowed: no directory that holds a gated tool comes before the gate's wrappers for what npm starts by name.
+# The lookup runs in a subshell that owns its scratch directory and its HUP/INT/TERM traps (no trap in the gate's main shell;
+# a signal stops the lookup's process group, as the configuration audit's own traps did before it). Its refusals are the
+# audit's lines, unchanged. Sets SAFE_GATE_NPM_ROUTE_RUN (array: the program and its leading arguments),
+# SAFE_GATE_NPM_ROUTE_NODE and SAFE_GATE_NPM_ROUTE_NPM_DIR. $1 project directory, $2 the verb.
+safe_gate_npm_lockdiff_pin_runtime() {
+  local project_dir="$1" subcommand="$2" out="" rc=0 npm_real=""
+  local -a fields=() launcher=()
+  safe_gate_npm_route_unpin
+  out="$(
+    safe_gate_scratch_keeper_close
+    local probe_dir="" probe_pid="" node_bin="" npm_dir="" runtime_reason="" deadline="${SAFE_GATE_LOCKDIFF_AUDIT_TIMEOUT}" rc=0 word=""
+    local launcher_path=""
+    # probe_pid names the lookup's process group: a member that ignores TERM (a version manager) is killed, as the deadline does.
+    _lockdiff_runtime_stop() {
+      [[ -n "${probe_pid}" ]] || return 0
+      kill -TERM -- "-${probe_pid}" 2>/dev/null || kill -TERM "${probe_pid}" 2>/dev/null || true
+      wait "${probe_pid}" 2>/dev/null || true
+      if kill -0 -- "-${probe_pid}" 2>/dev/null; then
+        sleep 0.3
+        kill -KILL -- "-${probe_pid}" 2>/dev/null || true
+      fi
+    }
+    _lockdiff_runtime_done() {
+      [[ -z "${probe_dir}" ]] || rm -rf -- "${probe_dir}" 2>/dev/null || true
+    }
+    trap '_lockdiff_runtime_done' EXIT
+    trap '_lockdiff_runtime_stop; exit 129' HUP
+    trap '_lockdiff_runtime_stop; exit 130' INT
+    trap '_lockdiff_runtime_stop; exit 143' TERM
+    probe_dir="$(safe_scratch_ensure; mktemp -d "${TMPDIR:-/tmp}/safe-gate-lockdiff-audit.XXXXXX" 2>/dev/null)" || {
+      safe_gate_err "safe: BLOCKED npm ${subcommand} — cannot allocate configuration audit storage (audit-infrastructure breakage, not a package finding); retry after fixing temporary storage; details: safe explain"
+      exit 100
+    }
+    safe_gate_npm_lockdiff_resolve_runtime_bounded "${project_dir}" "${deadline}" "${probe_dir}/runtime.out" probe_pid || rc=$?
+    probe_pid=""
+    if [[ -r "${probe_dir}/runtime.out" ]]; then
+      {
+        IFS= read -r -d '' node_bin; IFS= read -r -d '' npm_dir; IFS= read -r -d '' runtime_reason
+        IFS= read -r -d '' launcher_path
+      } < "${probe_dir}/runtime.out" || true
+    fi
+    if (( rc == 124 )); then
+      safe_gate_err "safe: BLOCKED npm ${subcommand} — npm runtime resolution for the configuration audit timed out after ${deadline}s (audit-infrastructure breakage, not a package finding); check npm or version manager configuration and retry — safe doctor; details: safe explain"
+      exit 100
+    elif (( rc == 1 )) || [[ -z "${node_bin}" || -z "${npm_dir}" ]]; then
+      if (( rc == 2 )); then
+        safe_gate_err "safe: BLOCKED npm ${subcommand} — ${runtime_reason:-an npm launcher the configuration audit cannot follow}; use npm's own CLI file with Node beside it, or a version manager's launcher the gate follows (audit-infrastructure breakage, not a package finding); fix npm installation and retry — safe doctor; details: safe explain"
+      else
+        safe_gate_err "safe: BLOCKED npm ${subcommand} — configuration audit cannot resolve npm and Node (audit-infrastructure breakage, not a package finding); install npm on PATH or check your version manager and retry — safe doctor; details: safe explain"
+      fi
+      exit 100
+    elif (( rc != 0 )); then
+      safe_gate_err "safe: BLOCKED npm ${subcommand} — ${runtime_reason:-an npm launcher the configuration audit cannot follow}; use npm's own CLI file with Node beside it, or a version manager's launcher the gate follows (audit-infrastructure breakage, not a package finding); fix npm installation and retry — safe doctor; details: safe explain"
+      exit 100
+    fi
+    # One path per line back to the route: a path that holds a newline cannot travel, and is not followed.
+    for word in "${node_bin}" "${npm_dir}" "${launcher_path}"; do
+      if [[ "${word}" != /* || "${word}" == *$'\n'* ]]; then
+        safe_gate_err "safe: BLOCKED npm ${subcommand} — an npm launcher the configuration audit cannot follow; use npm's own CLI file with Node beside it, or a version manager's launcher the gate follows (audit-infrastructure breakage, not a package finding); fix npm installation and retry — safe doctor; details: safe explain"
+        exit 100
+      fi
+    done
+    printf '%s\n' "${node_bin}" "${npm_dir}" "${launcher_path}"
+  )" || rc=$?
+  (( rc == 0 )) || return "${rc}"
+  mapfile -t fields <<<"${out}"
+  (( ${#fields[@]} == 3 )) || {
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — configuration audit cannot resolve npm and Node (audit-infrastructure breakage, not a package finding); install npm on PATH or check your version manager and retry — safe doctor; details: safe explain"
+    return 100
+  }
+  npm_real="$(realpath -- "${fields[2]}" 2>/dev/null)" || npm_real=""
+  if [[ "${npm_real}" == */npm-cli.js ]] && safe_gate_npm_file_is_node_script "${npm_real}"; then
+    # npm's CLI file, whatever link named it: run by the Node beside the launcher, so that its first line picks nothing.
+    launcher=("${fields[0]}" "${npm_real}")
+  elif safe_gate_npm_route_node_hold_start "${fields[0]}"; then
+    # A program of its own, a file named npm-cli.js that is no Node script included: started as it is, its Node held first on PATH.
+    launcher=("${fields[2]}")
+  else
+    # Without that hold it is not started at all.
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — cannot allocate configuration audit storage (audit-infrastructure breakage, not a package finding); retry after fixing temporary storage; details: safe explain"
+    return 100
+  fi
+  SAFE_GATE_NPM_ROUTE_RUN=("${launcher[@]}")
+  SAFE_GATE_NPM_ROUTE_NODE="${fields[0]}"
+  SAFE_GATE_NPM_ROUTE_NPM_DIR="${fields[1]}"
+  return 0
+}
+
+# Whether a file is a script the system starts with a program named `node` and nothing else: its first line is `#!` and a path
+# that ends in `/node`, or `#!/usr/bin/env node` (npm's own CLI file; `/bin/env` too). Only then is "the Node beside the
+# launcher, then this file" the run the file started as it is would be, the choice of the Node apart. A file's name says nothing
+# of it (review of ticket 2881, round 3, F4: a shell launcher whose file is named npm-cli.js was handed to Node, and a command
+# that went through before was refused). What this cannot read as such (no first line of that kind, an option for Node on it,
+# a file it cannot read) is no Node script here, and the launcher is started as it is. The line is read as the system reads
+# it: its first 256 bytes, blanks around the program and around its one argument dropped. $1 the file.
+safe_gate_npm_file_is_node_script() {
+  local file="$1" line="" program="" rest=""
+  [[ -f "${file}" && -r "${file}" ]] || return 1
+  { IFS= read -r -n 256 line < "${file}"; } 2>/dev/null || [[ -n "${line}" ]] || return 1
+  [[ "${line}" == '#!'* ]] || return 1
+  line="${line#'#!'}"
+  line="${line#"${line%%[![:blank:]]*}"}"
+  line="${line%"${line##*[![:blank:]]}"}"
+  program="${line%%[[:blank:]]*}"
+  rest="${line#"${program}"}"
+  rest="${rest#"${rest%%[![:blank:]]*}"}"
+  case "${program}" in
+    /usr/bin/env|/bin/env) [[ "${rest}" == node ]] ;;
+    /*/node|/node) [[ -z "${rest}" ]] ;;
+    *) return 1 ;;
+  esac
+}
+
+# The route's pin is set only by safe_gate_npm_lockdiff_pin_runtime, in this process: an array, which an environment variable
+# inherited from the caller can never be (as safe_gate_lane_armed).
+safe_gate_npm_route_pinned() {
+  local declared
+  declared="$(declare -p SAFE_GATE_NPM_ROUTE_RUN 2>/dev/null)" || return 1
+  [[ "${declared}" == "declare -a SAFE_GATE_NPM_ROUTE_RUN="* ]] && (( ${#SAFE_GATE_NPM_ROUTE_RUN[@]} > 0 ))
+}
+safe_gate_npm_route_unpin() {
+  safe_gate_npm_route_node_hold_release
+  unset SAFE_GATE_NPM_ROUTE_RUN SAFE_GATE_NPM_ROUTE_NODE SAFE_GATE_NPM_ROUTE_NPM_DIR
+}
+
+# The Node of a launcher that is a program of its own (ticket 2881, the operator's decision after the second review round): the
+# launcher is started as it is, and whatever it looks up by name for its Node (`exec node`, a `#!/usr/bin/env node` line) finds
+# the Node beside it, the one the audit loads. A directory of safe's own scratch holds one name, `node`, a link to that Node,
+# and is put first on the PATH of the launcher's runs and of the real command. It holds nothing else, so no gated tool is
+# shadowed for what npm starts by name. A keeper of its own removes it (safe_gate_scratch_keeper_start): when the route unpins,
+# when the gate's main shell ends however it ends, and, since the real command inherits the keeper's descriptor, when the real
+# command and what holds that descriptor after it have ended. Held in an array (the directory, the keeper's descriptor), which
+# the caller's environment can never name: an inherited value is neither used nor removed. Limit: a launcher that names its Node
+# by an absolute path of its own is not held by this; it then runs that Node in every directory, and the audit's anchors
+# (npm's version, prefix and configuration files, launcher against loader) are what remains. $1 the Node.
+safe_gate_npm_route_node_hold_start() {
+  local node="$1" dir="" fd=""
+  unset SAFE_GATE_NPM_ROUTE_NODE_HOLD
+  [[ "${node}" == /* && -f "${node}" && -x "${node}" ]] || return 1
+  dir="$(safe_scratch_ensure; mktemp -d "${TMPDIR:-/tmp}/safe-gate-node.XXXXXX" 2>/dev/null)" || return 1
+  if ! ln -s -- "${node}" "${dir}/node" 2>/dev/null || ! safe_gate_scratch_keeper_start "${dir}" fd; then
+    rm -rf -- "${dir}"
+    return 1
+  fi
+  SAFE_GATE_NPM_ROUTE_NODE_HOLD=("${dir}" "${fd}")
+}
+# Whether this process holds one: an array of its own, never a value a process inherited.
+safe_gate_npm_route_node_hold_ours() {
+  local declared
+  declared="$(declare -p SAFE_GATE_NPM_ROUTE_NODE_HOLD 2>/dev/null)" || return 1
+  [[ "${declared}" == "declare -a SAFE_GATE_NPM_ROUTE_NODE_HOLD="* ]] && (( ${#SAFE_GATE_NPM_ROUTE_NODE_HOLD[@]} == 2 ))
+}
+# Prints the held directory for a run of the pinned launcher; fails when the pin has none.
+safe_gate_npm_route_node_dir() {
+  safe_gate_npm_route_pinned && safe_gate_npm_route_node_hold_ours || return 1
+  printf '%s' "${SAFE_GATE_NPM_ROUTE_NODE_HOLD[0]}"
+}
+safe_gate_npm_route_node_hold_release() {
+  if safe_gate_npm_route_node_hold_ours; then
+    rm -rf -- "${SAFE_GATE_NPM_ROUTE_NODE_HOLD[0]}"
+    if [[ "${SAFE_GATE_NPM_ROUTE_NODE_HOLD[1]}" =~ ^[0-9]+$ ]]; then
+      printf 'released\n' >&"${SAFE_GATE_NPM_ROUTE_NODE_HOLD[1]}" 2>/dev/null || true
+      eval "exec ${SAFE_GATE_NPM_ROUTE_NODE_HOLD[1]}>&-"
+    fi
+  fi
+  unset SAFE_GATE_NPM_ROUTE_NODE_HOLD
+}
+
+# NODE_OPTIONS on these two routes (ticket 2881): the lane's own rule (safe_gate_lane_check_node_options) decides, before the
+# route's own npm and Node runs (what today's gate ran before the route was entered, the project scan and the private-registry
+# question, is not the route's). An admitted value is carried as it is; any other token (a preload, a loader, an inspector)
+# would run code inside the gate's own Node (the configuration audit) and the projection: one line, exit 100. $1 what is
+# refused ("npm dedupe", "npm install --package-lock-only").
+safe_gate_npm_route_node_options() {
+  safe_gate_lane_check_node_options && return 0
+  safe_gate_err "safe: BLOCKED $1 — NODE_OPTIONS has an option that cannot be carried to the npm runs of this command (a preload, a loader or an inspector would run code inside the gate's own Node and the projection); unset NODE_OPTIONS or keep only --max-old-space-size, --max-http-header-size, --stack-trace-limit and --no-warnings, then retry; details: safe explain"
+  return 100
+}
+
+# The scratch directory of a route, removed when the gate's main shell ends however it ends (ticket 2881), without a trap in
+# that shell: a keeper process holds the read end of a pipe whose write end only this shell holds (the descriptor is closed in
+# every npm, Node and manager run of the route, and before the real command). When the route ends, it removes the directory
+# itself and says so on the pipe; when the shell ends first (HUP, INT, TERM, even KILL), the keeper reads the end of the pipe
+# with nothing said and removes exactly the directory mktemp returned. The keeper ignores HUP, INT and TERM, so a signal to the
+# process group does not stop it before it has cleaned; the shell's own status for the signal is untouched.
+# $1 the directory (absolute, as mktemp gave it), $2 the name of the variable that takes the descriptor (the route's scratch:
+# SAFE_GATE_SCRATCH_KEEPER_FD, the default). A keeper does not hold another keeper's descriptor open.
+# The route's descriptor is assigned here whatever the process inherited: an inherited number would be closed in every child.
+SAFE_GATE_SCRATCH_KEEPER_FD=""
+safe_gate_scratch_keeper_start() {
+  local __keeper_dir="$1" __keeper_var="${2:-SAFE_GATE_SCRATCH_KEEPER_FD}" __keeper_fd=""
+  printf -v "${__keeper_var}" '%s' ""
+  [[ "${__keeper_dir}" == /?* && "${__keeper_dir}" != */ && -d "${__keeper_dir}" ]] || return 1
+  exec {__keeper_fd}> >(
+    trap '' HUP INT TERM
+    exec >/dev/null 2>&1
+    safe_gate_scratch_keeper_close
+    __said=""
+    IFS= read -r __said || true
+    [[ "${__said}" == released ]] || rm -rf -- "${__keeper_dir}"
+  )
+  printf -v "${__keeper_var}" '%s' "${__keeper_fd}"
+}
+# The route removes its scratch and releases the keeper. $1 the directory.
+safe_gate_scratch_keeper_done() {
+  rm -rf -- "$1"
+  if [[ "${SAFE_GATE_SCRATCH_KEEPER_FD:-}" =~ ^[0-9]+$ ]]; then
+    printf 'released\n' >&"${SAFE_GATE_SCRATCH_KEEPER_FD}" 2>/dev/null || true
+    eval "exec ${SAFE_GATE_SCRATCH_KEEPER_FD}>&-"
+  fi
+  SAFE_GATE_SCRATCH_KEEPER_FD=""
+}
+# In a child about to run a program that is not the gate's own: no keeper's descriptor is handed on. Never in the main shell,
+# whose descriptor of the held Node's keeper is the one the real command inherits.
+safe_gate_scratch_keeper_close() {
+  (( BASHPID != $$ )) || return 0
+  [[ ! "${SAFE_GATE_SCRATCH_KEEPER_FD:-}" =~ ^[0-9]+$ ]] || eval "exec ${SAFE_GATE_SCRATCH_KEEPER_FD}>&-"
+  if safe_gate_npm_route_node_hold_ours && [[ "${SAFE_GATE_NPM_ROUTE_NODE_HOLD[1]}" =~ ^[0-9]+$ ]]; then
+    eval "exec ${SAFE_GATE_NPM_ROUTE_NODE_HOLD[1]}>&-"
+  fi
+  return 0
 }
 
 # Full in-Node npm configuration audit for the older differential path
@@ -3515,15 +3772,15 @@ safe_gate_npm_lockdiff_config_audit() {
   # trap is installed on or replaced in the gate's main shell, and probe_dir
   # is removed on normal exit, refusal, timeout, and HUP/INT/TERM alike.
   (
-    local probe_dir="" probe_pid="" node_bin="" npm_dir="" runtime_reason=""
+    safe_gate_scratch_keeper_close
+    local probe_dir="" probe_pid="" node_bin="" npm_dir=""
     local scrub_json='{"unset":[],"set":{}}' real_unset='[]' real_env='{}' proj_unset='[]' proj_env='{}'
     local ignore_json='[]' launcher_json="" out_json="" cause="" key="" layer="" variable="" rc=0
     local monitor=0 had_oldpwd=0 ambient_oldpwd="" proj_count=0
     local -a proj_argv=() real_argv=("$@")
 
-    # probe_pid names the process group this shell is waiting for: the runtime
-    # lookup's, then the probe's. A member of the lookup's group that ignores
-    # TERM (a version manager) is killed, as the deadline does. The probe itself
+    # probe_pid names the process group this shell is waiting for: the probe's.
+    # The probe itself
     # runs under timeout(1), which moves it to a group of its own: after a
     # signal it ends by itself or at its deadline, and what it writes goes to a
     # file this shell has already removed.
@@ -3549,24 +3806,12 @@ safe_gate_npm_lockdiff_config_audit() {
       exit 100
     }
 
-    rc=0
-    safe_gate_npm_lockdiff_resolve_runtime_bounded "${project_dir}" "${deadline}" "${probe_dir}/runtime.out" probe_pid || rc=$?
-    probe_pid=""
-    if [[ -r "${probe_dir}/runtime.out" ]]; then
-      { IFS= read -r -d '' node_bin; IFS= read -r -d '' npm_dir; IFS= read -r -d '' runtime_reason; } < "${probe_dir}/runtime.out" || true
-    fi
-    if (( rc == 124 )); then
-      safe_gate_err "safe: BLOCKED npm ${subcommand} — npm runtime resolution for the configuration audit timed out after ${deadline}s (audit-infrastructure breakage, not a package finding); check npm or version manager configuration and retry — safe doctor; details: safe explain"
-      exit 100
-    elif (( rc == 1 )) || [[ -z "${node_bin}" || -z "${npm_dir}" ]]; then
-      if (( rc == 2 )); then
-        safe_gate_err "safe: BLOCKED npm ${subcommand} — ${runtime_reason:-an npm launcher the configuration audit cannot follow}; use npm's own CLI file with Node beside it, or a version manager's launcher the gate follows (audit-infrastructure breakage, not a package finding); fix npm installation and retry — safe doctor; details: safe explain"
-      else
-        safe_gate_err "safe: BLOCKED npm ${subcommand} — configuration audit cannot resolve npm and Node (audit-infrastructure breakage, not a package finding); install npm on PATH or check your version manager and retry — safe doctor; details: safe explain"
-      fi
-      exit 100
-    elif (( rc != 0 )); then
-      safe_gate_err "safe: BLOCKED npm ${subcommand} — ${runtime_reason:-an npm launcher the configuration audit cannot follow}; use npm's own CLI file with Node beside it, or a version manager's launcher the gate follows (audit-infrastructure breakage, not a package finding); fix npm installation and retry — safe doctor; details: safe explain"
+    # The Node and npm the route pinned (safe_gate_npm_lockdiff_pin_runtime, ticket 2881): every npm run of the route is started
+    # with them, so they are what this audit loads; nothing is resolved again.
+    node_bin="${SAFE_GATE_NPM_ROUTE_NODE:-}"
+    npm_dir="${SAFE_GATE_NPM_ROUTE_NPM_DIR:-}"
+    if ! safe_gate_npm_route_pinned || [[ "${node_bin}" != /* || "${npm_dir}" != /* ]]; then
+      safe_gate_err "safe: BLOCKED npm ${subcommand} — configuration audit cannot resolve npm and Node (audit-infrastructure breakage, not a package finding); install npm on PATH or check your version manager and retry — safe doctor; details: safe explain"
       exit 100
     fi
 
@@ -3637,6 +3882,7 @@ safe_gate_npm_lockdiff_config_audit() {
            projectionArgv: $argv[:$count], realArgv: $argv[$count:]}' \
         --args -- "${proj_argv[@]}" "${real_argv[@]}" 2>/dev/null \
       | (
+          safe_gate_scratch_keeper_close
           safe_gate_lockdiff_restore_oldpwd "${had_oldpwd}" "${ambient_oldpwd}"
           local -a env_u=()
           local scrub_name=""
@@ -4211,6 +4457,11 @@ safe_gate_npm_lockdiff_preflight() {
     rc=$?
     return "${rc}"
   fi
+  # npm must resolve as the delegate does (the refusals of tickets 2882 and 2888 keep their lines); then the route pins, once, the
+  # Node and npm every run below is started with (ticket 2881).
+  # shellcheck disable=SC2034 # both are set by name; only that npm resolves as the delegate is checked here
+  safe_gate_resolve_delegate npm npm_delegate npm_argv0 "npm ${subcommand}" || return $?
+  safe_gate_npm_lockdiff_pin_runtime "${project_dir}" "${subcommand}" || return $?
   if safe_gate_npm_lockdiff_effective_config "${project_dir}" "${subcommand}" "$@"; then
     :
   else
@@ -4243,20 +4494,22 @@ safe_gate_npm_lockdiff_preflight() {
     safe_gate_err "safe: BLOCKED npm ${subcommand} — safe-core version ${safe_core_version:-unknown} does not match safe ${SAFE_VERSION:-unknown} (audit-infrastructure breakage, not a package finding); rerun install.sh; details: safe explain"
     return 100
   fi
-  # Every npm run of this route is the delegate's (safe_gate_npm_delegate_run):
-  # npm's delegate is often a mise shim bound to the gate's mise wrapper, and
-  # running that shim for the projection sends `npm dedupe`/`npm prune` back
-  # into the gate.
-  # shellcheck disable=SC2034 # both are set by name; only that npm resolves as the delegate is checked here
-  safe_gate_resolve_delegate npm npm_delegate npm_argv0 "npm ${subcommand}" || return $?
-
+  # Every npm run of this route goes through safe_gate_npm_delegate_run, which runs the pinned Node and npm (never the delegate's
+  # shim: npm's delegate is often a mise shim bound to the gate's mise wrapper, and running that shim for the projection sends
+  # `npm dedupe`/`npm prune` back into the gate).
   scratch="$(safe_scratch_ensure; mktemp -d "${TMPDIR:-/tmp}/safe-gate-lockdiff.XXXXXX" 2>/dev/null)" || {
+    safe_gate_err "safe: BLOCKED npm ${subcommand} — cannot allocate lock-diff projection storage (audit-infrastructure breakage, not a package finding); retry after fixing temporary storage; details: safe explain"
+    return 100
+  }
+  # Removed even when a signal ends the gate's main shell (ticket 2881); every exit below removes it through the keeper.
+  safe_gate_scratch_keeper_start "${scratch}" || {
+    rm -rf -- "${scratch}"
     safe_gate_err "safe: BLOCKED npm ${subcommand} — cannot allocate lock-diff projection storage (audit-infrastructure breakage, not a package finding); retry after fixing temporary storage; details: safe explain"
     return 100
   }
   if ! cp -- "${project_dir}/package.json" "${scratch}/package.json" 2>/dev/null \
       || ! cp -- "${project_dir}/${lockfile_name}" "${scratch}/${lockfile_name}" 2>/dev/null; then
-    rm -rf -- "${scratch}"
+    safe_gate_scratch_keeper_done "${scratch}"
     safe_gate_err "safe: BLOCKED npm ${subcommand} — cannot copy lock-diff projection inputs (audit-infrastructure breakage, not a package finding); verify project files and retry; details: safe explain"
     return 100
   fi
@@ -4265,7 +4518,7 @@ safe_gate_npm_lockdiff_preflight() {
   # than the delegate fetches (PR#70 review F3, same ruling). The
   # package-lock=false shape inside it was already refused above.
   if [[ -f "${project_dir}/.npmrc" ]] && ! cp -- "${project_dir}/.npmrc" "${scratch}/.npmrc" 2>/dev/null; then
-    rm -rf -- "${scratch}"
+    safe_gate_scratch_keeper_done "${scratch}"
     safe_gate_err "safe: BLOCKED npm ${subcommand} — cannot copy the project .npmrc into the lock-diff projection (audit-infrastructure breakage, not a package finding); verify project files and retry; details: safe explain"
     return 100
   fi
@@ -4273,7 +4526,7 @@ safe_gate_npm_lockdiff_preflight() {
     :
   else
     rc=$?
-    rm -rf -- "${scratch}"
+    safe_gate_scratch_keeper_done "${scratch}"
     return "${rc}"
   fi
   # Last preparation steps before the projection runs: the scratch is complete,
@@ -4285,14 +4538,14 @@ safe_gate_npm_lockdiff_preflight() {
     :
   else
     rc=$?
-    rm -rf -- "${scratch}"
+    safe_gate_scratch_keeper_done "${scratch}"
     return "${rc}"
   fi
   if safe_gate_npm_lockdiff_config_parity "${scratch}" "${subcommand}" "$@"; then
     :
   else
     rc=$?
-    rm -rf -- "${scratch}"
+    safe_gate_scratch_keeper_done "${scratch}"
     return "${rc}"
   fi
 
@@ -4308,7 +4561,7 @@ safe_gate_npm_lockdiff_preflight() {
       safe_gate_npm_delegate_run --package-lock-only --ignore-scripts --no-audit --no-fund "$@"
   ) >"${scratch}/npm-projection.log" 2>&1 || rc=$?
   if (( rc != 0 )); then
-    rm -rf -- "${scratch}"
+    safe_gate_scratch_keeper_done "${scratch}"
     safe_gate_err "safe: BLOCKED npm ${subcommand} — lock-diff projection failed with exit ${rc} (audit-infrastructure breakage, not a package finding); fix npm/project metadata and retry; details: safe explain"
     return 100
   fi
@@ -4316,7 +4569,7 @@ safe_gate_npm_lockdiff_preflight() {
     :
   else
     rc=$?
-    rm -rf -- "${scratch}"
+    safe_gate_scratch_keeper_done "${scratch}"
     return "${rc}"
   fi
 
@@ -4324,7 +4577,7 @@ safe_gate_npm_lockdiff_preflight() {
     :
   else
     rc=$?
-    rm -rf -- "${scratch}"
+    safe_gate_scratch_keeper_done "${scratch}"
     safe_gate_err "safe: BLOCKED npm ${subcommand} — lock-diff analysis failed with exit ${rc} (audit-infrastructure breakage, not a package finding); repair the lockfile and retry; details: safe explain"
     return 100
   fi
@@ -4340,7 +4593,7 @@ safe_gate_npm_lockdiff_preflight() {
     and ([ (.added[] | package_entry), (.removed[] | package_entry) ] | all)
     and ([.changed[] | change_entry] | all)
   ' <<<"${diff_json}" >/dev/null 2>&1; then
-    rm -rf -- "${scratch}"
+    safe_gate_scratch_keeper_done "${scratch}"
     safe_gate_err "safe: BLOCKED npm ${subcommand} — lock-diff analysis returned an unreadable result (audit-infrastructure breakage, not a package finding); rerun install.sh and retry; details: safe explain"
     return 100
   fi
@@ -4363,7 +4616,7 @@ safe_gate_npm_lockdiff_preflight() {
     :
   else
     rc=$?
-    rm -rf -- "${scratch}"
+    safe_gate_scratch_keeper_done "${scratch}"
     safe_gate_err "safe: BLOCKED npm ${subcommand} — reify-candidate analysis failed with exit ${rc} (audit-infrastructure breakage, not a package finding); repair the lockfile and retry; details: safe explain"
     return 100
   fi
@@ -4375,7 +4628,7 @@ safe_gate_npm_lockdiff_preflight() {
     and (.candidates | type == "array")
     and ([.candidates[] | candidate_entry] | all)
   ' <<<"${reify_json}" >/dev/null 2>&1; then
-    rm -rf -- "${scratch}"
+    safe_gate_scratch_keeper_done "${scratch}"
     safe_gate_err "safe: BLOCKED npm ${subcommand} — reify-candidate analysis returned an unreadable result (audit-infrastructure breakage, not a package finding); rerun install.sh and retry; details: safe explain"
     return 100
   fi
@@ -4386,7 +4639,7 @@ safe_gate_npm_lockdiff_preflight() {
   if jq -e '(.added | length) == 0 and (.removed | length) == 0 and (.changed | length) == 0' \
       <<<"${diff_json}" >/dev/null 2>&1 \
       && jq -e '(.candidates | length) == 0' <<<"${reify_json}" >/dev/null 2>&1; then
-    rm -rf -- "${scratch}"
+    safe_gate_scratch_keeper_done "${scratch}"
     return 0
   fi
 
@@ -4399,7 +4652,7 @@ safe_gate_npm_lockdiff_preflight() {
   ' <<<"${diff_json}")"; then
     :
   else
-    rm -rf -- "${scratch}"
+    safe_gate_scratch_keeper_done "${scratch}"
     safe_gate_err "safe: BLOCKED npm ${subcommand} — lock-diff introduced-target list is unreadable (audit-infrastructure breakage, not a package finding); rerun install.sh and retry; details: safe explain"
     return 100
   fi
@@ -4408,7 +4661,7 @@ safe_gate_npm_lockdiff_preflight() {
   while IFS=$'\t' read -r name version source; do
     [[ -n "${name}" ]] || continue
     if [[ "${source}" != "registry" ]]; then
-      rm -rf -- "${scratch}"
+      safe_gate_scratch_keeper_done "${scratch}"
       safe_gate_err "safe: BLOCKED npm ${subcommand} — ${name}@${version} is a ${source} artifact, not a registry artifact; not audit-gated; details: safe explain"
       return 100
     fi
@@ -4424,7 +4677,7 @@ safe_gate_npm_lockdiff_preflight() {
   ' <<<"${reify_json}")"; then
     :
   else
-    rm -rf -- "${scratch}"
+    safe_gate_scratch_keeper_done "${scratch}"
     safe_gate_err "safe: BLOCKED npm ${subcommand} — reify-candidate target list is unreadable (audit-infrastructure breakage, not a package finding); rerun install.sh and retry; details: safe explain"
     return 100
   fi
@@ -4436,7 +4689,7 @@ safe_gate_npm_lockdiff_preflight() {
   while IFS=$'\t' read -r name version source; do
     [[ -n "${name}" ]] || continue
     if [[ "${source}" != "registry" ]]; then
-      rm -rf -- "${scratch}"
+      safe_gate_scratch_keeper_done "${scratch}"
       safe_gate_err "safe: BLOCKED npm ${subcommand} — this command would materialize ${name}@${version}, a ${source} artifact, not a registry artifact; not audit-gated; details: safe explain"
       return 100
     fi
@@ -4450,7 +4703,7 @@ safe_gate_npm_lockdiff_preflight() {
   safe_gate_lockdiff_scan_project "${scratch}" "${subcommand}"
   rc=$?
   if (( rc != 0 )); then
-    rm -rf -- "${scratch}"
+    safe_gate_scratch_keeper_done "${scratch}"
     return "${rc}"
   fi
 
@@ -4458,12 +4711,12 @@ safe_gate_npm_lockdiff_preflight() {
     SAFE_GATE_ARTIFACT_LOCKFILE="${scratch}/${lockfile_name}" safe_gate_check "${package}" npm
     rc=$?
     if (( rc != 0 )); then
-      rm -rf -- "${scratch}"
+      safe_gate_scratch_keeper_done "${scratch}"
       return "${rc}"
     fi
   done
 
-  rm -rf -- "${scratch}"
+  safe_gate_scratch_keeper_done "${scratch}"
   return 0
 }
 
@@ -4549,13 +4802,23 @@ safe_gate_npm_lock_only_route() {
   local subcommand="$1" before="$2"
   shift 2
   local scratch="" rc=0
+  # NODE_OPTIONS goes through the lane's rule before anything of the route runs (ticket 2881).
+  safe_gate_npm_route_node_options "npm ${subcommand} --package-lock-only" || return $?
   safe_gate_err "safe install: safe audit repo-audit reported ${before} critical finding(s) in this project's npm dependencies; npm ${subcommand} --package-lock-only installs nothing and runs no script, so it is judged on the lockfile it would write"
   scratch="$(safe_scratch_ensure; mktemp -d "${TMPDIR:-/tmp}/safe-gate-lock-only.XXXXXX" 2>/dev/null)" || {
     safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — cannot allocate projection storage (audit-infrastructure breakage, not a package finding); retry after fixing temporary storage; details: safe explain"
     return 100
   }
+  # Removed even when a signal ends the gate's main shell (ticket 2881).
+  safe_gate_scratch_keeper_start "${scratch}" || {
+    rm -rf -- "${scratch}"
+    safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — cannot allocate projection storage (audit-infrastructure breakage, not a package finding); retry after fixing temporary storage; details: safe explain"
+    return 100
+  }
   safe_gate_npm_lock_only_route_in "${scratch}" "${subcommand}" "${before}" "$@" || rc=$?
-  rm -rf -- "${scratch}"
+  safe_gate_scratch_keeper_done "${scratch}"
+  # The pin is this route's only: nothing after it starts npm.
+  safe_gate_npm_route_unpin
   return "${rc}"
 }
 
@@ -4590,8 +4853,9 @@ safe_gate_npm_lock_only_route_in() {
     safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — safe-core version ${safe_core_version:-unknown} does not match safe ${SAFE_VERSION:-unknown} (audit-infrastructure breakage, not a package finding); rerun install.sh; details: safe explain"
     return 100
   fi
-  # Every npm run of this route is the delegate's (safe_gate_npm_delegate_run): npm's delegate is often a mise shim bound to the
-  # gate's mise wrapper, and running that shim for the projection sends `npm install` back into the gate, into this route again.
+  # npm must resolve as the delegate does (its refusals keep their lines). Every npm run of this route then goes through
+  # safe_gate_npm_delegate_run with the Node and npm pinned below (ticket 2881), never the delegate's shim: npm's delegate is often
+  # a mise shim bound to the gate's mise wrapper, and running that shim for the projection sends `npm install` back into the gate.
   # shellcheck disable=SC2034 # both are set by name; only that npm resolves is checked here
   local npm_delegate="" npm_argv0=""
   safe_gate_resolve_delegate npm npm_delegate npm_argv0 "npm ${subcommand}" || return $?
@@ -4612,6 +4876,7 @@ safe_gate_npm_lock_only_route_in() {
 
   # The projection of dedupe and prune, its guards in the same order (see safe_gate_npm_lockdiff_preflight).
   safe_gate_npm_lockdiff_config_path_guard "${subcommand}" "$@" || return $?
+  safe_gate_npm_lockdiff_pin_runtime "${project_dir}" "${subcommand}" || return $?
   safe_gate_npm_lockdiff_effective_config "${project_dir}" "${subcommand}" "$@" || return $?
   if ! jq -e '."package-lock-only" == true' <<<"${SAFE_GATE_LOCKDIFF_CONFIG_JSON:-}" >/dev/null 2>&1; then
     safe_gate_npm_lock_only_route_refuse "${subcommand}" "npm does not read this command as lockfile-only (a later setting turns --package-lock-only off), so it would install"
@@ -5147,17 +5412,35 @@ safe_gate_project_lane_pin_here() {
 # gate: wrapper -> gate -> shim -> wrapper), in the delegate's environment after the same scrub as the exec
 # (safe_gate_npm_scrub_script_env, safe_gate_prepare_delegate_env), in a subshell so nothing leaks. 125 when npm cannot be resolved;
 # npm's own status otherwise. The project lane's question to npm, the lockfile-only route, and the lock-diff projection and probes go through it.
+# On the older differential path and the lockfile-only route, once the route has pinned its runtime (safe_gate_npm_route_pinned,
+# ticket 2881), the program is that pinned Node and npm instead of the delegate, in the same environment and directory; nothing
+# else sets the pin.
 safe_gate_npm_delegate_run() {
-  local real="" argv0=""
-  safe_gate_resolve_delegate npm real argv0 >/dev/null 2>&1 || return 125
+  local real="" argv0="" pinned=0
+  # Called inside a subshell of the route (a `cd` to the scratch copy, a command substitution): that subshell lets go of the
+  # scratch keeper's descriptor too, so that it does not keep the keeper waiting after the gate's main shell is gone.
+  (( BASHPID == $$ )) || safe_gate_scratch_keeper_close
+  if safe_gate_npm_route_pinned; then
+    pinned=1
+  else
+    safe_gate_resolve_delegate npm real argv0 >/dev/null 2>&1 || return 125
+  fi
   (
+    safe_gate_scratch_keeper_close
     safe_gate_npm_scrub_script_env
     safe_gate_prepare_delegate_env
     local -a launch=() env_u=()
-    local scrub_name
+    local scrub_name node_dir=""
     for scrub_name in ${SAFE_GATE_ENV_SCRUB[@]+"${SAFE_GATE_ENV_SCRUB[@]}"}; do env_u+=(-u "${scrub_name}"); done
     (( ${#env_u[@]} == 0 )) || launch=("$(command -v env)" "${env_u[@]}")
-    if [[ -n "${argv0}" ]]; then
+    if (( pinned )); then
+      # A launcher started as it is: the Node the route holds for it comes first on its PATH, set once the caller's
+      # environment is back (one bash, as for an argv0).
+      if node_dir="$(safe_gate_npm_route_node_dir)"; then
+        launch+=("${BASH}" --norc --noprofile -p -c 'PATH="$1${PATH:+:${PATH}}"; export PATH; shift; exec "$@"' safe-gate "${node_dir}")
+      fi
+      launch+=("${SAFE_GATE_NPM_ROUTE_RUN[@]}")
+    elif [[ -n "${argv0}" ]]; then
       launch+=("${BASH}" --norc --noprofile -p -c 'exec -a "$1" "$2" "${@:3}"' safe-gate "${argv0}" "${real}")
     else
       launch+=("${real}")
@@ -13797,8 +14080,11 @@ safe_gate_npm_like() {
         safe_gate_err "safe: BLOCKED npm ${subcommand} --global — global dependency mutations have no project lockfile to audit; retry without --global; details: safe explain"
         return 100
       fi
+      # NODE_OPTIONS goes through the lane's rule before anything of the route runs (ticket 2881).
+      safe_gate_npm_route_node_options "npm ${subcommand}" || return $?
       safe_gate_private_npm_project npm lockdiff "$@" || return $?
-      safe_gate_npm_lockdiff_preflight "${subcommand}" "$@" || return $?
+      # The route pins the Node and npm its runs and the real command are started with; a refusal leaves no pin behind.
+      safe_gate_npm_lockdiff_preflight "${subcommand}" "$@" || { local lockdiff_rc=$?; safe_gate_npm_route_unpin; return "${lockdiff_rc}"; }
       # The preflight has inspected the inherited script-policy environment.
       # Scrub it only after that check, before the real mutation delegates.
       safe_gate_npm_scrub_script_env

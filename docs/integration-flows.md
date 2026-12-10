@@ -108,6 +108,9 @@ Flow:
    proceeds unattended (gate-only exit 18), asks the operator (19) or
    BLOCKs (20, class `private`) — see [private registries](private-registries.md).
 5. The real command runs through the first non-wrapper `npm` on PATH.
+   On the older differential path of `npm dedupe` and `npm prune` (their
+   one-shot route, or the lane off), it runs instead the Node and npm the
+   route resolved once in the project and judged with (ticket 2881).
    One exception, with `install.project_lane` off: a lockfile-only
    `npm install` or `npm update` in a project whose lockfile carries a
    critical finding, in a session with no operator, is judged on the
