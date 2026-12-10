@@ -247,3 +247,25 @@ if (
 else
   fail 'keep-tools opt did not preserve real tool discovery'
 fi
+
+# The machine's version manager is out of reach of a hermetic suite (ticket 2884, safe_test_mask_system_manager): every system directory's `mise` is the stand-in here,
+# whatever PATH a case spells; the aggregate is not masked (a live suite it starts keeps the real manager) and the live probe that asks the real manager opts out.
+mask_targets=()
+for d in /usr/local/bin /usr/bin /bin /usr/local/sbin /usr/sbin /sbin; do [[ -f "$d/mise" ]] && mask_targets+=("$d/mise"); done
+if (( ${#mask_targets[@]} == 0 )); then
+  pass 'no system directory holds a mise here: nothing to mask'
+elif [[ -z "${SAFE_TEST_MANAGER_MASKED:-}" ]]; then
+  if [[ "${SAFE_TEST_STRICT:-}" == 1 ]]; then fail "a system mise (${mask_targets[*]}) is not masked in this suite"; else printf '# SKIP: a system mise (%s) is not masked here (no user namespace)\n' "${mask_targets[*]}"; fi
+else
+  mask_ok=1
+  for t in "${mask_targets[@]}"; do
+    LC_ALL=C head -c 200 -- "$t" | grep -q 'safe-test stand-in' || { mask_ok=0; printf '# not the stand-in: %s\n' "$t" >&2; }
+  done
+  [[ "$(env -i PATH=/usr/bin:/bin mise settings get yes 2>/dev/null)" == false && "$(env -i PATH=/usr/bin:/bin mise settings get trusted_config_paths 2>/dev/null)" == '[]' ]] || mask_ok=0
+  mask_rc=0; env -i PATH=/usr/bin:/bin mise which npm >/dev/null 2>&1 || mask_rc=$?; [[ "$mask_rc" == 127 ]] || mask_ok=0
+  [[ "$(/usr/bin/id -u)" == "$(stat -c %u "$SAFE_TEST_ROOT")" ]] || mask_ok=0
+  (( mask_ok )) && pass "every system mise (${mask_targets[*]}) is the stand-in under any PATH: it answers the two trust questions as a manager that trusts file by file, refuses the rest (127), and the suite runs as its own user" \
+    || fail "the system mise is not masked as it should be (${mask_targets[*]})"
+fi
+grep -Eq '^safe_test_setup_isolation aggregate \|\| exit 1$' "$ROOT/tests/run-all.sh" && pass 'the aggregate is not masked: a live suite it starts can keep the real manager' || fail 'the aggregate does not pass `aggregate` to the isolation'
+grep -Eq '^SAFE_TEST_REAL_MANAGER=1$' "$ROOT/tests/live/lane_manager_answer.sh" && pass 'the live probe of the manager opts out of the mask' || fail 'tests/live/lane_manager_answer.sh does not opt out of the mask'

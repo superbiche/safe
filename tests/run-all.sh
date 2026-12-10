@@ -21,7 +21,7 @@ export SAFE_TEST_DRIFT_BIN
 # SAFE_TEST_ISOLATION_MARKER: the aggregate runner owns the outer scratch tree.
 # shellcheck source=tests/lib/test-isolation.sh
 . "$ROOT/tests/lib/test-isolation.sh"
-safe_test_setup_isolation || exit 1
+safe_test_setup_isolation aggregate || exit 1
 # the aggregate owns the check of the checkout's .safe-dev-roots (once, below); the suites do not repeat it
 export SAFE_TEST_AGGREGATE=1
 

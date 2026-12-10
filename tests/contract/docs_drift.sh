@@ -24,6 +24,8 @@ set -eu
 # isolation, or resolve it here while the caller's PATH and mise still apply.
 drift_bin="${SAFE_TEST_DRIFT_BIN:-}"
 [[ -n "$drift_bin" ]] || drift_bin=$(mise which drift 2>/dev/null || command -v drift 2>/dev/null || true)
+# Carried into the run the isolation may start again in a namespace of its own, where the machine's mise is masked (ticket 2884).
+[[ -z "$drift_bin" ]] || export SAFE_TEST_DRIFT_BIN="$drift_bin"
 
 # SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
 # shellcheck source=tests/lib/test-isolation.sh
