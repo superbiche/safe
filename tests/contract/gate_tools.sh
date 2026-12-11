@@ -230,6 +230,138 @@ UNI="$TEST_ROOT/uninstall-copy"; mkdir -p "$UNI/share"; cp "$ROOT/uninstall.sh" 
 rc=0; ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="/usr/bin:/bin" bash "$UNI/uninstall.sh" --home-dir "$INST" ) >"$TEST_ROOT/uninstall-refused.log" 2>&1 || rc=$?
 if (( rc != 0 )) && grep -q 'nosuch-uninstall-tool (nosuch-pkg, Debian: nosuch-pkg-debian)' "$TEST_ROOT/uninstall-refused.log" && grep -q 'nothing was removed' "$TEST_ROOT/uninstall-refused.log" && [[ -e "$BIN/safe" ]]; then pass "uninstall.sh: a missing tool of the list is a refusal naming both packages, and nothing is removed"; else fail "uninstall.sh with a missing tool: rc=$rc: $(tail -n 3 "$TEST_ROOT/uninstall-refused.log")"; fi
 
+# ticket 2940: the uninstaller's start-tool check holds for every form of the call (bare, ./, bash ./, abs, symlink to dir, symlink to script),
+# with and without an installed safe-tools.list, with sed or grep missing in a layout farm, and refuses when no readable tools list exists —
+# nothing is removed after a refusal, and the result is identical with and without CLAUDECODE=1.
+U2940="$TEST_ROOT/u2940"
+mkdir -p "$U2940/farm-all" "$U2940/farm-nosed" "$U2940/farm-nogrep"
+for _b in /usr/bin/*; do
+  _bn="${_b##*/}"
+  ln -s "$_b" "$U2940/farm-all/$_bn" 2>/dev/null || true
+  [[ "$_bn" == sed ]] || ln -s "$_b" "$U2940/farm-nosed/$_bn" 2>/dev/null || true
+  [[ "$_bn" == grep ]] || ln -s "$_b" "$U2940/farm-nogrep/$_bn" 2>/dev/null || true
+done
+u2940_mk_target() { # <target-home> <with-installed-list: yes|no>
+  local th="$1" with_list="$2"
+  rm -rf "$th"
+  mkdir -p "$th/.local/bin" "$th/.config/safe/run" "$th/.local/share/safe/skills/safe" \
+           "$th/.local/share/zsh/site-functions" "$th/.cache/safe"
+  printf '#!/usr/bin/bash -p\nexit 0\n' > "$th/.local/bin/safe"
+  printf '#!/usr/bin/bash -p\nexit 0\n' > "$th/.local/bin/safe-run"
+  chmod +x "$th/.local/bin/safe" "$th/.local/bin/safe-run"
+  printf 'schema=1\nhome=%s\nconfig=%s/.config/safe\ndata=%s/.local/share/safe\nbin=%s/.local/bin\ncompletions=%s/.local/share/zsh/site-functions\ncache=%s/.cache/safe\nzshrc=%s/.zshrc\n' \
+    "$th" "$th" "$th" "$th" "$th" "$th" "$th" > "$th/.local/bin/safe-roots"
+  printf '#!/usr/bin/bash -p\n# safe-gate-wrapper v1 tool=npm\nexec %s/.local/bin/safe gate npm -- "$@"\n' "$th" > "$th/.local/bin/npm"
+  printf '#!/usr/bin/bash -p\n# safe-gate-wrapper v1 tool=uv\nexec %s/.local/bin/safe gate uv -- "$@"\n' "$th" > "$th/.local/bin/uv"
+  printf '#!/usr/bin/bash -p\necho real-uv\n' > "$th/.local/bin/uv.original"
+  chmod +x "$th/.local/bin/npm" "$th/.local/bin/uv" "$th/.local/bin/uv.original"
+  printf 'source "$HOME/.config/safe/install-wrappers.zsh"\n# keep\n' > "$th/.zshrc"
+  [[ "$with_list" != yes ]] || cp "$ROOT/share/tools.list" "$th/.local/bin/safe-tools.list"
+}
+u2940_digest() { ( cd "$1" && find . -mindepth 1 \( -type f -o -type l \) | LC_ALL=C sort | while IFS= read -r p; do if [[ -L "$p" ]]; then printf 'L %s -> %s\n' "$p" "$(readlink "$p")"; else printf 'F %s %s\n' "$p" "$(sha256sum "$p" | cut -d' ' -f1)"; fi; done | sha256sum | cut -d' ' -f1 ); }
+u2940_run_form() { # <form> <copy> <target> <claude:0|1> <out> <err>
+  local form="$1" ucopy="$2" th="$3" claude="$4" outf="$5" errf="$6" rc=0 sym
+  local -a cenv=()
+  [[ "$claude" != 1 ]] || cenv=(CLAUDECODE=1)
+  case "$form" in
+    ./uninstall.sh)
+      ( cd "$ucopy" && env -i HOME="$th" PATH="/usr/bin:/bin" ${cenv[@]+"${cenv[@]}"} ./uninstall.sh --home-dir "$th" ) >"$outf" 2>"$errf" || rc=$?
+      ;;
+    bash_bare)
+      ( cd "$ucopy" && env -i HOME="$th" PATH="/usr/bin:/bin" ${cenv[@]+"${cenv[@]}"} /usr/bin/bash uninstall.sh --home-dir "$th" ) >"$outf" 2>"$errf" || rc=$?
+      ;;
+    bash_dot)
+      ( cd "$ucopy" && env -i HOME="$th" PATH="/usr/bin:/bin" ${cenv[@]+"${cenv[@]}"} /usr/bin/bash ./uninstall.sh --home-dir "$th" ) >"$outf" 2>"$errf" || rc=$?
+      ;;
+    bash_abs)
+      ( cd "$U2940" && env -i HOME="$th" PATH="/usr/bin:/bin" ${cenv[@]+"${cenv[@]}"} /usr/bin/bash "$ucopy/uninstall.sh" --home-dir "$th" ) >"$outf" 2>"$errf" || rc=$?
+      ;;
+    symdir)
+      sym="$U2940/symdir-link"; rm -f "$sym"; ln -s "$ucopy" "$sym"
+      ( cd "$U2940" && env -i HOME="$th" PATH="/usr/bin:/bin" ${cenv[@]+"${cenv[@]}"} /usr/bin/bash "$sym/uninstall.sh" --home-dir "$th" ) >"$outf" 2>"$errf" || rc=$?
+      ;;
+    symfile)
+      sym="$U2940/symfile-link"; rm -f "$sym"; ln -s "$ucopy/uninstall.sh" "$sym"
+      ( cd "$U2940" && env -i HOME="$th" PATH="/usr/bin:/bin" ${cenv[@]+"${cenv[@]}"} /usr/bin/bash "$sym" --home-dir "$th" ) >"$outf" 2>"$errf" || rc=$?
+      ;;
+  esac
+  printf '%s' "$rc"
+}
+u2940_bad=""
+for _form in ./uninstall.sh bash_bare bash_dot bash_abs symdir symfile; do
+  for _has_list in yes no; do
+    for _farm_kind in all nosed nogrep; do
+      _th="$U2940/th-${_form//[^a-zA-Z0-9]/_}-${_has_list}-${_farm_kind}"
+      _uc="$U2940/uc-${_form//[^a-zA-Z0-9]/_}-${_has_list}-${_farm_kind}"
+      u2940_mk_target "$_th" "$_has_list"
+      safe_test_installer_copy "$ROOT" "$_uc" "$_th" || { fail "u2940 installer copy failed"; break 3; }
+      sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=$U2940/farm-${_farm_kind}#" "$_uc/uninstall.sh"
+      _before="$(u2940_digest "$_th")"
+      _rc="$(u2940_run_form "$_form" "$_uc" "$_th" 0 "$U2940/out" "$U2940/err")"
+      if [[ "$_farm_kind" == all ]]; then
+        if [[ "$_rc" != 0 || -e "$_th/.local/bin/safe" || -e "$_th/.local/bin/npm" || -e "$_th/.local/bin/uv.original" || ! -e "$_th/.local/bin/uv" ]]; then
+          u2940_bad+=" [$_form/$_has_list/all: rc=$_rc err=$(tail -n 1 "$U2940/err")]"
+        fi
+      else
+        _want_tool="sed"; [[ "$_farm_kind" == nogrep ]] && _want_tool="grep"
+        _after="$(u2940_digest "$_th")"
+        _err_txt="$(cat "$U2940/err")"
+        _err_one="$(tr '\n' ' ' < "$U2940/err")"
+        if [[ "$_rc" == 0 || "$_after" != "$_before" || "$_err_txt" != *"missing system tools"*"$_want_tool"* || "$_err_txt" != *"nothing was removed"* ]]; then
+          u2940_bad+=" [$_form/$_has_list/$_farm_kind: rc=$_rc changed=$([[ "$_after" == "$_before" ]] && echo no || echo YES) err=${_err_one:0:120}]"
+        fi
+        # Same refusal with CLAUDECODE=1 on the bare form and symlink form without installed list
+        if [[ "$_has_list" == no && ( "$_form" == bash_bare || "$_form" == symfile ) ]]; then
+          _rc_c="$(u2940_run_form "$_form" "$_uc" "$_th" 1 "$U2940/out-c" "$U2940/err-c")"
+          if [[ "$_rc_c" != "$_rc" || "$(cat "$U2940/err-c")" != "$_err_txt" || "$(u2940_digest "$_th")" != "$_before" ]]; then
+            u2940_bad+=" [$_form/$_farm_kind/CLAUDECODE: rc=$_rc_c vs $_rc]"
+          fi
+        fi
+      fi
+    done
+  done
+done
+if [[ -z "$u2940_bad" ]]; then
+  pass "uninstall.sh: start-tool check holds for every call form (./, bare, bash ./, abs, dir/file symlinks), with and without installed list, for missing sed and grep, with nothing removed and CLAUDECODE parity"
+else
+  fail "uninstall.sh call forms:$u2940_bad"
+fi
+# Objective 2: when no tools list is readable (neither beside the script nor installed), refuse before removing anything and name both checked lists.
+u2940_nolist_bad=""
+for _claude in 0 1; do
+  _th="$U2940/th-nolist-$_claude"
+  _uc="$U2940/uc-nolist-$_claude"
+  u2940_mk_target "$_th" no
+  safe_test_installer_copy "$ROOT" "$_uc" "$_th" || { fail "u2940 nolist copy failed"; break; }
+  rm -f "$_uc/share/tools.list"
+  _before="$(u2940_digest "$_th")"
+  _rc="$(u2940_run_form bash_bare "$_uc" "$_th" "$_claude" "$U2940/out" "$U2940/err")"
+  _after="$(u2940_digest "$_th")"
+  _nlines="$(grep -c . "$U2940/err" || true)"
+  _line="$(cat "$U2940/err")"
+  _line_one="$(tr '\n' ' ' < "$U2940/err")"
+  if [[ "$_rc" == 0 || "$_after" != "$_before" || "$_nlines" != 1 || "$_line" != *"./share/tools.list"* || "$_line" != *"$_th/.local/bin/safe-tools.list"* || "$_line" != *"nothing was removed"* ]]; then
+    u2940_nolist_bad+=" [nolist claude=$_claude: rc=$_rc lines=$_nlines changed=$([[ "$_after" == "$_before" ]] && echo no || echo YES) err=${_line_one:0:140}]"
+  fi
+done
+# Also an empty tools list (zero start-tool rows) must refuse and remove nothing.
+_th="$U2940/th-emptylist"; _uc="$U2940/uc-emptylist"
+u2940_mk_target "$_th" no
+safe_test_installer_copy "$ROOT" "$_uc" "$_th" || fail "u2940 emptylist copy failed"
+: > "$_uc/share/tools.list"
+_before="$(u2940_digest "$_th")"
+_rc="$(u2940_run_form bash_bare "$_uc" "$_th" 0 "$U2940/out" "$U2940/err")"
+_after="$(u2940_digest "$_th")"
+_line="$(cat "$U2940/err")"
+if [[ "$_rc" == 0 || "$_after" != "$_before" || "$_line" != *"nothing was removed"* ]]; then
+  u2940_nolist_bad+=" [emptylist: rc=$_rc changed=$([[ "$_after" == "$_before" ]] && echo no || echo YES) err=${_line:0:140}]"
+fi
+if [[ -z "$u2940_nolist_bad" ]]; then
+  pass "uninstall.sh: refuses on one line naming both checked lists (or empty list) before removing anything, with and without CLAUDECODE=1"
+else
+  fail "uninstall.sh missing/empty tools list:$u2940_nolist_bad"
+fi
+
 # a scanner's child never gets a PATH that starts with the caller's. A scanner that is a version manager's shim (here: a link to safe's own mise wrapper) resolves to the first `mise` on its PATH:
 # a stub `mise` in the layout's system directory, and a planted one first on the caller's PATH. Over every scanner function of the auditor, and over `safe audit repo-audit`: the stub answers,
 # the planted one never runs.
@@ -433,6 +565,23 @@ for kind in use start; do
   fi
   rm -rf "$NOFEAT"
 done
+# ticket 2940 (objective 3): install.sh bare form (`bash install.sh`) resolves its checkout directory and share/tools.list cleanly.
+IBARE="$TEST_ROOT/inst-bare-copy"; IBHOME="$TEST_ROOT/inst-bare-home"; mkdir -p "$IBHOME"
+safe_test_installer_copy "$ROOT" "$IBARE" "$IBHOME" || fail "install.sh bare copy"
+rc=0; ( cd "$IBARE" && env -i HOME="$IBHOME" PATH="$GO_DIR:/usr/bin:/bin" /usr/bin/bash install.sh --print-record ) >"$TEST_ROOT/inst-bare-pr.out" 2>"$TEST_ROOT/inst-bare-pr.err" || rc=$?
+if [[ "$rc" == 0 ]] && grep -qx "home=$IBHOME" "$TEST_ROOT/inst-bare-pr.out" && [[ ! -s "$TEST_ROOT/inst-bare-pr.err" ]]; then
+  pass "install.sh bare form (--print-record): finds its own directory and prints the record"
+else
+  fail "install.sh bare --print-record: rc=$rc err=$(cat "$TEST_ROOT/inst-bare-pr.err")"
+fi
+printf 'nosuch-bare-start-tool\tplain\tnosuch-pkg\tnosuch-pkg-debian\tstart\tevery run\t-\n' >> "$IBARE/share/tools.list"
+rc=0; ( cd "$IBARE" && env -i HOME="$IBHOME" PATH="$GO_DIR:/usr/bin:/bin" /usr/bin/bash install.sh --home-dir "$IBHOME" --wrappers ) >"$TEST_ROOT/inst-bare-miss.out" 2>"$TEST_ROOT/inst-bare-miss.err" || rc=$?
+if (( rc != 0 )) && grep -q 'nosuch-bare-start-tool (nosuch-pkg (Debian: nosuch-pkg-debian));' "$TEST_ROOT/inst-bare-miss.err" && grep -q 'nothing was installed' "$TEST_ROOT/inst-bare-miss.err" && [[ ! -e "$IBHOME/.local/bin/safe" ]]; then
+  pass "install.sh bare form: finds share/tools.list and refuses a missing start tool before installing anything"
+else
+  fail "install.sh bare missing start tool: rc=$rc err=$(tail -n 2 "$TEST_ROOT/inst-bare-miss.err")"
+fi
+rm -rf "$IBARE" "$IBHOME"
 
 # the deadlines: the real floor on the real installation
 floor_case() { # <value> <expect line: yes|no>

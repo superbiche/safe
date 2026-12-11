@@ -41,17 +41,40 @@ SAFE_GATE_OSV_QUERY_BUDGET=80
 # resolution, artifact identity, release-age lookups (curl --max-time 5-10).
 SAFE_GATE_AUDIT_OVERHEAD_SECONDS=120
 # Sourced by the dispatcher, the library finds the entry's accessors (safe_caller_val, safe_start, safe_as_caller, ...) already defined. Sourced by itself (a suite, an oracle) it takes them from the
-# dispatcher's own text beside it, with the process's own environment as the caller's (SAFE_ENTRY=0): nothing of this runs under the dispatcher.
+# dispatcher's own text beside it, with the process's own environment as the caller's (SAFE_ENTRY=0): nothing of this runs under the dispatcher. Pure builtins (no sed), so sourcing holds when sed is missing (ticket 2940).
 if ! declare -F safe_caller_val >/dev/null 2>&1; then
   : "${SAFE_ENTRY:=0}" "${SAFE_GATE_START_ERRFD:=}" "${SAFE_SYSTEM_PATH:=/usr/bin:/bin}"
   declare -p SAFE_CALLER_ENV >/dev/null 2>&1 || declare -A SAFE_CALLER_ENV=()
   declare -p SAFE_DELEGATE_OVERRIDES >/dev/null 2>&1 || SAFE_DELEGATE_OVERRIDES=()
-  for __safe_lib_dispatcher in "${BASH_SOURCE[0]%/*}/safe" "${BASH_SOURCE[0]%/*}/../bin/safe"; do
-    [[ -r "$__safe_lib_dispatcher" ]] || continue
-    eval "$(sed -n '/^# One variable of the caller.s: its value/,/^# --- end of the environment entry ---$/p' "$__safe_lib_dispatcher")"
+  __safe_lib_dir="${BASH_SOURCE[0]}"
+  if [[ "$__safe_lib_dir" == */* ]]; then
+    __safe_lib_dir="${__safe_lib_dir%/*}"
+    [[ -n "$__safe_lib_dir" ]] || __safe_lib_dir="/"
+  else
+    __safe_lib_dir="."
+  fi
+  for __safe_lib_dispatcher in "${__safe_lib_dir%/}/safe" "${__safe_lib_dir%/}/../bin/safe"; do
+    [[ -f "$__safe_lib_dispatcher" && -r "$__safe_lib_dispatcher" ]] || continue
+    __safe_lib_block="" __safe_lib_in=0 __safe_lib_found=0 __safe_lib_line=""
+    while IFS= read -r __safe_lib_line || [[ -n "$__safe_lib_line" ]]; do
+      if [[ "$__safe_lib_in" == 0 ]]; then
+        case "$__safe_lib_line" in
+          "# One variable of the caller"?"s: its value"*) __safe_lib_in=1 ;;
+          *) continue ;;
+        esac
+      fi
+      __safe_lib_block+="${__safe_lib_line}"$'\n'
+      if [[ "$__safe_lib_line" == "# --- end of the environment entry ---" ]]; then
+        __safe_lib_found=1
+        break
+      fi
+    done < "$__safe_lib_dispatcher"
+    if [[ "$__safe_lib_found" == 1 ]]; then
+      eval "$__safe_lib_block"
+    fi
     break
   done
-  unset __safe_lib_dispatcher
+  unset __safe_lib_dir __safe_lib_dispatcher __safe_lib_block __safe_lib_in __safe_lib_found __safe_lib_line
 fi
 SAFE_GATE_WARNED_MISSING=0
 SAFE_GATE_SUBCMD=""
