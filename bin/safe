@@ -917,19 +917,66 @@ SAFE_GATE_TOOL_LIST=(npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise)
 # A generated install wrapper: regular (never symlinked) file whose second
 # line is EXACTLY the per-tool marker (loose substring matching let foreign
 # files pass as ours — PR#30 review finding 5).
+# Pure bash builtins (ticket 2938): no sed/grep can be missing or fail during
+# `safe status` / `safe doctor`, bounded to 4096 bytes and stopping at any NUL
+# byte with zero stderr (`ignored null byte in input` regression R1).
+# Returns: 0 = marked wrapper, 1 = definitively not ours (absent, symlink,
+# directory, execute-only binary, or no exact marker), 2 = could not classify
+# (regular non-symlink file that could not be opened or read).
 gate_wrapper_marked() {
   local path="$1" tool="$2"
+  local LC_ALL=C buf="" l2="" rest="" fd="" read_rc=0
   [[ -f "$path" && ! -L "$path" ]] || return 1
-  # Byte-stream comparison, never a command substitution: these paths hold
-  # arbitrary foreign executables, and capturing an ELF second line into a
-  # shell variable made bash emit "ignored null byte in input" warnings from
-  # status/doctor/install (PR#30 round regression R1). Same exact whole-line
-  # test, no capture.
-  LC_ALL=C sed -n '2p' -- "$path" 2>/dev/null \
-    | LC_ALL=C grep -qxF -- "# safe-gate-wrapper v1 tool=${tool}"
+  if [[ -x "$path" && ! -r "$path" ]]; then
+    return 1
+  fi
+  if ! { exec {fd}< "$path"; } 2>/dev/null; then
+    return 2
+  fi
+  IFS= read -r -d '' -n 4096 -u "$fd" buf 2>/dev/null || read_rc=$?
+  exec {fd}<&-
+  (( read_rc <= 1 )) || return 2
+  # bash gives a failed read the status it gives the end of the file (1) and no bytes (pinned on a directory in
+  # tests/contract/wrapper_detect_parity.sh): a file that holds bytes and gave none was not read. That is "could not
+  # classify", never "not a wrapper" (ticket 2938).
+  if (( read_rc == 1 )) && [[ -z "$buf" && -s "$path" ]]; then return 2; fi
+  [[ "$buf" == *$'\n'* ]] || return 1
+  rest="${buf#*$'\n'}"
+  l2="${rest%%$'\n'*}"
+  [[ "$l2" == "# safe-gate-wrapper v1 tool=${tool}" ]]
 }
 
-# Per-tool wrapper state: installed | shadowed | not-on-path | missing | foreign.
+# Pure bash builtin check for whether the mise wrapper $1 routes runner $2
+# through safe-run (`__safe_runner_argv0s=(...)` within its leading 4096 bytes).
+# Returns: 0 = routes runner, 1 = does not, 2 = could not read file.
+mise_wrapper_routes_runner() {
+  local path="$1" runner="$2"
+  local LC_ALL=C buf="" line="" inner="" fd="" read_rc=0
+  if ! { exec {fd}< "$path"; } 2>/dev/null; then
+    return 2
+  fi
+  IFS= read -r -d '' -n 4096 -u "$fd" buf 2>/dev/null || read_rc=$?
+  exec {fd}<&-
+  (( read_rc <= 1 )) || return 2
+  # bash gives a failed read the status it gives the end of the file (1) and no bytes (pinned on a directory in
+  # tests/contract/wrapper_detect_parity.sh): a file that holds bytes and gave none was not read. That is "could not
+  # classify", never "not a wrapper" (ticket 2938).
+  if (( read_rc == 1 )) && [[ -z "$buf" && -s "$path" ]]; then return 2; fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+      '__safe_runner_argv0s=('*')')
+        inner="${line#__safe_runner_argv0s=(}"
+        inner="${inner%)}"
+        case " $inner " in
+          *" ${runner} "*) return 0 ;;
+        esac
+        ;;
+    esac
+  done <<<"$buf"
+  return 1
+}
+
+# Per-tool wrapper state: installed | shadowed | not-on-path | missing | foreign | unreadable.
 # The wrapper set is healthy only when EVERY tool resolves to its owned
 # wrapper — one ungated tool defeats the seatbelt (PR#30 review finding 3).
 # An owned wrapper that resolves to NOTHING is not installed in any useful
@@ -937,9 +984,13 @@ gate_wrapper_marked() {
 # exists but gates nothing, and reporting it as installed made doctor claim
 # health for a fully ungated machine (PR#30 delta finding 3).
 gate_wrapper_state() {
-  local tool="$1" wrapper="$SAFE_ROOT_BIN/$1" resolved=""
+  local tool="$1" wrapper="$SAFE_ROOT_BIN/$1" resolved="" mrc=0
   if [[ -e "$wrapper" || -L "$wrapper" ]]; then
-    if ! gate_wrapper_marked "$wrapper" "$tool"; then
+    gate_wrapper_marked "$wrapper" "$tool" || mrc=$?
+    if (( mrc == 2 )); then
+      printf 'unreadable'
+      return 0
+    elif (( mrc != 0 )); then
       printf 'foreign'
       return 0
     fi
@@ -977,10 +1028,11 @@ SAFE_RUNNER_LIST=(npx bunx uvx)
 
 # Per-runner state, from what THIS PATH really resolves: gated (resolves to
 # safe-run) | gated-via-mise (a mise shim whose wrapper routes the runner to
-# safe-run) | ungated (resolves to something else) | missing (not on PATH).
+# safe-run) | ungated (resolves to something else) | missing (not on PATH) |
+# unreadable (mise wrapper could not be read to check its marker).
 # Prints "<state> <resolved path>".
 runner_gate_state() {
-  local runner="$1" resolved canon run_canon mise_canon
+  local runner="$1" resolved canon run_canon mise_canon mrc=0 rrc=0
   resolved="$(safe_caller_command_v "$runner")"
   if [[ -z "$resolved" || ! -x "$resolved" ]]; then
     printf 'missing'
@@ -991,10 +1043,22 @@ runner_gate_state() {
   mise_canon="$(readlink -f -- "$SAFE_ROOT_BIN/mise" 2>/dev/null || true)"
   if [[ -n "$canon" && "$canon" == "$run_canon" ]]; then
     printf 'gated %s' "$resolved"
-  elif [[ -n "$canon" && "$canon" == "$mise_canon" ]] && gate_wrapper_marked "$SAFE_ROOT_BIN/mise" mise \
-       && LC_ALL=C grep -E '^__safe_runner_argv0s=\(' -- "$SAFE_ROOT_BIN/mise" 2>/dev/null \
-          | LC_ALL=C grep -qE "[( ]${runner}[ )]"; then
-    printf 'gated-via-mise %s' "$resolved"
+  elif [[ -n "$canon" && "$canon" == "$mise_canon" ]]; then
+    gate_wrapper_marked "$SAFE_ROOT_BIN/mise" mise || mrc=$?
+    if (( mrc == 0 )); then
+      mise_wrapper_routes_runner "$SAFE_ROOT_BIN/mise" "$runner" || rrc=$?
+      if (( rrc == 0 )); then
+        printf 'gated-via-mise %s' "$resolved"
+      elif (( rrc == 2 )); then
+        printf 'unreadable %s' "$resolved"
+      else
+        printf 'ungated %s' "$resolved"
+      fi
+    elif (( mrc == 2 )); then
+      printf 'unreadable %s' "$resolved"
+    else
+      printf 'ungated %s' "$resolved"
+    fi
   else
     printf 'ungated %s' "$resolved"
   fi
@@ -1083,6 +1147,9 @@ cmd_status() {
     echo "wrappers:       DEGRADED (${healthy}/${#SAFE_GATE_TOOL_LIST[@]} healthy) — ${unhealthy[*]}"
     echo "                foreign/shadowed/missing/not-on-path tools are NOT gated; fix and re-run install.sh"
     echo "                not-on-path means the wrapper exists but $SAFE_ROOT_BIN is not on PATH here"
+    case " ${unhealthy[*]} " in
+      *":unreadable "*) echo "                unreadable means the file in $SAFE_ROOT_BIN could not be read to check for safe's wrapper marker" ;;
+    esac
   fi
   local runner rstate rpath rhealthy=0 runner_bad=()
   for runner in "${SAFE_RUNNER_LIST[@]}"; do
@@ -1108,7 +1175,9 @@ cmd_status() {
       + "\n                looked up on the caller'"'"'s PATH: " + $caller
       + (if $unrec == "" then "" else "\n                on the caller'"'"'s PATH and NOT found by a scan: " + $unrec end)
       + (((.manager_on_relative_path // []) | join(" ")) as $unasked
-         | if $unasked == "" then "" else "\n                behind a shim and NOT looked up (a version manager found through a relative PATH entry (mise)): " + $unasked end)' 2>/dev/null)" || tools_status=""
+         | if $unasked == "" then "" else "\n                behind a shim and NOT looked up (a version manager found through a relative PATH entry (mise)): " + $unasked end)
+      + (((.unclassified_on_caller_path // []) | join(" ")) as $unclass
+         | if $unclass == "" then "" else "\n                NOT classified (candidate could not be read to check for safe'"'"'s wrapper marker): " + $unclass end)' 2>/dev/null)" || tools_status=""
   [[ -z "$tools_status" ]] || printf 'tools:          %s\n' "$tools_status"
   release_follow_status_line
 }
@@ -2538,7 +2607,8 @@ print_doctor_human() {
     else "MISSING — rerun install.sh" end),
     "",
     "tools (plain tools: only " + (.tools.system_path // "?") + "; delegates: the caller'"'"'s PATH; scanners: the tool cache, then the probe directories):",
-    (.tools.tools[] | "  " + (.name + "                    ")[0:18] + (.class + "         ")[0:9] + (if .present then .path else "MISSING (package: " + .package + (if .package_debian != .package then ", Debian: " + .package_debian else "" end) + ")" end)),
+    ((.tools.unclassified_on_caller_path // []) as $unclass
+      | .tools.tools[] | .name as $n | "  " + (.name + "                    ")[0:18] + (.class + "         ")[0:9] + (if .present then .path elif ($unclass | index($n)) != null then "NOT CLASSIFIED (candidate could not be read to check for safe'"'"'s wrapper marker)" else "MISSING (package: " + .package + (if .package_debian != .package then ", Debian: " + .package_debian else "" end) + ")" end)),
     (if (.tools.unrecorded_on_caller_path | length) > 0
       then "  on the caller'"'"'s PATH and NOT found by a scan: " + (.tools.unrecorded_on_caller_path | join(" ")) + " — install them where `safe audit setup` looks and run it"
       else empty end),
@@ -2597,6 +2667,7 @@ print_doctor_human() {
           if .value.state == "gated" then "gated (safe-run)"
           elif .value.state == "gated-via-mise" then "gated (mise shim routed to safe-run)"
           elif .value.state == "missing" then "NOT ON PATH — rerun install.sh"
+          elif .value.state == "unreadable" then "UNCLASSIFIED — resolves to " + (.value.resolved // "?") + "; could not read the wrapper to check its marker"
           else "UNGATED — resolves to " + (.value.resolved // "?") + "; fetch-and-execute with no audit (rerun install.sh)" end)),
     "  pnpx, bun x: gate wrappers, see install_wrappers.gate_wrappers",
     (if (.environment.install_wrappers.mise_shims_bound_to_wrapper // 0) > 0 then

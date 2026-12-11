@@ -811,15 +811,73 @@ safe_run_first_path_candidate() {
   return 1
 }
 
+# Pure bash builtin header reader for wrapper classification (ticket 2938):
+# no sed/grep can be missing or fail during `safe-run status`, bounded to 4096
+# bytes and stopping at any NUL byte with zero stderr.
+# Returns: 0 = read cleanly, 1 = definitively not a wrapper (absent, directory,
+# or execute-only regular binary which cannot run as a bash script on Linux),
+# 2 = could not classify (existing non-execute-only file could not be opened/read).
+safe_run_read_wrapper_header() {
+  local __path="$1" __out1="$2" __out2="$3"
+  local LC_ALL=C __buf="" __l1="" __l2="" __rest="" __fd="" __read_rc=0
+  printf -v "$__out1" '%s' ""
+  printf -v "$__out2" '%s' ""
+  [[ -n "$__path" ]] || return 1
+  if [[ -f "$__path" && -x "$__path" && ! -r "$__path" ]]; then
+    return 1
+  fi
+  if [[ -d "$__path" || ! -e "$__path" ]]; then
+    return 1
+  fi
+  if ! { exec {__fd}< "$__path"; } 2>/dev/null; then
+    return 2
+  fi
+  IFS= read -r -d '' -n 4096 -u "$__fd" __buf 2>/dev/null || __read_rc=$?
+  exec {__fd}<&-
+  (( __read_rc <= 1 )) || return 2
+  # bash gives a failed read the status it gives the end of the file (1) and no bytes (pinned on a directory in
+  # tests/contract/wrapper_detect_parity.sh): a file that holds bytes and gave none was not read. That is "could not
+  # classify", never "not a wrapper" (ticket 2938).
+  if (( __read_rc == 1 )) && [[ -z "$__buf" && -s "$__path" ]]; then return 2; fi
+  if [[ "$__buf" == *$'\n'* ]]; then
+    __l1="${__buf%%$'\n'*}"
+    __rest="${__buf#*$'\n'}"
+    __l2="${__rest%%$'\n'*}"
+  else
+    __l1="$__buf"
+  fi
+  printf -v "$__out1" '%s' "$__l1"
+  printf -v "$__out2" '%s' "$__l2"
+  return 0
+}
+
 # Runtime delegation intentionally follows symlinks: mise shims and a normal
 # symlink to a generated wrapper must classify from the wrapper's contents.
 # This is different from install ownership, which must never follow a symlink
 # it could overwrite. The marker is exact and tool-specific: a mise argv0 shim
 # named npm is not an npm gate wrapper and would bypass safe gate.
+# Returns: 0 = exact gate wrapper for $tool, 1 = definitively not, 2 = could not classify.
 safe_run_target_is_gate_bound() {
-  local target="$1" tool="$2"
-  LC_ALL=C sed -n '2p' -- "$target" 2>/dev/null \
-    | LC_ALL=C grep -qxF -- "# safe-gate-wrapper v1 tool=${tool}"
+  local target="$1" tool="$2" l1="" l2="" rc=0
+  safe_run_read_wrapper_header "$target" l1 l2 || rc=$?
+  (( rc == 0 )) || return "$rc"
+  [[ "$l2" == "# safe-gate-wrapper v1 tool=${tool}" ]]
+}
+
+# Any safe gate wrapper (line 1 or line 2 carries `# safe-gate-wrapper`): used
+# when skipping safe's own wrappers during PATH lookup so a wrapper is never
+# mistaken for the real manager. Returns: 0 = wrapper, 1 = not, 2 = could not classify.
+safe_run_is_wrapper() {
+  local l1="" l2="" rc=0
+  safe_run_read_wrapper_header "$1" l1 l2 || rc=$?
+  (( rc == 0 )) || return "$rc"
+  case "$l1" in
+    *'# safe-gate-wrapper'*) return 0 ;;
+  esac
+  case "$l2" in
+    *'# safe-gate-wrapper'*) return 0 ;;
+  esac
+  return 1
 }
 
 safe_run_target_is_self() {
@@ -832,11 +890,14 @@ safe_run_target_is_self() {
 # Prints a verified gate-wrapper target. Return 2 means the first PATH target
 # resolves back to this safe-run executable; callers must refuse it distinctly
 # so a linked runner can never recurse.
+# Return 3 means the first PATH target could not be read (ticket 2938; review round 1, N2): it is not said to be unbound.
 safe_run_find_gate_bound_target() {
-  local tool="$1" target
+  local tool="$1" target brc=0
   target=$(safe_run_first_path_candidate "$tool") || return 1
   safe_run_target_is_self "$target" && return 2
-  safe_run_target_is_gate_bound "$target" "$tool" || return 1
+  safe_run_target_is_gate_bound "$target" "$tool" || brc=$?
+  (( brc != 2 )) || return 3
+  (( brc == 0 )) || return 1
   printf '%s\n' "$target"
 }
 
@@ -865,6 +926,12 @@ delegate_gated_tool_if_applicable() {
       target=$(safe_run_first_path_candidate "$requested" || true)
       audit_log "$runner" "${requested}@gate" "REJECTED" "$(context_label)" "GATE_TARGET_SELF" "target=$target"
       err "BLOCKED: ${requested} resolves to safe run itself; rerun install.sh, then invoke ${requested} plainly"
+      exit 100
+    fi
+    if [[ "$target_status" == "3" ]]; then
+      target=$(safe_run_first_path_candidate "$requested" || true)
+      audit_log "$runner" "${requested}@gate" "REJECTED" "$(context_label)" "GATE_TARGET_UNREADABLE" "target=$target"
+      err "BLOCKED: ${requested} — $(LC_ALL=C; printf '%q' "$target") could not be read, so safe cannot tell whether it is its gate wrapper; nothing was started; run the command again, and if that file still cannot be read, rerun install.sh"
       exit 100
     fi
     audit_log "$runner" "${requested}@gate" "REJECTED" "$(context_label)" "GATE_TARGET_NOT_BOUND" "target=$target"
@@ -1253,10 +1320,11 @@ is_stale_volta_path() {
 # The real version manager the fallback below asks (ticket 2888): the first `mise` on the caller's PATH that is not safe's wrapper,
 # accepted only when it was found through an absolute entry. It is safe that looks it up by name here, not the caller (who typed a
 # runner): with an empty, `.` or relative entry before the manager's directory, that `mise` is a file of the current directory. It is
-# never started and never skipped for the next candidate: returns 2 then, 1 when there is no manager. Every entry is read as a shell
-# reads it: an empty one is the current directory wherever it stands, the last one included, and so is an empty PATH.
+# never started and never skipped for the next candidate: returns 2 then, 3 when a candidate could not be classified (ticket 2938:
+# what is printed then is that candidate, for the line that refuses, never a manager), 1 when there is no manager. Every entry is read as a shell reads it: an empty one is the current directory wherever it stands,
+# the last one included, and so is an empty PATH.
 safe_run_real_manager() {
-  local dir candidate rest
+  local dir candidate rest wrc
   rest="$(safe_caller_path):"
   while [[ -n "$rest" ]]; do
     dir="${rest%%:*}"
@@ -1264,7 +1332,15 @@ safe_run_real_manager() {
     [[ -n "$dir" ]] || dir="."
     candidate="${dir%/}/mise"
     [[ -f "$candidate" && -x "$candidate" ]] || continue
-    ! safe_run_target_is_gate_bound "$candidate" mise || continue
+    wrc=0
+    safe_run_is_wrapper "$candidate" || wrc=$?
+    if (( wrc == 0 )); then
+      continue
+    elif (( wrc != 1 )); then
+      # Never the manager: its path is printed, with status 3, for the line that refuses (review round 1, F3).
+      printf '%s\n' "$candidate"
+      return 3
+    fi
     [[ "$candidate" == /* ]] || return 2
     printf '%s\n' "$candidate"
     return 0
@@ -1273,18 +1349,27 @@ safe_run_real_manager() {
 }
 
 # What a host run says when its real runner is not there. Status 3 of host_runner_binary is the refusal of ticket 2888 (one line,
-# exit 100): nothing was started.
+# exit 100): nothing was started; status 4 is a mise candidate on PATH that could not be classified (ticket 2938): nothing was
+# started, and $3 is that candidate. The line names it, as a shell word so that no byte of its path acts on the terminal, and says
+# the way through (review round 1, F3).
 host_runner_unavailable() {
-  local kind="$1" rc="$2"
+  local kind="$1" rc="$2" unread="${3:-}"
   if [[ "$rc" == 3 ]]; then
     err "BLOCKED: ${kind} — a version manager found through a relative PATH entry (mise): the real ${kind} is not linked, so the manager would be asked for it, and an empty or relative PATH entry before the manager's directory resolves in the current directory; put the manager's directory on PATH as an absolute entry before any empty or relative one, or run: safe run link; details: safe explain"
+    exit 100
+  fi
+  if [[ "$rc" == 4 ]]; then
+    local LC_ALL=C shown=""
+    printf -v shown '%q' "$unread"
+    err "BLOCKED: ${kind} — ${shown} could not be read, so safe cannot tell its own wrapper from the real mise: the real ${kind} is not linked, so the manager would be asked for it; nothing was started; run the command again, and if that file still cannot be read, make it readable, take its directory out of PATH, or run: safe run link; details: safe explain"
     exit 100
   fi
   die "real ${kind} not configured. Run: safe run link"
 }
 
 # Prints the real runner. Returns 3, with nothing started, when the fallback's manager was found through an empty or relative PATH
-# entry (safe_run_real_manager), 1 when there is no runner.
+# entry (safe_run_real_manager), 4 when a mise candidate could not be classified (ticket 2938: what is printed then is that
+# candidate, for the line that refuses, never a runner), 1 when there is no runner.
 host_runner_binary() {
   local kind="$1"
   local saved
@@ -1312,6 +1397,11 @@ host_runner_binary() {
   local mise_bin="" mise_rc=0
   mise_bin="$(safe_run_real_manager)" || mise_rc=$?
   (( mise_rc != 2 )) || return 3
+  if (( mise_rc == 3 )); then
+    # the candidate that could not be classified, for the line that refuses: never a runner (status 4)
+    printf '%s\n' "$mise_bin"
+    return 4
+  fi
   if [[ -n "$mise_bin" ]]; then
     local mise_real
     mise_real=$(safe_as_caller "$mise_bin" which "$kind" --tool="$expected_tool" 2>/dev/null || true)
@@ -1334,25 +1424,25 @@ run_host_allow() {
 
   case "$RUNNER_KIND" in
     npm)
-      runner_bin=$(host_runner_binary npx) || host_runner_unavailable npx $?
+      runner_bin=$(host_runner_binary npx) || host_runner_unavailable npx $? "$runner_bin"
       # --yes silences npx's own confirm; --ignore-scripts blocks lifecycle.
       safe_as_caller "$runner_bin" --yes --ignore-scripts --package="${pkg}@${version}" \
         -- "${pkg##*/}" "${args[@]}"
       return $?
       ;;
     bun)
-      runner_bin=$(host_runner_binary bunx) || host_runner_unavailable bunx $?
+      runner_bin=$(host_runner_binary bunx) || host_runner_unavailable bunx $? "$runner_bin"
       # bun has no --ignore-scripts on bunx; trust is the whole point of host-allow.
       safe_as_caller "$runner_bin" "${pkg}@${version}" "${args[@]}"
       return $?
       ;;
     uv)
-      runner_bin=$(host_runner_binary uvx) || host_runner_unavailable uvx $?
+      runner_bin=$(host_runner_binary uvx) || host_runner_unavailable uvx $? "$runner_bin"
       safe_as_caller "$runner_bin" "${pkg}==${version}" "${args[@]}"
       return $?
       ;;
     pipx)
-      runner_bin=$(host_runner_binary pipx) || host_runner_unavailable pipx $?
+      runner_bin=$(host_runner_binary pipx) || host_runner_unavailable pipx $? "$runner_bin"
       safe_as_caller "$runner_bin" run --spec "${pkg}==${version}" "$pkg" "${args[@]}"
       return $?
       ;;
@@ -4645,16 +4735,21 @@ cmd_status() {
   echo "real runners (host-allow exec):"
   local k
   for k in npx bunx uvx; do
-    local path fallback
+    local path fallback hrc=0
     path=$(jq -r --arg k "${k}_real" '.runners[$k] // empty' "$CONFIG_FILE")
     if [[ -n "$path" && -x "$path" ]] && ! is_stale_volta_path "$path"; then
       printf "  [x] %s -> %s\n" "$k" "$path"
     elif fallback=$(host_runner_binary "$k" 2>/dev/null); then
       printf "  [x] %s -> %s (mise, resolved at exec time)\n" "$k" "$fallback"
-    elif [[ $? -eq 3 ]]; then
-      printf "  [ ] %s (not linked, and not asked of mise: a version manager found through a relative PATH entry; run: safe run link)\n" "$k"
     else
-      printf "  [ ] %s (not linked; run: safe run link)\n" "$k"
+      hrc=$?
+      if [[ "$hrc" -eq 3 ]]; then
+        printf "  [ ] %s (not linked, and not asked of mise: a version manager found through a relative PATH entry; run: safe run link)\n" "$k"
+      elif [[ "$hrc" -eq 4 ]]; then
+        printf "  [ ] %s (not linked, and not asked of mise: %s could not be read to check for safe's wrapper marker; run: safe run link)\n" "$k" "$(LC_ALL=C; printf '%q' "$fallback")"
+      else
+        printf "  [ ] %s (not linked; run: safe run link)\n" "$k"
+      fi
     fi
   done
   printf "  [ ] pipx: use safe-pipx-run (not auto-linked)\n"

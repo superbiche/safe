@@ -163,40 +163,88 @@ safe_gate_warn_missing() {
 
 # Both probes below run against WHATEVER sits on PATH under a gated name, and
 # most of the time that is an ELF binary (go, cargo, bun, uv.original), not a
-# script. Two properties follow, and both are load-bearing:
-#   - the read is BOUNDED (head -c): a binary's first "line" can be megabytes,
-#     and an unbounded `read` pulled all of it into a variable to find a marker
+# script. Three properties follow, and all three are load-bearing:
+#   - pure bash builtins only (ticket 2938): no external tool (`head`, `tr`,
+#     `sed`, `grep`) can be missing or fail during a reporting command and turn
+#     a wrapper into "not a wrapper";
+#   - the read is BOUNDED to SAFE_GATE_MARKER_PROBE_BYTES (`LC_ALL=C` +
+#     `read -r -d '' -n 4096`): a binary's first "line" can be megabytes, and
+#     an unbounded `read` pulled all of it into a variable to find a marker
 #     that lives in the first 80 bytes or nowhere;
-#   - NUL bytes are stripped before the bytes reach a shell variable. bash
-#     cannot hold a NUL, and a command substitution that meets one prints
-#     `warning: command substitution: ignored null byte in input` — on stderr,
-#     on every gated invocation (regression 1.56.0-1.57.0, #134). Stripping is
-#     safe here because the marker is ASCII: no NUL can be part of a match.
+#   - NUL bytes stop the read (`-d ''`) rather than entering a command
+#     substitution: an ELF binary stops at its header's first NUL (byte 8) with
+#     zero stderr (`ignored null byte in input` regression 1.56.0-1.57.0, #134),
+#     and a multi-megabyte binary with no NUL and no newline stops at 4096 bytes.
 SAFE_GATE_MARKER_PROBE_BYTES=4096
 
+# Read the first two lines (within SAFE_GATE_MARKER_PROBE_BYTES, stopping at
+# any NUL byte) of $1 into the variables named by $2 and $3.
+# Return codes:
+#   0 — opened and read cleanly
+#   1 — definitively not a wrapper (empty path, directory, absent/dangling, or
+#       an execute-only regular binary which cannot run as a bash script on Linux)
+#   2 — could not classify (existing non-execute-only file could not be opened
+#       or read)
+safe_gate_read_wrapper_header() {
+  local __path="$1" __out1="$2" __out2="$3"
+  local LC_ALL=C __buf="" __l1="" __l2="" __rest="" __fd="" __read_rc=0
+  printf -v "$__out1" '%s' ""
+  printf -v "$__out2" '%s' ""
+  [[ -n "$__path" ]] || return 1
+  if [[ -f "$__path" && -x "$__path" && ! -r "$__path" ]]; then
+    return 1
+  fi
+  if [[ -d "$__path" || ! -e "$__path" ]]; then
+    return 1
+  fi
+  if ! { exec {__fd}< "$__path"; } 2>/dev/null; then
+    return 2
+  fi
+  IFS= read -r -d '' -n "$SAFE_GATE_MARKER_PROBE_BYTES" -u "$__fd" __buf 2>/dev/null || __read_rc=$?
+  exec {__fd}<&-
+  (( __read_rc <= 1 )) || return 2
+  # bash gives a failed read the status it gives the end of the file (1) and no bytes (pinned on a directory in
+  # tests/contract/wrapper_detect_parity.sh): a file that holds bytes and gave none was not read. That is "could not
+  # classify", never "not a wrapper" (ticket 2938).
+  if (( __read_rc == 1 )) && [[ -z "$__buf" && -s "$__path" ]]; then return 2; fi
+  if [[ "$__buf" == *$'\n'* ]]; then
+    __l1="${__buf%%$'\n'*}"
+    __rest="${__buf#*$'\n'}"
+    __l2="${__rest%%$'\n'*}"
+  else
+    __l1="$__buf"
+  fi
+  printf -v "$__out1" '%s' "$__l1"
+  printf -v "$__out2" '%s' "$__l2"
+  return 0
+}
+
 # A generated wrapper carries `# safe-gate-wrapper` in its first two lines.
+# Returns: 0 = wrapper, 1 = definitively not a wrapper, 2 = could not classify.
 safe_gate_is_wrapper() {
-  local path="$1" line i=0
-  while (( i < 2 )) && IFS= read -r line; do
-    i=$((i + 1))
-    case "$line" in
-      *'# safe-gate-wrapper'*) return 0 ;;
-    esac
-  done < <(LC_ALL=C head -c "$SAFE_GATE_MARKER_PROBE_BYTES" -- "$path" 2>/dev/null | tr -d '\0')
+  local l1="" l2="" rc=0
+  safe_gate_read_wrapper_header "$1" l1 l2 || rc=$?
+  (( rc == 0 )) || return "$rc"
+  case "$l1" in
+    *'# safe-gate-wrapper'*) return 0 ;;
+  esac
+  case "$l2" in
+    *'# safe-gate-wrapper'*) return 0 ;;
+  esac
   return 1
 }
 
 # Tool field of a wrapper's canonical marker line (line 2, per install.sh
-# gate_wrapper_marked). Empty output when the line is not a marker.
+# gate_wrapper_marked). Empty output when the line is not a marker. Returns 2, with
+# no output, when the file could not be read: "no marker" is never said of a file
+# that was not read (ticket 2938; review round 1, F2).
 safe_gate_wrapper_marker_tool() {
-  local path="$1" line
-  # Only a wrapper can carry the marker, and the callers hand this function
-  # arbitrary delegates. Refusing non-wrappers up front keeps the binary case
-  # off the read path entirely.
-  safe_gate_is_wrapper "$path" || return 0
-  line="$(LC_ALL=C head -c "$SAFE_GATE_MARKER_PROBE_BYTES" -- "$path" 2>/dev/null | tr -d '\0' | LC_ALL=C sed -n '2p')" || line=""
-  case "$line" in
-    '# safe-gate-wrapper '*' tool='*) printf '%s\n' "${line##* tool=}" ;;
+  local l1="" l2="" rc=0
+  safe_gate_read_wrapper_header "$1" l1 l2 || rc=$?
+  (( rc != 2 )) || return 2
+  (( rc == 0 )) || return 0
+  case "$l2" in
+    '# safe-gate-wrapper '*' tool='*) printf '%s\n' "${l2##* tool=}" ;;
   esac
 }
 
@@ -215,34 +263,66 @@ safe_gate_as_delegate() {
 # want: per-project tool versions keep resolving.
 # `read -a` drops a trailing empty field and reads no entry in an empty PATH, where a shell reads the current directory: a tool is
 # never found through such an entry here. The manager's lookup (safe_gate_resolve_manager, ticket 2888) must see it to refuse it and
-# passes `every-entry` as $2: every entry is then read as a shell reads it.
-safe_gate_resolve_real() {
-  local tool="$1" dir candidate rest
-  local displaced=""
-  local -a dirs=()
+# passes `every-entry`: every entry is then read as a shell reads it.
+#
+# The lookup itself, with no subshell (ticket 2938): sets the variable NAMED by $1 to the tool found ("" otherwise). $2 is the tool,
+# $3 the optional `every-entry`. Returns 1 when none is found, and 3 when a candidate could not be classified: that candidate is
+# never returned and never skipped for the next one, and its path is left in SAFE_GATE_UNCLASSIFIED_CANDIDATE for the line that
+# refuses. Each candidate is read ONCE: whether it is a wrapper and whether it is a manager's shim are decided on the same bytes
+# (review round 1, F2: a second read that failed made a shim an ordinary wrapper, and the lookup went on to the next npm on PATH).
+# SAFE_GATE_RESOLVED_MANAGER_SHIM is 1 when the tool found is a manager's shim (a wrapper whose marker says tool=mise), so that the
+# caller does not read the file again to know it.
+# The displaced copy (<tool>.original beside a wrapper) is a candidate like any other (review round 2, G1): it is read before it is
+# the fallback. One that is itself a wrapper is never the tool (starting it would start the gate again) and is passed over as a
+# wrapper on PATH is. One that could not be read is neither the fallback nor passed over for a later copy: when no tool is further
+# along PATH the lookup returns 3 and names it, with SAFE_GATE_UNCLASSIFIED_DISPLACED at 1 (the line that refuses must not say to
+# take its directory out of PATH: that directory is the one safe's wrappers are in). A tool further along PATH is the answer
+# whatever the copy is, as it always was, so an unread copy changes nothing then.
+SAFE_GATE_UNCLASSIFIED_CANDIDATE=""
+SAFE_GATE_UNCLASSIFIED_DISPLACED=0
+SAFE_GATE_RESOLVED_MANAGER_SHIM=0
+safe_gate_resolve_real_into() {
+  local _rr_out="$1" _rr_tool="$2" _rr_dir _rr_candidate _rr_rest _rr_rc _rr_l1 _rr_l2 _rr_marker _rr_displaced=""
+  local _rr_displaced_unread="" _rr_orc
+  local -a _rr_dirs=()
+  printf -v "$_rr_out" '%s' ""
+  SAFE_GATE_UNCLASSIFIED_CANDIDATE=""
+  SAFE_GATE_UNCLASSIFIED_DISPLACED=0
+  SAFE_GATE_RESOLVED_MANAGER_SHIM=0
 
-  if [[ "${2:-}" == every-entry ]]; then
-    rest="$(safe_caller_path):"
-    while [[ -n "${rest}" ]]; do
-      dirs+=("${rest%%:*}")
-      rest="${rest#*:}"
+  if [[ "${3:-}" == every-entry ]]; then
+    _rr_rest="$(safe_caller_path):"
+    while [[ -n "${_rr_rest}" ]]; do
+      _rr_dirs+=("${_rr_rest%%:*}")
+      _rr_rest="${_rr_rest#*:}"
     done
   else
-    IFS=':' read -r -a dirs <<< "$(safe_caller_path)"
+    IFS=':' read -r -a _rr_dirs <<< "$(safe_caller_path)"
   fi
-  for dir in "${dirs[@]}"; do
-    [[ -n "$dir" ]] || dir="."
-    candidate="${dir}/${tool}"
-    [[ -f "$candidate" && -x "$candidate" ]] || continue
-    if safe_gate_is_wrapper "$candidate"; then
+  for _rr_dir in "${_rr_dirs[@]}"; do
+    [[ -n "$_rr_dir" ]] || _rr_dir="."
+    _rr_candidate="${_rr_dir}/${_rr_tool}"
+    [[ -f "$_rr_candidate" && -x "$_rr_candidate" ]] || continue
+    _rr_rc=0 _rr_l1="" _rr_l2=""
+    safe_gate_read_wrapper_header "$_rr_candidate" _rr_l1 _rr_l2 || _rr_rc=$?
+    if (( _rr_rc != 0 && _rr_rc != 1 )); then
+      # Could not be classified: never returned, never skipped for the next one (ticket 2938).
+      SAFE_GATE_UNCLASSIFIED_CANDIDATE="$_rr_candidate"
+      return 3
+    fi
+    if (( _rr_rc == 0 )) && [[ "$_rr_l1" == *'# safe-gate-wrapper'* || "$_rr_l2" == *'# safe-gate-wrapper'* ]]; then
       # A mise reshim run while our mise wrapper shadows the real binary
       # binds every shim to the wrapper: a file named <tool> whose marker
       # says tool=mise. Its argv0 dispatch still reaches the real mise, so
       # it IS the version-manager shim we want as the delegate — skipping
       # it left node tools with zero candidates and exit 127 (2026-08-03).
-      if [[ "$tool" != "mise" ]] \
-        && [[ "$(safe_gate_wrapper_marker_tool "$candidate")" == "mise" ]]; then
-        printf '%s\n' "$candidate"
+      _rr_marker=""
+      case "$_rr_l2" in
+        '# safe-gate-wrapper '*' tool='*) _rr_marker="${_rr_l2##* tool=}" ;;
+      esac
+      if [[ "$_rr_tool" != "mise" && "$_rr_marker" == "mise" ]]; then
+        SAFE_GATE_RESOLVED_MANAGER_SHIM=1
+        printf -v "$_rr_out" '%s' "$_rr_candidate"
         return 0
       fi
       # A tool whose only installation sits at the path the wrapper occupies is
@@ -250,17 +330,38 @@ safe_gate_resolve_real() {
       # ~/.local/bin/uv). Remember it and keep walking: a real tool further
       # along PATH — a mise shim, say — must still win, so per-project versions
       # are never overridden by the displaced copy.
-      if [[ -z "$displaced" && -f "${candidate}.original" && -x "${candidate}.original" ]]; then
-        displaced="${candidate}.original"
+      # The copy is read before it is remembered (review round 2, G1): see above.
+      if [[ -z "$_rr_displaced" && -z "$_rr_displaced_unread" && -f "${_rr_candidate}.original" && -x "${_rr_candidate}.original" ]]; then
+        _rr_orc=0 _rr_l1="" _rr_l2=""
+        safe_gate_read_wrapper_header "${_rr_candidate}.original" _rr_l1 _rr_l2 || _rr_orc=$?
+        if (( _rr_orc != 0 && _rr_orc != 1 )); then
+          _rr_displaced_unread="${_rr_candidate}.original"
+        elif (( _rr_orc == 1 )) || [[ "$_rr_l1" != *'# safe-gate-wrapper'* && "$_rr_l2" != *'# safe-gate-wrapper'* ]]; then
+          _rr_displaced="${_rr_candidate}.original"
+        fi
       fi
       continue
     fi
-    printf '%s\n' "$candidate"
+    printf -v "$_rr_out" '%s' "$_rr_candidate"
     return 0
   done
 
-  [[ -n "$displaced" ]] || return 1
-  printf '%s\n' "$displaced"
+  if [[ -n "$_rr_displaced_unread" ]]; then
+    SAFE_GATE_UNCLASSIFIED_CANDIDATE="$_rr_displaced_unread"
+    SAFE_GATE_UNCLASSIFIED_DISPLACED=1
+    return 3
+  fi
+  [[ -n "$_rr_displaced" ]] || return 1
+  printf -v "$_rr_out" '%s' "$_rr_displaced"
+}
+
+# The same lookup for a caller that wants the path printed ($1 the tool, $2 the optional `every-entry`): nothing is printed unless a
+# tool was found, and the status is the lookup's. What the lookup leaves in SAFE_GATE_UNCLASSIFIED_CANDIDATE and
+# SAFE_GATE_RESOLVED_MANAGER_SHIM is lost in a command substitution: a caller that needs either calls safe_gate_resolve_real_into.
+safe_gate_resolve_real() {
+  local _rr_found=""
+  safe_gate_resolve_real_into _rr_found "$@" || return $?
+  printf '%s\n' "$_rr_found"
 }
 
 # The real version manager the gate starts behind a shim (ticket 2888), for the delegate (below) and for the project lane's question
@@ -270,19 +371,45 @@ safe_gate_resolve_real() {
 # the current directory wherever it stands, the last one included, and so is an empty PATH: the lookup reads every entry, as a shell
 # does) would make the gate start a file of the project as the manager. That is refused, never skipped: skipping would
 # start another program than the one the caller's PATH names. Sets the variable NAMED by $1; returns 1 when no manager is found, 2 when
-# the one found came through an empty or relative entry. The calls where the caller named the manager itself do not come here.
+# the one found came through an empty or relative entry, 3 when a candidate could not be classified (ticket 2938). The calls where the
+# caller named the manager itself do not come here.
 SAFE_GATE_MANAGER_RELATIVE_REASON="a version manager found through a relative PATH entry (mise)"
 safe_gate_resolve_manager() {
-  local __manager=""
+  local __manager="" __rrc=0
   printf -v "$1" '%s' ""
-  __manager="$(safe_gate_resolve_real mise every-entry)" || return 1
+  safe_gate_resolve_real_into __manager mise every-entry || __rrc=$?
+  if (( __rrc == 3 )); then return 3; fi
+  (( __rrc == 0 )) || return 1
   [[ -n "${__manager}" ]] || return 1
   [[ "${__manager}" == /* ]] || return 2
   printf -v "$1" '%s' "${__manager}"
 }
 # The one final line of that refusal outside the project lane (the lane says it in its own form). $1: what is refused ("npm", "npm dedupe").
+SAFE_GATE_MANAGER_RELATIVE_TAIL="${SAFE_GATE_MANAGER_RELATIVE_REASON}: the command's delegate is the manager's shim, and an empty or relative PATH entry before the manager's directory resolves in the current directory; put the manager's directory on PATH as an absolute entry before any empty or relative one; details: safe explain"
 safe_gate_manager_relative_refuse() {
-  safe_gate_err "safe: BLOCKED $1 — ${SAFE_GATE_MANAGER_RELATIVE_REASON}: the command's delegate is the manager's shim, and an empty or relative PATH entry before the manager's directory resolves in the current directory; put the manager's directory on PATH as an absolute entry before any empty or relative one; details: safe explain"
+  safe_gate_err "safe: BLOCKED $1 — ${SAFE_GATE_MANAGER_RELATIVE_TAIL}"
+}
+# Records the refusal of a candidate that could not be classified (ticket 2938; review round 1, F3), from what the lookup left in
+# SAFE_GATE_UNCLASSIFIED_CANDIDATE. The line names the file, as a shell word so that no byte of its path acts on the terminal, and
+# says the way through: nothing can be started "anyway" here (a file that cannot be read cannot be told from safe's own wrapper, and
+# a script that cannot be read cannot run), so the way through is the operator's own act on the file or on PATH. $1: the tool
+# that was looked up. For a displaced copy (SAFE_GATE_UNCLASSIFIED_DISPLACED, review round 2, G1) the line says what the file is
+# and does not say to take its directory out of PATH: safe's wrappers are in that directory, and the tool would then run ungated.
+safe_gate_unclassified_refusal() {
+  local LC_ALL=C _shown=""
+  printf -v _shown '%q' "${SAFE_GATE_UNCLASSIFIED_CANDIDATE}"
+  if (( SAFE_GATE_UNCLASSIFIED_DISPLACED == 1 )); then
+    SAFE_GATE_DELEGATE_REFUSAL="${_shown} could not be read, so safe cannot tell its own wrapper from the real $1, which was moved aside there when safe was installed"
+    SAFE_GATE_DELEGATE_REFUSAL_TAIL="${SAFE_GATE_DELEGATE_REFUSAL}; nothing was started; run the command again, and if that file still cannot be read, make it readable; details: safe explain"
+    return 0
+  fi
+  SAFE_GATE_DELEGATE_REFUSAL="${_shown} could not be read, so safe cannot tell its own wrapper from the real $1"
+  SAFE_GATE_DELEGATE_REFUSAL_TAIL="${SAFE_GATE_DELEGATE_REFUSAL}; nothing was started; run the command again, and if that file still cannot be read, make it readable or take its directory out of PATH; details: safe explain"
+}
+# The one final line of the refusal safe_gate_resolve_delegate recorded, whichever it was, for it and for a caller that silenced it
+# and says it under its own label ($1).
+safe_gate_delegate_refusal_say() {
+  safe_gate_err "safe: BLOCKED $1 — ${SAFE_GATE_DELEGATE_REFUSAL_TAIL}"
 }
 
 # The delegate of a tool: what the gate execs for a command it lets through. Returns the binary and the argv[0] to run it under ("" for
@@ -294,26 +421,39 @@ safe_gate_manager_relative_refuse() {
 # than by a skip switch a caller could forge. ONE function, for the delegate that runs the command and for the question the lane
 # puts to npm about a pinned project (it must be put to the command that will run). Returns 127 with the same diagnostics as before.
 # Returns 100 (policy, with one BLOCKED line, and SAFE_GATE_DELEGATE_REFUSAL set to the reason) when the manager behind the shim was
-# found through an empty or relative PATH entry (ticket 2888, safe_gate_resolve_manager): nothing is started. $4, optional, is what
-# that line says is refused (default: the tool).
+# found through an empty or relative PATH entry (ticket 2888, safe_gate_resolve_manager) or when a candidate could not be classified
+# (ticket 2938): nothing is started. SAFE_GATE_DELEGATE_REFUSAL_TAIL then holds the rest of that line, for a caller that silenced it
+# (safe_gate_delegate_refusal_say). $4, optional, is what that line says is refused (default: the tool).
 safe_gate_resolve_delegate() {
-  local tool="$1" __out_real="$2" __out_argv0="$3" __label="${4:-$1}" __real __real_mise __argv0="" __mrc=0
+  local tool="$1" __out_real="$2" __out_argv0="$3" __label="${4:-$1}" __real="" __real_mise="" __argv0="" __rrc=0 __mrc=0
   printf -v "${__out_real}" '%s' ""
   printf -v "${__out_argv0}" '%s' ""
   SAFE_GATE_DELEGATE_REFUSAL=""
-  __real="$(safe_gate_resolve_real "$tool")"
+  SAFE_GATE_DELEGATE_REFUSAL_TAIL=""
+  safe_gate_resolve_real_into __real "$tool" || __rrc=$?
+  if (( __rrc == 3 )); then
+    safe_gate_unclassified_refusal "${tool}"
+    safe_gate_delegate_refusal_say "${__label}"
+    return 100
+  fi
   if [[ -z "$__real" ]]; then
     # 127 is the agent contract's "genuinely missing command" (safe explain);
     # a policy refusal is never 127.
     safe_gate_err "safe: gate: ${tool}: command not found (no non-wrapper ${tool} on PATH)"
     return 127
   fi
-  if [[ "$tool" != "mise" ]] \
-    && [[ "$(safe_gate_wrapper_marker_tool "$__real")" == "mise" ]]; then
+  # The lookup said whether what it found is a manager's shim: the file is not read a second time (review round 1, F2).
+  if [[ "$tool" != "mise" ]] && (( SAFE_GATE_RESOLVED_MANAGER_SHIM == 1 )); then
     safe_gate_resolve_manager __real_mise || __mrc=$?
     if (( __mrc == 2 )); then
       SAFE_GATE_DELEGATE_REFUSAL="${SAFE_GATE_MANAGER_RELATIVE_REASON}"
-      safe_gate_manager_relative_refuse "${__label}"
+      SAFE_GATE_DELEGATE_REFUSAL_TAIL="${SAFE_GATE_MANAGER_RELATIVE_TAIL}"
+      safe_gate_delegate_refusal_say "${__label}"
+      return 100
+    fi
+    if (( __mrc == 3 )); then
+      safe_gate_unclassified_refusal mise
+      safe_gate_delegate_refusal_say "${__label}"
       return 100
     fi
     if [[ -z "$__real_mise" ]]; then
@@ -2919,9 +3059,12 @@ safe_gate_npm_scripts_env() {
     fi
   done
 
-  local real npm_version major allow_list
-  real="$(safe_gate_resolve_real npm)" || real=""
-  npm_version="$(safe_gate_as_delegate "${real:-npm}" --version 2>/dev/null || true)"
+  local real="" npm_version="" major allow_list real_rc=0
+  real="$(safe_gate_resolve_real npm)" || real_rc=$?
+  (( real_rc == 0 )) || real=""
+  # Status 3 (ticket 2938): an npm on the caller's PATH could not be classified. Nothing is started then, by its path or by its
+  # name: the version stays unknown and the scripts stay skipped, as the line below says.
+  (( real_rc == 3 )) || npm_version="$(safe_gate_as_delegate "${real:-npm}" --version 2>/dev/null || true)"
   major="${npm_version%%.*}"
   if [[ ! "${major}" =~ ^[0-9]+$ ]] || (( major < 12 )); then
     safe_gate_err "safe: scripts grant matched (${matched}) but npm ${npm_version:-unknown} has no per-command allow-scripts (needs >= 12) — scripts stay skipped; fallback: after the install, run only the audited script from the package directory"
@@ -3266,7 +3409,7 @@ safe_gate_npm_lockdiff_effective_config() {
   # shellcheck disable=SC2034 # both are set by name; only that npm resolves as the delegate is checked here
   if ! safe_gate_resolve_delegate npm npm_delegate npm_argv0 >/dev/null 2>&1; then
     if [[ -n "${SAFE_GATE_DELEGATE_REFUSAL:-}" ]]; then
-      safe_gate_manager_relative_refuse "npm ${subcommand}"
+      safe_gate_delegate_refusal_say "npm ${subcommand}"
       return 100
     fi
     safe_gate_err "safe: BLOCKED npm ${subcommand} — effective npm config probe cannot resolve npm (audit-infrastructure breakage, not a package finding); rerun install.sh; details: safe explain"
@@ -3949,7 +4092,7 @@ safe_gate_npm_lockdiff_config_parity() {
   # shellcheck disable=SC2034 # both are set by name; only that npm resolves as the delegate is checked here
   if ! safe_gate_resolve_delegate npm npm_delegate npm_argv0 >/dev/null 2>&1; then
     if [[ -n "${SAFE_GATE_DELEGATE_REFUSAL:-}" ]]; then
-      safe_gate_manager_relative_refuse "npm ${subcommand}"
+      safe_gate_delegate_refusal_say "npm ${subcommand}"
       return 100
     fi
     safe_gate_err "safe: BLOCKED npm ${subcommand} — projected npm config probe cannot resolve npm (audit-infrastructure breakage, not a package finding); rerun install.sh; details: safe explain"
@@ -4212,7 +4355,7 @@ safe_gate_npm_lockdiff_registry_hosts() {
   # shellcheck disable=SC2034 # both are set by name; only that npm resolves as the delegate is checked here
   if ! safe_gate_resolve_delegate npm npm_delegate npm_argv0 >/dev/null 2>&1; then
     if [[ -n "${SAFE_GATE_DELEGATE_REFUSAL:-}" ]]; then
-      safe_gate_manager_relative_refuse "npm ${subcommand}"
+      safe_gate_delegate_refusal_say "npm ${subcommand}"
       return 100
     fi
     safe_gate_err "safe: BLOCKED npm ${subcommand} — effective npm registry probe cannot resolve npm (audit-infrastructure breakage, not a package finding); rerun install.sh; details: safe explain"
@@ -5931,6 +6074,12 @@ safe_gate_manager_trust_ask() {
   local manager="$1" setting="$2" out="" rc=0
   SAFE_GATE_MANAGER_TRUST_ANSWER=""
   SAFE_GATE_MANAGER_TRUST_WHY=""
+  # head bounds the answer, and the reporting commands run without it (share/tools.list). The manager is not asked for an answer
+  # that could not be read, and the reason names the missing tool, not the manager (ticket 2938).
+  if ! command -v head >/dev/null 2>&1; then
+    SAFE_GATE_MANAGER_TRUST_WHY="the plain tool head is missing from safe's system PATH, so it was not asked"
+    return 1
+  fi
   out="$(set -o pipefail; cd / && safe_gate_as_delegate "${manager}" settings get "${setting}" </dev/null 2>/dev/null | head -c "$((SAFE_GATE_MANAGER_TRUST_ANSWER_MAX + 1))")" || rc=$?
   if (( ${#out} > SAFE_GATE_MANAGER_TRUST_ANSWER_MAX )); then
     SAFE_GATE_MANAGER_TRUST_WHY="its answer to \`mise settings get ${setting}\` is longer than ${SAFE_GATE_MANAGER_TRUST_ANSWER_MAX} bytes"
@@ -5951,20 +6100,20 @@ safe_gate_manager_trust_ask() {
 # configuration files, measured). Anything unexpected is "not read", with the reason, never "nothing is trusted". The paths are the
 # manager's own strings, unchanged: a path made safe for a terminal by removing a character is another path (review round 1, F1), so it
 # is doctor's line that shows them with escapes (print_doctor_human). $1 "lookup": the manager is looked up and never started (doctor
-# has no deadline to start it under). The lookup skips safe's own wrapper by its marker (safe_gate_is_wrapper), and that check answers
-# "not a wrapper" for every file when a plain tool it reads with is missing (head, tr: the reporting commands run without them): the
-# check is tried first on a wrapper's own two lines, and when it does not know them nothing is looked up, so that safe's wrapper is
-# never started as the manager (review round 1, F3): "unknown", not read.
+# has no deadline to start it under). The lookup skips safe's own wrapper by its marker (safe_gate_is_wrapper, pure bash builtins since
+# ticket 2938, so missing plain tools never turn a wrapper into "not a wrapper"); if a mise candidate could not be classified (mrc 3),
+# nothing is started: "unknown", not read, and manager_path names that candidate.
 safe_gate_manager_trust_reading() {
   local mode="${1:-ask}" manager="" mrc=0 why="" yes="" paths_json="" yes_from="" paths_from=""
-  if ! safe_gate_is_wrapper /dev/stdin <<<$'#!/usr/bin/bash\n# safe-gate-wrapper self-test tool=mise' 2>/dev/null; then
-    jq -cn --arg why "the check that tells safe's own wrapper from the version manager does not work here (head or tr is missing from safe's system PATH), so the manager was not looked up" \
-      '{manager: "unknown", manager_path: null, read: false, reason: $why, yes: null, yes_from: null, trusted_config_paths: null}'
-    return 0
-  fi
   safe_gate_resolve_manager manager || mrc=$?
   if (( mrc == 1 )); then
     jq -cn '{manager: "absent", manager_path: null, read: false, reason: null, yes: null, yes_from: null, trusted_config_paths: null}'
+    return 0
+  fi
+  if (( mrc == 3 )); then
+    # manager_path is then the file that could not be read: doctor's line names it, with escapes (print_doctor_human)
+    jq -cn --arg m "${SAFE_GATE_UNCLASSIFIED_CANDIDATE}" --arg why "this file could not be read to check whether it is safe's own wrapper, so it was not started" \
+      '{manager: "unknown", manager_path: (if $m == "" then null else $m end), read: false, reason: $why, yes: null, yes_from: null, trusted_config_paths: null}'
     return 0
   fi
   if (( mrc == 2 )); then
@@ -6003,8 +6152,8 @@ safe_gate_lane_resolve_runtime() {
   local project_dir="$1" real_raw="" real="" npm_bin="" bindir="" bindir_real="" npm_real="" node_bin="" node_real="" npm_dir=""
   local via_manager=0 from_shim=0 answer="" shim_entry="" installs_dir="" mrc=0
   SAFE_GATE_LANE_NPM=()
-  real_raw="$(safe_gate_resolve_real npm)" || return 1
-  if [[ "$(safe_gate_wrapper_marker_tool "${real_raw}")" == "mise" ]]; then
+  safe_gate_resolve_real_into real_raw npm || return 1
+  if (( SAFE_GATE_RESOLVED_MANAGER_SHIM == 1 )); then
     # A version manager's shim (ticket 2883). What the PATH entry alone decides
     # is decided before the manager is asked. The entry must be absolute (an
     # empty or relative entry resolves in the project), hold no `..` component

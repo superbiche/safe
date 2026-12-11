@@ -68,11 +68,33 @@ or overwritten: `install.sh` reports the conflict and leaves the tool ungated,
 because that file may not be ours. And `uninstall.sh` moves the displaced
 binary back when it removes the wrapper — removing the gate must not uninstall
 the tool.
-Check the wiring with `safe status`, which reports one of five states per
+Check the wiring with `safe status`, which reports one of six states per
 tool: `installed`, `shadowed` (something earlier on PATH wins),
 `not-on-path` (the wrapper exists but nothing resolves — the bin directory
-is missing from PATH), `missing` (no wrapper file), or `foreign` (a file of
-that name exists but safe does not own it).
+is missing from PATH), `missing` (no wrapper file), `foreign` (a file of
+that name exists but safe does not own it), or `unreadable` (a file
+exists at the wrapper path and could not be read to
+check for safe's wrapper marker). Wrapper-marker classification uses pure
+bash builtins bounded to 4096 bytes (stopping at the first NUL byte), so
+missing plain tools (`head`, `tr`, `sed`, `grep`) during reporting commands
+never mistake a wrapper for a real tool or a real wrapper for a foreign file.
+
+A lookup that meets a file it cannot read (a candidate named like the tool on
+`PATH` that fails to open, or whose read fails) does not guess: it neither
+starts that file nor goes on to the next one. A gated command then refuses with
+exit 100 and one line that names the file. The way out is the operator's: run
+the command again (a read that failed once), make the file readable, or take
+its directory out of `PATH`. `safe run`, when no real runner is linked and it
+would ask the manager for one, refuses the same way, and `safe run link` is one
+more way out there. An executable the caller may run and not read is never in
+that case: it cannot be one of safe's wrappers, so it is the real tool.
+
+The copy `install.sh` moved aside (`<tool>.original` beside the wrapper, for a
+tool whose only installation sat at the wrapper's path) is read the same way
+before a lookup falls back to it. One that is itself one of safe's wrappers is
+never the tool. One that cannot be read is refused by name when no tool is
+further along `PATH`, and the line then says to make the file readable, not to
+take its directory out of `PATH`: safe's wrappers are in that directory.
 
 ## Behavior
 

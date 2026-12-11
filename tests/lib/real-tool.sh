@@ -20,30 +20,63 @@
 # exists to test; `tests/contract/wrapper_detect_parity.sh` guards the two
 # detectors against drifting apart.
 
-# real_tool_is_wrapper <path> — true when <path> is a safe gate wrapper.
+# real_tool_is_wrapper <path> — 0 when <path> is a safe gate wrapper, 1 when
+# definitively not, 2 when it could not be opened or read.
+# Pure bash builtins: mirrors lib/gate-lib.sh `safe_gate_is_wrapper` EXACTLY
+# (ticket 2938, guarded by tests/contract/wrapper_detect_parity.sh).
 real_tool_is_wrapper() {
-  local line i=0
-  while (( i < 2 )) && IFS= read -r line; do
-    i=$((i + 1))
-    case "$line" in
-      *'# safe-gate-wrapper'*) return 0 ;;
-    esac
-  done < <(LC_ALL=C head -c 4096 -- "$1" 2>/dev/null | tr -d '\0')
+  local path="$1" LC_ALL=C buf="" l1="" l2="" rest="" fd="" read_rc=0
+  [[ -n "$path" ]] || return 1
+  if [[ -f "$path" && -x "$path" && ! -r "$path" ]]; then
+    return 1
+  fi
+  if [[ -d "$path" || ! -e "$path" ]]; then
+    return 1
+  fi
+  if ! { exec {fd}< "$path"; } 2>/dev/null; then
+    return 2
+  fi
+  IFS= read -r -d '' -n 4096 -u "$fd" buf 2>/dev/null || read_rc=$?
+  exec {fd}<&-
+  (( read_rc <= 1 )) || return 2
+  # bash gives a failed read the status it gives the end of the file (1) and no bytes (pinned on a directory in
+  # tests/contract/wrapper_detect_parity.sh): a file that holds bytes and gave none was not read. That is "could not
+  # classify", never "not a wrapper" (ticket 2938).
+  if (( read_rc == 1 )) && [[ -z "$buf" && -s "$path" ]]; then return 2; fi
+  if [[ "$buf" == *$'\n'* ]]; then
+    l1="${buf%%$'\n'*}"
+    rest="${buf#*$'\n'}"
+    l2="${rest%%$'\n'*}"
+  else
+    l1="$buf"
+  fi
+  case "$l1" in
+    *'# safe-gate-wrapper'*) return 0 ;;
+  esac
+  case "$l2" in
+    *'# safe-gate-wrapper'*) return 0 ;;
+  esac
   return 1
 }
 
 # real_tool <name> — print the absolute path of the first <name> on PATH that
 # is NOT a safe gate wrapper, and return 0. Return non-zero (printing nothing)
-# when <name> is absent, or present ONLY as the gate wrapper with no real
-# toolchain behind it. Callers use `command -v <name>` to tell the two apart
-# for an accurate skip/fail message.
+# when <name> is absent, present ONLY as the gate wrapper with no real
+# toolchain behind it, or when a candidate could not be classified. Callers use
+# `command -v <name>` to tell the two apart for an accurate skip/fail message.
 real_tool() {
-  local tool="$1" dir cand IFS=:
+  local tool="$1" dir cand IFS=: wrc=0
   for dir in $PATH; do
     # An empty PATH element means cwd; never resolve a toolchain from there.
     cand="$dir/$tool"
     [[ -n "$dir" && -x "$cand" && ! -d "$cand" ]] || continue
-    real_tool_is_wrapper "$cand" && continue
+    wrc=0
+    real_tool_is_wrapper "$cand" || wrc=$?
+    if (( wrc == 0 )); then
+      continue
+    elif (( wrc != 1 )); then
+      return 1
+    fi
     printf '%s\n' "$cand"
     return 0
   done
