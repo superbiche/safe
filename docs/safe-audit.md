@@ -658,9 +658,10 @@ makes the advisory at least high, whatever its label. The catalog is the one
 (`ioc/catalogs/cisa-kev.json`); the readers fetch it themselves when their last
 successful fetch is a day old (one bounded request, one attempt an hour at
 most, never from the lane's evidence-only package reading, which writes
-nothing), and read it only while that fetch is at most seven days old. When the
-catalog was never fetched, is older than that, or cannot be read as CISA's
-shape (every entry with a CVE id), nothing is lowered: the advisory keeps the
+nothing, nor from a `--no-init` run), and read it only while that fetch is at
+most seven days old. When the catalog was never fetched, is older than that, or
+cannot be read as CISA's shape (every entry with a CVE id, and a `count` equal
+to the number of entries), nothing is lowered: the advisory keeps the
 most severe band of every source, labels and vectors together, as before this
 ruling. `package-audit --json` records which in `.osv.kev` (`read`, and a
 `note` that says why it was not); `scanner-batch` says it on stderr. A KEV

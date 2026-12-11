@@ -204,7 +204,10 @@ done
 RECORD=GHSA-w5hq-g745-h8pq PACKAGE=uuid
 printf '{"vulnerabilities": [{"cveID": "CVE-2026-41907"}, {"vendorProject": "no id"}]}\n' > "$TEST_ROOT/kev-partial.json"
 printf 'not json\n' > "$TEST_ROOT/kev-garbage.json"
-for cause in never-fetched stale future partial garbage; do
+# short: every entry valid, but the catalog says it holds one more than it lists (review r1, F1)
+jq '.count = (.vulnerabilities | length) + 1' "$TEST_ROOT/kev-unlisted.json" > "$TEST_ROOT/kev-short.json"
+jq 'del(.count)' "$TEST_ROOT/kev-unlisted.json" > "$TEST_ROOT/kev-uncounted.json"
+for cause in never-fetched stale future partial garbage short uncounted; do
   new_case
   case "$cause" in
     never-fetched) seed_kev "$CASE_DIR/audit-data" - - ;;
@@ -212,6 +215,8 @@ for cause in never-fetched stale future partial garbage; do
     future) seed_kev "$CASE_DIR/audit-data" "$TEST_ROOT/kev-unlisted.json" "$((NOW + 86400))" ;;
     partial) seed_kev "$CASE_DIR/audit-data" "$TEST_ROOT/kev-partial.json" "$NOW" ;;
     garbage) seed_kev "$CASE_DIR/audit-data" "$TEST_ROOT/kev-garbage.json" "$NOW" ;;
+    short) seed_kev "$CASE_DIR/audit-data" "$TEST_ROOT/kev-short.json" "$NOW" ;;
+    uncounted) seed_kev "$CASE_DIR/audit-data" "$TEST_ROOT/kev-uncounted.json" "$NOW" ;;
   esac
   expect_bands "uuid shape, KEV $cause: today's band" high
   if jq -e '.osv.kev.read == false and (.osv.kev.note | test("KEV catalog was not read"))' "$CASE_DIR/check-$CASE_N.json" >/dev/null 2>&1 \
@@ -273,6 +278,19 @@ if [[ "$a" == high && "$(kev_fetches)" == 1 ]]; then
 else
   printf '  band %s, fetches %s\n' "$a" "$(kev_fetches)" >&2
   fail "a catalog a day old is fetched again, and the new one decides (the CVE it now lists ranks uuid high)"
+fi
+
+# --no-init never fetches, even where the data directory exists (review r1, N1)
+new_case
+mkdir -p "$CASE_DIR/audit-data/ioc/catalogs"
+MOCK_KEV_FILE="$TEST_ROOT/kev-GHSA-w5hq-g745-h8pq.json"
+(cd "$CASE_DIR" && audit_env "$SAFE_AUDIT" --no-init package-audit "$PACKAGE@1.0.0" --ecosystem npm --json) >"$CASE_DIR/noinit.json" 2>"$CASE_DIR/noinit.err" || true
+MOCK_KEV_FILE=""
+if [[ "$(kev_fetches)" == 0 && ! -e "$CASE_DIR/audit-data/ioc/catalogs/cisa-kev.json" && ! -e "$CASE_DIR/audit-data/ioc/catalogs/cisa-kev-attempt" ]]; then
+  pass "--no-init: no KEV fetch and no stamp, though the catalog directory exists"
+else
+  printf '  fetches %s\n' "$(kev_fetches)" >&2
+  fail "--no-init: no KEV fetch and no stamp, though the catalog directory exists"
 fi
 
 # --- the advisory-record cache never replays a band made with another KEV catalog -----------------------------------------------------------

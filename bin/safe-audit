@@ -13653,10 +13653,12 @@ fetch_cisa_kev_catalog() {
 }
 
 # The set of CVE ids of a KEV catalog, as the severity ladder takes it ({"CVE-…": true, …}), on stdout. Fails on a catalog of another
-# shape: not an object, no list of vulnerabilities, an empty list, or one entry without a CVE id (a catalog read in part could miss the
-# entry that matters, so it is not read at all). $1 file.
+# shape: not an object, no list of vulnerabilities, an empty list, one entry without a CVE id, or a `count` that is not the length of
+# the list (CISA's catalog states how many entries it holds; a catalog read in part could miss the entry that matters, so it is not
+# read at all; review of ticket 2331, F1). $1 file.
 kev_catalog_set() {
   jq -ce 'if (type == "object") and ((.vulnerabilities | type) == "array") and ((.vulnerabilities | length) > 0)
+             and ((.count | type) == "number") and (.count == (.vulnerabilities | length))
              and all(.vulnerabilities[]; (type == "object") and ((.cveID | type) == "string") and (.cveID | test("\\ACVE-[0-9]{4}-[0-9]{4,}\\z")))
           then (reduce .vulnerabilities[].cveID as $c ({}; .[$c | ascii_upcase] = true))
           else error("not a KEV catalog") end' "$1" 2>/dev/null
@@ -13693,7 +13695,7 @@ kev_catalog_store() {
 # A reading that writes nothing (the project lane's evidence-only package-audit) and a command that did not initialise the data directory
 # never fetch.
 kev_refresh_if_due() {
-  [[ "${EVIDENCE_ONLY_RUN:-0}" == 1 ]] && return 0
+  [[ "${EVIDENCE_ONLY_RUN:-0}" == 1 || "$SAFE_AUDIT_NO_INIT" == 1 ]] && return 0
   [[ -d "$IOC_CATALOG_DIR" && -w "$IOC_CATALOG_DIR" ]] || return 0
   local now fetched attempt scratch staged
   now=$(date +%s)
