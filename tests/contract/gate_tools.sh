@@ -106,6 +106,137 @@ for bad_line in \
   [[ -n "$(lint_caller_path_subst "$mutant")" ]] && pass "lint mutation: '$bad_line' is seen" || fail "lint mutation: '$bad_line' is not seen"
 done
 
+# The rule above reads one line at a time. Two more hold what one line cannot show (ticket 2917, review F1).
+# lint_caller_path_span <file>: no call of the accessor stands inside a substitution opened on an earlier line: $( ... ), <( ... ), >( ... ) or a backquote pair
+# still open where the call comes. Such a call is alone on its line and passes the rule above, and the substitution around it then prints the value and loses its
+# trailing newlines. A block starts at a function header in column 0 and ends at a closing brace in column 0. Parentheses are counted only inside an open
+# substitution, and a `case` inside one holds it open to the end of the block: a text scan cannot tell the parenthesis of a pattern from the closing one.
+# lint_caller_env_path <file>: no line names the PATH entry of the caller's environment copy (SAFE_CALLER_ENV[PATH], quoted or not). The copy is written through
+# safe_delegate_set and handed back whole by the restore; nothing reads that entry by name.
+# What no text rule holds: a later statement that prints, into a substitution of its own, the variable the accessor filled. Section 4 below holds the bytes each
+# reader hands on today, and a new reader gets its case there.
+lint_caller_path_span() {
+  awk '
+    function scan(s,   i, n, c, two) {
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c == "\\") { i++; continue }
+        if (c == "`") { bq = !bq; continue }
+        if (depth == 0) {
+          two = substr(s, i, 2)
+          if (two == "$(" || two == "<(" || two == ">(") { depth = 1; i++ }
+        } else if (c == "(") depth++
+        else if (c == ")") { if (!(held && depth == 1)) depth-- }
+      }
+    }
+    /^[A-Za-z_][A-Za-z0-9_]*\(\)[[:space:]]*[{(]/ || /^\}/ { depth = 0; bq = 0; held = 0 }
+    /^[[:space:]]*#/ { next }
+    {
+      if ((depth > 0 || bq) && $0 ~ /^[[:space:]]*safe_caller_path[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*(#.*)?$/) print NR ":" $0
+      if ((depth > 0 || bq) && $0 ~ /(^|[^A-Za-z0-9_])case[[:space:]]/) held = 1
+      scan($0)
+      if (depth > 0 && $0 ~ /(^|[^A-Za-z0-9_])case[[:space:]]/) held = 1
+      if (depth == 0 && !bq) held = 0
+    }
+  ' "$1"
+}
+lint_caller_env_path() {
+  grep -nE 'SAFE_CALLER_ENV\[[[:space:]]*\$?["'\'']?PATH["'\'']?[[:space:]]*\]' "$1" | grep -vE '^[0-9]+:[[:space:]]*#' || true
+}
+for f in "${CALLER_PATH_CODE[@]}"; do
+  out="$(lint_caller_path_span "$ROOT/$f")"
+  if [[ -z "$out" ]]; then pass "lint: $f calls the accessor inside no substitution opened on an earlier line"; else printf '%s\n' "$out" >&2; fail "lint: $f calls safe_caller_path inside a substitution that spans lines"; fi
+  out="$(lint_caller_env_path "$ROOT/$f")"
+  if [[ -z "$out" ]]; then pass "lint: $f names the PATH entry of the caller's environment copy nowhere"; else printf '%s\n' "$out" >&2; fail "lint: $f reads SAFE_CALLER_ENV[PATH] by name"; fi
+done
+span_mutant() { # $1 seen|clean, $2 what the mutant is; the mutant's text on stdin, put after the dispatcher
+  local mutant="$TEST_ROOT/caller-span-mutant" got
+  { cat "$ROOT/bin/safe"; printf '\n'; cat; } > "$mutant"
+  got="$(lint_caller_path_span "$mutant")"
+  case "$1" in
+    seen) [[ -n "$got" ]] && pass "lint mutation: the accessor called inside $2 is seen" || fail "lint mutation: the accessor called inside $2 is not seen" ;;
+    clean) [[ -z "$got" ]] && pass "lint control: the accessor called $2 is not taken for a call inside a substitution" || { printf '%s\n' "$got" >&2; fail "lint control: the accessor called $2 is taken for a call inside a substitution"; } ;;
+  esac
+}
+span_mutant seen 'a command substitution that spans lines (review F1)' <<'MUTANT'
+span_mutant_reader() {
+  caller_path="$(
+    safe_caller_path caller_path
+    printf '%s' "$caller_path"
+  )"
+}
+MUTANT
+span_mutant seen 'a process substitution that spans lines' <<'MUTANT'
+span_mutant_reader() {
+  mapfile -t dirs < <(
+    safe_caller_path caller_path
+    printf '%s\n' "$caller_path"
+  )
+}
+MUTANT
+span_mutant seen 'a backquote substitution that spans lines' <<'MUTANT'
+span_mutant_reader() {
+  caller_path=`
+    safe_caller_path caller_path
+    printf '%s' "$caller_path"
+  `
+}
+MUTANT
+span_mutant seen 'a substitution that holds a case before the call' <<'MUTANT'
+span_mutant_reader() {
+  caller_path="$(
+    case "$1" in
+      a) printf a ;;
+      *) printf b ;;
+    esac
+    safe_caller_path caller_path
+    printf '%s' "$caller_path"
+  )"
+}
+MUTANT
+span_mutant seen 'a substitution left open after an inner one closed' <<'MUTANT'
+span_mutant_reader() {
+  caller_path="$(printf '%s' "$(printf a)"
+    safe_caller_path caller_path
+    printf '%s' "$caller_path"
+  )"
+}
+MUTANT
+span_mutant clean 'before a substitution that spans lines' <<'MUTANT'
+span_mutant_reader() {
+  safe_caller_path caller_path
+  out="$(
+    printf a
+  )"
+}
+MUTANT
+span_mutant clean 'after a substitution that spans lines and closed' <<'MUTANT'
+span_mutant_reader() {
+  out="$(jq -r '
+    .a | select(.b)
+  ' <<<"$doc")"
+  safe_caller_path caller_path
+}
+MUTANT
+span_mutant clean 'after the arms of a case that hold one-line substitutions' <<'MUTANT'
+span_mutant_reader() {
+  case "$1" in
+    probed) out="$(printf a)" ;;
+    *) out="$(printf b)" ;;
+  esac
+  safe_caller_path caller_path
+}
+MUTANT
+for bad_line in \
+  'x="$(printf '\''%s'\'' "${SAFE_CALLER_ENV[PATH]}")"' \
+  'x="${SAFE_CALLER_ENV["PATH"]}"' \
+  'x="${SAFE_CALLER_ENV['\''PATH'\'']}"'; do
+  mutant="$TEST_ROOT/caller-env-path-mutant"
+  { cat "$ROOT/bin/safe"; printf '\n%s\n' "$bad_line"; } > "$mutant"
+  [[ -n "$(lint_caller_env_path "$mutant")" ]] && pass "lint mutation: '$bad_line' is seen" || fail "lint mutation: '$bad_line' is not seen"
+done
+
 # lint_path_reads <file>: no program reads the PATH it was started with as a lookup path: `$PATH` / `${PATH` appears only where it names the caller's PATH (the accessor,
 # the assignment), in text sent to a remote or login shell (a script, a ssh string, a jq program), in the text of the generated mise wrapper (it runs as the
 # caller's own shim and walks the caller's PATH for the real manager: `__p="${PATH-}:"`, ticket 2888), or in a comment.
