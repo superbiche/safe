@@ -207,7 +207,9 @@ printf 'not json\n' > "$TEST_ROOT/kev-garbage.json"
 # short: every entry valid, but the catalog says it holds one more than it lists (review r1, F1)
 jq '.count = (.vulnerabilities | length) + 1' "$TEST_ROOT/kev-unlisted.json" > "$TEST_ROOT/kev-short.json"
 jq 'del(.count)' "$TEST_ROOT/kev-unlisted.json" > "$TEST_ROOT/kev-uncounted.json"
-for cause in never-fetched stale future partial garbage short uncounted; do
+# duplicated: the count matches, but one CVE id fills two entries (check of F1)
+jq '.vulnerabilities = [.vulnerabilities[0], .vulnerabilities[0]] | .count = 2' "$TEST_ROOT/kev-unlisted.json" > "$TEST_ROOT/kev-duplicated.json"
+for cause in never-fetched stale future partial garbage short uncounted duplicated; do
   new_case
   case "$cause" in
     never-fetched) seed_kev "$CASE_DIR/audit-data" - - ;;
@@ -217,6 +219,7 @@ for cause in never-fetched stale future partial garbage short uncounted; do
     garbage) seed_kev "$CASE_DIR/audit-data" "$TEST_ROOT/kev-garbage.json" "$NOW" ;;
     short) seed_kev "$CASE_DIR/audit-data" "$TEST_ROOT/kev-short.json" "$NOW" ;;
     uncounted) seed_kev "$CASE_DIR/audit-data" "$TEST_ROOT/kev-uncounted.json" "$NOW" ;;
+    duplicated) seed_kev "$CASE_DIR/audit-data" "$TEST_ROOT/kev-duplicated.json" "$NOW" ;;
   esac
   expect_bands "uuid shape, KEV $cause: today's band" high
   if jq -e '.osv.kev.read == false and (.osv.kev.note | test("KEV catalog was not read"))' "$CASE_DIR/check-$CASE_N.json" >/dev/null 2>&1 \
