@@ -157,7 +157,10 @@ safe_test_layout() {
     interp="$(safe_test_installed_interpreter_line "$root")" || return 1
     for prog in safe safe-run safe-audit; do sed -i "1s|.*|${interp}|" "$dir/$prog" || return 1; done
   fi
-  # the KEV address is a constant of the auditor (ticket 1682, B3): a suite that needs another one edits the COPY it lays out, never the program of the checkout
+  # the KEV address is a constant of the auditor (ticket 1682, B3): a suite that needs another one edits the COPY it lays out, never the program of the checkout.
+  # Since ticket 2331 the advisory readers fetch the catalog themselves when it is due: a layout that names no address gets a closed loopback port
+  # (connection refused at once), so that no suite reaches CISA and none waits on the network; the readers then keep the most severe band.
+  kev_url="${kev_url:-http://127.0.0.1:9/known_exploited_vulnerabilities.json}"
   if [[ -n "$kev_url" ]]; then
     sed -i "s#^DEFAULT_CISA_KEV_URL=.*\$#DEFAULT_CISA_KEV_URL=\"${kev_url}\"#" "$dir/safe-audit" || return 1
     grep -qF "DEFAULT_CISA_KEV_URL=\"${kev_url}\"" "$dir/safe-audit" || return 1
