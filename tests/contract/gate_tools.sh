@@ -106,15 +106,19 @@ for bad_line in \
   [[ -n "$(lint_caller_path_subst "$mutant")" ]] && pass "lint mutation: '$bad_line' is seen" || fail "lint mutation: '$bad_line' is not seen"
 done
 
-# The rule above reads one line at a time. Two more hold what one line cannot show (ticket 2917, review F1).
-# lint_caller_path_span <file>: no call of the accessor stands inside a substitution opened on an earlier line: $( ... ), <( ... ), >( ... ) or a backquote pair
-# still open where the call comes. Such a call is alone on its line and passes the rule above, and the substitution around it then prints the value and loses its
-# trailing newlines. A block starts at a function header in column 0 and ends at a closing brace in column 0. Parentheses are counted only inside an open
-# substitution, and a `case` inside one holds it open to the end of the block: a text scan cannot tell the parenthesis of a pattern from the closing one.
+# The rule above reads one line at a time. Three more follow (ticket 2917, review F1 and G1).
+# lint_caller_path_span <file>: a help for the plain forms, not a parser. It reports a call of the accessor that stands inside a substitution opened on an earlier
+# line: $( ... ), <( ... ), >( ... ) or a backquote pair still open where the call comes. Such a call is alone on its line and passes the rule above, and the
+# substitution around it then prints the value and loses its trailing newlines. A block starts at a function header in column 0 and ends at a closing brace in
+# column 0. Parentheses are counted only inside an open substitution, and a `case` inside one holds it open to the end of the block. It reads no quote, no comment
+# and no here-document: a parenthesis inside one of them can end a span early (a miss), and a `case` inside a substitution that closed can report a call after it
+# (a false alarm). Nothing rests on this rule alone.
 # lint_caller_env_path <file>: no line names the PATH entry of the caller's environment copy (SAFE_CALLER_ENV[PATH], quoted or not). The copy is written through
 # safe_delegate_set and handed back whole by the restore; nothing reads that entry by name.
-# What no text rule holds: a later statement that prints, into a substitution of its own, the variable the accessor filled. Section 4 below holds the bytes each
-# reader hands on today, and a new reader gets its case there.
+# lint_caller_path_sites <file>: the inventory, which is what holds. No scan of the text can say what bash will parse around a call, nor follow the value a call
+# filled into a later substitution. What can be held is the set of readers: every call of the accessor, by the function it stands in and the variable it fills,
+# against the list below. A reader that is added, moved, renamed or taken away fails here until the list says so, and a reader enters the list with its case in
+# section 4, which gives it a caller PATH that ends with a newline and reads the bytes it hands on. Section 4 has such a case for every entry.
 lint_caller_path_span() {
   awk '
     function scan(s,   i, n, c, two) {
@@ -236,6 +240,76 @@ for bad_line in \
   { cat "$ROOT/bin/safe"; printf '\n%s\n' "$bad_line"; } > "$mutant"
   [[ -n "$(lint_caller_env_path "$mutant")" ]] && pass "lint mutation: '$bad_line' is seen" || fail "lint mutation: '$bad_line' is not seen"
 done
+lint_caller_path_sites() {
+  awk '
+    { here = fn }
+    /^[A-Za-z_][A-Za-z0-9_]*\(\)[[:space:]]*[{(]/ {
+      here = $0; sub(/\(\).*/, "", here)
+      fn = ($0 ~ /\}[[:space:]]*$/) ? "-" : here
+    }
+    /^\}/ { fn = "-"; here = "-" }
+    /^[[:space:]]*#/ { next }
+    match($0, /(^|[^A-Za-z0-9_])safe_caller_path[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/) {
+      s = substr($0, RSTART, RLENGTH)
+      sub(/^.*safe_caller_path[[:space:]]+/, "", s)
+      print (here == "" ? "-" : here) ":" s
+    }
+  ' "$1"
+}
+# <function>:<variable>, in the order of the file; "-" is the top level. Each entry has its case in section 4 (named there by the reader's program).
+declare -A CALLER_PATH_SITES=(
+  [bin/safe]='safe_caller_command_v:_cp'
+  [bin/safe-audit]='resolve_local_tool:caller_path safe_tool_exec:caller_path private_real_tool:rest tools_report_command:caller_path'
+  [bin/safe-run]='safe_run_first_path_candidate:rest safe_run_real_manager:rest dispatch_run:caller_path _link_collect_targets:caller_path'
+  [lib/gate-lib.sh]='safe_gate_resolve_real_into:_rr_rest safe_gate_exec_real:caller_path safe_gate_npm_delegate_run:caller_path'
+  [install.sh]='resolve_real_go:rest -:_caller_path -:_lane_caller_path'
+)
+caller_path_sites_of() { local got; got="$(lint_caller_path_sites "$1" | tr '\n' ' ')"; printf '%s' "${got% }"; }
+for f in "${CALLER_PATH_CODE[@]}"; do
+  out="$(caller_path_sites_of "$ROOT/$f")"
+  if [[ "$out" == "${CALLER_PATH_SITES[$f]}" ]]; then pass "lint: $f calls the accessor exactly where the inventory says"
+  else fail "lint: the calls of safe_caller_path in $f are not the inventory's: got '$out', the list holds '${CALLER_PATH_SITES[$f]}' (a new reader needs its case in section 4)"; fi
+done
+sites_mutant() { # $1 what the mutant is; the mutant's text on stdin, put after bin/safe-run
+  local mutant="$TEST_ROOT/caller-sites-mutant"
+  { cat "$ROOT/bin/safe-run"; printf '\n'; cat; } > "$mutant"
+  [[ "$(caller_path_sites_of "$mutant")" != "${CALLER_PATH_SITES[bin/safe-run]}" ]] && pass "lint mutation: $1 is seen by the inventory" || fail "lint mutation: $1 is not seen by the inventory"
+}
+sites_mutant 'a new reader inside a substitution whose first line holds a quoted parenthesis (review G1)' <<'MUTANT'
+sites_mutant_reader() {
+  caller_path="$( [[ "$mode" == ')' ]] || true
+    safe_caller_path caller_path
+    printf '%s' "$caller_path"
+  )"
+}
+MUTANT
+sites_mutant 'a new reader inside a substitution that holds a here-document and a comment with parentheses' <<'MUTANT'
+sites_mutant_reader() {
+  caller_path="$(cat <<TEXT
+a ) b
+TEXT
+    safe_caller_path caller_path # )
+    printf '%s' "$caller_path"
+  )"
+}
+MUTANT
+sites_mutant 'a new reader after a group that closes in column 0' <<'MUTANT'
+{
+  :
+}
+caller_path="$(
+  safe_caller_path caller_path
+  printf '%s' "$caller_path"
+)"
+MUTANT
+sites_mutant 'a new reader written on one line with other commands' <<'MUTANT'
+sites_mutant_reader() { local p=""; safe_caller_path p; printf '%s' "$p"; }
+MUTANT
+mutant="$TEST_ROOT/caller-sites-mutant"
+grep -vE '^[[:space:]]*safe_caller_path caller_path$' "$ROOT/bin/safe-run" > "$mutant"
+[[ "$(caller_path_sites_of "$mutant")" != "${CALLER_PATH_SITES[bin/safe-run]}" ]] && pass "lint mutation: a reader taken away is seen by the inventory" || fail "lint mutation: a reader taken away is not seen by the inventory"
+sed -E 's/^([[:space:]]*)safe_caller_path rest$/\1safe_caller_path other/' "$ROOT/bin/safe-run" > "$mutant"
+[[ "$(caller_path_sites_of "$mutant")" != "${CALLER_PATH_SITES[bin/safe-run]}" ]] && pass "lint mutation: a reader that fills another variable is seen by the inventory" || fail "lint mutation: a reader that fills another variable is not seen by the inventory"
 
 # lint_path_reads <file>: no program reads the PATH it was started with as a lookup path: `$PATH` / `${PATH` appears only where it names the caller's PATH (the accessor,
 # the assignment), in text sent to a remote or login shell (a script, a ssh string, a jq program), in the text of the generated mise wrapper (it runs as the
