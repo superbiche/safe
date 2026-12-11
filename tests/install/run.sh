@@ -22682,7 +22682,9 @@ case_project_lane_standing_the_question_has_a_private_scratch_and_leaves_nothing
 }
 
 # 20. (review 2, finding 2) One function prepares the environment of an npm command, for the exec and for the question: what the question
-# received is what the delegate received, except the names only known after the gate has judged the command.
+# received is what the delegate received, except the names only known after the gate has judged the command, and except NODE_OPTIONS:
+# the question is one of the gate's own steps and gets the caller's value filtered to the lane's list, the delegate gets it as it came
+# (ticket 2906; tests/contract/env_inherit.sh, section 21, holds what is carried and what is dropped).
 case_project_lane_standing_the_question_gets_the_environment_the_delegate_gets() {
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-standing-envparity" kept@1.0.0
@@ -22702,8 +22704,19 @@ case_project_lane_standing_the_question_gets_the_environment_the_delegate_gets()
   # no grant is stored in this case: nothing may differ (with a scripts-allow grant, only the injected npm_config_{ignore,allow,strict_allow}_scripts)
   local differ
   # (the harness hands the lane's own four variables to every run as empty strings; they are not in a caller's environment)
-  differ="$(diff <(grep -v '^SAFE_GATE_LANE_\(EXTRA_ENV\|LOCKFD\|NPM\|SCRATCH\)=$' "${LOG_FILE}.env.question") <(grep -v '^SAFE_GATE_LANE_\(EXTRA_ENV\|LOCKFD\|NPM\|SCRATCH\)=$' "${LOG_FILE}.env.command") | grep '^[<>]' | sed 's/^[<>] //; s/=.*//' | sort -u || true)"
+  differ="$(diff <(grep -v '^SAFE_GATE_LANE_\(EXTRA_ENV\|LOCKFD\|NPM\|SCRATCH\)=$\|^NODE_OPTIONS=' "${LOG_FILE}.env.question") <(grep -v '^SAFE_GATE_LANE_\(EXTRA_ENV\|LOCKFD\|NPM\|SCRATCH\)=$\|^NODE_OPTIONS=' "${LOG_FILE}.env.command") | grep '^[<>]' | sed 's/^[<>] //; s/=.*//' | sort -u || true)"
   [[ -z "${differ}" ]] || { fail "$FUNCNAME: the question and the delegate differ in: ${differ}"; return; }
+  # the harness hands every run a NODE_OPTIONS, empty unless the suite was started with one: the delegate has it as it came, and the
+  # question holds nothing but tokens of the lane's list
+  grep -q '^NODE_OPTIONS=' "${LOG_FILE}.env.command" || { fail "$FUNCNAME: the delegate lost the caller's NODE_OPTIONS"; return; }
+  local question_node_options token
+  local -a question_tokens=()
+  question_node_options="$(sed -n 's/^NODE_OPTIONS=//p' "${LOG_FILE}.env.question")"
+  read -r -a question_tokens <<<"${question_node_options}" || true
+  for token in ${question_tokens[@]+"${question_tokens[@]}"}; do
+    [[ "${token}" =~ ^(--max-old-space-size=[0-9]+|--max-http-header-size=[0-9]+|--stack-trace-limit=[0-9]+|--no-warnings)$ ]] \
+      || { fail "$FUNCNAME: the question got a NODE_OPTIONS token outside the lane's list: ${token}"; return; }
+  done
   pass "$FUNCNAME"
 }
 
