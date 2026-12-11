@@ -1,0 +1,8 @@
+{
+  "id": "GHSA-fx01-0000-0001",
+  "modified": "2026-12-01T00:00:00Z",
+  "aliases": ["CVE-2026-90001"],
+  "database_specific": {"severity": "MODERATE", "github_reviewed": true},
+  "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"}],
+  "affected": [{"package": {"name": "fixture-pkg", "ecosystem": "npm"}, "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "9.0.0"}]}]}]
+}

@@ -466,6 +466,22 @@ DEFAULT_SCAN_ROOT="$SAFE_ROOT_HOME"
 DEFAULT_LOCAL_MACHINE=local
 # A constant: where the KEV enrichment comes from is not the caller's to name (ticket 1682, B3). The test seam is an edit of the copy a layout lays out (safe_test_layout --kev-url).
 DEFAULT_CISA_KEV_URL="https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+# The KEV catalog as the severity ladder reads it (ticket 2331): a CVE listed there ranks an advisory at least high. The catalog is the
+# one `safe audit ioc --update` stores; the advisory readers refresh it themselves when it is a day old (one attempt an hour at most, so an
+# install pays no KEV round trip but the first of a day), and read it only while their own last successful fetch is at most seven days
+# old (the bound the Grype database has). Constants (ticket 1682): a larger age is staler evidence, so no variable and no key moves them.
+# A catalog that cannot be read, or is older than that, lowers nothing: the ladder is then the most severe of every source.
+KEV_CATALOG_MAX_AGE_SECONDS=604800
+KEV_REFRESH_AFTER_SECONDS=86400
+KEV_RETRY_AFTER_SECONDS=3600
+KEV_CATALOG_FILE="$IOC_CATALOG_DIR/cisa-kev.json"
+KEV_FETCHED_FILE="$IOC_CATALOG_DIR/cisa-kev-fetched"
+KEV_ATTEMPT_FILE="$IOC_CATALOG_DIR/cisa-kev-attempt"
+# What kev_prepare read: the file of the set of CVE ids (empty when the catalog was not read), why it was not read, and the arguments that hand
+# the set to the ladder (`[]`, not read, until kev_prepare has read it: a reader that never prepared lowers nothing).
+KEV_SET_FILE=""
+KEV_NOTE="the KEV catalog was not read"
+KEV_JQ_ARGS=(--argjson kevs '[]')
 GRYPE_DB_MAX_AGE_DAYS=7
 SSH_CONNECT_TIMEOUT="${SAFE_AUDIT_SSH_CONNECT_TIMEOUT:-10}"
 
@@ -9204,25 +9220,41 @@ def cvss4_score_band:
 def cvss4_band: cvss4_score | cvss4_score_band;
 '
 
-# Severity + classification jq program (single-quoted: no shell escaping).
-# Severity ladder, most-severe candidate wins (fail-closed): the qualitative
-# database_specific/ecosystem_specific labels AND every standard CVSS v3/v4
-# score are all candidates. An invalid CVSS v4 vector is an explicit "high"
-# candidate, preserving the fail-closed floor. Nothing parsable -> "unknown".
+# The severity ladder of one OSV advisory against the package queried ($aff: its matching affected entries), the ONE definition both
+# OSV readers use (osv_classify for package-audit, scanner_batch_detail_label for scanner-batch and the project lane's evidence).
+# Operator ruling 2026-12-11 (ticket 2331): each source is a generic score, not the severity on the project, so they are not stacked.
+#   1. the advisory database's own label (database_specific.severity, GitHub's reviewed rating for a GHSA) when it normalises to a band;
+#   2. else the most severe ecosystem label (ecosystem_specific.severity) of the matching affected entries;
+#   3. else the most severe band of the CVSS v3/v4 vectors (an invalid v4 vector is an explicit "high" candidate);
+#   4. else "unknown" (not provably below high: it warns).
+# KEV escalator: a record whose id or one of its aliases is a CVE of CISA's Known Exploited Vulnerabilities catalog is at least "high".
+# The catalog arrives as $kevs, the slurped set of its CVE ids ([{"CVE-…": true, …}], see kev_prepare); [] means it was not read, and
+# then nothing may be lowered: the band is today's most-severe-of-every-source (labels and vectors together), the fail-closed ladder.
 # shellcheck disable=SC2016
-JQ_OSV_CLASSIFY="$JQ_SEVERITY_DEFS"'
-def std_sev_entries($aff): (.severity // []) + ([ $aff[].severity? // empty ] | add // []);
-def vuln_sev($aff):
-  (
-    [ .database_specific.severity? // empty | norm_qual ]
-    + [ std_sev_entries($aff)[] | select(.type == "CVSS_V3") | (.score // empty) | cvss3_band ]
-    + [ std_sev_entries($aff)[] | select(.type == "CVSS_V4")
-        | ((try ((.score // "") | cvss4_band) catch empty) // "high") ]
-    + [ $aff[].ecosystem_specific.severity? // empty | norm_qual ]
-  ) as $cands
-  | if ($cands | length) > 0 then ($cands | max_by(band_rank(.)))
-    else "unknown"
+JQ_SEVERITY_LADDER='
+def advisory_band($aff):
+  def top: if length > 0 then max_by(band_rank(.)) else "unknown" end;
+  ((.severity // []) + ([ $aff[].severity? // empty ] | add // [])) as $std
+  | [ .database_specific.severity? // empty | norm_qual ] as $db
+  | [ $aff[].ecosystem_specific.severity? // empty | norm_qual ] as $eco
+  | ( [ $std[] | select(.type == "CVSS_V3") | (.score // empty) | cvss3_band ]
+    + [ $std[] | select(.type == "CVSS_V4") | ((try ((.score // "") | cvss4_band) catch empty) // "high") ] ) as $vec
+  | ($kevs[0] // null) as $kev
+  | if ($kev | type) != "object" then ($db + $vec + $eco) | top
+    else
+      (if ($db | length) > 0 then ($db | top)
+       elif ($eco | length) > 0 then ($eco | top)
+       else ($vec | top) end) as $band
+      | ([ .id?, ((.aliases? // []) | if type == "array" then .[] else empty end) ]
+         | any(.[]; type == "string" and ($kev[ascii_upcase] == true))) as $exploited
+      | if $exploited and band_rank($band) < band_rank("high") then "high" else $band end
     end;
+'
+
+# Severity + classification jq program (single-quoted: no shell escaping). The severity is the ladder above.
+# shellcheck disable=SC2016
+JQ_OSV_CLASSIFY="$JQ_SEVERITY_DEFS$JQ_SEVERITY_LADDER"'
+def vuln_sev($aff): advisory_band($aff);
 def matching_affected: [ .affected[]? | select((.package.ecosystem // "") == $eco and (.package.name // "") == $name) ];
 def usable_ranges: [ .[].ranges[]? | select(.type == "SEMVER" or .type == "ECOSYSTEM") | select((.events | length) > 0) ];
 def range_affected($r):
@@ -9291,7 +9323,7 @@ def range_fixed_events($r): [ ($r.events // [])[] | .fixed? | select(. != null) 
 # unparseable advisories stay ambiguous, never affecting.
 osv_classify() {
   local osv_file="$1" osv_eco="$2" name="$3" version="$4" trust_server="$5"
-  jq -c --arg eco "$osv_eco" --arg name "$name" --arg ver "$version" --argjson trust "$trust_server" \
+  jq -c --arg eco "$osv_eco" --arg name "$name" --arg ver "$version" --argjson trust "$trust_server" "${KEV_JQ_ARGS[@]}" \
     "$JQ_VSEMVER $JQ_OSV_CLASSIFY" "$osv_file"
 }
 
@@ -11798,6 +11830,8 @@ package_audit_command() {
 
   local osv_status="ok" classifications='[]' combined='{"affecting":[],"remediated":[],"ambiguous":[],"unaffected":[]}'
   local aff_count=0 rem_count=0 amb_count=0 total_count=0 osv_primary_file=""
+  # the KEV catalog the severity ladder reads (ticket 2331), once for every resolved version
+  kev_prepare
   if (( resolution_ok )); then
     local v idx=0 cls vfile
     for v in "${RESOLVED_VERSIONS[@]}"; do
@@ -12129,6 +12163,7 @@ package_audit_command() {
     --argjson resolved_versions "$resolved_versions_json" \
     --argjson classification "$combined" \
     --argjson versions "$classifications" \
+    --argjson kev "$(kev_state_json)" \
     --argjson warn_causes "$warn_causes_json" \
     --arg block_class "$block_class" \
     --argjson block_advisories "$block_advisories_json" \
@@ -12170,7 +12205,7 @@ package_audit_command() {
         published: (if $release_published == "" then null else $release_published end)
       } end),
       socket: ($socket[0] // {}),
-      osv: (($osv[0] // {}) + {classification: $classification, versions: $versions})
+      osv: (($osv[0] // {}) + {classification: $classification, versions: $versions, kev: $kev})
     }' > "$result_json"
 
   # Verdict log (operator direction 2026-09-22): one best-effort JSONL line per
@@ -12934,25 +12969,18 @@ scanner_batch_detail_valid() {
 # scopes vuln_sev to matching_affected: whole-record aggregation imported
 # another affected package's critical into this package's verdict (PR#64
 # delta F12). Top-level severity and database_specific.severity stay
-# record-global, as in check. The most-severe-candidate-wins ladder is
-# package_audit_command's (qualitative labels + every CVSS v3/v4 vector); the
+# record-global, as in check. The ladder is package_audit_command's, the one
+# definition JQ_SEVERITY_LADDER (ticket 2331: the database's label, the
+# ecosystem's, the vectors only without a label, the KEV escalator, and the
+# most severe of every source when the KEV catalog was not read); the
 # legacy substring matcher read a raw "CVSS:3.1/..." vector as "low" and
 # downgraded criticals to warn (PR#64 review F1). Prints the label; fails on
 # an unreadable record. $1 file, $2 queried package name.
 scanner_batch_detail_label() {
   local label
-  label=$(jq -r --arg name "$2" "$JQ_SEVERITY_DEFS"'
+  label=$(jq -r --arg name "$2" "${KEV_JQ_ARGS[@]}" "$JQ_SEVERITY_DEFS$JQ_SEVERITY_LADDER"'
     [ .affected[]? | select(((.package.ecosystem // "") == "npm") and ((.package.name // "") == $name)) ] as $aff
-    | (
-        [ .database_specific.severity? // empty | norm_qual ]
-        + [ ((.severity // []) + ([ $aff[].severity? // empty ] | add // []))[]
-            | select(.type == "CVSS_V3") | (.score // empty) | cvss3_band ]
-        + [ ((.severity // []) + ([ $aff[].severity? // empty ] | add // []))[]
-            | select(.type == "CVSS_V4")
-            | ((try ((.score // "") | cvss4_band) catch empty) // "high") ]
-        + [ $aff[].ecosystem_specific.severity? // empty | norm_qual ]
-      ) as $cands
-    | if ($cands | length) > 0 then ($cands | max_by(band_rank(.))) else "unknown" end
+    | advisory_band($aff)
   ' "$1" 2>/dev/null) || return 1
   [[ -n "$label" ]] || return 1
   printf '%s' "$label"
@@ -13087,6 +13115,11 @@ scanner_batch_command() {
   # infrastructure breakage, never an unknown-severity finding (PR#64
   # review F3).
   local sev_map='{}' label pkg_ref
+  # the KEV catalog the severity ladder reads (ticket 2331); not read, the band is the most severe of every source, and stderr says so
+  kev_prepare
+  if [[ -z "$KEV_SET_FILE" ]] && jq -e '[.[].res.vulns[]? | .id | strings | select(test("^MAL-") | not)] | length > 0' <<<"$paired" >/dev/null 2>&1; then
+    printf 'safe audit: scanner-batch: %s; advisory severities are the most severe of every source\n' "$KEV_NOTE" >&2
+  fi
   while IFS= read -r id; do
     if ! curl -fsS --max-time 8 "https://api.osv.dev/v1/vulns/$id" > "$scratch/vuln.json"; then
       printf 'safe audit: scanner-batch: OSV advisory fetch failed (%s) — audit-infrastructure breakage, not a package finding; check connectivity or run safe doctor\n' "$id" >&2
@@ -13147,12 +13180,20 @@ scanner_batch_command() {
 # kernel's limit per argument is about 128 KiB, and past it a program is not started; a variable a caller exported keeps its export attribute in
 # a local of the same name, so a document in such a variable travels in the environment of every program the mode starts.) Every local of the
 # mode is declared `local +x`, and the globals it sets are un-exported at its start, whatever the caller exported.
-SCANNER_BATCH_CLASSIFIER_VERSION=1
+# Version 2 (ticket 2331): the ladder is JQ_SEVERITY_LADDER, and a reading also names the KEV catalog it was made with (the digest of the set
+# of CVE ids, or `kev-unread`), so a band computed with one catalog, or without one, is never replayed under another.
+SCANNER_BATCH_CLASSIFIER_VERSION=2
 scanner_batch_classifier() {
-  local +x digest
+  local +x digest kev
   command -v sha256sum >/dev/null 2>&1 || return 1
-  digest=$(printf '%s' "$JQ_SEVERITY_DEFS" | sha256sum | cut -c1-16) && [[ "$digest" =~ ^[0-9a-f]{16}$ ]] || return 1
-  printf 'severity-v%s-%s' "$SCANNER_BATCH_CLASSIFIER_VERSION" "$digest"
+  digest=$(printf '%s' "$JQ_SEVERITY_DEFS$JQ_SEVERITY_LADDER" | sha256sum | cut -c1-16) && [[ "$digest" =~ ^[0-9a-f]{16}$ ]] || return 1
+  if [[ -n "$KEV_SET_FILE" ]]; then
+    kev=$(sha256sum <"$KEV_SET_FILE" | cut -c1-16) && [[ "$kev" =~ ^[0-9a-f]{16}$ ]] || return 1
+    kev="kev-$kev"
+  else
+    kev="kev-unread"
+  fi
+  printf 'severity-v%s-%s-%s' "$SCANNER_BATCH_CLASSIFIER_VERSION" "$digest" "$kev"
 }
 
 # The request of the evidence mode, read from a file: the same predicate as scanner_batch_input_valid (the evidence form, which also takes an empty
@@ -13449,6 +13490,12 @@ scanner_batch_evidence_command() {
   # as before, for all of them. A reading is stored only after the record was fetched, checked as the advisory it
   # claims to be, and classified; a failed, malformed or unclassifiable record stores nothing.
   local +x label pkg_ref id classifier="" fetched_at all_cached cached_label withdrawal
+  # the KEV catalog the severity ladder reads (ticket 2331), before the classifier that names it; not read, the band is the most severe of
+  # every source, and stderr says so (the document's schema is the lane's, unchanged)
+  kev_prepare
+  if [[ -z "$KEV_SET_FILE" ]] && jq -e '[.[].res.vulns[]? | .id | strings | select(test("^MAL-") | not)] | length > 0' "$paired_file" >/dev/null 2>&1; then
+    printf 'safe audit: scanner-batch: %s; advisory severities are the most severe of every source\n' "$KEV_NOTE" >&2
+  fi
   : >"$scratch/sev.jsonl"
   : >"$scratch/failed.jsonl"
   printf '{}\n' >"$scratch/cached.json"
@@ -13591,11 +13638,115 @@ build_ioc_from_osv() {
     }' > "$output"
 }
 
+# $2 "soft" (the advisory readers' refresh, ticket 2331): bounded in time, and a failure returns 1 instead of ending the command.
 fetch_cisa_kev_catalog() {
-  local output="$1"
+  local output="$1" soft="${2:-}"
+  if [[ "$soft" == soft ]]; then
+    command -v curl >/dev/null 2>&1 || return 1
+    curl -fsS --connect-timeout 4 --max-time 8 "$DEFAULT_CISA_KEV_URL" > "$output" 2>/dev/null || return 1
+    kev_catalog_set "$output" >/dev/null || return 1
+    return 0
+  fi
   command -v curl >/dev/null 2>&1 || die "curl is required for IOC updates"
   curl -fsS "$DEFAULT_CISA_KEV_URL" > "$output"
   jq -e '.vulnerabilities | type == "array"' "$output" >/dev/null 2>&1 || die "CISA KEV feed did not return the expected JSON shape"
+}
+
+# The set of CVE ids of a KEV catalog, as the severity ladder takes it ({"CVE-…": true, …}), on stdout. Fails on a catalog of another
+# shape: not an object, no list of vulnerabilities, an empty list, or one entry without a CVE id (a catalog read in part could miss the
+# entry that matters, so it is not read at all). $1 file.
+kev_catalog_set() {
+  jq -ce 'if (type == "object") and ((.vulnerabilities | type) == "array") and ((.vulnerabilities | length) > 0)
+             and all(.vulnerabilities[]; (type == "object") and ((.cveID | type) == "string") and (.cveID | test("\\ACVE-[0-9]{4}-[0-9]{4,}\\z")))
+          then (reduce .vulnerabilities[].cveID as $c ({}; .[$c | ascii_upcase] = true))
+          else error("not a KEV catalog") end' "$1" 2>/dev/null
+}
+
+# An epoch second written by this program (the KEV fetch and attempt stamps), or nothing. $1 file.
+kev_stamp_read() {
+  local value=""
+  [[ -f "$1" ]] || return 0
+  IFS= read -r value <"$1" 2>/dev/null || true
+  [[ "$value" =~ ^[0-9]{1,12}$ ]] && printf '%s' "$value"
+  return 0
+}
+
+# Store a fetched catalog (already checked) and the time of the fetch: the catalog first, each by a rename in its own directory, so a reader
+# never sees a part of one. $1 file.
+kev_catalog_store() {
+  local src="$1" staged
+  staged=$(mktemp "$IOC_CATALOG_DIR/.cisa-kev.XXXXXX" 2>/dev/null) || return 1
+  if ! { cp -- "$src" "$staged" && mv -f -- "$staged" "$KEV_CATALOG_FILE"; }; then
+    rm -f -- "$staged"
+    return 1
+  fi
+  staged=$(mktemp "$IOC_CATALOG_DIR/.cisa-kev-fetched.XXXXXX" 2>/dev/null) || return 1
+  if ! { printf '%s\n' "$(date +%s)" >"$staged" && mv -f -- "$staged" "$KEV_FETCHED_FILE"; }; then
+    rm -f -- "$staged"
+    return 1
+  fi
+}
+
+# The advisory readers keep the KEV catalog current themselves (ticket 2331): when the last successful fetch is a day old or more (or never
+# happened), and the last attempt is an hour old or more, one bounded fetch of the constant address. A failure changes nothing but the
+# attempt stamp: the catalog in place is read while it is fresh enough, and past that the ladder is the most severe of every source.
+# A reading that writes nothing (the project lane's evidence-only package-audit) and a command that did not initialise the data directory
+# never fetch.
+kev_refresh_if_due() {
+  [[ "${EVIDENCE_ONLY_RUN:-0}" == 1 ]] && return 0
+  [[ -d "$IOC_CATALOG_DIR" && -w "$IOC_CATALOG_DIR" ]] || return 0
+  local now fetched attempt scratch staged
+  now=$(date +%s)
+  fetched=$(kev_stamp_read "$KEV_FETCHED_FILE")
+  if [[ -n "$fetched" && -f "$KEV_CATALOG_FILE" ]] && (( fetched <= now && now - fetched < KEV_REFRESH_AFTER_SECONDS )); then
+    return 0
+  fi
+  attempt=$(kev_stamp_read "$KEV_ATTEMPT_FILE")
+  if [[ -n "$attempt" ]] && (( attempt <= now && now - attempt < KEV_RETRY_AFTER_SECONDS )); then
+    return 0
+  fi
+  staged=$(mktemp "$IOC_CATALOG_DIR/.cisa-kev-attempt.XXXXXX" 2>/dev/null) || return 0
+  { printf '%s\n' "$now" >"$staged" && mv -f -- "$staged" "$KEV_ATTEMPT_FILE"; } || { rm -f -- "$staged"; return 0; }
+  new_scratch_dir scratch || return 0
+  fetch_cisa_kev_catalog "$scratch/kev.json" soft || return 0
+  kev_catalog_store "$scratch/kev.json" || true
+  return 0
+}
+
+# Read the KEV catalog for the severity ladder, once per command, before its advisories are classified: sets KEV_SET_FILE (a file of this
+# command's scratch), KEV_JQ_ARGS and KEV_NOTE. Not read (KEV_SET_FILE empty, KEV_JQ_ARGS `[]`, KEV_NOTE says why) when it was never fetched,
+# its fetch is older than KEV_CATALOG_MAX_AGE_SECONDS or dated in the future, or it is unreadable or of another shape. Never fails.
+kev_prepare() {
+  KEV_SET_FILE=""
+  KEV_JQ_ARGS=(--argjson kevs '[]')
+  kev_refresh_if_due
+  local now fetched dir
+  now=$(date +%s)
+  fetched=$(kev_stamp_read "$KEV_FETCHED_FILE")
+  if [[ ! -f "$KEV_CATALOG_FILE" || -z "$fetched" ]]; then
+    KEV_NOTE="the KEV catalog was not read: it was never fetched (safe audit ioc --update fetches it)"
+    return 0
+  fi
+  if (( fetched > now + 300 )); then
+    KEV_NOTE="the KEV catalog was not read: its fetch time is in the future"
+    return 0
+  fi
+  if (( now - fetched > KEV_CATALOG_MAX_AGE_SECONDS )); then
+    KEV_NOTE="the KEV catalog was not read: its last fetch is older than $(( KEV_CATALOG_MAX_AGE_SECONDS / 86400 )) days (safe audit ioc --update fetches it)"
+    return 0
+  fi
+  if ! new_scratch_dir dir || ! kev_catalog_set "$KEV_CATALOG_FILE" >"$dir/kev-set.json"; then
+    KEV_NOTE="the KEV catalog was not read: it is unreadable or not of the expected shape (safe audit ioc --update fetches it again)"
+    return 0
+  fi
+  KEV_SET_FILE="$dir/kev-set.json"
+  KEV_JQ_ARGS=(--slurpfile kevs "$KEV_SET_FILE")
+  KEV_NOTE=""
+}
+
+# The KEV state of a reading, for the documents that record it: {"read": bool, "note": "…"}.
+kev_state_json() {
+  jq -cn --argjson read "$([[ -n "$KEV_SET_FILE" ]] && printf true || printf false)" --arg note "$KEV_NOTE" '{read: $read, note: $note}'
 }
 
 build_ioc_from_cisa_kev() {
@@ -13666,7 +13817,8 @@ ioc_update_command() {
   fetch_cisa_kev_catalog "$catalog_tmp"
   build_ioc_from_cisa_kev "$catalog_tmp" "$ioc_tmp" "$since"
 
-  cp "$catalog_tmp" "$catalog_path"
+  # stored as the severity ladder reads it, with the time of this fetch (ticket 2331)
+  kev_catalog_store "$catalog_tmp" || die "cannot store the CISA KEV catalog in $IOC_CATALOG_DIR"
   cp "$ioc_tmp" "$ioc_path"
   jq -n \
     --arg timestamp "$(now_iso)" \

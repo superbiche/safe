@@ -459,6 +459,15 @@
       ".osv.classification.unaffected": [
         "array"
       ],
+      ".osv.kev": [
+        "object"
+      ],
+      ".osv.kev.note": [
+        "string"
+      ],
+      ".osv.kev.read": [
+        "boolean"
+      ],
       ".osv.note": [
         "null"
       ],
@@ -684,6 +693,15 @@
       ],
       ".osv.classification.unaffected": [
         "array"
+      ],
+      ".osv.kev": [
+        "object"
+      ],
+      ".osv.kev.note": [
+        "string"
+      ],
+      ".osv.kev.read": [
+        "boolean"
       ],
       ".osv.note": [
         "null"
