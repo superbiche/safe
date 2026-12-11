@@ -84,7 +84,7 @@ case "$url" in
     fi
     ;;
   # the KEV catalog the severity ladder reads (ticket 2331) is not a registry: no catalog here (the band is then the most severe of every source)
-  *www.cisa.gov/*) exit 22 ;;
+  *www.cisa.gov/*|*/safe-test-kev-closed.json) exit 22 ;;
   *)
     [[ "${MOCK_REGISTRY_STATUS:-0}" == "0" ]] || exit 22
     printf '%s\n' "$url" >> "${MOCK_REGISTRY_URL_LOG:-/dev/null}"
