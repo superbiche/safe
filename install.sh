@@ -18,7 +18,7 @@ SAFE_CALLER_PATH="${PATH-}"
 SAFE_SYSTEM_PATH=/usr/bin:/bin
 PATH="$SAFE_SYSTEM_PATH"
 export PATH
-safe_caller_path() { printf '%s' "$SAFE_CALLER_PATH"; }
+safe_caller_path() { printf -v "$1" '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The gate library is laid BESIDE the dispatcher: `safe` finds it from its own resolved location and never in a directory the environment or HOME
@@ -133,10 +133,19 @@ render_unit() {
 # executable `go` that is not a safe wrapper; the normal PATH order still
 # chooses a version-manager or system toolchain behind the wrapper.
 resolve_real_go() {
-  local dir candidate
+  local dir candidate rest=""
   local -a dirs=()
 
-  IFS=':' read -r -a dirs <<< "$(safe_caller_path)"
+  safe_caller_path rest
+  while [[ -n "$rest" ]]; do
+    if [[ "$rest" == *:* ]]; then
+      dirs+=("${rest%%:*}")
+      rest="${rest#*:}"
+    else
+      dirs+=("$rest")
+      rest=""
+    fi
+  done
   for dir in "${dirs[@]}"; do
     [[ -n "$dir" ]] || dir="."
     candidate="${dir}/go"
@@ -1344,7 +1353,9 @@ if ! (
   cd "$REPO_DIR"
   # The build caches decide what the core is made of, so no variable of the caller names them (ticket 1682, B3): the record's home by default, `--go-cache-dir` for another place (the
   # updater and the suites pass theirs). Its scratch is a directory this run made beside the destination, never the caller's TMPDIR. The Go tool itself is the caller's own (its PATH).
-  env -i HOME="$ROOT_home" PATH="$(safe_caller_path)" TMPDIR="$GO_TMP" \
+  _caller_path=""
+  safe_caller_path _caller_path
+  env -i HOME="$ROOT_home" PATH="$_caller_path" TMPDIR="$GO_TMP" \
     GOCACHE="$GO_CACHE_BUILD" GOMODCACHE="$GO_CACHE_MOD" GOPATH="$GO_CACHE_PATH" \
     "${GO_BUILD_ENV[@]}" "$GO_BIN" build -trimpath -ldflags "-X main.version=$safe_core_version" \
     -o "$SAFE_CORE_BUILD" ./cmd/safe-core
@@ -1426,7 +1437,9 @@ if (( DO_WRAPPERS )); then
   fi
   # Warn in one line when the npm project lane is on and this machine is not
   # ready (ticket 2831); silent when ready or off, and never fails installation.
-  _lane_doc="$(PATH="$(safe_caller_path)" "$BIN_DIR/safe" doctor --json 2>/dev/null)" || _lane_doc=""
+  _lane_caller_path=""
+  safe_caller_path _lane_caller_path
+  _lane_doc="$(PATH="$_lane_caller_path" "$BIN_DIR/safe" doctor --json 2>/dev/null)" || _lane_doc=""
   if [[ -n "$_lane_doc" ]] && jq -e '.features.npm_project_lane == "on" and .features.npm_project_lane_readiness.state == "not_ready"' <<<"$_lane_doc" >/dev/null 2>&1; then
     _lane_cause_count="$(jq -r '(.features.npm_project_lane_readiness.causes // []) | length' <<<"$_lane_doc" 2>/dev/null)" || _lane_cause_count="0"
     _lane_cause_word="causes"

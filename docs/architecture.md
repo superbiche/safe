@@ -438,7 +438,7 @@ and `tests/contract/roots_lint.sh` holds that no file expands a root selector, `
 
 Each program is started as `#!<system bash> -p` (so `BASH_ENV`, an exported function, `SHELLOPTS` and a `bash` on `PATH` change nothing); a shell a program starts itself is `"$BASH" --norc --noprofile -p -c`, because `-p` does not stop a `bash -c` that takes bash's remote-shell path (a socket for stdin, or `SSH_CLIENT`) from sourcing `$HOME/.bashrc`, and the auditor's local runner is no login shell; and
 assigns its own PATH, `/usr/bin:/bin`, before its first external command. The PATH the caller had is kept in `SAFE_CALLER_PATH` and read by
-one accessor per program; what is the caller's own (a delegate, the project's `node`) is looked up and run through it, everything else is not.
+one out-variable accessor per program (`safe_caller_path <var>`, never through a command substitution, so trailing newlines stay intact and never collapse into the current directory; ticket 2917); what is the caller's own (a delegate, the project's `node`) is looked up and run through it, everything else is not.
 `share/tools.list` (installed beside the dispatcher) is the one source of what the programs run and of its class: plain tools from the two
 system directories, delegates and `node` from the caller's PATH, scanners from the tool cache and the install directories. The tests reach
 none of this by a variable: `safe_test_layout --tools-dir` / `--probe-dir` / `--system-path` lay out copies whose PATH or probe directories
