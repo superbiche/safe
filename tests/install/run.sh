@@ -15093,12 +15093,15 @@ case_project_lane_every_npm_command_line_fixes_its_destinations() {
   (( total >= 5 )) || { fail "$FUNCNAME: too few npm command lines seen"; return; }
   grep -q $'^REAL\tnpm\tci\t' "${LOG_FILE}" || { fail "$FUNCNAME: no frozen install"; return; }
   # operator-level destinations in the environment that lie inside the project refuse before any npm run
-  local name
+  # A name of this list can be one the suite's own isolation exports (npm_config_prefix): what was there is put back, or every case after this one runs without it.
+  local name name_was_set name_kept
   for name in npm_config_cache NPM_CONFIG_CACHE npm_config_logs_dir npm_config_prefix npm_config_userconfig npm_config_globalconfig; do
     lane_prepare "lane-destinations-${name}" kept@1.0.0
+    name_was_set=0 name_kept=""
+    if [[ -v "${name}" ]]; then name_was_set=1; name_kept="${!name}"; fi
     export "${name}=${WORK_DIR}/.inside"
     lane_run 'npm install clean@2.0.0'
-    unset "${name}"
+    if (( name_was_set )); then export "${name}=${name_kept}"; else unset "${name}"; fi
     lane_unsupported_case "$FUNCNAME" install "${name}" || return
     assert_err_contains_fragment "the environment setting ${name}" "$FUNCNAME" || return
     [[ "$(grep -c '^REAL' "${LOG_FILE}")" == "0" ]] || { fail "$FUNCNAME: ${name}: npm ran before the refusal"; return; }
