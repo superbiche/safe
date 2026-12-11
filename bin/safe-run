@@ -1955,13 +1955,15 @@ dispatch_run() {
   fi
   if [[ -n "$local_bin" ]]; then
     audit_log "$runner_label" "${pkg}@local" "LOCAL_BIN" "$(context_label)" "OK" "bin=$local_bin"
-    local rc
-    set +e
+    local caller_path local_path
+    caller_path="$(safe_caller_path)"
     # Parameter expansion, not dirname: see find_local_project_bin.
-    PATH="${local_bin%/*}:$(safe_caller_path)" "$local_bin" "$@"
-    rc=$?
-    set -e
-    return "$rc"
+    local_path="${local_bin%/*}${caller_path:+:$caller_path}"
+    # Operator ruling a64: a project's already-installed local bin runs with
+    # the caller's environment restored (like npm run / ./node_modules/.bin)
+    # and the local .bin directory prepended to the caller's PATH.
+    safe_delegate_set PATH "$local_path"
+    safe_exec_delegate "$local_bin" "$@"
   fi
 
   if [[ "$NPX_NO_INSTALL" == "1" ]]; then

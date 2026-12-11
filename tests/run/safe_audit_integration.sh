@@ -763,6 +763,76 @@ set -e
 [[ ! -e "$tmp/steer-ni-call.log" ]] || fail "shadowing steered the --no-install local-bin path"
 pass "steering cannot reach the strict --no-install path either"
 
+# Regression (ruling a64): under the strict B3 environment entry (HOME=/dev/null,
+# TMPDIR=/dev/null, caller env purged), the LOCAL_BIN branch for both npm (npx)
+# and bun (bunx) runner modes must restore the caller's environment (HOME,
+# TMPDIR, caller variables) with node_modules/.bin prepended to the caller's
+# PATH, while preserving exit code, args, audit log, and gate-internal stripping.
+strict_localbin_layout="$(safe_test_layout "$ROOT" "$tmp/layout-strict-localbin" --strict-env --roots-under "$tmp/roots-strict-localbin")"
+strict_localbin_data="$(safe_test_root "$strict_localbin_layout" data)"
+strict_proj="$tmp/proj-strict-localbin"
+mkdir -p "$strict_proj/node_modules/.bin"
+cat > "$strict_proj/node_modules/.bin/envcheck" <<'SH'
+#!/usr/bin/env bash
+printf 'HOME=%s\n' "${HOME-<unset>}"
+printf 'TMPDIR=%s\n' "${TMPDIR-<unset>}"
+printf 'CALLER_VAR=%s\n' "${A64_CALLER_VAR-<unset>}"
+printf 'PATH=%s\n' "${PATH-<unset>}"
+printf 'SAFE_GATE_FORGED=%s\n' "${SAFE_GATE_FORGED-<unset>}"
+printf 'ARGS=%s\n' "$*"
+exit "${A64_EXIT_CODE:-0}"
+SH
+chmod +x "$strict_proj/node_modules/.bin/envcheck"
+
+caller_home="$tmp/a64-caller-home"
+caller_tmp="$tmp/a64-caller-tmp"
+caller_path_dir="$tmp/a64-caller-bin"
+mkdir -p "$caller_home" "$caller_tmp" "$caller_path_dir"
+caller_path="$caller_path_dir:/usr/bin:/bin"
+
+for runner_mode in npx bunx; do
+  set +e
+  out=$(
+    cd "$strict_proj"
+    env -i \
+      PATH="$caller_path" \
+      HOME="$caller_home" \
+      TMPDIR="$caller_tmp" \
+      A64_CALLER_VAR="from-caller-${runner_mode}" \
+      A64_EXIT_CODE=0 \
+      SAFE_GATE_FORGED="gate-internal" \
+      "$strict_localbin_layout/safe-run" --runner-name "$runner_mode" envcheck --flag value
+  ) 2>"$tmp/a64-${runner_mode}.err"
+  rc=$?
+  set -e
+  [[ "$rc" -eq 0 ]] || fail "a64 local bin (${runner_mode}) failed rc=$rc: $(cat "$tmp/a64-${runner_mode}.err")"
+  grep -qxF "HOME=${caller_home}" <<<"$out" || fail "a64 local bin (${runner_mode}) did not see caller HOME (got: $(grep '^HOME=' <<<"$out"))"
+  grep -qxF "TMPDIR=${caller_tmp}" <<<"$out" || fail "a64 local bin (${runner_mode}) did not see caller TMPDIR (got: $(grep '^TMPDIR=' <<<"$out"))"
+  grep -qxF "CALLER_VAR=from-caller-${runner_mode}" <<<"$out" || fail "a64 local bin (${runner_mode}) did not see caller variable (got: $(grep '^CALLER_VAR=' <<<"$out"))"
+  grep -qxF "PATH=${strict_proj}/node_modules/.bin:${caller_path}" <<<"$out" || fail "a64 local bin (${runner_mode}) PATH wrong (got: $(grep '^PATH=' <<<"$out"))"
+  grep -qxF "SAFE_GATE_FORGED=<unset>" <<<"$out" || fail "a64 local bin (${runner_mode}) leaked SAFE_GATE_FORGED (got: $(grep '^SAFE_GATE_FORGED=' <<<"$out"))"
+  grep -qxF "ARGS=--flag value" <<<"$out" || fail "a64 local bin (${runner_mode}) args wrong (got: $(grep '^ARGS=' <<<"$out"))"
+  grep -qF "${runner_mode} | envcheck@local | LOCAL_BIN | " "$strict_localbin_data/run/audit.log" || fail "a64 local bin (${runner_mode}) audit log missing"
+  grep -qF "bin=${strict_proj}/node_modules/.bin/envcheck" "$strict_localbin_data/run/audit.log" || fail "a64 local bin (${runner_mode}) audit log missing bin path"
+done
+
+# Non-zero exit code from the local bin is preserved under strict env.
+set +e
+(
+  cd "$strict_proj"
+  env -i \
+    PATH="$caller_path" \
+    HOME="$caller_home" \
+    TMPDIR="$caller_tmp" \
+    A64_CALLER_VAR="rc-check" \
+    A64_EXIT_CODE=42 \
+    "$strict_localbin_layout/safe-run" --runner-name npx envcheck
+) >/dev/null 2>"$tmp/a64-rc.err"
+rc=$?
+set -e
+[[ "$rc" -eq 42 ]] || fail "a64 local bin non-zero exit expected rc=42, got $rc: $(cat "$tmp/a64-rc.err")"
+pass "local bin (npx and bunx) restores caller env with node_modules/.bin prepended to PATH (ruling a64)"
+
 # ---------------------------------------------------------------------------
 # Host-side unknown-package audit preflight (Fibery #86)
 #
