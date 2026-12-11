@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **`safe run` (`npx`/`bunx` mode): a project's local `node_modules/.bin/<pkg>` runs with the caller's environment restored (ruling a64).** In `bin/safe-run`'s `LOCAL_BIN` branch (shared by `npm`/`npx` and `bun`/`bunx` runner modes), executing an already-installed local binary previously passed only the caller's `PATH` while keeping the B3 entry environment (`HOME=/dev/null`, `TMPDIR=/dev/null`, `LC_ALL=C`, caller variables stripped), breaking tools whose `#!/usr/bin/env node` hits a version-manager shim (e.g. `mise` refusing global config as untrusted under `HOME=/dev/null`). The `LOCAL_BIN` branch now prepends `${local_bin%/*}` to the caller's `PATH` via `safe_delegate_set` and execs the binary via `safe_exec_delegate`, matching `npm run` and `./node_modules/.bin/<pkg>`. Audit logging (`LOCAL_BIN`), exit codes, gate-internal variable stripping (`SAFE_GATE_*`, `SAFE_INSTALL_*`, `SAFE_REUSE_*`), and every other path (blocklist, `--no-install`, versioned/scoped specs, host-allow, sandbox, B3 entry) are unchanged. Tests: strict-env `npx` and `bunx` local-bin regression cases in `tests/run/safe_audit_integration.sh`.
+
 ## 1.79.0 - 2026-12-11
 
 - Upgrading to this release: what an operator has to know before the first command. On a machine where every tool is present and readable and no `NODE_OPTIONS` is set, nothing changes in what you type or are asked.

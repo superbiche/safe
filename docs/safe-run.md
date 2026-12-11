@@ -56,8 +56,10 @@ safe run --py312 ruff@0.17.5 -- --version
 2. `local bin`: a bare, unversioned name backed by `node_modules/.bin` in
    the current **or a parent** directory (npm's own bin resolution, so
    hoisted monorepo workspaces resolve their tools) runs the
-   already-installed local binary directly — nothing is fetched. Versioned
-   or scoped specs never use this tier.
+   already-installed local binary directly with the caller's environment
+   restored and that `.bin` directory prepended to `PATH` (matching
+   `npm run`) — nothing is fetched. Versioned or scoped specs never use
+   this tier.
 3. `host-allow`: execute the pinned version on the host with scripts suppressed where supported.
 4. `sandbox-known`: run in Podman without another prompt.
 5. `unknown`: prompt in a TTY; block in non-TTY.
