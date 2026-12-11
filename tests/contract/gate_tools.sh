@@ -44,9 +44,8 @@ for f in "${PROGRAMS[@]}" "${SCRIPTS[@]}"; do
   if lint_path_first "$mutant"; then fail "lint mutation: a command put before the PATH assignment in $f is not seen"; else pass "lint mutation: a command put before the PATH assignment in $f is seen"; fi
 done
 
-# Files covered by the out-variable caller-PATH accessor rule (ticket 2917).
-# uninstall.sh:353 is rewritten by ticket 2890 (lane A); switch the loops below to ALL_CODE once that lands.
-CALLER_PATH_CODE=(bin/safe bin/safe-audit bin/safe-run lib/gate-lib.sh install.sh)
+# Files covered by the out-variable caller-PATH accessor rule (ticket 2917): the programs, the library, the installer and the uninstaller.
+CALLER_PATH_CODE=("${ALL_CODE[@]}")
 
 # lint_caller_reads <file>: every line that reads SAFE_CALLER_PATH other than its assignment at the top and its out-variable accessor
 lint_caller_reads() {
@@ -63,9 +62,6 @@ for f in "${CALLER_PATH_CODE[@]}"; do
   { cat "$ROOT/$f"; printf '\nsafe_caller_path() { printf '\''%%s'\'' "${SAFE_CALLER_PATH-${PATH-}}"; }\n'; } > "$mutant_print"
   [[ -n "$(lint_caller_reads "$mutant_print")" ]] && pass "lint mutation: a printing safe_caller_path put in $f is seen" || fail "lint mutation: a printing safe_caller_path put in $f is not seen"
 done
-# uninstall.sh stays checked against arbitrary SAFE_CALLER_PATH reads while ticket 2890 (lane A) owns its line 20/353 rewrite
-out="$(grep -nE 'SAFE_CALLER_PATH' "$ROOT/uninstall.sh" | grep -vE '^[0-9]+:[[:space:]]*#' | grep -vE '^[0-9]+:(SAFE_CALLER_PATH="\$\{PATH-\}"|safe_caller_path\(\) \{ printf '\''%s'\'' "\$SAFE_CALLER_PATH"; \})$' || true)"
-if [[ -z "$out" ]]; then pass "lint: uninstall.sh reads SAFE_CALLER_PATH only in its assignment and accessor"; else printf '%s\n' "$out" >&2; fail "lint: uninstall.sh reads SAFE_CALLER_PATH outside its accessor"; fi
 # Every program, the library and the installer hold the exact same accessor definition
 accessor_want='safe_caller_path() { printf -v "$1" '\''%s'\'' "${SAFE_CALLER_PATH-${PATH-}}"; }'
 accessor_bad=""
@@ -73,7 +69,7 @@ for f in "${CALLER_PATH_CODE[@]}"; do
   def="$(grep -E '^safe_caller_path\(\)' "$ROOT/$f" || true)"
   [[ "$def" == "$accessor_want" ]] || accessor_bad+=" $f"
 done
-[[ -z "$accessor_bad" ]] && pass "lint: all five copies of safe_caller_path are byte-identical out-variable accessors" || fail "lint: safe_caller_path differs or is missing in:$accessor_bad"
+[[ -z "$accessor_bad" ]] && pass "lint: all six copies of safe_caller_path are byte-identical out-variable accessors" || fail "lint: safe_caller_path differs or is missing in:$accessor_bad"
 
 # lint_caller_path_subst <file>: no reader of the caller's PATH goes through a command substitution, a pipe, a here-string,
 # a no-argument call to safe_caller_path, or safe_caller_val/safe_caller_var PATH (ticket 2917).
@@ -118,7 +114,8 @@ done
 # lint_caller_path_sites <file>: the inventory, which is what holds. No scan of the text can say what bash will parse around a call, nor follow the value a call
 # filled into a later substitution. What can be held is the set of readers: every call of the accessor, by the function it stands in and the variable it fills,
 # against the list below. A reader that is added, moved, renamed or taken away fails here until the list says so, and a reader enters the list with its case in
-# section 4, which gives it a caller PATH that ends with a newline and reads the bytes it hands on. Section 4 has such a case for every entry.
+# section 4, which gives it a caller PATH that ends with a newline and reads the bytes it hands on. Section 4 has such a case for every entry of the five
+# files it drives; the uninstaller's reader has its case in tests/install/run.sh (case_uninstall_mise_shims_refuses_relative_path_entry).
 lint_caller_path_span() {
   awk '
     function scan(s,   i, n, c, two) {
@@ -263,6 +260,7 @@ declare -A CALLER_PATH_SITES=(
   [bin/safe-run]='safe_run_first_path_candidate:rest safe_run_real_manager:rest dispatch_run:caller_path _link_collect_targets:caller_path'
   [lib/gate-lib.sh]='safe_gate_resolve_real_into:_rr_rest safe_gate_exec_real:caller_path safe_gate_npm_delegate_run:caller_path'
   [install.sh]='resolve_real_go:rest -:_caller_path -:_lane_caller_path'
+  [uninstall.sh]='resolve_real_mise:_rm_rest'
 )
 caller_path_sites_of() { local got; got="$(lint_caller_path_sites "$1" | tr '\n' ' ')"; printf '%s' "${got% }"; }
 for f in "${CALLER_PATH_CODE[@]}"; do

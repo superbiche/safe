@@ -58,7 +58,7 @@ sig = "dedf99c72bcae18c"
 [[bindings]]
 doc = "docs/installation.md"
 target = "uninstall.sh"
-sig = "a069d7d81f0e7edc"
+sig = "aecb715d0adb08a6"
 
 [[bindings]]
 doc = "docs/integration-flows.md"
