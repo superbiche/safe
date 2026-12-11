@@ -359,9 +359,10 @@ esac
 # internal names this place held (an empty auditor path was "no auditor installed, skipping"; an inherited SAFE_REUSE_STAGING was a path removed at exit). A name that must stay is
 # on share/env.list; tests/contract/env_lint.py holds that every other SAFE_* name a program expands is assigned by it.
 # The caller's PATH has ONE reader per program (ticket 1682, B1); what is the caller's own — a delegate, a wrapper's resolution, the project's node — is looked
-# up through it. tests/contract/gate_tools.sh holds that nothing else reads SAFE_CALLER_PATH.
-safe_caller_path() { printf '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
-safe_caller_command_v() { PATH="$(safe_caller_path)" command -v "$1" 2>/dev/null || true; }
+# up through it. Hands the value back in the variable named by $1 so no reader goes through a command substitution and loses a trailing newline (ticket 2917).
+# tests/contract/gate_tools.sh holds that nothing else reads SAFE_CALLER_PATH.
+safe_caller_path() { printf -v "$1" '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
+safe_caller_command_v() { local _cp=""; safe_caller_path _cp; PATH="$_cp" command -v "$1" 2>/dev/null || true; }
 # The roots record (ticket 1682, B2): where safe reads and writes its configuration, stores, receipts, logs, caches and state is named by ONE file beside the dispatcher, `safe-roots`,
 # written by install.sh: `key=value` lines read by this loop and never sourced. No environment variable, no HOME and no XDG variable names a root. The reader is the same text in safe, safe-run
 # and safe-audit (tests/contract/drift.sh holds the copies byte-identical); each reads the record beside ITS OWN resolved directory ($1). An unreadable, malformed, linked or relative record is a

@@ -273,7 +273,8 @@ safe_gate_wrapper_marker_tool() {
 
 # The caller's PATH (ticket 1682, B1): the ONLY reader of SAFE_CALLER_PATH in this library. The gate runs under its own PATH (the system directories);
 # what is the caller's own — a delegate, the project's node — is looked up on, or run with, the PATH the caller had.
-safe_caller_path() { printf '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
+# Hands the value back in the variable named by $1 so no reader goes through a command substitution and loses a trailing newline (ticket 2917).
+safe_caller_path() { printf -v "$1" '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
 # Run a delegate (a program that is the caller's own) with the caller's PATH, so that it finds its own interpreter and helpers; the command is an
 # absolute path the gate resolved.
 safe_gate_as_delegate() {
@@ -284,7 +285,7 @@ safe_gate_as_delegate() {
 # First executable <tool> on PATH that is not one of our wrappers. For node
 # tools that is normally the version-manager shim (mise), which is what we
 # want: per-project tool versions keep resolving.
-# `read -a` drops a trailing empty field and reads no entry in an empty PATH, where a shell reads the current directory: a tool is
+# By default the lookup drops a trailing empty field and reads no entry in an empty PATH (matching what `read -a` did, without truncating at newlines; ticket 2917), where a shell reads the current directory: a tool is
 # never found through such an entry here. The manager's lookup (safe_gate_resolve_manager, ticket 2888) must see it to refuse it and
 # passes `every-entry`: every entry is then read as a shell reads it.
 #
@@ -313,14 +314,23 @@ safe_gate_resolve_real_into() {
   SAFE_GATE_UNCLASSIFIED_DISPLACED=0
   SAFE_GATE_RESOLVED_MANAGER_SHIM=0
 
+  safe_caller_path _rr_rest
   if [[ "${3:-}" == every-entry ]]; then
-    _rr_rest="$(safe_caller_path):"
+    _rr_rest="${_rr_rest}:"
     while [[ -n "${_rr_rest}" ]]; do
       _rr_dirs+=("${_rr_rest%%:*}")
       _rr_rest="${_rr_rest#*:}"
     done
   else
-    IFS=':' read -r -a _rr_dirs <<< "$(safe_caller_path)"
+    while [[ -n "${_rr_rest}" ]]; do
+      if [[ "${_rr_rest}" == *:* ]]; then
+        _rr_dirs+=("${_rr_rest%%:*}")
+        _rr_rest="${_rr_rest#*:}"
+      else
+        _rr_dirs+=("${_rr_rest}")
+        _rr_rest=""
+      fi
+    done
   fi
   for _rr_dir in "${_rr_dirs[@]}"; do
     [[ -n "$_rr_dir" ]] || _rr_dir="."
@@ -556,13 +566,13 @@ safe_gate_exec_real() {
 
   # From here the delegate is the only program to run: `env` is resolved NOW, under the gate's own PATH, and the delegate gets the environment the caller had, as it came
   # (safe_caller_env_restore: the PATH the caller had, every name the entry removed, the scanner adapter on top).
-  local env_exe
+  local env_exe caller_path=""
   env_exe="$(command -v env)" || exit 127
-  safe_caller_env_restore delegate
   if [[ -n "${route_node_dir}" ]]; then
-    PATH="${route_node_dir}${PATH:+:${PATH}}"
-    export PATH
+    safe_caller_path caller_path
+    safe_delegate_set PATH "${route_node_dir}${caller_path:+:${caller_path}}"
   fi
+  safe_caller_env_restore delegate
 
   # Environment names that are not valid shell identifiers (npm accepts
   # hyphenated npm_config_* keys) cannot be unset from bash: the scrub
@@ -5596,14 +5606,15 @@ safe_gate_npm_delegate_run() {
     safe_gate_npm_scrub_script_env
     safe_gate_prepare_delegate_env
     local -a launch=() env_u=()
-    local scrub_name node_dir=""
+    local scrub_name node_dir="" caller_path=""
     for scrub_name in ${SAFE_GATE_ENV_SCRUB[@]+"${SAFE_GATE_ENV_SCRUB[@]}"}; do env_u+=(-u "${scrub_name}"); done
     (( ${#env_u[@]} == 0 )) || launch=("$(command -v env)" "${env_u[@]}")
     if (( pinned )); then
-      # A launcher started as it is: the Node the route holds for it comes first on its PATH, set once the caller's
-      # environment is back (one bash, as for an argv0).
+      # A launcher started as it is: the Node the route holds for it comes first on its PATH, built through the accessor
+      # (no command substitution, so a trailing newline stays; ticket 2917) and set in the delegate's environment copy.
       if node_dir="$(safe_gate_npm_route_node_dir)"; then
-        launch+=("${BASH}" --norc --noprofile -p -c 'PATH="$1${PATH:+:${PATH}}"; export PATH; shift; exec "$@"' safe-gate "${node_dir}")
+        safe_caller_path caller_path
+        safe_delegate_set PATH "${node_dir}${caller_path:+:${caller_path}}"
       fi
       launch+=("${SAFE_GATE_NPM_ROUTE_RUN[@]}")
     elif [[ -n "${argv0}" ]]; then

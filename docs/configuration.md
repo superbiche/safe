@@ -75,7 +75,7 @@ installation. The directories of configuration and stores are not the environmen
 ### What the gate looks up, and where
 
 The programs run under a PATH of their own, `/usr/bin:/bin`, and the PATH the caller had is kept aside: it is read by
-one named function per program (`safe_caller_path`) and by nothing else. `share/tools.list` (installed beside the dispatcher as
+one named out-variable accessor per program (`safe_caller_path <var>`, never through a command substitution, so trailing newlines are preserved byte for byte and never collapse into an empty entry; ticket 2917) and by nothing else. `share/tools.list` (installed beside the dispatcher as
 `safe-tools.list`) is the one list of the tools safe runs, each with a class:
 
 | class | looked up | tools |

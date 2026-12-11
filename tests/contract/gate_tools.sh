@@ -44,37 +44,280 @@ for f in "${PROGRAMS[@]}" "${SCRIPTS[@]}"; do
   if lint_path_first "$mutant"; then fail "lint mutation: a command put before the PATH assignment in $f is not seen"; else pass "lint mutation: a command put before the PATH assignment in $f is seen"; fi
 done
 
-# lint_caller_reads <file>: every line that reads SAFE_CALLER_PATH other than its assignment/export at the top and its accessor
+# Files covered by the out-variable caller-PATH accessor rule (ticket 2917).
+# uninstall.sh:353 is rewritten by ticket 2890 (lane A); switch the loops below to ALL_CODE once that lands.
+CALLER_PATH_CODE=(bin/safe bin/safe-audit bin/safe-run lib/gate-lib.sh install.sh)
+
+# lint_caller_reads <file>: every line that reads SAFE_CALLER_PATH other than its assignment at the top and its out-variable accessor
 lint_caller_reads() {
   grep -nE 'SAFE_CALLER_PATH' "$1" | grep -vE '^[0-9]+:[[:space:]]*#' \
-    | grep -vE '^[0-9]+:(SAFE_CALLER_PATH="\$\{(SAFE_CALLER_PATH-\$\{PATH-\}|PATH-)\}"|export SAFE_CALLER_PATH|safe_caller_path\(\) \{ printf )' || true
+    | grep -vE '^[0-9]+:(SAFE_CALLER_PATH="\$\{PATH-\}"|safe_caller_path\(\) \{ printf -v "\$1" '\''%s'\'' "\$\{SAFE_CALLER_PATH-\$\{PATH-\}\}"; \})$' || true
 }
-for f in "${ALL_CODE[@]}"; do
+for f in "${CALLER_PATH_CODE[@]}"; do
   out="$(lint_caller_reads "$ROOT/$f")"
-  if [[ -z "$out" ]]; then pass "lint: $f reads the caller's PATH only in its accessor"; else printf '%s\n' "$out" >&2; fail "lint: $f reads SAFE_CALLER_PATH outside its accessor"; fi
+  if [[ -z "$out" ]]; then pass "lint: $f reads the caller's PATH only in its out-variable accessor"; else printf '%s\n' "$out" >&2; fail "lint: $f reads SAFE_CALLER_PATH outside its accessor"; fi
   mutant="$TEST_ROOT/callerread-$(basename "$f")"
   { cat "$ROOT/$f"; printf '\nx="$SAFE_CALLER_PATH"\n'; } > "$mutant"
   [[ -n "$(lint_caller_reads "$mutant")" ]] && pass "lint mutation: a read of the caller's PATH put in $f is seen" || fail "lint mutation: a read of the caller's PATH put in $f is not seen"
+  mutant_print="$TEST_ROOT/callerread-print-$(basename "$f")"
+  { cat "$ROOT/$f"; printf '\nsafe_caller_path() { printf '\''%%s'\'' "${SAFE_CALLER_PATH-${PATH-}}"; }\n'; } > "$mutant_print"
+  [[ -n "$(lint_caller_reads "$mutant_print")" ]] && pass "lint mutation: a printing safe_caller_path put in $f is seen" || fail "lint mutation: a printing safe_caller_path put in $f is not seen"
+done
+# uninstall.sh stays checked against arbitrary SAFE_CALLER_PATH reads while ticket 2890 (lane A) owns its line 20/353 rewrite
+out="$(grep -nE 'SAFE_CALLER_PATH' "$ROOT/uninstall.sh" | grep -vE '^[0-9]+:[[:space:]]*#' | grep -vE '^[0-9]+:(SAFE_CALLER_PATH="\$\{PATH-\}"|safe_caller_path\(\) \{ printf '\''%s'\'' "\$SAFE_CALLER_PATH"; \})$' || true)"
+if [[ -z "$out" ]]; then pass "lint: uninstall.sh reads SAFE_CALLER_PATH only in its assignment and accessor"; else printf '%s\n' "$out" >&2; fail "lint: uninstall.sh reads SAFE_CALLER_PATH outside its accessor"; fi
+# Every program, the library and the installer hold the exact same accessor definition
+accessor_want='safe_caller_path() { printf -v "$1" '\''%s'\'' "${SAFE_CALLER_PATH-${PATH-}}"; }'
+accessor_bad=""
+for f in "${CALLER_PATH_CODE[@]}"; do
+  def="$(grep -E '^safe_caller_path\(\)' "$ROOT/$f" || true)"
+  [[ "$def" == "$accessor_want" ]] || accessor_bad+=" $f"
+done
+[[ -z "$accessor_bad" ]] && pass "lint: all five copies of safe_caller_path are byte-identical out-variable accessors" || fail "lint: safe_caller_path differs or is missing in:$accessor_bad"
+
+# lint_caller_path_subst <file>: no reader of the caller's PATH goes through a command substitution, a pipe, a here-string,
+# a no-argument call to safe_caller_path, or safe_caller_val/safe_caller_var PATH (ticket 2917).
+cmdv_want='safe_caller_command_v() { local _cp=""; safe_caller_path _cp; PATH="$_cp" command -v "$1" 2>/dev/null || true; }'
+lint_caller_path_subst() {
+  local clean call_re='^[[:space:]]*safe_caller_path[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*(#.*)?$'
+  clean="$(grep -nE 'safe_caller_path|safe_caller_(val|var)[[:space:]]+["'\'']?PATH\b' "$1" | grep -vE '^[0-9]+:[[:space:]]*#' || true)"
+  [[ -n "$clean" ]] || return 0
+  printf '%s\n' "$clean" | while IFS= read -r hit; do
+    local body="${hit#*:}"
+    if [[ "$body" == "$accessor_want" || "$body" == "$cmdv_want" ]]; then continue; fi
+    if [[ "$body" =~ $call_re ]]; then continue; fi
+    printf '%s\n' "$hit"
+  done || true
+}
+for f in "${CALLER_PATH_CODE[@]}"; do
+  out="$(lint_caller_path_subst "$ROOT/$f")"
+  if [[ -z "$out" ]]; then pass "lint: $f never reads the caller's PATH through a command substitution or pipe"; else printf '%s\n' "$out" >&2; fail "lint: $f reads the caller's PATH through a substitution or non-accessor form"; fi
+done
+for bad_line in \
+  'x="$(safe_caller_path)"' \
+  'x="`safe_caller_path`"' \
+  'PATH="$(safe_caller_path)" type -P npm' \
+  'IFS=: read -r -a d <<< "$(safe_caller_path)"' \
+  'safe_caller_path | cat' \
+  'x="$(safe_caller_val PATH)"' \
+  'x="$(safe_caller_var PATH)"'; do
+  mutant="$TEST_ROOT/caller-subst-mutant"
+  { cat "$ROOT/bin/safe"; printf '\n%s\n' "$bad_line"; } > "$mutant"
+  [[ -n "$(lint_caller_path_subst "$mutant")" ]] && pass "lint mutation: '$bad_line' is seen" || fail "lint mutation: '$bad_line' is not seen"
 done
 
+# The rule above reads one line at a time. Three more follow (ticket 2917, review F1 and G1).
+# lint_caller_path_span <file>: a help for the plain forms, not a parser. It reports a call of the accessor that stands inside a substitution opened on an earlier
+# line: $( ... ), <( ... ), >( ... ) or a backquote pair still open where the call comes. Such a call is alone on its line and passes the rule above, and the
+# substitution around it then prints the value and loses its trailing newlines. A block starts at a function header in column 0 and ends at a closing brace in
+# column 0. Parentheses are counted only inside an open substitution, and a `case` inside one holds it open to the end of the block. It reads no quote, no comment
+# and no here-document: a parenthesis inside one of them can end a span early (a miss), and a `case` inside a substitution that closed can report a call after it
+# (a false alarm). Nothing rests on this rule alone.
+# lint_caller_env_path <file>: no line names the PATH entry of the caller's environment copy (SAFE_CALLER_ENV[PATH], quoted or not). The copy is written through
+# safe_delegate_set and handed back whole by the restore; nothing reads that entry by name.
+# lint_caller_path_sites <file>: the inventory, which is what holds. No scan of the text can say what bash will parse around a call, nor follow the value a call
+# filled into a later substitution. What can be held is the set of readers: every call of the accessor, by the function it stands in and the variable it fills,
+# against the list below. A reader that is added, moved, renamed or taken away fails here until the list says so, and a reader enters the list with its case in
+# section 4, which gives it a caller PATH that ends with a newline and reads the bytes it hands on. Section 4 has such a case for every entry.
+lint_caller_path_span() {
+  awk '
+    function scan(s,   i, n, c, two) {
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c == "\\") { i++; continue }
+        if (c == "`") { bq = !bq; continue }
+        if (depth == 0) {
+          two = substr(s, i, 2)
+          if (two == "$(" || two == "<(" || two == ">(") { depth = 1; i++ }
+        } else if (c == "(") depth++
+        else if (c == ")") { if (!(held && depth == 1)) depth-- }
+      }
+    }
+    /^[A-Za-z_][A-Za-z0-9_]*\(\)[[:space:]]*[{(]/ || /^\}/ { depth = 0; bq = 0; held = 0 }
+    /^[[:space:]]*#/ { next }
+    {
+      if ((depth > 0 || bq) && $0 ~ /^[[:space:]]*safe_caller_path[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*(#.*)?$/) print NR ":" $0
+      if ((depth > 0 || bq) && $0 ~ /(^|[^A-Za-z0-9_])case[[:space:]]/) held = 1
+      scan($0)
+      if (depth > 0 && $0 ~ /(^|[^A-Za-z0-9_])case[[:space:]]/) held = 1
+      if (depth == 0 && !bq) held = 0
+    }
+  ' "$1"
+}
+lint_caller_env_path() {
+  grep -nE 'SAFE_CALLER_ENV\[[[:space:]]*\$?["'\'']?PATH["'\'']?[[:space:]]*\]' "$1" | grep -vE '^[0-9]+:[[:space:]]*#' || true
+}
+for f in "${CALLER_PATH_CODE[@]}"; do
+  out="$(lint_caller_path_span "$ROOT/$f")"
+  if [[ -z "$out" ]]; then pass "lint: $f calls the accessor inside no substitution opened on an earlier line"; else printf '%s\n' "$out" >&2; fail "lint: $f calls safe_caller_path inside a substitution that spans lines"; fi
+  out="$(lint_caller_env_path "$ROOT/$f")"
+  if [[ -z "$out" ]]; then pass "lint: $f names the PATH entry of the caller's environment copy nowhere"; else printf '%s\n' "$out" >&2; fail "lint: $f reads SAFE_CALLER_ENV[PATH] by name"; fi
+done
+span_mutant() { # $1 seen|clean, $2 what the mutant is; the mutant's text on stdin, put after the dispatcher
+  local mutant="$TEST_ROOT/caller-span-mutant" got
+  { cat "$ROOT/bin/safe"; printf '\n'; cat; } > "$mutant"
+  got="$(lint_caller_path_span "$mutant")"
+  case "$1" in
+    seen) [[ -n "$got" ]] && pass "lint mutation: the accessor called inside $2 is seen" || fail "lint mutation: the accessor called inside $2 is not seen" ;;
+    clean) [[ -z "$got" ]] && pass "lint control: the accessor called $2 is not taken for a call inside a substitution" || { printf '%s\n' "$got" >&2; fail "lint control: the accessor called $2 is taken for a call inside a substitution"; } ;;
+  esac
+}
+span_mutant seen 'a command substitution that spans lines (review F1)' <<'MUTANT'
+span_mutant_reader() {
+  caller_path="$(
+    safe_caller_path caller_path
+    printf '%s' "$caller_path"
+  )"
+}
+MUTANT
+span_mutant seen 'a process substitution that spans lines' <<'MUTANT'
+span_mutant_reader() {
+  mapfile -t dirs < <(
+    safe_caller_path caller_path
+    printf '%s\n' "$caller_path"
+  )
+}
+MUTANT
+span_mutant seen 'a backquote substitution that spans lines' <<'MUTANT'
+span_mutant_reader() {
+  caller_path=`
+    safe_caller_path caller_path
+    printf '%s' "$caller_path"
+  `
+}
+MUTANT
+span_mutant seen 'a substitution that holds a case before the call' <<'MUTANT'
+span_mutant_reader() {
+  caller_path="$(
+    case "$1" in
+      a) printf a ;;
+      *) printf b ;;
+    esac
+    safe_caller_path caller_path
+    printf '%s' "$caller_path"
+  )"
+}
+MUTANT
+span_mutant seen 'a substitution left open after an inner one closed' <<'MUTANT'
+span_mutant_reader() {
+  caller_path="$(printf '%s' "$(printf a)"
+    safe_caller_path caller_path
+    printf '%s' "$caller_path"
+  )"
+}
+MUTANT
+span_mutant clean 'before a substitution that spans lines' <<'MUTANT'
+span_mutant_reader() {
+  safe_caller_path caller_path
+  out="$(
+    printf a
+  )"
+}
+MUTANT
+span_mutant clean 'after a substitution that spans lines and closed' <<'MUTANT'
+span_mutant_reader() {
+  out="$(jq -r '
+    .a | select(.b)
+  ' <<<"$doc")"
+  safe_caller_path caller_path
+}
+MUTANT
+span_mutant clean 'after the arms of a case that hold one-line substitutions' <<'MUTANT'
+span_mutant_reader() {
+  case "$1" in
+    probed) out="$(printf a)" ;;
+    *) out="$(printf b)" ;;
+  esac
+  safe_caller_path caller_path
+}
+MUTANT
+for bad_line in \
+  'x="$(printf '\''%s'\'' "${SAFE_CALLER_ENV[PATH]}")"' \
+  'x="${SAFE_CALLER_ENV["PATH"]}"' \
+  'x="${SAFE_CALLER_ENV['\''PATH'\'']}"'; do
+  mutant="$TEST_ROOT/caller-env-path-mutant"
+  { cat "$ROOT/bin/safe"; printf '\n%s\n' "$bad_line"; } > "$mutant"
+  [[ -n "$(lint_caller_env_path "$mutant")" ]] && pass "lint mutation: '$bad_line' is seen" || fail "lint mutation: '$bad_line' is not seen"
+done
+lint_caller_path_sites() {
+  awk '
+    { here = fn }
+    /^[A-Za-z_][A-Za-z0-9_]*\(\)[[:space:]]*[{(]/ {
+      here = $0; sub(/\(\).*/, "", here)
+      fn = ($0 ~ /\}[[:space:]]*$/) ? "-" : here
+    }
+    /^\}/ { fn = "-"; here = "-" }
+    /^[[:space:]]*#/ { next }
+    match($0, /(^|[^A-Za-z0-9_])safe_caller_path[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/) {
+      s = substr($0, RSTART, RLENGTH)
+      sub(/^.*safe_caller_path[[:space:]]+/, "", s)
+      print (here == "" ? "-" : here) ":" s
+    }
+  ' "$1"
+}
+# <function>:<variable>, in the order of the file; "-" is the top level. Each entry has its case in section 4 (named there by the reader's program).
+declare -A CALLER_PATH_SITES=(
+  [bin/safe]='safe_caller_command_v:_cp'
+  [bin/safe-audit]='resolve_local_tool:caller_path safe_tool_exec:caller_path private_real_tool:rest tools_report_command:caller_path'
+  [bin/safe-run]='safe_run_first_path_candidate:rest safe_run_real_manager:rest dispatch_run:caller_path _link_collect_targets:caller_path'
+  [lib/gate-lib.sh]='safe_gate_resolve_real_into:_rr_rest safe_gate_exec_real:caller_path safe_gate_npm_delegate_run:caller_path'
+  [install.sh]='resolve_real_go:rest -:_caller_path -:_lane_caller_path'
+)
+caller_path_sites_of() { local got; got="$(lint_caller_path_sites "$1" | tr '\n' ' ')"; printf '%s' "${got% }"; }
+for f in "${CALLER_PATH_CODE[@]}"; do
+  out="$(caller_path_sites_of "$ROOT/$f")"
+  if [[ "$out" == "${CALLER_PATH_SITES[$f]}" ]]; then pass "lint: $f calls the accessor exactly where the inventory says"
+  else fail "lint: the calls of safe_caller_path in $f are not the inventory's: got '$out', the list holds '${CALLER_PATH_SITES[$f]}' (a new reader needs its case in section 4)"; fi
+done
+sites_mutant() { # $1 what the mutant is; the mutant's text on stdin, put after bin/safe-run
+  local mutant="$TEST_ROOT/caller-sites-mutant"
+  { cat "$ROOT/bin/safe-run"; printf '\n'; cat; } > "$mutant"
+  [[ "$(caller_path_sites_of "$mutant")" != "${CALLER_PATH_SITES[bin/safe-run]}" ]] && pass "lint mutation: $1 is seen by the inventory" || fail "lint mutation: $1 is not seen by the inventory"
+}
+sites_mutant 'a new reader inside a substitution whose first line holds a quoted parenthesis (review G1)' <<'MUTANT'
+sites_mutant_reader() {
+  caller_path="$( [[ "$mode" == ')' ]] || true
+    safe_caller_path caller_path
+    printf '%s' "$caller_path"
+  )"
+}
+MUTANT
+sites_mutant 'a new reader inside a substitution that holds a here-document and a comment with parentheses' <<'MUTANT'
+sites_mutant_reader() {
+  caller_path="$(cat <<TEXT
+a ) b
+TEXT
+    safe_caller_path caller_path # )
+    printf '%s' "$caller_path"
+  )"
+}
+MUTANT
+sites_mutant 'a new reader after a group that closes in column 0' <<'MUTANT'
+{
+  :
+}
+caller_path="$(
+  safe_caller_path caller_path
+  printf '%s' "$caller_path"
+)"
+MUTANT
+sites_mutant 'a new reader written on one line with other commands' <<'MUTANT'
+sites_mutant_reader() { local p=""; safe_caller_path p; printf '%s' "$p"; }
+MUTANT
+mutant="$TEST_ROOT/caller-sites-mutant"
+grep -vE '^[[:space:]]*safe_caller_path caller_path$' "$ROOT/bin/safe-run" > "$mutant"
+[[ "$(caller_path_sites_of "$mutant")" != "${CALLER_PATH_SITES[bin/safe-run]}" ]] && pass "lint mutation: a reader taken away is seen by the inventory" || fail "lint mutation: a reader taken away is not seen by the inventory"
+sed -E 's/^([[:space:]]*)safe_caller_path rest$/\1safe_caller_path other/' "$ROOT/bin/safe-run" > "$mutant"
+[[ "$(caller_path_sites_of "$mutant")" != "${CALLER_PATH_SITES[bin/safe-run]}" ]] && pass "lint mutation: a reader that fills another variable is seen by the inventory" || fail "lint mutation: a reader that fills another variable is not seen by the inventory"
+
 # lint_path_reads <file>: no program reads the PATH it was started with as a lookup path: `$PATH` / `${PATH` appears only where it names the caller's PATH (the accessor,
-# the block), in text sent to a remote or login shell (a script, a ssh string, a jq program), in the text of the generated mise wrapper (it runs as the
+# the assignment), in text sent to a remote or login shell (a script, a ssh string, a jq program), in the text of the generated mise wrapper (it runs as the
 # caller's own shim and walks the caller's PATH for the real manager: `__p="${PATH-}:"`, ticket 2888), or in a comment.
-# Two lines more, whole and as they are (ticket 2881): where the Node an older npm route holds for a launcher is put first on
-# the PATH the delegate is given back. Each reads PATH once the caller's environment is restored (after
-# safe_caller_env_restore delegate; in the text of the bash that starts a launcher's run), so what it reads is the caller's
-# PATH, in its place, and nothing is looked up through it by the gate. Built from the accessor instead, the value went
-# through a command substitution and lost a trailing newline: a PATH whose last entry is a directory named by a newline then
-# ended in an empty entry, the current directory (the check after the third review, F5). A line close to one of them is seen.
-IFS= read -r -d '' PATH_READS_HELD_NODE <<'LINES' || true
-    PATH="${route_node_dir}${PATH:+:${PATH}}"
-        launch+=("${BASH}" --norc --noprofile -p -c 'PATH="$1${PATH:+:${PATH}}"; export PATH; shift; exec "$@"' safe-gate "${node_dir}")
-LINES
+# The two direct `$PATH` reads admitted for ticket 2881 now go through the out-variable accessor and their exemption is removed (ticket 2917).
 lint_path_reads() {
-  local hit
   grep -nE '\$\{?PATH\b' "$1" | grep -vE '^[0-9]+:[[:space:]]*#' \
-    | grep -vE 'SAFE_CALLER_PATH|DETECT_EXTRA|ssh_batch|run_machine_capture|PATH="\$scanner_dir:\$PATH"|repair: PATH=|^[0-9]+:  __p="\$\{PATH-\}:"$' \
-    | while IFS= read -r hit; do grep -qxF -- "${hit#*:}" <<<"${PATH_READS_HELD_NODE}" || printf '%s\n' "$hit"; done || true
+    | grep -vE 'SAFE_CALLER_PATH|DETECT_EXTRA|ssh_batch|run_machine_capture|PATH="\$scanner_dir:\$PATH"|repair: PATH=|^[0-9]+:  __p="\$\{PATH-\}:"$' || true
 }
 for f in "${ALL_CODE[@]}"; do
   out="$(lint_path_reads "$ROOT/$f")"
@@ -83,9 +326,12 @@ for f in "${ALL_CODE[@]}"; do
   { cat "$ROOT/$f"; printf '\nx="$PATH:/opt"\n'; } > "$mutant"
   [[ -n "$(lint_path_reads "$mutant")" ]] && pass "lint mutation: a read of \$PATH put in $f is seen" || fail "lint mutation: a read of \$PATH put in $f is not seen"
 done
-mutant="$TEST_ROOT/pathread-near-admitted"
-printf '    PATH="${route_node_dir}${PATH:+:${PATH}}:/opt"\n  PATH="${route_node_dir}${PATH:+:${PATH}}"\n' > "$mutant"
-[[ "$(lint_path_reads "$mutant" | wc -l)" -eq 2 ]] && pass "lint mutation: a line close to an admitted read of \$PATH is seen" || fail "lint mutation: a line close to an admitted read of \$PATH is not seen"
+mutant="$TEST_ROOT/pathread-former-2881"
+cat > "$mutant" <<'MUTANT'
+    PATH="${route_node_dir}${PATH:+:${PATH}}"
+        launch+=("${BASH}" --norc --noprofile -p -c 'PATH="$1${PATH:+:${PATH}}"; export PATH; shift; exec "$@"' safe-gate "${node_dir}")
+MUTANT
+[[ "$(lint_path_reads "$mutant" | wc -l)" -eq 2 ]] && pass "lint mutation: both former ticket-2881 direct reads of \$PATH are now seen" || fail "lint mutation: former ticket-2881 direct reads of \$PATH are not seen"
 
 # the constants: SAFE_SYSTEM_PATH is assigned once per program, to the two system directories; the floor is assigned once
 for f in "${SCRIPTS[@]}"; do
@@ -632,5 +878,318 @@ elif [[ "${SAFE_TEST_STRICT:-}" == 1 ]]; then fail "no node and SAFE_TEST_STRICT
 else pass "the adapter's deadline (SKIPPED: no node)"; fi
 
 # (the library's two shell hops are driven by tests/contract/gate_interpreter.sh, section 4, under every vector)
+
+# ---- 4. the caller's PATH preserves trailing newlines everywhere (ticket 2917) ------------------------------------------------------------------
+# Every reader of the caller's PATH (built PATH for a started program; lookup on the caller's PATH) receives the exact bytes of
+# the caller's PATH: a directory named by a trailing newline (or two) never loses its newline and turns into an empty entry (CWD).
+# Controls (trailing colon, empty PATH, unset PATH) behave identically to the base. Terminal cases hold with and without CLAUDECODE=1.
+NL_ROOT="$TEST_ROOT/nl-path"
+NL_CWD="$NL_ROOT/cwd"
+NL_OTHER="$NL_ROOT/other"
+NL_EMPTY="$NL_ROOT/empty"
+NL_ABSNL="$NL_ROOT/absnl/"$'\n'
+NL_OPHOME="$NL_ROOT/ophome"
+NL_PROBE="$NL_ROOT/probe"
+mkdir -p "$NL_CWD" "$NL_CWD/"$'\n' "$NL_CWD/"$'\n\n' "$NL_OTHER" "$NL_EMPTY" "$NL_ABSNL" "$NL_OPHOME" "$NL_PROBE"
+
+# Logging fake programs in CWD (must neither be found nor started when PATH ends in a newline-named directory)
+for _t in npm npx mise osv-scanner pip-audit cargo go; do
+  cat > "$NL_CWD/$_t" <<'FAKE'
+#!/usr/bin/bash
+printf 'CWD_FAKE %s\n' "${0##*/}" >> "${0%/*}/cwd-ran.log"
+exit 0
+FAKE
+  chmod +x "$NL_CWD/$_t"
+done
+# Decoy tools in the parent of NL_ABSNL and real tools inside NL_ABSNL (catching any truncation at '\n', including read -a)
+for _t in npm mise go; do
+  cat > "$NL_ROOT/absnl/$_t" <<'FAKE'
+#!/usr/bin/bash
+printf 'DECOY %s\n' "${0##*/}" >> "${0%/*}/decoy-ran.log"
+exit 0
+FAKE
+  chmod +x "$NL_ROOT/absnl/$_t"
+  cat > "$NL_ABSNL/$_t" <<'FAKE'
+#!/usr/bin/bash
+printf '%q\n' "$PATH"
+FAKE
+  chmod +x "$NL_ABSNL/$_t"
+done
+
+# Probed scanner and delegate stubs that record the exact PATH (printf %q) they received
+cat > "$NL_PROBE/osv-scanner" <<'FAKE'
+#!/usr/bin/bash
+case "${1:-}" in --version|version) printf 'osv-scanner 1.0.0\n'; exit 0 ;; esac
+printf '{"results":[]}\n'
+FAKE
+cat > "$NL_PROBE/syft" <<'FAKE'
+#!/usr/bin/bash
+case "${1:-}" in --version|version) printf 'syft 1.0.0\n'; exit 0 ;; esac
+printf '{"bomFormat":"CycloneDX","specVersion":"1.5","components":[]}\n'
+FAKE
+cat > "$NL_PROBE/grype" <<'FAKE'
+#!/usr/bin/bash
+case "$*" in
+  *"--version"*|version*) printf 'grype 1.0.0\n' ;;
+  *"db status"*) printf '{"schemaVersion":"6","built":"2099-01-01T00:00:00Z","valid":true}\n' ;;
+  *"db update"*) ;;
+  *) printf '{"matches":[]}\n' ;;
+esac
+FAKE
+cat > "$NL_PROBE/govulncheck" <<'FAKE'
+#!/usr/bin/bash
+printf '%q\n' "$PATH" >> "${0%/*}/govuln-path.log"
+printf '{"config":{"protocol_version":"v1.0.0"}}\n'
+FAKE
+cat > "$NL_OTHER/npm" <<'FAKE'
+#!/usr/bin/bash
+printf '%q\n' "$PATH" >> "${0%/*}/npm-path.log"
+printf '{}\n'
+FAKE
+chmod +x "$NL_PROBE/osv-scanner" "$NL_PROBE/syft" "$NL_PROBE/grype" "$NL_PROBE/govulncheck" "$NL_OTHER/npm"
+
+NL_LAY="$(safe_test_layout "$ROOT" "$NL_ROOT/layout" --strict-env --probe-dir "$NL_PROBE" --roots-under "$NL_ROOT/roots" --operator-home "$NL_OPHOME")"
+
+# 4a. Built PATH for a started program: bin/safe-run:1961 (local project bin via npx)
+NL_RUNPROJ="$NL_ROOT/runproj"
+mkdir -p "$NL_RUNPROJ/node_modules/.bin" "$NL_RUNPROJ/"$'\n' "$NL_RUNPROJ/"$'\n\n'
+cat > "$NL_RUNPROJ/node_modules/.bin/mytool" <<'FAKE'
+#!/usr/bin/bash
+printf '%q\n' "$PATH"
+FAKE
+chmod +x "$NL_RUNPROJ/node_modules/.bin/mytool"
+ln -sf "$NL_LAY/safe-run" "$NL_ROOT/npx"
+for _cc in "" "CLAUDECODE=1"; do
+  _lbl="${_cc:-no-agent}"
+  for _tail in $'\n' $'\n\n'; do
+    _p="$NL_OTHER:$_tail"
+    _want="$(printf '%q' "$NL_RUNPROJ/node_modules/.bin:$_p")"
+    _got="$(cd "$NL_RUNPROJ" && env -i HOME="$NL_OPHOME" PATH="$_p" ${_cc:+"$_cc"} "$NL_ROOT/npx" mytool 2>/dev/null)"
+    [[ "$_got" == "$_want" ]] && pass "safe-run local_bin PATH ($_lbl, ${#_tail} trailing LF): exact bytes preserved" \
+      || fail "safe-run local_bin PATH ($_lbl, ${#_tail} trailing LF): got '$_got' want '$_want'"
+  done
+done
+# Controls for bin/safe-run:1961 (trailing colon, empty PATH, unset PATH)
+_got_c="$(cd "$NL_RUNPROJ" && env -i HOME="$NL_OPHOME" PATH="$NL_OTHER:" "$NL_ROOT/npx" mytool 2>/dev/null)"
+_got_e="$(cd "$NL_RUNPROJ" && env -i HOME="$NL_OPHOME" PATH="" "$NL_ROOT/npx" mytool 2>/dev/null)"
+_got_u="$(cd "$NL_RUNPROJ" && env -i HOME="$NL_OPHOME" "$NL_ROOT/npx" mytool 2>/dev/null)"
+[[ "$_got_c" == "$(printf '%q' "$NL_RUNPROJ/node_modules/.bin:$NL_OTHER:")" \
+   && "$_got_e" == "$(printf '%q' "$NL_RUNPROJ/node_modules/.bin:")" \
+   && "$_got_u" == "$NL_RUNPROJ/node_modules/.bin:"* ]] \
+  && pass "safe-run local_bin PATH controls (trailing colon, empty, unset): match base" \
+  || fail "safe-run local_bin PATH controls: colon='$_got_c' empty='$_got_e' unset='$_got_u'"
+
+# 4b. Built PATH for a started program: bin/safe-audit:1213 (probed scanner via govulncheck) and :1214 (delegate tool via npm) in real repo-audit
+NL_AUDPROJ="$NL_ROOT/audproj"
+mkdir -p "$NL_AUDPROJ" "$NL_AUDPROJ/"$'\n' "$NL_AUDPROJ/"$'\n\n'
+printf '{"name":"nl-proj","version":"1.0.0"}\n' > "$NL_AUDPROJ/package.json"
+printf '{"name":"nl-proj","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"nl-proj","version":"1.0.0"}}}\n' > "$NL_AUDPROJ/package-lock.json"
+printf 'module example.test/nl\n\ngo 1.22\n' > "$NL_AUDPROJ/go.mod"
+cp "$NL_CWD/npm" "$NL_AUDPROJ/npm"; cp "$NL_CWD/go" "$NL_AUDPROJ/go"
+_probe_path="$NL_PROBE:$NL_OPHOME/.local/bin:$NL_OPHOME/.npm-global/bin:$NL_OPHOME/go/bin:$NL_OPHOME/.cargo/bin:$NL_OPHOME/.local/share/mise/shims"
+for _cc in "" "CLAUDECODE=1"; do
+  _lbl="${_cc:-no-agent}"
+  for _tail in $'\n' $'\n\n'; do
+    _p="$NL_OTHER:$_tail"
+    : > "$NL_PROBE/govuln-path.log"; : > "$NL_OTHER/npm-path.log"; rm -f "$NL_AUDPROJ/cwd-ran.log"
+    ( cd "$NL_AUDPROJ" && env -i HOME="$NL_OPHOME" PATH="$_p" ${_cc:+"$_cc"} "$NL_LAY/safe-audit" repo-audit . --deps-only --no-cache --allow-missing-tools --result-out "$NL_ROOT/ra.json" ) >/dev/null 2>&1 || true
+    _want_probed="$(printf '%q' "$_probe_path:/usr/bin:/bin:$_p")"
+    _want_delegate="$(printf '%q' "$_p:$_probe_path:/usr/bin:/bin")"
+    _got_probed="$(head -n 1 "$NL_PROBE/govuln-path.log" 2>/dev/null || true)"
+    _got_delegate="$(head -n 1 "$NL_OTHER/npm-path.log" 2>/dev/null || true)"
+    if [[ "$_got_probed" == "$_want_probed" && "$_got_delegate" == "$_want_delegate" && ! -e "$NL_AUDPROJ/cwd-ran.log" ]]; then
+      pass "safe-audit safe_tool_exec probed & delegate PATH ($_lbl, ${#_tail} trailing LF): exact bytes preserved, no CWD fake ran"
+    else
+      fail "safe-audit safe_tool_exec ($_lbl, ${#_tail} trailing LF): probed='$_got_probed' (want '$_want_probed') delegate='$_got_delegate' (want '$_want_delegate') cwd_ran=$([[ -e "$NL_AUDPROJ/cwd-ran.log" ]] && echo YES || echo no)"
+    fi
+  done
+done
+# Controls for bin/safe-audit:1213,1214 (trailing colon, empty, unset)
+: > "$NL_PROBE/govuln-path.log"; : > "$NL_OTHER/npm-path.log"
+( cd "$NL_AUDPROJ" && env -i HOME="$NL_OPHOME" PATH="$NL_OTHER:" "$NL_LAY/safe-audit" repo-audit . --deps-only --no-cache --allow-missing-tools --result-out "$NL_ROOT/ra-c.json" ) >/dev/null 2>&1 || true
+_got_pc="$(head -n 1 "$NL_PROBE/govuln-path.log" 2>/dev/null || true)"
+_got_dc="$(head -n 1 "$NL_OTHER/npm-path.log" 2>/dev/null || true)"
+: > "$NL_PROBE/govuln-path.log"
+( cd "$NL_AUDPROJ" && env -i HOME="$NL_OPHOME" PATH="" "$NL_LAY/safe-audit" repo-audit . --deps-only --no-cache --allow-missing-tools --result-out "$NL_ROOT/ra-e.json" ) >/dev/null 2>&1 || true
+_got_pe="$(head -n 1 "$NL_PROBE/govuln-path.log" 2>/dev/null || true)"
+: > "$NL_PROBE/govuln-path.log"
+( cd "$NL_AUDPROJ" && env -i HOME="$NL_OPHOME" "$NL_LAY/safe-audit" repo-audit . --deps-only --no-cache --allow-missing-tools --result-out "$NL_ROOT/ra-u.json" ) >/dev/null 2>&1 || true
+_got_pu="$(head -n 1 "$NL_PROBE/govuln-path.log" 2>/dev/null || true)"
+[[ "$_got_pc" == "$(printf '%q' "$_probe_path:/usr/bin:/bin:$NL_OTHER:")" \
+   && "$_got_dc" == "$(printf '%q' "$NL_OTHER::$_probe_path:/usr/bin:/bin")" \
+   && "$_got_pe" == "$(printf '%q' "$_probe_path:/usr/bin:/bin:")" \
+   && "$_got_pu" == "$_probe_path:/usr/bin:/bin:"* ]] \
+  && pass "safe-audit safe_tool_exec PATH controls (trailing colon, empty, unset): match base" \
+  || fail "safe-audit safe_tool_exec controls: pc='$_got_pc' dc='$_got_dc' pe='$_got_pe' pu='$_got_pu'"
+
+# 4c. Built PATH for a started program: lib/gate-lib.sh:540 (safe_gate_exec_real) and :5583 (safe_gate_npm_delegate_run)
+# Both former ticket-2881 direct $PATH lines now use safe_caller_path + safe_delegate_set; verify exact bytes with trailing LF.
+NL_PIN_NODE="$NL_ROOT/pin-node"; mkdir -p "$NL_PIN_NODE"
+cat > "$NL_PIN_NODE/node" <<'FAKE'
+#!/usr/bin/bash
+exit 0
+FAKE
+cat > "$NL_PIN_NODE/launcher" <<'FAKE'
+#!/usr/bin/bash
+printf '%q\n' "$PATH"
+FAKE
+chmod +x "$NL_PIN_NODE/node" "$NL_PIN_NODE/launcher"
+_pin_p="$NL_OTHER:"$'\n'
+_pin_out="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" PATH="/usr/bin:/bin" ROOT="$ROOT" NL_PIN_NODE="$NL_PIN_NODE" PIN_P="$_pin_p" /usr/bin/bash --norc --noprofile -p -c '
+  source "$ROOT/tests/lib/gate-lib-under-test.sh" || exit 96
+  SAFE_CALLER_PATH="$PIN_P"
+  SAFE_GATE_NPM_ROUTE_RUN=("$NL_PIN_NODE/launcher")
+  SAFE_GATE_NPM_ROUTE_NODE_HOLD=("$NL_PIN_NODE" "0")
+  safe_gate_npm_route_node_dir() { printf "%s" "$NL_PIN_NODE"; }
+  safe_gate_scratch_keeper_close() { return 0; }
+  p_del="$(safe_gate_npm_delegate_run --version 2>/dev/null)"
+  p_exec="$( ( safe_gate_exec_real npm --version ) 2>/dev/null )"
+  printf "%s\t%s" "$p_del" "$p_exec"
+')"
+_pin_want="$(printf '%q' "$NL_PIN_NODE:$_pin_p")"
+if [[ "$_pin_out" == "${_pin_want}"$'\t'"${_pin_want}" ]]; then
+  pass "gate-lib pinned-Node PATH (safe_gate_exec_real & safe_gate_npm_delegate_run, trailing LF): exact bytes preserved via accessor"
+else
+  fail "gate-lib pinned-Node PATH: got '$_pin_out' want '${_pin_want}<TAB>${_pin_want}'"
+fi
+
+# 4d. Built PATH & lookup in install.sh: :139 (resolve_real_go), :1347 ($GO_BIN build), :1429 ($BIN_DIR/safe doctor --json)
+NL_REPO="$NL_ROOT/inst-repo"; NL_INST="$NL_ROOT/inst-home"; NL_GOBIN_DIR="$NL_ROOT/go-nl/"$'\n'
+mkdir -p "$NL_REPO" "$NL_INST" "$NL_GOBIN_DIR" "$NL_ROOT/go-empty"
+( cd "$ROOT" && tar --exclude=./.git --exclude=./tmp --exclude='*.log' -cf - . ) | tar -xf - -C "$NL_REPO"
+# Decoy go in parent of NL_GOBIN_DIR; real-wrapping go inside NL_GOBIN_DIR that records printf %q of PATH
+cat > "$NL_ROOT/go-nl/go" <<'FAKE'
+#!/usr/bin/bash
+printf 'DECOY_GO\n' >> "${0%/*}/decoy-go.log"
+exit 1
+FAKE
+chmod +x "$NL_ROOT/go-nl/go"
+printf '#!/usr/bin/bash -p\nprintf "%%q\\n" "$PATH" > %q\nexec %q "$@"\n' "$NL_ROOT/inst-go-path.log" "$(real_tool go)" > "$NL_GOBIN_DIR/go"
+chmod +x "$NL_GOBIN_DIR/go"
+# Record the exact PATH handed to $BIN_DIR/safe doctor --json at install.sh:1429
+python3 - "$NL_REPO/bin/safe" "$NL_ROOT/inst-doc-path.log" <<'PY'
+import sys
+p, log = sys.argv[1], sys.argv[2]
+src = open(p, encoding="utf-8").read()
+anchor = 'SAFE_CALLER_PATH="${PATH-}"\n'
+assert anchor in src
+hook = anchor + f'if [[ "${{1:-}}" == doctor && "${{2:-}}" == --json ]]; then printf "%q\\n" "$SAFE_CALLER_PATH" > "{log}"; fi\n'
+open(p, "w", encoding="utf-8").write(src.replace(anchor, hook, 1))
+PY
+_inst_p="$NL_ROOT/go-empty:$NL_GOBIN_DIR"
+_inst_want="$(printf '%q' "$_inst_p")"
+rm -f "$NL_ROOT/go-nl/decoy-go.log" "$NL_ROOT/inst-go-path.log" "$NL_ROOT/inst-doc-path.log"
+if ( cd "$NL_CWD" && env -i HOME="$NL_INST" PATH="$_inst_p" /usr/bin/bash "$NL_REPO/install.sh" --home-dir "$NL_INST" --run --audit --wrappers ) >"$NL_ROOT/inst-nl.log" 2>&1; then
+  _got_go_p="$(cat "$NL_ROOT/inst-go-path.log" 2>/dev/null || true)"
+  _got_doc_p="$(cat "$NL_ROOT/inst-doc-path.log" 2>/dev/null || true)"
+  if [[ "$_got_go_p" == "$_inst_want" && "$_got_doc_p" == "$_inst_want" && ! -e "$NL_ROOT/go-nl/decoy-go.log" ]]; then
+    pass "install.sh (:139 resolve_real_go, :1347 go build, :1429 safe doctor): exact trailing-LF PATH preserved and decoy never ran"
+  else
+    fail "install.sh trailing-LF PATH: go='$_got_go_p' doc='$_got_doc_p' want='$_inst_want' decoy=$([[ -e "$NL_ROOT/go-nl/decoy-go.log" ]] && echo YES || echo no)"
+  fi
+else
+  tail -n 10 "$NL_ROOT/inst-nl.log" >&2
+  fail "install.sh with trailing-LF go directory on PATH failed"
+fi
+
+# 4e. Lookups with trailing-LF PATH ($NL_OTHER:$'\n'): CWD's fake is neither found nor started; controls match base
+# 4e-1: bin/safe:364 (safe_caller_command_v via doctor --json runner_links.npx)
+for _cc in "" "CLAUDECODE=1"; do
+  _lbl="${_cc:-no-agent}"
+  rm -f "$NL_CWD/cwd-ran.log"
+  _doc_nl="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" PATH="$NL_OTHER:"$'\n' ${_cc:+"$_cc"} "$NL_LAY/safe" doctor --json 2>/dev/null | jq -r '.environment.install_wrappers.runner_links.npx | .state + ":" + (.resolved // "null")')"
+  [[ "$_doc_nl" == "missing:null" && ! -e "$NL_CWD/cwd-ran.log" ]] \
+    && pass "safe:364 lookup ($_lbl, trailing LF): CWD fake npx neither found nor started" \
+    || fail "safe:364 lookup ($_lbl, trailing LF): got '$_doc_nl' cwd_ran=$([[ -e "$NL_CWD/cwd-ran.log" ]] && echo YES || echo no)"
+done
+_doc_c="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" PATH="$NL_OTHER:" "$NL_LAY/safe" doctor --json 2>/dev/null | jq -r '.environment.install_wrappers.runner_links.npx | .state + ":" + (.resolved // "null")')"
+_doc_e="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" PATH="" "$NL_LAY/safe" doctor --json 2>/dev/null | jq -r '.environment.install_wrappers.runner_links.npx | .state + ":" + (.resolved // "null")')"
+_doc_u="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" "$NL_LAY/safe" doctor --json 2>/dev/null | jq -r '.environment.install_wrappers.runner_links.npx | .state + ":" + (.resolved // "null")')"
+[[ "$_doc_c" == "ungated:./npx" && "$_doc_e" == "ungated:./npx" && "$_doc_u" == "missing:null" ]] \
+  && pass "safe:364 lookup controls (trailing colon, empty, unset): match base" \
+  || fail "safe:364 lookup controls: colon='$_doc_c' empty='$_doc_e' unset='$_doc_u'"
+
+# 4e-2: bin/safe-audit:14207 (tools-report), :1171 (resolve_local_tool), :10166/:10172 (private_real_tool)
+for _cc in "" "CLAUDECODE=1"; do
+  _lbl="${_cc:-no-agent}"
+  rm -f "$NL_CWD/cwd-ran.log"
+  _tr_nl="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" PATH="$NL_OTHER:"$'\n' ${_cc:+"$_cc"} "$NL_LAY/safe-audit" tools-report --json 2>/dev/null | jq -c '{unrec: .unrecorded_on_caller_path, cargo: ([.tools[] | select(.name=="cargo")][0].present)}')"
+  [[ "$_tr_nl" == '{"unrec":[],"cargo":false}' && ! -e "$NL_CWD/cwd-ran.log" ]] \
+    && pass "safe-audit:14207 tools-report ($_lbl, trailing LF): CWD fake pip-audit/cargo neither found nor started" \
+    || fail "safe-audit:14207 tools-report ($_lbl, trailing LF): got '$_tr_nl'"
+done
+_tr_c="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" PATH="$NL_OTHER:" "$NL_LAY/safe-audit" tools-report --json 2>/dev/null | jq -c '.unrecorded_on_caller_path')"
+_tr_e="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" PATH="" "$NL_LAY/safe-audit" tools-report --json 2>/dev/null | jq -c '.unrecorded_on_caller_path')"
+_tr_u="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" "$NL_LAY/safe-audit" tools-report --json 2>/dev/null | jq -c '.unrecorded_on_caller_path')"
+[[ "$_tr_c" == '["pip-audit"]' && "$_tr_e" == '["pip-audit"]' && "$_tr_u" == '[]' ]] \
+  && pass "safe-audit:14207 tools-report controls (trailing colon, empty, unset): match base" \
+  || fail "safe-audit:14207 controls: colon='$_tr_c' empty='$_tr_e' unset='$_tr_u'"
+
+rm -f "$NL_CWD/cwd-ran.log" "$NL_ROOT/absnl/decoy-ran.log"
+_aud_lkp="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" PATH="/usr/bin:/bin" LAUD="$NL_LAY/safe-audit" OTHER="$NL_OTHER" ABSNL="$NL_ABSNL" /usr/bin/bash --norc --noprofile -p -c '
+  set -- --version; source "$LAUD" >/dev/null
+  SAFE_CALLER_PATH="$OTHER:"$'\''\n'\''
+  r1="$(resolve_local_tool cargo 2>/dev/null || true)"
+  rc2=0; r2="$(private_real_tool mise "" every-entry 2>/dev/null)" || rc2=$?
+  SAFE_CALLER_PATH="$ABSNL"
+  rc3=0; r3="$(private_real_tool mise "" every-entry 2>/dev/null)" || rc3=$?
+  rc4=0; r4="$(private_real_tool npm 2>/dev/null)" || rc4=$?
+  printf "%q|%d:%q|%d:%q|%d:%q" "$r1" "$rc2" "$r2" "$rc3" "$r3" "$rc4" "$r4"
+' safe-audit 2>/dev/null)"
+_aud_want="$(printf "%q|%d:%q|%d:%q|%d:%q" "" 1 "" 0 "$NL_ABSNL/mise" 0 "$NL_ABSNL/npm")"
+[[ "$_aud_lkp" == "$_aud_want" && ! -e "$NL_CWD/cwd-ran.log" && ! -e "$NL_ROOT/absnl/decoy-ran.log" ]] \
+  && pass "safe-audit lookups (:1171 resolve_local_tool, :10166/:10172 private_real_tool): CWD fake & parent decoy neither found nor started" \
+  || fail "safe-audit lookups: got '$_aud_lkp' want '$_aud_want'"
+
+# 4e-3: bin/safe-run:800 (safe_run_first_path_candidate), :1328 (safe_run_real_manager), :4851 (_link_collect_targets)
+rm -f "$NL_CWD/cwd-ran.log" "$NL_ROOT/absnl/decoy-ran.log"
+_run_lkp="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" PATH="/usr/bin:/bin" LRUN="$NL_LAY/safe-run" OTHER="$NL_EMPTY" ABSNL="$NL_ABSNL" /usr/bin/bash --norc --noprofile -p -c '
+  set -- version; source "$LRUN" >/dev/null
+  SAFE_CALLER_PATH="$OTHER:"$'\''\n'\''
+  rc1=0; r1="$(safe_run_first_path_candidate npm)" || rc1=$?
+  rc2=0; r2="$(safe_run_real_manager)" || rc2=$?
+  _link_collect_targets 2>/dev/null; r3="${LINK_TARGET_PATHS[*]-}"
+  SAFE_CALLER_PATH="$ABSNL"
+  rc4=0; r4="$(safe_run_first_path_candidate npm)" || rc4=$?
+  rc5=0; r5="$(safe_run_real_manager)" || rc5=$?
+  SAFE_CALLER_PATH="$OTHER:"
+  rc6=0; r6="$(safe_run_first_path_candidate npm)" || rc6=$?
+  SAFE_CALLER_PATH=""
+  rc7=0; r7="$(safe_run_first_path_candidate npm)" || rc7=$?
+  rc8=0; safe_run_real_manager >/dev/null || rc8=$?
+  unset SAFE_CALLER_PATH PATH
+  rc9=0; r9="$(safe_run_first_path_candidate npm)" || rc9=$?
+  printf "%d:%q|%d:%q|%q|%d:%q|%d:%q|%d:%q|%d:%q|%d|%d:%q" "$rc1" "$r1" "$rc2" "$r2" "$r3" "$rc4" "$r4" "$rc5" "$r5" "$rc6" "$r6" "$rc7" "$r7" "$rc8" "$rc9" "$r9"
+' safe-run 2>/dev/null)"
+_run_want="$(printf "%d:%q|%d:%q|%q|%d:%q|%d:%q|%d:%q|%d:%q|%d|%d:%q" 1 "" 1 "" "" 0 "$NL_ABSNL/npm" 0 "$NL_ABSNL/mise" 0 "./npm" 1 "" 2 1 "")"
+[[ "$_run_lkp" == "$_run_want" && ! -e "$NL_CWD/cwd-ran.log" && ! -e "$NL_ROOT/absnl/decoy-ran.log" ]] \
+  && pass "safe-run lookups (:800, :1328, :4851) + controls: CWD fakes & decoy never found/started, controls match base" \
+  || fail "safe-run lookups: got '$_run_lkp' want '$_run_want'"
+
+# 4e-4: lib/gate-lib.sh:294/:300 (safe_gate_resolve_real_into & safe_gate_resolve_manager)
+rm -f "$NL_CWD/cwd-ran.log" "$NL_ROOT/absnl/decoy-ran.log"
+_gl_lkp="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" PATH="/usr/bin:/bin" ROOT="$ROOT" OTHER="$NL_OTHER" ABSNL="$NL_ABSNL" /usr/bin/bash --norc --noprofile -p -c '
+  source "$ROOT/tests/lib/gate-lib-under-test.sh" || exit 96
+  SAFE_CALLER_PATH="$OTHER:"$'\''\n'\''
+  rc1=0; m1=""; safe_gate_resolve_manager m1 || rc1=$?
+  rc2=0; t2=""; safe_gate_resolve_real_into t2 cargo || rc2=$?
+  SAFE_CALLER_PATH="$ABSNL"
+  rc3=0; m3=""; safe_gate_resolve_manager m3 || rc3=$?
+  rc4=0; t4=""; safe_gate_resolve_real_into t4 npm || rc4=$?
+  SAFE_CALLER_PATH="$OTHER:"
+  rc5=0; m5=""; safe_gate_resolve_manager m5 || rc5=$?
+  rc6=0; t6=""; safe_gate_resolve_real_into t6 cargo || rc6=$?
+  SAFE_CALLER_PATH=""
+  rc7=0; m7=""; safe_gate_resolve_manager m7 || rc7=$?
+  rc8=0; t8=""; safe_gate_resolve_real_into t8 cargo || rc8=$?
+  unset SAFE_CALLER_PATH PATH
+  rc9=0; m9=""; safe_gate_resolve_manager m9 || rc9=$?
+  rc10=0; t10=""; safe_gate_resolve_real_into t10 cargo || rc10=$?
+  printf "%d:%q|%d:%q|%d:%q|%d:%q|%d|%d|%d|%d|%d|%d" "$rc1" "$m1" "$rc2" "$t2" "$rc3" "$m3" "$rc4" "$t4" "$rc5" "$rc6" "$rc7" "$rc8" "$rc9" "$rc10"
+')"
+_gl_want="$(printf "%d:%q|%d:%q|%d:%q|%d:%q|%d|%d|%d|%d|%d|%d" 1 "" 1 "" 0 "$NL_ABSNL/mise" 0 "$NL_ABSNL/npm" 2 1 2 1 2 1)"
+[[ "$_gl_lkp" == "$_gl_want" && ! -e "$NL_CWD/cwd-ran.log" && ! -e "$NL_ROOT/absnl/decoy-ran.log" ]] \
+  && pass "gate-lib lookups (:294 every-entry, :300 default) + controls: CWD fakes & decoy never found/started, controls match base" \
+  || fail "gate-lib lookups: got '$_gl_lkp' want '$_gl_want'"
 
 finish
