@@ -56,8 +56,30 @@ EMPTY_OP_HOME="${WORK}/empty-op-home"
 mkdir -p "${EMPTY_OP_HOME}" "${WORK}/reg" "${WORK}/marks"
 MARKS="${WORK}/marks/marks.log"
 REQ_LOG="${WORK}/req.jsonl"
+ROW_START_EPOCH=""
 : > "${MARKS}"
 : > "${REQ_LOG}"
+
+reset_req_log() {
+  : > "${REQ_LOG}"
+  ROW_START_EPOCH="${EPOCHREALTIME/,/.}"
+}
+
+format_req_log() {
+  if [[ ! -s "${REQ_LOG}" ]]; then
+    printf 'empty'
+    return 0
+  fi
+  local -a args=(--format-log "${REQ_LOG}")
+  [[ -z "${ROW_START_EPOCH}" ]] || args+=(--since "${ROW_START_EPOCH}")
+  python3 -I "${ROOT}/tests/live/fixture_registry.py" "${args[@]}" 2>/dev/null \
+    || printf '[format error; %s bytes]' "$(wc -c < "${REQ_LOG}" 2>/dev/null || echo '?')"
+}
+
+unexpected_reqs_detail() {
+  [[ -s "${REQ_LOG}" ]] || return 0
+  printf '\n  unexpected requests:\n  %s' "$(format_req_log)"
+}
 
 # Fake bearer value with text npm would expand or parse if it were
 # serialized to a new npmrc. The fixture compares the hash of the wire header.
@@ -563,7 +585,7 @@ NPMRC
 }
 JSON
   commit_live
-  : > "${REQ_LOG}"
+  reset_req_log
   run_live_gate "${l_bin}" ci
   if (( LAST_RC == 104 )) && [[ ! -d "${PROJ}/node_modules" ]] \
     && grep -q 'private-origin violation' "${CASE}/stderr" \
@@ -571,7 +593,7 @@ JSON
     && [[ ! -s "${REQ_LOG}" ]]; then
     pass "${ver}: L3 public namesake blocks 104 before write with zero public evidence or fetches"
   else
-    fail "${ver}: L3 rc=${LAST_RC} stderr=$(cat "${CASE}/stderr")"
+    fail "${ver}: L3 rc=${LAST_RC} stderr=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
   fi
 
   # L4: Conflict across two trusted origins -> unattended 102, PTY [y] -> verified publication!
@@ -680,7 +702,7 @@ NPMRC
     printf '@corp:registry=%s/\n//127.0.0.1:%s/api/packages/org/npm/:_authToken=${%s}\n' \
       "${ORIGIN1}" "${PORT1}" "${token_name}" > "${STUB_HOME}/.npmrc"
     printf '{"name":"conventional-token-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
-    : > "${REQ_LOG}"
+    reset_req_log
     (
       export "${token_name}=${L5_TOKEN}"
       LIVE_TOKEN_NAME="${token_name}" run_live_secret_watch "${l_bin}" install @corp/auth-only@1.0.0
@@ -694,7 +716,7 @@ NPMRC
       if (( token_rc == 100 )) && [[ ! -s "${REQ_LOG}" ]] && grep -qF 'expands ${NPM_TOKEN}' "${CASE}/stderr"; then
         pass "${ver}: L5 removing the exact exception makes NPM_TOKEN authentication fail"
       else
-        fail "${ver}: L5 removing the exact exception did not cause the expected NPM_TOKEN refusal"
+        fail "${ver}: L5 removing the exact exception did not cause the expected NPM_TOKEN refusal (rc=${token_rc})$(unexpected_reqs_detail)"
       fi
     elif [[ "${token_rc}" == 0 && -f "${PROJ}/node_modules/@corp/auth-only/package.json" && -f "${CASE}/leak-check" && ! -s "${CASE}/leak-check" ]] \
       && jq -se 'any(.[]; .status == 200 and (.decoded_path | endswith("/@corp/auth-only"))) and
@@ -740,14 +762,14 @@ NPMRC
   printf '{"name":"config-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
   while IFS='|' read -r setting diagnostic; do
     printf '%s\n' "${setting}" > "${STUB_HOME}/.npmrc"
-    : > "${REQ_LOG}"
+    reset_req_log
     CORP_TOKEN_VAR="${L5_TOKEN}" run_live_gate "${l_bin}" install
     if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] && grep -qF "${diagnostic}" "${CASE}/stderr" \
       && { [[ "${diagnostic}" != 'expands ${'* ]] || grep -qF 'use another variable name' "${CASE}/stderr"; } \
       && ! grep -qF -f <(printf '%s\n' "${L5_TOKEN}") "${CASE}/stderr"; then
       pass "${ver}: L5 config refuses ${diagnostic}"
     else
-      fail "${ver}: L5 config rc=${LAST_RC} expected ${diagnostic} stderr=$(cat "${CASE}/stderr")"
+      fail "${ver}: L5 config rc=${LAST_RC} expected ${diagnostic} stderr=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
     fi
   done <<'CONFIG'
 //127.0.0.1/:_authToken=${PWD}|expands ${PWD}
@@ -796,7 +818,7 @@ CONFIG
       cp -- "${LAYOUT}/safe-gate-lib.sh" "${CASE}/original-gate-lib"
       python3 -I "${ROOT}/tests/live/lane_config_oracle.py" --disable-global-authority "${LAYOUT}/safe-gate-lib.sh" || exit 1
     fi
-    : > "${REQ_LOG}"
+    reset_req_log
     (
       # Exercise globalconfig on its own, without the isolation helper's
       # explicit prefix overriding the authority decision.
@@ -822,7 +844,7 @@ CONFIG
       && ! grep -ralF -f <(printf '%s\n' "${L5_TOKEN}") "${CASE}" "${REQ_LOG}" >/dev/null; then
       pass "${ver}: L5 caller-selected global npmrc cannot grant a credential (${selector_trial})"
     else
-      fail "${ver}: L5 caller-selected global npmrc did not refuse safely (${selector_trial}, rc=${selector_rc})"
+      fail "${ver}: L5 caller-selected global npmrc did not refuse safely (${selector_trial}, rc=${selector_rc})$(unexpected_reqs_detail)"
     fi
   done
   for test_marker in '' 1; do
@@ -1351,7 +1373,7 @@ MANAGER
     [[ "${rc_layer}" != global ]] || auth_rc="${launcher_install}/etc/npmrc"
     [[ "${rc_layer}" != pwd ]] || auth_variable=PWD
     printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=${%s}\n' "${PORT1}" "${auth_variable}" >> "${auth_rc}"
-    : > "${REQ_LOG}"
+    reset_req_log
     (
       # The isolation helper pins a scratch prefix for general npm tests.
       # This case needs npm to derive its global prefix from the actual Node.
@@ -1365,7 +1387,7 @@ MANAGER
         && ! grep -ralF -f <(printf '%s\n' "${L5_TOKEN}") "${CASE}" "${REQ_LOG}" >/dev/null; then
         pass "L5 mise bash launcher refuses a hidden PWD reference"
       else
-        fail "L5 mise bash launcher PWD rc=${LAST_RC}"
+        fail "L5 mise bash launcher PWD rc=${LAST_RC}$(unexpected_reqs_detail)"
       fi
     elif (( LAST_RC == 0 )) && [[ -f "${PROJ}/node_modules/@corp/auth-only/package.json" && -f "${CASE}/leak-check" && ! -s "${CASE}/leak-check" ]] \
       && ! grep -ralF -f <(printf '%s\n' "${L5_TOKEN}") "${CASE}" "${REQ_LOG}" >/dev/null \
