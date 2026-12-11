@@ -539,8 +539,8 @@ require_cmd() {
 }
 
 # The caller's PATH has ONE reader per program (ticket 1682, B1): what is the caller's own — a delegate, a project's local binary, a runner link — is looked up
-# and run through it.
-safe_caller_path() { printf '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
+# and run through it. Hands the value back in the variable named by $1 so no reader goes through a command substitution and loses a trailing newline (ticket 2917).
+safe_caller_path() { printf -v "$1" '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
 # A scanner (syft, grype) is the tool cache's or the install directories', never the caller's PATH (as in safe-audit).
 safe_run_scanner() {
   local name="$1" cache p d
@@ -797,7 +797,8 @@ safe_run_first_path_candidate() {
   # field, and an empty PATH component (leading, interior, or trailing)
   # means the current directory in shell lookup. Appending one delimiter
   # makes every component — empties included — visible to the loop.
-  rest="$(safe_caller_path):"
+  safe_caller_path rest
+  rest="${rest}:"
   [[ "$rest" != ":" ]] || return 1
   while [[ -n "$rest" ]]; do
     dir="${rest%%:*}"
@@ -1325,7 +1326,8 @@ is_stale_volta_path() {
 # the last one included, and so is an empty PATH.
 safe_run_real_manager() {
   local dir candidate rest wrc
-  rest="$(safe_caller_path):"
+  safe_caller_path rest
+  rest="${rest}:"
   while [[ -n "$rest" ]]; do
     dir="${rest%%:*}"
     rest="${rest#*:}"
@@ -1955,8 +1957,8 @@ dispatch_run() {
   fi
   if [[ -n "$local_bin" ]]; then
     audit_log "$runner_label" "${pkg}@local" "LOCAL_BIN" "$(context_label)" "OK" "bin=$local_bin"
-    local caller_path local_path
-    caller_path="$(safe_caller_path)"
+    local caller_path="" local_path
+    safe_caller_path caller_path
     # Parameter expansion, not dirname: see find_local_project_bin.
     local_path="${local_bin%/*}${caller_path:+:$caller_path}"
     # Operator ruling a64: a project's already-installed local bin runs with
@@ -4848,9 +4850,10 @@ _link_collect_targets() {
   LINK_TARGET_KEYS=()
   LINK_TARGET_PATHS=()
 
-  local k path
+  local k path caller_path=""
+  safe_caller_path caller_path
   for k in "${LINK_RUNNERS[@]}"; do
-    path=$(PATH="$(safe_caller_path)" type -P "$k" 2>/dev/null || true)
+    path=$(PATH="$caller_path" type -P "$k" 2>/dev/null || true)
     if [[ -z "$path" ]]; then
       warn "$k: not found in PATH (skipping)"
       continue

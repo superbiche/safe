@@ -41,17 +41,40 @@ SAFE_GATE_OSV_QUERY_BUDGET=80
 # resolution, artifact identity, release-age lookups (curl --max-time 5-10).
 SAFE_GATE_AUDIT_OVERHEAD_SECONDS=120
 # Sourced by the dispatcher, the library finds the entry's accessors (safe_caller_val, safe_start, safe_as_caller, ...) already defined. Sourced by itself (a suite, an oracle) it takes them from the
-# dispatcher's own text beside it, with the process's own environment as the caller's (SAFE_ENTRY=0): nothing of this runs under the dispatcher.
+# dispatcher's own text beside it, with the process's own environment as the caller's (SAFE_ENTRY=0): nothing of this runs under the dispatcher. Pure builtins (no sed), so sourcing holds when sed is missing (ticket 2940).
 if ! declare -F safe_caller_val >/dev/null 2>&1; then
   : "${SAFE_ENTRY:=0}" "${SAFE_GATE_START_ERRFD:=}" "${SAFE_SYSTEM_PATH:=/usr/bin:/bin}"
   declare -p SAFE_CALLER_ENV >/dev/null 2>&1 || declare -A SAFE_CALLER_ENV=()
   declare -p SAFE_DELEGATE_OVERRIDES >/dev/null 2>&1 || SAFE_DELEGATE_OVERRIDES=()
-  for __safe_lib_dispatcher in "${BASH_SOURCE[0]%/*}/safe" "${BASH_SOURCE[0]%/*}/../bin/safe"; do
-    [[ -r "$__safe_lib_dispatcher" ]] || continue
-    eval "$(sed -n '/^# One variable of the caller.s: its value/,/^# --- end of the environment entry ---$/p' "$__safe_lib_dispatcher")"
+  __safe_lib_dir="${BASH_SOURCE[0]}"
+  if [[ "$__safe_lib_dir" == */* ]]; then
+    __safe_lib_dir="${__safe_lib_dir%/*}"
+    [[ -n "$__safe_lib_dir" ]] || __safe_lib_dir="/"
+  else
+    __safe_lib_dir="."
+  fi
+  for __safe_lib_dispatcher in "${__safe_lib_dir%/}/safe" "${__safe_lib_dir%/}/../bin/safe"; do
+    [[ -f "$__safe_lib_dispatcher" && -r "$__safe_lib_dispatcher" ]] || continue
+    __safe_lib_block="" __safe_lib_in=0 __safe_lib_found=0 __safe_lib_line=""
+    while IFS= read -r __safe_lib_line || [[ -n "$__safe_lib_line" ]]; do
+      if [[ "$__safe_lib_in" == 0 ]]; then
+        case "$__safe_lib_line" in
+          "# One variable of the caller"?"s: its value"*) __safe_lib_in=1 ;;
+          *) continue ;;
+        esac
+      fi
+      __safe_lib_block+="${__safe_lib_line}"$'\n'
+      if [[ "$__safe_lib_line" == "# --- end of the environment entry ---" ]]; then
+        __safe_lib_found=1
+        break
+      fi
+    done < "$__safe_lib_dispatcher"
+    if [[ "$__safe_lib_found" == 1 ]]; then
+      eval "$__safe_lib_block"
+    fi
     break
   done
-  unset __safe_lib_dispatcher
+  unset __safe_lib_dir __safe_lib_dispatcher __safe_lib_block __safe_lib_in __safe_lib_found __safe_lib_line
 fi
 SAFE_GATE_WARNED_MISSING=0
 SAFE_GATE_SUBCMD=""
@@ -250,7 +273,8 @@ safe_gate_wrapper_marker_tool() {
 
 # The caller's PATH (ticket 1682, B1): the ONLY reader of SAFE_CALLER_PATH in this library. The gate runs under its own PATH (the system directories);
 # what is the caller's own — a delegate, the project's node — is looked up on, or run with, the PATH the caller had.
-safe_caller_path() { printf '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
+# Hands the value back in the variable named by $1 so no reader goes through a command substitution and loses a trailing newline (ticket 2917).
+safe_caller_path() { printf -v "$1" '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
 # Run a delegate (a program that is the caller's own) with the caller's PATH, so that it finds its own interpreter and helpers; the command is an
 # absolute path the gate resolved.
 safe_gate_as_delegate() {
@@ -261,7 +285,7 @@ safe_gate_as_delegate() {
 # First executable <tool> on PATH that is not one of our wrappers. For node
 # tools that is normally the version-manager shim (mise), which is what we
 # want: per-project tool versions keep resolving.
-# `read -a` drops a trailing empty field and reads no entry in an empty PATH, where a shell reads the current directory: a tool is
+# By default the lookup drops a trailing empty field and reads no entry in an empty PATH (matching what `read -a` did, without truncating at newlines; ticket 2917), where a shell reads the current directory: a tool is
 # never found through such an entry here. The manager's lookup (safe_gate_resolve_manager, ticket 2888) must see it to refuse it and
 # passes `every-entry`: every entry is then read as a shell reads it.
 #
@@ -290,14 +314,23 @@ safe_gate_resolve_real_into() {
   SAFE_GATE_UNCLASSIFIED_DISPLACED=0
   SAFE_GATE_RESOLVED_MANAGER_SHIM=0
 
+  safe_caller_path _rr_rest
   if [[ "${3:-}" == every-entry ]]; then
-    _rr_rest="$(safe_caller_path):"
+    _rr_rest="${_rr_rest}:"
     while [[ -n "${_rr_rest}" ]]; do
       _rr_dirs+=("${_rr_rest%%:*}")
       _rr_rest="${_rr_rest#*:}"
     done
   else
-    IFS=':' read -r -a _rr_dirs <<< "$(safe_caller_path)"
+    while [[ -n "${_rr_rest}" ]]; do
+      if [[ "${_rr_rest}" == *:* ]]; then
+        _rr_dirs+=("${_rr_rest%%:*}")
+        _rr_rest="${_rr_rest#*:}"
+      else
+        _rr_dirs+=("${_rr_rest}")
+        _rr_rest=""
+      fi
+    done
   fi
   for _rr_dir in "${_rr_dirs[@]}"; do
     [[ -n "$_rr_dir" ]] || _rr_dir="."
@@ -533,13 +566,13 @@ safe_gate_exec_real() {
 
   # From here the delegate is the only program to run: `env` is resolved NOW, under the gate's own PATH, and the delegate gets the environment the caller had, as it came
   # (safe_caller_env_restore: the PATH the caller had, every name the entry removed, the scanner adapter on top).
-  local env_exe
+  local env_exe caller_path=""
   env_exe="$(command -v env)" || exit 127
-  safe_caller_env_restore delegate
   if [[ -n "${route_node_dir}" ]]; then
-    PATH="${route_node_dir}${PATH:+:${PATH}}"
-    export PATH
+    safe_caller_path caller_path
+    safe_delegate_set PATH "${route_node_dir}${caller_path:+:${caller_path}}"
   fi
+  safe_caller_env_restore delegate
 
   # Environment names that are not valid shell identifiers (npm accepts
   # hyphenated npm_config_* keys) cannot be unset from bash: the scrub
@@ -699,12 +732,12 @@ safe_gate_run_audit() {
     # the refusal, breaking the single-final-stderr-line contract
     # (delta-2 N3).
     {
-      SAFE_GATE_START_ERRFD=3 safe_start timeout --kill-after=2s "$audit_leash" \
+      SAFE_GATE_START_ERRFD=3 safe_start_node_safe timeout --kill-after=2s "$audit_leash" \
         "${SAFE_GATE_AUDIT_EXE}" ${lead[@]+"${lead[@]}"} package-audit "$@" "${extra[@]}"
       rc=$?
     } 3>&2 2>/dev/null
   else
-    safe_start "${SAFE_GATE_AUDIT_EXE}" ${lead[@]+"${lead[@]}"} package-audit "$@" "${extra[@]}"
+    safe_start_node_safe "${SAFE_GATE_AUDIT_EXE}" ${lead[@]+"${lead[@]}"} package-audit "$@" "${extra[@]}"
     rc=$?
   fi
   return "$rc"
@@ -3064,7 +3097,7 @@ safe_gate_npm_scripts_env() {
   (( real_rc == 0 )) || real=""
   # Status 3 (ticket 2938): an npm on the caller's PATH could not be classified. Nothing is started then, by its path or by its
   # name: the version stays unknown and the scripts stay skipped, as the line below says.
-  (( real_rc == 3 )) || npm_version="$(safe_gate_as_delegate "${real:-npm}" --version 2>/dev/null || true)"
+  (( real_rc == 3 )) || npm_version="$(safe_gate_as_delegate_node_safe "${real:-npm}" --version 2>/dev/null || true)"
   major="${npm_version%%.*}"
   if [[ ! "${major}" =~ ^[0-9]+$ ]] || (( major < 12 )); then
     safe_gate_err "safe: scripts grant matched (${matched}) but npm ${npm_version:-unknown} has no per-command allow-scripts (needs >= 12) — scripts stay skipped; fallback: after the install, run only the audited script from the package directory"
@@ -3186,7 +3219,7 @@ safe_gate_scan_project() {
     # "clean". The operator still gets the scan's report to weigh; a session
     # with no operator has nothing to decide from, so the scan is not run.
     if safe_gate_operator_terminal; then
-      safe_start "${SAFE_GATE_AUDIT_EXE}" repo-audit . --deps-only --allow-missing-tools ${scan_req_args[@]+"${scan_req_args[@]}"} 2>&1 || true
+      safe_start_node_safe "${SAFE_GATE_AUDIT_EXE}" repo-audit . --deps-only --allow-missing-tools ${scan_req_args[@]+"${scan_req_args[@]}"} 2>&1 || true
     fi
     safe_gate_scan_no_verdict "cannot allocate a scan result file (TMPDIR and ${fallback_dir} both unwritable)"
     return $?
@@ -3197,7 +3230,7 @@ safe_gate_scan_project() {
   # replay — a bare `npm ci` in an unchanged tree costs a cache hit, not a
   # full scanner run. --allow-missing-tools keeps an uninstalled ecosystem
   # auditor from aborting the scan: it comes back as reported-but-not-run.
-  scan_output="$(safe_start "${SAFE_GATE_AUDIT_EXE}" repo-audit . --deps-only --allow-missing-tools \
+  scan_output="$(safe_start_node_safe "${SAFE_GATE_AUDIT_EXE}" repo-audit . --deps-only --allow-missing-tools \
     ${scan_req_args[@]+"${scan_req_args[@]}"} \
     --result-out "${result_file}" 2>&1)"
   scan_status=$?
@@ -4469,7 +4502,7 @@ safe_gate_lockdiff_scan_project() {
 
   (
     cd -- "${project_dir}" || exit 125
-    safe_start "${SAFE_GATE_AUDIT_EXE}" repo-audit . --deps-only --allow-missing-tools ${cache_args[@]+"${cache_args[@]}"} \
+    safe_start_node_safe "${SAFE_GATE_AUDIT_EXE}" repo-audit . --deps-only --allow-missing-tools ${cache_args[@]+"${cache_args[@]}"} \
       --result-out "${result_file}"
   ) >"${scan_log}" 2>&1 || scan_status=$?
 
@@ -5573,14 +5606,16 @@ safe_gate_npm_delegate_run() {
     safe_gate_npm_scrub_script_env
     safe_gate_prepare_delegate_env
     local -a launch=() env_u=()
-    local scrub_name node_dir=""
+    local scrub_name node_dir="" caller_path=""
     for scrub_name in ${SAFE_GATE_ENV_SCRUB[@]+"${SAFE_GATE_ENV_SCRUB[@]}"}; do env_u+=(-u "${scrub_name}"); done
+    if (( ${#SAFE_NODE_OPTIONS_ENV_UNSET[@]} > 0 )); then env_u+=("${SAFE_NODE_OPTIONS_ENV_UNSET[@]}"); fi
     (( ${#env_u[@]} == 0 )) || launch=("$(command -v env)" "${env_u[@]}")
     if (( pinned )); then
-      # A launcher started as it is: the Node the route holds for it comes first on its PATH, set once the caller's
-      # environment is back (one bash, as for an argv0).
+      # A launcher started as it is: the Node the route holds for it comes first on its PATH, built through the accessor
+      # (no command substitution, so a trailing newline stays; ticket 2917) and set in the delegate's environment copy.
       if node_dir="$(safe_gate_npm_route_node_dir)"; then
-        launch+=("${BASH}" --norc --noprofile -p -c 'PATH="$1${PATH:+:${PATH}}"; export PATH; shift; exec "$@"' safe-gate "${node_dir}")
+        safe_caller_path caller_path
+        safe_delegate_set PATH "${node_dir}${caller_path:+:${caller_path}}"
       fi
       launch+=("${SAFE_GATE_NPM_ROUTE_RUN[@]}")
     elif [[ -n "${argv0}" ]]; then
@@ -5608,6 +5643,7 @@ safe_gate_project_lane_pin_npm_line() {
   (( SAFE_GATE_SUBCMD_IDX >= 1 && SAFE_GATE_SUBCMD_IDX <= ${#argv[@]} )) || return 125
   argv[SAFE_GATE_SUBCMD_IDX-1]="${word}"
   out="$(
+    safe_node_options_prepare_step_env
     safe_gate_npm_delegate_run "--cache=${scratch}" "--logs-dir=${scratch}/_logs" --update-notifier=false "${argv[@]}" </dev/null 2>/dev/null | head -c 4097
     printf 'x%d' "${PIPESTATUS[0]}"
   )"
@@ -6294,23 +6330,127 @@ safe_gate_lane_resolve_runtime() {
 #                     preload, a loader, an inspector) cannot be carried and refuses
 # Everything else (MISE_*, NODE_*, SAFE_*, BASH_ENV, LD_*, SSH_AUTH_SOCK, CI, ...)
 # is dropped. Sets SAFE_GATE_LANE_REASON and fails when a setting cannot be carried.
+# Single source of the admitted NODE_OPTIONS tokens (ticket 2906): shared by
+# the project lane, the ticket-2881 routes, and the gate's own steps. Kept
+# byte-identical to the copy in bin/safe-audit (guarded by tests/contract/drift.sh).
+SAFE_NODE_OPTIONS_FILTERED=""
+SAFE_NODE_OPTIONS_DROPPED=0
+SAFE_NODE_OPTIONS_ENV_UNSET=()
+
+safe_node_options_token_admitted() {
+  local LC_ALL=C
+  [[ "$1" =~ ^(--max-old-space-size=[0-9]+|--max-http-header-size=[0-9]+|--stack-trace-limit=[0-9]+|--no-warnings)$ ]]
+}
+
+safe_node_options_filter_value() {
+  local raw="$1" token
+  local -a tokens=() kept=()
+  SAFE_NODE_OPTIONS_FILTERED=""
+  SAFE_NODE_OPTIONS_DROPPED=0
+  [[ -n "${raw}" ]] || return 0
+  IFS=$' \t\n' read -r -d '' -a tokens <<<"${raw}" || true
+  for token in ${tokens[@]+"${tokens[@]}"}; do
+    if safe_node_options_token_admitted "${token}"; then
+      kept+=("${token}")
+    else
+      SAFE_NODE_OPTIONS_DROPPED=1
+    fi
+  done
+  if (( ${#kept[@]} > 0 )); then
+    local IFS=' '
+    SAFE_NODE_OPTIONS_FILTERED="${kept[*]}"
+  fi
+  return 0
+}
+
+# Prepares the current subshell's delegate/program environment for one gate-owned
+# step: carries only the admitted tokens of NODE_OPTIONS, drops every other token
+# without refusing, and removes any case/hyphen spelling of npm_config_node_options
+# (non-identifier spellings are collected into SAFE_NODE_OPTIONS_ENV_UNSET for env -u).
+# Must run inside a subshell so the caller's environment for the delegated command
+# stays untouched.
+safe_node_options_prepare_step_env() {
+  local raw="" env_name="" env_key="" __e="" __n="" __k=""
+  SAFE_NODE_OPTIONS_ENV_UNSET=()
+  raw="$(safe_caller_var NODE_OPTIONS && printf .)" || raw=""
+  safe_node_options_filter_value "${raw%.}"
+  if [[ -n "${SAFE_NODE_OPTIONS_FILTERED}" ]]; then
+    safe_delegate_set NODE_OPTIONS "${SAFE_NODE_OPTIONS_FILTERED}"
+  else
+    safe_delegate_unset NODE_OPTIONS
+  fi
+  while IFS= read -r env_name; do
+    [[ -n "${env_name}" ]] || continue
+    env_key="${env_name,,}"
+    env_key="${env_key//-/_}"
+    if [[ "${env_key}" == "npm_config_node_options" ]]; then
+      safe_delegate_unset "${env_name}"
+    fi
+  done < <(safe_caller_names)
+  if [[ -r /proc/self/environ ]]; then
+    while IFS= read -r -d '' __e || [[ -n "${__e}" ]]; do
+      [[ "${__e}" == *=* ]] || continue
+      __n="${__e%%=*}"
+      __k="${__n,,}"
+      __k="${__k//-/_}"
+      if [[ "${__k}" == "npm_config_node_options" ]]; then
+        case "${__n}" in
+          ''|[0-9]*|*[!A-Za-z0-9_]*) SAFE_NODE_OPTIONS_ENV_UNSET+=(-u "${__n}") ;;
+          *) safe_delegate_unset "${__n}" ;;
+        esac
+      fi
+    done < /proc/self/environ
+  fi
+}
+
+# Start a program of safe for a gate-owned step with NODE_OPTIONS filtered to
+# the lane's allow-list and npm_config_node_options removed.
+safe_start_node_safe() {
+  (
+    safe_node_options_prepare_step_env
+    if (( ${#SAFE_NODE_OPTIONS_ENV_UNSET[@]} > 0 )); then
+      local -a cmd=("$@")
+      local d found=""
+      if [[ "${cmd[0]}" != */* ]]; then
+        if [[ "${SAFE_ENTRY:-0}" == 1 ]]; then
+          for d in ${SAFE_SYSTEM_PATH//:/ }; do [[ -x "$d/${cmd[0]}" && ! -d "$d/${cmd[0]}" ]] && { cmd[0]="$d/${cmd[0]}"; break; }; done
+        else
+          found="$(type -P "${cmd[0]}")" && cmd[0]="$found"
+        fi
+      fi
+      safe_start env "${SAFE_NODE_OPTIONS_ENV_UNSET[@]}" -- "${cmd[@]}"
+    else
+      safe_start "$@"
+    fi
+  )
+}
+
+# Run a delegate probe for a gate-owned step with NODE_OPTIONS filtered to the
+# lane's allow-list and npm_config_node_options removed.
+safe_gate_as_delegate_node_safe() {
+  (
+    safe_node_options_prepare_step_env
+    if (( ${#SAFE_NODE_OPTIONS_ENV_UNSET[@]} > 0 )); then
+      safe_gate_as_delegate "$(command -v env)" "${SAFE_NODE_OPTIONS_ENV_UNSET[@]}" -- "$@"
+    else
+      safe_gate_as_delegate "$@"
+    fi
+  )
+}
+
 # Checks NODE_OPTIONS against the lane's allow-list. Sets
 # SAFE_GATE_LANE_NODE_OPTIONS on success, or SAFE_GATE_LANE_REASON and
 # returns 1 when any token cannot be carried.
 safe_gate_lane_check_node_options() {
-  local node_options token
+  local node_options
   SAFE_GATE_LANE_NODE_OPTIONS=""
   node_options="$(safe_caller_var NODE_OPTIONS && printf .)" || node_options=""
-  node_options="${node_options%.}"
-  if [[ -n "${node_options}" ]]; then
-    for token in ${node_options}; do
-      if [[ ! "${token}" =~ ^(--max-old-space-size=[0-9]+|--max-http-header-size=[0-9]+|--stack-trace-limit=[0-9]+|--no-warnings)$ ]]; then
-        SAFE_GATE_LANE_REASON="NODE_OPTIONS has an option that cannot be carried to the npm runs of the lane"
-        return 1
-      fi
-    done
-    SAFE_GATE_LANE_NODE_OPTIONS="${node_options}"
+  safe_node_options_filter_value "${node_options%.}"
+  if (( SAFE_NODE_OPTIONS_DROPPED )); then
+    SAFE_GATE_LANE_REASON="NODE_OPTIONS has an option that cannot be carried to the npm runs of the lane"
+    return 1
   fi
+  SAFE_GATE_LANE_NODE_OPTIONS="${SAFE_NODE_OPTIONS_FILTERED}"
   return 0
 }
 
@@ -9273,7 +9413,7 @@ safe_gate_project_lane_scan_report() {
     # walks the scan's process tree, from this process down, and ends every process of it).
     # --filter-private-npm makes repo-audit filter private npm lockfile entries before osv-scanner/npm-audit/syft while scanning every other
     # ecosystem in the project normally.
-    ( cd -- "${project}" && safe_start timeout --kill-after=5s "$(safe_gate_project_lane_scan_deadline)s" "${audit}" repo-audit . --deps-only --allow-missing-tools --filter-private-npm --result-out "${result}" ) </dev/null >/dev/null 2>&1 &
+    ( cd -- "${project}" && safe_start_node_safe timeout --kill-after=5s "$(safe_gate_project_lane_scan_deadline)s" "${audit}" repo-audit . --deps-only --allow-missing-tools --filter-private-npm --result-out "${result}" ) </dev/null >/dev/null 2>&1 &
     SAFE_GATE_LANE_SCAN_PID=$!
     while :; do
       wait "${SAFE_GATE_LANE_SCAN_PID}"
@@ -14828,7 +14968,7 @@ safe_gate_private_project() {
   (( any_store )) || return 0
   safe_gate_audit_available || return 0
   result_out="$(safe_scratch_ensure; mktemp "${TMPDIR:-/tmp}/safe-gate-result.XXXXXX" 2>/dev/null)" || result_out=""
-  safe_start "${SAFE_GATE_AUDIT_EXE}" --result-out "${result_out}" "private-${kind}" --gate install "$@"
+  safe_start_node_safe "${SAFE_GATE_AUDIT_EXE}" --result-out "${result_out}" "private-${kind}" --gate install "$@"
   rc=$?
   case "${rc}" in
     0) ;;

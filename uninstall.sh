@@ -17,7 +17,7 @@ SAFE_CALLER_PATH="${PATH-}"
 SAFE_SYSTEM_PATH=/usr/bin:/bin
 PATH="$SAFE_SYSTEM_PATH"
 export PATH
-safe_caller_path() { printf '%s' "$SAFE_CALLER_PATH"; }
+safe_caller_path() { printf -v "$1" '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
 
 ARG_HOME="" ARG_BIN="" ARG_CONFIG="" ARG_DATA="" ARG_COMPLETIONS="" ARG_ZSHRC="" ARG_CACHE=""
 ARG_SKILL_DIRS=()
@@ -273,19 +273,60 @@ LEGACY_SAFE_AUDIT_CONFIG_DIR="$ROOT_home/.config/safe-audit"
 LEGACY_SAFE_RUN_DATA_DIR="$ROOT_home/.local/share/safe-run"
 LEGACY_SAFE_AUDIT_DATA_DIR="$ROOT_home/.local/share/safe-audit"
 # Every plain tool the uninstaller runs is a row of the tools list (share/tools.list beside this script, or the installed copy), checked with builtins BEFORE anything is removed:
-# a half-removed installation is worse than a refusal.
-_uninstall_list=""
-for _c in "${BASH_SOURCE[0]%/*}/share/tools.list" "$BIN_DIR/safe-tools.list"; do [[ -r "$_c" ]] && { _uninstall_list="$_c"; break; }; done
-if [[ -n "$_uninstall_list" ]]; then
-  _missing=""
-  while IFS=$'\t' read -r _t _class _pkg _pkgdeb _when _by _rep; do
-    [[ "$_class" == plain && "$_when" == start ]] || continue
-    [[ -x "/usr/bin/$_t" && ! -d "/usr/bin/$_t" ]] || [[ -x "/bin/$_t" && ! -d "/bin/$_t" ]] || _missing+=" $_t ($_pkg${_pkgdeb:+, Debian: $_pkgdeb});"
-  done < "$_uninstall_list"
-  [[ -z "$_missing" ]] || { printf 'uninstall: missing system tools (safe looks for them only in /usr/bin and /bin):%s install the packages, then rerun; nothing was removed\n' "$_missing" >&2; exit 1; }
-  unset _missing _t _class _pkg _pkgdeb _when _by _rep
+# a half-removed installation is worse than a refusal. Resolve the script's directory for every form of the call (including bare `bash uninstall.sh` with no slash, and symlinks when readlink is present); refuse before removing anything if no readable tools list can be found (ticket 2940).
+_uninstall_src="${BASH_SOURCE[0]}"
+if [[ -L "$_uninstall_src" ]]; then
+  _uninstall_resolved=""
+  _sp_rest="${SAFE_SYSTEM_PATH}:"
+  while [[ -n "$_sp_rest" ]]; do
+    _d="${_sp_rest%%:*}"
+    _sp_rest="${_sp_rest#*:}"
+    if [[ -n "$_d" && -x "$_d/readlink" && ! -d "$_d/readlink" ]]; then
+      _uninstall_resolved="$("$_d/readlink" -f -- "$_uninstall_src" 2>/dev/null || true)"
+      break
+    fi
+  done
+  [[ -n "$_uninstall_resolved" ]] && _uninstall_src="$_uninstall_resolved"
+  unset _uninstall_resolved _sp_rest _d
 fi
-unset _uninstall_list _c
+if [[ "$_uninstall_src" == */* ]]; then
+  _uninstall_dir="${_uninstall_src%/*}"
+  [[ -n "$_uninstall_dir" ]] || _uninstall_dir="/"
+else
+  _uninstall_dir="."
+fi
+_uninstall_list_script="${_uninstall_dir%/}/share/tools.list"
+_uninstall_list_installed="$BIN_DIR/safe-tools.list"
+_uninstall_list=""
+for _c in "$_uninstall_list_script" "$_uninstall_list_installed"; do
+  [[ -f "$_c" && -r "$_c" ]] && { _uninstall_list="$_c"; break; }
+done
+if [[ -z "$_uninstall_list" ]]; then
+  printf 'uninstall: no readable tools list (checked %s and %s): run uninstall.sh from a safe checkout with share/tools.list or restore safe-tools.list in %s; nothing was removed\n' \
+    "$_uninstall_list_script" "$_uninstall_list_installed" "$BIN_DIR" >&2
+  exit 1
+fi
+_missing=""
+_uninstall_checked=0
+while IFS=$'\t' read -r _t _class _pkg _pkgdeb _when _by _rep; do
+  [[ "$_class" == plain && "$_when" == start ]] || continue
+  _uninstall_checked=$((_uninstall_checked + 1))
+  _found=0
+  _sp_rest="${SAFE_SYSTEM_PATH}:"
+  while [[ -n "$_sp_rest" ]]; do
+    _d="${_sp_rest%%:*}"
+    _sp_rest="${_sp_rest#*:}"
+    [[ -n "$_d" && -x "$_d/$_t" && ! -d "$_d/$_t" ]] && { _found=1; break; }
+  done
+  (( _found )) || _missing+=" $_t ($_pkg${_pkgdeb:+, Debian: $_pkgdeb});"
+done < "$_uninstall_list"
+if (( _uninstall_checked == 0 )); then
+  printf 'uninstall: tools list %s has no start-tool entries: run uninstall.sh from a safe checkout with share/tools.list or restore safe-tools.list in %s; nothing was removed\n' \
+    "$_uninstall_list" "$BIN_DIR" >&2
+  exit 1
+fi
+[[ -z "$_missing" ]] || { printf 'uninstall: missing system tools (safe looks for them only in %s):%s install the packages, then rerun; nothing was removed\n' "${SAFE_SYSTEM_PATH//:/ and }" "$_missing" >&2; exit 1; }
+unset _uninstall_src _uninstall_dir _uninstall_list_script _uninstall_list_installed _uninstall_list _c _missing _uninstall_checked _found _sp_rest _d _t _class _pkg _pkgdeb _when _by _rep
 
 if [[ -x "$BIN_DIR/safe-run" ]]; then
   if ! "$BIN_DIR/safe-run" unlink >/dev/null 2>&1; then
@@ -344,22 +385,34 @@ gate_wrapper_marked() {
     | LC_ALL=C grep -qxF -- "# safe-gate-wrapper v1 tool=${tool}"
 }
 
-# First executable mise on PATH that is not one of our wrappers — the same
-# marker-skipping walk the wrapper's own argv0 dispatch performs.
+# First executable mise on PATH that is not one of our wrappers, accepted
+# only when found through an absolute PATH entry (ticket 2890; same rule as
+# safe_gate_resolve_manager in lib/gate-lib.sh, ticket 2888). Every entry of
+# the caller's PATH is read as a shell reads it — an empty entry (first,
+# middle, last, or an empty PATH) means the current directory — and without
+# a command substitution so a trailing newline in the last entry is kept as
+# part of that entry's name rather than turned into an empty entry.
+# Writes the resolved path into the variable named by $1 (empty otherwise).
+# Returns: 0 = found through an absolute entry; 1 = none found; 2 = first
+# non-wrapper mise came through an empty or relative entry (never skipped).
 resolve_real_mise() {
-  local dir candidate
-  local -a dirs=()
+  local _rm_out="$1" _rm_dir _rm_candidate _rm_rest=""
+  printf -v "$_rm_out" '%s' ""
 
-  IFS=':' read -r -a dirs <<< "$(safe_caller_path)"
-  for dir in "${dirs[@]}"; do
-    [[ -n "$dir" ]] || dir="."
-    candidate="${dir}/mise"
-    [[ -f "$candidate" && -x "$candidate" ]] || continue
-    if LC_ALL=C sed -n '2p' -- "$candidate" 2>/dev/null \
+  safe_caller_path _rm_rest
+  _rm_rest="${_rm_rest}:"
+  while [[ -n "$_rm_rest" ]]; do
+    _rm_dir="${_rm_rest%%:*}"
+    _rm_rest="${_rm_rest#*:}"
+    [[ -n "$_rm_dir" ]] || _rm_dir="."
+    _rm_candidate="${_rm_dir%/}/mise"
+    [[ -f "$_rm_candidate" && -x "$_rm_candidate" ]] || continue
+    if LC_ALL=C sed -n '2p' -- "$_rm_candidate" 2>/dev/null \
       | LC_ALL=C grep -qxF -- '# safe-gate-wrapper v1 tool=mise'; then
       continue
     fi
-    printf '%s\n' "$candidate"
+    [[ "$_rm_candidate" == /* ]] || return 2
+    printf -v "$_rm_out" '%s' "$_rm_candidate"
     return 0
   done
   return 1
@@ -394,8 +447,13 @@ restore_mise_shims() {
 
   [[ "${#bound[@]}" -gt 0 ]] || return 0
 
-  real_mise="$(resolve_real_mise)" || real_mise=""
-  if [[ -z "$real_mise" ]]; then
+  local resolve_rc=0
+  resolve_real_mise real_mise || resolve_rc=$?
+  if (( resolve_rc == 2 )); then
+    warn "a version manager found through a relative PATH entry (mise): ${#bound[@]} mise shims in $shims_dir left as they are (still point at the wrapper being removed) — put the manager's directory on PATH as an absolute entry before any empty or relative one, then run 'mise reshim' to rebuild them"
+    return 0
+  fi
+  if (( resolve_rc != 0 )) || [[ -z "$real_mise" ]]; then
     # Leave them and say so. A dangling shim is one `mise reshim` from
     # repaired; a deleted one is gone with no signal it ever existed.
     warn "no non-wrapper mise on PATH: ${#bound[@]} mise shims in $shims_dir still point at the wrapper being removed — run 'mise reshim' to rebuild them"
