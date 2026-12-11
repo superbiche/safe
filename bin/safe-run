@@ -1960,7 +1960,7 @@ dispatch_run() {
     local caller_path="" local_path
     safe_caller_path caller_path
     # Parameter expansion, not dirname: see find_local_project_bin.
-    local_path="${local_bin%/*}${caller_path:+:$caller_path}"
+    local_path="${local_bin%/*}:${caller_path}"
     # Operator ruling a64: a project's already-installed local bin runs with
     # the caller's environment restored (like npm run / ./node_modules/.bin)
     # and the local .bin directory prepended to the caller's PATH.
