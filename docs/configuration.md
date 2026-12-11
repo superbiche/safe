@@ -1149,11 +1149,16 @@ pass and warnings under `environment.release_follow`.
   operator; the way out is to unset it or keep only the listed options. A
   lockfile-only command meets that refusal only when it takes the route. For the
   gate's own steps (the project scan's `npm audit`, the private-registry question
-  `npm config get`, the Socket CLI, the standing-pin `prefix`/`root` questions and
+  `npm config get`, the standing-pin `prefix`/`root` questions and
   the `scripts-allow` `npm --version` check — ticket 2906), the same allow-list
   filters `NODE_OPTIONS` instead of refusing: admitted tokens are carried, every
   other token and any `npm_config_node_options` spelling are dropped for those
-  steps, and the delegated command keeps the caller's environment as it came. The routes'
+  steps, and the delegated command keeps the caller's environment as it came. A
+  spelling that is not a shell identifier (`npm_config_node-options`) is found
+  through `/proc/self/environ`; where that file cannot be read it stays in the
+  step's environment. The Socket CLI and the scanners are started without
+  `NODE_OPTIONS` at all, the admitted tokens included; they are not npm, and the
+  npm spellings are not removed for them. The routes'
   scratch copies (`safe-gate-lockdiff.*`, `safe-gate-lock-only.*`, holding the
   project's manifest, lockfile and `.npmrc`) are removed however the gate's main
   shell ends (HUP, INT, TERM, even KILL): a keeper process holds a pipe that only
