@@ -6,18 +6,147 @@ usage:
       [--prefix <path-prefix>] [--log <requests.jsonl>]
       [--spec <packages.json>] [--auth-route <decoded path>] [--auth-sha256 <hex>]
       [--second-port] [--second-prefix <path-prefix>] [--second-spec <packages.json>]
+  fixture_registry.py --format-log <requests.jsonl> [--since <epoch-seconds>]
 
 Without optional flags, serves the 11 no-script fixtures on 127.0.0.1:<port>
-and prints <port> on stdout (line 1). With --second-port, also binds a second
-loopback server on 127.0.0.1:<port2> and prints <port2> on stdout (line 2).
-Supports scoped routes (@scope%2fname, @scope%2Fname, @scope/name) and logs
-every request (method, path, host, port, server label, auth_present/scheme —
-never raw credential strings). Nothing leaves 127.0.0.1; nothing is executed.
+(bound once to port 0) and prints <port> on stdout (line 1). With
+--second-port, also binds a second loopback server once to port 0 on
+127.0.0.1:<port2> and prints <port2> on stdout (line 2). Supports scoped routes
+(@scope%2fname, @scope%2Fname, @scope/name) and logs every request (timestamp,
+method, path, host, port, peer, server label, client-identifying headers,
+auth_present/scheme — never raw credential strings). Nothing leaves 127.0.0.1;
+nothing is executed.
 """
-import argparse, base64, gzip, hashlib, http.server, io, json, os, socket, sys, tarfile, threading, urllib.parse
+import argparse, base64, gzip, hashlib, http.server, io, json, os, re, sys, tarfile, threading, time, unicodedata, urllib.parse
 
 INSTALL = {"preinstall", "install", "postinstall"}
 GYP = '{"targets":[{"target_name":"x","type":"none","actions":[{"action_name":"mark","inputs":[],"outputs":["o"],"action":["node","m.js"]}]}]}'
+CLIENT_HEADERS = (
+    "user-agent",
+    "npm-session",
+    "npm-command",
+    "npm-scope",
+    "npm-auth-type",
+    "pacote-req-type",
+    "pacote-pkg-id",
+    "accept",
+)
+KNOWN_AUTH_SCHEMES = frozenset((
+    "bearer",
+    "basic",
+    "digest",
+    "token",
+    "negotiate",
+    "ntlm",
+    "aws4-hmac-sha256",
+))
+USERINFO_RE = re.compile(r"(://)([^/@\s]+)@")
+
+
+def strip_userinfo(value):
+    return USERINFO_RE.sub(r"\1<redacted>@", value)
+
+
+def strip_host_userinfo(value):
+    if "@" in value:
+        return "<redacted>@" + value.rsplit("@", 1)[1]
+    return value
+
+
+def escape_visible(value):
+    out = []
+    for ch in str(value):
+        code = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif code < 0x20 or code == 0x7F:
+            out.append("\\x%02x" % code)
+        elif unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp"):
+            out.append("\\u%04x" % code if code <= 0xFFFF else "\\U%08x" % code)
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def bound_text(value, limit):
+    escaped = escape_visible(value)
+    if len(escaped) <= limit:
+        return escaped
+    return escaped[: max(0, limit - 3)] + "..."
+
+
+def format_request_log(log_path, since_epoch=None, max_entries=20, max_bytes=3072):
+    if not log_path or not os.path.exists(log_path):
+        return "empty"
+    lines = []
+    total = 0
+    truncated_scan = False
+    read_bytes = 0
+    max_scan_bytes = 1 << 20
+    with open(log_path, "rb") as fh:
+        for raw in fh:
+            read_bytes += len(raw)
+            stripped = raw.strip()
+            if not stripped:
+                if read_bytes >= max_scan_bytes:
+                    truncated_scan = True
+                    break
+                continue
+            total += 1
+            if len(lines) < max_entries:
+                try:
+                    rec = json.loads(stripped.decode("utf-8", errors="replace"))
+                    if not isinstance(rec, dict):
+                        raise ValueError("not an object")
+                except Exception:
+                    lines.append("#%d [unparseable log line, %d bytes]" % (total, len(stripped)))
+                else:
+                    ts = rec.get("ts")
+                    if since_epoch is not None and isinstance(ts, (int, float)):
+                        dt = "%+.3fs" % (ts - since_epoch)
+                    else:
+                        dt = "t=?"
+                    server = bound_text(rec.get("server", "?"), 32)
+                    port = bound_text(rec.get("port", "?"), 16)
+                    method = bound_text(rec.get("method", "?"), 16)
+                    path = bound_text(strip_userinfo(str(rec.get("path", ""))), 200)
+                    status = bound_text(rec.get("status", "?"), 16)
+                    auth = "present" if rec.get("auth_present") else "absent"
+                    parts = [
+                        "#%d [%s:%s %s] %s %s -> %s auth=%s" % (total, server, port, dt, method, path, status, auth)
+                    ]
+                    peer = rec.get("peer")
+                    if peer:
+                        parts.append("peer=%s" % bound_text(peer, 64))
+                    host = rec.get("host")
+                    if host:
+                        parts.append("host=%s" % bound_text(strip_host_userinfo(str(host)), 80))
+                    hdrs = rec.get("headers")
+                    if isinstance(hdrs, dict):
+                        for hname in CLIENT_HEADERS:
+                            hval = hdrs.get(hname)
+                            if hval:
+                                parts.append("%s=%s" % (hname, bound_text(strip_userinfo(str(hval)), 160)))
+                    lines.append(" ".join(parts))
+            if read_bytes >= max_scan_bytes:
+                truncated_scan = True
+                break
+    if total == 0:
+        return "empty"
+    if total > len(lines) or truncated_scan:
+        suffix = "+" if truncated_scan else ""
+        lines.append("... (+%d%s more request(s); %d%s total)" % (total - len(lines), suffix, total, suffix))
+    out = "\n  ".join(lines)
+    if len(out) > max_bytes:
+        note = " ... [truncated; %d%s total request(s)]" % (total, "+" if truncated_scan else "")
+        out = out[: max(0, max_bytes - len(note))] + note
+    return out
 
 
 def make_marker_js(marks):
@@ -108,12 +237,9 @@ def load_spec_fixtures(spec_path, marker_js):
     return by_name
 
 
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
+class LoopbackHTTPServer(http.server.ThreadingHTTPServer):
+    allow_reuse_address = False
+    daemon_threads = True
 
 
 def build_routes(root, port, prefix, fixtures, sub_label):
@@ -181,22 +307,38 @@ def build_routes(root, port, prefix, fixtures, sub_label):
     return routes
 
 
-def make_server(port, routes, server_label, log_path, log_lock, auth_route="", auth_sha256=""):
+def make_server(server_label, log_path, log_lock, auth_route="", auth_sha256=""):
+    routes = {}
+
     class Handler(http.server.BaseHTTPRequestHandler):
         def _record(self, status, body_text=None):
             if not log_path:
                 return
             auth = self.headers.get("Authorization") or ""
-            scheme = auth.split(" ", 1)[0] if auth else ""
+            scheme = ""
+            if " " in auth:
+                cand = auth.split(" ", 1)[0]
+                if cand.lower() in KNOWN_AUTH_SCHEMES:
+                    scheme = cand
+            client_headers = {}
+            for hname in CLIENT_HEADERS:
+                hval = self.headers.get(hname)
+                if hval:
+                    client_headers[hname] = strip_userinfo(hval)[:256]
+            peer_host, peer_port = self.client_address[:2]
+            raw_path = strip_userinfo(self.path)
             rec = {
+                "ts": round(time.time(), 6),
                 "server": server_label,
-                "port": port,
+                "port": self.server.server_address[1],
+                "peer": "%s:%s" % (peer_host, peer_port),
                 "method": self.command,
-                "path": self.path,
-                "decoded_path": urllib.parse.unquote(self.path.split("?", 1)[0]),
-                "host": self.headers.get("Host") or "",
+                "path": raw_path,
+                "decoded_path": urllib.parse.unquote(raw_path.split("?", 1)[0]),
+                "host": strip_host_userinfo(self.headers.get("Host") or ""),
                 "auth_present": bool(auth),
                 "auth_scheme": scheme,
+                "headers": client_headers,
                 "status": status,
             }
             if body_text is not None:
@@ -232,7 +374,10 @@ def make_server(port, routes, server_label, log_path, log_lock, auth_route="", a
 
         def do_POST(self):
             path = self.path.split("?", 1)[0]
-            n = int(self.headers.get("Content-Length") or "0")
+            try:
+                n = max(0, min(int(self.headers.get("Content-Length") or "0"), 1 << 20))
+            except ValueError:
+                n = 0
             raw = self.rfile.read(n) if n > 0 else b""
             if self.headers.get("Content-Encoding") == "gzip" or raw[:2] == b"\x1f\x8b":
                 try:
@@ -253,16 +398,29 @@ def make_server(port, routes, server_label, log_path, log_lock, auth_route="", a
             self.send_response(404)
             self.end_headers()
 
+        def _unsupported(self):
+            self._record(501)
+            self.send_response(501)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_HEAD = _unsupported
+        do_OPTIONS = _unsupported
+        do_PUT = _unsupported
+        do_DELETE = _unsupported
+        do_PATCH = _unsupported
+
         def log_message(self, *args):
             pass
 
-    return http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    srv = LoopbackHTTPServer(("127.0.0.1", 0), Handler)
+    return srv, routes
 
 
 def main():
     ap = argparse.ArgumentParser(add_help=False)
-    ap.add_argument("dir")
-    ap.add_argument("marks")
+    ap.add_argument("dir", nargs="?")
+    ap.add_argument("marks", nargs="?")
     ap.add_argument("--prefix", default="")
     ap.add_argument("--log", default="")
     ap.add_argument("--spec", default="")
@@ -271,28 +429,45 @@ def main():
     ap.add_argument("--second-port", action="store_true")
     ap.add_argument("--second-prefix", default="")
     ap.add_argument("--second-spec", default="")
+    ap.add_argument("--format-log", default="")
+    ap.add_argument("--since", default="")
     args = ap.parse_args()
+
+    if args.format_log:
+        since_epoch = None
+        if args.since:
+            try:
+                since_epoch = float(args.since.replace(",", "."))
+            except ValueError:
+                since_epoch = None
+        sys.stdout.write(format_request_log(args.format_log, since_epoch=since_epoch))
+        sys.stdout.flush()
+        return
+
+    if not args.dir or not args.marks:
+        sys.stderr.write("fixture_registry.py: dir and marks are required\n")
+        sys.exit(2)
 
     marker_js = make_marker_js(args.marks)
     fixtures = load_spec_fixtures(args.spec, marker_js) if args.spec else default_fixtures(marker_js)
-    port1 = free_port()
-    routes1 = build_routes(args.dir, port1, args.prefix, fixtures, "primary")
     log_lock = threading.Lock()
-    srv1 = make_server(port1, routes1, "primary", args.log, log_lock, args.auth_route, args.auth_sha256)
+    srv1, routes1 = make_server("primary", args.log, log_lock, args.auth_route, args.auth_sha256)
+    port1 = srv1.server_address[1]
+    routes1.update(build_routes(args.dir, port1, args.prefix, fixtures, "primary"))
 
     srv2 = None
     port2 = None
     if args.second_port:
         fixtures2 = load_spec_fixtures(args.second_spec, marker_js) if args.second_spec else fixtures
-        port2 = free_port()
-        routes2 = build_routes(args.dir, port2, args.second_prefix or args.prefix, fixtures2, "second")
-        srv2 = make_server(port2, routes2, "second", args.log, log_lock)
+        srv2, routes2 = make_server("second", args.log, log_lock)
+        port2 = srv2.server_address[1]
+        routes2.update(build_routes(args.dir, port2, args.second_prefix or args.prefix, fixtures2, "second"))
         t2 = threading.Thread(target=srv2.serve_forever, daemon=True)
         t2.start()
 
-    print(port1, flush=True)
-    if port2 is not None:
-        print(port2, flush=True)
+    ports_out = "%d\n" % port1 if port2 is None else "%d\n%d\n" % (port1, port2)
+    sys.stdout.write(ports_out)
+    sys.stdout.flush()
     srv1.serve_forever()
 
 
