@@ -1186,11 +1186,106 @@ resolve_local_tool() {
   PATH="$(tool_probe_path)" type -P "$tool" 2>/dev/null || printf ''
 }
 
+# Single source of the admitted NODE_OPTIONS tokens (ticket 2906): shared by
+# the project lane, the ticket-2881 routes, and the gate's own steps. Kept
+# byte-identical to the copy in lib/gate-lib.sh (guarded by tests/contract/drift.sh).
+SAFE_NODE_OPTIONS_FILTERED=""
+SAFE_NODE_OPTIONS_DROPPED=0
+SAFE_NODE_OPTIONS_ENV_UNSET=()
+
+safe_node_options_token_admitted() {
+  local LC_ALL=C
+  [[ "$1" =~ ^(--max-old-space-size=[0-9]+|--max-http-header-size=[0-9]+|--stack-trace-limit=[0-9]+|--no-warnings)$ ]]
+}
+
+safe_node_options_filter_value() {
+  local raw="$1" token
+  local -a tokens=() kept=()
+  SAFE_NODE_OPTIONS_FILTERED=""
+  SAFE_NODE_OPTIONS_DROPPED=0
+  [[ -n "${raw}" ]] || return 0
+  IFS=$' \t\n' read -r -d '' -a tokens <<<"${raw}" || true
+  for token in ${tokens[@]+"${tokens[@]}"}; do
+    if safe_node_options_token_admitted "${token}"; then
+      kept+=("${token}")
+    else
+      SAFE_NODE_OPTIONS_DROPPED=1
+    fi
+  done
+  if (( ${#kept[@]} > 0 )); then
+    local IFS=' '
+    SAFE_NODE_OPTIONS_FILTERED="${kept[*]}"
+  fi
+  return 0
+}
+
+# Prepares the current subshell's delegate/program environment for one gate-owned
+# step: carries only the admitted tokens of NODE_OPTIONS, drops every other token
+# without refusing, and removes any case/hyphen spelling of npm_config_node_options
+# (non-identifier spellings are collected into SAFE_NODE_OPTIONS_ENV_UNSET for env -u).
+# Must run inside a subshell so the caller's environment for the delegated command
+# stays untouched.
+safe_node_options_prepare_step_env() {
+  local raw="" env_name="" env_key="" __e="" __n="" __k=""
+  SAFE_NODE_OPTIONS_ENV_UNSET=()
+  raw="$(safe_caller_var NODE_OPTIONS && printf .)" || raw=""
+  safe_node_options_filter_value "${raw%.}"
+  if [[ -n "${SAFE_NODE_OPTIONS_FILTERED}" ]]; then
+    safe_delegate_set NODE_OPTIONS "${SAFE_NODE_OPTIONS_FILTERED}"
+  else
+    safe_delegate_unset NODE_OPTIONS
+  fi
+  while IFS= read -r env_name; do
+    [[ -n "${env_name}" ]] || continue
+    env_key="${env_name,,}"
+    env_key="${env_key//-/_}"
+    if [[ "${env_key}" == "npm_config_node_options" ]]; then
+      safe_delegate_unset "${env_name}"
+    fi
+  done < <(safe_caller_names)
+  if [[ -r /proc/self/environ ]]; then
+    while IFS= read -r -d '' __e || [[ -n "${__e}" ]]; do
+      [[ "${__e}" == *=* ]] || continue
+      __n="${__e%%=*}"
+      __k="${__n,,}"
+      __k="${__k//-/_}"
+      if [[ "${__k}" == "npm_config_node_options" ]]; then
+        case "${__n}" in
+          ''|[0-9]*|*[!A-Za-z0-9_]*) SAFE_NODE_OPTIONS_ENV_UNSET+=(-u "${__n}") ;;
+          *) safe_delegate_unset "${__n}" ;;
+        esac
+      fi
+    done < /proc/self/environ
+  fi
+}
+
+# Run a caller-environment tool for an audit step with NODE_OPTIONS filtered to
+# the lane's allow-list and npm_config_node_options removed.
+safe_as_caller_node_safe() {
+  (
+    safe_node_options_prepare_step_env
+    if (( ${#SAFE_NODE_OPTIONS_ENV_UNSET[@]} > 0 )); then
+      local -a cmd=("$@")
+      local d found=""
+      if [[ "${cmd[0]}" != */* ]]; then
+        if [[ "${SAFE_ENTRY:-0}" == 1 ]]; then
+          for d in ${SAFE_SYSTEM_PATH//:/ }; do [[ -x "$d/${cmd[0]}" && ! -d "$d/${cmd[0]}" ]] && { cmd[0]="$d/${cmd[0]}"; break; }; done
+        else
+          found="$(type -P "${cmd[0]}")" && cmd[0]="$found"
+        fi
+      fi
+      safe_as_caller env "${SAFE_NODE_OPTIONS_ENV_UNSET[@]}" -- "${cmd[@]}"
+    else
+      safe_as_caller "$@"
+    fi
+  )
+}
+
 # A tool of the probed class (a scanner, the Socket tool, the credential helper) runs under the operator's home, the record's, with a scratch that exists; every other tool of safe's keeps the
 # home that holds nothing (ticket 1682, B3). ONE function: the sites that run a resolved scanner by its path go through it, and the by-name functions below go through safe_tool_exec.
 safe_probed_run() {
   safe_scratch_ensure
-  HOME="$SAFE_ROOT_HOME" "$@"
+  env -u NODE_OPTIONS HOME="$SAFE_ROOT_HOME" "$@"
 }
 # The scanners and the delegates this program runs by name are run THROUGH their class (ticket 1682, B1): resolved by `resolve_local_tool` (a delegate on the
 # caller's PATH; a scanner in the tool cache or the probe directories) and started by that absolute path, with the caller's PATH for their own children
@@ -1211,7 +1306,7 @@ safe_tool_exec() {
   # the one the delegate would ask), with the caller's PATH first.
   case "$(safe_tool_class "$name")" in
     probed) safe_probed_run env PATH="$(tool_probe_path):$SAFE_SYSTEM_PATH:$(safe_caller_path)" "$path" "$@" ;;
-    *) safe_as_caller env PATH="$(safe_caller_path):$(tool_probe_path):$SAFE_SYSTEM_PATH" "$path" "$@" ;;
+    *) safe_as_caller_node_safe env PATH="$(safe_caller_path):$(tool_probe_path):$SAFE_SYSTEM_PATH" "$path" "$@" ;;
   esac
 }
 npm() { safe_tool_exec npm "$@"; }
@@ -7085,9 +7180,16 @@ socket_score_json() {
   # nothing of the caller's, a token included: the credential is the operator's (the vault mapping through the helper, or the tool's own stored login), never one the caller names, because a
   # caller-chosen token that is exhausted or invalid turns the Socket evidence into an outage. The tool's own variables (SOCKET_CLI_API_TOKEN and the other token names, the API base URL, its proxy) are
   # not in its environment; the ignored-variable line names every SOCKET_* name the caller set.
-  local -a socket_invocation=(env HOME="$SAFE_ROOT_HOME" "$socket_cmd")
+  local -a socket_node_env=(-u NODE_OPTIONS)
+  local socket_raw_node_options=""
+  socket_raw_node_options="$(safe_caller_var NODE_OPTIONS && printf .)" || socket_raw_node_options=""
+  safe_node_options_filter_value "${socket_raw_node_options%.}"
+  if [[ -n "$SAFE_NODE_OPTIONS_FILTERED" ]]; then
+    socket_node_env=("NODE_OPTIONS=$SAFE_NODE_OPTIONS_FILTERED")
+  fi
+  local -a socket_invocation=(env "${socket_node_env[@]}" HOME="$SAFE_ROOT_HOME" "$socket_cmd")
   if [[ "$can_inject" == "true" ]]; then
-    socket_invocation=(env HOME="$SAFE_ROOT_HOME" "$bw_env_run" --file "$socket_mapping" -- "$socket_cmd")
+    socket_invocation=(env "${socket_node_env[@]}" HOME="$SAFE_ROOT_HOME" "$bw_env_run" --file "$socket_mapping" -- "$socket_cmd")
   fi
   # stdin closed: stdout/stderr go to files, so any interactive prompt from the
   # invocation (socket itself, or bw-env-run's master-password fallback when the
@@ -10184,7 +10286,7 @@ private_real_tool() {
       (( mise_rc != 4 )) || return 4
       (( mise_rc == 0 )) || continue
       [[ "$mise_bin" == /* ]] || return 3
-      real=$(cd -- "${2:-.}" 2>/dev/null && safe_as_caller timeout 30 "$mise_bin" which "$tool" 2>/dev/null | tail -n 1) || continue
+      real=$(cd -- "${2:-.}" 2>/dev/null && safe_as_caller_node_safe timeout 30 "$mise_bin" which "$tool" 2>/dev/null | tail -n 1) || continue
       [[ -n "$real" && "$real" != "$candidate" && -f "$real" && -x "$real" ]] || continue
       real_wrc=0 _real_marker=""
       private_classify_wrapper "$real" _real_marker || real_wrc=$?
@@ -10301,7 +10403,7 @@ private_npm_scope_registry() {
   done
   [[ -n "${CHECK_NPM_USERCONFIG:-}" ]] && args+=("--userconfig=${CHECK_NPM_USERCONFIG}")
   [[ -n "${CHECK_NPM_GLOBALCONFIG:-}" ]] && args+=("--globalconfig=${CHECK_NPM_GLOBALCONFIG}")
-  out=$(cd -- "${CHECK_PROJECT_DIR:-.}" 2>/dev/null && safe_as_caller timeout 30 "$npm_bin" "${args[@]}" 2>/dev/null) || return 42
+  out=$(cd -- "${CHECK_PROJECT_DIR:-.}" 2>/dev/null && safe_as_caller_node_safe timeout 30 "$npm_bin" "${args[@]}" 2>/dev/null) || return 42
   out=$(printf '%s' "$out" | tail -n 1 | tr -d '[:space:]')
   [[ "$out" == undefined || "$out" == null ]] && out=""
   printf '%s' "$out"
@@ -10313,7 +10415,7 @@ private_go_env() {
   go_bin=$(private_real_tool go "$dir") || rc=$?
   (( rc != 3 )) || return 47
   (( rc == 0 )) || return 46
-  (cd -- "$dir" 2>/dev/null && safe_as_caller "$go_bin" env -json GOPROXY GONOPROXY GOPRIVATE GOFLAGS GOWORK 2>/dev/null) || return 42
+  (cd -- "$dir" 2>/dev/null && safe_as_caller_node_safe "$go_bin" env -json GOPROXY GONOPROXY GOPRIVATE GOFLAGS GOWORK 2>/dev/null) || return 42
 }
 
 # The reason and the hint of a question the lane could not put to the ecosystem's client. $1 is the status of the question, $2 what
@@ -10889,7 +10991,7 @@ private_go_command() {
   fi
   if [[ -n "$gowork" && -n "$go_bin" ]]; then
     local wdir u
-    if workjson=$(safe_as_caller env GOFLAGS= "$go_bin" work edit -json "$gowork" 2>/dev/null); then
+    if workjson=$(safe_as_caller_node_safe env GOFLAGS= "$go_bin" work edit -json "$gowork" 2>/dev/null); then
       wdir=$(dirname -- "$gowork")
       while IFS= read -r u; do
         [[ -n "$u" ]] || continue
@@ -10908,7 +11010,7 @@ private_go_command() {
   names=$({
     for f in "${files[@]}"; do
       [[ -n "$go_bin" ]] || break
-      modjson=$(safe_as_caller env GOFLAGS= "$go_bin" mod edit -json "$f" 2>/dev/null) || continue
+      modjson=$(safe_as_caller_node_safe env GOFLAGS= "$go_bin" mod edit -json "$f" 2>/dev/null) || continue
       # Requirements and remote replacement destinations (a local-directory
       # replacement carries no version: a local artifact).
       jq -r '((.Require // [])[] | [.Path, .Version]),

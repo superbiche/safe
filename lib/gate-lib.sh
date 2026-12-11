@@ -699,12 +699,12 @@ safe_gate_run_audit() {
     # the refusal, breaking the single-final-stderr-line contract
     # (delta-2 N3).
     {
-      SAFE_GATE_START_ERRFD=3 safe_start timeout --kill-after=2s "$audit_leash" \
+      SAFE_GATE_START_ERRFD=3 safe_start_node_safe timeout --kill-after=2s "$audit_leash" \
         "${SAFE_GATE_AUDIT_EXE}" ${lead[@]+"${lead[@]}"} package-audit "$@" "${extra[@]}"
       rc=$?
     } 3>&2 2>/dev/null
   else
-    safe_start "${SAFE_GATE_AUDIT_EXE}" ${lead[@]+"${lead[@]}"} package-audit "$@" "${extra[@]}"
+    safe_start_node_safe "${SAFE_GATE_AUDIT_EXE}" ${lead[@]+"${lead[@]}"} package-audit "$@" "${extra[@]}"
     rc=$?
   fi
   return "$rc"
@@ -3064,7 +3064,7 @@ safe_gate_npm_scripts_env() {
   (( real_rc == 0 )) || real=""
   # Status 3 (ticket 2938): an npm on the caller's PATH could not be classified. Nothing is started then, by its path or by its
   # name: the version stays unknown and the scripts stay skipped, as the line below says.
-  (( real_rc == 3 )) || npm_version="$(safe_gate_as_delegate "${real:-npm}" --version 2>/dev/null || true)"
+  (( real_rc == 3 )) || npm_version="$(safe_gate_as_delegate_node_safe "${real:-npm}" --version 2>/dev/null || true)"
   major="${npm_version%%.*}"
   if [[ ! "${major}" =~ ^[0-9]+$ ]] || (( major < 12 )); then
     safe_gate_err "safe: scripts grant matched (${matched}) but npm ${npm_version:-unknown} has no per-command allow-scripts (needs >= 12) — scripts stay skipped; fallback: after the install, run only the audited script from the package directory"
@@ -3186,7 +3186,7 @@ safe_gate_scan_project() {
     # "clean". The operator still gets the scan's report to weigh; a session
     # with no operator has nothing to decide from, so the scan is not run.
     if safe_gate_operator_terminal; then
-      safe_start "${SAFE_GATE_AUDIT_EXE}" repo-audit . --deps-only --allow-missing-tools ${scan_req_args[@]+"${scan_req_args[@]}"} 2>&1 || true
+      safe_start_node_safe "${SAFE_GATE_AUDIT_EXE}" repo-audit . --deps-only --allow-missing-tools ${scan_req_args[@]+"${scan_req_args[@]}"} 2>&1 || true
     fi
     safe_gate_scan_no_verdict "cannot allocate a scan result file (TMPDIR and ${fallback_dir} both unwritable)"
     return $?
@@ -3197,7 +3197,7 @@ safe_gate_scan_project() {
   # replay — a bare `npm ci` in an unchanged tree costs a cache hit, not a
   # full scanner run. --allow-missing-tools keeps an uninstalled ecosystem
   # auditor from aborting the scan: it comes back as reported-but-not-run.
-  scan_output="$(safe_start "${SAFE_GATE_AUDIT_EXE}" repo-audit . --deps-only --allow-missing-tools \
+  scan_output="$(safe_start_node_safe "${SAFE_GATE_AUDIT_EXE}" repo-audit . --deps-only --allow-missing-tools \
     ${scan_req_args[@]+"${scan_req_args[@]}"} \
     --result-out "${result_file}" 2>&1)"
   scan_status=$?
@@ -4469,7 +4469,7 @@ safe_gate_lockdiff_scan_project() {
 
   (
     cd -- "${project_dir}" || exit 125
-    safe_start "${SAFE_GATE_AUDIT_EXE}" repo-audit . --deps-only --allow-missing-tools ${cache_args[@]+"${cache_args[@]}"} \
+    safe_start_node_safe "${SAFE_GATE_AUDIT_EXE}" repo-audit . --deps-only --allow-missing-tools ${cache_args[@]+"${cache_args[@]}"} \
       --result-out "${result_file}"
   ) >"${scan_log}" 2>&1 || scan_status=$?
 
@@ -5575,6 +5575,7 @@ safe_gate_npm_delegate_run() {
     local -a launch=() env_u=()
     local scrub_name node_dir=""
     for scrub_name in ${SAFE_GATE_ENV_SCRUB[@]+"${SAFE_GATE_ENV_SCRUB[@]}"}; do env_u+=(-u "${scrub_name}"); done
+    if (( ${#SAFE_NODE_OPTIONS_ENV_UNSET[@]} > 0 )); then env_u+=("${SAFE_NODE_OPTIONS_ENV_UNSET[@]}"); fi
     (( ${#env_u[@]} == 0 )) || launch=("$(command -v env)" "${env_u[@]}")
     if (( pinned )); then
       # A launcher started as it is: the Node the route holds for it comes first on its PATH, set once the caller's
@@ -5608,6 +5609,7 @@ safe_gate_project_lane_pin_npm_line() {
   (( SAFE_GATE_SUBCMD_IDX >= 1 && SAFE_GATE_SUBCMD_IDX <= ${#argv[@]} )) || return 125
   argv[SAFE_GATE_SUBCMD_IDX-1]="${word}"
   out="$(
+    safe_node_options_prepare_step_env
     safe_gate_npm_delegate_run "--cache=${scratch}" "--logs-dir=${scratch}/_logs" --update-notifier=false "${argv[@]}" </dev/null 2>/dev/null | head -c 4097
     printf 'x%d' "${PIPESTATUS[0]}"
   )"
@@ -6294,23 +6296,127 @@ safe_gate_lane_resolve_runtime() {
 #                     preload, a loader, an inspector) cannot be carried and refuses
 # Everything else (MISE_*, NODE_*, SAFE_*, BASH_ENV, LD_*, SSH_AUTH_SOCK, CI, ...)
 # is dropped. Sets SAFE_GATE_LANE_REASON and fails when a setting cannot be carried.
+# Single source of the admitted NODE_OPTIONS tokens (ticket 2906): shared by
+# the project lane, the ticket-2881 routes, and the gate's own steps. Kept
+# byte-identical to the copy in bin/safe-audit (guarded by tests/contract/drift.sh).
+SAFE_NODE_OPTIONS_FILTERED=""
+SAFE_NODE_OPTIONS_DROPPED=0
+SAFE_NODE_OPTIONS_ENV_UNSET=()
+
+safe_node_options_token_admitted() {
+  local LC_ALL=C
+  [[ "$1" =~ ^(--max-old-space-size=[0-9]+|--max-http-header-size=[0-9]+|--stack-trace-limit=[0-9]+|--no-warnings)$ ]]
+}
+
+safe_node_options_filter_value() {
+  local raw="$1" token
+  local -a tokens=() kept=()
+  SAFE_NODE_OPTIONS_FILTERED=""
+  SAFE_NODE_OPTIONS_DROPPED=0
+  [[ -n "${raw}" ]] || return 0
+  IFS=$' \t\n' read -r -d '' -a tokens <<<"${raw}" || true
+  for token in ${tokens[@]+"${tokens[@]}"}; do
+    if safe_node_options_token_admitted "${token}"; then
+      kept+=("${token}")
+    else
+      SAFE_NODE_OPTIONS_DROPPED=1
+    fi
+  done
+  if (( ${#kept[@]} > 0 )); then
+    local IFS=' '
+    SAFE_NODE_OPTIONS_FILTERED="${kept[*]}"
+  fi
+  return 0
+}
+
+# Prepares the current subshell's delegate/program environment for one gate-owned
+# step: carries only the admitted tokens of NODE_OPTIONS, drops every other token
+# without refusing, and removes any case/hyphen spelling of npm_config_node_options
+# (non-identifier spellings are collected into SAFE_NODE_OPTIONS_ENV_UNSET for env -u).
+# Must run inside a subshell so the caller's environment for the delegated command
+# stays untouched.
+safe_node_options_prepare_step_env() {
+  local raw="" env_name="" env_key="" __e="" __n="" __k=""
+  SAFE_NODE_OPTIONS_ENV_UNSET=()
+  raw="$(safe_caller_var NODE_OPTIONS && printf .)" || raw=""
+  safe_node_options_filter_value "${raw%.}"
+  if [[ -n "${SAFE_NODE_OPTIONS_FILTERED}" ]]; then
+    safe_delegate_set NODE_OPTIONS "${SAFE_NODE_OPTIONS_FILTERED}"
+  else
+    safe_delegate_unset NODE_OPTIONS
+  fi
+  while IFS= read -r env_name; do
+    [[ -n "${env_name}" ]] || continue
+    env_key="${env_name,,}"
+    env_key="${env_key//-/_}"
+    if [[ "${env_key}" == "npm_config_node_options" ]]; then
+      safe_delegate_unset "${env_name}"
+    fi
+  done < <(safe_caller_names)
+  if [[ -r /proc/self/environ ]]; then
+    while IFS= read -r -d '' __e || [[ -n "${__e}" ]]; do
+      [[ "${__e}" == *=* ]] || continue
+      __n="${__e%%=*}"
+      __k="${__n,,}"
+      __k="${__k//-/_}"
+      if [[ "${__k}" == "npm_config_node_options" ]]; then
+        case "${__n}" in
+          ''|[0-9]*|*[!A-Za-z0-9_]*) SAFE_NODE_OPTIONS_ENV_UNSET+=(-u "${__n}") ;;
+          *) safe_delegate_unset "${__n}" ;;
+        esac
+      fi
+    done < /proc/self/environ
+  fi
+}
+
+# Start a program of safe for a gate-owned step with NODE_OPTIONS filtered to
+# the lane's allow-list and npm_config_node_options removed.
+safe_start_node_safe() {
+  (
+    safe_node_options_prepare_step_env
+    if (( ${#SAFE_NODE_OPTIONS_ENV_UNSET[@]} > 0 )); then
+      local -a cmd=("$@")
+      local d found=""
+      if [[ "${cmd[0]}" != */* ]]; then
+        if [[ "${SAFE_ENTRY:-0}" == 1 ]]; then
+          for d in ${SAFE_SYSTEM_PATH//:/ }; do [[ -x "$d/${cmd[0]}" && ! -d "$d/${cmd[0]}" ]] && { cmd[0]="$d/${cmd[0]}"; break; }; done
+        else
+          found="$(type -P "${cmd[0]}")" && cmd[0]="$found"
+        fi
+      fi
+      safe_start env "${SAFE_NODE_OPTIONS_ENV_UNSET[@]}" -- "${cmd[@]}"
+    else
+      safe_start "$@"
+    fi
+  )
+}
+
+# Run a delegate probe for a gate-owned step with NODE_OPTIONS filtered to the
+# lane's allow-list and npm_config_node_options removed.
+safe_gate_as_delegate_node_safe() {
+  (
+    safe_node_options_prepare_step_env
+    if (( ${#SAFE_NODE_OPTIONS_ENV_UNSET[@]} > 0 )); then
+      safe_gate_as_delegate "$(command -v env)" "${SAFE_NODE_OPTIONS_ENV_UNSET[@]}" -- "$@"
+    else
+      safe_gate_as_delegate "$@"
+    fi
+  )
+}
+
 # Checks NODE_OPTIONS against the lane's allow-list. Sets
 # SAFE_GATE_LANE_NODE_OPTIONS on success, or SAFE_GATE_LANE_REASON and
 # returns 1 when any token cannot be carried.
 safe_gate_lane_check_node_options() {
-  local node_options token
+  local node_options
   SAFE_GATE_LANE_NODE_OPTIONS=""
   node_options="$(safe_caller_var NODE_OPTIONS && printf .)" || node_options=""
-  node_options="${node_options%.}"
-  if [[ -n "${node_options}" ]]; then
-    for token in ${node_options}; do
-      if [[ ! "${token}" =~ ^(--max-old-space-size=[0-9]+|--max-http-header-size=[0-9]+|--stack-trace-limit=[0-9]+|--no-warnings)$ ]]; then
-        SAFE_GATE_LANE_REASON="NODE_OPTIONS has an option that cannot be carried to the npm runs of the lane"
-        return 1
-      fi
-    done
-    SAFE_GATE_LANE_NODE_OPTIONS="${node_options}"
+  safe_node_options_filter_value "${node_options%.}"
+  if (( SAFE_NODE_OPTIONS_DROPPED )); then
+    SAFE_GATE_LANE_REASON="NODE_OPTIONS has an option that cannot be carried to the npm runs of the lane"
+    return 1
   fi
+  SAFE_GATE_LANE_NODE_OPTIONS="${SAFE_NODE_OPTIONS_FILTERED}"
   return 0
 }
 
@@ -9273,7 +9379,7 @@ safe_gate_project_lane_scan_report() {
     # walks the scan's process tree, from this process down, and ends every process of it).
     # --filter-private-npm makes repo-audit filter private npm lockfile entries before osv-scanner/npm-audit/syft while scanning every other
     # ecosystem in the project normally.
-    ( cd -- "${project}" && safe_start timeout --kill-after=5s "$(safe_gate_project_lane_scan_deadline)s" "${audit}" repo-audit . --deps-only --allow-missing-tools --filter-private-npm --result-out "${result}" ) </dev/null >/dev/null 2>&1 &
+    ( cd -- "${project}" && safe_start_node_safe timeout --kill-after=5s "$(safe_gate_project_lane_scan_deadline)s" "${audit}" repo-audit . --deps-only --allow-missing-tools --filter-private-npm --result-out "${result}" ) </dev/null >/dev/null 2>&1 &
     SAFE_GATE_LANE_SCAN_PID=$!
     while :; do
       wait "${SAFE_GATE_LANE_SCAN_PID}"
@@ -14828,7 +14934,7 @@ safe_gate_private_project() {
   (( any_store )) || return 0
   safe_gate_audit_available || return 0
   result_out="$(safe_scratch_ensure; mktemp "${TMPDIR:-/tmp}/safe-gate-result.XXXXXX" 2>/dev/null)" || result_out=""
-  safe_start "${SAFE_GATE_AUDIT_EXE}" --result-out "${result_out}" "private-${kind}" --gate install "$@"
+  safe_start_node_safe "${SAFE_GATE_AUDIT_EXE}" --result-out "${result_out}" "private-${kind}" --gate install "$@"
   rc=$?
   case "${rc}" in
     0) ;;

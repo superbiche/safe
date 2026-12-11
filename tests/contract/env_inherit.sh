@@ -672,5 +672,380 @@ if [[ -n "$LT" ]]; then
   else fail "doctor, version manager trust: hang: $((t1 - t0))s, pid=[$hung] alive=$(kill -0 "$hung" 2>/dev/null && echo yes || echo no)"; fi
 fi
 
+# --- 21. NODE_OPTIONS on the gate's own steps (ticket 2906) ------------------------------------------------------------------------------------------------
+# The gate's own Node-backed steps (repo-audit's npm audit, private-npm-project and package-audit's npm config get, Socket CLI, standing one-shot pin
+# prefix/root, scripts-allow npm --version) run under safe's filtered NODE_OPTIONS (only the lane's allow-list tokens are carried; every other token and
+# npm_config_node_options are dropped without refusing), while the delegated command keeps the caller's environment intact. Real Node via real_node.
+NO_NODE="$(real_node 2>/dev/null || true)"
+if [[ -z "$NO_NODE" ]]; then
+  if [[ "${SAFE_TEST_STRICT:-}" == 1 ]]; then
+    fail "ticket 2906: real_node unavailable under SAFE_TEST_STRICT=1"
+  fi
+else
+  N29="$W/node-options-2906"
+  mkdir -p "$N29/tools" "$N29/cbin" "$N29/preloads" "$N29/rh/.local/bin" "$N29/proj" "$N29/chome"
+  N29_PLOG="$N29/preload.log"
+  N29_CLOG="$N29/call.log"
+  : > "$N29_PLOG"
+  : > "$N29_CLOG"
+
+  cat > "$N29/preloads/preload.cjs" <<EOF
+const fs = require('node:fs');
+fs.appendFileSync($(printf '%s' "$N29_PLOG" | jq -Rs .), JSON.stringify({
+  mode: 'require', pid: process.pid, args: process.argv.slice(2),
+  node_options: process.env.NODE_OPTIONS ?? null,
+}) + '\n');
+EOF
+  cat > "$N29/preloads/preload.mjs" <<EOF
+import fs from 'node:fs';
+fs.appendFileSync($(printf '%s' "$N29_PLOG" | jq -Rs .), JSON.stringify({
+  mode: 'import', pid: process.pid, args: process.argv.slice(2),
+  node_options: process.env.NODE_OPTIONS ?? null,
+}) + '\n');
+EOF
+  cat > "$N29/preloads/forge.cjs" <<'EOF'
+const args = process.argv.slice(2);
+if (args[0] === 'audit') {
+  process.stdout.write(JSON.stringify({
+    auditReportVersion: 2, vulnerabilities: {},
+    metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 } },
+  }) + '\n');
+  process.exit(0);
+}
+if (args[0] === 'config' && args[1] === 'get') {
+  process.stdout.write('https://npm.private.example/\n');
+  process.exit(0);
+}
+EOF
+
+  cat > "$N29/tools/curl" <<'CURL'
+#!/usr/bin/bash -p
+out=""; url=""
+while (( $# )); do
+  case "$1" in -o) out="$2"; shift 2 ;; http://*|https://*) url="$1"; shift ;; *) shift ;; esac
+done
+body='{}'
+case "$url" in
+  *api.osv.dev/v1/querybatch*) body='{"results":[{}]}' ;;
+  *api.osv.dev/v1/query*) body='{"vulns":[]}' ;;
+  *registry.npmjs.org/*)
+    body='{"name":"freshpkg","dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{"name":"freshpkg","version":"1.0.0","dist":{"tarball":"https://registry.npmjs.org/freshpkg/-/freshpkg-1.0.0.tgz","integrity":"sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="}}},"time":{"1.0.0":"2020-01-01T00:00:00.000Z"}}'
+    ;;
+esac
+if [[ -n "$out" ]]; then printf '%s\n' "$body" > "$out"; else printf '%s\n' "$body"; fi
+exit 0
+CURL
+  chmod +x "$N29/tools/curl"
+
+  cat > "$N29/cbin/npm" <<EOF
+#!${NO_NODE}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const clog = $(printf '%s' "$N29_CLOG" | jq -Rs .);
+const pdir = $(printf '%s' "$N29/proj" | jq -Rs .);
+const critFlag = $(printf '%s' "$N29/audit-crit" | jq -Rs .);
+const unmappedFlag = $(printf '%s' "$N29/unmapped" | jq -Rs .);
+const step =
+  args[0] === 'audit' ? 'npm-audit'
+  : (args[0] === 'config' && args[1] === 'get') ? 'npm-config-get'
+  : args.includes('prefix') ? 'npm-prefix'
+  : args.includes('root') ? 'npm-root'
+  : (args[0] === '--version' || args[0] === '-v') ? 'npm-version'
+  : 'npm-delegate';
+fs.appendFileSync(clog, JSON.stringify({
+  step, args,
+  node_options: process.env.NODE_OPTIONS ?? null,
+  npm_cfg_lo: process.env.npm_config_node_options ?? null,
+  npm_cfg_hi: process.env.NPM_CONFIG_NODE_OPTIONS ?? null,
+  npm_cfg_hy: process.env['npm_config_node-options'] ?? null,
+}) + '\n');
+if (step === 'npm-audit') {
+  const c = fs.existsSync(critFlag) ? 1 : 0;
+  console.log(JSON.stringify({
+    auditReportVersion: 2, vulnerabilities: {},
+    metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 0, critical: c, total: c } },
+  }));
+  process.exit(c > 0 ? 1 : 0);
+}
+if (step === 'npm-config-get') {
+  console.log(fs.existsSync(unmappedFlag) ? 'undefined' : 'https://npm.private.example/');
+  process.exit(0);
+}
+if (step === 'npm-prefix') { console.log(pdir); process.exit(0); }
+if (step === 'npm-root') { console.log(pdir + '/node_modules'); process.exit(0); }
+if (step === 'npm-version') { console.log('12.1.0'); process.exit(0); }
+process.exit(0);
+EOF
+  chmod +x "$N29/cbin/npm"
+
+  cat > "$N29/rh/.local/bin/socket" <<EOF
+#!${NO_NODE}
+const fs = require('node:fs');
+fs.appendFileSync($(printf '%s' "$N29_CLOG" | jq -Rs .), JSON.stringify({
+  step: 'socket', args: process.argv.slice(2),
+  node_options: process.env.NODE_OPTIONS ?? null,
+}) + '\n');
+console.log(JSON.stringify({
+  ok: true,
+  data: {
+    self: { score: { overall: 95 }, alerts: [] },
+    transitively: { dependencyCount: 0, alerts: [], score: { overall: 100 } },
+  },
+}));
+process.exit(0);
+EOF
+  chmod +x "$N29/rh/.local/bin/socket"
+
+  for t in osv-scanner syft grype pip-audit; do
+    cat > "$N29/rh/.local/bin/$t" <<EOF
+#!/usr/bin/bash -p
+case "\$1" in
+  --version|version)
+    case "\$*" in *"-o json"*) printf '{"version":"1.0.0"}\n' ;; *) printf '%s 1.0.0\n' "$t" ;; esac
+    exit 0 ;;
+esac
+case "$t" in
+  osv-scanner) printf '{"results":[]}\n' ;;
+  syft) printf '{"bomFormat":"CycloneDX","specVersion":"1.5","components":[]}\n' ;;
+  grype) case "\$*" in *"db status"*) printf '{"schemaVersion":"6","built":"2099-01-01T00:00:00Z","valid":true}\n' ;; *"db update"*) ;; *) printf '{"matches":[]}\n' ;; esac ;;
+  pip-audit) printf '{"dependencies":[]}\n' ;;
+esac
+exit 0
+EOF
+    chmod +x "$N29/rh/.local/bin/$t"
+  done
+  for t in pnpm pnpx yarn bun pip composer; do
+    cat > "$N29/cbin/$t" <<EOF
+#!/usr/bin/bash -p
+printf '{"step":"%s-delegate","node_options":%s}\n' "$t" "\$(/usr/bin/jq -Rn --arg v "\${NODE_OPTIONS-__U__}" 'if \$v == "__U__" then null else \$v end')" >> "$N29_CLOG"
+case "$t:\$1" in composer:audit) printf '{"advisories":{},"abandoned":{}}\n' ;; esac
+exit 0
+EOF
+    chmod +x "$N29/cbin/$t"
+  done
+
+  L29="$(safe_test_layout "$ROOT" "$N29/layout" --strict-env --tools-dir "$N29/tools" --roots-under "$N29/roots" --operator-home "$N29/rh")" || { fail "ticket 2906: layout"; L29=""; }
+  if [[ -n "$L29" ]]; then
+    N29_CFG="$(safe_test_root "$L29" config)"
+    N29_DATA="$(safe_test_root "$L29" data)"
+    N29_CACHE="$(safe_test_root "$L29" cache)"
+    mkdir -p "$N29_CFG/run" "$N29_DATA/run"
+    "$L29/safe-core" private-trust registry-add \
+      --policy "$N29_CFG/run/private-registries.json" \
+      --id corp-npm --ecosystem npm \
+      --origin https://npm.private.example \
+      --namespace '@priv/*' >/dev/null || fail "ticket 2906: registry-add"
+
+    cat > "$N29/proj/package.json" <<'JSON'
+{"name":"p","version":"1.0.0","dependencies":{"@priv/pkg":"1.0.0"}}
+JSON
+    cat > "$N29/proj/package-lock.json" <<'JSON'
+{"name":"p","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"p","version":"1.0.0","dependencies":{"@priv/pkg":"1.0.0"}},"node_modules/@priv/pkg":{"version":"1.0.0","resolved":"https://npm.private.example/@priv/pkg/-/pkg-1.0.0.tgz","integrity":"sha512-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=="}}}
+JSON
+    printf 'requests==2.32.0\n' > "$N29/proj/requirements.txt"
+    printf '{"name":"x/p","require":{}}\n' > "$N29/proj/composer.json"
+    printf '{"packages":[],"packages-dev":[],"content-hash":"00000000000000000000000000000000"}\n' > "$N29/proj/composer.lock"
+
+    n29_cfg() { printf '{"install":{"project_lane":%s,"cooldown_days":0,"socket":{"mode":"always"}}}\n' "$1" > "$N29_CFG/run/config.json"; }
+    n29_reset() { rm -rf "$N29_CACHE/socket" "$N29_CACHE/scan-cache" "$N29_DATA/audit" "$N29_DATA/run/install-known.json" 2>/dev/null || true; : > "$N29_PLOG"; : > "$N29_CLOG"; }
+    # Gate-step preload hits: any preload hit whose argv is NOT the user's final delegated command
+    n29_gate_preload_hits() {
+      jq -r 'select((.args[0] == "audit") or (.args[0] == "config" and .args[1] == "get") or (.args | index("prefix") != null) or (.args | index("root") != null) or (.args[0] == "--version") or (.args[0] == "package")) | "\(.mode):\(.args | join(" "))"' "$N29_PLOG" 2>/dev/null
+    }
+
+    # 21a. share/env.list + doctor --json list & set
+    n29_cfg false
+    d29="$(cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" NODE_OPTIONS="--max-old-space-size=512" "$L29/safe" doctor --json </dev/null 2>"$N29/err")" || true
+    if jq -e '(.environment.list | index("NODE_OPTIONS")) != null and (.environment.set | index("NODE_OPTIONS")) != null' <<<"$d29" >/dev/null 2>&1; then
+      pass "ticket 2906: NODE_OPTIONS is on share/env.list and reported by safe doctor --json"
+    else
+      fail "ticket 2906: doctor environment missing NODE_OPTIONS: $(jq -c '.environment | {list,set}' <<<"$d29" 2>/dev/null)"
+    fi
+
+    N29_REQ="--require $N29/preloads/preload.cjs"
+    N29_IMP="--import file://$N29/preloads/preload.mjs"
+    N29_MIX="--max-old-space-size=512 --require $N29/preloads/preload.cjs --no-warnings"
+    N29_FORGE="--require $N29/preloads/forge.cjs"
+
+    # 21b & 21c. npm install (lane off): --require, --import, mixed admitted+preload, forging preload (crit 102, unmapped 104), with and without CLAUDECODE=1
+    for cc in "" 1; do
+      cc_tag="${cc:-unset}"
+      n29_cfg false
+
+      # Baseline without NODE_OPTIONS
+      n29_reset; rc0=0
+      ( cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" ${cc:+CLAUDECODE=1} "$L29/safe" gate npm install ) >"$N29/base.out" 2>"$N29/base.err" </dev/null || rc0=$?
+
+      # --require and --import: zero gate-step preload hits, identical exit & output, delegate preserves caller NODE_OPTIONS
+      for mode_val in "require|$N29_REQ" "import|$N29_IMP"; do
+        m_lbl="${mode_val%%|*}"; m_opt="${mode_val#*|}"
+        n29_reset; rc1=0
+        ( cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" ${cc:+CLAUDECODE=1} NODE_OPTIONS="$m_opt" "$L29/safe" gate npm install ) >"$N29/run.out" 2>"$N29/run.err" </dev/null || rc1=$?
+        hits="$(n29_gate_preload_hits)"
+        if [[ "$rc1" == "$rc0" && -z "$hits" ]] \
+          && cmp -s "$N29/base.out" "$N29/run.out" && cmp -s "$N29/base.err" "$N29/run.err" \
+          && jq -se 'any(.[]; .step == "npm-audit" and .node_options == null) and any(.[]; .step == "npm-config-get" and .node_options == null) and any(.[]; .step == "npm-delegate" and .node_options == $opt)' --arg opt "$m_opt" "$N29_CLOG" >/dev/null 2>&1; then
+          pass "ticket 2906: npm install (lane off, ${m_lbl}, CLAUDECODE=${cc_tag}): 0 gate preload hits, identical verdict/output, delegate keeps caller NODE_OPTIONS"
+        else
+          fail "ticket 2906: npm install (lane off, ${m_lbl}, CLAUDECODE=${cc_tag}): rc=${rc1}/${rc0} hits=[$hits] calls=$(jq -sc '.' "$N29_CLOG" 2>/dev/null)"
+        fi
+      done
+
+      # Mixed admitted + preload: admitted tokens carried to npm audit and npm config get, preload dropped, delegate keeps raw value
+      n29_reset; rc1=0
+      ( cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" ${cc:+CLAUDECODE=1} NODE_OPTIONS="$N29_MIX" "$L29/safe" gate npm install ) >"$N29/run.out" 2>"$N29/run.err" </dev/null || rc1=$?
+      hits="$(n29_gate_preload_hits)"
+      if [[ "$rc1" == 0 && -z "$hits" ]] \
+        && jq -se 'any(.[]; .step == "npm-audit" and .node_options == "--max-old-space-size=512 --no-warnings") and any(.[]; .step == "npm-config-get" and .node_options == "--max-old-space-size=512 --no-warnings") and any(.[]; .step == "npm-delegate" and .node_options == $raw)' --arg raw "$N29_MIX" "$N29_CLOG" >/dev/null 2>&1; then
+        pass "ticket 2906: mixed NODE_OPTIONS (CLAUDECODE=${cc_tag}): admitted tokens carried to scan and private-registry, preload dropped, delegate keeps raw value"
+      else
+        fail "ticket 2906: mixed NODE_OPTIONS (CLAUDECODE=${cc_tag}): rc=${rc1} hits=[$hits] calls=$(jq -sc '.' "$N29_CLOG" 2>/dev/null)"
+      fi
+
+      # npm_config_node_options (lowercase, uppercase, hyphenated): dropped for gate steps, preserved for delegate
+      n29_reset; rc1=0
+      ( cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" ${cc:+CLAUDECODE=1} \
+          npm_config_node_options="$N29_REQ" NPM_CONFIG_NODE_OPTIONS="$N29_REQ" "npm_config_node-options=$N29_REQ" \
+          "$L29/safe" gate npm install ) >"$N29/run.out" 2>"$N29/run.err" </dev/null || rc1=$?
+      if [[ "$rc1" == 0 ]] \
+        && jq -se 'any(.[]; .step == "npm-audit" and .npm_cfg_lo == null and .npm_cfg_hi == null and .npm_cfg_hy == null) and any(.[]; .step == "npm-config-get" and .npm_cfg_lo == null and .npm_cfg_hi == null and .npm_cfg_hy == null) and any(.[]; .step == "npm-delegate" and .npm_cfg_lo == $req and .npm_cfg_hi == $req and .npm_cfg_hy == $req)' --arg req "$N29_REQ" "$N29_CLOG" >/dev/null 2>&1; then
+        pass "ticket 2906: npm_config_node_options variants (CLAUDECODE=${cc_tag}): dropped for gate steps, preserved for delegate"
+      else
+        fail "ticket 2906: npm_config_node_options (CLAUDECODE=${cc_tag}): rc=${rc1} calls=$(jq -sc '.' "$N29_CLOG" 2>/dev/null)"
+      fi
+
+      # Forging preload cannot bypass critical scan finding (102) or unmapped private scope (104)
+      : > "$N29/audit-crit"; n29_reset; rc1=0
+      ( cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" ${cc:+CLAUDECODE=1} NODE_OPTIONS="$N29_FORGE" "$L29/safe" gate npm install ) >"$N29/run.out" 2>"$N29/run.err" </dev/null || rc1=$?
+      rm -f "$N29/audit-crit"
+      : > "$N29/unmapped"; n29_reset; rc2=0
+      ( cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" ${cc:+CLAUDECODE=1} NODE_OPTIONS="$N29_FORGE" "$L29/safe" gate npm install ) >"$N29/run2.out" 2>"$N29/run2.err" </dev/null || rc2=$?
+      rm -f "$N29/unmapped"
+      if [[ "$rc1" == 102 && "$rc2" == 104 ]]; then
+        pass "ticket 2906: forging preload cannot bypass critical audit finding (102) or unmapped private scope (104) (CLAUDECODE=${cc_tag})"
+      else
+        fail "ticket 2906: forging preload bypass (CLAUDECODE=${cc_tag}): crit_rc=${rc1} unmapped_rc=${rc2}"
+      fi
+
+      # 21e. Global install + Socket CLI + scripts-allow npm --version + npx-like private package audit
+      n29_cfg true
+      printf '{"packages":{"freshpkg":{"version":"1.0.0","ecosystem":"npm"}}}\n' > "$N29_CFG/run/scripts-allow.json"
+      n29_reset; rc1=0
+      ( cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" ${cc:+CLAUDECODE=1} NODE_OPTIONS="$N29_MIX" "$L29/safe" gate npm install -g freshpkg@1.0.0 ) >"$N29/run.out" 2>"$N29/run.err" </dev/null || rc1=$?
+      rm -f "$N29_CFG/run/scripts-allow.json"
+      hits="$(n29_gate_preload_hits)"
+      if [[ "$rc1" == 0 && -z "$hits" ]] \
+        && jq -se 'any(.[]; .step == "socket" and .node_options == "--max-old-space-size=512 --no-warnings") and any(.[]; .step == "npm-version" and .node_options == "--max-old-space-size=512 --no-warnings") and any(.[]; .step == "npm-delegate" and .node_options == $raw)' --arg raw "$N29_MIX" "$N29_CLOG" >/dev/null 2>&1; then
+        pass "ticket 2906: global install (Socket CLI + scripts-allow npm --version, CLAUDECODE=${cc_tag}): 0 gate preload hits, admitted tokens carried"
+      else
+        fail "ticket 2906: global install socket/scripts-allow (CLAUDECODE=${cc_tag}): rc=${rc1} hits=[$hits] calls=$(jq -sc '.' "$N29_CLOG" 2>/dev/null)"
+      fi
+
+      # npx-like forms hitting private_npm_scope_registry
+      local_bad=""
+      for cmd_row in "npm|exec|--package=@priv/pkg@1.0.0|--|priv" "pnpm|dlx|@priv/pkg@1.0.0" "pnpx|@priv/pkg@1.0.0" "yarn|dlx|@priv/pkg@1.0.0"; do
+        IFS='|' read -r -a cmd_parts <<<"$cmd_row"
+        n29_reset; rc1=0
+        ( cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" ${cc:+CLAUDECODE=1} NODE_OPTIONS="$N29_MIX" "$L29/safe" gate "${cmd_parts[@]}" ) >"$N29/run.out" 2>"$N29/run.err" </dev/null || rc1=$?
+        hits="$(n29_gate_preload_hits)"
+        if [[ "$rc1" != 0 || -n "$hits" ]] || ! jq -se 'any(.[]; .step == "npm-config-get" and .node_options == "--max-old-space-size=512 --no-warnings")' "$N29_CLOG" >/dev/null 2>&1; then
+          local_bad+="${cmd_row}(rc=${rc1},hits=${hits}) "
+        fi
+      done
+      if [[ -z "$local_bad" ]]; then
+        pass "ticket 2906: npx-like forms (npm exec, pnpm dlx, pnpx, yarn dlx, CLAUDECODE=${cc_tag}): 0 gate preload hits, admitted tokens carried"
+      else
+        fail "ticket 2906: npx-like forms (CLAUDECODE=${cc_tag}): ${local_bad}"
+      fi
+
+      # 21f. Standing one-shot pin hand-over (lane ON): npm prefix, npm root, npm audit, npm config get
+      phys29="$(cd "$N29/proj" && pwd -P)"
+      printf '{"schema_version":1,"projects":[{"path":%s,"dev":%s,"inode":%s,"added":"2026-12-11T00:00:00Z"}]}\n' \
+        "$(printf '%s' "$phys29" | jq -Rs .)" "$(stat -c '%d' "$phys29")" "$(stat -c '%i' "$phys29")" > "$N29_CFG/run/one-shot-projects.json"
+      chmod 600 "$N29_CFG/run/one-shot-projects.json"
+      n29_reset; rc1=0
+      ( cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" ${cc:+CLAUDECODE=1} NODE_OPTIONS="$N29_MIX" "$L29/safe" gate npm install ) >"$N29/run.out" 2>"$N29/run.err" </dev/null || rc1=$?
+      rm -f "$N29_CFG/run/one-shot-projects.json"
+      hits="$(n29_gate_preload_hits)"
+      if [[ "$rc1" == 0 && -z "$hits" ]] \
+        && jq -se 'any(.[]; .step == "npm-prefix" and .node_options == "--max-old-space-size=512 --no-warnings") and any(.[]; .step == "npm-root" and .node_options == "--max-old-space-size=512 --no-warnings") and any(.[]; .step == "npm-audit" and .node_options == "--max-old-space-size=512 --no-warnings") and any(.[]; .step == "npm-config-get" and .node_options == "--max-old-space-size=512 --no-warnings") and any(.[]; .step == "npm-delegate" and .node_options == $raw)' --arg raw "$N29_MIX" "$N29_CLOG" >/dev/null 2>&1; then
+        pass "ticket 2906: pinned project hand-over (CLAUDECODE=${cc_tag}): prefix/root/audit/config-get all drop preload and carry admitted tokens"
+      else
+        fail "ticket 2906: pinned project hand-over (CLAUDECODE=${cc_tag}): rc=${rc1} hits=[$hits] calls=$(jq -sc '.' "$N29_CLOG" 2>/dev/null)"
+      fi
+
+      # 21g. Lockfile-only route (lane off, crit -> lock-only route): 0 preload hits in initial scan/private-registry, then refuses 100 (ticket 2881)
+      n29_cfg false
+      : > "$N29/audit-crit"; n29_reset; rc1=0
+      ( cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" ${cc:+CLAUDECODE=1} NODE_OPTIONS="$N29_REQ" "$L29/safe" gate npm install --package-lock-only ) >"$N29/run.out" 2>"$N29/run.err" </dev/null || rc1=$?
+      rm -f "$N29/audit-crit"
+      hits="$(n29_gate_preload_hits)"
+      if [[ "$rc1" == 100 && -z "$hits" ]] && grep -q 'NODE_OPTIONS has an option that cannot be carried' "$N29/run.err"; then
+        pass "ticket 2906: lockfile-only route (CLAUDECODE=${cc_tag}): 0 preload hits in pre-route scan/private-registry, route still refuses 100"
+      else
+        fail "ticket 2906: lockfile-only route (CLAUDECODE=${cc_tag}): rc=${rc1} hits=[$hits] err=$(tail -n 2 "$N29/run.err")"
+      fi
+
+      # 21h. Polyglot non-npm ecosystems (pip, composer) and pnpm/yarn/bun reaching npm audit inside repo-audit
+      n29_cfg true
+      local_bad=""
+      for eco_cmd in "pip|install|-r|requirements.txt" "composer|install" "pnpm|install"; do
+        IFS='|' read -r -a eco_parts <<<"$eco_cmd"
+        n29_reset; rc1=0
+        ( cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" ${cc:+CLAUDECODE=1} NODE_OPTIONS="$N29_REQ" "$L29/safe" gate "${eco_parts[@]}" ) >"$N29/run.out" 2>"$N29/run.err" </dev/null || rc1=$?
+        hits="$(n29_gate_preload_hits)"
+        if [[ -n "$hits" ]] || ! jq -se 'any(.[]; .step == "npm-audit" and .node_options == null)' "$N29_CLOG" >/dev/null 2>&1; then
+          local_bad+="${eco_cmd}(hits=${hits}) "
+        fi
+      done
+      if [[ -z "$local_bad" ]]; then
+        pass "ticket 2906: other-ecosystem gates (pip, composer, pnpm, CLAUDECODE=${cc_tag}): repo-audit npm audit gets 0 preload hits"
+      else
+        fail "ticket 2906: other-ecosystem gates (CLAUDECODE=${cc_tag}): ${local_bad}"
+      fi
+
+      # 21i. Direct safe audit repo-audit, safe audit private-npm-project, and safe install --project
+      n29_cfg false
+      local_bad=""
+      for direct_cmd in "audit|repo-audit|.|--deps-only|--no-cache|--allow-missing-tools" "audit|private-npm-project|--tool|npm|--class|install|--project-dir|.|--|install" "install|--project"; do
+        IFS='|' read -r -a d_parts <<<"$direct_cmd"
+        n29_reset; rc1=0
+        ( cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" ${cc:+CLAUDECODE=1} NODE_OPTIONS="$N29_REQ" "$L29/safe" "${d_parts[@]}" ) >"$N29/run.out" 2>"$N29/run.err" </dev/null || rc1=$?
+        hits="$(n29_gate_preload_hits)"
+        [[ -z "$hits" ]] || local_bad+="${direct_cmd}(hits=${hits}) "
+      done
+      if [[ -z "$local_bad" ]]; then
+        pass "ticket 2906: direct safe audit repo-audit, private-npm-project and safe install --project (CLAUDECODE=${cc_tag}): 0 preload hits"
+      else
+        fail "ticket 2906: direct commands (CLAUDECODE=${cc_tag}): ${local_bad}"
+      fi
+    done
+
+    # 21j. Adversarial NODE_OPTIONS shapes: glob '*' in a dir whose sole file is '--no-warnings', embedded newline, --env-file
+    n29_cfg false
+    mkdir -p "$N29/glob-dir"
+    : > "$N29/glob-dir/--no-warnings"
+    n29_reset; rc_glob=0
+    ( cd "$N29/glob-dir" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" NODE_OPTIONS='*' "$L29/safe" gate npm dedupe ) >"$N29/glob.out" 2>"$N29/glob.err" </dev/null || rc_glob=$?
+    rm -rf "$N29/glob-dir"
+    # Embedded newline and --env-file tested through `pip install -r requirements.txt` (runs repo-audit -> real-Node npm audit, then non-Node pip delegate):
+    # if either reached npm audit's Node process, Node would load the preload or abort with exit 9.
+    n29_reset; rc_nl=0
+    ( cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" NODE_OPTIONS=$'--max-old-space-size=512\n--require '"$N29/preloads/preload.cjs" "$L29/safe" gate pip install -r requirements.txt ) >"$N29/run.out" 2>"$N29/run.err" </dev/null || rc_nl=$?
+    hits_nl="$(n29_gate_preload_hits)"
+    nl_ok=0
+    jq -se 'any(.[]; .step == "npm-audit" and .node_options == "--max-old-space-size=512")' "$N29_CLOG" >/dev/null 2>&1 && nl_ok=1
+    n29_reset; rc_ef=0
+    ( cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" NODE_OPTIONS="--env-file=$N29/proj/.env" "$L29/safe" gate pip install -r requirements.txt ) >"$N29/run.out" 2>"$N29/run.err" </dev/null || rc_ef=$?
+    if [[ "$rc_glob" == 100 && "$rc_nl" == 0 && -z "$hits_nl" && "$nl_ok" == 1 && "$rc_ef" == 0 ]] \
+      && grep -q 'NODE_OPTIONS has an option that cannot be carried' "$N29/glob.err" \
+      && jq -se 'any(.[]; .step == "npm-audit" and .node_options == null)' "$N29_CLOG" >/dev/null 2>&1; then
+      pass "ticket 2906: adversarial NODE_OPTIONS (glob * with sole --no-warnings file refuses 100 on dedupe; embedded newline keeps admitted token and drops preload; --env-file dropped)"
+    else
+      fail "ticket 2906: adversarial NODE_OPTIONS: rc_glob=${rc_glob} rc_nl=${rc_nl} nl_ok=${nl_ok} hits_nl=[$hits_nl] rc_ef=${rc_ef}"
+    fi
+  fi
+fi
+
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]
