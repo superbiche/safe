@@ -935,8 +935,8 @@ JSON
       rm -f "$N29_CFG/run/scripts-allow.json"
       hits="$(n29_gate_preload_hits)"
       if [[ "$rc1" == 0 && -z "$hits" ]] \
-        && jq -se 'any(.[]; .step == "socket" and .node_options == "--max-old-space-size=512 --no-warnings") and any(.[]; .step == "npm-version" and .node_options == "--max-old-space-size=512 --no-warnings") and any(.[]; .step == "npm-delegate" and .node_options == $raw)' --arg raw "$N29_MIX" "$N29_CLOG" >/dev/null 2>&1; then
-        pass "ticket 2906: global install (Socket CLI + scripts-allow npm --version, CLAUDECODE=${cc_tag}): 0 gate preload hits, admitted tokens carried"
+        && jq -se 'any(.[]; .step == "socket") and all(.[] | select(.step == "socket"); .node_options == null) and any(.[]; .step == "npm-version" and .node_options == "--max-old-space-size=512 --no-warnings") and any(.[]; .step == "npm-delegate" and .node_options == $raw)' --arg raw "$N29_MIX" "$N29_CLOG" >/dev/null 2>&1; then
+        pass "ticket 2906: global install (Socket CLI + scripts-allow npm --version, CLAUDECODE=${cc_tag}): 0 gate preload hits, admitted tokens carried to npm and none to the Socket CLI"
       else
         fail "ticket 2906: global install socket/scripts-allow (CLAUDECODE=${cc_tag}): rc=${rc1} hits=[$hits] calls=$(jq -sc '.' "$N29_CLOG" 2>/dev/null)"
       fi

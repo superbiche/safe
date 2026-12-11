@@ -23,7 +23,7 @@ sig = "a6909aa783ccaec3"
 [[bindings]]
 doc = "docs/configuration.md"
 target = "bin/safe-audit"
-sig = "a8e166c5c5801d96"
+sig = "89ebfd2b72c648c5"
 
 [[bindings]]
 doc = "docs/configuration.md"
@@ -33,7 +33,7 @@ sig = "3977cf7eda5b0548"
 [[bindings]]
 doc = "docs/dependencies.md"
 target = "bin/safe-audit"
-sig = "a8e166c5c5801d96"
+sig = "89ebfd2b72c648c5"
 
 [[bindings]]
 doc = "docs/index.md"
@@ -78,7 +78,7 @@ sig = "3977cf7eda5b0548"
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "bin/safe-audit"
-sig = "a8e166c5c5801d96"
+sig = "89ebfd2b72c648c5"
 
 [[bindings]]
 doc = "docs/private-registries.md"
@@ -108,7 +108,7 @@ sig = "cb8d313db3c3fadc"
 [[bindings]]
 doc = "docs/safe-audit.md"
 target = "bin/safe-audit"
-sig = "a8e166c5c5801d96"
+sig = "89ebfd2b72c648c5"
 
 [[bindings]]
 doc = "docs/safe-audit.md"

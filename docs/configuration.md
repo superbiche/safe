@@ -1589,7 +1589,7 @@ SAFE_RUN_PREFLIGHT_TIMEOUT
 SAFE_SCANNER_TIMEOUT_MS                 the scanner adapter's deadline, 5000 to 25000
 TERM, NO_COLOR                          how output looks
 SSH_AUTH_SOCK                           the agent socket, handed to the remote audit's ssh and scp and to no other tool of safe's own
-NODE_OPTIONS                            filtered to the lane's allow-list (--max-old-space-size, --max-http-header-size, --stack-trace-limit, --no-warnings): refused (100) outside the list on the project lane and the older differential/lockfile-only routes; other tokens (and npm_config_node_options) dropped without refusing for the gate's own Node-backed steps (project scan's npm audit, private-registry question, Socket CLI, standing-pin and scripts-allow probes), while the delegated command keeps the caller's value as it came
+NODE_OPTIONS                            filtered to the lane's allow-list (--max-old-space-size, --max-http-header-size, --stack-trace-limit, --no-warnings): refused (100) outside the list on the project lane and the older differential/lockfile-only routes; other tokens (and npm_config_node_options) dropped without refusing for the gate's own Node-backed steps (project scan's npm audit, private-registry question, standing-pin and scripts-allow probes; the Socket CLI and the scanners get no NODE_OPTIONS at all), while the delegated command keeps the caller's value as it came
 CODEX_THREAD_ID, CODEX_CI, CLAUDECODE, OPENCODE   an agent session (the operator-terminal check)
 ```
 

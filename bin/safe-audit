@@ -7180,16 +7180,11 @@ socket_score_json() {
   # nothing of the caller's, a token included: the credential is the operator's (the vault mapping through the helper, or the tool's own stored login), never one the caller names, because a
   # caller-chosen token that is exhausted or invalid turns the Socket evidence into an outage. The tool's own variables (SOCKET_CLI_API_TOKEN and the other token names, the API base URL, its proxy) are
   # not in its environment; the ignored-variable line names every SOCKET_* name the caller set.
-  local -a socket_node_env=(-u NODE_OPTIONS)
-  local socket_raw_node_options=""
-  socket_raw_node_options="$(safe_caller_var NODE_OPTIONS && printf .)" || socket_raw_node_options=""
-  safe_node_options_filter_value "${socket_raw_node_options%.}"
-  if [[ -n "$SAFE_NODE_OPTIONS_FILTERED" ]]; then
-    socket_node_env=("NODE_OPTIONS=$SAFE_NODE_OPTIONS_FILTERED")
-  fi
-  local -a socket_invocation=(env "${socket_node_env[@]}" HOME="$SAFE_ROOT_HOME" "$socket_cmd")
+  # No NODE_OPTIONS either, the tokens the lane admits included (ticket 2906): a heap limit the caller names can make the tool fail, and a score that fails is an outage the gate
+  # refuses or asks about.
+  local -a socket_invocation=(env -u NODE_OPTIONS HOME="$SAFE_ROOT_HOME" "$socket_cmd")
   if [[ "$can_inject" == "true" ]]; then
-    socket_invocation=(env "${socket_node_env[@]}" HOME="$SAFE_ROOT_HOME" "$bw_env_run" --file "$socket_mapping" -- "$socket_cmd")
+    socket_invocation=(env -u NODE_OPTIONS HOME="$SAFE_ROOT_HOME" "$bw_env_run" --file "$socket_mapping" -- "$socket_cmd")
   fi
   # stdin closed: stdout/stderr go to files, so any interactive prompt from the
   # invocation (socket itself, or bw-env-run's master-password fallback when the
