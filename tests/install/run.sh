@@ -9687,6 +9687,129 @@ case_uninstall_restores_mise_shims() {
   pass "$FUNCNAME"
 }
 
+case_uninstall_mise_shims_refuses_relative_path_entry() {
+  # Tickets 2890 and 2940 (objectives 4 & 5): uninstall.sh re-points mise shims
+  # only at a non-wrapper mise found through an absolute PATH entry, reading
+  # every entry of the caller's PATH as a shell reads it (empty entry = CWD
+  # wherever it stands, empty PATH included) and without a command substitution
+  # that drops trailing newlines. When the first non-wrapper mise came through
+  # an empty or relative entry, shims stay untouched, the warning names the
+  # relative PATH entry and gives the `mise reshim` hint, no later candidate is
+  # taken, and a logging ./mise never runs and is never linked to.
+  local case_name="$FUNCNAME"
+  local dir="${TEST_ROOT}/${case_name}"
+  local real="${dir}/real" empty_abs="${dir}/empty-abs" wrap="${dir}/wrap" cwd="${dir}/cwd" cwd_nl="${dir}/cwd-nl"
+  local abs_nl="${dir}/abs-nl"$'\n'
+  local ran_log="${dir}/relative-mise.ran"
+  mkdir -p "${real}" "${empty_abs}" "${wrap}" "${cwd}/relbin" "${cwd_nl}/"$'\n' "${abs_nl}"
+
+  cat > "${real}/mise" <<'EOF'
+#!/usr/bin/bash -p
+exit 0
+EOF
+  printf '#!/usr/bin/bash -p\n# safe-gate-wrapper v1 tool=mise\nexit 97\n' > "${wrap}/mise"
+  cp "${real}/mise" "${abs_nl}/mise"
+  printf '#!/usr/bin/bash -p\nprintf "CWD-MISE %%s\\n" "$*" >> %q\nexit 0\n' "${ran_log}" > "${cwd}/mise"
+  printf '#!/usr/bin/bash -p\nprintf "REL-MISE %%s\\n" "$*" >> %q\nexit 0\n' "${ran_log}" > "${cwd}/relbin/mise"
+  printf '#!/usr/bin/bash -p\nprintf "NL-MISE %%s\\n" "$*" >> %q\nexit 0\n' "${ran_log}" > "${cwd_nl}/"$'\n'"/mise"
+  chmod +x "${real}/mise" "${wrap}/mise" "${abs_nl}/mise" "${cwd}/mise" "${cwd}/relbin/mise" "${cwd_nl}/"$'\n'"/mise"
+
+  local sub=0
+  run_sub() {
+    local label="$1" work_cwd="$2" path_val="$3" expect_kind="$4" expect_target="$5" claude="${6:-0}"
+    sub=$((sub + 1))
+    local home="${dir}/h-${sub}" copy="${dir}/c-${sub}" shims="${dir}/h-${sub}/.local/share/mise/shims"
+    local before_npm before_node after_npm after_node rc=0
+    local -a cenv=()
+    [[ "${claude}" != 1 ]] || cenv=(CLAUDECODE=1)
+    mkdir -p "${home}/.local/bin" "${shims}"
+    printf 'schema=1\nhome=%s\nconfig=%s/.config/safe\ndata=%s/.local/share/safe\nbin=%s/.local/bin\ncompletions=%s/.local/share/zsh/site-functions\ncache=%s/.cache/safe\nzshrc=%s/.zshrc\n' \
+      "${home}" "${home}" "${home}" "${home}" "${home}" "${home}" "${home}" > "${home}/.local/bin/safe-roots"
+    printf '#!/usr/bin/bash -p\n# safe-gate-wrapper v1 tool=mise\nexec %s/.local/bin/safe gate mise -- "$@"\n' "${home}" > "${home}/.local/bin/mise"
+    chmod +x "${home}/.local/bin/mise"
+    ln -s "${home}/.local/bin/mise" "${shims}/npm"
+    ln -s "${home}/.local/bin/mise" "${shims}/node"
+    printf '#!/usr/bin/bash -p\n# keepme\n' > "${shims}/keepme"
+    chmod +x "${shims}/keepme"
+    before_npm="$(readlink "${shims}/npm")"
+    before_node="$(readlink "${shims}/node")"
+    safe_test_installer_copy "${ROOT_DIR}" "${copy}" "${home}" || { fail "${case_name} (${label}): installer copy"; return 1; }
+
+    : > "${ran_log}"
+    ( cd -- "${work_cwd}" && env -i HOME="${home}" PATH="${path_val}" ${cenv[@]+"${cenv[@]}"} /usr/bin/bash "${copy}/uninstall.sh" --home-dir "${home}" ) >"${dir}/out-${sub}" 2>"${dir}/err-${sub}" || rc=$?
+    after_npm="$(readlink "${shims}/npm" 2>/dev/null || printf 'MISSING')"
+    after_node="$(readlink "${shims}/node" 2>/dev/null || printf 'MISSING')"
+
+    if [[ "${rc}" -ne 0 ]]; then
+      printf '%s: uninstall exited %s: %s\n' "${label}" "${rc}" "$(cat "${dir}/err-${sub}")" >&2
+      fail "${case_name} (${label})"; return 1
+    fi
+    if [[ -s "${ran_log}" ]]; then
+      printf '%s: relative mise ran: %s\n' "${label}" "$(cat "${ran_log}")" >&2
+      fail "${case_name} (${label})"; return 1
+    fi
+    if [[ ! -f "${shims}/keepme" || -L "${shims}/keepme" ]]; then
+      fail "${case_name} (${label}: keepme altered)"; return 1
+    fi
+    case "${expect_kind}" in
+      repoint)
+        if [[ "${after_npm}" != "${expect_target}" || "${after_node}" != "${expect_target}" ]]; then
+          printf '%s: expected shims -> [%q], got npm=[%q] node=[%q]\n' "${label}" "${expect_target}" "${after_npm}" "${after_node}" >&2
+          fail "${case_name} (${label})"; return 1
+        fi
+        ;;
+      relative)
+        if [[ "${after_npm}" != "${before_npm}" || "${after_node}" != "${before_node}" ]]; then
+          printf '%s: expected shims unchanged [%q], got npm=[%q] node=[%q]\n' "${label}" "${before_npm}" "${after_npm}" "${after_node}" >&2
+          fail "${case_name} (${label})"; return 1
+        fi
+        if ! grep -Fq 'a version manager found through a relative PATH entry (mise)' "${dir}/err-${sub}" \
+          || ! grep -Fq "run 'mise reshim' to rebuild them" "${dir}/err-${sub}"; then
+          printf '%s: unexpected stderr: %s\n' "${label}" "$(cat "${dir}/err-${sub}")" >&2
+          fail "${case_name} (${label})"; return 1
+        fi
+        ;;
+      none)
+        if [[ "${after_npm}" != "${before_npm}" || "${after_node}" != "${before_node}" ]]; then
+          printf '%s: expected shims unchanged [%q], got npm=[%q] node=[%q]\n' "${label}" "${before_npm}" "${after_npm}" "${after_node}" >&2
+          fail "${case_name} (${label})"; return 1
+        fi
+        if ! grep -Fq 'no non-wrapper mise on PATH' "${dir}/err-${sub}" \
+          || ! grep -Fq "run 'mise reshim' to rebuild them" "${dir}/err-${sub}" \
+          || grep -Fq 'relative PATH entry' "${dir}/err-${sub}"; then
+          printf '%s: unexpected stderr: %s\n' "${label}" "$(cat "${dir}/err-${sub}")" >&2
+          fail "${case_name} (${label})"; return 1
+        fi
+        ;;
+    esac
+  }
+
+  # 1. Absolute PATH entries still re-point the shims cleanly (including skipping wrapper and trailing empty after real).
+  run_sub "abs-only" "${cwd}" "${real}" repoint "${real}/mise" 0 || return
+  run_sub "abs-after-wrapper-and-empty-dir" "${cwd}" "${wrap}:${empty_abs}:${real}" repoint "${real}/mise" 0 || return
+  run_sub "abs-before-trailing-empty" "${cwd}" "${real}:" repoint "${real}/mise" 0 || return
+
+  # 2. Empty (first, middle, last, trailing after wrapper, empty PATH) and relative entries leave shims untouched and never skip to real.
+  run_sub "empty-first" "${cwd}" ":${real}" relative "" 0 || return
+  run_sub "empty-first-claude" "${cwd}" ":${real}" relative "" 1 || return
+  run_sub "empty-middle" "${cwd}" "${empty_abs}::${real}" relative "" 0 || return
+  run_sub "empty-last" "${cwd}" "${empty_abs}:" relative "" 0 || return
+  run_sub "empty-last-after-wrapper" "${cwd}" "${wrap}:" relative "" 0 || return
+  run_sub "empty-path" "${cwd}" "" relative "" 0 || return
+  run_sub "dot-first" "${cwd}" ".:${real}" relative "" 0 || return
+  run_sub "rel-dir-first" "${cwd}" "relbin:${real}" relative "" 0 || return
+  run_sub "rel-dir-first-claude" "${cwd}" "relbin:${real}" relative "" 1 || return
+
+  # 3. Objective 5: caller PATH read without command substitution — trailing newline is preserved.
+  run_sub "trailing-nl-no-nl-mise" "${cwd}" "${empty_abs}:"$'\n' none "" 0 || return
+  run_sub "only-nl-no-nl-mise" "${cwd}" $'\n' none "" 0 || return
+  run_sub "trailing-nl-with-nl-mise" "${cwd_nl}" "${empty_abs}:"$'\n' relative "" 0 || return
+  run_sub "nl-before-real" "${cwd}" "${empty_abs}:"$'\n'":${real}" repoint "${real}/mise" 0 || return
+  run_sub "abs-dir-ending-in-nl" "${cwd}" "${abs_nl}" repoint "${abs_nl}/mise" 0 || return
+
+  pass "${case_name}"
+}
+
 case_uninstall_cleans_shell_and_legacy_binaries() {
   prepare_case "uninstall-cleans-shell-and-legacy-binaries"
   mkdir -p "${HOME_DIR}/.local/bin" "${HOME_DIR}/.local/share/zsh/site-functions" "${HOME_DIR}/.config/safe-run/completions" "${HOME_DIR}/.config/safe" "${HOME_DIR}/.local/share/safe"
@@ -24172,6 +24295,7 @@ main() {
     case_doctor_and_status_report_runner_resolution \
     case_uninstall_removes_only_runner_links_safe_made \
     case_uninstall_restores_mise_shims \
+    case_uninstall_mise_shims_refuses_relative_path_entry \
     case_uninstall_cleans_shell_and_legacy_binaries \
     case_safe_run_gated_tool_delegation \
     case_npm_script_hold_and_approval_commands_with_lane_off_and_on \

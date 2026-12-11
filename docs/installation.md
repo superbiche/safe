@@ -142,7 +142,7 @@ starts the installer as `"$BASH" --norc --noprofile -p install.sh`.
 
 `share/tools.list` is installed beside the dispatcher as `~/.local/bin/safe-tools.list`. Before it installs anything, `install.sh` checks the plain
 tools of the list in `/usr/bin` and `/bin`: one the gate cannot start without (a `start` row) is a refusal, naming the tool and its packages (Fedora and Debian), and nothing is installed;
-one a feature needs (`podman`, `gpg`, `systemctl`, `ps`, `ssh` ...) is a warning that names the feature, which refuses with the same line when it is used. The programs look for those tools only in the two directories; see
+one a feature needs (`podman`, `gpg`, `systemctl`, `ps`, `ssh` ...) is a warning that names the feature, which refuses with the same line when it is used. `uninstall.sh` runs the same `start`-tool check before removing anything, from `share/tools.list` beside the script (resolved for every form of the call, including bare `bash uninstall.sh` and symlinks) or `$BIN_DIR/safe-tools.list`, and refuses on one line naming both checked lists when neither is readable or holds any `start` row (nothing is removed). The programs look for those tools only in the two directories; see
 [configuration](configuration.md#what-the-gate-looks-up-and-where) for the four classes, the missing-tool refusal and the deadlines.
 
 ## The interpreter
@@ -175,10 +175,15 @@ wrapper, so a skipped or foreign `mise` never becomes the target of the whole
 shim fleet.
 
 `uninstall.sh` puts them back: shims bound to the wrapper it is removing are
-re-pointed at the first non-wrapper `mise` on PATH, so removing the gate does
-not uninstall the tools it was gating. If no such `mise` resolves, the symlinks
-are left in place and the uninstaller says to run `mise reshim` — it never
-deletes a shim.
+re-pointed at the first non-wrapper `mise` on PATH only when it was found
+through an absolute PATH entry (reading every entry of the caller's PATH as a
+shell reads it — an empty entry is the current directory wherever it stands,
+including an empty PATH — and without a command substitution that would drop a
+trailing newline), so removing the gate does not uninstall the tools it was
+gating and never binds shims to a relative path. If no such `mise` resolves, or
+if the first non-wrapper `mise` came through an empty or relative PATH entry,
+the symlinks are left in place and the uninstaller says so with the `mise
+reshim` hint — it never skips to a later candidate and never deletes a shim.
 
 ## First Run
 

@@ -167,6 +167,51 @@ else
   fail "empty PATH classification mismatch: got [$empty_path_out], want [0:0:1:1:go]"
 fi
 
+# Ticket 2940: lib/gate-lib.sh sourced alone (without bin/safe already loaded)
+# loads the dispatcher's environment-entry accessors with bash builtins only —
+# no sed, zero stderr with empty PATH or missing sed, works for bare-name
+# sourcing too, identical with and without CLAUDECODE=1, and loads the exact
+# same functions as sed extracts from bin/safe.
+entry_fns=(
+  safe_caller_var safe_caller_names safe_caller_home safe_caller_env_restore
+  safe_start_mode safe_start safe_exec safe_exec_delegate safe_as_caller
+  safe_delegate_set safe_delegate_unset safe_caller_val safe_env_scratch
+  safe_scratch_ensure safe_env_network safe_deadline_default
+)
+sed_ref_defs="$(/usr/bin/bash -c '
+  eval "$(/usr/bin/sed -n '\''/^# One variable of the caller.s: its value/,/^# --- end of the environment entry ---$/p'\'' "$1/bin/safe")"
+  shift
+  declare -f "$@"
+' _ "$ROOT" "${entry_fns[@]}")"
+nosed_farm="$tmp/farm-nosed"
+mkdir -p "$nosed_farm"
+for _b in /usr/bin/*; do
+  [[ "${_b##*/}" == sed ]] || ln -s "$_b" "$nosed_farm/${_b##*/}" 2>/dev/null || true
+done
+for _mode in "empty-path" "no-sed-farm" "bare-name" "empty-path-claude"; do
+  _ep_rc=0
+  : > "$tmp/gatelib.out"; : > "$tmp/gatelib.err"
+  case "$_mode" in
+    empty-path)
+      env -i PATH="" /usr/bin/bash -c 'source "$1/lib/gate-lib.sh" && shift && declare -f "$@"' _ "$ROOT" "${entry_fns[@]}" >"$tmp/gatelib.out" 2>"$tmp/gatelib.err" || _ep_rc=$?
+      ;;
+    no-sed-farm)
+      env -i PATH="$nosed_farm" /usr/bin/bash -c 'source "$1/lib/gate-lib.sh" && shift && declare -f "$@"' _ "$ROOT" "${entry_fns[@]}" >"$tmp/gatelib.out" 2>"$tmp/gatelib.err" || _ep_rc=$?
+      ;;
+    bare-name)
+      ( cd "$ROOT/lib" && env -i PATH="" /usr/bin/bash -c 'shopt -u sourcepath; source gate-lib.sh && declare -f "$@"' _ "${entry_fns[@]}" ) >"$tmp/gatelib.out" 2>"$tmp/gatelib.err" || _ep_rc=$?
+      ;;
+    empty-path-claude)
+      env -i PATH="" CLAUDECODE=1 /usr/bin/bash -c 'source "$1/lib/gate-lib.sh" && shift && declare -f "$@"' _ "$ROOT" "${entry_fns[@]}" >"$tmp/gatelib.out" 2>"$tmp/gatelib.err" || _ep_rc=$?
+      ;;
+  esac
+  if (( _ep_rc == 0 )) && [[ ! -s "$tmp/gatelib.err" ]] && [[ "$(cat "$tmp/gatelib.out")" == "$sed_ref_defs" ]]; then
+    pass "lib/gate-lib.sh sourced alone ($_mode): zero stderr and byte-for-byte identical environment-entry functions without sed"
+  else
+    fail "lib/gate-lib.sh sourced alone ($_mode): rc=$_ep_rc err=[$(cat "$tmp/gatelib.err")] defs_match=$([[ "$(cat "$tmp/gatelib.out")" == "$sed_ref_defs" ]] && echo yes || echo no)"
+  fi
+done
+
 # Direct assertion of the F1 regression (belt must treat a line-3 marker as real).
 if real_tool_is_wrapper "$tmp/l3"; then
   fail "F1 regression: belt still flags a line-3 marker as a wrapper"
