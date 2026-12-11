@@ -23,7 +23,7 @@ sig = "a6909aa783ccaec3"
 [[bindings]]
 doc = "docs/configuration.md"
 target = "bin/safe-audit"
-sig = "c6eb8761e3cdfd5d"
+sig = "e2952b0a794b0299"
 
 [[bindings]]
 doc = "docs/configuration.md"
@@ -33,7 +33,7 @@ sig = "1d6e2876b0ed7872"
 [[bindings]]
 doc = "docs/dependencies.md"
 target = "bin/safe-audit"
-sig = "c6eb8761e3cdfd5d"
+sig = "e2952b0a794b0299"
 
 [[bindings]]
 doc = "docs/index.md"
@@ -48,7 +48,7 @@ sig = "dedf99c72bcae18c"
 [[bindings]]
 doc = "docs/install-wrappers.md"
 target = "lib/gate-lib.sh"
-sig = "a11870dcf879e086"
+sig = "45bf409885196f63"
 
 [[bindings]]
 doc = "docs/installation.md"
@@ -68,7 +68,7 @@ sig = "dedf99c72bcae18c"
 [[bindings]]
 doc = "docs/integration-flows.md"
 target = "lib/gate-lib.sh"
-sig = "a11870dcf879e086"
+sig = "45bf409885196f63"
 
 [[bindings]]
 doc = "docs/operations.md"
@@ -78,7 +78,7 @@ sig = "1d6e2876b0ed7872"
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "bin/safe-audit"
-sig = "c6eb8761e3cdfd5d"
+sig = "e2952b0a794b0299"
 
 [[bindings]]
 doc = "docs/private-registries.md"
@@ -103,12 +103,12 @@ sig = "777d4d9bbd15aa2a"
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "lib/gate-lib.sh"
-sig = "a11870dcf879e086"
+sig = "45bf409885196f63"
 
 [[bindings]]
 doc = "docs/safe-audit.md"
 target = "bin/safe-audit"
-sig = "c6eb8761e3cdfd5d"
+sig = "e2952b0a794b0299"
 
 [[bindings]]
 doc = "docs/safe-audit.md"

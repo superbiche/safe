@@ -473,6 +473,18 @@ case_cooldown_reader_is_identical_in_safe_audit_and_gate_lib() {
   def_lib="$(sed -n '/^safe_cooldown_policy_read() {/,/^}$/p' "$ROOT/lib/gate-lib.sh")"
   if [[ -n "$def_audit" && "$def_audit" == "$def_lib" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (safe_cooldown_policy_read differs between bin/safe-audit and lib/gate-lib.sh)"; fi
 }
+case_node_options_filter_is_identical_in_safe_audit_and_gate_lib() {
+  # ONE allow-list and ONE filter for NODE_OPTIONS (ticket 2906): the gate library and the auditor must not drift apart.
+  local fn def_audit def_lib bad=""
+  for fn in safe_node_options_token_admitted safe_node_options_filter_value safe_node_options_prepare_step_env; do
+    def_audit="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe-audit")"
+    def_lib="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/lib/gate-lib.sh")"
+    if [[ -z "$def_audit" || "$def_audit" != "$def_lib" ]]; then
+      bad+="${bad:+, }${fn}"
+    fi
+  done
+  if [[ -z "$bad" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (differs between bin/safe-audit and lib/gate-lib.sh: $bad)"; fi
+}
 case_environment_entry_is_identical_in_the_three_programs() {
   # The environment entry (ticket 1682, B3) is one text in safe, safe-run and safe-audit, from its marker to its end marker: a copy that drifts is a program that keeps another environment.
   local a b c
@@ -1007,6 +1019,7 @@ case_lane_structure_lint_rejects_the_known_mutations
 case_project_lane_switch_has_one_reading
 case_doctor_says_the_state_of_the_project_lane_in_one_line
 case_lane_lint_holds_the_refusal_table_to_the_code
+case_node_options_filter_is_identical_in_safe_audit_and_gate_lib
 
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

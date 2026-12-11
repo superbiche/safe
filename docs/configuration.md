@@ -1139,16 +1139,21 @@ pass and warnings under `environment.release_follow`.
   the manager's project configuration gives fails with its own status and message
   (the projection, in the scratch copy, never had it). The way out is the variable
   in the caller's own environment (`mise activate` puts it there). The caller's
-  `NODE_OPTIONS` goes through the lane's rule before the route's own npm and Node
-  runs (what today's gate runs before a route is entered, the project scan and the
-  private-registry question, is not held by this rule):
+  `NODE_OPTIONS` goes through the lane's rule (`safe_node_options_token_admitted` /
+  `safe_gate_lane_check_node_options`) before the route's own npm and Node runs:
   only `--max-old-space-size`, `--max-http-header-size`, `--stack-trace-limit` and
   `--no-warnings` are carried, as they are; any other token (a preload, a loader,
   an inspector, which would run code inside the gate's own Node and the
   projection) refuses with exit 100 and one line (`NODE_OPTIONS has an option that
   cannot be carried to the npm runs of this command`), never a question to the
   operator; the way out is to unset it or keep only the listed options. A
-  lockfile-only command meets that rule only when it takes the route. The routes'
+  lockfile-only command meets that refusal only when it takes the route. For the
+  gate's own steps (the project scan's `npm audit`, the private-registry question
+  `npm config get`, the Socket CLI, the standing-pin `prefix`/`root` questions and
+  the `scripts-allow` `npm --version` check — ticket 2906), the same allow-list
+  filters `NODE_OPTIONS` instead of refusing: admitted tokens are carried, every
+  other token and any `npm_config_node_options` spelling are dropped for those
+  steps, and the delegated command keeps the caller's environment as it came. The routes'
   scratch copies (`safe-gate-lockdiff.*`, `safe-gate-lock-only.*`, holding the
   project's manifest, lockfile and `.npmrc`) are removed however the gate's main
   shell ends (HUP, INT, TERM, even KILL): a keeper process holds a pipe that only
@@ -1584,6 +1589,7 @@ SAFE_RUN_PREFLIGHT_TIMEOUT
 SAFE_SCANNER_TIMEOUT_MS                 the scanner adapter's deadline, 5000 to 25000
 TERM, NO_COLOR                          how output looks
 SSH_AUTH_SOCK                           the agent socket, handed to the remote audit's ssh and scp and to no other tool of safe's own
+NODE_OPTIONS                            filtered to the lane's allow-list (--max-old-space-size, --max-http-header-size, --stack-trace-limit, --no-warnings): refused (100) outside the list on the project lane and the older differential/lockfile-only routes; other tokens (and npm_config_node_options) dropped without refusing for the gate's own Node-backed steps (project scan's npm audit, private-registry question, standing-pin and scripts-allow probes; the Socket CLI and the scanners get no NODE_OPTIONS at all), while the delegated command keeps the caller's value as it came
 CODEX_THREAD_ID, CODEX_CI, CLAUDECODE, OPENCODE   an agent session (the operator-terminal check)
 ```
 
