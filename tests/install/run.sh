@@ -9184,6 +9184,7 @@ case_mise_wrapper_dispatches_foreign_argv0() {
   # A mise shim (symlink named after a tool) bound to the gate wrapper must
   # reach the real mise with argv[0] intact and never enter the gate — the
   # 2026-08-02 reshim breakage where every shimmed tool executed mise bare.
+  prepare_case "mise-wrapper-foreign-argv0"
   local dir="${TEST_ROOT}/${FUNCNAME}"
   mkdir -p "${dir}/wrap" "${dir}/real"
   write_gate_wrappers "${dir}/wrap"
@@ -9215,6 +9216,7 @@ STUB
 case_mise_wrapper_dispatch_without_real_mise_is_legible() {
   # No real mise anywhere on PATH: the dispatch must refuse legibly with
   # 127, not loop back into itself or fall through to the gate.
+  prepare_case "mise-wrapper-no-real-mise"
   local dir="${TEST_ROOT}/${FUNCNAME}"
   mkdir -p "${dir}/wrap"
   write_gate_wrappers "${dir}/wrap"
@@ -9239,6 +9241,7 @@ case_mise_wrapper_dispatch_without_real_mise_is_legible() {
 # entries, with a relative entry that holds no manager before the manager's directory, or with the relative entry after it, the real
 # manager receives the command.
 case_mise_wrapper_dispatch_refuses_a_manager_found_through_a_relative_path_entry() {
+  prepare_case "mise-wrapper-relative-path"
   local dir="${TEST_ROOT}/${FUNCNAME}" placement shape mid file out st marker first
   local -a agent=()
   mkdir -p "${dir}/wrap" "${dir}/real"
@@ -9365,6 +9368,7 @@ case_install_links_runners_ahead_of_mise_shims() {
 }
 
 case_mise_wrapper_routes_runner_argv0_to_safe_run() {
+  prepare_case "mise-wrapper-routes-runner"
   local dir="${TEST_ROOT}/${FUNCNAME}" home bin shims runner out rc=0
   home="${dir}/home"; bin="${home}/.local/bin"; shims="${home}/.local/share/mise/shims"
   runner_sandbox "${dir}"
@@ -10363,7 +10367,7 @@ lane_lock() {
 # suite's own temporary directory.
 lane_prepare() {
   local name="$1"
-  unset SAFE_TEST_PATH_MID
+  [[ -z "${SAFE_TEST_PATH_MID:-}" ]] || SAFE_TEST_PATH_MID=""
   shift
   prepare_lockdiff_case "${name}"
   rmdir "${WORK_DIR}/node_modules"
@@ -10741,7 +10745,7 @@ case_critical_scan_in_an_agent_session_refuses_102_on_todays_gate() {
 # through a global one, a command of another tool, a stated case and a configuration that names the switch.
 case_lane_state_guard_refuses_a_case_that_says_nothing() {
   prepare_case "lane-state-guard"
-  local before="${FAIL_COUNT}" script got
+  local SAFE_INSTALL_TEST_SCRIPT="" before="${FAIL_COUNT}" script got
   for script in 'npm install' 'npm i left-pad@1.0.0' 'cd x && npm ci' 'FOO=1 npm --silent update' 'mise exec -- npm dedupe' 'npm prune' \
       'npm --loglevel info install' 'npm --prefix /x ci' 'npm --silent --loglevel info update left-pad' \
       'npm --prefix "my dir" install' "npm --prefix 'my dir' ci" 'npm --prefix="my dir" update' 'npm --prefix install view'; do
@@ -10771,7 +10775,81 @@ case_lane_state_guard_refuses_a_case_that_says_nothing() {
   SAFE_INSTALL_TEST_SCRIPT='npm install' run_zsh 2>/dev/null
   [[ "${STATUS}" == 99 && ! -s "${LOG_FILE}" ]] || { FAIL_COUNT="${before}"; fail "$FUNCNAME: run_zsh ran a case that says nothing (status ${STATUS})"; return; }
   FAIL_COUNT="${before}"
-  unset SAFE_INSTALL_TEST_SCRIPT
+  pass "$FUNCNAME"
+}
+
+# Hygiene guard self-test (ticket 2891): the suite loop resets per-case directory
+# variables before each case and fails any case that leaves a watched test-parameter
+# variable set, changed, or unset, naming both the case and the variable and restoring
+# the variable so later cases are not poisoned.
+case_hygiene_guard_catches_leaks_and_resets_directories() {
+  local before="${FAIL_COUNT}" err="${TEST_ROOT}/hygiene-guard.err" rc
+  local saved_script_set=0 saved_script=""
+  if [[ -v SAFE_INSTALL_TEST_SCRIPT ]]; then saved_script_set=1; saved_script="${SAFE_INSTALL_TEST_SCRIPT}"; unset SAFE_INSTALL_TEST_SCRIPT; fi
+  _hygiene_dummy_clean() { :; }
+  _hygiene_dummy_leak_script() { SAFE_INSTALL_TEST_SCRIPT='npm install'; }
+  _hygiene_dummy_leak_mid() { SAFE_TEST_PATH_MID='/tmp/leaked'; }
+  _hygiene_dummy_leak_real_gate() { export SAFE_AUDIT_REAL_GATE=1; }
+  _hygiene_dummy_unset_prior() { unset SAFE_INSTALL_TEST_SCRIPT; }
+  _hygiene_dummy_checks_bin_dir() { [[ ! -v BIN_DIR ]] || { fail "$FUNCNAME: BIN_DIR was inherited from an earlier case"; return 1; }; }
+  _hygiene_cleanup() {
+    if (( saved_script_set )); then SAFE_INSTALL_TEST_SCRIPT="${saved_script}"; else unset SAFE_INSTALL_TEST_SCRIPT; fi
+    unset -f _hygiene_dummy_clean _hygiene_dummy_leak_script _hygiene_dummy_leak_mid _hygiene_dummy_leak_real_gate _hygiene_dummy_unset_prior _hygiene_dummy_checks_bin_dir _hygiene_cleanup
+  }
+
+  # 1. Clean case passes without adding a failure.
+  rc=0
+  run_case_with_hygiene_guard _hygiene_dummy_clean 2>"${err}" || rc=$?
+  if (( rc != 0 || FAIL_COUNT != before )); then
+    FAIL_COUNT="${before}"; _hygiene_cleanup
+    fail "$FUNCNAME: clean case was rejected (rc=${rc}): $(cat "${err}")"; return
+  fi
+
+  # 2. Directory variable from an earlier case is unset before the next case starts.
+  BIN_DIR="${TEST_ROOT}/stale-bin"
+  rc=0
+  run_case_with_hygiene_guard _hygiene_dummy_checks_bin_dir 2>"${err}" || rc=$?
+  if (( rc != 0 || FAIL_COUNT != before )); then
+    FAIL_COUNT="${before}"; _hygiene_cleanup
+    fail "$FUNCNAME: BIN_DIR was not cleared before case start: $(cat "${err}")"; return
+  fi
+
+  # 3. Leaving SAFE_INSTALL_TEST_SCRIPT set fails naming the case and variable, and cleans up.
+  rc=0
+  run_case_with_hygiene_guard _hygiene_dummy_leak_script 2>"${err}" || rc=$?
+  if (( rc == 0 || FAIL_COUNT == before )) || ! grep -Fq '_hygiene_dummy_leak_script' "${err}" || ! grep -Fq 'SAFE_INSTALL_TEST_SCRIPT' "${err}" || [[ -v SAFE_INSTALL_TEST_SCRIPT ]]; then
+    FAIL_COUNT="${before}"; _hygiene_cleanup
+    fail "$FUNCNAME: SAFE_INSTALL_TEST_SCRIPT leak not caught or not cleaned (rc=${rc}, err=$(cat "${err}"))"; return
+  fi
+  FAIL_COUNT="${before}"
+
+  # 4. Leaving SAFE_TEST_PATH_MID or exported SAFE_AUDIT_REAL_GATE set is caught and cleaned up.
+  rc=0
+  run_case_with_hygiene_guard _hygiene_dummy_leak_mid 2>"${err}" || rc=$?
+  if (( rc == 0 || FAIL_COUNT == before )) || ! grep -Fq '_hygiene_dummy_leak_mid' "${err}" || ! grep -Fq 'SAFE_TEST_PATH_MID' "${err}" || [[ -v SAFE_TEST_PATH_MID ]]; then
+    FAIL_COUNT="${before}"; unset SAFE_TEST_PATH_MID; _hygiene_cleanup
+    fail "$FUNCNAME: SAFE_TEST_PATH_MID leak not caught or not cleaned (rc=${rc}, err=$(cat "${err}"))"; return
+  fi
+  FAIL_COUNT="${before}"
+
+  rc=0
+  run_case_with_hygiene_guard _hygiene_dummy_leak_real_gate 2>"${err}" || rc=$?
+  if (( rc == 0 || FAIL_COUNT == before )) || ! grep -Fq '_hygiene_dummy_leak_real_gate' "${err}" || ! grep -Fq 'SAFE_AUDIT_REAL_GATE' "${err}" || [[ -v SAFE_AUDIT_REAL_GATE ]]; then
+    FAIL_COUNT="${before}"; unset SAFE_AUDIT_REAL_GATE; _hygiene_cleanup
+    fail "$FUNCNAME: SAFE_AUDIT_REAL_GATE leak not caught or not cleaned (rc=${rc}, err=$(cat "${err}"))"; return
+  fi
+  FAIL_COUNT="${before}"
+
+  # 5. Unsetting a pre-existing SAFE_INSTALL_TEST_SCRIPT fails naming the case and variable, and restores it.
+  SAFE_INSTALL_TEST_SCRIPT='prior-sentinel'
+  rc=0
+  run_case_with_hygiene_guard _hygiene_dummy_unset_prior 2>"${err}" || rc=$?
+  if (( rc == 0 || FAIL_COUNT == before )) || ! grep -Fq '_hygiene_dummy_unset_prior' "${err}" || ! grep -Fq 'SAFE_INSTALL_TEST_SCRIPT' "${err}" || [[ "${SAFE_INSTALL_TEST_SCRIPT-}" != 'prior-sentinel' ]]; then
+    FAIL_COUNT="${before}"; _hygiene_cleanup
+    fail "$FUNCNAME: unset of pre-existing SAFE_INSTALL_TEST_SCRIPT not caught or not restored (rc=${rc}, val=${SAFE_INSTALL_TEST_SCRIPT-<unset>}, err=$(cat "${err}"))"; return
+  fi
+  FAIL_COUNT="${before}"
+  _hygiene_cleanup
   pass "$FUNCNAME"
 }
 
@@ -10891,6 +10969,7 @@ case_project_lane_binds_the_advisory_reader_to_its_verified_core() {
 # that writes a member the real entry does not (it once wrote `untied`, and the gate then required it of the real reader), or misses one, fails here.
 case_stand_in_auditor_answers_the_contract() {
   prepare_case "stand-in-contract"
+  local LANE_SHAPE_CORE
   local stub="${BIN_DIR}/safe-audit" out="${CASE_DIR}/answer.json" ok=1 problems
   local -a base=(env SAFE_INSTALL_COMMAND_LOG="${LOG_FILE}")
   [[ "${SAFE_CORE_TEST_AVAILABLE}" != "1" ]] || export LANE_SHAPE_CORE="${SAFE_CORE_TEST_BIN}"
@@ -12963,6 +13042,7 @@ lane_activate_run_both() {
 # the same with and without an agent marker.
 case_project_lane_a_managers_launcher_on_path_is_followed_when_the_manager_names_it() {
   skip_lockdiff_case "$FUNCNAME" || return
+  local SAFE_TEST_PATH_MID=""
   local saved="${CLAUDECODE-__unset__}" marker expected before label
   expected='safe: BLOCKED npm install [lane: project] — an npm launcher the lane cannot follow (it is neither a version manager'"'"'s launcher nor npm'"'"'s own CLI file with a Node beside it): npm is not covered by the project lane; change the command, or the project, to a form the lane covers (npm install or npm update on registry packages), then retry; details: safe explain'
   # (1) the manager names the launcher found on PATH (itself, or a symbolic or hard link to it inside the project, with a recording Node
@@ -12994,7 +13074,7 @@ PROJNPM
         ln -s "${NODE_BIN}/npm" "${alias_dir}/bin/npm"
       elif ! ln "${NODE_BIN}/npm" "${alias_dir}/bin/npm" 2>/dev/null; then
         printf '# SKIP %s: hard link variant (the scratch file system refused a hard link)\n' "$FUNCNAME"
-        unset SAFE_TEST_PATH_MID
+        SAFE_TEST_PATH_MID=""
         continue
       fi
       [[ "${alias_dir}/bin/npm" -ef "${NODE_BIN}/npm" ]] || { fail "$FUNCNAME: ${kind}: the alias is not the same file"; return; }
@@ -13004,7 +13084,7 @@ PROJNPM
     NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0'
     if [[ "${saved}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved}"; fi
     local status_now="${STATUS}"
-    unset SAFE_TEST_PATH_MID
+    SAFE_TEST_PATH_MID=""
     STATUS="${status_now}"
     label="$FUNCNAME: the manager names it, ${kind} (CLAUDECODE ${marker})"
     [[ ! -s "${ran}" ]] || { fail "${label}: the project's Node or npm beside the alias ran: $(sort -u "${ran}" | head -n 3)"; return; }
@@ -13029,15 +13109,15 @@ PROJNPM
     lane_activate_layout "lane-activate-${variant}" kept@1.0.0
     case "${variant}" in
       other) printf '%s\n' "${CASE_DIR}/other/bin/npm" > "${CASE_DIR}/mise-which" ;;
-      none) rm -f "${CASE_DIR}/realmise/mise"; unset SAFE_TEST_PATH_MID ;;
+      none) rm -f "${CASE_DIR}/realmise/mise"; SAFE_TEST_PATH_MID="" ;;
       failing) printf '3\n' > "${CASE_DIR}/mise-which-status" ;;
       failing-right) printf '%s\n' "${NODE_BIN}/npm" > "${CASE_DIR}/mise-which"; printf '1\n' > "${CASE_DIR}/mise-which-status" ;;
       empty) : ;;
       relative) printf '../node/bin/npm\n' > "${CASE_DIR}/mise-which" ;;
     esac
     before="$(lane_digests)"
-    lane_activate_run_both "$FUNCNAME: ${variant}" 'npm install clean@2.0.0' || { unset SAFE_TEST_PATH_MID; return; }
-    unset SAFE_TEST_PATH_MID
+    lane_activate_run_both "$FUNCNAME: ${variant}" 'npm install clean@2.0.0' || return
+    SAFE_TEST_PATH_MID=""
     label="$FUNCNAME: ${variant}"
     lane_unsupported_case "${label}" install "${variant}" || return
     [[ "${LANE_ACTIVATE_ERR}" == "${expected}" ]] || { printf 'got:  %s\nwant: %s\n' "${LANE_ACTIVATE_ERR}" "${expected}" >&2; fail "${label}: not today's refusal, byte for byte"; return; }
@@ -13052,8 +13132,8 @@ PROJNPM
   printf '%s\n' "${NODE_BIN}/npm" > "${CASE_DIR}/mise-which"
   rm -f "${NODE_BIN}/node"
   before="$(lane_digests)"
-  lane_activate_run_both "$FUNCNAME: no node" 'npm install clean@2.0.0' || { unset SAFE_TEST_PATH_MID; return; }
-  unset SAFE_TEST_PATH_MID
+  lane_activate_run_both "$FUNCNAME: no node" 'npm install clean@2.0.0' || return
+  SAFE_TEST_PATH_MID=""
   lane_unsupported_case "$FUNCNAME: no node" install 'a launcher with no node' || return
   assert_err_contains_fragment "a version manager's npm launcher with no Node beside it" "$FUNCNAME: no node" || return
   assert_lane_untouched "${before}" "$FUNCNAME: no node" || return
@@ -13062,11 +13142,12 @@ PROJNPM
 
 case_project_lane_reaches_one_npm_through_a_version_manager_shim() {
   skip_lockdiff_case "$FUNCNAME" || return
+  local SAFE_TEST_PATH_MID=""
   lane_mise_layout "lane-mise-layout" kept@1.0.0
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
     lane_run 'npm install clean@2.0.0'
   local status_now="${STATUS}"
-  unset SAFE_TEST_PATH_MID
+  SAFE_TEST_PATH_MID=""
   STATUS="${status_now}"
   assert_status 0 "$FUNCNAME" || return
   assert_log_not_contains_fragment 'SHIM_REENTRY' "$FUNCNAME" || return
@@ -13089,7 +13170,7 @@ case_project_lane_reaches_one_npm_through_a_version_manager_shim() {
 # BASH_ENV is held on a real installation by tests/contract/gate_interpreter.sh: this harness's own stubs are `env bash` scripts that read it.
 case_gate_exec_hop_reads_no_rc_file_or_profile() {
   skip_lockdiff_case "$FUNCNAME" || return
-  local vec f marks sock script base_status=""
+  local SAFE_TEST_PATH_MID="" vec f marks sock script base_status=""
   for vec in none ssh sock; do
     lane_mise_layout "gate-hop-${vec}" kept@1.0.0
     lane_off
@@ -13104,7 +13185,7 @@ case_gate_exec_hop_reads_no_rc_file_or_profile() {
     esac
     lane_run "${script}"
     local status_now="${STATUS}"
-    unset SAFE_TEST_PATH_MID
+    SAFE_TEST_PATH_MID=""
     [[ -n "${base_status}" ]] || base_status="${status_now}"
     [[ "${status_now}" == "${base_status}" ]] || { fail "$FUNCNAME under ${vec}: exit ${status_now}, without a vector ${base_status}"; return; }
     grep -qP '^MISE_REACHED\tinstall clean@2\.0\.0\t' "${LOG_FILE}" || { fail "$FUNCNAME under ${vec}: the version manager did not receive the install (the route does not reach the hop): $(tr '\n' '|' < "${LOG_FILE}" | cut -c1-300)"; return; }
@@ -13117,6 +13198,7 @@ case_gate_exec_hop_reads_no_rc_file_or_profile() {
 # probed and installed by the same pair, from every working directory.
 case_project_lane_pinned_project_runs_one_pair_in_every_phase() {
   skip_lockdiff_case "$FUNCNAME" || return
+  local SAFE_TEST_PATH_MID=""
   lane_mise_layout "lane-pinned" kept@1.0.0
   touch "${WORK_DIR}/.pin"
   lane_commit
@@ -13124,7 +13206,7 @@ case_project_lane_pinned_project_runs_one_pair_in_every_phase() {
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
     lane_run 'npm install clean@2.0.0'
   local status_now="${STATUS}"
-  unset SAFE_TEST_PATH_MID
+  SAFE_TEST_PATH_MID=""
   STATUS="${status_now}"
   assert_status 0 "$FUNCNAME" || return
   [[ "$(grep '^NPMBIN' "${LOG_FILE}" | sort -u)" == $'NPMBIN\t'"${pinned}/lib/node_modules/npm/bin/npm-cli.js" ]] || { fail "$FUNCNAME: a phase did not use the pinned npm: $(grep '^NPMBIN' "${LOG_FILE}" | sort -u)"; return; }
@@ -13144,7 +13226,7 @@ case_project_lane_pinned_project_runs_one_pair_in_every_phase() {
 # installation directory.
 case_project_lane_manager_answer_outside_installs_refuses() {
   skip_lockdiff_case "$FUNCNAME" || return
-  local ran stores_before stores_after proj_before label
+  local SAFE_TEST_PATH_MID="" ran stores_before stores_after proj_before label
   local saved_cc="${CLAUDECODE-__unset__}"
 
   lane_mise_store_digest() {
@@ -13199,68 +13281,68 @@ STUB
       else
         if [[ "${STATUS}" != "${first_status}" || "$(cat "${ERR_FILE}")" != "${first_err}" ]]; then
           if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
-          unset SAFE_TEST_PATH_MID
+          SAFE_TEST_PATH_MID=""
           fail "${lbl}: differs with CLAUDECODE=1 (rc=${first_status}/${STATUS})"
           return 1
         fi
       fi
       if [[ "${STATUS}" -ne 100 ]]; then
         if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
-        unset SAFE_TEST_PATH_MID
+        SAFE_TEST_PATH_MID=""
         cat "${ERR_FILE}" >&2
         fail "${lbl}: expected exit 100, got ${STATUS}"
         return 1
       fi
       assert_lane_final_line install "${lbl}" || {
         if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
-        unset SAFE_TEST_PATH_MID
+        SAFE_TEST_PATH_MID=""
         return 1
       }
       if [[ "$(err_lines)" -ne 1 ]]; then
         if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
-        unset SAFE_TEST_PATH_MID
+        SAFE_TEST_PATH_MID=""
         cat "${ERR_FILE}" >&2
         fail "${lbl}: expected 1 stderr line, got $(err_lines)"
         return 1
       fi
       assert_err_contains_fragment "${frag}" "${lbl}" || {
         if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
-        unset SAFE_TEST_PATH_MID
+        SAFE_TEST_PATH_MID=""
         return 1
       }
       if [[ -s "${rf}" ]]; then
         if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
-        unset SAFE_TEST_PATH_MID
+        SAFE_TEST_PATH_MID=""
         fail "${lbl}: hostile stub ran: $(cat "${rf}")"
         return 1
       fi
       assert_log_not_contains_fragment 'PROJECTION' "${lbl}" || {
         if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
-        unset SAFE_TEST_PATH_MID
+        SAFE_TEST_PATH_MID=""
         return 1
       }
       if [[ "${extra}" == "no_mise" ]]; then
         assert_log_not_contains_fragment 'MISE_REACHED' "${lbl}" || {
           if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
-          unset SAFE_TEST_PATH_MID
+          SAFE_TEST_PATH_MID=""
           return 1
         }
       fi
       assert_lane_untouched "${proj_before}" "${lbl}" || {
         if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
-        unset SAFE_TEST_PATH_MID
+        SAFE_TEST_PATH_MID=""
         return 1
       }
       stores_after="$(lane_mise_store_digest)"
       if [[ "${stores_after}" != "${stores_before}" ]]; then
         if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
-        unset SAFE_TEST_PATH_MID
+        SAFE_TEST_PATH_MID=""
         fail "${lbl}: safe stores changed"
         return 1
       fi
     done
     if [[ "${saved_cc}" == __unset__ ]]; then unset CLAUDECODE; else export CLAUDECODE="${saved_cc}"; fi
-    unset SAFE_TEST_PATH_MID
+    SAFE_TEST_PATH_MID=""
     return 0
   }
 
@@ -13271,7 +13353,7 @@ STUB
   printf '%s/node/22/bin/npm\n' "${LANE_MISE_INSTALLS}" > "${CASE_DIR}/mise-which"
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
     lane_run 'npm install clean@2.0.0'
-  unset SAFE_TEST_PATH_MID
+  SAFE_TEST_PATH_MID=""
   assert_status 0 "$FUNCNAME (internal version symlink)" || return
   [[ "$(grep '^NPMBIN' "${LOG_FILE}" | sort -u)" == $'NPMBIN\t'"${NODE_DIR}/lib/node_modules/npm/bin/npm-cli.js" ]] \
     || { fail "$FUNCNAME (internal version symlink): wrong npm ran"; return; }
@@ -13287,7 +13369,7 @@ STUB
   SAFE_TEST_PATH_MID="${LANE_MISE_SHIMS}:${LANE_MISE_REAL}"
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
     lane_run 'npm install clean@2.0.0'
-  unset SAFE_TEST_PATH_MID
+  SAFE_TEST_PATH_MID=""
   assert_status 0 "$FUNCNAME (linked shims dir)" || return
 
   # P3: Trailing slashes on the `shims` PATH entry are ignored.
@@ -13295,7 +13377,7 @@ STUB
   SAFE_TEST_PATH_MID="${LANE_MISE_SHIMS}///:${LANE_MISE_REAL}"
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
     lane_run 'npm install clean@2.0.0'
-  unset SAFE_TEST_PATH_MID
+  SAFE_TEST_PATH_MID=""
   assert_status 0 "$FUNCNAME (trailing slashes on shims entry)" || return
 
   # P3b: A component that only contains two dots (`a..b`) is not a `..` component: the entry runs.
@@ -13304,7 +13386,7 @@ STUB
   SAFE_TEST_PATH_MID="${CASE_DIR}/a..b/shims:${LANE_MISE_REAL}"
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
     lane_run 'npm install clean@2.0.0'
-  unset SAFE_TEST_PATH_MID
+  SAFE_TEST_PATH_MID=""
   assert_status 0 "$FUNCNAME (two dots inside a component name)" || return
 
   # P4: An answer spelled through a link of the project to one of the manager's installations
@@ -13316,7 +13398,7 @@ STUB
   printf '%s/link/bin/npm\n' "${WORK_DIR}" > "${CASE_DIR}/mise-which"
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" \
     lane_run 'npm install clean@2.0.0'
-  unset SAFE_TEST_PATH_MID
+  SAFE_TEST_PATH_MID=""
   assert_status 0 "$FUNCNAME (project link into installs)" || return
   [[ "$(grep '^NODEBIN' "${LOG_FILE}" | sort -u)" == $'NODEBIN\t'"${NODE_DIR}/bin/node" ]] \
     || { fail "$FUNCNAME (project link into installs): not run at the canonical directory: $(grep '^NODEBIN' "${LOG_FILE}" | sort -u | cut -c1-200)"; return; }
@@ -13722,7 +13804,7 @@ mgr_rel_placement() {
 # the project is started, the same with and without an agent marker, and the project and the stores are as they were.
 case_project_lane_manager_found_through_relative_path_entry_refuses() {
   skip_lockdiff_case "$FUNCNAME" || return
-  local placement ran
+  local SAFE_TEST_PATH_MID="" placement ran
   for placement in dot empty relative; do
     lane_mise_layout "lane-mgr-rel-${placement}" kept@1.0.0
     ran="${CASE_DIR}/project-mise.ran"
@@ -13747,7 +13829,7 @@ case_project_lane_manager_found_through_relative_path_entry_refuses() {
 # relative entry that holds one, after it. The lane asks the real manager once, in the project, and runs; the project's file never runs.
 case_project_lane_manager_on_absolute_entries_still_runs() {
   skip_lockdiff_case "$FUNCNAME" || return
-  local shape ran mid status_now
+  local SAFE_TEST_PATH_MID="" shape ran mid status_now
   for shape in absolute empty-relative-before missing-relative-before relative-after; do
     lane_mise_layout "lane-mgr-abs-${shape}" kept@1.0.0
     ran="${CASE_DIR}/project-mise.ran"
@@ -13777,7 +13859,7 @@ case_project_lane_manager_on_absolute_entries_still_runs() {
 # real manager receives the command.
 case_gate_delegate_behind_a_shim_refuses_a_manager_found_through_a_relative_path_entry() {
   skip_lockdiff_case "$FUNCNAME" || return
-  local placement ran tool
+  local SAFE_TEST_PATH_MID="" placement ran tool
   for tool in npm pnpm; do
     for placement in dot empty relative; do
       lane_mise_layout "gate-delegate-mgr-rel-${tool}-${placement}" kept@1.0.0
@@ -14162,12 +14244,12 @@ lane_oneshot_case() {
   off_err="$(cat "${ERR_FILE}")"
   # the off twin says the switch is off, once; that line is the difference under test and is held by its own case
   grep -v '^safe: project lane: .*the operator turned the project lane off' "${ERR_FILE}" | sed "s#${twin}/work#<W>#g; s#${twin}/home#<H>#g" > "${CASE_DIR}/oneshot-off.err"
-  cmp -s -- "${OUT_FILE}" "${CASE_DIR}/oneshot-on.out" || { fail "${label}: standard output differs byte for byte"; return 1; }
-  cmp -s -- "${CASE_DIR}/oneshot-off.err" "${CASE_DIR}/oneshot-on.err" || { diff "${CASE_DIR}/oneshot-on.err" "${CASE_DIR}/oneshot-off.err" >&2; fail "${label}: standard error differs byte for byte (but for the one line)"; return 1; }
   off_events="$(lane_delegation_of_log "${LOG_FILE}" "${twin}/work" "<W>" | sed "s#${twin}/home#<H>#g")"
   WORK_DIR="${saved_work}"; HOME_DIR="${saved_home_dir}"; layout_roots "${BIN_DIR}"; layout_roots "${CASE_DIR}/real"
   if [[ -n "${saved_home_install}" ]]; then SAFE_INSTALL_HOME="${saved_home_install}"; else unset SAFE_INSTALL_HOME; fi
   for kv in "$@"; do unset "${kv%%=*}"; done
+  cmp -s -- "${OUT_FILE}" "${CASE_DIR}/oneshot-on.out" || { fail "${label}: standard output differs byte for byte"; return 1; }
+  cmp -s -- "${CASE_DIR}/oneshot-off.err" "${CASE_DIR}/oneshot-on.err" || { diff "${CASE_DIR}/oneshot-on.err" "${CASE_DIR}/oneshot-off.err" >&2; fail "${label}: standard error differs byte for byte (but for the one line)"; return 1; }
   local fragment_re line_re
   fragment_re="$(printf '%s' "${fragment}" | sed 's/[][\.*^$()+?{}|]/\\&/g')"
   line_re="^safe: project lane: npm ${verb} \\[lane: one-shot, .*${fragment_re}.*\\] — the closure is not judged on this route$"
@@ -14683,6 +14765,7 @@ case_project_lane_redirected_configuration_does_not_enable_the_lane() {
 # is not a system directory of the copies, unlike SAFE_TEST_PATH_MID.)
 case_project_lane_no_plain_tool_shim_on_the_callers_path_runs() {
   skip_lockdiff_case "$FUNCNAME" || return
+  local SAFE_AUDIT_REAL_GATE SAFE_AUDIT_REAL_GATE_MOCKBIN
   lane_prepare "lane-shims" kept@1.0.0
   local shims="${CASE_DIR}/plain-shims" name
   mkdir -p "${shims}"
@@ -14725,7 +14808,7 @@ case_project_lane_large_graph_reaches_a_verdict() {
 # decision and from the binder; each producer is tampered in turn.
 case_project_lane_success_needs_a_whole_decision_and_a_whole_bind_document() {
   skip_lockdiff_case "$FUNCNAME" || return
-  local kind before
+  local SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_EVIDENCE_HITS kind before
   for kind in decide-clear-with-gaps decide-two-documents decide-clear-nonzero decide-stopped-zero decide-empty-classes decide-clear-on-skipped \
       bind-published-nonzero bind-label-and-status bind-no-verification bind-not-committed bind-two-documents; do
     lane_prepare "lane-tamper-${kind}" kept@1.0.0
@@ -15133,12 +15216,15 @@ case_project_lane_every_npm_command_line_fixes_its_destinations() {
   (( total >= 5 )) || { fail "$FUNCNAME: too few npm command lines seen"; return; }
   grep -q $'^REAL\tnpm\tci\t' "${LOG_FILE}" || { fail "$FUNCNAME: no frozen install"; return; }
   # operator-level destinations in the environment that lie inside the project refuse before any npm run
-  local name
+  # A name of this list can be one the suite's own isolation exports (npm_config_prefix): what was there is put back, or every case after this one runs without it.
+  local name name_was_set name_kept
   for name in npm_config_cache NPM_CONFIG_CACHE npm_config_logs_dir npm_config_prefix npm_config_userconfig npm_config_globalconfig; do
     lane_prepare "lane-destinations-${name}" kept@1.0.0
+    name_was_set=0 name_kept=""
+    if [[ -v "${name}" ]]; then name_was_set=1; name_kept="${!name}"; fi
     export "${name}=${WORK_DIR}/.inside"
     lane_run 'npm install clean@2.0.0'
-    unset "${name}"
+    if (( name_was_set )); then export "${name}=${name_kept}"; else unset "${name}"; fi
     lane_unsupported_case "$FUNCNAME" install "${name}" || return
     assert_err_contains_fragment "the environment setting ${name}" "$FUNCNAME" || return
     [[ "$(grep -c '^REAL' "${LOG_FILE}")" == "0" ]] || { fail "$FUNCNAME: ${name}: npm ran before the refusal"; return; }
@@ -15377,6 +15463,7 @@ case_project_lane_capability_is_read_from_the_npms_definitions() {
 # cannot be followed refuses; NODE_ENV is carried.
 case_project_lane_launcher_that_cannot_be_followed_refuses() {
   skip_lockdiff_case "$FUNCNAME" || return
+  local SAFE_TEST_PATH_MID=""
   # a launcher that is neither a version manager's nor npm's own CLI file: it exits without running npm
   lane_prepare "lane-launcher-opaque" kept@1.0.0
   rm -f "${NODE_BIN}/npm"
@@ -15401,14 +15488,14 @@ case_project_lane_launcher_that_cannot_be_followed_refuses() {
   lane_mise_layout "lane-launcher-manager-no-node" kept@1.0.0
   rm -f "${NODE_DIR}/bin/node"
   lane_run 'npm install clean@2.0.0'
-  unset SAFE_TEST_PATH_MID
+  SAFE_TEST_PATH_MID=""
   lane_unsupported_case "$FUNCNAME" install 'a manager launcher with no node' || return
   assert_err_contains_fragment 'a version manager' "$FUNCNAME" || return
   # the launcher the manager names is the one that runs: a launcher that refuses an invocation is obeyed
   lane_mise_layout "lane-launcher-obeyed" kept@1.0.0
   printf '#!/usr/bin/env bash\nprintf "refused by the operator wrapper\\n" >&2\nexit 77\n' > "${NODE_DIR}/bin/npm"
   lane_run 'npm install clean@2.0.0'
-  unset SAFE_TEST_PATH_MID
+  SAFE_TEST_PATH_MID=""
   [[ "${STATUS}" -ne 0 ]] || { fail "$FUNCNAME: a launcher that exits without running npm was bypassed"; return; }
   assert_lane_final_line install "$FUNCNAME" || return
   assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME" || return
@@ -17001,7 +17088,7 @@ lane_oneshot_global_equal() { # label script [VAR=value ...]
 # says the operator can put the project on the one-shot lane. Nothing of the version manager's sources is read.
 case_project_lane_routing_an_npm_without_the_capabilities_refuses() {
   skip_lockdiff_case "$FUNCNAME" || return
-  local old='{"version":"10.9.2","atFloor":false,"missing":["allow-git"]}' layout
+  local SAFE_TEST_PATH_MID="" old='{"version":"10.9.2","atFloor":false,"missing":["allow-git"]}' layout
   # through a version manager, with the selection named by a committed, unchanged file: still a refusal
   lane_mise_layout "lane-cap-refuses-mise" kept@1.0.0
   printf 'tools = { node = "26" }\n' > "${WORK_DIR}/mise.toml"
@@ -17013,7 +17100,7 @@ case_project_lane_routing_an_npm_without_the_capabilities_refuses() {
   assert_err_contains_fragment 'older than 11.12.1' "$FUNCNAME" || return
   ! grep -q '\[lane: one-shot' "${ERR_FILE}" || { fail "$FUNCNAME: one-shot line"; return; }
   assert_log_not_contains_fragment $'MISE_REACHED\tls --current --json' "$FUNCNAME" || return
-  unset SAFE_TEST_PATH_MID
+  SAFE_TEST_PATH_MID=""
   # not through a version manager at all
   lane_prepare "lane-cap-refuses-plain" kept@1.0.0
   : > "${LOG_FILE}"
@@ -20012,6 +20099,7 @@ lane_config() { # <jq filter on the lane config>
 
 case_project_lane_records_are_todays_audit_of_a_named_root_after_a_verified_publication() {
   skip_lockdiff_case "$FUNCNAME" || return
+  local SAFE_AUDIT_REAL_GATE SAFE_AUDIT_REAL_GATE_MOCKBIN
   lane_prepare "lane-record-audit" kept@1.0.0
   lane_real_gate; NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0 trans@1.0.0)" lane_run 'npm install clean@2.0.0'
   assert_status 0 "$FUNCNAME: a named install" || return
@@ -20047,6 +20135,7 @@ case_project_lane_records_are_todays_audit_of_a_named_root_after_a_verified_publ
 # A root the published tree does not hold (deselected) is not audited for a record.
 case_project_lane_a_named_root_absent_from_the_published_tree_is_not_recorded() {
   skip_lockdiff_case "$FUNCNAME" || return
+  local SAFE_AUDIT_REAL_GATE SAFE_AUDIT_REAL_GATE_MOCKBIN
   lane_prepare "lane-record-omit-dev" kept@1.0.0
   lane_real_gate; NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON='{"package-lock":true,"ignore-scripts":true,"omit":["dev"]}' \
     NPM_PROJECTION_MANIFEST_JSON='{"name":"lane-test","version":"1.0.0","dependencies":{"kept":"^1.0.0"},"devDependencies":{"clean":"^2.0.0"}}' \
@@ -20062,6 +20151,7 @@ case_project_lane_a_named_root_absent_from_the_published_tree_is_not_recorded() 
 # What the ordinary audit decides, the lane does not override: clean receipts switched off, Socket switched off, no cooldown.
 case_project_lane_records_follow_the_audits_own_policy() {
   skip_lockdiff_case "$FUNCNAME" || return
+  local SAFE_AUDIT_REAL_GATE SAFE_AUDIT_REAL_GATE_MOCKBIN
   lane_prepare "lane-record-auto-allow-off" kept@1.0.0
   lane_config '.install.auto_allow = false'
   lane_real_gate; NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
@@ -20083,6 +20173,7 @@ case_project_lane_records_follow_the_audits_own_policy() {
 # Evidence that supersedes a receipt revokes it, by today's own rule.
 case_project_lane_a_later_block_revokes_the_receipt() {
   skip_lockdiff_case "$FUNCNAME" || return
+  local SAFE_AUDIT_REAL_GATE SAFE_AUDIT_REAL_GATE_MOCKBIN
   lane_prepare "lane-record-revoke" kept@1.0.0
   lane_real_gate; NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
   assert_status 0 "$FUNCNAME: the first command" || return
@@ -20111,6 +20202,7 @@ case_project_lane_a_later_block_revokes_the_receipt() {
 # Tolerated and followed passes are the audit's tokens; the export takes the first and never the second.
 case_project_lane_the_audit_records_a_tolerated_root_and_a_followed_root_is_never_exported() {
   skip_lockdiff_case "$FUNCNAME" || return
+  local SAFE_AUDIT_REAL_GATE SAFE_AUDIT_REAL_GATE_MOCKBIN
   lane_prepare "lane-record-tolerated" kept@1.0.0
   cooldown_registry_start "${CASE_DIR}" "fresh@2.0.0=10" "kept@1.0.0=2400" "clean@2.0.0=2400" "folw@1.0.0=10" "trans@1.0.0=2400"
   lane_seed tolerance fresh 2.0.0 release_too_new
@@ -20132,6 +20224,7 @@ case_project_lane_the_audit_records_a_tolerated_root_and_a_followed_root_is_neve
 # No command turns a caller's statement into a receipt; the number of audits is bounded.
 case_project_lane_no_command_takes_a_verdict_from_its_caller_and_the_audits_are_bounded() {
   skip_lockdiff_case "$FUNCNAME" || return
+  local SAFE_AUDIT_REAL_GATE SAFE_AUDIT_REAL_GATE_MOCKBIN
   prepare_case "lane-no-writer"
   local rc=0
   printf '{"records":[{"name":"x","version":"1.0.0","verdict":"GO","reasons":[]}]}' | HOME="${HOME_DIR}" "${CASE_DIR}/real/safe-audit" lane-record >"${CASE_DIR}/out" 2>&1 || rc=$?
@@ -20159,6 +20252,7 @@ case_project_lane_no_command_takes_a_verdict_from_its_caller_and_the_audits_are_
 # whose bytes carry a high advisory is not recorded, introduced or inherited.
 case_project_lane_bundled_bytes_are_judged_under_their_covering_artifact() {
   skip_lockdiff_case "$FUNCNAME" || return
+  local SAFE_AUDIT_REAL_GATE SAFE_AUDIT_REAL_GATE_MOCKBIN
   local bundled_hit='[{"id":"GHSA-bund-0001","severity":"critical","malware":false}]' target
   target="$(lane_lock kept@1.0.0 clean@2.0.0 | jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "1.0.0", inBundle: true}')"
   lane_prepare "lane-bundled-none" kept@1.0.0
@@ -20258,6 +20352,7 @@ JSON
 # A refusal (or a dry run) never creates, promotes or refreshes a receipt: it removes what the evidence supersedes, and that is all.
 case_project_lane_a_refusal_removes_a_superseded_receipt_and_writes_nothing() {
   skip_lockdiff_case "$FUNCNAME" || return
+  local SAFE_AUDIT_REAL_GATE SAFE_AUDIT_REAL_GATE_MOCKBIN
   lane_prepare "lane-revoke-refusal" kept@1.0.0
   local dir file
   dir="$(lane_store)"; file="${dir}/install-known.json"
@@ -20355,6 +20450,7 @@ case_project_lane_a_tolerance_is_vetoed_by_an_advisory_on_a_bundled_member() {
 # its publish time; with the cooldown off it is as today's gate makes it.
 case_project_lane_roots_come_from_the_binders_list_and_need_a_publish_time_only_with_a_cooldown() {
   skip_lockdiff_case "$FUNCNAME" || return
+  local SAFE_AUDIT_REAL_GATE SAFE_AUDIT_REAL_GATE_MOCKBIN
   # the lane's code reads no tree after the publication
   ! sed -n '/^safe_gate_project_lane_audit_roots() {/,/^}/p' "${ROOT_DIR}/lib/gate-lib.sh" | grep -q 'node_modules' || { fail "$FUNCNAME: the lane looks at the tree again"; return; }
   # cooldown off, and the registry gives the version no time at all: recorded as today's gate does
@@ -20380,6 +20476,7 @@ case_project_lane_roots_come_from_the_binders_list_and_need_a_publish_time_only_
 # What the lane says is what happened: an unchanged receipt is said unchanged, and a block seen after the publication is a finding.
 case_project_lane_the_report_says_what_the_audit_did_and_a_block_after_publication_is_a_finding() {
   skip_lockdiff_case "$FUNCNAME" || return
+  local SAFE_AUDIT_REAL_GATE SAFE_AUDIT_REAL_GATE_MOCKBIN
   lane_prepare "lane-report-unchanged" kept@1.0.0
   local dir
   dir="$(lane_store)"
@@ -23534,6 +23631,7 @@ case_doctor_project_lane_interrupt_cleans_scratch() {
 
 case_doctor_project_lane_agrees_with_lane() {
   prepare_case "doctor-lane-agreement-table"
+  local AGREE_PATH=""
   local fake_npm="${CASE_DIR}/fake-npm" proj="${CASE_DIR}/proj" rh="${CASE_DIR}/op-home"
   local layout cfg data out_json lane_err doc_state doc_rc lane_rc row_ok=1
   mkdir -p "${proj}" "${rh}"
@@ -23662,6 +23760,74 @@ MISE
   mv "${layout}/safe-audit.bak" "${layout}/safe-audit"
 
   (( row_ok )) && pass "$FUNCNAME"
+}
+
+# Hygiene guard (ticket 2891): every case starts without leftover per-case
+# directory variables from earlier cases and ends with every watched
+# test-parameter variable restored to its pre-case state. Pure bash builtins
+# (zero forks) so it adds negligible time across ~650 cases.
+INSTALL_SUITE_GUARD_EXACT_VARS=(
+  SAFE_DATA_DIR_FOR_CASE
+  LANE_AGENT_MARKER LANE_TEST_PROJECT LANE_RELEASES_BASE LANE_SHAPE_CORE LANE_NO_CONFIG
+  COMPOSER_HOME APPDATA OS PREFIX DESTDIR
+  CLAUDECODE CODEX_THREAD_ID CODEX_CI OPENCODE AGREE_PATH
+)
+
+_guard_collect_watched_vars() {
+  local -n _dst="$1" _dst_exp="$2"
+  local _v _attrs
+  _dst=()
+  _dst_exp=()
+  for _v in \
+    "${!SAFE_INSTALL_@}" "${!SAFE_TEST_@}" "${!SAFE_AUDIT_@}" "${!SAFE_CORE_@}" \
+    "${!SAFE_GATE_@}" "${!SAFE_RUN_@}" "${!NPM_@}" "${!npm_config_@}" \
+    "${!pnpm_config_@}" "${!PNPM_CONFIG_@}" "${!NODE_@}" "${!MISE_@}" \
+    "${!MOCK_@}" "${!LANE_PTY@}" "${INSTALL_SUITE_GUARD_EXACT_VARS[@]}"
+  do
+    case "${_v}" in
+      NODE_DIR|NODE_BIN) continue ;;
+    esac
+    if [[ -v "${_v}" ]]; then
+      local -n _ref="${_v}"
+      _attrs="${_ref@a}"
+      [[ "${_attrs}" != *[aA]* ]] || { unset -n _ref; continue; }
+      _dst["${_v}"]="${_ref}"
+      [[ "${_attrs}" != *x* ]] || _dst_exp["${_v}"]=1
+      unset -n _ref
+    fi
+  done
+}
+
+run_case_with_hygiene_guard() {
+  local _case_fn="$1"
+  local -A _before=() _before_exp=() _after=() _after_exp=()
+  local _v _leaked=0
+  unset CASE_DIR BIN_DIR WRAPPER_DIR WORK_DIR HOME_DIR LOG_FILE OUT_FILE ERR_FILE NODE_DIR NODE_BIN STATUS
+  LANE_STATED=0
+  _guard_collect_watched_vars _before _before_exp
+  "${_case_fn}"
+  _guard_collect_watched_vars _after _after_exp
+  for _v in "${!_after[@]}"; do
+    if [[ ! -v "_before[${_v}]" ]]; then
+      fail "${_case_fn}: left variable ${_v} set after ending"
+      unset "${_v}"
+      _leaked=1
+    elif [[ "${_after[${_v}]}" != "${_before[${_v}]}" ]]; then
+      fail "${_case_fn}: left variable ${_v} changed after ending"
+      printf -v "${_v}" '%s' "${_before[${_v}]}"
+      [[ -n "${_before_exp[${_v}]:-}" ]] && export "${_v}"
+      _leaked=1
+    fi
+  done
+  for _v in "${!_before[@]}"; do
+    if [[ ! -v "_after[${_v}]" ]]; then
+      fail "${_case_fn}: unset pre-existing variable ${_v} without restoring it"
+      printf -v "${_v}" '%s' "${_before[${_v}]}"
+      [[ -n "${_before_exp[${_v}]:-}" ]] && export "${_v}"
+      _leaked=1
+    fi
+  done
+  return "${_leaked}"
 }
 
 main() {
@@ -23800,6 +23966,7 @@ main() {
     case_project_lane_off_says_so_once_on_stderr_and_never_as_the_final_line \
     case_project_lane_switch_is_not_read_under_the_callers_home \
     case_lane_state_guard_refuses_a_case_that_says_nothing \
+    case_hygiene_guard_catches_leaks_and_resets_directories \
     case_project_lane_an_unattended_adverse_refusal_names_the_advisory_and_no_host_allow_hint \
     case_critical_scan_in_an_agent_session_refuses_102_on_todays_gate \
     case_project_lane_the_default_runs_the_spec_stories_with_no_configuration_file \
@@ -24320,14 +24487,23 @@ main() {
     case_doctor_project_lane_manager_found_through_relative_path_entry
   do
     registered["$case"]=1
-    "$case"
+    if (( $# == 0 )); then
+      run_case_with_hygiene_guard "$case" || true
+    fi
   done
 
-  # A case defined in this file and missing from the list above never runs and never fails: the suite
-  # would report a count that does not include it. Every case_ function must be registered.
-  while IFS= read -r defined; do
-    [[ -n "${registered[$defined]:-}" ]] || fail "${defined} is defined but not registered in main: it did not run"
-  done < <(declare -F | awk '$3 ~ /^case_/ {print $3}')
+  if (( $# > 0 )); then
+    for case in "$@"; do
+      [[ -n "${registered[$case]:-}" ]] || { fail "${case} is not a registered case in main"; continue; }
+      run_case_with_hygiene_guard "$case" || true
+    done
+  else
+    # A case defined in this file and missing from the list above never runs and never fails: the suite
+    # would report a count that does not include it. Every case_ function must be registered.
+    while IFS= read -r defined; do
+      [[ -n "${registered[$defined]:-}" ]] || fail "${defined} is defined but not registered in main: it did not run"
+    done < <(declare -F | awk '$3 ~ /^case_/ {print $3}')
+  fi
 
   printf '%s passed, %s failed\n' "${PASS_COUNT}" "${FAIL_COUNT}"
   [[ "${FAIL_COUNT}" -eq 0 ]]
