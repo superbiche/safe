@@ -1685,9 +1685,13 @@ JSON
         SAFE_AUDIT_SCAN_NO_CACHE=1 NPM_RC=0 NPM_OUT="$clean_npm"
       # shellcheck source=/dev/null
       source "$ROOT/tests/lib/gate-lib-under-test.sh"
-      # The front binds the audit stores. The core is in the actual layout.
+      # The gate starts the layout's auditor directly. Bind the test stores
+      # here so this reader works independently of the preceding cases.
       SAFE_DIR="$TEST_ROOT/layout"
-      SAFE_GATE_AUDIT_EXE="$SAFE_AUDIT"
+      FRONT_LAYOUT="$SAFE_DIR"
+      FRONT_TEST_ROOT="$SAFE_TEST_ROOT"
+      source "$layout_dir/front-lib.sh"
+      front_bind || exit 1
       SAFE_GATE_TOOL=npm
       safe_gate_scan_project npm
     ) >"$out" 2>"$err"

@@ -6356,6 +6356,7 @@ case_clean_result_proceeds_quietly() {
   touch "${WORK_DIR}/package.json"
   SAFE_AUDIT_SCAN_STATUS=0 SAFE_INSTALL_TEST_SCRIPT='npm ci' run_zsh
   assert_status 0 "$FUNCNAME" || return
+  assert_err_not_contains_fragment 'scanner coverage' "$FUNCNAME" || return
   assert_err_not_contains_fragment 'scanner failure' "$FUNCNAME" || return
   assert_err_not_contains_fragment 'BLOCKED' "$FUNCNAME" || return
   assert_log_contains $'REAL\tnpm\tci' "$FUNCNAME" || return

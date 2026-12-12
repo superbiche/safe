@@ -48,6 +48,7 @@ fi
 # Which npm answered matters when a result is version-dependent: this suite
 # takes whatever the gate's own resolution takes, which is not necessarily the
 # npm a probe was originally measured on.
+[[ "$real_npm" == /* ]] || real_npm="$PWD/$real_npm"
 safe_test_bind_npm_node "$real_npm" || { printf 'FAIL: could not bind the npm interpreter\n' >&2; exit 1; }
 npm_version="$("$real_npm" --version)" || { printf 'FAIL: npm could not start\n' >&2; exit 1; }
 printf '# npm oracle target: %s (%s)\n' "$real_npm" "$npm_version"
@@ -56,19 +57,16 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/safe-live-npm.XXXXXX")" || exit 1
 safe_test_compose_exit_trap "rm -rf -- \"\${WORK}\""
 printf '{"name":"live-oracle","version":"1.0.0"}\n' > "${WORK}/package.json"
 
-# shellcheck source=/dev/null
-source "${ROOT}/lib/gate-lib.sh" >/dev/null 2>&1 || {
-  printf 'FAIL - cannot source lib/gate-lib.sh\n'
+# The helper resolves its delegate afresh in the project directory.
+# Bind the measured client in this suite's scratch bin and verify identity.
+ln -s -- "$real_npm" "$SAFE_TEST_ROOT/bin/npm" || exit 1
+# shellcheck source=tests/lib/gate-lib-under-test.sh
+source "$ROOT/tests/lib/gate-lib-under-test.sh" || exit 1
+delegate="" delegate_argv0=""
+if ! safe_gate_resolve_delegate npm delegate delegate_argv0 || [[ ! "$delegate" -ef "$real_npm" ]]; then
+  printf 'FAIL - the config probe resolved a different npm than the measured client\n' >&2
   exit 1
-}
-
-# Pin the delegate the helpers resolve to the real npm found above, so the
-# suite measures the shipped code paths and not PATH accidents. The variable
-# name must be one gate-lib never declares `local`: bash is dynamically
-# scoped, so an override reading `real_npm` would see the CALLER's empty local
-# and report npm as unresolvable.
-SAFE_LIVE_REAL_NPM="${real_npm}"
-safe_gate_resolve_real() { printf '%s\n' "${SAFE_LIVE_REAL_NPM}"; }
+fi
 
 npmrc() { printf '%s' "$1" > "${WORK}/.npmrc"; }
 

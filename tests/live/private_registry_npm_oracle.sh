@@ -26,6 +26,7 @@ if [[ -z "${real_npm}" ]]; then
   exit 0
 fi
 command -v python3 >/dev/null || fail "python3 required"
+[[ "$real_npm" == /* ]] || real_npm="$PWD/$real_npm"
 safe_test_bind_npm_node "$real_npm" || { printf 'FAIL: could not bind the npm interpreter\n' >&2; exit 1; }
 npm_version="$("$real_npm" --version)" || { printf 'FAIL: npm could not start\n' >&2; exit 1; }
 printf '# npm oracle target: %s (%s)\n' "$real_npm" "$npm_version"
