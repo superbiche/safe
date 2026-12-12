@@ -64,6 +64,7 @@ SUITES=(
   tests/audit/lockfile_coverage.sh
   tests/audit/cvss4_known_answers.sh
   tests/audit/scanner_batch.sh
+  tests/audit/severity_source.sh
   tests/audit/tempfile_hygiene.sh
   tests/contract/drift.sh
   tests/contract/roots_record.sh

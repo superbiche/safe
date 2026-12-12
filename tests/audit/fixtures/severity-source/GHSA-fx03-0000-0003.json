@@ -1,0 +1,10 @@
+{
+  "id": "GHSA-fx03-0000-0003",
+  "modified": "2026-12-01T00:00:00Z",
+  "aliases": ["CVE-2026-90003"],
+  "severity": [
+    {"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N"},
+    {"type": "CVSS_V4", "score": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:L/VA:N/SC:N/SI:N/SA:N"}
+  ],
+  "affected": [{"package": {"name": "fixture-pkg", "ecosystem": "npm"}, "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "9.0.0"}]}]}]
+}

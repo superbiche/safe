@@ -1,0 +1,7 @@
+{
+  "id": "GHSA-fx04-0000-0004",
+  "modified": "2026-12-01T00:00:00Z",
+  "aliases": ["CVE-2026-90004"],
+  "severity": [{"type": "CVSS_V4", "score": "CVSS:4.0/AV:Q/AC:L"}],
+  "affected": [{"package": {"name": "fixture-pkg", "ecosystem": "npm"}, "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "9.0.0"}]}]}]
+}

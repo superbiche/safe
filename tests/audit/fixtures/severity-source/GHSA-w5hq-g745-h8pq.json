@@ -1,0 +1,81 @@
+{
+  "id": "GHSA-w5hq-g745-h8pq",
+  "modified": "2026-09-10T03:51:03.663336650Z",
+  "aliases": [
+    "CVE-2026-41907",
+    "CVE-2026-41988"
+  ],
+  "database_specific": {
+    "severity": "MODERATE",
+    "github_reviewed": true
+  },
+  "severity": [
+    {
+      "type": "CVSS_V3",
+      "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N"
+    },
+    {
+      "type": "CVSS_V4",
+      "score": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:L/VA:N/SC:N/SI:N/SA:N"
+    }
+  ],
+  "affected": [
+    {
+      "package": {
+        "name": "uuid",
+        "ecosystem": "npm"
+      },
+      "ranges": [
+        {
+          "type": "SEMVER",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "11.1.1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "uuid",
+        "ecosystem": "npm"
+      },
+      "ranges": [
+        {
+          "type": "SEMVER",
+          "events": [
+            {
+              "introduced": "12.0.0"
+            },
+            {
+              "fixed": "12.0.1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "uuid",
+        "ecosystem": "npm"
+      },
+      "ranges": [
+        {
+          "type": "SEMVER",
+          "events": [
+            {
+              "introduced": "13.0.0"
+            },
+            {
+              "fixed": "13.0.1"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

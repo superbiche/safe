@@ -641,6 +641,33 @@ non-gating, not missing. An advisory whose severity cannot be read
 partial OSV answer. An OSV outage produces WARN
 (fail closed), never a zero-CVE PASS.
 
+An advisory's severity is read from its OSV record against the package
+queried, by one ladder that every reader shares (`package-audit`,
+`scanner-batch` and the project lane's `scanner-batch --evidence`; operator
+ruling 2026-12-11, ticket 2331). Each source is a generic score, not the
+severity on the project, so they are not stacked: the advisory database's own
+label (`database_specific.severity`, GitHub's reviewed rating for a GHSA)
+decides when the record has one; the ecosystem's label
+(`ecosystem_specific.severity` of the matching affected entries, the most
+severe of them) comes next; the CVSS v3 and v4 vectors decide only when the
+record has no label, the most severe of them (an invalid v4 vector counts as
+high); with none of these the severity is `unknown`. A CVE (the record's id or
+one of its aliases) listed in CISA's Known Exploited Vulnerabilities catalog
+makes the advisory at least high, whatever its label. The catalog is the one
+`safe audit ioc --update` stores under the audit data directory
+(`ioc/catalogs/cisa-kev.json`); the readers fetch it themselves when their last
+successful fetch is a day old (one bounded request, one attempt an hour at
+most, never from the lane's evidence-only package reading, which writes
+nothing, nor from a `--no-init` run), and read it only while that fetch is at
+most seven days old. When the catalog was never fetched, is older than that, or
+cannot be read as CISA's shape (every entry with a CVE id, each CVE once, and a
+`count` equal to the number of entries), nothing is lowered: the advisory keeps the
+most severe band of every source, labels and vectors together, as before this
+ruling. `package-audit --json` records which in `.osv.kev` (`read`, and a
+`note` that says why it was not); `scanner-batch` says it on stderr. A KEV
+outage is neither an audit outage nor a finding: no WARN cause, prompt or exit
+status of its own.
+
 Socket is the primary behavioral tier, scoped by the 2026-09-22 operator
 ruling: under `install.socket.mode: auto` (the default) it is consulted only
 for **npm and Python** releases younger than `install.socket.fresh_window_days`
@@ -949,7 +976,8 @@ Scan with a custom IOC JSON file:
 safe audit ioc --list ./ioc.json --machine remote-a
 ```
 
-Update the CISA KEV-derived IOC catalog and scan:
+Update the CISA KEV-derived IOC catalog and scan (the same catalog ranks a
+known-exploited advisory at least high, see the severity ladder above):
 
 ```bash
 safe audit ioc --update --since 7d --all
@@ -980,7 +1008,7 @@ The channels between safe's programs are leading arguments, never variables (tic
 initialisation (a probe must not seed state), `--result-out FILE` names where the gate's decided result goes, `--artifact-lockfile FILE` names the lockfile the artifact was resolved from,
 `--socket-consent` is the operator's yes to the fresh-release Socket check (it grants that one check and softens no verdict), and `--scratch DIR` names the private directory the project lane removes
 after the call. `safe audit ioc <id> --root DIR` names the directory an indicator scan searches and `safe audit setup --validate-path DIR` the path it scans afterwards. The scan mode is
-`--deps-only` / `--full`; `--no-cache` and `--allow-missing-tools` are flags; the cache lifetime, the Grype database age and the KEV address are constants.
+`--deps-only` / `--full`; `--no-cache` and `--allow-missing-tools` are flags; the cache lifetime, the Grype database age, the KEV address and the KEV catalog's refresh and freshness ages are constants.
 
 The scanners (`osv-scanner`, `syft`, `grype`, `govulncheck`, `cargo-audit`, `pip-audit`: the probed class, with the Socket tool and the credential helper) run under the operator's own home, the record's, through one function (`safe_probed_run`, with `NODE_OPTIONS` unset), because a version manager behind a scanner's shim keeps its trust state there; the package managers the auditor runs for a project (`npm audit`, `composer audit`, `cargo audit`) and the private-registry client questions (`npm config get`, `go env`, `go work`/`mod edit`) get the caller's environment with `NODE_OPTIONS` filtered to the lane's allow-list (`--max-old-space-size`, `--max-http-header-size`, `--stack-trace-limit`, `--no-warnings`) and `npm_config_node_options` removed, without refusing (ticket 2906); every other tool keeps the home that holds nothing. The remote audit's `ssh` and `scp` run under the record's home and are handed the caller's `SSH_AUTH_SOCK` (the one name taken for them; `ssh` reads its configuration and known hosts from the passwd entry's home, not from `HOME`).
 
