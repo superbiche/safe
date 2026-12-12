@@ -328,37 +328,45 @@ case_ambient_env_scrub_preserves_agent_markers() {
 }
 case_ambient_env_scrub_preserves_agent_markers
 
-# Regression (ticket 2240): teardown runs on SIGTERM and SIGINT, removing
+# Regression (ticket 2240): teardown runs on SIGTERM, SIGINT and SIGHUP, removing
 # SAFE_TEST_ROOT (including read-only directories), composed trap scratch, and
 # dev-roots stamp, without disturbing another session/parent SAFE_TEST_ROOT.
 case_interrupt_teardown_cleans_own_tree_only() {
   local sig ready_file child_rc child_root child_composed child_stamp
   local outer_sentinel="$SAFE_TEST_ROOT/outer-owner-sentinel"
   : > "$outer_sentinel"
-  for sig in TERM INT; do
+  for sig in TERM INT HUP aggregate; do
     ready_file="$SAFE_TEST_ROOT/interrupt-ready-$sig"
     rm -f "$ready_file"
     # Spawn via python3 so SIGINT is not inherited as SIG_IGN (POSIX forces
     # SIG_IGN on `&` background jobs in non-interactive shells).
     child_rc=0
     python3 - "$sig" "$ROOT/tests/lib/test-isolation.sh" "$ready_file" "$SAFE_TEST_ROOT/caller-home" "$SAFE_TEST_ROOT/tmp" <<'PY' || child_rc=$?
-import os, signal, subprocess, sys, time
+import os, pathlib, signal, subprocess, sys, time
 
 sig_name, iso_path, ready_file, caller_home, parent_tmp = sys.argv[1:6]
-sig = getattr(signal, 'SIG' + sig_name)
+aggregate = sig_name == 'aggregate'
+sig = signal.SIGTERM if aggregate else getattr(signal, 'SIG' + sig_name)
 script = r'''
 set -euo pipefail
 source "$1"
 safe_test_setup_isolation
 composed="$(mktemp -d "$SAFE_TEST_PARENT_TMPDIR/safe-test-composed.XXXXXX")"
-safe_test_compose_exit_trap "rm -rf -- \"\$composed\""
+cleanup_probe() {
+  kill -TERM "$sleeper" 2>/dev/null || true
+  wait "$sleeper" 2>/dev/null || true
+  rm -rf -- "$composed"
+}
+sleep 30 &
+sleeper=$!
+safe_test_compose_exit_trap cleanup_probe
 mkdir -p "$SAFE_TEST_ROOT/ro-dir"
 printf "locked\n" > "$SAFE_TEST_ROOT/ro-dir/file"
 chmod 555 "$SAFE_TEST_ROOT/ro-dir"
 printf "%s\n%s\n%s\n" "$SAFE_TEST_ROOT" "$composed" "${SAFE_TEST_DEV_ROOTS_STAMP:-}" > "$2.tmp"
+printf "%s\n" "$sleeper" >> "$2.tmp"
 mv -f "$2.tmp" "$2"
-sleep 30 &
-wait $!
+wait "$sleeper"
 '''
 env = {
     'PATH': '/usr/bin:/bin',
@@ -371,8 +379,22 @@ def restore_signals():
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     signal.signal(signal.SIGHUP, signal.SIG_DFL)
 
+command = ['/usr/bin/bash', '-c', script, '_', iso_path, ready_file]
+if aggregate:
+    # Drive the actual runner, with its suite list reduced to one synthetic job.
+    tests = pathlib.Path(parent_tmp) / 'probe' / 'tests'
+    (tests / 'lib').mkdir(parents=True)
+    (tests / 'install').mkdir()
+    (tests / 'lib' / 'test-isolation.sh').symlink_to(iso_path)
+    runner = (pathlib.Path(iso_path).parents[1] / 'run-all.sh').read_text()
+    start = runner.index('SUITES=(\n')
+    end = runner.index('\n)', start)
+    (tests / 'run-all.sh').write_text(runner[:start] + 'SUITES=(tests/install/run.sh' + runner[end:])
+    (tests / 'install' / 'run.sh').write_text('set -- "$SAFE_TEST_PROBE_LIB" "$SAFE_TEST_PROBE_READY"\n' + script)
+    env.update(SAFE_TEST_PROBE_LIB=iso_path, SAFE_TEST_PROBE_READY=ready_file, SAFE_TEST_JOBS='1')
+    command = ['/usr/bin/bash', str(tests / 'run-all.sh')]
 proc = subprocess.Popen(
-    ['/usr/bin/bash', '-c', script, '_', iso_path, ready_file],
+    command,
     env=env,
     preexec_fn=restore_signals,
 )
@@ -392,8 +414,17 @@ except subprocess.TimeoutExpired:
     proc.kill()
     proc.wait()
     sys.exit(92)
-if rc == 0:
+if rc != -sig:
     sys.exit(93)
+sleeper = int(pathlib.Path(ready_file).read_text().splitlines()[3])
+try:
+    os.kill(sleeper, 0)
+except ProcessLookupError:
+    pass
+else:
+    sys.exit(94)
+if aggregate and list(pathlib.Path(parent_tmp).glob('safe-tests.*')):
+    sys.exit(95)
 sys.exit(0)
 PY
     [[ "$child_rc" -eq 0 ]] || fail "interrupt ($sig): probe driver failed (rc=$child_rc)"
@@ -405,9 +436,34 @@ PY
     [[ -z "$child_stamp" || ! -e "$child_stamp" ]] || fail "interrupt ($sig): dev-roots stamp was left behind: $child_stamp"
     [[ -f "$outer_sentinel" ]] || fail "interrupt ($sig): outer SAFE_TEST_ROOT was disturbed"
   done
-  pass 'interruption (SIGTERM and SIGINT) tears down own SAFE_TEST_ROOT, composed scratch and stamp without touching other roots'
+  pass 'TERM, INT, HUP and aggregate forwarding reap the child and clean only owned scratch'
 }
 case_interrupt_teardown_cleans_own_tree_only
+
+# Check the actual install dispatcher and runner without re-running real cases.
+# The probe checkout above contains the aggregate with only the install suite.
+case_install_shards_cover_registration_once() {
+  local probe="$SAFE_TEST_ROOT/tmp/probe/tests" rc=0
+  {
+    cat <<'SH'
+set -eu
+PASS_COUNT=0 FAIL_COUNT=0
+run_case_with_hygiene_guard() { PASS_COUNT=$(( PASS_COUNT + 1 )); }
+fail() { exit 1; }
+SH
+    sed -n '/^main() {$/,$p' "$ROOT/tests/install/run.sh"
+  } > "$probe/install/run.sh"
+  local -a runner=(env SAFE_TEST_JOBS=2 SAFE_TEST_INSTALL_SHARDS=3 bash "$probe/run-all.sh")
+  "${runner[@]}" > "$probe/good" || fail 'valid install partitions rejected'
+  grep -Fq 'all 3 suites passed' "$probe/good" || fail 'aggregate did not schedule three partitions'
+  # Duplicate a partition without changing the count of result files.
+  sed -i 's/^main "\$@"$/main --shard 1\/3/' "$probe/install/run.sh"
+  "${runner[@]}" > "$probe/bad" 2>&1 || rc=$?
+  [[ $rc == 1 ]] && grep -Fq 'did not cover each registered case once' "$probe/bad" \
+    || fail 'duplicate or missing partition accepted'
+  pass 'aggregate partitions cover the install suite once and reject duplicates'
+}
+case_install_shards_cover_registration_once
 
 # Regression (ticket 2240): install harness must never dump the full process
 # environment (printenv) into .stub-env0.

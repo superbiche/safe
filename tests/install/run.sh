@@ -10955,6 +10955,7 @@ case_install_suite_reaps_case_scratch_when_the_case_ends() {
   _reap_dummy_case() {
     prepare_case "${REAP_DUMMY_NAME}"
     printf 'x\n' > "${CASE_DIR}/marker"
+    ln -s -- "${outside_dir}" "${TEST_ROOT}/.reap-link"
     mkdir -p "${REAP_DUMMY_DIRECT}/nested"
     printf 'sentinel\n' > "${REAP_DUMMY_DIRECT}/nested/file"
   }
@@ -10972,6 +10973,7 @@ case_install_suite_reaps_case_scratch_when_the_case_ends() {
     fi
     [[ ! -e "${TEST_ROOT}/${REAP_DUMMY_NAME}" ]] || { fail "$FUNCNAME: round ${round}: the prepared case directory survived its case"; ok=0; }
     [[ ! -e "${REAP_DUMMY_DIRECT}" ]] || { fail "$FUNCNAME: round ${round}: a directory made directly under TEST_ROOT survived its case"; ok=0; }
+    [[ ! -L "${TEST_ROOT}/.reap-link" ]] || { fail "$FUNCNAME: round ${round}: hidden symlink survived"; ok=0; }
     [[ -e "${outside_dir}/file" ]] || { fail "$FUNCNAME: round ${round}: the reap deleted a sentinel outside TEST_ROOT"; ok=0; }
     if [[ "${SAFE_CORE_TEST_AVAILABLE}" == "1" && ! -x "${SAFE_CORE_TEST_BIN}" ]]; then
       fail "$FUNCNAME: round ${round}: the suite's shared safe-core binary was reaped with the case scratch"
@@ -23952,7 +23954,7 @@ _guard_collect_watched_vars() {
 }
 
 run_case_with_hygiene_guard() {
-  local _case_fn="$1"
+  local _case_fn="$1" _scratch_root="${TEST_ROOT:?}"
   local -A _before=() _before_exp=() _after=() _after_exp=() _scratch_seen=()
   local _v _leaked=0 _k
   unset CASE_DIR BIN_DIR WRAPPER_DIR WORK_DIR HOME_DIR LOG_FILE OUT_FILE ERR_FILE NODE_DIR NODE_BIN STATUS
@@ -23961,7 +23963,7 @@ run_case_with_hygiene_guard() {
   # The scratch this suite already held before the case (ticket 2139): everything that appears under
   # TEST_ROOT while the case runs is the case's own disposable scratch and is reaped when the case
   # ends; what was already there — the shared safe-core binary — is not.
-  for _k in "${TEST_ROOT}"/*; do
+  for _k in "$_scratch_root"/* "$_scratch_root"/.[!.]* "$_scratch_root"/..?*; do
     [[ -e "${_k}" || -L "${_k}" ]] || continue
     _scratch_seen["${_k}"]=1
   done
@@ -23991,10 +23993,10 @@ run_case_with_hygiene_guard() {
   # own TEST_ROOT during the case, never anything outside it, never the shared binary. A failed reap
   # leaves the tree for the suite-end cleanup and says so once on stderr; it changes no count and no
   # exit status.
-  for _k in "${TEST_ROOT}"/*; do
+  for _k in "$_scratch_root"/* "$_scratch_root"/.[!.]* "$_scratch_root"/..?*; do
     [[ -e "${_k}" || -L "${_k}" ]] || continue
     [[ -v "_scratch_seen[${_k}]" ]] && continue
-    [[ "${_k}" == "${TEST_ROOT}"/* ]] || continue
+    [[ "${_k}" == "$_scratch_root"/* ]] || continue
     [[ "${_k}" != "${SAFE_CORE_TEST_BIN}" ]] || continue
     rm -rf -- "${_k}" 2>/dev/null || printf 'warn - %s: could not reap its scratch %s; the suite-end cleanup will\n' "${_case_fn}" "${_k}" >&2
   done
