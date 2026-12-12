@@ -485,5 +485,24 @@ else
   fail "safe-run with a failed read: got [$run_failed]"
 fi
 
+# A live npm probe needs the Node shipped beside that npm, without
+# promoting its entire directory or binding a wrapper as an interpreter.
+if (
+  export SAFE_TEST_ROOT="$tmp/npm-probe"
+  mkdir -p "$SAFE_TEST_ROOT/bin" "$tmp/bundle" || exit 1
+  original_path="$PATH"
+  safe_test_bind_npm_node "$tmp/bundle/npm" && [[ ! -L "$SAFE_TEST_ROOT/bin/node" ]] || exit 1
+  printf '#!/bin/sh\n# safe-gate-wrapper\n' > "$tmp/bundle/node"
+  chmod +x "$tmp/bundle/node"
+  if safe_test_bind_npm_node "$tmp/bundle/npm"; then exit 1; fi
+  printf '#!/bin/sh\nexit 0\n' > "$tmp/bundle/node"
+  safe_test_bind_npm_node "$tmp/bundle/npm" || exit 1
+  [[ "$PATH" == "$original_path" && "$SAFE_TEST_ROOT/bin/node" -ef "$tmp/bundle/node" ]]
+); then
+  pass "npm probes bind only the sibling Node and refuse a wrapper"
+else
+  fail "npm probe interpreter binding"
+fi
+
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

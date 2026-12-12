@@ -18,19 +18,17 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 pass() { printf 'ok - %s\n' "$*"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 
-real_npm=""
-while IFS= read -r candidate; do
-  [[ -x "${candidate}" ]] || continue
-  LC_ALL=C head -n 2 -- "${candidate}" 2>/dev/null | grep -q '^# safe-gate-wrapper' && continue
-  real_npm="${candidate}"
-  break
-done < <(type -a -p npm 2>/dev/null)
+# shellcheck source=tests/lib/real-tool.sh
+source "$ROOT/tests/lib/real-tool.sh"
+real_npm="$(real_tool npm)" || real_npm=""
 if [[ -z "${real_npm}" ]]; then
   printf 'SKIP: no real (non-wrapper) npm available; live private-registry npm oracle skipped\n'
   exit 0
 fi
 command -v python3 >/dev/null || fail "python3 required"
-printf '# npm oracle target: %s (%s)\n' "${real_npm}" "$("${real_npm}" --version 2>/dev/null || printf 'version unknown')"
+safe_test_bind_npm_node "$real_npm" || { printf 'FAIL: could not bind the npm interpreter\n' >&2; exit 1; }
+npm_version="$("$real_npm" --version)" || { printf 'FAIL: npm could not start\n' >&2; exit 1; }
+printf '# npm oracle target: %s (%s)\n' "$real_npm" "$npm_version"
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/safe-live-private-npm.XXXXXX")" || exit 1
 server_pid=""
@@ -87,15 +85,15 @@ port=$(cat "$tmp/port"); sri=$(cat "$tmp/sri")
 origin="http://127.0.0.1:${port}/npm"
 
 # the auditor finds its core beside itself and nowhere else (ticket 1682): a copy laid out with the built core beside it
-LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout")"
+LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout" --roots-under "$tmp")" || fail "layout"
 export HOME="$tmp/home"
-export SAFE_RUN_CONFIG_DIR="$HOME/.config/safe/run" SAFE_DATA_DIR="$tmp/data" SAFE_AUDIT_DATA_DIR="$tmp/data/audit"
+policy_dir="$tmp/config/run"
 export npm_config_cache="$tmp/npm-cache" npm_config_update_notifier=false npm_config_registry="http://127.0.0.1:${port}/unused/"
-mkdir -p "$SAFE_RUN_CONFIG_DIR" "$tmp/bin"
+mkdir -p "$policy_dir" "$tmp/bin"
 ln -s "$real_npm" "$tmp/bin/npm"
 export PATH="$tmp/bin:$PATH"
 printf '@p:registry=%s/\n' "$origin" > "$HOME/.npmrc"
-"$LAYOUT/safe-core" private-trust registry-add --policy "$SAFE_RUN_CONFIG_DIR/private-registries.json" --id p --ecosystem npm \
+"$LAYOUT/safe-core" private-trust registry-add --policy "$policy_dir/private-registries.json" --id p --ecosystem npm \
   --origin "$origin" --namespace '@p/*' >/dev/null || fail "registry-add"
 
 rc=0
