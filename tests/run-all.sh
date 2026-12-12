@@ -141,6 +141,24 @@ if ! [[ "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
   printf 'run-all: SAFE_TEST_JOBS must be a positive integer (got %s)\n' "$JOBS" >&2
   exit 2
 fi
+# Schedule install partitions as ordinary jobs so the global parallelism
+# limit still applies. Default to the original single, ordered invocation.
+shards="${SAFE_TEST_INSTALL_SHARDS:-1}"
+if [[ ! "$shards" =~ ^[1-9][0-9]?$ ]]; then
+  printf 'run-all: SAFE_TEST_INSTALL_SHARDS must be between 1 and 99\n' >&2
+  exit 2
+fi
+if (( shards > 1 )); then
+  partitions=()
+  for suite in "${SUITES[@]}"; do
+    if [[ "$suite" == tests/install/run.sh ]]; then
+      for ((i=1; i<=shards; i++)); do partitions+=("$suite#$i/$shards"); done
+    else
+      partitions+=("$suite")
+    fi
+  done
+  SUITES=("${partitions[@]}")
+fi
 logdir=$(mktemp -d "${SAFE_TEST_PARENT_TMPDIR:-/tmp}/safe-tests.XXXXXX")
 
 run_all_cleanup() {
@@ -163,10 +181,12 @@ slug() { printf '%s' "$1" | tr '/' '_'; }
 
 run_suite() {
   local suite="$1" log rc start elapsed child_pid=""
+  local -a args=()
+  [[ "$suite" != *'#'* ]] || args=(--shard "${suite#*#}")
   log="$logdir/$(slug "$suite").log"
   start=$SECONDS
   trap '[[ -z "${child_pid:-}" ]] || { kill -TERM "$child_pid" 2>/dev/null || true; wait "$child_pid" 2>/dev/null || true; }; exit 143' INT TERM HUP
-  env -u SAFE_TEST_ISOLATION_KEEP_TOOLS bash "$ROOT/$suite" > "$log" 2>&1 &
+  env -u SAFE_TEST_ISOLATION_KEEP_TOOLS bash "$ROOT/${suite%%#*}" "${args[@]}" > "$log" 2>&1 &
   child_pid=$!
   wait "$child_pid"
   rc=$?
@@ -204,6 +224,23 @@ for suite in "${SUITES[@]}"; do
     fail_count=$((fail_count + 1))
   fi
 done
+
+# A successful shard must account for its share of the same suite. Do
+# not accept a missing partition, a repeated case or an incomplete union.
+if (( shards > 1 )) && ! awk -v expected="$shards" '
+  $1 == "#" && $2 == "install-total" {
+    if (total && total != $3) bad=1
+    total=$3; reports++
+  }
+  $1 == "#" && $2 == "install-case" {
+    if (seen[$3]++) bad=1
+    ran++
+  }
+  END { exit (bad || reports != expected || !total || ran != total) }
+' "$logdir"/tests_install_run.sh#*.log; then
+  printf 'FAIL install suite partitions did not cover each registered case once\n'
+  fail_count=$((fail_count + 1))
+fi
 
 if safe_test_dev_roots_used; then
   printf 'FAIL %s was used: a suite ran a program from the checkout with no layout of its own (safe_test_layout / safe_test_default_layout)\n' "$(safe_test_dev_roots_dir)"

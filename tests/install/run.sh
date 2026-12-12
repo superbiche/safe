@@ -1419,9 +1419,6 @@ install_lockdiff_package() {
     > "${WORK_DIR}/node_modules/${name}/package.json"
 }
 
-# Gate mode: the wrappers sit ahead of the tool stubs on PATH, so a command
-# resolves to the wrapper executable, which execs `safe gate <tool>`. Nothing
-# is sourced into the shell — that is the point of the port, and running the
 # Write ONLY the explicit synthetic stub-knob allowlist into $HOME/.stub-env0
 # (ticket 2240): never capture the process environment with printenv.
 write_stub_env0() {
@@ -1457,6 +1454,9 @@ write_stub_env0() {
   } > "${stub_home}/.stub-env0"
 }
 
+# Gate mode: the wrappers sit ahead of the tool stubs on PATH, so a command
+# resolves to the wrapper executable, which execs `safe gate <tool>`. Nothing
+# is sourced into the shell — that is the point of the port, and running the
 # script under `zsh -fc` proves the gate no longer depends on shell state.
 run_zsh() {
   lane_state_guard || { STATUS=99; return 1; }
@@ -24051,6 +24051,19 @@ case_test_harness_stub_env0_and_logs_capture_only_synthetic_inputs() {
 
 main() {
   local case defined
+  # Optional, one-based partition used by the aggregate. Each invocation
+  # still checks the entire registration list, including unselected cases.
+  local index=1 count=1 ordinal=0
+  if [[ "${1:-}" == --shard ]]; then
+    if [[ $# != 2 || ! "$2" =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]]; then
+      printf 'install suite: expected --shard INDEX/COUNT\n' >&2
+      return 2
+    fi
+    index="${BASH_REMATCH[1]}"
+    count="${BASH_REMATCH[2]}"
+    (( index <= count )) || { printf 'install suite: shard index exceeds count\n' >&2; return 2; }
+    shift 2
+  fi
   local -A registered=()
   for case in \
     case_gate_lib_missing_fails_closed \
@@ -24707,9 +24720,12 @@ main() {
     case_doctor_project_lane_manager_found_through_relative_path_entry \
     case_test_harness_stub_env0_and_logs_capture_only_synthetic_inputs
   do
+    [[ -z "${registered[$case]:-}" ]] || { fail "duplicate registration: $case"; continue; }
     registered["$case"]=1
-    if (( $# == 0 )); then
+    ordinal=$((ordinal + 1))
+    if (( $# == 0 && (ordinal - 1) % count == index - 1 )); then
       run_case_with_hygiene_guard "$case" || true
+      (( count == 1 )) || printf '# install-case %s\n' "$case"
     fi
   done
 
@@ -24719,6 +24735,7 @@ main() {
       run_case_with_hygiene_guard "$case" || true
     done
   else
+    (( count == 1 )) || printf '# install-total %s\n' "$ordinal"
     # A case defined in this file and missing from the list above never runs and never fails: the suite
     # would report a count that does not include it. Every case_ function must be registered.
     while IFS= read -r defined; do
