@@ -1,0 +1,43 @@
+{
+  "name": "example",
+  "version": "1.0.0",
+  "lockfileVersion": 2,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "example",
+      "version": "1.0.0",
+      "dependencies": {
+        "demo-parent": "1.0.0"
+      }
+    },
+    "node_modules/demo-parent": {
+      "version": "1.0.0",
+      "resolved": "https://registry.invalid/demo-parent-1.0.0.tgz",
+      "integrity": "sha512-qF5dYsVMbSnp3zCp+aj1m6mveHMp6LQb3EVwrdB6JbgtzK7DdZsY1KLq+XHafDwCCY15dU/g+b3w2cCwDOJkSw==",
+      "dependencies": {
+        "demo-child": "^2.0.0"
+      }
+    },
+    "node_modules/demo-child": {
+      "version": "2.0.0",
+      "resolved": "https://registry.invalid/demo-child-2.0.0.tgz",
+      "integrity": "sha512-K/WMbCKqonV5fAy8o6LE2oxvs3voY+PcXwdAHilamZGnaxfuDAsEJfCpPKAjIgLqgrCdw+EbagHd37lyMhZETg=="
+    }
+  },
+  "dependencies": {
+    "demo-parent": {
+      "version": "1.0.0",
+      "resolved": "https://registry.invalid/demo-parent-1.0.0.tgz",
+      "integrity": "sha512-qF5dYsVMbSnp3zCp+aj1m6mveHMp6LQb3EVwrdB6JbgtzK7DdZsY1KLq+XHafDwCCY15dU/g+b3w2cCwDOJkSw==",
+      "requires": {
+        "demo-child": "^2.0.0"
+      }
+    },
+    "demo-child": {
+      "version": "2.0.0",
+      "resolved": "https://registry.invalid/demo-child-2.0.0.tgz",
+      "integrity": "sha512-K/WMbCKqonV5fAy8o6LE2oxvs3voY+PcXwdAHilamZGnaxfuDAsEJfCpPKAjIgLqgrCdw+EbagHd37lyMhZETg=="
+    }
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "_readme": [
+    "Synthetic composer.lock candidate fixture for safe-core ci-delta."
+  ],
+  "content-hash": "00000000000000000000000000000002",
+  "packages": [
+    {
+      "name": "example/app-lib",
+      "version": "1.0.1",
+      "source": {
+        "type": "git",
+        "url": "https://git.invalid/example/app-lib.git",
+        "reference": "3333333333333333333333333333333333333333"
+      },
+      "dist": {
+        "type": "zip",
+        "url": "https://dist.invalid/example/app-lib-1.0.1.zip",
+        "reference": "3333333333333333333333333333333333333333",
+        "shasum": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "type": "library",
+      "time": "2020-01-01T00:00:00+00:00"
+    }
+  ],
+  "packages-dev": [
+    {
+      "name": "example/test-kit",
+      "version": "2.1.0",
+      "source": {
+        "type": "git",
+        "url": "https://git.invalid/example/test-kit.git",
+        "reference": "4444444444444444444444444444444444444444"
+      },
+      "dist": {
+        "type": "zip",
+        "url": "https://dist.invalid/example/test-kit-2.1.0.zip",
+        "reference": "4444444444444444444444444444444444444444",
+        "shasum": ""
+      },
+      "type": "library",
+      "time": "2020-01-01T00:00:00+00:00"
+    }
+  ],
+  "aliases": []
+}
