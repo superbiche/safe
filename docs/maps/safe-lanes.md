@@ -45,16 +45,27 @@ exists today, and what each lane builds on:
   question for the operator.
 - The project gate (`safe_gate_scan_project`): a scan of the whole project
   that gates on its critical findings in the tool's ecosystem, whether the
-  command introduced them or not. Named packages are audited as roots; their
-  dependency closure is not audited before delegation
+  command introduced them or not. This is the legacy gate: it still runs for
+  every command the project lane does not carry (other ecosystems, global
+  installs, the lane switched off). For an npm project command served by the
+  project lane the scan gates nothing — it is a report. Named packages are
+  audited as roots; their dependency closure is not audited before delegation
   ([#752](https://superbiche.fibery.io/Superbiche/Tasks/752)).
 - One differential lane: `npm dedupe` and `npm prune` are projected to a
   lockfile in a scratch directory, the two lockfiles are diffed by
   `safe-core lockdiff`, and only the introduced set is audited (one audit process per
-  introduced artifact). The project lane (the default since ticket 1641) carries both verbs; this
+  introduced artifact). The project lane (on by default since 1.78.0, ticket
+  1641; built behind `install.project_lane` from 1.76.0) carries both verbs; this
   path is their one-shot route (a confirmed command, a pinned project, an established shape the lane cannot bind, or the lane switched off) and was not deleted.
-- Severity rules: an advisory below high informs and never gates; high is an
-  adverse WARN; critical blocks.
+- Severity rules (updated at 1.80.0, ticket 2331): the band is the advisory
+  database's own label when the record has one, the ecosystem's label next,
+  the most severe CVSS vector only when there is no label; a CVE in CISA's
+  KEV catalog is at least high whatever its label, and a KEV outage never
+  lowers a band. Below high informs and never gates; high is an adverse
+  WARN; critical blocks — on today's gate for the exact version a command
+  names and for the project scan's critical findings, on the project lane
+  only for what the command introduces. The full
+  ladder is in `AGENTS.md`, Operator rulings.
 - Consent that travels: an exact artifact accepted once is reused locally, and
   a machine that signs an export makes its successful installs installable on
   every follower, unattended, while the follower's own audit still runs.
@@ -79,6 +90,14 @@ far).
 4. One-shot: a runner, or a package the fleet has never seen. Today's full
    gate, because a first-seen name deserves the most scrutiny.
 
+**State at 1.80.0 (2026-12-12):** lanes 2 and 3 shipped for npm as the
+project lane — built behind `install.project_lane` (off) at 1.76.0, on by
+default at 1.78.0 (ticket 1641), with the binding transaction and the
+judging core in Go (`safe-core`, `internal/projectlane`). Lane 4 exists as
+today's gate plus the one-shot route. Lane 1 (habitual tooling, the pull
+model) is unbuilt: no origin, no signed validated versions, no host update
+path.
+
 Across the lanes: safe proposes versions instead of only refusing one; the
 cooldown is a wait rather than a question; a finding is weighed against how it
 can be reached; and the operator is asked as rarely as possible, in one place,
@@ -92,9 +111,10 @@ finding.
 
 **Slice order** (2026-11-19, from the tickets' rulings):
 
-1. The differential project gate: npm, then Composer, then the other
-   projections in the survey's order. Refusals name their lane on the final
-   line and carry the override
+1. The differential project gate: npm — **SHIPPED** (the project lane, on by
+   default since 1.78.0, ticket 1641), then Composer, then the other
+   projections in the survey's order. Refusals name their lane
+   on the final line and carry the override
    ([differential gate](https://superbiche.fibery.io/Superbiche/Tasks/1500),
    [lane selection](https://superbiche.fibery.io/Superbiche/Tasks/1501)).
 2. Version targeting: the candidates table, the 3-day cooldown in every lane,
@@ -116,6 +136,11 @@ finding.
 Ruled by the operator: the first slice (2026-11-17), Composer right after npm,
 Socket's simple form before the proxies, the proxies' order. The rest is the
 coordinator's order, from what each slice needs from the ones before it.
+
+**Shipped state at 1.80.0:** only slice 1's npm projection has shipped (the
+project lane, on by default since 1.78.0). Slices 2 to 7 are unbuilt; the
+Composer projection is next in the operator's order, and no Composer project
+lane exists yet (`composer audit` still serves the whole-project scan only).
 
 ## Decisions so far
 
@@ -300,6 +325,14 @@ coordinator's order, from what each slice needs from the ones before it.
   binaries), Composer, Python. On cluster outage the host uses the normal gate
   on the public registry and says so; a network deny of public registries
   applies to agent VMs only, once the proxy has proven itself.
+- Operator, 2026-12-11, ticket 2331 (shipped 1.80.0): the advisory database's
+  own label decides an advisory's band when
+  the record has one, the ecosystem's label next, the CVSS vectors (most
+  severe of them) only when there is no label; a CVE in CISA's KEV catalog is
+  at least high whatever its label, and a KEV outage never lowers a band.
+  This replaces the most-severe-of-all-sources ladder for labelled records;
+  it is compatible with the risk-context ruling above (KEV lowers nothing)
+  and adds a floor to it.
 
 ## Not yet specified
 
@@ -311,9 +344,12 @@ coordinator's order, from what each slice needs from the ones before it.
 - How a host moves from today's gate to the lanes, and what becomes of the
   existing consent stores.
 - The standing rulings in `AGENTS.md` that the lanes supersede (the Socket
-  rate-limit consent and exit codes 12 to 14, the malice line that counts
-  every Socket critical alert, the negative operator predicate for
-  overrides): each is rewritten with the slice that changes it.
+  rate-limit consent and exit codes 12 to 14, the negative operator predicate
+  for overrides): each is rewritten with the slice that changes it. The
+  malice line is already rewritten: since the lane cutover (1.78.0, ticket
+  1641) the critical advisory is no longer among the malice signals, and
+  Socket blocks as a Socket BLOCK on a public artifact, not as a critical
+  alert.
 - Whether personal and client repositories share one policy.
 - How to tell that friction dropped without risk rising: what is counted, and
   from which log.
