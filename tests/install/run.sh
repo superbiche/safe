@@ -110,8 +110,12 @@ fi
 if [[ -n "${HOME:-}" && -r "${HOME}/.stub-env0" ]]; then
   while IFS= read -r -d '' kv; do
     name="${kv%%=*}"
-    case "${name}" in PATH|HOME|PWD|OLDPWD|SHLVL|_|IFS) continue ;; esac
-    [[ "${name}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    case "${name}" in
+      SAFE_INSTALL_COMMAND_LOG|SAFE_INSTALL_REAL_STATUS|LANE_TEST_PROJECT|\
+      NODE_AGREEMENT_*|NODE_CAPABILITY_*|NODE_DEREF_*|NODE_PROBE_*|NODE_REGISTRIES_*|NODE_SELECTION_*|NODE_WORKSPACES_*|\
+      NPM_CI_*|NPM_CONFIG_LIST_RAW|NPM_DEDUPE_*|NPM_FROZEN_*|NPM_LANE_*|NPM_LOCKDIFF_*|NPM_LOCK_MUTATION_*|NPM_PROJECTION_*|NPM_STUB_*) ;;
+      *) continue ;;
+    esac
     [[ -v "${name}" ]] || export "${name}=${kv#*=}"
   done < "${HOME}/.stub-env0"
 fi
@@ -250,15 +254,26 @@ write_tool_stub() {
 tool="$(basename -- "$0")"
 [[ "${tool}" != "npm-cli.js" ]] || tool=npm
 # What the process was handed, before anything is re-read (the lane's npm gets an
-# allow-listed environment, so the case's knobs travel in a file under HOME).
-stub_env_names_before="$(env | cut -d= -f1 | LC_ALL=C sort | tr '\n' ' ')"
-stub_env_dump_before="$(env | grep -v '^\(_\|SHLVL\|PWD\|OLDPWD\)=' | LC_ALL=C sort)"
-stub_env_safe_before="$(env | grep -E '^(SAFE_GATE_|BASH_FUNC_|npm_test_family=|lane_rc=)' | LC_ALL=C sort | tr '\n' ' ')"
+# allow-listed environment, so the case's synthetic knobs travel in a file under HOME).
+stub_env_names_before=""
+stub_env_dump_before=""
+stub_env_safe_before=""
+if [[ -n "${HOME:-}" && -e "${HOME}/.stub-log-env" ]]; then
+  stub_env_names_before="$(env | cut -d= -f1 | LC_ALL=C sort | tr '\n' ' ')"
+  stub_env_safe_before="$(env | grep -E '^(SAFE_GATE_|BASH_FUNC_|npm_test_family=|lane_rc=)' | LC_ALL=C sort | tr '\n' ' ')"
+fi
+if [[ -n "${HOME:-}" && -e "${HOME}/.stub-log-env-dump" ]]; then
+  stub_env_dump_before="$(env | grep -v '^\(_\|SHLVL\|PWD\|OLDPWD\)=' | LC_ALL=C sort)"
+fi
 if [[ -n "${HOME:-}" && -r "${HOME}/.stub-env0" ]]; then
   while IFS= read -r -d '' kv; do
     name="${kv%%=*}"
-    case "${name}" in PATH|HOME|PWD|OLDPWD|SHLVL|_|IFS) continue ;; esac
-    [[ "${name}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    case "${name}" in
+      SAFE_INSTALL_COMMAND_LOG|SAFE_INSTALL_REAL_STATUS|LANE_TEST_PROJECT|\
+      NODE_AGREEMENT_*|NODE_CAPABILITY_*|NODE_DEREF_*|NODE_PROBE_*|NODE_REGISTRIES_*|NODE_SELECTION_*|NODE_WORKSPACES_*|\
+      NPM_CI_*|NPM_CONFIG_LIST_RAW|NPM_DEDUPE_*|NPM_FROZEN_*|NPM_LANE_*|NPM_LOCKDIFF_*|NPM_LOCK_MUTATION_*|NPM_PROJECTION_*|NPM_STUB_*) ;;
+      *) continue ;;
+    esac
     [[ -v "${name}" ]] || export "${name}=${kv#*=}"
   done < "${HOME}/.stub-env0"
 fi
@@ -448,10 +463,12 @@ stub_release_age_json() {
 # NPM_STUB_ROOT_ANSWER / NPM_STUB_PREFIX_ANSWER / NPM_STUB_ROOT_STATUS / NPM_STUB_ROOT_LATE_STATUS script an answer.
 if [[ "${tool}" == "npm" ]]; then
   stub_word=""
-  # the environment this npm received (the question's and the command's are compared by the cases)
-  stub_envfile="${SAFE_INSTALL_COMMAND_LOG}.env.command"
-  for arg in "$@"; do [[ "${arg}" == "root" || "${arg}" == "prefix" ]] && stub_envfile="${SAFE_INSTALL_COMMAND_LOG}.env.question"; done
-  printf '%s\n' "${stub_env_dump_before}" > "${stub_envfile}"
+  # the environment this npm received (the question's and the command's are compared by cases that opt in)
+  if [[ -n "${HOME:-}" && -e "${HOME}/.stub-log-env-dump" && -n "${SAFE_INSTALL_COMMAND_LOG:-}" ]]; then
+    stub_envfile="${SAFE_INSTALL_COMMAND_LOG}.env.command"
+    for arg in "$@"; do [[ "${arg}" == "root" || "${arg}" == "prefix" ]] && stub_envfile="${SAFE_INSTALL_COMMAND_LOG}.env.question"; done
+    printf '%s\n' "${stub_env_dump_before}" > "${stub_envfile}"
+  fi
   for arg in "$@"; do [[ "${arg}" == "--" ]] && break; [[ "${arg}" == "root" || "${arg}" == "prefix" ]] && stub_word="${arg}"; done
   if [[ -n "${stub_word}" ]]; then
     stub_housekeeping=no
@@ -1397,6 +1414,41 @@ install_lockdiff_package() {
 # Gate mode: the wrappers sit ahead of the tool stubs on PATH, so a command
 # resolves to the wrapper executable, which execs `safe gate <tool>`. Nothing
 # is sourced into the shell — that is the point of the port, and running the
+# Write ONLY the explicit synthetic stub-knob allowlist into $HOME/.stub-env0
+# (ticket 2240): never capture the process environment with printenv.
+write_stub_env0() {
+  local stub_home="$1" log_file="$2" k
+  [[ -n "${stub_home}" && -d "${stub_home}" && -w "${stub_home}" ]] || return 0
+  {
+    [[ -z "${log_file}" ]] || printf 'SAFE_INSTALL_COMMAND_LOG=%s\0' "${log_file}"
+    for k in \
+      SAFE_INSTALL_REAL_STATUS \
+      LANE_TEST_PROJECT \
+      NODE_AGREEMENT_JSON NODE_AGREEMENT_SECOND_JSON \
+      NODE_CAPABILITY_JSON NODE_CAPABILITY_STATUS \
+      NODE_DEREF_COMMAND NODE_DEREF_STATUS \
+      NODE_PROBE_STATUS \
+      NODE_REGISTRIES_JSON NODE_REGISTRIES_STATUS \
+      NODE_SELECTION_JSON NODE_SELECTION_RAW \
+      NODE_WORKSPACES_JSON NODE_WORKSPACES_STATUS \
+      NPM_CI_CHECK_ERROR NPM_CI_CHECK_NOISE NPM_CI_CHECK_STATUS \
+      NPM_CI_DIAGNOSTIC NPM_CI_EXTRA NPM_CI_INTERRUPT NPM_CI_MATERIALISE \
+      NPM_CI_MUTATE_PROJECT NPM_CI_PKG_DIRS NPM_CI_PKG_EXTRA NPM_CI_PKG_FILES \
+      NPM_CI_SIGNAL_GATE NPM_CI_SKIP NPM_CI_STATUS NPM_CI_WRONG_NAME NPM_CI_WRONG_VERSION \
+      NPM_CONFIG_LIST_RAW NPM_DEDUPE_SAVES_NOTHING NPM_FROZEN_CONFIG_JSON \
+      NPM_LANE_MUTATE_FILE NPM_LOCKDIFF_CONFIG_STATUS \
+      NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON NPM_LOCKDIFF_REGISTRY_CONFIG_JSON \
+      NPM_LOCK_MUTATION_FILE NPM_LOCK_MUTATION_JSON \
+      NPM_PROJECTION_FAIL NPM_PROJECTION_MANIFEST_JSON NPM_PROJECTION_SLEEP \
+      NPM_STUB_HANG NPM_STUB_HANG_BEAT NPM_STUB_NO_GIT_OPTIONS \
+      NPM_STUB_PREFIX_ANSWER NPM_STUB_PROJECT_DIR NPM_STUB_ROOT_ANSWER \
+      NPM_STUB_ROOT_LATE_STATUS NPM_STUB_ROOT_STATUS NPM_STUB_SCRATCH_VERSION \
+      NPM_STUB_VERSION NPM_STUB_VERSION_BY_DIR; do
+      [[ -z "${!k:-}" ]] || printf '%s=%s\0' "${k}" "${!k}"
+    done
+  } > "${stub_home}/.stub-env0"
+}
+
 # script under `zsh -fc` proves the gate no longer depends on shell state.
 run_zsh() {
   lane_state_guard || { STATUS=99; return 1; }
@@ -1428,6 +1480,20 @@ run_zsh() {
   if [[ " ${FUNCNAME[*]} " == *" case_project_lane_oneshot_"* || " ${FUNCNAME[*]} " == *" oneshot_"* ]]; then
     clean_env=(env -u npm_config_globalconfig -u npm_config_userconfig -u NPM_CONFIG_GLOBALCONFIG -u NPM_CONFIG_USERCONFIG)
   fi
+  if [[ -r /proc/self/environ ]]; then
+    local _ev _en
+    while IFS= read -r -d '' _ev || [[ -n "${_ev}" ]]; do
+      [[ "${_ev}" == *=* ]] || continue
+      _en="${_ev%%=*}"
+      case "${_en}" in
+        ''|[0-9]*|*[!A-Za-z0-9_]*)
+          (( ${#clean_env[@]} )) || clean_env=(env)
+          clean_env+=(-u "${_en}")
+          ;;
+      esac
+    done < /proc/self/environ
+  fi
+  write_stub_env0 "${SAFE_INSTALL_HOME:-${HOME_DIR}}" "${LOG_FILE}"
   # SAFE_DATA_DIR_FOR_CASE (a test parameter, never an environment variable of the command): the data root the record of this case names
   local record_data="${SAFE_DATA_DIR_FOR_CASE:-${HOME_DIR}/.local/share/safe}"
   sed -i "s#^data=.*#data=${record_data}#" "${BIN_DIR}/safe-roots" "${CASE_DIR}/real/safe-roots" 2>/dev/null || true
@@ -1553,7 +1619,7 @@ run_zsh() {
     NPM_LOCKDIFF_REGISTRY_CONFIG_JSON="${NPM_LOCKDIFF_REGISTRY_CONFIG_JSON:-}" \
     NPM_LOCKDIFF_CONFIG_STATUS="${NPM_LOCKDIFF_CONFIG_STATUS:-}" \
     MISE_LS_JSON="${MISE_LS_JSON:-}" \
-    ${clean_env[@]+"${clean_env[@]}"} "${runner[@]}" -fc "${script_prefix[*]}"'/usr/bin/rm -f "${HOME}/.agreement-count"; printenv -0 > "${HOME}/.stub-env0" 2>/dev/null; [[ "${SAFE_INSTALL_COMPOSER_HOME_UNSET:-0}" == 1 ]] && unset COMPOSER_HOME; eval "${SAFE_INSTALL_TEST_SCRIPT}"'
+    ${clean_env[@]+"${clean_env[@]}"} "${runner[@]}" -fc "${script_prefix[*]}"'/usr/bin/rm -f "${HOME}/.agreement-count"; [[ "${SAFE_INSTALL_COMPOSER_HOME_UNSET:-0}" == 1 ]] && unset COMPOSER_HOME; eval "${SAFE_INSTALL_TEST_SCRIPT}"'
   ) >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
 }
@@ -22692,6 +22758,7 @@ case_project_lane_standing_the_question_gets_the_environment_the_delegate_gets()
   standing_add || return
   # the adapter is the file beside the dispatcher (the layout the lane runs under)
   printf '// scanner\n' > "${BIN_DIR}/safe-scanner.mjs"
+  : > "${HOME_DIR}/.stub-log-env-dump"
   : > "${LOG_FILE}"; rm -f "${LOG_FILE}.env.question" "${LOG_FILE}.env.command"
   # the caller's script policy (removed by the gate before the command) and a scanner adapter (added by it)
   SAFE_CONFIG_DIR="${HOME_DIR}/.config/safe" npm_config_ignore_scripts=false SAFE_INSTALL_REAL_STATUS=7 lane_run 'npm install clean@2.0.0'
@@ -22813,6 +22880,7 @@ case_project_lane_standing_a_withdrawn_project_takes_the_lane_and_the_switch_off
 
 case_npm_script_hold_and_approval_commands_with_lane_off_and_on() {
   prepare_case "npm-script-hold-wrapper"
+  : > "${HOME_DIR}/.stub-log-env-dump"
   mkdir -p "${HOME_DIR}/.config/safe/run"
   printf '{"name":"hold-test","version":"1.0.0","allowScripts":{"kept":true}}\n' > "${WORK_DIR}/package.json"
   local mode verb
@@ -23843,6 +23911,54 @@ run_case_with_hygiene_guard() {
   return "${_leaked}"
 }
 
+# Regression (ticket 2240): .stub-env0 and command-log/env-dump fixtures capture
+# only explicit synthetic test inputs — never arbitrary caller variables.
+case_test_harness_stub_env0_and_logs_capture_only_synthetic_inputs() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  lane_prepare "harness-stub-env-isolation" kept@1.0.0
+  local sentinel='synth-harness-sentinel-2240'
+  # 1. Default run (no .stub-log-env-dump): .env.command / .env.question are not written,
+  #    and .stub-env0 contains ONLY allowlisted synthetic stub knobs.
+  : > "${LOG_FILE}"; rm -f "${LOG_FILE}.env.command" "${LOG_FILE}.env.question"
+  SYNTHETIC_LEAK_SENTINEL="${sentinel}" \
+    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" \
+    lane_run 'npm install clean@2.0.0'
+  assert_status 0 "$FUNCNAME (default)" || return
+  [[ -r "${HOME_DIR}/.stub-env0" ]] || { fail "$FUNCNAME: .stub-env0 was not written"; return; }
+  ! grep -aq "${sentinel}" "${HOME_DIR}/.stub-env0" \
+    || { fail "$FUNCNAME: .stub-env0 captured non-allowlisted sentinel"; return; }
+  ! grep -aq 'SYNTHETIC_LEAK_SENTINEL' "${HOME_DIR}/.stub-env0" \
+    || { fail "$FUNCNAME: .stub-env0 captured non-allowlisted variable name"; return; }
+  local kv name
+  while IFS= read -r -d '' kv; do
+    name="${kv%%=*}"
+    case "${name}" in
+      SAFE_INSTALL_COMMAND_LOG|SAFE_INSTALL_REAL_STATUS|LANE_TEST_PROJECT|\
+      NODE_AGREEMENT_*|NODE_CAPABILITY_*|NODE_DEREF_*|NODE_PROBE_*|NODE_REGISTRIES_*|NODE_SELECTION_*|NODE_WORKSPACES_*|\
+      NPM_CI_*|NPM_CONFIG_LIST_RAW|NPM_DEDUPE_*|NPM_FROZEN_*|NPM_LANE_*|NPM_LOCKDIFF_*|NPM_LOCK_MUTATION_*|NPM_PROJECTION_*|NPM_STUB_*) ;;
+      *) fail "$FUNCNAME: unexpected variable in .stub-env0: ${name}"; return ;;
+    esac
+  done < "${HOME_DIR}/.stub-env0"
+  [[ ! -e "${LOG_FILE}.env.command" && ! -e "${LOG_FILE}.env.question" ]] \
+    || { fail "$FUNCNAME: .env.command/.env.question written without .stub-log-env-dump opt-in"; return; }
+  ! grep -Fq "${sentinel}" "${LOG_FILE}" \
+    || { fail "$FUNCNAME: command log captured sentinel value"; return; }
+  # 2. Opt-in env logging (.stub-log-env + .stub-log-env-dump) on the project lane:
+  #    sentinel never appears in command log or env dump.
+  lane_reset_project
+  : > "${HOME_DIR}/.stub-log-env"
+  : > "${HOME_DIR}/.stub-log-env-dump"
+  : > "${LOG_FILE}"; rm -f "${LOG_FILE}.env.command" "${LOG_FILE}.env.question"
+  SYNTHETIC_LEAK_SENTINEL="${sentinel}" \
+    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" \
+    lane_run 'npm install clean@2.0.0'
+  assert_status 0 "$FUNCNAME (opt-in env dump)" || return
+  [[ -s "${LOG_FILE}.env.command" ]] || { fail "$FUNCNAME: opt-in .env.command was not written"; return; }
+  ! grep -Fq "${sentinel}" "${LOG_FILE}" "${LOG_FILE}.env.command" "${HOME_DIR}/.stub-env0" \
+    || { fail "$FUNCNAME: opt-in env fixture captured sentinel value"; return; }
+  pass "$FUNCNAME"
+}
+
 main() {
   local case defined
   local -A registered=()
@@ -24497,7 +24613,8 @@ main() {
     case_gate_delegate_behind_a_shim_refuses_a_manager_found_through_a_relative_path_entry \
     case_npm_lockdiff_refuses_manager_found_through_relative_path_entry \
     case_gate_manager_lookup_reads_every_path_entry_as_a_shell_does \
-    case_doctor_project_lane_manager_found_through_relative_path_entry
+    case_doctor_project_lane_manager_found_through_relative_path_entry \
+    case_test_harness_stub_env0_and_logs_capture_only_synthetic_inputs
   do
     registered["$case"]=1
     if (( $# == 0 )); then
