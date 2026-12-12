@@ -1454,6 +1454,26 @@ write_stub_env0() {
   } > "${stub_home}/.stub-env0"
 }
 
+# The gate can mirror stderr through a separate tee process. Waiting for
+# zsh alone can close its terminal before tee has written the refusal line.
+# Drain stderr through a foreground pipeline and return the command status.
+# With MULTIOS off the stdout redirection replaces the pipe rather than
+# copying normal terminal output into the log as well.
+capture_zsh_stderr() {
+  local quoted_log
+  printf -v quoted_log '%q' "$2"
+  printf '%s' 'exec 3>&1; unsetopt MULTIOS; { setopt MULTIOS; '"$1"'; } 2>&1 >&3 3>&- | /usr/bin/cat >> '"$quoted_log"'; exit ${pipestatus[1]}'
+}
+
+case_zsh_capture_drains_a_late_writer_and_preserves_status() {
+  local log="$TEST_ROOT/late-err" out="$TEST_ROOT/late-out" script rc=0
+  script="$(capture_zsh_stderr 'print -r terminal; (sleep 0.1; print -ru2 final) & exit 102' "$log")"
+  "$ZSH_BIN" -fc "$script" >"$out" || rc=$?
+  [[ "$rc" == 102 && "$(<"$out")" == terminal && "$(<"$log")" == final ]] ||
+    { fail "$FUNCNAME: lost output or status from a delayed stderr writer"; return; }
+  pass "$FUNCNAME"
+}
+
 # Gate mode: the wrappers sit ahead of the tool stubs on PATH, so a command
 # resolves to the wrapper executable, which execs `safe gate <tool>`. Nothing
 # is sourced into the shell — that is the point of the port, and running the
@@ -1463,14 +1483,15 @@ run_zsh() {
   # LANE_PTY=1 runs the command at an operator's terminal, as the repository's terminal cases do (a pty fed with the
   # operator's answers, one per line, in LANE_PTY_ANSWERS): stdin and /dev/tty are the pty, the prompts appear in OUT_FILE, and
   # stderr stays in ERR_FILE. LANE_AGENT_MARKER=1 sets a recognized agent marker in that same terminal.
-  local -a runner=("${ZSH_BIN}") script_prefix=()
+  local -a runner=("${ZSH_BIN}")
+  local command_text='/usr/bin/rm -f "${HOME}/.agreement-count"; [[ "${SAFE_INSTALL_COMPOSER_HOME_UNSET:-0}" == 1 ]] && unset COMPOSER_HOME; eval "${SAFE_INSTALL_TEST_SCRIPT}"'
   [[ -z "${SAFE_TEST_PATH_MID:-}" ]] || harness_tools_dir "${SAFE_TEST_PATH_MID}" "${BIN_DIR}/safe" "${BIN_DIR}/safe-run" "${CASE_DIR}/real/safe-audit"
   local answers_file="${CASE_DIR:-${TMPDIR:-/tmp}}/lane-pty-answers"
   if [[ "${LANE_PTY:-0}" == 1 ]]; then
     printf '%s' "${LANE_PTY_ANSWERS:-}" > "${answers_file}"
     runner=(env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE ${LANE_AGENT_MARKER:+CLAUDECODE=1}
       bash -c 'exec python3 -c "import os,pty,sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))" "$@" <"'"${answers_file}"'"' bash "${ZSH_BIN}")
-    script_prefix=('exec 2>>"'"${ERR_FILE}"'"; ')
+    command_text="$(capture_zsh_stderr "$command_text" "$ERR_FILE")"
     if [[ -n "${LANE_PTY_DELAY:-}" ]]; then
       # the operator answers late: the answers arrive after LANE_PTY_DELAY seconds
       runner=(env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE
@@ -1627,7 +1648,7 @@ run_zsh() {
     NPM_LOCKDIFF_REGISTRY_CONFIG_JSON="${NPM_LOCKDIFF_REGISTRY_CONFIG_JSON:-}" \
     NPM_LOCKDIFF_CONFIG_STATUS="${NPM_LOCKDIFF_CONFIG_STATUS:-}" \
     MISE_LS_JSON="${MISE_LS_JSON:-}" \
-    ${clean_env[@]+"${clean_env[@]}"} "${runner[@]}" -fc "${script_prefix[*]}"'/usr/bin/rm -f "${HOME}/.agreement-count"; [[ "${SAFE_INSTALL_COMPOSER_HOME_UNSET:-0}" == 1 ]] && unset COMPOSER_HOME; eval "${SAFE_INSTALL_TEST_SCRIPT}"'
+    ${clean_env[@]+"${clean_env[@]}"} "${runner[@]}" -fc "${command_text}"
   ) >"${OUT_FILE}" 2>"${ERR_FILE}"
   STATUS=$?
 }
@@ -24720,7 +24741,8 @@ main() {
     case_npm_lockdiff_refuses_manager_found_through_relative_path_entry \
     case_gate_manager_lookup_reads_every_path_entry_as_a_shell_does \
     case_doctor_project_lane_manager_found_through_relative_path_entry \
-    case_test_harness_stub_env0_and_logs_capture_only_synthetic_inputs
+    case_test_harness_stub_env0_and_logs_capture_only_synthetic_inputs \
+    case_zsh_capture_drains_a_late_writer_and_preserves_status
   do
     [[ -z "${registered[$case]:-}" ]] || { fail "duplicate registration: $case"; continue; }
     registered["$case"]=1

@@ -152,6 +152,54 @@ run_follow() {
 }
 
 make_release ${RV[1]}
+# The previous dispatcher already hands its verified archive to the new
+# installer. An explicit local pin must work without changing the unit PATH.
+go_pin="$SAFE_CONFIG_DIR/release-follow-go"
+go_root="$HOME/.local/share/mise/installs/go/1.26.11"
+mkdir -p "$go_root/bin"
+chmod 700 "$SAFE_CONFIG_DIR" "$go_root" "$go_root/bin"
+cat > "$go_root/bin/go" <<'GO'
+#!/usr/bin/bash
+set -eu
+[[ "$PATH" == /usr/bin:/bin && "$GOTOOLCHAIN" == local && "$GOPROXY" == off &&
+   "$GOENV" == off && "$GOWORK" == off && "$CGO_ENABLED" == 0 && "$GOFLAGS" == -buildvcs=false ]] || exit 55
+printf '%s\n' "$1" >> "$HOME/pinned-go-runs"
+if [[ "$*" == 'env GOVERSION' ]]; then
+  if [[ -f "$HOME/wrong-version" ]]; then echo go1.24.4; else echo go1.26.11; fi
+  exit
+fi
+exec /usr/bin/go "$@"
+GO
+chmod 700 "$go_root/bin/go"
+refuse_pin() {
+  run_follow
+  [[ "$FOLLOW_RC" != 0 && "$FOLLOW_OUTPUT" == *release-follow-go* ]] || fail "bad Go pin accepted or unexplained ($1): $FOLLOW_OUTPUT"
+  [[ "$("$driver" --version | sed -n '1s/^safe //p')" == "$base_version" ]] || fail "bad pin changed installed version ($1)"
+}
+for bad in 1.26 latest ../1.26.11 1.26.999 $'1.26.11\n1.26.12'; do
+  printf '%s\n' "$bad" > "$go_pin"
+  chmod 600 "$go_pin"
+  refuse_pin "$bad"
+done
+printf '1.26.11\n' > "$go_pin"
+mv "$go_pin" "$go_pin.real"
+ln -s "$go_pin.real" "$go_pin"
+refuse_pin symlink
+mv -fT "$go_pin.real" "$go_pin"
+chmod 666 "$go_pin"
+refuse_pin permissions
+chmod 600 "$go_pin"
+mv "$go_root/bin/go" "$go_root/bin/real"
+ln -s real "$go_root/bin/go"
+refuse_pin linked-compiler
+mv -fT "$go_root/bin/real" "$go_root/bin/go"
+[[ ! -e "$HOME/pinned-go-runs" ]] || fail 'invalid pin launched a compiler'
+touch "$HOME/wrong-version"
+refuse_pin version
+[[ "$(cat "$HOME/pinned-go-runs")" == env ]] || fail 'wrong compiler version got to build'
+rm "$HOME/wrong-version" "$HOME/pinned-go-runs"
+pass 'invalid release-follow-go pins refuse before installation, without falling back to system Go'
+
 run_follow
 [[ "$FOLLOW_RC" == 0 ]] || fail "happy path failed: $FOLLOW_OUTPUT"
 grep -q "installed v${RV[1]} signer=" <<<"$FOLLOW_OUTPUT" || fail "happy path did not report signer: $FOLLOW_OUTPUT"
@@ -171,6 +219,10 @@ jq -e ".installed_before == \"$base_version\" and .candidate == \"v${RV[1]}\" an
 status_output=$("$driver" status 2>/dev/null)
 grep -q '^release follow: installed ' <<<"$status_output" || fail 'status did not print the installed release-follow line'
 driver="$SAFE_BIN_DIR/safe"
+[[ "$(cat "$HOME/pinned-go-runs")" == $'env\nbuild' ]] || fail 'follow did not use pinned Go for both version check and build'
+[[ "$(cat "$go_pin")" == 1.26.11 ]] || fail 'follow changed local Go pin'
+rm "$go_pin"
+pass 'verified follow uses the explicit mise Go version under the system PATH, offline'
 pass 'signed descendant installs exact archive bytes, ignores hostile Go configuration and parent go.work, and logs the primary fingerprint'
 
 run_follow

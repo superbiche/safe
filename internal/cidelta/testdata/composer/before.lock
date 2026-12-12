@@ -1,0 +1,45 @@
+{
+  "_readme": [
+    "Synthetic composer.lock baseline fixture for safe-core ci-delta."
+  ],
+  "content-hash": "00000000000000000000000000000001",
+  "packages": [
+    {
+      "name": "example/app-lib",
+      "version": "1.0.0",
+      "source": {
+        "type": "git",
+        "url": "https://git.invalid/example/app-lib.git",
+        "reference": "1111111111111111111111111111111111111111"
+      },
+      "dist": {
+        "type": "zip",
+        "url": "https://dist.invalid/example/app-lib-1.0.0.zip",
+        "reference": "1111111111111111111111111111111111111111",
+        "shasum": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "type": "library",
+      "time": "2025-12-01T00:00:00+00:00"
+    }
+  ],
+  "packages-dev": [
+    {
+      "name": "example/test-kit",
+      "version": "2.0.0",
+      "source": {
+        "type": "git",
+        "url": "https://git.invalid/example/test-kit.git",
+        "reference": "2222222222222222222222222222222222222222"
+      },
+      "dist": {
+        "type": "zip",
+        "url": "https://dist.invalid/example/test-kit-2.0.0.zip",
+        "reference": "2222222222222222222222222222222222222222",
+        "shasum": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "type": "library",
+      "time": "2025-12-01T00:00:00+00:00"
+    }
+  ],
+  "aliases": []
+}

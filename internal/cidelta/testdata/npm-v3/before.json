@@ -1,0 +1,35 @@
+{
+  "name": "example-v3",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "example-v3",
+      "version": "1.0.0",
+      "dependencies": {
+        "@demo/core": "1.0.0",
+        "util-alias": "npm:demo-util@1.0.0"
+      }
+    },
+    "node_modules/@demo/core": {
+      "version": "1.0.0",
+      "resolved": "https://registry.npmjs.org/@demo/core/-/core-1.0.0.tgz",
+      "integrity": "sha512-core100syntheticintegrityvalue==",
+      "dependencies": {
+        "demo-leaf": "1.0.0"
+      }
+    },
+    "node_modules/@demo/core/node_modules/demo-leaf": {
+      "version": "1.0.0",
+      "resolved": "https://registry.npmjs.org/demo-leaf/-/demo-leaf-1.0.0.tgz",
+      "integrity": "sha512-leaf100syntheticintegrityvalue=="
+    },
+    "node_modules/util-alias": {
+      "name": "demo-util",
+      "version": "1.0.0",
+      "resolved": "https://registry.npmjs.org/demo-util/-/demo-util-1.0.0.tgz",
+      "integrity": "sha512-util100syntheticintegrityvalue=="
+    }
+  }
+}

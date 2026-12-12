@@ -1,0 +1,145 @@
+{
+  "schema_version": 1,
+  "ecosystem": "composer",
+  "base_sha256": "33449d1799316819df1a7f127e027ac1d8e13fc4d8b7036004b8f46518d31db1",
+  "head_sha256": "da946e6dfc65b066ef65ad561baf1a5ae5127b89a82007aca5b0819318adf683",
+  "evaluated_at": "2026-01-08T12:00:00Z",
+  "producer": {
+    "name": "synthetic-ci-adapter",
+    "run_id": "run-composer-002"
+  },
+  "advisory_snapshot": {
+    "base_id": "snap-composer-2026-01-08T12:00:00Z",
+    "head_id": "snap-composer-2026-01-08T12:00:00Z",
+    "captured_at": "2026-01-08T12:00:00Z"
+  },
+  "identities": [
+    {
+      "ecosystem": "composer",
+      "name": "example/app-lib",
+      "version": "1.0.0",
+      "published_at": "2025-12-01T00:00:00Z",
+      "signals": {
+        "osv": {
+          "status": "complete",
+          "reason": "",
+          "advisories": [
+            {
+              "id": "DEMO-PHP-001",
+              "aliases": [],
+              "severity": "high",
+              "malware": false
+            }
+          ]
+        },
+        "grype": {
+          "status": "complete",
+          "reason": "",
+          "advisories": []
+        },
+        "socket": {
+          "status": "unsupported",
+          "reason": "socket_unsupported_for_composer",
+          "finding": "none",
+          "reasons": []
+        },
+        "blocklist": {
+          "status": "complete",
+          "reason": "",
+          "matched": false,
+          "reasons": []
+        }
+      }
+    },
+    {
+      "ecosystem": "composer",
+      "name": "example/app-lib",
+      "version": "1.0.1",
+      "published_at": "2026-01-06T12:00:00Z",
+      "signals": {
+        "osv": {
+          "status": "complete",
+          "reason": "",
+          "advisories": []
+        },
+        "grype": {
+          "status": "complete",
+          "reason": "",
+          "advisories": []
+        },
+        "socket": {
+          "status": "unsupported",
+          "reason": "socket_unsupported_for_composer",
+          "finding": "none",
+          "reasons": []
+        },
+        "blocklist": {
+          "status": "complete",
+          "reason": "",
+          "matched": false,
+          "reasons": []
+        }
+      }
+    },
+    {
+      "ecosystem": "composer",
+      "name": "example/test-kit",
+      "version": "2.0.0",
+      "published_at": "2025-12-01T00:00:00Z",
+      "signals": {
+        "osv": {
+          "status": "complete",
+          "reason": "",
+          "advisories": []
+        },
+        "grype": {
+          "status": "complete",
+          "reason": "",
+          "advisories": []
+        },
+        "socket": {
+          "status": "unsupported",
+          "reason": "socket_unsupported_for_composer",
+          "finding": "none",
+          "reasons": []
+        },
+        "blocklist": {
+          "status": "complete",
+          "reason": "",
+          "matched": false,
+          "reasons": []
+        }
+      }
+    },
+    {
+      "ecosystem": "composer",
+      "name": "example/test-kit",
+      "version": "2.1.0",
+      "published_at": "2026-01-07T12:00:00Z",
+      "signals": {
+        "osv": {
+          "status": "complete",
+          "reason": "",
+          "advisories": []
+        },
+        "grype": {
+          "status": "complete",
+          "reason": "",
+          "advisories": []
+        },
+        "socket": {
+          "status": "unsupported",
+          "reason": "socket_unsupported_for_composer",
+          "finding": "none",
+          "reasons": []
+        },
+        "blocklist": {
+          "status": "complete",
+          "reason": "",
+          "matched": false,
+          "reasons": []
+        }
+      }
+    }
+  ]
+}

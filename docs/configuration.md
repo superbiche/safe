@@ -221,6 +221,11 @@ in the TTY-managed `follow.signers` list. `--no-wrappers` keeps wrappers out of
 the recorded union when none were previously installed; it does not remove
 wrappers already present in that union.
 
+`release-follow-go` is an optional machine-local file next to
+`release-follow.json`. It selects the [exact mise Go version for signed
+updates](installation.md#pinning-go-for-signed-release-updates). The installer
+never creates or syncs this file. It has no effect on signer trust.
+
 `release-follow-status.json` is a machine-local regular file written after
 each non-dry release-follow pass. It is atomically replaced and has this
 shape:
