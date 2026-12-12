@@ -23,22 +23,62 @@ safe_test_check_dev_roots() {
 
 safe_test_cleanup() {
   local root="${SAFE_TEST_ROOT:-}" rc=0
-  safe_test_check_dev_roots || rc=1
-  [[ "${SAFE_TEST_DEV_ROOTS_STAMP_OWNER:-}" != "$$" || -z "${SAFE_TEST_DEV_ROOTS_STAMP:-}" ]] || rm -f -- "$SAFE_TEST_DEV_ROOTS_STAMP"
-  [[ "${SAFE_TEST_MANAGER_MASK_OWNER:-}" != "$$" || -z "${SAFE_TEST_MANAGER_MASKED:-}" ]] || rm -rf -- "$SAFE_TEST_MANAGER_MASKED"
-  if [[ -n "$root" && -f "$root/.safe-test-root" ]]; then
-    rm -rf -- "$root"
+  if [[ -z "${SAFE_TEST_INTERRUPTED_SIGNAL:-}" ]]; then
+    safe_test_check_dev_roots || rc=1
+  fi
+  [[ "${SAFE_TEST_DEV_ROOTS_STAMP_OWNER:-}" != "$BASHPID" || -z "${SAFE_TEST_DEV_ROOTS_STAMP:-}" ]] || rm -f -- "$SAFE_TEST_DEV_ROOTS_STAMP"
+  [[ "${SAFE_TEST_MANAGER_MASK_OWNER:-}" != "$BASHPID" || -z "${SAFE_TEST_MANAGER_MASKED:-}" ]] || rm -rf -- "$SAFE_TEST_MANAGER_MASKED"
+  if [[ -n "$root" && -f "$root/.safe-test-root" && "${SAFE_TEST_ROOT_OWNER:-}" == "$BASHPID" ]]; then
+    if ! rm -rf -- "$root" 2>/dev/null; then
+      find "$root" -type d -exec chmod u+rwx -- {} + 2>/dev/null || true
+      rm -rf -- "$root"
+    fi
     SAFE_TEST_ROOT=""
     export SAFE_TEST_ROOT
   fi
   return "$rc"
 }
 
+safe_test_run_exit_trap() {
+  [[ "${SAFE_TEST_CLEANUP_RUNNING:-0}" == 0 ]] || return 0
+  SAFE_TEST_CLEANUP_RUNNING=1
+  if [[ -n "${SAFE_TEST_EXIT_PAYLOAD:-}" ]]; then
+    eval "${SAFE_TEST_EXIT_PAYLOAD}" || true
+  fi
+  if [[ -n "${SAFE_TEST_INTERRUPTED_SIGNAL:-}" ]]; then
+    safe_test_cleanup || true
+    return 0
+  fi
+  safe_test_cleanup || return 1
+  return 0
+}
+
+safe_test_on_exit() {
+  local status=$?
+  if ! safe_test_run_exit_trap; then
+    exit 1
+  fi
+  exit "$status"
+}
+
+safe_test_on_signal() {
+  local sig="$1"
+  SAFE_TEST_INTERRUPTED_SIGNAL="$sig"
+  safe_test_run_exit_trap || true
+  trap - EXIT INT TERM HUP
+  kill -s "$sig" "$BASHPID" 2>/dev/null || exit 128
+}
+
+safe_test_install_traps() {
+  trap 'safe_test_on_exit' EXIT
+  trap 'safe_test_on_signal INT' INT
+  trap 'safe_test_on_signal TERM' TERM
+  trap 'safe_test_on_signal HUP' HUP
+}
+
 safe_test_compose_exit_trap() {
-  local command="$1"
-  # The suite supplies a trap payload whose variables must expand on EXIT.
-  # shellcheck disable=SC2064
-  trap "${command}; safe_test_cleanup || exit 1" EXIT
+  SAFE_TEST_EXIT_PAYLOAD="$1"
+  safe_test_install_traps
 }
 
 safe_test_npm_global_prefix() {
@@ -202,9 +242,12 @@ safe_test_setup_isolation() {
   export SAFE_TEST_ORIGINAL_MISE_CACHE_DIR="$original_mise_cache"
   export SAFE_TEST_ORIGINAL_NPM_PREFIX="${original_prefix:-}"
   export SAFE_TEST_ORIGINAL_NPM_PREFIX_PRESENT="$prefix_present"
+  SAFE_TEST_EXIT_PAYLOAD=""
+  SAFE_TEST_INTERRUPTED_SIGNAL=""
+  SAFE_TEST_CLEANUP_RUNNING=0
   # run-all exports its original HOME so child suites can guard against it.
   if [[ -z "${SAFE_TEST_DEV_ROOTS_STAMP:-}" ]]; then
-    SAFE_TEST_DEV_ROOTS_STAMP="$(mktemp "${TMPDIR:-/tmp}/safe-dev-roots-stamp.XXXXXX")" && SAFE_TEST_DEV_ROOTS_STAMP_OWNER=$$
+    SAFE_TEST_DEV_ROOTS_STAMP="$(mktemp "${TMPDIR:-/tmp}/safe-dev-roots-stamp.XXXXXX")" && SAFE_TEST_DEV_ROOTS_STAMP_OWNER="$BASHPID"
     export SAFE_TEST_DEV_ROOTS_STAMP SAFE_TEST_DEV_ROOTS_STAMP_OWNER
   fi
   SAFE_TEST_INVOKING_HOME="${SAFE_TEST_INVOKING_HOME:-$original_home}"
@@ -223,7 +266,9 @@ safe_test_setup_isolation() {
   }
   : > "$root/.safe-test-root"
   SAFE_TEST_ROOT="$root"
+  SAFE_TEST_ROOT_OWNER="$BASHPID"
   export SAFE_TEST_ROOT
+  safe_test_install_traps
 
   export HOME="$root/home"
   export XDG_CONFIG_HOME="$root/xdg/config"
@@ -232,22 +277,37 @@ safe_test_setup_isolation() {
   export XDG_CACHE_HOME="$root/xdg/cache"
   export GNUPGHOME="$root/gnupg"
 
-  # Package managers accept path-bearing environment overrides before they
-  # read HOME. Scrub every inherited npm_config spelling; the ordinary
-  # config/cache defaults then resolve below the scratch HOME. KEEP_TOOLS
-  # preserves only an inherited npm prefix so a real npm can find its
-  # installed tree; it is never a cache or user/global config target.
-  safe_test_sanitize_package_env() {
-    local env_name
+  # Scrub the inherited caller environment to a strict non-secret allowlist
+  # (ticket 2240): ambient credentials, tokens, package-manager overrides and
+  # exported functions must never reach test processes or fixtures. Recognized
+  # agent session markers and safe's own test-control namespaces stay intact.
+  # KEEP_TOOLS preserves only an inherited npm prefix so a real npm can find
+  # its installed tree; it is never a cache or user/global config target.
+  safe_test_sanitize_env() {
+    local env_name env_fn
     local saved_prefix="${original_prefix:-}"
     local saved_prefix_present="$prefix_present"
     while IFS= read -r env_name; do
       case "$env_name" in
-        npm_config_*|NPM_CONFIG_*) unset "$env_name" ;;
+        PATH|HOME|TMPDIR|PWD|OLDPWD|SHLVL|_|USER|LOGNAME|SHELL|TERM|NO_COLOR|TZ|LANG|LANGUAGE|LC_*) ;;
+        XDG_CONFIG_HOME|XDG_DATA_HOME|XDG_STATE_HOME|XDG_CACHE_HOME|GNUPGHOME) ;;
+        CODEX_THREAD_ID|CODEX_CI|CLAUDECODE|OPENCODE) ;;
+        GOFLAGS|GOROOT) ;;
+        SAFE_TEST_*|SAFE_LIVE_*|SAFE_ORACLE_*) ;;
+        MISE_BIN)
+          if [[ "${SAFE_TEST_ISOLATION_KEEP_TOOLS:-0}" != 1 && "${SAFE_TEST_REAL_MANAGER:-0}" != 1 ]]; then
+            unset "$env_name" 2>/dev/null || true
+          fi
+          ;;
+        *) unset "$env_name" 2>/dev/null || true ;;
       esac
     done < <(compgen -e)
-    unset COMPOSER_HOME CARGO_HOME PIP_CONFIG_FILE SAFE_ZSHRC \
-      SAFE_GATE_NPM_USERCONFIG SAFE_GATE_NPM_GLOBALCONFIG AUBE_SECURITY_SCANNER
+    while IFS= read -r env_fn; do
+      case "$env_fn" in
+        ''|safe_test_*) continue ;;
+        *) unset -f "$env_fn" 2>/dev/null || true ;;
+      esac
+    done < <(declare -Fx | awk '{print $3}')
     # These defaults then resolve below the scratch HOME. Leaving them unset
     # also lets suites that exercise the variables set them per command.
     if [[ "$saved_prefix_present" == 1 && "${SAFE_TEST_ISOLATION_KEEP_TOOLS:-0}" == 1 ]]; then
@@ -256,7 +316,7 @@ safe_test_setup_isolation() {
       export npm_config_prefix="$root/npm/prefix"
     fi
   }
-  safe_test_sanitize_package_env
+  safe_test_sanitize_env
 
   # The roots of this suite (ticket 1682, B2): ONE configuration root and ONE data root under the suite's scratch, which every layout the suite lays out names in its record
   # (safe_test_layout) and which the suite reads its paths from. NO selector is exported: nothing of the environment names a root, and a program started by the suite must
@@ -313,8 +373,8 @@ safe_test_setup_isolation() {
     export PATH="$root/bin:/usr/local/bin:/usr/bin:/bin"
   fi
   export GOFLAGS="${GOFLAGS:+$GOFLAGS }-buildvcs=false"
-  safe_test_assert_isolated_paths || return 1
-  trap 'safe_test_cleanup || exit 1' EXIT
+  safe_test_assert_isolated_paths || { safe_test_cleanup || true; return 1; }
+  safe_test_install_traps
 }
 
 # Synthetic operator terminal for receipt fixtures only. Never runs a package
