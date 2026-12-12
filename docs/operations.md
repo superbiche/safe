@@ -193,7 +193,7 @@ signer when withdrawing fleet-wide trust. Protect the signing key and provision
 signer configuration through a trusted operator session;
 TTY gating retains the existing cooperative-agent boundary.
 
-See [Host Allowlist › Fleet replication](safe-run.md#fleet-replication-export--import)
+See [Host Allowlist › Fleet replication](safe-run.md#fleet-replication-with-export-and-import)
 for validation, signature-keyring and operator-override details.
 
 The same follow also takes each origin's signed private-registry statement

@@ -141,7 +141,7 @@ mechanical edit, with no re-audit and no network.
 `install.sh --review-timer` installs a weekly systemd user timer
 (`safe-host-allow-review.timer`) that runs `review --digest`.
 
-### Fleet replication (export / import)
+### Fleet replication with export and import
 
 The allow set is per-machine by design — that boundary is a feature, not a gap.
 But bringing up a second machine otherwise means rediscovering the first

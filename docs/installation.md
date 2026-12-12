@@ -1,9 +1,14 @@
 # Installation
 
-Clone the repository, inspect it, scan it, then run the installer:
+Use Bash 5+, `jq` and a local Go toolchain that satisfies the checkout's
+`go.mod` (Go 1.26.0 for safe 1.80.0). The installer builds `safe-core`
+offline. It cannot download a newer compiler. For the npm project lane,
+use npm 11.17.0 or newer and check readiness with `safe doctor`.
+
+Inspect and scan the checkout before running the installer.
 
 ```bash
-git clone <repo-url> safe
+git clone https://github.com/superbiche/safe.git safe
 cd safe
 safe audit repo-audit .
 ./install.sh
@@ -14,7 +19,7 @@ before installing. Treat this repository like any other supply-chain input.
 
 Default install mode is `--all`, which installs:
 
-- `safe`, plus compatibility component binaries, to `~/.local/bin`;
+- `safe`, the matching `safe-core` and compatibility component binaries, to `~/.local/bin`;
 - seed config under `~/.config/safe/run` and `~/.config/safe/audit`;
 - `~/.config/safe/install-wrappers.zsh`;
 - PATH gate wrappers in `~/.local/bin` for the gated tools;

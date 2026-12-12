@@ -7,34 +7,23 @@ closes a ticket.)
 
 ## Destination
 
-`safe` ships as a single static Go binary: `bin/safe`, `bin/safe-run`,
-`bin/safe-audit`, and `lib/gate-lib.sh` are retired; bash remains only as
-trivial PATH shims and completions. This is the end state, not the present:
-at 1.80.0 the three bash programs and `lib/gate-lib.sh` are the live gate,
-and Go lives beside them in `cmd/safe-core` (State below).
+The target is one static Go binary. Shell code will remain only for PATH
+shims and completions. The dispatcher, runner, auditor and gate library
+still use Bash in 1.80.0.
 
-## Notes
+## Production code in 1.80.0
 
-- The strangler start grew past its start: `cmd/safe-core` carries over
-  thirty subcommands at 1.80.0, version-locked to `safe` by the gate — the
-  original four (lockdiff, package-verdict, reify-candidates, tools-scan;
-  tools-scan was born in Go: no bash implementation, no parity belt) plus
-  the npm project lane's judging core (`internal/projectlane`:
-  project-bind, project-tree, project-admit, project-workspaces,
-  project-decide, project-diff, project-graph, project-releases,
-  project-scan-summary, project-report, project-scripts, project-baseline,
-  project-lockfile-admit, project-filter-lockfile, project-advisory-*,
-  env-exec) and support packages (verdict, nodetree, laneredact, privtrust,
-  roots, strictjson). The gate's orchestration is still bash
-  (`lib/gate-lib.sh`). New capability grows in Go
-  (`docs/architecture.md` § Direction: Go).
-- Binary-audit lane RETIRED after 1.66.1: `release-review` and
-  `internal/releasereview` are deleted with their only consumer
-  (machine-setup's external-binary reviewer); release binaries moved to mise
-  backends. The notes and decisions below about the lane are history.
-- Standing constraint (`docs/architecture.md` § Direction: Go): binary-audit
-  was built composite-first in Go — one `release-review` command, one report,
-  one capability key.
+- The installer builds `cmd/safe-core` at the same version as the dispatcher.
+  Go handles package verdicts, tool scans, npm graph comparison, install
+  decisions and tree verification. See the [architecture](../architecture.md).
+- The npm project lane shipped behind `install.project_lane` in 1.76.0 and
+  became the default in 1.78.0. Bash still orchestrates the commands in
+  `lib/gate-lib.sh`. See [Safe Lanes](safe-lanes.md).
+- The first Go feature, `binary-audit`, shipped in 1.34.0 and was retired
+  after 1.66.1 when its only consumer moved to mise backends.
+
+## Migration rules
+
 - Test law (charting ruling 2026-08-21): each migrated lane ports its tests
   to Go in the same slice, AND the surface's existing bash suite must stay
   green run against the Go binary until that surface's bash implementation
@@ -48,11 +37,6 @@ and Go lives beside them in `cmd/safe-core` (State below).
   (missing Go toolchain is red under the aggregate runner).
 - Dependency policy is ruled per lane in that lane's ticket; until a lane
   rules otherwise, the posture is subprocess (status quo).
-- First bite (charting ruling 2026-08-21), history: the binary-audit lane —
-  **SHIPPED at 1.34.0** (ticket #144, PR #105 → `5ad74f1`), then RETIRED
-  after 1.66.1 (note above); its fixture-corpus parity gate went with it.
-  This was the first Go lane, but it is no longer the frontier: the project
-  lane's judging core grew in Go without a wayfinder lane of its own.
 
 ## Tickets (index at export time, 2026-08-25)
 
@@ -95,12 +79,8 @@ Future (the Destination above):
 
 ## Not yet specified
 
-- Which slice migrates next, and in which order. Since the 2026-08-25 export
-  the frontier moved without new wayfinder lanes: the project lane grew its
-  judging core in Go while its orchestration stayed in `lib/gate-lib.sh`, so
-  the gate-lib lane (ruled to come) is the natural next surface. (The
-  standalone safe tickets #145/#146/#147 named at the export were feature
-  work, not migration lanes; their status is not re-checked here.)
+- The remaining order of migration for the gate library and dispatcher.
+  Each step keeps the existing CLI and the Bash suites that exercise it.
 - Interactive/TTY surfaces in Go (safe-run prompts, exit-102 semantics,
   interactive host-allow adds) — ports with the first lane that hits prompts.
 - Go package layout conventions as lanes multiply — mostly settled at

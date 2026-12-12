@@ -15,7 +15,7 @@ order the slices are built. Building the slices is outside the map.
 
 ## Notes
 
-**The problem.** safe decides everything at install time, in one synchronous
+**The original problem (November 2026).** safe decided everything at install time, in one synchronous
 gate, with one answer: pass, or stop and ask. The operator's account of the
 result: updating tools means `mise outdated --bump`, then `mise use -g` for
 each, then answering safe's questions almost mechanically, which is friction
@@ -46,8 +46,7 @@ exists today, and what each lane builds on:
 - The project gate (`safe_gate_scan_project`): a scan of the whole project
   that gates on its critical findings in the tool's ecosystem, whether the
   command introduced them or not. This is the legacy gate: it still runs for
-  every command the project lane does not carry (other ecosystems, global
-  installs, the lane switched off). For an npm project command served by the
+  project installs outside the npm project lane. For an npm project command served by the
   project lane the scan gates nothing — it is a report. Named packages are
   audited as roots; their dependency closure is not audited before delegation
   ([#752](https://superbiche.fibery.io/Superbiche/Tasks/752)).
@@ -57,7 +56,7 @@ exists today, and what each lane builds on:
   introduced artifact). The project lane (on by default since 1.78.0, ticket
   1641; built behind `install.project_lane` from 1.76.0) carries both verbs; this
   path is their one-shot route (a confirmed command, a pinned project, an established shape the lane cannot bind, or the lane switched off) and was not deleted.
-- Severity rules (updated at 1.80.0, ticket 2331): the band is the advisory
+- Severity rules (updated at 1.80.0, [ticket 2331](https://superbiche.fibery.io/Superbiche/Tasks/2331)): the band is the advisory
   database's own label when the record has one, the ecosystem's label next,
   the most severe CVSS vector only when there is no label; a CVE in CISA's
   KEV catalog is at least high whatever its label, and a KEV outage never
@@ -83,10 +82,9 @@ far).
    origin watches releases, waits the cooldown, runs the full battery, and
    signs what passed. Hosts update only to validated versions, with no prompt.
 2. Project update. The command is projected to a lockfile first; findings are
-   compared before and after; nothing new means it passes, with a report of
-   what was fixed and what remains.
-3. Project add. Only the closure the new dependency brings is audited. The
-   project's existing findings are reported, never gating.
+   compared before and after. The report shows what was fixed and what remains.
+3. Project add. The advisory decision examines what the new dependency
+   brings. Malware and blocklist checks cover the whole graph.
 4. One-shot: a runner, or a package the fleet has never seen. Today's full
    gate, because a first-seen name deserves the most scrutiny.
 
@@ -94,13 +92,13 @@ far).
 project lane — built behind `install.project_lane` (off) at 1.76.0, on by
 default at 1.78.0 (ticket 1641), with the binding transaction and the
 judging core in Go (`safe-core`, `internal/projectlane`). Lane 4 exists as
-today's gate plus the one-shot route. Lane 1 (habitual tooling, the pull
-model) is unbuilt: no origin, no signed validated versions, no host update
-path.
+the one-shot route. Lane 1 still needs an isolated origin to validate
+releases and distribute signed updates. Existing signed approvals cover
+individual artifacts.
 
-Across the lanes: safe proposes versions instead of only refusing one; the
-cooldown is a wait rather than a question; a finding is weighed against how it
-can be reached; and the operator is asked as rarely as possible, in one place,
+The long-term goal is to propose versions, defer young releases until the
+cooldown expires and weigh findings against how they can be reached.
+The operator should be able to handle outstanding decisions in one place
 at a time they choose.
 
 **Rulings that bound the design** (`AGENTS.md`, Operator rulings): malice
@@ -138,9 +136,7 @@ Socket's simple form before the proxies, the proxies' order. The rest is the
 coordinator's order, from what each slice needs from the ones before it.
 
 **Shipped state at 1.80.0:** only slice 1's npm projection has shipped (the
-project lane, on by default since 1.78.0). Slices 2 to 7 are unbuilt; the
-Composer projection is next in the operator's order, and no Composer project
-lane exists yet (`composer audit` still serves the whole-project scan only).
+project lane, on by default since 1.78.0). Composer is next. The existing Composer audit and dependency reuse do not implement a differential project lane. Steps 2 to 7 describe the roadmap.
 
 ## Decisions so far
 
@@ -325,7 +321,7 @@ lane exists yet (`composer audit` still serves the whole-project scan only).
   binaries), Composer, Python. On cluster outage the host uses the normal gate
   on the public registry and says so; a network deny of public registries
   applies to agent VMs only, once the proxy has proven itself.
-- Operator, 2026-12-11, ticket 2331 (shipped 1.80.0): the advisory database's
+- Operator, 2026-12-11, [ticket 2331](https://superbiche.fibery.io/Superbiche/Tasks/2331) (shipped 1.80.0): the advisory database's
   own label decides an advisory's band when
   the record has one, the ecosystem's label next, the CVSS vectors (most
   severe of them) only when there is no label; a CVE in CISA's KEV catalog is

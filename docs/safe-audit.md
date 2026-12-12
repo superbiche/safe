@@ -271,7 +271,7 @@ of affected roots. Individual roots remain in the result JSON. Successful and
 broken ecosystem audits keep their per-root detail. This presentation does not
 change verdicts, counts, or operator overrides.
 
-### Scan cache (`--deps-only`)
+### Scan cache for dependency scans
 
 A dependency-only scan reads only dependency evidence: the lockfiles and
 manifests discovery finds, plus the few per-root files a scanner reads to
@@ -494,7 +494,7 @@ lock either, the refusal stays an `error`: nothing was audited.
 Each composer record also carries `evidence` — the state that decided its
 package set: `installed` when the installed tree answered, `lock` when the
 lock did, `none` when the project declares no dependencies. The
-[scan cache](#scan-cache---deps-only) reads it, and reads it strictly: a
+[scan cache](#scan-cache-for-dependency-scans) reads it, and reads it strictly: a
 refusal raised while `vendor/composer/installed.json` exists was decided by
 which install directories are present, so that record is `installed` even
 though the lock produced the counts.
