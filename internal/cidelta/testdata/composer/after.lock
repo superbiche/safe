@@ -35,7 +35,7 @@
         "type": "zip",
         "url": "https://dist.invalid/example/test-kit-2.1.0.zip",
         "reference": "4444444444444444444444444444444444444444",
-        "shasum": ""
+        "shasum": "dddddddddddddddddddddddddddddddddddddddd"
       },
       "type": "library",
       "time": "2020-01-01T00:00:00+00:00"

@@ -141,6 +141,16 @@ func Observe(opts Options) (Report, error) {
 		topUnmeasured = append(topUnmeasured, "unsupported_workspace_local_change")
 	}
 
+	// Layout support is a property of both inputs, including unchanged
+	// entries and removals. Check it before discarding equal occurrences.
+	for _, inventory := range []parsedLockfile{baseParsed, headParsed} {
+		for _, occ := range inventory.Occurrences {
+			if reason := occ.structuralGap(); reason != "" {
+				topUnmeasured = append(topUnmeasured, reason)
+			}
+		}
+	}
+
 	// Compute deterministic occurrence diff.
 	changes, removed := diffOccurrences(baseParsed, headParsed)
 	report.Removed = removed
@@ -306,6 +316,15 @@ func classifyOccurrenceChange(old lockOccurrence, hasOld bool, head lockOccurren
 	verChanged := old.Version != head.Version
 
 	if !verChanged && !srcChanged && !intChanged && !movedSection {
+		if old.Bundled != head.Bundled {
+			return ChangeBundled, true
+		}
+		if old.Shrinkwrap != head.Shrinkwrap {
+			return ChangeShrinkwrap, true
+		}
+		if old.UnsupportedReason != head.UnsupportedReason {
+			return ChangeLayout, true
+		}
 		return "", false
 	}
 	if head.ChangeKindHint != "" {
@@ -611,6 +630,11 @@ func evaluateOccurrence(
 		afterOtherReadings:            afterOtherReadings,
 	})
 	row.Fixed = delta.fixed
+	// A move between production and development changes scope. A change
+	// to an unsupported occurrence cannot establish a fix either.
+	if ch.movedSection || h.structuralGap() != "" || (ch.hasOld && ch.old.structuralGap() != "") {
+		row.Fixed = []string{}
+	}
 	row.IntroducedAdvisories = delta.introduced
 	row.RemainingAdvisories = delta.remaining
 	row.CandidateAdvisories = delta.candidate

@@ -91,6 +91,8 @@ const (
 	ChangePackageReplaced    = "package_replaced"
 	ChangeLink               = "link_changed"
 	ChangeBundled            = "bundled_changed"
+	ChangeShrinkwrap         = "shrinkwrap_changed"
+	ChangeLayout             = "layout_changed"
 	ChangeWorkspaceLocal     = "workspace_local_changed"
 )
 

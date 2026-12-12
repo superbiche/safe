@@ -41,6 +41,22 @@ type lockOccurrence struct {
 	UnsupportedReason string
 	ChangeKindHint    string
 	HasIntegrity      bool
+	Bundled           bool
+	Shrinkwrap        bool
+}
+
+func (o lockOccurrence) structuralGap() string {
+	switch {
+	case o.UnsupportedReason != "":
+		return o.UnsupportedReason
+	case o.SourceStatus == SourceMissing:
+		return "missing_source"
+	case o.SourceStatus == SourceUnsafe:
+		return "unsafe_source_url"
+	case !o.HasIntegrity:
+		return "missing_integrity"
+	}
+	return ""
 }
 
 func (o lockOccurrence) identity() projectlane.Identity {
@@ -201,6 +217,8 @@ func npmRecordToOccurrence(rec lockdiff.Record) lockOccurrence {
 		SourceStatus:      sourceStatus,
 		Integrity:         rec.Integrity,
 		HasIntegrity:      rec.Integrity != "",
+		Bundled:           rec.InBundle,
+		Shrinkwrap:        rec.HasShrinkwrap,
 		SourceKey:         hashKey("npm-source", rec.Resolved),
 		IntegrityKey:      hashKey("npm-integrity", rec.Integrity),
 		UnsupportedReason: unsupported,
@@ -342,22 +360,20 @@ func parseComposerEntry(raw json.RawMessage, section string, dev bool) (lockOccu
 		}
 	}
 
+	// A source or dist reference identifies a revision, not the archive
+	// contents. Keep references in the comparison key only.
 	integrity := ""
 	if hasDist && dist.Shasum != "" {
-		if !validTokenText(dist.Shasum, 256) {
+		if _, err := hex.DecodeString(dist.Shasum); err != nil || len(dist.Shasum) != 40 {
 			return lockOccurrence{}, "composer_invalid_dist"
 		}
 		integrity = "shasum:" + dist.Shasum
-	} else if hasDist && dist.Reference != "" {
-		if !validTokenText(dist.Reference, 256) {
-			return lockOccurrence{}, "composer_invalid_dist"
-		}
-		integrity = "ref:" + dist.Reference
-	} else if hasSource && src.Reference != "" {
-		if !validTokenText(src.Reference, 256) {
-			return lockOccurrence{}, "composer_invalid_source"
-		}
-		integrity = "ref:" + src.Reference
+	}
+	if dist.Reference != "" && !validTokenText(dist.Reference, 256) {
+		return lockOccurrence{}, "composer_invalid_dist"
+	}
+	if src.Reference != "" && !validTokenText(src.Reference, 256) {
+		return lockOccurrence{}, "composer_invalid_source"
 	}
 
 	unsupported := ""

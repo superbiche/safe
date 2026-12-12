@@ -1028,3 +1028,70 @@ func mustJSON(t *testing.T, v any) string {
 	}
 	return string(b)
 }
+
+func TestStructuralSupportBeforeFiltering(t *testing.T) {
+	const instant = "2026-01-08T12:00:00Z"
+	observe := func(t *testing.T, base, head []byte, fixture string, flagsOnly bool) Report {
+		t.Helper()
+		ev, err := ParseEvidence(loadFixture(t, fixture))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if flagsOnly {
+			// No version bump in this pair. Drop the two candidate-only readings.
+			var retained []IdentityReading
+			for _, r := range ev.Identities {
+				if r.Version == "1.0.0" || r.Version == "2.0.0" {
+					retained = append(retained, r)
+				}
+			}
+			ev.Identities = retained
+		}
+		ev.BaseSHA256, ev.HeadSHA256 = sha256Hex(base), sha256Hex(head)
+		rep, err := Observe(Options{BaseBytes: base, HeadBytes: head, BaseProvided: true, HeadProvided: true,
+			EvaluatedAt: instant, Evidence: &ev, EvidenceProvided: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Status != StatusUnmeasured || rep.Finding == FindingClear || rep.Evidence.Status != EvidenceStatusBound {
+			t.Fatalf("unexpected result: status=%s finding=%s evidence=%s reasons=%v", rep.Status, rep.Finding, rep.Evidence.Status, rep.Reasons)
+		}
+		return rep
+	}
+	const fixture = "npm-v2-pmt/evidence.json"
+	before := string(loadFixture(t, "npm-v2-pmt/before.json"))
+	after := string(loadFixture(t, "npm-v2-pmt/after.json"))
+	link := func(s string) []byte {
+		return []byte(strings.Replace(s, `"packages": {`, `"packages": {"node_modules/linked":{"link":true,"resolved":"packages/demo"},"packages/demo":{"name":"demo","version":"1.0.0"},`, 1))
+	}
+	for name, head := range map[string][]byte{"resident": link(after), "removed": []byte(after)} {
+		t.Run(name, func(t *testing.T) {
+			r := observe(t, link(before), head, fixture, false)
+			if !containsString(r.Reasons, "unsupported_link_entry") || len(r.Introduced) != 2 {
+				t.Fatalf("unexpected delta: %+v", r)
+			}
+		})
+	}
+	for flag, reason := range map[string]string{"inBundle": ChangeBundled, "hasShrinkwrap": ChangeShrinkwrap} {
+		t.Run(flag, func(t *testing.T) {
+			head := strings.Replace(before, `"node_modules/demo-parent": {`, `"node_modules/demo-parent": {"`+flag+`":true,`, 1)
+			r := observe(t, []byte(before), []byte(head), fixture, true)
+			if len(r.Introduced) != 1 || r.Introduced[0].ChangeReason != reason {
+				t.Fatalf("missing structural transition: %+v", r)
+			}
+		})
+	}
+	t.Run("composer reference without archive digest", func(t *testing.T) {
+		base := loadFixture(t, "composer/before.lock")
+		head := strings.Replace(string(loadFixture(t, "composer/after.lock")), strings.Repeat("b", 40), "", 1)
+		r := observe(t, base, []byte(head), "composer/evidence-complete.json", false)
+		if !containsString(r.Reasons, "missing_integrity") {
+			t.Fatalf("reasons: %v", r.Reasons)
+		}
+		for _, row := range r.Introduced {
+			if row.Name == "example/app-lib" && (row.Integrity != "" || len(row.Fixed) != 0) {
+				t.Fatalf("unbound fix: %+v", row)
+			}
+		}
+	})
+}

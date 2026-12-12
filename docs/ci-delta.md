@@ -2,13 +2,15 @@
 
 `safe-core ci-delta` is a stdlib-only, offline, read-only, deterministic observer for CI and Renovate shadow reporting. It compares exact lockfile bytes (`--base` vs `--head`), binds an optional trusted CI evidence document to those exact hashes, evaluation timestamp, package identities, and a single shared advisory snapshot, and emits a versioned JSON report on stdout.
 
-## Scope and Non-Authority
+## What the report tells you
 
 - **Read-only and offline:** makes no network requests, starts no package manager or scanner, and writes no state or cache files.
 - **No gate or policy authority:** the report is strictly descriptive. It does not approve, block, waive, or modify any `safe` gate, policy, or CI merge decision.
 - **Fail-closed measurement:** missing or incomplete evidence, unbound evidence, non-comparable snapshots, unsupported lockfile formats or layouts, and unsafe source URLs always read `status: "unmeasured"` (and never `finding: "clear"`) with explicit `reasons`.
 - **Never falls back to an empty baseline:** a missing, failed, or inapplicable base (`--base-status`), or an empty base file, reads `status: "unmeasured"` with `introduced: []`.
 - **No secret exposure:** unsafe source URLs (non-HTTPS, userinfo, query strings, fragments, control/non-ASCII bytes, or credential-shaped segments) are never echoed into stdout or stderr; stderr diagnostics pass through `internal/laneredact`.
+
+The status covers the changed occurrences. The adapter must supply trusted evidence and establish snapshot provenance and freshness. The command checks snapshot identifiers and timestamps, but does not authenticate the producer or enforce a maximum age. A `fixed` claim applies to the package and occurrence described. It cannot establish that an advisory disappeared from a different package with missing readings.
 
 ## CLI Contract
 
@@ -57,6 +59,8 @@ Both lockfiles are checked with `internal/strictjson` (`RejectConflictMarkers`, 
 | Yarn Classic / Berry, unknown, empty, cross-ecosystem | `unsupported` | Explicitly unsupported (`unmeasured` with reason). |
 
 Unsupported lockfile entries (npm `link: true`, `inBundle: true`, `hasShrinkwrap: true`, workspace local target changes, remote self-declared aliases without `--registry-host`, non-HTTPS / `git+` / `file:` sources, missing integrity, Composer `metapackage`, Composer `path` repositories) are explicitly marked with reasons and read `status: "unmeasured"`.
+
+Both inventories are checked before the diff. Even an unchanged or removed unsupported entry makes the report unmeasured. Changes to `inBundle` or `hasShrinkwrap` alone produce a row. Composer needs a 40-digit hexadecimal `dist.shasum` for archive integrity. A Git reference is a comparison key only. Without the checksum the report says `missing_integrity`. No archive bytes are downloaded or verified.
 
 ## Trusted CI Evidence Contract (`schema_version: 1`)
 
@@ -124,7 +128,7 @@ The CI adapter assembles the evidence file from its trusted audit run (never fro
    - `"missing"` (`reason` required)
    - `"unsupported"` (`reason` required)
    - `"skipped"` (`reason` required)
-   Any non-`"complete"` signal leaves the comparison `status: "unmeasured"` (never `"clear"`), while preserving the exact state and reason.
+   Any required non-`"complete"` signal leaves the comparison `status: "unmeasured"` (never `"clear"`), while preserving the exact state and reason.
 6. **Advisory hits:** each item in `osv.advisories` and `grype.advisories` requires `id`, `aliases` (array of strings), `severity` (`critical`, `high`, `moderate`, `low`, `unknown`), and `malware` (`true` mandatory for any `MAL-*` id or alias).
 7. **Publication time:** `published_at` is nullable (`YYYY-MM-DDTHH:MM:SSZ` or `null`). For introduced occurrences, `null` or a timestamp after `evaluated_at` yields `age_seconds: null` and `status: "unmeasured"`.
 
@@ -132,7 +136,7 @@ The CI adapter assembles the evidence file from its trusted audit run (never fro
 
 - **Never taken on faith:** `fixed` and `introduced_advisories` are always computed by `ci-delta` from comparable per-identity baseline and candidate readings.
 - **Alias equivalence:** advisories across baseline, candidate, and other `head` occurrences are grouped via Union-Find over case-normalized `{id} ∪ aliases` (handling direct aliases, transitive chains, case variants, and cross-OSV/Grype duplicates). A renamed advisory is neither fixed nor introduced — it stays in `remaining_advisories` with `finding: "adverse"`.
-- **No transitive neighbor credit:** an occurrence may claim a fix only for advisories affecting its own same-name predecessor at that path (or moved Composer section) when the version changed. Bumping a sibling or adding a new package never inherits another package's fix.
+- **No transitive neighbor credit:** an occurrence may claim a fix only for advisories affecting its own same-name predecessor at that path when the version changed. A move between Composer sections earns no fix credit. Bumping a sibling or adding a new package never inherits another package's fix.
 - **Complete comparable readings required:** claiming a fix requires `advisory_snapshot.base_id == head_id` and `complete` coverage for both `osv` and `grype` on the baseline predecessor, the candidate, and every other occurrence of the same package name in `head`.
 - **Other affected occurrences:** an advisory is not credited as `fixed` if any other occurrence of the package (including nested `node_modules` copies or npm aliases) or any other scanned occurrence in `head` still carries that advisory equivalence class, or if another occurrence of the package in `head` lacks complete coverage.
 - **Same-version source/integrity changes:** changing `resolved`/`dist`/`source` or `integrity`/`shasum`/`reference` while keeping the same version emits an introduced row with `fixed: []` and `finding: "adverse"`.
@@ -142,7 +146,7 @@ The CI adapter assembles the evidence file from its trusted audit run (never fro
 Top-level fields:
 - `schema_version`: `1`
 - `mode`: `"observer"`
-- `status`: `"observed"` (all inputs supported, evidence bound and comparable, all signals complete) or `"unmeasured"` (any gap, missing/unbound evidence, snapshot mismatch, unsupported input, or unsafe source)
+- `status`: `"observed"` (all inputs supported, evidence bound and comparable, all required signals complete for the delta) or `"unmeasured"` (any gap, missing/unbound evidence, snapshot mismatch, unsupported input, or unsafe source)
 - `finding`: `"clear"`, `"adverse"`, or `"unmeasured"` (never `"clear"` when `status` is `"unmeasured"`)
 - `reasons`: sorted deduplicated machine-readable reason codes (`[]` when observed and clear)
 - `base_status`: `"compared"`, `"missing"`, `"failed"`, or `"inapplicable"`

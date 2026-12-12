@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "ecosystem": "composer",
-  "base_sha256": "a9f77b9ea98ac6c02a6ec0423b7e1c8407dc675c7ad673c38da2c590b028edd5",
-  "head_sha256": "3533ee28390f799b00d0e7f1790c6dbc5d6511e4c033c924f6bf87943483fbd6",
+  "base_sha256": "33449d1799316819df1a7f127e027ac1d8e13fc4d8b7036004b8f46518d31db1",
+  "head_sha256": "da946e6dfc65b066ef65ad561baf1a5ae5127b89a82007aca5b0819318adf683",
   "evaluated_at": "2026-01-08T12:00:00Z",
   "producer": {
     "name": "synthetic-ci-adapter",

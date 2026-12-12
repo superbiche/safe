@@ -14,6 +14,7 @@ nav:
   - safe-audit: safe-audit.md
   - tools-scan: tools-scan.md
   - Install Wrappers: install-wrappers.md
+  - CI lockfile comparison: ci-delta.md
   - Vendor Updates: vendor.md
   - Agent Contract: agents.md
   - Integration Flows: integration-flows.md

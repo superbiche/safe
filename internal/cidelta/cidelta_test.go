@@ -177,7 +177,7 @@ func TestObserveComposerFixtureCompleteAndUnsupportedSocket(t *testing.T) {
 		if devRow.AgeSeconds == nil || *devRow.AgeSeconds != 86400 {
 			t.Fatalf("dev age_seconds = %v, want 86400 (must ignore untrusted composer.lock time)", devRow.AgeSeconds)
 		}
-		if devRow.Integrity != "ref:4444444444444444444444444444444444444444" {
+		if devRow.Integrity != "shasum:dddddddddddddddddddddddddddddddddddddddd" {
 			t.Fatalf("dev integrity = %q", devRow.Integrity)
 		}
 		if prodRow.Path != "packages/example/app-lib" || prodRow.Dev || prodRow.Section != "packages" {
