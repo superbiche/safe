@@ -110,7 +110,7 @@ finding.
 **Slice order** (2026-11-19, from the tickets' rulings):
 
 1. The differential project gate: npm — **SHIPPED** (the project lane, on by
-   default since 1.78.0, ticket 1641), then Composer, then the other
+   default since 1.78.0, ticket 1641), then Composer, pnpm and the remaining
    projections in the survey's order. Refusals name their lane
    on the final line and carry the override
    ([differential gate](https://superbiche.fibery.io/Superbiche/Tasks/1500),
@@ -137,6 +137,30 @@ coordinator's order, from what each slice needs from the ones before it.
 
 **Shipped state at 1.80.0:** only slice 1's npm projection has shipped (the
 project lane, on by default since 1.78.0). Composer is next. The existing Composer audit and dependency reuse do not implement a differential project lane. Steps 2 to 7 describe the roadmap.
+
+### pnpm acceptance tests for slice 1 (planned)
+
+In pnpm 12.18.0 an existing critical advisory stopped an unattended,
+exactly pinned repair before the resolver could produce a candidate. The
+same preflight stopped a frozen install. Both cases belong to the
+[projection milestone](https://superbiche.fibery.io/Superbiche/Tasks/1499)
+under the [differential rule](https://superbiche.fibery.io/Superbiche/Tasks/1500).
+The npm configuration work does not change pnpm routing.
+
+Use a synthetic registry fixture with complete evidence and no prior grants.
+Exercise the real wrapper without an operator terminal.
+
+- Run a multi-package `pnpm add --save-exact` with exact versions. Have one
+  update remove a critical advisory while a second inherited critical remains.
+  Require successful resolution, installation of exactly the judged graph,
+  and a report that distinguishes the fixed and remaining advisories.
+- Run `pnpm install --frozen-lockfile` on an unchanged, supported lockfile
+  with the inherited critical. Require success, an unchanged lockfile and
+  a report of the finding.
+- Repeat the repair with a new transitive high advisory. Require refusal
+  before publishing the candidate even when it fixes a critical. Test a
+  resident malware record and a private-origin violation independently.
+  Both must still block. Missing evidence must never count as a clean delta.
 
 ## Decisions so far
 
