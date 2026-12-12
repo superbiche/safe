@@ -45,3 +45,18 @@ target changes, update the doc prose, then refresh provenance with
 `drift link <doc> <target>` (or `drift link <doc> --doc-is-still-accurate` if the
 prose already covers the change). Bypass once, if you must, with
 `git commit --no-verify`.
+
+## Running the full test suite
+
+Run `bash tests/run-all.sh` to execute each suite in its own scratch directory.
+The install suite runs its cases sequentially by default. To split that suite
+across six isolated processes, use the following command.
+
+```bash
+SAFE_TEST_INSTALL_SHARDS=6 SAFE_TEST_JOBS=12 bash tests/run-all.sh
+```
+
+Each partition counts toward the job limit. The runner checks that the
+partitions cover every registered install case exactly once. To reproduce a
+single partition, use `bash tests/install/run.sh --shard 2/6`. The assignment
+follows registration order, so reproduce it on the same revision.
