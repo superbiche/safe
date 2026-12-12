@@ -30,6 +30,12 @@ FAIL_COUNT=0
 # A number no other scratch name of this run has: a loop over sub-cases names each one's directory with `$(( ++SCRATCH_SEQ ))`. Never `$RANDOM`:
 # it has 32768 values, two draws of one loop were once equal, and the second sub-case ran on the first one's files (ticket 2220).
 SCRATCH_SEQ=0
+# The case directories this run already prepared (ticket 2139): run_case_with_hygiene_guard reaps each case's own
+# scratch when the case ends, so the directory that made a second preparation of one name fail on its existence is
+# gone before a later case could collide with it; the run's own record takes that check over. Keyed by the full
+# path: the same name under another root (the no-configuration stories run stories under their own TEST_ROOT) is
+# another directory, exactly as the existence check always saw it.
+declare -A INSTALL_CASE_SCRATCH_PREPARED=()
 SAFE_CORE_TEST_BIN="${TEST_ROOT}/safe-core"
 SAFE_CORE_TEST_AVAILABLE=0
 
@@ -1260,7 +1266,8 @@ prepare_case() {
   CASE_DIR="${TEST_ROOT}/${name}"
   # One directory per sub-case, and never one that is already there: a name prepared twice hands the second sub-case the first one's files, and
   # what the program then answers is an answer for those files (ticket 2220). That is a defect of this suite's text, so the suite stops here.
-  if [[ -e "${CASE_DIR}" ]]; then
+  # The record stands in for the existence once ticket 2139 reaps each case's directory when its case ends.
+  if [[ -e "${CASE_DIR}" || -n "${INSTALL_CASE_SCRATCH_PREPARED[${CASE_DIR}]:-}" ]]; then
     printf 'not ok - %s: the scratch name %s is prepared a second time in this run; the suite stops\n' "${FUNCNAME[1]:-prepare_case}" "${name}" >&2
     exit 1
   fi
@@ -1279,6 +1286,7 @@ prepare_case() {
     pnpm_config_verify_deps_before_run PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN
 
   mkdir -p "${BIN_DIR}" "${WRAPPER_DIR}" "${WORK_DIR}" "${HOME_DIR}"
+  INSTALL_CASE_SCRATCH_PREPARED["${CASE_DIR}"]=1
   : > "${LOG_FILE}"
   : > "${OUT_FILE}"
   : > "${ERR_FILE}"
@@ -10931,6 +10939,50 @@ case_hygiene_guard_catches_leaks_and_resets_directories() {
   fi
   FAIL_COUNT="${before}"
   _hygiene_cleanup
+  pass "$FUNCNAME"
+}
+
+# The suite's own scratch is bounded per case (ticket 2139): when a case ends, its own disposable
+# subtree under TEST_ROOT is gone — the directory prepare_case prepared and one the case made
+# directly — while the suite's shared binary and everything outside TEST_ROOT stand. Driven through
+# the real guard with dummy cases, twice, as case_hygiene_guard_catches_leaks_and_resets_directories
+# drives it. Synthetic scratch only: nothing here reads or logs a real environment value.
+case_install_suite_reaps_case_scratch_when_the_case_ends() {
+  local before_fail="${FAIL_COUNT}" err rc round ok=1
+  local outside_dir="${SAFE_TEST_ROOT}/reap-sentinel-outside"
+  mkdir -p "${outside_dir}"
+  printf 'sentinel\n' > "${outside_dir}/file"
+  _reap_dummy_case() {
+    prepare_case "${REAP_DUMMY_NAME}"
+    printf 'x\n' > "${CASE_DIR}/marker"
+    mkdir -p "${REAP_DUMMY_DIRECT}/nested"
+    printf 'sentinel\n' > "${REAP_DUMMY_DIRECT}/nested/file"
+  }
+  for round in 1 2; do
+    REAP_DUMMY_NAME="reap-sentinel-prepared-${round}-$(( ++SCRATCH_SEQ ))"
+    REAP_DUMMY_DIRECT="${TEST_ROOT}/reap-sentinel-direct-${round}-$(( ++SCRATCH_SEQ ))"
+    err="${TEST_ROOT}/reap-sentinel-err-${round}"
+    before_fail="${FAIL_COUNT}"
+    rc=0
+    run_case_with_hygiene_guard _reap_dummy_case 2>"${err}" || rc=$?
+    if (( rc != 0 )) || [[ -s "${err}" ]] || (( FAIL_COUNT != before_fail )); then
+      FAIL_COUNT="${before_fail}"
+      fail "$FUNCNAME: round ${round}: the guard rejected a clean dummy case (rc=${rc}, stderr=$(cat "${err}"))"
+      ok=0
+    fi
+    [[ ! -e "${TEST_ROOT}/${REAP_DUMMY_NAME}" ]] || { fail "$FUNCNAME: round ${round}: the prepared case directory survived its case"; ok=0; }
+    [[ ! -e "${REAP_DUMMY_DIRECT}" ]] || { fail "$FUNCNAME: round ${round}: a directory made directly under TEST_ROOT survived its case"; ok=0; }
+    [[ -e "${outside_dir}/file" ]] || { fail "$FUNCNAME: round ${round}: the reap deleted a sentinel outside TEST_ROOT"; ok=0; }
+    if [[ "${SAFE_CORE_TEST_AVAILABLE}" == "1" && ! -x "${SAFE_CORE_TEST_BIN}" ]]; then
+      fail "$FUNCNAME: round ${round}: the suite's shared safe-core binary was reaped with the case scratch"
+      ok=0
+    fi
+  done
+  unset -f _reap_dummy_case
+  unset REAP_DUMMY_NAME REAP_DUMMY_DIRECT
+  rm -rf -- "${outside_dir}"
+  (( ok )) || return
+  (( FAIL_COUNT == before_fail )) || { fail "$FUNCNAME: the dummy rounds counted a failure"; return; }
   pass "$FUNCNAME"
 }
 
@@ -23864,8 +23916,9 @@ MISE
 
 # Hygiene guard (ticket 2891): every case starts without leftover per-case
 # directory variables from earlier cases and ends with every watched
-# test-parameter variable restored to its pre-case state. Pure bash builtins
-# (zero forks) so it adds negligible time across ~650 cases.
+# test-parameter variable restored to its pre-case state. The variable checks are
+# pure bash builtins (zero forks); the per-case scratch reap below adds one rm per
+# directory the case created, which the suite forks thousands of times anyway.
 INSTALL_SUITE_GUARD_EXACT_VARS=(
   SAFE_DATA_DIR_FOR_CASE
   LANE_AGENT_MARKER LANE_TEST_PROJECT LANE_RELEASES_BASE LANE_SHAPE_CORE LANE_NO_CONFIG
@@ -23900,11 +23953,18 @@ _guard_collect_watched_vars() {
 
 run_case_with_hygiene_guard() {
   local _case_fn="$1"
-  local -A _before=() _before_exp=() _after=() _after_exp=()
-  local _v _leaked=0
+  local -A _before=() _before_exp=() _after=() _after_exp=() _scratch_seen=()
+  local _v _leaked=0 _k
   unset CASE_DIR BIN_DIR WRAPPER_DIR WORK_DIR HOME_DIR LOG_FILE OUT_FILE ERR_FILE NODE_DIR NODE_BIN STATUS
   LANE_STATED=0
   _guard_collect_watched_vars _before _before_exp
+  # The scratch this suite already held before the case (ticket 2139): everything that appears under
+  # TEST_ROOT while the case runs is the case's own disposable scratch and is reaped when the case
+  # ends; what was already there — the shared safe-core binary — is not.
+  for _k in "${TEST_ROOT}"/*; do
+    [[ -e "${_k}" || -L "${_k}" ]] || continue
+    _scratch_seen["${_k}"]=1
+  done
   "${_case_fn}"
   _guard_collect_watched_vars _after _after_exp
   for _v in "${!_after[@]}"; do
@@ -23926,6 +23986,17 @@ run_case_with_hygiene_guard() {
       [[ -n "${_before_exp[${_v}]:-}" ]] && export "${_v}"
       _leaked=1
     fi
+  done
+  # Reap the case's own scratch subtree (ticket 2139): only names that appeared under this suite's
+  # own TEST_ROOT during the case, never anything outside it, never the shared binary. A failed reap
+  # leaves the tree for the suite-end cleanup and says so once on stderr; it changes no count and no
+  # exit status.
+  for _k in "${TEST_ROOT}"/*; do
+    [[ -e "${_k}" || -L "${_k}" ]] || continue
+    [[ -v "_scratch_seen[${_k}]" ]] && continue
+    [[ "${_k}" == "${TEST_ROOT}"/* ]] || continue
+    [[ "${_k}" != "${SAFE_CORE_TEST_BIN}" ]] || continue
+    rm -rf -- "${_k}" 2>/dev/null || printf 'warn - %s: could not reap its scratch %s; the suite-end cleanup will\n' "${_case_fn}" "${_k}" >&2
   done
   return "${_leaked}"
 }
@@ -24115,6 +24186,7 @@ main() {
     case_project_lane_switch_is_not_read_under_the_callers_home \
     case_lane_state_guard_refuses_a_case_that_says_nothing \
     case_hygiene_guard_catches_leaks_and_resets_directories \
+    case_install_suite_reaps_case_scratch_when_the_case_ends \
     case_project_lane_an_unattended_adverse_refusal_names_the_advisory_and_no_host_allow_hint \
     case_critical_scan_in_an_agent_session_refuses_102_on_todays_gate \
     case_project_lane_the_default_runs_the_spec_stories_with_no_configuration_file \
