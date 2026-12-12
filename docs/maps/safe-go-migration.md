@@ -22,6 +22,16 @@ still use Bash in 1.80.0.
 - The first Go feature, `binary-audit`, shipped in 1.34.0 and was retired
   after 1.66.1 when its only consumer moved to mise backends.
 
+## Changes since 1.80.0
+
+The npm project lane now assembles its scan report and renders its warnings
+in Go. The legacy install preflight shares the scanner status reader. It
+still decides whether critical findings block a command separately. Bash
+owns the scanner process, time limits, signal handling and install exit status.
+
+The [install lanes](safe-lanes.md) describe which commands use each path.
+The [architecture](../architecture.md) describes the current implementation.
+
 ## Migration rules
 
 - Test law (charting ruling 2026-08-21): each migrated lane ports its tests

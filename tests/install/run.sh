@@ -6332,6 +6332,20 @@ case_scan_coverage_line_reads_the_status_not_the_note() {
   assert_status 0 "$FUNCNAME: unreadable" || return
   assert_err_contains_fragment 'safe install: scanner coverage could not be read; that coverage is unknown — safe doctor' "$FUNCNAME: unreadable" || return
   assert_log_contains $'REAL\tnpm\tci' "$FUNCNAME: unreadable" || return
+  prepare_case "scan-coverage-silent-reader"
+  lane_off
+  touch "${WORK_DIR}/package.json"
+  mv "${BIN_DIR}/safe-core" "${BIN_DIR}/real-core" || return 1
+  cat > "${BIN_DIR}/safe-core" <<'STUB'
+#!/bin/bash
+[[ "$1" != project-scan-coverage ]] || exit 0
+exec "${0%/*}/real-core" "$@"
+STUB
+  chmod +x "${BIN_DIR}/safe-core"
+  SAFE_AUDIT_SCAN_STATUS=0 SAFE_INSTALL_TEST_SCRIPT='npm ci' run_zsh
+  assert_status 0 "$FUNCNAME: silent reader" || return
+  assert_err_contains_fragment 'scanner coverage could not be read; that coverage is unknown' "$FUNCNAME: silent reader" || return
+  assert_log_contains $'REAL\tnpm\tci' "$FUNCNAME: silent reader" || return
   pass "$FUNCNAME"
 }
 
@@ -6342,6 +6356,7 @@ case_clean_result_proceeds_quietly() {
   touch "${WORK_DIR}/package.json"
   SAFE_AUDIT_SCAN_STATUS=0 SAFE_INSTALL_TEST_SCRIPT='npm ci' run_zsh
   assert_status 0 "$FUNCNAME" || return
+  assert_err_not_contains_fragment 'scanner coverage' "$FUNCNAME" || return
   assert_err_not_contains_fragment 'scanner failure' "$FUNCNAME" || return
   assert_err_not_contains_fragment 'BLOCKED' "$FUNCNAME" || return
   assert_log_contains $'REAL\tnpm\tci' "$FUNCNAME" || return
@@ -12270,10 +12285,12 @@ case_project_lane_scan_the_summary_reader_runs_under_a_bound() {
   skip_lockdiff_case "$FUNCNAME" || return
   scan_prepare "lane-scan-stalled-reader"
   local started=${SECONDS}
-  SAFE_CORE_SLEEP_SUB=project-scan-summary SAFE_CORE_SLEEP=60 scan_run
+  SAFE_AUDIT_SCAN_TOUCH_LOCKFILE=1 SAFE_CORE_SLEEP_SUB=project-scan-summary SAFE_CORE_SLEEP=60 scan_run
   assert_status 0 "$FUNCNAME" || return
   (( SECONDS - started < 50 )) || { fail "$FUNCNAME: the command waited $(( SECONDS - started )) s for a reader that stalled"; return; }
   assert_err_contains_fragment "${SCAN_LINE} did not complete (it left no readable result); the project's other ecosystems were not reported" "$FUNCNAME" || return
+  [[ "$(report_jq '[.scan.status, .scan.reason, .scan.lockfile_published] | join(" ")')" == "not_completed no_result false" ]] || { fail "$FUNCNAME: the report lost the timeout or lockfile change"; return; }
+  assert_err_contains_fragment "${SCAN_LINE} the lockfile it read is not the one this command published" "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
 
@@ -12388,19 +12405,21 @@ case_project_lane_ci_line_says_it_has_no_differential_and_unreadable_publish_tim
 
 # The scan's functions, on their own: no scanner beside safe; a summary outside the grammar.
 case_project_lane_scan_report_without_a_scanner_and_with_a_hostile_summary_says_so() {
+  skip_lockdiff_case "$FUNCNAME" || return
   prepare_case "lane-scan-unit"
   local sdir="${CASE_DIR}/safedir" got status
   mkdir -p "${sdir}" "${CASE_DIR}/scratch" "${CASE_DIR}/project"
   printf '{"name":"p"}\n' > "${CASE_DIR}/project/package-lock.json"
   printf '{"target":"sha256:%s","baseline":"none"}\n' "$(sha256sum "${CASE_DIR}/project/package-lock.json" | cut -d' ' -f1)" > "${CASE_DIR}/scratch/judged.json"
-  printf '#!/bin/sh\nprintf "{}\\n"\n' > "${sdir}/safe-core"; chmod +x "${sdir}/safe-core"
+  ln -sf "${SAFE_CORE_TEST_BIN}" "${sdir}/safe-core"
   got="$(env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" SDIR="${sdir}" D="${CASE_DIR}" PATH=/usr/bin:/bin bash -c 'source "${GATE_LIB}"; SAFE_DIR="${SDIR}"; SAFE_GATE_LANE_SCRATCH="${D}/scratch"; SAFE_GATE_LANE_CORE="${SDIR}/safe-core"; SAFE_GATE_LANE_FACT_PROJECT="${D}/project"; safe_gate_project_lane_scan_report; echo "status=$?"' 2>&1)"
   [[ "${got}" == *"${SCAN_LINE} did not complete (the scanner beside safe is not installed); the project's other ecosystems were not reported"* && "${got}" == *status=0 ]] || { printf '%s\n' "${got}" >&2; fail "$FUNCNAME: no scanner"; return; }
   # a summary whose names are outside the grammar: the render FAILS (its status is checked), and the scan prints the one fallback line
   got="$(printf '%s' '{"status":"completed","reason":"","summary":{"critical_total":1,"critical":{"npm\u001b":1},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}' \
-    | env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" PATH=/usr/bin:/bin bash -c 'source "${GATE_LIB}"; safe_gate_project_lane_scan_lines; echo "render=$?"' 2>&1)"
+    | env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" CORE="${SAFE_CORE_TEST_BIN}" PATH=/usr/bin:/bin bash -c 'source "${GATE_LIB}"; SAFE_GATE_LANE_CORE="${CORE}"; safe_gate_project_lane_scan_lines; echo "render=$?"' 2>&1)"
   [[ "${got}" == *'scan-report'* && "${got}" != *'render=0'* ]] || { printf '%s\n' "${got}" >&2; fail "$FUNCNAME: the render did not fail"; return; }
   # through the scan itself: a core that hands back such a summary gets the fallback line, and nothing else of the summary
+  rm -f "${sdir}/safe-core"
   printf '#!/bin/sh\ncase "$1" in project-scan-summary) printf %%s\\\\n %s;; esac\n' "'{\"schema_version\":1,\"critical_total\":1,\"critical\":{\"npm\\u001b\":1},\"unattributed\":0,\"coverage_gaps\":[],\"coverage_other\":0,\"coverage_unreadable\":false}'" > "${sdir}/safe-core"
   chmod +x "${sdir}/safe-core"
   printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = --result-out ] && printf "{}" > "$2"; shift; done\nexit 0\n' > "${sdir}/safe-audit"; chmod +x "${sdir}/safe-audit"

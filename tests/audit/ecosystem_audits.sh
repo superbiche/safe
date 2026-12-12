@@ -37,6 +37,7 @@ MOCKBIN="$TEST_ROOT/mockbin"
 mkdir -p "$MOCKBIN"
 # a copy of the components that looks for its tools (stub curl, stub scanners) in MOCKBIN: the programs read no PATH of the caller's
 . "$ROOT/tests/lib/safe-core.sh"
+safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core" || exit 1
 SAFE_AUDIT="$(safe_test_front "$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN" --seam SAFE_AUDIT_SCAN_NO_CACHE)")/safe-audit"
 
 # Core scanners: always clean, so every finding in this suite comes from an
@@ -1684,8 +1685,13 @@ JSON
         SAFE_AUDIT_SCAN_NO_CACHE=1 NPM_RC=0 NPM_OUT="$clean_npm"
       # shellcheck source=/dev/null
       source "$ROOT/tests/lib/gate-lib-under-test.sh"
-      SAFE_DIR="$layout_dir"
-      SAFE_GATE_AUDIT_EXE="$SAFE_AUDIT"
+      # The gate starts the layout's auditor directly. Bind the test stores
+      # here so this reader works independently of the preceding cases.
+      SAFE_DIR="$TEST_ROOT/layout"
+      FRONT_LAYOUT="$SAFE_DIR"
+      FRONT_TEST_ROOT="$SAFE_TEST_ROOT"
+      source "$layout_dir/front-lib.sh"
+      front_bind || exit 1
       SAFE_GATE_TOOL=npm
       safe_gate_scan_project npm
     ) >"$out" 2>"$err"

@@ -114,3 +114,15 @@ real_node() {
   [[ -n "$best" ]] || return 1
   printf '%s\n' "$best"
 }
+
+# Use the Node bundled with the selected npm for its /usr/bin/env node
+# shebang. A manager shim earlier on PATH cannot read the operator's trust
+# state from a suite's scratch HOME. Expose just node in the suite's bin,
+# leaving all other tool lookups (including the wrappers) unchanged.
+safe_test_bind_npm_node() {
+  local sibling="${1%/*}/node" bin="${SAFE_TEST_ROOT:?}/bin" rc=0
+  [[ -x "$sibling" && -f "$sibling" ]] || return 0
+  real_tool_is_wrapper "$sibling" || rc=$?
+  (( rc == 1 )) || return 1
+  ln -s -- "$sibling" "$bin/node"
+}

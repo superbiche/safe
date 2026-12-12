@@ -4,17 +4,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"sort"
+	"strings"
 
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
-// The project scan, as a report (ticket 1639). The scan is today's `safe audit repo-audit . --deps-only`; its result document is read
-// here and never its output. The reading follows the gate's own (lib/gate-lib.sh, safe_gate_scan_project): the verdict is the document's
-// audit totals, the critical findings are counted per ecosystem from `by_ecosystem`, and a scanner has a coverage failure when its status
-// is "error", or is not "ok" and its note says it failed. What differs is what is kept: only counts, ecosystem names of the known set,
-// and scanner names that read as names. Nothing the scan or its tools wrote as free text is kept.
+// The project lane reports the totals from repo-audit (ticket 1639).
+// Both install paths read scanner coverage from status words alone.
+// Scanner notes are free text and never enter a coverage warning.
 
 // ScanEcosystems is the scan's known set, as `by_ecosystem` names it.
 var ScanEcosystems = []string{"composer", "go", "npm", "python", "rust"}
@@ -55,9 +55,32 @@ type ScanGap struct {
 
 // ScanStatuses is the closed list of the producer's gap statuses: every non-covered status the real scan writes for a scanner (a tool of
 // the scan's core, or an ecosystem's audit). "covered" on an ecosystem_audits row is skipped beside "ok" and never enters CoverageGaps.
-// tests/contract/lane_auditor.sh holds this list to the statuses of the scan's own results, taken from fixtures, and the gate's reading of
-// the summary (sstatus in lib/gate-lib.sh) to this one.
+// tests/contract/lane_auditor.sh holds this list to the statuses of the scan's own results, taken from fixtures; the project lane's scan
+// summary validation and stderr rendering use this same list directly.
 var ScanStatuses = map[string]bool{"partial": true, "skipped": true, "unavailable": true, "error": true, "unsupported": true}
+
+// ScanReasonMessages is the closed list of reasons why a project-lane scan did not complete, mapped to the fixed wording rendered on stderr.
+var ScanReasonMessages = map[string]string{
+	"no_audit":    "the scanner beside safe is not installed",
+	"no_timeout":  "there is no timeout utility to bound it",
+	"timeout":     "it ran past its bound",
+	"failed":      "it failed",
+	"no_result":   "it left no readable result",
+	"interrupted": "it was interrupted",
+}
+
+const scanLinePrefix = "safe: project lane: project scan: "
+
+var sha256Digest = regexp.MustCompile(`\Asha256:[0-9a-f]{64}\z`)
+
+func isKnownScanEcosystem(name string) bool {
+	for _, eco := range ScanEcosystems {
+		if eco == name {
+			return true
+		}
+	}
+	return false
+}
 
 // ErrNoVerdict: the document is not one that carries a verdict.
 var ErrNoVerdict = errors.New("the scan result carries no verdict")
@@ -74,10 +97,6 @@ func ReadScanSummary(raw []byte) (ScanSummary, error) {
 		return summary, ErrNoVerdict
 	}
 	summary.CriticalTotal = total
-	known := map[string]bool{}
-	for _, name := range ScanEcosystems {
-		known[name] = true
-	}
 	breakdown, consistent := breakdownOf(members, total)
 	if !consistent {
 		summary.Unattributed = total
@@ -85,96 +104,18 @@ func ReadScanSummary(raw []byte) (ScanSummary, error) {
 		for name, count := range breakdown {
 			switch {
 			case count == 0:
-			case known[name]:
+			case isKnownScanEcosystem(name):
 				summary.Critical[name] = count
 			default:
 				summary.Unattributed += count
 			}
 		}
 	}
-	gaps := map[ScanGap]bool{}
-	other := 0
-	note := func(name, status string) {
-		switch {
-		case scannerName.MatchString(name) && ScanStatuses[status]:
-			gaps[ScanGap{Scanner: name, Status: status}] = true
-		default:
-			other++
-		}
-	}
-	// status reads a scanner's status word the producer's way: absent is ok; present and not a string is unreadable.
-	status := func(raw json.RawMessage) (word string, readable bool) {
-		var entry map[string]json.RawMessage
-		if json.Unmarshal(raw, &entry) != nil || entry == nil {
-			return "", false
-		}
-		value, present := entry["status"]
-		if !present {
-			return "ok", true
-		}
-		if json.Unmarshal(value, &word) != nil {
-			return "", false
-		}
-		return word, true
-	}
-	// the producer writes both sections on every result: one that is absent is coverage nobody can read, not an empty one
-	if _, present := members["tool_status"]; !present {
-		summary.CoverageUnreadable = true
-	}
-	if _, present := members["ecosystem_audits"]; !present {
-		summary.CoverageUnreadable = true
-	}
-	if raw, present := members["tool_status"]; present {
-		var tools map[string]json.RawMessage
-		if json.Unmarshal(raw, &tools) != nil || tools == nil {
-			summary.CoverageUnreadable = true
-		}
-		for name, value := range tools {
-			word, readable := status(value)
-			switch {
-			case !readable:
-				summary.CoverageUnreadable = true
-			case word != "ok":
-				note(name, word)
-			}
-		}
-	}
-	if raw, present := members["ecosystem_audits"]; present {
-		var audits []json.RawMessage
-		if json.Unmarshal(raw, &audits) != nil || audits == nil {
-			summary.CoverageUnreadable = true
-		}
-		for _, value := range audits {
-			word, readable := status(value)
-			if !readable {
-				summary.CoverageUnreadable = true
-				continue
-			}
-			if word == "ok" || word == "covered" {
-				continue
-			}
-			var named struct {
-				Scanner string `json:"scanner"`
-			}
-			_ = json.Unmarshal(value, &named)
-			note(named.Scanner, word)
-		}
-	}
-	for gap := range gaps {
-		summary.CoverageGaps = append(summary.CoverageGaps, gap)
-	}
-	sort.Slice(summary.CoverageGaps, func(i, j int) bool {
-		a, b := summary.CoverageGaps[i], summary.CoverageGaps[j]
-		if a.Scanner != b.Scanner {
-			return a.Scanner < b.Scanner
-		}
-		return a.Status < b.Status
-	})
+	summary.readCoverage(members)
 	if len(summary.CoverageGaps) > maxScanFailures {
-		other += len(summary.CoverageGaps) - maxScanFailures
+		summary.CoverageOther += len(summary.CoverageGaps) - maxScanFailures
 		summary.CoverageGaps = summary.CoverageGaps[:maxScanFailures]
 	}
-	summary.CoverageOther = other
 	if raw, present := members["private_npm_filter"]; present {
 		var pf struct {
 			Filtered *bool `json:"filtered"`
@@ -232,4 +173,471 @@ func breakdownOf(members map[string]json.RawMessage, total int) (map[string]int,
 		sum += entry.Critical
 	}
 	return counts, sum == total
+}
+
+// LockfilePublished reports whether the lockfile digest taken before and after the scan matches the sha256 digest of the judged lockfile
+// recorded in judged.json.
+func LockfilePublished(judgedRaw []byte, before, after string) bool {
+	if len(judgedRaw) == 0 {
+		return false
+	}
+	members, err := strictjson.ParseObject(judgedRaw)
+	if err != nil {
+		return false
+	}
+	rawTarget, ok := members["target"]
+	if !ok {
+		return false
+	}
+	target, ok := decodeStrictString(rawTarget)
+	if !ok {
+		return false
+	}
+	return sha256Digest.MatchString(target) && before == target && after == target
+}
+
+// AssembleReportScan builds the ReportScan document for a project-lane scan.
+// When reason is non-empty, it must be a member of ScanReasonMessages and produces a not_completed document with summary null.
+// When reason is empty, rawResult is read via ReadScanSummary; when rawResult is empty or carries no verdict, it produces a not_completed
+// document with reason "no_result".
+func AssembleReportScan(rawResult []byte, reason string, lockfilePublished bool) (ReportScan, error) {
+	if reason != "" {
+		if _, ok := ScanReasonMessages[reason]; !ok {
+			return ReportScan{}, fmt.Errorf("unknown scan reason %q", reason)
+		}
+		return ReportScan{
+			Status:            "not_completed",
+			Reason:            reason,
+			Summary:           nil,
+			LockfilePublished: lockfilePublished,
+		}, nil
+	}
+	if len(rawResult) == 0 {
+		return ReportScan{
+			Status:            "not_completed",
+			Reason:            "no_result",
+			Summary:           nil,
+			LockfilePublished: lockfilePublished,
+		}, nil
+	}
+	summary, err := ReadScanSummary(rawResult)
+	if err != nil {
+		return ReportScan{
+			Status:            "not_completed",
+			Reason:            "no_result",
+			Summary:           nil,
+			LockfilePublished: lockfilePublished,
+		}, nil
+	}
+	doc := ReportScan{
+		Status:            "completed",
+		Reason:            "",
+		Summary:           &summary,
+		LockfilePublished: lockfilePublished,
+	}
+	if err := ValidateReportScan(doc); err != nil {
+		return ReportScan{}, err
+	}
+	return doc, nil
+}
+
+// ValidateReportScan holds every token of a ReportScan document to its closed list, grammar and bounds.
+func ValidateReportScan(doc ReportScan) error {
+	switch doc.Status {
+	case "completed":
+		if doc.Reason != "" || doc.Summary == nil {
+			return errors.New("a token outside its grammar")
+		}
+		s := doc.Summary
+		if s.SchemaVersion != 1 {
+			return errors.New("a token outside its grammar")
+		}
+		if s.CriticalTotal < 0 || s.Unattributed < 0 || s.CoverageOther < 0 || s.PrivateNpmOmitted < 0 {
+			return errors.New("a token outside its grammar")
+		}
+		for k, v := range s.Critical {
+			if !isKnownScanEcosystem(k) || v < 0 {
+				return errors.New("a token outside its grammar")
+			}
+		}
+		if len(s.CoverageGaps) > maxScanFailures {
+			return errors.New("a token outside its grammar")
+		}
+		for _, g := range s.CoverageGaps {
+			if !scannerName.MatchString(g.Scanner) || !ScanStatuses[g.Status] {
+				return errors.New("a token outside its grammar")
+			}
+		}
+		return nil
+	case "not_completed":
+		if _, ok := ScanReasonMessages[doc.Reason]; !ok || doc.Summary != nil {
+			return errors.New("a token outside its grammar")
+		}
+		return nil
+	default:
+		return errors.New("the document is not the summary")
+	}
+}
+
+// ParseReportScan strictly decodes a single ReportScan JSON object with exact member names, no repeated members, no unknown fields,
+// and every token held to its grammar.
+func ParseReportScan(raw []byte) (ReportScan, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return ReportScan{}, errors.New("no document or more than one document")
+	}
+	if err := strictjson.ExactDocument(raw); err != nil {
+		return ReportScan{}, errors.New("no document or more than one document")
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil || top == nil {
+		return ReportScan{}, errors.New("the document is not the summary")
+	}
+	for k := range top {
+		switch k {
+		case "status", "reason", "summary", "lockfile_published":
+		default:
+			return ReportScan{}, errors.New("the document is not the summary")
+		}
+	}
+	status, ok := decodeStrictString(top["status"])
+	if !ok || (status != "completed" && status != "not_completed") {
+		return ReportScan{}, errors.New("the document is not the summary")
+	}
+	published, ok := decodeStrictBool(top["lockfile_published"])
+	if !ok {
+		return ReportScan{}, errors.New("the document is not the summary")
+	}
+	if status == "not_completed" {
+		reason, ok := decodeStrictString(top["reason"])
+		if !ok {
+			return ReportScan{}, errors.New("a token outside its grammar")
+		}
+		if _, known := ScanReasonMessages[reason]; !known {
+			return ReportScan{}, errors.New("a token outside its grammar")
+		}
+		if sumRaw, present := top["summary"]; present && !isJSONNull(sumRaw) {
+			return ReportScan{}, errors.New("a token outside its grammar")
+		}
+		doc := ReportScan{Status: "not_completed", Reason: reason, Summary: nil, LockfilePublished: published}
+		if err := ValidateReportScan(doc); err != nil {
+			return ReportScan{}, err
+		}
+		return doc, nil
+	}
+	if reasonRaw, present := top["reason"]; present {
+		reason, ok := decodeStrictString(reasonRaw)
+		if !ok || reason != "" {
+			return ReportScan{}, errors.New("a token outside its grammar")
+		}
+	}
+	sumRaw, present := top["summary"]
+	if !present || isJSONNull(sumRaw) {
+		return ReportScan{}, errors.New("a token outside its grammar")
+	}
+	summary, err := parseStrictScanSummary(sumRaw)
+	if err != nil {
+		return ReportScan{}, err
+	}
+	doc := ReportScan{Status: "completed", Reason: "", Summary: &summary, LockfilePublished: published}
+	if err := ValidateReportScan(doc); err != nil {
+		return ReportScan{}, err
+	}
+	return doc, nil
+}
+
+func parseStrictScanSummary(raw json.RawMessage) (ScanSummary, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return ScanSummary{}, errors.New("a token outside its grammar")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &fields); err != nil || fields == nil {
+		return ScanSummary{}, errors.New("a token outside its grammar")
+	}
+	for k := range fields {
+		switch k {
+		case "schema_version", "critical_total", "critical", "unattributed", "coverage_gaps", "coverage_other", "coverage_unreadable", "private_npm_filtered", "private_npm_omitted":
+		default:
+			return ScanSummary{}, errors.New("a token outside its grammar")
+		}
+	}
+	schemaVersion := 1
+	if v, present := fields["schema_version"]; present {
+		n, ok := decodeStrictCount(v)
+		if !ok || n != 1 {
+			return ScanSummary{}, errors.New("a token outside its grammar")
+		}
+		schemaVersion = n
+	}
+	critTotal, ok := decodeStrictCount(fields["critical_total"])
+	if !ok {
+		return ScanSummary{}, errors.New("a token outside its grammar")
+	}
+	unattributed, ok := decodeStrictCount(fields["unattributed"])
+	if !ok {
+		return ScanSummary{}, errors.New("a token outside its grammar")
+	}
+	covOther, ok := decodeStrictCount(fields["coverage_other"])
+	if !ok {
+		return ScanSummary{}, errors.New("a token outside its grammar")
+	}
+	covUnreadable, ok := decodeStrictBool(fields["coverage_unreadable"])
+	if !ok {
+		return ScanSummary{}, errors.New("a token outside its grammar")
+	}
+	privFiltered := false
+	if v, present := fields["private_npm_filtered"]; present && !isJSONNull(v) {
+		b, ok := decodeStrictBool(v)
+		if !ok {
+			return ScanSummary{}, errors.New("a token outside its grammar")
+		}
+		privFiltered = b
+	}
+	privOmitted := 0
+	if v, present := fields["private_npm_omitted"]; present && !isJSONNull(v) {
+		n, ok := decodeStrictCount(v)
+		if !ok {
+			return ScanSummary{}, errors.New("a token outside its grammar")
+		}
+		privOmitted = n
+	}
+	critRaw := bytes.TrimSpace(fields["critical"])
+	if len(critRaw) == 0 || critRaw[0] != '{' {
+		return ScanSummary{}, errors.New("a token outside its grammar")
+	}
+	var critMap map[string]json.RawMessage
+	if err := json.Unmarshal(critRaw, &critMap); err != nil || critMap == nil {
+		return ScanSummary{}, errors.New("a token outside its grammar")
+	}
+	critical := make(map[string]int, len(critMap))
+	for k, v := range critMap {
+		if !isKnownScanEcosystem(k) {
+			return ScanSummary{}, errors.New("a token outside its grammar")
+		}
+		n, ok := decodeStrictCount(v)
+		if !ok {
+			return ScanSummary{}, errors.New("a token outside its grammar")
+		}
+		critical[k] = n
+	}
+	gapsRaw := bytes.TrimSpace(fields["coverage_gaps"])
+	if len(gapsRaw) == 0 || gapsRaw[0] != '[' {
+		return ScanSummary{}, errors.New("a token outside its grammar")
+	}
+	var gapElems []json.RawMessage
+	if err := json.Unmarshal(gapsRaw, &gapElems); err != nil || gapElems == nil || len(gapElems) > maxScanFailures {
+		return ScanSummary{}, errors.New("a token outside its grammar")
+	}
+	gaps := make([]ScanGap, 0, len(gapElems))
+	for _, elem := range gapElems {
+		et := bytes.TrimSpace(elem)
+		if len(et) == 0 || et[0] != '{' {
+			return ScanSummary{}, errors.New("a token outside its grammar")
+		}
+		var gf map[string]json.RawMessage
+		if err := json.Unmarshal(et, &gf); err != nil || gf == nil {
+			return ScanSummary{}, errors.New("a token outside its grammar")
+		}
+		for k := range gf {
+			if k != "scanner" && k != "status" {
+				return ScanSummary{}, errors.New("a token outside its grammar")
+			}
+		}
+		scanner, ok1 := decodeStrictString(gf["scanner"])
+		status, ok2 := decodeStrictString(gf["status"])
+		if !ok1 || !ok2 || !scannerName.MatchString(scanner) || !ScanStatuses[status] {
+			return ScanSummary{}, errors.New("a token outside its grammar")
+		}
+		gaps = append(gaps, ScanGap{Scanner: scanner, Status: status})
+	}
+	return ScanSummary{
+		SchemaVersion:      schemaVersion,
+		CriticalTotal:      critTotal,
+		Critical:           critical,
+		Unattributed:       unattributed,
+		CoverageGaps:       gaps,
+		CoverageOther:      covOther,
+		CoverageUnreadable: covUnreadable,
+		PrivateNpmFiltered: privFiltered,
+		PrivateNpmOmitted:  privOmitted,
+	}, nil
+}
+
+func isJSONNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+func decodeStrictString(raw json.RawMessage) (string, bool) {
+	t := bytes.TrimSpace(raw)
+	if len(t) < 2 || t[0] != '"' {
+		return "", false
+	}
+	var s string
+	if json.Unmarshal(t, &s) != nil {
+		return "", false
+	}
+	return s, true
+}
+
+func decodeStrictBool(raw json.RawMessage) (bool, bool) {
+	t := bytes.TrimSpace(raw)
+	switch string(t) {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func decodeStrictCount(raw json.RawMessage) (int, bool) {
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 || t[0] < '0' || t[0] > '9' {
+		return 0, false
+	}
+	var n int
+	if json.Unmarshal(t, &n) != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// RenderReportScan renders the bounded stderr report lines for a validated ReportScan document.
+// Every token in the output comes from closed lists, validated grammars, or integer counts; no free text of the scan can appear.
+func RenderReportScan(doc ReportScan) ([]string, error) {
+	if err := ValidateReportScan(doc); err != nil {
+		return nil, err
+	}
+	var lines []string
+	if doc.Status == "not_completed" {
+		lines = append(lines, fmt.Sprintf("%sdid not complete (%s); the project's other ecosystems were not reported", scanLinePrefix, ScanReasonMessages[doc.Reason]))
+	} else {
+		s := doc.Summary
+		if s.PrivateNpmFiltered {
+			lines = append(lines, fmt.Sprintf("%s%d private-registry lockfile entry(ies) omitted from npm scanners so no private identity reaches public scanners", scanLinePrefix, s.PrivateNpmOmitted))
+		}
+		if s.CriticalTotal > 0 {
+			keys := make([]string, 0, len(s.Critical))
+			for k := range s.Critical {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			parts := make([]string, 0, len(keys)+1)
+			for _, k := range keys {
+				parts = append(parts, fmt.Sprintf("%s %d", k, s.Critical[k]))
+			}
+			if s.Unattributed > 0 {
+				parts = append(parts, fmt.Sprintf("%d not attributed to an ecosystem", s.Unattributed))
+			}
+			detail := "safe audit repo-audit ."
+			if s.PrivateNpmFiltered {
+				detail += " --filter-private-npm"
+			}
+			lines = append(lines, fmt.Sprintf("%scritical findings: %s; detail: %s", scanLinePrefix, strings.Join(parts, ", "), detail))
+		}
+		if warning := s.coverageWarning(); warning != "" {
+			lines = append(lines, scanLinePrefix+warning)
+		}
+	}
+	if !doc.LockfilePublished {
+		lines = append(lines, scanLinePrefix+"the lockfile it read is not the one this command published")
+	}
+	return lines, nil
+}
+
+// PreflightCoverage reads only the two coverage sections. The legacy gate
+// decides criticals separately and lists all gaps. Only the persisted npm
+// report bounds the number of named gaps.
+func PreflightCoverage(raw []byte) (string, error) {
+	members, err := strictjson.ParseObject(raw)
+	if err != nil {
+		return "", err
+	}
+	var s ScanSummary
+	s.readCoverage(members)
+	return s.coverageWarning(), nil
+}
+
+func (summary *ScanSummary) readCoverage(members map[string]json.RawMessage) {
+	gaps := map[ScanGap]bool{}
+	other := 0
+	note := func(name, status string) {
+		switch {
+		case scannerName.MatchString(name) && ScanStatuses[status]:
+			gaps[ScanGap{Scanner: name, Status: status}] = true
+		default:
+			other++
+		}
+	}
+	// A missing status means ok. An explicit non-string means unreadable.
+	read := func(name string, raw json.RawMessage, ecosystem bool) {
+		var row map[string]json.RawMessage
+		if json.Unmarshal(raw, &row) != nil || row == nil {
+			summary.CoverageUnreadable = true
+			return
+		}
+		value, present := row["status"]
+		if !present {
+			return
+		}
+		word, ok := decodeStrictString(value)
+		if !ok {
+			summary.CoverageUnreadable = true
+			return
+		}
+		if word == "ok" || (ecosystem && word == "covered") {
+			return
+		}
+		if ecosystem {
+			name, _ = decodeStrictString(row["scanner"])
+		}
+		note(name, word)
+	}
+	var tools map[string]json.RawMessage
+	if json.Unmarshal(members["tool_status"], &tools) != nil || tools == nil {
+		summary.CoverageUnreadable = true
+	}
+	for name, row := range tools {
+		read(name, row, false)
+	}
+	var audits []json.RawMessage
+	if json.Unmarshal(members["ecosystem_audits"], &audits) != nil || audits == nil {
+		summary.CoverageUnreadable = true
+	}
+	for _, row := range audits {
+		read("", row, true)
+	}
+	for gap := range gaps {
+		summary.CoverageGaps = append(summary.CoverageGaps, gap)
+	}
+	sort.Slice(summary.CoverageGaps, func(i, j int) bool {
+		a, b := summary.CoverageGaps[i], summary.CoverageGaps[j]
+		if a.Scanner != b.Scanner {
+			return a.Scanner < b.Scanner
+		}
+		return a.Status < b.Status
+	})
+	summary.CoverageOther = other
+}
+
+func (s ScanSummary) coverageWarning() string {
+	gaps := make([]string, 0, len(s.CoverageGaps)+1)
+	for _, g := range s.CoverageGaps {
+		gaps = append(gaps, g.Scanner+" "+g.Status)
+	}
+	if s.CoverageOther > 0 {
+		gaps = append(gaps, fmt.Sprintf("%d other", s.CoverageOther))
+	}
+	if s.CoverageUnreadable && len(gaps) == 0 {
+		return "scanner coverage could not be read; that coverage is unknown"
+	}
+	if len(gaps) > 0 {
+		rest := ""
+		if s.CoverageUnreadable {
+			rest = "; the rest of it could not be read"
+		}
+		return fmt.Sprintf("scanner coverage: %s%s; that coverage is missing", strings.Join(gaps, ", "), rest)
+	}
+	return ""
 }

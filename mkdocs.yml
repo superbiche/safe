@@ -22,3 +22,6 @@ nav:
   - Operations: operations.md
   - Publishing: publishing.md
   - Command Reference: command-reference.md
+  - Design notes:
+      - Install lanes: maps/safe-lanes.md
+      - Go migration: maps/safe-go-migration.md
