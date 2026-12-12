@@ -5,17 +5,17 @@
 It combines three workflows:
 
 - `safe run`: sandboxed package execution for `npx`, `bunx`, `uvx`, and `pipx`-style workflows.
-- `safe audit`: dependency, SBOM, release, binary, vulnerability, and IOC checks across local and SSH-accessible machines.
-- install wrappers: executable PATH wrappers (`~/.local/bin/npm` and friends) that route every install, update, and exec-style fetch through `safe gate` in every shell — interactive or not — before the real command runs.
+- `safe audit`: dependency, SBOM, vulnerability, and IOC checks across local and SSH-accessible machines.
+- install wrappers: executable PATH wrappers (`~/.local/bin/npm` and friends) that route supported installs, updates, and exec-style fetches through `safe gate` in every shell — interactive or not — before the real command runs.
 
-The repo installs a top-level `safe` dispatcher, direct component binaries, the gate routing library `safe-gate-lib.sh`, the scanner adapter `safe-scanner.mjs` and the agent contract `safe-agent-contract.json` beside the dispatcher, one config tree under `~/.config/safe`, one data tree under `~/.local/share/safe`, and one zsh completion file.
+The repo installs a top-level `safe` dispatcher, the Go core `safe-core`, direct component binaries, the gate routing library `safe-gate-lib.sh`, the scanner adapter `safe-scanner.mjs` and the agent contract `safe-agent-contract.json` beside the dispatcher, one config tree under `~/.config/safe`, one data tree under `~/.local/share/safe`, and one zsh completion file.
 
 ## Start Here
 
 Clone, inspect, scan, then install:
 
 ```bash
-git clone <repo-url> safe
+git clone https://github.com/superbiche/safe.git safe
 cd safe
 safe audit repo-audit .
 ./install.sh
@@ -56,9 +56,23 @@ through the gate once that directory precedes the real tools on PATH:
 
 ```bash
 safe install -g cowsay@1.6.0
-safe status          # confirm: wrappers: ok (12/12 installed)
-npm install express  # gated by ~/.local/bin/npm -> safe gate npm
+safe status
+npm install express@5.3.0
 ```
+
+## What happens on npm projects
+
+By default, the [project lane](architecture.md#project-lane-the-binding-transaction)
+compares the proposed graph to the baseline for `install`, `update`, `ci`,
+`dedupe` and `prune`. An advisory already present on a package can remain in
+the report while you update that package. A newly introduced high or critical
+advisory can stop the command. Malware and blocklist signals still gate the
+whole graph. The lane installs the judged graph without lifecycle scripts
+and reports scripts it left unrun.
+
+Run `safe doctor` to see which lane is active and whether npm is ready.
+See [configuration](configuration.md#the-npm-project-lane-where-each-refusal-leaves-the-operator)
+for recovery steps and [installation](installation.md) for prerequisites.
 
 ## Main Safety Idea
 

@@ -1,6 +1,14 @@
 # safe
 
-`safe` is a Bash toolkit for safer package execution, dependency auditing, and guarded installs. It provides `safe run`, `safe audit`, and persistent install wrappers behind one dispatcher, one installer, one config tree, and one zsh completion entry point.
+`safe` checks package installs, runs tools and audits dependencies. Its Bash
+dispatcher and PATH wrappers call a version-matched Go binary, `safe-core`.
+
+In an npm project, `install`, `update`, `ci`, `dedupe` and `prune` use the
+[project lane](docs/architecture.md#project-lane-the-binding-transaction)
+by default. It checks the proposed lockfile, installs the graph it judged
+without lifecycle scripts, and verifies the result. Existing advisories are
+reported so an update can fix them. Malware and blocklist checks still apply
+across the graph. Use `safe doctor` to check readiness on this machine.
 
 ## Documentation
 
@@ -50,13 +58,16 @@ safe doctor --json
 safe explain
 ```
 
-Refusals are agent-legible: they start with `safe: BLOCKED` or `safe run: BLOCKED`, name the reason plus the operator command that allows, and exit with dedicated policy codes (100–104). `safe explain` prints the full agent contract so coding agents surface blocks to the operator instead of bypassing them; see [`docs/agents.md`](docs/agents.md).
+Refusals are agent-legible. They start with `safe: BLOCKED` or `safe run: BLOCKED`, name the reason plus the operator command that allows, and exit with dedicated policy codes (100, 102 or 104). `safe explain` prints the full agent contract so coding agents surface blocks to the operator instead of bypassing them; see [`docs/agents.md`](docs/agents.md).
 
-`safe run` protects ad hoc package execution. `safe audit` scans packages, projects, machines, and IOCs. `safe install -g` audits npm packages, asks for confirmation, then delegates to `npm install -g` with flags preserved. Exact npm versions can be added to `safe run` host-allow after install with the trust prompt or `--trust-host`; `latest`, omitted versions, and ranges are never trusted. Use `--manager` or shortcuts such as `--yarn` and `--composer` to translate `-g` for other supported package managers. The install wrappers are PATH executables in `~/.local/bin` that shadow the real package managers in every shell and call `safe audit` before delegation.
+`safe run` protects ad hoc package execution. `safe audit` scans packages, projects, machines, and IOCs. `safe install -g` audits npm packages, asks for confirmation, then delegates to `npm install -g` with flags preserved. Exact npm versions can be added to `safe run` host-allow after install with the trust prompt or `--trust-host`. Only exact pins can be trusted. Use `--manager` or shortcuts such as `--yarn` and `--composer` to translate `-g` for other supported package managers. The install wrappers are PATH executables in `~/.local/bin` that run `safe gate` for supported package manager commands when the wrappers come first on PATH.
 
 ## Requirements
 
-Required: Bash 5+, `jq`, and zsh.
+Install from source with Bash 5+, `jq` and a local Go toolchain that meets
+[go.mod](go.mod). The installer builds `safe-core` offline. The npm project
+lane requires npm 11.17.0 or newer. The wrappers work in any shell that
+finds them first on PATH. The installer also provides zsh completion.
 
 Recommended: Podman for sandboxed execution, `curl`, `tar`, `ssh`, and
 user-managed scanner binaries such as `osv-scanner`, `grype`, `syft`,
