@@ -12388,19 +12388,21 @@ case_project_lane_ci_line_says_it_has_no_differential_and_unreadable_publish_tim
 
 # The scan's functions, on their own: no scanner beside safe; a summary outside the grammar.
 case_project_lane_scan_report_without_a_scanner_and_with_a_hostile_summary_says_so() {
+  skip_lockdiff_case "$FUNCNAME" || return
   prepare_case "lane-scan-unit"
   local sdir="${CASE_DIR}/safedir" got status
   mkdir -p "${sdir}" "${CASE_DIR}/scratch" "${CASE_DIR}/project"
   printf '{"name":"p"}\n' > "${CASE_DIR}/project/package-lock.json"
   printf '{"target":"sha256:%s","baseline":"none"}\n' "$(sha256sum "${CASE_DIR}/project/package-lock.json" | cut -d' ' -f1)" > "${CASE_DIR}/scratch/judged.json"
-  printf '#!/bin/sh\nprintf "{}\\n"\n' > "${sdir}/safe-core"; chmod +x "${sdir}/safe-core"
+  ln -sf "${SAFE_CORE_TEST_BIN}" "${sdir}/safe-core"
   got="$(env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" SDIR="${sdir}" D="${CASE_DIR}" PATH=/usr/bin:/bin bash -c 'source "${GATE_LIB}"; SAFE_DIR="${SDIR}"; SAFE_GATE_LANE_SCRATCH="${D}/scratch"; SAFE_GATE_LANE_CORE="${SDIR}/safe-core"; SAFE_GATE_LANE_FACT_PROJECT="${D}/project"; safe_gate_project_lane_scan_report; echo "status=$?"' 2>&1)"
   [[ "${got}" == *"${SCAN_LINE} did not complete (the scanner beside safe is not installed); the project's other ecosystems were not reported"* && "${got}" == *status=0 ]] || { printf '%s\n' "${got}" >&2; fail "$FUNCNAME: no scanner"; return; }
   # a summary whose names are outside the grammar: the render FAILS (its status is checked), and the scan prints the one fallback line
   got="$(printf '%s' '{"status":"completed","reason":"","summary":{"critical_total":1,"critical":{"npm\u001b":1},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}' \
-    | env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" PATH=/usr/bin:/bin bash -c 'source "${GATE_LIB}"; safe_gate_project_lane_scan_lines; echo "render=$?"' 2>&1)"
+    | env GATE_LIB="${ROOT_DIR}/tests/lib/gate-lib-under-test.sh" CORE="${SAFE_CORE_TEST_BIN}" PATH=/usr/bin:/bin bash -c 'source "${GATE_LIB}"; SAFE_GATE_LANE_CORE="${CORE}"; safe_gate_project_lane_scan_lines; echo "render=$?"' 2>&1)"
   [[ "${got}" == *'scan-report'* && "${got}" != *'render=0'* ]] || { printf '%s\n' "${got}" >&2; fail "$FUNCNAME: the render did not fail"; return; }
   # through the scan itself: a core that hands back such a summary gets the fallback line, and nothing else of the summary
+  rm -f "${sdir}/safe-core"
   printf '#!/bin/sh\ncase "$1" in project-scan-summary) printf %%s\\\\n %s;; esac\n' "'{\"schema_version\":1,\"critical_total\":1,\"critical\":{\"npm\\u001b\":1},\"unattributed\":0,\"coverage_gaps\":[],\"coverage_other\":0,\"coverage_unreadable\":false}'" > "${sdir}/safe-core"
   chmod +x "${sdir}/safe-core"
   printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = --result-out ] && printf "{}" > "$2"; shift; done\nexit 0\n' > "${sdir}/safe-audit"; chmod +x "${sdir}/safe-audit"
