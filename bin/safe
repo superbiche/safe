@@ -238,7 +238,7 @@ safe_ignored_variables_note() {
   printf 'safe: ignoring %s from the environment (not read any more)%s\n' "$joined" "$hows" >&2
 }
 
-SAFE_VERSION="1.80.0"
+SAFE_VERSION="1.81.0"
 # Not exported (ticket 1682, B3): safe-audit pins itself to ITS OWN constant, which tests/contract/drift.sh holds equal to this one and to the VERSION file.
 # readlink resolves where this program is (its siblings and the tools list are beside it): the one tool checked HERE, with builtins and a refusal line that needs no list, before the list can be
 # found. Every other row is checked by the tools block below (ticket 1682, B1).
