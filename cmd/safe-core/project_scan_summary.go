@@ -207,3 +207,25 @@ func projectScanSummary(args []string, stdin io.Reader, stdout, stderr io.Writer
 	fmt.Fprintln(stdout, string(encoded))
 	return 0
 }
+
+// The shell needs an explicit success word so an empty response cannot
+// silently claim that every scanner ran.
+func projectScanCoverage(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 2 || args[0] != "--result" || args[1] == "" {
+		fmt.Fprintln(stderr, "safe-core: usage: project-scan-coverage --result <file>")
+		return 2
+	}
+	raw, status := readScanFile(args[1])
+	if status != scanFileOK {
+		return 3
+	}
+	warning, err := projectlane.PreflightCoverage(raw)
+	if err != nil {
+		return 3
+	}
+	if warning == "" {
+		warning = "ok"
+	}
+	fmt.Fprintln(stdout, warning)
+	return 0
+}

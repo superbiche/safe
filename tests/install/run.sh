@@ -6332,6 +6332,20 @@ case_scan_coverage_line_reads_the_status_not_the_note() {
   assert_status 0 "$FUNCNAME: unreadable" || return
   assert_err_contains_fragment 'safe install: scanner coverage could not be read; that coverage is unknown — safe doctor' "$FUNCNAME: unreadable" || return
   assert_log_contains $'REAL\tnpm\tci' "$FUNCNAME: unreadable" || return
+  prepare_case "scan-coverage-silent-reader"
+  lane_off
+  touch "${WORK_DIR}/package.json"
+  mv "${BIN_DIR}/safe-core" "${BIN_DIR}/real-core" || return 1
+  cat > "${BIN_DIR}/safe-core" <<'STUB'
+#!/bin/bash
+[[ "$1" != project-scan-coverage ]] || exit 0
+exec "${0%/*}/real-core" "$@"
+STUB
+  chmod +x "${BIN_DIR}/safe-core"
+  SAFE_AUDIT_SCAN_STATUS=0 SAFE_INSTALL_TEST_SCRIPT='npm ci' run_zsh
+  assert_status 0 "$FUNCNAME: silent reader" || return
+  assert_err_contains_fragment 'scanner coverage could not be read; that coverage is unknown' "$FUNCNAME: silent reader" || return
+  assert_log_contains $'REAL\tnpm\tci' "$FUNCNAME: silent reader" || return
   pass "$FUNCNAME"
 }
 

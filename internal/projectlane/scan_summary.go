@@ -12,11 +12,9 @@ import (
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
-// The project scan, as a report (ticket 1639). The scan is today's `safe audit repo-audit . --deps-only`; its result document is read
-// here and never its output. The reading follows the gate's own (lib/gate-lib.sh, safe_gate_scan_project): the verdict is the document's
-// audit totals, the critical findings are counted per ecosystem from `by_ecosystem`, and a scanner has a coverage failure when its status
-// is "error", or is not "ok" and its note says it failed. What differs is what is kept: only counts, ecosystem names of the known set,
-// and scanner names that read as names. Nothing the scan or its tools wrote as free text is kept.
+// The project lane reports the totals from repo-audit (ticket 1639).
+// Both install paths read scanner coverage from status words alone.
+// Scanner notes are free text and never enter a coverage warning.
 
 // ScanEcosystems is the scan's known set, as `by_ecosystem` names it.
 var ScanEcosystems = []string{"composer", "go", "npm", "python", "rust"}
@@ -113,89 +111,11 @@ func ReadScanSummary(raw []byte) (ScanSummary, error) {
 			}
 		}
 	}
-	gaps := map[ScanGap]bool{}
-	other := 0
-	note := func(name, status string) {
-		switch {
-		case scannerName.MatchString(name) && ScanStatuses[status]:
-			gaps[ScanGap{Scanner: name, Status: status}] = true
-		default:
-			other++
-		}
-	}
-	// status reads a scanner's status word the producer's way: absent is ok; present and not a string is unreadable.
-	status := func(raw json.RawMessage) (word string, readable bool) {
-		var entry map[string]json.RawMessage
-		if json.Unmarshal(raw, &entry) != nil || entry == nil {
-			return "", false
-		}
-		value, present := entry["status"]
-		if !present {
-			return "ok", true
-		}
-		if json.Unmarshal(value, &word) != nil {
-			return "", false
-		}
-		return word, true
-	}
-	// the producer writes both sections on every result: one that is absent is coverage nobody can read, not an empty one
-	if _, present := members["tool_status"]; !present {
-		summary.CoverageUnreadable = true
-	}
-	if _, present := members["ecosystem_audits"]; !present {
-		summary.CoverageUnreadable = true
-	}
-	if raw, present := members["tool_status"]; present {
-		var tools map[string]json.RawMessage
-		if json.Unmarshal(raw, &tools) != nil || tools == nil {
-			summary.CoverageUnreadable = true
-		}
-		for name, value := range tools {
-			word, readable := status(value)
-			switch {
-			case !readable:
-				summary.CoverageUnreadable = true
-			case word != "ok":
-				note(name, word)
-			}
-		}
-	}
-	if raw, present := members["ecosystem_audits"]; present {
-		var audits []json.RawMessage
-		if json.Unmarshal(raw, &audits) != nil || audits == nil {
-			summary.CoverageUnreadable = true
-		}
-		for _, value := range audits {
-			word, readable := status(value)
-			if !readable {
-				summary.CoverageUnreadable = true
-				continue
-			}
-			if word == "ok" || word == "covered" {
-				continue
-			}
-			var named struct {
-				Scanner string `json:"scanner"`
-			}
-			_ = json.Unmarshal(value, &named)
-			note(named.Scanner, word)
-		}
-	}
-	for gap := range gaps {
-		summary.CoverageGaps = append(summary.CoverageGaps, gap)
-	}
-	sort.Slice(summary.CoverageGaps, func(i, j int) bool {
-		a, b := summary.CoverageGaps[i], summary.CoverageGaps[j]
-		if a.Scanner != b.Scanner {
-			return a.Scanner < b.Scanner
-		}
-		return a.Status < b.Status
-	})
+	summary.readCoverage(members)
 	if len(summary.CoverageGaps) > maxScanFailures {
-		other += len(summary.CoverageGaps) - maxScanFailures
+		summary.CoverageOther += len(summary.CoverageGaps) - maxScanFailures
 		summary.CoverageGaps = summary.CoverageGaps[:maxScanFailures]
 	}
-	summary.CoverageOther = other
 	if raw, present := members["private_npm_filter"]; present {
 		var pf struct {
 			Filtered *bool `json:"filtered"`
@@ -616,25 +536,108 @@ func RenderReportScan(doc ReportScan) ([]string, error) {
 			}
 			lines = append(lines, fmt.Sprintf("%scritical findings: %s; detail: %s", scanLinePrefix, strings.Join(parts, ", "), detail))
 		}
-		gaps := make([]string, 0, len(s.CoverageGaps)+1)
-		for _, g := range s.CoverageGaps {
-			gaps = append(gaps, g.Scanner+" "+g.Status)
-		}
-		if s.CoverageOther > 0 {
-			gaps = append(gaps, fmt.Sprintf("%d other", s.CoverageOther))
-		}
-		if s.CoverageUnreadable && len(gaps) == 0 {
-			lines = append(lines, scanLinePrefix+"scanner coverage could not be read; that coverage is unknown")
-		} else if len(gaps) > 0 {
-			rest := ""
-			if s.CoverageUnreadable {
-				rest = "; the rest of it could not be read"
-			}
-			lines = append(lines, fmt.Sprintf("%sscanner coverage: %s%s; that coverage is missing", scanLinePrefix, strings.Join(gaps, ", "), rest))
+		if warning := s.coverageWarning(); warning != "" {
+			lines = append(lines, scanLinePrefix+warning)
 		}
 	}
 	if !doc.LockfilePublished {
 		lines = append(lines, scanLinePrefix+"the lockfile it read is not the one this command published")
 	}
 	return lines, nil
+}
+
+// PreflightCoverage reads only the two coverage sections. The legacy gate
+// decides criticals separately and lists all gaps. Only the persisted npm
+// report bounds the number of named gaps.
+func PreflightCoverage(raw []byte) (string, error) {
+	members, err := strictjson.ParseObject(raw)
+	if err != nil {
+		return "", err
+	}
+	var s ScanSummary
+	s.readCoverage(members)
+	return s.coverageWarning(), nil
+}
+
+func (summary *ScanSummary) readCoverage(members map[string]json.RawMessage) {
+	gaps := map[ScanGap]bool{}
+	other := 0
+	note := func(name, status string) {
+		switch {
+		case scannerName.MatchString(name) && ScanStatuses[status]:
+			gaps[ScanGap{Scanner: name, Status: status}] = true
+		default:
+			other++
+		}
+	}
+	// A missing status means ok. An explicit non-string means unreadable.
+	read := func(name string, raw json.RawMessage, ecosystem bool) {
+		var row map[string]json.RawMessage
+		if json.Unmarshal(raw, &row) != nil || row == nil {
+			summary.CoverageUnreadable = true
+			return
+		}
+		value, present := row["status"]
+		if !present {
+			return
+		}
+		word, ok := decodeStrictString(value)
+		if !ok {
+			summary.CoverageUnreadable = true
+			return
+		}
+		if word == "ok" || (ecosystem && word == "covered") {
+			return
+		}
+		if ecosystem {
+			name, _ = decodeStrictString(row["scanner"])
+		}
+		note(name, word)
+	}
+	var tools map[string]json.RawMessage
+	if json.Unmarshal(members["tool_status"], &tools) != nil || tools == nil {
+		summary.CoverageUnreadable = true
+	}
+	for name, row := range tools {
+		read(name, row, false)
+	}
+	var audits []json.RawMessage
+	if json.Unmarshal(members["ecosystem_audits"], &audits) != nil || audits == nil {
+		summary.CoverageUnreadable = true
+	}
+	for _, row := range audits {
+		read("", row, true)
+	}
+	for gap := range gaps {
+		summary.CoverageGaps = append(summary.CoverageGaps, gap)
+	}
+	sort.Slice(summary.CoverageGaps, func(i, j int) bool {
+		a, b := summary.CoverageGaps[i], summary.CoverageGaps[j]
+		if a.Scanner != b.Scanner {
+			return a.Scanner < b.Scanner
+		}
+		return a.Status < b.Status
+	})
+	summary.CoverageOther = other
+}
+
+func (s ScanSummary) coverageWarning() string {
+	gaps := make([]string, 0, len(s.CoverageGaps)+1)
+	for _, g := range s.CoverageGaps {
+		gaps = append(gaps, g.Scanner+" "+g.Status)
+	}
+	if s.CoverageOther > 0 {
+		gaps = append(gaps, fmt.Sprintf("%d other", s.CoverageOther))
+	}
+	if s.CoverageUnreadable && len(gaps) == 0 {
+		return "scanner coverage could not be read; that coverage is unknown"
+	}
+	if len(gaps) > 0 {
+		rest := ""
+		if s.CoverageUnreadable {
+			rest = "; the rest of it could not be read"
+		}
+		return fmt.Sprintf("scanner coverage: %s%s; that coverage is missing", strings.Join(gaps, ", "), rest)
+	}
+	return ""
 }

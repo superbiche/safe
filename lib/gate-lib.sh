@@ -3242,7 +3242,7 @@ safe_gate_scan_project() {
     safe_gate_tty_printf '%s\n' "${scan_output}"
   fi
 
-  local critical=0 broken="" coverage="" coverage_unreadable=false have_verdict=0 scope="" scoped="" other_critical=0 other_ecosystems=""
+  local critical=0 coverage="" have_verdict=0 scope="" scoped="" other_critical=0 other_ecosystems=""
   # Non-empty is not the same as readable. Against a truncated or malformed
   # document every jq expression below falls back to its default, and a
   # defaulted 0 criticals with no broken scanners is indistinguishable from
@@ -3271,30 +3271,10 @@ safe_gate_scan_project() {
         other_ecosystems="${BASH_REMATCH[3]}"
       fi
     fi
-    # Coverage is read the producer's way (ticket 1695), as the project lane reads the same document: a scanner whose status is not "ok" (on an
-    # ecosystem audit row, nor "covered": an enclosing workspace root's audit covers that member) did not give its whole coverage, whatever its
-    # note says, and no note is read (a note is written for people). The status word is kept from a closed list and the scanner's name only
-    # when it reads as a name; anything else is counted. A section that is absent or cannot be read is coverage nobody can read, not zero gaps.
-    # A tool the scan went without under --allow-missing-tools (status "skipped") is a gap like the others: said in the same line.
-    coverage="$(jq -r '
-      def sname: type == "string" and test("\\A[a-z][a-z0-9._-]{0,31}\\z");
-      def sstatus: type == "string" and IN("partial", "skipped", "unavailable", "error", "unsupported");
-      def word: if type != "object" then null elif (has("status") | not) then "ok" elif (.status | type) == "string" then .status else null end;
-      (if (.tool_status | type) != "object" then {u: true, g: []}
-       else {u: ([.tool_status[] | word | select(. == null)] | length > 0),
-             g: [.tool_status | to_entries[] | {s: .key, w: (.value | word)} | select(.w != null and .w != "ok")]} end) as $t
-      | (if (.ecosystem_audits | type) != "array" then {u: true, g: []}
-         else {u: ([.ecosystem_audits[] | word | select(. == null)] | length > 0),
-               g: [.ecosystem_audits[] | {s: (if type == "object" then .scanner else null end), w: word}
-                   | select(.w != null and .w != "ok" and .w != "covered")]} end) as $e
-      | ($t.g + $e.g) as $all
-      | ([$all[] | select((.s | sname) and (.w | sstatus))] | unique | sort_by(.s, .w) | map(.s + " " + .w)) as $named
-      | ([$all[] | select(((.s | sname) and (.w | sstatus)) | not)] | length) as $other
-      | (($named + (if $other > 0 then ["\($other) other"] else [] end)) | join(", ")) + "\t" + (($t.u or $e.u) | tostring)
-    ' "${result_file}" 2>/dev/null)" || coverage=$'\ttrue'
-    [[ "${coverage}" == *$'\t'* ]] || coverage=$'\ttrue'
-    broken="${coverage%%$'\t'*}"
-    coverage_unreadable="${coverage##*$'\t'}"
+    # Both install paths use the same status reader. This is diagnostic only.
+    if (( scan_status == 0 && critical == 0 )) && [[ -n "${SAFE_DIR:-}" ]]; then
+      coverage="$("${SAFE_DIR}/safe-core" project-scan-coverage --result "${result_file}" 2>/dev/null)" || coverage=""
+    fi
   fi
   rm -f "${result_file}"
 
@@ -3327,12 +3307,11 @@ safe_gate_scan_project() {
     fi
     # A scanner that broke, or gave only part of its coverage, does not stop an install — the documented policy is that non-critical scan
     # failures warn and continue — but it is never silent: what was not checked is said out loud, in one line.
-    if [[ -n "${broken}" ]]; then
-      local rest=""
-      [[ "${coverage_unreadable}" != true ]] || rest="; the rest of it could not be read"
-      safe_gate_err "safe install: scanner coverage: ${broken}${rest}; that coverage is missing — safe doctor"
-    elif [[ "${coverage_unreadable}" == true ]]; then
-      safe_gate_err "safe install: scanner coverage could not be read; that coverage is unknown — safe doctor"
+    if [[ "${coverage}" != ok ]]; then
+      if [[ "${coverage}" != "scanner coverage"* || "${coverage}" == *[[:cntrl:]]* ]]; then
+        coverage="scanner coverage could not be read; that coverage is unknown"
+      fi
+      safe_gate_err "safe install: ${coverage} — safe doctor"
     fi
     return 0
   fi

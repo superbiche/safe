@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The install preflight and npm project reports share one scanner coverage reader. A null status now appears as unreadable coverage in both paths. The preflight reports unknown coverage if the reader fails or the scan result exceeds 16 MiB. Critical counts and install decisions are unchanged.
+
 ## 1.80.0 - 2026-12-12
 
 - Upgrading to this release requires no configuration changes.

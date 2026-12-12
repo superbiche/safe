@@ -312,16 +312,20 @@ runs. A projection that still carries a critical keeps the 102 refusal (a
 partial remediation does not pass), and the operator's terminal keeps its
 prompt.
 
-A scanner that ran
-and failed, or gave only part of its coverage, does not stop the install, and it is named in a warning rather than
-passing silently: the install proceeds, but what was not checked is said out
-loud, in one line read from each scanner's status (never from its note): every
-scanner whose status is not `ok` (on an ecosystem audit row, nor `covered`) with
-its status word, a tool the scan went without under `--allow-missing-tools`
-(`skipped`) included — `safe install: scanner coverage: osv-scanner partial,
-syft unavailable; that coverage is missing — safe doctor` — or `scanner coverage
-could not be read; that coverage is unknown` when the document's coverage
-sections cannot be read.
+A failed or partial scanner produces a warning. The install can still
+proceed when the verdict permits it. The preflight and the npm project
+lane read the same status fields in Go. Both ignore free-text notes and
+recognize `covered` on a workspace member whose root supplied the audit.
+The preflight lists every recognized gap once, including skipped tools.
+It counts unrecognized names and statuses as `other`.
+
+```text
+safe install: scanner coverage: osv-scanner partial, syft unavailable; that coverage is missing — safe doctor
+```
+
+A missing or unreadable coverage section makes coverage unknown. The same
+warning applies if the coverage reader is unavailable or the result exceeds
+its 16 MiB limit. The preflight reads critical counts separately.
 
 A scan that produced **no verdict at all** is different, and it is one terminus
 whatever the cause (ruled 2026-11-17): the scan failed outright (a non-zero exit

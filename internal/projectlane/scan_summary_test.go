@@ -396,3 +396,40 @@ func TestParseReportScanStrictlyRejectsInvalidDocuments(t *testing.T) {
 		}
 	}
 }
+
+func TestPreflightCoverage(t *testing.T) {
+	for name, tc := range map[string]struct{ raw, want string }{
+		"clean":       {`{"tool_status":{"a":{},"b":{"status":"ok","note":"failure"}},"ecosystem_audits":[{"status":"covered"}]}`, ""},
+		"missing":     {`{}`, "scanner coverage could not be read; that coverage is unknown"},
+		"null status": {`{"tool_status":{"a":{"status":null}},"ecosystem_audits":[]}`, "scanner coverage could not be read; that coverage is unknown"},
+		"mixed":       {`{"tool_status":{"a":{"status":"partial"},"b":{"status":23}},"ecosystem_audits":[{"scanner":"a","status":"partial"}]}`, "scanner coverage: a partial; the rest of it could not be read; that coverage is missing"},
+		"sorted":      {`{"tool_status":{"z":{"status":"unsupported"},"a":{"status":"unavailable"}},"ecosystem_audits":[{"scanner":"a","status":"skipped"},{"scanner":"x","status":"error"}]}`, "scanner coverage: a skipped, a unavailable, x error, z unsupported; that coverage is missing"},
+		"unknown":     {`{"tool_status":{"a":{"status":"covered"},"bad name":{"status":"error"}},"ecosystem_audits":[{"Scanner":"wrong","status":"partial"},{"status":"unknown"}]}`, "scanner coverage: 4 other; that coverage is missing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := PreflightCoverage([]byte(tc.raw))
+			if err != nil || got != tc.want {
+				t.Fatalf("got %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestPreflightListsEveryNamedGapWhileReportStaysBounded(t *testing.T) {
+	tools := map[string]any{}
+	for c := 'a'; c <= 'z'; c++ {
+		tools[string(c)] = map[string]string{"status": "error"}
+	}
+	raw, err := json.Marshal(map[string]any{"tool_status": tools, "ecosystem_audits": []any{}, "audit_totals": map[string]int{"critical": 0}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	warning, err := PreflightCoverage(raw)
+	if err != nil || strings.Count(warning, " error") != 26 {
+		t.Fatalf("%q %v", warning, err)
+	}
+	s, err := ReadScanSummary(raw)
+	if err != nil || len(s.CoverageGaps) != 20 || s.CoverageOther != 6 {
+		t.Fatalf("%+v %v", s, err)
+	}
+}

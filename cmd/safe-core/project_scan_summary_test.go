@@ -206,3 +206,33 @@ func TestProjectScanSummaryRenderMode(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectScanCoverage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "result")
+	for _, tc := range []struct {
+		raw, want string
+		code      int
+	}{
+		{`{"tool_status":{},"ecosystem_audits":[]}`, "ok\n", 0},
+		{`{"tool_status":{"a":{"status":"error","note":"untrusted"}},"ecosystem_audits":[]}`, "scanner coverage: a error; that coverage is missing\n", 0},
+		{`{}`, "scanner coverage could not be read; that coverage is unknown\n", 0},
+		{`{"tool_status":`, "", 3},
+		{`{} {}`, "", 3},
+	} {
+		if err := os.WriteFile(path, []byte(tc.raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		code, out, err := runWithStdin("", "project-scan-coverage", "--result", path)
+		if code != tc.code || out != tc.want || err != "" {
+			t.Fatalf("%d: %q %q", code, out, err)
+		}
+	}
+	for _, args := range [][]string{nil, {"--result"}, {"--result", path, "--render"}, {"--out", path}} {
+		if code, out, _ := runWithStdin("", append([]string{"project-scan-coverage"}, args...)...); code != 2 || out != "" {
+			t.Fatalf("unexpected success: %v", args)
+		}
+	}
+	if code, out, _ := runWithStdin("", "project-scan-coverage", "--result", path+".absent"); code != 3 || out != "" {
+		t.Fatalf("missing file: %d %q", code, out)
+	}
+}
