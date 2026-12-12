@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Signed release updates can use one local mise Go version pinned in `<config>/release-follow-go`. The build stays offline with the system PATH. Without a pin, followers continue to use system Go. See [installation](docs/installation.md#pinning-go-for-signed-release-updates).
+
 - The install preflight and npm project reports share one scanner coverage reader. A null status now appears as unreadable coverage in both paths. The preflight reports unknown coverage if the reader fails or the scan result exceeds 16 MiB. Critical counts and install decisions are unchanged.
 
 ## 1.80.0 - 2026-12-12

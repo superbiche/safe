@@ -37,6 +37,28 @@ later component-only install extends the record instead of narrowing it. The rec
 used by `safe release follow`; it is not a synced artifact and contains no
 signer trust.
 
+### Pinning Go for signed release updates
+
+`safe release follow` starts the signed installer with `PATH=/usr/bin:/bin`.
+By default the build uses system Go. On a host with an older system Go,
+provision one local mise toolchain and put its exact version on one line
+in `<config>/release-follow-go` (for example `1.26.11` followed by LF).
+Keep the file local to that host with mode 0600. The installed dispatcher
+can predate this feature because the incoming archive supplies the installer.
+
+The installer invokes `<home>/.local/share/mise/installs/go/1.26.11/bin/go`
+directly for this example. The pin trusts that local toolchain. It verifies
+the reported version and leaves the system PATH, offline build settings and
+release signer checks intact. No shim, moving alias or arbitrary path is
+accepted. The config directory, pin, version directory, bin directory and
+executable must be owned by the installing user, free of symlinks and
+protected against group and other writes.
+
+An invalid pin or missing compiler stops the update. Correct the pin or
+remove the file to restore system Go. A direct `./install.sh` still uses
+the caller's Go. A dry run of the follower only checks the signed candidate,
+so it does not exercise the compiler.
+
 ## Install Modes
 
 ```bash
@@ -135,7 +157,7 @@ The installer also writes `safe-components` beside the record, in the same unit:
 ## The tools
 
 `install.sh` and `uninstall.sh` run under `/usr/bin:/bin` like the programs: the plain tools they use (`tail`, `install`, `chmod`, `mv`, `jq`, `sed`, ...) are rows of the same list, so a program of that name first on the `PATH` of the session that runs them
-decides nothing of what they write. The caller's `PATH` is read in one function, for the one thing that is the caller's own: the Go toolchain (the first `go` on it that is not safe's own wrapper, run with that
+decides nothing of what they write. For direct installs the caller's `PATH` supplies the Go toolchain (the first `go` on it that is not safe's own wrapper, run with that
 `PATH` so that it finds its compiler and helpers, or its version manager). A machine whose Go is behind a version manager's shim sees no change. The core is built with the Go toolchain and nothing else: `GOFLAGS=-buildvcs=false` (no revision stamping, which would start `git`),
 `CGO_ENABLED=0` (no C compiler), `GOTOOLCHAIN=local`, `GOPROXY=off`, `GOWORK=off` and `GOENV=off` (no download, no workspace, no `go.env` of the caller's), under a cleared environment that keeps `HOME`, `TMPDIR` and
 the three directories a build may be given; the release updater builds the same way, because it runs this script. The core has no module dependency and is standard library only; the one package of it with a cgo path is

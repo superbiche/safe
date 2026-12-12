@@ -201,14 +201,19 @@ The same follow also takes each origin's signed private-registry statement
 
 ## Safe release follow
 
-`safe release follow` owns L7 release verification and installation. A daily
-user timer may invoke it unattended; machine-setup only needs to add that timer
-later. The command fetches the existing origin, selects the highest strict
+`safe release follow` owns L7 release verification and installation. A user
+timer can invoke it unattended. The command fetches the existing origin, selects the highest strict
 `vX.Y.Z` descendant newer than the installed version, verifies its annotated
 OpenPGP tag against the TTY-pinned `follow.signers`, installs the verified
 archive with the recorded installer flags, and checks `safe --version` after
 installation. It never pulls from another host, adds a remote, uses sudo, or
 falls back to the ambient keyring.
+
+If the signed build needs newer Go than the system provides, use a
+[local toolchain pin](installation.md#pinning-go-for-signed-release-updates)
+and keep the service PATH unchanged. A dry run skips the build. After a
+real update, check `safe --version` and the release line in `safe status`.
+
 The origin must be fetchable with no agent and no credentials (anonymous HTTPS url, SSH pushurl is fine).
 
 Signer rotation means adding the new primary fingerprint at a TTY before
