@@ -160,6 +160,35 @@ resolve_real_go() {
   return 1
 }
 
+# Follow runs the new archive's installer with a system-only PATH, including
+# when the installed dispatcher predates this option. The operator can name
+# one local mise version. The pin contains no path, commands or shell syntax.
+follow_go_owned() {
+  local owner mode
+  [[ ! -L "$1" ]] && read -r owner mode < <(stat -c '%u %a' -- "$1") &&
+    [[ "$owner" == "$UID" && "$mode" =~ ^[0-7]{3,4}$ ]] && (( (8#$mode & 022) == 0 ))
+}
+
+select_follow_go() {
+  local pin="$1" version="" root
+  [[ -f "$pin" && -r "$pin" ]] && follow_go_owned "$CONFIG_BASE" && follow_go_owned "$pin" ||
+    die "release-follow-go: require an owned, non-symlink file and config directory without group or other write access: $pin"
+  # Compare exact bytes as well: read ignores NUL and stops at the first LF.
+  IFS= read -r -n 40 version < "$pin" &&
+    [[ "$version" =~ ^1\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] &&
+    cmp -s -- "$pin" <(printf '%s\n' "$version") ||
+    die "release-follow-go: write one exact Go version (1.MINOR.PATCH and a newline) to $pin or remove the pin to use system Go"
+  root="$ROOT_home/.local/share/mise/installs/go/$version"
+  GO_BIN="$root/bin/go"
+  [[ -f "$GO_BIN" && -x "$GO_BIN" && "$(realpath -e -- "$GO_BIN")" == "$GO_BIN" ]] &&
+    follow_go_owned "$root" && follow_go_owned "$root/bin" && follow_go_owned "$GO_BIN" ||
+    die "release-follow-go: provision the owned, non-symlink mise toolchain at $root or correct $pin"
+  if LC_ALL=C sed -n '2p;2q' -- "$GO_BIN" | LC_ALL=C grep -qxF -- '# safe-gate-wrapper v1 tool=go'; then
+    die "release-follow-go: expected the compiler instead of a safe wrapper at $GO_BIN"
+  fi
+  GO_FOLLOW_VERSION="$version"
+}
+
 # BEGIN roots-layout (the same text in install.sh and uninstall.sh; tests/contract/drift.sh holds the two copies identical)
 # The layout this run works on (ticket 1682, B2): the roots come from ARGUMENTS and from the passwd home of the user running this script, never from the environment. A caller's HOME
 # that is not that passwd home is refused unless --home-dir names the home; a root variable that is set and EQUALS what is chosen has no effect (the release updater of older releases
@@ -596,7 +625,18 @@ commit_staged() {
   STAGED=()
 }
 command -v jq >/dev/null 2>&1 || die "missing dependency: jq"
-GO_BIN="$(resolve_real_go)" || die "missing dependency: go"
+GO_BUILD_ENV=(GOENV=off GOTOOLCHAIN=local GOWORK=off GOPROXY=off GOFLAGS=-buildvcs=false CGO_ENABLED=0)
+GO_FOLLOW_PIN=""
+if [[ -n "${SAFE_RELEASE_FOLLOW_CHECKOUT:-}" && -n "${SAFE_RELEASE_FOLLOW_FLAGS_JSON:-}" &&
+      ( -e "$CONFIG_BASE/release-follow-go" || -L "$CONFIG_BASE/release-follow-go" ) ]]; then
+  GO_FOLLOW_PIN="$CONFIG_BASE/release-follow-go"
+  select_follow_go "$GO_FOLLOW_PIN"
+  _reported_go="$(env -i HOME="$ROOT_home" PATH="$SAFE_SYSTEM_PATH" "${GO_BUILD_ENV[@]}" "$GO_BIN" env GOVERSION)" &&
+    [[ "$_reported_go" == "go$GO_FOLLOW_VERSION" ]] ||
+    die "release-follow-go: $GO_BIN must report go$GO_FOLLOW_VERSION, check the installed version or correct $GO_FOLLOW_PIN"
+else
+  GO_BIN="$(resolve_real_go)" || die "missing dependency: go"
+fi
 
 for script in "$REPO_DIR/bin/safe" "$REPO_DIR/bin/safe-run" "$REPO_DIR/bin/safe-audit"; do
   [[ -f "$script" ]] || die "missing source file: $script"
@@ -1348,19 +1388,19 @@ safe_core_version="$(tr -d '[:space:]' < "$REPO_DIR/VERSION")"
 if [[ -n "$ARG_GO_CACHE" ]]; then GO_CACHE_BUILD="$ARG_GO_CACHE/build"; GO_CACHE_MOD="$ARG_GO_CACHE/mod"; GO_CACHE_PATH="$ARG_GO_CACHE/path"
 else GO_CACHE_BUILD="$ROOT_home/.cache/go-build"; GO_CACHE_MOD="$ROOT_home/go/pkg/mod"; GO_CACHE_PATH="$ROOT_home/go"; fi
 GO_TMP="$(mktemp -d "$BIN_DIR/.safe-go-tmp.XXXXXX")" || die "cannot allocate the build scratch beside $BIN_DIR"
-GO_BUILD_ENV=(GOENV=off GOTOOLCHAIN=local GOWORK=off GOPROXY=off GOFLAGS=-buildvcs=false CGO_ENABLED=0)
 if ! (
   cd "$REPO_DIR"
   # The build caches decide what the core is made of, so no variable of the caller names them (ticket 1682, B3): the record's home by default, `--go-cache-dir` for another place (the
-  # updater and the suites pass theirs). Its scratch is a directory this run made beside the destination, never the caller's TMPDIR. The Go tool itself is the caller's own (its PATH).
+  # updater and the suites pass theirs). Its scratch is a directory this run made beside the destination, never the caller's TMPDIR.
   _caller_path=""
   safe_caller_path _caller_path
+  [[ -z "$GO_FOLLOW_PIN" ]] || _caller_path="$SAFE_SYSTEM_PATH"
   env -i HOME="$ROOT_home" PATH="$_caller_path" TMPDIR="$GO_TMP" \
     GOCACHE="$GO_CACHE_BUILD" GOMODCACHE="$GO_CACHE_MOD" GOPATH="$GO_CACHE_PATH" \
     "${GO_BUILD_ENV[@]}" "$GO_BIN" build -trimpath -ldflags "-X main.version=$safe_core_version" \
     -o "$SAFE_CORE_BUILD" ./cmd/safe-core
 ); then
-  die "safe-core build failed (the build runs offline, with the local toolchain only: GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-buildvcs=false CGO_ENABLED=0; the core has no module dependency, so a message above about a module or a toolchain it would have downloaded means go.mod asks for a newer Go than $GO_BIN)"
+  die "${GO_FOLLOW_PIN:+release-follow-go: check $GO_FOLLOW_PIN. }safe-core build failed (the build runs offline, with the local toolchain only: GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-buildvcs=false CGO_ENABLED=0; the core has no module dependency, so a message above about a module or a toolchain it would have downloaded means go.mod asks for a newer Go than $GO_BIN)"
 fi
 # The dispatcher loads its library from beside itself and nothing else, and both are written by this run, by the same renames.
 stage_file 0644 "$REPO_DIR/lib/gate-lib.sh" "$GATE_LIB_TARGET"
