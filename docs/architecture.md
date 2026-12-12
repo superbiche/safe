@@ -393,7 +393,7 @@ defined once in `tests/lib/lane_auditor_shapes.json`, and every stand-in a suite
 | `lane-revoke` | the identities adverse evidence touches, with whether the operator's own authority cleared every adverse signal (`own_cleared`) | `safe_gate_project_lane_revoke` (its reading of `.revoked`) |
 | `package-audit <spec> --gate install --op install` | a named root, after a verified publication | its exit, and the receipt it leaves (`safe_gate_project_lane_receipt`) |
 | `package-audit <spec> --ecosystem npm --json` | the audit `safe-run host-allow add` runs before it writes (closed stdin, no initialisation) | `safe-run host-allow review` and the grant's preflight (`.verdict`, `.warn_causes`, `.block`, `.resolved_versions`) |
-| `repo-audit . --deps-only --result-out` | the project, after a verified publication | `safe_gate_project_lane_scan_report` (its exit status, then `safe-core project-scan-summary`) |
+| `repo-audit . --deps-only --result-out` | the project, after a verified publication | `safe_gate_project_lane_scan_report` (`safe-core project-scan-summary` on success, `safe-core project-scan-incomplete` on failure or reader timeout) |
 | `record-installed`, `safe-run` host-allow | an answer the operator gave at a terminal (a closure confirmation of an unnamed dependency included) | the stores the gate reads back (the follower's ledger, `closure_allowances`, is read by the project lane alone); refuse in an agent session |
 
 The Socket entry answers `schema_version`, `roots`, `cached_blocks` and `cache_gap`. The request carries what the reader is asked (`roots` and

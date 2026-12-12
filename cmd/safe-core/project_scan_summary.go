@@ -5,16 +5,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"syscall"
 
 	"github.com/superbiche/safe/internal/projectlane"
 )
 
-// project-scan-summary reads the result document of the project scan and prints the summary a report may keep (counts per ecosystem of
-// the known set, scanner names), never the scan's free text; or assembles the ReportScan document for the project lane (--out) and
-// prints its bounded stderr report lines; or strictly validates and renders a ReportScan document from stdin (--render). Exits 0 on
-// success, 3 when a document cannot be read/written or fails validation, 2 for usage.
-const projectScanSummaryUsage = "safe-core: usage: safe-core project-scan-summary --result <file> | safe-core project-scan-summary --out <file> (--result <file> | --reason <reason>) (--lockfile-published <true|false> | --judged <file> --before <digest> --after <digest>) | safe-core project-scan-summary --render"
+// The failure path must run independently of the bounded result reader. It
+// never touches the scan result, even if the reader timed out before opening it.
+const projectScanSummaryUsage = "safe-core: usage: project-scan-summary --result <file> | project-scan-summary --render | (project-scan-summary --result <file> | project-scan-incomplete --reason <reason>) --out <file> --judged <file> --before <digest> --after <digest>"
 
 const (
 	scanFileLimit   = 16 << 20
@@ -50,21 +49,23 @@ func readScanFile(path string) ([]byte, scanFileError) {
 	return raw, scanFileOK
 }
 
+// Publish a complete document once in the command's private scratch. A
+// pre-existing output (including a link) must never be opened or truncated.
 func writeScanFile(path string, content []byte) error {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600)
+	file, err := os.CreateTemp(filepath.Dir(path), ".scan-*")
 	if err != nil {
 		return err
 	}
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		_ = file.Close()
-		return fmt.Errorf("not a regular file")
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(content)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
 	}
-	if _, err := file.Write(content); err != nil {
-		_ = file.Close()
-		return err
+	if closeErr != nil {
+		return closeErr
 	}
-	return file.Close()
+	return os.Link(file.Name(), path)
 }
 
 func projectScanSummary(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -72,6 +73,8 @@ func projectScanSummary(args []string, stdin io.Reader, stdout, stderr io.Writer
 		fmt.Fprintln(stderr, projectScanSummaryUsage)
 		return 2
 	}
+	incomplete := args[0] == "project-scan-incomplete"
+	args = args[1:]
 	values := map[string]string{}
 	render := false
 	for i := 0; i < len(args); i++ {
@@ -81,7 +84,7 @@ func projectScanSummary(args []string, stdin io.Reader, stdout, stderr io.Writer
 				return usage()
 			}
 			render = true
-		case "--result", "--out", "--reason", "--lockfile-published", "--judged":
+		case "--result", "--out", "--reason", "--judged":
 			if i+1 >= len(args) || args[i+1] == "" {
 				return usage()
 			}
@@ -105,7 +108,7 @@ func projectScanSummary(args []string, stdin io.Reader, stdout, stderr io.Writer
 	}
 
 	if render {
-		if len(values) != 0 {
+		if incomplete || len(values) != 0 {
 			return usage()
 		}
 		raw, err := io.ReadAll(io.LimitReader(stdin, scanRenderLimit+1))
@@ -136,7 +139,7 @@ func projectScanSummary(args []string, stdin io.Reader, stdout, stderr io.Writer
 	if outPath, hasOut := values["--out"]; hasOut {
 		resultPath, hasResult := values["--result"]
 		reason, hasReason := values["--reason"]
-		if hasResult == hasReason {
+		if hasResult == hasReason || hasReason != incomplete || len(values) != 5 || values["--judged"] == "" {
 			return usage()
 		}
 		if hasReason {
@@ -144,27 +147,8 @@ func projectScanSummary(args []string, stdin io.Reader, stdout, stderr io.Writer
 				return usage()
 			}
 		}
-		pubStr, hasPub := values["--lockfile-published"]
-		judgedPath, hasJudged := values["--judged"]
-		before, hasBefore := values["--before"]
-		after, hasAfter := values["--after"]
-		var published bool
-		switch {
-		case hasPub && !hasJudged && !hasBefore && !hasAfter:
-			switch pubStr {
-			case "true":
-				published = true
-			case "false":
-				published = false
-			default:
-				return usage()
-			}
-		case !hasPub && hasJudged && hasBefore && hasAfter:
-			judgedRaw, _ := readScanFile(judgedPath)
-			published = projectlane.LockfilePublished(judgedRaw, before, after)
-		default:
-			return usage()
-		}
+		judgedRaw, _ := readScanFile(values["--judged"])
+		published := projectlane.LockfilePublished(judgedRaw, values["--before"], values["--after"])
 		var rawResult []byte
 		if hasResult {
 			if raw, ferr := readScanFile(resultPath); ferr == scanFileOK {
@@ -196,7 +180,7 @@ func projectScanSummary(args []string, stdin io.Reader, stdout, stderr io.Writer
 	}
 
 	resultPath, hasResult := values["--result"]
-	if !hasResult || len(values) != 1 {
+	if incomplete || !hasResult || len(values) != 1 {
 		return usage()
 	}
 	raw, ferr := readScanFile(resultPath)

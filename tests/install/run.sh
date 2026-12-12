@@ -12270,10 +12270,12 @@ case_project_lane_scan_the_summary_reader_runs_under_a_bound() {
   skip_lockdiff_case "$FUNCNAME" || return
   scan_prepare "lane-scan-stalled-reader"
   local started=${SECONDS}
-  SAFE_CORE_SLEEP_SUB=project-scan-summary SAFE_CORE_SLEEP=60 scan_run
+  SAFE_AUDIT_SCAN_TOUCH_LOCKFILE=1 SAFE_CORE_SLEEP_SUB=project-scan-summary SAFE_CORE_SLEEP=60 scan_run
   assert_status 0 "$FUNCNAME" || return
   (( SECONDS - started < 50 )) || { fail "$FUNCNAME: the command waited $(( SECONDS - started )) s for a reader that stalled"; return; }
   assert_err_contains_fragment "${SCAN_LINE} did not complete (it left no readable result); the project's other ecosystems were not reported" "$FUNCNAME" || return
+  [[ "$(report_jq '[.scan.status, .scan.reason, .scan.lockfile_published] | join(" ")')" == "not_completed no_result false" ]] || { fail "$FUNCNAME: the report lost the timeout or lockfile change"; return; }
+  assert_err_contains_fragment "${SCAN_LINE} the lockfile it read is not the one this command published" "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
 

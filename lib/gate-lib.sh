@@ -9333,7 +9333,7 @@ safe_gate_project_lane_scripts_report() {
 # printed after the command and published for asynchronous follow-up; it no longer asks anything at install time"). It runs only after
 # a verified publication (a lockfile-only one included), after the project lock is released, bounded in time, and it reads the scan's
 # RESULT DOCUMENT, never its output (safe-core project-scan-summary). It decides nothing, asks nothing and never changes the command's
-# status: every way it can end is a line of at most three, or a code in the document. The scanner is the auditor beside the dispatcher,
+# status: every way it can end is at most four lines, or a code in the document. The scanner is the auditor beside the dispatcher,
 # never one an environment variable names. $1 nothing; reads SAFE_GATE_LANE_SCRATCH, SAFE_GATE_LANE_CORE, SAFE_GATE_LANE_FACT_PROJECT.
 safe_gate_project_lane_scan_deadline() {
   printf '%s' "$(safe_gate_leash_override 60)"
@@ -9400,13 +9400,16 @@ safe_gate_project_lane_scan_report() {
   after="$(safe_gate_project_lane_scan_digest "${project}")"
   rm -f -- "${dir}/scan.json" 2>/dev/null || true
   ! command -v timeout >/dev/null 2>&1 || runner=(timeout --kill-after=2s 20s)
-  args=(project-scan-summary --out "${dir}/scan.json" --judged "${dir}/judged.json" --before "${before}" --after "${after}")
-  if [[ -n "${reason}" ]]; then
-    args+=(--reason "${reason}")
-  else
-    args+=(--result "${result}")
+  args=(--out "${dir}/scan.json" --judged "${dir}/judged.json" --before "${before}" --after "${after}")
+  if [[ -z "${reason}" ]]; then
+    lines="$("${runner[@]}" "${core}" project-scan-summary --result "${result}" "${args[@]}" </dev/null 2>/dev/null)" || reason=no_result
   fi
-  lines="$("${runner[@]}" "${core}" "${args[@]}" </dev/null 2>/dev/null)" || core_rc=$?
+  if [[ -n "${reason}" ]]; then
+    # The result reader may have timed out after writing its document. Discard
+    # it and record the failure independently, including any lockfile change.
+    rm -f -- "${dir}/scan.json" 2>/dev/null || true
+    lines="$("${runner[@]}" "${core}" project-scan-incomplete --reason "${reason}" "${args[@]}" </dev/null 2>/dev/null)" || core_rc=$?
+  fi
   if (( core_rc == 0 )) && [[ -f "${dir}/scan.json" && ! -L "${dir}/scan.json" ]]; then
     if [[ -n "${lines}" ]]; then
       while IFS= read -r line; do
@@ -9432,9 +9435,6 @@ safe_gate_project_lane_scan_report() {
       return 0
     fi
     rm -f -- "${dir}/scan.json" 2>/dev/null || true
-  elif [[ -z "${reason}" ]] && (( core_rc == 124 || core_rc == 137 )); then
-    safe_gate_err "safe: project lane: project scan: did not complete (it left no readable result); the project's other ecosystems were not reported"
-    return 0
   fi
   safe_gate_err "safe: project lane: project scan: its summary could not be read; the project's other ecosystems were not reported"
   return 0

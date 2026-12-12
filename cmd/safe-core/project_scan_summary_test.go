@@ -137,15 +137,23 @@ func TestProjectScanSummaryOutModeAssemblesAndRenders(t *testing.T) {
 		t.Fatalf("scan-missing.json = %s", string(missingBytes))
 	}
 
-	// Explicit --reason with --lockfile-published
+	// Incomplete scans use the same digest comparison without opening the result.
 	outReason := filepath.Join(dir, "scan-reason.json")
-	code, stdout, stderr = runWithStdin("", "project-scan-summary", "--out", outReason, "--reason", "no_audit", "--lockfile-published", "true")
+	code, stdout, stderr = runWithStdin("", "project-scan-incomplete", "--out", outReason, "--reason", "no_audit", "--judged", judged, "--before", digest, "--after", digest)
 	if code != 0 || stderr != "" {
 		t.Fatalf("reason mode: code %d, stderr %q", code, stderr)
 	}
 	wantReason := "safe: project lane: project scan: did not complete (the scanner beside safe is not installed); the project's other ecosystems were not reported\n"
 	if stdout != wantReason {
 		t.Fatalf("reason stdout:\n%s\nwant:\n%s", stdout, wantReason)
+	}
+
+	// A failed publication cannot replace a document that already exists.
+	if code, _, _ := runWithStdin("", "project-scan-incomplete", "--out", out, "--reason", "failed", "--judged", judged, "--before", digest, "--after", "absent"); code != 3 {
+		t.Fatalf("existing output: code %d, want 3", code)
+	}
+	if got, err := os.ReadFile(out); err != nil || string(got) != string(docBytes) {
+		t.Fatal("existing report changed")
 	}
 
 	// Refuses symlink as --out target
@@ -157,7 +165,7 @@ func TestProjectScanSummaryOutModeAssemblesAndRenders(t *testing.T) {
 	if err := os.Symlink(target, outLink); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, _ := runWithStdin("", "project-scan-summary", "--out", outLink, "--reason", "failed", "--lockfile-published", "true"); code != 3 {
+	if code, _, _ := runWithStdin("", "project-scan-incomplete", "--out", outLink, "--reason", "failed", "--judged", judged, "--before", digest, "--after", digest); code != 3 {
 		t.Fatalf("symlink --out: code %d, want 3", code)
 	}
 	if got, _ := os.ReadFile(target); string(got) != "keep" {
@@ -184,14 +192,14 @@ func TestProjectScanSummaryRenderMode(t *testing.T) {
 
 	// Usage rejections across modes
 	for name, args := range map[string][]string{
-		"render with result":  {"project-scan-summary", "--render", "--result", "/tmp/x"},
-		"out without source":  {"project-scan-summary", "--out", "/tmp/x", "--lockfile-published", "true"},
-		"out with both":       {"project-scan-summary", "--out", "/tmp/x", "--result", "/tmp/r", "--reason", "failed", "--lockfile-published", "true"},
-		"out bad reason":      {"project-scan-summary", "--out", "/tmp/x", "--reason", "bogus", "--lockfile-published", "true"},
-		"out bad published":   {"project-scan-summary", "--out", "/tmp/x", "--reason", "failed", "--lockfile-published", "yes"},
-		"out partial judged":  {"project-scan-summary", "--out", "/tmp/x", "--reason", "failed", "--judged", "/tmp/j"},
-		"out mixed pub modes": {"project-scan-summary", "--out", "/tmp/x", "--reason", "failed", "--lockfile-published", "true", "--judged", "/tmp/j", "--before", "a", "--after", "b"},
-		"unknown flag":        {"project-scan-summary", "--bogus"},
+		"render with result":     {"project-scan-summary", "--render", "--result", "/tmp/x"},
+		"out without source":     {"project-scan-summary", "--out", "/tmp/x"},
+		"out with both":          {"project-scan-summary", "--out", "/tmp/x", "--result", "/tmp/r", "--reason", "failed"},
+		"out bad reason":         {"project-scan-incomplete", "--out", "/tmp/x", "--reason", "bogus", "--judged", "/tmp/j", "--before", "a", "--after", "b"},
+		"out partial judged":     {"project-scan-incomplete", "--out", "/tmp/x", "--reason", "failed", "--judged", "/tmp/j"},
+		"result in failure path": {"project-scan-incomplete", "--result", "/tmp/r"},
+		"reason in reader":       {"project-scan-summary", "--out", "/tmp/x", "--reason", "failed", "--judged", "/tmp/j", "--before", "a", "--after", "b"},
+		"unknown flag":           {"project-scan-summary", "--bogus"},
 	} {
 		if code, _, _ := runWithStdin("", args...); code != 2 {
 			t.Errorf("%s: code %d, want 2", name, code)
