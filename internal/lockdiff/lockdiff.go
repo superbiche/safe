@@ -156,12 +156,30 @@ func LoadRecordsAnyVersion(path string, registryHosts []string) ([]Record, error
 	return loadRecords(path, registryHosts, true)
 }
 
+// ParseRecords reads the .packages map of an npm lockfileVersion 2 or 3 from
+// exact bytes, returning the validated records and declared lockfileVersion.
+func ParseRecords(data []byte, label string, registryHosts []string) ([]Record, int64, error) {
+	entries, version, err := readPackagesMapBytes(data, label, false)
+	if err != nil {
+		return nil, 0, err
+	}
+	records, err := parseRecordsFromEntries(entries, label, registryHosts)
+	if err != nil {
+		return nil, 0, err
+	}
+	return records, version, nil
+}
+
 func loadRecords(path string, registryHosts []string, anyVersion bool) ([]Record, error) {
-	allowedRegistryHosts := registryHostSet(registryHosts)
-	entries, err := readPackagesMap(path, anyVersion)
+	entries, _, err := readPackagesMap(path, anyVersion)
 	if err != nil {
 		return nil, err
 	}
+	return parseRecordsFromEntries(entries, path, registryHosts)
+}
+
+func parseRecordsFromEntries(entries map[string]json.RawMessage, path string, registryHosts []string) ([]Record, error) {
+	allowedRegistryHosts := registryHostSet(registryHosts)
 
 	loaded := make([]Record, 0, len(entries))
 	for key, raw := range entries {
@@ -496,74 +514,77 @@ func CheckEntry(raw json.RawMessage) error {
 
 // readPackagesMap reads and checks the lockfile document and returns its
 // .packages map, the one reading every loader here shares.
-func readPackagesMap(path string, anyVersion bool) (map[string]json.RawMessage, error) {
+func readPackagesMap(path string, anyVersion bool) (map[string]json.RawMessage, int64, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read %q: %w", path, err)
+		return nil, 0, fmt.Errorf("read %q: %w", path, err)
 	}
+	return readPackagesMapBytes(data, path, anyVersion)
+}
 
+func readPackagesMapBytes(data []byte, path string, anyVersion bool) (map[string]json.RawMessage, int64, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	var root map[string]json.RawMessage
 	if err := decoder.Decode(&root); err != nil {
-		return nil, fmt.Errorf("parse %q: invalid JSON: %w", path, err)
+		return nil, 0, fmt.Errorf("parse %q: invalid JSON: %w", path, err)
 	}
 	if root == nil {
-		return nil, fmt.Errorf("parse %q: lockfile must be a JSON object", path)
+		return nil, 0, fmt.Errorf("parse %q: lockfile must be a JSON object", path)
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err == nil {
-		return nil, fmt.Errorf("parse %q: lockfile contains multiple JSON documents", path)
+		return nil, 0, fmt.Errorf("parse %q: lockfile contains multiple JSON documents", path)
 	} else if err != io.EOF {
-		return nil, fmt.Errorf("parse %q: invalid trailing JSON: %w", path, err)
+		return nil, 0, fmt.Errorf("parse %q: invalid trailing JSON: %w", path, err)
 	}
 
 	// Exact, case-sensitive members (npm reads them so): a repeated member or
 	// a second spelling of one of the document's own fields would let this
 	// reader and npm read two different lockfiles.
 	if err := strictjson.RejectConflictMarkers(data); err != nil {
-		return nil, fmt.Errorf("parse %q: %w", path, err)
+		return nil, 0, fmt.Errorf("parse %q: %w", path, err)
 	}
 	if err := strictjson.ExactDocument(data); err != nil {
-		return nil, fmt.Errorf("parse %q: %w", path, err)
+		return nil, 0, fmt.Errorf("parse %q: %w", path, err)
 	}
 	if err := strictjson.RejectVariants(root, "lockfileVersion", "packages"); err != nil {
-		return nil, fmt.Errorf("parse %q: %w", path, err)
+		return nil, 0, fmt.Errorf("parse %q: %w", path, err)
 	}
 
 	var lockfileVersion int64
 	if !anyVersion {
 		versionRaw, ok := root["lockfileVersion"]
 		if !ok {
-			return nil, fmt.Errorf("parse %q: lockfileVersion is required", path)
+			return nil, 0, fmt.Errorf("parse %q: lockfileVersion is required", path)
 		}
 		if err := json.Unmarshal(versionRaw, &lockfileVersion); err != nil {
-			return nil, fmt.Errorf("parse %q: lockfileVersion must be a number", path)
+			return nil, 0, fmt.Errorf("parse %q: lockfileVersion must be a number", path)
 		}
 		if lockfileVersion == 1 {
-			return nil, fmt.Errorf("parse %q: lockfileVersion 1 is unsupported because it has no .packages map", path)
+			return nil, 0, fmt.Errorf("parse %q: lockfileVersion 1 is unsupported because it has no .packages map", path)
 		}
 		if lockfileVersion != 2 && lockfileVersion != 3 {
-			return nil, fmt.Errorf("parse %q: unsupported lockfileVersion %d (expected 2 or 3)", path, lockfileVersion)
+			return nil, 0, fmt.Errorf("parse %q: unsupported lockfileVersion %d (expected 2 or 3)", path, lockfileVersion)
 		}
 	}
 
 	packagesRaw, ok := root["packages"]
 	if !ok {
-		return nil, fmt.Errorf("parse %q: lockfileVersion %d requires a .packages map", path, lockfileVersion)
+		return nil, 0, fmt.Errorf("parse %q: lockfileVersion %d requires a .packages map", path, lockfileVersion)
 	}
 	var entries map[string]json.RawMessage
 	if err := json.Unmarshal(packagesRaw, &entries); err != nil || entries == nil {
-		return nil, fmt.Errorf("parse %q: .packages must be a JSON object", path)
+		return nil, 0, fmt.Errorf("parse %q: .packages must be a JSON object", path)
 	}
 	// Every entry is held to the exact-name rules, the root and the entries
 	// the loaders below skip (workspace members, anything outside node_modules)
 	// included: what is skipped here is still read by npm.
 	for key, raw := range entries {
 		if err := CheckEntry(raw); err != nil {
-			return nil, fmt.Errorf("parse %q: .packages[%q]: %w", path, key, err)
+			return nil, 0, fmt.Errorf("parse %q: .packages[%q]: %w", path, key, err)
 		}
 	}
-	return entries, nil
+	return entries, lockfileVersion, nil
 }
 
 // LocalPackage is a workspace member or in-project directory a link entry
@@ -586,11 +607,25 @@ func LoadLocalPackagesAnyVersion(path string) ([]LocalPackage, error) {
 	return loadLocalPackages(path, true)
 }
 
-func loadLocalPackages(path string, anyVersion bool) ([]LocalPackage, error) {
-	entries, err := readPackagesMap(path, anyVersion)
+// ParseLocalPackages returns the workspace/local link-target entries from exact
+// lockfile bytes, applying the same validation as LoadLocalPackages.
+func ParseLocalPackages(data []byte, label string) ([]LocalPackage, error) {
+	entries, _, err := readPackagesMapBytes(data, label, false)
 	if err != nil {
 		return nil, err
 	}
+	return parseLocalPackagesFromEntries(entries, label)
+}
+
+func loadLocalPackages(path string, anyVersion bool) ([]LocalPackage, error) {
+	entries, _, err := readPackagesMap(path, anyVersion)
+	if err != nil {
+		return nil, err
+	}
+	return parseLocalPackagesFromEntries(entries, path)
+}
+
+func parseLocalPackagesFromEntries(entries map[string]json.RawMessage, path string) ([]LocalPackage, error) {
 	targets := map[string]struct{}{}
 	for key, raw := range entries {
 		if _, include := packageName(key); !include {

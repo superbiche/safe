@@ -118,6 +118,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "private-trust" {
 		return privateTrust(args[1:], stdin, stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "ci-delta" {
+		return ciDelta(args[1:], stdout, stderr)
+	}
 
 	registryHosts, oldLockfile, newLockfile, ok := lockdiffArgs(args)
 	if !ok {
@@ -144,6 +147,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, projectScriptsUsage)
 		fmt.Fprintln(stderr, projectScanSummaryUsage)
 		fmt.Fprintln(stderr, projectReportUsage)
+		fmt.Fprintln(stderr, ciDeltaUsage)
 		return 2
 	}
 

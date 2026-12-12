@@ -1,0 +1,152 @@
+{
+  "schema_version": 1,
+  "ecosystem": "npm",
+  "base_sha256": "68205d9daad790ed739ed3ef5e9ce25b06e7b631e3b8c8305f5a13c1de2d1a71",
+  "head_sha256": "fdb8f5cb2ea4b27217b2aed47f7cb2706bde4adf72d37830ceef022eca34fd08",
+  "evaluated_at": "2026-01-08T12:00:00Z",
+  "producer": {
+    "name": "synthetic-ci-adapter",
+    "run_id": "run-pmt-npm-v2-001"
+  },
+  "advisory_snapshot": {
+    "base_id": "osv-grype-2026-01-08T12:00:00Z",
+    "head_id": "osv-grype-2026-01-08T12:00:00Z",
+    "captured_at": "2026-01-08T12:00:00Z"
+  },
+  "identities": [
+    {
+      "ecosystem": "npm",
+      "name": "demo-parent",
+      "version": "1.0.0",
+      "published_at": "2025-12-01T00:00:00Z",
+      "signals": {
+        "osv": {
+          "status": "complete",
+          "reason": "",
+          "advisories": [
+            {
+              "id": "DEMO-001",
+              "aliases": [],
+              "severity": "high",
+              "malware": false
+            }
+          ]
+        },
+        "grype": {
+          "status": "complete",
+          "reason": "",
+          "advisories": [
+            {
+              "id": "DEMO-001",
+              "aliases": [],
+              "severity": "high",
+              "malware": false
+            }
+          ]
+        },
+        "socket": {
+          "status": "complete",
+          "reason": "",
+          "finding": "clear",
+          "reasons": []
+        },
+        "blocklist": {
+          "status": "complete",
+          "reason": "",
+          "matched": false,
+          "reasons": []
+        }
+      }
+    },
+    {
+      "ecosystem": "npm",
+      "name": "demo-parent",
+      "version": "1.0.1",
+      "published_at": "2026-01-06T12:00:00Z",
+      "signals": {
+        "osv": {
+          "status": "complete",
+          "reason": "",
+          "advisories": []
+        },
+        "grype": {
+          "status": "complete",
+          "reason": "",
+          "advisories": []
+        },
+        "socket": {
+          "status": "complete",
+          "reason": "",
+          "finding": "clear",
+          "reasons": []
+        },
+        "blocklist": {
+          "status": "complete",
+          "reason": "",
+          "matched": false,
+          "reasons": []
+        }
+      }
+    },
+    {
+      "ecosystem": "npm",
+      "name": "demo-child",
+      "version": "2.0.0",
+      "published_at": "2025-12-01T00:00:00Z",
+      "signals": {
+        "osv": {
+          "status": "complete",
+          "reason": "",
+          "advisories": []
+        },
+        "grype": {
+          "status": "complete",
+          "reason": "",
+          "advisories": []
+        },
+        "socket": {
+          "status": "complete",
+          "reason": "",
+          "finding": "clear",
+          "reasons": []
+        },
+        "blocklist": {
+          "status": "complete",
+          "reason": "",
+          "matched": false,
+          "reasons": []
+        }
+      }
+    },
+    {
+      "ecosystem": "npm",
+      "name": "demo-child",
+      "version": "2.0.1",
+      "published_at": "2026-01-07T12:00:00Z",
+      "signals": {
+        "osv": {
+          "status": "complete",
+          "reason": "",
+          "advisories": []
+        },
+        "grype": {
+          "status": "complete",
+          "reason": "",
+          "advisories": []
+        },
+        "socket": {
+          "status": "complete",
+          "reason": "",
+          "finding": "clear",
+          "reasons": []
+        },
+        "blocklist": {
+          "status": "complete",
+          "reason": "",
+          "matched": false,
+          "reasons": []
+        }
+      }
+    }
+  ]
+}
