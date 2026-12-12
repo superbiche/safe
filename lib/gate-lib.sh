@@ -9350,56 +9350,24 @@ safe_gate_project_lane_scan_digest() {
   [[ "${sum}" =~ ^[0-9a-f]{64}$ ]] && printf 'sha256:%s' "${sum}" || printf 'unreadable'
 }
 
-# The scan's lines, from its summary document on stdin: at most three, built from tokens held to a grammar (the ecosystems of the
-# scan's known set, scanner names that read as names, counts); one token outside it fails the render and the caller says the summary was
-# not readable. Nothing the scan wrote as free text is in it.
+# The scan's lines, from its summary document on stdin: validated and rendered by `safe-core project-scan-summary --render`
+# (internal/projectlane); one token outside the grammar fails the render and the caller says the summary was not readable.
+# Nothing the scan wrote as free text is in it.
 safe_gate_project_lane_scan_lines() {
-  jq -rs '
-    def bad($why): error("scan-report: " + $why);
-    def eco: ["composer", "go", "npm", "python", "rust"];
-    def reasons: {"no_audit": "the scanner beside safe is not installed", "no_timeout": "there is no timeout utility to bound it", "timeout": "it ran past its bound",
-                  "failed": "it failed", "no_result": "it left no readable result", "interrupted": "it was interrupted"};
-    def count: type == "number" and . >= 0 and . == floor;
-    def sname: type == "string" and test("\\A[a-z][a-z0-9._-]{0,31}\\z");
-    def sstatus: type == "string" and IN("partial", "skipped", "unavailable", "error", "unsupported");
-    (if length == 1 then .[0] else bad("no document or more than one document") end)
-    | if (type != "object") or (.status | IN("completed", "not_completed") | not) or (.lockfile_published | type != "boolean") then bad("the document is not the summary") else . end
-    | (if .status == "not_completed" then (if (.reason | type == "string") and (reasons[.reason] != null) then . else bad("a token outside its grammar") end)
-       else (if (.summary | type == "object") and (.summary.critical_total | count) and (.summary.unattributed | count) and (.summary.coverage_other | count)
-                and (.summary.coverage_unreadable | type == "boolean")
-                and ((.summary.private_npm_filtered // false) | type == "boolean")
-                and ((.summary.private_npm_omitted // 0) | count)
-                and (.summary.critical | type == "object") and ([.summary.critical | to_entries[] | (.key | IN(eco[])) and (.value | count)] | all)
-                and (.summary.coverage_gaps | type == "array") and ([.summary.coverage_gaps[] | type == "object" and (.scanner | sname) and (.status | sstatus)] | all)
-             then . else bad("a token outside its grammar") end) end)
-    | (if .status == "not_completed" then
-         "safe: project lane: project scan: did not complete (" + reasons[.reason] + "); the project'"'"'s other ecosystems were not reported"
-       else
-         (if (.summary.private_npm_filtered // false) then
-            "safe: project lane: project scan: " + ((.summary.private_npm_omitted // 0) | tostring) + " private-registry lockfile entry(ies) omitted from npm scanners so no private identity reaches public scanners"
-          else empty end),
-         ((.summary.critical | to_entries | sort_by(.key) | map(.key + " " + (.value | tostring))) as $by
-          | (if .summary.critical_total > 0 then
-               "safe: project lane: project scan: critical findings: " + (($by + (if .summary.unattributed > 0 then [(.summary.unattributed | tostring) + " not attributed to an ecosystem"] else [] end)) | join(", ")) + "; detail: safe audit repo-audit ." + (if (.summary.private_npm_filtered // false) then " --filter-private-npm" else "" end)
-             else empty end)),
-         (((.summary.coverage_gaps | map(.scanner + " " + .status)) + (if .summary.coverage_other > 0 then [(.summary.coverage_other | tostring) + " other"] else [] end)) as $gaps
-          | if .summary.coverage_unreadable and ($gaps | length) == 0 then
-              "safe: project lane: project scan: scanner coverage could not be read; that coverage is unknown"
-            elif ($gaps | length) > 0 then
-              "safe: project lane: project scan: scanner coverage: " + ($gaps | join(", ")) + (if .summary.coverage_unreadable then "; the rest of it could not be read" else "" end) + "; that coverage is missing"
-            else empty end)
-       end),
-      (if .lockfile_published then empty else "safe: project lane: project scan: the lockfile it read is not the one this command published" end)'
+  local core="${SAFE_GATE_LANE_CORE:-${SAFE_DIR:-}/safe-core}"
+  [[ -x "${core}" ]] || { printf 'scan-report: safe-core is unavailable\n' >&2; return 1; }
+  "${core}" project-scan-summary --render
 }
 
-# Runs after the lane has ended and its lock is released: the scan, then its lines. Never fails: the caller's status is what it was.
+# Runs after the lane has ended and its lock is released: the scan, then `safe-core project-scan-summary` assembles scan.json and
+# renders the bounded stderr lines. Never fails: the caller's status is what it was.
 safe_gate_project_lane_scan_report() {
-  local dir="${SAFE_GATE_LANE_SCRATCH:-}" core="${SAFE_GATE_LANE_CORE:-}" project="${SAFE_GATE_LANE_FACT_PROJECT:-}" audit="${SAFE_DIR:-}/safe-audit"
-  local result="" reason="" rc=0 before="" after="" judged="" summary="null" published=false lines="" line=""
+  local LC_ALL=C dir="${SAFE_GATE_LANE_SCRATCH:-}" core="${SAFE_GATE_LANE_CORE:-}" project="${SAFE_GATE_LANE_FACT_PROJECT:-}" audit="${SAFE_DIR:-}/safe-audit"
+  local result="" reason="" rc=0 before="" after="" lines="" line="" core_rc=0 line_count=0 bad_lines=0
+  local -a runner=() args=() out_lines=()
   [[ -n "${dir}" && -d "${dir}" && -n "${project}" && -d "${project}" && -x "${core}" ]] || return 0
   result="${dir}/scan-result.json"
   safe_gate_project_lane_expect scan
-  judged="$(jq -r '.target // empty' "${dir}/judged.json" 2>/dev/null)"
   before="$(safe_gate_project_lane_scan_digest "${project}")"
   if [[ -n "${SAFE_GATE_LANE_FINISH_SIGNAL:-}" ]]; then
     reason=interrupted
@@ -9429,25 +9397,46 @@ safe_gate_project_lane_scan_report() {
     esac
     [[ -z "${SAFE_GATE_LANE_FINISH_SIGNAL:-}" ]] || reason=interrupted
   fi
-  if [[ -z "${reason}" ]]; then
-    summary="$(timeout --kill-after=2s 20s "${core}" project-scan-summary --result "${result}" 2>/dev/null </dev/null)" && [[ -n "${summary}" ]] || { reason=no_result; summary="null"; }
-  fi
   after="$(safe_gate_project_lane_scan_digest "${project}")"
-  # the lockfile the scan read (before and after it) is the one this command published, by the digest taken while the lane held it
-  [[ "${judged}" =~ ^sha256:[0-9a-f]{64}$ && "${before}" == "${judged}" && "${after}" == "${judged}" ]] && published=true
-  if [[ -z "${reason}" ]]; then
-    jq -nc --argjson summary "${summary}" --argjson published "${published}" '{status: "completed", reason: "", summary: $summary, lockfile_published: $published}' >"${dir}/scan.json" 2>/dev/null || reason=no_result
-  fi
+  rm -f -- "${dir}/scan.json" 2>/dev/null || true
+  ! command -v timeout >/dev/null 2>&1 || runner=(timeout --kill-after=2s 20s)
+  args=(project-scan-summary --out "${dir}/scan.json" --judged "${dir}/judged.json" --before "${before}" --after "${after}")
   if [[ -n "${reason}" ]]; then
-    jq -nc --arg reason "${reason}" --argjson published "${published}" '{status: "not_completed", reason: $reason, summary: null, lockfile_published: $published}' >"${dir}/scan.json" 2>/dev/null || return 0
-  fi
-  if lines="$(safe_gate_project_lane_scan_lines <"${dir}/scan.json" 2>/dev/null)"; then
-    while IFS= read -r line; do
-      [[ -z "${line}" ]] || safe_gate_err "${line}"
-    done <<<"${lines}"
+    args+=(--reason "${reason}")
   else
-    safe_gate_err "safe: project lane: project scan: its summary could not be read; the project's other ecosystems were not reported"
+    args+=(--result "${result}")
   fi
+  lines="$("${runner[@]}" "${core}" "${args[@]}" </dev/null 2>/dev/null)" || core_rc=$?
+  if (( core_rc == 0 )) && [[ -f "${dir}/scan.json" && ! -L "${dir}/scan.json" ]]; then
+    if [[ -n "${lines}" ]]; then
+      while IFS= read -r line; do
+        [[ -n "${line}" ]] || continue
+        if [[ "${line}" != "safe: project lane: project scan: "* || "${line}" == *[[:cntrl:]]* ]]; then
+          bad_lines=1
+          break
+        fi
+        line_count=$((line_count + 1))
+        if (( line_count > 4 )); then
+          bad_lines=1
+          break
+        fi
+        out_lines+=("${line}")
+      done <<<"${lines}"
+    fi
+    if (( bad_lines == 0 )); then
+      if (( line_count > 0 )); then
+        for line in "${out_lines[@]}"; do
+          safe_gate_err "${line}"
+        done
+      fi
+      return 0
+    fi
+    rm -f -- "${dir}/scan.json" 2>/dev/null || true
+  elif [[ -z "${reason}" ]] && (( core_rc == 124 || core_rc == 137 )); then
+    safe_gate_err "safe: project lane: project scan: did not complete (it left no readable result); the project's other ecosystems were not reported"
+    return 0
+  fi
+  safe_gate_err "safe: project lane: project scan: its summary could not be read; the project's other ecosystems were not reported"
   return 0
 }
 

@@ -1,7 +1,9 @@
 package projectlane
 
 import (
+	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -153,5 +155,244 @@ func TestScanSummaryTreatsCoveredEcosystemAuditAsNonGap(t *testing.T) {
 	}
 	if len(gotCore.CoverageGaps) != 0 || gotCore.CoverageOther != 1 || gotCore.CoverageUnreadable {
 		t.Fatalf("tool_status covered must be counted as CoverageOther: %+v", gotCore)
+	}
+}
+
+func TestLockfilePublishedMatchesExactJudgedSHA256(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	other := "sha256:" + strings.Repeat("b", 64)
+	judged := []byte(`{"target":"` + digest + `","baseline":"none"}`)
+
+	if !LockfilePublished(judged, digest, digest) {
+		t.Fatalf("matching sha256 digest before and after must be published")
+	}
+	for name, tc := range map[string]struct {
+		raw           []byte
+		before, after string
+	}{
+		"changed during":        {judged, digest, other},
+		"changed before":        {judged, other, other},
+		"changed and reverted":  {judged, other, digest},
+		"absent before":         {judged, "absent", digest},
+		"unreadable target":     {[]byte(`{"target":"unreadable","baseline":"none"}`), "unreadable", "unreadable"},
+		"short hex target":      {[]byte(`{"target":"sha256:abcd"}`), "sha256:abcd", "sha256:abcd"},
+		"missing target":        {[]byte(`{"baseline":"none"}`), digest, digest},
+		"null target":           {[]byte(`{"target":null}`), digest, digest},
+		"malformed judged.json": {[]byte(`{`), digest, digest},
+		"nil judged.json":       {nil, digest, digest},
+		"repeated target":       {[]byte(`{"target":"` + other + `","target":"` + digest + `"}`), digest, digest},
+	} {
+		if LockfilePublished(tc.raw, tc.before, tc.after) {
+			t.Errorf("%s: expected LockfilePublished=false", name)
+		}
+	}
+}
+
+func TestAssembleAndRenderReportScanCompleted(t *testing.T) {
+	// Clean scan: 0 lines
+	cleanRaw := []byte(`{"audit_totals":{"critical":0,"by_ecosystem":{}},"tool_status":{"syft":{"status":"ok"}},"ecosystem_audits":[]}`)
+	doc, err := AssembleReportScan(cleanRaw, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Status != "completed" || doc.Reason != "" || doc.Summary == nil || !doc.LockfilePublished {
+		t.Fatalf("clean doc = %+v", doc)
+	}
+	lines, err := RenderReportScan(doc)
+	if err != nil || len(lines) != 0 {
+		t.Fatalf("clean render = %q, %v", lines, err)
+	}
+
+	// Critical findings sorted by ecosystem + unattributed + coverage gaps + coverage_other + coverage_unreadable + private filter + lockfile not published
+	richRaw := []byte(`{"audit_totals":{"critical":4,"by_ecosystem":{"python":{"critical":1},"npm":{"critical":2},"mystery":{"critical":1}}},` +
+		`"tool_status":{"syft":{"status":"skipped","note":"ghp_secret"},"osv-scanner":{"status":"partial","note":"bad"},"bad name\u001b[31m":{"status":"skipped"},"grype":{"status":"ok","note":"it failed with an error"}},` +
+		`"ecosystem_audits":[{"scanner":"pip-audit","status":"error"},{"scanner":"npm-audit","status":"ok"}],` +
+		`"private_npm_filter":{"filtered":true,"omitted":2}}`)
+	doc, err = AssembleReportScan(richRaw, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err = RenderReportScan(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"safe: project lane: project scan: 2 private-registry lockfile entry(ies) omitted from npm scanners so no private identity reaches public scanners",
+		"safe: project lane: project scan: critical findings: npm 2, python 1, 1 not attributed to an ecosystem; detail: safe audit repo-audit . --filter-private-npm",
+		"safe: project lane: project scan: scanner coverage: osv-scanner partial, pip-audit error, syft skipped, 1 other; that coverage is missing",
+		"safe: project lane: project scan: the lockfile it read is not the one this command published",
+	}
+	if !reflect.DeepEqual(lines, want) {
+		t.Fatalf("lines:\n%v\nwant:\n%v", lines, want)
+	}
+	for _, line := range lines {
+		if strings.Contains(line, "ghp_secret") || strings.Contains(line, "\x1b") {
+			t.Fatalf("free text or escape leaked: %q", line)
+		}
+	}
+
+	// Round-trip through JSON and ParseReportScan
+	encoded, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := ParseReportScan(encoded)
+	if err != nil {
+		t.Fatalf("ParseReportScan round-trip failed: %v", err)
+	}
+	lines2, err := RenderReportScan(parsed)
+	if err != nil || !reflect.DeepEqual(lines2, want) {
+		t.Fatalf("round-trip render mismatch: %v, %v", lines2, err)
+	}
+}
+
+func TestRenderReportScanCoverageUnreadableVariants(t *testing.T) {
+	// Unreadable alone (no coverage sections)
+	doc, err := AssembleReportScan([]byte(`{"audit_totals":{"critical":0}}`), "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := RenderReportScan(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"safe: project lane: project scan: scanner coverage could not be read; that coverage is unknown"}
+	if !reflect.DeepEqual(lines, want) {
+		t.Fatalf("got %q, want %q", lines, want)
+	}
+
+	// Gaps + unreadable rest
+	doc, err = AssembleReportScan([]byte(`{"audit_totals":{"critical":0},"tool_status":{"syft":{"status":"skipped"}},"ecosystem_audits":[1]}`), "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err = RenderReportScan(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = []string{"safe: project lane: project scan: scanner coverage: syft skipped; the rest of it could not be read; that coverage is missing"}
+	if !reflect.DeepEqual(lines, want) {
+		t.Fatalf("got %q, want %q", lines, want)
+	}
+
+	// Breakdown mismatch (whole total unattributed, no private filter)
+	doc, err = AssembleReportScan([]byte(`{"audit_totals":{"critical":3,"by_ecosystem":{"npm":{"critical":1}}},"tool_status":{},"ecosystem_audits":[]}`), "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err = RenderReportScan(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = []string{"safe: project lane: project scan: critical findings: 3 not attributed to an ecosystem; detail: safe audit repo-audit ."}
+	if !reflect.DeepEqual(lines, want) {
+		t.Fatalf("got %q, want %q", lines, want)
+	}
+}
+
+func TestAssembleAndRenderReportScanNotCompleted(t *testing.T) {
+	for reason, msg := range ScanReasonMessages {
+		doc, err := AssembleReportScan(nil, reason, true)
+		if err != nil {
+			t.Fatalf("%s: %v", reason, err)
+		}
+		if doc.Status != "not_completed" || doc.Reason != reason || doc.Summary != nil || !doc.LockfilePublished {
+			t.Fatalf("%s: unexpected doc %+v", reason, doc)
+		}
+		lines, err := RenderReportScan(doc)
+		if err != nil {
+			t.Fatalf("%s: %v", reason, err)
+		}
+		want := []string{"safe: project lane: project scan: did not complete (" + msg + "); the project's other ecosystems were not reported"}
+		if !reflect.DeepEqual(lines, want) {
+			t.Fatalf("%s: got %q, want %q", reason, lines, want)
+		}
+	}
+
+	// Lockfile not published adds the second line on not_completed too
+	doc, err := AssembleReportScan(nil, "failed", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := RenderReportScan(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"safe: project lane: project scan: did not complete (it failed); the project's other ecosystems were not reported",
+		"safe: project lane: project scan: the lockfile it read is not the one this command published",
+	}
+	if !reflect.DeepEqual(lines, want) {
+		t.Fatalf("got %q, want %q", lines, want)
+	}
+
+	// Missing or malformed rawResult with empty reason produces no_result
+	for name, raw := range map[string][]byte{
+		"nil":       nil,
+		"empty":     {},
+		"malformed": []byte(`{`),
+		"no totals": []byte(`{}`),
+	} {
+		doc, err := AssembleReportScan(raw, "", true)
+		if err != nil || doc.Status != "not_completed" || doc.Reason != "no_result" || doc.Summary != nil {
+			t.Errorf("%s: got %+v, %v", name, doc, err)
+		}
+	}
+
+	// Unknown reason is rejected
+	if _, err := AssembleReportScan(nil, "made_up", true); err == nil {
+		t.Fatalf("unknown reason was accepted")
+	}
+}
+
+func TestParseReportScanStrictlyRejectsInvalidDocuments(t *testing.T) {
+	// Valid without schema_version (omitted) and without private_npm_* fields
+	validMinimal := `{"status":"completed","reason":"","summary":{"critical_total":1,"critical":{"npm":1},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`
+	doc, err := ParseReportScan([]byte(validMinimal))
+	if err != nil || doc.Summary.SchemaVersion != 1 {
+		t.Fatalf("valid minimal rejected: %+v, %v", doc, err)
+	}
+
+	// Too many gaps (> maxScanFailures)
+	var manyGaps []string
+	for i := 0; i < maxScanFailures+1; i++ {
+		manyGaps = append(manyGaps, `{"scanner":"s`+string(rune('a'+i%26))+string(rune('a'+i/26))+`","status":"error"}`)
+	}
+	tooMany := `{"status":"completed","reason":"","summary":{"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[` + strings.Join(manyGaps, ",") + `],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`
+
+	cases := map[string]string{
+		"empty":                    ``,
+		"two docs":                 validMinimal + "\n" + validMinimal,
+		"array":                    `[]`,
+		"bad status":               `{"status":"ok","reason":"","summary":null,"lockfile_published":true}`,
+		"missing lockfile_pub":     `{"status":"not_completed","reason":"failed","summary":null}`,
+		"null lockfile_pub":        `{"status":"not_completed","reason":"failed","summary":null,"lockfile_published":null}`,
+		"unknown top field":        `{"status":"not_completed","reason":"failed","summary":null,"lockfile_published":true,"extra":1}`,
+		"case variant key":         `{"Status":"not_completed","reason":"failed","summary":null,"lockfile_published":true}`,
+		"repeated member":          `{"status":"not_completed","reason":"failed","reason":"timeout","summary":null,"lockfile_published":true}`,
+		"not_completed bad reason": `{"status":"not_completed","reason":"unknown","summary":null,"lockfile_published":true}`,
+		"not_completed empty rsn":  `{"status":"not_completed","reason":"","summary":null,"lockfile_published":true}`,
+		"not_completed with sum":   `{"status":"not_completed","reason":"failed","summary":{},"lockfile_published":true}`,
+		"completed null summary":   `{"status":"completed","reason":"","summary":null,"lockfile_published":true}`,
+		"completed with reason":    `{"status":"completed","reason":"failed","summary":{"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
+		"escape in ecosystem":      `{"status":"completed","reason":"","summary":{"critical_total":1,"critical":{"npm\u001b":1},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
+		"unknown ecosystem":        `{"status":"completed","reason":"","summary":{"critical_total":1,"critical":{"ruby":1},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
+		"negative count":           `{"status":"completed","reason":"","summary":{"critical_total":-1,"critical":{},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
+		"float count":              `{"status":"completed","reason":"","summary":{"critical_total":1.5,"critical":{},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
+		"null count":               `{"status":"completed","reason":"","summary":{"critical_total":null,"critical":{},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
+		"null coverage_unreadable": `{"status":"completed","reason":"","summary":{"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":null},"lockfile_published":true}`,
+		"bad private_npm_filtered": `{"status":"completed","reason":"","summary":{"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false,"private_npm_filtered":"yes"},"lockfile_published":true}`,
+		"neg private_npm_omitted":  `{"status":"completed","reason":"","summary":{"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false,"private_npm_filtered":true,"private_npm_omitted":-1},"lockfile_published":true}`,
+		"bad scanner name":         `{"status":"completed","reason":"","summary":{"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[{"scanner":"Bad!","status":"error"}],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
+		"bad scanner status":       `{"status":"completed","reason":"","summary":{"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[{"scanner":"syft","status":"ok"}],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
+		"extra gap key":            `{"status":"completed","reason":"","summary":{"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[{"scanner":"syft","status":"error","note":"leak"}],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
+		"extra summary key":        `{"status":"completed","reason":"","summary":{"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false,"note":"leak"},"lockfile_published":true}`,
+		"bad schema version":       `{"status":"completed","reason":"","summary":{"schema_version":2,"critical_total":0,"critical":{},"unattributed":0,"coverage_gaps":[],"coverage_other":0,"coverage_unreadable":false},"lockfile_published":true}`,
+		"too many gaps":            tooMany,
+	}
+	for name, raw := range cases {
+		if _, err := ParseReportScan([]byte(raw)); err == nil {
+			t.Errorf("%s: accepted invalid document %q", name, raw)
+		}
 	}
 }

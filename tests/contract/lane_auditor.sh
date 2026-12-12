@@ -549,7 +549,7 @@ case_scan() {
     summary="$("$SAFE_TEST_CORE" project-scan-summary --result "$REAL_DIR/scan_result/$variant.json" 2>/dev/null)" || { printf 'scan %s: the summary failed\n' "$variant" >&2; ok=0; continue; }
     [[ "$(jq -c '.coverage_gaps | sort_by(.scanner, .status)' <<<"$summary")" == "$(jq -c 'sort_by(.scanner, .status)' <<<"$gaps")" && "$(jq '.coverage_other' <<<"$summary")" == 0 ]] \
       || { printf 'scan %s: the scan says %s, the summary names %s (other: %s)\n' "$variant" "$gaps" "$(jq -c .coverage_gaps <<<"$summary")" "$(jq .coverage_other <<<"$summary")" >&2; ok=0; }
-    lines="$(jq -c '{status: "completed", reason: "", summary: ., lockfile_published: true}' <<<"$summary" | ( . "$ROOT/tests/lib/gate-lib-under-test.sh"; safe_gate_project_lane_scan_lines ) 2>&1)" || { printf 'scan %s: the gate cannot read the summary\n' "$variant" >&2; ok=0; continue; }
+    lines="$(jq -c '{status: "completed", reason: "", summary: ., lockfile_published: true}' <<<"$summary" | ( . "$ROOT/tests/lib/gate-lib-under-test.sh"; SAFE_GATE_LANE_CORE="$SAFE_TEST_CORE" safe_gate_project_lane_scan_lines ) 2>&1)" || { printf 'scan %s: the gate cannot read the summary\n' "$variant" >&2; ok=0; continue; }
     while IFS= read -r gap; do
       [[ -z "$gap" ]] && continue
       grep -q "$(jq -r '"\(.scanner) \(.status)"' <<<"$gap")" <<<"$lines" || { printf 'scan %s: the gate does not name %s: %s\n' "$variant" "$gap" "$lines" >&2; ok=0; }
@@ -985,7 +985,7 @@ case_stand_in_socket() {
 consume_scan() { # <result file> <out>
   local summary lines
   summary="$("$SAFE_TEST_CORE" project-scan-summary --result "$1" 2>/dev/null)" || summary=null
-  lines="$(jq -c '{status: "completed", reason: "", summary: ., lockfile_published: true}' <<<"$summary" | ( . "$ROOT/tests/lib/gate-lib-under-test.sh"; safe_gate_project_lane_scan_lines ) 2>&1)" || lines="the gate cannot read the summary"
+  lines="$(jq -c '{status: "completed", reason: "", summary: ., lockfile_published: true}' <<<"$summary" | ( . "$ROOT/tests/lib/gate-lib-under-test.sh"; SAFE_GATE_LANE_CORE="$SAFE_TEST_CORE" safe_gate_project_lane_scan_lines ) 2>&1)" || lines="the gate cannot read the summary"
   jq -S -n --argjson s "$summary" --arg l "$lines" '{summary: $s, lines: $l}' > "$2"
 }
 equiv_scan() { # <label> <live|install|none> <real setup function> <real script exports...> -- [VAR=val ...]: the stand-in's scan and the real scan of the same situation

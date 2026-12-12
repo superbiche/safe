@@ -47,7 +47,6 @@ var (
 	introReasons = map[string]bool{IntroducedNew: true, IntroducedOrigin: true, IntroducedIntegrity: true, IntroducedBoth: true, IntroducedCovering: true}
 	fixPolicies  = map[string]bool{SecurityFixExempt: true, SecurityFixEnforce: true, "": true}
 	scriptEvents = map[string]bool{"preinstall": true, "install": true, "postinstall": true, "prepublish": true, "preprepare": true, "prepare": true, "postprepare": true}
-	scanReasons  = map[string]bool{"": true, "no_audit": true, "no_timeout": true, "timeout": true, "failed": true, "no_result": true, "interrupted": true}
 	pieceNames   = map[string]bool{"graph": true, "judged": true, "binder": true, "scripts": true, "scan": true}
 	// the ends that read as a pass of the command, and the ones that need a status other than 0
 	passEnds = map[string]bool{"published": true, "published_lockfile": true, "dry_run": true}
@@ -893,12 +892,8 @@ func scanOf(raw []byte) *ReportScan {
 		clean := ScanSummary{SchemaVersion: 1, CriticalTotal: capped(in.CriticalTotal), Critical: map[string]int{}, Unattributed: capped(in.Unattributed),
 			CoverageGaps: []ScanGap{}, CoverageOther: capped(in.CoverageOther), CoverageUnreadable: in.CoverageUnreadable,
 			PrivateNpmFiltered: in.PrivateNpmFiltered, PrivateNpmOmitted: capped(in.PrivateNpmOmitted)}
-		known := map[string]bool{}
-		for _, e := range ScanEcosystems {
-			known[e] = true
-		}
 		for k, v := range in.Critical {
-			if known[k] && v > 0 {
+			if isKnownScanEcosystem(k) && v > 0 {
 				clean.Critical[k] = v
 			} else {
 				clean.Unattributed += capped(v)
@@ -911,9 +906,13 @@ func scanOf(raw []byte) *ReportScan {
 				clean.CoverageOther++
 			}
 		}
+		if len(clean.CoverageGaps) > maxScanFailures {
+			clean.CoverageOther += len(clean.CoverageGaps) - maxScanFailures
+			clean.CoverageGaps = clean.CoverageGaps[:maxScanFailures]
+		}
 		out.Summary = &clean
 	}
-	if (out.Status != "completed" && out.Status != "not_completed") || !scanReasons[out.Reason] || (out.Status == "completed") != (out.Summary != nil) {
+	if ValidateReportScan(*out) != nil {
 		return nil
 	}
 	return out
@@ -1093,24 +1092,8 @@ func ValidateReportDocument(d ReportDocument) error {
 		}
 	}
 	if s := d.Scan; s != nil {
-		if (s.Status != "completed" && s.Status != "not_completed") || !scanReasons[s.Reason] || (s.Status == "completed") != (s.Summary != nil) {
-			return bad("the scan's header")
-		}
-		if s.Summary != nil {
-			known := map[string]bool{}
-			for _, e := range ScanEcosystems {
-				known[e] = true
-			}
-			for k, v := range s.Summary.Critical {
-				if !known[k] || v < 0 {
-					return bad("a scan ecosystem")
-				}
-			}
-			for _, g := range s.Summary.CoverageGaps {
-				if !scannerName.MatchString(g.Scanner) || !ScanStatuses[g.Status] {
-					return bad("a scanner coverage gap")
-				}
-			}
+		if ValidateReportScan(*s) != nil {
+			return bad("the scan's summary")
 		}
 	}
 	return nil

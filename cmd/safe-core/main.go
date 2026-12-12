@@ -86,7 +86,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return gitTreeEntry(args[1:], stdin, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "project-scan-summary" {
-		return projectScanSummary(args[1:], stdout, stderr)
+		return projectScanSummary(args[1:], stdin, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "project-report" {
 		return projectReport(args[1:], stdout, stderr)
