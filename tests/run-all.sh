@@ -143,14 +143,34 @@ if ! [[ "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
 fi
 logdir=$(mktemp -d "${SAFE_TEST_PARENT_TMPDIR:-/tmp}/safe-tests.XXXXXX")
 
+run_all_cleanup() {
+  if [[ -n "${SAFE_TEST_INTERRUPTED_SIGNAL:-}" ]]; then
+    local pids
+    pids="$(jobs -p 2>/dev/null || true)"
+    if [[ -n "$pids" ]]; then
+      # Signal active child suites so their own traps clean up their scratch trees.
+      # shellcheck disable=SC2086
+      kill -TERM $pids 2>/dev/null || true
+      # shellcheck disable=SC2086
+      wait $pids 2>/dev/null || true
+    fi
+    [[ -z "${logdir:-}" ]] || rm -rf -- "$logdir"
+  fi
+}
+safe_test_compose_exit_trap run_all_cleanup
+
 slug() { printf '%s' "$1" | tr '/' '_'; }
 
 run_suite() {
-  local suite="$1" log rc start elapsed
+  local suite="$1" log rc start elapsed child_pid=""
   log="$logdir/$(slug "$suite").log"
   start=$SECONDS
-  env -u SAFE_TEST_ISOLATION_KEEP_TOOLS bash "$ROOT/$suite" > "$log" 2>&1
+  trap '[[ -z "${child_pid:-}" ]] || { kill -TERM "$child_pid" 2>/dev/null || true; wait "$child_pid" 2>/dev/null || true; }; exit 143' INT TERM HUP
+  env -u SAFE_TEST_ISOLATION_KEEP_TOOLS bash "$ROOT/$suite" > "$log" 2>&1 &
+  child_pid=$!
+  wait "$child_pid"
   rc=$?
+  trap - INT TERM HUP
   elapsed=$(( SECONDS - start ))
   printf '%s\n%s\n' "$rc" "$elapsed" > "$logdir/$(slug "$suite").rc"
 }
