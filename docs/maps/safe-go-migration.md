@@ -38,10 +38,12 @@ The standalone SSH helpers keep their own walks for remote machines
 without `safe-core`.
 
 `safe-core scan-inputs` selects local lockfile replacements, private npm
-filter candidates, Python targets and the relative files for tar. It
-preserves the original inventory for cache keys. Bash passes the private
-filter results to the selector and still runs tar, copies filtered files,
-starts tools and handles retries.
+filter candidates and Python targets. It preserves the original inventory
+for cache keys. `safe-core scan-stage` copies selected local files with
+filtered npm replacements or extracts a completed remote project archive.
+Both paths publish a private tree by rename after the last successful write.
+Bash still starts tools, handles SSH and checks the sender's exit status.
+The standalone remote host needs Bash and tar for project transfers.
 
 `safe-core audit-normalize` reads finished npm,
 Composer, Cargo, pip and govulncheck output. `audit-rows` labels each

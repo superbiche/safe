@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `safe audit` now stages local files and extracts remote project archives in Go. A failed copy or incomplete transfer stops the scan before it can report on a partial tree. Remote staging no longer retries with only manifests and needs temporary space for the compressed archive during extraction.
 - `safe audit` now selects local lockfile inputs, private npm filter candidates, Python targets and the file list for staging in Go. A failed or truncated selection stops the scan. Filenames retain embedded line breaks, including in the directory containing a replacement lockfile.
 - `safe audit` now discovers local project roots, manifests, lockfiles, source files and Syft exclusions in one Go walk. Failed or incomplete discovery stops the scan before it can return an empty inventory.
 - Local discovery, remote lockfile discovery and remote source staging treat nested repository names literally. A nested clone named `clone[1]` no longer hides a sibling named `clone1`.

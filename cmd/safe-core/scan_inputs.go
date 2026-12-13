@@ -9,8 +9,8 @@ import (
 )
 
 // scan-inputs private | locks | pip DIR | stage ROOT LIST
-// Read NUL-terminated fields with a mandatory end record. Only the lock
-// selector accepts private mappings. Never interpret a short write as an
+// Read NUL-terminated fields with a mandatory end record. The lock selector
+// and local staging accept private mappings. Never interpret a short write as an
 // empty selection or silently discard a mapping.
 func scanInputs(args []string, stdin io.Reader, stdout io.Writer) int {
 	if len(args) == 0 {
@@ -100,7 +100,8 @@ func inputPaths(stdin io.Reader, mode string) (inputRequest, bool) {
 			}
 			in.roots = append(in.roots, path)
 		case "omit", "replace":
-			if _, exists := in.private[path]; mode != "locks" || exists {
+			_, exists := in.private[path]
+			if exists || (mode != "locks" && !(mode == "local" && tag == "replace")) {
 				return inputRequest{}, false
 			}
 			var replacement string
