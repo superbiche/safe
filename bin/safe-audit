@@ -2972,7 +2972,7 @@ run_pip_audit_dir() {
     else
       pip-audit -f json "$value" > "$output.raw.$index" 2>"$output.stderr.$index" || rc=$?
     fi
-    records+=("${value##*/}" "$rc")
+    records+=("$value" "$rc")
   done
   printf '%s\0' "${records[@]}" | normalize_ecosystem_audit pip-audit "$output"
 }
@@ -3774,15 +3774,6 @@ if [[ "$sbom_only" == "1" ]]; then
   tar -C "$scratch" -czf - sbom.json
   exit 0
 fi
-
-slugify() {
-  local raw="$1"
-  raw="${raw//@/_at_}"
-  raw="${raw//\//_}"
-  raw="${raw//:/_}"
-  raw="${raw// /_}"
-  printf '%s' "$raw"
-}
 
 json_string_or_null() {
   local v="${1:-}"
@@ -4973,9 +4964,10 @@ for root in "${roots[@]}"; do
   else
     root_label="$(relative_to "$target" "$root")"
   fi
-  run_project_ecosystem_audits "$root" "$scratch/$(slugify "$root")" \
-    | jq --arg root "$root_label" 'map(.root = $root)' > "$scratch/$(slugify "$root").audits.json"
-  audit_files+=("$scratch/$(slugify "$root").audits.json")
+  audit_dir="$scratch/audit-${#audit_files[@]}"
+  run_project_ecosystem_audits "$root" "$audit_dir" \
+    | jq --arg root "$root_label" 'map(.root = $root)' > "$audit_dir.audits.json"
+  audit_files+=("$audit_dir.audits.json")
 done
 
 if [[ "${#audit_files[@]}" -eq 0 ]]; then

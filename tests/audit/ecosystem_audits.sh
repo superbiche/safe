@@ -1096,6 +1096,14 @@ case_ecosystem_collection_preserves_distinct_roots_and_rejects_missing_rows() {
     [.ecosystem_audits[] | select(.scanner=="npm-audit" and .status=="error") | .root] | sort == ["packages/one","packages_one"]
   ' || return
 
+  # Exercise the actual standalone SSH script with the same colliding paths.
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; remote_scan_helper_script' > "$CASE_DIR/helper.sh"
+  mkdir -p "$CASE_DIR/remote"
+  PATH="$MOCKBIN:/usr/bin:/bin" NPM_OUT='{"metadata":{"vulnerabilities":{}}}' \
+    bash "$CASE_DIR/helper.sh" "$CASE_PROJECT" "$MOCKBIN" | tar -C "$CASE_DIR/remote" -xz || { fail "$FUNCNAME (helper)"; return; }
+  jq -e '[.[] | select(.scanner=="npm-audit" and .status=="ok") | .root] | sort == ["packages/one","packages_one"]' \
+    "$CASE_DIR/remote/ecosystem-audits.json" >/dev/null || { fail "$FUNCNAME (remote labels)"; return; }
+
   local rc=0
   (
     export SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data"
@@ -1164,6 +1172,9 @@ case_local_and_remote_normalizers_stay_identical() {
       done
       jq -sS . "$prefix"/*.json > "$prefix.out"
     }
+    # A pip project passed with a trailing slash must keep its basename.
+    touch "$CASE_PROJECT/pyproject.toml"
+    CASE_PROJECT="$CASE_PROJECT/"
     parity_records "$CASE_DIR/local"
     remote_scan_helper_script | sed -n '/^# --- ecosystem audit normalizers/,/^# --- end ecosystem audit normalizers/p' > "$CASE_DIR/remote.sh"
     [[ -s "$CASE_DIR/remote.sh" ]]
@@ -1625,6 +1636,8 @@ case_npm_workspace_membership_and_comparison_table() {
     check_row "g-link-null-on-versioned" "$(lock_of "$E_X" ',"node_modules/x":{"link":null,"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
     check_row "g-link-false-on-versioned" "$(lock_of "$E_X" ',"node_modules/x":{"link":false,"version":"1.0.0"}')" "packages/ui" "$M_X" true covered
     check_row "g-link-to-node-modules-record" "$(lock_of "$E_X" ',"node_modules/x":{"link":true,"resolved":"node_modules/other"},"node_modules/other":{"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
+    check_row "g-link-to-root" "$(lock_of "$E_X" ',"node_modules/x":{"link":true,"resolved":""}')" "packages/ui" "$M_X" true covered
+    check_row "g-link-no-target" "$(lock_of "$E_X" ',"node_modules/x":{"link":true}')" "packages/ui" "$M_X" true unresolved
     check_row "g-link-to-local-directory" "$(lock_of "$E_X" ',"node_modules/x":{"link":true,"resolved":"libs/x"},"libs/x":{"name":"x","version":"1.0.0"}')" "packages/ui" "$M_X" true covered
     check_row "g-link-to-local-truthy-link" "$(lock_of "$E_X" ',"node_modules/x":{"link":true,"resolved":"libs/x"},"libs/x":{"link":"yes","version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
     check_row "g-member-entry-truthy-link" '{"lockfileVersion":3,"packages":{"":{},"packages/ui":{"name":"@ws/ui","link":"yes"},"node_modules/@ws/ui":{"resolved":"packages/ui","link":true}}}' "packages/ui" '{"name":"@ws/ui"}' true not_member

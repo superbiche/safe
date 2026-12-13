@@ -33,7 +33,7 @@ func normalizeAudit(args []string, stdin io.Reader) (ecoaudit.Row, bool) {
 	var evidence, note string
 	switch scanner {
 	case "pip-audit":
-		// Each completed invocation has its own files. Only basename/exit pairs
+		// Each completed invocation has its own files. Only path/exit pairs
 		// cross the pipe, so filenames containing whitespace stay unambiguous.
 		raw, err := io.ReadAll(stdin)
 		if len(args) != 2 || err != nil || len(raw) == 0 || raw[len(raw)-1] != 0 {
@@ -49,7 +49,7 @@ func normalizeAudit(args []string, stdin io.Reader) (ecoaudit.Row, bool) {
 			if !ok || len(fields[i]) == 0 {
 				return zero, false
 			}
-			targets = append(targets, ecoaudit.PipTarget{Name: string(fields[i]), Output: o})
+			targets = append(targets, ecoaudit.PipTarget{Name: filepath.Base(string(fields[i])), Output: o})
 		}
 		return ecoaudit.NormalizePip(targets), true
 	case "composer-audit":

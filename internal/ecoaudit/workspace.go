@@ -49,10 +49,12 @@ func indexLock(raw []byte) lockIndex {
 			continue
 		}
 		entry := obj(v)
-		target := str(entry["resolved"])
+		// An explicit empty target links to packages[""], the root package.
+		// It resolves a dependency but cannot name a workspace member.
+		target, hasTarget := entry["resolved"].(string)
 		local := obj(packages[target])
-		linked := entry["link"] == true && target != "" && nonLink(local)
-		if linked && strings.HasPrefix(key, "node_modules/") {
+		linked := entry["link"] == true && hasTarget && nonLink(local)
+		if linked && target != "" && strings.HasPrefix(key, "node_modules/") {
 			idx.members[target] = local
 		}
 		// Keep even invalid records in the index. The nearest matching record

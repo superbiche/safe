@@ -57,8 +57,8 @@ func TestAuditCommands(t *testing.T) {
 	runAudit(false, "", "audit-normalize", "unknown", stem, "0")
 	write(".raw.1", "[]")
 	write(".raw.2", "invalid")
-	partial := runAudit(true, "a\0000\000b name\0002\000", "audit-normalize", "pip-audit", stem)
-	if !strings.Contains(partial, `"status":"partial"`) || !strings.Contains(partial, "b name (exit 2)") {
+	partial := runAudit(true, "a\0000\000dir/b name/\0002\000", "audit-normalize", "pip-audit", stem)
+	if !strings.Contains(partial, `"status":"partial"`) || !strings.Contains(partial, "failed for: b name (exit 2)") {
 		t.Fatal(partial)
 	}
 	for _, input := range []string{"", "a\0000", "a\000", "a\0000\000b\0002\000c\0000\000"} {
