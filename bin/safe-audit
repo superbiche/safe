@@ -1642,7 +1642,16 @@ scan_input_records() {
       printf 'replace\0%s\0%s\0' "$path" "${SCAN_PRIVATE_NPM_LOCK_MAP[$path]}" || return 1
     done
   fi
-  if (( $# )); then
+  if [[ "$mode" == pip ]]; then
+    # repo-audit already resolves these against the project. machine-audit
+    # accepts paths relative to its working directory, even with --project.
+    # Leave symlinks and .. for the same Go resolver as absolute inputs.
+    for path in "$@"; do
+      [[ -n "$path" ]] || continue
+      [[ "$path" == /* ]] || path="${PWD%/}/$path"
+      printf 'file\0%s\0' "$path" || return 1
+    done
+  elif (( $# )); then
     printf 'file\0%s\0' "$@" || return 1
   fi
   printf 'end\0'

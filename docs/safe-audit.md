@@ -219,7 +219,9 @@ incomplete selection stops the scan before the affected tool starts.
   the lockfiles to hand off. Omitted formats stay out of that handoff.
 - Python targets start with `requirements.txt` and `requirements-dev.txt`
   when present. Explicit `--pip-requirement` files follow in command-line
-  order, skipping paths that resolve to an earlier file. A project with
+  order, skipping paths that resolve to an earlier file. `repo-audit`
+  resolves relative arguments from the project directory. `machine-audit`
+  uses the caller's working directory even with `--project`. A project with
   `pyproject.toml` also contributes its directory.
 - For dependency and source staging, the core rechecks that each selected
   file is regular and writes a NUL-delimited list relative to the target.

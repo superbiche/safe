@@ -678,7 +678,7 @@ case_input_selection_keeps_paths_and_roles() {
       [[ "${selected[0]}" == omit && "${selected[2]}" == lock && "${selected[3]}" == "$child/go.mod" &&
          "${selected[5]}" == "$WORK/public/package-lock.json" && "${selected[6]}" == duplicate ]] || exit 1
       select_scan_inputs pip "$WORK/pip" "$child" "$child/linked" "$child/custom" "$child/custom"
-      [[ "${#selected[@]}" == 6 && "${selected[1]}" == "$child/requirements.txt" && "${selected[3]}" == "$child/custom" &&
+      [[ "${#selected[@]}" == 6 && "${selected[1]}" == "$child/requirements.txt" && "${selected[3]}" == "$(realpath -e -- "$child/custom")" &&
          "${selected[4]}" == project && "${selected[5]}" == "$child" ]]'; then
     pass "$FUNCNAME"
   else
@@ -686,6 +686,29 @@ case_input_selection_keeps_paths_and_roles() {
   fi
 }
 
+case_machine_relative_pip_requirements_use_the_callers_directory() {
+  local work="$TEST_ROOT/machine-pip"
+  mkdir -p "$work/project/deps" "$work/deps"
+  touch "$work/deps/prod.txt" "$work/project/deps/prod.txt"
+  ln -s prod.txt "$work/deps/alias"
+  if SAFE_TEST_AUDIT="$SAFE_AUDIT" WORK="$work" \
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
+      cd "$WORK" || exit 1
+      parse_machine_targets() { MACHINE_TARGETS=(local); }
+      safe_tool_present() { return 0; }
+      pip-audit() { printf "%s\n" "$*" >>"$WORK/calls"; printf "[]"; }
+      scan_machine() { run_pip_audit_dir "$2" "$WORK/pip.json"; }
+      machine_audit_command --project "$WORK/project" --pip-requirement deps/prod.txt \
+        --pip-requirement=deps/alias --pip-requirement missing.txt || exit 1
+      [[ "$(cat "$WORK/calls")" == "-r $(realpath -e -- "$WORK/deps/prod.txt") -f json" ]]' >"$work/log" 2>&1; then
+    pass "$FUNCNAME"
+  else
+    fail "$FUNCNAME ($(tail -1 "$work/log"))"
+  fi
+}
+
+
+case_machine_relative_pip_requirements_use_the_callers_directory
 case_input_selection_requires_a_complete_reply
 case_input_selection_keeps_paths_and_roles
 
