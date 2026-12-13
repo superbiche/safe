@@ -607,23 +607,13 @@ def closure_record_ok($k): type == "object"
 safe_ssh_run() {
   local sock
   sock="$(safe_caller_val SSH_AUTH_SOCK)"
-  if [[ -n "$sock" ]]; then
-    env HOME="$SAFE_ROOT_HOME" SSH_AUTH_SOCK="$sock" "$@"
-  else
-    env HOME="$SAFE_ROOT_HOME" "$@"
-  fi
+  PATH="$SAFE_SYSTEM_PATH" "$CORE_EXE" audit-remote "$SSH_CONNECT_TIMEOUT" "$@" \
+    3< <(printf '%s\0%s\0' "$SAFE_ROOT_HOME" "$sock")
 }
 
-# ssh and scp take the host word after an end-of-options marker (ticket 2107): a word that starts with a dash is an operand, never an option such as `-oProxyCommand=<program>`.
-# The machine's host is refused before it gets here (machine_host_refusal); the marker is the second wall. ssh_batch <host> [command...]; scp_batch <source>... <target>.
+# The core puts the host after -- and checks it again (ticket 2107).
 ssh_batch() {
-  local host="$1"
-  shift
-  safe_ssh_run ssh -o BatchMode=yes -o ConnectTimeout="$SSH_CONNECT_TIMEOUT" -o ConnectionAttempts=1 -- "$host" "$@"
-}
-
-scp_batch() {
-  safe_ssh_run scp -o BatchMode=yes -o ConnectTimeout="$SSH_CONNECT_TIMEOUT" -o ConnectionAttempts=1 -q -- "$@"
+  safe_ssh_run batch "$@"
 }
 
 descendant_pids() {
@@ -1037,7 +1027,7 @@ run_machine_capture() {
   else
     local host
     host=$(machine_host "$machine")
-    ssh_batch "$host" "bash -lc $(printf '%q' "$cmd")"
+    safe_ssh_run capture "$host" "$cmd"
   fi
 }
 
@@ -1049,7 +1039,7 @@ run_machine_stream() {
   else
     local host
     host=$(machine_host "$machine")
-    safe_ssh_run ssh -t -o ConnectTimeout="$SSH_CONNECT_TIMEOUT" -o ConnectionAttempts=1 -- "$host" "bash -lc $(printf '%q' "$cmd")"
+    safe_ssh_run terminal "$host" "$cmd"
   fi
 }
 
@@ -1724,26 +1714,31 @@ gather_stage_locally() {
   gather_scan_stage_from_current_files "$source_abs" "$stage" "$scan_mode"
 }
 
+# Finish generating the script before starting SSH. The core owns the
+# transfer, sender status, temporary archive and atomic extraction.
+remote_tree() {
+  local op="$1" host="$2" target="$3" dest="$4" helper receipt rc=0
+  shift 4
+  new_scratch_dir helper || return 1
+  case "$op" in
+    stage) remote_stage_helper_script > "$helper/send" || return 1 ;;
+    direct|tunnel) remote_scan_helper_script > "$helper/send" || return 1 ;;
+    *) return 1 ;;
+  esac
+  receipt=$(safe_ssh_run "$op" "$host" "$target" "$dest" "$@" < "$helper/send") || rc=$?
+  (( rc == 0 )) || return "$rc"
+  [[ "$receipt" == staged && -d "$dest" && ! -L "$dest" ]]
+}
+
 gather_stage_remotely() {
   local machine="$1" target="$2" stage="$3" scan_mode="${4:-source}" allow_source_fallback="${5:-1}"
-  local host transfer receipt rc=0
+  local host rc
   host=$(machine_host "$machine") || return 1
-  new_scratch_dir transfer || return 1
   vinfo "$machine: remote staging target=$(printf '%q' "$target") stage=$(printf '%q' "$stage") host=$(printf '%q' "$host") mode=$scan_mode fallback=$allow_source_fallback"
-  # Wait for the producer as well as the stream. A remote command can emit
-  # an entire archive and then fail. Never mix a retry into a partial tree.
-  ( set -o pipefail; remote_stage_helper_script |
-    ssh_batch "$host" "bash -s -- $(printf '%q' "$target") $(printf '%q' "$scan_mode") $(printf '%q' "$allow_source_fallback")" \
-      > "$transfer/source.tar.gz" ) || rc=$?
-  if (( rc == 0 )); then
-    receipt=$("$CORE_EXE" scan-stage archive "$stage" < "$transfer/source.tar.gz") || rc=$?
-  fi
-  rm -f "$transfer/source.tar.gz"
-  if (( rc != 0 )) || [[ "$receipt" != staged || ! -d "$stage" || -L "$stage" ]]; then
-    warn "$machine: remote staging failed; this scan produced no verdict"
-    (( rc != 0 )) || rc=1
-    return "$rc"
-  fi
+  remote_tree stage "$host" "$target" "$stage" "$scan_mode" "$allow_source_fallback" && return 0
+  rc=$?
+  warn "$machine: remote staging failed; this scan produced no verdict"
+  return "$rc"
 }
 
 # Consume the core's complete NUL-framed inventory. The private file lets
@@ -4802,79 +4797,36 @@ machine_supports_remote_tunneled_scan() {
 
 scan_remote_with_local_bundles_into_result() {
   local machine="$1" target="$2" scan_mode="${3:-full}" allow_source_fallback="${4:-1}"
-  local host scratch remote_tmp rc source
-  local statuses=()
-  host=$(machine_host "$machine")
+  local host scratch rc source tool
+  host=$(machine_host "$machine") || return 1
+  tool=$(local_scanner_path "syft") || return 1
   new_scratch_dir scratch || return 1
-  new_scratch_dir source || return 1
-  source="$source/tree"
+  source="$scratch/tree"
   vinfo "$machine: trying tunneled remote scan target=$(printf '%q' "$target") host=$(printf '%q' "$host")"
-
-  remote_tmp=$(ssh_batch "$host" 'tmp=$(mktemp -d); mkdir -p "$tmp/bin"; printf "%s" "$tmp"')
-  [[ -n "$remote_tmp" ]] || return 1
-
-  if ! scp_batch \
-    "$(local_scanner_path "syft")" \
-    "$host:$remote_tmp/bin/"; then
-    ssh_batch "$host" "rm -rf $(printf '%q' "$remote_tmp")" >/dev/null 2>&1 || true
-    return 1
-  fi
-
-  set +e
-  remote_scan_helper_script \
-    | ssh_batch "$host" "bash -s -- $(printf '%q' "$target") $(printf '%q' "$remote_tmp/bin") 1" \
-    | tar -xzf - -C "$scratch"
-  statuses=("${PIPESTATUS[@]}")
-  set -e
-  ssh_batch "$host" "rm -rf $(printf '%q' "$remote_tmp")" >/dev/null 2>&1 || true
-  local status
-  for status in "${statuses[@]}"; do
-    [[ "$status" -ge 130 ]] && return "$status"
-  done
-  rc=0
-  for ((i=${#statuses[@]} - 1; i >= 0; i--)); do
-    if [[ "${statuses[$i]}" -ne 0 ]]; then
-      rc="${statuses[$i]}"
-      break
-    fi
-  done
-  if [[ "$rc" -ne 0 ]]; then
+  remote_tree tunnel "$host" "$target" "$scratch/results" "$tool" || {
+    rc=$?
+    (( rc < 130 )) || return "$rc"
     warn "$machine: tunneled remote scan failed, falling back"
     return 1
-  fi
-
+  }
   gather_stage_remotely "$machine" "$target" "$source" "$scan_mode" "$allow_source_fallback" || return $?
   scan_source_with_external_sbom_into_result \
-    "$machine" "$source" "$target" "ssh-remote-tunneled" "$scratch/sbom.json" "$scan_mode" "$allow_source_fallback"
+    "$machine" "$source" "$target" "ssh-remote-tunneled" "$scratch/results/sbom.json" "$scan_mode" "$allow_source_fallback"
 }
 
 scan_remote_direct_into_result() {
   local machine="$1" target="$2" scan_mode="${3:-full}"
   local host scratch rc
-  local statuses=()
-  host=$(machine_host "$machine")
-  new_scratch_dir scratch
+  host=$(machine_host "$machine") || return 1
+  new_scratch_dir scratch || return 1
+  scratch="$scratch/results"
   vinfo "$machine: trying remote direct scan target=$(printf '%q' "$target") host=$(printf '%q' "$host")"
-
-  set +e
-  remote_scan_helper_script | ssh_batch "$host" "bash -s -- $(printf '%q' "$target")" | tar -xzf - -C "$scratch"
-  statuses=("${PIPESTATUS[@]}")
-  set -e
-  local status
-  for status in "${statuses[@]}"; do
-    [[ "$status" -ge 130 ]] && return "$status"
-  done
-  rc=0
-  for ((i=${#statuses[@]} - 1; i >= 0; i--)); do
-    if [[ "${statuses[$i]}" -ne 0 ]]; then
-      rc="${statuses[$i]}"
-      break
-    fi
-  done
-  if [[ "$rc" -ne 0 ]]; then
+  remote_tree direct "$host" "$target" "$scratch" || {
+    rc=$?
+    (( rc < 130 )) || return "$rc"
     warn "$machine: remote direct scan failed, falling back to staged local scan"
     return 1
-  fi
+  }
 
   build_scan_result_from_artifacts \
     "$machine" "$target" "ssh-remote-direct" \
@@ -4885,7 +4837,13 @@ scan_machine() {
   local machine="$1" project_target="${2:-}" scan_mode="${3:-$SAFE_AUDIT_SCAN_MODE}"
   SCAN_DEGRADED_TIERS=""
   vinfo "$machine: configured type=$(machine_type "$machine") host=$(printf '%q' "$(machine_host "$machine")") project_target=$(printf '%q' "$project_target")"
-  if ! machine_reachable "$machine"; then
+  local reach_rc=0
+  machine_reachable "$machine" || reach_rc=$?
+  if (( reach_rc != 0 )); then
+    if (( reach_rc != 255 )); then
+      warn "$machine: remote transport failed"
+      return "$reach_rc"
+    fi
     warn "$machine: host unreachable; skipping scan"
     return 0
   fi
@@ -12184,19 +12142,9 @@ install_scanner_bundle_local() {
 install_scanner_bundle_remote() {
   local machine="$1" bundle_path="$2"
   [[ -f "$bundle_path" ]] || die "scanner bundle not found: $bundle_path"
-  local host remote_tmp
-  host=$(machine_host "$machine")
-  remote_tmp=$(ssh_batch "$host" 'tmp=$(mktemp -d); printf "%s" "$tmp"')
-  [[ -n "$remote_tmp" ]] || return 1
-  if ! scp_batch "$bundle_path" "$host:$remote_tmp/scanners.tar.gz"; then
-    ssh_batch "$host" "rm -rf $(printf '%q' "$remote_tmp")" >/dev/null 2>&1 || true
-    return 1
-  fi
-  if ! ssh_batch "$host" "mkdir -p \"\$HOME/.local/bin\" && tar -xzf $(printf '%q' "$remote_tmp/scanners.tar.gz") -C \"\$HOME/.local/bin\" --strip-components=1 bin/osv-scanner bin/syft bin/grype && chmod 0755 \"\$HOME/.local/bin/osv-scanner\" \"\$HOME/.local/bin/syft\" \"\$HOME/.local/bin/grype\""; then
-    ssh_batch "$host" "rm -rf $(printf '%q' "$remote_tmp")" >/dev/null 2>&1 || true
-    return 1
-  fi
-  ssh_batch "$host" "rm -rf $(printf '%q' "$remote_tmp")" >/dev/null 2>&1 || true
+  local host
+  host=$(machine_host "$machine") || return 1
+  safe_ssh_run bundle "$host" "$bundle_path" || return $?
   verify_installed_scanners_remote "$machine"
 }
 

@@ -40,10 +40,13 @@ without `safe-core`.
 `safe-core scan-inputs` selects local lockfile replacements, private npm
 filter candidates and Python targets. It preserves the original inventory
 for cache keys. `safe-core scan-stage` copies selected local files with
-filtered npm replacements or extracts a completed remote project archive.
-Both paths publish a private tree by rename after the last successful write.
-Bash still starts tools, handles SSH and checks the sender's exit status.
-The standalone remote host needs Bash and tar for project transfers.
+filtered npm replacements. The same staging package receives remote
+project and result archives. It publishes each private tree by rename.
+
+`safe-core audit-remote` runs SSH and SCP, checks the sender's exit
+status, validates result archive membership and handles upload cleanup.
+Bash selects the remote strategy, supplies the helper text, and consumes
+completed results. The remote host still uses Bash and tar.
 
 `safe-core audit-normalize` reads finished npm,
 Composer, Cargo, pip and govulncheck output. `audit-rows` labels each

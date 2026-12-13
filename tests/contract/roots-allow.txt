@@ -6,7 +6,6 @@ bin/safe	safe_ignored_variables_note	names the variables it warns about as strin
 bin/safe-audit	bun_user_rc	the caller's own bun configuration (bunfig, XDG_CONFIG_HOME): the audit reads what the delegate will read
 bin/safe-audit	composer_home_dir	the caller's own composer home (COMPOSER_HOME, XDG_CONFIG_HOME, HOME): the audit reads what the delegate will read
 bin/safe-audit	ensure_grype_db_for_machine	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
-bin/safe-audit	install_scanner_bundle_remote	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
 bin/safe-audit	ioc_machine_scan	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
 bin/safe-audit	run_machine_capture	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
 bin/safe-audit	run_machine_stream	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
@@ -28,7 +27,6 @@ bin/safe-audit	socket_score_json	SETS the Socket tool's HOME to the record's hom
 bin/safe-run	safe_gpg	SETS the operator's keyring home for gpg to the record's home, never read from the caller
 bin/safe-run	safe_podman	SETS podman's HOME to the record's home and its runtime directory from the user id, never read from the caller
 bin/safe	command_presence_json	probes podman as the runner runs it: HOME is SET to the record's home and the runtime directory built from the user id, never read from the caller
-bin/safe-audit	safe_ssh_run	the remote audit's ssh and scp: HOME is SET to the record's home, never read from the caller
 bin/safe-audit	safe_probed_run	a scanner (the probed class) runs under the record's home: HOME is SET, never read from the caller
 bin/safe-run	safe_run_probed	a scanner of the post-sandbox scan runs under the record's home and the runtime directory built from the user id: both are SET, never read from the caller
 lib/gate-lib.sh	safe_gate_npm_operator_ignore_scripts	SETS HOME to the record's home for npm's own operator-level ignore-scripts query, never read from the caller

@@ -368,12 +368,53 @@ REMOTE_FULL_STAGE="$remote_full_stage" \
 [[ -f "$remote_full_stage/node_modules/pkg/index.js" ]] || fail "remote full staging missed node_modules"
 pass "remote staging honors source vs full mode"
 
-# Run the standalone sender and the real Go receiver together, with a
-# local pipe in place of SSH. A complete stream alone does not mean success.
+# Run the standalone sender and Go transport together. Only the test
+# OpenSSH stand-ins are on the transport path, even on a broken fixture.
+transport="$tmp/transport"
+mkdir -p "$transport"
+cat > "$transport/ssh" <<'STUB'
+#!/usr/bin/bash
+set -eu
+export PATH=/usr/bin:/bin
+case "${TEST_REPLY:-}" in
+  transport)
+    case "${!#}" in
+      true) exit "${TEST_REACH_RC:-0}" ;;
+      base=*) echo /tmp/safe-audit.123456abcdef ;;
+      "rm -rf -- "*) echo cleaned >> "$WORK/cleanups" ;;
+      "mkdir -p "*) echo installed >> "$WORK/results" ;;
+      "bash -s -- "*" full 1") bash -c "${!#}" ;;
+      "bash -s -- "*" 1") cat "$WORK/single.tgz" ;;
+      "bash -s -- "*) cat "$WORK/direct.tgz" ;;
+      *) exit 91 ;;
+    esac
+    ;;
+  fault)
+    echo called >>"$DEST.calls"
+    case "$FAULT" in
+      partial) printf incomplete ;;
+      failed) tar -C "$FIXTURE" -czf - ./package.json; exit 1 ;;
+      interrupt) exit 130 ;;
+    esac
+    ;;
+  walk)
+    find() {
+      command find "$@" || return 1
+      echo "find: ./missing: $WALK_ERROR" >&2
+      return 1
+    }
+    { declare -f find; cat; } | bash -c "${!#}"
+    ;;
+  interrupt) exit 130 ;;
+  *) bash -c "${!#}" ;;
+esac
+STUB
+chmod +x "$transport/ssh"
+export TEST_TRANSPORT="$transport"
 SAFE_TEST_AUDIT="$SAFE_AUDIT" FIXTURE="$remote_stage_fixture" DEST="$tmp/received" \
   bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
     machine_host() { echo fixture; }
-    ssh_batch() { bash -s -- "$FIXTURE" "$mode" 1; }
+    SAFE_SYSTEM_PATH="$TEST_TRANSPORT"
     for mode in deps source full; do
       gather_stage_remotely remote "$FIXTURE" "$DEST-$mode" "$mode" 1 || exit 1
       cmp "$FIXTURE/package.json" "$DEST-$mode/package.json" || exit 1
@@ -391,7 +432,7 @@ chmod 000 "$remote_stage_fixture/locked"
 SAFE_TEST_AUDIT="$SAFE_AUDIT" FIXTURE="$remote_stage_fixture" DEST="$tmp/limited" \
   bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
     machine_host() { echo fixture; }
-    ssh_batch() { bash -s -- "$FIXTURE" "$mode" 1; }
+    SAFE_SYSTEM_PATH="$TEST_TRANSPORT"
     for mode in source deps; do
       gather_stage_remotely remote "$FIXTURE" "$DEST-$mode" "$mode" 1 || exit 1
       cmp "$FIXTURE/package.json" "$DEST-$mode/package.json" || exit 1
@@ -401,14 +442,8 @@ rmdir "$remote_stage_fixture/locked"
 SAFE_TEST_AUDIT="$SAFE_AUDIT" FIXTURE="$remote_stage_fixture" DEST="$tmp/walk" \
   bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
     machine_host() { echo fixture; }
-    ssh_batch() {
-      { declare -f find; cat; } | bash -s -- "$FIXTURE" source 1
-    }
-    find() {
-      command find "$@" || return 1
-      echo "find: ./missing: $WALK_ERROR" >&2
-      return 1
-    }
+    SAFE_SYSTEM_PATH="$TEST_TRANSPORT"
+    export TEST_REPLY=walk
     export WALK_ERROR="No such file or directory"
     gather_stage_remotely remote "$FIXTURE" "$DEST" source 1 || exit 1
     cmp "$FIXTURE/src/index.js" "$DEST/src/index.js" || exit 1
@@ -426,15 +461,8 @@ for fault in partial failed interrupt; do
       detect_machine_tools() { :; }
       confirm_scan_with_missing_tools() { :; }
       scan_source_into_result() { touch "$DEST.published"; }
-      ssh_batch() {
-        cat >/dev/null
-        echo called >>"$DEST.calls"
-        case "$FAULT" in
-          partial) printf incomplete ;;
-          failed) tar -C "$FIXTURE" -czf - ./package.json; return 1 ;;
-          interrupt) return 130 ;;
-        esac
-      }
+      SAFE_SYSTEM_PATH="$TEST_TRANSPORT"
+      export TEST_REPLY=fault
       rc=0
       scan_machine remote "$FIXTURE" source || rc=$?
       (( rc != 0 )) || exit 1
@@ -469,6 +497,52 @@ for fault in vanished obstruction silent false-success failed; do
   fi
 done
 pass "local staging requires a complete copy in a fresh directory"
+
+# Run the three orchestration paths without executing remote tools.
+# Transfer fixtures have the exact member sets emitted by the two helpers.
+mkdir "$tmp/transport-results"
+for name in osv.json grype.json sbom.json ecosystem-audits.json; do
+  echo '{}' > "$tmp/transport-results/$name"
+done
+tar -C "$tmp/transport-results" -czf "$tmp/direct.tgz" osv.json grype.json sbom.json ecosystem-audits.json
+tar -C "$tmp/transport-results" -czf "$tmp/single.tgz" sbom.json
+cat > "$transport/scp" <<'STUB'
+#!/usr/bin/bash
+set -eu
+printf "%s\n" "${!#}" >> "$WORK/copies"
+exit "${TEST_COPY_RC:-0}"
+STUB
+chmod +x "$transport/scp"
+SAFE_TEST_AUDIT="$SAFE_AUDIT" WORK="$tmp" FIXTURE="$remote_stage_fixture" TEST_REPLY=transport \
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
+    SAFE_SYSTEM_PATH="$TEST_TRANSPORT"
+    machine_host() { echo fixture; }
+    machine_type() { echo ssh; }
+    local_scanner_path() { echo "$WORK/tool"; }
+    build_scan_result_from_artifacts() {
+      [[ "$3" == ssh-remote-direct && -f "$4" && -f "$5" && -f "$6" && -f "$7" ]] || exit 1
+      echo direct >>"$WORK/results"
+    }
+    scan_source_with_external_sbom_into_result() {
+      [[ "$4" == ssh-remote-tunneled && -f "$5" && -f "$2/package.json" ]] || exit 1
+      echo tunnel >>"$WORK/results"
+    }
+    verify_installed_scanners_remote() { echo verified >> "$WORK/results"; }
+    scan_remote_direct_into_result fixture "$FIXTURE" full || exit 1
+    scan_remote_with_local_bundles_into_result fixture "$FIXTURE" full 1 || exit 1
+    install_scanner_bundle_remote fixture "$WORK/direct.tgz" || exit 1
+    export TEST_COPY_RC=130
+    rc=0
+    scan_remote_with_local_bundles_into_result fixture "$FIXTURE" full 1 || rc=$?
+    [[ "$rc" == 130 ]] || exit 1
+    if install_scanner_bundle_remote fixture "$WORK/direct.tgz"; then exit 1; fi
+    export TEST_REACH_RC=130
+    rc=0
+    scan_machine fixture "$FIXTURE" source || rc=$?
+    [[ "$rc" == 130 ]]' || fail "remote command and transfer orchestration"
+[[ "$(cat "$tmp/results")" == $'direct\ntunnel\ninstalled\nverified' ]] || fail "used incomplete remote results"
+[[ "$(wc -l < "$tmp/cleanups")" == 4 && "$(wc -l < "$tmp/copies")" == 4 ]] || fail "one cleanup per upload"
+pass "direct results, tunneled artifacts and bundle uploads check status and clean up"
 
 # Nested repositories: a linked worktree or a nested clone under the target is
 # a second copy of the same codebase. Auditing them as part of the target
@@ -1340,7 +1414,8 @@ remote_interrupt_output="$(
       source "$SAFE_TEST_AUDIT" >/dev/null
       jq ".machines.remote = {\"type\":\"ssh\",\"host\":\"remote\"}" "$MACHINES_FILE" > "$MACHINES_FILE.tmp"
       mv "$MACHINES_FILE.tmp" "$MACHINES_FILE"
-      ssh_batch() { return 130; }
+      SAFE_SYSTEM_PATH="$TEST_TRANSPORT"
+      export TEST_REPLY=interrupt
       if gather_stage_remotely remote /tmp "$STAGE_PATH"; then
         rc=0
       else
