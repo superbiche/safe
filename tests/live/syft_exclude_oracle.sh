@@ -92,8 +92,11 @@ mk_lock outside "$fix/other/cfg/ignored/package-lock.json"
 mk_lock sdist "$fix/deps-cache/uv/sdists-v9/package-lock.json"
 printf 'gitdir: %s/.git/modules/sub\n' "$fix" > "$fix/sub/.git"
 
+source "$ROOT/tests/lib/safe-core.sh"
+safe_core_test_prepare "$ROOT" "$scratch/discovery-core"
+layout="$(safe_test_default_layout "$ROOT")"
 mapfile -d '' -t exclude_args < <(
-  SAFE_TEST_AUDIT="$ROOT/bin/safe-audit" FIXTURE="$fix" \
+  SAFE_TEST_AUDIT="$layout/safe-audit" FIXTURE="$fix" \
     bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
       gather_projects_from_source "$FIXTURE" 1 2>/dev/null
       syft_exclude_args_for_current_scan'
