@@ -37,6 +37,12 @@ NUL-delimited paths and checks the final record before using any list.
 The standalone SSH helpers keep their own walks for remote machines
 without `safe-core`.
 
+`safe-core scan-inputs` selects local lockfile replacements, private npm
+filter candidates, Python targets and the relative files for tar. It
+preserves the original inventory for cache keys. Bash passes the private
+filter results to the selector and still runs tar, copies filtered files,
+starts tools and handles retries.
+
 `safe-core audit-normalize` reads finished npm,
 Composer, Cargo, pip and govulncheck output. `audit-rows` labels each
 root's records and `audit-workspaces` checks the root count and npm

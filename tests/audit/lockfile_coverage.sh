@@ -632,6 +632,64 @@ case_jvm_project_demands_no_build_tool_cli() {
   fi
 }
 
+case_input_selection_requires_a_complete_reply() {
+  local fault work="$TEST_ROOT/input-faults"
+  mkdir -p "$work"
+  for fault in silent partial missing trailing foreign failed list; do
+    if SAFE_TEST_AUDIT="$SAFE_AUDIT" FAULT="$fault" WORK="$work" \
+      bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
+        fake_inputs() {
+          cat >/dev/null
+          case "$FAULT" in
+            silent) return 0 ;;
+            partial) printf "lock\0/one\0" ;;
+            missing|list) printf "end\0" ;;
+            trailing) printf "lock\0/one\0end\0more" ;;
+            foreign) printf "project\0/one\0end\0" ;;
+            failed) printf "lock\0/one\0end\0"; return 3 ;;
+          esac
+        }
+        CORE_EXE=fake_inputs
+        set +e
+        mode=locks
+        [[ "$FAULT" != list ]] || mode=stage
+        select_scan_inputs "$mode" "$WORK/inputs" "$WORK" "$WORK/go.sum"' 2>"$work/err"; then
+      fail "$FUNCNAME accepted $fault"
+      return
+    fi
+    grep -q 'file selection failed' "$work/err" || { fail "$FUNCNAME wrong failure for $fault"; return; }
+  done
+  pass "$FUNCNAME"
+}
+
+case_input_selection_keeps_paths_and_roles() {
+  local work="$TEST_ROOT/select"
+  mkdir -p "$work"
+  if SAFE_TEST_AUDIT="$SAFE_AUDIT" WORK="$work" \
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
+      child="$WORK/$(printf "a\nb|c")"
+      mkdir -p "$child"
+      touch "$child"/{go.mod,bun.lock,requirements.txt,custom,pyproject.toml}
+      ln -s requirements.txt "$child/linked"
+      SCAN_FILTER_PRIVATE_NPM=1
+      SCAN_PRIVATE_NPM_UNFILTERABLE=("$child/bun.lockb")
+      SCAN_PRIVATE_NPM_LOCK_MAP["$child/package-lock.json"]="$WORK/public/package-lock.json"
+      select_scan_inputs locks "$WORK/locks" "" "$child/bun.lockb" "$child/go.sum" "$child/package-lock.json" "$child/go.sum"
+      [[ "${selected[0]}" == omit && "${selected[2]}" == lock && "${selected[3]}" == "$child/go.mod" &&
+         "${selected[5]}" == "$WORK/public/package-lock.json" && "${selected[6]}" == duplicate ]] || exit 1
+      select_scan_inputs pip "$WORK/pip" "$child" "$child/linked" "$child/custom" "$child/custom"
+      [[ "${#selected[@]}" == 6 && "${selected[1]}" == "$child/requirements.txt" && "${selected[3]}" == "$child/custom" &&
+         "${selected[4]}" == project && "${selected[5]}" == "$child" ]]'; then
+    pass "$FUNCNAME"
+  else
+    fail "$FUNCNAME"
+  fi
+}
+
+case_input_selection_requires_a_complete_reply
+case_input_selection_keeps_paths_and_roles
+
+
 case_go_sum_is_translated_to_go_mod
 case_pom_xml_is_handed_to_the_scanner
 case_gradle_lockfile_is_handed_to_the_scanner
