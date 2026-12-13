@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `safe audit` now selects local lockfile inputs, private npm filter candidates, Python targets and the file list for staging in Go. A failed or truncated selection stops the scan. Filenames retain embedded line breaks, including in the directory containing a replacement lockfile.
 - `safe audit` now discovers local project roots, manifests, lockfiles, source files and Syft exclusions in one Go walk. Failed or incomplete discovery stops the scan before it can return an empty inventory.
 - Local discovery, remote lockfile discovery and remote source staging treat nested repository names literally. A nested clone named `clone[1]` no longer hides a sibling named `clone1`.
 - `safe audit` now normalizes local ecosystem results and checks npm workspace coverage in Go. Invalid npm counts are reported as scanner errors. Distinct roots such as `packages/one` and `packages_one` keep their own results, and a missing root result stops report assembly.

@@ -1626,27 +1626,87 @@ syft_exclude_args_for_current_scan() {
   done
 }
 
+# File names stay off argv and never share a delimiter with path contents.
+# The private filter runs before selection. Its omissions take precedence
+# over substitutions, so a private binary lock cannot select its text sibling.
+scan_input_records() {
+  local mode="$1" path
+  shift
+  if [[ "$mode" == private ]] && (( ${#CURRENT_PROJECT_ROOTS[@]} )); then
+    printf 'root\0%s\0' "${CURRENT_PROJECT_ROOTS[@]}" || return 1
+  elif [[ "$mode" == locks ]] && (( SCAN_FILTER_PRIVATE_NPM )); then
+    for path in "${SCAN_PRIVATE_NPM_UNFILTERABLE[@]}"; do
+      printf 'omit\0%s\0' "$path" || return 1
+    done
+    for path in "${!SCAN_PRIVATE_NPM_LOCK_MAP[@]}"; do
+      printf 'replace\0%s\0%s\0' "$path" "${SCAN_PRIVATE_NPM_LOCK_MAP[$path]}" || return 1
+    done
+  fi
+  if [[ "$mode" == pip ]]; then
+    # repo-audit already resolves these against the project. machine-audit
+    # accepts paths relative to its working directory, even with --project.
+    # Leave symlinks and .. for the same Go resolver as absolute inputs.
+    for path in "$@"; do
+      [[ -n "$path" ]] || continue
+      [[ "$path" == /* ]] || path="${PWD%/}/$path"
+      printf 'file\0%s\0' "$path" || return 1
+    done
+  elif (( $# )); then
+    printf 'file\0%s\0' "$@" || return 1
+  fi
+  printf 'end\0'
+}
+
+# Populate the caller's local selected array only from a completed command.
+# Read and validate all records before the first tool invocation, including
+# when the caller captures the exit status and errexit is off.
+select_scan_inputs() {
+  local mode="$1" plan="$2" root="$3" kind path complete=0
+  local failure="file selection failed for $mode; this scan produced no verdict"
+  shift 3
+  local -a args=(scan-inputs "$mode")
+  case "$mode" in
+    pip) args+=("$root") ;;
+    stage) args+=("$root" "$plan.list") ;;
+    locks|private) ;;
+    *) die "$failure" ;;
+  esac
+  ( set -o pipefail; scan_input_records "$mode" "$@" | "$CORE_EXE" "${args[@]}" > "$plan" ) || die "$failure"
+  selected=()
+  while IFS= read -r -d '' kind; do
+    (( complete == 0 )) || die "$failure"
+    if [[ "$kind" == end ]]; then
+      complete=1
+      continue
+    fi
+    IFS= read -r -d '' path && [[ "$path" == /* ]] || die "$failure"
+    case "$mode/$kind" in
+      private/filter|private/omit|locks/lock|locks/drop|locks/duplicate|locks/omit|pip/requirement|pip/project) selected+=("$kind" "$path") ;;
+      *) die "$failure" ;;
+    esac
+  done < "$plan"
+  [[ "$complete" == 1 && -z "$kind" ]] || die "$failure"
+  if [[ "$mode" == locks ]]; then
+    (( ${#selected[@]} == 2 * $# )) || die "$failure"
+  elif [[ "$mode" == stage ]]; then
+    [[ -f "$plan.list" && ! -L "$plan.list" ]] || die "$failure"
+  fi
+}
+
 gather_scan_stage_from_current_files() {
   local source="$1" stage="$2" scan_mode="${3:-source}"
-  local source_abs
-  source_abs=$(path_abs "$source")
+  local source_abs scratch file_list
+  local -a selected=()
+  source_abs=$(path_abs "$source") || die "cannot resolve staging root"
   mkdir -p "$stage"
   if [[ "$scan_mode" == deps ]]; then
     CURRENT_SOURCE_FILES=("${CURRENT_MANIFESTS[@]}")
   fi
   vinfo "source collection: mode=$scan_mode files=${#CURRENT_SOURCE_FILES[@]}"
   verbose_paths "source file" "${CURRENT_SOURCE_FILES[@]}"
-
-  # Discovery has already supplied absolute paths below this target. Avoid
-  # running realpath per file and losing trailing newlines in substitution.
-  local file file_list
-  file_list=$(safe_scratch_ensure; mktemp) || die "cannot create staging list"
-  {
-    for file in "${CURRENT_SOURCE_FILES[@]}"; do
-      [[ -f "$file" && ! -L "$file" ]] || continue
-      printf './%s\0' "${file#"${source_abs%/}/"}" || die "cannot write staging list"
-    done
-  } > "$file_list" || die "cannot write staging list"
+  new_scratch_dir scratch || die "cannot create staging list"
+  select_scan_inputs stage "$scratch/files" "$source_abs" "${CURRENT_SOURCE_FILES[@]}"
+  file_list="$scratch/files.list"
 
   if [[ -s "$file_list" ]]; then
     (cd "$source_abs" && tar --null -T "$file_list" -czf - 2>/dev/null) | tar -xzf - -C "$stage" 2>/dev/null || true
@@ -1911,48 +1971,6 @@ osv_stderr_zero_packages() {
   [[ -f "$stderr_file" ]] && grep -qF 'No package sources found' "$stderr_file"
 }
 
-# osv-scanner picks an extractor by filename, and a file it has no extractor
-# for is fatal for the WHOLE batch: exit 127, empty stdout, every sibling it
-# already extracted discarded with it. Two files discovery finds hit that —
-# `go.sum` (the Go extractor reads go.mod) and `bun.lockb` (binary, no
-# extractor) — so a single Go or bun repo silently cost the entire OSV tier,
-# npm results included. Discovery still tracks both as dependency evidence;
-# this translates that set into what the scanner can actually read.
-#
-# A file with no parseable stand-in is dropped, which is real coverage lost —
-# the caller reports it rather than letting it pass as a clean scan.
-osv_lockfile_stand_in() {
-  local lf="$1" base dir
-  base=$(basename "$lf")
-  dir=$(dirname "$lf")
-  case "$base" in
-    go.sum)
-      [[ -f "$dir/go.mod" ]] && printf '%s' "$dir/go.mod"
-      ;;
-    bun.lockb)
-      [[ -f "$dir/bun.lock" ]] && printf '%s' "$dir/bun.lock"
-      ;;
-    *)
-      printf '%s' "$lf"
-      ;;
-  esac
-  return 0
-}
-
-# Emits the translated set, NUL-separated and deduplicated: a repo carrying
-# both bun.lockb and bun.lock resolves to one path, not two.
-osv_scannable_lockfiles() {
-  local lf sub
-  local -A seen=()
-  for lf in "$@"; do
-    sub=$(osv_lockfile_stand_in "$lf")
-    [[ -n "$sub" ]] || continue
-    [[ -z "${seen[$sub]:-}" ]] || continue
-    seen["$sub"]=1
-    printf '%s\0' "$sub"
-  done
-}
-
 # A consumer-facing note must never carry a path. `bin/safe`'s install gate
 # decides "scanner broken" — exit 100, which not even --yes may accept — from a
 # free-form regex over this note, so a project living under `error-pages/` or
@@ -1965,7 +1983,7 @@ osv_uncovered_labels() {
   local -A seen=()
   for lf in "$@"; do
     [[ -n "$lf" ]] || continue
-    lf=$(basename "$lf")
+    lf=${lf##*/}
     [[ -z "${seen[$lf]:-}" ]] || continue
     seen["$lf"]=1
     labels+=("$lf")
@@ -2040,7 +2058,20 @@ osv_scan_lockfiles() {
   local lockfiles=("$@")
   local osv
   osv=$(scanner_path_for_machine "$machine" "osv-scanner")
-  if [[ -z "$osv" || "${#lockfiles[@]}" -eq 0 ]]; then
+  local -a selected=() scannable=() dropped=()
+  local lf i
+  if [[ -n "$osv" && "${#lockfiles[@]}" -gt 0 ]]; then
+    select_scan_inputs locks "$output.inputs" "" "${lockfiles[@]}"
+    for ((i=0; i<${#selected[@]}; i+=2)); do
+      case "${selected[i]}" in
+        lock) scannable+=("${selected[i+1]}") ;;
+        drop) dropped+=("${selected[i+1]}") ;;
+        # Omitted private formats are reported separately by the caller.
+        omit|duplicate) ;;
+      esac
+    done
+  fi
+  if [[ -z "$osv" ]] || (( ${#scannable[@]} + ${#dropped[@]} == 0 )); then
     if [[ -z "$osv" ]]; then
       vinfo "$machine: osv-scanner skipped: scanner unavailable"
       printf '{"results":[],"skipped":"osv-scanner unavailable","skip_reason":"scanner_unavailable"}\n' > "$output"
@@ -2051,12 +2082,6 @@ osv_scan_lockfiles() {
     return 0
   fi
 
-  local -a scannable=() dropped=()
-  mapfile -d '' -t scannable < <(osv_scannable_lockfiles "${lockfiles[@]}")
-  local lf
-  for lf in "${lockfiles[@]}"; do
-    [[ -n "$(osv_lockfile_stand_in "$lf")" ]] || dropped+=("$lf")
-  done
   local dropped_list=""
   if [[ "${#dropped[@]}" -gt 0 ]]; then
     dropped_list=$(printf '%s, ' "${dropped[@]}" | sed 's/, $//')
@@ -2478,43 +2503,20 @@ run_pip_audit_dir() {
     return 0
   fi
 
-  # EVERY declared target is audited, not the first one found: a vulnerable
-  # dependency that appears only in requirements-dev.txt was never submitted
-  # when the loop stopped at requirements.txt. A bare `pip-audit -f json`
-  # audits the ACTIVE PYTHON ENVIRONMENT rather than the project, so a
-  # pyproject is audited by path.
-  local -a invocations=()
-  local candidate
-  for candidate in requirements.txt requirements-dev.txt; do
-    [[ -f "$dir/$candidate" ]] && invocations+=("-r|$dir/$candidate")
-  done
-  # Files the caller named explicitly (--pip-requirement): audited
-  # whatever their basename, each once even if also discovered above.
-  local extra_req extra_real seen_inv
-  for extra_req in ${SCAN_PIP_REQUIREMENTS[@]+"${SCAN_PIP_REQUIREMENTS[@]}"}; do
-    extra_real="$(realpath -e -- "$extra_req" 2>/dev/null)" || continue
-    seen_inv=0
-    for candidate in ${invocations[@]+"${invocations[@]}"}; do
-      [[ "$candidate" == "-r|"* ]] || continue
-      [[ "$(realpath -e -- "${candidate#-r|}" 2>/dev/null)" == "$extra_real" ]] && seen_inv=1
-    done
-    (( seen_inv )) || invocations+=("-r|$extra_real")
-  done
-  [[ -f "$dir/pyproject.toml" ]] && invocations+=("project|$dir")
-
-  if [[ "${#invocations[@]}" -eq 0 ]]; then
+  local -a selected=() records=()
+  select_scan_inputs pip "$output.inputs" "$dir" "${SCAN_PIP_REQUIREMENTS[@]}"
+  if (( ${#selected[@]} == 0 )); then
     printf '%s\n' "$(render_ecosystem_audit_json "pip-audit" "skipped" 0 0 0 0 0 "no supported python audit target found" 0)" > "$output"
     return 0
   fi
 
-  local rc=0 invocation kind value index=0
-  local -a records=()
-  for invocation in "${invocations[@]}"; do
-    kind="${invocation%%|*}"
-    value="${invocation#*|}"
+  local rc=0 kind value index=0 i
+  for ((i=0; i<${#selected[@]}; i+=2)); do
+    kind="${selected[i]}"
+    value="${selected[i+1]}"
     index=$((index + 1))
     rc=0
-    if [[ "$kind" == "-r" ]]; then
+    if [[ "$kind" == requirement ]]; then
       pip-audit -r "$value" -f json > "$output.raw.$index" 2>"$output.stderr.$index" || rc=$?
     else
       pip-audit -f json "$value" > "$output.raw.$index" 2>"$output.stderr.$index" || rc=$?
@@ -2541,11 +2543,7 @@ run_project_ecosystem_audits() {
       npm-audit)
         local npm_dir="$project_root"
         if (( SCAN_FILTER_PRIVATE_NPM )); then
-          local npm_root_abs=""
-          npm_root_abs="$(path_abs "$project_root" 2>/dev/null || printf '%s' "$project_root")"
-          if [[ -n "${SCAN_PRIVATE_NPM_DIR_MAP[$npm_root_abs]:-}" ]]; then
-            npm_dir="${SCAN_PRIVATE_NPM_DIR_MAP[$npm_root_abs]}"
-          fi
+          npm_dir="${SCAN_PRIVATE_NPM_DIR_MAP[$project_root]:-$project_root}"
         fi
         run_npm_audit_dir "$npm_dir" "$output"
         ;;
@@ -2898,16 +2896,19 @@ prepare_private_npm_filter() {
   fi
   SCAN_PRIVATE_NPM_HAS_NS=1
 
-  local lf lf_abs base dir_abs root root_abs name idx=0
-  declare -A seen_locks=()
-
-  # One npm lockfile, once, named as npm names it: <directory>/<file name>. The filter
-  # reads through a symbolic link, as npm does.
-  private_npm_filter_lock() {
-    local lock_dir="$1" lock_base="$2"
-    local lock="$lock_dir/$lock_base" out_tmp filter_out filter_err filter_rc=0 omitted stage_dir
-    [[ -z "${seen_locks[$lock]:-}" ]] || return 0
-    seen_locks["$lock"]=1
+  local -a selected=()
+  select_scan_inputs private "$filter_scratch/inputs" "" "${CURRENT_LOCKFILES[@]}"
+  local i idx=0 lock lock_dir lock_base out_tmp filter_out filter_err filter_rc omitted stage_dir
+  for ((i=0; i<${#selected[@]}; i+=2)); do
+    lock="${selected[i+1]}"
+    if [[ "${selected[i]}" == omit ]]; then
+      SCAN_PRIVATE_NPM_UNFILTERABLE+=("$lock")
+      continue
+    fi
+    lock_dir="${lock%/*}"
+    lock_dir="${lock_dir:-/}"
+    lock_base="${lock##*/}"
+    filter_rc=0
     idx=$((idx + 1))
     out_tmp="$filter_scratch/lock-$idx"
     filter_err="$filter_scratch/lock-$idx.err"
@@ -2925,46 +2926,15 @@ prepare_private_npm_filter() {
       stage_dir="${SCAN_PRIVATE_NPM_DIR_MAP[$lock_dir]:-}"
       if [[ -z "$stage_dir" ]]; then
         stage_dir="$filter_scratch/root-$idx"
-        mkdir -p "$stage_dir"
+        mkdir -p "$stage_dir" || return 1
         SCAN_PRIVATE_NPM_DIR_MAP["$lock_dir"]="$stage_dir"
       fi
-      cp -f "$out_tmp/package-lock.json" "$stage_dir/$lock_base"
+      cp -f "$out_tmp/package-lock.json" "$stage_dir/$lock_base" || return 1
       if [[ -f "$out_tmp/package.json" ]]; then
-        cp -f "$out_tmp/package.json" "$stage_dir/package.json"
+        cp -f "$out_tmp/package.json" "$stage_dir/package.json" || return 1
       fi
       SCAN_PRIVATE_NPM_LOCK_MAP["$lock"]="$stage_dir/$lock_base"
     fi
-    return 0
-  }
-
-  for lf in ${CURRENT_LOCKFILES[@]+"${CURRENT_LOCKFILES[@]}"}; do
-    [[ -n "$lf" ]] || continue
-    lf_abs="$(path_abs "$lf" 2>/dev/null || printf '%s' "$lf")"
-    base="$(basename -- "$lf_abs")"
-    dir_abs="$(path_abs "$(dirname -- "$lf_abs")" 2>/dev/null || dirname -- "$lf_abs")"
-    case "$base" in
-      package-lock.json|npm-shrinkwrap.json)
-        private_npm_filter_lock "$dir_abs" "$base" || return 1
-        ;;
-      pnpm-lock.yaml|yarn.lock|bun.lock|bun.lockb)
-        [[ -z "${seen_locks[$lf_abs]:-}" ]] || continue
-        seen_locks["$lf_abs"]=1
-        SCAN_PRIVATE_NPM_UNFILTERABLE+=("$lf_abs")
-        ;;
-    esac
-  done
-
-  # npm audit runs in every project root and reads the npm lockfile it finds there,
-  # listed by discovery or not: discovery lists regular files a project's .safe-audit
-  # does not ignore, so a lockfile that is a symbolic link, or an ignored one, is not in
-  # CURRENT_LOCKFILES. Each root is asked with the test run_npm_audit_dir applies.
-  for root in ${CURRENT_PROJECT_ROOTS[@]+"${CURRENT_PROJECT_ROOTS[@]}"}; do
-    [[ -n "$root" ]] || continue
-    root_abs="$(path_abs "$root" 2>/dev/null || printf '%s' "$root")"
-    for name in package-lock.json npm-shrinkwrap.json; do
-      [[ -f "$root_abs/$name" ]] || continue
-      private_npm_filter_lock "$root_abs" "$name" || return 1
-    done
   done
   return 0
 }
@@ -3020,51 +2990,35 @@ scan_source_into_result() {
     syft_source="$scratch/source-stage"
     gather_scan_stage_from_current_files "$source" "$syft_source" "$scan_mode"
     if (( SCAN_FILTER_PRIVATE_NPM && SCAN_PRIVATE_NPM_FILTERED )); then
-      local src_abs fdir frel fsub ffile
-      src_abs="$(path_abs "$source")"
+      local src_abs fdir fsub ffile
+      src_abs="$(path_abs "$source")" || return 1
       for fdir in "${!SCAN_PRIVATE_NPM_DIR_MAP[@]}"; do
-        frel="$(relative_to "$src_abs" "$fdir")"
         fsub="$syft_source"
-        [[ "$frel" == "." ]] || fsub="$syft_source/$frel"
-        mkdir -p "$fsub"
+        if [[ "$fdir" != "$src_abs" ]]; then
+          [[ "$fdir" == "${src_abs%/}/"* ]] || return 1
+          fsub="$syft_source/${fdir#"${src_abs%/}/"}"
+        fi
+        mkdir -p "$fsub" || return 1
         for ffile in package-lock.json npm-shrinkwrap.json package.json; do
-          [[ -f "${SCAN_PRIVATE_NPM_DIR_MAP[$fdir]}/$ffile" ]] && cp -f "${SCAN_PRIVATE_NPM_DIR_MAP[$fdir]}/$ffile" "$fsub/$ffile"
+          [[ -f "${SCAN_PRIVATE_NPM_DIR_MAP[$fdir]}/$ffile" ]] || continue
+          cp -f "${SCAN_PRIVATE_NPM_DIR_MAP[$fdir]}/$ffile" "$fsub/$ffile" || return 1
         done
       done
     fi
   fi
 
-  local -a osv_lockfiles=()
-  if (( SCAN_FILTER_PRIVATE_NPM )); then
-    local lf lf_abs unfilt skip_lf
-    for lf in ${CURRENT_LOCKFILES[@]+"${CURRENT_LOCKFILES[@]}"}; do
-      lf_abs="$(path_abs "$lf" 2>/dev/null || printf '%s' "$lf")"
-      skip_lf=0
-      for unfilt in ${SCAN_PRIVATE_NPM_UNFILTERABLE[@]+"${SCAN_PRIVATE_NPM_UNFILTERABLE[@]}"}; do
-        [[ "$lf_abs" == "$unfilt" ]] && { skip_lf=1; break; }
-      done
-      (( skip_lf )) && continue
-      if [[ -n "${SCAN_PRIVATE_NPM_LOCK_MAP[$lf_abs]:-}" ]]; then
-        osv_lockfiles+=("${SCAN_PRIVATE_NPM_LOCK_MAP[$lf_abs]}")
-      else
-        osv_lockfiles+=("$lf")
-      fi
-    done
-    osv_scan_lockfiles "$machine" "$osv_json" ${osv_lockfiles[@]+"${osv_lockfiles[@]}"}
-    if (( ${#SCAN_PRIVATE_NPM_UNFILTERABLE[@]} > 0 )); then
-      local unfilt_labels
-      unfilt_labels="$(osv_uncovered_labels "${SCAN_PRIVATE_NPM_UNFILTERABLE[@]}")"
-      warn "osv-scanner skipped unfilterable npm lockfile(s) under --filter-private-npm: $unfilt_labels; those dependencies are not covered by this scan"
-      local prev_partial
-      prev_partial="$(jq -r '.partial // ""' "$osv_json" 2>/dev/null || true)"
-      if [[ -n "$prev_partial" ]]; then
-        osv_mark_partial "$osv_json" "${prev_partial}; unfilterable under --filter-private-npm: ${unfilt_labels}"
-      else
-        osv_mark_partial "$osv_json" "unfilterable under --filter-private-npm: ${unfilt_labels}"
-      fi
+  osv_scan_lockfiles "$machine" "$osv_json" "${CURRENT_LOCKFILES[@]}"
+  if (( SCAN_FILTER_PRIVATE_NPM && ${#SCAN_PRIVATE_NPM_UNFILTERABLE[@]} > 0 )); then
+    local unfilt_labels
+    unfilt_labels="$(osv_uncovered_labels "${SCAN_PRIVATE_NPM_UNFILTERABLE[@]}")"
+    warn "osv-scanner skipped unfilterable npm lockfile(s) under --filter-private-npm: $unfilt_labels; those dependencies are not covered by this scan"
+    local prev_partial
+    prev_partial="$(jq -r '.partial // ""' "$osv_json" 2>/dev/null || true)"
+    if [[ -n "$prev_partial" ]]; then
+      osv_mark_partial "$osv_json" "${prev_partial}; unfilterable under --filter-private-npm: ${unfilt_labels}"
+    else
+      osv_mark_partial "$osv_json" "unfilterable under --filter-private-npm: ${unfilt_labels}"
     fi
-  else
-    osv_scan_lockfiles "$machine" "$osv_json" "${CURRENT_LOCKFILES[@]}"
   fi
   run_source_risk_scan "$syft_source" "$source_scan_tmp" "$scan_mode"
   syft_generate_sbom "$machine" "$syft_source" "$sbom_tmp"
@@ -4395,7 +4349,7 @@ uncovered_labels() {
   printf '%s' "$out"
 }
 
-# Mirrors osv_lockfile_stand_in on the orchestrator side: osv-scanner aborts
+# Mirrors discovery.LockInputs on the orchestrator side: osv-scanner aborts
 # the whole batch on a file it has no extractor for, so go.sum resolves to its
 # sibling go.mod and bun.lockb to its sibling bun.lock, or it is dropped.
 declare -a scannable=() dropped=()

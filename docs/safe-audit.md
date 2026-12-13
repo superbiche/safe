@@ -206,6 +206,28 @@ their own discovery on the remote host. The direct SSH helper derives its
 roots from lockfiles, so lockless workspace members have no separate row
 on that path.
 
+### Selecting local inputs
+
+After discovery, `safe-core scan-inputs` selects files for each consumer.
+The inventory used for the cache keeps its original paths. A missing or
+incomplete selection stops the scan before the affected tool starts.
+
+- With private npm filtering enabled and a namespace registered, selection
+  includes discovered npm lockfiles and both npm lockfile names at every
+  project root. This includes ignored files and links that npm can read
+  directly. The auditor prepares the filtered copies before it selects
+  the lockfiles to hand off. Omitted formats stay out of that handoff.
+- Python targets start with `requirements.txt` and `requirements-dev.txt`
+  when present. Explicit `--pip-requirement` files follow in command-line
+  order, skipping paths that resolve to an earlier file. `repo-audit`
+  resolves relative arguments from the project directory. `machine-audit`
+  uses the caller's working directory even with `--project`. A project with
+  `pyproject.toml` also contributes its directory.
+- For dependency and source staging, the core rechecks that each selected
+  file is regular and writes a NUL-delimited list relative to the target.
+  The auditor runs tar and overlays the filtered npm copies. Full mode
+  uses the original tree and the Syft exclusions from discovery.
+
 ### Nested repositories
 
 A repository nested inside the target is skipped: linked git worktrees (a `.git`
@@ -258,7 +280,9 @@ set is translated before the scanner sees it:
   module file, never the checksum file.
 - `bun.lockb` is replaced by its sibling `bun.lock`; the binary format has no
   extractor. `bun.lock` on its own is read directly.
-- A file with no readable stand-in is dropped, and the drop is reported.
+- A file without a regular sibling of the required name is dropped, and
+  the drop is reported. If multiple files select the same path, its first
+  occurrence determines its position in the batch.
 
 Two safeguards sit behind the translation, because the failure it prevents is
 silent by nature — the tier goes missing while the scan still completes:
