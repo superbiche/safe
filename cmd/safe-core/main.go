@@ -97,6 +97,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "scan-inputs" {
 		return scanInputs(args[1:], stdin, stdout)
 	}
+	if len(args) > 0 {
+		switch args[0] {
+		case "audit-machines":
+			return auditMachines(args[1:], stdout)
+		case "audit-strategy":
+			return auditStrategy(args[1:], stdout)
+		case "audit-tools":
+			return auditTools(args[1:], stdin, stdout)
+		}
+	}
 	if len(args) > 0 && args[0] == "audit-remote" {
 		return auditRemote(args[1:], stdin, stdout, stderr)
 	}

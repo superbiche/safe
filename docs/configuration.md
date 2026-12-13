@@ -1578,7 +1578,14 @@ Default machine config:
 
 Unknown machine names are treated as SSH host names. A host word that starts with a dash (a configured `host`, or a machine name taken as the host) is refused with one line where the machine is resolved, before `ssh` or `scp` starts: `ssh` would read it as an option (`-oProxyCommand=<program>` starts that program). `ssh` and `scp` also get the host after an end-of-options marker (`--`).
 
-`tools.json` records scanner paths per machine. `safe audit setup` updates it after installing or detecting scanners, and every scan refreshes detection — but a refresh that finds what the cache already records does not rewrite the file. Replacements are atomic, so a concurrent reader never sees a partial cache. See [safe audit](safe-audit.md) for how the cache is read and what an unreadable one means.
+`machines.json` lists targets in selection order. The first entry of type `local` is the default.
+Each entry can set `scan_root`. Give an `ssh` entry a `host`. See
+[machine selection](safe-audit.md#machine-selection-and-execution) for examples.
+
+`tools.json` records tool paths per machine. Setup and scan detection refresh it under a
+`tools.json.lock` writer lock. Keep both in the writable audit configuration directory.
+The cache must be a regular file. A refresh that finds the same paths leaves it untouched.
+See [safe audit](safe-audit.md) for recovery and concurrency details.
 
 ## What safe takes from its environment
 

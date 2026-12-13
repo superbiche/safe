@@ -45,7 +45,10 @@ project and result archives. It publishes each private tree by rename.
 
 `safe-core audit-remote` runs SSH and SCP, checks the sender's exit
 status, validates result archive membership and handles upload cleanup.
-Bash selects the remote strategy, supplies the helper text, and consumes
+`audit-machines` selects targets in configuration order. `audit-tools`
+parses detection results and updates the shared cache under a writer lock.
+`audit-strategy` chooses each action from the last result. Bash runs the
+requested probes and actions, supplies the helper text and consumes the
 completed results. The remote host still uses Bash and tar.
 
 `safe-core audit-normalize` reads finished npm,

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `safe audit` now selects machines and execution strategies in Go. Concurrent detection updates for different machines survive in `tools.json`. An incomplete probe leaves the previous entry intact and stops the operation. Keep the cache as a regular file beside its new writer lock, `tools.json.lock`.
 - `safe audit` runs remote commands and transfers through Go. A failed transfer or incomplete set of result files cannot publish a partial tree. Uploads attempt bounded cleanup on interruption. A failed local transport now returns an error while an unreachable SSH host still produces a skip warning.
 - `safe audit` now stages local files and extracts remote project archives in Go. A failed copy or incomplete transfer stops the scan before it can report on a partial tree. Remote staging no longer retries with only manifests and needs temporary space for the compressed archive during extraction.
 - `safe audit` now selects local lockfile inputs, private npm filter candidates, Python targets and the file list for staging in Go. A failed or truncated selection stops the scan. Filenames retain embedded line breaks, including in the directory containing a replacement lockfile.
