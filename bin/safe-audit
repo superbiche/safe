@@ -501,7 +501,7 @@ declare -ar SAFE_AUDIT_CAPABILITY_NAMES=(
   status
 )
 
-declare -a MACHINE_TARGETS=()
+declare -a MACHINE_TARGETS=() MACHINE_ROWS=()
 declare -A PROJECT_ECOSYSTEMS=()
 declare -A PROJECT_SCANNERS=()
 LAST_SCAN_RESULT_PATH=""
@@ -768,45 +768,11 @@ seed_file_if_missing() {
   printf '%s\n' "$content" > "$path"
 }
 
-# A file holding exactly one top-level JSON object. `jq -e 'type=="object"'`
-# will NOT do: jq reads a STREAM of documents and bases -e on the last one, so
-# it accepts `[]\n{}` and other multi-object streams. A two-object tools.json
-# then makes `.[$m] = $entry` apply to every document and `tool_cache_path`
-# emit two newline-joined paths, which fail the executable check — the exact
-# scanner-missing symptom the cache guard exists to prevent. Slurp and assert a
-# single object instead.
-json_is_single_object() {
-  jq -e -s 'length == 1 and (.[0] | type == "object")' "$1" >/dev/null 2>&1
-}
-
-# tools.json is a re-derivable cache of per-machine scanner paths; detection
-# re-probes whatever it does not find, so overwriting a broken cache loses
-# nothing. A file that is absent, empty (a truncated write), or not a single
-# JSON object breaks every jq cache op — and `seed_file_if_missing` guarded only
-# absence, so a 0-byte file (an interrupted `mv`) silently poisoned every audit
-# into "all scanners missing" with no recovery but a hand-edit. Normalize the
-# cache here, before any read or write, so a poisoned file self-heals on the
-# next run. `json_is_single_object` rejects empty, garbage, non-object (`[]`)
-# and multi-document streams alike, so one predicate covers every broken shape.
-#
-# The reset is a self-heal, not a repair-anything: a path that cannot be
-# written at all — a directory sitting where the cache belongs, an unwritable
-# config dir — is local audit-infrastructure breakage, and an unguarded
-# redirect would fail it with a raw shell error under `set -e`. Say what broke
-# and how to fix it, in the same wording class every other infrastructure
-# failure uses, so it can never read as a scanner or package finding.
+# Only the derived cache can be reset. A filesystem error needs repair.
 ensure_tools_file() {
-  json_is_single_object "$TOOLS_FILE" && return 0
-  # stderr is silenced BEFORE stdout is opened, and the order is the whole
-  # point: bash applies redirections left to right, so `> "$FILE" 2>/dev/null`
-  # lets the failed open write its own diagnostic to a still-live stderr, and
-  # the refusal arrives as two lines. The contract is one final line.
-  printf '%s\n' '{}' 2>/dev/null > "$TOOLS_FILE" || die_tool_cache_unusable
+  "$CORE_EXE" audit-tools ensure "$TOOLS_FILE" || die_tool_cache_unusable
 }
 
-# One wording for both halves of "the scanner cache is not usable": a read that
-# jq cannot answer, and a reset that cannot be written. Neither is a missing
-# scanner, and neither may be reported as one.
 die_tool_cache_unusable() {
   die "scanner cache unusable ($TOOLS_FILE) — audit-infrastructure breakage, not a package finding; repair or remove the file, then rerun"
 }
@@ -814,7 +780,7 @@ die_tool_cache_unusable() {
 ensure_dirs() {
   mkdir -p "$CONFIG_DIR" "$DATA_DIR" "$RESULTS_DIR" "$SBOM_DIR" "$CHECKS_DIR" "$IOC_DIR" "$IOC_CATALOG_DIR" "$TOOL_BUNDLE_DIR"
   seed_file_if_missing "$MACHINES_FILE" "$(default_machines_json)"
-  ensure_tools_file
+  if [[ -x "$CORE_EXE" ]]; then ensure_tools_file; fi
   touch "$HOST_ALLOW_LOG"
 }
 
@@ -908,115 +874,69 @@ capabilities_command() {
   fi
 }
 
-machine_is_configured() {
-  jq -e --arg m "$1" '.machines[$m]' "$MACHINES_FILE" >/dev/null 2>&1
+# Keep the selected rows together so the host used for a command is the
+# one checked before the first machine ran. Standalone lookups also serve
+# commands that need only the local machine's tool paths.
+machine_field() {
+  local i
+  for ((i=0; i<${#MACHINE_ROWS[@]}; i+=6)); do
+    [[ "${MACHINE_ROWS[i+1]}" == "$1" ]] || continue
+    case "$2" in
+      kind) printf '%s' "${MACHINE_ROWS[i+2]}" ;;
+      host) printf '%s' "${MACHINE_ROWS[i+3]}" ;;
+      root) printf '%s' "${MACHINE_ROWS[i+4]}" ;;
+    esac
+    return 0
+  done
+  "$CORE_EXE" audit-machines get "$MACHINES_FILE" "$1" "$2"
 }
 
-machine_type() {
-  if machine_is_configured "$1"; then
-    jq -r --arg m "$1" '.machines[$m].type // empty' "$MACHINES_FILE"
-  else
-    printf 'ssh'
-  fi
-}
-
-# A machine's host word: the configured `host`, or the name itself for a machine the machines file does not hold. A word that starts with a dash would reach ssh as an option
-# (`-oProxyCommand=<program>` starts that program, ticket 2107): machine_host prints nothing for it and fails, and the commands that resolve a machine refuse it first (machine_host_refusal).
-machine_host_word() {
-  if machine_is_configured "$1"; then
-    jq -r --arg m "$1" '.machines[$m].host // empty' "$MACHINES_FILE"
-  else
-    printf '%s' "$1"
-  fi
-}
+machine_type() { machine_field "$1" kind; }
 
 machine_host() {
   local host
-  host="$(machine_host_word "$1")"
+  host=$(machine_field "$1" host) || return 1
   [[ "$host" != -* ]] || return 1
   printf '%s' "$host"
 }
 
-# machine_host_refusal <machine>: the one refusal line for an ssh machine whose host word starts with a dash, empty when the machine may be reached.
-machine_host_refusal() {
-  local machine="$1" host
-  [[ "$(machine_type "$machine")" == "ssh" ]] || return 0
-  host="$(machine_host_word "$machine")"
-  [[ "$host" == -* ]] || return 0
-  if machine_is_configured "$machine"; then
-    printf 'machine %s: its host %s in %s starts with a dash, which ssh would read as an option; refused' "$(printf '%q' "$machine")" "$(printf '%q' "$host")" "$MACHINES_FILE"
-  else
-    printf 'machine %s starts with a dash, which ssh would read as an option; refused' "$(printf '%q' "$machine")"
-  fi
-}
-
-refuse_unsafe_machine_hosts() {
-  local m refusal
-  for m in "$@"; do
-    refusal="$(machine_host_refusal "$m")"
-    [[ -z "$refusal" ]] || die "$refusal"
-  done
-}
-
 machine_scan_root() {
-  local machine="$1" root
-  root=$(jq -r --arg m "$machine" '.machines[$m].scan_root // empty' "$MACHINES_FILE" 2>/dev/null || true)
-  if [[ -n "$root" ]]; then
-    printf '%s' "$root"
-  else
-    printf '%s' "$DEFAULT_SCAN_ROOT"
-  fi
+  local root
+  root=$(machine_field "$1" root) || return 1
+  printf '%s' "${root:-$DEFAULT_SCAN_ROOT}"
 }
 
 detect_local_machine_name() {
-  local local_machine
-  local_machine=$(jq -r '.machines | to_entries[] | select(.value.type == "local") | .key' "$MACHINES_FILE" | head -n 1)
-  if [[ -n "$local_machine" ]]; then
-    printf '%s' "$local_machine"
-  else
-    printf '%s' "$DEFAULT_LOCAL_MACHINE"
-  fi
+  "$CORE_EXE" audit-machines local "$MACHINES_FILE" 2>/dev/null || printf '%s' "$DEFAULT_LOCAL_MACHINE"
 }
 
 parse_machine_targets() {
-  local mode="${1:-default}"
-  shift || true
-  local explicit_all=0 explicit_csv=""
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --all)
-        explicit_all=1
-        shift
-        ;;
-      --machine)
-        [[ $# -lt 2 ]] && die "--machine requires a comma-separated list"
-        explicit_csv="$2"
-        shift 2
-        ;;
-      *)
-        break
-        ;;
-    esac
-  done
-
+  shift # default selection unless --machine, --one or --all is present
+  local i n m kind host configured refusal
+  local -a rows=()
+  # A separate success marker carries the process substitution's exit status.
+  mapfile -d '' -t rows < <("$CORE_EXE" audit-machines targets "$MACHINES_FILE" "$@" && printf 'ok\0')
+  n=${#rows[@]}
+  (( n >= 2 && (n-2)%6 == 0 )) && [[ "${rows[n-2]}" == end && "${rows[n-1]}" == ok ]] ||
+    die "cannot resolve machines from $MACHINES_FILE"
+  (( n > 2 )) || die "no target machines resolved"
   MACHINE_TARGETS=()
-  if [[ "$explicit_all" == "1" ]]; then
-    mapfile -t MACHINE_TARGETS < <(jq -r '.machines | keys_unsorted[]' "$MACHINES_FILE")
-  elif [[ -n "$explicit_csv" ]]; then
-    IFS=',' read -r -a MACHINE_TARGETS <<<"$explicit_csv"
-  else
-    MACHINE_TARGETS=("$(detect_local_machine_name)")
-  fi
-
-  if [[ "${#MACHINE_TARGETS[@]}" -eq 0 ]]; then
-    die "no target machines resolved"
-  fi
-
-  local m
-  for m in "${MACHINE_TARGETS[@]}"; do
-    [[ "$(machine_type "$m")" == "local" || "$(machine_type "$m")" == "ssh" ]] || die "unknown machine: $m"
+  for ((i=0; i<n-2; i+=6)); do
+    m=${rows[i+1]} kind=${rows[i+2]} host=${rows[i+3]} configured=${rows[i+5]}
+    [[ "${rows[i]}" == machine && -n "$m" && ( "$configured" == true || "$configured" == false ) ]] ||
+      die "invalid machine selection"
+    [[ "$kind" == local || "$kind" == ssh ]] || die "unknown machine: $m"
+    if [[ "$kind" == ssh && "$host" == -* ]]; then
+      if [[ "$configured" == true ]]; then
+        printf -v refusal 'machine %q: its host %q in %s starts with a dash, which ssh would read as an option; refused' "$m" "$host" "$MACHINES_FILE"
+      else
+        printf -v refusal 'machine %q starts with a dash, which ssh would read as an option; refused' "$m"
+      fi
+      die "$refusal"
+    fi
+    MACHINE_TARGETS+=("$m")
   done
-  refuse_unsafe_machine_hosts "${MACHINE_TARGETS[@]}"
+  MACHINE_ROWS=("${rows[@]:0:n-2}")
 }
 
 run_machine_capture() {
@@ -1051,27 +971,9 @@ machine_reachable() {
   ssh_batch "$host" true >/dev/null 2>&1
 }
 
-tool_cache_entry() {
-  jq -r --arg m "$1" '.[$m] // empty' "$TOOLS_FILE"
-}
-
-# Lenient read, for callers that have a fallback: `resolve_local_tool` probes
-# PATH and the standard install directories either way, so an unreadable cache
-# costs it nothing but a slower answer.
+# Lenient only when the caller can probe the standard directories itself.
 tool_cache_path() {
-  jq -r --arg m "$1" --arg t "$2" '.[$m][$t] // empty' "$TOOLS_FILE" 2>/dev/null || true
-}
-
-# Strict read, for the callers that DECIDE from the answer. jq exiting nonzero
-# ("the cache could not be read") and jq exiting zero with no output ("the tool
-# is not in the cache") are opposite facts, and the lenient read above flattens
-# both to the empty string. Downstream that made an unreadable cache — a
-# truncated file mid-replace, a directory in its place — report as "missing
-# required scanners", which is a policy refusal wearing the costume of a
-# scanner finding. Propagate jq's status instead and let the caller separate
-# breakage from absence.
-tool_cache_path_checked() {
-  jq -r --arg m "$1" --arg t "$2" '.[$m][$t] // empty' "$TOOLS_FILE" 2>/dev/null
+  "$CORE_EXE" audit-tools path "$TOOLS_FILE" "$1" "$2" 2>/dev/null || true
 }
 
 # The operator's home (ticket 1682, B2): the home of the roots record (the passwd home of the installing user, or what a layout a test owns names), and NEVER HOME: a caller names HOME (a project's
@@ -1286,57 +1188,24 @@ cargo-audit() { safe_tool_exec cargo-audit "$@"; }
 safe_tool_present() { [[ -n "$(resolve_local_tool "$1")" ]]; }
 
 tool_cache_set() {
-  local machine="$1"
-  local entry_json="$2"
-  local tmp
-  # Normalize first: on a 0-byte cache jq reads zero documents, never runs the
-  # filter, and writes an EMPTY file while exiting 0 — so a check on jq's exit
-  # status passes on the exact input that poisons the cache, and the empty
-  # output then clobbers tools.json for good. Validate the OUTPUT is an object
-  # instead, and only then replace; a failure here is a real anomaly (a full
-  # disk, a broken jq), so surface it rather than leave a half-written cache.
-  #
-  # The temp file is allocated BESIDE the cache, never in $TMPDIR. tools.json
-  # lives on the config filesystem while $TMPDIR is routinely a tmpfs, and a
-  # cross-device `mv` is not a rename: it is copy-then-unlink, so a concurrent
-  # reader observes the destination truncated. Every gated build's repo-audit
-  # preflight writes this file, so "concurrent" is the normal case, and the
-  # torn read then travelled the whole way to a fail-closed gate refusal —
-  # ensure_tools_file resetting the half-written file to `{}`, the cache read
-  # coming back empty, and the scan refusing with "missing required scanners"
-  # while both scanners sat installed. Same filesystem makes the `mv` a
-  # rename(2): readers see the old file or the new one, never half of either.
-  ensure_tools_file
-  tmp=$(safe_scratch_ensure; mktemp "$CONFIG_DIR/.tools.json.XXXXXX") || die_tool_cache_unusable
-  if jq --arg m "$machine" --argjson entry "$entry_json" '.[$m] = $entry' "$TOOLS_FILE" > "$tmp" \
-     && json_is_single_object "$tmp"; then
-    mv "$tmp" "$TOOLS_FILE"
-  else
-    rm -f "$tmp"
-    die "failed to update the scanner cache ($TOOLS_FILE)"
-  fi
-}
-
-build_tool_entry_json() {
-  local osv="${1:-}" grype="${2:-}" syft="${3:-}" govulncheck="${4:-}" cargo_audit="${5:-}" pip_audit="${6:-}" socket="${7:-}"
-  printf '{'
-  printf '"osv-scanner":%s,' "$(json_string_or_null "$osv")"
-  printf '"grype":%s,' "$(json_string_or_null "$grype")"
-  printf '"syft":%s,' "$(json_string_or_null "$syft")"
-  printf '"govulncheck":%s,' "$(json_string_or_null "$govulncheck")"
-  printf '"cargo-audit":%s,' "$(json_string_or_null "$cargo_audit")"
-  printf '"pip-audit":%s,' "$(json_string_or_null "$pip_audit")"
-  printf '"socket":%s' "$(json_string_or_null "$socket")"
-  printf '}'
+  local machine="$1" entry_json="$2" mode="${3:-replace}" result
+  result=$("$CORE_EXE" audit-tools update "$TOOLS_FILE" "$machine" "$mode" <<<"$entry_json") || die_tool_cache_unusable
+  case "$result" in
+    current) vinfo "$machine: scanner cache already current; not rewriting $TOOLS_FILE" ;;
+    written) ;;
+    *) die_tool_cache_unusable ;;
+  esac
 }
 
 detect_machine_tools() {
   local machine="$1"
   local refresh="${2:-0}"
 
-  if [[ "$refresh" != "1" ]] && jq -e --arg m "$machine" '.[$m]' "$TOOLS_FILE" >/dev/null 2>&1; then
+  if [[ "$refresh" != 1 ]] && "$CORE_EXE" audit-tools has "$TOOLS_FILE" "$machine"; then
     return 0
   fi
+  local kind entry_json
+  kind=$(machine_type "$machine") || die "cannot resolve machine: $machine"
 
   # Probes the same directory set as tool_probe_path. Detection runs remotely
   # too, so the list is spelled out here rather than shared through the array —
@@ -1344,7 +1213,7 @@ detect_machine_tools() {
   # On THIS machine detection also probes the directories this program looks in (tool_probe_path: the layout's own) — what it records
   # is what a scan then finds. The shell it runs in is a plain one (--norc --noprofile: HOME names no code that runs there), so its PATH is the program's own, /usr/bin:/bin, and a scanner a distribution put in /usr/bin is recorded.
   local detect_extra=""
-  [[ "$(machine_type "$machine")" != "local" ]] || detect_extra="$(tool_probe_path):"
+  [[ "$kind" != local ]] || detect_extra="$(tool_probe_path):"
   # spliced as one shell word, quoted: a directory name is data, never script
   local detect_extra_word
   detect_extra_word="$(printf '%q' "$detect_extra")"
@@ -1358,78 +1227,9 @@ for t in osv-scanner grype syft govulncheck cargo-audit pip-audit socket; do
     printf "%s\t\n" "$t"
   fi
 done
-')
-
-  local osv="" grype="" syft="" govulncheck="" cargo_audit="" pip_audit="" socket=""
-  local line tool path
-  while IFS=$'\t' read -r tool path; do
-    case "$tool" in
-      osv-scanner) osv="$path" ;;
-      grype) grype="$path" ;;
-      syft) syft="$path" ;;
-      govulncheck) govulncheck="$path" ;;
-      cargo-audit) cargo_audit="$path" ;;
-      pip-audit) pip_audit="$path" ;;
-      socket) socket="$path" ;;
-    esac
-  done <<<"$output"
-
-  # A detection that found nothing must not erase a path that still works.
-  # Otherwise one probe from a trimmed environment — an agent, a CI step, a
-  # `bash -c` child — rewrites the machine's cache to nulls, and every later
-  # scan reports the scanners missing until someone refreshes by hand. Only
-  # the local machine can be checked this way; a remote tool that stopped
-  # resolving is genuinely gone as far as this host can tell.
-  if [[ "$(machine_type "$machine")" == "local" ]]; then
-    local kept
-    for tool in osv-scanner grype syft govulncheck cargo-audit pip-audit socket; do
-      case "$tool" in
-        osv-scanner) [[ -n "$osv" ]] && continue ;;
-        grype) [[ -n "$grype" ]] && continue ;;
-        syft) [[ -n "$syft" ]] && continue ;;
-        govulncheck) [[ -n "$govulncheck" ]] && continue ;;
-        cargo-audit) [[ -n "$cargo_audit" ]] && continue ;;
-        pip-audit) [[ -n "$pip_audit" ]] && continue ;;
-        socket) [[ -n "$socket" ]] && continue ;;
-      esac
-      kept=$(tool_cache_path "$machine" "$tool")
-      [[ -n "$kept" && -x "$kept" ]] || continue
-      vinfo "$machine: detection missed $tool; keeping cached $(printf '%q' "$kept")"
-      case "$tool" in
-        osv-scanner) osv="$kept" ;;
-        grype) grype="$kept" ;;
-        syft) syft="$kept" ;;
-        govulncheck) govulncheck="$kept" ;;
-        cargo-audit) cargo_audit="$kept" ;;
-        pip-audit) pip_audit="$kept" ;;
-        socket) socket="$kept" ;;
-      esac
-    done
-  fi
-
-  local entry_json cached_json
-  entry_json=$(build_tool_entry_json "$osv" "$grype" "$syft" "$govulncheck" "$cargo_audit" "$pip_audit" "$socket")
-
-  # Detection refreshes unconditionally on every scan, so in the steady state
-  # this rewrote a file it had just reproduced byte for byte. The replace is
-  # atomic now, so a write is no longer a correctness problem — but a write
-  # that changes nothing is still churn on a file the whole fleet reads, and
-  # skipping it makes the steady state genuinely quiet. This does NOT mean
-  # writes stop: a machine whose PATH resolves a scanner to a different path
-  # than the cache holds differs on every scan, and writes on every scan.
-  #
-  # jq equality, not string equality: the cached entry is pretty-printed by
-  # the jq that wrote it while build_tool_entry_json emits compact JSON, so
-  # every comparison would differ on whitespace alone and the skip would never
-  # fire. Compare the VALUES — key order and formatting immaterial.
-  if cached_json=$(tool_cache_entry "$machine" 2>/dev/null) && [[ -n "$cached_json" ]] \
-     && jq -n -e --argjson cached "$cached_json" --argjson fresh "$entry_json" \
-          '$cached == $fresh' >/dev/null 2>&1; then
-    vinfo "$machine: scanner cache already current; not rewriting $TOOLS_FILE"
-    return 0
-  fi
-
-  tool_cache_set "$machine" "$entry_json"
+') || return $?
+  entry_json=$("$CORE_EXE" audit-tools probe <<<"$output") || die "$machine: incomplete tool detection; rerun safe audit setup"
+  tool_cache_set "$machine" "$entry_json" "$kind"
 }
 
 machine_missing_core_tools() {
@@ -1445,17 +1245,10 @@ machine_missing_core_tools() {
 TOOL_CACHE_UNREADABLE_RC=3
 
 machine_missing_tools_from_list() {
-  local machine="$1"
-  shift
-  local missing=()
-  local tool path
-  for tool in "$@"; do
-    path=$(tool_cache_path_checked "$machine" "$tool") || return "$TOOL_CACHE_UNREADABLE_RC"
-    if [[ -z "$path" ]]; then
-      missing+=("$tool")
-    fi
-  done
-  printf '%s\n' "${missing[*]:-}"
+  local missing
+  missing=$("$CORE_EXE" audit-tools missing "$TOOLS_FILE" "$@" 2>/dev/null) || return "$TOOL_CACHE_UNREADABLE_RC"
+  [[ "$missing" == 'missing|'* ]] || return "$TOOL_CACHE_UNREADABLE_RC"
+  printf '%s\n' "${missing#missing|}"
 }
 
 install_hint_for_tool() {
@@ -2949,7 +2742,7 @@ scan_source_into_result() {
     fi
   fi
 
-  detect_machine_tools "$machine"
+  detect_machine_tools "$machine" || return $?
   local project_tools_rc
   confirm_scan_with_missing_project_audit_tools "$machine" "$original_target"
   project_tools_rc=$?
@@ -3015,7 +2808,7 @@ scan_source_with_external_sbom_into_result() {
 
   local scratch osv_json grype_json audits_tmp source_scan_tmp local_machine
   local_machine=$(detect_local_machine_name)
-  detect_machine_tools "$local_machine" 1
+  detect_machine_tools "$local_machine" 1 || return $?
   local project_tools_rc
   confirm_scan_with_missing_project_audit_tools "$local_machine" "$original_target"
   project_tools_rc=$?
@@ -3044,9 +2837,9 @@ scan_source_with_external_sbom_into_result() {
 machine_supports_remote_direct_scan() {
   local machine="$1"
   [[ "$(machine_type "$machine")" == "ssh" ]] || return 1
-  [[ -n "$(tool_cache_path "$machine" "osv-scanner")" ]] || return 1
-  [[ -n "$(tool_cache_path "$machine" "syft")" ]] || return 1
-  [[ -n "$(tool_cache_path "$machine" "grype")" ]] || return 1
+  local missing
+  missing=$(machine_missing_core_tools "$machine") || die_tool_cache_unusable
+  [[ -z "$missing" ]] || return 1
   machine_grype_db_healthy "$machine" || return 1
 }
 
@@ -4847,7 +4640,7 @@ scan_machine() {
     warn "$machine: host unreachable; skipping scan"
     return 0
   fi
-  detect_machine_tools "$machine" 1
+  detect_machine_tools "$machine" 1 || return $?
   local confirm_rc
   confirm_scan_with_missing_tools "$machine" "$project_target"
   confirm_rc=$?
@@ -4862,30 +4655,34 @@ scan_machine() {
   local allow_source_fallback=0
   [[ -n "$project_target" ]] && allow_source_fallback=1
   vinfo "$machine: resolved target=$(printf '%q' "$target")"
-  if [[ "$(machine_type "$machine")" == "local" ]]; then
-    source=$(path_abs "$target")
-    strategy="local-direct"
-    vinfo "$machine: using local direct scan source=$(printf '%q' "$source")"
-  else
-    local rc
-    if [[ "$scan_mode" == full ]]; then
-      if machine_supports_remote_direct_scan "$machine"; then
-        scan_remote_direct_into_result "$machine" "$target" "$scan_mode" && return 0
-        rc=$?
-        (( rc < 130 )) || return "$rc"
-      fi
-      if machine_supports_remote_tunneled_scan "$machine"; then
-        scan_remote_with_local_bundles_into_result "$machine" "$target" "$scan_mode" "$allow_source_fallback" && return 0
-        rc=$?
-        (( rc < 130 )) || return "$rc"
-      fi
-    fi
-    new_scratch_dir source || return 1
-    source="$source/tree"
-    gather_stage_remotely "$machine" "$target" "$source" "$scan_mode" "$allow_source_fallback" || return $?
-    strategy="ssh-stage-local"
-    vinfo "$machine: using staged remote scan source=$(printf '%q' "$source")"
-  fi
+  # Request readiness lazily. Only a failed full run can need a second
+  # remote strategy, and an interruption must stop the sequence.
+  local kind step=start rc=0
+  kind=$(machine_type "$machine") || return 1
+  while :; do
+    step=$("$CORE_EXE" audit-strategy "$kind" "$scan_mode" "$step" "$rc") || die "$machine: cannot choose scan strategy"
+    [[ "$step" != finish ]] || return "$rc"
+    rc=0
+    case "$step" in
+      local-direct)
+        source=$(path_abs "$target") || return 1
+        strategy=$step
+        vinfo "$machine: using local direct scan source=$(printf '%q' "$source")"
+        break ;;
+      remote-ready) machine_supports_remote_direct_scan "$machine" || rc=$? ;;
+      local-ready) machine_supports_remote_tunneled_scan "$machine" || rc=$? ;;
+      ssh-remote-direct) scan_remote_direct_into_result "$machine" "$target" "$scan_mode" || rc=$? ;;
+      ssh-remote-tunneled) scan_remote_with_local_bundles_into_result "$machine" "$target" "$scan_mode" "$allow_source_fallback" || rc=$? ;;
+      ssh-stage-local)
+        new_scratch_dir source || return 1
+        source="$source/tree"
+        gather_stage_remotely "$machine" "$target" "$source" "$scan_mode" "$allow_source_fallback" || return $?
+        strategy=$step
+        vinfo "$machine: using staged remote scan source=$(printf '%q' "$source")"
+        break ;;
+      *) die "$machine: invalid scan strategy" ;;
+    esac
+  done
   scan_source_into_result "$machine" "$source" "$target" "$strategy" "$scan_mode" "$allow_source_fallback"
 }
 
@@ -9321,13 +9118,8 @@ package_audit_evidence_batch() {
 # written. Prints the path, or nothing.
 evidence_socket_tool() {
   local machine="" cached="" dir
-  if [[ -r "$MACHINES_FILE" ]]; then
-    machine=$(jq -r '.machines | to_entries[]? | select(.value.type == "local") | .key' "$MACHINES_FILE" 2>/dev/null | head -n 1) || machine=""
-  fi
-  [[ -n "$machine" ]] || machine="$DEFAULT_LOCAL_MACHINE"
-  if [[ -r "$TOOLS_FILE" ]]; then
-    cached=$(jq -r --arg m "$machine" '.[$m].socket // empty' "$TOOLS_FILE" 2>/dev/null) || cached=""
-  fi
+  machine=$(detect_local_machine_name)
+  cached=$(tool_cache_path "$machine" socket)
   # a configured value that is not an absolute path (a bare tool name) names no tool: it would be a PATH lookup
   if [[ "$cached" == /* && -x "$cached" ]]; then
     printf '%s' "$cached"
@@ -12150,7 +11942,7 @@ install_scanner_bundle_remote() {
 
 setup_machine() {
   local machine="$1" bundle_path="${2:-}" validate_after="${3:-1}" prompt_before_install="${4:-1}"
-  detect_machine_tools "$machine" 1
+  detect_machine_tools "$machine" 1 || return $?
 
   if [[ -n "$bundle_path" ]]; then
     bundle_path=$(resolve_scanner_bundle_path "$bundle_path")
@@ -12160,28 +11952,25 @@ setup_machine() {
     else
       install_scanner_bundle_remote "$machine" "$bundle_path" || die "$machine: scanner bundle install failed"
     fi
-    detect_machine_tools "$machine" 1
+    detect_machine_tools "$machine" 1 || return $?
   fi
 
   local desired=()
   mapfile -t desired < <(required_tools_for_machine "$machine")
 
-  local missing=() tool
-  for tool in "${desired[@]}"; do
-    [[ -n "$(tool_cache_path "$machine" "$tool")" ]] || missing+=("$tool")
-  done
-
-  if [[ "${#missing[@]}" -eq 0 ]]; then
+  local absent
+  absent=$(machine_missing_tools_from_list "$machine" "${desired[@]}") || die_tool_cache_unusable
+  if [[ -z "$absent" ]]; then
     info "$machine: required tools already present"
   else
-    printf '[safe audit] %s missing: %s\n' "$machine" "${missing[*]}"
+    printf '[safe audit] %s missing: %s\n' "$machine" "$absent"
     warn "$machine: setup no longer downloads or runs external installers"
     warn "$machine: install missing tools manually after verification, or provide a local scanner bundle with --bundle"
     warn "$machine: create bundles from an audited machine with: safe audit setup --create-bundle"
     return 1
   fi
 
-  detect_machine_tools "$machine" 1
+  detect_machine_tools "$machine" 1 || return $?
   local still_missing rc=0
   still_missing=$(machine_missing_tools_from_list "$machine" "${desired[@]}") || rc=$?
   (( rc == 0 )) || die_tool_cache_unusable
@@ -12652,8 +12441,7 @@ setup_command() {
     return 0
   fi
   if [[ -n "$positional" ]]; then
-    MACHINE_TARGETS=("$positional")
-    refuse_unsafe_machine_hosts "${MACHINE_TARGETS[@]}"
+    parse_machine_targets default --one "$positional"
   else
     parse_machine_targets default "${args[@]}"
   fi
@@ -12666,10 +12454,9 @@ setup_command() {
 cmd_status() {
   local machine_count local_count ssh_count scanners last_scan last_machine
 
-  machine_count=$(jq '.machines | length' "$MACHINES_FILE" 2>/dev/null || printf '0')
-  local_count=$(jq '[.machines[] | select(.type == "local")] | length' "$MACHINES_FILE" 2>/dev/null || printf '0')
-  ssh_count=$(jq '[.machines[] | select(.type == "ssh")] | length' "$MACHINES_FILE" 2>/dev/null || printf '0')
-  scanners=$(jq -r '[to_entries[]? | .value | objects | to_entries[] | select(.value != null) | .key] | unique | join(", ")' "$TOOLS_FILE" 2>/dev/null || true)
+  read -r machine_count local_count ssh_count < <("$CORE_EXE" audit-machines counts "$MACHINES_FILE" 2>/dev/null) ||
+    { machine_count=0; local_count=0; ssh_count=0; }
+  scanners=$("$CORE_EXE" audit-tools names "$TOOLS_FILE" 2>/dev/null || true)
   [[ -n "$scanners" ]] || scanners="none detected"
 
   last_scan=""

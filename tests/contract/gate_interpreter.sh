@@ -253,6 +253,7 @@ rm -f "$CALLERHOME/.local/bin/osv-scanner" "$PLANT/osv-scanner" "$PLANT/grype" "
 : > "$MARK/rc"
 printf 'printf "bash_profile\\n" >> %q\nPATH=%q:$PATH\n' "$MARK/rc" "$PLANT" > "$CALLERHOME/.bash_profile"
 printf 'printf "bashrc\\n" >> %q\nPATH=%q:$PATH\n' "$MARK/rc" "$PLANT" > "$CALLERHOME/.bashrc"
+SAFE_TEST_CORE="$BIN/safe-core"
 DL="$(safe_test_layout "$ROOT" "$TEST_ROOT/detect-layout" --operator-home "$OPHOME")"
 ROUTE_PATH="$BIN:$MISESTUBS:/usr/bin:/bin"; ROUTE_ENV=()
 route_run() { # <vector: none|benv|ssh|sock> <command...>: sets RC; output in out/err, the delegate's record in delegated, what ran in $MARK/rc

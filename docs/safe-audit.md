@@ -86,22 +86,18 @@ safe runs (`jq`, `timeout`, `curl`, …) comes from `/usr/bin` and `/bin` only (
 tools-report [--json]` prints, per tool, its class, what it resolved to and
 whether it is present.
 
-Detection (`safe audit setup`, and the automatic refresh) probes the same
-directories, and it never erases a cached path that still resolves to an
-executable file. Without that, a single probe from a trimmed environment would
-rewrite the machine's cache to nulls and every later scan would report the
-scanners missing until someone refreshed by hand. A tool that genuinely
-disappeared is still dropped: claiming coverage safe does not have is the worse
-failure.
+A local refresh keeps a previously detected executable if the probe misses
+it and the file still works. A remote refresh uses only the remote probe.
+A failed or incomplete probe stops the operation and leaves the entry intact.
 
-The cache is shared state with many concurrent writers — every gated build's
-repo-audit preflight refreshes detection — so two properties keep it
-survivable. A replace is atomic: the new cache is staged in the config
-directory and renamed into place, so a concurrent reader sees the old file or
-the new one, never half of either. And a refresh that reproduces the cached
-entry does not write at all, which makes the steady state quiet; a machine
-whose PATH resolves a scanner somewhere other than the cache records still
-writes on every scan.
+`safe-core audit-tools` serializes writers on `tools.json.lock`. Each writer
+rereads the cache under the lock so concurrent updates for different machines
+survive. A changed entry is written beside the cache and renamed into place.
+Readers see a complete file and an unchanged refresh leaves the inode alone.
+Writers wait up to ten seconds for the lock.
+
+At startup, safe recreates a missing, empty or malformed cache as an empty
+object. It refuses to replace a symlink, directory or other special file.
 
 A cache that cannot be *read* — a directory in its place, a file the config
 directory will not let safe rewrite — is audit-infrastructure breakage, and
@@ -659,6 +655,26 @@ Full filesystem scan, including installed dependency trees:
 safe audit repo-audit . --full
 ```
 
+### Machine selection and execution
+
+`safe-core audit-machines` reads `~/.config/safe/audit/machines.json`.
+For example, this configuration selects `desk` by default and visits both
+machines in file order with `--all`.
+
+```json
+{
+  "machines": {
+    "desk": {"type": "local"},
+    "remote-a": {"type": "ssh", "host": "build", "scan_root": "/srv/projects"}
+  }
+}
+```
+
+The first local entry is the default name, falling back to `local`.
+An unconfigured name is an SSH destination. A comma-separated list keeps
+its order and repetitions. The command checks all selected hosts before
+starting work and uses those same settings throughout the run.
+
 Configured machine scan:
 
 ```bash
@@ -678,11 +694,12 @@ Results are written under:
 ~/.local/share/safe/audit/sbom/<machine>/
 ```
 
-Remote scan strategies are selected from available tools and connectivity:
-
-- remote direct scanner execution;
-- remote SBOM generation with local vulnerability scanning;
-- staged local scanning of copied source evidence.
+`safe-core audit-strategy` chooses the next action after each step.
+Local targets run directly. Remote `deps` and `source` runs stage files
+for local processing. A remote `full` run first checks whether it can run
+directly. If that path is unavailable or fails, safe checks whether the
+local tools support remote SBOM generation with local processing. Staging
+is the last fallback. An interruption stops the sequence.
 
 ### Remote commands and transfers
 

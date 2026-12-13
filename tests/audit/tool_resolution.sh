@@ -217,7 +217,7 @@ case_tool_cache_set_persists_from_an_empty_cache() {
   mkdir -p "$config_dir"
   : > "$config_dir/tools.json"   # 0 bytes: the poison
   source_and_run "$config_dir" \
-    'tool_cache_set local "$(build_tool_entry_json /opt/osv "" "" "" "" "" "")"'
+    'tool_cache_set local "{\"osv-scanner\":\"/opt/osv\"}"'
   if jq -e 'type == "object"' "$config_dir/tools.json" >/dev/null 2>&1 \
      && [[ "$(jq -r '.local["osv-scanner"] // ""' "$config_dir/tools.json")" == "/opt/osv" ]]; then
     pass "$FUNCNAME"
@@ -282,7 +282,7 @@ case_tool_cache_set_over_a_multi_document_cache_stays_single() {
   mkdir -p "$config_dir"
   printf '{}\n{}\n' > "$config_dir/tools.json"
   source_and_run "$config_dir" \
-    'tool_cache_set local "$(build_tool_entry_json /opt/osv "" "" "" "" "" "")"'
+    'tool_cache_set local "{\"osv-scanner\":\"/opt/osv\"}"'
   if [[ "$(jq -s 'length' "$config_dir/tools.json" 2>/dev/null)" == "1" ]] \
      && [[ "$(jq -r '.local["osv-scanner"] // ""' "$config_dir/tools.json" 2>/dev/null)" == "/opt/osv" ]]; then
     pass "$FUNCNAME"
@@ -398,7 +398,7 @@ case_cache_write_stages_beside_the_cache_not_in_tmpdir() {
   SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data" \
   SAFE_TEST_AUDIT="$SAFE_AUDIT" \
     bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
-      tool_cache_set local "$(build_tool_entry_json /opt/osv "" "" "" "" "" "")"' \
+      tool_cache_set local "{\"osv-scanner\":\"/opt/osv\"}"' \
     >/dev/null 2>&1 || true
 
   # And the staging file is consumed by the rename, never left beside the cache.
@@ -638,6 +638,39 @@ STUB
   fi
 }
 
+case_concurrent_updates_and_incomplete_detection() {
+  local config_dir="$TEST_ROOT/config-concurrent"
+  if HOME="$FAKE_HOME" SAFE_AUDIT_CONFIG_DIR="$config_dir" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data" \
+    SAFE_TEST_AUDIT="$SAFE_AUDIT" bash -c '
+      set -- --version
+      source "$SAFE_TEST_AUDIT" >/dev/null
+      writers=()
+      for n in {1..12}; do
+        tool_cache_set "m$n" "{\"syft\":\"/path $n\"}" &
+        writers+=("$!")
+      done
+      for pid in "${writers[@]}"; do wait "$pid" || exit 1; done
+      [[ "$(jq length "$TOOLS_FILE")" == 12 ]] || exit 1
+      cp "$TOOLS_FILE" "$TOOLS_FILE.saved"
+      run_machine_capture() { printf "syft\t/other\n"; return 130; }
+      rc=0
+      detect_machine_tools m1 1 || rc=$?
+      [[ "$rc" == 130 ]] || exit 1
+      run_machine_capture() { printf "syft\t/other\n"; }
+      if (detect_machine_tools m1 1) 2>/dev/null; then exit 1; fi
+      cmp "$TOOLS_FILE" "$TOOLS_FILE.saved" || exit 1
+      CORE_EXE=/bin/true
+      rc=0
+      machine_missing_core_tools m1 || rc=$?
+      [[ "$rc" == "$TOOL_CACHE_UNREADABLE_RC" ]]
+    '; then
+    pass "$FUNCNAME"
+  else
+    fail "$FUNCNAME"
+  fi
+}
+
+
 case_trimmed_path_resolves_through_the_tool_cache
 case_caller_path_never_gives_a_scanner
 case_a_scanner_on_the_caller_path_and_not_recorded_is_named_by_the_report
@@ -645,6 +678,7 @@ case_stale_cache_entry_is_not_returned
 case_unknown_tool_resolves_to_nothing
 case_detection_keeps_a_still_valid_cached_path
 case_detection_drops_a_cached_path_that_is_gone
+case_concurrent_updates_and_incomplete_detection
 case_tool_cache_set_persists_from_an_empty_cache
 case_empty_tools_file_normalizes_to_an_object
 case_garbage_and_array_tools_files_normalize_to_an_object

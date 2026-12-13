@@ -1595,6 +1595,48 @@ SAFE_TEST_PROBE_DIR="$mockbin" \
   ' || fail "scan strategy fallback decisions failed"
 pass "scan strategy fallback decisions"
 
+SAFE_AUDIT_CONFIG_DIR="$tmp/config-steps" \
+SAFE_AUDIT_DATA_DIR="$tmp/data-steps" \
+SAFE_TEST_AUDIT="$SAFE_AUDIT" \
+  bash -c '
+    set -- --version
+    source "$SAFE_TEST_AUDIT" >/dev/null
+    printf "%s\n" "{\"machines\":{\"z\":{\"type\":\"ssh\",\"host\":\"first\",\"scan_root\":\"/dir name\"},\"a\":{\"type\":\"local\"}}}" > "$MACHINES_FILE"
+    parse_machine_targets default --all
+    [[ "${MACHINE_TARGETS[*]}" == "z a" ]]
+    printf "{}" > "$MACHINES_FILE"
+    [[ "$(machine_host z)" == first && "$(machine_scan_root z)" == "/dir name" && "$(machine_type a)" == local ]]
+    machine_reachable() { :; }
+    detect_machine_tools() { :; }
+    confirm_scan_with_missing_tools() { :; }
+    machine_supports_remote_direct_scan() { trace+=R; return "$ready"; }
+    machine_supports_remote_tunneled_scan() { trace+=L; return "$available"; }
+    scan_remote_direct_into_result() { trace+=D; return "$direct"; }
+    scan_remote_with_local_bundles_into_result() { trace+=T; return "$tunnel"; }
+    gather_stage_remotely() { trace+=S; }
+    scan_source_into_result() { trace+=":$4"; }
+    check_route() {
+      local trace="" ready="$2" direct="$3" available="$4" tunnel="$5" status=0
+      scan_machine z "/dir name" "$1" || status=$?
+      [[ "$trace/$status" == "$6" ]] || { echo "expected $6, got $trace/$status" >&2; exit 1; }
+    }
+    check_route source 0 0 0 0 S:ssh-stage-local/0
+    check_route deps 0 0 0 0 S:ssh-stage-local/0
+    check_route full 0 0 0 0 RD/0
+    check_route full 0 1 0 0 RDLT/0
+    check_route full 1 0 1 0 RLS:ssh-stage-local/0
+    check_route full 0 1 0 1 RDLTS:ssh-stage-local/0
+    check_route full 130 0 0 0 R/130
+    check_route full 0 143 0 0 RD/143
+    check_route full 1 0 130 0 RL/130
+    check_route full 0 1 0 130 RDLT/130
+    CORE_EXE=/bin/true
+    if (parse_machine_targets default) 2>/dev/null; then exit 1; fi
+    if (scan_machine z /target full) 2>/dev/null; then exit 1; fi
+  ' || fail "target snapshot or lazy strategy transitions"
+pass "target snapshot, lazy strategy transitions and interruptions"
+
+
 sbom_root="$tmp/data-diff/sbom/local"
 mkdir -p "$sbom_root"
 old="$sbom_root/2026-01-01-sbom.cdx.json"

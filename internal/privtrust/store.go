@@ -5,80 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"syscall"
 	"time"
 
+	"github.com/superbiche/safe/internal/jsonfile"
 	"github.com/superbiche/safe/internal/strictjson"
 )
-
-// lockTimeout bounds every trust-store lock wait, matching safe-run's own
-// host-allow writers.
-var lockTimeout = 10 * time.Second
-
-// withLock runs fn under an exclusive flock on file+".lock".
-func withLock(file string, fn func() error) error {
-	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(file+".lock", os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	deadline := time.Now().Add(lockTimeout)
-	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) {
-			return err
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("another writer holds %s", file+".lock")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN) //nolint:errcheck
-	return fn()
-}
-
-// writeAtomic replaces file with v as indented JSON, mode 0600.
-func writeAtomic(file string, v any) error {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(v); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(file), "."+filepath.Base(file)+".*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	defer os.Remove(name)
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(buf.Bytes()); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(name, file)
-}
 
 // AddRegistry validates and records a local registry. An existing id is
 // refused (remove it first); a namespace overlapping another local or
@@ -88,7 +20,7 @@ func AddRegistry(s Stores, id string, r Registry) (Registry, error) {
 	if err != nil {
 		return r, err
 	}
-	err = withLock(s.Policy, func() error {
+	err = jsonfile.WithLock(s.Policy, func() error {
 		pol, err := LoadPolicy(s.Policy)
 		if err != nil {
 			return err
@@ -115,14 +47,14 @@ func AddRegistry(s Stores, id string, r Registry) (Registry, error) {
 			}
 		}
 		pol.Schema = PolicySchema
-		return writeAtomic(s.Policy, pol)
+		return jsonfile.WriteAtomic(s.Policy, pol)
 	})
 	return r, err
 }
 
 // RemoveRegistry drops a local registry.
 func RemoveRegistry(s Stores, id string) error {
-	return withLock(s.Policy, func() error {
+	return jsonfile.WithLock(s.Policy, func() error {
 		pol, err := LoadPolicy(s.Policy)
 		if err != nil {
 			return err
@@ -131,7 +63,7 @@ func RemoveRegistry(s Stores, id string) error {
 			return fmt.Errorf("no local registry %s", id)
 		}
 		delete(pol.Registries, id)
-		return writeAtomic(s.Policy, pol)
+		return jsonfile.WriteAtomic(s.Policy, pol)
 	})
 }
 
@@ -252,18 +184,18 @@ func ApplyStatement(stateFile, host, signer string, raw []byte, dryRun bool) (St
 		}
 		fs.Origins[host] = FollowedOrigin{Accepted: st.ExportedAt, StatementSHA256: digest,
 			Signer: signer, Registries: st.Registries}
-		return writeAtomic(stateFile, fs)
+		return jsonfile.WriteAtomic(stateFile, fs)
 	}
 	if dryRun {
 		return res, apply()
 	}
-	return res, withLock(stateFile, apply)
+	return res, jsonfile.WithLock(stateFile, apply)
 }
 
 // ForgetOrigin drops one origin from the follow ledger.
 func ForgetOrigin(stateFile, host string) (bool, error) {
 	found := false
-	err := withLock(stateFile, func() error {
+	err := jsonfile.WithLock(stateFile, func() error {
 		fs, err := LoadFollowState(stateFile)
 		if err != nil {
 			return err
@@ -273,7 +205,7 @@ func ForgetOrigin(stateFile, host string) (bool, error) {
 		}
 		found = true
 		delete(fs.Origins, host)
-		return writeAtomic(stateFile, fs)
+		return jsonfile.WriteAtomic(stateFile, fs)
 	})
 	return found, err
 }
