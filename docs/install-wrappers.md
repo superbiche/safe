@@ -260,8 +260,13 @@ non-interactive shell. The count is the one of the ecosystem the tool installs
 read from the document's `audit_totals.by_ecosystem`, plus every finding the
 scanners could not attribute to an ecosystem: a `yarn install` does not stop on
 a PHP advisory it cannot change. Critical findings of the project's other
-ecosystems are named on stderr, never dropped silently. A document without that
-breakdown, or whose breakdown does not add up to its total, gates on the total.
+ecosystems are named on stderr, never dropped silently.
+
+The preflight and the projected lockfile check use `safe-core project-scan-scope`.
+The shell passes only the compact `by_ecosystem` object to the Go reader.
+The full count applies if that object is missing, exceeds 1 MiB, contains
+invalid counts, disagrees with the total or cannot be read. The size of
+the rest of the report does not affect this calculation.
 
 A lockfile-only `npm install` or `npm update` (`--package-lock-only` on the
 command line) is the way out of such a lockfile, so in a session with no

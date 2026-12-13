@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/superbiche/safe/internal/projectlane"
@@ -227,5 +229,31 @@ func projectScanCoverage(args []string, stdout, stderr io.Writer) int {
 		warning = "ok"
 	}
 	fmt.Fprintln(stdout, warning)
+	return 0
+}
+
+// Only by_ecosystem crosses stdin. A large inventory elsewhere in the
+// result must not change which critical findings gate the install.
+func projectScanScope(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	const usage = "safe-core: usage: project-scan-scope --scope <ecosystem> --total <count>"
+	if len(args) != 4 || args[0] != "--scope" || args[2] != "--total" {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	total, err := strconv.Atoi(args[3])
+	if err != nil || total < 0 || strconv.Itoa(total) != args[3] {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	const breakdownLimit = 1 << 20
+	raw, err := io.ReadAll(io.LimitReader(stdin, breakdownLimit+1))
+	if err != nil || len(raw) > breakdownLimit {
+		return 3
+	}
+	gating, others, ok := projectlane.ScopedCritical(raw, args[1], total)
+	if !ok {
+		return 3
+	}
+	fmt.Fprintf(stdout, "%d\t%d\t%s\n", gating, total-gating, strings.Join(others, ", "))
 	return 0
 }
