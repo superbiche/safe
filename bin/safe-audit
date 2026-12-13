@@ -4501,6 +4501,22 @@ declare -a ignores=(
   target
 )
 
+# Match local discovery for inaccessible or disappearing subtrees. Keep
+# listing errors distinct from errors writing the list or sending a file.
+bounded_walk() {
+  local rc=0 diagnostic
+  [[ -r . && -x . ]] || return 1
+  LC_ALL=C "$1" > "$scratch/$2" 2> "$scratch/$2.err" || rc=$?
+  (( rc != 0 )) || return 0
+  [[ "$rc" == 1 && -s "$scratch/$2.err" ]] || return "$rc"
+  while IFS= read -r diagnostic || [[ -n "$diagnostic" ]]; do
+    case "$diagnostic" in
+      "find: "*./*": Permission denied"|"find: "*./*": No such file or directory") ;;
+      *) return "$rc" ;;
+    esac
+  done < "$scratch/$2.err"
+}
+
 find_pruned_files() {
   find . \( \
     -name '.git' -o \
@@ -4528,7 +4544,7 @@ find_pruned_files() {
     -name 'out' -o \
     -name 'coverage' -o \
     -name 'target' \
-  \) -prune -o -type f -print0 2>/dev/null
+  \) -prune -o -type f -print0
 }
 
 find_all_files() {
@@ -4606,7 +4622,7 @@ find_git_entries() {
     -name 'out' -o \
     -name 'coverage' -o \
     -name 'target' \
-  \) -prune -o -name '.git' -print0 -prune 2>/dev/null
+  \) -prune -o -name '.git' -print0 -prune
 }
 
 # Keep filesystem paths separate from authored ignore globs.
@@ -4619,10 +4635,10 @@ in_nested_repository() {
 }
 
 if [[ "$scan_mode" != "full" ]]; then
-  find_git_entries > "$scratch/git"
+  bounded_walk find_git_entries git
   stage_nested_repo_roots > "$scratch/nested"
   mapfile -d '' -t nested_paths < "$scratch/nested"
-  find_pruned_files > "$scratch/files"
+  bounded_walk find_pruned_files files
   while IFS= read -r -d '' cfg; do
     [[ "${cfg##*/}" == .safe-audit ]] || continue
     in_nested_repository "$cfg" && continue

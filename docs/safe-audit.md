@@ -234,6 +234,10 @@ or a write failure stops staging. An empty selection still produces an empty
 tree and a warning. Local full mode uses the original tree and the Syft
 exclusions from discovery.
 
+During discovery, remote dependency and source scans skip inaccessible
+or disappearing subdirectories just as local discovery does. A failure to
+copy a file already selected still stops staging.
+
 When a remote strategy needs project files, the standalone Bash helper
 sends a gzip-compressed tar archive. Allow local temporary space for both
 the archive and its extracted files. The auditor checks the sender's exit

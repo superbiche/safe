@@ -383,6 +383,40 @@ diff -qr "$remote_source_stage" "$tmp/received-source" || fail "remote source tr
 diff -qr "$remote_full_stage" "$tmp/received-full" || fail "remote full tree changed in transit"
 pass "Go receives the same project files as tar in all three modes"
 
+# As in local discovery, an inaccessible sibling does not invalidate
+# readable projects. Exercise a real denial where permissions apply, and
+# simulate transient walk errors even when the suite runs as root.
+mkdir "$remote_stage_fixture/locked"
+chmod 000 "$remote_stage_fixture/locked"
+SAFE_TEST_AUDIT="$SAFE_AUDIT" FIXTURE="$remote_stage_fixture" DEST="$tmp/limited" \
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
+    machine_host() { echo fixture; }
+    ssh_batch() { bash -s -- "$FIXTURE" "$mode" 1; }
+    for mode in source deps; do
+      gather_stage_remotely remote "$FIXTURE" "$DEST-$mode" "$mode" 1 || exit 1
+      cmp "$FIXTURE/package.json" "$DEST-$mode/package.json" || exit 1
+    done'
+chmod 700 "$remote_stage_fixture/locked"
+rmdir "$remote_stage_fixture/locked"
+SAFE_TEST_AUDIT="$SAFE_AUDIT" FIXTURE="$remote_stage_fixture" DEST="$tmp/walk" \
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
+    machine_host() { echo fixture; }
+    ssh_batch() {
+      { declare -f find; cat; } | bash -s -- "$FIXTURE" source 1
+    }
+    find() {
+      command find "$@" || return 1
+      echo "find: ./missing: $WALK_ERROR" >&2
+      return 1
+    }
+    export WALK_ERROR="No such file or directory"
+    gather_stage_remotely remote "$FIXTURE" "$DEST" source 1 || exit 1
+    cmp "$FIXTURE/src/index.js" "$DEST/src/index.js" || exit 1
+    WALK_ERROR="Input/output error"
+    if gather_stage_remotely remote "$FIXTURE" "$DEST-error" source 1; then exit 1; fi
+    [[ ! -e "$DEST-error" ]]' 2>"$tmp/walk.err" || fail "remote discovery error handling"
+pass "remote discovery skips unreadable or vanished subtrees and stops on I/O failure"
+
 for fault in partial failed interrupt; do
   SAFE_TEST_AUDIT="$SAFE_AUDIT" FIXTURE="$remote_stage_fixture" DEST="$tmp/remote-$fault" FAULT="$fault" \
     bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
