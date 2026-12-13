@@ -90,6 +90,12 @@ func auditStrategy(args []string, out io.Writer) int {
 // Cache commands distinguish a successful empty answer from a read failure.
 // Missing lists have an explicit prefix so a silent core cannot report success.
 func auditTools(args []string, in io.Reader, out io.Writer) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "resolve", "report", "required", "detect", "management-mise":
+			return auditResolve(args, in, out)
+		}
+	}
 	if len(args) == 1 && args[0] == "probe" {
 		data, err := io.ReadAll(in)
 		if err != nil {

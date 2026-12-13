@@ -22,6 +22,19 @@ func Archive(dest string, in io.Reader) error {
 // ArchiveFiles requires exactly the named regular files for an artifact
 // transfer. With no names, use the project tree contract, including links.
 func ArchiveFiles(dest string, in io.Reader, files ...string) error {
+	return archiveFiles(dest, in, false, files)
+}
+
+// Bundle accepts the optional directory header produced by GNU tar and
+// the descriptive manifest. Only the required binaries are extracted.
+func Bundle(dest string, in io.Reader, files []string) error {
+	if len(files) == 0 {
+		return fs.ErrInvalid
+	}
+	return archiveFiles(dest, in, true, files)
+}
+
+func archiveFiles(dest string, in io.Reader, bundle bool, files []string) error {
 	missing := make(map[string]bool, len(files))
 	for _, name := range files {
 		missing[name] = true
@@ -35,6 +48,7 @@ func ArchiveFiles(dest string, in io.Reader, files ...string) error {
 		stream := &counted{Reader: gz}
 		tr := tar.NewReader(stream)
 		var end int64
+		var manifest, bin bool
 		for {
 			h, err := tr.Next()
 			if err == io.EOF {
@@ -50,6 +64,24 @@ func ArchiveFiles(dest string, in io.Reader, files ...string) error {
 				return err
 			}
 			name := strings.TrimPrefix(h.Name, "./")
+			if bundle {
+				end = (stream.n + 511) / 512 * 512
+				switch {
+				case !bin && (name == "bin/" || name == "bin") && h.Typeflag == tar.TypeDir && h.Size == 0:
+					bin = true
+					continue
+				case !manifest && name == "manifest.json" && h.Typeflag == tar.TypeReg:
+					manifest = true
+					// Drain its contents so end tracks the full member.
+					if _, err := io.Copy(io.Discard, tr); err != nil {
+						return err
+					}
+					end = (stream.n + 511) / 512 * 512
+					continue
+				case h.Size <= 0:
+					return fs.ErrInvalid
+				}
+			}
 			if !valid(name) {
 				return fs.ErrInvalid
 			}

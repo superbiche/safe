@@ -506,6 +506,9 @@ for name in osv.json grype.json sbom.json ecosystem-audits.json; do
 done
 tar -C "$tmp/transport-results" -czf "$tmp/direct.tgz" osv.json grype.json sbom.json ecosystem-audits.json
 tar -C "$tmp/transport-results" -czf "$tmp/single.tgz" sbom.json
+mkdir "$tmp/transport-results/bin"
+for name in osv-scanner syft grype; do echo "$name" > "$tmp/transport-results/bin/$name"; done
+tar -C "$tmp/transport-results" -czf "$tmp/tools.tgz" bin
 cat > "$transport/scp" <<'STUB'
 #!/usr/bin/bash
 set -eu
@@ -530,12 +533,13 @@ SAFE_TEST_AUDIT="$SAFE_AUDIT" WORK="$tmp" FIXTURE="$remote_stage_fixture" TEST_R
     verify_installed_scanners_remote() { echo verified >> "$WORK/results"; }
     scan_remote_direct_into_result fixture "$FIXTURE" full || exit 1
     scan_remote_with_local_bundles_into_result fixture "$FIXTURE" full 1 || exit 1
-    install_scanner_bundle_remote fixture "$WORK/direct.tgz" || exit 1
+    if install_scanner_bundle_remote fixture "$WORK/direct.tgz"; then exit 1; fi
+    install_scanner_bundle_remote fixture "$WORK/tools.tgz" || exit 1
     export TEST_COPY_RC=130
     rc=0
     scan_remote_with_local_bundles_into_result fixture "$FIXTURE" full 1 || rc=$?
     [[ "$rc" == 130 ]] || exit 1
-    if install_scanner_bundle_remote fixture "$WORK/direct.tgz"; then exit 1; fi
+    if install_scanner_bundle_remote fixture "$WORK/tools.tgz"; then exit 1; fi
     export TEST_REACH_RC=130
     rc=0
     scan_machine fixture "$FIXTURE" source || rc=$?
@@ -1004,7 +1008,7 @@ missing_project_output="$(
     ' 2>&1 || true
 )"
 grep -q 'missing project audit tools.*cargo-audit' <<<"$missing_project_output" || fail "missing project audit prompt omitted cargo-audit"
-grep -q 'cargo install cargo-audit' <<<"$missing_project_output" || fail "missing project audit prompt omitted install hint"
+grep -q 'install a verified, pinned release of cargo-audit' <<<"$missing_project_output" || fail "missing project audit prompt omitted install hint"
 grep -q 'skipping scan because project audit tools are missing in non-TTY mode' <<<"$missing_project_output" || fail "missing project audit tools did not fail closed"
 pass "missing project audit tools fail closed"
 
@@ -1117,6 +1121,25 @@ BUNDLE_PATH="$mock_bundle" \
 tar -xzf "$mock_bundle" -C "$tmp" manifest.json
 jq -e '.tools | length == 3 and all(.[]; (.name and .source and (.version | test("mock 1.2.3"))))' "$tmp/manifest.json" >/dev/null || fail "bundle manifest omitted version metadata"
 pass "bundle manifest version fields"
+
+# Install only inert fixtures in the suite's layout. A truncated archive
+# must leave even the first existing executable unchanged.
+SAFE_TEST_AUDIT="$SAFE_AUDIT" BUNDLE_PATH="$mock_bundle" WORK="$tmp" \
+  bash -c '
+    set -- --version
+    source "$SAFE_TEST_AUDIT" >/dev/null
+    BIN_DIR="$WORK/fixture bin"
+    install_scanner_bundle_local "$BUNDLE_PATH"
+    for tool in osv-scanner syft grype; do
+      [[ -x "$BIN_DIR/$tool" && "$("$BIN_DIR/$tool" --version)" == "$tool mock 1.2.3" ]] || exit 1
+    done
+    printf keep > "$BIN_DIR/osv-scanner"
+    head -c -6 "$BUNDLE_PATH" > "$WORK/broken.tar.gz"
+    if (install_scanner_bundle_local "$WORK/broken.tar.gz") 2>/dev/null; then exit 1; fi
+    [[ "$(cat "$BIN_DIR/osv-scanner")" == keep ]]
+  ' || fail "local bundle round trip and truncated archive"
+pass "local bundle round trip and truncated archive"
+
 
 health="$tmp/grype-health.json"
 SAFE_TEST_PROBE_DIR="$mockbin" \

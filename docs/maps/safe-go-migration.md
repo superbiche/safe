@@ -46,7 +46,12 @@ project and result archives. It publishes each private tree by rename.
 `safe-core audit-remote` runs SSH and SCP, checks the sender's exit
 status, validates result archive membership and handles upload cleanup.
 `audit-machines` selects targets in configuration order. `audit-tools`
-parses detection results and updates the shared cache under a writer lock.
+resolves names by class, detects local tools, collects project requirements,
+renders availability reports and updates the shared cache under a writer lock.
+Bash still checks bootstrap dependencies before the core is available and
+classifies wrappers and version-manager shims for the report.
+`audit-bundle` builds v1 archives, stages local installs and prepares the
+checked files for upload. Bash runs version probes in the operator context.
 `audit-strategy` chooses each action from the last result. Bash runs the
 requested probes and actions, supplies the helper text and consumes the
 completed results. The remote host still uses Bash and tar.

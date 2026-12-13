@@ -1585,6 +1585,8 @@ Each entry can set `scan_root`. Give an `ssh` entry a `host`. See
 `tools.json` records tool paths per machine. Setup and scan detection refresh it under a
 `tools.json.lock` writer lock. Keep both in the writable audit configuration directory.
 The cache must be a regular file. A refresh that finds the same paths leaves it untouched.
+Local tool entries must name executable files by absolute path. Relative
+entries are ignored even when the working directory contains a matching program.
 See [safe audit](safe-audit.md) for recovery and concurrency details.
 
 ## What safe takes from its environment
