@@ -97,6 +97,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "scan-inputs" {
 		return scanInputs(args[1:], stdin, stdout)
 	}
+	if len(args) > 0 && args[0] == "scan-stage" {
+		return scanStage(args[1:], stdin, stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "scan-cache" {
 		return scanCache(args[1:], stdin, stdout)
 	}

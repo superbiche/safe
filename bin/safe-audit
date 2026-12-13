@@ -525,6 +525,7 @@ SCAN_PRIVATE_NPM_FILTERED=0
 SCAN_PRIVATE_NPM_OMITTED=0
 declare -A SCAN_PRIVATE_NPM_LOCK_MAP=()
 declare -A SCAN_PRIVATE_NPM_DIR_MAP=()
+declare -A SCAN_PRIVATE_NPM_MANIFEST_MAP=()
 declare -a SCAN_PRIVATE_NPM_UNFILTERABLE=()
 # Which evidence tiers came back degraded on the last scan. The result JSON has
 # carried this in tool_status all along, but the surface's closing line said
@@ -1634,10 +1635,16 @@ scan_input_records() {
   shift
   if [[ "$mode" == private ]] && (( ${#CURRENT_PROJECT_ROOTS[@]} )); then
     printf 'root\0%s\0' "${CURRENT_PROJECT_ROOTS[@]}" || return 1
-  elif [[ "$mode" == locks ]] && (( SCAN_FILTER_PRIVATE_NPM )); then
-    for path in "${SCAN_PRIVATE_NPM_UNFILTERABLE[@]}"; do
-      printf 'omit\0%s\0' "$path" || return 1
-    done
+  elif [[ "$mode" == locks || "$mode" == stage ]] && (( SCAN_FILTER_PRIVATE_NPM )); then
+    if [[ "$mode" == locks ]]; then
+      for path in "${SCAN_PRIVATE_NPM_UNFILTERABLE[@]}"; do
+        printf 'omit\0%s\0' "$path" || return 1
+      done
+    else
+      for path in "${!SCAN_PRIVATE_NPM_MANIFEST_MAP[@]}"; do
+        printf 'replace\0%s\0%s\0' "$path" "${SCAN_PRIVATE_NPM_MANIFEST_MAP[$path]}" || return 1
+      done
+    fi
     for path in "${!SCAN_PRIVATE_NPM_LOCK_MAP[@]}"; do
       printf 'replace\0%s\0%s\0' "$path" "${SCAN_PRIVATE_NPM_LOCK_MAP[$path]}" || return 1
     done
@@ -1667,7 +1674,6 @@ select_scan_inputs() {
   local -a args=(scan-inputs "$mode")
   case "$mode" in
     pip) args+=("$root") ;;
-    stage) args+=("$root" "$plan.list") ;;
     locks|private) ;;
     *) die "$failure" ;;
   esac
@@ -1688,37 +1694,29 @@ select_scan_inputs() {
   [[ "$complete" == 1 && -z "$kind" ]] || die "$failure"
   if [[ "$mode" == locks ]]; then
     (( ${#selected[@]} == 2 * $# )) || die "$failure"
-  elif [[ "$mode" == stage ]]; then
-    [[ -f "$plan.list" && ! -L "$plan.list" ]] || die "$failure"
   fi
 }
 
 gather_scan_stage_from_current_files() {
   local source="$1" stage="$2" scan_mode="${3:-source}"
-  local source_abs scratch file_list
-  local -a selected=()
-  source_abs=$(path_abs "$source") || die "cannot resolve staging root"
-  mkdir -p "$stage"
+  local source_abs receipt
+  local failure="local staging failed; this scan produced no verdict"
+  source_abs=$(path_abs "$source") || die "$failure"
   if [[ "$scan_mode" == deps ]]; then
     CURRENT_SOURCE_FILES=("${CURRENT_MANIFESTS[@]}")
   fi
   vinfo "source collection: mode=$scan_mode files=${#CURRENT_SOURCE_FILES[@]}"
   verbose_paths "source file" "${CURRENT_SOURCE_FILES[@]}"
-  new_scratch_dir scratch || die "cannot create staging list"
-  select_scan_inputs stage "$scratch/files" "$source_abs" "${CURRENT_SOURCE_FILES[@]}"
-  file_list="$scratch/files.list"
-
-  if [[ -s "$file_list" ]]; then
-    (cd "$source_abs" && tar --null -T "$file_list" -czf - 2>/dev/null) | tar -xzf - -C "$stage" 2>/dev/null || true
-  else
+  receipt=$(set -o pipefail; scan_input_records stage "${CURRENT_SOURCE_FILES[@]}" |
+    "$CORE_EXE" scan-stage local "$source_abs" "$stage") || die "$failure"
+  [[ "$receipt" == staged && -d "$stage" && ! -L "$stage" ]] || die "$failure"
+  if (( ${#CURRENT_SOURCE_FILES[@]} == 0 )); then
     warn "bounded $scan_mode scan found no project files under $source"
   fi
-  rm -f "$file_list"
 }
 
 gather_stage_locally() {
   local source="$1" stage="$2" scan_mode="${3:-source}" allow_source_fallback="${4:-1}"
-  mkdir -p "$stage"
   local source_abs
   source_abs=$(path_abs "$source")
   vinfo "local staging: source=$(printf '%q' "$source_abs") stage=$(printf '%q' "$stage") mode=$scan_mode"
@@ -1728,36 +1726,23 @@ gather_stage_locally() {
 
 gather_stage_remotely() {
   local machine="$1" target="$2" stage="$3" scan_mode="${4:-source}" allow_source_fallback="${5:-1}"
-  mkdir -p "$stage"
-  local host
-  host=$(machine_host "$machine")
+  local host transfer receipt rc=0
+  host=$(machine_host "$machine") || return 1
+  new_scratch_dir transfer || return 1
   vinfo "$machine: remote staging target=$(printf '%q' "$target") stage=$(printf '%q' "$stage") host=$(printf '%q' "$host") mode=$scan_mode fallback=$allow_source_fallback"
-  local rc=0
-  local statuses=()
-  set +e
-  remote_stage_helper_script | ssh_batch "$host" "bash -s -- $(printf '%q' "$target") $(printf '%q' "$scan_mode") $(printf '%q' "$allow_source_fallback")" | tar -xzf - -C "$stage" 2>/dev/null
-  statuses=("${PIPESTATUS[@]}")
-  set -e
-  local status
-  for status in "${statuses[@]}"; do
-    [[ "$status" -ge 130 ]] && return "$status"
-  done
-  for ((i=${#statuses[@]} - 1; i >= 0; i--)); do
-    if [[ "${statuses[$i]}" -ne 0 ]]; then
-      rc="${statuses[$i]}"
-      break
-    fi
-  done
-  if [[ "$rc" -ne 0 ]]; then
-    warn "$machine: bounded remote staging failed; falling back to manifest staging"
-    set +e
-    ssh_batch "$host" "cd $(printf '%q' "$target") && find . -type f \( -name '.safe-audit' -o -name 'package.json' -o -name 'package-lock.json' -o -name 'pnpm-lock.yaml' -o -name 'yarn.lock' -o -name 'bun.lock' -o -name 'bun.lockb' -o -name 'uv.lock' -o -name 'poetry.lock' -o -name 'Pipfile.lock' -o -name 'pyproject.toml' -o -name 'composer.json' -o -name 'composer.lock' -o -name 'Cargo.toml' -o -name 'Cargo.lock' -o -name 'go.mod' -o -name 'go.sum' -o -name 'pom.xml' -o -name 'gradle.lockfile' -o -name 'build.gradle' -o -name 'build.gradle.kts' -o -name 'requirements.txt' -o -name 'requirements-dev.txt' -o -name 'requirements.lock' \) -print0 | tar --null -T - -czf - 2>/dev/null" \
-      | tar -xzf - -C "$stage" 2>/dev/null
-    statuses=("${PIPESTATUS[@]}")
-    set -e
-    for status in "${statuses[@]}"; do
-      [[ "$status" -ge 130 ]] && return "$status"
-    done
+  # Wait for the producer as well as the stream. A remote command can emit
+  # an entire archive and then fail. Never mix a retry into a partial tree.
+  ( set -o pipefail; remote_stage_helper_script |
+    ssh_batch "$host" "bash -s -- $(printf '%q' "$target") $(printf '%q' "$scan_mode") $(printf '%q' "$allow_source_fallback")" \
+      > "$transfer/source.tar.gz" ) || rc=$?
+  if (( rc == 0 )); then
+    receipt=$("$CORE_EXE" scan-stage archive "$stage" < "$transfer/source.tar.gz") || rc=$?
+  fi
+  rm -f "$transfer/source.tar.gz"
+  if (( rc != 0 )) || [[ "$receipt" != staged || ! -d "$stage" || -L "$stage" ]]; then
+    warn "$machine: remote staging failed; this scan produced no verdict"
+    (( rc != 0 )) || rc=1
+    return "$rc"
   fi
 }
 
@@ -2871,6 +2856,7 @@ prepare_private_npm_filter() {
   SCAN_PRIVATE_NPM_OMITTED=0
   SCAN_PRIVATE_NPM_LOCK_MAP=()
   SCAN_PRIVATE_NPM_DIR_MAP=()
+  SCAN_PRIVATE_NPM_MANIFEST_MAP=()
   SCAN_PRIVATE_NPM_UNFILTERABLE=()
 
   if [[ ! -x "${CORE_EXE:-}" ]]; then
@@ -2932,6 +2918,7 @@ prepare_private_npm_filter() {
       cp -f "$out_tmp/package-lock.json" "$stage_dir/$lock_base" || return 1
       if [[ -f "$out_tmp/package.json" ]]; then
         cp -f "$out_tmp/package.json" "$stage_dir/package.json" || return 1
+        SCAN_PRIVATE_NPM_MANIFEST_MAP["${lock_dir%/}/package.json"]="$stage_dir/package.json"
       fi
       SCAN_PRIVATE_NPM_LOCK_MAP["$lock"]="$stage_dir/$lock_base"
     fi
@@ -2947,12 +2934,13 @@ scan_source_into_result() {
   SCAN_PRIVATE_NPM_OMITTED=0
   SCAN_PRIVATE_NPM_LOCK_MAP=()
   SCAN_PRIVATE_NPM_DIR_MAP=()
+  SCAN_PRIVATE_NPM_MANIFEST_MAP=()
   SCAN_PRIVATE_NPM_UNFILTERABLE=()
   gather_projects_from_source "$source" "$allow_source_fallback" "$scan_mode"
 
   local filter_scratch=""
   if (( SCAN_FILTER_PRIVATE_NPM )); then
-    new_scratch_dir filter_scratch
+    new_scratch_dir filter_scratch || return 1
     prepare_private_npm_filter "$source" "$filter_scratch" || return 1
   fi
 
@@ -2977,7 +2965,7 @@ scan_source_into_result() {
   esac
 
   local scratch osv_json grype_json sbom_tmp audits_tmp source_scan_tmp syft_source
-  new_scratch_dir scratch
+  new_scratch_dir scratch || return 1
   vinfo "$machine: scan scratch=$(printf '%q' "$scratch")"
   osv_json="$scratch/osv.json"
   grype_json="$scratch/grype.json"
@@ -2989,22 +2977,6 @@ scan_source_into_result() {
   if [[ "$scan_mode" != "full" ]]; then
     syft_source="$scratch/source-stage"
     gather_scan_stage_from_current_files "$source" "$syft_source" "$scan_mode"
-    if (( SCAN_FILTER_PRIVATE_NPM && SCAN_PRIVATE_NPM_FILTERED )); then
-      local src_abs fdir fsub ffile
-      src_abs="$(path_abs "$source")" || return 1
-      for fdir in "${!SCAN_PRIVATE_NPM_DIR_MAP[@]}"; do
-        fsub="$syft_source"
-        if [[ "$fdir" != "$src_abs" ]]; then
-          [[ "$fdir" == "${src_abs%/}/"* ]] || return 1
-          fsub="$syft_source/${fdir#"${src_abs%/}/"}"
-        fi
-        mkdir -p "$fsub" || return 1
-        for ffile in package-lock.json npm-shrinkwrap.json package.json; do
-          [[ -f "${SCAN_PRIVATE_NPM_DIR_MAP[$fdir]}/$ffile" ]] || continue
-          cp -f "${SCAN_PRIVATE_NPM_DIR_MAP[$fdir]}/$ffile" "$fsub/$ffile" || return 1
-        done
-      done
-    fi
   fi
 
   osv_scan_lockfiles "$machine" "$osv_json" "${CURRENT_LOCKFILES[@]}"
@@ -3058,7 +3030,7 @@ scan_source_with_external_sbom_into_result() {
     *) return "$project_tools_rc" ;;
   esac
 
-  new_scratch_dir scratch
+  new_scratch_dir scratch || return 1
   vinfo "$machine: scan scratch=$(printf '%q' "$scratch") local_scanner_machine=$local_machine"
   osv_json="$scratch/osv.json"
   grype_json="$scratch/grype.json"
@@ -4489,6 +4461,10 @@ target="$1"
 scan_mode="${2:-source}"
 allow_source_fallback="${3:-1}"
 cd "$target"
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+list="$scratch/list"
+: > "$list"
 
 trim() {
   local s="$1"
@@ -4556,7 +4532,7 @@ find_pruned_files() {
 }
 
 find_all_files() {
-  find . -type f -print0 2>/dev/null
+  find . -samefile "$scratch" -prune -o -type f -print0 2>/dev/null
 }
 
 # A linked worktree or a nested clone under the target is a second copy of a
@@ -4587,7 +4563,7 @@ stage_nested_repo_roots() {
     fi
     [[ "$dir" == "." ]] && continue
     candidates+=("$dir")
-  done < <(find_git_entries)
+  done < "$scratch/git"
 
   local candidate probe
   for candidate in "${candidates[@]}"; do
@@ -4601,6 +4577,7 @@ stage_nested_repo_roots() {
     done
     [[ -n "${carriers[.]:-}" ]] && printf '%s\0' "$candidate"
   done
+  return 0
 }
 
 find_git_entries() {
@@ -4633,8 +4610,6 @@ find_git_entries() {
 }
 
 # Keep filesystem paths separate from authored ignore globs.
-mapfile -d '' -t nested_paths < <(stage_nested_repo_roots)
-
 in_nested_repository() {
   local rel="${1#./}" nested
   for nested in "${nested_paths[@]}"; do
@@ -4644,7 +4619,12 @@ in_nested_repository() {
 }
 
 if [[ "$scan_mode" != "full" ]]; then
+  find_git_entries > "$scratch/git"
+  stage_nested_repo_roots > "$scratch/nested"
+  mapfile -d '' -t nested_paths < "$scratch/nested"
+  find_pruned_files > "$scratch/files"
   while IFS= read -r -d '' cfg; do
+    [[ "${cfg##*/}" == .safe-audit ]] || continue
     in_nested_repository "$cfg" && continue
     root=$(dirname "$cfg")
     rel_prefix="${root#./}"
@@ -4663,7 +4643,7 @@ if [[ "$scan_mode" != "full" ]]; then
         ignores+=("${rel_prefix}${BASH_REMATCH[1]}")
       fi
     done <"$cfg"
-  done < <(find_pruned_files | while IFS= read -r -d '' f; do [[ "$(basename "$f")" == ".safe-audit" ]] && printf '%s\0' "$f"; done)
+  done < "$scratch/files"
 fi
 
 matches_ignore() {
@@ -4746,7 +4726,6 @@ under_root() {
   return 1
 }
 
-list=$(mktemp)
 if [[ "$scan_mode" != "full" ]]; then
   while IFS= read -r -d '' file; do
     if matches_ignore "$file"; then
@@ -4758,7 +4737,7 @@ if [[ "$scan_mode" != "full" ]]; then
     if project_root_manifest_matches "$file"; then
       add_root "$(dirname "$file")"
     fi
-  done < <(find_pruned_files)
+  done < "$scratch/files"
 fi
 
 if [[ "${#roots[@]}" -eq 0 && "$allow_source_fallback" == "1" ]]; then
@@ -4777,7 +4756,7 @@ case "$scan_mode" in
       under_root "$file" || continue
       source_file_matches "$file" || continue
       printf '%s\0' "$file" >> "$list"
-    done < <(find_pruned_files)
+    done < "$scratch/files"
     ;;
   full)
     find_all_files >> "$list"
@@ -4810,8 +4789,9 @@ scan_remote_with_local_bundles_into_result() {
   local host scratch remote_tmp rc source
   local statuses=()
   host=$(machine_host "$machine")
-  new_scratch_dir scratch
-  new_scratch_dir source
+  new_scratch_dir scratch || return 1
+  new_scratch_dir source || return 1
+  source="$source/tree"
   vinfo "$machine: trying tunneled remote scan target=$(printf '%q' "$target") host=$(printf '%q' "$host")"
 
   remote_tmp=$(ssh_batch "$host" 'tmp=$(mktemp -d); mkdir -p "$tmp/bin"; printf "%s" "$tmp"')
@@ -4847,7 +4827,7 @@ scan_remote_with_local_bundles_into_result() {
     return 1
   fi
 
-  gather_stage_remotely "$machine" "$target" "$source" "$scan_mode" "$allow_source_fallback"
+  gather_stage_remotely "$machine" "$target" "$source" "$scan_mode" "$allow_source_fallback" || return $?
   scan_source_with_external_sbom_into_result \
     "$machine" "$source" "$target" "ssh-remote-tunneled" "$scratch/sbom.json" "$scan_mode" "$allow_source_fallback"
 }
@@ -4912,28 +4892,23 @@ scan_machine() {
     source=$(path_abs "$target")
     strategy="local-direct"
     vinfo "$machine: using local direct scan source=$(printf '%q' "$source")"
-  elif [[ "$scan_mode" == "full" ]] && machine_supports_remote_direct_scan "$machine"; then
-    if scan_remote_direct_into_result "$machine" "$target" "$scan_mode"; then
-      return 0
-    fi
-    if machine_supports_remote_tunneled_scan "$machine" && scan_remote_with_local_bundles_into_result "$machine" "$target" "$scan_mode" "$allow_source_fallback"; then
-      return 0
-    fi
-    new_scratch_dir source
-    gather_stage_remotely "$machine" "$target" "$source" "$scan_mode" "$allow_source_fallback"
-    strategy="ssh-stage-local"
-    vinfo "$machine: using staged remote scan source=$(printf '%q' "$source")"
-  elif [[ "$scan_mode" == "full" ]] && machine_supports_remote_tunneled_scan "$machine"; then
-    if scan_remote_with_local_bundles_into_result "$machine" "$target" "$scan_mode" "$allow_source_fallback"; then
-      return 0
-    fi
-    new_scratch_dir source
-    gather_stage_remotely "$machine" "$target" "$source" "$scan_mode" "$allow_source_fallback"
-    strategy="ssh-stage-local"
-    vinfo "$machine: using staged remote scan source=$(printf '%q' "$source")"
   else
-    new_scratch_dir source
-    gather_stage_remotely "$machine" "$target" "$source" "$scan_mode" "$allow_source_fallback"
+    local rc
+    if [[ "$scan_mode" == full ]]; then
+      if machine_supports_remote_direct_scan "$machine"; then
+        scan_remote_direct_into_result "$machine" "$target" "$scan_mode" && return 0
+        rc=$?
+        (( rc < 130 )) || return "$rc"
+      fi
+      if machine_supports_remote_tunneled_scan "$machine"; then
+        scan_remote_with_local_bundles_into_result "$machine" "$target" "$scan_mode" "$allow_source_fallback" && return 0
+        rc=$?
+        (( rc < 130 )) || return "$rc"
+      fi
+    fi
+    new_scratch_dir source || return 1
+    source="$source/tree"
+    gather_stage_remotely "$machine" "$target" "$source" "$scan_mode" "$allow_source_fallback" || return $?
     strategy="ssh-stage-local"
     vinfo "$machine: using staged remote scan source=$(printf '%q' "$source")"
   fi

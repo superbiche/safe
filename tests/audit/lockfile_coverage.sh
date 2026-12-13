@@ -635,7 +635,7 @@ case_jvm_project_demands_no_build_tool_cli() {
 case_input_selection_requires_a_complete_reply() {
   local fault work="$TEST_ROOT/input-faults"
   mkdir -p "$work"
-  for fault in silent partial missing trailing foreign failed list; do
+  for fault in silent partial missing trailing foreign failed; do
     if SAFE_TEST_AUDIT="$SAFE_AUDIT" FAULT="$fault" WORK="$work" \
       bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
         fake_inputs() {
@@ -643,7 +643,7 @@ case_input_selection_requires_a_complete_reply() {
           case "$FAULT" in
             silent) return 0 ;;
             partial) printf "lock\0/one\0" ;;
-            missing|list) printf "end\0" ;;
+            missing) printf "end\0" ;;
             trailing) printf "lock\0/one\0end\0more" ;;
             foreign) printf "project\0/one\0end\0" ;;
             failed) printf "lock\0/one\0end\0"; return 3 ;;
@@ -651,9 +651,7 @@ case_input_selection_requires_a_complete_reply() {
         }
         CORE_EXE=fake_inputs
         set +e
-        mode=locks
-        [[ "$FAULT" != list ]] || mode=stage
-        select_scan_inputs "$mode" "$WORK/inputs" "$WORK" "$WORK/go.sum"' 2>"$work/err"; then
+        select_scan_inputs locks "$WORK/inputs" "$WORK" "$WORK/go.sum"' 2>"$work/err"; then
       fail "$FUNCNAME accepted $fault"
       return
     fi

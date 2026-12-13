@@ -223,10 +223,25 @@ incomplete selection stops the scan before the affected tool starts.
   resolves relative arguments from the project directory. `machine-audit`
   uses the caller's working directory even with `--project`. A project with
   `pyproject.toml` also contributes its directory.
-- For dependency and source staging, the core rechecks that each selected
-  file is regular and writes a NUL-delimited list relative to the target.
-  The auditor runs tar and overlays the filtered npm copies. Full mode
-  uses the original tree and the Syft exclusions from discovery.
+
+### Staging project files
+
+For local dependency and source scans, `safe-core scan-stage local`
+copies selected regular files into a fresh private directory. It uses
+the filtered npm copies directly wherever the filter supplied a replacement.
+A missing file, a changed file during copying, a symlink in a selected path
+or a write failure stops staging. An empty selection still produces an empty
+tree and a warning. Local full mode uses the original tree and the Syft
+exclusions from discovery.
+
+When a remote strategy needs project files, the standalone Bash helper
+sends a gzip-compressed tar archive. Allow local temporary space for both
+the archive and its extracted files. The auditor checks the sender's exit
+status before `safe-core scan-stage archive` reads the transfer. It accepts
+regular files and hard links to earlier files in the tree. It checks paths,
+the tar end marker and the gzip checksum before publishing the directory.
+A failed transfer no longer triggers a retry with just the manifests.
+If staging fails, the command returns an error without a verdict for that tree.
 
 ### Nested repositories
 

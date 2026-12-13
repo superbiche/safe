@@ -368,6 +368,74 @@ REMOTE_FULL_STAGE="$remote_full_stage" \
 [[ -f "$remote_full_stage/node_modules/pkg/index.js" ]] || fail "remote full staging missed node_modules"
 pass "remote staging honors source vs full mode"
 
+# Run the standalone sender and the real Go receiver together, with a
+# local pipe in place of SSH. A complete stream alone does not mean success.
+SAFE_TEST_AUDIT="$SAFE_AUDIT" FIXTURE="$remote_stage_fixture" DEST="$tmp/received" \
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
+    machine_host() { echo fixture; }
+    ssh_batch() { bash -s -- "$FIXTURE" "$mode" 1; }
+    for mode in deps source full; do
+      gather_stage_remotely remote "$FIXTURE" "$DEST-$mode" "$mode" 1 || exit 1
+      cmp "$FIXTURE/package.json" "$DEST-$mode/package.json" || exit 1
+    done'
+[[ ! -e "$tmp/received-deps/src" ]] || fail "remote dependency stage included source"
+diff -qr "$remote_source_stage" "$tmp/received-source" || fail "remote source tree changed in transit"
+diff -qr "$remote_full_stage" "$tmp/received-full" || fail "remote full tree changed in transit"
+pass "Go receives the same project files as tar in all three modes"
+
+for fault in partial failed interrupt; do
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" FIXTURE="$remote_stage_fixture" DEST="$tmp/remote-$fault" FAULT="$fault" \
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
+      machine_host() { echo fixture; }
+      machine_type() { echo ssh; }
+      machine_reachable() { :; }
+      detect_machine_tools() { :; }
+      confirm_scan_with_missing_tools() { :; }
+      scan_source_into_result() { touch "$DEST.published"; }
+      ssh_batch() {
+        cat >/dev/null
+        echo called >>"$DEST.calls"
+        case "$FAULT" in
+          partial) printf incomplete ;;
+          failed) tar -C "$FIXTURE" -czf - ./package.json; return 1 ;;
+          interrupt) return 130 ;;
+        esac
+      }
+      rc=0
+      scan_machine remote "$FIXTURE" source || rc=$?
+      (( rc != 0 )) || exit 1
+      [[ "$FAULT" != interrupt || "$rc" == 130 ]]' 2>"$tmp/remote-$fault.err" || fail "staging ignored $fault"
+  [[ ! -e "$tmp/remote-$fault.published" && "$(cat "$tmp/remote-$fault.calls")" == called ]] || fail "partial stage or retry after $fault"
+done
+pass "an incomplete transfer or failed sender cannot reach the consumer"
+
+for fault in vanished obstruction silent false-success failed; do
+  dest="$tmp/local-$fault"
+  if SAFE_TEST_AUDIT="$SAFE_AUDIT" FIXTURE="$remote_stage_fixture" DEST="$dest" FAULT="$fault" \
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
+      CURRENT_SOURCE_FILES=("$FIXTURE/package.json")
+      fake_stage() {
+        cat >/dev/null
+        [[ "$FAULT" == silent ]] || echo staged
+        [[ "$FAULT" != failed ]]
+      }
+      case "$FAULT" in
+        vanished) CURRENT_SOURCE_FILES+=("$FIXTURE/gone.js") ;;
+        obstruction) mkdir "$DEST"; echo keep >"$DEST/sentinel" ;;
+        *) CORE_EXE=fake_stage ;;
+      esac
+      if gather_scan_stage_from_current_files "$FIXTURE" "$DEST" source; then exit 0; else exit 1; fi' 2>"$dest.err"; then
+    fail "local staging accepted $fault"
+  fi
+  grep -q "local staging failed" "$dest.err" || fail "missing staging error for $fault"
+  if [[ "$fault" == obstruction ]]; then
+    [[ "$(cat "$dest/sentinel")" == keep && ! -e "$dest/package.json" ]] || fail "changed existing tree"
+  else
+    [[ ! -e "$dest" ]] || fail "published partial tree after $fault"
+  fi
+done
+pass "local staging requires a complete copy in a fresh directory"
+
 # Nested repositories: a linked worktree or a nested clone under the target is
 # a second copy of the same codebase. Auditing them as part of the target
 # multiplied every finding by the number of copies (12x on the Laravel + pnpm
