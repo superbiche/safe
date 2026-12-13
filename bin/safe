@@ -3910,109 +3910,35 @@ cmd_install_project() {
     refuse 100 "BLOCKED project audit — ${cause}, so nothing was checked; to allow: fix the scanner — safe doctor, output in ${scan_log}; details: safe explain"
   fi
 
-  local verdict packages critical high medium low cve_critical
-  verdict="$(jq -r '.verdict // "UNKNOWN"' "$result_path" 2>/dev/null || printf 'UNKNOWN')"
-  packages="$(jq -r '.summary.packages_total // 0' "$result_path" 2>/dev/null || printf '0')"
-  # audit_totals aggregates the CVE scan AND every ecosystem audit that ran;
-  # cve_scan alone misses an advisory only npm audit or composer audit saw.
-  critical="$(jq -r '.audit_totals.critical // .cve_scan.critical // "x"' "$result_path" 2>/dev/null || printf 'x')"
-  high="$(jq -r '.audit_totals.high // .cve_scan.high // "x"' "$result_path" 2>/dev/null || printf 'x')"
-  medium="$(jq -r '.audit_totals.medium // .cve_scan.medium // "x"' "$result_path" 2>/dev/null || printf 'x')"
-  low="$(jq -r '.audit_totals.low // .cve_scan.low // "x"' "$result_path" 2>/dev/null || printf 'x')"
-  cve_critical="$(jq -r '.cve_scan.critical // 0' "$result_path" 2>/dev/null || printf '0')"
-
-  # An unparseable or unknown verdict is not a clean one.
-  if [[ ! "$critical" =~ ^[0-9]+$ || ! "$high" =~ ^[0-9]+$ ]] ||
-     [[ "$verdict" != "GO" && "$verdict" != "WARN" && "$verdict" != "BLOCK" ]]; then
-    safe_install_gate_log "project" "$(pwd)" "REFUSED_SCAN_UNPARSEABLE" "verdict=${verdict}"
-    rm -f "$result_path"
-    refuse 100 "BLOCKED project audit — the safe audit result is not readable as a verdict (got '${verdict}'), so nothing was checked; to allow: fix the scanner — safe doctor, output in ${scan_log}; details: safe explain"
+  # The first line holds only machine fields. The remaining text is for
+  # display and cannot contribute to a decision, even under --yes.
+  local reading header summary verdict critical broken_tools critical_sources
+  local frame='^audit[|](GO|WARN|BLOCK)[|]([0-9]{1,19})[|]([a-z0-9._, -]*)[|]([a-z0-9._, /-]*)$'
+  reading="$("$CORE_EXE" project-scan-verdict --result "$result_path" --audit 2>/dev/null)" || reading=""
+  rm -f "$result_path"
+  header="${reading%%$'\n'*}"
+  summary="${reading#*$'\n'}"
+  if [[ "$reading" != *$'\n'*$'\t'* || ! "$header" =~ $frame ]]; then
+    safe_install_gate_log "project" "$(pwd)" "REFUSED_SCAN_UNPARSEABLE" "verdict=UNKNOWN"
+    refuse 100 "BLOCKED project audit — the safe audit result is not readable as a verdict, so nothing was checked; to allow: fix the scanner — safe doctor, output in ${scan_log}; details: safe explain"
   fi
-
-  # A scanner whose status is "error" produced nothing usable: its silence is
-  # not evidence of a clean project, and --yes must not accept it. "broken" is
-  # a STRUCTURAL signal (status == "error"), never the prose of a free-form
-  # note — matching /fail|error/ over a note misread a "partial" run (some
-  # coverage, one target failed) as total breakage and hard-refused a project
-  # that was in fact audited. "partial", "unsupported" and "absent" are
-  # disclosed below and already WARN the verdict; only "error" refuses.
-  local broken_tools
-  broken_tools="$(jq -r '
-    def broken: (.status // "ok") == "error";
-    [ (.tool_status // {} | to_entries[]? | select(.value | broken) | .key),
-      (.ecosystem_audits[]? | select(broken) | (.scanner // "unknown"))
-    ] | unique | join(", ")
-  ' "$result_path" 2>/dev/null || printf '')"
+  verdict="${BASH_REMATCH[1]}"
+  critical="${BASH_REMATCH[2]}"
+  broken_tools="${BASH_REMATCH[3]}"
+  critical_sources="${BASH_REMATCH[4]}"
   if [[ -n "$broken_tools" ]]; then
     safe_install_gate_log "project" "$(pwd)" "REFUSED_SCANNER_BROKEN" "tools=${broken_tools}"
-    rm -f "$result_path"
     refuse 100 "BLOCKED project audit — scanner failure (${broken_tools}); the project was not fully checked; to allow: fix the scanner — safe doctor, output in ${scan_log}; details: safe explain"
   fi
 
-  # Scanners that are absent, unsupported, or only partially completed — not
-  # broken. Not a refusal — the operator is told what was NOT fully looked at,
-  # and the verdict is already WARN. A "partial" run is disclosed here by its
-  # own note, whatever words that note contains; it is no longer second-guessed
-  # by a /fail|error/ match, which is what wrongly promoted it to a refusal.
-  # Core tiers belong here too: a lockfile format the scanner cannot read is
-  # coverage the operator never asked to lose, and reporting it only inside the
-  # result JSON is how it stayed invisible.
-  local unrun_tools
-  unrun_tools="$(jq -r '
-    [ (.ecosystem_audits[]?
-       | select((.status // "ok") != "ok")
-       | select((.status // "") != "covered")
-       | select((.status // "") != "error")
-       | (.scanner // "unknown") + " (" + ((.note // "not run")) + ")"),
-      (.tool_status // {} | to_entries[]?
-       | select((.value.status // "ok") != "ok")
-       | select((.value.status // "") != "error")
-       | .key + " (" + ((.value.note // "not run")) + ")")
-    ] | unique | join(", ")
-  ' "$result_path" 2>/dev/null || printf '')"
-
-  # One-screen summary. The scan's own render is not echoed: it says the same
-  # thing at ten times the length.
-  local cve_high cve_medium cve_low
-  cve_high="$(jq -r '.cve_scan.high // 0' "$result_path" 2>/dev/null || printf '0')"
-  cve_medium="$(jq -r '.cve_scan.medium // 0' "$result_path" 2>/dev/null || printf '0')"
-  cve_low="$(jq -r '.cve_scan.low // 0' "$result_path" 2>/dev/null || printf '0')"
   printf 'safe install: project audit — %s\n' "$(pwd)"
   printf '  manifests: %s\n' "${manifests[*]}"
-  printf '  packages:  %s\n' "$packages"
-  # Per source, because only osv and grype carry advisory ids: the same
-  # advisory reported by three scanners is three reports, not three
-  # vulnerabilities, and one summed number would say the wrong thing.
-  printf '  cve scan:  critical %s, high %s, medium %s, low %s\n' \
-    "$cve_critical" "$cve_high" "$cve_medium" "$cve_low"
-  local eco_line
-  # Every bucket, always: a lone medium advisory rendered as "critical 0,
-  # high 0, unknown 0" reads as an empty finding list that still warns.
-  eco_line="$(jq -r '
-    [ .audit_totals.ecosystem[]?
-      | select(.total > 0)
-      | .scanner + " (" + (.total | tostring) + ": critical " + (.critical | tostring)
-        + ", high " + (.high | tostring)
-        + ", medium " + (.medium | tostring)
-        + ", low " + (.low | tostring)
-        + ", unknown " + ((.unknown // 0) | tostring) + ")"
-    ] | join(", ")
-  ' "$result_path" 2>/dev/null || printf '')"
-  [[ -n "$eco_line" ]] && printf '  ecosystem: %s\n' "$eco_line"
-  printf '  verdict:   %s\n' "$verdict"
-  [[ -n "$unrun_tools" ]] && printf '  not run:   %s\n' "$unrun_tools"
+  printf '%s\n' "${summary%%$'\t'*}"
   local cache_note
   cache_note="$(printf '%s\n' "$scan_output" | grep -F '[safe audit] scan cache hit' | tail -n 1 || true)"
   [[ -n "$cache_note" ]] && printf '  %s\n' "${cache_note#\[safe audit\] }"
-  if [[ "$cve_critical" -gt 0 ]] || [[ "$cve_high" -gt 0 ]]; then
-    printf '  top findings:\n'
-    jq -r '
-      [.cve_scan.findings[]? | select((.severity // "") | ascii_downcase | test("critical|high"))]
-      | sort_by(if ((.severity // "") | ascii_downcase | test("critical")) then 0 else 1 end)
-      | .[:5][]
-      | "    - [" + (.severity // "unknown") + "] " + (.package // "unknown") + "@" + (.version // "unknown") + "  " + (.id // "unknown") + " (" + (.source // "?") + ")"
-    ' "$result_path" 2>/dev/null || true
-  fi
+  local findings="${summary#*$'\t'}"
+  [[ -z "$findings" ]] || printf '%s\n' "$findings"
   # Display only: the published result path is read out of the rendered text
   # purely so a human can open it. Nothing is decided from it.
   local published=""
@@ -4023,17 +3949,9 @@ cmd_install_project() {
   # Critical findings are the project-scale equivalent of a BLOCK verdict:
   # --yes accepts WARNs, never these.
   if [[ "$critical" -gt 0 || "$verdict" == "BLOCK" ]]; then
-    local critical_sources
-    critical_sources="$(jq -r '
-      [ (if (.cve_scan.critical // 0) > 0 then "osv/grype " + ((.cve_scan.critical) | tostring) else empty end),
-        (.audit_totals.ecosystem[]? | select((.critical // 0) > 0) | .scanner + " " + ((.critical) | tostring))
-      ] | join(", ")
-    ' "$result_path" 2>/dev/null || printf '')"
     safe_install_gate_log "project" "$(pwd)" "REFUSED_BLOCK" "critical=${critical} verdict=${verdict}"
-    rm -f "$result_path"
     refuse 104 "BLOCKED project audit — critical advisories in this project's dependencies (${critical_sources:-verdict ${verdict}}); to allow: operator review — safe audit repo-audit .; details: safe explain"
   fi
-  rm -f "$result_path"
 
   if [[ "$verdict" == "GO" ]]; then
     safe_install_gate_log "project" "$(pwd)" "PROCEED" "verdict=GO"

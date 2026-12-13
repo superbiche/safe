@@ -92,14 +92,20 @@ func ReadScanSummary(raw []byte) (ScanSummary, error) {
 	if err != nil {
 		return summary, ErrNoVerdict
 	}
-	total, ok := criticalTotal(members)
+	var totals, cve scanRow
+	if v := members["audit_totals"]; len(v) != 0 && json.Unmarshal(v, &totals) != nil {
+		return summary, ErrNoVerdict
+	}
+	if v := members["cve_scan"]; len(v) != 0 && json.Unmarshal(v, &cve) != nil {
+		return summary, ErrNoVerdict
+	}
+	total, _, ok := scanCount(totals, cve, "critical")
 	if !ok {
 		return summary, ErrNoVerdict
 	}
 	summary.CriticalTotal = total
-	var totals map[string]json.RawMessage
 	summary.Unattributed = total
-	if json.Unmarshal(members["audit_totals"], &totals) == nil {
+	if totals != nil {
 		for _, row := range criticalBreakdown(totals["by_ecosystem"], total) {
 			summary.Critical[row.name] = row.count
 			summary.Unattributed -= row.count
@@ -123,25 +129,6 @@ func ReadScanSummary(raw []byte) (ScanSummary, error) {
 		}
 	}
 	return summary, nil
-}
-
-// criticalTotal is the gate's own reading: audit_totals.critical, else cve_scan.critical, and it must be a number.
-func criticalTotal(members map[string]json.RawMessage) (int, bool) {
-	for _, path := range [][]string{{"audit_totals", "critical"}, {"cve_scan", "critical"}} {
-		raw, ok := members[path[0]]
-		if !ok {
-			continue
-		}
-		var inner map[string]json.RawMessage
-		if json.Unmarshal(raw, &inner) != nil {
-			continue
-		}
-		var n int
-		if value := bytes.TrimSpace(inner[path[1]]); len(value) > 0 && string(value) != "null" && json.Unmarshal(value, &n) == nil && n >= 0 {
-			return n, true
-		}
-	}
-	return 0, false
 }
 
 type ecosystemCritical struct {

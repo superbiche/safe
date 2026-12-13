@@ -3129,37 +3129,6 @@ safe_gate_confirm_critical() {
   return 102
 }
 
-# The ecosystem a gated tool installs, as safe audit's by_ecosystem names
-# it; empty for a tool the project scan is not scoped for.
-safe_gate_scan_scope() {
-  case "${SAFE_GATE_TOOL:-}" in
-    npm|pnpm|pnpx|yarn|bun) printf 'npm' ;;
-    composer) printf 'composer' ;;
-    pip|pip3|uv) printf 'python' ;;
-    cargo) printf 'rust' ;;
-    go) printf 'go' ;;
-  esac
-}
-
-# The critical findings of a scan result ($1) that gate an install of ecosystem
-# $2, given the document's total $3: those of that ecosystem plus every finding
-# the scanners could not attribute to one of the known ecosystems. Prints
-# "<gating>\t<other>\t<other ecosystems with a critical>", or nothing when the
-# document has no breakdown or its breakdown does not add up to the total (the
-# caller then gates on the total). One reading for the project scan and for the
-# scan of a projected lockfile.
-safe_gate_scan_scoped_critical() {
-  local result_file="$1" scope="$2" total="$3" scoped
-  [[ -n "${SAFE_DIR:-}" ]] || return 0
-  # Project only the small breakdown. Neither a large inventory nor a reader
-  # that writes a partial answer before failing may narrow the gate.
-  scoped="$(set -o pipefail
-    jq -ce '.audit_totals.by_ecosystem' "$result_file" 2>/dev/null |
-      "$SAFE_DIR/safe-core" project-scan-scope --scope "$scope" --total "$total" 2>/dev/null
-  )" || return 0
-  printf '%s' "$scoped"
-}
-
 # The one terminus for a project scan that produced no verdict, whatever the
 # reason ($1): the scan failed outright, exited 0 without a readable result
 # document, or had nowhere to write one (operator ruling 2026-11-17). An
@@ -3237,39 +3206,18 @@ safe_gate_scan_project() {
     safe_gate_tty_printf '%s\n' "${scan_output}"
   fi
 
-  local critical=0 coverage="" have_verdict=0 scope="" scoped="" other_critical=0 other_ecosystems=""
-  # Non-empty is not the same as readable. Against a truncated or malformed
-  # document every jq expression below falls back to its default, and a
-  # defaulted 0 criticals with no broken scanners is indistinguishable from
-  # "scanned the project, found nothing" — the gate would report a clean
-  # verdict it never read. Require parseable JSON carrying the exact field
-  # the decision is made from; anything else is no verdict at all, which the
-  # have_verdict==0 branch already says out loud.
-  if [[ -s "${result_file}" ]] && command -v jq >/dev/null 2>&1 &&
-     jq -e 'type == "object"
-            and ((.audit_totals.critical? // .cve_scan.critical? // null) | type == "number")' \
-       "${result_file}" >/dev/null 2>&1; then
+  # One reader owns the complete verdict. A failed command's partial stdout
+  # must never count as a verdict, even if it looks like a valid response.
+  local critical=0 coverage="" have_verdict=0 scope="" reading="" other_critical=0 other_ecosystems=""
+  local frame='^preflight[|](npm|composer|python|rust|go|)[|]([0-9]{1,19})[|]([0-9]{1,19})[|]([a-z, ]*)[|](ok|scanner coverage[^[:cntrl:]|]*)$'
+  if reading="$("${SAFE_DIR}/safe-core" project-scan-verdict --result "${result_file}" --preflight "${SAFE_GATE_TOOL:-}" 2>/dev/null)" &&
+     [[ "${reading}" =~ $frame ]]; then
+    scope="${BASH_REMATCH[1]}"
+    critical="${BASH_REMATCH[2]}"
+    other_critical="${BASH_REMATCH[3]}"
+    other_ecosystems="${BASH_REMATCH[4]}"
+    coverage="${BASH_REMATCH[5]}"
     have_verdict=1
-    critical="$(jq -r '.audit_totals.critical // .cve_scan.critical // 0' "${result_file}" 2>/dev/null || printf '0')"
-    [[ "${critical}" =~ ^[0-9]+$ ]] || critical=0
-    # A package manager's install changes only its own ecosystem's
-    # dependencies: it gates on those findings, plus any the scanners could
-    # not attribute to an ecosystem. The rest of the project is reported,
-    # never silently dropped. A document without the breakdown, or whose
-    # breakdown does not add up to the total, gates on the total.
-    scope="$(safe_gate_scan_scope)"
-    if [[ -n "${scope}" ]]; then
-      scoped="$(safe_gate_scan_scoped_critical "${result_file}" "${scope}" "${critical}")"
-      if [[ "${scoped}" =~ ^([0-9]+)$'\t'([0-9]+)$'\t'(.*)$ ]]; then
-        critical="${BASH_REMATCH[1]}"
-        other_critical="${BASH_REMATCH[2]}"
-        other_ecosystems="${BASH_REMATCH[3]}"
-      fi
-    fi
-    # Both install paths use the same status reader. This is diagnostic only.
-    if (( scan_status == 0 && critical == 0 )) && [[ -n "${SAFE_DIR:-}" ]]; then
-      coverage="$("${SAFE_DIR}/safe-core" project-scan-coverage --result "${result_file}" 2>/dev/null)" || coverage=""
-    fi
   fi
   rm -f "${result_file}"
 
@@ -3303,9 +3251,6 @@ safe_gate_scan_project() {
     # A scanner that broke, or gave only part of its coverage, does not stop an install — the documented policy is that non-critical scan
     # failures warn and continue — but it is never silent: what was not checked is said out loud, in one line.
     if [[ "${coverage}" != ok ]]; then
-      if [[ "${coverage}" != "scanner coverage"* || "${coverage}" == *[[:cntrl:]]* ]]; then
-        coverage="scanner coverage could not be read; that coverage is unknown"
-      fi
       safe_gate_err "safe install: ${coverage} — safe doctor"
     fi
     return 0
@@ -4486,60 +4431,22 @@ safe_gate_lockdiff_scan_project() {
     return 100
   fi
 
-  if ! jq -e 'def optional_note: (has("note") | not) or (.note == null) or (.note | type == "string");
-    def tool_entry: type == "object" and (.status | type == "string") and optional_note;
-    def ecosystem_entry: type == "object" and (.scanner | type == "string") and (.status | type == "string") and optional_note;
-    type == "object"
-    and ((.audit_totals.critical? // .cve_scan.critical? // null) | type == "number")
-    and (.tool_status | type == "object")
-    and (.ecosystem_audits | type == "array")
-    and ([.tool_status | to_entries[] | (.key | type == "string") and (.value | tool_entry)] | all)
-    and ([.ecosystem_audits[] | ecosystem_entry] | all)' \
-    "${result_file}" >/dev/null 2>&1; then
+  # Dedupe and prune require complete scanner statuses. Lockfile-only
+  # remediation also uses the scoped count and evidence of root coverage.
+  SAFE_GATE_LOCKDIFF_SCAN_CRITICAL=""
+  SAFE_GATE_LOCKDIFF_SCAN_NPM_COVERED=0
+  SAFE_GATE_LOCKDIFF_SCAN_NPM_AUDIT_CRITICAL=""
+  local reading frame='^projected[|](-|[0-9]{1,9})[|]([01])[|]([0-9]{1,9})[|]([a-z0-9._, -]*)$'
+  if ! reading="$("${SAFE_DIR}/safe-core" project-scan-verdict --result "${result_file}" --projected 2>/dev/null)" ||
+     [[ ! "${reading}" =~ $frame ]]; then
     rm -f -- "${result_file}" "${scan_log}"
     safe_gate_err "safe: BLOCKED npm ${subcommand} — projected dependency scan produced no readable verdict (audit-infrastructure breakage, not a package finding); fix the scanner and retry — safe doctor; details: safe explain"
     return 100
   fi
-
-  if broken="$(jq -er '
-    [ (.tool_status | to_entries[] | select(.value.status != "ok") | .key),
-      (.ecosystem_audits[] | select(.status != "ok" and .status != "covered") | .scanner)
-    ] | unique | join(", ")
-  ' "${result_file}" 2>/dev/null)"; then
-    :
-  else
-    rm -f -- "${result_file}" "${scan_log}"
-    safe_gate_err "safe: BLOCKED npm ${subcommand} — projected dependency scan status is unreadable (audit-infrastructure breakage, not a package finding); fix the scanner and retry — safe doctor; details: safe explain"
-    return 100
-  fi
-  # The critical findings of the projected lockfile that would gate an npm install, read as the project scan
-  # reads them (npm's own plus the unattributed; the total when the breakdown is absent or does not add up).
-  # The lockfile-only route (ticket 2479) decides on it; dedupe and prune do not read it.
-  # A count that is not a whole number of at most nine digits is no count (empty), never zero (nor a value bash arithmetic
-  # wraps). SAFE_GATE_LOCKDIFF_SCAN_NPM_COVERED is 1 only when the totals are the scanner's own (not the CVE-only fallback),
-  # osv-scanner read the lockfile (ok, with no note: not "no lockfiles") and npm's own audit ran at the scan root;
-  # SAFE_GATE_LOCKDIFF_SCAN_NPM_AUDIT_CRITICAL is the critical count npm's audit rows report themselves.
-  local total_critical scoped_critical npm_audit_critical
-  SAFE_GATE_LOCKDIFF_SCAN_CRITICAL=""
-  SAFE_GATE_LOCKDIFF_SCAN_NPM_COVERED=0
-  SAFE_GATE_LOCKDIFF_SCAN_NPM_AUDIT_CRITICAL=""
-  total_critical="$(jq -r '.audit_totals.critical // .cve_scan.critical' "${result_file}" 2>/dev/null)" || total_critical=""
-  if [[ "${total_critical}" =~ ^[0-9]{1,9}$ ]]; then
-    SAFE_GATE_LOCKDIFF_SCAN_CRITICAL="${total_critical}"
-    scoped_critical="$(safe_gate_scan_scoped_critical "${result_file}" npm "${total_critical}")"
-    if [[ "${scoped_critical}" =~ ^([0-9]{1,9})$'\t'[0-9]+$'\t' ]]; then
-      SAFE_GATE_LOCKDIFF_SCAN_CRITICAL="${BASH_REMATCH[1]}"
-    fi
-  fi
-  if jq -e '(.audit_totals.critical | type) == "number"
-      and .tool_status["osv-scanner"].status == "ok" and .tool_status["osv-scanner"].note == null
-      and ([.ecosystem_audits[] | select(.scanner == "npm-audit" and .status == "ok" and .root == "." and (.critical | type) == "number")]
-           | length) > 0' "${result_file}" >/dev/null 2>&1; then
-    SAFE_GATE_LOCKDIFF_SCAN_NPM_COVERED=1
-  fi
-  npm_audit_critical="$(jq -r '[.ecosystem_audits[]? | select(.scanner == "npm-audit") | .critical // 0] | add // 0' "${result_file}" 2>/dev/null)" \
-    || npm_audit_critical=""
-  [[ ! "${npm_audit_critical}" =~ ^[0-9]{1,9}$ ]] || SAFE_GATE_LOCKDIFF_SCAN_NPM_AUDIT_CRITICAL="${npm_audit_critical}"
+  SAFE_GATE_LOCKDIFF_SCAN_CRITICAL="${BASH_REMATCH[1]#-}"
+  SAFE_GATE_LOCKDIFF_SCAN_NPM_COVERED="${BASH_REMATCH[2]}"
+  SAFE_GATE_LOCKDIFF_SCAN_NPM_AUDIT_CRITICAL="${BASH_REMATCH[3]}"
+  broken="${BASH_REMATCH[4]}"
   rm -f -- "${result_file}" "${scan_log}"
 
   if [[ -n "${broken}" ]]; then

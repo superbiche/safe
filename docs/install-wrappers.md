@@ -262,11 +262,20 @@ scanners could not attribute to an ecosystem: a `yarn install` does not stop on
 a PHP advisory it cannot change. Critical findings of the project's other
 ecosystems are named on stderr, never dropped silently.
 
-The preflight and the projected lockfile check use `safe-core project-scan-scope`.
-The shell passes only the compact `by_ecosystem` object to the Go reader.
-The full count applies if that object is missing, exceeds 1 MiB, contains
-invalid counts, disagrees with the total or cannot be read. The size of
-the rest of the report does not affect this calculation.
+The preflight, projected lockfile check and `safe install --project` each
+pass their private result file to `safe-core project-scan-verdict` once.
+The reader uses `audit_totals.critical`, falling back to `cve_scan.critical`
+only when the aggregate is absent or null. A negative, fractional, overflowing
+or repeated total gives no verdict. In contrast, an unreadable or inconsistent
+`by_ecosystem` breakdown leaves the total usable. The full count applies if
+the breakdown is absent, contains duplicate keys or exceeds 1 MiB in compact
+form. The size of the rest of the report does not affect this calculation.
+
+The audit-only command reports the whole project. It requires a recognized
+verdict, critical and high counts and readable scanner statuses. A scanner
+with status `error` stops the command even with `--yes`. Partial coverage
+appears in the summary. A critical finding or a `BLOCK` verdict still
+refuses with exit 104.
 
 A lockfile-only `npm install` or `npm update` (`--package-lock-only` on the
 command line) is the way out of such a lockfile, so in a session with no
@@ -328,9 +337,12 @@ It counts unrecognized names and statuses as `other`.
 safe install: scanner coverage: osv-scanner partial, syft unavailable; that coverage is missing — safe doctor
 ```
 
-A missing or unreadable coverage section makes coverage unknown. The same
-warning applies if the coverage reader is unavailable or the result exceeds
-its 16 MiB limit. The preflight reads critical counts separately.
+A missing or unreadable coverage section makes preflight coverage unknown.
+The reader skips unrelated inventory as it reads the document, so a report
+larger than 16 MiB can still supply coverage. If the reader itself fails or
+returns no answer, the preflight has no verdict. The projected lockfile
+check requires both status sections and refuses an unreadable scan with
+exit 100.
 
 A scan that produced **no verdict at all** is different, and it is one terminus
 whatever the cause (ruled 2026-11-17): the scan failed outright (a non-zero exit
