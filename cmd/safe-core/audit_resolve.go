@@ -76,11 +76,12 @@ func auditResolve(args []string, in io.Reader, out io.Writer) int {
 			machine = args[6]
 		}
 		if machine == "" {
-			ms, err := auditmachine.Load(args[2])
-			if err != nil {
-				return 3
+			// Match detect_local_machine_name. An unreadable target list
+			// must not disable local lookups or the diagnostic report.
+			machine = "local"
+			if ms, err := auditmachine.Load(args[2]); err == nil {
+				machine = ms.Local()
 			}
-			machine = ms.Local()
 		}
 		// An absent or unreadable cache does not suppress the directory probe.
 		if cache, e := auditmachine.ReadCache(args[3]); e == nil {

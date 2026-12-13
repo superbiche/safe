@@ -50,6 +50,19 @@ func TestAuditToolLookup(t *testing.T) {
 	if got := run("report", records, 0, "relative", "hint", "unknown"); !strings.Contains(got, "MISSING (package: node)") {
 		t.Fatal(got)
 	}
+	// Machine configuration is optional for local, read-only tool lookups.
+	if err := os.WriteFile(d+"/machines", []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := run("resolve", base, 0, "syft", ""); got != "probed|"+d+"/syft" {
+		t.Fatal(got)
+	}
+	if err := os.WriteFile(d+"/tools", []byte(`{"local":{"syft":"`+d+`/mise"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := run("report", records, 0); !strings.Contains(got, d+"/mise") {
+		t.Fatal(got)
+	}
 	var b strings.Builder
 	if rc := auditTools([]string{"required"}, strings.NewReader(fields("npm-audit", "npm", "composer-audit")), &b); rc != 0 || b.String() != fields("npm", "composer") {
 		t.Fatal(rc, b.String())

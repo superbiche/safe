@@ -95,6 +95,32 @@ case_trimmed_path_resolves_through_the_tool_cache() {
   fi
 }
 
+case_invalid_machine_config_keeps_local_lookup_and_report() {
+  local config_dir="$TEST_ROOT/config-invalid" out got
+  write_tool_cache "$config_dir" osv-scanner "$OFFPATH_BIN/osv-scanner"
+  printf '{' > "$config_dir/machines.json"
+  got=$(resolve_in "$config_dir" osv-scanner "/usr/bin:/bin") || got=""
+  out=$(HOME="$FAKE_HOME" SAFE_AUDIT_CONFIG_DIR="$config_dir" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data" "$SAFE_AUDIT" tools-report --json) || out=""
+  if [[ "$got" == "$OFFPATH_BIN/osv-scanner" ]] &&
+    jq -e --arg p "$got" 'any(.tools[]; .name == "osv-scanner" and .present and .path == $p)' <<<"$out" >/dev/null; then
+    pass "$FUNCNAME"
+  else
+    fail "$FUNCNAME"
+  fi
+}
+
+case_report_keeps_final_delegate_and_skips_comments() {
+  local layout out
+  layout=$(safe_test_layout "$ROOT" "$TEST_ROOT/report-eof" --roots-under "$TEST_ROOT/report-eof-roots" --operator-home "$FAKE_HOME")
+  printf '#comment\tdelegate\nnode\tproject\tnode\tnode\tuse\tself\t-' > "$layout/safe-tools.list"
+  out=$("$layout/safe-audit" tools-report --json) || out=""
+  if jq -e '.looked_up_on_caller_path == ["node"]' <<<"$out" >/dev/null; then
+    pass "$FUNCNAME"
+  else
+    fail "$FUNCNAME"
+  fi
+}
+
 case_caller_path_never_gives_a_scanner() {
   # The scanners are never taken from the caller's PATH (ticket 1682, B1): a program a project file or a shell profile placed first on PATH must not play the part
   # of the check. The tool cache answers first; with nothing cached and nothing in the probe directories, a scanner that is only on the caller's PATH is not found.
@@ -696,6 +722,8 @@ case_relative_cached_path_is_not_a_local_tool
 case_remote_detection_uses_the_login_home
 
 case_trimmed_path_resolves_through_the_tool_cache
+case_invalid_machine_config_keeps_local_lookup_and_report
+case_report_keeps_final_delegate_and_skips_comments
 case_caller_path_never_gives_a_scanner
 case_a_scanner_on_the_caller_path_and_not_recorded_is_named_by_the_report
 case_stale_cache_entry_is_not_returned

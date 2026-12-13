@@ -12207,7 +12207,8 @@ tools_report_command() {
 tool_report_records() {
   local n c rest path rc
   tool_lookup_header "$1" || return 1
-  while IFS=$'\t' read -r n c rest; do
+  while IFS=$'\t' read -r n c rest || [[ -n "$n" ]]; do
+    [[ -n "$n" && "$n" != \#* ]] || continue
     [[ "$c" == delegate || "$c" == project ]] || continue
     rc=0
     path=$(private_real_tool "$n" 2>/dev/null) || rc=$?
