@@ -10,8 +10,9 @@ import (
 // off. Only nearest-config matching has these semantics. find's early prune
 // and the patterns sent to Syft use their own glob dialects.
 type group struct {
-	op      byte
-	choices [][]token
+	op         byte
+	choices    [][]token
+	unfinished bool
 }
 
 type token struct {
@@ -27,11 +28,20 @@ func parseGroup(pattern string, depth int) (*group, int, error) {
 	}
 	g := &group{op: '@'}
 	var seq []token
+	paren := 0
 	for i := 0; i < len(pattern); i++ {
 		c := pattern[i]
 		var t token
 		switch {
-		case depth > 0 && (c == '|' || c == ')'):
+		case depth > 0 && c == '(':
+			// Literal parentheses inside an alternative protect its
+			// separators, as in @((admin)|(internal)).
+			paren++
+			t.literal = c
+		case paren > 0 && c == ')':
+			paren--
+			t.literal = c
+		case depth > 0 && paren == 0 && (c == '|' || c == ')'):
 			g.choices = append(g.choices, seq)
 			seq = nil
 			if c == ')' {
@@ -43,8 +53,21 @@ func parseGroup(pattern string, depth int) (*group, int, error) {
 			t.literal = pattern[i]
 		case strings.IndexByte("@!+*?", c) >= 0 && strings.HasPrefix(pattern[i+1:], "("):
 			inner, n, err := parseGroup(pattern[i+2:], depth+1)
-			if err != nil || inner == nil {
+			if err != nil {
 				return nil, 0, err
+			}
+			if inner == nil {
+				if depth > 0 {
+					return nil, 0, nil
+				}
+				// Bash matches an unfinished group literally, keeping
+				// the meaning of completed groups before it.
+				g.unfinished = true
+				for ; i < len(pattern); i++ {
+					seq = append(seq, token{literal: pattern[i]})
+				}
+				g.choices = append(g.choices, seq)
+				return g, len(pattern), nil
 			}
 			inner.op = c
 			t.group = inner
@@ -63,7 +86,6 @@ func parseGroup(pattern string, depth int) (*group, int, error) {
 		}
 		seq = append(seq, t)
 	}
-	// An unmatched opener falls back to ordinary glob rules.
 	if depth != 0 {
 		return nil, 0, nil
 	}
@@ -97,7 +119,12 @@ func (g *group) MatchString(s string) bool {
 	}
 	m := globMatch{name: name, memo: make(map[groupStart]offsets)}
 	for i := range m.once(g, start) {
-		if i == len(name) || name[i] == '/' {
+		if i == len(name) {
+			return true
+		}
+		// In the two shell comparisons with a trailing /*, an
+		// unclosed group absorbs that suffix as literal text too.
+		if name[i] == '/' && (!g.unfinished || i+2 == len(name) && name[i+1] == '*') {
 			return true
 		}
 	}
