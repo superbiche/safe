@@ -34,6 +34,9 @@ On the producer side, `safe-core scan-discover` walks a local or staged
 tree once. It groups manifests and lockfiles by project, selects files
 for source staging, and composes Syft exclusions. The auditor receives
 NUL-delimited paths and checks the final record before using any list.
+Discovery and `safe-core audit-project` share the local `.safe-audit`
+parser. Go selects the ordered per-root adapters and the deduplicated
+tool requirements. Bash still checks availability and dispatches adapters.
 The standalone SSH helpers keep their own walks for remote machines
 without `safe-core`.
 

@@ -991,6 +991,51 @@ if grep -q '^cargo-audit$' <<<"$missing_audit_tools"; then
 fi
 pass "project audit tool requirements are scoped"
 
+# Run the two consumers against the same roots, using only fixture adapters.
+selection_layout=$(safe_test_layout "$ROOT" "$tmp/selection-layout" --roots-under "$tmp/selection-roots")
+selection_root="$tmp/project selection"
+mkdir -p "$selection_root"/{first,second}
+touch "$selection_root/first/package.json" "$selection_root/second/composer.lock"
+printf 'ecosystems:\r\n  npm: false # resident marker\n  python: false\n  go: true\nscanners:\n  go: other.v2\n  go: invalid/name' > "$selection_root/first/.safe-audit"
+(
+  set -- --version
+  source "$selection_layout/safe-audit" >/dev/null
+  CURRENT_PROJECT_ROOTS=("$selection_root/first" "$selection_root/second")
+  SCAN_PIP_REQUIREMENTS=("extra file.txt")
+  project_audit_tool_available() { return 1; }
+  run_composer_audit_dir() { render_ecosystem_audit_json composer-audit ok 0 0 0 0 0 > "$2"; }
+  run_pip_audit_dir() { render_ecosystem_audit_json pip-audit ok 0 0 0 0 0 > "$2"; }
+  missing_project_audit_tools_for_current_projects > "$selection_root/required"
+  run_project_ecosystem_audits "$selection_root/first" "$selection_root/a" > "$selection_root/a.json"
+  run_project_ecosystem_audits "$selection_root/second" "$selection_root/b" > "$selection_root/b.json"
+)
+diff -u <(printf 'other.v2\npip-audit\ncomposer\n') "$selection_root/required" || fail "per-project tool order"
+jq -e 'length == 1 and .[0].scanner == "other.v2" and .[0].status == "error"' "$selection_root/a.json" >/dev/null || fail "unknown scanner or disabled ecosystem"
+jq -e 'map(.scanner) == ["pip-audit","composer-audit"]' "$selection_root/b.json" >/dev/null || fail "project options leaked between roots"
+pass "project configuration selects the same requirements and rows per root"
+
+(
+  set -- --version
+  source "$selection_layout/safe-audit" >/dev/null
+  CURRENT_PROJECT_ROOTS=("$selection_root/first")
+  CORE_EXE=fixture_core
+  fixture_core() {
+    cat >/dev/null
+    case "$reply" in
+      silent) return 0 ;;
+      incomplete) printf 'npm:npm-audit\0' ;;
+      failed) printf 'end\0'; return 3 ;;
+      malformed) printf 'bad/path\0end\0' ;;
+    esac
+  }
+  for reply in silent incomplete failed malformed; do
+    if missing_project_audit_tools_for_current_projects; then exit 1; fi
+    if run_project_ecosystem_audits "$selection_root/first" "$selection_root/out"; then exit 1; fi
+  done
+) || fail "accepted an incomplete project selection"
+pass "project selection refuses silent, incomplete, failed or malformed output"
+
+
 rust_scope="$tmp/rust-scope"
 mkdir -p "$rust_scope"
 printf '[package]\nname = "demo"\nversion = "0.1.0"\n' > "$rust_scope/Cargo.toml"
