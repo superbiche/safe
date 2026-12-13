@@ -10,6 +10,7 @@ export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) a
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$ROOT/tests/lib/safe-core.sh"
+safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/report-core" || exit 1
 LAYOUT_OF_THE_SUITE="$(safe_test_default_layout "$ROOT")"   # the programs this suite runs: a layout of its own (never bin/ of the checkout: that would use the checkout's shared dev roots)
 SAFE_AUDIT="$(safe_test_front "$LAYOUT_OF_THE_SUITE")/safe-audit"
 INSTALL="$ROOT/install.sh"
@@ -970,8 +971,10 @@ case_counts="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-grype-case" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-grype-case" \
   SAFE_TEST_AUDIT="$SAFE_AUDIT" \
-  GRYPE_CASE="$grype_case" \
-    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; printf "%s %s %s %s\n" "$(count_grype_severity "$GRYPE_CASE" critical)" "$(count_grype_severity "$GRYPE_CASE" high)" "$(count_grype_severity "$GRYPE_CASE" medium)" "$(count_grype_severity "$GRYPE_CASE" low)"'
+  RESULT_SHAPE="$result_shape" EMPTY_OSV="$partial_core/osv.json" GRYPE_CASE="$grype_case" \
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
+      build_scan_result_from_artifacts local /fixture local-direct "$RESULT_SHAPE/sbom.json" "$EMPTY_OSV" "$GRYPE_CASE" "$RESULT_SHAPE/audits.json" deps >/dev/null
+      cat "$LAST_SCAN_RESULT_SNAPSHOT"' | jq -r '.cve_scan | [.critical,.high,.medium,.low] | join(" ")'
 )"
 [[ "$case_counts" == "1 1 1 1" ]] || fail "grype severity counting is case-sensitive"
 pass "grype severity case handling"

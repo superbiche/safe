@@ -28,9 +28,13 @@ Go now reads the private scan result for all three install paths.
 `safe-core project-scan-verdict` computes the legacy preflight counts,
 checks scanner coverage for projected npm lockfiles and renders the
 audit-only project summary. The npm project lane uses the same count
-and coverage rules for its report. Bash still owns the scanner process,
-timeouts, signals, prompts and final exit status. The auditor still
-produces the result in Bash and jq.
+and coverage rules for its report.
+
+On the producer side, `safe-core scan-report` combines finished scanner
+artifacts, computes totals and the previous-scan delta, and renders both
+fresh and cached reports. Bash still runs scanners, prepares their inputs,
+selects previous files, manages cache eligibility and publishes the files.
+It also owns timeouts, signals, prompts and the final exit status.
 
 The [install lanes](safe-lanes.md) describe which commands use each path.
 The [architecture](../architecture.md) describes the current implementation.

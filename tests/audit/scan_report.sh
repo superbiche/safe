@@ -11,6 +11,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TEST_ROOT=$(mktemp -d)
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 . "$ROOT/tests/lib/safe-core.sh"
+safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/report-core" || exit 1
 # the auditor of a layout of this suite, through its front: the stores this suite names ($TEST_ROOT/config, $TEST_ROOT/data) are test parameters the front binds into the record
 export SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/config" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data"
 set -- --version
@@ -101,11 +102,12 @@ scan_cache_replay current test /fixture deps > "$TEST_ROOT/current.txt" || fail 
 assert_line '[CRITICAL] CVE-2099-0001 example@1.2.3 (osv) — Remote code execution' "$TEST_ROOT/current.txt"
 pass 'legacy and current cache replay include advisory details'
 jq '.cve_scan.findings = [{source:"osv",id:"LONG",severity:"HIGH",package:"p\nforged",version:"1",summary:([range(0;300)|"x"]|join(""))}]' "$result" > "$TEST_ROOT/long.json"
-render_scan_advisories "$TEST_ROOT/long.json" > "$TEST_ROOT/long.txt"
+render_scan_summary "$TEST_ROOT/long.json" > "$TEST_ROOT/long.txt"
 assert_line 'LONG p forged@1 (osv)' "$TEST_ROOT/long.txt"
 [[ $(sed -n 's/.* — //p' "$TEST_ROOT/long.txt" | tr -d '\n' | wc -c) == 240 ]] || fail 'summary not bounded to 240 chars'
 jq '.cve_scan.findings=[]' "$result" > "$TEST_ROOT/clean.json"
-[[ -z $(render_scan_advisories "$TEST_ROOT/clean.json") ]] || fail 'empty advisory heading on clean scan'
+render_scan_summary "$TEST_ROOT/clean.json" > "$TEST_ROOT/clean.txt"
+! grep -qF "CRITICAL/HIGH ADVISORIES" "$TEST_ROOT/clean.txt" || fail 'empty advisory heading on clean scan'
 pass 'long and empty reports stay concise; identifiers cannot forge lines'
 
 # Advisory descriptions and scanner notes are unbounded upstream data. Exercise
@@ -191,7 +193,9 @@ pass 'large scanner stderr survives without a process argument'
 SCAN_RESULT_OUT="$TEST_ROOT/unassembled-result.json"
 unassembled_rc=0
 (
-  build_delta_json() { return 1; }
+  mkdir -p "$RESULTS_DIR/unassembled" "$SBOM_DIR/unassembled"
+  printf '{' > "$RESULTS_DIR/unassembled/1900-01-01-scan.json"
+  cp "$TEST_ROOT/sbom.json" "$SBOM_DIR/unassembled/1900-01-01-sbom.cdx.json"
   rc=0
   build_scan_result_from_artifacts unassembled /fixture local-direct "$TEST_ROOT/sbom.json" "$TEST_ROOT/empty-osv.json" "$TEST_ROOT/empty-grype.json" "$TEST_ROOT/empty-audits.json" deps || rc=$?
   exit "$rc"
@@ -201,3 +205,23 @@ grep -qF 'cannot assemble the scan result document' "$TEST_ROOT/unassembled.err"
 [[ ! -e "$SCAN_RESULT_OUT" ]] || fail 'an unassembled result was delivered to --result-out'
 [[ ! -e "$RESULTS_DIR/unassembled/$(today_date)-scan.json" ]] || fail 'an unassembled result was published'
 pass 'a result that cannot be assembled fails the scan instead of exiting 0'
+
+# A missing or silent producer must leave both daily files and the caller's
+# existing result alone. These calls also run with errexit suppressed.
+for core in "$TEST_ROOT/missing" /usr/bin/true; do
+  daily="$(scan_result_path_for test "$(today_date)")"
+  inventory="$(scan_sbom_path_for test "$(today_date)")"
+  for path in "$daily" "$inventory" "$SCAN_RESULT_OUT"; do printf 'previous\n' > "$path"; done
+  if (
+    CORE_EXE="$core"
+    build_scan_result_from_artifacts test /fixture local-direct "$TEST_ROOT/sbom.json" "$TEST_ROOT/empty-osv.json" "$TEST_ROOT/empty-grype.json" "$TEST_ROOT/empty-audits.json" deps
+  ) > "$TEST_ROOT/failed.txt" 2> "$TEST_ROOT/failed.err"; then
+    fail 'missing report producer went unnoticed'
+  fi
+  [[ ! -s "$TEST_ROOT/failed.txt" ]] || fail 'printed a report without a producer'
+  assert_line 'this scan produced no verdict' "$TEST_ROOT/failed.err"
+  for path in "$daily" "$inventory" "$SCAN_RESULT_OUT"; do
+    [[ $(cat "$path") == previous ]] || fail "clobbered $path on producer failure"
+  done
+done
+pass 'missing and silent producers leave published artifacts and caller output intact'

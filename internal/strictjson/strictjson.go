@@ -27,17 +27,25 @@ import (
 // offending path (e.g. `"checks.tuf" is given more than once`); callers wrap it
 // with their own context prefix.
 func RejectRepeatedMembers(raw []byte) error {
+	return RejectRepeatedMembersBy(raw, strings.ToLower)
+}
+
+// RejectRepeatedMembersBy compares object keys using the consumer's matching
+// rule. It allows case-sensitive extension maps alongside typed fields.
+// As with RejectRepeatedMembers the caller still validates the document.
+func RejectRepeatedMembersBy(raw []byte, normalize func(string) string) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
 	token, err := decoder.Token()
 	if err != nil {
 		// A malformed or empty document has no repeats to find; the caller's
 		// own strict decode is what refuses it. See the package contract.
 		return nil
 	}
-	return walkForRepeats(decoder, token, "")
+	return walkForRepeats(decoder, token, "", normalize)
 }
 
-func walkForRepeats(decoder *json.Decoder, token json.Token, path string) error {
+func walkForRepeats(decoder *json.Decoder, token json.Token, path string, normalize func(string) string) error {
 	delim, ok := token.(json.Delim)
 	if !ok {
 		return nil
@@ -63,10 +71,7 @@ func walkForRepeats(decoder *json.Decoder, token json.Token, path string) error 
 			// case-insensitively, so `Blocklist` and `blocklist` decode to the
 			// SAME field and the later occurrence silently wins — the exact
 			// byte-order-decides-the-value bug an exact-string compare would miss.
-			// Members here are ASCII identifiers, for which ToLower is that fold;
-			// being no looser than the decoder, it never rejects two members the
-			// decoder would keep distinct.
-			folded := strings.ToLower(key)
+			folded := normalize(key)
 			if seen[folded] {
 				return fmt.Errorf("%q is given more than once", path+key)
 			}
@@ -76,7 +81,7 @@ func walkForRepeats(decoder *json.Decoder, token json.Token, path string) error 
 			if err != nil {
 				return nil
 			}
-			if err := walkForRepeats(decoder, valueToken, path+key+"."); err != nil {
+			if err := walkForRepeats(decoder, valueToken, path+key+".", normalize); err != nil {
 				return err
 			}
 		}
@@ -89,7 +94,7 @@ func walkForRepeats(decoder *json.Decoder, token json.Token, path string) error 
 			if end, ok := elementToken.(json.Delim); ok && end == ']' {
 				return nil
 			}
-			if err := walkForRepeats(decoder, elementToken, path); err != nil {
+			if err := walkForRepeats(decoder, elementToken, path, normalize); err != nil {
 				return err
 			}
 		}

@@ -32,6 +32,7 @@ MOCKBIN="$TEST_ROOT/mockbin"
 mkdir -p "$MOCKBIN"
 # a copy of the components that looks for its tools (stub curl, stub scanners) in MOCKBIN: the programs read no PATH of the caller's
 . "$ROOT/tests/lib/safe-core.sh"
+safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/report-core" || exit 1
 SAFE_AUDIT="$(safe_test_front "$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN")")/safe-audit"
 
 # Every scanner logs its invocation and emits the minimal valid document the
@@ -594,6 +595,10 @@ case_invalid_verdict_falls_through() {
   run_scan
   assert_hit "$FUNCNAME" || return
   assert_miss_after_edit "$FUNCNAME" 'del(.audit_totals)' || return
+  run_scan
+  assert_hit "$FUNCNAME" || return
+  # A valid cache envelope still needs a renderable report.
+  assert_miss_after_edit "$FUNCNAME" '.source_scan.scanned_files = "bad"' || return
   pass "$FUNCNAME"
 }
 

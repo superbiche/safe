@@ -35,6 +35,7 @@ MOCKBIN="$TEST_ROOT/bin"
 mkdir -p "$MOCKBIN"
 # a copy of the components that looks for its tools (stub curl, stub scanners) in MOCKBIN: the programs read no PATH of the caller's
 . "$ROOT/tests/lib/safe-core.sh"
+safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/report-core" || exit 1
 SAFE_AUDIT="$(safe_test_front "$(safe_test_layout "$ROOT" "$TEST_ROOT/layout" --tools-dir "$MOCKBIN" --probe-dir "$MOCKBIN")")/safe-audit"
 
 # The stub records every --lockfile it was handed, one call per line, so a
