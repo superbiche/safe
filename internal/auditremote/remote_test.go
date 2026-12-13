@@ -230,12 +230,21 @@ func TestUnexpectedAllocation(t *testing.T) {
 }
 
 func TestCancelUpload(t *testing.T) {
+	t.Run("cleaned", func(t *testing.T) { checkCanceledUpload(t, false) })
+	t.Run("cleanup failed", func(t *testing.T) { checkCanceledUpload(t, true) })
+}
+
+func checkCanceledUpload(t *testing.T, cleanupFails bool) {
+	var diag bytes.Buffer
 	dir := setup(t)
 	t.Setenv("STALL", dir+"/started")
+	if cleanupFails {
+		t.Setenv("CLEAN_RC", "1")
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	done := make(chan int, 1)
-	go func() { done <- testSession.Run(ctx, []string{"10", "bundle", "example", "/bundle"}, nil, nil, nil) }()
+	go func() { done <- testSession.Run(ctx, []string{"10", "bundle", "example", "/bundle"}, nil, nil, &diag) }()
 	for ctx.Err() == nil {
 		if _, err := os.Stat(dir + "/started"); err == nil {
 			break
@@ -246,7 +255,10 @@ func TestCancelUpload(t *testing.T) {
 	select {
 	case rc := <-done:
 		if rc != 130 || !strings.HasSuffix(read(t, dir+"/log"), "rm -rf -- '"+temp+"'\x00") {
-			t.Fatal("interrupted upload did not clean up")
+			t.Fatal("interrupted upload did not attempt cleanup")
+		}
+		if strings.Contains(diag.String(), "cleanup failed") != cleanupFails {
+			t.Fatalf("cleanup diagnostic: %q", diag.String())
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("transfer did not stop")
