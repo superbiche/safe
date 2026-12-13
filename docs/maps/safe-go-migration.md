@@ -32,9 +32,12 @@ and coverage rules for its report.
 
 On the producer side, `safe-core scan-report` combines finished scanner
 artifacts, computes totals and the previous-scan delta, and renders both
-fresh and cached reports. Bash still runs scanners, prepares their inputs,
-selects previous files, manages cache eligibility and publishes the files.
-It also owns timeouts, signals, prompts and the final exit status.
+fresh and cached reports. `safe-core scan-cache` derives the dependency key,
+checks eligibility and freshness, writes entries atomically and replays
+the stored snapshot. Bash resolves tool paths, passes discovery results and
+private npm mappings to Go, and compares the before and after fingerprints.
+It still runs scanners, selects previous files and publishes the daily
+reports. It also owns timeouts, signals, prompts and the final exit status.
 
 The [install lanes](safe-lanes.md) describe which commands use each path.
 The [architecture](../architecture.md) describes the current implementation.

@@ -602,6 +602,20 @@ case_invalid_verdict_falls_through() {
   pass "$FUNCNAME"
 }
 
+case_replay_rechecks_report_identity_and_coverage() {
+  prepare_case "replay-coverage"
+  run_scan
+  local edit
+  for edit in '.target = "/other"' 'del(.tool_status.syft)' \
+      '.tool_status.grype.status = "partial"' '.cve_scan.critical = 5' \
+      '.ecosystem_audits += [{"scanner":"composer-audit","status":"ok","evidence":"installed"}]'; do
+    run_scan
+    assert_hit "$FUNCNAME" || return
+    assert_miss_after_edit "$FUNCNAME" "$edit" || return
+  done
+  pass "$FUNCNAME"
+}
+
 case_ttl_variable_changes_nothing() {
   # the cache lifetime is a constant of the auditor (ticket 1682, B3): a variable naming it (an unusable one included) is purged at the entry and changes nothing
   prepare_case "ttl-variable"
@@ -689,7 +703,11 @@ derive_key() {
   SA="$SAFE_AUDIT" TARGET="$target" ROOT="$root" bash -c '
     set -euo pipefail
     source "$SA" --no-init help >/dev/null 2>&1
-    scan_cache_key local "$TARGET" deps "$ROOT" "$ROOT/package.json" "$ROOT/package-lock.json"
+    CURRENT_LOCKFILES=("$ROOT/package-lock.json")
+    CURRENT_MANIFESTS=("$ROOT/package.json")
+    CURRENT_PROJECT_ROOTS=("$ROOT")
+    binding=$(scan_cache_key local "$TARGET" "$ROOT")
+    printf "%s" "${binding%%:*}"
   ' 2>/dev/null
 }
 
@@ -968,6 +986,7 @@ main() {
     case_previous_schema_entry_misses \
     case_malformed_timestamp_falls_through \
     case_invalid_verdict_falls_through \
+    case_replay_rechecks_report_identity_and_coverage \
     case_ttl_variable_changes_nothing \
     case_evidence_changed_during_scan_is_not_cached \
     case_source_reading_scanner_is_not_cached \

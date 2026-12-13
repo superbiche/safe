@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `safe audit` now manages its dependency scan cache in Go. Existing schema 4 entries keep their 24-hour lifetime. Replay rechecks report identity and scanner coverage, and a malformed entry triggers a fresh scan.
 - `safe audit` builds scan reports and renders fresh and cached summaries in Go. A failed build or render leaves the previous daily files and caller output intact. A cache entry that cannot be rendered triggers a fresh scan.
 - Install preflight, projected npm lockfiles and `safe install --project` now read a single scan result in Go. Invalid or repeated critical totals and a missing reader follow the no-verdict path. An inconsistent ecosystem breakdown keeps the full total. Reports larger than 16 MiB can now supply preflight coverage.
 - Project audits require readable scanner status sections. The summary keeps separate counts by source and shows up to five top findings.
