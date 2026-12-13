@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"bufio"
+	"fmt"
 	"io"
 	"regexp"
 	"strings"
@@ -169,7 +170,7 @@ func bracket(s string) (string, int) {
 				}
 			}
 		case ']':
-			cls := byteString(s[:i+1])
+			cls := bracketText(s[:i+1])
 			if strings.HasPrefix(cls, "[!") {
 				cls = "[^" + cls[2:]
 			}
@@ -180,6 +181,21 @@ func bracket(s string) (string, int) {
 		}
 	}
 	return "", 0
+}
+
+// Backslash quotes the next byte in a glob. Emit that byte literally so
+// regexp cannot reinterpret it as a shorthand class such as \d or \s.
+func bracketText(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			fmt.Fprintf(&b, `\x%02x`, s[i])
+		} else {
+			b.WriteRune(rune(s[i]))
+		}
+	}
+	return b.String()
 }
 
 var escape = strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`, "]", `\]`, "{", `\{`, "}", `\}`)

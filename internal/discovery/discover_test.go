@@ -150,8 +150,10 @@ func TestHomeBoundary(t *testing.T) {
 	base := t.TempDir()
 	put(t, base, ".safe-audit", "")
 	put(t, base, "home/app/yarn.lock", "")
-	v := inventory(t, base, Options{Home: filepath.Join(base, "home")})
-	check(t, base, v.Roots, ".", "home/app")
+	for _, suffix := range []string{"", "/", "/."} {
+		v := inventory(t, base, Options{Home: filepath.Join(base, "home") + suffix})
+		check(t, base, v.Roots, ".", "home/app")
+	}
 }
 
 func TestGlobAndSyft(t *testing.T) {
@@ -166,6 +168,8 @@ func TestGlobAndSyft(t *testing.T) {
 		{"*(ab|)x", "ababx", true}, {"*@([12]|+(ab))", "testabab", true},
 		{"!(keep).js", "keep.js", false}, {"!(keep).js", "skip.js", true}, {"@(foo|bar", "@(foo|bar", true},
 		{`@(foo\|bar|x)`, "foo|bar", true}, {"a(é)*", "a(é)b", true}, {"é?", "éa", true},
+		{`[\d]`, "d", true}, {`[\d]`, "5", false}, {`[\w]`, "a", false}, {`[\s]`, " ", false},
+		{`@(a|[\d])`, "d", true}, {`[\]]`, "]", true}, {`[\\]`, "\\", true},
 		{"abc", "abcde", false}, {"x?", "x\n", true}, {"x?", "xé", false}, {"x?", "x\xff", true},
 		{"a+b", "aaab", false}, {"a+b", "a+b", true}, {"name", "sub/notname/z", false},
 	} {

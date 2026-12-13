@@ -35,6 +35,7 @@ func Discover(base string, opts Options) (Inventory, error) {
 	if !filepath.IsAbs(base) {
 		return Inventory{}, fs.ErrInvalid
 	}
+	opts.Home = filepath.Clean(opts.Home)
 	w := walk{base: filepath.Clean(base), Options: opts, roots: map[string]bool{}}
 	if err := w.visit(w.base, ".", nil, false, false); err != nil {
 		return Inventory{}, err
