@@ -16,6 +16,16 @@ import (
 // The helper lists files, never directories, devices or symbolic links.
 // tar may represent two names of the same regular file as a hard link.
 func Archive(dest string, in io.Reader) error {
+	return ArchiveFiles(dest, in)
+}
+
+// ArchiveFiles requires exactly the named regular files for an artifact
+// transfer. With no names, use the project tree contract, including links.
+func ArchiveFiles(dest string, in io.Reader, files ...string) error {
+	missing := make(map[string]bool, len(files))
+	for _, name := range files {
+		missing[name] = true
+	}
 	return build(dest, func(out *os.Root) error {
 		gz, err := gzip.NewReader(in)
 		if err != nil {
@@ -30,7 +40,7 @@ func Archive(dest string, in io.Reader) error {
 			if err == io.EOF {
 				// archive/tar also accepts EOF at a header boundary without a
 				// terminator. Require both end blocks and check the gzip trailer.
-				if stream.n-end != 1024 {
+				if stream.n-end != 1024 || len(missing) != 0 {
 					return io.ErrUnexpectedEOF
 				}
 				_, err = io.Copy(padding{}, gz)
@@ -42,6 +52,12 @@ func Archive(dest string, in io.Reader) error {
 			name := strings.TrimPrefix(h.Name, "./")
 			if !valid(name) {
 				return fs.ErrInvalid
+			}
+			if len(files) > 0 {
+				if !missing[name] || h.Typeflag != tar.TypeReg {
+					return fs.ErrInvalid
+				}
+				delete(missing, name)
 			}
 			switch h.Typeflag {
 			case tar.TypeReg:

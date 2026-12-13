@@ -240,8 +240,8 @@ copy a file already selected still stops staging.
 
 When a remote strategy needs project files, the standalone Bash helper
 sends a gzip-compressed tar archive. Allow local temporary space for both
-the archive and its extracted files. The auditor checks the sender's exit
-status before `safe-core scan-stage archive` reads the transfer. It accepts
+the archive and its extracted files. `safe-core audit-remote` checks the
+sender's exit status before extracting the transfer. It accepts
 regular files and hard links to earlier files in the tree. It checks paths,
 the tar end marker and the gzip checksum before publishing the directory.
 A failed transfer no longer triggers a retry with just the manifests.
@@ -683,6 +683,29 @@ Remote scan strategies are selected from available tools and connectivity:
 - remote direct scanner execution;
 - remote SBOM generation with local vulnerability scanning;
 - staged local scanning of copied source evidence.
+
+### Remote commands and transfers
+
+`safe-core audit-remote` runs the system OpenSSH clients. Batch requests
+use a single connection attempt with the configured connect timeout.
+Only the interactive path requests a terminal. The operator home and
+optional agent socket travel on a separate pipe to the core, which sets
+them in the OpenSSH child environment. The remote host still runs the
+standalone Bash helpers without a local installation of safe.
+
+The receiver waits for SSH to succeed before extracting any transfer.
+Direct results must contain the four expected JSON files. The remote SBOM
+step must return just `sbom.json`. Both transfers use the same private
+archive and atomic extraction as project staging. Allow temporary space
+for the compressed and extracted results together.
+
+For an upload, the remote host creates a private directory under its
+temporary root. Use an absolute temporary root with letters, digits,
+slashes, dots, underscores or hyphens. The client checks the returned
+path before using it as a copy destination or removing it. After obtaining
+a valid path it attempts cleanup even if the transfer fails or is interrupted.
+Cleanup has a separate 15-second deadline. A cleanup warning preserves
+the original command status.
 
 Before trusting a remote Grype scan, `safe audit` checks `grype db status -o json -q`. The stale threshold is a constant, 7 days: a larger one would accept staler evidence, so no variable and no key changes it.
 
