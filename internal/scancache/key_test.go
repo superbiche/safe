@@ -177,3 +177,31 @@ func TestUnhashableEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestFilteredLockfileLinkUsesBothCopies(t *testing.T) {
+	in := inputs(t, t.TempDir())
+	root, err := filepath.EvalSymlinks(in.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(root, "package-lock.json")
+	target := filepath.Join(root, "stored.json")
+	filtered := filepath.Join(t.TempDir(), "package-lock.json")
+	write(t, target, "original")
+	write(t, filtered, "first")
+	if err := os.Symlink(target, lock); err != nil {
+		t.Fatal(err)
+	}
+	in.Filter = &Filter{HasNamespace: true, Filtered: true, Omitted: 1, Locks: map[string]string{lock: filtered}}
+	req := Request{"host", "."}
+	before := bind(t, req, in)
+	write(t, filtered, "second")
+	after := bind(t, req, in)
+	if before.Key == after.Key {
+		t.Fatal("changing the filtered copy of a linked lockfile did not invalidate its entry")
+	}
+	write(t, target, "changed")
+	if bind(t, req, in).Key == after.Key {
+		t.Fatal("changing the link target did not invalidate its entry")
+	}
+}

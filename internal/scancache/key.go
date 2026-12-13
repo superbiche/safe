@@ -31,6 +31,10 @@ var extra = []string{
 
 type Request struct{ Machine, Target string }
 
+func (req Request) valid() bool {
+	return req.Machine != "" && req.Target != "" && !strings.ContainsAny(req.Machine+req.Target, "\r\n")
+}
+
 type Inputs struct {
 	Root         string
 	Tools        map[string]string
@@ -75,6 +79,18 @@ func (filter *Filter) effective(file string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// npm reads <resolved project directory>/<lock name>. The filter indexes
+	// that name even when it is a link to a file with a different basename.
+	// Resolve the parent first so the staged copy and the original both count.
+	if len(filter.Locks) != 0 {
+		parent, err := filepath.EvalSymlinks(filepath.Dir(abs))
+		if err != nil {
+			return "", err
+		}
+		if staged := filter.Locks[filepath.Join(parent, filepath.Base(abs))]; staged != "" {
+			return staged, nil
+		}
+	}
 	abs, err = filepath.EvalSymlinks(abs)
 	if err != nil {
 		return "", err
@@ -114,7 +130,7 @@ func digest(path string) (string, error) {
 
 func (req Request) Bind(in Inputs) (Binding, error) {
 	h := sha256.New()
-	if req.Machine == "" || strings.ContainsAny(req.Machine+req.Target, "\r\n") || len(in.Tools) != len(tools) {
+	if !req.valid() || len(in.Tools) != len(tools) {
 		return Binding{}, errMiss
 	}
 	fmt.Fprintf(h, "%s\n%s\ndeps\n", req.Machine, req.Target)

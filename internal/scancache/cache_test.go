@@ -36,6 +36,11 @@ func fixture(t *testing.T) (Entry, string, []byte) {
 
 func TestLifetimeAndBinding(t *testing.T) {
 	entry, path, raw := fixture(t)
+	empty := entry
+	empty.Target = ""
+	if _, err := empty.Path(); err == nil {
+		t.Fatal("accepted an empty logical target")
+	}
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
 		t.Fatal(info, err)
 	}

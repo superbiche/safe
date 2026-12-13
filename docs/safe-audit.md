@@ -281,7 +281,7 @@ recorded result. Advisory databases may have changed in the meantime.
 The first line of a replay shows its age.
 
 ```text
-[safe audit] scan cache hit (17m) — dependency evidence unchanged; --no-cache forces a fresh scan
+[safe audit] scan cache hit (17m old) — dependency evidence unchanged; --no-cache forces a fresh scan
 ```
 
 The verdict, counts, and exit code are the recorded ones. Entries live in
@@ -337,7 +337,8 @@ represented by the key. Nothing is cached when:
   covered by an enclosing workspace root's `ok` lockfile audit — *are*
   cacheable: both are decided by files that are in the key, including each
   file's regular-versus-symlink kind and, under `--filter-private-npm`, the
-  on-disk root lockfile alongside its filtered copy.)
+  on-disk root lockfile alongside its filtered copy. This also applies
+  when the lockfile is a symlink.)
 
 Beyond the manifests and lockfiles discovery finds, the key also hashes the
 per-root inputs that decide what a scanner *asks*: `.npmrc` (which registry

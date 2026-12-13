@@ -26,7 +26,7 @@ type Entry struct {
 }
 
 func (e Entry) Path() (string, error) {
-	if !validKey.MatchString(e.Key) || e.Directory == "" || e.Machine == "" {
+	if !validKey.MatchString(e.Key) || e.Directory == "" || !e.Request.valid() {
 		return "", errMiss
 	}
 	return filepath.Join(e.Directory, e.Key+".json"), nil
