@@ -215,6 +215,16 @@ if grep -q '/vendor/package-lock.json$' <<<"$lockfiles"; then
 fi
 pass ".safe-audit ignore"
 
+groups="$tmp/ignore-groups"
+mkdir -p "$groups"/{keep,skip,drop}
+printf 'ignore:\n  - @(skip|drop)\n' > "$groups/.safe-audit"
+touch "$groups"/{keep,skip,drop}/yarn.lock
+SAFE_TEST_AUDIT="$SAFE_AUDIT" FIXTURE="$groups" \
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
+    gather_projects_from_source "$FIXTURE" 0 source
+    [[ "${#CURRENT_LOCKFILES[@]}" == 1 && "${CURRENT_LOCKFILES[0]}" == "$FIXTURE/keep/yarn.lock" ]]' || fail "extended ignore group"
+pass "nearest configuration accepts Bash extended ignore groups"
+
 pruned_files="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-prune" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-prune" \

@@ -12,9 +12,9 @@ import (
 // a nested configuration cannot bring a pruned directory back into scope.
 type config struct {
 	dir      string
-	ignores  []*regexp.Regexp
-	prune    []*regexp.Regexp
-	byName   []*regexp.Regexp
+	ignores  []matcher
+	prune    []matcher
+	byName   []matcher
 	excludes []string
 }
 
@@ -93,7 +93,9 @@ func byteString(s string) string {
 	return s
 }
 
-func matches(patterns []*regexp.Regexp, rel string) bool {
+type matcher interface{ MatchString(string) bool }
+
+func matches(patterns []matcher, rel string) bool {
 	if len(patterns) == 0 {
 		return false
 	}
@@ -108,8 +110,13 @@ func matches(patterns []*regexp.Regexp, rel string) bool {
 
 // Both find -path and Bash's [[ ... == pattern ]] let * and ? span a slash.
 // Quote all non-glob text, including literal directory names such as pkg+1.
-func glob(pattern string, anyDepth bool) (*regexp.Regexp, error) {
-	pattern = byteString(pattern)
+func glob(pattern string, anyDepth bool) (matcher, error) {
+	if anyDepth && strings.Contains(pattern, "(") {
+		if g, _, err := parseGroup(pattern, 0); g != nil || err != nil {
+			return g, err
+		}
+	}
+
 	var b strings.Builder
 	b.WriteString("(?s)^")
 	if anyDepth {
@@ -125,7 +132,7 @@ func glob(pattern string, anyDepth bool) (*regexp.Regexp, error) {
 			if i+1 < len(pattern) {
 				i++
 			}
-			b.WriteString(regexp.QuoteMeta(pattern[i : i+1]))
+			b.WriteString(regexp.QuoteMeta(byteString(pattern[i : i+1])))
 		case '[':
 			if cls, n := bracket(pattern[i:]); n > 0 {
 				b.WriteString(cls)
@@ -134,7 +141,7 @@ func glob(pattern string, anyDepth bool) (*regexp.Regexp, error) {
 				b.WriteString(`\[`)
 			}
 		default:
-			b.WriteString(regexp.QuoteMeta(pattern[i : i+1]))
+			b.WriteString(regexp.QuoteMeta(byteString(pattern[i : i+1])))
 		}
 	}
 	b.WriteString("(?:/.*)?$")
@@ -162,7 +169,7 @@ func bracket(s string) (string, int) {
 				}
 			}
 		case ']':
-			cls := s[:i+1]
+			cls := byteString(s[:i+1])
 			if strings.HasPrefix(cls, "[!") {
 				cls = "[^" + cls[2:]
 			}

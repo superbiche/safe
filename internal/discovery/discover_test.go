@@ -3,7 +3,7 @@ package discovery
 import (
 	"os"
 	"path/filepath"
-	"regexp"
+
 	"slices"
 	"strings"
 	"testing"
@@ -161,11 +161,16 @@ func TestGlobAndSyft(t *testing.T) {
 	}{
 		{"foo/*/x", "foo/a/b/x/child", true}, {"foo?", "bar/foo1/x", true}, {"a[!0-9]", "a1", false},
 		{"a[[:digit:]]", "a1", true}, {"a[[]", "a[", true}, {"[", "[", true}, {`a\*`, "a*", true},
+		{"@(skip|drop)", "other/skip/yarn.lock", true}, {"@(skip|drop)", "keep/yarn.lock", false},
+		{"a?(bb|cc)", "a", true}, {"a+(bb|cc)", "a", false}, {"a+(bb|cc)", "abbcc", true},
+		{"*(ab|)x", "ababx", true}, {"*@([12]|+(ab))", "testabab", true},
+		{"!(keep).js", "keep.js", false}, {"!(keep).js", "skip.js", true}, {"@(foo|bar", "@(foo|bar", true},
+		{`@(foo\|bar|x)`, "foo|bar", true}, {"a(é)*", "a(é)b", true}, {"é?", "éa", true},
 		{"abc", "abcde", false}, {"x?", "x\n", true}, {"x?", "xé", false}, {"x?", "x\xff", true},
 		{"a+b", "aaab", false}, {"a+b", "a+b", true}, {"name", "sub/notname/z", false},
 	} {
 		r, err := glob(tc.pattern, true)
-		if err != nil || matches([]*regexp.Regexp{r}, tc.name) != tc.want {
+		if err != nil || matches([]matcher{r}, tc.name) != tc.want {
 			t.Errorf("%q %q: %v", tc.pattern, tc.name, err)
 		}
 	}
