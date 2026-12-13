@@ -1082,30 +1082,111 @@ case_ecosystem_audits_carry_the_root_they_ran_in() {
   pass "$FUNCNAME"
 }
 
-case_local_and_remote_normalizers_stay_identical() {
-  # The remote scan helper ships its own copy of these functions. A fix applied
-  # to one copy and not the other is a silent divergence in what a remote scan
-  # reports, so the two blocks are compared verbatim.
-  local marker_start marker_end
-  marker_start='# --- ecosystem audit normalizers'
-  marker_end='# --- end ecosystem audit normalizers ---'
-  local blocks
-  blocks="$(awk -v s="$marker_start" -v e="$marker_end" '
-    index($0, s) == 1 {inblock = 1; n++}
-    inblock {print n "\t" $0}
-    index($0, e) == 1 {inblock = 0}
-  ' "$ROOT/bin/safe-audit")"
-  local count
-  count="$(printf '%s\n' "$blocks" | awk -F'\t' '{print $1}' | sort -u | wc -l)"
-  [[ "$count" -eq 2 ]] || { printf 'expected 2 normalizer blocks, found %s\n' "$count" >&2; fail "$FUNCNAME"; return; }
-  local a b
-  a="$(printf '%s\n' "$blocks" | awk -F'\t' '$1 == 1 {print substr($0, index($0, "\t") + 1)}')"
-  b="$(printf '%s\n' "$blocks" | awk -F'\t' '$1 == 2 {print substr($0, index($0, "\t") + 1)}')"
-  if [[ "$a" != "$b" ]]; then
-    diff <(printf '%s\n' "$a") <(printf '%s\n' "$b") | head -20 >&2
-    fail "$FUNCNAME"
+case_ecosystem_collection_preserves_distinct_roots_and_rejects_missing_rows() {
+  prepare_case "distinct-roots"
+  # Both labels used to produce the same temporary filename.
+  local label
+  for label in packages/one packages_one; do
+    mkdir -p "$CASE_PROJECT/$label"
+    echo '{}' > "$CASE_PROJECT/$label/package.json"
+    echo '{}' > "$CASE_PROJECT/$label/package-lock.json"
+  done
+  run_scan NPM_RC=1 NPM_OUT='{"metadata":{"vulnerabilities":{"high":-1}}}'
+  assert_jq "$FUNCNAME" '
+    [.ecosystem_audits[] | select(.scanner=="npm-audit" and .status=="error") | .root] | sort == ["packages/one","packages_one"]
+  ' || return
+
+  # Exercise the actual standalone SSH script with the same colliding paths.
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; remote_scan_helper_script' > "$CASE_DIR/helper.sh"
+  mkdir -p "$CASE_DIR/remote"
+  PATH="$MOCKBIN:/usr/bin:/bin" NPM_OUT='{"metadata":{"vulnerabilities":{}}}' \
+    bash "$CASE_DIR/helper.sh" "$CASE_PROJECT" "$MOCKBIN" | tar -C "$CASE_DIR/remote" -xz || { fail "$FUNCNAME (helper)"; return; }
+  jq -e '[.[] | select(.scanner=="npm-audit" and .status=="ok") | .root] | sort == ["packages/one","packages_one"]' \
+    "$CASE_DIR/remote/ecosystem-audits.json" >/dev/null || { fail "$FUNCNAME (remote labels)"; return; }
+
+  local rc=0
+  (
+    export SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data"
+    set -- --version
+    # shellcheck source=/dev/null
+    source "$SAFE_AUDIT" >/dev/null
+    CURRENT_PROJECT_ROOTS=("$CASE_PROJECT/packages/one" "$CASE_PROJECT/packages_one")
+    run_project_ecosystem_audits() {
+      if [[ "$3" == packages_one ]]; then return 0; fi
+      printf '[]\n'
+    }
+    collect_project_ecosystem_audits "$CASE_PROJECT" "$CASE_DIR" "$CASE_DIR/rows" test
+  ) 2>"$CASE_DIR/collection.err" || rc=$?
+  [[ "$rc" != 0 && ! -s "$CASE_DIR/rows" ]] && grep -q 'cannot assemble ecosystem audits' "$CASE_DIR/collection.err" || {
+    fail "$FUNCNAME (missing root)"
     return
-  fi
+  }
+  pass "$FUNCNAME"
+}
+
+
+case_local_and_remote_normalizers_stay_identical() {
+  # Run both implementations on identical native outputs. The SSH payload
+  # must still work on a machine without a local installation of safe-core.
+  prepare_case "remote-parity"
+  local rc
+  set +e
+  (
+    set -euo pipefail
+    export SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data"
+    set -- --version
+    # shellcheck source=/dev/null
+    source "$SAFE_AUDIT" >/dev/null
+    touch "$CASE_PROJECT"/{package-lock.json,Cargo.lock,requirements.txt,requirements-dev.txt}
+    safe_tool_present() { return 0; }
+    npm() {
+      if [[ "$sample" == broken ]]; then printf 'failure\n' >&2; return 2; fi
+      printf '%s\n' '{"metadata":{"vulnerabilities":{"critical":2,"moderate":1,"info":1}}}'
+      return 1
+    }
+    composer() {
+      if [[ "$sample" == broken ]]; then printf 'No packages - skipping audit.\n' >&2; return 0; fi
+      printf '%s\n' '{"advisories":{"demo/test":[{"severity":"HIGH"},{}]}}'
+      return 1
+    }
+    cargo() {
+      printf '%s\n' '{"vulnerabilities":{"list":[{"advisory":{"cvss":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}},{"advisory":{"severity":"Low"}}]}}'
+      return 1
+    }
+    pip-audit() {
+      if [[ "$sample" == broken && "$2" == *-dev.txt ]]; then return 2; fi
+      printf '%s\n' '[{"name":"demo","version":"1","vulns":[{"id":"A","severity":"moderate"}]}]'
+      return 1
+    }
+    govulncheck() {
+      printf '%s\n' '{"config":{}}' '{"finding":{"osv":"A"}}' '{"finding":{"osv":"A"}}'
+      if [[ "$sample" == broken ]]; then printf '{'; fi
+    }
+    parity_records() {
+      local prefix="$1" sample runner
+      mkdir -p "$prefix"
+      for sample in normal broken; do
+        for runner in npm_audit composer_audit cargo_audit pip_audit govulncheck; do
+          "run_${runner}_dir" "$CASE_PROJECT" "$prefix/$sample-$runner.json"
+        done
+      done
+      jq -sS . "$prefix"/*.json > "$prefix.out"
+    }
+    # A pip project passed with a trailing slash must keep its basename.
+    touch "$CASE_PROJECT/pyproject.toml"
+    CASE_PROJECT="$CASE_PROJECT/"
+    parity_records "$CASE_DIR/local"
+    remote_scan_helper_script | sed -n '/^# --- ecosystem audit normalizers/,/^# --- end ecosystem audit normalizers/p' > "$CASE_DIR/remote.sh"
+    [[ -s "$CASE_DIR/remote.sh" ]]
+    # shellcheck source=/dev/null
+    source "$CASE_DIR/remote.sh"
+    CORE_EXE="$CASE_DIR/no-remote-core"
+    parity_records "$CASE_DIR/remote"
+    diff -u "$CASE_DIR/local.out" "$CASE_DIR/remote.out"
+  )
+  rc=$?
+  set -e
+  [[ "$rc" == 0 ]] || { fail "$FUNCNAME"; return; }
   pass "$FUNCNAME"
 }
 
@@ -1452,8 +1533,7 @@ case_npm_workspace_root_not_ok_leaves_members_uncovered() {
 
 case_npm_workspace_membership_and_comparison_table() {
   prepare_case "ws-table"
-  # Table-driven unit check of the single membership + manifest-comparison function
-  # (`npm_workspace_member_classify_one`) and symlink path guard (`npm_ws_path_has_no_symlinks`).
+  # Run the comparison table through the same file reader as a real scan.
   local tbl_rc=0
   (
     set -euo pipefail
@@ -1463,12 +1543,28 @@ case_npm_workspace_membership_and_comparison_table() {
     source "$SAFE_AUDIT" >/dev/null
     local d="$CASE_DIR/tbl"
     mkdir -p "$d"
+    workspace_decision() {
+      local base="$1" rel="$2" status=error
+      [[ "$3" != true ]] || status=ok
+      jq -cn --arg status "$status" --arg rel "$rel" '
+        [{scanner:"npm-audit",root:".",status:$status},{scanner:"npm-audit",root:$rel,status:"unsupported"}]' \
+        | "$CORE_EXE" audit-workspaces "$base" 1 \
+        | jq -er '.[1] | if .status=="covered" then "covered"
+            elif .note == null then "not_member"
+            elif (.note|startswith("workspace member manifest")) then "out_of_step"
+            elif (.note|startswith("workspace member declares")) then "unresolved"
+            elif (.note|startswith("workspace root npm configuration")) then "root_selects"
+            elif (.note|startswith("workspace root npm-audit")) then "root_not_ok"
+            else error("unexpected workspace decision") end'
+    }
     check_row() {
       local label="$1" lock_json="$2" rel="$3" man_json="$4" root_ok="$5" want="$6" scope_ok="${7:-true}"
-      printf '%s\n' "$lock_json" > "$d/lock.json"
-      printf '%s\n' "$man_json" > "$d/man.json"
+      mkdir -p "$d/$rel"
+      printf '%s\n' "$lock_json" > "$d/package-lock.json"
+      printf '%s\n' "$man_json" > "$d/$rel/package.json"
+      if [[ "$scope_ok" == false ]]; then echo workspace=a > "$d/.npmrc"; else rm -f "$d/.npmrc"; fi
       local got
-      got="$(npm_workspace_member_classify_one "$d/lock.json" "$rel" "$d/man.json" "$root_ok" "$scope_ok")"
+      got="$(workspace_decision "$d" "$rel" "$root_ok")" || exit 1
       if [[ "$got" != "$want" ]]; then
         printf 'table case %s: got %s, want %s\n' "$label" "$got" "$want" >&2
         exit 1
@@ -1540,6 +1636,8 @@ case_npm_workspace_membership_and_comparison_table() {
     check_row "g-link-null-on-versioned" "$(lock_of "$E_X" ',"node_modules/x":{"link":null,"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
     check_row "g-link-false-on-versioned" "$(lock_of "$E_X" ',"node_modules/x":{"link":false,"version":"1.0.0"}')" "packages/ui" "$M_X" true covered
     check_row "g-link-to-node-modules-record" "$(lock_of "$E_X" ',"node_modules/x":{"link":true,"resolved":"node_modules/other"},"node_modules/other":{"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
+    check_row "g-link-to-root" "$(lock_of "$E_X" ',"node_modules/x":{"link":true,"resolved":""}')" "packages/ui" "$M_X" true covered
+    check_row "g-link-no-target" "$(lock_of "$E_X" ',"node_modules/x":{"link":true}')" "packages/ui" "$M_X" true unresolved
     check_row "g-link-to-local-directory" "$(lock_of "$E_X" ',"node_modules/x":{"link":true,"resolved":"libs/x"},"libs/x":{"name":"x","version":"1.0.0"}')" "packages/ui" "$M_X" true covered
     check_row "g-link-to-local-truthy-link" "$(lock_of "$E_X" ',"node_modules/x":{"link":true,"resolved":"libs/x"},"libs/x":{"link":"yes","version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
     check_row "g-member-entry-truthy-link" '{"lockfileVersion":3,"packages":{"":{},"packages/ui":{"name":"@ws/ui","link":"yes"},"node_modules/@ws/ui":{"resolved":"packages/ui","link":true}}}' "packages/ui" '{"name":"@ws/ui"}' true not_member
@@ -1552,13 +1650,22 @@ case_npm_workspace_membership_and_comparison_table() {
     check_row "s-root-does-not-select" "$(lock_of "$E_X" "$R_X")" "packages/ui" "$M_X" true covered true
 
     # ... and the reading of that configuration: `selects` when no claim can be made, `silent` when nothing in the file names workspaces.
+    config_limits_coverage() {
+      local dir="$1" decision
+      mkdir -p "$dir/packages/ui"
+      printf '%s\n' "$base_lock" > "$dir/package-lock.json"
+      echo '{}' > "$dir/packages/ui/package.json"
+      decision="$(workspace_decision "$dir" packages/ui true)" || exit 1
+      [[ "$decision" == covered || "$decision" == root_selects ]] || exit 1
+      [[ "$decision" == root_selects ]]
+    }
     local cfg_n=0
     rc_says() {
       local label="$1" want="$2" content="$3" got=silent cfg
       cfg="$d/cfg-$(( ++cfg_n ))"
       mkdir -p "$cfg"
       [[ "$content" == "-" ]] || printf '%b' "$content" > "$cfg/.npmrc"
-      if npm_ws_root_config_may_select_workspaces "$cfg"; then got=selects; fi
+      if config_limits_coverage "$cfg"; then got=selects; fi
       if [[ "$got" != "$want" ]]; then
         printf 'npm configuration %s: got %s, want %s\n' "$label" "$got" "$want" >&2
         exit 1
@@ -1581,22 +1688,29 @@ case_npm_workspace_membership_and_comparison_table() {
     mkdir -p "$d/cfg-link" "$d/cfg-dir/.npmrc"
     : > "$d/cfg-link/target"
     ln -s target "$d/cfg-link/.npmrc"
-    npm_ws_root_config_may_select_workspaces "$d/cfg-link" || { printf 'npm configuration that is a link: a claim was made\n' >&2; exit 1; }
-    npm_ws_root_config_may_select_workspaces "$d/cfg-dir" || { printf 'npm configuration that is a directory: a claim was made\n' >&2; exit 1; }
+    config_limits_coverage "$d/cfg-link" || { printf 'npm configuration that is a link: a claim was made\n' >&2; exit 1; }
+    config_limits_coverage "$d/cfg-dir" || { printf 'npm configuration that is a directory: a claim was made\n' >&2; exit 1; }
     if (( EUID != 0 )); then
       mkdir -p "$d/cfg-unreadable"
       printf 'save-exact=true\n' > "$d/cfg-unreadable/.npmrc"
       chmod 000 "$d/cfg-unreadable/.npmrc"
-      npm_ws_root_config_may_select_workspaces "$d/cfg-unreadable" || { printf 'npm configuration that cannot be read: a claim was made\n' >&2; exit 1; }
+      config_limits_coverage "$d/cfg-unreadable" || { printf 'npm configuration that cannot be read: a claim was made\n' >&2; exit 1; }
       chmod 600 "$d/cfg-unreadable/.npmrc"
     fi
 
     # Symlink path guard
+    path_covered() {
+      local decision
+      jq -cn --arg rel "$2" '{lockfileVersion:3,packages:{($rel):{},"node_modules/link":{link:true,resolved:$rel}}}' > "$1/package-lock.json"
+      decision="$(workspace_decision "$1" "$2" true)" || exit 1
+      [[ "$decision" == covered ]]
+    }
     mkdir -p "$d/tree/real" "$d/tree/packages"
+    echo '{}' > "$d/tree/real/package.json"
     ln -s ../real "$d/tree/packages/sym"
-    npm_ws_path_has_no_symlinks "$d/tree" "packages/sym" && { printf 'symlink segment not rejected\n' >&2; exit 1; }
-    npm_ws_path_has_no_symlinks "$d/tree" "packages/../real" && { printf 'dotdot segment not rejected\n' >&2; exit 1; }
-    npm_ws_path_has_no_symlinks "$d/tree" "real" || { printf 'clean path rejected\n' >&2; exit 1; }
+    path_covered "$d/tree" "packages/sym" && { printf 'symlink segment not rejected\n' >&2; exit 1; }
+    path_covered "$d/tree" "packages/../real" && { printf 'dotdot segment not rejected\n' >&2; exit 1; }
+    path_covered "$d/tree" "real" || { printf 'clean path rejected\n' >&2; exit 1; }
   ) || tbl_rc=$?
   [[ "$tbl_rc" -eq 0 ]] || { fail "$FUNCNAME"; return; }
   pass "$FUNCNAME"
@@ -1769,6 +1883,7 @@ main() {
     case_composer_refusal_without_a_lock_stays_an_error \
     case_composer_no_packages_is_a_clean_result_not_an_error \
     case_ecosystem_audits_carry_the_root_they_ran_in \
+    case_ecosystem_collection_preserves_distinct_roots_and_rejects_missing_rows \
     case_local_and_remote_normalizers_stay_identical \
     case_npm_workspace_members_covered_by_root_lockfile \
     case_npm_workspace_non_members_and_boundaries_stay_unsupported \

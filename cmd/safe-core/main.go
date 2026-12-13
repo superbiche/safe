@@ -85,6 +85,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "git-tree-entry" {
 		return gitTreeEntry(args[1:], stdin, stdout, stderr)
 	}
+	if len(args) > 0 {
+		switch args[0] {
+		case "audit-normalize", "audit-rows", "audit-workspaces":
+			return ecosystemAudit(args, stdin, stdout)
+		}
+	}
 	if len(args) > 0 && args[0] == "scan-cache" {
 		return scanCache(args[1:], stdin, stdout)
 	}

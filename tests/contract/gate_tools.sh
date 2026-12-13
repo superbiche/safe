@@ -946,7 +946,9 @@ printf '{}\n'
 FAKE
 chmod +x "$NL_PROBE/osv-scanner" "$NL_PROBE/syft" "$NL_PROBE/grype" "$NL_PROBE/govulncheck" "$NL_OTHER/npm"
 
-NL_LAY="$(safe_test_layout "$ROOT" "$NL_ROOT/layout" --strict-env --probe-dir "$NL_PROBE" --roots-under "$NL_ROOT/roots" --operator-home "$NL_OPHOME")"
+# The real repo-audit below normalizes npm output before starting govulncheck.
+# Use the core built by this suite's isolated install for both steps.
+NL_LAY="$(SAFE_TEST_CORE="$BIN/safe-core" safe_test_layout "$ROOT" "$NL_ROOT/layout" --strict-env --probe-dir "$NL_PROBE" --roots-under "$NL_ROOT/roots" --operator-home "$NL_OPHOME")"
 
 # 4a. Built PATH for a started program: bin/safe-run:1961 (local project bin via npx)
 NL_RUNPROJ="$NL_ROOT/runproj"
