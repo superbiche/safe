@@ -24,12 +24,13 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
-The npm project lane now assembles its scan report and renders its warnings
-in Go. The legacy install preflight shares the scanner status reader and
-the code that validates critical counts by ecosystem. Go computes which
-counts apply to the preflight and the projected lockfile check. Bash still
-extracts the total and breakdown with jq, handles missing verdicts and owns
-the scanner process, time limits, signals, prompts and install exit status.
+Go now reads the private scan result for all three install paths.
+`safe-core project-scan-verdict` computes the legacy preflight counts,
+checks scanner coverage for projected npm lockfiles and renders the
+audit-only project summary. The npm project lane uses the same count
+and coverage rules for its report. Bash still owns the scanner process,
+timeouts, signals, prompts and final exit status. The auditor still
+produces the result in Bash and jq.
 
 The [install lanes](safe-lanes.md) describe which commands use each path.
 The [architecture](../architecture.md) describes the current implementation.

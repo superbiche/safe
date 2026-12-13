@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Install preflight, projected npm lockfiles and `safe install --project` now read a single scan result in Go. Invalid or repeated critical totals and a missing reader follow the no-verdict path. An inconsistent ecosystem breakdown keeps the full total. Reports larger than 16 MiB can now supply preflight coverage.
+- Project audits require readable scanner status sections. The summary keeps separate counts by source and shows up to five top findings.
+
 ## 1.81.1 - 2026-12-13
 
 - Upgrading requires no configuration changes.

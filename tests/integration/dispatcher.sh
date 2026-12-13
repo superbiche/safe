@@ -223,6 +223,8 @@ refusal_case large-pending 102 14 'Socket score for the fresh release is still p
 refusal_case large-block 104 20 'safe: BLOCKED npm install of a@1.0.0' --yes -g a@1.0.0 b@1.0.0 c@1.0.0 d@1.0.0
 pass "large safe install audits and delegates clean pins while preserving audit refusals"
 
+safe_core_test_prepare "$ROOT" "$shim/safe-core" || fail "build project scan reader"
+
 # --- safe install project mode ---------------------------------------------
 # No package spec + a manifest in cwd = bulk audit of the project's dependency
 # evidence. Audits only: it must never run a package manager.
@@ -322,6 +324,21 @@ grep -Fq 'BLOCKED project audit' "$PROJECT_ERR" || fail "failed scan did not fai
 PROJECT_ARGS=(--yes)
 project_case unknown-verdict 100 "$project_dir" env SAFE_TEST_AUDIT_STUB_SCAN_VERDICT=PROBABLY_FINE
 grep -Fq 'not readable as a verdict' "$PROJECT_ERR" || fail "unknown verdict was not refused as unreadable"
+
+# Reader failure after a plausible response must not authorize --yes.
+mv "$shim/safe-core" "$shim/real-scan-core"
+cat > "$shim/safe-core" <<'STUB'
+#!/usr/bin/env bash
+printf 'audit|GO|0||\n  verdict:   GO\t\n'
+exit 3
+STUB
+chmod +x "$shim/safe-core"
+project_case reader-failed 100 "$project_dir" env SAFE_TEST_AUDIT_STUB_SCAN_VERDICT=GO
+grep -Fq 'not readable as a verdict' "$PROJECT_ERR" || fail "failed reader supplied a verdict"
+mv -f "$shim/real-scan-core" "$shim/safe-core"
+
+project_case unreadable-status 100 "$project_dir" env SAFE_TEST_AUDIT_STUB_TOOL_STATUS='{"syft":{"status":null}}'
+grep -Fq 'not readable as a verdict' "$PROJECT_ERR" || fail "invalid status accepted under --yes"
 
 # A scanner that ran and FAILED is broken infrastructure: --yes cannot accept
 # it, and it must not read as a vulnerability. "broken" is the structural

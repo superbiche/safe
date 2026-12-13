@@ -240,6 +240,8 @@ out = pathlib.Path(sys.argv[2])
 FIX
 export CAP_FIX="$tmp/cap-fix"
 . "$ROOT/tests/lib/safe-core.sh"
+# The uv scan reads its verdict from the sibling of the fixture auditor.
+safe_core_test_prepare "$ROOT" "$tmp/cap-fix/safe-core" || fail "build scan verdict reader"
 HA0_RUN="$(safe_test_layout "$ROOT" "$tmp/cap-fix/ha0")/safe-run"; export HA0_RUN   # safe-run of a layout of its own, never bin/ of the checkout
 python3 <<'PY' || exit 1
 import os, pathlib, pty, select, signal, time

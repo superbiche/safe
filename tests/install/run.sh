@@ -859,8 +859,7 @@ if [[ "${1:-}" == "repo-audit" ]]; then
     prev="${arg}"
   done
   if [[ -n "${result_out}" && "${SAFE_AUDIT_SCAN_MALFORMED_RESULT:-0}" == "1" ]]; then
-    # A truncated write: non-empty, so the "is there a file" test passes, but
-    # every jq expression against it falls back to its default.
+    # A truncated write is non-empty but carries no readable verdict.
     printf '{"verdict": "GO", "audit_totals": {"critic' > "${result_out}"
     exit "${SAFE_AUDIT_SCAN_STATUS:-0}"
   fi
@@ -6284,26 +6283,54 @@ case_scan_scope_unattributed_or_inconsistent_gates() {
 }
 
 case_scan_scope_reader_failure_keeps_the_total() {
-  prepare_case "scan-scope-reader-failure"
+  prepare_case "scan-scope-duplicate"
+  lane_off
+  touch "${WORK_DIR}/package.json"
+  # The breakdown is ambiguous even though a last-key-wins reader
+  # would put both findings outside npm. The total is still readable.
+  SAFE_AUDIT_SCAN_CRITICAL=2 SAFE_AUDIT_SCAN_BY_ECOSYSTEM='{"composer":{"critical":0},"composer":{"critical":2}}' \
+    SAFE_INSTALL_TEST_SCRIPT='npm ci' run_zsh
+  assert_status 102 "$FUNCNAME" || return
+  assert_log_not_contains_fragment $'REAL\tnpm' "$FUNCNAME" || return
+  assert_err_not_contains_fragment 'do not gate' "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+case_scan_verdict_reader_failure_is_not_a_clean_scan() {
+  prepare_case "scan-verdict-reader-failure"
   lane_off
   touch "${WORK_DIR}/package.json"
   mv "${BIN_DIR}/safe-core" "${BIN_DIR}/real-core" || return 1
   cat > "${BIN_DIR}/safe-core" <<'STUB'
 #!/bin/bash
-if [[ "$1" == project-scan-scope ]]; then
-  cat >/dev/null
-  printf '0\t2\tcomposer\n'
+if [[ "$1" == project-scan-verdict ]]; then
+  printf 'preflight|npm|0|2|composer|ok\n'
   exit 3
 fi
 exec "${0%/*}/real-core" "$@"
 STUB
   chmod +x "${BIN_DIR}/safe-core"
-  SAFE_AUDIT_SCAN_STATUS=0 SAFE_AUDIT_SCAN_VERDICT=WARN SAFE_AUDIT_SCAN_CRITICAL=2 \
-    SAFE_AUDIT_SCAN_BY_ECOSYSTEM='{"composer":{"critical":2}}' \
-    SAFE_INSTALL_TEST_SCRIPT='npm ci' run_zsh
-  assert_status 102 "$FUNCNAME" || return
+  SAFE_AUDIT_SCAN_CRITICAL=2 SAFE_INSTALL_TEST_SCRIPT='npm ci' run_zsh
+  assert_status 100 "$FUNCNAME" || return
+  assert_err_contains_fragment 'produced no readable result' "$FUNCNAME" || return
   assert_log_not_contains_fragment $'REAL\tnpm' "$FUNCNAME" || return
-  assert_err_not_contains_fragment 'do not gate' "$FUNCNAME" || return
+
+  prepare_lock_only_case "scan-verdict-projected-failure"
+  mv "${BIN_DIR}/safe-core" "${BIN_DIR}/real-core" || return 1
+  cat > "${BIN_DIR}/safe-core" <<'STUB'
+#!/bin/bash
+if [[ "$1" == project-scan-verdict && "$4" == --projected ]]; then
+  printf 'projected|0|1|0|\n'
+  exit 3
+fi
+exec "${0%/*}/real-core" "$@"
+STUB
+  chmod +x "${BIN_DIR}/safe-core"
+  SAFE_AUDIT_SCAN_CRITICAL_LOCK="${LOCK_ONLY_CRITICAL}" NPM_LOCK_MUTATION_JSON="${LOCK_ONLY_AFTER}" \
+    SAFE_INSTALL_TEST_SCRIPT='npm install --package-lock-only' run_zsh
+  assert_status 100 "$FUNCNAME" || return
+  assert_err_contains_fragment 'projected dependency scan produced no readable verdict' "$FUNCNAME" || return
+  assert_project_lockfile_is "${LOCK_ONLY_BEFORE}" "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
 
@@ -6430,7 +6457,7 @@ case_broken_scanner_warns_and_proceeds() {
 # Ticket 1695: the coverage line is decided from the scanner's STATUS, the producer's rule, never from its note. A partial osv-scanner whose note
 # says neither "fail" nor "error", an unavailable syft and a tool the scan went without under --allow-missing-tools (skipped) are each named
 # with their status word; a note that says "failed" under a status that is ok is not a gap; a coverage section that cannot be read is said as
-# unknown, never as no gap. The install proceeds in every case (the documented policy: only critical findings stop it).
+# unknown, never as no gap. These cases may proceed while the verdict itself remains readable.
 case_scan_coverage_line_reads_the_status_not_the_note() {
   prepare_case "scan-coverage-status"
   lane_off
@@ -6457,14 +6484,16 @@ case_scan_coverage_line_reads_the_status_not_the_note() {
   mv "${BIN_DIR}/safe-core" "${BIN_DIR}/real-core" || return 1
   cat > "${BIN_DIR}/safe-core" <<'STUB'
 #!/bin/bash
-[[ "$1" != project-scan-coverage ]] || exit 0
+[[ "$1" != project-scan-verdict ]] || exit 0
 exec "${0%/*}/real-core" "$@"
 STUB
   chmod +x "${BIN_DIR}/safe-core"
   SAFE_AUDIT_SCAN_STATUS=0 SAFE_INSTALL_TEST_SCRIPT='npm ci' run_zsh
-  assert_status 0 "$FUNCNAME: silent reader" || return
-  assert_err_contains_fragment 'scanner coverage could not be read; that coverage is unknown' "$FUNCNAME: silent reader" || return
-  assert_log_contains $'REAL\tnpm\tci' "$FUNCNAME: silent reader" || return
+  # Coverage alone may be missing, but silence from the entire verdict
+  # reader no longer leaves an independent total to act on.
+  assert_status 100 "$FUNCNAME: silent reader" || return
+  assert_err_contains_fragment 'produced no readable result' "$FUNCNAME: silent reader" || return
+  assert_log_not_contains_fragment $'REAL\tnpm' "$FUNCNAME: silent reader" || return
   pass "$FUNCNAME"
 }
 
@@ -24624,6 +24653,7 @@ main() {
     case_critical_in_result_blocks_despite_exit_zero \
     case_scan_scope_other_ecosystem_reported_not_gating \
     case_scan_scope_reader_failure_keeps_the_total \
+    case_scan_verdict_reader_failure_is_not_a_clean_scan \
     case_scan_scope_own_ecosystem_still_gates \
     case_scan_scope_unattributed_or_inconsistent_gates \
     case_yarn_version_or_help_is_not_an_install \

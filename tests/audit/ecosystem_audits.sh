@@ -1646,8 +1646,11 @@ JSON
         SAFE_AUDIT_SCAN_NO_CACHE=1 NPM_RC=0 NPM_OUT="$clean_npm"
       # shellcheck source=/dev/null
       source "$ROOT/tests/lib/gate-lib-under-test.sh"
-      SAFE_DIR="$layout_dir"
-      SAFE_GATE_AUDIT_EXE="$SAFE_AUDIT"
+      SAFE_DIR="$TEST_ROOT/layout"
+      FRONT_LAYOUT="$SAFE_DIR"
+      FRONT_TEST_ROOT="$SAFE_TEST_ROOT"
+      source "$layout_dir/front-lib.sh"
+      front_bind || exit 1
       SAFE_GATE_TOOL=npm
       cp -- "$proj/package.json" "$scratch/package.json"
       cp -- "$proj/package-lock.json" "$scratch/package-lock.json"
