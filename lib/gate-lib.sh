@@ -3149,20 +3149,15 @@ safe_gate_scan_scope() {
 # caller then gates on the total). One reading for the project scan and for the
 # scan of a projected lockfile.
 safe_gate_scan_scoped_critical() {
-  local result_file="$1" scope="$2" total="$3"
-  jq -r --arg scope "${scope}" --argjson total "${total}" '
-    .audit_totals.by_ecosystem as $b
-    | if ($b | type) != "object" then empty
-      elif ([$b[] | .critical // 0] | add // 0) != $total then empty
-      else
-        ([$b | to_entries[]
-          | select(.key == $scope or ([.key] | inside(["npm","composer","python","go","rust"]) | not))
-          | .value.critical // 0] | add // 0) as $mine
-        | ([$b | to_entries[] | select((.value.critical // 0) > 0 and .key != $scope
-             and ([.key] | inside(["npm","composer","python","go","rust"])))
-            | .key] | join(", ")) as $others
-        | "\($mine)\t\($total - $mine)\t\($others)"
-      end' "${result_file}" 2>/dev/null || true
+  local result_file="$1" scope="$2" total="$3" scoped
+  [[ -n "${SAFE_DIR:-}" ]] || return 0
+  # Project only the small breakdown. Neither a large inventory nor a reader
+  # that writes a partial answer before failing may narrow the gate.
+  scoped="$(set -o pipefail
+    jq -ce '.audit_totals.by_ecosystem' "$result_file" 2>/dev/null |
+      "$SAFE_DIR/safe-core" project-scan-scope --scope "$scope" --total "$total" 2>/dev/null
+  )" || return 0
+  printf '%s' "$scoped"
 }
 
 # The one terminus for a project scan that produced no verdict, whatever the

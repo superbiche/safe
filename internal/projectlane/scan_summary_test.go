@@ -433,3 +433,43 @@ func TestPreflightListsEveryNamedGapWhileReportStaysBounded(t *testing.T) {
 		t.Fatalf("%+v %v", s, err)
 	}
 }
+
+func TestScopedCritical(t *testing.T) {
+	const mixed = `{"rust":{"critical":3},"unknown label":{"critical":2},"npm":{"critical":1},"python":{"critical":0},"go":{"critical":null},"composer":{"critical":4}}`
+	for _, tc := range []struct {
+		scope  string
+		want   int
+		others string
+	}{
+		{"npm", 3, "rust, composer"},
+		{"composer", 6, "rust, npm"},
+		{"rust", 5, "npm, composer"},
+		{"python", 2, "rust, npm, composer"},
+		{"go", 2, "rust, npm, composer"},
+	} {
+		got, names, ok := ScopedCritical([]byte(mixed), tc.scope, 10)
+		if !ok || got != tc.want || strings.Join(names, ", ") != tc.others {
+			t.Errorf("%s: got %d %v %v", tc.scope, got, names, ok)
+		}
+	}
+	for _, doc := range []string{`{}`, `{"npm":{},"composer":{"critical":null}}`} {
+		if got, names, ok := ScopedCritical([]byte(doc), "npm", 0); !ok || got != 0 || len(names) != 0 {
+			t.Errorf("empty counts: %d %v %v", got, names, ok)
+		}
+	}
+}
+
+func TestScopedCriticalNeverSubtractsPartialCounts(t *testing.T) {
+	for _, raw := range []string{``, `null`, `[]`, `{}`, `{"go":{"critical":2}}`, `{"go":{"critical":4}}`,
+		`{"go":{"critical":3},"npm":{"critical":-1},"rust":{"critical":1}}`,
+		`{"go":{"critical":3},"npm":false}`, `{"go":{"critical":3},"npm":{"critical":false}}`,
+		`{"go":{"critical":3},"go":{}}`, `{"go":{"critical":0,"critical":3}}`,
+		`{"go":{"critical":3}} {}`, `{"go":{"Critical":3}}`, `{"go":{"critical":"3"}}`,
+		`{"go":{"critical":1.5},"npm":{"critical":1.5}}`,
+		`{"go":{"critical":9223372036854775807},"rust":{"critical":9223372036854775807},"npm":{"critical":5}}`,
+	} {
+		if got, names, ok := ScopedCritical([]byte(raw), "npm", 3); ok || got != 3 || len(names) != 0 {
+			t.Errorf("%s: %d %v %v", raw, got, names, ok)
+		}
+	}
+}

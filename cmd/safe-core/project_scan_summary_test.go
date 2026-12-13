@@ -236,3 +236,28 @@ func TestProjectScanCoverage(t *testing.T) {
 		t.Fatalf("missing file: %d %q", code, out)
 	}
 }
+
+func TestProjectScanScope(t *testing.T) {
+	for _, tc := range []struct {
+		raw, scope, total string
+		code              int
+		out               string
+	}{
+		{`{"go":{"critical":2},"untrusted":{"critical":1},"composer":{"critical":1}}`, "npm", "4", 0, "1\t3\tgo, composer\n"},
+		{`{"npm":{"critical":2}}`, "npm", "2", 0, "2\t0\t\n"},
+		{`{"composer":{"critical":2}}`, "npm", "2", 0, "0\t2\tcomposer\n"},
+		{`{}`, "unknown", "0", 3, ""},
+		{`{}`, "npm", "-1", 2, ""},
+		{`{}`, "npm", "00", 2, ""},
+		{`{}`, "npm", "1", 3, ""},
+		{`{}` + strings.Repeat(" ", 1<<20), "npm", "0", 3, ""},
+	} {
+		code, out, _ := runWithStdin(tc.raw, "project-scan-scope", "--scope", tc.scope, "--total", tc.total)
+		if code != tc.code || out != tc.out {
+			t.Errorf("%s %s: got %d %q", tc.scope, tc.total, code, out)
+		}
+	}
+	if code, out, _ := runWithStdin("{}", "project-scan-scope"); code != 2 || out != "" {
+		t.Errorf("missing args: got %d %q", code, out)
+	}
+}

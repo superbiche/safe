@@ -97,18 +97,12 @@ func ReadScanSummary(raw []byte) (ScanSummary, error) {
 		return summary, ErrNoVerdict
 	}
 	summary.CriticalTotal = total
-	breakdown, consistent := breakdownOf(members, total)
-	if !consistent {
-		summary.Unattributed = total
-	} else {
-		for name, count := range breakdown {
-			switch {
-			case count == 0:
-			case isKnownScanEcosystem(name):
-				summary.Critical[name] = count
-			default:
-				summary.Unattributed += count
-			}
+	var totals map[string]json.RawMessage
+	summary.Unattributed = total
+	if json.Unmarshal(members["audit_totals"], &totals) == nil {
+		for _, row := range criticalBreakdown(totals["by_ecosystem"], total) {
+			summary.Critical[row.name] = row.count
+			summary.Unattributed -= row.count
 		}
 	}
 	summary.readCoverage(members)
@@ -150,29 +144,66 @@ func criticalTotal(members map[string]json.RawMessage) (int, bool) {
 	return 0, false
 }
 
-// breakdownOf is audit_totals.by_ecosystem when it is an object whose critical counts add up to the total.
-func breakdownOf(members map[string]json.RawMessage, total int) (map[string]int, bool) {
-	var totals map[string]json.RawMessage
-	if json.Unmarshal(members["audit_totals"], &totals) != nil {
-		return nil, false
+type ecosystemCritical struct {
+	name  string
+	count int
+}
+
+// criticalBreakdown returns only positive, known counts in the producer's
+// order. Callers start with the whole total unattributed. On any error
+// they must subtract nothing, even if earlier rows were readable.
+// The enclosing document has already passed strict JSON validation.
+func criticalBreakdown(raw []byte, total int) []ecosystemCritical {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		return nil
 	}
-	var by map[string]json.RawMessage
-	if json.Unmarshal(totals["by_ecosystem"], &by) != nil || by == nil {
-		return nil, false
-	}
-	counts := map[string]int{}
-	sum := 0
-	for name, raw := range by {
-		var entry struct {
-			Critical int `json:"critical"`
+	rows := make([]ecosystemCritical, 0, len(ScanEcosystems))
+	remaining := total
+	for dec.More() {
+		key, err := dec.Token()
+		name, ok := key.(string)
+		var entry map[string]json.RawMessage
+		if err != nil || !ok || dec.Decode(&entry) != nil || entry == nil {
+			return nil
 		}
-		if json.Unmarshal(raw, &entry) != nil || entry.Critical < 0 {
-			return nil, false
+		var n int
+		// An absent or null critical count contributes zero, as in repo-audit.
+		if value, present := entry["critical"]; present && json.Unmarshal(value, &n) != nil {
+			return nil
 		}
-		counts[name] = entry.Critical
-		sum += entry.Critical
+		if n < 0 || n > remaining {
+			return nil
+		}
+		remaining -= n
+		if n > 0 && isKnownScanEcosystem(name) {
+			rows = append(rows, ecosystemCritical{name, n})
+		}
 	}
-	return counts, sum == total
+	if remaining != 0 {
+		return nil
+	}
+	return rows
+}
+
+// ScopedCritical splits a validated scan total for a legacy install or
+// projected lockfile. Only a known, different ecosystem can reduce the gate.
+func ScopedCritical(raw []byte, scope string, total int) (gating int, others []string, ok bool) {
+	if total < 0 || !isKnownScanEcosystem(scope) || strictjson.ExactDocument(raw) != nil {
+		return total, nil, false
+	}
+	rows := criticalBreakdown(raw, total)
+	if rows == nil {
+		return total, nil, false
+	}
+	gating = total
+	for _, row := range rows {
+		if row.name != scope {
+			gating -= row.count
+			others = append(others, row.name)
+		}
+	}
+	return gating, others, true
 }
 
 // LockfilePublished reports whether the lockfile digest taken before and after the scan matches the sha256 digest of the judged lockfile

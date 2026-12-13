@@ -25,9 +25,11 @@ still use Bash in 1.80.0.
 ## Changes since 1.80.0
 
 The npm project lane now assembles its scan report and renders its warnings
-in Go. The legacy install preflight shares the scanner status reader. It
-still decides whether critical findings block a command separately. Bash
-owns the scanner process, time limits, signal handling and install exit status.
+in Go. The legacy install preflight shares the scanner status reader and
+the code that validates critical counts by ecosystem. Go computes which
+counts apply to the preflight and the projected lockfile check. Bash still
+extracts the total and breakdown with jq, handles missing verdicts and owns
+the scanner process, time limits, signals, prompts and install exit status.
 
 The [install lanes](safe-lanes.md) describe which commands use each path.
 The [architecture](../architecture.md) describes the current implementation.

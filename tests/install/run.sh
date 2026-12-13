@@ -6283,6 +6283,30 @@ case_scan_scope_unattributed_or_inconsistent_gates() {
   pass "$FUNCNAME"
 }
 
+case_scan_scope_reader_failure_keeps_the_total() {
+  prepare_case "scan-scope-reader-failure"
+  lane_off
+  touch "${WORK_DIR}/package.json"
+  mv "${BIN_DIR}/safe-core" "${BIN_DIR}/real-core" || return 1
+  cat > "${BIN_DIR}/safe-core" <<'STUB'
+#!/bin/bash
+if [[ "$1" == project-scan-scope ]]; then
+  cat >/dev/null
+  printf '0\t2\tcomposer\n'
+  exit 3
+fi
+exec "${0%/*}/real-core" "$@"
+STUB
+  chmod +x "${BIN_DIR}/safe-core"
+  SAFE_AUDIT_SCAN_STATUS=0 SAFE_AUDIT_SCAN_VERDICT=WARN SAFE_AUDIT_SCAN_CRITICAL=2 \
+    SAFE_AUDIT_SCAN_BY_ECOSYSTEM='{"composer":{"critical":2}}' \
+    SAFE_INSTALL_TEST_SCRIPT='npm ci' run_zsh
+  assert_status 102 "$FUNCNAME" || return
+  assert_log_not_contains_fragment $'REAL\tnpm' "$FUNCNAME" || return
+  assert_err_not_contains_fragment 'do not gate' "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
 # `yarn --version` and `yarn --help` print; only a bare `yarn` installs.
 case_yarn_version_or_help_is_not_an_install() {
   local script
@@ -24599,6 +24623,7 @@ main() {
     case_scan_failed_outright_non_tty_blocks \
     case_critical_in_result_blocks_despite_exit_zero \
     case_scan_scope_other_ecosystem_reported_not_gating \
+    case_scan_scope_reader_failure_keeps_the_total \
     case_scan_scope_own_ecosystem_still_gates \
     case_scan_scope_unattributed_or_inconsistent_gates \
     case_yarn_version_or_help_is_not_an_install \

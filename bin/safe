@@ -238,7 +238,7 @@ safe_ignored_variables_note() {
   printf 'safe: ignoring %s from the environment (not read any more)%s\n' "$joined" "$hows" >&2
 }
 
-SAFE_VERSION="1.81.0"
+SAFE_VERSION="1.81.1"
 # Not exported (ticket 1682, B3): safe-audit pins itself to ITS OWN constant, which tests/contract/drift.sh holds equal to this one and to the VERSION file.
 # readlink resolves where this program is (its siblings and the tools list are beside it): the one tool checked HERE, with builtins and a refusal line that needs no list, before the list can be
 # found. Every other row is checked by the tools block below (ticket 1682, B1).
@@ -2514,7 +2514,7 @@ doctor_payload_json() {
           composer: $eco_composer
         }
       },
-      environment: $environment_inputs + {
+      environment: ($environment_inputs + {
         safe_core: {
           version_matches: $safe_core_version_matches,
           warning: (if $safe_core_warning == "" then null else $safe_core_warning end)
@@ -2558,7 +2558,7 @@ doctor_payload_json() {
           token_env_ignored: true,
           vault_mapping_present: $socket_vault_mapping_present
         }
-      }
+      })
     }'
 }
 
