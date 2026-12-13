@@ -30,7 +30,14 @@ checks scanner coverage for projected npm lockfiles and renders the
 audit-only project summary. The npm project lane uses the same count
 and coverage rules for its report.
 
-On the producer side, `safe-core scan-report` combines finished scanner
+On the producer side, `safe-core audit-normalize` reads finished npm,
+Composer, Cargo, pip and govulncheck output. `audit-rows` labels each
+root's records and `audit-workspaces` checks the root count and npm
+member coverage. The standalone SSH helper retains its Bash and jq
+normalizers because the remote host can lack `safe-core`. The ecosystem
+suite compares their output with the local Go path on shared fixtures.
+
+`safe-core scan-report` combines finished scanner
 artifacts, computes totals and the previous-scan delta, and renders both
 fresh and cached reports. `safe-core scan-cache` derives the dependency key,
 checks eligibility and freshness, writes entries atomically and replays

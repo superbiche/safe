@@ -382,13 +382,22 @@ feature today.
 Beside osv-scanner and grype, a scan runs each ecosystem's own auditor in the
 project root: `npm audit`, `composer audit`, `cargo audit`, `govulncheck`,
 `pip-audit`. Each reports in its own shape, and safe normalizes them to one
-record with per-severity counts. Four rules govern that normalization:
+record with per-severity counts.
+
+When the scanners run locally, `safe-core` reads their finished outputs
+and exit statuses. Each project root gets its own scratch directory.
+The collector requires one result per scheduled auditor and one array
+per root, including an empty array when no auditor applies. A missing
+result stops assembly before publication. The standalone SSH helper
+uses Bash and jq so the remote host can run without `safe-core`.
 
 - A scanner's **exit status is not trusted alone** — npm audit and pip-audit
   exit nonzero when they *find* something. Output that parses as a result is a
   result; anything else (empty, HTML from a proxy, an unknown shape) is
   `status: "error"`. "Ran, failed, found nothing" is never reported, because it
   is indistinguishable from a clean project.
+- The local npm reader sums the severity counters directly. A negative,
+  fractional, repeated or overflowing count produces a scanner error.
 - Counts are **advisories, not dependencies**. pip-audit lists every dependency
   with its own `vulns`, and composer keys advisories by package.
 - A severity that cannot be determined is `unknown`, never `medium`.

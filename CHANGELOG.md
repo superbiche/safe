@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe audit` now normalizes local ecosystem results and checks npm workspace coverage in Go. Invalid npm counts are reported as scanner errors. Distinct roots such as `packages/one` and `packages_one` keep their own results, and a missing root result stops report assembly.
+- The standalone SSH helper now records scanner errors even when the scanner left stderr empty.
 - `safe audit` now manages its dependency scan cache in Go. Existing schema 4 entries keep their 24-hour lifetime. Replay rechecks report identity and scanner coverage, and a malformed entry triggers a fresh scan.
 - With `--filter-private-npm`, a symlinked npm lockfile now contributes both its original and filtered contents to the cache key. The first scan with such a filtered link rebuilds its entry.
 - `safe audit` builds scan reports and renders fresh and cached summaries in Go. A failed build or render leaves the previous daily files and caller output intact. A cache entry that cannot be rendered triggers a fresh scan.

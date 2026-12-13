@@ -2811,60 +2811,12 @@ render_ecosystem_audit_json() {
   printf '}'
 }
 
-# --- ecosystem audit normalizers (shared local/remote; keep both copies identical) ---
-# Each runner turns one scanner's native output into the same record. Three
-# rules, all learned the hard way:
-#   1. A scanner's EXIT STATUS is retained. These tools exit nonzero when they
-#      find something AND when they break, so the shape of the output decides:
-#      output we can read is a result, anything else is `status:"error"`.
-#      "Ran, failed, reported zero findings" is the one answer that must never
-#      be produced — it is indistinguishable from a clean project.
-#   2. Counts are ADVISORIES, not dependencies. pip-audit lists every dependency
-#      with its own `vulns` array, and composer keys advisories by package;
-#      counting the outer container turns a clean project into findings.
-#   3. A severity that cannot be determined is `unknown`, never `medium`.
-#      Unknown severities warn; they never manufacture a severity band.
-# shellcheck disable=SC2016
-ECO_AUDIT_JQ_DEFS='
-def sev_norm:
-  (tostring | ascii_downcase)
-  | if . == "critical" then "critical"
-    elif . == "high" then "high"
-    elif . == "moderate" or . == "medium" then "medium"
-    elif . == "low" then "low"
-    else "unknown" end;
-def audit_doc($scanner; $sevs):
-  {
-    scanner: $scanner,
-    status: "ok",
-    total: ($sevs | length),
-    critical: ([$sevs[] | select(. == "critical")] | length),
-    high: ([$sevs[] | select(. == "high")] | length),
-    medium: ([$sevs[] | select(. == "medium")] | length),
-    low: ([$sevs[] | select(. == "low")] | length),
-    unknown: ([$sevs[] | select(. == "unknown")] | length),
-    note: null
-  };
-'
-
-# ecosystem_audit_error <scanner> <exit-code> <stderr-file> <output>
-# The note always contains "failed": consumers key their infrastructure
-# refusal off the status, older readers off the note. A scanner that exited 0
-# and whose OUTPUT is what we could not read says so — "failed (exit 0)"
-# contradicts itself and reads as the scanner having broken when it had not.
-ecosystem_audit_error() {
-  local scanner="$1" rc="$2" stderr_file="$3" output="$4"
-  local detail=""
-  if [[ -r "$stderr_file" ]]; then
-    detail="$(tr -d '\r' < "$stderr_file" | grep -v '^[[:space:]]*$' | tail -n 1)"
-    detail="${detail:0:160}"
-  fi
-  local reason="${scanner} failed (exit ${rc})"
-  if (( rc == 0 )); then
-    reason="${scanner} output validation failed (scanner exit 0)"
-  fi
-  printf '%s\n' "$(render_ecosystem_audit_json "$scanner" "error" 0 0 0 0 0 \
-    "${reason}${detail:+: ${detail}}" 0)" > "$output"
+# Keep scanner execution here. The core reads the finished files and the
+# original exit status, since several tools also exit nonzero on findings.
+normalize_ecosystem_audit() {
+  local scanner="$1" output="$2"
+  shift 2
+  "$CORE_EXE" audit-normalize "$scanner" "$output" "$@" > "$output" && [[ -s "$output" ]]
 }
 
 run_npm_audit_dir() {
@@ -2891,21 +2843,7 @@ run_npm_audit_dir() {
   fi
   local rc=0
   (cd "$dir" && npm audit --json) > "$output.raw" 2>"$output.stderr" || rc=$?
-  # npm audit exits 1 when it finds something, so only the shape can tell a
-  # result from a failure.
-  if ! jq -e '(.metadata.vulnerabilities | type) == "object"' "$output.raw" >/dev/null 2>&1; then
-    ecosystem_audit_error "npm-audit" "$rc" "$output.stderr" "$output"
-    return 0
-  fi
-  jq "$ECO_AUDIT_JQ_DEFS"'
-    (.metadata.vulnerabilities) as $v
-    | ( [ range(0; $v.critical // 0) | "critical" ]
-      + [ range(0; $v.high // 0)     | "high" ]
-      + [ range(0; $v.moderate // 0) | "medium" ]
-      + [ range(0; $v.low // 0)      | "low" ]
-      + [ range(0; $v.info // 0)     | "unknown" ] ) as $sevs
-    | audit_doc("npm-audit"; $sevs)
-  ' "$output.raw" > "$output" 2>/dev/null || ecosystem_audit_error "npm-audit" "$rc" "$output.stderr" "$output"
+  normalize_ecosystem_audit npm-audit "$output" "$rc"
 }
 
 run_composer_audit_dir() {
@@ -2926,17 +2864,6 @@ run_composer_audit_dir() {
   # against a lock reporting zero — so reading the lock instead of the
   # installed tree silently drops that coverage.
   (cd "$dir" && composer audit --format=json) > "$output.raw" 2>"$output.stderr" || rc=$?
-  # A project that declares no dependencies prints nothing on stdout and says
-  # so on stderr, exit 0. That is a real, complete answer — zero advisories
-  # because there is nothing to audit — and reading it as "output validation
-  # failed" turned dependency-free projects into lost coverage. Mirrors the
-  # osv-scanner "No package sources found" benign zero.
-  if (( rc == 0 )) && [[ ! -s "$output.raw" ]] \
-    && grep -qF 'No packages - skipping audit.' "$output.stderr" 2>/dev/null; then
-    render_ecosystem_audit_json "composer-audit" "ok" 0 0 0 0 0 "composer reported no packages to audit" 0 \
-      | jq -c '.evidence = "none"' > "$output"
-    return 0
-  fi
   # Only when there is no installed tree to read does the lock become the best
   # evidence available: composer refuses outright ("No installed packages
   # found ... pass --locked"), which is every path package in a monorepo and
@@ -2963,20 +2890,7 @@ run_composer_audit_dir() {
     [[ "$vendor_dir" == /* ]] || vendor_dir="$dir/$vendor_dir"
     [[ -f "${vendor_dir%/}/composer/installed.json" ]] || evidence="lock"
   fi
-  # composer keys advisories BY PACKAGE: {"advisories":{"vendor/pkg":[...]}}.
-  # Read as a flat array it finds nothing at all.
-  if ! jq -e 'has("advisories")' "$output.raw" >/dev/null 2>&1; then
-    ecosystem_audit_error "composer-audit" "$rc" "$output.stderr" "$output"
-    return 0
-  fi
-  jq --arg note "$fallback_note" --arg evidence "$evidence" "$ECO_AUDIT_JQ_DEFS"'
-    ( .advisories // {} ) as $a
-    | [ if ($a | type) == "object" then ($a[] | .[]?) else ($a[]?) end ] as $adv
-    | [ $adv[] | ((.severity // "unknown") | sev_norm) ] as $sevs
-    | audit_doc("composer-audit"; $sevs)
-    | .note = (if $note == "" then null else $note end)
-    | .evidence = $evidence
-  ' "$output.raw" > "$output" 2>/dev/null || ecosystem_audit_error "composer-audit" "$rc" "$output.stderr" "$output"
+  normalize_ecosystem_audit composer-audit "$output" "$rc" "$evidence" "$fallback_note"
 }
 
 run_cargo_audit_dir() {
@@ -2996,21 +2910,7 @@ run_cargo_audit_dir() {
   # An explicit file also prevents generation if the lock disappears after
   # the check above: cargo-audit then reports an error instead of updating.
   (cd "$dir" && cargo audit --json --file Cargo.lock) > "$output.raw" 2>"$output.stderr" || rc=$?
-  if ! jq -e '(.vulnerabilities.list | type) == "array"' "$output.raw" >/dev/null 2>&1; then
-    ecosystem_audit_error "cargo-audit" "$rc" "$output.stderr" "$output"
-    return 0
-  fi
-  # RustSec advisories carry a CVSS vector far more often than a severity
-  # word; scoring the vector is the only way most of them get a band at all.
-  jq "$JQ_SEVERITY_DEFS$ECO_AUDIT_JQ_DEFS"'
-    [ .vulnerabilities.list[]?
-      | .advisory as $a
-      | ( [ ($a.severity // empty | sev_norm) ]
-        + [ ($a.cvss // empty | cvss3_band | sev_norm) ] ) as $cands
-      | ( [ $cands[] | select(. != "unknown") ] + ["unknown"] )[0]
-    ] as $sevs
-    | audit_doc("cargo-audit"; $sevs)
-  ' "$output.raw" > "$output" 2>/dev/null || ecosystem_audit_error "cargo-audit" "$rc" "$output.stderr" "$output"
+  normalize_ecosystem_audit cargo-audit "$output" "$rc"
 }
 
 run_govulncheck_dir() {
@@ -3021,30 +2921,7 @@ run_govulncheck_dir() {
   fi
   local rc=0
   (cd "$dir" && govulncheck -json ./...) > "$output.raw" 2>"$output.stderr" || rc=$?
-  # In -json mode govulncheck reports findings IN the stream and exits 0; a
-  # nonzero exit means the run itself failed (module loading, database), and
-  # the stream it already wrote may be a complete-looking prefix.
-  if (( rc != 0 )); then
-    ecosystem_audit_error "govulncheck" "$rc" "$output.stderr" "$output"
-    return 0
-  fi
-  # The stream is CONCATENATED JSON DOCUMENTS, pretty-printed across many lines
-  # each — not NDJSON. `jq -s` slurps that shape natively (compact documents
-  # too), and jq refusing the stream is the property to keep: a run that died
-  # halfway leaves a truncated document, so "config record written, findings
-  # lost" can never be read as a confident "zero findings". The stream must
-  # also look like govulncheck: at least one record it actually emits.
-  jq -s "$ECO_AUDIT_JQ_DEFS"'
-    . as $docs
-    | if ($docs | length) == 0 then error("empty govulncheck stream") else . end
-    | if ([ $docs[] | select(type == "object")
-            | select(has("config") or has("progress") or has("osv") or has("finding")) ] | length) == 0
-      then error("stream is not govulncheck output") else . end
-    | ( [ $docs[] | select(type == "object") | select(has("finding"))
-          | (.finding.osv // "unknown") ] | unique ) as $ids
-    | [ $ids[] | "unknown" ] as $sevs
-    | audit_doc("govulncheck"; $sevs)
-  ' "$output.raw" > "$output" 2>/dev/null || ecosystem_audit_error "govulncheck" "$rc" "$output.stderr" "$output"
+  normalize_ecosystem_audit govulncheck "$output" "$rc"
 }
 
 run_pip_audit_dir() {
@@ -3083,499 +2960,26 @@ run_pip_audit_dir() {
     return 0
   fi
 
-  local rc=0 invocation kind value index=0 last_rc=0
-  local -a parts=()
-  local -a failed=()
+  local rc=0 invocation kind value index=0
+  local -a records=()
   for invocation in "${invocations[@]}"; do
     kind="${invocation%%|*}"
     value="${invocation#*|}"
     index=$((index + 1))
     rc=0
     if [[ "$kind" == "-r" ]]; then
-      pip-audit -r "$value" -f json > "$output.raw.$index" 2>"$output.stderr" || rc=$?
+      pip-audit -r "$value" -f json > "$output.raw.$index" 2>"$output.stderr.$index" || rc=$?
     else
-      pip-audit -f json "$value" > "$output.raw.$index" 2>"$output.stderr" || rc=$?
+      pip-audit -f json "$value" > "$output.raw.$index" 2>"$output.stderr.$index" || rc=$?
     fi
-    # Both shapes are valid pip-audit: a bare list of dependencies, or
-    # {"dependencies":[...]}. Either way the advisories live in each
-    # dependency's `vulns` — the outer length is a package count, and counting
-    # it made every clean Python project a pile of medium findings.
-    if jq -e 'type == "array" or ((.dependencies | type) == "array")' "$output.raw.$index" >/dev/null 2>&1; then
-      parts+=("$output.raw.$index")
-    else
-      # One target failing must not erase what another target FOUND: a
-      # critical from requirements.txt has to survive requirements-dev.txt
-      # breaking, or a real finding disappears behind an unrelated failure.
-      failed+=("$(basename -- "$value") (exit ${rc})")
-      last_rc="$rc"
-    fi
+    records+=("${value##*/}" "$rc")
   done
-
-  if [[ "${#parts[@]}" -eq 0 ]]; then
-    ecosystem_audit_error "pip-audit" "$last_rc" "$output.stderr" "$output"
-    return 0
-  fi
-
-  # Advisories are merged across targets and deduplicated by package+id: the
-  # same dependency pinned in two requirements files is one advisory. If some
-  # target failed, the counts are real but incomplete: "partial" keeps them
-  # counted while still telling every consumer that coverage is missing.
-  local partial_note=""
-  local audit_status="ok"
-  if [[ "${#failed[@]}" -gt 0 ]]; then
-    audit_status="partial"
-    partial_note="pip-audit failed for: ${failed[*]}"
-  fi
-  jq -s --arg status "$audit_status" --arg note "$partial_note" "$ECO_AUDIT_JQ_DEFS"'
-    [ .[]
-      | (if type == "array" then . else (.dependencies // []) end)
-      | .[]?
-      | . as $dep
-      | (.vulns // [])[]?
-      | { key: (($dep.name // "?") + "@" + ($dep.version // "?") + "/" + (.id // "?")),
-          severity: ((.severity // "unknown") | sev_norm) }
-    ] as $all
-    | ( $all | group_by(.key) | map(.[0].severity) ) as $sevs
-    | audit_doc("pip-audit"; $sevs)
-    | .status = $status
-    | .note = (if $note == "" then null else $note end)
-  ' "${parts[@]}" > "$output" 2>/dev/null || ecosystem_audit_error "pip-audit" "$last_rc" "$output.stderr" "$output"
-}
-# --- end ecosystem audit normalizers ---
-
-# --- npm workspace member coverage (single membership & manifest-comparison rule) ---
-# Fixed notes: no repository path ever enters a note's prose. The enclosing
-# workspace root is carried in the row's own `covered_by` field (relative to
-# the scan target, like `root`) on `status == "covered"` rows.
-NPM_WS_NOTE_COVERED="covered by the workspace root's lockfile"
-NPM_WS_NOTE_OUT_OF_STEP="workspace member manifest out of step with the workspace root's lockfile: these npm dependencies are not audited"
-NPM_WS_NOTE_UNRESOLVED="workspace member declares a dependency the workspace root's lockfile does not resolve: these npm dependencies are not audited"
-NPM_WS_NOTE_ROOT_SELECTS="workspace root npm configuration may select workspaces, so its audit may not read this member: these npm dependencies are not audited"
-NPM_WS_NOTE_ROOT_NOT_OK="workspace root npm-audit did not produce an ok result: these npm dependencies are not audited"
-
-# Single membership, manifest-comparison, and outcome classifier.
-# `extract_npm_workspace_lock_index` reads one enclosing lockfile into
-# `{valid: bool, recs: { "<a node_modules key>": <is it a resolved record> }, members: { "<rel>": <packages[rel] object> }}`.
-# `classify_npm_workspace_member($lock_index; $rel; $manifest; $root_ok; $scope_ok)`
-# returns one of: "not_member", "out_of_step", "unresolved", "root_selects", "root_not_ok", "covered".
-# shellcheck disable=SC2016
-NPM_WORKSPACE_COVERAGE_JQ_DEFS='
-# A record npm does not read as a link: no link member, or exactly false. npm reads every truthy link as a link, and a link is not audited as a
-# registry package: a link member that is anything else than absent, false or (where a link is expected) true is refused, never guessed.
-def npm_ws_not_a_link: (has("link") | not) or (.link == false);
-
-def extract_npm_workspace_lock_index:
-  if (type == "object")
-     and ((.lockfileVersion | type) == "number")
-     and (.lockfileVersion == 2 or .lockfileVersion == 3)
-     and ((.packages | type) == "object")
-  then
-    .packages as $p
-    | ( [ $p | to_entries[]
-          | select((.key | startswith("node_modules/"))
-                   and (.value | type == "object")
-                   and (.value.link == true)
-                   and ((.value.resolved | type) == "string")
-                   and (.value.resolved != ""))
-          | .value.resolved ] | unique ) as $targets
-    | {
-        valid: true,
-        recs: (
-          [ $p | to_entries[]
-            | select(.key | test("(^|/)node_modules/"))
-            | .key as $k | .value as $v
-            | { key: $k, value: (
-                ($v | type) == "object"
-                and (
-                  (($v | npm_ws_not_a_link) and (($v.version | type) == "string") and ($v.version != ""))
-                  or (
-                    ($v.link == true) and (($v.resolved | type) == "string")
-                    and (($v.resolved | test("(^|/)node_modules/")) | not)
-                    and (($p[$v.resolved] | type) == "object") and ($p[$v.resolved] | npm_ws_not_a_link)
-                  )
-                )
-              ) }
-          ] | from_entries
-        ),
-        members: (
-          [ $targets[]
-            | . as $t
-            | ($p[$t] // null) as $e
-            | select(($e | type == "object") and ($e | npm_ws_not_a_link))
-            | { key: $t, value: $e }
-          ] | from_entries
-        )
-      }
-  else
-    { valid: false, recs: {}, members: {} }
-  end;
-
-def npm_ws_manifest_in_step($manifest; $entry):
-  ($manifest | type) == "object"
-  and (($manifest.name == null) or (($manifest.name | type) == "string"))
-  and (
-    if (($manifest.name | type) == "string") and (($entry.name | type) == "string") then
-      $manifest.name == $entry.name
-    else true end
-  )
-  and (
-    [ "dependencies", "devDependencies", "optionalDependencies", "peerDependencies" ]
-    | all(
-        . as $sec
-        | ($manifest[$sec] // null) as $msec
-        | ($entry[$sec] // null) as $esec
-        | (($msec == null) or (($msec | type) == "object"))
-          and (($esec == null) or (($esec | type) == "object"))
-          and (
-            if $msec == null then true
-            else
-              ($msec | to_entries | all(
-                .key as $k | .value as $v
-                | ($v | type) == "string"
-                  and (
-                    ((($esec // {}) | has($k)) and ($esec[$k] == $v))
-                    or (
-                      $sec == "dependencies"
-                      and (($manifest.optionalDependencies // null) | type == "object")
-                      and ($manifest.optionalDependencies | has($k))
-                      and (($manifest.optionalDependencies[$k] | type) == "string")
-                      and (($entry.optionalDependencies // null) | type == "object")
-                      and ($entry.optionalDependencies | has($k))
-                      and ($entry.optionalDependencies[$k] == $manifest.optionalDependencies[$k])
-                    )
-                  )
-              ))
-            end
-          )
-      )
-  )
-  and (
-    [ "bundleDependencies", "bundledDependencies" ]
-    | all(
-        . as $bsec
-        | ($manifest[$bsec] // null) as $mb
-        | if ($mb == null) or ($mb == false) or ($mb == true) then true
-          elif ($mb | type) == "array" then
-            ($entry.bundleDependencies // []) as $eb1
-            | ($entry.bundledDependencies // []) as $eb2
-            | ($entry.dependencies // {}) as $ed
-            | (($eb1 | type) == "array") and (($eb2 | type) == "array") and (($ed | type) == "object")
-            and ($mb | all(
-              . as $item
-              | ($item | type) == "string"
-                and (($eb1 | index($item)) != null
-                     or ($eb2 | index($item)) != null
-                     or ($ed | has($item)))
-            ))
-          else false end
-      )
-  );
-
-# Every dependency the member declares has a resolved record, found as Node resolves: <rel>/node_modules/<name>, then each ancestor directory, then the root.
-# The first candidate that is a key of packages decides. An optional peer (peerDependenciesMeta) needs none. A name that is not a package name fails.
-def npm_ws_deps_resolved($recs; $rel; $manifest):
-  ($rel | split("/")) as $parts
-  | ($manifest.peerDependenciesMeta // {}) as $meta
-  | [ ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies") as $sec
-      | ($manifest[$sec] // {}) | keys[] as $n
-      | select(($sec == "peerDependencies"
-                and (($meta | type) == "object")
-                and (($meta[$n] | type) == "object")
-                and ($meta[$n].optional == true)) | not)
-      | $n ]
-  | unique
-  | all(
-      . as $n
-      | ($n | test("^(@[A-Za-z0-9][A-Za-z0-9._~-]*/)?[A-Za-z0-9][A-Za-z0-9._~-]*\\z"))
-        and (
-          ([ range($parts | length; 0; -1) | ($parts[0:.] | join("/")) + "/node_modules/" + $n ]
-           + ["node_modules/" + $n]
-           | map(. as $c | select($recs | has($c))) | first // null) as $key
-          | ($key != null) and ($recs[$key] == true)
-        )
-    );
-
-def classify_npm_workspace_member($lock_index; $rel; $manifest; $root_ok; $scope_ok):
-  if ($lock_index.valid != true) or (($lock_index.members | has($rel)) | not) then
-    "not_member"
-  elif (npm_ws_manifest_in_step($manifest; $lock_index.members[$rel]) | not) then
-    "out_of_step"
-  elif (npm_ws_deps_resolved($lock_index.recs; $rel; $manifest) | not) then
-    "unresolved"
-  elif ($scope_ok != true) then
-    "root_selects"
-  elif ($root_ok != true) then
-    "root_not_ok"
-  else
-    "covered"
-  end;
-'
-
-# True iff `rel` (relative to `base`) is a clean, non-empty relative path with
-# no `.`/`..` segment and no symbolic link on any component from `base` down.
-npm_ws_path_has_no_symlinks() {
-  local base="$1" rel="$2"
-  [[ -n "$rel" && "$rel" != /* && "$rel" != "." ]] || return 1
-  local cur="$base" seg rest="$rel"
-  while :; do
-    if [[ "$rest" == */* ]]; then
-      seg="${rest%%/*}"
-      rest="${rest#*/}"
-    else
-      seg="$rest"
-      rest=""
-    fi
-    [[ -n "$seg" && "$seg" != "." && "$seg" != ".." ]] || return 1
-    cur="$cur/$seg"
-    [[ ! -L "$cur" ]] || return 1
-    [[ -n "$rest" ]] || break
-  done
-  return 0
-}
-
-# True (0) when the root's own npm configuration leaves no ground to say that its audit read every member. npm reads a project's `.npmrc` beside
-# the root manifest, and three of its settings make an audit read some workspaces only (`workspace`, `workspaces`, `include-workspace-root`): the
-# root's row is then `ok` for the selected ones while a member left out is in no advisory request. No claim is made when that file is anything
-# but a regular readable file, or when the part of any line before its first `=` (npm's key; a line ends on a carriage return or a line feed, as
-# npm's reader splits them) holds the word `workspace` in any case, a backslash or a `$`: a quoted key with an escape and an interpolated key are
-# spellings this reading cannot follow. A comment line is read like any other line: refusing on a comment costs a coverage line, following
-# npm's comment rule by hand could cost a false `covered`. This reads that one file for those settings only. Everything else in a project's npm
-# configuration decides what the root's audit read for a member exactly as it does for the root's own dependencies.
-npm_ws_root_config_may_select_workspaces() {
-  local rc_file="$1/.npmrc" rc=0
-  [[ -e "$rc_file" || -L "$rc_file" ]] || return 1
-  [[ -f "$rc_file" && ! -L "$rc_file" && -r "$rc_file" ]] || return 0
-  LC_ALL=C grep -a -i -q -E -- $'(^|\r)[^=\r]*(workspace|[\\\\$])' "$rc_file" || rc=$?
-  (( rc == 1 )) && return 1
-  return 0
-}
-
-# Single-member entry point for table-driven checks of the membership and
-# manifest-comparison rule (`not_member`, `out_of_step`, `unresolved`, `root_selects`, `root_not_ok`, `covered`).
-npm_workspace_member_classify_one() {
-  local lock_file="$1" rel="$2" manifest_file="$3" root_ok="${4:-true}" scope_ok="${5:-true}"
-  local lock_index='{"valid":false,"recs":{},"members":{}}'
-  if [[ -f "$lock_file" && ! -L "$lock_file" && -r "$lock_file" ]]; then
-    lock_index="$(jq -c "$NPM_WORKSPACE_COVERAGE_JQ_DEFS extract_npm_workspace_lock_index" "$lock_file" 2>/dev/null || printf '{"valid":false,"recs":{},"members":{}}')"
-  fi
-  local manifest_json='null'
-  if [[ -f "$manifest_file" && ! -L "$manifest_file" && -r "$manifest_file" ]]; then
-    manifest_json="$(jq -R -n 'reduce inputs as $line (""; . + $line + "\n") | (try fromjson catch null)' "$manifest_file" 2>/dev/null || printf 'null')"
-  fi
-  jq -nr \
-    --argjson lock_index "$lock_index" \
-    --arg rel "$rel" \
-    --argjson manifest "$manifest_json" \
-    --argjson root_ok "$root_ok" \
-    --argjson scope_ok "$scope_ok" \
-    "$NPM_WORKSPACE_COVERAGE_JQ_DEFS"'classify_npm_workspace_member($lock_index; $rel; $manifest; $root_ok; $scope_ok)'
-}
-
-# Post-pass over merged ecosystem_audits JSON: resolves lockless npm workspace
-# members against their nearest enclosing npm lockfile inside `$roots_base`.
-# Reads each enclosing lockfile once and each candidate manifest once.
-resolve_npm_workspace_member_coverage() {
-  local roots_base="$1" audits_file="$2"
-  [[ -f "$audits_file" ]] || return 0
-  roots_base="${roots_base%/}"
-  [[ -n "$roots_base" ]] || roots_base="/"
-
-  local -A root_npm_status=()
-  local -a unsupported_members=()
-  local r_label r_status
-  while IFS= read -r -d '' r_label && IFS= read -r -d '' r_status; do
-    root_npm_status["$r_label"]="$r_status"
-    if [[ "$r_status" == "unsupported" && "$r_label" != "." ]]; then
-      unsupported_members+=("$r_label")
-    fi
-  done < <(jq -j '.[]? | select((.scanner // "") == "npm-audit") | ((.root // ".") + "\u0000" + (.status // "") + "\u0000")' "$audits_file" 2>/dev/null || true)
-
-  (( ${#unsupported_members[@]} > 0 )) || return 0
-
-  local ws_scratch=""
-  new_scratch_dir ws_scratch
-
-  # Group candidate members by their nearest enclosing npm lockfile inside
-  # `$roots_base` without following symlinks or reading above `$roots_base`.
-  local -a lock_order=()
-  local -A lock_id=()
-  local -A lock_enc_label=()
-  local -A lock_enc_dir=()
-  local member_label member_dir lf has_sibling_lock enc_dir found_enc found_lock rel enc_label id=0 lid
-  for member_label in "${unsupported_members[@]}"; do
-    npm_ws_path_has_no_symlinks "$roots_base" "$member_label" || continue
-    member_dir="$roots_base/$member_label"
-    [[ -d "$member_dir" && ! -L "$member_dir" ]] || continue
-    [[ -f "$member_dir/package.json" && ! -L "$member_dir/package.json" ]] || continue
-    has_sibling_lock=0
-    for lf in package-lock.json npm-shrinkwrap.json pnpm-lock.yaml yarn.lock bun.lock bun.lockb; do
-      if [[ -e "$member_dir/$lf" || -L "$member_dir/$lf" ]]; then
-        has_sibling_lock=1
-        break
-      fi
-    done
-    (( has_sibling_lock )) && continue
-
-    enc_dir="${member_dir%/*}"
-    found_enc=""
-    found_lock=""
-    while [[ "$enc_dir" == "$roots_base" || "$enc_dir" == "$roots_base"/* ]]; do
-      if [[ -e "$enc_dir/npm-shrinkwrap.json" || -L "$enc_dir/npm-shrinkwrap.json" ]]; then
-        found_enc="$enc_dir"
-        found_lock="$enc_dir/npm-shrinkwrap.json"
-        break
-      elif [[ -e "$enc_dir/package-lock.json" || -L "$enc_dir/package-lock.json" ]]; then
-        found_enc="$enc_dir"
-        found_lock="$enc_dir/package-lock.json"
-        break
-      fi
-      [[ "$enc_dir" == "$roots_base" ]] && break
-      enc_dir="${enc_dir%/*}"
-    done
-    [[ -n "$found_lock" ]] || continue
-    [[ -f "$found_lock" && ! -L "$found_lock" && -r "$found_lock" ]] || continue
-
-    rel="${member_dir#"$found_enc"/}"
-    npm_ws_path_has_no_symlinks "$found_enc" "$rel" || continue
-    if [[ "$found_enc" == "$roots_base" ]]; then
-      enc_label="."
-    else
-      enc_label="${found_enc#"$roots_base"/}"
-    fi
-
-    if [[ -z "${lock_id[$found_lock]:-}" ]]; then
-      id=$((id + 1))
-      lock_id["$found_lock"]="$id"
-      lock_enc_label["$found_lock"]="$enc_label"
-      lock_enc_dir["$found_lock"]="$found_enc"
-      lock_order+=("$found_lock")
-    fi
-    lid="${lock_id[$found_lock]}"
-    printf '%s\0%s\0%s\0' "$member_label" "$rel" "$member_dir/package.json" >> "$ws_scratch/cands-$lid.nul"
-    if [[ -r "$member_dir/package.json" ]]; then
-      printf '%s\0' "$member_dir/package.json" >> "$ws_scratch/manifests-$lid.nul"
-    fi
-  done
-
-  (( ${#lock_order[@]} > 0 )) || return 0
-
-  local -a update_files=()
-  local lock_path index_file cands_json manifests_json updates_file root_ok scope_ok
-  local -a manifest_paths=() chunk=() chunk_files=()
-  local i chunk_idx
-  for lock_path in "${lock_order[@]}"; do
-    lid="${lock_id[$lock_path]}"
-    enc_label="${lock_enc_label[$lock_path]}"
-    index_file="$ws_scratch/index-$lid.json"
-    # Read each enclosing lockfile ONCE.
-    if ! jq -c "$NPM_WORKSPACE_COVERAGE_JQ_DEFS extract_npm_workspace_lock_index" "$lock_path" > "$index_file" 2>/dev/null; then
-      continue
-    fi
-    if ! jq -e '.valid == true and ((.members | length) > 0)' "$index_file" >/dev/null 2>&1; then
-      continue
-    fi
-
-    cands_json="$ws_scratch/cands-$lid.json"
-    jq -Rs '
-      split("\u0000") | .[0:-1] as $a
-      | [ range(0; ($a | length); 3)
-          | { member_label: $a[.], rel: $a[. + 1], manifest: $a[. + 2] } ]
-    ' "$ws_scratch/cands-$lid.nul" > "$cands_json"
-
-    manifests_json="$ws_scratch/manifests-$lid.json"
-    printf '{}\n' > "$manifests_json"
-    if [[ -s "$ws_scratch/manifests-$lid.nul" ]]; then
-      manifest_paths=()
-      mapfile -d '' -t manifest_paths < "$ws_scratch/manifests-$lid.nul"
-      chunk_files=()
-      chunk_idx=0
-      i=0
-      while (( i < ${#manifest_paths[@]} )); do
-        chunk=("${manifest_paths[@]:i:200}")
-        chunk_idx=$((chunk_idx + 1))
-        # Read each candidate manifest ONCE, failing closed (null) on bad JSON.
-        jq -R -n '
-          reduce inputs as $line ({}; .[input_filename] += ($line + "\n"))
-          | with_entries(.value |= (try fromjson catch null))
-        ' "${chunk[@]}" > "$ws_scratch/mchunk-$lid-$chunk_idx.json" 2>/dev/null \
-          || printf '{}\n' > "$ws_scratch/mchunk-$lid-$chunk_idx.json"
-        chunk_files+=("$ws_scratch/mchunk-$lid-$chunk_idx.json")
-        i=$((i + 200))
-      done
-      if (( ${#chunk_files[@]} == 1 )); then
-        mv -f "${chunk_files[0]}" "$manifests_json"
-      elif (( ${#chunk_files[@]} > 1 )); then
-        jq -s 'add // {}' "${chunk_files[@]}" > "$manifests_json"
-      fi
-    fi
-
-    root_ok="false"
-    [[ "${root_npm_status[$enc_label]:-}" == "ok" ]] && root_ok="true"
-    scope_ok="true"
-    if npm_ws_root_config_may_select_workspaces "${lock_enc_dir[$lock_path]}"; then
-      scope_ok="false"
-    fi
-
-    updates_file="$ws_scratch/updates-$lid.json"
-    jq -c \
-      --slurpfile lock "$index_file" \
-      --slurpfile manifests "$manifests_json" \
-      --argjson root_ok "$root_ok" \
-      --argjson scope_ok "$scope_ok" \
-      --arg enc_label "$enc_label" \
-      "$NPM_WORKSPACE_COVERAGE_JQ_DEFS"'
-      [ .[]
-        | classify_npm_workspace_member($lock[0]; .rel; ($manifests[0][.manifest] // null); $root_ok; $scope_ok) as $cls
-        | select($cls != "not_member")
-        | { key: .member_label, value: { decision: $cls, covered_by: $enc_label } }
-      ] | from_entries
-    ' "$cands_json" > "$updates_file"
-    update_files+=("$updates_file")
-  done
-
-  (( ${#update_files[@]} > 0 )) || return 0
-
-  local all_updates="$ws_scratch/all-updates.json"
-  jq -s 'add // {}' "${update_files[@]}" > "$all_updates"
-  if ! jq -e 'length > 0' "$all_updates" >/dev/null 2>&1; then
-    return 0
-  fi
-
-  local patched="$ws_scratch/patched.json"
-  if jq \
-    --slurpfile updates "$all_updates" \
-    --arg note_covered "$NPM_WS_NOTE_COVERED" \
-    --arg note_out_of_step "$NPM_WS_NOTE_OUT_OF_STEP" \
-    --arg note_unresolved "$NPM_WS_NOTE_UNRESOLVED" \
-    --arg note_root_selects "$NPM_WS_NOTE_ROOT_SELECTS" \
-    --arg note_root_not_ok "$NPM_WS_NOTE_ROOT_NOT_OK" '
-    ($updates[0] // {}) as $u
-    | map(
-        (.root // ".") as $r
-        | if (.scanner // "") == "npm-audit" and (.status // "") == "unsupported"
-             and ($u | has($r)) then
-          ($u[$r]) as $d
-          | if $d.decision == "covered" then
-              . + { status: "covered", note: $note_covered, covered_by: $d.covered_by }
-            elif $d.decision == "out_of_step" then
-              . + { note: $note_out_of_step }
-            elif $d.decision == "unresolved" then
-              . + { note: $note_unresolved }
-            elif $d.decision == "root_selects" then
-              . + { note: $note_root_selects }
-            elif $d.decision == "root_not_ok" then
-              . + { note: $note_root_not_ok }
-            else . end
-        else . end
-      )
-  ' "$audits_file" > "$patched" 2>/dev/null; then
-    mv -f "$patched" "$audits_file"
-  fi
+  printf '%s\0' "${records[@]}" | normalize_ecosystem_audit pip-audit "$output"
 }
 
 run_project_ecosystem_audits() {
   local project_root="$1" output_dir="$2"
-  mkdir -p "$output_dir"
+  mkdir -p "$output_dir" || return 1
   local audits=()
   local ecosystem scanner output
   parse_project_config "$project_root/.safe-audit"
@@ -3605,15 +3009,30 @@ run_project_ecosystem_audits() {
       *)
         printf '%s\n' "$(render_ecosystem_audit_json "$scanner" "error" 0 0 0 0 0 "unknown scanner ${scanner}: audit configuration failed" 0)" > "$output"
         ;;
-    esac
+    esac || return 1
     audits+=("$output")
   done
 
-  if [[ "${#audits[@]}" -eq 0 ]]; then
-    printf '[]\n'
-    return 0
-  fi
-  jq -s '.' "${audits[@]}"
+  "$CORE_EXE" audit-rows "${3:-}" ${audits[@]+"${audits[@]}"}
+}
+
+# Keep the root label on every record. Numbered scratch directories are
+# unique even when two different paths yield the same printable slug.
+collect_project_ecosystem_audits() {
+  local source="$1" scratch="$2" audits_tmp="$3" machine="$4"
+  local roots_base root label n=0
+  roots_base="$(path_abs "$source")" || die "cannot resolve scan root"
+  (
+    set -o pipefail
+    {
+      for root in "${CURRENT_PROJECT_ROOTS[@]}"; do
+        n=$((n + 1))
+        vinfo "$machine: ecosystem audits root=$(printf '%q' "$root")"
+        label="$(relative_to "$roots_base" "$root")" || exit 1
+        run_project_ecosystem_audits "$root" "$scratch/audit-$n" "$label" || exit 1
+      done
+    } | "$CORE_EXE" audit-workspaces "$roots_base" "${#CURRENT_PROJECT_ROOTS[@]}" > "$audits_tmp"
+  ) && [[ -s "$audits_tmp" ]] || die "cannot assemble ecosystem audits; this scan produced no verdict"
 }
 
 write_empty_source_scan() {
@@ -4104,28 +3523,7 @@ scan_source_into_result() {
   syft_generate_sbom "$machine" "$syft_source" "$sbom_tmp"
   grype_scan_sbom "$machine" "$sbom_tmp" "$grype_json"
 
-  # Every audit record carries the root it came from. A monorepo runs the same
-  # scanner once per package, and without the label the report reads as one
-  # scanner reported N times: on the project that motivated this the summary
-  # printed "composer-audit 23" ten times over, joined by semicolons, with no
-  # way to tell which package any of them described.
-  local root roots_base root_label project_audits_files=()
-  roots_base=$(path_abs "$source")
-  for root in "${CURRENT_PROJECT_ROOTS[@]}"; do
-    parse_project_config "$root/.safe-audit"
-    vinfo "$machine: ecosystem audits root=$(printf '%q' "$root")"
-    root_label=$(relative_to "$roots_base" "$root")
-    run_project_ecosystem_audits "$root" "$scratch/$(slugify "$root")" \
-      | jq --arg root "$root_label" 'map(.root = $root)' > "$scratch/$(slugify "$root").audits.json"
-    project_audits_files+=("$scratch/$(slugify "$root").audits.json")
-  done
-
-  if [[ "${#project_audits_files[@]}" -eq 0 ]]; then
-    printf '[]\n' > "$audits_tmp"
-  else
-    jq -s 'add' "${project_audits_files[@]}" > "$audits_tmp"
-  fi
-  resolve_npm_workspace_member_coverage "$roots_base" "$audits_tmp"
+  collect_project_ecosystem_audits "$source" "$scratch" "$audits_tmp" "$machine"
 
   local build_rc=0
   build_scan_result_from_artifacts "$machine" "$original_target" "$strategy" "$sbom_tmp" "$osv_json" "$grype_json" "$audits_tmp" "$scan_mode" "$source_scan_tmp" || build_rc=$?
@@ -4170,28 +3568,7 @@ scan_source_with_external_sbom_into_result() {
   run_source_risk_scan "$source" "$source_scan_tmp" "$scan_mode"
   grype_scan_sbom "$local_machine" "$sbom_src" "$grype_json"
 
-  # Every audit record carries the root it came from. A monorepo runs the same
-  # scanner once per package, and without the label the report reads as one
-  # scanner reported N times: on the project that motivated this the summary
-  # printed "composer-audit 23" ten times over, joined by semicolons, with no
-  # way to tell which package any of them described.
-  local root roots_base root_label project_audits_files=()
-  roots_base=$(path_abs "$source")
-  for root in "${CURRENT_PROJECT_ROOTS[@]}"; do
-    parse_project_config "$root/.safe-audit"
-    vinfo "$machine: ecosystem audits root=$(printf '%q' "$root")"
-    root_label=$(relative_to "$roots_base" "$root")
-    run_project_ecosystem_audits "$root" "$scratch/$(slugify "$root")" \
-      | jq --arg root "$root_label" 'map(.root = $root)' > "$scratch/$(slugify "$root").audits.json"
-    project_audits_files+=("$scratch/$(slugify "$root").audits.json")
-  done
-
-  if [[ "${#project_audits_files[@]}" -eq 0 ]]; then
-    printf '[]\n' > "$audits_tmp"
-  else
-    jq -s 'add' "${project_audits_files[@]}" > "$audits_tmp"
-  fi
-  resolve_npm_workspace_member_coverage "$roots_base" "$audits_tmp"
+  collect_project_ecosystem_audits "$source" "$scratch" "$audits_tmp" "$machine"
 
   build_scan_result_from_artifacts "$machine" "$original_target" "$strategy" "$sbom_src" "$osv_json" "$grype_json" "$audits_tmp" "$scan_mode" "$source_scan_tmp"
 }
@@ -4543,9 +3920,8 @@ nearest_project_config() {
   return 1
 }
 
-# The remote payload is a standalone script: it carries its own copy of the
-# severity primitives and of the normalizers below. Both copies are compared
-# by tests/audit/scan_cache.sh, so an edit to one must be made to the other.
+# The standalone SSH payload cannot assume a remote safe-core. Its severity
+# primitives and normalization results are checked against local fixtures.
 # shellcheck disable=SC2016
 JQ_SEVERITY_DEFS='
 def band_rank(b): ({critical: 4, high: 3, moderate: 2, low: 1}[b]) // 0;
@@ -5049,7 +4425,7 @@ def cvss4_score_band:
   end;
 def cvss4_band: cvss4_score | cvss4_score_band;
 '
-# --- ecosystem audit normalizers (shared local/remote; keep both copies identical) ---
+# --- ecosystem audit normalizers (standalone SSH payload) ---
 # Each runner turns one scanner's native output into the same record. Three
 # rules, all learned the hard way:
 #   1. A scanner's EXIT STATUS is retained. These tools exit nonzero when they
@@ -5094,7 +4470,8 @@ ecosystem_audit_error() {
   local scanner="$1" rc="$2" stderr_file="$3" output="$4"
   local detail=""
   if [[ -r "$stderr_file" ]]; then
-    detail="$(tr -d '\r' < "$stderr_file" | grep -v '^[[:space:]]*$' | tail -n 1)"
+    # Empty stderr is valid even under pipefail. Always emit the error row.
+    detail="$(tr -d '\r' < "$stderr_file" | awk '/[^[:space:]]/ {last=$0} END {print last}')"
     detail="${detail:0:160}"
   fi
   local reason="${scanner} failed (exit ${rc})"
