@@ -90,15 +90,17 @@ pass 'critical/high details preserve scanner text in JSON and render safe one-li
 # Replay through the real cache path with old entries that have no summaries.
 # Remove the deliberately broken ecosystem fixture only to make it cacheable.
 jq '.ecosystem_audits=[] | del(.cve_scan.findings[].summary)' "$result" > "$TEST_ROOT/legacy.json"
-scan_cache_store legacy "$TEST_ROOT/legacy.json" test /fixture deps
-scan_cache_replay legacy test /fixture deps > "$TEST_ROOT/cache.txt" || fail 'legacy cache not replayed'
+key=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+scan_cache_store "$key" "$TEST_ROOT/legacy.json" test /fixture
+scan_cache_replay "$key" test /fixture > "$TEST_ROOT/cache.txt" || fail 'legacy cache not replayed'
 assert_line 'scan cache hit' "$TEST_ROOT/cache.txt"
 assert_line '[CRITICAL] CVE-2099-0001 example@1.2.3 (osv) — summary unavailable from scanner' "$TEST_ROOT/cache.txt"
 [[ $(grep -c '^  - \[' "$TEST_ROOT/cache.txt") == 6 ]] || fail 'cached advisory list truncated'
 # Current entries keep the same details through cache store/replay.
 jq '.ecosystem_audits=[]' "$result" > "$TEST_ROOT/current.json"
-scan_cache_store current "$TEST_ROOT/current.json" test /fixture deps
-scan_cache_replay current test /fixture deps > "$TEST_ROOT/current.txt" || fail 'current cache not replayed'
+key=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+scan_cache_store "$key" "$TEST_ROOT/current.json" test /fixture
+scan_cache_replay "$key" test /fixture > "$TEST_ROOT/current.txt" || fail 'current cache not replayed'
 assert_line '[CRITICAL] CVE-2099-0001 example@1.2.3 (osv) — Remote code execution' "$TEST_ROOT/current.txt"
 pass 'legacy and current cache replay include advisory details'
 jq '.cve_scan.findings = [{source:"osv",id:"LONG",severity:"HIGH",package:"p\nforged",version:"1",summary:([range(0;300)|"x"]|join(""))}]' "$result" > "$TEST_ROOT/long.json"

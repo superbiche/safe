@@ -602,6 +602,20 @@ case_invalid_verdict_falls_through() {
   pass "$FUNCNAME"
 }
 
+case_replay_rechecks_report_identity_and_coverage() {
+  prepare_case "replay-coverage"
+  run_scan
+  local edit
+  for edit in '.target = "/other"' 'del(.tool_status.syft)' \
+      '.tool_status.grype.status = "partial"' '.cve_scan.critical = 5' \
+      '.ecosystem_audits += [{"scanner":"composer-audit","status":"ok","evidence":"installed"}]'; do
+    run_scan
+    assert_hit "$FUNCNAME" || return
+    assert_miss_after_edit "$FUNCNAME" "$edit" || return
+  done
+  pass "$FUNCNAME"
+}
+
 case_ttl_variable_changes_nothing() {
   # the cache lifetime is a constant of the auditor (ticket 1682, B3): a variable naming it (an unusable one included) is purged at the entry and changes nothing
   prepare_case "ttl-variable"
@@ -681,15 +695,27 @@ case_result_out_hands_back_a_private_copy() {
   pass "$FUNCNAME"
 }
 
-# derive_key <logical target> <staging root>
+# derive_key <logical target> <staging root> [filtered lockfile]
 # Calls the key function directly: staging-path independence is a property of
 # the key, not something a local scan can express (its root IS its target).
 derive_key() {
   local target="$1" root="$2"
-  SA="$SAFE_AUDIT" TARGET="$target" ROOT="$root" bash -c '
+  SA="$SAFE_AUDIT" TARGET="$target" ROOT="$root" FILTERED="${3:-}" bash -c '
     set -euo pipefail
     source "$SA" --no-init help >/dev/null 2>&1
-    scan_cache_key local "$TARGET" deps "$ROOT" "$ROOT/package.json" "$ROOT/package-lock.json"
+    CURRENT_LOCKFILES=("$ROOT/package-lock.json")
+    CURRENT_MANIFESTS=("$ROOT/package.json")
+    CURRENT_PROJECT_ROOTS=("$ROOT")
+    if [[ -n "$FILTERED" ]]; then
+      # The private filter indexes the resolved directory and npm basename.
+      SCAN_FILTER_PRIVATE_NPM=1
+      SCAN_PRIVATE_NPM_HAS_NS=1
+      SCAN_PRIVATE_NPM_FILTERED=1
+      SCAN_PRIVATE_NPM_OMITTED=1
+      SCAN_PRIVATE_NPM_LOCK_MAP["$(path_abs "$ROOT")/package-lock.json"]="$FILTERED"
+    fi
+    binding=$(scan_cache_key local "$TARGET" "$ROOT")
+    printf "%s" "${binding%%:*}"
   ' 2>/dev/null
 }
 
@@ -739,6 +765,21 @@ case_symlinked_evidence_is_hashed() {
   run_scan
   assert_no_hit "$FUNCNAME" || return
   assert_scanners_ran "$FUNCNAME" || return
+  pass "$FUNCNAME"
+}
+
+case_filtered_lockfile_link_tracks_both_inputs() {
+  prepare_case "filtered-link"
+  local original="$CASE_DIR/original" filtered="$CASE_DIR/filtered" first second third
+  mv "$CASE_PROJECT/package-lock.json" "$original"
+  ln -s "$original" "$CASE_PROJECT/package-lock.json"
+  printf '{}\n' > "$filtered"
+  first="$(derive_key /fixture "$CASE_PROJECT" "$filtered")" || { fail "$FUNCNAME"; return; }
+  printf '{"packages":{}}\n' > "$filtered"
+  second="$(derive_key /fixture "$CASE_PROJECT" "$filtered")" || { fail "$FUNCNAME"; return; }
+  printf '\n' >> "$original"
+  third="$(derive_key /fixture "$CASE_PROJECT" "$filtered")" || { fail "$FUNCNAME"; return; }
+  [[ -n "$first" && "$first" != "$second" && "$second" != "$third" ]] || { fail "$FUNCNAME"; return; }
   pass "$FUNCNAME"
 }
 
@@ -968,12 +1009,14 @@ main() {
     case_previous_schema_entry_misses \
     case_malformed_timestamp_falls_through \
     case_invalid_verdict_falls_through \
+    case_replay_rechecks_report_identity_and_coverage \
     case_ttl_variable_changes_nothing \
     case_evidence_changed_during_scan_is_not_cached \
     case_source_reading_scanner_is_not_cached \
     case_result_out_hands_back_a_private_copy \
     case_key_is_independent_of_the_staging_directory \
     case_symlinked_evidence_is_hashed \
+    case_filtered_lockfile_link_tracks_both_inputs \
     case_registry_config_is_part_of_the_key \
     case_python_build_config_is_part_of_the_key \
     case_scanner_set_change_invalidates \

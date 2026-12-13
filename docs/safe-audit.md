@@ -275,19 +275,20 @@ change verdicts, counts, or operator overrides.
 
 A dependency-only scan reads only dependency evidence: the lockfiles and
 manifests discovery finds, plus the few per-root files a scanner reads to
-decide its answer (enumerated below). When that evidence hashes to a set
-already scanned within 24 hours, re-running the scanners cannot produce a
-different verdict, so the recorded result is replayed instead:
+decide its answer (enumerated below). When the evidence and scanner set
+match a cacheable scan less than 24 hours old, the auditor can reuse the
+recorded result. Advisory databases may have changed in the meantime.
+The first line of a replay shows its age.
 
 ```text
-[safe audit] scan cache hit (17m) — dependency evidence unchanged; --no-cache forces a fresh scan
+[safe audit] scan cache hit (17m old) — dependency evidence unchanged; --no-cache forces a fresh scan
 ```
 
 The verdict, counts, and exit code are the recorded ones. Entries live in
 `~/.local/share/safe/audit/scan-cache/<sha256>.json`, keyed on the machine,
-target, mode, and each evidence file's own hash — touch a lockfile or a
-manifest and the next scan is a real one. `--no-cache` skips the lookup. The TTL is a constant, 24 hours: no variable
-and no configuration key raises it (a larger value is staler evidence).
+target, mode, and each evidence file's own hash. Changing the contents of
+a lockfile or manifest forces a fresh scan. `--no-cache` skips both lookup
+and storage. The TTL is fixed at 24 hours.
 
 The cache can only ever skip work, never invent a verdict: a missing, expired,
 corrupt, or structurally unrecognizable entry falls through to a real scan, and
@@ -297,12 +298,17 @@ does not capture.
 
 An entry is replayed only for the request that produced it. The stored envelope
 records the schema, key, machine, target, and mode, and every field is checked
-before replay; an entry belonging to another project, or written by a safe that
-scored verdicts differently, is a miss. The key carries no version, so the
-schema is what retires stale semantics: 1.58.0 moved it to 2, and every entry
-written before it misses. A malformed entry never aborts the scan
-it was meant to accelerate — the failure mode of a cache must be slowness, not
-an error a caller reads as "the scan failed".
+before replay. `safe-core scan-cache` reads existing schema 4 entries. It
+checks the report's identity, counts and scanner coverage as well as the
+envelope. A malformed entry triggers a fresh scan. On a hit, the summary
+and `--result-out` come from the same bytes even during a concurrent refresh.
+
+The auditor checks the key and the set of paths again after scanning.
+If either changed, it returns the report without caching it. The key uses
+relative paths so a remote target can move between staging directories.
+An unreadable or non-regular input, or a path containing a line break or
+backslash, disables caching for that scan. Cache writes are atomic and a
+failed write leaves the scan result available.
 
 A result is stored only when the scanner set that produced it is fully
 represented by the key. Nothing is cached when:
@@ -331,7 +337,8 @@ represented by the key. Nothing is cached when:
   covered by an enclosing workspace root's `ok` lockfile audit — *are*
   cacheable: both are decided by files that are in the key, including each
   file's regular-versus-symlink kind and, under `--filter-private-npm`, the
-  on-disk root lockfile alongside its filtered copy.)
+  on-disk root lockfile alongside its filtered copy. This also applies
+  when the lockfile is a symlink.)
 
 Beyond the manifests and lockfiles discovery finds, the key also hashes the
 per-root inputs that decide what a scanner *asks*: `.npmrc` (which registry
