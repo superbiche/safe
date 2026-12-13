@@ -53,7 +53,11 @@ func TestCacheRepair(t *testing.T) {
 	if err := syscall.Mkfifo(fifo, 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{link, d, fifo} {
+	dir := filepath.Join(d, "directory")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{link, dir, fifo} {
 		if Ensure(path) == nil {
 			t.Fatalf("reset %s", path)
 		}

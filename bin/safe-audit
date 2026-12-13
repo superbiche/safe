@@ -780,7 +780,6 @@ die_tool_cache_unusable() {
 ensure_dirs() {
   mkdir -p "$CONFIG_DIR" "$DATA_DIR" "$RESULTS_DIR" "$SBOM_DIR" "$CHECKS_DIR" "$IOC_DIR" "$IOC_CATALOG_DIR" "$TOOL_BUNDLE_DIR"
   seed_file_if_missing "$MACHINES_FILE" "$(default_machines_json)"
-  if [[ -x "$CORE_EXE" ]]; then ensure_tools_file; fi
   touch "$HOST_ALLOW_LOG"
 }
 
@@ -12617,6 +12616,9 @@ main() {
   esac
   if [[ "$SAFE_AUDIT_NO_INIT" != "1" && "${EVIDENCE_ONLY_RUN:-0}" != "1" ]]; then
     ensure_dirs
+    # scanner-batch uses no tool cache. Its evidence checker owns the first
+    # core call and reports an unusable core with exit 4 and empty stdout.
+    if [[ "$cmd" != scanner-batch && -x "$CORE_EXE" ]]; then ensure_tools_file; fi
   fi
   case "$cmd" in
     package-audit) shift; package_audit_command "$@" ;;

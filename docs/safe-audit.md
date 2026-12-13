@@ -96,8 +96,9 @@ survive. A changed entry is written beside the cache and renamed into place.
 Readers see a complete file and an unchanged refresh leaves the inode alone.
 Writers wait up to ten seconds for the lock.
 
-At startup, safe recreates a missing, empty or malformed cache as an empty
-object. It refuses to replace a symlink, directory or other special file.
+During initialization, safe recreates a missing, empty or malformed cache
+as an empty object. It refuses to replace a symlink, directory or other
+special file. `scanner-batch` needs no tool paths and skips this step.
 
 A cache that cannot be *read* — a directory in its place, a file the config
 directory will not let safe rewrite — is audit-infrastructure breakage, and
