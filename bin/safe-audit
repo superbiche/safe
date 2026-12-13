@@ -2813,47 +2813,6 @@ machine_grype_db_healthy() {
   return 1
 }
 
-count_sbom_packages() {
-  jq '[.components[]? | select(.type != "file")] | length' "$1" 2>/dev/null || echo 0
-}
-
-count_sbom_ecosystem() {
-  local sbom="$1" kind="$2"
-  jq --arg kind "$kind" '
-    [.components[]? | select(.purl? and (.purl | startswith("pkg:" + $kind + "/")))] | length
-  ' "$sbom" 2>/dev/null || echo 0
-}
-
-severity_from_osv_entry() {
-  local raw
-  raw=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
-  case "$raw" in
-    critical*) echo "critical" ;;
-    high*) echo "high" ;;
-    moderate*|medium*) echo "medium" ;;
-    low*) echo "low" ;;
-    *9.*|*10.*) echo "critical" ;;
-    *7.*|*8.*) echo "high" ;;
-    *4.*|*5.*|*6.*) echo "medium" ;;
-    *0.*|*1.*|*2.*|*3.*) echo "low" ;;
-    *) echo "unknown" ;;
-  esac
-}
-
-summarize_osv_counts() {
-  local osv_json="$1"
-  jq -r '
-    [.results[]?.packages[]?.vulnerabilities[]? |
-      (.database_specific.severity // .severity[0].score // "unknown")
-    ] | @tsv
-  ' "$osv_json" 2>/dev/null | tr '\t' '\n' | sed '/^$/d' || true
-}
-
-count_grype_severity() {
-  local grype_json="$1" severity="$2"
-  jq --arg s "$severity" '[.matches[]? | select((.vulnerability.severity // "" | ascii_downcase) == ($s | ascii_downcase))] | length' "$grype_json" 2>/dev/null || echo 0
-}
-
 render_ecosystem_audit_json() {
   local scanner="$1" status="$2" total="$3" critical="$4" high="$5" medium="$6" low="$7" note="${8:-}" unknown="${9:-0}"
   printf '{'
@@ -3815,569 +3774,55 @@ select_previous_sbom() {
   printf '%s' "$candidate"
 }
 
-build_delta_json() {
-  # $2 is the path the finished result WILL occupy (excluded when looking for
-  # the previous scan); $4 (default $2) is where its content is read from,
-  # which during a build is the private in-progress document.
-  local machine="$1" result_path="$2" sbom_path="$3" current_doc="${4:-$2}" current_sbom="${5:-$3}"
-  local previous_result previous_sbom
-  previous_result=$(latest_previous_result "$machine" "$result_path")
-  previous_sbom=$(latest_previous_sbom "$machine" "$sbom_path")
-  if [[ -z "$previous_result" || -z "$previous_sbom" ]]; then
-    printf '{"previous_scan":null,"packages_added":0,"packages_removed":0,"new_cves":[]}\n'
-    return 0
-  fi
-
-  local added removed new_cves previous_scan
-  added=$(jq -n --slurpfile prev "$previous_sbom" --slurpfile cur "$current_sbom" '
-    ([($cur[0].components[]? | "\(.name)@\(.version // "unknown")")] - [($prev[0].components[]? | "\(.name)@\(.version // "unknown")")]) | length
-  ')
-  removed=$(jq -n --slurpfile prev "$previous_sbom" --slurpfile cur "$current_sbom" '
-    ([($prev[0].components[]? | "\(.name)@\(.version // "unknown")")] - [($cur[0].components[]? | "\(.name)@\(.version // "unknown")")]) | length
-  ')
-  previous_scan=$(jq -r '.date // .timestamp // empty' "$previous_result" 2>/dev/null || true)
-  [[ -z "$previous_scan" ]] && previous_scan=$(basename "$previous_result" | sed 's/-scan\.json$//')
-  new_cves=$(jq -n --slurpfile prev "$previous_result" --slurpfile cur "$current_doc" '
-    ([ $cur[0].cve_scan.findings[]?.id ] - [ $prev[0].cve_scan.findings[]?.id ]) | unique
-  ')
-
-  jq \
-    --arg previous_scan "$previous_scan" \
-    --argjson added "$added" \
-    --argjson removed "$removed" \
-    '. as $new_cves | {
-      previous_scan: ($previous_scan | select(length > 0) // null),
-      packages_added: $added,
-      packages_removed: $removed,
-      new_cves: $new_cves
-    }' <<<"$new_cves"
-}
-
-# Use the same OSV severity interpretation as the counts, including older
-# cached entries carrying a score rather than a severity name.
-render_scan_advisories() {
-  local result_path="$1" raw band severity_map='{}'
-  while IFS= read -r raw; do
-    band=$(severity_from_osv_entry "$raw")
-    severity_map=$(jq -c --arg raw "$raw" --arg band "$band" '. + {($raw): $band}' <<<"$severity_map")
-  done < <(jq -r '[.cve_scan.findings[]? | select(.source == "osv") | (.severity // "unknown" | tostring)] | unique[]' "$result_path")
-  jq -r --argjson bands "$severity_map" '
-    def line: tostring | gsub("[\\s\\p{Cc}]+"; " ") | sub("^ +"; "") | sub(" +$"; "");
-    [.cve_scan.findings[]?
-      | . + {band: (if .source == "osv" then $bands[(.severity // "unknown" | tostring)]
-                   else (.severity // "unknown" | ascii_downcase) end)}
-      | select(.band == "critical" or .band == "high")]
-    | sort_by((if .band == "critical" then 0 else 1 end), .id, .package, .version, .source)
-    | if length == 0 then empty else
-        "\nCRITICAL/HIGH ADVISORIES (osv-scanner + grype):",
-        (.[] | ((.summary // "") | line) as $summary
-          | "  - [" + (.band | ascii_upcase) + "] " + ((.id // "unknown") | line)
-            + " " + ((.package // "unknown") | line) + "@" + ((.version // "unknown") | line)
-            + " (" + ((.source // "unknown") | line) + ") — "
-            + (if $summary == "" then "summary unavailable from scanner"
-               elif ($summary | length) > 240 then $summary[:237] + "..."
-               else $summary end))
-      end
-  ' "$result_path"
-}
-
 render_scan_summary() {
-  # $1 is read for the numbers; $2 (default $1) is the path shown to a human.
-  # They differ while a scan renders its private snapshot but points the reader
-  # at the published per-day result file.
-  local result_path="$1"
-  local display_path="${2:-$1}"
-  local machine
-  machine=$(jq -r '.machine' "$result_path")
-  printf '=== SAFE-AUDIT SCAN - %s - %s ===\n\n' \
-    "$machine" "$(jq -r '.date' "$result_path")"
-  printf 'Mode: %s (%s)\n' \
-    "$(jq -r '.scan_mode // "source"' "$result_path")" \
-    "$(jq -r '.strategy' "$result_path")"
-  if jq -e '.private_npm_filter.filtered == true' "$result_path" >/dev/null 2>&1; then
-    printf 'Private npm filter: %s private-registry lockfile entry(ies) omitted from npm scanners\n' \
-      "$(jq -r '.private_npm_filter.omitted // 0' "$result_path")"
-  fi
-  printf 'SBOM: %s packages cataloged (npm: %s, python: %s, go: %s, php: %s, rust: %s)\n\n' \
-    "$(jq -r '.summary.packages_total' "$result_path")" \
-    "$(jq -r '.summary.ecosystems.npm' "$result_path")" \
-    "$(jq -r '.summary.ecosystems.python' "$result_path")" \
-    "$(jq -r '.summary.ecosystems.go' "$result_path")" \
-    "$(jq -r '.summary.ecosystems.php' "$result_path")" \
-    "$(jq -r '.summary.ecosystems.rust' "$result_path")"
-  printf 'CVE SCAN (osv-scanner + grype):\n'
-  printf '  CRITICAL: %s\n' "$(jq -r '.cve_scan.critical' "$result_path")"
-  printf '  HIGH: %s\n' "$(jq -r '.cve_scan.high' "$result_path")"
-  printf '  MEDIUM: %s\n' "$(jq -r '.cve_scan.medium' "$result_path")"
-  printf '  LOW: %s\n' "$(jq -r '.cve_scan.low' "$result_path")"
-  render_scan_advisories "$result_path"
-  # Ecosystem audits report their own advisories; without this line a
-  # govulncheck or cargo-audit finding appears in the totals and the verdict
-  # while every printed bucket reads zero.
-  #
-  # One line PER SCANNER, not per root. A monorepo runs composer audit once per
-  # package, so the per-record rendering printed the same scanner ten times
-  # over — identical strings joined by semicolons, unreadable and wrong about
-  # how much was found. Counts are summed across the roots a scanner ran in and
-  # the root count is named, which is the number a reader actually needs here;
-  # the per-root breakdown is the detail block below.
-  local eco_summary
-  eco_summary="$(jq -r '
-    [ .audit_totals.ecosystem[]? | select((.total // 0) > 0) ]
-    | group_by(.scanner)
-    | [ .[]
-        | { scanner: .[0].scanner,
-            roots: ([.[] | (.root // ".")] | unique | length),
-            total: ([.[] | (.total // 0)] | add),
-            critical: ([.[] | (.critical // 0)] | add),
-            high: ([.[] | (.high // 0)] | add),
-            medium: ([.[] | (.medium // 0)] | add),
-            low: ([.[] | (.low // 0)] | add),
-            unknown: ([.[] | (.unknown // 0)] | add) }
-        | .scanner + " " + (.total | tostring)
-          + " (critical " + (.critical | tostring)
-          + ", high " + (.high | tostring)
-          + ", medium " + (.medium | tostring)
-          + ", low " + (.low | tostring)
-          + ", unknown " + (.unknown | tostring) + ")"
-          + (if .roots > 1 then " across " + (.roots | tostring) + " roots" else "" end)
-      ]
-    | join("; ")
-  ' "$result_path" 2>/dev/null || printf '')"
-  [[ -n "$eco_summary" ]] && printf '  ECOSYSTEM AUDITS: %s\n' "$eco_summary"
-  printf '\n'
-  jq -r '
-    .tool_status // {} |
-    to_entries[]? |
-    select((.value.status // "ok") != "ok") |
-    "  \(.key): \(.value.status)" + (if (.value.note // "") != "" then " (" + .value.note + ")" else "" end)
-  ' "$result_path"
-  if jq -e '(.tool_status // {} | to_entries | map(select((.value.status // "ok") != "ok")) | length) > 0' "$result_path" >/dev/null; then
-    printf '\n'
-  fi
-  # Unsupported and covered roots share one line per status/scanner/reason.
-  # Keep individual successful and broken audit records visible; the JSON
-  # retains every root (and `covered_by` on covered rows).
-  printf 'ECOSYSTEM AUDITS:\n'
-  jq -r '
-    ([.ecosystem_audits[]? | select(.status == "unsupported" or .status == "covered")]
-      | group_by([.status, .scanner, (.note // "")])[]
-      | .[0] as $audit
-      | ([.[] | (.root // ".")] | unique | length) as $roots
-      | "  \($audit.scanner): \($audit.status)"
-        + (if ($audit.note // "") != "" then " (" + $audit.note + ")" else "" end)
-        + (if $roots > 1 then " across " + ($roots | tostring) + " roots" else "" end)),
-    (.ecosystem_audits[]? | select(.status != "unsupported" and .status != "covered") |
-    ((.root // ".") | if . == "." then "" else " [" + . + "]" end) as $root |
-    if (.status // "ok") == "ok" then
-      "  \(.scanner)\($root): \(.total) advisories (\(.critical) critical, \(.high) high, \(.medium) medium, \(.low) low)"
-    else
-      "  \(.scanner)\($root): \(.status // "skipped")" + (if (.note // "") != "" then " (" + .note + ")" else "" end)
-    end
-    )
-  ' "$result_path"
-  printf '\nSOURCE SCAN:\n'
-  printf '  %s files scanned; %s suspicious patterns\n' \
-    "$(jq -r '.source_scan.scanned_files // 0' "$result_path")" \
-    "$(jq -r '.source_scan.total // 0' "$result_path")"
-  jq -r '
-    .source_scan.findings[:5][]? |
-    "  - [" + .severity + "] " + .rule + " " + .file + ":" + (.line|tostring) + " - " + .summary
-  ' "$result_path"
-  if jq -e '.delta.previous_scan != null' "$result_path" >/dev/null 2>&1; then
-    printf '\nDELTA vs last scan (%s):\n' "$(jq -r '.delta.previous_scan' "$result_path")"
-    printf '  +%s packages added\n' "$(jq -r '.delta.packages_added' "$result_path")"
-    printf '  -%s packages removed\n' "$(jq -r '.delta.packages_removed' "$result_path")"
-    printf '  +%s new CVEs (%s)\n' \
-      "$(jq -r '.delta.new_cves | length' "$result_path")" \
-      "$(jq -r '.delta.new_cves[:5] | join(", ")' "$result_path")"
-  fi
-  printf '\nVERDICT: %s\n\n' "$(jq -r '.verdict' "$result_path")"
-  printf 'Details: %s\n' "$display_path"
+  "$CORE_EXE" scan-report render --result "$1" --display "${2:-$1}"
 }
 
 build_scan_result_from_artifacts() {
   local machine="$1" original_target="$2" strategy="$3" sbom_src="$4" osv_json="$5" grype_json="$6" ecosystem_audits_file="$7" scan_mode="${8:-source}" source_scan_file="${9:-}"
-  local stamp result_path sbom_path build_tmp
-  stamp="$(today_date)"
-  mkdir -p "$RESULTS_DIR/$machine" "$SBOM_DIR/$machine"
+  local stamp result_path sbom_path previous_result previous_sbom __scratch snapshot file
+  local failure="cannot assemble the scan result document; this scan produced no verdict"
+  stamp="$(today_date)" || die "$failure"
+  mkdir -p "$RESULTS_DIR/$machine" "$SBOM_DIR/$machine" || die "$failure"
   result_path=$(scan_result_path_for "$machine" "$stamp")
-  build_tmp=$(safe_scratch_ensure; mktemp)
   sbom_path=$(scan_sbom_path_for "$machine" "$stamp")
-  # The SBOM is shared per machine per day exactly like the result document
-  # beside it, so it is published the same way. A bare `cp` fills the live
-  # path in place, and `safe audit diff` or any external reader landing in
-  # that window parses a partial document.
-  publish_json_atomically "$sbom_src" "$sbom_path" \
-    || die "cannot publish the SBOM to $sbom_path"
+  previous_result=$(latest_previous_result "$machine" "$result_path")
+  previous_sbom=$(latest_previous_sbom "$machine" "$sbom_path")
 
-  local ecosystem_audits_json
-  if [[ -f "$ecosystem_audits_file" ]]; then
-    ecosystem_audits_json=$(jq -c '.' "$ecosystem_audits_file")
-  else
-    ecosystem_audits_json='[]'
+  # Registered scratch survives until the cache and --result-out are done.
+  # The shared per-day path can already refer to a different project by then.
+  new_scratch_dir __scratch || die "$failure"
+  snapshot="$__scratch/snapshot"
+  local -a args=(scan-report build --machine "$machine" --date "$stamp" --timestamp "$(now_iso)"
+    --target "$original_target" --strategy "$strategy" --mode "$scan_mode"
+    --sbom "$sbom_src" --published-sbom "$sbom_path" --osv "$osv_json" --grype "$grype_json"
+    --audits "$ecosystem_audits_file" --out "$snapshot" --display "$result_path" --summary "$__scratch/summary")
+  [[ -z "$source_scan_file" ]] || args+=(--source "$source_scan_file")
+  if [[ -n "$previous_result" && -n "$previous_sbom" ]]; then
+    args+=(--previous-report "$previous_result" --previous-sbom "$previous_sbom")
   fi
-
-  local source_scan_json
-  if [[ -n "$source_scan_file" && -f "$source_scan_file" ]]; then
-    source_scan_json=$(jq -c '.' "$source_scan_file")
-  else
-    source_scan_json='{"status":"skipped","note":"source scan unavailable","scanned_files":0,"total":0,"findings":[]}'
+  if (( SCAN_FILTER_PRIVATE_NPM )); then
+    args+=(--private-omitted "$SCAN_PRIVATE_NPM_OMITTED")
+    (( SCAN_PRIVATE_NPM_FILTERED )) && args+=(--private-filtered)
   fi
-
-  local tool_status_json
-  tool_status_json=$(jq -n --slurpfile osv "$osv_json" --slurpfile grype "$grype_json" --slurpfile sbom "$sbom_src" '
-    def osv_status($doc):
-      if (($doc.error // "") != "") then
-        {status:"error", note:$doc.error}
-      elif (($doc.partial // "") != "") then
-        {status:"partial", note:$doc.partial}
-      elif (($doc.skip_reason // "") == "scanner_unavailable") then
-        {status:"skipped", note:($doc.skipped // "scanner unavailable")}
-      elif (($doc.skip_reason // "") == "no_lockfiles") then
-        {status:"ok", note:$doc.skipped}
-      elif (($doc.skipped // "") != "") then
-        {status:"skipped", note:$doc.skipped}
-      else
-        {status:"ok", note:null}
-      end;
-    def scan_status($doc):
-      if (($doc.error // "") != "") then
-        {status:"error", note:$doc.error}
-      elif (($doc.skipped // "") != "") then
-        {status:"skipped", note:$doc.skipped}
-      else
-        {status:"ok", note:null}
-      end;
-    def syft_status($doc):
-      ([
-        (
-          if (($doc.metadata.tools? // null) | type) == "array" then
-            $doc.metadata.tools[]?
-          elif (($doc.metadata.tools.components? // null) | type) == "array" then
-            $doc.metadata.tools.components[]?
-          else
-            empty
-          end
-        )
-        | select(type == "object")
-        | select((.name // "") == "safe-audit")
-        | (.note // empty)
-      ][0] // "") as $note |
-      # A syft that RAN and failed left the "syft failed" marker: its SBOM is
-      # empty, so grype then scans nothing — that is breakage (status "error",
-      # refused), not a skipped tier. Only "syft unavailable" (absent) is a
-      # skip. Distinguishing them is load-bearing: the install gate refuses on
-      # "error" but discloses+WARNs a skip, so collapsing both to "skipped" let
-      # a real syft failure pass under --yes.
-      if ($note | test("failed"; "i")) then
-        {status:"error", note:$note}
-      elif ($note | test("unavailable"; "i")) then
-        {status:"skipped", note:$note}
-      else
-        {status:"ok", note:(if $note == "" then null else $note end)}
-      end;
-    {
-      "osv-scanner": osv_status($osv[0] // {}),
-      syft: syft_status($sbom[0] // {}),
-      grype: scan_status($grype[0] // {})
-    }
-  ')
-
-  SCAN_DEGRADED_TIERS=$(jq -r '
-    to_entries
-    | map(select((.value.status // "ok") != "ok")
-          | .key + " " + (.value.status // "ok")
-            + (if (.value.note // "") != "" then " (" + .value.note + ")" else "" end))
-    | join("; ")
-  ' <<<"$tool_status_json")
-
-  local critical high medium low severity
-  critical=$(count_grype_severity "$grype_json" critical)
-  high=$(count_grype_severity "$grype_json" high)
-  medium=$(count_grype_severity "$grype_json" medium)
-  low=$(count_grype_severity "$grype_json" low)
-  while IFS= read -r severity; do
-    severity=$(severity_from_osv_entry "$severity")
-    case "$severity" in
-      critical) critical=$((critical + 1)) ;;
-      high) high=$((high + 1)) ;;
-      medium|unknown) medium=$((medium + 1)) ;;
-      low) low=$((low + 1)) ;;
-    esac
-  done < <(summarize_osv_counts "$osv_json")
-
-  # The same counts per ecosystem, so a package manager's install gate can
-  # weigh the findings of the dependencies it installs (a yarn install does
-  # not stop on a PHP advisory). Severity mapping is the totals' own; an
-  # ecosystem the scanners do not name is "other", which every gate counts.
-  local cve_by_ecosystem_json eco_line eco_name
-  local -A eco_counts=()
-  while IFS=$'\t' read -r eco_name severity; do
-    severity=$(severity_from_osv_entry "$severity")
-    [[ "$severity" == "unknown" ]] && severity=medium
-    eco_counts["$eco_name"$'\t'"$severity"]=$(( ${eco_counts["$eco_name"$'\t'"$severity"]:-0} + 1 ))
-  done < <(jq -r '
-      def eco: {"npm":"npm","packagist":"composer","pypi":"python","go":"go","crates.io":"rust"}[ascii_downcase] // "other";
-      .results[]?.packages[]? | ((.package.ecosystem // "") | eco) as $e
-      | .vulnerabilities[]? | [$e, (.database_specific.severity // .severity[0].score // "unknown")] | @tsv
-    ' "$osv_json" 2>/dev/null || true)
-  while IFS=$'\t' read -r eco_name severity; do
-    case "$severity" in critical|high|medium|low) ;; *) continue ;; esac
-    eco_counts["$eco_name"$'\t'"$severity"]=$(( ${eco_counts["$eco_name"$'\t'"$severity"]:-0} + 1 ))
-  done < <(jq -r '
-      def eco: {"npm":"npm","php-composer":"composer","python":"python","go-module":"go","rust-crate":"rust"}[.] // "other";
-      .matches[]? | [((.artifact.type // "") | eco), (.vulnerability.severity // "" | ascii_downcase)] | @tsv
-    ' "$grype_json" 2>/dev/null || true)
-  cve_by_ecosystem_json=$(for eco_line in "${!eco_counts[@]}"; do
-      printf '%s\t%s\n' "$eco_line" "${eco_counts[$eco_line]}"
-    done | jq -R -s '
-      [split("\n")[] | select(length > 0) | split("\t") | {e: .[0], s: .[1], n: (.[2] | tonumber)}]
-      | reduce .[] as $x ({}; .[$x.e][$x.s] += $x.n)')
-  [[ -n "$cve_by_ecosystem_json" ]] || cve_by_ecosystem_json='{}'
-
-  local findings_json
-  findings_json=$(jq -n --slurpfile osv "$osv_json" --slurpfile grype "$grype_json" '
-    def osv_severity:
-      if ((.database_specific.severity? // "") != "") then .database_specific.severity
-      elif ((.severity? | type) == "array") then (.severity[0].score // .severity[0].type // "unknown")
-      elif ((.severity? | type) == "string") then .severity
-      else "unknown"
-      end;
-    (
-      [
-        (($osv[0].results // [])[]? | (.packages // [])[]? | select(type == "object")) as $pkg
-        | ($pkg.package.name // $pkg.name // "unknown") as $name
-        | ($pkg.package.version // $pkg.version // "unknown") as $version
-        | ($pkg.vulnerabilities // [])[]?
-        | select(type == "object")
-        | {
-            source: "osv",
-            id: (.id // .aliases[0] // "unknown"),
-            severity: osv_severity,
-            package: $name,
-            version: $version,
-            summary: ([.summary, .details] | map(select(type == "string" and test("\\S"))) | .[0] // null)
-          }
-      ] +
-      [
-        ($grype[0].matches // [])[]?
-        | select(type == "object")
-        | {
-            source: "grype",
-            id: (.vulnerability.id // "unknown"),
-            severity: (.vulnerability.severity // "unknown"),
-            package: (.artifact.name // "unknown"),
-            version: (.artifact.version // "unknown"),
-            summary: ([.vulnerability.description, .relatedVulnerabilities[]?.description]
-                      | map(select(type == "string" and test("\\S"))) | .[0] // null)
-          }
-      ]
-    ) | unique_by(.source + ":" + .id + ":" + .package + ":" + .version)
-  ' 2>/dev/null || printf '[]')
-
-  local packages_total npm_total python_total php_total rust_total go_total verdict
-  packages_total=$(count_sbom_packages "$sbom_src")
-  npm_total=$(count_sbom_ecosystem "$sbom_src" npm)
-  python_total=$(count_sbom_ecosystem "$sbom_src" pypi)
-  php_total=$(count_sbom_ecosystem "$sbom_src" composer)
-  rust_total=$(count_sbom_ecosystem "$sbom_src" cargo)
-  go_total=$(count_sbom_ecosystem "$sbom_src" golang)
-
-  verdict="GO"
-  if (( critical > 0 )); then
-    verdict="WARN"
-  elif (( high > 0 || medium > 0 || low > 0 )); then
-    verdict="WARN"
-  fi
-  if [[ "$(jq -r '.total // 0' <<<"$source_scan_json")" -gt 0 ]]; then
-    verdict="WARN"
-  fi
-  # Coverage that is missing because something BROKE, or because a tool the
-  # project needs is not installed, is not a clean verdict. (A broken scanner
-  # used to require its note to say "unavailable" to count, so a scanner that
-  # ran and failed left the scan at GO.)
-  #
-  # Evidence a scanner structurally cannot audit — npm audit facing a pnpm
-  # lockfile — is a third thing: reported as not run, no verdict change.
-  # Warning on it would put every pnpm project behind an operator prompt for
-  # a tool that was never going to say anything.
-  if jq -e '
-    [ .[]?
-      | select((.status // "ok") != "ok")
-      | select((.status == "error") or (.status == "partial")
-               or (((.note // "") | test("unavailable|missing"; "i"))))
-    ] | length > 0
-  ' <<<"$ecosystem_audits_json" >/dev/null; then
-    verdict="WARN"
-  fi
-
-  # "unsupported" means a scanner cannot read this project's evidence. That is
-  # fine when something else can — osv-scanner reads the pnpm lockfile npm
-  # audit refuses — and it is a false clean when nothing can. A package.json
-  # with no lockfile at all has no npm coverage from any scanner, so GO would
-  # mean "we looked at nothing".
-  local npm_lockfiles=0 file
+  # Only the text bun.lock is covered by osv-scanner, never bun.lockb.
   for file in ${CURRENT_LOCKFILES[@]+"${CURRENT_LOCKFILES[@]}"}; do
-    case "$(basename -- "$file")" in
-      # bun.lock counts because osv-scanner reads it, so the dependencies ARE
-      # covered and `npm audit: unsupported` is the same non-event it is for a
-      # pnpm project. bun.lockb does not: nothing reads the binary format, so a
-      # project carrying only that one really is uncovered and must still WARN.
+    case "${file##*/}" in
       package-lock.json|npm-shrinkwrap.json|pnpm-lock.yaml|yarn.lock|bun.lock)
-        npm_lockfiles=$((npm_lockfiles + 1)) ;;
+        args+=(--npm-lock); break ;;
     esac
   done
-  if (( npm_lockfiles == 0 )) && jq -e '
-    [ .[]? | select(.status == "unsupported") | select((.scanner // "") == "npm-audit") ] | length > 0
-  ' <<<"$ecosystem_audits_json" >/dev/null; then
-    verdict="WARN"
-  fi
-  if jq -e '[to_entries[]? | select((.value.status // "ok") != "ok")] | length > 0' <<<"$tool_status_json" >/dev/null; then
-    verdict="WARN"
-  fi
 
-  # `cve_scan` counts only what osv-scanner and grype found. The ecosystem
-  # audits (npm audit, composer audit, cargo-audit, govulncheck) report their
-  # own advisory counts and were never folded in, so a critical seen only by
-  # npm audit left the verdict at GO. `audit_totals` is the aggregate every
-  # gating consumer reads: CVE scan + every ecosystem audit that actually ran.
-  #
-  # These are SCANNER REPORTS, not distinct advisories: only osv and grype
-  # carry ids we can compare, so one advisory reported by three scanners
-  # counts three times. The aggregate decides "is there a critical anywhere",
-  # which double counting cannot change; consumers that show a number to a
-  # human show the per-source breakdown instead.
-  local audit_totals_json
-  audit_totals_json=$(jq \
-    --argjson critical "$critical" --argjson high "$high" \
-    --argjson medium "$medium" --argjson low "$low" \
-    --argjson cve_by_ecosystem "$cve_by_ecosystem_json" \
-    '. as $audits |
-    def counted: (.status // "") as $s | ($s == "ok") or ($s == "partial");
-    def sum(f): ([$audits[]? | select(counted) | (f // 0)] | add) // 0;
-    {
-      critical: ($critical + sum(.critical)),
-      high: ($high + sum(.high)),
-      medium: ($medium + sum(.medium)),
-      low: ($low + sum(.low)),
-      unknown: sum(.unknown),
-      cve_scan: {critical: $critical, high: $high, medium: $medium, low: $low},
-      ecosystem: [$audits[]? | select(counted)
-                  | {scanner, status, total, critical, high, medium, low, unknown: (.unknown // 0),
-                     root: (.root // ".")}],
-      by_ecosystem: (
-        reduce ($audits[]? | select(counted)) as $a ($cve_by_ecosystem;
-          ({"npm-audit":"npm","composer-audit":"composer","pip-audit":"python",
-            "govulncheck":"go","cargo-audit":"rust"}[$a.scanner // ""] // "other") as $e
-          | .[$e].critical += ($a.critical // 0) | .[$e].high += ($a.high // 0)
-          | .[$e].medium += ($a.medium // 0) | .[$e].low += ($a.low // 0)
-          | .[$e].unknown += ($a.unknown // 0))
-        | with_entries(.value |= {critical: (.critical // 0), high: (.high // 0), medium: (.medium // 0),
-                                   low: (.low // 0), unknown: (.unknown // 0)})),
-      deduplicated: false
-    }' <<<"$ecosystem_audits_json" 2>/dev/null || printf '{"critical":%s,"high":%s,"medium":%s,"low":%s,"unknown":0,"deduplicated":false}' \
-      "$critical" "$high" "$medium" "$low")
-  if jq -e '(.critical + .high + .medium + .low + (.unknown // 0)) > 0' <<<"$audit_totals_json" >/dev/null 2>&1; then
-    verdict="WARN"
-  fi
-
-  local priv_filter_active=false priv_filtered=false priv_omitted=0
-  if (( SCAN_FILTER_PRIVATE_NPM )); then
-    priv_filter_active=true
-    (( SCAN_PRIVATE_NPM_FILTERED )) && priv_filtered=true
-    priv_omitted="$SCAN_PRIVATE_NPM_OMITTED"
-  fi
-
-  # Scanner payloads can exceed the OS per-argument limit; preserve them through stdin, never argv.
-  printf '%s\n' "$ecosystem_audits_json" "$source_scan_json" "$tool_status_json" "$audit_totals_json" "$findings_json" | jq -s \
-    --arg machine "$machine" \
-    --arg date "$(today_date)" \
-    --arg timestamp "$(now_iso)" \
-    --arg target "$original_target" \
-    --arg strategy "$strategy" \
-    --arg scan_mode "$scan_mode" \
-    --arg sbom "$sbom_path" \
-    --argjson packages_total "$packages_total" \
-    --argjson npm_total "$npm_total" \
-    --argjson python_total "$python_total" \
-    --argjson php_total "$php_total" \
-    --argjson rust_total "$rust_total" \
-    --argjson go_total "$go_total" \
-    --argjson critical "$critical" \
-    --argjson high "$high" \
-    --argjson medium "$medium" \
-    --argjson low "$low" \
-    --arg verdict "$verdict" \
-    --argjson priv_filter_active "$priv_filter_active" \
-    --argjson priv_filtered "$priv_filtered" \
-    --argjson priv_omitted "$priv_omitted" \
-    '.[0] as $ecosystem_audits | .[1] as $source_scan | .[2] as $tool_status
-    | .[3] as $audit_totals | .[4] as $findings | ({
-      machine: $machine,
-      date: $date,
-      timestamp: $timestamp,
-      target: $target,
-      strategy: $strategy,
-      scan_mode: $scan_mode,
-      sbom: $sbom,
-      summary: {
-        packages_total: $packages_total,
-        ecosystems: {
-          npm: $npm_total,
-          python: $python_total,
-          php: $php_total,
-          rust: $rust_total,
-          go: $go_total
-        }
-      },
-      cve_scan: {
-        critical: $critical,
-        high: $high,
-        medium: $medium,
-        low: $low,
-        findings: $findings
-      },
-      audit_totals: $audit_totals,
-      tool_status: $tool_status,
-      ecosystem_audits: $ecosystem_audits,
-      source_scan: $source_scan,
-      verdict: $verdict
-    } + (if $priv_filter_active then {private_npm_filter: {filtered: $priv_filtered, omitted: $priv_omitted}} else {} end))' > "$build_tmp"
-
-  # The document is assembled in a private file and only then published to the
-  # shared per-day path: `<date>-scan.json` is one file per machine per day, so
-  # a concurrent scan of another project can replace it between any two reads.
-  # Nothing that decides anything may re-read the shared path.
-  local delta_json snapshot __scratch
-  delta_json=$(build_delta_json "$machine" "$result_path" "$sbom_path" "$build_tmp" "$sbom_src")
-  # Registered scratch: the snapshot outlives this function — it is cached and
-  # rendered later in the run through LAST_SCAN_RESULT_SNAPSHOT — so a
-  # function-local rm cannot reclaim it, but the process-exit trap can.
-  new_scratch_dir __scratch
-  snapshot="$__scratch/snapshot"
-  jq --slurpfile result "$build_tmp" '. as $delta | $result[0] + {delta: $delta}' <<<"$delta_json" > "$snapshot"
-  rm -f "$build_tmp"
-  # A caller that records this function's status (`... || build_rc=$?`) runs
-  # it with errexit off, so any step above can fail and leave an empty or
-  # partial snapshot behind while the scan still exits 0. A scan that could
-  # not write its verdict did not produce one: say so and fail, rather than
-  # publishing a document nobody can decide from.
-  jq -e 'type == "object" and ((.audit_totals.critical | type) == "number")' "$snapshot" >/dev/null 2>&1 \
-    || die "cannot assemble the scan result document; this scan produced no verdict"
-  # Publishing is a replace of a SHARED path, so it gets the same treatment as
-  # every other one: stage beside the destination, then rename. A bare `cp`
-  # onto the live path leaves it truncated for as long as the copy takes, and
-  # `safe audit status` and the next scan's delta both read it.
-  publish_json_atomically "$snapshot" "$result_path" \
-    || die "cannot publish the scan result to $result_path"
-
+  # Callers recording the return code disable errexit. Require both outputs
+  # before publishing either artifact, even if the core silently exits zero.
+  SCAN_DEGRADED_TIERS=$("$CORE_EXE" "${args[@]}") || die "$failure"
+  [[ -s "$snapshot" && -s "$__scratch/summary" ]] || die "$failure"
+  publish_json_atomically "$sbom_src" "$sbom_path" || die "cannot publish the SBOM to $sbom_path"
+  publish_json_atomically "$snapshot" "$result_path" || die "cannot publish the scan result to $result_path"
   LAST_SCAN_RESULT_PATH="$result_path"
   LAST_SCAN_RESULT_SNAPSHOT="$snapshot"
-  write_scan_result_out "$snapshot"
-  # Rendered from the snapshot, addressed as the shared path: the numbers are
-  # this scan's, the path a human can open afterwards.
-  render_scan_summary "$snapshot" "$result_path"
+  write_scan_result_out "$snapshot" || return 1
+  cat "$__scratch/summary"
 }
 
 # --------------------------------------------------------------------------
@@ -4627,7 +4072,12 @@ scan_cache_replay() {
   local path="$SCAN_CACHE_DIR/$key.json"
   [[ -n "$key" && -r "$path" ]] || return 1
 
-  local ttl
+  # Validate, render and deliver exactly the same bytes across a cache refresh.
+  local ttl __replay snapshot
+  [[ -f "$path" && ! -L "$path" ]] || return 1
+  new_scratch_dir __replay || return 1
+  snapshot="$__replay/snapshot"
+  cp -- "$path" "$snapshot" || return 1
   ttl="$(scan_cache_ttl_seconds)" || return 1
 
   jq -e \
@@ -4654,18 +4104,20 @@ scan_cache_replay() {
       and ((.audit_totals.critical | type) == "number")
       and ((.ecosystem_audits | type) == "array")
       and ((.tool_status | type) == "object")
-  ' "$path" >/dev/null 2>&1 || return 1
+  ' "$snapshot" >/dev/null 2>&1 || return 1
 
   local age
-  age="$(jq -r '((now - ._cache.created_epoch) | floor)' "$path" 2>/dev/null || true)"
+  age="$(jq -r '((now - ._cache.created_epoch) | floor)' "$snapshot" 2>/dev/null || true)"
   [[ "$age" =~ ^[0-9]+$ ]] || return 1
 
+  render_scan_summary "$snapshot" "$path" > "$__replay/summary" 2>/dev/null || return 1
+  [[ -s "$__replay/summary" ]] || return 1
   printf '[safe audit] scan cache hit (%s old) — dependency evidence unchanged; --no-cache forces a fresh scan\n' \
     "$(scan_cache_human_age "$((10#$age))")"
   LAST_SCAN_RESULT_PATH="$path"
-  LAST_SCAN_RESULT_SNAPSHOT="$path"
-  write_scan_result_out "$path" || return 1
-  render_scan_summary "$path"
+  LAST_SCAN_RESULT_SNAPSHOT="$snapshot"
+  write_scan_result_out "$snapshot" || return 1
+  cat "$__replay/summary"
 }
 
 # Cache writes never fail a scan: a full result was already produced.

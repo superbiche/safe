@@ -28,6 +28,7 @@ export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) a
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$ROOT/tests/lib/safe-core.sh"
+safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/report-core" || exit 1
 SAFE_AUDIT="$(safe_test_front "$(safe_test_default_layout "$ROOT")")/safe-audit"
 # a copy of safe-audit that looks for its scanners in <dir> first (the programs read no PATH of the caller's)
 scan_layout() { safe_test_front "$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-$(basename "$1")" --probe-dir "$1")"; }

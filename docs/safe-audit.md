@@ -561,8 +561,15 @@ which scan's document it gets is whichever wrote last. Any caller that
 *decides* something from a scan (`safe install --project` does) must read its
 own copy instead. Single-target scans only.
 
-A scan that cannot assemble its result document fails with a non-zero exit and
-writes nothing to either path: exit 0 always comes with a complete document.
+The installed `safe-core scan-report` builds the JSON and text summary from
+the same scanner artifacts. Totals count each scanner observation. The list
+of findings keeps one entry per source, advisory ID, package and version.
+Per-root audit evidence remains available in `ecosystem_audits`.
+
+If assembly or rendering fails, the scan exits non-zero before replacing the
+daily SBOM, daily report or caller's copy. Cache replay validates and renders
+one private copy of the entry before announcing a hit. Unreadable entries
+fall back to a fresh scan.
 
 Full filesystem scan, including installed dependency trees:
 
