@@ -220,7 +220,7 @@ pruned_files="$(
   SAFE_AUDIT_DATA_DIR="$tmp/data-prune" \
   SAFE_TEST_AUDIT="$SAFE_AUDIT" \
   PROJECT_PATH="$project" \
-    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; find_source_files_pruned "$PROJECT_PATH" | tr "\0" "\n"'
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; gather_projects_from_source "$PROJECT_PATH" 1 source; printf "%s\n" "${CURRENT_SOURCE_FILES[@]}"'
 )"
 grep -q '/app/package-lock.json$' <<<"$pruned_files" || fail "pruned find missed app lockfile"
 if grep -q '/vendor/package-lock.json$' <<<"$pruned_files"; then
@@ -274,6 +274,45 @@ if grep -Fq "$project/vendor/package-lock.json" <<<"$discovery_verbose"; then
   fail "verbose discovery included ignored vendor lockfile"
 fi
 pass "verbose project discovery scope"
+
+# The exclusion for a nested clone is literal in the walk as well as in
+# Syft. The old find -path expression interpreted brackets in the clone's
+# name as a pattern and pruned its real sibling instead.
+literal="$tmp/literal"
+mkdir -p "$literal/.git" "$literal/clone[1]/.git" "$literal/clone1" "$literal/dir"$'\n'
+printf '{}\n' > "$literal/clone[1]/package-lock.json"
+printf '{}\n' > "$literal/clone1/package-lock.json"
+printf '{}\n' > "$literal/dir"$'\n/package.json'
+SAFE_TEST_AUDIT="$SAFE_AUDIT" FIXTURE="$literal" DEST="$tmp/literal-stage" \
+  bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
+    gather_stage_locally "$FIXTURE" "$DEST" source 0
+    [[ "${#CURRENT_LOCKFILES[@]}" == 1 && "${CURRENT_LOCKFILES[0]}" == "$FIXTURE/clone1/package-lock.json" ]]' || fail "nested clone discovery treated the path as a glob"
+[[ -f "$tmp/literal-stage/clone1/package-lock.json" && ! -e "$tmp/literal-stage/clone[1]" && -f "$tmp/literal-stage/dir"$'\n/package.json' ]] || fail "staging changed a literal directory name"
+pass "literal clone names and newlines survive discovery and staging"
+
+# Exercise the real collector with an incomplete core response even when
+# the caller captures statuses and disables errexit.
+for fault in silent partial failed trailing; do
+  if SAFE_TEST_AUDIT="$SAFE_AUDIT" FIXTURE="$literal" FAULT="$fault" \
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
+      broken_core() {
+        case "$FAULT" in
+          silent) return 0 ;;
+          partial) printf "lock\0unfinished" ;;
+          failed) printf "end\0"; return 3 ;;
+          trailing) printf "end\0trailing" ;;
+        esac
+      }
+      CORE_EXE=broken_core
+      set +e
+      gather_projects_from_source "$FIXTURE"
+    ' 2>"$tmp/discovery.err"; then
+    fail "accepted $fault discovery"
+  fi
+  grep -q 'project discovery failed' "$tmp/discovery.err" || fail "missing discovery failure diagnostic for $fault"
+done
+pass "an incomplete discovery cannot report an empty project"
+
 
 home_scan="$tmp/home-scan"
 mkdir -p "$home_scan/project/src" "$home_scan/project/node_modules/pkg" "$home_scan/random"
@@ -385,8 +424,8 @@ SAFE_AUDIT_DATA_DIR="$tmp/data-nested-derived" \
 SAFE_TEST_AUDIT="$SAFE_AUDIT" \
 NESTED_FIXTURE="$nested_fixture" \
   bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
-    while IFS= read -r -d "" n; do printf "nested %s\n" "${n#$NESTED_FIXTURE/}"; done < <(nested_repo_roots "$NESTED_FIXTURE")
     gather_projects_from_source "$NESTED_FIXTURE" 1 2>/dev/null
+    for n in "${CURRENT_NESTED_ROOTS[@]}"; do printf "nested %s\n" "${n#$NESTED_FIXTURE/}"; done
     for x in "${CURRENT_SYFT_EXCLUDES[@]}"; do printf "exclude %s\n" "$x"; done' > "$derived_report"
 grep -q 'nested vendor/' "$derived_report" && fail "a source-installed dependency under vendor/ was reported as a nested repository"
 grep -Fqx 'exclude ./vendor/source-copy' "$derived_report" && fail "a dependency under vendor/ became a syft exclude"
@@ -401,6 +440,8 @@ pass "repositories under derived directories are dependencies, not nested repos"
 # fragments are escaped; operator ignore patterns are globs and are not.
 mkdir -p "$nested_fixture/clone[1]/.git" "$nested_fixture/brace{a,b}/.git" \
   "$nested_fixture/bracea" "$nested_fixture/apps/web/build"
+mkdir -p "$nested_fixture/clone1"
+printf '{}\n' > "$nested_fixture/clone1/package-lock.json"
 printf '{"name":"cl1"}\n' > "$nested_fixture/clone[1]/package.json"
 printf '{"lockfileVersion":3}\n' > "$nested_fixture/clone[1]/package-lock.json"
 printf '{"name":"cl2"}\n' > "$nested_fixture/brace{a,b}/package.json"
@@ -560,7 +601,8 @@ for spelling_var in NESTED_SLASH_PLAIN NESTED_SLASH_TRAILING; do
   NESTED_FIXTURE="$nested_fixture" \
   SPELLING="$spelling" \
     bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
-      while IFS= read -r -d "" n; do printf "local %s\n" "${n#$NESTED_FIXTURE/}"; done < <(nested_repo_roots "$SPELLING")
+      gather_projects_from_source "$SPELLING" 1 2>/dev/null
+    for n in "${CURRENT_NESTED_ROOTS[@]}"; do printf "local %s\n" "${n#$NESTED_FIXTURE/}"; done
       { remote_scan_helper_script | sed -n "1,/^done < <(find_pruned_lockfiles)/p"
         printf "%s\n" "for n in \"\${nested_repos[@]}\"; do printf \"remote %s\n\" \"\${n#\$target/}\"; done"
         printf "%s\n" "for r in \"\${roots[@]}\"; do if [[ \"\$r\" == \"\$target\" ]]; then printf \"label .\n\"; else printf \"label %s\n\" \"\$(relative_to \"\$target\" \"\$r\")\"; fi; done"
@@ -617,6 +659,7 @@ NESTED_REMOTE_STAGE="$nested_remote_stage" \
 [[ -f "$nested_remote_stage/sub/package-lock.json" ]] || fail "remote staging dropped a submodule lockfile"
 [[ ! -e "$nested_remote_stage/.task/wt/package-lock.json" ]] || fail "remote staging copied a linked worktree"
 [[ ! -e "$nested_remote_stage/nested-clone/package-lock.json" ]] || fail "remote staging copied a nested clone"
+[[ -f "$nested_remote_stage/clone1/package-lock.json" && ! -e "$nested_remote_stage/clone[1]" ]] || fail "remote staging treated a clone path as a glob"
 pass "remote staging prunes nested repositories"
 
 # The remote SCAN helper discovers lockfiles with its own walk. Before this it
@@ -637,6 +680,8 @@ grep -qx 'lockfile sub/package-lock.json' "$nested_remote_lockfiles" || fail "re
 grep -q 'lockfile .task/wt/' "$nested_remote_lockfiles" && fail "remote scan walk read a linked worktree"
 grep -q 'lockfile nested-clone/' "$nested_remote_lockfiles" && fail "remote scan walk read a nested clone"
 grep -q 'lockfile vendor/' "$nested_remote_lockfiles" && fail "remote scan walk read a vendored lockfile"
+grep -Fqx 'lockfile clone1/package-lock.json' "$nested_remote_lockfiles" || fail "remote discovery dropped a clone's lookalike"
+grep -Fq 'lockfile clone[1]/' "$nested_remote_lockfiles" && fail "remote discovery treated a clone path as a glob"
 pass "remote scan lockfile walk prunes nested repositories and vendored trees"
 
 # Change E: remote direct scan discovers roots from lockfiles only, so an npm

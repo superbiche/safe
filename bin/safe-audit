@@ -504,7 +504,6 @@ declare -ar SAFE_AUDIT_CAPABILITY_NAMES=(
 declare -a MACHINE_TARGETS=()
 declare -A PROJECT_ECOSYSTEMS=()
 declare -A PROJECT_SCANNERS=()
-declare -a PROJECT_IGNORES=()
 LAST_SCAN_RESULT_PATH=""
 # Private, immutable copy of the document a scan just produced. The shared
 # per-day result file can be overwritten by a concurrent scan at any instant,
@@ -536,34 +535,7 @@ declare -a CURRENT_MANIFESTS=()
 declare -a CURRENT_PROJECT_ROOTS=()
 declare -a CURRENT_SOURCE_FILES=()
 declare -a CURRENT_SYFT_EXCLUDES=()
-
-declare -ar DEFAULT_DERIVED_EXCLUDES=(
-  .git
-  .hg
-  .svn
-  node_modules
-  vendor
-  .venv
-  venv
-  env
-  .tox
-  .nox
-  __pycache__
-  .pytest_cache
-  .mypy_cache
-  .ruff_cache
-  .cache
-  .parcel-cache
-  .turbo
-  .next
-  .nuxt
-  .vite
-  dist
-  build
-  out
-  coverage
-  target
-)
+declare -a CURRENT_NESTED_ROOTS=()
 
 err()  { printf '\033[31msafe audit:\033[0m %s\n' "$*" >&2; }
 warn() { printf '\033[33msafe audit:\033[0m %s\n' "$*" >&2; }
@@ -1597,7 +1569,6 @@ path_abs() {
 }
 
 reset_project_config() {
-  PROJECT_IGNORES=()
   PROJECT_ECOSYSTEMS=(
     [npm]=""
     [python]=""
@@ -1644,202 +1615,8 @@ parse_project_config() {
           PROJECT_SCANNERS["$key"]="$value"
         fi
         ;;
-      ignore)
-        if [[ "$line" =~ ^-[[:space:]]*(.+)$ ]]; then
-          PROJECT_IGNORES+=("${BASH_REMATCH[1]}")
-        fi
-        ;;
     esac
   done <"$config"
-}
-
-lockfile_ecosystem() {
-  local file
-  file=$(basename "$1")
-  case "$file" in
-    package-lock.json|npm-shrinkwrap.json|pnpm-lock.yaml|yarn.lock|bun.lock|bun.lockb) echo "npm" ;;
-    uv.lock|poetry.lock|Pipfile.lock) echo "python" ;;
-    composer.lock) echo "php" ;;
-    Cargo.lock) echo "rust" ;;
-    go.sum) echo "go" ;;
-    pom.xml|gradle.lockfile) echo "java" ;;
-    *) echo "unknown" ;;
-  esac
-}
-
-manifest_matches() {
-  local base
-  base=$(basename "$1")
-  case "$base" in
-    package.json|package-lock.json|npm-shrinkwrap.json|pnpm-lock.yaml|yarn.lock|bun.lock|bun.lockb|uv.lock|poetry.lock|Pipfile.lock|pyproject.toml|requirements*.txt|composer.json|composer.lock|Cargo.toml|Cargo.lock|go.mod|go.sum|pom.xml|gradle.lockfile|build.gradle|build.gradle.kts|.safe-audit)
-      return 0
-      ;;
-    *)
-      return 1
-      ;;
-  esac
-}
-
-lockfile_matches() {
-  local base
-  base=$(basename "$1")
-  case "$base" in
-    package-lock.json|npm-shrinkwrap.json|pnpm-lock.yaml|yarn.lock|bun.lock|bun.lockb|uv.lock|poetry.lock|Pipfile.lock|composer.lock|Cargo.lock|go.sum|pom.xml|gradle.lockfile)
-      return 0
-      ;;
-    *)
-      return 1
-      ;;
-  esac
-}
-
-project_root_manifest_matches() {
-  local base
-  base=$(basename "$1")
-  case "$base" in
-    .safe-audit|package.json|package-lock.json|pnpm-lock.yaml|yarn.lock|bun.lock|bun.lockb|uv.lock|poetry.lock|Pipfile.lock|pyproject.toml|requirements*.txt|composer.json|composer.lock|Cargo.toml|Cargo.lock|go.mod|go.sum|pom.xml|gradle.lockfile|build.gradle|build.gradle.kts)
-      return 0
-      ;;
-    *)
-      return 1
-      ;;
-  esac
-}
-
-source_file_matches() {
-  local base ext
-  base=$(basename "$1")
-  manifest_matches "$1" && return 0
-  case "$base" in
-    Dockerfile|Containerfile|Makefile|GNUmakefile|Gemfile|Rakefile|Procfile|Brewfile|Justfile|Taskfile.yml|Taskfile.yaml|Jenkinsfile|Vagrantfile|.envrc|.npmrc|.yarnrc|.yarnrc.yml|.pypirc|.gitignore|.dockerignore|.editorconfig)
-      return 0
-      ;;
-  esac
-  ext="${base##*.}"
-  case "$ext" in
-    sh|bash|zsh|fish|ps1|psm1|bat|cmd|js|mjs|cjs|jsx|ts|tsx|mts|cts|py|pyw|rb|php|go|rs|java|kt|kts|scala|c|cc|cpp|cxx|h|hh|hpp|cs|swift|m|mm|lua|pl|pm|r|R|dart|ex|exs|erl|hrl|clj|cljs|fs|fsx|sql|graphql|gql|html|htm|css|scss|sass|less|json|jsonc|json5|yaml|yml|toml|ini|cfg|conf|properties|xml|lock|md|mdx|rst|txt)
-      return 0
-      ;;
-    *)
-      return 1
-      ;;
-  esac
-}
-
-path_matches_patterns() {
-  local rel="$1"
-  shift || true
-  local pattern
-  for pattern in "$@"; do
-    [[ -z "$pattern" ]] && continue
-    if [[ "$rel" == $pattern || "$rel" == */$pattern || "$rel" == $pattern/* || "$rel" == */$pattern/* ]]; then
-      return 0
-    fi
-  done
-  return 1
-}
-
-path_matches_ignore() {
-  local rel="$1"
-  path_matches_patterns "$rel" "${PROJECT_IGNORES[@]}"
-}
-
-path_matches_default_exclude() {
-  local rel="$1"
-  path_matches_patterns "$rel" "${DEFAULT_DERIVED_EXCLUDES[@]}"
-}
-
-# Syft rejects ANY exclusion pattern that does not begin with './', '*/', or
-# '**/' — and the rejection kills the whole scan, so one unprefixed pattern
-# cost the target its entire SBOM (grype then scanned an empty document).
-# Emission composes each authored pattern with the .safe-audit's own location,
-# which stays ANCHORED to the source root: a '**/' in front of a nested
-# config's directory would move the any-depth wildcard BEFORE that directory,
-# excluding lookalikes outside the config's scope (other/cfg/ignored) while
-# missing deeper names inside it (cfg/deep/ignored). Discovery already scopes
-# a nested config's ignores to its directory subtree, so the emission does too.
-#
-# The authored pattern's own shape survives, preserving valid Syft prefixes:
-# - bare `name` — discovery prunes it at any depth under the config
-#   (-name), so the descendant wildcard goes BETWEEN the escaped prefix and
-#   the name: `./cfg/**/name` for a nested config, `**/name` for the root
-#   config. Never narrowed to './', or the SBOM would re-import trees the
-#   rest of the audit refuses.
-# - `./name` — explicitly rooted: stays at the config directory's root
-#   (`./cfg/name`; for the root config `./name`, exactly the form Syft has
-#   always accepted — never broadened to any-depth).
-# - `*/name` — one level below the config's root, as authored (nested:
-#   `./cfg/*/name`).
-# - `**/name` — explicitly any-depth under the config's directory.
-#
-# A nested repository root is an exact discovered path, so it is anchored
-# with './' and its glob metacharacters are escaped: unescaped, a directory
-# literally named `clone[1]` is a character class matching `clone1`, and
-# `clone{a,b}` is brace alternation matching `clonea` — the nested repo
-# re-enters the SBOM discovery just pruned. The operator-authored pattern is
-# a glob and is passed through unescaped; only filesystem-derived fragments
-# are escaped.
-#
-# The generated remote helper ships its own copies of this escaping, the
-# composition and of the emission shapes (it runs standalone on a remote
-# host). They must stay in sync; the remote-parity case in
-# tests/audit/smoke.sh guards that.
-syft_glob_escape() {
-  local s="$1"
-  s="${s//\\/\\\\}"
-  s="${s//\*/\\*}"
-  s="${s//\?/\\?}"
-  s="${s//\[/\\[}"
-  s="${s//\]/\\]}"
-  s="${s//\{/\\{}"
-  s="${s//\}/\\\}}"
-  printf '%s' "$s"
-}
-
-# Compose one Syft exclusion from an authored ignore pattern and the escaped
-# source-root-relative prefix of the .safe-audit that authored it. Prints the
-# composed pattern; fails (non-zero) on a pattern that is dead after
-# normalization.
-syft_compose_exclude() {
-  local rel_prefix="$1" pattern="$2" anchored
-  case "$pattern" in
-    ./*)    pattern="${pattern#./}"; anchored="./" ;;
-    '**/'*) anchored="" ;;
-    '*/'*)  anchored="" ;;
-    */*)    anchored="./" ;;
-    *)      anchored="**/" ;;
-  esac
-  [[ -n "$pattern" ]] || return 1
-  if [[ -n "$rel_prefix" ]]; then
-    # './' is already carried by the anchored prefix itself.
-    [[ "$anchored" == "./" ]] && anchored=""
-    printf './%s%s%s' "$rel_prefix" "$anchored" "$pattern"
-  else
-    printf '%s%s' "$anchored" "$pattern"
-  fi
-}
-
-append_syft_excludes_for_config() {
-  local source_abs="$1" config="$2"
-  [[ -f "$config" ]] || return 0
-  local root rel_prefix pattern exclude
-  root=$(dirname "$config")
-  rel_prefix=$(relative_to "$source_abs" "$root")
-  [[ "$rel_prefix" == "." ]] && rel_prefix=""
-  [[ -n "$rel_prefix" ]] && rel_prefix="${rel_prefix%/}/"
-  rel_prefix=$(syft_glob_escape "$rel_prefix")
-
-  parse_project_config "$config"
-  for pattern in "${PROJECT_IGNORES[@]}"; do
-    [[ -z "$pattern" ]] && continue
-    # The same trailing-slash spelling the find-side prune normalizes
-    # (find_source_files_pruned); an empty result is a dead pattern there
-    # and is dead here too.
-    pattern="${pattern%/}"
-    exclude=$(syft_compose_exclude "$rel_prefix" "$pattern") || continue
-    CURRENT_SYFT_EXCLUDES+=("$exclude")
-    CURRENT_SYFT_EXCLUDES+=("$exclude/**")
-  done
 }
 
 syft_exclude_args_for_current_scan() {
@@ -1849,216 +1626,27 @@ syft_exclude_args_for_current_scan() {
   done
 }
 
-# Repository roots nested INSIDE the scan target, NUL-separated, absolute.
-#
-# A linked git worktree (`.task/wt/.git` is a file reading
-# `gitdir: <repo>/.git/worktrees/wt`) or a nested independent clone is a second
-# full copy of a codebase living under the target. Auditing it as part of the
-# target multiplies every finding by the number of copies: on a Laravel + pnpm
-# project with 11 worktrees under `.task/`, discovery found 4356 packages and
-# 72 CVE criticals where 6 were real, and the install gate refused on "92
-# critical finding(s)" that were 12 renderings of the same 6 (1.58.0).
-#
-# The rule is ANCESTRY, not "carries a .git": `machine-audit` runs this same
-# discovery over a scan root holding many independent repos side by side, and a
-# flat "has .git" test would empty that scan. A directory is pruned only when
-# some ancestor of it, at or below the target (the target itself included),
-# also carries a `.git` entry — i.e. it is a repository inside a repository.
-#
-# Git SUBMODULES are KEPT. Their `.git` file points into `/.git/modules/`, they
-# are part of the parent's build, their lockfiles are the parent's dependencies,
-# and they were audited before this prune existed.
-#
-# The search does NOT descend derived directories (vendor/, node_modules/,
-# build/, ...). A repository found there is not a second copy of the project —
-# it is one of the project's dependencies, fetched as a source checkout
-# (`composer install --prefer-source`, a CMake `build/_deps/` fetch). `source`
-# and `deps` scans already skip those trees by the ordinary derived-directory
-# rule, and `--full` exists precisely to catalog installed trees, so excluding
-# them from the SBOM would hide real dependencies. Deliberate boundary.
-nested_repo_roots() {
-  local source_abs="$1"
-  # Callers reach here through path_abs, which normalizes; a direct caller may
-  # not, and every comparison below is against "$source_abs" or "$source_abs"/*.
-  source_abs="${source_abs%/}"
-  [[ -n "$source_abs" ]] || source_abs="/"
-  local -a find_args=("$source_abs" "-mindepth" "1")
-  local pattern first=1
-
-  # The derived-directory prune set MINUS `.git`: `.git` is exactly what this
-  # walk is looking for, so pruning it by name would find nothing at all.
-  find_args+=("(")
-  for pattern in "${DEFAULT_DERIVED_EXCLUDES[@]}"; do
-    [[ -z "$pattern" || "$pattern" == ".git" ]] && continue
-    [[ "$first" == "1" ]] || find_args+=("-o")
-    find_args+=("-name" "$pattern")
-    first=0
-  done
-  if [[ "$first" == "0" ]]; then
-    find_args+=(")" "-prune" "-o")
-  else
-    find_args=("$source_abs" "-mindepth" "1")
-  fi
-  find_args+=("-name" ".git" "-print0" "-prune")
-
-  local git_entry dir gitdir_line
-  local -A carriers=()
-  local -a candidates=()
-  while IFS= read -r -d '' git_entry; do
-    dir=$(dirname "$git_entry")
-    carriers["$dir"]=1
-    # A submodule is not a nested repository for this purpose.
-    if [[ -f "$git_entry" ]]; then
-      gitdir_line=$(LC_ALL=C sed -n '1p' -- "$git_entry" 2>/dev/null || true)
-      if [[ "$gitdir_line" == *"/.git/modules/"* ]]; then
-        continue
-      fi
-    fi
-    candidates+=("$dir")
-  done < <(find "${find_args[@]}" 2>/dev/null)
-
-  [[ "${#candidates[@]}" -gt 0 ]] || return 0
-  [[ -e "$source_abs/.git" ]] && carriers["$source_abs"]=1
-
-  local candidate probe
-  for candidate in "${candidates[@]}"; do
-    probe=$(dirname "$candidate")
-    while [[ "$probe" == "$source_abs" || "$probe" == "$source_abs"/* ]]; do
-      if [[ -n "${carriers[$probe]:-}" ]]; then
-        printf '%s\0' "$candidate"
-        break
-      fi
-      [[ "$probe" == "$source_abs" ]] && break
-      probe=$(dirname "$probe")
-    done
-  done
-}
-
-find_source_files_pruned() {
-  local source_abs="$1"
-  local root_config="$source_abs/.safe-audit"
-  local root_ignores=()
-  root_ignores=("${DEFAULT_DERIVED_EXCLUDES[@]}")
-  if [[ -f "$root_config" ]]; then
-    parse_project_config "$root_config"
-    root_ignores+=("${PROJECT_IGNORES[@]}")
-  fi
-
-  local -a nested=()
-  mapfile -d '' -t nested < <(nested_repo_roots "$source_abs")
-
-  local find_args=("$source_abs")
-  local pattern clean_pattern first=1
-  find_args+=("(")
-  for pattern in "${root_ignores[@]}"; do
-    [[ -z "$pattern" ]] && continue
-    clean_pattern="${pattern#./}"
-    clean_pattern="${clean_pattern%/}"
-    [[ "$first" == "1" ]] || find_args+=("-o")
-    if [[ "$clean_pattern" == */* ]]; then
-      find_args+=("-path" "$source_abs/$clean_pattern" "-o" "-path" "$source_abs/$clean_pattern/*")
-    else
-      find_args+=("-name" "$clean_pattern" "-o" "-path" "$source_abs/$clean_pattern" "-o" "-path" "$source_abs/$clean_pattern/*")
-    fi
-    first=0
-  done
-  for pattern in "${nested[@]}"; do
-    [[ -n "$pattern" ]] || continue
-    [[ "$first" == "1" ]] || find_args+=("-o")
-    find_args+=("-path" "$pattern" "-o" "-path" "$pattern/*")
-    first=0
-  done
-  if [[ "$first" == "0" ]]; then
-    find_args+=(")" "-prune" "-o")
-  else
-    find_args=("$source_abs")
-  fi
-
-  find "${find_args[@]}" -type f -print0 2>/dev/null
-}
-
-nearest_project_config() {
-  local start="$1" stop="$2"
-  local dir="$start"
-  while [[ "$dir" == "$stop"* || "$dir" == "$SAFE_ROOT_HOME"* ]]; do
-    if [[ -f "$dir/.safe-audit" ]]; then
-      printf '%s\n' "$dir/.safe-audit"
-      return 0
-    fi
-    [[ "$dir" == "/" || "$dir" == "$SAFE_ROOT_HOME" || "$dir" == "$stop" ]] && break
-    dir=$(dirname "$dir")
-  done
-  return 1
-}
-
-file_ignored_by_nearest_project_config() {
-  local source_abs="$1" file="$2"
-  local project_cfg root rel
-  project_cfg=$(nearest_project_config "$(dirname "$file")" "$source_abs" || true)
-  [[ -n "$project_cfg" ]] || return 1
-  root=$(dirname "$project_cfg")
-  parse_project_config "$project_cfg"
-  rel=$(relative_to "$root" "$file")
-  path_matches_ignore "$rel"
-}
-
-file_under_current_project_roots() {
-  local file="$1" root
-  for root in "${CURRENT_PROJECT_ROOTS[@]}"; do
-    if [[ "$file" == "$root" || "$file" == "$root"/* ]]; then
-      return 0
-    fi
-  done
-  return 1
-}
-
-collect_current_source_files() {
-  local source="$1" scan_mode="${2:-source}"
-  local source_abs
-  source_abs=$(path_abs "$source")
-  CURRENT_SOURCE_FILES=()
-
-  case "$scan_mode" in
-    deps)
-      CURRENT_SOURCE_FILES=("${CURRENT_MANIFESTS[@]}")
-      ;;
-    source)
-      local file
-      while IFS= read -r -d '' file; do
-        file_under_current_project_roots "$file" || continue
-        source_file_matches "$file" || continue
-        if file_ignored_by_nearest_project_config "$source_abs" "$file"; then
-          continue
-        fi
-        CURRENT_SOURCE_FILES+=("$file")
-      done < <(find_source_files_pruned "$source_abs")
-      ;;
-    full)
-      CURRENT_SOURCE_FILES=()
-      ;;
-    *)
-      die "unknown scan mode: $scan_mode"
-      ;;
-  esac
-
-  vinfo "source collection: mode=$scan_mode files=${#CURRENT_SOURCE_FILES[@]}"
-  verbose_paths "source file" "${CURRENT_SOURCE_FILES[@]}"
-}
-
 gather_scan_stage_from_current_files() {
   local source="$1" stage="$2" scan_mode="${3:-source}"
   local source_abs
   source_abs=$(path_abs "$source")
   mkdir -p "$stage"
-  collect_current_source_files "$source_abs" "$scan_mode"
+  if [[ "$scan_mode" == deps ]]; then
+    CURRENT_SOURCE_FILES=("${CURRENT_MANIFESTS[@]}")
+  fi
+  vinfo "source collection: mode=$scan_mode files=${#CURRENT_SOURCE_FILES[@]}"
+  verbose_paths "source file" "${CURRENT_SOURCE_FILES[@]}"
 
-  local file rel file_list
-  file_list=$(safe_scratch_ensure; mktemp)
-  for file in "${CURRENT_SOURCE_FILES[@]}"; do
-    [[ -f "$file" ]] || continue
-    rel=$(relative_to "$source_abs" "$file")
-    printf './%s\0' "$rel" >> "$file_list"
-  done
+  # Discovery has already supplied absolute paths below this target. Avoid
+  # running realpath per file and losing trailing newlines in substitution.
+  local file file_list
+  file_list=$(safe_scratch_ensure; mktemp) || die "cannot create staging list"
+  {
+    for file in "${CURRENT_SOURCE_FILES[@]}"; do
+      [[ -f "$file" && ! -L "$file" ]] || continue
+      printf './%s\0' "${file#"${source_abs%/}/"}" || die "cannot write staging list"
+    done
+  } > "$file_list" || die "cannot write staging list"
 
   if [[ -s "$file_list" ]]; then
     (cd "$source_abs" && tar --null -T "$file_list" -czf - 2>/dev/null) | tar -xzf - -C "$stage" 2>/dev/null || true
@@ -2074,15 +1662,7 @@ gather_stage_locally() {
   local source_abs
   source_abs=$(path_abs "$source")
   vinfo "local staging: source=$(printf '%q' "$source_abs") stage=$(printf '%q' "$stage") mode=$scan_mode"
-  if ! gather_projects_from_source "$source_abs" "$allow_source_fallback"; then
-    warn "bounded project discovery failed for $source; falling back to manifest staging"
-    (
-      cd "$source_abs"
-      find_source_files_pruned "$source_abs" | while IFS= read -r -d '' f; do f="./$(relative_to "$source_abs" "$f")"; manifest_matches "$f" && printf '%s\0' "$f"; done | tar --null -T - -czf - 2>/dev/null
-    ) | tar -xzf - -C "$stage" 2>/dev/null || true
-    return 0
-  fi
-
+  gather_projects_from_source "$source_abs" "$allow_source_fallback" "$scan_mode"
   gather_scan_stage_from_current_files "$source_abs" "$stage" "$scan_mode"
 }
 
@@ -2121,85 +1701,52 @@ gather_stage_remotely() {
   fi
 }
 
+# Consume the core's complete NUL-framed inventory. The private file lets
+# us check its exit status before accepting any of its output, even where
+# the caller has disabled errexit.
 gather_projects_from_source() {
-  local source="$1" allow_source_fallback="${2:-1}"
-  local source_abs
-  source_abs=$(path_abs "$source")
+  local source="$1" allow_source_fallback="${2:-1}" mode="${3:-deps}"
+  local source_abs scratch kind value complete=0
+  local failure="project discovery failed; this scan produced no verdict"
+  source_abs=$(path_abs "$source") || die "$failure"
   vinfo "project discovery: source=$(printf '%q' "$source_abs") fallback=$allow_source_fallback"
   CURRENT_LOCKFILES=()
   CURRENT_MANIFESTS=()
   CURRENT_PROJECT_ROOTS=()
   CURRENT_SOURCE_FILES=()
   CURRENT_SYFT_EXCLUDES=()
-  declare -A seen_roots=()
-
-  add_discovered_root() {
-    local root="$1"
-    [[ -n "$root" ]] || return 0
-    if [[ -z "${seen_roots[$root]:-}" ]]; then
-      seen_roots["$root"]=1
-      CURRENT_PROJECT_ROOTS+=("$root")
+  CURRENT_NESTED_ROOTS=()
+  new_scratch_dir scratch || die "$failure"
+  "$CORE_EXE" scan-discover "$source_abs" "$SAFE_ROOT_HOME" "$mode" "$allow_source_fallback" \
+    > "$scratch/inventory" || die "$failure"
+  while IFS= read -r -d '' kind; do
+    (( complete == 0 )) || die "$failure"
+    if [[ "$kind" == end ]]; then
+      complete=1
+      continue
     fi
-  }
-
-  # Nested repositories are pruned from every walk below by
-  # find_source_files_pruned; syft walks the tree itself, so `--full` SBOMs
-  # need the same roots handed to it as excludes or the SBOM re-imports the
-  # packages discovery just refused.
-  local -a nested_roots=()
-  mapfile -d '' -t nested_roots < <(nested_repo_roots "$source_abs")
-  local nested_root nested_rel
-  for nested_root in "${nested_roots[@]}"; do
-    [[ -n "$nested_root" ]] || continue
-    nested_rel=$(relative_to "$source_abs" "$nested_root")
-    [[ -n "$nested_rel" && "$nested_rel" != "." ]] || continue
-    nested_rel=$(syft_glob_escape "$nested_rel")
-    CURRENT_SYFT_EXCLUDES+=("./$nested_rel")
-    CURRENT_SYFT_EXCLUDES+=("./$nested_rel/**")
-  done
-
-  local cfg
-  while IFS= read -r -d '' cfg; do
-    append_syft_excludes_for_config "$source_abs" "$cfg"
-  done < <(find_source_files_pruned "$source_abs" | while IFS= read -r -d '' f; do [[ "$(basename "$f")" == ".safe-audit" ]] && printf '%s\0' "$f"; done)
-
-  local file rel project_cfg root
-  while IFS= read -r -d '' file; do
-    manifest_matches "$file" || continue
-    project_cfg=$(nearest_project_config "$(dirname "$file")" "$source_abs" || true)
-    if [[ -n "$project_cfg" ]]; then
-      root=$(dirname "$project_cfg")
-      parse_project_config "$project_cfg"
-      rel=$(relative_to "$root" "$file")
-      if path_matches_ignore "$rel"; then
-        continue
-      fi
-    else
-      root=$(dirname "$file")
-      rel=$(relative_to "$source_abs" "$file")
-    fi
-    CURRENT_MANIFESTS+=("$file")
-    if project_root_manifest_matches "$file"; then
-      add_discovered_root "$root"
-    fi
-    if lockfile_matches "$file"; then
-        CURRENT_LOCKFILES+=("$file")
-    fi
-  done < <(find_source_files_pruned "$source_abs")
-
-  if [[ "${#CURRENT_PROJECT_ROOTS[@]}" -eq 0 && "$allow_source_fallback" == "1" ]]; then
-    CURRENT_PROJECT_ROOTS=("$source_abs")
-  fi
+    IFS= read -r -d '' value && [[ -n "$value" ]] || die "$failure"
+    case "$kind" in
+      nested) CURRENT_NESTED_ROOTS+=("$value") ;;
+      exclude) CURRENT_SYFT_EXCLUDES+=("$value") ;;
+      root) CURRENT_PROJECT_ROOTS+=("$value") ;;
+      manifest) CURRENT_MANIFESTS+=("$value") ;;
+      lock) CURRENT_LOCKFILES+=("$value") ;;
+      source) CURRENT_SOURCE_FILES+=("$value") ;;
+      *) die "$failure" ;;
+    esac
+  done < "$scratch/inventory"
+  [[ "$complete" == 1 && -z "$kind" ]] || die "$failure"
 
   # A silent prune reads as a scanner that lost packages. Say it once at normal
   # verbosity so the DELTA it produces (-3990 packages, on the project that
   # motivated this) is legible without --verbose.
-  if [[ "${#nested_roots[@]}" -gt 0 ]]; then
-    info "discovery: skipped ${#nested_roots[@]} nested repositories (worktrees or clones); --verbose lists them"
+  if [[ "${#CURRENT_NESTED_ROOTS[@]}" -gt 0 ]]; then
+    info "discovery: skipped ${#CURRENT_NESTED_ROOTS[@]} nested repositories (worktrees or clones); --verbose lists them"
   fi
 
-  vinfo "project discovery: manifests=${#CURRENT_MANIFESTS[@]} lockfiles=${#CURRENT_LOCKFILES[@]} project_roots=${#CURRENT_PROJECT_ROOTS[@]} syft_excludes=${#CURRENT_SYFT_EXCLUDES[@]} nested_repos=${#nested_roots[@]}"
-  verbose_paths "nested repo (skipped)" "${nested_roots[@]}"
+  vinfo "project discovery: manifests=${#CURRENT_MANIFESTS[@]} lockfiles=${#CURRENT_LOCKFILES[@]} project_roots=${#CURRENT_PROJECT_ROOTS[@]} syft_excludes=${#CURRENT_SYFT_EXCLUDES[@]} nested_repos=${#CURRENT_NESTED_ROOTS[@]}"
+  verbose_paths "nested repo (skipped)" "${CURRENT_NESTED_ROOTS[@]}"
   verbose_paths "project root" "${CURRENT_PROJECT_ROOTS[@]}"
   verbose_paths "lockfile" "${CURRENT_LOCKFILES[@]}"
   verbose_paths "manifest" "${CURRENT_MANIFESTS[@]}"
@@ -3431,7 +2978,7 @@ scan_source_into_result() {
   SCAN_PRIVATE_NPM_LOCK_MAP=()
   SCAN_PRIVATE_NPM_DIR_MAP=()
   SCAN_PRIVATE_NPM_UNFILTERABLE=()
-  gather_projects_from_source "$source" "$allow_source_fallback"
+  gather_projects_from_source "$source" "$allow_source_fallback" "$scan_mode"
 
   local filter_scratch=""
   if (( SCAN_FILTER_PRIVATE_NPM )); then
@@ -3543,7 +3090,7 @@ scan_source_into_result() {
 scan_source_with_external_sbom_into_result() {
   local machine="$1" source="$2" original_target="$3" strategy="$4" sbom_src="$5" scan_mode="${6:-source}" allow_source_fallback="${7:-1}"
   vinfo "$machine: scan source=$(printf '%q' "$source") target=$(printf '%q' "$original_target") strategy=$strategy mode=$scan_mode external_sbom=$(printf '%q' "$sbom_src")"
-  gather_projects_from_source "$source" "$allow_source_fallback"
+  gather_projects_from_source "$source" "$allow_source_fallback" "$scan_mode"
 
   local scratch osv_json grype_json audits_tmp source_scan_tmp local_machine
   local_machine=$(detect_local_machine_name)
@@ -3615,7 +3162,7 @@ trim() {
 }
 
 # Nested-repository pruning, standalone: a helper script cannot call the
-# functions in bin/safe-audit. Same rule as nested_repo_roots there — a
+# functions in bin/safe-audit. Same rule as internal/discovery — a
 # directory carrying `.git` is skipped only when an ancestor at or below the
 # target also carries one (so a scan root full of independent repos survives),
 # and submodules (`gitdir:` into `/.git/modules/`) are kept.
@@ -3677,9 +3224,8 @@ remote_nested_repo_roots() {
 declare -a nested_repos=()
 mapfile -d '' -t nested_repos < <(remote_nested_repo_roots "$target")
 
-# Copy of the orchestrator's syft_glob_escape and syft_compose_exclude: this
-# heredoc is generated, single-quoted, and shipped to run standalone on a
-# remote host, so it cannot call the orchestrator's helpers. Syft rejects any
+# The standalone SSH script mirrors internal/discovery's exclusion rules.
+# Syft rejects any
 # exclusion pattern not beginning with './', '*/', or '**/' — and the
 # rejection kills the whole scan — so every pattern below carries a valid
 # prefix, and filesystem-derived fragments are escaped so a directory
@@ -4789,7 +4335,9 @@ find_pruned_lockfiles() {
   done
   for nested in "${nested_repos[@]}"; do
     [[ -n "$nested" ]] || continue
-    args+=(-o -path "$nested" -o -path "$nested/*")
+    # find -path takes a glob. Escape this literal path before pruning.
+    nested=$(syft_glob_escape "$nested")
+    args+=(-o -path "$nested")
   done
   args+=(")" -prune -o -type f "(" \
     -name 'package-lock.json' -o -name 'pnpm-lock.yaml' -o -name 'yarn.lock' \
@@ -5093,11 +4641,11 @@ stage_nested_repo_roots() {
     while [[ "$probe" == */* ]]; do
       probe="${probe%/*}"
       if [[ -n "${carriers[$probe]:-}" ]]; then
-        printf '%s\n' "$candidate"
+        printf '%s\0' "$candidate"
         continue 2
       fi
     done
-    [[ -n "${carriers[.]:-}" ]] && printf '%s\n' "$candidate"
+    [[ -n "${carriers[.]:-}" ]] && printf '%s\0' "$candidate"
   done
 }
 
@@ -5130,13 +4678,20 @@ find_git_entries() {
   \) -prune -o -name '.git' -print0 -prune 2>/dev/null
 }
 
-while IFS= read -r nested_rel; do
-  [[ -n "$nested_rel" ]] || continue
-  ignores+=("$nested_rel")
-done < <(stage_nested_repo_roots)
+# Keep filesystem paths separate from authored ignore globs.
+mapfile -d '' -t nested_paths < <(stage_nested_repo_roots)
+
+in_nested_repository() {
+  local rel="${1#./}" nested
+  for nested in "${nested_paths[@]}"; do
+    [[ "$rel" == "$nested" || "$rel" == "$nested"/* ]] && return 0
+  done
+  return 1
+}
 
 if [[ "$scan_mode" != "full" ]]; then
   while IFS= read -r -d '' cfg; do
+    in_nested_repository "$cfg" && continue
     root=$(dirname "$cfg")
     rel_prefix="${root#./}"
     [[ "$rel_prefix" == "." ]] && rel_prefix=""
@@ -5158,6 +4713,7 @@ if [[ "$scan_mode" != "full" ]]; then
 fi
 
 matches_ignore() {
+  in_nested_repository "$1" && return 0
   local rel="${1#./}" pattern
   for pattern in "${ignores[@]}"; do
     if [[ "$rel" == $pattern || "$rel" == */$pattern || "$rel" == $pattern/* || "$rel" == */$pattern/* ]]; then

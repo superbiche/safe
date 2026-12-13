@@ -183,6 +183,29 @@ from `osv-scanner` and marked `partial` rather than sent out, and the result doc
 `private_npm_filter: {"filtered": <bool>, "omitted": <int>}` under a cache key distinct from
 unfiltered scans. Without `--filter-private-npm`, `repo-audit` behaves unchanged.
 
+### Project discovery
+
+`safe-core scan-discover` walks the local target once, including when that
+target is a tree staged from another machine. It lists regular files and
+does not descend through directory symlinks. Each manifest belongs to the
+nearest enclosing `.safe-audit` directory within the target, or to its own
+directory if there is no configuration. A root appears once even when it
+has several manifests. An `npm-shrinkwrap.json` contributes lockfile
+evidence but does not establish a project root on its own.
+
+Dependency staging uses the manifests. Source staging also includes
+recognized first-party files under the discovered roots, even if a file
+appeared before its project's manifest. A target with no project markers
+can supply its own fallback root for an explicit scan. The default machine
+scan keeps unrelated files outside its scope.
+
+The auditor accepts the inventory only after the core finishes successfully
+and sends its final record. An incomplete inventory stops the scan before
+cache lookup or report publication. Standalone SSH helpers still perform
+their own discovery on the remote host. The direct SSH helper derives its
+roots from lockfiles, so lockless workspace members have no separate row
+on that path.
+
 ### Nested repositories
 
 A repository nested inside the target is skipped: linked git worktrees (a `.git`

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe audit` now discovers local project roots, manifests, lockfiles, source files and Syft exclusions in one Go walk. Failed or incomplete discovery stops the scan before it can return an empty inventory.
+- Local discovery, remote lockfile discovery and remote source staging treat nested repository names literally. A nested clone named `clone[1]` no longer hides a sibling named `clone1`.
 - `safe audit` now normalizes local ecosystem results and checks npm workspace coverage in Go. Invalid npm counts are reported as scanner errors. Distinct roots such as `packages/one` and `packages_one` keep their own results, and a missing root result stops report assembly.
 - The standalone SSH helper now records scanner errors even when the scanner left stderr empty.
 - `safe audit` now manages its dependency scan cache in Go. Existing schema 4 entries keep their 24-hour lifetime. Replay rechecks report identity and scanner coverage, and a malformed entry triggers a fresh scan.

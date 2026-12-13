@@ -30,7 +30,14 @@ checks scanner coverage for projected npm lockfiles and renders the
 audit-only project summary. The npm project lane uses the same count
 and coverage rules for its report.
 
-On the producer side, `safe-core audit-normalize` reads finished npm,
+On the producer side, `safe-core scan-discover` walks a local or staged
+tree once. It groups manifests and lockfiles by project, selects files
+for source staging, and composes Syft exclusions. The auditor receives
+NUL-delimited paths and checks the final record before using any list.
+The standalone SSH helpers keep their own walks for remote machines
+without `safe-core`.
+
+`safe-core audit-normalize` reads finished npm,
 Composer, Cargo, pip and govulncheck output. `audit-rows` labels each
 root's records and `audit-workspaces` checks the root count and npm
 member coverage. The standalone SSH helper retains its Bash and jq
