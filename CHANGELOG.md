@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe doctor` and `safe doctor --json` work again with jq 1.7. The environment fields and JSON schema are unchanged.
+
 ## 1.81.0 - 2026-12-12
 
 - Upgrading requires no configuration change on machines with a compatible system Go. Hosts with an older compiler can use the local pin below.

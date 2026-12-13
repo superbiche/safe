@@ -2514,7 +2514,7 @@ doctor_payload_json() {
           composer: $eco_composer
         }
       },
-      environment: $environment_inputs + {
+      environment: ($environment_inputs + {
         safe_core: {
           version_matches: $safe_core_version_matches,
           warning: (if $safe_core_warning == "" then null else $safe_core_warning end)
@@ -2558,7 +2558,7 @@ doctor_payload_json() {
           token_env_ignored: true,
           vault_mapping_present: $socket_vault_mapping_present
         }
-      }
+      })
     }'
 }
 

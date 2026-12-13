@@ -511,6 +511,12 @@ jq -e '
   and (.paths.safe_audit.resolved | type == "string" and length > 0)
   and (.dispatch.audit_version_parity | has("supported"))
   and (.dispatch.run_version_parity | has("supported"))
+  and (.environment.list | type == "array")
+  and (.environment.set | type == "array")
+  and (.environment.unheld | type == "object")
+  and (.environment.safe_core | has("version_matches"))
+  and (.environment.release_follow | has("last_pass"))
+  and (.environment.install_wrappers | has("bin_root"))
 ' <<<"$doctor_json" >/dev/null || fail "safe doctor returned an unexpected payload"
 # the test front makes the two roots it binds (the empty directories of the stores' names, nothing else): doctor itself must write no file of its own
 [[ -z "$(find "$doctor_tmp/data" "$doctor_tmp/config" -mindepth 1 ! -type d ! -type l 2>/dev/null)" ]] || fail "safe doctor wrote a file in the data or config directory: $(find "$doctor_tmp/data" "$doctor_tmp/config" -mindepth 1 ! -type d ! -type l | head -3)"
