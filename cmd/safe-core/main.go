@@ -99,6 +99,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 {
 		switch args[0] {
+		case "audit-bundle":
+			return auditBundle(args[1:], stdin, stdout)
 		case "audit-machines":
 			return auditMachines(args[1:], stdout)
 		case "audit-strategy":

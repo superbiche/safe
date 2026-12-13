@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -164,7 +165,7 @@ func Update(file, machine string, raw []byte, local bool) (bool, error) {
 					continue
 				}
 				p := old.Path(tool)
-				if p != "" && executable(p) {
+				if filepath.IsAbs(p) && executable(p) {
 					next[tool] = old[tool]
 				}
 			}

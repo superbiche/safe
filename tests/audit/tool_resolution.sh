@@ -671,6 +671,30 @@ case_concurrent_updates_and_incomplete_detection() {
 }
 
 
+case_relative_cached_path_is_not_a_local_tool() {
+  local cfg="$TEST_ROOT/config-relative" got
+  write_tool_cache "$cfg" osv-scanner ./osv-scanner
+  got=$(cd "$ONPATH_BIN" && resolve_in "$cfg" osv-scanner "/usr/bin:/bin")
+  if [[ -z "$got" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME ($got)"; fi
+}
+
+case_remote_detection_uses_the_login_home() {
+  local cfg="$TEST_ROOT/config-remote" home="$TEST_ROOT/remote home"
+  mkdir -p "$home/.local/bin"
+  cp "$OFFPATH_BIN/osv-scanner" "$home/.local/bin/osv-scanner"
+  if SAFE_AUDIT_CONFIG_DIR="$cfg" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/data" \
+    SAFE_TEST_AUDIT="$SAFE_AUDIT" TEST_REMOTE_HOME="$home" bash -c '
+      set -- --version
+      source "$SAFE_TEST_AUDIT" >/dev/null
+      run_machine_capture() { env -i HOME="$TEST_REMOTE_HOME" PATH=/nonexistent /usr/bin/bash --noprofile --norc -c "$2"; }
+      detect_machine_tools example 1
+      [[ "$(tool_cache_path example osv-scanner)" == "$TEST_REMOTE_HOME/.local/bin/osv-scanner" ]]
+    '; then pass "$FUNCNAME"; else fail "$FUNCNAME"; fi
+}
+
+case_relative_cached_path_is_not_a_local_tool
+case_remote_detection_uses_the_login_home
+
 case_trimmed_path_resolves_through_the_tool_cache
 case_caller_path_never_gives_a_scanner
 case_a_scanner_on_the_caller_path_and_not_recorded_is_named_by_the_report

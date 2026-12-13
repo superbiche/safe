@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `safe audit` resolves tools, reports availability and prepares scanner bundles in Go. Local detection ignores relative cached paths. Run `safe audit setup` to refresh them. Remote detection searches the remote user's installation directories. Setup checks the entire archive before installing or forwarding the three executables. Recreate archives containing extra entries or links with `safe audit setup --create-bundle`.
 - `safe audit` now selects machines and execution strategies in Go. Concurrent detection updates for different machines survive in `tools.json`. An incomplete probe leaves the previous entry intact and stops the operation. Keep the cache as a regular file beside its new writer lock, `tools.json.lock`.
 - `safe audit` runs remote commands and transfers through Go. A failed transfer or incomplete set of result files cannot publish a partial tree. Uploads attempt bounded cleanup on interruption. A failed local transport now returns an error while an unreachable SSH host still produces a skip warning.
 - `safe audit` now stages local files and extracts remote project archives in Go. A failed copy or incomplete transfer stops the scan before it can report on a partial tree. Remote staging no longer retries with only manifests and needs temporary space for the compressed archive during extraction.

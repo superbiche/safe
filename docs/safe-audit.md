@@ -46,6 +46,23 @@ Install that bundle on a target machine:
 safe audit setup local --bundle ./scanners.tar.gz
 ```
 
+Use a bundle from a source you already trust. The v1 manifest records
+the host, time, source paths and version strings for inspection. It does
+not authenticate the programs. The Go writer publishes the gzip tar
+archive by rename after it finishes writing all three files.
+
+The reader requires one nonempty regular file for each of
+`bin/osv-scanner`, `bin/syft` and `bin/grype`. It accepts an optional
+`bin/` directory entry and `manifest.json`. Extra entries, links,
+duplicates and truncated transfers fail before installation. Recreate
+nonstandard bundles with `safe audit setup --create-bundle`.
+
+Local setup stages all three programs under the destination directory
+and replaces each executable by rename. The three renames are separate.
+Remote setup repacks the checked files in private scratch and sends that
+copy. The receiving host still uses tar. Allow space for the extracted
+files and, for remote installs, the upload copy.
+
 ### How a scanner is resolved
 
 A scanner that does not resolve is reported missing, and a missing scanner
@@ -57,6 +74,8 @@ through two steps in this order:
 
 1. **The machine's tool cache** (`~/.config/safe/audit/tools.json`), which
    records the absolute path of each scanner found at detection time.
+   Relative entries and directories are ignored. Run `safe audit setup`
+   to refresh a hand-edited cache.
 2. **The standard install directories** — `~/.local/bin`, `~/.npm-global/bin`,
    `~/go/bin`, `~/.cargo/bin`, `~/.local/share/mise/shims` — for a scanner
    installed since the last detection. They are the OPERATOR's own (the passwd entry of the user the program runs as, never `HOME`).
@@ -79,6 +98,9 @@ those directories no longer finds it: the scan says so as it always did (the
 scanner is reported missing, the verdict WARN), `safe doctor` and `safe status`
 name a scanner that is on the caller's PATH and not found by a scan, and
 `safe audit setup` records it once it is installed where detection looks.
+Local detection searches the system directories first and then the
+operator directories. The remote login shell searches its own PATH
+and the installation directories under its own home.
 The tools that are the caller's own — the package managers a gate fronts, and
 `node` beside `npm` — are still taken from the caller's PATH; every other program
 safe runs (`jq`, `timeout`, `curl`, …) comes from `/usr/bin` and `/bin` only (see

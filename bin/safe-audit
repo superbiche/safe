@@ -1011,43 +1011,29 @@ tool_probe_path() {
 # through it. Hands the value back in the variable named by $1 so no reader goes through a command substitution and loses a trailing newline (ticket 2917).
 safe_caller_path() { printf -v "$1" '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
 
-# The class of a tool in the tools list (plain | delegate | project | probed); unknown names are plain.
-safe_tool_class() {
-  local n c p w
-  if [[ -n "$SAFE_TOOLS_LIST" ]]; then
-    while IFS=$'\t' read -r n c p w; do
-      [[ "$n" == "$1" ]] && { printf '%s' "$c"; return 0; }
-    done < "$SAFE_TOOLS_LIST"
-  fi
-  printf 'plain'
+# Keep the caller's PATH off argv. An empty field separates the layout's
+# absolute probe directories from any wrapper classifications in the report.
+tool_lookup_header() {
+  printf '%s\0' "$1" "${TOOL_PROBE_DIRS[@]}" ""
 }
 
-# Resolve a tool on the local machine by its class:
-#   delegate / project  the caller's PATH: the operator's own installation is what must run (npm, composer, node ...);
-#   probed              the machine's tool cache (tools.json: the absolute path captured when the machine was detected), then the probe directories and the
-#                       system ones; never the caller's PATH;
-#   plain               the system directories.
+audit_tool_lookup() {
+  local op="$1"
+  shift
+  "$CORE_EXE" audit-tools "$op" "$SAFE_TOOLS_LIST" "$MACHINES_FILE" "$TOOLS_FILE" "$SAFE_SYSTEM_PATH" "$@"
+}
+
 resolve_local_tool() {
-  local tool="$1" machine="${2:-}" found cached caller_path=""
-  case "$(safe_tool_class "$tool")" in
-    delegate|project)
-      safe_caller_path caller_path
-      PATH="$caller_path" type -P "$tool" 2>/dev/null || printf ''
-      return 0
-      ;;
-    probed) ;;
-    *)
-      type -P "$tool" 2>/dev/null || printf ''
-      return 0
-      ;;
-  esac
-  [[ -n "$machine" ]] || machine=$(detect_local_machine_name)
-  cached=$(tool_cache_path "$machine" "$tool")
-  if [[ -n "$cached" && -x "$cached" ]]; then
-    printf '%s' "$cached"
-    return 0
+  local caller_path="" result
+  safe_caller_path caller_path
+  result=$(set -o pipefail; { tool_lookup_header "$caller_path" && printf 'end\0'; } |
+    audit_tool_lookup resolve "$1" "${2:-}") || return 1
+  case "$result" in plain\|*|project\|*|delegate\|*|probed\|*) ;; *) return 1 ;; esac
+  if [[ "${3:-}" == with-class ]]; then
+    printf '%s' "$result"
+  else
+    printf '%s' "${result#*|}"
   fi
-  PATH="$(tool_probe_path)" type -P "$tool" 2>/dev/null || printf ''
 }
 
 # Single source of the admitted NODE_OPTIONS tokens (ticket 2906): shared by
@@ -1157,9 +1143,12 @@ safe_probed_run() {
 safe_tool_exec() {
   local name="$1" path caller_path=""
   shift
-  path="$(resolve_local_tool "$name")"
+  local resolution class
+  resolution=$(resolve_local_tool "$name" "" with-class) || return 127
+  class=${resolution%%|*}
+  path=${resolution#*|}
   if [[ -z "$path" ]]; then
-    printf 'safe: %s: command not found (looked up per its class in the tools list: %s)\n' "$name" "$(safe_tool_class "$name")" >&2
+    printf 'safe: %s: command not found (looked up per its class in the tools list: %s)\n' "$name" "$class" >&2
     return 127
   fi
   # The PATH the tool runs with. A scanner (the probed class) is safe's own: a version manager's shim resolves, through safe's mise wrapper, to the first `mise` on this PATH, so a `mise` of the
@@ -1169,7 +1158,7 @@ safe_tool_exec() {
   # they print nothing, or cannot build). A delegate or a project's own tool (npm, composer, cargo ...) is the caller's, in the caller's environment as it came (the registry its audit asks is
   # the one the delegate would ask), with the caller's PATH first.
   safe_caller_path caller_path
-  case "$(safe_tool_class "$name")" in
+  case "$class" in
     probed) safe_probed_run env PATH="$(tool_probe_path):$SAFE_SYSTEM_PATH:${caller_path}" "$path" "$@" ;;
     *) safe_as_caller_node_safe env PATH="${caller_path}:$(tool_probe_path):$SAFE_SYSTEM_PATH" "$path" "$@" ;;
   esac
@@ -1206,19 +1195,13 @@ detect_machine_tools() {
   local kind entry_json
   kind=$(machine_type "$machine") || die "cannot resolve machine: $machine"
 
-  # Probes the same directory set as tool_probe_path. Detection runs remotely
-  # too, so the list is spelled out here rather than shared through the array —
-  # keep the two in sync.
-  # On THIS machine detection also probes the directories this program looks in (tool_probe_path: the layout's own) — what it records
-  # is what a scan then finds. The shell it runs in is a plain one (--norc --noprofile: HOME names no code that runs there), so its PATH is the program's own, /usr/bin:/bin, and a scanner a distribution put in /usr/bin is recorded.
-  local detect_extra=""
-  [[ "$kind" != local ]] || detect_extra="$(tool_probe_path):"
-  # spliced as one shell word, quoted: a directory name is data, never script
-  local detect_extra_word
-  detect_extra_word="$(printf '%q' "$detect_extra")"
-  local output
-  output=$(run_machine_capture "$machine" 'DETECT_EXTRA='"$detect_extra_word"'
-PATH="$PATH:${DETECT_EXTRA}$SAFE_ROOT_HOME/.local/bin:$SAFE_ROOT_HOME/.npm-global/bin:$SAFE_ROOT_HOME/go/bin:$SAFE_ROOT_HOME/.cargo/bin:$SAFE_ROOT_HOME/.local/share/mise/shims"
+  if [[ "$kind" == local ]]; then
+    entry_json=$(set -o pipefail; { tool_lookup_header "" && printf 'end\0'; } |
+      audit_tool_lookup detect) || die "$machine: tool detection failed; rerun safe audit setup"
+  else
+    # A standalone host can lack safe-core. Only this probe runs there.
+    local output
+    output=$(run_machine_capture "$machine" 'PATH="$PATH:$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/go/bin:$HOME/.cargo/bin:$HOME/.local/share/mise/shims"
 for t in osv-scanner grype syft govulncheck cargo-audit pip-audit socket; do
   if command -v "$t" >/dev/null 2>&1; then
     printf "%s\t%s\n" "$t" "$(command -v "$t")"
@@ -1227,7 +1210,8 @@ for t in osv-scanner grype syft govulncheck cargo-audit pip-audit socket; do
   fi
 done
 ') || return $?
-  entry_json=$("$CORE_EXE" audit-tools probe <<<"$output") || die "$machine: incomplete tool detection; rerun safe audit setup"
+    entry_json=$("$CORE_EXE" audit-tools probe <<<"$output") || die "$machine: incomplete tool detection; rerun safe audit setup"
+  fi
   tool_cache_set "$machine" "$entry_json" "$kind"
 }
 
@@ -1257,9 +1241,7 @@ install_hint_for_tool() {
     grype) printf 'install Grype from a verified release, or provide it through an audited scanner bundle' ;;
     npm) printf 'install Node.js/npm from your trusted package manager; npm audit is provided by npm' ;;
     composer) printf 'install Composer from your trusted package manager or a verified Composer release' ;;
-    cargo-audit) printf 'install RustSec cargo-audit after verification, for example: cargo install cargo-audit' ;;
-    govulncheck) printf 'install govulncheck after verification, for example: go install golang.org/x/vuln/cmd/govulncheck@latest' ;;
-    pip-audit) printf 'install pip-audit after verification, for example: python -m pipx install pip-audit' ;;
+    cargo-audit|govulncheck|pip-audit) printf 'install a verified, pinned release of %s' "$1" ;;
     *) printf 'install %s from a trusted, verified source' "$1" ;;
   esac
 }
@@ -1628,53 +1610,40 @@ project_ecosystem_should_audit() {
   project_ecosystem_detected "$root" "$ecosystem"
 }
 
-audit_command_for_project_scanner() {
-  local scanner="$1"
-  case "$scanner" in
-    npm-audit) printf 'npm' ;;
-    composer-audit) printf 'composer' ;;
-    *) printf '%s' "$scanner" ;;
-  esac
-}
-
 project_audit_tool_available() {
   safe_tool_present "$1"
 }
 
-required_project_audit_tools_for_current_projects() {
-  local root ecosystem scanner command
-  declare -A seen=()
+project_scanner_records() {
+  local root ecosystem
   for root in "${CURRENT_PROJECT_ROOTS[@]}"; do
-    parse_project_config "$root/.safe-audit"
+    parse_project_config "$root/.safe-audit" || return 1
     for ecosystem in npm python php rust go; do
       project_ecosystem_should_audit "$root" "$ecosystem" || continue
-      scanner="${PROJECT_SCANNERS[$ecosystem]:-}"
-      command=$(audit_command_for_project_scanner "$scanner")
-      [[ -n "$command" ]] || continue
-      if [[ -z "${seen[$command]:-}" ]]; then
-        seen["$command"]=1
-        printf '%s\n' "$command"
-      fi
+      printf '%s\0' "${PROJECT_SCANNERS[$ecosystem]:-}" || return 1
     done
   done
+  printf 'end\0'
 }
 
 missing_project_audit_tools_for_current_projects() {
-  local tool
-  while IFS= read -r tool; do
-    [[ -n "$tool" ]] || continue
-    if ! project_audit_tool_available "$tool"; then
-      printf '%s\n' "$tool"
-    fi
-  done < <(required_project_audit_tools_for_current_projects)
+  local tool count
+  local -a required=()
+  mapfile -d '' -t required < <(set -o pipefail; project_scanner_records |
+    "$CORE_EXE" audit-tools required && printf 'ok\0')
+  count=${#required[@]}
+  (( count >= 2 )) && [[ "${required[count-2]}" == end && "${required[count-1]}" == ok ]] || return 1
+  for tool in "${required[@]:0:count-2}"; do
+    project_audit_tool_available "$tool" || printf '%s\n' "$tool"
+  done
 }
 
 confirm_scan_with_missing_project_audit_tools() {
-  local machine="$1"
-  local project_target="${2:-}"
+  local machine="$1" project_target="${2:-}" names
   local -a missing=()
-  mapfile -t missing < <(missing_project_audit_tools_for_current_projects)
-  [[ "${#missing[@]}" -eq 0 ]] && return 0
+  names=$(missing_project_audit_tools_for_current_projects) || die "cannot determine required project tools"
+  [[ -n "$names" ]] || return 0
+  mapfile -t missing <<<"$names"
 
   # A caller that gates on the RESULT (safe install --project, the PATH
   # wrapper preflight) needs the document, not an abort: the missing tools
@@ -9116,21 +9085,7 @@ package_audit_evidence_batch() {
 # names none; the caller's PATH is never consulted, so a tool placed there cannot answer for Socket. Nothing is
 # written. Prints the path, or nothing.
 evidence_socket_tool() {
-  local machine="" cached="" dir
-  machine=$(detect_local_machine_name)
-  cached=$(tool_cache_path "$machine" socket)
-  # a configured value that is not an absolute path (a bare tool name) names no tool: it would be a PATH lookup
-  if [[ "$cached" == /* && -x "$cached" ]]; then
-    printf '%s' "$cached"
-    return 0
-  fi
-  for dir in "${TOOL_PROBE_DIRS[@]}"; do
-    if [[ -x "$dir/socket" && ! -d "$dir/socket" ]]; then
-      printf '%s' "$dir/socket"
-      return 0
-    fi
-  done
-  printf ''
+  resolve_local_tool socket || true
 }
 
 # Whether the package is one the operator declared private. Read-only: the private decision (which records an event in
@@ -11833,36 +11788,23 @@ required_tools_for_machine() {
   core_scanner_tools
 }
 
-create_scanner_bundle() {
-  local bundle_path="$1"
-  [[ -n "$bundle_path" ]] || bundle_path="$DEFAULT_SCANNER_BUNDLE_PATH"
-  local scratch bin_dir manifest
-  new_scratch_dir scratch
-  bin_dir="$scratch/bin"
-  manifest="$scratch/manifest.json"
-  mkdir -p "$bin_dir" "$(dirname "$bundle_path")"
-
-  local tools=(osv-scanner syft grype) tool local_path version_output entries=()
-  for tool in "${tools[@]}"; do
-    local_path=$(local_scanner_path "$tool")
-    [[ -n "$local_path" ]] || die "cannot create scanner bundle: $tool is not available locally"
-    install -m 0755 "$local_path" "$bin_dir/$tool"
+# Only the version probes need the shell's operator-home execution context.
+bundle_records() {
+  local tool local_path version_output
+  printf '%s\0%s\0' "$(now_iso)" "$(hostname 2>/dev/null || printf unknown)" || return 1
+  for tool in osv-scanner syft grype; do
+    local_path=$(local_scanner_path "$tool") || return 1
+    [[ -n "$local_path" ]] || { err "cannot create scanner bundle: $tool is not available locally"; return 1; }
     version_output=$(safe_probed_run "$local_path" --version 2>&1 | head -n 1 || true)
-    entries+=("$(jq -n --arg name "$tool" --arg source "$local_path" --arg version "$version_output" '{name:$name, source:$source, version:$version}')")
+    printf '%s\0%s\0%s\0' "$tool" "$local_path" "$version_output" || return 1
   done
+  printf 'end\0'
+}
 
-  jq -n \
-    --arg created "$(now_iso)" \
-    --arg host "$(hostname 2>/dev/null || printf unknown)" \
-    --slurpfile tools <(printf '%s\n' "${entries[@]}") '
-    {
-      created: $created,
-      host: $host,
-      format: "safe-audit-scanner-bundle-v1",
-      tools: $tools
-    }' > "$manifest"
-
-  tar -C "$scratch" -czf "$bundle_path" manifest.json bin
+create_scanner_bundle() {
+  local bundle_path="${1:-$DEFAULT_SCANNER_BUNDLE_PATH}" result
+  result=$(set -o pipefail; bundle_records | "$CORE_EXE" audit-bundle create "$bundle_path") &&
+    [[ "$result" == ok ]] || die "cannot write scanner bundle: $bundle_path"
   printf '%s\n' "$bundle_path"
 }
 
@@ -11881,8 +11823,8 @@ resolve_scanner_bundle_path() {
 verify_installed_scanners_local() {
   local tool path version_output
   for tool in osv-scanner syft grype; do
-    path=$(PATH="$BIN_DIR:$SAFE_SYSTEM_PATH" type -P "$tool" 2>/dev/null || true)
-    [[ -n "$path" ]] || die "bundle install verification failed: $tool not found"
+    path="$BIN_DIR/$tool"
+    [[ -f "$path" && -x "$path" && ! -L "$path" ]] || die "bundle install verification failed: $tool not found"
     version_output=$(safe_probed_run "$path" --version 2>&1 | head -n 1 || true)
     info "verified $tool: $path ${version_output:+($version_output)}"
   done
@@ -11924,18 +11866,21 @@ ensure_grype_db_for_machine() {
 install_scanner_bundle_local() {
   local bundle_path="$1"
   [[ -f "$bundle_path" ]] || die "scanner bundle not found: $bundle_path"
-  mkdir -p "$BIN_DIR"
-  tar -xzf "$bundle_path" -C "$BIN_DIR" --strip-components=1 'bin/osv-scanner' 'bin/syft' 'bin/grype'
-  chmod 0755 "$BIN_DIR/osv-scanner" "$BIN_DIR/syft" "$BIN_DIR/grype" 2>/dev/null || true
+  local result
+  result=$("$CORE_EXE" audit-bundle install "$bundle_path" "$BIN_DIR") &&
+    [[ "$result" == ok ]] || die "cannot unpack scanner bundle into $BIN_DIR; check the archive and directory permissions"
   verify_installed_scanners_local
 }
 
 install_scanner_bundle_remote() {
   local machine="$1" bundle_path="$2"
   [[ -f "$bundle_path" ]] || die "scanner bundle not found: $bundle_path"
-  local host
+  local host scratch result
   host=$(machine_host "$machine") || return 1
-  safe_ssh_run bundle "$host" "$bundle_path" || return $?
+  new_scratch_dir scratch || return 1
+  result=$("$CORE_EXE" audit-bundle prepare "$bundle_path" "$scratch/scanners.tar.gz") &&
+    [[ "$result" == ok ]] || return 1
+  safe_ssh_run bundle "$host" "$scratch/scanners.tar.gz" || return $?
   verify_installed_scanners_remote "$machine"
 }
 
@@ -12247,62 +12192,32 @@ tools_report_command() {
   local json=0
   case "${1:-}" in --json) json=1 ;; "") ;; *) die "usage: safe audit tools-report [--json]" ;; esac
   [[ -n "$SAFE_TOOLS_LIST" ]] || die "tools list not found beside the dispatcher; rerun install.sh"
-  local n c p pd w nb rep path present unrecorded=() delegates=() rows=() on_caller unasked=() unclassified=() lookup_rc=0 caller_path=""
+  local caller_path=""
   safe_caller_path caller_path
-  while IFS=$'\t' read -r n c p pd w nb rep; do
-    [[ -n "$n" && "$n" != \#* ]] || continue
-    path=""
-    case "$c" in
-      plain) path="$(type -P "$n" 2>/dev/null || true)" ;;
-      delegate|project)
-        # 3: behind a shim whose manager was found through an empty or relative PATH entry; nothing was started (ticket 2888)
-        # 4: a candidate could not be read to check for safe's wrapper marker; nothing was returned or started (ticket 2938)
-        lookup_rc=0
-        path="$(private_real_tool "$n" 2>/dev/null)" || lookup_rc=$?
-        (( lookup_rc != 3 )) || unasked+=("$n")
-        (( lookup_rc != 4 )) || unclassified+=("$n")
-        delegates+=("$n") ;;
-      probed)
-        path="$(resolve_local_tool "$n")"
-        if [[ -z "$path" ]]; then
-          on_caller="$(PATH="$caller_path" type -P "$n" 2>/dev/null || true)"
-          [[ -z "$on_caller" ]] || unrecorded+=("$n")
-        fi
-        ;;
-    esac
-    present=false; [[ -n "$path" ]] && present=true
-    rows+=("$(jq -cn --arg name "$n" --arg class "$c" --arg path "$path" --argjson present "$present" --arg package "$p" --arg package_debian "$pd" --arg when "$w" --arg needed_by "$nb" \
-      '{name: $name, class: $class, path: (if $path == "" then null else $path end), present: $present, package: $package, package_debian: $package_debian, when: $when, needed_by: $needed_by}')")
+  local -a labels=()
+  if (( ! json )); then
+    labels=("$PRIVATE_MANAGER_RELATIVE_REASON" "$PRIVATE_MANAGER_RELATIVE_HINT" "$PRIVATE_UNCLASSIFIED_REASON")
+  fi
+  (set -o pipefail; tool_report_records "$caller_path" | audit_tool_lookup report "${labels[@]}") ||
+    die "cannot read tool availability; check safe-core and the tools list"
+}
+
+# These answers use the same wrapper classification and mise handling as
+# private package commands. Go checks their names, order and completeness.
+tool_report_records() {
+  local n c rest path rc
+  tool_lookup_header "$1" || return 1
+  while IFS=$'\t' read -r n c rest; do
+    [[ "$c" == delegate || "$c" == project ]] || continue
+    rc=0
+    path=$(private_real_tool "$n" 2>/dev/null) || rc=$?
+    printf '%s\0%s\0%s\0' "$n" "$rc" "$path" || return 1
   done < "$SAFE_TOOLS_LIST"
-  local tools_json delegates_json unrecorded_json unasked_json unclassified_json
-  unasked_json="$(printf '%s\n' ${unasked[@]+"${unasked[@]}"} | jq -R . | jq -s 'map(select(. != ""))')"
-  unclassified_json="$(printf '%s\n' ${unclassified[@]+"${unclassified[@]}"} | jq -R . | jq -s 'map(select(. != ""))')"
-  tools_json="$(printf '%s\n' "${rows[@]}" | jq -s '.')"
-  delegates_json="$(printf '%s\n' ${delegates[@]+"${delegates[@]}"} | jq -R . | jq -s 'map(select(. != ""))')"
-  unrecorded_json="$(printf '%s\n' ${unrecorded[@]+"${unrecorded[@]}"} | jq -R . | jq -s 'map(select(. != ""))')"
-  if (( json )); then
-    jq -n --argjson tools "$tools_json" --argjson delegates "$delegates_json" --argjson unrecorded "$unrecorded_json" --argjson unasked "$unasked_json" --argjson unclassified "$unclassified_json" --arg system_path "$SAFE_SYSTEM_PATH" \
-      '{system_path: $system_path, tools: $tools, looked_up_on_caller_path: $delegates, unrecorded_on_caller_path: $unrecorded, manager_on_relative_path: $unasked, unclassified_on_caller_path: $unclassified}'
-    return 0
-  fi
-  jq -r --arg system_path "$SAFE_SYSTEM_PATH" --argjson unasked "$unasked_json" --arg unasked_reason "$PRIVATE_MANAGER_RELATIVE_REASON" --argjson unclassified "$unclassified_json" --arg unclassified_reason "$PRIVATE_UNCLASSIFIED_REASON" '
-    "tools (plain tools are looked up only in " + $system_path + "):",
-    (.[] | .name as $n | "  " + (.name + "                    ")[0:18] + (.class + "         ")[0:9] + (if .present then (.path) elif ($unasked | index($n)) != null then "NOT LOOKED UP (" + $unasked_reason + ")" elif ($unclassified | index($n)) != null then "NOT CLASSIFIED (" + $unclassified_reason + ")" else "MISSING (package: " + .package + (if .package_debian != .package then ", Debian: " + .package_debian else "" end) + ")" end))' <<<"$tools_json"
-  printf 'looked up on the caller'"'"'s PATH: %s\n' "$(jq -r 'join(" ")' <<<"$delegates_json")"
-  if [[ "$unasked_json" != "[]" ]]; then
-    printf 'behind a shim and not looked up (%s; %s): %s\n' "$PRIVATE_MANAGER_RELATIVE_REASON" "$PRIVATE_MANAGER_RELATIVE_HINT" "$(jq -r 'join(" ")' <<<"$unasked_json")"
-  fi
-  if [[ "$unclassified_json" != "[]" ]]; then
-    printf 'not classified (%s): %s\n' "$PRIVATE_UNCLASSIFIED_REASON" "$(jq -r 'join(" ")' <<<"$unclassified_json")"
-  fi
-  if [[ "$unrecorded_json" != "[]" ]]; then
-    printf 'on the caller'"'"'s PATH and NOT found by a scan (not in the tool cache or the probe directories): %s\n' "$(jq -r 'join(" ")' <<<"$unrecorded_json")"
-    printf '  record them: install them where `safe audit setup` looks (the probe directories) and run `safe audit setup`\n'
-  fi
+  printf 'end\0'
 }
 
 tools_scan_mise() {
-  PATH="$(tool_probe_path):$SAFE_SYSTEM_PATH" type -P mise 2>/dev/null || printf ''
+  { tool_lookup_header "" && printf 'end\0'; } | audit_tool_lookup management-mise
 }
 
 tools_scan_command() {

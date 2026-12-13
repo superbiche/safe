@@ -56,5 +56,7 @@ safe audit setup --create-bundle ./scanners.tar.gz
 safe audit setup remote-a --bundle ./scanners.tar.gz
 ```
 
-The bundle path is a transport mechanism, not a trust mechanism. Create bundles
-only from machines and binaries you have already chosen to trust.
+Create bundles only from machines and binaries you have already chosen to trust.
+Local creation and extraction use Go. Remote installation uses tar on the
+destination. See [scanner setup](safe-audit.md#scanner-setup) for the accepted
+archive members and temporary space requirements.

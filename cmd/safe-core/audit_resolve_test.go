@@ -1,0 +1,81 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestAuditToolLookup(t *testing.T) {
+	d := t.TempDir()
+	list := filepath.Join(d, "list")
+	if err := os.WriteFile(list, []byte("node\tproject\tnode\tnode\tuse\tself\t-\nsyft\tprobed\tsyft\tsyft\tuse\tself\t-\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"mise", "node", "syft"} {
+		if err := os.WriteFile(d+"/"+name, nil, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fields := func(v ...string) string { return strings.Join(append(v, "end", ""), "\x00") }
+	base := fields(d, d, "")
+	run := func(op, input string, rc int, extra ...string) string {
+		t.Helper()
+		var b strings.Builder
+		args := append([]string{op, list, d + "/machines", d + "/tools", "/absent"}, extra...)
+		if got := auditTools(args, strings.NewReader(input), &b); got != rc || rc != 0 && b.Len() != 0 {
+			t.Fatal(op, got, b.String())
+		}
+		return b.String()
+	}
+	for _, name := range []string{"node", "syft"} {
+		if p := run("resolve", base, 0, name, ""); !strings.HasSuffix(p, "|"+d+"/"+name) {
+			t.Fatal(p)
+		}
+	}
+	if p := run("management-mise", base, 0); p != d+"/mise" {
+		t.Fatal(p)
+	}
+	if raw := run("detect", base, 0); !json.Valid([]byte(raw)) || !strings.Contains(raw, d+"/syft") {
+		t.Fatal(raw)
+	}
+	run("resolve", strings.TrimSuffix(base, "end\x00"), 3, "node", "")
+	run("report", base, 3)
+	records := fields(d, d, "", "node", "1", "")
+	if got := run("report", records, 0); !json.Valid([]byte(got)) || !strings.Contains(got, `"path": null`) {
+		t.Fatal(got)
+	}
+	if got := run("report", records, 0, "relative", "hint", "unknown"); !strings.Contains(got, "MISSING (package: node)") {
+		t.Fatal(got)
+	}
+	var b strings.Builder
+	if rc := auditTools([]string{"required"}, strings.NewReader(fields("npm-audit", "npm", "composer-audit")), &b); rc != 0 || b.String() != fields("npm", "composer") {
+		t.Fatal(rc, b.String())
+	}
+}
+
+func TestAuditBundleCLI(t *testing.T) {
+	d := t.TempDir()
+	file := d + "/bundle"
+	var b strings.Builder
+	if rc := auditBundle([]string{"create", file}, strings.NewReader("incomplete"), &b); rc != 3 || b.Len() != 0 {
+		t.Fatal(rc, b.String())
+	}
+	data := []string{"then", "here"}
+	for _, name := range []string{"osv-scanner", "syft", "grype"} {
+		path := d + "/" + name
+		if err := os.WriteFile(path, []byte(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		data = append(data, name, path, "version")
+	}
+	in := strings.NewReader(strings.Join(append(data, "end", ""), "\x00"))
+	for _, args := range [][]string{{"create", file}, {"prepare", file, d + "/upload"}, {"install", d + "/upload", d + "/bin"}} {
+		b.Reset()
+		if rc := auditBundle(args, in, &b); rc != 0 || b.String() != "ok\n" {
+			t.Fatal(args, rc, b.String())
+		}
+	}
+}

@@ -5,6 +5,7 @@ bin/safe	release_follow_clean_gpg_env	the emptied environment of the updater's g
 bin/safe	safe_ignored_variables_note	names the variables it warns about as strings and reads them only to say they are ignored
 bin/safe-audit	bun_user_rc	the caller's own bun configuration (bunfig, XDG_CONFIG_HOME): the audit reads what the delegate will read
 bin/safe-audit	composer_home_dir	the caller's own composer home (COMPOSER_HOME, XDG_CONFIG_HOME, HOME): the audit reads what the delegate will read
+bin/safe-audit	detect_machine_tools	the remote login shell expands its own HOME in the standalone detection command
 bin/safe-audit	ensure_grype_db_for_machine	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
 bin/safe-audit	ioc_machine_scan	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
 bin/safe-audit	run_machine_capture	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
