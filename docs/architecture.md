@@ -54,11 +54,12 @@ trail for intentional updates that bypass package-manager safeguards.
 
 ## Direction: Go
 
-`safe-core` (`cmd/safe-core`, with `internal/lockdiff`, `internal/strictjson`,
-`internal/verdict`, `internal/toolscan`, `internal/nodetree`, `internal/laneredact`
-and `internal/projectlane`, the project lane's judging core) is the start of a gradual migration of `safe`'s logic
-out of bash and into Go. New capability grows in Go, not bash, wherever the
-choice exists.
+`safe-core` (`cmd/safe-core`) hosts the logic migrating from Bash to Go.
+For example, `internal/scanreport` builds and renders audit reports from
+finished artifacts. `internal/projectlane` reads those reports for the install
+paths and judges npm project changes. Other Go packages handle lockfile
+diffs, package verdicts, tool discovery, tree checks and strict JSON parsing.
+See the [migration map](maps/safe-go-migration.md) for the current split.
 
 The first Go lane, `binary-audit` (the `release-review` composite, 1.34.0 to
 1.66.1), was removed after 1.66.1 with its only consumer: release binaries are

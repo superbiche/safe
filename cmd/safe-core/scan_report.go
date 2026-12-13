@@ -47,21 +47,25 @@ func writeReportFile(path string, write func(io.Writer) error) error {
 }
 
 func scanReport(args []string, stdout, stderr io.Writer) int {
+	fail := func(reason string) int {
+		fmt.Fprintln(stderr, "safe-core: scan-report:", reason)
+		return 3
+	}
 	if len(args) == 5 && args[0] == "render" && args[1] == "--result" && args[3] == "--display" {
 		raw, err := readReportFile(args[2])
 		if err != nil {
-			return 3
+			return fail("cannot read cached result")
 		}
 		r, err := scanreport.Parse(raw)
 		if err != nil {
-			return 3
+			return fail("invalid cached result")
 		}
 		summary, err := r.Render(args[4])
 		if err != nil {
-			return 3
+			return fail("cannot render cached result")
 		}
 		if _, err = io.WriteString(stdout, summary); err != nil {
-			return 3
+			return fail("cannot write summary")
 		}
 		return 0
 	}
@@ -99,7 +103,10 @@ func scanReport(args []string, stdout, stderr io.Writer) int {
 		{fs.String("audits", "", ""), &in.Audits},
 		{source, &in.Source}, {previous, &prev.Result}, {oldSBOM, &prev.SBOM},
 	}
-	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || m.Machine == "" || m.Date == "" || m.Timestamp == "" || m.Strategy == "" || m.ScanMode == "" || m.SBOM == "" || *out == "" || *summaryPath == "" || *display == "" ||
+	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 ||
+		m.Machine == "" || m.Date == "" || m.Timestamp == "" ||
+		m.Strategy == "" || m.ScanMode == "" || m.SBOM == "" ||
+		*out == "" || *summaryPath == "" || *display == "" ||
 		(*previous == "") != (*oldSBOM == "") || *omitted < -1 || *filtered && *omitted < 0 {
 		return 2
 	}
@@ -119,18 +126,17 @@ func scanReport(args []string, stdout, stderr io.Writer) int {
 		}
 		raw, err := readReportFile(*file.path)
 		if err != nil {
-			return 3
+			return fail("cannot read scan artifact")
 		}
 		*file.data = raw
 	}
 	r, err := scanreport.Build(m, in)
 	if err != nil {
-		fmt.Fprintln(stderr, "safe-core: scan-report:", err)
-		return 3
+		return fail(err.Error())
 	}
 	summary, err := r.Render(*display)
 	if err != nil {
-		return 3
+		return fail("cannot render report")
 	}
 	if writeReportFile(*out, func(w io.Writer) error {
 		enc := json.NewEncoder(w)
@@ -138,16 +144,16 @@ func scanReport(args []string, stdout, stderr io.Writer) int {
 		enc.SetIndent("", "  ")
 		return enc.Encode(r)
 	}) != nil {
-		return 3
+		return fail("cannot write snapshot")
 	}
 	if writeReportFile(*summaryPath, func(w io.Writer) error {
 		_, err := io.WriteString(w, summary)
 		return err
 	}) != nil {
-		return 3
+		return fail("cannot write summary")
 	}
 	if _, err := io.WriteString(stdout, r.Tools.DegradedSummary()); err != nil {
-		return 3
+		return fail("cannot write coverage status")
 	}
 	return 0
 }

@@ -45,7 +45,8 @@ func (r Report) advisories(b *strings.Builder) {
 		if chars := []rune(summary); len(chars) > 240 {
 			summary = string(chars[:237]) + "..."
 		}
-		fmt.Fprintf(b, "  - [%s] %s %s@%s (%s) — %s\n", strings.ToUpper(row.band), oneLine(row.ID), oneLine(row.Package), oneLine(row.Version), oneLine(row.Source), summary)
+		field := func(s string) string { return oneLine(first(s, "unknown")) }
+		fmt.Fprintf(b, "  - [%s] %s %s@%s (%s) — %s\n", strings.ToUpper(row.band), field(row.ID), field(row.Package), field(row.Version), field(row.Source), summary)
 	}
 }
 

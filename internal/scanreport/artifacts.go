@@ -8,6 +8,21 @@ import (
 	"strings"
 )
 
+// Scanner extension maps may contain distinct names like Foo and foo.
+// Fold the fields we bind to structs, leaving other names case-sensitive.
+func scannerField(key string) string {
+	lower := strings.ToLower(key)
+	switch lower {
+	case "components", "type", "name", "version", "purl", "metadata", "tools", "note",
+		"error", "skipped", "partial", "skip_reason", "results", "packages", "package",
+		"ecosystem", "vulnerabilities", "id", "summary", "details", "aliases",
+		"database_specific", "severity", "matches", "artifact", "vulnerability",
+		"description", "relatedvulnerabilities":
+		return lower
+	}
+	return key
+}
+
 type inventory struct {
 	Components []struct{ Type, Name, Version, Purl string }
 	Metadata   struct{ Tools json.RawMessage }
@@ -87,7 +102,7 @@ type osvDocument struct {
 			Vulnerabilities []struct {
 				ID, Summary, Details string
 				Aliases              []string
-				Database             struct{ Severity string } `json:"database_specific"`
+				Database             struct{ Severity any } `json:"database_specific"`
 				Severity             any
 			}
 		}
@@ -189,10 +204,17 @@ func osvBand(raw any) string {
 
 // A finding retains the scanner's severity verbatim. Counts historically
 // use the database label or first score, with unknown OSV counted as medium.
-func osvSeverity(label string, raw any) (any, string) {
+func osvSeverity(label, raw any) (any, string) {
 	var shown any = "unknown"
 	counted := any("unknown")
-	if label != "" {
+	// database_specific is open-ended. A numeric score keeps its JSON type.
+	// Structured metadata cannot supply a label, so try the score array.
+	switch label.(type) {
+	case string, json.Number:
+	default:
+		label = nil
+	}
+	if label != nil && label != "" {
 		shown, counted = label, label
 	} else if rows, ok := raw.([]any); ok && len(rows) > 0 {
 		row, _ := rows[0].(map[string]any)

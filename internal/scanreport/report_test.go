@@ -114,7 +114,7 @@ func TestCachedAdvisories(t *testing.T) {
 		t.Fatal(err)
 	}
 	text, err := r.Render("cache")
-	if err != nil || !strings.Contains(text, strings.Repeat("é", 237)+"...\n") || !strings.Contains(text, "[HIGH] old p@1 (osv) — summary unavailable from scanner") {
+	if err != nil || !strings.Contains(text, "[CRITICAL] a unknown@unknown (grype)") || !strings.Contains(text, strings.Repeat("é", 237)+"...\n") || !strings.Contains(text, "[HIGH] old p@1 (osv) — summary unavailable from scanner") {
 		t.Fatal(text, err)
 	}
 }
@@ -131,5 +131,25 @@ func TestMalformedEvidence(t *testing.T) {
 	in.Source = []byte{}
 	if _, err := Build(Metadata{}, in); err == nil {
 		t.Fatal("accepted empty source document")
+	}
+}
+
+func TestScannerExtensionFields(t *testing.T) {
+	in := emptyInputs()
+	in.OSV = []byte(`{"results":[{"packages":[{"vulnerabilities":[
+ {"id":"A","database_specific":{"severity":9.2,"custom":{"Foo":1,"foo":2}}},
+ {"id":"B","database_specific":{"severity":{"band":"other"}},"severity":[{"score":"7.2"}]}
+ ]}]}]}`)
+	in.SBOM = []byte(`{"components":[],"metadata":{"vendor":{"A":"a","a":"b"}}}`)
+	in.Previous = &Previous{Result: []byte("{}"), SBOM: in.SBOM}
+	r := build(t, in)
+	if r.CVE.Critical != 1 || r.CVE.High != 1 || r.CVE.Findings[0].Severity != json.Number("9.2") || r.Delta.Previous != nil {
+		t.Fatal(r)
+	}
+	for _, bad := range []string{`{"results":[],"Results":[]}`, `{"results":[],"extra":{"a":1,"a":2}}`} {
+		in.OSV = []byte(bad)
+		if _, err := Build(Metadata{}, in); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
 	}
 }

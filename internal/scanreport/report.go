@@ -150,7 +150,12 @@ func (c *Counts) add(n Counts) error {
 // decode checks one exact document before decoding typed fields. In
 // particular, repeated totals cannot turn into a last-key-wins verdict.
 func decode(raw []byte, dst any) error {
-	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || !json.Valid(raw) || strictjson.RejectRepeatedMembers(raw) != nil {
+	normalize := strings.ToLower
+	switch dst.(type) {
+	case *inventory, *osvDocument, *grypeDocument:
+		normalize = scannerField
+	}
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || !json.Valid(raw) || strictjson.RejectRepeatedMembersBy(raw, normalize) != nil {
 		return errors.New("invalid scan artifact")
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))

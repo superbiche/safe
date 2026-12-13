@@ -55,7 +55,9 @@ func delta(current inventory, findings []Finding, previous *Previous) (Delta, er
 		return d, errors.New("invalid previous scan")
 	}
 	stamp := first(report.Date, report.Timestamp, previous.FallbackDate)
-	d.Previous = &stamp
+	if stamp != "" {
+		d.Previous = &stamp
+	}
 	before, after := componentKeys(old), componentKeys(current)
 	d.Added = difference(after, before)
 	d.Removed = difference(before, after)
