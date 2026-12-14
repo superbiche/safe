@@ -30,13 +30,18 @@ checks scanner coverage for projected npm lockfiles and renders the
 audit-only project summary. The npm project lane uses the same count
 and coverage rules for its report.
 
-`safe-core audit-dispatch` resolves the command and its aliases, checks
-report arguments, chooses the startup steps and returns built-in help.
-Bash consumes the gate's leading options, checks the reply against its
-literal handler list and reserves the original stdin for the handler.
+`safe-core audit-dispatch --entry` parses leading options, resolves the
+command and its aliases, checks report arguments, chooses startup steps
+and renders help and capabilities. Bash checks each option against the
+original arguments, applies shared deadline floors, checks the literal
+handler list and reserves the original stdin for the handler. The legacy
+three-field reply remains available to older shells during an upgrade.
+`safe-core audit-stores` initializes missing files without replacing
+operator state and skips the tool cache for batch requests.
 An unbuilt checkout keeps standalone commands and their diagnostics.
-After editing `internal/auditcli/help.txt`, run `scripts/render-audit-help`
-to update the embedded standalone copy. The Go tests compare them.
+After editing `internal/auditcli/help.txt` or `internal/auditcli/capabilities.txt`,
+run `scripts/render-audit-help` to update the standalone copies. Go tests
+compare both copies with their sources.
 
 `safe-core audit-command` parses `setup`, `diff`, `repo-audit` and
 `machine-audit`. It returns options and the selected machines together.

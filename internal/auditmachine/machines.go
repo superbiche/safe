@@ -55,7 +55,7 @@ func Load(file string) (Machines, error) {
 	raw, err := readRegular(file, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		// Read-only callers may have no initialized configuration.
-		raw = []byte(`{"machines":{"local":{"type":"local"}}}`)
+		raw = []byte(defaultMachines)
 	} else if err != nil {
 		return Machines{}, err
 	}

@@ -23,6 +23,10 @@ Run `install.sh` from the release checkout to restore the matching binary.
 
 ## Capabilities
 
+Both formats work before first-run initialization. The installed command
+renders them in Go. A checkout without a built core uses the same ordered
+capability names and produces the same text and JSON.
+
 Use the machine-readable capability command when integrating with other scripts:
 
 ```bash
@@ -137,6 +141,15 @@ rereads the cache under the lock so concurrent updates for different machines
 survive. A changed entry is written beside the cache and renamed into place.
 Readers see a complete file and an unchanged refresh leaves the inode alone.
 Writers wait up to ten seconds for the lock.
+
+On first use, `safe-core audit-stores` creates private audit directories
+and publishes the default `machines.json` and empty `host-allow-log.jsonl`
+only where missing. Each seed is complete before its name becomes visible.
+Concurrent starts preserve an existing file, including its modification
+time. A symlink to a regular file works for these two files. A dangling
+link or a non-regular file stops initialization. Repair the path and retry.
+Help, capabilities, evidence-only package queries and commands with the
+leading `--no-init` option skip this step.
 
 During initialization, safe recreates a missing, empty or malformed cache
 as an empty object. It refuses to replace a symlink, directory or other
@@ -1288,6 +1301,13 @@ next call. A `withdrawn` member of a record that is not a timestamp that existed
 an entry for).
 
 ## Arguments the gate hands the auditor
+
+The dispatcher validates global options before the command word. Each file
+option consumes the following argument literally, even if it looks like a
+flag. Repeating an option applies it in order. `--socket-budget` and
+`--fresh-budget` take 1 to 99999 seconds without leading zeros. The shared
+minimum deadlines still apply. The shell checks option names against the
+original arguments before applying them.
 
 The channels between safe's programs are leading arguments, never variables (ticket 1682, B3: an inherited `SAFE_*` name is removed at the entry): `safe audit --no-init <command>` skips first-run
 initialisation (a probe must not seed state), `--result-out FILE` names where the gate's decided result goes, `--artifact-lockfile FILE` names the lockfile the artifact was resolved from,

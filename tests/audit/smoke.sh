@@ -106,6 +106,10 @@ check_dispatch_error 'unknown lockfile-support flag: extra' lockfile-support ext
 check_dispatch_error '--result-out needs a file' --result-out
 check_dispatch_error '--scratch needs a directory' --scratch "$tmp/not-here" help
 check_dispatch_error '--socket-budget needs 1..99999 seconds' --socket-budget 0 help
+check_dispatch_error '--fresh-budget needs 1..99999 seconds' --fresh-budget 01 status
+"$dispatch_audit" capabilities >"$tmp/cap-human"
+"$dispatch_audit" capabilities --json >"$tmp/cap-json"
+"$dispatch_audit" --no-init --version >/dev/null
 [[ ! -e "$dispatch_root/config/audit/machines.json" && ! -e "$dispatch_root/data/audit/checks" ]] ||
   fail "help or invalid command created audit state"
 pass "dispatch help, aliases and subcommand errors precede state initialization"
@@ -113,8 +117,7 @@ pass "dispatch help, aliases and subcommand errors precede state initialization"
 (
   set -- --no-init --version
   source "$dispatch_audit" >/dev/null
-  ensure_dirs() { printf 'init\n'; }
-  ensure_tools_file() { printf 'cache\n'; }
+  ensure_dirs() { printf 'init\n'; if [[ "$1" == all ]]; then printf 'cache\n'; fi; }
   safe_scratch_ensure() { printf 'scratch\n'; }
   scanner_batch_command() { local row; read -r row; printf '%s/%s\n' "$1" "$row"; }
   package_audit_command() { printf '%s/%s/%s/%s\n' "$SAFE_AUDIT_RESULT_OUT" "$SAFE_AUDIT_ARTIFACT_LOCKFILE" "$EVIDENCE_ONLY_RUN" "$*"; }
@@ -122,7 +125,16 @@ pass "dispatch help, aliases and subcommand errors precede state initialization"
   [[ $(run_dispatch scanner-batch --evidence <<<"request") == $'scratch\ninit\n--evidence/request' ]] || exit 1
   [[ $(run_dispatch --result-out a --artifact-lockfile b check --installer --evidence-only) == $'scratch\ninit\ncache\na/b/0/--installer --evidence-only' ]] || exit 1
   [[ $(run_dispatch package-audit --evidence-only) == $'scratch\n//1/--evidence-only' ]] || exit 1
-  [[ $(run_dispatch --no-init check x) == $'scratch\n//0/x' ]]
+  [[ $(run_dispatch --no-init check x) == $'scratch\n//0/x' ]] || exit 1
+  mkdir "$tmp/"$'scratch\n'
+  package_audit_command() {
+    [[ "$TMPDIR" == "$tmp/"$'scratch\n' && "$SAFE_AUDIT_RESULT_OUT" == "--no-init" &&
+       "$SAFE_AUDIT_ARTIFACT_LOCKFILE" == "--socket-consent" && -z "$SAFE_AUDIT_SOCKET_CONSENT" &&
+       "$SAFE_AUDIT_SOCKET_TIMEOUT" == 99999 && "$SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT" == 99998 ]] || exit 1
+    printf 'bound\n'
+  }
+  [[ $(run_dispatch --scratch "$tmp/"$'scratch\n' --result-out first --result-out --no-init \
+    --artifact-lockfile --socket-consent --socket-budget 99999 --fresh-budget 99998 check) == $'scratch\ninit\ncache\nbound' ]]
 ) || fail "dispatch alias, stdin, initialization or package evidence"
 pass "dispatch preserves batch stdin, gate channels, evidence options and scratch"
 
@@ -132,17 +144,21 @@ mv "$dispatch_bin/safe-core" "$dispatch_bin/original-core"
 "$dispatch_audit" help >"$tmp/usage"
 cmp "$tmp/usage" "$ROOT/internal/auditcli/help.txt" || fail "standalone help"
 "$dispatch_audit" capabilities --json | jq -e '.capabilities.diff' >/dev/null || fail "standalone capabilities"
-for reply in silent truncated wrong mismatched extra failed; do
+"$dispatch_audit" capabilities | cmp - "$tmp/cap-human" || fail "standalone capabilities text differs"
+"$dispatch_audit" capabilities --json | cmp - "$tmp/cap-json" || fail "standalone capabilities JSON differs"
+for reply in silent truncated wrong mismatched extra failed consent skipped; do
   cat >"$dispatch_bin/safe-core" <<STUB
 #!/usr/bin/env bash
 cat >/dev/null
 case "$reply" in
   silent) exit 0 ;;
   truncated) printf 'status\\0normal\\0\\0' ;;
-  wrong) printf 'setup\\0normal\\0\\0end\\0' ;;
-  mismatched) printf 'status\\0scratch\\0\\0end\\0' ;;
-  extra) printf 'status\\0normal\\0\\0end\\0extra\\0' ;;
-  failed) printf 'status\\0normal\\0\\0end\\0'; exit 3 ;;
+  wrong) printf 'setup\\0normal\\0\\0all\\0end\\0' ;;
+  mismatched) printf 'status\\0scratch\\0\\0all\\0end\\0' ;;
+  extra) printf 'status\\0normal\\0\\0all\\0end\\0extra\\0' ;;
+  failed) printf 'status\\0normal\\0\\0all\\0end\\0'; exit 3 ;;
+  consent) printf 'status\\0normal\\0\\0all\\0--socket-consent\\0end\\0' ;;
+  skipped) printf 'status\\0normal\\0\\0skip\\0end\\0' ;;
 esac
 STUB
   chmod +x "$dispatch_bin/safe-core"
@@ -152,6 +168,26 @@ STUB
     grep -Fq 'dispatcher unusable' "$tmp/err" || fail "dispatcher accepted $reply"
 done
 pass "dispatch keeps standalone help and refuses incomplete or redirected replies"
+
+cat >"$dispatch_bin/safe-core" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$1" == audit-stores ]]; then exit 0; fi
+exec "$(dirname "$0")/original-core" "$@"
+STUB
+rc=0
+"$dispatch_audit" --version >"$tmp/out" 2>"$tmp/err" || rc=$?
+[[ $rc == 1 && ! -s "$tmp/out" ]] && grep -Fq 'cannot initialize audit stores' "$tmp/err" || fail "silent store writer accepted"
+mv -f "$dispatch_bin/original-core" "$dispatch_bin/safe-core"
+"$dispatch_audit" --version >/dev/null
+history="$dispatch_root/data/audit/host-allow-log.jsonl"
+machines="$dispatch_root/config/audit/machines.json"
+[[ -f "$history" && ! -s "$history" && -f "$dispatch_root/config/audit/tools.json" ]] || fail "first-run audit files"
+jq -e '.machines.local.type == "local"' "$machines" >/dev/null || fail "first-run machine seed"
+printf 'operator\n' >"$machines"
+touch -d @123456 "$history"
+"$dispatch_audit" -v >/dev/null
+[[ $(stat -c %Y "$history") == 123456 && $(cat "$machines") == operator ]] || fail "startup touched history or replaced config"
+pass "startup requires a store receipt and preserves existing configuration and history"
 
 audit_version="$("$SAFE_AUDIT" --version | awk '{print $NF}')"
 capabilities_json="$(

@@ -108,6 +108,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		switch args[0] {
 		case "audit-dispatch":
 			return auditDispatch(args[1:], stdin, stdout)
+		case "audit-stores":
+			return auditStores(args[1:], stdout)
 		case "audit-command":
 			return auditCommand(args[1:], stdin, stdout)
 		case "audit-files":

@@ -256,7 +256,7 @@ case_empty_tools_file_normalizes_to_an_object() {
   local config_dir="$TEST_ROOT/config-empty-norm"
   mkdir -p "$config_dir"
   : > "$config_dir/tools.json"
-  source_and_run "$config_dir" 'ensure_tools_file'
+  source_and_run "$config_dir" 'ensure_dirs all'
   if [[ "$(cat "$config_dir/tools.json")" == "{}" ]]; then
     pass "$FUNCNAME"
   else
@@ -273,7 +273,7 @@ case_garbage_and_array_tools_files_normalize_to_an_object() {
     local config_dir="$TEST_ROOT/config-shape-$(( ++n ))"
     mkdir -p "$config_dir"
     printf '%s' "$shape" > "$config_dir/tools.json"
-    source_and_run "$config_dir" 'ensure_tools_file'
+    source_and_run "$config_dir" 'ensure_dirs all'
     [[ "$(cat "$config_dir/tools.json")" == "{}" ]] || { ok=0; break; }
   done
   if [[ "$ok" == "1" ]]; then
@@ -292,7 +292,7 @@ case_multi_document_tools_file_normalizes_to_a_single_object() {
   local config_dir="$TEST_ROOT/config-multidoc"
   mkdir -p "$config_dir"
   printf '[]\n{}\n' > "$config_dir/tools.json"
-  source_and_run "$config_dir" 'ensure_tools_file'
+  source_and_run "$config_dir" 'ensure_dirs all'
   if [[ "$(cat "$config_dir/tools.json")" == "{}" ]] \
      && [[ "$(jq -s 'length' "$config_dir/tools.json" 2>/dev/null)" == "1" ]]; then
     pass "$FUNCNAME"
@@ -318,11 +318,11 @@ case_tool_cache_set_over_a_multi_document_cache_stays_single() {
 }
 
 case_a_valid_tools_file_is_left_untouched() {
-  # ensure_tools_file must never stomp a good cache.
+  # Store initialization must never stomp a good cache.
   local config_dir="$TEST_ROOT/config-valid"
   mkdir -p "$config_dir"
   printf '{"local":{"osv-scanner":"/keep/me"}}\n' > "$config_dir/tools.json"
-  source_and_run "$config_dir" 'ensure_tools_file'
+  source_and_run "$config_dir" 'ensure_dirs all'
   if [[ "$(jq -r '.local["osv-scanner"] // ""' "$config_dir/tools.json")" == "/keep/me" ]]; then
     pass "$FUNCNAME"
   else
@@ -339,7 +339,7 @@ case_a_valid_tools_file_is_left_untouched() {
 #   1. A replace is a rename WITHIN the config filesystem. Staging in $TMPDIR
 #      (routinely a tmpfs) made `mv` a cross-device copy-then-unlink, and a
 #      reader landing inside that window saw a truncated cache — which
-#      ensure_tools_file then reset to `{}`, which read as "missing required
+#      the cache reader then reset to `{}`, which read as "missing required
 #      scanners", which failed the gate closed on scanners that were installed
 #      the whole time.
 #   2. The steady state does not write at all. Detection that reproduces the
@@ -441,7 +441,7 @@ case_cache_write_stages_beside_the_cache_not_in_tmpdir() {
 # --- an unreadable cache is breakage, never a missing scanner ---------------
 
 # A directory where tools.json belongs defeats both recovery paths at once:
-# jq cannot read it, and ensure_tools_file's `printf > file` reset cannot heal
+# jq cannot read it, and the cache reset cannot heal
 # it. What is left is a cache that cannot be read — infrastructure to repair,
 # and the one thing it must never be called is a missing scanner.
 make_unreadable_tools_file() {

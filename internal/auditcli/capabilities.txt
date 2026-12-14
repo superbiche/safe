@@ -1,0 +1,11 @@
+package-audit
+repo-audit
+machine-audit
+tools-scan
+ioc.lookup
+ioc.list
+ioc.update
+setup.machine
+setup.create-bundle
+diff
+status
