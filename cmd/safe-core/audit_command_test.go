@@ -16,6 +16,11 @@ func TestAuditCommandCLI(t *testing.T) {
 		rc    int
 		want  string
 	}{
+		{[]string{"ioc", file}, "end\x00", 0, "ioc\x00end\x00"},
+		{[]string{"ioc", file}, "--root\x00--update\x00end\x00--machine\x00a\xff\n\x00end\x00", 0, "ioc\x00--root\x00identifier\x00--machine\x00end\x00"},
+		{[]string{"ioc", file}, "--list\x00end\x00", 1, "error\x00--list requires a JSON file\x00end\x00"},
+		{[]string{"ioc", file}, "--list\x00end", 3, ""},
+		{[]string{"ioc", file, "extra"}, "end\x00", 2, ""},
 		{[]string{"setup", file, "/default"}, "end\x00", 0, "setup\x00run\x00\x00\x00" + local},
 		{[]string{"setup", file, "/default"}, "--create-bundle\x00end\x00", 0, "setup\x00create\x00/default\x00end\x00"},
 		{[]string{"setup", file, "/default"}, "--bundle\x00latest\x00--validate-path\x00a\n\x00end\x00", 0, "setup\x00run\x00/default\x00a\n\x00" + local},

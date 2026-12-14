@@ -4,6 +4,7 @@ import (
 	"io"
 	"path/filepath"
 
+	"github.com/superbiche/safe/internal/auditcli"
 	"github.com/superbiche/safe/internal/auditmachine"
 )
 
@@ -20,7 +21,7 @@ func auditCommand(args []string, in io.Reader, out io.Writer) int {
 			return 2
 		}
 		defaultBundle = args[2]
-	case "repo-audit", "machine-audit", "diff":
+	case "repo-audit", "machine-audit", "diff", "ioc":
 		if len(args) != 2 {
 			return 2
 		}
@@ -30,6 +31,13 @@ func auditCommand(args []string, in io.Reader, out io.Writer) int {
 	argv, ok := toolFields(in)
 	if !ok {
 		return 3
+	}
+	if args[0] == "ioc" {
+		bindings, err := auditcli.ParseIOC(argv)
+		if err != nil {
+			return commandError(out, err)
+		}
+		return writeToolFields(out, append([]string{"ioc"}, bindings...))
 	}
 	if args[0] == "setup" || args[0] == "diff" {
 		plan, err := auditmachine.ParseSetupDiff(args[0], argv, args[1], defaultBundle)

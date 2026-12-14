@@ -1793,16 +1793,14 @@ osv_lockfile_support_json() {
 }
 
 lockfile_support_command() {
-  local json_mode=0
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --json) json_mode=1; shift ;;
-      *) die "unknown lockfile-support flag: $1" ;;
-    esac
+  # Go validates the request before dispatch. Keep the same argument
+  # guard for a standalone checkout or a mismatched dispatcher.
+  local payload="" flag
+  for flag in "$@"; do
+    [[ "$flag" == --json ]] || die "unknown lockfile-support flag: $flag"
   done
-  local payload=""
   osv_lockfile_support_json payload
-  if [[ "$json_mode" == "1" ]]; then
+  if (( $# )); then
     printf '%s\n' "$payload"
     return 0
   fi
@@ -11459,46 +11457,37 @@ ioc_run_scan() {
 IOC_SEARCH_ROOT=""
 ioc_command() {
   local list_file="" ident="" update_mode=0 since=""
-  local args=()
+  local -a plan=() args=()
+  local pos=1 binding failure="cannot parse ioc arguments"
+  if [[ -x "$CORE_EXE" ]]; then read_audit_command plan ioc "$@"; fi
+  # The core supplies roles only. Bind to the original words so a value
+  # cannot turn into an update or a machine selector. Keep operand checks
+  # for the standalone checkout and reject incomplete installed plans.
   while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --list)
-        [[ $# -lt 2 ]] && die "--list requires a JSON file"
-        list_file="$2"
-        shift 2
-        ;;
-      --update)
-        update_mode=1
-        shift
-        ;;
-      --since)
-        [[ $# -lt 2 ]] && die "--since requires a duration"
-        since="$2"
-        shift 2
-        ;;
-      --root)
-        [[ $# -lt 2 ]] && die "--root requires a directory"
-        IOC_SEARCH_ROOT="$2"
-        shift 2
-        ;;
-      --all|--machine)
-        args+=("$1")
-        if [[ "$1" == "--machine" ]]; then
-          [[ $# -lt 2 ]] && die "--machine requires a comma-separated list"
-          args+=("$2")
-          shift
-        fi
-        shift
-        ;;
-      -*)
-        die "unknown ioc flag: $1"
-        ;;
-      *)
-        ident="$1"
-        shift
-        ;;
+    if (( ${#plan[@]} )); then
+      binding=${plan[pos++]-}
+      if [[ "$binding" == identifier ]]; then
+        [[ "$1" != -* ]] || die "$failure"
+      else
+        [[ "$binding" == -* && "$binding" == "$1" ]] || die "$failure"
+      fi
+    elif [[ "$1" == -* ]]; then
+      binding="$1"
+    else
+      binding=identifier
+    fi
+    case "$binding" in
+      --list)    (( $# >= 2 )) || die "--list requires a JSON file"; list_file="$2"; shift 2 ;;
+      --since)   (( $# >= 2 )) || die "--since requires a duration"; since="$2"; shift 2 ;;
+      --root)    (( $# >= 2 )) || die "--root requires a directory"; IOC_SEARCH_ROOT="$2"; shift 2 ;;
+      --machine) (( $# >= 2 )) || die "--machine requires a comma-separated list"; args+=("$1" "$2"); shift 2 ;;
+      --all) args+=("$1"); shift ;;
+      --update) update_mode=1; shift ;;
+      identifier) ident="$1"; shift ;;
+      *) die "unknown ioc flag: $1" ;;
     esac
   done
+  (( ${#plan[@]} == 0 || pos == ${#plan[@]} )) || die "$failure"
 
   if [[ "$update_mode" == "1" ]]; then
     if [[ -n "$ident" || -n "$list_file" ]]; then
