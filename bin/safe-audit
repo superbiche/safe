@@ -487,6 +487,7 @@ declare -ar SAFE_AUDIT_OSV_LOCKFILE_FORMATS=(
   gradle.lockfile
 )
 
+# Generated from internal/auditcli/capabilities.txt by scripts/render-audit-help.
 declare -ar SAFE_AUDIT_CAPABILITY_NAMES=(
   package-audit
   repo-audit
@@ -783,115 +784,60 @@ default_machines_json() {
 JSON
 }
 
-seed_file_if_missing() {
-  local path="$1" content="$2"
-  [[ -e "$path" ]] && return 0
-  printf '%s\n' "$content" > "$path"
-}
-
-# Only the derived cache can be reset. A filesystem error needs repair.
-ensure_tools_file() {
-  "$CORE_EXE" audit-tools ensure "$TOOLS_FILE" || die_tool_cache_unusable
-}
-
 die_tool_cache_unusable() {
   die "scanner cache unusable ($TOOLS_FILE) — audit-infrastructure breakage, not a package finding; repair or remove the file, then rerun"
 }
 
+# A standalone checkout has no tool cache reader. Seed only missing
+# files, publishing the finished config without replacing another writer.
+standalone_stores() {
+  local tmp
+  mkdir -p -m 700 -- "$CONFIG_DIR" "$DATA_DIR" "$RESULTS_DIR" "$SBOM_DIR" "$CHECKS_DIR" "$IOC_DIR" "$IOC_CATALOG_DIR" "$TOOL_BUNDLE_DIR" || return 1
+  if [[ ! -e "$MACHINES_FILE" ]]; then
+    tmp=$(mktemp "$CONFIG_DIR/.safe-seed-XXXXXXXX") || return 1
+    if default_machines_json >"$tmp"; then ln -T -- "$tmp" "$MACHINES_FILE" 2>/dev/null || true; fi
+    rm -f -- "$tmp"
+  fi
+  [[ -f "$MACHINES_FILE" ]] || return 1
+  if [[ ! -e "$HOST_ALLOW_LOG" && ! -L "$HOST_ALLOW_LOG" ]]; then
+    (umask 077; set -C; : >"$HOST_ALLOW_LOG") 2>/dev/null || true
+  fi
+  [[ -f "$HOST_ALLOW_LOG" ]]
+}
+
 ensure_dirs() {
-  mkdir -p "$CONFIG_DIR" "$DATA_DIR" "$RESULTS_DIR" "$SBOM_DIR" "$CHECKS_DIR" "$IOC_DIR" "$IOC_CATALOG_DIR" "$TOOL_BUNDLE_DIR"
-  seed_file_if_missing "$MACHINES_FILE" "$(default_machines_json)"
-  touch "$HOST_ALLOW_LOG"
+  local result rc=0
+  if [[ "$1" == standalone ]]; then
+    standalone_stores || die "cannot initialize audit stores; check $CONFIG_DIR and $DATA_DIR"
+    return
+  fi
+  result=$("$CORE_EXE" audit-stores "$1" "$CONFIG_DIR" "$DATA_DIR" </dev/null) || rc=$?
+  (( rc != 4 )) || die_tool_cache_unusable
+  [[ "$rc" == 0 && "$result" == ready ]] || die "cannot initialize audit stores; check $CONFIG_DIR and $DATA_DIR"
 }
 
-capabilities_payload_json() {
-  local capabilities_json
-  capabilities_json=$(
-    printf '%s\n' "${SAFE_AUDIT_CAPABILITY_NAMES[@]}" \
-      | jq -Rn '[inputs | select(length > 0)] | reduce .[] as $name ({}; .[$name] = true)'
-  )
-
-  jq -n \
-    --argjson capabilities "$capabilities_json" \
-    '{
-      capabilities: $capabilities,
-      versions: {},
-      groups: {
-        top_level: {
-          "package-audit": $capabilities["package-audit"],
-          "repo-audit": $capabilities["repo-audit"],
-          "machine-audit": $capabilities["machine-audit"],
-          "tools-scan": $capabilities["tools-scan"],
-          diff: $capabilities.diff,
-          status: $capabilities.status
-        },
-        ioc: {
-          lookup: $capabilities["ioc.lookup"],
-          list: $capabilities["ioc.list"],
-          update: $capabilities["ioc.update"]
-        },
-        setup: {
-          machine: $capabilities["setup.machine"],
-          "create-bundle": $capabilities["setup.create-bundle"]
-        }
-      }
-    }'
-}
-
-capabilities_command_json() {
-  local payload_json
-  payload_json=$(capabilities_payload_json)
-
-  jq -n \
-    --arg command "safe audit capabilities" \
-    --arg version "$SAFE_AUDIT_VERSION" \
-    --argjson payload "$payload_json" \
-    '{
-      command: $command,
-      version: $version,
-      capabilities: $payload.capabilities,
-      versions: $payload.versions,
-      groups: $payload.groups
-    }'
-}
-
-print_capabilities_human() {
-  local payload_json
-  payload_json=$(capabilities_payload_json)
-
-  printf 'safe audit %s\n' "$SAFE_AUDIT_VERSION"
-  printf 'command: safe audit capabilities\n\n'
-  jq -r '
-    .groups
-    | to_entries[]
-    | .key + ":",
-      (.value | keys_unsorted[] | "  - " + .),
-      ""
-  ' <<<"$payload_json"
-}
-
-capabilities_command() {
-  local json_mode=0
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --json)
-        json_mode=1
-        shift
-        ;;
-      -*)
-        die "unknown capabilities flag: $1"
-        ;;
-      *)
-        die "unexpected argument for capabilities: $1"
-        ;;
+# The standalone copy uses the same capability names as the Go renderer.
+standalone_capabilities() {
+  local json=0 arg
+  for arg in "$@"; do
+    case "$arg" in
+      --json) json=1 ;;
+      -*) die "unknown capabilities flag: $arg" ;;
+      *) die "unexpected argument for capabilities: $arg" ;;
     esac
   done
-
-  if [[ "$json_mode" == "1" ]]; then
-    capabilities_command_json
-  else
-    print_capabilities_human
-  fi
+  printf '%s\n' "${SAFE_AUDIT_CAPABILITY_NAMES[@]}" |
+    jq -Rn --arg version "$SAFE_AUDIT_VERSION" --argjson json "$json" -r '
+      reduce inputs as $name (
+        {command:"safe audit capabilities",version:$version,capabilities:{},versions:{},groups:{top_level:{}}};
+        ($name|split(".")) as $p |
+        .capabilities[$name]=true |
+        .groups[if ($p|length)==1 then "top_level" else $p[0] end][$p[-1]]=true
+      ) |
+      if $json==1 then . else
+        "safe audit " + .version, "command: " + .command, "",
+        (.groups|to_entries[]|.key + ":", (.value|keys_unsorted[]|"  - " + .), "")
+      end'
 }
 
 # Keep the selected rows together so the host used for a command is the
@@ -12014,28 +11960,50 @@ dispatch_unusable() {
 
 main() {
   ensure_dependencies
-  # The channels of the gate to its auditor are leading ARGUMENTS (ticket 1682, B3), never variables (an inherited value is purged at the entry): --no-init, --result-out FILE (where the
-  # gate's result document goes), --artifact-lockfile FILE (the lockfile the artifact was resolved from), --socket-consent (the operator said yes to the fresh-release Socket check) --socket-budget N and --fresh-budget N (the Socket deadlines the gate computed, in seconds; a value under the default of the table is dropped like the variable) and --scratch DIR
-  # (the private directory the project lane removes after the call: the audit's temporary files go there, not to the scratch of safe's own).
+  local word cmd startup handler stores opt i=4 core=0
+  local -a parser=(audit-dispatch --entry "$SAFE_AUDIT_VERSION") plan=()
+  if [[ -x "$CORE_EXE" ]]; then
+    core=1
+    audit_argument_pipe plan parser "$@" && (( ${#plan[@]} >= 4 )) ||
+      dispatch_unusable "$(safe_command_word "$@")"
+    cmd=${plan[0]}
+    startup=${plan[1]}
+    stores=${plan[3]}
+  fi
+
+  # Go returns option names in order. Bind each to the original word and
+  # operand, never to a path or a consent value from a subprocess. Keep
+  # the shared deadline floors here. Standalone checkouts use the same
+  # bindings without a plan, including their operand checks.
   while :; do
-    case "${1:-}" in
+    if (( core )); then
+      (( i < ${#plan[@]} )) || break
+      opt=${plan[i++]}
+      [[ "$opt" == "${1-}" ]] || dispatch_unusable "$(safe_command_word "$@")"
+    else
+      opt=${1-}
+    fi
+    case "$opt" in
       --no-init) SAFE_AUDIT_NO_INIT=1; shift ;;
       --result-out) [[ $# -ge 2 ]] || die "--result-out needs a file"; SAFE_AUDIT_RESULT_OUT="$2"; shift 2 ;;
       --artifact-lockfile) [[ $# -ge 2 ]] || die "--artifact-lockfile needs a file"; SAFE_AUDIT_ARTIFACT_LOCKFILE="$2"; shift 2 ;;
       --socket-consent) SAFE_AUDIT_SOCKET_CONSENT=granted; shift ;;
-      --socket-budget) [[ "${2:-}" =~ ^[1-9][0-9]{0,4}$ ]] || die "--socket-budget needs 1..99999 seconds"; safe_budget_arg --socket-budget "$2" SAFE_AUDIT_SOCKET_TIMEOUT; shift 2 ;;
-      --fresh-budget) [[ "${2:-}" =~ ^[1-9][0-9]{0,4}$ ]] || die "--fresh-budget needs 1..99999 seconds"; safe_budget_arg --fresh-budget "$2" SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT; shift 2 ;;
+      --socket-budget|--fresh-budget)
+        [[ "${2:-}" =~ ^[1-9][0-9]{0,4}$ ]] || die "$opt needs 1..99999 seconds"
+        if [[ "$opt" == --socket-budget ]]; then safe_budget_arg "$opt" "$2" SAFE_AUDIT_SOCKET_TIMEOUT
+        else safe_budget_arg "$opt" "$2" SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT; fi
+        shift 2 ;;
       --scratch) [[ $# -ge 2 && -d "$2" ]] || die "--scratch needs a directory"; TMPDIR="$2"; export TMPDIR; shift 2 ;;
-      *) break ;;
+      *) (( ! core )) || dispatch_unusable "$(safe_command_word "$@")"; break ;;
     esac
   done
-  local word="${1-}" cmd startup handler
-  local -a parser=(audit-dispatch) plan=()
-  if [[ -x "$CORE_EXE" ]]; then
-    audit_argument_pipe plan parser "$@" || dispatch_unusable "$word"
-    (( ${#plan[@]} == 3 )) || dispatch_unusable "$word"
-    cmd=${plan[0]}
-    startup=${plan[1]}
+  word=${1-}
+  if (( core )); then
+    case "$stores" in skip|batch|all) ;; *) dispatch_unusable "$word" ;; esac
+    case "$startup:$SAFE_AUDIT_NO_INIT:$stores" in
+      probe:*:skip|evidence:*:skip|*:1:skip|batch:0:batch|normal:0:all|scratch:0:all) ;;
+      *) dispatch_unusable "$word" ;;
+    esac
     # A skewed sibling cannot redirect a command, even to another valid verb.
     if [[ "$word" != "$cmd" ]]; then
       case "$word" in
@@ -12047,6 +12015,16 @@ main() {
     fi
     if [[ "$cmd" == help ]]; then
       [[ "$startup" == probe && "${plan[2]}" == 'safe audit: multi-machine audit tooling'$'\n'*$'\n' ]] || dispatch_unusable "$word"
+      printf '%s' "${plan[2]}"
+      return
+    fi
+    if [[ "$cmd" == capabilities ]]; then
+      [[ "$startup" == probe && "${plan[2]}" == *$'\n' ]] || dispatch_unusable "$word"
+      if (( $# > 1 )); then
+        [[ "${plan[2]}" == '{'$'\n''  "command": "safe audit capabilities",'*$'\n}\n' ]] || dispatch_unusable "$word"
+      else
+        [[ "${plan[2]}" == "safe audit $SAFE_AUDIT_VERSION"$'\ncommand: safe audit capabilities\n'* ]] || dispatch_unusable "$word"
+      fi
       printf '%s' "${plan[2]}"
       return
     fi
@@ -12069,13 +12047,15 @@ main() {
       tools-report|setup|diff|status|repo-audit|machine-audit) dispatch_unusable "$word" ;;
       *) die "unknown command: $word" ;;
     esac
+    stores=standalone
+    if [[ "$startup" == probe || "$startup" == evidence || "$SAFE_AUDIT_NO_INIT" == 1 ]]; then stores=skip; fi
   fi
 
   # Bind only approved command/startup pairs to literal shell functions.
   # Never invoke a function by a name supplied by argv or by the core.
   case "$startup:$cmd" in
     normal:--version) handler=audit_version_command ;;
-    probe:capabilities) handler=capabilities_command ;;
+    probe:capabilities) handler=standalone_capabilities ;;
     probe:effective-sources) handler=effective_sources_command ;;
     probe:record-installed) handler=record_installed_command ;;
     probe:lockfile-support) handler=lockfile_support_command ;;
@@ -12106,10 +12086,7 @@ main() {
         exit 3
       fi ;;
   esac
-  if [[ "$startup" != probe && "$startup" != evidence && "$SAFE_AUDIT_NO_INIT" != 1 ]]; then
-    ensure_dirs
-    if [[ "$startup" != batch && -x "$CORE_EXE" ]]; then ensure_tools_file; fi
-  fi
+  if [[ "$stores" != skip ]]; then ensure_dirs "$stores"; fi
   "$handler" "$@"
 }
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Go now validates the seven leading `safe audit` options, renders `capabilities` and initializes the audit stores. Concurrent starts publish complete default files without replacing existing configuration or updating the history timestamp. A dangling link or a non-regular file in place of either seed stops initialization.
 - `safe audit` now dispatches commands through Go. Help and unknown commands no longer initialize audit stores. `status` and `tools-report` reject extra arguments. Help and zsh completion now include `tools-report`, `--installer` and `--pip-requirement`.
 - `safe audit -v` and `safe audit --version` now work with the same set of tools. If `safe-core` is missing, commands that need it for argument parsing or reporting exit 3 and name the repair.
 
