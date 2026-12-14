@@ -225,6 +225,48 @@ their own discovery on the remote host. The direct SSH helper derives its
 roots from lockfiles, so lockless workspace members have no separate row
 on that path.
 
+### Project configuration and ecosystem selection
+
+For local and locally staged trees, discovery and `safe-core audit-project`
+share the line parser for `.safe-audit`. Each root uses its own settings.
+For example, a project can request the Python adapter even when its
+requirements file has a custom name.
+
+```text
+ignore:
+  - generated/
+ecosystems:
+  python: true
+scanners:
+  python: pip-audit
+```
+
+Only the three headers shown above change sections. Indentation is
+optional. A `#` starts a comment. The last valid assignment for each key
+wins. Use lowercase `true` to request an ecosystem or `false` to disable
+it. Omit the key for automatic detection. The selector checks regular
+files directly under the root, including symlinks to regular files.
+The inventory's ignore patterns do not override those checks.
+
+| Key | Default adapter | Files used for automatic detection |
+| --- | --- | --- |
+| `npm` | `npm-audit` | `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb` |
+| `python` | `pip-audit` | `pyproject.toml`, `requirements.txt`, `requirements-dev.txt`, `requirements.lock`, `uv.lock`, `poetry.lock`, `Pipfile.lock` |
+| `php` | `composer-audit` | `composer.json`, `composer.lock` |
+| `rust` | `cargo-audit` | `Cargo.toml`, `Cargo.lock` |
+| `go` | `govulncheck` | `go.mod`, `go.sum` |
+
+An explicit `--pip-requirement` also selects Python unless the root sets
+`python: false`. Use that option to supply a custom file. Enabling Python
+alone does not select a particular file.
+
+The tool check and per-root collection each read the settings in table
+order. The tool check lists each command once, at its first occurrence.
+Adapter names accept ASCII letters, digits, dots, underscores and hyphens.
+An unknown adapter produces a configuration error row if collection runs.
+Project settings cannot add executable commands. An incomplete selection
+stops the operation. Standalone SSH helpers retain their own Bash parser.
+
 ### Selecting local inputs
 
 After discovery, `safe-core scan-inputs` selects files for each consumer.

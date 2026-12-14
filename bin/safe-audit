@@ -502,8 +502,6 @@ declare -ar SAFE_AUDIT_CAPABILITY_NAMES=(
 )
 
 declare -a MACHINE_TARGETS=() MACHINE_ROWS=()
-declare -A PROJECT_ECOSYSTEMS=()
-declare -A PROJECT_SCANNERS=()
 LAST_SCAN_RESULT_PATH=""
 # Private, immutable copy of the document a scan just produced. The shared
 # per-day result file can be overwritten by a concurrent scan at any instant,
@@ -1333,57 +1331,6 @@ path_abs() {
   fi
 }
 
-reset_project_config() {
-  PROJECT_ECOSYSTEMS=(
-    [npm]=""
-    [python]=""
-    [php]=""
-    [rust]=""
-    [go]=""
-  )
-  PROJECT_SCANNERS=(
-    [python]="pip-audit"
-    [npm]="npm-audit"
-    [php]="composer-audit"
-    [rust]="cargo-audit"
-    [go]="govulncheck"
-  )
-}
-
-parse_project_config() {
-  local config="${1:-}"
-  reset_project_config
-  [[ -z "$config" || ! -f "$config" ]] && return 0
-
-  local section="" raw line key value
-  while IFS= read -r raw || [[ -n "$raw" ]]; do
-    line="${raw%%#*}"
-    line="$(trim "$line")"
-    [[ -z "$line" ]] && continue
-    case "$line" in
-      ecosystems:) section="ecosystems"; continue ;;
-      scanners:) section="scanners"; continue ;;
-      ignore:) section="ignore"; continue ;;
-    esac
-    case "$section" in
-      ecosystems)
-        if [[ "$line" =~ ^([A-Za-z0-9_-]+):[[:space:]]*(true|false)$ ]]; then
-          key="${BASH_REMATCH[1]}"
-          value="${BASH_REMATCH[2]}"
-          PROJECT_ECOSYSTEMS["$key"]="$value"
-        fi
-        ;;
-      scanners)
-        if [[ "$line" =~ ^([A-Za-z0-9_-]+):[[:space:]]*([A-Za-z0-9._-]+)$ ]]; then
-          key="${BASH_REMATCH[1]}"
-          value="${BASH_REMATCH[2]}"
-          PROJECT_SCANNERS["$key"]="$value"
-        fi
-        ;;
-    esac
-  done <"$config"
-}
-
 syft_exclude_args_for_current_scan() {
   local pattern
   for pattern in "${CURRENT_SYFT_EXCLUDES[@]}"; do
@@ -1567,73 +1514,39 @@ gather_projects_from_source() {
   verbose_paths "syft exclude" "${CURRENT_SYFT_EXCLUDES[@]}"
 }
 
-ecosystem_enabled() {
-  local ecosystem="$1"
-  local v="${PROJECT_ECOSYSTEMS[$ecosystem]:-}"
-  [[ -z "$v" || "$v" == "true" ]]
-}
-
-project_ecosystem_detected() {
-  local root="$1" ecosystem="$2"
-  case "$ecosystem" in
-    npm)
-      [[ -f "$root/package.json" || -f "$root/package-lock.json" || -f "$root/pnpm-lock.yaml" || -f "$root/yarn.lock" || -f "$root/bun.lock" || -f "$root/bun.lockb" ]]
-      ;;
-    python)
-      [[ -f "$root/pyproject.toml" || -f "$root/requirements.txt" || -f "$root/requirements-dev.txt" || -f "$root/requirements.lock" || -f "$root/uv.lock" || -f "$root/poetry.lock" || -f "$root/Pipfile.lock" ]]
-      ;;
-    php)
-      [[ -f "$root/composer.json" || -f "$root/composer.lock" ]]
-      ;;
-    rust)
-      [[ -f "$root/Cargo.toml" || -f "$root/Cargo.lock" ]]
-      ;;
-    go)
-      [[ -f "$root/go.mod" || -f "$root/go.sum" ]]
-      ;;
-    *)
-      return 1
-      ;;
-  esac
-}
-
-project_ecosystem_should_audit() {
-  local root="$1" ecosystem="$2"
-  local configured="${PROJECT_ECOSYSTEMS[$ecosystem]:-}"
-  [[ "$configured" == "false" ]] && return 1
-  [[ "$configured" == "true" ]] && return 0
-  # Requirement files named by the caller are python evidence even when
-  # the root carries no conventionally-named python file.
-  if [[ "$ecosystem" == "python" ]] && (( ${#SCAN_PIP_REQUIREMENTS[@]} > 0 )); then
-    return 0
-  fi
-  project_ecosystem_detected "$root" "$ecosystem"
-}
-
 project_audit_tool_available() {
   safe_tool_present "$1"
 }
 
-project_scanner_records() {
-  local root ecosystem
-  for root in "${CURRENT_PROJECT_ROOTS[@]}"; do
-    parse_project_config "$root/.safe-audit" || return 1
-    for ecosystem in npm python php rust go; do
-      project_ecosystem_should_audit "$root" "$ecosystem" || continue
-      printf '%s\0' "${PROJECT_SCANNERS[$ecosystem]:-}" || return 1
-    done
+# Both callers own a local selected array. Require the core's terminator
+# and a separate success marker from the complete pipeline.
+project_selection() {
+  local mode="$1" pip=0 count record
+  shift
+  if (( ${#SCAN_PIP_REQUIREMENTS[@]} )); then pip=1; fi
+  mapfile -d '' -t selected < <(
+    set -o pipefail
+    {
+      if (( $# )); then printf '%s\0' "$@" || exit 1; fi
+      printf 'end\0'
+    } | "$CORE_EXE" audit-project "$mode" "$pip" && printf 'ok\0'
+  ) || return 1
+  count=${#selected[@]}
+  (( count >= 2 )) && [[ "${selected[count-2]}" == end && "${selected[count-1]}" == ok ]] || return 1
+  selected=("${selected[@]:0:count-2}")
+  for record in "${selected[@]}"; do
+    case "$mode" in
+      required) [[ "$record" =~ ^[A-Za-z0-9._-]+$ ]] || return 1 ;;
+      select) [[ "$record" =~ ^(npm|python|php|rust|go):[A-Za-z0-9._-]+$ ]] || return 1 ;;
+    esac
   done
-  printf 'end\0'
 }
 
 missing_project_audit_tools_for_current_projects() {
-  local tool count
-  local -a required=()
-  mapfile -d '' -t required < <(set -o pipefail; project_scanner_records |
-    "$CORE_EXE" audit-tools required && printf 'ok\0')
-  count=${#required[@]}
-  (( count >= 2 )) && [[ "${required[count-2]}" == end && "${required[count-1]}" == ok ]] || return 1
-  for tool in "${required[@]:0:count-2}"; do
+  local tool
+  local -a selected=()
+  project_selection required "${CURRENT_PROJECT_ROOTS[@]}" || return 1
+  for tool in "${selected[@]}"; do
     project_audit_tool_available "$tool" || printf '%s\n' "$tool"
   done
 }
@@ -2270,15 +2183,12 @@ run_pip_audit_dir() {
 run_project_ecosystem_audits() {
   local project_root="$1" output_dir="$2"
   mkdir -p "$output_dir" || return 1
-  local audits=()
-  local ecosystem scanner output
-  parse_project_config "$project_root/.safe-audit"
-
-  for ecosystem in npm python php rust go; do
-    if ! project_ecosystem_should_audit "$project_root" "$ecosystem"; then
-      continue
-    fi
-    scanner="${PROJECT_SCANNERS[$ecosystem]}"
+  local -a audits=() selected=()
+  local ecosystem scanner output record
+  project_selection select "$project_root" || return 1
+  for record in "${selected[@]}"; do
+    ecosystem=${record%%:*}
+    scanner=${record#*:}
     output="$output_dir/${ecosystem}.json"
     case "$scanner" in
       npm-audit)

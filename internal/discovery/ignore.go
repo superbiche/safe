@@ -1,9 +1,7 @@
 package discovery
 
 import (
-	"bufio"
 	"fmt"
-	"io"
 	"regexp"
 	"strings"
 )
@@ -17,37 +15,6 @@ type config struct {
 	prune    []matcher
 	byName   []matcher
 	excludes []string
-}
-
-func readConfig(r io.Reader, dir, rel string) (*config, error) {
-	c := &config{dir: dir}
-	inIgnore := false
-	reader := bufio.NewReader(r)
-	for {
-		line, err := reader.ReadString('\n')
-		if err != nil && err != io.EOF {
-			return nil, err
-		}
-		line, _, _ = strings.Cut(line, "#")
-		line = strings.Trim(strings.ReplaceAll(line, "\x00", ""), " \t\r\n\v\f")
-		switch line {
-		case "ignore:":
-			inIgnore = true
-		case "ecosystems:", "scanners:":
-			inIgnore = false
-		default:
-			if inIgnore && strings.HasPrefix(line, "-") {
-				if p := strings.TrimLeft(line[1:], " \t\r\v\f"); p != "" {
-					if err := c.addIgnore(rel, p); err != nil {
-						return nil, err
-					}
-				}
-			}
-		}
-		if err == io.EOF {
-			return c, nil
-		}
-	}
 }
 
 func (c *config) addIgnore(rel, pattern string) error {

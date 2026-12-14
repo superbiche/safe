@@ -105,15 +105,12 @@ func submodule(marker string) bool {
 // Read the small configuration once per directory. A symlinked configuration
 // can govern the files beside it, but is never itself a staged manifest.
 func loadConfig(path, dir, rel string) (*config, error) {
-	f, err := regular(path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrInvalid) {
-			return nil, nil
-		}
+	c := &config{dir: dir}
+	cfg, err := loadSettings(path, func(pattern string) error { return c.addIgnore(rel, pattern) })
+	if err != nil || cfg == nil {
 		return nil, err
 	}
-	defer f.Close()
-	return readConfig(f, dir, rel)
+	return c, nil
 }
 
 func (w *walk) visit(dir, rel string, cfg *config, ancestorRepo, pruned bool) error {

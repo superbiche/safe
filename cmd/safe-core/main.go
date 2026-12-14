@@ -105,6 +105,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return auditMachines(args[1:], stdout)
 		case "audit-strategy":
 			return auditStrategy(args[1:], stdout)
+		case "audit-project":
+			return auditProject(args[1:], stdin, stdout)
 		case "audit-tools":
 			return auditTools(args[1:], stdin, stdout)
 		}

@@ -34,6 +34,9 @@ On the producer side, `safe-core scan-discover` walks a local or staged
 tree once. It groups manifests and lockfiles by project, selects files
 for source staging, and composes Syft exclusions. The auditor receives
 NUL-delimited paths and checks the final record before using any list.
+Discovery and `safe-core audit-project` share the local `.safe-audit`
+parser. Go selects the ordered per-root adapters and the deduplicated
+tool requirements. Bash still checks availability and dispatches adapters.
 The standalone SSH helpers keep their own walks for remote machines
 without `safe-core`.
 
@@ -46,8 +49,9 @@ project and result archives. It publishes each private tree by rename.
 `safe-core audit-remote` runs SSH and SCP, checks the sender's exit
 status, validates result archive membership and handles upload cleanup.
 `audit-machines` selects targets in configuration order. `audit-tools`
-resolves names by class, detects local tools, collects project requirements,
-renders availability reports and updates the shared cache under a writer lock.
+resolves names by class, detects local tools, renders availability reports
+and updates the shared cache under a writer lock. Earlier Bash copies can
+still pass adapter names to `audit-tools required` during an upgrade.
 Bash still checks bootstrap dependencies before the core is available and
 classifies wrappers and version-manager shims for the report.
 `audit-bundle` builds v1 archives, stages local installs and prepares the
