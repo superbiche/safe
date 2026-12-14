@@ -8344,6 +8344,39 @@ private_npm_unmapped_scope_blocks() {
   return 0
 }
 
+# The private commands share a prefix of option/value pairs. Check every
+# role against the original word, including the separator. Only the handler
+# interprets the remaining words. A standalone checkout uses the same binder.
+bind_private_args() {
+  local verb="$1" role pos=1
+  local -n remaining="$2"
+  shift 2
+  local -a plan=() parser=(audit-command "$verb" "$MACHINES_FILE")
+  if [[ -x "$CORE_EXE" ]]; then
+    audit_argument_pipe plan parser "$@" && [[ "${plan[0]-}" == "$verb" ]] || dispatch_unusable "$verb"
+  fi
+  while (( $# )); do
+    role="$1"
+    if (( ${#plan[@]} )); then
+      [[ -n "$role" && "${plan[pos++]-}" == "$role" ]] || dispatch_unusable "$verb"
+    fi
+    if [[ "$role" == -- ]]; then shift; break; fi
+    case "$verb:$role" in
+      private-npm-project:--gate|private-python-project:--gate|private-go:--gate) gate="${2-}" ;;
+      private-npm-project:--project-dir|private-go:--project-dir) project_dir="${2-}" ;;
+      private-npm-project:--tool) tool="${2-}" ;;
+      private-npm-project:--class) class="${2-}" ;;
+      private-npm-project:--npm-userconfig) CHECK_NPM_USERCONFIG="${2-}" ;;
+      private-npm-project:--npm-globalconfig) CHECK_NPM_GLOBALCONFIG="${2-}" ;;
+      *) die "unknown $verb flag: $role" ;;
+    esac
+    (( $# >= 2 )) || die "$role requires a value"
+    shift 2
+  done
+  (( ${#plan[@]} == 0 || pos == ${#plan[@]} )) || dispatch_unusable "$verb"
+  remaining=("$@")
+}
+
 # `safe audit private-npm-project --tool <npm|pnpm|yarn|bun> --class <class>
 #  --project-dir <dir> [--gate install] [--npm-userconfig F] [--npm-globalconfig F]
 #  -- <manager argv>`: the npm-family project lane. With an npm private
@@ -8360,19 +8393,8 @@ private_npm_project_command() {
   local tool="" class="" project_dir="." gate=""
   local CHECK_NPM_USERCONFIG="" CHECK_NPM_GLOBALCONFIG="" CHECK_PROJECT_DIR=""
   local CHECK_DIST_TAG="" CHECK_REGISTRY="" CHECK_EFFECTIVE_SOURCES="" CHECK_INSTALLER="npm"
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --tool) tool="$2"; shift 2 ;;
-      --class) class="$2"; shift 2 ;;
-      --project-dir) project_dir="$2"; shift 2 ;;
-      --gate) gate="$2"; shift 2 ;;
-      --npm-userconfig) CHECK_NPM_USERCONFIG="$2"; shift 2 ;;
-      --npm-globalconfig) CHECK_NPM_GLOBALCONFIG="$2"; shift 2 ;;
-      --) shift; break ;;
-      *) die "unknown private-npm-project flag: $1" ;;
-    esac
-  done
-  local -a manager_argv=("$@")
+  local -a manager_argv=()
+  bind_private_args private-npm-project manager_argv "$@"
   private_stores_present || return 0
   [[ -f "${project_dir%/}/package.json" ]] || return 0
   CHECK_PROJECT_DIR="$project_dir"
@@ -8513,15 +8535,8 @@ private_npm_project_command() {
 # nothing could be decided.
 private_go_command() {
   local project_dir="." gate=""
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --project-dir) [[ $# -ge 2 ]] || die "--project-dir requires a value"; project_dir="$2"; shift 2 ;;
-      --gate) [[ $# -ge 2 ]] || die "--gate requires a value"; gate="$2"; shift 2 ;;
-      --) shift; break ;;
-      *) die "unknown private-go flag: $1" ;;
-    esac
-  done
-  local -a go_argv=("$@")
+  local -a go_argv=()
+  bind_private_args private-go go_argv "$@"
   private_stores_present || return 0
   local core regs
   core=$(private_core_bin) || { printf '%s\n' "$PRIVATE_CORE_MISSING" >&2; return 30; }
@@ -8731,19 +8746,14 @@ private_python_requirement_inventory() {
 # otherwise.
 private_python_project_command() {
   local gate=""
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --gate) gate="$2"; shift 2 ;;
-      --) shift; break ;;
-      *) die "unknown private-python-project flag: $1" ;;
-    esac
-  done
+  local -a requirement_argv=()
+  bind_private_args private-python-project requirement_argv "$@"
   private_stores_present || return 0
   local core regs inventory matches gaps
   core=$(private_core_bin) || { printf '%s\n' "$PRIVATE_CORE_MISSING" >&2; return 30; }
   regs=$(private_registries "$core" python) || { printf '%s\n' "$PRIVATE_STORES_MALFORMED" >&2; return 30; }
   [[ "$(jq 'length' <<<"$regs")" != 0 ]] || return 0
-  inventory=$(private_python_requirement_inventory "$@")
+  inventory=$(private_python_requirement_inventory "${requirement_argv[@]}")
   PRIVATE_ECO="python" PRIVATE_GATE="$gate" PRIVATE_JSON=0 PKG_VERSION="requirements"
   matches=$({ grep -v '^!' <<<"$inventory" || true; } | sort -u | private_core "$core" match-names --ecosystem python 2>/dev/null) \
     || { printf '%s\n' "$PRIVATE_STORES_MALFORMED" >&2; return 30; }

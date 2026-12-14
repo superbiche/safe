@@ -15,31 +15,32 @@ func auditCommand(args []string, in io.Reader, out io.Writer) int {
 		return 2
 	}
 	var defaultBundle string
+	var parseRoles func(string, []string) ([]string, error)
 	switch args[0] {
 	case "setup":
 		if len(args) != 3 || !filepath.IsAbs(args[2]) {
 			return 2
 		}
 		defaultBundle = args[2]
-	case "repo-audit", "machine-audit", "diff", "ioc", "package-audit", "effective-sources":
-		if len(args) != 2 {
-			return 2
-		}
+	case "repo-audit", "machine-audit", "diff":
+	case "ioc":
+		parseRoles = func(_ string, words []string) ([]string, error) { return auditcli.ParseIOC(words) }
+	case "package-audit", "effective-sources":
+		parseRoles = auditcli.ParsePackageArgs
+	case "private-npm-project", "private-python-project", "private-go":
+		parseRoles = auditcli.ParsePrivateArgs
 	default:
+		return 2
+	}
+	if args[0] != "setup" && len(args) != 2 {
 		return 2
 	}
 	argv, ok := toolFields(in)
 	if !ok {
 		return 3
 	}
-	if args[0] == "ioc" || args[0] == "package-audit" || args[0] == "effective-sources" {
-		var bindings []string
-		var err error
-		if args[0] == "ioc" {
-			bindings, err = auditcli.ParseIOC(argv)
-		} else {
-			bindings, err = auditcli.ParsePackageArgs(args[0], argv)
-		}
+	if parseRoles != nil {
+		bindings, err := parseRoles(args[0], argv)
 		if err != nil {
 			return commandError(out, err)
 		}
