@@ -5,13 +5,24 @@ import "fmt"
 // ParsePrivateArgs returns only the option names and the separator, if
 // present. The caller keeps all operands and the opaque tail after --.
 func ParsePrivateArgs(verb string, args []string) ([]string, error) {
+	return parsePairs(verb, args, true, privateOption)
+}
+
+// ParseRecordArgs has no positional arguments or separator.
+func ParseRecordArgs(verb string, args []string) ([]string, error) {
+	return parsePairs(verb, args, false, func(_ string, flag string) bool {
+		return flag == "--result" || flag == "--verdict" || flag == "--source-id"
+	})
+}
+
+func parsePairs(verb string, args []string, separator bool, allowed func(string, string) bool) ([]string, error) {
 	var roles []string
 	for len(args) > 0 {
 		flag := args[0]
-		if flag == "--" {
+		if separator && flag == "--" {
 			return append(roles, flag), nil
 		}
-		if !privateOption(verb, flag) {
+		if !allowed(verb, flag) {
 			return nil, fmt.Errorf("unknown %s flag: %s", verb, flag)
 		}
 		if len(args) < 2 {

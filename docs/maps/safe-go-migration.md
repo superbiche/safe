@@ -75,6 +75,14 @@ binder checks them against the original arguments and passes the untouched
 remainder to the existing manager or requirements-file handler. The binder
 also supports standalone checkouts without a built core.
 
+`record-installed` uses the same Go option-pair parser without a separator.
+The operator-terminal check still runs first in Bash. `safe-core
+audit-lane-request` parses the JSON input for `lane-acceptances` and
+`lane-revoke` and returns a row count followed by NUL-delimited fields.
+The shell checks the full batch before calling the existing store functions.
+The Go parser has no access to the stores. A checkout without a built core
+keeps a jq reader for these two commands.
+
 `safe-core scan-discover` walks a local or staged
 tree once. It groups manifests and lockfiles by project, selects files
 for source staging, and composes Syft exclusions. The auditor receives
