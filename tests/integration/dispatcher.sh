@@ -19,6 +19,7 @@ export SAFE_RUN_TRUST_OVERRIDE=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$ROOT/tests/lib/safe-core.sh"
+safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/dispatcher-core" || exit 1
 SAFE="$(safe_test_front "$(safe_test_default_layout "$ROOT")")/safe"
 
 pass() { printf 'ok - %s\n' "$*"; }
@@ -223,7 +224,7 @@ refusal_case large-pending 102 14 'Socket score for the fresh release is still p
 refusal_case large-block 104 20 'safe: BLOCKED npm install of a@1.0.0' --yes -g a@1.0.0 b@1.0.0 c@1.0.0 d@1.0.0
 pass "large safe install audits and delegates clean pins while preserving audit refusals"
 
-safe_core_test_prepare "$ROOT" "$shim/safe-core" || fail "build project scan reader"
+cp "$SAFE_TEST_CORE" "$shim/safe-core" || fail "copy project scan reader"
 
 # --- safe install project mode ---------------------------------------------
 # No package spec + a manifest in cwd = bulk audit of the project's dependency
@@ -505,12 +506,13 @@ jq -e '.command == "safe audit capabilities" and .groups["binary-audit"] == null
 [[ ! -e "$cap_tmp/data/checks" ]] || fail "safe audit capabilities wrote audit checks"
 pass "dispatcher capabilities"
 
-  SAFE_CONFIG_DIR="$tmp/config" SAFE_DATA_DIR="$tmp/data" \
-    env -u SAFE_RUN_CONFIG_DIR -u SAFE_RUN_DATA_DIR \
-    "$(dirname "$SAFE")/safe-run" status | grep -F "config: $tmp/config/run" >/dev/null || fail "safe-run config path"
-  SAFE_CONFIG_DIR="$tmp/config" SAFE_DATA_DIR="$tmp/data" \
-    env -u SAFE_AUDIT_CONFIG_DIR -u SAFE_AUDIT_DATA_DIR \
-    "$(dirname "$SAFE")/safe-audit" status | grep -F "config: $tmp/config/audit" >/dev/null || fail "safe-audit config path"
+SAFE_CONFIG_DIR="$tmp/config" SAFE_DATA_DIR="$tmp/data" \
+  env -u SAFE_RUN_CONFIG_DIR -u SAFE_RUN_DATA_DIR \
+  "$(dirname "$SAFE")/safe-run" status | grep -F "config: $tmp/config/run" >/dev/null || fail "safe-run config path"
+direct_status="$(SAFE_CONFIG_DIR="$tmp/config" SAFE_DATA_DIR="$tmp/data" "$(dirname "$SAFE")/safe-audit" status)"
+routed_status="$(SAFE_CONFIG_DIR="$tmp/config" SAFE_DATA_DIR="$tmp/data" "$SAFE" audit status)"
+grep -Fxq "config: $tmp/config/audit" <<< "$direct_status" || fail "safe-audit config path"
+[[ "$routed_status" == "$direct_status" ]] || fail "dispatcher changed audit status"
 pass "config paths"
 
 doctor_tmp="$(mktemp -d)"
