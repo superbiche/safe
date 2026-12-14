@@ -169,12 +169,19 @@ manifests, staged source files, skipped nested repositories, and scanner inputs.
 Use it when confirming that a scan is constrained to the intended project or
 machine root.
 
-When required scanners (`osv-scanner`, `syft`, `grype`) or discovered project
-ecosystems require audit commands that are missing (`npm`, `composer`,
-`pip-audit`, `cargo-audit`, `govulncheck`), `safe audit machine-audit` stops by default
-and prints install guidance plus the rerun command. If you explicitly continue
-with a partial audit, missing tools are reported as `skipped` and the scan
-verdict is `WARN`; they are not presented as zero CVEs.
+Both audit commands check the machine tools (`osv-scanner`, `grype`, `syft`)
+before scanning. Local collection also checks the commands selected for the
+project, such as `npm` or `composer`. A missing tool normally produces install
+guidance and a command to rerun. With both stdin and stdout on terminals,
+each check offers one choice for the missing tools in that group. Only
+`y`, `Y` and `yes` continue. Pressing Enter, declining or giving an unknown
+answer skips the scan (status 2). Without a terminal the default is to skip.
+
+`--allow-missing-tools` continues automatically only for missing project
+commands. The report names the gap. A missing machine tool still requires
+the partial-audit confirmation. An unreadable machine tool cache stops the
+operation with repair guidance. Neither confirmation installs tools or
+records a standing choice.
 
 Dependency-only scan:
 
@@ -425,8 +432,11 @@ does not capture.
 
 An entry is replayed only for the request that produced it. The stored envelope
 records the schema, key, machine, target, and mode, and every field is checked
-before replay. `safe-core scan-cache` reads existing schema 4 entries. It
-checks the report's identity, counts and scanner coverage as well as the
+before replay. Schema 5 includes every ecosystem marker at each discovered
+root, including `requirements.lock`. Earlier entries cannot establish whether
+that file was present, so the first lookup after upgrading runs a fresh
+scan. No manual cache cleanup is needed. The reader checks the report's
+identity, counts and scanner coverage as well as the
 envelope. A malformed entry triggers a fresh scan. On a hit, the summary
 and `--result-out` come from the same bytes even during a concurrent refresh.
 

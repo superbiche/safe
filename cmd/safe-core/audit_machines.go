@@ -92,7 +92,7 @@ func auditStrategy(args []string, out io.Writer) int {
 func auditTools(args []string, in io.Reader, out io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
-		case "resolve", "report", "required", "detect", "management-mise":
+		case "resolve", "report", "required", "absent", "detect", "management-mise":
 			return auditResolve(args, in, out)
 		}
 	}
@@ -140,7 +140,7 @@ func auditTools(args []string, in io.Reader, out io.Writer) int {
 			return 3
 		}
 		return 0
-	case "names", "has", "path", "missing":
+	case "names", "has", "path", "missing", "missing-core":
 	default:
 		return 2
 	}
@@ -156,7 +156,7 @@ func auditTools(args []string, in io.Reader, out io.Writer) int {
 		if !cache.Has(args[2]) {
 			return 1
 		}
-	case op == "path" && len(args) == 4, op == "missing" && len(args) >= 3:
+	case op == "path" && len(args) == 4, op == "missing" && len(args) >= 3, op == "missing-core" && len(args) == 3:
 		entry, err := cache.Get(args[2])
 		if err != nil {
 			return 3
@@ -164,7 +164,11 @@ func auditTools(args []string, in io.Reader, out io.Writer) int {
 		if op == "path" {
 			value = entry.Path(args[3])
 		} else {
-			value = "missing|" + strings.Join(entry.Missing(args[3:]), " ")
+			tools := args[3:]
+			if op == "missing-core" {
+				tools = auditmachine.CoreTools()
+			}
+			value = "missing|" + strings.Join(entry.Missing(tools), " ")
 		}
 	default:
 		return 2

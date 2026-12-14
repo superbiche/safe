@@ -12,22 +12,22 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"github.com/superbiche/safe/internal/discovery"
 )
 
 var errMiss = errors.New("scan cache miss")
 
-// Keep schema 4's order and byte format. Tool resolution stays with the
+// Keep the tool order and byte format. Tool resolution stays with the
 // auditor, since delegates and probed scanners have different search paths.
 var tools = []string{"osv-scanner", "syft", "grype", "npm", "composer", "cargo", "cargo-audit", "govulncheck", "pip-audit"}
 
 // Discovery alone misses symlinks, registry selection, per-project settings
 // and Python build metadata. Check each known root again after scanning.
-var extra = []string{
-	"package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", ".npmrc",
-	"requirements.txt", "requirements-dev.txt", "pyproject.toml", "setup.cfg", "setup.py", "uv.lock", "poetry.lock", "Pipfile.lock",
-	"composer.json", "composer.lock", "Cargo.toml", "Cargo.lock", "go.mod", "go.sum",
+var extra = append(discovery.EcosystemMarkers(),
+	"npm-shrinkwrap.json", ".npmrc", "setup.cfg", "setup.py",
 	"pom.xml", "gradle.lockfile", "build.gradle", "build.gradle.kts", ".safe-audit",
-}
+)
 
 type Request struct{ Machine, Target string }
 
@@ -161,7 +161,7 @@ func (req Request) Bind(in Inputs) (Binding, error) {
 	}
 	paths := sha256.New()
 	for _, file := range files {
-		// Line-oriented schema 4 cannot reliably represent escaped filenames.
+		// The line-oriented key cannot reliably represent escaped filenames.
 		if file == "" || strings.ContainsAny(file, "\r\n\\") {
 			return Binding{}, errMiss
 		}

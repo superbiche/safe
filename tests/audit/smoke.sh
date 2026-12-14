@@ -980,7 +980,7 @@ missing_audit_tools="$(
     bash -c '
       set -- --version
       source "$SAFE_TEST_AUDIT" >/dev/null
-      project_audit_tool_available() { return 1; }
+      SAFE_CALLER_PATH=/absent; TOOL_PROBE_DIRS=()
       gather_projects_from_source "$ECOSYSTEM_SCOPE" >/dev/null
       missing_project_audit_tools_for_current_projects
     '
@@ -1002,7 +1002,7 @@ printf 'ecosystems:\r\n  npm: false # resident marker\n  python: false\n  go: tr
   source "$selection_layout/safe-audit" >/dev/null
   CURRENT_PROJECT_ROOTS=("$selection_root/first" "$selection_root/second")
   SCAN_PIP_REQUIREMENTS=("extra file.txt")
-  project_audit_tool_available() { return 1; }
+  SAFE_CALLER_PATH=/absent; TOOL_PROBE_DIRS=()
   run_composer_audit_dir() { render_ecosystem_audit_json composer-audit ok 0 0 0 0 0 > "$2"; }
   run_pip_audit_dir() { render_ecosystem_audit_json pip-audit ok 0 0 0 0 0 > "$2"; }
   missing_project_audit_tools_for_current_projects > "$selection_root/required"
@@ -1047,7 +1047,7 @@ missing_project_output="$(
     bash -c '
       set -- --version
       source "$SAFE_TEST_AUDIT" >/dev/null
-      project_audit_tool_available() { [[ "$1" != "cargo-audit" ]]; }
+      TOOL_PROBE_DIRS=()
       gather_projects_from_source "$RUST_SCOPE" >/dev/null
       confirm_scan_with_missing_project_audit_tools local "$RUST_SCOPE"
     ' 2>&1 || true
@@ -1357,6 +1357,7 @@ missing_default_output="$(
       set -- --version
       source "$SAFE_TEST_AUDIT" >/dev/null
       is_tty() { return 0; }
+    read_prompt_answer() { IFS= read -r line && printf "%s" "$line"; }
       setup_machine() { printf "unexpected setup\n"; return 1; }
       tool_cache_set local "{\"osv-scanner\":null,\"grype\":null,\"syft\":null,\"govulncheck\":null,\"cargo-audit\":null,\"pip-audit\":null,\"socket\":null}"
       ! printf "\n" | confirm_scan_with_missing_tools local "/tmp/example project"
@@ -1376,6 +1377,7 @@ partial_choice_output="$(
       set -- --version
       source "$SAFE_TEST_AUDIT" >/dev/null
       is_tty() { return 0; }
+    read_prompt_answer() { IFS= read -r line && printf "%s" "$line"; }
       setup_machine() { printf "unexpected setup\n"; return 1; }
       tool_cache_set local "{\"osv-scanner\":null,\"grype\":null,\"syft\":null,\"govulncheck\":null,\"cargo-audit\":null,\"pip-audit\":null,\"socket\":null}"
       printf "y\n" | confirm_scan_with_missing_tools local
@@ -1385,6 +1387,57 @@ if grep -q 'unexpected setup' <<<"$partial_choice_output"; then
   fail "missing tools partial choice installed scanners"
 fi
 pass "missing tools partial choice"
+
+# Test the dialogue with a fixture reader. No test opens an operator terminal.
+(
+  set -- --version
+  source "$selection_layout/safe-audit" >/dev/null
+  is_tty() { [[ "$interactive" == yes ]]; }
+  read_prompt_answer() { printf 'read\n' >> "$tmp/reads"; printf '%s' "$choice"; }
+  machine_missing_core_tools() { printf '%s\n' 'osv-scanner grype syft'; }
+  missing_project_audit_tools_for_current_projects() { printf 'npm\ncargo-audit\n'; }
+  for mode in core project; do
+    fn=confirm_scan_with_missing_tools
+    [[ "$mode" != project ]] || fn=confirm_scan_with_missing_project_audit_tools
+    interactive=yes
+    for choice in y yes Y n no N '' YES ' y'; do
+      : > "$tmp/reads"
+      rc=0
+      "$fn" 'my host' '/tmp/a b' > "$tmp/confirm.out" 2> "$tmp/confirm.err" || rc=$?
+      expected=2
+      case "$choice" in y|yes|Y) expected=0 ;; esac
+      [[ "$rc" == "$expected" && ! -s "$tmp/confirm.out" && "$(cat "$tmp/reads")" == read ]] || exit 1
+      grep -Fq 'machine-audit --machine my\ host --project /tmp/a\ b' "$tmp/confirm.err" || exit 1
+      grep -Fq '[y/N]' "$tmp/confirm.err" || exit 1
+    done
+    : > "$tmp/reads"
+    interactive=no
+    rc=0
+    SAFE_AUDIT_ALLOW_MISSING_TOOLS=1 "$fn" local 2>"$tmp/confirm.err" || rc=$?
+    [[ ! -s "$tmp/reads" ]] || exit 1
+    if [[ "$mode" == project ]]; then
+      [[ "$rc" == 0 ]] && grep -q 'coverage is reported as not run' "$tmp/confirm.err" || exit 1
+    else
+      [[ "$rc" == 2 ]] && grep -q 'non-TTY' "$tmp/confirm.err" || exit 1
+    fi
+  done
+  CORE_EXE=fixture_decision
+  fixture_decision() {
+    cat >/dev/null
+    case "$reply_kind" in
+      silent) return 0 ;;
+      truncated) printf 'continue\0\0\0\0' ;;
+      failed) printf 'continue\0\0\0\0end\0'; return 3 ;;
+      unexpected) printf 'ask\0\0\0prompt\0end\0' ;;
+    esac
+  }
+  for reply_kind in silent truncated failed unexpected; do
+    if (confirm_scan_with_missing_tools local) 2>/dev/null; then exit 1; fi
+    [[ ! -s "$tmp/reads" ]] || exit 1
+  done
+) || fail "missing tools decision, answer handling or framing"
+pass "missing tools preserve exact replies, TTY scope, status and failure handling"
+
 
 setup_refusal_output="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-missing-install-fail" \
@@ -1410,6 +1463,7 @@ SAFE_TEST_AUDIT="$SAFE_AUDIT" \
     set -- --version
     source "$SAFE_TEST_AUDIT" >/dev/null
     is_tty() { return 0; }
+    read_prompt_answer() { IFS= read -r line && printf "%s" "$line"; }
     setup_machine() { return 1; }
     tool_cache_set local "{\"osv-scanner\":null,\"grype\":null,\"syft\":null,\"govulncheck\":null,\"cargo-audit\":null,\"pip-audit\":null,\"socket\":null}"
     ! printf "\n" | confirm_scan_with_missing_tools local
@@ -1457,7 +1511,7 @@ scan_missing_project_tool_output="$(
       detect_machine_tools() {
         tool_cache_set "$1" "{\"osv-scanner\":\"/bin/true\",\"grype\":\"/bin/true\",\"syft\":\"/bin/true\",\"govulncheck\":null,\"cargo-audit\":null,\"pip-audit\":null,\"socket\":null}"
       }
-      project_audit_tool_available() { [[ "$1" != "cargo-audit" ]]; }
+      TOOL_PROBE_DIRS=()
       set +e
       repo_audit_command "$SCAN_MISSING_PROJECT_TOOL"
       rc=$?
@@ -1585,10 +1639,10 @@ required_local_tools="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-required-local" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-required-local" \
   SAFE_TEST_AUDIT="$SAFE_AUDIT" \
-    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; required_tools_for_machine local'
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; tool_cache_set local "{}"; machine_missing_core_tools local'
 )"
-if grep -q '^socket$' <<<"$required_local_tools"; then
-  fail "local scanner setup required optional socket CLI"
+if [[ "$required_local_tools" != "osv-scanner grype syft" ]]; then
+  fail "unexpected local setup requirements"
 fi
 required_remote_tools="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-required-remote" \
@@ -1599,11 +1653,11 @@ required_remote_tools="$(
       source "$SAFE_TEST_AUDIT" >/dev/null
       jq ".machines.remote = {\"type\":\"ssh\",\"host\":\"remote\"}" "$MACHINES_FILE" > "$MACHINES_FILE.tmp"
       mv "$MACHINES_FILE.tmp" "$MACHINES_FILE"
-      required_tools_for_machine remote
+      tool_cache_set remote "{}"; machine_missing_core_tools remote
     '
 )"
-if grep -q '^socket$' <<<"$required_remote_tools"; then
-  fail "remote required scanner tools included socket"
+if [[ "$required_remote_tools" != "osv-scanner grype syft" ]]; then
+  fail "unexpected remote setup requirements"
 fi
 pass "socket optional for scanner setup"
 

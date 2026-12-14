@@ -562,6 +562,8 @@ case_previous_schema_entry_misses() {
   assert_hit "$FUNCNAME" || return
   # The same entry, minted by the previous schema, must not.
   assert_miss_after_edit "$FUNCNAME" '._cache.schema = 2' || return
+  # A v4 entry cannot tell whether requirements.lock used to exist.
+  assert_miss_after_edit "$FUNCNAME" '._cache.schema = 4' || return
   pass "$FUNCNAME"
 }
 
@@ -797,6 +799,23 @@ case_registry_config_is_part_of_the_key() {
   pass "$FUNCNAME"
 }
 
+case_python_marker_invalidates_cached_selection() {
+  prepare_case "python-marker"
+  run_scan
+  run_scan
+  assert_hit "$FUNCNAME (initial)" || return
+  touch "$CASE_PROJECT/requirements.lock"
+  run_scan --result-out "$CASE_DIR/readback"
+  assert_no_hit "$FUNCNAME (added)" || return
+  assert_scanners_ran "$FUNCNAME" || return
+  jq -e 'any(.ecosystem_audits[]; .scanner == "pip-audit" and .status == "skipped")' "$CASE_DIR/readback" >/dev/null ||
+    { fail "$FUNCNAME (no Python row)"; return; }
+  rm "$CASE_PROJECT/requirements.lock"
+  run_scan
+  assert_hit "$FUNCNAME (original selection restored)" || return
+  pass "$FUNCNAME"
+}
+
 case_python_build_config_is_part_of_the_key() {
   # Ticket 313: pip-audit audits a pyproject by path, and resolving a project with dynamic dependencies reads setup.cfg or setup.py beside it.
   # A change to either alone, pyproject.toml unchanged, must not replay the earlier pip-audit verdict.
@@ -1019,6 +1038,7 @@ main() {
     case_filtered_lockfile_link_tracks_both_inputs \
     case_registry_config_is_part_of_the_key \
     case_python_build_config_is_part_of_the_key \
+    case_python_marker_invalidates_cached_selection \
     case_scanner_set_change_invalidates \
     case_config_created_during_the_scan_is_not_cached \
     case_installed_tree_composer_result_is_never_cached \

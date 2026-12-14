@@ -1213,94 +1213,68 @@ done
   tool_cache_set "$machine" "$entry_json" "$kind"
 }
 
-machine_missing_core_tools() {
-  machine_missing_tools_from_list "$1" osv-scanner grype syft
-}
-
-# Prints the tools this machine's cache does not name. Returns
-# TOOL_CACHE_UNREADABLE_RC instead when the cache could not be READ at all —
-# there is no missing-tool list to print in that case, only breakage to fix,
-# and every caller must say so rather than name scanners. Callers guard the
-# command substitution (`x=$(...) || rc=$?`) so `set -e` cannot turn the
-# breakage into a silent exit.
+# Cache failure is local breakage. Never turn it into a list of tools
+# for the operator to install.
 TOOL_CACHE_UNREADABLE_RC=3
 
-machine_missing_tools_from_list() {
+machine_missing_core_tools() {
   local missing
-  missing=$("$CORE_EXE" audit-tools missing "$TOOLS_FILE" "$@" 2>/dev/null) || return "$TOOL_CACHE_UNREADABLE_RC"
-  [[ "$missing" == 'missing|'* ]] || return "$TOOL_CACHE_UNREADABLE_RC"
+  missing=$("$CORE_EXE" audit-tools missing-core "$TOOLS_FILE" "$1" 2>/dev/null) || return "$TOOL_CACHE_UNREADABLE_RC"
+  [[ "$missing" =~ ^missing\|([a-z-]+(\ [a-z-]+)*)?$ ]] || return "$TOOL_CACHE_UNREADABLE_RC"
   printf '%s\n' "${missing#missing|}"
 }
 
-install_hint_for_tool() {
-  case "$1" in
-    osv-scanner) printf 'install OSV-Scanner from a verified release, or provide it through an audited scanner bundle' ;;
-    syft) printf 'install Syft from a verified release, or provide it through an audited scanner bundle' ;;
-    grype) printf 'install Grype from a verified release, or provide it through an audited scanner bundle' ;;
-    npm) printf 'install Node.js/npm from your trusted package manager; npm audit is provided by npm' ;;
-    composer) printf 'install Composer from your trusted package manager or a verified Composer release' ;;
-    cargo-audit|govulncheck|pip-audit) printf 'install a verified, pinned release of %s' "$1" ;;
-    *) printf 'install %s from a trusted, verified source' "$1" ;;
-  esac
-}
-
-warn_install_hints_for_tools() {
-  local tool
-  for tool in "$@"; do
-    [[ -n "$tool" ]] || continue
-    warn "  - $tool: $(install_hint_for_tool "$tool")"
+# Go owns the advice, questions and answer vocabulary. Keep the terminal
+# and Bash %q spellings here. Never send the reply on the command line.
+missing_tool_decision() {
+  local mode="$1" machine="$2" target="$3" terminal=batch quoted_target="" answer="" count line
+  shift 3
+  local -a request=() reply=()
+  if is_tty; then terminal=tty; fi
+  if [[ -n "$target" ]]; then printf -v quoted_target '%q' "$target"; fi
+  request=("$machine" "$(printf '%q' "$machine")" "$quoted_target" "$@")
+  local -a args=("$mode" "$terminal" "$SAFE_AUDIT_ALLOW_MISSING_TOOLS")
+  while :; do
+    mapfile -d '' -t reply < <(
+      set -o pipefail
+      printf '%s\0' "${request[@]}" end | "$CORE_EXE" audit-missing "${args[@]}" && printf 'ok\0'
+    ) || return 1
+    count=${#reply[@]}
+    (( count >= 6 )) && [[ "${reply[count-2]}" == end && "${reply[count-1]}" == ok ]] ||
+      die "cannot determine how to handle missing audit tools"
+    case "$mode/${reply[0]}" in
+      core/ask|project/ask) [[ "$terminal" == tty && -n "${reply[3]}" ]] || die "invalid audit prompt" ;;
+      core/skip|project/skip|answer/skip|setup/fail|recheck/fail|*/continue) ;;
+      *) die "invalid missing-tool decision" ;;
+    esac
+    [[ -z "${reply[1]}" ]] || printf '%s\n' "${reply[1]}"
+    [[ -z "${reply[2]}" ]] || info "${reply[2]}"
+    for line in "${reply[@]:4:count-6}"; do warn "$line"; done
+    case "${reply[0]}" in
+      continue) return 0 ;;
+      skip) return 2 ;;
+      fail) return 1 ;;
+      ask)
+        printf '%s' "${reply[3]}" >&2
+        answer=$(read_prompt_answer) || answer=""
+        mode=answer
+        args=(answer)
+        request=("$machine" "$answer")
+        ;;
+    esac
   done
 }
 
-warn_missing_scan_tools() {
-  local machine="$1"
-  local missing rc=0
-  missing=$(machine_missing_core_tools "$machine") || rc=$?
-  (( rc == 0 )) || die_tool_cache_unusable
-  [[ -z "$missing" ]] && return 0
-  warn "$machine missing required scanners: $missing"
-  warn "$machine: install scanners manually after verification, or use a local bundle with: safe audit setup $(printf '%q' "$machine") --bundle <scanners.tar.gz>"
-  warn_install_hints_for_tools $missing
+check_machine_tools() {
+  local mode="$1" machine="$2" target="${3:-}" names
+  local -a missing=()
+  names=$(machine_missing_core_tools "$machine") || die_tool_cache_unusable
+  if [[ -n "$names" ]]; then IFS=' ' read -r -a missing <<<"$names"; fi
+  missing_tool_decision "$mode" "$machine" "$target" "${missing[@]}"
 }
 
 confirm_scan_with_missing_tools() {
-  local machine="$1"
-  local project_target="${2:-}"
-  local missing rc=0
-  # An unreadable cache is not an empty cache: reporting it as missing
-  # scanners would refuse the scan on a policy signal for what is really
-  # local breakage, and would send the operator installing scanners that are
-  # already there. Refuse on the breakage, with the repair.
-  missing=$(machine_missing_core_tools "$machine") || rc=$?
-  (( rc == 0 )) || die_tool_cache_unusable
-  [[ -z "$missing" ]] && return 0
-
-  local setup_cmd scan_cmd
-  setup_cmd="safe audit setup $(printf '%q' "$machine")"
-  scan_cmd="safe audit machine-audit --machine $(printf '%q' "$machine")"
-  if [[ -n "$project_target" ]]; then
-    scan_cmd+=" --project $(printf '%q' "$project_target")"
-  fi
-
-  warn "$machine missing required scanners: $missing"
-  warn "$machine: install scanners manually after verification, or install an audited local bundle:"
-  warn_install_hints_for_tools $missing
-  warn "  $setup_cmd --bundle <scanners.tar.gz>"
-  warn "  $scan_cmd"
-  if ! is_tty; then
-    warn "$machine: skipping scan because required scanners are missing in non-TTY mode"
-    return 2
-  fi
-
-  printf 'Proceed with partial audit on %s, or skip? [y/N] ' "$machine" >&2
-  local answer
-  answer=$(read_prompt_answer)
-  case "$answer" in
-    "") warn "$machine: scan skipped"; return 2 ;;
-    y|Y|yes) return 0 ;;
-    n|N|no) warn "$machine: scan skipped"; return 2 ;;
-    *) warn "$machine: unknown choice, scan skipped"; return 2 ;;
-  esac
+  check_machine_tools core "$@"
 }
 
 relative_to() {
@@ -1514,10 +1488,6 @@ gather_projects_from_source() {
   verbose_paths "syft exclude" "${CURRENT_SYFT_EXCLUDES[@]}"
 }
 
-project_audit_tool_available() {
-  safe_tool_present "$1"
-}
-
 # Both callers own a local selected array. Require the core's terminator
 # and a separate success marker from the complete pipeline.
 project_selection() {
@@ -1543,11 +1513,21 @@ project_selection() {
 }
 
 missing_project_audit_tools_for_current_projects() {
-  local tool
-  local -a selected=()
+  local caller_path="" count tool
+  local -a selected=() absent=()
   project_selection required "${CURRENT_PROJECT_ROOTS[@]}" || return 1
-  for tool in "${selected[@]}"; do
-    project_audit_tool_available "$tool" || printf '%s\n' "$tool"
+  (( ${#selected[@]} )) || return 0
+  safe_caller_path caller_path
+  mapfile -d '' -t absent < <(
+    set -o pipefail
+    { tool_lookup_header "$caller_path" && printf '%s\0' "${selected[@]}" end; } |
+      audit_tool_lookup absent && printf 'ok\0'
+  ) || return 1
+  count=${#absent[@]}
+  (( count >= 2 )) && [[ "${absent[count-2]}" == end && "${absent[count-1]}" == ok ]] || return 1
+  for tool in "${absent[@]:0:count-2}"; do
+    [[ "$tool" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+    printf '%s\n' "$tool" || return 1
   done
 }
 
@@ -1557,43 +1537,7 @@ confirm_scan_with_missing_project_audit_tools() {
   names=$(missing_project_audit_tools_for_current_projects) || die "cannot determine required project tools"
   [[ -n "$names" ]] || return 0
   mapfile -t missing <<<"$names"
-
-  # A caller that gates on the RESULT (safe install --project, the PATH
-  # wrapper preflight) needs the document, not an abort: the missing tools
-  # come back as skipped records, the verdict warns, and that caller's own
-  # policy decides. Without this, a Rust or Go project on a machine without
-  # cargo-audit could not be audited at all from a non-interactive shell.
-  if [[ "${SAFE_AUDIT_ALLOW_MISSING_TOOLS:-0}" == "1" ]]; then
-    warn "$machine: continuing without ${missing[*]}; their coverage is reported as not run"
-    return 0
-  fi
-
-  local scan_cmd
-  scan_cmd="safe audit machine-audit --machine $(printf '%q' "$machine")"
-  if [[ -n "$project_target" ]]; then
-    scan_cmd+=" --project $(printf '%q' "$project_target")"
-  fi
-
-  warn "$machine missing project audit tools for discovered ecosystems: ${missing[*]}"
-  warn "$machine: without these tools, ecosystem CVE counts would be incomplete."
-  warn "$machine: install missing tools manually after verification:"
-  warn_install_hints_for_tools "${missing[@]}"
-  warn "$machine: then rerun:"
-  warn "  $scan_cmd"
-  if ! is_tty; then
-    warn "$machine: skipping scan because project audit tools are missing in non-TTY mode"
-    return 2
-  fi
-
-  printf 'Proceed with incomplete ecosystem audit on %s, or skip? [y/N] ' "$machine" >&2
-  local answer
-  answer=$(read_prompt_answer)
-  case "$answer" in
-    "") warn "$machine: scan skipped"; return 2 ;;
-    y|Y|yes) return 0 ;;
-    n|N|no) warn "$machine: scan skipped"; return 2 ;;
-    *) warn "$machine: unknown choice, scan skipped"; return 2 ;;
-  esac
+  missing_tool_decision project "$machine" "$project_target" "${missing[@]}"
 }
 
 scanner_path_for_machine() {
@@ -11690,14 +11634,6 @@ ioc_command() {
   ioc_run_scan "$ident" "$ioc_json"
 }
 
-core_scanner_tools() {
-  printf '%s\n' osv-scanner grype syft
-}
-
-required_tools_for_machine() {
-  core_scanner_tools
-}
-
 # Only the version probes need the shell's operator-home execution context.
 bundle_records() {
   local tool local_path version_output
@@ -11809,29 +11745,9 @@ setup_machine() {
     detect_machine_tools "$machine" 1 || return $?
   fi
 
-  local desired=()
-  mapfile -t desired < <(required_tools_for_machine "$machine")
-
-  local absent
-  absent=$(machine_missing_tools_from_list "$machine" "${desired[@]}") || die_tool_cache_unusable
-  if [[ -z "$absent" ]]; then
-    info "$machine: required tools already present"
-  else
-    printf '[safe audit] %s missing: %s\n' "$machine" "$absent"
-    warn "$machine: setup no longer downloads or runs external installers"
-    warn "$machine: install missing tools manually after verification, or provide a local scanner bundle with --bundle"
-    warn "$machine: create bundles from an audited machine with: safe audit setup --create-bundle"
-    return 1
-  fi
-
+  check_machine_tools setup "$machine" || return $?
   detect_machine_tools "$machine" 1 || return $?
-  local still_missing rc=0
-  still_missing=$(machine_missing_tools_from_list "$machine" "${desired[@]}") || rc=$?
-  (( rc == 0 )) || die_tool_cache_unusable
-  if [[ -n "$still_missing" ]]; then
-    warn "$machine: setup failed; still missing: $still_missing"
-    return 1
-  fi
+  check_machine_tools recheck "$machine" || return $?
   ensure_grype_db_for_machine "$machine" || return 1
   [[ "$validate_after" == "1" ]] || return 0
 

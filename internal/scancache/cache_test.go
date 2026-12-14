@@ -59,7 +59,7 @@ func TestLifetimeAndBinding(t *testing.T) {
 		}
 	}
 	for _, replacement := range [][2]string{
-		{`"schema": 4`, `"schema": 3`}, {`"key": "a`, `"key": "b`}, {`"machine": "host"`, `"machine": "other"`},
+		{`"schema": 5`, `"schema": 4`}, {`"key": "a`, `"key": "b`}, {`"machine": "host"`, `"machine": "other"`},
 		{`"mode": "deps"`, `"mode": "full"`}, {`"target": "."`, `"target": "/else"`},
 		{`"created_epoch": 1800000000`, `"created_epoch": "08"`}, {`"created_epoch": 1800000000`, `"created_epoch": 1800000000.1`},
 		{`"verdict": "WARN"`, `"verdict": "MAYBE"`}, {`"critical": 1`, `"critical": null`}, {`"critical": 1`, `"critical": 1,"critical":0`},

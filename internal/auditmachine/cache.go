@@ -19,7 +19,7 @@ import (
 type Cache map[string]json.RawMessage
 type Entry map[string]*string
 
-var probeTools = []string{"osv-scanner", "grype", "syft", "govulncheck", "cargo-audit", "pip-audit", "socket"}
+var probeTools = append(CoreTools(), "govulncheck", "cargo-audit", "pip-audit", "socket")
 
 // ParseProbe consumes the existing local/remote command's tab-separated
 // records. Ignore login banners but never turn a truncated reply into misses.

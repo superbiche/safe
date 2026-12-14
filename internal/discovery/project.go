@@ -24,6 +24,16 @@ var ecosystems = [...]struct {
 	{"go", "govulncheck", []string{"go.mod", "go.sum"}},
 }
 
+// EcosystemMarkers includes every file whose presence can change the
+// selection on an established root, even if discovery would not list it.
+func EcosystemMarkers() []string {
+	var markers []string
+	for _, eco := range ecosystems {
+		markers = append(markers, eco.markers...)
+	}
+	return markers
+}
+
 type settings [len(ecosystems)]struct {
 	enabled string // empty means automatic
 	scanner string
