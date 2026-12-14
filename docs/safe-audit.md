@@ -40,11 +40,20 @@ Create a bundle from an audited machine:
 safe audit setup --create-bundle ./scanners.tar.gz
 ```
 
+Omitting the path after `--create-bundle` selects the default archive.
+An explicit empty path is refused. Creation skips machine selection
+and cannot be combined with a target or `--bundle`.
+
 Install that bundle on a target machine:
 
 ```bash
 safe audit setup local --bundle ./scanners.tar.gz
 ```
+
+For `setup`, a positional machine name is one target, even if it contains
+a comma. It takes precedence over `--machine` and `--all`. To select a list,
+use `--machine desk,other` alone. Use `--validate-path <path>` to select the
+directory checked after setup.
 
 Use a bundle from a source you already trust. The v1 manifest records
 the host, time, source paths and version strings for inspection. It does
@@ -140,7 +149,11 @@ machine in filename order. For example, `safe audit diff --machine local
 --since 7d` compares the latest inventory with the last earlier filename
 whose modification time is at or before the cutoff. The cutoff accepts
 seconds, minutes, hours, days or weeks (`s`, `m`, `h`, `d`, `w`) and GNU
-`date -d` expressions such as `2026-02-15`.
+`date -d` expressions such as `2026-02-15`. Compact durations use decimal
+integers, so `08w` is eight weeks and `010w` is ten. The same rule applies
+to `ioc --update --since`. Both commands use `safe-core` to expand durations
+and GNU `date` to apply the local calendar. The cutoff is recalculated
+for each machine and after a first scan.
 
 With no inventory, `diff` requests one scan. `--project <path>` supplies
 its target. A single inventory or no eligible predecessor produces a warning.

@@ -30,11 +30,12 @@ checks scanner coverage for projected npm lockfiles and renders the
 audit-only project summary. The npm project lane uses the same count
 and coverage rules for its report.
 
-On the producer side, `safe-core audit-command` parses `repo-audit` and
-`machine-audit`, resolves local project requirements, checks the output
-path and returns the selected machines in one reply. Bash checks the
-reply and host spellings before starting any work. A shared loop prints
-progress and returns the first failed target's exit status.
+`safe-core audit-command` parses `setup`, `diff`, `repo-audit` and
+`machine-audit`. It returns options and the selected machines together.
+Bundle creation skips machine lookup. For scans, Go resolves project
+requirements and checks the output path. Bash validates each reply and
+the host spellings. A shared scan loop prints progress and returns the
+first failed target's exit status.
 
 `safe-core scan-discover` walks a local or staged
 tree once. It groups manifests and lockfiles by project, selects files
@@ -88,9 +89,10 @@ The Go report builder selects the previous daily result and SBOM,
 excluding today's paths literally. `safe-core audit-history` reads and
 renders `status` and `diff`, comparing host-allow timestamps as instants.
 `safe-core audit-files` owns local scan scratch until the parent pipe
-closes and publishes daily and caller files by atomic rename. Bash parses
-dates with the same GNU date helper as `ioc`, requests a first scan only
-on an explicit empty history, and handles scanner execution, timeouts,
+closes and publishes daily and caller files by atomic rename.
+`safe-core audit-history since` expands compact durations for `diff` and
+`ioc`. Bash calls GNU `date` at each comparison, requests a first scan
+only on an explicit empty history, and handles scanner execution, timeouts,
 signals, terminal I/O and the final exit status. Standalone remote helpers
 and commands that must work without the core retain their own scratch.
 

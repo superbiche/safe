@@ -2279,30 +2279,11 @@ scan_sbom_path_for() {
 }
 
 epoch_from_since_spec() {
-  local spec="$1"
-  case "$spec" in
-    *[!0-9smhdw-]*)
-      date -d "$spec" +%s 2>/dev/null || return 1
-      ;;
-    [0-9]*s)
-      date -d "${spec%s} seconds ago" +%s 2>/dev/null || return 1
-      ;;
-    [0-9]*m)
-      date -d "${spec%m} minutes ago" +%s 2>/dev/null || return 1
-      ;;
-    [0-9]*h)
-      date -d "${spec%h} hours ago" +%s 2>/dev/null || return 1
-      ;;
-    [0-9]*d)
-      date -d "${spec%d} days ago" +%s 2>/dev/null || return 1
-      ;;
-    [0-9]*w)
-      date -d "$(( ${spec%w} * 7 )) days ago" +%s 2>/dev/null || return 1
-      ;;
-    *)
-      date -d "$spec" +%s 2>/dev/null || return 1
-      ;;
-  esac
+  local -a expr=()
+  mapfile -d '' -t expr < <("$CORE_EXE" audit-history since "$1" && printf 'ok\0')
+  (( ${#expr[@]} == 4 )) && [[ "${expr[0]}" == date && -n "${expr[1]}" &&
+    "${expr[2]}" == end && "${expr[3]}" == ok ]] || return 1
+  date -d "${expr[1]}" +%s 2>/dev/null
 }
 
 render_scan_summary() {
@@ -11623,18 +11604,6 @@ create_scanner_bundle() {
   printf '%s\n' "$bundle_path"
 }
 
-resolve_scanner_bundle_path() {
-  local bundle_path="${1:-}"
-  case "$bundle_path" in
-    ""|latest)
-      printf '%s' "$DEFAULT_SCANNER_BUNDLE_PATH"
-      ;;
-    *)
-      printf '%s' "$bundle_path"
-      ;;
-  esac
-}
-
 verify_installed_scanners_local() {
   local tool path version_output
   for tool in osv-scanner syft grype; do
@@ -11704,7 +11673,6 @@ setup_machine() {
   detect_machine_tools "$machine" 1 || return $?
 
   if [[ -n "$bundle_path" ]]; then
-    bundle_path=$(resolve_scanner_bundle_path "$bundle_path")
     info "$machine: installing scanner bundle $bundle_path"
     if [[ "$(machine_type "$machine")" == "local" ]]; then
       install_scanner_bundle_local "$bundle_path"
@@ -11730,35 +11698,11 @@ setup_machine() {
 }
 
 diff_command() {
-  local since="" project_target=""
-  local args=()
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --since)
-        [[ $# -lt 2 ]] && die "--since requires a duration"
-        since="$2"
-        shift 2
-        ;;
-      --project)
-        [[ $# -lt 2 ]] && die "--project requires a path"
-        project_target="$2"
-        shift 2
-        ;;
-      --all|--machine)
-        args+=("$1")
-        if [[ "$1" == "--machine" ]]; then
-          [[ $# -lt 2 ]] && die "--machine requires a comma-separated list"
-          args+=("$2")
-          shift
-        fi
-        shift
-        ;;
-      *)
-        die "unknown diff flag: $1"
-        ;;
-    esac
-  done
-  parse_machine_targets default "${args[@]}"
+  local -a plan=()
+  read_audit_command plan diff "$@"
+  (( ${#plan[@]} >= 9 )) || die "cannot parse diff arguments"
+  local project_target="${plan[1]}" since="${plan[2]}"
+  apply_machine_targets "${plan[@]:3}"
   local machine cutoff output attempted
   for machine in "${MACHINE_TARGETS[@]}"; do
     attempted=0
@@ -11798,28 +11742,38 @@ diff_command() {
   done
 }
 
-# The parser returns the complete invocation and the machine snapshot in one
-# reply. Keep empty arguments, newlines and non-UTF-8 paths intact. The exit
-# status travels separately so a truncated plan cannot start a scan.
-parse_scan_command() {
-  local command="$1" failure="cannot parse $1 arguments" i n rc=0
-  shift
-  local -a plan=()
-  mapfile -d '' -t plan < <(
+# All four commands use the same NUL-framed argument and machine protocol.
+# Keep empty arguments, newlines and non-UTF-8 paths intact. Never accept a
+# partial reply, even if the core wrote a full-looking plan before failing.
+read_audit_command() {
+  local -n reply="$1"
+  local command="$2" failure="cannot parse $2 arguments" n rc=0
+  local -a parser=(audit-command "$command" "$MACHINES_FILE")
+  shift 2
+  if [[ "$command" == setup ]]; then parser+=("$DEFAULT_SCANNER_BUNDLE_PATH"); fi
+  mapfile -d '' -t reply < <(
     set -o pipefail
     {
       if (( $# )); then printf '%s\0' "$@" || exit 1; fi
       printf 'end\0'
-    } | "$CORE_EXE" audit-command "$command" "$MACHINES_FILE" || rc=$?
+    } | "$CORE_EXE" "${parser[@]}" || rc=$?
     printf 'rc=%s\0' "$rc"
   )
-  n=${#plan[@]}
-  (( n >= 2 )) && [[ "${plan[n-2]}" == end ]] || die "$failure"
-  if (( n == 4 )) && [[ "${plan[n-1]}" == rc=1 && "${plan[0]}" == error && -n "${plan[1]}" ]]; then
-    die "${plan[1]}"
+  n=${#reply[@]}
+  (( n >= 2 )) && [[ "${reply[n-2]}" == end ]] || die "$failure"
+  if (( n == 4 )) && [[ "${reply[n-1]}" == rc=1 && "${reply[0]}" == error && -n "${reply[1]}" ]]; then
+    die "${reply[1]}"
   fi
-  (( n >= 16 )) && [[ "${plan[n-1]}" == rc=0 && "${plan[0]}" == "$command" &&
-    "${plan[1]}" =~ ^(source|deps|full)$ ]] || die "$failure"
+  (( n >= 3 )) && [[ "${reply[n-1]}" == rc=0 && "${reply[0]}" == "$command" ]] || die "$failure"
+  reply=("${reply[@]:0:n-2}")
+}
+
+parse_scan_command() {
+  local command="$1" failure="cannot parse $1 arguments" i n
+  local -a plan=()
+  read_audit_command plan "$@"
+  n=${#plan[@]}
+  (( n >= 14 )) && [[ "${plan[1]}" =~ ^(source|deps|full)$ ]] || die "$failure"
   for i in 4 5 6 7; do [[ "${plan[i]}" == [01] ]] || die "$failure"; done
   if [[ "$command" == repo-audit ]]; then
     [[ -n "${plan[2]}" ]] || die "$failure"
@@ -11828,12 +11782,12 @@ parse_scan_command() {
   fi
   i=8
   SCAN_PIP_REQUIREMENTS=()
-  while (( i < n-2 )) && [[ "${plan[i]}" == pip ]]; do
+  while (( i+1 < n )) && [[ "${plan[i]}" == pip ]]; do
     SCAN_PIP_REQUIREMENTS+=("${plan[i+1]}")
     (( i+=2 ))
   done
-  (( n-i >= 8 && (n-i-2)%6 == 0 )) || die "$failure"
-  apply_machine_targets "${plan[@]:i:n-i-2}"
+  (( n-i >= 6 && (n-i)%6 == 0 )) || die "$failure"
+  apply_machine_targets "${plan[@]:i}"
   if [[ "$command" == repo-audit ]]; then
     (( ${#MACHINE_TARGETS[@]} == 1 )) || die "$failure"
   elif [[ -n "${plan[3]}" && "${#MACHINE_TARGETS[@]}" -gt 1 ]]; then
@@ -11943,64 +11897,27 @@ tools_scan_command() {
     --tool-path "$(tool_probe_path):$SAFE_SYSTEM_PATH" "$@"
 }
 
-# The path `setup --validate` scans afterwards: the argument --validate-path of `setup`, never a variable (ticket 1682, B3).
-SETUP_VALIDATE_PATH=""
 setup_command() {
-  local args=()
-  local positional="" bundle_path="" create_bundle_path=""
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --validate-path)
-        [[ $# -lt 2 ]] && die "--validate-path requires a path"
-        SETUP_VALIDATE_PATH="$2"
-        shift 2
-        ;;
-      --bundle)
-        [[ $# -lt 2 ]] && die "--bundle requires a scanner bundle path"
-        bundle_path="$2"
-        shift 2
-        ;;
-      --create-bundle)
-        if [[ $# -ge 2 && "$2" != -* ]]; then
-          create_bundle_path="$2"
-          shift 2
-        else
-          create_bundle_path="$DEFAULT_SCANNER_BUNDLE_PATH"
-          shift
-        fi
-        ;;
-      --all|--machine)
-        args+=("$1")
-        if [[ "$1" == "--machine" ]]; then
-          [[ $# -lt 2 ]] && die "--machine requires a comma-separated list"
-          args+=("$2")
-          shift
-        fi
-        shift
-        ;;
-      -*)
-        die "unknown setup flag: $1"
-        ;;
-      *)
-        positional="$1"
-        shift
+  local -a plan=()
+  local machine rc SETUP_VALIDATE_PATH=""
+  read_audit_command plan setup "$@"
+  case "${plan[1]-}" in
+    create)
+      (( ${#plan[@]} == 3 )) && [[ -n "${plan[2]}" ]] || die "cannot parse setup arguments"
+      create_scanner_bundle "${plan[2]}"
       ;;
-    esac
-  done
-  if [[ -n "$create_bundle_path" ]]; then
-    [[ -z "$positional" && "${#args[@]}" -eq 0 && -z "$bundle_path" ]] || die "--create-bundle cannot be combined with machine targets or --bundle"
-    create_scanner_bundle "$(resolve_scanner_bundle_path "$create_bundle_path")"
-    return 0
-  fi
-  if [[ -n "$positional" ]]; then
-    parse_machine_targets default --one "$positional"
-  else
-    parse_machine_targets default "${args[@]}"
-  fi
-  local machine
-  for machine in "${MACHINE_TARGETS[@]}"; do
-    setup_machine "$machine" "$bundle_path"
-  done
+    run)
+      (( ${#plan[@]} >= 10 )) || die "cannot parse setup arguments"
+      SETUP_VALIDATE_PATH=${plan[3]}
+      apply_machine_targets "${plan[@]:4}"
+      for machine in "${MACHINE_TARGETS[@]}"; do
+        setup_machine "$machine" "${plan[2]}"
+        rc=$?
+        (( rc == 0 )) || return "$rc"
+      done
+      ;;
+    *) die "cannot parse setup arguments" ;;
+  esac
 }
 
 cmd_status() {
@@ -12035,9 +11952,9 @@ USAGE
   safe audit ioc <identifier> [--all | --machine <csv>]
   safe audit ioc --list <ioc.json> [--all | --machine <csv>]
   safe audit ioc --update [--since <duration>] [--all | --machine <csv>]
-  safe audit setup [<machine> | --all | --machine <csv>] [--bundle <scanners.tar.gz|latest>]
+  safe audit setup [<machine> | --all | --machine <csv>] [--bundle <scanners.tar.gz|latest>] [--validate-path <path>]
   safe audit setup --create-bundle [<scanners.tar.gz>]
-  safe audit diff [--all | --machine <csv>] [--since <duration>]
+  safe audit diff [--all | --machine <csv>] [--since <duration-or-date>] [--project <path>]
   safe audit status
 
 FILES

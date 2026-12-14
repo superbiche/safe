@@ -10,19 +10,43 @@ import (
 // Carry paths as NUL-delimited bytes in both directions. The original
 // argument vector can already be near the system exec limit.
 func auditCommand(args []string, in io.Reader, out io.Writer) int {
-	if len(args) != 2 || (args[0] != "repo-audit" && args[0] != "machine-audit") || !filepath.IsAbs(args[1]) {
+	if len(args) < 2 || !filepath.IsAbs(args[1]) {
+		return 2
+	}
+	var defaultBundle string
+	switch args[0] {
+	case "setup":
+		if len(args) != 3 || !filepath.IsAbs(args[2]) {
+			return 2
+		}
+		defaultBundle = args[2]
+	case "repo-audit", "machine-audit", "diff":
+		if len(args) != 2 {
+			return 2
+		}
+	default:
 		return 2
 	}
 	argv, ok := toolFields(in)
 	if !ok {
 		return 3
 	}
+	if args[0] == "setup" || args[0] == "diff" {
+		plan, err := auditmachine.ParseSetupDiff(args[0], argv, args[1], defaultBundle)
+		if err != nil {
+			return commandError(out, err)
+		}
+		if args[0] == "diff" {
+			return writeMachinePlan(out, []string{"diff", plan.Project, plan.Since}, plan.Targets)
+		}
+		if plan.Create {
+			return writeToolFields(out, []string{"setup", "create", plan.Bundle})
+		}
+		return writeMachinePlan(out, []string{"setup", "run", plan.Bundle, plan.ValidatePath}, plan.Targets)
+	}
 	plan, err := auditmachine.ParseScan(args[0], argv, args[1])
 	if err != nil {
-		if writeToolFields(out, []string{"error", err.Error()}) != 0 {
-			return 3
-		}
-		return 1
+		return commandError(out, err)
 	}
 	bit := func(b bool) string {
 		if b {
@@ -35,4 +59,11 @@ func auditCommand(args []string, in io.Reader, out io.Writer) int {
 		fields = append(fields, "pip", name)
 	}
 	return writeMachinePlan(out, fields, plan.Targets)
+}
+
+func commandError(out io.Writer, err error) int {
+	if writeToolFields(out, []string{"error", err.Error()}) != 0 {
+		return 3
+	}
+	return 1
 }

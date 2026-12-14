@@ -31,6 +31,14 @@ func TestAuditHistory(t *testing.T) {
 		return out.String()
 	}
 	call(2)
+	call(2, "since", "")
+	call(2, "since", "2-1w")
+	if got := call(0, "since", "08w"); got != "date\x008 weeks ago\x00end\x00" {
+		t.Fatal(got)
+	}
+	if got := call(0, "since", "last Sunday"); got != "date\x00last Sunday\x00end\x00" {
+		t.Fatal(got)
+	}
 	call(2, "status", dir, "relative", "1")
 	call(2, "diff", dir, "local", "invalid")
 	call(2, "diff", dir, "local", "", "extra")

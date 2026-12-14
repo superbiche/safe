@@ -66,6 +66,14 @@ done
 for scan_flag in $("$SAFE_AUDIT" --no-init help 2>/dev/null | grep -oE '^\s+safe audit tools-scan .*' | grep -oE '\-\-[a-z-]+' | sort -u); do
   grep -q -- "$scan_flag" <<<"$(grep -E '^\s+tools_scan_opts=' "$ROOT/lib/completions/_safe")" || fail "completion omits tools-scan flag: $scan_flag"
 done
+for action in setup diff; do
+  for flag in $(grep -E "^ +safe audit $action " <<<"$help_output" | grep -oE -- '--[a-z-]+' | sort -u); do
+    grep -E "($action option|^[[:space:]]*${action}_opts=)" "$ROOT/lib/completions/_safe" | grep -qFw -- "$flag" ||
+      fail "completion omits $action $flag"
+  done
+done
+grep -Fq -- '--validate-path <path>' <<<"$help_output" || fail "setup help omits --validate-path"
+grep -Eq 'safe audit diff .*--project' <<<"$help_output" || fail "diff help omits --project"
 pass "completion output"
 
 tmp="$(mktemp -d)"
@@ -1133,10 +1141,68 @@ default_bundle_path="$(
   SAFE_AUDIT_CONFIG_DIR="$tmp/config-default-bundle" \
   SAFE_AUDIT_DATA_DIR="$tmp/data-default-bundle" \
   SAFE_TEST_AUDIT="$SAFE_AUDIT" \
-    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; resolve_scanner_bundle_path latest'
+    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; create_scanner_bundle() { printf "%s" "$1"; }; setup_command --create-bundle latest'
 )"
 [[ "$(realpath -m "$default_bundle_path")" == "$(realpath -m "$tmp/data-default-bundle/tool-bundles/scanners.tar.gz")" ]] || fail "default bundle path did not resolve (the case's data directory is bound into the record's data root by a link: compared resolved)"
 pass "default bundle path"
+
+# Exercise setup plans with inert actions only, including the path that
+# must work without a readable machines.json. A malformed reply must
+# cause neither creation nor installation.
+SAFE_AUDIT_CONFIG_DIR="$tmp/config-setup-plan" SAFE_AUDIT_DATA_DIR="$tmp/data-setup-plan" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" bash -s <<'SH' || fail "setup command plans"
+set -euo pipefail
+set -- --version
+source "$SAFE_TEST_AUDIT" >/dev/null
+cd "$DATA_DIR"
+setup_machine() {
+  printf 'setup\n' >> actions
+  target=$1 bundle=$2 validate=$SETUP_VALIDATE_PATH
+  if [[ "$target" == second ]]; then return 130; fi
+}
+create_scanner_bundle() { printf 'create\n' >> actions; bundle=$1; }
+printf '{' > "$MACHINES_FILE"
+name=$'name with spaces\n'
+setup_command --create-bundle "$name"
+[[ "$bundle" == "$name" && $(cat actions) == create ]]
+setup_command --create-bundle --validate-path ignored
+[[ "$bundle" == "$DEFAULT_SCANNER_BUNDLE_PATH" ]]
+printf '%s\n' '{"machines":{"first":{"type":"local"},"second":{"type":"local"},"third":{"type":"local"}}}' > "$MACHINES_FILE"
+setup_command --all --machine first "a,b" --bundle latest --validate-path "$name"
+[[ "$target" == "a,b" && "$bundle" == "$DEFAULT_SCANNER_BUNDLE_PATH" && "$validate" == "$name" ]]
+setup_command --bundle "$name"
+[[ "$target" == first && "$bundle" == "$name" && -z "$validate" ]]
+: >actions
+rc=0
+setup_command --all || rc=$?
+[[ $rc == 130 && "$target" == second && $(wc -l <actions) == 2 ]]
+: >actions
+reject() {
+  if ("$@") >out 2>err; then return 1; fi
+  [[ ! -s actions && ! -s out && -s err ]]
+}
+reject setup_command --create-bundle ""
+reject setup_command --create-bundle --all
+reject setup_command --machine first,-bad
+reject setup_command --validate-path
+reject diff_command --project
+reject diff_command --since
+real_core=$CORE_EXE
+bad_plan() {
+  case "$fault" in
+    silent) cat >/dev/null ;;
+    failed) "$real_core" "$@"; return 3 ;;
+    empty) cat >/dev/null; printf '%s\0' setup create '' end ;;
+    extra) cat >/dev/null; printf '%s\0' setup create archive machine end ;;
+    short) cat >/dev/null; printf '%s\0' setup run '' '' machine first local end ;;
+    wrong) cat >/dev/null; printf '%s\0' diff '' '' machine first local '' '' true end ;;
+  esac
+}
+CORE_EXE=bad_plan
+for fault in silent failed empty extra short wrong; do reject setup_command --create-bundle; done
+SH
+pass "setup keeps positional names intact and rejects incomplete or failed replies"
+
 
 mockbin="$tmp/mockbin"
 mkdir -p "$mockbin"
@@ -1897,12 +1963,53 @@ SAFE_AUDIT_CONFIG_DIR="$tmp/config-first" SAFE_AUDIT_DATA_DIR="$tmp/data-first" 
     rc=0
     diff_command || rc=$?
     [[ $rc == 130 ]] || exit 1
-    parse_machine_targets() { MACHINE_TARGETS=(local); }
-    CORE_EXE=/bin/true
-    if (diff_command) 2>/dev/null; then exit 1; fi
+    real_core=$CORE_EXE
+    silent_history() {
+      if [[ "$1" == audit-command ]]; then "$real_core" "$@"; fi
+    }
+    CORE_EXE=silent_history
+    if (diff_command) 2>"$DATA_DIR/silent.err"; then exit 1; fi
+    grep -qF "invalid history comparison" "$DATA_DIR/silent.err"
     if (cmd_status) 2>/dev/null; then exit 1; fi
   ' || fail "first diff, interrupted scan or silent history reader"
 pass "diff requests at most one first scan and propagates interruption"
+
+# Keep GNU calendar evaluation and resolve the relative cutoff again after
+# the first inventory is requested, even when both reads report empty.
+SAFE_AUDIT_CONFIG_DIR="$tmp/config-since" SAFE_AUDIT_DATA_DIR="$tmp/data-since" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" bash -s <<'SH' || fail "diff since grammar or retry"
+set -euo pipefail
+set -- --version
+source "$SAFE_TEST_AUDIT" >/dev/null
+cd "$DATA_DIR"
+[[ $(epoch_from_since_spec '2026-03-01T02:00:00+02:00') == 1772323200 ]]
+[[ $(epoch_from_since_spec '@0') == 0 ]]
+if epoch_from_since_spec 2-1w >/dev/null 2>&1; then exit 1; fi
+date() {
+  [[ $# == 3 && "$1" == -d && "$3" == +%s ]] || return 1
+  printf '%s\n' "$2" >> dates
+  wc -l <dates
+}
+real_core=$CORE_EXE
+history_core() {
+  if [[ "$1 $2" == 'audit-history diff' ]]; then
+    printf '%s\n' "$5" >> cutoffs
+    printf 'empty'
+  else
+    "$real_core" "$@"
+  fi
+}
+CORE_EXE=history_core
+scan_machine() { printf '%s\n' "$2" >> attempts; }
+diff_command --since 7d --project 'path with spaces' --since 010w 2>err
+[[ $(cat dates) == $'10 weeks ago\n10 weeks ago' && $(cat cutoffs) == $'1\n2' &&
+   $(cat attempts) == 'path with spaces' ]]
+grep -qF 'no previous SBOM at or before --since 010w' err
+CORE_EXE=/bin/true
+if epoch_from_since_spec 7d >/dev/null 2>&1; then exit 1; fi
+SH
+pass "diff keeps GNU date syntax and recalculates decimal weeks at each read"
+
 
 if command -v osv-scanner >/dev/null 2>&1 && command -v syft >/dev/null 2>&1 && command -v grype >/dev/null 2>&1; then
   bundle="$tmp/scanners.tar.gz"
