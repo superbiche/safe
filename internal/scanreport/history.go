@@ -185,8 +185,8 @@ func newIDs(prev, cur []byte) ([]string, error) {
 	return sortedKeys(ids), nil
 }
 
-// The optional JSON stream is all-or-nothing. Preserve the old jq
-// strptime/mktime comparison, which treats the recorded clock as UTC.
+// The optional JSON stream is all-or-nothing. Compare instants against the
+// SBOM mtime and keep the original timestamp and offset for display.
 func hostChanges(raw []byte, cutoff int64) []string {
 	var lines []string
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -209,8 +209,7 @@ func hostChanges(raw []byte, cutoff int64) []string {
 				return nil
 			}
 		}
-		_, offset := t.Zone()
-		if t.Unix()+int64(offset) >= cutoff {
+		if t.Unix() >= cutoff {
 			lines = append(lines, row.Timestamp+" "+row.Runner+" "+row.Package+"@"+row.Version)
 		}
 	}

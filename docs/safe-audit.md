@@ -151,9 +151,11 @@ Added and removed counts include each unmatched name/version occurrence.
 Version changes and new finding IDs are unique and sorted. IDs come from
 the reports for the two inventory dates. If either report is missing,
 `New CVEs: 0` means no IDs were compared. Invalid paired documents stop
-the comparison. The optional host-allow section keeps log order and the
-legacy jq time convention, which reads the logged clock as UTC regardless
-of its offset. An unreadable or malformed log omits that section.
+the comparison. The optional host-allow section includes entries at or
+after the previous inventory's modification time. It applies the UTC
+offset in each timestamp before comparing instants, then shows the
+original timestamps in log order. An unreadable or malformed log omits
+that section.
 
 ## Project And Machine Scans
 
@@ -733,13 +735,25 @@ pin-an-exact-version hint rather than a silent pass.
 
 ### `--result-out <file>`
 
-Writes the result document to a caller-owned path. The published result lives
-at `~/.local/share/safe/audit/results/<machine>/<date>-scan.json`, one file per
-machine per day: a concurrent scan of another project replaces it. The replace
-is atomic — a reader gets one complete document, never a truncated one — but
-which scan's document it gets is whichever wrote last. Any caller that
-*decides* something from a scan (`safe install --project` does) must read its
-own copy instead. Single-target scans only.
+For a single target, use a new path or a writable regular file in a
+writable directory. The final path cannot be a symlink. A caller that
+makes a decision from the result (including `safe install --project`)
+needs its own path. The shared report at
+`~/.local/share/safe/audit/results/<machine>/<date>-scan.json` can be
+replaced by another project's scan that day.
+
+`safe-core audit-files` prepares the daily SBOM, daily report and optional
+caller copy in their respective destination directories with mode `0600`.
+A preparation error leaves all existing files intact. Fresh scans serialize
+the final replacements per machine, waiting up to ten seconds for the lock.
+Each rename is atomic. Readers opening several files can span generations,
+and a later rename failure cannot roll back an earlier replacement.
+Cache hits deliver only the caller's copy.
+
+The local process gives each scan a private workspace. A Go helper owns
+these directories until the Bash request pipe closes, including when the
+shell exits without running its traps. The helper never accepts a path to
+delete. Keep persistent outputs outside these workspaces.
 
 The installed `safe-core scan-report` builds the JSON and text summary from
 the same scanner artifacts. Totals count each scanner observation. The list

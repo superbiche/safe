@@ -230,6 +230,7 @@ for core in "$TEST_ROOT/missing" /usr/bin/true; do
   inventory="$(scan_sbom_path_for test "$(today_date)")"
   for path in "$daily" "$inventory" "$SCAN_RESULT_OUT"; do printf 'previous\n' > "$path"; done
   if (
+    new_scratch_dir work || exit 1
     CORE_EXE="$core"
     build_scan_result_from_artifacts test /fixture local-direct "$TEST_ROOT/sbom.json" "$TEST_ROOT/empty-osv.json" "$TEST_ROOT/empty-grype.json" "$TEST_ROOT/empty-audits.json" deps
   ) > "$TEST_ROOT/failed.txt" 2> "$TEST_ROOT/failed.err"; then
@@ -242,3 +243,34 @@ for core in "$TEST_ROOT/missing" /usr/bin/true; do
   done
 done
 pass 'missing and silent producers leave published artifacts and caller output intact'
+
+# Fail after assembly, with errexit suppressed as in the actual scan path.
+# Neither a late caller error nor a silent publisher may produce a summary.
+for failure_mode in destination silent; do
+  if (
+    if [[ "$failure_mode" == destination ]]; then
+      SCAN_RESULT_OUT="$TEST_ROOT"
+    else
+      real_core="$CORE_EXE"
+      new_scratch_dir work || exit 1
+      publisher() {
+        [[ "$1 $2" == 'audit-files publish' ]] && return 0
+        "$real_core" "$@"
+      }
+      CORE_EXE=publisher
+    fi
+    build_scan_result_from_artifacts test /fixture local-direct "$TEST_ROOT/sbom.json" "$TEST_ROOT/empty-osv.json" "$TEST_ROOT/empty-grype.json" "$TEST_ROOT/empty-audits.json" deps
+  ) > "$TEST_ROOT/publish.txt" 2> "$TEST_ROOT/publish.err"; then
+    fail "missed $failure_mode publication failure"
+  fi
+  if [[ "$failure_mode" == destination ]]; then
+    assert_line 'cannot write scan result to' "$TEST_ROOT/publish.err"
+  else
+    assert_line 'cannot confirm scan publication' "$TEST_ROOT/publish.err"
+  fi
+  [[ ! -s "$TEST_ROOT/publish.txt" ]] || fail 'summary without publication'
+  for path in "$daily" "$inventory" "$SCAN_RESULT_OUT"; do
+    [[ $(cat "$path") == previous ]] || fail "clobbered $path on publication failure"
+  done
+done
+pass 'late destination errors and a silent publisher preserve all earlier outputs'

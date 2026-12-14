@@ -69,7 +69,7 @@ func TestHistoricalDiff(t *testing.T) {
 	old := Snapshot{Path: "before", SBOM: []byte(`{"components":[{"name":"a","version":"2"},{"name":"a","version":"1"},{"name":"a","version":"1"},{"name":"b"},{"name":"d","version":"1"}]}`), Report: []byte(`{"cve_scan":{"findings":[{"id":"old"}]}}`)}
 	now := Snapshot{Path: "after", SBOM: []byte(`{"components":[{"name":"a","version":"2"},{"name":"a","version":"3"},{"name":"a","version":"3"},{"name":"b","version":"4"},{"name":"d"}]}`), Report: []byte(`{"cve_scan":{"findings":[{"id":"z"},{"id":"old"},{"id":"A"},{"id":"z"}]}}`)}
 	log := []byte(`{"timestamp":"1970-01-01T00:00:09Z","package":"excluded"}
-{"timestamp":"1970-01-01T00:00:10+01:00","runner":"npx","package":"pkg","version":"1"}
+{"timestamp":"1970-01-01T01:00:10+01:00","runner":"npx","package":"pkg","version":"1"}
 {"timestamp":"1970-01-01T00:00:11+0000","runner":"run","package":"pkg","version":"2"}`)
 	want := `=== SAFE-AUDIT DIFF - local ===
 Current:  after
@@ -85,7 +85,7 @@ New CVEs: 2
   - A
   - z
 Host-allow installs since previous snapshot:
-  - 1970-01-01T00:00:10+01:00 npx pkg@1
+  - 1970-01-01T01:00:10+01:00 npx pkg@1
   - 1970-01-01T00:00:11+0000 run pkg@2
 
 `
@@ -104,6 +104,25 @@ Host-allow installs since previous snapshot:
 		now.SBOM = []byte(bad)
 		if got, err := Diff("local", old, now, nil, 0); err == nil || got != "" {
 			t.Fatal(got, err)
+		}
+	}
+}
+
+func TestHostChangesCompareInstants(t *testing.T) {
+	// Both representations at the autumn DST transition share a wall
+	// clock but differ by one hour. The cutoff is inclusive.
+	cutoff := time.Date(2026, 10, 25, 1, 30, 0, 0, time.UTC).Unix()
+	for stamp, want := range map[string]bool{
+		"2026-10-25T02:30:00+02:00": false,
+		"2026-10-25T02:30:00+01:00": true,
+		"2026-10-25T01:29:59Z":      false,
+		"2026-10-25T01:30:00Z":      true,
+		"2026-10-24T21:30:01-0400":  true,
+		"2026-10-24T21:29:59-04:00": false,
+	} {
+		got := hostChanges([]byte(`{"timestamp":"`+stamp+`","runner":"npx","package":"pkg","version":"1"}`), cutoff)
+		if (len(got) > 0) != want || want && got[0] != stamp+" npx pkg@1" {
+			t.Errorf("%s: got %q, want inclusion %t", stamp, got, want)
 		}
 	}
 }
