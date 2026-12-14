@@ -94,10 +94,10 @@ func Dispatch(args []string) (Plan, error) {
 // operand consumption without interpreting package names or reading files.
 func evidenceOnly(args []string) bool {
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--evidence-only":
+		if args[i] == "--evidence-only" {
 			return true
-		case "--ecosystem", "--installer", "--npm-userconfig", "--npm-globalconfig", "--op", "--gate", "--dist-tag", "--registry", "--project-dir", "--evidence-progress":
+		}
+		if takesValue, _ := packageOption(args[i], false); takesValue {
 			i++
 		}
 	}

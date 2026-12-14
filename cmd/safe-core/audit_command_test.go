@@ -16,6 +16,11 @@ func TestAuditCommandCLI(t *testing.T) {
 		rc    int
 		want  string
 	}{
+		{[]string{"package-audit", file}, "end\x00--registry\x00--evidence-only\x00--json\x00end\x00", 0, "package-audit\x00spec\x00--registry\x00--json\x00end\x00"},
+		{[]string{"package-audit", file}, "--gate\x00end\x00", 1, "error\x00--gate requires a value\x00end\x00"},
+		{[]string{"effective-sources", file}, "pkg\x00--project-dir\x00x\xff\n\x00end\x00", 0, "effective-sources\x00spec\x00--project-dir\x00end\x00"},
+		{[]string{"effective-sources", file}, "--json\x00end\x00", 1, "error\x00unknown effective-sources flag: --json\x00end\x00"},
+		{[]string{"effective-sources", file}, "--registry\x00end", 3, ""},
 		{[]string{"ioc", file}, "end\x00", 0, "ioc\x00end\x00"},
 		{[]string{"ioc", file}, "--root\x00--update\x00end\x00--machine\x00a\xff\n\x00end\x00", 0, "ioc\x00--root\x00identifier\x00--machine\x00end\x00"},
 		{[]string{"ioc", file}, "--list\x00end\x00", 1, "error\x00--list requires a JSON file\x00end\x00"},

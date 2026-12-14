@@ -33,6 +33,38 @@ refuses() {
   [[ $rc == 1 && ! -s "$SAFE_TEST_ROOT/out" ]] &&
     grep -Fq -- "$msg" "$SAFE_TEST_ROOT/err" || fail "expected refusal $msg"
 }
+# Stop at the first consumer of the parsed fields. Check both startup
+# and handler classification when a value looks like an option.
+parse_pkg_spec() {
+  printf '%s\n' "$1" "$ecosystem" "$CHECK_INSTALLER" "$CHECK_REGISTRY" "$CHECK_PROJECT_DIR" \
+    "$CHECK_NPM_USERCONFIG" "$CHECK_NPM_GLOBALCONFIG" "$CHECK_DIST_TAG" \
+    "${json_mode:-0}/${op:-}/${gate:-}/${evidence_only:-0}/$EVIDENCE_ONLY_RUN" \
+    "${CHECK_FIND_LINKS_SELECTED:-0}/${CHECK_PYTHON_ISOLATED:-0}/${CHECK_UV_CONFIG_FILE:-0}"
+  exit 0
+}
+package_audit_evidence_batch() { printf 'batch <%s> <%s>\n' "$1" "$EVIDENCE_PROGRESS_FILE"; }
+
+check_package_options() {
+  local mode="$1" out
+  out=$(run_cli check first --ecosystem npm --installer npm --registry --evidence-only \
+    --project-dir -work --npm-userconfig -user --npm-globalconfig -global --dist-tag end \
+    --json --op update --find-links-selected --python-isolated --uv-config-file-selected --gate install last)
+  [[ "$out" == $'last\nnpm\nnpm\n--evidence-only\n./-work\n./-user\n./-global\nend\n1/update/install/0/0\n1/1/1' ]] ||
+    fail "$mode package option binding"
+  out=$(run_cli effective-sources pkg --registry first --registry last --project-dir $'a\n' \
+    --ecosystem npm --installer npm --npm-userconfig -x --npm-globalconfig --gate)
+  [[ "$out" == $'pkg\nnpm\nnpm\nlast\na\n\n./-x\n./--gate\n\n0///0/0\n0/0/0' ]] || fail "$mode source options"
+  [[ $(run_cli check --evidence-progress end --evidence-only) == 'batch <npm> <end>' ]] || fail "$mode batch"
+  refuses 'unknown effective-sources flag: --gate' effective-sources pkg --gate install
+  refuses '--evidence-progress needs a file' check pkg --evidence-progress
+  refuses '--evidence-progress needs --evidence-only' check pkg --evidence-progress file
+  refuses '--evidence-only takes no --gate' check --evidence-only --gate install
+  refuses '--op must be install or update' check pkg --op bad
+  refuses '--installer requires a value' check pkg --installer
+  refuses 'unknown package-audit flag: --bad' check --bad
+}
+
+
 mkdir -p "$SAFE_TEST_ROOT/tmp"
 printf '{"id":"fixture"}\n' >"$SAFE_TEST_ROOT/list"
 for mode in built standalone; do
@@ -51,6 +83,7 @@ for mode in built standalone; do
     refuses 'unknown lockfile-support flag: extra' lockfile-support --json extra
     [[ $(run_cli lockfile-support --json --json) == '{"ok":true,"formats":[]}' ]] || fail "$mode JSON"
     [[ $(run_cli lockfile-support) == *"all 0 lockfile formats readable"* ]] || fail "$mode human"
+    check_package_options "$mode"
     echo "ok - $mode argument handling"
   )
 done
@@ -63,6 +96,16 @@ case "$1" in
   tools-scan) printf '%s\0' "$@"; exit 0 ;;
   audit-command)
     cat >/dev/null
+    if [[ "$2" == package-audit || "$2" == effective-sources ]]; then
+      case "$FAULT" in
+        silent) exit 0 ;;
+        truncated) printf '%s\0spec\0' "$2" ;;
+        extra) printf '%s\0spec\0--json\0end\0' "$2" ;;
+        redirected) printf '%s\0--evidence-only\0end\0' "$2" ;;
+        failed) printf '%s\0spec\0end\0' "$2"; exit 3 ;;
+      esac
+      exit 0
+    fi
     case "$FAULT" in
       silent) exit 0 ;;
       truncated) printf 'ioc\0identifier\0' ;;
@@ -79,8 +122,16 @@ export REAL_CORE="$CORE_EXE"
 CORE_EXE="$wrapper"
 for fault in silent truncated extra redirected failed; do
   FAULT="$fault" refuses 'cannot parse ioc arguments' ioc id
+  for verb in package-audit effective-sources; do
+    rc=0
+    FAULT="$fault" run_cli "$verb" pkg >"$SAFE_TEST_ROOT/out" 2>"$SAFE_TEST_ROOT/err" || rc=$?
+    expected=3
+    if [[ "$verb" == package-audit ]]; then expected=30; fi
+    [[ "$rc" == "$expected" && ! -s "$SAFE_TEST_ROOT/out" ]] &&
+      grep -Fq 'dispatcher unusable' "$SAFE_TEST_ROOT/err" || fail "$verb accepted $fault"
+  done
 done
-echo 'ok - incomplete or redirected IOC bindings stop before target selection'
+echo 'ok - incomplete or redirected bindings stop before the command consumes them'
 run_cli tools-scan --host --publish --out $'x\n' >"$SAFE_TEST_ROOT/args"
 printf '%s\0' tools-scan --cache-dir "$DATA_DIR/tools-scan/sbom" --mise /mock/mise \
   --syft /mock/syft --grype /mock/grype --tool-path "/mock:$SAFE_SYSTEM_PATH" \
