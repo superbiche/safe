@@ -7603,6 +7603,71 @@ lane_revoke_command() {
   jq -cn --argjson r "$revoked" '{revoked: $r}'
 }
 
+# Both callers declare the destination locals. Keep the values in this
+# process, including option-shaped operands and paths with trailing newlines.
+# An unbuilt checkout uses these bindings directly. An installed parser
+# must account for every argument before the caller can use the result.
+bind_package_args() {
+  local verb="$1" role value pos=1
+  local -a plan=() parser=(audit-command "$1" "$MACHINES_FILE")
+  shift
+  if [[ -x "$CORE_EXE" ]]; then
+    audit_argument_pipe plan parser "$@" && [[ "${plan[0]-}" == "$verb" ]] || dispatch_unusable "$verb"
+  fi
+  while (( $# )); do
+    if (( ${#plan[@]} )); then
+      role=${plan[pos++]-}
+      if [[ "$role" == spec ]]; then
+        [[ "$1" != -* ]] || dispatch_unusable "$verb"
+      else
+        [[ "$role" == -* && "$role" == "$1" ]] || dispatch_unusable "$verb"
+      fi
+    elif [[ "$1" == -* ]]; then
+      role="$1"
+    else
+      role=spec
+    fi
+
+    case "$role" in
+      spec) spec="$1"; shift; continue ;;
+      --ecosystem|--installer|--npm-userconfig|--npm-globalconfig|--registry|--project-dir) ;;
+      *) [[ "$verb" == package-audit ]] || die "unknown $verb flag: $1" ;;
+    esac
+    shift
+    case "$role" in
+      --json) json_mode=1 ;;
+      --evidence-only) evidence_only=1; EVIDENCE_ONLY_RUN=1 ;;
+      --find-links-selected) CHECK_FIND_LINKS_SELECTED=1 ;;
+      --python-isolated) CHECK_PYTHON_ISOLATED=1 ;;
+      --uv-config-file-selected) CHECK_UV_CONFIG_FILE=1 ;;
+      --evidence-progress)
+        (( $# )) || die "--evidence-progress needs a file"
+        EVIDENCE_PROGRESS_FILE="$1"; shift ;;
+      --ecosystem|--installer|--registry|--op|--gate|--dist-tag|--npm-userconfig|--npm-globalconfig|--project-dir)
+        (( $# )) || die "$role requires a value"
+        value="$1"; shift
+        # Anchor dash-prefixed paths before passing them to file readers.
+        case "$role" in
+          --npm-userconfig|--npm-globalconfig|--project-dir)
+            if [[ "$value" == -* ]]; then value="./$value"; fi ;;
+        esac
+        case "$role" in
+          --ecosystem) ecosystem="$value" ;;
+          --installer) CHECK_INSTALLER="$value" ;;
+          --registry) CHECK_REGISTRY="$value" ;;
+          --npm-userconfig) CHECK_NPM_USERCONFIG="$value" ;;
+          --npm-globalconfig) CHECK_NPM_GLOBALCONFIG="$value" ;;
+          --project-dir) CHECK_PROJECT_DIR="$value" ;;
+          --op) op="$value" ;;
+          --gate) gate="$value" ;;
+          --dist-tag) CHECK_DIST_TAG="$value" ;;
+        esac ;;
+      *) die "unknown $verb flag: $role" ;;
+    esac
+  done
+  (( ${#plan[@]} == 0 || pos == ${#plan[@]} )) || dispatch_unusable "$verb"
+}
+
 # Plumbing for the stale-evidence readers (install wrappers, bin/safe,
 # gate-lib): print the discriminated source identity this invocation would
 # audit under. Local-only — env + rc files, no network. Keeping the readers
@@ -7613,50 +7678,7 @@ effective_sources_command() {
   local CHECK_DIST_TAG="" CHECK_REGISTRY="" CHECK_PROJECT_DIR=""
   local CHECK_NPM_USERCONFIG="" CHECK_NPM_GLOBALCONFIG=""
   local CHECK_EFFECTIVE_SOURCES="" CHECK_INSTALLER=""
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --ecosystem)
-        [[ $# -lt 2 ]] && die "--ecosystem requires a value"
-        ecosystem="$2"
-        shift 2
-        ;;
-      --installer)
-        [[ $# -lt 2 ]] && die "--installer requires a value"
-        CHECK_INSTALLER="$2"
-        shift 2
-        ;;
-      --npm-userconfig)
-        [[ $# -lt 2 ]] && die "--npm-userconfig requires a value"
-        CHECK_NPM_USERCONFIG="$2"
-        [[ "$CHECK_NPM_USERCONFIG" == -* ]] && CHECK_NPM_USERCONFIG="./${CHECK_NPM_USERCONFIG}"
-        shift 2
-        ;;
-      --npm-globalconfig)
-        [[ $# -lt 2 ]] && die "--npm-globalconfig requires a value"
-        CHECK_NPM_GLOBALCONFIG="$2"
-        [[ "$CHECK_NPM_GLOBALCONFIG" == -* ]] && CHECK_NPM_GLOBALCONFIG="./${CHECK_NPM_GLOBALCONFIG}"
-        shift 2
-        ;;
-      --registry)
-        [[ $# -lt 2 ]] && die "--registry requires a value"
-        CHECK_REGISTRY="$2"
-        shift 2
-        ;;
-      --project-dir)
-        [[ $# -lt 2 ]] && die "--project-dir requires a value"
-        CHECK_PROJECT_DIR="$2"
-        [[ "$CHECK_PROJECT_DIR" == -* ]] && CHECK_PROJECT_DIR="./${CHECK_PROJECT_DIR}"
-        shift 2
-        ;;
-      -*)
-        die "unknown effective-sources flag: $1"
-        ;;
-      *)
-        spec="$1"
-        shift
-        ;;
-    esac
-  done
+  bind_package_args effective-sources "$@"
   [[ -z "$spec" ]] && die "usage: safe audit effective-sources <pkg> [--ecosystem <name>] [--installer <name>] [--registry <set>] [--project-dir <dir>]"
   parse_pkg_spec "$spec"
   [[ -z "$ecosystem" ]] && ecosystem=$(guess_ecosystem_from_spec "$spec")
@@ -8911,93 +8933,7 @@ package_audit_command() {
   local CHECK_NPM_USERCONFIG="" CHECK_NPM_GLOBALCONFIG=""
   local CHECK_EFFECTIVE_SOURCES="" CHECK_INSTALLER="" CHECK_FIND_LINKS_SELECTED=0
   local CHECK_PYTHON_ISOLATED=0 CHECK_UV_CONFIG_FILE=0
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --ecosystem)
-        [[ $# -lt 2 ]] && die "--ecosystem requires a value"
-        ecosystem="$2"
-        shift 2
-        ;;
-      --installer)
-        [[ $# -lt 2 ]] && die "--installer requires a value"
-        CHECK_INSTALLER="$2"
-        shift 2
-        ;;
-      --npm-userconfig)
-        [[ $# -lt 2 ]] && die "--npm-userconfig requires a value"
-        CHECK_NPM_USERCONFIG="$2"
-        [[ "$CHECK_NPM_USERCONFIG" == -* ]] && CHECK_NPM_USERCONFIG="./${CHECK_NPM_USERCONFIG}"
-        shift 2
-        ;;
-      --npm-globalconfig)
-        [[ $# -lt 2 ]] && die "--npm-globalconfig requires a value"
-        CHECK_NPM_GLOBALCONFIG="$2"
-        [[ "$CHECK_NPM_GLOBALCONFIG" == -* ]] && CHECK_NPM_GLOBALCONFIG="./${CHECK_NPM_GLOBALCONFIG}"
-        shift 2
-        ;;
-      --json)
-        json_mode=1
-        shift
-        ;;
-      --evidence-only)
-        evidence_only=1
-        EVIDENCE_ONLY_RUN=1
-        shift
-        ;;
-      --evidence-progress)
-        [[ $# -ge 2 ]] || die "--evidence-progress needs a file"
-        EVIDENCE_PROGRESS_FILE="$2"
-        shift 2
-        ;;
-      --find-links-selected)
-        CHECK_FIND_LINKS_SELECTED=1
-        shift
-        ;;
-      --python-isolated)
-        CHECK_PYTHON_ISOLATED=1
-        shift
-        ;;
-      --uv-config-file-selected)
-        CHECK_UV_CONFIG_FILE=1
-        shift
-        ;;
-      --op)
-        [[ $# -lt 2 ]] && die "--op requires a value"
-        op="$2"
-        shift 2
-        ;;
-      --gate)
-        [[ $# -lt 2 ]] && die "--gate requires a value"
-        gate="$2"
-        shift 2
-        ;;
-      --dist-tag)
-        [[ $# -lt 2 ]] && die "--dist-tag requires a value"
-        CHECK_DIST_TAG="$2"
-        shift 2
-        ;;
-      --registry)
-        [[ $# -lt 2 ]] && die "--registry requires a value"
-        CHECK_REGISTRY="$2"
-        shift 2
-        ;;
-      --project-dir)
-        [[ $# -lt 2 ]] && die "--project-dir requires a value"
-        CHECK_PROJECT_DIR="$2"
-        # A path starting with '-' would be parsed as an option by the jq/
-        # grep readers downstream; anchor it.
-        [[ "$CHECK_PROJECT_DIR" == -* ]] && CHECK_PROJECT_DIR="./${CHECK_PROJECT_DIR}"
-        shift 2
-        ;;
-      -*)
-        die "unknown package-audit flag: $1"
-        ;;
-      *)
-        spec="$1"
-        shift
-        ;;
-    esac
-  done
+  bind_package_args package-audit "$@"
   [[ -z "$EVIDENCE_PROGRESS_FILE" ]] || (( evidence_only )) || die "--evidence-progress needs --evidence-only"
   if (( evidence_only )) && [[ -z "$spec" ]]; then
     [[ -z "$gate" ]] || die "--evidence-only takes no --gate"

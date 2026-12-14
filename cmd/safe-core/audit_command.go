@@ -21,7 +21,7 @@ func auditCommand(args []string, in io.Reader, out io.Writer) int {
 			return 2
 		}
 		defaultBundle = args[2]
-	case "repo-audit", "machine-audit", "diff", "ioc":
+	case "repo-audit", "machine-audit", "diff", "ioc", "package-audit", "effective-sources":
 		if len(args) != 2 {
 			return 2
 		}
@@ -32,12 +32,18 @@ func auditCommand(args []string, in io.Reader, out io.Writer) int {
 	if !ok {
 		return 3
 	}
-	if args[0] == "ioc" {
-		bindings, err := auditcli.ParseIOC(argv)
+	if args[0] == "ioc" || args[0] == "package-audit" || args[0] == "effective-sources" {
+		var bindings []string
+		var err error
+		if args[0] == "ioc" {
+			bindings, err = auditcli.ParseIOC(argv)
+		} else {
+			bindings, err = auditcli.ParsePackageArgs(args[0], argv)
+		}
 		if err != nil {
 			return commandError(out, err)
 		}
-		return writeToolFields(out, append([]string{"ioc"}, bindings...))
+		return writeToolFields(out, append([]string{args[0]}, bindings...))
 	}
 	if args[0] == "setup" || args[0] == "diff" {
 		plan, err := auditmachine.ParseSetupDiff(args[0], argv, args[1], defaultBundle)

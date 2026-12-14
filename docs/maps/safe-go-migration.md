@@ -59,6 +59,14 @@ parser still handles the arguments. `audit-dispatch` checks the optional
 guard. `tools-scan` uses the parser in `internal/auditcli` on the combined
 defaults and caller arguments after the existing version check.
 
+`package-audit` and `effective-sources` share argument parsing in
+`internal/auditcli`. Startup uses the same option list to skip operands
+when looking for `--evidence-only`. After startup, `audit-command` returns
+the ordered flags and positional roles. The shell checks them against the
+original words and assigns values in one shared function. This keeps
+stdin available for batches and preserves the standalone checkout path.
+Operation, gate and installer checks stay in the individual handlers.
+
 `safe-core scan-discover` walks a local or staged
 tree once. It groups manifests and lockfiles by project, selects files
 for source staging, and composes Syft exclusions. The auditor receives
