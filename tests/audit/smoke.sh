@@ -55,15 +55,15 @@ pass "help output"
 
 grep -q 'capabilities' "$ROOT/lib/completions/_safe" || fail "completion omits capabilities"
 grep -q 'capabilities_opts=(--json)' "$ROOT/lib/completions/_safe" || fail "completion omits capabilities --json"
-grep -q 'machine_audit_opts=(--all --machine --project --verbose --deps-only --full --no-cache --result-out --allow-missing-tools)' "$ROOT/lib/completions/_safe" || fail "completion omits machine-audit mode options"
+grep -q 'machine_audit_opts=(--all --machine --project --verbose --deps-only --full --no-cache --result-out --allow-missing-tools --pip-requirement)' "$ROOT/lib/completions/_safe" || fail "completion omits machine-audit mode options"
 # Every option safe audit machine-audit advertises in --help must be completable: the
 # old assertion pinned an exact list, so it passed precisely BECAUSE new flags
 # were missing.
-for scan_flag in $("$SAFE_AUDIT" --no-init help 2>/dev/null | grep -oE '^\s+safe audit machine-audit .*' | grep -oE '\-\-[a-z-]+' | sort -u); do
+for scan_flag in $("$SAFE_AUDIT" --no-init help 2>/dev/null | grep -oE '^\s+safe audit machine-audit .*' | grep -oE -- '--[a-z-]+' | sort -u); do
   grep -q -- "$scan_flag" <<<"$(grep -E '^\s+machine_audit_opts=' "$ROOT/lib/completions/_safe")" || fail "completion omits scan flag: $scan_flag"
 done
 ! grep -q 'binary-audit\|release-review' "$ROOT/lib/completions/_safe" || fail "completion still offers the removed binary-audit"
-for scan_flag in $("$SAFE_AUDIT" --no-init help 2>/dev/null | grep -oE '^\s+safe audit tools-scan .*' | grep -oE '\-\-[a-z-]+' | sort -u); do
+for scan_flag in $("$SAFE_AUDIT" --no-init help 2>/dev/null | grep -oE '^\s+safe audit tools-scan .*' | grep -oE -- '--[a-z-]+' | sort -u); do
   grep -q -- "$scan_flag" <<<"$(grep -E '^\s+tools_scan_opts=' "$ROOT/lib/completions/_safe")" || fail "completion omits tools-scan flag: $scan_flag"
 done
 for action in setup diff; do
@@ -78,6 +78,80 @@ pass "completion output"
 
 tmp="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$tmp\""
+
+# Exercise the actual dispatch protocol before any mutable startup. Use
+# inert handlers so a wrong plan cannot invoke a scanner or contact a host.
+dispatch_root="$tmp/dispatch-roots"
+dispatch_bin=$(safe_test_layout "$ROOT" "$tmp/dispatch" --roots-under "$dispatch_root")
+dispatch_audit="$dispatch_bin/safe-audit"
+for word in help -h --help ""; do
+  "$dispatch_audit" "$word" >"$tmp/usage"
+  cmp "$tmp/usage" "$ROOT/internal/auditcli/help.txt" || fail "audit help via $word"
+done
+"$dispatch_audit" >"$tmp/usage"
+cmp "$tmp/usage" "$ROOT/internal/auditcli/help.txt" || fail "audit help without a command"
+check_dispatch_error() {
+  local error=$1 rc=0
+  shift
+  "$dispatch_audit" "$@" >"$tmp/out" 2>"$tmp/err" || rc=$?
+  [[ $rc == 1 && ! -s "$tmp/out" && $(wc -l <"$tmp/err") == 1 ]] &&
+    grep -Fq -- "$error" "$tmp/err" || fail "wrong audit refusal for $* (exit $rc)"
+}
+check_dispatch_error 'unknown command: private-unlisted' private-unlisted
+check_dispatch_error 'usage: safe audit status' status --json
+check_dispatch_error 'usage: safe audit tools-report' tools-report --json extra
+check_dispatch_error 'unknown capabilities flag: --bad' capabilities --json --bad
+check_dispatch_error 'unexpected argument for capabilities: extra' capabilities extra
+check_dispatch_error 'unknown lockfile-support flag: extra' lockfile-support extra
+check_dispatch_error '--result-out needs a file' --result-out
+check_dispatch_error '--scratch needs a directory' --scratch "$tmp/not-here" help
+check_dispatch_error '--socket-budget needs 1..99999 seconds' --socket-budget 0 help
+[[ ! -e "$dispatch_root/config/audit/machines.json" && ! -e "$dispatch_root/data/audit/checks" ]] ||
+  fail "help or invalid command created audit state"
+pass "dispatch help, aliases and subcommand errors precede state initialization"
+
+(
+  set -- --no-init --version
+  source "$dispatch_audit" >/dev/null
+  ensure_dirs() { printf 'init\n'; }
+  ensure_tools_file() { printf 'cache\n'; }
+  safe_scratch_ensure() { printf 'scratch\n'; }
+  scanner_batch_command() { local row; read -r row; printf '%s/%s\n' "$1" "$row"; }
+  package_audit_command() { printf '%s/%s/%s/%s\n' "$SAFE_AUDIT_RESULT_OUT" "$SAFE_AUDIT_ARTIFACT_LOCKFILE" "$EVIDENCE_ONLY_RUN" "$*"; }
+  run_dispatch() ( SAFE_AUDIT_NO_INIT=0; main "$@"; )
+  [[ $(run_dispatch scanner-batch --evidence <<<"request") == $'scratch\ninit\n--evidence/request' ]] || exit 1
+  [[ $(run_dispatch --result-out a --artifact-lockfile b check --installer --evidence-only) == $'scratch\ninit\ncache\na/b/0/--installer --evidence-only' ]] || exit 1
+  [[ $(run_dispatch package-audit --evidence-only) == $'scratch\n//1/--evidence-only' ]] || exit 1
+  [[ $(run_dispatch --no-init check x) == $'scratch\n//0/x' ]]
+) || fail "dispatch alias, stdin, initialization or package evidence"
+pass "dispatch preserves batch stdin, gate channels, evidence options and scratch"
+
+# Only an absent core gets standalone help. A damaged installed core must
+# never redirect a command or silently fall back after sending a partial plan.
+mv "$dispatch_bin/safe-core" "$dispatch_bin/original-core"
+"$dispatch_audit" help >"$tmp/usage"
+cmp "$tmp/usage" "$ROOT/internal/auditcli/help.txt" || fail "standalone help"
+"$dispatch_audit" capabilities --json | jq -e '.capabilities.diff' >/dev/null || fail "standalone capabilities"
+for reply in silent truncated wrong mismatched extra failed; do
+  cat >"$dispatch_bin/safe-core" <<STUB
+#!/usr/bin/env bash
+cat >/dev/null
+case "$reply" in
+  silent) exit 0 ;;
+  truncated) printf 'status\\0normal\\0\\0' ;;
+  wrong) printf 'setup\\0normal\\0\\0end\\0' ;;
+  mismatched) printf 'status\\0scratch\\0\\0end\\0' ;;
+  extra) printf 'status\\0normal\\0\\0end\\0extra\\0' ;;
+  failed) printf 'status\\0normal\\0\\0end\\0'; exit 3 ;;
+esac
+STUB
+  chmod +x "$dispatch_bin/safe-core"
+  rc=0
+  "$dispatch_audit" status >"$tmp/out" 2>"$tmp/err" || rc=$?
+  [[ $rc == 3 && ! -s "$tmp/out" && ! -e "$dispatch_root/data/audit/checks" ]] &&
+    grep -Fq 'dispatcher unusable' "$tmp/err" || fail "dispatcher accepted $reply"
+done
+pass "dispatch keeps standalone help and refuses incomplete or redirected replies"
 
 audit_version="$("$SAFE_AUDIT" --version | awk '{print $NF}')"
 capabilities_json="$(

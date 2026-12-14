@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe audit` now dispatches commands through Go. Help and unknown commands no longer initialize audit stores. `status` and `tools-report` reject extra arguments. Help and zsh completion now include `tools-report`, `--installer` and `--pip-requirement`.
+
 - `safe audit setup` and `diff` now parse options in Go. Help and zsh completion include `setup --validate-path` and `diff --project`. Bundle paths retain trailing newlines. An empty `--create-bundle` argument is refused to prevent accidental machine setup. Omit the argument for the default archive.
 - Multi-machine `setup` explicitly returns the first failure status and skips the remaining targets.
 - `diff --since` and `ioc --update --since` use `safe-core` to read decimal durations. `08w` means eight weeks and `010w` means ten. Compact durations with arithmetic or multiple units are refused. GNU date expressions remain supported.

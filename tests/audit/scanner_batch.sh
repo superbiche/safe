@@ -1300,6 +1300,7 @@ make_fake_core() { # <path>
   cat > "$1" <<FAKE
 #!/usr/bin/env bash
 if [[ "\${1:-}" == "--version" ]]; then printf '%s\n' "$(tr -d '[:space:]' < "$ROOT/VERSION")"; exit 0; fi
+if [[ "\${1:-}" == "audit-dispatch" ]]; then exec "$SAFE_TEST_CORE" "\$@"; fi
 count_file="\${FAKE_COUNT:?}"
 count=\$(( \$(cat "\$count_file" 2>/dev/null || echo 0) + 1 ))
 printf '%s' "\$count" > "\$count_file"

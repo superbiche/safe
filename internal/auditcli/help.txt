@@ -1,0 +1,41 @@
+safe audit: multi-machine audit tooling
+
+USAGE
+  safe audit help              # also --help or -h
+  safe audit --version         # also -v
+  safe audit capabilities [--json]
+
+  package-audit — one package, before it is installed
+  safe audit package-audit <pkg>@<version> [--ecosystem <name>] [--installer <name>] [--json]
+
+  repo-audit — one project tree on this machine
+  safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--pip-requirement <file>] [--filter-private-npm]
+
+  machine-audit — whole machine roots, local or across the fleet
+  safe audit machine-audit [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--pip-requirement <file>] [--project <path>] [--all | --machine <csv>]
+
+  tools-scan — High/Critical advisories in the mise tools installed here
+  safe audit tools-scan [--publish [--out <file>]] [--host <name>]
+
+  safe audit scanner-batch   (stdin: {"packages":[{"name","version"},…]} — Bun scanner API backend)
+  safe audit scanner-batch --evidence   (same stdin — per-identity advisory evidence with coverage, for the project lane)
+  safe audit lockfile-support [--json]   (which lockfile formats the installed osv-scanner still reads)
+  safe audit ioc <identifier> [--all | --machine <csv>]
+  safe audit ioc --list <ioc.json> [--all | --machine <csv>]
+  safe audit ioc --update [--since <duration>] [--all | --machine <csv>]
+  safe audit setup [<machine> | --all | --machine <csv>] [--bundle <scanners.tar.gz|latest>] [--validate-path <path>]
+  safe audit setup --create-bundle [<scanners.tar.gz>]
+  safe audit diff [--all | --machine <csv>] [--since <duration-or-date>] [--project <path>]
+  safe audit tools-report [--json]
+  safe audit status
+
+FILES
+  ~/.config/safe/audit/machines.json
+  ~/.config/safe/audit/tools.json
+  ~/.local/share/safe/audit/results/
+  ~/.local/share/safe/audit/sbom/
+  ~/.local/share/safe/audit/checks/
+  ~/.local/share/safe/audit/ioc/
+  ~/.local/share/safe/audit/tool-bundles/scanners.tar.gz
+  ~/.local/share/safe/audit/tools-scan/sbom/
+  ~/Sync/state/tool-vulns/<host>.json   (tools-scan --publish)

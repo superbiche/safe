@@ -103,13 +103,14 @@ Runner flags:
 ## safe audit
 
 ```bash
+safe audit help              # also --help or -h
 safe audit capabilities [--json]
-safe audit machine-audit [--verbose] [--deps-only | --full] [--project <path>] [--all | --machine <csv>]
+safe audit machine-audit [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--pip-requirement <file>] [--project <path>] [--all | --machine <csv>]
 safe audit package-audit <pkg>@<version> [--ecosystem <name>] [--installer <name>] [--json]
 safe audit private-go --project-dir <dir> [--gate install] [-- <go argv>]
 safe audit private-npm-project --tool <npm|pnpm|yarn|bun> --class <class> --project-dir <dir> [--gate install] -- <argv>
 safe audit private-python-project [--gate install] -- <requirement files>
-safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--filter-private-npm]
+safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--pip-requirement <file>] [--filter-private-npm]
 safe audit tools-scan [--publish [--out <file>]] [--host <name>]
 safe audit ioc <identifier> [--all | --machine <csv>]
 safe audit ioc --list <ioc.json> [--all | --machine <csv>]
@@ -118,8 +119,9 @@ safe audit setup [<machine> | --all | --machine <csv>] [--bundle <scanners.tar.g
 safe audit setup --create-bundle [<scanners.tar.gz>]
 safe audit diff [--all | --machine <csv>] [--since <duration-or-date>] [--project <path>]
 safe audit lockfile-support [--json]
+safe audit tools-report [--json]
 safe audit status
-safe audit --version
+safe audit --version         # also -v
 ```
 
 `safe audit setup` detects existing scanner tools and can install scanners from

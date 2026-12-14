@@ -11,6 +11,12 @@ safe audit repo-audit .
 The compatibility `safe-audit` binary remains installed for scripts, but
 documentation and examples use the dispatcher form.
 
+Run `safe audit help` (or `safe audit --help`) for the command list.
+Help and unknown commands leave the audit configuration, cache and history
+alone. `check` remains an alias for `package-audit`. Use `safe audit status`
+without arguments and `safe audit tools-report` with at most one `--json`.
+Both commands reject extra arguments before initializing the audit stores.
+
 ## Capabilities
 
 Use the machine-readable capability command when integrating with other scripts:

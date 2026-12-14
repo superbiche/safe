@@ -325,7 +325,7 @@ safe_command_word() {
   printf '%s' "${1:-}"
 }
 case "$(safe_command_word "$@")" in
-  tools-report|status|--version|-V|version|help|-h|--help|capabilities|"") safe_tools_report_check ;;
+  tools-report|status|--version|-v|-V|version|help|-h|--help|capabilities|"") safe_tools_report_check ;;
   *) safe_tools_start_check ;;
 esac
 
@@ -11742,30 +11742,36 @@ diff_command() {
   done
 }
 
-# All four commands use the same NUL-framed argument and machine protocol.
-# Keep empty arguments, newlines and non-UTF-8 paths intact. Never accept a
-# partial reply, even if the core wrote a full-looking plan before failing.
-read_audit_command() {
-  local -n reply="$1"
-  local command="$2" failure="cannot parse $2 arguments" n rc=0
-  local -a parser=(audit-command "$command" "$MACHINES_FILE")
+# The two command parsers share the same pipe framing. The caller's stdin
+# stays available to handlers. Neither arguments nor replies are shell code.
+audit_argument_pipe() {
+  local -n fields="$1" invocation="$2"
   shift 2
-  if [[ "$command" == setup ]]; then parser+=("$DEFAULT_SCANNER_BUNDLE_PATH"); fi
-  mapfile -d '' -t reply < <(
+  mapfile -d '' -t fields < <(
     set -o pipefail
+    local rc=0
     {
       if (( $# )); then printf '%s\0' "$@" || exit 1; fi
       printf 'end\0'
-    } | "$CORE_EXE" "${parser[@]}" || rc=$?
+    } | "$CORE_EXE" "${invocation[@]}" || rc=$?
     printf 'rc=%s\0' "$rc"
   )
-  n=${#reply[@]}
-  (( n >= 2 )) && [[ "${reply[n-2]}" == end ]] || die "$failure"
-  if (( n == 4 )) && [[ "${reply[n-1]}" == rc=1 && "${reply[0]}" == error && -n "${reply[1]}" ]]; then
-    die "${reply[1]}"
+  local n=${#fields[@]}
+  (( n >= 2 )) && [[ "${fields[n-2]}" == end ]] || return 1
+  if (( n == 4 )) && [[ "${fields[n-1]}" == rc=1 && "${fields[0]}" == error && -n "${fields[1]}" ]]; then
+    die "${fields[1]}"
   fi
-  (( n >= 3 )) && [[ "${reply[n-1]}" == rc=0 && "${reply[0]}" == "$command" ]] || die "$failure"
-  reply=("${reply[@]:0:n-2}")
+  [[ "${fields[n-1]}" == rc=0 ]] || return 1
+  fields=("${fields[@]:0:n-2}")
+}
+
+read_audit_command() {
+  local -n reply="$1"
+  local command="$2" failure="cannot parse $2 arguments"
+  local -a parser=(audit-command "$command" "$MACHINES_FILE")
+  shift 2
+  if [[ "$command" == setup ]]; then parser+=("$DEFAULT_SCANNER_BUNDLE_PATH"); fi
+  audit_argument_pipe reply parser "$@" && [[ "${reply[0]-}" == "$command" ]] || die "$failure"
 }
 
 parse_scan_command() {
@@ -11876,7 +11882,7 @@ tools_scan_mise() {
   { tool_lookup_header "" && printf 'end\0'; } | audit_tool_lookup management-mise
 }
 
-tools_scan_command() {
+check_tools_scan_core() {
   local safe_core_bin safe_core_reported
   safe_core_bin="$CORE_EXE"
   if [[ ! -x "$safe_core_bin" ]]; then
@@ -11886,13 +11892,17 @@ tools_scan_command() {
   if [[ "$safe_core_reported" != "${SAFE_VERSION}" ]]; then
     die "tools-scan: safe-core ${safe_core_reported:-unknown} does not match safe ${SAFE_VERSION}; rerun install.sh"
   fi
+}
+
+tools_scan_command() {
+  check_tools_scan_core
   # Same directories the scanner probe adds: syft and grype are usually mise
   # tools, and a timer or agent shell may not carry them on PATH.
   # The core looks up nothing and takes no PATH of its own (ticket 1682, B3): the three tools it scans with are handed as absolute paths, resolved here, and so is the PATH its children
   # get. A tool not found is handed as empty, and the core reports it missing. The scanners are resolved by their class (probed). The `mise` that answers "which tools are installed" is
   # the OPERATOR's, resolved like a scanner (the probe directories, then the system ones) and never as the delegate it is elsewhere: on the caller's PATH a `mise` placed first would
   # answer "nothing installed" and empty the report this scan publishes.
-  "$safe_core_bin" tools-scan --cache-dir "$DATA_DIR/tools-scan/sbom" \
+  "$CORE_EXE" tools-scan --cache-dir "$DATA_DIR/tools-scan/sbom" \
     --mise "$(tools_scan_mise)" --syft "$(resolve_local_tool syft)" --grype "$(resolve_local_tool grype)" \
     --tool-path "$(tool_probe_path):$SAFE_SYSTEM_PATH" "$@"
 }
@@ -11927,21 +11937,24 @@ cmd_status() {
   printf '%s\n' "$output"
 }
 
-show_usage() {
+# Generated from internal/auditcli/help.txt by scripts/render-audit-help.
+standalone_usage() {
   cat <<'EOF'
 safe audit: multi-machine audit tooling
 
 USAGE
+  safe audit help              # also --help or -h
+  safe audit --version         # also -v
   safe audit capabilities [--json]
 
   package-audit — one package, before it is installed
-  safe audit package-audit <pkg>@<version> [--ecosystem <name>] [--json]
+  safe audit package-audit <pkg>@<version> [--ecosystem <name>] [--installer <name>] [--json]
 
   repo-audit — one project tree on this machine
-  safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--filter-private-npm]
+  safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--pip-requirement <file>] [--filter-private-npm]
 
   machine-audit — whole machine roots, local or across the fleet
-  safe audit machine-audit [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--project <path>] [--all | --machine <csv>]
+  safe audit machine-audit [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--pip-requirement <file>] [--project <path>] [--all | --machine <csv>]
 
   tools-scan — High/Critical advisories in the mise tools installed here
   safe audit tools-scan [--publish [--out <file>]] [--host <name>]
@@ -11955,6 +11968,7 @@ USAGE
   safe audit setup [<machine> | --all | --machine <csv>] [--bundle <scanners.tar.gz|latest>] [--validate-path <path>]
   safe audit setup --create-bundle [<scanners.tar.gz>]
   safe audit diff [--all | --machine <csv>] [--since <duration-or-date>] [--project <path>]
+  safe audit tools-report [--json]
   safe audit status
 
 FILES
@@ -11983,6 +11997,21 @@ evidence_flag_present() {
   return 1
 }
 
+audit_version_command() { printf 'safe audit %s\n' "$SAFE_AUDIT_VERSION"; }
+
+# A failed or truncated reply cannot be a package finding. Preserve the
+# infrastructure exits of callers that interpret the auditor's exit code.
+dispatch_unusable() {
+  local code=3
+  case "$1" in
+    package-audit|check) code=30 ;;
+    scanner-batch) code=4 ;;
+    tools-scan) check_tools_scan_core ;;
+  esac
+  err "safe-core audit dispatcher unusable; rerun install.sh"
+  exit "$code"
+}
+
 main() {
   ensure_dependencies
   # The channels of the gate to its auditor are leading ARGUMENTS (ticket 1682, B3), never variables (an inherited value is purged at the entry): --no-init, --result-out FILE (where the
@@ -12000,93 +12029,88 @@ main() {
       *) break ;;
     esac
   done
-  local cmd="${1:-}"
-  case "$cmd" in
-    capabilities)
-      shift
-      capabilities_command "$@"
-      return 0
-      ;;
-    effective-sources)
-      shift
-      effective_sources_command "$@"
-      return 0
-      ;;
-    record-installed)
-      shift
-      record_installed_command "$@"
-      return 0
-      ;;
-    # Removed after 1.66.1 with its only consumer; named so a stale caller
-    # learns where release binaries went instead of reading a typo,
-    # and before ensure_dirs so it leaves no audit state behind.
-    binary-audit) die "binary-audit was removed after safe 1.66.1: release binaries are installed and verified by mise (aqua, github, packslip backends)" ;;
-    # Read-only probe: doctor calls it, and doctor must not create the
-    # config/data tree as a side effect of reporting on it.
-    lockfile-support)
-      shift
-      lockfile_support_command "$@"
-      return 0
-      ;;
-    # The project lane's own doors into the operator's stores (see lane_acceptances_command): neither initialises
-    # anything.
-    lane-acceptances)
-      shift
-      lane_acceptances_command "$@"
-      return 0
-      ;;
-    lane-revoke)
-      shift
-      lane_revoke_command "$@"
-      return 0
-      ;;
-
-  esac
-  # The evidence-only reading (the project lane's) writes nothing, a cold start included: it is dispatched before the
-  # initialisation that creates the registries, the host-allow log and the directories.
-  if [[ "$cmd" == "package-audit" || "$cmd" == "check" ]] && evidence_flag_present "${@:2}"; then
-    EVIDENCE_ONLY_RUN=1
+  local word="${1-}" cmd startup handler
+  local -a parser=(audit-dispatch) plan=()
+  if [[ -x "$CORE_EXE" ]]; then
+    audit_argument_pipe plan parser "$@" || dispatch_unusable "$word"
+    (( ${#plan[@]} == 3 )) || dispatch_unusable "$word"
+    cmd=${plan[0]}
+    startup=${plan[1]}
+    # A skewed sibling cannot redirect a command, even to another valid verb.
+    if [[ "$word" != "$cmd" ]]; then
+      case "$word" in
+        check) [[ "$cmd" == package-audit ]] || dispatch_unusable "$word" ;;
+        -h|--help|"") [[ "$cmd" == help ]] || dispatch_unusable "$word" ;;
+        -v) [[ "$cmd" == --version ]] || dispatch_unusable "$word" ;;
+        *) dispatch_unusable "$word" ;;
+      esac
+    fi
+    if [[ "$cmd" == help ]]; then
+      [[ "$startup" == probe && "${plan[2]}" == 'safe audit: multi-machine audit tooling'$'\n'*$'\n' ]] || dispatch_unusable "$word"
+      printf '%s' "${plan[2]}"
+      return
+    fi
+    [[ -z "${plan[2]}" ]] || dispatch_unusable "$word"
+  else
+    # A checkout can lack a built sibling. Keep the standalone entry points
+    # and their own missing-engine diagnostics. Never retry a failed plan here.
+    cmd="$word"
+    case "$word" in
+      help|--help|-h|"") standalone_usage; return ;;
+      --version|-v) cmd=--version; startup=normal ;;
+      binary-audit) die "binary-audit was removed after safe 1.66.1: release binaries are installed and verified by mise (aqua, github, packslip backends)" ;;
+      capabilities|effective-sources|record-installed|lockfile-support|lane-acceptances|lane-revoke) startup=probe ;;
+      package-audit|check)
+        cmd=package-audit; startup=scratch
+        if evidence_flag_present "${@:2}"; then startup=evidence; fi ;;
+      private-go|private-npm-project|private-python-project|ioc) startup=scratch ;;
+      scanner-batch) startup=batch ;;
+      tools-scan) startup=normal ;;
+      tools-report|setup|diff|status|repo-audit|machine-audit) dispatch_unusable "$word" ;;
+      *) die "unknown command: $word" ;;
+    esac
   fi
-  # The scratch of safe's own is where every result file of an audit is made and read back: one that cannot be written is audit-infrastructure breakage (exit 3, which the gate reads
-  # as "failed, fail closed"), never a verdict, and never the exit 1 a bare mktemp would end in (the gate reads that one as an adverse WARN, with the host-allow hint).
-  case "$cmd" in
-    package-audit|check|repo-audit|scanner-batch|machine-audit|ioc|diff|record-installed|private-*)
+
+  # Bind only approved command/startup pairs to literal shell functions.
+  # Never invoke a function by a name supplied by argv or by the core.
+  case "$startup:$cmd" in
+    normal:--version) handler=audit_version_command ;;
+    probe:capabilities) handler=capabilities_command ;;
+    probe:effective-sources) handler=effective_sources_command ;;
+    probe:record-installed) handler=record_installed_command ;;
+    probe:lockfile-support) handler=lockfile_support_command ;;
+    probe:lane-acceptances) handler=lane_acceptances_command ;;
+    probe:lane-revoke) handler=lane_revoke_command ;;
+    scratch:package-audit|evidence:package-audit) handler=package_audit_command ;;
+    scratch:private-go) handler=private_go_command ;;
+    scratch:private-npm-project) handler=private_npm_project_command ;;
+    scratch:private-python-project) handler=private_python_project_command ;;
+    scratch:repo-audit) handler=repo_audit_command ;;
+    scratch:machine-audit) handler=machine_audit_command ;;
+    scratch:ioc) handler=ioc_command ;;
+    scratch:diff) handler=diff_command ;;
+    batch:scanner-batch) handler=scanner_batch_command ;;
+    normal:tools-scan) handler=tools_scan_command ;;
+    normal:tools-report) handler=tools_report_command ;;
+    normal:setup) handler=setup_command ;;
+    normal:status) handler=cmd_status ;;
+    *) dispatch_unusable "$word" ;;
+  esac
+  shift
+  if [[ "$startup" == evidence ]]; then EVIDENCE_ONLY_RUN=1; fi
+  case "$startup" in
+    scratch|batch|evidence)
       safe_scratch_ensure
       if [[ ! -d "$TMPDIR" || ! -w "$TMPDIR" ]]; then
         printf 'safe audit: audit-infrastructure breakage, not a package finding: the scratch directory %s cannot be written; fix its permissions (it is under the cache root of the roots record)\n' "$TMPDIR" >&2
         exit 3
-      fi
-      ;;
+      fi ;;
   esac
-  if [[ "$SAFE_AUDIT_NO_INIT" != "1" && "${EVIDENCE_ONLY_RUN:-0}" != "1" ]]; then
+  if [[ "$startup" != probe && "$startup" != evidence && "$SAFE_AUDIT_NO_INIT" != 1 ]]; then
     ensure_dirs
-    # scanner-batch uses no tool cache. Its evidence checker owns the first
-    # core call and reports an unusable core with exit 4 and empty stdout.
-    if [[ "$cmd" != scanner-batch && -x "$CORE_EXE" ]]; then ensure_tools_file; fi
+    if [[ "$startup" != batch && -x "$CORE_EXE" ]]; then ensure_tools_file; fi
   fi
-  case "$cmd" in
-    package-audit) shift; package_audit_command "$@" ;;
-    private-go) shift; private_go_command "$@" ;;
-    private-npm-project) shift; private_npm_project_command "$@" ;;
-    private-python-project) shift; private_python_project_command "$@" ;;
-    # The alias callers keep reaching for (my-safe-gate said `check` for
-    # years); identical surface, canonical name stays package-audit.
-    check) shift; package_audit_command "$@" ;;
-    repo-audit) shift; repo_audit_command "$@" ;;
-    machine-audit) shift; machine_audit_command "$@" ;;
-    tools-scan) shift; tools_scan_command "$@" ;;
-    tools-report) shift; tools_report_command "$@" ;;
-    scanner-batch) shift; scanner_batch_command "$@" ;;
-    ioc) shift; ioc_command "$@" ;;
-    setup) shift; setup_command "$@" ;;
-    diff) shift; diff_command "$@" ;;
-    status) shift; cmd_status "$@" ;;
-    help|--help|-h|"") show_usage ;;
-    --version|-v) printf 'safe audit %s\n' "$SAFE_AUDIT_VERSION" ;;
-    *)
-      die "unknown command: $cmd"
-      ;;
-  esac
+  "$handler" "$@"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
