@@ -35,10 +35,5 @@ func auditProject(args []string, in io.Reader, out io.Writer) int {
 	if args[0] == "required" {
 		records = auditmachine.Requirements(records)
 	}
-	for _, record := range append(records, "end") {
-		if _, err := io.WriteString(out, record+"\x00"); err != nil {
-			return 3
-		}
-	}
-	return 0
+	return writeToolFields(out, records)
 }

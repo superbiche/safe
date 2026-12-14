@@ -103,6 +103,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return auditBundle(args[1:], stdin, stdout)
 		case "audit-machines":
 			return auditMachines(args[1:], stdout)
+		case "audit-missing":
+			return auditMissing(args[1:], stdin, stdout)
 		case "audit-strategy":
 			return auditStrategy(args[1:], stdout)
 		case "audit-project":

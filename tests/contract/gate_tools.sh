@@ -256,7 +256,7 @@ lint_caller_path_sites() {
 # <function>:<variable>, in the order of the file; "-" is the top level. Each entry has its case in section 4 (named there by the reader's program).
 declare -A CALLER_PATH_SITES=(
   [bin/safe]='safe_caller_command_v:_cp'
-  [bin/safe-audit]='resolve_local_tool:caller_path safe_tool_exec:caller_path private_real_tool:rest tools_report_command:caller_path'
+  [bin/safe-audit]='resolve_local_tool:caller_path safe_tool_exec:caller_path missing_project_audit_tools_for_current_projects:caller_path private_real_tool:rest tools_report_command:caller_path'
   [bin/safe-run]='safe_run_first_path_candidate:rest safe_run_real_manager:rest dispatch_run:caller_path _link_collect_targets:caller_path'
   [lib/gate-lib.sh]='safe_gate_resolve_real_into:_rr_rest safe_gate_exec_real:caller_path safe_gate_npm_delegate_run:caller_path'
   [install.sh]='resolve_real_go:rest -:_caller_path -:_lane_caller_path'
@@ -1141,6 +1141,32 @@ _aud_want="$(printf "%q|%d:%q|%d:%q|%d:%q" "" 1 "" 0 "$NL_ABSNL/mise" 0 "$NL_ABS
 [[ "$_aud_lkp" == "$_aud_want" && ! -e "$NL_CWD/cwd-ran.log" && ! -e "$NL_ROOT/absnl/decoy-ran.log" ]] \
   && pass "safe-audit lookups (:1171 resolve_local_tool, :10166/:10172 private_real_tool): CWD fake & parent decoy neither found nor started" \
   || fail "safe-audit lookups: got '$_aud_lkp' want '$_aud_want'"
+
+# Project tool checks must distinguish a newline component from CWD in both directions.
+NL_NPM_BIN="$NL_ROOT/only-with-lf/"$'\n'
+mkdir -p "$NL_ROOT/needs-npm" "$NL_NPM_BIN"
+printf '{}\n' > "$NL_ROOT/needs-npm/package.json"
+cp "$NL_CWD/npm" "$NL_NPM_BIN/npm"
+rm -f "$NL_CWD/cwd-ran.log"
+if (
+  cd "$NL_CWD" || exit 1
+  set -- --version
+  source "$NL_LAY/safe-audit" >/dev/null || exit 1
+  CURRENT_PROJECT_ROOTS=("$NL_ROOT/needs-npm")
+  for SAFE_CALLER_PATH in "$NL_EMPTY:"$'\n' "$NL_EMPTY:"$'\n\n'; do
+    got=$(missing_project_audit_tools_for_current_projects) && [[ "$got" == npm ]] || exit 1
+  done
+  for SAFE_CALLER_PATH in "$NL_NPM_BIN" "$NL_EMPTY:" ""; do
+    got=$(missing_project_audit_tools_for_current_projects) && [[ -z "$got" ]] || exit 1
+  done
+  unset SAFE_CALLER_PATH
+  PATH="$NL_EMPTY"
+  got=$(missing_project_audit_tools_for_current_projects) && [[ "$got" == npm ]]
+) && [[ ! -e "$NL_CWD/cwd-ran.log" && ! -e "$NL_NPM_BIN/cwd-ran.log" ]]; then
+  pass "safe-audit missing project tools preserve caller PATH and never start npm"
+else
+  fail "safe-audit missing project tools misread caller PATH or started npm"
+fi
 
 # 4e-3: bin/safe-run:800 (safe_run_first_path_candidate), :1328 (safe_run_real_manager), :4851 (_link_collect_targets)
 rm -f "$NL_CWD/cwd-ran.log" "$NL_ROOT/absnl/decoy-ran.log"

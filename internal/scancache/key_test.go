@@ -36,7 +36,7 @@ func bind(t *testing.T, req Request, in Inputs) Binding {
 	return b
 }
 
-func TestSchema4KeyAndStaging(t *testing.T) {
+func TestKeyAndStaging(t *testing.T) {
 	req := Request{"host", "/project"}
 	in := inputs(t, t.TempDir())
 	file := filepath.Join(in.Root, "package.json")
@@ -63,7 +63,7 @@ func TestSchema4KeyAndStaging(t *testing.T) {
 			t.Fatal(different)
 		}
 	}
-	for _, name := range []string{"package-lock.json", ".safe-audit", ".npmrc", "setup.cfg", "setup.py", "go.sum", "bun.lockb", "composer.lock", "Cargo.toml", "pom.xml"} {
+	for _, name := range []string{"package-lock.json", ".safe-audit", ".npmrc", "setup.cfg", "setup.py", "requirements.lock", "go.sum", "bun.lockb", "composer.lock", "Cargo.toml", "pom.xml"} {
 		path := filepath.Join(in.Root, name)
 		write(t, path, "data")
 		b := bind(t, req, in)
@@ -76,6 +76,9 @@ func TestSchema4KeyAndStaging(t *testing.T) {
 		}
 		if err := os.Remove(path); err != nil {
 			t.Fatal(err)
+		}
+		if bind(t, req, in) != first {
+			t.Fatal("removal did not restore original inputs", name)
 		}
 	}
 	otherFile := filepath.Join(in.Root, "custom requirements.txt")

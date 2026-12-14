@@ -36,7 +36,7 @@ for source staging, and composes Syft exclusions. The auditor receives
 NUL-delimited paths and checks the final record before using any list.
 Discovery and `safe-core audit-project` share the local `.safe-audit`
 parser. Go selects the ordered per-root adapters and the deduplicated
-tool requirements. Bash still checks availability and dispatches adapters.
+tool requirements. Bash still dispatches adapters.
 The standalone SSH helpers keep their own walks for remote machines
 without `safe-core`.
 
@@ -52,6 +52,11 @@ status, validates result archive membership and handles upload cleanup.
 resolves names by class, detects local tools, renders availability reports
 and updates the shared cache under a writer lock. Earlier Bash copies can
 still pass adapter names to `audit-tools required` during an upgrade.
+`audit-tools absent` resolves the selected project commands together.
+`audit-missing` decides when to continue, ask, skip or fail and prepares
+the guidance for setup and both scan checks. Bash checks the terminal,
+quotes the rerun command's arguments, prints the messages and reads the
+answer. Go interprets that answer.
 Bash still checks bootstrap dependencies before the core is available and
 classifies wrappers and version-manager shims for the report.
 `audit-bundle` builds v1 archives, stages local installs and prepares the

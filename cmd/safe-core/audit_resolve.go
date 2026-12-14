@@ -26,15 +26,7 @@ func auditResolve(args []string, in io.Reader, out io.Writer) int {
 		return 3
 	}
 	if args[0] == "required" && len(args) == 1 {
-		for _, tool := range auditmachine.Requirements(f) {
-			if _, err := fmt.Fprintf(out, "%s\x00", tool); err != nil {
-				return 3
-			}
-		}
-		if _, err := io.WriteString(out, "end\x00"); err != nil {
-			return 3
-		}
-		return 0
+		return writeToolFields(out, auditmachine.Requirements(f))
 	}
 	if len(args) < 5 || len(f) < 2 {
 		return 2
@@ -67,10 +59,11 @@ func auditResolve(args []string, in io.Reader, out io.Writer) int {
 	}
 	lookup := args[0] == "resolve" && len(args) == 7 && len(f) == 0
 	report := args[0] == "report" && (len(args) == 5 || len(args) == 8) && len(f)%3 == 0
-	if !lookup && !report {
+	absent := args[0] == "absent" && len(args) == 5
+	if !lookup && !report && !absent {
 		return 2
 	}
-	if report || r.Class(args[5]) == "probed" {
+	if report || absent || r.Class(args[5]) == "probed" {
 		machine := ""
 		if lookup {
 			machine = args[6]
@@ -87,6 +80,14 @@ func auditResolve(args []string, in io.Reader, out io.Writer) int {
 		if cache, e := auditmachine.ReadCache(args[3]); e == nil {
 			r.Cached, _ = cache.Get(machine)
 		}
+	}
+	if absent {
+		for _, name := range f {
+			if !commandName.MatchString(name) {
+				return 3
+			}
+		}
+		return writeToolFields(out, r.Missing(f))
 	}
 	if lookup {
 		_, err = fmt.Fprintf(out, "%s|%s", r.Class(args[5]), r.Resolve(args[5]))

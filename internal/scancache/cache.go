@@ -15,7 +15,9 @@ import (
 // per-root evidence, v3 read-only Cargo audits and v4 ecosystem attribution.
 // Advisory database changes are deliberately outside the key. --no-cache
 // forces a fresh reading inside this fixed window.
-const schema = 4
+// Earlier entries cannot distinguish a removed requirements.lock from
+// one that never existed, even if the remaining key material matches.
+const schema = 5
 const lifetime = 24 * time.Hour
 
 var validKey = regexp.MustCompile("^[0-9a-f]{64}$")
