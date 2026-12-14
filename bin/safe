@@ -352,7 +352,7 @@ safe_deadlines_normalize
 
 # The commands that REPORT on the tools (and the ones that print a version or a help text) run on a machine that lacks some of them: see safe_tools_report_check.
 case "${1:-}:${2:-}" in
-  doctor:*|status:*|--version:*|-V:*|version:*|explain:*|help:*|-h:*|--help:*|:*|audit:|audit:tools-report|audit:--help|audit:-h|audit:help|audit:--version|audit:-V|audit:version) safe_tools_report_check; safe_tools_missing_note ;;
+  doctor:*|status:*|--version:*|-V:*|version:*|explain:*|help:*|-h:*|--help:*|:*|audit:|audit:tools-report|audit:--help|audit:-h|audit:help|audit:--version|audit:-v|audit:-V|audit:version) safe_tools_report_check; safe_tools_missing_note ;;
   *) safe_tools_start_check ;;
 esac
 # The gate's own state is assigned by the gate, and nothing a caller exported under a SAFE_* name survives the entry above (ticket 1682, B3): the purge replaces the literal list of

@@ -751,7 +751,7 @@ report_missing_case timeout works coreutils
 report_missing_case curl works curl
 report_missing_case jq refuses jq
 # EVERY row needed at start, removed in turn from a layout's own system directory (a symlink farm of /usr/bin; the real directories are never touched): the six reporting commands, a bare
-# `safe audit`, `safe-run --version`, `safe-audit --version` and one gated install, each classified. A report is a full one (exit 0, output); a refusal is the decided single line, exit 100, and
+# `safe audit`, both audit version spellings on both entry points, `safe-run --version` and one gated install, each classified. A report is a full one (exit 0, output); a refusal is the decided single line, exit 100, and
 # not one byte of output before it; nothing else is allowed: never 127, never half an output, never a diagnosis that is false. The list says which rows the reports cannot be made without
 # (the `report` column); `readlink`, which locates the program's own siblings, is refused by the hard-wired line.
 SWEEP="$TEST_ROOT/sweep"; mkdir -p "$SWEEP/farm" "$SWEEP/ophome"
@@ -761,7 +761,7 @@ sweep_bad=""; sweep_n=0
 while IFS=$'\t' read -r n c p pd w nb rep; do
   [[ "$c" == plain && "$w" == start ]] || continue
   rm -f "$SWEEP/farm/$n"
-  for cmd in "safe --version" "safe status" "safe doctor" "safe doctor --json" "safe audit tools-report" "safe audit tools-report --json" "safe audit" "safe-run --version" "safe-audit --version" "safe gate npm -- install -g blockme"; do
+  for cmd in "safe --version" "safe status" "safe doctor" "safe doctor --json" "safe audit tools-report" "safe audit tools-report --json" "safe audit" "safe audit -v" "safe audit --version" "safe-run --version" "safe-audit -v" "safe-audit --version" "safe gate npm -- install -g blockme"; do
     set -- $cmd; prog="$1"; shift
     out_rc=0; ( set +e; cd "$SWEEP" && env -i HOME="$INST" PATH=/usr/bin:/bin LANG=C "$SWL/$prog" "$@" </dev/null >"$SWEEP/out" 2>"$SWEEP/err" ) || out_rc=$?
     mapfile -t errlines < "$SWEEP/err"; last=""; (( ${#errlines[@]} )) && last="${errlines[${#errlines[@]}-1]}"

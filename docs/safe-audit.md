@@ -16,6 +16,10 @@ Help and unknown commands leave the audit configuration, cache and history
 alone. `check` remains an alias for `package-audit`. Use `safe audit status`
 without arguments and `safe audit tools-report` with at most one `--json`.
 Both commands reject extra arguments before initializing the audit stores.
+The version forms `safe audit -v` and `safe audit --version` keep their
+usual first-run initialization. With no executable `safe-core`, `setup`,
+`diff`, `repo-audit`, `machine-audit`, `status` and `tools-report` exit 3.
+Run `install.sh` from the release checkout to restore the matching binary.
 
 ## Capabilities
 
