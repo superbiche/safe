@@ -83,6 +83,7 @@ SUITES=(
   tests/contract/home_isolation.sh
   tests/contract/wrapper_detect_parity.sh
   tests/contract/report_fp.sh
+  tests/run/cli_args.sh
   tests/run/host_allow_review.sh
   tests/run/host_allow_export_import.sh
   tests/run/host_allow_follow.sh

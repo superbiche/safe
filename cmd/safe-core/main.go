@@ -106,6 +106,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 {
 		switch args[0] {
+		case "run-dispatch":
+			return runDispatch(args[1:], stdin, stdout)
 		case "audit-dispatch":
 			return auditDispatch(args[1:], stdin, stdout)
 		case "audit-stores":
