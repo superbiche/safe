@@ -96,22 +96,20 @@ case "$1" in
   tools-scan) printf '%s\0' "$@"; exit 0 ;;
   audit-command)
     cat >/dev/null
-    if [[ "$2" == package-audit || "$2" == effective-sources ]]; then
-      case "$FAULT" in
-        silent) exit 0 ;;
-        truncated) printf '%s\0spec\0' "$2" ;;
-        extra) printf '%s\0spec\0--json\0end\0' "$2" ;;
-        redirected) printf '%s\0--evidence-only\0end\0' "$2" ;;
-        failed) printf '%s\0spec\0end\0' "$2"; exit 3 ;;
-      esac
-      exit 0
-    fi
+    case "$2" in
+      ioc) role=identifier; switch=--update ;;
+      package-audit|effective-sources) role=spec; switch=--evidence-only ;;
+      *) exit 99 ;;
+    esac
     case "$FAULT" in
       silent) exit 0 ;;
-      truncated) printf 'ioc\0identifier\0' ;;
-      extra) printf 'ioc\0identifier\0--all\0end\0' ;;
-      redirected) printf 'ioc\0--update\0end\0' ;;
-      failed) printf 'ioc\0identifier\0end\0'; exit 3 ;;
+      truncated) printf '%s\0%s\0' "$2" "$role" ;;
+      short) printf '%s\0end\0' "$2" ;;
+      header) printf 'diff\0%s\0end\0' "$role" ;;
+      extra) printf '%s\0%s\0%s\0end\0' "$2" "$role" "$switch" ;;
+      redirected) printf '%s\0%s\0end\0' "$2" "$switch" ;;
+      positional) printf '%s\0%s\0end\0' "$2" "$role" ;;
+      failed) printf '%s\0%s\0end\0' "$2" "$role"; exit 3 ;;
     esac
     exit 0 ;;
 esac
@@ -120,11 +118,17 @@ STUB
 chmod +x "$wrapper"
 export REAL_CORE="$CORE_EXE"
 CORE_EXE="$wrapper"
-for fault in silent truncated extra redirected failed; do
-  FAULT="$fault" refuses 'cannot parse ioc arguments' ioc id
+for fault in silent truncated short header extra redirected positional failed; do
+  ioc_arg=id
+  package_args=(pkg)
+  if [[ "$fault" == positional ]]; then
+    ioc_arg=--update
+    package_args=(--registry value)
+  fi
+  FAULT="$fault" refuses 'cannot parse ioc arguments' ioc "$ioc_arg"
   for verb in package-audit effective-sources; do
     rc=0
-    FAULT="$fault" run_cli "$verb" pkg >"$SAFE_TEST_ROOT/out" 2>"$SAFE_TEST_ROOT/err" || rc=$?
+    FAULT="$fault" run_cli "$verb" "${package_args[@]}" >"$SAFE_TEST_ROOT/out" 2>"$SAFE_TEST_ROOT/err" || rc=$?
     expected=3
     if [[ "$verb" == package-audit ]]; then expected=30; fi
     [[ "$rc" == "$expected" && ! -s "$SAFE_TEST_ROOT/out" ]] &&
