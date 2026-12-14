@@ -128,6 +128,33 @@ scans refuse on it with a repair hint. It is never reported as a missing
 scanner: those are opposite facts, and conflating them sends an operator
 reinstalling scanners that were installed the whole time.
 
+## Reading audit history
+
+`safe audit status` lists configured machines, names from the tool cache
+and the most recently modified JSON report under the results directory.
+At equal modification times the last path in byte order wins. The displayed
+day comes from the filename. An empty history shows `last scan:      none`.
+
+`safe audit diff` compares the last two daily SBOMs for each selected
+machine in filename order. For example, `safe audit diff --machine local
+--since 7d` compares the latest inventory with the last earlier filename
+whose modification time is at or before the cutoff. The cutoff accepts
+seconds, minutes, hours, days or weeks (`s`, `m`, `h`, `d`, `w`) and GNU
+`date -d` expressions such as `2026-02-15`.
+
+With no inventory, `diff` requests one scan. `--project <path>` supplies
+its target. A single inventory or no eligible predecessor produces a warning.
+History belongs to the machine. A later scan on the same day can replace
+that day's files, including when it targets a different project.
+
+Added and removed counts include each unmatched name/version occurrence.
+Version changes and new finding IDs are unique and sorted. IDs come from
+the reports for the two inventory dates. If either report is missing,
+`New CVEs: 0` means no IDs were compared. Invalid paired documents stop
+the comparison. The optional host-allow section keeps log order and the
+legacy jq time convention, which reads the logged clock as UTC regardless
+of its offset. An unreadable or malformed log omits that section.
+
 ## Project And Machine Scans
 
 Local project scan:

@@ -188,6 +188,21 @@ TOOL_PROBE_DIRS=("${SAVED_PROBE_DIRS[@]}")
 jq -e '.healthy == false and .status == "error" and .exit_code == 1 and (.stderr | length) == 200000' "$TEST_ROOT/bigerr-health.json" >/dev/null || fail 'large grype stderr not preserved'
 pass 'large scanner stderr survives without a process argument'
 
+# Ignore both of today's destinations, even when the machine name includes
+# a glob metacharacter. A second same-day run still compares to yesterday.
+(
+  machine='history[1]'
+  mkdir -p "$RESULTS_DIR/$machine" "$SBOM_DIR/$machine"
+  printf '{"date":"1900-01-01","cve_scan":{"findings":[]}}\n' > "$RESULTS_DIR/$machine/1900-01-01-scan.json"
+  printf '{"components":[{"name":"old","version":"1"}]}\n' > "$SBOM_DIR/$machine/1900-01-01-sbom.cdx.json"
+  for run in 1 2; do
+    build_scan_result_from_artifacts "$machine" /fixture local-direct "$TEST_ROOT/sbom.json" "$TEST_ROOT/empty-osv.json" "$TEST_ROOT/empty-grype.json" "$TEST_ROOT/empty-audits.json" deps > "$TEST_ROOT/history-$run"
+    jq -e '.delta.previous_scan == "1900-01-01" and .delta.packages_removed == 1' "$LAST_SCAN_RESULT_PATH" >/dev/null ||
+      fail "wrong previous daily files for run $run"
+  done
+)
+pass 'daily history excludes the current result and SBOM literally'
+
 # A result document that cannot be assembled is a scan with no verdict: the
 # scan fails. The scan paths record this function's status with `||`, which
 # turns errexit off inside it, so a failed step used to leave an empty

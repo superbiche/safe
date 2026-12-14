@@ -152,7 +152,7 @@ func (c *Counts) add(n Counts) error {
 func decode(raw []byte, dst any) error {
 	normalize := strings.ToLower
 	switch dst.(type) {
-	case *inventory, *osvDocument, *grypeDocument:
+	case *inventory, *diffInventory, *osvDocument, *grypeDocument:
 		normalize = scannerField
 	}
 	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || !json.Valid(raw) || strictjson.RejectRepeatedMembersBy(raw, normalize) != nil {
