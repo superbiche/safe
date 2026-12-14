@@ -694,6 +694,11 @@ case_result_out_hands_back_a_private_copy() {
   [[ -d "$CASE_DIR/adir" ]] || { fail "$FUNCNAME"; return; }
   [[ -z "$(find "$CASE_DIR/adir" -mindepth 1 2>/dev/null)" ]] || { printf 'wrote into the directory instead of refusing\n' >&2; fail "$FUNCNAME"; return; }
   assert_no_scanners "$FUNCNAME" || return
+  [[ "$(stat -c %a "$out")" == 600 && "$(stat -c %a "$replayed")" == 600 ]] || { fail "$FUNCNAME"; return; }
+  ln -s "$out" "$CASE_DIR/symlink"
+  run_scan --result-out "$CASE_DIR/symlink"
+  [[ "$STATUS" -ne 0 && -L "$CASE_DIR/symlink" ]] || { fail "$FUNCNAME"; return; }
+  assert_no_scanners "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
 

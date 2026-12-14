@@ -650,20 +650,43 @@ terminate_descendants() {
   kill -KILL $pids 2>/dev/null || true
 }
 
-# Every scratch directory this process created, so one cleanup can remove them
-# all. Call sites used to rm their own, and seven scan paths simply did not —
-# any early return, refusal or die() left the tree behind. The leak was
-# unbounded rather than cosmetic: 1382 orphaned scan scratches accumulated on
-# one workstation, scanner bundles among them at hundreds of megabytes each,
-# until /tmp hit its quota and every suite failed at once.
-SAFE_AUDIT_SCRATCH_DIRS=()
-
-# Usage: new_scratch_dir <varname>. The path comes back through a named
-# variable rather than stdout on purpose: `dir=$(new_scratch_dir)` would run
-# the function in a command-substitution subshell, the registry append would
-# die with it, and cleanup would silently do nothing — which is the failure
-# mode this whole mechanism exists to prevent.
+# Scan scratch belongs to a single Go process. Only this Bash instance
+# holds the request pipe. Its close-on-exec descriptors stay out of helpers,
+# and EOF releases the directories even if this shell cannot run its trap.
+AUDIT_WORK_OWNER=""
+AUDIT_WORK_PARENT=""
 new_scratch_dir() {
+  local __out="$1" __name __parent="${TMPDIR:-/tmp}"
+  if [[ "$AUDIT_WORK_OWNER" != "$BASHPID" ]]; then
+    safe_scratch_ensure
+    coproc AUDIT_WORK {
+      trap '' INT TERM HUP PIPE
+      exec "$CORE_EXE" audit-files scratch "$__parent"
+    }
+    AUDIT_WORK_OWNER="$BASHPID"
+    AUDIT_WORK_PARENT="$__parent"
+    [[ -n "${AUDIT_WORK[0]-}" ]] && IFS= read -r -d '' __name <&"${AUDIT_WORK[0]}" &&
+      [[ "$__name" == ready ]] || return 1
+  fi
+  [[ "$__parent" == "$AUDIT_WORK_PARENT" && -n "${AUDIT_WORK[1]-}" && -n "${AUDIT_WORK[0]-}" ]] || return 1
+  printf '+' >&"${AUDIT_WORK[1]}" || return 1
+  IFS= read -r -d '' __name <&"${AUDIT_WORK[0]}" || return 1
+  [[ "$__name" =~ ^tmp\.[A-Z2-7]+$ ]] || return 1
+  printf -v "$__out" '%s/%s' "${__parent%/}" "$__name"
+}
+
+close_scan_scratch() {
+  [[ "$AUDIT_WORK_OWNER" == "$BASHPID" ]] || return 0
+  local pid="${AUDIT_WORK_PID-}" fd="${AUDIT_WORK[1]-}"
+  AUDIT_WORK_OWNER=""
+  if [[ -n "$fd" ]]; then exec {fd}>&-; fi
+  if [[ -n "$pid" ]]; then wait "$pid" || warn "could not finish scan scratch cleanup"; fi
+}
+
+# Package, batch and catalog commands have their own missing-core outcomes.
+# They must be able to allocate scratch before checking the binary.
+SAFE_AUDIT_SCRATCH_DIRS=()
+new_aux_scratch_dir() {
   local __scratch_out_var="$1" __scratch_dir
   __scratch_dir=$(safe_scratch_ensure; mktemp -d) || return 1
   SAFE_AUDIT_SCRATCH_DIRS+=("$__scratch_dir")
@@ -671,6 +694,8 @@ new_scratch_dir() {
 }
 
 remove_scratch_dirs() {
+  close_scan_scratch
+  if [[ "${1-}" == stop-children ]]; then terminate_descendants; fi
   local dir
   for dir in ${SAFE_AUDIT_SCRATCH_DIRS[@]+"${SAFE_AUDIT_SCRATCH_DIRS[@]}"}; do
     [[ -n "$dir" && -d "$dir" ]] || continue
@@ -682,8 +707,7 @@ remove_scratch_dirs() {
 handle_interrupt() {
   trap - INT TERM EXIT
   warn "interrupted; stopping active child processes"
-  terminate_descendants
-  remove_scratch_dirs
+  remove_scratch_dirs stop-children
   exit 130
 }
 
@@ -692,8 +716,7 @@ handle_exit() {
   trap - EXIT
   # the cleanup is best effort: a tool it uses (ps, sleep) that is missing skips the cleanup, and never replaces the result of the run with a refusal
   SAFE_IN_EXIT=1
-  terminate_descendants
-  remove_scratch_dirs
+  remove_scratch_dirs stop-children
   exit "$rc"
 }
 
@@ -1768,11 +1791,7 @@ osv_probe_format_support() {
   return 0
 }
 
-# Usage: osv_lockfile_support_json <varname>. The payload comes back through a
-# named variable for the same reason new_scratch_dir does: called as
-# `x=$(osv_lockfile_support_json)` the probe's scratch registration would die
-# with the command-substitution subshell and the cleanup trap would never see
-# the directory — which is exactly how the first version leaked it.
+# Return through a named variable to share the calling shell's scratch owner.
 osv_lockfile_support_json() {
   local __support_out_var="$1"
   local osv probe name version verdict
@@ -1785,10 +1804,7 @@ osv_lockfile_support_json() {
     return 0
   fi
   version=$(safe_probed_run "$osv" --version 2>/dev/null | head -n 1 || true)
-  # The shared registry, not a bare mktemp: an interrupt during any of the
-  # eleven probe invocations exits through the cleanup trap, which only knows
-  # about directories registered here.
-  new_scratch_dir probe
+  new_scratch_dir probe || return 1
   local -a unsupported=() unknown=()
   local note=""
   for name in "${SAFE_AUDIT_OSV_LOCKFILE_FORMATS[@]}"; do
@@ -1903,7 +1919,7 @@ grype_db_health_json() {
   # caller's $output also left a `.stderr` sibling beside the caller's file on
   # every call; inside a registered dir the process-exit trap reclaims both.
   local __scratch
-  new_scratch_dir __scratch
+  new_scratch_dir __scratch || return 1
   local raw="$__scratch/raw" stderr="$__scratch/stderr"
   local rc=0
   run_machine_capture "$machine" "$(printf '%q' "$grype") db status -o json -q" > "$raw" 2>"$stderr" || rc=$?
@@ -1948,7 +1964,7 @@ grype_db_health_json() {
 machine_grype_db_healthy() {
   local machine="$1"
   local health status detail __scratch
-  new_scratch_dir __scratch
+  new_scratch_dir __scratch || return 1
   health="$__scratch/health"
   grype_db_health_json "$machine" "$health"
   if jq -e '.healthy == true' "$health" >/dev/null 2>&1; then
@@ -2213,9 +2229,10 @@ run_source_risk_scan() {
     return 0
   fi
 
-  local findings_file findings_doc scanned_files
-  findings_file=$(safe_scratch_ensure; mktemp)
-  findings_doc=$(safe_scratch_ensure; mktemp)
+  local findings_file findings_doc scanned_files work
+  new_scratch_dir work || return 1
+  findings_file="$work/findings.jsonl"
+  findings_doc="$work/findings.json"
   : > "$findings_file"
   scanned_files=$(find "$source" -type f 2>/dev/null | wc -l | tr -d '[:space:]')
 
@@ -2242,7 +2259,6 @@ run_source_risk_scan() {
     --argjson scanned_files "$scanned_files" \
     --slurpfile findings "$findings_doc" \
     '$findings[0] as $f | {status:"ok",note:null,scanned_files:$scanned_files,total:($f | length),findings:$f}' > "$output"
-  rm -f "$findings_file" "$findings_doc"
 }
 
 scan_result_path_for() {
@@ -2320,43 +2336,28 @@ build_scan_result_from_artifacts() {
   # before publishing either artifact, even if the core silently exits zero.
   SCAN_DEGRADED_TIERS=$("$CORE_EXE" "${args[@]}") || die "$failure"
   [[ -s "$snapshot" && -s "$__scratch/summary" ]] || die "$failure"
-  publish_json_atomically "$sbom_src" "$sbom_path" || die "cannot publish the SBOM to $sbom_path"
-  publish_json_atomically "$snapshot" "$result_path" || die "cannot publish the scan result to $result_path"
+  local receipt rc=0
+  local -a publish=(audit-files publish "$sbom_src" "$sbom_path" "$snapshot" "$result_path")
+  [[ -z "$SCAN_RESULT_OUT" ]] || publish+=("$SCAN_RESULT_OUT")
+  receipt=$("$CORE_EXE" "${publish[@]}") || rc=$?
+  case "$rc" in
+    0) [[ "$receipt" == published ]] || die "cannot confirm scan publication" ;;
+    3) die "cannot publish the SBOM to $sbom_path" ;;
+    4) die "cannot publish the scan result to $result_path" ;;
+    5) die "cannot write scan result to $SCAN_RESULT_OUT" ;;
+    *) return "$rc" ;;
+  esac
   LAST_SCAN_RESULT_PATH="$result_path"
   LAST_SCAN_RESULT_SNAPSHOT="$snapshot"
-  write_scan_result_out "$snapshot" || return 1
   cat "$__scratch/summary"
 }
 
-# Replace a shared path with a document, atomically. The staging file is
-# allocated in the DESTINATION's directory, never $TMPDIR: `mv` is a rename
-# only within one filesystem, and $TMPDIR is routinely a tmpfs while the paths
-# published here are not. Across filesystems `mv` degrades to copy-then-unlink
-# and a concurrent reader sees the destination truncated.
-#
-# It validates nothing: the caller owns the document's format. That is what
-# lets the result document and the CycloneDX SBOM share one publisher without
-# either of them being checked against the other's schema.
-publish_json_atomically() {
-  local source_doc="$1" dest="$2"
-  local dir tmp
-  dir="$(dirname -- "$dest")"
-  tmp="$(safe_scratch_ensure; mktemp "$dir/.safe-publish.XXXXXX")" || return 1
-  if ! cp "$source_doc" "$tmp" || ! mv "$tmp" "$dest"; then
-    rm -f "$tmp"
-    return 1
-  fi
-  return 0
-}
-
-# Deliver the caller's copy atomically: a reader watching the path sees either
-# no file or a complete document, never half of one.
+# A cache hit delivers the validated snapshot without republishing daily files.
 write_scan_result_out() {
-  local source_doc="$1"
+  local receipt
   [[ -n "$SCAN_RESULT_OUT" ]] || return 0
-  publish_json_atomically "$source_doc" "$SCAN_RESULT_OUT" \
-    || die "cannot write scan result to $SCAN_RESULT_OUT"
-  return 0
+  receipt=$("$CORE_EXE" audit-files deliver "$1" "$SCAN_RESULT_OUT") &&
+    [[ "$receipt" == published ]] || die "cannot write scan result to $SCAN_RESULT_OUT"
 }
 
 # Feed the auditor's discovery and tool resolution to Go without putting a
@@ -2563,7 +2564,7 @@ scan_source_into_result() {
       osv_mark_partial "$osv_json" "unfilterable under --filter-private-npm: ${unfilt_labels}"
     fi
   fi
-  run_source_risk_scan "$syft_source" "$source_scan_tmp" "$scan_mode"
+  run_source_risk_scan "$syft_source" "$source_scan_tmp" "$scan_mode" || return 1
   syft_generate_sbom "$machine" "$syft_source" "$sbom_tmp"
   grype_scan_sbom "$machine" "$sbom_tmp" "$grype_json"
 
@@ -2609,7 +2610,7 @@ scan_source_with_external_sbom_into_result() {
   source_scan_tmp="$scratch/source-scan.json"
 
   osv_scan_lockfiles "$local_machine" "$osv_json" "${CURRENT_LOCKFILES[@]}"
-  run_source_risk_scan "$source" "$source_scan_tmp" "$scan_mode"
+  run_source_risk_scan "$source" "$source_scan_tmp" "$scan_mode" || return 1
   grype_scan_sbom "$local_machine" "$sbom_src" "$grype_json"
 
   collect_project_ecosystem_audits "$source" "$scratch" "$audits_tmp" "$machine"
@@ -9095,7 +9096,7 @@ package_audit_command() {
   fi
 
   local scratch socket_json osv_json block_reason verdict socket_line osv_line block_line
-  new_scratch_dir scratch
+  new_aux_scratch_dir scratch
   socket_json="$scratch/socket.json"
   osv_json="$scratch/osv.json"
 
@@ -10602,7 +10603,7 @@ scanner_batch_command() {
   fi
 
   local scratch
-  new_scratch_dir scratch || {
+  new_aux_scratch_dir scratch || {
     printf 'safe audit: scanner-batch: could not create scratch dir\n' >&2
     return 4
   }
@@ -10917,7 +10918,7 @@ scanner_batch_evidence_command() {
   if [[ "${1:-}" == "--state-dir" && "${2:-}" == /* ]]; then
     cache_state="$2"
   fi
-  new_scratch_dir scratch || {
+  new_aux_scratch_dir scratch || {
     printf 'safe audit: scanner-batch: could not create scratch dir\n' >&2
     return 4
   }
@@ -11290,7 +11291,7 @@ kev_refresh_if_due() {
   fi
   staged=$(mktemp "$IOC_CATALOG_DIR/.cisa-kev-attempt.XXXXXX" 2>/dev/null) || return 0
   { printf '%s\n' "$now" >"$staged" && mv -f -- "$staged" "$KEV_ATTEMPT_FILE"; } || { rm -f -- "$staged"; return 0; }
-  new_scratch_dir scratch || return 0
+  new_aux_scratch_dir scratch || return 0
   fetch_cisa_kev_catalog "$scratch/kev.json" soft || return 0
   kev_catalog_store "$scratch/kev.json" || true
   return 0
@@ -11318,7 +11319,7 @@ kev_prepare() {
     KEV_NOTE="the KEV catalog was not read: its last fetch is older than $(( KEV_CATALOG_MAX_AGE_SECONDS / 86400 )) days (safe audit ioc --update fetches it)"
     return 0
   fi
-  if ! new_scratch_dir dir || ! kev_catalog_set "$KEV_CATALOG_FILE" >"$dir/kev-set.json"; then
+  if ! new_aux_scratch_dir dir || ! kev_catalog_set "$KEV_CATALOG_FILE" >"$dir/kev-set.json"; then
     KEV_NOTE="the KEV catalog was not read: it is unreadable or not of the expected shape (safe audit ioc --update fetches it again)"
     return 0
   fi
@@ -11390,7 +11391,7 @@ build_ioc_from_cisa_kev() {
 ioc_update_command() {
   local since="${1:-}" scan_targets="${2:-0}"
   local catalog_tmp ioc_tmp catalog_path ioc_path update_meta_path __scratch
-  new_scratch_dir __scratch
+  new_aux_scratch_dir __scratch
   catalog_tmp="$__scratch/catalog"
   ioc_tmp="$__scratch/ioc"
   catalog_path="$IOC_CATALOG_DIR/cisa-kev.json"
@@ -11496,7 +11497,7 @@ ioc_run_scan() {
   result_path="$IOC_DIR/$(today_date)-$(slugify "$ident").json"
   # One registered scratch dir for every per-machine scan file; the process-exit
   # trap reclaims the tree rather than leaving one temp per target behind.
-  new_scratch_dir __scratch
+  new_aux_scratch_dir __scratch
   local __i=0
   for machine in "${MACHINE_TARGETS[@]}"; do
     local out="$__scratch/scan.$__i"
@@ -11580,7 +11581,7 @@ ioc_command() {
 
   parse_machine_targets default "${args[@]}"
   local ioc_json advisory_json __scratch
-  new_scratch_dir __scratch
+  new_aux_scratch_dir __scratch
   advisory_json="$__scratch/advisory.json"
   ioc_json="$__scratch/ioc.json"
   if [[ -n "$list_file" ]]; then
@@ -11849,13 +11850,15 @@ scan_parse_shared_flag() {
 # not learn this after several minutes of scanning.
 scan_validate_result_out() {
   [[ -n "$SCAN_RESULT_OUT" ]] || return 0
-  local result_out_dir
-  result_out_dir="$(dirname -- "$SCAN_RESULT_OUT")"
-  [[ -d "$result_out_dir" && -w "$result_out_dir" ]] || die "--result-out directory is not writable: $result_out_dir"
-  # A directory (or anything that is not a regular file) would silently
-  # become "a file created somewhere near where you asked".
-  [[ ! -e "$SCAN_RESULT_OUT" || -f "$SCAN_RESULT_OUT" ]] || die "--result-out must name a regular file: $SCAN_RESULT_OUT"
-  [[ ! -e "$SCAN_RESULT_OUT" || -w "$SCAN_RESULT_OUT" ]] || die "--result-out is not writable: $SCAN_RESULT_OUT"
+  local state
+  state=$("$CORE_EXE" audit-files check "$SCAN_RESULT_OUT") || die "cannot validate --result-out"
+  case "$state" in
+    ready) ;;
+    directory) die "--result-out directory is not writable: $(dirname -- "$SCAN_RESULT_OUT")" ;;
+    regular) die "--result-out must name a regular file: $SCAN_RESULT_OUT" ;;
+    writable) die "--result-out is not writable: $SCAN_RESULT_OUT" ;;
+    *) die "cannot validate --result-out" ;;
+  esac
 }
 
 # repo-audit: one project tree on this machine. The machine is resolved because

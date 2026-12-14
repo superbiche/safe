@@ -80,10 +80,13 @@ the stored snapshot. Bash resolves tool paths, passes discovery results and
 private npm mappings to Go, and compares the before and after fingerprints.
 The Go report builder selects the previous daily result and SBOM,
 excluding today's paths literally. `safe-core audit-history` reads and
-renders `status` and `diff`. Bash parses dates with the same GNU date
-helper as `ioc`, requests a first scan only on an explicit empty history,
-and publishes the daily reports. It still runs scanners and handles
-timeouts, signals, terminal I/O and the final exit status.
+renders `status` and `diff`, comparing host-allow timestamps as instants.
+`safe-core audit-files` owns local scan scratch until the parent pipe
+closes and publishes daily and caller files by atomic rename. Bash parses
+dates with the same GNU date helper as `ioc`, requests a first scan only
+on an explicit empty history, and handles scanner execution, timeouts,
+signals, terminal I/O and the final exit status. Standalone remote helpers
+and commands that must work without the core retain their own scratch.
 
 The [install lanes](safe-lanes.md) describe which commands use each path.
 The [architecture](../architecture.md) describes the current implementation.

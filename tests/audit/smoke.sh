@@ -313,6 +313,8 @@ for fault in silent partial failed trailing; do
           trailing) printf "end\0trailing" ;;
         esac
       }
+      # Start the real scratch owner before substituting the discovery reader.
+      new_scratch_dir work || exit 1
       CORE_EXE=broken_core
       set +e
       gather_projects_from_source "$FIXTURE"
@@ -1273,7 +1275,8 @@ case_counts="$(
   RESULT_SHAPE="$result_shape" EMPTY_OSV="$partial_core/osv.json" GRYPE_CASE="$grype_case" \
     bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
       build_scan_result_from_artifacts local /fixture local-direct "$RESULT_SHAPE/sbom.json" "$EMPTY_OSV" "$GRYPE_CASE" "$RESULT_SHAPE/audits.json" deps >/dev/null
-      cat "$LAST_SCAN_RESULT_SNAPSHOT"' | jq -r '.cve_scan | [.critical,.high,.medium,.low] | join(" ")'
+      cat "$LAST_SCAN_RESULT_SNAPSHOT" || exit 1
+      close_scan_scratch' | jq -r '.cve_scan | [.critical,.high,.medium,.low] | join(" ")'
 )"
 [[ "$case_counts" == "1 1 1 1" ]] || fail "grype severity counting is case-sensitive"
 pass "grype severity case handling"
@@ -1786,14 +1789,20 @@ pass "diff since previous snapshot"
 
 printf '{"components":[{"name":"a","version":"1"}]}\n' > "$mid"
 printf '{"components":[{"name":"a","version":"2"},{"name":"a","version":"2"}]}\n' > "$new"
-touch -d '2026-02-01' "$mid"
+touch -d '2026-02-01 00:00:00 UTC' "$mid"
 results="$tmp/data-diff/results/local"
 mkdir -p "$results"
 printf '{}\n' > "$results/2026-02-01-scan.json"
 printf '{"cve_scan":{"findings":[{"id":"id-1"},{"id":"id-1"}]}}\n' > "$results/2026-03-01-scan.json"
 touch -d '2026-02-01' "$results/2026-02-01-scan.json"
-printf '{"timestamp":"2026-03-01T10:00:00+00:00","runner":"npx","package":"pkg","version":"1"}\n' > "$tmp/data-diff/host-allow-log.jsonl"
+cat > "$tmp/data-diff/host-allow-log.jsonl" <<'JSON'
+{"timestamp":"2026-02-01T00:59:59+01:00","runner":"npx","package":"before","version":"1"}
+{"timestamp":"2026-01-31T19:00:00-05:00","runner":"npx","package":"boundary","version":"1"}
+{"timestamp":"2026-03-01T10:00:00+00:00","runner":"npx","package":"pkg","version":"1"}
+JSON
 history_command diff --machine local,local > "$tmp/pair"
+! grep -q 'before@1' "$tmp/pair" || fail "included an earlier install east of UTC"
+grep -Fxq '  - 2026-01-31T19:00:00-05:00 npx boundary@1' "$tmp/pair" || fail "omitted the exact cutoff west of UTC"
 [[ "$(grep -cF '=== SAFE-AUDIT DIFF - local ===' "$tmp/pair")" == 2 ]] || fail "diff dropped a repeated machine"
 for line in 'Added:    2' 'Removed:  1' 'Changed:  1' '  - a: 1 -> 2' 'New CVEs: 1' '  - id-1' '  - 2026-03-01T10:00:00+00:00 npx pkg@1'; do
   grep -Fxq -- "$line" "$tmp/pair" || fail "missing diff line: $line"

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/superbiche/safe/internal/lockdiff"
 	"github.com/superbiche/safe/internal/strictjson"
@@ -17,6 +19,11 @@ import (
 var version = "dev"
 
 func main() {
+	// If Bash exits before reading an allocation, let Scratch handle EPIPE
+	// and run its cleanup instead of dying on a write to stdout.
+	if len(os.Args) >= 3 && os.Args[1] == "audit-files" && os.Args[2] == "scratch" {
+		signal.Ignore(syscall.SIGPIPE)
+	}
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
@@ -99,6 +106,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 {
 		switch args[0] {
+		case "audit-files":
+			return auditFiles(args[1:], stdin, stdout)
 		case "audit-history":
 			return auditHistory(args[1:], stdout)
 		case "audit-bundle":
