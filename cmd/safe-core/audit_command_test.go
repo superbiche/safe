@@ -16,6 +16,16 @@ func TestAuditCommandCLI(t *testing.T) {
 		rc    int
 		want  string
 	}{
+		{[]string{"setup", file, "/default"}, "end\x00", 0, "setup\x00run\x00\x00\x00" + local},
+		{[]string{"setup", file, "/default"}, "--create-bundle\x00end\x00", 0, "setup\x00create\x00/default\x00end\x00"},
+		{[]string{"setup", file, "/default"}, "--bundle\x00latest\x00--validate-path\x00a\n\x00end\x00", 0, "setup\x00run\x00/default\x00a\n\x00" + local},
+		{[]string{"setup", file, "/default"}, "--bundle\x00end\x00", 1, "error\x00--bundle requires a scanner bundle path\x00end\x00"},
+		{[]string{"setup", file}, "end\x00", 2, ""},
+		{[]string{"setup", file, "relative"}, "end\x00", 2, ""},
+		{[]string{"setup", file, "/default"}, "--create-bundle\x00", 3, ""},
+		{[]string{"diff", file}, "--since\x007d\x00--project\x00x\xff\x00end\x00", 0, "diff\x00x\xff\x007d\x00" + local},
+		{[]string{"diff", file}, "--since\x00end\x00", 1, "error\x00--since requires a duration\x00end\x00"},
+		{[]string{"diff", file, "/default"}, "end\x00", 2, ""},
 		{[]string{"repo-audit", file}, "end\x00", 0, "repo-audit\x00source\x00.\x00\x000\x000\x000\x000\x00" + local},
 		{[]string{"repo-audit", file}, "--filter-private-npm\x00--verbose\x00--full\x00end\x00", 0, "repo-audit\x00full\x00.\x00\x001\x000\x000\x001\x00" + local},
 		{[]string{"machine-audit", file}, "--project\x00x\n\x00--no-cache\x00--allow-missing-tools\x00--pip-requirement\x00end\x00--pip-requirement=\xff\x00end\x00", 0, "machine-audit\x00source\x00x\n\x00\x000\x001\x001\x000\x00pip\x00end\x00pip\x00\xff\x00" + local},

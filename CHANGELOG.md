@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `safe audit setup` and `diff` now parse options in Go. Help and zsh completion include `setup --validate-path` and `diff --project`. Bundle paths retain trailing newlines. An empty `--create-bundle` argument is refused to prevent accidental machine setup. Omit the argument for the default archive.
+- Multi-machine `setup` explicitly returns the first failure status and skips the remaining targets.
+- `diff --since` and `ioc --update --since` use `safe-core` to read decimal durations. `08w` means eight weeks and `010w` means ten. Compact durations with arithmetic or multiple units are refused. GNU date expressions remain supported.
+
 - `safe audit repo-audit` and `machine-audit` now parse options and select targets in Go. Project requirement paths retain trailing newlines. Use an existing readable file for each explicit `repo-audit --pip-requirement`.
 
 - `safe audit diff` now applies the recorded UTC offset when comparing host-allow events with the previous inventory. The displayed timestamps stay unchanged.

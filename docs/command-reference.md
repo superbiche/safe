@@ -114,9 +114,9 @@ safe audit tools-scan [--publish [--out <file>]] [--host <name>]
 safe audit ioc <identifier> [--all | --machine <csv>]
 safe audit ioc --list <ioc.json> [--all | --machine <csv>]
 safe audit ioc --update [--since <duration>] [--all | --machine <csv>]
-safe audit setup [<machine> | --all | --machine <csv>] [--bundle <scanners.tar.gz|latest>]
+safe audit setup [<machine> | --all | --machine <csv>] [--bundle <scanners.tar.gz|latest>] [--validate-path <path>]
 safe audit setup --create-bundle [<scanners.tar.gz>]
-safe audit diff [--all | --machine <csv>] [--since <duration>]
+safe audit diff [--all | --machine <csv>] [--since <duration-or-date>] [--project <path>]
 safe audit lockfile-support [--json]
 safe audit status
 safe audit --version

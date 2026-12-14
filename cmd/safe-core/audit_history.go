@@ -13,6 +13,13 @@ import (
 )
 
 func auditHistory(args []string, out io.Writer) int {
+	if len(args) == 2 && args[0] == "since" {
+		expr, err := scanreport.SinceExpression(args[1])
+		if err != nil || expr == "" {
+			return 2
+		}
+		return writeToolFields(out, []string{"date", expr})
+	}
 	if len(args) != 4 || !filepath.IsAbs(args[1]) {
 		return 2
 	}
