@@ -23,7 +23,7 @@ sig = "60cc241b99f51651"
 [[bindings]]
 doc = "docs/configuration.md"
 target = "bin/safe-audit"
-sig = "80d69d0ef2aacd67"
+sig = "30b6dd312fb1f1d1"
 
 [[bindings]]
 doc = "docs/configuration.md"
@@ -33,7 +33,7 @@ sig = "deebf5b2acc86342"
 [[bindings]]
 doc = "docs/dependencies.md"
 target = "bin/safe-audit"
-sig = "80d69d0ef2aacd67"
+sig = "30b6dd312fb1f1d1"
 
 [[bindings]]
 doc = "docs/index.md"
@@ -78,7 +78,7 @@ sig = "deebf5b2acc86342"
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "bin/safe-audit"
-sig = "80d69d0ef2aacd67"
+sig = "30b6dd312fb1f1d1"
 
 [[bindings]]
 doc = "docs/private-registries.md"
@@ -108,7 +108,7 @@ sig = "1b4c2c28bd4951a9"
 [[bindings]]
 doc = "docs/safe-audit.md"
 target = "bin/safe-audit"
-sig = "80d69d0ef2aacd67"
+sig = "30b6dd312fb1f1d1"
 
 [[bindings]]
 doc = "docs/safe-audit.md"
@@ -123,7 +123,12 @@ sig = "deebf5b2acc86342"
 [[bindings]]
 doc = "docs/tools-scan.md"
 target = "cmd/safe-core/tools_scan.go"
-sig = "d82b7b129a660c61"
+sig = "0aac9ef3591b53f7"
+
+[[bindings]]
+doc = "docs/tools-scan.md"
+target = "internal/auditcli/tools_scan.go"
+sig = "deddf936688a3fb8"
 
 [[bindings]]
 doc = "docs/tools-scan.md"

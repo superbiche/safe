@@ -50,6 +50,15 @@ requirements and checks the output path. Bash validates each reply and
 the host spellings. A shared scan loop prints progress and returns the
 first failed target's exit status.
 
+`safe-core audit-command ioc` returns the ordered option and identifier
+roles. Bash checks these against the original arguments, binds the original
+operands and keeps machine selection after parsing. An update without a
+selector skips machine lookup. With no executable core the standalone
+parser still handles the arguments. `audit-dispatch` checks the optional
+`--json` flags for `lockfile-support` before the shell's compatibility
+guard. `tools-scan` uses the parser in `internal/auditcli` on the combined
+defaults and caller arguments after the existing version check.
+
 `safe-core scan-discover` walks a local or staged
 tree once. It groups manifests and lockfiles by project, selects files
 for source staging, and composes Syft exclusions. The auditor receives

@@ -12,6 +12,9 @@ safe audit tools-scan --publish             # write ~/Sync/state/tool-vulns/<hos
 safe audit tools-scan --publish --out <file> --host <name>
 ```
 
+A nonempty `--out` requires `--publish`. The command accepts no positional
+arguments. Repeated flags use their last value.
+
 With `--publish` the command is silent unless it fails: the report is read
 where Vigie surfaces it, not on a terminal. `install.sh --tools-scan-timer`
 installs and enables `safe-tools-scan.timer`, a daily systemd user timer that
