@@ -42,7 +42,11 @@ parse_pkg_spec() {
     "${CHECK_FIND_LINKS_SELECTED:-0}/${CHECK_PYTHON_ISOLATED:-0}/${CHECK_UV_CONFIG_FILE:-0}"
   exit 0
 }
-package_audit_evidence_batch() { printf 'batch <%s> <%s>\n' "$1" "$EVIDENCE_PROGRESS_FILE"; }
+package_audit_evidence_batch() {
+  local row
+  IFS= read -r row || exit 1
+  printf 'batch <%s> <%s> <%s>\n' "$1" "$EVIDENCE_PROGRESS_FILE" "$row"
+}
 
 check_package_options() {
   local mode="$1" out
@@ -54,7 +58,8 @@ check_package_options() {
   out=$(run_cli effective-sources pkg --registry first --registry last --project-dir $'a\n' \
     --ecosystem npm --installer npm --npm-userconfig -x --npm-globalconfig --gate)
   [[ "$out" == $'pkg\nnpm\nnpm\nlast\na\n\n./-x\n./--gate\n\n0///0/0\n0/0/0' ]] || fail "$mode source options"
-  [[ $(run_cli check --evidence-progress end --evidence-only) == 'batch <npm> <end>' ]] || fail "$mode batch"
+  [[ $(run_cli check --evidence-progress end --evidence-only <<<'batch payload') == \
+    'batch <npm> <end> <batch payload>' ]] || fail "$mode batch stdin"
   refuses 'unknown effective-sources flag: --gate' effective-sources pkg --gate install
   refuses '--evidence-progress needs a file' check pkg --evidence-progress
   refuses '--evidence-progress needs --evidence-only' check pkg --evidence-progress file
