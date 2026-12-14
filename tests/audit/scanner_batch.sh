@@ -1300,7 +1300,7 @@ make_fake_core() { # <path>
   cat > "$1" <<FAKE
 #!/usr/bin/env bash
 if [[ "\${1:-}" == "--version" ]]; then printf '%s\n' "$(tr -d '[:space:]' < "$ROOT/VERSION")"; exit 0; fi
-if [[ "\${1:-}" == audit-@(dispatch|stores) ]]; then exec "$SAFE_TEST_CORE" "\$@"; fi
+if [[ "\${1:-}" == audit-@(dispatch|stores|command) ]]; then exec "$SAFE_TEST_CORE" "\$@"; fi
 count_file="\${FAKE_COUNT:?}"
 count=\$(( \$(cat "\$count_file" 2>/dev/null || echo 0) + 1 ))
 printf '%s' "\$count" > "\$count_file"
@@ -2001,8 +2001,7 @@ case_evidence_names_longer_than_a_registry_accepts_are_malformed_input() {
 }
 
 case_evidence_input_validity_is_the_verdict_modes() {
-  # The evidence mode validates its request from a file with its own predicate (the bounds apart); the verdict mode's validator is the base's. They
-  # must give the same verdict on the same malformed input.
+  # Both command modes must reject the same malformed fields before processing any packages.
   setup_cache_case input-differential
   local input rc_v rc_e ok=1
   for input in '{"packages":[{"name":"a b","version":"1.0.0"}]}' '{"packages":[{"name":"a\tb","version":"1.0.0"}]}' '{"packages":[{"name":"","version":"1.0.0"}]}' \
@@ -2023,7 +2022,7 @@ case_evidence_locals_are_never_exported_and_a_callers_export_changes_nothing() {
   # names are taken from the source too), still reads 5,000 identities.
   setup_cache_case exports
   local names source ok=1 request out
-  source=$(awk '/^scanner_batch_(evidence_command|cache_plan|cache_get|cache_put|withdrawal_state|blocklist_candidates|classifier|evidence_input_check)\(\) \{/{f=1} f{print} f&&/^\}/{f=0}' "$LAYOUT/safe-audit")
+  source=$(awk '/^scanner_batch_(evidence_command|cache_plan|cache_get|cache_put|withdrawal_state|blocklist_candidates|classifier|parse|standalone_input)\(\) \{/{f=1} f{print} f&&/^\}/{f=0}' "$LAYOUT/safe-audit")
   # every `local` (not an array) carries +x
   if grep -E '^[[:space:]]*local [^-+]' <<<"$source" | grep -q .; then
     printf 'a local without +x: %s\n' "$(grep -E '^[[:space:]]*local [^-+]' <<<"$source" | head -3)" >&2; ok=0

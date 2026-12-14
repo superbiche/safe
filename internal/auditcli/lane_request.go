@@ -33,13 +33,8 @@ func ParseLaneRequest(verb string, raw []byte) ([]LaneRow, error) {
 	default:
 		return nil, errLaneRequest
 	}
-	if !utf8.Valid(raw) || strictjson.ExactDocument(raw) != nil || !pairedEscapes(raw) {
-		return nil, errLaneRequest
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var doc map[string]any
-	if dec.Decode(&doc) != nil {
+	doc, ok := requestObject(raw)
+	if !ok {
 		return nil, errLaneRequest
 	}
 	items, ok := doc[key].([]any)
@@ -83,6 +78,20 @@ func ParseLaneRequest(verb string, raw []byte) ([]LaneRow, error) {
 		}
 	}
 	return rows, nil
+}
+
+// requestObject is shared by the batch and lane request parsers.
+func requestObject(raw []byte) (map[string]any, bool) {
+	if !utf8.Valid(raw) || strictjson.ExactDocument(raw) != nil || !pairedEscapes(raw) {
+		return nil, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var doc map[string]any
+	if dec.Decode(&doc) != nil || doc == nil {
+		return nil, false
+	}
+	return doc, true
 }
 
 // encoding/json silently replaces unpaired UTF-16 escapes with U+FFFD.

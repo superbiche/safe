@@ -10357,26 +10357,67 @@ gate_emit_refusal_hints() {
 # One definition of "a well-formed OSV answer", so the evidence mode cannot
 # drift from the batch it is a structured twin of.
 
-# Names and versions must be whitespace/control-free: they travel through
-# line-oriented read loops (blocklist names, per-package severity scoping)
-# and into advisory descriptions, where an embedded newline would split
-# one value into separately-processed fragments — the same fragment
-# defect class as delta-2 F14.
-scanner_batch_input_valid() {
-  local allow_empty="${2:-0}"
-  # Evidence mode only: it alone may carry blocklist_names and an empty request.
-  jq -e --argjson empty "$allow_empty" '
-    (.packages | type == "array") and ($empty == 1 or (.packages | length > 0))
-    and ([.packages[]
-          | (type == "object")
-            and ((.name? | type) == "string") and (.name | length > 0)
-            and ((.name | test("[[:space:][:cntrl:]]")) | not)
-            and ((.version? | type) == "string") and (.version | length > 0)
-            and ((.version | test("[[:space:][:cntrl:]]")) | not)]
-         | all)
-    and ($empty == 0 or ((.blocklist_names // []) | type == "array"
-         and ([.[] | (type == "string") and (length > 0) and ((test("[[:space:][:cntrl:]]")) | not)] | all)))
-  ' <<<"$1" >/dev/null 2>&1
+# A checkout without safe-core still accepts the same two request shapes.
+# Match jq's character counts, including the scope of a package name.
+SCANNER_BATCH_NAME_LIMIT=214
+SCANNER_BATCH_VERSION_LIMIT=256
+scanner_batch_standalone_input() {
+  local +x dir="$1" mode="$2" rc=0
+  jq -cs --arg mode "$mode" --argjson nl "$SCANNER_BATCH_NAME_LIMIT" --argjson vl "$SCANNER_BATCH_VERSION_LIMIT" '
+    def word: type == "string" and length > 0 and (test("[[:space:][:cntrl:]]") | not);
+    if length != 1 then halt_error(21) else .[0] end
+    | if (type == "object" and (.packages | type == "array" and all(type == "object" and (.name | word) and (.version | word)))
+          and (if $mode == "verdict" then (.packages | length > 0)
+               else ((.blocklist_names // []) | type == "array" and all(word)) end))
+      then . else halt_error(21) end
+    | if $mode != "verdict" and
+         (any(.packages[]; (.name | length) > $nl or (.version | length) > $vl)
+          or any((.blocklist_names // [])[]; length > $nl))
+      then halt_error(22) else [.packages[] | {name,version}] | unique end
+  ' "$dir/input.json" >"$dir/pkgs.json" 2>/dev/null || rc=$?
+  case "$rc" in
+    0) printf ok ;;
+    4|5|21) printf invalid ;;
+    22) printf too-long ;;
+    *) return 1 ;;
+  esac
+}
+
+# The request can exceed the environment and argument limits. Keep it
+# file-backed in both modes. Only the original argv can select cache state.
+scanner_batch_parse() {
+  local +x dir="$1" expected=verdict status
+  shift
+  if [[ "${1-}" == --evidence ]]; then
+    expected=evidence
+    if [[ "${2-}" == --state-dir && "${3-}" == /* ]]; then expected=evidence-state; fi
+  fi
+  cat >"$dir/input.json" 2>/dev/null || {
+    printf 'safe audit: scanner-batch: could not read or stage input\n' >&2
+    return 4
+  }
+  if [[ -x "$CORE_EXE" ]]; then
+    local -a plan=() parser=(audit-command scanner-batch "$dir")
+    audit_argument_pipe plan parser "$@" && (( ${#plan[@]} == 3 )) &&
+      [[ "${plan[0]}" == scanner-batch && "${plan[1]}" == "$expected" ]] || dispatch_unusable scanner-batch
+    batch_mode="${plan[1]}"
+    status="${plan[2]}"
+  else
+    batch_mode="$expected"
+    status=$(scanner_batch_standalone_input "$dir" "$batch_mode") || dispatch_unusable scanner-batch
+  fi
+  case "$status" in
+    ok) [[ -f "$dir/pkgs.json" && -s "$dir/pkgs.json" && ! -L "$dir/pkgs.json" ]] || dispatch_unusable scanner-batch ;;
+    too-long)
+      [[ "$batch_mode" != verdict ]] || dispatch_unusable scanner-batch
+      printf 'safe audit: scanner-batch: malformed input — a package name longer than %s characters or a version longer than %s is not one a registry accepts\n' \
+        "$SCANNER_BATCH_NAME_LIMIT" "$SCANNER_BATCH_VERSION_LIMIT" >&2
+      return 2 ;;
+    invalid)
+      printf 'safe audit: scanner-batch: malformed input — expected {"packages":[{"name":…,"version":…},…]} on stdin\n' >&2
+      return 2 ;;
+    *) dispatch_unusable scanner-batch ;;
+  esac
 }
 
 # Exactly one JSON document: a JSON *stream* is not a JSON response — jq
@@ -10532,27 +10573,17 @@ scanner_batch_block_severities() {
 # detail leaves every other validated hit in place and names what was not
 # read. See scanner_batch_evidence_command.
 scanner_batch_command() {
-  # The evidence mode reads its own request, from standard input to a file, and never through a variable of this function (a variable a caller
-  # exported keeps its export attribute in a local of the same name, and a request that size in the environment stops every program started).
-  if [[ "${1:-}" == "--evidence" ]]; then
-    scanner_batch_evidence_command "${@:2}"
-    return
-  fi
-  local input
-  input=$(cat 2>/dev/null) || input=""
-  if ! scanner_batch_input_valid "$input"; then
-    printf 'safe audit: scanner-batch: malformed input — expected {"packages":[{"name":…,"version":…},…]} on stdin\n' >&2
-    return 2
-  fi
-
-  local scratch
+  local +x scratch batch_mode
   new_aux_scratch_dir scratch || {
     printf 'safe audit: scanner-batch: could not create scratch dir\n' >&2
     return 4
   }
-
-  local pkgs advisories='[]' name reason
-  pkgs=$(jq -c '[.packages[] | {name, version}] | unique' <<<"$input")
+  scanner_batch_parse "$scratch" "$@" || return $?
+  case "$batch_mode" in
+    evidence) scanner_batch_evidence_command "$scratch" ""; return ;;
+    evidence-state) scanner_batch_evidence_command "$scratch" "$3"; return ;;
+  esac
+  local advisories='[]' name reason
 
   # A blocklist that exists but cannot be parsed is local audit-infrastructure
   # breakage, not "not blocked": blocked_entry_reason runs as a conditional,
@@ -10570,17 +10601,17 @@ scanner_batch_command() {
       advisories=$(jq -c --arg p "$name" --arg d "blocklisted on this host: $reason" \
         '. + [{level:"fatal", package:$p, description:$d}]' <<<"$advisories")
     fi
-  done < <(jq -r '.[].name' <<<"$pkgs" | sort -u)
+  done < <(jq -r '.[].name' "$scratch/pkgs.json" | sort -u)
 
   # One querybatch round-trip per 100 packages. The queries are
   # version-scoped, so OSV's server-side matching returns only advisories
   # affecting the resolved version — the same trust level `check` places in
   # its own version-scoped /v1/query.
   local total chunk_start chunk chunk_len body paired='[]'
-  total=$(jq 'length' <<<"$pkgs")
+  total=$(jq 'length' "$scratch/pkgs.json")
   chunk_start=0
   while (( chunk_start < total )); do
-    chunk=$(jq -c --argjson s "$chunk_start" '.[$s:$s+100]' <<<"$pkgs")
+    chunk=$(jq -c --argjson s "$chunk_start" '.[$s:$s+100]' "$scratch/pkgs.json")
     chunk_len=$(jq 'length' <<<"$chunk")
     body=$(jq -c '{queries: [.[] | {package: {ecosystem: "npm", name: .name}, version: .version}]}' <<<"$chunk")
     if ! curl -fsS --max-time 10 https://api.osv.dev/v1/querybatch \
@@ -10719,30 +10750,6 @@ scanner_batch_classifier() {
   printf 'severity-v%s-%s-%s' "$SCANNER_BATCH_CLASSIFIER_VERSION" "$digest" "$kev"
 }
 
-# The request of the evidence mode, read from a file: the same predicate as scanner_batch_input_valid (the evidence form, which also takes an empty
-# list and `blocklist_names`; tests/audit/scanner_batch.sh holds the two to the same verdicts), and the bounds of the registry: a package name is
-# at most 214 characters (validate-npm-package-name, lib/index.js, `name.length > 214`; measured with npm 12.2.2: 214 valid, 215 not, a scoped name
-# counted whole) and a version at most 256 (node-semver, internal/constants.js, MAX_LENGTH = 256). Longer is not a package: malformed input.
-# Prints nothing, returns 0 (valid), 1 (malformed) or 3 (a name or a version longer than a registry accepts). $1 file.
-SCANNER_BATCH_NAME_LIMIT=214
-SCANNER_BATCH_VERSION_LIMIT=256
-scanner_batch_evidence_input_check() {
-  jq -e '
-    (type == "object") and (.packages | type == "array")
-    and ([.packages[]
-          | (type == "object")
-            and ((.name? | type) == "string") and (.name | length > 0)
-            and ((.name | test("[[:space:][:cntrl:]]")) | not)
-            and ((.version? | type) == "string") and (.version | length > 0)
-            and ((.version | test("[[:space:][:cntrl:]]")) | not)]
-         | all)
-    and ((.blocklist_names // []) | type == "array"
-         and ([.[] | (type == "string") and (length > 0) and ((test("[[:space:][:cntrl:]]")) | not)] | all))' "$1" >/dev/null 2>&1 || return 1
-  jq -e --argjson nl "$SCANNER_BATCH_NAME_LIMIT" --argjson vl "$SCANNER_BATCH_VERSION_LIMIT" '
-    ([.packages[] | (.name | length) <= $nl and (.version | length) <= $vl] | all)
-    and (((.blocklist_names // []) | map(length <= $nl)) | all)' "$1" >/dev/null 2>&1 || return 3
-}
-
 # The stamps of the membership answers. EVERY stamp the service gave an advisory stays (the batch's and each page's, an identity's
 # pages being merged by id afterwards), until the cache has decided. An advisory may be cached only when it was given ONE stamp across
 # the whole reading, and that stamp is one line of printable text of at most 512 BYTES (the core's unit: it counts bytes, and refuses a request
@@ -10855,31 +10862,9 @@ scanner_batch_blocklist_candidates() {
 scanner_batch_evidence_command() {
   # the globals this mode sets are never exported, whatever the caller exported
   export -n SCANNER_BATCH_PATHS SCANNER_BATCH_CORE_BIN 2>/dev/null || true
-  # The advisory-record cache (ticket 1671) exists only when the caller names its state directory, as an absolute path,
-  # in this argument: never from the environment, never a default.
-  local +x cache_state="" scratch
-  if [[ "${1:-}" == "--state-dir" && "${2:-}" == /* ]]; then
-    cache_state="$2"
-  fi
-  new_aux_scratch_dir scratch || {
-    printf 'safe audit: scanner-batch: could not create scratch dir\n' >&2
-    return 4
-  }
-  # The request goes from standard input to a file, and nothing of it rests in a variable. Every document of this mode that follows its size is a file
-  # of the scratch directory (see the note above the cache's helpers).
-  cat >"$scratch/input.json" 2>/dev/null || true
-  local +x input_rc=0
-  scanner_batch_evidence_input_check "$scratch/input.json" || input_rc=$?
-  case "$input_rc" in
-    0) ;;
-    3)
-      printf 'safe audit: scanner-batch: malformed input — a package name longer than %s characters or a version longer than %s is not one a registry accepts\n' \
-        "$SCANNER_BATCH_NAME_LIMIT" "$SCANNER_BATCH_VERSION_LIMIT" >&2
-      return 2 ;;
-    *)
-      printf 'safe audit: scanner-batch: malformed input — expected {"packages":[{"name":…,"version":…},…]} on stdin\n' >&2
-      return 2 ;;
-  esac
+  # The parser has already checked the complete request and bound the
+  # optional absolute state directory to the original command line.
+  local +x scratch="$1" cache_state="$2"
   scanner_batch_core_ready || return 4
   if ! blocklist_authority_readable; then
     printf 'safe audit: scanner-batch: blocklist file unreadable (%s) — local audit-infrastructure breakage, not a package finding; repair or remove the file\n' "$BLOCKLIST_UNREADABLE_FILE" >&2
@@ -10887,7 +10872,6 @@ scanner_batch_evidence_command() {
   fi
 
   local +x pkgs_file="$scratch/pkgs.json" paired_file="$scratch/paired.json" name reason
-  jq -c '[.packages[] | {name, version}] | unique' "$scratch/input.json" >"$pkgs_file" || return 4
   # The blocklist is read ONCE for every name: one pass over every store the per-name reading opens finds the names a store
   # holds an entry for (exact, or the scope's wildcard for a scoped name), and only those go through the per-name reading
   # (blocked_entry_reason), which alone decides whether a name is blocked and why. The pass can only over-select (a store

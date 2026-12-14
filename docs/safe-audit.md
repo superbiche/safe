@@ -1230,11 +1230,29 @@ For predictable repeated use, use a Socket account token. The practical token sc
 
 ### Advisory evidence for the project lane
 
-`safe audit scanner-batch` is the OSV batch path behind the Bun scanner backend:
-packages in on stdin, a Bun-shaped advisory array out, and any infrastructure
-failure a nonzero exit with no advisories. `safe audit scanner-batch --evidence`
-reads the same input through the same validation, pagination and severity ladder
-and keeps the answer as a document instead:
+`safe audit scanner-batch` reads one JSON object on stdin. The `packages`
+array contains objects with nonempty `name` and `version` strings free of
+whitespace and control characters. The reader sorts these pairs by name,
+then version, and keeps one copy of each. Both modes use private scratch
+files for the request and the resulting list. Invalid input exits 2.
+Failure to stage the request or run the parser exits 4. The installed
+reader rejects repeated JSON keys and malformed Unicode. An unbuilt
+checkout uses jq's input conventions, including last-value handling of
+duplicate keys.
+
+The default mode requires at least one pair and returns a Bun-shaped
+advisory array. An infrastructure failure exits nonzero with no advisories.
+Only a leading `--evidence` selects the structured mode. It permits an
+empty array and optional `blocklist_names`. It takes a state directory
+only when `--state-dir` and an absolute path immediately follow `--evidence`.
+
+The evidence reader keeps the original limits from `validate-npm-package-name`
+(`lib/index.js`, 214 characters including the scope) and `node-semver`
+(`MAX_LENGTH` in `internal/constants.js`, 256 characters for the version).
+The original npm 12.2.2 check accepted a 214-character name and refused
+215. Both readers count Unicode code points, as the earlier jq parser did.
+
+The structured response has the following shape.
 
 ```json
 {"schema_version": 1,

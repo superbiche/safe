@@ -22,7 +22,7 @@ func auditCommand(args []string, in io.Reader, out io.Writer) int {
 			return 2
 		}
 		defaultBundle = args[2]
-	case "repo-audit", "machine-audit", "diff":
+	case "repo-audit", "machine-audit", "diff", "scanner-batch":
 	case "ioc":
 		parseRoles = func(_ string, words []string) ([]string, error) { return auditcli.ParseIOC(words) }
 	case "package-audit", "effective-sources":
@@ -40,6 +40,9 @@ func auditCommand(args []string, in io.Reader, out io.Writer) int {
 	argv, ok := toolFields(in)
 	if !ok {
 		return 3
+	}
+	if args[0] == "scanner-batch" {
+		return auditBatch(args[1], argv, out)
 	}
 	if parseRoles != nil {
 		bindings, err := parseRoles(args[0], argv)
