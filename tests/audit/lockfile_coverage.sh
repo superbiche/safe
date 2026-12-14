@@ -692,7 +692,6 @@ case_machine_relative_pip_requirements_use_the_callers_directory() {
   if SAFE_TEST_AUDIT="$SAFE_AUDIT" WORK="$work" \
     bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null
       cd "$WORK" || exit 1
-      parse_machine_targets() { MACHINE_TARGETS=(local); }
       safe_tool_present() { return 0; }
       pip-audit() { printf "%s\n" "$*" >>"$WORK/calls"; printf "[]"; }
       scan_machine() { run_pip_audit_dir "$2" "$WORK/pip.json"; }

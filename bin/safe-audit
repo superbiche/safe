@@ -932,16 +932,23 @@ detect_local_machine_name() {
 
 parse_machine_targets() {
   shift # default selection unless --machine, --one or --all is present
-  local i n m kind host configured refusal
+  local n
   local -a rows=()
   # A separate success marker carries the process substitution's exit status.
   mapfile -d '' -t rows < <("$CORE_EXE" audit-machines targets "$MACHINES_FILE" "$@" && printf 'ok\0')
   n=${#rows[@]}
   (( n >= 2 && (n-2)%6 == 0 )) && [[ "${rows[n-2]}" == end && "${rows[n-1]}" == ok ]] ||
     die "cannot resolve machines from $MACHINES_FILE"
-  (( n > 2 )) || die "no target machines resolved"
+  apply_machine_targets "${rows[@]:0:n-2}"
+}
+
+apply_machine_targets() {
+  local i n=$# m kind host configured refusal
+  local -a rows=("$@")
+  (( n > 0 )) || die "no target machines resolved"
+  (( n%6 == 0 )) || die "invalid machine selection"
   MACHINE_TARGETS=()
-  for ((i=0; i<n-2; i+=6)); do
+  for ((i=0; i<n; i+=6)); do
     m=${rows[i+1]} kind=${rows[i+2]} host=${rows[i+3]} configured=${rows[i+5]}
     [[ "${rows[i]}" == machine && -n "$m" && ( "$configured" == true || "$configured" == false ) ]] ||
       die "invalid machine selection"
@@ -956,7 +963,7 @@ parse_machine_targets() {
     fi
     MACHINE_TARGETS+=("$m")
   done
-  MACHINE_ROWS=("${rows[@]:0:n-2}")
+  MACHINE_ROWS=("${rows[@]}")
 }
 
 run_machine_capture() {
@@ -11791,147 +11798,90 @@ diff_command() {
   done
 }
 
-# Shared by repo-audit and machine-audit: the flags that mean the same thing
-# on both surfaces. Sets SCAN_MODE_PARSED and consumes what it recognizes,
-# leaving anything else for the caller to reject in its own vocabulary.
-SCAN_MODE_PARSED=""
-SCAN_FLAG_SHIFT=0
-scan_parse_shared_flag() {
-  local flag="$1" next="${2-}" have_next="${3:-0}"
-  SCAN_FLAG_SHIFT=0
-  case "$flag" in
-    --verbose)
-      SAFE_AUDIT_VERBOSE=1
-      SCAN_FLAG_SHIFT=1
-      ;;
-    --deps-only)
-      [[ -z "$SCAN_MODE_PARSED" ]] || die "scan mode flags are mutually exclusive"
-      SCAN_MODE_PARSED="deps"
-      SCAN_FLAG_SHIFT=1
-      ;;
-    --full)
-      [[ -z "$SCAN_MODE_PARSED" ]] || die "scan mode flags are mutually exclusive"
-      SCAN_MODE_PARSED="full"
-      SCAN_FLAG_SHIFT=1
-      ;;
-    --no-cache)
-      SAFE_AUDIT_SCAN_NO_CACHE=1
-      SCAN_FLAG_SHIFT=1
-      ;;
-    --allow-missing-tools)
-      SAFE_AUDIT_ALLOW_MISSING_TOOLS=1
-      SCAN_FLAG_SHIFT=1
-      ;;
-    --result-out)
-      # Hand the caller its own copy of the result document. The published
-      # per-day file is shared and can be replaced by a concurrent scan
-      # before the caller reads it; this copy cannot.
-      [[ "$have_next" == "1" ]] || die "--result-out requires a path"
-      SCAN_RESULT_OUT="$next"
-      SCAN_FLAG_SHIFT=2
-      ;;
-    --pip-requirement)
-      # A requirement/constraint file the install command named, threaded
-      # by the gate so its packages are audited whatever the basename.
-      [[ "$have_next" == "1" ]] || die "--pip-requirement requires a path"
-      SCAN_PIP_REQUIREMENTS+=("$next")
-      SCAN_FLAG_SHIFT=2
-      ;;
-    --pip-requirement=*)
-      [[ -n "${flag#*=}" ]] || die "--pip-requirement requires a path"
-      SCAN_PIP_REQUIREMENTS+=("${flag#*=}")
-      SCAN_FLAG_SHIFT=1
-      ;;
-  esac
-  return 0
-}
-
-# Validated before the scan runs: a caller that cannot receive the result must
-# not learn this after several minutes of scanning.
-scan_validate_result_out() {
-  [[ -n "$SCAN_RESULT_OUT" ]] || return 0
-  local state
-  state=$("$CORE_EXE" audit-files check "$SCAN_RESULT_OUT") || die "cannot validate --result-out"
-  case "$state" in
-    ready) ;;
-    directory) die "--result-out directory is not writable: $(dirname -- "$SCAN_RESULT_OUT")" ;;
-    regular) die "--result-out must name a regular file: $SCAN_RESULT_OUT" ;;
-    writable) die "--result-out is not writable: $SCAN_RESULT_OUT" ;;
-    *) die "cannot validate --result-out" ;;
-  esac
-}
-
-# repo-audit: one project tree on this machine. The machine is resolved because
-# scan_machine needs an execution context, never because the caller chose it —
-# so no machine name appears in this surface's output. Auditing a project on a
-# remote host is machine-audit --project <path> --machine <name>.
-repo_audit_command() {
-  local project_target=""
-  SCAN_MODE_PARSED=""
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --all|--machine)
-        die "repo-audit audits one project on this machine; for a project on another host use: safe audit machine-audit --project <path> --machine <name>"
-        ;;
-      --project)
-        die "repo-audit takes the project path as its argument: safe audit repo-audit [<path>]"
-        ;;
-      --filter-private-npm)
-        SCAN_FILTER_PRIVATE_NPM=1
-        shift
-        ;;
-      --*)
-        local have_next=0
-        [[ $# -ge 2 ]] && have_next=1
-        scan_parse_shared_flag "$1" "${2-}" "$have_next"
-        (( SCAN_FLAG_SHIFT > 0 )) || die "unknown repo-audit flag: $1"
-        shift "$SCAN_FLAG_SHIFT"
-        ;;
-      *)
-        [[ -z "$project_target" ]] || die "repo-audit takes a single project path"
-        project_target="$1"
-        shift
-        ;;
-    esac
-  done
-  [[ -n "$project_target" ]] || project_target="."
-  [[ -d "$project_target" ]] || die "repo-audit target is not a directory: $project_target"
-  # Named requirement files resolve against the project directory (the
-  # gate's cwd when it threaded them); normalize once so the pip-audit
-  # lane and the cache evidence hash the same paths.
-  if (( ${#SCAN_PIP_REQUIREMENTS[@]} > 0 )); then
-    local -a normalized_requirements=()
-    local req_file req_abs
-    for req_file in "${SCAN_PIP_REQUIREMENTS[@]}"; do
-      req_abs="$(cd -- "$project_target" 2>/dev/null && realpath -m -- "$req_file" 2>/dev/null)" \
-        || die "--pip-requirement path cannot be resolved: $req_file"
-      [[ -f "$req_abs" && -r "$req_abs" ]] || die "--pip-requirement file cannot be read: $req_file"
-      normalized_requirements+=("$req_abs")
-    done
-    SCAN_PIP_REQUIREMENTS=("${normalized_requirements[@]}")
+# The parser returns the complete invocation and the machine snapshot in one
+# reply. Keep empty arguments, newlines and non-UTF-8 paths intact. The exit
+# status travels separately so a truncated plan cannot start a scan.
+parse_scan_command() {
+  local command="$1" failure="cannot parse $1 arguments" i n rc=0
+  shift
+  local -a plan=()
+  mapfile -d '' -t plan < <(
+    set -o pipefail
+    {
+      if (( $# )); then printf '%s\0' "$@" || exit 1; fi
+      printf 'end\0'
+    } | "$CORE_EXE" audit-command "$command" "$MACHINES_FILE" || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  n=${#plan[@]}
+  (( n >= 2 )) && [[ "${plan[n-2]}" == end ]] || die "$failure"
+  if (( n == 4 )) && [[ "${plan[n-1]}" == rc=1 && "${plan[0]}" == error && -n "${plan[1]}" ]]; then
+    die "${plan[1]}"
   fi
-  SAFE_AUDIT_SCAN_MODE="${SCAN_MODE_PARSED:-${SAFE_AUDIT_SCAN_MODE:-source}}"
-  scan_validate_result_out
-
-  parse_machine_targets default
-  local machine="${MACHINE_TARGETS[0]}"
-  local target_label
-  target_label="project $(printf '%q' "$project_target")"
-  vinfo "repo-audit mode: $SAFE_AUDIT_SCAN_MODE"
-  info "repo-audit: starting $target_label"
-  local scan_rc=0
-  if scan_machine "$machine" "$project_target" "$SAFE_AUDIT_SCAN_MODE"; then
-    if [[ -n "$SCAN_DEGRADED_TIERS" ]]; then
-      warn "repo-audit: finished $target_label with degraded coverage: $SCAN_DEGRADED_TIERS"
-    else
-      info "repo-audit: finished $target_label"
-    fi
+  (( n >= 16 )) && [[ "${plan[n-1]}" == rc=0 && "${plan[0]}" == "$command" &&
+    "${plan[1]}" =~ ^(source|deps|full)$ ]] || die "$failure"
+  for i in 4 5 6 7; do [[ "${plan[i]}" == [01] ]] || die "$failure"; done
+  if [[ "$command" == repo-audit ]]; then
+    [[ -n "${plan[2]}" ]] || die "$failure"
   else
-    scan_rc=$?
-    warn "repo-audit: failed $target_label"
-    return "$scan_rc"
+    [[ "${plan[7]}" == 0 ]] || die "$failure"
   fi
+  i=8
+  SCAN_PIP_REQUIREMENTS=()
+  while (( i < n-2 )) && [[ "${plan[i]}" == pip ]]; do
+    SCAN_PIP_REQUIREMENTS+=("${plan[i+1]}")
+    (( i+=2 ))
+  done
+  (( n-i >= 8 && (n-i-2)%6 == 0 )) || die "$failure"
+  apply_machine_targets "${plan[@]:i:n-i-2}"
+  if [[ "$command" == repo-audit ]]; then
+    (( ${#MACHINE_TARGETS[@]} == 1 )) || die "$failure"
+  elif [[ -n "${plan[3]}" && "${#MACHINE_TARGETS[@]}" -gt 1 ]]; then
+    die "--result-out writes one result document; it cannot be combined with a multi-machine scan"
+  fi
+  SAFE_AUDIT_SCAN_MODE=${plan[1]}
+  SCAN_PROJECT_TARGET=${plan[2]}
+  SCAN_RESULT_OUT=${plan[3]}
+  if [[ "${plan[4]}" == 1 ]]; then SAFE_AUDIT_VERBOSE=1; fi
+  SAFE_AUDIT_SCAN_NO_CACHE=${plan[5]}
+  SAFE_AUDIT_ALLOW_MISSING_TOOLS=${plan[6]}
+  SCAN_FILTER_PRIVATE_NPM=${plan[7]}
 }
+
+# Only machine-audit names machines in progress messages. Both commands
+# stop at the first failed target and preserve its exit status.
+scan_command() {
+  local command="$1" SCAN_PROJECT_TARGET="" machine target_label label scan_rc
+  parse_scan_command "$@"
+  if [[ "$command" == machine-audit ]]; then
+    vinfo "machine-audit targets: ${MACHINE_TARGETS[*]}"
+  fi
+  vinfo "$command mode: $SAFE_AUDIT_SCAN_MODE"
+  for machine in "${MACHINE_TARGETS[@]}"; do
+    if [[ -n "$SCAN_PROJECT_TARGET" ]]; then
+      target_label="project $(printf '%q' "$SCAN_PROJECT_TARGET")"
+    else
+      target_label="machine root $(printf '%q' "$(machine_scan_root "$machine")")"
+    fi
+    label="$target_label"
+    if [[ "$command" == machine-audit ]]; then label="$machine $target_label"; fi
+    info "$command: starting $label"
+    if scan_machine "$machine" "$SCAN_PROJECT_TARGET" "$SAFE_AUDIT_SCAN_MODE"; then
+      if [[ -n "$SCAN_DEGRADED_TIERS" ]]; then
+        warn "$command: finished $label with degraded coverage: $SCAN_DEGRADED_TIERS"
+      else
+        info "$command: finished $label"
+      fi
+    else
+      scan_rc=$?
+      warn "$command: failed $label"
+      return "$scan_rc"
+    fi
+  done
+}
+
+repo_audit_command() { scan_command repo-audit "$@"; }
+machine_audit_command() { scan_command machine-audit "$@"; }
 
 # tools-scan: High/Critical advisories affecting the mise tools installed on
 # this machine. safe-core does the work; with --publish the report goes to the
@@ -11991,70 +11941,6 @@ tools_scan_command() {
   "$safe_core_bin" tools-scan --cache-dir "$DATA_DIR/tools-scan/sbom" \
     --mise "$(tools_scan_mise)" --syft "$(resolve_local_tool syft)" --grype "$(resolve_local_tool grype)" \
     --tool-path "$(tool_probe_path):$SAFE_SYSTEM_PATH" "$@"
-}
-
-# machine-audit: whole machine roots across the fleet. The machine dimension is
-# the point here, so it stays in the output.
-machine_audit_command() {
-  local project_target=""
-  local args=()
-  SCAN_MODE_PARSED=""
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --project)
-        [[ $# -lt 2 ]] && die "--project requires a path"
-        project_target="$2"
-        shift 2
-        ;;
-      --all|--machine)
-        args+=("$1")
-        if [[ "$1" == "--machine" ]]; then
-          [[ $# -lt 2 ]] && die "--machine requires a comma-separated list"
-          args+=("$2")
-          shift
-        fi
-        shift
-        ;;
-      *)
-        local have_next=0
-        [[ $# -ge 2 ]] && have_next=1
-        scan_parse_shared_flag "$1" "${2-}" "$have_next"
-        (( SCAN_FLAG_SHIFT > 0 )) || die "unknown machine-audit flag: $1"
-        shift "$SCAN_FLAG_SHIFT"
-        ;;
-    esac
-  done
-  SAFE_AUDIT_SCAN_MODE="${SCAN_MODE_PARSED:-${SAFE_AUDIT_SCAN_MODE:-source}}"
-  scan_validate_result_out
-
-  parse_machine_targets default "${args[@]}"
-  if [[ -n "$SCAN_RESULT_OUT" && "${#MACHINE_TARGETS[@]}" -gt 1 ]]; then
-    die "--result-out writes one result document; it cannot be combined with a multi-machine scan"
-  fi
-  vinfo "machine-audit targets: ${MACHINE_TARGETS[*]}"
-  vinfo "machine-audit mode: $SAFE_AUDIT_SCAN_MODE"
-  local machine
-  for machine in "${MACHINE_TARGETS[@]}"; do
-    local target_label
-    if [[ -n "$project_target" ]]; then
-      target_label="project $(printf '%q' "$project_target")"
-    else
-      target_label="machine root $(printf '%q' "$(machine_scan_root "$machine")")"
-    fi
-    info "machine-audit: starting $machine $target_label"
-    local scan_rc=0
-    if scan_machine "$machine" "$project_target" "$SAFE_AUDIT_SCAN_MODE"; then
-      if [[ -n "$SCAN_DEGRADED_TIERS" ]]; then
-        warn "machine-audit: finished $machine $target_label with degraded coverage: $SCAN_DEGRADED_TIERS"
-      else
-        info "machine-audit: finished $machine $target_label"
-      fi
-    else
-      scan_rc=$?
-      warn "machine-audit: failed $machine $target_label"
-      return "$scan_rc"
-    fi
-  done
 }
 
 # The path `setup --validate` scans afterwards: the argument --validate-path of `setup`, never a variable (ticket 1682, B3).

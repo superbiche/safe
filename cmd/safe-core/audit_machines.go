@@ -54,16 +54,27 @@ func auditMachines(args []string, out io.Writer) int {
 		if e != nil {
 			return 2
 		}
-		w := bufio.NewWriter(out)
-		for _, m := range targets {
-			fmt.Fprintf(w, "machine\x00%s\x00%s\x00%s\x00%s\x00%t\x00", m.Name, m.Kind, m.Host, m.Root, m.Configured)
-		}
-		io.WriteString(w, "end\x00")
-		err = w.Flush()
+		return writeMachinePlan(out, nil, targets)
 	default:
 		return 2
 	}
 	if err != nil {
+		return 3
+	}
+	return 0
+}
+
+func writeMachinePlan(out io.Writer, fields []string, targets []auditmachine.Machine) int {
+	w := bufio.NewWriter(out)
+	for _, field := range fields {
+		w.WriteString(field)
+		w.WriteByte(0)
+	}
+	for _, m := range targets {
+		fmt.Fprintf(w, "machine\x00%s\x00%s\x00%s\x00%s\x00%t\x00", m.Name, m.Kind, m.Host, m.Root, m.Configured)
+	}
+	w.WriteString("end\x00")
+	if w.Flush() != nil {
 		return 3
 	}
 	return 0

@@ -1568,6 +1568,73 @@ target_order="$(
 [[ "$target_order" == "local" ]] || fail "--all did not preserve configured machine order"
 pass "--all preserves configured machine order"
 
+# Run the complete argument bridge with an inert executor. Never contact
+# the configured hosts, even if a refusal unexpectedly becomes a success.
+SAFE_AUDIT_CONFIG_DIR="$tmp/config-args" SAFE_AUDIT_DATA_DIR="$tmp/data-args" \
+  SAFE_TEST_AUDIT="$SAFE_AUDIT" WORK="$tmp/args" bash -s <<'SH' || fail "scan command parsing"
+set -euo pipefail
+set -- --version
+source "$SAFE_TEST_AUDIT" >/dev/null
+mkdir -p "$WORK/project"
+cd "$WORK"
+printf '%s\n' '{"machines":{"desk":{"type":"local"},"other":{"type":"ssh","host":"server"}}}' > "$MACHINES_FILE"
+calls=()
+scan_machine() {
+  : > invoked
+  calls+=("$1" "$2" "$3")
+  if [[ "$1" == other ]]; then return 130; fi
+  return 0
+}
+repo_audit_command 2>log
+[[ "${calls[*]}" == "desk . source" ]]
+name=$'name with spaces\n'
+touch "project/$name"
+calls=()
+repo_audit_command --no-cache --pip-requirement="$name" project --filter-private-npm \
+  --allow-missing-tools --result-out "$name" --full 2>log
+[[ "${calls[*]}" == "desk project full" && "$SCAN_RESULT_OUT" == "$name" &&
+   "${SCAN_PIP_REQUIREMENTS[0]}" == "$(pwd -P)/project/$name" &&
+   "$SAFE_AUDIT_SCAN_NO_CACHE$SAFE_AUDIT_ALLOW_MISSING_TOOLS$SCAN_FILTER_PRIVATE_NPM" == 111 ]]
+calls=()
+rc=0
+machine_audit_command --machine desk,other,desk --project --full --deps-only --verbose \
+  --pip-requirement end --pip-requirement=machine 2>log || rc=$?
+[[ "$rc" == 130 && "${calls[*]}" == "desk --full deps other --full deps" &&
+   "${SCAN_PIP_REQUIREMENTS[*]}" == "end machine" && -z "$SCAN_RESULT_OUT" &&
+   "$SAFE_AUDIT_SCAN_NO_CACHE$SAFE_AUDIT_ALLOW_MISSING_TOOLS$SCAN_FILTER_PRIVATE_NPM" == 000 ]]
+grep -qF 'machine-audit: failed other project --full' log
+grep -qF 'verbose: machine-audit targets: desk other desk' log
+rm invoked
+refusal() {
+  local expected="$1"
+  shift
+  if ( "$@" ) >out 2>err; then return 1; fi
+  [[ ! -e invoked && ! -s out ]]
+  grep -qF -- "$expected" err
+}
+refusal 'scan mode flags are mutually exclusive' repo_audit_command --full --full
+refusal 'repo-audit takes a single project path' repo_audit_command . .
+refusal '--pip-requirement file cannot be read' repo_audit_command --pip-requirement missing
+refusal 'unknown machine-audit flag' machine_audit_command --filter-private-npm
+refusal 'cannot be combined with a multi-machine scan' machine_audit_command --all --result-out result
+refusal 'would read as an option' machine_audit_command --machine desk,-bad
+real_core="$CORE_EXE"
+bad_plan() {
+  case "$fault" in
+    silent) cat >/dev/null ;;
+    partial) cat >/dev/null; printf 'repo-audit\0source\0.\0' ;;
+    failed) "$real_core" "$@"; return 3 ;;
+    mode) cat >/dev/null; printf '%s\0' repo-audit bogus . '' 0 0 0 0 machine desk local '' '' true end ;;
+  esac
+}
+CORE_EXE=bad_plan
+for fault in silent partial failed mode; do
+  refusal 'cannot parse repo-audit arguments' repo_audit_command .
+done
+SH
+pass "scan commands preserve literal paths, options, refusal order and interrupted targets"
+
+
 scan_project="$tmp/project path"
 mkdir -p "$scan_project"
 scan_project_output="$(

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe audit repo-audit` and `machine-audit` now parse options and select targets in Go. Project requirement paths retain trailing newlines. Use an existing readable file for each explicit `repo-audit --pip-requirement`.
+
 - `safe audit diff` now applies the recorded UTC offset when comparing host-allow events with the previous inventory. The displayed timestamps stay unchanged.
 - `safe audit` prepares all scan outputs in Go before publishing each file atomically. Use a regular file or a new path for `--result-out`. Symlinks are refused. Local scan scratch is reclaimed when the shell closes its request pipe, even after an abrupt shell exit.
 
