@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `safe audit status`, `safe audit diff` and daily report history selection now run in Go. A failed history read stops the comparison. Directory names containing glob characters no longer interfere with excluding today's files.
 - The dependency cache now tracks every ecosystem marker, including `requirements.lock`. Schema 5 ignores older entries, so the first lookup after upgrading runs a fresh scan. No manual cleanup is needed.
 - `safe audit` checks missing tools and handles setup guidance and partial-audit choices in Go. The default remains skip. `--allow-missing-tools` still applies only to project commands.
 - `safe audit` now reads local and staged `.safe-audit` settings in Go. The tool check and per-project collection use the same ecosystem selection rules. Existing configuration files need no changes.

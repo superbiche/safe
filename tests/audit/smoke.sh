@@ -1770,14 +1770,63 @@ printf '{"components":[]}\n' > "$new"
 touch -d '2026-01-01 00:00:00' "$old"
 touch -d '2026-02-01 00:00:00' "$mid"
 touch -d '2026-03-01 00:00:00' "$new"
-selected="$(
-  SAFE_AUDIT_CONFIG_DIR="$tmp/config-diff" \
-  SAFE_AUDIT_DATA_DIR="$tmp/data-diff" \
-  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
-    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; select_previous_sbom local "$1" "2026-02-15"' _ "$new"
-)"
+history_command() {
+  SAFE_AUDIT_CONFIG_DIR="$tmp/config-diff" SAFE_AUDIT_DATA_DIR="$tmp/data-diff" "$SAFE_AUDIT" "$@"
+}
+history_command diff --machine local --since 2026-02-15 > "$tmp/mid"
+selected=$(sed -n 's/^Previous: //p' "$tmp/mid")
 [[ "$(realpath -m -- "$selected")" == "$(realpath -m -- "$mid")" ]] || fail "diff --since selected wrong previous snapshot"
+history_command diff --since 2026-01-15 > "$tmp/old"
+grep -qF '/2026-01-01-sbom.cdx.json' "$tmp/old" || fail "diff did not look past the newer file"
+history_command diff --since 2025-01-01 > "$tmp/no-history" 2> "$tmp/no-history.err"
+[[ ! -s "$tmp/no-history" ]] && grep -qF 'no previous SBOM at or before --since 2025-01-01' "$tmp/no-history.err" || fail "missing history not reported"
+if history_command diff --since not-a-date > "$tmp/invalid" 2>&1; then fail "invalid date accepted"; fi
+grep -qF 'unsupported --since value' "$tmp/invalid" || fail "missing --since diagnostic"
 pass "diff since previous snapshot"
+
+printf '{"components":[{"name":"a","version":"1"}]}\n' > "$mid"
+printf '{"components":[{"name":"a","version":"2"},{"name":"a","version":"2"}]}\n' > "$new"
+touch -d '2026-02-01' "$mid"
+results="$tmp/data-diff/results/local"
+mkdir -p "$results"
+printf '{}\n' > "$results/2026-02-01-scan.json"
+printf '{"cve_scan":{"findings":[{"id":"id-1"},{"id":"id-1"}]}}\n' > "$results/2026-03-01-scan.json"
+touch -d '2026-02-01' "$results/2026-02-01-scan.json"
+printf '{"timestamp":"2026-03-01T10:00:00+00:00","runner":"npx","package":"pkg","version":"1"}\n' > "$tmp/data-diff/host-allow-log.jsonl"
+history_command diff --machine local,local > "$tmp/pair"
+[[ "$(grep -cF '=== SAFE-AUDIT DIFF - local ===' "$tmp/pair")" == 2 ]] || fail "diff dropped a repeated machine"
+for line in 'Added:    2' 'Removed:  1' 'Changed:  1' '  - a: 1 -> 2' 'New CVEs: 1' '  - id-1' '  - 2026-03-01T10:00:00+00:00 npx pkg@1'; do
+  grep -Fxq -- "$line" "$tmp/pair" || fail "missing diff line: $line"
+done
+history_command status > "$tmp/history-status"
+grep -Fxq 'last scan:      2026-03-01 (local)' "$tmp/history-status" || fail "status missed latest report"
+printf '{' > "$new"
+if history_command diff > "$tmp/broken" 2> "$tmp/broken.err"; then fail "broken SBOM accepted"; fi
+[[ ! -s "$tmp/broken" ]] && grep -qF 'cannot compare audit history' "$tmp/broken.err" || fail "partial diff on malformed input"
+pass "status and diff use daily history and preserve occurrence counts"
+
+SAFE_AUDIT_CONFIG_DIR="$tmp/config-first" SAFE_AUDIT_DATA_DIR="$tmp/data-first" SAFE_TEST_AUDIT="$SAFE_AUDIT" \
+  bash -euc '
+    set -- --version
+    source "$SAFE_TEST_AUDIT" >/dev/null
+    mkdir -p "$DATA_DIR"
+    attempts=0
+    scan_machine() {
+      [[ "$#" == 2 && "$1" == local && "$2" == "/first project" ]] || return 1
+      (( ++attempts == 1 )) || return 1
+    }
+    diff_command --project "/first project" 2>"$DATA_DIR/first.err"
+    [[ $attempts == 1 ]] && grep -qF "no previous SBOM to diff" "$DATA_DIR/first.err" || exit 1
+    scan_machine() { return 130; }
+    rc=0
+    diff_command || rc=$?
+    [[ $rc == 130 ]] || exit 1
+    parse_machine_targets() { MACHINE_TARGETS=(local); }
+    CORE_EXE=/bin/true
+    if (diff_command) 2>/dev/null; then exit 1; fi
+    if (cmd_status) 2>/dev/null; then exit 1; fi
+  ' || fail "first diff, interrupted scan or silent history reader"
+pass "diff requests at most one first scan and propagates interruption"
 
 if command -v osv-scanner >/dev/null 2>&1 && command -v syft >/dev/null 2>&1 && command -v grype >/dev/null 2>&1; then
   bundle="$tmp/scanners.tar.gz"

@@ -78,8 +78,12 @@ fresh and cached reports. `safe-core scan-cache` derives the dependency key,
 checks eligibility and freshness, writes entries atomically and replays
 the stored snapshot. Bash resolves tool paths, passes discovery results and
 private npm mappings to Go, and compares the before and after fingerprints.
-It still runs scanners, selects previous files and publishes the daily
-reports. It also owns timeouts, signals, prompts and the final exit status.
+The Go report builder selects the previous daily result and SBOM,
+excluding today's paths literally. `safe-core audit-history` reads and
+renders `status` and `diff`. Bash parses dates with the same GNU date
+helper as `ioc`, requests a first scan only on an explicit empty history,
+and publishes the daily reports. It still runs scanners and handles
+timeouts, signals, terminal I/O and the final exit status.
 
 The [install lanes](safe-lanes.md) describe which commands use each path.
 The [architecture](../architecture.md) describes the current implementation.

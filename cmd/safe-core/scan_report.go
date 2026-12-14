@@ -90,6 +90,7 @@ func scanReport(args []string, stdout, stderr io.Writer) int {
 	out := fs.String("out", "", "")
 	summaryPath := fs.String("summary", "", "")
 	display := fs.String("display", "", "")
+	history := fs.Bool("history", false, "")
 	previous := fs.String("previous-report", "", "")
 	oldSBOM := fs.String("previous-sbom", "", "")
 	source := fs.String("source", "", "")
@@ -112,6 +113,25 @@ func scanReport(args []string, stdout, stderr io.Writer) int {
 	}
 	if *omitted >= 0 {
 		in.Private = &scanreport.PrivateFilter{Filtered: *filtered, Omitted: *omitted}
+	}
+	if *history {
+		if *previous != "" || !filepath.IsAbs(*display) || !filepath.IsAbs(m.SBOM) {
+			return 2
+		}
+		// During a rolling upgrade old callers still pass both explicit
+		// paths. New callers select the two prior daily files here.
+		var err error
+		*previous, err = scanreport.Prior(*display, scanreport.ReportSuffix)
+		if err != nil {
+			return fail("cannot select previous report")
+		}
+		*oldSBOM, err = scanreport.Prior(m.SBOM, scanreport.SBOMSuffix)
+		if err != nil {
+			return fail("cannot select previous SBOM")
+		}
+		if *previous == "" || *oldSBOM == "" {
+			*previous, *oldSBOM = "", ""
+		}
 	}
 	if *previous != "" {
 		prev.FallbackDate = strings.TrimSuffix(filepath.Base(*previous), "-scan.json")
