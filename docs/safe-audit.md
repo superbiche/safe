@@ -159,6 +159,17 @@ that section.
 
 ## Project And Machine Scans
 
+`repo-audit` takes one local project directory and defaults to `.`.
+For a project on another host, use `machine-audit --project <path>
+--machine <name>`. The project path only needs to exist on that host.
+Only `repo-audit` accepts `--filter-private-npm`.
+
+Both commands use `safe-core audit-command` to parse options and select
+targets before starting work. Supply at most one mode flag, even if the
+two flags are identical. Each option that takes a value consumes the next
+argument literally. Use a separate `--pip-requirement` for each file.
+`--result-out` requires a single target.
+
 Local project scan:
 
 ```bash
@@ -773,7 +784,8 @@ safe audit repo-audit . --full
 
 ### Machine selection and execution
 
-`safe-core audit-machines` reads `~/.config/safe/audit/machines.json`.
+The scan commands and `safe-core audit-machines` use the same reader for
+`~/.config/safe/audit/machines.json`.
 For example, this configuration selects `desk` by default and visits both
 machines in file order with `--all`.
 
@@ -788,7 +800,9 @@ machines in file order with `--all`.
 
 The first local entry is the default name, falling back to `local`.
 An unconfigured name is an SSH destination. A comma-separated list keeps
-its order and repetitions. The command checks all selected hosts before
+its order and repetitions. The last `--machine` list wins. With `--all`,
+the configured list takes precedence over any explicit list.
+The command checks all selected hosts before
 starting work and uses those same settings throughout the run.
 
 Configured machine scan:

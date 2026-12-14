@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -47,6 +49,25 @@ func CheckResult(path string) string {
 		return "writable"
 	default:
 		return "ready"
+	}
+}
+
+// ValidateResult maps preflight failures to the public scan diagnostics.
+func ValidateResult(path string) error {
+	switch CheckResult(path) {
+	case "ready":
+		return nil
+	case "directory":
+		dir, _ := split(path)
+		// Match dirname without changing the meaning of link/../file.
+		if dir = strings.TrimRight(dir, "/"); dir == "" {
+			dir = "/"
+		}
+		return fmt.Errorf("--result-out directory is not writable: %s", dir)
+	case "regular":
+		return fmt.Errorf("--result-out must name a regular file: %s", path)
+	default:
+		return fmt.Errorf("--result-out is not writable: %s", path)
 	}
 }
 
