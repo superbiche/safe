@@ -1095,19 +1095,34 @@ start-up and reaches nothing. The normal paths of `package-audit` are unchanged.
 
 ### Project lane doors: `lane-acceptances` and `lane-revoke`
 
-One command for the project lane, which initialises nothing and writes nothing. `lane-acceptances` (request on stdin: the
-artifacts a decision left outstanding, each with its host and the blocking advisories under its bytes) answers with the
-standing acceptances that apply, by calling the readers of the install gate (local approval and host-allow pin, followed grant,
-followed advisory override, followed install allowance, the `install.auto_allow_tolerate` tolerance) on the store root the caller
-pinned. It gives an authority only for the default registry host (the source the approvals are granted for). It refuses a
-terminal as its input. There is no command that turns a caller's statement into a receipt: the lane records by asking the
-ordinary `package-audit --gate install` about a named root, after a verified publication. `lane-revoke` (request on stdin: exact
-identities with name, version, host, and optional boolean `own_cleared`) is the remove-only operation: it deletes the receipt of
-each identity (default registry source, the version asked) through the function today's audit uses when its evidence supersedes
-one, keeping operator-decision receipts (`WARN_TTY_OVERRIDE`, `GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED`, `WARN_TOLERATED`)
-only when `own_cleared` is true while always removing clean `GO` receipts (which the timeout fallback reads as clean evidence),
-`GO_PENDING_SOCKET`, followed verdicts and unknown verdicts; it never audits, never reaches the network, and can neither create,
-promote nor refresh a receipt; operator approvals are untouched. The ordinary audit is unchanged.
+Both commands require one JSON object on non-terminal stdin. The entire
+batch must parse before any store lookup or removal. Names, versions and
+hosts must be strings without NUL, CR or LF. The installed Go reader also
+rejects duplicate JSON keys, invalid UTF-8 and unpaired Unicode escapes.
+The standalone checkout uses jq when there is no built core, so repeated
+keys follow jq's last-value rule. Empty arrays are valid.
+
+Each entry must supply `name`, `version` and `host`. Order and duplicates
+are preserved.
+
+- `lane-acceptances` reads a `candidates` array. Each entry must include
+  `blocking_advisories`, an array of strings. The command returns the
+  standing acceptances for the artifacts still awaiting a decision. It
+  reads local approvals and host-allow pins, followed grants, followed
+  advisory overrides, followed install allowances and
+  `install.auto_allow_tolerate` from the caller's pinned store. These
+  apply only to the default registry host. The command initialises
+  nothing and writes nothing. After verified publication, the lane uses
+  `package-audit --gate install` on a named root to record evidence.
+- `lane-revoke` reads an `identities` array. The optional `own_cleared`
+  field must be a boolean and defaults to false. The command can only
+  remove records. It uses the audit's receipt removal function for the
+  requested version and default registry source. When `own_cleared` is
+  true, it keeps operator decisions (`WARN_TTY_OVERRIDE`,
+  `GO_SOCKET_DECLINED`, `GO_PENDING_CONFIRMED` and `WARN_TOLERATED`).
+  It always removes matching clean `GO` receipts, `GO_PENDING_SOCKET`,
+  followed verdicts and unknown verdicts. It leaves approvals untouched,
+  runs no audit and makes no network requests.
 
 ### Install gate mode
 

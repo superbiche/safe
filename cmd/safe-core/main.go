@@ -110,6 +110,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return auditDispatch(args[1:], stdin, stdout)
 		case "audit-stores":
 			return auditStores(args[1:], stdout)
+		case "audit-lane-request":
+			return auditLaneRequest(args[1:], stdin, stdout)
 		case "audit-command":
 			return auditCommand(args[1:], stdin, stdout)
 		case "audit-files":

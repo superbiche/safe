@@ -7371,6 +7371,32 @@ scripts_allow_matches_resolved() {
   [[ -n "$entry_version" && "$entry_version" == "$version" ]]
 }
 
+# Called only after record-installed's operator check. Bind the original
+# words, including option-shaped operands, after validating the role plan.
+bind_record_args() {
+  local -a parser=(audit-command record-installed "$MACHINES_FILE") plan=()
+  local pos=1
+  if [[ -x "$CORE_EXE" ]]; then
+    audit_argument_pipe plan parser "$@" && [[ "${plan[0]-}" == record-installed ]] || dispatch_unusable record-installed
+  fi
+  while (( $# )); do
+    if (( ${#plan[@]} )); then
+      [[ -n "$1" && "${plan[pos++]-}" == "$1" ]] || dispatch_unusable record-installed
+    fi
+    case "$1" in
+      --result|--verdict|--source-id) (( $# >= 2 )) || die "$1 requires a value" ;;
+      *) die "unknown record-installed flag: $1" ;;
+    esac
+    case "$1" in
+      --result) result_file="$2" ;;
+      --verdict) verdict="$2" ;;
+      --source-id) source_id="$2" ;;
+    esac
+    shift 2
+  done
+  (( ${#plan[@]} == 0 || pos == ${#plan[@]} )) || dispatch_unusable record-installed
+}
+
 # Plumbing for the install gates (gate-lib, bin/safe): record an install
 # the operator confirmed at the gate into install-known, so the signed
 # export can carry it as a followed install allowance (2026-10-13 ruling).
@@ -7392,14 +7418,7 @@ record_installed_command() {
     return 102
   fi
   local result_file="" verdict="" source_id=""
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --result) [[ $# -lt 2 ]] && die "--result requires a value"; result_file="$2"; shift 2 ;;
-      --verdict) [[ $# -lt 2 ]] && die "--verdict requires a value"; verdict="$2"; shift 2 ;;
-      --source-id) [[ $# -lt 2 ]] && die "--source-id requires a value"; source_id="$2"; shift 2 ;;
-      *) die "unknown record-installed flag: $1" ;;
-    esac
-  done
+  bind_record_args "$@"
   [[ -n "$result_file" && -r "$result_file" ]] || die "record-installed: cannot read result document"
   local want_gate_exit
   case "$verdict" in
@@ -7484,18 +7503,72 @@ record_installed_command() {
 # pinned. There is NO command that turns a caller's statement into a receipt: the lane asks the ordinary audit
 # (`package-audit --gate install`) about a named root, and that audit records or revokes by its own evidence.
 #
+# An unbuilt checkout can still read the lane's JSON requests. Emit the
+# same counted, NUL-delimited rows as the installed Go parser.
+standalone_lane_request() {
+  jq -js --arg verb "$1" '
+    def field: type == "string" and (explode | all(. != 0 and . != 10 and . != 13));
+    def row: type == "object" and (.name | field) and (.version | field) and (.host | field)
+      and (if $verb == "lane-revoke" then (has("own_cleared") | not) or (.own_cleared | type == "boolean")
+           else (.blocking_advisories | type == "array" and all(type == "string")) end);
+    if length != 1 then error("expected one request") else .[0] end
+    | (if $verb == "lane-revoke" then .identities else .candidates end)
+    | if type == "array" and all(row) then
+        $verb, "\u0000", (length | tostring), "\u0000",
+        (.[] | .name, "\u0000", .version, "\u0000", .host, "\u0000",
+          (if $verb == "lane-revoke" then (.own_cleared == true | tostring) else (.blocking_advisories | tojson) end), "\u0000"),
+        "end\u0000"
+      else error("invalid request") end' 2>/dev/null || return 1
+}
+
+# Check the entire response before the handlers can consult or change a
+# store. The last field of each row is an advisory list or a literal bool.
+read_lane_request() {
+  local verb="$1" n i
+  local -n batch="$2"
+  local -a lists=()
+  if [[ -t 0 ]]; then die "$verb: the request is read from stdin; refusing to wait on a terminal"; fi
+  mapfile -d '' -t batch < <(
+    local rc=0
+    if [[ -x "$CORE_EXE" ]]; then
+      "$CORE_EXE" audit-lane-request "$verb" || rc=$?
+    else
+      standalone_lane_request "$verb" || rc=$?
+    fi
+    printf 'rc=%s\0' "$rc"
+  ) || dispatch_unusable "$verb"
+  n=${#batch[@]}
+  if (( n == 1 )) && [[ "${batch[0]}" == rc=1 ]]; then
+    if [[ "$verb" == lane-revoke ]]; then
+      die 'lane-revoke: expected {"identities":[{"name","version","host"}]} on stdin'
+    fi
+    die 'lane-acceptances: expected {"candidates":[{"name","version","host","blocking_advisories":[...]}]} on stdin'
+  fi
+  (( n >= 4 && (n-4)%4 == 0 )) &&
+    [[ "${batch[0]}" == "$verb" && "${batch[1]}" == "$(((n-4)/4))" &&
+       "${batch[n-2]}" == end && "${batch[n-1]}" == rc=0 ]] || dispatch_unusable "$verb"
+  for ((i=2; i<n-2; i+=4)); do
+    [[ "${batch[i]}${batch[i+1]}${batch[i+2]}${batch[i+3]}" != *[$'\r\n']* ]] || dispatch_unusable "$verb"
+    case "$verb:${batch[i+3]}" in
+      lane-revoke:true|lane-revoke:false|lane-acceptances:\[\]) ;;
+      lane-acceptances:\[*\]) lists+=("${batch[i+3]}") ;;
+      *) dispatch_unusable "$verb" ;;
+    esac
+  done
+  if (( ${#lists[@]} )); then
+    printf '%s\n' "${lists[@]}" | jq -Re '
+      if (fromjson | type == "array" and all(type == "string")) then true else error("invalid list") end
+    ' >/dev/null 2>&1 || dispatch_unusable "$verb"
+  fi
+  batch=("${batch[@]:2:n-4}")
+}
+
 #   lane-acceptances < {"candidates":[{"name","version","host","blocking_advisories":[ids]}]}
 #       -> {"schema_version":1,"acceptances":[{kind,name,version,host,advisories,causes}]}
 lane_acceptances_command() {
-  local input candidates out='[]' cand name version host ids eco=npm tol='[]' auto_allow=true cfg
-  if [[ -t 0 ]]; then die "lane-acceptances: the request is read from stdin; refusing to wait on a terminal"; fi
-  input=$(cat 2>/dev/null) || input=""
-  if ! jq -e '(type == "object") and ((.candidates | type) == "array")
-      and ([.candidates[] | (.name | type == "string") and (.version | type == "string") and (.host | type == "string")
-            and ((.blocking_advisories | type) == "array") and ([.blocking_advisories[] | type == "string"] | all)] | all)' \
-      <<<"$input" >/dev/null 2>&1; then
-    die "lane-acceptances: expected {\"candidates\":[{\"name\",\"version\",\"host\",\"blocking_advisories\":[...]}]} on stdin"
-  fi
+  local out='[]' i name version host ids eco=npm tol='[]' auto_allow=true cfg
+  local -a rows=()
+  read_lane_request lane-acceptances rows
   # a followed pin, approval or tolerance is the operator's authority only from the one store (the run directory under the record's configuration root)
   CHECK_EFFECTIVE_SOURCES=""
   cfg="$(trust_store_file config.json)"
@@ -7503,9 +7576,8 @@ lane_acceptances_command() {
     auto_allow=$(jq -r 'if .install.auto_allow == false then "false" else "true" end' "$cfg" 2>/dev/null) || auto_allow=true
     tol=$(jq -c '((.install.auto_allow_tolerate // []) | if type == "array" then map(tostring) else [] end)' "$cfg" 2>/dev/null) || tol='[]'
   fi
-  while IFS= read -r cand; do
-    name=$(jq -r '.name' <<<"$cand"); version=$(jq -r '.version' <<<"$cand"); host=$(jq -r '.host' <<<"$cand")
-    ids=$(jq -c '.blocking_advisories' <<<"$cand")
+  for ((i=0; i<${#rows[@]}; i+=4)); do
+    name="${rows[i]}" version="${rows[i+1]}" host="${rows[i+2]}" ids="${rows[i+3]}"
     [[ -n "$name" && -n "$version" && -n "$host" ]] || continue
     # the approvals and pins read here are bound to the default registry source (implicit-default): an artifact from any other
     # host is never given an authority that was granted for another source
@@ -7539,7 +7611,7 @@ lane_acceptances_command() {
     if [[ "$auto_allow" == "true" && "$tol" != "[]" ]]; then
       out=$(jq -c --arg n "$name" --arg v "$version" --arg h "$host" --argjson c "$tol" '. + [{kind:"local_tolerance",name:$n,version:$v,host:$h,advisories:[],causes:$c}]' <<<"$out")
     fi
-  done < <(jq -c '.candidates[]' <<<"$input")
+  done
   jq -cn --argjson a "$out" '{schema_version: 1, acceptances: $a}'
 }
 
@@ -7559,21 +7631,14 @@ lane_acceptances_command() {
 # Operator approvals (the `.approvals` map) are not receipts and are untouched. No limit on the number of identities.
 #   lane-revoke < {"identities":[{"name","version","host","own_cleared"?}]}  ->  {"revoked":[{"name","version"}]}
 lane_revoke_command() {
-  local input item name version host own_cleared file revoked='[]'
-  if [[ -t 0 ]]; then die "lane-revoke: the request is read from stdin; refusing to wait on a terminal"; fi
-  input=$(cat 2>/dev/null) || input=""
-  if ! jq -e '(type == "object") and ((.identities | type) == "array")
-      and ([.identities[] | (.name | type == "string") and (.version | type == "string") and (.host | type == "string")
-            and ((has("own_cleared") | not) or (.own_cleared | type == "boolean"))] | all)' \
-      <<<"$input" >/dev/null 2>&1; then
-    die "lane-revoke: expected {\"identities\":[{\"name\",\"version\",\"host\"}]} on stdin"
-  fi
+  local i name version host own_cleared file revoked='[]'
+  local -a rows=()
+  read_lane_request lane-revoke rows
   file="$INSTALL_KNOWN_FILE"
   if [[ -f "$file" ]]; then
     local did_revoke
-    while IFS= read -r item; do
-      name=$(jq -r '.name' <<<"$item"); version=$(jq -r '.version' <<<"$item"); host=$(jq -r '.host' <<<"$item")
-      own_cleared=$(jq -r 'if .own_cleared == true then "true" else "false" end' <<<"$item")
+    for ((i=0; i<${#rows[@]}; i+=4)); do
+      name="${rows[i]}" version="${rows[i+1]}" host="${rows[i+2]}" own_cleared="${rows[i+3]}"
       [[ -n "$name" && -n "$version" && "${host,,}" == "registry.npmjs.org" ]] || continue
       did_revoke=0
       if ! { [[ "$own_cleared" == "true" ]] && install_known_is_own_decision npm "$name" "$version" "implicit-default"; } \
@@ -7598,7 +7663,7 @@ lane_revoke_command() {
       if (( did_revoke )); then
         revoked=$(jq -c --arg n "$name" --arg v "$version" '. + [{name: $n, version: $v}]' <<<"$revoked")
       fi
-    done < <(jq -c '.identities[]' <<<"$input")
+    done
   fi
   jq -cn --argjson r "$revoked" '{revoked: $r}'
 }

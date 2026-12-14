@@ -104,6 +104,40 @@ check_private_options() {
 }
 
 
+check_lane_options() {
+  local mode="$1" result_file verdict source_id rc=0
+  local good='{"name":"example","version":"1","host":"registry.npmjs.org"}'
+  local receipt='{"packages":{"npm:example":{"version":"1","source":"implicit-default","verdict":"GO"}}}'
+  local INSTALL_KNOWN_FILE="$SAFE_TEST_ROOT/fixture.json"
+  local -a rows=()
+
+  # Exercise only the binder. The real command must refuse even a syntax
+  # error before touching an input document or calling the argument parser.
+  bind_record_args --result first --verdict -- --source-id end --result $'x\xff\n'
+  [[ "$result_file" == $'x\xff\n' && "$verdict" == -- && "$source_id" == end ]] || fail "$mode record binding"
+  run_cli record-installed --bad </dev/null >"$SAFE_TEST_ROOT/out" 2>"$SAFE_TEST_ROOT/err" || rc=$?
+  [[ $rc == 102 && ! -s "$SAFE_TEST_ROOT/out" ]] &&
+    grep -q 'BLOCKED record-installed' "$SAFE_TEST_ROOT/err" || fail "$mode record precedence"
+  rc=0
+  ( bind_record_args --source-id ) 2>"$SAFE_TEST_ROOT/err" || rc=$?
+  [[ $rc == 1 ]] && grep -q -- '--source-id requires a value' "$SAFE_TEST_ROOT/err" || fail "$mode record syntax"
+
+  [[ $(run_cli lane-acceptances <<<'{"candidates":[]}') == '{"schema_version":1,"acceptances":[]}' ]] || fail "$mode empty batch"
+  [[ $(run_cli lane-revoke <<<'{"identities":[]}') == '{"revoked":[]}' ]] || fail "$mode empty revoke"
+  read_lane_request lane-acceptances rows <<<'{"candidates":[{"name":"end","version":"v","host":"h","blocking_advisories":["a","a"]}]}'
+  [[ ${#rows[@]} == 4 && ${rows[0]} == end && ${rows[3]} == '["a","a"]' ]] || fail "$mode advisory order"
+  read_lane_request lane-revoke rows <<<"{\"identities\":[$good,${good%\}},\"own_cleared\":true}]}"
+  [[ ${#rows[@]} == 8 && ${rows[3]} == false && ${rows[7]} == true ]] || fail "$mode own_cleared"
+  refuses 'lane-acceptances: expected' lane-acceptances <<<'{"candidates":[{"name":"x","host":"h","version":"v","blocking_advisories":[null]}]}'
+  printf '%s\n' "$receipt" >"$INSTALL_KNOWN_FILE"
+  refuses 'lane-revoke: expected' lane-revoke <<<"{\"identities\":[$good,${good%\}},\"own_cleared\":null}]}"
+  refuses 'lane-revoke: expected' lane-revoke <<<"{\"identities\":[$good]} {}"
+  refuses 'lane-revoke: expected' lane-revoke <<<'{"identities":[{"name":"example\n","version":"1","host":"registry.npmjs.org"}]}'
+  refuses 'lane-revoke: expected' lane-revoke <<<'{"identities":[{"name":"ex\u0000ample","version":"1","host":"registry.npmjs.org"}]}'
+  [[ $(cat "$INSTALL_KNOWN_FILE") == "$receipt" ]] || fail "$mode partial revocation"
+}
+
+
 mkdir -p "$SAFE_TEST_ROOT/tmp"
 printf '{"id":"fixture"}\n' >"$SAFE_TEST_ROOT/list"
 for mode in built standalone; do
@@ -124,6 +158,7 @@ for mode in built standalone; do
     [[ $(run_cli lockfile-support) == *"all 0 lockfile formats readable"* ]] || fail "$mode human"
     check_package_options "$mode"
     check_private_options "$mode"
+    check_lane_options "$mode"
     echo "ok - $mode argument handling"
   )
 done
@@ -134,9 +169,22 @@ cat >"$wrapper" <<'STUB'
 #!/usr/bin/env bash
 case "$1" in
   tools-scan) printf '%s\0' "$@"; exit 0 ;;
+  audit-lane-request)
+    cat >/dev/null
+    case "$FAULT" in
+      silent) exit 0 ;;
+      truncated) printf '%s\0' "$2" 1 example 1 registry.npmjs.org false; exit 0 ;;
+      header) printf '%s\0' lane-acceptances 0 end; exit 0 ;;
+      count) printf '%s\0' "$2" 0 example 1 registry.npmjs.org false end; exit 0 ;;
+      invalid) printf '%s\0' "$2" 2 example 1 registry.npmjs.org false other 2 h null end; exit 0 ;;
+      bad-list) printf '%s\0' "$2" 1 example 1 h '[null]' end; exit 0 ;;
+      failed) printf '%s\0' "$2" 1 example 1 registry.npmjs.org false end; exit 3 ;;
+    esac
+    exit 99 ;;
   audit-command)
     cat >/dev/null
     case "$2" in
+      record-installed) role=--result; switch=--verdict ;;
       private-*) role=--gate; switch=-- ;;
       ioc) role=identifier; switch=--update ;;
       package-audit|effective-sources) role=spec; switch=--evidence-only ;;
@@ -182,6 +230,18 @@ for fault in silent truncated short header extra redirected positional failed; d
   done
 done
 echo 'ok - incomplete or redirected bindings stop before the command consumes them'
+for fault in silent truncated header count invalid failed bad-list; do
+  verb=lane-revoke
+  if [[ "$fault" == bad-list ]]; then verb=lane-acceptances; fi
+  rc=0
+  FAULT="$fault" run_cli "$verb" </dev/null >"$SAFE_TEST_ROOT/out" 2>"$SAFE_TEST_ROOT/err" || rc=$?
+  [[ $rc == 3 && ! -s "$SAFE_TEST_ROOT/out" ]] &&
+    grep -Fq 'dispatcher unusable' "$SAFE_TEST_ROOT/err" || fail "$verb accepted $fault"
+done
+rc=0
+( FAULT=redirected bind_record_args --result file ) >"$SAFE_TEST_ROOT/out" 2>"$SAFE_TEST_ROOT/err" || rc=$?
+[[ $rc == 3 && ! -s "$SAFE_TEST_ROOT/out" ]] || fail "record binder accepted redirection"
+echo 'ok - broken lane and record responses stop before store operations'
 run_cli tools-scan --host --publish --out $'x\n' >"$SAFE_TEST_ROOT/args"
 printf '%s\0' tools-scan --cache-dir "$DATA_DIR/tools-scan/sbom" --mise /mock/mise \
   --syft /mock/syft --grype /mock/grype --tool-path "/mock:$SAFE_SYSTEM_PATH" \

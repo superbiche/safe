@@ -27,6 +27,8 @@ func auditCommand(args []string, in io.Reader, out io.Writer) int {
 		parseRoles = func(_ string, words []string) ([]string, error) { return auditcli.ParseIOC(words) }
 	case "package-audit", "effective-sources":
 		parseRoles = auditcli.ParsePackageArgs
+	case "record-installed":
+		parseRoles = auditcli.ParseRecordArgs
 	case "private-npm-project", "private-python-project", "private-go":
 		parseRoles = auditcli.ParsePrivateArgs
 	default:
