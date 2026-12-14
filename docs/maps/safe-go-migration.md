@@ -24,6 +24,13 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+`safe-core run-dispatch` selects the runner kind, startup behavior, command
+and flag boundaries. Bash checks these against the original arguments,
+applies switches in order and invokes a fixed handler. It keeps the child's
+stdin and arguments, the standalone checkout path and all terminal checks.
+`internal/runcli/help.txt` supplies the compiled help. Run
+`scripts/render-run-help` to refresh the standalone copy.
+
 Go now reads the private scan result for all three install paths.
 `safe-core project-scan-verdict` computes the legacy preflight counts,
 checks scanner coverage for projected npm lockfiles and renders the

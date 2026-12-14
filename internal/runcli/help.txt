@@ -1,0 +1,118 @@
+safe run: sandboxed package runner
+
+USAGE
+  safe run [flags] <package>[@<version>] [-- args...]
+  safe run host-allow <subcommand> [...]
+  safe run private-registry <subcommand> [...]
+  safe run block <subcommand> [...]
+  safe run install [-w -n] [--allow-scripts] <pkg>...
+  safe-npx / safe-bunx / safe-uvx / safe-pipx-run  (symlinks)
+  npx / bunx / uvx                                 (after `safe run link`)
+  pipx                                             (not auto-linked; use `safe-pipx-run`)
+
+Runner flags stop at the package. The first -- separates arguments and is
+removed. Use -- before the package to pass a flag-shaped name literally.
+
+FLAGS
+  --strict          Strict sandbox: no network, read-only project mount (default)
+  -w, --write      Allow write access to the project mount
+  -n, --network    Allow network access for the package sandbox
+  -s, --allow-secrets
+                    Allow running when secret-like project files are present
+  --node22          Use node:22 image instead of node:24
+  --node24          Select node:24 explicitly
+  --py312           Use python:3.12 / uv:python3.12 instead of 3.14
+  --py314           Select Python 3.14 explicitly
+  --proxy           Pass host HTTP(S)_PROXY env vars into network-enabled sandbox
+                    (default: blocked)
+  -y, --yes         Skip interactive prompt for unknown packages
+  --force           Override an unknown-package audit-preflight BLOCK, running
+                    the package in the sandbox anyway (operator TTY, logged;
+                    never host exec). Overrides ONLY the audit verdict — the
+                    blocklist and every other refusal stay fail-closed.
+  -h, --help        This message
+  -v, --version     Print version
+
+RUNNER-NATIVE FLAGS (when invoked as npx/bunx/uvx)
+  --no-install, --no    npx/bunx only: run node_modules/.bin/<pkg> (current or
+                        parent dir) or refuse (exit 100); via uvx/pipx it is
+                        refused as unrecognized
+  -q, --quiet, --silent Accepted and dropped
+  anything else         Refused legibly (exit 100) — a flag is never
+                        mistaken for the package name
+
+SUBCOMMANDS
+  help                                        Show this help
+  version                                     Print the runner version
+  private-registry add|remove|list|export|follow|forget-origin [...]
+                                              Manage private registry origins
+  host-allow add <pkg>@<ver>   Add package to host execution allowlist
+  host-allow update <pkg>@<new>
+                                              Update pinned version (prompts)
+  host-allow remove <pkg>                     Remove from allowlist
+  host-allow list                             Show allowlist
+  host-allow review [--json] [--digest] [--no-audit]
+                                              Staleness report: age, usage, and
+                                              whether each pin still needs its
+                                              entry (re-audit); --digest writes
+                                              the report and a rendered copy to
+                                              the audit config dir on every run,
+                                              actionable or not, and safe status
+                                              reports what it found
+  host-allow export [--json]                  Dump this machine's allow set as a
+                                              portable JSON document (for import)
+  host-allow export --sign [--out <dir>]      Sign a fleet export (operator TTY)
+  host-allow follow [--dry-run] [--from <dir>] Follow operator-signed grants (UNION)
+  host-allow follow-signer add|remove <fingerprint>
+                                            Pin/revoke a signing authority (TTY)
+  host-allow import <file> [--dry-run]        Apply a reviewed allow set (TTY);
+                                              re-validates + re-fetches integrity,
+                                              never overwrites a divergent pin;
+                                              --dry-run previews the delta
+  scripts-allow add <pkg>@<x.y.z>              Operator grant (TTY): reviewed
+                                              install scripts for one exact
+                                              identity run on npm -g installs
+                                              (npm >= 12 allow-scripts, strict);
+                                              global ignore-scripts unchanged
+  scripts-allow remove <pkg>                  Revoke scripts grant
+  scripts-allow list                          Show scripts grants
+  one-shot-project add [<dir>…]               Operator (TTY): the lane is off for these npm projects
+  one-shot-project remove [<dir>…|<key>]      Operator (TTY): the lane applies to them again
+  one-shot-project list                       Show them (read-only; 3 = the store cannot be trusted)
+
+  block add <pkg>                             Block a package
+  block remove <pkg>                          Unblock
+  block list                                  Show blocklist
+  block import <url-or-file>                  Import JSON or newline list
+
+  audit [--blocked] [--since 24h]             Show audit log
+  status                                      Show config summary
+
+  link [--force]                              Replace system npx/bunx/uvx with
+                                              safe run (transactional; backs up
+                                              originals). pipx is NOT linked;
+                                              use `safe-pipx-run` instead.
+  unlink                                      Restore originals (verifies the
+                                              current symlink points to safe run)
+
+  install [-w -n] [--allow-scripts] <pkg>...  Run install in sandbox (allows
+                                              postinstall scripts for native bindings)
+
+DECISION TIERS (in order)
+  1. blocked        Refuse, log
+  2. local bin      Bare unversioned name backed by node_modules/.bin in the
+                    current or a parent directory (npx/bunx): run the local
+                    binary directly, no fetch
+  3. host-allow     Execute on host with --ignore-scripts
+  4. sandbox-known  Podman sandbox, no prompt
+  5. unknown        TTY: audit host-side (BLOCK refuses with exit 104, --force
+                    overrides into the sandbox; WARN / audit-infra breakage
+                    continue), then prompt; non-TTY: BLOCK
+
+EXIT CODES (policy refusals; distinguish from 127 = command not found)
+  100  blocked by policy (blocklist, missing gate library, fail-closed audit, unrecognized/unsupported runner-native flags)
+  101  host-allow version pin mismatch
+  102  interactive operator confirmation required (non-TTY refusal)
+  103  invalid package name rejected
+  104  unknown-package audit preflight BLOCK verdict (override: --force)
+  Full agent contract: safe explain

@@ -2066,20 +2066,11 @@ dispatch_run() {
 # ---------------------------------------------------------------------------
 # CLI: argument parsing for runner-style invocation
 # ---------------------------------------------------------------------------
-parse_runner_args() {
-  local positional=()
-  local saw_dashdash=0
-  local package_seen=0
-  while [[ $# -gt 0 ]]; do
-    if [[ "$package_seen" == "1" ]]; then
-      if [[ "$saw_dashdash" == "0" && "$1" == "--" ]]; then
-        saw_dashdash=1; shift; continue
-      fi
-      positional+=("$1"); shift; continue
-    fi
-    if [[ "$saw_dashdash" == "1" ]]; then
-      positional+=("$1"); shift; continue
-    fi
+# Bind only switches present in the caller's prefix. The standalone
+# checkout uses this same vocabulary without a compiled sibling.
+bind_runner_flags() {
+  local argc=$#
+  while (( $# )); do
     case "$1" in
       --strict) SANDBOX_FLAGS_EXPLICIT=1; STRICT_MODE=1; ALLOW_WRITE=0; ALLOW_NETWORK=0; shift ;;
       -w|--write) SANDBOX_FLAGS_EXPLICIT=1; ALLOW_WRITE=1; STRICT_MODE=0; shift ;;
@@ -2095,61 +2086,63 @@ parse_runner_args() {
       # sandbox (never host exec); every other refusal stays fail-closed. A
       # package's own --force is unaffected — it goes after the package name.
       --force)  SANDBOX_FLAGS_EXPLICIT=1; FORCE_AUDIT_OVERRIDE=1; shift ;;
-      --)       saw_dashdash=1; shift ;;
-      -h|--help) show_usage; exit 0 ;;
-      -v|--version) echo "safe run $SAFE_RUN_VERSION"; exit 0 ;;
+      --) shift; run_separated=1; break ;;
+      -h|--help) run_action=help; break ;;
+      -v|--version) run_action=version; break ;;
       --no-install|--no)
-        # npm/bun only. Honored strictly: run the local ./node_modules/.bin
-        # binary or refuse. Modern npx (npm >=7) maps --no-install to
-        # --yes=false but still resolves against the registry.
-        if [[ "$RUNNER_KIND" == "npm" || "$RUNNER_KIND" == "bun" ]]; then
-          NPX_NO_INSTALL=1; shift
-        else
-          refuse_unrecognized_runner_flag "$1"
-        fi
-        ;;
-      -q|--quiet|--silent)
-        # Cosmetic runner flags: accepted and dropped.
-        shift ;;
+        case "$RUNNER_KIND" in
+          npm|bun) NPX_NO_INSTALL=1; shift ;;
+          *) run_action=unknown; break ;;
+        esac ;;
+      -q|--quiet|--silent) shift ;;
       --package|--package=*|-p|-p=*|-c|--call|--call=*|--workspace|--workspace=*|--workspaces|--include-workspace-root)
-        err "BLOCKED: npx flag '$1' is not supported through safe run"
-        err "  it changes what would execute; the shim cannot honor it safely"
-        err "  to run: use the wrapped npm exec, or: safe run <pkg>[@<version>] [-- args...]"
-        err "  agent contract: safe explain"
-        audit_log "$(runner_label_for_kind)" "unknown@unknown" "REJECTED" "$(context_label)" "UNSUPPORTED_RUNNER_FLAG" "flag=$1"
-        exit 100
-        ;;
-      -*)
-        refuse_unrecognized_runner_flag "$1"
-        ;;
-      *)
-        positional+=("$1"); package_seen=1; shift
-        ;;
+        run_action=unsupported; break ;;
+      -*) run_action=unknown; break ;;
+      *) break ;;
     esac
   done
-  if [[ ${#positional[@]} -eq 0 ]]; then
-    show_usage
-    exit 1
+  run_flags=$((argc - $#))
+  if [[ -z "$run_action" ]]; then
+    if (( $# )); then run_action=package; else run_action=missing; fi
   fi
-  RUN_ARGS=("${positional[@]:1}")
-  case "${positional[0]}" in
+}
+
+unsupported_runner_flag() {
+  err "BLOCKED: npx flag '$1' is not supported through safe run"
+  err "  it changes what would execute; the shim cannot honor it safely"
+  err "  to run: use the wrapped npm exec, or: safe run <pkg>[@<version>] [-- args...]"
+  err "  agent contract: safe explain"
+  audit_log "$(runner_label_for_kind)" "unknown@unknown" "REJECTED" "$(context_label)" "UNSUPPORTED_RUNNER_FLAG" "flag=$1"
+  exit 100
+}
+
+handle_runner_invocation() {
+  local package_word=$1 word
+  shift
+  RUN_ARGS=()
+  # Consume only the first separator, wherever it occurred. All other
+  # words after the package belong to the child, even runner switches.
+  for word in "$@"; do
+    if [[ "$word" == -- && "$run_separated" == 0 ]]; then
+      run_separated=1
+    else
+      RUN_ARGS+=("$word")
+    fi
+  done
+  case "$package_word" in
     # Scoped npm specs (@scope/name) legitimately carry a slash and stay on
     # the package lane; every other slash-bearing operand (absolute,
     # dot-relative, plain relative like tools/npm, trailing npm/) and the
     # bare path operands . / .. are command paths, not package names.
     @*) ;;
-    .|..|*/*) refuse_command_path "${positional[0]}" ;;
+    .|..|*/*) refuse_command_path "$package_word" ;;
   esac
-  delegate_gated_tool_if_applicable "${positional[0]}" "${RUN_ARGS[@]+"${RUN_ARGS[@]}"}"
+  delegate_gated_tool_if_applicable "$package_word" "${RUN_ARGS[@]+"${RUN_ARGS[@]}"}"
   if [[ "$ALLOW_NETWORK" != "1" && "$PROXY_PASSTHROUGH" == "1" ]]; then
     printf '%s\n' '[safe run] WARNING: --proxy ignored because network is disabled' >&2
     PROXY_PASSTHROUGH=0
   fi
-  parse_package "${positional[0]}"
-}
-
-handle_runner_invocation() {
-  parse_runner_args "$@"
+  parse_package "$package_word"
   dispatch_run "${RUN_ARGS[@]+"${RUN_ARGS[@]}"}"
 }
 
@@ -5109,18 +5102,22 @@ cmd_install() {
 # ---------------------------------------------------------------------------
 # Usage
 # ---------------------------------------------------------------------------
-show_usage() {
+standalone_usage() {
   cat <<'EOF'
 safe run: sandboxed package runner
 
 USAGE
   safe run [flags] <package>[@<version>] [-- args...]
   safe run host-allow <subcommand> [...]
+  safe run private-registry <subcommand> [...]
   safe run block <subcommand> [...]
   safe run install [-w -n] [--allow-scripts] <pkg>...
   safe-npx / safe-bunx / safe-uvx / safe-pipx-run  (symlinks)
   npx / bunx / uvx                                 (after `safe run link`)
   pipx                                             (not auto-linked; use `safe-pipx-run`)
+
+Runner flags stop at the package. The first -- separates arguments and is
+removed. Use -- before the package to pass a flag-shaped name literally.
 
 FLAGS
   --strict          Strict sandbox: no network, read-only project mount (default)
@@ -5129,7 +5126,9 @@ FLAGS
   -s, --allow-secrets
                     Allow running when secret-like project files are present
   --node22          Use node:22 image instead of node:24
+  --node24          Select node:24 explicitly
   --py312           Use python:3.12 / uv:python3.12 instead of 3.14
+  --py314           Select Python 3.14 explicitly
   --proxy           Pass host HTTP(S)_PROXY env vars into network-enabled sandbox
                     (default: blocked)
   -y, --yes         Skip interactive prompt for unknown packages
@@ -5149,6 +5148,10 @@ RUNNER-NATIVE FLAGS (when invoked as npx/bunx/uvx)
                         mistaken for the package name
 
 SUBCOMMANDS
+  help                                        Show this help
+  version                                     Print the runner version
+  private-registry add|remove|list|export|follow|forget-origin [...]
+                                              Manage private registry origins
   host-allow add <pkg>@<ver>   Add package to host execution allowlist
   host-allow update <pkg>@<new>
                                               Update pinned version (prompts)
@@ -5225,68 +5228,125 @@ EOF
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
+run_dispatch_unusable() {
+  err "BLOCKED — safe-core runner dispatcher unusable; rerun install.sh; details: safe explain"
+  exit 100
+}
+
+# The subprocess sees a private argv pipe, never the program's stdin.
+# Keep the producer status in the frame, including a failure after output.
+read_run_plan() {
+  mapfile -d '' -t run_plan < <(
+    set -o pipefail
+    local entry_name=$1 rc=0
+    shift
+    {
+      if (( $# )); then printf '%s\0' "$@" || exit 1; fi
+      printf 'end\0'
+    } | "$CORE_EXE" run-dispatch "$entry_name" 2>/dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  [[ ${#run_plan[@]} == 8 && ${run_plan[6]} == end && ${run_plan[7]} == rc=0 ]] || run_dispatch_unusable
+}
+
+bind_run_plan() {
+  local entry_name=$1
+  shift
+  local argc=$# startup=init run_action='' run_flags=0
+  # Only an exact safe-run entry may adopt a wrapper name. An option
+  # shaped operand is still a name, never another option.
+  while (( $# )); do
+    case "$1" in
+      --no-init) startup=skip; shift ;;
+      --runner-name)
+        shift
+        if (( $# )); then
+          case "$1" in
+            npx|bunx|uvx) if [[ "$entry_name" == safe-run ]]; then entry_name=$1; fi ;;
+          esac
+          shift
+        fi ;;
+      *) break ;;
+    esac
+  done
+  local prefix=$((argc - $#))
+  detect_runner "$entry_name"
+  if [[ "$entry_name" == safe-run ]]; then
+    if (( $# == 0 )); then
+      run_action=help
+    else
+      case "$1" in
+        host-allow|private-registry|scripts-allow|one-shot-project|block|audit|status|link|unlink|install|help|version)
+          run_action=$1 ;;
+      esac
+    fi
+    # Reports and handlers with their own operator checks must not seed
+    # trust files at startup. Defer is distinct from an explicit probe.
+    if [[ "$startup" == init ]]; then
+      case "$run_action:${2-}" in
+        private-registry:*|one-shot-project:*|host-allow:review|host-allow:export|host-allow:import|host-allow:follow|host-allow:follow-signer)
+          startup=defer ;;
+      esac
+    fi
+  fi
+  if [[ -z "$run_action" ]]; then bind_runner_flags "$@"; fi
+  if (( ${#run_plan[@]} == 0 )); then
+    run_plan=("$RUNNER_KIND" "$startup" "$prefix" "$run_action" "$run_flags" '')
+    return
+  fi
+
+  # Compare counts as strings before using either as a shift. A skewed
+  # parser cannot redirect a command, add a switch or swallow a package.
+  [[ ${run_plan[0]} == "$RUNNER_KIND" && ${run_plan[1]} == "$startup" &&
+     ${run_plan[2]} == "$prefix" && ${run_plan[3]} == "$run_action" &&
+     ${run_plan[4]} == "$run_flags" ]] || run_dispatch_unusable
+  case "$run_action" in
+    help|missing) [[ ${run_plan[5]} == 'safe run: sandboxed package runner'$'\n'*$'\n' ]] || run_dispatch_unusable ;;
+    *) [[ -z ${run_plan[5]} ]] || run_dispatch_unusable ;;
+  esac
+}
+
+run_entry() {
+  local -a run_plan=()
+  local run_separated=0
+  if [[ -x "$CORE_EXE" ]]; then read_run_plan "$@"; fi
+  bind_run_plan "$@"
+  shift
+  shift "${run_plan[2]}"
+  shift "${run_plan[4]}"
+  case "${run_plan[1]}" in
+    init) if [[ "$SAFE_RUN_NO_INIT" != 1 ]]; then ensure_dirs; fi ;;
+    skip) SAFE_RUN_NO_INIT=1 ;;
+    defer) : ;;
+  esac
+
+  case "${run_plan[3]}" in
+    host-allow) shift; cmd_host_allow "$@" ;;
+    private-registry) shift; cmd_private_registry "$@" ;;
+    scripts-allow) shift; cmd_scripts_allow "$@" ;;
+    one-shot-project) shift; cmd_one_shot_project "$@" ;;
+    block) shift; cmd_block "$@" ;;
+    audit) shift; cmd_audit "$@" ;;
+    status) shift; cmd_status "$@" ;;
+    link) shift; cmd_link "$@" ;;
+    unlink) shift; cmd_unlink "$@" ;;
+    install) shift; cmd_install "$@" ;;
+    help|missing)
+      if [[ -n ${run_plan[5]} ]]; then printf '%s' "${run_plan[5]}"; else standalone_usage; fi
+      if [[ ${run_plan[3]} == missing ]]; then exit 1; fi ;;
+    version) echo "safe run $SAFE_RUN_VERSION" ;;
+    unsupported) unsupported_runner_flag "$1" ;;
+    unknown) refuse_unrecognized_runner_flag "$1" ;;
+    package) handle_runner_invocation "$@" ;;
+    *) run_dispatch_unusable ;;
+  esac
+}
+
 main() {
   require_cmd jq
-
   local argv0
   argv0=$(basename "$0")
-  # Two leading arguments are the dispatcher's and the wrappers' (ticket 1682, B3), never the user's: --no-init (a probe must not seed state) and --runner-name NAME. A script
-  # exec'd with `exec -a NAME` still sees its own path as $0 (the kernel hands the interpreter the script path), so the wrapper names the runner out of band; only the three
-  # runner names are honored, and only for a program that was started as safe-run. No variable carries either.
-  while [[ "${1:-}" == --no-init || "${1:-}" == --runner-name ]]; do
-    if [[ "$1" == --no-init ]]; then SAFE_RUN_NO_INIT=1; shift; continue; fi
-    case "${2:-}" in
-      npx|bunx|uvx) [[ "$argv0" == "safe-run" ]] && argv0="$2" ;;
-    esac
-    shift; [[ $# -eq 0 ]] || shift
-  done
-  detect_runner "$argv0"
-  if [[ "$SAFE_RUN_NO_INIT" != "1" ]]; then
-    # host-allow review and export are read-only reports over the trust
-    # surface: on a machine with no run state they must not seed trust files
-    # as a side effect of being asked what that state is. import is exempt too,
-    # but for a different reason — it defers initialization until AFTER its own
-    # operator-TTY gate, so a --dry-run preview and a refused non-TTY apply both
-    # touch nothing.
-    if [[ "$argv0" == "safe-run" && "${1:-}" == "host-allow" \
-          && ( "${2:-}" == "review" || "${2:-}" == "export" || "${2:-}" == "import" \
-            || "${2:-}" == "follow" || "${2:-}" == "follow-signer" ) ]]; then
-      :
-    elif [[ "$argv0" == "safe-run" && "${1:-}" == "one-shot-project" ]]; then
-      # The standing decision is read and written by safe-core alone: `list` creates nothing, a refused change takes no
-      # initialisation, and a successful change creates only what it needs.
-      :
-    elif [[ "$argv0" == "safe-run" && "${1:-}" == "private-registry" ]]; then
-      # Each private-registry write initializes state itself, after its
-      # operator-TTY gate; reports and follow must not seed trust files.
-      :
-    else
-      ensure_dirs
-    fi
-  fi
-
-  if [[ "$argv0" == "safe-run" ]]; then
-    if [[ $# -eq 0 ]]; then
-      show_usage; exit 0
-    fi
-    case "$1" in
-      host-allow) shift; cmd_host_allow "$@" ;;
-      private-registry) shift; cmd_private_registry "$@" ;;
-      scripts-allow) shift; cmd_scripts_allow "$@" ;;
-      one-shot-project) shift; cmd_one_shot_project "$@" ;;
-      block)      shift; cmd_block "$@" ;;
-      audit)      shift; cmd_audit "$@" ;;
-      status)     shift; cmd_status "$@" ;;
-      link)       shift; cmd_link "$@" ;;
-      unlink)     shift; cmd_unlink "$@" ;;
-      install)    shift; cmd_install "$@" ;;
-      help|--help|-h)   show_usage ;;
-      version|--version|-v) echo "safe run $SAFE_RUN_VERSION" ;;
-      *)          handle_runner_invocation "$@" ;;
-    esac
-  else
-    handle_runner_invocation "$@"
-  fi
+  run_entry "$argv0" "$@"
 }
 
 main "$@"

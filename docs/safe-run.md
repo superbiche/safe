@@ -21,6 +21,24 @@ safe-pipx-run
 and `safe run link` can route copies found elsewhere on PATH through
 `safe run`. `pipx` is not auto-linked; use `safe-pipx-run`.
 
+## Commands and runner flags
+
+Only the direct entry treats a leading command name such as `help`, `status`
+or `install` as a management command. Runner symlinks treat these words as
+package names. Use `--help` or `--version` before the package on either entry.
+
+Runner flags apply in order until the package or the first `--`. For example,
+`safe run -w --strict cowsay@1.6.0 -- --help` restores the strict sandbox
+and sends `--help` to cowsay. The runner consumes only the first `--`, even
+when it comes after other package arguments. Further separators reach the
+package unchanged.
+
+An executable `safe-core` beside `safe-run` supplies the dispatch plan.
+If it fails or its reply disagrees with the invocation, the runner exits
+100 before initializing stores or starting a command. Rerun `install.sh`
+to restore matching components. A checkout without a compiled sibling
+retains standalone argument handling and the same help text.
+
 ## Sandbox Defaults
 
 Strict mode is the default:
