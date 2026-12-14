@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Refresh the read-only help available in a checkout without safe-core."""
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+script = root / "bin/safe-audit"
+usage = (root / "internal/auditcli/help.txt").read_bytes()
+if not usage.endswith(b"\n") or b"EOF" in usage.splitlines() or b"\0" in usage:
+    raise SystemExit("invalid audit help text")
+
+before, marker, tail = script.read_bytes().partition(b"standalone_usage() {\n  cat <<'EOF'\n")
+_, end, after = tail.partition(b"\nEOF\n}")
+if not marker or not end:
+    raise SystemExit("standalone usage block missing")
+script.write_bytes(before + marker + usage[:-1] + end + after)

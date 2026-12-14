@@ -40,10 +40,10 @@ _safe_setup() {
 _safe_audit() {
   local -a audit_cmds machine_audit_opts repo_audit_opts package_audit_opts capabilities_opts ioc_opts tools_scan_opts diff_opts
   local subcmd="${words[3]:-}"
-  audit_cmds=(package-audit repo-audit machine-audit tools-scan ioc setup diff status capabilities)
-  machine_audit_opts=(--all --machine --project --verbose --deps-only --full --no-cache --result-out --allow-missing-tools)
-  repo_audit_opts=(--verbose --deps-only --full --no-cache --result-out --allow-missing-tools --filter-private-npm)
-  package_audit_opts=(--ecosystem --json)
+  audit_cmds=(package-audit repo-audit machine-audit tools-scan ioc setup diff status capabilities tools-report lockfile-support help)
+  machine_audit_opts=(--all --machine --project --verbose --deps-only --full --no-cache --result-out --allow-missing-tools --pip-requirement)
+  repo_audit_opts=(--verbose --deps-only --full --no-cache --result-out --allow-missing-tools --pip-requirement --filter-private-npm)
+  package_audit_opts=(--ecosystem --installer --json)
   capabilities_opts=(--json)
   ioc_opts=(--all --machine --list --update --since)
   diff_opts=(--all --machine --since --project)
@@ -52,8 +52,8 @@ _safe_audit() {
   case "$subcmd" in
     machine-audit) _describe -t options 'machine-audit option' machine_audit_opts ;;
     repo-audit) _alternative 'options:option:_describe -t options "repo-audit option" repo_audit_opts' 'projects:project:_files -/' ;;
-    package-audit) _alternative 'options:option:_describe -t options "package-audit option" package_audit_opts' 'packages:package:_message package' ;;
-    capabilities) _describe -t options 'capabilities option' capabilities_opts ;;
+    package-audit|check) _alternative 'options:option:_describe -t options "package-audit option" package_audit_opts' 'packages:package:_message package' ;;
+    capabilities|tools-report|lockfile-support) _describe -t options "$subcmd option" capabilities_opts ;;
     tools-scan) _describe -t options 'tools-scan option' tools_scan_opts ;;
     ioc) _alternative 'options:option:_describe -t options "ioc option" ioc_opts' 'identifiers:identifier:_message "CVE or GHSA ID"' ;;
     setup) _safe_setup ;;
