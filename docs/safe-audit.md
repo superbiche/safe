@@ -1243,10 +1243,16 @@ duplicate keys.
 The default mode requires at least one pair and returns a Bun-shaped
 advisory array. An infrastructure failure exits nonzero with no advisories.
 Only a leading `--evidence` selects the structured mode. It permits an
-empty array and optional `blocklist_names`, limits names to 214 characters
-and versions to 256, and takes a state directory only when `--state-dir`
-and an absolute path immediately follow `--evidence`. Its response has
-the following shape.
+empty array and optional `blocklist_names`. It takes a state directory
+only when `--state-dir` and an absolute path immediately follow `--evidence`.
+
+The evidence reader keeps the original limits from `validate-npm-package-name`
+(`lib/index.js`, 214 characters including the scope) and `node-semver`
+(`MAX_LENGTH` in `internal/constants.js`, 256 characters for the version).
+The original npm 12.2.2 check accepted a 214-character name and refused
+215. Both readers count Unicode code points, as the earlier jq parser did.
+
+The structured response has the following shape.
 
 ```json
 {"schema_version": 1,
