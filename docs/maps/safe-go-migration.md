@@ -67,6 +67,14 @@ original words and assigns values in one shared function. This keeps
 stdin available for batches and preserves the standalone checkout path.
 Operation, gate and installer checks stay in the individual handlers.
 
+`private-npm-project`, `private-python-project` and `private-go` share a
+prefix parser in `internal/auditcli`. Each option consumes one value, even
+when the value is `--`. Only a separator in option position ends parsing.
+The Go reply carries the option names and that separator. A shared Bash
+binder checks them against the original arguments and passes the untouched
+remainder to the existing manager or requirements-file handler. The binder
+also supports standalone checkouts without a built core.
+
 `safe-core scan-discover` walks a local or staged
 tree once. It groups manifests and lockfiles by project, selects files
 for source staging, and composes Syft exclusions. The auditor receives

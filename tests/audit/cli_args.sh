@@ -69,6 +69,40 @@ check_package_options() {
   refuses 'unknown package-audit flag: --bad' check --bad
 }
 
+# Record the original operand bytes and tail before any store lookup.
+private_stores_present() {
+  printf '%s\0' "$gate"
+  case "${FUNCNAME[1]}" in
+    private_npm_project_command)
+      printf '%s\0' "$tool" "$class" "$project_dir" "$CHECK_NPM_USERCONFIG" "$CHECK_NPM_GLOBALCONFIG" "${#manager_argv[@]}" "${manager_argv[@]}" ;;
+    private_go_command) printf '%s\0' "$project_dir" "${#go_argv[@]}" "${go_argv[@]}" ;;
+    private_python_project_command) printf '%s\0' "${#requirement_argv[@]}" "${requirement_argv[@]}" ;;
+    *) fail "unexpected store reader" ;;
+  esac
+  return 1
+}
+
+check_private_options() {
+  local mode="$1" verb out="$SAFE_TEST_ROOT/private"
+  run_cli private-npm-project --tool npm --tool yarn --class -- --gate install --project-dir -work \
+    --npm-userconfig -user --npm-globalconfig '' -- end --gate '' $'x\xff\n' >"$out"
+  printf '%s\0' install yarn -- -work -user '' 4 end --gate '' $'x\xff\n' | cmp - "$out" || fail "$mode npm tail"
+  run_cli private-go --project-dir first --project-dir $'a\n' --gate -- -- -C end -- --tool >"$out"
+  printf '%s\0' -- $'a\n' 4 -C end -- --tool | cmp - "$out" || fail "$mode Go tail"
+  run_cli private-python-project --gate end --gate '' -- '' -- $'file\n' --gate >"$out"
+  printf '%s\0' '' 4 '' -- $'file\n' --gate | cmp - "$out" || fail "$mode Python tail"
+  run_cli private-go >"$out"
+  printf '%s\0' '' . 0 | cmp - "$out" || fail "$mode Go defaults"
+  for verb in private-npm-project private-go private-python-project; do
+    refuses '--gate requires a value' "$verb" --gate
+    refuses "unknown $verb flag: end" "$verb" end
+    refuses "unknown $verb flag: x:--" "$verb" x:--
+  done
+  refuses '--npm-globalconfig requires a value' private-npm-project --npm-globalconfig
+  refuses 'unknown private-go flag: --class' private-go --class x
+  refuses 'unknown private-python-project flag: --project-dir' private-python-project --project-dir work
+}
+
 
 mkdir -p "$SAFE_TEST_ROOT/tmp"
 printf '{"id":"fixture"}\n' >"$SAFE_TEST_ROOT/list"
@@ -89,6 +123,7 @@ for mode in built standalone; do
     [[ $(run_cli lockfile-support --json --json) == '{"ok":true,"formats":[]}' ]] || fail "$mode JSON"
     [[ $(run_cli lockfile-support) == *"all 0 lockfile formats readable"* ]] || fail "$mode human"
     check_package_options "$mode"
+    check_private_options "$mode"
     echo "ok - $mode argument handling"
   )
 done
@@ -102,6 +137,7 @@ case "$1" in
   audit-command)
     cat >/dev/null
     case "$2" in
+      private-*) role=--gate; switch=-- ;;
       ioc) role=identifier; switch=--update ;;
       package-audit|effective-sources) role=spec; switch=--evidence-only ;;
       *) exit 99 ;;
@@ -131,9 +167,14 @@ for fault in silent truncated short header extra redirected positional failed; d
     package_args=(--registry value)
   fi
   FAULT="$fault" refuses 'cannot parse ioc arguments' ioc "$ioc_arg"
-  for verb in package-audit effective-sources; do
+  for verb in package-audit effective-sources private-npm-project private-python-project private-go; do
+    args=("${package_args[@]}")
+    if [[ "$verb" == private-* ]]; then
+      args=(--gate install)
+      if [[ "$fault" == positional ]]; then args=(-- value); fi
+    fi
     rc=0
-    FAULT="$fault" run_cli "$verb" "${package_args[@]}" >"$SAFE_TEST_ROOT/out" 2>"$SAFE_TEST_ROOT/err" || rc=$?
+    FAULT="$fault" run_cli "$verb" "${args[@]}" >"$SAFE_TEST_ROOT/out" 2>"$SAFE_TEST_ROOT/err" || rc=$?
     expected=3
     if [[ "$verb" == package-audit ]]; then expected=30; fi
     [[ "$rc" == "$expected" && ! -s "$SAFE_TEST_ROOT/out" ]] &&

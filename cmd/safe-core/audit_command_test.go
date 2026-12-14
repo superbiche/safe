@@ -16,6 +16,12 @@ func TestAuditCommandCLI(t *testing.T) {
 		rc    int
 		want  string
 	}{
+		{[]string{"private-go", file}, "--project-dir\x00--\x00--\x00-C\x00x\xff\n\x00end\x00", 0, "private-go\x00--project-dir\x00--\x00end\x00"},
+		{[]string{"private-npm-project", file}, "--tool\x00end\x00--class\x00\x00--\x00--unknown\x00end\x00", 0, "private-npm-project\x00--tool\x00--class\x00--\x00end\x00"},
+		{[]string{"private-python-project", file}, "--\x00--gate\x00end\x00", 0, "private-python-project\x00--\x00end\x00"},
+		{[]string{"private-python-project", file}, "--gate\x00end\x00", 1, "error\x00--gate requires a value\x00end\x00"},
+		{[]string{"private-go", file}, "--tool\x00end\x00", 1, "error\x00unknown private-go flag: --tool\x00end\x00"},
+		{[]string{"private-npm-project", file}, "--\x00end", 3, ""},
 		{[]string{"package-audit", file}, "end\x00--registry\x00--evidence-only\x00--json\x00end\x00", 0, "package-audit\x00spec\x00--registry\x00--json\x00end\x00"},
 		{[]string{"package-audit", file}, "--gate\x00end\x00", 1, "error\x00--gate requires a value\x00end\x00"},
 		{[]string{"effective-sources", file}, "pkg\x00--project-dir\x00x\xff\n\x00end\x00", 0, "effective-sources\x00spec\x00--project-dir\x00end\x00"},
