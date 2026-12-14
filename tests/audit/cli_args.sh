@@ -138,6 +138,39 @@ check_lane_options() {
 }
 
 
+# Stop at the CLI handoff. No request in these cases reaches a scanner.
+check_batch_options() (
+  local mode="$1" rc=0 batch_mode dir input
+  new_aux_scratch_dir() { local path; path=$(mktemp -d "$SAFE_TEST_ROOT/tmp/batch.XXXXXXXX"); printf -v "$1" '%s' "$path"; }
+  scanner_batch_evidence_command() { printf '%s\0' "$2"; cat "$1/pkgs.json"; }
+  input='{"packages":[{"name":"b","version":"2"},{"name":"a","version":"1"},{"name":"b","version":"2","extra":1}]}'
+  run_cli scanner-batch --evidence --state-dir $'/x\xff\n' ignored <<<"$input" >"$SAFE_TEST_ROOT/batch"
+  { printf '/x\xff\n\0'; printf '%s\n' '[{"name":"a","version":"1"},{"name":"b","version":"2"}]'; } |
+    cmp - "$SAFE_TEST_ROOT/batch" || fail "$mode batch state or projection"
+  run_cli scanner-batch --evidence --state-dir relative --state-dir /ignored <<<'{"packages":[]}' >"$SAFE_TEST_ROOT/batch"
+  printf '\0[]\n' | cmp - "$SAFE_TEST_ROOT/batch" || fail "$mode relative state"
+  dir=$(mktemp -d "$SAFE_TEST_ROOT/tmp/batch.XXXXXXXX")
+  scanner_batch_parse "$dir" ignored --evidence <<<"$input"
+  [[ "$batch_mode" == verdict ]] && jq -e 'map(.name) == ["a","b"]' "$dir/pkgs.json" >/dev/null || fail "$mode verdict"
+  for input in 'not json' '{"packages":[]}' '{"packages":[null]}' '{"packages":[{"name":"a b","version":"1"}]}'; do
+    rc=0
+    run_cli scanner-batch <<<"$input" >"$SAFE_TEST_ROOT/out" 2>"$SAFE_TEST_ROOT/err" || rc=$?
+    [[ $rc == 2 && ! -s "$SAFE_TEST_ROOT/out" ]] &&
+      grep -Fq 'malformed input' "$SAFE_TEST_ROOT/err" || fail "$mode invalid input"
+  done
+  for input in '{"packages":[]} {}' '{"packages":[],"blocklist_names":[null]}' '{"packages":[{"name":"x","version":"a\tb"}]}'; do
+    rc=0
+    run_cli scanner-batch --evidence <<<"$input" >"$SAFE_TEST_ROOT/out" 2>"$SAFE_TEST_ROOT/err" || rc=$?
+    [[ $rc == 2 && ! -s "$SAFE_TEST_ROOT/out" ]] &&
+      grep -Fq 'malformed input' "$SAFE_TEST_ROOT/err" || fail "$mode invalid evidence"
+  done
+  rc=0
+  jq -nc '{packages:[],blocklist_names:["é"*215]}' | run_cli scanner-batch --evidence >"$SAFE_TEST_ROOT/out" 2>"$SAFE_TEST_ROOT/err" || rc=$?
+  [[ $rc == 2 && ! -s "$SAFE_TEST_ROOT/out" ]] &&
+    grep -Fq 'longer than 214' "$SAFE_TEST_ROOT/err" || fail "$mode evidence limit"
+)
+
+
 mkdir -p "$SAFE_TEST_ROOT/tmp"
 printf '{"id":"fixture"}\n' >"$SAFE_TEST_ROOT/list"
 for mode in built standalone; do
@@ -159,6 +192,7 @@ for mode in built standalone; do
     check_package_options "$mode"
     check_private_options "$mode"
     check_lane_options "$mode"
+    check_batch_options "$mode"
     echo "ok - $mode argument handling"
   )
 done
@@ -184,6 +218,18 @@ case "$1" in
   audit-command)
     cat >/dev/null
     case "$2" in
+      scanner-batch)
+        case "$FAULT" in
+          silent) exit 0 ;;
+          truncated) printf '%s\0' "$2" evidence ok; exit 0 ;;
+          failed) printf '%s\0' "$2" evidence ok end; exit 3 ;;
+          missing) printf '%s\0' "$2" evidence ok end; exit 0 ;;
+          redirected) printf '%s\0' "$2" evidence-state invalid end; exit 0 ;;
+          wrong) printf '%s\0' private-go evidence invalid end; exit 0 ;;
+          extra) printf '%s\0' "$2" evidence invalid extra end; exit 0 ;;
+          status) printf '%s\0' "$2" evidence other end; exit 0 ;;
+        esac
+        exit 99 ;;
       record-installed) role=--result; switch=--verdict ;;
       private-*) role=--gate; switch=-- ;;
       ioc) role=identifier; switch=--update ;;
@@ -242,6 +288,13 @@ rc=0
 ( FAULT=redirected bind_record_args --result file ) >"$SAFE_TEST_ROOT/out" 2>"$SAFE_TEST_ROOT/err" || rc=$?
 [[ $rc == 3 && ! -s "$SAFE_TEST_ROOT/out" ]] || fail "record binder accepted redirection"
 echo 'ok - broken lane and record responses stop before store operations'
+for fault in silent truncated failed missing redirected wrong extra status; do
+  rc=0
+  FAULT="$fault" run_cli scanner-batch --evidence <<<'{"packages":[]}' >"$SAFE_TEST_ROOT/out" 2>"$SAFE_TEST_ROOT/err" || rc=$?
+  [[ $rc == 4 && ! -s "$SAFE_TEST_ROOT/out" ]] &&
+    grep -Fq 'dispatcher unusable' "$SAFE_TEST_ROOT/err" || fail "batch accepted $fault"
+done
+echo 'ok - broken batch plans stop before either handler'
 run_cli tools-scan --host --publish --out $'x\n' >"$SAFE_TEST_ROOT/args"
 printf '%s\0' tools-scan --cache-dir "$DATA_DIR/tools-scan/sbom" --mise /mock/mise \
   --syft /mock/syft --grype /mock/grype --tool-path "/mock:$SAFE_SYSTEM_PATH" \

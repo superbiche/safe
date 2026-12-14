@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Both `scanner-batch` modes now parse a single JSON request in Go and keep the request and sorted name/version pairs in private scratch files. The installed parser rejects duplicate object keys and malformed Unicode. Invalid input exits 2. A failed input transfer or unusable parser exits 4.
 - `safe audit` now parses `record-installed` options in Go after the operator-terminal check. `lane-acceptances` and `lane-revoke` validate one complete JSON request before reading or removing records. Multiple documents and identities containing NUL, CR or LF are refused. The installed parser also rejects repeated JSON keys and malformed Unicode.
 - `safe audit private-npm-project` and `private-python-project` now name the option missing its value and exit 1, matching `private-go`. All three commands parse their options in Go and preserve the arguments after `--` verbatim.
 - Go now validates the seven leading `safe audit` options, renders `capabilities` and initializes the audit stores. Concurrent starts publish complete default files without replacing existing configuration or updating the history timestamp. A dangling link or a non-regular file in place of either seed stops initialization.

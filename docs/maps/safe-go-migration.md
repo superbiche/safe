@@ -83,6 +83,13 @@ The shell checks the full batch before calling the existing store functions.
 The Go parser has no access to the stores. A checkout without a built core
 keeps a jq reader for these two commands.
 
+`safe-core audit-command scanner-batch` reads the arguments over the
+existing pipe and the JSON request from a private file. The two batch
+modes share a Go parser and the same sorted, deduplicated package list.
+Bash checks the returned mode against the original arguments, supplies
+the optional state directory and owns scratch cleanup. The standalone
+checkout keeps one jq input parser for both modes.
+
 `safe-core scan-discover` walks a local or staged
 tree once. It groups manifests and lockfiles by project, selects files
 for source staging, and composes Syft exclusions. The auditor receives
