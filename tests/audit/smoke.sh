@@ -1357,7 +1357,7 @@ missing_default_output="$(
       set -- --version
       source "$SAFE_TEST_AUDIT" >/dev/null
       is_tty() { return 0; }
-    read_prompt_answer() { IFS= read -r line && printf "%s" "$line"; }
+      read_prompt_answer() { IFS= read -r line && printf "%s" "$line"; }
       setup_machine() { printf "unexpected setup\n"; return 1; }
       tool_cache_set local "{\"osv-scanner\":null,\"grype\":null,\"syft\":null,\"govulncheck\":null,\"cargo-audit\":null,\"pip-audit\":null,\"socket\":null}"
       ! printf "\n" | confirm_scan_with_missing_tools local "/tmp/example project"
@@ -1377,7 +1377,7 @@ partial_choice_output="$(
       set -- --version
       source "$SAFE_TEST_AUDIT" >/dev/null
       is_tty() { return 0; }
-    read_prompt_answer() { IFS= read -r line && printf "%s" "$line"; }
+      read_prompt_answer() { IFS= read -r line && printf "%s" "$line"; }
       setup_machine() { printf "unexpected setup\n"; return 1; }
       tool_cache_set local "{\"osv-scanner\":null,\"grype\":null,\"syft\":null,\"govulncheck\":null,\"cargo-audit\":null,\"pip-audit\":null,\"socket\":null}"
       printf "y\n" | confirm_scan_with_missing_tools local

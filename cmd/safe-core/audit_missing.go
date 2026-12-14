@@ -16,22 +16,30 @@ func auditMissing(args []string, in io.Reader, out io.Writer) int {
 	if len(args) == 0 {
 		return 2
 	}
+	switch args[0] {
+	case "answer":
+		if len(args) != 1 {
+			return 2
+		}
+	case "core", "project", "setup", "recheck":
+		if len(args) != 3 || (args[1] != "tty" && args[1] != "batch") || (args[2] != "0" && args[2] != "1") {
+			return 2
+		}
+	default:
+		return 2
+	}
 	f, ok := toolFields(in)
 	if !ok || len(f) == 0 || f[0] == "" || strings.ContainsAny(f[0], "\r\n") {
 		return 3
 	}
 	var g auditmachine.Guidance
-	switch args[0] {
-	case "answer":
-		if len(args) != 1 || len(f) != 2 {
+	if args[0] == "answer" {
+		if len(f) != 2 {
 			return 3
 		}
 		g = auditmachine.ScanAnswer(f[0], f[1])
-	case "core", "project", "setup", "recheck":
-		if len(args) != 3 || (args[1] != "tty" && args[1] != "batch") || (args[2] != "0" && args[2] != "1") {
-			return 2
-		}
-		if len(f) < 3 || f[1] == "" {
+	} else {
+		if len(f) < 3 || f[1] == "" || strings.ContainsAny(f[1], "\r\n") || strings.ContainsAny(f[2], "\r\n") {
 			return 3
 		}
 		for _, name := range f[3:] {
@@ -48,8 +56,6 @@ func auditMissing(args []string, in io.Reader, out io.Writer) int {
 			}
 			g = check.Guidance(f[3:])
 		}
-	default:
-		return 2
 	}
 	fields := []string{g.Action, g.Output, g.Info, g.Prompt}
 	fields = append(fields, g.Warnings...)
