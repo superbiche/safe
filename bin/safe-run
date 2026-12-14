@@ -4555,27 +4555,8 @@ cmd_one_shot_project_change() {
 # ---------------------------------------------------------------------------
 # Subcommands: block
 # ---------------------------------------------------------------------------
-cmd_block() {
-  local sub="${1:-list}"
-  shift || true
-  case "$sub" in
-    add)        cmd_block_add "$@" ;;
-    remove|rm)  cmd_block_remove "$@" ;;
-    list|ls|"") cmd_block_list ;;
-    import)     cmd_block_import "$@" ;;
-    *)          die "unknown block subcommand: $sub" ;;
-  esac
-}
-
 cmd_block_add() {
-  local pkg="${1:-}"
-  shift || true
-  [[ -z "$pkg" ]] && die "usage: safe run block add <pkg>"
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      *) die "unknown flag: $1" ;;
-    esac
-  done
+  local pkg="$1"
   pkg=$(normalize_block_package_name_or_die "$pkg")
   local tmp; tmp=$(stage_beside "$BLOCKED_FILE")
   jq --arg p "$pkg" --arg d "$(date -I)" '
@@ -4585,8 +4566,7 @@ cmd_block_add() {
 }
 
 cmd_block_remove() {
-  local pkg="${1:-}"
-  [[ -z "$pkg" ]] && die "usage: safe run block remove <pkg>"
+  local pkg="$1"
   pkg=$(resolve_package_key_in_file "$BLOCKED_FILE" "$pkg")
   local tmp; tmp=$(stage_beside "$BLOCKED_FILE")
   jq --arg p "$pkg" 'del(.packages[$p])' "$BLOCKED_FILE" > "$tmp"
@@ -4601,9 +4581,7 @@ cmd_block_list() {
 }
 
 cmd_block_import() {
-  local source="${1:-}"
-  [[ -z "$source" ]] && die "usage: safe run block import <url-or-file>"
-  local body
+  local source="$1" body
   if [[ -f "$source" ]]; then
     body=$(cat "$source")
   else
@@ -4669,14 +4647,7 @@ cmd_block_import() {
 # Subcommands: audit, status
 # ---------------------------------------------------------------------------
 cmd_audit() {
-  local filter_blocked=0 since=""
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --blocked) filter_blocked=1; shift ;;
-      --since)   since="$2"; shift 2 ;;
-      *) die "unknown flag: $1" ;;
-    esac
-  done
+  local filter_blocked=$1 since=$2
   [[ -f "$AUDIT_LOG" ]] || { echo "no audit log yet"; return 0; }
   local awk_filter='1'
   if [[ "$filter_blocked" == "1" ]]; then
@@ -4949,13 +4920,6 @@ _link_repair_stale_runners() {
 }
 
 cmd_link() {
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --force) FORCE_LINK=1; shift ;;
-      *) die "unknown flag: $1" ;;
-    esac
-  done
-
   local target_script
   target_script="$SAFE_ROOT_BIN/safe-run"
   [[ -x "$target_script" ]] || die "safe run compatibility binary not installed at $target_script. Run install.sh first."
@@ -5243,16 +5207,68 @@ read_run_plan() {
     {
       if (( $# )); then printf '%s\0' "$@" || exit 1; fi
       printf 'end\0'
-    } | "$CORE_EXE" run-dispatch "$entry_name" 2>/dev/null || rc=$?
+    } | "$CORE_EXE" run-dispatch --commands "$entry_name" 2>/dev/null || rc=$?
     printf 'rc=%s\0' "$rc"
   )
   [[ ${#run_plan[@]} == 8 && ${run_plan[6]} == end && ${run_plan[7]} == rc=0 ]] || run_dispatch_unusable
 }
 
+# Match the operation against the original words before initialization.
+# Bind values here, never from a reply. This also supplies the standalone
+# plan. Defer ordinary syntax diagnostics until after the usual startup.
+bind_run_management() {
+  local verb=$1
+  shift
+  case "$verb" in
+    block)
+      run_value=${2-}
+      case "${1:-list}" in
+        list|ls) operation=block-list ;;
+        add)
+          operation=block-add
+          if [[ -z "$run_value" ]]; then
+            run_usage="usage: safe run block add <pkg>"
+          elif (( $# > 2 )); then
+            run_usage="unknown flag: $3"
+          fi ;;
+        remove|rm)
+          operation=block-remove
+          if [[ -z "$run_value" ]]; then run_usage="usage: safe run block remove <pkg>"; fi ;;
+        import)
+          operation=block-import
+          if [[ -z "$run_value" ]]; then run_usage="usage: safe run block import <url-or-file>"; fi ;;
+        *) run_usage="unknown block subcommand: $1" ;;
+      esac ;;
+    audit)
+      local filter=all since_pos=0 argc=$#
+      while (( $# )); do
+        case "$1" in
+          --blocked) filter=blocked; shift ;;
+          --since)
+            if (( $# < 2 )); then run_usage="--since requires a value"; break; fi
+            run_value=$2
+            shift 2
+            since_pos=$((argc - $#)) ;;
+          *) run_usage="unknown flag: $1"; break ;;
+        esac
+      done
+      operation="audit:$filter:$since_pos" ;;
+    link)
+      operation=link
+      while (( $# )); do
+        if [[ "$1" != --force ]]; then run_usage="unknown flag: $1"; break; fi
+        operation=link-force
+        shift
+      done ;;
+    status|unlink) operation=$verb ;;
+  esac
+  if [[ -n "$run_usage" ]]; then operation=invalid; fi
+}
+
 bind_run_plan() {
   local entry_name=$1
   shift
-  local argc=$# startup=init run_action='' run_flags=0
+  local argc=$# startup=init run_action='' run_flags=0 operation=''
   # Only an exact safe-run entry may adopt a wrapper name. An option
   # shaped operand is still a name, never another option.
   while (( $# )); do
@@ -5289,9 +5305,12 @@ bind_run_plan() {
       esac
     fi
   fi
-  if [[ -z "$run_action" ]]; then bind_runner_flags "$@"; fi
+  case "$run_action" in
+    '') bind_runner_flags "$@" ;;
+    block|audit|status|link|unlink) bind_run_management "$@" ;;
+  esac
   if (( ${#run_plan[@]} == 0 )); then
-    run_plan=("$RUNNER_KIND" "$startup" "$prefix" "$run_action" "$run_flags" '')
+    run_plan=("$RUNNER_KIND" "$startup" "$prefix" "$run_action" "$run_flags" "$operation")
     return
   fi
 
@@ -5302,13 +5321,13 @@ bind_run_plan() {
      ${run_plan[4]} == "$run_flags" ]] || run_dispatch_unusable
   case "$run_action" in
     help|missing) [[ ${run_plan[5]} == 'safe run: sandboxed package runner'$'\n'*$'\n' ]] || run_dispatch_unusable ;;
-    *) [[ -z ${run_plan[5]} ]] || run_dispatch_unusable ;;
+    *) [[ ${run_plan[5]} == "$operation" ]] || run_dispatch_unusable ;;
   esac
 }
 
 run_entry() {
   local -a run_plan=()
-  local run_separated=0
+  local run_separated=0 run_value='' run_usage=''
   if [[ -x "$CORE_EXE" ]]; then read_run_plan "$@"; fi
   bind_run_plan "$@"
   shift
@@ -5325,11 +5344,21 @@ run_entry() {
     private-registry) shift; cmd_private_registry "$@" ;;
     scripts-allow) shift; cmd_scripts_allow "$@" ;;
     one-shot-project) shift; cmd_one_shot_project "$@" ;;
-    block) shift; cmd_block "$@" ;;
-    audit) shift; cmd_audit "$@" ;;
-    status) shift; cmd_status "$@" ;;
-    link) shift; cmd_link "$@" ;;
-    unlink) shift; cmd_unlink "$@" ;;
+    block|audit|status|link|unlink)
+      case "${run_plan[5]}" in
+        invalid) die "$run_usage" ;;
+        block-add) cmd_block_add "$run_value" ;;
+        block-remove) cmd_block_remove "$run_value" ;;
+        block-import) cmd_block_import "$run_value" ;;
+        block-list) cmd_block_list ;;
+        audit:all:*) cmd_audit 0 "$run_value" ;;
+        audit:blocked:*) cmd_audit 1 "$run_value" ;;
+        status) cmd_status ;;
+        link) cmd_link ;;
+        link-force) FORCE_LINK=1; cmd_link ;;
+        unlink) cmd_unlink ;;
+        *) run_dispatch_unusable ;;
+      esac ;;
     install) shift; cmd_install "$@" ;;
     help|missing)
       if [[ -n ${run_plan[5]} ]]; then printf '%s' "${run_plan[5]}"; else standalone_usage; fi
