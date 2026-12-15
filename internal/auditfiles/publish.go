@@ -77,11 +77,10 @@ type staged struct {
 	name, temp string
 }
 
-func (s *staged) close() {
+func (s *staged) discard() {
 	if s.temp != "" && s.intact() {
 		_ = s.root.Remove(s.temp)
 	}
-	_ = s.root.Close()
 }
 
 func (s *staged) intact() bool {
@@ -123,6 +122,19 @@ func (s *staged) prepare(ctx context.Context, source string, prepared *staged) e
 	if err != nil || !before.Mode().IsRegular() || before.Size() == 0 {
 		return os.ErrInvalid
 	}
+	return s.write(func(out *os.File) error {
+		n, err := io.Copy(out, io.LimitReader(cancelReader{ctx, in}, before.Size()+1))
+		if err == nil {
+			after, statErr := in.Stat()
+			if statErr != nil || n != before.Size() || after.Size() != n || !before.ModTime().Equal(after.ModTime()) {
+				err = errors.New("audit artifact changed during publication")
+			}
+		}
+		return err
+	})
+}
+
+func (s *staged) write(fill func(*os.File) error) error {
 	temp := ".safe-publish." + rand.Text()
 	out, err := s.root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -135,13 +147,7 @@ func (s *staged) prepare(ctx context.Context, source string, prepared *staged) e
 		return err
 	}
 	s.temp = temp
-	n, err := io.Copy(out, io.LimitReader(cancelReader{ctx, in}, before.Size()+1))
-	if err == nil {
-		after, statErr := in.Stat()
-		if statErr != nil || n != before.Size() || after.Size() != n || !before.ModTime().Equal(after.ModTime()) {
-			err = errors.New("audit artifact changed during publication")
-		}
-	}
+	err = fill(out)
 	if err == nil {
 		err = out.Sync()
 	}
@@ -163,9 +169,8 @@ func (r cancelReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 
-// Serialize just the daily rename sequence on the machine's SBOM directory.
-// A cache replay publishes only a caller copy and never takes this lock.
-func lockDaily(ctx context.Context, root *os.Root) (*os.File, error) {
+// Serialize writers on the directory itself, without a separate lock file.
+func lockDirectory(ctx context.Context, root *os.Root) (*os.File, error) {
 	dir, err := root.Open(".")
 	if err != nil {
 		return nil, err
@@ -204,7 +209,8 @@ func Publish(ctx context.Context, docs []Document) (int, error) {
 			return i, err
 		}
 		s := &staged{root: root, name: name}
-		defer s.close()
+		defer s.root.Close()
+		defer s.discard()
 		s.dir, err = root.Stat(".")
 		if err != nil {
 			return i, err
@@ -224,12 +230,16 @@ func Publish(ctx context.Context, docs []Document) (int, error) {
 		files = append(files, s)
 	}
 	if len(files) > 1 {
-		lock, err := lockDaily(ctx, files[0].root)
+		lock, err := lockDirectory(ctx, files[0].root)
 		if err != nil {
 			return 0, err
 		}
 		defer lock.Close()
 	}
+	return commit(ctx, files)
+}
+
+func commit(ctx context.Context, files []*staged) (int, error) {
 	for i, s := range files {
 		if !s.intact() {
 			return i, os.ErrInvalid

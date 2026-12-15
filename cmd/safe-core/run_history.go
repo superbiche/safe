@@ -15,6 +15,8 @@ func runHistory(args []string, in io.Reader, out io.Writer) int {
 		return 2
 	}
 	switch args[0] {
+	case "review", "drop":
+		return runReview(args, in, out)
 	case "since":
 		if len(args) != 1 {
 			return 2

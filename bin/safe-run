@@ -4231,7 +4231,7 @@ host_allow_review_probe() {
 }
 
 host_allow_review_usage() {
-  # Observed usage for one entry; sets REVIEW_TIMES_USED, REVIEW_LAST_USED.
+  # Standalone usage for one entry; sets REVIEW_TIMES_USED, REVIEW_LAST_USED.
   # Executions come from the host-allow execution log (canonical, one JSON
   # line per exec); install-gate overrides come from the audit log (`GATE`
   # tier, `HOST_ALLOW_OVERRIDE`, `ALLOWED_VIA_FOLLOWED_GRANT` or
@@ -4280,7 +4280,7 @@ host_allow_review_usage() {
   fi
 }
 
-# The report's summary shape, defined once. The review computes it after
+# The standalone report summary. The review computes it after
 # probing and `host-allow remove` recomputes it after dropping an entry from
 # the digest; a second copy would drift the day a status is added. Applied to
 # an ARRAY of entries.
@@ -4294,7 +4294,7 @@ HOST_ALLOW_SUMMARY_JQ='{
        never_used: [.[] | select(.never_used)] | length}'
 
 host_allow_digest_render_md() {
-  # The rendered half of the digest, from the same report JSON status reads.
+  # Standalone rendering from the same report JSON status reads.
   # Shared by --digest and by the removal hook, so the two never diverge.
   local report_json="$1"
   jq -r '
@@ -4386,7 +4386,54 @@ host_allow_review_write_digest() {
   fi
 }
 
+# A digest update is best effort after removal. A stale or broken reporter
+# cannot undo the grant removal or turn it into a failed command.
 host_allow_digest_drop_entry() {
+  local pkg=$1
+  [[ -f "$HOST_ALLOW_DIGEST_JSON" ]] || return 0
+  if [[ ! -x "$CORE_EXE" ]]; then
+    standalone_digest_drop_entry "$pkg"
+    return
+  fi
+  local -a words=("$pkg") reply=()
+  if run_report_frame reply words drop "$HOST_ALLOW_DIGEST_DIR" &&
+     [[ ${reply[0]} == drop && ${reply[3]} == rc=0 ]]; then
+    case ${reply[1]} in
+      unchanged) return 0 ;;
+      dropped) info "digest: dropped $pkg and recomputed counts"; return 0 ;;
+    esac
+  fi
+  info "digest: could not drop $pkg; the digest is stale until: safe run host-allow review --digest"
+  return 0
+}
+
+render_run_review() {
+  local mode=$1 dir=$2 count
+  local -a reply=()
+  run_report_frame reply review_words review "$HOST_ALLOW_LOG_FILE" "$AUDIT_LOG" "$mode" "$dir" ||
+    run_dispatch_unusable
+  case $mode in
+    json) [[ ${reply[1]} == '{'$'\n'*$'\n}'$'\n' ]] || run_dispatch_unusable ;;
+    human) [[ ${reply[1]} == 'ENTRY '*$'\n' ]] || run_dispatch_unusable ;;
+  esac
+  if [[ -z "$dir" ]]; then
+    [[ ${reply[0]} == review && ${reply[3]} == rc=0 ]] || run_dispatch_unusable
+  elif [[ ${reply[0]} == failed && ${reply[3]} == rc=4 ]]; then
+    printf '%s' "${reply[1]}"
+    err "digest: cannot publish $HOST_ALLOW_DIGEST_JSON and $HOST_ALLOW_DIGEST_MD; check the directory and retry"
+    return 1
+  else
+    [[ ${reply[3]} == rc=0 && ${reply[0]} =~ ^written:(0|[1-9][0-9]*)$ ]] || run_dispatch_unusable
+    count=${BASH_REMATCH[1]}
+  fi
+  printf '%s' "${reply[1]}"
+  if [[ -n "$dir" ]]; then
+    if [[ $count == 0 ]]; then count=nothing; fi
+    info "digest: $count actionable; wrote $HOST_ALLOW_DIGEST_JSON and $HOST_ALLOW_DIGEST_MD"
+  fi
+}
+
+standalone_digest_drop_entry() {
   # A handled decision stops being reported. Mechanical only — the entry is
   # dropped and the counts recomputed, with no re-audit and no network, so a
   # removal never depends on audit infrastructure being up. The digest is a
@@ -4452,14 +4499,19 @@ cmd_host_allow_review() {
   local json_mode=0 digest_mode=0 no_audit=0
   bind_trust_options host-allow:review "$@"
 
-  # An unreadable trust file is a legible error, not an empty report that
-  # would read as "no entries to review".
-  if [[ -f "$HOST_ALLOW_FILE" ]] && ! jq -e '.packages | type == "object"' "$HOST_ALLOW_FILE" >/dev/null 2>&1; then
-    die "host-allow file is unreadable or malformed: $HOST_ALLOW_FILE"
+  # Validate and enumerate a single snapshot. Never publish an empty
+  # digest because an asynchronous producer failed halfway through a read.
+  local snapshot='' entries_tmp='' report_json now_epoch
+  local -a review_words=('')
+  if [[ -e "$HOST_ALLOW_FILE" || -L "$HOST_ALLOW_FILE" ]]; then
+    if [[ ! -f "$HOST_ALLOW_FILE" ]] || ! snapshot=$(jq -cs '
+      if length == 1 and (.[0].packages | type == "object")
+      then .[0].packages | to_entries[] else error("invalid store") end
+    ' "$HOST_ALLOW_FILE" 2>/dev/null); then
+      die "host-allow file is unreadable or malformed: $HOST_ALLOW_FILE"
+    fi
   fi
-
-  local entries_tmp report_json now_epoch
-  entries_tmp=$(safe_scratch_ensure; mktemp)
+  if [[ ! -x "$CORE_EXE" ]]; then entries_tmp=$(safe_scratch_ensure; mktemp); fi
   now_epoch=$(date +%s)
 
   local entry name version ecosystem added age_days added_epoch malformed
@@ -4482,7 +4534,7 @@ cmd_host_allow_review() {
       age_days=$(( (now_epoch - added_epoch) / 86400 ))
     fi
 
-    host_allow_review_usage "$name"
+    if [[ -n $entries_tmp ]]; then host_allow_review_usage "$name"; fi
     if (( malformed )); then
       REVIEW_STATUS="unknown"
       REVIEW_AUDIT_EXIT=-1
@@ -4497,6 +4549,12 @@ cmd_host_allow_review() {
       host_allow_review_probe "$name" "$version" "$ecosystem"
     fi
 
+    if [[ -z $entries_tmp ]]; then
+      review_words+=("$name" "$version" "$ecosystem" "$added" "$age_days" "$REVIEW_STATUS"
+        "$REVIEW_AUDIT_EXIT" "$REVIEW_AUDIT_VERDICT" "$REVIEW_WARN_CAUSES")
+      continue
+    fi
+
     jq -cn \
       --arg name "$name" --arg version "$version" --arg ecosystem "$ecosystem" \
       --arg added "$added" --argjson age_days "$age_days" \
@@ -4508,8 +4566,16 @@ cmd_host_allow_review() {
         last_used:(if $last_used == "" then null else $last_used end),
         never_used:($times_used == 0), status:$status,
         audit:{exit:$audit_exit, verdict:$audit_verdict, warn_causes:$warn_causes}}' >> "$entries_tmp"
-  done < <(jq -c '.packages | to_entries[]' "$HOST_ALLOW_FILE" 2>/dev/null)
+  done <<<"$snapshot"
 
+  if [[ -z $entries_tmp ]]; then
+    local mode=human dir=''
+    if (( json_mode )); then mode=json; fi
+    if (( digest_mode )); then dir=$HOST_ALLOW_DIGEST_DIR; fi
+    review_words[0]=$(now_iso) || run_dispatch_unusable
+    render_run_review "$mode" "$dir"
+    return
+  fi
   report_json=$(jq -sc --arg generated "$(now_iso)" '
     {generated:$generated, entries:.,
      summary:'"$HOST_ALLOW_SUMMARY_JQ"'}' "$entries_tmp")
@@ -4802,9 +4868,9 @@ cmd_block_import() {
 # ---------------------------------------------------------------------------
 # Subcommands: audit, status
 # ---------------------------------------------------------------------------
-# Since and status use small, complete replies. Neither may consume the
+# Since, status and review use complete replies. Neither may consume the
 # caller's stdin. The log itself is streamed separately.
-read_run_report() {
+run_report_frame() {
   local -n report=$1 inputs=$2
   shift 2
   mapfile -d '' -t report < <(
@@ -4813,7 +4879,12 @@ read_run_report() {
     printf '%s\0' "${inputs[@]}" end | "$CORE_EXE" run-history "$@" 2>/dev/null || rc=$?
     printf 'rc=%s\0' "$rc"
   )
-  [[ ${#report[@]} == 4 && ${report[2]} == end && ${report[3]} == rc=0 ]] || run_dispatch_unusable
+  [[ ${#report[@]} == 4 && ${report[2]} == end ]]
+}
+
+read_run_report() {
+  local -n result_frame=$1
+  run_report_frame "$@" && [[ ${result_frame[3]} == rc=0 ]] || run_dispatch_unusable
 }
 
 # GNU date owns the host calendar (including DST) in both layouts.
