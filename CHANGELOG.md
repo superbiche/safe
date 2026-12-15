@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The installed `safe run` reads and renders `host-allow list`, `scripts-allow list` and `block list` in Go. Both layouts stop without printing a partial table on unreadable or malformed stores. The Go reader also rejects duplicate JSON keys and invalid UTF-8.
 - The installed `safe run host-allow review` reads each usage log once after probing, computes the summary and renders reports in Go. It uses safe's RFC 3339 timestamps for last use. Digest writers now serialize updates and stage both files before replacing either. Non-regular and symlink destinations are refused. An invalid or multi-document host-allow store stops the review before publication.
 - `safe run audit --since 24h` now accepts compact durations and compares timestamps by instant, including the cutoff second across UTC offsets. A time filter skips malformed timestamps. The installed runner reads the log and renders `status` in Go. Broken links, non-regular files and malformed stores or review digests show an error marker on read, including duplicate JSON keys with the Go reader.
 - `safe run` initializes missing stores without overwriting concurrent writes. The installed runner reads configuration and validates sandbox limits in Go. It refuses malformed or duplicate-key configuration on use. Both modes interpret integer limits as decimal and fall back on overflow.

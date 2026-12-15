@@ -100,15 +100,10 @@ var tsv = strings.NewReplacer("\\", "\\\\", "\n", "\\n", "\r", "\\r", "\t", "\\t
 func (r Review) Human() string {
 	var b strings.Builder
 	row := func(fields ...string) {
-		widths := []int{40, 6, 6, 5, 26}
-		for i, s := range fields {
-			s = tsv.Replace(s)
-			b.WriteString(s)
-			if i < len(widths) {
-				b.WriteString(strings.Repeat(" ", max(0, widths[i]-len(s))+1))
-			}
+		for i := range fields {
+			fields[i] = tsv.Replace(fields[i])
 		}
-		b.WriteByte('\n')
+		tableRow(&b, []int{40, 6, 6, 5, 26}, fields...)
 	}
 	row("ENTRY", "ECO", "AGE", "USES", "LAST USED", "STATUS")
 	for _, e := range r.Entries {

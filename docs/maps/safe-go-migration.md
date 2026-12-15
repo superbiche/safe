@@ -63,6 +63,12 @@ Bash asks GNU date for the cutoff and runs the existing Podman and runner
 probes. Only the observations cross the status pipe. Without a compiled
 sibling, the checkout uses awk for the log and jq for stored counts.
 
+`run-history list` reads one host-allow, scripts-allow or block store and
+renders the complete table in file order. The shell checks the reply kind,
+header and exit status before printing. The standalone runner keeps its
+jq and awk projection. Grant lookups and store mutations do not use this
+display path.
+
 For `host-allow review`, Bash takes one store snapshot, computes age with
 GNU date and runs the existing probes and classification. It sends those
 rows over the private argument pipe. `run-history review` joins usage in

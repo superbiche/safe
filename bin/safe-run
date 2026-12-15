@@ -4143,15 +4143,89 @@ cmd_host_allow_update() {
   host_allow_auto_export
 }
 
-cmd_host_allow_list() {
-  load_trust_store_json "$HOST_ALLOW_FILE" | \
-    jq -r '.packages | to_entries[] |
-    "\(.key)@\(.value.version)\t\(.value.ecosystem // "npm")\t\(.value.added)\t\(if .value.block_override then "[BLOCK override: " + (.value.block_override.advisories | join(", ")) + "]" else "" end)"' | \
-    awk -F'\t' 'BEGIN{printf "%-40s %-8s %-12s %s\n","PACKAGE","ECO","ADDED","NOTES"}
-                {printf "%-40s %-8s %-12s %s\n",$1,$2,$3,$4}'
-  printf '\nnote: host-allow tier ONLY applies to npm/npx (uses --ignore-scripts).\n'
-  printf '      bunx/uvx/pipx invocations of these packages still go through the sandbox.\n'
+# Standalone checkout. Buffer the entire projection so an invalid later
+# entry cannot leave a plausible prefix of a list on stdout.
+standalone_list_rows() {
+  local kind=$1 file=$2
+  if [[ ! -e "$file" && ! -L "$file" ]]; then
+    # Bash also reports absence below an unsearchable directory. Under
+    # --no-init several directories may genuinely not exist yet.
+    local parent=${file%/*}
+    while [[ $parent == */* && ! -e "$parent" && ! -L "$parent" ]]; do
+      parent=${parent%/*}
+    done
+    [[ -d "${parent:-/}" && -x "${parent:-/}" ]] || return 1
+    [[ "$kind" != block ]] || return 2
+    return 0
+  fi
+  [[ -f "$file" ]] || return 1
+  jq -sr --arg kind "$kind" '
+    def text: if . == null then "null" elif type == "string" then . else error("invalid text") end;
+    def notes:
+      if .block_override then
+        .block_override.advisories |
+        if type == "array" and all(.[]; type == "string")
+        then "[BLOCK override: " + join(", ") + "]" else error("invalid override") end
+      else "" end;
+    def scripts:
+      if .scripts == null then "unreviewed(fetch failed)"
+      elif (.scripts|type) == "object" then (.scripts|keys|join(","))
+      else error("invalid scripts") end;
+    if length != 1 or (.[0].packages|type) != "object" then error("invalid store") end |
+    .[0].packages | to_entries[] | .key as $name | .value |
+    if type != "object" then error("invalid entry") end |
+    (.added|text) as $added |
+    if $kind == "block" then [$name, $added]
+    elif $kind == "host-allow" then [$name+"@"+(.version|text), ((.ecosystem // "npm")|text), $added, notes]
+    else [$name+"@"+(.version|text), $added, scripts] end |
+    if any(.[]; explode | any(. == 0 or . == 9 or . == 10 or . == 13))
+    then error("invalid column") else join("\t") end
+  ' "$file" 2>/dev/null || return 1
 }
+
+run_store_list() {
+  local kind=$1 file=$2 header body rc=0
+  local -a words=("$file") reply=()
+  case $kind in
+    host-allow) printf -v header '%-40s %-8s %-12s %s\n' PACKAGE ECO ADDED NOTES ;;
+    scripts-allow) printf -v header '%-40s %-12s %s\n' PACKAGE ADDED SCRIPTS ;;
+    block) printf -v header '%-40s %s\n' PACKAGE ADDED ;;
+  esac
+  if [[ -x "$CORE_EXE" ]]; then
+    read_run_report reply words list "$kind"
+    if [[ ${reply[0]} == "list:$kind" && ${reply[1]} == "$header"* && ${reply[1]} == *$'\n' ]]; then
+      printf '%s' "${reply[1]}"
+      return
+    fi
+    [[ -z ${reply[1]} ]] || run_dispatch_unusable
+    if [[ ${reply[0]} == "unreadable:$kind" ]]; then rc=1
+    elif [[ $kind == block && ${reply[0]} == missing:block ]]; then rc=2
+    else run_dispatch_unusable
+    fi
+  else
+    body=$(set -o pipefail; standalone_list_rows "$kind" "$file" |
+      awk -F'\t' -v kind="$kind" '
+        kind == "host-allow" {printf "%-40s %-8s %-12s %s\n",$1,$2,$3,$4; next}
+        kind == "scripts-allow" {printf "%-40s %-12s %s\n",$1,$2,($3==""?"none":$3); next}
+        {printf "%-40s %s\n",$1,$2}') || rc=$?
+  fi
+  if (( rc != 0 )); then
+    err "cannot read $kind list; check $file"
+    exit "$rc"
+  fi
+  printf '%s' "$header"
+  if [[ -n "$body" ]]; then printf '%s\n' "$body"; fi
+  case $kind in
+    host-allow)
+      printf '\nnote: host-allow tier ONLY applies to npm/npx (uses --ignore-scripts).\n'
+      printf '      bunx/uvx/pipx invocations of these packages still go through the sandbox.\n' ;;
+    scripts-allow)
+      printf '\nnote: grants apply to npm global installs in gated shells (npm >= 12 allow-scripts, strict).\n'
+      printf '      the global ignore-scripts default never changes.\n' ;;
+  esac
+}
+
+cmd_host_allow_list() { run_store_list host-allow "$HOST_ALLOW_FILE"; }
 
 # ---------------------------------------------------------------------------
 # Subcommands: host-allow review (read-only staleness report)
@@ -4709,15 +4783,7 @@ cmd_scripts_allow_remove() {
   info "removed scripts grant for $pkg"
 }
 
-cmd_scripts_allow_list() {
-  load_trust_store_json "$SCRIPTS_ALLOW_FILE" | \
-    jq -r '.packages | to_entries[] |
-    "\(.key)@\(.value.version)\t\(.value.added)\t\(if .value.scripts == null then "unreviewed(fetch failed)" else ((.value.scripts | keys | join(",")) // "none") end)"' | \
-    awk -F'\t' 'BEGIN{printf "%-40s %-12s %s\n","PACKAGE","ADDED","SCRIPTS"}
-                {printf "%-40s %-12s %s\n",$1,$2,($3==""?"none":$3)}'
-  printf '\nnote: grants apply to npm global installs in gated shells (npm >= 12 allow-scripts, strict).\n'
-  printf '      the global ignore-scripts default never changes.\n'
-}
+cmd_scripts_allow_list() { run_store_list scripts-allow "$SCRIPTS_ALLOW_FILE"; }
 
 # ---------------------------------------------------------------------------
 # Subcommands: one-shot-project
@@ -4796,11 +4862,7 @@ cmd_block_remove() {
   info "unblocked $pkg"
 }
 
-cmd_block_list() {
-  jq -r '.packages | to_entries[] | "\(.key)\t\(.value.added)"' "$BLOCKED_FILE" | \
-    awk -F'\t' 'BEGIN{printf "%-40s %s\n","PACKAGE","ADDED"}
-                {printf "%-40s %s\n",$1,$2}'
-}
+cmd_block_list() { run_store_list block "$BLOCKED_FILE"; }
 
 cmd_block_import() {
   local source="$1" body

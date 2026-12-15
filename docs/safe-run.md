@@ -58,6 +58,14 @@ for secret-like files even with a boolean `warn_env_files: false`.
 
 ### Management arguments
 
+- `host-allow list`, `scripts-allow list` and `block list` print entries in
+  store order. The scripts column sorts script names and never prints their
+  commands. With `--no-init`, missing grant files give empty lists and a
+  missing block file exits 2. A broken link, a non-regular file, an invalid
+  store or a displayed field containing a tab, line break or NUL stops the
+  list with exit 1 and no partial table. The installed reader also rejects
+  duplicate JSON keys and invalid UTF-8. A standalone checkout uses jq's
+  decoding conventions. Listing never changes a grant or block.
 - `block` defaults to `list`. The aliases `ls` and `rm` select `list` and
   `remove`. The `add` command requires exactly one package. The `remove`
   and `import` commands use their first operand.
