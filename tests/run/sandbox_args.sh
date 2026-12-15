@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Capture the arguments before any package or container can run.
+set -euo pipefail
+
+# SAFE_TEST_ISOLATION_MARKER: use only the suite's layout.
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
+safe_test_setup_isolation
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+. "$ROOT/tests/lib/safe-core.sh"
+safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/core"
+layout=$(safe_test_default_layout "$ROOT")
+set -- --no-init --version
+source "$layout/safe-run" >/dev/null
+# Mirror the executable entry locale when sourcing the runner.
+export LC_ALL=C
+work="$SAFE_TEST_ROOT/tmp"
+cd "$work"
+CONFIG_FILE=$work/config.json
+printf '%s\n' '{"sandbox":{"pids_limit":64,"memory":"512M","cpus":"0.5","ulimit_nofile":128,"timeout_seconds":60}}' >"$CONFIG_FILE"
+printf '%s\n' '{"engines":{"node":"^22.0.0"}}' >package.json
+fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
+audit_log() { :; }
+delegate_gated_tool_if_applicable() { :; }
+podman_available() { return 0; }
+ensure_image() { echo "$1" >"$work/image"; }
+safe_podman() { printf '%s\0' "$@"; return "${podman_rc:-0}"; }
+# Stop normal runs at the first consumer of the validated identity.
+in_blocked() { printf '%s\0' "$1" "$PKG_VERSION" "$PKG_VERSION_USER_SPECIFIED"; exit 0; }
+invoke() {
+  local want=$1 rc=0
+  shift
+  rm -f "$work/image"
+  ( run_entry safe-run --no-init "$@" ) </dev/null >"$work/out" 2>"$work/err" || rc=$?
+  [[ $rc == "$want" ]] || { cat "$work/err" >&2; fail "expected $want, got $rc for $*"; }
+}
+expect() {
+  printf '%s\0' "$@" >"$work/want"
+  cmp -s "$work/want" "$work/out" || fail "unexpected arguments for $1"
+}
+base=(--cap-drop=ALL --security-opt=no-new-privileges --read-only
+      --tmpfs /tmp:rw,size=512m --tmpfs /root:rw,size=256m
+      --pids-limit=64 --memory=512m --cpus=0.5 --ulimit nofile=128:128 --timeout=60)
+for mode in built standalone; do
+  CORE_EXE="$layout/safe-core"
+  if [[ $mode == standalone ]]; then CORE_EXE="$layout/no-core"; fi
+  invoke 0 install -w First@1.2.3 -s --proxy -n --strict @Org/Second@2.0.0
+  expect run --rm --network=none "${base[@]}" --http-proxy=false -v "$PWD:/work:Z,ro" -w /work \
+    -e HOME=/root "$NODE_IMAGE_ALT" sh -c 'npm install --ignore-scripts first@1.2.3 @org/second@2.0.0 '
+  grep -q 'proxy ignored' "$work/err"
+  [[ $(<"$work/image") == "$NODE_IMAGE_ALT" ]] || fail image
+  podman_rc=17 invoke 17 install A@1.0.0 --allow-scripts --write --network --proxy A@1.0.0
+  expect run --rm "${base[@]}" -v "$PWD:/work:Z,rw" -w /work -e HOME=/root "$NODE_IMAGE_ALT" \
+    sh -c 'npm install  a@1.0.0 a@1.0.0 '
+  invoke 1 install --proxy
+  grep -q 'usage: safe run install' "$work/err"
+  for word in -- '' @scope/ 'a@' 'bad name' 'x%20' 'K'; do
+    invoke 1 install a@1.0.0 "$word"
+    [[ ! -e "$work/image" && ! -s "$work/out" ]] || fail refusal
+  done
+  invoke 0 --runner-name bunx '@Org/Pkg@v@x'
+  expect @org/pkg v@x 1
+  invoke 0 --runner-name uvx $' \tPy_Pkg @1.2.3\xff\n'
+  expect Py_Pkg $'1.2.3\xff\n' 1
+  invoke 103 --runner-name uvx bad-
+  grep -q 'invalid package name' "$work/err"
+  (
+    sanitize_memory_limit() { printf 512m; return 1; }
+    invoke 100 install test@1.2.3
+    [[ ! -e "$work/image" && ! -s "$work/out" ]] || fail 'partial limit'
+  )
+  echo "ok - $mode install switches, sandbox arguments and package identity"
+done
+
+# Intercept only the requested phase. Every other phase uses the real core.
+cat >"$work/skew" <<'PY'
+#!/usr/bin/env python3
+import os, subprocess, sys
+p = subprocess.run([os.environ['REAL_CORE'], *sys.argv[1:]], stdout=subprocess.PIPE)
+data = p.stdout
+if sys.argv[2] == os.environ['PHASE']:
+    fault = os.environ['FAULT']
+    if fault == 'late':
+        sys.stdout.buffer.write(data)
+        sys.exit(3)
+    if fault == 'silent':
+        sys.exit(0)
+    fields = data.split(b'\0')
+    if fault == 'short':
+        del fields[-3]
+    elif fault == 'extra':
+        fields.insert(-2, b'x')
+    else:
+        pos, value = fault.split('=', 1)
+        fields[int(pos)] = value.encode()
+    data = b'\0'.join(fields)
+sys.stdout.buffer.write(data)
+sys.exit(p.returncode)
+PY
+chmod +x "$work/skew"
+export REAL_CORE="$layout/safe-core" FAULT PHASE
+CORE_EXE=$work/skew
+for PHASE in --install --package --sandbox; do
+  case $PHASE in
+    --install) faults=(2=1 4=1 5=1 6=1 7=1 8=bare 9=other) ;;
+    --package) faults=(1=uv 2=bare 3=other) ;;
+    --sandbox) faults=(2=npm 3=rw 4=other 5=other 12=other) ;;
+  esac
+  for FAULT in silent short extra late "${faults[@]}"; do
+    if [[ $PHASE == --package ]]; then invoke 100 A@1.0.0
+    else invoke 100 install A@1.0.0; fi
+    [[ ! -e "$work/image" && ! -s "$work/out" ]] || fail "$PHASE $FAULT"
+    grep -q 'dispatcher unusable' "$work/err"
+  done
+done
+echo 'ok - broken or inconsistent plans stop before image or package use'

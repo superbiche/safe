@@ -40,6 +40,15 @@ existing parsing point, preserving the order of terminal checks and
 diagnostics. The reply contains option roles only. Bash verifies each
 role against the original arguments and binds the caller's own values.
 
+`run-dispatch --install` parses the entire install in one pass. It returns
+the final switches and one name and version role per operand. Ordinary
+runner invocations use `--package` after delegation and path checks.
+`--sandbox` selects the image role, mount mode and common Podman arguments
+for both paths. Bash checks these plans against the original inputs and
+keeps config reads, resource limit validation, image references, the
+original versions and child execution. The standalone path uses the same
+checks to construct its own arguments.
+
 Go now reads the private scan result for all three install paths.
 `safe-core project-scan-verdict` computes the legacy preflight counts,
 checks scanner coverage for projected npm lockfiles and renders the

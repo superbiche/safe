@@ -1479,8 +1479,8 @@ Common sandbox settings include:
     "pids_limit": 256,
     "memory": "2g",
     "cpus": "2",
-    "nofile": "1024:1024",
-    "timeout": 300
+    "ulimit_nofile": "1024:1024",
+    "timeout_seconds": 300
   }
 }
 ```

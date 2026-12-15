@@ -770,6 +770,22 @@ safe run install --write --network native-addon@1.0.0
 Persistent package-manager commands typed directly in zsh are still covered by
 the install wrappers.
 
+Unlike the runner flags before a command, `install` switches can appear
+between packages. They apply to the whole install in the order given.
+`--strict` resets write and network access. It leaves `--allow-scripts` and
+`--allow-secrets` unchanged. The runner warns and ignores `--proxy` if
+network access is still off after the last switch. Other words, including
+`--`, are checked as package specs.
+
+The runner trims surrounding ASCII whitespace from names and lowercases
+npm and Bun names. Python names retain their case. Explicit versions stay
+attached to the original operand. Before starting Podman the shell checks
+the image choice, work mount mode and every common argument returned by
+`safe-core`. A missing or inconsistent plan from an executable core stops
+the command with exit 100. Resource limits are checked before the local
+image lookup, so an invalid setting can produce a warning even when the
+image is missing.
+
 ## Arguments of the gate
 
 `safe run --no-init <command>` skips first-run initialisation (a read-only report must not create
