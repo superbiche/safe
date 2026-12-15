@@ -54,3 +54,27 @@ func TestRunDispatchCommands(t *testing.T) {
 		t.Fatal("old caller received management body")
 	}
 }
+
+func TestRunDispatchTrust(t *testing.T) {
+	for _, tc := range []struct {
+		mode, key, in string
+		rc            int
+		want          string
+	}{
+		{"--commands", "safe-run", "host-allow\x00add\x00x\x00end\x00", 0, "npm\x00init\x000\x00host-allow\x000\x00\x00end\x00"},
+		{"--trust", "safe-run", "host-allow\x00add\x00x\x00--bad\x00end\x00", 0, "npm\x00init\x000\x00host-allow\x000\x00add\x00end\x00"},
+		{"--trust", "safe-run", "private-registry\x00ls\x00--json\x00end\x00", 0, "npm\x00defer\x000\x00private-registry\x000\x00list-json\x00end\x00"},
+		{"--options", "host-allow:export", "--sign\x00--out\x00end\x00end\x00", 0, "host-allow:export\x00ok\x00--sign\x00--out\x00end\x00"},
+		{"--options", "host-allow:add", "--ecosystem=secret\x00--accept-block\x00end\x00", 0, "host-allow:add\x00ok\x00--ecosystem=\x00--accept-block\x00end\x00"},
+		{"--options", "private-registry:add", "--namespace\x00a\xff\n\x00--namespace\x00b\x00end\x00", 0, "private-registry:add\x00ok\x00--namespace\x00--namespace\x00end\x00"},
+		{"--options", "host-allow:import", "--dry-run\x00end\x00", 0, "host-allow:import\x00invalid\x00end\x00"},
+		{"--options", "host-allow:review", "--digest\x00end", 3, ""},
+		{"--options", "unknown", "end\x00", 2, ""},
+	} {
+		var out, diag strings.Builder
+		rc := run([]string{"run-dispatch", tc.mode, tc.key}, strings.NewReader(tc.in), &out, &diag)
+		if rc != tc.rc || out.String() != tc.want || diag.Len() != 0 {
+			t.Errorf("%s %s: %d %q %q", tc.mode, tc.key, rc, out.String(), diag.String())
+		}
+	}
+}

@@ -19,7 +19,7 @@ func TestEntry(t *testing.T) {
 		{"safe-run", []string{"--runner-name"}, Plan{Kind: "npm", Startup: "init", Action: "help", Prefix: 1}},
 		{"safe-run", []string{"--runner-name", "pipx", "version"}, Plan{Kind: "npm", Startup: "init", Action: "version", Prefix: 2}},
 		{"safe-run", []string{"--runner-name", "npx", "host-allow", "review"}, Plan{Kind: "npm", Startup: "init", Action: "package", Prefix: 2}},
-		{"safe-run", []string{"--no-init", "private-registry"}, Plan{Kind: "npm", Startup: "skip", Action: "private-registry", Prefix: 1}},
+		{"safe-run", []string{"--no-init", "private-registry"}, Plan{Kind: "npm", Startup: "skip", Action: "private-registry", Prefix: 1, Operation: "list"}},
 		{"safe-pipx-run", []string{"--runner-name", "npx", "--no"}, Plan{Kind: "pipx", Startup: "init", Action: "unknown", Prefix: 2}},
 		{"uvx-bunx-pipx", nil, Plan{Kind: "pipx", Startup: "init", Action: "missing"}},
 		{"safe-bunx", []string{"--no", "--no-init"}, Plan{Kind: "bun", Startup: "init", Action: "unknown", Flags: 1}},

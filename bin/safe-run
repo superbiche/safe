@@ -2347,29 +2347,168 @@ write_host_allow_entry_locked() (
   return 0
 )
 
-cmd_host_allow() {
-  local sub="${1:-list}"
-  shift || true
+# Keep operands in the original argv. In particular, one-shot paths are
+# opaque even when they start with a dash. Only the core's store command
+# interprets them. Syntax errors still surface after the usual startup.
+bind_trust_command() {
+  local family=$1 sub=${2:-list} first=${3-}
   case "$sub" in
-    add)    cmd_host_allow_add "$@" ;;
-    remove|rm) cmd_host_allow_remove "$@" ;;
-    update) cmd_host_allow_update "$@" ;;
-    review) cmd_host_allow_review "$@" ;;
-    export) cmd_host_allow_export "$@" ;;
-    import) cmd_host_allow_import "$@" ;;
-    follow)
-      # One follow covers both signed statements a fleet origin publishes:
-      # the host-allow grants and the private-registry trust.
+    ls) sub=list ;;
+    rm) sub=remove ;;
+  esac
+  operation=$sub
+  case "$family:$sub" in
+    host-allow:list|scripts-allow:list|one-shot-project:list|one-shot-project:add|one-shot-project:remove|\
+    host-allow:review|host-allow:export|host-allow:import|host-allow:follow|private-registry:export|private-registry:follow) ;;
+    private-registry:list)
+      if [[ "$first" == --json ]]; then operation=list-json; fi ;;
+    private-registry:add)
+      if [[ -z "$first" || "$first" == -* ]]; then operation=usage; fi ;;
+    host-allow:add|host-allow:update|host-allow:remove|scripts-allow:add|scripts-allow:remove|\
+    private-registry:remove|private-registry:forget-origin)
+      if [[ -z "$first" ]]; then operation=usage; fi ;;
+    host-allow:follow-signer)
+      if [[ $# != 4 || ( "$first" != add && "$first" != remove ) ]]; then operation=usage; fi ;;
+    *) operation=unknown ;;
+  esac
+}
+
+trust_usage() {
+  case "$1" in
+    host-allow:add) die "usage: safe run host-allow add <pkg>@<version> [--ecosystem <eco>] [--accept-block]" ;;
+    host-allow:follow-signer) die "usage: safe run host-allow follow-signer add|remove <primary-key-fingerprint>" ;;
+    host-allow:remove) die "usage: safe run host-allow remove <pkg>" ;;
+    host-allow:update) die "usage: safe run host-allow update <pkg>@<new-version>" ;;
+    private-registry:add) die 'usage: safe run private-registry add <id> --ecosystem npm|go|python --origin <https-url> --namespace <ns> [--namespace <ns>]... [--owner <owner>]' ;;
+    private-registry:forget-origin) die "usage: safe run private-registry forget-origin <host>" ;;
+    private-registry:remove) die "usage: safe run private-registry remove <id>" ;;
+    scripts-allow:add) die "usage: safe run scripts-allow add <pkg>@<x.y.z>" ;;
+    scripts-allow:remove) die "usage: safe run scripts-allow remove <pkg>" ;;
+    *) run_dispatch_unusable ;;
+  esac
+}
+
+cmd_run_trust() {
+  local family=$1 op=$2 sub=${3:-list}
+  shift 2
+  if (( $# )); then shift; fi
+  if [[ "$family" == one-shot-project ]]; then
+    [[ "$SAFE_ROOT_HOME" == /* ]] || die "the home of the roots record is not an absolute path: the operator's store cannot be located"
+  fi
+  if [[ "$op" == usage ]]; then
+    [[ "$sub" != rm ]] || sub=remove
+    trust_usage "$family:$sub"
+  fi
+  case "$family:$op" in
+    host-allow:add) cmd_host_allow_add "$@" ;;
+    host-allow:remove) cmd_host_allow_remove "$@" ;;
+    host-allow:update) cmd_host_allow_update "$@" ;;
+    host-allow:review) cmd_host_allow_review "$@" ;;
+    host-allow:export) cmd_host_allow_export "$@" ;;
+    host-allow:import) cmd_host_allow_import "$@" ;;
+    host-allow:follow)
+      # One follow covers both statements. Attempt both even on failure,
+      # preserving the host result when both fail.
       local follow_rc=0 private_follow_rc=0
       cmd_host_allow_follow "$@" || follow_rc=$?
       cmd_private_registry_follow "$@" || private_follow_rc=$?
       (( follow_rc == 0 )) || return "$follow_rc"
-      return "$private_follow_rc"
-      ;;
-    follow-signer) cmd_host_allow_follow_signer "$@" ;;
-    list|ls|"") cmd_host_allow_list ;;
-    *)      die "unknown host-allow subcommand: $sub" ;;
+      return "$private_follow_rc" ;;
+    host-allow:follow-signer) cmd_host_allow_follow_signer "$@" ;;
+    host-allow:list) cmd_host_allow_list ;;
+    private-registry:add) cmd_private_registry_add "$@" ;;
+    private-registry:remove) cmd_private_registry_remove "$@" ;;
+    private-registry:list) cmd_private_registry_list 0 ;;
+    private-registry:list-json) cmd_private_registry_list 1 ;;
+    private-registry:export) cmd_private_registry_export "$@" ;;
+    private-registry:follow) cmd_private_registry_follow "$@" ;;
+    private-registry:forget-origin) cmd_private_registry_forget_origin "$@" ;;
+    scripts-allow:add) cmd_scripts_allow_add "$@" ;;
+    scripts-allow:remove) cmd_scripts_allow_remove "$@" ;;
+    scripts-allow:list) cmd_scripts_allow_list ;;
+    one-shot-project:add|one-shot-project:remove) cmd_one_shot_project_change "$op" "$@" ;;
+    one-shot-project:list) cmd_one_shot_project_list ;;
+    private-registry:unknown) die "unknown private-registry subcommand: $sub (add|remove|list|export|follow|forget-origin)" ;;
+    *:unknown) die "unknown $family subcommand: $sub" ;;
+    *) run_dispatch_unusable ;;
   esac
+}
+
+# Called at the original option boundary, after any operator check. Each
+# handler declares only the settings it accepts. Never take an operand or
+# an extra switch from the reply. A standalone checkout binds the same words.
+bind_trust_options() {
+  local key=$1 word role problem='' pos=2 n=0
+  local -a plan=()
+  shift
+  if [[ -x "$CORE_EXE" ]]; then
+    read_run_frame plan --options "$key" "$@"
+    n=${#plan[@]}
+    [[ $n -ge 4 && ${plan[0]} == "$key" ]] || run_dispatch_unusable
+    case "${plan[1]}" in
+      ok) ;;
+      invalid) (( n == 4 )) || run_dispatch_unusable ;;
+      *) run_dispatch_unusable ;;
+    esac
+  fi
+  while (( $# )); do
+    word=$1
+    shift
+    role=$word
+    case "$key:$word" in
+      host-allow:review:--json) json_mode=1 ;;
+      host-allow:review:--digest) digest_mode=1 ;;
+      host-allow:review:--no-audit) no_audit=1 ;;
+      host-allow:export:--json) : ;;
+      host-allow:export:--sign|private-registry:export:--sign) sign=1 ;;
+      host-allow:export:--out|private-registry:export:--out)
+        if [[ -z ${1-} ]]; then problem="--out requires a directory"; break; fi
+        out_dir=$1; out_set=1; shift ;;
+      host-allow:follow:--from|private-registry:follow:--from)
+        if [[ -z ${1-} ]]; then problem="--from requires a directory"; break; fi
+        from=$1; shift ;;
+      host-allow:follow:--dry-run|private-registry:follow:--dry-run|host-allow:import:--dry-run) dry_run=1 ;;
+      host-allow:add:--accept-block) accept_block=1 ;;
+      host-allow:add:--ecosystem=*|scripts-allow:add:--ecosystem=*)
+        role=--ecosystem=; ecosystem=${word#--ecosystem=} ;;
+      host-allow:add:--ecosystem|scripts-allow:add:--ecosystem|private-registry:add:--ecosystem|\
+      private-registry:add:--origin|private-registry:add:--owner|private-registry:add:--namespace)
+        if (( $# == 0 )); then problem="$word requires a value"; break; fi
+        case "$word" in
+          --ecosystem) ecosystem=$1 ;;
+          --origin) origin=$1 ;;
+          --owner) owner=$1 ;;
+          --namespace) ns_args+=(--namespace "$1") ;;
+        esac
+        shift ;;
+      host-allow:import:-*) problem="unknown flag: $word (usage: safe run host-allow import <file> [--dry-run])"; break ;;
+      host-allow:import:*)
+        if [[ -n "$file" ]]; then problem="usage: safe run host-allow import <file> [--dry-run]"; break; fi
+        role=file; file=$word ;;
+      host-allow:review:*) problem="unknown host-allow review flag: $word"; break ;;
+      host-allow:export:*) problem="unknown flag: $word (usage: safe run host-allow export [--json] [--sign [--out <dir>]])"; break ;;
+      private-registry:export:*) problem="unknown flag: $word (usage: safe run private-registry export [--sign [--out <dir>]])"; break ;;
+      host-allow:follow:*|private-registry:follow:*) problem="unknown flag: $word (usage: safe run ${key%:*} follow [--dry-run] [--from <dir>])"; break ;;
+      *) problem="unknown flag: $word"; break ;;
+    esac
+    if (( n )) && [[ ${plan[1]} == ok ]]; then
+      [[ $pos -lt $((n-2)) && ${plan[pos]} == "$role" ]] || run_dispatch_unusable
+    fi
+    ((++pos))
+  done
+  if [[ -z "$problem" ]]; then
+    case "$key" in
+      host-allow:export|private-registry:export)
+        if (( out_set && ! sign )); then problem="--out requires --sign"; fi ;;
+      host-allow:import)
+        if [[ -z "$file" ]]; then problem="usage: safe run host-allow import <file> [--dry-run]"; fi ;;
+    esac
+  fi
+  if [[ -n "$problem" ]]; then
+    [[ $n == 0 || ${plan[1]} == invalid ]] || run_dispatch_unusable
+    die "$problem"
+  fi
+  [[ $n == 0 || ( ${plan[1]} == ok && $pos == $((n-2)) ) ]] || run_dispatch_unusable
 }
 
 # ---------------------------------------------------------------------------
@@ -2587,16 +2726,7 @@ cmd_host_allow_export() {
   # Accept the documented --json spelling; a JSON document is the only form,
   # since its purpose is to be re-read by `import`. `list` is the human view.
   local sign=0 out_dir="$SAFE_ROOT_HOME/Sync/state/safe" out_set=0
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --json) shift ;;
-      --sign) sign=1; shift ;;
-      --out) [[ $# -ge 2 && -n "$2" ]] || die "--out requires a directory"
-        out_dir="$2"; out_set=1; shift 2 ;;
-      *) die "unknown flag: $1 (usage: safe run host-allow export [--json] [--sign [--out <dir>]])" ;;
-    esac
-  done
-  (( sign || ! out_set )) || die "--out requires --sign"
+  bind_trust_options host-allow:export "$@"
   if (( sign )); then
     require_operator_tty "export --sign" ""
     require_cmd gpg
@@ -2703,15 +2833,7 @@ signed_export_publish() {
 
 cmd_host_allow_import() {
   local file="" dry_run=0
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --dry-run) dry_run=1; shift ;;
-      -*) die "unknown flag: $1 (usage: safe run host-allow import <file> [--dry-run])" ;;
-      *) [[ -n "$file" ]] && die "usage: safe run host-allow import <file> [--dry-run]"
-         file="$1"; shift ;;
-    esac
-  done
-  [[ -z "$file" ]] && die "usage: safe run host-allow import <file> [--dry-run]"
+  bind_trust_options host-allow:import "$@"
   [[ -r "$file" ]] || die "cannot read import file: $file"
   host_allow_import_envelope "$file" || die "invalid host-allow export: $file"
 
@@ -2938,7 +3060,7 @@ follow_subkey_primary() {
 
 cmd_host_allow_follow_signer() (
   [[ $# == 2 && ( "$1" == "add" || "$1" == "remove" ) ]] ||
-    die "usage: safe run host-allow follow-signer add|remove <primary-key-fingerprint>"
+    trust_usage host-allow:follow-signer
   local action="$1" fingerprint="${2^^}" config staging current
   follow_fingerprint_valid "$fingerprint" || die "use the full primary-key fingerprint (40 or 64 hexadecimal characters)"
   require_operator_tty "follow-signer $action" "$fingerprint"
@@ -3493,14 +3615,7 @@ follow_verified_primary() {
 
 cmd_host_allow_follow() (
   local from="$SAFE_ROOT_HOME/Sync/state/safe" dry_run=0
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --dry-run) dry_run=1; shift ;;
-      --from) [[ $# -ge 2 && -n "$2" ]] || die "--from requires a directory"
-        from="$2"; shift 2 ;;
-      *) die "unknown flag: $1 (usage: safe run host-allow follow [--dry-run] [--from <dir>])" ;;
-    esac
-  done
+  bind_trust_options host-allow:follow "$@"
   # No directory yet is normal on a newly provisioned host.
   [[ -e "$from" ]] || { info "follow: nothing to do ($from absent)"; return 0; }
   [[ -d "$from" && -r "$from" && -x "$from" ]] || die "cannot read follow directory: $from; inspect it or use host-allow import <file> at an operator terminal"
@@ -3635,36 +3750,14 @@ private_registry_auto_export() {
   return 0
 }
 
-cmd_private_registry() {
-  local sub="${1:-list}"
-  shift || true
-  case "$sub" in
-    add) cmd_private_registry_add "$@" ;;
-    remove|rm) cmd_private_registry_remove "$@" ;;
-    list|ls) cmd_private_registry_list "$@" ;;
-    export) cmd_private_registry_export "$@" ;;
-    follow) cmd_private_registry_follow "$@" ;;
-    forget-origin) cmd_private_registry_forget_origin "$@" ;;
-    *) die "unknown private-registry subcommand: $sub (add|remove|list|export|follow|forget-origin)" ;;
-  esac
-}
-
 cmd_private_registry_add() {
   local id="${1:-}"
-  [[ -n "$id" && "$id" != -* ]] || die 'usage: safe run private-registry add <id> --ecosystem npm|go|python --origin <https-url> --namespace <ns> [--namespace <ns>]... [--owner <owner>]'
+  [[ -n "$id" && "$id" != -* ]] || trust_usage private-registry:add
   shift
   require_operator_tty_private "add $id ..."
   local ecosystem="" origin="" owner=""
   local -a ns_args=()
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --ecosystem) ecosystem="${2:-}"; shift 2 ;;
-      --origin) origin="${2:-}"; shift 2 ;;
-      --namespace) ns_args+=(--namespace "${2:-}"); shift 2 ;;
-      --owner) owner="${2:-}"; shift 2 ;;
-      *) die "unknown flag: $1" ;;
-    esac
-  done
+  bind_trust_options private-registry:add "$@"
   ecosystem=$(private_eco_canonical "$ecosystem") || die "--ecosystem must be npm, go or python"
   [[ -n "$origin" ]] || die "--origin is required"
   (( ${#ns_args[@]} > 0 )) || die "--namespace is required"
@@ -3682,7 +3775,7 @@ cmd_private_registry_add() {
 
 cmd_private_registry_remove() {
   local id="${1:-}"
-  [[ -n "$id" ]] || die "usage: safe run private-registry remove <id>"
+  [[ -n "$id" ]] || trust_usage private-registry:remove
   require_operator_tty_private "remove $id"
   local out
   out=$(private_core registry-remove --id "$id" 2>&1) || die "${out#safe-core: private-trust registry-remove: }"
@@ -3692,8 +3785,7 @@ cmd_private_registry_remove() {
 }
 
 cmd_private_registry_list() {
-  local json=0
-  [[ "${1:-}" == "--json" ]] && json=1
+  local json=$1
   local out
   out=$(private_core list 2>&1) || die "${out#safe-core: private-trust list: }"
   if (( json )); then
@@ -3713,15 +3805,7 @@ cmd_private_registry_list() {
 
 cmd_private_registry_export() (
   local sign=0 out_dir="$SAFE_ROOT_HOME/Sync/state/safe" out_set=0
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --sign) sign=1; shift ;;
-      --out) [[ $# -ge 2 && -n "$2" ]] || die "--out requires a directory"
-        out_dir="$2"; out_set=1; shift 2 ;;
-      *) die "unknown flag: $1 (usage: safe run private-registry export [--sign [--out <dir>]])" ;;
-    esac
-  done
-  (( sign || ! out_set )) || die "--out requires --sign"
+  bind_trust_options private-registry:export "$@"
   local host
   host=$(hostname -s)
   [[ "$host" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid short hostname"
@@ -3751,14 +3835,7 @@ cmd_private_registry_export() (
 # absence never revokes. Verification is the host-allow follow verifier.
 cmd_private_registry_follow() (
   local from="$SAFE_ROOT_HOME/Sync/state/safe" dry_run=0
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --dry-run) dry_run=1; shift ;;
-      --from) [[ $# -ge 2 && -n "$2" ]] || die "--from requires a directory"
-        from="$2"; shift 2 ;;
-      *) die "unknown flag: $1 (usage: safe run private-registry follow [--dry-run] [--from <dir>])" ;;
-    esac
-  done
+  bind_trust_options private-registry:follow "$@"
   [[ -e "$from" ]] || { info "private-registry follow: nothing to do ($from absent)"; return 0; }
   [[ -d "$from" && -r "$from" && -x "$from" ]] || die "cannot read follow directory: $from"
   local host file origin
@@ -3814,7 +3891,7 @@ cmd_private_registry_follow() (
 
 cmd_private_registry_forget_origin() {
   local host="${1:-}"
-  [[ -n "$host" ]] || die "usage: safe run private-registry forget-origin <host>"
+  [[ -n "$host" ]] || trust_usage private-registry:forget-origin
   require_operator_tty_private "forget-origin $host"
   local out
   out=$("$(private_core_path)" private-trust forget-origin \
@@ -3837,20 +3914,13 @@ require_operator_tty() {
 cmd_host_allow_add() {
   local spec="${1:-}"
   shift || true
-  [[ -z "$spec" ]] && die "usage: safe run host-allow add <pkg>@<version> [--ecosystem <eco>] [--accept-block]"
+  [[ -z "$spec" ]] && trust_usage host-allow:add
   require_operator_tty add "$spec"
   # The audit findings and the question below are for the operator even when a
   # parent captures stderr (operator ruling 2026-11-02).
   safe_gate_mirror_stderr
   local ecosystem="npm" accept_block=0 block_override=""
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --accept-block) accept_block=1; shift ;;
-      --ecosystem) ecosystem="$2"; shift 2 ;;
-      --ecosystem=*) ecosystem="${1#--ecosystem=}"; shift ;;
-      *) die "unknown flag: $1" ;;
-    esac
-  done
+  bind_trust_options host-allow:add "$@"
   parse_package "$spec"
   [[ "$PKG_VERSION" == "latest" ]] && die "host-allow requires an explicit version, not 'latest'"
   local package_kind
@@ -3883,7 +3953,7 @@ cmd_host_allow_add() {
 
 cmd_host_allow_remove() {
   local pkg="${1:-}"
-  [[ -z "$pkg" ]] && die "usage: safe run host-allow remove <pkg>"
+  [[ -z "$pkg" ]] && trust_usage host-allow:remove
   # No host-allow file (seeding skipped, or the file removed): nothing to remove,
   # rather than aborting on jq's missing-file status (N1 sibling class).
   [[ -f "$HOST_ALLOW_FILE" ]] || { info "host-allow is empty; nothing to remove"; return 0; }
@@ -3912,14 +3982,10 @@ host_allow_remove_locked() {
 cmd_host_allow_update() {
   local spec="${1:-}"
   shift || true
-  [[ -z "$spec" ]] && die "usage: safe run host-allow update <pkg>@<new-version>"
+  [[ -z "$spec" ]] && trust_usage host-allow:update
   require_operator_tty update "$spec"
   safe_gate_mirror_stderr
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      *) die "unknown flag: $1" ;;
-    esac
-  done
+  bind_trust_options host-allow:update "$@"
   parse_package "$spec"
   [[ "$PKG_VERSION" == "latest" ]] && die "host-allow requires an explicit version, not 'latest'"
   PKG_NAME=$(resolve_package_key_in_file "$HOST_ALLOW_FILE" "$PKG_NAME")
@@ -4257,14 +4323,7 @@ host_allow_digest_status_lines() {
 
 cmd_host_allow_review() {
   local json_mode=0 digest_mode=0 no_audit=0
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --json) json_mode=1; shift ;;
-      --digest) digest_mode=1; shift ;;
-      --no-audit) no_audit=1; shift ;;
-      *) die "unknown host-allow review flag: $1" ;;
-    esac
-  done
+  bind_trust_options host-allow:review "$@"
 
   # An unreadable trust file is a legible error, not an empty report that
   # would read as "no entries to review".
@@ -4366,17 +4425,6 @@ cmd_host_allow_review() {
 # an audit GO does not read script contents, so machines never self-grant.
 # ---------------------------------------------------------------------------
 
-cmd_scripts_allow() {
-  local sub="${1:-list}"
-  shift || true
-  case "$sub" in
-    add)    cmd_scripts_allow_add "$@" ;;
-    remove|rm) cmd_scripts_allow_remove "$@" ;;
-    list|ls|"") cmd_scripts_allow_list ;;
-    *)      die "unknown scripts-allow subcommand: $sub" ;;
-  esac
-}
-
 scripts_allow_fetch_scripts() {
   # Prints the lifecycle-relevant scripts of one exact npm identity as a
   # JSON object (may be empty). Fails when the registry document cannot be
@@ -4391,7 +4439,7 @@ scripts_allow_fetch_scripts() {
 cmd_scripts_allow_add() {
   local spec="${1:-}"
   shift || true
-  [[ -z "$spec" ]] && die "usage: safe run scripts-allow add <pkg>@<x.y.z>"
+  [[ -z "$spec" ]] && trust_usage scripts-allow:add
   is_tty || {
     err "BLOCKED: scripts-allow add requires an interactive operator terminal"
     err "  ask the operator to run: safe run scripts-allow add ${spec}"
@@ -4399,13 +4447,7 @@ cmd_scripts_allow_add() {
     exit 102
   }
   local ecosystem="npm"
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --ecosystem) ecosystem="$2"; shift 2 ;;
-      --ecosystem=*) ecosystem="${1#--ecosystem=}"; shift ;;
-      *) die "unknown flag: $1" ;;
-    esac
-  done
+  bind_trust_options scripts-allow:add "$@"
   [[ "$ecosystem" == "npm" ]] || die "scripts-allow supports only --ecosystem npm (npm 12 allow-scripts)"
   parse_package "$spec"
   # Exact identity only: the grant authorizes the scripts the operator saw,
@@ -4462,7 +4504,7 @@ cmd_scripts_allow_add() {
 
 cmd_scripts_allow_remove() {
   local pkg="${1:-}"
-  [[ -z "$pkg" ]] && die "usage: safe run scripts-allow remove <pkg>"
+  [[ -z "$pkg" ]] && trust_usage scripts-allow:remove
   # No scripts-allow file (seeding skipped, or the file removed): nothing to remove,
   # rather than aborting on jq's missing-file status (N1 sibling class).
   [[ -f "$SCRIPTS_ALLOW_FILE" ]] || { info "scripts-allow is empty; nothing to remove"; return 0; }
@@ -4497,19 +4539,6 @@ one_shot_core() {
   dir="$(cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P)" || dir=""
   [[ -n "$dir" && -x "$dir/safe-core" ]] || die "safe-core is not installed beside safe-run: rerun install.sh"
   printf '%s/safe-core' "$dir"
-}
-
-cmd_one_shot_project() {
-  local sub="${1:-list}"
-  shift || true
-  [[ "$SAFE_ROOT_HOME" == /* ]] || die "the home of the roots record is not an absolute path: the operator's store cannot be located"
-  case "$sub" in
-    add|remove|rm)
-      [[ "$sub" != rm ]] || sub=remove
-      cmd_one_shot_project_change "$sub" "$@" ;;
-    list|ls|"") cmd_one_shot_project_list ;;
-    *)          die "unknown one-shot-project subcommand: $sub" ;;
-  esac
 }
 
 cmd_one_shot_project_list() {
@@ -5199,18 +5228,21 @@ run_dispatch_unusable() {
 
 # The subprocess sees a private argv pipe, never the program's stdin.
 # Keep the producer status in the frame, including a failure after output.
-read_run_plan() {
-  mapfile -d '' -t run_plan < <(
+read_run_frame() {
+  local -n records=$1
+  local mode=$2 entry_name=$3
+  shift 3
+  mapfile -d '' -t records < <(
     set -o pipefail
-    local entry_name=$1 rc=0
-    shift
+    local rc=0
     {
       if (( $# )); then printf '%s\0' "$@" || exit 1; fi
       printf 'end\0'
-    } | "$CORE_EXE" run-dispatch --commands "$entry_name" 2>/dev/null || rc=$?
+    } | "$CORE_EXE" run-dispatch "$mode" "$entry_name" 2>/dev/null || rc=$?
     printf 'rc=%s\0' "$rc"
   )
-  [[ ${#run_plan[@]} == 8 && ${run_plan[6]} == end && ${run_plan[7]} == rc=0 ]] || run_dispatch_unusable
+  local n=${#records[@]}
+  [[ $n -ge 2 && ${records[n-2]} == end && ${records[n-1]} == rc=0 ]] || run_dispatch_unusable
 }
 
 # Match the operation against the original words before initialization.
@@ -5308,6 +5340,7 @@ bind_run_plan() {
   case "$run_action" in
     '') bind_runner_flags "$@" ;;
     block|audit|status|link|unlink) bind_run_management "$@" ;;
+    host-allow|scripts-allow|private-registry|one-shot-project) bind_trust_command "$@" ;;
   esac
   if (( ${#run_plan[@]} == 0 )); then
     run_plan=("$RUNNER_KIND" "$startup" "$prefix" "$run_action" "$run_flags" "$operation")
@@ -5328,7 +5361,10 @@ bind_run_plan() {
 run_entry() {
   local -a run_plan=()
   local run_separated=0 run_value='' run_usage=''
-  if [[ -x "$CORE_EXE" ]]; then read_run_plan "$@"; fi
+  if [[ -x "$CORE_EXE" ]]; then
+    read_run_frame run_plan --trust "$@"
+    (( ${#run_plan[@]} == 8 )) || run_dispatch_unusable
+  fi
   bind_run_plan "$@"
   shift
   shift "${run_plan[2]}"
@@ -5340,10 +5376,9 @@ run_entry() {
   esac
 
   case "${run_plan[3]}" in
-    host-allow) shift; cmd_host_allow "$@" ;;
-    private-registry) shift; cmd_private_registry "$@" ;;
-    scripts-allow) shift; cmd_scripts_allow "$@" ;;
-    one-shot-project) shift; cmd_one_shot_project "$@" ;;
+    host-allow|private-registry|scripts-allow|one-shot-project)
+      shift
+      cmd_run_trust "${run_plan[3]}" "${run_plan[5]}" "$@" ;;
     block|audit|status|link|unlink)
       case "${run_plan[5]}" in
         invalid) die "$run_usage" ;;

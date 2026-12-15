@@ -8,6 +8,8 @@ import "strconv"
 // An empty result leaves the command to its own parser.
 func management(action string, args []string) string {
 	switch action {
+	case "host-allow", "private-registry", "scripts-allow", "one-shot-project":
+		return trustCommand(action, args)
 	case "block":
 		return block(args)
 	case "audit":

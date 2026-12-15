@@ -49,6 +49,16 @@ retains standalone argument handling and the same help text.
   value clears the time filter. A missing value exits 1.
 - `link` accepts only `--force`. Repeating it has the same effect as using it
   once. As before, `status`, `unlink` and `block list` ignore trailing words.
+- `host-allow`, `private-registry`, `scripts-allow` and `one-shot-project`
+  default to `list` and accept `ls` and `rm` for `list` and `remove`.
+  One-shot project paths are passed through in order, including paths
+  starting with a dash.
+- For `host-allow add`, `scripts-allow add` and `private-registry add`,
+  the initial package or registry ID check comes first. The runner checks
+  the operator terminal before parsing the remaining options. A missing
+  option value at that point exits 1. Repeated registry namespaces retain
+  their order. A value that looks like a flag still belongs to the option
+  preceding it.
 
 ## Sandbox Defaults
 

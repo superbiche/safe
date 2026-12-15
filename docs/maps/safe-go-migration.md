@@ -31,11 +31,14 @@ stdin and arguments, the standalone checkout path and all terminal checks.
 `internal/runcli/help.txt` supplies the compiled help. Run
 `scripts/render-run-help` to refresh the standalone copy.
 
-The runner requests `run-dispatch --commands` for `block`, `audit`, `status`,
-`link` and `unlink` argument handling. The same reply carries the operation
-and, for audit, the position of the selected `--since` value. The shell
-binds operands from the original argument list before initializing stores.
-Older callers still receive the original dispatch frame.
+The runner requests `run-dispatch --trust` for the management operation,
+including the selected `audit --since` position and the subcommand for
+`host-allow`, `private-registry`, `scripts-allow` and `one-shot-project`.
+Older callers retain the original and `--commands` reply formats.
+Handlers with trust options request `run-dispatch --options` at their
+existing parsing point, preserving the order of terminal checks and
+diagnostics. The reply contains option roles only. Bash verifies each
+role against the original arguments and binds the caller's own values.
 
 Go now reads the private scan result for all three install paths.
 `safe-core project-scan-verdict` computes the legacy preflight counts,
