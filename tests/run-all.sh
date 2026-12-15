@@ -86,6 +86,7 @@ SUITES=(
   tests/run/cli_args.sh
   tests/run/config.sh
   tests/run/history.sh
+  tests/run/lists.sh
   tests/run/sandbox_args.sh
   tests/run/host_allow_review.sh
   tests/run/host_allow_export_import.sh

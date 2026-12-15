@@ -51,3 +51,26 @@ func TestRunHistory(t *testing.T) {
 		t.Fatal("lost write error")
 	}
 }
+
+func TestRunList(t *testing.T) {
+	file := t.TempDir() + "/absent\n"
+	for _, tc := range []struct {
+		kind, data string
+		rc         int
+		want       string
+	}{
+		{"unknown", file + "\x00end\x00", 2, ""},
+		{"block", "relative\x00end\x00", 3, ""},
+		{"block", file + "\x00end", 3, ""},
+		{"block", file + "\x00extra\x00end\x00", 3, ""},
+		{"block", file + "\x00end\x00", 0, "missing:block\x00\x00end\x00"},
+		{"host-allow", file + "\x00end\x00", 0, "list:host-allow\x00PACKAGE "},
+		{"scripts-allow", t.TempDir() + "\x00end\x00", 0, "unreadable:scripts-allow\x00\x00end\x00"},
+	} {
+		var out strings.Builder
+		rc := runHistory([]string{"list", tc.kind}, strings.NewReader(tc.data), &out)
+		if rc != tc.rc || !strings.HasPrefix(out.String(), tc.want) || (rc != 0 && out.Len() != 0) {
+			t.Fatalf("%s got %d %q", tc.kind, rc, out.String())
+		}
+	}
+}

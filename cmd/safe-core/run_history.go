@@ -15,6 +15,22 @@ func runHistory(args []string, in io.Reader, out io.Writer) int {
 		return 2
 	}
 	switch args[0] {
+	case "list":
+		if len(args) != 2 || (args[1] != "host-allow" && args[1] != "scripts-allow" && args[1] != "block") {
+			return 2
+		}
+		words, ok := toolFields(in)
+		if !ok || len(words) != 1 || !filepath.IsAbs(words[0]) {
+			return 3
+		}
+		body, err := runhistory.List(args[1], words[0])
+		if err == os.ErrNotExist && args[1] == "block" {
+			return writeToolFields(out, []string{"missing:block", ""})
+		}
+		if err != nil {
+			return writeToolFields(out, []string{"unreadable:" + args[1], ""})
+		}
+		return writeToolFields(out, []string{"list:" + args[1], body})
 	case "review", "drop":
 		return runReview(args, in, out)
 	case "since":

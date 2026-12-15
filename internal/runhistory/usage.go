@@ -29,7 +29,7 @@ func (u *usage) add(stamp string) {
 	}
 }
 
-func openLog(path string) (*os.File, error) {
+func openRegular(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
@@ -108,7 +108,7 @@ func (r *Review) observe(hostLog, gateLog string) {
 	for _, entry := range r.Entries {
 		idx[entry.Name] = &usage{}
 	}
-	if f, err := openLog(hostLog); err == nil {
+	if f, err := openRegular(hostLog); err == nil {
 		if idx.executions(f) != nil {
 			for _, u := range idx {
 				*u = usage{}
@@ -116,7 +116,7 @@ func (r *Review) observe(hostLog, gateLog string) {
 		}
 		f.Close()
 	}
-	if f, err := openLog(gateLog); err == nil {
+	if f, err := openRegular(gateLog); err == nil {
 		idx.gateEvents(f)
 		f.Close()
 	}
