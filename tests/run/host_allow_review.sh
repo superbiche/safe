@@ -332,6 +332,18 @@ residue=$(find "$tmp/config/audit" -name 'host-allow-digest.*.??????' -print -qu
 [[ -z "$residue" ]] || fail "unwritable-dir removal left a staging file behind: $residue"
 pass "an unwritable digest cannot fail a removal, and says the digest is stale"
 
+# Status follows a readable link. A removal must warn that those counts
+# are stale, without replacing the link or changing its target.
+mv "$digest_json" "$digest_json.saved"
+ln -s host-allow-digest.json.saved "$digest_json"
+cp "$digest_json.saved" "$tmp/expected"
+run_safe_run host-allow remove block-pkg >/dev/null 2>"$remove_err" || fail "symlinked digest failed removal"
+grep -q 'the digest is stale until' "$remove_err" || fail "silent symlinked digest"
+[[ -L "$digest_json" ]] && cmp "$tmp/expected" "$digest_json.saved" || fail "modified symlink or target"
+jq -e '.packages == {}' "$tmp/config/run/host-allow.json" >/dev/null || fail "entry survived removal"
+mv -T "$digest_json.saved" "$digest_json"
+pass "symlinked digest emits a stale warning without failing removal"
+
 # --- probe payload corroboration (F2) -------------------------------------
 cat > "$tmp/config/run/host-allow.json" <<'JSON'
 {"packages":{

@@ -105,6 +105,19 @@ func TestReviewDigest(t *testing.T) {
 		return string(b)
 	}
 	before := read(digestJSON)
+	path := dir + "/" + digestJSON
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(digestJSON+".saved", path); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := Drop(ctx, dir, "x"); changed || err == nil || read(digestJSON) != before {
+		t.Fatal("did not report stale symlinked digest")
+	}
+	if err := os.Rename(path+".saved", path); err != nil {
+		t.Fatal(err)
+	}
 	if data, _ := r.JSON(); before != string(data) || read(digestMD) != string(r.Markdown()) {
 		t.Fatal("digest differs from report")
 	}

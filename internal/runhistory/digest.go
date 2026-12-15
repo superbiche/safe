@@ -35,6 +35,11 @@ func Drop(ctx context.Context, dir, name string) (bool, error) {
 	}
 	changed := false
 	err := auditfiles.UpdatePair(ctx, dir, digestJSON, digestMD, func(root *os.Root) ([]byte, []byte, error) {
+		// Status can read a symlink to a regular file. We cannot replace it
+		// here, so warn about stale counts instead of claiming no change.
+		if info, err := root.Lstat(digestJSON); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return nil, nil, os.ErrInvalid
+		}
 		f, err := root.OpenFile(digestJSON, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			return nil, nil, nil
