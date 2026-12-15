@@ -987,41 +987,21 @@ refuse_unrecognized_runner_flag() {
   exit 100
 }
 
-select_image() {
-  local kind="$1"
+# Match image roles against the captured engine string. Image references
+# themselves are fixed here and never read from a helper reply.
+sandbox_image_role() {
+  local kind=$1 engines=$2
   case "$kind" in
     npm)
-      if [[ "$NODE_VERSION_FLAG" == "22" ]] || project_needs_node22; then
-        echo "$NODE_IMAGE_ALT"
-      else
-        echo "$NODE_IMAGE_DEFAULT"
-      fi
-      ;;
-    bun)  echo "$BUN_IMAGE" ;;
-    uv)
-      if [[ "$PY_VERSION_FLAG" == "312" ]]; then echo "$UV_IMAGE_ALT"
-      else echo "$UV_IMAGE_DEFAULT"; fi
-      ;;
-    pipx)
-      if [[ "$PY_VERSION_FLAG" == "312" ]]; then echo "$PYTHON_IMAGE_ALT"
-      else echo "$PYTHON_IMAGE_DEFAULT"; fi
-      ;;
+      if [[ "$NODE_VERSION_FLAG" == 22 ]] || {
+        [[ "$engines" =~ (^|[^0-9])(18|19|20|21|22|23)([^0-9]|$) ]] &&
+        ! [[ "$engines" =~ (^|[^0-9])(24|25|26)([^0-9]|$) ]]
+      }; then printf npm-alt; else printf npm; fi ;;
+    bun) printf bun ;;
+    uv|pipx)
+      if [[ "$PY_VERSION_FLAG" == 312 ]]; then printf '%s-alt' "$kind"
+      else printf '%s' "$kind"; fi ;;
   esac
-}
-
-# Honor engines.node < 24 by falling back to node:22.
-project_needs_node22() {
-  local pkg_json="$PWD/package.json"
-  [[ -f "$pkg_json" ]] || return 1
-  local engines
-  engines=$(jq -r '.engines.node // empty' "$pkg_json" 2>/dev/null || true)
-  [[ -z "$engines" ]] && return 1
-  # Cheap heuristic: ranges like ^22, >=22 <24, 22.x
-  if [[ "$engines" =~ (^|[^0-9])(18|19|20|21|22|23)([^0-9]|$) ]] && \
-     ! [[ "$engines" =~ (^|[^0-9])(24|25|26)([^0-9]|$) ]]; then
-    return 0
-  fi
-  return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -1101,6 +1081,30 @@ normalize_package_name() {
     npm|bun) printf '%s' "$name" | tr '[:upper:]' '[:lower:]' ;;
     *)       printf '%s' "$name" ;;
   esac
+}
+
+# Match a package row against the original split. Never take a version
+# from the dispatcher. Invalid names retain their caller-specific refusal.
+bind_package_name() {
+  local -n bound_name=$1 package_rows=$3
+  local kind=$2 offset=$4 role=bare expected
+  expected=$(normalize_package_name "$PKG_NAME" "$kind") || run_dispatch_unusable
+  if ! validate_package_name "$expected" "$kind"; then
+    role=invalid-name
+  elif [[ $PKG_VERSION_USER_SPECIFIED == 1 ]]; then
+    role=explicit
+  fi
+  bound_name=$expected
+  if (( ${#package_rows[@]} )); then
+    [[ ${package_rows[offset]} == "$role" ]] || run_dispatch_unusable
+    if [[ $role == invalid-name ]]; then
+      [[ -z ${package_rows[offset+1]} ]] || run_dispatch_unusable
+    else
+      [[ ${package_rows[offset+1]} == "$expected" ]] || run_dispatch_unusable
+      bound_name=${package_rows[offset+1]}
+    fi
+  fi
+  [[ $role != invalid-name ]]
 }
 
 ecosystem_to_runner_kind() {
@@ -1545,22 +1549,33 @@ check_secrets_in_cwd() {
   fi
 }
 
-# Common Podman flags shared by run_sandbox and cmd_install (--allow-scripts).
-build_podman_base_args() {
-  # Outputs flags separated by NULs. Caller: mapfile -d '' arr < <(build_podman_base_args)
+# Both launchers use one checked plan. Keep the existing config readers,
+# bounds and warning order. Never consume a partial list of Podman flags.
+prepare_sandbox() {
+  local -n selected_image=$1 selected_mount=$2 selected_args=$3
+  local engines='' image_role mount=ro tty=0
+  local -a expected=() plan=()
+  if [[ $RUNNER_KIND == npm && $NODE_VERSION_FLAG != 22 && -f "$PWD/package.json" ]]; then
+    engines=$(jq -r '.engines.node // empty' "$PWD/package.json" 2>/dev/null || true)
+  fi
+  image_role=$(sandbox_image_role "$RUNNER_KIND" "$engines")
+  if [[ $ALLOW_WRITE == 1 ]]; then mount=rw; fi
+  if is_tty; then tty=1; expected+=(-it); fi
+  if [[ $ALLOW_NETWORK != 1 ]]; then expected+=(--network=none); fi
   local pids_limit memory cpus nofile timeout
   pids_limit=$(sanitize_pids_limit \
-    "$(config_get '.sandbox.pids_limit' "$SANDBOX_PIDS_LIMIT_DEFAULT")")
+    "$(config_get '.sandbox.pids_limit' "$SANDBOX_PIDS_LIMIT_DEFAULT")") || run_dispatch_unusable
   memory=$(sanitize_memory_limit \
-    "$(config_get '.sandbox.memory' "$SANDBOX_MEMORY_DEFAULT")")
+    "$(config_get '.sandbox.memory' "$SANDBOX_MEMORY_DEFAULT")") || run_dispatch_unusable
   cpus=$(sanitize_cpu_limit \
-    "$(config_get '.sandbox.cpus' "$SANDBOX_CPUS_DEFAULT")")
+    "$(config_get '.sandbox.cpus' "$SANDBOX_CPUS_DEFAULT")") || run_dispatch_unusable
   nofile=$(sanitize_nofile_limit \
-    "$(config_get '.sandbox.ulimit_nofile' "$SANDBOX_NOFILE_DEFAULT")")
+    "$(config_get '.sandbox.ulimit_nofile' "$SANDBOX_NOFILE_DEFAULT")") || run_dispatch_unusable
   timeout=$(sanitize_timeout_limit \
-    "$(config_get '.sandbox.timeout_seconds' "$SANDBOX_TIMEOUT_DEFAULT")")
+    "$(config_get '.sandbox.timeout_seconds' "$SANDBOX_TIMEOUT_DEFAULT")") || run_dispatch_unusable
 
-  local args=(
+  [[ -n $pids_limit && -n $memory && -n $cpus && -n $nofile && -n $timeout ]] || run_dispatch_unusable
+  expected+=(
     --cap-drop=ALL
     --security-opt=no-new-privileges
     --read-only
@@ -1573,9 +1588,35 @@ build_podman_base_args() {
     --timeout="$timeout"
   )
   if [[ "$ALLOW_NETWORK" != "1" || "$PROXY_PASSTHROUGH" != "1" ]]; then
-    args+=(--http-proxy=false)
+    expected+=(--http-proxy=false)
   fi
-  printf '%s\0' "${args[@]}"
+  if [[ -x "$CORE_EXE" ]]; then
+    read_run_frame plan --sandbox "$RUNNER_KIND" "$NODE_VERSION_FLAG" "$PY_VERSION_FLAG" "$engines" \
+      "$ALLOW_WRITE" "$ALLOW_NETWORK" "$PROXY_PASSTHROUGH" "$tty" \
+      "$pids_limit" "$memory" "$cpus" "$nofile" "$timeout"
+    [[ ${#plan[@]} == $((${#expected[@]} + 6)) && ${plan[0]} == --sandbox &&
+       ${plan[1]} == "$RUNNER_KIND" && ${plan[2]} == "$image_role" &&
+       ${plan[3]} == "$mount" ]] || run_dispatch_unusable
+    local i
+    for i in "${!expected[@]}"; do
+      [[ ${plan[i+4]} == "${expected[i]}" ]] || run_dispatch_unusable
+    done
+    selected_mount=${plan[3]}
+    selected_args=("${plan[@]:4:${#expected[@]}}")
+  else
+    selected_mount=$mount
+    selected_args=("${expected[@]}")
+  fi
+  case "$image_role" in
+    npm) selected_image=$NODE_IMAGE_DEFAULT ;;
+    npm-alt) selected_image=$NODE_IMAGE_ALT ;;
+    bun) selected_image=$BUN_IMAGE ;;
+    uv) selected_image=$UV_IMAGE_DEFAULT ;;
+    uv-alt) selected_image=$UV_IMAGE_ALT ;;
+    pipx) selected_image=$PYTHON_IMAGE_DEFAULT ;;
+    pipx-alt) selected_image=$PYTHON_IMAGE_ALT ;;
+    *) run_dispatch_unusable ;;
+  esac
 }
 
 run_sandbox() {
@@ -1584,33 +1625,14 @@ run_sandbox() {
   SANDBOX_AUDIT_EXTRA="sbom_vulns=skipped"
   check_secrets_in_cwd
 
-  local image
-  image=$(select_image "$RUNNER_KIND")
+  local image mount_opt in_cmd
+  local -a base_args=()
+  prepare_sandbox image mount_opt base_args
   ensure_image "$image"
-
-  local mount_opt="ro"
-  local network_arg=()
-  if [[ "$ALLOW_NETWORK" != "1" ]]; then
-    network_arg=(--network=none)
-  fi
-  if [[ "$ALLOW_WRITE" == "1" ]]; then
-    mount_opt="rw"
-  fi
-  # With --network, let Podman pick rootless network (pasta on Podman 5+, slirp4netns on older).
-
-  local in_cmd
   in_cmd=$(build_runner_cmd_in_container "$pkg" "$version" "$@")
-
-  local tty_flags=()
-  if is_tty; then tty_flags=(-it); fi
-
-  local base_args=()
-  mapfile -d '' -t base_args < <(build_podman_base_args)
 
   local podman_args=(
     create
-    "${tty_flags[@]}"
-    "${network_arg[@]}"
     "${base_args[@]}"
     -v "${PWD}:/work:Z,${mount_opt}"
     -w /work
@@ -1917,7 +1939,16 @@ prompt_unknown() {
 
 dispatch_run() {
   local pkg version pkgver runner_label
-  pkg=$(normalize_package_name "$PKG_NAME" "$RUNNER_KIND")
+  local -a package_plan=()
+  local valid_name=1
+  if [[ -x "$CORE_EXE" ]]; then
+    local original=$PKG_NAME
+    if [[ $PKG_VERSION_USER_SPECIFIED == 1 ]]; then original+="@$PKG_VERSION"; fi
+    read_run_frame package_plan --package "$RUNNER_KIND" "$original"
+    [[ ${#package_plan[@]} == 6 && ${package_plan[0]} == --package &&
+       ${package_plan[1]} == "$RUNNER_KIND" ]] || run_dispatch_unusable
+  fi
+  bind_package_name pkg "$RUNNER_KIND" package_plan 2 || valid_name=0
   PKG_NAME="$pkg"
   version="$PKG_VERSION"
   pkgver="${pkg}@${version}"
@@ -1928,7 +1959,7 @@ dispatch_run() {
     pipx) runner_label=pipx ;;
   esac
 
-  if ! validate_package_name "$pkg" "$RUNNER_KIND"; then
+  if [[ $valid_name == 0 ]]; then
     err "BLOCKED: invalid package name (path traversal, encoded chars, or invalid charset)"
     err "  agent contract: safe explain"
     audit_log "$runner_label" "$pkgver" "REJECTED" "$(context_label)" "INVALID_PACKAGE_NAME" "$(caller_info)"
@@ -5014,7 +5045,10 @@ cmd_unlink() {
 # ---------------------------------------------------------------------------
 cmd_install() {
   local allow_scripts=0
-  local args=()
+  local -a args=() install_plan=()
+  if [[ -x "$CORE_EXE" ]]; then
+    read_run_frame install_plan --install npm "$@"
+  fi
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --allow-scripts) allow_scripts=1; shift ;;
@@ -5026,6 +5060,15 @@ cmd_install() {
       *) args+=("$1"); shift ;;
     esac
   done
+  if (( ${#install_plan[@]} )); then
+    local -a settings=("$allow_scripts" "$STRICT_MODE" "$ALLOW_WRITE" "$ALLOW_NETWORK" "$ALLOW_SECRETS" "$PROXY_PASSTHROUGH")
+    [[ ${#install_plan[@]} == $((10 + 2 * ${#args[@]})) && ${install_plan[0]} == --install &&
+       ${install_plan[1]} == npm ]] || run_dispatch_unusable
+    local i
+    for i in "${!settings[@]}"; do
+      [[ ${install_plan[i+2]} == "${settings[i]}" ]] || run_dispatch_unusable
+    done
+  fi
   [[ ${#args[@]} -eq 0 ]] && die "usage: safe run install [--allow-scripts] <pkg>@<version> [...]"
   if [[ "$ALLOW_NETWORK" != "1" && "$PROXY_PASSTHROUGH" == "1" ]]; then
     printf '%s\n' '[safe run] WARNING: --proxy ignored because network is disabled' >&2
@@ -5033,11 +5076,12 @@ cmd_install() {
   fi
 
   # Validate and normalize every package name passed to install.
-  local a normalized_name
+  local a normalized_name pos=8
   local install_args=()
   for a in "${args[@]}"; do
     parse_package "$a"
-    normalized_name=$(normalize_and_validate_package_or_die "$PKG_NAME" npm "$a")
+    bind_package_name normalized_name npm install_plan "$pos" || die "REJECTED: invalid package name: $a"
+    pos=$((pos+2))
     if [[ "$PKG_VERSION_USER_SPECIFIED" == "1" ]]; then
       install_args+=("${normalized_name}@${PKG_VERSION}")
     else
@@ -5047,31 +5091,19 @@ cmd_install() {
 
   podman_available || die "podman not available"
   check_secrets_in_cwd
-  local image
-  case "$RUNNER_KIND" in
-    npm) image=$(select_image npm) ;;
-    bun) image=$(select_image bun) ;;
-    *)   image=$(select_image npm); RUNNER_KIND=npm ;;
-  esac
+  local image mount_opt
+  local -a base_args=()
+  if [[ $RUNNER_KIND != bun ]]; then RUNNER_KIND=npm; fi
+  prepare_sandbox image mount_opt base_args
   ensure_image "$image"
 
   local scripts_flag="--ignore-scripts"
   [[ "$allow_scripts" == "1" ]] && scripts_flag=""
 
-  local tty_flags=()
-  is_tty && tty_flags=(-it)
-
-  local base_args=()
-  mapfile -d '' -t base_args < <(build_podman_base_args)
-
   audit_log "install" "${install_args[*]}" "SANDBOX" "$(context_label)" \
     "$([[ $allow_scripts -eq 1 ]] && echo 'ALLOW_SCRIPTS' || echo 'NO_SCRIPTS')"
 
-  local mount_opt="ro"
-  [[ "$ALLOW_WRITE" == "1" ]] && mount_opt="rw"
-  local network_arg=()
   if [[ "$ALLOW_NETWORK" != "1" ]]; then
-    network_arg=(--network=none)
     # Announced up front: otherwise the first visible symptom is the
     # registry's DNS failure (EAI_AGAIN), which reads as a broken install,
     # not as the sandbox doing its job.
@@ -5079,8 +5111,7 @@ cmd_install() {
   fi
 
   local rc=0
-  safe_podman run --rm "${tty_flags[@]}" \
-    "${network_arg[@]}" \
+  safe_podman run --rm \
     "${base_args[@]}" \
     -v "${PWD}:/work:Z,${mount_opt}" -w /work \
     -e "HOME=/root" \

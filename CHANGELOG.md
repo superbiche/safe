@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `safe run` now parses install switches, normalizes runner package names and selects sandbox arguments in Go. An incomplete or inconsistent plan stops the command with exit 100 before launch. Resource limit warnings now precede the local image check.
 - `safe run` now parses `host-allow`, `private-registry`, `scripts-allow` and `one-shot-project` in Go. After the usual operator checks, a missing value for an `add` option now names the option and exits 1.
 - `safe run` now parses `block`, `audit`, `status`, `link` and `unlink` in Go. A missing value after `safe run audit --since` exits 1 with a usage diagnostic naming the option.
 - `safe run` now uses Go to dispatch commands and parse wrapper and runner flags. Help documents private registry management, runtime selectors and the first `--` separator. A failed or inconsistent dispatcher stops the command before store initialization with exit 100.

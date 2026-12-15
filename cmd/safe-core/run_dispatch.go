@@ -8,6 +8,12 @@ import (
 )
 
 func runDispatch(args []string, in io.Reader, out io.Writer) int {
+	if len(args) == 2 {
+		switch args[0] {
+		case "--package", "--install", "--sandbox":
+			return runSandboxPlan(args[0], args[1], in, out)
+		}
+	}
 	if len(args) == 2 && args[0] == "--options" {
 		return runTrustOptions(args[1], in, out)
 	}
