@@ -4148,6 +4148,13 @@ cmd_host_allow_update() {
 standalone_list_rows() {
   local kind=$1 file=$2
   if [[ ! -e "$file" && ! -L "$file" ]]; then
+    # Bash also reports absence below an unsearchable directory. Under
+    # --no-init several directories may genuinely not exist yet.
+    local parent=${file%/*}
+    while [[ $parent == */* && ! -e "$parent" && ! -L "$parent" ]]; do
+      parent=${parent%/*}
+    done
+    [[ -d "${parent:-/}" && -x "${parent:-/}" ]] || return 1
     [[ "$kind" != block ]] || return 2
     return 0
   fi

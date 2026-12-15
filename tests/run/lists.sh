@@ -66,6 +66,13 @@ JSON
         grep -Fq 'unreviewed(fetch failed)' out ;;
       block) grep -Eq '^@s/a +2026-03-02$' out ;;
     esac
+    if (( EUID != 0 )); then
+      # An unsearchable parent makes both -e and -L false for a real file.
+      (trap 'chmod 700 "$CONFIG_DIR"' EXIT
+       chmod 000 "$CONFIG_DIR"
+       invoke 1 "$kind" list
+       [[ ! -s out ]]) || fail "unsearchable $kind directory"
+    fi
     rm "$file"
     ln -s "$work/saved" "$file"
     invoke 0 "$kind" ls
