@@ -25,11 +25,42 @@ dispatch_run() {
   if (( $# )); then printf '%s\0' "$@"; fi
   cat
 }
-cmd_host_allow() { printf '%s\0' host "$SAFE_RUN_NO_INIT" "$@"; }
-cmd_one_shot_project() { printf 'one-shot'; }
-cmd_private_registry() { printf 'private'; }
+cmd_host_allow_list() { printf '%s\0' host "$SAFE_RUN_NO_INIT" list; }
+cmd_host_allow_remove() { printf '%s\0' remove "$1"; }
+cmd_scripts_allow_remove() { printf '%s\0' remove-script "$1"; }
+cmd_scripts_allow_list() { printf '%s\0' scripts; }
+cmd_one_shot_project_list() { printf '%s\0' projects; }
+cmd_one_shot_project_change() { printf '%s\0' project "$@"; }
+cmd_private_registry_list() { printf '%s\0' private "$1"; }
+cmd_host_allow_follow() (
+  local dry_run=0 from=default
+  bind_trust_options host-allow:follow "$@"
+  printf '%s\0' host "$dry_run" "$from"
+  return "${host_rc:-0}"
+)
+cmd_private_registry_follow() (
+  local dry_run=0 from=default
+  bind_trust_options private-registry:follow "$@"
+  printf '%s\0' private "$dry_run" "$from"
+  return "${private_rc:-0}"
+)
+
+# Syntax only. No terminal, grant, export or store operation.
+options() (
+  local ecosystem=npm origin='' owner='' accept_block=0 json_mode=0 digest_mode=0 no_audit=0
+  local sign=0 out_set=0 out_dir=default file='' dry_run=0 from=default
+  local -a ns_args=()
+  bind_trust_options "$@"
+  case "$1" in
+    host-allow:add|scripts-allow:add) printf '%s\0' "$ecosystem" "$accept_block" ;;
+    private-registry:add) printf '%s\0' "$ecosystem" "$origin" "$owner" "${ns_args[@]}" ;;
+    host-allow:review) printf '%s\0' "$json_mode" "$digest_mode" "$no_audit" ;;
+    *:export) printf '%s\0' "$sign" "$out_dir" ;;
+    host-allow:import) printf '%s\0' "$file" "$dry_run" ;;
+    *:follow) printf '%s\0' "$from" "$dry_run" ;;
+  esac
+)
 cmd_status() { printf '%s\0' status "$@"; }
-cmd_scripts_allow() { echo scripts; }
 cmd_block_add() { printf '%s\0' add "$@"; }
 cmd_block_remove() { printf '%s\0' remove "$@"; }
 cmd_block_import() { printf '%s\0' import "$@"; }
@@ -112,10 +143,70 @@ for mode in built standalone; do
   echo "ok - $mode management aliases, flags, literal operands and syntax errors"
   invoke 0 no safe-run --no-init --runner-name bunx --runner-name uvx --no -v
   [[ $(<"$work/out") == "safe run $SAFE_RUN_VERSION" ]] || fail version
-  for sub in review export import follow follow-signer; do
-    invoke 0 no safe-run host-allow "$sub" --dry-run
-    expect host 0 "$sub" --dry-run
+  for sub in review export import follow-signer; do
+    invoke 1 no safe-run host-allow "$sub" --bad
   done
+  invoke 0 no safe-run host-allow follow --dry-run --from end
+  expect host 1 end private 1 end
+  host_rc=3 private_rc=4 invoke 3 no safe-run host-allow follow --from --dry-run
+  expect host 0 --dry-run private 0 --dry-run
+  private_rc=4 invoke 4 no safe-run host-allow follow
+  expect host 0 default private 0 default
+  invoke 0 no safe-run private-registry follow --from old --from $'dir\xff\n'
+  expect private 0 $'dir\xff\n'
+  invoke 0 no safe-run private-registry ls --json ignored
+  expect private 1
+  invoke 0 no safe-run private-registry list ignored --json
+  expect private 0
+  invoke 0 yes safe-run scripts-allow
+  expect scripts
+  invoke 0 yes safe-run scripts-allow rm end ignored
+  expect remove-script end
+  invoke 0 yes safe-run host-allow rm pkg
+  expect remove pkg
+  invoke 0 no safe-run one-shot-project rm -- '' $'dir\xff\n'
+  expect project remove -- '' $'dir\xff\n'
+  invoke 0 no safe-run one-shot-project add
+  expect project add
+  invoke 1 no safe-run one-shot-project --unknown
+  invoke 1 no safe-run private-registry list-json
+  invoke 1 no safe-run private-registry add --bad
+  invoke 1 yes safe-run host-allow add ''
+  invoke 1 yes safe-run scripts-allow rm
+  invoke 1 no safe-run host-allow follow-signer rm key
+  invoke 1 no safe-run host-allow export --out dir
+  grep -Fq -- '--out requires --sign' "$work/err"
+  invoke 1 no safe-run private-registry export --json
+  invoke 1 no safe-run host-allow import --dry-run
+  invoke 102 yes safe-run host-allow add example@1.2.3 --ecosystem
+  invoke 102 yes safe-run host-allow update example@1.2.3 --bad
+  invoke 102 yes safe-run scripts-allow add example@1.2.3 --bad
+  invoke 102 no safe-run private-registry add id --bad
+  invoke 102 no safe-run private-registry rm id
+  invoke 102 no safe-run private-registry forget-origin example
+  invoke 102 no safe-run host-allow export --sign --out --json
+  invoke 102 no safe-run private-registry export --sign
+  options host-allow:add --ecosystem=go --ecosystem --accept-block >"$work/out"
+  expect --accept-block 0
+  options host-allow:add --accept-block --ecosystem=python >"$work/out"
+  expect python 1
+  options scripts-allow:add --ecosystem=go --ecosystem npm >"$work/out"
+  expect npm 0
+  options private-registry:add --namespace one --owner old --namespace --owner \
+    --ecosystem go --owner new --origin $'origin\xff\n' >"$work/out"
+  expect go $'origin\xff\n' new --namespace one --namespace --owner
+  options host-allow:review --json --digest --no-audit --json >"$work/out"
+  expect 1 1 1
+  options host-allow:export --out dir --sign --json --out end >"$work/out"
+  expect 1 end
+  options host-allow:import '' --dry-run $'file\xff\n' >"$work/out"
+  expect $'file\xff\n' 1
+  for key in host-allow:add scripts-allow:add private-registry:add; do
+    rc=0
+    options "$key" --ecosystem >"$work/out" 2>"$work/err" || rc=$?
+    [[ $rc == 1 && ! -s "$work/out" ]] && grep -Fq -- '--ecosystem requires a value' "$work/err" || fail "$key missing value"
+  done
+  echo "ok - $mode trust command routing, operator precedence and option binding"
   invoke 0 yes safe-run host-allow list
   expect host 0 list
   invoke 0 no safe-run --no-init host-allow list
@@ -146,6 +237,15 @@ cat >"$CORE_EXE" <<'STUB'
 #!/usr/bin/env bash
 cat >/dev/null
 case "$FAULT" in
+  trust) printf '%s\0' npm init 0 host-allow 0 remove end ;;
+  redirect-json) printf '%s\0' npm defer 0 private-registry 0 list-json end ;;
+  accept) printf '%s\0' host-allow:add ok --accept-block end ;;
+  sign) printf '%s\0' host-allow:export ok --sign end ;;
+  apply) printf '%s\0' host-allow:import ok file end ;;
+  extra-role) printf '%s\0' host-allow:import ok file --dry-run --dry-run end ;;
+  wrong-key) printf '%s\0' private-registry:follow ok --dry-run end ;;
+  bad-error) printf '%s\0' host-allow:import invalid file end ;;
+  late) printf '%s\0' host-allow:import ok file --dry-run end; exit 3 ;;
   legacy) printf '%s\0' npm init 0 status 0 '' end ;;
   redirect) printf '%s\0' npm init 0 block 0 block-remove end ;;
   accepted) printf '%s\0' npm init 0 block 0 block-add end ;;
@@ -188,3 +288,18 @@ for mode in legacy redirect accepted force filter operand unlink; do
   [[ ! -s "$work/out" ]] && grep -Fq 'dispatcher unusable' "$work/err" || fail "$mode refusal"
 done
 echo 'ok - broken management plans cannot redirect a command or change options'
+
+FAULT=trust invoke 100 no safe-run host-allow add example@1.2.3
+FAULT=redirect-json invoke 100 no safe-run private-registry list
+for mode in silent accept sign apply extra-role wrong-key bad-error late; do
+  FAULT=$mode
+  case "$mode" in
+    accept) set -- host-allow:add --ecosystem=npm ;;
+    sign) set -- host-allow:export --json ;;
+    *) set -- host-allow:import file --dry-run ;;
+  esac
+  rc=0
+  options "$@" >"$work/out" 2>"$work/err" || rc=$?
+  [[ $rc == 100 && ! -s "$work/out" ]] && grep -Fq 'dispatcher unusable' "$work/err" || fail "$mode options"
+done
+echo 'ok - broken trust plans cannot change a command or its options'

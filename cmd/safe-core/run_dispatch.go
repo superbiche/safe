@@ -8,9 +8,13 @@ import (
 )
 
 func runDispatch(args []string, in io.Reader, out io.Writer) int {
+	if len(args) == 2 && args[0] == "--options" {
+		return runTrustOptions(args[1], in, out)
+	}
 	// Older shells require an empty body on every non-help response.
 	commands := len(args) == 2 && args[0] == "--commands"
-	if len(args) != 1 && !commands {
+	trust := len(args) == 2 && args[0] == "--trust"
+	if len(args) != 1 && !commands && !trust {
 		return 2
 	}
 	argv, ok := toolFields(in)
@@ -21,8 +25,33 @@ func runDispatch(args []string, in io.Reader, out io.Writer) int {
 	body := ""
 	if p.Action == "help" || p.Action == "missing" {
 		body = runcli.Help
-	} else if commands {
+	} else if trust {
 		body = p.Operation
+	} else if commands {
+		// The first management protocol did not carry trust subcommands.
+		switch p.Action {
+		case "block", "audit", "status", "link", "unlink":
+			body = p.Operation
+		}
 	}
 	return writeToolFields(out, []string{p.Kind, p.Startup, strconv.Itoa(p.Prefix), p.Action, strconv.Itoa(p.Flags), body})
+}
+
+func runTrustOptions(key string, in io.Reader, out io.Writer) int {
+	switch key {
+	case "host-allow:add", "host-allow:update", "host-allow:review", "host-allow:export",
+		"host-allow:import", "host-allow:follow", "scripts-allow:add",
+		"private-registry:add", "private-registry:export", "private-registry:follow":
+	default:
+		return 2
+	}
+	argv, ok := toolFields(in)
+	if !ok {
+		return 3
+	}
+	roles, valid := runcli.TrustOptions(key, argv)
+	if !valid {
+		return writeToolFields(out, []string{key, "invalid"})
+	}
+	return writeToolFields(out, append([]string{key, "ok"}, roles...))
 }
