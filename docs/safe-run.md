@@ -39,6 +39,23 @@ If it fails or its reply disagrees with the invocation, the runner exits
 to restore matching components. A checkout without a compiled sibling
 retains standalone argument handling and the same help text.
 
+### Runner configuration and first use
+
+The runner creates missing state only at its normal initialization point.
+It publishes each complete file without replacing an existing file or
+another process's first write. New directories use mode 0700 and new
+files use 0600. A symlink to a regular file is preserved. A dangling
+symlink, directory or FIFO at a file location stops initialization.
+Fix the affected path and retry. Existing contents and modes stay intact.
+
+The installed runner reads a single UTF-8 JSON object with unique keys
+from the run configuration. A missing file on a read-only path uses
+defaults. An unreadable or malformed file stops a dependent operation
+with exit 100. An automatic export that cannot read its setting warns
+and leaves the completed grant intact. The standalone checkout uses
+jq's JSON parsing conventions. Both paths preserve the existing warning
+for secret-like files even with a boolean `warn_env_files: false`.
+
 ### Management arguments
 
 - `block` defaults to `list`. The aliases `ls` and `rm` select `list` and

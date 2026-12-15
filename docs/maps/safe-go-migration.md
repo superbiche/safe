@@ -45,9 +45,17 @@ the final switches and one name and version role per operand. Ordinary
 runner invocations use `--package` after delegation and path checks.
 `--sandbox` selects the image role, mount mode and common Podman arguments
 for both paths. Bash checks these plans against the original inputs and
-keeps config reads, resource limit validation, image references, the
-original versions and child execution. The standalone path uses the same
-checks to construct its own arguments.
+keeps image references, the original versions and child execution.
+
+`safe-core run-config` initializes runner stores and reads individual
+runner and follow settings. It validates all five sandbox limits in one
+read using the host CPU count supplied by the shell. Bash checks the
+selected paths, signing and warning settings against the file, checks
+the limit calculations and supplies the standalone implementation.
+The project lane switch retains the shared jq expression checked by the
+contract suite. Link and unlink still update the file in Bash.
+The embedded `internal/runconfig/default.json` matches first use in
+the standalone runner. The installer retains its separate seed.
 
 Go now reads the private scan result for all three install paths.
 `safe-core project-scan-verdict` computes the legacy preflight counts,

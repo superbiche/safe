@@ -595,28 +595,66 @@ caller_info() {
 # ---------------------------------------------------------------------------
 # Config bootstrap
 # ---------------------------------------------------------------------------
+# Status travels with the reply, including failures after output. Keep
+# stdin free for handlers that read a document or a terminal answer.
+read_run_config() {
+  local -n config_reply=$1
+  shift
+  mapfile -d '' -t config_reply < <(
+    local rc=0
+    "$CORE_EXE" run-config "$@" </dev/null 2>/dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  local n=${#config_reply[@]}
+  [[ $n -ge 3 && ${config_reply[n-2]} == end && ${config_reply[n-1]} == rc=0 && ${config_reply[0]} == "$1" ]]
+}
+
+run_config_unusable() {
+  err "BLOCKED — cannot read runner configuration; check $CONFIG_FILE and rerun install.sh if safe-core is out of date; details: safe explain"
+  exit 100
+}
+
+# Commands behind an operator check still call this only after that
+# check. Read-only and --no-init paths must never seed a trust store.
 ensure_dirs() {
-  mkdir -p "$CONFIG_DIR" "$DATA_DIR"
-  # Every file of the run directory is seeded here when it is absent, the trust stores
-  # (host-allow, scripts-allow) included: there is one directory, the record's. A command
-  # that must not create state as a side effect (a report, a write behind an operator
-  # gate) skips this call or makes it after its gate; see main.
-  [[ -f "$HOST_ALLOW_FILE" ]]    || seed_file "$HOST_ALLOW_FILE"    '{"packages":{}}'
-  [[ -f "$SCRIPTS_ALLOW_FILE" ]] || seed_file "$SCRIPTS_ALLOW_FILE" '{"packages":{}}'
-  [[ -f "$SANDBOX_KNOWN_FILE" ]] || seed_file "$SANDBOX_KNOWN_FILE" '{"packages":{}}'
-  [[ -f "$INSTALL_KNOWN_FILE" ]] || seed_file "$INSTALL_KNOWN_FILE" '{"packages":{}}'
-  [[ -f "$BLOCKED_FILE" ]]       || seed_file "$BLOCKED_FILE"       "$(default_blocked_json)"
-  [[ -f "$CONFIG_FILE" ]]        || seed_file "$CONFIG_FILE"        "$(default_config_json)"
-  [[ -f "$AUDIT_LOG" ]]          || : > "$AUDIT_LOG"
+  local file
+  local -a receipt=()
+  if [[ -x "$CORE_EXE" ]]; then
+    read_run_config receipt init "$CONFIG_DIR" "$DATA_DIR" &&
+      [[ ${#receipt[@]} == 4 && ${receipt[1]} == ready ]] ||
+      die "cannot initialize runner stores; check $CONFIG_DIR and $DATA_DIR and the installed safe-core"
+  else
+    standalone_run_stores || die "cannot initialize runner stores; check $CONFIG_DIR and $DATA_DIR"
+  fi
+  for file in "$CONFIG_FILE" "$HOST_ALLOW_FILE" "$SCRIPTS_ALLOW_FILE" "$SANDBOX_KNOWN_FILE" "$INSTALL_KNOWN_FILE" "$BLOCKED_FILE" "$AUDIT_LOG"; do
+    [[ -f "$file" ]] || die "cannot initialize runner stores; check $file"
+  done
 }
 
+standalone_run_stores() {
+  local file
+  (umask 077; mkdir -p -- "$CONFIG_DIR" "$DATA_DIR") || return 1
+  for file in "$HOST_ALLOW_FILE" "$SCRIPTS_ALLOW_FILE" "$SANDBOX_KNOWN_FILE" "$INSTALL_KNOWN_FILE" "$BLOCKED_FILE"; do
+    seed_file "$file" '{"packages":{}}' || return 1
+  done
+  if [[ ! -f "$CONFIG_FILE" ]]; then
+    local config
+    config=$(default_config_json) || return 1
+    seed_file "$CONFIG_FILE" "$config" || return 1
+  fi
+  seed_file "$AUDIT_LOG" ''
+}
+
+# Link a complete file into place without overwriting a concurrent seed.
 seed_file() {
-  local path="$1" fallback_json="$2"
-  printf '%s\n' "$fallback_json" > "$path"
-}
-
-default_blocked_json() {
-  printf '%s' '{"packages":{}}'
+  local path=$1 contents=$2 tmp
+  [[ ! -f "$path" ]] || return 0
+  tmp=$(mktemp "${path%/*}/.safe-seed-XXXXXXXX") || return 1
+  if [[ -z "$contents" ]] || printf '%s\n' "$contents" >"$tmp"; then
+    ln -T -- "$tmp" "$path" 2>/dev/null || true
+  fi
+  rm -f -- "$tmp" || return 1
+  [[ -f "$path" ]]
 }
 
 default_config_json() {
@@ -658,13 +696,91 @@ default_config_json() {
 JSON
 }
 
-# Read a sandbox config value with fallback to the corresponding default.
-config_get() {
-  local jq_path="$1" fallback="$2"
-  local v
-  v=$(jq -r "$jq_path // empty" "$CONFIG_FILE" 2>/dev/null || true)
-  [[ -z "$v" || "$v" == "null" ]] && v="$fallback"
-  printf '%s' "$v"
+# Runner paths, signing selectors and opt-outs affect what may run. Bind
+# a core answer to the original setting before using it. A concurrent edit
+# that changes the selection is a failed read, never an implicit fallback.
+read_run_setting() {
+  local -n setting_out=$1
+  local key=$2 expected=''
+  local -a reply=()
+  if [[ -x "$CORE_EXE" ]]; then
+    read_run_config reply setting "$CONFIG_FILE" "$key" &&
+      [[ ${#reply[@]} == 5 && ${reply[1]} == "$key" ]] || return 1
+  fi
+  if [[ ! -e "$CONFIG_FILE" && ! -L "$CONFIG_FILE" ]]; then
+    case "$key" in warn-env|auto-export) expected=true ;; esac
+  else
+    [[ -f "$CONFIG_FILE" ]] || return 1
+    case "$key" in
+      npx|bunx|uvx|pipx)
+        expected=$(jq -r --arg k "${key}_real" '.runners[$k] // empty' "$CONFIG_FILE" 2>/dev/null) || return 1 ;;
+      signing-key)
+        expected=$(jq -r '.follow.signing_key // empty' "$CONFIG_FILE" 2>/dev/null) || return 1
+        if [[ "$expected" == null ]]; then expected=''; fi ;;
+      auto-export)
+        expected=$(jq -r '.follow.auto_export | if . == false then "false" else "true" end' "$CONFIG_FILE" 2>/dev/null) || return 1 ;;
+      warn-env)
+        expected=$(jq -r '.warn_env_files // true' "$CONFIG_FILE" 2>/dev/null) || return 1
+        if [[ "$expected" != true ]]; then expected=false; fi ;;
+      *) return 1 ;;
+    esac
+  fi
+  if (( ${#reply[@]} )); then
+    [[ ${reply[2]} == "$expected" ]] || return 1
+    setting_out=${reply[2]}
+  else
+    setting_out=$expected
+  fi
+}
+
+# A failed automatic refresh must leave a successful grant intact.
+auto_export_enabled() {
+  local enabled
+  if ! read_run_setting enabled auto-export; then
+    warn "could not read follow.auto_export; check $CONFIG_FILE and refresh the signed export manually"
+    return 1
+  fi
+  [[ "$enabled" == true ]]
+}
+
+# The standalone reader and the installed reader share the same final
+# limit checks. Read the host CPU count once for both sides.
+read_sandbox_limits() {
+  local -n limits_out=$1
+  local max_cpus i pos raw checked
+  local -a reply=() keys=(pids_limit memory cpus ulimit_nofile timeout_seconds)
+  local -a defaults=("$SANDBOX_PIDS_LIMIT_DEFAULT" "$SANDBOX_MEMORY_DEFAULT" "$SANDBOX_CPUS_DEFAULT"
+    "$SANDBOX_NOFILE_DEFAULT" "$SANDBOX_TIMEOUT_DEFAULT")
+  max_cpus=$(cpu_count) || run_config_unusable
+  if [[ -x "$CORE_EXE" ]]; then
+    read_run_config reply limits "$CONFIG_FILE" "$max_cpus" &&
+      [[ ${#reply[@]} == 19 && ${reply[1]} == "$max_cpus" ]] || run_config_unusable
+  fi
+  limits_out=()
+  for i in "${!keys[@]}"; do
+    pos=$((2 + 3*i))
+    if (( ${#reply[@]} )); then
+      [[ ${reply[pos]} == "${keys[i]}" && -n ${reply[pos+1]} ]] || run_config_unusable
+      raw=${reply[pos+1]}
+    else
+      raw=$(jq -r --arg k "${keys[i]}" '.sandbox[$k] // empty' "$CONFIG_FILE" 2>/dev/null || true)
+      if [[ -z "$raw" || "$raw" == null ]]; then raw=${defaults[i]}; fi
+    fi
+    case ${keys[i]} in
+      pids_limit) checked=$(sanitize_pids_limit "$raw") || run_dispatch_unusable ;;
+      memory) checked=$(sanitize_memory_limit "$raw") || run_dispatch_unusable ;;
+      cpus) checked=$(sanitize_cpu_limit "$raw" "$max_cpus") || run_dispatch_unusable ;;
+      ulimit_nofile) checked=$(sanitize_nofile_limit "$raw") || run_dispatch_unusable ;;
+      timeout_seconds) checked=$(sanitize_timeout_limit "$raw") || run_dispatch_unusable ;;
+    esac
+    [[ -n "$checked" ]] || run_dispatch_unusable
+    if (( ${#reply[@]} )); then
+      [[ ${reply[pos+2]} == "$checked" ]] || run_config_unusable
+      limits_out+=("${reply[pos+2]}")
+    else
+      limits_out+=("$checked")
+    fi
+  done
 }
 
 warn_invalid_sandbox_config() {
@@ -680,9 +796,18 @@ cpu_count() {
   printf '%s' "$count"
 }
 
+# Strip leading zeros for the comparison and bound the width before
+# arithmetic. This avoids octal interpretation and signed wraparound.
+limit_in_range() {
+  local digits=$1
+  [[ "$digits" =~ ^[0-9]+$ ]] || return 1
+  digits=${digits#"${digits%%[!0]*}"}
+  [[ -n "$digits" && ${#digits} -le 5 ]] && (( 10#$digits >= $2 && 10#$digits <= $3 ))
+}
+
 sanitize_pids_limit() {
   local raw="$1"
-  if [[ "$raw" =~ ^[0-9]+$ ]] && (( raw >= 16 && raw <= 4096 )); then
+  if limit_in_range "$raw" 16 4096; then
     printf '%s' "$raw"
     return 0
   fi
@@ -690,35 +815,20 @@ sanitize_pids_limit() {
   printf '%s' "$SANDBOX_PIDS_LIMIT_DEFAULT"
 }
 
-memory_to_mebibytes() {
-  local raw unit number
-  raw=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
-  [[ "$raw" =~ ^([0-9]+)([mg])$ ]] || return 1
-  number="${BASH_REMATCH[1]}"
-  unit="${BASH_REMATCH[2]}"
-  case "$unit" in
-    m) printf '%s' "$number" ;;
-    g) printf '%s' $(( number * 1024 )) ;;
-    *) return 1 ;;
-  esac
-}
-
 sanitize_memory_limit() {
-  local raw="$1" normalized mebibytes
-  normalized=$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')
-  if mebibytes=$(memory_to_mebibytes "$normalized"); then
-    if (( mebibytes >= 256 && mebibytes <= 16384 )); then
-      printf '%s' "$normalized"
-      return 0
-    fi
+  local raw=$1 number=${1%?}
+  if [[ "$raw" == *[mM] ]] && limit_in_range "$number" 256 16384; then
+    printf '%sm' "$number"
+  elif [[ "$raw" == *[gG] ]] && limit_in_range "$number" 1 16; then
+    printf '%sg' "$number"
+  else
+    warn_invalid_sandbox_config "memory" "$raw" "$SANDBOX_MEMORY_DEFAULT"
+    printf '%s' "$SANDBOX_MEMORY_DEFAULT"
   fi
-  warn_invalid_sandbox_config "memory" "$raw" "$SANDBOX_MEMORY_DEFAULT"
-  printf '%s' "$SANDBOX_MEMORY_DEFAULT"
 }
 
 sanitize_cpu_limit() {
-  local raw="$1" max_cpus default_cpus
-  max_cpus=$(cpu_count)
+  local raw="$1" max_cpus="$2" default_cpus
   default_cpus="$SANDBOX_CPUS_DEFAULT"
   if awk -v a="$default_cpus" -v b="$max_cpus" 'BEGIN { exit !(a > b) }'; then
     default_cpus="$max_cpus"
@@ -737,7 +847,7 @@ sanitize_nofile_limit() {
   if [[ "$raw" =~ ^([0-9]+)(:([0-9]+))?$ ]]; then
     soft="${BASH_REMATCH[1]}"
     hard="${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}"
-    if (( soft >= 64 && soft <= 65536 && hard >= 64 && hard <= 65536 && soft <= hard )); then
+    if limit_in_range "$soft" 64 65536 && limit_in_range "$hard" 64 65536 && (( 10#$soft <= 10#$hard )); then
       printf '%s:%s' "$soft" "$hard"
       return 0
     fi
@@ -748,7 +858,7 @@ sanitize_nofile_limit() {
 
 sanitize_timeout_limit() {
   local raw="$1"
-  if [[ "$raw" =~ ^[0-9]+$ ]] && (( raw >= 30 && raw <= 3600 )); then
+  if limit_in_range "$raw" 30 3600; then
     printf '%s' "$raw"
     return 0
   fi
@@ -1360,6 +1470,7 @@ safe_run_real_manager() {
 # the way through (review round 1, F3).
 host_runner_unavailable() {
   local kind="$1" rc="$2" unread="${3:-}"
+  if [[ "$rc" == 100 ]]; then run_config_unusable; fi
   if [[ "$rc" == 3 ]]; then
     err "BLOCKED: ${kind} — a version manager found through a relative PATH entry (mise): the real ${kind} is not linked, so the manager would be asked for it, and an empty or relative PATH entry before the manager's directory resolves in the current directory; put the manager's directory on PATH as an absolute entry before any empty or relative one, or run: safe run link; details: safe explain"
     exit 100
@@ -1379,7 +1490,7 @@ host_runner_unavailable() {
 host_runner_binary() {
   local kind="$1"
   local saved
-  saved=$(jq -r --arg k "${kind}_real" '.runners[$k] // empty' "$CONFIG_FILE")
+  read_run_setting saved "$kind" || return 100
   if [[ -n "$saved" ]] && is_stale_volta_path "$saved"; then
     warn "configured ${kind}_real points into a retired Volta install: $saved (repair: safe run link)"
     saved=""
@@ -1526,7 +1637,7 @@ build_runner_cmd_in_container() {
 # Stop before exposing secret-like files to the sandbox, unless explicitly allowed.
 check_secrets_in_cwd() {
   local enabled
-  enabled=$(jq -r '.warn_env_files // true' "$CONFIG_FILE" 2>/dev/null || echo true)
+  read_run_setting enabled warn-env || run_config_unusable
   [[ "$enabled" == "true" ]] || return 0
   [[ "$ALLOW_SECRETS" == "1" ]] && return 0
 
@@ -1562,19 +1673,9 @@ prepare_sandbox() {
   if [[ $ALLOW_WRITE == 1 ]]; then mount=rw; fi
   if is_tty; then tty=1; expected+=(-it); fi
   if [[ $ALLOW_NETWORK != 1 ]]; then expected+=(--network=none); fi
-  local pids_limit memory cpus nofile timeout
-  pids_limit=$(sanitize_pids_limit \
-    "$(config_get '.sandbox.pids_limit' "$SANDBOX_PIDS_LIMIT_DEFAULT")") || run_dispatch_unusable
-  memory=$(sanitize_memory_limit \
-    "$(config_get '.sandbox.memory' "$SANDBOX_MEMORY_DEFAULT")") || run_dispatch_unusable
-  cpus=$(sanitize_cpu_limit \
-    "$(config_get '.sandbox.cpus' "$SANDBOX_CPUS_DEFAULT")") || run_dispatch_unusable
-  nofile=$(sanitize_nofile_limit \
-    "$(config_get '.sandbox.ulimit_nofile' "$SANDBOX_NOFILE_DEFAULT")") || run_dispatch_unusable
-  timeout=$(sanitize_timeout_limit \
-    "$(config_get '.sandbox.timeout_seconds' "$SANDBOX_TIMEOUT_DEFAULT")") || run_dispatch_unusable
-
-  [[ -n $pids_limit && -n $memory && -n $cpus && -n $nofile && -n $timeout ]] || run_dispatch_unusable
+  local -a limits=()
+  read_sandbox_limits limits
+  local pids_limit=${limits[0]} memory=${limits[1]} cpus=${limits[2]} nofile=${limits[3]} timeout=${limits[4]}
   expected+=(
     --cap-drop=ALL
     --security-opt=no-new-privileges
@@ -2806,8 +2907,7 @@ cmd_host_allow_export() {
 # command and never fails the grant.
 host_allow_auto_export() {
   local host dest
-  [[ "$(jq -r '.follow.auto_export | if . == false then "false" else "true" end' \
-    "$CONFIG_FILE" 2>/dev/null || echo true)" == "true" ]] || return 0
+  auto_export_enabled || return 0
   host=$(hostname -s 2>/dev/null) || return 0
   dest="$SAFE_ROOT_HOME/Sync/state/safe/host-allow.$host.json"
   [[ -f "$dest" ]] || return 0
@@ -2849,7 +2949,7 @@ host_allow_export_signed() (
 # the host-allow and private-registry exports. $3 is the retry command.
 signed_export_publish() {
   local staging="$1" dest="$2" retry="$3" signing_key
-  signing_key=$(config_get '.follow.signing_key' '')
+  read_run_setting signing_key signing-key || run_config_unusable
   local key_args=()
   [[ -z "$signing_key" ]] || key_args=(--local-user "$signing_key")
   safe_gpg --armor --detach-sign "${key_args[@]}" \
@@ -3766,8 +3866,7 @@ private_eco_canonical() {
 # A host is an origin when it already publishes a signed export.
 private_registry_auto_export() {
   local host dir="$SAFE_ROOT_HOME/Sync/state/safe"
-  [[ "$(jq -r '.follow.auto_export | if . == false then "false" else "true" end' \
-    "$CONFIG_FILE" 2>/dev/null || echo true)" == "true" ]] || return 0
+  auto_export_enabled || return 0
   host=$(hostname -s 2>/dev/null) || return 0
   [[ -f "$dir/host-allow.$host.json" || -f "$dir/private-registries.$host.json" ]] || return 0
   if ! is_tty; then
@@ -4764,7 +4863,7 @@ cmd_status() {
   local k
   for k in npx bunx uvx; do
     local path fallback hrc=0
-    path=$(jq -r --arg k "${k}_real" '.runners[$k] // empty' "$CONFIG_FILE")
+    read_run_setting path "$k" || run_config_unusable
     if [[ -n "$path" && -x "$path" ]] && ! is_stale_volta_path "$path"; then
       printf "  [x] %s -> %s\n" "$k" "$path"
     elif fallback=$(host_runner_binary "$k" 2>/dev/null); then
@@ -4966,7 +5065,7 @@ _link_one() {
 _link_repair_stale_runners() {
   local k saved tmp
   for k in npx bunx uvx pipx; do
-    saved=$(jq -r --arg k "${k}_real" '.runners[$k] // empty' "$CONFIG_FILE")
+    read_run_setting saved "$k" || run_config_unusable
     if [[ -n "$saved" ]] && is_stale_volta_path "$saved"; then
       tmp=$(stage_beside "$CONFIG_FILE")
       jq --arg k "${k}_real" '.runners[$k] = null' "$CONFIG_FILE" > "$tmp"
@@ -5010,7 +5109,7 @@ cmd_link() {
 cmd_unlink() {
   local k path backup
   for k in "${LINK_RUNNERS[@]}"; do
-    backup=$(jq -r --arg k "${k}_real" '.runners[$k] // empty' "$CONFIG_FILE")
+    read_run_setting backup "$k" || run_config_unusable
     [[ -z "$backup" || ! -e "$backup" ]] && continue
     path="${backup%.original}"
     if [[ -L "$path" ]]; then

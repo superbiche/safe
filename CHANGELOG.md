@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `safe run` initializes missing stores without overwriting concurrent writes. The installed runner reads configuration and validates sandbox limits in Go. It refuses malformed or duplicate-key configuration on use. Both modes interpret integer limits as decimal and fall back on overflow.
 - `safe run` now parses install switches, normalizes runner package names and selects sandbox arguments in Go. An incomplete or inconsistent plan stops the command with exit 100 before launch. Resource limit warnings now precede the local image check.
 - `safe run` now parses `host-allow`, `private-registry`, `scripts-allow` and `one-shot-project` in Go. After the usual operator checks, a missing value for an `add` option now names the option and exits 1.
 - `safe run` now parses `block`, `audit`, `status`, `link` and `unlink` in Go. A missing value after `safe run audit --since` exits 1 with a usage diagnostic naming the option.
