@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Exercise runner settings and first use on isolated layouts only.
+set -euo pipefail
+
+# SAFE_TEST_ISOLATION_MARKER: no real runner stores or packages.
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
+safe_test_setup_isolation
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+. "$ROOT/tests/lib/safe-core.sh"
+safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/core"
+work=$SAFE_TEST_ROOT/tmp
+fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
+
+exercise() (
+  local mode=$1 layout key value pid
+  local -a pids=() selected=()
+  layout=$(safe_test_layout "$ROOT" "$work/$mode" --roots-under "$work/$mode-roots")
+  set -- --no-init --version
+  source "$layout/safe-run" >/dev/null
+  if [[ $mode == standalone ]]; then CORE_EXE="$layout/no-core"; fi
+  cpu_count() { printf 4; }
+  read_run_setting value warn-env
+  [[ $value == true && ! -e $CONFIG_FILE && ! -e $AUDIT_LOG ]] || fail "$mode seeded on read"
+  read_sandbox_limits selected
+  [[ ${selected[*]} == '256 2g 2 1024:1024 300' && ! -e $CONFIG_FILE ]] || fail "$mode defaults"
+
+  for _ in {1..8}; do ensure_dirs & pids+=("$!"); done
+  for pid in "${pids[@]}"; do wait "$pid" || fail "$mode concurrent seed"; done
+  cmp "$CONFIG_FILE" "$ROOT/internal/runconfig/default.json"
+  [[ ! -s $AUDIT_LOG && -f $AUDIT_LOG ]] || fail "$mode audit log"
+  for file in "$CONFIG_FILE" "$AUDIT_LOG" "$HOST_ALLOW_FILE" "$SCRIPTS_ALLOW_FILE" "$INSTALL_KNOWN_FILE" "$SANDBOX_KNOWN_FILE" "$BLOCKED_FILE"; do
+    [[ $(stat -c %a "$file") == 600 ]] || fail "$mode seed mode"
+  done
+  [[ -z $(find "$CONFIG_DIR" "$DATA_DIR" -name '.safe-seed-*' -print -quit) ]] || fail "$mode leaked temporary files"
+  printf '%s\n' sentinel >"$AUDIT_LOG"
+  printf '%s\n' '{"packages":{"kept":{}}}' >"$HOST_ALLOW_FILE"
+  cat >"$CONFIG_FILE" <<'JSON'
+{"runners":{"npx_real":"first\nsecond","bunx_real":"end","pipx_real":null},
+ "follow":{"auto_export":false,"signing_key":"test-selector"},"warn_env_files":false,
+ "sandbox":{"pids_limit":"018","memory":"16G","cpus":"0.5","ulimit_nofile":"064:066","timeout_seconds":"030"}}
+JSON
+  touch -d @123456 "$CONFIG_FILE" "$AUDIT_LOG"
+  ensure_dirs
+  [[ $(stat -c %Y "$CONFIG_FILE") == 123456 && $(stat -c %Y "$AUDIT_LOG") == 123456 &&
+     $(<"$AUDIT_LOG") == sentinel ]] || fail "$mode changed operator state"
+  jq -e '.packages.kept == {}' "$HOST_ALLOW_FILE" >/dev/null
+  for key in npx bunx pipx uvx signing-key auto-export warn-env; do
+    read_run_setting value "$key"
+    case "$key" in
+      npx) [[ $value == $'first\nsecond' ]] ;;
+      bunx) [[ $value == end ]] ;;
+      pipx|uvx) [[ -z $value ]] ;;
+      signing-key) [[ $value == test-selector ]] ;;
+      auto-export) [[ $value == false ]] ;;
+      warn-env) [[ $value == true ]] ;;
+    esac || fail "$mode $key"
+  done
+  read_sandbox_limits selected
+  [[ ${selected[*]} == '018 16g 0.5 064:066 030' ]] || fail "$mode decimal limits"
+  printf '%s\n' '{"sandbox":{"pids_limit":"18446744073709551632","memory":"255m","cpus":"4.1","ulimit_nofile":"65:64","timeout_seconds":3601}}' >"$CONFIG_FILE"
+  cpu_count() { printf 1; }
+  read_sandbox_limits selected 2>"$work/$mode.warn"
+  [[ ${selected[*]} == '256 2g 1 1024:1024 300' && $(wc -l <"$work/$mode.warn") == 5 ]] || fail "$mode fallback"
+  rm "$BLOCKED_FILE"
+  ln -s "$work/absent" "$BLOCKED_FILE"
+  if (ensure_dirs) 2>/dev/null; then fail "$mode dangling link"; fi
+  [[ ! -e "$work/absent" ]] || fail "$mode created link target"
+  echo "ok - $mode concurrent startup, existing stores, selectors and resource limits"
+)
+exercise built
+exercise standalone
+cmp "$work/built.warn" "$work/standalone.warn"
+
+layout=$(safe_test_layout "$ROOT" "$work/fault" --roots-under "$work/fault-roots")
+set -- --no-init --version
+source "$layout/safe-run" >/dev/null
+export REAL_CORE="$CORE_EXE" FAULT
+CORE_EXE=$work/skew
+cat >"$CORE_EXE" <<'PY'
+#!/usr/bin/env python3
+import os,subprocess,sys
+fault=os.environ['FAULT']
+if fault=='unseeded':
+    sys.stdout.buffer.write(b'init\0ready\0end\0')
+    sys.exit(0)
+if fault=='silent': sys.exit(0)
+data=subprocess.check_output([os.environ['REAL_CORE'],*sys.argv[1:]])
+fields=data.split(b'\0')
+if fault=='late':
+    sys.stdout.buffer.write(data)
+    sys.exit(3)
+if fault=='short': del fields[-3]
+if fault=='extra': fields.insert(-2,b'extra')
+if fault=='header': fields[0]=b'other'
+if fault=='changed': fields[-3]=b'other'
+sys.stdout.buffer.write(b'\0'.join(fields))
+PY
+chmod +x "$CORE_EXE"
+FAULT=unseeded
+if (ensure_dirs) 2>/dev/null; then fail 'accepted empty layout'; fi
+for FAULT in silent short extra late header changed; do
+  if (ensure_dirs) 2>/dev/null; then fail "$FAULT init"; fi
+  if read_run_setting unused npx; then fail "$FAULT runner"; fi
+  rc=0
+  (read_sandbox_limits output) 2>/dev/null || rc=$?
+  [[ $rc == 100 ]] || fail "$FAULT limits"
+done
+echo 'ok - broken replies never supply settings or authorize startup'

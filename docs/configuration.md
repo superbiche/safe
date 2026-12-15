@@ -1485,6 +1485,18 @@ Common sandbox settings include:
 }
 ```
 
+The runner checks these settings before looking up the sandbox image.
+An invalid limit produces a warning and falls back independently.
+Integer strings use decimal notation even with leading zeros.
+
+| Setting | Accepted range | Fallback |
+|---|---|---|
+| `pids_limit` | 16 through 4096 | 256 |
+| `memory` | 256–16384 MiB with suffix `m`, or 1–16 GiB with suffix `g`, either case | `2g` |
+| `cpus` | 0.5 through the available CPU count | 2, capped at the available count |
+| `ulimit_nofile` | 64 through 65536, as one number or `soft:hard` with soft ≤ hard | `1024:1024` |
+| `timeout_seconds` | 30 through 3600 | 300 |
+
 ### The npm project lane: where each refusal leaves the operator
 
 Every end of the project lane that is not a pass is a refusal on one final line, `safe: BLOCKED npm <verb> [lane: project] — <what is
