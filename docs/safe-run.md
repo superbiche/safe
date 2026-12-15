@@ -39,6 +39,17 @@ If it fails or its reply disagrees with the invocation, the runner exits
 to restore matching components. A checkout without a compiled sibling
 retains standalone argument handling and the same help text.
 
+### Management arguments
+
+- `block` defaults to `list`. The aliases `ls` and `rm` select `list` and
+  `remove`. The `add` command requires exactly one package. The `remove`
+  and `import` commands use their first operand.
+- `audit --blocked` filters the log. Each `--since` consumes the next word
+  literally, even if it looks like an option. The last value wins. An empty
+  value clears the time filter. A missing value exits 1.
+- `link` accepts only `--force`. Repeating it has the same effect as using it
+  once. As before, `status`, `unlink` and `block list` ignore trailing words.
+
 ## Sandbox Defaults
 
 Strict mode is the default:

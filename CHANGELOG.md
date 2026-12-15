@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `safe run` now parses `block`, `audit`, `status`, `link` and `unlink` in Go. A missing value after `safe run audit --since` exits 1 with a usage diagnostic naming the option.
 - `safe run` now uses Go to dispatch commands and parse wrapper and runner flags. Help documents private registry management, runtime selectors and the first `--` separator. A failed or inconsistent dispatcher stops the command before store initialization with exit 100.
 - Both `scanner-batch` modes now parse a single JSON request in Go and keep the request and sorted name/version pairs in private scratch files. The installed parser rejects duplicate object keys and malformed Unicode. Invalid input exits 2. A failed input transfer or unusable parser exits 4.
 - `safe audit` now parses `record-installed` options in Go after the operator-terminal check. `lane-acceptances` and `lane-revoke` validate one complete JSON request before reading or removing records. Multiple documents and identities containing NUL, CR or LF are refused. The installed parser also rejects repeated JSON keys and malformed Unicode.

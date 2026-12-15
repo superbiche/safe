@@ -30,10 +30,13 @@ cmd_one_shot_project() { printf 'one-shot'; }
 cmd_private_registry() { printf 'private'; }
 cmd_status() { printf '%s\0' status "$@"; }
 cmd_scripts_allow() { echo scripts; }
-cmd_block() { echo block; }
-cmd_audit() { echo audit; }
-cmd_link() { echo link; }
-cmd_unlink() { echo unlink; }
+cmd_block_add() { printf '%s\0' add "$@"; }
+cmd_block_remove() { printf '%s\0' remove "$@"; }
+cmd_block_import() { printf '%s\0' import "$@"; }
+cmd_block_list() { printf '%s\0' list "$@"; }
+cmd_audit() { printf '%s\0' audit "$@"; }
+cmd_link() { printf '%s\0' link "$FORCE_LINK" "$@"; }
+cmd_unlink() { printf '%s\0' unlink "$@"; }
 cmd_install() { echo install; }
 
 invoke() {
@@ -65,7 +68,48 @@ for mode in built standalone; do
   invoke 1 yes npx -q --
   cmp "$ROOT/internal/runcli/help.txt" "$work/out"
   invoke 0 yes safe-run --runner-name --no-init status '' end
-  expect status '' end
+  expect status
+  invoke 0 yes safe-run block
+  expect list
+  invoke 0 no safe-run --no-init block ls ignored
+  expect list
+  invoke 0 yes safe-run block '' add
+  expect list
+  invoke 0 yes safe-run block add end
+  expect add end
+  invoke 0 yes safe-run block rm --force ignored
+  expect remove --force
+  invoke 0 yes safe-run block import $'a b\xff\n' ignored
+  expect import $'a b\xff\n'
+  invoke 0 yes safe-run audit --since --blocked
+  expect audit 0 --blocked
+  invoke 0 no safe-run --no-init audit --blocked --since 1d --blocked --since ''
+  expect audit 1 ''
+  invoke 0 yes safe-run audit --since 1d --since $'2 hours\n'
+  expect audit 0 $'2 hours\n'
+  invoke 0 yes safe-run link
+  expect link 0
+  invoke 0 yes safe-run link --force --force
+  expect link 1
+  invoke 0 yes safe-run unlink --force
+  expect unlink
+  invoke 0 yes safe-run --runner-name npx block add --force
+  expect npm block 1000 / 00000 add --force stdin
+  for sub in add remove rm import; do
+    invoke 1 yes safe-run block "$sub"
+    grep -Fq 'usage: safe run block' "$work/err"
+  done
+  invoke 1 yes safe-run block nonsense
+  grep -Fq 'unknown block subcommand: nonsense' "$work/err"
+  invoke 1 yes safe-run block add pkg extra
+  grep -Fq 'unknown flag: extra' "$work/err"
+  invoke 1 yes safe-run audit --since
+  grep -Fq -- '--since requires a value' "$work/err"
+  invoke 1 no safe-run --no-init audit --since=2d
+  grep -Fq 'unknown flag: --since=2d' "$work/err"
+  invoke 1 yes safe-run link --force --bad
+  grep -Fq 'unknown flag: --bad' "$work/err"
+  echo "ok - $mode management aliases, flags, literal operands and syntax errors"
   invoke 0 no safe-run --no-init --runner-name bunx --runner-name uvx --no -v
   [[ $(<"$work/out") == "safe run $SAFE_RUN_VERSION" ]] || fail version
   for sub in review export import follow follow-signer; do
@@ -102,6 +146,13 @@ cat >"$CORE_EXE" <<'STUB'
 #!/usr/bin/env bash
 cat >/dev/null
 case "$FAULT" in
+  legacy) printf '%s\0' npm init 0 status 0 '' end ;;
+  redirect) printf '%s\0' npm init 0 block 0 block-remove end ;;
+  accepted) printf '%s\0' npm init 0 block 0 block-add end ;;
+  force) printf '%s\0' npm init 0 link 0 link-force end ;;
+  filter) printf '%s\0' npm init 0 audit 0 audit:blocked:2 end ;;
+  operand) printf '%s\0' npm init 0 audit 0 audit:all:2 end ;;
+  unlink) printf '%s\0' npm init 0 unlink 0 link end ;;
   silent) exit 0 ;;
   short) printf 'npm\0init\0end\0' ;;
   kind) printf '%s\0' uv init 0 package 1 '' end ;;
@@ -122,3 +173,18 @@ for mode in silent short kind init prefix action flags body extra failed; do
   [[ ! -s "$work/out" ]] && grep -Fq 'dispatcher unusable' "$work/err" || fail "$mode refusal"
 done
 echo 'ok - broken dispatcher stops before initialization and execution'
+
+for mode in legacy redirect accepted force filter operand unlink; do
+  FAULT=$mode
+  case "$mode" in
+    legacy) invoke 100 no safe-run status ;;
+    redirect) invoke 100 no safe-run block add name ;;
+    accepted) invoke 100 no safe-run block add name extra ;;
+    force) invoke 100 no safe-run link ;;
+    filter) invoke 100 no safe-run audit --since --blocked ;;
+    operand) invoke 100 no safe-run audit --since 1d --since 2d ;;
+    unlink) invoke 100 no safe-run unlink ;;
+  esac
+  [[ ! -s "$work/out" ]] && grep -Fq 'dispatcher unusable' "$work/err" || fail "$mode refusal"
+done
+echo 'ok - broken management plans cannot redirect a command or change options'

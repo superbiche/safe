@@ -31,6 +31,12 @@ stdin and arguments, the standalone checkout path and all terminal checks.
 `internal/runcli/help.txt` supplies the compiled help. Run
 `scripts/render-run-help` to refresh the standalone copy.
 
+The runner requests `run-dispatch --commands` for `block`, `audit`, `status`,
+`link` and `unlink` argument handling. The same reply carries the operation
+and, for audit, the position of the selected `--since` value. The shell
+binds operands from the original argument list before initializing stores.
+Older callers still receive the original dispatch frame.
+
 Go now reads the private scan result for all three install paths.
 `safe-core project-scan-verdict` computes the legacy preflight counts,
 checks scanner coverage for projected npm lockfiles and renders the

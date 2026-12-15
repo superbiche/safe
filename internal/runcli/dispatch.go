@@ -15,6 +15,7 @@ var Help string
 type Plan struct {
 	Kind, Startup, Action string
 	Prefix, Flags         int
+	Operation             string
 }
 
 func kind(name string) string {
@@ -68,6 +69,7 @@ func (p Plan) route(name string, args []string) Plan {
 		switch args[0] {
 		case "host-allow", "private-registry", "scripts-allow", "one-shot-project", "block", "audit", "status", "link", "unlink", "install":
 			p.Action = args[0]
+			p.Operation = management(p.Action, args[1:])
 			if p.Startup == "init" && deferred(args) {
 				p.Startup = "defer"
 			}

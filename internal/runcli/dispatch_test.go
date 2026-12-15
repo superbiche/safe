@@ -12,20 +12,20 @@ func TestEntry(t *testing.T) {
 		args []string
 		want Plan
 	}{
-		{"safe-run", nil, Plan{"npm", "init", "help", 0, 0}},
-		{"safe-run", []string{""}, Plan{"npm", "init", "package", 0, 0}},
-		{"safe-run", []string{"--no-init", "--runner-name", "ignored", "--runner-name", "uvx", "--runner-name", "bunx", "status"}, Plan{"uv", "skip", "package", 7, 0}},
-		{"safe-run", []string{"--runner-name", "--no-init", "status"}, Plan{"npm", "init", "status", 2, 0}},
-		{"safe-run", []string{"--runner-name"}, Plan{"npm", "init", "help", 1, 0}},
-		{"safe-run", []string{"--runner-name", "pipx", "version"}, Plan{"npm", "init", "version", 2, 0}},
-		{"safe-run", []string{"--runner-name", "npx", "host-allow", "review"}, Plan{"npm", "init", "package", 2, 0}},
-		{"safe-run", []string{"--no-init", "private-registry"}, Plan{"npm", "skip", "private-registry", 1, 0}},
-		{"safe-pipx-run", []string{"--runner-name", "npx", "--no"}, Plan{"pipx", "init", "unknown", 2, 0}},
-		{"uvx-bunx-pipx", nil, Plan{"pipx", "init", "missing", 0, 0}},
-		{"safe-bunx", []string{"--no", "--no-init"}, Plan{"bun", "init", "unknown", 0, 1}},
-		{"safe-uvx", []string{"--strict", "--help", "pkg"}, Plan{"uv", "init", "help", 0, 1}},
-		{"npx", []string{"--", "--version"}, Plan{"npm", "init", "package", 0, 1}},
-		{"npx", []string{"-q", "--"}, Plan{"npm", "init", "missing", 0, 2}},
+		{"safe-run", nil, Plan{Kind: "npm", Startup: "init", Action: "help"}},
+		{"safe-run", []string{""}, Plan{Kind: "npm", Startup: "init", Action: "package"}},
+		{"safe-run", []string{"--no-init", "--runner-name", "ignored", "--runner-name", "uvx", "--runner-name", "bunx", "status"}, Plan{Kind: "uv", Startup: "skip", Action: "package", Prefix: 7}},
+		{"safe-run", []string{"--runner-name", "--no-init", "status"}, Plan{Kind: "npm", Startup: "init", Action: "status", Prefix: 2, Operation: "status"}},
+		{"safe-run", []string{"--runner-name"}, Plan{Kind: "npm", Startup: "init", Action: "help", Prefix: 1}},
+		{"safe-run", []string{"--runner-name", "pipx", "version"}, Plan{Kind: "npm", Startup: "init", Action: "version", Prefix: 2}},
+		{"safe-run", []string{"--runner-name", "npx", "host-allow", "review"}, Plan{Kind: "npm", Startup: "init", Action: "package", Prefix: 2}},
+		{"safe-run", []string{"--no-init", "private-registry"}, Plan{Kind: "npm", Startup: "skip", Action: "private-registry", Prefix: 1}},
+		{"safe-pipx-run", []string{"--runner-name", "npx", "--no"}, Plan{Kind: "pipx", Startup: "init", Action: "unknown", Prefix: 2}},
+		{"uvx-bunx-pipx", nil, Plan{Kind: "pipx", Startup: "init", Action: "missing"}},
+		{"safe-bunx", []string{"--no", "--no-init"}, Plan{Kind: "bun", Startup: "init", Action: "unknown", Flags: 1}},
+		{"safe-uvx", []string{"--strict", "--help", "pkg"}, Plan{Kind: "uv", Startup: "init", Action: "help", Flags: 1}},
+		{"npx", []string{"--", "--version"}, Plan{Kind: "npm", Startup: "init", Action: "package", Flags: 1}},
+		{"npx", []string{"-q", "--"}, Plan{Kind: "npm", Startup: "init", Action: "missing", Flags: 2}},
 	} {
 		if got := Dispatch(c.name, c.args); got != c.want {
 			t.Errorf("%s %q: %+v, want %+v", c.name, c.args, got, c.want)
