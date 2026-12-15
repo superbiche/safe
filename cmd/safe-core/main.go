@@ -106,6 +106,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 {
 		switch args[0] {
+		case "run-history":
+			return runHistory(args[1:], stdin, stdout)
 		case "run-config":
 			return runConfig(args[1:], stdout)
 		case "run-dispatch":

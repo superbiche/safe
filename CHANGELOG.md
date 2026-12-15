@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `safe run audit --since 24h` now accepts compact durations and compares timestamps by instant, including the cutoff second across UTC offsets. A time filter skips malformed timestamps. The installed runner reads the log and renders `status` in Go. Broken links, non-regular files and malformed stores or review digests show an error marker on read, including duplicate JSON keys with the Go reader.
 - `safe run` initializes missing stores without overwriting concurrent writes. The installed runner reads configuration and validates sandbox limits in Go. It refuses malformed or duplicate-key configuration on use. Both modes interpret integer limits as decimal and fall back on overflow.
 - `safe run` now parses install switches, normalizes runner package names and selects sandbox arguments in Go. An incomplete or inconsistent plan stops the command with exit 100 before launch. Resource limit warnings now precede the local image check.
 - `safe run` now parses `host-allow`, `private-registry`, `scripts-allow` and `one-shot-project` in Go. After the usual operator checks, a missing value for an `add` option now names the option and exits 1.

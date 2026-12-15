@@ -1326,16 +1326,12 @@ load_trust_store_json() {
 # never a silent 0 that would read as "empty" when the file is actually corrupt
 # (#87 N3). Emitted with %s (the marker is non-numeric).
 store_count() {
-  local f="$1"
-  [[ -e "$f" ]] || { printf '0'; return 0; }
-  # A parseable document is not necessarily a valid store: `.packages` must be an
-  # object (the readers index it by package name). `{"packages":[]}` parses but
-  # is schema-malformed — show the marker, not a misleading 0 (#87 N3).
-  if jq -e '.packages | type == "object"' "$f" >/dev/null 2>&1; then
-    jq '.packages | length' "$f" 2>/dev/null || printf '?(unreadable/malformed)'
-  else
-    printf '?(unreadable/malformed)'
-  fi
+  local f=$1
+  [[ -e "$f" || -L "$f" ]] || { printf '0'; return 0; }
+  [[ -f "$f" ]] && jq -ser '
+    if length == 1 and (.[0].packages | type == "object")
+    then .[0].packages | length else error("invalid store") end
+  ' "$f" 2>/dev/null || printf '?(unreadable/malformed)'
 }
 
 # ---------------------------------------------------------------------------
@@ -4427,11 +4423,12 @@ host_allow_digest_status_lines() {
   # findings" — the store_count precedent (N3).
   local fields removable urgent generated
 
-  if [[ ! -f "$HOST_ALLOW_DIGEST_JSON" ]]; then
+  if [[ ! -e "$HOST_ALLOW_DIGEST_JSON" && ! -L "$HOST_ALLOW_DIGEST_JSON" ]]; then
     printf "review digest:  no review has run yet (safe run host-allow review --digest)\n"
     return 0
   fi
-  fields=$(jq -r '
+  fields=$([[ -f "$HOST_ALLOW_DIGEST_JSON" ]] && jq -sr '
+    if length == 1 then .[0] else error("invalid digest") end |
     [(.summary.removable // "?"), (.summary."review-urgent" // "?"),
      ((.generated // "") | split("T")[0])] | @tsv' \
     "$HOST_ALLOW_DIGEST_JSON" 2>/dev/null) || fields=""
@@ -4442,7 +4439,7 @@ host_allow_digest_status_lines() {
     return 0
   fi
   [[ -n "$generated" ]] || generated="unknown date"
-  if (( removable + urgent == 0 )); then
+  if [[ $removable =~ ^0+$ && $urgent =~ ^0+$ ]]; then
     printf "review digest:  nothing actionable (reviewed %s)\n" "$generated"
     return 0
   fi
@@ -4805,24 +4802,136 @@ cmd_block_import() {
 # ---------------------------------------------------------------------------
 # Subcommands: audit, status
 # ---------------------------------------------------------------------------
-cmd_audit() {
-  local filter_blocked=$1 since=$2
-  [[ -f "$AUDIT_LOG" ]] || { echo "no audit log yet"; return 0; }
-  local awk_filter='1'
-  if [[ "$filter_blocked" == "1" ]]; then
-    awk_filter='/BLOCKED|REFUSED|VERSION_MISMATCH/'
-  fi
-  if [[ -n "$since" ]]; then
-    local cutoff
-    cutoff=$(date -Iseconds -d "$since ago" 2>/dev/null) || die "invalid --since value"
-    awk -v cutoff="$cutoff" -v base="$awk_filter" '
-      $0>=cutoff' "$AUDIT_LOG" | awk "$awk_filter"
+# Since and status use small, complete replies. Neither may consume the
+# caller's stdin. The log itself is streamed separately.
+read_run_report() {
+  local -n report=$1 inputs=$2
+  shift 2
+  mapfile -d '' -t report < <(
+    set -o pipefail
+    local rc=0
+    printf '%s\0' "${inputs[@]}" end | "$CORE_EXE" run-history "$@" 2>/dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  [[ ${#report[@]} == 4 && ${report[2]} == end && ${report[3]} == rc=0 ]] || run_dispatch_unusable
+}
+
+# GNU date owns the host calendar (including DST) in both layouts.
+run_audit_cutoff() {
+  local -n cutoff_out=$1
+  local spec=$2 expression unit number
+  local -a words=("$spec") reply=()
+  if [[ -x "$CORE_EXE" ]]; then
+    read_run_report reply words since
+    if [[ ${reply[0]} == invalid && -z ${reply[1]} ]]; then die "invalid --since value"; fi
+    [[ ${reply[0]} == date && -n ${reply[1]} ]] || run_dispatch_unusable
+    expression=${reply[1]}
+  elif [[ $spec =~ ^([0-9]+)([smhdw])$ ]]; then
+    number=${BASH_REMATCH[1]}
+    case ${BASH_REMATCH[2]} in
+      s) unit=seconds ;; m) unit=minutes ;; h) unit=hours ;; d) unit=days ;; w) unit=weeks ;;
+    esac
+    expression="$number $unit ago"
   else
-    awk "$awk_filter" "$AUDIT_LOG"
+    expression="$spec ago"
   fi
+  cutoff_out=$(date -d "$expression" +%s 2>/dev/null) || die "invalid --since value"
+  [[ $cutoff_out =~ ^-?[0-9]+$ ]] || die "invalid --since value"
+}
+
+# A standalone checkout has no compiled reader. Convert the wall clock in
+# UTC first, then subtract its signed offset. Round-trip to reject dates
+# that mktime silently normalizes. No subprocess per log entry.
+standalone_run_audit() {
+  TZ=UTC LC_ALL=C awk -v blocked="$1" -v cutoff="$2" '
+    function recent(stamp,    wall,epoch,zone,offset) {
+      if (stamp !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]([.][0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$/) return 0
+      wall=substr(stamp,1,19)
+      gsub(/[-T:]/," ",wall)
+      epoch=mktime(wall)
+      if (strftime("%Y %m %d %H %M %S",epoch) != wall) return 0
+      if (stamp !~ /Z$/) {
+        zone=substr(stamp,length(stamp)-5)
+        offset=substr(zone,2,2)*3600 + substr(zone,5,2)*60
+        epoch += substr(zone,1,1) == "-" ? offset : -offset
+      }
+      return epoch >= cutoff
+    }
+    blocked && !/BLOCKED|REFUSED|VERSION_MISMATCH/ {next}
+    cutoff != "" {split($0,fields,/ /); if (!recent(fields[1])) next}
+    {print}
+  ' "$AUDIT_LOG"
+}
+
+cmd_audit() {
+  local filter_blocked=$1 since=$2 cutoff=''
+  [[ -f "$AUDIT_LOG" ]] || { echo "no audit log yet"; return 0; }
+  if [[ -n $since ]]; then run_audit_cutoff cutoff "$since"; fi
+  if [[ ! -x "$CORE_EXE" ]]; then
+    standalone_run_audit "$filter_blocked" "$cutoff"
+    return
+  fi
+  # Read only the header in Bash. cat preserves arbitrary bytes and the
+  # final LF, and pipefail propagates a read error even after some output.
+  local header
+  "$CORE_EXE" run-history audit "$AUDIT_LOG" "$filter_blocked" "$cutoff" </dev/null |
+    { IFS= read -r -d '' header && [[ $header == audit ]] && cat; } ||
+    die "cannot read runner audit log; check $AUDIT_LOG and the installed safe-core"
+}
+
+# Probe only via the existing execution boundaries. All fields are display
+# data. In particular a path in a reply never selects an executable.
+collect_run_probes() {
+  local -n observations=$1
+  local version img k path fallback hrc
+  observations=()
+  if podman_available; then
+    version=$(safe_podman --version) || true
+    observations+=(podman "$version")
+    for img in "$NODE_IMAGE_DEFAULT" "$NODE_IMAGE_ALT" "$BUN_IMAGE" \
+               "$UV_IMAGE_DEFAULT" "$UV_IMAGE_ALT" \
+               "$PYTHON_IMAGE_DEFAULT" "$PYTHON_IMAGE_ALT"; do
+      if safe_podman image exists "$img" 2>/dev/null; then
+        observations+=("$img" 1)
+      else
+        observations+=("$img" 0)
+      fi
+    done
+  else
+    warn "podman not available"
+    observations+=(absent)
+  fi
+  for k in npx bunx uvx; do
+    read_run_setting path "$k" || run_config_unusable
+    if [[ -n "$path" && -x "$path" ]] && ! is_stale_volta_path "$path"; then
+      observations+=("$k" linked "$path")
+    elif fallback=$(host_runner_binary "$k" 2>/dev/null); then
+      observations+=("$k" mise "$fallback")
+    else
+      hrc=$?
+      case $hrc in
+        3) observations+=("$k" relative '') ;;
+        4) observations+=("$k" unreadable "$(LC_ALL=C; printf '%q' "$fallback")") ;;
+        100) run_config_unusable ;;
+        *) observations+=("$k" missing '') ;;
+      esac
+    fi
+  done
 }
 
 cmd_status() {
+  local -a probes=() reply=()
+  collect_run_probes probes
+  if [[ ! -x "$CORE_EXE" ]]; then
+    standalone_run_status "${probes[@]}"
+    return
+  fi
+  read_run_report reply probes status "$SAFE_RUN_VERSION" "$CONFIG_DIR" "$AUDIT_LOG" "$HOST_ALLOW_DIGEST_JSON"
+  [[ ${reply[0]} == status && ${reply[1]} == "safe run $SAFE_RUN_VERSION"$'\n'*$'\n' ]] || run_dispatch_unusable
+  printf '%s' "${reply[1]}"
+}
+
+standalone_run_status() {
   local host_count sandbox_count install_count blocked_count
   # Absent store -> 0 (seeding skipped, or the file removed;
   # a status read must never abort under set -e, N1 sibling). A present-but-
@@ -4842,42 +4951,29 @@ cmd_status() {
   printf "blocked:        %s\n" "$blocked_count"
   host_allow_digest_status_lines
   echo
-  if podman_available; then
-    echo "podman: $(safe_podman --version)"
-    echo "images:"
-    local img
-    for img in "$NODE_IMAGE_DEFAULT" "$NODE_IMAGE_ALT" "$BUN_IMAGE" \
-               "$UV_IMAGE_DEFAULT" "$UV_IMAGE_ALT" \
-               "$PYTHON_IMAGE_DEFAULT" "$PYTHON_IMAGE_ALT"; do
-      if safe_podman image exists "$img" 2>/dev/null; then
-        printf "  [x] %s\n" "$img"
-      else
-        printf "  [ ] %s\n" "$img"
-      fi
+  local i k source path
+  if [[ $1 == podman ]]; then
+    printf 'podman: %s\nimages:\n' "$2"
+    shift 2
+    for ((i=0;i<7;i++)); do
+      if [[ $2 == 1 ]]; then printf '  [x] %s\n' "$1"; else printf '  [ ] %s\n' "$1"; fi
+      shift 2
     done
   else
-    warn "podman not available"
+    shift
   fi
   echo
   echo "real runners (host-allow exec):"
-  local k
-  for k in npx bunx uvx; do
-    local path fallback hrc=0
-    read_run_setting path "$k" || run_config_unusable
-    if [[ -n "$path" && -x "$path" ]] && ! is_stale_volta_path "$path"; then
-      printf "  [x] %s -> %s\n" "$k" "$path"
-    elif fallback=$(host_runner_binary "$k" 2>/dev/null); then
-      printf "  [x] %s -> %s (mise, resolved at exec time)\n" "$k" "$fallback"
-    else
-      hrc=$?
-      if [[ "$hrc" -eq 3 ]]; then
-        printf "  [ ] %s (not linked, and not asked of mise: a version manager found through a relative PATH entry; run: safe run link)\n" "$k"
-      elif [[ "$hrc" -eq 4 ]]; then
-        printf "  [ ] %s (not linked, and not asked of mise: %s could not be read to check for safe's wrapper marker; run: safe run link)\n" "$k" "$(LC_ALL=C; printf '%q' "$fallback")"
-      else
-        printf "  [ ] %s (not linked; run: safe run link)\n" "$k"
-      fi
-    fi
+  while (( $# )); do
+    k=$1 source=$2 path=$3
+    shift 3
+    case $source in
+      linked) printf "  [x] %s -> %s\n" "$k" "$path" ;;
+      mise) printf "  [x] %s -> %s (mise, resolved at exec time)\n" "$k" "$path" ;;
+      relative) printf "  [ ] %s (not linked, and not asked of mise: a version manager found through a relative PATH entry; run: safe run link)\n" "$k" ;;
+      unreadable) printf "  [ ] %s (not linked, and not asked of mise: %s could not be read to check for safe's wrapper marker; run: safe run link)\n" "$k" "$path" ;;
+      missing) printf "  [ ] %s (not linked; run: safe run link)\n" "$k" ;;
+    esac
   done
   printf "  [ ] pipx: use safe-pipx-run (not auto-linked)\n"
 }
