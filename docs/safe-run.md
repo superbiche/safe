@@ -191,6 +191,19 @@ re-auditing the pinned version:
 - `unknown` — audit infrastructure failure (Socket/OSV outage, timeout). This
   is breakage to fix, never evidence of staleness; retry later.
 
+Usage is counted by package name across versions. The installed runner reads
+each log once after the probes. It counts executions from the host execution
+log and only the three install decisions `HOST_ALLOW_OVERRIDE`,
+`ALLOWED_VIA_FOLLOWED_GRANT` and `RECORDED_BLOCK_OVERRIDE_TTY` from the
+`GATE` tier of the runner log. An execution also logged under `HOST_ALLOW`
+counts once. `last_used` is the latest timestamp by instant, with the original
+UTC offset preserved. Equal seconds keep the first execution, then the
+first gate record if there was no execution at that second. A matching
+event without a usable timestamp still counts. The installed reader expects
+the RFC 3339 timestamps written by safe. The standalone reader retains GNU
+date parsing. Counts reflect available logs only. As before, a malformed
+JSON stream contributes no execution counts.
+
 The review is read-only — removal stays operator-only and TTY-gated. Each
 re-audit probe is bounded (`SAFE_HOST_ALLOW_REVIEW_TIMEOUT`, default 90s).
 `--digest` writes the report to `~/.config/safe/audit/host-allow-digest.json`
@@ -199,6 +212,14 @@ run, including a run that finds nothing actionable: the digest is a status
 surface reflecting the latest review, not a queue of notes — a review that
 found nothing has to clear yesterday's findings. Each file is staged beside its
 target and renamed, so a concurrent reader never sees a half-written digest.
+The installed writer serializes publication and removal updates in the
+digest directory. It stages both files before replacing either and refuses
+symlink or non-regular destinations. A preparation failure leaves both
+previous files intact. Each rename is atomic separately. A reader can
+span two generations and a failed second rename has no rollback.
+Publication failure still prints the foreground report and exits 1.
+A failed digest refresh after removal warns without undoing the removal.
+The standalone writer continues to replace each file in sequence.
 
 `safe run status` (and `safe status`, which includes it) reports the digest:
 the removable and review-urgent counts with the review date when there is

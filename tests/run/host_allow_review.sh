@@ -27,6 +27,7 @@ bash -n "$SAFE_RUN"
 pass "bash syntax"
 
 tmp="$(mktemp -d)"
+safe_core_test_prepare "$ROOT" "$tmp/safe-core" || fail "cannot build safe-core"
 safe_test_compose_exit_trap "rm -rf \"\$tmp\""
 
 # The repo tree is kept deliberately: the digest used to land in its inbox, and
@@ -331,6 +332,18 @@ residue=$(find "$tmp/config/audit" -name 'host-allow-digest.*.??????' -print -qu
 [[ -z "$residue" ]] || fail "unwritable-dir removal left a staging file behind: $residue"
 pass "an unwritable digest cannot fail a removal, and says the digest is stale"
 
+# Status follows a readable link. A removal must warn that those counts
+# are stale, without replacing the link or changing its target.
+mv "$digest_json" "$digest_json.saved"
+ln -s host-allow-digest.json.saved "$digest_json"
+cp "$digest_json.saved" "$tmp/expected"
+run_safe_run host-allow remove block-pkg >/dev/null 2>"$remove_err" || fail "symlinked digest failed removal"
+grep -q 'the digest is stale until' "$remove_err" || fail "silent symlinked digest"
+[[ -L "$digest_json" ]] && cmp "$tmp/expected" "$digest_json.saved" || fail "modified symlink or target"
+jq -e '.packages == {}' "$tmp/config/run/host-allow.json" >/dev/null || fail "entry survived removal"
+mv -T "$digest_json.saved" "$digest_json"
+pass "symlinked digest emits a stale warning without failing removal"
+
 # --- probe payload corroboration (F2) -------------------------------------
 cat > "$tmp/config/run/host-allow.json" <<'JSON'
 {"packages":{
@@ -415,5 +428,82 @@ if run_review --json >/dev/null 2>"$tmp/malformed-err"; then
 fi
 grep -q "unreadable or malformed" "$tmp/malformed-err" || fail "missing legible malformed-file error"
 pass "unreadable host-allow file errors legibly"
+
+# Exercise both implementations on the same records, including a tie between
+# sources, an unparseable timestamp and an unrelated package prefix.
+standalone=$(SAFE_TEST_CORE='' safe_test_layout "$ROOT" "$tmp/standalone" --floor 1 --seam SAFE_RUN_NO_INIT \
+  --roots-under "$tmp/roots" --root "config=$tmp/config" --root "data=$tmp/data")
+[[ -x $LAYOUT/safe-core && ! -e $standalone/safe-core ]] || fail "wrong core layout"
+install -m 0755 "$tmp/bin/safe-audit-stub" "$standalone/safe-audit"
+cat > "$tmp/config/run/host-allow.json" <<'JSON'
+{"packages":{"@scope/item":{"version":"1.0.0"},"end":{"version":"0.0.1"},"unknown":{}}}
+JSON
+cat > "$tmp/data/audit/host-allow-log.jsonl" <<'JSON'
+{"timestamp":"2026-03-01T02:00:00+02:00","package":"@scope/item","version":"0.0.0"}
+{"timestamp":"bad","package":"end"}
+JSON
+cat > "$tmp/data/run/audit.log" <<'LOG'
+2026-02-28T19:00:00-05:00 | install | @scope/item@1.0.0 | GATE | tty | HOST_ALLOW_OVERRIDE
+2026-03-01T12:00:00Z | install | @scope/item2@1 | GATE | tty | HOST_ALLOW_OVERRIDE
+2026-02-28T12:00:00Z | install | @scope/item | GATE | tty | ALLOWED_VIA_FOLLOWED_GRANT
+2026-02-28T12:00:00Z | install | @scope/item@1 | GATE | tty | RECORDED_BLOCK_OVERRIDE_TTY | more
+LOG
+for mode in standalone built; do
+  if [[ $mode == standalone ]]; then SAFE_RUN="$standalone/safe-run"; else SAFE_RUN="$LAYOUT/safe-run"; fi
+  run_review --no-audit >"$tmp/$mode.human"
+  run_review --json --no-audit --digest >"$tmp/$mode.json" 2>"$tmp/$mode.err"
+  cmp "$tmp/$mode.json" "$digest_json" || fail "saved report differs from stdout"
+  jq -e '.entries[0].times_used == 4 and .entries[0].last_used == "2026-03-01T02:00:00+02:00"
+    and .entries[1].times_used == 1 and .entries[1].last_used == null
+    and .entries[2].status == "unknown"' "$digest_json" >/dev/null || fail "usage or timestamp tie"
+  tail -n +2 "$digest_md" >"$tmp/$mode.md"
+done
+cmp "$tmp/standalone.human" "$tmp/built.human"
+cmp "$tmp/standalone.md" "$tmp/built.md"
+cmp <(jq 'del(.generated)' "$tmp/standalone.json") <(jq 'del(.generated)' "$tmp/built.json")
+pass "Go and standalone usage, human, JSON and Markdown agree"
+
+# A failed second preparation cannot replace the first file. A bad input
+# snapshot must not turn a previous report into a successful empty review.
+cp "$digest_json" "$tmp/previous"
+rm -f "$digest_md"
+mkdir "$digest_md"
+rc=0
+run_review --json --no-audit --digest >"$tmp/body" 2>"$tmp/error" || rc=$?
+[[ $rc == 1 ]] && grep -q 'cannot publish' "$tmp/error" || fail "missing publication failure"
+jq -e '.summary.total == 3' "$tmp/body" >/dev/null || fail "lost foreground report"
+cmp "$tmp/previous" "$digest_json"
+rmdir "$digest_md"
+[[ -z $(find "$tmp/config/audit" -name '.safe-publish.*' -print -quit) ]] || fail "stage residue"
+printf '%s\n' '{"packages":{}}' '{"packages":{}}' >"$tmp/config/run/host-allow.json"
+if run_review --no-audit --digest >/dev/null 2>&1; then fail "accepted two store documents"; fi
+cmp "$tmp/previous" "$digest_json"
+pass "failed preparation and invalid store preserve the last digest"
+
+# The report is required for a review, optional after a successful removal.
+printf '{"packages":{"end":{"version":"1.0.0"}}}\n' >"$tmp/config/run/host-allow.json"
+mv "$LAYOUT/safe-core" "$LAYOUT/real-core"
+cat > "$LAYOUT/safe-core" <<'STUB'
+#!/usr/bin/env bash
+if [[ $1 != run-history ]]; then exec "${0%/*}/real-core" "$@"; fi
+cat >/dev/null
+case "$(cat "${0%/*}/fault")" in
+  silent) exit 0 ;;
+  short) printf 'review\0' ;;
+  late) printf 'review\0ENTRY test\n\0end\0';exit 3 ;;
+  wrong) printf 'written:0\0ENTRY test\n\0end\0' ;;
+esac
+STUB
+chmod +x "$LAYOUT/safe-core"
+for fault in silent short late wrong; do
+  echo "$fault" >"$LAYOUT/fault"
+  rc=0
+  run_review --no-audit >"$tmp/body" 2>"$tmp/error" || rc=$?
+  [[ $rc == 100 && ! -s $tmp/body ]] || fail "accepted $fault reply"
+done
+run_safe_run host-allow remove end >/dev/null 2>"$tmp/error" || fail "failed reporter undid removal"
+grep -q 'the digest is stale until' "$tmp/error" || fail "missing stale digest warning"
+jq -e '.packages == {}' "$tmp/config/run/host-allow.json" >/dev/null
+pass "reporter failures stop reviews but never undo a removal"
 
 printf 'host-allow review: all cases passed\n'

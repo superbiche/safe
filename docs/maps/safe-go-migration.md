@@ -63,6 +63,15 @@ Bash asks GNU date for the cutoff and runs the existing Podman and runner
 probes. Only the observations cross the status pipe. Without a compiled
 sibling, the checkout uses awk for the log and jq for stored counts.
 
+For `host-allow review`, Bash takes one store snapshot, computes age with
+GNU date and runs the existing probes and classification. It sends those
+rows over the private argument pipe. `run-history review` joins usage in
+one pass per log, computes the summary, renders text, JSON and Markdown,
+and publishes the optional digest. `run-history drop` refreshes the digest
+after a successful removal without probing. Both use the same directory
+lock and staged renames in `internal/auditfiles`. A standalone checkout
+keeps the Bash and jq implementation.
+
 Go now reads the private scan result for all three install paths.
 `safe-core project-scan-verdict` computes the legacy preflight counts,
 checks scanner coverage for projected npm lockfiles and renders the
