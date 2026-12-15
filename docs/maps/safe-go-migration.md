@@ -57,6 +57,12 @@ contract suite. Link and unlink still update the file in Bash.
 The embedded `internal/runconfig/default.json` matches first use in
 the standalone runner. The installer retains its separate seed.
 
+`safe-core run-history` expands compact durations, streams the runner
+audit log, reads store counts and the review digest, and renders status.
+Bash asks GNU date for the cutoff and runs the existing Podman and runner
+probes. Only the observations cross the status pipe. Without a compiled
+sibling, the checkout uses awk for the log and jq for stored counts.
+
 Go now reads the private scan result for all three install paths.
 `safe-core project-scan-verdict` computes the legacy preflight counts,
 checks scanner coverage for projected npm lockfiles and renders the

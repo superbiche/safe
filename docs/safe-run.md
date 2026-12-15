@@ -64,6 +64,20 @@ for secret-like files even with a boolean `warn_env_files: false`.
 - `audit --blocked` filters the log. Each `--since` consumes the next word
   literally, even if it looks like an option. The last value wins. An empty
   value clears the time filter. A missing value exits 1.
+  Use a decimal duration such as `24h`, `30m` or `7d` (units `s m h d w`),
+  or a GNU date quantity such as `'2 hours'`. GNU date computes the cutoff
+  on the local calendar. The reader compares instants at or after that
+  second using each record's UTC offset, retaining append order and the
+  original timestamps. Lines without a valid timestamp remain visible
+  without a time filter. The blocked filter still looks for `BLOCKED`,
+  `REFUSED` or `VERSION_MISMATCH` anywhere in the line.
+- `status` counts the package keys in the host, sandbox, install and block
+  stores. A missing store counts as zero. A malformed or unreadable store
+  shows `?(unreadable/malformed)`. A broken link or a non-regular file
+  also shows an error marker when read. The installed reader marks
+  duplicate JSON keys in stores and the review digest as unreadable.
+  The standalone checkout retains jq's duplicate-key handling. Normal
+  startup can refuse invalid paths before the report runs.
 - `link` accepts only `--force`. Repeating it has the same effect as using it
   once. As before, `status`, `unlink` and `block list` ignore trailing words.
 - `host-allow`, `private-registry`, `scripts-allow` and `one-shot-project`

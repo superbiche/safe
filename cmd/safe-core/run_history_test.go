@@ -1,0 +1,53 @@
+package main
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestRunHistory(t *testing.T) {
+	dir := t.TempDir()
+	file := dir + "/log"
+	if err := os.WriteFile(file, []byte("1970-01-01T00:00:00Z BLOCKED"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	status := []string{"status", "v", dir, file, dir + "/review"}
+	runners := "npx|unreadable|a|bunx|relative||uvx|missing||end|"
+	for _, tc := range []struct {
+		args []string
+		in   string
+		rc   int
+		want string
+	}{
+		{nil, "", 2, ""},
+		{[]string{"since"}, "08w|end|", 0, "date|8 weeks ago|end|"},
+		{[]string{"since"}, "2-1w|end|", 0, "invalid||end|"},
+		{[]string{"since"}, "24h|end", 3, ""},
+		{[]string{"audit", "relative", "0", ""}, "", 2, ""},
+		{[]string{"audit", file, "2", ""}, "", 2, ""},
+		{[]string{"audit", file, "1", "bad"}, "", 2, ""},
+		{[]string{"audit", dir, "1", ""}, "", 3, ""},
+		{[]string{"audit", file, "1", "1"}, "", 0, "audit|"},
+		{[]string{"audit", file, "1", "0"}, "", 0, "audit|1970-01-01T00:00:00Z BLOCKED\n"},
+		{status, "absent|" + runners, 0, "status|"},
+		{status, "podman|version|" + strings.Repeat("x|1|", 7) + runners, 0, "status|"},
+		{status, "podman|version|" + strings.Repeat("x|1|", 6) + runners, 3, ""},
+		{status, "absent|" + strings.Replace(runners, "npx", "bunx", 1), 3, ""},
+		{status, "absent|" + strings.Replace(runners, "relative||", "relative|x|", 1), 3, ""},
+		{status, "absent|" + runners + "end|", 3, ""},
+	} {
+		var out strings.Builder
+		rc := runHistory(tc.args, strings.NewReader(strings.ReplaceAll(tc.in, "|", "\x00")), &out)
+		got := strings.ReplaceAll(out.String(), "\x00", "|")
+		if tc.want == "status|" && strings.HasPrefix(got, "status|safe run v\n") && strings.HasSuffix(got, "\n|end|") {
+			got = "status|"
+		}
+		if rc != tc.rc || got != tc.want {
+			t.Errorf("%v %q: rc=%d %q", tc.args, tc.in, rc, got)
+		}
+	}
+	if runHistory([]string{"audit", file, "0", ""}, nil, failedDiscoveryWriter{}) != 3 {
+		t.Fatal("lost write error")
+	}
+}
