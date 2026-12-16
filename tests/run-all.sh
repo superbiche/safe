@@ -98,6 +98,7 @@ SUITES=(
   tests/run/release_follow.sh
   tests/run/safe_audit_integration.sh
   tests/run/scripts_allow.sh
+  tests/run/scripts_store.sh
   tests/run/trust_store_one_root.sh
   tests/integration/dispatcher.sh
 )

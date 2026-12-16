@@ -1,6 +1,6 @@
-// Package runblock prepares edits to the runner's shared blocklist.
+// Package runstore prepares ordered edits to the runner’s package stores.
 // Matching and enforcement are separate from these management commands.
-package runblock
+package runstore
 
 import (
 	"bytes"
@@ -13,9 +13,9 @@ import (
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
-var errInvalid = errors.New("invalid blocklist")
+var errInvalid = errors.New("invalid package store")
 
-// Keep the insertion order used by block list. Retain the original JSON
+// Keep the insertion order used by the list commands. Retain the original JSON
 // of unrelated rows, including extension fields and large numbers.
 type packages struct {
 	order []string
@@ -69,18 +69,32 @@ func (p packages) encode() (json.RawMessage, error) {
 	return b.Bytes(), nil
 }
 
-func (p *packages) set(key, added string) error {
-	if _, ok := p.rows[key]; !ok {
-		p.order = append(p.order, key)
-	}
-	row, err := json.Marshal(struct {
-		Added string `json:"added"`
-	}{added})
+func (p *packages) put(key string, value any) error {
+	row, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
+	if _, ok := p.rows[key]; !ok {
+		p.order = append(p.order, key)
+	}
 	p.rows[key] = row
 	return nil
+}
+
+// Remove old, noncanonical keys by exact name first.
+func (p *packages) remove(name string) string {
+	key := name
+	if p.rows[key] == nil {
+		key = runcli.BlockName(name)
+	}
+	delete(p.rows, key)
+	return key
+}
+
+func (p *packages) set(key, added string) error {
+	return p.put(key, struct {
+		Added string `json:"added"`
+	}{added})
 }
 
 // Edit holds a complete proposed store. The caller publishes it only
@@ -92,26 +106,24 @@ type Edit struct {
 	Skipped  []string
 }
 
-func Prepare(raw []byte, op, name, today string, input []byte) (Edit, error) {
+func PrepareBlock(raw []byte, op, name, today string, input []byte) (Edit, error) {
 	doc, p, err := decode(raw)
 	if err != nil {
 		return Edit{}, err
 	}
 	var edit Edit
 	switch op {
-	case "add", "remove":
-		key := runcli.BlockName(name)
-		// Old stores can contain mixed-case or otherwise noncanonical keys.
-		if op == "remove" && p.rows[name] != nil {
-			key = name
-		}
-		if key == "" {
+	case "remove":
+		edit.Key = p.remove(name)
+		if edit.Key == "" {
 			return Edit{}, errInvalid
 		}
-		edit.Key = key
-		if op == "remove" {
-			delete(p.rows, key)
-		} else if err := p.set(key, today); err != nil {
+	case "add":
+		edit.Key = runcli.BlockName(name)
+		if edit.Key == "" {
+			return Edit{}, errInvalid
+		}
+		if err := p.set(edit.Key, today); err != nil {
 			return Edit{}, err
 		}
 	case "import":

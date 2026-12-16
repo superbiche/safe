@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The installed runner prepares `scripts-allow add` and `remove` edits in Go. Both layouts serialize writes, check the full edit and replace the store atomically with mode 0600. Malformed stores and invalid script snapshots stop the edit. The Go reader also rejects duplicate keys and invalid UTF-8.
+- The runner announces a sandbox-known Podman run only after the usage update succeeds.
+
 - The installed runner reads sandbox-known names and prepares usage updates in Go. Both layouts serialize counter increments, stop on a malformed store or failed edit, and refuse to recreate a name removed during a refresh. New snapshots use mode 0600.
 
 - The installed `safe run block` prepares add, remove and import edits in Go. Both layouts serialize writers, merge imports in one pass and replace the store atomically with mode 0600. Text lists accept CRLF. Malformed object or array imports and invalid store structures stop the edit. The Go reader also refuses duplicate keys and invalid UTF-8.

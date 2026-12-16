@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/superbiche/safe/internal/jsonfile"
-	"github.com/superbiche/safe/internal/runblock"
+	"github.com/superbiche/safe/internal/runstore"
 )
 
 // The shell owns the lock and the final rename. Only a snapshot and the
@@ -38,7 +38,7 @@ func runBlock(args []string, in io.Reader, out io.Writer) int {
 			return 3
 		}
 	}
-	edit, err := runblock.Prepare(store, op, fields[0], fields[1], input)
+	edit, err := runstore.PrepareBlock(store, op, fields[0], fields[1], input)
 	if err != nil || jsonfile.WriteAtomic(filepath.Join(dir, "candidate"), edit.Document) != nil {
 		return 3
 	}

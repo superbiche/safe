@@ -2241,8 +2241,8 @@ dispatch_run() {
   fi
 
   if in_sandbox_known "$pkg"; then
-    info "sandbox-known: running $pkgver in Podman"
     mark_sandbox_known "$pkg" "$version" refresh
+    info "sandbox-known: running $pkgver in Podman"
     run_sandbox_with_audit_log "$runner_label" "$pkgver" "$pkg" "$version" "$@"
     return $?
   fi
@@ -4839,20 +4839,7 @@ cmd_scripts_allow_add() {
   sha=$(registry_integrity_npm "$PKG_NAME" "$PKG_VERSION") || true
   [[ -z "$sha" ]] && die "could not fetch registry integrity for ${PKG_NAME}@${PKG_VERSION} — refusing a grant not bound to the reviewed artifact"
 
-  local tmp sa_file
-  # write the one store: the run directory under the record's configuration root.
-  sa_file="$(trust_store_file scripts-allow.json)"
-  tmp=$(stage_beside "$sa_file")
-  jq --arg p "$PKG_NAME" --arg v "$PKG_VERSION" --arg s "$sha" \
-     --arg d "$(date -I)" --argjson scripts "$scripts_json" '
-    .packages[$p] = {
-      version: $v,
-      sha: $s,
-      ecosystem: "npm",
-      added: $d,
-      scripts: $scripts
-    }' "$sa_file" > "$tmp"
-  mv "$tmp" "$sa_file"
+  edit_scripts_store add "$PKG_NAME" "$PKG_VERSION" "$sha" "$scripts_json" || return $?
   info "granted install scripts for ${PKG_NAME}@${PKG_VERSION}"
   info "runs via: npm i -g ${PKG_NAME}@${PKG_VERSION} in a gated shell (npm >= 12; strict allow-scripts)"
 }
@@ -4860,16 +4847,82 @@ cmd_scripts_allow_add() {
 cmd_scripts_allow_remove() {
   local pkg="${1:-}"
   [[ -z "$pkg" ]] && trust_usage scripts-allow:remove
-  # No scripts-allow file (seeding skipped, or the file removed): nothing to remove,
-  # rather than aborting on jq's missing-file status (N1 sibling class).
-  [[ -f "$SCRIPTS_ALLOW_FILE" ]] || { info "scripts-allow is empty; nothing to remove"; return 0; }
-  pkg=$(resolve_package_key_in_file "$SCRIPTS_ALLOW_FILE" "$pkg")
-  local tmp
-  tmp=$(stage_beside "$SCRIPTS_ALLOW_FILE")
-  jq --arg p "$pkg" 'del(.packages[$p])' "$SCRIPTS_ALLOW_FILE" > "$tmp"
-  mv "$tmp" "$SCRIPTS_ALLOW_FILE"
-  info "removed scripts grant for $pkg"
+  edit_scripts_store remove "$pkg"
 }
+
+# Check the complete edit against the shell's original review. In a checkout
+# without a compiled sibling, the same expression produces the candidate.
+scripts_store_json() {
+  local dir=$1 op=$2 key=$3 version=$4 sha=$5 day=$6 proposal=$7
+  jq -s --arg op "$op" --arg p "$key" --arg v "$version" --arg s "$sha" --arg d "$day" \
+    --slurpfile scripts "$dir/scripts" --slurpfile proposal "$proposal" --arg source "$proposal" '
+    if length != 1 or (.[0].packages|type) != "object" or
+       any(.[0].packages[]; type != "object") then error("invalid store") else .[0] end
+    | if $op == "remove" then del(.packages[$p])
+      elif ($scripts|length) != 1 or ($scripts[0]|type) != "object" or
+           any($scripts[0]|to_entries[]; (.key|IN("preinstall","install","postinstall","prepare")|not)
+               or (.value|type) != "string") then error("invalid scripts")
+      else .packages[$p] = {version:$v,sha:$s,ecosystem:"npm",added:$d,scripts:$scripts[0]}
+      end
+    | if $source == "/dev/null" then .
+      elif $proposal != [.] or ($proposal[0].packages|keys_unsorted) != (.packages|keys_unsorted)
+      then error("wrong edit") else empty end
+  ' "$dir/store"
+}
+
+# Hold the lock only after the terminal check, review and registry lookups.
+# Resolve legacy keys from that locked snapshot, never from an earlier read.
+edit_scripts_store() (
+  local op=$1 name=$2 version=${3-} sha=${4-} scripts=${5-}
+  local file=$SCRIPTS_ALLOW_FILE dir lock_fd day="" key=$2
+  local problem="cannot update scripts-allow; check $file and retry with matching safe-run and safe-core"
+  local -a words=("$name") reply=()
+  if [[ $op == remove && ! -e $file && ! -L $file ]]; then
+    info "scripts-allow is empty; nothing to remove"
+    return 0
+  fi
+  umask 077
+  [[ -f $file && ! -L $file.lock && ( ! -e $file.lock || -f $file.lock ) ]] || die "$problem"
+  exec {lock_fd}>>"$file.lock" || die "$problem"
+  flock -x -w 10 "$lock_fd" || die "cannot lock $file; retry"
+  dir=$(mktemp -d "$CONFIG_DIR/.scripts-allow.XXXXXXXX") || die "$problem"
+  trap 'rm -rf -- "$dir"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  [[ -f $file ]] && cat -- "$file" >"$dir/store" || die "$problem"
+  case $op in
+    add)
+      [[ -n $name && -n $sha && $version =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]] || die "$problem"
+      day=$(date -I) || die "$problem"
+      words+=("$version" "$sha" "$day")
+      ;;
+    remove)
+      if ! jq -e --arg p "$name" '.packages[$p]' "$dir/store" >/dev/null 2>&1; then
+        key=$(normalize_block_package_name_or_die "$name") || return 1
+      fi
+      ;;
+    *) die "$problem" ;;
+  esac
+  printf '%s' "$scripts" >"$dir/scripts" || die "$problem"
+  if [[ -x $CORE_EXE ]]; then
+    mapfile -d '' -t reply < <(
+      set -o pipefail
+      local rc=0
+      printf '%s\0' "${words[@]}" end | "$CORE_EXE" run-scripts-allow "$op" "$dir" 2>/dev/null || rc=$?
+      printf 'rc=%s\0' "$rc"
+    )
+    [[ ${#reply[@]} == 5 && ${reply[0]} == scripts-allow && ${reply[1]} == "$op" &&
+      ${reply[2]} == "$key" && ${reply[3]} == end && ${reply[4]} == rc=0 &&
+      -f $dir/store && ! -L $dir/store && -f $dir/candidate && ! -L $dir/candidate && -f $dir/scripts && ! -L $dir/scripts ]] || die "$problem"
+    printf '%s' "$scripts" | cmp -s -- - "$dir/scripts" || die "$problem"
+    scripts_store_json "$dir" "$op" "$key" "$version" "$sha" "$day" "$dir/candidate" >/dev/null 2>&1 || die "$problem"
+  else
+    scripts_store_json "$dir" "$op" "$key" "$version" "$sha" "$day" /dev/null >"$dir/candidate" 2>/dev/null || die "$problem"
+  fi
+  [[ -s $dir/candidate && -f $file ]] && cmp -s -- "$dir/store" "$file" || die "$problem"
+  mv -fT -- "$dir/candidate" "$file" || die "$problem"
+  if [[ $op == remove ]]; then info "removed scripts grant for $key"; fi
+)
 
 cmd_scripts_allow_list() { run_store_list scripts-allow "$SCRIPTS_ALLOW_FILE"; }
 
