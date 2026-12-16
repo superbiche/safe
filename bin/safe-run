@@ -3414,6 +3414,10 @@ follow_read_generation() {
     [[ ${#parts[@]} == 2 && ${parts[1]} == ok ]] || { follow_bad_ledger; return 1; }
     state=${parts[0]}
   fi
+  if (( $# == 7 )); then
+    local -n initial_bytes=$7
+    initial_bytes=${parts[0]-}
+  fi
   before=$(jq -ces '
     def ids: type == "array" and all(.[]; type == "string" and length > 0);
     if length == 1 and (.[0].origins | type == "object" and all(.[];
@@ -3479,11 +3483,51 @@ follow_applied_ids() {
   jq -c --arg host "$2" '.origins[$host].applied' <<<"$selected"
 }
 
-follow_publish_state() {
-  local path="$1" state="$2" tmp
+# The caller holds the shared host lock. Preserve the observed bytes for a
+# possible rollback, including a hand-formatted ledger's trailing newlines.
+follow_publish_standalone() (
+  set -o pipefail
+  local path=$1 tmp
   tmp=$(stage_beside "$path") || return 1
-  printf '%s\n' "$state" > "$tmp" || { rm -f -- "$tmp"; return 1; }
-  mv -f -- "$tmp" "$path" || { rm -f -- "$tmp"; return 1; }
+  trap 'rm -f -- "$tmp"' EXIT
+  printf '%s' "$3" >"$tmp" || return 1
+  if [[ -z $2 ]]; then
+    ln -T -- "$tmp" "$path"
+  else
+    [[ -f $path ]] && printf '%s' "$2" | cmp -s -- - "$path" || return 1
+    mv -fT -- "$tmp" "$path"
+  fi
+)
+
+follow_publish_state() {
+  local path=$1 contents=$2 host=$4 generation=$5
+  local -n observed_bytes=$3
+  local -a receipt=()
+  if [[ -x $CORE_EXE ]]; then
+    mapfile -d '' -t receipt < <(
+      set -o pipefail
+      local rc=0
+      printf '%s\0' "$observed_bytes" "$contents" end |
+        "$CORE_EXE" run-follow-publish "$path" "$host" "$generation" 2>/dev/null || rc=$?
+      printf 'rc=%s\0' "$rc"
+    )
+    if [[ ${#receipt[@]} == 1 && ${receipt[0]} == rc=1 ]]; then
+      warn "WARN follow: cannot publish follow-state.json; check for concurrent edits or write errors and retry"
+      return 1
+    fi
+    # A lost receipt may follow a successful rename. Never retry blindly
+    # or allow a pin write without seeing the intended mark on disk.
+    if [[ ${#receipt[@]} != 5 || ${receipt[0]} != follow-published || ${receipt[1]} != "$host" ||
+          ${receipt[2]} != "$generation" || ${receipt[3]} != end || ${receipt[4]} != rc=0 ||
+          ! -f $path || -L $path ]] || ! printf '%s' "$contents" | cmp -s -- - "$path"; then
+      warn "WARN follow: ledger publication unconfirmed; inspect follow-state.json before retrying"
+      run_dispatch_unusable
+    fi
+  elif ! follow_publish_standalone "$path" "$observed_bytes" "$contents"; then
+    warn "WARN follow: cannot publish follow-state.json; check for concurrent edits or write errors and retry"
+    return 1
+  fi
+  observed_bytes=$contents
 }
 
 # The same calculation checks the installed core and serves standalone
@@ -3691,7 +3735,7 @@ follow_canonical_eco() {
 }
 
 # Compare against the committed ledger, before a newer generation reset it.
-follow_report_changes() (
+follow_report_jq() (
   set -o pipefail
   printf '%s\n' "$2" "$3" | jq -rs --arg host "$1" --arg mode "$4" '
     if length != 2 then error("incomplete follow comparison") else . end
@@ -3710,8 +3754,40 @@ follow_report_changes() (
       (($before.closure_allowances // {}) as $old | ($after.closure_allowances // {}) as $cur
        | if $old == $cur then empty
          elif $mode == "preview" then "  would-follow-closure-confirmations from \($host): \($cur | length) closure confirmation(s) (\($old | length) before; used by the project lane only)"
-         else "followed \($cur | length) closure confirmation(s) from \($host) (\($old | length) before; used by the project lane only)" end)' >&2
+         else "followed \($cur | length) closure confirmation(s) from \($host) (\($old | length) before; used by the project lane only)" end)'
 )
+
+# Buffer both implementations. Announce a committed change only after its
+# snapshot has been published, even when the report spans many lines.
+follow_prepare_report() {
+  local -n rendered=$1
+  local host=$2 previous=$3 proposed=$4 mode=$5
+  local -a expected=() reply=()
+  mapfile -d '' -t expected < <(
+    local rc=0
+    follow_report_jq "$host" "$previous" "$proposed" "$mode" 2>/dev/null || rc=$?
+    printf '\0rc=%s\0' "$rc"
+  )
+  if [[ ${#expected[@]} != 2 || ${expected[1]} != rc=0 ]]; then
+    warn "WARN follow: cannot compare ledger changes; check follow-state.json before retrying"
+    return 1
+  fi
+  if [[ ! -x $CORE_EXE ]]; then
+    rendered=${expected[0]}
+    return 0
+  fi
+  mapfile -d '' -t reply < <(
+    set -o pipefail
+    local rc=0
+    printf '%s\0' "$previous" "$proposed" end |
+      "$CORE_EXE" run-follow-report "$host" "$mode" 2>/dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  [[ ${#reply[@]} == 6 && ${reply[0]} == follow-report && ${reply[1]} == "$host" &&
+     ${reply[2]} == "$mode" && ${reply[3]} == "${expected[0]}" &&
+     ${reply[4]} == end && ${reply[5]} == rc=0 ]] || run_dispatch_unusable
+  rendered=${reply[3]}
+}
 
 # Read a regular store once. An empty snapshot denotes absence only.
 follow_pin_snapshot() {
@@ -3816,11 +3892,11 @@ follow_commit_generation() {
   local -A pin_plan=()
   local changed=0 failures=0
   state_file="$(dirname "$ha_file")/follow-state.json"
-  local pre_state
-  follow_read_generation pre_state selected "$state_file" "$origin" "$stamp" "$statement_sha" || return $?
+  local pre_state ledger_snapshot before_mark report
+  follow_read_generation pre_state selected "$state_file" "$origin" "$stamp" "$statement_sha" ledger_snapshot || return $?
   state=$pre_state
   if [[ "$selected" != "$state" ]]; then
-    (( dry_run )) || follow_publish_state "$state_file" "$selected" || return 1
+    (( dry_run )) || follow_publish_state "$state_file" "$selected"$'\n' ledger_snapshot "$origin" "$stamp" || return $?
     changed=1
     state="$selected"
   fi
@@ -3869,7 +3945,7 @@ follow_commit_generation() {
             info "follow: would refuse $id from $origin at generation $stamp"
           else
             follow_prepare_edit next refuse "$origin" "$stamp" "$statement_sha" "$state" "$name" "$version" || return 1
-            follow_publish_state "$state_file" "$next" || return 1
+            follow_publish_state "$state_file" "$next"$'\n' ledger_snapshot "$origin" "$stamp" || return $?
             state="$next"
             changed=1
           fi
@@ -3893,11 +3969,12 @@ follow_commit_generation() {
       fi
     else
       # Mark first. An explicit grant failure rolls back only this mark.
-      follow_publish_state "$state_file" "$next" || return 1
+      before_mark=$ledger_snapshot
+      follow_publish_state "$state_file" "$next"$'\n' ledger_snapshot "$origin" "$stamp" || return $?
       if [[ -n $pin ]]; then
         if ! write_host_allow_entry_locked "$ha_file" "$snapshot" "$pin" "$name" "$version" "$old" "$origin" "$stamp"; then
           warn "WARN follow: cannot publish $id; check the host store and retry"
-          follow_publish_state "$state_file" "$state" || warn "follow: could not restore entry ledger after a failed write; operator repair/import required"
+          follow_publish_state "$state_file" "$before_mark" ledger_snapshot "$origin" "$stamp" || warn "follow: could not restore entry ledger after a failed write; operator repair/import required"
           return 1
         fi
       fi
@@ -3930,15 +4007,15 @@ follow_commit_generation() {
     follow_prepare_edit next snapshot "$origin" "$stamp" "$statement_sha" "$state" "$signer" \
       "$statement_ids" "$statement_overrides" "$statement_installs" "$statement_closures" || return 1
     if (( dry_run )); then
-      follow_report_changes "$origin" "$pre_state" "$next" preview || return 1
+      follow_prepare_report report "$origin" "$pre_state" "$next" preview || return 1
+      printf '%s' "$report" >&2 || return 1
+    elif [[ "$next" != "$state" ]]; then
+      follow_prepare_report report "$origin" "$pre_state" "$next" committed || return 1
+      follow_publish_state "$state_file" "$next"$'\n' ledger_snapshot "$origin" "$stamp" || return $?
+      printf '%s' "$report" >&2 || true
     fi
     if [[ "$next" != "$state" ]]; then
-      (( dry_run )) || follow_publish_state "$state_file" "$next" || return 1
-      if (( ! dry_run )); then
-        follow_report_changes "$origin" "$pre_state" "$next" committed || true
-      fi
       changed=1
-      state="$next"
     fi
   fi
   (( failures == 0 )) || return 1

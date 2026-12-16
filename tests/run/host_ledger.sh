@@ -248,11 +248,11 @@ EVENTS
 
     # Simulate a non-cooperating edit between the ledger and pin renames.
     # Roll back only our mark, leaving the concurrent writer's bytes intact.
-    follow_publish_state() {
-      printf '%s\n' "$2" >"$1"
-      if jq -e '.origins.alpha.applied | index("d@1") != null' <<<"$2" >/dev/null; then
+    stage_beside() {
+      if [[ $1 == "$HOST_ALLOW_FILE" ]] && jq -e '.origins.alpha.applied | index("d@1") != null' "$ledger" >/dev/null; then
         printf '%s\n' '{"packages":{"d":{"version":"9"}}}' >"$HOST_ALLOW_FILE"
       fi
+      mktemp "$1.XXXXXX"
     }
     printf '%s\n' '{"packages":{"d":{"version":"0"}}}' >"$HOST_ALLOW_FILE"
     cp "$ledger" "$work/prior"
@@ -263,6 +263,117 @@ EVENTS
     cmp "$ledger" "$work/prior"
     jq -e '.packages.d.version=="9"' "$HOST_ALLOW_FILE" >/dev/null
     echo "ok - $variant concurrent change survives and leaves the grant retryable"
+  )
+
+  (
+    local scenario
+    printf '%s\n' '{"packages":{}}' >"$HOST_ALLOW_FILE"
+    cp "$HOST_ALLOW_FILE" "$work/no-grants"
+    statement=("$stamp" digest '[]' '{}' '[]' ready d 1 npm '' '' '')
+    write_host_allow_entry_locked() {
+      jq -e '.origins.alpha.applied==["x@1","d@1"]' "$ledger" >/dev/null || return 1
+      touch "$work/seen-mark"
+      if [[ $scenario == concurrent ]]; then
+        jq '.origins.beta={accepted:"2026-03-01T00:00:02Z",applied:["other@1"]}' "$ledger" >"$work/external"
+        cp "$work/external" "$ledger"
+      fi
+      return 1
+    }
+    for scenario in formatted concurrent; do
+      printf '{\n  "origins": {"alpha":{"accepted":"%s","applied":["x@1"]}},\n  "ext":9007199254740993\n}\n\n' "$stamp" >"$ledger"
+      cp "$ledger" "$work/original"
+      rm -f "$work/seen-mark"
+      rc=0
+      follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement 2>"$work/err" || rc=$?
+      [[ $rc == 1 && -e $work/seen-mark ]] || fail "$scenario rollback"
+      cmp "$HOST_ALLOW_FILE" "$work/no-grants"
+      if [[ $scenario == concurrent ]]; then
+        cmp "$ledger" "$work/external"
+        grep -q 'operator repair/import required' "$work/err"
+      else
+        cmp "$ledger" "$work/original"
+      fi
+    done
+    echo "ok - $variant rollback restores exact bytes and preserves intervening ledger edits"
+  )
+
+  (
+    local report observed='' after='{"origins":{"alpha":{"block_overrides":{"z":["D"],"a":["B","A"]}}}}'
+    follow_prepare_report report alpha "$valid" "$after" preview
+    [[ $report == $'  would-set-block-override a from alpha: B,A\n  would-set-block-override z from alpha: D\n' ]]
+    follow_prepare_report report alpha "$after" "$valid" committed
+    [[ -z $report ]]
+    rm -f "$ledger"
+    follow_publish_state "$ledger" "$valid" observed alpha "$stamp"
+    [[ $observed == "$valid" && $(stat -c %a "$ledger") == 600 ]]
+    printf '%s\n' "$valid" >"$ledger"
+    cp "$ledger" "$work/original"
+    rc=0
+    follow_publish_state "$ledger" "$valid" observed alpha "$stamp" 2>"$work/err" || rc=$?
+    [[ $rc == 1 ]] || fail 'stale ledger snapshot accepted'
+    cmp "$ledger" "$work/original"
+    statement=("$stamp" digest '[]' '{"npm:q@1":{"advisories":[],"wait":true}}' '[]')
+    if [[ $variant == standalone ]]; then
+      follow_report_jq() { printf 'partial report'; return 1; }
+      rc=0
+      follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement 2>"$work/err" || rc=$?
+      [[ $rc == 1 ]] && grep -q 'cannot compare ledger' "$work/err" || fail 'jq failure'
+      if grep -q 'partial report' "$work/err"; then fail 'partial jq output'; fi
+      cmp "$ledger" "$work/original"
+    else
+      export REAL_CORE=$CORE_EXE FAULT TARGET
+      CORE_EXE=$work/publication-skew
+      cat >"$CORE_EXE" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+if [[ $1 != "$TARGET" ]]; then exec "$REAL_CORE" "$@"; fi
+if [[ $FAULT == late ]]; then "$REAL_CORE" "$@"; exit 3; fi
+cat >/dev/null
+case $FAULT in
+  silent) exit 0 ;;
+  short) printf 'partial\0'; exit 0 ;;
+  refused) exit 1 ;;
+  extra) printf 'extra\0' ;;
+esac
+if [[ $1 == run-follow-report ]]; then
+  printf '%s\0' follow-report "$2" "$3" 'incorrect' end
+else
+  if [[ $FAULT == stamp ]]; then set -- "$1" "$2" "$3" other; fi
+  printf '%s\0' follow-published "$3" "$4" end
+fi
+STUB
+      chmod +x "$CORE_EXE"
+      local dry expected
+      for TARGET in run-follow-report run-follow-publish; do
+        for dry in 1 0; do
+          if [[ $TARGET == run-follow-publish && $dry == 1 ]]; then continue; fi
+          for FAULT in silent short extra wrong late refused stamp; do
+            expected=100
+            if [[ $TARGET == run-follow-publish && $FAULT == refused ]]; then expected=1; fi
+            rc=0
+            (follow_apply_generation unused "$dry" alpha "$HOST_ALLOW_FILE" STUB statement) >"$work/out" 2>"$work/err" || rc=$?
+            [[ $rc == "$expected" && ! -s $work/out ]] || fail "$TARGET $dry $FAULT rc=$rc"
+            if grep -Eq '^followed |would-follow-|incorrect' "$work/err"; then fail 'unconfirmed report'; fi
+            if [[ $TARGET == run-follow-publish && $FAULT == late ]]; then
+              jq -e '.origins.alpha.closure_allowances["npm:q@1"].wait' "$ledger" >/dev/null
+              cp "$work/original" "$ledger"
+            else
+              cmp "$ledger" "$work/original"
+            fi
+          done
+        done
+      done
+      # Losing the receipt after a mark must neither start the pin write nor undo the mark.
+      TARGET=run-follow-publish FAULT=late
+      statement=("$stamp" digest '[]' '{}' '[]' ready d 1 npm '' '' '')
+      printf '%s\n' '{"packages":{}}' >"$HOST_ALLOW_FILE"
+      rc=0
+      (follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement) 2>"$work/err" || rc=$?
+      [[ $rc == 100 ]] && grep -q 'publication unconfirmed' "$work/err" || fail 'lost receipt'
+      jq -e '.origins.alpha.applied==["x@1","d@1"]' "$ledger" >/dev/null
+      cmp "$HOST_ALLOW_FILE" "$work/no-grants"
+    fi
+    echo "ok - $variant first publication, stale snapshot, report and publication failures"
   )
 
   if [[ $variant == built ]]; then

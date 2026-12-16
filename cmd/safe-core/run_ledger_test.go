@@ -2,6 +2,8 @@ package main
 
 import (
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -120,5 +122,58 @@ func TestRunFollowCollect(t *testing.T) {
 		if rc := runFollowCollect(args, strings.NewReader(raw), &out); rc != 0 || out.String() != strings.Join([]string{"follow-collect", "alpha", stamp, doc, "end", ""}, "\x00") {
 			t.Fatal(rc, out.String())
 		}
+	}
+}
+
+func TestRunFollowReport(t *testing.T) {
+	args := []string{"alpha", "preview"}
+	const empty = `{"origins":{}}`
+	const frame = empty + "\x00" + empty + "\x00end\x00"
+	var out strings.Builder
+	if runFollowReport(args, strings.NewReader(frame), &out) != 0 || out.String() != "follow-report\x00alpha\x00preview\x00\x00end\x00" {
+		t.Fatalf("%q", out.String())
+	}
+	if runFollowReport([]string{"alpha", "unknown"}, nil, io.Discard) != 2 ||
+		runFollowReport(args, strings.NewReader(frame+"x"), io.Discard) != 3 ||
+		runFollowReport(args, strings.NewReader("{}\x00{}\x00end\x00"), io.Discard) != 1 ||
+		runFollowReport(args, strings.NewReader(frame), failedDiscoveryWriter{}) != 3 {
+		t.Fatal("report error handling")
+	}
+}
+
+func TestRunFollowPublish(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "follow-state.json")
+	args := []string{path, "alpha", "2026-03-01T00:00:00Z"}
+	const raw = `{"origins":{"alpha":{"accepted":"2026-02-28T19:00:00-05:00","applied":[]}}}` + "\n\n"
+	const frame = "\x00" + raw + "\x00end\x00"
+	var out strings.Builder
+	for _, tc := range []struct {
+		argv []string
+		body string
+		rc   int
+	}{
+		{[]string{"follow-state.json", "alpha", args[2]}, frame, 2},
+		{[]string{path + ".other", "alpha", args[2]}, frame, 2},
+		{args, frame + "bad", 3}, {args, "\x00{}\x00end\x00", 1},
+		{[]string{path, "other", args[2]}, frame, 1},
+		{[]string{path, "alpha", "2026-03-01T00:00:01Z"}, frame, 1},
+	} {
+		if rc := runFollowPublish(tc.argv, strings.NewReader(tc.body), &out); rc != tc.rc || out.Len() != 0 {
+			t.Fatalf("%v rc=%d %q", tc, rc, out.String())
+		}
+	}
+	if rc := runFollowPublish(args, strings.NewReader(frame), &out); rc != 0 || out.String() != "follow-published\x00alpha\x00"+args[2]+"\x00end\x00" {
+		t.Fatalf("%d %q", rc, out.String())
+	}
+	out.Reset()
+	if rc := runFollowPublish(args, strings.NewReader(frame), &out); rc != 1 || out.Len() != 0 {
+		t.Fatal("stale publication")
+	}
+	next := strings.TrimSpace(raw)
+	if rc := runFollowPublish(args, strings.NewReader(raw+"\x00"+next+"\x00end\x00"), failedDiscoveryWriter{}); rc != 3 {
+		t.Fatalf("receipt failure rc=%d", rc)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != next {
+		t.Fatalf("lost published bytes: %q %v", got, err)
 	}
 }

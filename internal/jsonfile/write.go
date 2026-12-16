@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -53,7 +54,43 @@ func WriteAtomic(file string, v any) error {
 	if err := enc.Encode(v); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(file), "."+filepath.Base(file)+".*")
+	return writeAtomic(file, buf.Bytes(), nil)
+}
+
+// ReplaceSnapshot publishes the caller's exact JSON bytes while it holds
+// the writer lock. An empty snapshot means the file must still be absent.
+// Check for out-of-band edits after staging, including during rollback.
+func ReplaceSnapshot(file string, previous, data []byte) error {
+	if !json.Valid(data) {
+		return os.ErrInvalid
+	}
+	return writeAtomic(file, data, func(name string) error {
+		if len(previous) == 0 {
+			return os.Link(name, file)
+		}
+		f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(previous)) {
+			return os.ErrInvalid
+		}
+		current, err := io.ReadAll(io.LimitReader(f, info.Size()+1))
+		if err != nil || !bytes.Equal(current, previous) {
+			return os.ErrInvalid
+		}
+		return os.Rename(name, file)
+	})
+}
+
+func writeAtomic(file string, data []byte, publish func(string) error) error {
+	parent, base := filepath.Split(file)
+	if parent == "" {
+		parent = "."
+	}
+	tmp, err := os.CreateTemp(parent, "."+base+".*")
 	if err != nil {
 		return err
 	}
@@ -63,7 +100,7 @@ func WriteAtomic(file string, v any) error {
 		tmp.Close()
 		return err
 	}
-	if _, err := tmp.Write(buf.Bytes()); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -73,6 +110,9 @@ func WriteAtomic(file string, v any) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	if publish != nil {
+		return publish(name)
 	}
 	return os.Rename(name, file)
 }

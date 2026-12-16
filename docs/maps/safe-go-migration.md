@@ -137,9 +137,19 @@ pin and ledger. It resolves conflicts by generation across origins, honors
 prior refusals and prepares the complete row for an add, replacement or
 same-origin override refresh. Bash checks the decision and row against its
 standalone calculation before marking the identity. It checks the host
-snapshot again before rename and restores the preceding ledger on a
+snapshot again before rename and requests rollback of the mark on a
 reported write failure. Preview feeds earlier planned pins into the same
 calculation. Registry requests remain outside the writer lock.
+
+`safe-core run-follow-report` compares the original and proposed signed sets
+for one origin. Bash checks the entire report against its standalone jq
+output before the final snapshot write. `safe-core run-follow-publish`
+validates the proposed generation and stages the exact replacement beside
+the ledger under the caller's host lock. It checks the observed bytes before
+rename and uses a no-replace link for first publication. Bash verifies the
+receipt and file contents before continuing. Rollback uses the same protocol
+with the preceding bytes as the replacement. The standalone runner uses
+the same snapshot checks with `cmp`, `ln` and `mv`.
 
 `safe-core run-scripts-allow` prepares an add or removal in a private
 directory. It shares the ordered package store in `internal/runstore`
