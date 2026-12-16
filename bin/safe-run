@@ -3067,11 +3067,105 @@ signed_export_publish() {
   info "signed export: $dest (signature: $dest.asc)"
 }
 
+# Recompute the ordered plan from the same bytes before consuming any row.
+# Without an executable sibling this is also the standalone implementation.
+host_import_rows() {
+  local mode=$1
+  jq -js --arg mode "$mode" "$CLOSURE_RECORD_JQ_DEFS"'
+    def field: type == "string" and (test("[\u0000\r\n]") | not);
+    # Map years 0000..0999 forward five Gregorian cycles for closure_day_ok.
+    def day: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}\\z")
+      and ((if startswith("0") then "2" + .[1:] else . end) | closure_day_ok);
+    def fields_ok:
+      (.version | field) and (.ecosystem == null or (.ecosystem | field))
+      and (.sha == null or (.sha | field))
+      and (.reason == null or (.reason | type == "string"))
+      and (.added == null or (.added | type == "string"))
+      and ('"$HOST_ALLOW_BLOCK_OVERRIDE_VALID"')
+      and (.block_override == null or ((.block_override.accepted | day)
+           and all(.block_override.advisories[]; field)));
+    def row:
+      .value as $v | .key as $name |
+      {state:"fields",name:$name,version:"",ecosystem:"",sha:"",added:"",override:null} as $bad |
+      if ($name | field | not) then $bad + {name:"[invalid name]"}
+      elif ($v | type != "object") then $bad + {state:"object"}
+      elif ($v | fields_ok | not) then $bad
+      else ($v.ecosystem // "npm") as $eco |
+        ($eco | IN("npm","bun")) as $npm |
+        ($name | sub("^[ \t\u000b\f]+";"") | sub("[ \t\u000b\f]+\\z";"")
+          | if $npm then ascii_downcase else . end) as $key |
+        if ($eco | IN("npm","bun","py","python","uv","pipx") | not)
+          then $bad + {state:"ecosystem",ecosystem:$eco}
+        elif ($v.version | test("^[0-9][A-Za-z0-9.+_!-]*\\z") | not)
+          then $bad + {state:"version",version:$v.version}
+        elif ($key | length > 214 or
+          (if $npm then test("^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*\\z")
+           else test("^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?\\z") end | not))
+          then $bad + {state:"name"}
+        else {state:"ready",name:$key,version:$v.version,ecosystem:$eco,sha:($v.sha // ""),
+              added:($v.added | if day then . else "" end),override:$v.block_override}
+        end
+      end;
+    (.[0].packages | to_entries | sort_by(.key) | map(row)) as $expected |
+    (if $mode == "verify" and length == 2 and .[1] == $expected then .[1]
+     elif $mode == "standalone" and length == 1 then $expected
+     else error("invalid import plan") end) |
+    (.[] | (.state,.name,.version,.ecosystem,.sha,.added,
+            (.override | if . == null then "" else tojson end)) | ., "\u0000"),
+    "end\u0000"'
+}
+
+prepare_host_import() {
+  local -n result=$1
+  local path=$2 shape mode=standalone n
+  local -a snapshot=() reply=()
+  [[ -f $path && -r $path ]] || die "cannot read import file: $path"
+  mapfile -d '' -t snapshot < <(cat -- "$path" 2>/dev/null && printf '\0ok\0')
+  [[ ${#snapshot[@]} == 2 && ${snapshot[1]} == ok ]] || die "invalid host-allow export: $path"
+  unset 'snapshot[1]'
+  shape=$(jq -sr --arg schema "$HOST_ALLOW_EXPORT_SCHEMA" '
+    if length != 1 or (.[0] | type != "object") then "json"
+    elif (.[0].schema | IN($schema,"safe-host-allow-export/2") | not) then "schema"
+    elif (.[0].packages | type != "object") then "packages"
+    else "ok" end' <<<"${snapshot[0]}" 2>/dev/null) || shape=json
+  case $shape in
+    ok) ;;
+    schema) warn "not a safe host-allow export (expected schema $HOST_ALLOW_EXPORT_SCHEMA or safe-host-allow-export/2); create one with: safe run host-allow export" ;;
+    packages) warn "import file is malformed: .packages must be a JSON object" ;;
+    *) warn "import file is not valid JSON: $path" ;;
+  esac
+  [[ $shape == ok ]] || die "invalid host-allow export: $path"
+
+  if [[ -x $CORE_EXE ]]; then
+    mode=verify
+    mapfile -d '' -t reply < <(
+      set -o pipefail
+      local rc=0
+      printf '%s' "${snapshot[0]}" | "$CORE_EXE" run-host-import 2>/dev/null || rc=$?
+      printf 'rc=%s\0' "$rc"
+    )
+    if [[ ${#reply[@]} == 1 && ${reply[0]} == rc=1 ]]; then die "invalid host-allow export: $path"; fi
+    [[ ${#reply[@]} == 4 && ${reply[0]} == host-import && ${reply[2]} == end && ${reply[3]} == rc=0 ]] || run_dispatch_unusable
+    snapshot+=("${reply[1]}")
+  fi
+  mapfile -d '' -t result < <(
+    set -o pipefail
+    local rc=0
+    printf '%s\n' "${snapshot[@]}" | host_import_rows "$mode" 2>/dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  n=${#result[@]}
+  (( n >= 2 && (n-2) % 7 == 0 )) &&
+    [[ ${result[n-2]} == end && ${result[n-1]} == rc=0 ]] || run_dispatch_unusable
+  result=("${result[@]:0:n-2}")
+}
+
+
 cmd_host_allow_import() {
   local file="" dry_run=0
+  local -a rows=()
   bind_trust_options host-allow:import "$@"
-  [[ -r "$file" ]] || die "cannot read import file: $file"
-  host_allow_import_envelope "$file" || die "invalid host-allow export: $file"
+  prepare_host_import rows "$file"
 
   # A real apply writes trust entries: operator-TTY only, gated BEFORE any
   # write AND before any state initialization, so neither a flag-parse slip
@@ -3080,7 +3174,7 @@ cmd_host_allow_import() {
   # touch nothing, so it never initializes state either. The refusal names an
   # import-specific, shell-replayable command.
   if (( dry_run == 0 )); then
-    if ! is_tty; then
+    if ! safe_gate_operator_terminal; then
       err "BLOCKED: host-allow import requires an interactive operator terminal"
       err "  ask the operator to run: safe run host-allow import $(printf '%q' "$file")"
       err "  agent contract: safe explain"
@@ -3089,11 +3183,10 @@ cmd_host_allow_import() {
     [[ "$SAFE_RUN_NO_INIT" == "1" ]] || ensure_dirs
   fi
 
-  host_allow_apply_export "$file" "$dry_run"
+  host_allow_apply_export "$file" "$dry_run" "" "$HOST_ALLOW_FILE" write_host_allow_entry '[]' rows
 }
 
-# Shared import/follow validation. Return errors so a follower can report a bad
-# file and still inspect the rest; import converts them to its usual refusal.
+# Signed follow validates each statement independently before collecting it.
 host_allow_import_envelope() {
   local file="$1" schema
   jq -se 'length == 1 and (.[0] | type == "object")' "$file" >/dev/null 2>&1 || {
@@ -3112,8 +3205,14 @@ host_allow_import_envelope() {
 host_allow_apply_export() {
   local file="$1" dry_run="$2" origin="${3:-}" failures=0
   local ha_file="${4:-$HOST_ALLOW_FILE}" writer="${5:-write_host_allow_entry}" applied="${6:-[]}"
-  local names
-  mapfile -t names < <(jq -r '.packages // {} | keys[] | @base64' "$file" 2>/dev/null)
+  local -a names=()
+  local pos state
+  if [[ $writer == follow_collect_entry ]]; then
+    mapfile -t names < <(jq -r '.packages // {} | keys[] | @base64' "$file" 2>/dev/null)
+  else
+    local -n prepared=$7
+    for ((pos=0; pos<${#prepared[@]}; pos+=7)); do names+=("$pos"); done
+  fi
   if (( ${#names[@]} == 0 )); then
     [[ "$writer" == "follow_collect_entry" ]] || info "import: no packages in $file"
     return 0
@@ -3125,46 +3224,67 @@ host_allow_apply_export() {
     statement_generation=$(jq -er '.exported_at' "$file") || return 1
   fi
   for name in "${names[@]}"; do
-    name=$(printf '%s' "$name" | base64 --decode)
-    # Each entry must itself be an object: a scalar entry would crash the
-    # field extractions under `set -e` and could abort AFTER an earlier valid
-    # entry was already written. Skip it instead, applying nothing partial.
-    if [[ "$(jq -r --arg p "$name" '.packages[$p] | type' "$file" 2>/dev/null)" != "object" ]]; then
-      warn "skip ${name}: entry is not an object"; skipped=$((skipped + 1)); failures=$((failures + 1)); continue
-    fi
-    if ! jq -e --arg p "$name" '.packages[$p] |
-      (.version | type == "string") and
-      ((.ecosystem == null) or (.ecosystem | type == "string")) and
-      ((.reason == null) or (.reason | type == "string")) and
-      ((.sha == null) or (.sha | type == "string")) and
-      ((.added == null) or (.added | type == "string")) and
-      ('"$HOST_ALLOW_BLOCK_OVERRIDE_VALID"')' "$file" >/dev/null; then
-      warn "skip ${name}: invalid entry field types"
-      skipped=$((skipped + 1)); failures=$((failures + 1)); continue
-    fi
-    version=$(jq -r --arg p "$name" '.packages[$p].version // empty' "$file")
-    ecosystem=$(jq -r --arg p "$name" '.packages[$p].ecosystem // "npm"' "$file")
-    file_sha=$(jq -r --arg p "$name" '.packages[$p].sha // empty' "$file")
-    added_date=$(jq -r --arg p "$name" '.packages[$p].added // empty' "$file")
-    entry_override=$(jq -c --arg p "$name" '.packages[$p].block_override // empty' "$file")
+    if [[ $writer == follow_collect_entry ]]; then
+      name=$(printf '%s' "$name" | base64 --decode)
+      # Each entry must itself be an object: a scalar entry would crash the
+      # field extractions under `set -e` and could abort AFTER an earlier valid
+      # entry was already written. Skip it instead, applying nothing partial.
+      if [[ "$(jq -r --arg p "$name" '.packages[$p] | type' "$file" 2>/dev/null)" != "object" ]]; then
+        warn "skip ${name}: entry is not an object"; skipped=$((skipped + 1)); failures=$((failures + 1)); continue
+      fi
+      if ! jq -e --arg p "$name" '.packages[$p] |
+        (.version | type == "string") and
+        ((.ecosystem == null) or (.ecosystem | type == "string")) and
+        ((.reason == null) or (.reason | type == "string")) and
+        ((.sha == null) or (.sha | type == "string")) and
+        ((.added == null) or (.added | type == "string")) and
+        ('"$HOST_ALLOW_BLOCK_OVERRIDE_VALID"')' "$file" >/dev/null; then
+        warn "skip ${name}: invalid entry field types"
+        skipped=$((skipped + 1)); failures=$((failures + 1)); continue
+      fi
+      version=$(jq -r --arg p "$name" '.packages[$p].version // empty' "$file")
+      ecosystem=$(jq -r --arg p "$name" '.packages[$p].ecosystem // "npm"' "$file")
+      file_sha=$(jq -r --arg p "$name" '.packages[$p].sha // empty' "$file")
+      added_date=$(jq -r --arg p "$name" '.packages[$p].added // empty' "$file")
+      entry_override=$(jq -c --arg p "$name" '.packages[$p].block_override // empty' "$file")
 
-    # The file is untrusted external input — validate exactly as `add` does,
-    # and reject any version that is not an exact registry pin (§ is_exact_version).
-    kind=$(ecosystem_to_runner_kind "$ecosystem") || {
-      warn "skip ${name}: unknown ecosystem '${ecosystem}'"; skipped=$((skipped + 1)); failures=$((failures + 1)); continue; }
-    if [[ -z "$version" ]] || ! is_exact_version "$version"; then
-      warn "skip ${name}: '${version}' is not an exact pinned version (no ranges, tags, or source specs)"
-      skipped=$((skipped + 1)); failures=$((failures + 1)); continue
+      # The file is untrusted external input — validate exactly as `add` does,
+      # and reject any version that is not an exact registry pin (§ is_exact_version).
+      kind=$(ecosystem_to_runner_kind "$ecosystem") || {
+        warn "skip ${name}: unknown ecosystem '${ecosystem}'"; skipped=$((skipped + 1)); failures=$((failures + 1)); continue; }
+      if [[ -z "$version" ]] || ! is_exact_version "$version"; then
+        warn "skip ${name}: '${version}' is not an exact pinned version (no ranges, tags, or source specs)"
+        skipped=$((skipped + 1)); failures=$((failures + 1)); continue
+      fi
+      # Preserve the original grant date only when it is a REAL calendar date
+      # (shape plus `date -d` round-trip, so 2026-02-30 is rejected); otherwise
+      # let the writer stamp today rather than trust an arbitrary string.
+      if [[ ! "$added_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] \
+         || [[ "$(date -d "$added_date" +%Y-%m-%d 2>/dev/null)" != "$added_date" ]]; then
+        added_date=""
+      fi
+      normalized=$(normalize_and_validate_package_or_warn "$name" "$kind" "$name") || {
+        skipped=$((skipped + 1)); failures=$((failures + 1)); continue; }
+    else
+      pos=$name
+      state=${prepared[pos]}
+      name=${prepared[pos+1]}
+      version=${prepared[pos+2]}
+      ecosystem=${prepared[pos+3]}
+      file_sha=${prepared[pos+4]}
+      added_date=${prepared[pos+5]}
+      entry_override=${prepared[pos+6]}
+      case $state in
+        ready) normalized=$name ;;
+        object) warn "skip ${name}: entry is not an object" ;;
+        fields) warn "skip ${name}: invalid entry field types" ;;
+        ecosystem) warn "skip ${name}: unknown ecosystem '${ecosystem}'" ;;
+        version) warn "skip ${name}: '${version}' is not an exact pinned version (no ranges, tags, or source specs)" ;;
+        name) warn "skipping invalid package entry: $name" ;;
+        *) run_dispatch_unusable ;;
+      esac
+      if [[ $state != ready ]]; then skipped=$((skipped + 1)); continue; fi
     fi
-    # Preserve the original grant date only when it is a REAL calendar date
-    # (shape plus `date -d` round-trip, so 2026-02-30 is rejected); otherwise
-    # let the writer stamp today rather than trust an arbitrary string.
-    if [[ ! "$added_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] \
-       || [[ "$(date -d "$added_date" +%Y-%m-%d 2>/dev/null)" != "$added_date" ]]; then
-      added_date=""
-    fi
-    normalized=$(normalize_and_validate_package_or_warn "$name" "$kind" "$name") || {
-      skipped=$((skipped + 1)); failures=$((failures + 1)); continue; }
     disposition=""
 
     if [[ "$writer" == "follow_collect_entry" ]]; then

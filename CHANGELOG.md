@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The installed runner prepares manual `host-allow import` and `--dry-run` in Go. Both layouts read one regular file once, skip entries with line breaks or NUL in identity or integrity fields, and require valid override dates. Go rejects duplicate keys and invalid UTF-8. Applying an import requires terminal stdin and refuses recognized agent sessions with exit 102. Captured stdout is supported. Preview stays read-only.
+
 - The installed runner builds `host-allow export` documents in Go. Both layouts read each store once and handle large exports without passing documents as command-line arguments. A failed read, a broken link or a malformed store stops publication. Go also rejects duplicate keys and invalid UTF-8. Export schemas and signing are unchanged.
 
 - The installed runner prepares local `host-allow add`, `update` and `remove` edits in Go. Both layouts verify the full edit under the existing writer lock and publish with mode 0600. Updates stop if the reviewed entry changed or disappeared. Malformed stores stop the edit. Go also rejects duplicate keys and invalid UTF-8.
