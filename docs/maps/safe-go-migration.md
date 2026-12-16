@@ -80,11 +80,13 @@ header and exit status before printing. The standalone runner keeps its
 jq and awk projection. Grant lookups and store mutations do not use this
 display path.
 
-`safe-core run-host-allow` prepares local adds, updates and removals using
+`safe-core run-host-allow` prepares local adds, updates, removals and manual imports using
 the ordered package store in `internal/runstore`. Bash owns operator review,
 registry checks, the shared host lock, independent verification of the full
 edit, publication, audit events, digest cleanup and automatic export.
-Updates compare the reviewed row with the locked snapshot.
+Updates compare the reviewed row with the locked snapshot. Manual imports
+also bind absence explicitly and allow replacement only for a matching
+version and ecosystem with a reviewed advisory override.
 
 `safe-core run-host-export` builds the portable v1 document from one
 snapshot per store. It projects pins in file order, selects and sorts
@@ -97,8 +99,9 @@ step stays in Bash.
 `safe-core run-host-import` reads one manual export snapshot and prepares
 ordered rows for both preview and apply. Bash verifies every row with jq
 before the first registry lookup. The same jq implementation prepares
-standalone imports. The operator terminal check, local conflict handling,
-registry checks and writes stay in Bash. Signed follow keeps its existing
+standalone imports. Bash checks the operator terminal and local pin,
+queries the registry outside the lock and sends verified entries to
+`run-host-allow import` under the lock. Signed follow keeps its existing
 statement reader and collection path.
 
 `safe-core run-scripts-allow` prepares an add or removal in a private

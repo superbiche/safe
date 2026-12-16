@@ -12,7 +12,7 @@ import (
 )
 
 // HostGrant is a local pin. A rewrite never inherits provenance or an
-// override from the old version. Imports and followed pins have other writers.
+// override from the old version. Signed follow has its own writer.
 type HostGrant struct {
 	Version   string          `json:"version"`
 	SHA       string          `json:"sha"`
@@ -38,6 +38,16 @@ func validOverride(raw []byte) bool {
 	}
 	_, err = time.Parse(time.DateOnly, day)
 	return err == nil
+}
+
+func canonicalEcosystem(eco string) string {
+	switch eco {
+	case "py", "python", "uv", "pipx", "pypi":
+		return "python"
+	case "bun":
+		return "npm"
+	}
+	return eco
 }
 
 // Compare the reviewed row, not the entire pre-review file. The shell
@@ -66,6 +76,36 @@ func samePin(row, reviewed []byte) bool {
 // PrepareHost receives only the snapshot taken under the host writer lock.
 // An update must still refer to the entry seen before the registry lookup.
 func PrepareHost(raw []byte, name string, grant *HostGrant, reviewed []byte) (Edit, error) {
+	return prepareHost(raw, name, grant, reviewed, false)
+}
+
+// PrepareHostImport requires an explicit pre-lookup observation. JSON null
+// means the key was absent. Only a reviewed override may replace an existing
+// pin, and only on the same version and canonical ecosystem.
+func PrepareHostImport(raw []byte, name string, grant HostGrant, prior []byte) (Edit, error) {
+	return prepareHost(raw, name, &grant, prior, true)
+}
+
+func importMatches(row, prior []byte, grant *HostGrant) bool {
+	if len(row) == 0 {
+		return string(prior) == "null"
+	}
+	if len(grant.Override) == 0 || !samePin(row, prior) {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	var version string
+	if json.Unmarshal(row, &fields) != nil || json.Unmarshal(fields["version"], &version) != nil || version != grant.Version {
+		return false
+	}
+	eco := "npm"
+	if v := fields["ecosystem"]; !absent(v) && json.Unmarshal(v, &eco) != nil {
+		return false
+	}
+	return canonicalEcosystem(eco) == canonicalEcosystem(grant.Ecosystem)
+}
+
+func prepareHost(raw []byte, name string, grant *HostGrant, reviewed []byte, importing bool) (Edit, error) {
 	doc, p, err := decode(raw)
 	if err != nil || name == "" || !utf8.ValidString(name) {
 		return Edit{}, errInvalid
@@ -86,11 +126,14 @@ func PrepareHost(raw []byte, name string, grant *HostGrant, reviewed []byte) (Ed
 			grant.SHA == "" || !utf8.ValidString(grant.SHA) {
 			return Edit{}, errInvalid
 		}
-		if reviewed != nil {
-			if len(grant.Override) != 0 || !samePin(p.rows[name], reviewed) {
+		if importing {
+			if !importVersion.MatchString(grant.Version) || !importMatches(p.rows[name], reviewed, grant) {
 				return Edit{}, errInvalid
 			}
-		} else if len(grant.Override) != 0 && !validOverride(grant.Override) {
+		} else if reviewed != nil && (len(grant.Override) != 0 || !samePin(p.rows[name], reviewed)) {
+			return Edit{}, errInvalid
+		}
+		if len(grant.Override) != 0 && !validOverride(grant.Override) {
 			return Edit{}, errInvalid
 		}
 		if err := p.put(name, grant); err != nil {

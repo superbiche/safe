@@ -8,8 +8,8 @@ import (
 	"github.com/superbiche/safe/internal/runstore"
 )
 
-// The last add field is the approved override (possibly empty). For update
-// it is the full previous entry. Neither document goes through argv.
+// Add carries the override, update the reviewed entry. Import carries
+// both, with an explicit null for an absent entry. Keep JSON off argv.
 func runHost(args []string, in io.Reader, out io.Writer) int {
 	if len(args) != 2 || !filepath.IsAbs(args[1]) {
 		return 2
@@ -19,6 +19,8 @@ func runHost(args []string, in io.Reader, out io.Writer) int {
 	switch op {
 	case "remove":
 		n = 1
+	case "import":
+		n = 7
 	case "add", "update":
 	default:
 		return 2
@@ -41,7 +43,12 @@ func runHost(args []string, in io.Reader, out io.Writer) int {
 			grant.Override = []byte(f[5])
 		}
 	}
-	edit, err := runstore.PrepareHost(store, f[0], grant, reviewed)
+	var edit runstore.Edit
+	if op == "import" {
+		edit, err = runstore.PrepareHostImport(store, f[0], *grant, []byte(f[6]))
+	} else {
+		edit, err = runstore.PrepareHost(store, f[0], grant, reviewed)
+	}
 	if err != nil || writeStoreCandidate(dir, edit) != nil {
 		return 3
 	}

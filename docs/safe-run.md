@@ -392,6 +392,16 @@ without its own export never starts publishing one.
 - A package already pinned locally to a *different* version is never silently
   overwritten — the conflict is reported and left for an explicit
   `host-allow update`.
+- Registry checks run outside the writer lock. Before each write the runner
+  compares the whole local entry with the one it saw before the lookup.
+  If that key appeared, changed or disappeared, it reports `CONFLICT`,
+  skips the entry and continues. Changes to other packages survive.
+  Review the affected pin and rerun the import if needed.
+- The installed Go writer prepares each edit from the locked store. Both
+  layouts verify the proposed contents and package order before publishing
+  by rename with mode 0600. A malformed local store stops the write.
+  Each successful write gets one audit append attempt. If that append
+  fails, import stops with an error and the published pin remains in place.
 - The original grant date rides along, so a replicated pin keeps its true age in
   the staleness review rather than looking freshly added.
 
