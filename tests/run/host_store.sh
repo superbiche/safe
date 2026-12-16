@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Synthetic local host pins only. No package lookup or operator action.
+set -euo pipefail
+
+# SAFE_TEST_ISOLATION_MARKER: no real runner stores or packages.
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
+safe_test_setup_isolation
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+. "$ROOT/tests/lib/safe-core.sh"
+safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/core"
+work=$SAFE_TEST_ROOT/tmp
+fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
+
+exercise() (
+  local mode=$1 layout file override prior v i pid
+  local -a pids=()
+  layout=$(safe_test_layout "$ROOT" "$work/$mode" --roots-under "$work/$mode-roots")
+  set -- --no-init --version
+  source "$layout/safe-run" >/dev/null
+  if [[ $mode == standalone ]]; then CORE_EXE="$layout/no-core"; fi
+  date() { if [[ $1 == -I ]]; then echo 2026-03-01; else command date "$@"; fi; }
+  host_allow_digest_drop_entry() { echo "drop $1" >>"$work/events"; }
+  host_allow_auto_export() { echo export >>"$work/events"; }
+  audit_log() { echo "$2 $3 $5 $6" >>"$work/events"; }
+  file=$HOST_ALLOW_FILE
+  : >"$work/events"
+  refuse() {
+    local rc=0
+    cp "$work/events" "$work/before"
+    if [[ -f $file ]]; then cp "$file" "$work/saved"; fi
+    ( "$@" ) >"$work/out" 2>"$work/err" || rc=$?
+    [[ $rc == 1 && ! -s $work/out && -s $work/err ]] || fail "$mode $1 returned $rc"
+    if [[ -f $file ]]; then cmp "$file" "$work/saved"; fi
+    cmp "$work/events" "$work/before"
+    if compgen -G "$CONFIG_DIR/.host-allow.*" >/dev/null; then fail 'staging leak'; fi
+  }
+  cmd_host_allow_remove missing 2>"$work/err"
+  [[ ! -e $file && ! -e $file.lock && ! -s $work/events ]] || fail 'seeded on absent removal'
+  ensure_dirs
+  printf '%s\n' '{"extra":7,"packages":{"Z":{},"z":{"note":3},"other":{"added":"old"}}}' >"$file"
+  override='{"advisories":["STUB:1","STUB-2"],"accepted":"2026-03-01"}'
+  { edit_host_store add '@org/item' 1.2.3 sha512-STUB npm "$override"; read -r v; } <<<stdin
+  [[ $v == stdin && $(stat -c %a "$file") == 600 ]]
+  jq -e --argjson o "$override" '.packages["@org/item"].block_override==$o' "$file" >/dev/null
+  prior=$(jq '.packages["@org/item"]' "$file")
+  edit_host_store add end '1!2.0' sha256-STUB python
+  edit_host_store update '@org/item' 1.2.4 sha512-NEW npm "$prior"
+  cmd_host_allow_remove Z 2>/dev/null
+  cmd_host_allow_remove ' OTHER ' 2>/dev/null
+  jq -e '
+    .extra == 7 and (.packages|keys_unsorted) == ["z","@org/item","end"] and
+    .packages["@org/item"] == {version:"1.2.4",ecosystem:"npm",sha:"sha512-NEW",added:"2026-03-01"} and
+    .packages.end == {version:"1!2.0",ecosystem:"python",sha:"sha256-STUB",added:"2026-03-01"} and
+    .packages.z == {note:3}' "$file" >/dev/null
+  jq -Sc . "$file" >"$work/$mode.json"
+  diff -u - "$work/events" <<'EVENTS'
+@org/item@1.2.3 TRUST HOST_ALLOW_WRITE op=add entries=4
+end@1!2.0 TRUST HOST_ALLOW_WRITE op=add entries=5
+@org/item@1.2.4 TRUST HOST_ALLOW_WRITE op=update entries=5
+Z TRUST HOST_ALLOW_WRITE op=remove entries=4
+drop Z
+export
+other TRUST HOST_ALLOW_WRITE op=remove entries=3
+drop other
+export
+EVENTS
+  refuse edit_host_store update '@org/item' 1.2.5 sha npm "$prior"
+  prior=$(jq '.packages["@org/item"]' "$file")
+  for i in {1..8}; do
+    (if (( i % 2 )); then CORE_EXE="$layout/no-core"; fi
+     edit_host_store add "pkg$i" 1.0.0 sha512-STUB npm) &
+    pids+=("$!")
+  done
+  cmd_host_allow_remove '@org/item' 2>/dev/null
+  for pid in "${pids[@]}"; do wait "$pid" || fail 'concurrent update'; done
+  jq -e '(.packages|length)==10 and .packages["@org/item"]==null' "$file" >/dev/null
+  refuse edit_host_store update '@org/item' 1.2.5 sha npm "$prior"
+  for v in '{}' 'null' '{"advisories":[],"accepted":"2026-03-01"}' '{} {}'; do
+    refuse edit_host_store add pkg 1.2.3 sha npm "$v"
+  done
+  for v in '{' '{}' '{"packages":[]} ' '{"packages":{}} {}' '{"packages":{"pkg":"legacy"}}'; do
+    printf '%s\n' "$v" >"$file"
+    refuse cmd_host_allow_remove pkg
+    refuse edit_host_store add foo 1.2.3 sha512-STUB npm
+  done
+  rm "$file"
+  mkfifo "$file"
+  refuse cmd_host_allow_remove pkg
+  rm "$file"
+  echo '{"packages":{"pkg":{}}}' >"$work/$mode.real"
+  ln -s "$work/$mode.real" "$file"
+  cmd_host_allow_remove pkg 2>/dev/null
+  [[ ! -L $file ]]
+  jq -e '.packages.pkg=={}' "$work/$mode.real" >/dev/null
+  echo "ok - $mode ordered local pins, stale updates, audit events, concurrent writers, invalid stores"
+  if [[ $mode == standalone ]]; then exit 0; fi
+  export REAL_CORE=$CORE_EXE FAULT
+  CORE_EXE="$work/skew"
+  cat >"$CORE_EXE" <<'STUB'
+#!/usr/bin/env bash
+"$REAL_CORE" "$@" >"$3/frame" || exit 3
+case $FAULT in
+  silent) exit 0 ;;
+  short) printf '%s\0' host-allow add end; exit 0 ;;
+  wrong) printf '%s\0' host-allow "$2" different 2 end; exit 0 ;;
+  count) printf '%s\0' host-allow "$2" pkg 99 end; exit 0 ;;
+  extra) printf '%s\0' extra ;;
+  unrelated) echo '{"packages":{"changed":{}}}' >"$3/candidate" ;;
+  link) rm "$3/candidate"; ln -s store "$3/candidate" ;;
+  input) echo '{}' >"$3/input" ;;
+  order) jq '.packages |= (to_entries|reverse|from_entries)' "$3/candidate" >"$3/new"; mv "$3/new" "$3/candidate" ;;
+esac
+cat "$3/frame"
+if [[ $FAULT == late ]]; then exit 3; fi
+STUB
+  chmod +x "$CORE_EXE"
+  echo '{"packages":{"pkg":{},"z":{},"a":{}}}' >"$file"
+  for FAULT in silent short wrong count extra unrelated link late input order; do
+    refuse edit_host_store add pkg 1.0.0 sha512-STUB npm "$override"
+    refuse edit_host_store update pkg 1.0.0 sha512-STUB npm '{}'
+    refuse cmd_host_allow_remove pkg
+  done
+  echo 'ok - broken frames, stale inputs, unrelated edits and key reordering refused'
+)
+exercise built
+exercise standalone
+cmp "$work/built.json" "$work/standalone.json"

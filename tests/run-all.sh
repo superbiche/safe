@@ -92,6 +92,7 @@ SUITES=(
   tests/run/sandbox_known.sh
   tests/run/sandbox_args.sh
   tests/run/host_allow_review.sh
+  tests/run/host_store.sh
   tests/run/host_allow_export_import.sh
   tests/run/host_allow_follow.sh
   tests/run/private_registry_follow.sh

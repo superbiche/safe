@@ -427,6 +427,17 @@ case_operator_terminal_helpers_match_between_gates() {
       return
     fi
   done
+  # Capturing stdout must never suppress a trust question. Check that the
+  # handlers actually use the shared predicate and terminal I/O helpers.
+  for fn in cmd_scripts_allow_add cmd_host_allow_update; do
+    safe_def="$(sed -n "/^${fn}() {$/,/^}$/p" "$ROOT/bin/safe-run")"
+    if [[ $safe_def != *safe_gate_operator_terminal* || $safe_def == *is_tty* ||
+          $safe_def != *safe_gate_mirror_stderr* || $safe_def != *safe_gate_tty_printf* ||
+          $safe_def != *'</dev/tty'* ]]; then
+      fail "$FUNCNAME ($fn does not use operator terminal I/O)"
+      return
+    fi
+  done
   # the core's writer of the standing decision (cmd/safe-core/one_shot.go) checks the same predicate itself: its marker list is the
   # shells' list, name for name, so a fifth marker cannot be added to one and not the other
   local shell_markers core_markers

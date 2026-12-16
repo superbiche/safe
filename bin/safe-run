@@ -2489,7 +2489,7 @@ write_host_allow_entry_locked() (
   local pkg="$1" version="$2" sha="$3" ecosystem="$4"
   # Callers that carry an original grant date (import, replicating another
   # machine's set) pass it as $5 so a round trip does not reset the age the
-  # staleness review computes from; add/update omit it and stamp today.
+  # staleness review computes from. Local edits use edit_host_store.
   local added="${5:-$(date -I)}" followed_from="${6:-}"
   local replace_local="${7:-0}" generation="${8:-}"
   # $10: the entry's block_override as compact JSON ("" = none). A followed
@@ -4154,7 +4154,7 @@ cmd_host_allow_add() {
   esac
   [[ -n "$sha" ]] || die "could not verify ${PKG_NAME}@${PKG_VERSION} against the registry (unknown version or registry unreachable) — retry when the registry is reachable"
 
-  write_host_allow_entry "$PKG_NAME" "$PKG_VERSION" "$sha" "$ecosystem" "" "" 0 "" "add" "$block_override"
+  edit_host_store add "$PKG_NAME" "$PKG_VERSION" "$sha" "$ecosystem" "$block_override" || return $?
   if [[ -n "$block_override" ]]; then
     audit_log "host-allow" "${PKG_NAME}@${PKG_VERSION}" "TRUST" "$(context_label)" "BLOCK_OVERRIDE_RECORDED" \
       "advisories=$(jq -r '.advisories | join(",")' <<<"$block_override")"
@@ -4170,28 +4170,99 @@ cmd_host_allow_remove() {
   [[ -z "$pkg" ]] && trust_usage host-allow:remove
   # No host-allow file (seeding skipped, or the file removed): nothing to remove,
   # rather than aborting on jq's missing-file status (N1 sibling class).
-  [[ -f "$HOST_ALLOW_FILE" ]] || { info "host-allow is empty; nothing to remove"; return 0; }
-  with_host_allow_lock "$HOST_ALLOW_FILE" host_allow_remove_locked "$pkg" || return $?
+  [[ -e $HOST_ALLOW_FILE || -L $HOST_ALLOW_FILE ]] || { info "host-allow is empty; nothing to remove"; return 0; }
+  edit_host_store remove "$pkg" || return $?
   host_allow_auto_export
 }
 
-host_allow_remove_locked() {
-  local pkg="$1" tmp
-  [[ -f "$HOST_ALLOW_FILE" ]] || { info "host-allow is empty; nothing to remove"; return 0; }
-  pkg=$(resolve_package_key_in_file "$HOST_ALLOW_FILE" "$pkg") || return 1
-  tmp=$(stage_beside "$HOST_ALLOW_FILE") || return 1
-  jq --arg p "$pkg" 'del(.packages[$p])' "$HOST_ALLOW_FILE" > "$tmp" || { rm -f -- "$tmp"; return 1; }
-  mv "$tmp" "$HOST_ALLOW_FILE" || return 1
-  # Store-write audit event, same contract as write_host_allow_entry_locked.
-  local store_entries
-  store_entries=$(jq -r '.packages | length' "$HOST_ALLOW_FILE" 2>/dev/null || echo '?')
-  audit_log "host-allow" "$pkg" "TRUST" "$(context_label)" "HOST_ALLOW_WRITE" \
-    "op=remove entries=$store_entries"
-  info "removed $pkg from host-allow"
-  # Only after the removal succeeded, and with the key the store actually
-  # used: status must stop reporting a decision the operator has just made.
-  host_allow_digest_drop_entry "$pkg"
+# Rebuild the edit from the original operands. The standalone checkout uses
+# this same expression to prepare its candidate. Only add can carry an override.
+host_store_json() {
+  local proposal=$1 dir=$2 op=$3 key=$4 version=$5 sha=$6 ecosystem=$7 day=$8
+  jq -s --arg op "$op" --arg p "$key" --arg v "$version" --arg s "$sha" \
+    --arg e "$ecosystem" --arg d "$day" --arg source "$proposal" \
+    --slurpfile input "$dir/input" --slurpfile proposal "$proposal" '
+    if length != 1 or (.[0].packages|type) != "object" or
+       any(.[0].packages[]; type != "object") then error("invalid store") else .[0] end
+    | if $op == "remove" then del(.packages[$p])
+      elif $op == "update" and (($input|length) != 1 or ($input[0]|type) != "object" or
+          .packages[$p] != $input[0]) then error("entry changed")
+      elif $op == "add" and (($input|length) > 1 or (($input|length) == 1 and
+          ($input[0] | type != "object" or ({block_override:.} | ('"$HOST_ALLOW_BLOCK_OVERRIDE_VALID"') | not))))
+        then error("invalid override")
+      else .packages[$p] = ({version:$v,sha:$s,ecosystem:$e,added:$d} +
+        (if $op == "add" and ($input|length) == 1 then {block_override:$input[0]} else {} end))
+      end
+    | if $source == "/dev/null" then .
+      elif $proposal != [.] or ($proposal[0].packages|keys_unsorted) != (.packages|keys_unsorted)
+      then error("wrong edit") else (.packages|length) end
+  ' "$dir/store"
 }
+
+# Run under the same lock as import and follow, after any operator review.
+# An update only replaces the pin that was reviewed before taking the lock.
+edit_host_store_locked() (
+  local op=$1 name=$2 version=${3-} sha=${4-} ecosystem=${5-} input=${6-}
+  local file=$HOST_ALLOW_FILE dir day="" key=$2 count target=$2
+  local problem="cannot update host-allow; check $file for changes and retry with matching safe-run and safe-core"
+  local -a words=("$name") reply=()
+  umask 077
+  dir=$(mktemp -d "$CONFIG_DIR/.host-allow.XXXXXXXX") || die "$problem"
+  trap 'rm -rf -- "$dir"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  [[ -f $file && -n $name ]] && cat -- "$file" >"$dir/store" || die "$problem"
+  case $op in
+    add|update)
+      [[ -n $version && $version != latest && -n $sha ]] || die "$problem"
+      case $ecosystem in npm|bun|py|python|uv|pipx) ;; *) die "$problem" ;; esac
+      day=$(date -I) || die "$problem"
+      words+=("$version" "$sha" "$ecosystem" "$day" "$input")
+      target="$name@$version"
+      ;;
+    remove)
+      if ! jq -e --arg p "$name" '.packages[$p]' "$dir/store" >/dev/null 2>&1; then
+        key=$(normalize_block_package_name_or_die "$name") || return 1
+      fi
+      target=$key
+      ;;
+    *) die "$problem" ;;
+  esac
+  printf '%s' "$input" >"$dir/input" || die "$problem"
+  if [[ -x $CORE_EXE ]]; then
+    mapfile -d '' -t reply < <(
+      set -o pipefail
+      local rc=0
+      printf '%s\0' "${words[@]}" end | "$CORE_EXE" run-host-allow "$op" "$dir" 2>/dev/null || rc=$?
+      printf 'rc=%s\0' "$rc"
+    )
+    [[ ${#reply[@]} == 6 && ${reply[0]} == host-allow && ${reply[1]} == "$op" &&
+      ${reply[2]} == "$key" && ${reply[4]} == end && ${reply[5]} == rc=0 &&
+      -f $dir/store && ! -L $dir/store && -f $dir/candidate && ! -L $dir/candidate &&
+      -f $dir/input && ! -L $dir/input ]] || die "$problem"
+    printf '%s' "$input" | cmp -s -- - "$dir/input" || die "$problem"
+    count=$(host_store_json "$dir/candidate" "$dir" "$op" "$key" "$version" "$sha" "$ecosystem" "$day" 2>/dev/null) || die "$problem"
+    [[ $count =~ ^[0-9]+$ && $count == "${reply[3]}" ]] || die "$problem"
+  else
+    host_store_json /dev/null "$dir" "$op" "$key" "$version" "$sha" "$ecosystem" "$day" >"$dir/candidate" 2>/dev/null || die "$problem"
+    count=$(jq '.packages|length' "$dir/candidate") || die "$problem"
+  fi
+  [[ -s $dir/candidate && -f $file ]] && cmp -s -- "$dir/store" "$file" || die "$problem"
+  mv -fT -- "$dir/candidate" "$file" || die "$problem"
+  audit_log "host-allow" "$target" "TRUST" "$(context_label)" "HOST_ALLOW_WRITE" \
+    "op=$op entries=$count" || :
+  if [[ $op == remove ]]; then
+    info "removed $key from host-allow"
+    host_allow_digest_drop_entry "$key"
+  fi
+)
+
+edit_host_store() {
+  local lock=$HOST_ALLOW_FILE.lock
+  [[ ! -L $lock && ( ! -e $lock || -f $lock ) ]] || die "cannot lock $HOST_ALLOW_FILE; check $lock and retry"
+  with_host_allow_lock "$HOST_ALLOW_FILE" edit_host_store_locked "$@"
+}
+
 
 cmd_host_allow_update() {
   local spec="${1:-}"
@@ -4202,17 +4273,18 @@ cmd_host_allow_update() {
   bind_trust_options host-allow:update "$@"
   parse_package "$spec"
   [[ "$PKG_VERSION" == "latest" ]] && die "host-allow requires an explicit version, not 'latest'"
+  [[ -f $HOST_ALLOW_FILE ]] || die "cannot read $HOST_ALLOW_FILE; check the host-allow store and retry"
   PKG_NAME=$(resolve_package_key_in_file "$HOST_ALLOW_FILE" "$PKG_NAME")
   local existing
   existing=$(jq -r --arg p "$PKG_NAME" '.packages[$p] // empty' "$HOST_ALLOW_FILE")
   [[ -z "$existing" ]] && die "$PKG_NAME not in host-allow"
   local ecosystem
   ecosystem=$(printf '%s' "$existing" | jq -r '.ecosystem // "npm"')
-  if is_tty; then
+  if safe_gate_operator_terminal; then
     local old_version
     old_version=$(printf '%s' "$existing" | jq -r '.version')
     safe_gate_tty_printf '\033[33msafe run:\033[0m update %s from %s to %s? [y/N] ' "$PKG_NAME" "$old_version" "$PKG_VERSION"
-    local ok; read -r ok </dev/tty
+    local ok; read -r ok </dev/tty || die "aborted"
     [[ "$ok" =~ ^[yY]$ ]] || die "aborted"
   fi
   host_allow_preflight_audit "$PKG_NAME" "$PKG_VERSION" "$ecosystem" "update host-allow"
@@ -4223,10 +4295,7 @@ cmd_host_allow_update() {
     *) die "unknown --ecosystem: $ecosystem" ;;
   esac
   [[ -n "$sha" ]] || die "could not verify ${PKG_NAME}@${PKG_VERSION} against the registry (unknown version or registry unreachable) — retry when the registry is reachable"
-  # replace_local stays 0: the keyed jq assignment already replaces the
-  # entry, and the follow-only REPLACED/replace machinery reads follow-scoped
-  # state this caller does not have.
-  write_host_allow_entry "$PKG_NAME" "$PKG_VERSION" "$sha" "$ecosystem" "" "" 0 "" "update"
+  edit_host_store update "$PKG_NAME" "$PKG_VERSION" "$sha" "$ecosystem" "$existing" || return $?
   info "updated ${PKG_NAME}@${PKG_VERSION} in host-allow"
   host_allow_auto_export
 }
@@ -4795,12 +4864,13 @@ cmd_scripts_allow_add() {
   local spec="${1:-}"
   shift || true
   [[ -z "$spec" ]] && trust_usage scripts-allow:add
-  is_tty || {
+  safe_gate_operator_terminal || {
     err "BLOCKED: scripts-allow add requires an interactive operator terminal"
     err "  ask the operator to run: safe run scripts-allow add ${spec}"
     err "  agent contract: safe explain"
     exit 102
   }
+  safe_gate_mirror_stderr
   local ecosystem="npm"
   bind_trust_options scripts-allow:add "$@"
   [[ "$ecosystem" == "npm" ]] || die "scripts-allow supports only --ecosystem npm (npm 12 allow-scripts)"
@@ -4830,9 +4900,9 @@ cmd_scripts_allow_add() {
     # grant. Sight-unseen authorization is never an option here.
     die "could not fetch the script list for ${PKG_NAME}@${PKG_VERSION} — refusing a sight-unseen grant; retry when registry.npmjs.org is reachable"
   fi
-  printf 'Authorize these install scripts to run on the host? [y/N] ' >&2
+  safe_gate_tty_printf 'Authorize these install scripts to run on the host? [y/N] '
   local answer
-  read -r answer
+  read -r answer </dev/tty || die "scripts-allow add cancelled"
   [[ "$answer" == "y" || "$answer" == "Y" ]] || die "scripts-allow add cancelled"
 
   local sha=""

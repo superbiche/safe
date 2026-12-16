@@ -218,6 +218,19 @@ safe run host-allow remove pnpm
 
 `host-allow add` and `host-allow update` are operator-only trust escalations: they require an interactive terminal and refuse in non-TTY shells with exit 102, so a cooperative agent can suggest the command verbatim but not execute it. (The TTY check is a cooperative-agent boundary, not proof of operator presence — a process that allocates a pseudo-terminal can satisfy it; see the residual-risk note in `install-wrappers.md`.) Grants carry no reason field (removed 2026-10-13: the operator owes no justification to themselves; attribution is the append-only audit log). Each exact version is verified against its public registry before the trust-store writer runs; unknown or unreachable versions fail closed.
 
+The update question still appears on the operator terminal when a parent
+captures stdout or stderr. After review, local `add`, `update` and `remove`
+use the same ten-second writer lock as import and follow. An update stops
+if the reviewed entry changed or disappeared before the lock was acquired.
+Check the current pin and retry. A change to another entry is preserved.
+
+The writer checks the complete proposed store and package order before a
+single rename with mode 0600. A symlink to a regular store is replaced at
+the link path. Invalid store structure or a failed edit stops publication
+and automatic export. The installed reader also rejects duplicate keys
+and invalid UTF-8. Removal tries the exact key first, then its normalized
+spelling. Removing from an absent store does nothing.
+
 ### Staleness review
 
 Entries outlive their occasion: a pin added to override a WARN keeps granting host
@@ -794,10 +807,11 @@ safe run scripts-allow list
 safe run scripts-allow remove opencode-ai
 ```
 
-`add` is operator-only (TTY, exit 102 otherwise; the same cooperative-agent
-boundary as host-allow — see the residual-risk note in
-`install-wrappers.md`), requires an exact version (never names, ranges, or
-tags), then fetches and **displays the package's
+`add` requires terminal stdin and refuses recognized agent sessions with
+exit 102. It shows the review and question on the operator terminal even
+when a parent captures output, and reads the answer from `/dev/tty`.
+It requires an exact version (never names, ranges, or tags), then fetches
+and **displays the package's
 install-time lifecycle scripts** for review before asking for confirmation —
 the grant is a statement that these scripts were seen. A registry fetch
 failure refuses the grant: sight-unseen authorization is not an option. The
@@ -810,7 +824,7 @@ the store under the lock, checks the entire proposed change, and replaces
 the file by one rename with mode 0600. A symlink to a regular file is
 replaced at the link path. Updating a name keeps its position in `list`.
 Removal tries the exact stored name first, then its normalized spelling.
-An absent file under `--no-init` makes removal a no-op.
+Removing from an absent file is a no-op.
 
 If the store is malformed, the reviewed scripts are not an object of
 lifecycle command strings, or the update fails, the command exits 1.

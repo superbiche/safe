@@ -32,16 +32,17 @@ func runScripts(args []string, in io.Reader, out io.Writer) int {
 		grant = &runstore.ScriptGrant{Version: fields[1], SHA: fields[2], Ecosystem: "npm", Added: fields[3], Scripts: scripts}
 	}
 	edit, err := runstore.PrepareScripts(store, fields[0], grant)
-	if err != nil {
+	if err != nil || writeStoreCandidate(dir, edit) != nil {
 		return 3
 	}
-	if writeReportFile(filepath.Join(dir, "candidate"), func(w io.Writer) error {
+	return writeToolFields(out, []string{"scripts-allow", op, edit.Key})
+}
+
+func writeStoreCandidate(dir string, edit runstore.Edit) error {
+	return writeReportFile(filepath.Join(dir, "candidate"), func(w io.Writer) error {
 		enc := json.NewEncoder(w)
 		enc.SetEscapeHTML(false)
 		enc.SetIndent("", "  ")
 		return enc.Encode(edit.Document)
-	}) != nil {
-		return 3
-	}
-	return writeToolFields(out, []string{"scripts-allow", op, edit.Key})
+	})
 }
