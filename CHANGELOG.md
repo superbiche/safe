@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The installed runner prepares local `host-allow add`, `update` and `remove` edits in Go. Both layouts verify the full edit under the existing writer lock and publish with mode 0600. Updates stop if the reviewed entry changed or disappeared. Malformed stores stop the edit. Go also rejects duplicate keys and invalid UTF-8.
+- `scripts-allow add` now refuses recognized agent sessions with exit 102 and reads confirmation from the operator terminal. Captured stdout no longer skips the `host-allow update` question.
+
 - The installed runner prepares `scripts-allow add` and `remove` edits in Go. Both layouts serialize writes, check the full edit and replace the store atomically with mode 0600. Malformed stores and invalid script snapshots stop the edit. The Go reader also rejects duplicate keys and invalid UTF-8.
 - The runner announces a sandbox-known Podman run only after the usage update succeeds.
 

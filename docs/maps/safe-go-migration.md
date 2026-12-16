@@ -80,6 +80,13 @@ header and exit status before printing. The standalone runner keeps its
 jq and awk projection. Grant lookups and store mutations do not use this
 display path.
 
+`safe-core run-host-allow` prepares local adds, updates and removals using
+the ordered package store in `internal/runstore`. Bash owns operator review,
+registry checks, the shared host lock, independent verification of the full
+edit, publication, audit events, digest cleanup and automatic export.
+Updates compare the reviewed row with the locked snapshot. Import, follow
+and signing keep their existing paths.
+
 `safe-core run-scripts-allow` prepares an add or removal in a private
 directory. It shares the ordered package store in `internal/runstore`
 with `run-block`. Bash owns terminal review and registry lookups, locks
