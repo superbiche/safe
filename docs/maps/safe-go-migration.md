@@ -92,7 +92,14 @@ install allowances, and projects the closure keys selected by the shared
 `record-installed` rule. Bash retains the project lane switch, diagnostics
 and an independent jq check of the entire result. That check also builds
 the standalone export. Large documents travel over pipes. The v2 signing
-step, import and follow keep their existing paths.
+step stays in Bash.
+
+`safe-core run-host-import` reads one manual export snapshot and prepares
+ordered rows for both preview and apply. Bash verifies every row with jq
+before the first registry lookup. The same jq implementation prepares
+standalone imports. The operator terminal check, local conflict handling,
+registry checks and writes stay in Bash. Signed follow keeps its existing
+statement reader and collection path.
 
 `safe-core run-scripts-allow` prepares an add or removal in a private
 directory. It shares the ordered package store in `internal/runstore`

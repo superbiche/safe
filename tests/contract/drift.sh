@@ -438,6 +438,11 @@ case_operator_terminal_helpers_match_between_gates() {
       return
     fi
   done
+  safe_def="$(sed -n '/^cmd_host_allow_import() {$/,/^}$/p' "$ROOT/bin/safe-run")"
+  if [[ $safe_def != *safe_gate_operator_terminal* || $safe_def == *is_tty* ]]; then
+    fail "$FUNCNAME (host-allow import must require an operator terminal for writes)"
+    return
+  fi
   # the core's writer of the standing decision (cmd/safe-core/one_shot.go) checks the same predicate itself: its marker list is the
   # shells' list, name for name, so a fifth marker cannot be added to one and not the other
   local shell_markers core_markers

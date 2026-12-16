@@ -365,14 +365,19 @@ without its own export never starts publishing one.
 
 `import` is *"review this set and apply"*, never *"trust another machine"*:
 
-- It is an operator-only trust escalation, TTY-gated exactly like `add`/`update`
-  — a real apply refuses in non-TTY shells with exit 102, and it initializes no
-  state before that gate. `--dry-run` is the one read-only exception (it touches
-  nothing on a bare machine), so a cooperative agent can show the operator the
-  delta.
-- Every entry is re-validated (name, ecosystem) as if it were
-  typed into `add`; the file is treated as untrusted input, and a malformed
-  document or a non-object entry is refused or skipped, never partially applied.
+- Applying an import requires terminal stdin and excludes recognized agent
+  sessions (exit 102). Capturing stdout is fine. The runner initializes no
+  state before this check. An agent can use `--dry-run` to show the same
+  registry checks and proposed changes without initializing or writing stores.
+- Both modes read one regular file once and prepare all rows in package-key
+  order before contacting the registry. A broken link, a malformed envelope
+  or a second JSON document stops the import. The installed Go reader also
+  rejects duplicate keys and invalid UTF-8. Standalone checkouts use jq.
+- The runner checks each entry as it would for `add`. It skips malformed
+  entries, including names, versions, ecosystems and hashes containing NUL,
+  CR or LF. A recorded override requires a real acceptance date. An invalid
+  optional `added` date falls back to the day of import. Legacy reasons,
+  origin metadata and follower allowances grant nothing through import.
 - Only an **exact** version pin is accepted — never a range (`^1`, `1.x`), a
   dist-tag (`latest`, `next`), or an npm source spec (`file:`, `git+…`, a URL or
   path). This is what stops a tampered export from turning `victim@file:/…` into
