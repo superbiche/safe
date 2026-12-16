@@ -106,6 +106,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 {
 		switch args[0] {
+		case "run-block":
+			return runBlock(args[1:], stdin, stdout)
 		case "run-history":
 			return runHistory(args[1:], stdin, stdout)
 		case "run-config":

@@ -74,6 +74,12 @@ header and exit status before printing. The standalone runner keeps its
 jq and awk projection. Grant lookups and store mutations do not use this
 display path.
 
+`safe-core run-block` prepares add, remove and import edits in file order.
+Go normalizes the keys and merges an entire input in memory. Bash owns the
+download, lock and snapshot, checks the reply and proposed edit, then renames
+the candidate if the store still matches the snapshot. The standalone runner
+uses jq under the same lock. Package matching is unchanged.
+
 For `host-allow review`, Bash takes one store snapshot, computes age with
 GNU date and runs the existing probes and classification. It sends those
 rows over the private argument pipe. `run-history review` joins usage in

@@ -815,6 +815,27 @@ safe run block import ./blocked-packages.txt
 The blocklist supports JSON or newline-list imports and is shared with
 `safe audit package-audit`.
 
+Use one name per line (LF or CRLF), or a JSON object such as
+`{"packages":{"@org/*":{"added":"2026-03-01"},"example":{}}}`.
+Imports trim and lowercase names, warn and skip invalid names, and ignore
+legacy text after `|`. An imported entry replaces the date at its existing
+position or appends a new name. The last spelling of a normalized name wins
+in JSON. Missing dates default to today. Removal looks for an exact legacy
+key before trying the normalized name.
+
+An initial UTF-8 BOM is accepted. For compatibility a single JSON number,
+string or `true` contributes no entries. A line containing only `false` or
+`null` still names a package. Use the JSON object form for ambiguous names.
+
+The three writers wait up to ten seconds on `blocked.json.lock`. Imports
+fetch the input before taking the lock. Each edit checks a complete snapshot
+and replaces `blocked.json` in one rename with mode 0600. A symlink to a
+regular file is replaced at the link path. Invalid store structure, malformed
+imports starting with `{` or `[`, and failed fetches leave the store intact.
+Both JSON inputs require an object of package objects under `packages`.
+The installed Go reader also rejects duplicate JSON keys and invalid UTF-8.
+Standalone checkouts use jq's decoding rules.
+
 ## Host and Sandboxed Installs
 
 `safe install -g` audits explicit npm package specs with `safe audit package-audit`,

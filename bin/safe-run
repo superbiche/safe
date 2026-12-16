@@ -1309,19 +1309,6 @@ normalize_block_package_name_or_die() {
   normalize_and_validate_package_or_die "$pkg" "$kind" "$pkg"
 }
 
-normalize_block_package_name_or_warn() {
-  local pkg="$1"
-  local kind
-  local normalized
-  normalized=$(normalize_package_name "$pkg" npm)
-  if validate_block_wildcard_pattern "$normalized"; then
-    printf '%s' "$normalized"
-    return 0
-  fi
-  kind=$(guess_write_package_kind "$pkg")
-  normalize_and_validate_package_or_warn "$pkg" "$kind" "$pkg"
-}
-
 resolve_package_key_in_file() {
   local file="$1" pkg="$2"
   if jq -e --arg p "$pkg" '.packages[$p]' "$file" >/dev/null 2>&1; then
@@ -4874,89 +4861,131 @@ cmd_one_shot_project_change() {
 # ---------------------------------------------------------------------------
 # Subcommands: block
 # ---------------------------------------------------------------------------
-cmd_block_add() {
-  local pkg="$1"
-  pkg=$(normalize_block_package_name_or_die "$pkg")
-  local tmp; tmp=$(stage_beside "$BLOCKED_FILE")
-  jq --arg p "$pkg" --arg d "$(date -I)" '
-    .packages[$p] = { added: $d }' "$BLOCKED_FILE" > "$tmp"
-  mv "$tmp" "$BLOCKED_FILE"
-  info "blocked $pkg"
+cmd_block_add()    { edit_block_store add "$1"; }
+cmd_block_remove() { edit_block_store remove "$1"; }
+cmd_block_import() { edit_block_store import "$1"; }
+cmd_block_list()   { run_store_list block "$BLOCKED_FILE"; }
+
+# Standalone checkout only. Build the whole import in one jq pass. A broken
+# installed core must never cause a retry through this path.
+standalone_block_edit() {
+  local dir=$1 op=$2 key=$3 today=$4
+  jq -s --arg op "$op" --arg key "$key" --arg today "$today" --rawfile input "$dir/input" '
+    def incoming:
+      ($input | ltrimstr("\uFEFF")) as $input
+      | if $input | test("^[ \t\r\n]*[\\[{]") then
+        $input | fromjson | .packages
+        | if type != "object" then error("invalid packages") else . end
+      elif ($input | test("^[ \t\r\n]*(true|\"|-?(0([^0-9]|$)|[1-9]))") and
+             (try fromjson catch false)) then {}
+      else
+        if $input | explode | any(. == 0) then error("invalid text") else $input end
+        | split("\n") | map(split("|")[0] // "" | sub("\r$"; "") | gsub("^ +| +$"; "")
+          | select(length > 0) | {key:.,value:{}}) | from_entries
+      end;
+    def clean: gsub("^[ \t\r\n\u000b\f]+|[ \t\r\n\u000b\f]+$";"") | ascii_downcase;
+    def valid: test("^@[a-z0-9][a-z0-9._-]*/[*]$") or
+      (length <= 214 and test("^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$"));
+    {store:.[0], skipped:[]}
+    | if $op == "remove" then del(.store.packages[$key])
+      elif $op == "add" then .store.packages[$key] = {added:$today}
+      else reduce (incoming | to_entries[]) as $e (.;
+        ($e.value.added // $today) as $date | ($e.key | clean) as $name
+        | if ($e.value|type) != "object" or ($date|type) != "string"
+             or ($date|explode|any(. == 0 or . == 9 or . == 10 or . == 13))
+             or ($e.key|explode|any(. == 0)) then error("invalid row")
+          elif $name | valid then .store.packages[$name] = {added:$date}
+          else .skipped += [$e.key] end)
+      end
+  ' "$dir/store" >"$dir/result" || return 1
+  jq '.store' "$dir/result" >"$dir/candidate" || return 1
+  jq -r '.skipped[] | [.] | @tsv' "$dir/result" >"$dir/skipped"
 }
 
-cmd_block_remove() {
-  local pkg="$1"
-  pkg=$(resolve_package_key_in_file "$BLOCKED_FILE" "$pkg")
-  local tmp; tmp=$(stage_beside "$BLOCKED_FILE")
-  jq --arg p "$pkg" 'del(.packages[$p])' "$BLOCKED_FILE" > "$tmp"
-  mv "$tmp" "$BLOCKED_FILE"
-  info "unblocked $pkg"
+# A reply alone cannot authorize a removal. Check the entire proposed edit,
+# including retained order and extension fields, before the single rename.
+check_block_edit() {
+  jq -se --slurpfile proposal "$1/candidate" --arg op "$2" --arg key "$3" \
+    --arg today "$4" --argjson count "$5" '
+    def valid: type == "object" and (.packages|type) == "object"
+      and all(.packages[]; type == "object");
+    .[0] as $old | $proposal[0] as $new
+    | length == 1 and ($proposal|length) == 1 and ($old|valid) and ($new|valid)
+      and ($new.packages|length) == $count
+      and (if $op == "remove" then ($old | del(.packages[$key])) == $new
+           elif $op == "add" then ($old | .packages[$key] = {added:$today}) == $new
+           else ($old|del(.packages)) == ($new|del(.packages))
+             and ($new.packages|keys_unsorted)[:($old.packages|length)] == ($old.packages|keys_unsorted)
+             and all($new.packages|to_entries[];
+               .value == $old.packages[.key] or
+               ((.value|keys) == ["added"] and (.value.added|type) == "string"))
+           end)
+  ' "$1/store" >/dev/null 2>&1
 }
 
-cmd_block_list() { run_store_list block "$BLOCKED_FILE"; }
-
-cmd_block_import() {
-  local source="$1" body
-  if [[ -f "$source" ]]; then
-    body=$(cat "$source")
-  else
-    body=$(curl -fsSL "$source") || die "fetch failed: $source"
+edit_block_store() (
+  local op=$1 operand=$2 name=$2 dir today key="" count lock_fd n entry
+  local -a reply=() skipped=()
+  local problem="cannot update blocklist; check $BLOCKED_FILE and the input"
+  umask 077
+  require_cmd flock
+  require_cmd cmp
+  dir=$(mktemp -d "$CONFIG_DIR/.block.XXXXXXXX") || die "$problem"
+  trap 'rm -rf -- "$dir"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  : >"$dir/input" || die "$problem"
+  # Fetch before locking. No URL or import body is passed to the core as argv.
+  if [[ $op == import ]]; then
+    name=""
+    if [[ -f $operand ]]; then
+      cat -- "$operand" >"$dir/input" || die "$problem"
+    elif [[ -e $operand || -L $operand ]]; then
+      die "$problem"
+    else
+      curl -fsSL -- "$operand" >"$dir/input" || die "fetch failed: $operand"
+    fi
   fi
-  local tmp imported_tmp today
-  tmp=$(stage_beside "$BLOCKED_FILE")
-  imported_tmp=$(safe_scratch_ensure; mktemp)
-  today=$(date -I)
-
-  if printf '%s' "$body" | jq -e . >/dev/null 2>&1; then
-    # JSON input: take .packages as-is.
-    printf '%s' "$body" > "$imported_tmp"
-  else
-    # Newline-delimited: each line is "pkg" (a legacy "pkg | reason"
-    # suffix is tolerated and ignored).
-    # Use jq -R -s to parse safely; never construct JSON via string concat.
-    printf '%s' "$body" | jq -R -s --arg today "$today" '
-      split("\n")
-      | map(select(length > 0))
-      | map(
-          (split("|") | map(. | gsub("^ +| +$"; "")))
-          as $parts
-          | {
-              key: $parts[0],
-              value: { added: $today }
-            }
-        )
-      | map(select(.key | length > 0))
-      | { packages: from_entries }
-    ' > "$imported_tmp"
+  [[ ! -L "$BLOCKED_FILE.lock" && ( ! -e "$BLOCKED_FILE.lock" || -f "$BLOCKED_FILE.lock" ) ]] || die "$problem"
+  exec {lock_fd}>>"$BLOCKED_FILE.lock" || die "$problem"
+  flock -x -w 10 "$lock_fd" || die "cannot lock $BLOCKED_FILE; retry"
+  [[ -f $BLOCKED_FILE ]] && cat -- "$BLOCKED_FILE" >"$dir/store" || die "$problem"
+  today=$(date -I) || die "$problem"
+  if [[ $op == remove ]] && jq -e --arg p "$name" '.packages[$p]' "$dir/store" >/dev/null 2>&1; then
+    key=$name
+  elif [[ $op != import ]]; then
+    key=$(normalize_block_package_name_or_die "$name") || return 1
   fi
-
-  local normalized_tmp
-  normalized_tmp=$(safe_scratch_ensure; mktemp)
-  printf '%s\n' '{"packages":{}}' > "$normalized_tmp"
-  while IFS=$'\t' read -r pkg added; do
-    local normalized_pkg normalized_merge_tmp
-    normalized_pkg=$(normalize_block_package_name_or_warn "$pkg") || continue
-    normalized_merge_tmp=$(safe_scratch_ensure; mktemp)
-    jq --arg p "$normalized_pkg" --arg d "$added" '
-      .packages[$p] = { added: $d }' "$normalized_tmp" > "$normalized_merge_tmp"
-    mv "$normalized_merge_tmp" "$normalized_tmp"
-  done < <(
-    jq -r --arg today "$today" '
-      .packages
-      | to_entries[]
-      | [.key, (.value.added // $today)]
-      | @tsv
-    ' "$imported_tmp"
-  )
-
-  jq -s '.[0].packages = (.[0].packages + .[1].packages) | .[0]' \
-    "$BLOCKED_FILE" "$normalized_tmp" > "$tmp"
-  mv "$tmp" "$BLOCKED_FILE"
-  rm -f "$imported_tmp" "$normalized_tmp"
-  local count
-  count=$(jq '.packages | length' "$BLOCKED_FILE")
-  info "blocklist now has $count entries"
-}
+  if [[ -x $CORE_EXE ]]; then
+    mapfile -d '' -t reply < <(
+      set -o pipefail
+      local rc=0
+      printf '%s\0' "$name" "$today" end | "$CORE_EXE" run-block "$op" "$dir" 2>/dev/null || rc=$?
+      printf 'rc=%s\0' "$rc"
+    )
+    n=${#reply[@]}
+    if (( n == 1 )) && [[ ${reply[0]} == rc=3 ]]; then die "$problem"; fi
+    (( n >= 5 )) && [[ ${reply[0]} == "$op" && ${reply[1]} == "$key" &&
+      ${reply[2]} =~ ^(0|[1-9][0-9]*)$ && ${reply[n-2]} == end && ${reply[n-1]} == rc=0 &&
+      ( $op == import || $n == 5 ) ]] || run_dispatch_unusable
+    count=${reply[2]}
+    skipped=("${reply[@]:3:n-5}")
+  else
+    standalone_block_edit "$dir" "$op" "$key" "$today" 2>/dev/null || die "$problem"
+    count=$(jq '.packages|length' "$dir/candidate") || die "$problem"
+    mapfile -t skipped <"$dir/skipped" || die "$problem"
+  fi
+  [[ -f $dir/candidate && ! -L $dir/candidate ]] &&
+    check_block_edit "$dir" "$op" "$key" "$today" "$count" &&
+    [[ -f $BLOCKED_FILE ]] && cmp -s -- "$dir/store" "$BLOCKED_FILE" || die "$problem"
+  mv -fT -- "$dir/candidate" "$BLOCKED_FILE" || die "$problem"
+  for entry in "${skipped[@]}"; do warn "skipping invalid package entry: $entry"; done
+  case $op in
+    add) info "blocked $key" ;;
+    remove) info "unblocked $key" ;;
+    import) info "blocklist now has $count entries" ;;
+  esac
+)
 
 # ---------------------------------------------------------------------------
 # Subcommands: audit, status

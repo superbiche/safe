@@ -13,9 +13,24 @@ type Package struct {
 }
 
 var (
+	blockScope    = regexp.MustCompile(`^@[a-zA-Z0-9][a-zA-Z0-9._-]*/\*$`)
 	npmPackage    = regexp.MustCompile(`^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$`)
 	pythonPackage = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$`)
 )
+
+// BlockName accepts whole names only. The block writer tries npm first,
+// which also covers every Python name it accepts. Scope wildcards are a
+// separate grammar and historically do not use the package length limit.
+func BlockName(word string) string {
+	word = strings.Trim(word, " \t\r\n\v\f")
+	if blockScope.MatchString(word) {
+		return strings.ToLower(word)
+	}
+	if p := ParsePackage("npm", word); p.Role == "bare" {
+		return p.Name
+	}
+	return ""
+}
 
 // ParsePackage uses the runner grammar, which differs from the project
 // lockfile grammar. Split before trimming, and case-fold ASCII only.
