@@ -106,6 +106,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 {
 		switch args[0] {
+		case "run-host-statement":
+			return runHostStatement(args[1:], stdin, stdout)
 		case "run-host-import":
 			return runHostImport(args[1:], stdin, stdout)
 		case "run-host-export":

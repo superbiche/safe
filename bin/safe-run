@@ -1280,17 +1280,6 @@ normalize_and_validate_package_or_die() {
   printf '%s' "$normalized"
 }
 
-normalize_and_validate_package_or_warn() {
-  local name="$1" kind="$2" context="$3"
-  local normalized
-  normalized=$(normalize_package_name "$name" "$kind")
-  if ! validate_package_name "$normalized" "$kind"; then
-    warn "skipping invalid package entry: $context"
-    return 1
-  fi
-  printf '%s' "$normalized"
-}
-
 validate_block_wildcard_pattern() {
   local pattern="$1"
   [[ "$pattern" =~ ^@[a-z0-9][a-z0-9._-]*/\*$ ]]
@@ -2760,27 +2749,6 @@ is_exact_version() {
   [[ "$v" =~ ^[0-9][A-Za-z0-9.+_!-]*$ ]]
 }
 
-# An exact version for an install allowance: like is_exact_version, but the
-# set spans every gated ecosystem, and go versions carry a leading `v`.
-# Ranges, dist-tags and source specs are excluded by the same charset. No
-# registry echo-back is needed: an allowance never suppresses the
-# follower's own audit evidence (a BLOCK still blocks), it only stands in
-# for the terminal confirmation.
-is_exact_allowance_version() {
-  local v="$1"
-  [[ "$v" =~ ^v?[0-9][A-Za-z0-9.+_!-]*$ ]] || return 1
-  # The charset alone lets a range like 1.x through (x is alphanumeric);
-  # a bare x/X core component is a wildcard, never an exact version.
-  local core="${v#v}" part
-  core="${core%%-*}"
-  core="${core%%+*}"
-  local IFS='.'
-  for part in $core; do
-    [[ "$part" == "x" || "$part" == "X" ]] && return 1
-  done
-  return 0
-}
-
 # install-known verdicts that mean "safe allowed this exact version to
 # install on this machine" and so may ride a signed export as install
 # allowances (2026-10-13 ruling). Deliberately absent: GO_PENDING_SOCKET
@@ -3062,11 +3030,8 @@ signed_export_publish() {
   info "signed export: $dest (signature: $dest.asc)"
 }
 
-# Recompute the ordered plan from the same bytes before consuming any row.
-# Without an executable sibling this is also the standalone implementation.
-host_import_rows() {
-  local mode=$1
-  jq -js --arg mode "$mode" "$CLOSURE_RECORD_JQ_DEFS"'
+# Manual imports and verified statements share the same ordered pin rows.
+HOST_PIN_ROWS_JQ='
     def field: type == "string" and (test("[\u0000\r\n]") | not);
     # Map years 0000..0999 forward five Gregorian cycles for closure_day_ok.
     def day: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}\\z")
@@ -3077,7 +3042,7 @@ host_import_rows() {
       and (.reason == null or (.reason | type == "string"))
       and (.added == null or (.added | type == "string"))
       and ('"$HOST_ALLOW_BLOCK_OVERRIDE_VALID"')
-      and (.block_override == null or ((.block_override.accepted | day)
+      and (.block_override == null or ((.block_override.accepted | field and ($signed or day))
            and all(.block_override.advisories[]; field)));
     def row:
       .value as $v | .key as $name |
@@ -3101,13 +3066,19 @@ host_import_rows() {
               added:($v.added | if day then . else "" end),override:$v.block_override}
         end
       end;
-    (.[0].packages | to_entries | sort_by(.key) | map(row)) as $expected |
+    def pins: .packages | to_entries | sort_by(.key) | map(row);
+    def emit_rows:
+      .[] | (.state,.name,.version,.ecosystem,.sha,.added,
+             (.override | if . == null then "" else tojson end)) | ., "\u0000";
+'
+
+host_import_rows() {
+  jq -js --arg mode "$1" --argjson signed false "$CLOSURE_RECORD_JQ_DEFS$HOST_PIN_ROWS_JQ"'
+    (.[0] | pins) as $expected |
     (if $mode == "verify" and length == 2 and .[1] == $expected then .[1]
      elif $mode == "standalone" and length == 1 then $expected
      else error("invalid import plan") end) |
-    (.[] | (.state,.name,.version,.ecosystem,.sha,.added,
-            (.override | if . == null then "" else tojson end)) | ., "\u0000"),
-    "end\u0000"'
+    emit_rows, "end\u0000"'
 }
 
 prepare_host_import() {
@@ -3181,22 +3152,6 @@ cmd_host_allow_import() {
   host_allow_apply_export "$file" "$dry_run" "" "$HOST_ALLOW_FILE" import '[]' rows
 }
 
-# Signed follow validates each statement independently before collecting it.
-host_allow_import_envelope() {
-  local file="$1" schema
-  jq -se 'length == 1 and (.[0] | type == "object")' "$file" >/dev/null 2>&1 || {
-    warn "import file is not valid JSON: $file"; return 1;
-  }
-  schema=$(jq -r '.schema // empty' "$file")
-  [[ "$schema" == "$HOST_ALLOW_EXPORT_SCHEMA" || "$schema" == "safe-host-allow-export/2" ]] || {
-    warn "not a safe host-allow export (expected schema $HOST_ALLOW_EXPORT_SCHEMA or safe-host-allow-export/2); create one with: safe run host-allow export"
-    return 1
-  }
-  jq -e '.packages | type == "object"' "$file" >/dev/null 2>&1 || {
-    warn "import file is malformed: .packages must be a JSON object"; return 1;
-  }
-}
-
 # A missing key yields no bytes. Never turn a failed read into an absence.
 # Use the same projection before the registry lookup and under the lock.
 import_local_pin() {
@@ -3211,85 +3166,32 @@ import_local_pin() {
 host_allow_apply_export() {
   local file="$1" dry_run="$2" origin="${3:-}" failures=0
   local ha_file="${4:-$HOST_ALLOW_FILE}" writer="$5" applied="${6:-[]}"
-  local -a names=()
-  local pos state
-  if [[ $writer == follow_collect_entry ]]; then
-    mapfile -t names < <(jq -r '.packages // {} | keys[] | @base64' "$file" 2>/dev/null)
-  else
-    local -n prepared=$7
-    for ((pos=0; pos<${#prepared[@]}; pos+=7)); do names+=("$pos"); done
-  fi
-  if (( ${#names[@]} == 0 )); then
+  local -n prepared=$7
+  local statement_generation=${8:-} pos state added=0 skipped=0
+  local name version ecosystem file_sha added_date entry_override normalized local_entry local_version fetched_sha disposition planned_entry
+  if (( ${#prepared[@]} == 0 )); then
     [[ "$writer" == "follow_collect_entry" ]] || info "import: no packages in $file"
     return 0
   fi
-
-  local added=0 skipped=0
-  local name version ecosystem file_sha added_date entry_override kind normalized local_entry local_version fetched_sha disposition planned_entry statement_generation
-  if [[ "$writer" == "follow_collect_entry" ]]; then
-    statement_generation=$(jq -er '.exported_at' "$file") || return 1
-  fi
-  for name in "${names[@]}"; do
-    if [[ $writer == follow_collect_entry ]]; then
-      name=$(printf '%s' "$name" | base64 --decode)
-      # Each entry must itself be an object: a scalar entry would crash the
-      # field extractions under `set -e` and could abort AFTER an earlier valid
-      # entry was already written. Skip it instead, applying nothing partial.
-      if [[ "$(jq -r --arg p "$name" '.packages[$p] | type' "$file" 2>/dev/null)" != "object" ]]; then
-        warn "skip ${name}: entry is not an object"; skipped=$((skipped + 1)); failures=$((failures + 1)); continue
-      fi
-      if ! jq -e --arg p "$name" '.packages[$p] |
-        (.version | type == "string") and
-        ((.ecosystem == null) or (.ecosystem | type == "string")) and
-        ((.reason == null) or (.reason | type == "string")) and
-        ((.sha == null) or (.sha | type == "string")) and
-        ((.added == null) or (.added | type == "string")) and
-        ('"$HOST_ALLOW_BLOCK_OVERRIDE_VALID"')' "$file" >/dev/null; then
-        warn "skip ${name}: invalid entry field types"
-        skipped=$((skipped + 1)); failures=$((failures + 1)); continue
-      fi
-      version=$(jq -r --arg p "$name" '.packages[$p].version // empty' "$file")
-      ecosystem=$(jq -r --arg p "$name" '.packages[$p].ecosystem // "npm"' "$file")
-      file_sha=$(jq -r --arg p "$name" '.packages[$p].sha // empty' "$file")
-      added_date=$(jq -r --arg p "$name" '.packages[$p].added // empty' "$file")
-      entry_override=$(jq -c --arg p "$name" '.packages[$p].block_override // empty' "$file")
-
-      # The file is untrusted external input — validate exactly as `add` does,
-      # and reject any version that is not an exact registry pin (§ is_exact_version).
-      kind=$(ecosystem_to_runner_kind "$ecosystem") || {
-        warn "skip ${name}: unknown ecosystem '${ecosystem}'"; skipped=$((skipped + 1)); failures=$((failures + 1)); continue; }
-      if [[ -z "$version" ]] || ! is_exact_version "$version"; then
-        warn "skip ${name}: '${version}' is not an exact pinned version (no ranges, tags, or source specs)"
-        skipped=$((skipped + 1)); failures=$((failures + 1)); continue
-      fi
-      # Preserve the original grant date only when it is a REAL calendar date
-      # (shape plus `date -d` round-trip, so 2026-02-30 is rejected); otherwise
-      # let the writer stamp today rather than trust an arbitrary string.
-      if [[ ! "$added_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] \
-         || [[ "$(date -d "$added_date" +%Y-%m-%d 2>/dev/null)" != "$added_date" ]]; then
-        added_date=""
-      fi
-      normalized=$(normalize_and_validate_package_or_warn "$name" "$kind" "$name") || {
-        skipped=$((skipped + 1)); failures=$((failures + 1)); continue; }
-    else
-      pos=$name
-      state=${prepared[pos]}
-      name=${prepared[pos+1]}
-      version=${prepared[pos+2]}
-      ecosystem=${prepared[pos+3]}
-      file_sha=${prepared[pos+4]}
-      added_date=${prepared[pos+5]}
-      entry_override=${prepared[pos+6]}
-      case $state in
-        ready) normalized=$name ;;
-        object) warn "skip ${name}: entry is not an object" ;;
-        fields) warn "skip ${name}: invalid entry field types" ;;
-        ecosystem) warn "skip ${name}: unknown ecosystem '${ecosystem}'" ;;
-        version) warn "skip ${name}: '${version}' is not an exact pinned version (no ranges, tags, or source specs)" ;;
-        name) warn "skipping invalid package entry: $name" ;;
-        *) run_dispatch_unusable ;;
-      esac
-      if [[ $state != ready ]]; then skipped=$((skipped + 1)); continue; fi
+  for ((pos=0; pos<${#prepared[@]}; pos+=7)); do
+    state=${prepared[pos]}
+    name=${prepared[pos+1]}
+    version=${prepared[pos+2]}
+    ecosystem=${prepared[pos+3]}
+    file_sha=${prepared[pos+4]}
+    added_date=${prepared[pos+5]}
+    entry_override=${prepared[pos+6]}
+    case $state in
+      ready) normalized=$name ;;
+      object) warn "skip ${name}: entry is not an object" ;;
+      fields) warn "skip ${name}: invalid entry field types" ;;
+      ecosystem) warn "skip ${name}: unknown ecosystem '${ecosystem}'" ;;
+      version) warn "skip ${name}: '${version}' is not an exact pinned version (no ranges, tags, or source specs)" ;;
+      name) warn "skipping invalid package entry: $name" ;;
+      *) run_dispatch_unusable ;;
+    esac
+    if [[ $state != ready ]]; then
+      skipped=$((skipped + 1)); failures=$((failures + 1)); continue
     fi
     disposition=""
 
@@ -3561,105 +3463,135 @@ follow_collect_entry() {
     <<<"$follow_candidates")
 }
 
-# Collect a statement's install allowances as canonical
-# ecosystem:name@version identities into $follow_statement_installs.
-# Validation is shape + exactness; the signature is the authority (the
-# follower still runs its own audit — an allowance never clears a BLOCK).
-# A malformed entry warns and fails the collection without granting
-# anything for that entry. An absent field is an older origin: no
-# allowances, and the commit's snapshot rewrite withdraws earlier ones.
-follow_collect_install_allowances() {
-  local file="$1" failures=0 entry ecosystem name version verdict
-  follow_statement_installs='[]'
-  if ! jq -e 'if has("install_allowances") then (.install_allowances | type == "array") else true end' "$file" >/dev/null 2>&1; then
-    warn "WARN follow: install_allowances is not an array; ignoring the field"
-    return 1
-  fi
-  while IFS= read -r entry; do
-    [[ -n "$entry" ]] || continue
-    ecosystem=$(jq -r '.ecosystem // empty | if type == "string" then . else "" end' <<<"$entry" 2>/dev/null || true)
-    name=$(jq -r 'if (.name | type) == "string" then .name else "" end' <<<"$entry" 2>/dev/null || true)
-    version=$(jq -r 'if (.version | type) == "string" then .version else "" end' <<<"$entry" 2>/dev/null || true)
-    verdict=$(jq -r 'if (.verdict | type) == "string" then .verdict else "" end' <<<"$entry" 2>/dev/null || true)
-    if [[ -z "$ecosystem" || -z "$name" || "$name" =~ [[:space:][:cntrl:]] ]] \
-      || ! is_exact_allowance_version "$version" \
-      || [[ "$(jq -r --argjson verdicts "$INSTALL_ALLOWANCE_VERDICTS" --arg v "$verdict" 'if ($verdicts | index($v)) != null then "ok" else "" end' <<<null 2>/dev/null)" != "ok" ]]; then
-      warn "WARN follow: skipped malformed install allowance (ecosystem=${ecosystem:-?} name=${name:-?} version=${version:-?} verdict=${verdict:-?})"
-      failures=$((failures + 1))
-      continue
-    fi
-    follow_statement_installs=$(jq -c --arg id "$(follow_canonical_eco "$ecosystem"):$name@$version" \
-      '. + [$id] | unique' <<<"$follow_statement_installs")
-  done < <(jq -c '.install_allowances[]? | if type == "object" then . else {"ecosystem":""} end' "$file" 2>/dev/null)
-  (( failures == 0 ))
+# Recompute the complete plan before consuming any row. Without the core we
+# cannot detect repeated members, so closure confirmations grant nothing.
+follow_statement_rows() {
+  jq -js --arg mode "$1" --arg digest "$2" --argjson repeated "$3" \
+    --argjson verdicts "$INSTALL_ALLOWANCE_VERDICTS" --argjson signed true \
+    "$HOST_ECOSYSTEM_JQ$CLOSURE_RECORD_JQ_DEFS$HOST_PIN_ROWS_JQ"'
+    def textfield: if field then . else "" end;
+    def display_field: if . == "" then "?" else . end;
+    def exact:
+      test("^v?[0-9][A-Za-z0-9.+_!-]*\\z")
+      and (split("-")[0] | split("+")[0] | split(".") | all(.[]; . != "x" and . != "X"));
+    def installs:
+      if (has("install_allowances") | not) then {valid:[],errors:[]}
+      elif (.install_allowances | type != "array") then
+        {valid:[],errors:["install_allowances is not an array; ignoring the field"]}
+      else
+        [.install_allowances[] | if type == "object" then . else {} end |
+          (.ecosystem | textfield) as $e | (.name | textfield) as $n |
+          (.version | textfield) as $v | (.verdict | textfield) as $t |
+          if $e != "" and $n != "" and ($n | test("[\u0000-\u0020\u007f]") | not)
+             and ($v | exact) and ($t | IN($verdicts[]))
+          then {id:"\($e|canon):\($n)@\($v)"}
+          else {why:"skipped malformed install allowance (ecosystem=\($e|display_field) name=\($n|display_field) version=\($v|display_field) verdict=\($t|display_field))"}
+          end] | {valid:([.[].id // empty] | unique), errors:[.[].why // empty]}
+      end;
+    # A malformed sibling still disqualifies the whole duplicate group.
+    # Only the positions and a fixed reason can appear in diagnostics.
+    def closure_list:
+      def reason:
+        if type != "object" then "the entry is not an object"
+        elif (keys != ["advisories","allowed","ecosystem","name","version","wait"]) then "the members are not exactly advisories, allowed, ecosystem, name, version, wait"
+        elif (.ecosystem != "npm") then "the ecosystem is not npm"
+        elif (.name | closure_name_ok | not) then "the name is not a package name"
+        elif (.version | closure_version_ok | not) then "the version is not an exact version"
+        elif (.wait | type != "boolean") then "wait is not a boolean"
+        elif (.advisories | type != "array") then "advisories is not a list"
+        elif (.advisories | length > 64) then "more than 64 advisories"
+        elif (.advisories | all(.[]; closure_id_ok) | not) then "an advisory identifier is outside the record grammar"
+        elif (.advisories | length != (unique | length)) then "an advisory identifier is repeated"
+        elif ((.advisories | length) == 0 and (.wait | not)) then "the entry answers nothing"
+        elif (.allowed | type != "string" or length > 64 or test("[[:space:][:cntrl:]]")) then "allowed is not a plain timestamp string"
+        else null end;
+      (.closure_allowances | length) as $n
+      | [ .closure_allowances | to_entries[] | {pos: (.key + 1), entry: .value, why: (.value | reason)} ] as $rows
+      | [ $rows[] | select(.entry | type == "object" and (.ecosystem | type) == "string" and (.name | type) == "string" and (.version | type) == "string")
+          | {pos, id: [.entry.ecosystem, .entry.name, .entry.version]} ] as $ids
+      | ($ids | group_by(.id) | map(select(length > 1))) as $dupgroups
+      | ($dupgroups | map(.[].pos)) as $duppos
+      | { valid: ([ $rows[] | select(.why == null and (.pos | IN($duppos[]) | not)) | .entry
+                   | {key: "npm:\(.name)@\(.version)", value: {advisories: (.advisories | sort), wait: .wait}} ] | from_entries),
+          errors: ( [ $rows[] | select(.why != null and (.pos | IN($duppos[]) | not))
+                      | "skipped malformed closure confirmation (entry \(.pos) of \($n): \(.why))" ]
+                    + [ $dupgroups[] | "skipped closure confirmations for one artifact (entries \([.[].pos | tostring] | join(", ")) of \($n): two or more entries for one artifact; granting nothing)" ] ) };
+    def closures:
+      if (has("closure_allowances") | not) then {valid:{},errors:[]}
+      elif $mode == "standalone" then
+        {valid:{},errors:["closure_allowances not followed (safe-core is not beside the runner, so repeated JSON keys cannot be ruled out); granting nothing"]}
+      elif $repeated then
+        {valid:{},errors:["closure_allowances contains repeated JSON keys; ignoring the field"]}
+      elif (.closure_allowances | type != "array") then
+        {valid:{},errors:["closure_allowances is not an array; ignoring the field"]}
+      else closure_list end;
+    (.[0] | {host, exported_at, digest:$digest, pins:pins, installs:installs, closures:closures}) as $expected |
+    (if $mode == "verify" and length == 2 and .[1] == $expected
+       then .[1] | .closures.valid = $expected.closures.valid
+     elif $mode == "standalone" and length == 1 then $expected
+     else error("invalid statement plan") end) |
+    ((.exported_at, .digest, (.installs.valid | tojson), (.closures.valid | tojson),
+      ((.installs.errors + .closures.errors) | tojson)) | ., "\u0000"),
+    (.pins | emit_rows), "end\u0000"'
 }
 
-# Collect a statement's closure confirmations (ticket 1711) into $follow_statement_closures as {"npm:<name>@<version>": {advisories, wait}}.
-# They are the origin operator's answers at the project lane's prompt for dependencies the command did not name; the follower's project
-# lane uses one for those advisories or that wait and for nothing else, so this collector holds each entry to exactly what the origin's
-# `record-installed` and `export --sign` write: one member set, types, an exact version of the default registry, the identifier grammar
-# and count, no duplicate identifier, no entry that answers nothing, and one entry per artifact. An entry that fails any check grants
-# nothing (a duplicated artifact grants nothing through either entry), warns, and fails the collection; the valid entries of the
-# statement still commit. An absent member is an older origin: the commit's snapshot rewrite withdraws earlier ones.
-# A repeated key is looked for in every statement that carries the member, by the core's own checker: when the checker is not there
-# the member grants nothing and one line says so (the other members of a statement are not read this way today: jq keeps the last of a
-# repeated key for `packages` and `install_allowances`, and nothing here checks).
-follow_collect_closure_allowances() {
-  local file="$1" repeated rc=0 result error
-  follow_statement_closures='{}'
-  jq -e 'has("closure_allowances")' "$file" >/dev/null 2>&1 || return 0
-  if [[ ! -x "$CORE_EXE" ]]; then
-    warn "WARN follow: closure_allowances not followed (safe-core is not beside the runner, so repeated JSON keys cannot be ruled out); granting nothing"
-    return 1
+# Only called on the private copy after signature and primary verification.
+# Bind the digest to the exact input, including all trailing newlines.
+prepare_follow_statement() {
+  local -n result=$1
+  local path=$2 origin=$3 shape digest mode=standalone repeated=false paths rc=0 n
+  local -a snapshot=() reply=()
+  mapfile -d '' -t snapshot < <(cat -- "$path" 2>/dev/null && printf '\0ok\0')
+  [[ ${#snapshot[@]} == 2 && ${snapshot[1]} == ok ]] || return 1
+  unset 'snapshot[1]'
+  shape=$(jq -sr --arg origin "$origin" '
+    if length != 1 or (.[0] | type != "object") then "json"
+    elif (.[0].packages | type != "object") then "packages"
+    elif .[0].schema != "safe-host-allow-export/2" or .[0].host != $origin
+         or (.[0].exported_at | type != "string") then "metadata"
+    elif (.[0].exported_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})\\z") | not) then "stamp"
+    elif (.[0] | has("closure_allowances")) then "closures"
+    else "ok" end' <<<"${snapshot[0]}" 2>/dev/null) || shape=json
+  case $shape in
+    ok|closures) ;;
+    metadata) return 1 ;;
+    packages) warn "import file is malformed: .packages must be a JSON object"; return 1 ;;
+    stamp) warn "WARN follow: skipped $origin (invalid exported_at; expected a real ISO-8601 timestamp with timezone)"; return 1 ;;
+    *) warn "import file is not valid JSON: $path"; return 1 ;;
+  esac
+  digest=$(set -o pipefail; printf '%s' "${snapshot[0]}" | sha256sum | cut -d' ' -f1) || return 1
+  [[ $digest =~ ^[0-9a-f]{64}$ ]] || return 1
+  if [[ -x $CORE_EXE ]]; then
+    mode=verify
+    mapfile -d '' -t reply < <(
+      set -o pipefail
+      local rc=0
+      printf '%s' "${snapshot[0]}" | "$CORE_EXE" run-host-statement "$origin" 2>/dev/null || rc=$?
+      printf 'rc=%s\0' "$rc"
+    )
+    if [[ ${#reply[@]} == 1 && ${reply[0]} == rc=1 ]]; then return 1; fi
+    [[ ${#reply[@]} == 4 && ${reply[0]} == host-statement && ${reply[2]} == end && ${reply[3]} == rc=0 ]] || run_dispatch_unusable
+    if [[ $shape == closures ]]; then
+      paths=$(set -o pipefail; printf '%s' "${snapshot[0]}" | "$CORE_EXE" repeated-members 2>/dev/null) || rc=$?
+      repeated=$(jq -sr --argjson rc "$rc" '
+        if length == 1 and (.[0] | type == "array") and
+           (.[0] | all(.[]; type == "array" and length > 0)) and
+           ($rc == 0 and .[0] == [] or $rc == 1 and (.[0] | length > 0))
+        then (.[0] | any(.[]; .[0] == "closure_allowances"))
+        else error("invalid repeated member paths") end' <<<"$paths" 2>/dev/null) || run_dispatch_unusable
+    fi
+    snapshot+=("${reply[1]}")
   fi
-  repeated=$("$CORE_EXE" repeated-members < "$file" 2>/dev/null) || rc=$?
-  if (( rc > 1 )); then
-    warn "WARN follow: closure_allowances not followed (the repeated-key check could not read the statement); granting nothing"
-    return 1
-  fi
-  if jq -e 'any(.[]; .[0] == "closure_allowances")' <<<"${repeated:-[]}" >/dev/null 2>&1; then
-    warn "WARN follow: closure_allowances contains repeated JSON keys; ignoring the field"
-    return 1
-  fi
-  if ! jq -e '.closure_allowances | type == "array"' "$file" >/dev/null 2>&1; then
-    warn "WARN follow: closure_allowances is not an array; ignoring the field"
-    return 1
-  fi
-  # Nothing of an entry that failed a check is printed: it is named by its position ("entry 3 of 7") and a fixed reason. The duplicates
-  # are read FIRST, from every entry that is an object whose ecosystem, name and version are strings, whatever else is wrong with it,
-  # and compared as the three strings: every entry of a duplicated artifact is dropped, the valid ones included.
-  result=$(jq -c "$CLOSURE_RECORD_JQ_DEFS"'
-    def reason:
-      if type != "object" then "the entry is not an object"
-      elif (keys != ["advisories","allowed","ecosystem","name","version","wait"]) then "the members are not exactly advisories, allowed, ecosystem, name, version, wait"
-      elif (.ecosystem != "npm") then "the ecosystem is not npm"
-      elif (.name | closure_name_ok | not) then "the name is not a package name"
-      elif (.version | closure_version_ok | not) then "the version is not an exact version"
-      elif (.wait | type != "boolean") then "wait is not a boolean"
-      elif (.advisories | type != "array") then "advisories is not a list"
-      elif (.advisories | length > 64) then "more than 64 advisories"
-      elif (.advisories | all(.[]; closure_id_ok) | not) then "an advisory identifier is outside the record grammar"
-      elif (.advisories | length != (unique | length)) then "an advisory identifier is repeated"
-      elif ((.advisories | length) == 0 and (.wait | not)) then "the entry answers nothing"
-      elif (.allowed | type != "string" or length > 64 or test("[[:space:][:cntrl:]]")) then "allowed is not a plain timestamp string"
-      else null end;
-    (.closure_allowances | length) as $n
-    | [ .closure_allowances | to_entries[] | {pos: (.key + 1), entry: .value, why: (.value | reason)} ] as $rows
-    | [ $rows[] | select(.entry | type == "object" and (.ecosystem | type) == "string" and (.name | type) == "string" and (.version | type) == "string")
-        | {pos, id: [.entry.ecosystem, .entry.name, .entry.version]} ] as $ids
-    | ($ids | group_by(.id) | map(select(length > 1))) as $dupgroups
-    | ($dupgroups | map(.[].pos)) as $duppos
-    | { valid: ([ $rows[] | select(.why == null and (.pos | IN($duppos[]) | not)) | .entry
-                 | {key: "npm:\(.name)@\(.version)", value: {advisories: (.advisories | sort), wait: .wait}} ] | from_entries),
-        errors: ( [ $rows[] | select(.why != null and (.pos | IN($duppos[]) | not))
-                    | "skipped malformed closure confirmation (entry \(.pos) of \($n): \(.why))" ]
-                  + [ $dupgroups[] | "skipped closure confirmations for one artifact (entries \([.[].pos | tostring] | join(", ")) of \($n): two or more entries for one artifact; granting nothing)" ] ) }' "$file") \
-    || { warn "WARN follow: closure_allowances could not be read; granting nothing"; return 1; }
-  follow_statement_closures=$(jq -c '.valid' <<<"$result")
-  while IFS= read -r error; do
-    warn "WARN follow: $error"
-  done < <(jq -r '.errors[]' <<<"$result")
-  [[ "$(jq -r '.errors | length' <<<"$result")" == 0 ]]
+  mapfile -d '' -t result < <(
+    set -o pipefail
+    local rc=0
+    printf '%s\n' "${snapshot[@]}" | follow_statement_rows "$mode" "$digest" "$repeated" 2>/dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  n=${#result[@]}
+  (( n >= 7 && (n-7) % 7 == 0 )) &&
+    [[ ${result[n-2]} == end && ${result[n-1]} == rc=0 ]] || run_dispatch_unusable
+  result=("${result[@]:0:n-2}")
 }
 
 # Package identity for followed authority: the ecosystem is part of it, so a
@@ -3910,8 +3842,10 @@ follow_commit_generation() {
 follow_apply_generation() {
   local file="$1" dry_run="$2" origin="$3" ha_file="$4" signer="${5:-}"
   local state stamp applied collect_rc=0 commit_rc=0 follow_candidates='[]' follow_statement_ids='[]' follow_statement_overrides='{}' follow_statement_installs='[]' follow_statement_closures='{}'
-  if ! stamp=$(jq -er '.exported_at | select(type == "string" and (test("[[:space:][:cntrl:]]") | not))' "$file") ||
-     ! follow_exported_epoch "$stamp" >/dev/null; then
+  local -n plan=$6
+  local -a rows=("${plan[@]:5}")
+  stamp=${plan[0]}
+  if ! follow_exported_epoch "$stamp" >/dev/null; then
     warn "WARN follow: skipped $origin (invalid exported_at; expected a real ISO-8601 timestamp with timezone)"
     return 1
   fi
@@ -3922,12 +3856,15 @@ follow_apply_generation() {
   fi
   state=$(follow_select_generation "$state" "$origin" "$stamp") || return $?
   applied=$(jq -c --arg host "$origin" '.origins[$host].applied' <<<"$state") || return 1
-  local statement_sha
-  statement_sha=$(sha256sum -- "$file" | cut -d' ' -f1) || return 1
-  # Validation and all bounded registry I/O happen before acquiring the lock.
-  host_allow_apply_export "$file" "$dry_run" "$origin" "$ha_file" follow_collect_entry "$applied" || collect_rc=$?
-  follow_collect_install_allowances "$file" || collect_rc=1
-  follow_collect_closure_allowances "$file" || collect_rc=1
+  local statement_sha=${plan[1]} error
+  # Registry I/O and warnings remain after freshness selection and before the lock.
+  host_allow_apply_export "$file" "$dry_run" "$origin" "$ha_file" follow_collect_entry "$applied" rows "$stamp" || collect_rc=$?
+  follow_statement_installs=${plan[2]}
+  follow_statement_closures=${plan[3]}
+  if [[ ${plan[4]} != '[]' ]]; then
+    while IFS= read -r error; do warn "WARN follow: $error"; done < <(jq -r '.[]' <<<"${plan[4]}")
+    collect_rc=1
+  fi
   if (( dry_run )); then
     follow_commit_generation "$dry_run" "$origin" "$ha_file" "$stamp" "$follow_candidates" "$signer" "$follow_statement_ids" "$follow_statement_overrides" "$statement_sha" "$follow_statement_installs" "$follow_statement_closures" || commit_rc=$?
   else
@@ -4019,6 +3956,7 @@ cmd_host_allow_follow() (
     jq -e '.packages | type == "object"' "$ha_file" >/dev/null 2>&1 ||
       die "malformed local host-allow store; repair it at an operator terminal before follow or import"
   fi
+  local -a statement=()
   local verified=0 signature_skips=0 freshness_skips=0 failed_files=0 follow_planned='{}' verified_primary apply_rc current_files=0
   for file in "${files[@]}"; do
     origin="${file##*/}"; origin="${origin#host-allow.}"; origin="${origin%.json}"
@@ -4034,13 +3972,12 @@ cmd_host_allow_follow() (
       signature_skips=$((signature_skips + 1)); continue
     fi
     verified=$((verified + 1))
-    if ! host_allow_import_envelope "$staging/export.json" ||
-       ! jq -e --arg host "$origin" '.schema == "safe-host-allow-export/2" and .host == $host and (.exported_at | type == "string")' "$staging/export.json" >/dev/null; then
+    if ! prepare_follow_statement statement "$staging/export.json" "$origin"; then
       warn "WARN follow: skipped $(printf '%q' "$file") (invalid signed envelope or host metadata)"
       failed_files=$((failed_files + 1)); continue
     fi
     apply_rc=0
-    follow_apply_generation "$staging/export.json" "$dry_run" "$origin" "$ha_file" "$verified_primary" || apply_rc=$?
+    follow_apply_generation "$staging/export.json" "$dry_run" "$origin" "$ha_file" "$verified_primary" statement || apply_rc=$?
     case "$apply_rc" in
       0) ;;
       2) freshness_skips=$((freshness_skips + 1)) ;;

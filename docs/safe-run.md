@@ -452,6 +452,16 @@ signer configuration produce one WARN per file
 and increment the signature-skip count. Signed `/2` metadata must identify the
 host in the filename. The default directory being absent is a successful no-op.
 
+After signature verification, the installed runner reads the private copy
+once and checks the Go result against the same bytes with jq. The statement
+digest includes trailing newlines. Invalid UTF-8 fails the installed reader.
+A missing or inconsistent reply from an executable core stops follow with exit
+100 before checking any pin from that file. Reinstall the matching runner
+and core together. Both layouts skip entries containing NUL, CR or LF in
+identity or integrity fields. A malformed entry still counts as a validation
+error while valid siblings remain eligible. The operator can inspect the
+result with `host-allow follow --dry-run`.
+
 The merge is **UNION**: missing grants pass the same name, ecosystem,
 exact-version and registry-integrity validator as `import`. Already-present
 pins are no-ops, and a different local pin is replaced by the signed pin when

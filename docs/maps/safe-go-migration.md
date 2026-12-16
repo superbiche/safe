@@ -101,8 +101,16 @@ ordered rows for both preview and apply. Bash verifies every row with jq
 before the first registry lookup. The same jq implementation prepares
 standalone imports. Bash checks the operator terminal and local pin,
 queries the registry outside the lock and sends verified entries to
-`run-host-allow import` under the lock. Signed follow keeps its existing
-statement reader and collection path.
+`run-host-allow import` under the lock. The same ordered row projection is
+used for signed pins.
+
+After GPG verification, `safe-core run-host-statement` reads the verified
+v2 document on stdin. It binds its digest and origin to the sorted pin rows,
+canonical install identities, closure confirmations and validation messages.
+The runner recomputes the plan with jq and checks repeated member paths before
+using it. The standalone reader cannot establish unique closure keys and
+continues to omit those confirmations. Bash still selects the generation,
+checks the registry and commits the ledger under the host lock.
 
 `safe-core run-scripts-allow` prepares an add or removal in a private
 directory. It shares the ordered package store in `internal/runstore`
