@@ -1627,6 +1627,8 @@ CODEX_THREAD_ID, CODEX_CI, CLAUDECODE, OPENCODE   an agent session (the operator
 Any other `SAFE_*` name is removed at the entry and named on one stderr line (`safe: ignoring ...`), printed by the dispatcher; `SAFE_TEST_*` is reserved for the test harness and is removed
 silently. A proxy and a certificate bundle are configuration, not environment: `install.network.proxy`, `install.network.no_proxy` and `install.network.ca_file` in the run configuration
 are put into the environment of the tools safe starts (`curl`, `git`); `HTTPS_PROXY`, `SSL_CERT_FILE` and their family set in the caller's environment are ignored and named on the line.
+At startup, `safe`, `safe-run` and `safe-audit` read these optional settings only from a readable regular file.
+A FIFO at `config.json` therefore cannot stall network setup. Commands that need a valid configuration can still refuse it.
 The scan mode, the cache lifetime, the advisory sources, the first-run switch and the channels between safe's programs are arguments and constants, never variables:
 `--no-init`, `--result-out`, `--artifact-lockfile`, `--socket-consent` and `--scratch` lead the command line of the auditor; `--no-init` and `--runner-name` lead the runner's.
 

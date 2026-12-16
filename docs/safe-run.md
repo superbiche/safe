@@ -433,6 +433,22 @@ Revoked or expired primary keys cannot be pinned. The two signer-management
 operations and signed export refuse non-TTY callers
 with exit 102. There is no `--yes` or `-y` override.
 
+Both signer commands uppercase fingerprints. Adding sorts and deduplicates
+the list. Removing deletes every match and keeps the order and repetitions
+of other fingerprints. A missing list or a null list starts empty. Repair a
+malformed list at an operator terminal before editing it. The installed
+reader also rejects duplicate JSON keys and invalid UTF-8.
+
+After the local GPG check on add, both commands take `config.json.lock`
+for up to ten seconds and read the configuration again. This preserves
+edits made during verification. All writers should use this same lock,
+as `link` and `unlink` do. The runner checks the snapshot again before
+replacing the file atomically with mode `0600`. A symlink to a regular file
+is replaced at the link path. Its target stays untouched. First publication
+refuses to overwrite a file created in the meantime. A malformed configuration
+or a conflicting change exits 1. An inconsistent `safe-core` reply exits 100
+before publication.
+
 `follow` reads `host-allow.*.json` in `~/Sync/state/safe/` (or `--from`), ignoring
 its own short-hostname file. It copies each document and `.json.asc` signature
 into private temporary storage, verifies with GPG using an isolated keyring

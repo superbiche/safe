@@ -1,6 +1,7 @@
 package runconfig
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -77,6 +78,55 @@ func TestEditRunnerInvalid(t *testing.T) {
 		}
 		if b, err := os.ReadFile(file); err != nil || string(b) != raw {
 			t.Fatal(err, string(b))
+		}
+	}
+}
+
+func TestEditSigners(t *testing.T) {
+	a, b, c := strings.Repeat("A", 40), strings.Repeat("B", 64), strings.Repeat("C", 40)
+	for _, raw := range []string{`{}`, `{"follow":null}`, `{"follow":{"signers":null}}`} {
+		for _, action := range []string{"add", "remove"} {
+			cfg, err := EditSigners([]byte(raw), action, strings.ToLower(a))
+			if err != nil {
+				t.Fatal(err)
+			}
+			keys := cfg["follow"].(map[string]any)["signers"].([]string)
+			if keys == nil || (action == "add" && (len(keys) != 1 || keys[0] != a)) || (action == "remove" && len(keys) != 0) {
+				t.Fatal(action, keys)
+			}
+		}
+	}
+	raw := `{"runners":{"npx_real":"saved"},"install":{"project_lane":false},"n":9007199254740993,"follow":{"auto_export":false,"signers":["` + strings.ToLower(c) + `","` + a + `","` + c + `","` + strings.ToLower(a) + `"]}}`
+	for _, tc := range []struct{ op, fp, want string }{
+		{"add", b, a + "," + b + "," + c}, {"add", a, a + "," + c}, {"remove", strings.ToLower(a), c + "," + c}, {"remove", b, c + "," + a + "," + c + "," + a},
+	} {
+		cfg, err := EditSigners([]byte(raw), tc.op, tc.fp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		follow := cfg["follow"].(map[string]any)
+		keys := follow["signers"].([]string)
+		if strings.Join(keys, ",") != tc.want || follow["auto_export"] != false || cfg["runners"].(map[string]any)["npx_real"] != "saved" ||
+			cfg["install"].(map[string]any)["project_lane"] != false || cfg["n"].(json.Number).String() != "9007199254740993" {
+			t.Fatal(tc, cfg)
+		}
+	}
+}
+
+func TestEditSignersRejectsInvalid(t *testing.T) {
+	a := strings.Repeat("A", 40)
+	for _, raw := range []string{`null`, `{} {}`, `{"follow":false}`, `{"follow":{"signers":"bad"}}`,
+		`{"follow":{"signers":["` + a + `",null]}}`, `{"follow":{"signers":["` + a + `\n"]}}`,
+		`{"follow":{"signers":[],"sign\u0065rs":[]}}`, "{\"other\":\"\xff\"}"} {
+		for _, op := range []string{"add", "remove"} {
+			if cfg, err := EditSigners([]byte(raw), op, a); err == nil || cfg != nil {
+				t.Fatalf("accepted %q", raw)
+			}
+		}
+	}
+	for _, args := range [][2]string{{"other", a}, {"add", a + "\n"}, {"remove", a[1:]}, {"add", "X" + a[1:]}} {
+		if cfg, err := EditSigners([]byte("{}"), args[0], args[1]); err == nil || cfg != nil {
+			t.Fatal(args)
 		}
 	}
 }

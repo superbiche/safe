@@ -34,6 +34,32 @@ func runConfig(args []string, in io.Reader, out io.Writer) int {
 		return 2
 	}
 	switch args[0] {
+	case "signer-edit":
+		if args[2] != "add" && args[2] != "remove" {
+			return 2
+		}
+		fields, ok := toolFields(in)
+		if !ok || len(fields) != 1 {
+			return 3
+		}
+		raw, err := readReportFile(filepath.Join(args[1], "snapshot"))
+		if err != nil {
+			return 3
+		}
+		next, err := runconfig.EditSigners(raw, args[2], fields[0])
+		if err != nil {
+			return 1
+		}
+		err = writeReportFile(filepath.Join(args[1], "candidate"), func(w io.Writer) error {
+			enc := json.NewEncoder(w)
+			enc.SetEscapeHTML(false)
+			enc.SetIndent("", "  ")
+			return enc.Encode(next)
+		})
+		if err != nil {
+			return 3
+		}
+		return writeToolFields(out, []string{"signer-edit", args[2], fields[0]})
 	case "edit":
 		fields, ok := toolFields(in)
 		if !ok || len(fields) != 2 || runconfig.EditRunner(args[1], args[2], fields[0], fields[1]) != nil {

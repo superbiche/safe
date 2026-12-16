@@ -2,6 +2,7 @@ package runconfig
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -59,4 +60,35 @@ func EditRunner(file, op, runner, value string) error {
 		delete(runners, key)
 	}
 	return jsonfile.WriteAtomic(file, cfg)
+}
+
+// EditSigners prepares the complete configuration from the locked snapshot.
+// The runner checks the primary key before taking the writer lock.
+func EditSigners(raw []byte, action, fingerprint string) (Config, error) {
+	if (action != "add" && action != "remove") || !primaryFingerprint.MatchString(fingerprint) {
+		return nil, os.ErrInvalid
+	}
+	cfg, err := parseConfig(raw)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := cfg.signerList()
+	if err != nil {
+		return nil, err
+	}
+	fingerprint = strings.ToUpper(fingerprint)
+	if action == "add" {
+		keys = append(keys, fingerprint)
+		slices.Sort(keys)
+		keys = slices.Compact(keys)
+	} else {
+		keys = slices.DeleteFunc(keys, func(key string) bool { return key == fingerprint })
+	}
+	follow, _ := cfg["follow"].(map[string]any)
+	if follow == nil {
+		follow = make(map[string]any)
+		cfg["follow"] = follow
+	}
+	follow["signers"] = keys
+	return cfg, nil
 }

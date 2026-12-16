@@ -63,6 +63,12 @@ the standalone runner. The installer retains its separate seed.
 private pipe. The host and private-registry followers check the complete
 sorted, upper-case set against jq before keyring setup. Bash retains GPG
 verification, per-file messages and the operator recovery hint.
+`run-config signer-edit` prepares the full configuration from a snapshot
+taken under the same lock as `link` and `unlink`. Bash keeps the operator
+check, local GPG checks, lock and atomic publication. It verifies the
+receipt and compares the complete proposal with an independent jq edit.
+Standalone checkouts use that jq edit directly.
+
 `run-history follow` consumes one outcome per input file, computes the
 summary and returns the command status. Bash checks both against the same
 outcomes and uses its calculation directly in a standalone checkout.
