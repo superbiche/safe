@@ -10,11 +10,17 @@ import (
 
 // Settings and limits have separate replies. Never emit a partial reading
 // or copy an unrelated part of the config into a diagnostic.
-func runConfig(args []string, out io.Writer) int {
+func runConfig(args []string, in io.Reader, out io.Writer) int {
 	if len(args) != 3 || !filepath.IsAbs(args[1]) {
 		return 2
 	}
 	switch args[0] {
+	case "edit":
+		fields, ok := toolFields(in)
+		if !ok || len(fields) != 2 || runconfig.EditRunner(args[1], args[2], fields[0], fields[1]) != nil {
+			return 3
+		}
+		return writeToolFields(out, []string{"edited", args[2], fields[0]})
 	case "init":
 		if !filepath.IsAbs(args[2]) {
 			return 2

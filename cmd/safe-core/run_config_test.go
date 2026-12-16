@@ -27,7 +27,7 @@ func TestRunConfig(t *testing.T) {
 		{[]string{"setting", file, "unrelated"}, 3, ""},
 	} {
 		var out strings.Builder
-		rc := runConfig(c.args, &out)
+		rc := runConfig(c.args, nil, &out)
 		if rc != c.rc || out.String() != strings.ReplaceAll(c.want, "|", "\x00") {
 			t.Errorf("%v: %d %q", c.args, rc, out.String())
 		}
@@ -36,7 +36,7 @@ func TestRunConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	if runConfig([]string{"setting", file, "npx"}, &out) != 0 || out.String() != "setting\x00npx\x00end\x00end\x00" {
+	if runConfig([]string{"setting", file, "npx"}, nil, &out) != 0 || out.String() != "setting\x00npx\x00end\x00end\x00" {
 		t.Error("selector mismatch")
 	}
 }

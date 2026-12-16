@@ -56,6 +56,29 @@ and leaves the completed grant intact. The standalone checkout uses
 jq's JSON parsing conventions. Both paths preserve the existing warning
 for secret-like files even with a boolean `warn_env_files: false`.
 
+### Log and configuration writes
+
+The runner appends decisions to `run/audit.log` and host executions to
+`audit/host-allow-log.jsonl` under the data root. A decision stays on one
+physical line. An execution retains its timestamp, package, version and
+runner as JSON strings. New logs use mode 0600. A symlink must point to a
+regular file. If the installed writer fails to confirm an append, the
+runner reports the failure without retrying a possibly completed write.
+
+`link` and `unlink` share a lock beside the run configuration and wait
+up to ten seconds for each other. Each change is prepared in a private
+directory beside the configuration. The installed runner checks the Go
+writer's reply and compares the proposed JSON with the requested edit
+before moving the corresponding executable. Each new configuration is
+published by rename. As before, publication replaces a configuration
+symlink at its own path and leaves its target unchanged. JSON key order
+and whitespace may change.
+
+On a failed `link`, rollback restores the original configuration along
+with the runner backups. `unlink` works one runner at a time. It clears
+the saved path only after restoring that runner. A later failure leaves
+earlier restores in place.
+
 ### Management arguments
 
 - `host-allow list`, `scripts-allow list` and `block list` print entries in
