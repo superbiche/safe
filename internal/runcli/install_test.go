@@ -80,3 +80,11 @@ func TestSandbox(t *testing.T) {
 		}
 	}
 }
+
+func TestBlockName(t *testing.T) {
+	for input, want := range map[string]string{"\v A_b-C\r": "a_b-c", "@Org/*": "@org/*", "@Org/Item": "@org/item", "pkg@1": "", "X@": "", "@Org/x@1": "", "@Org/*@1": "", "@/x": "", "*": "", "K": "", "bad name": "", "\xff": "", "a\nb": "", "@foo/bar/baz": ""} {
+		if got := BlockName(input); got != want {
+			t.Errorf("%q => %q, want %q", input, got, want)
+		}
+	}
+}

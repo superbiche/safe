@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The installed `safe run block` prepares add, remove and import edits in Go. Both layouts serialize writers, merge imports in one pass and replace the store atomically with mode 0600. Text lists accept CRLF. Malformed object or array imports and invalid store structures stop the edit. The Go reader also refuses duplicate keys and invalid UTF-8.
+
 - The installed `safe run` writes audit and host execution logs in Go. New log files use mode 0600. `link` and `unlink` serialize configuration edits and check each proposed change before moving its runner. A failed `link` restores the previous configuration instead of clearing earlier settings.
 - The installed `safe run` reads and renders `host-allow list`, `scripts-allow list` and `block list` in Go. Both layouts stop without printing a partial table on unreadable or malformed stores. The Go reader also rejects duplicate JSON keys and invalid UTF-8.
 - The installed `safe run host-allow review` reads each usage log once after probing, computes the summary and renders reports in Go. It uses safe's RFC 3339 timestamps for last use. Digest writers now serialize updates and stage both files before replacing either. Non-regular and symlink destinations are refused. An invalid or multi-document host-allow store stops the review before publication.
