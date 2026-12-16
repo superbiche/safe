@@ -109,8 +109,16 @@ v2 document on stdin. It binds its digest and origin to the sorted pin rows,
 canonical install identities, closure confirmations and validation messages.
 The runner recomputes the plan with jq and checks repeated member paths before
 using it. The standalone reader cannot establish unique closure keys and
-continues to omit those confirmations. Bash still selects the generation,
-checks the registry and commits the ledger under the host lock.
+continues to omit those confirmations.
+
+`safe-core run-follow-ledger` validates every origin in the ledger snapshot
+on stdin and selects the generation by instant. It checks same-second digest
+collisions at commit. Bash verifies the decision and the prior timestamp
+independently, retaining the standalone path. It reads again under the host
+lock after registry I/O, writes identity marks and publishes the ledger.
+Snapshot sets, individual override documents and the before/after ledgers
+reach jq as input streams so the kernel argument limit does not truncate
+the supported collection size.
 
 `safe-core run-scripts-allow` prepares an add or removal in a private
 directory. It shares the ordered package store in `internal/runstore`

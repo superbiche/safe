@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Follow ledger selection and publication with synthetic statement plans.
+set -euo pipefail
+
+# SAFE_TEST_ISOLATION_MARKER: synthetic exports and isolated stores only.
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
+safe_test_setup_isolation
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+. "$ROOT/tests/lib/safe-core.sh"
+safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/core"
+work=$SAFE_TEST_ROOT/tmp
+fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
+
+exercise() (
+  local layout variant=$1 stamp=2026-03-01T00:00:00Z ledger previous selected rc fault
+  layout=$(safe_test_layout "$ROOT" "$work/$variant" --roots-under "$work/$variant-roots")
+  set -- --no-init --version
+  source "$layout/safe-run" >/dev/null
+  if [[ $variant == standalone ]]; then CORE_EXE="$layout/no-core"; fi
+  ledger=$CONFIG_DIR/follow-state.json
+  [[ $ledger == "$SAFE_TEST_ROOT"/* ]]
+  local -a statement=("$stamp" digest '[]' '{}' '[]')
+  follow_apply_generation unused 1 alpha "$HOST_ALLOW_FILE" STUB statement
+  [[ ! -e $ledger && ! -e $HOST_ALLOW_FILE.lock ]]
+  mkdir -p "$CONFIG_DIR"
+  local valid='{"extra":7,"origins":{"alpha":{"accepted":"2026-02-28T19:00:00-05:00","applied":["x@1"],"statement_sha256":"digest"},"other":{"accepted":"2026-02-28T01:00:00Z","applied":[],"ext":7}}}'
+  printf '%s\n' "$valid" >"$ledger"
+  follow_read_generation previous selected "$ledger" alpha "$stamp" digest
+  [[ $previous == "$valid" && $previous == "$selected" ]]
+  rc=0
+  follow_read_generation previous selected "$ledger" alpha "$stamp" changed 2>"$work/err" || rc=$?
+  [[ $rc == 1 ]] && grep -q 'different signed statement' "$work/err" || fail 'same-second collision'
+  rc=0
+  follow_read_generation previous selected "$ledger" alpha 2026-03-01T01:59:59+02:00 changed 2>"$work/err" || rc=$?
+  [[ $rc == 2 ]] && grep -q 'older than accepted' "$work/err" || fail 'older generation'
+  follow_read_generation previous selected "$ledger" alpha 2026-03-01T02:00:01+02:00 changed
+  jq -e '.origins.alpha == {accepted:"2026-03-01T02:00:01+02:00",applied:[],replaced:[],refused:[]}
+    and .extra==7 and .origins.other.ext==7' <<<"$selected" >/dev/null
+
+  reject() {
+    rc=0
+    (follow_apply_generation unused 1 alpha "$HOST_ALLOW_FILE" STUB statement) >"$work/out" 2>"$work/err" || rc=$?
+    [[ $rc == 1 && ! -s $work/out ]] && grep -q 'malformed' "$work/err" || fail "malformed ledger rc=$rc"
+  }
+  for fault in 'null' '{}' "$valid$valid" '{"origins":{"other":null}}' \
+      '{"origins":{"other":{"accepted":"","applied":[]}}}' \
+      '{"origins":{"alpha":{"accepted":"2026-02-30T00:00:00Z","applied":[]}}}' \
+      '{"origins":{"alpha":{"accepted":"2026-02-28T00:00:00Z","applied":[""]}}}'; do
+    printf '%s' "$fault" >"$ledger"; reject
+  done
+  printf '%s\0' "$valid" >"$ledger"; reject
+  rm "$ledger"; mkfifo "$ledger"; reject
+  rm "$ledger"; ln -s missing "$ledger"; reject
+  rm "$ledger"
+  if [[ $variant == built ]]; then
+    printf '{"origins":{},"orig\\u0069ns":{}}' >"$ledger"; reject
+    printf '{"origins":{},"extra":"\377"}' >"$ledger"; reject
+  fi
+  # The second selection must see a newer generation committed during the lookup.
+  printf '{"origins":{}}' >"$ledger"
+  statement+=(ready pkg 1 npm '' '' '')
+  registry_verified_integrity() {
+    printf '{"origins":{"alpha":{"accepted":"2026-03-01T00:00:01Z","applied":["else@2"]}}}' >"$ledger"
+    printf sha-STUB
+  }
+  rc=0
+  follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement 2>"$work/err" || rc=$?
+  [[ $rc == 2 && ! -e $HOST_ALLOW_FILE ]] && grep -q 'older than accepted' "$work/err" || fail 'stale writer'
+  jq -e '.origins.alpha.applied == ["else@2"]' "$ledger" >/dev/null
+
+  # Each collection and the resulting ledger exceed Linux single-argument limits.
+  printf '%s\n' "$valid" >"$ledger"
+  statement=("$stamp" digest)
+  statement+=("$(jq -cn '[range(8000)|"npm:package-\(.)@1.2.3"]')")
+  statement+=("$(jq -cn '[range(3500)|{key:"npm:x\(.)@1",value:{advisories:[],wait:true}}]|from_entries')" '[]')
+  cp "$ledger" "$work/original"
+  follow_apply_generation unused 1 alpha "$HOST_ALLOW_FILE" STUB statement 2>"$work/report"
+  grep -q 'would-follow-installs from alpha: 8000' "$work/report"
+  grep -q 'would-follow-closure-confirmations from alpha: 3500' "$work/report"
+  cmp "$ledger" "$work/original"
+  follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement 2>"$work/report"
+  grep -q 'followed 3500 closure' "$work/report"
+  jq -e '.extra==7 and .origins.other.ext==7 and (.origins.alpha |
+    (.installed|length)==8000 and (.closure_allowances|length)==3500 and .applied==["x@1"]
+    and .accepted=="2026-02-28T19:00:00-05:00" and .signer=="STUB")' "$ledger" >/dev/null
+  cp "$ledger" "$work/$variant.result"
+  rc=0
+  follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement || rc=$?
+  [[ $rc == 3 ]]
+  cmp "$ledger" "$work/$variant.result"
+  echo "ok - $variant ledger timestamps, malformed stores, concurrent changes, large preview, publication and replay"
+  # A single large override must cross both the ledger and pin writer.
+  registry_verified_integrity() { printf sha-STUB; }
+  audit_log() { :; }
+  local ids
+  ids=$(jq -cn '{accepted:"2026-03-01",advisories:[range(14000)|"TEST-ID-\(.)"]}')
+  statement=('2026-03-01T00:00:01Z' updated '[]' '{}' '[]' ready large 1 npm '' 2026-03-01 "$ids")
+  follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement 2>"$work/override.err"
+  jq -e '(.origins.alpha.block_overrides["npm:large@1"]|length) == 14000' "$ledger" >/dev/null
+  jq -e '(.packages.large.block_override.advisories|length) == 14000' "$HOST_ALLOW_FILE" >/dev/null
+  echo "ok - $variant publishes a single large override in both stores"
+
+
+  if [[ $variant == built ]]; then
+    export REAL_CORE=$CORE_EXE FAULT
+    CORE_EXE=$work/skew
+    cat >"$CORE_EXE" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+if [[ $1 != run-follow-ledger || ( $FAULT == commit && -z $4 ) ]]; then exec "$REAL_CORE" "$@"; fi
+mapfile -d '' -t frame < <("$REAL_CORE" "$@")
+case $FAULT in
+  silent) exit 0 ;;
+  short) printf 'follow-ledger\0'; exit 0 ;;
+  extra) printf 'extra\0' ;;
+  late) ;;
+  commit) frame[4]=new ;;
+  *) frame[FAULT]=wrong ;;
+esac
+printf '%s\0' "${frame[@]}"
+if [[ $FAULT == late ]]; then exit 3; fi
+STUB
+    chmod +x "$CORE_EXE"
+    statement=("$stamp" digest '[]' '{}' '[]')
+    printf '%s\n' "$valid" >"$ledger"
+    for FAULT in silent short extra late 0 1 2 3 4 5 6 commit; do
+      rc=0
+      (follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement) >"$work/out" 2>"$work/err" || rc=$?
+      [[ $rc == 100 && ! -s $work/out && $(cat "$ledger") == "$valid" ]] &&
+        grep -q 'dispatcher unusable' "$work/err" || fail "$FAULT rc=$rc"
+    done
+    echo 'ok - broken replies at either read cannot advance the ledger'
+  fi
+)
+exercise built
+exercise standalone
+cmp "$work/built.result" "$work/standalone.result"

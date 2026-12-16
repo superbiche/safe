@@ -532,6 +532,17 @@ restarts/removal. Malformed records, including earlier experimental string-only
 generation records, fail closed: an operator must review/migrate the applied
 identities, including previously applied grants now removed, or use manual import.
 
+The installed runner validates all origins in Go before registry checks
+and repeats selection under the writer lock before publication. It checks
+the decision against the same snapshot with jq and GNU date. An inconsistent
+reply stops host follow with exit 100. Reinstall the matching runner and core.
+A missing ledger starts empty. Both layouts reject dangling links, non-regular
+files, raw NUL bytes and non-string digests other than null. The Go reader
+also rejects duplicate JSON members and invalid UTF-8. Repair malformed
+state before retrying. Previews and writes pass whole JSON collections to
+jq through input streams, so ledger size is independent of the command-line
+argument limit.
+
 The generation and individual identity marks are atomically published under the
 shared lock. Each mark is written immediately before its local grant; a reported
 grant-write failure rolls back that mark for retry. A process interruption between
