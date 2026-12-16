@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The installed runner prepares `host-allow follow` ledger edits in Go and checks each change with jq before publishing it. A mismatched reply stops host follow with exit 100. Grant rules, publication order and rollback on a reported pin-write failure are unchanged.
+
 - Fixed `host-allow follow` failing with `Argument list too long` on large previews and ledger writes. The installed runner validates the ledger and selects generations in Go, rejecting duplicate members and invalid UTF-8. Both layouts refuse broken links, non-regular ledgers, embedded NUL bytes and malformed digest types. The signature checks, replay rules and per-identity publication order are unchanged.
 
 - The installed runner parses verified `host-allow follow` statements in Go and checks the result against the same snapshot before use. It rejects invalid UTF-8 and stops on a broken parser reply. Both layouts skip entries with NUL or line breaks in identity or integrity fields. Signing, generation selection and propagation rules are unchanged.

@@ -22,3 +22,25 @@ func runFollowLedger(args []string, in io.Reader, out io.Writer) int {
 	}
 	return writeToolFields(out, []string{"follow-ledger", args[0], args[1], args[2], g.Action, g.Prior})
 }
+
+// Collection inputs and the patch stay on pipes, independent of ARG_MAX.
+// The shell validates the full patch before publishing under the host lock.
+func runFollowEdit(args []string, in io.Reader, out io.Writer) int {
+	if len(args) != 2 {
+		return 2
+	}
+	switch args[0] {
+	case "reset", "apply", "refuse", "snapshot":
+	default:
+		return 2
+	}
+	f, ok := toolFields(in)
+	if !ok || len(f) < 3 {
+		return 3
+	}
+	edit, err := runstore.PrepareLedgerEdit([]byte(f[0]), args[1], f[1], f[2], args[0], f[3:])
+	if err != nil {
+		return 1
+	}
+	return writeToolFields(out, []string{"follow-edit", args[0], args[1], string(edit)})
+}

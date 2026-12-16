@@ -106,6 +106,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 {
 		switch args[0] {
+		case "run-follow-edit":
+			return runFollowEdit(args[1:], stdin, stdout)
 		case "run-follow-ledger":
 			return runFollowLedger(args[1:], stdin, stdout)
 		case "run-host-statement":

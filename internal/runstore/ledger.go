@@ -44,20 +44,20 @@ func followEpoch(stamp string) (int64, error) {
 	return t.Unix() - int64(offset)*60, nil
 }
 
-func ledgerList(raw json.RawMessage, optional bool) bool {
+func ledgerList(raw json.RawMessage, optional bool) ([]string, error) {
 	if optional && (raw == nil || string(raw) == "null") {
-		return true
+		return []string{}, nil
 	}
 	var ids []string
 	if json.Unmarshal(raw, &ids) != nil || ids == nil {
-		return false
+		return nil, errLedger
 	}
 	for _, id := range ids {
 		if id == "" {
-			return false
+			return nil, errLedger
 		}
 	}
-	return true
+	return ids, nil
 }
 
 // SelectGeneration validates every origin, including those unrelated to the
@@ -65,30 +65,43 @@ func ledgerList(raw json.RawMessage, optional bool) bool {
 // the verified digest to detect a different statement for the same second.
 // Older ledgers without a digest can still be upgraded on an equal generation.
 func SelectGeneration(raw []byte, origin, stamp, digest string) (Generation, error) {
+	g, _, err := readGeneration(raw, origin, stamp, digest)
+	return g, err
+}
+
+type marks struct {
+	applied, replaced, refused []string
+}
+
+func readGeneration(raw []byte, origin, stamp, digest string) (Generation, marks, error) {
 	incoming, err := followEpoch(stamp)
 	if err != nil || !signedHost.MatchString(origin) || !utf8.Valid(raw) {
-		return Generation{}, errLedger
+		return Generation{}, marks{}, errLedger
 	}
 	doc, err := strictjson.ParseObject(raw)
 	var origins map[string]map[string]json.RawMessage
 	if err != nil || json.Unmarshal(doc["origins"], &origins) != nil || origins == nil {
-		return Generation{}, errLedger
+		return Generation{}, marks{}, errLedger
 	}
 	result := Generation{Action: "new"}
+	var current marks
 	for host, row := range origins {
 		var accepted, priorDigest string
-		if json.Unmarshal(row["accepted"], &accepted) != nil ||
-			!ledgerList(row["applied"], false) || !ledgerList(row["replaced"], true) || !ledgerList(row["refused"], true) ||
+		applied, appliedErr := ledgerList(row["applied"], false)
+		replaced, replacedErr := ledgerList(row["replaced"], true)
+		refused, refusedErr := ledgerList(row["refused"], true)
+		if appliedErr != nil || replacedErr != nil || refusedErr != nil || json.Unmarshal(row["accepted"], &accepted) != nil ||
 			(row["statement_sha256"] != nil && json.Unmarshal(row["statement_sha256"], &priorDigest) != nil) {
-			return Generation{}, errLedger
+			return Generation{}, marks{}, errLedger
 		}
 		prior, err := followEpoch(accepted)
 		if err != nil {
-			return Generation{}, err
+			return Generation{}, marks{}, err
 		}
 		if host != origin {
 			continue
 		}
+		current = marks{applied, replaced, refused}
 		result.Prior = accepted
 		switch {
 		case incoming < prior:
@@ -101,5 +114,5 @@ func SelectGeneration(raw []byte, origin, stamp, digest string) (Generation, err
 			result.Action = "current"
 		}
 	}
-	return result, nil
+	return result, current, nil
 }
