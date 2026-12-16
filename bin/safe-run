@@ -1414,22 +1414,92 @@ in_blocked() {
   return 1
 }
 
-in_sandbox_known() {
-  local pkg="$1"
-  jq -e --arg p "$pkg" '.packages[$p]' "$SANDBOX_KNOWN_FILE" >/dev/null 2>&1
+# Only the already authorized remember paths may add a new name. A lookup
+# by itself never writes a file or consumes the command's stdin.
+sandbox_store_unusable() {
+  err "BLOCKED — cannot use sandbox-known; check $SANDBOX_KNOWN_FILE and retry with matching safe-run and safe-core; details: safe explain"
+  exit 100
 }
 
+sandbox_store_reply() {
+  local -n answer=$1
+  local path=$2 op=$3 name=$4
+  shift 3
+  local -a frame=()
+  mapfile -d '' -t frame < <(
+    set -o pipefail
+    local rc=0
+    printf '%s\0' "$@" end | "$CORE_EXE" run-config sandbox "$path" "$op" 2>/dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  [[ ${#frame[@]} == 5 && ${frame[0]} == "$op" && ${frame[1]} == "$name" &&
+    ${frame[3]} == end && ${frame[4]} == rc=0 ]] || return 1
+  answer=${frame[2]}
+}
+
+in_sandbox_known() {
+  local pkg=$1 state
+  if [[ -x $CORE_EXE ]]; then
+    sandbox_store_reply state "$SANDBOX_KNOWN_FILE" lookup "$pkg" || sandbox_store_unusable
+  else
+    [[ -e $SANDBOX_KNOWN_FILE || -L $SANDBOX_KNOWN_FILE ]] || return 1
+    [[ -f $SANDBOX_KNOWN_FILE ]] || sandbox_store_unusable
+    state=$(jq -sr --arg p "$pkg" '
+      if length != 1 or (.[0].packages|type) != "object" then error("invalid store")
+      elif (.[0].packages[$p]|type) == "object" then true
+      elif .[0].packages[$p] then error("invalid entry")
+      else false end' "$SANDBOX_KNOWN_FILE" 2>/dev/null) || sandbox_store_unusable
+  fi
+  case $state in
+    true) return 0 ;;
+    false) return 1 ;;
+    *) sandbox_store_unusable ;;
+  esac
+}
+
+# Recompute the exact one-row edit for the installed proposal check. The
+# standalone checkout uses the same expression to produce its candidate.
+sandbox_usage_json() {
+  jq -s --arg p "$1" --arg v "$2" --arg d "$3" --arg op "$4" --arg source "$5" --slurpfile proposal "$5" '
+    if length != 1 or (.[0].packages|type) != "object" then error("invalid store") else .[0] end
+    | .packages[$p] as $entry
+    | if $entry and ($entry|type) != "object" then error("invalid entry")
+      elif $op == "refresh" and ($entry|not) then error("entry removed") else . end
+    | (($entry // {}).times_used // 0) as $n
+    | if ($n|type) != "number" or $n < 0 or $n >= 9007199254740991 or ($n|floor) != $n
+      then error("invalid use count") else . end
+    | .packages[$p] = {last_version:$v, last_used:$d, times_used:($n + 1)}
+    | if $source == "/dev/null" then .
+      elif $proposal != [.] then error("wrong edit") else empty end
+  ' "$6"
+}
+
+write_sandbox_usage() (
+  local pkg=$1 version=$2 op=$3 file=$SANDBOX_KNOWN_FILE
+  local dir lock_fd day state
+  umask 077
+  [[ -f $file && ! -L $file.lock && ( ! -e $file.lock || -f $file.lock ) ]] || return 1
+  exec {lock_fd}>>"$file.lock" || return 1
+  flock -x -w 10 "$lock_fd" || return 1
+  dir=$(mktemp -d "$CONFIG_DIR/.sandbox-known.XXXXXXXX") || return 1
+  trap 'rm -rf -- "$dir"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  [[ -f $file ]] && cat -- "$file" >"$dir/store" || return 1
+  day=$(date -I) || return 1
+  if [[ -x $CORE_EXE ]]; then
+    sandbox_store_reply state "$dir" "$op" "$pkg" "$version" "$day" || return 1
+    [[ $state == prepared && -f $dir/candidate && ! -L $dir/candidate ]] || return 1
+    sandbox_usage_json "$pkg" "$version" "$day" "$op" "$dir/candidate" "$dir/store" >/dev/null || return 1
+  else
+    sandbox_usage_json "$pkg" "$version" "$day" "$op" /dev/null "$dir/store" >"$dir/candidate" || return 1
+  fi
+  [[ -s $dir/candidate && -f $file ]] && cmp -s -- "$dir/store" "$file" || return 1
+  mv -fT -- "$dir/candidate" "$file"
+)
+
 mark_sandbox_known() {
-  local pkg="$1" version="$2"
-  local tmp
-  tmp=$(stage_beside "$SANDBOX_KNOWN_FILE")
-  jq --arg p "$pkg" --arg v "$version" --arg d "$(date -I)" '
-    .packages[$p] = {
-      last_version: $v,
-      last_used: $d,
-      times_used: ((.packages[$p].times_used // 0) + 1)
-    }' "$SANDBOX_KNOWN_FILE" > "$tmp"
-  mv "$tmp" "$SANDBOX_KNOWN_FILE"
+  write_sandbox_usage "$1" "$2" "${3:-remember}" 2>/dev/null || sandbox_store_unusable
 }
 
 # ---------------------------------------------------------------------------
@@ -2172,7 +2242,7 @@ dispatch_run() {
 
   if in_sandbox_known "$pkg"; then
     info "sandbox-known: running $pkgver in Podman"
-    mark_sandbox_known "$pkg" "$version"
+    mark_sandbox_known "$pkg" "$version" refresh
     run_sandbox_with_audit_log "$runner_label" "$pkgver" "$pkg" "$version" "$@"
     return $?
   fi

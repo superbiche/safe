@@ -89,6 +89,7 @@ SUITES=(
   tests/run/lists.sh
   tests/run/writes.sh
   tests/run/block.sh
+  tests/run/sandbox_known.sh
   tests/run/sandbox_args.sh
   tests/run/host_allow_review.sh
   tests/run/host_allow_export_import.sh

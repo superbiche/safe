@@ -165,6 +165,25 @@ safe run --py312 ruff@0.17.5 -- --version
 4. `sandbox-known`: run in Podman without another prompt.
 5. `unknown`: prompt in a TTY; block in non-TTY.
 
+### Sandbox usage
+
+`sandbox-known.json` records names exactly as the runner supplies them.
+The version is usage history. A later version of the same name still
+uses the sandbox. Each remembered run updates `last_version`, the local
+date in `last_used` and `times_used` before starting Podman. The counter
+therefore includes attempts. A missing file during a `--no-init` lookup
+is a miss and creates no files.
+
+Writers wait up to ten seconds on `sandbox-known.json.lock` and replace
+the file in one rename with mode 0600. A symlink to a regular store is
+replaced at the link path. A refresh cannot recreate a removed entry.
+An invalid store or failed edit stops the run with exit 100. Check the
+file and retry. The store must contain a `packages` object with object
+entries. Missing, null and false entries count as absent. Use nonnegative
+integer counters below 9007199254740991 for exact increments in both
+layouts. The Go reader rejects duplicate keys, invalid UTF-8 and counters
+written in fractional or exponent notation. Standalone checkouts use jq.
+
 ## Runner-Native Flags
 
 When invoked as `npx`/`bunx`/`uvx`, flags that belong to the replaced runner

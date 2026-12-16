@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"path/filepath"
 	"strconv"
@@ -11,6 +12,9 @@ import (
 // Settings and limits have separate replies. Never emit a partial reading
 // or copy an unrelated part of the config into a diagnostic.
 func runConfig(args []string, in io.Reader, out io.Writer) int {
+	if len(args) == 3 && args[0] == "sandbox" {
+		return runSandboxStore(args[1], args[2], in, out)
+	}
 	if len(args) != 3 || !filepath.IsAbs(args[1]) {
 		return 2
 	}
@@ -57,4 +61,43 @@ func runConfig(args []string, in io.Reader, out io.Writer) int {
 		reply = append(reply, l.Key, l.Input, l.Value)
 	}
 	return writeToolFields(out, reply)
+}
+
+// Lookups take the store path. Edits take only a private directory with
+// the locked snapshot. The shell checks the edit and publishes it.
+func runSandboxStore(path, op string, in io.Reader, out io.Writer) int {
+	if !filepath.IsAbs(path) || (op != "lookup" && op != "remember" && op != "refresh") {
+		return 2
+	}
+	fields, ok := toolFields(in)
+	if !ok || len(fields) == 0 || fields[0] == "" {
+		return 3
+	}
+	name := fields[0]
+	if op == "lookup" {
+		if len(fields) != 1 {
+			return 3
+		}
+		known, err := runconfig.SandboxKnown(path, name)
+		if err != nil {
+			return 3
+		}
+		return writeToolFields(out, []string{op, name, strconv.FormatBool(known)})
+	}
+	if len(fields) != 3 {
+		return 3
+	}
+	cfg, err := runconfig.SandboxUse(filepath.Join(path, "store"), name, fields[1], fields[2], op == "remember")
+	if err != nil {
+		return 3
+	}
+	if writeReportFile(filepath.Join(path, "candidate"), func(w io.Writer) error {
+		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		return enc.Encode(cfg)
+	}) != nil {
+		return 3
+	}
+	return writeToolFields(out, []string{op, name, "prepared"})
 }
