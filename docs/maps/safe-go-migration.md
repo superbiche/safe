@@ -123,6 +123,15 @@ override keys and publishes only the selected origin's changes. It owns
 the pin write and rollback. Collections and complete ledgers travel over
 pipes to keep large documents off the command line.
 
+`safe-core run-follow-pin` compares a verified candidate with the local
+pin and ledger. It resolves conflicts by generation across origins, honors
+prior refusals and prepares the complete row for an add, replacement or
+same-origin override refresh. Bash checks the decision and row against its
+standalone calculation before marking the identity. It checks the host
+snapshot again before rename and restores the preceding ledger on a
+reported write failure. Preview feeds earlier planned pins into the same
+calculation. Registry requests remain outside the writer lock.
+
 `safe-core run-scripts-allow` prepares an add or removal in a private
 directory. It shares the ordered package store in `internal/runstore`
 with `run-block`. Bash owns terminal review and registry lookups, locks

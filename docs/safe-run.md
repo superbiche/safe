@@ -463,13 +463,13 @@ error while valid siblings remain eligible. The operator can inspect the
 result with `host-allow follow --dry-run`.
 
 The merge is **UNION**: missing grants pass the same name, ecosystem,
-exact-version and registry-integrity validator as `import`. Already-present
-pins are no-ops, and a different local pin is replaced by the signed pin when
+exact-version and registry-integrity validator as `import`. A matching pin
+keeps its local ownership. The same origin can refresh a changed BLOCK override
+on its own matching pin. A different local pin is replaced by the signed pin when
 the statement's generation is newer than the generation recorded on that
 entry. Entries without a recorded generation yield to a signed statement. The
-newest signed statement wins across origins; a host-set pin yields to any signed
-statement. The
-replacement is recorded in the append-only run audit log and in the origin's
+newest signed statement wins across origins. A host-set pin yields to any signed
+statement. The replacement is recorded in the append-only run audit log and in the origin's
 `replaced` ledger array; follow prints `followed <pkg>@<new> from <host> (replaced local pin @<old>)`.
 No local grants are removed. Unsigned `import` keeps its current `CONFLICT`
 behavior and requires an explicit update. Grant writes and
@@ -548,9 +548,20 @@ state before retrying. Previews and writes pass whole JSON collections to
 jq through input streams, so ledger size is independent of the command-line
 argument limit.
 
+For each pending pin, the installed runner checks the Go conflict decision
+and complete proposed row against the same local observation with jq and
+GNU date. Disagreement stops host follow with exit 100 before marking that
+identity. Preview uses the same decisions and includes earlier planned
+replacements without taking the lock. Both layouts refuse a dangling link,
+non-regular file or multiple JSON documents in the host store.
+
 The generation and individual identity marks are atomically published under the
 shared lock. Each mark is written immediately before its local grant; a reported
-grant-write failure rolls back that mark for retry. A process interruption between
+grant-write failure rolls back that mark for retry. Immediately before renaming
+the staged grant, follow checks the host store against the bytes it read.
+If it detects a change, it leaves the store alone, restores the prior ledger
+and exits 1. Review the change before retrying. All writers should still
+take the shared lock. A process interruption between
 the two file renames may conservatively leave that one identity marked without
 its grant. Use operator-TTY import or a newer signed generation for that rare
 recovery; unrelated identities and registry failures remain retryable. Store and
