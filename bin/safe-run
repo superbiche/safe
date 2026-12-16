@@ -4249,8 +4249,12 @@ edit_host_store_locked() (
   fi
   [[ -s $dir/candidate && -f $file ]] && cmp -s -- "$dir/store" "$file" || die "$problem"
   mv -fT -- "$dir/candidate" "$file" || die "$problem"
-  audit_log "host-allow" "$target" "TRUST" "$(context_label)" "HOST_ALLOW_WRITE" \
-    "op=$op entries=$count" || :
+  # The rename is final. As before, an unconfirmed append stops a grant
+  # before export, but must not prevent digest cleanup and revocation export.
+  if ! audit_log "host-allow" "$target" "TRUST" "$(context_label)" "HOST_ALLOW_WRITE" \
+      "op=$op entries=$count"; then
+    [[ $op == remove ]] || return 1
+  fi
   if [[ $op == remove ]]; then
     info "removed $key from host-allow"
     host_allow_digest_drop_entry "$key"

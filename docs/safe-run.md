@@ -229,7 +229,14 @@ single rename with mode 0600. A symlink to a regular store is replaced at
 the link path. Invalid store structure or a failed edit stops publication
 and automatic export. The installed reader also rejects duplicate keys
 and invalid UTF-8. Removal tries the exact key first, then its normalized
-spelling. Removing from an absent store does nothing.
+spelling. Removing from an absent store does nothing. A dangling symlink
+counts as a broken store and stops the edit.
+
+The audit log is appended after publication. If the append cannot be
+confirmed, the local edit remains in place. An add or update returns 1
+before automatic export. Check the pin and log before refreshing the
+export. A removal still clears the digest entry and attempts export so
+the revocation can propagate.
 
 ### Staleness review
 

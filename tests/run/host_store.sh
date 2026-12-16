@@ -64,6 +64,25 @@ other TRUST HOST_ALLOW_WRITE op=remove entries=3
 drop other
 export
 EVENTS
+  # An append failure follows publication. Report it for a grant, but
+  # still propagate a removal and clean up its stale digest.
+  (
+    audit_log() { echo attempt >>"$work/appends"; return 1; }
+    : >"$work/appends"
+    local rc=0
+    edit_host_store add sample 1.0.0 sha npm || rc=$?
+    [[ $rc == 1 ]]
+    local reviewed
+    reviewed=$(jq -e '.packages.sample' "$file")
+    rc=0
+    edit_host_store update sample 1.0.1 sha npm "$reviewed" || rc=$?
+    [[ $rc == 1 ]]
+    jq -e '.packages.sample.version=="1.0.1"' "$file" >/dev/null
+    cmd_host_allow_remove sample 2>/dev/null
+    [[ $(wc -l <"$work/appends") == 3 ]]
+    [[ $(tail -2 "$work/events") == $'drop sample\nexport' ]]
+    jq -e '.packages.sample==null' "$file" >/dev/null
+  )
   refuse edit_host_store update '@org/item' 1.2.5 sha npm "$prior"
   prior=$(jq '.packages["@org/item"]' "$file")
   for i in {1..8}; do
