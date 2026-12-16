@@ -2793,36 +2793,78 @@ is_exact_allowance_version() {
 # and every BLOCK outcome (never recorded in install-known).
 INSTALL_ALLOWANCE_VERDICTS='["GO","WARN_TOLERATED","WARN_TTY_OVERRIDE","GO_SOCKET_DECLINED","GO_PENDING_CONFIRMED"]'
 
-# This machine's install allowances as a statement array, derived from
-# install-known at export time: locally-decided verdicts only, default
-# registry source only (custom-source evidence must not vouch for the
-# public identity on a follower), exact versions only, canonical
-# ecosystem, deterministic order. A malformed store is a legible error,
-# never a silently empty set.
-host_allow_export_allowances() {
-  [[ -r "$INSTALL_KNOWN_FILE" ]] || { printf '[]'; return 0; }
-  jq -e '.packages | type == "object"' "$INSTALL_KNOWN_FILE" >/dev/null 2>&1 \
-    || die "install-known file is malformed: $INSTALL_KNOWN_FILE"
-  jq -c --argjson verdicts "$INSTALL_ALLOWANCE_VERDICTS" '
-    def canon: if . == "py" or . == "python" or . == "uv" or . == "pipx" or . == "pypi" then "python"
-               elif . == "npm" or . == "bun" then "npm" else . end;
-    [ .packages | to_entries[]
-      | .value as $val
-      | select(($val | type) == "object")
-      | select($val.verdict | IN($verdicts[]))   # equality with an exportable verdict: a verdict that is not a string (a list, ticket 2130) is never selected
-      | select(($val.source // "implicit-default") == "implicit-default")
-      | select(($val.version | type) == "string" and ($val.version | test("^v?[0-9][A-Za-z0-9.+_!-]*$"))
-               and ($val.version | sub("^v"; "") | split("-")[0] | split("+")[0] | split(".") | map(select(. == "x" or . == "X")) | length == 0))
-      | (.key | split(":")) as $parts
-      | select(($parts | length) >= 2)
-      | { ecosystem: ($parts[0] | canon),
-          name: ($parts[1:] | join(":")),
-          version: $val.version,
-          verdict: $val.verdict,
-          allowed: ($val.first_allowed // "") }
-      | select(.name | test("^[^\\s]+$"))
-    ] | sort_by([.ecosystem, .name, .version])' "$INSTALL_KNOWN_FILE"
+# Snapshot each store once without stripping NUL bytes in a command
+# substitution. An absent store is empty. A broken or partial read is not.
+host_export_snapshot() {
+  local -n destination=$1
+  local file=$2 label=$3
+  local -a parts=()
+  if [[ ! -e $file && ! -L $file ]]; then
+    destination='{"packages":{}}'
+    return 0
+  fi
+  [[ -f $file ]] || die "$label file is malformed or unreadable: $file"
+  mapfile -d '' -t parts < <(cat -- "$file" 2>/dev/null && printf '\0ok\0')
+  [[ ${#parts[@]} == 2 && ${parts[1]} == ok ]] || die "$label file is malformed or unreadable: $file"
+  jq -se --arg label "$label" 'length == 1 and (.[0].packages|type) == "object" and
+    ($label != "host-allow" or all(.[0].packages[]; type == "object"))' <<<"${parts[0]}" >/dev/null 2>&1 \
+    || die "$label file is malformed: $file"
+  destination=${parts[0]}
 }
+
+# Check the complete document before signing or printing it. With no
+# compiled sibling this same projection supplies the standalone export.
+# Stream the JSON inputs rather than passing whole stores as jq arguments.
+host_export_document() {
+  local day=$1 host=$2 known=$3 selected=$4 mode=standalone
+  local -a reply=() inputs=("$host" "$known" "$selected")
+  if [[ -x $CORE_EXE ]]; then
+    mode=check
+    mapfile -d '' -t reply < <(
+      set -o pipefail
+      local rc=0
+      printf '%s\0' "$day" "${inputs[@]}" end | "$CORE_EXE" run-host-export 2>/dev/null || rc=$?
+      printf 'rc=%s\0' "$rc"
+    )
+    [[ ${#reply[@]} == 4 && ${reply[0]} == host-export && ${reply[2]} == end && ${reply[3]} == rc=0 ]] || return 1
+    inputs+=("${reply[1]}")
+  fi
+  set -o pipefail
+  printf '%s\n' "${inputs[@]}" | jq -se --arg mode "$mode" --arg schema "$HOST_ALLOW_EXPORT_SCHEMA" \
+    --arg exported "$day" --argjson verdicts "$INSTALL_ALLOWANCE_VERDICTS" '
+    def installs:
+      def canon: if . == "py" or . == "python" or . == "uv" or . == "pipx" or . == "pypi" then "python"
+                 elif . == "npm" or . == "bun" then "npm" else . end;
+      [ .packages | to_entries[]
+        | .value as $val
+        | select(($val | type) == "object")
+        | select($val.verdict | IN($verdicts[]))   # equality with an exportable verdict: a verdict that is not a string (a list, ticket 2130) is never selected
+        | select(($val.source // "implicit-default") == "implicit-default")
+        | select(($val.version | type) == "string" and ($val.version | test("^v?[0-9][A-Za-z0-9.+_!-]*$"))
+                 and ($val.version | sub("^v"; "") | split("-")[0] | split("+")[0] | split(".") | map(select(. == "x" or . == "X")) | length == 0))
+        | (.key | split(":")) as $parts
+        | select(($parts | length) >= 2)
+        | { ecosystem: ($parts[0] | canon),
+            name: ($parts[1:] | join(":")),
+            version: $val.version,
+            verdict: $val.verdict,
+            allowed: ($val.first_allowed // "") }
+        | select(.name | test("^[^\\s]+$"))
+      ] | sort_by([.ecosystem, .name, .version]);
+    .[0] as $host | .[1] as $known | .[2] as $selected
+    | ($host.packages | map_values({version,sha,ecosystem,added}
+        + (if .block_override == null then {} else {block_override} end))) as $packages
+    | ([$selected[] as $key | $known.closure_confirmed[$key]
+        | {ecosystem:"npm",name,version,advisories,wait,allowed:.first_allowed}]
+        | sort_by([.ecosystem,.name,.version])) as $closures
+    | {schema:$schema,exported:$exported,packages:$packages,
+       install_allowances:($known|installs),closure_allowances:$closures} as $expected
+    | if $mode == "standalone" and length == 3 then $expected
+      elif $mode == "check" and length == 4 and .[3] == $expected and
+        (.[3].packages|keys_unsorted) == ($packages|keys_unsorted) then .[3]
+      else error("inconsistent export") end' 2>/dev/null
+}
+
 
 # Text from a statement or a store that reaches the operator's terminal: controls removed, whitespace flattened, then credentials
 # redacted by `safe-core lane-redact`, exactly as the lane's `safe_gate_lane_clean` does (one line in, one line out; a fixed text when the
@@ -2884,7 +2926,7 @@ def closure_record_ok($k): type == "object"
 '
 # closure-record-jq end
 
-# The closure confirmations this machine holds, as the statement's `closure_allowances` member (ticket 1711): what the operator
+# Select the keys for the statement's `closure_allowances` member (ticket 1711). These records carry what the operator
 # answered at the project lane's prompt for an unnamed dependency (the advisories shown, or the wait), one entry per exact artifact
 # of the default registry, in the one shape `record-installed` writes (install-known.json .closure_confirmed). A follower's project
 # lane uses an entry for those advisories or that wait and for nothing else; it is not an install allowance. Only a lane that is
@@ -2893,12 +2935,12 @@ def closure_record_ok($k): type == "object"
 # install.project_lane is the boolean false; tests/contract/drift.sh holds the two readings to one text. A member that is not an object is a
 # legible error, never an empty set; ONE entry that fails the checks the follower makes is skipped with a line that names its
 # key, and the others are exported.
-host_allow_export_closure_allowances() {
-  [[ -r "$INSTALL_KNOWN_FILE" ]] || { printf '[]'; return 0; }
+host_export_closure_keys() {
+  local known=$1
   if [[ -f "$CONFIG_FILE" ]] && jq -s -e 'length == 1 and (.[0] | type == "object") and (.[0].install.project_lane? == false)' "$CONFIG_FILE" >/dev/null 2>&1; then
     printf '[]'; return 0
   fi
-  jq -e '(.closure_confirmed == null) or (.closure_confirmed | type == "object")' "$INSTALL_KNOWN_FILE" >/dev/null 2>&1 \
+  jq -e '(.closure_confirmed == null) or (.closure_confirmed | type == "object")' <<<"$known" >/dev/null 2>&1 \
     || die "install-known file is malformed: closure_confirmed is not an object: $INSTALL_KNOWN_FILE"
   local doc key unprintable
   # An entry is exported only when it is exactly what `record-installed` writes (closure_record_ok, the one definition held identical in
@@ -2907,12 +2949,10 @@ host_allow_export_closure_allowances() {
     def printable_key: (capture("^npm:(?<n>.+)@(?<v>[^@]+)\\z")? // null) as $c
       | $c != null and ($c.n | closure_name_ok) and ($c.v | closure_version_ok);
     ((.closure_confirmed // {}) | to_entries) as $all
-    | [ $all[] | . as $e | {key: $e.key, value: $e.value, ok: ($e.value | closure_record_ok($e.key))} ] as $rows
-    | { records: ([ $rows[] | select(.ok) | .value
-                    | { ecosystem: "npm", name, version, advisories: (.advisories | sort), wait, allowed: .first_allowed } ]
-                  | sort_by([.ecosystem, .name, .version])),
+    | [ $all[] | . as $e | {key: $e.key, ok: ($e.value | closure_record_ok($e.key))} ] as $rows
+    | { records: [ $rows[] | select(.ok) | .key ],
         skipped: [ $rows[] | select(.ok | not) | .key | select(printable_key) ],
-        unprintable: ([ $rows[] | select(.ok | not) | .key | select(printable_key | not) ] | length) }' "$INSTALL_KNOWN_FILE") \
+        unprintable: ([ $rows[] | select(.ok | not) | .key | select(printable_key | not) ] | length) }' <<<"$known") \
     || die "install-known file is malformed: cannot read closure_confirmed: $INSTALL_KNOWN_FILE"
   while IFS= read -r key; do
     warn "WARN export: skipped closure confirmation '$(closure_clean "$key")' (not what record-installed writes: fix or remove it in $INSTALL_KNOWN_FILE)"
@@ -2947,35 +2987,16 @@ cmd_host_allow_export() {
     require_operator_tty "export --sign" ""
     require_cmd gpg
   fi
-  local packages='{}'
-  if [[ -r "$HOST_ALLOW_FILE" ]]; then
-    # A malformed local trust file is a legible error, never a silent empty
-    # export. Project ONLY the declared portable fields so no legacy or
-    # manually added key (e.g. behavioral_ack) leaks into the shared document.
-    # No `// {}`: jq's alternative treats false as absent, so `(.packages // {})`
-    # would let a boolean `.packages` masquerade as an empty set. Test the value
-    # directly, and only iterate once it is known to be an object.
-    jq -e '.packages | if type == "object" then all(.[]; type == "object") else false end' \
-      "$HOST_ALLOW_FILE" >/dev/null 2>&1 \
-      || die "host-allow file is malformed: $HOST_ALLOW_FILE"
-    # block_override rides along when present (operator ruling 2026-09-30:
-    # an origin-side BLOCK override propagates to followers). Older
-    # followers read only the fields they know, so they keep refusing.
-    packages=$(jq -c '(.packages // {})
-      | map_values({version, sha, ecosystem, added}
-          + (if .block_override == null then {} else {block_override} end))' "$HOST_ALLOW_FILE")
-  fi
-  local allowances closures
-  allowances=$(host_allow_export_allowances)
-  closures=$(host_allow_export_closure_allowances)
-  local document
-  document=$(jq -n --arg schema "$HOST_ALLOW_EXPORT_SCHEMA" --arg exported "$(date -I)" \
-     --argjson packages "$packages" --argjson allowances "$allowances" --argjson closures "$closures" \
-     '{schema: $schema, exported: $exported, packages: $packages, install_allowances: $allowances, closure_allowances: $closures}')
+  local host known selected document day counts
+  host_export_snapshot host "$HOST_ALLOW_FILE" host-allow
+  host_export_snapshot known "$INSTALL_KNOWN_FILE" install-known
+  selected=$(host_export_closure_keys "$known") || return 1
+  day=$(date -I) || die "cannot date the host-allow export"
+  document=$(host_export_document "$day" "$host" "$known" "$selected") \
+    || die "cannot build host-allow export; check for malformed stores and matching safe-run and safe-core"
   if (( sign )); then
-    info "signed statement carries $(jq -r 'length' <<<"$allowances") install allowance(s) (exact versions safe allowed to install here; followers install them without a second confirmation); $(jq -r 'length' <<<"$closures") closure confirmation(s) (a follower's project lane uses each for the advisories or the wait answered, nothing else)"
-  fi
-  if (( sign )); then
+    counts=$(jq -er '"\(.install_allowances | length) \(.closure_allowances | length)"' <<<"$document") || die "cannot count host-allow allowances"
+    info "signed statement carries ${counts% *} install allowance(s) (exact versions safe allowed to install here; followers install them without a second confirmation); ${counts#* } closure confirmation(s) (a follower's project lane uses each for the advisories or the wait answered, nothing else)"
     host_allow_export_signed "$document" "$out_dir"
   else
     printf '%s\n' "$document"

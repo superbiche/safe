@@ -2056,7 +2056,7 @@ doctor_feature_json() {
 }
 
 # The state of the npm project lane, for doctor: the SAME rule as safe_gate_project_lane_switched_off (lib/gate-lib.sh) and as
-# host_allow_export_closure_allowances (bin/safe-run): on unless the run configuration is exactly one JSON object whose
+# host_export_closure_keys (bin/safe-run): on unless the run configuration is exactly one JSON object whose
 # install.project_lane is the boolean false. A third reading of one text: this program does not load the gate library to say a state
 # (tests/contract/drift.sh holds the three to one text and one behaviour). When the state is "on", doctor_project_lane_readiness_json
 # runs the lane's own early readiness reading (safe_gate_lane_readiness in lib/gate-lib.sh).

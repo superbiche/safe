@@ -5206,7 +5206,7 @@ safe_gate_npm_lock_only_route_in() {
 # One configuration key under install: the switch of the lane (ticket 1641). THE RULE, stated once: the lane is ON unless the
 # operator's run configuration is exactly one JSON document, an object, whose `install.project_lane` is the boolean `false`. No file,
 # no key, a file that does not parse, several documents, "false", 0 or null leave it on. `bin/safe-run` reads the same rule
-# (host_allow_export_closure_allowances); tests/contract/drift.sh holds the two programs to one text and one behaviour.
+# (host_export_closure_keys); tests/contract/drift.sh holds the two programs to one text and one behaviour.
 # The operator's configuration only: the run directory under the record's configuration root. No variable names another and
 # the caller's home is not read, so neither a directory a project names nor a changed home can turn the lane off.
 safe_gate_project_lane_switched_off() {
