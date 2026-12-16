@@ -178,3 +178,30 @@ func TestConfigSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestFollowSigners(t *testing.T) {
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 64)
+	for _, raw := range []string{`{}`, `{"follow":null}`, `{"follow":{"signers":[]}}`, `{"follow":{"signers":null}}`, `{"Follow":{"signers":1},"follow":{"Signers":false}}`} {
+		got, err := FollowSigners([]byte(raw))
+		if err != nil || got == nil || len(got) != 0 {
+			t.Fatalf("%s: %v %v", raw, got, err)
+		}
+	}
+	input := `{"follow":{"signers":["` + b + `","` + a + `","` + strings.ToUpper(a) + `"]}}`
+	got, err := FollowSigners([]byte(input))
+	if err != nil || len(got) != 2 || got[0] != strings.ToUpper(a) || got[1] != strings.ToUpper(b) {
+		t.Fatalf("%v %v", got, err)
+	}
+	for _, raw := range []string{
+		``, `null`, `[]`, `{} {}`, `{"follow":false}`, `{"follow":{"signers":false}}`,
+		`{"follow":{"signers":[null]}}`, `{"follow":{"signers":["` + a + `",123]}}`,
+		`{"follow":{"signers":["` + a + `","` + b + `\n"]}}`,
+		`{"follow":{"signers":["` + a + `0"]}}`, `{"follow":{"signers":["` + a[1:] + `"]}}`,
+		`{"follow":{"signers":["g` + b[1:] + `"]}}`, `{"follow":{"signers":["` + a + `\u0000"]}}`,
+		`{"follow":{"signers":[],"sign\u0065rs":[]}}`, "{\"extra\":\"\xff\"}",
+	} {
+		if got, err := FollowSigners([]byte(raw)); err == nil || got != nil {
+			t.Fatalf("accepted %q", raw)
+		}
+	}
+}

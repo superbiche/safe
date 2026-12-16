@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"unicode/utf8"
@@ -68,6 +70,10 @@ func Read(path string) (Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseConfig(raw)
+}
+
+func parseConfig(raw []byte) (Config, error) {
 	if !utf8.Valid(raw) || strictjson.ExactDocument(raw) != nil {
 		return nil, os.ErrInvalid
 	}
@@ -78,6 +84,35 @@ func Read(path string) (Config, error) {
 		return nil, os.ErrInvalid
 	}
 	return c, nil
+}
+
+var primaryFingerprint = regexp.MustCompile(`^([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})$`)
+
+// FollowSigners reads only the exact follow.signers path from the same
+// snapshot the runner checks. One invalid member invalidates the whole list.
+func FollowSigners(raw []byte) ([]string, error) {
+	c, err := parseConfig(raw)
+	if err != nil {
+		return nil, err
+	}
+	follow, ok := c["follow"].(map[string]any)
+	if !ok && c["follow"] != nil {
+		return nil, os.ErrInvalid
+	}
+	values, ok := follow["signers"].([]any)
+	if !ok && follow["signers"] != nil {
+		return nil, os.ErrInvalid
+	}
+	signers := make([]string, 0, len(values))
+	for _, v := range values {
+		s, ok := v.(string)
+		if !ok || !primaryFingerprint.MatchString(s) {
+			return nil, os.ErrInvalid
+		}
+		signers = append(signers, strings.ToUpper(s))
+	}
+	slices.Sort(signers)
+	return slices.Compact(signers), nil
 }
 
 // Match jq -r and Bash command substitution, including trailing line feeds.

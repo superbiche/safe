@@ -15,6 +15,19 @@ func runHistory(args []string, in io.Reader, out io.Writer) int {
 		return 2
 	}
 	switch args[0] {
+	case "follow":
+		if len(args) != 2 || (args[1] != "host-allow" && args[1] != "private-registry") {
+			return 2
+		}
+		events, ok := toolFields(in)
+		if !ok {
+			return 3
+		}
+		message, status, err := runhistory.FollowSummary(args[1], events)
+		if err != nil {
+			return 3
+		}
+		return writeToolFields(out, []string{"follow:" + args[1] + ":" + strconv.Itoa(status), message})
 	case "append":
 		if len(args) != 3 || (args[1] != "audit" && args[1] != "execution") || !filepath.IsAbs(args[2]) {
 			return 2
