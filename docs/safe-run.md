@@ -568,13 +568,27 @@ identity. Preview uses the same decisions and includes earlier planned
 replacements without taking the lock. Both layouts refuse a dangling link,
 non-regular file or multiple JSON documents in the host store.
 
-The generation and individual identity marks are atomically published under the
-shared lock. Each mark is written immediately before its local grant; a reported
-grant-write failure rolls back that mark for retry. Immediately before renaming
+Go compares the signed sets for the selected origin against the ledger
+from before the generation reset. The runner checks the report against jq.
+Preview shows override, install and closure changes, including replacements
+that leave counts unchanged. A real run announces closure changes only
+after confirming the final snapshot. A report failure stops that snapshot
+without undoing earlier successful entries.
+
+The runner publishes each ledger change atomically under the shared lock.
+Both layouts stage a private file (0600), check the exact ledger bytes before
+replacement and refuse to overwrite a file that appeared during first use.
+A symlink to a regular ledger is replaced at the link path. The installed
+runner checks the Go receipt and the published bytes. An unconfirmed write
+stops host follow with exit 100. The rename may have succeeded. Inspect
+`follow-state.json` and the host store before retrying.
+
+Each mark is written immediately before its local grant. Before renaming
 the staged grant, follow checks the host store against the bytes it read.
-If it detects a change, it leaves the store alone, restores the prior ledger
-and exits 1. Review the change before retrying. All writers should still
-take the shared lock. A process interruption between
+On a detected change or a reported grant-write failure, it restores the
+exact pre-mark ledger and exits 1. If the ledger has also changed, rollback
+preserves the intervening edit and warns that operator repair is required.
+All writers should still take the shared lock. A process interruption between
 the two file renames may conservatively leave that one identity marked without
 its grant. Use operator-TTY import or a newer signed generation for that rare
 recovery; unrelated identities and registry failures remain retryable. Store and

@@ -2,7 +2,9 @@ package main
 
 import (
 	"io"
+	"path/filepath"
 
+	"github.com/superbiche/safe/internal/jsonfile"
 	"github.com/superbiche/safe/internal/runstore"
 )
 
@@ -89,4 +91,40 @@ func runFollowCollect(args []string, in io.Reader, out io.Writer) int {
 		return 1
 	}
 	return writeToolFields(out, []string{"follow-collect", args[0], args[1], string(doc)})
+}
+
+func runFollowReport(args []string, in io.Reader, out io.Writer) int {
+	if len(args) != 2 || (args[1] != "preview" && args[1] != "committed") {
+		return 2
+	}
+	f, ok := toolFields(in)
+	if !ok || len(f) != 2 {
+		return 3
+	}
+	body, err := runstore.FollowReport(args[0], []byte(f[0]), []byte(f[1]), args[1] == "preview")
+	if err != nil {
+		return 1
+	}
+	return writeToolFields(out, []string{"follow-report", args[0], args[1], body})
+}
+
+// The caller holds the shared host lock. It supplies both the exact bytes
+// observed and the checked replacement, including any final newlines.
+func runFollowPublish(args []string, in io.Reader, out io.Writer) int {
+	if len(args) != 3 || !filepath.IsAbs(args[0]) || filepath.Base(args[0]) != "follow-state.json" {
+		return 2
+	}
+	f, ok := toolFields(in)
+	if !ok || len(f) != 2 {
+		return 3
+	}
+	doc := []byte(f[1])
+	g, err := runstore.SelectGeneration(doc, args[1], args[2], "")
+	if err != nil || g.Action != "current" {
+		return 1
+	}
+	if err := jsonfile.ReplaceSnapshot(args[0], []byte(f[0]), doc); err != nil {
+		return 1
+	}
+	return writeToolFields(out, []string{"follow-published", args[1], args[2]})
 }
