@@ -53,3 +53,16 @@ func TestBlockBulk(t *testing.T) {
 		t.Fatal(err, e.Count)
 	}
 }
+
+func TestBlockImportDetection(t *testing.T) {
+	for body, want := range map[string]string{
+		"\ufeff  " + `{"packages":{"BOM":{}}}`: "bom",
+		"\ufeffFirst\r\n":                      "first",
+		"null":                                 "null", "false\n": "false", "true": "", " 5\n": "", "0": "", `"foo"`: "",
+	} {
+		e, err := Prepare([]byte(`{"packages":{}}`), "import", "", "today", []byte(body))
+		if err != nil || len(e.Skipped) != 0 || (want == "" && e.Count != 0) || (want != "" && (e.Count != 1 || !strings.Contains(string(e.Document["packages"]), `"`+want+`"`))) {
+			t.Errorf("%q => %s, %q, %v", body, e.Document["packages"], e.Skipped, err)
+		}
+	}
+}

@@ -16,7 +16,9 @@ func (p *packages) merge(raw []byte, today string) ([]string, error) {
 	if !utf8.Valid(raw) {
 		return nil, errInvalid
 	}
-	text := string(raw)
+	// jq's file reader accepts an initial UTF-8 BOM. Strip it before
+	// identifying JSON so an entire object cannot be skipped as a bad name.
+	text := strings.TrimPrefix(string(raw), "\ufeff")
 	if strings.ContainsRune(text, 0) {
 		return nil, errInvalid
 	}
@@ -29,9 +31,9 @@ func (p *packages) merge(raw []byte, today string) ([]string, error) {
 		}
 		return p.set(key, added)
 	}
-	trimmed := strings.TrimLeft(text, " \t\r\n")
+	trimmed := strings.Trim(text, " \t\r\n")
 	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
-		_, incoming, err := decode(raw)
+		_, incoming, err := decode([]byte(trimmed))
 		if err != nil {
 			return nil, err
 		}
@@ -52,6 +54,10 @@ func (p *packages) merge(raw []byte, today string) ([]string, error) {
 				return nil, err
 			}
 		}
+	} else if trimmed != "false" && trimmed != "null" && json.Valid([]byte(trimmed)) {
+		// Historically jq -e selected the JSON path for a single truthy
+		// scalar. It has no package entries. false and null were text.
+		return nil, nil
 	} else {
 		seen := make(map[string]bool)
 		for line := range strings.Lines(text) {

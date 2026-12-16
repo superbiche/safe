@@ -823,6 +823,10 @@ position or appends a new name. The last spelling of a normalized name wins
 in JSON. Missing dates default to today. Removal looks for an exact legacy
 key before trying the normalized name.
 
+An initial UTF-8 BOM is accepted. For compatibility a single JSON number,
+string or `true` contributes no entries. A line containing only `false` or
+`null` still names a package. Use the JSON object form for ambiguous names.
+
 The three writers wait up to ten seconds on `blocked.json.lock`. Imports
 fetch the input before taking the lock. Each edit checks a complete snapshot
 and replaces `blocked.json` in one rename with mode 0600. A symlink to a

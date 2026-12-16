@@ -49,6 +49,13 @@ exercise() (
   jq -e '.extra == 7 and (.packages|keys_unsorted) == ["z","foo","@org/*","abc","@org/item","www"]
     and .packages.z == {note:3} and .packages.abc == {added:"last"} and .packages.www == {added:"2026-03-01"}' "$BLOCKED_FILE" >/dev/null
   jq -cS . "$BLOCKED_FILE" >"$work/$mode.store"
+  printf '\357\273\277{"packages":{"bom":{}}}\n' >"$input"
+  invoke 0 import "$input"
+  for val in true false 5 null '"quoted"'; do
+    printf '%s\n' "$val" >"$input"
+    invoke 0 import "$input"
+  done
+  jq -e '(.packages|keys_unsorted)[6:] == ["bom","false","null"]' "$BLOCKED_FILE" >/dev/null
   cp "$BLOCKED_FILE" "$work/saved"
   invoke 1 add 'x@1'
   invoke 1 remove 'bad name'

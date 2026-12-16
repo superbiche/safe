@@ -4872,9 +4872,12 @@ standalone_block_edit() {
   local dir=$1 op=$2 key=$3 today=$4
   jq -s --arg op "$op" --arg key "$key" --arg today "$today" --rawfile input "$dir/input" '
     def incoming:
-      if $input | test("^[ \t\r\n]*[\\[{]") then
+      ($input | ltrimstr("\uFEFF")) as $input
+      | if $input | test("^[ \t\r\n]*[\\[{]") then
         $input | fromjson | .packages
         | if type != "object" then error("invalid packages") else . end
+      elif ($input | test("^[ \t\r\n]*(true|\"|-?(0([^0-9]|$)|[1-9]))") and
+             (try fromjson catch false)) then {}
       else
         if $input | explode | any(. == 0) then error("invalid text") else $input end
         | split("\n") | map(split("|")[0] // "" | sub("\r$"; "") | gsub("^ +| +$"; "")
