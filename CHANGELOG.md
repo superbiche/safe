@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The installed runner parses verified `host-allow follow` statements in Go and checks the result against the same snapshot before use. It rejects invalid UTF-8 and stops on a broken parser reply. Both layouts skip entries with NUL or line breaks in identity or integrity fields. Signing, generation selection and propagation rules are unchanged.
+
 - Manual `host-allow import` now skips a pin that appeared, changed or disappeared during registry verification. Other entries continue. The installed runner prepares writes in Go. Both layouts verify each edit under the host lock, publish with mode 0600 and stop on store errors or failed audit appends. An append failure leaves the published pin intact.
 
 - The installed runner prepares manual `host-allow import` and `--dry-run` in Go. Both layouts read one regular file once, skip entries with line breaks or NUL in identity or integrity fields, and require valid override dates. Go rejects duplicate keys and invalid UTF-8. Applying an import requires terminal stdin and refuses recognized agent sessions with exit 102. Captured stdout is supported. Preview stays read-only.

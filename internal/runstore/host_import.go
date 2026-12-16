@@ -37,7 +37,7 @@ func importString(raw json.RawMessage, dest *string) bool {
 	return json.Unmarshal(raw, dest) == nil && !strings.ContainsAny(*dest, "\x00\r\n")
 }
 
-func importRow(name string, raw json.RawMessage) ImportRow {
+func importRow(name string, raw json.RawMessage, signed bool) ImportRow {
 	bad := ImportRow{State: "fields", Name: name}
 	if strings.ContainsAny(name, "\x00\r\n") {
 		bad.Name = "[invalid name]"
@@ -59,7 +59,8 @@ func importRow(name string, raw json.RawMessage) ImportRow {
 		}
 	}
 	if v := row["block_override"]; len(v) > 0 && string(v) != "null" {
-		if !validOverride(v) {
+		var override map[string]json.RawMessage
+		if json.Unmarshal(v, &override) != nil || !overrideFields(override, signed) {
 			return bad
 		}
 		r.Override = v
@@ -100,15 +101,21 @@ func HostImport(raw []byte) ([]ImportRow, error) {
 		return nil, errInvalid
 	}
 	var schema string
-	var entries map[string]json.RawMessage
 	if json.Unmarshal(doc["schema"], &schema) != nil ||
-		(schema != "safe-host-allow-export/1" && schema != "safe-host-allow-export/2") ||
-		json.Unmarshal(doc["packages"], &entries) != nil || entries == nil {
+		(schema != "safe-host-allow-export/1" && schema != "safe-host-allow-export/2") {
+		return nil, errInvalid
+	}
+	return importRows(doc["packages"], false)
+}
+
+func importRows(raw json.RawMessage, signed bool) ([]ImportRow, error) {
+	var entries map[string]json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil || entries == nil {
 		return nil, errInvalid
 	}
 	rows := make([]ImportRow, 0, len(entries))
 	for _, key := range slices.Sorted(maps.Keys(entries)) {
-		rows = append(rows, importRow(key, entries[key]))
+		rows = append(rows, importRow(key, entries[key], signed))
 	}
 	return rows, nil
 }

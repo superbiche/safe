@@ -562,7 +562,8 @@ type SkippedClosureRecord struct {
 var closureNamePattern = regexp.MustCompile(`^(@[^/@[:space:][:cntrl:]:]+/)?[^/@[:space:][:cntrl:]:]+$`)
 var closureVersionPattern = regexp.MustCompile(`^[0-9][A-Za-z0-9.+_!-]*$`)
 
-func isValidClosureName(name string) bool {
+// ValidClosureName checks the package name grammar shared by writers and followers.
+func ValidClosureName(name string) bool {
 	if len(name) == 0 || len(name) > MaxClosureNameLen || name == "." || name == ".." {
 		return false
 	}
@@ -576,7 +577,8 @@ func isValidClosureName(name string) bool {
 	return closureNamePattern.MatchString(name)
 }
 
-func isExactClosureVersion(version string) bool {
+// ExactClosureVersion checks the version grammar of a closure confirmation.
+func ExactClosureVersion(version string) bool {
 	if len(version) == 0 || len(version) > MaxClosureVersionLen || !closureVersionPattern.MatchString(version) {
 		return false
 	}
@@ -756,7 +758,7 @@ func confirmedClosureRecordsFor(report Report, in Input, evidence evidenceIndex)
 		if len(advisories) == 0 && !waitConfirmed {
 			continue
 		}
-		if !isValidClosureName(identity.Name) || !isExactClosureVersion(identity.Version) {
+		if !ValidClosureName(identity.Name) || !ExactClosureVersion(identity.Version) {
 			skipped = append(skipped, SkippedClosureRecord{
 				Name: identity.Name, Version: identity.Version,
 				Reason: "package name or version outside the closure record's grammar",
@@ -772,7 +774,7 @@ func confirmedClosureRecordsFor(report Report, in Input, evidence evidenceIndex)
 		}
 		badAdv := false
 		for _, id := range advisories {
-			if !isValidClosureAdvisoryID(id) {
+			if !ValidClosureAdvisoryID(id) {
 				badAdv = true
 				break
 			}

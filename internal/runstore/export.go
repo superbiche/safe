@@ -103,9 +103,7 @@ func installRow(key string, raw json.RawMessage) (installAllowance, bool) {
 	if json.Unmarshal(raw, &row) != nil || json.Unmarshal(row["verdict"], &a.Verdict) != nil {
 		return a, false
 	}
-	switch a.Verdict {
-	case "GO", "WARN_TOLERATED", "WARN_TTY_OVERRIDE", "GO_SOCKET_DECLINED", "GO_PENDING_CONFIRMED":
-	default:
+	if !allowedVerdict(a.Verdict) {
 		return a, false
 	}
 	var source string

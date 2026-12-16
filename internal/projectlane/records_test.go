@@ -761,8 +761,8 @@ func TestClosureNameGrammarMatchesTheSharedTable(t *testing.T) {
 			t.Fatalf("table row %q: %v", line, err)
 		}
 		rows++
-		if got := isValidClosureName(row.Name); got != row.OK {
-			t.Errorf("%s: isValidClosureName(%q) = %v, want %v", row.Label, row.Name, got, row.OK)
+		if got := ValidClosureName(row.Name); got != row.OK {
+			t.Errorf("%s: ValidClosureName(%q) = %v, want %v", row.Label, row.Name, got, row.OK)
 		}
 	}
 	if rows < 15 {

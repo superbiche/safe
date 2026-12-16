@@ -46,7 +46,9 @@ def lint_file(path, rel, rules, kind):
                     if line.strip() == in_heredoc:
                         in_heredoc = None
                     continue  # the text of a heredoc is a message or a generated file, not an expansion in the program
-                m = re.search(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?\s*$|<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?\s", line)
+                # Never match the last two characters of a here-string (<<<null).
+                # There is no delimiter to close it on a later line.
+                m = re.search(r"(?<!<)<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?(?=\s|$)", line)
                 fm = FUNC_START.match(line)
                 if fm and line.rstrip().endswith("}"):
                     oneliner = fm.group(1)   # `name() { ... }` on one line: only this line belongs to it
@@ -67,7 +69,7 @@ def lint_file(path, rel, rules, kind):
                 if rx.search(code):
                     findings.append((rel, n, cur, rule, line.strip()))
             if kind == "bash" and m:
-                in_heredoc = (m.group(1) or m.group(2))
+                in_heredoc = m.group(1)
     return findings
 
 

@@ -392,7 +392,7 @@ func validateAcceptances(acceptances []Acceptance) error {
 			}
 			seenIDs := map[string]struct{}{}
 			for _, id := range acceptance.Advisories {
-				if !isValidClosureAdvisoryID(id) {
+				if !ValidClosureAdvisoryID(id) {
 					return fmt.Errorf("acceptances[%d]: malformed closure advisory id", i)
 				}
 				if _, dup := seenIDs[id]; dup {
@@ -416,7 +416,8 @@ func validateAcceptances(acceptances []Acceptance) error {
 	return nil
 }
 
-func isValidClosureAdvisoryID(id string) bool {
+// ValidClosureAdvisoryID reports whether the identifier can appear in a closure confirmation.
+func ValidClosureAdvisoryID(id string) bool {
 	return len(id) > 0 && len(id) <= MaxClosureAdvisoryIDLen && advisoryID.MatchString(id) && !strings.HasPrefix(id, "MAL-")
 }
 

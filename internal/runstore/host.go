@@ -25,9 +25,15 @@ var advisoryID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]*$`)
 
 func validOverride(raw []byte) bool {
 	doc, err := strictjson.ParseObject(raw)
+	return err == nil && utf8.Valid(raw) && overrideFields(doc, false)
+}
+
+// Signed statements historically check date shape. Local grants and
+// manual imports also check the calendar date.
+func overrideFields(doc map[string]json.RawMessage, signed bool) bool {
 	var ids []string
 	var day string
-	if err != nil || !utf8.Valid(raw) || json.Unmarshal(doc["advisories"], &ids) != nil ||
+	if json.Unmarshal(doc["advisories"], &ids) != nil ||
 		len(ids) == 0 || json.Unmarshal(doc["accepted"], &day) != nil {
 		return false
 	}
@@ -36,7 +42,10 @@ func validOverride(raw []byte) bool {
 			return false
 		}
 	}
-	_, err = time.Parse(time.DateOnly, day)
+	if signed {
+		return signedDay.MatchString(day)
+	}
+	_, err := time.Parse(time.DateOnly, day)
 	return err == nil
 }
 

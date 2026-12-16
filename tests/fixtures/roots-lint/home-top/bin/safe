@@ -1,2 +1,4 @@
 #!/usr/bin/env bash
+# A here-string cannot hide the following lines as heredoc text.
+cat <<<null >/dev/null
 printf "%s" "$HOME/.config"
