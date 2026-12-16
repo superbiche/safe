@@ -84,8 +84,15 @@ display path.
 the ordered package store in `internal/runstore`. Bash owns operator review,
 registry checks, the shared host lock, independent verification of the full
 edit, publication, audit events, digest cleanup and automatic export.
-Updates compare the reviewed row with the locked snapshot. Import, follow
-and signing keep their existing paths.
+Updates compare the reviewed row with the locked snapshot.
+
+`safe-core run-host-export` builds the portable v1 document from one
+snapshot per store. It projects pins in file order, selects and sorts
+install allowances, and projects the closure keys selected by the shared
+`record-installed` rule. Bash retains the project lane switch, diagnostics
+and an independent jq check of the entire result. That check also builds
+the standalone export. Large documents travel over pipes. The v2 signing
+step, import and follow keep their existing paths.
 
 `safe-core run-scripts-allow` prepares an add or removal in a private
 directory. It shares the ordered package store in `internal/runstore`

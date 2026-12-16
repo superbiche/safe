@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Unsigned export of synthetic stores only. Signing and follower integration
+# stay covered by host_allow_follow.sh.
+set -euo pipefail
+
+# SAFE_TEST_ISOLATION_MARKER: no live stores, registries or signing keys.
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
+safe_test_setup_isolation
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+. "$ROOT/tests/lib/safe-core.sh"
+safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/core"
+work=$SAFE_TEST_ROOT/tmp
+fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
+
+exercise() (
+  local mode=$1 layout v
+  layout=$(safe_test_layout "$ROOT" "$work/$mode" --roots-under "$work/$mode-roots")
+  set -- --no-init --version
+  source "$layout/safe-run" >/dev/null
+  if [[ $mode == standalone ]]; then CORE_EXE="$layout/no-core"; fi
+  date() { if [[ $1 == -I ]]; then echo 2026-03-01; else command date "$@"; fi; }
+  refuse() {
+    local rc=0
+    (cmd_host_allow_export) >"$work/out" 2>"$work/err" || rc=$?
+    [[ $rc == 1 && ! -s $work/out && -s $work/err ]] || fail "$mode export refusal ($rc)"
+  }
+  cmd_host_allow_export >"$work/out"
+  jq -e '.packages=={} and .install_allowances==[] and .closure_allowances==[]' "$work/out" >/dev/null
+  [[ ! -e $HOST_ALLOW_FILE && ! -e $INSTALL_KNOWN_FILE && ! -e $CONFIG_FILE ]]
+  mkdir -p "$CONFIG_DIR"
+  cat >"$HOST_ALLOW_FILE" <<'JSON'
+{"packages":{"z":{"version":"1","sha":"sha","ecosystem":"npm","added":"2026-02-01","block_override":{"advisories":["STUB:1"],"accepted":"2026-02-01"},"legacy":1},"a":{"version":"1","reason":"old"}}}
+JSON
+  cat >"$INSTALL_KNOWN_FILE" <<'JSON'
+{"packages":{"uv:a":{"version":"1!2.0","verdict":"GO","first_allowed":"first"},
+ "npm:bad":{"version":"1.x","verdict":"GO"},
+ "npm:ignored":{"version":"1","verdict":"GO","source":"custom"},
+ "npm:remote":{"version":"1","verdict":"ALLOWED_VIA_FOLLOWED_INSTALL"},
+ "bun:demo":{"version":"1","verdict":"GO_PENDING_CONFIRMED"},
+ "py:a":{"version":"1!2.0","verdict":"WARN_TTY_OVERRIDE","first_allowed":"second"}},
+ "closure_confirmed":{"npm:dep@1.2.3":{"name":"dep","version":"1.2.3","ecosystem":"npm","source":"implicit-default","advisories":["STUB-2"],"wait":true,"first_allowed":"2026-02-01T10:00:00+01:00","last_used":"2026-02-01"},"bad":7}}
+JSON
+  cp "$INSTALL_KNOWN_FILE" "$work/known"
+  cp "$HOST_ALLOW_FILE" "$work/pins"
+  { cmd_host_allow_export --json >"$work/$mode.json" 2>"$work/err"; read -r v; } <<<stdin
+  [[ $v == stdin ]]
+  grep -q 'skipped 1 closure confirmation' "$work/err"
+  jq -e '
+    .schema=="safe-host-allow-export/1" and .exported=="2026-03-01" and
+    (.packages|keys_unsorted)==["z","a"] and .packages.z.block_override.advisories==["STUB:1"] and
+    (.packages.z|has("legacy")|not) and (.packages.a|has("reason")|not) and
+    [.install_allowances[].ecosystem]==["npm","python","python"] and
+    [.install_allowances[].allowed]==["","first","second"] and
+    .closure_allowances==[{ecosystem:"npm",name:"dep",version:"1.2.3",advisories:["STUB-2"],wait:true,allowed:"2026-02-01T10:00:00+01:00"}]' "$work/$mode.json" >/dev/null
+  echo '{"install":{"project_lane":false}}' >"$CONFIG_FILE"
+  cmd_host_allow_export >"$work/out" 2>"$work/err"
+  [[ ! -s $work/err ]]
+  jq -e '.closure_allowances==[] and (.install_allowances|length)==3' "$work/out" >/dev/null
+  cmp "$INSTALL_KNOWN_FILE" "$work/known"
+  cmp "$HOST_ALLOW_FILE" "$work/pins"
+  echo '{}' >"$CONFIG_FILE"
+  for v in '{}' '{"packages":false}' '{"packages":{}} {}' '{"packages":[]}'; do
+    printf '%s\n' "$v" >"$INSTALL_KNOWN_FILE"
+    refuse
+  done
+  printf '{"packages":{}}\0' >"$INSTALL_KNOWN_FILE"
+  refuse
+  rm "$INSTALL_KNOWN_FILE"
+  mkfifo "$INSTALL_KNOWN_FILE"
+  refuse
+  rm "$INSTALL_KNOWN_FILE"
+  ln -s "$work/missing" "$INSTALL_KNOWN_FILE"
+  refuse
+  rm "$INSTALL_KNOWN_FILE"
+  jq -n '{packages:([range(3000)|{key:("npm:pkg"+tostring),value:{version:"1.2.3",verdict:"GO"}}]|from_entries)}' >"$INSTALL_KNOWN_FILE"
+  cmd_host_allow_export >"$work/$mode.large"
+  jq -e '(.install_allowances|length)==3000' "$work/$mode.large" >/dev/null
+  echo "ok - $mode portable pins, exact installs, selected closures, bad inputs and large exports"
+  if [[ $mode == standalone ]]; then exit 0; fi
+  printf '%s\n' '{"packages":{},"packages":{}}' >"$INSTALL_KNOWN_FILE"
+  refuse
+  printf '{"packages":{},"other":"\xff"}' >"$INSTALL_KNOWN_FILE"
+  refuse
+  cp "$work/known" "$INSTALL_KNOWN_FILE"
+  export REAL_CORE=$CORE_EXE FAULT SNAPSHOT=$INSTALL_KNOWN_FILE
+  CORE_EXE="$work/skew"
+  cat >"$CORE_EXE" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+if [[ $1 != run-host-export ]]; then exec "$REAL_CORE" "$@"; fi
+mapfile -d '' -t frame < <("$REAL_CORE" "$@")
+case $FAULT in
+  silent) exit 0 ;;
+  short) printf '%s\0' host-export end; exit 0 ;;
+  header) frame[0]=other ;;
+  extra) frame+=(extra) ;;
+  pin) frame[1]=$(jq '.packages.z.sha="wrong"' <<<"${frame[1]}") ;;
+  order) frame[1]=$(jq '.packages |= (to_entries|reverse|from_entries)' <<<"${frame[1]}") ;;
+  field) frame[1]=$(jq '.extra=true' <<<"${frame[1]}") ;;
+  install) frame[1]=$(jq '.install_allowances=[]' <<<"${frame[1]}") ;;
+  closure) frame[1]=$(jq '.closure_allowances[0].wait=false' <<<"${frame[1]}") ;;
+  changed) echo '{"packages":{}}' >"$SNAPSHOT" ;;
+esac
+printf '%s\0' "${frame[@]}"
+if [[ $FAULT == late ]]; then exit 3; fi
+STUB
+  chmod +x "$CORE_EXE"
+  for FAULT in silent short header extra pin order field install closure late; do refuse; done
+  FAULT=changed
+  cmd_host_allow_export >"$work/out" 2>"$work/err"
+  cmp "$work/built.json" "$work/out"
+  jq -e '.packages=={}' "$INSTALL_KNOWN_FILE" >/dev/null
+  echo 'ok - broken frames and changed documents refused, store replacement cannot mix generations within one snapshot'
+)
+exercise built
+exercise standalone
+cmp "$work/built.json" "$work/standalone.json"
+cmp "$work/built.large" "$work/standalone.large"

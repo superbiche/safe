@@ -324,13 +324,25 @@ safe run host-allow import allow.json
 
 The exported document (`schema: safe-host-allow-export/1`) carries only
 `name@version`, ecosystem, the public registry integrity hash, and the
-add date, plus `install_allowances` — the exact versions
+add date, any recorded advisory override, and `install_allowances` — the exact versions
 safe allowed to install on this machine (see Followed install allowances,
 below) — and `closure_allowances`, the operator's confirmations in the npm
 project lane for dependencies the command did not name (see Closure
 confirmations, below). There are no secrets in it. Unsigned `import` applies the packages
 and ignores the allowances; they gain authority only through a verified
 signed statement.
+
+Export reads each store once. Both allowance lists use the same
+`install-known.json` snapshot, even if another writer replaces the file
+during export. The two stores are read separately. Package pins keep file
+order. Allowances are sorted by ecosystem, name and version.
+
+An absent store contributes no entries. A broken link, a non-regular
+file, a failed read or a malformed store stops export before publication.
+The installed Go reader also rejects duplicate JSON keys and invalid UTF-8.
+Check the stores and retry. The runner checks the entire document before
+printing or signing it. Large exports no longer have to fit in a command-line
+argument.
 
 `export --sign [--out <dir>]` requires an operator TTY and GPG. It writes
 `host-allow.<hostname -s>.json` and its detached armored `.json.asc` signature
