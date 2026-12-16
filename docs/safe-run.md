@@ -539,7 +539,8 @@ each change to the selected origin, including the final signer and grant
 sets. The runner compares the entire proposed change with its own jq
 calculation before publication. An inconsistent reply stops host follow
 with exit 100 and leaves earlier successful writes in place. Reinstall
-the matching runner and core before retrying.
+the matching runner and core before retrying. Without a compiled sibling,
+a jq edit failure reports the local problem and exits 1.
 A missing ledger starts empty. Both layouts reject dangling links, non-regular
 files, raw NUL bytes and non-string digests other than null. The Go reader
 also rejects duplicate JSON members and invalid UTF-8. Repair malformed

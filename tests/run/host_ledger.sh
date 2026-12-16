@@ -180,26 +180,44 @@ esac
 printf '%s\0' "${frame[@]}"
 if [[ $FAULT == late ]]; then exit 3; fi
 STUB
-    export STAGE
-    for STAGE in reset apply refuse snapshot; do
-      statement=("$stamp" digest '[]' '{}' '[]')
-      case $STAGE in
-        reset) statement[0]=2026-03-02T00:00:00Z ;;
-        apply) statement+=(ready c 1 npm '' '' '') ;;
-        refuse) statement+=(ready b 2 npm '' '' '') ;;
-      esac
-      printf '%s\n' '{"packages":{"b":{"version":"1","followed_generation":"2026-03-02T00:00:00Z"}}}' >"$HOST_ALLOW_FILE"
-      cp "$HOST_ALLOW_FILE" "$work/before"
-      for FAULT in silent short extra late header op host document changed; do
-        rc=0
-        (follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement) >"$work/out" 2>"$work/err" || rc=$?
-        [[ $rc == 100 && ! -s $work/out && $(cat "$ledger") == "$valid" ]] &&
-          grep -q 'dispatcher unusable' "$work/err" || fail "$STAGE/$FAULT rc=$rc"
-        cmp "$HOST_ALLOW_FILE" "$work/before"
-      done
-    done
-    echo 'ok - broken edit replies stop before publishing the disputed change'
+  else
+    # A failed standalone producer can emit a partial result. The caller
+    # must neither publish it nor blame a compiled sibling that isn't there.
+    jq() {
+      if [[ ${FUNCNAME[1]} == follow_prepare_edit && ${op:-} == "$STAGE" ]]; then
+        printf '{}\n'
+        return 5
+      fi
+      command jq "$@"
+    }
   fi
+  local -a faults=(silent short extra late header op host document changed)
+  local expected=100 diagnostic='dispatcher unusable'
+  if [[ $variant == standalone ]]; then
+    faults=(partial)
+    expected=1
+    diagnostic='cannot prepare ledger edit with jq'
+  fi
+  printf '%s\n' "$valid" >"$ledger"
+  printf '%s\n' '{"packages":{"b":{"version":"1","followed_generation":"2026-03-02T00:00:00Z"}}}' >"$HOST_ALLOW_FILE"
+  cp "$HOST_ALLOW_FILE" "$work/before"
+  export STAGE
+  for STAGE in reset apply refuse snapshot; do
+    statement=("$stamp" digest '[]' '{}' '[]')
+    case $STAGE in
+      reset) statement[0]=2026-03-02T00:00:00Z ;;
+      apply) statement+=(ready c 1 npm '' '' '') ;;
+      refuse) statement+=(ready b 2 npm '' '' '') ;;
+    esac
+    for FAULT in "${faults[@]}"; do
+      rc=0
+      (follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement) >"$work/out" 2>"$work/err" || rc=$?
+      [[ $rc == "$expected" && ! -s $work/out && $(cat "$ledger") == "$valid" ]] &&
+        grep -q "$diagnostic" "$work/err" || fail "$variant $STAGE/$FAULT rc=$rc"
+      cmp "$HOST_ALLOW_FILE" "$work/before"
+    done
+  done
+  echo "ok - $variant failed edits stop before publication with exit $expected"
 )
 exercise built
 exercise standalone
