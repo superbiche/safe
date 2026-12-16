@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed `host-allow follow` losing applied identities when a large integrity field exceeded the command-line limit. The installed runner collects candidates, signed identities and overrides in Go and checks the complete result before resetting a generation. Both layouts keep large fields on pipes. Signing and grant rules are unchanged.
+
 - Fixed `host-allow follow` overwriting a concurrent pin change detected between the ledger mark and publication. Both layouts keep the changed store and roll back the mark for retry. The installed runner now resolves conflicts across origins and prepares pin updates in Go, with an independent check before marking each identity. Trust rules are unchanged.
 
 - The installed runner prepares `host-allow follow` ledger edits in Go and checks each change with jq before publishing it. A mismatched reply stops host follow with exit 100. Grant rules, publication order and rollback on a reported pin-write failure are unchanged.

@@ -37,6 +37,17 @@ func importString(raw json.RawMessage, dest *string) bool {
 	return json.Unmarshal(raw, dest) == nil && !strings.ContainsAny(*dest, "\x00\r\n")
 }
 
+// Portable pins use the same runner grammar in import and signed follow.
+func pinRunner(eco string) string {
+	switch eco {
+	case "npm", "bun":
+		return eco
+	case "py", "python", "uv", "pipx":
+		return "uv"
+	}
+	return ""
+}
+
 func importRow(name string, raw json.RawMessage, signed bool) ImportRow {
 	bad := ImportRow{State: "fields", Name: name}
 	if strings.ContainsAny(name, "\x00\r\n") {
@@ -65,12 +76,8 @@ func importRow(name string, raw json.RawMessage, signed bool) ImportRow {
 		}
 		r.Override = v
 	}
-	kind := r.Ecosystem
-	switch kind {
-	case "npm", "bun":
-	case "py", "python", "uv", "pipx":
-		kind = "uv"
-	default:
+	kind := pinRunner(r.Ecosystem)
+	if kind == "" {
 		bad.State, bad.Ecosystem = "ecosystem", r.Ecosystem
 		return bad
 	}

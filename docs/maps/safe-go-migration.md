@@ -111,6 +111,15 @@ The runner recomputes the plan with jq and checks repeated member paths before
 using it. The standalone reader cannot establish unique closure keys and
 continues to omit those confirmations.
 
+After the freshness check, Bash records each valid signed pin, its local
+status and any registry result. `safe-core run-follow-collect` reads those
+observations in one NUL-delimited stream and returns ordered candidates,
+canonical signed identities and sorted unique advisory IDs per override.
+Bash checks the full projection with the standalone jq calculation before
+taking the publication lock. The check preserves statement order for override
+keys. Registry requests, per-entry diagnostics and GPG verification stay
+in Bash.
+
 `safe-core run-follow-ledger` validates every origin in the ledger snapshot
 on stdin and selects the generation by instant. It checks same-second digest
 collisions at commit. Bash verifies the decision and the prior timestamp

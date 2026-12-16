@@ -64,9 +64,7 @@ func PrepareFollowPin(origin, stamp, today string, ledger, candidate, local []by
 	default:
 		return FollowPinPlan{}, errInvalid
 	}
-	switch c.Ecosystem {
-	case "npm", "bun", "py", "python", "uv", "pipx":
-	default:
+	if pinRunner(c.Ecosystem) == "" {
 		return FollowPinPlan{}, errInvalid
 	}
 	row, err := strictjson.ParseObject(local)
