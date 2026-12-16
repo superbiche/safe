@@ -102,3 +102,67 @@ SH
 exercise built
 exercise standalone
 cmp "$work/built.err" "$work/standalone.err"
+
+# Exercise the storage boundary with a synthetic registry. Each lookup
+# completes a competing edit before returning the requested integrity.
+exercise_writes() (
+  local layout variant=$1 doc="$work/$1.rows" word
+  local -a rows=()
+  layout=$(safe_test_layout "$ROOT" "$work/$variant-writes" --roots-under "$work/$variant-state")
+  set -- --no-init --version
+  source "$layout/safe-run" >/dev/null
+  if [[ $variant == standalone ]]; then CORE_EXE="$layout/no-core"; fi
+  ensure_dirs
+  date() { if [[ $1 == -I ]]; then echo 2026-03-01; else command date "$@"; fi; }
+  host_allow_digest_drop_entry() { :; }
+  host_allow_auto_export() { :; }
+  audit_log() { echo "$2 $3 $5 $6" >>"$work/$variant.events"; }
+  cat >"$HOST_ALLOW_FILE" <<'JSON'
+{"ext":7,"packages":{
+ "changed":{"version":"1","sha":"old"},
+ "removed":{"version":"1","sha":"old"},
+ "same":{"version":"1","sha":"old","ecosystem":"npm"}
+}}
+JSON
+  cat >"$doc" <<'JSON'
+{"schema":"safe-host-allow-export/1","packages":{
+ "added":{"version":"1"},
+ "changed":{"version":"1","block_override":{"advisories":["STUB:1"],"accepted":"2024-02-29"}},
+ "removed":{"version":"1","block_override":{"advisories":["STUB:2"],"accepted":"2024-02-29"}},
+ "same":{"version":"1","ecosystem":"bun","added":"2024-01-03","block_override":{"advisories":["STUB:3"],"accepted":"2024-02-29"}},
+ "tail":{"version":"1!2.0","ecosystem":"py","reason":"old","followed_from":"elsewhere"}
+}}
+JSON
+  prepare_host_import rows "$doc"
+  registry_verified_integrity() {
+    case $1 in
+      added) edit_host_store add added 2 sha-OTHER npm ;;
+      changed) edit_host_store add changed 1 sha-OTHER npm ;;
+      removed) cmd_host_allow_remove removed ;;
+      same) edit_host_store add sibling 5 sha-OTHER npm ;;
+    esac
+    printf sha-VERIFIED
+  }
+  { host_allow_apply_export "$doc" 0 '' "$HOST_ALLOW_FILE" import '[]' rows 2>"$work/err"; read -r word; } <<<stdin
+  [[ $word == stdin && $(stat -c %a "$HOST_ALLOW_FILE") == 600 ]]
+  for word in added changed removed; do
+    grep -q "CONFLICT $word: local pin changed" "$work/err"
+  done
+  grep -q 'import complete: 2 added, 3 skipped' "$work/err"
+  jq -e '.ext == 7 and (.packages|keys_unsorted) == ["changed","same","added","sibling","tail"]
+    and .packages.added.version == "2" and .packages.changed.sha == "sha-OTHER"
+    and .packages.changed.block_override == null and .packages.sibling.version == "5"
+    and .packages.same == {version:"1",sha:"sha-VERIFIED",ecosystem:"bun",added:"2024-01-03",
+      block_override:{advisories:["STUB:3"],accepted:"2024-02-29"}}
+    and .packages.tail == {version:"1!2.0",sha:"sha-VERIFIED",ecosystem:"py",added:"2026-03-01"}' "$HOST_ALLOW_FILE" >/dev/null
+  diff -u - <(grep 'op=import' "$work/$variant.events") <<'EVENTS'
+same@1 TRUST HOST_ALLOW_WRITE op=import entries=4
+tail@1!2.0 TRUST HOST_ALLOW_WRITE op=import entries=5
+EVENTS
+  jq -Sc . "$HOST_ALLOW_FILE" >"$work/$variant.result"
+  if compgen -G "$CONFIG_DIR/.host-allow.*" >/dev/null; then fail 'staging leak'; fi
+  echo "ok - $variant import preserves concurrent additions, edits and removals, then commits unaffected pins"
+)
+exercise_writes built
+exercise_writes standalone
+cmp "$work/built.result" "$work/standalone.result"

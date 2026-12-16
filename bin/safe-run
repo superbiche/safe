@@ -2481,15 +2481,10 @@ with_host_allow_lock() (
   "$@"
 )
 
-write_host_allow_entry() {
-  with_host_allow_lock "$(trust_store_file host-allow.json)" write_host_allow_entry_locked "$@"
-}
-
+# Only signed follow writes origin and generation through this path.
 write_host_allow_entry_locked() (
   local pkg="$1" version="$2" sha="$3" ecosystem="$4"
-  # Callers that carry an original grant date (import, replicating another
-  # machine's set) pass it as $5 so a round trip does not reset the age the
-  # staleness review computes from. Local edits use edit_host_store.
+  # Preserve the original grant date for staleness review.
   local added="${5:-$(date -I)}" followed_from="${6:-}"
   local replace_local="${7:-0}" generation="${8:-}"
   # $10: the entry's block_override as compact JSON ("" = none). A followed
@@ -2743,6 +2738,8 @@ bind_trust_options() {
 # unattended, after the operator pins the signing authority at a TTY.
 # ---------------------------------------------------------------------------
 
+HOST_ECOSYSTEM_JQ='def canon: if . == "py" or . == "python" or . == "uv" or . == "pipx" or . == "pypi" then "python"
+                 elif . == "npm" or . == "bun" then "npm" else . end;'
 HOST_ALLOW_EXPORT_SCHEMA="safe-host-allow-export/1"
 
 # An exact, registry-resolvable version pin — never a range (^1, 1.x, >=1), a
@@ -2831,10 +2828,8 @@ host_export_document() {
   fi
   set -o pipefail
   printf '%s\n' "${inputs[@]}" | jq -se --arg mode "$mode" --arg schema "$HOST_ALLOW_EXPORT_SCHEMA" \
-    --arg exported "$day" --argjson verdicts "$INSTALL_ALLOWANCE_VERDICTS" '
+    --arg exported "$day" --argjson verdicts "$INSTALL_ALLOWANCE_VERDICTS" "$HOST_ECOSYSTEM_JQ"'
     def installs:
-      def canon: if . == "py" or . == "python" or . == "uv" or . == "pipx" or . == "pypi" then "python"
-                 elif . == "npm" or . == "bun" then "npm" else . end;
       [ .packages | to_entries[]
         | .value as $val
         | select(($val | type) == "object")
@@ -3183,7 +3178,7 @@ cmd_host_allow_import() {
     [[ "$SAFE_RUN_NO_INIT" == "1" ]] || ensure_dirs
   fi
 
-  host_allow_apply_export "$file" "$dry_run" "" "$HOST_ALLOW_FILE" write_host_allow_entry '[]' rows
+  host_allow_apply_export "$file" "$dry_run" "" "$HOST_ALLOW_FILE" import '[]' rows
 }
 
 # Signed follow validates each statement independently before collecting it.
@@ -3202,9 +3197,20 @@ host_allow_import_envelope() {
   }
 }
 
+# A missing key yields no bytes. Never turn a failed read into an absence.
+# Use the same projection before the registry lookup and under the lock.
+import_local_pin() {
+  [[ -f $1 ]] || return 1
+  jq -cs --arg p "$2" '
+    if length != 1 or (.[0].packages|type) != "object" then error("invalid store")
+    elif (.[0].packages | has($p) | not) then empty
+    elif (.[0].packages[$p]|type) != "object" then error("invalid local pin")
+    else .[0].packages[$p] end' "$1" 2>/dev/null
+}
+
 host_allow_apply_export() {
   local file="$1" dry_run="$2" origin="${3:-}" failures=0
-  local ha_file="${4:-$HOST_ALLOW_FILE}" writer="${5:-write_host_allow_entry}" applied="${6:-[]}"
+  local ha_file="${4:-$HOST_ALLOW_FILE}" writer="$5" applied="${6:-[]}"
   local -a names=()
   local pos state
   if [[ $writer == follow_collect_entry ]]; then
@@ -3303,7 +3309,13 @@ host_allow_apply_export() {
     fi
 
     # Never silently overwrite a divergent local pin.
-    local_entry=$(jq -c --arg p "$normalized" '.packages[$p] // empty' "$ha_file" 2>/dev/null || true)
+    if [[ $writer == follow_collect_entry ]]; then
+      local_entry=$(jq -c --arg p "$normalized" '.packages[$p] // empty' "$ha_file" 2>/dev/null || true)
+    elif [[ ! -e $ha_file && ! -L $ha_file && $dry_run == 1 ]]; then
+      local_entry=""
+    else
+      local_entry=$(import_local_pin "$ha_file" "$normalized") || die "cannot read host-allow; check $ha_file and retry"
+    fi
     if [[ -n "$origin" && "$dry_run" == "1" ]]; then
       planned_entry=$(jq -c --arg p "$normalized" '.[$p] // empty' <<<"$follow_planned")
       [[ -z "$planned_entry" ]] || local_entry="$planned_entry"
@@ -3372,8 +3384,17 @@ host_allow_apply_export() {
       added=$((added + 1)); continue
     fi
 
-    "$writer" "$normalized" "$version" "$fetched_sha" "$ecosystem" "$added_date" "$origin" 0 "" "import" "$entry_override" || return 1
-    info "imported ${normalized}@${version}"
+    # Registry I/O stays outside the lock. A raced pin is a per-entry
+    # conflict like a divergent version observed before the lookup.
+    if edit_host_store import "$normalized" "$version" "$fetched_sha" "$ecosystem" \
+        "$entry_override" "$added_date" "$local_entry"; then
+      info "imported ${normalized}@${version}"
+    else
+      [[ $? == 2 ]] || return 1
+      warn "CONFLICT $normalized: local pin changed during registry verification; review the entry and retry"
+      skipped=$((skipped + 1))
+      continue
+    fi
     added=$((added + 1))
   done
 
@@ -4317,22 +4338,26 @@ cmd_host_allow_remove() {
 }
 
 # Rebuild the edit from the original operands. The standalone checkout uses
-# this same expression to prepare its candidate. Only add can carry an override.
+# this same expression to prepare its candidate. Add and manual import may carry an override.
 host_store_json() {
   local proposal=$1 dir=$2 op=$3 key=$4 version=$5 sha=$6 ecosystem=$7 day=$8
   jq -s --arg op "$op" --arg p "$key" --arg v "$version" --arg s "$sha" \
     --arg e "$ecosystem" --arg d "$day" --arg source "$proposal" \
-    --slurpfile input "$dir/input" --slurpfile proposal "$proposal" '
+    --slurpfile input "$dir/input" --slurpfile proposal "$proposal" "$HOST_ECOSYSTEM_JQ"'
     if length != 1 or (.[0].packages|type) != "object" or
        any(.[0].packages[]; type != "object") then error("invalid store") else .[0] end
     | if $op == "remove" then del(.packages[$p])
       elif $op == "update" and (($input|length) != 1 or ($input[0]|type) != "object" or
           .packages[$p] != $input[0]) then error("entry changed")
-      elif $op == "add" and (($input|length) > 1 or (($input|length) == 1 and
+      elif $op == "import" and (.packages | has($p)) and
+          (($input|length) != 1 or .packages[$p].version != $v or
+           ((.packages[$p].ecosystem // "npm" | canon) != ($e | canon)))
+        then error("import conflict")
+      elif ($op == "add" or $op == "import") and (($input|length) > 1 or (($input|length) == 1 and
           ($input[0] | type != "object" or ({block_override:.} | ('"$HOST_ALLOW_BLOCK_OVERRIDE_VALID"') | not))))
         then error("invalid override")
       else .packages[$p] = ({version:$v,sha:$s,ecosystem:$e,added:$d} +
-        (if $op == "add" and ($input|length) == 1 then {block_override:$input[0]} else {} end))
+        (if ($op == "add" or $op == "import") and ($input|length) == 1 then {block_override:$input[0]} else {} end))
       end
     | if $source == "/dev/null" then .
       elif $proposal != [.] or ($proposal[0].packages|keys_unsorted) != (.packages|keys_unsorted)
@@ -4340,8 +4365,8 @@ host_store_json() {
   ' "$dir/store"
 }
 
-# Run under the same lock as import and follow, after any operator review.
-# An update only replaces the pin that was reviewed before taking the lock.
+# Run under the lock shared with follow, after any operator review.
+# An import returns 2 only for a concurrent change to the same pin.
 edit_host_store_locked() (
   local op=$1 name=$2 version=${3-} sha=${4-} ecosystem=${5-} input=${6-}
   local file=$HOST_ALLOW_FILE dir day="" key=$2 count target=$2
@@ -4354,11 +4379,19 @@ edit_host_store_locked() (
   trap 'exit 143' TERM
   [[ -f $file && -n $name ]] && cat -- "$file" >"$dir/store" || die "$problem"
   case $op in
-    add|update)
+    add|update|import)
       [[ -n $version && $version != latest && -n $sha ]] || die "$problem"
       case $ecosystem in npm|bun|py|python|uv|pipx) ;; *) die "$problem" ;; esac
-      day=$(date -I) || die "$problem"
+      if [[ $op == import ]]; then
+        [[ $# == 8 ]] && is_exact_version "$version" || die "$problem"
+        local current
+        current=$(import_local_pin "$dir/store" "$name") || die "$problem"
+        [[ $current == "$8" ]] || return 2
+        day=$7
+      fi
+      if [[ -z $day ]]; then day=$(date -I) || die "$problem"; fi
       words+=("$version" "$sha" "$ecosystem" "$day" "$input")
+      if [[ $op == import ]]; then words+=("${8:-null}"); fi
       target="$name@$version"
       ;;
     remove)

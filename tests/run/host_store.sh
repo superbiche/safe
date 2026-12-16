@@ -82,6 +82,11 @@ EVENTS
     [[ $(wc -l <"$work/appends") == 3 ]]
     [[ $(tail -2 "$work/events") == $'drop sample\nexport' ]]
     jq -e '.packages.sample==null' "$file" >/dev/null
+    rc=0
+    edit_host_store import sample 1.0.2 sha npm "" 2024-01-02 "" || rc=$?
+    [[ $rc == 1 && $(wc -l <"$work/appends") == 4 ]]
+    jq -e '.packages.sample.version=="1.0.2"' "$file" >/dev/null
+    cmd_host_allow_remove sample 2>/dev/null
   )
   refuse edit_host_store update '@org/item' 1.2.5 sha npm "$prior"
   prior=$(jq '.packages["@org/item"]' "$file")
@@ -101,6 +106,7 @@ EVENTS
     printf '%s\n' "$v" >"$file"
     refuse cmd_host_allow_remove pkg
     refuse edit_host_store add foo 1.2.3 sha512-STUB npm
+    refuse edit_host_store import foo 1.2.3 sha512-STUB npm "" 2024-01-02 ""
   done
   rm "$file"
   mkfifo "$file"
@@ -137,6 +143,7 @@ STUB
   for FAULT in silent short wrong count extra unrelated link late input order; do
     refuse edit_host_store add pkg 1.0.0 sha512-STUB npm "$override"
     refuse edit_host_store update pkg 1.0.0 sha512-STUB npm '{}'
+    refuse edit_host_store import fresh 1.0.0 sha512-STUB npm "$override" 2024-01-02 ""
     refuse cmd_host_allow_remove pkg
   done
   echo 'ok - broken frames, stale inputs, unrelated edits and key reordering refused'

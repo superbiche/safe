@@ -121,13 +121,7 @@ func installRow(key string, raw json.RawMessage) (installAllowance, bool) {
 	if !ok || n == "" || strings.IndexFunc(n, unicode.IsSpace) >= 0 {
 		return a, false
 	}
-	switch eco {
-	case "py", "python", "uv", "pipx", "pypi":
-		eco = "python"
-	case "bun":
-		eco = "npm"
-	}
-	a.Name, a.Ecosystem = name, eco
+	a.Name, a.Ecosystem = name, canonicalEcosystem(eco)
 	a.Allowed = row["first_allowed"]
 	if absent(a.Allowed) {
 		a.Allowed = json.RawMessage(`""`)

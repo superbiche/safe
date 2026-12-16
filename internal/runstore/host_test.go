@@ -59,3 +59,51 @@ func TestHostRefusesStaleAndMalformed(t *testing.T) {
 	g.Override = json.RawMessage(`{"advisories":["a"],"accepted":"2026-03-01"}`)
 	reject(oldHost, "z", g, []byte(`{"note":3}`))
 }
+
+func TestHostImportWrite(t *testing.T) {
+	const override = `{"advisories":["STUB:1"],"accepted":"2024-02-29"}`
+	const pin = `{"version":"1","sha":"original","meta":7}`
+	const store = `{"packages":{"a":` + pin + `,"b":{"unrelated":9007199254740993}}}`
+	g := HostGrant{Version: "1", Ecosystem: "bun", SHA: "verified", Added: "2024-01-02"}
+	fresh, err := PrepareHostImport([]byte(store), "c", g, []byte("null"))
+	if err != nil || fresh.Count != 3 || string(fresh.Document["packages"]) != `{"a":`+pin+`,"b":{"unrelated":9007199254740993},"c":{"version":"1","sha":"verified","ecosystem":"bun","added":"2024-01-02"}}` {
+		t.Fatal(fresh, err)
+	}
+	reject := func(raw, prior string, g HostGrant) {
+		t.Helper()
+		if edit, err := PrepareHostImport([]byte(raw), "a", g, []byte(prior)); err == nil || edit.Document != nil {
+			t.Errorf("unexpected edit %v (%s)", edit, prior)
+		}
+	}
+	reject(store, pin, g) // existing pins require an override
+	g.Override = json.RawMessage(override)
+	edit, err := PrepareHostImport([]byte(store), "a", g, []byte(pin))
+	if err != nil || edit.Count != 2 || string(edit.Document["packages"]) != `{"a":{"version":"1","sha":"verified","ecosystem":"bun","added":"2024-01-02","block_override":`+override+`},"b":{"unrelated":9007199254740993}}` {
+		t.Fatal(edit, err)
+	}
+	for _, prior := range []string{"null", "", `{"version":"1","sha":"original","meta":6}`, pin + pin} {
+		reject(store, prior, g)
+	}
+	const empty = `{"packages":{}}`
+	reject(empty, pin, g)
+	reject(empty, "", g)
+	reject(strings.Replace(store, "original", "changed", 1), pin, g)
+	reject(strings.Replace(store, "original", "changed", 1), "null", g)
+	reject(`{"packages":{"a":{},"a":{}}}`, `{}`, g)
+	for _, eco := range []string{"py", "python", "uv", "pipx"} {
+		g.Ecosystem = eco
+		reject(store, pin, g)
+		py := `{"version":"1","ecosystem":"pypi"}`
+		if _, err := PrepareHostImport([]byte(strings.Replace(store, pin, py, 1)), "a", g, []byte(py)); err != nil {
+			t.Error(eco, err)
+		}
+	}
+	g.Ecosystem = "npm"
+	g.Version = "2"
+	reject(store, pin, g)
+	g.Version = "^1"
+	reject(empty, "null", g)
+	g.Version = "1"
+	g.Override = json.RawMessage(`{}`)
+	reject(store, pin, g)
+}
