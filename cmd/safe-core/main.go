@@ -106,6 +106,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 {
 		switch args[0] {
+		case "run-follow-collect":
+			return runFollowCollect(args[1:], stdin, stdout)
 		case "run-follow-pin":
 			return runFollowPin(args[1:], stdin, stdout)
 		case "run-follow-edit":

@@ -86,3 +86,39 @@ func TestRunFollowPin(t *testing.T) {
 		t.Fatal(rc, out.String())
 	}
 }
+
+func TestRunFollowCollect(t *testing.T) {
+	const stamp = "2026-03-01T00:00:00Z"
+	args := []string{"alpha", stamp}
+	const empty = "end\x00"
+	input := strings.Join([]string{"end", "1", "npm", "", "", "", "absent", "verified", "end", ""}, "\x00")
+	var out strings.Builder
+	for _, tc := range []struct {
+		args []string
+		in   io.Reader
+		rc   int
+	}{
+		{args[:1], strings.NewReader(input), 2},
+		{args, iotest.ErrReader(io.ErrUnexpectedEOF), 3},
+		{args, strings.NewReader(input[:len(input)-1]), 3},
+		{args, strings.NewReader("extra\x00" + input), 3},
+		{args, strings.NewReader(strings.Replace(input, "absent", "bad", 1)), 1},
+		{[]string{"alpha", "bad"}, strings.NewReader(empty), 1},
+	} {
+		if rc := runFollowCollect(tc.args, tc.in, &out); rc != tc.rc || out.Len() != 0 {
+			t.Fatal(rc, out.String())
+		}
+	}
+	if rc := runFollowCollect(args, strings.NewReader(input), failedDiscoveryWriter{}); rc != 3 {
+		t.Fatal(rc)
+	}
+	for raw, doc := range map[string]string{
+		empty: `{"candidates":[],"ids":[],"overrides":{}}`,
+		input: `{"candidates":[{"name":"end","version":"1","sha":"verified","ecosystem":"npm","added":"","generation":"2026-03-01T00:00:00Z","disposition":"verified","block_override":""}],"ids":["npm:end@1"],"overrides":{}}`,
+	} {
+		out.Reset()
+		if rc := runFollowCollect(args, strings.NewReader(raw), &out); rc != 0 || out.String() != strings.Join([]string{"follow-collect", "alpha", stamp, doc, "end", ""}, "\x00") {
+			t.Fatal(rc, out.String())
+		}
+	}
+}

@@ -65,3 +65,28 @@ func runFollowPin(args []string, in io.Reader, out io.Writer) int {
 	}
 	return writeToolFields(out, []string{"follow-pin", args[0], args[1], plan.Action, plan.PriorGeneration, refused, string(plan.Row), plan.Identity})
 }
+
+// One frame per generation. No store paths, registry requests or writer lock.
+func runFollowCollect(args []string, in io.Reader, out io.Writer) int {
+	if len(args) != 2 {
+		return 2
+	}
+	const width = 8
+	fields, ok := toolFields(in)
+	if !ok || len(fields)%width != 0 {
+		return 3
+	}
+	rows := make([]runstore.FollowObservation, 0, len(fields)/width)
+	for len(fields) > 0 {
+		rows = append(rows, runstore.FollowObservation{
+			Name: fields[0], Version: fields[1], Ecosystem: fields[2], SHA: fields[3],
+			Added: fields[4], Override: fields[5], Local: fields[6], RegistrySHA: fields[7],
+		})
+		fields = fields[width:]
+	}
+	doc, err := runstore.CollectFollow(args[0], args[1], rows)
+	if err != nil {
+		return 1
+	}
+	return writeToolFields(out, []string{"follow-collect", args[0], args[1], string(doc)})
+}

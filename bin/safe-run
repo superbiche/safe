@@ -3109,10 +3109,10 @@ host_allow_apply_export() {
   local file="$1" dry_run="$2" origin="${3:-}" failures=0
   local ha_file="${4:-$HOST_ALLOW_FILE}" writer="$5" applied="${6:-[]}"
   local -n prepared=$7
-  local statement_generation=${8:-} pos state added=0 skipped=0
-  local name version ecosystem file_sha added_date entry_override normalized local_entry local_version fetched_sha disposition planned_entry
+  local pos state added=0 skipped=0
+  local name version ecosystem file_sha added_date entry_override normalized local_entry local_version fetched_sha planned_entry
   if (( ${#prepared[@]} == 0 )); then
-    [[ "$writer" == "follow_collect_entry" ]] || info "import: no packages in $file"
+    [[ "$writer" == "follow" ]] || info "import: no packages in $file"
     return 0
   fi
   for ((pos=0; pos<${#prepared[@]}; pos+=7)); do
@@ -3135,27 +3135,17 @@ host_allow_apply_export() {
     if [[ $state != ready ]]; then
       skipped=$((skipped + 1)); failures=$((failures + 1)); continue
     fi
-    disposition=""
-
-    if [[ "$writer" == "follow_collect_entry" ]]; then
-      # Every valid identity this verified statement carries, with its
-      # canonical ecosystem: the commit derives unattended authority from it.
-      follow_statement_ids=$(jq -c --arg id "$(follow_canonical_eco "$ecosystem"):$normalized@$version" '. + [$id]' <<<"$follow_statement_ids")
-      # The advisories this statement accepts for a BLOCK on that identity:
-      # the only source of the followed BLOCK override (review r1 F1).
-      if [[ -n "$entry_override" ]]; then
-        follow_statement_overrides=$(printf '%s\n' "$follow_statement_overrides" "$entry_override" |
-          jq -ces --arg id "$(follow_canonical_eco "$ecosystem"):$normalized@$version" '
-            if length == 2 then .[1] as $o | .[0] | .[$id] = ($o.advisories | unique)
-            else error("missing override") end') || return 1
-      fi
+    if [[ $writer == follow ]]; then
+      # Record every valid signed identity before skipping applied pins or
+      # conflicts. Fill the last two fields only for a matching pin or lookup.
+      follow_observations+=("$normalized" "$version" "$ecosystem" "$file_sha" "$added_date" "$entry_override" skip '')
       if jq -e --arg id "$normalized@$version" 'index($id) != null' <<<"$applied" >/dev/null; then
         continue
       fi
     fi
 
     # Never silently overwrite a divergent local pin.
-    if [[ $writer == follow_collect_entry ]]; then
+    if [[ $writer == follow ]]; then
       local_entry=$(jq -c --arg p "$normalized" '.packages[$p] // empty' "$ha_file" 2>/dev/null || true)
     elif [[ ! -e $ha_file && ! -L $ha_file && $dry_run == 1 ]]; then
       local_entry=""
@@ -3176,8 +3166,8 @@ host_allow_apply_export() {
         skipped=$((skipped + 1)); failures=$((failures + 1)); continue
       fi
       if [[ "$local_version" == "$version" ]]; then
-        if [[ "$writer" == "follow_collect_entry" ]]; then
-          follow_collect_entry "$normalized" "$version" "$file_sha" "$ecosystem" "$added_date" "$origin" present "$statement_generation" "$entry_override" || return 1
+        if [[ "$writer" == "follow" ]]; then
+          follow_observations[-2]=present
           skipped=$((skipped + 1)); continue
         fi
         # A reviewed import may change only the recorded BLOCK override of a
@@ -3188,11 +3178,7 @@ host_allow_apply_export() {
           skipped=$((skipped + 1)); continue
         fi
       fi
-      if [[ "$local_version" == "$version" ]]; then
-        : # import: override change on a matching pin, written below
-      elif [[ "$writer" == "follow_collect_entry" ]]; then
-        disposition="replace"
-      else
+      if [[ "$local_version" != "$version" && $writer != follow ]]; then
         printf '  CONFLICT %s: local pins @%s, import has @%s — resolve with: safe run host-allow update %s@%s\n' \
           "$normalized" "$local_version" "$version" "$normalized" "$version" >&2
         skipped=$((skipped + 1)); failures=$((failures + 1)); continue
@@ -3206,6 +3192,10 @@ host_allow_apply_export() {
     # skipped, never written on faith. A divergent sha (mutated export or
     # registry change) is skipped loudly.
     fetched_sha=$(registry_verified_integrity "$normalized" "$version" "$ecosystem") || true
+    if [[ $writer == follow ]]; then
+      if [[ -n $local_entry ]]; then follow_observations[-2]=different; else follow_observations[-2]=absent; fi
+      follow_observations[-1]=$fetched_sha
+    fi
     if [[ -z "$fetched_sha" ]]; then
       warn "skip ${normalized}@${version}: could not verify this version against the registry (unknown version or registry unreachable) — add it by hand if intended"
       skipped=$((skipped + 1)); failures=$((failures + 1)); continue
@@ -3215,11 +3205,7 @@ host_allow_apply_export() {
       skipped=$((skipped + 1)); failures=$((failures + 1)); continue
     fi
 
-    if [[ "$writer" == "follow_collect_entry" ]]; then
-      [[ -n "$disposition" ]] || disposition="verified"
-      follow_collect_entry "$normalized" "$version" "$fetched_sha" "$ecosystem" "$added_date" "$origin" "$disposition" "$statement_generation" "$entry_override" || return 1
-      added=$((added + 1)); continue
-    fi
+    [[ $writer != follow ]] || continue
 
     if (( dry_run )); then
       printf '  would-add %s@%s [%s]\n' "$normalized" "$version" "$ecosystem" >&2
@@ -3244,7 +3230,7 @@ host_allow_apply_export() {
     added=$((added + 1))
   done
 
-  if [[ "$writer" == "follow_collect_entry" ]]; then
+  if [[ "$writer" == "follow" ]]; then
     [[ "$failures" == "0" ]]
     return
   fi
@@ -3500,15 +3486,67 @@ follow_publish_state() {
   mv -f -- "$tmp" "$path" || { rm -f -- "$tmp"; return 1; }
 }
 
-# Callback for the shared import validator: it collects data only. A present
-# entry observed before fetch must not be resurrected if removed during fetch.
-follow_collect_entry() {
-  follow_candidates=$(printf '%s\n' "$follow_candidates" "${9:-null}" |
-    jq -ces --arg p "$1" --arg v "$2" --arg s "$3" \
-      --arg e "$4" --arg d "$5" --arg disposition "$7" --arg generation "$8" '
-      if length != 2 then error("incomplete candidate") else . end |
-      (.[1] | if . == null then "" else tojson end) as $override |
-      .[0] + [{name:$p, version:$v, sha:$s, ecosystem:$e, added:$d, disposition:$disposition, generation:$generation, block_override:$override}]')
+# The same calculation checks the installed core and serves standalone
+# checkouts. Preserve statement order for override keys after checking values.
+follow_collection_rows() {
+  jq -jRs --arg stamp "$1" --arg mode "$2" "$HOST_ECOSYSTEM_JQ"'
+    split("\u0000") |
+    if .[-2:] != ["end",""] then error("incomplete collection") else .[:-2] end |
+    (if $mode == "verify" then (.[-1]|fromjson) else null end) as $reply |
+    (if $mode == "verify" then .[:-1] else . end) |
+    if length % 8 != 0 then error("incomplete observation") else . end |
+    [range(0;length;8) as $i | .[$i:$i+8] |
+      {name:.[0],version:.[1],ecosystem:.[2],sha:.[3],added:.[4],block_override:.[5],
+       local:.[6],registry:.[7],id:((.[2]|canon)+":"+.[0]+"@"+.[1])}] |
+    def candidate:
+      if .local == "skip" then empty
+      elif .local == "present" then .disposition = "present"
+      elif (.local == "absent" or .local == "different") then
+        select(.registry != "" and (.sha == "" or .sha == .registry)) |
+        .sha = .registry | .disposition = (if .local == "absent" then "verified" else "replace" end)
+      else error("invalid observation") end |
+      {name,version,sha,ecosystem,added,disposition,generation:$stamp,block_override};
+    {candidates:map(candidate), ids:map(.id),
+     overrides:([.[] | select(.block_override != "") |
+       {key:.id,value:(.block_override | fromjson | .advisories | unique)}] | from_entries)} as $expected |
+    (if $mode == "standalone" then $expected
+     elif $reply == $expected then $reply | .overrides = $expected.overrides
+     else error("inconsistent collection") end) |
+    ((.candidates,.ids,.overrides) | tojson, "\u0000"), "end\u0000"'
+}
+
+# A broken collector must never publish an empty or partial signer snapshot.
+follow_collect() {
+  local origin=$1 stamp=$2 mode=standalone
+  local -a reply=() checked=() proposal=()
+  if [[ -x $CORE_EXE ]]; then
+    mode=verify
+    mapfile -d '' -t reply < <(
+      set -o pipefail
+      local rc=0
+      printf '%s\0' "${follow_observations[@]}" end |
+        "$CORE_EXE" run-follow-collect "$origin" "$stamp" 2>/dev/null || rc=$?
+      printf 'rc=%s\0' "$rc"
+    )
+    [[ ${#reply[@]} == 6 && ${reply[0]} == follow-collect && ${reply[1]} == "$origin" &&
+       ${reply[2]} == "$stamp" && ${reply[4]} == end && ${reply[5]} == rc=0 ]] || run_dispatch_unusable
+    proposal=("${reply[3]}")
+  fi
+  mapfile -d '' -t checked < <(
+    set -o pipefail
+    local rc=0
+    printf '%s\0' "${follow_observations[@]}" "${proposal[@]}" end |
+      follow_collection_rows "$stamp" "$mode" 2>/dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  if [[ ${#checked[@]} != 5 || ${checked[3]} != end || ${checked[4]} != rc=0 ]]; then
+    [[ $mode == standalone ]] || run_dispatch_unusable
+    warn "WARN follow: cannot collect signed pins with jq; check the statement and retry"
+    return 1
+  fi
+  follow_candidates=${checked[0]}
+  follow_statement_ids=${checked[1]}
+  follow_statement_overrides=${checked[2]}
 }
 
 # Recompute the complete plan before consuming any row. Without the core we
@@ -3909,9 +3947,10 @@ follow_commit_generation() {
 
 follow_apply_generation() {
   local file="$1" dry_run="$2" origin="$3" ha_file="$4" signer="${5:-}"
-  local stamp applied collect_rc=0 commit_rc=0 follow_candidates='[]' follow_statement_ids='[]' follow_statement_overrides='{}' follow_statement_installs='[]' follow_statement_closures='{}'
+  local stamp applied collect_rc=0 commit_rc=0 follow_candidates follow_statement_ids follow_statement_overrides
+  local follow_statement_installs follow_statement_closures
   local -n plan=$6
-  local -a rows=("${plan[@]:5}")
+  local -a rows=("${plan[@]:5}") follow_observations=()
   stamp=${plan[0]}
   if ! follow_exported_epoch "$stamp" >/dev/null; then
     warn "WARN follow: skipped $origin (invalid exported_at; expected a real ISO-8601 timestamp with timezone)"
@@ -3926,7 +3965,8 @@ follow_apply_generation() {
   fi
   local statement_sha=${plan[1]} error
   # Registry I/O and warnings remain after freshness selection and before the lock.
-  host_allow_apply_export "$file" "$dry_run" "$origin" "$ha_file" follow_collect_entry "$applied" rows "$stamp" || collect_rc=$?
+  host_allow_apply_export "$file" "$dry_run" "$origin" "$ha_file" follow "$applied" rows || collect_rc=$?
+  follow_collect "$origin" "$stamp" || return 1
   follow_statement_installs=${plan[2]}
   follow_statement_closures=${plan[3]}
   if [[ ${plan[4]} != '[]' ]]; then

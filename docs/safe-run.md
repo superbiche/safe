@@ -462,6 +462,19 @@ identity or integrity fields. A malformed entry still counts as a validation
 error while valid siblings remain eligible. The operator can inspect the
 result with `host-allow follow --dry-run`.
 
+After registry checks and before taking the publication lock, the installed
+runner collects candidate pins, signed identities and advisory overrides in
+Go. It checks all three against an independent jq calculation. A missing or
+inconsistent reply stops host follow with exit 100 before resetting that
+generation. Reinstall the matching runner and core together. A standalone
+jq collection failure exits 1. Both layouts pass integrity fields and
+overrides through pipes, including for pins already present locally.
+
+An already-applied identity stays in the signed set without another registry
+request. Only identities also marked as applied in the ledger can become
+followed grants. A failed registry lookup or an integrity mismatch produces
+no candidate and leaves other eligible pins available for processing.
+
 The merge is **UNION**: missing grants pass the same name, ecosystem,
 exact-version and registry-integrity validator as `import`. A matching pin
 keeps its local ownership. The same origin can refresh a changed BLOCK override

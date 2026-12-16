@@ -56,6 +56,94 @@ exercise() (
     printf '{"origins":{},"orig\\u0069ns":{}}' >"$ledger"; reject
     printf '{"origins":{},"extra":"\377"}' >"$ledger"; reject
   fi
+  (
+    # A pin already applied to this generation still contributes its signed
+    # identity. A failed lookup or conflict cannot create a new grant.
+    local large calls=$work/calls word
+    large=$(jq -nr '"x"*160000')
+    : >"$calls"
+    registry_verified_integrity() {
+      printf '%s\n' "$1" >>"$calls"
+      case $1 in unavailable) return 1 ;; *) printf 'registry' ;; esac
+    }
+    audit_log() { :; }
+    printf '%s\n' "$valid" >"$ledger"
+    printf '%s\n' '{"packages":{"end":{"version":"1","sha":"kept"},"conflict":{"version":"1","ecosystem":"py"},"change":{"version":"0"}}}' >"$HOST_ALLOW_FILE"
+    statement=("$stamp" digest '[]' '{}' '[]'
+      ready x 1 bun '' '' '{"advisories":["STUB:2","STUB:1","STUB:2"],"accepted":"2026-03-01"}'
+      ready end 1 npm "$large" '' ''
+      ready conflict 1 npm '' '' ''
+      ready unavailable 2 py '' '' ''
+      ready mismatch 3 npm wrong '' ''
+      ready change 2 npm registry '' ''
+      ready Py 1 uv '' '' '{"accepted":"2026-03-01","advisories":["STUB:3"]}')
+    rc=0
+    { follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement 2>"$work/err" || rc=$?; read -r word; } <<<stdin
+    [[ $word == stdin && $rc == 1 && $(cat "$calls") == $'unavailable\nmismatch\nchange\nPy' ]]
+    grep -q 'integrity mismatch' "$work/err"
+    grep -q 'could not verify' "$work/err"
+    grep -q 'CONFLICT conflict' "$work/err"
+    jq -e '.origins.alpha |
+      .applied==["x@1","end@1","change@2","Py@1"] and .replaced==["change@0->2"]
+      and .granted==["npm:change@2","npm:end@1","npm:x@1","python:Py@1"]
+      and .block_overrides=={"npm:x@1":["STUB:1","STUB:2"],"python:Py@1":["STUB:3"]}' "$ledger" >/dev/null
+    jq -e '.packages | keys_unsorted==["end","conflict","change","Py"] and .end.sha=="kept"
+      and .conflict.ecosystem=="py" and .change.version=="2" and .Py.sha=="registry"' "$HOST_ALLOW_FILE" >/dev/null
+    cp "$ledger" "$work/$variant.collected"
+    echo "ok - $variant collection preserves applied identities, large fields, overrides, lookup order and stdin"
+  )
+
+  (
+    printf '%s\n' "$valid" >"$ledger"
+    printf '%s\n' '{"packages":{}}' >"$HOST_ALLOW_FILE"
+    cp "$HOST_ALLOW_FILE" "$work/before"
+    registry_verified_integrity() { printf 'registry'; }
+    statement=(2026-03-02T00:00:00Z newer '[]' '{}' '[]' ready end 1 npm '' '' '')
+    local -a faults
+    local expected diagnostic
+    if [[ $variant == built ]]; then
+      expected=100 diagnostic='dispatcher unusable'
+      faults=(silent short extra late 0 1 2 3 4 candidates sha disposition stamp ids overrides)
+      export REAL_CORE=$CORE_EXE FAULT
+      CORE_EXE=$work/collect-skew
+      cat >"$CORE_EXE" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+if [[ $1 != run-follow-collect ]]; then exec "$REAL_CORE" "$@"; fi
+mapfile -d '' -t frame < <("$REAL_CORE" "$@")
+case $FAULT in
+  silent) exit 0 ;;
+  short) printf 'follow-collect\0'; exit 0 ;;
+  extra) printf 'extra\0' ;;
+  late) ;;
+  candidates) frame[3]=$(jq -c '.candidates=[]' <<<"${frame[3]}") ;;
+  sha) frame[3]=$(jq -c '.candidates[0].sha="other"' <<<"${frame[3]}") ;;
+  disposition) frame[3]=$(jq -c '.candidates[0].disposition="replace"' <<<"${frame[3]}") ;;
+  stamp) frame[3]=$(jq -c '.candidates[0].generation="other"' <<<"${frame[3]}") ;;
+  ids) frame[3]=$(jq -c '.ids+=["npm:other@1"]' <<<"${frame[3]}") ;;
+  overrides) frame[3]=$(jq -c '.overrides={"npm:end@1":["OTHER"]}' <<<"${frame[3]}") ;;
+  *) frame[FAULT]=wrong ;;
+esac
+printf '%s\0' "${frame[@]}"
+if [[ $FAULT == late ]]; then exit 3; fi
+STUB
+      chmod +x "$CORE_EXE"
+    else
+      expected=1 diagnostic='cannot collect signed pins with jq'
+      faults=(failed)
+      follow_collection_rows() { cat >/dev/null; return 1; }
+    fi
+    for FAULT in "${faults[@]}"; do
+      rc=0
+      (follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement) >"$work/out" 2>"$work/err" || rc=$?
+      [[ $rc == "$expected" && ! -s $work/out && $(cat "$ledger") == "$valid" ]] &&
+        grep -q "$diagnostic" "$work/err" || fail "$variant collection $FAULT rc=$rc"
+      cmp "$HOST_ALLOW_FILE" "$work/before"
+    done
+    echo "ok - $variant broken collection stops before the generation reset"
+  )
+
+  rm -f -- "$HOST_ALLOW_FILE"
   # The second selection must see a newer generation committed during the lookup.
   printf '{"origins":{}}' >"$ledger"
   statement+=(ready pkg 1 npm '' '' '')
@@ -308,3 +396,4 @@ exercise standalone
 cmp "$work/built.result" "$work/standalone.result"
 cmp "$work/built.marks" "$work/standalone.marks"
 cmp "$work/built.pins" "$work/standalone.pins"
+cmp "$work/built.collected" "$work/standalone.collected"
