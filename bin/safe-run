@@ -1317,17 +1317,6 @@ resolve_package_key_in_file() {
 # that names another directory is not read.
 trust_store_file() { printf '%s/%s' "$CONFIG_DIR" "$1"; }
 
-# Echo a trust store's JSON, defaulting to an empty package set when the file is
-# absent. A store file is absent when the command skipped the seeding (a report,
-# SAFE_RUN_NO_INIT=1) or the file was removed, so the management readers
-# (list/remove) must treat "absent" as "empty"
-# instead of aborting on jq's missing-file status under set -e / pipefail (N1
-# sibling class). A malformed present file still surfaces jq's error, unchanged.
-load_trust_store_json() {
-  local f="$1"
-  if [[ -f "$f" ]]; then cat -- "$f"; else printf '%s' '{"packages":{}}'; fi
-}
-
 # Count entries in a store for the status display. Absent -> 0 (legitimate);
 # present+valid -> the count; present+malformed/unreadable -> a visible marker,
 # never a silent 0 that would read as "empty" when the file is actually corrupt
@@ -2470,82 +2459,34 @@ with_host_allow_lock() (
   "$@"
 )
 
-# Only signed follow writes origin and generation through this path.
+# The caller holds the shared writer lock and has already checked the full
+# pin. Keep the snapshot through the ledger rename so a changed host store
+# fails this write and the caller can restore the pre-mark ledger.
 write_host_allow_entry_locked() (
-  local pkg="$1" version="$2" sha="$3" ecosystem="$4"
-  # Preserve the original grant date for staleness review.
-  local added="${5:-$(date -I)}" followed_from="${6:-}"
-  local replace_local="${7:-0}" generation="${8:-}"
-  # $10: the entry's block_override as compact JSON ("" = none). A followed
-  # entry already pinned at this version is rewritten only when the SAME
-  # origin changed its override; a local operator pin is never touched.
-  local block_override="${10:-}"
-  local tmp ha_file
-  # write the one store: the run directory under the record's configuration root.
-  ha_file="$(trust_store_file host-allow.json)"
-  # Recheck UNION under the caller's lock after registry validation.
-  local local_entry local_version local_generation local_origin incoming_epoch existing_epoch
-  if [[ -n "$followed_from" ]]; then
-    if [[ -e "$ha_file" ]]; then
-      local_entry=$(jq -ce --arg p "$pkg" 'if (.packages | type) == "object" then
-        {entry: .packages[$p], present: (.packages | has($p))} else error("malformed store") end' "$ha_file") || return 1
-      if [[ "$(jq -r '.present' <<<"$local_entry")" == "true" ]]; then
-        local_version=$(jq -r '.entry.version // empty' <<<"$local_entry") || return 1
-        if [[ "$local_version" == "$version" ]]; then
-          [[ "$(jq -r '.entry.followed_from // empty' <<<"$local_entry")" == "$followed_from" ]] || return 0
-          local incoming_override='null'
-          [[ -z "$block_override" ]] || incoming_override=$(jq -c . <<<"$block_override") || return 1
-          [[ "$(jq -c '.entry.block_override // null' <<<"$local_entry")" != "$incoming_override" ]] || return 0
-        elif [[ "$replace_local" != "1" ]]; then
-          warn "CONFLICT $pkg: local pins @$local_version, follow has @$version — resolve with: safe run host-allow update $pkg@$version"
-          return 1
-        else
-          local_generation=$(jq -r '.entry.followed_generation // empty' <<<"$local_entry") || return 1
-          local_origin=$(jq -r '.entry.followed_from // empty' <<<"$local_entry") || return 1
-          if [[ -n "$local_generation" ]]; then
-            incoming_epoch=$(follow_exported_epoch "$generation") || return 1
-            existing_epoch=$(follow_exported_epoch "$local_generation") || {
-              warn "WARN follow: local pin @$local_version has a malformed followed generation; repair the host-allow store at an operator terminal"
-              return 1
-            }
-            if (( incoming_epoch <= existing_epoch )); then
-              warn "WARN follow: refusing $pkg@$version from $followed_from: local pin @$local_version from ${local_origin:-local operator} has generation $local_generation, which is not older than $generation — resolve with: safe run host-allow update $pkg@$version"
-              return 1
-            fi
-          fi
-        fi
-      fi
-    else
-      printf '{"packages":{}}\n' > "$ha_file" || return 1
-    fi
-  fi
+  local ha_file=$1 snapshot=$2 pin=$3 pkg=$4 version=$5 old=$6 origin=$7 generation=$8
+  local tmp store_entries
   tmp=$(stage_beside "$ha_file") || return 1
-  jq --arg p "$pkg" --arg v "$version" --arg s "$sha" \
-     --arg d "$added" --arg e "$ecosystem" --arg origin "$followed_from" --arg generation "$generation" \
-     --slurpfile override /dev/stdin '
-    .packages[$p] = {
-      version: $v,
-      sha: $s,
-      ecosystem: $e,
-      added: $d
-    } + (if $origin == "" then {} else
-      {followed_from: $origin} + (if $generation == "" then {} else {followed_generation: $generation} end)
-    end) + (if ($override | length) != 1 then error("invalid override")
-           elif $override[0] == null then {} else {block_override:$override[0]} end)' "$ha_file" <<<"${block_override:-null}" > "$tmp" || { rm -f -- "$tmp"; return 1; }
-  mv "$tmp" "$ha_file" || return 1
-  # One audit event per confirmed store write (Fibery #469): the append-only
-  # audit log is the attribution trail the file mtime could not provide. Tier
-  # TRUST + decision HOST_ALLOW_WRITE stay outside both shapes host-allow
-  # review counts as usage (the execution log and the GATE override lines).
-  local write_op="${9:-write}" store_entries
-  store_entries=$(jq -r '.packages | length' "$ha_file" 2>/dev/null || echo '?')
-  audit_log "host-allow" "$pkg@$version" "TRUST" "$(context_label)" "HOST_ALLOW_WRITE" \
-    "op=$write_op entries=$store_entries"
-  if [[ "$replace_local" == "1" && -n "$local_version" && "$local_version" != "$version" ]]; then
-    audit_log "host-allow-follow" "$pkg@$version" "TRUST" "$(context_label)" "REPLACED" \
-      "old_pin=@$local_version new_pin=@$version origin_host=$followed_from generation=$generation"
+  trap 'rm -f -- "$tmp"' EXIT
+  set -o pipefail
+  local base=$snapshot
+  [[ -n $base ]] || base='{"packages":{}}'
+  printf '%s\n' "$base" "$pin" | jq -es --arg p "$pkg" '
+    if length != 2 or (.[0].packages|type) != "object" or (.[1]|type) != "object"
+    then error("invalid pin edit") else .[1] as $pin | .[0] | .packages[$p] = $pin end
+  ' >"$tmp" || return 1
+  store_entries=$(jq -er '.packages | length' "$tmp") || return 1
+  if [[ -z $snapshot ]]; then
+    [[ ! -e $ha_file && ! -L $ha_file ]] || return 1
+  else
+    [[ -f $ha_file ]] && printf '%s' "$snapshot" | cmp -s -- - "$ha_file" || return 1
   fi
-  return 0
+  mv -fT -- "$tmp" "$ha_file" || return 1
+  audit_log "host-allow" "$pkg@$version" "TRUST" "$(context_label)" "HOST_ALLOW_WRITE" \
+    "op=follow entries=$store_entries" || :
+  if [[ -n $old ]]; then
+    audit_log "host-allow-follow" "$pkg@$version" "TRUST" "$(context_label)" "REPLACED" \
+      "old_pin=@$old new_pin=@$version origin_host=$origin generation=$generation" || :
+  fi
 )
 
 # Keep operands in the original argv. In particular, one-shot paths are
@@ -3734,11 +3675,107 @@ follow_report_changes() (
          else "followed \($cur | length) closure confirmation(s) from \($host) (\($old | length) before; used by the project lane only)" end)' >&2
 )
 
+# Read a regular store once. An empty snapshot denotes absence only.
+follow_pin_snapshot() {
+  local -n store_bytes=$1
+  local file=$2
+  local -a parts=()
+  store_bytes=""
+  [[ -e $file || -L $file ]] || return 0
+  [[ -f $file ]] || return 1
+  mapfile -d '' -t parts < <(cat -- "$file" 2>/dev/null && printf '\0ok\0')
+  [[ ${#parts[@]} == 2 && -n ${parts[0]} && ${parts[1]} == ok ]] || return 1
+  store_bytes=${parts[0]}
+}
+
+# Derive the decision independently for standalone and check every Go field
+# before changing either file. The local observation includes dry-run plans.
+follow_pin_plan() {
+  local -n result=$1
+  local decision proposed
+  local origin=$2 stamp=$3 state=$4 entry=$5 observed=$6
+  local name version disposition local_version local_origin prior local_eco eco id refused today rc=0
+  local -a reply=()
+  name=$(jq -er '.name' <<<"$entry") || return 1
+  version=$(jq -er '.version' <<<"$entry") || return 1
+  id="$name@$version"
+  disposition=$(jq -er '.disposition' <<<"$entry") || return 1
+  local_version=$(jq -r '.version // empty' <<<"$observed") || return 1
+  local_origin=$(jq -r '.followed_from // empty' <<<"$observed") || return 1
+  prior=$(jq -r '.followed_generation // empty' <<<"$observed") || return 1
+  local_eco=$(jq -r '.ecosystem // "npm"' <<<"$observed") || return 1
+  eco=$(jq -er '.ecosystem' <<<"$entry") || return 1
+  if [[ -n $local_origin && -z $prior && $local_version != invalid ]]; then
+    prior=$(jq -r --arg host "$local_origin" --arg id "$name@$local_version" '
+      .origins[$host] | if ((.applied // []) | index($id)) != null then .accepted else empty end' <<<"$state") || return 1
+  fi
+  refused=$(jq -r --arg host "$origin" --arg id "$id" '
+    if (.origins[$host].refused // [] | index($id)) != null then 1 else 0 end' <<<"$state") || return 1
+
+  decision=keep
+  proposed=""
+  if [[ $local_version == invalid ]]; then
+    decision=conflict
+  elif [[ -n $local_version && $(follow_canonical_eco "$local_eco") != "$(follow_canonical_eco "$eco")" ]]; then
+    decision=ecosystem
+  elif [[ -n $local_version && $local_version != "$version" && $disposition != replace ]]; then
+    decision=conflict
+  elif [[ $refused == 1 && -z $prior && $local_version != "$version" ]]; then
+    decision=skip
+  elif [[ -n $local_version && $local_version != "$version" ]]; then
+    if [[ -n $prior ]]; then follow_generation_is_newer "$stamp" "$prior" || rc=$?; fi
+    case $rc in 0) decision=replace ;; 2) decision=malformed ;; *) decision=refuse ;; esac
+  elif [[ -z $local_version && $disposition != present ]]; then
+    decision=add
+  elif [[ $local_version == "$version" && $local_origin == "$origin" && $disposition != verified ]] &&
+       [[ $(jq -c '.block_override // null' <<<"$observed") != "$(jq -c 'if .block_override == "" then null else (.block_override|fromjson) end' <<<"$entry")" ]]; then
+    decision=refresh
+  fi
+  today=""
+  case $decision in
+    add|replace|refresh)
+      today=$(date -I) || return 1
+      proposed=$(set -o pipefail
+        printf '%s\n' "$observed" "$entry" | jq -ces --arg origin "$origin" --arg stamp "$stamp" --arg today "$today" '
+          if length != 2 then error("missing pin") else .[0] as $local | .[1] |
+            {version,sha:(if .disposition == "present" then ($local.sha // "") else .sha end),ecosystem,
+             added:(if .added == "" then $today else .added end),followed_from:$origin,followed_generation:$stamp}
+            + (if .block_override == "" then {} else {block_override:(.block_override | fromjson)} end)
+          end') || return 1 ;;
+  esac
+  if [[ -x $CORE_EXE ]]; then
+    mapfile -d '' -t reply < <(
+      set -o pipefail
+      local status=0
+      printf '%s\0' "$today" "$state" "$entry" "$observed" end |
+        "$CORE_EXE" run-follow-pin "$origin" "$stamp" 2>/dev/null || status=$?
+      printf 'rc=%s\0' "$status"
+    )
+    if [[ ${#reply[@]} == 1 && ${reply[0]} == rc=1 ]]; then
+      warn "WARN follow: cannot validate $id from $origin; check the local pin and ledger before retrying"
+      return 1
+    fi
+    [[ ${#reply[@]} == 10 && ${reply[0]} == follow-pin && ${reply[1]} == "$origin" &&
+       ${reply[2]} == "$stamp" && ${reply[3]} == "$decision" && ${reply[4]} == "$prior" &&
+       ${reply[5]} == "$refused" && ${reply[7]} == "$id" && ${reply[8]} == end && ${reply[9]} == rc=0 ]] || run_dispatch_unusable
+    if [[ -n $proposed ]]; then
+      reply[6]=$(jq -ces 'if length == 1 then .[0] else error("invalid pin") end' <<<"${reply[6]}" 2>/dev/null) || run_dispatch_unusable
+    fi
+    [[ ${reply[6]} == "$proposed" ]] || run_dispatch_unusable
+    decision=${reply[3]}
+    proposed=${reply[6]}
+  fi
+  result=([action]="$decision" [row]="$proposed" [generation]="$prior" [refused]="$refused"
+    [version]="$local_version" [origin]="$local_origin" [local_eco]="$local_eco" [eco]="$eco" [disposition]="$disposition")
+}
+
 # No registry calls here. The caller holds the shared writer lock for real
 # writes; dry-run reads atomic snapshots without creating a lock or ledger.
 follow_commit_generation() {
   local dry_run="$1" origin="$2" ha_file="$3" stamp="$4" candidates="$5" signer="${6:-}" statement_ids="${7:-[]}" statement_overrides="${8:-\{\}}" statement_sha="${9:-}" statement_installs="${10:-[]}" statement_closures="${11:-\{\}}"
-  local state_file state selected next entry name version sha ecosystem added disposition id override_changed local_entry local_generation local_origin statement_generation planned_entry replacement replace_local generation_rc already_refused
+  local state_file state selected next entry name version disposition id local_entry local_version local_generation local_origin
+  local planned_entry already_refused snapshot action pin old
+  local -A pin_plan=()
   local changed=0 failures=0
   state_file="$(dirname "$ha_file")/follow-state.json"
   local pre_state
@@ -3756,71 +3793,42 @@ follow_commit_generation() {
     if jq -e --arg host "$origin" --arg id "$id" '.origins[$host].applied | index($id) != null' <<<"$state" >/dev/null; then
       continue
     fi
-    local_entry=$(load_trust_store_json "$ha_file" | jq -ce --arg p "$name" '
-      if (.packages | type) != "object" then error("malformed host-allow store")
-      elif (.packages | has($p)) then
-        .packages[$p] |
-        if type == "object" then . + {version: (if ((.version | type) == "string" and (.version | length) > 0) then .version else "invalid" end)}
-        else {version: "invalid"}
-        end
-      else {} end') || return 1
-    local_version=$(jq -r '.version // empty' <<<"$local_entry")
-    local_generation=$(jq -r '.followed_generation // empty' <<<"$local_entry")
-    local_origin=$(jq -r '.followed_from // empty' <<<"$local_entry")
+    follow_pin_snapshot snapshot "$ha_file" || { warn "WARN follow: cannot read $ha_file; check the host store before retrying"; return 1; }
+    local_entry='{}'
+    if [[ -n $snapshot ]]; then
+      local_entry=$(jq -ces --arg p "$name" '
+        if length != 1 or (.[0].packages | type) != "object" then error("malformed host-allow store")
+        elif (.[0].packages | has($p)) then .[0].packages[$p] |
+          if type == "object" and (.version | type == "string" and length > 0) then .
+          else {version:"invalid"} end
+        else {} end' <<<"$snapshot") || return 1
+    fi
     if (( dry_run )); then
-      planned_entry=$(jq -c --arg p "$name" '.[$p] // empty' <<<"$follow_planned")
-      if [[ -n "$planned_entry" ]]; then
-        local_entry="$planned_entry"
-        local_version=$(jq -r '.version // empty' <<<"$local_entry")
-        local_generation=$(jq -r '.followed_generation // empty' <<<"$local_entry")
-        local_origin=$(jq -r '.followed_from // empty' <<<"$local_entry")
-      fi
+      planned_entry=$(jq -c --arg p "$name" '.[$p] // empty' <<<"$follow_planned") || return 1
+      [[ -z $planned_entry ]] || local_entry=$planned_entry
     fi
-    if [[ -n "$local_origin" && -z "$local_generation" && "$local_version" != "invalid" ]]; then
-      local_generation=$(jq -r --arg host "$local_origin" --arg id "$name@$local_version" '
-        if ((.origins[$host].applied // []) | index($id)) != null
-        then .origins[$host].accepted // empty
-        else empty
-        end' <<<"$state") || return 1
-    fi
-    disposition=$(jq -r '.disposition' <<<"$entry")
-    statement_generation=$(jq -r '.generation // empty' <<<"$entry")
-    # Re-check under the lock: the local pin may have changed ecosystem
-    # since collection (review r1 F1).
-    if [[ -n "$local_version" && "$local_version" != "invalid" ]] &&
-       [[ "$(follow_canonical_eco "$(jq -r '.ecosystem // "npm"' <<<"$local_entry")")" != "$(follow_canonical_eco "$(jq -r '.ecosystem' <<<"$entry")")" ]]; then
-      warn "CONFLICT $name: local pin is $(jq -r '.ecosystem // "npm"' <<<"$local_entry"), follow has $(jq -r '.ecosystem' <<<"$entry") — resolve at an operator terminal: safe run host-allow remove $name, then host-allow import the reviewed file"
-      failures=$((failures + 1)); continue
-    fi
-    if [[ "$local_version" == "invalid" ]] ||
-       [[ -n "$local_version" && "$local_version" != "$version" && "$disposition" != "replace" ]]; then
-      warn "CONFLICT $name: local pins @$local_version, follow has @$version — resolve with: safe run host-allow update $name@$version"
-      failures=$((failures + 1)); continue
-    fi
-    already_refused=0
-    if jq -e --arg host "$origin" --arg id "$id" '.origins[$host].refused // [] | index($id) != null' <<<"$state" >/dev/null; then
-      already_refused=1
-    fi
-    # A refusal is only authoritative when the local entry has no generation
-    # to compare. Once a generation exists, re-derive the decision below so a
-    # repaired local stamp can be compared without resurrecting equal/older
-    # refused identities.
-    if (( already_refused )) && [[ -z "$local_generation" && "$local_version" != "$version" ]]; then
-      info "follow: skipped $id from $origin (generation $statement_generation was refused; local pin @${local_version:-absent})"
-      failures=$((failures + 1)); continue
-    fi
-    if [[ -n "$local_version" && "$local_version" != "$version" && "$disposition" == "replace" && -n "$local_generation" ]]; then
-      generation_rc=0
-      follow_generation_is_newer "$statement_generation" "$local_generation" || generation_rc=$?
-      if (( generation_rc != 0 )); then
-        if (( generation_rc == 2 )); then
+    follow_pin_plan pin_plan "$origin" "$stamp" "$state" "$entry" "$local_entry" || return 1
+    action=${pin_plan[action]} pin=${pin_plan[row]} local_generation=${pin_plan[generation]} already_refused=${pin_plan[refused]}
+    local_version=${pin_plan[version]} local_origin=${pin_plan[origin]} disposition=${pin_plan[disposition]}
+    case $action in
+      ecosystem)
+        warn "CONFLICT $name: local pin is ${pin_plan[local_eco]}, follow has ${pin_plan[eco]} — resolve at an operator terminal: safe run host-allow remove $name, then host-allow import the reviewed file"
+        failures=$((failures + 1)); continue ;;
+      conflict)
+        warn "CONFLICT $name: local pins @$local_version, follow has @$version — resolve with: safe run host-allow update $name@$version"
+        failures=$((failures + 1)); continue ;;
+      skip)
+        info "follow: skipped $id from $origin (generation $stamp was refused; local pin @${local_version:-absent})"
+        failures=$((failures + 1)); continue ;;
+      refuse|malformed)
+        if [[ $action == malformed ]]; then
           warn "WARN follow: local pin @$local_version has a malformed followed generation; repair the host-allow store at an operator terminal"
         else
-          warn "WARN follow: refusing $id from $origin: local pin @$local_version from ${local_origin:-local operator} has generation $local_generation, which is not older than $statement_generation — resolve with: safe run host-allow update $name@$version"
+          warn "WARN follow: refusing $id from $origin: local pin @$local_version from ${local_origin:-local operator} has generation $local_generation, which is not older than $stamp — resolve with: safe run host-allow update $name@$version"
         fi
         if (( !already_refused )); then
           if (( dry_run )); then
-            info "follow: would refuse $id from $origin at generation $statement_generation"
+            info "follow: would refuse $id from $origin at generation $stamp"
           else
             follow_prepare_edit next refuse "$origin" "$stamp" "$statement_sha" "$state" "$name" "$version" || return 1
             follow_publish_state "$state_file" "$next" || return 1
@@ -3828,60 +3836,39 @@ follow_commit_generation() {
             changed=1
           fi
         fi
-        failures=$((failures + 1)); continue
-      fi
-    fi
-    replacement=""
-    replace_local=0
-    if [[ "$disposition" == "replace" && -n "$local_version" && "$local_version" != "$version" ]]; then
-      replacement="$name@$local_version->$version"
-      replace_local=1
-    fi
-    follow_prepare_edit next apply "$origin" "$stamp" "$statement_sha" "$state" "$name" "$version" "${replacement:+$local_version}" || return 1
+        failures=$((failures + 1)); continue ;;
+      keep|refresh|add|replace) ;;
+      *) run_dispatch_unusable ;;
+    esac
+    old=""
+    if [[ $action == replace ]]; then old=$local_version; fi
+    follow_prepare_edit next apply "$origin" "$stamp" "$statement_sha" "$state" "$name" "$version" "$old" || return 1
     if (( dry_run )); then
-      if [[ -n "$replacement" ]]; then
-        printf '  would-replace %s@%s -> @%s\n' "$name" "$local_version" "$version" >&2
-        follow_planned=$(jq -c --arg p "$name" --arg v "$version" --arg origin "$origin" --arg generation "$statement_generation" \
-          --arg e "$(jq -r '.ecosystem' <<<"$entry")" \
-          '.[$p] = {version:$v, ecosystem:$e, followed_from:$origin, followed_generation:$generation}' <<<"$follow_planned")
-      elif [[ -z "$local_version" && "$disposition" != present ]]; then
-        printf '  would-add %s\n' "$id" >&2
-        follow_planned=$(jq -c --arg p "$name" --arg v "$version" --arg origin "$origin" --arg generation "$statement_generation" \
-          --arg e "$(jq -r '.ecosystem' <<<"$entry")" \
-          '.[$p] = {version:$v, ecosystem:$e, followed_from:$origin, followed_generation:$generation}' <<<"$follow_planned")
+      if [[ $action == replace || $action == add ]]; then
+        if [[ $action == replace ]]; then
+          printf '  would-replace %s@%s -> @%s\n' "$name" "$old" "$version" >&2
+        else
+          printf '  would-add %s\n' "$id" >&2
+        fi
+        follow_planned=$(jq -c --arg p "$name" --arg v "$version" --arg origin "$origin" --arg generation "$stamp" \
+          --arg e "${pin_plan[eco]}" '.[$p] = {version:$v, ecosystem:$e, followed_from:$origin, followed_generation:$generation}' <<<"$follow_planned") || return 1
       fi
     else
-      # Publish the identity before its local grant, so an interrupted writer
-      # cannot allow replay after removal. Explicit publication failure rolls
-      # back this mark; registry failures never reach this phase at all.
+      # Mark first. An explicit grant failure rolls back only this mark.
       follow_publish_state "$state_file" "$next" || return 1
-      # A pin this origin already gave at this version is refreshed when the
-      # origin changed its recorded BLOCK override (added, widened, dropped);
-      # the locked writer re-checks origin and override before rewriting.
-      override_changed=0
-      if [[ "$disposition" == "present" && "$local_version" == "$version" && "$local_origin" == "$origin" ]] &&
-         [[ "$(jq -c '.block_override // null' <<<"$local_entry")" != "$(jq -c 'if .block_override == "" then null else (.block_override | fromjson) end' <<<"$entry")" ]]; then
-        override_changed=1
-      fi
-      if [[ "$disposition" == "replace" ]] || (( override_changed )) ||
-         [[ -z "$local_version" && "$disposition" != "present" ]]; then
-        sha=$(jq -r '.sha' <<<"$entry")
-        # A refreshed pin keeps the integrity already verified for it; the
-        # present path never re-fetched the registry.
-        (( ! override_changed )) || sha=$(jq -r '.sha // empty' <<<"$local_entry")
-        ecosystem=$(jq -r '.ecosystem' <<<"$entry")
-        added=$(jq -r '.added' <<<"$entry")
-        if ! write_host_allow_entry_locked "$name" "$version" "$sha" "$ecosystem" "$added" "$origin" "$replace_local" "$stamp" "follow" "$(jq -r '.block_override' <<<"$entry")"; then
+      if [[ -n $pin ]]; then
+        if ! write_host_allow_entry_locked "$ha_file" "$snapshot" "$pin" "$name" "$version" "$old" "$origin" "$stamp"; then
+          warn "WARN follow: cannot publish $id; check the host store and retry"
           follow_publish_state "$state_file" "$state" || warn "follow: could not restore entry ledger after a failed write; operator repair/import required"
           return 1
         fi
-        if [[ -n "$replacement" ]]; then
-          info "followed $id from $origin (replaced local pin @$local_version)"
-        elif (( override_changed )); then
-          info "followed $id from $origin (BLOCK override updated)"
-        else
-          info "followed $id from $origin"
-        fi
+      fi
+      if [[ $action == replace ]]; then
+        info "followed $id from $origin (replaced local pin @$old)"
+      elif [[ $action == refresh && $disposition == present ]]; then
+        info "followed $id from $origin (BLOCK override updated)"
+      elif [[ $action == add || $disposition == replace ]]; then
+        info "followed $id from $origin"
       fi
     fi
     changed=1
@@ -4034,8 +4021,8 @@ cmd_host_allow_follow() (
   # local store must never be silently replaced by a follower.
   local ha_file
   ha_file=$(trust_store_file host-allow.json)
-  if [[ -e "$ha_file" ]]; then
-    jq -e '.packages | type == "object"' "$ha_file" >/dev/null 2>&1 ||
+  if [[ -e "$ha_file" || -L "$ha_file" ]]; then
+    [[ -f $ha_file ]] && jq -se 'length == 1 and (.[0].packages | type == "object")' "$ha_file" >/dev/null 2>&1 ||
       die "malformed local host-allow store; repair it at an operator terminal before follow or import"
   fi
   local -a statement=()

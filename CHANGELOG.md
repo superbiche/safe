@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed `host-allow follow` overwriting a concurrent pin change detected between the ledger mark and publication. Both layouts keep the changed store and roll back the mark for retry. The installed runner now resolves conflicts across origins and prepares pin updates in Go, with an independent check before marking each identity. Trust rules are unchanged.
+
 - The installed runner prepares `host-allow follow` ledger edits in Go and checks each change with jq before publishing it. A mismatched reply stops host follow with exit 100. Grant rules, publication order and rollback on a reported pin-write failure are unchanged.
 
 - Fixed `host-allow follow` failing with `Argument list too long` on large previews and ledger writes. The installed runner validates the ledger and selects generations in Go, rejecting duplicate members and invalid UTF-8. Both layouts refuse broken links, non-regular ledgers, embedded NUL bytes and malformed digest types. The signature checks, replay rules and per-identity publication order are unchanged.
