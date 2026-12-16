@@ -59,6 +59,12 @@ receipt and proposed JSON and owns the lock, file moves and rollback.
 The embedded `internal/runconfig/default.json` matches first use in
 the standalone runner. The installer retains its separate seed.
 
+`run-config sandbox` looks up an exact name and prepares a sandbox usage
+update on a private snapshot. Only the remember operation can insert a
+name. Bash holds the writer lock, checks the complete proposed edit and
+renames it into place. It keeps prompt handling and the existing rules
+for when to remember a package. A standalone checkout uses jq.
+
 `safe-core run-history append` writes one audit decision or host execution
 from the runner's private pipe. Bash supplies the timestamp and never
 retries an uncertain write. The install gate retains its own log writer.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The installed runner reads sandbox-known names and prepares usage updates in Go. Both layouts serialize counter increments, stop on a malformed store or failed edit, and refuse to recreate a name removed during a refresh. New snapshots use mode 0600.
+
 - The installed `safe run block` prepares add, remove and import edits in Go. Both layouts serialize writers, merge imports in one pass and replace the store atomically with mode 0600. Text lists accept CRLF. Malformed object or array imports and invalid store structures stop the edit. The Go reader also refuses duplicate keys and invalid UTF-8.
 
 - The installed `safe run` writes audit and host execution logs in Go. New log files use mode 0600. `link` and `unlink` serialize configuration edits and check each proposed change before moving its runner. A failed `link` restores the previous configuration instead of clearing earlier settings.
