@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed `host-allow follow` failing with `Argument list too long` on large previews and ledger writes. The installed runner validates the ledger and selects generations in Go, rejecting duplicate members and invalid UTF-8. Both layouts refuse broken links, non-regular ledgers, embedded NUL bytes and malformed digest types. The signature checks, replay rules and per-identity publication order are unchanged.
+
 - The installed runner parses verified `host-allow follow` statements in Go and checks the result against the same snapshot before use. It rejects invalid UTF-8 and stops on a broken parser reply. Both layouts skip entries with NUL or line breaks in identity or integrity fields. Signing, generation selection and propagation rules are unchanged.
 
 - Manual `host-allow import` now skips a pin that appeared, changed or disappeared during registry verification. Other entries continue. The installed runner prepares writes in Go. Both layouts verify each edit under the host lock, publish with mode 0600 and stop on store errors or failed audit appends. An append failure leaves the published pin intact.
