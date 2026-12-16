@@ -100,6 +100,37 @@ exercise() (
   jq -e '(.packages.large.block_override.advisories|length) == 14000' "$HOST_ALLOW_FILE" >/dev/null
   echo "ok - $variant publishes a single large override in both stores"
 
+  # Replacements preserve earlier marks. A newer pin from another origin
+  # causes a refusal, and matching it later clears only that refusal.
+  printf '%s\n' "$valid" >"$ledger"
+  printf '%s\n' '{"packages":{"a":{"version":"0"},"b":{"version":"0","followed_from":"beta","followed_generation":"2026-03-01T00:00:01Z"}}}' >"$HOST_ALLOW_FILE"
+  statement=("$stamp" digest '["npm:other@1"]' '{}' '[]' ready a 1 npm '' '' '' ready b 1 npm '' '' '')
+  rc=0
+  follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement 2>"$work/err" || rc=$?
+  [[ $rc == 1 ]] && grep -q 'refusing b@1' "$work/err" || fail 'missing cross-origin refusal'
+  jq -e '.origins.alpha | .applied==["x@1","a@1"] and .replaced==["a@0->1"] and .refused==["b@1"]
+    and .granted==["npm:a@1"] and .installed==["npm:other@1"]' "$ledger" >/dev/null
+  jq -e '.packages.a.version=="1" and .packages.b.version=="0"' "$HOST_ALLOW_FILE" >/dev/null
+  printf '%s\n' '{"packages":{"b":{"version":"1"}}}' >"$HOST_ALLOW_FILE"
+  follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement
+  jq -e '.origins.alpha | .applied==["x@1","a@1","b@1"] and .replaced==["a@0->1"] and .refused==[]
+    and .granted==["npm:a@1","npm:b@1"]' "$ledger" >/dev/null
+  jq -e '.packages | keys==["b"]' "$HOST_ALLOW_FILE" >/dev/null
+  cp "$ledger" "$work/$variant.marks"
+  # The mark must already be visible when the writer runs. A reported
+  # failure restores the exact state before this identity, including peers.
+  (
+    write_host_allow_entry_locked() {
+      jq -e '.origins.alpha.applied[-1]=="c@1"' "$ledger" >/dev/null && touch "$work/$variant.marked"
+      return 1
+    }
+    statement=("$stamp" digest '[]' '{}' '[]' ready c 1 npm '' '' '')
+    rc=0
+    follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement || rc=$?
+    [[ $rc == 1 && -f $work/$variant.marked ]] || fail 'grant ran before its mark'
+    cmp "$work/$variant.marks" "$ledger"
+  )
+  echo "ok - $variant replacement, refusal, retry, removal and grant rollback"
 
   if [[ $variant == built ]]; then
     export REAL_CORE=$CORE_EXE FAULT
@@ -130,8 +161,65 @@ STUB
         grep -q 'dispatcher unusable' "$work/err" || fail "$FAULT rc=$rc"
     done
     echo 'ok - broken replies at either read cannot advance the ledger'
+    cat >"$CORE_EXE" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+if [[ $1 != run-follow-edit || $2 != "$STAGE" ]]; then exec "$REAL_CORE" "$@"; fi
+mapfile -d '' -t frame < <("$REAL_CORE" "$@")
+case $FAULT in
+  silent) exit 0 ;;
+  short) printf 'follow-edit\0'; exit 0 ;;
+  extra) printf 'extra\0' ;;
+  late) ;;
+  header) frame[0]=wrong ;;
+  op) frame[1]=wrong ;;
+  host) frame[2]=other ;;
+  document) frame[3]+=' {}' ;;
+  changed) frame[3]=$(jq -c '.granted=["npm:wrong@1"]' <<<"${frame[3]}") ;;
+esac
+printf '%s\0' "${frame[@]}"
+if [[ $FAULT == late ]]; then exit 3; fi
+STUB
+  else
+    # A failed standalone producer can emit a partial result. The caller
+    # must neither publish it nor blame a compiled sibling that isn't there.
+    jq() {
+      if [[ ${FUNCNAME[1]} == follow_prepare_edit && ${op:-} == "$STAGE" ]]; then
+        printf '{}\n'
+        return 5
+      fi
+      command jq "$@"
+    }
   fi
+  local -a faults=(silent short extra late header op host document changed)
+  local expected=100 diagnostic='dispatcher unusable'
+  if [[ $variant == standalone ]]; then
+    faults=(partial)
+    expected=1
+    diagnostic='cannot prepare ledger edit with jq'
+  fi
+  printf '%s\n' "$valid" >"$ledger"
+  printf '%s\n' '{"packages":{"b":{"version":"1","followed_generation":"2026-03-02T00:00:00Z"}}}' >"$HOST_ALLOW_FILE"
+  cp "$HOST_ALLOW_FILE" "$work/before"
+  export STAGE
+  for STAGE in reset apply refuse snapshot; do
+    statement=("$stamp" digest '[]' '{}' '[]')
+    case $STAGE in
+      reset) statement[0]=2026-03-02T00:00:00Z ;;
+      apply) statement+=(ready c 1 npm '' '' '') ;;
+      refuse) statement+=(ready b 2 npm '' '' '') ;;
+    esac
+    for FAULT in "${faults[@]}"; do
+      rc=0
+      (follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement) >"$work/out" 2>"$work/err" || rc=$?
+      [[ $rc == "$expected" && ! -s $work/out && $(cat "$ledger") == "$valid" ]] &&
+        grep -q "$diagnostic" "$work/err" || fail "$variant $STAGE/$FAULT rc=$rc"
+      cmp "$HOST_ALLOW_FILE" "$work/before"
+    done
+  done
+  echo "ok - $variant failed edits stop before publication with exit $expected"
 )
 exercise built
 exercise standalone
 cmp "$work/built.result" "$work/standalone.result"
+cmp "$work/built.marks" "$work/standalone.marks"

@@ -115,10 +115,13 @@ continues to omit those confirmations.
 on stdin and selects the generation by instant. It checks same-second digest
 collisions at commit. Bash verifies the decision and the prior timestamp
 independently, retaining the standalone path. It reads again under the host
-lock after registry I/O, writes identity marks and publishes the ledger.
-Snapshot sets, individual override documents and the before/after ledgers
-reach jq as input streams so the kernel argument limit does not truncate
-the supported collection size.
+lock after registry I/O. `safe-core run-follow-edit` checks the generation
+again and prepares a reset, an applied identity with an optional replacement,
+a refusal, or the signer and statement sets. Bash verifies each proposed
+edit with the standalone jq calculation, preserves statement order for
+override keys and publishes only the selected origin's changes. It owns
+the pin write and rollback. Collections and complete ledgers travel over
+pipes to keep large documents off the command line.
 
 `safe-core run-scripts-allow` prepares an add or removal in a private
 directory. It shares the ordered package store in `internal/runstore`
