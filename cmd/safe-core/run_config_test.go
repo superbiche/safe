@@ -61,3 +61,55 @@ func TestRunConfigSigners(t *testing.T) {
 		t.Fatal("write error")
 	}
 }
+
+func TestRunConfigSignerEdit(t *testing.T) {
+	dir := t.TempDir()
+	fp := strings.Repeat("A", 40)
+	frame := fp + "\x00end\x00"
+	args := []string{"signer-edit", dir, "add"}
+	snapshot, candidate := dir+"/snapshot", dir+"/candidate"
+	var out strings.Builder
+	check := func(argv []string, body string, want int) {
+		t.Helper()
+		out.Reset()
+		if rc := runConfig(argv, strings.NewReader(body), &out); rc != want || (want != 0 && out.Len() != 0) {
+			t.Fatalf("rc=%d out=%q", rc, out.String())
+		}
+	}
+	check([]string{"signer-edit", "relative", "add"}, frame, 2)
+	check([]string{"signer-edit", dir, "other"}, frame, 2)
+	check(args, frame, 3)
+	if err := os.WriteFile(snapshot, []byte("{} {}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(args, frame, 1)
+	if err := os.WriteFile(snapshot, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(args, "x\x00end\x00", 1)
+	check(args, frame+"extra", 3)
+	check(args, "other\x00"+frame, 3)
+	if _, err := os.Lstat(candidate); !os.IsNotExist(err) {
+		t.Fatal("candidate on failure")
+	}
+	check(args, frame, 0)
+	if out.String() != "signer-edit\x00add\x00"+fp+"\x00end\x00" {
+		t.Fatal(out.String())
+	}
+	if info, err := os.Stat(candidate); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal(info, err)
+	}
+	if raw, err := os.ReadFile(candidate); err != nil || !strings.Contains(string(raw), fp) {
+		t.Fatal(string(raw), err)
+	}
+	check(args, frame, 3)
+	if err := os.Remove(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if rc := runConfig(args, strings.NewReader(frame), failedDiscoveryWriter{}); rc != 3 {
+		t.Fatal("receipt failure", rc)
+	}
+	if raw, err := os.ReadFile(snapshot); err != nil || string(raw) != "{}" {
+		t.Fatal("changed snapshot")
+	}
+}

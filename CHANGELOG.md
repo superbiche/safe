@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `host-allow follow-signer add|remove` now shares the configuration lock with `link` and `unlink`. The installed runner prepares the edit in Go after key verification, preserving changes made during verification. Both layouts reject malformed signer lists and publish the configuration atomically.
+- Fixed a startup hang in `safe`, `safe-run` and `safe-audit` when the optional network settings were read from a FIFO at the runner configuration path.
+
 - `host-allow follow` and `private-registry follow` now read pinned signers and compute their final summaries in Go when installed. Both layouts reject multiple configuration documents and fingerprints with a trailing line break. The installed reader also rejects duplicate keys and invalid UTF-8. Signature verification and grant rules are unchanged.
 
 - Fixed `host-allow follow` overwriting an intervening ledger edit on rollback. Both layouts check the ledger before each replacement and restore the exact pre-mark bytes after a failed pin write if the mark is still current. The installed runner calculates change reports and publishes the ledger in Go. It reports committed closure changes only after confirming publication. Signing and grant rules are unchanged.

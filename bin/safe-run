@@ -152,7 +152,8 @@ safe_scratch_ensure() {
 safe_env_network() {
   [[ "$SAFE_ENTRY" == 1 ]] || return 0
   local cfg="$SAFE_ROOT_RUN_CONFIG/config.json" text="" proxy="" no_proxy="" ca=""
-  [[ -r "$cfg" ]] || return 0
+  # Optional network settings must never wait for a FIFO writer at startup.
+  [[ -f "$cfg" && -r "$cfg" ]] || return 0
   text="$(<"$cfg")"
   [[ "$text" == *'"network"'* ]] || return 0
   { IFS= read -r proxy; IFS= read -r no_proxy; IFS= read -r ca; } < <(jq -r '(.install.network.proxy // ""), (.install.network.no_proxy // ""), (.install.network.ca_file // "")' <<<"$text" 2>/dev/null) || true
@@ -3267,25 +3268,85 @@ follow_subkey_primary() {
     '
 }
 
+# Shared by the reader and the writer's independent proposal check. Removal
+# keeps the order and repetitions of other keys, unlike addition and lookup.
+FOLLOW_SIGNERS_JQ='
+  def signer_list:
+    if length != 1 or (.[0] | type != "object") then error("invalid configuration")
+    else .[0].follow.signers end |
+    if . == null then [] else . end |
+    if type == "array" and all(.[]; type == "string" and test("\\A([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})\\z"))
+    then map(ascii_upcase) else error("invalid follow.signers") end;'
+
+# GPG runs before the lock. Read again under the same lock as link/unlink
+# so any configuration changes made during key verification are retained.
+write_follow_signer() (
+  local action=$1 fingerprint=$2 config_fd dir present=0
+  local -a receipt=()
+  umask 077
+  mkdir -p -- "$CONFIG_DIR" || die "cannot create $CONFIG_DIR"
+  lock_runner_config
+  dir=$(mktemp -d "$CONFIG_DIR/.signer.XXXXXXXX") || die "cannot stage runner configuration"
+  trap 'rm -rf -- "$dir"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if [[ -e $CONFIG_FILE || -L $CONFIG_FILE ]]; then
+    [[ -f $CONFIG_FILE ]] && cat -- "$CONFIG_FILE" >"$dir/snapshot" ||
+      die "cannot read $CONFIG_FILE; repair it at an operator terminal"
+    present=1
+  else
+    printf '{}\n' >"$dir/snapshot" || die "cannot stage runner configuration"
+  fi
+  # jq's JSON reader can stop at a raw NUL and silently discard the tail.
+  jq -Rse 'index("\u0000")==null' "$dir/snapshot" >/dev/null 2>&1 ||
+    die "malformed follow config; repair $CONFIG_FILE at an operator terminal"
+  local -a args=(--arg action "$action" --arg fingerprint "$fingerprint")
+  local filter="$FOLLOW_SIGNERS_JQ"'
+    def edit:
+      (signer_list | if $action == "add" then (. + [$fingerprint] | unique)
+                     elif $action == "remove" then map(select(. != $fingerprint))
+                     else error("invalid action") end) as $keys |
+      .[0] | .follow.signers = $keys;'
+  if [[ -x $CORE_EXE ]]; then
+    mapfile -d '' -t receipt < <(
+      set -o pipefail
+      local rc=0
+      printf '%s\0' "$fingerprint" end |
+        "$CORE_EXE" run-config signer-edit "$dir" "$action" 2>/dev/null || rc=$?
+      printf 'rc=%s\0' "$rc"
+    )
+    if [[ ${#receipt[@]} == 1 && ${receipt[0]} == rc=1 ]]; then
+      die "malformed follow config; repair $CONFIG_FILE at an operator terminal"
+    fi
+    [[ ${#receipt[@]} == 5 && ${receipt[0]} == signer-edit && ${receipt[1]} == "$action" &&
+       ${receipt[2]} == "$fingerprint" && ${receipt[3]} == end && ${receipt[4]} == rc=0 &&
+       -f $dir/candidate && ! -L $dir/candidate ]] || run_dispatch_unusable
+    jq -Rse 'index("\u0000")==null' "$dir/candidate" >/dev/null 2>&1 || run_dispatch_unusable
+    jq -se "${args[@]}" --slurpfile proposal "$dir/candidate" "$filter"'[edit] == $proposal' \
+      "$dir/snapshot" >/dev/null 2>&1 || run_dispatch_unusable
+  else
+    jq -se "${args[@]}" "$filter"'edit' "$dir/snapshot" >"$dir/candidate" 2>/dev/null ||
+      die "malformed follow config; repair $CONFIG_FILE at an operator terminal"
+  fi
+  if (( present )); then
+    [[ -f $CONFIG_FILE ]] && cmp -s -- "$dir/snapshot" "$CONFIG_FILE" ||
+      die "runner configuration changed; review $CONFIG_FILE and retry"
+    mv -fT -- "$dir/candidate" "$CONFIG_FILE" || die "cannot publish $CONFIG_FILE"
+  else
+    ln -T -- "$dir/candidate" "$CONFIG_FILE" || die "cannot create $CONFIG_FILE; check for concurrent edits and retry"
+  fi
+)
+
 cmd_host_allow_follow_signer() (
   [[ $# == 2 && ( "$1" == "add" || "$1" == "remove" ) ]] ||
     trust_usage host-allow:follow-signer
-  local action="$1" fingerprint="${2^^}" config staging current
+  local action="$1" fingerprint="${2^^}" staging prior
   follow_fingerprint_valid "$fingerprint" || die "use the full primary-key fingerprint (40 or 64 hexadecimal characters)"
   require_operator_tty "follow-signer $action" "$fingerprint"
-  config=$(trust_store_file config.json)
-  current='{}'
-  if [[ -e "$config" ]]; then
-    current=$(cat -- "$config")
-  fi
-  jq -e 'type == "object" and
-    ((.follow == null) or (.follow | type == "object")) and
-    ((.follow.signers == null) or
-      (.follow.signers | type == "array" and all(.[]; type == "string")))' \
-    <<<"$current" >/dev/null || die "malformed follow config; repair $config at an operator terminal"
-  staging=$(safe_scratch_ensure; mktemp -d)
-  trap 'rm -rf -- "$staging"' EXIT
   if [[ "$action" == "add" ]]; then
+    follow_pinned_signers prior || die "malformed follow config; repair $CONFIG_FILE at an operator terminal"
+    staging=$(safe_scratch_ensure; mktemp -d) || die "cannot stage signer verification"
+    trap 'rm -rf -- "$staging"' EXIT
     require_cmd gpg
     local subkey_primary=""
     subkey_primary=$(follow_subkey_primary "$fingerprint") || true
@@ -3295,15 +3356,7 @@ cmd_host_allow_follow_signer() (
     follow_export_key "$fingerprint" "$staging/key.gpg" ||
       die "primary public key unavailable, revoked or expired; import the operator's public key into GPG, verify its full fingerprint, then retry follow-signer add"
   fi
-  mkdir -p -- "$(dirname "$config")"
-  local next
-  next=$(stage_beside "$config")
-  trap 'rm -rf -- "$staging"; rm -f -- "$next"' EXIT
-  jq --arg fingerprint "$fingerprint" --arg action "$action" '
-    .follow.signers = ((.follow.signers // [] | map(ascii_upcase)) |
-      if $action == "add" then (. + [$fingerprint] | unique)
-      else map(select(. != $fingerprint)) end)' <<<"$current" > "$next"
-  mv -f -- "$next" "$config"
+  write_follow_signer "$action" "$fingerprint" || return $?
   info "follow-signer $action: $fingerprint"
 )
 
@@ -4073,12 +4126,7 @@ follow_pinned_signers() {
     mapfile -d '' -t snapshot < <(cat -- "$config" 2>/dev/null && printf '\0ok\0')
     [[ ${#snapshot[@]} == 2 && ${snapshot[1]} == ok ]] || return 1
   fi
-  expected=$(jq -ces '
-    if length != 1 or (.[0] | type != "object") then error("invalid configuration")
-    else .[0].follow.signers end |
-    if . == null then [] else . end |
-    if type == "array" and all(.[]; type == "string" and test("\\A([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})\\z"))
-    then map(ascii_upcase) | unique else error("invalid follow.signers") end' \
+  expected=$(jq -ces "$FOLLOW_SIGNERS_JQ"'signer_list | unique' \
     <<<"${snapshot[0]}" 2>/dev/null) || return 1
   if [[ ! -x $CORE_EXE ]]; then
     pinned=$expected
@@ -5736,15 +5784,18 @@ _sudo_if_needed() {
   fi
 }
 
-# Both commands hold the same stable lock across discovery, file moves and
-# configuration edits. Scope the descriptor and traps to the command.
-_link_begin() {
+# The caller owns config_fd in a command subshell, including any rollback.
+lock_runner_config() {
   require_cmd flock
-  [[ -f "$CONFIG_FILE" ]] || die "cannot update runner configuration; check $CONFIG_FILE"
   [[ ! -L "$CONFIG_FILE.lock" && ( ! -e "$CONFIG_FILE.lock" || -f "$CONFIG_FILE.lock" ) ]] ||
     die "cannot lock $CONFIG_FILE; check the lock file"
-  exec {link_fd}>>"$CONFIG_FILE.lock" || die "cannot lock $CONFIG_FILE"
-  flock -x -w 10 "$link_fd" || die "another runner configuration writer is busy; retry link or unlink"
+  exec {config_fd}>>"$CONFIG_FILE.lock" || die "cannot lock $CONFIG_FILE"
+  flock -x -w 10 "$config_fd" || die "another runner configuration writer is busy; retry the command"
+}
+
+_link_begin() {
+  [[ -f "$CONFIG_FILE" ]] || die "cannot update runner configuration; check $CONFIG_FILE"
+  lock_runner_config
   link_work=$(mktemp -d "$CONFIG_DIR/.link.XXXXXXXX") || die "cannot stage runner configuration"
   trap '_link_finish' EXIT
   trap 'exit 130' INT
@@ -5968,7 +6019,7 @@ _link_repair_stale_runners() {
 }
 
 cmd_link() (
-  local link_work link_fd link_config_changed=0
+  local link_work config_fd link_config_changed=0
   _link_begin
   local target_script
   target_script="$SAFE_ROOT_BIN/safe-run"
@@ -5998,7 +6049,7 @@ cmd_link() (
 )
 
 cmd_unlink() (
-  local link_work link_fd link_config_changed=0
+  local link_work config_fd link_config_changed=0
   _link_begin
   local k path backup
   for k in "${LINK_RUNNERS[@]}"; do

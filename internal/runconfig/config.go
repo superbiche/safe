@@ -95,6 +95,16 @@ func FollowSigners(raw []byte) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	signers, err := c.signerList()
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(signers)
+	return slices.Compact(signers), nil
+}
+
+// Keep the original order and repetitions until the operation is known.
+func (c Config) signerList() ([]string, error) {
 	follow, ok := c["follow"].(map[string]any)
 	if !ok && c["follow"] != nil {
 		return nil, os.ErrInvalid
@@ -111,8 +121,7 @@ func FollowSigners(raw []byte) ([]string, error) {
 		}
 		signers = append(signers, strings.ToUpper(s))
 	}
-	slices.Sort(signers)
-	return slices.Compact(signers), nil
+	return signers, nil
 }
 
 // Match jq -r and Bash command substitution, including trailing line feeds.

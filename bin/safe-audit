@@ -151,7 +151,8 @@ safe_scratch_ensure() {
 safe_env_network() {
   [[ "$SAFE_ENTRY" == 1 ]] || return 0
   local cfg="$SAFE_ROOT_RUN_CONFIG/config.json" text="" proxy="" no_proxy="" ca=""
-  [[ -r "$cfg" ]] || return 0
+  # Optional network settings must never wait for a FIFO writer at startup.
+  [[ -f "$cfg" && -r "$cfg" ]] || return 0
   text="$(<"$cfg")"
   [[ "$text" == *'"network"'* ]] || return 0
   { IFS= read -r proxy; IFS= read -r no_proxy; IFS= read -r ca; } < <(jq -r '(.install.network.proxy // ""), (.install.network.no_proxy // ""), (.install.network.ca_file // "")' <<<"$text" 2>/dev/null) || true
