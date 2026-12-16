@@ -452,6 +452,23 @@ signer configuration produce one WARN per file
 and increment the signature-skip count. Signed `/2` metadata must identify the
 host in the filename. The default directory being absent is a successful no-op.
 
+Each follow command reads the signer list from one snapshot of `config.json`.
+A missing file, missing list or null list means no pinned keys. Both layouts
+require one JSON object and reject the entire list if any fingerprint contains
+anything other than exactly 40 or 64 hexadecimal characters. Case variants
+of the same fingerprint count once. The installed reader also rejects
+duplicate JSON keys and invalid UTF-8. The runner compares the normalized
+Go list with jq before building the isolated keyring.
+
+The host summary counts a verified signature even if metadata, freshness or
+a later operation prevents the file from being applied. Signature skips,
+freshness skips and failed files make the command return 1. When every file
+is current, each command prints one short line. Otherwise private registries
+keep their per-file messages without a final count. The runner checks the Go
+summary and status against its own file outcomes. An inconsistent signer or
+summary reply stops that command with exit 100. Earlier writes remain in
+place if the final summary fails. Reinstall the matching runner and core.
+
 After signature verification, the installed runner reads the private copy
 once and checks the Go result against the same bytes with jq. The statement
 digest includes trailing newlines. Invalid UTF-8 fails the installed reader.

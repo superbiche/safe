@@ -40,3 +40,24 @@ func TestRunConfig(t *testing.T) {
 		t.Error("selector mismatch")
 	}
 }
+
+func TestRunConfigSigners(t *testing.T) {
+	args := []string{"signers"}
+	for _, tc := range []struct {
+		input string
+		rc    int
+		want  string
+	}{
+		{"{}\x00end\x00", 0, "signers\x00[]\x00end\x00"},
+		{"{}\x00end", 3, ""}, {"{}\x00{}\x00end\x00", 3, ""}, {"end\x00", 3, ""},
+		{`{"follow":{"signers":["invalid"]}}` + "\x00end\x00", 1, ""},
+	} {
+		var out strings.Builder
+		if code := runConfig(args, strings.NewReader(tc.input), &out); code != tc.rc || out.String() != tc.want {
+			t.Fatalf("%q: %d %q", tc.input, code, out.String())
+		}
+	}
+	if runConfig(args, strings.NewReader("{}\x00end\x00"), failedDiscoveryWriter{}) != 3 {
+		t.Fatal("write error")
+	}
+}

@@ -4061,20 +4061,80 @@ follow_apply_generation() {
   return "$commit_rc"
 }
 
-# The pinned follow.signers as an upper-cased JSON array; non-zero when the
-# configuration is invalid (followers then verify nothing).
+# Both readers use one snapshot. Bind through a nameref so a bad core reply
+# exits the follow command instead of becoming an ordinary signature skip.
 follow_pinned_signers() {
-  local config
+  local -n pinned=$1
+  local config expected
+  local -a snapshot=('{}') reply=()
   config=$(trust_store_file config.json)
-  if [[ ! -e "$config" ]]; then
-    printf '[]'
+  if [[ -e $config || -L $config ]]; then
+    [[ -f $config ]] || return 1
+    mapfile -d '' -t snapshot < <(cat -- "$config" 2>/dev/null && printf '\0ok\0')
+    [[ ${#snapshot[@]} == 2 && ${snapshot[1]} == ok ]] || return 1
+  fi
+  expected=$(jq -ces '
+    if length != 1 or (.[0] | type != "object") then error("invalid configuration")
+    else .[0].follow.signers end |
+    if . == null then [] else . end |
+    if type == "array" and all(.[]; type == "string" and test("\\A([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})\\z"))
+    then map(ascii_upcase) | unique else error("invalid follow.signers") end' \
+    <<<"${snapshot[0]}" 2>/dev/null) || return 1
+  if [[ ! -x $CORE_EXE ]]; then
+    pinned=$expected
     return 0
   fi
-  jq -ce '
-    if .follow.signers == null then [] else .follow.signers end |
-    if type == "array" and all(.[]; type == "string" and test("^([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})$"))
-    then map(ascii_upcase) | unique else error("invalid follow.signers") end' \
-    "$config" 2>/dev/null
+  mapfile -d '' -t reply < <(
+    set -o pipefail
+    local rc=0
+    printf '%s\0' "${snapshot[0]}" end | "$CORE_EXE" run-config signers 2>/dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  # The installed reader also rejects duplicate keys and invalid UTF-8.
+  if [[ ${#reply[@]} == 1 && ${reply[0]} == rc=1 ]]; then return 1; fi
+  [[ ${#reply[@]} == 4 && ${reply[0]} == signers && ${reply[1]} == "$expected" &&
+     ${reply[2]} == end && ${reply[3]} == rc=0 ]] || run_dispatch_unusable
+  pinned=${reply[1]}
+}
+
+# Check the complete report and status before printing either summary.
+# Both callers handle an empty directory before reading the configuration.
+follow_summary() {
+  local kind=$1 total=$2
+  local -n outcomes=$3
+  local event current=0 skips=0 stale=0 failed=0 status=0 message=''
+  local -a reply=()
+  (( total > 0 && total == ${#outcomes[@]} )) || run_dispatch_unusable
+  for event in "${outcomes[@]}"; do
+    case "$event" in
+      applied) ;;
+      current) current=$((current + 1)) ;;
+      signature) skips=$((skips + 1)) ;;
+      stale) [[ $kind == host-allow ]] || run_dispatch_unusable; stale=$((stale + 1)) ;;
+      failed) failed=$((failed + 1)) ;;
+      *) run_dispatch_unusable ;;
+    esac
+  done
+  if (( skips || stale || failed )); then status=1; fi
+  if [[ $kind == private-registry ]]; then
+    if (( current == total )); then
+      message="private-registry follow: already at the current generation ($current files)"
+    fi
+  elif (( current == total )); then
+    message="follow: already at the current generation ($current files)"
+  else
+    message="follow complete: $((total - skips)) verified, $skips signature skips, $stale freshness skips, $failed files with validation errors or conflicts"
+  fi
+  if [[ -x $CORE_EXE ]]; then
+    read_run_report reply outcomes follow "$kind"
+    [[ ${reply[0]} == "follow:$kind:$status" && ${reply[1]} == "$message" ]] || run_dispatch_unusable
+    message=${reply[1]}
+  fi
+  if [[ -n $message ]]; then info "$message"; fi
+  if [[ $kind == host-allow && $status == 1 ]]; then
+    warn 'operator override: review the original file, then run safe run host-allow import <file> at an operator terminal; conflicting pins require host-allow update <pkg>@<version>'
+  fi
+  return "$status"
 }
 
 # Build the isolated verifier keyring in $1/keyring from the pinned primary
@@ -4131,7 +4191,7 @@ cmd_host_allow_follow() (
   local staging signers='[]' valid_config=1
   staging=$(safe_scratch_ensure; mktemp -d)
   trap 'rm -rf -- "$staging"' EXIT
-  signers=$(follow_pinned_signers) || { signers='[]'; valid_config=0; }
+  follow_pinned_signers signers || { signers='[]'; valid_config=0; }
   follow_keyring_init "$staging" "$signers"
 
   # Bind all local reads and writes to the guard-selected store. A corrupt
@@ -4143,7 +4203,8 @@ cmd_host_allow_follow() (
       die "malformed local host-allow store; repair it at an operator terminal before follow or import"
   fi
   local -a statement=()
-  local verified=0 signature_skips=0 freshness_skips=0 failed_files=0 follow_planned='{}' verified_primary apply_rc current_files=0
+  local -a events=()
+  local follow_planned='{}' verified_primary apply_rc
   for file in "${files[@]}"; do
     origin="${file##*/}"; origin="${origin#host-allow.}"; origin="${origin%.json}"
     # Work only on private snapshots after signature verification. The sync
@@ -4151,36 +4212,27 @@ cmd_host_allow_follow() (
     if (( ! valid_config )) || [[ ! "$origin" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
        ! follow_verify_copy "$file" "$staging"; then
       warn "WARN follow: skipped $(printf '%q' "$file") (unsigned, invalid signature, unavailable/unpinned key, or invalid signer config)"
-      signature_skips=$((signature_skips + 1)); continue
+      events+=(signature); continue
     fi
     if ! verified_primary=$(follow_verified_primary "$staging" "$signers"); then
       warn "WARN follow: skipped $(printf '%q' "$file") (signature is revoked, expired, or not good from one pinned primary key)"
-      signature_skips=$((signature_skips + 1)); continue
+      events+=(signature); continue
     fi
-    verified=$((verified + 1))
     if ! prepare_follow_statement statement "$staging/export.json" "$origin"; then
       warn "WARN follow: skipped $(printf '%q' "$file") (invalid signed envelope or host metadata)"
-      failed_files=$((failed_files + 1)); continue
+      events+=(failed); continue
     fi
     apply_rc=0
     follow_apply_generation "$staging/export.json" "$dry_run" "$origin" "$ha_file" "$verified_primary" statement || apply_rc=$?
     case "$apply_rc" in
       100) return 100 ;;
-      0) ;;
-      2) freshness_skips=$((freshness_skips + 1)) ;;
-      3) current_files=$((current_files + 1)) ;;
-      *) failed_files=$((failed_files + 1)) ;;
+      0) events+=(applied) ;;
+      2) events+=(stale) ;;
+      3) events+=(current) ;;
+      *) events+=(failed) ;;
     esac
   done
-  if (( current_files == ${#files[@]} )); then
-    info "follow: already at the current generation ($current_files files)"
-  else
-    info "follow complete: $verified verified, $signature_skips signature skips, $freshness_skips freshness skips, $failed_files files with validation errors or conflicts"
-  fi
-  if (( signature_skips || freshness_skips || failed_files )); then
-    warn 'operator override: review the original file, then run safe run host-allow import <file> at an operator terminal; conflicting pins require host-allow update <pkg>@<version>'
-    return 1
-  fi
+  follow_summary host-allow "${#files[@]}" events
 )
 
 # ---------------------------------------------------------------------------
@@ -4350,18 +4402,19 @@ cmd_private_registry_follow() (
   local staging signers valid_config=1
   staging=$(safe_scratch_ensure; mktemp -d)
   trap 'rm -rf -- "$staging"' EXIT
-  signers=$(follow_pinned_signers) || { signers='[]'; valid_config=0; }
+  follow_pinned_signers signers || { signers='[]'; valid_config=0; }
   follow_keyring_init "$staging" "$signers"
   local -a dry=()
   (( dry_run )) && dry=(--dry-run)
-  local applied=0 current=0 skips=0 failures=0 primary out rc
+  local -a events=()
+  local primary out rc
   for file in "${files[@]}"; do
     origin="${file##*/}"; origin="${origin#private-registries.}"; origin="${origin%.json}"
     if (( ! valid_config )) || [[ ! "$origin" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
        ! follow_verify_copy "$file" "$staging" ||
        ! primary=$(follow_verified_primary "$staging" "$signers"); then
       warn "WARN private-registry follow: skipped $(printf '%q' "$file") (unsigned, invalid or unpinned signature, or invalid signer config)"
-      skips=$((skips + 1)); continue
+      events+=(signature); continue
     fi
     rc=0
     out=$("$(private_core_path)" private-trust follow-apply \
@@ -4370,23 +4423,20 @@ cmd_private_registry_follow() (
     case "$rc" in
       0)
         if [[ "$(jq -r '.result' <<<"$out")" == "current" ]]; then
-          current=$((current + 1))
+          events+=(current)
         else
-          applied=$((applied + 1))
+          events+=(applied)
           info "$( (( dry_run )) && printf 'would follow' || printf 'followed') private registries from $origin (generation $(jq -r '.generation' <<<"$out")): $(jq -r '.registries | join(", ")' <<<"$out")"
           (( dry_run )) || audit_log "private-registry" "follow:$origin" "TRUST" "$(context_label)" "PRIVATE_STATEMENT_FOLLOWED" \
             "generation=$(jq -r '.generation' <<<"$out") signer=$primary registries=$(jq -r '.registries | join(",")' <<<"$out")"
         fi
         ;;
-      5) warn "WARN private-registry follow: refused an older statement from $origin"; failures=$((failures + 1)) ;;
-      6) warn "WARN private-registry follow: refused a different statement with the already-accepted generation from $origin (collision)"; failures=$((failures + 1)) ;;
-      *) warn "WARN private-registry follow: invalid statement from $origin"; failures=$((failures + 1)) ;;
+      5) warn "WARN private-registry follow: refused an older statement from $origin"; events+=(failed) ;;
+      6) warn "WARN private-registry follow: refused a different statement with the already-accepted generation from $origin (collision)"; events+=(failed) ;;
+      *) warn "WARN private-registry follow: invalid statement from $origin"; events+=(failed) ;;
     esac
   done
-  if (( applied == 0 && skips == 0 && failures == 0 )); then
-    info "private-registry follow: already at the current generation ($current files)"
-  fi
-  (( skips == 0 && failures == 0 ))
+  follow_summary private-registry "${#files[@]}" events
 )
 
 cmd_private_registry_forget_origin() {
@@ -5485,8 +5535,8 @@ edit_block_store() (
 # ---------------------------------------------------------------------------
 # Subcommands: audit, status
 # ---------------------------------------------------------------------------
-# Since, status and review use complete replies. Neither may consume the
-# caller's stdin. The log itself is streamed separately.
+# Reports use complete replies and keep the caller's stdin available.
+# The log itself is streamed separately.
 run_report_frame() {
   local -n report=$1 inputs=$2
   shift 2

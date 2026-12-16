@@ -59,6 +59,14 @@ receipt and proposed JSON and owns the lock, file moves and rollback.
 The embedded `internal/runconfig/default.json` matches first use in
 the standalone runner. The installer retains its separate seed.
 
+`run-config signers` reads a single configuration snapshot from the runner's
+private pipe. The host and private-registry followers check the complete
+sorted, upper-case set against jq before keyring setup. Bash retains GPG
+verification, per-file messages and the operator recovery hint.
+`run-history follow` consumes one outcome per input file, computes the
+summary and returns the command status. Bash checks both against the same
+outcomes and uses its calculation directly in a standalone checkout.
+
 `run-config sandbox` looks up an exact name and prepares a sandbox usage
 update on a private snapshot. Only the remember operation can insert a
 name. Bash holds the writer lock, checks the complete proposed edit and
