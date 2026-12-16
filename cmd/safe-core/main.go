@@ -109,7 +109,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		case "run-history":
 			return runHistory(args[1:], stdin, stdout)
 		case "run-config":
-			return runConfig(args[1:], stdout)
+			return runConfig(args[1:], stdin, stdout)
 		case "run-dispatch":
 			return runDispatch(args[1:], stdin, stdout)
 		case "audit-dispatch":

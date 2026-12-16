@@ -553,15 +553,42 @@ safe_run_scanner() {
   return 1
 }
 
+# A failed or truncated receipt may follow a completed append. Never
+# retry through the standalone writer or echo event data to stderr.
+append_run_log() {
+  local kind=$1 file=$2
+  shift 2
+  local -a fields=("$@") receipt=()
+  if run_report_frame receipt fields append "$kind" "$file" &&
+     [[ ${receipt[0]} == appended && ${receipt[1]} == "$kind" && ${receipt[3]} == rc=0 ]]; then
+    return 0
+  fi
+  err "cannot confirm $kind log append; check $file and the installed safe-core"
+  return 1
+}
+
 log_host_allow_execution() {
   local pkg="$1" version="$2" runner="$3"
-  mkdir -p "$HOST_ALLOW_LOG_DIR"
-  jq -cn \
+  if [[ -x "$CORE_EXE" ]]; then
+    append_run_log execution "$HOST_ALLOW_LOG_FILE" "$(now_iso)" "$pkg" "$version" "$runner"
+    return
+  fi
+  prepare_run_log "$HOST_ALLOW_LOG_FILE" || return 1
+  (umask 077; jq -cn \
     --arg timestamp "$(now_iso)" \
     --arg package "$pkg" \
     --arg version "$version" \
     --arg runner "$runner" \
-    '{timestamp:$timestamp,package:$package,version:$version,runner:$runner}' >> "$HOST_ALLOW_LOG_FILE"
+    '{timestamp:$timestamp,package:$package,version:$version,runner:$runner}' >> "$HOST_ALLOW_LOG_FILE")
+}
+
+prepare_run_log() {
+  local file=$1
+  (umask 077; mkdir -p -- "${file%/*}") || return 1
+  [[ -f "$file" || ( ! -e "$file" && ! -L "$file" ) ]] || {
+    err "cannot append to $file; check the log path"
+    return 1
+  }
 }
 
 # ---------------------------------------------------------------------------
@@ -570,14 +597,18 @@ log_host_allow_execution() {
 # ---------------------------------------------------------------------------
 audit_log() {
   local runner="$1" pkgver="$2" tier="$3" context="$4" decision="$5" extra="${6:-}"
-  mkdir -p "$DATA_DIR"
+  if [[ -x "$CORE_EXE" ]]; then
+    append_run_log audit "$AUDIT_LOG" "$(now_iso)" "$runner" "$pkgver" "$tier" "$context" "$decision" "$extra"
+    return
+  fi
+  prepare_run_log "$AUDIT_LOG" || return 1
   local line
   line=$(printf '%s | %s | %s | %s | %s | %s%s' \
     "$(now_iso)" "$runner" "$pkgver" "$tier" "$context" "$decision" \
     "${extra:+ | $extra}")
   # One decision = one physical line: untrusted values (e.g. resolved bin
   # paths) may embed newlines that would split the append-only record.
-  printf '%s\n' "${line//[$'\r\n']/ }" >> "$AUDIT_LOG"
+  (umask 077; printf '%s\n' "${line//[$'\r\n']/ }" >> "$AUDIT_LOG")
 }
 
 context_label() {
@@ -5131,10 +5162,79 @@ _sudo_if_needed() {
   fi
 }
 
+# Both commands hold the same stable lock across discovery, file moves and
+# configuration edits. Scope the descriptor and traps to the command.
+_link_begin() {
+  require_cmd flock
+  [[ -f "$CONFIG_FILE" ]] || die "cannot update runner configuration; check $CONFIG_FILE"
+  [[ ! -L "$CONFIG_FILE.lock" && ( ! -e "$CONFIG_FILE.lock" || -f "$CONFIG_FILE.lock" ) ]] ||
+    die "cannot lock $CONFIG_FILE; check the lock file"
+  exec {link_fd}>>"$CONFIG_FILE.lock" || die "cannot lock $CONFIG_FILE"
+  flock -x -w 10 "$link_fd" || die "another runner configuration writer is busy; retry link or unlink"
+  link_work=$(mktemp -d "$CONFIG_DIR/.link.XXXXXXXX") || die "cannot stage runner configuration"
+  trap '_link_finish' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+
+_link_finish() {
+  trap - EXIT INT TERM
+  if (( LINK_ROLLBACK_ACTIVE )) && ! _link_rollback_run; then
+    err "runner rollback incomplete; inspect $link_work"
+    return 1
+  fi
+  rm -rf -- "$link_work"
+}
+
+# The core may only edit a private copy. Check both its receipt and the
+# entire proposed change before any corresponding runner is moved.
+_prepare_runner_edit() {
+  local op=$1 runner=$2 value=${3:-} candidate="$link_work/candidate"
+  local -a receipt=()
+  local filter='
+    def edit:
+      if type != "object" or (.runners != null and (.runners|type) != "object")
+      then error("invalid configuration")
+      elif $op == "save" then .runners[$key] = $value
+      elif $op == "clear" then .runners[$key] = null
+      else del(.runners["npx-volta_real"]) end;'
+  local -a args=(--arg op "$op" --arg key "${runner}_real" --arg value "$value")
+  [[ -f "$CONFIG_FILE" ]] || return 1
+  if [[ -x "$CORE_EXE" ]]; then
+    (umask 077; cat -- "$CONFIG_FILE" >"$candidate") || return 1
+    mapfile -d '' -t receipt < <(
+      set -o pipefail
+      local rc=0
+      printf '%s\0' "$runner" "$value" end |
+        "$CORE_EXE" run-config edit "$candidate" "$op" 2>/dev/null || rc=$?
+      printf 'rc=%s\0' "$rc"
+    )
+    [[ ${#receipt[@]} == 5 && ${receipt[0]} == edited && ${receipt[1]} == "$op" &&
+       ${receipt[2]} == "$runner" && ${receipt[3]} == end && ${receipt[4]} == rc=0 &&
+       -f "$candidate" && ! -L "$candidate" ]] || return 1
+    jq -se "${args[@]}" --slurpfile proposal "$candidate" "$filter"'
+      length == 1 and ($proposal|length) == 1 and (.[0] | edit) == $proposal[0]
+    ' "$CONFIG_FILE" >/dev/null 2>&1 || return 1
+  else
+    (umask 077; jq -se "${args[@]}" "$filter"'if length == 1 then .[0] | edit else error("invalid configuration") end' \
+      "$CONFIG_FILE" >"$candidate" 2>/dev/null) || return 1
+  fi
+}
+
+_publish_runner_edit() {
+  link_config_changed=1
+  mv -fT -- "$link_work/candidate" "$CONFIG_FILE"
+}
+
+_edit_runner_setting() {
+  _prepare_runner_edit "$@" && _publish_runner_edit ||
+    die "cannot update runner configuration; check $CONFIG_FILE and the installed safe-core"
+}
+
 # Rollback log: stack of completed ops stored in arrays to preserve spaces.
 # OPs: BACKUP <path> <backup>   (undo: move backup back to path)
 #      SYMLINK <path>           (undo: rm symlink)
-#      CONFIG_SET <key>         (undo: set key to null)
+# The private snapshot restores all prior runner settings together.
 LINK_ROLLBACK_ACTIVE=0
 LINK_ROLLBACK_OPS=()
 LINK_ROLLBACK_ARG1=()
@@ -5147,7 +5247,7 @@ _link_rollback_init() {
   LINK_ROLLBACK_OPS=()
   LINK_ROLLBACK_ARG1=()
   LINK_ROLLBACK_ARG2=()
-  trap '_link_rollback_run' INT TERM ERR
+  cp -P -- "$CONFIG_FILE" "$link_work/original" || die "cannot snapshot $CONFIG_FILE"
 }
 
 _link_rollback_record() {
@@ -5158,19 +5258,15 @@ _link_rollback_record() {
 
 _link_rollback_clear() {
   LINK_ROLLBACK_ACTIVE=0
-  trap - INT TERM ERR
   LINK_ROLLBACK_OPS=()
   LINK_ROLLBACK_ARG1=()
   LINK_ROLLBACK_ARG2=()
 }
 
 _link_rollback_run() {
-  local code=$?
-  trap - INT TERM ERR
-  [[ "$LINK_ROLLBACK_ACTIVE" == "1" ]] || exit "$code"
   LINK_ROLLBACK_ACTIVE=0
   err "interrupted/failed during link; rolling back"
-  local i op a1 a2
+  local i op a1 a2 rc=0
   for ((i=${#LINK_ROLLBACK_OPS[@]}-1; i>=0; i--)); do
     op="${LINK_ROLLBACK_OPS[$i]}"
     a1="${LINK_ROLLBACK_ARG1[$i]}"
@@ -5178,24 +5274,20 @@ _link_rollback_run() {
     case "$op" in
       SYMLINK)
         if [[ -L "$a1" ]]; then
-          _sudo_if_needed "$(dirname "$a1")" rm -f "$a1"
+          _sudo_if_needed "$(dirname "$a1")" rm -f "$a1" || rc=1
         fi
         ;;
       BACKUP)
         if [[ -e "$a2" && ! -e "$a1" ]]; then
-          _sudo_if_needed "$(dirname "$a1")" mv "$a2" "$a1"
+          _sudo_if_needed "$(dirname "$a1")" mv "$a2" "$a1" || rc=1
         fi
-        ;;
-      CONFIG_SET)
-        local tmp; tmp=$(stage_beside "$CONFIG_FILE")
-        jq --arg k "$a1" '.runners[$k] = null' "$CONFIG_FILE" > "$tmp" && mv "$tmp" "$CONFIG_FILE"
         ;;
     esac
   done
-  LINK_ROLLBACK_OPS=()
-  LINK_ROLLBACK_ARG1=()
-  LINK_ROLLBACK_ARG2=()
-  exit "$code"
+  if (( link_config_changed )); then
+    mv -fT -- "$link_work/original" "$CONFIG_FILE" || rc=1
+  fi
+  return "$rc"
 }
 
 _link_collect_targets() {
@@ -5260,6 +5352,7 @@ _link_one() {
     return 0
   fi
 
+  _prepare_runner_edit save "$k" "$backup" || { err "cannot prepare $k configuration; check $CONFIG_FILE and the installed safe-core"; return 1; }
   if [[ -e "$backup" ]]; then
     # Stale-backup case from WARNING 7:
     # safe to proceed only if the current binary is already a safe run symlink.
@@ -5278,10 +5371,7 @@ _link_one() {
     _link_rollback_record BACKUP "$path" "$backup"
   fi
 
-  local tmp; tmp=$(stage_beside "$CONFIG_FILE")
-  jq --arg k "${k}_real" --arg v "$backup" '.runners[$k] = $v' "$CONFIG_FILE" > "$tmp"
-  mv "$tmp" "$CONFIG_FILE"
-  _link_rollback_record CONFIG_SET "${k}_real"
+  _publish_runner_edit || return 1
 
   _sudo_if_needed "$(dirname "$path")" ln -sf "$target_script" "$path" || return 1
   _link_rollback_record SYMLINK "$path"
@@ -5292,50 +5382,50 @@ _link_one() {
 # by mise, 2026-07): the paths are dead and host-allow exec would fail on
 # them. host_runner_binary falls back to `mise which` at exec time.
 _link_repair_stale_runners() {
-  local k saved tmp
+  local k saved
   for k in npx bunx uvx pipx; do
     read_run_setting saved "$k" || run_config_unusable
     if [[ -n "$saved" ]] && is_stale_volta_path "$saved"; then
-      tmp=$(stage_beside "$CONFIG_FILE")
-      jq --arg k "${k}_real" '.runners[$k] = null' "$CONFIG_FILE" > "$tmp"
-      mv "$tmp" "$CONFIG_FILE"
+      _edit_runner_setting clear "$k"
       info "$k: cleared stale Volta runner path ($saved)"
     fi
   done
-  tmp=$(stage_beside "$CONFIG_FILE")
-  jq 'del(.runners["npx-volta_real"])' "$CONFIG_FILE" > "$tmp"
-  mv "$tmp" "$CONFIG_FILE"
+  _edit_runner_setting retire npx-volta
 }
 
-cmd_link() {
+cmd_link() (
+  local link_work link_fd link_config_changed=0
+  _link_begin
   local target_script
   target_script="$SAFE_ROOT_BIN/safe-run"
   [[ -x "$target_script" ]] || die "safe run compatibility binary not installed at $target_script. Run install.sh first."
 
   _link_collect_targets
-  _link_preflight_targets "$target_script"
+  _link_preflight_targets "$target_script" || exit 1
   _link_rollback_init
 
   local i k path
   for i in "${!LINK_TARGET_KEYS[@]}"; do
     k="${LINK_TARGET_KEYS[$i]}"
     path="${LINK_TARGET_PATHS[$i]}"
-    _link_one "$k" "$path" "$target_script" || { _link_rollback_run; }
+    _link_one "$k" "$path" "$target_script" || exit 1
   done
   _link_repair_stale_runners
 
   # Convenience symlinks under ~/.local/bin (does not affect pipx itself).
   local convenience
   for convenience in safe-npx safe-bunx safe-uvx safe-pipx-run; do
-    ln -sf "$target_script" "$SAFE_ROOT_BIN/$convenience"
+    ln -sf "$target_script" "$SAFE_ROOT_BIN/$convenience" || exit 1
   done
 
   _link_rollback_clear
   info "link complete. Run: safe run status"
   info "note: pipx was intentionally not linked. Use 'safe-pipx-run' for sandboxed pipx execution."
-}
+)
 
-cmd_unlink() {
+cmd_unlink() (
+  local link_work link_fd link_config_changed=0
+  _link_begin
   local k path backup
   for k in "${LINK_RUNNERS[@]}"; do
     read_run_setting backup "$k" || run_config_unusable
@@ -5348,25 +5438,20 @@ cmd_unlink() {
         warn "$k: $path is a symlink but does not point to safe run compatibility binary ($current_target); skipping restore"
         continue
       fi
-      _sudo_if_needed "$(dirname "$path")" rm -f "$path"
-      _sudo_if_needed "$(dirname "$path")" mv "$backup" "$path"
+      _prepare_runner_edit clear "$k" || die "cannot prepare $k configuration; check $CONFIG_FILE and the installed safe-core"
+      _sudo_if_needed "$(dirname "$path")" rm -f "$path" || exit 1
+      _sudo_if_needed "$(dirname "$path")" mv "$backup" "$path" || exit 1
       info "$k: restored $path"
     else
       warn "$k: $path is not a symlink; not touching"
       continue
     fi
-    local tmp; tmp=$(stage_beside "$CONFIG_FILE")
-    jq --arg k "${k}_real" '.runners[$k] = null' "$CONFIG_FILE" > "$tmp"
-    mv "$tmp" "$CONFIG_FILE"
+    _publish_runner_edit || die "cannot update $CONFIG_FILE after restoring $k"
   done
 
-  # Drop the retired Volta bookkeeping key if it survived an old install.
-  local tmp; tmp=$(stage_beside "$CONFIG_FILE")
-  jq 'del(.runners["npx-volta_real"])' "$CONFIG_FILE" > "$tmp"
-  mv "$tmp" "$CONFIG_FILE"
-
+  _edit_runner_setting retire npx-volta
   info "unlink complete"
-}
+)
 
 # ---------------------------------------------------------------------------
 # Subcommand: install --allow-scripts <pkg> (runs npm install in sandbox WITH scripts)

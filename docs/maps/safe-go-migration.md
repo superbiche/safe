@@ -53,10 +53,15 @@ read using the host CPU count supplied by the shell. Bash checks the
 selected paths, signing and warning settings against the file, checks
 the limit calculations and supplies the standalone implementation.
 The project lane switch retains the shared jq expression checked by the
-contract suite. Link and unlink still update the file in Bash.
+contract suite. For link and unlink, `run-config edit` changes the runner
+path or removes the retired Volta key in a private copy. Bash checks the
+receipt and proposed JSON and owns the lock, file moves and rollback.
 The embedded `internal/runconfig/default.json` matches first use in
 the standalone runner. The installer retains its separate seed.
 
+`safe-core run-history append` writes one audit decision or host execution
+from the runner's private pipe. Bash supplies the timestamp and never
+retries an uncertain write. The install gate retains its own log writer.
 `safe-core run-history` expands compact durations, streams the runner
 audit log, reads store counts and the review digest, and renders status.
 Bash asks GNU date for the cutoff and runs the existing Podman and runner
