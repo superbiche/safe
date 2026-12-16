@@ -47,6 +47,19 @@ exercise() (
   jq -Sc . "$file" >"$work/$mode.json"
   cp "$file" "$work/saved"
   refuse mark_sandbox_known missing 2 refresh
+  # A failed refresh must not announce or launch a container.
+  (
+    RUNNER_KIND=npm
+    PKG_NAME=end
+    PKG_VERSION=1.0.0
+    PKG_VERSION_USER_SPECIFIED=1
+    run_sandbox() { fail 'sandbox started'; }
+    ln -s "$work/missing" "$file.lock.test"
+    mv -fT "$file.lock.test" "$file.lock"
+    refuse dispatch_run
+    if grep -q 'running .* in Podman' "$work/err"; then fail 'announced Podman'; fi
+    rm "$file.lock"
+  )
   for i in {1..10}; do
     (if (( i % 2 )); then CORE_EXE="$layout/no-core"; fi
       mark_sandbox_known end v refresh && mark_sandbox_known "pkg$i" "$i") &

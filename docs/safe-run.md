@@ -175,7 +175,8 @@ therefore includes attempts. A missing file during a `--no-init` lookup
 is a miss and creates no files.
 
 Writers wait up to ten seconds on `sandbox-known.json.lock` and replace
-the file in one rename with mode 0600. A symlink to a regular store is
+the file in one rename with mode 0600. The runner announces a known
+package's Podman run only after refreshing its entry. A symlink to a regular store is
 replaced at the link path. A refresh cannot recreate a removed entry.
 An invalid store or failed edit stops the run with exit 100. Check the
 file and retry. The store must contain a `packages` object with object
@@ -802,6 +803,19 @@ the grant is a statement that these scripts were seen. A registry fetch
 failure refuses the grant: sight-unseen authorization is not an option. The
 reviewed scripts and the registry integrity hash are snapshotted into the
 entry.
+
+After review and integrity lookup, `add` takes the same writer lock as
+`remove` (`scripts-allow.json.lock`, ten-second wait). The writer reads
+the store under the lock, checks the entire proposed change, and replaces
+the file by one rename with mode 0600. A symlink to a regular file is
+replaced at the link path. Updating a name keeps its position in `list`.
+Removal tries the exact stored name first, then its normalized spelling.
+An absent file under `--no-init` makes removal a no-op.
+
+If the store is malformed, the reviewed scripts are not an object of
+lifecycle command strings, or the update fails, the command exits 1.
+Check the file and retry. The installed reader also rejects duplicate
+JSON keys and invalid UTF-8. Standalone checkouts use jq's decoding rules.
 
 Consumption: on a gated `npm install -g <pkg>@<granted-version>` (npm ≥ 12),
 the gate injects npm's per-command policy for that one invocation —

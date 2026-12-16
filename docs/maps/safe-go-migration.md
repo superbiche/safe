@@ -80,6 +80,13 @@ header and exit status before printing. The standalone runner keeps its
 jq and awk projection. Grant lookups and store mutations do not use this
 display path.
 
+`safe-core run-scripts-allow` prepares an add or removal in a private
+directory. It shares the ordered package store in `internal/runstore`
+with `run-block`. Bash owns terminal review and registry lookups, locks
+the store, checks the receipt and complete edit against the review, and
+publishes the replacement. Without a compiled sibling the same jq check
+produces the proposed document.
+
 `safe-core run-block` prepares add, remove and import edits in file order.
 Go normalizes the keys and merges an entire input in memory. Bash owns the
 download, lock and snapshot, checks the reply and proposed edit, then renames
