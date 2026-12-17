@@ -24,6 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- Native `safe-core run host-allow review` reads the ordered grant store and runs the sibling auditor. Both front ends share Go usage counts, report formats and digest publication. With `--no-audit` the native command needs only the binary and roots record.
+
 `safe-core run status` collects Podman and mise observations in Go. Both
 entries use the same report renderer. The native collector constructs the
 probe environment and ignores paths returned by failed probes. Bash still

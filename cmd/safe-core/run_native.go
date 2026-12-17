@@ -15,6 +15,7 @@ import (
 )
 
 const runUsage = `usage: safe-core run [--no-init] {host-allow|scripts-allow|block|one-shot-project} [list|ls]
+       safe-core run [--no-init] host-allow review [--json] [--no-audit] [--digest]
        safe-core run [--no-init] audit [--blocked] [--since <duration>]
        safe-core run [--no-init] status`
 const runError = "\033[31msafe run:\033[0m "
@@ -51,9 +52,19 @@ func nativeRun(args []string, out, stderr io.Writer) int {
 		return usage()
 	}
 	var file string
+	review := plan.Action == "host-allow" && plan.Operation == "review"
+	var options []string
 	switch {
 	case plan.Action == "audit" || plan.Action == "status":
 		// Audit reports syntax errors after startup. Status ignores its tail.
+	case review:
+		options = args[plan.Prefix+2:]
+		for _, word := range options {
+			if _, valid := runcli.TrustOptions("host-allow:review", []string{word}); !valid {
+				fmt.Fprintln(stderr, runError+"unknown host-allow review flag: "+word)
+				return 1
+			}
+		}
 	case len(args) > plan.Prefix+2:
 		return usage()
 	case (plan.Action == "host-allow" || plan.Action == "scripts-allow") && plan.Operation == "list":
@@ -69,6 +80,9 @@ func nativeRun(args []string, out, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 100
+	}
+	if review {
+		return nativeReview(r, options, out, stderr)
 	}
 	// Preserve the record's spelling through symlinks followed by "..".
 	config, data := r.Config+"/run", r.Data+"/run"

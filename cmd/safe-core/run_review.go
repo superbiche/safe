@@ -3,14 +3,19 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"syscall"
+	"time"
 
+	"github.com/superbiche/safe/internal/roots"
 	"github.com/superbiche/safe/internal/runhistory"
+	"github.com/superbiche/safe/internal/runprobe"
 )
 
 // The two log paths and optional digest directory come from the runner's
@@ -48,32 +53,15 @@ func runReview(args []string, in io.Reader, out io.Writer) int {
 	if !ok {
 		return 3
 	}
-	report, err := runhistory.NewReview(words[0], rows, args[1], args[2])
-	if err != nil || ctx.Err() != nil {
-		return 3
-	}
-	var body string
-	if args[3] == "json" {
-		data, err := report.JSON()
-		if err != nil {
-			return 3
-		}
-		body = string(data)
-	} else {
-		body = report.Human()
+	count, body, rc := reviewReport(ctx, words[0], rows, args[1], args[2], args[3] == "json", args[4])
+	if body == "" {
+		return rc
 	}
 	header := "review"
-	rc := 0
-	if args[4] != "" {
-		if report.Publish(ctx, args[4]) != nil {
-			// The foreground report is still useful if its optional copy failed.
-			header, rc = "failed", 4
-		} else {
-			header = "written:" + strconv.Itoa(report.Summary.Removable+report.Summary.Urgent)
-		}
-	}
-	if ctx.Err() != nil {
-		return 130
+	if rc == 4 {
+		header = "failed"
+	} else if args[4] != "" {
+		header = "written:" + strconv.Itoa(count)
 	}
 	if writeToolFields(out, []string{header, body}) != 0 {
 		return 3
@@ -104,4 +92,85 @@ func reviewEntries(words []string) ([]runhistory.Entry, bool) {
 		})
 	}
 	return rows, true
+}
+
+// Both front ends render and publish the very same review.
+func reviewReport(ctx context.Context, generated string, rows []runhistory.Entry, hostLog, gateLog string, asJSON bool, dir string) (int, string, int) {
+	report, err := runhistory.NewReview(generated, rows, hostLog, gateLog)
+	if ctx.Err() != nil {
+		return 0, "", 130
+	}
+	if err != nil {
+		return 0, "", 3
+	}
+	var body string
+	if asJSON {
+		data, err := report.JSON()
+		if err != nil {
+			return 0, "", 3
+		}
+		body = string(data)
+	} else {
+		body = report.Human()
+	}
+	rc := 0
+	if dir != "" && report.Publish(ctx, dir) != nil {
+		// Still return the foreground report if its optional copy failed.
+		rc = 4
+	}
+	if ctx.Err() != nil {
+		return 0, "", 130
+	}
+	return report.Summary.Removable + report.Summary.Urgent, body, rc
+}
+
+func nativeReview(r roots.Roots, roles []string, out, stderr io.Writer) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
+	defer stop()
+	loc, err := systemZone()
+	if err != nil {
+		fmt.Fprintln(stderr, runError+"cannot read system time zone")
+		return 1
+	}
+	path := r.Config + "/run/host-allow.json"
+	rows, err := runhistory.ReviewPins(path, time.Now().In(loc))
+	if err != nil {
+		fmt.Fprintln(stderr, runError+"host-allow file is unreadable or malformed: "+path)
+		return 1
+	}
+	if !slices.Contains(roles, "--no-audit") {
+		runprobe.Review(ctx, r, rows)
+	}
+	if ctx.Err() != nil {
+		return 130
+	}
+	dir := ""
+	if slices.Contains(roles, "--digest") {
+		dir = r.Config + "/audit"
+	}
+	stamp := time.Now().In(loc).Format("2006-01-02T15:04:05-07:00")
+	count, body, rc := reviewReport(ctx, stamp, rows, r.Data+"/audit/host-allow-log.jsonl", r.Data+"/run/audit.log", slices.Contains(roles, "--json"), dir)
+	if rc == 130 {
+		return rc
+	}
+	if body == "" {
+		fmt.Fprintln(stderr, runError+"cannot render host-allow review")
+		return 1
+	}
+	if n, err := io.WriteString(out, body); err != nil || n != len(body) {
+		return 1
+	}
+	if dir != "" {
+		files := dir + "/host-allow-digest.json and " + dir + "/host-allow-digest.md"
+		if rc != 0 {
+			fmt.Fprintln(stderr, runError+"digest: cannot publish "+files+"; check the directory and retry")
+			return 1
+		}
+		shown := strconv.Itoa(count)
+		if count == 0 {
+			shown = "nothing"
+		}
+		fmt.Fprintln(stderr, "\033[36msafe run:\033[0m digest: "+shown+" actionable; wrote "+files)
+	}
+	return 0
 }

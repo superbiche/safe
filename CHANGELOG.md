@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe-core run host-allow review` reports pin age and usage, checks the sibling auditor and can write the same JSON and Markdown digests as `safe run`. Ambiguous auditor replies yield `unknown`.
+
 - `safe-core run status` shows store counts, the review digest, local Podman images and runner paths without Bash or jq. Its mise probe uses the recorded home, ignores custom `MISE_*` settings and discards results from failed lookups.
 
 - `safe-core run audit` reads runner history directly, including `--blocked` and `--since`. Ordinary durations work without external commands. Extended date expressions still use GNU date.

@@ -274,6 +274,16 @@ the revocation can propagate.
 
 ### Staleness review
 
+`safe-core run host-allow review [--json] [--no-audit] [--digest]`
+works from the recorded roots without initializing stores or changing pins.
+With `--no-audit` it runs without Bash or jq. Otherwise it calls the sibling
+`safe-audit` with the recorded home and system PATH. The native limit is
+90 seconds per pin, independent of the shell timeout setting. A missing
+auditor, duplicate JSON key or disagreement between verdict and exit
+status gives `unknown`. For age, Go reads calendar dates and RFC 3339
+timestamps. Both front ends keep the foreground report available if
+digest publication fails and return 1 in that case.
+
 Entries outlive their occasion: a pin added to override a WARN keeps granting host
 execution long after the pinned version audits clean on its own.
 
