@@ -752,8 +752,9 @@ expect_rc 0 "$SAFE_RUN" host-allow follow --dry-run --from "$tmp/incoming"
 [[ ! -e "$state_file" && ! -e "$SAFE_RUN_CONFIG_DIR/host-allow.json.lock" ]] || fail 'dry-run created generation or lock state'
 expect_rc 0 "$SAFE_RUN" host-allow follow --from "$tmp/incoming"
 jq -e --arg stamp "$original_stamp" '.origins.rainbow.accepted == $stamp' "$state_file" >/dev/null || fail 'generation not recorded'
-"$SAFE_RUN" host-allow remove fresh-pkg > "$tmp/output" 2>&1
 cp "$state_file" "$tmp/state-before.json"
+"$SAFE_RUN" host-allow remove fresh-pkg > "$tmp/output" 2>&1
+cmp "$tmp/state-before.json" "$state_file" || fail 'local revocation changed the signed generation ledger'
 cp "$SAFE_RUN_CONFIG_DIR/host-allow.json" "$tmp/local-before.json"
 expect_rc 0 "$SAFE_RUN" host-allow follow --from "$tmp/incoming"
 cmp "$tmp/local-before.json" "$SAFE_RUN_CONFIG_DIR/host-allow.json" || fail 'equal generation re-added a removed grant'

@@ -78,6 +78,12 @@ func ReadRegular(path string) ([]byte, error) {
 // Unlike WithLock it must not create missing directories under --no-init.
 // Split paths only at the last slash so symlink/.. keeps its kernel meaning.
 func EditSnapshot(file string, edit func([]byte) (any, error)) error {
+	return EditSnapshotThen(file, edit, nil)
+}
+
+// EditSnapshotThen runs committed after the rename, still under the writer
+// lock. A notification cannot turn a published edit into a retryable failure.
+func EditSnapshotThen(file string, edit func([]byte) (any, error), committed func()) error {
 	lock := file + ".lock"
 	if info, err := os.Lstat(lock); err == nil && !info.Mode().IsRegular() {
 		return os.ErrInvalid
@@ -106,7 +112,13 @@ func EditSnapshot(file string, edit func([]byte) (any, error)) error {
 		if err != nil {
 			return err
 		}
-		return ReplaceSnapshot(file, previous, data)
+		if err := ReplaceSnapshot(file, previous, data); err != nil {
+			return err
+		}
+		if committed != nil {
+			committed()
+		}
+		return nil
 	})
 }
 

@@ -127,7 +127,7 @@ func TestEditSnapshot(t *testing.T) {
 	old := lockTimeout
 	defer func() { lockTimeout = old }()
 	lockTimeout = time.Millisecond
-	err := EditSnapshot(file, func(raw []byte) (any, error) {
+	err := EditSnapshotThen(file, func(raw []byte) (any, error) {
 		if string(raw) != "{}\n" {
 			t.Fatal(string(raw))
 		}
@@ -136,11 +136,24 @@ func TestEditSnapshot(t *testing.T) {
 		}
 		write(file, "{\"peer\":true}\n")
 		return true, nil
-	})
+	}, func() { t.Fatal("reported stale write as committed") })
 	if err == nil {
 		t.Fatal("accepted stale snapshot")
 	}
 	if raw, err := os.ReadFile(file); err != nil || string(raw) != "{\"peer\":true}\n" {
 		t.Fatal("lost edit", err)
+	}
+	calls := 0
+	err = EditSnapshotThen(file, func([]byte) (any, error) { return true, nil }, func() {
+		calls++
+		if raw, err := os.ReadFile(file); err != nil || string(raw) != "true\n" {
+			t.Fatal("not yet committed", err, string(raw))
+		}
+		if err := EditSnapshot(file, offLimits); !errors.Is(err, ErrBusy) {
+			t.Fatal("early unlock", err)
+		}
+	})
+	if err != nil || calls != 1 {
+		t.Fatal(err, calls)
 	}
 }

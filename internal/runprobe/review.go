@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,6 +53,10 @@ func classify(raw []byte, code int) (string, runhistory.AuditResult) {
 // The roots record's bin can point elsewhere in a development checkout.
 // Only the sibling of this executable is an auditor.
 func Auditor() (string, error) {
+	return sibling("safe-audit")
+}
+
+func sibling(name string) (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
@@ -60,7 +65,27 @@ func Auditor() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(filepath.Dir(real), "safe-audit"), nil
+	return filepath.Join(filepath.Dir(real), name), nil
+}
+
+// SignHostExport keeps the operator's terminal and process group. Only the
+// sibling runner can perform the existing signing and publication workflow.
+func SignHostExport(r roots.Roots, stdin io.Reader, stdout, stderr io.Writer) error {
+	path, err := sibling("safe-run")
+	if err != nil {
+		return err
+	}
+	return signHostExport(path, r, stdin, stdout, stderr)
+}
+
+func signHostExport(path string, r roots.Roots, stdin io.Reader, stdout, stderr io.Writer) error {
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return os.ErrInvalid
+	}
+	cmd := exec.Command(path, "--no-init", "host-allow", "export", "--sign")
+	cmd.Env = environment(r)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+	return cmd.Run()
 }
 
 // Command isolates a reporter subprocess and kills its process group on

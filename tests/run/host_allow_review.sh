@@ -503,7 +503,7 @@ if run_review --no-audit --digest >/dev/null 2>&1; then fail "accepted two store
 cmp "$tmp/previous" "$digest_json"
 pass "failed preparation and invalid store preserve the last digest"
 
-# The report is required for a review, optional after a successful removal.
+# A failed report command cannot prevent the native writer updating the digest.
 printf '{"packages":{"end":{"version":"1.0.0"}}}\n' >"$tmp/config/run/host-allow.json"
 mv "$LAYOUT/safe-core" "$LAYOUT/real-core"
 cat > "$LAYOUT/safe-core" <<'STUB'
@@ -525,7 +525,8 @@ for fault in silent short late wrong; do
   [[ $rc == 100 && ! -s $tmp/body ]] || fail "accepted $fault reply"
 done
 run_safe_run host-allow remove end >/dev/null 2>"$tmp/error" || fail "failed reporter undid removal"
-grep -q 'the digest is stale until' "$tmp/error" || fail "missing stale digest warning"
+grep -q 'digest: dropped end' "$tmp/error" || fail "removal still needs a second reporter process"
+jq -e '.summary.total == 2 and all(.entries[]; .name != "end")' "$digest_json" >/dev/null
 jq -e '.packages == {}' "$tmp/config/run/host-allow.json" >/dev/null
 pass "reporter failures stop reviews but never undo a removal"
 

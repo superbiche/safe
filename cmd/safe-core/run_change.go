@@ -15,12 +15,15 @@ import (
 const runInfo = "\033[36msafe run:\033[0m "
 const runWarning = "\033[33msafe run:\033[0m "
 
-func terminalFile(w io.Writer) bool {
+func terminalFile(w any) bool {
 	f, ok := w.(*os.File)
 	return ok && isTerminal(f)
 }
 
 func grantOperation(family, verb string) bool {
+	if family == "host-allow" {
+		return verb == "remove"
+	}
 	return (family == "one-shot-project" || family == "scripts-allow") && (verb == "add" || verb == "remove")
 }
 
@@ -35,7 +38,7 @@ func runChange(args []string, stdin io.Reader, out, stderr io.Writer) int {
 		return 2
 	}
 	family, verb, rest := args[0], args[1], args[4:]
-	if family == "scripts-allow" && (len(rest) == 0 || rest[0] == "" || (verb == "remove" && len(rest) != 1)) {
+	if family != "one-shot-project" && (len(rest) == 0 || rest[0] == "" || (verb == "remove" && len(rest) != 1)) {
 		return 2
 	}
 	r, err := loadRoots()
@@ -43,7 +46,13 @@ func runChange(args []string, stdin io.Reader, out, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 100
 	}
-	rc := changeGrant(r, family, verb, rest, stdin, stderr, args[2] == "interactive", time.Duration(seconds)*time.Second)
+	var rc int
+	if family == "host-allow" {
+		// The shell refreshes the signed export only after a confirmed write.
+		_, rc = revokeHost(r, rest[0], args[2] == "interactive", stderr)
+	} else {
+		rc = changeGrant(r, family, verb, rest, stdin, stderr, args[2] == "interactive", time.Duration(seconds)*time.Second)
+	}
 	return writeToolFields(out, []string{"run-change/1", family, verb, strconv.Itoa(rc)})
 }
 

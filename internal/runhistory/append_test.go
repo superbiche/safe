@@ -108,3 +108,22 @@ func TestAppendConcurrent(t *testing.T) {
 		t.Fatal("missing events")
 	}
 }
+
+func TestAppendRecordedRoot(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(dir+"/data/sub", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir+"/data/sub", dir+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Append(dir+"/link/../run/audit.log", "audit", []string{"now", "host-allow", "pkg", "TRUST", "non-tty", "HOST_ALLOW_WRITE", "op=remove entries=0"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir + "/data/run/audit.log"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir + "/run"); !os.IsNotExist(err) {
+		t.Fatal("wrong run directory", err)
+	}
+}

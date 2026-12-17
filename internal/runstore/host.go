@@ -3,6 +3,7 @@ package runstore
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"regexp"
 	"time"
@@ -82,6 +83,9 @@ func samePin(row, reviewed []byte) bool {
 	return reflect.DeepEqual(a, b)
 }
 
+// ErrHostName means removal found no exact key or valid normalized name.
+var ErrHostName = errors.New("invalid host-allow package name")
+
 // PrepareHost receives only the snapshot taken under the host writer lock.
 // An update must still refer to the entry seen before the registry lookup.
 func PrepareHost(raw []byte, name string, grant *HostGrant, reviewed []byte) (Edit, error) {
@@ -121,8 +125,11 @@ func prepareHost(raw []byte, name string, grant *HostGrant, reviewed []byte, imp
 	}
 	if grant == nil {
 		name = p.remove(name)
-		if name == "" || reviewed != nil {
+		if reviewed != nil {
 			return Edit{}, errInvalid
+		}
+		if name == "" {
+			return Edit{}, ErrHostName
 		}
 	} else {
 		switch grant.Ecosystem {
