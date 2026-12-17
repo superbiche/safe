@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe-core run status` shows store counts, the review digest, local Podman images and runner paths without Bash or jq. Its mise probe uses the recorded home, ignores custom `MISE_*` settings and discards results from failed lookups.
+
 - `safe-core run audit` reads runner history directly, including `--blocked` and `--since`. Ordinary durations work without external commands. Extended date expressions still use GNU date.
 
 - `safe-core run` can list `host-allow`, `scripts-allow`, `block` and `one-shot-project` without Bash or jq. Use `--no-init` before the store name to skip first-run setup. The project list is always read-only. `safe run one-shot-project list` now refuses a missing or incomplete reporter reply with exit 100 before printing a table.

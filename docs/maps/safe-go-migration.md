@@ -24,6 +24,11 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+`safe-core run status` collects Podman and mise observations in Go. Both
+entries use the same report renderer. The native collector constructs the
+probe environment and ignores paths returned by failed probes. Bash still
+selects and launches the actual runner for `safe run`.
+
 `safe-core run audit` shares the runner argument parser and streams the
 same log records as `safe run audit`. The native reader computes ordinary
 time filters in Go and retains GNU date for extended calendar syntax.

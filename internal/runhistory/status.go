@@ -84,8 +84,8 @@ type Runner struct {
 	Name, Source, Path string
 }
 
-// Probes are observations collected by the shell. The core only formats
-// these values and never interprets a path as a command.
+// Probes are observations from the shell or native collector. The
+// renderer never interprets a reported path as a command.
 type Probes struct {
 	Podman  string
 	Images  []Image
