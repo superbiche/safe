@@ -75,7 +75,7 @@ exercise() (
   require_cmd() { :; }
   follow_keyring_init() { printf '%s\n' "$2" >>"$work/rings"; }
   follow_verify_copy() { touch "$work/verified"; [[ $1 != *.skip.json ]]; }
-  follow_verified_primary() { printf '%s' "${a^^}"; }
+  follow_verified_primary() { printf -v "$3" '%s' "${a^^}"; }
   prepare_follow_statement() { [[ $3 != invalid ]]; }
   follow_apply_generation() {
     case $3 in

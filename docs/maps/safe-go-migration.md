@@ -69,6 +69,13 @@ check, local GPG checks, lock and atomic publication. It verifies the
 receipt and compares the complete proposal with an independent jq edit.
 Standalone checkouts use that jq edit directly.
 
+`safe-core gpg-status` reads key listings for `export` and `subkey` and
+signature records for `follow` and `release`. The latter also rejects
+key-level expiry and revocation. Both entry points check the fingerprint
+or empty result with the same awk parser, which also runs standalone.
+Bash owns the GPG invocation, successful exit check, keyring and pin
+membership. The subkey lookup is diagnostic only.
+
 `run-history follow` consumes one outcome per input file, computes the
 summary and returns the command status. Bash checks both against the same
 outcomes and uses its calculation directly in a standalone checkout.

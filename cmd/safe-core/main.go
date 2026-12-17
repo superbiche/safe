@@ -122,6 +122,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return runHostStatement(args[1:], stdin, stdout)
 		case "run-host-import":
 			return runHostImport(args[1:], stdin, stdout)
+		case "gpg-status":
+			return gpgStatus(args[1:], stdin, stdout)
 		case "run-signed-export":
 			return runSignedExport(args[1:], stdin, stdout)
 		case "run-host-export":

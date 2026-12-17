@@ -475,6 +475,18 @@ even when GPG exits successfully. `KEYEXPIRED`/`KEYREVOKED` are key-level
 bookkeeping: they may concern unrelated subkeys and do not invalidate a good
 signature. A healthy primary can therefore sign while an unrelated subkey has
 expired; an expired signing subkey still cannot authorize a grant.
+
+The installed runner and release follower use `safe-core gpg-status` to
+read GPG's machine output. Bash checks the result against awk on the same
+bytes. A standalone checkout uses awk directly. Each exported key must
+have one primary with its own full fingerprint before any subkey. A subkey
+lookup in `follow-signer add` only supplies a hint. Verification requires
+exactly one `VALIDSIG`, even if a second record is truncated. The verifier
+uses its primary fingerprint or, on older records without that field, the
+signing fingerprint. A missing or inconsistent parser reply stops the
+runner operation with exit 100. Release follow refuses with exit 1 and
+prints the manual update command.
+
 Import revocation certificates and updated public keys into each follower's
 local GPG keyring; there is no automatic keyserver refresh.
 Unknown/unavailable signers, missing signatures, invalid signatures, and invalid

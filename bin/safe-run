@@ -3305,25 +3305,69 @@ host_allow_apply_export() {
 # match a subkey when exporting; inspect the export's primary fingerprint.
 follow_fingerprint_valid() { [[ "$1" =~ ^([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})$ ]]; }
 
+# The dispatcher and runner can each run without the other. Keep this
+# fallback and independent check identical (tests/contract/drift.sh).
+# Read one successful producer to completion, including any late failure.
+# Only a full fingerprint can leave the parser. Never print GPG user IDs.
+safe_gpg_primary() {
+  local -n parsed_key=$1
+  local mode=$2 want=$3 expected
+  local -a snapshot=() reply=()
+  shift 3
+  parsed_key=''
+  mapfile -d '' -t snapshot < <(
+    local rc=0
+    "$@" </dev/null 2>/dev/null || rc=$?
+    printf '\0rc=%s\0' "$rc"
+  )
+  [[ ${#snapshot[@]} == 2 && ${snapshot[1]} == rc=0 ]] || return 1
+  expected=$(awk -v mode="$mode" -v want="$want" '
+    BEGIN { keys = mode == "export" || mode == "subkey"; if (keys) FS = ":" }
+    keys && $1 == "pub" {
+      if (mode == "export" && (++pubs > 1 || NF < 2 || $2 == "r" || $2 == "e")) bad=1
+      if (mode == "subkey") primary=""
+      record="pub"; next
+    }
+    keys && $1 == "sub" {record="sub"; next}
+    keys && $1 == "fpr" {
+      if (record == "pub") {primary=$10; record=""}
+      else if (mode == "subkey" && record == "sub" && ":" $10 == ":" want) {found=1; exit}
+      next
+    }
+    !keys && $1 == "[GNUPG:]" {
+      if ($2 == "GOODSIG") good=1
+      if ($2 == "VALIDSIG") {valid++; primary=(NF >= 12 ? $12 : $3)}
+      if ($2 ~ /^(REVKEYSIG|EXPKEYSIG|EXPSIG)$/) bad=1
+      if (mode == "release" && $2 ~ /^(BADSIG|ERRSIG|KEYREVOKED|KEYEXPIRED)$/) bad=1
+    }
+    END {
+      if (!bad && (mode == "export" || found || (good && valid == 1))) print primary
+    }' <<<"${snapshot[0]}") || return 1
+  [[ $expected =~ ^([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})$ ]] || expected=''
+  if [[ -x $CORE_EXE ]]; then
+    mapfile -d '' -t reply < <(
+      set -o pipefail
+      local rc=0
+      printf '%s\0' "$want" "${snapshot[0]}" end | "$CORE_EXE" gpg-status "$mode" 2>/dev/null || rc=$?
+      printf 'rc=%s\0' "$rc"
+    )
+    [[ ${#reply[@]} == 5 && ${reply[0]} == gpg-status && ${reply[1]} == "$mode" &&
+       ${reply[2]} == "$expected" && ${reply[3]} == end && ${reply[4]} == rc=0 ]] || safe_gpg_unusable
+    parsed_key=${reply[2]}
+  else
+    parsed_key=$expected
+  fi
+  [[ -n $parsed_key ]]
+}
+
+safe_gpg_unusable() { run_dispatch_unusable; }
+
 follow_export_key() {
   local fingerprint="$1" dest="$2" primary
   safe_gpg --no-options --batch --export "$fingerprint" > "$dest" 2>/dev/null || return 1
   [[ -s "$dest" ]] || return 1
-  primary=$(safe_gpg --no-options --batch --with-colons --show-keys "$dest" 2>/dev/null |
-    awk -F: '$1 == "pub" {if ($2 == "r" || $2 == "e") exit 1; want=1; next}
-      want && $1 == "fpr" {print $10; want=0}') || return 1
+  safe_gpg_primary primary export '' safe_gpg --no-options --batch --with-colons --show-keys "$dest" || return 1
   [[ "$primary" == "$fingerprint" ]]
-}
-
-follow_subkey_primary() {
-  local fingerprint="$1"
-  safe_gpg --no-options --batch --with-colons --list-keys "$fingerprint" 2>/dev/null |
-    awk -F: -v want="$fingerprint" '
-      $1 == "pub" {record="pub"; primary=""; next}
-      $1 == "sub" {record="sub"; next}
-      $1 == "fpr" && record == "pub" {primary=$10; record="pub-fpr"; next}
-      $1 == "fpr" && record == "sub" && $10 == want {print primary; exit}
-    '
 }
 
 # Shared by the reader and the writer's independent proposal check. Removal
@@ -3407,7 +3451,8 @@ cmd_host_allow_follow_signer() (
     trap 'rm -rf -- "$staging"' EXIT
     require_cmd gpg
     local subkey_primary=""
-    subkey_primary=$(follow_subkey_primary "$fingerprint") || true
+    safe_gpg_primary subkey_primary subkey "$fingerprint" \
+      safe_gpg --no-options --batch --with-colons --list-keys "$fingerprint" || true
     if [[ -n "$subkey_primary" ]]; then
       die "subkey fingerprint $fingerprint belongs to primary key $subkey_primary; use the primary fingerprint with follow-signer add (subkeys are refused)"
     fi
@@ -3417,16 +3462,6 @@ cmd_host_allow_follow_signer() (
   write_follow_signer "$action" "$fingerprint" || return $?
   info "follow-signer $action: $fingerprint"
 )
-
-# GPG can return 0 and VALIDSIG for expired/revoked material. Require the
-# positive status and reject adverse signature-lifetime statuses. KEYEXPIRED/KEYREVOKED may describe
-# unrelated subkeys and cannot invalidate a GOODSIG from the signing key.
-follow_signature_current() {
-  awk '$1 == "[GNUPG:]" {
-    if ($2 == "GOODSIG") good=1
-    if ($2 ~ /^(REVKEYSIG|EXPKEYSIG|EXPSIG)$/) bad=1
-  } END {exit (!good || bad)}' "$1"
-}
 
 # Signed exports use ISO-8601 whole seconds with an explicit timezone.
 # Compare instants, not text (equivalent offsets must not evade the high-water mark).
@@ -4268,15 +4303,16 @@ follow_verify_copy() {
       --status-fd 1 --verify "$staging/export.json.asc" "$staging/export.json" > "$staging/status" 2>/dev/null
 }
 
-# Print the verified primary fingerprint when the signature is current and
-# made by one pinned primary (or its certified subkey); non-zero otherwise.
-# GPG's machine-readable primary fingerprint is checked, not only its exit.
+# Keep the check in this shell so a broken parser stops the command
+# instead of being counted as one bad signature in a command substitution.
 follow_verified_primary() {
-  local staging="$1" signers="$2" primary
-  primary=$(awk '$1 == "[GNUPG:]" && $2 == "VALIDSIG" {print (NF >= 12 ? $12 : $3)}' "$staging/status")
-  follow_signature_current "$staging/status" || return 1
-  jq -e --arg f "$primary" 'index($f) != null' <<<"$signers" >/dev/null || return 1
-  printf '%s' "$primary"
+  local staging="$1" signers="$2" candidate
+  local -n signer=$3
+  signer=''
+  [[ -f $staging/status ]] || return 1
+  safe_gpg_primary candidate follow '' cat -- "$staging/status" || return 1
+  jq -e --arg f "$candidate" 'index($f) != null' <<<"$signers" >/dev/null || return 1
+  signer=$candidate
 }
 
 cmd_host_allow_follow() (
@@ -4320,7 +4356,7 @@ cmd_host_allow_follow() (
       warn "WARN follow: skipped $(printf '%q' "$file") (unsigned, invalid signature, unavailable/unpinned key, or invalid signer config)"
       events+=(signature); continue
     fi
-    if ! verified_primary=$(follow_verified_primary "$staging" "$signers"); then
+    if ! follow_verified_primary "$staging" "$signers" verified_primary; then
       warn "WARN follow: skipped $(printf '%q' "$file") (signature is revoked, expired, or not good from one pinned primary key)"
       events+=(signature); continue
     fi
@@ -4518,7 +4554,7 @@ cmd_private_registry_follow() (
     origin="${file##*/}"; origin="${origin#private-registries.}"; origin="${origin%.json}"
     if (( ! valid_config )) || [[ ! "$origin" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
        ! follow_verify_copy "$file" "$staging" ||
-       ! primary=$(follow_verified_primary "$staging" "$signers"); then
+       ! follow_verified_primary "$staging" "$signers" primary; then
       warn "WARN private-registry follow: skipped $(printf '%q' "$file") (unsigned, invalid or unpinned signature, or invalid signer config)"
       events+=(signature); continue
     fi

@@ -10,12 +10,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
 	"unicode/utf8"
 
+	"github.com/superbiche/safe/internal/gpgstatus"
 	"github.com/superbiche/safe/internal/jsonfile"
 	"github.com/superbiche/safe/internal/strictjson"
 )
@@ -86,8 +86,6 @@ func parseConfig(raw []byte) (Config, error) {
 	return c, nil
 }
 
-var primaryFingerprint = regexp.MustCompile(`^([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})$`)
-
 // FollowSigners reads only the exact follow.signers path from the same
 // snapshot the runner checks. One invalid member invalidates the whole list.
 func FollowSigners(raw []byte) ([]string, error) {
@@ -116,7 +114,7 @@ func (c Config) signerList() ([]string, error) {
 	signers := make([]string, 0, len(values))
 	for _, v := range values {
 		s, ok := v.(string)
-		if !ok || !primaryFingerprint.MatchString(s) {
+		if !ok || !gpgstatus.ValidFingerprint(s) {
 			return nil, os.ErrInvalid
 		}
 		signers = append(signers, strings.ToUpper(s))

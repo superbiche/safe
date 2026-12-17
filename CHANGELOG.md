@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The installed followers and `follow-signer` now parse GPG key listings and signature status in Go. They reject ambiguous records, including a subkey fingerprint in place of a missing primary or a second truncated `VALIDSIG`. GPG still verifies signatures and the same primary pins are required.
+
 - The installed runner now prepares the signed `host-allow` envelope in Go and publishes both host and private-registry exports in Go. GPG still signs the checked document. Publishers lock the output directory, reject symlink and non-regular destinations, and replace the signature then the document with mode `0600`. This fixes a false success when a destination was a directory.
 
 - `host-allow follow-signer add|remove` now shares the configuration lock with `link` and `unlink`. The installed runner prepares the edit in Go after key verification, preserving changes made during verification. Both layouts reject malformed signer lists and publish the configuration atomically.
