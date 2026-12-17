@@ -330,6 +330,7 @@ grep -Fq 'not readable as a verdict' "$PROJECT_ERR" || fail "unknown verdict was
 mv "$shim/safe-core" "$shim/real-scan-core"
 cat > "$shim/safe-core" <<'STUB'
 #!/usr/bin/env bash
+if [[ $1 == dispatch ]]; then exec "${0%/*}/real-scan-core" "$@"; fi
 printf 'audit|GO|0||\n  verdict:   GO\t\n'
 exit 3
 STUB

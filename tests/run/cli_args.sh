@@ -87,6 +87,12 @@ expect() {
   cmp "$work/expected" "$work/out" || fail "$mode output mismatch"
 }
 
+missing_report() {
+  invoke 100 no safe-run "$@"
+  [[ ! -s $work/out && $(wc -l <"$work/err") == 1 ]] && grep -Fq 'runner reports require safe-core' "$work/err" ||
+    fail "missing core accepted a report or printed partial output: $*"
+}
+
 printf 'stdin\0' >"$work/stdin"
 for mode in built standalone; do
   if [[ "$mode" == built ]]; then CORE_EXE="$layout/safe-core"; else CORE_EXE="$layout/absent"; fi
@@ -98,26 +104,39 @@ for mode in built standalone; do
   done
   invoke 1 yes npx -q --
   cmp "$ROOT/internal/runcli/help.txt" "$work/out"
-  invoke 0 yes safe-run --runner-name --no-init status '' end
-  expect status
-  invoke 0 yes safe-run block
-  expect list
-  invoke 0 no safe-run --no-init block ls ignored
-  expect list
-  invoke 0 yes safe-run block '' add
-  expect list
+  if [[ $mode == built ]]; then
+    invoke 0 yes safe-run --runner-name --no-init status '' end
+    expect status
+    invoke 0 yes safe-run block
+    expect list
+    invoke 0 no safe-run --no-init block ls ignored
+    expect list
+    invoke 0 yes safe-run block '' add
+    expect list
+  else
+    missing_report --runner-name --no-init status '' end
+    missing_report block
+    missing_report --no-init block ls ignored
+    missing_report block '' add
+  fi
   invoke 0 yes safe-run block add end
   expect add end
   invoke 0 yes safe-run block rm --force ignored
   expect remove --force
   invoke 0 yes safe-run block import $'a b\xff\n' ignored
   expect import $'a b\xff\n'
-  invoke 0 yes safe-run audit --since --blocked
-  expect audit 0 --blocked
-  invoke 0 no safe-run --no-init audit --blocked --since 1d --blocked --since ''
-  expect audit 1 ''
-  invoke 0 yes safe-run audit --since 1d --since $'2 hours\n'
-  expect audit 0 $'2 hours\n'
+  if [[ $mode == built ]]; then
+    invoke 0 yes safe-run audit --since --blocked
+    expect audit 0 --blocked
+    invoke 0 no safe-run --no-init audit --blocked --since 1d --blocked --since ''
+    expect audit 1 ''
+    invoke 0 yes safe-run audit --since 1d --since $'2 hours\n'
+    expect audit 0 $'2 hours\n'
+  else
+    missing_report audit --since --blocked
+    missing_report --no-init audit --blocked --since 1d --blocked --since ''
+    missing_report audit --since 1d --since $'2 hours\n'
+  fi
   invoke 0 yes safe-run link
   expect link 0
   invoke 0 yes safe-run link --force --force
@@ -158,8 +177,12 @@ for mode in built standalone; do
   expect private 1
   invoke 0 no safe-run private-registry list ignored --json
   expect private 0
-  invoke 0 yes safe-run scripts-allow
-  expect scripts
+  if [[ $mode == built ]]; then
+    invoke 0 yes safe-run scripts-allow
+    expect scripts
+  else
+    missing_report scripts-allow
+  fi
   invoke 0 yes safe-run scripts-allow rm end ignored
   expect remove-script end
   invoke 0 yes safe-run host-allow rm pkg
@@ -207,10 +230,15 @@ for mode in built standalone; do
     [[ $rc == 1 && ! -s "$work/out" ]] && grep -Fq -- '--ecosystem requires a value' "$work/err" || fail "$key missing value"
   done
   echo "ok - $mode trust command routing, operator precedence and option binding"
-  invoke 0 yes safe-run host-allow list
-  expect host 0 list
-  invoke 0 no safe-run --no-init host-allow list
-  expect host 1 list
+  if [[ $mode == built ]]; then
+    invoke 0 yes safe-run host-allow list
+    expect host 0 list
+    invoke 0 no safe-run --no-init host-allow list
+    expect host 1 list
+  else
+    missing_report host-allow list
+    missing_report --no-init host-allow list
+  fi
   invoke 0 no safe-run private-registry list
   invoke 0 no safe-run one-shot-project list
   invoke 0 yes safe-run --runner-name npx host-allow review

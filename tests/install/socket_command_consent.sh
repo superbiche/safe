@@ -111,9 +111,73 @@ for marker in ('CODEX_THREAD_ID','CODEX_CI','CLAUDECODE','OPENCODE'):
  assert p.returncode != 0, marker
 PY
 pass 'real terminal predicate rejects recognized agent sessions with PTYs'
+source "$ROOT/tests/lib/safe-core.sh"
+safe_core_test_prepare "$ROOT" "$tmp/safe-core" || fail "build gate prompts"
+# A broken reply must not manufacture either an approval or a deliberate no.
+(
+  set -eu
+  source "$ROOT/tests/lib/gate-lib-under-test.sh"
+  SAFE_DIR="$tmp/replies"
+  mkdir "$SAFE_DIR"
+  cd "$SAFE_DIR"
+  cat >safe-core <<'CORE'
+#!/usr/bin/env bash
+set -eu
+[[ $1 == gate-confirm ]]
+mapfile -d '' -t request <&3
+[[ ${#request[@]} == 2 && ${request[1]} == end && ${request[0]} == "$TEST_PKG" ]]
+reply=(gate-confirm/1 "$2" "$TEST_PKG" no end)
+case $(cat fault) in
+  silent) exit 0 ;;
+  failed) exit 1 ;;
+  late) printf '%s\0' "${reply[@]}"; exit 1 ;;
+  header) reply[0]=other ;;
+  kind) reply[1]=other ;;
+  package) reply[2]=other ;;
+  answer) reply[3]=other ;;
+  short) unset 'reply[-1]' ;;
+  footer) reply[4]=other ;;
+  extra) reply+=(yes) ;;
+  yes) reply[3]=yes ;;
+esac
+printf '%s\0' "${reply[@]}"
+CORE
+  chmod +x safe-core
+  for kind in socket rate-limit pending tolerated; do
+    export TEST_PKG='fixture@1.2.3'
+    if [[ $kind == rate-limit ]]; then TEST_PKG=''; fi
+    for fault in silent failed late header kind package answer short footer extra yes no; do
+      echo "$fault" >fault
+      case $fault in yes) expected=0 ;; no) expected=1 ;; *) expected=2 ;; esac
+      rc=0
+      safe_gate_confirm "$kind" "$TEST_PKG" || rc=$?
+      [[ $rc == "$expected" ]] || fail "$kind $fault rc=$rc"
+    done
+  done
+  rm safe-core
+  rc=0
+  safe_gate_confirm_socket_consent fixture@1 || rc=$?
+  [[ $rc == 2 ]]
+) || exit 1
+pass 'only a complete response for the requested confirmation and package can count as an answer'
+(
+  source "$ROOT/tests/lib/gate-lib-under-test.sh"
+  scratch="$tmp" lane_ask_out="$tmp/lane-answer"
+  safe_gate_confirm_socket_consent() { return "$prompt_status"; }
+  for prompt_status in 0 1 2 143; do
+    rc=0 read_failed=0
+    safe_gate_project_lane_query 'declined' safe_gate_confirm_socket_consent fixture@1 || rc=$?
+    case $prompt_status in
+      0|1) [[ $rc == "$prompt_status" && $read_failed == 0 ]] || exit 1 ;;
+      *) [[ $rc == 3 && $read_failed == 1 ]] || exit 1 ;;
+    esac
+  done
+) || fail 'project lane consent status'
+pass 'project lane distinguishes explicit no from a failed read or interrupted prompt'
 # Real /dev/tty prompt in an isolated fixture, with synthetic environment.
 cat >"$tmp/terminal-fixture" <<'FIXTURE'
 source "$ROOT/tests/lib/gate-lib-under-test.sh"
+SAFE_DIR="${BASH_SOURCE[0]%/*}"
 safe_gate_audit_available() { return 0; }
 safe_gate_audit_op() { printf install; }
 safe_gate_run_audit() { return 12; }
@@ -241,7 +305,7 @@ FIX
 export CAP_FIX="$tmp/cap-fix"
 . "$ROOT/tests/lib/safe-core.sh"
 # The uv scan reads its verdict from the sibling of the fixture auditor.
-safe_core_test_prepare "$ROOT" "$tmp/cap-fix/safe-core" || fail "build scan verdict reader"
+cp "$SAFE_TEST_CORE" "$tmp/cap-fix/safe-core" || fail "copy scan verdict reader"
 HA0_RUN="$(safe_test_layout "$ROOT" "$tmp/cap-fix/ha0")/safe-run"; export HA0_RUN   # safe-run of a layout of its own, never bin/ of the checkout
 python3 <<'PY' || exit 1
 import os, pathlib, pty, select, signal, time
@@ -430,7 +494,7 @@ chmod +x "$SAFE_TEST_AUDIT"
 safe_test_as_dispatcher "$tmp" "$SAFE_TEST_AUDIT"
 : >"$tmp/consent-env"; export CALLS="$tmp/calls" ENVLOG="$tmp/consent-env"
 safe_gate_operator_terminal() { return 0; }
-safe_install_confirm_socket_consent() { printf 'y\n' >>"$tmp/consent-answers"; return 0; }
+safe_gate_confirm_socket_consent() { printf 'y\n' >>"$tmp/consent-answers"; return 0; }
 safe_install_gate_log() { :; }
 rm -f "$tmp/calls"
 safe_install_audit_package fresh@1 npm || exit 1
@@ -439,9 +503,16 @@ safe_install_audit_package fresh@1 npm || exit 1
 [[ ! -e "$SAFE_ROOT_RUN_CONFIG/install-known.json" ]] || true
 # Declined consent proceeds without a re-run.
 : >"$tmp/consent-answers"; rm -f "$tmp/calls"
-safe_install_confirm_socket_consent() { printf 'n\n' >>"$tmp/consent-answers"; return 1; }
+safe_gate_confirm_socket_consent() { printf 'n\n' >>"$tmp/consent-answers"; return 1; }
 safe_install_audit_package fresh@1 npm || exit 1
 [[ "$(cat "$tmp/calls")" == 1 ]] || exit 1
+# Neither a lost answer nor an unsuccessful helper is a deliberate no.
+safe_gate_confirm_socket_consent() { return 2; }
+safe_gate_mark_installed() { touch "$tmp/unanswered-mark"; }
+rm -f "$tmp/calls"
+rc=0; ( safe_install_audit_package fresh@1 npm ) 2>"$tmp/unanswered.err" || rc=$?
+[[ $rc == 102 && $(cat "$tmp/calls") == 1 && ! -e "$tmp/unanswered-mark" ]] || exit 1
+grep -q 'could not confirm' "$tmp/unanswered.err" || exit 1
 # Non-TTY refuses 102 (refuse exits, so run it in a subshell).
 safe_gate_operator_terminal() { return 1; }
 rm -f "$tmp/calls"
@@ -550,6 +621,22 @@ safe_gate_check fresh@1.0.0 npm || exit 1
 rm -f "$tmp/gate-second"
 safe_gate_confirm_socket_consent() { printf 'n\n' >>"$tmp/consent-answers-g"; return 1; }
 safe_gate_check fresh@1.0.0 npm || exit 1
+(
+  safe_gate_confirm_socket_consent() { return 2; }
+  safe_gate_mark_installed() { touch "$tmp/unanswered-mark"; }
+  safe_gate_mise_apply_overlay() { :; }
+  for mode in wrapper mise; do
+    rm -f "$tmp/gate-second"
+    actual=0
+    if [[ $mode == mise ]]; then
+      safe_gate_mise_check_with_env '' fresh@1.0.0 npm 2>"$tmp/unanswered.err" || actual=$?
+    else
+      safe_gate_check fresh@1.0.0 npm 2>"$tmp/unanswered.err" || actual=$?
+    fi
+    [[ $actual == 102 && ! -e "$tmp/unanswered-mark" ]] || exit 1
+    grep -q 'could not confirm' "$tmp/unanswered.err" || exit 1
+  done
+) || exit 1
 # Deferred 13 reaches the mise parent unresolved.
 rm -f "$tmp/gate-second"
 actual=0

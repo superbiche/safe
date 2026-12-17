@@ -704,6 +704,14 @@ the same way (value vs switch, validated against `go help build`) and fails
 closed on an unrecognized flag before the run target, so a value flag like
 `-C dir` or `-mod mode` cannot hide a later `module@version`.
 
+The installed `safe-core` identifies targets for `go run`, `go install` and
+registry-based `cargo install`. It distinguishes separate flag values from
+package names and stops at the program in `go run`. The gate checks every
+returned word against the original arguments before auditing or delegating.
+A missing helper or unusable reply stops these routes with exit 100. Rerun
+`install.sh` to restore matching components. Local and Git-based Cargo
+delegation and the Cargo configuration refusal still precede target parsing.
+
 The per-tool flag tables (which flags select a package, take a value, or are
 switches) are validated against each tool's `--help` and are load-bearing:
 an unknown flag fails closed, but a *misclassified* known flag can bypass (a
@@ -798,6 +806,14 @@ SAFE_INSTALL_TIMEOUT_SECONDS=60 npm install example-package@1.2.3
 ```
 
 ### Operator command consent
+
+The sibling `safe-core` reads the operator's answer from the controlling
+terminal for fresh-release Socket consent, rate-limit command overrides,
+and the wrappers' pending and tolerated prompts. It checks terminal stdin
+and agent markers again. If the read fails or the reply cannot be confirmed,
+the gate stops with exit 102. Retry at an operator terminal. If the helper
+is missing or incompatible, run `install.sh` to restore it. A lost answer
+cannot authorize an install without a Socket score.
 
 A fresh npm/Python release inside the Socket window (default 7 days) is not
 scored automatically (2026-09-22 scope ruling): in the wrapper lane the audit

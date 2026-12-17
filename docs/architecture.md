@@ -18,6 +18,15 @@ runner invocations without changing their meaning. Direct binaries remain
 installed for compatibility and for scripts that intentionally call `safe-run`
 or `safe-audit`.
 
+The Bash entry point prepares the environment and locates its siblings.
+The installed Go dispatcher (`safe-core dispatch`) selects a fixed handler
+and how many leading words it consumes. Bash checks both against the
+invocation and hands the original remaining arguments and stdin to that
+handler. A malformed reply stops execution with exit 100. Help, version,
+status, doctor and explain keep their Bash routes for recovery. A checkout
+without a built core uses the same local routing table. Individual handlers
+can still require the core.
+
 ## Components
 
 `safe run` decides how package execution is allowed:
@@ -231,7 +240,8 @@ description to exactly one binder at a time: two binders inheriting the same
 description both pass the proof.
 
 During projection and the frozen check, `safe-core env-exec --env-fd <n>`
-reads and closes an anonymous pipe and replaces itself with the selected Node
+reads and closes an anonymous pipe, checks the supplied entry count,
+enters the selected working directory and replaces itself with the Node
 process using the supplied environment. The binder seals inherited descriptors
 for its child. `env-exec` closes the environment pipe and preserves the other
 inherited descriptors. The Node runner starts the selected

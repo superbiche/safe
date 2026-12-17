@@ -6396,29 +6396,31 @@ safe_gate_lane_emit_env() {
   printf '%s\0' "${SAFE_GATE_LANE_ENV[@]}"
 }
 
-# Runs the lane's npm in a directory with the one environment, without the lock
-# descriptor (a child must never keep the project lock alive).
-safe_gate_lane_npm_in() {
-  local dir="$1"
+# Close the lock before starting either the pipe producer or the runtime.
+# Only the number of entries travels in argv. Go checks the complete pipe
+# and enters the selected directory before replacing itself with the tool.
+safe_gate_lane_exec() {
+  local dir="$1" lock_fd="${SAFE_GATE_LANE_LOCKFD:-}"
   shift
   (
-    cd -- "${dir}" || exit 125
-    [[ ! "${SAFE_GATE_LANE_LOCKFD:-}" =~ ^[0-9]+$ ]] || eval "exec ${SAFE_GATE_LANE_LOCKFD}<&-"
-    exec "${SAFE_GATE_LANE_CORE:-${SAFE_DIR}/safe-core}" env-exec --env-fd 3 -- "${SAFE_GATE_LANE_NODE}" \
-      "${SAFE_GATE_LANE_SCRATCH}/lane-probe.cjs" "${SAFE_GATE_LANE_NPM_DIR}" npm-run "${SAFE_GATE_LANE_SCRATCH}/config.in" \
-      "${SAFE_GATE_LANE_NPM[@]}" "$@" 3< <(safe_gate_lane_emit_env)
+    if [[ $lock_fd =~ ^[0-9]+$ ]]; then exec {lock_fd}<&- || exit 125; fi
+    exec "${SAFE_GATE_LANE_CORE:-${SAFE_DIR}/safe-core}" env-exec --env-fd 3 \
+      --count "${#SAFE_GATE_LANE_ENV[@]}" --chdir "$dir" -- "$@" 3< <(safe_gate_lane_emit_env)
   )
 }
 
-# The selected node, same environment, same descriptor discipline.
+safe_gate_lane_npm_in() {
+  local dir="$1"
+  shift
+  safe_gate_lane_exec "$dir" "${SAFE_GATE_LANE_NODE}" \
+    "${SAFE_GATE_LANE_SCRATCH}/lane-probe.cjs" "${SAFE_GATE_LANE_NPM_DIR}" npm-run "${SAFE_GATE_LANE_SCRATCH}/config.in" \
+    "${SAFE_GATE_LANE_NPM[@]}" "$@"
+}
+
 safe_gate_lane_node_in() {
   local dir="$1"
   shift
-  (
-    cd -- "${dir}" || exit 125
-    [[ ! "${SAFE_GATE_LANE_LOCKFD:-}" =~ ^[0-9]+$ ]] || eval "exec ${SAFE_GATE_LANE_LOCKFD}<&-"
-    exec "${SAFE_GATE_LANE_CORE:-${SAFE_DIR}/safe-core}" env-exec --env-fd 3 -- "${SAFE_GATE_LANE_NODE}" "$@" 3< <(safe_gate_lane_emit_env)
-  )
+  safe_gate_lane_exec "$dir" "${SAFE_GATE_LANE_NODE}" "$@"
 }
 
 # Reused by the dedupe/prune lane's probes: with the lane's runtime armed they
@@ -6426,10 +6428,7 @@ safe_gate_lane_node_in() {
 # (real mise under npm's argv[0] when npm is a mise shim).
 safe_gate_npm_probe_run() {
   if safe_gate_lane_armed; then
-    (
-      [[ ! "${SAFE_GATE_LANE_LOCKFD:-}" =~ ^[0-9]+$ ]] || eval "exec ${SAFE_GATE_LANE_LOCKFD}<&-"
-      exec "${SAFE_GATE_LANE_CORE:-${SAFE_DIR}/safe-core}" env-exec --env-fd 3 -- "${SAFE_GATE_LANE_NPM[@]}" "$@" 3< <(safe_gate_lane_emit_env)
-    )
+    safe_gate_lane_exec . "${SAFE_GATE_LANE_NPM[@]}" "$@"
   else
     safe_gate_npm_delegate_run "$@"
   fi
@@ -8564,6 +8563,8 @@ safe_gate_project_lane_query() { # <decline text> <function> [args...]
   shift
   # the answer file is the lane's private scratch (set where the scratch exists) or /dev/null: never another path
   safe_gate_project_lane_ask "${lane_ask_out:-/dev/null}" "$@"
+  # A killed consent prompt did not answer no.
+  if [[ $1 == safe_gate_confirm_socket_consent ]] && (( lane_ask_rc > 1 )); then lane_ask_rc=2; fi
   safe_gate_project_lane_answer "${decline}"
 }
 
@@ -12174,12 +12175,34 @@ safe_gate_mirror_stderr() {
   exec 2> >(tee -a /dev/tty >&2 2>/dev/null)
 }
 
+# Status 1 must mean an actual negative answer. On a fresh release it
+# authorizes proceeding without a Socket score. No failure can stand in for it.
+safe_gate_confirm() {
+  local kind="$1" package="$2" core="${SAFE_DIR:-}/safe-core" rc=0
+  local -a reply=()
+  [[ ${SAFE_DIR:-} == /* && -f $core && -x $core ]] || return 2
+  mapfile -d '' -t reply < <(
+    "$core" gate-confirm "$kind" <&0 3< <(printf '%s\0end\0' "$package") || rc=$?
+    printf 'rc=%s\0' "$rc"
+  ) || return 2
+  (( ${#reply[@]} == 6 )) &&
+    [[ ${reply[0]} == gate-confirm/1 && ${reply[1]} == "$kind" && ${reply[2]} == "$package" &&
+       ${reply[4]} == end && ${reply[5]} == rc=0 ]] || return 2
+  case ${reply[3]} in
+    yes) return 0 ;;
+    no) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+safe_gate_unanswered() {
+  safe_gate_err "safe: BLOCKED $2 install of $1 — could not confirm the operator's answer; retry at an interactive terminal or rerun install.sh to restore safe-core; details: safe explain"
+  safe_gate_audit_log "$2" "$1" REFUSED_CONFIRMATION_UNAVAILABLE
+  return 102
+}
+
 safe_gate_confirm_socket_command() {
-  local reply
-  safe_gate_tty_printf '%s\n' "safe: Socket is rate-limited. Approval covers missing Socket scores for this install command only; other security checks remain active."
-  safe_gate_tty_printf 'safe: continue this install without Socket scores? [y/N] '
-  IFS= read -r reply </dev/tty || return 2
-  case "$reply" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
+  safe_gate_confirm rate-limit ''
 }
 
 safe_gate_confirm_infra() {
@@ -12469,7 +12492,12 @@ safe_gate_accept_socket_rate_limit() {
     return 102
   fi
   if [[ "${SAFE_GATE_SOCKET_COMMAND_CONSENT:-0}" != 1 ]]; then
-    if ! safe_gate_confirm_socket_command; then
+    local socket_answer_status=0
+    safe_gate_confirm_socket_command || socket_answer_status=$?
+    if (( socket_answer_status > 1 )); then
+      safe_gate_unanswered "$package" "$ecosystem"
+      return 102
+    elif (( socket_answer_status == 1 )); then
       safe_gate_err "safe: BLOCKED ${ecosystem} install of ${package} — Socket is rate-limited and you declined this command's override; wait and retry; details: safe explain"
       return 100
     fi
@@ -12487,42 +12515,21 @@ safe_gate_accept_socket_rate_limit() {
 # confirmation. Reads /dev/tty, never stdin, reached only after
 # safe_gate_operator_terminal — --yes can never satisfy it.
 safe_gate_confirm_socket_consent() {
-  local package="$1"
-  local reply
-  safe_gate_tty_printf '%s\n' "safe: ${package} resolves to a fresh (or unknown-age) release inside the Socket window — no behavioral evidence yet."
-  safe_gate_tty_printf 'safe: run the Socket behavioral check now? [Y/n] '
-  if ! IFS= read -r reply </dev/tty; then
-    return 2
-  fi
-  [[ "$reply" != "n" && "$reply" != "N" && "$reply" != "no" && "$reply" != "NO" ]]
+  safe_gate_confirm socket "$1"
 }
 
 # Pending-Socket-score confirm (operator direction 2026-09-22): the install is
 # GO but not all-green; the operator confirms it knowingly. Reads /dev/tty,
 # never stdin, reached only after safe_gate_operator_terminal.
 safe_gate_confirm_pending() {
-  local package="$1"
-  local reply
-  safe_gate_tty_printf '%s\n' "safe: ${package} resolves to a fresh release whose Socket score is still pending — this install is not all-green."
-  safe_gate_tty_printf 'safe: install now anyway? [y/N] '
-  if ! IFS= read -r reply </dev/tty; then
-    return 2
-  fi
-  [[ "$reply" == "y" || "$reply" == "Y" || "$reply" == "yes" || "$reply" == "YES" ]]
+  safe_gate_confirm pending "$1"
 }
 
 # Tolerated/host-allowed WARN confirm (operator direction 2026-09-22): the
 # pass is a deliberate grant, not an all-green check — the prompt must name
 # THAT risk, never a pending Socket score (r2 review MAJOR).
 safe_gate_confirm_tolerated() {
-  local package="$1"
-  local reply
-  safe_gate_tty_printf '%s\n' "safe: ${package}'s WARN passes via host-allow/tolerate — a deliberate grant, not an all-green check."
-  safe_gate_tty_printf 'safe: install now anyway? [y/N] '
-  if ! IFS= read -r reply </dev/tty; then
-    return 1
-  fi
-  [[ "$reply" == "y" || "$reply" == "Y" || "$reply" == "yes" || "$reply" == "YES" ]]
+  safe_gate_confirm tolerated "$1"
 }
 
 # Private-registry lane outcomes (safe audit gate exits 18/19). 18 is the
@@ -12797,6 +12804,9 @@ safe_gate_check() {
           safe_gate_socket_recheck "$package" "$ecosystem" "$result_out" \
             safe_gate_check "${package}" "${ecosystem}" "${3:-}"
         return $?
+      elif (( $? != 1 )); then
+        safe_gate_unanswered "$package" "$ecosystem"
+        return 102
       fi
       safe_gate_err "safe: ${package} — Socket check declined for this install; proceeding on advisories, blocklist and release age."
       safe_gate_audit_log "${ecosystem}" "${package}" "SOCKET_CONSENT_DECLINED"
@@ -12819,6 +12829,9 @@ safe_gate_check() {
         safe_gate_audit_log "${ecosystem}" "${package}" "PENDING_SOCKET_TTY_OVERRIDE"
         safe_gate_mark_installed "${package}" "${ecosystem}" "${result_out}" GO_PENDING_CONFIRMED
         return 0
+      elif (( $? != 1 )); then
+        safe_gate_unanswered "$package" "$ecosystem"
+        return 102
       fi
       safe_gate_err "safe: BLOCKED ${ecosystem} install of ${package} — Socket score pending and you declined; retry once the scan completes; details: safe explain"
       safe_gate_audit_log "${ecosystem}" "${package}" "REFUSED_PENDING_DECLINED"
@@ -12839,6 +12852,9 @@ safe_gate_check() {
         safe_gate_audit_log "${ecosystem}" "${package}" "TOLERATED_WARN_TTY_OVERRIDE"
         safe_gate_mark_installed "$package" "$ecosystem" "$result_out" TOLERATED_WARN_TTY_OVERRIDE
         return 0
+      elif (( $? != 1 )); then
+        safe_gate_unanswered "$package" "$ecosystem"
+        return 102
       fi
       safe_gate_err "safe: BLOCKED ${ecosystem} install of ${package} — tolerated WARN and you declined; details: safe explain"
       safe_gate_audit_log "${ecosystem}" "${package}" "REFUSED_TOLERATED_DECLINED"
@@ -13020,97 +13036,115 @@ safe_gate_yarn_packages() {
   safe_gate_npm_like_packages "$@"
 }
 
-safe_gate_cargo_packages() {
-  local -a packages=()
-  local arg
-  local skip_next=0
-  local capture_version=0
-  local crate_version=""
-
-  for arg in "$@"; do
-    if (( capture_version )); then
-      crate_version="${arg}"
-      capture_version=0
-      continue
+# Go owns option arity. Bind one role to each original word before any
+# audit or delegation. Never interpret a reply as a command or a spec.
+safe_gate_target_roles() {
+  local mode=$1
+  local -n _roles=$2
+  shift 2
+  local core="${SAFE_DIR:-}/safe-core" rc=0 word role next='' i=2
+  local -a frame=()
+  [[ ${SAFE_DIR:-} == /* && -f $core && -x $core ]] || return 1
+  mapfile -d '' -t frame < <(
+    printf '%s\0' "$@" end | "$core" gate-targets "$mode" 2>/dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  (( ${#frame[@]} == 2 * $# + 4 )) &&
+    [[ ${frame[0]} == gate-targets/1 && ${frame[1]} == "$mode" &&
+       ${frame[-2]} == end && ${frame[-1]} == rc=0 ]] || return 1
+  _roles=()
+  for word in "$@"; do
+    role=${frame[i]}
+    [[ ${frame[i+1]} == "$word" ]] || return 1
+    i=$((i + 2))
+    if [[ -n $next ]]; then
+      [[ $role == "$next" ]] || return 1
+      if [[ $next != rest ]]; then next=''; fi
+    else
+      case $role in
+        flag|option)
+          # Check both directions. Consuming a switch's next word can
+          # hide a package. Exposing a flag value can hide the go run target.
+          local expected=flag
+          [[ $word == -* ]] || return 1
+          case $mode in
+            cargo-install)
+              case $word in
+                --version|--vers|--version=*|--vers=*) return 1 ;;
+                --index|--registry|--root|--target|--features|--bin|--example) expected=option ;;
+              esac ;;
+            go-install|go-run)
+              case $word in
+                -tags|-modfile|-overlay|-p|-gcflags|-ldflags|-asmflags|-buildmode|-compiler|-gccgoflags) expected=option ;;
+                -C|-covermode|-coverpkg|-installsuffix|-mod|-pgo|-pkgdir|-toolexec|-exec)
+                  if [[ $mode == go-run ]]; then expected=option; fi ;;
+                --|-*=*|-a|-n|-race|-msan|-asan|-cover|-v|-work|-x|-i|-linkshared|-modcacherw|-trimpath|-buildvcs|-json) ;;
+                *) [[ $mode != go-run ]] || return 1 ;;
+              esac ;;
+          esac
+          [[ $role == "$expected" ]] || return 1
+          if [[ $role == option ]]; then next=value; fi ;;
+        version-option)
+          [[ $mode == cargo-install && ( $word == --version || $word == --vers ) ]] || return 1
+          next=version ;;
+        version-inline) [[ $mode == cargo-install && ( $word == --version=* || $word == --vers=* ) ]] || return 1 ;;
+        package|local)
+          [[ $word != -* ]] || return 1
+          local expected=package
+          case $mode in
+            go-install)
+              if [[ $word == . || $word == ./* || $word == ../* || $word == /* ]]; then expected=local; fi ;;
+            go-run)
+              if [[ $word != *@* || $word == .* || $word == /* ]]; then expected=local; fi ;;
+          esac
+          [[ $role == "$expected" ]] || return 1
+          if [[ $mode == go-run || $role == local ]]; then next=rest; fi ;;
+        bad) [[ $mode == go-run && $word == -* ]] || return 1; next=rest ;;
+        *) return 1 ;;
+      esac
     fi
-    if (( skip_next )); then
-      skip_next=0
-      continue
-    fi
-
-    case "${arg}" in
-      --version|--vers)
-        # `cargo install <crate> --version <v>` pins the crate; dropping the
-        # value would audit the bare name (PR#29 review finding 7).
-        capture_version=1
-        continue
-        ;;
-      --version=*|--vers=*)
-        crate_version="${arg#*=}"
-        continue
-        ;;
-      --index|--registry|--root|--target|--features|--bin|--example)
-        skip_next=1
-        continue
-        ;;
-      --index=*|--registry=*|--root=*|--target=*|--features=*|--bin=*|--example=*)
-        continue
-        ;;
-      --locked|--offline|--quiet|--debug|--force|-f|--list|--no-track|--all-features|--no-default-features)
-        continue
-        ;;
-      -*)
-        continue
-        ;;
-      *)
-        packages+=("${arg}")
-        ;;
-    esac
+    _roles+=("$role")
   done
-
-  if [[ -n "${crate_version}" && ${#packages[@]} -gt 0 ]]; then
-    local -a versioned=()
-    for arg in "${packages[@]}"; do
-      versioned+=("${arg}@${crate_version}")
-    done
-    packages=("${versioned[@]}")
-  fi
-
-  safe_gate_print_list "${packages[@]}"
 }
 
-safe_gate_go_packages() {
-  local -a packages=()
-  local arg
-  local skip_next=0
-
-  for arg in "$@"; do
-    if (( skip_next )); then
-      skip_next=0
-      continue
+safe_gate_targets() {
+  local mode=$1
+  local -n _packages=$2 _private=$3
+  shift 3
+  local -a roles=()
+  local i=0 word version='' spec any=0
+  if ! safe_gate_target_roles "$mode" roles "$@"; then
+    safe_gate_err "safe: BLOCKED ${mode/-/ } — cannot read package targets from safe-core; re-run install.sh and retry; details: safe explain"
+    return 100
+  fi
+  _packages=()
+  _private=0
+  for word in "$@"; do
+    # Keep the existing private-origin check for unversioned install
+    # operands, including separate build flag values.
+    if [[ $mode == go-install && $word != -* ]]; then
+      any=1
+      if [[ $word != *@* ]]; then _private=1; fi
     fi
-
-    case "${arg}" in
-      .|./*|../*|/*)
-        return 1
-        ;;
-      -tags|-modfile|-overlay|-p|-gcflags|-ldflags|-asmflags|-buildmode|-compiler|-gccgoflags)
-        skip_next=1
-        continue
-        ;;
-      -tags=*|-modfile=*|-overlay=*|-p=*|-gcflags=*|-ldflags=*|-asmflags=*|-buildmode=*|-compiler=*|-gccgoflags=*)
-        continue
-        ;;
-      -*)
-        continue
-        ;;
-      *)
-        packages+=("$(safe_gate_go_spec "${arg}")")
-        ;;
+    case ${roles[i]} in
+      local) _private=1; _packages=(); return 0 ;;
+      bad)
+        safe_gate_err "safe: BLOCKED go run — cannot identify the run target past unrecognized flag '${word}'; to allow: rewrite it as '${word}=<value>', then retry; details: safe explain"
+        return 100 ;;
+      version) version=$word ;;
+      version-inline) version=${word#*=} ;;
+      package)
+        spec=$word
+        if [[ $mode != cargo-install ]]; then spec=$(safe_gate_go_spec "$word"); fi
+        if [[ -n $spec || $mode == go-run ]]; then _packages+=("$spec"); fi ;;
     esac
+    i=$((i + 1))
   done
-
-  safe_gate_print_list "${packages[@]}"
+  if [[ $mode == go-run && ${#_packages[@]} == 0 || $mode == go-install && $any == 0 ]]; then _private=1; fi
+  if [[ -n $version ]]; then
+    for i in "${!_packages[@]}"; do _packages[i]+="@$version"; done
+  fi
+  return 0
 }
 
 safe_gate_composer_packages() {
@@ -14841,7 +14875,8 @@ safe_gate_cargo() {
     return 100
   fi
 
-  safe_gate_collect packages "$(safe_gate_cargo_packages "${@:subidx+1}")"
+  local private=0
+  safe_gate_targets cargo-install packages private "${@:subidx+1}" || return $?
   if (( ${#packages[@]} > 0 )); then
     safe_gate_check_many cargo "${packages[@]}" || return $?
   fi
@@ -14931,56 +14966,9 @@ safe_gate_go() {
   local subidx=$SAFE_GATE_SUBCMD_IDX
   local second="${@:subidx+1:1}"
   local -a packages=()
-  local extractor_out extractor_rc
+  local private=0
 
-  if [[ "${subcommand}" == "run" ]]; then
-    # `go run <module>@<version>` fetches and executes a remote module; local
-    # package paths pass through unaudited. Build flags precede the target and
-    # some take a space-form value — a value flag NOT skipped would let its
-    # value become the "target" and hide a later module@version. So we
-    # classify go build flags (value vs boolean) and FAIL CLOSED on an
-    # unrecognized dash flag before the target rather than assume no value.
-    # Lists validated against `go help build`; =form values are unambiguous.
-    local run_arg run_target="" run_skip_next=0
-    local go_val='-C|-p|-asmflags|-buildmode|-compiler|-covermode|-coverpkg|-gccgoflags|-gcflags|-installsuffix|-ldflags|-mod|-modfile|-overlay|-pgo|-pkgdir|-tags|-toolexec|-exec'
-    local go_bool='-a|-n|-race|-msan|-asan|-cover|-v|-work|-x|-i|-linkshared|-modcacherw|-trimpath|-buildvcs|-json'
-    for run_arg in "${@:subidx+1}"; do
-      if (( run_skip_next )); then
-        run_skip_next=0
-        continue
-      fi
-      if [[ "${run_arg}" == "--" ]]; then
-        continue
-      fi
-      if [[ "${run_arg}" == -*=* ]]; then
-        # Attached =value is unambiguous.
-        continue
-      fi
-      case "${run_arg}" in
-        -*)
-          if safe_gate_alt_match "${run_arg}" "${go_val}"; then
-            run_skip_next=1
-          elif safe_gate_alt_match "${run_arg}" "${go_bool}"; then
-            :
-          else
-            safe_gate_err "safe: BLOCKED go run — cannot identify the run target past unrecognized flag '${run_arg}'; to allow: rewrite it as '${run_arg}=<value>', then retry; details: safe explain"
-            return 100
-          fi
-          ;;
-        *) run_target="${run_arg}"; break ;;
-      esac
-    done
-    if [[ -n "${run_target}" && "${run_target}" == *@* && "${run_target}" != .* && "${run_target}" != /* ]]; then
-      safe_gate_check_many go "$(safe_gate_go_spec "${run_target}")" || return $?
-    else
-      # A local run builds the current module: its requirements download
-      # like a build's.
-      safe_gate_private_go "$@" || return $?
-    fi
-    safe_gate_exec_real go "$@"
-  fi
-
-  if [[ "${subcommand}" != "install" ]]; then
+  if [[ $subcommand != install && $subcommand != run ]]; then
     if [[ "${subcommand}" == "build" || "${subcommand}" == "test" ]]; then
       # The private lane follows go -C itself, so it runs whatever the cwd.
       safe_gate_private_go "$@" || return $?
@@ -15006,28 +14994,13 @@ safe_gate_go() {
     fi
 
     safe_gate_exec_real go "$@"
+    return $?
   fi
 
-  extractor_out="$(safe_gate_go_packages "${@:subidx+1}")"
-  extractor_rc=$?
-  # A local or in-module install (a target without @version) builds the
-  # current module's requirements.
-  local install_arg install_local=0 install_targets=0
-  (( extractor_rc != 0 )) && install_local=1
-  for install_arg in "${@:subidx+1}"; do
-    [[ "${install_arg}" == -* ]] && continue
-    install_targets=1
-    [[ "${install_arg}" == *@* ]] || install_local=1
-  done
-  (( install_targets )) || install_local=1
-  if (( install_local )); then
+  safe_gate_targets "go-$subcommand" packages private "${@:subidx+1}" || return $?
+  if (( private )); then
     safe_gate_private_go "$@" || return $?
   fi
-  if (( extractor_rc != 0 )); then
-    safe_gate_exec_real go "$@"
-  fi
-  safe_gate_collect packages "${extractor_out}"
-
   if (( ${#packages[@]} > 0 )); then
     safe_gate_check_many go "${packages[@]}" || return $?
   fi
@@ -15714,6 +15687,9 @@ safe_gate_mise_check_with_env() {
       safe_gate_audit_log "${eco}" "${pkg}" "TOLERATED_WARN_TTY_OVERRIDE"
       safe_gate_mark_installed "$pkg" "$eco" "${SAFE_GATE_RESULT_OUT:-}" TOLERATED_WARN_TTY_OVERRIDE
       return 0
+    elif (( $? != 1 )); then
+      safe_gate_unanswered "$pkg" "$eco"
+      return 102
     fi
     safe_gate_err "safe: BLOCKED mise install of ${pkg} — tolerated WARN and you declined; details: safe explain"
     safe_gate_audit_log "${eco}" "${pkg}" "REFUSED_TOLERATED_DECLINED"
@@ -15730,6 +15706,9 @@ safe_gate_mise_check_with_env() {
       safe_gate_audit_log "${eco}" "${pkg}" "PENDING_SOCKET_TTY_OVERRIDE"
       safe_gate_mark_installed "${pkg}" "${eco}" "${SAFE_GATE_RESULT_OUT:-}" GO_PENDING_CONFIRMED
       return 0
+    elif (( $? != 1 )); then
+      safe_gate_unanswered "$pkg" "$eco"
+      return 102
     fi
     safe_gate_err "safe: BLOCKED mise install of ${pkg} — Socket score pending and you declined; retry once the scan completes; details: safe explain"
     safe_gate_audit_log "${eco}" "${pkg}" "REFUSED_PENDING_DECLINED"
@@ -15755,6 +15734,9 @@ safe_gate_mise_check_with_env() {
         safe_gate_socket_recheck "$pkg" "$eco" "${SAFE_GATE_RESULT_OUT:-}" \
           safe_gate_mise_check_with_env "$overlay" "$pkg" "$eco" "$installer"
       return $?
+    elif (( $? != 1 )); then
+      safe_gate_unanswered "$pkg" "$eco"
+      return 102
     fi
     safe_gate_err "safe: ${pkg} — Socket check declined for this install; proceeding on advisories, blocklist and release age."
     safe_gate_audit_log "${eco}" "${pkg}" "SOCKET_CONSENT_DECLINED"

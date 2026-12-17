@@ -57,8 +57,9 @@ func parseEnv(raw []byte) ([]string, error) {
 }
 
 func envExec(args []string, stderr io.Writer) int {
-	if len(args) < 4 || args[0] != "--env-fd" || args[2] != "--" || !filepath.IsAbs(args[3]) {
-		fmt.Fprintln(stderr, "safe-core: usage: safe-core env-exec --env-fd <n> -- <absolute-command> [<arg>...]")
+	const usage = "safe-core: usage: safe-core env-exec --env-fd <n> [--count <entries> --chdir <dir>] -- <absolute-command> [<arg>...]"
+	if len(args) < 4 || args[0] != "--env-fd" {
+		fmt.Fprintln(stderr, usage)
 		return 2
 	}
 	fd, ok := parseEnvFD(args[1])
@@ -66,12 +67,43 @@ func envExec(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "safe-core: env-exec: invalid environment descriptor")
 		return 2
 	}
+	args = args[2:]
+	want, dir := -1, ""
+	if args[0] == "--count" {
+		if len(args) < 6 || args[2] != "--chdir" || args[3] == "" {
+			fmt.Fprintln(stderr, usage)
+			return 2
+		}
+		n, err := strconv.Atoi(args[1])
+		if err != nil || n <= 0 {
+			fmt.Fprintln(stderr, usage)
+			return 2
+		}
+		want, dir, args = n, args[3], args[4:]
+	}
+	if args[0] != "--" || !filepath.IsAbs(args[1]) {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
 	env, err := readEnvFD(fd)
 	if err != nil {
 		fmt.Fprintln(stderr, "safe-core: env-exec:", err)
 		return 125
 	}
-	if err := syscall.Exec(args[3], args[3:], env); err != nil {
+	// A producer may fail at a field boundary and leave a valid prefix.
+	// The lane always supplies at least PATH. Check completeness before
+	// changing directory or starting a runtime.
+	if want != -1 && len(env) != want {
+		fmt.Fprintln(stderr, "safe-core: env-exec: unexpected environment size")
+		return 125
+	}
+	if dir != "" && dir != "." {
+		if err := os.Chdir(dir); err != nil {
+			fmt.Fprintln(stderr, "safe-core: env-exec: cannot enter working directory")
+			return 125
+		}
+	}
+	if err := syscall.Exec(args[1], args[1:], env); err != nil {
 		fmt.Fprintln(stderr, "safe-core: env-exec:", err)
 	}
 	return 125

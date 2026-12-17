@@ -38,7 +38,7 @@ cd "${ROOT}" || exit 1
 # Formatting is part of the belt: unformatted Go landed once (1.47.0) because
 # nothing checked, and stayed on main for two weeks. gofmt -l prints offenders
 # and says nothing when clean; the tracked-dir list keeps it off fixtures.
-unformatted=$(gofmt -l cmd internal)
+unformatted=$(gofmt -l cmd internal docs/contract tests/go)
 if [[ -n "${unformatted}" ]]; then
   printf 'FAIL: gofmt drift in:\n%s\n' "${unformatted}" >&2
   exit 1
@@ -48,11 +48,15 @@ fi
 "$GO" test ./...
 
 # Every platform the repository has files for must still build safe-core: the standing decision's terminal detection once used a
-# Linux-only constant in an untagged file, and darwin stopped building without anything saying so. The binary is discarded.
+# Linux-only constant in an untagged file, and darwin stopped building without anything saying so.
+# Check the actual Linux executables for dynamic linkage, even on a different architecture.
 for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
-  if ! GOOS="${target%/*}" GOARCH="${target#*/}" "$GO" build -o /dev/null ./cmd/safe-core; then
+  output=/dev/null
+  if [[ $target == linux/* ]]; then output="$SAFE_TEST_ROOT/core-${target#*/}"; fi
+  if ! CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" "$GO" build -o "$output" ./cmd/safe-core; then
     printf 'FAIL: safe-core does not build for %s\n' "${target}" >&2
     exit 1
   fi
 done
+"$GO" run ./tests/go "$SAFE_TEST_ROOT/core-amd64" "$SAFE_TEST_ROOT/core-arm64"
 printf 'go: gofmt, vet and tests passed\n'

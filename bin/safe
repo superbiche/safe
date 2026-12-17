@@ -577,6 +577,22 @@ cmd_explain() {
       "$SAFE_DIR" >&2
     return 1
   fi
+  # Only a core built with these exact contract bytes may render them.
+  # Keep the jq repair path available with a missing or mismatched core.
+  if [[ -f $contract && -x $CORE_EXE ]]; then
+    local mode=text rc=0
+    local -a reply=() flags=()
+    if (( json )); then mode=json; flags=(--json); fi
+    mapfile -d '' -t reply < <(
+      "$CORE_EXE" explain --match "${flags[@]}" 2>/dev/null <"$contract" || rc=$?
+      printf 'rc=%s\0' "$rc"
+    )
+    if (( ${#reply[@]} == 5 )) && [[ ${reply[0]} == explain/1 && ${reply[1]} == "$mode" &&
+        -n ${reply[2]} && ${reply[3]} == end && ${reply[4]} == rc=0 ]]; then
+      printf '%s' "${reply[2]}"
+      return 0
+    fi
+  fi
   if ! jq -e . >/dev/null 2>&1 < "$contract"; then
     printf 'safe: agent contract at %s is not readable JSON; repair the install — safe doctor\n' "$contract" >&2
     return 1
@@ -3603,7 +3619,15 @@ safe_install_audit_package() {
         return 0
       fi
       if [[ "${SAFE_GATE_SOCKET_COMMAND_CONSENT:-0}" != 1 ]]; then
-        safe_gate_confirm_socket_command || refuse 100 "BLOCKED ${ecosystem} install of ${package} — Socket is rate-limited and you declined this command's override; wait and retry; details: safe explain"
+        local socket_answer_status=0
+        safe_gate_confirm_socket_command || socket_answer_status=$?
+        if (( socket_answer_status > 1 )); then
+          safe_install_gate_log "$ecosystem" "$package" REFUSED_CONFIRMATION_UNAVAILABLE
+          [[ -z "$result_out" ]] || rm -f -- "$result_out"
+          refuse 102 "BLOCKED ${ecosystem} install of ${package} — could not confirm the operator's answer; retry at an interactive terminal or rerun install.sh to restore safe-core; details: safe explain"
+        elif (( socket_answer_status == 1 )); then
+          refuse 100 "BLOCKED ${ecosystem} install of ${package} — Socket is rate-limited and you declined this command's override; wait and retry; details: safe explain"
+        fi
         SAFE_GATE_SOCKET_COMMAND_CONSENT=1
       fi
       err "${package} — missing Socket score accepted for this command (rate limit)."
@@ -3677,12 +3701,16 @@ safe_install_audit_package() {
         safe_install_gate_log "$ecosystem" "$package" "REFUSED_CONSENT_CHANNEL"
         refuse 100 "BLOCKED ${ecosystem} install of ${package} — the consent re-check still asks for consent (consent channel broken); rerun install.sh or run safe doctor; details: safe explain"
       fi
-      if safe_install_confirm_socket_consent "$package"; then
+      if safe_gate_confirm_socket_consent "$package"; then
         safe_install_gate_log "$ecosystem" "$package" "SOCKET_CONSENT_GRANTED"
         SAFE_INSTALL_CONSENT_RECURSION=1 SAFE_GATE_SOCKET_CONSENT_GIVEN=1 \
           safe_gate_socket_recheck "$package" "$ecosystem" "$result_out" \
             safe_install_audit_package "$package" "$ecosystem"
         return $?
+      elif (( $? != 1 )); then
+        safe_install_gate_log "$ecosystem" "$package" REFUSED_CONFIRMATION_UNAVAILABLE
+        [[ -z "$result_out" ]] || rm -f -- "$result_out"
+        refuse 102 "BLOCKED ${ecosystem} install of ${package} — could not confirm the operator's answer; retry at an interactive terminal or rerun install.sh to restore safe-core; details: safe explain"
       fi
       safe_install_gate_log "$ecosystem" "$package" "SOCKET_CONSENT_DECLINED"
       safe_gate_mark_installed "$package" "$ecosystem" "$result_out" GO_SOCKET_DECLINED
@@ -3856,25 +3884,6 @@ safe_install_confirm_infra() {
   fi
 
   [[ "$reply" == "y" || "$reply" == "Y" || "$reply" == "yes" || "$reply" == "YES" ]]
-}
-
-# Fresh-release Socket consent (operator ruling 2026-09-22): safe does not
-# spend a Socket call on a fresh release without the operator's say-so. The
-# audit is otherwise GO; default Y — pressing Enter runs the check, "n"
-# proceeds on advisories/blocklist/release-age alone. Reads /dev/tty, never
-# stdin, reached only after the caller confirmed an operator terminal —
-# --yes can never satisfy it (no silent auto-pass).
-safe_install_confirm_socket_consent() {
-  local package="$1"
-  local reply
-
-  safe_gate_tty_printf 'safe: %s resolves to a fresh (or unknown-age) release inside the Socket window — no behavioral evidence yet.\n' "$package"
-  safe_gate_tty_printf 'safe: run the Socket behavioral check now? [Y/n] '
-  if ! IFS= read -r reply </dev/tty; then
-    return 1
-  fi
-
-  [[ "$reply" != "n" && "$reply" != "N" && "$reply" != "no" && "$reply" != "NO" ]]
 }
 
 # Sandbox fallback after a Socket failure (operator ruling 2026-09-22):
@@ -5238,35 +5247,69 @@ cmd_install() {
   fi
 }
 
-argv0="$(basename "$0")"
-if [[ "$argv0" == safe-* && "$argv0" != "safe-run" && "$argv0" != "safe-audit" ]]; then
-  safe_exec_runner -a "$argv0" "$RUN_EXE" "$@"
-fi
-
-case "${1:-}" in
-  run)      shift; safe_exec_runner "$RUN_EXE" "$@" ;;
-  audit)
-    shift
-    if [[ "${1:-}" == "help" ]]; then
-      safe_exec "$AUDIT_EXE" --help
+# The checkout can lack a compiled sibling. Keep a small independent route
+# check so a broken reply can neither select another handler nor eat a word.
+safe_dispatch() {
+  local name="$1" verb="${2:-}" topic="" expected skip=0 rc=0
+  local -a reply=()
+  shift
+  if [[ $name == safe-* && $name != safe-run && $name != safe-audit ]]; then
+    expected=alias
+  else
+    case $verb in
+      run|gate|install|vendor|status|setup|doctor|explain|report-fp) expected=$verb; skip=1 ;;
+      audit)
+        if [[ ${2:-} == help ]]; then expected=audit-help; topic=help; skip=2
+        else expected=audit; skip=1; fi ;;
+      release)
+        if [[ ${2:-} == follow ]]; then expected=release-follow; topic=follow; skip=2
+        else expected=release-usage; skip=1; fi ;;
+      version|--version|-v) expected=version ;;
+      help|-h|--help|"") expected=help ;;
+      *) expected=implicit ;;
+    esac
+  fi
+  local route=$expected
+  if [[ -x $CORE_EXE ]]; then
+    mapfile -d '' -t reply < <(
+      printf '%s\0' "$name" "$verb" "$topic" end | "$CORE_EXE" dispatch 2>/dev/null || rc=$?
+      printf 'rc=%s\0' "$rc"
+    )
+    if (( ${#reply[@]} == 5 )) && [[ ${reply[0]} == dispatch/1 && ${reply[1]} == "$expected" &&
+        ${reply[2]} == "$skip" && ${reply[3]} == end && ${reply[4]} == rc=0 ]]; then
+      route=${reply[1]}
+      skip=${reply[2]}
+    else
+      # Repair and diagnostic commands must still be reachable on skew.
+      case $expected in
+        help|version|status|doctor|explain) ;;
+        *) refuse 100 "BLOCKED — safe-core dispatcher unusable; re-run install.sh from a release checkout at your terminal; details: safe explain" ;;
+      esac
     fi
-    safe_exec "$AUDIT_EXE" "$@"
-    ;;
-  gate)     shift; cmd_gate "$@" ;;
-  install)  shift; cmd_install "$@" ;;
-  release)
-    shift
-    [[ "${1:-}" == follow ]] || die "usage: safe release follow [--dry-run] [--checkout <dir>]"
-    shift
-    cmd_release_follow "$@"
-    ;;
-  vendor)   shift; cmd_vendor "$@" ;;
-  status)   shift; cmd_status "$@" ;;
-  setup)    shift; safe_exec "$AUDIT_EXE" setup "$@" ;;
-  doctor)   shift; cmd_doctor "$@" ;;
-  explain)  shift; cmd_explain "$@" ;;
-  report-fp) shift; cmd_report_fp "$@" ;;
-  version|--version|-v) cmd_version ;;
-  help|-h|--help|"") show_usage ;;
-  *)        safe_exec_runner "$RUN_EXE" "$@" ;;
+  fi
+  SAFE_DISPATCH_ROUTE=$route
+  SAFE_DISPATCH_SKIP=$skip
+}
+
+argv0="$(basename "$0")"
+safe_dispatch "$argv0" "$@"
+shift "$SAFE_DISPATCH_SKIP"
+case $SAFE_DISPATCH_ROUTE in
+  alias) safe_exec_runner -a "$argv0" "$RUN_EXE" "$@" ;;
+  run|implicit) safe_exec_runner "$RUN_EXE" "$@" ;;
+  audit-help) safe_exec "$AUDIT_EXE" --help ;;
+  audit) safe_exec "$AUDIT_EXE" "$@" ;;
+  gate) cmd_gate "$@" ;;
+  install) cmd_install "$@" ;;
+  release-usage) die "usage: safe release follow [--dry-run] [--checkout <dir>]" ;;
+  release-follow) cmd_release_follow "$@" ;;
+  vendor) cmd_vendor "$@" ;;
+  status) cmd_status "$@" ;;
+  setup) safe_exec "$AUDIT_EXE" setup "$@" ;;
+  doctor) cmd_doctor "$@" ;;
+  explain) cmd_explain "$@" ;;
+  report-fp) cmd_report_fp "$@" ;;
+  version) cmd_version ;;
+  help) show_usage ;;
+  *) refuse 100 "BLOCKED — unknown safe command route; re-run install.sh from a release checkout at your terminal; details: safe explain" ;;
 esac

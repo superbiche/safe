@@ -1,0 +1,35 @@
+// Command checkstatic checks the Linux release binaries without executing
+// them. This also covers architectures other than the test host's.
+package main
+
+import (
+	"debug/elf"
+	"fmt"
+	"os"
+)
+
+func main() {
+	for _, path := range os.Args[1:] {
+		if err := check(path); err != nil {
+			fmt.Fprintf(os.Stderr, "checkstatic: %s: %v\n", path, err)
+			os.Exit(1)
+		}
+	}
+}
+
+func check(path string) error {
+	f, err := elf.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if f.Type != elf.ET_EXEC || f.Entry == 0 {
+		return fmt.Errorf("expected static executable")
+	}
+	for _, p := range f.Progs {
+		if p.Type == elf.PT_INTERP || p.Type == elf.PT_DYNAMIC {
+			return fmt.Errorf("unexpected program header %s", p.Type)
+		}
+	}
+	return nil
+}

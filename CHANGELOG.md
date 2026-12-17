@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A single `safe-core` executable can now show the agent contract with `safe-core explain` or `safe-core explain --json`, even when Bash, jq or the rest of the install is unavailable. `safe explain` still honors the document beside the dispatcher.
+
+- The installed `safe` dispatcher selects top-level commands in Go. A mismatched reply stops the command before entering a handler. Help, version, status, doctor and explain remain reachable for repair.
+
+- The Go launcher now enters the npm project lane's working directories and refuses incomplete environments before starting a probe, projection or frozen check.
+
+- Fixed fresh-release installs treating an interrupted Socket question as permission to proceed without a score. The wrappers, mise and `safe install --host` now stop with exit 102 when the answer is unavailable. The Go helper also handles command rate limits and the wrappers' pending and tolerated confirmations. A failed read for those prompts now returns 102 instead of the explicit refusal code 100.
+
+- The gate now parses `go run`, `go install` and registry-based `cargo install` targets in Go. A missing or incompatible `safe-core` stops these routes before delegation. Reinstall the matching components with `install.sh`.
+
+- Runner status, audit history, grant and block lists, and host reviews now use only the Go reporter. The installer supplies `safe-core`. In a source checkout, build it with `go build -o bin/safe-core ./cmd/safe-core`. A missing reporter stops these commands before initialization or probes. A successful removal still stands if the digest cannot be refreshed.
+
 - `safe release follow` now checks the archive version and signed tree paths in Go. It refuses failed or incomplete Git listings, detects `.gitattributes` even under names Git normally quotes, and requires a regular `VERSION` file without NUL bytes.
 
 - Fixed Linux shims launching mise itself since mise 2026.12.10. Commands such as `node` and `caddy`, gated delegates and the gate's npm queries reach the requested tool again. Reinstall the wrappers to update existing shims.

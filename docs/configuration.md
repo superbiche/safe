@@ -1232,7 +1232,10 @@ pass and warnings under `environment.release_follow`.
   The lane carries this environment through anonymous pipes and process
   environments. It keeps values out of the transport arguments and scratch
   files, and filters exact carried values from npm's captured output.
-  Npm still handles credentials and makes the registry requests.
+  For Node probes, npm projection and frozen checks, the Go launcher
+  checks the number of environment entries before entering the working
+  directory. An incomplete pipe stops the launch even when it ends at
+  a whole entry. Npm still handles credentials and makes the registry requests.
 
   The loader audit compares the complete effective configuration, including
   keys npm omits from its public config listing. It checks the lane's setting

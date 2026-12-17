@@ -24,6 +24,37 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+`safe-core explain` renders the embedded `docs/contract/agent-contract.json`
+as text or JSON with no external commands or sibling files. The dispatcher
+uses this renderer only when the contract it found matches the embedded
+bytes. Its jq fallback keeps diagnostics available during a partial upgrade.
+The Go suite checks the Linux amd64 and arm64 executables for an ELF
+interpreter and dynamic linkage. The dispatcher, gate, runner and auditor
+still depend on Bash.
+
+`internal/dispatch` selects the top-level handler and argument boundary.
+`bin/safe` still owns startup, sibling lookup, the independent routing
+check, the unbuilt checkout path and handler execution. The direct
+`safe-run` and `safe-audit` entry points keep their own parsers.
+
+The npm project lane uses `safe-core env-exec` to check the environment
+entry count, enter the probe or staging directory and execute the selected
+runtime. Bash releases the child copy of the project lock before opening
+the environment pipe. The parent keeps its lock.
+
+`safe-core gate-confirm` reads fresh-release, rate-limit, pending and
+tolerated answers from the operator terminal. Bash passes the package on
+descriptor 3, checks the question, package and completion status in the
+reply, and applies the decision. Missing answers stop the install. Direct
+host installs share the fresh-release prompt with the wrappers and mise.
+
+`safe-core gate-targets` reads arguments after `go run`, `go install` and
+`cargo install` over a NUL-delimited pipe. `internal/gate` identifies option
+values, Cargo version selectors, packages, local targets and the tail passed
+to a Go program. The shell checks the reply against the original arguments
+and retains private routing, auditing and delegation. These paths require
+the sibling core. They do not reconstruct an argument vector from output.
+
 `safe-core run-dispatch` selects the runner kind, startup behavior, command
 and flag boundaries. Bash checks these against the original arguments,
 applies switches in order and invokes a fixed handler. It keeps the child's
@@ -120,14 +151,14 @@ retries an uncertain write. The install gate retains its own log writer.
 `safe-core run-history` expands compact durations, streams the runner
 audit log, reads store counts and the review digest, and renders status.
 Bash asks GNU date for the cutoff and runs the existing Podman and runner
-probes. Only the observations cross the status pipe. Without a compiled
-sibling, the checkout uses awk for the log and jq for stored counts.
+probes. Only the observations cross the status pipe. Status, audit history, lists and
+host reviews require a built sibling even in a checkout. Without it, the
+runner exits 100 before initialization or probes and prints the build command.
 
 `run-history list` reads one host-allow, scripts-allow or block store and
 renders the complete table in file order. The shell checks the reply kind,
-header and exit status before printing. The standalone runner keeps its
-jq and awk projection. Grant lookups and store mutations do not use this
-display path.
+header and exit status before printing. Grant lookups and store mutations do
+not use this display path.
 
 `safe-core run-host-allow` prepares local adds, updates, removals and manual imports using
 the ordered package store in `internal/runstore`. Bash owns operator review,
@@ -228,8 +259,8 @@ rows over the private argument pipe. `run-history review` joins usage in
 one pass per log, computes the summary, renders text, JSON and Markdown,
 and publishes the optional digest. `run-history drop` refreshes the digest
 after a successful removal without probing. Both use the same directory
-lock and staged renames in `internal/auditfiles`. A standalone checkout
-keeps the Bash and jq implementation.
+lock and staged renames in `internal/auditfiles`. A missing reporter after removal
+leaves any saved digest in place and warns that it is stale.
 
 Go now reads the private scan result for all three install paths.
 `safe-core project-scan-verdict` computes the legacy preflight counts,
