@@ -915,7 +915,20 @@ against awk on the same files. Standalone copies use awk directly.
 A missing or inconsistent parser response exits 1 with the manual update
 command. The payload and signature sent to GPG retain their original bytes.
 
-The origin must be fetchable with no agent and no credentials (anonymous HTTPS url, SSH pushurl is fine).
+The origin must be fetchable without an agent or credentials. Use an
+anonymous HTTPS fetch URL and a separate SSH push URL if needed.
+
+On a failed fetch, the first Git ref-status line marked `[rejected]`
+determines the repair hint. Only a `v` followed by three decimal components
+separated by dots can appear in the tag-specific command. Other rejected
+refs get a generic repair hint. Remote commentary is ignored. Transport
+errors, including timeouts, retain a simple local path when available.
+They omit remote URLs from both stderr and the refusal log. Inspect the
+checkout's `remote.origin.url` locally to diagnose connectivity.
+
+A NUL in the fetch output or an inconsistent parser reply stops the
+update with the manual recovery path. A successful fetch otherwise
+continues without interpreting its messages.
 
 The verified commit is archived into a private temporary directory, its
 `VERSION` is checked against the tag, and that tree's `install.sh` is run with

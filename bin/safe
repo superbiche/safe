@@ -1859,11 +1859,61 @@ release_follow_fast_forward_checkout() {
     printf 'safe: release follow: WARN default branch could not be advanced; checkout was not advanced\n' >&2
 }
 
+# Keep the transcript off argv. Bind the repair text to the first Git
+# ref-status line, never to an arbitrary message from the remote.
+release_follow_fetch_failure() {
+  local output=$1 origin=$2 checkout_q tag hint='' LC_ALL=C
+  local -a reason
+  printf -v checkout_q '%q' "$RELEASE_FOLLOW_CHECKOUT"
+  tag=$(awk '
+    /^ ! \[rejected\][[:space:]]+[^[:space:]]/ {
+      sub(/^ ! \[rejected\][[:space:]]+/, "")
+      sub(/[[:space:]].*/, "")
+      print
+      exit
+    }
+  ' <<<"$output") || { release_follow_refuse "cannot read Git fetch diagnostics"; return; }
+  if [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    reason=("origin tag update rejected for $tag; repair with git -C $checkout_q tag -d $tag or git fetch --tags --force")
+  elif [[ -n $tag ]]; then
+    reason=("origin tag update was rejected; repair with git -C $checkout_q fetch --tags --force")
+  else
+    if [[ $origin =~ ^(/|\./|\.\./)[-a-zA-Z0-9._/\ +]+$ && $origin != //* ]]; then hint=" $origin"; fi
+    reason=("transport failure fetching origin$hint; origin must be fetchable with no agent and no credentials (anonymous HTTPS url, SSH pushurl is fine)")
+  fi
+  if ! release_follow_check reason fetch "$output" "$origin" "$checkout_q"; then
+    release_follow_refuse "safe-core release fetch parser unusable; repair the installed components before retrying"
+    return
+  fi
+  release_follow_refuse "${reason[0]}"
+}
+
+release_follow_fetch() {
+  local origin=$1
+  local -a capture=()
+  # A separate status field keeps a failed fetch distinct from an empty
+  # successful one. A raw NUL cannot join two pieces of a ref name.
+  mapfile -d '' -t capture < <(
+    local rc=0
+    "$RELEASE_FOLLOW_TIMEOUT_PATH" --foreground 30 env -i HOME="$RELEASE_FOLLOW_HOME" PATH=/usr/bin:/bin LC_ALL=C \
+      GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+      GIT_OPTIONAL_LOCKS=0 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 "$RELEASE_FOLLOW_GIT_PATH" \
+      -C "$RELEASE_FOLLOW_CHECKOUT" fetch --tags --no-write-fetch-head "$origin" \
+      'refs/tags/*:refs/tags/*' 2>&1 || rc=$?
+    printf '\0rc=%s\0' "$rc"
+  )
+  if [[ ${#capture[@]} != 2 || ! ${capture[1]} =~ ^rc=[0-9]+$ ]]; then
+    release_follow_refuse "cannot read Git fetch result"
+    return
+  fi
+  [[ ${capture[1]} == rc=0 ]] || release_follow_fetch_failure "${capture[0]}" "$origin"
+}
+
 cmd_release_follow() {
   local dry_run=0 explicit_checkout="" flags_json origin installed_commit
   local best_version best_tag="" tag_oid candidate_commit
   local archive_dir version_in_archive install_rc installed_after
-  local lock_fd config git_dir fetch_output fetch_rc rejected_tag origin_display checkout_q
+  local lock_fd config git_dir
   local probe_rc
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -1939,26 +1989,7 @@ cmd_release_follow() {
     rev-parse --verify "refs/tags/v$SAFE_VERSION^{commit}" 2>/dev/null) || {
     release_follow_refuse "installed version tag v$SAFE_VERSION is missing or does not name a commit"; return;
   }
-  set +e
-  fetch_output=$("$RELEASE_FOLLOW_TIMEOUT_PATH" --foreground 30 env -i HOME="$RELEASE_FOLLOW_HOME" PATH=/usr/bin:/bin LC_ALL=C \
-    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
-    GIT_OPTIONAL_LOCKS=0 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 "$RELEASE_FOLLOW_GIT_PATH" \
-    -C "$RELEASE_FOLLOW_CHECKOUT" fetch --tags --no-write-fetch-head "$origin" \
-    'refs/tags/*:refs/tags/*' 2>&1)
-  fetch_rc=$?
-  set -e
-  if (( fetch_rc != 0 )); then
-    rejected_tag=$(sed -n 's/^ ! \[rejected\][[:space:]]\+\([^[:space:]]\+\).*/\1/p' <<<"$fetch_output" | head -n 1)
-    checkout_q=$(printf '%q' "$RELEASE_FOLLOW_CHECKOUT")
-    if [[ -n "$rejected_tag" ]]; then
-      if [[ "$rejected_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        release_follow_refuse "origin tag update rejected for $rejected_tag; repair with git -C $checkout_q tag -d $rejected_tag or git fetch --tags --force"; return;
-      fi
-      release_follow_refuse "origin tag update was rejected; repair with git -C $checkout_q fetch --tags --force"; return;
-    fi
-    origin_display=$(printf '%s' "$origin" | sed -E 's#^([[:alpha:]][[:alnum:]+.-]*://)[^/@]*@#\1<credentials-redacted>@#')
-    release_follow_refuse "transport failure fetching origin $origin_display; origin must be fetchable with no agent and no credentials (anonymous HTTPS url, SSH pushurl is fine)"; return;
-  fi
+  release_follow_fetch "$origin" || return 1
 
   RELEASE_FOLLOW_STAGING=$(safe_scratch_ensure; mktemp -d "${TMPDIR:-/tmp}/safe-release-follow.XXXXXX") || { release_follow_refuse "cannot allocate private release staging"; return; }
   chmod 700 "$RELEASE_FOLLOW_STAGING"

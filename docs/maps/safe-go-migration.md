@@ -91,6 +91,12 @@ instant. Bash retains the checkout override, independent checks, atomic
 rename and the original status object for doctor. Release signer loading
 uses `run-config signers` with the same jq filter as the runner.
 
+`release-state fetch` classifies the first rejected ref and renders
+the repair hint or transport diagnostic. Bash runs Git under the existing
+timeout, checks the complete diagnostic against its standalone awk and
+shell calculation, and owns the refusal, audit and operator instructions.
+The fetch transcript travels to the core over stdin.
+
 `run-history follow` consumes one outcome per input file, computes the
 summary and returns the command status. Bash checks both against the same
 outcomes and uses its calculation directly in a standalone checkout.

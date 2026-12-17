@@ -106,6 +106,7 @@ SUITES=(
   tests/run/private_registry_follow.sh
   tests/run/release_follow.sh
   tests/run/release_tags.sh
+  tests/run/release_fetch.sh
   tests/run/release_state.sh
   tests/run/safe_audit_integration.sh
   tests/run/scripts_allow.sh

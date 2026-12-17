@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe release follow` now prepares Git fetch failure diagnostics in Go. Transport errors omit remote URLs from stderr and the audit log. A NUL in the fetch output stops the update. Long lists of rejected tags retain the first repair hint and the manual recovery path.
+
 - `safe release follow` now reads the checkout and replay flags from one snapshot in Go. The installer checks the cumulative component selection with the new core. The release follower uses the same primary fingerprint reader as signed statement follow.
 - Go prepares the last-pass record and reports its age and warnings. Failed status writes warn without changing the release verdict. Non-regular destinations and symlinks are refused. `safe doctor --json` can include large status records without passing them through argv.
 

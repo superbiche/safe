@@ -16,6 +16,8 @@ func releaseState(args []string, in io.Reader, out io.Writer) int {
 	count := 2
 	switch op {
 	case "record", "union", "report":
+	case "fetch":
+		count = 3
 	case "compose":
 		count = 4
 	default:
@@ -27,6 +29,8 @@ func releaseState(args []string, in io.Reader, out io.Writer) int {
 	}
 	reply := []string{op}
 	switch op {
+	case "fetch":
+		reply = append(reply, releasestate.FetchFailure(f[0], f[1], f[2]))
 	case "record":
 		if f[1] != "0" && f[1] != "1" {
 			return 3
