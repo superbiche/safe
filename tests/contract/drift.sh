@@ -501,6 +501,14 @@ case_node_options_filter_is_identical_in_safe_audit_and_gate_lib() {
   done
   if [[ -z "$bad" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (differs between bin/safe-audit and lib/gate-lib.sh: $bad)"; fi
 }
+case_gpg_primary_parsers_match() {
+  local dispatcher runner
+  dispatcher=$(sed -n '/^safe_gpg_primary() {$/,/^}$/p' "$ROOT/bin/safe")
+  runner=$(sed -n '/^safe_gpg_primary() {$/,/^}$/p' "$ROOT/bin/safe-run")
+  if [[ -n $dispatcher && $dispatcher == "$runner" ]]; then pass "$FUNCNAME"
+  else fail "$FUNCNAME (GPG primary parser differs between dispatcher and runner)"; fi
+}
+
 case_environment_entry_is_identical_in_the_three_programs() {
   # The environment entry (ticket 1682, B3) is one text in safe, safe-run and safe-audit, from its marker to its end marker: a copy that drifts is a program that keeps another environment.
   local a b c
@@ -922,6 +930,7 @@ case_infra_cause_sets_match_between_gates
 case_closure_record_definition_is_identical_and_agrees_with_the_name_table
 case_operator_terminal_helpers_match_between_gates
 case_roots_reader_is_identical_in_the_three_programs
+case_gpg_primary_parsers_match
 case_environment_entry_is_identical_in_the_three_programs
 case_deadline_floors_equal_the_defaults_the_gate_computes
 case_roots_layout_is_identical_in_installer_and_uninstaller

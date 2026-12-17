@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/superbiche/safe/internal/gpgstatus"
 	"github.com/superbiche/safe/internal/jsonfile"
 )
 
@@ -65,7 +66,7 @@ func EditRunner(file, op, runner, value string) error {
 // EditSigners prepares the complete configuration from the locked snapshot.
 // The runner checks the primary key before taking the writer lock.
 func EditSigners(raw []byte, action, fingerprint string) (Config, error) {
-	if (action != "add" && action != "remove") || !primaryFingerprint.MatchString(fingerprint) {
+	if (action != "add" && action != "remove") || !gpgstatus.ValidFingerprint(fingerprint) {
 		return nil, os.ErrInvalid
 	}
 	cfg, err := parseConfig(raw)

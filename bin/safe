@@ -1543,15 +1543,72 @@ release_follow_load_signers() {
     else error("invalid signers") end' "$config" 2>/dev/null) || return 1
 }
 
+# The dispatcher and runner can each run without the other. Keep this
+# fallback and independent check identical (tests/contract/drift.sh).
+# Read one successful producer to completion, including any late failure.
+# Only a full fingerprint can leave the parser. Never print GPG user IDs.
+safe_gpg_primary() {
+  local -n parsed_key=$1
+  local mode=$2 want=$3 expected
+  local -a snapshot=() reply=()
+  shift 3
+  parsed_key=''
+  mapfile -d '' -t snapshot < <(
+    local rc=0
+    "$@" </dev/null 2>/dev/null || rc=$?
+    printf '\0rc=%s\0' "$rc"
+  )
+  [[ ${#snapshot[@]} == 2 && ${snapshot[1]} == rc=0 ]] || return 1
+  expected=$(awk -v mode="$mode" -v want="$want" '
+    BEGIN { keys = mode == "export" || mode == "subkey"; if (keys) FS = ":" }
+    keys && $1 == "pub" {
+      if (mode == "export" && (++pubs > 1 || NF < 2 || $2 == "r" || $2 == "e")) bad=1
+      if (mode == "subkey") primary=""
+      record="pub"; next
+    }
+    keys && $1 == "sub" {record="sub"; next}
+    keys && $1 == "fpr" {
+      if (record == "pub") {primary=$10; record=""}
+      else if (mode == "subkey" && record == "sub" && ":" $10 == ":" want) {found=1; exit}
+      next
+    }
+    !keys && $1 == "[GNUPG:]" {
+      if ($2 == "GOODSIG") good=1
+      if ($2 == "VALIDSIG") {valid++; primary=(NF >= 12 ? $12 : $3)}
+      if ($2 ~ /^(REVKEYSIG|EXPKEYSIG|EXPSIG)$/) bad=1
+      if (mode == "release" && $2 ~ /^(BADSIG|ERRSIG|KEYREVOKED|KEYEXPIRED)$/) bad=1
+    }
+    END {
+      if (!bad && (mode == "export" || found || (good && valid == 1))) print primary
+    }' <<<"${snapshot[0]}") || return 1
+  [[ $expected =~ ^([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})$ ]] || expected=''
+  if [[ -x $CORE_EXE ]]; then
+    mapfile -d '' -t reply < <(
+      set -o pipefail
+      local rc=0
+      printf '%s\0' "$want" "${snapshot[0]}" end | "$CORE_EXE" gpg-status "$mode" 2>/dev/null || rc=$?
+      printf 'rc=%s\0' "$rc"
+    )
+    [[ ${#reply[@]} == 5 && ${reply[0]} == gpg-status && ${reply[1]} == "$mode" &&
+       ${reply[2]} == "$expected" && ${reply[3]} == end && ${reply[4]} == rc=0 ]] || safe_gpg_unusable
+    parsed_key=${reply[2]}
+  else
+    parsed_key=$expected
+  fi
+  [[ -n $parsed_key ]]
+}
+
+safe_gpg_unusable() {
+  release_follow_refuse "safe-core GPG parser unusable; repair the installed components before retrying" || exit 1
+}
+
 release_follow_export_signer() {
   local fingerprint="$1" destination="$2" primary
   release_follow_clean_gpg_env "$RELEASE_FOLLOW_GPG_PATH" --no-options --batch \
     --export "$fingerprint" > "$destination" 2>/dev/null || return 1
   [[ -s "$destination" ]] || return 1
-  primary=$(release_follow_clean_gpg_env "$RELEASE_FOLLOW_GPG_PATH" --no-options --batch \
-    --with-colons --show-keys "$destination" 2>/dev/null |
-    awk -F: '$1 == "pub" {if ($2 == "r" || $2 == "e") exit 1; want=1; next}
-      want && $1 == "fpr" {print $10; want=0}') || return 1
+  safe_gpg_primary primary export '' release_follow_clean_gpg_env "$RELEASE_FOLLOW_GPG_PATH" \
+    --no-options --batch --with-colons --show-keys "$destination" || return 1
   [[ "$primary" == "$fingerprint" ]]
 }
 
@@ -1608,13 +1665,7 @@ release_follow_verify_signature() {
     --homedir "$RELEASE_FOLLOW_KEYRING" --batch --no-auto-key-retrieve \
     --auto-key-locate clear --status-fd 1 --verify "$RELEASE_FOLLOW_TAG_SIGNATURE" \
     "$RELEASE_FOLLOW_TAG_PAYLOAD" > "$status_file" 2>/dev/null || return 1
-  verified_primary=$(awk '$1 == "[GNUPG:]" && $2 == "VALIDSIG" {print (NF >= 12 ? $12 : $3)}' "$status_file")
-  [[ -n "$verified_primary" ]] || return 1
-  awk '$1 == "[GNUPG:]" {
-    if ($2 == "GOODSIG") good=1
-    if ($2 == "VALIDSIG") valid=1
-    if ($2 ~ /^(REVKEYSIG|EXPKEYSIG|EXPSIG|BADSIG|ERRSIG|KEYREVOKED|KEYEXPIRED)$/) bad=1
-  } END {exit !(good && valid && !bad)}' "$status_file" || return 1
+  safe_gpg_primary verified_primary release '' cat -- "$status_file" || return 1
   jq -e --arg fingerprint "$verified_primary" 'index($fingerprint) != null' \
     <<<"$RELEASE_FOLLOW_SIGNERS" >/dev/null || return 1
   RELEASE_FOLLOW_SIGNER="$verified_primary"

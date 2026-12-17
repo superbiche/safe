@@ -1013,15 +1013,18 @@ SAFE_TEST_RUN="$SAFE_RUN" STATUS_FIXTURE_DIR="$tmp" SAFE_RUN_NO_INIT=1 bash -c '
   set -euo pipefail
   set -- version
   source "$SAFE_TEST_RUN" >/dev/null
-  printf "[GNUPG:] VALIDSIG fixture\n" > "$STATUS_FIXTURE_DIR/status-fixture"
-  if follow_signature_current "$STATUS_FIXTURE_DIR/status-fixture"; then exit 1; fi
+  printf -v fp "%040X" 10
+  pins="[\"$fp\"]"
+  printf "[GNUPG:] VALIDSIG %s\n" "$fp" > "$STATUS_FIXTURE_DIR/status"
+  if follow_verified_primary "$STATUS_FIXTURE_DIR" "$pins" result; then exit 1; fi
   for adverse in REVKEYSIG EXPKEYSIG EXPSIG; do
-    printf "[GNUPG:] GOODSIG fixture\n[GNUPG:] %s fixture\n[GNUPG:] VALIDSIG fixture\n" "$adverse" > "$STATUS_FIXTURE_DIR/status-fixture"
-    if follow_signature_current "$STATUS_FIXTURE_DIR/status-fixture"; then exit 1; fi
+    printf "[GNUPG:] GOODSIG fixture\n[GNUPG:] %s fixture\n[GNUPG:] VALIDSIG %s\n" "$adverse" "$fp" > "$STATUS_FIXTURE_DIR/status"
+    if follow_verified_primary "$STATUS_FIXTURE_DIR" "$pins" result; then exit 1; fi
   done
   for harmless in KEYEXPIRED KEYREVOKED; do
-    printf "[GNUPG:] GOODSIG fixture\n[GNUPG:] %s fixture\n[GNUPG:] VALIDSIG fixture\n" "$harmless" > "$STATUS_FIXTURE_DIR/status-fixture"
-    follow_signature_current "$STATUS_FIXTURE_DIR/status-fixture" || exit 1
+    printf "[GNUPG:] GOODSIG fixture\n[GNUPG:] %s fixture\n[GNUPG:] VALIDSIG %s\n" "$harmless" "$fp" > "$STATUS_FIXTURE_DIR/status"
+    follow_verified_primary "$STATUS_FIXTURE_DIR" "$pins" result || exit 1
+    [[ $result == "$fp" ]] || exit 1
   done
 ' safe-run || fail 'verification-status belt accepted adverse status or rejected good-only status'
 pass 'verification status rejects adverse signature tokens but accepts key-level tokens with GOODSIG'
