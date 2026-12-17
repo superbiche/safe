@@ -1318,19 +1318,6 @@ resolve_package_key_in_file() {
 # that names another directory is not read.
 trust_store_file() { printf '%s/%s' "$CONFIG_DIR" "$1"; }
 
-# Count entries in a store for the status display. Absent -> 0 (legitimate);
-# present+valid -> the count; present+malformed/unreadable -> a visible marker,
-# never a silent 0 that would read as "empty" when the file is actually corrupt
-# (#87 N3). Emitted with %s (the marker is non-numeric).
-store_count() {
-  local f=$1
-  [[ -e "$f" || -L "$f" ]] || { printf '0'; return 0; }
-  [[ -f "$f" ]] && jq -ser '
-    if length == 1 and (.[0].packages | type == "object")
-    then .[0].packages | length else error("invalid store") end
-  ' "$f" 2>/dev/null || printf '?(unreadable/malformed)'
-}
-
 # ---------------------------------------------------------------------------
 # Tier lookups
 # ---------------------------------------------------------------------------
@@ -4794,86 +4781,27 @@ cmd_host_allow_update() {
   host_allow_auto_export
 }
 
-# Standalone checkout. Buffer the entire projection so an invalid later
-# entry cannot leave a plausible prefix of a list on stdout.
-standalone_list_rows() {
-  local kind=$1 file=$2
-  if [[ ! -e "$file" && ! -L "$file" ]]; then
-    # Bash also reports absence below an unsearchable directory. Under
-    # --no-init several directories may genuinely not exist yet.
-    local parent=${file%/*}
-    while [[ $parent == */* && ! -e "$parent" && ! -L "$parent" ]]; do
-      parent=${parent%/*}
-    done
-    [[ -d "${parent:-/}" && -x "${parent:-/}" ]] || return 1
-    [[ "$kind" != block ]] || return 2
-    return 0
-  fi
-  [[ -f "$file" ]] || return 1
-  jq -sr --arg kind "$kind" '
-    def text: if . == null then "null" elif type == "string" then . else error("invalid text") end;
-    def notes:
-      if .block_override then
-        .block_override.advisories |
-        if type == "array" and all(.[]; type == "string")
-        then "[BLOCK override: " + join(", ") + "]" else error("invalid override") end
-      else "" end;
-    def scripts:
-      if .scripts == null then "unreviewed(fetch failed)"
-      elif (.scripts|type) == "object" then (.scripts|keys|join(","))
-      else error("invalid scripts") end;
-    if length != 1 or (.[0].packages|type) != "object" then error("invalid store") end |
-    .[0].packages | to_entries[] | .key as $name | .value |
-    if type != "object" then error("invalid entry") end |
-    (.added|text) as $added |
-    if $kind == "block" then [$name, $added]
-    elif $kind == "host-allow" then [$name+"@"+(.version|text), ((.ecosystem // "npm")|text), $added, notes]
-    else [$name+"@"+(.version|text), $added, scripts] end |
-    if any(.[]; explode | any(. == 0 or . == 9 or . == 10 or . == 13))
-    then error("invalid column") else join("\t") end
-  ' "$file" 2>/dev/null || return 1
-}
-
 run_store_list() {
-  local kind=$1 file=$2 header body rc=0
+  local kind=$1 file=$2 header
   local -a words=("$file") reply=()
   case $kind in
     host-allow) printf -v header '%-40s %-8s %-12s %s\n' PACKAGE ECO ADDED NOTES ;;
     scripts-allow) printf -v header '%-40s %-12s %s\n' PACKAGE ADDED SCRIPTS ;;
     block) printf -v header '%-40s %s\n' PACKAGE ADDED ;;
   esac
-  if [[ -x "$CORE_EXE" ]]; then
-    read_run_report reply words list "$kind"
-    if [[ ${reply[0]} == "list:$kind" && ${reply[1]} == "$header"* && ${reply[1]} == *$'\n' ]]; then
-      printf '%s' "${reply[1]}"
-      return
-    fi
-    [[ -z ${reply[1]} ]] || run_dispatch_unusable
-    if [[ ${reply[0]} == "unreadable:$kind" ]]; then rc=1
-    elif [[ $kind == block && ${reply[0]} == missing:block ]]; then rc=2
-    else run_dispatch_unusable
-    fi
-  else
-    body=$(set -o pipefail; standalone_list_rows "$kind" "$file" |
-      awk -F'\t' -v kind="$kind" '
-        kind == "host-allow" {printf "%-40s %-8s %-12s %s\n",$1,$2,$3,$4; next}
-        kind == "scripts-allow" {printf "%-40s %-12s %s\n",$1,$2,($3==""?"none":$3); next}
-        {printf "%-40s %s\n",$1,$2}') || rc=$?
+  read_run_report reply words list "$kind"
+  if [[ ${reply[0]} == "list:$kind" && ${reply[1]} == "$header"* && ${reply[1]} == *$'\n' ]]; then
+    printf '%s' "${reply[1]}"
+    return
   fi
-  if (( rc != 0 )); then
+  [[ -z ${reply[1]} ]] || run_dispatch_unusable
+  if [[ ${reply[0]} == "unreadable:$kind" ]]; then
+    die "cannot read $kind list; check $file"
+  elif [[ $kind == block && ${reply[0]} == missing:block ]]; then
     err "cannot read $kind list; check $file"
-    exit "$rc"
+    exit 2
   fi
-  printf '%s' "$header"
-  if [[ -n "$body" ]]; then printf '%s\n' "$body"; fi
-  case $kind in
-    host-allow)
-      printf '\nnote: host-allow tier ONLY applies to npm/npx (uses --ignore-scripts).\n'
-      printf '      bunx/uvx/pipx invocations of these packages still go through the sandbox.\n' ;;
-    scripts-allow)
-      printf '\nnote: grants apply to npm global installs in gated shells (npm >= 12 allow-scripts, strict).\n'
-      printf '      the global ignore-scripts default never changes.\n' ;;
-  esac
+  run_dispatch_unusable
 }
 
 cmd_host_allow_list() { run_store_list host-allow "$HOST_ALLOW_FILE"; }
@@ -4955,173 +4883,13 @@ host_allow_review_probe() {
   esac
 }
 
-host_allow_review_usage() {
-  # Standalone usage for one entry; sets REVIEW_TIMES_USED, REVIEW_LAST_USED.
-  # Executions come from the host-allow execution log (canonical, one JSON
-  # line per exec); install-gate overrides come from the audit log (`GATE`
-  # tier, `HOST_ALLOW_OVERRIDE`, `ALLOWED_VIA_FOLLOWED_GRANT` or
-  # `RECORDED_BLOCK_OVERRIDE_TTY` decision). The audit log's own
-  # HOST_ALLOW tier lines duplicate the execution log — not counted twice.
-  local pkg="$1"
-  local exec_count=0 gate_count=0
-  # Concurrent writers can append out of timestamp order, and timestamps
-  # carry UTC offsets so lexical order is not chronological either: the only
-  # sound pick is the greatest instant, parsed per record.
-  local ts ts_epoch exec_epoch=-1 gate_epoch=-1 exec_last="" gate_last=""
-  if [[ -f "$HOST_ALLOW_LOG_FILE" ]]; then
-    exec_count=$(jq -rs --arg p "$pkg" '[.[] | select(.package == $p)] | length' \
-      "$HOST_ALLOW_LOG_FILE" 2>/dev/null) || exec_count=0
-    while IFS= read -r ts; do
-      [[ -n "$ts" ]] || continue
-      ts_epoch=$(date -d "$ts" +%s 2>/dev/null) || continue
-      if (( ts_epoch > exec_epoch )); then
-        exec_epoch=$ts_epoch
-        exec_last="$ts"
-      fi
-    done < <(jq -rs --arg p "$pkg" '.[] | select(.package == $p) | .timestamp // empty' \
-      "$HOST_ALLOW_LOG_FILE" 2>/dev/null)
-  fi
-  if [[ -f "$AUDIT_LOG" ]]; then
-    gate_count=$(awk -F' \\| ' -v pkg="$pkg" '
-      $4 == "GATE" && ($6 == "HOST_ALLOW_OVERRIDE" || $6 == "ALLOWED_VIA_FOLLOWED_GRANT" || $6 == "RECORDED_BLOCK_OVERRIDE_TTY") \
-        && ($3 == pkg || index($3, pkg "@") == 1) { count++ }
-      END { print count + 0 }' "$AUDIT_LOG" 2>/dev/null) || gate_count=0
-    while IFS= read -r ts; do
-      [[ -n "$ts" ]] || continue
-      ts_epoch=$(date -d "$ts" +%s 2>/dev/null) || continue
-      if (( ts_epoch > gate_epoch )); then
-        gate_epoch=$ts_epoch
-        gate_last="$ts"
-      fi
-    done < <(awk -F' \\| ' -v pkg="$pkg" '
-      $4 == "GATE" && ($6 == "HOST_ALLOW_OVERRIDE" || $6 == "ALLOWED_VIA_FOLLOWED_GRANT" || $6 == "RECORDED_BLOCK_OVERRIDE_TTY") \
-        && ($3 == pkg || index($3, pkg "@") == 1) { print $1 }' "$AUDIT_LOG" 2>/dev/null)
-  fi
-  REVIEW_TIMES_USED=$(( exec_count + gate_count ))
-  if (( gate_epoch > exec_epoch )); then
-    REVIEW_LAST_USED="$gate_last"
-  else
-    REVIEW_LAST_USED="$exec_last"
-  fi
-}
-
-# The standalone report summary. The review computes it after
-# probing and `host-allow remove` recomputes it after dropping an entry from
-# the digest; a second copy would drift the day a status is added. Applied to
-# an ARRAY of entries.
-HOST_ALLOW_SUMMARY_JQ='{
-       total: length,
-       removable: [.[] | select(.status == "removable")] | length,
-       keep: [.[] | select(.status == "keep")] | length,
-       "review-urgent": [.[] | select(.status == "review-urgent")] | length,
-       unknown: [.[] | select(.status == "unknown")] | length,
-       unaudited: [.[] | select(.status == "unaudited")] | length,
-       never_used: [.[] | select(.never_used)] | length}'
-
-host_allow_digest_render_md() {
-  # Standalone rendering from the same report JSON status reads.
-  # Shared by --digest and by the removal hook, so the two never diverge.
-  local report_json="$1"
-  jq -r '
-    def row: "| \(.name)@\(.version) | \(.ecosystem) | \(.age_days)d | \(.times_used) | \(.last_used // "never") | \(.status) |";
-    "# Host-allow review digest — " + (.generated | split("T")[0]),
-    "",
-    "**Source:** `safe run host-allow review --digest` (automated; regenerated every run)",
-    "",
-    "## Summary",
-    "",
-    "\(.summary.total) entries — \(.summary.removable) removable, \(.summary.keep) keep, \(.summary."review-urgent") review-urgent, \(.summary.unknown) unknown, \(.summary.never_used) never used.",
-    "",
-    "## Entries",
-    "",
-    "| Entry | Eco | Age | Uses | Last used | Status |",
-    "|---|---|---|---|---|---|",
-    (.entries[] | row),
-    "",
-    "## Suggested actions",
-    "",
-    ( [.entries[] | select(.status == "review-urgent")
-        | "- **URGENT** `\(.name)@\(.version)` now audits BLOCK — standing host trust contradicts current knowledge; review immediately."],
-      [.entries[] | select(.status == "removable")
-        | "- `\(.name)@\(.version)` audits GO on its own — removable: `safe run host-allow remove \(.name)`"]
-      | .[] ),
-    "",
-    "Removal is operator-only (TTY-gated); this digest only reports the decisions.",
-    "Statuses marked `unknown` reflect audit-infrastructure failure — retry later, never treat as stale."
-  ' <<<"$report_json"
-}
-
-host_allow_digest_publish() {
-  # Both halves of the digest, each replaced atomically: staged BESIDE the
-  # target so the rename is a rename(2) and never a cross-filesystem
-  # copy-then-unlink a concurrent reader could catch mid-write (the scanner
-  # cache lesson, 1.54.0). The pair is deliberately not atomic together —
-  # nothing joins them, status reads only the JSON.
-  local report_json="$1"
-  local tmp_json tmp_md
-
-  if ! mkdir -p "$HOST_ALLOW_DIGEST_DIR"; then
-    err "digest: cannot create $HOST_ALLOW_DIGEST_DIR; nothing was written"
-    return 1
-  fi
-
-  # stage_beside dies, but it dies inside a command substitution — that kills
-  # the subshell and hands back an EMPTY path, so an unwritable digest
-  # directory used to continue into `> ""` and print a raw bash redirection
-  # error on top of the legible one. Check the path before using it.
-  tmp_json=$(stage_beside "$HOST_ALLOW_DIGEST_JSON") || tmp_json=""
-  if [[ -z "$tmp_json" ]]; then
-    err "digest: cannot stage a write beside $HOST_ALLOW_DIGEST_JSON; nothing was written"
-    return 1
-  fi
-  if ! jq . <<<"$report_json" > "$tmp_json" || ! mv "$tmp_json" "$HOST_ALLOW_DIGEST_JSON"; then
-    rm -f "$tmp_json"
-    err "digest: cannot write $HOST_ALLOW_DIGEST_JSON"
-    return 1
-  fi
-
-  tmp_md=$(stage_beside "$HOST_ALLOW_DIGEST_MD") || tmp_md=""
-  if [[ -z "$tmp_md" ]]; then
-    err "digest: cannot stage a write beside $HOST_ALLOW_DIGEST_MD; the rendered digest is stale"
-    return 1
-  fi
-  if ! host_allow_digest_render_md "$report_json" > "$tmp_md" || ! mv "$tmp_md" "$HOST_ALLOW_DIGEST_MD"; then
-    rm -f "$tmp_md"
-    err "digest: cannot write $HOST_ALLOW_DIGEST_MD"
-    return 1
-  fi
-  return 0
-}
-
-host_allow_review_write_digest() {
-  # ALWAYS writes, including when nothing is actionable: the digest is a status
-  # surface reflecting the latest review, not a nudge queue. A run that found
-  # nothing must overwrite yesterday's findings, or `safe status` keeps
-  # reporting decisions that no longer exist.
-  local report_json="$1"
-  local actionable
-
-  host_allow_digest_publish "$report_json" || return 1
-
-  actionable=$(jq -r '(.summary.removable + .summary."review-urgent")' <<<"$report_json")
-  if (( actionable == 0 )); then
-    info "digest: nothing actionable; wrote $HOST_ALLOW_DIGEST_JSON and $HOST_ALLOW_DIGEST_MD"
-  else
-    info "digest: $actionable actionable; wrote $HOST_ALLOW_DIGEST_JSON and $HOST_ALLOW_DIGEST_MD"
-  fi
-}
-
 # A digest update is best effort after removal. A stale or broken reporter
 # cannot undo the grant removal or turn it into a failed command.
 host_allow_digest_drop_entry() {
   local pkg=$1
   [[ -f "$HOST_ALLOW_DIGEST_JSON" ]] || return 0
-  if [[ ! -x "$CORE_EXE" ]]; then
-    standalone_digest_drop_entry "$pkg"
-    return
-  fi
   local -a words=("$pkg") reply=()
-  if run_report_frame reply words drop "$HOST_ALLOW_DIGEST_DIR" &&
+  if [[ -x $CORE_EXE ]] && run_report_frame reply words drop "$HOST_ALLOW_DIGEST_DIR" &&
      [[ ${reply[0]} == drop && ${reply[3]} == rc=0 ]]; then
     case ${reply[1]} in
       unchanged) return 0 ;;
@@ -5158,75 +4926,14 @@ render_run_review() {
   fi
 }
 
-standalone_digest_drop_entry() {
-  # A handled decision stops being reported. Mechanical only — the entry is
-  # dropped and the counts recomputed, with no re-audit and no network, so a
-  # removal never depends on audit infrastructure being up. The digest is a
-  # convenience surface: an absent, unreadable, or unrelated digest is a no-op
-  # here, never a failed removal (the N1 sibling class).
-  local pkg="$1"
-  local present updated
-
-  [[ -f "$HOST_ALLOW_DIGEST_JSON" ]] || return 0
-  present=$(jq -r --arg p "$pkg" '[.entries[]? | select(.name == $p)] | length' \
-    "$HOST_ALLOW_DIGEST_JSON" 2>/dev/null) || return 0
-  [[ "$present" =~ ^[0-9]+$ ]] || return 0
-  (( present > 0 )) || return 0
-
-  updated=$(jq -c --arg p "$pkg" '
-    .entries |= map(select(.name != $p))
-    | .summary = (.entries | '"$HOST_ALLOW_SUMMARY_JQ"')' \
-    "$HOST_ALLOW_DIGEST_JSON" 2>/dev/null) || return 0
-  [[ -n "$updated" ]] || return 0
-
-  if ! host_allow_digest_publish "$updated"; then
-    # The removal already succeeded and stands. Say the digest is now behind
-    # rather than failing the command over a convenience surface.
-    info "digest: could not drop $pkg; the digest is stale until: safe run host-allow review --digest"
-    return 0
-  fi
-  info "digest: dropped $pkg and recomputed counts"
-}
-
-host_allow_digest_status_lines() {
-  # The digest as `safe run status` (and, through it, `safe status`) reports
-  # it. Three states, all of them legible: actionable, quiet, never run. A
-  # present-but-unreadable digest shows a marker rather than reading as "no
-  # findings" — the store_count precedent (N3).
-  local fields removable urgent generated
-
-  if [[ ! -e "$HOST_ALLOW_DIGEST_JSON" && ! -L "$HOST_ALLOW_DIGEST_JSON" ]]; then
-    printf "review digest:  no review has run yet (safe run host-allow review --digest)\n"
-    return 0
-  fi
-  fields=$([[ -f "$HOST_ALLOW_DIGEST_JSON" ]] && jq -sr '
-    if length == 1 then .[0] else error("invalid digest") end |
-    [(.summary.removable // "?"), (.summary."review-urgent" // "?"),
-     ((.generated // "") | split("T")[0])] | @tsv' \
-    "$HOST_ALLOW_DIGEST_JSON" 2>/dev/null) || fields=""
-  IFS=$'\t' read -r removable urgent generated <<<"$fields"
-  if [[ ! "$removable" =~ ^[0-9]+$ || ! "$urgent" =~ ^[0-9]+$ ]]; then
-    printf "review digest:  UNREADABLE at %s — rerun: safe run host-allow review --digest\n" \
-      "$HOST_ALLOW_DIGEST_JSON"
-    return 0
-  fi
-  [[ -n "$generated" ]] || generated="unknown date"
-  if [[ $removable =~ ^0+$ && $urgent =~ ^0+$ ]]; then
-    printf "review digest:  nothing actionable (reviewed %s)\n" "$generated"
-    return 0
-  fi
-  printf "review digest:  %s removable, %s review-urgent (reviewed %s)\n" \
-    "$removable" "$urgent" "$generated"
-  printf "                details: safe run host-allow review — then: safe run host-allow remove <name>\n"
-}
-
 cmd_host_allow_review() {
   local json_mode=0 digest_mode=0 no_audit=0
   bind_trust_options host-allow:review "$@"
+  require_run_reports
 
   # Validate and enumerate a single snapshot. Never publish an empty
   # digest because an asynchronous producer failed halfway through a read.
-  local snapshot='' entries_tmp='' report_json now_epoch
+  local snapshot='' now_epoch
   local -a review_words=('')
   if [[ -e "$HOST_ALLOW_FILE" || -L "$HOST_ALLOW_FILE" ]]; then
     if [[ ! -f "$HOST_ALLOW_FILE" ]] || ! snapshot=$(jq -cs '
@@ -5236,7 +4943,6 @@ cmd_host_allow_review() {
       die "host-allow file is unreadable or malformed: $HOST_ALLOW_FILE"
     fi
   fi
-  if [[ ! -x "$CORE_EXE" ]]; then entries_tmp=$(safe_scratch_ensure; mktemp); fi
   now_epoch=$(date +%s)
 
   local entry name version ecosystem added age_days added_epoch malformed
@@ -5259,7 +4965,6 @@ cmd_host_allow_review() {
       age_days=$(( (now_epoch - added_epoch) / 86400 ))
     fi
 
-    if [[ -n $entries_tmp ]]; then host_allow_review_usage "$name"; fi
     if (( malformed )); then
       REVIEW_STATUS="unknown"
       REVIEW_AUDIT_EXIT=-1
@@ -5274,61 +4979,15 @@ cmd_host_allow_review() {
       host_allow_review_probe "$name" "$version" "$ecosystem"
     fi
 
-    if [[ -z $entries_tmp ]]; then
-      review_words+=("$name" "$version" "$ecosystem" "$added" "$age_days" "$REVIEW_STATUS"
-        "$REVIEW_AUDIT_EXIT" "$REVIEW_AUDIT_VERDICT" "$REVIEW_WARN_CAUSES")
-      continue
-    fi
-
-    jq -cn \
-      --arg name "$name" --arg version "$version" --arg ecosystem "$ecosystem" \
-      --arg added "$added" --argjson age_days "$age_days" \
-      --argjson times_used "$REVIEW_TIMES_USED" --arg last_used "$REVIEW_LAST_USED" \
-      --arg status "$REVIEW_STATUS" --argjson audit_exit "$REVIEW_AUDIT_EXIT" \
-      --arg audit_verdict "$REVIEW_AUDIT_VERDICT" --argjson warn_causes "$REVIEW_WARN_CAUSES" \
-      '{name:$name, version:$version, ecosystem:$ecosystem, added:$added,
-        age_days:$age_days, times_used:$times_used,
-        last_used:(if $last_used == "" then null else $last_used end),
-        never_used:($times_used == 0), status:$status,
-        audit:{exit:$audit_exit, verdict:$audit_verdict, warn_causes:$warn_causes}}' >> "$entries_tmp"
+    review_words+=("$name" "$version" "$ecosystem" "$added" "$age_days" "$REVIEW_STATUS"
+      "$REVIEW_AUDIT_EXIT" "$REVIEW_AUDIT_VERDICT" "$REVIEW_WARN_CAUSES")
   done <<<"$snapshot"
 
-  if [[ -z $entries_tmp ]]; then
-    local mode=human dir=''
-    if (( json_mode )); then mode=json; fi
-    if (( digest_mode )); then dir=$HOST_ALLOW_DIGEST_DIR; fi
-    review_words[0]=$(now_iso) || run_dispatch_unusable
-    render_run_review "$mode" "$dir"
-    return
-  fi
-  report_json=$(jq -sc --arg generated "$(now_iso)" '
-    {generated:$generated, entries:.,
-     summary:'"$HOST_ALLOW_SUMMARY_JQ"'}' "$entries_tmp")
-  rm -f "$entries_tmp"
-
-  if (( json_mode )); then
-    jq . <<<"$report_json"
-  else
-    jq -r '
-      ["ENTRY","ECO","AGE","USES","LAST USED","STATUS"],
-      (.entries[] | ["\(.name)@\(.version)", .ecosystem, "\(.age_days)d", "\(.times_used)",
-                     (.last_used // "never"), .status])
-      | @tsv' <<<"$report_json" | \
-      awk -F'\t' '{printf "%-40s %-6s %-6s %-5s %-26s %s\n",$1,$2,$3,$4,$5,$6}'
-    printf '\n'
-    jq -r '
-      (.entries[] | select(.status == "review-urgent")
-        | "URGENT: \(.name)@\(.version) now audits BLOCK — review immediately"),
-      (.entries[] | select(.status == "removable")
-        | "removable: \(.name)@\(.version) audits GO on its own — safe run host-allow remove \(.name)"),
-      (if ([.entries[] | select(.status == "unknown")] | length) > 0
-        then "note: unknown = audit infrastructure failure — retry later; never evidence of staleness"
-        else empty end)' <<<"$report_json"
-  fi
-
-  if (( digest_mode )); then
-    host_allow_review_write_digest "$report_json"
-  fi
+  local mode=human dir=''
+  if (( json_mode )); then mode=json; fi
+  if (( digest_mode )); then dir=$HOST_ALLOW_DIGEST_DIR; fi
+  review_words[0]=$(now_iso) || run_dispatch_unusable
+  render_run_review "$mode" "$dir"
 }
 
 # ---------------------------------------------------------------------------
@@ -5677,6 +5336,12 @@ edit_block_store() (
 # ---------------------------------------------------------------------------
 # Subcommands: audit, status
 # ---------------------------------------------------------------------------
+require_run_reports() {
+  [[ -f $CORE_EXE && -x $CORE_EXE ]] && return 0
+  err "BLOCKED — runner reports require safe-core; rerun install.sh or run in the checkout: go build -o bin/safe-core ./cmd/safe-core"
+  exit 100
+}
+
 # Reports use complete replies and keep the caller's stdin available.
 # The log itself is streamed separately.
 run_report_frame() {
@@ -5696,61 +5361,21 @@ read_run_report() {
   run_report_frame "$@" && [[ ${result_frame[3]} == rc=0 ]] || run_dispatch_unusable
 }
 
-# GNU date owns the host calendar (including DST) in both layouts.
+# GNU date owns the host calendar, including DST.
 run_audit_cutoff() {
   local -n cutoff_out=$1
-  local spec=$2 expression unit number
-  local -a words=("$spec") reply=()
-  if [[ -x "$CORE_EXE" ]]; then
-    read_run_report reply words since
-    if [[ ${reply[0]} == invalid && -z ${reply[1]} ]]; then die "invalid --since value"; fi
-    [[ ${reply[0]} == date && -n ${reply[1]} ]] || run_dispatch_unusable
-    expression=${reply[1]}
-  elif [[ $spec =~ ^([0-9]+)([smhdw])$ ]]; then
-    number=${BASH_REMATCH[1]}
-    case ${BASH_REMATCH[2]} in
-      s) unit=seconds ;; m) unit=minutes ;; h) unit=hours ;; d) unit=days ;; w) unit=weeks ;;
-    esac
-    expression="$number $unit ago"
-  else
-    expression="$spec ago"
-  fi
-  cutoff_out=$(date -d "$expression" +%s 2>/dev/null) || die "invalid --since value"
+  local -a words=("$2") reply=()
+  read_run_report reply words since
+  if [[ ${reply[0]} == invalid && -z ${reply[1]} ]]; then die "invalid --since value"; fi
+  [[ ${reply[0]} == date && -n ${reply[1]} ]] || run_dispatch_unusable
+  cutoff_out=$(date -d "${reply[1]}" +%s 2>/dev/null) || die "invalid --since value"
   [[ $cutoff_out =~ ^-?[0-9]+$ ]] || die "invalid --since value"
-}
-
-# A standalone checkout has no compiled reader. Convert the wall clock in
-# UTC first, then subtract its signed offset. Round-trip to reject dates
-# that mktime silently normalizes. No subprocess per log entry.
-standalone_run_audit() {
-  TZ=UTC LC_ALL=C awk -v blocked="$1" -v cutoff="$2" '
-    function recent(stamp,    wall,epoch,zone,offset) {
-      if (stamp !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]([.][0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$/) return 0
-      wall=substr(stamp,1,19)
-      gsub(/[-T:]/," ",wall)
-      epoch=mktime(wall)
-      if (strftime("%Y %m %d %H %M %S",epoch) != wall) return 0
-      if (stamp !~ /Z$/) {
-        zone=substr(stamp,length(stamp)-5)
-        offset=substr(zone,2,2)*3600 + substr(zone,5,2)*60
-        epoch += substr(zone,1,1) == "-" ? offset : -offset
-      }
-      return epoch >= cutoff
-    }
-    blocked && !/BLOCKED|REFUSED|VERSION_MISMATCH/ {next}
-    cutoff != "" {split($0,fields,/ /); if (!recent(fields[1])) next}
-    {print}
-  ' "$AUDIT_LOG"
 }
 
 cmd_audit() {
   local filter_blocked=$1 since=$2 cutoff=''
   [[ -f "$AUDIT_LOG" ]] || { echo "no audit log yet"; return 0; }
   if [[ -n $since ]]; then run_audit_cutoff cutoff "$since"; fi
-  if [[ ! -x "$CORE_EXE" ]]; then
-    standalone_run_audit "$filter_blocked" "$cutoff"
-    return
-  fi
   # Read only the header in Bash. cat preserves arbitrary bytes and the
   # final LF, and pipefail propagates a read error even after some output.
   local header
@@ -5802,60 +5427,9 @@ collect_run_probes() {
 cmd_status() {
   local -a probes=() reply=()
   collect_run_probes probes
-  if [[ ! -x "$CORE_EXE" ]]; then
-    standalone_run_status "${probes[@]}"
-    return
-  fi
   read_run_report reply probes status "$SAFE_RUN_VERSION" "$CONFIG_DIR" "$AUDIT_LOG" "$HOST_ALLOW_DIGEST_JSON"
   [[ ${reply[0]} == status && ${reply[1]} == "safe run $SAFE_RUN_VERSION"$'\n'*$'\n' ]] || run_dispatch_unusable
   printf '%s' "${reply[1]}"
-}
-
-standalone_run_status() {
-  local host_count sandbox_count install_count blocked_count
-  # Absent store -> 0 (seeding skipped, or the file removed;
-  # a status read must never abort under set -e, N1 sibling). A present-but-
-  # malformed store shows a visible marker rather than a silent 0 (N3).
-  host_count=$(store_count "$HOST_ALLOW_FILE")
-  sandbox_count=$(store_count "$SANDBOX_KNOWN_FILE")
-  install_count=$(store_count "$INSTALL_KNOWN_FILE")
-  blocked_count=$(store_count "$BLOCKED_FILE")
-
-  echo "safe run $SAFE_RUN_VERSION"
-  echo "config: $CONFIG_DIR"
-  echo "log:    $AUDIT_LOG"
-  echo
-  printf "host-allow:     %s (npm-only; bunx/uvx/pipx ignore these)\n" "$host_count"
-  printf "sandbox-known:  %s\n" "$sandbox_count"
-  printf "install-known:  %s (recorded clean install checks)\n" "$install_count"
-  printf "blocked:        %s\n" "$blocked_count"
-  host_allow_digest_status_lines
-  echo
-  local i k source path
-  if [[ $1 == podman ]]; then
-    printf 'podman: %s\nimages:\n' "$2"
-    shift 2
-    for ((i=0;i<7;i++)); do
-      if [[ $2 == 1 ]]; then printf '  [x] %s\n' "$1"; else printf '  [ ] %s\n' "$1"; fi
-      shift 2
-    done
-  else
-    shift
-  fi
-  echo
-  echo "real runners (host-allow exec):"
-  while (( $# )); do
-    k=$1 source=$2 path=$3
-    shift 3
-    case $source in
-      linked) printf "  [x] %s -> %s\n" "$k" "$path" ;;
-      mise) printf "  [x] %s -> %s (mise, resolved at exec time)\n" "$k" "$path" ;;
-      relative) printf "  [ ] %s (not linked, and not asked of mise: a version manager found through a relative PATH entry; run: safe run link)\n" "$k" ;;
-      unreadable) printf "  [ ] %s (not linked, and not asked of mise: %s could not be read to check for safe's wrapper marker; run: safe run link)\n" "$k" "$path" ;;
-      missing) printf "  [ ] %s (not linked; run: safe run link)\n" "$k" ;;
-    esac
-  done
-  printf "  [ ] pipx: use safe-pipx-run (not auto-linked)\n"
 }
 
 # ---------------------------------------------------------------------------
@@ -6529,6 +6103,12 @@ run_entry() {
     (( ${#run_plan[@]} == 8 )) || run_dispatch_unusable
   fi
   bind_run_plan "$@"
+  # Reports have a single implementation. Check the bound operation before
+  # seeding any stores, running probes or asking the auditor about a pin.
+  case "${run_plan[3]}:${run_plan[5]}" in
+    status:status|audit:audit:*|block:block-list|host-allow:list|scripts-allow:list)
+      require_run_reports ;;
+  esac
   shift
   shift "${run_plan[2]}"
   shift "${run_plan[4]}"

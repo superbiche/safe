@@ -39,6 +39,13 @@ If it fails or its reply disagrees with the invocation, the runner exits
 to restore matching components. A checkout without a compiled sibling
 retains standalone argument handling and the same help text.
 
+Runner reports require the sibling `safe-core`. This covers `safe run status`,
+`safe run audit`, lists for `host-allow`, `scripts-allow` and `block`, and
+`host-allow review` with or without a digest. If it is missing, these
+commands exit 100 before startup writes or probes. In a source checkout,
+run `go build -o bin/safe-core ./cmd/safe-core` from the repository root.
+For an installed copy, rerun `install.sh`.
+
 ### Runner configuration and first use
 
 The runner creates missing state only at its normal initialization point.
@@ -86,9 +93,8 @@ earlier restores in place.
   commands. With `--no-init`, missing grant files give empty lists and a
   missing block file exits 2. A broken link, a non-regular file, an invalid
   store or a displayed field containing a tab, line break or NUL stops the
-  list with exit 1 and no partial table. The installed reader also rejects
-  duplicate JSON keys and invalid UTF-8. A standalone checkout uses jq's
-  decoding conventions. Listing never changes a grant or block.
+  list with exit 1 and no partial table. The reader also rejects
+  duplicate JSON keys and invalid UTF-8. Listing never changes a grant or block.
 - `block` defaults to `list`. The aliases `ls` and `rm` select `list` and
   `remove`. The `add` command requires exactly one package. The `remove`
   and `import` commands use their first operand.
@@ -105,9 +111,8 @@ earlier restores in place.
 - `status` counts the package keys in the host, sandbox, install and block
   stores. A missing store counts as zero. A malformed or unreadable store
   shows `?(unreadable/malformed)`. A broken link or a non-regular file
-  also shows an error marker when read. The installed reader marks
-  duplicate JSON keys in stores and the review digest as unreadable.
-  The standalone checkout retains jq's duplicate-key handling. Normal
+  also shows an error marker when read. The reader marks
+  duplicate JSON keys in stores and the review digest as unreadable. Normal
   startup can refuse invalid paths before the report runs.
 - `link` accepts only `--force`. Repeating it has the same effect as using it
   once. As before, `status`, `unlink` and `block list` ignore trailing words.
@@ -270,9 +275,8 @@ log and only the three install decisions `HOST_ALLOW_OVERRIDE`,
 counts once. `last_used` is the latest timestamp by instant, with the original
 UTC offset preserved. Equal seconds keep the first execution, then the
 first gate record if there was no execution at that second. A matching
-event without a usable timestamp still counts. The installed reader expects
-the RFC 3339 timestamps written by safe. The standalone reader retains GNU
-date parsing. Counts reflect available logs only. As before, a malformed
+event without a usable timestamp still counts. The reader expects
+the RFC 3339 timestamps written by safe. Counts reflect available logs only. As before, a malformed
 JSON stream contributes no execution counts.
 
 The review is read-only — removal stays operator-only and TTY-gated. Each
@@ -290,7 +294,7 @@ previous files intact. Each rename is atomic separately. A reader can
 span two generations and a failed second rename has no rollback.
 Publication failure still prints the foreground report and exits 1.
 A failed digest refresh after removal warns without undoing the removal.
-The standalone writer continues to replace each file in sequence.
+If the reporter is missing, the removal succeeds with the previous digest intact.
 
 `safe run status` (and `safe status`, which includes it) reports the digest:
 the removable and review-urgent counts with the review date when there is

@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -29,6 +30,30 @@ func TestRunReview(t *testing.T) {
 		t.Fatal("published incomplete request")
 	}
 	check(report, wire, 0, "written:1|{\n")
+	// Failed review input or staging must leave the published report intact.
+	saved := filepath.Join(report[4], "host-allow-digest.json")
+	md := filepath.Join(report[4], "host-allow-digest.md")
+	before, err := os.ReadFile(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(report, wire+"extra|", 3, "")
+	if err := os.Remove(md); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(md, 0700); err != nil {
+		t.Fatal(err)
+	}
+	check(report, strings.Replace(wire, "npm", "bun", 1), 4, "failed|{\n")
+	if after, err := os.ReadFile(saved); err != nil || string(before) != string(after) {
+		t.Fatalf("previous digest replaced: %v", err)
+	}
+	if staged, err := filepath.Glob(filepath.Join(report[4], ".safe-publish.*")); err != nil || len(staged) != 0 {
+		t.Fatalf("staging residue: %v, %v", staged, err)
+	}
+	if err := os.Remove(md); err != nil {
+		t.Fatal(err)
+	}
 	check(drop, "end|end|", 0, "drop|dropped|")
 	check(drop, "end|end|", 0, "drop|unchanged|")
 	check(drop, "x|y|end|", 3, "")

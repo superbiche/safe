@@ -120,14 +120,14 @@ retries an uncertain write. The install gate retains its own log writer.
 `safe-core run-history` expands compact durations, streams the runner
 audit log, reads store counts and the review digest, and renders status.
 Bash asks GNU date for the cutoff and runs the existing Podman and runner
-probes. Only the observations cross the status pipe. Without a compiled
-sibling, the checkout uses awk for the log and jq for stored counts.
+probes. Only the observations cross the status pipe. Status, audit history, lists and
+host reviews require a built sibling even in a checkout. Without it, the
+runner exits 100 before initialization or probes and prints the build command.
 
 `run-history list` reads one host-allow, scripts-allow or block store and
 renders the complete table in file order. The shell checks the reply kind,
-header and exit status before printing. The standalone runner keeps its
-jq and awk projection. Grant lookups and store mutations do not use this
-display path.
+header and exit status before printing. Grant lookups and store mutations do
+not use this display path.
 
 `safe-core run-host-allow` prepares local adds, updates, removals and manual imports using
 the ordered package store in `internal/runstore`. Bash owns operator review,
@@ -228,8 +228,8 @@ rows over the private argument pipe. `run-history review` joins usage in
 one pass per log, computes the summary, renders text, JSON and Markdown,
 and publishes the optional digest. `run-history drop` refreshes the digest
 after a successful removal without probing. Both use the same directory
-lock and staged renames in `internal/auditfiles`. A standalone checkout
-keeps the Bash and jq implementation.
+lock and staged renames in `internal/auditfiles`. A missing reporter after removal
+leaves any saved digest in place and warns that it is stale.
 
 Go now reads the private scan result for all three install paths.
 `safe-core project-scan-verdict` computes the legacy preflight counts,

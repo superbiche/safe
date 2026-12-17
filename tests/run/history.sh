@@ -44,20 +44,18 @@ host_runner_binary() {
   esac
 }
 real_core=$CORE_EXE
-for mode in built standalone; do
-  if [[ $mode == standalone ]]; then CORE_EXE="$work/no-core"; fi
-  invoke 0 audit --since invalid
-  grep -Fxq 'no audit log yet' out
-  engines=no
-  invoke 0 status
-  grep -Fq 'no review has run yet' out
-  grep -Fq 'blocked:        0' out
-  grep -Fq 'not\ readable could not be read' out
-  grep -Fq 'podman not available' err
-  [[ ! -e $CONFIG_FILE && ! -e $AUDIT_LOG ]] || fail "seed under --no-init"
-  cp out "$mode.empty"
 
-  cat >"$AUDIT_LOG" <<'LOG'
+invoke 0 audit --since invalid
+grep -Fxq 'no audit log yet' out
+engines=no
+invoke 0 status
+grep -Fq 'no review has run yet' out
+grep -Fq 'blocked:        0' out
+grep -Fq 'not\ readable could not be read' out
+grep -Fq 'podman not available' err
+[[ ! -e $CONFIG_FILE && ! -e $AUDIT_LOG ]] || fail "seed under --no-init"
+
+cat >"$AUDIT_LOG" <<'LOG'
 2026-03-01T01:59:59+02:00 | BLOCKED before
 2026-03-01T00:01:00Z | OK after
 2026-02-28T19:00:00-05:00 | VERSION_MISMATCH at
@@ -68,44 +66,45 @@ malformed | BLOCKED
 1969-12-31T23:59:59Z | OK
 1970-01-01T00:00:00Z | OK
 LOG
-  invoke 0 audit
-  cmp "$AUDIT_LOG" out
-  invoke 0 audit --blocked
-  grep -E 'BLOCKED|REFUSED|VERSION_MISMATCH' "$AUDIT_LOG" | cmp - out
-  for spec in 24h '2 hours' 1d; do
-    invoke 0 audit --since "$spec"
-    grep -E ' (at|after)$' "$AUDIT_LOG" | cmp - out
-    invoke 0 audit --since "$spec" --blocked
-    sed -n '3p;4p;7p' "$AUDIT_LOG" | cmp - out
-  done
-  invoke 0 audit --since 0s
-  sed '6d;8d' "$AUDIT_LOG" | cmp - out
-  invoke 1 audit --since invalid
-  grep -Fq 'invalid --since value' err
-  printf '{"packages":{"a":1,"b":2}}\n' >"$HOST_ALLOW_FILE"
-  printf '{"packages":[]}\n' >"$BLOCKED_FILE"
-  ln -s "$work/missing" "$SANDBOX_KNOWN_FILE"
-  mkfifo "$INSTALL_KNOWN_FILE"
-  printf '{"runners":{"npx_real":"%s"}}\n' "$real_core" >"$CONFIG_FILE"
-  printf '{"summary":{"removable":2,"review-urgent":1},"generated":"2026-03-01T01:00:00Z"}\n' >"$HOST_ALLOW_DIGEST_JSON"
-  engines=yes
-  invoke 0 status
-  grep -Fq 'host-allow:     2' out
-  [[ $(grep -Fc '?(unreadable/malformed)' out) == 3 ]]
-  grep -Fq '2 removable, 1 review-urgent (reviewed 2026-03-01)' out
-  grep -Fxq "  [x] $BUN_IMAGE" out
-  grep -Fxq "  [x] npx -> $real_core" out
-  grep -Fq 'bunx -> /fake path/bunx (mise' out
-  grep -Fq 'uvx (not linked, and not asked of mise' out
-  cp out "$mode.status"
-  printf '{} {}\n' >"$HOST_ALLOW_DIGEST_JSON"
-  invoke 0 status
-  grep -Fq 'review digest:  UNREADABLE' out
-  rm -f "$CONFIG_FILE" "$HOST_ALLOW_FILE" "$BLOCKED_FILE" "$INSTALL_KNOWN_FILE" \
-    "$SANDBOX_KNOWN_FILE" "$HOST_ALLOW_DIGEST_JSON" "$AUDIT_LOG"
+invoke 0 audit
+cmp "$AUDIT_LOG" out
+invoke 0 audit --blocked
+grep -E 'BLOCKED|REFUSED|VERSION_MISMATCH' "$AUDIT_LOG" | cmp - out
+for spec in 24h '2 hours' 1d; do
+  invoke 0 audit --since "$spec"
+  grep -E ' (at|after)$' "$AUDIT_LOG" | cmp - out
+  invoke 0 audit --since "$spec" --blocked
+  sed -n '3p;4p;7p' "$AUDIT_LOG" | cmp - out
 done
-cmp built.empty standalone.empty
-cmp built.status standalone.status
+invoke 0 audit --since 0s
+sed '6d;8d' "$AUDIT_LOG" | cmp - out
+invoke 1 audit --since invalid
+grep -Fq 'invalid --since value' err
+printf '{"packages":{"a":1,"b":2}}\n' >"$HOST_ALLOW_FILE"
+printf '{"packages":[]}\n' >"$BLOCKED_FILE"
+ln -s "$work/missing" "$SANDBOX_KNOWN_FILE"
+mkfifo "$INSTALL_KNOWN_FILE"
+printf '{"runners":{"npx_real":"%s"}}\n' "$real_core" >"$CONFIG_FILE"
+printf '{"summary":{"removable":2,"review-urgent":1},"generated":"2026-03-01T01:00:00Z"}\n' >"$HOST_ALLOW_DIGEST_JSON"
+engines=yes
+invoke 0 status
+grep -Fq 'host-allow:     2' out
+[[ $(grep -Fc '?(unreadable/malformed)' out) == 3 ]]
+grep -Fq '2 removable, 1 review-urgent (reviewed 2026-03-01)' out
+grep -Fxq "  [x] $BUN_IMAGE" out
+grep -Fxq "  [x] npx -> $real_core" out
+grep -Fq 'bunx -> /fake path/bunx (mise' out
+grep -Fq 'uvx (not linked, and not asked of mise' out
+printf '{} {}\n' >"$HOST_ALLOW_DIGEST_JSON"
+invoke 0 status
+grep -Fq 'review digest:  UNREADABLE' out
+rm -f "$CONFIG_FILE" "$HOST_ALLOW_FILE" "$BLOCKED_FILE" "$INSTALL_KNOWN_FILE" \
+  "$SANDBOX_KNOWN_FILE" "$HOST_ALLOW_DIGEST_JSON" "$AUDIT_LOG"
+# The reader copies arbitrary log bytes without shell reinterpretation.
+printf 'event\0data\377' >"$AUDIT_LOG"
+invoke 0 audit
+printf 'event\0data\377\n' | cmp - out
+rm "$AUDIT_LOG"
 
 export real_core
 CORE_EXE="$work/fake-core"

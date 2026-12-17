@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Runner status, audit history, grant and block lists, and host reviews now use only the Go reporter. The installer supplies `safe-core`. In a source checkout, build it with `go build -o bin/safe-core ./cmd/safe-core`. A missing reporter stops these commands before initialization or probes. A successful removal still stands if the digest cannot be refreshed.
+
 - `safe release follow` now checks the archive version and signed tree paths in Go. It refuses failed or incomplete Git listings, detects `.gitattributes` even under names Git normally quotes, and requires a regular `VERSION` file without NUL bytes.
 
 - Fixed Linux shims launching mise itself since mise 2026.12.10. Commands such as `node` and `caddy`, gated delegates and the gate's npm queries reach the requested tool again. Reinstall the wrappers to update existing shims.

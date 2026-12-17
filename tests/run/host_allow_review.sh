@@ -93,6 +93,35 @@ run_review() {
   run_safe_run host-allow review "$@"
 }
 
+# An unbuilt checkout can still show help and remove a grant. Reports
+# must stop before initialization and before starting any audit probes.
+(
+  missing=$(SAFE_TEST_CORE='' safe_test_layout "$ROOT" "$tmp/missing" --strict-env --roots-under "$tmp/empty")
+  SAFE_RUN="$missing/safe-run"
+  config=$(safe_test_root "$missing" config)
+  [[ ! -e $missing/safe-core ]] || fail "unexpected reporter"
+  install -m 0755 "$tmp/bin/safe-audit-stub" "$missing/safe-audit"
+  "$SAFE_RUN" --no-init --help >/dev/null
+  for command in status audit host-allow scripts-allow block; do
+    rc=0
+    "$SAFE_RUN" "$command" >"$tmp/body" 2>"$tmp/error" || rc=$?
+    [[ $rc == 100 && ! -s $tmp/body && ! -e $config/run/host-allow.json ]] || fail "initialized without reporter: $command"
+    grep -Fq 'go build -o bin/safe-core' "$tmp/error" || fail "missing build hint"
+  done
+  mkdir -p "$config/run" "$config/audit"
+  cp "$tmp/config/run/host-allow.json" "$config/run/"
+  printf '%s\n' '{"entries":[{"name":"clean-pkg"}]}' >"$config/audit/host-allow-digest.json"
+  cp "$config/audit/host-allow-digest.json" "$tmp/saved"
+  rc=0
+  run_review --digest >"$tmp/body" 2>"$tmp/error" || rc=$?
+  [[ $rc == 100 && ! -s $tmp/body && ! -s $tmp/stub-calls.log ]] || fail "review started without reporter"
+  run_safe_run --no-init host-allow remove clean-pkg >/dev/null 2>"$tmp/error"
+  grep -q 'the digest is stale until' "$tmp/error" || fail "missing stale digest warning"
+  jq -e '.packages | has("clean-pkg") | not' "$config/run/host-allow.json" >/dev/null
+  cmp "$tmp/saved" "$config/audit/host-allow-digest.json"
+)
+pass "missing reporter stops before initialization or probes and preserves successful removals"
+
 # --- classification -------------------------------------------------------
 report=$(run_review --json)
 
@@ -277,45 +306,29 @@ cat > "$tmp/config/run/host-allow.json" <<'JSON'
 JSON
 rm -f "$digest_json" "$digest_md"
 
-# A FAILED publish has to clean up after itself too: each half is staged beside
-# its target, so neither a rejected report nor a failing renderer may leave a
-# staging file next to the real one. Driven in-process because the halves
-# cannot be failed independently from outside — a permissions game fails the
-# first one and never reaches the second.
+# Exercise both preparation failures through the public command. An invalid
+# destination must leave its peer byte-identical with no staging residue.
 run_review --digest >/dev/null 2>&1
-publish_probe() {
-  local mode="$1"
-  SAFE_RUN_NO_INIT=1 \
-  SAFE_TEST_RUN="$SAFE_RUN" \
-  bash -c '
-    # Capture the mode BEFORE `set --`: sourcing safe-run needs a harmless
-    # argv (the suite convention), and that replaces the positional it came in
-    # on.
-    probe_mode="$1"
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    set +e
-    case "$probe_mode" in
-      json) host_allow_digest_publish "not json at all" ;;
-      md)   host_allow_digest_publish "{\"generated\":\"2026-01-01T00:00:00Z\",\"entries\":\"nope\",\"summary\":{}}" ;;
-    esac
-    printf "PUBLISH_RC=%s\n" "$?"
-  ' safe-run "$mode" 2>/dev/null
-}
-
-for mode in json md; do
-  probe_out=$(publish_probe "$mode")
-  grep -q 'PUBLISH_RC=1' <<<"$probe_out" || fail "failed $mode publish did not report failure: $probe_out"
-  residue=$(find "$tmp/config/audit" -name 'host-allow-digest.*.??????' -print -quit)
-  [[ -z "$residue" ]] || fail "failed $mode publish left a staging file behind: $residue"
+for path in "$digest_json" "$digest_md"; do
+  cp "$digest_json" "$tmp/before.json"
+  cp "$digest_md" "$tmp/before.md"
+  mv "$path" "$path.saved"
+  mkdir "$path"
+  rc=0
+  run_review --no-audit --digest >"$tmp/body" 2>"$tmp/error" || rc=$?
+  [[ $rc == 1 && -d $path && -z $(ls -A "$path") ]] && grep -q 'cannot publish' "$tmp/error" ||
+    fail "bad target accepted: $path"
+  rmdir "$path"
+  mv "$path.saved" "$path"
+  cmp "$tmp/before.json" "$digest_json"
+  cmp "$tmp/before.md" "$digest_md"
+  [[ -z $(find "$tmp/config/audit" -name '.safe-publish.*' -print -quit) ]] || fail "staging residue"
 done
-pass "a failed publish reports failure and leaves no staging file beside either target"
+pass "a failed publish preserves both files and leaves no staging residue"
 
 # The digest can never fail a removal: with an unwritable digest directory the
 # entry still leaves host-allow, the command still exits 0, and the operator is
-# told the digest is behind instead of being left to guess. stage_beside dies
-# inside a command substitution, which kills only that subshell — the empty
-# path it hands back must not be written through.
+# told the digest is behind instead of being left to guess.
 run_review --digest >/dev/null 2>&1
 chmod 0555 "$tmp/config/audit"
 remove_err="$tmp/remove-unwritable-err"
@@ -429,12 +442,11 @@ fi
 grep -q "unreadable or malformed" "$tmp/malformed-err" || fail "missing legible malformed-file error"
 pass "unreadable host-allow file errors legibly"
 
-# Exercise both implementations on the same records, including a tie between
+# Exercise the installed and test layouts on the same records, including a tie between
 # sources, an unparseable timestamp and an unrelated package prefix.
-standalone=$(SAFE_TEST_CORE='' safe_test_layout "$ROOT" "$tmp/standalone" --floor 1 --seam SAFE_RUN_NO_INIT \
+strict=$(safe_test_layout "$ROOT" "$tmp/strict" --strict-env \
   --roots-under "$tmp/roots" --root "config=$tmp/config" --root "data=$tmp/data")
-[[ -x $LAYOUT/safe-core && ! -e $standalone/safe-core ]] || fail "wrong core layout"
-install -m 0755 "$tmp/bin/safe-audit-stub" "$standalone/safe-audit"
+[[ -x $LAYOUT/safe-core && -x $strict/safe-core ]] || fail "wrong core layout"
 cat > "$tmp/config/run/host-allow.json" <<'JSON'
 {"packages":{"@scope/item":{"version":"1.0.0"},"end":{"version":"0.0.1"},"unknown":{}}}
 JSON
@@ -448,8 +460,8 @@ cat > "$tmp/data/run/audit.log" <<'LOG'
 2026-02-28T12:00:00Z | install | @scope/item | GATE | tty | ALLOWED_VIA_FOLLOWED_GRANT
 2026-02-28T12:00:00Z | install | @scope/item@1 | GATE | tty | RECORDED_BLOCK_OVERRIDE_TTY | more
 LOG
-for mode in standalone built; do
-  if [[ $mode == standalone ]]; then SAFE_RUN="$standalone/safe-run"; else SAFE_RUN="$LAYOUT/safe-run"; fi
+for mode in strict built; do
+  if [[ $mode == strict ]]; then SAFE_RUN="$strict/safe-run"; else SAFE_RUN="$LAYOUT/safe-run"; fi
   run_review --no-audit >"$tmp/$mode.human"
   run_review --json --no-audit --digest >"$tmp/$mode.json" 2>"$tmp/$mode.err"
   cmp "$tmp/$mode.json" "$digest_json" || fail "saved report differs from stdout"
@@ -458,10 +470,10 @@ for mode in standalone built; do
     and .entries[2].status == "unknown"' "$digest_json" >/dev/null || fail "usage or timestamp tie"
   tail -n +2 "$digest_md" >"$tmp/$mode.md"
 done
-cmp "$tmp/standalone.human" "$tmp/built.human"
-cmp "$tmp/standalone.md" "$tmp/built.md"
-cmp <(jq 'del(.generated)' "$tmp/standalone.json") <(jq 'del(.generated)' "$tmp/built.json")
-pass "Go and standalone usage, human, JSON and Markdown agree"
+cmp "$tmp/strict.human" "$tmp/built.human"
+cmp "$tmp/strict.md" "$tmp/built.md"
+cmp <(jq 'del(.generated)' "$tmp/strict.json") <(jq 'del(.generated)' "$tmp/built.json")
+pass "Strict and test layout usage, human, JSON and Markdown agree"
 
 # A failed second preparation cannot replace the first file. A bad input
 # snapshot must not turn a previous report into a successful empty review.
