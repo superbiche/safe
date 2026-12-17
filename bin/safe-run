@@ -4889,7 +4889,7 @@ host_allow_digest_drop_entry() {
   local pkg=$1
   [[ -f "$HOST_ALLOW_DIGEST_JSON" ]] || return 0
   local -a words=("$pkg") reply=()
-  if [[ -x $CORE_EXE ]] && run_report_frame reply words drop "$HOST_ALLOW_DIGEST_DIR" &&
+  if [[ -f $CORE_EXE && -x $CORE_EXE ]] && run_report_frame reply words drop "$HOST_ALLOW_DIGEST_DIR" &&
      [[ ${reply[0]} == drop && ${reply[3]} == rc=0 ]]; then
     case ${reply[1]} in
       unchanged) return 0 ;;

@@ -46,6 +46,7 @@ pass "bash syntax"
 
 tmp="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$tmp\""
+safe_core_test_prepare "$ROOT" "$tmp/safe-core" || fail "cannot build safe-core"
 
 mkdir -p "$tmp/bin"
 # a copy of safe-run that looks for its plain tools (the stub curl) in $tmp/bin first: the programs read no PATH of the caller's

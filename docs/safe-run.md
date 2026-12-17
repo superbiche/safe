@@ -267,7 +267,7 @@ re-auditing the pinned version:
 - `unknown` — audit infrastructure failure (Socket/OSV outage, timeout). This
   is breakage to fix, never evidence of staleness; retry later.
 
-Usage is counted by package name across versions. The installed runner reads
+Usage is counted by package name across versions. The runner reads
 each log once after the probes. It counts executions from the host execution
 log and only the three install decisions `HOST_ALLOW_OVERRIDE`,
 `ALLOWED_VIA_FOLLOWED_GRANT` and `RECORDED_BLOCK_OVERRIDE_TTY` from the
@@ -287,7 +287,7 @@ run, including a run that finds nothing actionable: the digest is a status
 surface reflecting the latest review, not a queue of notes — a review that
 found nothing has to clear yesterday's findings. Each file is staged beside its
 target and renamed, so a concurrent reader never sees a half-written digest.
-The installed writer serializes publication and removal updates in the
+The writer serializes publication and removal updates in the
 digest directory. It stages both files before replacing either and refuses
 symlink or non-regular destinations. A preparation failure leaves both
 previous files intact. Each rename is atomic separately. A reader can
