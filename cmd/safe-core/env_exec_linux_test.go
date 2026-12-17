@@ -141,3 +141,21 @@ func TestEnvExecLane(t *testing.T) {
 		}
 	}
 }
+
+func TestEnvExecLaneCount(t *testing.T) {
+	for _, entries := range []string{"", "NAME=private-marker\x00OTHER=2\x00"} {
+		cmd := safeCore("env-exec", "--env-fd", "3", "--count", "1", "--chdir", ".", "--", "/bin/true")
+		giveEnvPipe(t, cmd, entries)
+		output, err := cmd.CombinedOutput()
+		if err == nil || cmd.ProcessState.ExitCode() != 125 || bytes.Contains(output, []byte("private-marker")) {
+			t.Fatal("empty or extra environment accepted or exposed")
+		}
+	}
+	for _, flag := range []string{"--chdir", "--count"} {
+		cmd := safeCore("env-exec", "--env-fd", "3", flag, "1", "--", "/bin/true")
+		giveEnvPipe(t, cmd, "NAME=1\x00")
+		if err := cmd.Run(); err == nil || cmd.ProcessState.ExitCode() != 2 {
+			t.Fatalf("accepted unpaired %s", flag)
+		}
+	}
+}

@@ -52,7 +52,7 @@ echo 'ok - working directories, environment, arguments, stdin and lock ownership
 
 # The producer exits at a valid NUL boundary. A syntactically valid
 # environment prefix is still incomplete.
-safe_gate_lane_emit_env() { printf '%s\0' "${SAFE_GATE_LANE_ENV[0]}" "${SAFE_GATE_LANE_ENV[1]}"; }
+safe_gate_lane_emit_env() { printf '%s\0' "${SAFE_GATE_LANE_ENV[0]}" "${SAFE_GATE_LANE_ENV[2]}"; }
 rc=0
 safe_gate_lane_node_in "$project" probe <input >out 2>err || rc=$?
 [[ $rc == 125 && ! -s out ]]
