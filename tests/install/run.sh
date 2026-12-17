@@ -5993,10 +5993,11 @@ STUB
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains $'REAL\tnpm\tdedupe' "$FUNCNAME" || return
 
-  rm -f "${BIN_DIR}/safe-core"
+  mv "${BIN_DIR}/safe-core" "${BIN_DIR}/real-core" || return 1
   cat > "${BIN_DIR}/safe-core" <<STUB
 #!/usr/bin/env bash
 case "\${1:-}" in
+  dispatch) exec "\${0%/*}/real-core" "\$@" ;;
   --version) printf '${SAFE_REPO_VERSION}\n' ;;
   lockdiff) printf '{"schema":1}\n' ;;
 esac
@@ -6010,6 +6011,7 @@ STUB
 
   cat > "${BIN_DIR}/safe-core" <<'STUB'
 #!/usr/bin/env bash
+if [[ "${1:-}" == dispatch ]]; then exec "${0%/*}/real-core" "$@"; fi
 if [[ "${1:-}" == "--version" ]]; then printf '0.0.0\n'; fi
 STUB
   chmod +x "${BIN_DIR}/safe-core"

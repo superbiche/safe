@@ -32,6 +32,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, version)
 		return 0
 	}
+	if len(args) > 0 && args[0] == "dispatch" {
+		return dispatchCommand(args[1:], stdin, stdout)
+	}
 	if len(args) > 0 && args[0] == "gate-confirm" {
 		return gateConfirm(args[1:], stdin, stdout, stderr)
 	}

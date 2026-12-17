@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The installed `safe` dispatcher selects top-level commands in Go. A mismatched reply stops the command before entering a handler. Help, version, status, doctor and explain remain reachable for repair.
+
 - The Go launcher now enters the npm project lane's working directories and refuses incomplete environments before starting a probe, projection or frozen check.
 
 - Fixed fresh-release installs treating an interrupted Socket question as permission to proceed without a score. The wrappers, mise and `safe install --host` now stop with exit 102 when the answer is unavailable. The Go helper also handles command rate limits and the wrappers' pending and tolerated confirmations. A failed read for those prompts now returns 102 instead of the explicit refusal code 100.

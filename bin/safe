@@ -5231,35 +5231,68 @@ cmd_install() {
   fi
 }
 
-argv0="$(basename "$0")"
-if [[ "$argv0" == safe-* && "$argv0" != "safe-run" && "$argv0" != "safe-audit" ]]; then
-  safe_exec_runner -a "$argv0" "$RUN_EXE" "$@"
-fi
-
-case "${1:-}" in
-  run)      shift; safe_exec_runner "$RUN_EXE" "$@" ;;
-  audit)
-    shift
-    if [[ "${1:-}" == "help" ]]; then
-      safe_exec "$AUDIT_EXE" --help
+# The checkout can lack a compiled sibling. Keep a small independent route
+# check so a broken reply can neither select another handler nor eat a word.
+safe_dispatch() {
+  local name="$1" verb="${2:-}" topic="" expected skip=0 rc=0
+  local -a reply=()
+  shift
+  if [[ $name == safe-* && $name != safe-run && $name != safe-audit ]]; then
+    expected=alias
+  else
+    case $verb in
+      run|gate|install|vendor|status|setup|doctor|explain|report-fp) expected=$verb; skip=1 ;;
+      audit)
+        if [[ ${2:-} == help ]]; then expected=audit-help; topic=help; skip=2
+        else expected=audit; skip=1; fi ;;
+      release)
+        if [[ ${2:-} == follow ]]; then expected=release-follow; topic=follow; skip=2
+        else expected=release-usage; skip=1; fi ;;
+      version|--version|-v) expected=version ;;
+      help|-h|--help|"") expected=help ;;
+      *) expected=implicit ;;
+    esac
+  fi
+  local route=$expected
+  if [[ -x $CORE_EXE ]]; then
+    mapfile -d '' -t reply < <(
+      printf '%s\0' "$name" "$verb" "$topic" end | "$CORE_EXE" dispatch 2>/dev/null || rc=$?
+      printf 'rc=%s\0' "$rc"
+    )
+    if (( ${#reply[@]} == 5 )) && [[ ${reply[0]} == dispatch/1 && ${reply[1]} == "$expected" &&
+        ${reply[2]} == "$skip" && ${reply[3]} == end && ${reply[4]} == rc=0 ]]; then
+      route=${reply[1]}
+      skip=${reply[2]}
+    else
+      # Repair and diagnostic commands must still be reachable on skew.
+      case $expected in
+        help|version|status|doctor|explain) ;;
+        *) refuse 100 "BLOCKED — safe-core dispatcher unusable; re-run install.sh from a release checkout at your terminal; details: safe explain" ;;
+      esac
     fi
-    safe_exec "$AUDIT_EXE" "$@"
-    ;;
-  gate)     shift; cmd_gate "$@" ;;
-  install)  shift; cmd_install "$@" ;;
-  release)
-    shift
-    [[ "${1:-}" == follow ]] || die "usage: safe release follow [--dry-run] [--checkout <dir>]"
-    shift
-    cmd_release_follow "$@"
-    ;;
-  vendor)   shift; cmd_vendor "$@" ;;
-  status)   shift; cmd_status "$@" ;;
-  setup)    shift; safe_exec "$AUDIT_EXE" setup "$@" ;;
-  doctor)   shift; cmd_doctor "$@" ;;
-  explain)  shift; cmd_explain "$@" ;;
-  report-fp) shift; cmd_report_fp "$@" ;;
-  version|--version|-v) cmd_version ;;
-  help|-h|--help|"") show_usage ;;
-  *)        safe_exec_runner "$RUN_EXE" "$@" ;;
+  fi
+  SAFE_DISPATCH_ROUTE=$route
+  SAFE_DISPATCH_SKIP=$skip
+}
+
+argv0="$(basename "$0")"
+safe_dispatch "$argv0" "$@"
+shift "$SAFE_DISPATCH_SKIP"
+case $SAFE_DISPATCH_ROUTE in
+  alias) safe_exec_runner -a "$argv0" "$RUN_EXE" "$@" ;;
+  run|implicit) safe_exec_runner "$RUN_EXE" "$@" ;;
+  audit-help) safe_exec "$AUDIT_EXE" --help ;;
+  audit) safe_exec "$AUDIT_EXE" "$@" ;;
+  gate) cmd_gate "$@" ;;
+  install) cmd_install "$@" ;;
+  release-usage) die "usage: safe release follow [--dry-run] [--checkout <dir>]" ;;
+  release-follow) cmd_release_follow "$@" ;;
+  vendor) cmd_vendor "$@" ;;
+  status) cmd_status "$@" ;;
+  setup) safe_exec "$AUDIT_EXE" setup "$@" ;;
+  doctor) cmd_doctor "$@" ;;
+  explain) cmd_explain "$@" ;;
+  report-fp) cmd_report_fp "$@" ;;
+  version) cmd_version ;;
+  help) show_usage ;;
 esac

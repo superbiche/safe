@@ -24,6 +24,11 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+`internal/dispatch` selects the top-level handler and argument boundary.
+`bin/safe` still owns startup, sibling lookup, the independent routing
+check, the unbuilt checkout path and handler execution. The direct
+`safe-run` and `safe-audit` entry points keep their own parsers.
+
 The npm project lane uses `safe-core env-exec` to check the environment
 entry count, enter the probe or staging directory and execute the selected
 runtime. Bash releases the child copy of the project lock before opening

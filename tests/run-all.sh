@@ -116,6 +116,7 @@ SUITES=(
   tests/run/scripts_store.sh
   tests/run/trust_store_one_root.sh
   tests/integration/dispatcher.sh
+  tests/integration/dispatcher_routes.sh
 )
 
 # Parity-belt guard (AGENTS.md § Tests): every depth-2 test script must be
