@@ -114,7 +114,6 @@ exercise_writes() (
   if [[ $variant == standalone ]]; then CORE_EXE="$layout/no-core"; fi
   ensure_dirs
   date() { if [[ $1 == -I ]]; then echo 2026-03-01; else command date "$@"; fi; }
-  host_allow_digest_drop_entry() { :; }
   host_allow_auto_export() { :; }
   audit_log() { echo "$2 $3 $5 $6" >>"$work/$variant.events"; }
   cat >"$HOST_ALLOW_FILE" <<'JSON'

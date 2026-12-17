@@ -271,6 +271,17 @@ and invalid UTF-8. Removal tries the exact key first, then its normalized
 spelling. Removing from an absent store does nothing. A dangling symlink
 counts as a broken store and stops the edit.
 
+`safe-core run [--no-init] host-allow remove <pkg>` (alias `rm`) and
+`safe run host-allow remove <pkg>` share a Go writer. Revocation needs
+no terminal. It changes only the local store and leaves the signed follow
+ledger intact. Replaying a statement at the recorded generation cannot
+restore the pin. A newer signed statement can grant it again.
+
+A checkout without a built core can still revoke through Bash. If the
+core runs but its reply is missing or inconsistent, the shell exits 100
+without retrying or signing. Inspect `host-allow list` before retrying and
+refresh the signed export manually on an origin.
+
 The audit log is appended after publication. If the append cannot be
 confirmed, the local edit remains in place. An add or update returns 1
 before automatic export. Check the pin and log before refreshing the
@@ -423,6 +434,11 @@ or a change made without an operator terminal, keeps the change and warns that
 followers hold the previous grants until `safe run host-allow export --sign`
 runs. Set `follow.auto_export` to `false` to keep the export manual. A host
 without its own export never starts publishing one.
+
+After native revocation, the local writer releases the lock before asking
+the sibling `safe-run` to sign. A standalone binary can revoke without that
+sibling. On a signing origin, install the matching runner and run
+`safe run host-allow export --sign` if automatic publication failed.
 
 `import` is *"review this set and apply"*, never *"trust another machine"*:
 

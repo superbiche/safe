@@ -29,7 +29,7 @@ func TestNativeGrantBoundary(t *testing.T) {
 			t.Fatal(args, rc, reply.String(), diag.String())
 		}
 	}
-	for _, words := range []string{"", "host-allow add interactive 90 pkg", "scripts-allow add interactive 1 pkg", "scripts-allow remove interactive 90", "one-shot-project list interactive 90", "one-shot-project add bad 90", "scripts-allow remove interactive 90 a b"} {
+	for _, words := range []string{"", "host-allow add interactive 90 pkg", "host-allow remove interactive 90", "host-allow remove non-tty 90 a b", "scripts-allow add interactive 1 pkg", "scripts-allow remove interactive 90", "one-shot-project list interactive 90", "one-shot-project add bad 90", "scripts-allow remove interactive 90 a b"} {
 		if rc := runChange(strings.Fields(words), nil, io.Discard, io.Discard); rc != 2 {
 			t.Fatal(words, rc)
 		}

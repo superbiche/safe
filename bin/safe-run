@@ -4630,7 +4630,13 @@ cmd_host_allow_remove() {
   # No host-allow file (seeding skipped, or the file removed): nothing to remove,
   # rather than aborting on jq's missing-file status (N1 sibling class).
   [[ -e $HOST_ALLOW_FILE || -L $HOST_ALLOW_FILE ]] || { info "host-allow is empty; nothing to remove"; return 0; }
-  edit_host_store remove "$pkg" || return $?
+  if [[ -x $CORE_EXE ]]; then
+    run_grant_change host-allow remove "$pkg" || return $?
+  else
+    # A checkout without a core can still revoke trust. Never replay a
+    # failed or unconfirmed native write through this emergency path.
+    edit_host_store remove "$pkg" || return $?
+  fi
   host_allow_auto_export
 }
 
@@ -4728,7 +4734,9 @@ edit_host_store_locked() (
   fi
   if [[ $op == remove ]]; then
     info "removed $key from host-allow"
-    host_allow_digest_drop_entry "$key"
+    if [[ -f $HOST_ALLOW_DIGEST_JSON ]]; then
+      info "digest: could not drop $key; the digest is stale until: safe run host-allow review --digest"
+    fi
   fi
 )
 
@@ -4786,23 +4794,6 @@ cmd_host_allow_list() { run_native_report host-allow; }
 # agree on what counts as an audit-infrastructure outage.
 HOST_ALLOW_REVIEW_INFRA_CAUSES='["socket_unavailable","socket_auth_failed","socket_rate_limited","socket_error","osv_unavailable"]'
 
-# A digest update is best effort after removal. A stale or broken reporter
-# cannot undo the grant removal or turn it into a failed command.
-host_allow_digest_drop_entry() {
-  local pkg=$1
-  [[ -f "$HOST_ALLOW_DIGEST_JSON" ]] || return 0
-  local -a words=("$pkg") reply=()
-  if [[ -f $CORE_EXE && -x $CORE_EXE ]] && run_report_frame reply words drop "$HOST_ALLOW_DIGEST_DIR" &&
-     [[ ${reply[0]} == drop && ${reply[3]} == rc=0 ]]; then
-    case ${reply[1]} in
-      unchanged) return 0 ;;
-      dropped) info "digest: dropped $pkg and recomputed counts"; return 0 ;;
-    esac
-  fi
-  info "digest: could not drop $pkg; the digest is stale until: safe run host-allow review --digest"
-  return 0
-}
-
 cmd_host_allow_review() {
   local json_mode=0 digest_mode=0 no_audit=0
   bind_trust_options host-allow:review "$@"
@@ -4840,9 +4831,14 @@ run_grant_change() {
   if [[ ${#reply[@]} == 6 && ${reply[0]} == run-change/1 && ${reply[1]} == "$family" &&
         ${reply[2]} == "$verb" && ${reply[4]} == end && ${reply[5]} == rc=0 ]]; then
     case ${reply[3]} in
-      0|1|102) return "${reply[3]}" ;;
+      0|1) return "${reply[3]}" ;;
+      102) [[ $family == host-allow ]] || return 102 ;;
       4) [[ $family != one-shot-project ]] || return 4 ;;
     esac
+  fi
+  if [[ $family == host-allow ]]; then
+    err "BLOCKED — host-allow change unconfirmed; inspect the store, rerun install.sh and refresh any signed export with: safe run host-allow export --sign"
+    exit 100
   fi
   err "BLOCKED — $family change unconfirmed; inspect the store before retrying and rerun install.sh"
   exit 100

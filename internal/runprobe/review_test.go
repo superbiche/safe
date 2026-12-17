@@ -51,3 +51,33 @@ func TestReviewTimeout(t *testing.T) {
 		t.Fatal(code, string(raw))
 	}
 }
+
+func TestSignHostExport(t *testing.T) {
+	dir := t.TempDir()
+	r := roots.Roots{Home: dir, Cache: dir + "/cache"}
+	t.Setenv("UNRELATED_EXPORT_SETTING", "ambient")
+	t.Setenv("CODEX_CI", "fixture")
+	path := dir + "/safe-run"
+	if err := os.WriteFile(path, []byte(`#!/bin/sh
+set -eu
+test "$#" = 4 && test "$*" = '--no-init host-allow export --sign' || exit 1
+test "$PATH" = /usr/bin:/bin
+test "$HOME" = "${0%/*}"
+test "$CODEX_CI" = fixture
+test -z "${UNRELATED_EXPORT_SETTING+x}"
+echo signing >&2
+cat
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var out, diag strings.Builder
+	if err := signHostExport(path, r, strings.NewReader("input"), &out, &diag); err != nil || out.String() != "input" || diag.String() != "signing\n" {
+		t.Fatal(err, out.String(), diag.String())
+	}
+	if err := os.Symlink(path, dir+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	if err := signHostExport(dir+"/link", r, nil, &out, &diag); err == nil {
+		t.Fatal("followed runner link")
+	}
+}

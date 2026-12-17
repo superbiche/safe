@@ -55,7 +55,9 @@ func Append(path, kind string, fields []string) error {
 	default:
 		return os.ErrInvalid
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	// Preserve symlink/.. components in recorded roots.
+	parent, _ := filepath.Split(path)
+	if err := os.MkdirAll(parent, 0700); err != nil {
 		return err
 	}
 	// Follow existing regular-file links, but never create the target of

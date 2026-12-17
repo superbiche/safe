@@ -148,6 +148,6 @@ func (r Review) Markdown() []byte {
 			fmt.Fprintf(&b, "- `%s@%s` audits GO on its own — removable: `safe run host-allow remove %s`\n", e.Name, e.Version, e.Name)
 		}
 	}
-	b.WriteString("\nRemoval is operator-only (TTY-gated); this digest only reports the decisions.\nStatuses marked `unknown` reflect audit-infrastructure failure — retry later, never treat as stale.\n")
+	b.WriteString("\nRevoke a local pin without a terminal using `safe run host-allow remove <pkg>`.\nStatuses marked `unknown` reflect audit-infrastructure failure — retry later, never treat as stale.\n")
 	return b.Bytes()
 }

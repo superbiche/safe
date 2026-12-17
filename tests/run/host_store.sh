@@ -19,7 +19,6 @@ exercise() (
   source "$layout/safe-run" >/dev/null
   if [[ $mode == standalone ]]; then CORE_EXE="$layout/no-core"; fi
   date() { if [[ $1 == -I ]]; then echo 2026-03-01; else command date "$@"; fi; }
-  host_allow_digest_drop_entry() { echo "drop $1" >>"$work/events"; }
   host_allow_auto_export() { echo export >>"$work/events"; }
   audit_log() { echo "$2 $3 $5 $6" >>"$work/events"; }
   file=$HOST_ALLOW_FILE
@@ -53,15 +52,19 @@ exercise() (
     .packages.end == {version:"1!2.0",ecosystem:"python",sha:"sha256-STUB",added:"2026-03-01"} and
     .packages.z == {note:3}' "$file" >/dev/null
   jq -Sc . "$file" >"$work/$mode.json"
-  diff -u - "$work/events" <<'EVENTS'
+  if [[ $mode == built ]]; then
+    # The native writer appends inside the lock, without calling audit_log.
+    grep -Fq ' | host-allow | Z | TRUST | non-tty | HOST_ALLOW_WRITE | op=remove entries=4' "$AUDIT_LOG"
+    grep -Fq ' | host-allow | other | TRUST | non-tty | HOST_ALLOW_WRITE | op=remove entries=3' "$AUDIT_LOG"
+  else
+    grep -Fxq 'Z TRUST HOST_ALLOW_WRITE op=remove entries=4' "$work/events"
+    grep -Fxq 'other TRUST HOST_ALLOW_WRITE op=remove entries=3' "$work/events"
+  fi
+  diff -u - <(grep -v 'op=remove' "$work/events") <<'EVENTS'
 @org/item@1.2.3 TRUST HOST_ALLOW_WRITE op=add entries=4
 end@1!2.0 TRUST HOST_ALLOW_WRITE op=add entries=5
 @org/item@1.2.4 TRUST HOST_ALLOW_WRITE op=update entries=5
-Z TRUST HOST_ALLOW_WRITE op=remove entries=4
-drop Z
 export
-other TRUST HOST_ALLOW_WRITE op=remove entries=3
-drop other
 export
 EVENTS
   # An append failure follows publication. Report it for a grant, but
@@ -78,13 +81,24 @@ EVENTS
     edit_host_store update sample 1.0.1 sha npm "$reviewed" || rc=$?
     [[ $rc == 1 ]]
     jq -e '.packages.sample.version=="1.0.1"' "$file" >/dev/null
-    cmd_host_allow_remove sample 2>/dev/null
-    [[ $(wc -l <"$work/appends") == 3 ]]
-    [[ $(tail -2 "$work/events") == $'drop sample\nexport' ]]
+    local attempts=3
+    if [[ $mode == built ]]; then
+      attempts=2
+      mv "$AUDIT_LOG" "$AUDIT_LOG.saved"
+      mkdir "$AUDIT_LOG"
+    fi
+    cmd_host_allow_remove sample 2>"$work/err"
+    if [[ $mode == built ]]; then
+      grep -q 'cannot confirm audit log append' "$work/err"
+      rmdir "$AUDIT_LOG"
+      mv "$AUDIT_LOG.saved" "$AUDIT_LOG"
+    fi
+    [[ $(wc -l <"$work/appends") == "$attempts" ]]
+    [[ $(tail -1 "$work/events") == export ]]
     jq -e '.packages.sample==null' "$file" >/dev/null
     rc=0
     edit_host_store import sample 1.0.2 sha npm "" 2024-01-02 "" || rc=$?
-    [[ $rc == 1 && $(wc -l <"$work/appends") == 4 ]]
+    [[ $rc == 1 && $(wc -l <"$work/appends") == $((attempts+1)) ]]
     jq -e '.packages.sample.version=="1.0.2"' "$file" >/dev/null
     cmd_host_allow_remove sample 2>/dev/null
   )
@@ -144,7 +158,6 @@ STUB
     refuse edit_host_store add pkg 1.0.0 sha512-STUB npm "$override"
     refuse edit_host_store update pkg 1.0.0 sha512-STUB npm '{}'
     refuse edit_host_store import fresh 1.0.0 sha512-STUB npm "$override" 2024-01-02 ""
-    refuse cmd_host_allow_remove pkg
   done
   echo 'ok - broken frames, stale inputs, unrelated edits and key reordering refused'
 )
