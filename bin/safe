@@ -1624,37 +1624,73 @@ release_follow_prepare_keyring() {
   done < <(jq -r '.[]' <<<"$RELEASE_FOLLOW_SIGNERS")
 }
 
-release_follow_semver_gt() {
-  local left="$1" right="$2" l1 l2 l3 r1 r2 r3
-  IFS=. read -r l1 l2 l3 <<<"$left"
-  IFS=. read -r r1 r2 r3 <<<"$right"
-  (( 10#$l1 > 10#$r1 )) && return 0
-  (( 10#$l1 < 10#$r1 )) && return 1
-  (( 10#$l2 > 10#$r2 )) && return 0
-  (( 10#$l2 < 10#$r2 )) && return 1
-  (( 10#$l3 > 10#$r3 ))
+# A broken parser must not look like a successful "nothing newer" result.
+# Both parsers read the same private snapshot, including the final newline.
+release_follow_tag_answer() {
+  local -n answer=$1
+  local input=$2 expected=$3
+  local -a reply=()
+  shift 3
+  if [[ ! -x "$CORE_EXE" ]]; then
+    answer=$expected
+    return 0
+  fi
+  mapfile -d '' -t reply < <(
+    local rc=0
+    "$CORE_EXE" release-tag "$@" < "$input" 2>/dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  if [[ ${#reply[@]} != 5 || ${reply[0]} != release-tag || ${reply[1]} != "$1" ||
+        ${reply[2]} != "$expected" || ${reply[3]} != end || ${reply[4]} != rc=0 ]]; then
+    release_follow_refuse "safe-core release tag parser unusable; repair the installed components before retrying" || exit 1
+  fi
+  answer=${reply[2]}
+}
+
+release_follow_select_tag() {
+  local refs="$RELEASE_FOLLOW_STAGING/tags" selected
+  release_follow_clean_git_env "$RELEASE_FOLLOW_GIT_PATH" -C "$RELEASE_FOLLOW_CHECKOUT" \
+    for-each-ref --format='%(refname:strip=2)' refs/tags > "$refs" 2>/dev/null || return 1
+  # Compare decimal strings without coercing large components to numbers.
+  selected=$(LC_ALL=C awk -v current="v$SAFE_VERSION" '
+    function stable(s) {return s ~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/}
+    function newer(a,b, x,y,i) {
+      split(substr(a,2),x,"[.]"); split(substr(b,2),y,"[.]")
+      for (i=1; i<=3; i++) {
+        if (length(x[i]) != length(y[i])) return length(x[i]) > length(y[i])
+        if (":" x[i] != ":" y[i]) return ":" x[i] > ":" y[i]
+      }
+      return 0
+    }
+    BEGIN {if (!stable(current)) exit 1; best=current}
+    index($0,"\0") {exit 1}
+    stable($0) && newer($0,best) {best=$0}
+    END {if (best != current) print best}
+  ' "$refs") || return 1
+  release_follow_tag_answer "$1" "$refs" "$selected" select "$SAFE_VERSION"
 }
 
 release_follow_tag_metadata() {
-  local tag="$1" tag_object="$2" raw object_header type_header tag_header
-  local target target_type embedded sig_line
-  raw="$RELEASE_FOLLOW_STAGING/tag.raw"
+  local tag=$1 tag_object=$2 commit=$3 raw="$RELEASE_FOLLOW_STAGING/tag.raw" line sig_line
   release_follow_clean_git_env "$RELEASE_FOLLOW_GIT_PATH" -C "$RELEASE_FOLLOW_CHECKOUT" \
     cat-file tag "$tag_object" > "$raw" 2>/dev/null || return 1
-  object_header=$(grep -c '^object [0-9a-fA-F]\{40,64\}$' "$raw")
-  type_header=$(grep -c '^type [A-Za-z0-9][A-Za-z0-9_-]*$' "$raw")
-  tag_header=$(grep -c '^tag .\+$' "$raw")
-  (( object_header == 1 && type_header == 1 && tag_header == 1 )) || return 1
-  target=$(sed -n 's/^object //p' "$raw")
-  target_type=$(sed -n 's/^type //p' "$raw")
-  embedded=$(sed -n 's/^tag //p' "$raw")
-  [[ "$target_type" == commit && "$embedded" == "$tag" ]] || return 1
-  [[ "$(release_follow_clean_git_env "$RELEASE_FOLLOW_GIT_PATH" -C "$RELEASE_FOLLOW_CHECKOUT" cat-file -t "$target" 2>/dev/null)" == commit ]] || return 1
-  sig_line=$(awk '/^-----BEGIN PGP SIGNATURE-----$/ {print NR; exit}' "$raw")
-  [[ "$sig_line" =~ ^[0-9]+$ && "$sig_line" -gt 1 ]] || return 1
-  head -n $((sig_line - 1)) "$raw" > "$RELEASE_FOLLOW_STAGING/tag.payload"
-  tail -n +"$sig_line" "$raw" > "$RELEASE_FOLLOW_STAGING/tag.signature"
-  grep -q '^-----END PGP SIGNATURE-----$' "$RELEASE_FOLLOW_STAGING/tag.signature" || return 1
+  [[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || return 1
+  line=$(LC_ALL=C awk -v tag="$tag" -v commit="$commit" '
+    index($0,"\0") {bad=1}
+    NR==1 {if ($0 != "object " commit) bad=1; next}
+    NR==2 {if ($0 != "type commit") bad=1; next}
+    NR==3 {if ($0 != "tag " tag) bad=1; next}
+    /^(object|type|tag) / {bad=1}
+    /^$/ {body=1}
+    /^-----BEGIN PGP SIGNATURE-----$/ && !start {if (!body) bad=1; start=NR}
+    /^-----END PGP SIGNATURE-----$/ && start {finish=1}
+    END {if (!bad && finish) print start}
+  ' "$raw") || return 1
+  release_follow_tag_answer sig_line "$raw" "$line" metadata "$tag" "$commit"
+  [[ -n "$sig_line" ]] || return 1
+  [[ "$(release_follow_clean_git_env "$RELEASE_FOLLOW_GIT_PATH" -C "$RELEASE_FOLLOW_CHECKOUT" cat-file -t "$commit" 2>/dev/null)" == commit ]] || return 1
+  head -n "$((sig_line - 1))" "$raw" > "$RELEASE_FOLLOW_STAGING/tag.payload" || return 1
+  tail -n +"$sig_line" "$raw" > "$RELEASE_FOLLOW_STAGING/tag.signature" || return 1
   RELEASE_FOLLOW_TAG_PAYLOAD="$RELEASE_FOLLOW_STAGING/tag.payload"
   RELEASE_FOLLOW_TAG_SIGNATURE="$RELEASE_FOLLOW_STAGING/tag.signature"
 }
@@ -1758,7 +1794,7 @@ release_follow_fast_forward_checkout() {
 
 cmd_release_follow() {
   local dry_run=0 explicit_checkout="" record flags_json origin installed_commit
-  local tag tag_version best_version="" best_tag="" tag_oid candidate_commit
+  local best_version best_tag="" tag_oid candidate_commit
   local archive_dir version_in_archive install_rc installed_after
   local lock_fd config git_dir fetch_output fetch_rc rejected_tag origin_display checkout_q
   local probe_rc
@@ -1882,16 +1918,12 @@ cmd_release_follow() {
     release_follow_refuse "transport failure fetching origin $origin_display; origin must be fetchable with no agent and no credentials (anonymous HTTPS url, SSH pushurl is fine)"; return;
   fi
 
-  while IFS= read -r tag; do
-    [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || continue
-    tag_version="${tag#v}"
-    release_follow_semver_gt "$tag_version" "${SAFE_VERSION#v}" || continue
-    if [[ -z "$best_version" ]] || release_follow_semver_gt "$tag_version" "$best_version"; then
-      best_version="$tag_version"
-      best_tag="$tag"
-    fi
-  done < <(release_follow_clean_git_env "$RELEASE_FOLLOW_GIT_PATH" -C "$RELEASE_FOLLOW_CHECKOUT" \
-    for-each-ref --format='%(refname:strip=2)' refs/tags 2>/dev/null)
+  RELEASE_FOLLOW_STAGING=$(safe_scratch_ensure; mktemp -d "${TMPDIR:-/tmp}/safe-release-follow.XXXXXX") || { release_follow_refuse "cannot allocate private release staging"; return; }
+  chmod 700 "$RELEASE_FOLLOW_STAGING"
+  RELEASE_FOLLOW_ARCHIVE_DIR=""
+  trap 'release_follow_cleanup' EXIT
+  release_follow_select_tag best_tag || { release_follow_refuse "cannot enumerate release tags in the checkout"; return; }
+  best_version="${best_tag#v}"
   if [[ -z "$best_tag" ]]; then
     printf 'safe: release follow: nothing newer than %s\n' "$SAFE_VERSION"
     if [[ "${RELEASE_FOLLOW_DRY_RUN:-0}" != 1 ]]; then
@@ -1902,18 +1934,15 @@ cmd_release_follow() {
   RELEASE_FOLLOW_STATUS_CANDIDATE="$best_tag"
   tag_oid=$(release_follow_clean_git_env "$RELEASE_FOLLOW_GIT_PATH" -C "$RELEASE_FOLLOW_CHECKOUT" \
     rev-parse --verify "refs/tags/$best_tag" 2>/dev/null) || { release_follow_refuse "candidate tag $best_tag cannot be resolved"; return; }
+  # Peel the exact object that supplies the signed payload, even if the ref moves.
   candidate_commit=$(release_follow_clean_git_env "$RELEASE_FOLLOW_GIT_PATH" -C "$RELEASE_FOLLOW_CHECKOUT" \
-    rev-parse --verify "refs/tags/$best_tag^{commit}" 2>/dev/null) || { release_follow_refuse "candidate tag $best_tag does not resolve to a commit"; return; }
+    rev-parse --verify "${tag_oid}^{commit}" 2>/dev/null) || { release_follow_refuse "candidate tag $best_tag does not resolve to a commit"; return; }
   release_follow_clean_git_env "$RELEASE_FOLLOW_GIT_PATH" -C "$RELEASE_FOLLOW_CHECKOUT" \
     merge-base --is-ancestor "$installed_commit" "$candidate_commit" || { release_follow_refuse "candidate $best_tag is not a descendant of installed v$SAFE_VERSION"; return; }
   RELEASE_FOLLOW_CANDIDATE_COMMIT="$candidate_commit"
   RELEASE_FOLLOW_TAG_OBJECT="$tag_oid"
-  RELEASE_FOLLOW_STAGING=$(safe_scratch_ensure; mktemp -d "${TMPDIR:-/tmp}/safe-release-follow.XXXXXX") || { release_follow_refuse "cannot allocate private release staging"; return; }
-  chmod 700 "$RELEASE_FOLLOW_STAGING"
-  RELEASE_FOLLOW_ARCHIVE_DIR=""
-  trap 'release_follow_cleanup' EXIT
   RELEASE_FOLLOW_KEYRING="$RELEASE_FOLLOW_STAGING/keyring"
-  release_follow_tag_metadata "$best_tag" "$tag_oid" || { release_follow_refuse "candidate tag $best_tag is not a directly signed annotated commit tag"; return; }
+  release_follow_tag_metadata "$best_tag" "$tag_oid" "$candidate_commit" || { release_follow_refuse "candidate tag $best_tag is not a directly signed annotated commit tag"; return; }
   # Release trust is read from the run store of the roots record and from nowhere else: no
   # environment variable names another, so none can replace the TTY-pinned signer list.
   config="$SAFE_ROOT_RUN_CONFIG/config.json"

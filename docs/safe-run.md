@@ -890,6 +890,21 @@ payload and signature from the tag object, uses an isolated keyring containing
 only the pinned public keys, and ignores ambient Git signing configuration and
 the user keyring. Lightweight tags, non-OpenPGP signatures, revoked or expired
 key/signature status, bad signatures, and unpinned signers refuse.
+
+Follow selects the highest eligible version before verifying it. Each
+component is compared as a decimal integer of arbitrary length, without
+leading zeroes. If that tag fails verification, follow refuses the update
+without trying an older tag. A failed Git listing also refuses the update.
+
+The follower resolves the selected ref once and uses that object ID to
+obtain both the commit and the signed tag bytes. The first three headers
+must name the same commit, its type and the selected tag, in that order.
+A blank line must separate the headers from the message and signature.
+The installed dispatcher checks the Go selection and signature start line
+against awk on the same files. Standalone copies use awk directly.
+A missing or inconsistent parser response exits 1 with the manual update
+command. The payload and signature sent to GPG retain their original bytes.
+
 The origin must be fetchable with no agent and no credentials (anonymous HTTPS url, SSH pushurl is fine).
 
 The verified commit is archived into a private temporary directory, its
