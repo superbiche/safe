@@ -500,6 +500,29 @@ safe_gate_resolve_delegate() {
   printf -v "${__out_argv0}" '%s' "${__argv0}"
 }
 
+# Linux mise since 2026.12.10 treats an exec path named mise as a direct
+# invocation even with a shim argv[0]. Mirror the self-contained wrapper in
+# install.sh. Only prepare the path in the process about to run the shim.
+# Bash passes the read-only fd on, so reuse a matching one for nested shims.
+safe_gate_mise_shim_path() {
+  local -n manager="$1"
+  local LC_ALL=C fd ref magic=""
+  [[ "${BASH_VERSINFO[5]}" == *linux* ]] || return 0
+  # Keep a script's original path for the interpreter. If the read fails,
+  # never fall back to passing the shim arguments to the mise CLI.
+  if IFS= read -r -N 2 magic 2>/dev/null < "$manager" && [[ "$magic" == '#!' ]]; then return 0; fi
+  for ref in /proc/self/fd/[1-9][0-9]*; do
+    [[ "$ref" -ef "$manager" ]] || continue
+    manager="$ref"
+    return 0
+  done
+  if ! { exec {fd}<"$manager"; } 2>/dev/null || [[ ! /proc/self/fd/$fd -ef "$manager" ]]; then
+    printf 'safe gate: cannot launch shim through mise, check /proc/self/fd and read access to %q\n' "$manager" >&2
+    return 126
+  fi
+  manager="/proc/self/fd/$fd"
+}
+
 # The environment of a delegate, prepared in ONE place for everything that runs it: the command itself (safe_gate_exec_real) and the
 # question the project lane puts to npm about a pinned project, so that the question is answered in the environment the command
 # will have as far as that is known before the gate has judged the command.
@@ -562,6 +585,7 @@ safe_gate_exec_real() {
     safe_gate_resolve_delegate "$tool" real exec_argv0 || exit $?
   fi
 
+  if [[ -n "$exec_argv0" ]]; then safe_gate_mise_shim_path real || exit $?; fi
   safe_gate_prepare_delegate_env
 
   # From here the delegate is the only program to run: `env` is resolved NOW, under the gate's own PATH, and the delegate gets the environment the caller had, as it came
@@ -2670,6 +2694,7 @@ safe_gate_npm_operator_ignore_scripts() {
     fi
     launch=("${cmd_prefix[@]}" "${env_exe}" "${env_u[@]}" "HOME=${SAFE_ROOT_HOME}")
     if [[ -n "${argv0}" ]]; then
+      safe_gate_mise_shim_path real || exit 125
       launch+=("${BASH}" --norc --noprofile -p -c 'exec -a "$1" "$2" "${@:3}"' safe-gate "${argv0}" "${real}")
     else
       launch+=("${real}")
@@ -5500,6 +5525,7 @@ safe_gate_npm_delegate_run() {
       fi
       launch+=("${SAFE_GATE_NPM_ROUTE_RUN[@]}")
     elif [[ -n "${argv0}" ]]; then
+      safe_gate_mise_shim_path real || exit 125
       launch+=("${BASH}" --norc --noprofile -p -c 'exec -a "$1" "$2" "${@:3}"' safe-gate "${argv0}" "${real}")
     else
       launch+=("${real}")

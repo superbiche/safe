@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed Linux shims launching mise itself since mise 2026.12.10. Commands such as `node` and `caddy`, gated delegates and the gate's npm queries reach the requested tool again. Reinstall the wrappers to update existing shims.
+
 - `safe release follow` now prepares Git fetch failure diagnostics in Go. Transport errors omit remote URLs from stderr and the audit log. A NUL in the fetch output stops the update. Long lists of rejected tags retain the first repair hint and the manual recovery path.
 
 - `safe release follow` now reads the checkout and replay flags from one snapshot in Go. The installer checks the cumulative component selection with the new core. The release follower uses the same primary fingerprint reader as signed statement follow.

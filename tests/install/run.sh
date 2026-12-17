@@ -1214,11 +1214,25 @@ if [[ "$__safe_argv0" != "mise" ]]; then
     [[ -f "$__c" && -x "$__c" ]] || continue
     [[ "$__c" -ef "${BASH_SOURCE[0]}" ]] && continue
     __l1="" __l2=""
-    { IFS= read -r -n 512 __l1; IFS= read -r -n 512 __l2; } < "$__c" 2>/dev/null
+    { IFS= read -r -n 512 __l1; IFS= read -r -n 512 __l2; } 2>/dev/null < "$__c"
     [[ "$__l1" == '# safe-gate-wrapper'* || "$__l2" == '# safe-gate-wrapper'* ]] && continue
     if [[ "$__c" != /* ]]; then
       printf 'safe: BLOCKED %s — a version manager found through a relative PATH entry (mise): this shim is bound to the mise wrapper of safe, which looks the manager up by name, and an empty or relative PATH entry before the manager'"'"'s directory resolves in the current directory; put the manager'"'"'s directory on PATH as an absolute entry before any empty or relative one; details: safe explain\n' "$__safe_argv0" >&2
       exit 100
+    fi
+    # Since mise 2026.12.10, Linux AT_EXECFN ending in /mise overrides
+    # argv[0]. Use a descriptor path, reusing it for nested shims.
+    # A script needs its original path for the interpreter.
+    if [[ "${BASH_VERSINFO[5]}" == *linux* && "$__l1" != '#!'* ]]; then
+      for __ref in /proc/self/fd/[1-9][0-9]*; do
+        [[ "$__ref" -ef "$__c" ]] || continue
+        exec -a "$0" "$__ref" "$@"
+      done
+      if ! { : {__fd}<"$__c"; } 2>/dev/null || [[ ! /proc/self/fd/$__fd -ef "$__c" ]]; then
+        printf 'safe gate: cannot launch %s through mise, check /proc/self/fd and read access to %q\n' "$__safe_argv0" "$__c" >&2
+        exit 126
+      fi
+      __c="/proc/self/fd/$__fd"
     fi
     exec -a "$0" "$__c" "$@"
   done
@@ -9373,6 +9387,56 @@ STUB
     fail "$FUNCNAME"
     return
   fi
+  pass "$FUNCNAME"
+}
+
+case_mise_linux_execfn() {
+  # A script loses the caller's argv[0]. A native Python interpreter can
+  # inspect both that word and the path Linux actually passed to the image.
+  [[ "${BASH_VERSINFO[5]}" == *linux* ]] || { pass "$FUNCNAME (Linux only)"; return; }
+  prepare_case "mise-linux-execfn"
+  local wrap="$WORK_DIR/wrap" shims="$WORK_DIR/shims" real="$WORK_DIR/real" probe out mode
+  mkdir -p "$wrap" "$shims" "$real"
+  write_gate_wrappers "$wrap"
+  ln -s "$wrap/mise" "$shims/node"
+  ln -s "$wrap/mise" "$shims/npm"
+  ln -s "$(command -v python3)" "$real/mise"
+  probe="$(cat <<'PY'
+import ctypes, os, sys
+getauxval = ctypes.CDLL(None).getauxval
+getauxval.restype = ctypes.c_char_p
+path = os.fsdecode(getauxval(31))  # AT_EXECFN
+assert os.path.basename(path) != 'mise' and os.path.samefile(path, '/proc/self/exe'), path
+assert sys.orig_argv[0] == sys.argv[1] and sys.argv[2:] == ['one two', '', '*'], sys.orig_argv
+assert os.read(10, 4) == b'held' and sys.stdin.read() == 'input\n'
+assert 'npm_config_test-key' not in os.environ
+# A second hop must not accumulate another open manager file.
+if os.path.basename(sys.orig_argv[0]) == 'node':
+    paths = ['/proc/self/fd/'+n for n in os.listdir('/proc/self/fd')]
+    assert sum(os.path.exists(p) and os.path.samefile(p, path) for p in paths) == 1
+print('ok')
+PY
+)"
+  for mode in node inherited npm scrub probe; do
+    out="$(export PATH="$wrap:$shims:$real:/usr/bin:/bin"
+      case "$mode" in
+        node|inherited)
+          if [[ "$mode" == inherited ]]; then exec {held}<"$real/mise"; fi
+          "$shims/node" -c "$probe" "$shims/node" 'one two' '' '*' ;;
+        *)
+          local -a extra=()
+          [[ "$mode" != scrub ]] || extra=('npm_config_test-key=removed')
+          env "${extra[@]}" "GATE_LIB=$ROOT_DIR/tests/lib/gate-lib-under-test.sh" bash -c '
+            source "$GATE_LIB"
+            case "$1" in
+              probe) safe_gate_npm_delegate_run -c "$2" npm "one two" "" "*" ;;
+              scrub) SAFE_GATE_ENV_SCRUB=(npm_config_test-key); safe_gate_exec_real npm -c "$2" npm "one two" "" "*" ;;
+              npm) safe_gate_exec_real npm -c "$2" npm "one two" "" "*" ;;
+            esac' test "$mode" "$probe" ;;
+      esac 10<<<held <<<input
+    )" || { fail "$FUNCNAME: $mode"; return; }
+    [[ "$out" == ok ]] || { fail "$FUNCNAME: $mode: $out"; return; }
+  done
   pass "$FUNCNAME"
 }
 
@@ -24761,6 +24825,7 @@ main() {
     case_mise_setting_output_is_strict \
     case_zsh_stub_warns_on_missing_mise_wrapper \
     case_mise_wrapper_dispatches_foreign_argv0 \
+    case_mise_linux_execfn \
     case_mise_wrapper_dispatch_without_real_mise_is_legible \
     case_mise_wrapper_dispatch_refuses_a_manager_found_through_a_relative_path_entry \
     case_mise_wrapper_helper_matches_installer_output \
