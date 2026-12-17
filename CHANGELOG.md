@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe release follow` now checks the archive version and signed tree paths in Go. It refuses failed or incomplete Git listings, detects `.gitattributes` even under names Git normally quotes, and requires a regular `VERSION` file without NUL bytes.
+
 - Fixed Linux shims launching mise itself since mise 2026.12.10. Commands such as `node` and `caddy`, gated delegates and the gate's npm queries reach the requested tool again. Reinstall the wrappers to update existing shims.
 
 - `safe release follow` now prepares Git fetch failure diagnostics in Go. Transport errors omit remote URLs from stderr and the audit log. A NUL in the fetch output stops the update. Long lists of rejected tags retain the first repair hint and the manual recovery path.

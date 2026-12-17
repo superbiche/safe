@@ -15,6 +15,12 @@ func releaseState(args []string, in io.Reader, out io.Writer) int {
 	op := args[0]
 	count := 2
 	switch op {
+	case "archive":
+		f, ok := toolFields(in)
+		if !ok || len(f) < 3 {
+			return 3
+		}
+		return writeToolFields(out, []string{op, f[0], releasestate.Archive(f[0], f[1], f[2:])})
 	case "record", "union", "report":
 	case "fetch":
 		count = 3

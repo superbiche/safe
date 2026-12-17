@@ -933,6 +933,12 @@ continues without interpreting its messages.
 The verified commit is archived into a private temporary directory, its
 `VERSION` is checked against the tag, and that tree's `install.sh` is run with
 the recorded component flags. The working tree is never the install source.
+The archive must contain a regular `VERSION` file (no symlink or NUL
+bytes). As before, ASCII whitespace is ignored. The follower reads the
+complete NUL-delimited path list from the signed tree, so tabs, newlines
+and quoting cannot hide a nested `.gitattributes`. A failed listing, an
+unterminated name, a missing root `VERSION` or a disagreement with
+`safe-core` stops the update and prints the manual recovery path.
 Before installation, the follower computes the extracted archive tree in a
 throwaway Git repository with checkout attributes and hooks disabled and
 requires it to equal the verified commit tree. Checkout-local attributes that

@@ -1907,10 +1907,55 @@ release_follow_fetch() {
   [[ ${capture[1]} == rc=0 ]] || release_follow_fetch_failure "${capture[0]}" "$origin"
 }
 
+# Read the entire NUL-delimited tree before deciding. A short-circuiting
+# grep can close the pipe early and mask both a match and Git's status.
+release_follow_archive() {
+  local dir=$1 version=$2 raw compact name found=0 attributes=0
+  local -a paths=() result=("$version" ok)
+  release_follow_snapshot raw "$dir/VERSION" || {
+    release_follow_refuse "verified archive has no readable VERSION"; return;
+  }
+  mapfile -d '' -t paths < <(
+    local rc=0
+    release_follow_clean_git_env "$RELEASE_FOLLOW_GIT_PATH" -C "$RELEASE_FOLLOW_CHECKOUT" \
+      ls-tree -r -z --name-only "$RELEASE_FOLLOW_CANDIDATE_COMMIT" 2>/dev/null || rc=$?
+    printf '\0rc=%s\0' "$rc"
+  )
+  # The extra empty field is separate only if Git terminated its last name.
+  if (( ${#paths[@]} < 3 )) || [[ -n ${paths[-2]} || ${paths[-1]} != rc=0 ]]; then
+    release_follow_refuse "cannot enumerate verified release tree"; return
+  fi
+  unset 'paths[-2]' 'paths[-1]'
+  for name in "${paths[@]}"; do
+    case "$name" in
+      '') release_follow_refuse "cannot enumerate verified release tree"; return ;;
+      VERSION) found=1 ;;
+      .gitattributes|*/.gitattributes) attributes=1 ;;
+    esac
+  done
+  compact=$(printf '%s' "$raw" | LC_ALL=C tr -d '[:space:]') || {
+    release_follow_refuse "verified archive has no readable VERSION"; return;
+  }
+  if (( ! found )); then result[1]=invalid
+  elif [[ $compact != "$version" ]]; then result[1]=version
+  elif (( attributes )); then result[1]=attributes
+  fi
+  if ! release_follow_check result archive "$version" "$raw" "${paths[@]}"; then
+    release_follow_refuse "safe-core release archive parser unusable; repair the installed components before retrying"
+    return
+  fi
+  case ${result[1]} in
+    ok) return 0 ;;
+    version) release_follow_refuse "verified archive VERSION does not match v$version" ;;
+    attributes) release_follow_refuse "verified release contains .gitattributes; archive tree equality is fail-closed for signed attributes" ;;
+    *) release_follow_refuse "cannot enumerate verified release tree" ;;
+  esac
+}
+
 cmd_release_follow() {
   local dry_run=0 explicit_checkout="" flags_json origin installed_commit
   local best_version best_tag="" tag_oid candidate_commit
-  local archive_dir version_in_archive install_rc installed_after
+  local archive_dir install_rc installed_after
   local lock_fd config git_dir
   local probe_rc
   while [[ $# -gt 0 ]]; do
@@ -2036,13 +2081,7 @@ cmd_release_follow() {
   release_follow_clean_git_env "$RELEASE_FOLLOW_GIT_PATH" -C "$RELEASE_FOLLOW_CHECKOUT" \
     archive --format=tar "$RELEASE_FOLLOW_CANDIDATE_COMMIT" |
     "$RELEASE_FOLLOW_TAR_PATH" -xf - -C "$archive_dir" || { release_follow_refuse "verified release archive could not be extracted"; return; }
-  version_in_archive=$(tr -d '[:space:]' < "$archive_dir/VERSION" 2>/dev/null) || { release_follow_refuse "verified archive has no readable VERSION"; return; }
-  [[ "$version_in_archive" == "$best_version" ]] || { release_follow_refuse "verified archive VERSION does not match $best_tag"; return; }
-  if release_follow_clean_git_env "$RELEASE_FOLLOW_GIT_PATH" -C "$RELEASE_FOLLOW_CHECKOUT" \
-    ls-tree -r --name-only "$RELEASE_FOLLOW_CANDIDATE_COMMIT" 2>/dev/null |
-    grep -Eq '(^|/)\.gitattributes$'; then
-    release_follow_refuse "verified release contains .gitattributes; archive tree equality is fail-closed for signed attributes"; return;
-  fi
+  release_follow_archive "$archive_dir" "$best_version" || return
   local verified_tree staging_tree
   verified_tree=$(release_follow_clean_git_env "$RELEASE_FOLLOW_GIT_PATH" -C "$RELEASE_FOLLOW_CHECKOUT" \
     rev-parse --verify "$RELEASE_FOLLOW_CANDIDATE_COMMIT^{tree}" 2>/dev/null) || {
