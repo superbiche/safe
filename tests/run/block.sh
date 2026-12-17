@@ -108,3 +108,53 @@ STUB
 exercise built
 exercise standalone
 cmp "$work/built.store" "$work/standalone.store"
+
+# Alternate shell and static writers on independent identical snapshots,
+# then interleave them on the same live lock in this scratch layout.
+(
+  layout=$(safe_test_layout "$ROOT" "$work/native" --strict-env --roots-under "$work/native-roots")
+  core=$layout/safe-core
+  path=$work/native-roots/config/run/blocked.json
+  PATH=/missing "$core" run block add seed >"$work/out" 2>"$work/err"
+  [[ ! -s $work/out && -f $path && $(stat -c %a "$path") == 600 ]]
+  printf '%s\n' '{"extra":9007199254740993,"packages":{"Z":{},"z":{"note":3}}}' >"$path"
+  compare_edit() {
+    local want=$1 rc=0
+    shift
+    cp "$path" "$work/before"
+    "$layout/safe-run" --no-init block "$@" >"$work/out" 2>"$work/err" || rc=$?
+    [[ $rc == "$want" && ! -s $work/out ]] || fail "shell $1: $rc"
+    mv "$path" "$work/expected"
+    cp "$work/before" "$path"
+    rc=0
+    PATH=/missing "$core" run --no-init block "$@" >"$work/native.out" 2>"$work/native.err" || rc=$?
+    [[ $rc == "$want" && ! -s $work/native.out ]] || fail "native $1: $rc"
+    cmp "$path" "$work/expected"
+    cmp "$work/err" "$work/native.err"
+    if (( rc )); then cmp "$path" "$work/before"; fi
+  }
+  compare_edit 0 add ' Foo '
+  compare_edit 0 add '@Org/*'
+  compare_edit 0 remove Z
+  compare_edit 0 rm ' FOO '
+  printf ' ABC | legacy\r\n\nFOO\r\n@Org/Item\nbad name\nbad name\n' >"$work/import"
+  compare_edit 0 import "$work/import"
+  printf '%s\n' '{"packages":{"aBc":{"added":"first"},"www":{},"ABC":{"added":"last"}}}' >"$work/import"
+  compare_edit 0 import "$work/import"
+  printf '{' >"$work/import"
+  compare_edit 1 import "$work/import"
+  compare_edit 1 add 'pkg@1'
+  printf '{"packages":{}}\n' >"$path"
+  pids=()
+  for i in {1..12}; do
+    if (( i % 2 )); then
+      "$layout/safe-run" --no-init block add "item$i" 2>/dev/null &
+    else
+      PATH=/missing "$core" run --no-init block add "item$i" 2>/dev/null &
+    fi
+    pids+=("$!")
+  done
+  for pid in "${pids[@]}"; do wait "$pid" || fail 'mixed writer failed'; done
+  [[ $(jq '.packages|length' "$path") == 12 ]] || fail 'lost concurrent edit'
+  echo 'ok - native and shell block edits agree and share the writer lock'
+)

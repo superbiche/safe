@@ -27,9 +27,13 @@ func WithLock(file string, fn func() error) error {
 		return err
 	}
 	defer f.Close()
+	return withLock(f, fn)
+}
+
+func withLock(f *os.File, fn func() error) error {
 	deadline := time.Now().Add(lockTimeout)
 	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
 			break
 		}
@@ -37,7 +41,7 @@ func WithLock(file string, fn func() error) error {
 			return err
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("another writer holds %s", file+".lock")
+			return fmt.Errorf("%w %s", ErrBusy, f.Name())
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -45,16 +49,85 @@ func WithLock(file string, fn func() error) error {
 	return fn()
 }
 
+// ErrBusy marks expiry of the shared writer deadline.
+var ErrBusy = errors.New("another writer holds")
+
+// ReadRegular follows operator links to regular files, never waiting on a
+// FIFO even if a path changes between the initial check and open.
+func ReadRegular(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, os.ErrInvalid
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err = f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, os.ErrInvalid
+	}
+	return io.ReadAll(f)
+}
+
+// EditSnapshot updates an existing store under the shell writer's lock.
+// Unlike WithLock it must not create missing directories under --no-init.
+// Split paths only at the last slash so symlink/.. keeps its kernel meaning.
+func EditSnapshot(file string, edit func([]byte) (any, error)) error {
+	lock := file + ".lock"
+	if info, err := os.Lstat(lock); err == nil && !info.Mode().IsRegular() {
+		return os.ErrInvalid
+	}
+	f, err := os.OpenFile(lock, os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return os.ErrInvalid
+	}
+	return withLock(f, func() error {
+		previous, err := ReadRegular(file)
+		if err != nil {
+			return err
+		}
+		if len(previous) == 0 {
+			return os.ErrInvalid
+		}
+		value, err := edit(previous)
+		if err != nil {
+			return err
+		}
+		data, err := encode(value)
+		if err != nil {
+			return err
+		}
+		return ReplaceSnapshot(file, previous, data)
+	})
+}
+
 // WriteAtomic replaces file with v as indented JSON, mode 0600.
 func WriteAtomic(file string, v any) error {
+	data, err := encode(v)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(file, data, nil)
+}
+
+func encode(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(v); err != nil {
-		return err
+		return nil, err
 	}
-	return writeAtomic(file, buf.Bytes(), nil)
+	return buf.Bytes(), nil
 }
 
 // ReplaceSnapshot publishes the caller's exact JSON bytes while it holds

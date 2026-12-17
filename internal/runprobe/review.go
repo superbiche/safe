@@ -96,7 +96,7 @@ func Audit(ctx context.Context, r roots.Roots, auditor string, args ...string) (
 	return nil, 127
 }
 
-func Review(ctx context.Context, r roots.Roots, rows []runhistory.Entry) {
+func Review(ctx context.Context, r roots.Roots, rows []runhistory.Entry, timeout time.Duration) {
 	auditor, err := Auditor()
 	if err != nil {
 		auditor = ""
@@ -106,7 +106,7 @@ func Review(ctx context.Context, r roots.Roots, rows []runhistory.Entry) {
 		if e.Status != "unaudited" || ctx.Err() != nil {
 			continue
 		}
-		deadline, cancel := context.WithTimeout(ctx, 90*time.Second)
+		deadline, cancel := context.WithTimeout(ctx, timeout)
 		raw, code := Audit(deadline, r, auditor, "--no-init", "package-audit", e.Name+"@"+e.Version, "--ecosystem", e.Ecosystem, "--json")
 		cancel()
 		e.Status, e.Audit = classify(raw, code)

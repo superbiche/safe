@@ -2,12 +2,14 @@ package jsonfile
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestReplaceSnapshot(t *testing.T) {
@@ -87,5 +89,58 @@ func TestReplaceSnapshotFileTypes(t *testing.T) {
 	}
 	if got, err := os.ReadFile(target); err != nil || !bytes.Equal(got, data) {
 		t.Fatal("changed link target")
+	}
+}
+
+func TestEditSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	file := dir + "/state"
+	write := func(path, s string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(file, "{}\n")
+	offLimits := func([]byte) (any, error) { t.Fatal("read an unavailable store"); return nil, nil }
+	if err := EditSnapshot(dir+"/cold/state", offLimits); err == nil {
+		t.Fatal("created root")
+	}
+	if err := os.Symlink(file, file+".lock"); err != nil {
+		t.Fatal(err)
+	}
+	if err := EditSnapshot(file, offLimits); err == nil {
+		t.Fatal("followed symlink lock")
+	}
+	if err := os.Remove(file + ".lock"); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(file+".lock", 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := EditSnapshot(file, offLimits); err == nil {
+		t.Fatal("accepted FIFO lock")
+	}
+	if err := os.Remove(file + ".lock"); err != nil {
+		t.Fatal(err)
+	}
+	old := lockTimeout
+	defer func() { lockTimeout = old }()
+	lockTimeout = time.Millisecond
+	err := EditSnapshot(file, func(raw []byte) (any, error) {
+		if string(raw) != "{}\n" {
+			t.Fatal(string(raw))
+		}
+		if err := EditSnapshot(file, offLimits); !errors.Is(err, ErrBusy) {
+			t.Fatal("did not share lock", err)
+		}
+		write(file, "{\"peer\":true}\n")
+		return true, nil
+	})
+	if err == nil {
+		t.Fatal("accepted stale snapshot")
+	}
+	if raw, err := os.ReadFile(file); err != nil || string(raw) != "{\"peer\":true}\n" {
+		t.Fatal("lost edit", err)
 	}
 }

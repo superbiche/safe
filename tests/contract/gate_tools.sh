@@ -14,7 +14,7 @@ set -euo pipefail
 # SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
-safe_test_setup_isolation || exit 1
+safe_test_setup_isolation status || exit 1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PASS_COUNT=0
@@ -257,7 +257,7 @@ lint_caller_path_sites() {
 declare -A CALLER_PATH_SITES=(
   [bin/safe]='safe_caller_command_v:_cp'
   [bin/safe-audit]='resolve_local_tool:caller_path safe_tool_exec:caller_path missing_project_audit_tools_for_current_projects:caller_path private_real_tool:rest tools_report_command:caller_path'
-  [bin/safe-run]='safe_run_first_path_candidate:rest safe_run_real_manager:rest dispatch_run:caller_path _link_collect_targets:caller_path'
+  [bin/safe-run]='safe_run_first_path_candidate:rest safe_run_real_manager:rest dispatch_run:caller_path run_native_report:caller_path _link_collect_targets:caller_path'
   [lib/gate-lib.sh]='safe_gate_resolve_real_into:_rr_rest safe_gate_exec_real:caller_path safe_gate_npm_delegate_run:caller_path'
   [install.sh]='resolve_real_go:rest -:_caller_path -:_lane_caller_path'
   [uninstall.sh]='resolve_real_mise:_rm_rest'
@@ -1192,6 +1192,19 @@ _run_want="$(printf "%d:%q|%d:%q|%q|%d:%q|%d:%q|%d:%q|%d:%q|%d|%d:%q" 1 "" 1 "" 
 [[ "$_run_lkp" == "$_run_want" && ! -e "$NL_CWD/cwd-ran.log" && ! -e "$NL_ROOT/absnl/decoy-ran.log" ]] \
   && pass "safe-run lookups (:800, :1328, :4851) + controls: CWD fakes & decoy never found/started, controls match base" \
   || fail "safe-run lookups: got '$_run_lkp' want '$_run_want'"
+
+# run_native_report passes the complete path only to the status collector.
+# The located manager sees the system path, never the lookup path.
+status_nl="$NL_ROOT/status/"$'\n'
+mkdir -p "$status_nl"
+printf '#!/bin/sh\nprintf "%%s\\n" "$PATH" >> "%s"\nexit 1\n' "$NL_ROOT/manager-path" >"$status_nl/mise"
+chmod +x "$status_nl/mise"
+if (cd "$NL_CWD" && PATH="$status_nl" "$NL_LAY/safe-run" --no-init status) >/dev/null 2>&1 &&
+   [[ -s "$NL_ROOT/manager-path" && $(sort -u "$NL_ROOT/manager-path") == /usr/bin:/bin ]]; then
+  pass "safe-run status finds mise inside a trailing-LF directory with a clean probe PATH"
+else
+  fail "safe-run status failed to locate mise or propagated its lookup PATH"
+fi
 
 # 4e-4: lib/gate-lib.sh:294/:300 (safe_gate_resolve_real_into & safe_gate_resolve_manager)
 rm -f "$NL_CWD/cwd-ran.log" "$NL_ROOT/absnl/decoy-ran.log"

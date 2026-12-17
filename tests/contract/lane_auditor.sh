@@ -467,7 +467,7 @@ case_root_audit_and_revoke() {
 
 # ---- 6. package-audit <spec> --ecosystem npm --json: the audit a host-allow grant runs, read by `safe-run host-allow review` ----------------------
 case_preflight() {
-  local mode want out
+  local mode want out layout
   for mode in clean low malware; do
     prepare_case "preflight-$mode"
     case "$mode" in clean) want=removable ;; low) want=keep ;; malware) want=review-urgent ;; esac
@@ -477,9 +477,19 @@ case_preflight() {
     SAFE_AUDIT_NO_INIT=1 MOCK_SOCKET_MODE="$mode" lane_env "$SAFE_AUDIT" package-audit other@2.0.0 --ecosystem npm --json </dev/null >"$CASE/preflight.json" 2>/dev/null || true
     show "preflight $mode" "$CASE/preflight.json"
     collect package_audit_json "$mode" "$CASE/preflight.json"
-    # the consumer: `safe-run host-allow review` re-audits each pin through the same call and classifies it by what it answers
-    out="$(MOCK_SOCKET_MODE="$mode" lane_env env SAFE_AUDIT_NO_INIT=1 SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" SAFE_RUN_DATA_DIR="$CASE/run-data" \
-      "$SAFE_RUN" host-allow review --json </dev/null 2>"$CASE/review.err")" || true
+    # The native review starts the sibling with a clean environment.
+    # Bind the fixture data to its tools instead of exporting it to the runner.
+    mkdir -p "$CASE/tools"
+    printf '#!/bin/bash\nexport OSV_DB=%q SOCKET_MOCKBIN=%q\nexec %q "$@"\n' \
+      "$OSV_DB" "$SOCKET_MOCKBIN" "$OSVBIN/curl" >"$CASE/tools/curl"
+    printf '#!/bin/bash\nexport MOCK_SOCKET_MODE=%q MOCK_SOCKET_LOG=%q\nexec %q "$@"\n' \
+      "$mode" "$CASE_LOG" "$SOCKET_MOCKBIN/socket" >"$CASE/tools/socket"
+    chmod 700 "$CASE/tools/"{curl,socket}
+    jq -n --arg tool "$CASE/tools/socket" '{local:{socket:$tool}}' >"$CASE_AUDIT_CONFIG/tools.json"
+    layout=$(safe_test_layout "$ROOT" "$CASE/layout" --strict-env --roots-under "$CASE/roots" \
+      --tools-dir "$CASE/tools" --probe-dir "$CASE/tools") || return 1
+    out="$(lane_env env SAFE_RUN_DATA_DIR="$CASE/run-data" \
+      "$(safe_test_front "$layout")/safe-run" host-allow review --json </dev/null 2>"$CASE/review.err")" || true
     expect "preflight ($mode): the consumer classifies the pin from the real answer" "$(jq -r '.entries[0].status' <<<"$out" 2>/dev/null)" "$want"
   done
 }

@@ -28,7 +28,7 @@ sig = "41fd85eae75d7d97"
 [[bindings]]
 doc = "docs/configuration.md"
 target = "bin/safe-run"
-sig = "26a59522d39c3dca"
+sig = "8a1f2d4611484c2a"
 
 [[bindings]]
 doc = "docs/dependencies.md"
@@ -73,7 +73,7 @@ sig = "8fc14bb885ca6d60"
 [[bindings]]
 doc = "docs/operations.md"
 target = "bin/safe-run"
-sig = "26a59522d39c3dca"
+sig = "8a1f2d4611484c2a"
 
 [[bindings]]
 doc = "docs/private-registries.md"
@@ -83,7 +83,7 @@ sig = "41fd85eae75d7d97"
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "bin/safe-run"
-sig = "26a59522d39c3dca"
+sig = "8a1f2d4611484c2a"
 
 [[bindings]]
 doc = "docs/private-registries.md"
@@ -118,7 +118,7 @@ sig = "06592133c2df48cf"
 [[bindings]]
 doc = "docs/safe-run.md"
 target = "bin/safe-run"
-sig = "26a59522d39c3dca"
+sig = "8a1f2d4611484c2a"
 
 [[bindings]]
 doc = "docs/tools-scan.md"

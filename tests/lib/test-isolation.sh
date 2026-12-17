@@ -182,7 +182,7 @@ safe_test_assert_isolated_paths() {
 # (tests/contract/home_isolation.sh, strict). SAFE_TEST_NAMESPACE_PROBE names the program of the namespace check, for the case that holds the refusal.
 safe_test_mask_system_manager() {
   local d real dir uid gid
-  local -a targets=() argv=()
+  local -a targets=() engines=() argv=()
   [[ -z "${SAFE_TEST_MANAGER_MASKED:-}" ]] || return 0
   [[ "${SAFE_TEST_ISOLATION_KEEP_TOOLS:-0}" != 1 && "${SAFE_TEST_REAL_MANAGER:-0}" != 1 ]] || return 0
   for d in /usr/local/bin /usr/bin /bin /usr/local/sbin /usr/sbin /sbin; do
@@ -190,10 +190,20 @@ safe_test_mask_system_manager() {
     real="$(/usr/bin/realpath -e -- "$d/mise" 2>/dev/null)" || continue
     [[ " ${targets[*]-} " == *" $real "* ]] || targets+=("$real")
   done
-  (( ${#targets[@]} )) || return 0
+  # Native status probes system Podman directly. Mount a version-only
+  # fixture in the same private namespace as the manager stand-in.
+  if [[ ${1:-} == status ]]; then
+    for d in /usr/bin /bin; do
+      [[ -f "$d/podman" ]] || continue
+      real="$(/usr/bin/realpath -e -- "$d/podman")" || return 1
+      [[ " ${engines[*]-} " == *" $real "* ]] || engines+=("$real")
+    done
+  fi
+  (( ${#targets[@]} + ${#engines[@]} )) || return 0
   [[ "${BASHPID}" == "$$" ]] || return 0
   if [[ ! -x /usr/bin/unshare || ! -x /usr/bin/mount ]] || ! "${SAFE_TEST_NAMESPACE_PROBE:-/usr/bin/unshare}" -r -m /usr/bin/true 2>/dev/null; then
-    printf 'safe-test: REFUSED: no user namespace can be made here, so %s cannot be masked, and a program of this suite that asks the first mise on its PATH would start it; make user namespaces available, or set SAFE_TEST_REAL_MANAGER=1 to let this run reach the manager of the machine on purpose\n' "${targets[*]}" >&2
+    local -a paths=("${targets[@]}" "${engines[@]}")
+    printf 'safe-test: REFUSED: no user namespace can be made here, so %s cannot be masked, and a probe could start a real system tool. Enable user namespaces or set SAFE_TEST_REAL_MANAGER=1 to allow this explicitly\n' "${paths[*]}" >&2
     return 1
   fi
   dir="$(mktemp -d "${TMPDIR:-/tmp}/safe-test-manager-mask.XXXXXX")" || return 1
@@ -207,6 +217,12 @@ case "$*" in
 esac
 STANDIN
   chmod 0755 "$dir" "$dir/mise"
+  cat >"$dir/podman" <<'ENGINE'
+#!/bin/sh
+[ "$*" = --version ] || exit 1
+echo 'podman version fixture'
+ENGINE
+  chmod 0755 "$dir/podman"
   readarray -d '' argv < "/proc/$$/cmdline"
   (( ${#argv[@]} )) || { rm -rf -- "$dir"; return 1; }
   uid="$(/usr/bin/id -u)"; gid="$(/usr/bin/id -g)"
@@ -215,12 +231,14 @@ STANDIN
   exec /usr/bin/unshare -r -m /usr/bin/bash -c '
     uid="$1" gid="$2" standin="$3" n="$4"; shift 4
     while (( n > 0 )); do /usr/bin/mount --bind "$standin" "$1" || exit 125; shift; n=$((n - 1)); done
-    exec /usr/bin/unshare -U --map-user="$uid" --map-group="$gid" "$@"' _ "$uid" "$gid" "$dir/mise" "${#targets[@]}" "${targets[@]}" "${argv[@]}"
+    n="$1"; shift
+    while (( n > 0 )); do /usr/bin/mount --bind "${standin%/*}/podman" "$1" || exit 125; shift; n=$((n - 1)); done
+    exec /usr/bin/unshare -U --map-user="$uid" --map-group="$gid" "$@"' _ "$uid" "$gid" "$dir/mise" "${#targets[@]}" "${targets[@]}" "${#engines[@]}" "${engines[@]}" "${argv[@]}"
 }
 
 safe_test_setup_isolation() {
   # The aggregate passes `aggregate`: it is not masked, so that a live suite it starts can keep the real manager; each hermetic suite masks itself.
-  [[ "${1:-}" == aggregate ]] || safe_test_mask_system_manager || return 1
+  [[ "${1:-}" == aggregate ]] || safe_test_mask_system_manager "${1:-}" || return 1
   local parent_tmp root original_home original_path original_mise_config
   local original_mise_data original_mise_cache original_prefix
   local prefix_present=0

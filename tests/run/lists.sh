@@ -135,27 +135,14 @@ export real_core FAULT
 CORE_EXE="$work/fake-core"
 cat >"$CORE_EXE" <<'STUB'
 #!/usr/bin/env bash
-if [[ $1 != run-history ]]; then exec "$real_core" "$@"; fi
-cat >/dev/null
-if [[ $3 == one-shot-project ]]; then
-  case "$FAULT" in
-    silent) exit 0 ;;
-    wrong) printf 'untrusted:one-shot-project\0\0end\0'; exit 0 ;;
-    short) printf 'list:one-shot-project\0%-60s %-26s %s\n\0' PROJECT ADDED STATE; exit 0 ;;
-    extra|late)
-      printf 'list:one-shot-project\0%-60s %-26s %s\n\0end\0' PROJECT ADDED STATE
-      if [[ $FAULT == late ]]; then exit 3; fi
-      printf 'extra\0'; exit 0 ;;
-    body) printf 'list:one-shot-project\0junk\n\0end\0'; exit 0 ;;
-  esac
-fi
+if [[ $1 != run-report ]]; then exec "$real_core" "$@"; fi
 case "$FAULT" in
   silent) ;;
-  wrong) printf 'list:host-allow\0%-40s %s\n\0end\0' PACKAGE ADDED ;;
-  short) printf 'list:block\0%-40s %s\n\0' PACKAGE ADDED ;;
-  extra) printf 'list:block\0%-40s %s\n\0extra\0end\0' PACKAGE ADDED ;;
-  body) printf 'list:block\0junk\n\0end\0' ;;
-  late) printf 'list:block\0%-40s %s\n\0end\0' PACKAGE ADDED; exit 3 ;;
+  wrong) printf 'run-report/1\0host-allow\0000\0junk\n\0\0end\0' ;;
+  short) printf 'run-report/1\0%s\0000\0' "$2" ;;
+  extra) "$real_core" "$@"; printf 'extra\0' ;;
+  body) printf 'run-report/1\0%s\0000\0junk\n\0\0end\0' "$2" ;;
+  late) "$real_core" "$@"; exit 3 ;;
 esac
 STUB
 chmod +x "$CORE_EXE"
