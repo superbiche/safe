@@ -17,12 +17,12 @@ func TestProjectList(t *testing.T) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	doc := `{"schema_version":1,"projects":[{"path":"/a/\"é\\\t\u007f<>&\u2028\\u2029","added":"date\t\n\u0000","dev":0,"inode":0}]}`
+	doc := `{"schema_version":1,"projects":[{"path":"/a/\"é\b\f\\\t\u007f<>&\u2028\\u2029","added":"date\t\n\u0000","dev":0,"inode":0}]}`
 	if err := os.WriteFile(dir+"/one-shot-projects.json", []byte(doc), 0600); err != nil {
 		t.Fatal(err)
 	}
 	got, err := ProjectList(store)
-	path := `"/a/\\"é\\\\\\t\\u007f<>&` + "\u2028" + `\\\\u2029"`
+	path := `"/a/\\"é\\b\\f\\\\\\t\\u007f<>&` + "\u2028" + `\\\\u2029"`
 	date := `date\t\n\u0000`
 	want := "PROJECT" + strings.Repeat(" ", 54) + "ADDED" + strings.Repeat(" ", 22) + "STATE\n" +
 		path + strings.Repeat(" ", 61-len(path)) + date + strings.Repeat(" ", 27-len(date)) + "directory gone\n"

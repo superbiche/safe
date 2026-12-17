@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/roots"
@@ -18,6 +19,12 @@ const untrustedProjects = "the one-shot project store cannot be trusted as the o
 
 func projectList(r roots.Roots) (string, error) {
 	return runhistory.ProjectList(projectlane.OneShotStore{Home: r.Home, Config: r.Config})
+}
+
+// A diagnostic can contain a decoded JSON key. Keep it on one line and
+// inside one field of the shell's NUL-delimited reply.
+func projectListError(err error) string {
+	return strings.NewReplacer("\x00", "\\u0000", "\n", "\\n", "\r", "\\r").Replace(err.Error())
 }
 
 // The native entry supports only complete list commands. Reject shim
@@ -58,7 +65,7 @@ func nativeRun(args []string, out, stderr io.Writer) int {
 	if plan.Action == "one-shot-project" {
 		body, err = projectList(r)
 		if err != nil {
-			fmt.Fprintln(stderr, "safe-core: one-shot-store: the store cannot be trusted:", err)
+			fmt.Fprintln(stderr, "safe-core: one-shot-store: the store cannot be trusted:", projectListError(err))
 			fmt.Fprintln(stderr, runError+untrustedProjects)
 			return 3
 		}

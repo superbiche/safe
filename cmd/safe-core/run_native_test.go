@@ -83,11 +83,11 @@ func TestNativeLists(t *testing.T) {
 	if rc := nativeRun([]string{"one-shot-project"}, failedDiscoveryWriter{}, io.Discard); rc != 1 {
 		t.Fatal(rc)
 	}
-	if err := os.WriteFile(dir+"/one-shot-projects.json", []byte("{}"), 0600); err != nil {
+	if err := os.WriteFile(dir+"/one-shot-projects.json", []byte(`{"a\u0000b\nc\r":1,"a\u0000b\nc\r":2}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	_, diag := nativeList(t, 3, "one-shot-project")
-	if !strings.Contains(diag, "cannot be trusted") {
+	if !strings.Contains(diag, "cannot be trusted") || !strings.Contains(diag, `a\u0000b\nc\r`) || strings.ContainsAny(diag, "\x00\r") {
 		t.Fatal(diag)
 	}
 	if err := os.Remove(dir + "/blocked.json"); err != nil {

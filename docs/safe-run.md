@@ -40,9 +40,10 @@ to restore matching components. A checkout without a compiled sibling
 retains standalone argument handling and the same help text.
 
 Runner reports require the sibling `safe-core`. This covers `safe run status`,
-`safe run audit`, lists for `host-allow`, `scripts-allow` and `block`, and
-`host-allow review` with or without a digest. If it is missing, these
-commands exit 100 before startup writes or probes. In a source checkout,
+`safe run audit`, lists for `host-allow`, `scripts-allow`, `block` and
+`one-shot-project`, and `host-allow review` with or without a digest.
+If the core is missing, these commands exit 100 before startup writes or
+probes. In a source checkout,
 run `go build -o bin/safe-core ./cmd/safe-core` from the repository root.
 For an installed copy, rerun `install.sh`.
 

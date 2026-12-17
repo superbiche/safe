@@ -125,6 +125,9 @@ printf '%s\n' '{"projects":{}}' >"$projects"
 invoke 3 one-shot-project list
 [[ ! -s out ]]
 grep -Fq 'cannot be trusted' err
+printf '%s\n' '{"a\u0000b":1,"a\u0000b":2}' >"$projects"
+invoke 3 one-shot-project
+grep -Fq 'a\u0000b' err
 rm "$projects"
 echo 'ok - native and shell lists agree, including untrusted project stores'
 
