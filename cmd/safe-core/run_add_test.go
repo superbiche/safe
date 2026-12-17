@@ -31,6 +31,7 @@ func TestHostAddFlow(t *testing.T) {
 		{"accept nul", "review-urgent", "@org/pkg@2.0.0\x00\n", 20, 1, 1, 0},
 		{"accept missing", "missing", "", 127, 1, 1, 0},
 		{"accept go", "removable", "", 0, 1, 1, 0},
+		{"unknown ecosystem", "", "", 0, 1, 0, 0},
 		{"invalid options", "", "", 0, 1, 0, 0},
 		{"private", "", "", 0, 1, 0, 0},
 		{"bad signers", "", "", 0, 1, 0, 0},
@@ -64,6 +65,8 @@ func TestHostAddFlow(t *testing.T) {
 				args = append(args, "--accept-block")
 			}
 			switch tc.name {
+			case "unknown ecosystem":
+				args[1] = "--ecosystem=go"
 			case "invalid options":
 				args = append(args, "--reason", "x")
 			case "private":
@@ -108,6 +111,9 @@ func TestHostAddFlow(t *testing.T) {
 			rc := reviewHostGrant(r, "add", args, strings.NewReader(tc.answer), &prompt, &diag, true, time.Minute, audit, fetch)
 			if rc != tc.rc || audits != tc.audits || fetches != tc.fetches || strings.Contains(diag.String(), "[y/N]") || strings.Contains(diag.String(), "type @org/pkg") {
 				t.Fatal(rc, audits, fetches, prompt.String(), diag.String())
+			}
+			if tc.name == "unknown ecosystem" && !strings.Contains(diag.String(), "unknown --ecosystem") {
+				t.Fatal(diag.String())
 			}
 			if b, err := os.ReadFile(ledger); err != nil || string(b) != "generation" {
 				t.Fatal("ledger", err)

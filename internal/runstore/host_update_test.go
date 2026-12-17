@@ -49,7 +49,11 @@ func TestPythonUpdate(t *testing.T) {
 		if sha, err := RegistryIntegrity(u.Registry, u.Name, u.Version, []byte(good)); err != nil || sha != "sha256-abc" {
 			t.Fatal(sha, err)
 		}
-		for _, bad := range []string{good + "{}", strings.Replace(good, "1!", "2!", 1), strings.Replace(good, "my-pkg", "my.other", 1), strings.Replace(good, "abc", `a\nb`, 1), strings.Replace(good, "sha256", "md5", 1), strings.Replace(good, "urls", "missing", 1)} {
+		for _, bad := range []string{
+			strings.Replace(good, `"name":`, `"name":"other","na\u006de":`, 1),
+			strings.Replace(good, `"version":`, `"version":"0","version":`, 1),
+			strings.Replace(good, `"sha256":`, `"sha256":"other","sha256":`, 1),
+			good + "{}", strings.Replace(good, "1!", "2!", 1), strings.Replace(good, "my-pkg", "my.other", 1), strings.Replace(good, "abc", `a\nb`, 1), strings.Replace(good, "sha256", "md5", 1), strings.Replace(good, "urls", "missing", 1)} {
 			if _, err := RegistryIntegrity(u.Registry, u.Name, u.Version, []byte(bad)); err == nil {
 				t.Fatal(bad)
 			}

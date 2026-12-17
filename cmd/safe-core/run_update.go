@@ -67,6 +67,8 @@ func reviewHostGrant(r roots.Roots, verb string, args []string, tty io.Reader, p
 	switch {
 	case errors.Is(err, runstore.ErrHostMissing):
 		return fail(spec[:strings.LastIndexByte(spec, '@')] + " not in host-allow")
+	case errors.Is(err, runstore.ErrHostEcosystem):
+		return fail("unknown --ecosystem: use npm, bun, py, python, uv or pipx")
 	case errors.Is(err, runstore.ErrHostName):
 		return fail("host-allow " + verb + " requires a valid package name and an exact version")
 	case err != nil:

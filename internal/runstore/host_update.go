@@ -12,7 +12,10 @@ import (
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
-var ErrHostMissing = errors.New("package not in host-allow")
+var (
+	ErrHostMissing   = errors.New("package not in host-allow")
+	ErrHostEcosystem = errors.New("unsupported host-allow ecosystem")
+)
 
 // HostChange binds the operator's question, both probes and the final
 // compare-and-replace to the same local or followed pin, including an observed absence.
@@ -72,7 +75,11 @@ func ReviewHostAdd(raw []byte, spec, ecosystem string) (HostChange, error) {
 		return u, ErrHostName
 	}
 	name, version := spec[:at], spec[at+1:]
-	parsed := runcli.ParsePackage(pinRunner(ecosystem), name)
+	kind := pinRunner(ecosystem)
+	if kind == "" {
+		return u, ErrHostEcosystem
+	}
+	parsed := runcli.ParsePackage(kind, name)
 	registry := canonicalEcosystem(ecosystem)
 	if parsed.Role != "bare" || strings.TrimSpace(name) != name || !importVersion.MatchString(version) || (registry == "npm" && !scriptVersion.MatchString(version)) {
 		return u, ErrHostName
