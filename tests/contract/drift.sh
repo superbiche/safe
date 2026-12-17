@@ -490,12 +490,14 @@ case_operator_terminal_helpers_match_between_gates() {
     return
   fi
   safe_def="$(sed -n '/^cmd_host_allow_update() {$/,/^}$/p' "$ROOT/bin/safe-run")"
-  local update_core
-  update_core="$(sed -n '/^func updateHost(/,/^}/p' "$ROOT/cmd/safe-core/run_update.go")"
-  if [[ $safe_def != *'require_operator_tty update'* || $safe_def != *'run_grant_change host-allow update'* ||
+  local update_core add_def
+  add_def="$(sed -n '/^cmd_host_allow_add() {$/,/^}$/p' "$ROOT/bin/safe-run")"
+  update_core="$(sed -n '/^func changeHost(/,/^}/p' "$ROOT/cmd/safe-core/run_update.go")"
+  if [[ $add_def != *'require_operator_tty add'* || $add_def != *'run_grant_change host-allow add'* ||
+        $safe_def != *'require_operator_tty update'* || $safe_def != *'run_grant_change host-allow update'* ||
         $update_core != *'operatorTerminal(stdin, os.Getenv)'* || $update_core != *'os.OpenFile("/dev/tty"'* ||
-        $update_core != *'io.MultiWriter(tty, stderr)'* || $update_core != *'reviewHostUpdate(r, args[0], tty, tty, display,'* ]]; then
-    fail "$FUNCNAME (host-allow update must verify the terminal and show the review there)"
+        $update_core != *'io.MultiWriter(tty, stderr)'* || $update_core != *'reviewHostGrant(r, verb, args, tty, tty, display,'* ]]; then
+    fail "$FUNCNAME (host-allow add and update must verify the terminal and show the review there)"
     return
   fi
   safe_def="$(sed -n '/^cmd_host_allow_import() {$/,/^}$/p' "$ROOT/bin/safe-run")"

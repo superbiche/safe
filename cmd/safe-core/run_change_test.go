@@ -17,7 +17,7 @@ import (
 func TestNativeGrantBoundary(t *testing.T) {
 	home := t.TempDir()
 	useRoots(t, home)
-	for _, args := range [][]string{{"host-allow", "update", "example@1.2.3", "--bad"}, {"one-shot-project", "add"}, {"one-shot-project", "rm", "--", "a\nb"}, {"one-shot-project", "remove"}, {"scripts-allow", "add", "example@1.2.3", "--bad"}} {
+	for _, args := range [][]string{{"host-allow", "add", "example@1.2.3", "--accept-block"}, {"host-allow", "update", "example@1.2.3", "--bad"}, {"one-shot-project", "add"}, {"one-shot-project", "rm", "--", "a\nb"}, {"one-shot-project", "remove"}, {"scripts-allow", "add", "example@1.2.3", "--bad"}} {
 		nativeList(t, 102, append([]string{"--no-init"}, args...)...)
 		var reply, diag bytes.Buffer
 		if args[1] == "rm" {
@@ -29,7 +29,7 @@ func TestNativeGrantBoundary(t *testing.T) {
 			t.Fatal(args, rc, reply.String(), diag.String())
 		}
 	}
-	for _, words := range []string{"", "host-allow add interactive 90 pkg", "host-allow update interactive 90", "host-allow remove interactive 90", "host-allow remove non-tty 90 a b", "scripts-allow add interactive 1 pkg", "scripts-allow remove interactive 90", "one-shot-project list interactive 90", "one-shot-project add bad 90", "scripts-allow remove interactive 90 a b"} {
+	for _, words := range []string{"", "host-allow add interactive 90", "host-allow update interactive 90", "host-allow remove interactive 90", "host-allow remove non-tty 90 a b", "scripts-allow add interactive 1 pkg", "scripts-allow remove interactive 90", "one-shot-project list interactive 90", "one-shot-project add bad 90", "scripts-allow remove interactive 90 a b"} {
 		if rc := runChange(strings.Fields(words), nil, io.Discard, io.Discard); rc != 2 {
 			t.Fatal(words, rc)
 		}

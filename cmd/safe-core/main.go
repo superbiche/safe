@@ -157,6 +157,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return runSignedExport(args[1:], stdin, stdout)
 		case "run-host-export":
 			return runHostExport(args[1:], stdin, stdout)
+		case "run-host-integrity":
+			return runHostIntegrity(args[1:], stdin, stdout)
 		case "run-host-allow":
 			return runHost(args[1:], stdin, stdout)
 		case "run-scripts-allow":

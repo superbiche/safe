@@ -16,18 +16,19 @@ import (
 // GrantAudit uses the same evidence as review. Exit 20 alone is sufficient
 // to require deliberate confirmation even if the auditor lost its output.
 func GrantAudit(r roots.Roots, spec string, timeout time.Duration) (string, int) {
-	return HostAudit(r, spec, "npm", timeout)
+	status, code, _ := HostAudit(r, spec, "npm", timeout)
+	return status, code
 }
 
-func HostAudit(r roots.Roots, spec, ecosystem string, timeout time.Duration) (string, int) {
+func HostAudit(r roots.Roots, spec, ecosystem string, timeout time.Duration) (string, int, []byte) {
 	auditor, err := Auditor()
 	if err != nil || !executable(auditor) {
-		return "missing", 127
+		return "missing", 127, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	raw, code := Audit(ctx, r, auditor, "--no-init", "package-audit", spec, "--ecosystem", ecosystem, "--json")
-	return grantStatus(raw, code), code
+	return grantStatus(raw, code), code, raw
 }
 
 func grantStatus(raw []byte, code int) string {

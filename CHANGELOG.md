@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe run host-allow add` and `safe-core run host-allow add` share the operator-only Go writer. A concurrent change to the reviewed pin stops the grant. `--accept-block` binds the typed decision to one exact advisory-only audit result. Import and follow now require a matching `safe-core` to verify new pins and reject responses for a different npm or PyPI package even when the version and hash match.
+
 - `safe run host-allow update` and `safe-core run host-allow update` now share a Go writer. It checks private registry policy before each public lookup and again under the writer lock. The registry must return the requested package and exact version in one document. An ambiguous WARN needs explicit confirmation. A changed or removed pin stops the update.
 
 - `safe-core run host-allow remove <pkg>` and `rm` revoke a local host pin. `safe run` uses the same Go writer. Revocation keeps the signed follow ledger intact and refreshes the review digest without re-auditing. The digest now explains that removal needs no terminal. Audit appends preserve recorded paths containing a symlink followed by `..`.

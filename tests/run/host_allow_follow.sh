@@ -106,6 +106,10 @@ cat > "$tmp/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 [[ " $* " == *" --max-time 10 "* ]] || exit 99
 [[ "${TEST_REGISTRY_OUTAGE:-0}" != 1 ]] || exit 22
+if [[ ${TEST_WRONG_PACKAGE:-0} == 1 ]]; then
+  printf '%s' '{"name":"different","version":"1.2.3","dist":{"integrity":"sha512-FRESH"}}'
+  exit 0
+fi
 if [[ -n "${TEST_REGISTRY_CONTROL:-}" ]]; then
   touch "$TEST_REGISTRY_CONTROL/started"
   while [[ ! -e "$TEST_REGISTRY_CONTROL/release" ]]; do sleep 0.02; done
@@ -117,8 +121,8 @@ if [[ "${TEST_CONCURRENT_PIN:-0}" == "1" ]]; then
 fi
 case "${!#}" in
   *registry.npmjs.org/fresh-pkg/1.2.3) printf '{"name":"fresh-pkg","version":"1.2.3","dist":{"integrity":"sha512-FRESH"}}' ;;
-  *registry.npmjs.org/fresh-pkg/2.0.0) printf '{"version":"2.0.0","dist":{"integrity":"sha512-FRESH"}}' ;;
-  *registry.npmjs.org/range-pkg/1.x) printf '{"version":"1.2.3","dist":{"integrity":"sha512-FRESH"}}' ;;
+  *registry.npmjs.org/fresh-pkg/2.0.0) printf '{"name":"fresh-pkg","version":"2.0.0","dist":{"integrity":"sha512-FRESH"}}' ;;
+  *registry.npmjs.org/range-pkg/1.x) printf '{"name":"range-pkg","version":"1.2.3","dist":{"integrity":"sha512-FRESH"}}' ;;
   *pypi.org/pypi/epoch-pkg/1!2.0/json) printf '{"info":{"name":"epoch-pkg","version":"1!2.0"},"urls":[{"digests":{"sha256":"EPOCH"}}]}' ;;
   *) exit 22 ;;
 esac
@@ -864,6 +868,10 @@ cp "$export_file" "$tmp/incoming/host-allow.rainbow.json"
 sign_document "$fingerprint" "$tmp/incoming/host-allow.rainbow.json"
 expect_rc 1 env TEST_REGISTRY_OUTAGE=1 "$SAFE_RUN" host-allow follow --from "$tmp/incoming"
 jq -e '.origins.rainbow.applied == []' "$state_file" >/dev/null || fail 'outage consumed unapplied grants'
+expect_rc 1 env TEST_WRONG_PACKAGE=1 "$SAFE_RUN" host-allow follow --from "$tmp/incoming"
+jq -e '.origins.rainbow.applied == []' "$state_file" >/dev/null || fail 'wrong registry identity consumed the grant'
+jq -e '.packages | has("fresh-pkg") | not' "$SAFE_RUN_CONFIG_DIR/host-allow.json" >/dev/null || fail 'wrong registry identity wrote the grant'
+pass 'a matching version and hash under the wrong package name leave the signed grant retryable'
 cp "$state_file" "$tmp/outage-state.json"
 expect_rc 0 "$SAFE_RUN" host-allow follow --dry-run --from "$tmp/incoming"
 cmp "$tmp/outage-state.json" "$state_file" || fail 'retry preview mutated ledger'

@@ -10635,6 +10635,18 @@ lane_core_wrapper() {
 #!/usr/bin/env bash
 real="${SAFE_CORE_REAL:?}"
 sub="${1:-}"
+# The native writer resolves the auditor beside the real core and uses
+# absolute curl. Neither path may reach a live service in these tests.
+if [[ $sub == run-change && ${2:-} == host-allow && ${3:-} == add ]]; then
+  exec /usr/bin/unshare -r -m /usr/bin/bash -ec '
+    real=$1 uid=$2 gid=$3
+    shift 3
+    dir=${real%/*}/../providers
+    /usr/bin/mount --bind "$dir/curl" /usr/bin/curl
+    /usr/bin/mount --bind "$dir/safe-audit" "${real%/*}/safe-audit"
+    exec /usr/bin/unshare -U --map-user="$uid" --map-group="$gid" "$real" "$@"
+  ' _ "$real" "$(id -u)" "$(id -g)" "$@"
+fi
 tamper="${SAFE_CORE_TAMPER:-}"
 [[ -z "${SAFE_CORE_FAKE_VERSION:-}" || "${sub}" != "--version" ]] || { printf '%s\n' "${SAFE_CORE_FAKE_VERSION}"; exit 0; }
 [[ -z "${SAFE_CORE_SLEEP_SUB:-}" || "${sub}" != "${SAFE_CORE_SLEEP_SUB}" ]] || sleep "${SAFE_CORE_SLEEP:-0}"
@@ -21878,11 +21890,29 @@ case_project_lane_tty2_a_late_adverse_reading_revokes_the_prior_receipt_before_t
 
 # ---- ticket 1684, review round 3 (the narrowed pull request) ------------------------------------------------------------------
 
-# The registry the real runner verifies a grant against: a `curl` first on the PATH that answers for the exact version.
+# HostAudit builds a clean environment. Keep the fixture answer beside
+# the stub and the call log in the case directory.
 grant_fixture_providers() {
-  mkdir -p "${CASE_DIR}/providers"
-  printf '#!/bin/sh\nprintf %%s '"'"'{"version":"2.0.0","dist":{"integrity":"sha512-AAAA"}}'"'"'\n' > "${CASE_DIR}/providers/curl"
-  chmod +x "${CASE_DIR}/providers/curl"
+  local dir="$CASE_DIR/providers"
+  mkdir -p "$dir"
+  cat >"$dir/curl" <<'CURL'
+#!/usr/bin/env bash
+[[ ${!#} == https://registry.npmjs.org/clean/2.0.0 ]] || exit 22
+printf '%s\n' '{"name":"clean","version":"2.0.0","dist":{"integrity":"sha512-AAAA"}}'
+CURL
+  cat >"$dir/safe-audit" <<'AUDIT'
+#!/usr/bin/env bash
+[[ $* == '--no-init package-audit clean@2.0.0 --ecosystem npm --json' ]] || exit 2
+dir=${0%/*}/..
+printf 'PREFLIGHT\t%s\n' "$3" >>"$dir/commands.log"
+if [[ -f $dir/providers/warn ]]; then
+  cat "$dir/providers/warn"
+  exit 10
+fi
+printf '%s\n' '{"verdict":"GO","warn_causes":[]}'
+AUDIT
+  chmod +x "$dir/curl" "$dir/safe-audit"
+  if [[ ${1:-} == warn ]]; then printf '%s\n' "$LANE_PREFLIGHT_WARN" >"$dir/warn"; fi
 }
 
 # The host-grant path (`[a]`): the REAL runner's initialisation and preflight run with the lane's verified core and no seed directory.
@@ -21896,7 +21926,7 @@ case_project_lane_tty3_the_host_grant_binds_its_verdict_engine_and_ignores_a_see
   : > "${LOG_FILE}"
   grant_fixture_providers
   export SAFE_RUN_SEED_DIR="${CASE_DIR}/seed" SAFE_CORE_BIN="${CASE_DIR}/fake-core"
-  SAFE_TEST_PATH_MID="${CASE_DIR}/providers" LANE_PTY=1 LANE_PTY_ANSWERS=$'a\n' SAFE_AUDIT_EVIDENCE_HITS="{\"clean@2.0.0\":${LANE_HIT_HIGH}}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+  LANE_PTY=1 LANE_PTY_ANSWERS=$'a\n' SAFE_AUDIT_EVIDENCE_HITS="{\"clean@2.0.0\":${LANE_HIT_HIGH}}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
   unset SAFE_RUN_SEED_DIR SAFE_CORE_BIN
   assert_status 0 "$FUNCNAME: answered" || return
   [[ "$(jq -c '.packages | keys' "$(lane_store)/host-allow.json" 2>/dev/null)" == '["clean"]' ]] || { fail "$FUNCNAME: the store is not the grant alone (a seed was used?): $(cat "$(lane_store)/host-allow.json" 2>/dev/null) $(tail -4 "${ERR_FILE}")"; return; }
@@ -21913,10 +21943,9 @@ case_project_lane_tty3_a_cancellation_during_the_host_grant_reconfirmation_frees
     lane_prepare "lane-tty3-reconfirm-${sig}" kept@1.0.0
     before="$(lane_digests)"
     rm -f "$(lane_store)/host-allow.json"
-    export SAFE_AUDIT_PREFLIGHT_JSON="${LANE_PREFLIGHT_WARN}" SAFE_AUDIT_PREFLIGHT_STATUS=10
+    grant_fixture_providers warn
     cancel_run_at_prompt "${sig}" "{\"clean@2.0.0\":${LANE_HIT_HIGH}}" "$(lane_lock kept@1.0.0 clean@2.0.0)" $'a\n' 'anyway' "${OUT_FILE}"
     local crc=$?
-    unset SAFE_AUDIT_PREFLIGHT_JSON SAFE_AUDIT_PREFLIGHT_STATUS
     (( crc == 0 )) || { fail "$FUNCNAME: ${sig}: the run was not driven or a process survived (${CANCEL_SURVIVORS:-none})"; return; }
     assert_lane_untouched "${before}" "$FUNCNAME: ${sig}" || return
     [[ "$(lane_approvals)" == '["npm:clean"]' ]] || { fail "$FUNCNAME: ${sig}: the acceptance already given was not kept: $(lane_approvals)"; return; }

@@ -233,46 +233,6 @@ pass "host run with no linked runner: a version manager found through an empty o
 pass "host-allow update needs the operator before spec validation and store mutation"
 
 
-SAFE_RUN_CONFIG_DIR="$tmp/config-add-no-reason" \
-SAFE_RUN_DATA_DIR="$tmp/data-add-no-reason" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-ERR_FILE="$tmp/add-no-reason.err" \
-  bash -c '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    registry_integrity_npm() { printf "sha512-fixture"; }
-    require_operator_tty() { :; }
-    cmd_host_allow_add hostpkg@2.0.0 >/dev/null 2>&1
-    [[ "$(jq -r ".packages.hostpkg.version" "$HOST_ALLOW_FILE")" == "2.0.0" ]]
-    [[ "$(jq -r ".packages.hostpkg | has(\"reason\")" "$HOST_ALLOW_FILE")" == "false" ]]
-    set +e
-    ( cmd_host_allow_add hostpkg@2.0.0 --reason "x" ) >/dev/null 2>"$ERR_FILE"
-    rc=$?
-    set -e
-    [[ "$rc" -ne 0 ]]
-    grep -q "unknown flag: --reason" "$ERR_FILE"
-  ' safe-run || fail "host-allow add needed a reason or accepted --reason"
-pass "host-allow add takes no reason: none needed, --reason refused, none stored"
-
-SAFE_RUN_CONFIG_DIR="$tmp/config-add-reason-equals" \
-SAFE_RUN_DATA_DIR="$tmp/data-add-reason-equals" \
-SAFE_AUDIT_VERDICT=GO \
-SAFE_AUDIT_CALL_LOG="$tmp/audit-calls-add-reason-equals.log" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-PATH="$mockbin:$PATH" \
-  bash -c '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    registry_integrity_npm() { printf "sha512-fixture"; }
-    require_operator_tty() { :; }
-    cmd_host_allow_add @qwen-code/qwen-code@0.16.2 >/dev/null 2>&1
-    [[ "$(jq -r ".packages[\"@qwen-code/qwen-code\"].version" "$HOST_ALLOW_FILE")" == "0.16.2" ]]
-    [[ "$(jq -r ".packages[\"@qwen-code/qwen-code\"] | has(\"reason\")" "$HOST_ALLOW_FILE")" == "false" ]]
-  ' safe-run || fail "host-allow add failed without a reason"
-pass "host-allow add stores no reason"
-
 SAFE_RUN_CONFIG_DIR="$tmp/config-add-non-tty" \
 SAFE_RUN_DATA_DIR="$tmp/data-add-non-tty" \
 SAFE_AUDIT_VERDICT=GO \
@@ -965,70 +925,58 @@ set -e
 [[ ! -e "$tmp/pf-nontty-ran.log" ]] || fail "non-TTY unknown reached the sandbox"
 pass "non-TTY unknown refuses with exit 102 and runs no audit preflight"
 
-# --- Grant-lane preflight (host-allow add): re-audit before trust escalation ---
-
-# I: BLOCK verdict aborts the grant on a non-TTY confirmation; nothing written.
-set +e
-SAFE_RUN_CONFIG_DIR="$tmp/config-grant-block" SAFE_RUN_DATA_DIR="$tmp/data-grant-block" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-SAFE_TEST_AUDIT_PROBE_RC=20 SAFE_TEST_AUDIT_PROBE_JSON='{"verdict":"BLOCK","warn_causes":[]}' \
-SAFE_TEST_AUDIT_PROBE_LOG="$tmp/grant-block-probe.log" \
-ERR_FILE="$tmp/grant-block.err" \
-  bash -c '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    registry_integrity_npm() { printf "sha512-fixture"; }
-    require_operator_tty() { :; }
-    set +e
-    ( cmd_host_allow_add newpkg@1.0.0 ) >/dev/null 2>"$ERR_FILE"
-    grc=$?
-    set -e
-    [[ "$grc" -ne 0 ]] || exit 1
-    [[ "$(jq -r ".packages | length" "$HOST_ALLOW_FILE")" == "0" ]] || exit 1
-    grep -q "interactive operator terminal" "$ERR_FILE" || exit 1
-  ' safe-run
-rc=$?
-set -e
-[[ "$rc" -eq 0 ]] || fail "host-allow add did not abort on a non-TTY BLOCK confirmation"
-[[ -s "$tmp/grant-block-probe.log" ]] || fail "grant preflight did not audit before host-allow add"
-pass "host-allow add re-audits; a BLOCK verdict aborts the grant (non-TTY)"
-
-# J: a clean GO proceeds and the grant lane did audit (probe invoked).
-SAFE_RUN_CONFIG_DIR="$tmp/config-grant-go" SAFE_RUN_DATA_DIR="$tmp/data-grant-go" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-SAFE_TEST_AUDIT_PROBE_LOG="$tmp/grant-go-probe.log" \
-  bash -c '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    registry_integrity_npm() { printf "sha512-fixture"; }
-    require_operator_tty() { :; }
-    cmd_host_allow_add okpkg@1.2.3 >/dev/null 2>&1
-    [[ "$(jq -r ".packages.okpkg.version" "$HOST_ALLOW_FILE")" == "1.2.3" ]]
-  ' safe-run || fail "host-allow add with a clean GO preflight failed"
-[[ -s "$tmp/grant-go-probe.log" ]] || fail "grant preflight did not audit on a clean add"
-pass "host-allow add audits host-side and a clean GO proceeds"
-
-# --- Recorded BLOCK override (host-allow add --accept-block, rulings 2026-09-30)
-# Only an advisory-only BLOCK on exactly the requested version is recordable;
-# the operator types name@version at the terminal (/dev/tty, driven here
-# through a pty) and the entry stores exactly the advisories the audit named.
-accept_block_run() { # <label> <probe-rc> <probe-json> <typed> <spec>
-  local label="$1"
+# Exercise the real Go grant writer in the existing operator fixture.
+# The auditor reads only fixture files, since it receives a clean environment.
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+case "${!#}" in
+  */nonexistent-pkg/*) exit 22 ;;
+  */blkpkg/1.0.0|*/@qwen-code/qwen-code/0.16.2|*/hostpkg/2.0.0) ;;
+  *) exit 99 ;;
+esac
+spec=${!#}
+pkg=${spec#https://registry.npmjs.org/}
+printf '{"name":"%s","version":"%s","dist":{"integrity":"sha512-fixture"}}' "${pkg%/*}" "${pkg##*/}"
+CURL
+chmod +x "$tmp/bin/curl"
+safe_test_host_update_runner "$tmp"
+cat > "$tmp/audit-update" <<'AUDIT'
+#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$*" >>"$0.calls"
+cat "$0.reply"
+exit "$(cat "$0.rc")"
+AUDIT
+grant_run() {
+  local label=$1
   mkdir -p "$tmp/config-ab-$label"
+  printf '%s\n' "$2" >"$LAYOUT/safe-audit.rc"
+  printf '%s\n' "$3" >"$LAYOUT/safe-audit.reply"
+  : >"$LAYOUT/safe-audit.calls"
   printf '%s\n' "$4" | SAFE_RUN_CONFIG_DIR="$tmp/config-ab-$label" SAFE_RUN_DATA_DIR="$tmp/data-ab-$label" \
-    SAFE_TEST_RUN="$SAFE_RUN" SAFE_TEST_AUDIT_PROBE_RC="$2" SAFE_TEST_AUDIT_PROBE_JSON="$3" \
-    AB_SPEC="$5" \
-    env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE python3 -c 'import pty,sys,os; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' bash -c '
-      set -- version
-      source "$SAFE_TEST_RUN" >/dev/null
-      ensure_dirs
-      registry_integrity_npm() { printf "sha512-fixture"; }
-      cmd_host_allow_add "$AB_SPEC" --accept-block
-    ' safe-run > "$tmp/ab-$label.out" 2>&1
+    env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE python3 -c 'import pty,sys,os; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' "$tmp/update" host-allow add "${@:5}" >"$tmp/ab-$label.out" 2>&1
 }
-AB_JSON='{"verdict":"BLOCK","warn_causes":["osv_affecting"],"resolved_versions":["1.0.0"],"block":{"class":"advisory","advisories":["GHSA-aaaa","GHSA-bbbb"]}}'
+clean='{"verdict":"GO","warn_causes":[]}'
+grant_run go-pin 0 "$clean" "" hostpkg@2.0.0 || fail "clean grant failed: $(cat "$tmp/ab-go-pin.out")"
+grep -q 'package-audit hostpkg@2.0.0 --ecosystem npm' "$LAYOUT/safe-audit.calls" || fail "grant skipped audit"
+jq -e '.packages.hostpkg | .version=="2.0.0" and (has("reason")|not)' "$tmp/config-ab-go-pin/host-allow.json" >/dev/null || fail "unexpected grant"
+if grant_run reason 0 "$clean" "" hostpkg@2.0.0 --reason x; then fail 'accepted --reason'; fi
+grep -q 'unknown flag: --reason' "$tmp/ab-reason.out" && [[ ! -s "$LAYOUT/safe-audit.calls" ]] || fail 'option accepted or audited'
+grant_run scoped 0 "$clean" "" @qwen-code/qwen-code@0.16.2 || fail "scoped add failed"
+jq -e '.packages["@qwen-code/qwen-code"] | .version=="0.16.2" and (has("reason")|not)' "$tmp/config-ab-scoped/host-allow.json" >/dev/null || fail 'scoped grant failed'
+pass 'host-allow add re-audits, accepts clean exact and scoped pins, and refuses --reason'
+if grant_run block-no 20 '{"verdict":"BLOCK"}' n hostpkg@2.0.0; then fail 'BLOCK proceeded'; fi
+[[ -s "$LAYOUT/safe-audit.calls" ]] && grep -q 'aborted' "$tmp/ab-block-no.out" && jq -e '.packages=={}' "$tmp/config-ab-block-no/host-allow.json" >/dev/null || fail 'BLOCK did not stop grant'
+if grant_run missing 0 "$clean" "" nonexistent-pkg@9.9.9; then fail 'unverified version accepted'; fi
+grep -q 'could not verify nonexistent-pkg@9.9.9' "$tmp/ab-missing.out" && grep -q 'retry when the registry is reachable' "$tmp/ab-missing.out" || fail 'registry refusal'
+grant_run infra 10 '{"verdict":"WARN","warn_causes":["osv_unavailable"]}' "" hostpkg@2.0.0 || fail 'infra-only WARN blocked grant'
+grep -q 'infrastructure degraded' "$tmp/ab-infra.out" || fail 'missing infrastructure warning'
+grant_run inconclusive 0 '{}' "" hostpkg@2.0.0 || fail 'inconclusive audit blocked grant'
+grep -q 'inconclusive' "$tmp/ab-inconclusive.out" || fail 'missing inconclusive warning'
+pass 'declined BLOCK and unknown version stop grants, degraded audits warn'
+accept_block_run() { grant_run "$@" --accept-block; }
+AB_JSON='{"package":"blkpkg","ecosystem":"npm","verdict":"BLOCK","warn_causes":["osv_affecting"],"resolved_versions":["1.0.0"],"block":{"class":"advisory","advisories":["GHSA-aaaa","GHSA-bbbb"]}}'
 accept_block_run ok 20 "$AB_JSON" 'blkpkg@1.0.0' blkpkg@1.0.0 || fail "accept-block with the typed identity failed: $(cat "$tmp/ab-ok.out")"
 jq -e --arg d "$(date -I)" '.packages.blkpkg | .version == "1.0.0"
   and .block_override == {advisories: ["GHSA-aaaa","GHSA-bbbb"], accepted: $d}' "$tmp/config-ab-ok/host-allow.json" >/dev/null \
@@ -1046,44 +994,6 @@ if accept_block_run go 0 '{"verdict":"GO","warn_causes":[]}' 'blkpkg@1.0.0' blkp
 grep -q 'nothing to accept' "$tmp/ab-go.out" || fail "the no-BLOCK refusal is not legible"
 if accept_block_run range 20 "$(jq -c '.resolved_versions = ["1.0.1"]' <<<"$AB_JSON")" 'blkpkg@1.0.0' blkpkg@1.0.0; then fail "accept-block recorded a different resolved version"; fi
 pass "host-allow add --accept-block records only a typed, advisory-only, exact-version BLOCK"
-
-# A grant must not be recorded when the exact registry version cannot be
-# confirmed. This is the same fail-closed existence check import/follow use.
-SAFE_RUN_CONFIG_DIR="$tmp/config-grant-unknown-add" SAFE_RUN_DATA_DIR="$tmp/data-grant-unknown-add" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-ERR_FILE="$tmp/grant-unknown-add.err" \
-  bash -c '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    registry_integrity_npm() { return 1; }
-    require_operator_tty() { :; }
-    set +e
-    ( cmd_host_allow_add nonexistent-pkg@9.9.9 ) >/dev/null 2>"$ERR_FILE"
-    grc=$?
-    set -e
-    [[ "$grc" -ne 0 ]] || exit 1
-    grep -q "could not verify nonexistent-pkg@9.9.9" "$ERR_FILE" || exit 1
-    grep -q "retry when the registry is reachable" "$ERR_FILE" || exit 1
-    [[ "$(jq -r ".packages | length" "$HOST_ALLOW_FILE")" == "0" ]] || exit 1
-  ' safe-run || fail "host-allow add accepted an unverified registry version"
-pass "host-allow add refuses an unverified exact registry version"
-
-
-# L: infra-only WARN never blocks a grant (audit breakage != package finding).
-SAFE_RUN_CONFIG_DIR="$tmp/config-grant-infra" SAFE_RUN_DATA_DIR="$tmp/data-grant-infra" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-SAFE_TEST_AUDIT_PROBE_RC=10 SAFE_TEST_AUDIT_PROBE_JSON='{"verdict":"WARN","warn_causes":["osv_unavailable"]}' \
-  bash -c '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    registry_integrity_npm() { printf "sha512-fixture"; }
-    require_operator_tty() { :; }
-    cmd_host_allow_add infrapkg@2.0.0 >/dev/null 2>&1
-    [[ "$(jq -r ".packages.infrapkg.version" "$HOST_ALLOW_FILE")" == "2.0.0" ]]
-  ' safe-run || fail "host-allow add blocked on an infra-only WARN (should degrade)"
-pass "host-allow add: infra-only WARN degrades, grant proceeds"
 
 # --- Round-1 fix regressions (F1–F4) ---
 
@@ -1166,29 +1076,6 @@ set -e
 [[ -s "$fake/sibling.log" ]] || fail "executed safe-run did not bind to its sibling safe-audit (F2)"
 [[ ! -s "$decoy/decoy.log" ]] || fail "executed safe-run used a PATH-shadowed decoy safe-audit (F2)"
 pass "executed safe-run binds its preflight probe to the sibling safe-audit, not a PATH decoy (F2)"
-
-# F3: grant-time rc 0 without a corroborating GO (e.g. empty {} output) must
-# degrade honestly — proceed, but WARN so the operator knows the grant-time
-# audit did not actually clear the package.
-CFG_F3="$tmp/config-f3"
-set +e
-SAFE_RUN_CONFIG_DIR="$CFG_F3" SAFE_RUN_DATA_DIR="$tmp/data-f3" SAFE_TEST_RUN="$SAFE_RUN" \
-SAFE_TEST_AUDIT_PROBE_RC=0 SAFE_TEST_AUDIT_PROBE_JSON='{}' \
-ERR_FILE="$tmp/f3.err" \
-  bash -c '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    registry_integrity_npm() { printf "sha512-fixture"; }
-    require_operator_tty() { :; }
-    cmd_host_allow_add incpkg@3.0.0 2>"$ERR_FILE"
-    [[ "$(jq -r ".packages.incpkg.version" "$HOST_ALLOW_FILE")" == "3.0.0" ]]
-  ' safe-run
-rc=$?
-set -e
-[[ "$rc" -eq 0 ]] || fail "grant on rc-0 empty output did not proceed (should degrade, not block)"
-grep -q "inconclusive" "$tmp/f3.err" || fail "grant on rc-0 empty output did not warn inconclusive (F3)"
-pass "grant-time rc-0 without a corroborating GO degrades honestly (warns, proceeds) (F3)"
 
 # F4: a bun (bunx) preflight passes --installer bun so safe-audit models bun's
 # resolution, not npm's. Bun still maps to the npm ECOSYSTEM.

@@ -48,7 +48,7 @@ run `go build -o bin/safe-core ./cmd/safe-core` from the repository root.
 For an installed copy, rerun `install.sh`.
 
 Changes to `scripts-allow` and `one-shot-project`, as well as
-`host-allow update`, also require a matching sibling. The same operations are available through `safe-core run`. Both
+`host-allow add` and `host-allow update`, also require a matching sibling. The same operations are available through `safe-core run`. Both
 entries check for an operator terminal in the writer itself when a decision
 requires one. If the shell reports an unconfirmed change (exit 100), inspect
 the corresponding list before retrying. Publication may have completed.
@@ -257,23 +257,25 @@ safe run host-allow remove pnpm
 
 `host-allow add` and `host-allow update` are operator-only trust escalations: they require an interactive terminal and refuse in non-TTY shells with exit 102, so a cooperative agent can suggest the command verbatim but not execute it. (The TTY check is a cooperative-agent boundary, not proof of operator presence — a process that allocates a pseudo-terminal can satisfy it; see the residual-risk note in `install-wrappers.md`.) Grants carry no reason field (removed 2026-10-13: the operator owes no justification to themselves; attribution is the append-only audit log). Each exact version is verified against its public registry before the trust-store writer runs; unknown or unreachable versions fail closed.
 
-`safe-core run [--no-init] host-allow update <pkg>@<version>` and
-`safe run host-allow update` use the same Go writer. It asks on the operator
-terminal even when a parent captures stdout or stderr. An adverse or
-ambiguous WARN or a BLOCK requires a second confirmation. A confirmed
-infrastructure-only WARN is reported as a missing signal.
+`safe-core run [--no-init] host-allow add <pkg>@<version>` and `update`
+use the same Go writer as `safe run`. The writer shows findings on the
+operator terminal even when a parent captures stderr. An adverse or
+ambiguous WARN or a BLOCK requires confirmation. An infrastructure-only
+WARN is reported as a missing signal. With `add --accept-block` the operator
+must type the exact target. The writer accepts only the advisory IDs from
+one advisory-only BLOCK for that package, ecosystem and exact version.
 
 The writer checks private registry policy before the audit, before the
 registry lookup and again under the lock. If the name is private or the
 policy cannot be read, check the registry and signer settings before
 retrying. The npm or PyPI response must identify the same package and
-exact version as the requested update. PyPI names use normalized spelling.
+exact version as the request. PyPI names use normalized spelling.
 The new local pin carries no earlier advisory override or followed origin.
 The signed follow ledger stays unchanged.
 
 After review, local `add`, `update` and `remove`
-use the same ten-second writer lock as import and follow. An update stops
-if the reviewed entry changed or disappeared before the lock was acquired.
+use the same ten-second writer lock as import and follow. An add or update stops
+if the reviewed entry appeared, changed or disappeared before the lock was acquired.
 Check the current pin and retry. A change to another entry is preserved.
 
 The writer checks the complete proposed store and package order before a
@@ -448,8 +450,8 @@ followers hold the previous grants until `safe run host-allow export --sign`
 runs. Set `follow.auto_export` to `false` to keep the export manual. A host
 without its own export never starts publishing one.
 
-After a native update or revocation, the local writer releases the lock before asking
-the sibling `safe-run` to sign. A standalone binary can update or revoke
+After a native add, update or revocation, the local writer releases the lock before asking
+the sibling `safe-run` to sign. A standalone binary can add, update or revoke
 without that sibling. On a signing origin, install the matching runner and run
 `safe run host-allow export --sign` if automatic publication failed.
 
@@ -472,6 +474,11 @@ without that sibling. On a signing origin, install the matching runner and run
   dist-tag (`latest`, `next`), or an npm source spec (`file:`, `git+…`, a URL or
   path). This is what stops a tampered export from turning `victim@file:/…` into
   a host-execution grant.
+- Both `import` and `follow` need a matching `safe-core` for new registry
+  checks. The runner checks private registry policy and signer settings
+  before the lookup. The npm or PyPI response must identify the requested
+  package and exact version, even if the digest matches. If verification
+  fails, check the installed components and registry settings, then retry.
 - Integrity is **re-fetched from the registry**, not trusted from the file. An
   entry is written only if its exact version resolves in the registry (returns
   an integrity); an unverifiable version is skipped, and a present-but-divergent

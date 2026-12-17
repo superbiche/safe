@@ -133,12 +133,16 @@ JSON
 }}
 JSON
   prepare_host_import rows "$doc"
+  peer_write() {
+    jq --arg key "$1" --arg v "$2" '.packages[$key]={version:$v,sha:"sha-OTHER",ecosystem:"npm"}' "$HOST_ALLOW_FILE" >"$work/peer"
+    mv "$work/peer" "$HOST_ALLOW_FILE"
+  }
   registry_verified_integrity() {
     case $1 in
-      added) edit_host_store add added 2 sha-OTHER npm ;;
-      changed) edit_host_store add changed 1 sha-OTHER npm ;;
+      added) with_host_allow_lock "$HOST_ALLOW_FILE" peer_write added 2 ;;
+      changed) with_host_allow_lock "$HOST_ALLOW_FILE" peer_write changed 1 ;;
       removed) cmd_host_allow_remove removed ;;
-      same) edit_host_store add sibling 5 sha-OTHER npm ;;
+      same) with_host_allow_lock "$HOST_ALLOW_FILE" peer_write sibling 5 ;;
     esac
     printf sha-VERIFIED
   }

@@ -42,17 +42,17 @@ exercise() (
   ensure_dirs
   printf '%s\n' '{"extra":7,"packages":{"Z":{},"z":{"note":3},"other":{"added":"old"}}}' >"$file"
   override='{"advisories":["STUB:1","STUB-2"],"accepted":"2026-03-01"}'
-  { edit_host_store add '@org/item' 1.2.3 sha512-STUB npm "$override"; read -r v; } <<<stdin
+  { edit_host_store import '@org/item' 1.2.3 sha512-STUB npm "" "" ""; read -r v; } <<<stdin
   [[ $v == stdin && $(stat -c %a "$file") == 600 ]]
+  prior=$(import_local_pin "$file" '@org/item')
+  edit_host_store import end '1!2.0' sha256-STUB python "" "" ""
+  edit_host_store import '@org/item' 1.2.3 sha512-NEW npm "$override" "" "$prior"
   jq -e --argjson o "$override" '.packages["@org/item"].block_override==$o' "$file" >/dev/null
-  prior=$(jq '.packages["@org/item"]' "$file")
-  edit_host_store add end '1!2.0' sha256-STUB python
-  edit_host_store add '@org/item' 1.2.4 sha512-NEW npm
   cmd_host_allow_remove Z 2>/dev/null
   cmd_host_allow_remove ' OTHER ' 2>/dev/null
   jq -e '
     .extra == 7 and (.packages|keys_unsorted) == ["z","@org/item","end"] and
-    .packages["@org/item"] == {version:"1.2.4",ecosystem:"npm",sha:"sha512-NEW",added:"2026-03-01"} and
+    (.packages["@org/item"] | del(.block_override)) == {version:"1.2.3",ecosystem:"npm",sha:"sha512-NEW",added:"2026-03-01"} and
     .packages.end == {version:"1!2.0",ecosystem:"python",sha:"sha256-STUB",added:"2026-03-01"} and
     .packages.z == {note:3}' "$file" >/dev/null
   jq -Sc . "$file" >"$work/$mode.json"
@@ -65,9 +65,9 @@ exercise() (
     grep -Fxq 'other TRUST HOST_ALLOW_WRITE op=remove entries=3' "$work/events"
   fi
   diff -u - <(grep -v 'op=remove' "$work/events") <<'EVENTS'
-@org/item@1.2.3 TRUST HOST_ALLOW_WRITE op=add entries=4
-end@1!2.0 TRUST HOST_ALLOW_WRITE op=add entries=5
-@org/item@1.2.4 TRUST HOST_ALLOW_WRITE op=add entries=5
+@org/item@1.2.3 TRUST HOST_ALLOW_WRITE op=import entries=4
+end@1!2.0 TRUST HOST_ALLOW_WRITE op=import entries=5
+@org/item@1.2.3 TRUST HOST_ALLOW_WRITE op=import entries=5
 export
 export
 EVENTS
@@ -77,12 +77,12 @@ EVENTS
     audit_log() { echo attempt >>"$work/appends"; return 1; }
     : >"$work/appends"
     local rc=0
-    edit_host_store add sample 1.0.0 sha npm || rc=$?
+    edit_host_store import sample 1.0.0 sha npm "" "" "" || rc=$?
     [[ $rc == 1 ]]
     rc=0
-    edit_host_store add sample 1.0.1 sha npm || rc=$?
+    edit_host_store import sample 1.0.0 sha npm "$override" "" "$(import_local_pin "$file" sample)" || rc=$?
     [[ $rc == 1 ]]
-    jq -e '.packages.sample.version=="1.0.1"' "$file" >/dev/null
+    jq -e '.packages.sample.block_override.advisories[0]=="STUB:1"' "$file" >/dev/null
     local attempts=3
     if [[ $mode == built ]]; then
       attempts=2
@@ -108,7 +108,7 @@ EVENTS
   prior=$(jq '.packages["@org/item"]' "$file")
   for i in {1..8}; do
     (if (( i % 2 )); then CORE_EXE="$layout/no-core"; fi
-     edit_host_store add "pkg$i" 1.0.0 sha512-STUB npm) &
+     edit_host_store import "pkg$i" 1.0.0 sha512-STUB npm "" "" "") &
     pids+=("$!")
   done
   cmd_host_allow_remove '@org/item' 2>/dev/null
@@ -116,12 +116,11 @@ EVENTS
   jq -e '(.packages|length)==10 and .packages["@org/item"]==null' "$file" >/dev/null
   stale_import=1 refuse edit_host_store import '@org/item' 1.2.5 sha npm "" 2024-01-02 "$prior"
   for v in '{}' 'null' '{"advisories":[],"accepted":"2026-03-01"}' '{} {}'; do
-    refuse edit_host_store add pkg 1.2.3 sha npm "$v"
+    refuse edit_host_store import pkg 1.2.3 sha npm "$v" "" ""
   done
   for v in '{' '{}' '{"packages":[]} ' '{"packages":{}} {}' '{"packages":{"pkg":"legacy"}}'; do
     printf '%s\n' "$v" >"$file"
     refuse cmd_host_allow_remove pkg
-    refuse edit_host_store add foo 1.2.3 sha512-STUB npm
     refuse edit_host_store import foo 1.2.3 sha512-STUB npm "" 2024-01-02 ""
   done
   rm "$file"
@@ -157,8 +156,7 @@ STUB
   chmod +x "$CORE_EXE"
   echo '{"packages":{"pkg":{},"z":{},"a":{}}}' >"$file"
   for FAULT in silent short wrong count extra unrelated link late input order; do
-    refuse edit_host_store add pkg 1.0.0 sha512-STUB npm "$override"
-    refuse edit_host_store add pkg 1.0.0 sha512-STUB npm
+    refuse edit_host_store import fresh 1.0.0 sha512-STUB npm "" 2024-01-02 ""
     refuse edit_host_store import fresh 1.0.0 sha512-STUB npm "$override" 2024-01-02 ""
   done
   echo 'ok - broken frames, stale inputs, unrelated edits and key reordering refused'

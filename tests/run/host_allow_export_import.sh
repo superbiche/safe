@@ -62,11 +62,12 @@ cat > "$tmp/bin/curl" <<'SH'
 #!/usr/bin/env bash
 url="${!#}"
 case "$url" in
-  *registry.npmjs.org/fresh-pkg/1.2.3)    printf '{"version":"1.2.3","dist":{"integrity":"sha512-FRESH"}}\n' ;;
-  *registry.npmjs.org/keep-pkg/4.5.6)     printf '{"version":"4.5.6","dist":{"integrity":"sha512-KEEP"}}\n' ;;
-  *registry.npmjs.org/drift-pkg/9.9.9)    printf '{"version":"9.9.9","dist":{"integrity":"sha512-REGISTRY"}}\n' ;;
-  *registry.npmjs.org/conflict-pkg/2.0.0) printf '{"version":"2.0.0","dist":{"integrity":"sha512-TWO"}}\n' ;;
-  *registry.npmjs.org/range-pkg/1.x)      printf '{"version":"1.9.9","dist":{"integrity":"sha512-RANGE"}}\n' ;;
+  *registry.npmjs.org/fresh-pkg/1.2.3)    printf '{"name":"fresh-pkg","version":"1.2.3","dist":{"integrity":"sha512-FRESH"}}\n' ;;
+  *registry.npmjs.org/keep-pkg/4.5.6)     printf '{"name":"keep-pkg","version":"4.5.6","dist":{"integrity":"sha512-KEEP"}}\n' ;;
+  *registry.npmjs.org/wrong-pkg/9.9.9) printf '%s' '{"name":"other","version":"9.9.9","dist":{"integrity":"sha512-STALE"}}' ;;
+  *registry.npmjs.org/drift-pkg/9.9.9)    printf '{"name":"drift-pkg","version":"9.9.9","dist":{"integrity":"sha512-REGISTRY"}}\n' ;;
+  *registry.npmjs.org/conflict-pkg/2.0.0) printf '{"name":"conflict-pkg","version":"2.0.0","dist":{"integrity":"sha512-TWO"}}\n' ;;
+  *registry.npmjs.org/range-pkg/1.x)      printf '{"name":"range-pkg","version":"1.9.9","dist":{"integrity":"sha512-RANGE"}}\n' ;;
   *pypi.org/pypi/epoch-pkg/1!2.0/json)    printf '{"info":{"name":"epoch-pkg","version":"1!2.0"},"urls":[{"digests":{"sha256":"DEADBEEF"}}]}\n' ;;
   *) exit 22 ;;
 esac
@@ -236,7 +237,7 @@ JSON
     fail "the update write did not log HOST_ALLOW_WRITE op=update"
 
   # add (TTY, registry re-verified) -> op=add
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$SAFE_RUN' host-allow add epoch-pkg@1!2.0 --ecosystem python"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow add epoch-pkg@1!2.0 --ecosystem python"
   out=$(printf 'y\n' | pty_run "$cmd" 2>&1) || fail "TTY add failed: $out"
   grep -q 'HOST_ALLOW_WRITE.*op=add entries=1' "$audit_log_file" ||
     fail "the add write did not log HOST_ALLOW_WRITE op=add entries=1"
@@ -249,7 +250,7 @@ JSON
 
   # Re-add epoch-pkg (it stays in the store) so review proves the TRUST-tier
   # write events do not count as usage: epoch-pkg has zero EXEC/override use.
-  cmd="SAFE_RUN_TRUST_OVERRIDE=1 SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$SAFE_RUN' host-allow add epoch-pkg@1!2.0 --ecosystem python"
+  cmd="SAFE_RUN_TRUST_OVERRIDE=1 SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow add epoch-pkg@1!2.0 --ecosystem python"
   out=$(printf 'y\n' | pty_run "$cmd" 2>&1) || fail "TTY re-add failed: $out"
   review_json=$(SAFE_RUN_TRUST_OVERRIDE=1 SAFE_RUN_CONFIG_DIR="$tmp/config" SAFE_RUN_DATA_DIR="$tmp/data" \
     SAFE_AUDIT_DATA_DIR="$tmp/audit-data" PATH="$tmp/bin:$PATH" \
@@ -349,11 +350,13 @@ JSON
   printf '{"packages":{}}\n' > "$tmp/config/host-allow.json"
   cat > "$tmp/drift.json" <<'JSON'
 {"schema":"safe-host-allow-export/1","exported":"2026-08-25","packages":{
+  "wrong-pkg":{"version":"9.9.9","sha":"sha512-STALE","ecosystem":"npm"},
   "drift-pkg":{"version":"9.9.9","sha":"sha512-STALE","ecosystem":"npm","added":"2026-07-01","reason":"machine-1"}
 }}
 JSON
   cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$SAFE_RUN' host-allow import '$tmp/drift.json'"
   out=$(pty_run "$cmd" 2>&1) || fail "TTY drift import failed: $out"
+  grep -q "skip wrong-pkg@9.9.9" <<<"$out" || fail "must skip another package with the same version and hash"
   grep -q "integrity mismatch" <<<"$out" || fail "must flag the integrity mismatch: $out"
   [[ "$(jq -r '.packages | length' "$tmp/config/host-allow.json")" == "0" ]] || fail "mismatched entry must not be written"
   pass "import skips an entry whose file sha diverges from the registry"

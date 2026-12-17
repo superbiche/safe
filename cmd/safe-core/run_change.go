@@ -22,7 +22,7 @@ func terminalFile(w any) bool {
 
 func grantOperation(family, verb string) bool {
 	if family == "host-allow" {
-		return verb == "remove" || verb == "update"
+		return verb == "add" || verb == "remove" || verb == "update"
 	}
 	return (family == "one-shot-project" || family == "scripts-allow") && (verb == "add" || verb == "remove")
 }
@@ -47,8 +47,8 @@ func runChange(args []string, stdin io.Reader, out, stderr io.Writer) int {
 		return 100
 	}
 	var rc int
-	if family == "host-allow" && verb == "update" {
-		rc = updateHost(r, rest, stdin, stderr, args[2] == "interactive", time.Duration(seconds)*time.Second)
+	if family == "host-allow" && verb != "remove" {
+		rc = changeHost(r, verb, rest, stdin, stderr, args[2] == "interactive", time.Duration(seconds)*time.Second)
 	} else if family == "host-allow" {
 		// The shell refreshes the signed export only after a confirmed write.
 		_, rc = revokeHost(r, rest[0], args[2] == "interactive", stderr)

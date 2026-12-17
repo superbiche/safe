@@ -24,7 +24,7 @@
 #   lane-acceptances                                  safe_gate_project_lane_judge (and safe-core project-decide --acceptances)
 #   lane-revoke                                       safe_gate_project_lane_revoke
 #   package-audit <spec> --gate install --op install  safe_gate_project_lane_audit_roots (the receipt it leaves: safe_gate_project_lane_receipt)
-#   package-audit <spec> --ecosystem npm --json       safe-run host-allow review (the audit a host-allow grant runs before it writes)
+#   package-audit <spec> --ecosystem npm --json       safe-run host-allow review and the Go reader for add --accept-block
 #   repo-audit . --deps-only --result-out             safe_gate_project_lane_scan_report (safe-core project-scan-summary)
 #   record-installed, safe-run host-allow add         operator terminal only: refuse in an agent session, called as the gate calls them
 
@@ -1471,39 +1471,29 @@ case_writers_are_reached() {
   gate_fn safe_gate_project_lane_pinned fixture 1.0.0 && fail "writers: the gate reads a pin that was never granted" || pass "writers: the gate reads no pin"
 }
 
-# ---- what safe-run host-allow add --accept-block reads of the audit it runs (the consumer cannot be driven in an agent session) -----------------------
-# It runs `package-audit <spec> --ecosystem npm --json`, requires the BLOCK verdict and status 20, the block class, the exact resolved version and the
-# blocking advisory ids. Its own programs are read out of bin/safe-run (no second copy of them here) and run on the real answers; each member is named
-# with the line of the consumer it stands for. A member that is renamed or retyped breaks a case that names it.
-consumer_expr() { # <fixed text of the line in bin/safe-run>: the single-quoted jq program on that line
-  grep -F -m1 -- "$1" "$ROOT/bin/safe-run" | sed "s/^[^']*'\\([^']*\\)'.*/\\1/"
-}
+# Run the production decision reader on both real auditor responses.
+# The test driver has no terminal, grant writer or signing path.
 case_accept_block_reads_the_members_it_names() {
   prepare_case accept-block
   mkdir -p "$CASE_DATA/audit/checks"
-  local e_verdict e_class e_resolved e_adv rc=0 class
-  e_verdict="$(consumer_expr "jq -e '.verdict == \"BLOCK\"'")"
-  e_class="$(consumer_expr "class=\$(jq -r '.block.class")"
-  e_resolved="$(consumer_expr "'.resolved_versions == [\$v]'")"
-  e_adv="$(consumer_expr "jq -e '.block.advisories | type == \"array\"")"
-  [[ -n "$e_verdict" && -n "$e_class" && -n "$e_resolved" && -n "$e_adv" ]] || { fail "accept-block: the programs of safe-run host-allow add --accept-block cannot be read out of bin/safe-run"; return; }
-  # an advisory-only BLOCK: a critical advisory, GHSA-crit-0001, on fixture@1.0.0 (the Socket mock's OSV answer for a single query)
-  rc=0; MOCK_OSV_CRITICAL=GHSA-crit-0001 SAFE_AUDIT_NO_INIT=1 lane_env "$SAFE_AUDIT" package-audit fixture@1.0.0 --ecosystem npm --json </dev/null >"$CASE/advisory.json" 2>/dev/null || rc=$?
-  collect package_audit_json advisory "$CASE/advisory.json"
-  expect "accept-block: the audit of an advisory-blocked version exits 20 (safe-run: \"safe audit did not return BLOCK for ... (exit \$rc)\")" "$rc" 20
-  jq -e "$e_verdict" "$CASE/advisory.json" >/dev/null 2>&1 && pass "accept-block: .verdict is BLOCK (safe-run: nothing to accept without it)" || fail "accept-block: .verdict of the real answer: $(jq -c .verdict "$CASE/advisory.json")"
-  class="$(jq -r "$e_class" "$CASE/advisory.json" 2>/dev/null)"
-  expect "accept-block: .block.class is advisory (safe-run: \"names no exact version to accept (unclassified)\" otherwise)" "$class" advisory
-  jq -e --arg v 1.0.0 "$e_resolved" "$CASE/advisory.json" >/dev/null 2>&1 && pass "accept-block: .resolved_versions is exactly the version (safe-run: \"resolved ... not exactly\" otherwise)" || fail "accept-block: .resolved_versions: $(jq -c .resolved_versions "$CASE/advisory.json")"
-  jq -e "$e_adv" "$CASE/advisory.json" >/dev/null 2>&1 && pass "accept-block: .block.advisories holds valid advisory ids (safe-run: \"named no valid blocking advisory ids\" otherwise)" || fail "accept-block: .block.advisories: $(jq -c '.block' "$CASE/advisory.json")"
-  jq -e '.block.advisories == ["GHSA-crit-0001"]' "$CASE/advisory.json" >/dev/null 2>&1 && pass "accept-block: the ids are the fixture's advisory" || fail "accept-block: the advisory ids: $(jq -c '.block' "$CASE/advisory.json")"
-  # a malware BLOCK is never recorded: the class says so (safe-run: "overridable only per install at the install gate"); a home of its own, as the audit caches what it read
+  local advisory="$CASE/advisory.json" rc=0 go
+  MOCK_OSV_CRITICAL=GHSA-crit-0001 SAFE_AUDIT_NO_INIT=1 lane_env "$SAFE_AUDIT" package-audit fixture@1.0.0 --ecosystem npm --json </dev/null >"$advisory" 2>/dev/null || rc=$?
+  collect package_audit_json advisory "$advisory"
+  expect "accept-block: advisory audit exits 20" "$rc" 20
+
+  # Use a separate home because the auditor caches the first result.
   prepare_case accept-block-malware
   mkdir -p "$CASE_DATA/audit/checks"
-  rc=0; MOCK_SOCKET_MODE=malware SAFE_AUDIT_NO_INIT=1 lane_env "$SAFE_AUDIT" package-audit fixture@1.0.0 --ecosystem npm --json </dev/null >"$CASE/malware.json" 2>/dev/null || rc=$?
+  rc=0
+  MOCK_SOCKET_MODE=malware SAFE_AUDIT_NO_INIT=1 lane_env "$SAFE_AUDIT" package-audit fixture@1.0.0 --ecosystem npm --json </dev/null >"$CASE/malware.json" 2>/dev/null || rc=$?
   collect package_audit_json malware_block "$CASE/malware.json"
-  class="$(jq -r "$e_class" "$CASE/malware.json" 2>/dev/null)"
-  expect "accept-block: a Socket malware BLOCK has .block.class malware (safe-run: \"blocked by a malware signal\"; answer: $(jq -c "{verdict, block}" "$CASE/malware.json" 2>/dev/null))" "$class" malware
+  expect "accept-block: malware audit exits 20" "$rc" 20
+  expect "accept-block: Socket classifies the second result as malware" "$(jq -r '.block.class' "$CASE/malware.json")" malware
+  if go=$(real_tool go) && (cd "$ROOT" && "$go" run ./tests/go/hostadvisory "$advisory" "$CASE/malware.json"); then
+    pass "accept-block: the Go reader returns only GHSA-crit-0001 for fixture@1.0.0 and rejects the malware BLOCK"
+  else
+    fail "accept-block: the Go reader and the real audit results disagree"
+  fi
 }
 
 

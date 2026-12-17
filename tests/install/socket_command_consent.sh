@@ -354,8 +354,8 @@ pass 'captured-output operator mode mirrors findings to the terminal and safe-ru
 # keeps the diagnostics on its captured stderr and never receives the question.
 cat >"$tmp/cap-fix/ha-audit" <<'AUDIT'
 #!/bin/bash
-if [[ "$FIXTURE_AUDIT_MODE" == block ]]; then
-  printf '%s' '{"verdict":"BLOCK","block":{"class":"advisory","advisories":["GHSA-fixt-ure1-0000"]},"resolved_versions":["1.0.0"]}'
+if [[ $(cat "$0.mode") == block ]]; then
+  printf '%s' '{"package":"fixture","ecosystem":"npm","verdict":"BLOCK","block":{"class":"advisory","advisories":["GHSA-fixt-ure1-0000"]},"resolved_versions":["1.0.0"]}'
   exit 20
 fi
 printf '%s' '{"verdict":"WARN","warn_causes":["socket_low_score"]}'
@@ -366,11 +366,13 @@ mkdir -p "$tmp/cap-fix/ha-layout"
 install -m 0755 "$ROOT/bin/safe-run" "$tmp/cap-fix/ha-layout/safe-run"
 . "$ROOT/tests/lib/safe-core.sh"
 safe_test_write_roots "$tmp/cap-fix/ha-layout" "$tmp/cap-fix/ha-roots" || exit 1   # a layout of its own has its record
+install -m 0755 "$SAFE_TEST_CORE" "$tmp/cap-fix/ha-layout/safe-core"
 install -m 0755 "$tmp/cap-fix/ha-audit" "$tmp/cap-fix/ha-layout/safe-audit"
 python3 <<'PY' || exit 1
 import os, pathlib, pty, select, signal, time
 root = os.environ['ROOT']; fix = pathlib.Path(os.environ['CAP_FIX'])
 def run(name, argv, mode):
+    (fix / "ha-layout" / "safe-audit.mode").write_text(mode)
     cap = fix / ('capture-' + name); cap.mkdir(exist_ok=True)
     env = {'PATH': '/usr/bin:/bin', 'ROOT': root, 'FIX': str(fix), 'HOME': str(fix / 'home'), 'SAFE_RUN_NO_INIT': '1',
            'FIXTURE_AUDIT_MODE': mode}
