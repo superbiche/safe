@@ -11,9 +11,12 @@ import (
 	"github.com/superbiche/safe/internal/runcli"
 	"github.com/superbiche/safe/internal/runconfig"
 	"github.com/superbiche/safe/internal/runhistory"
+	"github.com/superbiche/safe/internal/runprobe"
 )
 
-const listUsage = "usage: safe-core run [--no-init] {host-allow|scripts-allow|block|one-shot-project} [list|ls]"
+const runUsage = `usage: safe-core run [--no-init] {host-allow|scripts-allow|block|one-shot-project} [list|ls]
+       safe-core run [--no-init] audit [--blocked] [--since <duration>]
+       safe-core run [--no-init] status`
 const runError = "\033[31msafe run:\033[0m "
 const untrustedProjects = "the one-shot project store cannot be trusted as the operator's own: it is ignored, so no project is on the one-shot route (this is not an empty list)"
 
@@ -27,11 +30,13 @@ func projectListError(err error) string {
 	return strings.NewReplacer("\x00", "\\u0000", "\n", "\\n", "\r", "\\r").Replace(err.Error())
 }
 
-// The native entry supports only complete list commands. Reject shim
-// selectors, extra operands and other operations before opening any root.
+var collectRunProbes = runprobe.Collect
+
+// Reject shim selectors, extra list operands and non-report operations
+// before opening any root.
 func nativeRun(args []string, out, stderr io.Writer) int {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-		_, err := fmt.Fprintln(out, listUsage)
+		_, err := fmt.Fprintln(out, runUsage)
 		if err != nil {
 			return 1
 		}
@@ -39,19 +44,23 @@ func nativeRun(args []string, out, stderr io.Writer) int {
 	}
 	plan := runcli.Dispatch("safe-run", args)
 	usage := func() int {
-		fmt.Fprintln(stderr, listUsage)
+		fmt.Fprintln(stderr, runUsage)
 		return 2
 	}
-	if plan.Prefix > 1 || (plan.Prefix == 1 && args[0] != "--no-init") || len(args) > plan.Prefix+2 {
+	if plan.Prefix > 1 || (plan.Prefix == 1 && args[0] != "--no-init") {
 		return usage()
 	}
 	var file string
-	switch plan.Action + ":" + plan.Operation {
-	case "host-allow:list", "scripts-allow:list":
+	switch {
+	case plan.Action == "audit" || plan.Action == "status":
+		// Audit reports syntax errors after startup. Status ignores its tail.
+	case len(args) > plan.Prefix+2:
+		return usage()
+	case (plan.Action == "host-allow" || plan.Action == "scripts-allow") && plan.Operation == "list":
 		file = plan.Action + ".json"
-	case "block:block-list":
+	case plan.Action == "block" && plan.Operation == "block-list":
 		file = "blocked.json"
-	case "one-shot-project:list":
+	case plan.Action == "one-shot-project" && plan.Operation == "list":
 		// Always read-only, even without --no-init.
 	default:
 		return usage()
@@ -61,21 +70,35 @@ func nativeRun(args []string, out, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 100
 	}
+	// Preserve the record's spelling through symlinks followed by "..".
+	config, data := r.Config+"/run", r.Data+"/run"
+	if plan.Startup == "init" && runconfig.Init(config, data) != nil {
+		fmt.Fprintf(stderr, runError+"cannot initialize runner stores; check %s and %s and the installed safe-core\n", config, data)
+		return 1
+	}
+	log := data + "/audit.log"
 	var body string
-	if plan.Action == "one-shot-project" {
+	switch plan.Action {
+	case "audit":
+		return nativeAudit(plan.Audit, log, out, stderr)
+	case "status":
+		probes, err := collectRunProbes(r)
+		if err != nil {
+			fmt.Fprintf(stderr, runError+"BLOCKED — cannot read runner configuration; check %s/config.json and rerun install.sh if safe-core is out of date; details: safe explain\n", config)
+			return 100
+		}
+		if len(probes.Images) == 0 {
+			fmt.Fprintln(stderr, "\033[33msafe run:\033[0m podman not available")
+		}
+		body = runhistory.Status(runprobe.Version, config, log, r.Config+"/audit/host-allow-digest.json", probes)
+	case "one-shot-project":
 		body, err = projectList(r)
 		if err != nil {
 			fmt.Fprintln(stderr, "safe-core: one-shot-store: the store cannot be trusted:", projectListError(err))
 			fmt.Fprintln(stderr, runError+untrustedProjects)
 			return 3
 		}
-	} else {
-		// Preserve the record's spelling through symlinks followed by "..".
-		config, data := r.Config+"/run", r.Data+"/run"
-		if plan.Startup == "init" && runconfig.Init(config, data) != nil {
-			fmt.Fprintf(stderr, runError+"cannot initialize runner stores; check %s and %s and the installed safe-core\n", config, data)
-			return 1
-		}
+	default:
 		path := config + "/" + file
 		body, err = runhistory.List(plan.Action, path)
 		if err != nil {

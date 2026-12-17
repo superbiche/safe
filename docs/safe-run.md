@@ -89,14 +89,33 @@ earlier restores in place.
 
 ### Management arguments
 
+`safe-core run [--no-init] audit [--blocked] [--since <duration>]` reads
+the same audit log without Bash or jq. It needs the installed `safe-roots`
+record. Go handles ordinary durations, with days and weeks based on
+`/etc/localtime`. Free-form expressions, unusually large amounts and
+ambiguous or skipped local times use the system GNU `date`. An unavailable
+parser for such a request fails the filter instead of showing the entire log.
+
+`safe-core run [--no-init] status` uses the same record, counters and digest
+as `safe run status`. It checks the runner settings before starting probes.
+It asks system Podman for its version and local images, then checks linked
+runners and asks mise for missing paths. It never starts a runner or image.
+
+The native probes use the recorded home and the system PATH. The caller's
+PATH locates mise only. A relative candidate stops the lookup. Unlike the
+shell's mise lookup, native status does not forward custom `MISE_*` settings,
+so the tools shown can differ. Each probe has a ten-second timeout. Failed,
+multiline or oversized answers (over 64 KiB) cannot establish a runner path.
+This report does not select the executable for a host run.
+
 The static binary supports `safe-core run [--no-init] <store> [list|ls]`
 for `host-allow`, `scripts-allow`, `block` and `one-shot-project`. These
 commands need only the binary and the `safe-roots` record beside it in
 an installed layout. They use the same tables and exit codes as `safe run`.
 The first three initialize missing runner stores unless given `--no-init`.
 The project list never initializes anything and returns 3 for an untrusted
-store. Use `safe run` for other operations. The native entry rejects them
-and extra operands with exit 2 before loading the record.
+store. Use `safe run` for other operations. Unsupported commands and extra
+list operands exit 2 before the native entry loads the record.
 
 - `host-allow list`, `scripts-allow list` and `block list` print entries in
   store order. The scripts column sorts script names and never prints their
@@ -112,7 +131,7 @@ and extra operands with exit 2 before loading the record.
   literally, even if it looks like an option. The last value wins. An empty
   value clears the time filter. A missing value exits 1.
   Use a decimal duration such as `24h`, `30m` or `7d` (units `s m h d w`),
-  or a GNU date quantity such as `'2 hours'`. GNU date computes the cutoff
+  or a GNU date quantity such as `'2 hours'`. The shell uses GNU date
   on the local calendar. The reader compares instants at or after that
   second using each record's UTC offset, retaining append order and the
   original timestamps. Lines without a valid timestamp remain visible

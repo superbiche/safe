@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"syscall"
 
 	"github.com/superbiche/safe/internal/runhistory"
 )
@@ -94,21 +93,7 @@ func runHistory(args []string, in io.Reader, out io.Writer) int {
 			}
 			cutoff = &epoch
 		}
-		file, err := os.OpenFile(args[1], os.O_RDONLY|syscall.O_NONBLOCK, 0)
-		if err != nil {
-			return 3
-		}
-		defer file.Close()
-		info, err := file.Stat()
-		if err != nil || !info.Mode().IsRegular() {
-			return 3
-		}
-		// A stream can legitimately be empty. Announce it only after opening
-		// the file, and report any subsequent I/O error via the process status.
-		if _, err := io.WriteString(out, "audit\x00"); err != nil {
-			return 3
-		}
-		if runhistory.Audit(file, out, args[2] == "1", cutoff) != nil {
+		if runhistory.AuditFile(args[1], out, args[2] == "1", cutoff, true) != nil {
 			return 3
 		}
 		return 0

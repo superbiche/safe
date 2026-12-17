@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/superbiche/safe/internal/roots"
+	"github.com/superbiche/safe/internal/runhistory"
+	"github.com/superbiche/safe/internal/runprobe"
 )
 
 func nativeList(t *testing.T, want int, args ...string) (string, string) {
@@ -34,7 +36,7 @@ func TestNativeListUsage(t *testing.T) {
 		{}, {"--no-init"}, {"host-allow", "add"}, {"host-allow", "list", "extra"},
 		{"--runner-name", "bogus", "block"}, {"--runner-name", "npx", "block"},
 		{"private-registry", "list"}, {"one-shot-project", "remove"}, {"block", "import"},
-		{"audit"}, {"status"}, {"--", "block"}, {"foo@1"},
+		{"--", "block"}, {"foo@1"},
 	} {
 		nativeList(t, 2, a...)
 	}
@@ -99,5 +101,48 @@ func TestNativeLists(t *testing.T) {
 	_, diag = nativeList(t, 1, "block")
 	if !strings.Contains(diag, "cannot initialize") {
 		t.Fatal(diag)
+	}
+}
+
+func TestNativeStatus(t *testing.T) {
+	home := t.TempDir()
+	useRoots(t, home)
+	old := collectRunProbes
+	t.Cleanup(func() { collectRunProbes = old })
+	var p runhistory.Probes
+	var problem error
+	collectRunProbes = func(r roots.Roots) (runhistory.Probes, error) {
+		if r.Home != home {
+			t.Fatal(r.Home)
+		}
+		return p, problem
+	}
+	var out, diag bytes.Buffer
+	in := strings.NewReader("caller")
+	rc := run([]string{"run", "--no-init", "status", "ignored"}, in, &out, &diag)
+	if rc != 0 || in.Len() != 6 || !strings.Contains(diag.String(), "podman not available") ||
+		!strings.HasPrefix(out.String(), "safe run "+runprobe.Version+"\n") || !strings.Contains(out.String(), "no review has run yet") {
+		t.Fatal(rc, out.String(), diag.String())
+	}
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatalf("read-only startup changed home: %v %v", entries, err)
+	}
+	p.Podman = "podman fixture"
+	p.Images = []runhistory.Image{{Name: "local", Present: true}}
+	p.Runners = []runhistory.Runner{{Name: "npx", Source: "relative"}}
+	body, _ := nativeList(t, 0, "status")
+	if !strings.Contains(body, "[x] local") || !strings.Contains(body, "relative PATH") {
+		t.Fatal(body)
+	}
+	if _, err := os.Stat(home + "/.config/safe/run/config.json"); err != nil {
+		t.Fatal(err)
+	}
+	if rc := nativeRun([]string{"status"}, failedDiscoveryWriter{}, io.Discard); rc != 1 {
+		t.Fatal(rc)
+	}
+	problem = errors.New("bad config")
+	_, diagnostic := nativeList(t, 100, "status")
+	if !strings.Contains(diagnostic, "cannot read runner configuration") {
+		t.Fatal(diagnostic)
 	}
 }
