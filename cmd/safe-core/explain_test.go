@@ -61,3 +61,19 @@ func TestExplainWrapping(t *testing.T) {
 		}
 	}
 }
+
+func TestExplainOptionalSections(t *testing.T) {
+	var d explanation
+	if err := json.Unmarshal([]byte(`{"refusal_note":"","preflight":"","environment":""}`), &d); err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"HOW A REFUSAL LOOKS\n  \n  \n\nPREFLIGHT\n  \n\nEXIT CODES", "WHAT SAFE HOLDS AGAINST YOUR ENVIRONMENT\n  \n\nWHAT AN AGENT SHOULD DO"} {
+		if !strings.Contains(d.text(), part) {
+			t.Errorf("missing empty section %q", part)
+		}
+	}
+	absent := (&explanation{}).text()
+	if !strings.Contains(absent, "HOW A REFUSAL LOOKS\n  \n\nEXIT CODES") || strings.Contains(absent, "WHAT SAFE HOLDS AGAINST YOUR ENVIRONMENT") {
+		t.Fatal("unexpected optional sections")
+	}
+}

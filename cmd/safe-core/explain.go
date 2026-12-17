@@ -50,8 +50,8 @@ type explanation struct {
 	Gated                  []struct{ Surface, Mechanism string } `json:"gated_surfaces"`
 	Audited                string                                `json:"audited_subcommands"`
 	Passthrough            string
-	Refusal                string `json:"refusal_format"`
-	Note                   string `json:"refusal_note"`
+	Refusal                string  `json:"refusal_format"`
+	Note                   *string `json:"refusal_note"`
 	Preflight, Environment *string
 	Codes                  []struct {
 		Code    int
@@ -114,8 +114,8 @@ func (d *explanation) text() string {
 	detail(d.Passthrough)
 	line("\nHOW A REFUSAL LOOKS")
 	line("  " + d.Refusal)
-	if d.Note != "" {
-		para(d.Note)
+	if d.Note != nil {
+		para(*d.Note)
 	}
 	if d.Preflight != nil {
 		line("\nPREFLIGHT")
