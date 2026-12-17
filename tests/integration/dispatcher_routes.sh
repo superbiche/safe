@@ -76,9 +76,16 @@ STUB
 chmod +x "$layout/safe-core"
 for fault in silent failed late header redirect skip short footer extra; do
   echo "$fault" >fault
-  for verb in run audit gate install; do
+  for verb in run audit gate install setup vendor report-fp audit-help release-follow alias implicit; do
+    entry=safe
+    case $verb in
+      alias) entry=safe-probe; set -- help ;;
+      audit-help) set -- audit help ;;
+      release-follow) set -- release follow ;;
+      *) set -- "$verb" ;;
+    esac
     rc=0
-    "$layout/safe" "$verb" private-marker <input >out 2>err || rc=$?
+    "$layout/$entry" "$@" private-marker <input >out 2>err || rc=$?
     [[ $rc == 100 && ! -s out && $(wc -l <err) == 1 ]]
     grep -q 'dispatcher unusable.*install.sh' err
     if grep -q private-marker err; then exit 1; fi

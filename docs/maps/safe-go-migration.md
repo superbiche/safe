@@ -24,6 +24,14 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+`safe-core explain` renders the embedded `docs/contract/agent-contract.json`
+as text or JSON with no external commands or sibling files. The dispatcher
+uses this renderer only when the contract it found matches the embedded
+bytes. Its jq fallback keeps diagnostics available during a partial upgrade.
+The Go suite checks the Linux amd64 and arm64 executables for an ELF
+interpreter and dynamic linkage. The dispatcher, gate, runner and auditor
+still depend on Bash.
+
 `internal/dispatch` selects the top-level handler and argument boundary.
 `bin/safe` still owns startup, sibling lookup, the independent routing
 check, the unbuilt checkout path and handler execution. The direct

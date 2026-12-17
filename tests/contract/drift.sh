@@ -132,6 +132,56 @@ case_release_follow_tree_has_no_gitattributes() {
   fi
 }
 
+case_native_explain() (
+  set -euo pipefail
+  local w="$TEST_ROOT/native" layout mode
+  local -a flags=()
+  mkdir -p "$w"
+  CGO_ENABLED=0 safe_core_test_prepare "$ROOT" "$w/core"
+  layout=$(safe_test_layout "$ROOT" "$w/layout" --strict-env --roots-under "$w/roots")
+  cd "$w"
+  # A lone binary in a directory with no siblings, no configuration and
+  # no program on PATH must still explain how to recover.
+  mkdir alone
+  cp core alone/safe-core
+  rm "$layout/safe-core"
+  cat >"$layout/safe-core" <<'FORWARD'
+#!/usr/bin/env bash
+if [[ $1 == explain && $2 == --match ]]; then
+  printf '%s\n' "${3:-text}" >>requests
+fi
+exec "$PWD/core" "$@"
+FORWARD
+  chmod +x "$layout/safe-core"
+  for mode in text json; do
+    if [[ $mode == json ]]; then flags=(--json); fi
+    "$layout/safe" explain "${flags[@]}" >bound
+    mv "$layout/safe-core" disabled
+    "$layout/safe" explain "${flags[@]}" >standalone
+    mv disabled "$layout/safe-core"
+    (cd alone && PATH=/missing ./safe-core explain "${flags[@]}") >native
+    cmp standalone native
+    cmp bound native
+    cp native "$mode.ref"
+  done
+  printf '%s\n' text --json | cmp - requests
+  # Keep the read-only diagnostics available on skew. A broken or stale
+  # helper must not replace the sibling document with another revision.
+  jq '.title="different revision"' "$CONTRACT" >"$layout/safe-agent-contract.json"
+  "$layout/safe" explain | grep -Fx 'safe: different revision'
+  "$layout/safe" explain --json | cmp - "$layout/safe-agent-contract.json"
+  cp "$CONTRACT" "$layout/safe-agent-contract.json"
+  rm "$layout/safe-core"
+  cat >"$layout/safe-core" <<'STUB'
+#!/usr/bin/env bash
+printf 'explain/1\0text\0truncated\0end\0'
+exit 3
+STUB
+  chmod +x "$layout/safe-core"
+  "$layout/safe" explain | cmp - text.ref
+  "$layout/safe" explain --json | cmp - json.ref
+)
+
 case_explain_json_is_the_contract_verbatim() {
   local emitted
   emitted="$("$SAFE" explain --json)"
@@ -921,6 +971,8 @@ case_every_exit_code_tells_an_agent_what_to_do
 case_docs_are_not_stale
 case_hand_editing_a_generated_block_is_caught
 case_release_follow_tree_has_no_gitattributes
+case_native_explain
+pass case_native_explain
 case_explain_json_is_the_contract_verbatim
 case_explain_text_renders_from_the_contract
 case_explain_fails_loudly_without_a_contract

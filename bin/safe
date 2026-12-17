@@ -577,6 +577,22 @@ cmd_explain() {
       "$SAFE_DIR" >&2
     return 1
   fi
+  # Only a core built with these exact contract bytes may render them.
+  # Keep the jq repair path available with a missing or mismatched core.
+  if [[ -f $contract && -x $CORE_EXE ]]; then
+    local mode=text rc=0
+    local -a reply=() flags=()
+    if (( json )); then mode=json; flags=(--json); fi
+    mapfile -d '' -t reply < <(
+      "$CORE_EXE" explain --match "${flags[@]}" 2>/dev/null <"$contract" || rc=$?
+      printf 'rc=%s\0' "$rc"
+    )
+    if (( ${#reply[@]} == 5 )) && [[ ${reply[0]} == explain/1 && ${reply[1]} == "$mode" &&
+        -n ${reply[2]} && ${reply[3]} == end && ${reply[4]} == rc=0 ]]; then
+      printf '%s' "${reply[2]}"
+      return 0
+    fi
+  fi
   if ! jq -e . >/dev/null 2>&1 < "$contract"; then
     printf 'safe: agent contract at %s is not readable JSON; repair the install — safe doctor\n' "$contract" >&2
     return 1
@@ -5295,4 +5311,5 @@ case $SAFE_DISPATCH_ROUTE in
   report-fp) cmd_report_fp "$@" ;;
   version) cmd_version ;;
   help) show_usage ;;
+  *) refuse 100 "BLOCKED — unknown safe command route; re-run install.sh from a release checkout at your terminal; details: safe explain" ;;
 esac

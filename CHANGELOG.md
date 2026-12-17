@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A single `safe-core` executable can now show the agent contract with `safe-core explain` or `safe-core explain --json`, even when Bash, jq or the rest of the install is unavailable. `safe explain` still honors the document beside the dispatcher.
+
 - The installed `safe` dispatcher selects top-level commands in Go. A mismatched reply stops the command before entering a handler. Help, version, status, doctor and explain remain reachable for repair.
 
 - The Go launcher now enters the npm project lane's working directories and refuses incomplete environments before starting a probe, projection or frozen check.
