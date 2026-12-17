@@ -5172,8 +5172,10 @@ run_native_report() {
   require_run_reports
   local kind=$1 header caller_path rc=0
   local -a frame=()
-  caller_path=$PATH
-  if [[ $kind == status ]]; then safe_caller_path caller_path; fi
+  caller_path=$SAFE_SYSTEM_PATH
+  if [[ $kind == status ]]; then
+    safe_caller_path caller_path
+  fi
   case $kind in
     host-allow) printf -v header '%-40s %-8s %-12s %s\n' PACKAGE ECO ADDED NOTES ;;
     scripts-allow) printf -v header '%-40s %-12s %s\n' PACKAGE ADDED SCRIPTS ;;
