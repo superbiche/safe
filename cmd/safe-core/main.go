@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/superbiche/safe/internal/lockdiff"
 	"github.com/superbiche/safe/internal/strictjson"
@@ -36,7 +37,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runReport(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "run" {
-		return nativeRun(args[1:], stdout, stderr)
+		return nativeRunWithTimeout(args[1:], stdin, stdout, stderr, 90*time.Second)
+	}
+	if len(args) > 0 && args[0] == "run-change" {
+		return runChange(args[1:], stdin, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "report-fp" {
 		return reportFP(args[1:], stdout, stderr)

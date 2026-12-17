@@ -24,6 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- `safe run` and `safe-core run` now share the Go writers for script grants and standing project decisions. The writer checks the operator terminal for additions and for project removal. Bash checks the `run-change` receipt and never retries a write. Go appends project audit records only after commit.
+
 - `safe run` uses the same Go implementation as `safe-core run` for the four lists, history, status and grant reviews. Bash checks complete report replies and streams the raw audit log after its header. The shell still validates options and runs startup.
 
 - `safe report-fp` calls the Go command directly. Go checks the sibling auditor response, renders a complete note and handles optional tracker submission. Neither the command nor release checkout advancement manages capture notes.
@@ -43,8 +45,7 @@ time filters in Go and retains GNU date for extended calendar syntax.
 projects using `internal/runcli`, the roots record and the same Go readers
 as `safe run`. The one-shot table no longer needs a jq pipeline. The shell
 checks the complete reply before printing it. The JSON interface for
-`one-shot-store list` remains available. The native entry has no package
-execution or grant editing route.
+`one-shot-store list` remains available. The native entry cannot execute packages or edit host grants.
 
 `safe-core explain` renders the embedded `docs/contract/agent-contract.json`
 as text or JSON with no external commands or sibling files. The dispatcher
@@ -258,12 +259,13 @@ receipt and file contents before continuing. Rollback uses the same protocol
 with the preceding bytes as the replacement. The standalone runner uses
 the same snapshot checks with `cmp`, `ln` and `mv`.
 
-`safe-core run-scripts-allow` prepares an add or removal in a private
-directory. It shares the ordered package store in `internal/runstore`
-with `run-block`. Bash owns terminal review and registry lookups, locks
-the store, checks the receipt and complete edit against the review, and
-publishes the replacement. Without a compiled sibling the same jq check
-produces the proposed document.
+`scripts-allow add` runs the sibling auditor and fetches one exact npm
+document through system curl. Go displays the lifecycle hooks, reads
+the operator's decision from the controlling terminal and saves the
+reviewed hooks with that document's integrity. Both add and remove use
+`internal/jsonfile.EditSnapshot` and the existing ordered store edits.
+The older `safe-core run-scripts-allow` protocol still stages proposals
+for an older shell during upgrades. It cannot publish a grant.
 
 `safe-core run-block` prepares add, remove and import edits in file order.
 Go normalizes the keys and merges an entire input in memory. Bash owns the
@@ -470,8 +472,7 @@ Future (the Destination above):
 
 - The remaining order of migration for the gate library and dispatcher.
   Each step keeps the existing CLI and the Bash suites that exercise it.
-- Interactive/TTY surfaces in Go (safe-run prompts, exit-102 semantics,
-  interactive host-allow adds) — ports with the first lane that hits prompts.
+- The remaining runner prompts, including interactive host-allow additions.
 - Go package layout conventions as lanes multiply — mostly settled at
   1.80.0 (one `internal/` package per concern: lockdiff, verdict,
   projectlane, toolscan, nodetree, laneredact, privtrust, roots,

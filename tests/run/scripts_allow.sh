@@ -73,7 +73,12 @@ pty_run() {
 import pty, sys, os
 status = pty.spawn(sys.argv[1:])
 sys.exit(os.waitstatus_to_exitcode(status))
-' bash -c "$1"
+' /usr/bin/unshare -r -m /usr/bin/bash -c '
+    # The native writer uses system curl directly. Give it the same fixture
+    # as the shell, in this command’s private mount namespace only.
+    /usr/bin/mount --bind "$1" /usr/bin/curl || exit 125
+    exec /usr/bin/bash -c "$2"
+  ' _ "$tmp/bin/curl" "$1"
 }
 
 if command -v python3 >/dev/null 2>&1; then

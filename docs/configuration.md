@@ -519,10 +519,10 @@ pass and warnings under `environment.release_follow`.
   project, so a command npm will run on it goes to today's gate before the lane looks at anything, with the one-shot line (the
   closure is not judged on that route; `dedupe` and `prune` go to the older differential path). It is for what the lane cannot drive
   (an npm older than 11.17.0, an environment it refuses, a graph it cannot bind), worked on by agents who cannot confirm anything.
-  It gives no approval, no receipt and no baseline. `add` and `remove` are checked by the PROGRAM that writes the store
-  (`safe-core one-shot-store`: stdin a terminal and none of the four agent markers, else 102 before anything is touched, whoever
-  calls it), which resolves, shows the identity it will commit, asks on the terminal and commits under a lock in one invocation; the
-  shell subcommand only delegates and writes the audit log once the core reported the commit. The store,
+  It gives no approval, no receipt and no baseline. The Go writer shared by `safe run one-shot-project`,
+  `safe-core run one-shot-project` and `safe-core one-shot-store` checks terminal stdin and the four agent markers
+  before touching the store. A failed check exits 102. The writer resolves and shows the identities, asks on the
+  terminal and commits under a lock in one invocation. Both runner entries append audit records after commit. The store,
   `one-shot-projects.json` under the run store of the roots record (`<config root>/run`, `~/.config/safe/run` by default; never a directory the environment names), is one strict,
   bounded (64 KiB) document read and written only by the core, through verified directories and one descriptor (no link, each
   directory the user's and closed to group and others, a file of mode 0600 with one link, a lock file checked the same way); the

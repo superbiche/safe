@@ -10,7 +10,6 @@ import (
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
-// This is the same exact-version grammar as cmd_scripts_allow_add.
 var scriptVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$`)
 
 // ScriptGrant is the snapshot already reviewed by the operator. Keep the
@@ -21,6 +20,14 @@ type ScriptGrant struct {
 	Ecosystem string          `json:"ecosystem"`
 	Added     string          `json:"added"`
 	Scripts   json.RawMessage `json:"scripts"`
+}
+
+func lifecycle(hook string) bool {
+	switch hook {
+	case "preinstall", "install", "postinstall", "prepare":
+		return true
+	}
+	return false
 }
 
 func (g ScriptGrant) valid(name string) bool {
@@ -36,12 +43,7 @@ func (g ScriptGrant) valid(name string) bool {
 		return false
 	}
 	for hook, cmd := range scripts {
-		switch hook {
-		case "preinstall", "install", "postinstall", "prepare":
-			if cmd[0] != '"' {
-				return false
-			}
-		default:
+		if !lifecycle(hook) || cmd[0] != '"' {
 			return false
 		}
 	}

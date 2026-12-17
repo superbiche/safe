@@ -52,7 +52,7 @@ options() (
   local -a ns_args=()
   bind_trust_options "$@"
   case "$1" in
-    host-allow:add|scripts-allow:add) printf '%s\0' "$ecosystem" "$accept_block" ;;
+    host-allow:add) printf '%s\0' "$ecosystem" "$accept_block" ;;
     private-registry:add) printf '%s\0' "$ecosystem" "$origin" "$owner" "${ns_args[@]}" ;;
     host-allow:review) printf '%s\0' "$json_mode" "$digest_mode" "$no_audit" ;;
     *:export) printf '%s\0' "$sign" "$out_dir" ;;
@@ -213,8 +213,6 @@ for mode in built standalone; do
   expect --accept-block 0
   options host-allow:add --accept-block --ecosystem=python >"$work/out"
   expect python 1
-  options scripts-allow:add --ecosystem=go --ecosystem npm >"$work/out"
-  expect npm 0
   options private-registry:add --namespace one --owner old --namespace --owner \
     --ecosystem go --owner new --origin $'origin\xff\n' >"$work/out"
   expect go $'origin\xff\n' new --namespace one --namespace --owner
@@ -224,7 +222,7 @@ for mode in built standalone; do
   expect 1 end
   options host-allow:import '' --dry-run $'file\xff\n' >"$work/out"
   expect $'file\xff\n' 1
-  for key in host-allow:add scripts-allow:add private-registry:add; do
+  for key in host-allow:add private-registry:add; do
     rc=0
     options "$key" --ecosystem >"$work/out" 2>"$work/err" || rc=$?
     [[ $rc == 1 && ! -s "$work/out" ]] && grep -Fq -- '--ecosystem requires a value' "$work/err" || fail "$key missing value"
