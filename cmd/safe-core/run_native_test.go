@@ -34,7 +34,7 @@ func TestNativeListUsage(t *testing.T) {
 		{}, {"--no-init"}, {"host-allow", "add"}, {"host-allow", "list", "extra"},
 		{"--runner-name", "bogus", "block"}, {"--runner-name", "npx", "block"},
 		{"private-registry", "list"}, {"one-shot-project", "remove"}, {"block", "import"},
-		{"audit"}, {"status"}, {"--", "block"}, {"foo@1"},
+		{"status"}, {"--", "block"}, {"foo@1"},
 	} {
 		nativeList(t, 2, a...)
 	}

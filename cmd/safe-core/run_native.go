@@ -13,7 +13,8 @@ import (
 	"github.com/superbiche/safe/internal/runhistory"
 )
 
-const listUsage = "usage: safe-core run [--no-init] {host-allow|scripts-allow|block|one-shot-project} [list|ls]"
+const runUsage = `usage: safe-core run [--no-init] {host-allow|scripts-allow|block|one-shot-project} [list|ls]
+       safe-core run [--no-init] audit [--blocked] [--since <duration>]`
 const runError = "\033[31msafe run:\033[0m "
 const untrustedProjects = "the one-shot project store cannot be trusted as the operator's own: it is ignored, so no project is on the one-shot route (this is not an empty list)"
 
@@ -27,11 +28,11 @@ func projectListError(err error) string {
 	return strings.NewReplacer("\x00", "\\u0000", "\n", "\\n", "\r", "\\r").Replace(err.Error())
 }
 
-// The native entry supports only complete list commands. Reject shim
+// The native entry supports only report commands. Reject shim
 // selectors, extra operands and other operations before opening any root.
 func nativeRun(args []string, out, stderr io.Writer) int {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-		_, err := fmt.Fprintln(out, listUsage)
+		_, err := fmt.Fprintln(out, runUsage)
 		if err != nil {
 			return 1
 		}
@@ -39,19 +40,21 @@ func nativeRun(args []string, out, stderr io.Writer) int {
 	}
 	plan := runcli.Dispatch("safe-run", args)
 	usage := func() int {
-		fmt.Fprintln(stderr, listUsage)
+		fmt.Fprintln(stderr, runUsage)
 		return 2
 	}
-	if plan.Prefix > 1 || (plan.Prefix == 1 && args[0] != "--no-init") || len(args) > plan.Prefix+2 {
+	if plan.Prefix > 1 || (plan.Prefix == 1 && args[0] != "--no-init") || (plan.Action != "audit" && len(args) > plan.Prefix+2) {
 		return usage()
 	}
 	var file string
-	switch plan.Action + ":" + plan.Operation {
-	case "host-allow:list", "scripts-allow:list":
+	switch {
+	case plan.Action == "audit":
+		// Syntax errors are reported after normal startup, as in safe-run.
+	case (plan.Action == "host-allow" || plan.Action == "scripts-allow") && plan.Operation == "list":
 		file = plan.Action + ".json"
-	case "block:block-list":
+	case plan.Action == "block" && plan.Operation == "block-list":
 		file = "blocked.json"
-	case "one-shot-project:list":
+	case plan.Action == "one-shot-project" && plan.Operation == "list":
 		// Always read-only, even without --no-init.
 	default:
 		return usage()
@@ -75,6 +78,9 @@ func nativeRun(args []string, out, stderr io.Writer) int {
 		if plan.Startup == "init" && runconfig.Init(config, data) != nil {
 			fmt.Fprintf(stderr, runError+"cannot initialize runner stores; check %s and %s and the installed safe-core\n", config, data)
 			return 1
+		}
+		if plan.Action == "audit" {
+			return nativeAudit(plan.Audit, data+"/audit.log", out, stderr)
 		}
 		path := config + "/" + file
 		body, err = runhistory.List(plan.Action, path)

@@ -106,6 +106,30 @@ invoke 0 audit
 printf 'event\0data\377\n' | cmp - out
 rm "$AUDIT_LOG"
 
+# Exercise the native entry with no program on PATH. The shell's date
+# fixture has a fixed clock, so use records far outside either boundary.
+native_audit() {
+  local want=$1 rc=0
+  shift
+  invoke "$want" audit "$@"
+  PATH=/missing "$real_core" run --no-init audit "$@" >native 2>diagnostic || rc=$?
+  [[ $rc == "$want" ]] && cmp native out && cmp diagnostic err || fail "native audit $* ($rc)"
+}
+native_audit 0 --since invalid
+[[ ! -e $AUDIT_LOG ]]
+printf '1969-12-31T23:59:59Z | REFUSED old\n2999-01-01T00:00:00Z | OK\nbad\0\377\n2999-01-01T00:00:00Z | BLOCKED tail' >"$AUDIT_LOG"
+native_audit 0
+native_audit 0 --blocked
+native_audit 0 --since 24h --blocked
+native_audit 0 --since bad --since '2 hours'
+native_audit 0 --since 1d
+native_audit 0 --since --blocked --since ''
+native_audit 1 --since invalid
+native_audit 1 --since
+native_audit 1 --bad
+rm "$AUDIT_LOG"
+echo 'ok - native audit dispatch, raw bytes and last time filter'
+
 export real_core
 CORE_EXE="$work/fake-core"
 cat >"$CORE_EXE" <<'STUB'

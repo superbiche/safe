@@ -24,6 +24,10 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+`safe-core run audit` shares the runner argument parser and streams the
+same log records as `safe run audit`. The native reader computes ordinary
+time filters in Go and retains GNU date for extended calendar syntax.
+
 `safe-core run` lists host grants, script grants, blocks and one-shot
 projects using `internal/runcli`, the roots record and the same Go readers
 as `safe run`. The one-shot table no longer needs a jq pipeline. The shell

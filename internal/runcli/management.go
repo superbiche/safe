@@ -6,14 +6,14 @@ import "strconv"
 // operands back to the shell. In particular, an import source can be a URL.
 // "invalid" requests a usage diagnostic at the usual point after startup.
 // An empty result leaves the command to its own parser.
-func management(action string, args []string) string {
-	switch action {
+func (p *Plan) management(args []string) string {
+	switch p.Action {
 	case "host-allow", "private-registry", "scripts-allow", "one-shot-project":
-		return trustCommand(action, args)
+		return trustCommand(p.Action, args)
 	case "block":
 		return block(args)
 	case "audit":
-		return audit(args)
+		return p.audit(args)
 	case "link":
 		for _, word := range args {
 			if word != "--force" {
@@ -26,7 +26,7 @@ func management(action string, args []string) string {
 		return "link"
 	case "status", "unlink":
 		// Historically these consume no arguments and ignore the tail.
-		return action
+		return p.Action
 	}
 	return ""
 }
@@ -54,20 +54,30 @@ func block(args []string) string {
 	return "invalid"
 }
 
-func audit(args []string) string {
+// AuditOptions keeps the selected values in-process. The dispatcher frame
+// still contains only the filter and the one-based argument position.
+type AuditOptions struct {
+	Blocked        bool
+	Since, Problem string
+}
+
+func (p *Plan) audit(args []string) string {
 	filter, since := "all", 0
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--blocked":
 			filter = "blocked"
+			p.Audit.Blocked = true
 		case "--since":
 			i++
 			if i == len(args) {
+				p.Audit.Problem = "--since requires a value"
 				return "invalid"
 			}
-			// One-based operand position. Zero means no --since.
 			since = i + 1
+			p.Audit.Since = args[i]
 		default:
+			p.Audit.Problem = "unknown flag: " + args[i]
 			return "invalid"
 		}
 	}
