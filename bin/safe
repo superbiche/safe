@@ -3603,7 +3603,15 @@ safe_install_audit_package() {
         return 0
       fi
       if [[ "${SAFE_GATE_SOCKET_COMMAND_CONSENT:-0}" != 1 ]]; then
-        safe_gate_confirm_socket_command || refuse 100 "BLOCKED ${ecosystem} install of ${package} — Socket is rate-limited and you declined this command's override; wait and retry; details: safe explain"
+        local socket_answer_status=0
+        safe_gate_confirm_socket_command || socket_answer_status=$?
+        if (( socket_answer_status > 1 )); then
+          safe_install_gate_log "$ecosystem" "$package" REFUSED_CONFIRMATION_UNAVAILABLE
+          [[ -z "$result_out" ]] || rm -f -- "$result_out"
+          refuse 102 "BLOCKED ${ecosystem} install of ${package} — could not confirm the operator's answer; retry at an interactive terminal or rerun install.sh to restore safe-core; details: safe explain"
+        elif (( socket_answer_status == 1 )); then
+          refuse 100 "BLOCKED ${ecosystem} install of ${package} — Socket is rate-limited and you declined this command's override; wait and retry; details: safe explain"
+        fi
         SAFE_GATE_SOCKET_COMMAND_CONSENT=1
       fi
       err "${package} — missing Socket score accepted for this command (rate limit)."
@@ -3677,12 +3685,16 @@ safe_install_audit_package() {
         safe_install_gate_log "$ecosystem" "$package" "REFUSED_CONSENT_CHANNEL"
         refuse 100 "BLOCKED ${ecosystem} install of ${package} — the consent re-check still asks for consent (consent channel broken); rerun install.sh or run safe doctor; details: safe explain"
       fi
-      if safe_install_confirm_socket_consent "$package"; then
+      if safe_gate_confirm_socket_consent "$package"; then
         safe_install_gate_log "$ecosystem" "$package" "SOCKET_CONSENT_GRANTED"
         SAFE_INSTALL_CONSENT_RECURSION=1 SAFE_GATE_SOCKET_CONSENT_GIVEN=1 \
           safe_gate_socket_recheck "$package" "$ecosystem" "$result_out" \
             safe_install_audit_package "$package" "$ecosystem"
         return $?
+      elif (( $? != 1 )); then
+        safe_install_gate_log "$ecosystem" "$package" REFUSED_CONFIRMATION_UNAVAILABLE
+        [[ -z "$result_out" ]] || rm -f -- "$result_out"
+        refuse 102 "BLOCKED ${ecosystem} install of ${package} — could not confirm the operator's answer; retry at an interactive terminal or rerun install.sh to restore safe-core; details: safe explain"
       fi
       safe_install_gate_log "$ecosystem" "$package" "SOCKET_CONSENT_DECLINED"
       safe_gate_mark_installed "$package" "$ecosystem" "$result_out" GO_SOCKET_DECLINED
@@ -3856,25 +3868,6 @@ safe_install_confirm_infra() {
   fi
 
   [[ "$reply" == "y" || "$reply" == "Y" || "$reply" == "yes" || "$reply" == "YES" ]]
-}
-
-# Fresh-release Socket consent (operator ruling 2026-09-22): safe does not
-# spend a Socket call on a fresh release without the operator's say-so. The
-# audit is otherwise GO; default Y — pressing Enter runs the check, "n"
-# proceeds on advisories/blocklist/release-age alone. Reads /dev/tty, never
-# stdin, reached only after the caller confirmed an operator terminal —
-# --yes can never satisfy it (no silent auto-pass).
-safe_install_confirm_socket_consent() {
-  local package="$1"
-  local reply
-
-  safe_gate_tty_printf 'safe: %s resolves to a fresh (or unknown-age) release inside the Socket window — no behavioral evidence yet.\n' "$package"
-  safe_gate_tty_printf 'safe: run the Socket behavioral check now? [Y/n] '
-  if ! IFS= read -r reply </dev/tty; then
-    return 1
-  fi
-
-  [[ "$reply" != "n" && "$reply" != "N" && "$reply" != "no" && "$reply" != "NO" ]]
 }
 
 # Sandbox fallback after a Socket failure (operator ruling 2026-09-22):

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed fresh-release installs treating an interrupted Socket question as permission to proceed without a score. The wrappers, mise and `safe install --host` now stop with exit 102 when the answer is unavailable. The Go helper reads the terminal for fresh-release consent, command rate limits and the wrapper's pending and tolerated confirmations.
+
 - The gate now parses `go run`, `go install` and registry-based `cargo install` targets in Go. A missing or incompatible `safe-core` stops these routes before delegation. Reinstall the matching components with `install.sh`.
 
 - Runner status, audit history, grant and block lists, and host reviews now use only the Go reporter. The installer supplies `safe-core`. In a source checkout, build it with `go build -o bin/safe-core ./cmd/safe-core`. A missing reporter stops these commands before initialization or probes. A successful removal still stands if the digest cannot be refreshed.

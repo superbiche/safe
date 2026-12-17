@@ -8564,6 +8564,8 @@ safe_gate_project_lane_query() { # <decline text> <function> [args...]
   shift
   # the answer file is the lane's private scratch (set where the scratch exists) or /dev/null: never another path
   safe_gate_project_lane_ask "${lane_ask_out:-/dev/null}" "$@"
+  # A killed consent prompt did not answer no.
+  if [[ $1 == safe_gate_confirm_socket_consent ]] && (( lane_ask_rc > 1 )); then lane_ask_rc=2; fi
   safe_gate_project_lane_answer "${decline}"
 }
 
@@ -12174,12 +12176,34 @@ safe_gate_mirror_stderr() {
   exec 2> >(tee -a /dev/tty >&2 2>/dev/null)
 }
 
+# Status 1 must mean an actual negative answer. On a fresh release it
+# authorizes proceeding without a Socket score. No failure can stand in for it.
+safe_gate_confirm() {
+  local kind="$1" package="$2" core="${SAFE_DIR:-}/safe-core" rc=0
+  local -a reply=()
+  [[ ${SAFE_DIR:-} == /* && -f $core && -x $core ]] || return 2
+  mapfile -d '' -t reply < <(
+    "$core" gate-confirm "$kind" <&0 3< <(printf '%s\0end\0' "$package") || rc=$?
+    printf 'rc=%s\0' "$rc"
+  ) || return 2
+  (( ${#reply[@]} == 6 )) &&
+    [[ ${reply[0]} == gate-confirm/1 && ${reply[1]} == "$kind" && ${reply[2]} == "$package" &&
+       ${reply[4]} == end && ${reply[5]} == rc=0 ]] || return 2
+  case ${reply[3]} in
+    yes) return 0 ;;
+    no) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+safe_gate_unanswered() {
+  safe_gate_err "safe: BLOCKED $2 install of $1 — could not confirm the operator's answer; retry at an interactive terminal or rerun install.sh to restore safe-core; details: safe explain"
+  safe_gate_audit_log "$2" "$1" REFUSED_CONFIRMATION_UNAVAILABLE
+  return 102
+}
+
 safe_gate_confirm_socket_command() {
-  local reply
-  safe_gate_tty_printf '%s\n' "safe: Socket is rate-limited. Approval covers missing Socket scores for this install command only; other security checks remain active."
-  safe_gate_tty_printf 'safe: continue this install without Socket scores? [y/N] '
-  IFS= read -r reply </dev/tty || return 2
-  case "$reply" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
+  safe_gate_confirm rate-limit ''
 }
 
 safe_gate_confirm_infra() {
@@ -12469,7 +12493,12 @@ safe_gate_accept_socket_rate_limit() {
     return 102
   fi
   if [[ "${SAFE_GATE_SOCKET_COMMAND_CONSENT:-0}" != 1 ]]; then
-    if ! safe_gate_confirm_socket_command; then
+    local socket_answer_status=0
+    safe_gate_confirm_socket_command || socket_answer_status=$?
+    if (( socket_answer_status > 1 )); then
+      safe_gate_unanswered "$package" "$ecosystem"
+      return 102
+    elif (( socket_answer_status == 1 )); then
       safe_gate_err "safe: BLOCKED ${ecosystem} install of ${package} — Socket is rate-limited and you declined this command's override; wait and retry; details: safe explain"
       return 100
     fi
@@ -12487,42 +12516,21 @@ safe_gate_accept_socket_rate_limit() {
 # confirmation. Reads /dev/tty, never stdin, reached only after
 # safe_gate_operator_terminal — --yes can never satisfy it.
 safe_gate_confirm_socket_consent() {
-  local package="$1"
-  local reply
-  safe_gate_tty_printf '%s\n' "safe: ${package} resolves to a fresh (or unknown-age) release inside the Socket window — no behavioral evidence yet."
-  safe_gate_tty_printf 'safe: run the Socket behavioral check now? [Y/n] '
-  if ! IFS= read -r reply </dev/tty; then
-    return 2
-  fi
-  [[ "$reply" != "n" && "$reply" != "N" && "$reply" != "no" && "$reply" != "NO" ]]
+  safe_gate_confirm socket "$1"
 }
 
 # Pending-Socket-score confirm (operator direction 2026-09-22): the install is
 # GO but not all-green; the operator confirms it knowingly. Reads /dev/tty,
 # never stdin, reached only after safe_gate_operator_terminal.
 safe_gate_confirm_pending() {
-  local package="$1"
-  local reply
-  safe_gate_tty_printf '%s\n' "safe: ${package} resolves to a fresh release whose Socket score is still pending — this install is not all-green."
-  safe_gate_tty_printf 'safe: install now anyway? [y/N] '
-  if ! IFS= read -r reply </dev/tty; then
-    return 2
-  fi
-  [[ "$reply" == "y" || "$reply" == "Y" || "$reply" == "yes" || "$reply" == "YES" ]]
+  safe_gate_confirm pending "$1"
 }
 
 # Tolerated/host-allowed WARN confirm (operator direction 2026-09-22): the
 # pass is a deliberate grant, not an all-green check — the prompt must name
 # THAT risk, never a pending Socket score (r2 review MAJOR).
 safe_gate_confirm_tolerated() {
-  local package="$1"
-  local reply
-  safe_gate_tty_printf '%s\n' "safe: ${package}'s WARN passes via host-allow/tolerate — a deliberate grant, not an all-green check."
-  safe_gate_tty_printf 'safe: install now anyway? [y/N] '
-  if ! IFS= read -r reply </dev/tty; then
-    return 1
-  fi
-  [[ "$reply" == "y" || "$reply" == "Y" || "$reply" == "yes" || "$reply" == "YES" ]]
+  safe_gate_confirm tolerated "$1"
 }
 
 # Private-registry lane outcomes (safe audit gate exits 18/19). 18 is the
@@ -12797,6 +12805,9 @@ safe_gate_check() {
           safe_gate_socket_recheck "$package" "$ecosystem" "$result_out" \
             safe_gate_check "${package}" "${ecosystem}" "${3:-}"
         return $?
+      elif (( $? != 1 )); then
+        safe_gate_unanswered "$package" "$ecosystem"
+        return 102
       fi
       safe_gate_err "safe: ${package} — Socket check declined for this install; proceeding on advisories, blocklist and release age."
       safe_gate_audit_log "${ecosystem}" "${package}" "SOCKET_CONSENT_DECLINED"
@@ -12819,6 +12830,9 @@ safe_gate_check() {
         safe_gate_audit_log "${ecosystem}" "${package}" "PENDING_SOCKET_TTY_OVERRIDE"
         safe_gate_mark_installed "${package}" "${ecosystem}" "${result_out}" GO_PENDING_CONFIRMED
         return 0
+      elif (( $? != 1 )); then
+        safe_gate_unanswered "$package" "$ecosystem"
+        return 102
       fi
       safe_gate_err "safe: BLOCKED ${ecosystem} install of ${package} — Socket score pending and you declined; retry once the scan completes; details: safe explain"
       safe_gate_audit_log "${ecosystem}" "${package}" "REFUSED_PENDING_DECLINED"
@@ -12839,6 +12853,9 @@ safe_gate_check() {
         safe_gate_audit_log "${ecosystem}" "${package}" "TOLERATED_WARN_TTY_OVERRIDE"
         safe_gate_mark_installed "$package" "$ecosystem" "$result_out" TOLERATED_WARN_TTY_OVERRIDE
         return 0
+      elif (( $? != 1 )); then
+        safe_gate_unanswered "$package" "$ecosystem"
+        return 102
       fi
       safe_gate_err "safe: BLOCKED ${ecosystem} install of ${package} — tolerated WARN and you declined; details: safe explain"
       safe_gate_audit_log "${ecosystem}" "${package}" "REFUSED_TOLERATED_DECLINED"
@@ -15671,6 +15688,9 @@ safe_gate_mise_check_with_env() {
       safe_gate_audit_log "${eco}" "${pkg}" "TOLERATED_WARN_TTY_OVERRIDE"
       safe_gate_mark_installed "$pkg" "$eco" "${SAFE_GATE_RESULT_OUT:-}" TOLERATED_WARN_TTY_OVERRIDE
       return 0
+    elif (( $? != 1 )); then
+      safe_gate_unanswered "$pkg" "$eco"
+      return 102
     fi
     safe_gate_err "safe: BLOCKED mise install of ${pkg} — tolerated WARN and you declined; details: safe explain"
     safe_gate_audit_log "${eco}" "${pkg}" "REFUSED_TOLERATED_DECLINED"
@@ -15687,6 +15707,9 @@ safe_gate_mise_check_with_env() {
       safe_gate_audit_log "${eco}" "${pkg}" "PENDING_SOCKET_TTY_OVERRIDE"
       safe_gate_mark_installed "${pkg}" "${eco}" "${SAFE_GATE_RESULT_OUT:-}" GO_PENDING_CONFIRMED
       return 0
+    elif (( $? != 1 )); then
+      safe_gate_unanswered "$pkg" "$eco"
+      return 102
     fi
     safe_gate_err "safe: BLOCKED mise install of ${pkg} — Socket score pending and you declined; retry once the scan completes; details: safe explain"
     safe_gate_audit_log "${eco}" "${pkg}" "REFUSED_PENDING_DECLINED"
@@ -15712,6 +15735,9 @@ safe_gate_mise_check_with_env() {
         safe_gate_socket_recheck "$pkg" "$eco" "${SAFE_GATE_RESULT_OUT:-}" \
           safe_gate_mise_check_with_env "$overlay" "$pkg" "$eco" "$installer"
       return $?
+    elif (( $? != 1 )); then
+      safe_gate_unanswered "$pkg" "$eco"
+      return 102
     fi
     safe_gate_err "safe: ${pkg} — Socket check declined for this install; proceeding on advisories, blocklist and release age."
     safe_gate_audit_log "${eco}" "${pkg}" "SOCKET_CONSENT_DECLINED"

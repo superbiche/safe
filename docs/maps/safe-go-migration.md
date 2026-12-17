@@ -24,6 +24,12 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+`safe-core gate-confirm` reads fresh-release, rate-limit, pending and
+tolerated answers from the operator terminal. Bash passes the package on
+descriptor 3, checks the question, package and completion status in the
+reply, and applies the decision. Missing answers stop the install. Direct
+host installs share the fresh-release prompt with the wrappers and mise.
+
 `safe-core gate-targets` reads arguments after `go run`, `go install` and
 `cargo install` over a NUL-delimited pipe. `internal/gate` identifies option
 values, Cargo version selectors, packages, local targets and the tail passed

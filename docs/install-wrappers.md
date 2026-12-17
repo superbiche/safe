@@ -807,6 +807,14 @@ SAFE_INSTALL_TIMEOUT_SECONDS=60 npm install example-package@1.2.3
 
 ### Operator command consent
 
+The sibling `safe-core` reads the operator's answer from the controlling
+terminal for fresh-release Socket consent, rate-limit command overrides,
+and the wrappers' pending and tolerated prompts. It checks terminal stdin
+and agent markers again. If the read fails or the reply cannot be confirmed,
+the gate stops with exit 102. Retry at an operator terminal. If the helper
+is missing or incompatible, run `install.sh` to restore it. A lost answer
+cannot authorize an install without a Socket score.
+
 A fresh npm/Python release inside the Socket window (default 7 days) is not
 scored automatically (2026-09-22 scope ruling): in the wrapper lane the audit
 returns gate-only exit 13, the operator answers at the terminal (Y runs the
