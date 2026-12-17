@@ -24,6 +24,13 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+`safe-core run` lists host grants, script grants, blocks and one-shot
+projects using `internal/runcli`, the roots record and the same Go readers
+as `safe run`. The one-shot table no longer needs a jq pipeline. The shell
+checks the complete reply before printing it. The JSON interface for
+`one-shot-store list` remains available. The native entry has no package
+execution or grant editing route.
+
 `safe-core explain` renders the embedded `docs/contract/agent-contract.json`
 as text or JSON with no external commands or sibling files. The dispatcher
 uses this renderer only when the contract it found matches the embedded

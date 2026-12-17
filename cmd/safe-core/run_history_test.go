@@ -53,6 +53,7 @@ func TestRunHistory(t *testing.T) {
 }
 
 func TestRunList(t *testing.T) {
+	useRoots(t, t.TempDir())
 	file := t.TempDir() + "/absent\n"
 	for _, tc := range []struct {
 		kind, data string
@@ -60,6 +61,8 @@ func TestRunList(t *testing.T) {
 		want       string
 	}{
 		{"unknown", file + "\x00end\x00", 2, ""},
+		{"one-shot-project", "end\x00", 0, "list:one-shot-project\x00PROJECT "},
+		{"one-shot-project", file + "\x00end\x00", 3, ""},
 		{"block", "relative\x00end\x00", 3, ""},
 		{"block", file + "\x00end", 3, ""},
 		{"block", file + "\x00extra\x00end\x00", 3, ""},

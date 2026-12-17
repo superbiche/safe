@@ -4788,11 +4788,21 @@ run_store_list() {
     host-allow) printf -v header '%-40s %-8s %-12s %s\n' PACKAGE ECO ADDED NOTES ;;
     scripts-allow) printf -v header '%-40s %-12s %s\n' PACKAGE ADDED SCRIPTS ;;
     block) printf -v header '%-40s %s\n' PACKAGE ADDED ;;
+    one-shot-project)
+      require_run_reports
+      words=() # The core always loads this store from its own roots record.
+      printf -v header '%-60s %-26s %s\n' PROJECT ADDED STATE ;;
   esac
   read_run_report reply words list "$kind"
   if [[ ${reply[0]} == "list:$kind" && ${reply[1]} == "$header"* && ${reply[1]} == *$'\n' ]]; then
     printf '%s' "${reply[1]}"
     return
+  fi
+  if [[ $kind == one-shot-project ]]; then
+    [[ ${reply[0]} == untrusted:one-shot-project && -n ${reply[1]} ]] || run_dispatch_unusable
+    printf 'safe-core: one-shot-store: the store cannot be trusted: %s\n' "${reply[1]}" >&2
+    err "the one-shot project store cannot be trusted as the operator's own: it is ignored, so no project is on the one-shot route (this is not an empty list)"
+    return 3
   fi
   [[ -z ${reply[1]} ]] || run_dispatch_unusable
   if [[ ${reply[0]} == "unreadable:$kind" ]]; then
@@ -5164,21 +5174,7 @@ one_shot_core() {
   printf '%s/safe-core' "$dir"
 }
 
-cmd_one_shot_project_list() {
-  local core out rc=0
-  core="$(one_shot_core)"
-  out="$("$core" one-shot-store list)" || rc=$?
-  if (( rc == 3 )); then
-    err "the one-shot project store cannot be trusted as the operator's own: it is ignored, so no project is on the one-shot route (this is not an empty list)"
-    return 3
-  elif (( rc != 0 )); then
-    die "cannot read the one-shot project store"
-  fi
-  printf '%-60s %-26s %s\n' "PROJECT" "ADDED" "STATE"
-  jq -r '.[] | [(.path | tojson), .added, .state] | @tsv' <<<"$out" | while IFS=$'\t' read -r p a st; do
-    printf '%-60s %-26s %s\n' "$p" "$a" "$st"
-  done
-}
+cmd_one_shot_project_list() { run_store_list one-shot-project ""; }
 
 cmd_one_shot_project_change() {
   local verb="$1" core out rc=0 path event

@@ -40,9 +40,10 @@ to restore matching components. A checkout without a compiled sibling
 retains standalone argument handling and the same help text.
 
 Runner reports require the sibling `safe-core`. This covers `safe run status`,
-`safe run audit`, lists for `host-allow`, `scripts-allow` and `block`, and
-`host-allow review` with or without a digest. If it is missing, these
-commands exit 100 before startup writes or probes. In a source checkout,
+`safe run audit`, lists for `host-allow`, `scripts-allow`, `block` and
+`one-shot-project`, and `host-allow review` with or without a digest.
+If the core is missing, these commands exit 100 before startup writes or
+probes. In a source checkout,
 run `go build -o bin/safe-core ./cmd/safe-core` from the repository root.
 For an installed copy, rerun `install.sh`.
 
@@ -87,6 +88,15 @@ the saved path only after restoring that runner. A later failure leaves
 earlier restores in place.
 
 ### Management arguments
+
+The static binary supports `safe-core run [--no-init] <store> [list|ls]`
+for `host-allow`, `scripts-allow`, `block` and `one-shot-project`. These
+commands need only the binary and the `safe-roots` record beside it in
+an installed layout. They use the same tables and exit codes as `safe run`.
+The first three initialize missing runner stores unless given `--no-init`.
+The project list never initializes anything and returns 3 for an untrusted
+store. Use `safe run` for other operations. The native entry rejects them
+and extra operands with exit 2 before loading the record.
 
 - `host-allow list`, `scripts-allow list` and `block list` print entries in
   store order. The scripts column sorts script names and never prints their

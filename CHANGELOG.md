@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe-core run` can list `host-allow`, `scripts-allow`, `block` and `one-shot-project` without Bash or jq. Use `--no-init` before the store name to skip first-run setup. The project list is always read-only. `safe run one-shot-project list` now refuses a missing or incomplete reporter reply with exit 100 before printing a table.
+
 - A single `safe-core` executable can now show the agent contract with `safe-core explain` or `safe-core explain --json`, even when Bash, jq or the rest of the install is unavailable. `safe explain` still honors the document beside the dispatcher.
 
 - The installed `safe` dispatcher selects top-level commands in Go. A mismatched reply stops the command before entering a handler. Help, version, status, doctor and explain remain reachable for repair.

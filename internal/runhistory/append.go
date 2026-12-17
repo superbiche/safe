@@ -12,7 +12,7 @@ import (
 
 // jq writes these Unicode characters literally and escapes DEL. Match
 // escaped backslashes first so a literal "\u2028" stays literal.
-var executionJSON = strings.NewReplacer(
+var jqJSON = strings.NewReplacer(
 	"\\\\", "\\\\", "\\u2028", "\u2028", "\\u2029", "\u2029",
 	"\\ufffd", "\ufffd", "\x7f", "\\u007f",
 )
@@ -51,7 +51,7 @@ func Append(path, kind string, fields []string) error {
 		}{fields[0], fields[1], fields[2], fields[3]}); err != nil {
 			return err
 		}
-		record = []byte(executionJSON.Replace(b.String()))
+		record = []byte(jqJSON.Replace(b.String()))
 	default:
 		return os.ErrInvalid
 	}
