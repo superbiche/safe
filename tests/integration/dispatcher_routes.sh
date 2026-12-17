@@ -65,8 +65,8 @@ case $(cat fault) in
   failed) exit 1 ;;
   late) printf '%s\0' "${frame[@]}"; exit 3 ;;
   header) frame[0]=other ;;
-  redirect) frame[1]=setup ;;
-  skip) frame[2]=0 ;;
+  redirect) if [[ ${frame[1]} == setup ]]; then frame[1]=run; else frame[1]=setup; fi ;;
+  skip) if [[ ${frame[2]} == 0 ]]; then frame[2]=1; else frame[2]=0; fi ;;
   short) unset 'frame[-1]' ;;
   footer) frame[3]=other ;;
   extra) frame+=(other) ;;
