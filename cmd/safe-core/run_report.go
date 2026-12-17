@@ -21,7 +21,7 @@ func runReport(args []string, out, stderr io.Writer) int {
 		if _, err := io.WriteString(out, "audit\x00"); err != nil {
 			return 3
 		}
-		return nativeReport(append(words, args...), out, stderr, 0)
+		return nativeRunWithTimeout(append(words, args...), out, stderr, 0)
 	case "review":
 		if len(args) < 2 {
 			return 2
@@ -42,6 +42,6 @@ func runReport(args []string, out, stderr io.Writer) int {
 		return 2
 	}
 	var body, diagnostic bytes.Buffer
-	rc := nativeReport(words, &body, &diagnostic, timeout)
+	rc := nativeRunWithTimeout(words, &body, &diagnostic, timeout)
 	return writeToolFields(out, []string{"run-report/1", kind, strconv.Itoa(rc), body.String(), diagnostic.String()})
 }

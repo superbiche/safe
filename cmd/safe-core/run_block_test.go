@@ -44,3 +44,71 @@ func TestRunBlock(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeBlock(t *testing.T) {
+	home := t.TempDir()
+	useRoots(t, home)
+	path := home + "/.config/safe/run/blocked.json"
+	invoke := func(want int, args ...string) string {
+		t.Helper()
+		var out, diag strings.Builder
+		in := strings.NewReader("caller")
+		if rc := run(append([]string{"run"}, args...), in, &out, &diag); rc != want || out.Len() != 0 || diag.Len() == 0 || in.Len() != 6 {
+			t.Fatalf("%q: %d %q %q", args, rc, out.String(), diag.String())
+		}
+		return diag.String()
+	}
+	invoke(2, "block", "remove", "key", "extra")
+	invoke(2, "block", "import", "https://example.invalid/list")
+	invoke(1, "--no-init", "block", "add", "pkg")
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatal("cold writes", entries, err)
+	}
+	invoke(0, "block", "add", "@ORG/*")
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal(info, err)
+	}
+	write := func(path, raw string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) string {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	dir := home + "/input list"
+	write(dir, " A | reason\r\n@Foo/Bar\nbad name\n")
+	if note := invoke(0, "--no-init", "block", "import", dir); !strings.Contains(note, "skipping invalid package entry: bad name") || !strings.Contains(note, "3 entries") {
+		t.Fatal(note)
+	}
+	invoke(0, "block", "rm", " A ")
+	if raw := read(path); strings.Contains(raw, `"a":`) || !strings.Contains(raw, `"@org/*":`) || !strings.Contains(raw, `"@foo/bar":`) {
+		t.Fatal(raw)
+	}
+	saved := read(path)
+	for _, raw := range []string{"{", "[]", `{"packages":{"a":{},"a":{}}}`, "a\x00b", "\xff"} {
+		write(dir, raw)
+		invoke(1, "block", "import", dir)
+	}
+	invoke(1, "block", "add", "p@1")
+	invoke(1, "block", "remove", "bad name")
+	if read(path) != saved {
+		t.Fatal("changed on failed edit")
+	}
+	if err := os.Rename(path, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, path); err != nil {
+		t.Fatal(err)
+	}
+	invoke(0, "block", "remove", "@ORG/*")
+	if read(dir) != saved || read(path) == saved {
+		t.Fatal("link publication")
+	}
+}

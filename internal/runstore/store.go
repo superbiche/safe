@@ -106,6 +106,9 @@ type Edit struct {
 	Skipped  []string
 }
 
+// ErrBlockName means the operand is neither an exact removal key nor a valid name.
+var ErrBlockName = errors.New("invalid blocklist package name")
+
 func PrepareBlock(raw []byte, op, name, today string, input []byte) (Edit, error) {
 	doc, p, err := decode(raw)
 	if err != nil {
@@ -116,12 +119,12 @@ func PrepareBlock(raw []byte, op, name, today string, input []byte) (Edit, error
 	case "remove":
 		edit.Key = p.remove(name)
 		if edit.Key == "" {
-			return Edit{}, errInvalid
+			return Edit{}, ErrBlockName
 		}
 	case "add":
 		edit.Key = runcli.BlockName(name)
 		if edit.Key == "" {
-			return Edit{}, errInvalid
+			return Edit{}, ErrBlockName
 		}
 		if err := p.set(edit.Key, today); err != nil {
 			return Edit{}, err

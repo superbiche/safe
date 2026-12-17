@@ -170,17 +170,13 @@ for when to remember a package. A standalone checkout uses jq.
 `safe-core run-history append` writes one audit decision or host execution
 from the runner's private pipe. Bash supplies the timestamp and never
 retries an uncertain write. The install gate retains its own log writer.
-`safe-core run-history` expands compact durations, streams the runner
-audit log, reads store counts and the review digest, and renders status.
-Bash asks GNU date for the cutoff and runs the existing Podman and runner
-probes. Only the observations cross the status pipe. Status, audit history, lists and
-host reviews require a built sibling even in a checkout. Without it, the
-runner exits 100 before initialization or probes and prints the build command.
-
-`run-history list` reads one host-allow, scripts-allow or block store and
-renders the complete table in file order. The shell checks the reply kind,
-header and exit status before printing. Grant lookups and store mutations do
-not use this display path.
+`safe-core run-report` connects the shell to native reports after startup.
+Go selects the time cutoff and runs the Podman and mise probes. Bash checks
+the header before streaming audit bytes and verifies the entire reply for
+other reports. Status, audit history, lists and host reviews require a built
+sibling even in a checkout. Without it, the runner exits 100 before
+initialization or probes and prints the build command. Older `run-history`
+report commands remain available during upgrades.
 
 `safe-core run-host-allow` prepares local adds, updates, removals and manual imports using
 the ordered package store in `internal/runstore`. Bash owns operator review,
@@ -275,9 +271,12 @@ download, lock and snapshot, checks the reply and proposed edit, then renames
 the candidate if the store still matches the snapshot. The standalone runner
 uses jq under the same lock. Package matching is unchanged.
 
-For `host-allow review`, Bash takes one store snapshot, computes age with
-GNU date and runs the existing probes and classification. It sends those
-rows over the private argument pipe. `run-history review` joins usage in
+`safe-core run block` also supports local writes without the shell. It
+uses the same edit planner and locks `blocked.json.lock` during the
+snapshot, edit and checked replacement. Only the shell fetches remote lists.
+
+For `host-allow review`, Go takes one store snapshot, computes age,
+runs and classifies sibling audit probes and joins usage in
 one pass per log, computes the summary, renders text, JSON and Markdown,
 and publishes the optional digest. `run-history drop` refreshes the digest
 after a successful removal without probing. Both use the same directory

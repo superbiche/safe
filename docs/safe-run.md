@@ -113,7 +113,7 @@ commands need only the binary and the `safe-roots` record beside it in
 an installed layout. They use the same tables and exit codes as `safe run`.
 The first three initialize missing runner stores unless given `--no-init`.
 The project list never initializes anything and returns 3 for an untrusted
-store. Use `safe run` for other operations. Unsupported commands and extra
+store. For blocklist edits, see [Blocklist](#blocklist). Unsupported commands and extra
 list operands exit 2 before the native entry loads the record.
 
 - `host-allow list`, `scripts-allow list` and `block list` print entries in
@@ -1107,6 +1107,11 @@ safe run block remove bad-package
 safe run block list
 safe run block import ./blocked-packages.txt
 ```
+
+The static binary supports `safe-core run block add <pkg>`, `remove <pkg>`
+(or `rm`) and `import <file>` without external tools. Each takes exactly
+one operand. Use `safe run block import` for URLs. With `--no-init` the
+store must already exist. Both entry points share a writer lock.
 
 The blocklist supports JSON or newline-list imports and is shared with
 `safe audit package-audit`.

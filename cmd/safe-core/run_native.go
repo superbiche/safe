@@ -16,6 +16,8 @@ import (
 )
 
 const runUsage = `usage: safe-core run [--no-init] {host-allow|scripts-allow|block|one-shot-project} [list|ls]
+       safe-core run [--no-init] block {add|remove|rm} <pkg>
+       safe-core run [--no-init] block import <file>
        safe-core run [--no-init] host-allow review [--json] [--no-audit] [--digest]
        safe-core run [--no-init] audit [--blocked] [--since <duration>]
        safe-core run [--no-init] status`
@@ -34,13 +36,13 @@ func projectListError(err error) string {
 
 var collectRunProbes = runprobe.Collect
 
-// Reject shim selectors, extra list operands and non-report operations
+// Reject shim selectors, extra list operands and unsupported operations
 // before opening any root.
 func nativeRun(args []string, out, stderr io.Writer) int {
-	return nativeReport(args, out, stderr, 90*time.Second)
+	return nativeRunWithTimeout(args, out, stderr, 90*time.Second)
 }
 
-func nativeReport(args []string, out, stderr io.Writer, timeout time.Duration) int {
+func nativeRunWithTimeout(args []string, out, stderr io.Writer, timeout time.Duration) int {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
 		_, err := fmt.Fprintln(out, runUsage)
 		if err != nil {
@@ -57,6 +59,7 @@ func nativeReport(args []string, out, stderr io.Writer, timeout time.Duration) i
 		return usage()
 	}
 	var file string
+	writeBlock := plan.Action == "block" && (plan.Operation == "block-add" || plan.Operation == "block-remove" || plan.Operation == "block-import")
 	review := plan.Action == "host-allow" && plan.Operation == "review"
 	var options []string
 	switch {
@@ -69,6 +72,11 @@ func nativeReport(args []string, out, stderr io.Writer, timeout time.Duration) i
 				fmt.Fprintln(stderr, runError+"unknown host-allow review flag: "+word)
 				return 1
 			}
+		}
+	case writeBlock:
+		// Only local files. The shell owns network fetches.
+		if len(args) != plan.Prefix+3 || (plan.Operation == "block-import" && strings.Contains(args[plan.Prefix+2], "://")) {
+			return usage()
 		}
 	case len(args) > plan.Prefix+2:
 		return usage()
@@ -94,6 +102,9 @@ func nativeReport(args []string, out, stderr io.Writer, timeout time.Duration) i
 	if plan.Startup == "init" && runconfig.Init(config, data) != nil {
 		fmt.Fprintf(stderr, runError+"cannot initialize runner stores; check %s and %s and the installed safe-core\n", config, data)
 		return 1
+	}
+	if writeBlock {
+		return nativeBlock(config+"/blocked.json", strings.TrimPrefix(plan.Operation, "block-"), args[plan.Prefix+2], stderr)
 	}
 	log := data + "/audit.log"
 	var body string
