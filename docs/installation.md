@@ -201,6 +201,11 @@ under mise depends on them resolving to safe's mise wrapper: a shims directory
 still bound to the real mise lets a tool reached through it install unaudited.
 The installer re-points those symlinks at the wrapper and reports the counts.
 
+If `node --version` through a shim prints the mise version after a Linux
+mise upgrade, rerun `./install.sh --wrappers` from the updated checkout.
+The new [wrapper and gate library](install-wrappers.md) handle the executable
+path check introduced in mise 2026.12.10. Existing shim links can stay in place.
+
 Regular files in that directory are left alone — they are not something mise
 generated — and nothing is re-pointed unless `~/.local/bin/mise` is safe's own
 wrapper, so a skipped or foreign `mise` never becomes the target of the whole

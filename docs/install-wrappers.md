@@ -114,6 +114,15 @@ after a tool the gate does not gate (`node`, say) reaches the `mise` wrapper's
 own `argv[0]` dispatch, which looks the real `mise` up the same way and refuses
 the same way.
 
+On Linux, mise 2026.12.10 and later treat an executable path ending in
+`/mise` as a direct CLI invocation even when `argv[0]` names a shim. Safe
+executes the selected native manager through `/proc/self/fd/N` for shim
+dispatch, including gated delegates and npm configuration queries. Bash
+passes the read-only descriptor on to the tool. A nested shim reuses a
+matching descriptor when available. Script managers keep their script path.
+If a native manager cannot be opened or the descriptor path is unavailable,
+check read access to the binary and the procfs mount (exit 126).
+
 `mise` itself is wrapped too: backend package installs (`npm:*`, `pipx:*`,
 `cargo:*`, `go:*`) are audited on `mise install`/`up`/`use` — bare
 invocations preflight the configured tools and audit not-yet-installed (and,
