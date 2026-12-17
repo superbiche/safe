@@ -43,13 +43,19 @@ dir=${0%/*}
    $5 == "$dir/release checkout" && ${*:6:3} == 'fetch --tags --no-write-fetch-head' &&
    $9 == "$(<"$dir/origin")" && ${10} == 'refs/tags/*:refs/tags/*' ]]
 cat "$dir/transcript" >&2
+: >"$dir/checked"
 exit "$(<"$dir/rc")"
 STUB
   chmod +x "$stage/timeout"
   fetch_fixture() {
+    local result=0
+    rm -f -- "$stage/checked"
     printf '%s\n' "$origin" >"$stage/origin"
     printf '%s\n' "$fetch_status" >"$stage/rc"
-    release_follow_fetch "$origin"
+    release_follow_fetch "$origin" || result=$?
+    # A fixture assertion failure must not look like a transport error.
+    [[ -f $stage/checked ]] || return 88
+    return "$result"
   }
   refuse() {
     rc=0

@@ -1865,7 +1865,7 @@ release_follow_fetch_failure() {
   local output=$1 origin=$2 checkout_q tag hint='' LC_ALL=C
   local -a reason
   printf -v checkout_q '%q' "$RELEASE_FOLLOW_CHECKOUT"
-  tag=$(awk '
+  tag=$(LC_ALL=C awk '
     /^ ! \[rejected\][[:space:]]+[^[:space:]]/ {
       sub(/^ ! \[rejected\][[:space:]]+/, "")
       sub(/[[:space:]].*/, "")
