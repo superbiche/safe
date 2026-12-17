@@ -48,6 +48,13 @@ func TestGateConfirm(t *testing.T) {
 }
 
 func TestGateNoAnswer(t *testing.T) {
+	input := strings.NewReader("yes please\nn\n")
+	if line, ok := gateReply(input); !ok || line == "yes" {
+		t.Fatal("long answer treated as yes or failed")
+	}
+	if line, ok := gateReply(input); !ok || line != "n" {
+		t.Fatal("second answer lost")
+	}
 	for _, input := range []string{"", "n", "yes", "n\x00\n"} {
 		var out bytes.Buffer
 		if rc := askGate("socket", "x", strings.NewReader(input), io.Discard, &out); rc != 102 || out.Len() != 0 {

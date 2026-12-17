@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Fixed fresh-release installs treating an interrupted Socket question as permission to proceed without a score. The wrappers, mise and `safe install --host` now stop with exit 102 when the answer is unavailable. The Go helper reads the terminal for fresh-release consent, command rate limits and the wrapper's pending and tolerated confirmations.
+- Fixed fresh-release installs treating an interrupted Socket question as permission to proceed without a score. The wrappers, mise and `safe install --host` now stop with exit 102 when the answer is unavailable. The Go helper also handles command rate limits and the wrappers' pending and tolerated confirmations. A failed read for those prompts now returns 102 instead of the explicit refusal code 100.
 
 - The gate now parses `go run`, `go install` and registry-based `cargo install` targets in Go. A missing or incompatible `safe-core` stops these routes before delegation. Reinstall the matching components with `install.sh`.
 

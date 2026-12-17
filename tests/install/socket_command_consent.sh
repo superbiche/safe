@@ -160,6 +160,20 @@ CORE
   [[ $rc == 2 ]]
 ) || exit 1
 pass 'only a complete response for the requested confirmation and package can count as an answer'
+(
+  source "$ROOT/tests/lib/gate-lib-under-test.sh"
+  scratch="$tmp" lane_ask_out="$tmp/lane-answer"
+  safe_gate_confirm_socket_consent() { return "$prompt_status"; }
+  for prompt_status in 0 1 2 143; do
+    rc=0 read_failed=0
+    safe_gate_project_lane_query 'declined' safe_gate_confirm_socket_consent fixture@1 || rc=$?
+    case $prompt_status in
+      0|1) [[ $rc == "$prompt_status" && $read_failed == 0 ]] || exit 1 ;;
+      *) [[ $rc == 3 && $read_failed == 1 ]] || exit 1 ;;
+    esac
+  done
+) || fail 'project lane consent status'
+pass 'project lane distinguishes explicit no from a failed read or interrupted prompt'
 # Real /dev/tty prompt in an isolated fixture, with synthetic environment.
 cat >"$tmp/terminal-fixture" <<'FIXTURE'
 source "$ROOT/tests/lib/gate-lib-under-test.sh"
