@@ -2936,41 +2936,99 @@ host_allow_auto_export() {
 # Stage both files on the destination filesystem before publishing either.
 # The two renames are individually atomic; a reader seeing mixed generations
 # rejects the signature and can retry after synchronization completes.
+# GPG signs the jq rendering. Compare the entire file, including the
+# order of pins and nested fields, before invoking it.
+prepare_signed_host() {
+  local document=$1 host=$2 stamp=$3 staging=$4
+  local -a plan=()
+  jq --arg host "$host" --arg exported_at "$stamp" \
+    '.schema = "safe-host-allow-export/2" | .host = $host | .exported_at = $exported_at' \
+    <<<"$document" >"$staging/expected" || die "could not project the signed export document"
+  if [[ ! -x $CORE_EXE ]]; then
+    mv -fT -- "$staging/expected" "$staging/export.json" || die "could not stage the signed export"
+    return 0
+  fi
+  mapfile -d '' -t plan < <(
+    set -o pipefail
+    local rc=0
+    printf '%s\0' "$document" end |
+      "$CORE_EXE" run-signed-export prepare "$host" "$stamp" 2>/dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  [[ ${#plan[@]} == 4 && ${plan[0]} == signed-host && ${plan[2]} == end && ${plan[3]} == rc=0 ]] &&
+    jq . <<<"${plan[1]}" >"$staging/export.json" 2>/dev/null &&
+    cmp -s -- "$staging/expected" "$staging/export.json" || run_dispatch_unusable
+}
+
 host_allow_export_signed() (
-  local document="$1" out_dir="$2" host dest staging signing_key
+  local document="$1" out_dir="$2" host staging stamp
   host=$(hostname -s)
   [[ "$host" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid short hostname"
-  # Every step fails explicitly: callers may run this under a negated
-  # conditional, where errexit is off, and must still see the failure.
+  # Callers include negated conditionals, so handle failures explicitly.
   mkdir -p -- "$out_dir" || die "could not create the export directory $out_dir"
-  dest="$out_dir/host-allow.$host.json"
-  staging=$(safe_scratch_ensure; mktemp -d "$out_dir/.host-allow-sign.XXXXXX") \
+  staging=$(safe_scratch_ensure; mktemp -d -- "$out_dir/.host-allow-sign.XXXXXX") \
     || die "could not stage the signed export in $out_dir"
   trap 'rm -rf -- "$staging"' EXIT
-  jq --arg host "$host" --arg exported_at "$(now_iso)" \
-    '.schema = "safe-host-allow-export/2" | .host = $host | .exported_at = $exported_at' \
-    <<<"$document" > "$staging/export.json" \
-    || die "could not project the signed export document"
-  signed_export_publish "$staging" "$dest" "safe run host-allow export --sign"
+  stamp=$(now_iso) || die "could not date the signed export"
+  prepare_signed_host "$document" "$host" "$stamp" "$staging"
+  signed_export_publish "$staging" "$out_dir" host-allow "$host" "safe run host-allow export --sign"
 )
 
-# Sign $staging/export.json and publish it with its detached signature at
-# $dest(.asc). The signature lands first; the two renames are individually
-# atomic and a reader seeing mixed generations rejects the pair. Shared by
-# the host-allow and private-registry exports. $3 is the retry command.
+# Both publishers lock the output directory. Never retry a failed core
+# publication through mv. Either rename might already have succeeded.
+publish_signed_pair() (
+  local staging=$1 out_dir=$2 kind=$3 host=$4 retry=$5 dest file lock_fd
+  local -a reply=()
+  dest="$out_dir/$kind.$host.json"
+  for file in "$staging/export.json" "$staging/export.json.asc"; do
+    [[ -f $file && ! -L $file && -s $file ]] || die "missing signed export data — retry: $retry"
+  done
+  if [[ -x $CORE_EXE ]]; then
+    mapfile -d '' -t reply < <(
+      set -o pipefail
+      local rc=0
+      {
+        cat -- "$staging/export.json" && printf '\0' &&
+          cat -- "$staging/export.json.asc" && printf '\0end\0'
+      } | "$CORE_EXE" run-signed-export publish "$kind" "$host" "$out_dir" 2>/dev/null || rc=$?
+      printf 'rc=%s\0' "$rc"
+    )
+    if [[ ${#reply[@]} == 1 && ${reply[0]} == rc=1 ]]; then
+      die "could not publish $dest and its signature; check both paths and retry: $retry"
+    fi
+    [[ ${#reply[@]} == 5 && ${reply[0]} == published && ${reply[1]} == "$kind" &&
+       ${reply[2]} == "$host" && ${reply[3]} == end && ${reply[4]} == rc=0 ]] || {
+      err "BLOCKED — signed export publication unconfirmed; inspect $dest and its signature, then rerun install.sh before retrying"
+      exit 100
+    }
+    # Another writer can supersede this generation after the lock is released.
+    for file in "" .asc; do
+      [[ -f $dest$file && ! -L $dest$file ]] && cmp -s -- "$staging/export.json$file" "$dest$file" ||
+        die "cannot confirm $dest and its signature; check for concurrent exports and retry: $retry"
+    done
+  else
+    exec {lock_fd}<"$out_dir" && flock -x -w 10 "$lock_fd" || die "cannot lock $out_dir — retry: $retry"
+    for file in "$dest.asc" "$dest"; do
+      [[ ! -L $file && ( ! -e $file || -f $file ) ]] || die "cannot publish $file; check the path and retry: $retry"
+    done
+    chmod 600 -- "$staging/export.json.asc" "$staging/export.json" || die "cannot prepare signed files — retry: $retry"
+    mv -fT -- "$staging/export.json.asc" "$dest.asc" \
+      || die "could not publish $dest.asc; the previous export is unchanged — retry: $retry"
+    mv -fT -- "$staging/export.json" "$dest" \
+      || die "could not publish $dest after its signature; followers reject the mismatched pair until you retry: $retry"
+  fi
+  info "signed export: $dest (signature: $dest.asc)"
+)
+
 signed_export_publish() {
-  local staging="$1" dest="$2" retry="$3" signing_key
+  local staging="$1" signing_key
   read_run_setting signing_key signing-key || run_config_unusable
   local key_args=()
   [[ -z "$signing_key" ]] || key_args=(--local-user "$signing_key")
   safe_gpg --armor --detach-sign "${key_args[@]}" \
     --output "$staging/export.json.asc" -- "$staging/export.json" \
     || die "could not sign export; check follow.signing_key or the default GPG key and retry at an operator terminal"
-  mv -f -- "$staging/export.json.asc" "$dest.asc" \
-    || die "could not publish $dest.asc; the previous export is unchanged — retry: $retry"
-  mv -f -- "$staging/export.json" "$dest" \
-    || die "could not publish $dest after its signature; followers reject the mismatched pair until you retry: $retry"
-  info "signed export: $dest (signature: $dest.asc)"
+  publish_signed_pair "$@" || exit $?
 }
 
 # Manual imports and verified statements share the same ordered pin rows.
@@ -4422,10 +4480,10 @@ cmd_private_registry_export() (
   fi
   local staging dest="$out_dir/private-registries.$host.json"
   mkdir -p -- "$out_dir" || die "could not create the export directory $out_dir"
-  staging=$(safe_scratch_ensure; mktemp -d "$out_dir/.private-registries-sign.XXXXXX") || die "could not stage the signed statement in $out_dir"
+  staging=$(safe_scratch_ensure; mktemp -d -- "$out_dir/.private-registries-sign.XXXXXX") || die "could not stage the signed statement in $out_dir"
   trap 'rm -rf -- "$staging"' EXIT
   printf '%s\n' "$document" > "$staging/export.json" || die "could not stage the signed statement"
-  signed_export_publish "$staging" "$dest" "safe run private-registry export --sign"
+  signed_export_publish "$staging" "$out_dir" private-registries "$host" "safe run private-registry export --sign"
   audit_log "private-registry" "export" "TRUST" "$(context_label)" "PRIVATE_STATEMENT_PUBLISHED" "dest=$dest"
 )
 

@@ -107,8 +107,17 @@ snapshot per store. It projects pins in file order, selects and sorts
 install allowances, and projects the closure keys selected by the shared
 `record-installed` rule. Bash retains the project lane switch, diagnostics
 and an independent jq check of the entire result. That check also builds
-the standalone export. Large documents travel over pipes. The v2 signing
-step stays in Bash.
+the standalone export. Large documents travel over pipes.
+
+`safe-core run-signed-export prepare` projects the checked host export
+to v2. Bash compares its jq rendering byte for byte with an independent
+projection before signing. Private-registry statements already come from
+`private-trust export`. Bash retains the terminal check, key selection
+and GPG invocation. `run-signed-export publish` binds the filename to the
+statement kind and host, then publishes the original signed bytes through
+`auditfiles.UpdatePair`. The runner checks the receipt and both files.
+The standalone host export uses jq and takes the same directory lock
+around the two renames.
 
 `safe-core run-host-import` reads one manual export snapshot and prepares
 ordered rows for both preview and apply. Bash verifies every row with jq

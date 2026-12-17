@@ -14,8 +14,7 @@ import (
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
-// Only the portable document crosses the signing boundary. The shell
-// adds the origin and generation to the signed form after checking it.
+// SignedHostExport adds the origin and generation after the portable export is checked.
 type hostExport struct {
 	Schema   string             `json:"schema"`
 	Exported string             `json:"exported"`

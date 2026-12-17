@@ -348,10 +348,24 @@ argument.
 `host-allow.<hostname -s>.json` and its detached armored `.json.asc` signature
 under `~/Sync/state/safe/` by default. Signed documents use schema
 `safe-host-allow-export/2`, adding `host` and `exported_at`; unsigned stdout
-exports stay at `/1`. Import accepts both schemas. Each file is atomically
-renamed after signing succeeds; readers may briefly see mismatched generations
-and must reject them. `follow.signing_key` in the run config selects the GPG
-signing key; otherwise GPG selects its default key. Signing uses the one run store of the roots record, like a grant.
+exports stay at `/1`. Import accepts both schemas. `follow.signing_key` in
+the run config selects the GPG signing key. Otherwise GPG selects its
+default key. Signing uses the one run store of the roots record, like a
+grant. The installed runner checks the Go projection against the exact
+bytes rendered by jq before calling GPG.
+
+Both host and private-registry exports lock the output directory after
+signing. Writers wait up to ten seconds and check both destinations before
+replacing either. A symlink, directory or other non-regular destination
+stops publication. Both files are written with mode `0600`. Each rename
+is atomic separately, with the signature first. Readers must reject mixed
+generations. If the second rename fails, check both paths and rerun the
+signed export to repair the pair.
+
+The installed runner compares both files with the signed bytes before
+reporting success. A concurrent export can supersede them after the lock
+is released. An inconsistent core reply exits 100 without retrying.
+Inspect both files before retrying because publication may have succeeded.
 
 On an origin — a host whose own signed export already exists in
 `~/Sync/state/safe/` — `host-allow add`, `update` and `remove` (including the
