@@ -22,8 +22,13 @@ invoke() {
   (run_entry safe-run --no-init "$@") </dev/null >out 2>err || rc=$?
   [[ $rc == "$want" ]] || { cat err >&2; fail "expected $want, got $rc for $*"; }
 }
-# No caller PATH entry can replace the system engine. Where it exists,
-# isolation has mounted a disabled file over it for this suite alone.
+# No caller PATH entry can replace the system engine.
+# Disable the private stand-in first to exercise the missing engine path.
+if [[ -f /usr/bin/podman || -f /bin/podman ]]; then
+  engine=$SAFE_TEST_MANAGER_MASKED/podman
+  [[ $engine -ef /usr/bin/podman || $engine -ef /bin/podman ]] || fail 'unmasked podman'
+  chmod 600 "$engine"
+fi
 mkdir -p 'fake path/installs/bun'
 cat >'fake path/mise' <<'SH'
 #!/bin/sh
@@ -77,9 +82,7 @@ ln -s "$work/missing" "$SANDBOX_KNOWN_FILE"
 mkfifo "$INSTALL_KNOWN_FILE"
 printf '{"runners":{"npx_real":"%s"}}\n' "$real_core" >"$CONFIG_FILE"
 printf '{"summary":{"removable":2,"review-urgent":1},"generated":"2026-03-01T01:00:00Z"}\n' >"$HOST_ALLOW_DIGEST_JSON"
-if [[ -f /usr/bin/podman || -f /bin/podman ]]; then
-  engine=$SAFE_TEST_MANAGER_MASKED/podman
-  [[ $engine -ef /usr/bin/podman || $engine -ef /bin/podman ]] || fail 'unmasked podman'
+if [[ -n ${engine:-} ]]; then
   printf '#!/bin/sh\nif [ "$1" = --version ]; then echo fixture; exit 0; fi\n[ "$*" = "image exists %s" ]\n' "$BUN_IMAGE" >"$engine"
   chmod 700 "$engine"
 fi

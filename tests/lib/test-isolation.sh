@@ -190,7 +190,7 @@ safe_test_mask_system_manager() {
     real="$(/usr/bin/realpath -e -- "$d/mise" 2>/dev/null)" || continue
     [[ " ${targets[*]-} " == *" $real "* ]] || targets+=("$real")
   done
-  # Native status probes system Podman directly. Mount a disabled
+  # Native status probes system Podman directly. Mount a version-only
   # fixture in the same private namespace as the manager stand-in.
   if [[ ${1:-} == status ]]; then
     for d in /usr/bin /bin; do
@@ -217,8 +217,12 @@ case "$*" in
 esac
 STANDIN
   chmod 0755 "$dir" "$dir/mise"
-  : >"$dir/podman"
-  chmod 600 "$dir/podman"
+  cat >"$dir/podman" <<'ENGINE'
+#!/bin/sh
+[ "$*" = --version ] || exit 1
+echo 'podman version fixture'
+ENGINE
+  chmod 0755 "$dir/podman"
   readarray -d '' argv < "/proc/$$/cmdline"
   (( ${#argv[@]} )) || { rm -rf -- "$dir"; return 1; }
   uid="$(/usr/bin/id -u)"; gid="$(/usr/bin/id -g)"
