@@ -27,18 +27,33 @@ exercise() (
   RELEASE_FOLLOW_CHECKOUT="$stage/release checkout"
   printf -v quoted '%q' "$RELEASE_FOLLOW_CHECKOUT"
   RELEASE_FOLLOW_GIT_PATH=/usr/bin/git
-  RELEASE_FOLLOW_TIMEOUT_PATH=fixture_timeout
+  RELEASE_FOLLOW_TIMEOUT_PATH=$stage/timeout
   origin='https://user@example.invalid/path?private-marker#suffix'
   status=$SAFE_ROOT_CONFIG/release-follow-status.json
-  fixture_timeout() {
-    [[ $1 == --foreground && $2 == 30 && ${*: -5:3} == 'fetch --tags --no-write-fetch-head' &&
-       ${*: -2:1} == "$origin" && ${!#} == 'refs/tags/*:refs/tags/*' ]] || return 88
-    cat "$stage/transcript" >&2
-    return "$fetch_status"
+  export FETCH_ENV_MARKER=outside
+  printf '%s\n' "$RELEASE_FOLLOW_HOME" >"$stage/home"
+  cat >"$stage/timeout" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+dir=${0%/*}
+[[ $HOME == "$(<"$dir/home")" && $PATH == /usr/bin:/bin && $LC_ALL == C && ! -v FETCH_ENV_MARKER &&
+   $GIT_CONFIG_NOSYSTEM == 1 && $GIT_CONFIG_GLOBAL == /dev/null && $GIT_CONFIG_SYSTEM == /dev/null &&
+   $GIT_OPTIONAL_LOCKS == 0 && $GIT_NO_REPLACE_OBJECTS == 1 && $GIT_TERMINAL_PROMPT == 0 ]]
+[[ $# == 10 && $1 == --foreground && $2 == 30 && $3 == /usr/bin/git && $4 == -C &&
+   $5 == "$dir/release checkout" && ${*:6:3} == 'fetch --tags --no-write-fetch-head' &&
+   $9 == "$(<"$dir/origin")" && ${10} == 'refs/tags/*:refs/tags/*' ]]
+cat "$dir/transcript" >&2
+exit "$(<"$dir/rc")"
+STUB
+  chmod +x "$stage/timeout"
+  fetch_fixture() {
+    printf '%s\n' "$origin" >"$stage/origin"
+    printf '%s\n' "$fetch_status" >"$stage/rc"
+    release_follow_fetch "$origin"
   }
   refuse() {
     rc=0
-    release_follow_fetch "$origin" >"$stage/out" 2>"$stage/err" || rc=$?
+    fetch_fixture >"$stage/out" 2>"$stage/err" || rc=$?
     [[ $rc == 1 && ! -s $stage/out ]] || fail "$variant unexpected fetch status $rc"
     contents=$(cat "$stage/err")
     [[ $contents == *"$1"* && $contents == *'operator override:'* &&
@@ -47,7 +62,7 @@ exercise() (
   printf 'remote: [rejected] private-marker\n ! [rejected] v1.2.3 -> v1.2.3\n' >"$stage/transcript"
   local fetch_status=0 line
   {
-    release_follow_fetch "$origin" >"$stage/out" 2>"$stage/err"
+    fetch_fixture >"$stage/out" 2>"$stage/err"
     read -r line
     [[ $line == untouched && ! -s $stage/out && ! -s $stage/err ]] || fail 'success affected by output'
   } <<<untouched
