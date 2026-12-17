@@ -2,6 +2,7 @@ package runstore
 
 import (
 	"encoding/json"
+	"errors"
 	"regexp"
 	"time"
 	"unicode/utf8"
@@ -50,17 +51,23 @@ func (g ScriptGrant) valid(name string) bool {
 	return true
 }
 
+// ErrScriptName means a removal matched neither a stored key nor a valid name.
+var ErrScriptName = errors.New("invalid scripts-allow package name")
+
 // PrepareScripts edits only the supplied snapshot. A nil grant revokes the
 // exact legacy key or its normalized spelling. No registry or terminal I/O.
 func PrepareScripts(raw []byte, name string, grant *ScriptGrant) (Edit, error) {
 	doc, p, err := decode(raw)
-	if err != nil || name == "" || !utf8.ValidString(name) {
-		return Edit{}, errInvalid
+	if err != nil {
+		return Edit{}, err
+	}
+	if name == "" || !utf8.ValidString(name) {
+		return Edit{}, ErrScriptName
 	}
 	if grant == nil {
 		name = p.remove(name)
 		if name == "" {
-			return Edit{}, errInvalid
+			return Edit{}, ErrScriptName
 		}
 	} else {
 		if !grant.valid(name) {

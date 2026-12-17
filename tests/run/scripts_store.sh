@@ -58,6 +58,8 @@ for bad in '{' '{}' '{"packages":[]} ' '{"packages":{}} {}' '{"packages":{"pkg":
   cp "$file" "$work/saved"
   check 1 "$shell" --no-init scripts-allow remove pkg
   check 1 native scripts-allow rm pkg
+  check 1 "$shell" --no-init scripts-allow rm "legacy!"
+  grep -q "cannot update scripts-allow" "$work/err"
   cmp "$file" "$work/saved"
 done
 rm "$file"

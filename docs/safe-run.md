@@ -1071,9 +1071,10 @@ It requires an exact version (never names, ranges, or tags), then fetches
 and **displays the package's
 install-time lifecycle scripts** for review before asking for confirmation —
 the grant is a statement that these scripts were seen. A registry fetch
-failure refuses the grant: sight-unseen authorization is not an option. The Go writer checks the private registry policy before the public
-lookup and again before publication. It runs the sibling auditor for the
-grant preflight. A BLOCK or a WARN with a package finding needs an extra
+failure refuses the grant. The Go writer checks private registry policy
+before calling the sibling auditor, before contacting npm and again before
+publication. An unreadable configuration or malformed `follow.signers`
+stops the grant. A valid list still honors only the signers it names. A BLOCK or a WARN with a package finding needs an extra
 confirmation. An ambiguous WARN also needs confirmation. An infrastructure-only
 WARN is reported and the operator still reviews the scripts.
 

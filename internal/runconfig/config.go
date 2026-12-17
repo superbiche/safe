@@ -93,6 +93,11 @@ func FollowSigners(raw []byte) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	return c.FollowSigners()
+}
+
+// FollowSigners validates the signer list from this configuration snapshot.
+func (c Config) FollowSigners() ([]string, error) {
 	signers, err := c.signerList()
 	if err != nil {
 		return nil, err

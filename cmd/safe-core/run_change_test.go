@@ -157,6 +157,16 @@ func TestScriptStoreWrites(t *testing.T) {
 		}
 		return string(raw)
 	}
+	for _, tc := range []struct{ raw, want string }{
+		{"{", "cannot update scripts-allow"},
+		{`{"packages":{}}`, "invalid package name"},
+	} {
+		write(tc.raw)
+		var message bytes.Buffer
+		if writeScripts(file, "legacy!", nil, &message) != 1 || !strings.Contains(message.String(), tc.want) || contents() != tc.raw {
+			t.Fatal(message.String())
+		}
+	}
 	big := strings.Repeat("x", 160000)
 	add := func(name string) int {
 		return writeScripts(file, name, &runstore.ScriptGrant{Version: "1.2.3-beta+build", SHA: "sha512-first", Ecosystem: "npm", Scripts: json.RawMessage(`{"install":"` + big + `"}`)}, io.Discard)
@@ -211,5 +221,64 @@ func TestScriptReviewOptions(t *testing.T) {
 		if rc := reviewScripts(roots.Roots{}, tc.args, nil, &buf, 90*time.Second, nil, nil); rc != 1 || !strings.Contains(buf.String(), tc.want) {
 			t.Fatal(tc, rc, buf.String())
 		}
+	}
+}
+
+func TestScriptFollowedRegistry(t *testing.T) {
+	r := roots.Roots{Config: t.TempDir()}
+	dir := r.Config + "/run"
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(dir+"/"+name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const signer = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	write("private-follow-state.json", `{"origins":{"peer":{"accepted":"2026-10-10T10:00:00Z","signer":"`+signer+`","registries":{"p":{"ecosystem":"npm","origin":"https://other.example.test/npm","namespace":["@p/*"]}}}}}`)
+	const invalid = `{"follow":{"signers":["typo"]}}`
+	const unpinned = `{"follow":{"signers":[]}}`
+	for _, tc := range []struct {
+		name, config    string
+		audits, fetches int
+	}{
+		{"pinned", `{"follow":{"signers":["` + signer + `"]}}`, 0, 0},
+		{"bad fingerprint", invalid, 0, 0},
+		{"bad shape", `{"follow":{"signers":"oops"}}`, 0, 0},
+		{"broken JSON", `{"follow":`, 0, 0},
+		{"duplicate", `{"follow":{"signers":["` + signer + `"],"sign\u0065rs":[]}}`, 0, 0},
+		{"changed during audit", unpinned, 1, 0},
+		{"changed during review", unpinned, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write("config.json", tc.config)
+			const initial = `{"packages":{}}`
+			write("scripts-allow.json", initial)
+			audits, fetches := 0, 0
+			audit := func(roots.Roots, string, time.Duration) (string, int) {
+				audits++
+				if tc.name == "changed during audit" {
+					write("config.json", invalid)
+				}
+				return "removable", 0
+			}
+			fetch := func(roots.Roots, string, string) ([]byte, error) {
+				fetches++
+				if tc.name == "changed during review" {
+					write("config.json", invalid)
+				}
+				return []byte(`{"name":"@p/pkg","version":"1.0.0","dist":{"integrity":"sha512-test"}}`), nil
+			}
+			var buf bytes.Buffer
+			rc := reviewScripts(r, []string{"@p/pkg@1.0.0"}, strings.NewReader("y\n"), &buf, 90*time.Second, audit, fetch)
+			if rc != 1 || audits != tc.audits || fetches != tc.fetches || !strings.Contains(buf.String(), "private-registry trust") {
+				t.Errorf("rc=%d audits=%d fetches=%d", rc, audits, fetches)
+			}
+			if data, err := os.ReadFile(dir + "/scripts-allow.json"); err != nil || string(data) != initial {
+				t.Error("grant store changed")
+			}
+		})
 	}
 }

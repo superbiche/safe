@@ -66,6 +66,15 @@ grep -q "scripts-allow add left-pad@1.3.0" <<<"$out" || fail "refusal must name 
 pass "non-TTY add refused with exit 102 and the verbatim operator command"
 
 # --- TTY flow (pty via python3) -------------------------------------------
+tty_skip=""
+if ! command -v python3 >/dev/null 2>&1; then
+  tty_skip="python3 unavailable"
+elif [[ ! -x /usr/bin/curl || ! -x /usr/bin/mount ]] || ! /usr/bin/unshare -r -m /usr/bin/true 2>/dev/null; then
+  tty_skip="system curl and private user/mount namespaces required to isolate registry requests"
+fi
+if [[ -n $tty_skip && ${SAFE_TEST_STRICT:-0} == 1 ]]; then
+  fail "$tty_skip"
+fi
 pty_run() {
   # Runs a shell command on a real pty, feeding "y\n" as operator input.
   # Clear agent markers so the suite gives the same result inside an agent session.
@@ -81,7 +90,7 @@ sys.exit(os.waitstatus_to_exitcode(status))
   ' _ "$tmp/bin/curl" "$1"
 }
 
-if command -v python3 >/dev/null 2>&1; then
+if [[ -z $tty_skip ]]; then
   # Stub curl (registry version doc + integrity fetch) — the add must show
   # the scripts it authorizes.
   cat > "$tmp/bin/curl" <<'SH'
@@ -112,7 +121,7 @@ SH
   grep -q "exact version" <<<"$out" || fail "range rejection not legible: $out"
   pass "range/tag specs rejected (exact identity only)"
 else
-  printf 'SKIP - python3 unavailable; TTY add flow untested\n'
+  printf 'SKIP - %s; TTY add flow untested\n' "$tty_skip"
   jq -n '{packages:{"left-pad":{version:"1.3.0",sha:"sha512-STUB",ecosystem:"npm",added:"2026-08-03",reason:"seeded",scripts:{postinstall:"node fetch-binary.js"}}}}' \
     > "$tmp/config/scripts-allow.json"
 fi
@@ -360,7 +369,7 @@ jq -n '{packages:{
 }}' > "$tmp/config/scripts-allow.json"
 
 # --- sight-unseen grants refused (review F5, needs pty) -------------------
-if command -v python3 >/dev/null 2>&1; then
+if [[ -z $tty_skip ]]; then
   cat > "$tmp/bin/curl" <<'SH'
 #!/usr/bin/env bash
 url="${!#}"
@@ -388,7 +397,7 @@ SH
   grep -qi "invalid package name" <<<"$out" || fail "invalid-name rejection must name the cause: $out"
   pass "invalid npm names rejected at the trust boundary (review F7)"
 else
-  printf 'SKIP - python3 unavailable; F5/F7 pty cases untested\n'
+  printf 'SKIP - %s; F5/F7 pty cases untested\n' "$tty_skip"
 fi
 
 # --- ticket 1693: nopt-backed script-policy spellings on install ----------

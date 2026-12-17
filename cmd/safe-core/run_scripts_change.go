@@ -11,7 +11,7 @@ import (
 	"github.com/superbiche/safe/internal/jsonfile"
 	"github.com/superbiche/safe/internal/privtrust"
 	"github.com/superbiche/safe/internal/roots"
-	"github.com/superbiche/safe/internal/runcli"
+	"github.com/superbiche/safe/internal/runconfig"
 	"github.com/superbiche/safe/internal/runprobe"
 	"github.com/superbiche/safe/internal/runstore"
 )
@@ -42,18 +42,32 @@ func changeScripts(r roots.Roots, verb string, args []string, stdin io.Reader, s
 
 func publicScripts(config, name string) bool {
 	// Don't clean a symlink/.. component of the recorded root.
-	files := privtrust.Stores{Policy: config + "/private-registries.json", FollowState: config + "/private-follow-state.json", Config: config + "/config.json"}
-	for _, path := range []string{files.Policy, files.FollowState, files.Config} {
+	policy, state := config+"/private-registries.json", config+"/private-follow-state.json"
+	for _, path := range []string{policy, state} {
 		if info, err := os.Stat(path); err == nil {
 			if !info.Mode().IsRegular() {
 				return false
 			}
-		} else if !os.IsNotExist(err) {
+		} else if _, e := os.Lstat(path); !os.IsNotExist(err) || !os.IsNotExist(e) {
 			return false
 		}
 	}
-	view, err := privtrust.Load(files)
-	return err == nil && view.Match("npm", name).Lane == "none"
+	local, err := privtrust.LoadPolicy(policy)
+	if err != nil {
+		return false
+	}
+	followed, err := privtrust.LoadFollowState(state)
+	if err != nil {
+		return false
+	}
+	// Unlike privtrust.Load, never turn an unreadable signer list into
+	// an empty one. Use the runner's exact-key, single-document reader.
+	cfg, err := runconfig.Read(config + "/config.json")
+	if err != nil {
+		return false
+	}
+	signers, err := cfg.FollowSigners()
+	return err == nil && privtrust.Build(local, followed, signers).Match("npm", name).Lane == "none"
 }
 
 func reviewScripts(r roots.Roots, args []string, tty io.Reader, display io.Writer, timeout time.Duration,
@@ -110,6 +124,10 @@ func reviewScripts(r roots.Roots, args []string, tty io.Reader, display io.Write
 	}
 	if ask && !confirm(runWarning+"grant scripts for anyway? [y/N] ") {
 		return fail("aborted")
+	}
+	// The audit and extra confirmation may have outlasted a policy change.
+	if !publicScripts(config, name) {
+		return fail(name + private)
 	}
 	raw, err := fetch(r, name, version)
 	const unseen = " — refusing a sight-unseen grant; retry when registry.npmjs.org is reachable"
@@ -185,12 +203,11 @@ func writeScripts(file, name string, grant *runstore.ScriptGrant, stderr io.Writ
 	case errors.Is(err, jsonfile.ErrBusy):
 		fmt.Fprintf(stderr, runError+"cannot lock %s; retry\n", file)
 		return 1
+	case errors.Is(err, runstore.ErrScriptName):
+		fmt.Fprintln(stderr, runError+"REJECTED: invalid package name: "+name)
+		return 1
 	case err != nil:
-		if grant == nil && runcli.BlockName(name) == "" {
-			fmt.Fprintln(stderr, runError+"REJECTED: invalid package name: "+name)
-		} else {
-			fmt.Fprintf(stderr, runError+"cannot update scripts-allow; check %s and retry with matching safe-run and safe-core\n", file)
-		}
+		fmt.Fprintf(stderr, runError+"cannot update scripts-allow; check %s and retry with matching safe-run and safe-core\n", file)
 		return 1
 	case grant == nil:
 		fmt.Fprintln(stderr, runInfo+"removed scripts grant for "+edit.Key)
