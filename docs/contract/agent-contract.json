@@ -172,7 +172,7 @@
     {
       "situation": "The advisory does not affect the resolved version",
       "signal": "In the receipt (`--json`), an advisory listed as affecting carries a fixed bound at or below the resolved version — the advisory's own range data contradicts the verdict.",
-      "action": "Suspected false positive. Run `safe report-fp <spec>` — it re-runs the check, saves the receipt, and writes a dated note in safe's inbox listing every advisory's fixed bound so the operator can apply the disqualifying test. Nothing auto-applies."
+      "action": "Run `safe report-fp <spec>` to send the operator the advisory bounds through the configured tracker. Use `--stdout` to keep the report local. Nothing auto-applies."
     },
     {
       "situation": "A refusal carries BOTH an advisory hint and an infrastructure hint",
@@ -186,9 +186,9 @@
     }
   ],
   "report_fp": {
-    "command": "safe report-fp <spec> [--ecosystem <eco>] [--source <agent>]",
-    "what_it_does": "Re-runs the check as JSON, saves the receipt, and writes inbox/YYYY-MM-DD-<source>-fp-<slug>.md in safe's repo with the command it ran, its exit code, the resolved version, every advisory with its fixed bound, and the receipt path. It re-runs the check rather than capturing the original refusal, so quote that refusal to the operator yourself if it matters.",
-    "contract": "The note IS the escalation. Nothing auto-applies and no behaviour changes until the operator validates it."
+    "command": "safe report-fp <spec> [--ecosystem <eco>] [--source <agent>] [--stdout]",
+    "what_it_does": "Re-runs the check, saves the local receipt and reports the exit code, resolved versions and advisory bounds. With a configured liaison installation it files a signed Fibery task for safe. Otherwise it prints the note to stdout. Use --stdout to skip filing. Check the tracker before retrying an unconfirmed submission. Quote the original refusal separately if it matters.",
+    "contract": "A configured tracker receives the report unless you use --stdout. The operator must validate the evidence before any change to a verdict or allowlist."
   },
   "allow_flows": [
     {

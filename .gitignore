@@ -11,8 +11,6 @@ dist/
 # a development checkout runs its own bin/safe, which finds its siblings: the core built beside them (`go build -o bin/safe-core ./cmd/safe-core`)
 /bin/safe-core
 PROGRESS.md
-inbox/private/
-inbox/tmp/
 config/run/*.json
 config/audit/*.json
 !config/seed/**/*.json

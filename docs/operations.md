@@ -230,8 +230,8 @@ The install source record is local at
 and the union of normalized `install.sh` component flags from successive
 installs. The release pass installs from a
 private archive of the verified commit, then advances the recorded checkout's
-default branch, replaying local inbox-capture commits on the release; it warns
-instead when the checkout is dirty or the branch carries other local commits. The pass lock is bounded to 10 seconds. Because
+default branch only when it can fast-forward cleanly. A dirty checkout or
+divergent local commits leave the checkout in place with a warning. The pass lock is bounded to 10 seconds. Because
 the current installer still direct-writes some binaries and wrappers, a killed
 install can expose mixed live files; this is an installer atomicity residual,
 not a reason to install from the unverified working tree.

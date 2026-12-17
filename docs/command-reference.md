@@ -16,7 +16,7 @@ safe setup [<machine> | --all | --machine <csv>]
 safe status
 safe doctor [--json]
 safe explain [--json]
-safe report-fp <spec> [--ecosystem <eco>] [--source <agent>]
+safe report-fp <spec> [--ecosystem <eco>] [--source <agent>] [--stdout]
 safe version
 safe help
 ```
@@ -27,10 +27,24 @@ Unknown top-level commands are treated like `safe run <args...>`.
 format, policy exit codes, version resolution, when to escalate, and the
 operator-only allow flows. `--json` emits the same contract as data.
 
-`safe report-fp <spec>` files a suspected false positive: it re-runs the
-check, captures the evidence while it is still true, and writes a dated note
-in safe's own `inbox/` for the operator to validate. It changes nothing —
-no allowlist entry, no verdict, no trust state.
+`safe report-fp <spec>` and `safe-core report-fp <spec>` re-run the sibling
+`safe-audit` check. They require a single readable JSON result and render
+the complete note before delivery. No checkout is needed. The report
+changes no verdict, allowlist or trust state.
+
+Use `--stdout` to keep the report local. Otherwise, when the recorded
+home has an executable `.local/bin/liaison` and the launch provides
+`FIBERY_API_BASE_URL` and `FIBERY_ROUTE_TOKEN`, Safe submits a signed
+task to project `safe` in `Superbiche/Tasks` and prints the confirmed URL.
+The report includes the spec, source label, resolution, advisory bounds,
+Socket status and local receipt location. Raw Socket errors stay local.
+Only liaison receives the tracker settings.
+
+Without the integration the note goes to stdout and the command succeeds.
+If submission cannot be confirmed the complete note also goes to stdout,
+with a warning and exit 1. Check the tracker before retrying. The task
+may already exist, possibly without its body. A failed evidence check
+returns 1 without submitting or printing a note.
 
 `safe status` prints a `tools:` line (the plain tools present in `/usr/bin:/bin`, what is looked up on the caller's PATH, and a scanner on the
 caller's PATH that a scan does not find); `safe doctor` prints the path each tool resolved to, and `safe doctor --json` carries a `tools` object

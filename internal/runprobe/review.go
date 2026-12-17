@@ -67,7 +67,7 @@ func Auditor() (string, error) {
 // timeout so a scanner cannot hold the output pipe open indefinitely.
 func Audit(ctx context.Context, r roots.Roots, auditor string, args ...string) ([]byte, int) {
 	cmd := exec.CommandContext(ctx, auditor, args...)
-	cmd.Env = environment(r)
+	cmd.Env = Environment(r)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)

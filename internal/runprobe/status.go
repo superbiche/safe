@@ -100,7 +100,8 @@ func manager(path string) (string, string) {
 
 // The probes get a constructed environment, never the caller's container
 // configuration. The caller's PATH is used only to locate mise.
-func environment(r roots.Roots) []string {
+// Environment preserves agent markers but never imports caller credentials.
+func Environment(r roots.Roots) []string {
 	env := []string{"PATH=" + systemPath, "LC_ALL=C", "HOME=" + r.Home, "TMPDIR=" + r.Cache + "/tmp"}
 	if d := "/run/user/" + strconv.Itoa(os.Getuid()); isDir(d) {
 		env = append(env, "XDG_RUNTIME_DIR="+d)
@@ -167,7 +168,7 @@ func collect(r roots.Roots, system, caller string) (runhistory.Probes, error) {
 		}
 		p.Runners = append(p.Runners, row)
 	}
-	env := environment(r)
+	env := Environment(r)
 	for _, dir := range strings.Split(system, ":") {
 		podman := dir + "/podman"
 		if !executable(podman) {

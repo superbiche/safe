@@ -400,11 +400,7 @@ AUDIT_EXE="$SAFE_RUN_SELF_DIR/safe-audit"
 CORE_EXE="$SAFE_RUN_SELF_DIR/safe-core"
 HOST_ALLOW_LOG_DIR="$SAFE_ROOT_AUDIT_DATA"
 HOST_ALLOW_LOG_FILE="$HOST_ALLOW_LOG_DIR/host-allow-log.jsonl"
-# The host-allow review digest. Config root rather than data because it is an
-# operator-facing status surface, and under the same configuration root as safe-audit's, so
-# that one installation has one root (the record's). Machine-local by design: this replaced a note written into the
-# safe repo's inbox, which is a capture lane for asks, not a channel for a
-# report that regenerates every week.
+# The review digest is a machine-local status report in safe-audit's config root.
 HOST_ALLOW_DIGEST_DIR="$SAFE_ROOT_AUDIT_CONFIG"
 HOST_ALLOW_DIGEST_JSON="$HOST_ALLOW_DIGEST_DIR/host-allow-digest.json"
 HOST_ALLOW_DIGEST_MD="$HOST_ALLOW_DIGEST_DIR/host-allow-digest.md"

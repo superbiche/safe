@@ -24,6 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- `safe report-fp` calls the Go command directly. Go checks the sibling auditor response, renders a complete note and handles optional tracker submission. Neither the command nor release checkout advancement manages capture notes.
+
 - Native `safe-core run host-allow review` reads the ordered grant store and runs the sibling auditor. Both front ends share Go usage counts, report formats and digest publication. With `--no-audit` the native command needs only the binary and roots record.
 
 `safe-core run status` collects Podman and mise observations in Go. Both

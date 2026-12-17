@@ -540,7 +540,7 @@ USAGE
   safe status
   safe doctor [--json]
   safe explain [--json]
-  safe report-fp <spec> [--ecosystem <eco>] [--source <agent>]
+  safe report-fp <spec> [--ecosystem <eco>] [--source <agent>] [--stdout]
   safe version
   safe help
 EOF
@@ -657,209 +657,12 @@ cmd_explain() {
   ' < "$contract"
 }
 
-# A false-positive report is an ESCALATION, not a fix: it re-runs the check,
-# captures the evidence while it is still true, and writes a dated note for the
-# operator to validate. Nothing here changes a verdict, touches an allowlist, or
-# alters behaviour — an agent that could quiet the gate by filing a report would
-# be an agent that can bypass it.
 cmd_report_fp() {
-  local spec="" ecosystem="" source="agent"
-  while (( $# )); do
-    case "$1" in
-      --ecosystem) ecosystem="${2:-}"; shift 2 ;;
-      --source) source="${2:-}"; shift 2 ;;
-      -h|--help)
-        printf 'usage: safe report-fp <spec> [--ecosystem <eco>] [--source <agent>]\n'
-        return 0
-        ;;
-      -*) printf 'safe: report-fp: unknown flag: %s\n' "$1" >&2; return 2 ;;
-      *)
-        [[ -z "$spec" ]] || { printf 'safe: report-fp takes one spec\n' >&2; return 2; }
-        spec="$1"; shift
-        ;;
-    esac
-  done
-  [[ -n "$spec" ]] || { printf 'usage: safe report-fp <spec> [--ecosystem <eco>] [--source <agent>]\n' >&2; return 2; }
-
-  local repo_dir
-  repo_dir="$(report_fp_repo_dir)" || {
-    printf 'safe: report-fp: safe'\''s repo is not on this machine (it is the checkout safe runs from, or the one the release-follow record names; neither is here); nothing was written\n' >&2
-    return 1
-  }
-
-  local -a args=(package-audit "$spec" --json)
-  [[ -n "$ecosystem" ]] && args+=(--ecosystem "$ecosystem")
-
-  local payload status=0
-  payload="$(safe_start "$AUDIT_EXE" "${args[@]}" 2>/dev/null)" || status=$?
-  # Parseable is not the same as usable. `jq -e .` accepts the scalar
-  # `"not-an-object"`, and the renderer below then dies indexing it — AFTER the
-  # note has been created, leaving a truncated half-report and breaking the
-  # "nothing was written" guarantee this command makes. Validate the shape the
-  # renderer actually consumes, before anything is created.
-  if ! jq -e '
-    type == "object"
-    and ((.osv? // {}) | type == "object")
-    and (((.osv? // {}).classification? // {}) | type == "object")
-    and ((.resolution? // {}) | type == "object")
-    and ((.socket? // {}) | type == "object")
-    and ((.resolved_versions? // []) | type == "array")
-    and ((.warn_causes? // []) | type == "array")
-  ' >/dev/null 2>&1 <<<"$payload"; then
-    printf 'safe: report-fp: the check produced no readable JSON (exit %s); nothing was written\n' "$status" >&2
-    return 1
+  if [[ ! -f "$CORE_EXE" || ! -x "$CORE_EXE" ]]; then
+    printf 'safe: report-fp needs safe-core. Rerun install.sh or build with go build -o bin/safe-core ./cmd/safe-core\n' >&2
+    return 100
   fi
-
-  local slug date_str inbox
-  slug="$(printf '%s' "$spec" | tr '[:upper:]' '[:lower:]' | sed -e 's|^@||' -e 's|[/@]|-|g' -e 's|[^a-z0-9.-]|-|g' -e 's|-\{2,\}|-|g' -e 's|^-||' -e 's|-$||')"
-  date_str="$(date +%F)"
-  inbox="$repo_dir/inbox"
-  mkdir -p "$inbox"
-
-  # The note is rendered to a temp file IN THE DESTINATION DIRECTORY and then
-  # published with a hard link. `ln` fails if the target exists and never
-  # follows a symlink, so the existence check, the symlink check and the
-  # exclusive create are the same syscall that does the publish — there is no
-  # window between deciding the name is free and taking it.
-  #
-  # This replaced four cooperating mechanisms (a collision loop, an -e/-L test,
-  # a `set -C` create, then a second non-exclusive open to copy the body). That
-  # arrangement had a race of its own: the exclusive create closed the file and
-  # the copy re-opened the path, so a symlink swapped in between them was
-  # followed with the full report. Publishing what is already complete, in one
-  # operation, is both smaller and correct.
-  local body
-  body="$(safe_scratch_ensure; mktemp "$inbox/.report-fp.XXXXXX")" || {
-    printf 'safe: report-fp: cannot write to %s; nothing was written\n' "$inbox" >&2
-    return 1
-  }
-  # Removed on every path out of here, including the failures below.
-  trap 'rm -f "$body"' RETURN
-
-  jq -r --arg spec "$spec" --arg source "$source" --arg date "$date_str" --arg status "$status" '
-      def bounds:
-        [ .[]? | "- `\(.id)` (\(.severity // "unknown")) — fixed at `\(.fixed // "no fixed version")`" ] | join("\n");
-      "# Suspected false positive: \($spec)",
-      "",
-      "**Date:** \($date)",
-      "**Source:** \($source)",
-      "**Affects:** safe audit verdict logic",
-      "",
-      "## What was checked",
-      "",
-      "```",
-      "safe audit package-audit \($spec)" + (if .ecosystem then " --ecosystem \(.ecosystem)" else "" end),
-      "```",
-      "",
-      "Exit code: `\($status)`  ·  Verdict: **\(.verdict // "unknown")**",
-      "",
-      "## Resolution",
-      "",
-      "Requested spec: `\($spec)`",
-      "Resolved to: `\((.resolved_versions // []) | join(", ") | if . == "" then "unresolved" else . end)`",
-      "Method: `\(.resolution.method // "unknown")` (status `\(.resolution.status // "unknown")`)",
-      "",
-      "## Why this looks wrong",
-      "",
-      (if ((.osv.classification.affecting // []) | length) > 0 then
-        "OSV advisories reported as AFFECTING the resolved version:\n\n"
-          + ((.osv.classification.affecting) | bounds)
-          + "\n\nIf every fixed bound above is at or below the resolved version, none of "
-          + "them affect it and the verdict is wrong."
-       else
-        "No advisory is classified as affecting the resolved version, yet the "
-          + "command was refused — so the verdict did not come from the OSV "
-          + "classification. Check the Socket and blocklist sections of the receipt."
-       end),
-      "",
-      (if ((.osv.classification.remediated // []) | length) > 0 then
-        "Advisories already remediated at this version (correctly not counted):\n\n"
-          + ((.osv.classification.remediated) | bounds) + "\n"
-       else empty end),
-      (if ((.warn_causes // []) | length) > 0 then
-        "Recorded WARN causes: " + ((.warn_causes | map("`\(.)`")) | join(", ")) + "\n"
-       else empty end),
-      "## Verdict inputs",
-      "",
-      "- Socket: `\(.socket.status // "n/a")`" +
-        (if (.socket.status // "") == "skipped"
-         then " — deliberately disabled by policy; not a failure"
-         elif ((.socket.status // "ok") != "ok")
-         then " — the check failed; its raw error text is in the receipt, not here"
-         elif ((.socket.raw.data.self.alerts // []) | length) > 0
-         then " — alerts: " + ((.socket.raw.data.self.alerts
-           | map("\(.name // "unknown") [\(.severity // "unknown")/\(.category // "unknown")]")
-           | join(", ")))
-         else "" end),
-      "- OSV: `\(.osv.status // "n/a")`, \((.osv.vulns // []) | length) advisories fetched",
-      ""
-    ' <<<"$payload" > "$body" || {
-    # Checked on its own. Inside a brace group the renderer's status was the
-    # group's only until the next command ran, so a failed jq was masked by the
-    # trailing printfs and a note holding nothing but the static tail got
-    # published — with exit 0 and a "wrote" line.
-    printf 'safe: report-fp: could not render the evidence; nothing was written\n' >&2
-    return 1
-  }
-  {
-    printf '## Receipt\n\n'
-    printf 'Full evidence: `%s`\n\n' "$SAFE_ROOT_DATA/audit/checks/${date_str}-${slug}.json"
-    printf '## Contract\n\n'
-    printf 'This note IS the escalation. Nothing was auto-applied: no allowlist entry was\n'
-    printf 'written, no verdict was changed, and the gate still refuses. The operator\n'
-    printf 'validates before any behaviour changes.\n'
-  } >> "$body" || {
-    printf 'safe: report-fp: could not finish the note; nothing was written\n' >&2
-    return 1
-  }
-
-  # Publish. Suffix on collision — the retry IS the existence check, so there is
-  # no separate counter to get off by one. The bound is on attempts, and the
-  # last attempt is a real one.
-  local note="" candidate n=1
-  while (( n <= 100 )); do
-    if (( n == 1 )); then
-      candidate="$inbox/${date_str}-${source}-fp-${slug}.md"
-    else
-      candidate="$inbox/${date_str}-${source}-fp-${slug}-${n}.md"
-    fi
-    # -T: never treat the destination as a directory. Without it, a candidate
-    # that is a symlink to a directory makes ln create the link INSIDE that
-    # directory — the report lands outside the inbox and this loop reports
-    # success. (GNU coreutils, already assumed throughout: stat -c, sed -i.)
-    if ln -T -- "$body" "$candidate" 2>/dev/null; then
-      note="$candidate"
-      break
-    fi
-    n=$((n + 1))
-  done
-  if [[ -z "$note" ]]; then
-    printf 'safe: report-fp: could not claim a filename for %s in %s; nothing was written\n' \
-      "$slug" "$inbox" >&2
-    return 1
-  fi
-
-  printf 'safe: report-fp: wrote %s\n' "$note"
-  printf 'safe: report-fp: nothing was allowed or changed — the operator validates this note\n'
-}
-
-report_fp_repo_dir() {
-  # Ticket 1682, B3: no variable names the repository a note is written into (an agent runs report-fp, and a directory it names would receive a file). It is the development checkout
-  # this program runs from, or the checkout the release-follow record names (written by install.sh at the operator's terminal): nothing else.
-  local candidate record="$SAFE_ROOT_CONFIG/release-follow.json"
-  candidate="$SAFE_DIR/.."
-  if [[ -d "$candidate/.git" && -d "$candidate/bin" ]]; then
-    (cd "$candidate" && pwd)
-    return 0
-  fi
-  if [[ -r "$record" ]]; then
-    candidate="$(jq -er '.checkout | select(type == "string" and startswith("/"))' "$record" 2>/dev/null)" || candidate=""
-    if [[ -n "$candidate" && -d "$candidate/.git" && -d "$candidate/bin" ]]; then
-      (cd "$candidate" && pwd)
-      return 0
-    fi
-  fi
-  return 1
+  safe_exec "$CORE_EXE" report-fp "$@"
 }
 
 cmd_gate_usage() {
@@ -1797,44 +1600,6 @@ release_follow_git() {
   release_follow_clean_git_env "${vars[@]}" "$RELEASE_FOLLOW_GIT_PATH" -C "$RELEASE_FOLLOW_CHECKOUT" "$@"
 }
 
-# Prints the commit the default branch moves to: the candidate with the local
-# commits that only add files under inbox/ replayed on top. Agents commit inbox
-# captures on the default branch and cannot push them (main is push-protected).
-# A captured path the candidate's history already holds has reached origin and
-# is not replayed. Fails on any other local commit.
-release_follow_carry_captures() {
-  local old_ref="$1" candidate="$2" tip="$2" commit parents meta path mode blob kind tree
-  local index_file="$RELEASE_FOLLOW_STAGING/carry.index" message_file="$RELEASE_FOLLOW_STAGING/carry.msg"
-  local -a commits entries ident
-  mapfile -t commits < <(release_follow_git rev-list --reverse --topo-order "$candidate..$old_ref")
-  for commit in "${commits[@]}"; do
-    [[ "$commit" =~ ^[0-9a-f]{40,64}$ ]] || return 1
-    parents=$(release_follow_git rev-list --parents -n 1 "$commit") || return 1
-    [[ "$parents" =~ ^[0-9a-f]+\ [0-9a-f]+$ ]] || return 1
-    entries=()
-    while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
-      read -r _ mode _ blob kind <<<"${meta#:}"
-      [[ "$kind" == A && "$path" == inbox/?* ]] || return 1
-      [[ -n "$(release_follow_git rev-list -1 "$candidate" -- "$path")" ]] || entries+=("$mode,$blob,$path")
-    done < <(release_follow_git diff-tree -r --no-renames --no-commit-id -z --raw "$commit^" "$commit")
-    (( ${#entries[@]} )) || continue
-    rm -f -- "$index_file"
-    release_follow_git GIT_INDEX_FILE="$index_file" read-tree "$tip" || return 1
-    for meta in "${entries[@]}"; do
-      release_follow_git GIT_INDEX_FILE="$index_file" update-index --add --cacheinfo "$meta" || return 1
-    done
-    tree=$(release_follow_git GIT_INDEX_FILE="$index_file" write-tree) || return 1
-    mapfile -t ident < <(release_follow_git log -1 --format='%an%n%ae%n%aI%n%cn%n%ce%n%cI' "$commit")
-    (( ${#ident[@]} == 6 )) || return 1
-    release_follow_git log -1 --format=format:%B "$commit" > "$message_file" || return 1
-    tip=$(release_follow_git GIT_AUTHOR_NAME="${ident[0]}" GIT_AUTHOR_EMAIL="${ident[1]}" \
-      GIT_AUTHOR_DATE="${ident[2]}" GIT_COMMITTER_NAME="${ident[3]}" GIT_COMMITTER_EMAIL="${ident[4]}" \
-      GIT_COMMITTER_DATE="${ident[5]}" commit-tree --no-gpg-sign "$tree" -p "$tip" -F "$message_file") || return 1
-  done
-  rm -f -- "$index_file" "$message_file"
-  printf '%s\n' "$tip"
-}
-
 release_follow_fast_forward_checkout() {
   local default_ref default_branch branch_ref old_ref new_ref head_ref
   [[ -z "$(release_follow_git status --porcelain --untracked-files=all 2>/dev/null)" ]] || {
@@ -1856,8 +1621,9 @@ release_follow_fast_forward_checkout() {
     return 0
   }
   release_follow_git merge-base --is-ancestor "$RELEASE_FOLLOW_CANDIDATE_COMMIT" "$old_ref" && return 0
-  new_ref=$(release_follow_carry_captures "$old_ref" "$RELEASE_FOLLOW_CANDIDATE_COMMIT") || {
-    printf 'safe: release follow: WARN default branch has local commits other than inbox captures; checkout was not advanced\n' >&2
+  new_ref=$RELEASE_FOLLOW_CANDIDATE_COMMIT
+  release_follow_git merge-base --is-ancestor "$old_ref" "$new_ref" || {
+    printf 'safe: release follow: WARN default branch has local commits or ancestry could not be verified; checkout was not advanced\n' >&2
     return 0
   }
   head_ref=$(release_follow_git symbolic-ref --quiet HEAD 2>/dev/null) || head_ref=""

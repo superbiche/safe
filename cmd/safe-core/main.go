@@ -35,6 +35,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "run" {
 		return nativeRun(args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "report-fp" {
+		return reportFP(args[1:], stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "explain" {
 		return explain(args[1:], stdin, stdout)
 	}

@@ -644,19 +644,18 @@ printf 'capture\n' > "$follower/inbox/2026-10-07-l7-capture.md"
 printf 'raw\n' > "$follower/inbox/bundle/raw.txt"
 git -C "$follower" add inbox
 git -C "$follower" commit --quiet -m 'inbox: l7 capture' -m 'Body of capture'
-capture_message=$(git -C "$follower" cat-file commit HEAD | sed '1,/^$/d' | od -c)
+capture_head=$(git -C "$follower" rev-parse HEAD)
+check_local_capture() {
+  [[ "$FOLLOW_RC" == 0 ]] || fail "install with local commits failed: $FOLLOW_OUTPUT"
+  grep -q 'WARN default branch has local commits' <<<"$FOLLOW_OUTPUT" || fail "missing warning: $FOLLOW_OUTPUT"
+  [[ "$(git -C "$follower" rev-parse HEAD)" == "$capture_head" ]] || fail 'local capture commit was rewritten'
+  [[ -f "$follower/inbox/2026-10-07-l7-capture.md" && -f "$follower/inbox/bundle/raw.txt" ]] || fail 'local files lost'
+  [[ -z "$(git -C "$follower" status --porcelain --untracked-files=all)" ]] || fail 'local checkout changed'
+}
 make_release ${RV[20]} signed
 run_follow --checkout "$follower"
-[[ "$FOLLOW_RC" == 0 ]] || fail "capture carry follow failed: $FOLLOW_OUTPUT"
-! grep -q 'WARN' <<<"$FOLLOW_OUTPUT" || fail "capture carry warned: $FOLLOW_OUTPUT"
-[[ "$(git -C "$follower" rev-parse HEAD^)" == "$(git -C "$follower" rev-parse "v${RV[20]}^{commit}")" ]] ||
-  fail 'the capture was not replayed on the release'
-[[ "$(git -C "$follower" log -1 --format='%an' HEAD)" == 'L7 follower' ]] || fail 'the replayed capture lost its author'
-[[ "$(git -C "$follower" cat-file commit HEAD | sed '1,/^$/d' | od -c)" == "$capture_message" ]] ||
-  fail 'the replayed capture message changed'
-[[ -f "$follower/inbox/2026-10-07-l7-capture.md" && -f "$follower/inbox/bundle/raw.txt" ]] || fail 'carried capture files are missing'
-[[ -z "$(git -C "$follower" status --porcelain --untracked-files=all)" ]] || fail 'capture carry left the checkout dirty'
-pass 'local inbox capture commits are carried onto the release'
+check_local_capture
+pass 'a local capture commit prevents checkout advancement without blocking installation'
 
 # The capture reached origin and was consumed there: it is not replayed.
 mkdir -p "$checkout/inbox"
@@ -667,14 +666,8 @@ git -C "$checkout" rm --quiet inbox/2026-10-07-l7-capture.md
 git -C "$checkout" commit --quiet -m 'inbox: consume l7 capture'
 make_release ${RV[21]} signed
 run_follow --checkout "$follower"
-[[ "$FOLLOW_RC" == 0 ]] || fail "delivered-capture follow failed: $FOLLOW_OUTPUT"
-[[ "$(git -C "$follower" rev-parse HEAD^)" == "$(git -C "$follower" rev-parse "v${RV[21]}^{commit}")" ]] ||
-  fail 'the undelivered bundle was not replayed alone on the release'
-[[ ! -e "$follower/inbox/2026-10-07-l7-capture.md" && -f "$follower/inbox/bundle/raw.txt" ]] ||
-  fail 'a delivered capture was resurrected or the undelivered one was lost'
-[[ "$(git -C "$follower" cat-file commit HEAD | sed '1,/^$/d' | od -c)" == "$capture_message" ]] ||
-  fail 'a second replay changed the capture message'
-pass 'a capture already in the release history is not resurrected'
+check_local_capture
+pass 'an old capture stays intact even if its path appeared in release history'
 
 printf 'local\n' > "$follower/local.txt"
 git -C "$follower" add local.txt
@@ -683,7 +676,7 @@ follower_head=$(git -C "$follower" rev-parse HEAD)
 make_release ${RV[22]} signed
 run_follow --checkout "$follower"
 [[ "$FOLLOW_RC" == 0 ]] || fail "local-commit follow install failed: $FOLLOW_OUTPUT"
-grep -q 'WARN default branch has local commits other than inbox captures' <<<"$FOLLOW_OUTPUT" ||
+grep -q 'WARN default branch has local commits' <<<"$FOLLOW_OUTPUT" ||
   fail "local-commit warning missing: $FOLLOW_OUTPUT"
 [[ "$(git -C "$follower" rev-parse HEAD)" == "$follower_head" ]] || fail 'a branch with local work was moved'
 pass 'a default branch with other local commits is left in place'
