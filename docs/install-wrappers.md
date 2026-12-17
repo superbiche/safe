@@ -704,6 +704,14 @@ the same way (value vs switch, validated against `go help build`) and fails
 closed on an unrecognized flag before the run target, so a value flag like
 `-C dir` or `-mod mode` cannot hide a later `module@version`.
 
+The installed `safe-core` identifies targets for `go run`, `go install` and
+registry-based `cargo install`. It distinguishes separate flag values from
+package names and stops at the program in `go run`. The gate checks every
+returned word against the original arguments before auditing or delegating.
+A missing helper or unusable reply stops these routes with exit 100. Rerun
+`install.sh` to restore matching components. Local and Git-based Cargo
+delegation and the Cargo configuration refusal still precede target parsing.
+
 The per-tool flag tables (which flags select a package, take a value, or are
 switches) are validated against each tool's `--help` and are load-bearing:
 an unknown flag fails closed, but a *misclassified* known flag can bypass (a

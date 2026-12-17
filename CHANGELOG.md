@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The gate now parses `go run`, `go install` and registry-based `cargo install` targets in Go. A missing or incompatible `safe-core` stops these routes before delegation. Reinstall the matching components with `install.sh`.
+
 - Runner status, audit history, grant and block lists, and host reviews now use only the Go reporter. The installer supplies `safe-core`. In a source checkout, build it with `go build -o bin/safe-core ./cmd/safe-core`. A missing reporter stops these commands before initialization or probes. A successful removal still stands if the digest cannot be refreshed.
 
 - `safe release follow` now checks the archive version and signed tree paths in Go. It refuses failed or incomplete Git listings, detects `.gitattributes` even under names Git normally quotes, and requires a regular `VERSION` file without NUL bytes.

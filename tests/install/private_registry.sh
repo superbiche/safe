@@ -337,6 +337,7 @@ set -uo pipefail
 export SAFE_RUN_DATA_DIR="$tmp/rdata" TMPDIR="$tmp/tmpdir"
 mkdir -p "$SAFE_RUN_DATA_DIR" "$TMPDIR"
 source "$ROOT/tests/lib/gate-lib-under-test.sh"
+SAFE_DIR="$LAYOUT"
 SAFE_GATE_AUDIT_EXE="$FRONT/safe-audit"
 safe_gate_audit_available() { return 0; }
 safe_gate_operator_terminal() { return 1; }

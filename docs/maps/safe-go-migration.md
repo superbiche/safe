@@ -24,6 +24,13 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+`safe-core gate-targets` reads arguments after `go run`, `go install` and
+`cargo install` over a NUL-delimited pipe. `internal/gate` identifies option
+values, Cargo version selectors, packages, local targets and the tail passed
+to a Go program. The shell checks the reply against the original arguments
+and retains private routing, auditing and delegation. These paths require
+the sibling core. They do not reconstruct an argument vector from output.
+
 `safe-core run-dispatch` selects the runner kind, startup behavior, command
 and flag boundaries. Bash checks these against the original arguments,
 applies switches in order and invokes a fixed handler. It keeps the child's

@@ -13020,97 +13020,114 @@ safe_gate_yarn_packages() {
   safe_gate_npm_like_packages "$@"
 }
 
-safe_gate_cargo_packages() {
-  local -a packages=()
-  local arg
-  local skip_next=0
-  local capture_version=0
-  local crate_version=""
-
-  for arg in "$@"; do
-    if (( capture_version )); then
-      crate_version="${arg}"
-      capture_version=0
-      continue
+# Go owns option arity. Bind one role to each original word before any
+# audit or delegation. Never interpret a reply as a command or a spec.
+safe_gate_target_roles() {
+  local mode=$1
+  local -n _roles=$2
+  shift 2
+  local core="${SAFE_DIR:-}/safe-core" rc=0 word role next='' i=2
+  local -a frame=()
+  [[ ${SAFE_DIR:-} == /* && -f $core && -x $core ]] || return 1
+  mapfile -d '' -t frame < <(
+    printf '%s\0' "$@" end | "$core" gate-targets "$mode" 2>/dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  (( ${#frame[@]} == 2 * $# + 4 )) &&
+    [[ ${frame[0]} == gate-targets/1 && ${frame[1]} == "$mode" &&
+       ${frame[-2]} == end && ${frame[-1]} == rc=0 ]] || return 1
+  _roles=()
+  for word in "$@"; do
+    role=${frame[i]}
+    [[ ${frame[i+1]} == "$word" ]] || return 1
+    i=$((i + 2))
+    if [[ -n $next ]]; then
+      [[ $role == "$next" ]] || return 1
+      if [[ $next != rest ]]; then next=''; fi
+    else
+      case $role in
+        flag|option)
+          # Check both directions. Consuming a switch's next word can
+          # hide a package. Exposing a flag value can hide the go run target.
+          local expected=flag
+          [[ $word == -* ]] || return 1
+          case $mode in
+            cargo-install)
+              case $word in
+                --version|--vers|--version=*|--vers=*) return 1 ;;
+                --index|--registry|--root|--target|--features|--bin|--example) expected=option ;;
+              esac ;;
+            go-install|go-run)
+              case $word in
+                -tags|-modfile|-overlay|-p|-gcflags|-ldflags|-asmflags|-buildmode|-compiler|-gccgoflags) expected=option ;;
+                -C|-covermode|-coverpkg|-installsuffix|-mod|-pgo|-pkgdir|-toolexec|-exec)
+                  if [[ $mode == go-run ]]; then expected=option; fi ;;
+                --|-*=*|-a|-n|-race|-msan|-asan|-cover|-v|-work|-x|-i|-linkshared|-modcacherw|-trimpath|-buildvcs|-json) ;;
+                *) [[ $mode != go-run ]] || return 1 ;;
+              esac ;;
+          esac
+          [[ $role == "$expected" ]] || return 1
+          if [[ $role == option ]]; then next=value; fi ;;
+        version-option)
+          [[ $mode == cargo-install && ( $word == --version || $word == --vers ) ]] || return 1
+          next=version ;;
+        version-inline) [[ $mode == cargo-install && ( $word == --version=* || $word == --vers=* ) ]] || return 1 ;;
+        package)
+          [[ $word != -* ]] || return 1
+          if [[ $mode == go-run ]]; then next=rest; fi ;;
+        local)
+          case $mode in
+            go-install) [[ $word == . || $word == ./* || $word == ../* || $word == /* ]] || return 1 ;;
+            go-run) [[ $word != -* && ( $word != *@* || $word == .* || $word == /* ) ]] || return 1 ;;
+            *) return 1 ;;
+          esac
+          next=rest ;;
+        bad) [[ $mode == go-run && $word == -* ]] || return 1; next=rest ;;
+        *) return 1 ;;
+      esac
     fi
-    if (( skip_next )); then
-      skip_next=0
-      continue
-    fi
-
-    case "${arg}" in
-      --version|--vers)
-        # `cargo install <crate> --version <v>` pins the crate; dropping the
-        # value would audit the bare name (PR#29 review finding 7).
-        capture_version=1
-        continue
-        ;;
-      --version=*|--vers=*)
-        crate_version="${arg#*=}"
-        continue
-        ;;
-      --index|--registry|--root|--target|--features|--bin|--example)
-        skip_next=1
-        continue
-        ;;
-      --index=*|--registry=*|--root=*|--target=*|--features=*|--bin=*|--example=*)
-        continue
-        ;;
-      --locked|--offline|--quiet|--debug|--force|-f|--list|--no-track|--all-features|--no-default-features)
-        continue
-        ;;
-      -*)
-        continue
-        ;;
-      *)
-        packages+=("${arg}")
-        ;;
-    esac
+    _roles+=("$role")
   done
-
-  if [[ -n "${crate_version}" && ${#packages[@]} -gt 0 ]]; then
-    local -a versioned=()
-    for arg in "${packages[@]}"; do
-      versioned+=("${arg}@${crate_version}")
-    done
-    packages=("${versioned[@]}")
-  fi
-
-  safe_gate_print_list "${packages[@]}"
 }
 
-safe_gate_go_packages() {
-  local -a packages=()
-  local arg
-  local skip_next=0
-
-  for arg in "$@"; do
-    if (( skip_next )); then
-      skip_next=0
-      continue
+safe_gate_targets() {
+  local mode=$1
+  local -n _packages=$2 _private=$3
+  shift 3
+  local -a roles=()
+  local i=0 word version='' spec any=0
+  if ! safe_gate_target_roles "$mode" roles "$@"; then
+    safe_gate_err "safe: BLOCKED ${mode/-/ } — cannot read package targets from safe-core; re-run install.sh and retry; details: safe explain"
+    return 100
+  fi
+  _packages=()
+  _private=0
+  for word in "$@"; do
+    # Keep the existing private-origin check for unversioned install
+    # operands, including separate build flag values.
+    if [[ $mode == go-install && $word != -* ]]; then
+      any=1
+      if [[ $word != *@* ]]; then _private=1; fi
     fi
-
-    case "${arg}" in
-      .|./*|../*|/*)
-        return 1
-        ;;
-      -tags|-modfile|-overlay|-p|-gcflags|-ldflags|-asmflags|-buildmode|-compiler|-gccgoflags)
-        skip_next=1
-        continue
-        ;;
-      -tags=*|-modfile=*|-overlay=*|-p=*|-gcflags=*|-ldflags=*|-asmflags=*|-buildmode=*|-compiler=*|-gccgoflags=*)
-        continue
-        ;;
-      -*)
-        continue
-        ;;
-      *)
-        packages+=("$(safe_gate_go_spec "${arg}")")
-        ;;
+    case ${roles[i]} in
+      local) _private=1; _packages=(); return 0 ;;
+      bad)
+        safe_gate_err "safe: BLOCKED go run — cannot identify the run target past unrecognized flag '${word}'; to allow: rewrite it as '${word}=<value>', then retry; details: safe explain"
+        return 100 ;;
+      version) version=$word ;;
+      version-inline) version=${word#*=} ;;
+      package)
+        spec=$word
+        if [[ $mode != cargo-install ]]; then spec=$(safe_gate_go_spec "$word"); fi
+        if [[ -n $spec || $mode == go-run ]]; then _packages+=("$spec"); fi ;;
     esac
+    i=$((i + 1))
   done
-
-  safe_gate_print_list "${packages[@]}"
+  if [[ $mode == go-run && ${#_packages[@]} == 0 || $mode == go-install && $any == 0 ]]; then _private=1; fi
+  if [[ -n $version ]]; then
+    for i in "${!_packages[@]}"; do _packages[i]+="@$version"; done
+  fi
+  return 0
 }
 
 safe_gate_composer_packages() {
@@ -14841,7 +14858,8 @@ safe_gate_cargo() {
     return 100
   fi
 
-  safe_gate_collect packages "$(safe_gate_cargo_packages "${@:subidx+1}")"
+  local private=0
+  safe_gate_targets cargo-install packages private "${@:subidx+1}" || return $?
   if (( ${#packages[@]} > 0 )); then
     safe_gate_check_many cargo "${packages[@]}" || return $?
   fi
@@ -14931,56 +14949,9 @@ safe_gate_go() {
   local subidx=$SAFE_GATE_SUBCMD_IDX
   local second="${@:subidx+1:1}"
   local -a packages=()
-  local extractor_out extractor_rc
+  local private=0
 
-  if [[ "${subcommand}" == "run" ]]; then
-    # `go run <module>@<version>` fetches and executes a remote module; local
-    # package paths pass through unaudited. Build flags precede the target and
-    # some take a space-form value — a value flag NOT skipped would let its
-    # value become the "target" and hide a later module@version. So we
-    # classify go build flags (value vs boolean) and FAIL CLOSED on an
-    # unrecognized dash flag before the target rather than assume no value.
-    # Lists validated against `go help build`; =form values are unambiguous.
-    local run_arg run_target="" run_skip_next=0
-    local go_val='-C|-p|-asmflags|-buildmode|-compiler|-covermode|-coverpkg|-gccgoflags|-gcflags|-installsuffix|-ldflags|-mod|-modfile|-overlay|-pgo|-pkgdir|-tags|-toolexec|-exec'
-    local go_bool='-a|-n|-race|-msan|-asan|-cover|-v|-work|-x|-i|-linkshared|-modcacherw|-trimpath|-buildvcs|-json'
-    for run_arg in "${@:subidx+1}"; do
-      if (( run_skip_next )); then
-        run_skip_next=0
-        continue
-      fi
-      if [[ "${run_arg}" == "--" ]]; then
-        continue
-      fi
-      if [[ "${run_arg}" == -*=* ]]; then
-        # Attached =value is unambiguous.
-        continue
-      fi
-      case "${run_arg}" in
-        -*)
-          if safe_gate_alt_match "${run_arg}" "${go_val}"; then
-            run_skip_next=1
-          elif safe_gate_alt_match "${run_arg}" "${go_bool}"; then
-            :
-          else
-            safe_gate_err "safe: BLOCKED go run — cannot identify the run target past unrecognized flag '${run_arg}'; to allow: rewrite it as '${run_arg}=<value>', then retry; details: safe explain"
-            return 100
-          fi
-          ;;
-        *) run_target="${run_arg}"; break ;;
-      esac
-    done
-    if [[ -n "${run_target}" && "${run_target}" == *@* && "${run_target}" != .* && "${run_target}" != /* ]]; then
-      safe_gate_check_many go "$(safe_gate_go_spec "${run_target}")" || return $?
-    else
-      # A local run builds the current module: its requirements download
-      # like a build's.
-      safe_gate_private_go "$@" || return $?
-    fi
-    safe_gate_exec_real go "$@"
-  fi
-
-  if [[ "${subcommand}" != "install" ]]; then
+  if [[ $subcommand != install && $subcommand != run ]]; then
     if [[ "${subcommand}" == "build" || "${subcommand}" == "test" ]]; then
       # The private lane follows go -C itself, so it runs whatever the cwd.
       safe_gate_private_go "$@" || return $?
@@ -15006,28 +14977,13 @@ safe_gate_go() {
     fi
 
     safe_gate_exec_real go "$@"
+    return $?
   fi
 
-  extractor_out="$(safe_gate_go_packages "${@:subidx+1}")"
-  extractor_rc=$?
-  # A local or in-module install (a target without @version) builds the
-  # current module's requirements.
-  local install_arg install_local=0 install_targets=0
-  (( extractor_rc != 0 )) && install_local=1
-  for install_arg in "${@:subidx+1}"; do
-    [[ "${install_arg}" == -* ]] && continue
-    install_targets=1
-    [[ "${install_arg}" == *@* ]] || install_local=1
-  done
-  (( install_targets )) || install_local=1
-  if (( install_local )); then
+  safe_gate_targets "go-$subcommand" packages private "${@:subidx+1}" || return $?
+  if (( private )); then
     safe_gate_private_go "$@" || return $?
   fi
-  if (( extractor_rc != 0 )); then
-    safe_gate_exec_real go "$@"
-  fi
-  safe_gate_collect packages "${extractor_out}"
-
   if (( ${#packages[@]} > 0 )); then
     safe_gate_check_many go "${packages[@]}" || return $?
   fi

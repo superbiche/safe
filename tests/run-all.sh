@@ -49,6 +49,7 @@ SUITES=(
   tests/install/gate_block_override.sh
   tests/install/lane_clean.sh
   tests/install/private_registry.sh
+  tests/install/gate_targets.sh
   tests/install/project_lane_workspaces.sh
   tests/install/project_lane_private_origins.sh
   tests/install/project_lane_closure_records.sh
