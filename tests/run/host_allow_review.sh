@@ -6,7 +6,7 @@ set -euo pipefail
 # SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
-safe_test_setup_isolation || exit 1
+safe_test_setup_isolation status || exit 1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SAFE_RUN="$ROOT/bin/safe-run"
@@ -113,7 +113,7 @@ run_review() {
   cp "$config/audit/host-allow-digest.json" "$tmp/saved"
   rc=0
   run_review --digest >"$tmp/body" 2>"$tmp/error" || rc=$?
-  [[ $rc == 100 && ! -s $tmp/body && ! -s $LAYOUT/stub-calls.log ]] || fail "review started without reporter"
+  [[ $rc == 100 && ! -s $tmp/body && ! -s $missing/stub-calls.log ]] || fail "review started without reporter"
   run_safe_run --no-init host-allow remove clean-pkg >/dev/null 2>"$tmp/error"
   grep -q 'the digest is stale until' "$tmp/error" || fail "missing stale digest warning"
   jq -e '.packages | has("clean-pkg") | not' "$config/run/host-allow.json" >/dev/null

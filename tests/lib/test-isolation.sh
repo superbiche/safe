@@ -202,7 +202,8 @@ safe_test_mask_system_manager() {
   (( ${#targets[@]} + ${#engines[@]} )) || return 0
   [[ "${BASHPID}" == "$$" ]] || return 0
   if [[ ! -x /usr/bin/unshare || ! -x /usr/bin/mount ]] || ! "${SAFE_TEST_NAMESPACE_PROBE:-/usr/bin/unshare}" -r -m /usr/bin/true 2>/dev/null; then
-    printf 'safe-test: REFUSED: no user namespace can be made here, so %s cannot be masked, and a program of this suite that asks the first mise on its PATH would start it; make user namespaces available, or set SAFE_TEST_REAL_MANAGER=1 to let this run reach the manager of the machine on purpose\n' "${targets[*]}" >&2
+    local -a paths=("${targets[@]}" "${engines[@]}")
+    printf 'safe-test: REFUSED: no user namespace can be made here, so %s cannot be masked, and a probe could start a real system tool. Enable user namespaces or set SAFE_TEST_REAL_MANAGER=1 to allow this explicitly\n' "${paths[*]}" >&2
     return 1
   fi
   dir="$(mktemp -d "${TMPDIR:-/tmp}/safe-test-manager-mask.XXXXXX")" || return 1

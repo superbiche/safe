@@ -5219,8 +5219,12 @@ cmd_audit() {
   # Only the header is text. Stream arbitrary log bytes without ever
   # putting the log in a shell variable or treating it as a reply frame.
   "$CORE_EXE" run-report audit "${args[@]}" </dev/null |
-    { IFS= read -r -d '' header && [[ $header == audit ]] && cat; } && return 0
+    ( IFS= read -r -d '' header && [[ $header == audit ]] || exit 100; exec cat ) && return 0
   codes=("${PIPESTATUS[@]}")
+  # A consumer such as head can close a valid stream early.
+  if [[ ${codes[1]} != 0 && ${codes[1]} != 100 ]]; then
+    die "cannot read runner audit log; check $AUDIT_LOG and the installed safe-core"
+  fi
   [[ ${codes[1]} == 0 && ${codes[0]} == 1 ]] || run_dispatch_unusable
   return 1
 }

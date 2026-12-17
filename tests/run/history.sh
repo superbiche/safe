@@ -101,6 +101,13 @@ rm -f "$CONFIG_FILE" "$HOST_ALLOW_FILE" "$BLOCKED_FILE" "$INSTALL_KNOWN_FILE" \
 printf 'event\0data\377' >"$AUDIT_LOG"
 invoke 0 audit
 printf 'event\0data\377\n' | cmp - out
+# A short consumer closes the stream after one line. This is an output
+# failure, not a bad dispatcher frame.
+printf 'first\n%04000000d\n' 1 >"$AUDIT_LOG"
+rc=0
+(run_entry safe-run --no-init audit) 2>err | head -n 1 >out || rc=$?
+[[ $rc == 1 && $(cat out) == first ]] || fail "early close: $rc"
+if grep -q 'dispatcher unusable' err; then fail 'early close reported as dispatcher failure'; fi
 rm "$AUDIT_LOG"
 
 # Exercise the native entry with no program on PATH.

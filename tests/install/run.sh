@@ -9,7 +9,7 @@ REAL_NODE_BIN="$(node -p process.execPath 2>/dev/null || true)"
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 # shellcheck source=tests/lib/lane_shape.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/lane_shape.sh"
-safe_test_setup_isolation || exit 1
+safe_test_setup_isolation status || exit 1
 # These cases assert install defaults relative to each case's HOME and set
 # explicit SAFE_* paths only where a case is testing an override.
 unset SAFE_CONFIG_DIR SAFE_DATA_DIR SAFE_RUN_CONFIG_DIR SAFE_RUN_DATA_DIR \
