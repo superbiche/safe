@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,18 +41,6 @@ func operatorTerminal(stdin io.Reader, getenv func(string) string) bool {
 		}
 	}
 	return true
-}
-
-// ttyPrinter writes what the operator must read to stderr when that is the terminal, else to /dev/tty (a parent that captured
-// stderr cannot hide the question).
-func ttyPrinter(stderr io.Writer) io.Writer {
-	if file, ok := stderr.(*os.File); ok && isTerminal(file) {
-		return file
-	}
-	if tty, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0); err == nil {
-		return tty
-	}
-	return stderr
 }
 
 func oneShotStore(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -95,13 +84,20 @@ func oneShotStore(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		fmt.Fprintln(stdout, string(raw))
 		return 0
 	case "add", "remove":
-		return oneShotChange(verb, store, operands, stdin, stdout, stderr)
+		return oneShotChange(verb, store, operands, stdin, stderr, func(plans []projectlane.OneShotPlan, paths []string) {
+			var committed any = paths
+			if verb == "add" {
+				committed = plans
+			}
+			raw, _ := json.Marshal(committed)
+			fmt.Fprintln(stdout, string(raw))
+		})
 	}
 	fmt.Fprintf(stderr, "safe-core: one-shot-store: unknown subcommand %q\n", verb)
 	return 2
 }
 
-func oneShotChange(verb string, store projectlane.OneShotStore, operands []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func oneShotChange(verb string, store projectlane.OneShotStore, operands []string, stdin io.Reader, stderr io.Writer, committed func([]projectlane.OneShotPlan, []string)) int {
 	// FIRST, before anything is resolved, read or created: the operator's terminal.
 	if !operatorTerminal(stdin, os.Getenv) {
 		fmt.Fprintf(stderr, "safe-core: one-shot-store %s requires an interactive operator terminal (stdin a terminal, no agent session)\n", verb)
@@ -110,7 +106,7 @@ func oneShotChange(verb string, store projectlane.OneShotStore, operands []strin
 	if len(operands) == 0 {
 		operands = []string{"."}
 	}
-	out := ttyPrinter(stderr)
+	var out bytes.Buffer
 	var shown []string
 	var plans []projectlane.OneShotPlan
 	var removal []projectlane.OneShotEntry
@@ -125,7 +121,7 @@ func oneShotChange(verb string, store projectlane.OneShotStore, operands []strin
 			raw, _ := json.Marshal(plan.Path)
 			shown = append(shown, fmt.Sprintf("  %s  (device %d, inode %d)", raw, plan.Dev, plan.Inode))
 		}
-		fmt.Fprintln(out, "safe run: these projects will take the one-shot route for their plain npm commands (the lane is off for them; a workspace selection, a global command and a command under `mise exec` are not served):")
+		fmt.Fprintln(&out, "safe run: these projects will take the one-shot route for their plain npm commands (the lane is off for them; a workspace selection, a global command and a command under `mise exec` are not served):")
 	} else {
 		entries, err := store.ShowRemoval(operands)
 		if err != nil {
@@ -137,18 +133,32 @@ func oneShotChange(verb string, store projectlane.OneShotStore, operands []strin
 			raw, _ := json.Marshal(entry.Path)
 			shown = append(shown, fmt.Sprintf("  %s  (device %d, inode %d)", raw, entry.Dev, entry.Inode))
 		}
-		fmt.Fprintln(out, "safe run: these projects will take the lane again:")
+		fmt.Fprintln(&out, "safe run: these projects will take the lane again:")
 	}
 	for _, line := range shown {
-		fmt.Fprintln(out, line)
+		fmt.Fprintln(&out, line)
 	}
 	if verb == "add" {
-		fmt.Fprintln(out, "safe run: today's gate runs their npm commands and the closure of a project install is NOT judged on that route (dedupe and prune go to the older differential path).")
-		fmt.Fprint(out, "safe run: put them on the one-shot route? [y/N] ")
+		fmt.Fprintln(&out, "safe run: today's gate runs their npm commands and the closure of a project install is NOT judged on that route (dedupe and prune go to the older differential path).")
+		fmt.Fprint(&out, "safe run: put them on the one-shot route? [y/N] ")
 	} else {
-		fmt.Fprint(out, "safe run: withdraw them? [y/N] ")
+		fmt.Fprint(&out, "safe run: withdraw them? [y/N] ")
 	}
-	answer, ok := readAnswer()
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if err != nil {
+		fmt.Fprintln(stderr, "safe-core: one-shot-store: cannot open the operator terminal: nothing was recorded")
+		return 102
+	}
+	defer tty.Close()
+	display := stderr
+	if !terminalFile(stderr) {
+		display = tty
+	}
+	if n, err := display.Write(out.Bytes()); err != nil || n != out.Len() {
+		fmt.Fprintln(stderr, "safe-core: one-shot-store: cannot show the project decision: nothing was recorded")
+		return 102
+	}
+	answer, ok := readAnswerFrom(tty)
 	if !ok {
 		fmt.Fprintln(stderr, "\nsafe-core: one-shot-store: no answer could be read from your terminal (end of input): nothing was recorded")
 		return 102
@@ -157,25 +167,25 @@ func oneShotChange(verb string, store projectlane.OneShotStore, operands []strin
 		fmt.Fprintln(stderr, "safe-core: one-shot-store: cancelled: nothing was recorded")
 		return 1
 	}
-	var committed any
+	var paths []string
 	var cerr error
 	if verb == "add" {
 		cerr = store.Add(plans)
-		committed = plans
+		for _, plan := range plans {
+			paths = append(paths, plan.Path)
+		}
 	} else {
 		cerr = store.RemoveEntries(removal)
-		keys := make([]string, 0, len(removal))
+		paths = make([]string, 0, len(removal))
 		for _, entry := range removal {
-			keys = append(keys, entry.Path)
+			paths = append(paths, entry.Path)
 		}
-		committed = keys
 	}
 	if cerr != nil && !errors.Is(cerr, projectlane.ErrDurabilityUncertain) {
 		fmt.Fprintln(stderr, "safe-core: one-shot-store:", cerr)
 		return 1
 	}
-	raw, _ := json.Marshal(committed)
-	fmt.Fprintln(stdout, string(raw))
+	committed(plans, paths)
 	if cerr != nil {
 		fmt.Fprintln(stderr, "safe-core: one-shot-store:", cerr)
 		return 4
@@ -190,17 +200,7 @@ func trimLine(line string) string {
 	return line
 }
 
-// readAnswer reads one line from the operator's terminal. ANY read error (end of input included, whatever was read before it) is a
-// failed read: no byte of a partial answer is interpreted.
-func readAnswer() (string, bool) {
-	tty, err := os.Open("/dev/tty")
-	if err != nil {
-		return "", false
-	}
-	defer tty.Close()
-	return readAnswerFrom(tty)
-}
-
+// A partial answer at end of input never authorizes a change.
 func readAnswerFrom(reader io.Reader) (string, bool) {
 	line, err := bufio.NewReader(reader).ReadString('\n')
 	if err != nil {

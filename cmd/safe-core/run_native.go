@@ -16,6 +16,9 @@ import (
 )
 
 const runUsage = `usage: safe-core run [--no-init] {host-allow|scripts-allow|block|one-shot-project} [list|ls]
+       safe-core run [--no-init] scripts-allow add <pkg>@<version> [--ecosystem npm]
+       safe-core run [--no-init] scripts-allow {remove|rm} <pkg>
+       safe-core run [--no-init] one-shot-project {add|remove|rm} [<dir>...]
        safe-core run [--no-init] block {add|remove|rm} <pkg>
        safe-core run [--no-init] block import <file>
        safe-core run [--no-init] host-allow review [--json] [--no-audit] [--digest]
@@ -38,11 +41,7 @@ var collectRunProbes = runprobe.Collect
 
 // Reject shim selectors, extra list operands and unsupported operations
 // before opening any root.
-func nativeRun(args []string, out, stderr io.Writer) int {
-	return nativeRunWithTimeout(args, out, stderr, 90*time.Second)
-}
-
-func nativeRunWithTimeout(args []string, out, stderr io.Writer, timeout time.Duration) int {
+func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer, timeout time.Duration) int {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
 		_, err := fmt.Fprintln(out, runUsage)
 		if err != nil {
@@ -58,6 +57,7 @@ func nativeRunWithTimeout(args []string, out, stderr io.Writer, timeout time.Dur
 	if plan.Prefix > 1 || (plan.Prefix == 1 && args[0] != "--no-init") {
 		return usage()
 	}
+	change := grantOperation(plan.Action, plan.Operation)
 	var file string
 	writeBlock := plan.Action == "block" && (plan.Operation == "block-add" || plan.Operation == "block-remove" || plan.Operation == "block-import")
 	review := plan.Action == "host-allow" && plan.Operation == "review"
@@ -72,6 +72,10 @@ func nativeRunWithTimeout(args []string, out, stderr io.Writer, timeout time.Dur
 				fmt.Fprintln(stderr, runError+"unknown host-allow review flag: "+word)
 				return 1
 			}
+		}
+	case change:
+		if plan.Action == "scripts-allow" && plan.Operation == "remove" && len(args) != plan.Prefix+3 {
+			return usage()
 		}
 	case writeBlock:
 		// Only local files. The shell owns network fetches.
@@ -102,6 +106,9 @@ func nativeRunWithTimeout(args []string, out, stderr io.Writer, timeout time.Dur
 	if plan.Startup == "init" && runconfig.Init(config, data) != nil {
 		fmt.Fprintf(stderr, runError+"cannot initialize runner stores; check %s and %s and the installed safe-core\n", config, data)
 		return 1
+	}
+	if change {
+		return changeGrant(r, plan.Action, plan.Operation, args[plan.Prefix+2:], stdin, stderr, terminalFile(out), timeout)
 	}
 	if writeBlock {
 		return nativeBlock(config+"/blocked.json", strings.TrimPrefix(plan.Operation, "block-"), args[plan.Prefix+2], stderr)

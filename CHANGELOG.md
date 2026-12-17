@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe run` and `safe-core run` share the Go writers for `scripts-allow` and `one-shot-project`. A script grant binds the displayed hooks and integrity to one npm version document. The writer refuses conflicting responses and checks private registry policy before public lookups and publication. Invalid signer settings stop the grant. A missing or ambiguous WARN cause list requires confirmation at the terminal.
+
 - `safe-core run block` can add and remove package names and import a local list. It shares the blocklist and writer lock with `safe run`.
 
 - `safe run` now uses the native Go reports for lists, history, status and grant reviews. Status discards paths from failed mise probes and ignores custom `MISE_*` settings. Duplicate verdict keys give `unknown` in reviews.

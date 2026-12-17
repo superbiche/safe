@@ -2,6 +2,7 @@ package runstore
 
 import (
 	"encoding/json"
+	"errors"
 	"regexp"
 	"time"
 	"unicode/utf8"
@@ -10,7 +11,6 @@ import (
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
-// This is the same exact-version grammar as cmd_scripts_allow_add.
 var scriptVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$`)
 
 // ScriptGrant is the snapshot already reviewed by the operator. Keep the
@@ -21,6 +21,14 @@ type ScriptGrant struct {
 	Ecosystem string          `json:"ecosystem"`
 	Added     string          `json:"added"`
 	Scripts   json.RawMessage `json:"scripts"`
+}
+
+func lifecycle(hook string) bool {
+	switch hook {
+	case "preinstall", "install", "postinstall", "prepare":
+		return true
+	}
+	return false
 }
 
 func (g ScriptGrant) valid(name string) bool {
@@ -36,29 +44,30 @@ func (g ScriptGrant) valid(name string) bool {
 		return false
 	}
 	for hook, cmd := range scripts {
-		switch hook {
-		case "preinstall", "install", "postinstall", "prepare":
-			if cmd[0] != '"' {
-				return false
-			}
-		default:
+		if !lifecycle(hook) || cmd[0] != '"' {
 			return false
 		}
 	}
 	return true
 }
 
+// ErrScriptName means a removal matched neither a stored key nor a valid name.
+var ErrScriptName = errors.New("invalid scripts-allow package name")
+
 // PrepareScripts edits only the supplied snapshot. A nil grant revokes the
 // exact legacy key or its normalized spelling. No registry or terminal I/O.
 func PrepareScripts(raw []byte, name string, grant *ScriptGrant) (Edit, error) {
 	doc, p, err := decode(raw)
-	if err != nil || name == "" || !utf8.ValidString(name) {
-		return Edit{}, errInvalid
+	if err != nil {
+		return Edit{}, err
+	}
+	if name == "" || !utf8.ValidString(name) {
+		return Edit{}, ErrScriptName
 	}
 	if grant == nil {
 		name = p.remove(name)
 		if name == "" {
-			return Edit{}, errInvalid
+			return Edit{}, ErrScriptName
 		}
 	} else {
 		if !grant.valid(name) {

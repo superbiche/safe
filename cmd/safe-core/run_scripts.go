@@ -8,8 +8,8 @@ import (
 	"github.com/superbiche/safe/internal/runstore"
 )
 
-// The core can only propose an edit. Bash owns operator review, the lock
-// and publication. Keep the reviewed script bodies out of the argument list.
+// Compatibility protocol for an older safe-run during an upgrade. Only
+// stage the proposal in its scratch directory. Never publish from here.
 func runScripts(args []string, in io.Reader, out io.Writer) int {
 	if len(args) != 2 || (args[0] != "add" && args[0] != "remove") || !filepath.IsAbs(args[1]) {
 		return 2

@@ -47,6 +47,12 @@ probes. In a source checkout,
 run `go build -o bin/safe-core ./cmd/safe-core` from the repository root.
 For an installed copy, rerun `install.sh`.
 
+Changes to `scripts-allow` and `one-shot-project` also require a matching
+sibling. The same operations are available through `safe-core run`. Both
+entries check for an operator terminal in the writer itself when a decision
+requires one. If the shell reports an unconfirmed change (exit 100), inspect
+the corresponding list before retrying. Publication may have completed.
+
 ### Runner configuration and first use
 
 The runner creates missing state only at its normal initialization point.
@@ -1036,7 +1042,9 @@ safe run one-shot-project list                    # read-only; exit 3: the store
 
 `add` and `remove` are operator-only: the program that writes the store checks the terminal itself (stdin a terminal, none of the four
 agent markers; 102 otherwise, before the store is touched, even if `safe-core` is called directly), shows the identity it will commit,
-asks, and commits under a lock. A failed terminal read is 102, never a cancellation. The entry is the physical path of the directory with
+asks, and commits under a lock. A failed terminal read is 102, never a cancellation. Both `safe run` and `safe-core run` record each
+committed path in the audit log. A log failure produces a warning and leaves the decision in force. Exit 4
+means the decision is visible but the directory sync failed. The entry is the physical path of the directory with
 its device and inode, in `one-shot-projects.json` under the run store of the roots record (`~/.config/safe/run` by default), with no reason: the audit log
 (`ONE_SHOT_PROJECT_ADD` / `ONE_SHOT_PROJECT_REMOVE`, written after the commit) records who and when. `list` creates nothing. It matters unless the operator switched the lane off (`install.project_lane` is `false`, where every project is already on today's gate). The pin serves plain project commands: not served are a command that selects a workspace, a pin on a
 workspace member where npm acts on the root above, a command under `mise exec`, and a global command. The lane asks the npm that will run
@@ -1063,9 +1071,18 @@ It requires an exact version (never names, ranges, or tags), then fetches
 and **displays the package's
 install-time lifecycle scripts** for review before asking for confirmation —
 the grant is a statement that these scripts were seen. A registry fetch
-failure refuses the grant: sight-unseen authorization is not an option. The
-reviewed scripts and the registry integrity hash are snapshotted into the
-entry.
+failure refuses the grant. The Go writer checks private registry policy
+before calling the sibling auditor, before contacting npm and again before
+publication. An unreadable configuration or malformed `follow.signers`
+stops the grant. A valid list still honors only the signers it names. A BLOCK or a WARN with a package finding needs an extra
+confirmation. An ambiguous WARN also needs confirmation. An infrastructure-only
+WARN is reported and the operator still reviews the scripts.
+
+The writer calls system curl with the recorded network settings. It takes
+the reviewed hooks and integrity (or legacy shasum) from one document
+matching both the npm name and exact version. It rejects duplicate keys,
+malformed hooks and missing integrity. Control characters in commands are
+shown escaped. Only the original lifecycle commands go into the entry.
 
 After review and integrity lookup, `add` takes the same writer lock as
 `remove` (`scripts-allow.json.lock`, ten-second wait). The writer reads
@@ -1077,8 +1094,10 @@ Removing from an absent file is a no-op.
 
 If the store is malformed, the reviewed scripts are not an object of
 lifecycle command strings, or the update fails, the command exits 1.
-Check the file and retry. The installed reader also rejects duplicate
-JSON keys and invalid UTF-8. Standalone checkouts use jq's decoding rules.
+Check the file and retry. Both runner entries reject duplicate JSON keys
+and invalid UTF-8. Revocation requires no operator prompt. The native
+`scripts-allow remove` accepts exactly one name. The shell still uses the
+first operand for compatibility.
 
 Consumption: on a gated `npm install -g <pkg>@<granted-version>` (npm ≥ 12),
 the gate injects npm's per-command policy for that one invocation —

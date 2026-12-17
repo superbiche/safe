@@ -13,6 +13,10 @@ import (
 	"github.com/superbiche/safe/internal/runprobe"
 )
 
+func nativeRun(args []string, out, stderr io.Writer) int {
+	return run(append([]string{"run"}, args...), nil, out, stderr)
+}
+
 func nativeList(t *testing.T, want int, args ...string) (string, string) {
 	t.Helper()
 	var out, diag bytes.Buffer
@@ -35,7 +39,7 @@ func TestNativeListUsage(t *testing.T) {
 	for _, a := range [][]string{
 		{}, {"--no-init"}, {"host-allow", "add"}, {"host-allow", "list", "extra"},
 		{"--runner-name", "bogus", "block"}, {"--runner-name", "npx", "block"},
-		{"private-registry", "list"}, {"one-shot-project", "remove"}, {"block", "import"},
+		{"private-registry", "list"}, {"scripts-allow", "rm", "one", "two"}, {"block", "import"},
 		{"--", "block"}, {"foo@1"},
 	} {
 		nativeList(t, 2, a...)

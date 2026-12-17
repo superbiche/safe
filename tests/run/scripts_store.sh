@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Synthetic script store writes only, without invoking npm or a terminal.
+# Native script revocation, project terminal checks and lost write receipts.
 set -euo pipefail
 
 # SAFE_TEST_ISOLATION_MARKER: no real runner stores or packages.
@@ -9,103 +9,104 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 . "$ROOT/tests/lib/safe-core.sh"
 safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/core"
 work=$SAFE_TEST_ROOT/tmp
+layout=$(safe_test_layout "$ROOT" "$work/layout" --strict-env --roots-under "$work/roots")
+file=$work/roots/config/run/scripts-allow.json
+shell=$layout/safe-run
+core=$layout/safe-core
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
+check() {
+  local want=$1 rc=0
+  shift
+  { "$@" >"$work/out" 2>"$work/err" || rc=$?; read -r v; } <<<caller
+  [[ $v == caller && $rc == "$want" && ! -s $work/out && -s $work/err ]] || fail "$* returned $rc"
+}
+native() { PATH=/missing "$core" run --no-init "$@"; }
+for entry in native "$shell"; do
+  for verb in add remove rm; do
+    check 102 "$entry" one-shot-project "$verb" 'a directory'
+    grep -q 'interactive operator terminal' "$work/err"
+  done
+  if [[ $entry == native ]]; then
+    check 102 native scripts-allow add foo@1.2.3 --bad
+    check 0 native scripts-allow rm missing
+  else
+    check 102 "$entry" --no-init scripts-allow add foo@1.2.3 --bad
+    check 0 "$entry" --no-init scripts-allow remove missing
+  fi
+  [[ ! -e $file && ! -e $file.lock && ! -e $work/roots/data/run/audit.log ]] || fail 'seeded a cold store'
+done
+echo 'ok - terminal checks precede options and probes, absent removal and project refusals leave cold roots alone'
 
-exercise() (
-  local mode=$1 layout file script pid v i
-  local -a pids=()
-  layout=$(safe_test_layout "$ROOT" "$work/$mode" --roots-under "$work/$mode-roots")
-  set -- --no-init --version
-  source "$layout/safe-run" >/dev/null
-  if [[ $mode == standalone ]]; then CORE_EXE="$layout/no-core"; fi
-  date() { if [[ $1 == -I ]]; then echo 2026-03-01; else command date "$@"; fi; }
-  file=$SCRIPTS_ALLOW_FILE
-  refuse() {
-    local rc=0
-    ( "$@" ) >"$work/out" 2>"$work/err" || rc=$?
-    [[ $rc == 1 && ! -s $work/out && -s $work/err ]] || fail "$mode $1 returned $rc"
-    if [[ -f $file ]]; then cmp "$file" "$work/saved"; fi
-    if compgen -G "$CONFIG_DIR/.scripts-allow.*" >/dev/null; then fail 'staging leak'; fi
-  }
-  cmd_scripts_allow_remove missing 2>"$work/err"
-  [[ ! -e $file && ! -e $file.lock ]] || fail 'seeded on absent removal'
-  ensure_dirs
-  printf '%s\n' '{"extra":7,"packages":{"Z":{},"z":{"note":3},"other":{"added":"old"}}}' >"$file"
-  script='{"preinstall":"a & b","postinstall":"echo \"hi\"\n","prepare":"end"}'
-  { edit_scripts_store add '@org/item' '1.2.3-beta+build' sha512-STUB "$script"; read -r v; } <<<stdin
-  [[ $v == stdin && $(stat -c %a "$file") == 600 ]]
-  edit_scripts_store add end 2.0.0 sha512-STUB '{}'
-  edit_scripts_store add z 1.0.0 sha512-SECOND '{}'
-  cmd_scripts_allow_remove Z 2>/dev/null
-  cmd_scripts_allow_remove ' OTHER ' 2>/dev/null
-  jq -e --argjson scripts "$script" '
-    .extra == 7 and (.packages|keys_unsorted) == ["z","@org/item","end"] and
-    .packages["@org/item"] == {version:"1.2.3-beta+build",ecosystem:"npm",sha:"sha512-STUB",added:"2026-03-01",scripts:$scripts} and
-    .packages.z == {version:"1.0.0",ecosystem:"npm",sha:"sha512-SECOND",added:"2026-03-01",scripts:{}}' "$file" >/dev/null
-  jq -Sc . "$file" >"$work/$mode.json"
-  printf -v script '%0160000d' 0
-  edit_scripts_store add huge 1.0.0 sha512-STUB "{\"install\":\"$script\"}"
-  jq -e '(.packages.huge.scripts.install|length)==160000' "$file" >/dev/null
-  for i in {1..8}; do
-    (if (( i % 2 )); then CORE_EXE="$layout/no-core"; fi
-     edit_scripts_store add "pkg$i" 1.0.0 sha512-STUB '{}') &
-    pids+=("$!")
-  done
-  cmd_scripts_allow_remove huge 2>/dev/null
-  for pid in "${pids[@]}"; do wait "$pid" || fail 'concurrent update'; done
-  jq -e '(.packages|length)==11 and .packages.huge==null' "$file" >/dev/null
+mkdir -p "${file%/*}"
+printf '%s\n' '{"extra":9007199254740993,"packages":{"Z":{},"z":{"note":3},"other":{"added":"old"}}}' >"$file"
+check 0 native scripts-allow remove Z
+check 0 "$shell" --no-init scripts-allow rm ' OTHER '
+[[ $(stat -c %a "$file") == 600 ]]
+grep -q '9007199254740993' "$file"
+jq -e '(.packages|keys_unsorted)==["z"] and .packages.z.note==3' "$file" >/dev/null
+jq -n '{packages:([range(8)|{key:("item"+tostring),value:{}}]|from_entries)}' >"$file"
+pids=()
+for i in {0..7}; do
+  if (( i % 2 )); then native scripts-allow rm "item$i" 2>/dev/null &
+  else "$shell" --no-init scripts-allow remove "item$i" 2>/dev/null & fi
+  pids+=("$!")
+done
+for pid in "${pids[@]}"; do wait "$pid" || fail 'concurrent update'; done
+jq -e '.packages=={}' "$file" >/dev/null
+for bad in '{' '{}' '{"packages":[]} ' '{"packages":{}} {}' '{"packages":{"pkg":"legacy"}}' '{"packages":{},"packages":{}}'; do
+  printf '%s\n' "$bad" >"$file"
   cp "$file" "$work/saved"
-  refuse edit_scripts_store add foo 1.2.3 '' '{}'
-  refuse edit_scripts_store add foo 1.x sha512-STUB '{}'
-  for v in '{' '[]' 'null' '{} {}' '{"postinstall":3}' '{"test":"ignored"}'; do
-    refuse edit_scripts_store add foo 1.2.3 sha512-STUB "$v"
-  done
-  for v in '{' '{}' '{"packages":[]} ' '{"packages":{}} {}' '{"packages":{"pkg":"legacy"}}'; do
-    printf '%s\n' "$v" >"$file"
-    cp "$file" "$work/saved"
-    refuse cmd_scripts_allow_remove pkg
-    refuse edit_scripts_store add foo 1.2.3 sha512-STUB '{}'
-  done
-  rm "$file"
-  mkfifo "$file"
-  refuse cmd_scripts_allow_remove pkg
-  rm "$file"
-  echo '{"packages":{"pkg":{}}}' >"$work/$mode.real"
-  ln -s "$work/$mode.real" "$file"
-  cmd_scripts_allow_remove pkg 2>/dev/null
-  [[ ! -L $file ]] && jq -e '.packages.pkg=={}' "$work/$mode.real" >/dev/null
-  echo "ok - $mode script snapshots, legacy removal, concurrent writers, invalid stores"
-  if [[ $mode == standalone ]]; then exit 0; fi
-  export REAL_CORE=$CORE_EXE FAULT
-  CORE_EXE="$work/skew"
-  cat >"$CORE_EXE" <<'STUB'
+  check 1 "$shell" --no-init scripts-allow remove pkg
+  check 1 native scripts-allow rm pkg
+  check 1 "$shell" --no-init scripts-allow rm "legacy!"
+  grep -q "cannot update scripts-allow" "$work/err"
+  cmp "$file" "$work/saved"
+done
+rm "$file"
+mkfifo "$file"
+check 1 "$shell" --no-init scripts-allow remove pkg
+rm "$file"
+echo '{"packages":{"pkg":{}}}' >"$work/real"
+ln -s "$work/real" "$file"
+check 0 native scripts-allow remove pkg
+[[ ! -L $file ]]
+jq -e '.packages.pkg=={}' "$work/real" >/dev/null
+cp "$work/real" "$file"
+rm "$file.lock"
+ln -s "$work/real" "$file.lock"
+check 1 native scripts-allow remove pkg
+cmp "$work/real" "$file"
+rm "$file.lock"
+echo 'ok - legacy keys, mixed writers, invalid stores, FIFOs and links'
+
+mv "$core" "$core.real"
+check 100 "$shell" --no-init scripts-allow remove pkg
+grep -q 'install.sh' "$work/err"
+cat >"$core" <<'STUB'
 #!/usr/bin/env bash
-case $FAULT in
-  tamper) echo '{"install":"different"}' >"$3/scripts" ;;
-esac
-"$REAL_CORE" "$@" >"$3/frame" || exit 3
-case $FAULT in
+dir=${0%/*}
+[[ $1 == run-change ]] || exec "$0.real" "$@"
+echo call >>"$dir/calls"
+case $(cat "$dir/fault") in
   silent) exit 0 ;;
-  short) printf '%s\0' scripts-allow add end; exit 0 ;;
-  wrong) printf '%s\0' scripts-allow add different end; exit 0 ;;
+  failed) exit 3 ;;
+  short) printf '%s\0' run-change/1 "$2"; exit 0 ;;
+  late) "$0.real" "$@"; exit 3 ;;
+  wrong) set -- "$1" block "$3" ;;
+  op) set -- "$1" "$2" list ;;
+  code) printf '%s\0' run-change/1 "$2" "$3" 4 end; exit 0 ;;
   extra) printf '%s\0' extra ;;
-  unrelated) echo '{"packages":{"other":{}}}' >"$3/candidate" ;;
-  link) rm "$3/candidate"; ln -s store "$3/candidate" ;;
 esac
-cat "$3/frame"
-if [[ $FAULT == late ]]; then exit 3; fi
+printf '%s\0' run-change/1 "$2" "$3" 0 end
 STUB
-  chmod +x "$CORE_EXE"
-  echo '{"packages":{"pkg":{}}}' >"$file"
-  cp "$file" "$work/saved"
-  for FAULT in silent short wrong extra unrelated link late; do
-    refuse edit_scripts_store add pkg 1.0.0 sha512-STUB '{}'
-    refuse cmd_scripts_allow_remove pkg
-  done
-  FAULT=tamper
-  refuse edit_scripts_store add pkg 1.0.0 sha512-STUB '{}'
-  echo 'ok - broken frames, changed scripts and unrelated edits refused'
-)
-exercise built
-exercise standalone
-cmp "$work/built.json" "$work/standalone.json"
+chmod +x "$core"
+for fault in silent failed short wrong op extra code late; do
+  echo "$fault" >"$layout/fault"
+  : >"$layout/calls"
+  check 100 "$shell" --no-init scripts-allow rm pkg
+  grep -q 'unconfirmed' "$work/err"
+  [[ $(wc -l <"$layout/calls") == 1 ]] || fail 'retried an uncertain write'
+  if [[ $fault == late ]]; then jq -e '.packages=={}' "$file" >/dev/null
+  else cmp "$work/real" "$file"; fi
+done
+echo 'ok - absent writer, broken receipts and late failure after commit never retry'

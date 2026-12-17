@@ -479,7 +479,17 @@ case_operator_terminal_helpers_match_between_gates() {
   done
   # Capturing stdout must never suppress a trust question. Check that the
   # handlers actually use the shared predicate and terminal I/O helpers.
-  for fn in cmd_scripts_allow_add cmd_host_allow_update; do
+  # Script review moved to the shared native writer, including the direct CLI.
+  safe_def="$(sed -n '/^cmd_scripts_allow_add() {$/,/^}$/p' "$ROOT/bin/safe-run")"
+  local scripts_core
+  scripts_core="$(sed -n '/^func changeScripts(/,/^}/p' "$ROOT/cmd/safe-core/run_scripts_change.go")"
+  if [[ $safe_def != *safe_gate_operator_terminal* || $safe_def != *'run_grant_change scripts-allow add'* ||
+        $scripts_core != *'operatorTerminal(stdin, os.Getenv)'* || $scripts_core != *'os.OpenFile("/dev/tty"'* ||
+        $scripts_core != *'io.MultiWriter(tty, stderr)'* || $scripts_core != *'reviewScripts(r, args, tty, display,'* ]]; then
+    fail "$FUNCNAME (scripts-allow add must verify the terminal and show the review there)"
+    return
+  fi
+  for fn in cmd_host_allow_update; do
     safe_def="$(sed -n "/^${fn}() {$/,/^}$/p" "$ROOT/bin/safe-run")"
     if [[ $safe_def != *safe_gate_operator_terminal* || $safe_def == *is_tty* ||
           $safe_def != *safe_gate_mirror_stderr* || $safe_def != *safe_gate_tty_printf* ||

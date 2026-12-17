@@ -18,18 +18,20 @@ func ProjectList(store projectlane.OneShotStore) (string, error) {
 	var b strings.Builder
 	widths := []int{60, 26}
 	tableRow(&b, widths, "PROJECT", "ADDED", "STATE")
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
 	for _, row := range rows {
-		buf.Reset()
-		if err := enc.Encode(row.Path); err != nil {
-			return "", err
-		}
-		path := jqJSON.Replace(strings.TrimSuffix(buf.String(), "\n"))
+		path := ProjectPath(row.Path)
 		// Keep even a damaged timestamp in its own cell, out of the NUL framing.
 		added := strings.ReplaceAll(tsv.Replace(row.Added), "\x00", "\\u0000")
 		tableRow(&b, widths, tsv.Replace(path), added, row.State)
 	}
 	return b.String(), nil
+}
+
+// ProjectPath quotes paths identically in the list, commit notice and audit log.
+func ProjectPath(path string) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(path)
+	return jqJSON.Replace(strings.TrimSuffix(buf.String(), "\n"))
 }

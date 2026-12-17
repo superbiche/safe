@@ -2003,7 +2003,7 @@ unknown_preflight_audit() {
   esac
 }
 
-# Grant-lane preflight (host-allow add/update, scripts-allow add). A grant
+# Grant-lane preflight (host-allow add/update). A grant
 # escalates a package to a host-execution / scripts-execution trust tier, so
 # re-audit it host-side first. WARN or BLOCK requires an explicit interactive
 # confirmation to proceed. Audit-infrastructure breakage never blocks a
@@ -2593,9 +2593,9 @@ bind_trust_options() {
         from=$1; shift ;;
       host-allow:follow:--dry-run|private-registry:follow:--dry-run|host-allow:import:--dry-run) dry_run=1 ;;
       host-allow:add:--accept-block) accept_block=1 ;;
-      host-allow:add:--ecosystem=*|scripts-allow:add:--ecosystem=*)
+      host-allow:add:--ecosystem=*)
         role=--ecosystem=; ecosystem=${word#--ecosystem=} ;;
-      host-allow:add:--ecosystem|scripts-allow:add:--ecosystem|private-registry:add:--ecosystem|\
+      host-allow:add:--ecosystem|private-registry:add:--ecosystem|\
       private-registry:add:--origin|private-registry:add:--owner|private-registry:add:--namespace)
         if (( $# == 0 )); then problem="$word requires a value"; break; fi
         case "$word" in
@@ -4821,193 +4821,49 @@ cmd_host_allow_review() {
 # an audit GO does not read script contents, so machines never self-grant.
 # ---------------------------------------------------------------------------
 
-scripts_allow_fetch_scripts() {
-  # Prints the lifecycle-relevant scripts of one exact npm identity as a
-  # JSON object (may be empty). Fails when the registry document cannot be
-  # fetched — the caller decides whether a blind grant is acceptable.
-  local pkg="$1" version="$2"
-  local body
-  body=$(curl -fsSL --max-time 10 "https://registry.npmjs.org/${pkg}/${version}" 2>/dev/null) || return 1
-  printf '%s' "$body" | jq -c '(.scripts // {})
-    | with_entries(select(.key | IN("preinstall","install","postinstall","prepare")))' 2>/dev/null
+# Startup and option routing have already run. Keep stdin for the core's
+# terminal check. A lost receipt may follow a commit. Never retry a write.
+run_grant_change() {
+  local family=$1 verb=$2 context=non-tty
+  local -a reply=()
+  shift 2
+  if [[ ! -f $CORE_EXE || ! -x $CORE_EXE ]]; then
+    err "BLOCKED — $family changes require safe-core; rerun install.sh or run in the checkout: go build -o bin/safe-core ./cmd/safe-core"
+    exit 100
+  fi
+  if is_tty; then context=interactive; fi
+  mapfile -d '' -t reply < <(
+    local rc=0
+    "$CORE_EXE" run-change "$family" "$verb" "$context" "${SAFE_RUN_PREFLIGHT_TIMEOUT:-90}" "$@" || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  if [[ ${#reply[@]} == 6 && ${reply[0]} == run-change/1 && ${reply[1]} == "$family" &&
+        ${reply[2]} == "$verb" && ${reply[4]} == end && ${reply[5]} == rc=0 ]]; then
+    case ${reply[3]} in
+      0|1|102) return "${reply[3]}" ;;
+      4) [[ $family != one-shot-project ]] || return 4 ;;
+    esac
+  fi
+  err "BLOCKED — $family change unconfirmed; inspect the store before retrying and rerun install.sh"
+  exit 100
 }
 
 cmd_scripts_allow_add() {
-  local spec="${1:-}"
-  shift || true
-  [[ -z "$spec" ]] && trust_usage scripts-allow:add
+  # Keep the operator hint even in a checkout with no sibling. Go independently
+  # checks the terminal before parsing options, probing or accepting an answer.
   safe_gate_operator_terminal || {
     err "BLOCKED: scripts-allow add requires an interactive operator terminal"
-    err "  ask the operator to run: safe run scripts-allow add ${spec}"
+    err "  ask the operator to run: safe run scripts-allow add $1"
     err "  agent contract: safe explain"
     exit 102
   }
-  safe_gate_mirror_stderr
-  local ecosystem="npm"
-  bind_trust_options scripts-allow:add "$@"
-  [[ "$ecosystem" == "npm" ]] || die "scripts-allow supports only --ecosystem npm (npm 12 allow-scripts)"
-  parse_package "$spec"
-  # Exact identity only: the grant authorizes the scripts the operator saw,
-  # which exist at exactly one version. Never names, ranges, or tags.
-  [[ "$PKG_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]] || \
-    die "scripts-allow requires an exact version (got '${PKG_VERSION}'); never names, ranges, or tags"
-  PKG_NAME=$(normalize_and_validate_package_or_die "$PKG_NAME" "npm" "$spec")
-
-  host_allow_preflight_audit "$PKG_NAME" "$PKG_VERSION" "$ecosystem" "grant scripts for"
-
-  # The review step: show the operator what would be authorized. A grant is
-  # a statement that these scripts were seen.
-  local scripts_json
-  if scripts_json=$(scripts_allow_fetch_scripts "$PKG_NAME" "$PKG_VERSION") && [[ -n "$scripts_json" ]]; then
-    if [[ "$scripts_json" == "{}" ]]; then
-      warn "${PKG_NAME}@${PKG_VERSION} declares no install-time lifecycle scripts at the registry"
-      warn "  (a grant is harmless but only transitive-dependency scripts could ever match it)"
-    else
-      printf '\ninstall-time lifecycle scripts of %s@%s:\n' "$PKG_NAME" "$PKG_VERSION" >&2
-      jq -r 'to_entries[] | "  \(.key): \(.value)"' <<<"$scripts_json" >&2
-      printf '\n' >&2
-    fi
-  else
-    # A grant is a statement that the scripts were seen: no scripts, no
-    # grant. Sight-unseen authorization is never an option here.
-    die "could not fetch the script list for ${PKG_NAME}@${PKG_VERSION} — refusing a sight-unseen grant; retry when registry.npmjs.org is reachable"
-  fi
-  safe_gate_tty_printf 'Authorize these install scripts to run on the host? [y/N] '
-  local answer
-  read -r answer </dev/tty || die "scripts-allow add cancelled"
-  [[ "$answer" == "y" || "$answer" == "Y" ]] || die "scripts-allow add cancelled"
-
-  local sha=""
-  sha=$(registry_integrity_npm "$PKG_NAME" "$PKG_VERSION") || true
-  [[ -z "$sha" ]] && die "could not fetch registry integrity for ${PKG_NAME}@${PKG_VERSION} — refusing a grant not bound to the reviewed artifact"
-
-  edit_scripts_store add "$PKG_NAME" "$PKG_VERSION" "$sha" "$scripts_json" || return $?
-  info "granted install scripts for ${PKG_NAME}@${PKG_VERSION}"
-  info "runs via: npm i -g ${PKG_NAME}@${PKG_VERSION} in a gated shell (npm >= 12; strict allow-scripts)"
+  run_grant_change scripts-allow add "$@"
 }
 
-cmd_scripts_allow_remove() {
-  local pkg="${1:-}"
-  [[ -z "$pkg" ]] && trust_usage scripts-allow:remove
-  edit_scripts_store remove "$pkg"
-}
-
-# Check the complete edit against the shell's original review. In a checkout
-# without a compiled sibling, the same expression produces the candidate.
-scripts_store_json() {
-  local dir=$1 op=$2 key=$3 version=$4 sha=$5 day=$6 proposal=$7
-  jq -s --arg op "$op" --arg p "$key" --arg v "$version" --arg s "$sha" --arg d "$day" \
-    --slurpfile scripts "$dir/scripts" --slurpfile proposal "$proposal" --arg source "$proposal" '
-    if length != 1 or (.[0].packages|type) != "object" or
-       any(.[0].packages[]; type != "object") then error("invalid store") else .[0] end
-    | if $op == "remove" then del(.packages[$p])
-      elif ($scripts|length) != 1 or ($scripts[0]|type) != "object" or
-           any($scripts[0]|to_entries[]; (.key|IN("preinstall","install","postinstall","prepare")|not)
-               or (.value|type) != "string") then error("invalid scripts")
-      else .packages[$p] = {version:$v,sha:$s,ecosystem:"npm",added:$d,scripts:$scripts[0]}
-      end
-    | if $source == "/dev/null" then .
-      elif $proposal != [.] or ($proposal[0].packages|keys_unsorted) != (.packages|keys_unsorted)
-      then error("wrong edit") else empty end
-  ' "$dir/store"
-}
-
-# Hold the lock only after the terminal check, review and registry lookups.
-# Resolve legacy keys from that locked snapshot, never from an earlier read.
-edit_scripts_store() (
-  local op=$1 name=$2 version=${3-} sha=${4-} scripts=${5-}
-  local file=$SCRIPTS_ALLOW_FILE dir lock_fd day="" key=$2
-  local problem="cannot update scripts-allow; check $file and retry with matching safe-run and safe-core"
-  local -a words=("$name") reply=()
-  if [[ $op == remove && ! -e $file && ! -L $file ]]; then
-    info "scripts-allow is empty; nothing to remove"
-    return 0
-  fi
-  umask 077
-  [[ -f $file && ! -L $file.lock && ( ! -e $file.lock || -f $file.lock ) ]] || die "$problem"
-  exec {lock_fd}>>"$file.lock" || die "$problem"
-  flock -x -w 10 "$lock_fd" || die "cannot lock $file; retry"
-  dir=$(mktemp -d "$CONFIG_DIR/.scripts-allow.XXXXXXXX") || die "$problem"
-  trap 'rm -rf -- "$dir"' EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  [[ -f $file ]] && cat -- "$file" >"$dir/store" || die "$problem"
-  case $op in
-    add)
-      [[ -n $name && -n $sha && $version =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]] || die "$problem"
-      day=$(date -I) || die "$problem"
-      words+=("$version" "$sha" "$day")
-      ;;
-    remove)
-      if ! jq -e --arg p "$name" '.packages[$p]' "$dir/store" >/dev/null 2>&1; then
-        key=$(normalize_block_package_name_or_die "$name") || return 1
-      fi
-      ;;
-    *) die "$problem" ;;
-  esac
-  printf '%s' "$scripts" >"$dir/scripts" || die "$problem"
-  if [[ -x $CORE_EXE ]]; then
-    mapfile -d '' -t reply < <(
-      set -o pipefail
-      local rc=0
-      printf '%s\0' "${words[@]}" end | "$CORE_EXE" run-scripts-allow "$op" "$dir" 2>/dev/null || rc=$?
-      printf 'rc=%s\0' "$rc"
-    )
-    [[ ${#reply[@]} == 5 && ${reply[0]} == scripts-allow && ${reply[1]} == "$op" &&
-      ${reply[2]} == "$key" && ${reply[3]} == end && ${reply[4]} == rc=0 &&
-      -f $dir/store && ! -L $dir/store && -f $dir/candidate && ! -L $dir/candidate && -f $dir/scripts && ! -L $dir/scripts ]] || die "$problem"
-    printf '%s' "$scripts" | cmp -s -- - "$dir/scripts" || die "$problem"
-    scripts_store_json "$dir" "$op" "$key" "$version" "$sha" "$day" "$dir/candidate" >/dev/null 2>&1 || die "$problem"
-  else
-    scripts_store_json "$dir" "$op" "$key" "$version" "$sha" "$day" /dev/null >"$dir/candidate" 2>/dev/null || die "$problem"
-  fi
-  [[ -s $dir/candidate && -f $file ]] && cmp -s -- "$dir/store" "$file" || die "$problem"
-  mv -fT -- "$dir/candidate" "$file" || die "$problem"
-  if [[ $op == remove ]]; then info "removed scripts grant for $key"; fi
-)
-
+cmd_scripts_allow_remove() { run_grant_change scripts-allow remove "$1"; }
 cmd_scripts_allow_list() { run_native_report scripts-allow; }
-
-# ---------------------------------------------------------------------------
-# Subcommands: one-shot-project
-# The operator's standing decision that the npm project lane is OFF for a project: its npm commands take today's gate (the one-shot
-# route), whose closure judgement is its own. The store, its one reader and its one writer live in `safe-core one-shot-store`:
-# `add` and `remove` check the operator's terminal THEMSELVES (stdin a terminal, no agent marker: 102 otherwise, before the store
-# is touched), resolve, show, ask and commit in ONE invocation; this subcommand only delegates, reports and writes the audit log
-# once the core has reported the commit. `list` is read-only and creates nothing. No generic initialisation runs for it.
-# ---------------------------------------------------------------------------
-one_shot_core() {
-  local dir
-  dir="$(cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P)" || dir=""
-  [[ -n "$dir" && -x "$dir/safe-core" ]] || die "safe-core is not installed beside safe-run: rerun install.sh"
-  printf '%s/safe-core' "$dir"
-}
-
 cmd_one_shot_project_list() { run_native_report one-shot-project; }
-
-cmd_one_shot_project_change() {
-  local verb="$1" core out rc=0 path event
-  shift
-  core="$(one_shot_core)"
-  # the core asks (on the operator's terminal) and commits; its standard output is the committed change
-  out="$("$core" one-shot-store "$verb" -- "$@")" || rc=$?
-  case "$rc" in
-    0|4) ;;
-    102) exit 102 ;;
-    *) err "the change was NOT recorded"; exit 1 ;;
-  esac
-  event="ONE_SHOT_PROJECT_ADD"; [[ "$verb" == add ]] || event="ONE_SHOT_PROJECT_REMOVE"
-  while IFS= read -r path; do
-    [[ -n "$path" ]] || continue
-    if [[ "$verb" == add ]]; then info "project put on the one-shot route: $path"; else info "project taken off the one-shot route: $path"; fi
-    audit_log "one-shot-project" "$path" "$event" "$(context_label)" "" 2>/dev/null \
-      || warn "the audit log could not be written for $path (the change stands: it is committed in the store)"
-  done < <(jq -r 'if (.[0] | type) == "object" then .[].path else .[] end | tojson' <<<"$out")
-  if (( rc == 4 )); then
-    warn "the change is committed and visible, but its durability is uncertain (the directory sync failed)"
-    exit 4
-  fi
-}
+cmd_one_shot_project_change() { run_grant_change one-shot-project "$@"; }
 
 # ---------------------------------------------------------------------------
 # Subcommands: block
