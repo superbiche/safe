@@ -67,11 +67,12 @@ case "$url" in
   *registry.npmjs.org/drift-pkg/9.9.9)    printf '{"version":"9.9.9","dist":{"integrity":"sha512-REGISTRY"}}\n' ;;
   *registry.npmjs.org/conflict-pkg/2.0.0) printf '{"version":"2.0.0","dist":{"integrity":"sha512-TWO"}}\n' ;;
   *registry.npmjs.org/range-pkg/1.x)      printf '{"version":"1.9.9","dist":{"integrity":"sha512-RANGE"}}\n' ;;
-  *pypi.org/pypi/epoch-pkg/1!2.0/json)    printf '{"info":{"version":"1!2.0"},"urls":[{"digests":{"sha256":"DEADBEEF"}}]}\n' ;;
+  *pypi.org/pypi/epoch-pkg/1!2.0/json)    printf '{"info":{"name":"epoch-pkg","version":"1!2.0"},"urls":[{"digests":{"sha256":"DEADBEEF"}}]}\n' ;;
   *) exit 22 ;;
 esac
 SH
 chmod +x "$tmp/bin/curl"
+safe_test_host_update_runner "$tmp"
 
 # A machine-1 export document (as `export` would emit it).
 cat > "$tmp/export.json" <<'JSON'
@@ -229,7 +230,7 @@ JSON
 
   # update (TTY, registry re-verified) -> op=update; the update prompts
   # [y/N], so the pty needs the answer piped in.
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$SAFE_RUN' host-allow update epoch-pkg@1!2.0"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow update epoch-pkg@1!2.0"
   out=$(printf 'y\n' | pty_run "$cmd" 2>&1) || fail "TTY update failed: $out"
   grep -q 'HOST_ALLOW_WRITE.*op=update' "$audit_log_file" ||
     fail "the update write did not log HOST_ALLOW_WRITE op=update"

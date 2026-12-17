@@ -47,8 +47,8 @@ probes. In a source checkout,
 run `go build -o bin/safe-core ./cmd/safe-core` from the repository root.
 For an installed copy, rerun `install.sh`.
 
-Changes to `scripts-allow` and `one-shot-project` also require a matching
-sibling. The same operations are available through `safe-core run`. Both
+Changes to `scripts-allow` and `one-shot-project`, as well as
+`host-allow update`, also require a matching sibling. The same operations are available through `safe-core run`. Both
 entries check for an operator terminal in the writer itself when a decision
 requires one. If the shell reports an unconfirmed change (exit 100), inspect
 the corresponding list before retrying. Publication may have completed.
@@ -257,8 +257,21 @@ safe run host-allow remove pnpm
 
 `host-allow add` and `host-allow update` are operator-only trust escalations: they require an interactive terminal and refuse in non-TTY shells with exit 102, so a cooperative agent can suggest the command verbatim but not execute it. (The TTY check is a cooperative-agent boundary, not proof of operator presence — a process that allocates a pseudo-terminal can satisfy it; see the residual-risk note in `install-wrappers.md`.) Grants carry no reason field (removed 2026-10-13: the operator owes no justification to themselves; attribution is the append-only audit log). Each exact version is verified against its public registry before the trust-store writer runs; unknown or unreachable versions fail closed.
 
-The update question still appears on the operator terminal when a parent
-captures stdout or stderr. After review, local `add`, `update` and `remove`
+`safe-core run [--no-init] host-allow update <pkg>@<version>` and
+`safe run host-allow update` use the same Go writer. It asks on the operator
+terminal even when a parent captures stdout or stderr. An adverse or
+ambiguous WARN or a BLOCK requires a second confirmation. A confirmed
+infrastructure-only WARN is reported as a missing signal.
+
+The writer checks private registry policy before the audit, before the
+registry lookup and again under the lock. If the name is private or the
+policy cannot be read, check the registry and signer settings before
+retrying. The npm or PyPI response must identify the same package and
+exact version as the requested update. PyPI names use normalized spelling.
+The new local pin carries no earlier advisory override or followed origin.
+The signed follow ledger stays unchanged.
+
+After review, local `add`, `update` and `remove`
 use the same ten-second writer lock as import and follow. An update stops
 if the reviewed entry changed or disappeared before the lock was acquired.
 Check the current pin and retry. A change to another entry is preserved.
@@ -435,9 +448,9 @@ followers hold the previous grants until `safe run host-allow export --sign`
 runs. Set `follow.auto_export` to `false` to keep the export manual. A host
 without its own export never starts publishing one.
 
-After native revocation, the local writer releases the lock before asking
-the sibling `safe-run` to sign. A standalone binary can revoke without that
-sibling. On a signing origin, install the matching runner and run
+After a native update or revocation, the local writer releases the lock before asking
+the sibling `safe-run` to sign. A standalone binary can update or revoke
+without that sibling. On a signing origin, install the matching runner and run
 `safe run host-allow export --sign` if automatic publication failed.
 
 `import` is *"review this set and apply"*, never *"trust another machine"*:

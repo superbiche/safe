@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe run host-allow update` and `safe-core run host-allow update` now share a Go writer. It checks private registry policy before each public lookup and again under the writer lock. The registry must return the requested package and exact version in one document. An ambiguous WARN needs explicit confirmation. A changed or removed pin stops the update.
+
 - `safe-core run host-allow remove <pkg>` and `rm` revoke a local host pin. `safe run` uses the same Go writer. Revocation keeps the signed follow ledger intact and refreshes the review digest without re-auditing. The digest now explains that removal needs no terminal. Audit appends preserve recorded paths containing a symlink followed by `..`.
 
 - `safe run` and `safe-core run` share the Go writers for `scripts-allow` and `one-shot-project`. A script grant binds the displayed hooks and integrity to one npm version document. The writer refuses conflicting responses and checks private registry policy before public lookups and publication. Invalid signer settings stop the grant. A missing or ambiguous WARN cause list requires confirmation at the terminal.

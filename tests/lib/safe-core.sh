@@ -179,6 +179,31 @@ safe_test_layout() {
   printf '%s\n' "$dir"
 }
 
+# Run the existing host update fixtures with the native client's absolute
+# curl path bound to the fixture. Restore the suite uid for the GPG agent.
+# A missing mount must stop the test before any command can reach a registry.
+safe_test_host_update_runner() {
+  local dir=$1
+  [[ $dir == "$SAFE_TEST_ROOT"/* && -x $dir/bin/curl && -x $dir/layout.front/safe-run ]] || return 1
+  cat >"$dir/update" <<'RUN'
+#!/usr/bin/env bash
+set -eu
+dir=${0%/*}
+exec /usr/bin/unshare -r -m /usr/bin/bash -ec '
+  dir=$1 uid=$2 gid=$3
+  shift 3
+  /usr/bin/mount --bind "$dir/bin/curl" /usr/bin/curl
+  /usr/bin/mount --bind "$dir/audit-update" "$dir/layout/safe-audit"
+  exec /usr/bin/unshare -U --map-user="$uid" --map-group="$gid" "$dir/layout.front/safe-run" "$@"
+' _ "$dir" "$(id -u)" "$(id -g)" "$@"
+RUN
+  cat >"$dir/audit-update" <<'AUDIT'
+#!/usr/bin/env bash
+printf '%s\n' '{"verdict":"GO","warn_causes":[]}'
+AUDIT
+  chmod +x "$dir/update" "$dir/audit-update"
+}
+
 # safe_test_deny_network <installed-bin-dir> <deny-dir>
 # For a suite that installs safe for real (install.sh into an isolated home) and runs the gate: the programs look for `curl` only in their own PATH, so a stub on the
 # caller's PATH never reaches the auditor. The installed copies get <deny-dir> in front of /usr/bin:/bin (the suite's own copies, after the production PATH was checked):

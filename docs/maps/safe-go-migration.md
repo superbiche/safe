@@ -24,6 +24,7 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- `safe-core run host-allow update` handles operator review, sibling audit, registry verification and publication. The shell uses the same writer through `run-change`.
 - `safe-core run host-allow remove` and `safe run host-allow rm` share a Go writer. It serializes revocation with follow, keeps the signed generation and updates the audit log and digest under the same lock.
 
 - `safe run` and `safe-core run` now share the Go writers for script grants and standing project decisions. The writer checks the operator terminal for additions and for project removal. Bash checks the `run-change` receipt and never retries a write. Go appends project audit records only after commit.
@@ -47,7 +48,7 @@ time filters in Go and retains GNU date for extended calendar syntax.
 projects using `internal/runcli`, the roots record and the same Go readers
 as `safe run`. The one-shot table no longer needs a jq pipeline. The shell
 checks the complete reply before printing it. The JSON interface for
-`one-shot-store list` remains available. The native entry cannot execute packages or add or update host grants.
+`one-shot-store list` remains available. The native entry cannot execute packages or add new host grants.
 
 `safe-core explain` renders the embedded `docs/contract/agent-contract.json`
 as text or JSON with no external commands or sibling files. The dispatcher
@@ -181,18 +182,21 @@ sibling even in a checkout. Without it, the runner exits 100 before
 initialization or probes and prints the build command. Older `run-history`
 report commands remain available during upgrades.
 
-For revocation, `run-change host-allow remove` returns a receipt before
-Bash attempts automatic export. An unconfirmed write is never retried.
-A checkout without a core retains emergency removal through jq. The
-native command delegates signing to the sibling runner after unlocking.
+For updates and revocations, `run-change host-allow` returns a receipt
+before Bash attempts automatic export. An unconfirmed write is never
+retried. A checkout without a core retains emergency removal through jq.
+The native command delegates signing to the sibling runner after unlocking.
+Updates compare the reviewed row with the locked snapshot. Go checks private
+registry policy before the audit, before fetching npm or PyPI metadata and
+again under the lock. The update replaces only the selected pin and leaves
+the signed follow ledger unchanged.
 
-`safe-core run-host-allow` prepares adds, updates and manual imports using
-the ordered package store in `internal/runstore`. It still accepts removal
-proposals from older runners. For grants, Bash owns operator review,
-registry checks, the shared host lock, independent verification of the
-edit, publication, audit events and automatic export.
-Updates compare the reviewed row with the locked snapshot. Manual imports
-also bind absence explicitly and allow replacement only for a matching
+`safe-core run-host-allow` prepares adds and manual imports using the ordered
+package store in `internal/runstore`. It still accepts update and removal
+proposals from older runners. For adds and imports, Bash owns operator
+review, registry checks, the shared host lock, independent verification
+of the edit, publication, audit events and automatic export. Manual imports
+bind absence explicitly and allow replacement only for a matching
 version and ecosystem with a reviewed advisory override.
 
 `safe-core run-host-export` builds the portable v1 document from one

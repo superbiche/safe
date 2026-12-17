@@ -40,7 +40,7 @@ func changeScripts(r roots.Roots, verb string, args []string, stdin io.Reader, s
 	return reviewScripts(r, args, tty, display, timeout, runprobe.GrantAudit, runprobe.ScriptDocument)
 }
 
-func publicScripts(config, name string) bool {
+func publicGrant(config, ecosystem, name string) bool {
 	// Don't clean a symlink/.. component of the recorded root.
 	policy, state := config+"/private-registries.json", config+"/private-follow-state.json"
 	for _, path := range []string{policy, state} {
@@ -67,7 +67,7 @@ func publicScripts(config, name string) bool {
 		return false
 	}
 	signers, err := cfg.FollowSigners()
-	return err == nil && privtrust.Build(local, followed, signers).Match("npm", name).Lane == "none"
+	return err == nil && privtrust.Build(local, followed, signers).Match(ecosystem, name).Lane == "none"
 }
 
 func reviewScripts(r roots.Roots, args []string, tty io.Reader, display io.Writer, timeout time.Duration,
@@ -114,11 +114,11 @@ func reviewScripts(r roots.Roots, args []string, tty io.Reader, display io.Write
 	config := r.Config + "/run"
 	spec = name + "@" + version
 	const private = " is private or could not be checked against private-registry trust; not granted"
-	if !publicScripts(config, name) {
+	if !publicGrant(config, "npm", name) {
 		return fail(name + private)
 	}
 	status, code := audit(r, spec, timeout)
-	warning, ask := scriptPreflight(spec, status, code)
+	warning, ask := grantPreflight("grant scripts for", "npm", spec, status, code)
 	if warning != "" && !say(warning) {
 		return 102
 	}
@@ -126,7 +126,7 @@ func reviewScripts(r roots.Roots, args []string, tty io.Reader, display io.Write
 		return fail("aborted")
 	}
 	// The audit and extra confirmation may have outlasted a policy change.
-	if !publicScripts(config, name) {
+	if !publicGrant(config, "npm", name) {
 		return fail(name + private)
 	}
 	raw, err := fetch(r, name, version)
@@ -149,17 +149,16 @@ func reviewScripts(r roots.Roots, args []string, tty io.Reader, display io.Write
 	if !confirm(preview + "Authorize these install scripts to run on the host? [y/N] ") {
 		return fail("scripts-allow add cancelled")
 	}
-	if !publicScripts(config, name) {
+	if !publicGrant(config, "npm", name) {
 		return fail(name + private)
 	}
 	return writeScripts(config+"/scripts-allow.json", name, grant, display)
 }
 
-func scriptPreflight(spec, status string, code int) (string, bool) {
-	const action = "grant scripts for"
+func grantPreflight(action, ecosystem, spec, status string, code int) (string, bool) {
 	switch {
 	case code == 20:
-		return runWarning + "safe audit reported BLOCK for " + spec + " before " + action + "\n" + runWarning + "  inspect: safe audit package-audit " + spec + " --ecosystem npm\n", true
+		return runWarning + "safe audit reported BLOCK for " + spec + " before " + action + "\n" + runWarning + "  inspect: safe audit package-audit " + spec + " --ecosystem " + ecosystem + "\n", true
 	case code == 10 && status == "keep":
 		return runWarning + "safe audit flagged " + spec + " for review before " + action + "\n", true
 	case code == 10 && status == "inconclusive":
