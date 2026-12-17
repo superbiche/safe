@@ -83,6 +83,14 @@ The dispatcher checks both answers with the standalone awk filters. It
 keeps Git access, ancestry checks, the byte split, GPG verification and
 installation of the verified archive.
 
+`safe-core release-state record` projects the selected checkout and the
+ordered installer arguments from one local snapshot. `union` calculates
+the installer component union. `compose` prepares the last-pass JSON and
+`report` calculates the status line and doctor warning at one supplied
+instant. Bash retains the checkout override, independent checks, atomic
+rename and the original status object for doctor. Release signer loading
+uses `run-config signers` with the same jq filter as the runner.
+
 `run-history follow` consumes one outcome per input file, computes the
 summary and returns the command status. Bash checks both against the same
 outcomes and uses its calculation directly in a standalone checkout.

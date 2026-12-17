@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `safe release follow` now reads the checkout and replay flags from one snapshot in Go. The installer checks the cumulative component selection with the new core. The release follower uses the same primary fingerprint reader as signed statement follow.
+- Go prepares the last-pass record and reports its age and warnings. Failed status writes warn without changing the release verdict. Non-regular destinations and symlinks are refused. `safe doctor --json` can include large status records without passing them through argv.
+
 - `safe release follow` now selects stable tags and reads annotated tag metadata in Go. Large version numbers keep their numeric order. A failed Git listing refuses the update instead of reporting that nothing is newer. The commit used for ancestry and installation must match the target in the signed tag object.
 
 - The installed followers and `follow-signer` now parse GPG key listings and signature status in Go. They reject ambiguous records, including a subkey fingerprint in place of a missing primary or a second truncated `VALIDSIG`. GPG still verifies signatures and the same primary pins are required.

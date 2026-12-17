@@ -215,8 +215,12 @@ component flags from successful `install.sh` invocations:
 ```
 
 Do not synchronize this file or replace it with a symlink. `safe release follow`
-refuses a missing or malformed record unless an explicit `--checkout` repair
-path is supplied. The record does not pin trust; release trust remains solely
+reads the checkout and flags from one snapshot. An explicit `--checkout`
+supplies the directory and uses `--all` if the record is absent. An existing
+record still needs a nonempty array of supported flags. An override may
+repair a missing or invalid checkout field. The reader accepts a legacy
+record without a schema and rejects an unknown schema. The recorded path
+must be absolute and contain no NUL, CR or LF. Release trust remains solely
 in the TTY-managed `follow.signers` list. `--no-wrappers` keeps wrappers out of
 the recorded union when none were previously installed; it does not remove
 wrappers already present in that union.
