@@ -65,6 +65,7 @@ case $(cat fault) in
   drop) reply[2]=rest ;;
   hide) reply[2]=flag ;;
   local) reply[2]=local ;;
+  package) reply[2]=package ;;
   consume) reply[2]=option; reply[4]=value ;;
   unpin) reply[4]=flag ;;
   expose) reply[2]=flag; reply[4]=local; reply[6]=rest ;;
@@ -79,6 +80,10 @@ for fault in silent late short extra header mode unrelated drop hide local; do
   invoke 100 '' cargo install crate@1.2.3
   [[ $(wc -l <err) == 1 ]] && grep -Fq 'install.sh' err || fail "$fault recovery"
 done
+echo package >fault
+invoke 100 '' go run cmd
+invoke 100 '' go run ./cmd@v1
+invoke 100 '' go install ./cmd
 echo consume >fault
 invoke 100 '' go run -race example.org/tool@v1
 invoke 100 '' go install -v example.org/tool@v1

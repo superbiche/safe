@@ -13072,16 +13072,17 @@ safe_gate_target_roles() {
           [[ $mode == cargo-install && ( $word == --version || $word == --vers ) ]] || return 1
           next=version ;;
         version-inline) [[ $mode == cargo-install && ( $word == --version=* || $word == --vers=* ) ]] || return 1 ;;
-        package)
+        package|local)
           [[ $word != -* ]] || return 1
-          if [[ $mode == go-run ]]; then next=rest; fi ;;
-        local)
+          local expected=package
           case $mode in
-            go-install) [[ $word == . || $word == ./* || $word == ../* || $word == /* ]] || return 1 ;;
-            go-run) [[ $word != -* && ( $word != *@* || $word == .* || $word == /* ) ]] || return 1 ;;
-            *) return 1 ;;
+            go-install)
+              if [[ $word == . || $word == ./* || $word == ../* || $word == /* ]]; then expected=local; fi ;;
+            go-run)
+              if [[ $word != *@* || $word == .* || $word == /* ]]; then expected=local; fi ;;
           esac
-          next=rest ;;
+          [[ $role == "$expected" ]] || return 1
+          if [[ $mode == go-run || $role == local ]]; then next=rest; fi ;;
         bad) [[ $mode == go-run && $word == -* ]] || return 1; next=rest ;;
         *) return 1 ;;
       esac
