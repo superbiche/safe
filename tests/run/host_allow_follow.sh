@@ -1093,13 +1093,13 @@ pass 'host-allow update on an origin republishes the signed export'
 # A publication failure after signing must reach the wrapper's warning, never
 # a "signed export" success line (review R1, 2026-10-05).
 seed_auto_export "$signing_config"
-cat > "$tmp/bin/mv" <<'STUB'
-#!/usr/bin/env bash
-if [[ "${TEST_FAIL_EXPORT_JSON:-0}" == 1 && "${!#}" == "$TEST_EXPORT_JSON_PATH" ]]; then exit 1; fi   # the tool runs with HOME=/dev/null (ticket 1682, B3): the path comes by name
-exec /usr/bin/mv "$@"
-STUB
-chmod +x "$tmp/bin/mv"
-pty_run env TEST_FAIL_EXPORT_JSON=1 TEST_EXPORT_JSON_PATH="$HOME/Sync/state/safe/host-allow.rainbow.json" "$SAFE_RUN" host-allow remove gone-pkg > "$tmp/output" 2>&1 || fail 'a failed publication failed the trust change'
+# Both publishers must reject a directory at the detached signature path.
+rm -- "$export_file.asc"
+mkdir -- "$export_file.asc"
+pty_run "$SAFE_RUN" host-allow remove gone-pkg > "$tmp/output" 2>&1 || fail 'a failed publication failed the trust change'
+grep -q 'could not publish' "$tmp/output" || fail 'failure did not reach publication'
+cmp "$export_file" "$tmp/export-before-auto.json" || fail 'previous document replaced'
+rmdir -- "$export_file.asc" || fail 'signature was moved inside the directory'
 grep -q 'signed export was not refreshed' "$tmp/output" || fail 'publication failure did not reach the recovery warning'
 if grep -q 'signed export: ' "$tmp/output"; then fail 'publication failure still reported a signed export'; fi
 jq -e '.packages | has("gone-pkg") | not' "$SAFE_RUN_CONFIG_DIR/host-allow.json" >/dev/null || fail 'publication failure rolled back the trust change'

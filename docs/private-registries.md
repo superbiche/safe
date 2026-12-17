@@ -342,7 +342,10 @@ the `~/Sync/state/safe/` directory, the same `follow.signing_key`, the same
   `safe-private-registries-export/2`) and its `.asc` signature with every
   terminal change (`follow.auto_export`). The statement carries the host's
   **own** registries and nothing followed from elsewhere. It never carries a
-  credential.
+  credential. Publication shares the host export directory lock. Both
+  destinations must be absent or regular files. Each rename is atomic,
+  signature first, with mode `0600`. If the pair is incomplete, check both
+  paths and rerun `safe run private-registry export --sign`.
 - **Following.** `safe run host-allow follow` also follows private statements,
   so the existing follow timer and path units need no change.
   - Each verified statement **replaces** that origin's previous one in the

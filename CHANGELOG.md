@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The installed runner now prepares the signed `host-allow` envelope in Go and publishes both host and private-registry exports in Go. GPG still signs the checked document. Publishers lock the output directory, reject symlink and non-regular destinations, and replace the signature then the document with mode `0600`. This fixes a false success when a destination was a directory.
+
 - `host-allow follow-signer add|remove` now shares the configuration lock with `link` and `unlink`. The installed runner prepares the edit in Go after key verification, preserving changes made during verification. Both layouts reject malformed signer lists and publish the configuration atomically.
 - Fixed a startup hang in `safe`, `safe-run` and `safe-audit` when the optional network settings were read from a FIFO at the runner configuration path.
 
