@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe release follow` now selects stable tags and reads annotated tag metadata in Go. Large version numbers keep their numeric order. A failed Git listing refuses the update instead of reporting that nothing is newer. The commit used for ancestry and installation must match the target in the signed tag object.
+
 - The installed followers and `follow-signer` now parse GPG key listings and signature status in Go. They reject ambiguous records, including a subkey fingerprint in place of a missing primary or a second truncated `VALIDSIG`. GPG still verifies signatures and the same primary pins are required.
 
 - The installed runner now prepares the signed `host-allow` envelope in Go and publishes both host and private-registry exports in Go. GPG still signs the checked document. Publishers lock the output directory, reject symlink and non-regular destinations, and replace the signature then the document with mode `0600`. This fixes a false success when a destination was a directory.

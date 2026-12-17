@@ -105,6 +105,7 @@ SUITES=(
   tests/run/host_allow_follow.sh
   tests/run/private_registry_follow.sh
   tests/run/release_follow.sh
+  tests/run/release_tags.sh
   tests/run/safe_audit_integration.sh
   tests/run/scripts_allow.sh
   tests/run/scripts_store.sh

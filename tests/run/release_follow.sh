@@ -200,19 +200,35 @@ refuse_pin version
 rm "$HOME/wrong-version" "$HOME/pinned-go-runs"
 pass 'invalid release-follow-go pins refuse before installation, without falling back to system Go'
 
-# Lose only the status reply after GPG verifies a real signed tag.
+# The highest stable tag wins even if its major exceeds a machine word.
+# A lightweight winner refuses the release instead of selecting the signed runner-up.
+huge_tag=v18446744073709551616.0.0
+git -C "$checkout" tag "$huge_tag" HEAD
+run_follow --dry-run
+git -C "$checkout" tag -d "$huge_tag" >/dev/null
+[[ "$FOLLOW_RC" == 1 && "$FOLLOW_OUTPUT" == *"candidate tag $huge_tag is not a directly signed annotated commit tag"* ]] ||
+  fail "did not refuse highest tag: $FOLLOW_OUTPUT"
+pass 'large stable versions cannot wrap or be skipped for an older release'
+
+# Lose one parser reply at a time with a genuine signed tag.
 mv "$SAFE_BIN_DIR/safe-core" "$SAFE_BIN_DIR/safe-core.real"
 cat > "$SAFE_BIN_DIR/safe-core" <<'STUB'
 #!/usr/bin/env bash
-if [[ $1 == gpg-status && $2 == release ]]; then cat >/dev/null; exit 0; fi
+if [[ "$1 $2" == "$(<"$0.fault")" ]]; then cat >/dev/null; exit 0; fi
 exec "$0.real" "$@"
 STUB
 chmod +x "$SAFE_BIN_DIR/safe-core"
-run_follow --dry-run
+for parser in 'release-tag select' 'release-tag metadata' 'gpg-status release'; do
+  echo "$parser" > "$SAFE_BIN_DIR/safe-core.fault"
+  run_follow --dry-run
+  diagnostic='release tag parser unusable'
+  if [[ $parser == 'gpg-status release' ]]; then diagnostic='GPG parser unusable'; fi
+  [[ "$FOLLOW_RC" == 1 && "$FOLLOW_OUTPUT" == *"$diagnostic"* &&
+     "$FOLLOW_OUTPUT" == *'operator override:'* ]] || fail "$parser refusal lost the manual path: $FOLLOW_OUTPUT"
+done
 mv -fT "$SAFE_BIN_DIR/safe-core.real" "$SAFE_BIN_DIR/safe-core"
-[[ "$FOLLOW_RC" == 1 && "$FOLLOW_OUTPUT" == *'GPG parser unusable'* &&
-   "$FOLLOW_OUTPUT" == *'operator override:'* ]] || fail "parser refusal lost the manual path: $FOLLOW_OUTPUT"
-pass 'a missing signature status reply refuses the release with the manual path'
+rm "$SAFE_BIN_DIR/safe-core.fault"
+pass 'missing tag and signature replies refuse the release with the manual path'
 
 run_follow
 [[ "$FOLLOW_RC" == 0 ]] || fail "happy path failed: $FOLLOW_OUTPUT"

@@ -76,6 +76,13 @@ or empty result with the same awk parser, which also runs standalone.
 Bash owns the GPG invocation, successful exit check, keyring and pin
 membership. The subkey lookup is diagnostic only.
 
+`safe-core release-tag select` finds the highest newer stable tag in the
+completed Git listing. `release-tag metadata` binds the annotated tag to
+its ref name and peeled commit and locates the first OpenPGP signature.
+The dispatcher checks both answers with the standalone awk filters. It
+keeps Git access, ancestry checks, the byte split, GPG verification and
+installation of the verified archive.
+
 `run-history follow` consumes one outcome per input file, computes the
 summary and returns the command status. Bash checks both against the same
 outcomes and uses its calculation directly in a standalone checkout.
