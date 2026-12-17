@@ -226,9 +226,17 @@ for parser in 'release-tag select' 'release-tag metadata' 'gpg-status release'; 
   [[ "$FOLLOW_RC" == 1 && "$FOLLOW_OUTPUT" == *"$diagnostic"* &&
      "$FOLLOW_OUTPUT" == *'operator override:'* ]] || fail "$parser refusal lost the manual path: $FOLLOW_OUTPUT"
 done
+echo 'release-state archive' > "$SAFE_BIN_DIR/safe-core.fault"
+run_follow --dry-run
+[[ "$FOLLOW_RC" == 0 ]] || fail 'dry run reached the archive check'
+run_follow
+[[ "$FOLLOW_RC" == 1 && "$FOLLOW_OUTPUT" == *'release archive parser unusable'* &&
+   "$FOLLOW_OUTPUT" == *'operator override:'* ]] || fail "archive refusal lost the manual path: $FOLLOW_OUTPUT"
+[[ "$("$SAFE_BIN_DIR/safe" --version 2>/dev/null | sed -n '1s/^safe //p')" == "$base_version" ]] ||
+  fail 'archive parser failure changed the installed version'
 mv -fT "$SAFE_BIN_DIR/safe-core.real" "$SAFE_BIN_DIR/safe-core"
 rm "$SAFE_BIN_DIR/safe-core.fault"
-pass 'missing tag and signature replies refuse the release with the manual path'
+pass 'missing tag, signature and archive replies refuse the release with the manual path'
 
 run_follow
 [[ "$FOLLOW_RC" == 0 ]] || fail "happy path failed: $FOLLOW_OUTPUT"

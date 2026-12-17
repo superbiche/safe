@@ -97,6 +97,13 @@ timeout, checks the complete diagnostic against its standalone awk and
 shell calculation, and owns the refusal, audit and operator instructions.
 The fetch transcript travels to the core over stdin.
 
+`release-state archive` checks the extracted `VERSION` against the selected
+tag and looks for `.gitattributes` at any depth in the signed tree. Bash
+checks Git's status and NUL framing, computes its own decision from the
+same bytes and requires the core to agree on the version and decision.
+Standalone checkouts use the Bash result. Extraction, the independent
+tree hash comparison and installer invocation stay in Bash.
+
 `run-history follow` consumes one outcome per input file, computes the
 summary and returns the command status. Bash checks both against the same
 outcomes and uses its calculation directly in a standalone checkout.
