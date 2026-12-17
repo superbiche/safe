@@ -88,6 +88,15 @@ earlier restores in place.
 
 ### Management arguments
 
+The static binary supports `safe-core run [--no-init] <store> [list|ls]`
+for `host-allow`, `scripts-allow`, `block` and `one-shot-project`. These
+commands need only the binary and the `safe-roots` record beside it in
+an installed layout. They use the same tables and exit codes as `safe run`.
+The first three initialize missing runner stores unless given `--no-init`.
+The project list never initializes anything and returns 3 for an untrusted
+store. Use `safe run` for other operations. The native entry rejects them
+and extra operands with exit 2 before loading the record.
+
 - `host-allow list`, `scripts-allow list` and `block list` print entries in
   store order. The scripts column sorts script names and never prints their
   commands. With `--no-init`, missing grant files give empty lists and a

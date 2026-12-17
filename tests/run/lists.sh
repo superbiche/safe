@@ -21,6 +21,12 @@ invoke() {
   shift
   (run_entry safe-run --no-init "$@") </dev/null >out 2>err || rc=$?
   [[ $rc == "$want" ]] || { cat err >&2; fail "expected $want, got $rc for $*"; }
+  if [[ $CORE_EXE == "$real_core" ]]; then
+    rc=0
+    PATH=/missing "$real_core" run --no-init "$@" </dev/null >native.out 2>native.err || rc=$?
+    [[ $rc == "$want" ]] || fail "native exit $rc for $*"
+    cmp out native.out && cmp err native.err || fail "native output for $*"
+  fi
 }
 real_core=$CORE_EXE
 
@@ -106,12 +112,40 @@ JSON
   rm "$file"
 done
 
+projects=$CONFIG_DIR/one-shot-projects.json
+invoke 0 one-shot-project
+[[ ! -e $projects ]]
+grep -q '^PROJECT ' out
+printf '%s\n' '{"schema_version":1,"projects":[{"path":"/missing/é<>&\t\"\\","dev":0,"inode":0,"added":"2026-03-01"}]}' >"$projects"
+chmod 600 "$projects"
+invoke 0 one-shot-project ls
+grep -Fq 'directory gone' out
+grep -Fq 'é<>&\\t\\"\\\\' out
+printf '%s\n' '{"projects":{}}' >"$projects"
+invoke 3 one-shot-project list
+[[ ! -s out ]]
+grep -Fq 'cannot be trusted' err
+rm "$projects"
+echo 'ok - native and shell lists agree, including untrusted project stores'
+
 export real_core FAULT
 CORE_EXE="$work/fake-core"
 cat >"$CORE_EXE" <<'STUB'
 #!/usr/bin/env bash
 if [[ $1 != run-history ]]; then exec "$real_core" "$@"; fi
 cat >/dev/null
+if [[ $3 == one-shot-project ]]; then
+  case "$FAULT" in
+    silent) exit 0 ;;
+    wrong) printf 'untrusted:one-shot-project\0\0end\0'; exit 0 ;;
+    short) printf 'list:one-shot-project\0%-60s %-26s %s\n\0' PROJECT ADDED STATE; exit 0 ;;
+    extra|late)
+      printf 'list:one-shot-project\0%-60s %-26s %s\n\0end\0' PROJECT ADDED STATE
+      if [[ $FAULT == late ]]; then exit 3; fi
+      printf 'extra\0'; exit 0 ;;
+    body) printf 'list:one-shot-project\0junk\n\0end\0'; exit 0 ;;
+  esac
+fi
 case "$FAULT" in
   silent) ;;
   wrong) printf 'list:host-allow\0%-40s %s\n\0end\0' PACKAGE ADDED ;;
@@ -125,5 +159,7 @@ chmod +x "$CORE_EXE"
 for FAULT in silent wrong short extra body late; do
   invoke 100 block list
   [[ ! -s out ]] || fail "partial frame for $FAULT"
+  invoke 100 one-shot-project list
+  [[ ! -s out ]] || fail "partial project frame for $FAULT"
 done
 echo 'ok - runner lists, store order, absent files and failed readers'

@@ -38,6 +38,20 @@ func runHistory(args []string, in io.Reader, out io.Writer) int {
 		}
 		return writeToolFields(out, []string{"appended", args[1]})
 	case "list":
+		if len(args) == 2 && args[1] == "one-shot-project" {
+			if words, ok := toolFields(in); !ok || len(words) != 0 {
+				return 3
+			}
+			r, err := loadRoots()
+			if err != nil {
+				return 3
+			}
+			body, err := projectList(r)
+			if err != nil {
+				return writeToolFields(out, []string{"untrusted:one-shot-project", err.Error()})
+			}
+			return writeToolFields(out, []string{"list:one-shot-project", body})
+		}
 		if len(args) != 2 || (args[1] != "host-allow" && args[1] != "scripts-allow" && args[1] != "block") {
 			return 2
 		}
