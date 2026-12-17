@@ -82,6 +82,10 @@ ruled.
 
 `main` is push-protected; land via pull requests merged as merge commits (the ruleset allows no other method; operator ruling 2026-12-08). Read `main` one line per pull request with `git log --first-parent`. Non-default branches are fine to push.
 
-## Inbox
+## Tracking work
 
-`inbox/` holds dated capture notes (park lane). Commit each capture on `main` when written, alone and pathspec-limited (`git add -- <capture>` then `git commit --only -- <capture>`); never push it. A note exists to be consumed, not kept: when the work it asks for is done, promote anything durable into `docs/` (or the relevant code comment) and DELETE the note — an inbox item is an ask, never a record (operator ruling 2026-08-13). Nothing durable may cite a live inbox path; a doc that wants to link a capture is the signal to promote its content now. A closure that lands in the same PR as its fix may go straight to deletion; a closure whose evidence needs to be visible to the operator first appends a dated `## Resolution` section and is deleted on the next sweep. `inbox/private/` is gitignored (local-only). Open work lives in Fibery (`Superbiche/Tasks`, project `safe`); do not create or keep `PROGRESS.md`.
+Open work and findings belong in Fibery (`Superbiche/Tasks`, project `safe`).
+Use `liaison fibery create` for new tasks and include the evidence. Keep
+durable decisions in the code or docs. Do not create repository capture
+notes or `PROGRESS.md`. For suspected false positives, `safe report-fp`
+can file the task directly or print the evidence for manual submission.

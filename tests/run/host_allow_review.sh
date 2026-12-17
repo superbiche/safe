@@ -475,6 +475,18 @@ cmp "$tmp/strict.md" "$tmp/built.md"
 cmp <(jq 'del(.generated)' "$tmp/strict.json") <(jq 'del(.generated)' "$tmp/built.json")
 pass "Strict and test layout usage, human, JSON and Markdown agree"
 
+# The native entry reads the same pins and joins the same usage streams.
+# Omit only the wall clock on comparisons between successive invocations.
+native_review() { PATH=/missing "$strict/safe-core" run host-allow review "$@"; }
+native_review --no-audit >"$tmp/native.human"
+native_review --no-audit --digest --json >"$tmp/native.json" 2>"$tmp/native.err"
+cmp "$tmp/native.human" "$tmp/strict.human"
+cmp "$tmp/native.err" <(tail -n 1 "$tmp/strict.err")
+cmp "$tmp/native.json" "$digest_json"
+cmp <(jq 'del(.generated)' "$tmp/native.json") <(jq 'del(.generated)' "$tmp/strict.json")
+cmp <(tail -n +2 "$digest_md") "$tmp/strict.md"
+pass "Native review matches the shell and both digest formats"
+
 # A failed second preparation cannot replace the first file. A bad input
 # snapshot must not turn a previous report into a successful empty review.
 cp "$digest_json" "$tmp/previous"
@@ -517,5 +529,37 @@ run_safe_run host-allow remove end >/dev/null 2>"$tmp/error" || fail "failed rep
 grep -q 'the digest is stale until' "$tmp/error" || fail "missing stale digest warning"
 jq -e '.packages == {}' "$tmp/config/run/host-allow.json" >/dev/null
 pass "reporter failures stop reviews but never undo a removal"
+
+# Keep the real auditor out of reach, including with a caller PATH that
+# contains a different command under its name.
+cat >"$strict/safe-audit" <<'SH'
+#!/bin/sh
+[ "$#" = 6 ] && [ "$1 $2 $4 $6" = '--no-init package-audit --ecosystem --json' ] || exit 99
+if read -r line; then exit 99; fi
+echo "$3 $5" >>"${0%/*}/calls"
+case "$3" in
+  a@1) echo '{"verdict":"GO","warn_causes":[]}' ;;
+  b@2) echo '{"verdict":"WARN","warn_causes":["socket_auth_failed"]}'; exit 10 ;;
+  c@3) echo '{"verdict":"WARN","warn_causes":["osv_affecting"]}'; exit 10 ;;
+  d@4) echo '{"verdict":"BLOCK"}'; exit 20 ;;
+  e@5) echo '{"verdict":"BLOCK","verdict":"GO"}' ;;
+esac
+SH
+chmod 700 "$strict/safe-audit"
+printf '%s\n' '{"packages":{"a":{"version":"1"},"b":{"version":"2","ecosystem":"python"},"c":{"version":"3"},"broken":null,"d":{"version":"4"},"e":{"version":"5"}}}' >"$tmp/config/run/host-allow.json"
+cp "$tmp/config/run/host-allow.json" "$tmp/untouched"
+native_review --json --digest >"$tmp/native.json" 2>"$tmp/native.err" <<<caller
+grep -q 'digest: 2 actionable' "$tmp/native.err"
+cmp "$tmp/native.json" "$digest_json"
+jq -e '[.entries[].status] == ["removable","unknown","keep","unknown","review-urgent","unknown"]' "$digest_json" >/dev/null
+printf '%s\n' 'a@1 npm' 'b@2 python' 'c@3 npm' 'd@4 npm' 'e@5 npm' | cmp - "$strict/calls"
+cmp "$tmp/untouched" "$tmp/config/run/host-allow.json"
+rm "$strict/safe-audit"
+native_review --json | jq -e '.summary.unknown == 6' >/dev/null
+printf '%s\n' '{"packages":{"a":{"version":"1"},"a":{"version":"2"}}}' >"$tmp/config/run/host-allow.json"
+if native_review --digest >"$tmp/body" 2>"$tmp/error"; then fail "accepted duplicate package"; fi
+[[ ! -s "$tmp/body" ]]
+cmp "$tmp/native.json" "$digest_json"
+pass "Native review uses only the sibling, distrusts ambiguous results and keeps the previous digest on invalid input"
 
 printf 'host-allow review: all cases passed\n'

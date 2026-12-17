@@ -14,7 +14,7 @@ type AuditResult struct {
 	Causes  json.RawMessage `json:"warn_causes"`
 }
 
-// Entry carries the shell's probe result. Reporting never reclassifies it.
+// Entry carries a probe result. Reporting never reclassifies it.
 type Entry struct {
 	Name      string      `json:"name"`
 	Version   string      `json:"version"`

@@ -52,34 +52,9 @@ func List(kind, path string) (string, error) {
 	if !ok {
 		return "", os.ErrInvalid
 	}
-	f, err := openRegular(path)
-	raw := []byte(`{"packages":{}}`)
+	d, err := packages(path, kind == "block")
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", err
-		}
-		if _, e := os.Lstat(path); !errors.Is(e, os.ErrNotExist) {
-			return "", os.ErrInvalid // dangling symlink or an inaccessible store
-		}
-		if kind == "block" {
-			return "", os.ErrNotExist
-		}
-	} else {
-		defer f.Close()
-		if raw, err = io.ReadAll(f); err != nil {
-			return "", err
-		}
-	}
-	doc, err := strictjson.ParseObject(raw)
-	if err != nil || !utf8.Valid(raw) {
-		return "", os.ErrInvalid
-	}
-	// ParseObject already checked the complete document. Walk packages in
-	// file order, decoding only one entry at a time with case-sensitive keys.
-	d := json.NewDecoder(bytes.NewReader(doc["packages"]))
-	d.UseNumber()
-	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
-		return "", os.ErrInvalid
+		return "", err
 	}
 	var b strings.Builder
 	tableRow(&b, format.widths, format.header...)
@@ -163,4 +138,37 @@ func listFields(kind, name string, e map[string]any) []string {
 		note = "[BLOCK override: " + strings.Join(names, ", ") + "]"
 	}
 	return []string{spec, eco, added, note}
+}
+
+func packages(path string, required bool) (*json.Decoder, error) {
+	f, err := openRegular(path)
+	raw := []byte(`{"packages":{}}`)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		if _, e := os.Lstat(path); !errors.Is(e, os.ErrNotExist) {
+			return nil, os.ErrInvalid // dangling symlink or an inaccessible store
+		}
+		if required {
+			return nil, os.ErrNotExist
+		}
+	} else {
+		defer f.Close()
+		if raw, err = io.ReadAll(f); err != nil {
+			return nil, err
+		}
+	}
+	doc, err := strictjson.ParseObject(raw)
+	if err != nil || !utf8.Valid(raw) {
+		return nil, os.ErrInvalid
+	}
+	// ParseObject already checked the complete document. Walk packages in
+	// file order, decoding only one entry at a time with case-sensitive keys.
+	d := json.NewDecoder(bytes.NewReader(doc["packages"]))
+	d.UseNumber()
+	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
+		return nil, os.ErrInvalid
+	}
+	return d, nil
 }
