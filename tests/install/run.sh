@@ -1228,7 +1228,8 @@ if [[ "$__safe_argv0" != "mise" ]]; then
         [[ "$__ref" -ef "$__c" ]] || continue
         exec -a "$0" "$__ref" "$@"
       done
-      if ! { : {__fd}<"$__c"; } 2>/dev/null || [[ ! /proc/self/fd/$__fd -ef "$__c" ]]; then
+      # Unlike the special builtin :, true lets us report open failures in POSIX mode.
+      if ! { true {__fd}<"$__c"; } 2>/dev/null || [[ ! /proc/self/fd/$__fd -ef "$__c" ]]; then
         printf 'safe gate: cannot launch %s through mise, check /proc/self/fd and read access to %q\n' "$__safe_argv0" "$__c" >&2
         exit 126
       fi
@@ -9411,13 +9412,12 @@ assert sys.orig_argv[0] == sys.argv[1] and sys.argv[2:] == ['one two', '', '*'],
 assert os.read(10, 4) == b'held' and sys.stdin.read() == 'input\n'
 assert 'npm_config_test-key' not in os.environ
 # A second hop must not accumulate another open manager file.
-if os.path.basename(sys.orig_argv[0]) == 'node':
-    paths = ['/proc/self/fd/'+n for n in os.listdir('/proc/self/fd')]
-    assert sum(os.path.exists(p) and os.path.samefile(p, path) for p in paths) == 1
+paths = ['/proc/self/fd/'+n for n in os.listdir('/proc/self/fd')]
+assert sum(os.path.exists(p) and os.path.samefile(p, path) for p in paths) == 1
 print('ok')
 PY
 )"
-  for mode in node inherited npm scrub probe; do
+  for mode in node inherited npm npm-inherited scrub probe; do
     out="$(export PATH="$wrap:$shims:$real:/usr/bin:/bin"
       case "$mode" in
         node|inherited)
@@ -9425,18 +9425,29 @@ PY
           "$shims/node" -c "$probe" "$shims/node" 'one two' '' '*' ;;
         *)
           local -a extra=()
+          if [[ "$mode" == npm-inherited ]]; then exec {held}<"$real/mise"; fi
           [[ "$mode" != scrub ]] || extra=('npm_config_test-key=removed')
           env "${extra[@]}" "GATE_LIB=$ROOT_DIR/tests/lib/gate-lib-under-test.sh" bash -c '
             source "$GATE_LIB"
             case "$1" in
               probe) safe_gate_npm_delegate_run -c "$2" npm "one two" "" "*" ;;
               scrub) SAFE_GATE_ENV_SCRUB=(npm_config_test-key); safe_gate_exec_real npm -c "$2" npm "one two" "" "*" ;;
-              npm) safe_gate_exec_real npm -c "$2" npm "one two" "" "*" ;;
+              npm|npm-inherited) safe_gate_exec_real npm -c "$2" npm "one two" "" "*" ;;
             esac' test "$mode" "$probe" ;;
       esac 10<<<held <<<input
     )" || { fail "$FUNCNAME: $mode"; return; }
     [[ "$out" == ok ]] || { fail "$FUNCNAME: $mode: $out"; return; }
   done
+  # A root test process can still read a mode-0111 binary.
+  local rc=0
+  mkdir "$WORK_DIR/unreadable"
+  cp /usr/bin/true "$WORK_DIR/unreadable/mise" && chmod 111 "$WORK_DIR/unreadable/mise" ||
+    { fail "$FUNCNAME: execute-only fixture"; return; }
+  if [[ ! -r "$WORK_DIR/unreadable/mise" ]]; then
+    out="$(POSIXLY_CORRECT=1 PATH="$wrap:$WORK_DIR/unreadable:$real" "$shims/node" 2>&1)" || rc=$?
+    [[ $rc == 126 && "$out" == 'safe gate: cannot launch node through mise,'* ]] ||
+      { fail "$FUNCNAME: execute-only manager returned $rc: $out"; return; }
+  fi
   pass "$FUNCNAME"
 }
 

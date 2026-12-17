@@ -505,22 +505,22 @@ safe_gate_resolve_delegate() {
 # install.sh. Only prepare the path in the process about to run the shim.
 # Bash passes the read-only fd on, so reuse a matching one for nested shims.
 safe_gate_mise_shim_path() {
-  local -n manager="$1"
-  local LC_ALL=C fd ref magic=""
+  local -n __manager="$1"
+  local LC_ALL=C __fd __ref __magic=""
   [[ "${BASH_VERSINFO[5]}" == *linux* ]] || return 0
   # Keep a script's original path for the interpreter. If the read fails,
   # never fall back to passing the shim arguments to the mise CLI.
-  if IFS= read -r -N 2 magic 2>/dev/null < "$manager" && [[ "$magic" == '#!' ]]; then return 0; fi
-  for ref in /proc/self/fd/[1-9][0-9]*; do
-    [[ "$ref" -ef "$manager" ]] || continue
-    manager="$ref"
+  if IFS= read -r -N 2 __magic 2>/dev/null < "$__manager" && [[ "$__magic" == '#!' ]]; then return 0; fi
+  for __ref in /proc/self/fd/[1-9][0-9]*; do
+    [[ "$__ref" -ef "$__manager" ]] || continue
+    __manager="$__ref"
     return 0
   done
-  if ! { exec {fd}<"$manager"; } 2>/dev/null || [[ ! /proc/self/fd/$fd -ef "$manager" ]]; then
-    printf 'safe gate: cannot launch shim through mise, check /proc/self/fd and read access to %q\n' "$manager" >&2
+  if ! { exec {__fd}<"$__manager"; } 2>/dev/null || [[ ! /proc/self/fd/$__fd -ef "$__manager" ]]; then
+    printf 'safe gate: cannot launch shim through mise, check /proc/self/fd and read access to %q\n' "$__manager" >&2
     return 126
   fi
-  manager="/proc/self/fd/$fd"
+  __manager="/proc/self/fd/$__fd"
 }
 
 # The environment of a delegate, prepared in ONE place for everything that runs it: the command itself (safe_gate_exec_real) and the

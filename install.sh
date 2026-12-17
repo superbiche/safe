@@ -798,7 +798,8 @@ if [[ "$__safe_argv0" != "mise" ]]; then
         [[ "$__ref" -ef "$__c" ]] || continue
         exec -a "$0" "$__ref" "$@"
       done
-      if ! { : {__fd}<"$__c"; } 2>/dev/null || [[ ! /proc/self/fd/$__fd -ef "$__c" ]]; then
+      # Unlike the special builtin :, true lets us report open failures in POSIX mode.
+      if ! { true {__fd}<"$__c"; } 2>/dev/null || [[ ! /proc/self/fd/$__fd -ef "$__c" ]]; then
         printf 'safe gate: cannot launch %s through mise, check /proc/self/fd and read access to %q\n' "$__safe_argv0" "$__c" >&2
         exit 126
       fi
