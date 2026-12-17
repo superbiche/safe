@@ -523,7 +523,9 @@ release_follow_install_flags_json() {
 
 release_follow_union_install_flags_json() {
   local current="$1" existing="$2"
-  jq -cn --argjson current "$current" --argjson existing "$existing" '
+  local expected
+  local -a reply=()
+  expected=$(jq -cn --argjson current "$current" --argjson existing "$existing" '
     def expanded:
       reduce .[] as $flag ([ ];
         if $flag == "--all" then . + ["--run", "--audit", "--wrappers"]
@@ -544,7 +546,18 @@ release_follow_union_install_flags_json() {
     + (if any($components[]; . == "--review-timer") then ["--review-timer"] else [] end)
     + (if any($components[]; . == "--tools-scan-timer") then ["--tools-scan-timer"] else [] end)
     + (if any($components[]; . == "--with-completions") then ["--with-completions"] else [] end)
-    + (if any($components[]; . == "--agent-skills") then ["--agent-skills"] else [] end)'
+    + (if any($components[]; . == "--agent-skills") then ["--agent-skills"] else [] end)') || return 1
+  # The just-installed core computes the same set. Never let a mismatched
+  # reply narrow the next update or enable a component on its own.
+  mapfile -d '' -t reply < <(
+    set -o pipefail
+    local rc=0
+    printf '%s\0' "$current" "$existing" end | "$BIN_DIR/safe-core" release-state union 2>/dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  [[ ${#reply[@]} == 4 && ${reply[0]} == union && ${reply[1]} == "$expected" &&
+     ${reply[2]} == end && ${reply[3]} == rc=0 ]] || return 1
+  printf '%s\n' "${reply[1]}"
 }
 
 record_release_follow_source() {
@@ -572,7 +585,7 @@ record_release_follow_source() {
     die "cannot render release-follow record"
   }
   chmod 0600 -- "$tmp"
-  mv -f -- "$tmp" "$record" || {
+  mv -fT -- "$tmp" "$record" || {
     rm -f -- "$tmp"
     die "cannot publish release-follow record: $record"
   }

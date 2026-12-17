@@ -1426,93 +1426,147 @@ release_follow_cleanup() {
   done
 }
 
-release_follow_status_path() {
-  printf '%s/release-follow-status.json' "$SAFE_ROOT_CONFIG"
+# Keep the raw document off argv and give both readers the same bytes.
+release_follow_snapshot() {
+  local -n document=$1
+  local -a capture=()
+  [[ -f $2 && ! -L $2 ]] || return 1
+  mapfile -d '' -t capture < <(
+    local rc=0
+    cat -- "$2" 2>/dev/null || rc=$?
+    printf '\0rc=%s\0' "$rc"
+  )
+  [[ ${#capture[@]} == 2 && ${capture[1]} == rc=0 ]] || return 1
+  document=${capture[0]}
+}
+
+# A standalone checkout uses the caller's independent result. With a core
+# present, distinguish invalid data (1) from an unusable reply (2).
+release_follow_check() {
+  local -n fields=$1
+  local op=$2 command=release-state i
+  local -a reply=()
+  shift 2
+  [[ -x $CORE_EXE ]] || return 0
+  if [[ $op == signers ]]; then command=run-config; fi
+  mapfile -d '' -t reply < <(
+    set -o pipefail
+    local rc=0
+    printf '%s\0' "$@" end | "$CORE_EXE" "$command" "$op" 2>/dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  if [[ ${#reply[@]} == 1 && ${reply[0]} == rc=1 ]]; then return 1; fi
+  [[ ${#reply[@]} == "$((${#fields[@]}+3))" && ${reply[0]} == "$op" &&
+     ${reply[-2]} == end && ${reply[-1]} == rc=0 ]] || return 2
+  for i in "${!fields[@]}"; do
+    [[ ${reply[i+1]} == "${fields[i]}" ]] || return 2
+  done
+  fields=("${reply[@]:1:${#fields[@]}}")
+}
+
+release_follow_record() {
+  local explicit=$1 record="$SAFE_ROOT_CONFIG/release-follow.json" raw override=0 checkout flags names rc=0
+  local -n replay=$2
+  local -a plan=()
+  [[ ! -L $record ]] || { release_follow_refuse "release-follow record is a symlink; repair it with ./install.sh --all"; return; }
+  if [[ -n $explicit ]]; then
+    override=1
+    RELEASE_FOLLOW_CHECKOUT=$(cd -- "$explicit" 2>/dev/null && pwd -P) || {
+      release_follow_refuse "explicit checkout does not exist: $explicit"; return;
+    }
+  fi
+  if [[ ! -e $record && $override == 1 ]]; then
+    raw='{"install_flags":["--all"]}'
+  elif [[ ! -e $record ]]; then
+    release_follow_refuse "release-follow checkout record is missing"; return
+  else
+    release_follow_snapshot raw "$record" || { release_follow_refuse "cannot read release-follow record"; return; }
+  fi
+  checkout=$(jq -ers --argjson override "$override" '
+    if length != 1 or (.[0]|type != "object") then error("record") else .[0] end |
+    select(has("schema") == false or .schema == "safe-release-follow/1") |
+    if $override == 1 then "" else .checkout |
+      select(type == "string" and startswith("/") and (test("[\u0000\r\n]")|not)) end
+  ' <<<"$raw" 2>/dev/null) || { release_follow_refuse "release-follow record is malformed; repair it with ./install.sh --all"; return; }
+  flags=$(jq -ce '.install_flags | select(type == "array" and length > 0 and all(.[]; type == "string"))' <<<"$raw" 2>/dev/null) || {
+    release_follow_refuse "release-follow installer flags are missing or malformed"; return;
+  }
+  names=$(jq -er 'if all(.[]; IN("--all","--run","--audit","--wrappers","--no-wrappers","--review-timer","--tools-scan-timer","--with-completions","--agent-skills"))
+    then .[] else error("unsupported") end' <<<"$flags" 2>/dev/null) || {
+    release_follow_refuse "release-follow installer flags contain an unsupported option"; return;
+  }
+  plan=("$checkout" "$flags")
+  release_follow_check plan record "$raw" "$override" || rc=$?
+  case $rc in
+    1) release_follow_refuse "release-follow record is malformed; repair it with ./install.sh --all"; return ;;
+    2) release_follow_refuse "safe-core release record parser unusable; repair the installed components before retrying"; return ;;
+  esac
+  if (( ! override )); then RELEASE_FOLLOW_CHECKOUT=${plan[0]}; fi
+  [[ -d "$RELEASE_FOLLOW_CHECKOUT" ]] || { release_follow_refuse "checkout directory is missing: $RELEASE_FOLLOW_CHECKOUT"; return; }
+  replay=${plan[1]}
+  mapfile -t RELEASE_FOLLOW_INSTALL_FLAGS <<<"$names"
 }
 
 release_follow_status_write() {
-  local verdict="$1" path tmp candidate_json
-  path=$(release_follow_status_path)
-  candidate_json='null'
-  if [[ -n "${RELEASE_FOLLOW_STATUS_CANDIDATE:-}" ]]; then
-    candidate_json=$(jq -cn --arg candidate "$RELEASE_FOLLOW_STATUS_CANDIDATE" '$candidate') || return 1
-  fi
+  local verdict=$1 path="$SAFE_ROOT_CONFIG/release-follow-status.json" tmp stamp body
+  local before=${RELEASE_FOLLOW_STATUS_INSTALLED_BEFORE:-$SAFE_VERSION} candidate=${RELEASE_FOLLOW_STATUS_CANDIDATE:-}
+  local -a proposal
+  stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
+  body=$(jq -cn --arg stamp "$stamp" --arg before "$before" --arg candidate "$candidate" --arg verdict "$verdict" '
+    {schema:"safe-release-follow/1", time:$stamp, installed_before:$before,
+     candidate:(if $candidate == "" then null else $candidate end), verdict:$verdict}') || return 1
+  proposal=("$body")
+  release_follow_check proposal compose "$stamp" "$before" "$candidate" "$verdict" || return 1
   mkdir -p -- "$SAFE_ROOT_CONFIG" || return 1
+  [[ ! -L $path && ( ! -e $path || -f $path ) ]] || return 1
   tmp=$(safe_scratch_ensure; mktemp "$path.XXXXXX") || return 1
-  if ! jq -cn \
-    --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    --arg installed_before "${RELEASE_FOLLOW_STATUS_INSTALLED_BEFORE:-$SAFE_VERSION}" \
-    --argjson candidate "$candidate_json" \
-    --arg verdict "$verdict" \
-    '{schema:"safe-release-follow/1", time:$timestamp, installed_before:$installed_before, candidate:$candidate, verdict:$verdict}' \
-    > "$tmp"; then
+  if ! printf '%s\n' "${proposal[0]}" >"$tmp" || ! chmod 0600 -- "$tmp" || ! mv -fT -- "$tmp" "$path"; then
     rm -f -- "$tmp"
     return 1
   fi
-  chmod 0600 -- "$tmp" || { rm -f -- "$tmp"; return 1; }
-  mv -f -- "$tmp" "$path" || { rm -f -- "$tmp"; return 1; }
 }
 
-release_follow_status_snapshot() {
-  local path
-  path=$(release_follow_status_path)
-  if [[ -f "$path" && ! -L "$path" ]] &&
-    jq -e '(.schema == "safe-release-follow/1" and (.time | type) == "string" and (.installed_before | type) == "string" and ((.candidate == null) or (.candidate | type) == "string") and (.verdict | type) == "string")' \
-      "$path" >/dev/null 2>&1; then
-    jq -c . "$path"
-  else
-    printf '{}'
+# One snapshot and one clock feed the status line and the doctor's warning.
+# Keep the full object for doctor, including unrecognized extension fields.
+release_follow_status() {
+  local -n snapshot=$1 display=$2 warning=$3
+  local raw path="$SAFE_ROOT_CONFIG/release-follow-status.json" stamp verdict epoch now age unit rc=0
+  local -a report
+  snapshot='{}'; display='release follow: never run'; warning=''
+  release_follow_snapshot raw "$path" || return 0
+  stamp=$(jq -ers '
+    select(length == 1) | .[0] |
+    select(.schema == "safe-release-follow/1" and (.installed_before|type=="string") and
+      (.candidate==null or (.candidate|type=="string")) and (.verdict|IN("installed","refused","nothing-newer"))) |
+    .time | select(type=="string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])\\z"))
+  ' <<<"$raw" 2>/dev/null) || return 0
+  verdict=$(jq -er '.verdict' <<<"$raw") || return 0
+  epoch=$(date -u -d "$stamp" +%s 2>/dev/null) || return 0
+  now=$(date -u +%s) || return 0
+  age=$((now-epoch))
+  if [[ $verdict == refused ]]; then
+    warning='release follow last pass refused; run safe release follow'
+  elif (( age > 259200 )); then
+    warning='release follow last pass is stale (older than 3 days); run safe release follow'
   fi
-}
-
-release_follow_status_age() {
-  local timestamp="$1" epoch now age
-  epoch=$(date -u -d "$timestamp" +%s 2>/dev/null) || return 1
-  now=$(date -u +%s)
-  age=$((now - epoch))
-  (( age < 0 )) && age=0
-  if (( age >= 86400 )); then
-    printf '%sd ago' "$((age / 86400))"
-  elif (( age >= 3600 )); then
-    printf '%sh ago' "$((age / 3600))"
-  elif (( age >= 60 )); then
-    printf '%sm ago' "$((age / 60))"
-  else
-    printf '%ss ago' "$age"
-  fi
+  if (( age >= 86400 )); then unit="$((age/86400))d"
+  elif (( age >= 3600 )); then unit="$((age/3600))h"
+  elif (( age >= 60 )); then unit="$((age/60))m"
+  elif (( age < 0 )); then unit=0s
+  else unit="${age}s"; fi
+  report=("release follow: $verdict $unit ago" "$warning")
+  release_follow_check report report "$raw" "$now" || rc=$?
+  case $rc in
+    0) snapshot=$raw; display=${report[0]}; warning=${report[1]} ;;
+    1) warning='' ;;
+    2) display='release follow: status unavailable'; warning='safe-core release status parser unusable; rerun install.sh' ;;
+  esac
 }
 
 release_follow_status_line() {
-  local snapshot verdict timestamp age
-  snapshot=$(release_follow_status_snapshot)
-  if [[ "$snapshot" == '{}' ]]; then
-    printf 'release follow: never run\n'
-    return 0
-  fi
-  verdict=$(jq -r '.verdict' <<<"$snapshot")
-  timestamp=$(jq -r '.time' <<<"$snapshot")
-  age=$(release_follow_status_age "$timestamp") || {
-    printf 'release follow: never run\n'
-    return 0
-  }
-  printf 'release follow: %s %s\n' "$verdict" "$age"
-}
-
-release_follow_status_warning() {
-  local snapshot="$1" verdict timestamp age epoch now
-  [[ "$snapshot" != '{}' ]] || return 0
-  verdict=$(jq -r '.verdict' <<<"$snapshot")
-  if [[ "$verdict" == refused ]]; then
-    printf 'release follow last pass refused; run safe release follow'
-    return 0
-  fi
-  timestamp=$(jq -r '.time' <<<"$snapshot")
-  epoch=$(date -u -d "$timestamp" +%s 2>/dev/null) || return 0
-  now=$(date -u +%s)
-  age=$((now - epoch))
-  if (( age > 259200 )); then
-    printf 'release follow last pass is stale (older than 3 days); run safe release follow'
-  fi
+  local last_pass line note
+  release_follow_status last_pass line note
+  printf '%s\n' "$line"
 }
 
 release_follow_refuse() {
@@ -1521,7 +1575,7 @@ release_follow_refuse() {
   safe_reason=$(printf '%s' "$reason" | tr '\r\n|' '   ')
   if [[ "${RELEASE_FOLLOW_DRY_RUN:-0}" != 1 ]]; then
     release_follow_audit "RELEASE_FOLLOW_REFUSED reason=$safe_reason" || true
-    release_follow_status_write refused || true
+    release_follow_status_write refused || printf 'safe: release follow: WARN last-pass status could not be written\n' >&2
   fi
   printf 'safe: release follow refused — %s\n' "$safe_reason" >&2
   release_follow_manual_path "$checkout"
@@ -1532,15 +1586,28 @@ release_follow_operator_home() {
   printf '%s' "$SAFE_ROOT_HOME/.gnupg"
 }
 
+RELEASE_SIGNERS_JQ='
+  def signer_list:
+    if length != 1 or (.[0] | type != "object") then error("invalid configuration")
+    else .[0].follow.signers end |
+    if . == null then [] else . end |
+    if type == "array" and all(.[]; type == "string" and test("\\A([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})\\z"))
+    then map(ascii_upcase) else error("invalid follow.signers") end;'
+
 release_follow_load_signers() {
-  local config="$1"
+  local config=$1 raw expected rc=0
+  local -a pins
   RELEASE_FOLLOW_SIGNERS='[]'
-  [[ -f "$config" && ! -L "$config" ]] || return 0
-  RELEASE_FOLLOW_SIGNERS=$(jq -ce '
-    if (.follow.signers // []) | type != "array" then error("invalid signers")
-    elif all((.follow.signers // [])[]; type == "string" and test("^([A-Fa-f0-9]{40}|[A-Fa-f0-9]{64})$"))
-    then ((.follow.signers // []) | map(ascii_upcase) | unique)
-    else error("invalid signers") end' "$config" 2>/dev/null) || return 1
+  [[ -f $config && ! -L $config ]] || return 0
+  release_follow_snapshot raw "$config" || return 1
+  expected=$(jq -ces "$RELEASE_SIGNERS_JQ"'signer_list | unique' <<<"$raw" 2>/dev/null) || return 1
+  pins=("$expected")
+  release_follow_check pins signers "$raw" || rc=$?
+  if (( rc == 2 )); then
+    release_follow_refuse "safe-core signer parser unusable; repair the installed components before retrying" || exit 1
+  fi
+  (( rc == 0 )) || return 1
+  RELEASE_FOLLOW_SIGNERS=${pins[0]}
 }
 
 # The dispatcher and runner can each run without the other. Keep this
@@ -1793,7 +1860,7 @@ release_follow_fast_forward_checkout() {
 }
 
 cmd_release_follow() {
-  local dry_run=0 explicit_checkout="" record flags_json origin installed_commit
+  local dry_run=0 explicit_checkout="" flags_json origin installed_commit
   local best_version best_tag="" tag_oid candidate_commit
   local archive_dir version_in_archive install_rc installed_after
   local lock_fd config git_dir fetch_output fetch_rc rejected_tag origin_display checkout_q
@@ -1834,32 +1901,7 @@ cmd_release_follow() {
   RELEASE_FOLLOW_TIMEOUT_PATH=$(release_follow_system_tool timeout) || { release_follow_refuse "trusted timeout is unavailable"; return; }
   RELEASE_FOLLOW_OPERATOR_GNUPGHOME=$(release_follow_operator_home)
 
-  record="$SAFE_ROOT_CONFIG/release-follow.json"
-  [[ ! -L "$record" ]] || { release_follow_refuse "release-follow record is a symlink; repair it with ./install.sh --all"; return; }
-  if [[ -n "$explicit_checkout" ]]; then
-    RELEASE_FOLLOW_CHECKOUT=$(cd -- "$explicit_checkout" 2>/dev/null && pwd -P) || {
-      release_follow_refuse "explicit checkout does not exist: $explicit_checkout"; return;
-    }
-  elif [[ -f "$record" ]]; then
-    RELEASE_FOLLOW_CHECKOUT=$(jq -er '.checkout | select(type == "string" and startswith("/"))' "$record" 2>/dev/null) || {
-      release_follow_refuse "release-follow record is malformed; repair it with ./install.sh --all"; return;
-    }
-  else
-    release_follow_refuse "release-follow checkout record is missing"; return
-  fi
-  [[ -d "$RELEASE_FOLLOW_CHECKOUT" ]] || { release_follow_refuse "checkout directory is missing: $RELEASE_FOLLOW_CHECKOUT"; return; }
-  if [[ -f "$record" ]]; then
-    flags_json=$(jq -ce '.install_flags | select(type == "array" and length > 0 and all(.[]; type == "string"))' "$record" 2>/dev/null) || {
-      release_follow_refuse "release-follow installer flags are missing or malformed"; return;
-    }
-  elif [[ -n "$explicit_checkout" ]]; then
-    flags_json='["--all"]'
-  else
-    release_follow_refuse "release-follow installer record is missing"; return
-  fi
-  jq -e 'all(.[]; . == "--all" or . == "--run" or . == "--audit" or . == "--wrappers" or . == "--no-wrappers" or . == "--review-timer" or . == "--tools-scan-timer" or . == "--with-completions" or . == "--agent-skills")' \
-    <<<"$flags_json" >/dev/null || { release_follow_refuse "release-follow installer flags contain an unsupported option"; return; }
-  mapfile -t RELEASE_FOLLOW_INSTALL_FLAGS < <(jq -r '.[]' <<<"$flags_json")
+  release_follow_record "$explicit_checkout" flags_json || return 1
 
   release_follow_clean_git_env "$RELEASE_FOLLOW_GIT_PATH" -C "$RELEASE_FOLLOW_CHECKOUT" \
     rev-parse --is-inside-work-tree 2>/dev/null | grep -qx true || {
@@ -1927,7 +1969,7 @@ cmd_release_follow() {
   if [[ -z "$best_tag" ]]; then
     printf 'safe: release follow: nothing newer than %s\n' "$SAFE_VERSION"
     if [[ "${RELEASE_FOLLOW_DRY_RUN:-0}" != 1 ]]; then
-      release_follow_status_write 'nothing-newer' || true
+      release_follow_status_write 'nothing-newer' || printf 'safe: release follow: WARN last-pass status could not be written\n' >&2
     fi
     return 0
   fi
@@ -2473,9 +2515,8 @@ doctor_payload_json() {
     safe_core_warning="safe-core is missing beside safe; rerun install.sh"
   fi
 
-  local release_follow_last_status_json release_follow_warning=""
-  release_follow_last_status_json=$(release_follow_status_snapshot)
-  release_follow_warning=$(release_follow_status_warning "$release_follow_last_status_json")
+  local release_follow_last_status_json release_follow_line release_follow_warning
+  release_follow_status release_follow_last_status_json release_follow_line release_follow_warning
 
   local npm_project_lane_state npm_project_lane_readiness_json
   npm_project_lane_state="$(doctor_project_lane_state)"
@@ -2501,7 +2542,7 @@ doctor_payload_json() {
     --argjson core_safe_core "$core_safe_core_json" \
     --argjson safe_core_version_matches "$safe_core_version_matches" \
     --arg safe_core_warning "$safe_core_warning" \
-    --argjson release_follow_last_status "$release_follow_last_status_json" \
+    --slurpfile release_follow_last_status /dev/stdin \
     --arg release_follow_warning "$release_follow_warning" \
     --argjson audit_curl "$audit_curl_json" \
     --argjson audit_tar "$audit_tar_json" \
@@ -2601,7 +2642,7 @@ doctor_payload_json() {
           warning: (if $safe_core_warning == "" then null else $safe_core_warning end)
         },
         release_follow: {
-          last_pass: (if ($release_follow_last_status | has("verdict")) then $release_follow_last_status else null end),
+          last_pass: (if ($release_follow_last_status[0] | has("verdict")) then $release_follow_last_status[0] else null end),
           warning: (if $release_follow_warning == "" then null else $release_follow_warning end)
         },
         safe_run: {
@@ -2640,7 +2681,7 @@ doctor_payload_json() {
           vault_mapping_present: $socket_vault_mapping_present
         }
       })
-    }'
+    }' <<<"$release_follow_last_status_json"
 }
 
 print_doctor_human() {

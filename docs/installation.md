@@ -37,6 +37,11 @@ later component-only install extends the record instead of narrowing it. The rec
 used by `safe release follow`; it is not a synced artifact and contains no
 signer trust.
 
+The installer computes the union with its newly installed core and checks
+the complete ordered list against jq. If the results disagree, installation
+reports an error and leaves the old release record in place. Components
+already installed stay in place.
+
 ### Pinning Go for signed release updates
 
 `safe release follow` starts the signed installer with `PATH=/usr/bin:/bin`.
