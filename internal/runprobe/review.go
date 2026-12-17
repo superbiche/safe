@@ -63,11 +63,11 @@ func Auditor() (string, error) {
 	return filepath.Join(filepath.Dir(real), "safe-audit"), nil
 }
 
-// Audit runs a single check with closed stdin. Kill the whole group on
-// timeout so a scanner cannot hold the output pipe open indefinitely.
-func Audit(ctx context.Context, r roots.Roots, auditor string, args ...string) ([]byte, int) {
-	cmd := exec.CommandContext(ctx, auditor, args...)
-	cmd.Env = Environment(r)
+// Command isolates a reporter subprocess and kills its process group on
+// timeout so a descendant cannot hold the output pipe open indefinitely.
+func Command(ctx context.Context, r roots.Roots, path string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = environment(r)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
@@ -77,7 +77,12 @@ func Audit(ctx context.Context, r roots.Roots, auditor string, args ...string) (
 		return err
 	}
 	cmd.WaitDelay = time.Second
-	raw, err := cmd.Output()
+	return cmd
+}
+
+// Audit runs a single check with closed stdin.
+func Audit(ctx context.Context, r roots.Roots, auditor string, args ...string) ([]byte, int) {
+	raw, err := Command(ctx, r, auditor, args...).Output()
 	if ctx.Err() != nil {
 		return nil, 124
 	}

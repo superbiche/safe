@@ -44,7 +44,7 @@ func (e evidence) socketLine() (string, error) {
 	switch status {
 	case "skipped":
 		return "skipped (deliberately disabled by policy)", nil
-	case "consent_required", "out_of_scope":
+	case "pending", "consent_required", "out_of_scope":
 		return status, nil
 	case "":
 		return "n/a", nil

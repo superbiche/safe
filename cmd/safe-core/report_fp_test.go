@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/superbiche/safe/internal/roots"
 )
@@ -45,7 +46,7 @@ func TestReportFPDelivery(t *testing.T) {
 		{`echo '{"url":"https://example.invalid"}'`, 1, note},
 	} {
 		if tc.script != "" {
-			script := "#!/bin/sh\ncat > body\necho private-marker >&2\n" + tc.script + "\n"
+			script := "#!/bin/sh\n[ -d \"$TMPDIR\" ] || exit 4\ncat > body\necho private-marker >&2\n" + tc.script + "\n"
 			if err := os.WriteFile(dir+"/liaison", []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -64,5 +65,16 @@ func TestReportFPDelivery(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+
+	if err := os.WriteFile(dir+"/liaison", []byte("#!/bin/sh\nsleep 30 &\nwait\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	var out, diagnostic bytes.Buffer
+	rc := deliverFP(ctx, r, fpOptions{spec: "demo"}, note, &out, &diagnostic)
+	if rc != 1 || ctx.Err() != context.DeadlineExceeded || out.String() != note || !strings.Contains(diagnostic.String(), "unconfirmed") {
+		t.Fatal(rc, ctx.Err())
 	}
 }

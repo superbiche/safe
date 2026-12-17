@@ -33,3 +33,10 @@ func TestIncompleteEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestPendingScore(t *testing.T) {
+	note, err := Note([]byte(`{"verdict":"WARN","socket":{"status":"pending"}}`), "demo", "agent", "today", "", 10)
+	if err != nil || !strings.Contains(note, "Socket pending") || strings.Contains(note, "failed") {
+		t.Fatal(err, note)
+	}
+}

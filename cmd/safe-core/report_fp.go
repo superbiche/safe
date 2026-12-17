@@ -113,13 +113,15 @@ func deliverFP(ctx context.Context, r roots.Roots, opt fpOptions, note string, o
 	rc := 0
 	info, err := os.Stat(liaison)
 	if !opt.local && base != "" && token != "" && err == nil && info.Mode().IsRegular() && syscall.Access(liaison, 1) == nil {
-		cmd := exec.CommandContext(ctx, liaison, "fibery", "--workspace", "superbiche", "create", "--db", "Superbiche/Tasks",
+		deadline, cancel := context.WithTimeout(ctx, 90*time.Second)
+		defer cancel()
+		cmd := runprobe.Command(deadline, r, liaison, "fibery", "--workspace", "superbiche", "create", "--db", "Superbiche/Tasks",
 			"--name", "Suspected false positive for "+opt.spec, "--set", "Project=safe", "--no-initiative", "--body-file", "-", "--signer", "safe report-fp")
 		cmd.Dir = r.Home
-		cmd.Env = append(runprobe.Environment(r), "FIBERY_API_BASE_URL="+base, "FIBERY_ROUTE_TOKEN="+token)
+		cmd.Env = append(cmd.Env, "FIBERY_API_BASE_URL="+base, "FIBERY_ROUTE_TOKEN="+token)
 		// A killed pipe producer must never leave the tracker reading a valid
 		// prefix. Give it a complete private file as stdin, already unlinked.
-		if url := createFP(cmd, r.Cache, note); url != "" {
+		if url := createFP(cmd, r.Cache+"/tmp", note); url != "" {
 			if _, err := fmt.Fprintln(out, url); err != nil {
 				return 1
 			}
@@ -135,11 +137,11 @@ func deliverFP(ctx context.Context, r roots.Roots, opt fpOptions, note string, o
 	return rc
 }
 
-func createFP(cmd *exec.Cmd, cache, note string) string {
-	if os.MkdirAll(cache, 0700) != nil {
+func createFP(cmd *exec.Cmd, tmp, note string) string {
+	if os.MkdirAll(tmp, 0700) != nil {
 		return ""
 	}
-	f, err := os.CreateTemp(cache, ".report-fp-")
+	f, err := os.CreateTemp(tmp, ".report-fp-")
 	if err != nil {
 		return ""
 	}

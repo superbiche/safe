@@ -41,7 +41,7 @@ Socket status and local receipt location. Raw Socket errors stay local.
 Only liaison receives the tracker settings.
 
 Without the integration the note goes to stdout and the command succeeds.
-If submission cannot be confirmed the complete note also goes to stdout,
+If submission fails or is unconfirmed after 90 seconds, the note goes to stdout
 with a warning and exit 1. Check the tracker before retrying. The task
 may already exist, possibly without its body. A failed evidence check
 returns 1 without submitting or printing a note.
