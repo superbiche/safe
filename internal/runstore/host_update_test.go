@@ -14,22 +14,22 @@ func TestHostUpdate(t *testing.T) {
 	}
 	for _, field := range []string{"integrity", "shasum"} {
 		good := `{"name":"legacy","version":"3.0.0-beta.1+build","dist":{"` + field + `":"sha512-pkg"}}`
-		if sha, err := u.RegistryIntegrity([]byte(good)); err != nil || sha != "sha512-pkg" {
+		if sha, err := RegistryIntegrity(u.Registry, u.Name, u.Version, []byte(good)); err != nil || sha != "sha512-pkg" {
 			t.Fatal(sha, err)
 		}
 		for _, bad := range []string{good + good, strings.Replace(good, "legacy", "wrong", 1), strings.Replace(good, "3.0", "4.0", 1), strings.Replace(good, "sha512-pkg", "bad sha", 1), strings.Replace(good, "sha512-pkg", "", 1), strings.Replace(good, `"dist"`, `"dist":{},"dist"`, 1)} {
-			if _, err := u.RegistryIntegrity([]byte(bad)); err == nil {
+			if _, err := RegistryIntegrity(u.Registry, u.Name, u.Version, []byte(bad)); err == nil {
 				t.Fatal(bad)
 			}
 		}
 	}
 	peer := strings.Replace(raw, "2.0.0", "2.0.1", 1)
-	edit, err := u.Apply([]byte(peer), "sha512-pkg", "2026-03-01")
+	edit, err := u.Apply([]byte(peer), "sha512-pkg", "2026-03-01", nil)
 	if err != nil || string(edit.Document["packages"]) != `{"Legacy":{"version":"3.0.0-beta.1+build","sha":"sha512-pkg","ecosystem":"bun","added":"2026-03-01"},"legacy":{"version":"2.0.1"}}` {
 		t.Fatal(edit, err)
 	}
 	for _, changed := range []string{strings.Replace(raw, "peer", "another", 1), strings.Replace(raw, "1.0.0", "1.1.0", 1), `{"packages":{}}`} {
-		if _, err := u.Apply([]byte(changed), "sha512-pkg", "2026-03-01"); err == nil {
+		if _, err := u.Apply([]byte(changed), "sha512-pkg", "2026-03-01", nil); err == nil {
 			t.Fatal("overwrote peer", changed)
 		}
 	}
@@ -46,11 +46,11 @@ func TestPythonUpdate(t *testing.T) {
 			t.Fatal(u, err)
 		}
 		good := `{"info":{"name":"my-pkg","version":"1!2.0"},"urls":[{"digests":{"sha256":"abc"}},{"digests":{"sha256":"xyz"}}]}`
-		if sha, err := u.RegistryIntegrity([]byte(good)); err != nil || sha != "sha256-abc" {
+		if sha, err := RegistryIntegrity(u.Registry, u.Name, u.Version, []byte(good)); err != nil || sha != "sha256-abc" {
 			t.Fatal(sha, err)
 		}
 		for _, bad := range []string{good + "{}", strings.Replace(good, "1!", "2!", 1), strings.Replace(good, "my-pkg", "my.other", 1), strings.Replace(good, "abc", `a\nb`, 1), strings.Replace(good, "sha256", "md5", 1), strings.Replace(good, "urls", "missing", 1)} {
-			if _, err := u.RegistryIntegrity([]byte(bad)); err == nil {
+			if _, err := RegistryIntegrity(u.Registry, u.Name, u.Version, []byte(bad)); err == nil {
 				t.Fatal(bad)
 			}
 		}

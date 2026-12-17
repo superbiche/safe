@@ -89,14 +89,14 @@ var ErrHostName = errors.New("invalid host-allow package name")
 // PrepareHost receives only the snapshot taken under the host writer lock.
 // An update must still refer to the entry seen before the registry lookup.
 func PrepareHost(raw []byte, name string, grant *HostGrant, reviewed []byte) (Edit, error) {
-	return prepareHost(raw, name, grant, reviewed, false)
+	return prepareHost(raw, name, grant, reviewed, hostEdit)
 }
 
 // PrepareHostImport requires an explicit pre-lookup observation. JSON null
 // means the key was absent. Only a reviewed override may replace an existing
 // pin, and only on the same version and canonical ecosystem.
 func PrepareHostImport(raw []byte, name string, grant HostGrant, prior []byte) (Edit, error) {
-	return prepareHost(raw, name, &grant, prior, true)
+	return prepareHost(raw, name, &grant, prior, hostImport)
 }
 
 func importMatches(row, prior []byte, grant *HostGrant) bool {
@@ -118,7 +118,15 @@ func importMatches(row, prior []byte, grant *HostGrant) bool {
 	return canonicalEcosystem(eco) == canonicalEcosystem(grant.Ecosystem)
 }
 
-func prepareHost(raw []byte, name string, grant *HostGrant, reviewed []byte, importing bool) (Edit, error) {
+type hostOperation int
+
+const (
+	hostEdit hostOperation = iota
+	hostImport
+	hostAdd
+)
+
+func prepareHost(raw []byte, name string, grant *HostGrant, reviewed []byte, op hostOperation) (Edit, error) {
 	doc, p, err := decode(raw)
 	if err != nil || name == "" || !utf8.ValidString(name) {
 		return Edit{}, errInvalid
@@ -142,12 +150,20 @@ func prepareHost(raw []byte, name string, grant *HostGrant, reviewed []byte, imp
 			grant.SHA == "" || !utf8.ValidString(grant.SHA) {
 			return Edit{}, errInvalid
 		}
-		if importing {
+		switch op {
+		case hostAdd:
+			current := p.rows[name]
+			if (reviewed == nil && current != nil) || (reviewed != nil && !samePin(current, reviewed)) {
+				return Edit{}, errInvalid
+			}
+		case hostImport:
 			if !importVersion.MatchString(grant.Version) || !importMatches(p.rows[name], reviewed, grant) {
 				return Edit{}, errInvalid
 			}
-		} else if reviewed != nil && (len(grant.Override) != 0 || !samePin(p.rows[name], reviewed)) {
-			return Edit{}, errInvalid
+		default:
+			if reviewed != nil && (len(grant.Override) != 0 || !samePin(p.rows[name], reviewed)) {
+				return Edit{}, errInvalid
+			}
 		}
 		if len(grant.Override) != 0 && !validOverride(grant.Override) {
 			return Edit{}, errInvalid

@@ -16,16 +16,16 @@ import (
 
 // Never accept a caller's answer, pre-reviewed row or registry hash.
 // The shell's interactive label describes stdout, not authority to grant.
-func updateHost(r roots.Roots, args []string, stdin io.Reader, stderr io.Writer, interactive bool, timeout time.Duration) int {
+func changeHost(r roots.Roots, verb string, args []string, stdin io.Reader, stderr io.Writer, interactive bool, timeout time.Duration) int {
 	if !operatorTerminal(stdin, os.Getenv) {
-		fmt.Fprintln(stderr, runError+"BLOCKED: host-allow update requires an interactive operator terminal")
-		fmt.Fprintln(stderr, runError+"  ask the operator to run: safe run host-allow update "+args[0])
+		fmt.Fprintln(stderr, runError+"BLOCKED: host-allow "+verb+" requires an interactive operator terminal")
+		fmt.Fprintln(stderr, runError+"  ask the operator to run: safe run host-allow "+verb+" "+args[0])
 		fmt.Fprintln(stderr, runError+"  agent contract: safe explain")
 		return 102
 	}
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
-		fmt.Fprintln(stderr, runError+"cannot open the operator terminal for host-allow update")
+		fmt.Fprintln(stderr, runError+"cannot open the operator terminal for host-allow "+verb)
 		return 102
 	}
 	defer tty.Close()
@@ -33,28 +33,42 @@ func updateHost(r roots.Roots, args []string, stdin io.Reader, stderr io.Writer,
 	if !terminalFile(stderr) {
 		display = io.MultiWriter(tty, stderr)
 	}
-	if len(args) != 1 {
+	if verb == "update" && len(args) != 1 {
 		fmt.Fprintln(display, runError+"usage: safe run host-allow update <pkg>@<new-version>")
 		return 1
 	}
-	return reviewHostUpdate(r, args[0], tty, tty, display, interactive, timeout, runprobe.HostAudit, runprobe.VersionDocument)
+	return reviewHostGrant(r, verb, args, tty, tty, display, interactive, timeout, runprobe.HostAudit, runprobe.VersionDocument)
 }
 
-func reviewHostUpdate(r roots.Roots, spec string, tty io.Reader, prompt, display io.Writer, interactive bool, timeout time.Duration,
-	audit func(roots.Roots, string, string, time.Duration) (string, int), fetch func(roots.Roots, string, string, string) ([]byte, error)) int {
+func reviewHostGrant(r roots.Roots, verb string, args []string, tty io.Reader, prompt, display io.Writer, interactive bool, timeout time.Duration,
+	audit func(roots.Roots, string, string, time.Duration) (string, int, []byte), fetch func(roots.Roots, string, string, string) ([]byte, error)) int {
 	fail := func(message string) int { fmt.Fprintln(display, runError+message); return 1 }
+	spec := args[0]
+	ecosystem, accept := "npm", false
+	if verb == "add" {
+		var ok bool
+		ecosystem, accept, ok = hostAddOptions(args[1:])
+		if !ok {
+			return fail("usage: safe run host-allow add <pkg>@<version> [--ecosystem <name>] [--accept-block]")
+		}
+	}
 	config := r.Config + "/run"
 	file := config + "/host-allow.json"
 	raw, err := jsonfile.ReadRegular(file)
 	if err != nil {
 		return fail("cannot read " + file + "; check the host-allow store and retry")
 	}
-	u, err := runstore.ReviewHostUpdate(raw, spec)
+	var u runstore.HostChange
+	if verb == "add" {
+		u, err = runstore.ReviewHostAdd(raw, spec, ecosystem)
+	} else {
+		u, err = runstore.ReviewHostUpdate(raw, spec)
+	}
 	switch {
 	case errors.Is(err, runstore.ErrHostMissing):
 		return fail(spec[:strings.LastIndexByte(spec, '@')] + " not in host-allow")
 	case errors.Is(err, runstore.ErrHostName):
-		return fail("host-allow update requires a valid package name and an exact version")
+		return fail("host-allow " + verb + " requires a valid package name and an exact version")
 	case err != nil:
 		return fail("cannot review the existing pin; check " + file + " and retry")
 	}
@@ -71,34 +85,50 @@ func reviewHostUpdate(r roots.Roots, spec string, tty io.Reader, prompt, display
 		reply, ok := gateReply(tty)
 		return ok && (reply == "y" || reply == "Y")
 	}
-	if !confirm(runWarning + "update " + u.Name + " from " + u.Previous + " to " + u.Version + "? [y/N] ") {
+	if verb == "update" && !confirm(runWarning+"update "+u.Name+" from "+u.Previous+" to "+u.Version+"? [y/N] ") {
 		return fail("aborted")
 	}
-	if !public() {
+	switch grantLane(config, u.Registry, name) {
+	case "none":
+	case "private":
+		return fail(name + " is covered by private-registry trust: installs from its origin are trusted already, so a host-allow pin adds nothing")
+	default:
 		return fail(private)
 	}
 	target := name + "@" + u.Version
-	status, code := audit(r, target, u.Registry, timeout)
-	warning, ask := grantPreflight("update host-allow", u.Registry, target, status, code)
-	if warning != "" {
-		if n, err := io.WriteString(display, warning); err != nil || n != len(warning) {
-			return 102
+	status, code, rawAudit := audit(r, target, u.Registry, timeout)
+	var ids []string
+	if accept {
+		ids, err = confirmHostBlock(u.Registry, target, name, u.Version, code, rawAudit, tty, prompt, display)
+		if err != nil {
+			return fail(err.Error())
 		}
-	}
-	if ask && !confirm(runWarning+"update host-allow anyway? [y/N] ") {
-		return fail("aborted")
+	} else {
+		action := "update host-allow"
+		if verb == "add" {
+			action = "add to host-allow"
+		}
+		warning, ask := grantPreflight(action, u.Registry, target, status, code)
+		if warning != "" {
+			if n, err := io.WriteString(display, warning); err != nil || n != len(warning) {
+				return 102
+			}
+		}
+		if ask && !confirm(runWarning+action+" anyway? [y/N] ") {
+			return fail("aborted")
+		}
 	}
 	if !public() {
 		return fail(private)
 	}
 	document, err := fetch(r, u.Registry, name, u.Version)
-	sha, verify := u.RegistryIntegrity(document)
+	sha, verify := runstore.RegistryIntegrity(u.Registry, name, u.Version, document)
 	if err != nil || verify != nil {
 		return fail("could not verify " + target + " against the registry (unknown version, invalid response or registry unreachable) — retry when the registry is reachable")
 	}
 	zone, err := systemZone()
 	if err != nil {
-		return fail("cannot date host-allow update")
+		return fail("cannot date host-allow change")
 	}
 	var count int
 	var logged bool
@@ -107,10 +137,16 @@ func reviewHostUpdate(r roots.Roots, spec string, tty io.Reader, prompt, display
 		if !public() {
 			return nil, privatePolicy
 		}
-		edit, err := u.Apply(snapshot, sha, time.Now().In(zone).Format(time.DateOnly))
+		edit, err := u.Apply(snapshot, sha, time.Now().In(zone).Format(time.DateOnly), ids)
 		count = edit.Count
 		return edit.Document, err
-	}, func() { logged = logHostWrite(r, u.Name+"@"+u.Version, "update", count, interactive, display) })
+	}, func() {
+		key := u.Name + "@" + u.Version
+		logged = logHostWrite(r, key, verb, count, interactive, display)
+		if logged && len(ids) > 0 {
+			logged = logHostEvent(r, key, "BLOCK_OVERRIDE_RECORDED", "advisories="+strings.Join(ids, ","), interactive, display)
+		}
+	})
 	switch {
 	case errors.Is(err, privatePolicy):
 		return fail(private)
@@ -122,6 +158,14 @@ func reviewHostUpdate(r roots.Roots, spec string, tty io.Reader, prompt, display
 	case !logged:
 		return fail("host-allow changed locally; check the audit log and pin before refreshing any signed export")
 	}
-	fmt.Fprintln(display, runInfo+"updated "+u.Name+"@"+u.Version+" in host-allow")
+	if verb == "add" {
+		msg := runInfo + "added " + target + " to host-allow"
+		if len(ids) > 0 {
+			msg += " with a recorded BLOCK override (" + strings.Join(ids, ", ") + ")"
+		}
+		fmt.Fprintln(display, msg)
+	} else {
+		fmt.Fprintln(display, runInfo+"updated "+u.Name+"@"+u.Version+" in host-allow")
+	}
 	return 0
 }

@@ -1899,16 +1899,6 @@ runner_kind_to_ecosystem() {
   esac
 }
 
-# Ask an interactive operator to confirm a trust escalation that the audit
-# flagged; abort otherwise. Non-TTY callers (already TTY-gated upstream) die.
-audit_confirm_or_die() {
-  local action="$1" ok
-  safe_gate_operator_terminal || die "safe audit flagged this package; ${action} requires an interactive operator terminal"
-  safe_gate_tty_printf '\033[33msafe run:\033[0m %s anyway? [y/N] ' "$action"
-  read -r ok </dev/tty
-  [[ "$ok" =~ ^[yY]$ ]] || die "aborted"
-}
-
 # Run-lane preflight for an UNKNOWN package about to be sandboxed. Doctrine:
 #   BLOCK (rc 20) -> malice signal (Socket BLOCK / critical advisory on the
 #                    resolved version): refuse before sandboxing, exit 104.
@@ -1999,64 +1989,6 @@ unknown_preflight_audit() {
       warn "audit preflight unavailable or inconclusive ($pkgver, exit $rc); continuing with sandbox policy"
       audit_log "$runner_label" "$pkgver" "PREFLIGHT" "$(context_label)" "INCONCLUSIVE" "rc=$rc"
       return 0
-      ;;
-  esac
-}
-
-# Grant-lane preflight (host-allow add). A grant
-# escalates a package to a host-execution / scripts-execution trust tier, so
-# re-audit it host-side first. WARN or BLOCK requires an explicit interactive
-# confirmation to proceed. Audit-infrastructure breakage never blocks a
-# grant — it degrades to a warning (an operator adding a pin is a deliberate
-# act; a wedged Socket call must not stop them).
-host_allow_preflight_audit() {
-  local pkg="$1" version="$2" ecosystem="$3" action="$4"
-  local pkgver="${pkg}@${version}" out rc=0 verdict causes non_infra
-  local leash="${SAFE_RUN_PREFLIGHT_TIMEOUT:-90}"
-  local audit_eco="$ecosystem"
-  case "$ecosystem" in
-    py|python|uv|pipx) audit_eco="python" ;;
-    npm|bun)           audit_eco="npm" ;;
-  esac
-  [[ -x "$AUDIT_EXE" ]] || {
-    warn "audit preflight unavailable (safe-audit not found) before ${action} ${pkgver}"
-    return 0
-  }
-  out=$(_safe_audit_run_json "$pkgver" "$audit_eco" "$leash") || rc=$?
-  verdict=""
-  causes="[]"
-  if [[ -n "$out" ]]; then
-    verdict=$(printf '%s' "$out" | jq -r '.verdict // empty' 2>/dev/null || true)
-    causes=$(printf '%s' "$out" | jq -c '.warn_causes // []' 2>/dev/null) || causes="[]"
-  fi
-  case "$rc" in
-    20)
-      warn "safe audit reported BLOCK for $pkgver before ${action}"
-      warn "  inspect: safe audit package-audit $pkgver --ecosystem $audit_eco"
-      audit_confirm_or_die "$action"
-      ;;
-    10)
-      non_infra=$(printf '%s' "$causes" | jq -r --argjson infra "$HOST_ALLOW_REVIEW_INFRA_CAUSES" \
-        '[.[] | select(. as $c | $infra | index($c) | not)] | length' 2>/dev/null) || non_infra=""
-      if [[ "$verdict" == "WARN" && "$non_infra" =~ ^[0-9]+$ ]] && (( non_infra > 0 )); then
-        warn "safe audit flagged $pkgver for review before ${action}"
-        audit_confirm_or_die "$action"
-      else
-        warn "audit infrastructure degraded before ${action} ${pkgver}; continuing"
-      fi
-      ;;
-    0)
-      # A trustworthy clean result is verdict==GO with no warn causes; any other
-      # rc-0 shape (empty, malformed, contradictory) is an audit that did not
-      # actually clear the package. Never block a grant on it — but say so, so
-      # the operator knows the grant-time audit was inconclusive, not clean.
-      if [[ "$verdict" != "GO" \
-        || "$(printf '%s' "$causes" | jq -r 'length' 2>/dev/null)" != "0" ]]; then
-        warn "audit preflight inconclusive before ${action} ${pkgver} (no corroborating GO); continuing"
-      fi
-      ;;
-    *)
-      warn "audit preflight inconclusive before ${action} ${pkgver} (exit $rc); continuing"
       ;;
   esac
 }
@@ -2325,97 +2257,6 @@ handle_runner_invocation() {
 # ---------------------------------------------------------------------------
 # Subcommands: host-allow
 # ---------------------------------------------------------------------------
-# A name on a private-registry lane is trusted by its origin (ruling a37):
-# a host-allow pin cannot add anything, and the public registry's integrity
-# would describe another artifact with the same name. Returns 2 when the
-# name is not private; otherwise says why and returns 1.
-private_integrity_for_host_allow() {
-  local eco="$1" pkg="$2" lane
-  [[ -s "$(trust_store_file private-registries.json)" || -s "$(trust_store_file private-follow-state.json)" ]] || return 2
-  lane=$(private_core match --ecosystem "$eco" --name "$pkg" 2>/dev/null | jq -r '.lane // "none"' 2>/dev/null) || lane=""
-  case "$lane" in
-    none) return 2 ;;
-    private) err "$pkg is on a private-registry lane: installs from its origin are trusted already, so a host-allow pin adds nothing" ;;
-    *) err "$pkg could not be checked against the private-registry trust (malformed stores or conflicting origins); not pinned" ;;
-  esac
-  return 1
-}
-
-registry_integrity_npm() {
-  local pkg="$1" version="$2" body resolved digest private_rc=0
-  digest=$(private_integrity_for_host_allow npm "$pkg" "$version") || private_rc=$?
-  case "$private_rc" in
-    0) [[ -n "$digest" ]] && { printf '%s' "$digest"; return 0; }; return 1 ;;
-    2) ;;
-    *) return 1 ;;
-  esac
-  local url="https://registry.npmjs.org/${pkg}/${version}"
-  body=$(curl -fsSL --max-time 10 "$url" 2>/dev/null) || return 1
-  resolved=$(printf '%s' "$body" | jq -r '.version // empty' 2>/dev/null) || return 1
-  [[ "$resolved" == "$version" ]] || return 1
-  digest=$(printf '%s' "$body" | jq -r '.dist.integrity // .dist.shasum // empty' 2>/dev/null) || return 1
-  [[ -n "$digest" ]] || return 1
-  printf '%s' "$digest"
-}
-
-registry_integrity_pypi() {
-  local pkg="$1" version="$2" body resolved digest private_rc=0
-  digest=$(private_integrity_for_host_allow python "$pkg" "$version") || private_rc=$?
-  case "$private_rc" in
-    0) [[ -n "$digest" ]] && { printf '%s' "$digest"; return 0; }; return 1 ;;
-    2) ;;
-    *) return 1 ;;
-  esac
-  local url="https://pypi.org/pypi/${pkg}/${version}/json"
-  body=$(curl -fsSL --max-time 10 "$url" 2>/dev/null) || return 1
-  resolved=$(printf '%s' "$body" | jq -r '.info.version // empty' 2>/dev/null) || return 1
-  [[ "$resolved" == "$version" ]] || return 1
-  digest=$(printf '%s' "$body" | jq -r '.urls[0].digests.sha256 // empty' 2>/dev/null) || return 1
-  [[ -n "$digest" ]] || return 1
-  printf 'sha256-%s' "$digest"
-}
-
-# Recorded BLOCK override (operator rulings 2026-09-30): `host-allow add
-# --accept-block` re-audits the exact version host-side and records the
-# blocking advisories the operator accepts on the entry. Only an advisory-only
-# BLOCK is recordable: a malware record, a Socket critical supply-chain alert
-# or a blocklist entry stays a per-install decision at the install gate and is
-# never written. The operator types name@version to accept (a deliberate
-# gesture that --yes and stdin cannot reach). Prints the override object.
-host_allow_accept_block() {
-  local pkg="$1" version="$2" ecosystem="$3"
-  local pkgver="${pkg}@${version}" out rc=0 audit_eco="$ecosystem" class typed
-  case "$ecosystem" in
-    py|python|uv|pipx) audit_eco="python" ;;
-    npm|bun)           audit_eco="npm" ;;
-  esac
-  [[ -x "$AUDIT_EXE" ]] \
-    || die "--accept-block needs safe audit to name the advisories it accepts (safe-audit not found)"
-  out=$(_safe_audit_run_json "$pkgver" "$audit_eco" "${SAFE_RUN_PREFLIGHT_TIMEOUT:-90}") || rc=$?
-  if [[ "$rc" != "20" ]] || ! jq -e '.verdict == "BLOCK"' <<<"$out" >/dev/null 2>&1; then
-    die "--accept-block: safe audit did not return BLOCK for $pkgver (exit $rc) — nothing to accept; without a BLOCK use host-allow add without --accept-block"
-  fi
-  class=$(jq -r '.block.class // ""' <<<"$out")
-  case "$class" in
-    advisory) ;;
-    malware|blocklist)
-      die "--accept-block: $pkgver is blocked by a ${class} signal — overridable only per install at the install gate, never recorded" ;;
-    *)
-      die "--accept-block: the BLOCK for $pkgver names no exact version to accept (${class:-unclassified}); pin one exact version" ;;
-  esac
-  jq -e --arg v "$version" '.resolved_versions == [$v]' <<<"$out" >/dev/null 2>&1 \
-    || die "--accept-block: safe audit resolved $pkgver to $(jq -c '.resolved_versions' <<<"$out"), not exactly $version"
-  jq -e '.block.advisories | type == "array" and length > 0 and all(.[]; type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._:-]*$"))' <<<"$out" >/dev/null 2>&1 \
-    || die "--accept-block: safe audit named no valid blocking advisory ids for $pkgver"
-  warn "safe audit reported BLOCK for $pkgver: critical advisories $(jq -r '.block.advisories | join(", ")' <<<"$out")"
-  warn "  inspect: safe audit package-audit $pkgver --ecosystem $audit_eco"
-  warn "  recording accepts exactly these advisories for this exact version; the install gate asks again if another one appears, and signed exports carry the override to followed hosts"
-  safe_gate_tty_printf '\033[33msafe run:\033[0m type %s to accept them: ' "$pkgver"
-  IFS= read -r typed </dev/tty || typed=""
-  [[ "$typed" == "$pkgver" ]] || die "aborted (typed text did not match $pkgver)"
-  jq -c --arg d "$(date -I)" '{advisories: .block.advisories, accepted: $d}' <<<"$out"
-}
-
 # Shape of a block_override carried by a store entry or an export entry.
 HOST_ALLOW_BLOCK_OVERRIDE_VALID='(.block_override == null) or (.block_override | type == "object"
   and (.advisories | type == "array" and length > 0
@@ -2857,12 +2698,44 @@ host_export_closure_keys() {
 # registry cannot resolve returns nothing. Prints the integrity on an exact
 # match, nothing otherwise. Import writes only what this confirms.
 registry_verified_integrity() {
-  local pkg="$1" version="$2" ecosystem="$3"
-  case "$ecosystem" in
-    npm|bun) registry_integrity_npm "$pkg" "$version" ;;
-    py|python|uv|pipx) registry_integrity_pypi "$pkg" "$version" ;;
+  local pkg=$1 version=$2 registry url
+  local -a reply=()
+  case "$3" in
+    npm|bun) registry=npm; url="https://registry.npmjs.org/$pkg/$version" ;;
+    py|python|uv|pipx) registry=python; url="https://pypi.org/pypi/$pkg/$version/json" ;;
     *) return 1 ;;
   esac
+  [[ -f $CORE_EXE && -x $CORE_EXE ]] || {
+    err "registry verification requires safe-core; rerun install.sh or build bin/safe-core"
+    return 1
+  }
+  # No request for a private name, unreadable signer policy, or stale core.
+  mapfile -d '' -t reply < <(
+    local rc=0
+    "$CORE_EXE" run-host-integrity public "$registry" "$pkg" "$version" </dev/null 2>/dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  [[ ${#reply[@]} == 6 && ${reply[0]} == host-public/1 &&
+     ${reply[1]} == "$registry" && ${reply[2]} == "$pkg" && ${reply[3]} == "$version" &&
+     ${reply[4]} == end && ${reply[5]} == rc=0 ]] || {
+    err "$pkg is private or could not be verified; check private-registry trust, signer settings and the installed safe-core"
+    return 1
+  }
+
+  # Send raw bytes to the same parser as add and update. Even a complete
+  # answer cannot vouch for a failed transfer or a late reader failure.
+  mapfile -d '' -t reply < <(
+    local rc=0
+    set -o pipefail
+    curl -q -fsSL --proto '=https' --max-time 10 "$url" </dev/null 2>/dev/null |
+      "$CORE_EXE" run-host-integrity verify "$registry" "$pkg" "$version" 2>/dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  [[ ${#reply[@]} == 7 && ${reply[0]} == host-integrity/1 &&
+     ${reply[1]} == "$registry" && ${reply[2]} == "$pkg" && ${reply[3]} == "$version" &&
+     -n ${reply[4]} && ${reply[4]} != *[[:space:][:cntrl:]]* &&
+     ${reply[5]} == end && ${reply[6]} == rc=0 ]] || return 1
+  printf '%s' "${reply[4]}"
 }
 
 cmd_host_allow_export() {
@@ -4589,38 +4462,11 @@ cmd_host_allow_add() {
   shift || true
   [[ -z "$spec" ]] && trust_usage host-allow:add
   require_operator_tty add "$spec"
-  # The audit findings and the question below are for the operator even when a
-  # parent captures stderr (operator ruling 2026-11-02).
-  safe_gate_mirror_stderr
-  local ecosystem="npm" accept_block=0 block_override=""
+  local ecosystem=npm accept_block=0
   bind_trust_options host-allow:add "$@"
-  parse_package "$spec"
-  [[ "$PKG_VERSION" == "latest" ]] && die "host-allow requires an explicit version, not 'latest'"
-  local package_kind
-  package_kind=$(ecosystem_to_runner_kind "$ecosystem") || die "unknown --ecosystem: $ecosystem"
-  PKG_NAME=$(normalize_and_validate_package_or_die "$PKG_NAME" "$package_kind" "$spec")
-  if (( accept_block )); then
-    block_override=$(host_allow_accept_block "$PKG_NAME" "$PKG_VERSION" "$ecosystem")
-  else
-    host_allow_preflight_audit "$PKG_NAME" "$PKG_VERSION" "$ecosystem" "add to host-allow"
-  fi
-
-  local sha=""
-  case "$ecosystem" in
-    npm|bun) sha=$(registry_integrity_npm "$PKG_NAME" "$PKG_VERSION") || true ;;
-    py|python|uv|pipx) sha=$(registry_integrity_pypi "$PKG_NAME" "$PKG_VERSION") || true ;;
-    *) die "unknown --ecosystem: $ecosystem" ;;
-  esac
-  [[ -n "$sha" ]] || die "could not verify ${PKG_NAME}@${PKG_VERSION} against the registry (unknown version or registry unreachable) — retry when the registry is reachable"
-
-  edit_host_store add "$PKG_NAME" "$PKG_VERSION" "$sha" "$ecosystem" "$block_override" || return $?
-  if [[ -n "$block_override" ]]; then
-    audit_log "host-allow" "${PKG_NAME}@${PKG_VERSION}" "TRUST" "$(context_label)" "BLOCK_OVERRIDE_RECORDED" \
-      "advisories=$(jq -r '.advisories | join(",")' <<<"$block_override")"
-    info "added ${PKG_NAME}@${PKG_VERSION} to host-allow with a recorded BLOCK override ($(jq -r '.advisories | join(", ")' <<<"$block_override"))"
-  else
-    info "added ${PKG_NAME}@${PKG_VERSION} to host-allow"
-  fi
+  # Forward the original words. The writer rechecks the terminal and
+  # independently binds its options before consulting either public service.
+  run_grant_change host-allow add "$spec" "$@" || return $?
   host_allow_auto_export
 }
 
@@ -4641,7 +4487,7 @@ cmd_host_allow_remove() {
 }
 
 # Rebuild the edit from the original operands. The standalone checkout uses
-# this same expression to prepare its candidate. Add and manual import may carry an override.
+# this same expression to prepare its candidate. Manual imports may carry an override.
 host_store_json() {
   local proposal=$1 dir=$2 op=$3 key=$4 version=$5 sha=$6 ecosystem=$7 day=$8
   jq -s --arg op "$op" --arg p "$key" --arg v "$version" --arg s "$sha" \
@@ -4654,11 +4500,11 @@ host_store_json() {
           (($input|length) != 1 or .packages[$p].version != $v or
            ((.packages[$p].ecosystem // "npm" | canon) != ($e | canon)))
         then error("import conflict")
-      elif ($op == "add" or $op == "import") and (($input|length) > 1 or (($input|length) == 1 and
+      elif $op == "import" and (($input|length) > 1 or (($input|length) == 1 and
           ($input[0] | type != "object" or ({block_override:.} | ('"$HOST_ALLOW_BLOCK_OVERRIDE_VALID"') | not))))
         then error("invalid override")
       else .packages[$p] = ({version:$v,sha:$s,ecosystem:$e,added:$d} +
-        (if ($op == "add" or $op == "import") and ($input|length) == 1 then {block_override:$input[0]} else {} end))
+        (if $op == "import" and ($input|length) == 1 then {block_override:$input[0]} else {} end))
       end
     | if $source == "/dev/null" then .
       elif $proposal != [.] or ($proposal[0].packages|keys_unsorted) != (.packages|keys_unsorted)
@@ -4680,19 +4526,15 @@ edit_host_store_locked() (
   trap 'exit 143' TERM
   [[ -f $file && -n $name ]] && cat -- "$file" >"$dir/store" || die "$problem"
   case $op in
-    add|import)
-      [[ -n $version && $version != latest && -n $sha ]] || die "$problem"
+    import)
+      [[ $# == 8 && -n $sha ]] && is_exact_version "$version" || die "$problem"
       case $ecosystem in npm|bun|py|python|uv|pipx) ;; *) die "$problem" ;; esac
-      if [[ $op == import ]]; then
-        [[ $# == 8 ]] && is_exact_version "$version" || die "$problem"
-        local current
-        current=$(import_local_pin "$dir/store" "$name") || die "$problem"
-        [[ $current == "$8" ]] || return 2
-        day=$7
-      fi
+      local current
+      current=$(import_local_pin "$dir/store" "$name") || die "$problem"
+      [[ $current == "$8" ]] || return 2
+      day=$7
       if [[ -z $day ]]; then day=$(date -I) || die "$problem"; fi
-      words+=("$version" "$sha" "$ecosystem" "$day" "$input")
-      if [[ $op == import ]]; then words+=("${8:-null}"); fi
+      words+=("$version" "$sha" "$ecosystem" "$day" "$input" "${8:-null}")
       target="$name@$version"
       ;;
     remove)

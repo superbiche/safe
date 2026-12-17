@@ -112,8 +112,9 @@ a non-forgeable operator check or a root-owned store.
 `host-allow.json` stores pinned package versions allowed to execute on the host.
 Existing entries with retired metadata are ignored; newly written entries use
 only the current pinned-version schema. `host-allow add` and `update` verify the
-exact version against its registry and obtain fresh integrity before writing;
-an unknown or unreachable version is refused.
+package name and exact version in one registry response before writing.
+`host-allow import` and `follow` use the same check when fetching integrity.
+Unreadable private policy or malformed signer settings stop the lookup.
 
 `private-registries.json` and `private-follow-state.json` hold the
 operator-managed trust for owner-controlled private registries (trusted

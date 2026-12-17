@@ -73,7 +73,7 @@ func TestHostUpdateFlow(t *testing.T) {
 			}
 			audits, fetches := 0, 0
 			expected := pin
-			audit := func(_ roots.Roots, spec, eco string, timeout time.Duration) (string, int) {
+			audit := func(_ roots.Roots, spec, eco string, timeout time.Duration) (string, int, []byte) {
 				audits++
 				if spec != "@org/pkg@2.0.0" || eco != "npm" || timeout != 91*time.Second {
 					t.Fatal(spec, eco, timeout)
@@ -81,7 +81,7 @@ func TestHostUpdateFlow(t *testing.T) {
 				if tc.name == "changed at audit" {
 					write(cfg+"/config.json", broken)
 				}
-				return tc.status, tc.code
+				return tc.status, tc.code, nil
 			}
 			fetch := func(_ roots.Roots, eco, name, version string) ([]byte, error) {
 				fetches++
@@ -107,7 +107,7 @@ func TestHostUpdateFlow(t *testing.T) {
 				return []byte(metadata), nil
 			}
 			var prompt, diag bytes.Buffer
-			rc := reviewHostUpdate(r, "@ORG/pkg@2.0.0", strings.NewReader(tc.input), &prompt, &diag, true, 91*time.Second, audit, fetch)
+			rc := reviewHostGrant(r, "update", []string{"@ORG/pkg@2.0.0"}, strings.NewReader(tc.input), &prompt, &diag, true, 91*time.Second, audit, fetch)
 			if rc != tc.rc || audits != tc.audits || fetches != tc.fetches || !strings.Contains(diag.String()+prompt.String(), tc.message) || strings.Contains(diag.String(), "[y/N]") || !strings.Contains(prompt.String(), "update @org/pkg from 1.0.0 to 2.0.0?") {
 				t.Fatal(rc, audits, fetches, diag.String())
 			}

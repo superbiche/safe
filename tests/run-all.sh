@@ -97,6 +97,7 @@ SUITES=(
   tests/run/host_store.sh
   tests/run/host_revoke.sh
   tests/run/host_update.sh
+  tests/run/host_integrity.sh
   tests/run/host_allow_export_import.sh
   tests/run/host_export.sh
   tests/run/signed_export.sh

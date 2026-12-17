@@ -47,6 +47,10 @@ func revokeHost(r roots.Roots, name string, interactive bool, stderr io.Writer) 
 }
 
 func logHostWrite(r roots.Roots, key, op string, count int, interactive bool, stderr io.Writer) bool {
+	return logHostEvent(r, key, "HOST_ALLOW_WRITE", fmt.Sprintf("op=%s entries=%d", op, count), interactive, stderr)
+}
+
+func logHostEvent(r roots.Roots, key, event, detail string, interactive bool, stderr io.Writer) bool {
 	label := "non-tty"
 	if interactive {
 		label = "interactive"
@@ -55,7 +59,7 @@ func logHostWrite(r roots.Roots, key, op string, count int, interactive bool, st
 	zone, err := systemZone()
 	if err != nil || runhistory.Append(log, "audit", []string{
 		time.Now().In(zone).Format("2006-01-02T15:04:05-07:00"), "host-allow", key, "TRUST", label,
-		"HOST_ALLOW_WRITE", fmt.Sprintf("op=%s entries=%d", op, count),
+		event, detail,
 	}) != nil {
 		fmt.Fprintln(stderr, runError+"cannot confirm audit log append; check "+log+" and the installed safe-core")
 		return false

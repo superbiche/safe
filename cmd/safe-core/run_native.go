@@ -21,6 +21,7 @@ const runUsage = `usage: safe-core run [--no-init] {host-allow|scripts-allow|blo
        safe-core run [--no-init] one-shot-project {add|remove|rm} [<dir>...]
        safe-core run [--no-init] block {add|remove|rm} <pkg>
        safe-core run [--no-init] block import <file>
+       safe-core run [--no-init] host-allow add <pkg>@<version> [--ecosystem <name>] [--accept-block]
        safe-core run [--no-init] host-allow update <pkg>@<version>
        safe-core run [--no-init] host-allow {remove|rm} <pkg>
        safe-core run [--no-init] host-allow review [--json] [--no-audit] [--digest]
@@ -113,8 +114,8 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 		interactive := terminalFile(stdin) && terminalFile(out)
 		var export bool
 		var rc int
-		if plan.Operation == "update" {
-			rc = updateHost(r, args[plan.Prefix+2:], stdin, stderr, interactive, timeout)
+		if plan.Operation != "remove" {
+			rc = changeHost(r, plan.Operation, args[plan.Prefix+2:], stdin, stderr, interactive, timeout)
 			export = rc == 0
 		} else {
 			export, rc = revokeHost(r, args[plan.Prefix+2], interactive, stderr)
