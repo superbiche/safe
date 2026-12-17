@@ -24,6 +24,11 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+The npm project lane uses `safe-core env-exec` to check the environment
+entry count, enter the probe or staging directory and execute the selected
+runtime. Bash releases the child copy of the project lock before opening
+the environment pipe. The parent keeps its lock.
+
 `safe-core gate-confirm` reads fresh-release, rate-limit, pending and
 tolerated answers from the operator terminal. Bash passes the package on
 descriptor 3, checks the question, package and completion status in the

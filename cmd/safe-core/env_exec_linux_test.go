@@ -112,3 +112,32 @@ func TestParseEnvPreservesEntries(t *testing.T) {
 		t.Fatalf("parseEnv returned %q, %v", env, err)
 	}
 }
+
+func TestEnvExecLane(t *testing.T) {
+	dir := t.TempDir()
+	token := "line\nbreak"
+	cmd := safeCore("env-exec", "--env-fd", "3", "--count", "2", "--chdir", dir, "--", "/bin/sh", "-c",
+		`[ ! -e /proc/$$/fd/3 ] && [ -z "${AMBIENT+x}" ] &&
+		printf '%s\0%s\0%s\0%s\0' "$PWD" "$TOKEN" "$1" "$2" && /usr/bin/cat`,
+		"probe", "two words", "")
+	cmd.Env = append(cmd.Env, "AMBIENT=ambient")
+	cmd.Stdin = strings.NewReader("input")
+	giveEnvPipe(t, cmd, "EMPTY=\x00TOKEN="+token+"\x00")
+	output, err := cmd.CombinedOutput()
+	if err != nil || string(output) != dir+"\x00"+token+"\x00two words\x00\x00input" {
+		t.Fatal("wrong process directory, environment, arguments, descriptors or stdin", err)
+	}
+	for _, tc := range []struct {
+		count, dir string
+		code       int
+	}{
+		{"2", dir, 125}, {"0", dir, 2}, {"-1", dir, 2}, {"", dir, 2}, {"1", "", 2}, {"1", filepath.Join(dir, "missing"), 125},
+	} {
+		cmd := safeCore("env-exec", "--env-fd", "3", "--count", tc.count, "--chdir", tc.dir, "--", "/bin/true")
+		giveEnvPipe(t, cmd, "NAME=private-marker\x00")
+		output, err := cmd.CombinedOutput()
+		if err == nil || cmd.ProcessState.ExitCode() != tc.code || bytes.Contains(output, []byte("private-marker")) {
+			t.Fatalf("unexpected execution or diagnostic for %v", tc)
+		}
+	}
+}

@@ -6396,29 +6396,31 @@ safe_gate_lane_emit_env() {
   printf '%s\0' "${SAFE_GATE_LANE_ENV[@]}"
 }
 
-# Runs the lane's npm in a directory with the one environment, without the lock
-# descriptor (a child must never keep the project lock alive).
-safe_gate_lane_npm_in() {
-  local dir="$1"
+# Close the lock before starting either the pipe producer or the runtime.
+# Only the number of entries travels in argv. Go checks the complete pipe
+# and enters the selected directory before replacing itself with the tool.
+safe_gate_lane_exec() {
+  local dir="$1" lock_fd="${SAFE_GATE_LANE_LOCKFD:-}"
   shift
   (
-    cd -- "${dir}" || exit 125
-    [[ ! "${SAFE_GATE_LANE_LOCKFD:-}" =~ ^[0-9]+$ ]] || eval "exec ${SAFE_GATE_LANE_LOCKFD}<&-"
-    exec "${SAFE_GATE_LANE_CORE:-${SAFE_DIR}/safe-core}" env-exec --env-fd 3 -- "${SAFE_GATE_LANE_NODE}" \
-      "${SAFE_GATE_LANE_SCRATCH}/lane-probe.cjs" "${SAFE_GATE_LANE_NPM_DIR}" npm-run "${SAFE_GATE_LANE_SCRATCH}/config.in" \
-      "${SAFE_GATE_LANE_NPM[@]}" "$@" 3< <(safe_gate_lane_emit_env)
+    if [[ $lock_fd =~ ^[0-9]+$ ]]; then exec {lock_fd}<&- || exit 125; fi
+    exec "${SAFE_GATE_LANE_CORE:-${SAFE_DIR}/safe-core}" env-exec --env-fd 3 \
+      --count "${#SAFE_GATE_LANE_ENV[@]}" --chdir "$dir" -- "$@" 3< <(safe_gate_lane_emit_env)
   )
 }
 
-# The selected node, same environment, same descriptor discipline.
+safe_gate_lane_npm_in() {
+  local dir="$1"
+  shift
+  safe_gate_lane_exec "$dir" "${SAFE_GATE_LANE_NODE}" \
+    "${SAFE_GATE_LANE_SCRATCH}/lane-probe.cjs" "${SAFE_GATE_LANE_NPM_DIR}" npm-run "${SAFE_GATE_LANE_SCRATCH}/config.in" \
+    "${SAFE_GATE_LANE_NPM[@]}" "$@"
+}
+
 safe_gate_lane_node_in() {
   local dir="$1"
   shift
-  (
-    cd -- "${dir}" || exit 125
-    [[ ! "${SAFE_GATE_LANE_LOCKFD:-}" =~ ^[0-9]+$ ]] || eval "exec ${SAFE_GATE_LANE_LOCKFD}<&-"
-    exec "${SAFE_GATE_LANE_CORE:-${SAFE_DIR}/safe-core}" env-exec --env-fd 3 -- "${SAFE_GATE_LANE_NODE}" "$@" 3< <(safe_gate_lane_emit_env)
-  )
+  safe_gate_lane_exec "$dir" "${SAFE_GATE_LANE_NODE}" "$@"
 }
 
 # Reused by the dedupe/prune lane's probes: with the lane's runtime armed they
@@ -6426,10 +6428,7 @@ safe_gate_lane_node_in() {
 # (real mise under npm's argv[0] when npm is a mise shim).
 safe_gate_npm_probe_run() {
   if safe_gate_lane_armed; then
-    (
-      [[ ! "${SAFE_GATE_LANE_LOCKFD:-}" =~ ^[0-9]+$ ]] || eval "exec ${SAFE_GATE_LANE_LOCKFD}<&-"
-      exec "${SAFE_GATE_LANE_CORE:-${SAFE_DIR}/safe-core}" env-exec --env-fd 3 -- "${SAFE_GATE_LANE_NPM[@]}" "$@" 3< <(safe_gate_lane_emit_env)
-    )
+    safe_gate_lane_exec . "${SAFE_GATE_LANE_NPM[@]}" "$@"
   else
     safe_gate_npm_delegate_run "$@"
   fi
