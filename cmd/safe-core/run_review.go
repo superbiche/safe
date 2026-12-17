@@ -124,7 +124,7 @@ func reviewReport(ctx context.Context, generated string, rows []runhistory.Entry
 	return report.Summary.Removable + report.Summary.Urgent, body, rc
 }
 
-func nativeReview(r roots.Roots, roles []string, out, stderr io.Writer) int {
+func nativeReview(r roots.Roots, roles []string, out, stderr io.Writer, timeout time.Duration) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
 	defer stop()
 	loc, err := systemZone()
@@ -139,7 +139,7 @@ func nativeReview(r roots.Roots, roles []string, out, stderr io.Writer) int {
 		return 1
 	}
 	if !slices.Contains(roles, "--no-audit") {
-		runprobe.Review(ctx, r, rows)
+		runprobe.Review(ctx, r, rows, timeout)
 	}
 	if ctx.Err() != nil {
 		return 130

@@ -4,7 +4,7 @@ set -euo pipefail
 
 # SAFE_TEST_ISOLATION_MARKER: use only the suite's layout.
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
-safe_test_setup_isolation
+safe_test_setup_isolation status
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 . "$ROOT/tests/lib/safe-core.sh"
 safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/core"
@@ -22,47 +22,38 @@ invoke() {
   (run_entry safe-run --no-init "$@") </dev/null >out 2>err || rc=$?
   [[ $rc == "$want" ]] || { cat err >&2; fail "expected $want, got $rc for $*"; }
 }
-date() {
-  [[ $1 == -d && $3 == +%s ]] || return 1
-  case $2 in
-    "24 hours ago"|"1 days ago"|"2 hours ago") echo 1772323200 ;;
-    "0 seconds ago") echo 0 ;;
-    *) return 1 ;;
-  esac
-}
-podman_available() { [[ $engines == yes ]]; }
-safe_podman() {
-  if [[ $1 == --version ]]; then echo "podman fixture"; return; fi
-  [[ $1 == image && $2 == exists && $3 == "$BUN_IMAGE" ]]
-}
-host_runner_binary() {
-  case "$engines:$1" in
-    yes:bunx) echo "/fake path/bunx" ;;
-    yes:uvx) return 3 ;;
-    no:bunx) echo "not readable"; return 4 ;;
-    *) return 1 ;;
-  esac
-}
+# No caller PATH entry can replace the system engine. Where it exists,
+# isolation has mounted a disabled file over it for this suite alone.
+mkdir -p 'fake path/installs/bun'
+cat >'fake path/mise' <<'SH'
+#!/bin/sh
+echo "${0%/*}/installs/bun/bunx"
+[ "$2" = bunx ]
+SH
+printf '#!/bin/sh\nexit 99\n' >'fake path/installs/bun/bunx'
+chmod 700 'fake path/mise' 'fake path/installs/bun/bunx'
+SAFE_CALLER_PATH="fake path:/usr/bin:/bin"
 real_core=$CORE_EXE
 
 invoke 0 audit --since invalid
 grep -Fxq 'no audit log yet' out
-engines=no
 invoke 0 status
 grep -Fq 'no review has run yet' out
 grep -Fq 'blocked:        0' out
-grep -Fq 'not\ readable could not be read' out
+grep -Fq 'not asked of mise: a version manager found through a relative PATH entry' out
 grep -Fq 'podman not available' err
 [[ ! -e $CONFIG_FILE && ! -e $AUDIT_LOG ]] || fail "seed under --no-init"
 
+# Keep offset and fractional timestamps around a fixed instant. The Go
+# unit tests exercise the exact cutoff. These dates straddle real time.
 cat >"$AUDIT_LOG" <<'LOG'
-2026-03-01T01:59:59+02:00 | BLOCKED before
-2026-03-01T00:01:00Z | OK after
-2026-02-28T19:00:00-05:00 | VERSION_MISMATCH at
-2026-03-01T02:00:00+02:00 | REFUSED at
-2026-02-28T18:59:59-05:00 | BLOCKED before
+2000-03-01T01:59:59+02:00 | BLOCKED before
+2999-03-01T00:01:00Z | OK after
+2999-02-28T19:00:00-05:00 | VERSION_MISMATCH at
+2999-03-01T02:00:00+02:00 | REFUSED at
+2000-02-28T18:59:59-05:00 | BLOCKED before
 malformed | BLOCKED
-2026-03-01T00:00:00.001Z | BLOCKED after
+2999-03-01T00:00:00.001Z | BLOCKED after
 1969-12-31T23:59:59Z | OK
 1970-01-01T00:00:00Z | OK
 LOG
@@ -77,7 +68,7 @@ for spec in 24h '2 hours' 1d; do
   sed -n '3p;4p;7p' "$AUDIT_LOG" | cmp - out
 done
 invoke 0 audit --since 0s
-sed '6d;8d' "$AUDIT_LOG" | cmp - out
+sed -n '2p;3p;4p;7p' "$AUDIT_LOG" | cmp - out
 invoke 1 audit --since invalid
 grep -Fq 'invalid --since value' err
 printf '{"packages":{"a":1,"b":2}}\n' >"$HOST_ALLOW_FILE"
@@ -86,15 +77,21 @@ ln -s "$work/missing" "$SANDBOX_KNOWN_FILE"
 mkfifo "$INSTALL_KNOWN_FILE"
 printf '{"runners":{"npx_real":"%s"}}\n' "$real_core" >"$CONFIG_FILE"
 printf '{"summary":{"removable":2,"review-urgent":1},"generated":"2026-03-01T01:00:00Z"}\n' >"$HOST_ALLOW_DIGEST_JSON"
-engines=yes
+if [[ -f /usr/bin/podman || -f /bin/podman ]]; then
+  engine=$SAFE_TEST_MANAGER_MASKED/podman
+  [[ $engine -ef /usr/bin/podman || $engine -ef /bin/podman ]] || fail 'unmasked podman'
+  printf '#!/bin/sh\nif [ "$1" = --version ]; then echo fixture; exit 0; fi\n[ "$*" = "image exists %s" ]\n' "$BUN_IMAGE" >"$engine"
+  chmod 700 "$engine"
+fi
+SAFE_CALLER_PATH="$work/fake path:/usr/bin:/bin"
 invoke 0 status
 grep -Fq 'host-allow:     2' out
 [[ $(grep -Fc '?(unreadable/malformed)' out) == 3 ]]
 grep -Fq '2 removable, 1 review-urgent (reviewed 2026-03-01)' out
-grep -Fxq "  [x] $BUN_IMAGE" out
+if [[ -n ${engine:-} ]]; then grep -Fxq "  [x] $BUN_IMAGE" out; fi
 grep -Fxq "  [x] npx -> $real_core" out
-grep -Fq 'bunx -> /fake path/bunx (mise' out
-grep -Fq 'uvx (not linked, and not asked of mise' out
+grep -Fq "bunx -> $work/fake path/installs/bun/bunx (mise" out
+grep -Fq 'uvx (not linked;' out
 printf '{} {}\n' >"$HOST_ALLOW_DIGEST_JSON"
 invoke 0 status
 grep -Fq 'review digest:  UNREADABLE' out
@@ -106,8 +103,7 @@ invoke 0 audit
 printf 'event\0data\377\n' | cmp - out
 rm "$AUDIT_LOG"
 
-# Exercise the native entry with no program on PATH. The shell's date
-# fixture has a fixed clock, so use records far outside either boundary.
+# Exercise the native entry with no program on PATH.
 native_audit() {
   local want=$1 rc=0
   shift
@@ -134,16 +130,11 @@ export real_core
 CORE_EXE="$work/fake-core"
 cat >"$CORE_EXE" <<'STUB'
 #!/usr/bin/env bash
-if [[ $1 != run-history ]]; then exec "$real_core" "$@"; fi
-cat >/dev/null
+if [[ $1 != run-report ]]; then exec "$real_core" "$@"; fi
 case "$FAULT" in
   silent) ;;
   wrong) printf 'other\0junk\0end\0' ;;
-  late) case $2 in
-    audit) printf 'audit\0' ;;
-    status) printf 'status\0safe run %s\n\n\0end\0' "$3" ;;
-    since) printf 'date\00024 hours ago\0end\0' ;;
-  esac; exit 3 ;;
+  late) "$real_core" "$@"; exit 3 ;;
 esac
 STUB
 chmod +x "$CORE_EXE"
@@ -154,7 +145,7 @@ for FAULT in silent wrong late; do
   [[ ! -s out ]]
   invoke 100 audit --since 24h
   [[ ! -s out ]]
-  invoke 1 audit
+  invoke 100 audit
   [[ ! -s out ]]
 done
 echo 'ok - runner history, UTC cutoffs, store counters, status and failed readers'

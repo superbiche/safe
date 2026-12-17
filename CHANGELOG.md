@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe run` now uses the native Go reports for lists, history, status and grant reviews. Status discards paths from failed mise probes and ignores custom `MISE_*` settings. Duplicate verdict keys give `unknown` in reviews.
+
 - `safe report-fp` now runs in Go and can file a signed task through a configured liaison installation. Use `--stdout` to keep the evidence local. Without tracker integration it prints the note automatically. It no longer needs or writes a checkout.
 - `safe release follow` only fast-forwards the default branch. It leaves local capture commits intact and warns on divergence after installation.
 

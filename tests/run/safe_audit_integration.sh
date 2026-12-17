@@ -5,7 +5,7 @@ set -euo pipefail
 # SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
-safe_test_setup_isolation || exit 1
+safe_test_setup_isolation status || exit 1
 export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 
 # #87: this suite drives trust writes/grants through a redirected config root
@@ -1199,13 +1199,13 @@ command cp "$LAYOUT/safe-run" "$LAYOUT/safe-core" "$fake/"
 safe_test_write_roots "$fake" "$tmp/fake-roots" || fail "record for the fake install"
 cat > "$fake/safe-audit" <<'SH'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "$SIBLING_LOG"
+printf '%s\n' "$*" >> "${0%/*}/sibling.log"
 printf '{"verdict":"GO","warn_causes":[]}'
 exit 0
 SH
 cat > "$decoy/safe-audit" <<'SH'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "$DECOY_LOG"
+printf '%s\n' "$*" >> "${0%/*}/decoy.log"
 printf '{"verdict":"GO","warn_causes":[]}'
 exit 0
 SH
@@ -1217,12 +1217,11 @@ JSON
 set +e
 env \
 SAFE_RUN_CONFIG_DIR="$CFG_F2" SAFE_RUN_DATA_DIR="$tmp/data-f2" SAFE_AUDIT_DATA_DIR="$tmp/adata-f2" \
-SIBLING_LOG="$tmp/f2-sibling.log" DECOY_LOG="$tmp/f2-decoy.log" \
 PATH="$decoy:/usr/bin:/bin" \
   "$(safe_test_front "$fake")/safe-run" host-allow review >/dev/null 2>&1
 set -e
-[[ -s "$tmp/f2-sibling.log" ]] || fail "executed safe-run did not bind to its sibling safe-audit (F2)"
-[[ ! -s "$tmp/f2-decoy.log" ]] || fail "executed safe-run used a PATH-shadowed decoy safe-audit (F2)"
+[[ -s "$fake/sibling.log" ]] || fail "executed safe-run did not bind to its sibling safe-audit (F2)"
+[[ ! -s "$decoy/decoy.log" ]] || fail "executed safe-run used a PATH-shadowed decoy safe-audit (F2)"
 pass "executed safe-run binds its preflight probe to the sibling safe-audit, not a PATH decoy (F2)"
 
 # F3: grant-time rc 0 without a corroborating GO (e.g. empty {} output) must

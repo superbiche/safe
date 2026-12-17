@@ -403,7 +403,6 @@ HOST_ALLOW_LOG_FILE="$HOST_ALLOW_LOG_DIR/host-allow-log.jsonl"
 # The review digest is a machine-local status report in safe-audit's config root.
 HOST_ALLOW_DIGEST_DIR="$SAFE_ROOT_AUDIT_CONFIG"
 HOST_ALLOW_DIGEST_JSON="$HOST_ALLOW_DIGEST_DIR/host-allow-digest.json"
-HOST_ALLOW_DIGEST_MD="$HOST_ALLOW_DIGEST_DIR/host-allow-digest.md"
 
 NODE_IMAGE_DEFAULT="docker.io/library/node:24"
 NODE_IMAGE_ALT="docker.io/library/node:22"
@@ -1861,7 +1860,7 @@ run_sandbox_with_audit_log() {
 # Host-side audit preflight (Fibery #86)
 #
 # Reuses the INSTALLED safe-audit on the host — no container, no npm fetch —
-# exactly like host_allow_review_probe. This replaces the removed sandboxed
+# like the native review. This replaces the removed sandboxed
 # preflight (PR #82) that fetched an unpinned `safe-audit` npm name inside
 # Podman and never produced a verdict live.
 # ---------------------------------------------------------------------------
@@ -1872,8 +1871,7 @@ run_sandbox_with_audit_log() {
 # Echoes the JSON receipt on stdout; the caller reads the exit code via
 # `out=$(_safe_audit_run_json ...) || rc=$?`. Exit codes are safe-audit's
 # verdict codes (0=GO, 10=WARN, 20=BLOCK); anything else means the audit
-# could not run. Both the run-lane preflight and host_allow_review_probe call
-# this so the exec incantation cannot drift between them.
+# could not run.
 # $4 (installer, optional): the runner that will actually fetch/execute the
 # package (npm|bun|uv|pipx). safe-audit keys bun-vs-npm source/resolution
 # semantics off the installer, so the run lane passes it; the grant lane and the
@@ -4777,49 +4775,7 @@ cmd_host_allow_update() {
   host_allow_auto_export
 }
 
-run_store_list() {
-  local kind=$1 file=$2 header
-  local -a words=("$file") reply=()
-  case $kind in
-    host-allow) printf -v header '%-40s %-8s %-12s %s\n' PACKAGE ECO ADDED NOTES ;;
-    scripts-allow) printf -v header '%-40s %-12s %s\n' PACKAGE ADDED SCRIPTS ;;
-    block) printf -v header '%-40s %s\n' PACKAGE ADDED ;;
-    one-shot-project)
-      require_run_reports
-      words=() # The core always loads this store from its own roots record.
-      printf -v header '%-60s %-26s %s\n' PROJECT ADDED STATE ;;
-  esac
-  read_run_report reply words list "$kind"
-  if [[ ${reply[0]} == "list:$kind" && ${reply[1]} == "$header"* && ${reply[1]} == *$'\n' ]]; then
-    printf '%s' "${reply[1]}"
-    return
-  fi
-  if [[ $kind == one-shot-project ]]; then
-    [[ ${reply[0]} == untrusted:one-shot-project && -n ${reply[1]} ]] || run_dispatch_unusable
-    printf 'safe-core: one-shot-store: the store cannot be trusted: %s\n' "${reply[1]}" >&2
-    err "the one-shot project store cannot be trusted as the operator's own: it is ignored, so no project is on the one-shot route (this is not an empty list)"
-    return 3
-  fi
-  [[ -z ${reply[1]} ]] || run_dispatch_unusable
-  if [[ ${reply[0]} == "unreadable:$kind" ]]; then
-    die "cannot read $kind list; check $file"
-  elif [[ $kind == block && ${reply[0]} == missing:block ]]; then
-    err "cannot read $kind list; check $file"
-    exit 2
-  fi
-  run_dispatch_unusable
-}
-
-cmd_host_allow_list() { run_store_list host-allow "$HOST_ALLOW_FILE"; }
-
-# ---------------------------------------------------------------------------
-# Subcommands: host-allow review (read-only staleness report)
-#
-# Entries outlive their occasion: a pin added to override a WARN keeps granting
-# host exec long after the pinned version audits clean on its own. The review
-# reports, per entry, its age, observed usage, and whether the pinned version
-# still needs the entry — removal itself stays operator-only (TTY-gated).
-# ---------------------------------------------------------------------------
+cmd_host_allow_list() { run_native_report host-allow; }
 
 # WARN causes that are audit-infrastructure breakage, not package findings
 # (operator ruling): an infra-only WARN means the entry's true state is
@@ -4829,65 +4785,6 @@ cmd_host_allow_list() { run_store_list host-allow "$HOST_ALLOW_FILE"; }
 # MUST stay byte-identical and tests/contract/drift.sh asserts it, so both gates
 # agree on what counts as an audit-infrastructure outage.
 HOST_ALLOW_REVIEW_INFRA_CAUSES='["socket_unavailable","socket_auth_failed","socket_rate_limited","socket_error","osv_unavailable"]'
-
-host_allow_review_probe() {
-  # Re-audits one pinned entry; sets REVIEW_STATUS, REVIEW_AUDIT_EXIT,
-  # REVIEW_AUDIT_VERDICT, REVIEW_WARN_CAUSES.
-  local pkg="$1" version="$2" ecosystem="$3"
-  local out rc=0 leash="${SAFE_HOST_ALLOW_REVIEW_TIMEOUT:-90}"
-  REVIEW_AUDIT_VERDICT=""
-  REVIEW_WARN_CAUSES="[]"
-  # Direct safe-audit checks carry no timeout of their own (the gate wrapper
-  # adds the leash); bound the probe so one wedged Socket call cannot hang
-  # the whole review. stdin closed: a hidden interactive prompt must fail,
-  # not wait. SAFE_AUDIT_NO_INIT: the probe must not seed audit state on a
-  # machine that has none — the dated check receipt safe-audit writes for
-  # every check stays (it is the probe's verifiable evidence, same as for
-  # any other check consumer), but nothing else may be created.
-  out=$(_safe_audit_run_json "${pkg}@${version}" "$ecosystem" "$leash") || rc=$?
-  REVIEW_AUDIT_EXIT=$rc
-  if [[ -n "$out" ]]; then
-    REVIEW_AUDIT_VERDICT=$(printf '%s' "$out" | jq -r '.verdict // empty' 2>/dev/null || true)
-    REVIEW_WARN_CAUSES=$(printf '%s' "$out" | jq -c '.warn_causes // []' 2>/dev/null) || REVIEW_WARN_CAUSES="[]"
-  fi
-  # An actionable status requires the parsed verdict to corroborate the exit
-  # code: a probe that exits 0 with empty or unparsable output is an
-  # untrustworthy result, not a clean one, and must land in the
-  # conservative arm.
-  case "$rc" in
-    0)
-      # A true GO carries no warn causes; exit 0 with a cause list (e.g. an
-      # infra cause) is internally contradictory probe output — distrust it.
-      if [[ "$REVIEW_AUDIT_VERDICT" == "GO" \
-        && "$(printf '%s' "$REVIEW_WARN_CAUSES" | jq -r 'length' 2>/dev/null)" == "0" ]]; then
-        REVIEW_STATUS="removable"
-      else
-        REVIEW_STATUS="unknown"
-      fi
-      ;;
-    10)
-      local non_infra
-      non_infra=$(printf '%s' "$REVIEW_WARN_CAUSES" | jq -r --argjson infra "$HOST_ALLOW_REVIEW_INFRA_CAUSES" \
-        '[.[] | select(. as $c | $infra | index($c) | not)] | length' 2>/dev/null) || non_infra=""
-      if [[ "$REVIEW_AUDIT_VERDICT" == "WARN" && "$non_infra" =~ ^[0-9]+$ ]] && (( non_infra > 0 )); then
-        REVIEW_STATUS="keep"
-      else
-        # Infra-only WARN, or a WARN whose payload we could not read: unknown.
-        REVIEW_STATUS="unknown"
-      fi
-      ;;
-    20)
-      if [[ "$REVIEW_AUDIT_VERDICT" == "BLOCK" ]]; then
-        REVIEW_STATUS="review-urgent"
-      else
-        REVIEW_STATUS="unknown"
-      fi
-      ;;
-    *)
-      REVIEW_STATUS="unknown"
-      ;;
-  esac
-}
 
 # A digest update is best effort after removal. A stale or broken reporter
 # cannot undo the grant removal or turn it into a failed command.
@@ -4906,94 +4803,10 @@ host_allow_digest_drop_entry() {
   return 0
 }
 
-render_run_review() {
-  local mode=$1 dir=$2 count
-  local -a reply=()
-  run_report_frame reply review_words review "$HOST_ALLOW_LOG_FILE" "$AUDIT_LOG" "$mode" "$dir" ||
-    run_dispatch_unusable
-  case $mode in
-    json) [[ ${reply[1]} == '{'$'\n'*$'\n}'$'\n' ]] || run_dispatch_unusable ;;
-    human) [[ ${reply[1]} == 'ENTRY '*$'\n' ]] || run_dispatch_unusable ;;
-  esac
-  if [[ -z "$dir" ]]; then
-    [[ ${reply[0]} == review && ${reply[3]} == rc=0 ]] || run_dispatch_unusable
-  elif [[ ${reply[0]} == failed && ${reply[3]} == rc=4 ]]; then
-    printf '%s' "${reply[1]}"
-    err "digest: cannot publish $HOST_ALLOW_DIGEST_JSON and $HOST_ALLOW_DIGEST_MD; check the directory and retry"
-    return 1
-  else
-    [[ ${reply[3]} == rc=0 && ${reply[0]} =~ ^written:(0|[1-9][0-9]*)$ ]] || run_dispatch_unusable
-    count=${BASH_REMATCH[1]}
-  fi
-  printf '%s' "${reply[1]}"
-  if [[ -n "$dir" ]]; then
-    if [[ $count == 0 ]]; then count=nothing; fi
-    info "digest: $count actionable; wrote $HOST_ALLOW_DIGEST_JSON and $HOST_ALLOW_DIGEST_MD"
-  fi
-}
-
 cmd_host_allow_review() {
   local json_mode=0 digest_mode=0 no_audit=0
   bind_trust_options host-allow:review "$@"
-  require_run_reports
-
-  # Validate and enumerate a single snapshot. Never publish an empty
-  # digest because an asynchronous producer failed halfway through a read.
-  local snapshot='' now_epoch
-  local -a review_words=('')
-  if [[ -e "$HOST_ALLOW_FILE" || -L "$HOST_ALLOW_FILE" ]]; then
-    if [[ ! -f "$HOST_ALLOW_FILE" ]] || ! snapshot=$(jq -cs '
-      if length == 1 and (.[0].packages | type == "object")
-      then .[0].packages | to_entries[] else error("invalid store") end
-    ' "$HOST_ALLOW_FILE" 2>/dev/null); then
-      die "host-allow file is unreadable or malformed: $HOST_ALLOW_FILE"
-    fi
-  fi
-  now_epoch=$(date +%s)
-
-  local entry name version ecosystem added age_days added_epoch malformed
-  while IFS= read -r entry; do
-    [[ -n "$entry" ]] || continue
-    # A malformed entry degrades to one unknown row and the review
-    # continues: aborting mid-list would hide the rest of the trust surface.
-    name=$(jq -r '.key // empty' <<<"$entry" 2>/dev/null) || name=""
-    [[ -n "$name" ]] || name="(invalid)"
-    version=$(jq -r '.value.version // empty' <<<"$entry" 2>/dev/null) || version=""
-    ecosystem=$(jq -r '.value.ecosystem // "npm"' <<<"$entry" 2>/dev/null) || ecosystem="npm"
-    added=$(jq -r '.value.added // empty' <<<"$entry" 2>/dev/null) || added=""
-    malformed=0
-    if [[ -z "$version" ]]; then
-      malformed=1
-      version="?"
-    fi
-    age_days=-1
-    if [[ -n "$added" ]] && added_epoch=$(date -d "$added" +%s 2>/dev/null); then
-      age_days=$(( (now_epoch - added_epoch) / 86400 ))
-    fi
-
-    if (( malformed )); then
-      REVIEW_STATUS="unknown"
-      REVIEW_AUDIT_EXIT=-1
-      REVIEW_AUDIT_VERDICT=""
-      REVIEW_WARN_CAUSES="[]"
-    elif (( no_audit )); then
-      REVIEW_STATUS="unaudited"
-      REVIEW_AUDIT_EXIT=-1
-      REVIEW_AUDIT_VERDICT=""
-      REVIEW_WARN_CAUSES="[]"
-    else
-      host_allow_review_probe "$name" "$version" "$ecosystem"
-    fi
-
-    review_words+=("$name" "$version" "$ecosystem" "$added" "$age_days" "$REVIEW_STATUS"
-      "$REVIEW_AUDIT_EXIT" "$REVIEW_AUDIT_VERDICT" "$REVIEW_WARN_CAUSES")
-  done <<<"$snapshot"
-
-  local mode=human dir=''
-  if (( json_mode )); then mode=json; fi
-  if (( digest_mode )); then dir=$HOST_ALLOW_DIGEST_DIR; fi
-  review_words[0]=$(now_iso) || run_dispatch_unusable
-  render_run_review "$mode" "$dir"
+  run_native_report review "${SAFE_HOST_ALLOW_REVIEW_TIMEOUT:-90}" "$@"
 }
 
 # ---------------------------------------------------------------------------
@@ -5153,7 +4966,7 @@ edit_scripts_store() (
   if [[ $op == remove ]]; then info "removed scripts grant for $key"; fi
 )
 
-cmd_scripts_allow_list() { run_store_list scripts-allow "$SCRIPTS_ALLOW_FILE"; }
+cmd_scripts_allow_list() { run_native_report scripts-allow; }
 
 # ---------------------------------------------------------------------------
 # Subcommands: one-shot-project
@@ -5170,7 +4983,7 @@ one_shot_core() {
   printf '%s/safe-core' "$dir"
 }
 
-cmd_one_shot_project_list() { run_store_list one-shot-project ""; }
+cmd_one_shot_project_list() { run_native_report one-shot-project; }
 
 cmd_one_shot_project_change() {
   local verb="$1" core out rc=0 path event
@@ -5202,7 +5015,7 @@ cmd_one_shot_project_change() {
 cmd_block_add()    { edit_block_store add "$1"; }
 cmd_block_remove() { edit_block_store remove "$1"; }
 cmd_block_import() { edit_block_store import "$1"; }
-cmd_block_list()   { run_store_list block "$BLOCKED_FILE"; }
+cmd_block_list()   { run_native_report block; }
 
 # Standalone checkout only. Build the whole import in one jq pass. A broken
 # installed core must never cause a retry through this path.
@@ -5353,75 +5166,63 @@ read_run_report() {
   run_report_frame "$@" && [[ ${result_frame[3]} == rc=0 ]] || run_dispatch_unusable
 }
 
-# GNU date owns the host calendar, including DST.
-run_audit_cutoff() {
-  local -n cutoff_out=$1
-  local -a words=("$2") reply=()
-  read_run_report reply words since
-  if [[ ${reply[0]} == invalid && -z ${reply[1]} ]]; then die "invalid --since value"; fi
-  [[ ${reply[0]} == date && -n ${reply[1]} ]] || run_dispatch_unusable
-  cutoff_out=$(date -d "${reply[1]}" +%s 2>/dev/null) || die "invalid --since value"
-  [[ $cutoff_out =~ ^-?[0-9]+$ ]] || die "invalid --since value"
+# Startup and option validation have already run. The native reporter reads
+# its sibling roots record and uses the caller path only to find mise.
+run_native_report() {
+  require_run_reports
+  local kind=$1 header caller_path rc=0
+  local -a frame=()
+  caller_path=$PATH
+  if [[ $kind == status ]]; then safe_caller_path caller_path; fi
+  case $kind in
+    host-allow) printf -v header '%-40s %-8s %-12s %s\n' PACKAGE ECO ADDED NOTES ;;
+    scripts-allow) printf -v header '%-40s %-12s %s\n' PACKAGE ADDED SCRIPTS ;;
+    block) printf -v header '%-40s %s\n' PACKAGE ADDED ;;
+    one-shot-project) printf -v header '%-60s %-26s %s\n' PROJECT ADDED STATE ;;
+    status) header="safe run $SAFE_RUN_VERSION"$'\n' ;;
+    review) if (( json_mode )); then header='{'$'\n'; else header='ENTRY '; fi ;;
+    *) run_dispatch_unusable ;;
+  esac
+  mapfile -d '' -t frame < <(
+    PATH="$caller_path" "$CORE_EXE" run-report "$@" </dev/null 2>/dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  [[ ${#frame[@]} == 7 && ${frame[0]} == run-report/1 && ${frame[1]} == "$kind" &&
+     ${frame[5]} == end && ${frame[6]} == rc=0 ]] || run_dispatch_unusable
+  rc=${frame[2]}
+  [[ $rc =~ ^(0|1|2|3|100|130)$ ]] || run_dispatch_unusable
+  case "$kind:$rc" in
+    *:0) [[ -n ${frame[3]} ]] || run_dispatch_unusable ;;
+    review:130) [[ -z ${frame[3]} ]] || run_dispatch_unusable ;;
+    *:1|*:100|block:2|one-shot-project:3)
+      [[ -n ${frame[4]} && ( -z ${frame[3]} || ( $kind == review && $rc == 1 && $digest_mode == 1 ) ) ]] || run_dispatch_unusable ;;
+    *) run_dispatch_unusable ;;
+  esac
+  if [[ -n ${frame[3]} ]]; then
+    [[ ${frame[3]} == "$header"*$'\n' || ${frame[3]} == "$header" ]] || run_dispatch_unusable
+    if [[ $kind == review ]] && (( json_mode )); then
+      [[ ${frame[3]} == *$'\n}\n' ]] || run_dispatch_unusable
+    fi
+    printf '%s' "${frame[3]}" || return 1
+  fi
+  printf '%s' "${frame[4]}" >&2
+  return "$rc"
 }
+
+cmd_status() { run_native_report status; }
 
 cmd_audit() {
-  local filter_blocked=$1 since=$2 cutoff=''
-  [[ -f "$AUDIT_LOG" ]] || { echo "no audit log yet"; return 0; }
-  if [[ -n $since ]]; then run_audit_cutoff cutoff "$since"; fi
-  # Read only the header in Bash. cat preserves arbitrary bytes and the
-  # final LF, and pipefail propagates a read error even after some output.
   local header
-  "$CORE_EXE" run-history audit "$AUDIT_LOG" "$filter_blocked" "$cutoff" </dev/null |
-    { IFS= read -r -d '' header && [[ $header == audit ]] && cat; } ||
-    die "cannot read runner audit log; check $AUDIT_LOG and the installed safe-core"
-}
-
-# Probe only via the existing execution boundaries. All fields are display
-# data. In particular a path in a reply never selects an executable.
-collect_run_probes() {
-  local -n observations=$1
-  local version img k path fallback hrc
-  observations=()
-  if podman_available; then
-    version=$(safe_podman --version) || true
-    observations+=(podman "$version")
-    for img in "$NODE_IMAGE_DEFAULT" "$NODE_IMAGE_ALT" "$BUN_IMAGE" \
-               "$UV_IMAGE_DEFAULT" "$UV_IMAGE_ALT" \
-               "$PYTHON_IMAGE_DEFAULT" "$PYTHON_IMAGE_ALT"; do
-      if safe_podman image exists "$img" 2>/dev/null; then
-        observations+=("$img" 1)
-      else
-        observations+=("$img" 0)
-      fi
-    done
-  else
-    warn "podman not available"
-    observations+=(absent)
-  fi
-  for k in npx bunx uvx; do
-    read_run_setting path "$k" || run_config_unusable
-    if [[ -n "$path" && -x "$path" ]] && ! is_stale_volta_path "$path"; then
-      observations+=("$k" linked "$path")
-    elif fallback=$(host_runner_binary "$k" 2>/dev/null); then
-      observations+=("$k" mise "$fallback")
-    else
-      hrc=$?
-      case $hrc in
-        3) observations+=("$k" relative '') ;;
-        4) observations+=("$k" unreadable "$(LC_ALL=C; printf '%q' "$fallback")") ;;
-        100) run_config_unusable ;;
-        *) observations+=("$k" missing '') ;;
-      esac
-    fi
-  done
-}
-
-cmd_status() {
-  local -a probes=() reply=()
-  collect_run_probes probes
-  read_run_report reply probes status "$SAFE_RUN_VERSION" "$CONFIG_DIR" "$AUDIT_LOG" "$HOST_ALLOW_DIGEST_JSON"
-  [[ ${reply[0]} == status && ${reply[1]} == "safe run $SAFE_RUN_VERSION"$'\n'*$'\n' ]] || run_dispatch_unusable
-  printf '%s' "${reply[1]}"
+  local -a args=() codes
+  if (( $1 )); then args+=(--blocked); fi
+  if [[ -n $2 ]]; then args+=(--since "$2"); fi
+  # Only the header is text. Stream arbitrary log bytes without ever
+  # putting the log in a shell variable or treating it as a reply frame.
+  "$CORE_EXE" run-report audit "${args[@]}" </dev/null |
+    { IFS= read -r -d '' header && [[ $header == audit ]] && cat; } && return 0
+  codes=("${PIPESTATUS[@]}")
+  [[ ${codes[1]} == 0 && ${codes[0]} == 1 ]] || run_dispatch_unusable
+  return 1
 }
 
 # ---------------------------------------------------------------------------

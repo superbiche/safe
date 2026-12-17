@@ -62,7 +62,7 @@ LOG
 cat > "$tmp/bin/safe-audit-stub" <<'SH'
 #!/usr/bin/env bash
 noinit=""; [[ "${1:-}" == --no-init ]] && { noinit=1; shift; }   # the probe's first-run switch is the leading ARGUMENT --no-init (ticket 1682, B3)
-printf 'noinit=%s %s\n' "$noinit" "$*" >> "${STUB_CALL_LOG:-/dev/null}"
+printf 'noinit=%s %s\n' "$noinit" "$*" >> "${0%/*}/stub-calls.log"
 spec="$2"
 case "$spec" in
   clean-pkg@*)   printf '{"verdict":"GO","warn_causes":[]}\n'; exit 0 ;;
@@ -85,7 +85,6 @@ SAFE_RUN="$LAYOUT/safe-run"
 run_safe_run() {
   SAFE_HOST_ALLOW_REVIEW_TIMEOUT=1 \
   SAFE_RUN_NO_INIT=1 \
-  STUB_CALL_LOG="$tmp/stub-calls.log" \
     "$SAFE_RUN" "$@"
 }
 
@@ -114,7 +113,7 @@ run_review() {
   cp "$config/audit/host-allow-digest.json" "$tmp/saved"
   rc=0
   run_review --digest >"$tmp/body" 2>"$tmp/error" || rc=$?
-  [[ $rc == 100 && ! -s $tmp/body && ! -s $tmp/stub-calls.log ]] || fail "review started without reporter"
+  [[ $rc == 100 && ! -s $tmp/body && ! -s $LAYOUT/stub-calls.log ]] || fail "review started without reporter"
   run_safe_run --no-init host-allow remove clean-pkg >/dev/null 2>"$tmp/error"
   grep -q 'the digest is stale until' "$tmp/error" || fail "missing stale digest warning"
   jq -e '.packages | has("clean-pkg") | not' "$config/run/host-allow.json" >/dev/null
@@ -173,10 +172,10 @@ grep -q "never evidence of staleness" <<<"$human" || fail "human output missing 
 pass "human output carries urgent, removable, and unknown hints"
 
 # --- --no-audit -----------------------------------------------------------
-: >| "$tmp/stub-calls.log"
+: >| "$LAYOUT/stub-calls.log"
 noaudit=$(run_review --json --no-audit)
 [[ "$(jq -r '.summary.unaudited' <<<"$noaudit")" == "5" ]] || fail "--no-audit should mark all unaudited"
-[[ ! -s "$tmp/stub-calls.log" ]] || fail "--no-audit must not invoke safe-audit"
+[[ ! -s "$LAYOUT/stub-calls.log" ]] || fail "--no-audit must not invoke safe-audit"
 pass "--no-audit skips probes"
 
 # --- digest ---------------------------------------------------------------
@@ -380,7 +379,7 @@ report=$(run_review --json)
 pass "GO payload carrying warn causes is unknown"
 
 # --- probes must not seed audit state (F1b) -------------------------------
-grep -q '^noinit=1 ' "$tmp/stub-calls.log" || fail "probes must run with --no-init"
+grep -q '^noinit=1 ' "$LAYOUT/stub-calls.log" || fail "probes must run with --no-init"
 pass "probes pass --no-init"
 
 # --- review must not seed run state (F1a) ---------------------------------
@@ -509,12 +508,12 @@ printf '{"packages":{"end":{"version":"1.0.0"}}}\n' >"$tmp/config/run/host-allow
 mv "$LAYOUT/safe-core" "$LAYOUT/real-core"
 cat > "$LAYOUT/safe-core" <<'STUB'
 #!/usr/bin/env bash
-if [[ $1 != run-history ]]; then exec "${0%/*}/real-core" "$@"; fi
+if [[ $1 != run-history && $1 != run-report ]]; then exec "${0%/*}/real-core" "$@"; fi
 cat >/dev/null
 case "$(cat "${0%/*}/fault")" in
   silent) exit 0 ;;
   short) printf 'review\0' ;;
-  late) printf 'review\0ENTRY test\n\0end\0';exit 3 ;;
+  late) "${0%/*}/real-core" "$@";exit 3 ;;
   wrong) printf 'written:0\0ENTRY test\n\0end\0' ;;
 esac
 STUB

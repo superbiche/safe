@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/superbiche/safe/internal/projectlane"
 	"github.com/superbiche/safe/internal/roots"
@@ -36,6 +37,10 @@ var collectRunProbes = runprobe.Collect
 // Reject shim selectors, extra list operands and non-report operations
 // before opening any root.
 func nativeRun(args []string, out, stderr io.Writer) int {
+	return nativeReport(args, out, stderr, 90*time.Second)
+}
+
+func nativeReport(args []string, out, stderr io.Writer, timeout time.Duration) int {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
 		_, err := fmt.Fprintln(out, runUsage)
 		if err != nil {
@@ -82,7 +87,7 @@ func nativeRun(args []string, out, stderr io.Writer) int {
 		return 100
 	}
 	if review {
-		return nativeReview(r, options, out, stderr)
+		return nativeReview(r, options, out, stderr, timeout)
 	}
 	// Preserve the record's spelling through symlinks followed by "..".
 	config, data := r.Config+"/run", r.Data+"/run"

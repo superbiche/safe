@@ -101,11 +101,10 @@ as `safe run status`. It checks the runner settings before starting probes.
 It asks system Podman for its version and local images, then checks linked
 runners and asks mise for missing paths. It never starts a runner or image.
 
-The native probes use the recorded home and the system PATH. The caller's
-PATH locates mise only. A relative candidate stops the lookup. Unlike the
-shell's mise lookup, native status does not forward custom `MISE_*` settings,
-so the tools shown can differ. Each probe has a ten-second timeout. Failed,
-multiline or oversized answers (over 64 KiB) cannot establish a runner path.
+Both status commands use the recorded home and the system PATH. The caller's
+PATH locates mise only. A relative candidate stops the lookup. Status omits custom
+`MISE_*` settings, so a host run can resolve a different tool. Each probe
+has a ten-second timeout. Failed, multiline or oversized answers (over 64 KiB) cannot establish a runner path.
 This report does not select the executable for a host run.
 
 The static binary supports `safe-core run [--no-init] <store> [list|ls]`
@@ -131,8 +130,8 @@ list operands exit 2 before the native entry loads the record.
   literally, even if it looks like an option. The last value wins. An empty
   value clears the time filter. A missing value exits 1.
   Use a decimal duration such as `24h`, `30m` or `7d` (units `s m h d w`),
-  or a GNU date quantity such as `'2 hours'`. The shell uses GNU date
-  on the local calendar. The reader compares instants at or after that
+  or a GNU date quantity such as `'2 hours'`. Both commands use the
+  local calendar. The reader compares instants at or after that
   second using each record's UTC offset, retaining append order and the
   original timestamps. Lines without a valid timestamp remain visible
   without a time filter. The blocked filter still looks for `BLOCKED`,
@@ -277,9 +276,8 @@ the revocation can propagate.
 `safe-core run host-allow review [--json] [--no-audit] [--digest]`
 works from the recorded roots without initializing stores or changing pins.
 With `--no-audit` it runs without Bash or jq. Otherwise it calls the sibling
-`safe-audit` with the recorded home and system PATH. The native limit is
-90 seconds per pin, independent of the shell timeout setting. A missing
-auditor, duplicate JSON key or disagreement between verdict and exit
+`safe-audit` with the recorded home and system PATH. Both commands allow
+90 seconds per pin by default. A missing auditor, duplicate JSON key or disagreement between verdict and exit
 status gives `unknown`. For age, Go reads calendar dates and RFC 3339
 timestamps. Both front ends keep the foreground report available if
 digest publication fails and return 1 in that case.
@@ -318,8 +316,8 @@ event without a usable timestamp still counts. The reader expects
 the RFC 3339 timestamps written by safe. Counts reflect available logs only. As before, a malformed
 JSON stream contributes no execution counts.
 
-The review is read-only — removal stays operator-only and TTY-gated. The shell bounds
-each re-audit probe (`SAFE_HOST_ALLOW_REVIEW_TIMEOUT`, default 90s).
+Only an operator at a terminal can remove a grant. With `safe run`,
+`SAFE_HOST_ALLOW_REVIEW_TIMEOUT` can extend the per-pin deadline.
 `--digest` writes the report to `~/.config/safe/audit/host-allow-digest.json`
 and renders it beside as `host-allow-digest.md`. Both are replaced on every
 run, including a run that finds nothing actionable: the digest is a status
