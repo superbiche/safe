@@ -116,14 +116,15 @@ if [[ "${TEST_CONCURRENT_PIN:-0}" == "1" ]]; then
   mv "$TEST_STORE/concurrent.json" "$TEST_STORE/host-allow.json"
 fi
 case "${!#}" in
-  *registry.npmjs.org/fresh-pkg/1.2.3) printf '{"version":"1.2.3","dist":{"integrity":"sha512-FRESH"}}' ;;
+  *registry.npmjs.org/fresh-pkg/1.2.3) printf '{"name":"fresh-pkg","version":"1.2.3","dist":{"integrity":"sha512-FRESH"}}' ;;
   *registry.npmjs.org/fresh-pkg/2.0.0) printf '{"version":"2.0.0","dist":{"integrity":"sha512-FRESH"}}' ;;
   *registry.npmjs.org/range-pkg/1.x) printf '{"version":"1.2.3","dist":{"integrity":"sha512-FRESH"}}' ;;
-  *pypi.org/pypi/epoch-pkg/1!2.0/json) printf '{"info":{"version":"1!2.0"},"urls":[{"digests":{"sha256":"EPOCH"}}]}' ;;
+  *pypi.org/pypi/epoch-pkg/1!2.0/json) printf '{"info":{"name":"epoch-pkg","version":"1!2.0"},"urls":[{"digests":{"sha256":"EPOCH"}}]}' ;;
   *) exit 22 ;;
 esac
 STUB
 chmod +x "$tmp/bin/curl"
+safe_test_host_update_runner "$tmp"
 rm -f "$SAFE_RUN_CONFIG_DIR/host-allow.json"
 expect_rc 102 "$SAFE_RUN" host-allow follow-signer add "$fingerprint"
 jq -e '.follow | has("signers") | not' "$SAFE_RUN_CONFIG_DIR/config.json" >/dev/null || fail 'non-TTY added a signer'
@@ -534,7 +535,8 @@ printf '{"packages":{"fresh-pkg":{"version":"2.0.0","sha":"sha512-FRESH","ecosys
 printf '{"origins":{"rainbow":{"accepted":"%s","applied":["fresh-pkg@2.0.0"],"replaced":[]},"tuxedo":{"accepted":"%s","applied":[],"replaced":[]}}}\n' "$cross_newer" "$cross_older" > "$SAFE_RUN_CONFIG_DIR/follow-state.json"
 expect_rc 1 "$SAFE_RUN" host-allow follow --from "$tmp/incoming"
 jq -e '.origins.tuxedo.refused == ["fresh-pkg@1.2.3"]' "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail 'refusal was not recorded before the hinted update'
-printf 'y\n' | pty_run "$SAFE_RUN" host-allow update fresh-pkg@1.2.3 > "$tmp/output" 2>&1 || fail 'TTY update to refused version failed'
+printf 'y\n' | pty_run "$tmp/update" host-allow update fresh-pkg@1.2.3 > "$tmp/output" 2>&1 || fail 'TTY update to refused version failed'
+jq -e '.packages["fresh-pkg"] | .version=="1.2.3" and .sha=="sha512-FRESH" and (has("reason") or has("followed_from") or has("followed_generation") | not)' "$SAFE_RUN_CONFIG_DIR/host-allow.json" >/dev/null || fail "update did not replace the followed row with a local pin"
 cp "$SAFE_RUN_CONFIG_DIR/host-allow.json" "$tmp/local-before-refused-version-follow.json"
 expect_rc 0 "$SAFE_RUN" host-allow follow --from "$tmp/incoming"
 cmp "$tmp/local-before-refused-version-follow.json" "$SAFE_RUN_CONFIG_DIR/host-allow.json" || fail 'equal-version retry rewrote the host-allow store'
@@ -1087,7 +1089,7 @@ pass 'a host without its own signed export never starts publishing one'
 seed_auto_export "$signing_config"
 export_gen_before=$(jq -r '.exported_at' "$export_file")
 sleep 1
-printf 'y\n' | pty_run "$SAFE_RUN" host-allow update fresh-pkg@1.2.3 > "$tmp/output" 2>&1 || { cat "$tmp/output" >&2; fail 'TTY update on origin failed'; }
+printf 'y\n' | pty_run "$tmp/update" host-allow update fresh-pkg@1.2.3 > "$tmp/output" 2>&1 || { cat "$tmp/output" >&2; fail 'TTY update on origin failed'; }
 grep -q 'republishing the signed export' "$tmp/output" || fail 'update on an origin did not republish'
 [[ "$(jq -r '.exported_at' "$export_file")" != "$export_gen_before" ]] || fail 'update did not reach the republished export'
 jq -e '.packages["fresh-pkg"] | has("reason") | not' "$export_file" >/dev/null || fail 'republished export still carries a reason'

@@ -21,6 +21,7 @@ const runUsage = `usage: safe-core run [--no-init] {host-allow|scripts-allow|blo
        safe-core run [--no-init] one-shot-project {add|remove|rm} [<dir>...]
        safe-core run [--no-init] block {add|remove|rm} <pkg>
        safe-core run [--no-init] block import <file>
+       safe-core run [--no-init] host-allow update <pkg>@<version>
        safe-core run [--no-init] host-allow {remove|rm} <pkg>
        safe-core run [--no-init] host-allow review [--json] [--no-audit] [--digest]
        safe-core run [--no-init] audit [--blocked] [--since <duration>]
@@ -108,10 +109,17 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 		fmt.Fprintf(stderr, runError+"cannot initialize runner stores; check %s and %s and the installed safe-core\n", config, data)
 		return 1
 	}
-	if plan.Action == "host-allow" && plan.Operation == "remove" {
+	if change && plan.Action == "host-allow" {
 		interactive := terminalFile(stdin) && terminalFile(out)
-		committed, rc := revokeHost(r, args[plan.Prefix+2], interactive, stderr)
-		if committed {
+		var export bool
+		var rc int
+		if plan.Operation == "update" {
+			rc = updateHost(r, args[plan.Prefix+2:], stdin, stderr, interactive, timeout)
+			export = rc == 0
+		} else {
+			export, rc = revokeHost(r, args[plan.Prefix+2], interactive, stderr)
+		}
+		if export {
 			refreshHostExport(r, interactive && operatorTerminal(stdin, os.Getenv), stderr, func() error {
 				return runprobe.SignHostExport(r, stdin, out, stderr)
 			})

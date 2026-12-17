@@ -30,19 +30,9 @@ func ScriptIdentity(spec string) (name, version string) {
 // RegistryScripts binds both the preview and integrity to one exact
 // version document. Keep registry order, including for scoped packages.
 func RegistryScripts(raw []byte, name, version string) (*ScriptGrant, string, error) {
-	doc, err := strictjson.ParseObject(raw)
-	var actualName, actualVersion string
-	if err != nil || !utf8.Valid(raw) || json.Unmarshal(doc["name"], &actualName) != nil || actualName != name || json.Unmarshal(doc["version"], &actualVersion) != nil || actualVersion != version {
-		return nil, "", errInvalid
-	}
-	dist, err := strictjson.ParseObject(doc["dist"])
-	var sha string
-	digest := dist["integrity"]
-	if digest == nil || string(digest) == "null" {
-		digest = dist["shasum"]
-	}
-	if err != nil || json.Unmarshal(digest, &sha) != nil || sha == "" || strings.IndexFunc(sha, unicode.IsSpace) >= 0 || strings.IndexFunc(sha, unicode.IsControl) >= 0 {
-		return nil, "", ErrIntegrity
+	doc, sha, err := npmVersion(raw, name, version)
+	if err != nil {
+		return nil, "", err
 	}
 	scripts := doc["scripts"]
 	if scripts == nil || string(scripts) == "null" {
@@ -80,4 +70,22 @@ func RegistryScripts(raw []byte, name, version string) (*ScriptGrant, string, er
 		return nil, "", err
 	}
 	return &ScriptGrant{Version: version, SHA: sha, Ecosystem: "npm", Scripts: snapshot}, preview.String(), nil
+}
+
+func npmVersion(raw []byte, name, version string) (map[string]json.RawMessage, string, error) {
+	doc, err := strictjson.ParseObject(raw)
+	var actualName, actualVersion string
+	if err != nil || !utf8.Valid(raw) || json.Unmarshal(doc["name"], &actualName) != nil || actualName != name || json.Unmarshal(doc["version"], &actualVersion) != nil || actualVersion != version {
+		return nil, "", errInvalid
+	}
+	dist, err := strictjson.ParseObject(doc["dist"])
+	var sha string
+	digest := dist["integrity"]
+	if digest == nil || string(digest) == "null" {
+		digest = dist["shasum"]
+	}
+	if err != nil || json.Unmarshal(digest, &sha) != nil || !validDigest(sha) {
+		return nil, "", ErrIntegrity
+	}
+	return doc, sha, nil
 }

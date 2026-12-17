@@ -214,25 +214,24 @@ for placement in first dot empty relative trailing sole-empty absolute after; do
 done
 pass "host run with no linked runner: a version manager found through an empty or relative PATH entry is never started, and the run refuses 100 (ticket 2888)"
 
-SAFE_RUN_CONFIG_DIR="$tmp/config-update-latest" \
-SAFE_RUN_DATA_DIR="$tmp/data-update-latest" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-  bash -c '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    tmpfile=$(mktemp)
-    jq --arg p hostpkg --arg v 2.0.0 ".packages[\$p] = {version:\$v, reason:\"fixture\", ecosystem:\"npm\"}" "$HOST_ALLOW_FILE" > "$tmpfile"
-    mv "$tmpfile" "$HOST_ALLOW_FILE"
-    set +e
-    require_operator_tty() { :; }
-    ( cmd_host_allow_update hostpkg@latest ) >/dev/null 2>&1
-    rc=$?
-    set -e
-    [[ "$rc" -ne 0 ]]
-    [[ "$(jq -r ".packages.hostpkg.version" "$HOST_ALLOW_FILE")" == "2.0.0" ]]
-  ' safe-run || fail "host-allow update @latest mutated allowlist"
-pass "host-allow update rejects latest before mutation"
+# The native update writer rechecks the terminal even if a caller claims
+# interactive output. The operator-path assertions live in host_allow_follow,
+# host_allow_export_import and TestHostUpdateFlow, with fixture registries.
+(
+  cfg="$tmp/config-update"
+  mkdir -p "$cfg"
+  printf '%s\n' '{"packages":{"hostpkg":{"version":"2.0.0","reason":"old","ecosystem":"npm"}}}' >"$cfg/host-allow.json"
+  cp "$cfg/host-allow.json" "$tmp/update-before"
+  for spec in hostpkg@latest hostpkg@2.1.0; do
+    rc=0
+    SAFE_RUN_CONFIG_DIR="$cfg" SAFE_RUN_DATA_DIR="$tmp/data-update" "$SAFE_RUN" --no-init host-allow update "$spec" </dev/null >"$tmp/body" 2>"$tmp/error" || rc=$?
+    [[ $rc == 102 && ! -s $tmp/body ]] || fail "host-allow update missing operator: $rc"
+    grep -q 'interactive operator terminal' "$tmp/error" || fail 'missing recovery hint'
+    cmp "$cfg/host-allow.json" "$tmp/update-before" || fail 'non-operator changed a pin'
+  done
+)
+pass "host-allow update needs the operator before spec validation and store mutation"
+
 
 SAFE_RUN_CONFIG_DIR="$tmp/config-add-no-reason" \
 SAFE_RUN_DATA_DIR="$tmp/data-add-no-reason" \
@@ -315,42 +314,6 @@ set -e
 grep -q "BLOCKED: invalid package name" "$invalid_name_err" || fail "invalid package name refusal not BLOCKED-formatted"
 grep -q "safe explain" "$invalid_name_err" || fail "invalid package name refusal missing safe explain pointer"
 pass "invalid package name refuses with BLOCKED contract and exit 103"
-
-SAFE_RUN_CONFIG_DIR="$tmp/config-update-no-reason" \
-SAFE_RUN_DATA_DIR="$tmp/data-update-no-reason" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-  bash -c '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    registry_integrity_npm() { printf "sha512-fixture"; }
-    tmpfile=$(mktemp)
-    jq --arg p hostpkg --arg v 2.0.0 ".packages[\$p] = {version:\$v, reason:\"old exception\", ecosystem:\"npm\"}" "$HOST_ALLOW_FILE" > "$tmpfile"
-    mv "$tmpfile" "$HOST_ALLOW_FILE"
-    require_operator_tty() { :; }
-    cmd_host_allow_update hostpkg@2.1.0 >/dev/null 2>&1
-    [[ "$(jq -r ".packages.hostpkg.version" "$HOST_ALLOW_FILE")" == "2.1.0" ]]
-    [[ "$(jq -r ".packages.hostpkg | has(\"reason\")" "$HOST_ALLOW_FILE")" == "false" ]]
-  ' safe-run || fail "host-allow update needed a reason or kept the legacy one"
-pass "host-allow update needs no reason and strips a legacy one on rewrite"
-
-SAFE_RUN_CONFIG_DIR="$tmp/config-update-reason" \
-SAFE_RUN_DATA_DIR="$tmp/data-update-reason" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-  bash -c '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    registry_integrity_npm() { printf "sha512-fixture"; }
-    tmpfile=$(mktemp)
-    jq --arg p hostpkg --arg v 2.0.0 ".packages[\$p] = {version:\$v, reason:\"old\", ecosystem:\"npm\"}" "$HOST_ALLOW_FILE" > "$tmpfile"
-    mv "$tmpfile" "$HOST_ALLOW_FILE"
-    require_operator_tty() { :; }
-    cmd_host_allow_update hostpkg@2.1.0 >/dev/null 2>&1
-    [[ "$(jq -r ".packages.hostpkg.version" "$HOST_ALLOW_FILE")" == "2.1.0" ]]
-    [[ "$(jq -r ".packages.hostpkg | has(\"reason\")" "$HOST_ALLOW_FILE")" == "false" ]]
-  ' safe-run || fail "host-allow update failed"
-pass "host-allow update bumps version, stores no reason"
 
 podman_log="$tmp/podman.log"
 cat > "$mockbin/podman" <<'SH'
@@ -1106,26 +1069,6 @@ ERR_FILE="$tmp/grant-unknown-add.err" \
   ' safe-run || fail "host-allow add accepted an unverified registry version"
 pass "host-allow add refuses an unverified exact registry version"
 
-SAFE_RUN_CONFIG_DIR="$tmp/config-grant-unknown-update" SAFE_RUN_DATA_DIR="$tmp/data-grant-unknown-update" \
-SAFE_TEST_RUN="$SAFE_RUN" \
-ERR_FILE="$tmp/grant-unknown-update.err" \
-  bash -c '
-    set -- version
-    source "$SAFE_TEST_RUN" >/dev/null
-    ensure_dirs
-    printf '"'"'{"packages":{"known-pkg":{"version":"1.0.0","reason":"old","ecosystem":"npm"}}}'"'"' > "$HOST_ALLOW_FILE"
-    registry_integrity_npm() { return 1; }
-    require_operator_tty() { :; }
-    set +e
-    ( cmd_host_allow_update known-pkg@2.0.0 ) >/dev/null 2>"$ERR_FILE"
-    grc=$?
-    set -e
-    [[ "$grc" -ne 0 ]] || exit 1
-    grep -q "could not verify known-pkg@2.0.0" "$ERR_FILE" || exit 1
-    grep -q "retry when the registry is reachable" "$ERR_FILE" || exit 1
-    [[ "$(jq -r ".packages[\"known-pkg\"].version" "$HOST_ALLOW_FILE")" == "1.0.0" ]] || exit 1
-  ' safe-run || fail "host-allow update accepted an unverified registry version"
-pass "host-allow update refuses an unverified exact registry version"
 
 # L: infra-only WARN never blocks a grant (audit breakage != package finding).
 SAFE_RUN_CONFIG_DIR="$tmp/config-grant-infra" SAFE_RUN_DATA_DIR="$tmp/data-grant-infra" \

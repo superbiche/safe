@@ -28,7 +28,11 @@ exercise() (
     cp "$work/events" "$work/before"
     if [[ -f $file ]]; then cp "$file" "$work/saved"; fi
     ( "$@" ) >"$work/out" 2>"$work/err" || rc=$?
-    [[ $rc == 1 && ! -s $work/out && -s $work/err ]] || fail "$mode $1 returned $rc"
+    if [[ ${stale_import:-0} == 1 ]]; then
+      [[ $rc == 2 && ! -s $work/out ]] || fail "$mode stale import returned $rc"
+    else
+      [[ $rc == 1 && ! -s $work/out && -s $work/err ]] || fail "$mode $1 returned $rc"
+    fi
     if [[ -f $file ]]; then cmp "$file" "$work/saved"; fi
     cmp "$work/events" "$work/before"
     if compgen -G "$CONFIG_DIR/.host-allow.*" >/dev/null; then fail 'staging leak'; fi
@@ -43,7 +47,7 @@ exercise() (
   jq -e --argjson o "$override" '.packages["@org/item"].block_override==$o' "$file" >/dev/null
   prior=$(jq '.packages["@org/item"]' "$file")
   edit_host_store add end '1!2.0' sha256-STUB python
-  edit_host_store update '@org/item' 1.2.4 sha512-NEW npm "$prior"
+  edit_host_store add '@org/item' 1.2.4 sha512-NEW npm
   cmd_host_allow_remove Z 2>/dev/null
   cmd_host_allow_remove ' OTHER ' 2>/dev/null
   jq -e '
@@ -63,7 +67,7 @@ exercise() (
   diff -u - <(grep -v 'op=remove' "$work/events") <<'EVENTS'
 @org/item@1.2.3 TRUST HOST_ALLOW_WRITE op=add entries=4
 end@1!2.0 TRUST HOST_ALLOW_WRITE op=add entries=5
-@org/item@1.2.4 TRUST HOST_ALLOW_WRITE op=update entries=5
+@org/item@1.2.4 TRUST HOST_ALLOW_WRITE op=add entries=5
 export
 export
 EVENTS
@@ -75,10 +79,8 @@ EVENTS
     local rc=0
     edit_host_store add sample 1.0.0 sha npm || rc=$?
     [[ $rc == 1 ]]
-    local reviewed
-    reviewed=$(jq -e '.packages.sample' "$file")
     rc=0
-    edit_host_store update sample 1.0.1 sha npm "$reviewed" || rc=$?
+    edit_host_store add sample 1.0.1 sha npm || rc=$?
     [[ $rc == 1 ]]
     jq -e '.packages.sample.version=="1.0.1"' "$file" >/dev/null
     local attempts=3
@@ -102,7 +104,7 @@ EVENTS
     jq -e '.packages.sample.version=="1.0.2"' "$file" >/dev/null
     cmd_host_allow_remove sample 2>/dev/null
   )
-  refuse edit_host_store update '@org/item' 1.2.5 sha npm "$prior"
+  stale_import=1 refuse edit_host_store import '@org/item' 1.2.5 sha npm "" 2024-01-02 "$prior"
   prior=$(jq '.packages["@org/item"]' "$file")
   for i in {1..8}; do
     (if (( i % 2 )); then CORE_EXE="$layout/no-core"; fi
@@ -112,7 +114,7 @@ EVENTS
   cmd_host_allow_remove '@org/item' 2>/dev/null
   for pid in "${pids[@]}"; do wait "$pid" || fail 'concurrent update'; done
   jq -e '(.packages|length)==10 and .packages["@org/item"]==null' "$file" >/dev/null
-  refuse edit_host_store update '@org/item' 1.2.5 sha npm "$prior"
+  stale_import=1 refuse edit_host_store import '@org/item' 1.2.5 sha npm "" 2024-01-02 "$prior"
   for v in '{}' 'null' '{"advisories":[],"accepted":"2026-03-01"}' '{} {}'; do
     refuse edit_host_store add pkg 1.2.3 sha npm "$v"
   done
@@ -131,7 +133,7 @@ EVENTS
   cmd_host_allow_remove pkg 2>/dev/null
   [[ ! -L $file ]]
   jq -e '.packages.pkg=={}' "$work/$mode.real" >/dev/null
-  echo "ok - $mode ordered local pins, stale updates, audit events, concurrent writers, invalid stores"
+  echo "ok - $mode ordered local pins, stale imports, audit events, concurrent writers, invalid stores"
   if [[ $mode == standalone ]]; then exit 0; fi
   export REAL_CORE=$CORE_EXE FAULT
   CORE_EXE="$work/skew"
@@ -156,7 +158,7 @@ STUB
   echo '{"packages":{"pkg":{},"z":{},"a":{}}}' >"$file"
   for FAULT in silent short wrong count extra unrelated link late input order; do
     refuse edit_host_store add pkg 1.0.0 sha512-STUB npm "$override"
-    refuse edit_host_store update pkg 1.0.0 sha512-STUB npm '{}'
+    refuse edit_host_store add pkg 1.0.0 sha512-STUB npm
     refuse edit_host_store import fresh 1.0.0 sha512-STUB npm "$override" 2024-01-02 ""
   done
   echo 'ok - broken frames, stale inputs, unrelated edits and key reordering refused'

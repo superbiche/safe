@@ -2003,7 +2003,7 @@ unknown_preflight_audit() {
   esac
 }
 
-# Grant-lane preflight (host-allow add/update). A grant
+# Grant-lane preflight (host-allow add). A grant
 # escalates a package to a host-execution / scripts-execution trust tier, so
 # re-audit it host-side first. WARN or BLOCK requires an explicit interactive
 # confirmation to proceed. Audit-infrastructure breakage never blocks a
@@ -4650,8 +4650,6 @@ host_store_json() {
     if length != 1 or (.[0].packages|type) != "object" or
        any(.[0].packages[]; type != "object") then error("invalid store") else .[0] end
     | if $op == "remove" then del(.packages[$p])
-      elif $op == "update" and (($input|length) != 1 or ($input[0]|type) != "object" or
-          .packages[$p] != $input[0]) then error("entry changed")
       elif $op == "import" and (.packages | has($p)) and
           (($input|length) != 1 or .packages[$p].version != $v or
            ((.packages[$p].ecosystem // "npm" | canon) != ($e | canon)))
@@ -4682,7 +4680,7 @@ edit_host_store_locked() (
   trap 'exit 143' TERM
   [[ -f $file && -n $name ]] && cat -- "$file" >"$dir/store" || die "$problem"
   case $op in
-    add|update|import)
+    add|import)
       [[ -n $version && $version != latest && -n $sha ]] || die "$problem"
       case $ecosystem in npm|bun|py|python|uv|pipx) ;; *) die "$problem" ;; esac
       if [[ $op == import ]]; then
@@ -4752,34 +4750,10 @@ cmd_host_allow_update() {
   shift || true
   [[ -z "$spec" ]] && trust_usage host-allow:update
   require_operator_tty update "$spec"
-  safe_gate_mirror_stderr
+  # Go rechecks stdin and agent markers, asks on /dev/tty and compares
+  # the reviewed row with the locked snapshot before publication.
   bind_trust_options host-allow:update "$@"
-  parse_package "$spec"
-  [[ "$PKG_VERSION" == "latest" ]] && die "host-allow requires an explicit version, not 'latest'"
-  [[ -f $HOST_ALLOW_FILE ]] || die "cannot read $HOST_ALLOW_FILE; check the host-allow store and retry"
-  PKG_NAME=$(resolve_package_key_in_file "$HOST_ALLOW_FILE" "$PKG_NAME")
-  local existing
-  existing=$(jq -r --arg p "$PKG_NAME" '.packages[$p] // empty' "$HOST_ALLOW_FILE")
-  [[ -z "$existing" ]] && die "$PKG_NAME not in host-allow"
-  local ecosystem
-  ecosystem=$(printf '%s' "$existing" | jq -r '.ecosystem // "npm"')
-  if safe_gate_operator_terminal; then
-    local old_version
-    old_version=$(printf '%s' "$existing" | jq -r '.version')
-    safe_gate_tty_printf '\033[33msafe run:\033[0m update %s from %s to %s? [y/N] ' "$PKG_NAME" "$old_version" "$PKG_VERSION"
-    local ok; read -r ok </dev/tty || die "aborted"
-    [[ "$ok" =~ ^[yY]$ ]] || die "aborted"
-  fi
-  host_allow_preflight_audit "$PKG_NAME" "$PKG_VERSION" "$ecosystem" "update host-allow"
-  local sha=""
-  case "$ecosystem" in
-    npm|bun) sha=$(registry_integrity_npm "$PKG_NAME" "$PKG_VERSION") || true ;;
-    py|python|uv|pipx) sha=$(registry_integrity_pypi "$PKG_NAME" "$PKG_VERSION") || true ;;
-    *) die "unknown --ecosystem: $ecosystem" ;;
-  esac
-  [[ -n "$sha" ]] || die "could not verify ${PKG_NAME}@${PKG_VERSION} against the registry (unknown version or registry unreachable) — retry when the registry is reachable"
-  edit_host_store update "$PKG_NAME" "$PKG_VERSION" "$sha" "$ecosystem" "$existing" || return $?
-  info "updated ${PKG_NAME}@${PKG_VERSION} in host-allow"
+  run_grant_change host-allow update "$spec" || return $?
   host_allow_auto_export
 }
 
@@ -4832,7 +4806,7 @@ run_grant_change() {
         ${reply[2]} == "$verb" && ${reply[4]} == end && ${reply[5]} == rc=0 ]]; then
     case ${reply[3]} in
       0|1) return "${reply[3]}" ;;
-      102) [[ $family == host-allow ]] || return 102 ;;
+      102) [[ $family == host-allow && $verb == remove ]] || return 102 ;;
       4) [[ $family != one-shot-project ]] || return 4 ;;
     esac
   fi

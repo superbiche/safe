@@ -16,13 +16,17 @@ import (
 // GrantAudit uses the same evidence as review. Exit 20 alone is sufficient
 // to require deliberate confirmation even if the auditor lost its output.
 func GrantAudit(r roots.Roots, spec string, timeout time.Duration) (string, int) {
+	return HostAudit(r, spec, "npm", timeout)
+}
+
+func HostAudit(r roots.Roots, spec, ecosystem string, timeout time.Duration) (string, int) {
 	auditor, err := Auditor()
 	if err != nil || !executable(auditor) {
 		return "missing", 127
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	raw, code := Audit(ctx, r, auditor, "--no-init", "package-audit", spec, "--ecosystem", "npm", "--json")
+	raw, code := Audit(ctx, r, auditor, "--no-init", "package-audit", spec, "--ecosystem", ecosystem, "--json")
 	return grantStatus(raw, code), code
 }
 
@@ -70,13 +74,26 @@ func registryEnv(cfg runconfig.Config) []string {
 }
 
 func ScriptDocument(r roots.Roots, name, version string) ([]byte, error) {
+	return VersionDocument(r, "npm", name, version)
+}
+
+func VersionDocument(r roots.Roots, ecosystem, name, version string) ([]byte, error) {
+	var url string
+	switch ecosystem {
+	case "npm":
+		url = "https://registry.npmjs.org/" + name + "/" + version
+	case "python":
+		url = "https://pypi.org/pypi/" + name + "/" + version + "/json"
+	default:
+		return nil, os.ErrInvalid
+	}
 	cfg, err := runconfig.Read(r.Config + "/run/config.json")
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := Command(ctx, r, "/usr/bin/curl", "-q", "-fsSL", "--proto", "=https", "--max-time", "10", "https://registry.npmjs.org/"+name+"/"+version)
+	cmd := Command(ctx, r, "/usr/bin/curl", "-q", "-fsSL", "--proto", "=https", "--max-time", "10", url)
 	cmd.Env = append(cmd.Env, registryEnv(cfg)...)
 	return cmd.Output()
 }
