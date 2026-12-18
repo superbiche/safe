@@ -189,6 +189,10 @@ safe_test_signed_runner() {
     printf '#!/usr/bin/bash\nset -eu\nrunner=%q\ntools=%q\n' "$runner" "$tools"
     cat <<'RUN'
 dir=${0%/*}
+# GnuPG uses /run/user/<uid>/gnupg for the default keyring even when
+# HOME changes. Keep one runtime directory per fixture, shared only by
+# that fixture's runner calls. Never connect to the login agent.
+mkdir -p -m 700 "$dir/runtime/gnupg"
 stub=$(mktemp "$dir/registry.XXXXXXXX")
 trap 'rm -f -- "$stub"' EXIT
 {
@@ -204,6 +208,9 @@ chmod 700 "$stub"
   shift 4
   /usr/bin/hostname "$host"
   /usr/bin/mount --bind "$stub" /usr/bin/curl
+  if [[ -d /run/user/$uid ]]; then
+    /usr/bin/mount --bind "${stub%/*}/runtime" "/run/user/$uid"
+  fi
   if [[ ${TEST_FAIL_HOST_STORE:-0} == 1 ]]; then
     # A bind mount can be read but cannot be replaced by rename.
     file=$TEST_STORE/host-allow.json
