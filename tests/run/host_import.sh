@@ -25,7 +25,8 @@ exercise() (
   refuse() {
     local expected=$1 rc=0
     shift
-    (cmd_host_allow_import "$doc" "$@" </dev/null) >"$work/out" 2>"$work/err" || rc=$?
+    # Exercise the recovery reader, including its legacy helper protocol.
+    (standalone_host_import "$doc" "$#" </dev/null) >"$work/out" 2>"$work/err" || rc=$?
     [[ $rc == "$expected" && ! -s $work/out && -s $work/err && ! -s $work/calls ]] || fail "$variant refusal ($rc)"
     [[ ! -e $HOST_ALLOW_FILE && ! -e $CONFIG_FILE ]] || fail "unexpected initialization"
   }
@@ -62,7 +63,7 @@ JSON
   prepare_host_import plan "$doc"
   [[ ${#plan[@]} == 84 && ${plan[1]} == @pack/tool && ${plan[5]} == 2024-02-29 &&
      ${plan[6]} == '{"advisories":["STUB:1"],"accepted":"2024-02-29"}' && -z ${plan[19]} ]]
-  { cmd_host_allow_import "$doc" --dry-run 2>"$work/$variant.err"; read -r word; } <<<stdin
+  { standalone_host_import "$doc" 1 2>"$work/$variant.err"; read -r word; } <<<stdin
   [[ $word == stdin && ! -e $HOST_ALLOW_FILE && ! -e $CONFIG_FILE ]]
   diff -u <(printf '%s\n' '@pack/tool 1.0 bun' 'Py_Name 1!2.3 py' 'z 1 npm') "$work/calls"
   grep -q '3 to add, 9 skipped' "$work/$variant.err"
@@ -214,3 +215,36 @@ elif [[ ${SAFE_TEST_STRICT:-0} == 1 ]]; then
 else
   echo 'skip - cannot mask system curl for native preview'
 fi
+
+# A late error might follow a successful commit. Never feed an uncertain
+# import back through the recovery path.
+check_receipts() (
+  local layout rc
+  layout=$(safe_test_layout "$ROOT" "$work/receipt" --roots-under "$work/receipt-roots")
+  set -- --no-init --version
+  source "$layout/safe-run" >/dev/null
+  export REAL_CORE=$CORE_EXE FAULT
+  CORE_EXE="$work/receipt-core"
+  cat >"$CORE_EXE" <<'STUB'
+#!/usr/bin/bash
+set -eu
+[[ $1 == run-transfer ]] || exec "$REAL_CORE" "$@"
+echo call >>"$0.log"
+case $FAULT in
+  silent) exit 0 ;;
+  late) "$REAL_CORE" "$@"; exit 1 ;;
+  wrong) printf '%s\0' run-transfer/1 export 0 '' bogus end ;;
+esac
+STUB
+  chmod +x "$CORE_EXE"
+  echo '{"schema":"safe-host-allow-export/1","packages":{}}' >"$work/empty"
+  for FAULT in silent late wrong; do
+    : >"$CORE_EXE.log"
+    rc=0
+    (cmd_host_allow_import "$work/empty" --dry-run) >"$work/body" 2>"$work/diag" || rc=$?
+    [[ $rc == 100 && ! -s $work/body && $(<"$CORE_EXE.log") == call ]]
+    grep -q 'import unconfirmed' "$work/diag"
+  done
+  echo 'ok - broken import receipts are never retried'
+)
+check_receipts

@@ -161,7 +161,7 @@ rm -rf "$tmp/bare"
 set +e
 out=$(SAFE_TEST_FRONT_LAZY=1 SAFE_RUN_CONFIG_DIR="$tmp/bare/config" SAFE_RUN_DATA_DIR="$tmp/bare/data" \
       SAFE_AUDIT_DATA_DIR="$tmp/bare/audit" PATH="$tmp/bin:$PATH" \
-      "$SAFE_RUN" host-allow import "$tmp/export.json" --dry-run </dev/null 2>&1)
+      "$tmp/update" host-allow import "$tmp/export.json" --dry-run </dev/null 2>&1)
 rc=$?
 set -e
 [[ "$rc" == "0" ]] || fail "dry-run must run non-TTY (got $rc): $out"
@@ -175,7 +175,7 @@ rm -rf "$tmp/bare"
 set +e
 out=$(SAFE_TEST_FRONT_LAZY=1 SAFE_RUN_CONFIG_DIR="$tmp/bare/config" SAFE_RUN_DATA_DIR="$tmp/bare/data" \
       SAFE_AUDIT_DATA_DIR="$tmp/bare/audit" PATH="$tmp/bin:$PATH" \
-      "$SAFE_RUN" host-allow import "$tmp/export.json" </dev/null 2>&1)
+      "$tmp/update" host-allow import "$tmp/export.json" </dev/null 2>&1)
 rc=$?
 set -e
 [[ "$rc" == "102" ]] || fail "non-TTY real import must exit 102 (got $rc): $out"
@@ -197,7 +197,7 @@ if command -v python3 >/dev/null 2>&1; then
   # --- import (real, TTY): registry-fetched sha, preserved reason + date ---
   fresh_config
   printf '{"packages":{}}\n' > "$tmp/config/host-allow.json"
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$SAFE_RUN' host-allow import '$tmp/export.json'"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/export.json'"
   out=$(pty_run "$cmd" 2>&1) || fail "TTY import failed: $out"
   entry=$(jq -c '.packages["fresh-pkg"]' "$tmp/config/host-allow.json")
   [[ "$(jq -r '.version' <<<"$entry")" == "1.2.3" ]] || fail "import wrong version: $entry"
@@ -215,7 +215,7 @@ if command -v python3 >/dev/null 2>&1; then
   "epoch-pkg":{"version":"1!2.0","sha":"sha256-DEADBEEF","ecosystem":"python","added":"2026-07-01","reason":"epoch pin"}
 }}
 JSON
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$SAFE_RUN' host-allow import '$tmp/epoch.json'"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/epoch.json'"
   out=$(pty_run "$cmd" 2>&1) || fail "TTY epoch import failed: $out"
   [[ "$(jq -r '.packages["epoch-pkg"].version' "$tmp/config/host-allow.json")" == "1!2.0" ]] || fail "a legal PEP440 epoch pin must import: $out"
   [[ "$(jq -r '.packages["epoch-pkg"].sha' "$tmp/config/host-allow.json")" == "sha256-DEADBEEF" ]] || fail "epoch import must store the pypi-verified sha"
@@ -267,7 +267,7 @@ JSON
   "fresh-pkg":{"version":"1.2.3","sha":"sha512-FRESH","ecosystem":"npm","added":"2026-02-30","reason":"impossible date"}
 }}
 JSON
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$SAFE_RUN' host-allow import '$tmp/baddate.json'"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/baddate.json'"
   out=$(pty_run "$cmd" 2>&1) || fail "TTY bad-date import failed: $out"
   stored_date=$(jq -r '.packages["fresh-pkg"].added' "$tmp/config/host-allow.json")
   [[ "$stored_date" != "2026-02-30" ]] || fail "a calendar-invalid date must not be persisted"
@@ -287,7 +287,7 @@ JSON
   "ghost-pkg":{"version":"1.0.0","sha":"sha512-x","ecosystem":"npm","added":"2026-07-01","reason":"exact but unknown to registry"}
 }}
 JSON
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$SAFE_RUN' host-allow import '$tmp/evil.json'"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/evil.json'"
   out=$(pty_run "$cmd" 2>&1) || fail "TTY evil import failed: $out"
   [[ "$(jq -r '.packages | length' "$tmp/config/host-allow.json")" == "0" ]] || fail "no non-exact / unverifiable spec may be written: $(jq -c .packages "$tmp/config/host-allow.json")"
   grep -q "not an exact pinned version" <<<"$out" || fail "must reject non-exact versions: $out"
@@ -322,7 +322,7 @@ JSON
   "fresh-pkg":{"version":"1.2.3","sha":"sha512-FRESH","ecosystem":"npm","added":"2026-07-01","reason":"valid after a bad sibling"}
 }}
 JSON
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$SAFE_RUN' host-allow import '$tmp/mixed-shape.json'"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/mixed-shape.json'"
   out=$(pty_run "$cmd" 2>&1) || fail "TTY mixed-shape import must not abort: $out"
   grep -q "entry is not an object" <<<"$out" || fail "must explain the non-object skip: $out"
   [[ "$(jq -r '.packages | keys | join(",")' "$tmp/config/host-allow.json")" == "fresh-pkg" ]] || fail "the valid entry must still be applied (no partial-write abort): $(jq -c .packages "$tmp/config/host-allow.json")"
@@ -338,7 +338,7 @@ JSON
   "conflict-pkg":{"version":"2.0.0","sha":"sha512-TWO","ecosystem":"npm","added":"2026-07-01","reason":"machine-1 newer"}
 }}
 JSON
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$SAFE_RUN' host-allow import '$tmp/conflict.json'"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/conflict.json'"
   out=$(pty_run "$cmd" 2>&1) || fail "TTY conflict import failed: $out"
   grep -q "CONFLICT conflict-pkg" <<<"$out" || fail "must report the conflict: $out"
   grep -qF 'resolve with: safe run host-allow update conflict-pkg@2.0.0' <<<"$out" || fail "conflict remediation text changed: $out"
@@ -354,7 +354,7 @@ JSON
   "drift-pkg":{"version":"9.9.9","sha":"sha512-STALE","ecosystem":"npm","added":"2026-07-01","reason":"machine-1"}
 }}
 JSON
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$SAFE_RUN' host-allow import '$tmp/drift.json'"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/drift.json'"
   out=$(pty_run "$cmd" 2>&1) || fail "TTY drift import failed: $out"
   grep -q "skip wrong-pkg@9.9.9" <<<"$out" || fail "must skip another package with the same version and hash"
   grep -q "integrity mismatch" <<<"$out" || fail "must flag the integrity mismatch: $out"
@@ -371,7 +371,7 @@ JSON
   "weird-eco-pkg":{"version":"1.0.0","sha":"sha512-Z","ecosystem":"cobol","added":"2026-07-01","reason":"nope"}
 }}
 JSON
-  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$SAFE_RUN' host-allow import '$tmp/mixed.json'"
+  cmd="SAFE_RUN_CONFIG_DIR='$tmp/config' SAFE_RUN_DATA_DIR='$tmp/data' SAFE_AUDIT_DATA_DIR='$tmp/audit-data' SAFE_RUN_NO_INIT=1 PATH='$tmp/bin':\$PATH '$tmp/update' host-allow import '$tmp/mixed.json'"
   out=$(pty_run "$cmd" 2>&1) || fail "TTY mixed import failed: $out"
   [[ "$(jq -r '.packages | keys | join(",")' "$tmp/config/host-allow.json")" == "fresh-pkg" ]] || fail "only the valid entry should be written: $(jq -c .packages "$tmp/config/host-allow.json")"
   grep -q "no-reason-pkg" <<<"$out" && grep -q "could not verify" <<<"$out" || fail "reason-less entry must reach verification, not a reason skip: $out"

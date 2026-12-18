@@ -45,6 +45,40 @@ chmod +x "$tmp/bin/hostname"
 gpg --no-options --batch --pinentry-mode loopback --passphrase '' \
   --quick-generate-key 'Safe fixture origin <origin@example.invalid>' ed25519 sign 0 > "$tmp/keygen.log" 2>&1 || { cat "$tmp/keygen.log" >&2; fail "fixture key generation failed"; }
 fingerprint=$(gpg --no-options --batch --with-colons --list-keys 2>/dev/null | awk -F: '$1 == "fpr" {print $10; exit}')
+# The native follower uses only the recorded home and the configured signer.
+# No registry request is possible with this empty set of pins.
+native_follow() (
+  local native home cfg inbox file rc word
+  native=$(safe_test_layout "$ROOT" "$tmp/native" --strict-env --roots-under "$tmp/nativeroots")
+  home=$(safe_test_root "$native" home)
+  cfg=$(safe_test_root "$native" config)/run
+  inbox="$tmp/signed files"
+  mkdir -p "$home" "$inbox" "$cfg"
+  ln -s "$GNUPGHOME" "$home/.gnupg"
+  file="$inbox/host-allow.fixture-peer.json"
+  printf '%s\n' '{"schema":"safe-host-allow-export/2","host":"fixture-peer","exported_at":"2026-12-11T00:00:00Z","packages":{},"install_allowances":[{"ecosystem":"npm","name":"tool","version":"1.0.0","verdict":"GO"}]}' >"$file"
+  gpg --no-options --batch --yes --armor --local-user "$fingerprint" --detach-sign --output "$file.asc" -- "$file"
+  follow() { PATH=/missing "$native/safe-core" run host-allow follow --from "$inbox" "$@" >"$tmp/body" 2>"$tmp/diag"; }
+  rc=0
+  follow || rc=$?
+  [[ $rc == 1 && ! -s $tmp/body && ! -e $cfg/follow-state.json ]]
+  printf '{"follow":{"signers":["%s"]}}\n' "$fingerprint" >"$cfg/config.json"
+  { follow --dry-run; read -r word; } <<<caller
+  [[ $word == caller && ! -e $cfg/follow-state.json && ! -e $cfg/host-allow.json.lock ]]
+  grep -q 'would-follow-installs' "$tmp/diag"
+  follow
+  jq -e --arg fp "$fingerprint" '.origins["fixture-peer"] | .signer == $fp and .installed == ["npm:tool@1.0.0"] and .granted == []' "$cfg/follow-state.json" >/dev/null
+  cp "$cfg/follow-state.json" "$tmp/accepted"
+  follow
+  grep -q 'already at the current generation' "$tmp/diag"
+  printf ' ' >>"$file"
+  rc=0
+  follow || rc=$?
+  [[ $rc == 1 && ! -s $tmp/body && ! -e $cfg/host-allow.json ]]
+  cmp "$tmp/accepted" "$cfg/follow-state.json"
+  pass 'native follow checks the signer and exact bytes, previews without locks and preserves accepted generations'
+)
+native_follow
 printf '{"follow":{"signing_key":"%s"}}\n' "$fingerprint" > "$SAFE_RUN_CONFIG_DIR/config.json"
 cat > "$SAFE_RUN_CONFIG_DIR/host-allow.json" <<'JSON'
 {"packages":{"fresh-pkg":{"version":"1.2.3","sha":"sha512-FRESH","ecosystem":"npm","added":"2026-07-01","reason":"origin grant","private_field":"must not export"}}}

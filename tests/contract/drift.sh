@@ -500,7 +500,7 @@ case_operator_terminal_helpers_match_between_gates() {
     fail "$FUNCNAME (host-allow add and update must verify the terminal and show the review there)"
     return
   fi
-  safe_def="$(sed -n '/^cmd_host_allow_import() {$/,/^}$/p' "$ROOT/bin/safe-run")"
+  safe_def="$(sed -n '/^standalone_host_import() {$/,/^}$/p' "$ROOT/bin/safe-run")"
   local import_core
   import_core="$(sed -n '/^func nativeHostImport(/,/^}/p' "$ROOT/cmd/safe-core/run_import_local.go")"
   if [[ $safe_def != *safe_gate_operator_terminal* || $safe_def == *is_tty* ||

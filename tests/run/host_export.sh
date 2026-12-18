@@ -18,7 +18,7 @@ exercise() (
   set -- --no-init --version
   source "$layout/safe-run" >/dev/null
   if [[ $mode == standalone ]]; then CORE_EXE="$layout/no-core"; fi
-  date() { if [[ $1 == -I ]]; then echo 2026-03-01; else command date "$@"; fi; }
+
   compare_native() {
     [[ $mode == built ]] || return 0
     local v
@@ -26,12 +26,12 @@ exercise() (
     [[ $v == caller ]]
     cmp "$work/err" "$work/diag"
     jq -e '.exported|test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")' "$work/native" >/dev/null
-    jq '.exported="2026-03-01"' "$work/native" | cmp "$1" -
+    cmp "$1" "$work/native"
   }
   refuse() {
     local rc=0
     (cmd_host_allow_export) >"$work/out" 2>"$work/err" || rc=$?
-    [[ $rc == 1 && ! -s $work/out && -s $work/err ]] || fail "$mode export refusal ($rc)"
+    [[ $rc == "${1:-1}" && ! -s $work/out && -s $work/err ]] || fail "$mode export refusal ($rc)"
     if [[ $mode == built && $CORE_EXE == "$layout/safe-core" ]]; then
       rc=0
       PATH=/missing "$CORE_EXE" run --no-init host-allow export >"$work/native" 2>"$work/diag" || rc=$?
@@ -62,7 +62,7 @@ JSON
   compare_native "$work/$mode.json"
   grep -q 'skipped 1 closure confirmation' "$work/err"
   jq -e '
-    .schema=="safe-host-allow-export/1" and .exported=="2026-03-01" and
+    .schema=="safe-host-allow-export/1" and (.exported|test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")) and
     (.packages|keys_unsorted)==["z","a"] and .packages.z.block_override.advisories==["STUB:1"] and
     (.packages.z|has("legacy")|not) and (.packages.a|has("reason")|not) and
     [.install_allowances[].ecosystem]==["npm","python","python"] and
@@ -105,25 +105,25 @@ JSON
   cat >"$CORE_EXE" <<'STUB'
 #!/usr/bin/env bash
 set -eu
-if [[ $1 != run-host-export ]]; then exec "$REAL_CORE" "$@"; fi
+if [[ $1 != run-transfer ]]; then exec "$REAL_CORE" "$@"; fi
 mapfile -d '' -t frame < <("$REAL_CORE" "$@")
 case $FAULT in
   silent) exit 0 ;;
   short) printf '%s\0' host-export end; exit 0 ;;
   header) frame[0]=other ;;
   extra) frame+=(extra) ;;
-  pin) frame[1]=$(jq '.packages.z.sha="wrong"' <<<"${frame[1]}") ;;
-  order) frame[1]=$(jq '.packages |= (to_entries|reverse|from_entries)' <<<"${frame[1]}") ;;
-  field) frame[1]=$(jq '.extra=true' <<<"${frame[1]}") ;;
-  install) frame[1]=$(jq '.install_allowances=[]' <<<"${frame[1]}") ;;
-  closure) frame[1]=$(jq '.closure_allowances[0].wait=false' <<<"${frame[1]}") ;;
+  pin) frame[3]=$(jq '.packages.z.sha="wrong"' <<<"${frame[3]}") ;;
+  order) frame[3]=$(jq '.packages |= (to_entries|reverse|from_entries)' <<<"${frame[3]}") ;;
+  field) frame[3]=$(jq '.extra=true' <<<"${frame[3]}") ;;
+  install) frame[3]=$(jq '.install_allowances=[]' <<<"${frame[3]}") ;;
+  closure) frame[3]=$(jq '.closure_allowances[0].wait=false' <<<"${frame[3]}") ;;
   changed) echo '{"packages":{}}' >"$SNAPSHOT" ;;
 esac
 printf '%s\0' "${frame[@]}"
 if [[ $FAULT == late ]]; then exit 3; fi
 STUB
   chmod +x "$CORE_EXE"
-  for FAULT in silent short header extra pin order field install closure late; do refuse; done
+  for FAULT in silent short header extra pin order field install closure late; do refuse 100; done
   FAULT=changed
   cmd_host_allow_export >"$work/out" 2>"$work/err"
   cmp "$work/built.json" "$work/out"

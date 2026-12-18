@@ -19,6 +19,13 @@ exercise() (
   set -- --no-init --version
   source "$layout/safe-run" >/dev/null
   if [[ $variant == standalone ]]; then CORE_EXE=$layout/absent; fi
+  if [[ $variant == built ]]; then
+    rc=0
+    { PATH=/missing "$CORE_EXE" run host-allow export --sign --out "$work/refused" >"$work/out" 2>"$work/diag" || rc=$?; read -r answer; } <<<caller
+    [[ $rc == 102 && $answer == caller && ! -s $work/out && ! -e $work/refused ]]
+    grep -q 'interactive operator terminal' "$work/diag"
+    echo 'ok - native signing refuses before creating output and preserves caller stdin'
+  fi
   cd "$layout"
   stage=stage
   dir='link/../output dir'

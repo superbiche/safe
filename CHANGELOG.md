@@ -4,7 +4,12 @@
 
 - `safe-core run host-allow import <file> [--dry-run]` now previews and imports verified npm and PyPI pins without Bash or jq. Applying changes requires an operator terminal. Manual imports ignore follower allowances.
 
-- `safe-core run host-allow export [--json]` writes the unsigned host document without Bash, jq or GPG. Signing still requires `safe run host-allow export --sign` at an operator terminal.
+- `safe-core run host-allow export [--json]` writes the unsigned host document without Bash, jq or GPG.
+- `safe-core run host-allow follow [--dry-run] [--from <dir>]` verifies signed host and private-registry statements without Bash or jq.
+
+- `safe-core run host-allow export --sign [--out <dir>]` and automatic publication after native host edits use GPG directly at an operator terminal.
+
+- `safe run host-allow import` and unsigned `export` now use the same Go implementation as `safe-core run`. If a reply is incomplete, inspect the local store before retrying.
 - `safe doctor` now treats mise shims linked to the gate wrapper as expected and reports links that need repair. The ignored `SSL_CERT_FILE` warning points to the calling shell or launcher.
 
 - `safe run block` now requires the sibling `safe-core` for edits and uses the same writer as `safe-core run block`. For remote imports, include the URL scheme. Missing local files no longer trigger a download.

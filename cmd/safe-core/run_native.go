@@ -24,8 +24,9 @@ const runUsage = `usage: safe-core run [--no-init] {host-allow|scripts-allow|blo
        safe-core run [--no-init] host-allow add <pkg>@<version> [--ecosystem <name>] [--accept-block]
        safe-core run [--no-init] host-allow update <pkg>@<version>
        safe-core run [--no-init] host-allow {remove|rm} <pkg>
-       safe-core run [--no-init] host-allow export [--json]
+       safe-core run [--no-init] host-allow export [--json] [--sign [--out <dir>]]
        safe-core run [--no-init] host-allow import <file> [--dry-run]
+       safe-core run [--no-init] host-allow follow [--dry-run] [--from <dir>]
        safe-core run [--no-init] host-allow review [--json] [--no-audit] [--digest]
        safe-core run [--no-init] audit [--blocked] [--since <duration>]
        safe-core run [--no-init] status`
@@ -66,8 +67,10 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 	var file string
 	writeBlock := plan.Action == "block" && (plan.Operation == "block-add" || plan.Operation == "block-remove" || plan.Operation == "block-import")
 	manual := plan.Action == "host-allow" && plan.Operation == "import"
-	var dryRun bool
-	unsigned := plan.Action == "host-allow" && plan.Operation == "export"
+	var dryRun, sign bool
+	var dir string
+	following := plan.Action == "host-allow" && plan.Operation == "follow"
+	exporting := plan.Action == "host-allow" && plan.Operation == "export"
 	review := plan.Action == "host-allow" && plan.Operation == "review"
 	var options []string
 	switch {
@@ -91,10 +94,22 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 				return usage()
 			}
 		}
-	case unsigned:
-		for _, word := range args[plan.Prefix+2:] {
-			if word != "--json" {
-				return usage()
+	case exporting, following:
+		words := args[plan.Prefix+2:]
+		roles, ok := runcli.TrustOptions("host-allow:"+plan.Operation, words)
+		if !ok {
+			return usage()
+		}
+		for _, role := range roles {
+			words = words[1:]
+			switch role {
+			case "--sign":
+				sign = true
+			case "--dry-run":
+				dryRun = true
+			case "--out", "--from":
+				dir = words[0]
+				words = words[1:]
 			}
 		}
 	case review:
@@ -133,7 +148,13 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 	if manual {
 		return nativeHostImport(r, file, dryRun, plan.Prefix == 1, stdin, out, stderr)
 	}
-	if unsigned {
+	if following {
+		return nativeFollow(r, dir, dryRun, terminalFile(stdin) && terminalFile(out), stderr)
+	}
+	if exporting {
+		if sign {
+			return nativeHostSign(r, dir, stdin, stderr)
+		}
 		return nativeHostExport(r.Config+"/run", out, stderr)
 	}
 	if review {
@@ -157,7 +178,10 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 		}
 		if export {
 			refreshHostExport(r, interactive && operatorTerminal(stdin, os.Getenv), stderr, func() error {
-				return runprobe.SignHostExport(r, stdin, out, stderr)
+				if nativeHostSign(r, "", stdin, stderr) != 0 {
+					return os.ErrInvalid
+				}
+				return nil
 			})
 		}
 		return rc

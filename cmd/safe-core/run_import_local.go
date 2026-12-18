@@ -42,7 +42,7 @@ func nativeHostImport(r roots.Roots, path string, dryRun, noInit bool, stdin io.
 	}
 	rows, err := runstore.HostImport(raw)
 	if err != nil {
-		fmt.Fprintln(stderr, runError+"invalid host-allow export: "+importPath(path))
+		fmt.Fprintln(stderr, runError+"malformed host-allow export (expected schema safe-host-allow-export/1 or safe-host-allow-export/2): "+importPath(path))
 		return 1
 	}
 	if !dryRun && !operatorTerminal(stdin, os.Getenv) {
@@ -72,7 +72,18 @@ func importHostRows(r roots.Roots, rows []runstore.ImportRow, dryRun, interactiv
 	added := 0
 	for _, row := range rows {
 		if row.State != "ready" {
-			fmt.Fprintf(stderr, runWarning+"skip %q: invalid %s in import entry\n", row.Name, row.State)
+			reason := "invalid entry fields"
+			switch row.State {
+			case "object":
+				reason = "entry is not an object"
+			case "version":
+				reason = "not an exact pinned version"
+			case "ecosystem":
+				reason = "unknown ecosystem"
+			case "name":
+				reason = "invalid package name"
+			}
+			fmt.Fprintf(stderr, runWarning+"skip %q: %s\n", row.Name, reason)
 			continue
 		}
 		var local []byte
@@ -92,6 +103,10 @@ func importHostRows(r roots.Roots, rows []runstore.ImportRow, dryRun, interactiv
 			return 1
 		}
 		target := row.Name + "@" + row.Version
+		if review.Conflict == "version" {
+			fmt.Fprintf(stderr, "  CONFLICT %s: local version differs from the import — resolve with: safe run host-allow update %s\n", row.Name, target)
+			continue
+		}
 		if review.Conflict != "" {
 			fmt.Fprintf(stderr, "  CONFLICT %s: local %s differs from the import — review the local pin at an operator terminal before retrying\n", row.Name, review.Conflict)
 			continue
