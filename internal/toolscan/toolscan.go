@@ -22,6 +22,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/superbiche/safe/internal/grypedb"
 )
 
 const (
@@ -142,6 +144,10 @@ func Scan(ctx context.Context, o Options) Report {
 	}
 	r.Scope = &Scope{InScope: len(scope), Prunable: prunable}
 
+	if o.Home != "" {
+		// Maintenance is best effort. A cleanup error must not suppress a scan.
+		_ = grypedb.Clean(o.Home, o.Now())
+	}
 	r.DB = refreshDB(ctx, o.Grype)
 	if r.DB.Usable == nil || !*r.DB.Usable {
 		return r.fail("grype database unusable after update attempt")

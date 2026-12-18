@@ -12,7 +12,6 @@ set -euo pipefail
 # SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
-safe_test_setup_isolation || exit 1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=tests/lib/real-tool.sh
@@ -21,12 +20,28 @@ source "$ROOT/tests/lib/real-tool.sh"
 pass() { printf 'ok - %s\n' "$*"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 
-SYFT_BIN="${SYFT_BIN:-$(real_tool syft || true)}"
+# Resolve before isolation hides the manager and drops the override. Only
+# the executable path crosses the boundary, never the manager environment.
+live_syft="${SYFT_BIN:-$(real_tool syft || true)}"
+live_go_dir=
+if manager=$(real_tool mise); then
+  if [[ -z "$live_syft" ]]; then live_syft=$("$manager" which syft 2>/dev/null) || live_syft=; fi
+  # The system compiler can be older than go.mod. Use an installed Go
+  # for the discovery helper without downloading another toolchain.
+  if compiler=$("$manager" which go 2>/dev/null) && [[ $compiler == /*/go && -x $compiler ]]; then
+    live_go_dir=${compiler%/*}
+  fi
+fi
+SAFE_TEST_REAL_MANAGER=1
+safe_test_setup_isolation || exit 1
+SYFT_BIN="$live_syft"
 if [[ -z "$SYFT_BIN" ]]; then
   printf 'SKIP syft_exclude_oracle: no real syft on PATH (set SYFT_BIN to override)\n'
   exit 0
 fi
 
+[[ "$SYFT_BIN" == /* && -f "$SYFT_BIN" && -x "$SYFT_BIN" ]] || fail 'expected an absolute executable SYFT_BIN'
+if real_tool_is_wrapper "$SYFT_BIN" || [[ $? != 1 ]]; then fail 'SYFT_BIN must name a real syft'; fi
 bash -n "$ROOT/bin/safe-audit"
 
 scratch="$(mktemp -d)"
@@ -93,7 +108,8 @@ mk_lock sdist "$fix/deps-cache/uv/sdists-v9/package-lock.json"
 printf 'gitdir: %s/.git/modules/sub\n' "$fix" > "$fix/sub/.git"
 
 source "$ROOT/tests/lib/safe-core.sh"
-safe_core_test_prepare "$ROOT" "$scratch/discovery-core"
+PATH="${live_go_dir:+$live_go_dir:}$PATH" GOTOOLCHAIN=local GOPROXY=off \
+  safe_core_test_prepare "$ROOT" "$scratch/discovery-core"
 layout="$(safe_test_default_layout "$ROOT")"
 mapfile -d '' -t exclude_args < <(
   SAFE_TEST_AUDIT="$layout/safe-audit" FIXTURE="$fix" \

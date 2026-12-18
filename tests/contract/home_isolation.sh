@@ -453,6 +453,9 @@ fail() { exit 1; }
 SH
     sed -n '/^main() {$/,$p' "$ROOT/tests/install/run.sh"
   } > "$probe/install/run.sh"
+  env -u SAFE_TEST_INSTALL_SHARDS SAFE_TEST_JOBS=4 bash "$probe/run-all.sh" > "$probe/default" ||
+    fail 'default install partitions rejected'
+  grep -Fq 'all 2 suites passed' "$probe/default" || fail 'four slots should split install into two jobs'
   local -a runner=(env SAFE_TEST_JOBS=2 SAFE_TEST_INSTALL_SHARDS=3 bash "$probe/run-all.sh")
   "${runner[@]}" > "$probe/good" || fail 'valid install partitions rejected'
   grep -Fq 'all 3 suites passed' "$probe/good" || fail 'aggregate did not schedule three partitions'

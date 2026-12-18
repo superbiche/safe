@@ -793,14 +793,16 @@ rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=
 [[ "$rc" == 100 ]] && grep -q 'timeout is missing' "$TEST_ROOT/err" && pass "SAFE_TOOLS_SOFT and SAFE_TOOLS_REPORT in the caller's environment change nothing: the gated command still refuses 100 for the missing tool" || fail "SAFE_TOOLS_*: exit $rc: $(tail -n 2 "$TEST_ROOT/err")"
 
 # install.sh checks the list before it installs anything
-NOLIST="$TEST_ROOT/nolist-repo"; mkdir -p "$NOLIST" "$TEST_ROOT/inst-nolist"; cp -R "$ROOT/." "$NOLIST/" 2>/dev/null || true
+NOLIST="$TEST_ROOT/nolist-repo"; mkdir -p "$TEST_ROOT/inst-nolist"
+safe_test_installer_copy "$ROOT" "$NOLIST" "$TEST_ROOT/inst-nolist" || exit 1
 sed -i 's#\[\[ -x "/usr/bin/\$_tool" \&\& ! -d "/usr/bin/\$_tool" \]\] || \[\[ -x "/bin/\$_tool" \&\& ! -d "/bin/\$_tool" \]\]#[[ -x "/nonexistent/$_tool" ]]#' "$NOLIST/install.sh"
 rc=0; ( cd "$NOLIST" && env -i HOME="$TEST_ROOT/inst-nolist" PATH="$GO_DIR:/usr/bin:/bin" bash install.sh --home-dir "$TEST_ROOT/inst-nolist" --run --audit --wrappers ) >"$TEST_ROOT/nolist.log" 2>&1 || rc=$?
 if (( rc != 0 )) && grep -q 'missing system tools (safe looks for them only in /usr/bin and /bin): jq (jq);' "$TEST_ROOT/nolist.log" && grep -q 'nothing was installed' "$TEST_ROOT/nolist.log" && [[ ! -e "$TEST_ROOT/inst-nolist/.local/bin/safe" ]]; then pass "install.sh with plain tools missing refuses before installing, naming each tool and its package"; else fail "install.sh missing tools: rc=$rc; $(tail -n 2 "$TEST_ROOT/nolist.log")"; fi
 rm -rf "$NOLIST"
 # a row a FEATURE needs is a warning at install, not a refusal; a row the gate cannot start without is the refusal. A made-up tool in each position (the list is the copy's own).
 for kind in use start; do
-  NOFEAT="$TEST_ROOT/nofeat-$kind"; mkdir -p "$NOFEAT" "$TEST_ROOT/inst-nofeat-$kind"; cp -R "$ROOT/." "$NOFEAT/" 2>/dev/null || true
+  NOFEAT="$TEST_ROOT/nofeat-$kind"; mkdir -p "$TEST_ROOT/inst-nofeat-$kind"
+  safe_test_installer_copy "$ROOT" "$NOFEAT" "$TEST_ROOT/inst-nofeat-$kind" || exit 1
   printf 'nosuch-%s-tool\tplain\tnosuch-pkg\tnosuch-pkg-debian\t%s\ta made-up feature\t-\n' "$kind" "$kind" >> "$NOFEAT/share/tools.list"
   rc=0; ( cd "$NOFEAT" && env -i HOME="$TEST_ROOT/inst-nofeat-$kind" PATH="$GO_DIR:/usr/bin:/bin" bash install.sh --home-dir "$TEST_ROOT/inst-nofeat-$kind" --run --audit --wrappers ) >"$TEST_ROOT/nofeat-$kind.log" 2>&1 || rc=$?
   if [[ "$kind" == use ]]; then

@@ -143,6 +143,8 @@ case "${MOCK_SOCKET_MODE:-clean}" in
     ;;
   # Carries account context the way a real provider error body can. The
   # sentinel must reach no receipt, cache, stdout, or stderr (review F5).
+  no-login) printf '%s\n' '{"ok":false,"message":"Input error","data":"No token. Run socket login. SENTINELACCT9137"}'; exit 1 ;;
+  bad-input) printf '%s\n' '{"ok":false,"message":"Input error","data":"invalid package"}'; exit 1 ;;
   auth-leaky) printf '{"message":"Unauthorized for operator@example.com","cause":"account SENTINELACCT9137"}\n'; exit 1 ;;
   pending) sleep 5 ;;
   *) printf '{"message":"mock failure"}\n'; exit 1 ;;
@@ -599,6 +601,32 @@ expect_json '.warn_causes | index("socket_error") != null' 'an unproven sibling 
 # Provider error bodies can name the operator or the org, and could in
 # principle reflect credential material. safe classifies the failure into a
 # fixed reason code and discards the text (review F5).
+# Exercise only the live probe's failure reporting. A rate limit may also
+# mention a token. It must not be reported as a successful skip.
+(
+  source <(sed -n '/^probe_score() {/,/^}/p' "$ROOT/tests/live/socket_envelope.sh")
+  result="$SAFE_TEST_ROOT/probe-result" error="$SAFE_TEST_ROOT/probe-error"
+  score() { printf '%s\n' "$answer"; return 1; }
+  answer='{"message":"Too Many Requests","data":"token SENTINELACCT9137"}'
+  rc=0; msg=$(probe_score fixture "$result" 2>&1) || rc=$?
+  [[ $rc == 1 && $msg == *rate-limited* && $msg != *SENTINELACCT9137* ]] || exit 1
+  answer='{"ok":false,"message":"Input error","data":"token SENTINELACCT9137, run socket login"}'
+  msg=$(probe_score fixture "$result" 2>&1) || exit 1
+  [[ $msg == SKIP* && $msg != *SENTINELACCT9137* ]] || exit 1
+  rc=0; msg=$(probe_score fixture "$result.second" 2>&1) || rc=$?
+  [[ $rc == 1 && $msg == 'not ok'* && $msg != *SENTINELACCT9137* ]]
+) || fail 'live Socket probe must distinguish quota from missing login without exposing the response'
+
+prepare_case no-login
+run_check no-login
+expect_rc 10 'missing Socket login warns'
+expect_json '.socket.reason == "auth" and .socket.note == "socket authentication required" and (.warn_causes | index("socket_auth_failed") != null)' 'Socket input error with login hint is an auth failure'
+if grep -rq SENTINELACCT9137 "$CASE"; then fail 'Socket login hint leaked'; fi
+prepare_case bad-input
+run_check bad-input
+expect_rc 10 'other input errors warn'
+expect_json '.socket.reason == "error" and .socket.note == "socket command failed"' 'other input errors remain generic'
+
 prepare_case error-body-sentinel
 run_check auth-leaky
 expect_rc 10 'auth failure warns as infrastructure breakage'

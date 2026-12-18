@@ -9,18 +9,27 @@ set -euo pipefail
 # SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
+# Only this opt-in probe asks the operator's manager. Resolve outside the
+# checkout, with a fixed PATH and no caller-selected credentials or config.
+SAFE_TEST_REAL_MANAGER=1
 safe_test_setup_isolation || exit 1
-
-if ! command -v socket >/dev/null 2>&1; then
-  printf 'SKIP socket_envelope: socket CLI is unavailable\n'
+operator_home=$(/usr/bin/getent passwd "$UID" | cut -d: -f6)
+[[ $operator_home == /* && -d $operator_home ]] || exit 1
+live_tool() {
+  local name=$1 path
+  if [[ -x /usr/bin/mise ]] && path=$(cd "$operator_home" && /usr/bin/env -i HOME="$operator_home" PATH=/usr/bin:/bin /usr/bin/mise which "$name" 2>/dev/null) &&
+     [[ $path == "$operator_home"/.local/share/mise/installs/*/"$name" && -f $path && -x $path ]]; then
+    printf '%s' "$path"
+  elif [[ -x /usr/bin/$name ]]; then
+    printf '%s' "/usr/bin/$name"
+  else
+    return 1
+  fi
+}
+if ! sock=$(live_tool socket) || ! node=$(live_tool node); then
+  printf 'SKIP socket_envelope: socket CLI or node is unavailable\n'
   exit 0
 fi
-# Deliberately NOT gated on SOCKET_SECURITY_API_TOKEN: the socket CLI also
-# authenticates from its own stored credentials (`socket login`), so an
-# env-var gate skipped this probe permanently on the machines where it
-# matters most — which is how an envelope-shape fiction survived in the
-# fixtures for a whole slice. Authentication is decided by the real call
-# below: an auth failure skips, anything else is a genuine result.
 if ! command -v timeout >/dev/null 2>&1; then
   printf 'SKIP socket_envelope: timeout is unavailable\n'
   exit 0
@@ -31,20 +40,37 @@ safe_test_compose_exit_trap "rm -rf \"\$scratch\""
 result="$scratch/socket.json"
 error="$scratch/socket.stderr"
 
-set +e
-timeout --kill-after=2s 30s socket package score npm brace-expansion@2.1.4 --json >"$result" 2>"$error"
-rc=$?
-set -e
-if (( rc != 0 )); then
-  # Names only, never the response body: an error payload can carry account
-  # context. An unauthenticated runner is a skip, not a contract failure.
-  if grep -qiE 'token|api key|unauthor|auth' "$result" "$error" 2>/dev/null; then
+# Give just Socket its stored login or the configured vault helper, as
+# safe-audit does. Never pass a credential to a PATH-selected CLI.
+mapping="$operator_home/.config/setup-new-machines/bw-env.d/socket.env"
+helper="$operator_home/.local/bin/bw-env-run"
+inv=("$sock")
+if [[ -f $mapping && -x $helper ]]; then inv=("$helper" --file "$mapping" -- "$sock"); fi
+score() (
+  cd "$scratch" || exit 1
+  /usr/bin/timeout --kill-after=2s 30s /usr/bin/env -i HOME="$operator_home" \
+    PATH="${node%/*}:$operator_home/.local/bin:$operator_home/.local/share/mise/shims:/usr/bin:/bin" XDG_RUNTIME_DIR="/run/user/$UID" \
+    "${inv[@]}" package score npm "$1" --json </dev/null
+)
+
+probe_score() {
+  local rc=0
+  score "$1" >"$2" 2>"$error" || rc=$?
+  (( rc != 0 )) || return 0
+  # The quota response can mention the account's token too. A skipped
+  # login test would hide a real service failure on a configured host.
+  if grep -qiE '(^|[^0-9])429([^0-9]|$)|too many requests|rate[- ]limit' "$2" "$error"; then
+    printf 'not ok - live Socket score rate-limited (retry later, response withheld)\n' >&2
+    exit 1
+  fi
+  if [[ $2 == "$result" ]] && grep -qiE 'socket login|token|api key|unauthor|auth' "$2" "$error"; then
     printf 'SKIP socket_envelope: socket CLI is not authenticated (run: socket login)\n'
     exit 0
   fi
-  printf 'not ok - live Socket score command failed (exit %s; response withheld)\n' "$rc" >&2
+  printf 'not ok - live Socket score command failed (exit %s, response withheld)\n' "$rc" >&2
   exit 1
-fi
+}
+probe_score brace-expansion@2.1.4 "$result"
 
 if jq -e '
   (.ok == true)
@@ -76,14 +102,7 @@ fi
 # `critical` in category `supplyChainRisk`. If Socket ever renames either, the
 # malice BLOCK stops firing, and this is the assertion that says so.
 alerts="$scratch/alerts.json"
-set +e
-timeout --kill-after=2s 30s socket package score npm node-ipc@10.1.1 --json >"$alerts" 2>"$error"
-rc=$?
-set -e
-if (( rc != 0 )); then
-  printf 'not ok - live Socket alert-witness query failed (exit %s; response withheld)\n' "$rc" >&2
-  exit 1
-fi
+probe_score node-ipc@10.1.1 "$alerts"
 
 if jq -e '
   ((.data.self.alerts | length) > 0)

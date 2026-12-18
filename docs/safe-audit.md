@@ -201,7 +201,12 @@ that section.
 `repo-audit` takes one local project directory and defaults to `.`.
 For a project on another host, use `machine-audit --project <path>
 --machine <name>`. The project path only needs to exist on that host.
-Only `repo-audit` accepts `--filter-private-npm`.
+Only `repo-audit` accepts `--filter-private-npm` and `--grype-local-db`.
+The latter disables Grype's automatic database download during matching.
+The npm project lane uses it because its post-install report has a 60-second
+default deadline. A missing or expired database still produces a scanner error.
+Run `grype db update` outside the lane or enable the [daily tools scan](tools-scan.md).
+Ordinary repo scans retain Grype's automatic refresh.
 
 Both commands use `safe-core audit-command` to parse options and select
 targets before starting work. Supply at most one mode flag, even if the
