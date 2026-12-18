@@ -58,7 +58,7 @@ func hostRows(raw []byte) (map[string]json.RawMessage, packages, error) {
 	if raw == nil {
 		raw = []byte(`{"packages":{}}`)
 	}
-	return decode(raw)
+	return decodeRows(raw)
 }
 
 func (f *Follower) ledger() ([]byte, []byte, error) {
@@ -76,7 +76,10 @@ func (f *Follower) ledger() ([]byte, []byte, error) {
 // Re-select the generation and recheck the signer on the locked snapshot.
 func (f *Follower) Apply(raw []byte, origin, signer string) (string, error) {
 	s, err := ReadStatement(raw, origin)
-	if err != nil || !f.Pinned(signer) {
+	if err != nil {
+		return "failed", errors.New("malformed signed envelope or invalid host metadata")
+	}
+	if !f.Pinned(signer) {
 		return "failed", errInvalid
 	}
 	b := followBatch{Follower: f, s: s, signer: signer, observed: make(map[string]json.RawMessage)}
@@ -111,6 +114,9 @@ func (f *Follower) Apply(raw []byte, origin, signer string) (string, error) {
 	} else if err = os.MkdirAll(f.Dir, 0700); err == nil {
 		err = jsonfile.WithRegularLock(f.Dir+"/host-allow.json", commit)
 	}
+	if errors.Is(err, jsonfile.ErrBusy) {
+		return "failed", errors.New("another writer is running (lock timeout after 10s)")
+	}
 	if err != nil {
 		return "failed", err
 	}
@@ -139,7 +145,18 @@ func (b *followBatch) collect(applied []string) error {
 	var rows []FollowObservation
 	for _, pin := range b.s.Pins {
 		if pin.State != "ready" {
-			b.skip(fmt.Sprintf("invalid %s in entry %q", pin.State, pin.Name))
+			reason := "invalid entry field types"
+			switch pin.State {
+			case "object":
+				reason = "entry is not an object"
+			case "version":
+				reason = "not an exact pinned version"
+			case "ecosystem":
+				reason = "unknown ecosystem"
+			case "name":
+				reason = "invalid package name"
+			}
+			b.skip(fmt.Sprintf("%s in entry %q", reason, pin.Name))
 			continue
 		}
 		id := pin.Name + "@" + pin.Version
@@ -152,13 +169,17 @@ func (b *followBatch) collect(applied []string) error {
 		b.observed[pin.Name] = prior
 		var fields map[string]json.RawMessage
 		if prior != nil {
-			if json.Unmarshal(prior, &fields) != nil {
-				return errInvalid
-			}
 			var version string
 			eco := "npm"
-			if !importString(fields["version"], &version) || version == "" || (!absent(fields["ecosystem"]) && !importString(fields["ecosystem"], &eco)) || canonicalEcosystem(eco) != canonicalEcosystem(pin.Ecosystem) {
-				b.skip("CONFLICT " + pin.Name + ": check the local pin and ecosystem")
+			if json.Unmarshal(prior, &fields) != nil || !importString(fields["version"], &version) || version == "" || (!absent(fields["ecosystem"]) && !importString(fields["ecosystem"], &eco)) {
+				b.skip("CONFLICT " + pin.Name + ": local pins @invalid, follow has @" + pin.Version)
+				continue
+			}
+			if canonicalEcosystem(eco) != canonicalEcosystem(pin.Ecosystem) {
+				if pinRunner(eco) == "" {
+					eco = "invalid"
+				}
+				b.skip("CONFLICT " + pin.Name + ": local pin is " + canonicalEcosystem(eco) + ", follow has " + canonicalEcosystem(pin.Ecosystem))
 				continue
 			}
 			if version == pin.Version {
@@ -167,14 +188,22 @@ func (b *followBatch) collect(applied []string) error {
 			}
 		}
 		eco := canonicalEcosystem(pin.Ecosystem)
-		if !RegistryTarget(eco, pin.Name, pin.Version) || !b.Public(eco, pin.Name) {
+		if !RegistryTarget(eco, pin.Name, pin.Version) {
+			b.skip("not an exact pinned registry target: " + id)
+			continue
+		}
+		if !b.Public(eco, pin.Name) {
 			b.skip("private or unverifiable registry for " + id)
 			continue
 		}
 		doc, err := b.Lookup(eco, pin.Name, pin.Version)
 		sha, verify := RegistryIntegrity(eco, pin.Name, pin.Version, doc)
-		if err != nil || verify != nil || pin.SHA != "" && pin.SHA != sha {
+		if err != nil || verify != nil {
 			b.skip("could not verify registry identity or integrity for " + id)
+			continue
+		}
+		if pin.SHA != "" && pin.SHA != sha {
+			b.skip("integrity mismatch for " + id)
 			continue
 		}
 		row.RegistrySHA = sha
@@ -279,7 +308,10 @@ func (b *followBatch) commit() (string, error) {
 		}
 		local := p.rows[c.Name]
 		observed := b.observed[c.Name]
-		if (local != nil || observed != nil) && !samePin(local, observed) {
+		// A matching pin revoked during another lookup must stay absent,
+		// including on replay. The present plan records only the mark.
+		revoked := c.Disposition == "present" && observed != nil && local == nil
+		if !revoked && (local != nil || observed != nil) && !samePin(local, observed) {
 			b.skip("CONFLICT " + id + ": local pin changed during verification")
 			continue
 		}
@@ -300,11 +332,23 @@ func (b *followBatch) commit() (string, error) {
 		}
 		old := ""
 		switch plan.Action {
-		case "skip", "conflict", "ecosystem":
+		case "skip":
+			b.failed = true
+			fmt.Fprintf(b.Report, "follow: skipped %s from %s (generation %s was refused)\n", id, s.Host, s.Stamp)
+			continue
+		case "conflict", "ecosystem":
 			b.skip("CONFLICT " + id + ": inspect the local pin before retrying")
 			continue
 		case "refuse", "malformed":
-			b.skip("refusing " + id + ": check the local followed generation")
+			var row map[string]json.RawMessage
+			var version, from string
+			if json.Unmarshal(local, &row) != nil || !importString(row["version"], &version) || !importVersion.MatchString(version) {
+				version = "invalid"
+			}
+			if !importString(row["followed_from"], &from) || !signedHost.MatchString(from) {
+				from = "local operator"
+			}
+			b.skip(fmt.Sprintf("refusing %s from %s: local pin @%s from %s has a newer, equal or malformed generation. Review with safe run host-allow update %s", id, s.Host, version, from, id))
 			if !plan.Refused {
 				next, err := b.edit(state, "refuse", c.Name, c.Version)
 				if err != nil {
@@ -365,7 +409,13 @@ func (b *followBatch) commit() (string, error) {
 					return "", err
 				}
 				b.Committed(id, old, s.Host, s.Stamp, len(p.rows))
-				fmt.Fprintf(b.Report, "followed %s from %s\n", id, s.Host)
+				detail := ""
+				if old != "" {
+					detail = " (replaced local pin @" + old + ")"
+				} else if plan.Action == "refresh" {
+					detail = " (BLOCK override updated)"
+				}
+				fmt.Fprintf(b.Report, "followed %s from %s%s\n", id, s.Host, detail)
 			}
 		}
 		marks.applied = append(marks.applied, id)

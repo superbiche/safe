@@ -32,16 +32,19 @@ export TEST_STORE="$SAFE_RUN_CONFIG_DIR"   # the stub curl below names the store
 export SAFE_AUDIT_DATA_DIR="$tmp/audit" SAFE_RUN_TRUST_OVERRIDE=0 SAFE_RUN_NO_INIT=0
 mkdir -p "$GNUPGHOME" "$SAFE_RUN_CONFIG_DIR" "$tmp/bin"
 chmod 700 "$GNUPGHOME"
+ln -s "$GNUPGHOME" "$HOME/.gnupg" || exit 1
 export PATH="$tmp/bin:$PATH"
 # the core is built once for the layout: a statement that carries closure_allowances is read through its repeated-key checker (ticket 1711)
 safe_core_test_prepare "$ROOT" "$tmp/safe-core" || fail 'the core could not be built'
-# a copy of safe-run that looks for its plain tools (the stub hostname, curl, mv) in $tmp/bin first: the programs read no PATH of the caller's
+# a copy of safe-run that looks for its plain tools (the stub hostname and curl) in $tmp/bin first: the programs read no PATH of the caller's
 SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin" --seam SAFE_RUN_NO_INIT)")/safe-run"
 cat > "$tmp/bin/hostname" <<'STUB'
 #!/usr/bin/env bash
 printf 'rainbow\n'
 STUB
 chmod +x "$tmp/bin/hostname"
+safe_test_signed_runner "$tmp/signed" "$SAFE_RUN" "$tmp/bin" || exit 1
+SAFE_RUN="$tmp/signed"
 gpg --no-options --batch --pinentry-mode loopback --passphrase '' \
   --quick-generate-key 'Safe fixture origin <origin@example.invalid>' ed25519 sign 0 > "$tmp/keygen.log" 2>&1 || { cat "$tmp/keygen.log" >&2; fail "fixture key generation failed"; }
 fingerprint=$(gpg --no-options --batch --with-colons --list-keys 2>/dev/null | awk -F: '$1 == "fpr" {print $10; exit}')
@@ -163,6 +166,7 @@ esac
 STUB
 chmod +x "$tmp/bin/curl"
 safe_test_host_update_runner "$tmp"
+safe_test_signed_runner "$tmp/signed-update" "$tmp/update" "$tmp/bin" || exit 1
 rm -f "$SAFE_RUN_CONFIG_DIR/host-allow.json"
 expect_rc 102 "$SAFE_RUN" host-allow follow-signer add "$fingerprint"
 jq -e '.follow | has("signers") | not' "$SAFE_RUN_CONFIG_DIR/config.json" >/dev/null || fail 'non-TTY added a signer'
@@ -573,7 +577,7 @@ printf '{"packages":{"fresh-pkg":{"version":"2.0.0","sha":"sha512-FRESH","ecosys
 printf '{"origins":{"rainbow":{"accepted":"%s","applied":["fresh-pkg@2.0.0"],"replaced":[]},"tuxedo":{"accepted":"%s","applied":[],"replaced":[]}}}\n' "$cross_newer" "$cross_older" > "$SAFE_RUN_CONFIG_DIR/follow-state.json"
 expect_rc 1 "$SAFE_RUN" host-allow follow --from "$tmp/incoming"
 jq -e '.origins.tuxedo.refused == ["fresh-pkg@1.2.3"]' "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail 'refusal was not recorded before the hinted update'
-printf 'y\n' | pty_run "$tmp/update" host-allow update fresh-pkg@1.2.3 > "$tmp/output" 2>&1 || fail 'TTY update to refused version failed'
+printf 'y\n' | pty_run "$tmp/signed-update" host-allow update fresh-pkg@1.2.3 > "$tmp/output" 2>&1 || fail 'TTY update to refused version failed'
 jq -e '.packages["fresh-pkg"] | .version=="1.2.3" and .sha=="sha512-FRESH" and (has("reason") or has("followed_from") or has("followed_generation") | not)' "$SAFE_RUN_CONFIG_DIR/host-allow.json" >/dev/null || fail "update did not replace the followed row with a local pin"
 cp "$SAFE_RUN_CONFIG_DIR/host-allow.json" "$tmp/local-before-refused-version-follow.json"
 expect_rc 0 "$SAFE_RUN" host-allow follow --from "$tmp/incoming"
@@ -922,20 +926,13 @@ done
 pass 'three unchanged runs return zero with one quiet info line and no registry dependency'
 
 # A reported trust-store publication failure must also leave that identity
-# retryable. The mv stub fails only when the final target is the trust store;
-# ledger renames continue normally so this reaches the store publication path.
+# retryable. Mount the store over itself so only its rename fails.
 reset_incoming
 jq '.packages["fresh-pkg"].version = "2.0.0"' "$export_file" > "$tmp/incoming/host-allow.rainbow.json"
 sign_document "$fingerprint" "$tmp/incoming/host-allow.rainbow.json"
 printf '{"packages":{"fresh-pkg":{"version":"1.2.3","sha":"sha512-FRESH","ecosystem":"npm","added":"2026-06-01","reason":"local operator pin"}}}\n' > "$SAFE_RUN_CONFIG_DIR/host-allow.json"
 cp "$SAFE_RUN_CONFIG_DIR/host-allow.json" "$tmp/local-before.json"
 rm -f "$tmp/data/audit.log"
-cat > "$tmp/bin/mv" <<'STUB'
-#!/usr/bin/env bash
-if [[ "${TEST_FAIL_HOST_STORE:-0}" == 1 && "$(/usr/bin/realpath -m -- "${!#}" 2>/dev/null)" == "$(/usr/bin/realpath -m -- "$TEST_STORE/host-allow.json")" ]]; then exit 1; fi
-exec /usr/bin/mv "$@"
-STUB
-chmod +x "$tmp/bin/mv"
 expect_rc 1 env TEST_FAIL_HOST_STORE=1 "$SAFE_RUN" host-allow follow --from "$tmp/incoming"
 jq -e '.origins.rainbow.applied == []' "$state_file" >/dev/null || fail 'failed store publication consumed identity'
 cmp "$tmp/local-before.json" "$SAFE_RUN_CONFIG_DIR/host-allow.json" || fail 'failed store publication changed local grant'
@@ -1054,7 +1051,7 @@ pass 'follow-signer add refuses revoked and expired primary keys at a real TTY'
 
 # Independently exercise the verification-status belt, including expired
 # signatures and adverse subkeys even when a primary itself is still usable.
-SAFE_TEST_RUN="$SAFE_RUN" STATUS_FIXTURE_DIR="$tmp" SAFE_RUN_NO_INIT=1 bash -c '
+SAFE_TEST_RUN="$tmp/layout.front/safe-run" STATUS_FIXTURE_DIR="$tmp" SAFE_RUN_NO_INIT=1 bash -c '
   set -euo pipefail
   set -- version
   source "$SAFE_TEST_RUN" >/dev/null
@@ -1131,7 +1128,7 @@ pass 'a host without its own signed export never starts publishing one'
 seed_auto_export "$signing_config"
 export_gen_before=$(jq -r '.exported_at' "$export_file")
 sleep 1
-printf 'y\n' | pty_run "$tmp/update" host-allow update fresh-pkg@1.2.3 > "$tmp/output" 2>&1 || { cat "$tmp/output" >&2; fail 'TTY update on origin failed'; }
+printf 'y\n' | pty_run "$tmp/signed-update" host-allow update fresh-pkg@1.2.3 > "$tmp/output" 2>&1 || { cat "$tmp/output" >&2; fail 'TTY update on origin failed'; }
 grep -q 'republishing the signed export' "$tmp/output" || fail 'update on an origin did not republish'
 [[ "$(jq -r '.exported_at' "$export_file")" != "$export_gen_before" ]] || fail 'update did not reach the republished export'
 jq -e '.packages["fresh-pkg"] | has("reason") | not' "$export_file" >/dev/null || fail 'republished export still carries a reason'

@@ -405,9 +405,11 @@ confirmations, below). There are no secrets in it. Unsigned `import` applies the
 and ignores the allowances; they gain authority only through a verified
 signed statement.
 
-The installed runner delegates unsigned exports and manual imports to
-`safe-core`. It verifies the complete reply before printing an export or
-reporting success. It never retries an unconfirmed import. A checkout
+The installed runner delegates host exports, manual imports and signed
+follow to `safe-core`. It checks the operation, status and response checksum.
+Signing, preview and apply have distinct receipts. A missing or inconsistent
+receipt stops the command with exit 100. Inspect any affected files before
+retrying. The runner never repeats a transfer automatically. A checkout
 without a built core retains its Bash implementation.
 
 For an unsigned export with only the binary and its `safe-roots` record,
@@ -415,8 +417,8 @@ run `safe-core run host-allow export [--json]`. It writes the same v1 fields
 without creating stores or reading stdin. At an operator terminal,
 `safe-core run host-allow export --sign [--out <dir>]` signs the v2
 statement using `/usr/bin/gpg` and the keyring in the recorded home.
-The caller cannot supply the origin or document. The public signed
-command retains its independent Bash and jq checks.
+The caller cannot supply the origin or document. The public command checks the operator terminal
+before starting the core, which checks it again before signing.
 
 Export reads each store once. Both allowance lists use the same
 `install-known.json` snapshot, even if another writer replaces the file
@@ -437,8 +439,7 @@ under `~/Sync/state/safe/` by default. Signed documents use schema
 exports stay at `/1`. Import accepts both schemas. `follow.signing_key` in
 the run config selects the GPG signing key. Otherwise GPG selects its
 default key. Signing uses the one run store of the roots record, like a
-grant. The installed runner checks the Go projection against the exact
-bytes rendered by jq before calling GPG.
+grant. Go signs the complete v2 document built from those snapshots.
 
 Both host and private-registry exports lock the output directory after
 signing. Writers wait up to ten seconds and check both destinations before
@@ -574,13 +575,13 @@ It fetches registry documents before locking, then checks the observed pin and
 private-registry policy before writing. A concurrent change can leave a pin
 unapplied. Run the same command again to retry missing entries. Replaying a
 generation never restores a pin already applied and then removed locally.
-The public `safe run host-allow follow` retains its Bash orchestration and
-independent checks described below.
+The installed `safe run host-allow follow` uses this same engine. One call
+handles both families, including when a host statement fails verification.
+The separate `private-registry follow` command keeps its shell driver.
 
-`follow` reads `host-allow.*.json` in `~/Sync/state/safe/` (or `--from`), ignoring
-its own short-hostname file. It copies each document and `.json.asc` signature
-into private temporary storage, verifies with GPG using an isolated keyring
-built only from the pinned primary keys, and applies those same verified bytes.
+`follow` reads `host-allow.*.json` in `~/Sync/state/safe/` (or `--from`),
+ignoring its own short-hostname file. GPG receives the document on stdin
+and a private copy of the detached signature.
 It never downloads a key. Revocation and expiry are honoured: revoked/expired
 primary keys are excluded from the verifier keyring, and verification requires
 `GOODSIG` alongside the pinned-primary `VALIDSIG`, rejecting revoked-key,
@@ -590,9 +591,10 @@ bookkeeping: they may concern unrelated subkeys and do not invalidate a good
 signature. A healthy primary can therefore sign while an unrelated subkey has
 expired; an expired signing subkey still cannot authorize a grant.
 
-The installed runner and release follower use `safe-core gpg-status` to
-read GPG's machine output. Bash checks the result against awk on the same
-bytes. A standalone checkout uses awk directly. Each exported key must
+Host follow reads GPG status records in Go. The shell paths for signer
+management, private registries and release follow check `safe-core gpg-status`
+against awk on the same bytes. A standalone checkout uses awk directly.
+Each exported key must
 have one primary with its own full fingerprint before any subkey. A subkey
 lookup in `follow-signer add` only supplies a hint. Verification requires
 exactly one `VALIDSIG`, even if a second record is truncated. The verifier
@@ -613,35 +615,20 @@ A missing file, missing list or null list means no pinned keys. Both layouts
 require one JSON object and reject the entire list if any fingerprint contains
 anything other than exactly 40 or 64 hexadecimal characters. Case variants
 of the same fingerprint count once. The installed reader also rejects
-duplicate JSON keys and invalid UTF-8. The runner compares the normalized
-Go list with jq before building the isolated keyring.
+duplicate JSON keys and invalid UTF-8. Removing a signer during a run can
+prevent a statement from being applied. Adding one takes effect on the next run.
 
 The host summary counts a verified signature even if metadata, freshness or
 a later operation prevents the file from being applied. Signature skips,
 freshness skips and failed files make the command return 1. When every file
-is current, each command prints one short line. Otherwise private registries
-keep their per-file messages without a final count. The runner checks the Go
-summary and status against its own file outcomes. An inconsistent signer or
-summary reply stops that command with exit 100. Earlier writes remain in
-place if the final summary fails. Reinstall the matching runner and core.
+is current, each family prints one short line. Otherwise private registries
+keep their per-file messages without a final count.
 
-After signature verification, the installed runner reads the private copy
-once and checks the Go result against the same bytes with jq. The statement
-digest includes trailing newlines. Invalid UTF-8 fails the installed reader.
-A missing or inconsistent reply from an executable core stops follow with exit
-100 before checking any pin from that file. Reinstall the matching runner
-and core together. Both layouts skip entries containing NUL, CR or LF in
-identity or integrity fields. A malformed entry still counts as a validation
-error while valid siblings remain eligible. The operator can inspect the
-result with `host-allow follow --dry-run`.
-
-After registry checks and before taking the publication lock, the installed
-runner collects candidate pins, signed identities and advisory overrides in
-Go. It checks all three against an independent jq calculation. A missing or
-inconsistent reply stops host follow with exit 100 before resetting that
-generation. Reinstall the matching runner and core together. A standalone
-jq collection failure exits 1. Both layouts pass integrity fields and
-overrides through pipes, including for pins already present locally.
+The digest covers the verified statement including trailing newlines.
+The installed reader rejects invalid UTF-8. Both layouts skip entries
+containing NUL, CR or LF in identity or integrity fields. A malformed
+entry counts as a validation error while valid siblings remain eligible.
+Preview the result with `host-allow follow --dry-run`.
 
 An already-applied identity stays in the signed set without another registry
 request. Only identities also marked as applied in the ledger can become
@@ -663,10 +650,10 @@ behavior and requires an explicit update. Grant writes and
 registry requests outside the lock, then rechecks its ledger and local pins under
 the lock before writing. Each registry request has a 10-second timeout; each
 lock acquisition waits at most 10 seconds and reports another writer is running
-on timeout. An entry the validation loop had already observed as present is not
-restored if the operator removes it during the run; an entry removed before its
-turn in that loop can be written back by the same run (the generation still
-authorizes it) — re-run `host-allow remove` in that case. New entries retain the origin's valid `added` date and record
+on timeout. When a matching pin disappears during registry checks, follow
+marks that identity as applied without restoring the pin. Replaying the
+generation therefore respects the removal. Other changes to an observed
+pin cause a conflict that leaves the new local value in place. New entries retain the origin's valid `added` date and record
 `followed_from: <host>` and `followed_generation: <exported_at>`; invalid dates
 fall back to today, as in import. The generation is the authority stamp for
 cross-origin replacement ordering.
@@ -718,31 +705,20 @@ restarts/removal. Malformed records, including earlier experimental string-only
 generation records, fail closed: an operator must review/migrate the applied
 identities, including previously applied grants now removed, or use manual import.
 
-The installed runner validates all origins in Go before registry checks
-and repeats selection under the writer lock before publication. It checks
-the decision against the same snapshot with jq and GNU date. Go prepares
-each change to the selected origin, including the final signer and grant
-sets. The runner compares the entire proposed change with its own jq
-calculation before publication. An inconsistent reply stops host follow
-with exit 100 and leaves earlier successful writes in place. Reinstall
-the matching runner and core before retrying. Without a compiled sibling,
-a jq edit failure reports the local problem and exits 1.
+The installed runner validates all origins before registry checks
+and repeats selection under the writer lock before publication.
 A missing ledger starts empty. Both layouts reject dangling links, non-regular
 files, raw NUL bytes and non-string digests other than null. The Go reader
 also rejects duplicate JSON members and invalid UTF-8. Repair malformed
-state before retrying. Previews and writes pass whole JSON collections to
-jq through input streams, so ledger size is independent of the command-line
-argument limit.
+state before retrying. The core keeps the collections in memory,
+so ledger size is independent of the command-line argument limit.
 
-For each pending pin, the installed runner checks the Go conflict decision
-and complete proposed row against the same local observation with jq and
-GNU date. Disagreement stops host follow with exit 100 before marking that
-identity. Preview uses the same decisions and includes earlier planned
+Preview uses the same decisions and includes earlier planned
 replacements without taking the lock. Both layouts refuse a dangling link,
 non-regular file or multiple JSON documents in the host store.
 
 Go compares the signed sets for the selected origin against the ledger
-from before the generation reset. The runner checks the report against jq.
+from before the generation reset.
 Preview shows override, install and closure changes, including replacements
 that leave counts unchanged. A real run announces closure changes only
 after confirming the final snapshot. A report failure stops that snapshot
@@ -752,7 +728,7 @@ The runner publishes each ledger change atomically under the shared lock.
 Both layouts stage a private file (0600), check the exact ledger bytes before
 replacement and refuse to overwrite a file that appeared during first use.
 A symlink to a regular ledger is replaced at the link path. The installed
-runner checks the Go receipt and the published bytes. An unconfirmed write
+runner checks the receipt after processing both families. An unconfirmed transfer
 stops host follow with exit 100. The rename may have succeeded. Inspect
 `follow-state.json` and the host store before retrying.
 
@@ -849,8 +825,7 @@ verified publication (`safe audit record-installed`, `CLOSURE_TTY_OVERRIDE`, ope
 (`{ecosystem, name, version, advisories, wait, allowed}`) and says how many the statement carries. An entry is exported only when it is
 exactly what `record-installed` writes (the members `advisories, ecosystem, first_allowed, last_used, name, source, version, wait`, no
 more and no fewer, `source` `implicit-default`, the advisories sorted with none repeated, both dates in the formats the writer prints and naming a day
-and a time that exist, the key agreeing with the fields; one jq
-definition, held identical in `safe-audit` and `safe-run`); any other entry is skipped with one line, which prints the key redacted like
+and a time that exist, the key agreeing with the fields); any other entry is skipped with one line, which prints the key redacted like
 the lane's lines, or, for a key that is not an `npm:<name>@<version>` key, only a count. A store whose member is not an object stops the
 export. `record-installed` merges an earlier entry only when it is of that shape; any other entry under the key is replaced by the
 answer alone, with one fixed line.

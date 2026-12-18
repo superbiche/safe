@@ -3,12 +3,15 @@ package runstore
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/superbiche/safe/internal/projectlane"
 )
+
+var ErrClosureShape = errors.New("closure_confirmed is not an object")
 
 // ClosureSkips separates safe-to-display npm keys from arbitrary store text.
 // The caller must still redact credentials in printable keys.
@@ -28,7 +31,7 @@ func LocalHostExport(day string, host, known []byte, lane bool) ([]byte, Closure
 		d := json.NewDecoder(bytes.NewReader(raw))
 		d.UseNumber()
 		if t, err := d.Token(); err != nil || t != json.Delim('{') {
-			return nil, errInvalid
+			return nil, ErrClosureShape
 		}
 		rows := []closureAllowance{}
 		for d.More() {

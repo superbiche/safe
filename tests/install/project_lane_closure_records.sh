@@ -840,7 +840,10 @@ else
   fail "chain 1: rc=${LAST_RC} keys=$(closure_keys) out=$(tail -c 800 "${CASE}/pty.out")"
 fi
 # 2. the statement, from that origin's stores as they are
-pty_exec "${ORIGIN_LAYOUT}/safe-run" host-allow export --sign --out "${CHAIN}/stmt" > "${CHAIN}/export.out" 2>&1 || fail "chain 2: the signed export failed: $(tail -n 4 "${CHAIN}/export.out")"
+key_home=$(safe_test_root "$LAYOUT" home)
+mkdir -p "$key_home" && ln -s "$GNUPGHOME" "$key_home/.gnupg" || exit 1
+safe_test_signed_runner "$CHAIN/origin" "$LAYOUT/safe-run" "$SCAN_BIN" || exit 1
+pty_exec "$CHAIN/origin" host-allow export --sign --out "${CHAIN}/stmt" > "${CHAIN}/export.out" 2>&1 || fail "chain 2: the signed export failed: $(tail -n 4 "${CHAIN}/export.out")"
 CHAIN_STMT="$(ls "${CHAIN}"/stmt/host-allow.*.json 2>/dev/null | head -n 1)"
 if [[ -n "${CHAIN_STMT}" && -s "${CHAIN_STMT}.asc" ]] && jq -e '(.closure_allowances | length) == 2 and .host == "chain-origin"' "${CHAIN_STMT}" >/dev/null && grep -q '2 closure confirmation(s)' "${CHAIN}/export.out"; then
   pass "chain 2: the origin's signed statement carries the two records and says so"
@@ -853,9 +856,12 @@ setup_wait_project chain_follower || exit 1
 FOLLOW_RUN="${RUN_CFG}"
 printf '#!/usr/bin/env bash\nprintf "chain-follower\\n"\n' > "${SCAN_BIN}/hostname"; chmod +x "${SCAN_BIN}/hostname"
 [[ "${FOLLOW_RUN}" != "${ORIGIN_RUN}" && "${STUB_HOME}" != "${ORIGIN_HOME}" ]] || fail "chain 3: the follower shares a root with the origin"
+key_home=$(safe_test_root "$LAYOUT" home)
+mkdir -p "$key_home" && ln -s "$GNUPGHOME" "$key_home/.gnupg" || exit 1
+safe_test_signed_runner "$CHAIN/follower" "$LAYOUT/safe-run" "$SCAN_BIN" || exit 1
 pty_exec "${LAYOUT}/safe-run" host-allow follow-signer add "${CHAIN_FP}" > "${CHAIN}/signer.out" 2>&1 || fail "chain 3: the signer could not be pinned: $(tail -n 3 "${CHAIN}/signer.out")"
 env -u CODEX_THREAD_ID -u CODEX_CI -u CLAUDECODE -u OPENCODE HOME="${STUB_HOME}" PATH="${STUB_BIN}:/usr/bin:/bin" GNUPGHOME="${GNUPGHOME}" \
-  "${LAYOUT}/safe-run" host-allow follow --from "${CHAIN}/stmt" > "${CHAIN}/follow.out" 2>&1 </dev/null || fail "chain 3: the follow failed: $(tail -n 5 "${CHAIN}/follow.out")"
+  "$CHAIN/follower" host-allow follow --from "${CHAIN}/stmt" > "${CHAIN}/follow.out" 2>&1 </dev/null || fail "chain 3: the follow failed: $(tail -n 5 "${CHAIN}/follow.out")"
 if grep -q "followed 2 closure confirmation(s) from ${CHAIN_HOST} (0 before; used by the project lane only)" "${CHAIN}/follow.out" \
   && ! grep -q WARN "${CHAIN}/follow.out" \
   && jq -e --slurpfile o "${ORIGIN_RUN}/install-known.json" --arg h "${CHAIN_HOST}" \

@@ -2372,7 +2372,15 @@ cmd_run_trust() {
     host-allow:export) cmd_host_allow_export "$@" ;;
     host-allow:import) cmd_host_allow_import "$@" ;;
     host-allow:follow)
-      # One follow covers both statements. Attempt both even on failure,
+      # The installed follower handles both families in one invocation.
+      if [[ -x $CORE_EXE ]]; then
+        local from="$SAFE_ROOT_HOME/Sync/state/safe" dry_run=0
+        bind_trust_options host-allow:follow "$@"
+        if (( dry_run )); then run_host_transfer preview "$from"
+        else run_host_transfer follow "$from"; fi
+        return
+      fi
+      # In a standalone checkout attempt both even on failure,
       # preserving the host result when both fail.
       local follow_rc=0 private_follow_rc=0
       cmd_host_allow_follow "$@" || follow_rc=$?
@@ -2759,7 +2767,7 @@ run_host_transfer() {
           (.closure_allowances|type=="array"))' <<<"${frame[3]}" >/dev/null 2>&1 || run_dispatch_unusable
         printf '%s' "${frame[3]}"
         return ;;
-      export:1|import:0|import:1|import:102)
+      export:1|import:0|import:1|import:102|sign:0|sign:1|sign:102|follow:0|follow:1|preview:0|preview:1)
         [[ -z ${frame[3]} ]] && return "${frame[2]}" ;;
     esac
   fi
@@ -2778,6 +2786,10 @@ cmd_host_allow_export() {
   fi
   if (( sign )); then
     require_operator_tty "export --sign" ""
+    if [[ -x $CORE_EXE ]]; then
+      run_host_transfer sign "$out_dir"
+      return
+    fi
     require_cmd gpg
   fi
   local host known selected document day counts

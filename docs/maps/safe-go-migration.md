@@ -24,7 +24,7 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
-- `safe-core run host-allow export --sign` signs with GPG. Native `host-allow follow` verifies pinned public keys, follows host and private-registry statements, and shares the host lock and generation ledger with the public runner. Bash still coordinates the public signed commands.
+- `safe-core run host-allow export --sign` signs with GPG. Native `host-allow follow` verifies pinned public keys, follows host and private-registry statements, and shares the host lock and generation ledger with the public runner. The installed runner now delegates both signed commands to Go. The shell checks the receipt and never retries a lost reply.
 
 - `safe-core run host-allow export` now reads both stores and selects local closure confirmations without Bash. The public runner uses the Go implementation for unsigned export and manual import. It validates the receipt and export checksum before returning.
 
@@ -202,7 +202,7 @@ requested package, registry and exact version from the sibling auditor.
 The operator types that exact target on the terminal.
 
 `run-host-integrity` shares the public registry checks with add and update.
-Bash fetches the version document for import and follow after a public
+Older shell runners fetch the version document for import and follow after a public
 policy check. Go rechecks policy and validates the raw document before
 returning the identity and digest. A missing helper leaves the pin unverified.
 
@@ -219,6 +219,12 @@ the shared host lock, independent verification of the edit, publication
 and audit events. Manual imports
 bind absence explicitly and allow replacement only for a matching
 version and ecosystem with a reviewed advisory override.
+
+The protocols below, through `run-follow-publish`, remain for compatibility
+with older shell runners and their parity tests. The installed host transfer
+commands use `run-transfer` instead. It binds a reply to export, import,
+signing, preview or apply. The private-registry export command still uses
+`run-signed-export publish`.
 
 `safe-core run-host-export` builds the portable v1 document from one
 snapshot per store. It projects pins in file order, selects and sorts

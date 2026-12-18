@@ -142,3 +142,73 @@ func TestSignedFollowRecheck(t *testing.T) {
 		})
 	}
 }
+
+func TestFollowLocalConflict(t *testing.T) {
+	for _, row := range []string{"null", "false", `{"version":""}`, `{"version":"1.0.0","ecosystem":"python"}`} {
+		t.Run(row, func(t *testing.T) {
+			f := signedFixture(t)
+			var diag bytes.Buffer
+			f.Report = &diag
+			file := f.Dir + "/host-allow.json"
+			raw := []byte(`{"packages":{"pkg":` + row + `}}`)
+			if err := os.WriteFile(file, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if row[0] != '{' {
+				if _, _, err := decode(raw); err == nil {
+					t.Fatal("ordinary writer accepted malformed row")
+				}
+			}
+			lookup := f.Lookup
+			f.Lookup = func(eco, name, v string) ([]byte, error) {
+				if name != "next" {
+					t.Fatal("unexpected lookup", name)
+				}
+				return lookup(eco, name, v)
+			}
+			event, err := f.Apply([]byte(peerStatement), "peer", "signer")
+			if err != nil || event != "failed" || !strings.Contains(diag.String(), "CONFLICT pkg:") {
+				t.Fatal(event, err, diag.String())
+			}
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, rows, err := hostRows(data)
+			if err != nil || string(rows.rows["pkg"]) != row || rows.rows["next"] == nil {
+				t.Fatal(string(data), err)
+			}
+		})
+	}
+}
+
+func TestFollowConcurrentRevocation(t *testing.T) {
+	f := signedFixture(t)
+	file := f.Dir + "/host-allow.json"
+	write := func(data string) {
+		if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"packages":{"pkg":{"version":"1.0.0"}}}`)
+	fetch := f.Lookup
+	calls := 0
+	f.Lookup = func(eco, name, v string) ([]byte, error) {
+		calls++
+		if name != "next" {
+			t.Fatal("unexpected lookup", name)
+		}
+		write(`{"packages":{}}`)
+		return fetch(eco, name, v)
+	}
+	for _, want := range []string{"applied", "current"} {
+		ev, err := f.Apply([]byte(peerStatement), "peer", "signer")
+		if err != nil || ev != want || calls != 1 {
+			t.Fatal(ev, err, calls)
+		}
+		data, err := os.ReadFile(file)
+		if err != nil || bytes.Contains(data, []byte(`"pkg"`)) || !bytes.Contains(data, []byte(`"next"`)) {
+			t.Fatal(err, string(data))
+		}
+	}
+}
