@@ -520,6 +520,7 @@ declare -a SCAN_PIP_REQUIREMENTS=()
 # the staged syft/grype inputs) while keeping every other ecosystem's inputs
 # untouched.
 SCAN_FILTER_PRIVATE_NPM=0
+SCAN_GRYPE_LOCAL_DB=0
 SCAN_PRIVATE_NPM_HAS_NS=0
 SCAN_PRIVATE_NPM_FILTERED=0
 SCAN_PRIVATE_NPM_OMITTED=0
@@ -1837,6 +1838,11 @@ syft_generate_sbom() {
   fi
 }
 
+grype_clean_downloads() {
+  "$CORE_EXE" audit-files grype-clean </dev/null >/dev/null 2>&1 ||
+    warn "could not clean old Grype downloads under the operator home"
+}
+
 grype_scan_sbom() {
   local machine="$1" sbom_path="$2" output="$3"
   local grype
@@ -1847,7 +1853,12 @@ grype_scan_sbom() {
     return 0
   fi
   vinfo "$machine: grype=$(printf '%q' "$grype") sbom=$(printf '%q' "$sbom_path") output=$(printf '%q' "$output")"
-  if ! safe_probed_run "$grype" "sbom:$sbom_path" -o json -q > "$output" 2>"$output.stderr"; then
+  # Keep the project report's timeout out of multi-GB database updates.
+  # Grype still validates its database and any failure remains an error.
+  local -a db_env=()
+  if (( SCAN_GRYPE_LOCAL_DB )); then db_env=(GRYPE_DB_AUTO_UPDATE=false); fi
+  grype_clean_downloads
+  if ! safe_probed_run "${db_env[@]}" "$grype" "sbom:$sbom_path" -o json -q > "$output" 2>"$output.stderr"; then
     warn "grype failed for $sbom_path; details: $output.stderr"
     printf '{"matches":[],"error":"grype failed"}\n' > "$output"
   fi
@@ -4782,7 +4793,13 @@ socket_score_json() {
     # response body must never reach stdout, stderr, a receipt, a cache, or a
     # log (review F5). Callers switch on .reason, never on prose.
     local probe reason note
-    probe=$( { jq -r '[.message?, .cause?] | map(select(type == "string")) | join(" ")' \
+    probe=$( { jq -r '
+                 # Socket 1.16 and 1.24 put the missing-login hint in data.
+                 # Never treat a generic input error as an auth failure.
+                 [.message?, .cause?, (if .ok == false and .message == "Input error"
+                   and (.data | strings | test("socket login"; "i"))
+                   then "token" else empty end)]
+                 | map(select(type == "string")) | join(" ")' \
                  "$output.raw" 2>/dev/null; cat "$output.stderr" 2>/dev/null; } | tr '\n' ' ' || true)
     case "$probe" in
       # 429 first: its body never mentions auth, and a bare "API" match used to
@@ -11564,6 +11581,7 @@ ensure_grype_db_for_machine() {
     return 0
   fi
 
+  if [[ $(machine_type "$machine") == local ]]; then grype_clean_downloads; fi
   info "$machine: updating Grype vulnerability database"
   if ! run_machine_capture "$machine" "PATH=\"\$HOME/.local/bin:\$PATH\" $(printf '%q' "$grype") db update" >/dev/null; then
     warn "$machine: Grype DB update failed"
@@ -11718,6 +11736,11 @@ parse_scan_command() {
     [[ "${plan[7]}" == 0 ]] || die "$failure"
   fi
   i=8
+  SCAN_GRYPE_LOCAL_DB=0
+  if [[ $command == repo-audit && ${plan[i]} == grype-local-db ]]; then
+    SCAN_GRYPE_LOCAL_DB=1
+    (( i+=1 ))
+  fi
   SCAN_PIP_REQUIREMENTS=()
   while (( i+1 < n )) && [[ "${plan[i]}" == pip ]]; do
     SCAN_PIP_REQUIREMENTS+=("${plan[i+1]}")
@@ -11882,7 +11905,7 @@ USAGE
   safe audit package-audit <pkg>@<version> [--ecosystem <name>] [--installer <name>] [--json]
 
   repo-audit — one project tree on this machine
-  safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--pip-requirement <file>] [--filter-private-npm]
+  safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--pip-requirement <file>] [--filter-private-npm] [--grype-local-db]
 
   machine-audit — whole machine roots, local or across the fleet
   safe audit machine-audit [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--pip-requirement <file>] [--project <path>] [--all | --machine <csv>]

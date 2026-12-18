@@ -20,6 +20,7 @@ uninstall.sh	roots_define	reads HOME only to refuse a HOME that is not the passw
 uninstall.sh	<top>	removes the literal lines the installer wrote into the operator's .zshrc, whose text spells $HOME
 lib/gate-lib.sh	safe_gate_mise_env_overlay	names XDG_CONFIG_HOME among the variables of the delegate's own environment that the overlay carries or drops
 bin/safe	doctor_payload_json	reports where the version manager's shims are (MISE_DATA_DIR, the caller's own tool), to say whether they are bound to the gate's wrapper
+install.sh	install_user_timer	sets the user manager runtime directory for systemctl under release follow, never a Safe root
 install.sh	normalize_mise_shims	MISE_DATA_DIR is the version manager's own data directory (the delegate's environment), whose shims the installer binds to the wrapper
 uninstall.sh	restore_mise_shims	MISE_DATA_DIR is the version manager's own data directory (the delegate's environment), whose shims the uninstaller restores
 bin/safe	<top>	the environment entry SETS HOME to /dev/null for the tools of the gate; the caller's HOME is kept aside and read only through safe_caller_home

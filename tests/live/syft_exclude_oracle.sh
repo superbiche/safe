@@ -12,7 +12,6 @@ set -euo pipefail
 # SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
-safe_test_setup_isolation || exit 1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=tests/lib/real-tool.sh
@@ -21,12 +20,22 @@ source "$ROOT/tests/lib/real-tool.sh"
 pass() { printf 'ok - %s\n' "$*"; }
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 
-SYFT_BIN="${SYFT_BIN:-$(real_tool syft || true)}"
+# Resolve before isolation hides the manager and drops the override. Only
+# the executable path crosses the boundary, never the manager environment.
+live_syft="${SYFT_BIN:-$(real_tool syft || true)}"
+if [[ -z "$live_syft" ]] && manager=$(real_tool mise); then
+  live_syft=$("$manager" which syft 2>/dev/null) || live_syft=
+fi
+SAFE_TEST_REAL_MANAGER=1
+safe_test_setup_isolation || exit 1
+SYFT_BIN="$live_syft"
 if [[ -z "$SYFT_BIN" ]]; then
   printf 'SKIP syft_exclude_oracle: no real syft on PATH (set SYFT_BIN to override)\n'
   exit 0
 fi
 
+[[ "$SYFT_BIN" == /* && -f "$SYFT_BIN" && -x "$SYFT_BIN" ]] || fail 'expected an absolute executable SYFT_BIN'
+if real_tool_is_wrapper "$SYFT_BIN" || [[ $? != 1 ]]; then fail 'SYFT_BIN must name a real syft'; fi
 bash -n "$ROOT/bin/safe-audit"
 
 scratch="$(mktemp -d)"

@@ -42,7 +42,7 @@ _safe_audit() {
   local subcmd="${words[3]:-}"
   audit_cmds=(package-audit repo-audit machine-audit tools-scan ioc setup diff status capabilities tools-report lockfile-support help)
   machine_audit_opts=(--all --machine --project --verbose --deps-only --full --no-cache --result-out --allow-missing-tools --pip-requirement)
-  repo_audit_opts=(--verbose --deps-only --full --no-cache --result-out --allow-missing-tools --pip-requirement --filter-private-npm)
+  repo_audit_opts=(--verbose --deps-only --full --no-cache --result-out --allow-missing-tools --pip-requirement --filter-private-npm --grype-local-db)
   package_audit_opts=(--ecosystem --installer --json)
   capabilities_opts=(--json)
   ioc_opts=(--all --machine --list --update --since)

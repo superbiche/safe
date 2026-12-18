@@ -16,6 +16,7 @@ import (
 type ScanCommand struct {
 	Mode, Project, Result                         string
 	Verbose, NoCache, AllowMissing, FilterPrivate bool
+	LocalGrypeDB                                  bool
 	Requirements                                  []string
 	Targets                                       []Machine
 }
@@ -48,6 +49,8 @@ func ParseScan(command string, args []string, machinesFile string) (ScanCommand,
 			if arg == "--full" {
 				c.Mode = "full"
 			}
+		case repo && arg == "--grype-local-db":
+			c.LocalGrypeDB = true
 		case repo && arg == "--filter-private-npm":
 			c.FilterPrivate = true
 		case repo && (arg == "--all" || arg == "--machine"):

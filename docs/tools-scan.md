@@ -40,6 +40,12 @@ later installs.
   version in scope uses is deleted.
 - **Matching.** `grype db update` once per run, then grype on each SBOM against
   that database, with automatic updates off so one run uses one database.
+  Before refreshing, Safe checks `~/.cache/grype/db` under the recorded home
+  for interrupted downloads. Local SBOM scans also do this before matching.
+  Cleanup only removes user-owned `grype-db-download<digits>` directories
+  that are empty or contain just a regular, user-owned `vulnerability.db`.
+  The directory and file must both have been idle for over 24 hours.
+  Symlinks, completed imports and the active database stay in place.
 
 ## Coverage limits
 

@@ -75,6 +75,9 @@ func auditCommand(args []string, in io.Reader, out io.Writer) int {
 		return "0"
 	}
 	fields := []string{args[0], plan.Mode, plan.Project, plan.Result, bit(plan.Verbose), bit(plan.NoCache), bit(plan.AllowMissing), bit(plan.FilterPrivate)}
+	if plan.LocalGrypeDB {
+		fields = append(fields, "grype-local-db")
+	}
 	for _, name := range plan.Requirements {
 		fields = append(fields, "pip", name)
 	}

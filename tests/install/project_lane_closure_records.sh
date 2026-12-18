@@ -454,7 +454,10 @@ if pid == 0:
 buf = bytearray()
 lines = answers.splitlines(True)
 sent_idx = 0
-deadline = time.time() + 30
+# An install can finish well before its bounded project report returns.
+# Allow for loaded workers, but bound both a silent stall and noisy loops.
+hard_stop = time.monotonic() + 300
+deadline = time.monotonic() + 120
 status = None
 while True:
     r, _, _ = select.select([master], [], [], 0.05)
@@ -464,6 +467,7 @@ while True:
             if not chunk:
                 break
             buf.extend(chunk)
+            deadline = min(hard_stop, time.monotonic() + 120)
         except OSError:
             break
     if sent_idx < len(lines) and (b"[y/N]" in buf or b"anything else cancels:" in buf or b"[N] cancel: " in buf) and (len(buf) > 0) and buf.count(b"[N] cancel: ") + buf.count(b"[y/N]") + buf.count(b"anything else cancels:") > sent_idx:
@@ -486,7 +490,8 @@ while True:
             except OSError:
                 break
         break
-    if time.time() > deadline:
+    if time.monotonic() > deadline:
+        print("project lane PTY timeout, answers sent %d/%d" % (sent_idx, len(lines)), file=sys.stderr)
         os.kill(pid, signal.SIGKILL)
         _, status = os.waitpid(pid, 0)
         break

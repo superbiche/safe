@@ -9,7 +9,7 @@ USAGE
   safe audit package-audit <pkg>@<version> [--ecosystem <name>] [--installer <name>] [--json]
 
   repo-audit — one project tree on this machine
-  safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--pip-requirement <file>] [--filter-private-npm]
+  safe audit repo-audit [<path>] [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--pip-requirement <file>] [--filter-private-npm] [--grype-local-db]
 
   machine-audit — whole machine roots, local or across the fleet
   safe audit machine-audit [--verbose] [--deps-only | --full] [--no-cache] [--result-out <file>] [--allow-missing-tools] [--pip-requirement <file>] [--project <path>] [--all | --machine <csv>]

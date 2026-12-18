@@ -166,14 +166,20 @@ done
 # The aggregate runner never lets the Go belt skip itself into a false green.
 export SAFE_TEST_STRICT=1
 
-JOBS="${SAFE_TEST_JOBS:-$(nproc 2>/dev/null || echo 4)}"
+# Large hosts otherwise start dozens of process-heavy suites at once.
+workers=$(nproc 2>/dev/null || echo 4)
+(( workers <= 16 )) || workers=16
+JOBS="${SAFE_TEST_JOBS:-$workers}"
 if ! [[ "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
   printf 'run-all: SAFE_TEST_JOBS must be a positive integer (got %s)\n' "$JOBS" >&2
   exit 2
 fi
 # Schedule install partitions as ordinary jobs so the global parallelism
-# limit still applies. Default to the original single, ordered invocation.
-shards="${SAFE_TEST_INSTALL_SHARDS:-1}"
+# limit still applies. Leave half the slots for other suites and cap the
+# repeated install setup cost. An explicit 1 keeps the original ordering.
+partitions_default=$(( (JOBS + 1) / 2 ))
+(( partitions_default <= 8 )) || partitions_default=8
+shards="${SAFE_TEST_INSTALL_SHARDS:-$partitions_default}"
 if [[ ! "$shards" =~ ^[1-9][0-9]?$ ]]; then
   printf 'run-all: SAFE_TEST_INSTALL_SHARDS must be between 1 and 99\n' >&2
   exit 2

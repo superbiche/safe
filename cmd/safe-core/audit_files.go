@@ -7,11 +7,20 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/superbiche/safe/internal/auditfiles"
+	"github.com/superbiche/safe/internal/grypedb"
 )
 
 func auditFiles(args []string, in io.Reader, out io.Writer) int {
+	if len(args) == 1 && args[0] == "grype-clean" {
+		r, err := loadRoots()
+		if err != nil || grypedb.Clean(r.Home, time.Now()) != nil {
+			return 3
+		}
+		return 0
+	}
 	if len(args) < 2 {
 		return 2
 	}

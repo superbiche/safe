@@ -11851,6 +11851,7 @@ case_project_lane_scan_report_prints_critical_findings_by_ecosystem_and_coverage
   assert_status 0 "$FUNCNAME: clean" || return
   [[ "$(scan_lines)" == 0 ]] || { grep "^${SCAN_LINE}" "${ERR_FILE}" >&2; fail "$FUNCNAME: a clean scan printed a line"; return; }
   [[ "$(grep -c $'^AUDIT\trepo-audit\t' "${LOG_FILE}")" == 1 ]] || { fail "$FUNCNAME: the scan did not run exactly once: $(grep -c repo-audit "${LOG_FILE}")"; return; }
+  grep -q $'^AUDIT\trepo-audit\t.*\t--grype-local-db\t' "$LOG_FILE" || { fail "$FUNCNAME: bounded scan may start a database download"; return; }
   # critical findings: npm included, the others named, what the scan could not attribute counted
   lane_reset_project; : > "${LOG_FILE}"
   SAFE_AUDIT_SCAN_CRITICAL=4 SAFE_AUDIT_SCAN_BY_ECOSYSTEM='{"npm":{"critical":2},"python":{"critical":1},"mystery":{"critical":1}}' scan_run

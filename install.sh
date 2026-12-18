@@ -1530,10 +1530,9 @@ else
   info "added completion fpath line to $ZSHRC"
 fi
 
-# Installs a timer's units and enables it. `safe release follow` runs this
-# installer under env -i, where the user manager is unreachable: the units are
-# still refreshed and the timer enabled by an earlier install keeps running, so
-# that case warns instead of failing the whole install.
+# Release follow invokes even a new installer with an empty session
+# environment. Give only systemctl the runtime directory for this uid.
+# The passwd-home check below still excludes relocated test installations.
 install_user_timer() {
   local name="$1" what="$2" dir="$ROOT_home/.config/systemd/user"
   mkdir -p "$dir"
@@ -1543,8 +1542,8 @@ install_user_timer() {
     warn "the home is not the passwd home: $name units were written to $dir and NOT enabled (the service manager runs for the passwd home); enable with: systemctl --user daemon-reload && systemctl --user enable --now $name.timer"
   elif ! command -v systemctl >/dev/null 2>&1; then
     warn "systemctl not found; timer units installed to $dir but not enabled"
-  elif systemctl --user daemon-reload >/dev/null 2>&1 \
-      && systemctl --user enable --now "$name.timer" >/dev/null 2>&1; then
+  elif XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$UID}" systemctl --user daemon-reload >/dev/null 2>&1 \
+      && XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$UID}" systemctl --user enable --now "$name.timer" >/dev/null 2>&1; then
     info "enabled $what ($name.timer)"
   else
     warn "user systemd manager unreachable; $name units installed to $dir; enable with: systemctl --user daemon-reload && systemctl --user enable --now $name.timer"

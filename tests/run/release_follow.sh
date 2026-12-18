@@ -575,7 +575,15 @@ union_stub="$tmp/union-stub"
 git clone --quiet --no-hardlinks "$checkout" "$union_checkout"
 cp "$ROOT/install.sh" "$union_checkout/install.sh"
 mkdir -p "$union_config" "$union_data" "$union_bin" "$union_home" "$union_stub"
-printf '#!/usr/bin/env bash\nexit 0\n' > "$union_stub/systemctl"
+# Model the passwd home only in this isolated copy. The recording command
+# is the only systemctl the fixture reaches, even on a host with no bus.
+sed -i "/^safe_installer_passwd_home() /c\\safe_installer_passwd_home() { printf '%s' '$union_home'; }\\nsystemctl() { '$union_stub/systemctl' \"\\\$@\"; }" "$union_checkout/install.sh"
+grep -qF "systemctl() { '$union_stub/systemctl' " "$union_checkout/install.sh" || fail 'missing systemctl stub'
+cat > "$union_stub/systemctl" <<'SYSTEMCTL'
+#!/usr/bin/env bash
+[[ ${XDG_RUNTIME_DIR:-} == "/run/user/$UID" && ! -v DBUS_SESSION_BUS_ADDRESS ]] || exit 1
+printf '%s\n' "$*" >> "${0%/*}/requests"
+SYSTEMCTL
 chmod +x "$union_stub/systemctl"
 union_env=(HOME="$union_home" PATH="$union_stub:/usr/bin:/bin")
 union_args=(--home-dir "$union_home" --bin-dir "$union_bin" --config-dir "$union_config" --data-dir "$union_data" --zshrc "$union_home/.zshrc")
@@ -599,6 +607,9 @@ jq -e '.install_flags == ["--all", "--review-timer", "--tools-scan-timer"]' "$un
   fail 'tools-scan-timer was not added to the union'
 [[ -f "$union_home/.config/systemd/user/safe-tools-scan.timer" && -f "$union_home/.config/systemd/user/safe-tools-scan.service" ]] ||
   fail 'tools-scan-timer did not install its units'
+grep -Fxq -- '--user daemon-reload' "$union_stub/requests" &&
+  grep -Fxq -- '--user enable --now safe-tools-scan.timer' "$union_stub/requests" ||
+  fail 'clean installer environment did not reach the user manager'
 env -i "${union_env[@]}" bash "$union_checkout/install.sh" "${union_args[@]}" --run >/dev/null 2>&1 || fail 'run repeat install failed'
 jq -e '.install_flags == ["--all", "--review-timer", "--tools-scan-timer"]' "$union_config/release-follow.json" >/dev/null ||
   fail 'a later install dropped tools-scan-timer from the union'

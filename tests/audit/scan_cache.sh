@@ -46,7 +46,10 @@ printf '%s\n' "$(basename -- "$0")" >> "${SCANNER_LOG:-/dev/null}"
 [[ -n "${MUTATE_TARGET:-}" && -f "${MUTATE_TARGET:-}" ]] && printf '\n' >> "$MUTATE_TARGET"
 case "$(basename -- "$0")" in
   osv-scanner) printf '{"results":[]}\n' ;;
-  grype)       printf '{"matches":[]}\n' ;;
+  grype)
+    printf '%s\n' "${GRYPE_DB_AUTO_UPDATE-unset}" > "$HOME/grype-update"
+    if [[ -e "$HOME/reject-db" ]]; then exit 1; fi
+    printf '{"matches":[]}\n' ;;
   syft)        printf '{"components":[],"metadata":{"tools":[{"name":"syft"}]}}\n' ;;
   # Clean, VALID output in each scanner own shape: an unreadable answer would
   # be status:"error", which correctly refuses to cache and would make every
@@ -394,8 +397,15 @@ case_workspace_private_filter_keys_the_original_lockfile() {
 }
 
 case_no_cache_flag_bypasses() {
+  prepare_case "grype-local"
+  run_scan --no-cache --grype-local-db --filter-private-npm
+  grep -qx false "$CASE_HOME/grype-update" || { fail "bounded Grype update"; return; }
+  : > "$CASE_HOME/reject-db"
+  run_scan --no-cache --grype-local-db --result-out "$CASE_DIR/db-error.json"
+  jq -e '.tool_status.grype.status == "error"' "$CASE_DIR/db-error.json" >/dev/null || { fail "unusable Grype DB"; return; }
   prepare_case "no-cache-flag"
   run_scan
+  grep -qx unset "$CASE_HOME/grype-update" || { fail "ordinary Grype refresh"; return; }
   run_scan
   assert_hit "$FUNCNAME" || return
 

@@ -143,6 +143,8 @@ case "${MOCK_SOCKET_MODE:-clean}" in
     ;;
   # Carries account context the way a real provider error body can. The
   # sentinel must reach no receipt, cache, stdout, or stderr (review F5).
+  no-login) printf '%s\n' '{"ok":false,"message":"Input error","data":"No token. Run socket login. SENTINELACCT9137"}'; exit 1 ;;
+  bad-input) printf '%s\n' '{"ok":false,"message":"Input error","data":"invalid package"}'; exit 1 ;;
   auth-leaky) printf '{"message":"Unauthorized for operator@example.com","cause":"account SENTINELACCT9137"}\n'; exit 1 ;;
   pending) sleep 5 ;;
   *) printf '{"message":"mock failure"}\n'; exit 1 ;;
@@ -599,6 +601,16 @@ expect_json '.warn_causes | index("socket_error") != null' 'an unproven sibling 
 # Provider error bodies can name the operator or the org, and could in
 # principle reflect credential material. safe classifies the failure into a
 # fixed reason code and discards the text (review F5).
+prepare_case no-login
+run_check no-login
+expect_rc 10 'missing Socket login warns'
+expect_json '.socket.reason == "auth" and .socket.note == "socket authentication required" and (.warn_causes | index("socket_auth_failed") != null)' 'Socket input error with login hint is an auth failure'
+if grep -rq SENTINELACCT9137 "$CASE"; then fail 'Socket login hint leaked'; fi
+prepare_case bad-input
+run_check bad-input
+expect_rc 10 'other input errors warn'
+expect_json '.socket.reason == "error" and .socket.note == "socket command failed"' 'other input errors remain generic'
+
 prepare_case error-body-sentinel
 run_check auth-leaky
 expect_rc 10 'auth failure warns as infrastructure breakage'

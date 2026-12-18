@@ -9289,7 +9289,7 @@ safe_gate_project_lane_scan_report() {
     # walks the scan's process tree, from this process down, and ends every process of it).
     # --filter-private-npm makes repo-audit filter private npm lockfile entries before osv-scanner/npm-audit/syft while scanning every other
     # ecosystem in the project normally.
-    ( cd -- "${project}" && safe_start_node_safe timeout --kill-after=5s "$(safe_gate_project_lane_scan_deadline)s" "${audit}" repo-audit . --deps-only --allow-missing-tools --filter-private-npm --result-out "${result}" ) </dev/null >/dev/null 2>&1 &
+    ( cd -- "${project}" && safe_start_node_safe timeout --kill-after=5s "$(safe_gate_project_lane_scan_deadline)s" "${audit}" repo-audit . --deps-only --allow-missing-tools --filter-private-npm --grype-local-db --result-out "${result}" ) </dev/null >/dev/null 2>&1 &
     SAFE_GATE_LANE_SCAN_PID=$!
     while :; do
       wait "${SAFE_GATE_LANE_SCAN_PID}"

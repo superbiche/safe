@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The npm project report uses Grype's local database to keep large downloads outside its time limit. Local scans reclaim stale, incomplete Grype imports. The daily tools scan still updates the database.
+- An installer running under `safe release follow` can now enable the selected systemd user timers without an inherited session environment.
+- Socket's missing-login input error now reports an authentication failure. Other input errors retain the generic command failure.
+- The opt-in Syft and Socket probes resolve installed tools on gated hosts. The aggregate splits install cases across workers by default and gives the closure-record fixture time for the post-install report under load.
+
 - `safe run host-allow add` and `safe-core run host-allow add` share the operator-only Go writer. A concurrent change to the reviewed pin stops the grant. `--accept-block` binds the typed decision to one exact advisory-only audit result. Import and follow now require a matching `safe-core` to verify new pins and reject responses for a different npm or PyPI package even when the version and hash match.
 
 - `safe run host-allow update` and `safe-core run host-allow update` now share a Go writer. It checks private registry policy before each public lookup and again under the writer lock. The registry must return the requested package and exact version in one document. An ambiguous WARN needs explicit confirmation. A changed or removed pin stops the update.
