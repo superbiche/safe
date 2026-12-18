@@ -12,7 +12,7 @@ import (
 	"github.com/superbiche/safe/internal/runstore"
 )
 
-// The shell owns the lock and the final rename. Only a snapshot and the
+// Older shells own the lock and the final rename. Only a snapshot and the
 // optional downloaded body enter this private directory.
 func runBlock(args []string, in io.Reader, out io.Writer) int {
 	if len(args) != 2 || !filepath.IsAbs(args[1]) {

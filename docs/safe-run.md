@@ -47,7 +47,7 @@ probes. In a source checkout,
 run `go build -o bin/safe-core ./cmd/safe-core` from the repository root.
 For an installed copy, rerun `install.sh`.
 
-Changes to `scripts-allow` and `one-shot-project`, as well as
+Changes to `block`, `scripts-allow` and `one-shot-project`, as well as
 `host-allow add` and `host-allow update`, also require a matching sibling. The same operations are available through `safe-core run`. Both
 entries check for an operator terminal in the writer itself when a decision
 requires one. If the shell reports an unconfirmed change (exit 100), inspect
@@ -1165,8 +1165,13 @@ safe run block import ./blocked-packages.txt
 
 The static binary supports `safe-core run block add <pkg>`, `remove <pkg>`
 (or `rm`) and `import <file>` without external tools. Each takes exactly
-one operand. Use `safe run block import` for URLs. With `--no-init` the
-store must already exist. Both entry points share a writer lock.
+one operand. Both entry points use the same Go writer. With `--no-init`
+the store must already exist.
+
+Use `safe run block import` for remote lists. Give an explicit URL such as
+`https://example.org/blocked.txt`. The shell checks for a local file first.
+A missing path without a URL scheme stays local. Only a successful download
+reaches the writer, as a private temporary file.
 
 The blocklist supports JSON or newline-list imports and is shared with
 `safe audit package-audit`.
@@ -1183,14 +1188,13 @@ An initial UTF-8 BOM is accepted. For compatibility a single JSON number,
 string or `true` contributes no entries. A line containing only `false` or
 `null` still names a package. Use the JSON object form for ambiguous names.
 
-The three writers wait up to ten seconds on `blocked.json.lock`. Imports
+The writer waits up to ten seconds on `blocked.json.lock`. Imports
 fetch the input before taking the lock. Each edit checks a complete snapshot
 and replaces `blocked.json` in one rename with mode 0600. A symlink to a
 regular file is replaced at the link path. Invalid store structure, malformed
 imports starting with `{` or `[`, and failed fetches leave the store intact.
 Both JSON inputs require an object of package objects under `packages`.
-The installed Go reader also rejects duplicate JSON keys and invalid UTF-8.
-Standalone checkouts use jq's decoding rules.
+The Go reader also rejects duplicate JSON keys and invalid UTF-8.
 
 ## Host and Sandboxed Installs
 

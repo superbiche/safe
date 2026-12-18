@@ -288,15 +288,12 @@ reviewed hooks with that document's integrity. Both add and remove use
 The older `safe-core run-scripts-allow` protocol still stages proposals
 for an older shell during upgrades. It cannot publish a grant.
 
-`safe-core run-block` prepares add, remove and import edits in file order.
-Go normalizes the keys and merges an entire input in memory. Bash owns the
-download, lock and snapshot, checks the reply and proposed edit, then renames
-the candidate if the store still matches the snapshot. The standalone runner
-uses jq under the same lock. Package matching is unchanged.
-
-`safe-core run block` also supports local writes without the shell. It
-uses the same edit planner and locks `blocked.json.lock` during the
-snapshot, edit and checked replacement. Only the shell fetches remote lists.
+`safe run block` and `safe-core run block` share the same Go writer for
+add, remove and import. Go reads local input before locking `blocked.json.lock`,
+preserves file order and checks the snapshot before replacing the store.
+The shell stages explicit URL downloads and validates the `run-change`
+receipt without retrying. The older `run-block` protocol still prepares
+proposals for older shells during upgrades. Package matching is unchanged.
 
 For `host-allow review`, Go takes one store snapshot, computes age,
 runs and classifies sibling audit probes and joins usage in

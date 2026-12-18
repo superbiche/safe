@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe run block` now requires the sibling `safe-core` for edits and uses the same writer as `safe-core run block`. For remote imports, include the URL scheme. Missing local files no longer trigger a download.
+
 - The npm project report uses Grype's local database to keep large downloads outside its time limit. Local scans reclaim stale, incomplete Grype imports. The daily tools scan still updates the database.
 - An installer running under `safe release follow` can now enable the selected systemd user timers without an inherited session environment.
 - Socket's missing-login input error now reports an authentication failure. Other input errors retain the generic command failure.

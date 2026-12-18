@@ -30,7 +30,7 @@ func grantOperation(family, verb string) bool {
 // The shell already handled startup. Its stdout context is only an audit
 // label. Both operator checks always inspect this process's stdin and markers.
 func runChange(args []string, stdin io.Reader, out, stderr io.Writer) int {
-	if len(args) < 4 || !grantOperation(args[0], args[1]) || (args[2] != "interactive" && args[2] != "non-tty") {
+	if len(args) < 4 || (args[2] != "interactive" && args[2] != "non-tty") {
 		return 2
 	}
 	seconds, err := strconv.ParseUint(args[3], 10, 32)
@@ -38,7 +38,13 @@ func runChange(args []string, stdin io.Reader, out, stderr io.Writer) int {
 		return 2
 	}
 	family, verb, rest := args[0], args[1], args[4:]
-	if family != "one-shot-project" && (len(rest) == 0 || rest[0] == "" || (verb == "remove" && len(rest) != 1)) {
+	if family == "block" {
+		if (verb != "add" && verb != "remove" && verb != "import") || len(rest) != 1 || rest[0] == "" {
+			return 2
+		}
+	} else if !grantOperation(family, verb) {
+		return 2
+	} else if family != "one-shot-project" && (len(rest) == 0 || rest[0] == "" || (verb == "remove" && len(rest) != 1)) {
 		return 2
 	}
 	r, err := loadRoots()
@@ -47,7 +53,9 @@ func runChange(args []string, stdin io.Reader, out, stderr io.Writer) int {
 		return 100
 	}
 	var rc int
-	if family == "host-allow" && verb != "remove" {
+	if family == "block" {
+		rc = nativeBlock(r.Config+"/run/blocked.json", verb, rest[0], stderr)
+	} else if family == "host-allow" && verb != "remove" {
 		rc = changeHost(r, verb, rest, stdin, stderr, args[2] == "interactive", time.Duration(seconds)*time.Second)
 	} else if family == "host-allow" {
 		// The shell refreshes the signed export only after a confirmed write.
