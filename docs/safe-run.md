@@ -441,6 +441,11 @@ the run config selects the GPG signing key. Otherwise GPG selects its
 default key. Signing uses the one run store of the roots record, like a
 grant. Go signs the complete v2 document built from those snapshots.
 
+For [private registry statements](private-registries.md#fleet-propagation),
+`safe-core run private-registry export [--sign [--out <dir>]]` uses the same
+signing key and publication code. Plain and signed exports both use the v2
+schema. Only local registry policy goes into the statement.
+
 Both host and private-registry exports lock the output directory after
 signing. Writers wait up to ten seconds and check both destinations before
 replacing either. A symlink, directory or other non-regular destination

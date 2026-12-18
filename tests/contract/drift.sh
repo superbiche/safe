@@ -508,6 +508,15 @@ case_operator_terminal_helpers_match_between_gates() {
     fail "$FUNCNAME (host-allow import must require an operator terminal for writes)"
     return
   fi
+  local private_export
+  safe_def="$(sed -n '/^cmd_private_registry_export() ($/,/^)$/p' "$ROOT/bin/safe-run")"
+  private_export="$(sed -n '/^func nativePrivateExport(/,/^}/p' "$ROOT/cmd/safe-core/run_private_export.go")"
+  if [[ $safe_def != *'require_operator_tty "export --sign" "" private-registry'* ||
+        $safe_def != *'run_host_transfer private-sign'* ||
+        $private_export != *'if sign && !operatorTerminal(stdin, os.Getenv)'* ]]; then
+    fail "$FUNCNAME (signing a private registry export must require an operator terminal in both runners)"
+    return
+  fi
   local signer_core
   safe_def="$(sed -n '/^cmd_host_allow_follow_signer() ($/,/^)$/p' "$ROOT/bin/safe-run")"
   signer_core="$(sed -n '/^func nativeSigner(/,/^}/p' "$ROOT/cmd/safe-core/run_signer.go")"

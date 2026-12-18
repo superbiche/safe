@@ -2775,6 +2775,14 @@ run_host_transfer() {
           (.closure_allowances|type=="array"))' <<<"${frame[3]}" >/dev/null 2>&1 || run_dispatch_unusable
         printf '%s' "${frame[3]}"
         return ;;
+      private-export:0)
+        jq -se 'length == 1 and (.[0] | .schema=="safe-private-registries-export/2" and
+          (keys==["exported_at","host","registries","schema"]) and
+          (.host|type=="string" and length>0) and (.exported_at|type=="string" and length>0) and
+          (.registries|type=="object"))' <<<"${frame[3]}" >/dev/null 2>&1 || run_dispatch_unusable
+        printf '%s' "${frame[3]}"
+        return ;;
+      private-export:1|private-sign:0|private-sign:1|private-sign:102|\
       export:1|import:0|import:1|import:102|sign:0|sign:1|sign:102|follow:0|follow:1|preview:0|preview:1|\
       private-follow:0|private-follow:1|private-preview:0|private-preview:1|\
       signer-add:0|signer-add:1|signer-add:102|signer-remove:0|signer-remove:1|signer-remove:102)
@@ -4363,7 +4371,7 @@ private_registry_auto_export() {
   fi
   info "republishing the signed private-registry statement for followers"
   if ! ( cmd_private_registry_export --sign ); then
-    warn "private-registry trust changed, but the signed statement was not refreshed; followers keep the previous one until you run: safe run private-registry export --sign"
+    warn "private-registry trust changed; inspect the statement, signature and audit log before retrying: safe run private-registry export --sign"
   fi
   return 0
 }
@@ -4424,27 +4432,15 @@ cmd_private_registry_list() {
 cmd_private_registry_export() (
   local sign=0 out_dir="$SAFE_ROOT_HOME/Sync/state/safe" out_set=0
   bind_trust_options private-registry:export "$@"
-  local host
-  host=$(hostname -s)
-  [[ "$host" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "invalid short hostname"
   if (( sign )); then
-    require_operator_tty_private "export --sign"
-    require_cmd gpg
+    require_operator_tty "export --sign" "" private-registry
   fi
-  local document
-  document=$(private_core export --host "$host" --exported-at "$(now_iso)" 2>&1) \
-    || die "${document#safe-core: private-trust export: }"
-  if (( ! sign )); then
-    printf '%s\n' "$document"
-    return 0
+  [[ -x $CORE_EXE ]] || run_dispatch_unusable
+  if (( sign )); then
+    run_host_transfer private-sign "$out_dir"
+  else
+    run_host_transfer private-export
   fi
-  local staging dest="$out_dir/private-registries.$host.json"
-  mkdir -p -- "$out_dir" || die "could not create the export directory $out_dir"
-  staging=$(safe_scratch_ensure; mktemp -d -- "$out_dir/.private-registries-sign.XXXXXX") || die "could not stage the signed statement in $out_dir"
-  trap 'rm -rf -- "$staging"' EXIT
-  printf '%s\n' "$document" > "$staging/export.json" || die "could not stage the signed statement"
-  signed_export_publish "$staging" "$out_dir" private-registries "$host" "safe run private-registry export --sign"
-  audit_log "private-registry" "export" "TRUST" "$(context_label)" "PRIVATE_STATEMENT_PUBLISHED" "dest=$dest"
 )
 
 # Follow every other host's signed private-registry statement in the sync
@@ -4519,10 +4515,10 @@ cmd_private_registry_forget_origin() {
 require_operator_tty() {
   # Trust escalations are operator-only: agents may suggest the command
   # verbatim but must not be able to execute it from a non-interactive shell.
-  local action="$1" spec="$2"
+  local action="$1" spec="$2" family=${3:-host-allow}
   safe_gate_operator_terminal && return 0
-  err "BLOCKED: host-allow $action requires an interactive operator terminal"
-  err "  ask the operator to run: safe run host-allow $action $spec"
+  err "BLOCKED: $family $action requires an interactive operator terminal"
+  err "  ask the operator to run: safe run $family $action $spec"
   err "  agent contract: safe explain"
   exit 102
 }

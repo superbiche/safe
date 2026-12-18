@@ -11,7 +11,7 @@ import (
 // Never inherit the caller's keyring, executable search path or agent options.
 // Leave signing in the operator's process group for pinentry. GPG receives
 // only the prepared export on stdin. The operator's gpg.conf selects defaults.
-func SignHostExport(r roots.Roots, keyring, key string, document []byte) ([]byte, error) {
+func SignExport(r roots.Roots, keyring, key string, document []byte) ([]byte, error) {
 	args := []string{"--homedir", keyring, "--armor", "--detach-sign"}
 	if key != "" {
 		args = append(args, "--local-user", key)

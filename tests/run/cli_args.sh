@@ -182,6 +182,8 @@ for mode in built standalone; do
     expect private-follow $'dir\xff\n'
     invoke 0 no safe-run private-registry follow --dry-run --from --dry-run
     expect private-preview --dry-run
+    invoke 0 no safe-run private-registry export
+    expect private-export
     unset -f run_host_transfer
   else
   invoke 0 no safe-run host-allow follow --dry-run --from end

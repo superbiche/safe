@@ -93,6 +93,11 @@ statement="$SYNC/private-registries.rainbow.json"
 gpg --no-options --batch --verify "$statement.asc" "$statement" > /dev/null 2>&1 || fail "statement signature"
 jq -e '.schema == "safe-private-registries-export/2" and .host == "rainbow" and (.registries["p-npm"].namespace == ["@p/*"]) and (has("pins") | not)' "$statement" >/dev/null \
   || fail "statement shape: $(cat "$statement")"
+[[ $(stat -c %a "$statement") == 600 && $(stat -c %a "$statement.asc") == 600 ]] || fail "statement modes"
+[[ $(grep -Fc " | private-registry | export | TRUST | interactive | PRIVATE_STATEMENT_PUBLISHED | dest=$statement" "$SAFE_RUN_DATA_DIR/audit.log") == 1 ]] || fail "missing or repeated publication audit"
+"$RUN" private-registry export > "$tmp/unsigned" 2>"$tmp/diag" || fail "unsigned export"
+jq -se 'length == 2 and (.[0] | del(.exported_at)) == (.[1] | del(.exported_at))' "$statement" "$tmp/unsigned" >/dev/null ||
+  fail "public export does not match the automatic signed statement"
 rc=0; "$RUN" private-registry export --sign > "$tmp/out" 2>&1 </dev/null || rc=$?
 [[ "$rc" == 102 ]] || fail "signed export without a terminal: rc=$rc"
 ! grep -q '_authToken\|password\|token' "$statement" || fail "statement carries credential-shaped fields"
@@ -190,7 +195,26 @@ set_host rainbow
 mv "$SAFE_RUN_CONFIG_DIR" "$tmp/follower-config"; mv "$tmp/origin-config" "$SAFE_RUN_CONFIG_DIR"
 cp "$tmp/statement-gen2.json" "$statement"; cp "$tmp/statement-gen2.json.asc" "$statement.asc"
 sleep 1
+# Lose the receipt after real publication. The local change still succeeds,
+# and the diagnostic must leave open which generation the follower will see.
+mv "$LAYOUT/safe-core" "$LAYOUT/real-core" || fail "stage transfer fixture"
+cat > "$LAYOUT/safe-core" <<'STUB'
+#!/usr/bin/bash
+dir=${0%/*}
+if [[ $1 == run-transfer && $3 == private-sign ]]; then
+  echo called >>"$dir/sign-calls"
+  "$dir/real-core" "$@" || exit 1
+  exit 1
+fi
+exec "$dir/real-core" "$@"
+STUB
+chmod +x "$LAYOUT/safe-core" || fail "prepare transfer fixture"
 pty_run "$RUN" private-registry remove p-npm > "$tmp/out" 2>&1 || fail "origin remove"
+mv "$LAYOUT/real-core" "$LAYOUT/safe-core" || fail "restore core"
+[[ $(<"$LAYOUT/sign-calls") == called ]] && grep -q 'unconfirmed' "$tmp/out" &&
+  grep -q 'inspect the statement' "$tmp/out" && ! grep -q 'was not refreshed' "$tmp/out" ||
+  fail "uncertain publication after removal: $(cat "$tmp/out")"
+pass "a lost signature receipt after publication neither retries nor claims the old statement remains"
 set_host agent-dev
 mv "$SAFE_RUN_CONFIG_DIR" "$tmp/origin-config"; mv "$tmp/follower-config" "$SAFE_RUN_CONFIG_DIR"
 "$RUN" host-allow follow > "$tmp/out" 2>&1 || fail "follow gen3: $(cat "$tmp/out")"
