@@ -104,6 +104,29 @@ set_host agent-dev
 mv "$SAFE_RUN_CONFIG_DIR" "$tmp/origin-config"
 mkdir -p "$SAFE_RUN_CONFIG_DIR"
 signers "$fpr"
+# Both signed statements are present. A registry-only command must not
+# visit the host statement, seed other stores or take a preview lock.
+(
+  set -eu
+  for mode in public native; do
+    if [[ $mode == public ]]; then runner=("$RUN"); else
+      native=$(safe_test_layout "$ROOT" "$tmp/native" --roots-under "$tmp/native-roots" --strict-env)
+      safe_test_signed_runner "$tmp/native-signed" "$native/safe-core" "$tmp/bin"
+      runner=("$tmp/native-signed" run)
+      safe_test_set_roots "$native" "home=$HOME" "config=$HOME/.config/safe" "data=$tmp/native-data" "cache=$tmp/native-cache"
+    fi
+    { "${runner[@]}" private-registry follow --from "$SYNC" --dry-run >"$tmp/body" 2>"$tmp/diag"; read -r line; } <<<caller
+    [[ $line == caller && ! -s "$tmp/body" && ! -e "$ledger" && ! -e "$ledger.lock" ]]
+    grep -q 'would follow private registries from rainbow' "$tmp/diag"
+    "${runner[@]}" private-registry follow --from "$SYNC" >"$tmp/body" 2>"$tmp/diag"
+    [[ ! -s "$tmp/body" && ! -e "$policy" && ! -e "$SAFE_RUN_CONFIG_DIR/host-allow.json" && ! -e "$SAFE_RUN_CONFIG_DIR/follow-state.json" ]]
+    jq -e --arg key "$fpr" '.origins.rainbow | .signer == $key and .registries["p-npm"] != null' "$ledger" >/dev/null
+    if [[ $mode == public ]]; then cp "$ledger" "$tmp/public.ledger"; else cmp "$ledger" "$tmp/public.ledger"; fi
+    rm "$ledger" "$ledger.lock"
+  done
+  pass "private-only preview and apply ignore the signed host statement and agree across both runners"
+)
+[[ $? == 0 ]] || fail "private-only follow: $(cat "$tmp/diag")"
 "$RUN" host-allow follow --dry-run > "$tmp/out" 2>&1 || fail "dry run: $(cat "$tmp/out")"
 grep -q 'would follow private registries from rainbow' "$tmp/out" || fail "dry run did not report: $(cat "$tmp/out")"
 [[ ! -e "$ledger" ]] || fail "dry run wrote the ledger"

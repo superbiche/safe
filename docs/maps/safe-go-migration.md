@@ -24,6 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- `safe-core run private-registry follow` restricts verification to private statements. `safe-core run host-allow follow-signer` verifies local primary keys on add and edits the signer list under the configuration lock. The installed runner uses the same Go paths.
+
 - `safe-core run host-allow export --sign` signs with GPG. Native `host-allow follow` verifies pinned public keys, follows host and private-registry statements, and shares the host lock and generation ledger with the public runner. The installed runner now delegates both signed commands to Go. The shell checks the receipt and never retries a lost reply.
 
 - `safe-core run host-allow export` now reads both stores and selects local closure confirmations without Bash. The public runner uses the Go implementation for unsigned export and manual import. It validates the receipt and export checksum before returning.
@@ -120,22 +122,18 @@ receipt and proposed JSON and owns the lock, file moves and rollback.
 The embedded `internal/runconfig/default.json` matches first use in
 the standalone runner. The installer retains its separate seed.
 
-`run-config signers` reads a single configuration snapshot from the runner's
-private pipe. The host and private-registry followers check the complete
-sorted, upper-case set against jq before keyring setup. Bash retains GPG
-verification, per-file messages and the operator recovery hint.
-`run-config signer-edit` prepares the full configuration from a snapshot
-taken under the same lock as `link` and `unlink`. Bash keeps the operator
-check, local GPG checks, lock and atomic publication. It verifies the
-receipt and compares the complete proposal with an independent jq edit.
-Standalone checkouts use that jq edit directly.
+Older runners use `run-config signers` and `run-config signer-edit` to check
+their jq results. The installed runner uses `run-transfer` for follow and
+signer management. Go verifies the signature, checks the signer again
+under the ledger lock and handles publication. Both entry points require
+an operator terminal for signer changes. Standalone checkouts retain
+their shell and jq paths.
 
 `safe-core gpg-status` reads key listings for `export` and `subkey` and
 signature records for `follow` and `release`. The latter also rejects
-key-level expiry and revocation. Both entry points check the fingerprint
-or empty result with the same awk parser, which also runs standalone.
-In the public command, Bash owns the GPG invocation, successful exit check, keyring and pin
-membership. The subkey lookup is diagnostic only.
+key-level expiry and revocation. Release follow and older shell runners
+compare the result with awk. Native follow and signer management use
+the same Go parsers directly. The subkey lookup is diagnostic only.
 
 `safe-core release-tag select` finds the highest newer stable tag in the
 completed Git listing. `release-tag metadata` binds the annotated tag to
@@ -223,7 +221,7 @@ version and ecosystem with a reviewed advisory override.
 The protocols below, through `run-follow-publish`, remain for compatibility
 with older shell runners and their parity tests. The installed host transfer
 commands use `run-transfer` instead. It binds a reply to export, import,
-signing, preview or apply. The private-registry export command still uses
+signing, combined or private-only preview and apply, or signer addition or removal. The private-registry export command still uses
 `run-signed-export publish`.
 
 `safe-core run-host-export` builds the portable v1 document from one

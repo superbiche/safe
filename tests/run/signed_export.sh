@@ -170,7 +170,15 @@ printf '%s\n' "$3" >> "$LOG"
 verb=$3 code=0 body=''
 case $FAULT in
   silent) exit 0 ;;
-  verb) if [[ $verb == follow ]]; then verb=preview; else verb=follow; fi ;;
+  verb)
+    case $verb in
+      follow) verb=preview ;;
+      private-follow) verb=private-preview ;;
+      private-preview) verb=private-follow ;;
+      signer-add) verb=signer-remove ;;
+      signer-remove) verb=signer-add ;;
+      *) verb=follow ;;
+    esac ;;
   body) body=unexpected ;;
   code) code=4 ;;
 esac
@@ -180,7 +188,7 @@ printf '%s\0' run-transfer/1 "$verb" "$code" "$body" "${digest%% *}" end
 [[ $FAULT != late ]] || exit 1
 STUB
   chmod +x "$CORE_EXE"
-  for verb in sign preview follow; do
+  for verb in sign preview follow private-preview private-follow signer-add signer-remove; do
     for FAULT in silent verb body checksum code late; do
       : > "$LOG"
       rc=0

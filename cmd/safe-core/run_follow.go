@@ -25,7 +25,7 @@ func pinnedSigners(config string) ([]string, error) {
 	return cfg.FollowSigners()
 }
 
-func nativeFollow(r roots.Roots, dir string, preview, interactive bool, stderr io.Writer) int {
+func nativeFollow(r roots.Roots, dir string, privateOnly, preview, interactive bool, stderr io.Writer) int {
 	host, err := shortHost()
 	if err != nil {
 		fmt.Fprintln(stderr, runError+"invalid short hostname")
@@ -35,8 +35,12 @@ func nativeFollow(r roots.Roots, dir string, preview, interactive bool, stderr i
 		dir = r.Home + "/Sync/state/safe"
 	}
 	entries, err := os.ReadDir(dir)
+	if privateOnly && os.IsNotExist(err) {
+		fmt.Fprintf(stderr, runInfo+"private-registry follow: nothing to do (%s absent)\n", dir)
+		return 0
+	}
 	if err != nil && !os.IsNotExist(err) {
-		fmt.Fprintln(stderr, runError+"cannot read follow directory; inspect it or use host-allow import at an operator terminal")
+		fmt.Fprintln(stderr, runError+"cannot read follow directory; check permissions or choose another directory with --from")
 		return 1
 	}
 	config := r.Config + "/run"
@@ -71,6 +75,9 @@ func nativeFollow(r roots.Roots, dir string, preview, interactive bool, stderr i
 	status := 0
 	// Match the public command: attempt both families even on partial failure.
 	for _, kind := range []string{"host-allow", "private-registry"} {
+		if privateOnly && kind == "host-allow" {
+			continue
+		}
 		prefix := kind + "."
 		if kind == "private-registry" {
 			prefix = "private-registries."
@@ -116,7 +123,7 @@ func nativeFollow(r roots.Roots, dir string, preview, interactive bool, stderr i
 				continue
 			}
 			if kind == "private-registry" {
-				events = append(events, followPrivate(r, doc, origin, signer, preview, interactive, stderr))
+				events = append(events, followPrivate(r, doc, origin, signer, pinned, preview, interactive, stderr))
 				continue
 			}
 			event, err := follower.Apply(doc, origin, signer)
@@ -144,14 +151,16 @@ func nativeFollow(r roots.Roots, dir string, preview, interactive bool, stderr i
 			status = rc
 		}
 	}
-	if status != 0 {
+	if status != 0 && privateOnly {
+		fmt.Fprintln(stderr, runWarning+"operator override: inspect the statements or use safe run private-registry add at an operator terminal")
+	} else if status != 0 {
 		fmt.Fprintln(stderr, runWarning+"operator override: inspect the statements and use safe run host-allow import <file> for reviewed host pins or private-registry add at an operator terminal")
 	}
 	return status
 }
 
-func followPrivate(r roots.Roots, doc []byte, origin, primary string, preview, interactive bool, stderr io.Writer) string {
-	result, err := privtrust.ApplyStatement(r.Config+"/run/private-follow-state.json", origin, primary, doc, preview)
+func followPrivate(r roots.Roots, doc []byte, origin, primary string, pinned func(string) bool, preview, interactive bool, stderr io.Writer) string {
+	result, err := privtrust.ApplyPinnedStatement(r.Config+"/run/private-follow-state.json", origin, primary, doc, preview, pinned)
 	if len(result.Warnings) > 0 {
 		fmt.Fprintf(stderr, runWarning+"WARN private-registry follow: skipped %d invalid registries from %q\n", len(result.Warnings), origin)
 	}

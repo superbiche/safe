@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -471,5 +472,30 @@ func TestLoadStrictSigners(t *testing.T) {
 	v, err = LoadStrict(f.s)
 	if err != nil || v.Match("npm", "@p/x").Lane != "none" {
 		t.Errorf("missing config: v=%+v err=%v", v, err)
+	}
+}
+
+func TestFollowChecksSignerInsideLock(t *testing.T) {
+	f := newFixture(t)
+	file := f.s.FollowState
+	raw := statement(t, "rainbow", "2026-10-10T10:00:00Z", map[string]Registry{"p": npmReg()})
+	checked := false
+	_, err := ApplyPinnedStatement(file, "rainbow", signerA, raw, false, func(key string) bool {
+		fd, e := os.Open(file + ".lock")
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer fd.Close()
+		if e = syscall.Flock(int(fd.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(e, syscall.EWOULDBLOCK) {
+			t.Fatal("check outside lock", e)
+		}
+		checked = key == signerA
+		return false
+	})
+	if !checked || err == nil {
+		t.Fatal("removed signer accepted", err)
+	}
+	if _, e := os.Stat(file); !os.IsNotExist(e) {
+		t.Fatal("ledger created", e)
 	}
 }

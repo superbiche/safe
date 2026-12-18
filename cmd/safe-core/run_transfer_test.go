@@ -17,7 +17,7 @@ func TestRunTransfer(t *testing.T) {
 	if err := os.WriteFile(file, []byte(`{"schema":"safe-host-allow-export/1","packages":{}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, a := range [][]string{{}, {"init"}, {"init", "add"}, {"skip", "export", "--sign"}, {"init", "import", "--bad"}, {"other", "export"}, {"init", "sign"}, {"skip", "preview", ""}, {"skip", "follow", "x", "--dry-run"}} {
+	for _, a := range [][]string{{}, {"init"}, {"init", "add"}, {"skip", "export", "--sign"}, {"init", "import", "--bad"}, {"other", "export"}, {"init", "sign"}, {"init", "private-follow"}, {"init", "private-preview", ""}, {"skip", "signer-add"}, {"init", "signer-remove", "a", "b"}, {"skip", "preview", ""}, {"skip", "follow", "x", "--dry-run"}} {
 		var out, diag bytes.Buffer
 		if rc := runTransfer(a, nil, &out, &diag); rc != 2 || out.Len() != 0 {
 			t.Fatal(a, rc, out.String())
@@ -27,6 +27,10 @@ func TestRunTransfer(t *testing.T) {
 		args []string
 		code string
 	}{
+		{[]string{"skip", "signer-add", strings.Repeat("A", 40)}, "102"},
+		{[]string{"init", "signer-remove", strings.Repeat("b", 64)}, "102"},
+		{[]string{"init", "private-follow", home}, "0"},
+		{[]string{"skip", "private-preview", file}, "1"},
 		{[]string{"skip", "sign", home + "/unsigned"}, "102"},
 		{[]string{"init", "preview", "--dry-run"}, "0"},
 		{[]string{"skip", "follow", home + "/not here"}, "0"},

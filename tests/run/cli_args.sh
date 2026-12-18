@@ -178,6 +178,10 @@ for mode in built standalone; do
     expect preview end
     invoke 0 no safe-run host-allow follow --from --dry-run
     expect follow --dry-run
+    invoke 0 no safe-run private-registry follow --from old --from $'dir\xff\n'
+    expect private-follow $'dir\xff\n'
+    invoke 0 no safe-run private-registry follow --dry-run --from --dry-run
+    expect private-preview --dry-run
     unset -f run_host_transfer
   else
   invoke 0 no safe-run host-allow follow --dry-run --from end
@@ -186,9 +190,9 @@ for mode in built standalone; do
   expect host 0 --dry-run private 0 --dry-run
   private_rc=4 invoke 4 no safe-run host-allow follow
   expect host 0 default private 0 default
-  fi
   invoke 0 no safe-run private-registry follow --from old --from $'dir\xff\n'
   expect private 0 $'dir\xff\n'
+  fi
   invoke 0 no safe-run private-registry ls --json ignored
   expect private 1
   invoke 0 no safe-run private-registry list ignored --json

@@ -27,6 +27,8 @@ const runUsage = `usage: safe-core run [--no-init] {host-allow|scripts-allow|blo
        safe-core run [--no-init] host-allow export [--json] [--sign [--out <dir>]]
        safe-core run [--no-init] host-allow import <file> [--dry-run]
        safe-core run [--no-init] host-allow follow [--dry-run] [--from <dir>]
+       safe-core run [--no-init] private-registry follow [--dry-run] [--from <dir>]
+       safe-core run [--no-init] host-allow follow-signer {add|remove} <primary-key-fingerprint>
        safe-core run [--no-init] host-allow review [--json] [--no-audit] [--digest]
        safe-core run [--no-init] audit [--blocked] [--since <duration>]
        safe-core run [--no-init] status`
@@ -69,7 +71,8 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 	manual := plan.Action == "host-allow" && plan.Operation == "import"
 	var dryRun, sign bool
 	var dir string
-	following := plan.Action == "host-allow" && plan.Operation == "follow"
+	following := (plan.Action == "host-allow" || plan.Action == "private-registry") && plan.Operation == "follow"
+	signer := plan.Action == "host-allow" && plan.Operation == "follow-signer"
 	exporting := plan.Action == "host-allow" && plan.Operation == "export"
 	review := plan.Action == "host-allow" && plan.Operation == "review"
 	var options []string
@@ -94,9 +97,11 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 				return usage()
 			}
 		}
+	case signer:
+		// Dispatch checked the action and the exact operand count.
 	case exporting, following:
 		words := args[plan.Prefix+2:]
-		roles, ok := runcli.TrustOptions("host-allow:"+plan.Operation, words)
+		roles, ok := runcli.TrustOptions(plan.Action+":"+plan.Operation, words)
 		if !ok {
 			return usage()
 		}
@@ -148,8 +153,11 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 	if manual {
 		return nativeHostImport(r, file, dryRun, plan.Prefix == 1, stdin, out, stderr)
 	}
+	if signer {
+		return nativeSigner(r, args[plan.Prefix+2], args[plan.Prefix+3], stdin, stderr)
+	}
 	if following {
-		return nativeFollow(r, dir, dryRun, terminalFile(stdin) && terminalFile(out), stderr)
+		return nativeFollow(r, dir, plan.Action == "private-registry", dryRun, terminalFile(stdin) && terminalFile(out), stderr)
 	}
 	if exporting {
 		if sign {
