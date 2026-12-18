@@ -114,11 +114,7 @@ func EditSnapshotThen(file string, edit func([]byte) (any, error), committed fun
 		if err != nil {
 			return err
 		}
-		data, err := encode(value)
-		if err != nil {
-			return err
-		}
-		if err := ReplaceSnapshot(file, previous, data); err != nil {
+		if err := ReplaceValue(file, previous, value); err != nil {
 			return err
 		}
 		if committed != nil {
@@ -146,6 +142,16 @@ func encode(v any) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// ReplaceValue encodes a typed edit in the same format as WriteAtomic,
+// then checks the locked snapshot before publishing it.
+func ReplaceValue(file string, previous []byte, value any) error {
+	data, err := encode(value)
+	if err != nil {
+		return err
+	}
+	return ReplaceSnapshot(file, previous, data)
 }
 
 // ReplaceSnapshot publishes the caller's exact JSON bytes while it holds

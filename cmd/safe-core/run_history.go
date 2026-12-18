@@ -47,7 +47,7 @@ func runHistory(args []string, in io.Reader, out io.Writer) int {
 			}
 			body, err := projectList(r)
 			if err != nil {
-				return writeToolFields(out, []string{"untrusted:one-shot-project", projectListError(err)})
+				return writeToolFields(out, []string{"untrusted:one-shot-project", reportError(err)})
 			}
 			return writeToolFields(out, []string{"list:one-shot-project", body})
 		}

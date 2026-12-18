@@ -22,6 +22,14 @@ func runReport(args []string, out, stderr io.Writer) int {
 			return 3
 		}
 		return nativeRunWithTimeout(append(words, args...), nil, out, stderr, 0)
+	case "private-registry", "private-json":
+		if len(args) != 1 {
+			return 2
+		}
+		words = append(words, "private-registry", "list")
+		if kind == "private-json" {
+			words = append(words, "--json")
+		}
 	case "review":
 		if len(args) < 2 {
 			return 2

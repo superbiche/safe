@@ -86,7 +86,21 @@ signers "$fpr"
 mkdir -p "$SYNC"
 printf '{"packages":{}}\n' > "$SAFE_RUN_CONFIG_DIR/host-allow.json"
 pty_run "$RUN" host-allow export --sign > "$tmp/out" 2>&1 || fail "host-allow export: $(cat "$tmp/out")"
-pty_run "$RUN" private-registry add p-npm --ecosystem npm --origin "$NPM_ORIGIN" --namespace '@p/*' > "$tmp/out" 2>&1 \
+# Existing operator fixture, with each agent marker restored explicitly.
+for marker in CODEX_THREAD_ID CODEX_CI CLAUDECODE OPENCODE; do
+  for verb in add remove forget-origin; do
+    rc=0
+    pty_run env "$marker=fixture" "$RUN" private-registry "$verb" p-npm >"$tmp/out" 2>&1 || rc=$?
+    [[ $rc == 102 && ! -e $policy ]] || fail "$marker allowed $verb: $rc"
+    rc=0
+    pty_run env "$marker=fixture" "$LAYOUT/safe-core" run private-registry "$verb" p-npm >"$tmp/out" 2>&1 || rc=$?
+    [[ $rc == 102 && ! -e $policy ]] || fail "$marker allowed native $verb: $rc"
+  done
+done
+pass "all agent markers prevent local registry edits on both entry points"
+
+# Keep stdin on the fixture terminal while its parent captures stdout.
+pty_run /usr/bin/bash -c 'exec "$@" >"$tmp/captured"' _ "$RUN" private-registry add p-npm --ecosystem npm --origin "$NPM_ORIGIN" --namespace '@p/*' > "$tmp/out" 2>&1 \
   || fail "origin add: $(cat "$tmp/out")"
 statement="$SYNC/private-registries.rainbow.json"
 [[ -s "$statement" && -s "$statement.asc" ]] || fail "an origin add did not publish the signed statement: $(cat "$tmp/out")"
@@ -237,5 +251,10 @@ pass "a namespace claimed by two origins fails closed (19) and is named by list"
 rc=0; "$RUN" private-registry forget-origin rainbow > "$tmp/out" 2>&1 </dev/null || rc=$?
 [[ "$rc" == 102 ]] || fail "forget-origin without a terminal: rc=$rc"
 pass "forget-origin needs an operator terminal"
+cp "$policy" "$tmp/before-forget"
+pty_run "$RUN" private-registry forget-origin rainbow >"$tmp/out" 2>&1 || fail "forget-origin"
+cmp "$policy" "$tmp/before-forget" && jq -e '.origins | has("rainbow") | not' "$ledger" >/dev/null &&
+  grep -q 'PRIVATE_ORIGIN_FORGOTTEN' "$SAFE_RUN_DATA_DIR/audit.log" || fail "forget-origin changed local trust or was not logged"
+pass "forget-origin changes only the ledger and logs the withdrawal"
 
 printf 'all private-registry follow tests passed\n'

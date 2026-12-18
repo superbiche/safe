@@ -108,6 +108,7 @@ SUITES=(
   tests/run/gpg_status.sh
   tests/run/signer_write.sh
   tests/run/host_allow_follow.sh
+  tests/run/private_local.sh
   tests/run/private_registry_follow.sh
   tests/run/release_follow.sh
   tests/run/release_tags.sh

@@ -499,3 +499,84 @@ func TestFollowChecksSignerInsideLock(t *testing.T) {
 		t.Fatal("ledger created", e)
 	}
 }
+
+func TestRegistryManagement(t *testing.T) {
+	for _, tc := range []struct{ name, store, raw string }{
+		{"empty policy", "policy", ""},
+		{"incomplete policy", "policy", `{"registries":{}}`},
+		{"duplicate", "policy", `{"schema":"safe-private-registries/2","registries":{},"registries":{}}`},
+		{"ledger", "ledger", `{"origins":null}`},
+		{"ledger trailing", "ledger", `{"origins":{}}true`},
+		{"signers", "config", `{"follow":{"signers":["typo"]}}`},
+		{"duplicate signers", "config", `{"follow":{"signers":[],"signers":[]}}`},
+		{"fifo", "policy", ""}, {"link", "ledger", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			file := map[string]string{"policy": f.s.Policy, "ledger": f.s.FollowState, "config": f.s.Config}[tc.store]
+			var err error
+			switch tc.name {
+			case "fifo":
+				err = syscall.Mkfifo(file, 0600)
+			case "link":
+				err = os.Symlink(file+".missing", file)
+			default:
+				err = os.WriteFile(file, []byte(tc.raw), 0600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ManagementView(f.s); err == nil {
+				t.Fatal("reported incomplete view")
+			}
+			if _, err := AddRegistry(f.s, "p", npmReg()); err == nil {
+				t.Fatal("added despite unreadable state")
+			}
+			if tc.store != "policy" {
+				if _, err := os.Stat(f.s.Policy); !os.IsNotExist(err) {
+					t.Fatal("policy created")
+				}
+			}
+			if info, err := os.Lstat(file); err != nil {
+				t.Fatal(err)
+			} else if info.Mode().IsRegular() {
+				if raw, err := os.ReadFile(file); err != nil || string(raw) != tc.raw {
+					t.Fatal("store replaced")
+				}
+			}
+		})
+	}
+}
+
+func TestRegistryWriters(t *testing.T) {
+	f := newFixture(t)
+	results := make(chan error, 4)
+	for _, id := range []string{"a", "b", "c", "d"} {
+		go func() {
+			reg := npmReg()
+			reg.Namespace = []string{"@" + id + "/*"}
+			_, err := AddRegistry(f.s, id, reg)
+			results <- err
+		}()
+	}
+	for range 4 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.view(t).List().Registries) != 4 {
+		t.Fatal("lost concurrent addition")
+	}
+	if err := os.Rename(f.s.Policy+".lock", f.s.Policy+".other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.s.Policy+".other", f.s.Policy+".lock"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveRegistry(f.s, "a"); err == nil {
+		t.Fatal("followed a linked lock")
+	}
+	if len(f.view(t).List().Registries) != 4 {
+		t.Fatal("lost entry on refusal")
+	}
+}

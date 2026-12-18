@@ -7,12 +7,106 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/superbiche/safe/internal/jsonfile"
+	"github.com/superbiche/safe/internal/runconfig"
 	"github.com/superbiche/safe/internal/strictjson"
 )
+
+// A missing store is empty. A damaged one must not look like a withdrawal
+// or be replaced by an edit based on an incomplete snapshot.
+func managementSnapshot(file string, dst any) ([]byte, error) {
+	if file == "" {
+		return nil, nil
+	}
+	if _, err := os.Lstat(file); os.IsNotExist(err) {
+		return nil, nil
+	}
+	raw, err := jsonfile.ReadRegular(file)
+	if err != nil || !utf8.Valid(raw) || !json.Valid(raw) || strictjson.RejectRepeatedMembers(raw) != nil {
+		return nil, fmt.Errorf("%w: check %s", ErrMalformed, file)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(dst) != nil {
+		return nil, fmt.Errorf("%w: check %s", ErrMalformed, file)
+	}
+	return raw, nil
+}
+
+func localSnapshot(file string) (Policy, []byte, error) {
+	var pol Policy
+	raw, err := managementSnapshot(file, &pol)
+	if err != nil {
+		return pol, nil, err
+	}
+	if raw == nil {
+		return Policy{Schema: PolicySchema, Registries: map[string]Registry{}}, nil, nil
+	}
+	if pol.Registries == nil {
+		return pol, nil, ErrMalformed
+	}
+	pol, err = validatePolicy(file, pol)
+	return pol, raw, err
+}
+
+func originSnapshot(file string) (FollowState, []byte, error) {
+	var fs FollowState
+	raw, err := managementSnapshot(file, &fs)
+	if err != nil {
+		return fs, nil, err
+	}
+	if raw == nil {
+		return FollowState{Origins: map[string]FollowedOrigin{}}, nil, nil
+	}
+	if fs.Origins == nil {
+		return fs, nil, ErrMalformed
+	}
+	fs, err = validateOrigins(file, fs)
+	return fs, raw, err
+}
+
+// ManagementView uses the runner's exact signer settings. Never hide a
+// potential conflict when the ledger or signer configuration is unreadable.
+func ManagementView(s Stores) (*View, error) {
+	pol, _, err := localSnapshot(s.Policy)
+	if err != nil {
+		return nil, err
+	}
+	fs, _, err := originSnapshot(s.FollowState)
+	if err != nil {
+		return nil, err
+	}
+	var signers []string
+	if s.Config != "" {
+		cfg, err := runconfig.Read(s.Config)
+		if err != nil {
+			return nil, ErrInvalidSigners
+		}
+		signers, err = cfg.FollowSigners()
+		if err != nil {
+			return nil, ErrInvalidSigners
+		}
+	}
+	// Build omits invalid rows for matching. A management report or overlap
+	// check must not mistake an unreadable followed row for an absent one.
+	for _, origin := range fs.Origins {
+		if !slices.Contains(signers, strings.ToUpper(origin.Signer)) {
+			continue
+		}
+		for id, reg := range origin.Registries {
+			if _, err := ValidateRegistry(id, reg); err != nil {
+				return nil, ErrMalformed
+			}
+		}
+	}
+	return Build(pol, fs, signers), nil
+}
 
 // AddRegistry validates and records a local registry. An existing id is
 // refused (remove it first); a namespace overlapping another local or
@@ -22,8 +116,14 @@ func AddRegistry(s Stores, id string, r Registry) (Registry, error) {
 	if err != nil {
 		return r, err
 	}
-	err = jsonfile.WithLock(s.Policy, func() error {
-		pol, err := LoadPolicy(s.Policy)
+	dir, _ := filepath.Split(s.Policy)
+	if dir != "" {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return r, err
+		}
+	}
+	err = jsonfile.WithRegularLock(s.Policy, func() error {
+		pol, prior, err := localSnapshot(s.Policy)
 		if err != nil {
 			return err
 		}
@@ -34,30 +134,31 @@ func AddRegistry(s Stores, id string, r Registry) (Registry, error) {
 		if err := checkPolicyOverlap(pol.Registries); err != nil {
 			return err
 		}
-		if v, err := Load(Stores{FollowState: s.FollowState, Config: s.Config}); err == nil {
-			for _, ns := range r.Namespace {
-				for _, fr := range v.registries {
-					if fr.Ecosystem != r.Ecosystem || fr.Origin == r.Origin {
-						continue
-					}
-					for _, fns := range fr.Namespace {
-						if NamespacesOverlap(r.Ecosystem, ns, fns) {
-							return fmt.Errorf("namespace %s overlaps %s followed from %s with a different origin (%s)", ns, fns, fr.Source.Host, fr.Origin)
-						}
+		v, err := ManagementView(Stores{FollowState: s.FollowState, Config: s.Config})
+		if err != nil {
+			return err
+		}
+		for _, ns := range r.Namespace {
+			for _, fr := range v.registries {
+				if fr.Ecosystem != r.Ecosystem || fr.Origin == r.Origin {
+					continue
+				}
+				for _, fns := range fr.Namespace {
+					if NamespacesOverlap(r.Ecosystem, ns, fns) {
+						return fmt.Errorf("namespace %s overlaps %s followed from %s with a different origin (%s)", ns, fns, fr.Source.Host, fr.Origin)
 					}
 				}
 			}
 		}
-		pol.Schema = PolicySchema
-		return jsonfile.WriteAtomic(s.Policy, pol)
+		return jsonfile.ReplaceValue(s.Policy, prior, pol)
 	})
 	return r, err
 }
 
 // RemoveRegistry drops a local registry.
 func RemoveRegistry(s Stores, id string) error {
-	return jsonfile.WithLock(s.Policy, func() error {
-		pol, err := LoadPolicy(s.Policy)
+	return jsonfile.WithRegularLock(s.Policy, func() error {
+		pol, prior, err := localSnapshot(s.Policy)
 		if err != nil {
 			return err
 		}
@@ -65,7 +166,7 @@ func RemoveRegistry(s Stores, id string) error {
 			return fmt.Errorf("no local registry %s", id)
 		}
 		delete(pol.Registries, id)
-		return jsonfile.WriteAtomic(s.Policy, pol)
+		return jsonfile.ReplaceValue(s.Policy, prior, pol)
 	})
 }
 
@@ -83,22 +184,7 @@ func Export(s Stores, host, exportedAt string) (Statement, error) {
 	}
 	st := Statement{Schema: StatementSchema, Host: host, ExportedAt: exportedAt,
 		Registries: map[string]Registry{}}
-	if _, err := os.Lstat(s.Policy); os.IsNotExist(err) {
-		return st, nil
-	}
-	// A signed empty map withdraws every registry from this origin. Never
-	// interpret a damaged policy or a dangling link as an intentional reset.
-	raw, err := jsonfile.ReadRegular(s.Policy)
-	if err != nil || !utf8.Valid(raw) || !json.Valid(raw) || strictjson.RejectRepeatedMembers(raw) != nil {
-		return Statement{}, ErrMalformed
-	}
-	var pol Policy
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&pol) != nil || pol.Registries == nil {
-		return Statement{}, ErrMalformed
-	}
-	pol, err = validatePolicy(s.Policy, pol)
+	pol, _, err := localSnapshot(s.Policy)
 	if err != nil {
 		return Statement{}, err
 	}
@@ -220,8 +306,8 @@ func ApplyPinnedStatement(stateFile, host, signer string, raw []byte, dryRun boo
 // ForgetOrigin drops one origin from the follow ledger.
 func ForgetOrigin(stateFile, host string) (bool, error) {
 	found := false
-	err := jsonfile.WithLock(stateFile, func() error {
-		fs, err := LoadFollowState(stateFile)
+	err := jsonfile.WithRegularLock(stateFile, func() error {
+		fs, prior, err := originSnapshot(stateFile)
 		if err != nil {
 			return err
 		}
@@ -230,7 +316,7 @@ func ForgetOrigin(stateFile, host string) (bool, error) {
 		}
 		found = true
 		delete(fs.Origins, host)
-		return jsonfile.WriteAtomic(stateFile, fs)
+		return jsonfile.ReplaceValue(stateFile, prior, fs)
 	})
 	return found, err
 }

@@ -287,18 +287,36 @@ The lane runs before the package manager is delegated to:
 
 ## Commands
 
-All changes require an operator terminal, are refused on a redirected trust
-root, and are logged as `TRUST` lines.
+These commands also run through `safe-core run private-registry`. Both
+entry points use the recorded roots. Adding or removing a registry,
+forgetting an origin and signing an export require terminal stdin and
+no recognized agent marker. A parent can capture stdout and stderr.
+An unattended edit exits 102 before reading options or initializing stores.
+Successful edits append a `TRUST` line to the audit log.
 
 ```bash
 safe run private-registry add <id> --ecosystem npm|go|python --origin <https-url> \
   --namespace <ns> [--namespace <ns>]... [--owner <owner>]
 safe run private-registry remove <id>
-safe run private-registry list [--json]          # read-only; exits 1 on conflicts
+safe run private-registry list [--json]
 safe run private-registry export [--sign [--out <dir>]]
 safe run private-registry follow [--dry-run] [--from <dir>]
 safe run private-registry forget-origin <host>
 ```
+
+`list` reads local registries and followed registries whose signer is still
+pinned. On conflict it prints the rows, names the conflict on stderr and
+exits 1. `list --json` returns both `registries` and `conflicts` with exit 0.
+An unreadable policy, follow ledger or signer list stops both listing and
+addition. You can still remove a local entry if the ledger needs repair.
+
+Only `add` initializes the runner by default. `--no-init` skips that step.
+Edits lock the file being changed and recheck its contents before replacing
+it. A missing or invalid receipt stops the shell with exit 100. Inspect
+the store and audit log before retrying. If a local change was published
+but logging failed, the command exits 1 and skips automatic signing.
+On a signing origin check the local change before running
+`safe run private-registry export --sign`.
 
 Rules for the policy fields:
 
