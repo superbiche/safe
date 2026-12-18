@@ -168,6 +168,9 @@ cmp "$work/built.json" "$work/standalone.json"
 if [[ $1 != run-transfer ]]; then exec "$REAL_CORE" "$@"; fi
 printf '%s\n' "$3" >> "$LOG"
 verb=$3 code=0 body=''
+if [[ $verb == private-export ]]; then
+  body='{"schema":"safe-private-registries-export/2","host":"fixture","exported_at":"2026-12-10T00:00:00Z","registries":{}}'
+fi
 case $FAULT in
   silent) exit 0 ;;
   verb)
@@ -180,6 +183,7 @@ case $FAULT in
       *) verb=follow ;;
     esac ;;
   body) body=unexpected ;;
+  extra) body=${body%\}},'"pins":{}}' ;;
   code) code=4 ;;
 esac
 digest=$(printf '%s' "$body" | sha256sum)
@@ -188,8 +192,9 @@ printf '%s\0' run-transfer/1 "$verb" "$code" "$body" "${digest%% *}" end
 [[ $FAULT != late ]] || exit 1
 STUB
   chmod +x "$CORE_EXE"
-  for verb in sign preview follow private-preview private-follow signer-add signer-remove; do
-    for FAULT in silent verb body checksum code late; do
+  for verb in sign private-sign private-export preview follow private-preview private-follow signer-add signer-remove; do
+    for FAULT in silent verb body checksum code late extra; do
+      [[ $FAULT != extra || $verb == private-export ]] || continue
       : > "$LOG"
       rc=0
       (run_host_transfer "$verb" "$work/dir") > "$work/out" 2>"$work/diag" || rc=$?

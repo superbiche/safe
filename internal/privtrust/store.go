@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"time"
+	"unicode/utf8"
 
 	"github.com/superbiche/safe/internal/jsonfile"
 	"github.com/superbiche/safe/internal/strictjson"
@@ -79,15 +81,28 @@ func Export(s Stores, host, exportedAt string) (Statement, error) {
 	if _, err := time.Parse(time.RFC3339, exportedAt); err != nil {
 		return Statement{}, fmt.Errorf("exported_at must be an RFC 3339 instant")
 	}
-	pol, err := LoadPolicy(s.Policy)
+	st := Statement{Schema: StatementSchema, Host: host, ExportedAt: exportedAt,
+		Registries: map[string]Registry{}}
+	if _, err := os.Lstat(s.Policy); os.IsNotExist(err) {
+		return st, nil
+	}
+	// A signed empty map withdraws every registry from this origin. Never
+	// interpret a damaged policy or a dangling link as an intentional reset.
+	raw, err := jsonfile.ReadRegular(s.Policy)
+	if err != nil || !utf8.Valid(raw) || !json.Valid(raw) || strictjson.RejectRepeatedMembers(raw) != nil {
+		return Statement{}, ErrMalformed
+	}
+	var pol Policy
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&pol) != nil || pol.Registries == nil {
+		return Statement{}, ErrMalformed
+	}
+	pol, err = validatePolicy(s.Policy, pol)
 	if err != nil {
 		return Statement{}, err
 	}
-	st := Statement{Schema: StatementSchema, Host: host, ExportedAt: exportedAt,
-		Registries: pol.Registries}
-	for id, r := range st.Registries {
-		st.Registries[id] = r
-	}
+	st.Registries = pol.Registries
 	return st, nil
 }
 

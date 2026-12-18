@@ -395,6 +395,10 @@ func LoadPolicy(file string) (Policy, error) {
 	if !present {
 		return Policy{Schema: PolicySchema, Registries: map[string]Registry{}}, nil
 	}
+	return validatePolicy(file, p)
+}
+
+func validatePolicy(file string, p Policy) (Policy, error) {
 	if p.Schema != PolicySchema {
 		return p, fmt.Errorf("%w: %s: schema must be %s", ErrMalformed, file, PolicySchema)
 	}

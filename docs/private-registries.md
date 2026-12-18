@@ -337,6 +337,12 @@ Private-registry trust uses the same signed channel as the host-allow grants:
 the `~/Sync/state/safe/` directory, the same `follow.signing_key`, the same
 `follow.signers` pins, and the same isolated-keyring verifier.
 
+- **Exporting.** `safe run private-registry export` and `safe-core run private-registry export`
+  print the same v2 JSON for the local policy. An absent policy exports an empty
+  set. An existing file must contain the `safe-private-registries/2` schema and
+  a `registries` object. To publish an intentional withdrawal of every registry,
+  remove the final entry with `safe run private-registry remove <id>`. An empty
+  file, a broken link or a malformed policy stops export before signing.
 - **Publishing.** An origin, meaning a host that already publishes a signed
   export, republishes `private-registries.<host>.json` (schema
   `safe-private-registries-export/2`) and its `.asc` signature with every
@@ -346,6 +352,12 @@ the `~/Sync/state/safe/` directory, the same `follow.signing_key`, the same
   destinations must be absent or regular files. Each rename is atomic,
   signature first, with mode `0600`. If the pair is incomplete, check both
   paths and rerun `safe run private-registry export --sign`.
+  Both entry points accept `--sign [--out <dir>]`. Signing requires an
+  operator terminal and uses `/usr/bin/gpg` with the recorded home's keyring.
+  The runner checks both files before recording `PRIVATE_STATEMENT_PUBLISHED`.
+  If logging fails, the files remain published and the command reports the
+  failure. If the shell cannot confirm the receipt it exits 100 without
+  retrying. Inspect both files before repeating the command.
 - **Following.** `safe run host-allow follow` also follows private statements,
   so the existing follow timer and path units need no change.
   Run `safe run private-registry follow` or `safe-core run private-registry follow`

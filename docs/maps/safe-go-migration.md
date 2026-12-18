@@ -24,6 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- `safe-core run private-registry export` builds the local v2 document. Explicit signing and automatic republication use the same Go signer and directory lock as host exports. Bash still decides when a registry edit triggers republication.
+
 - `safe-core run private-registry follow` restricts verification to private statements. `safe-core run host-allow follow-signer` verifies local primary keys on add and edits the signer list under the configuration lock. The installed runner uses the same Go paths.
 
 - `safe-core run host-allow export --sign` signs with GPG. Native `host-allow follow` verifies pinned public keys, follows host and private-registry statements, and shares the host lock and generation ledger with the public runner. The installed runner now delegates both signed commands to Go. The shell checks the receipt and never retries a lost reply.
@@ -221,8 +223,9 @@ version and ecosystem with a reviewed advisory override.
 The protocols below, through `run-follow-publish`, remain for compatibility
 with older shell runners and their parity tests. The installed host transfer
 commands use `run-transfer` instead. It binds a reply to export, import,
-signing, combined or private-only preview and apply, or signer addition or removal. The private-registry export command still uses
-`run-signed-export publish`.
+signing, combined or private-only preview and apply, or signer addition or removal.
+Private registry exports use distinct `private-export` and `private-sign`
+receipts. Only the unsigned operation returns a document in its receipt.
 
 `safe-core run-host-export` builds the portable v1 document from one
 snapshot per store. It projects pins in file order, selects and sorts
@@ -232,9 +235,9 @@ and an independent jq check of the entire result. That check also builds
 the standalone export. Large documents travel over pipes.
 
 `safe-core run-signed-export prepare` projects the checked host export
-to v2. Bash compares its jq rendering byte for byte with an independent
-projection before signing. Private-registry statements already come from
-`private-trust export`. Bash retains the terminal check, key selection
+to v2. Older shell runners compare its jq rendering byte for byte with an independent
+projection before signing. They obtain private-registry statements from
+`private-trust export` and retain the terminal check, key selection
 and GPG invocation. `run-signed-export publish` binds the filename to the
 statement kind and host, then publishes the original signed bytes through
 `auditfiles.UpdatePair`. The runner checks the receipt and both files.

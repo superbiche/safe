@@ -27,6 +27,7 @@ const runUsage = `usage: safe-core run [--no-init] {host-allow|scripts-allow|blo
        safe-core run [--no-init] host-allow export [--json] [--sign [--out <dir>]]
        safe-core run [--no-init] host-allow import <file> [--dry-run]
        safe-core run [--no-init] host-allow follow [--dry-run] [--from <dir>]
+       safe-core run [--no-init] private-registry export [--sign [--out <dir>]]
        safe-core run [--no-init] private-registry follow [--dry-run] [--from <dir>]
        safe-core run [--no-init] host-allow follow-signer {add|remove} <primary-key-fingerprint>
        safe-core run [--no-init] host-allow review [--json] [--no-audit] [--digest]
@@ -73,7 +74,7 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 	var dir string
 	following := (plan.Action == "host-allow" || plan.Action == "private-registry") && plan.Operation == "follow"
 	signer := plan.Action == "host-allow" && plan.Operation == "follow-signer"
-	exporting := plan.Action == "host-allow" && plan.Operation == "export"
+	exporting := (plan.Action == "host-allow" || plan.Action == "private-registry") && plan.Operation == "export"
 	review := plan.Action == "host-allow" && plan.Operation == "review"
 	var options []string
 	switch {
@@ -160,6 +161,9 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 		return nativeFollow(r, dir, plan.Action == "private-registry", dryRun, terminalFile(stdin) && terminalFile(out), stderr)
 	}
 	if exporting {
+		if plan.Action == "private-registry" {
+			return nativePrivateExport(r, dir, sign, stdin, out, stderr)
+		}
 		if sign {
 			return nativeHostSign(r, dir, stdin, stderr)
 		}
