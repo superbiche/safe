@@ -501,7 +501,10 @@ case_operator_terminal_helpers_match_between_gates() {
     return
   fi
   safe_def="$(sed -n '/^cmd_host_allow_import() {$/,/^}$/p' "$ROOT/bin/safe-run")"
-  if [[ $safe_def != *safe_gate_operator_terminal* || $safe_def == *is_tty* ]]; then
+  local import_core
+  import_core="$(sed -n '/^func nativeHostImport(/,/^}/p' "$ROOT/cmd/safe-core/run_import_local.go")"
+  if [[ $safe_def != *safe_gate_operator_terminal* || $safe_def == *is_tty* ||
+        $import_core != *'if !dryRun && !operatorTerminal(stdin, os.Getenv)'* ]]; then
     fail "$FUNCNAME (host-allow import must require an operator terminal for writes)"
     return
   fi
