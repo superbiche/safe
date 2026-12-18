@@ -53,20 +53,24 @@ score() (
     "${inv[@]}" package score npm "$1" --json </dev/null
 )
 
-set +e
-score brace-expansion@2.1.4 >"$result" 2>"$error"
-rc=$?
-set -e
-if (( rc != 0 )); then
-  # Names only, never the response body: an error payload can carry account
-  # context. An unauthenticated runner is a skip, not a contract failure.
-  if grep -qiE 'token|api key|unauthor|auth' "$result" "$error" 2>/dev/null; then
+probe_score() {
+  local rc=0
+  score "$1" >"$2" 2>"$error" || rc=$?
+  (( rc != 0 )) || return 0
+  # The quota response can mention the account's token too. A skipped
+  # login test would hide a real service failure on a configured host.
+  if grep -qiE '(^|[^0-9])429([^0-9]|$)|too many requests|rate[- ]limit' "$2" "$error"; then
+    printf 'not ok - live Socket score rate-limited (retry later, response withheld)\n' >&2
+    exit 1
+  fi
+  if [[ $2 == "$result" ]] && grep -qiE 'socket login|token|api key|unauthor|auth' "$2" "$error"; then
     printf 'SKIP socket_envelope: socket CLI is not authenticated (run: socket login)\n'
     exit 0
   fi
-  printf 'not ok - live Socket score command failed (exit %s; response withheld)\n' "$rc" >&2
+  printf 'not ok - live Socket score command failed (exit %s, response withheld)\n' "$rc" >&2
   exit 1
-fi
+}
+probe_score brace-expansion@2.1.4 "$result"
 
 if jq -e '
   (.ok == true)
@@ -98,14 +102,7 @@ fi
 # `critical` in category `supplyChainRisk`. If Socket ever renames either, the
 # malice BLOCK stops firing, and this is the assertion that says so.
 alerts="$scratch/alerts.json"
-set +e
-score node-ipc@10.1.1 >"$alerts" 2>"$error"
-rc=$?
-set -e
-if (( rc != 0 )); then
-  printf 'not ok - live Socket alert-witness query failed (exit %s; response withheld)\n' "$rc" >&2
-  exit 1
-fi
+probe_score node-ipc@10.1.1 "$alerts"
 
 if jq -e '
   ((.data.self.alerts | length) > 0)

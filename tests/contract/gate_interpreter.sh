@@ -55,8 +55,8 @@ mutant="$TEST_ROOT/shell-start-ok"; printf 'x() {\n  "$BASH" --norc --noprofile 
 
 # ---- 2. the installer: the interpreter line, and a refusal without a bash ----------------------------------------------------------------------
 if ! command -v jq >/dev/null 2>&1; then printf 'SKIP: jq is unavailable\n'; finish; exit; fi
-# shellcheck source=tests/lib/real-tool.sh
-. "$ROOT/tests/lib/real-tool.sh"
+# shellcheck source=tests/lib/safe-core.sh
+. "$ROOT/tests/lib/safe-core.sh"
 if ! real_tool go >/dev/null 2>&1; then printf 'SKIP: no real Go toolchain: install.sh cannot build safe-core\n'; finish; exit; fi
 
 INST="$TEST_ROOT/inst"; mkdir -p "$INST"
@@ -67,8 +67,8 @@ BASE_PATH="$BIN:$STUBS:/usr/bin:/bin"
 GOPATH_DIR="$(dirname "$(real_tool go)")"
 
 # an installer that finds no bash in /usr/bin or /bin refuses and writes nothing
-NOBASH="$TEST_ROOT/nobash-repo"; mkdir -p "$NOBASH" "$TEST_ROOT/inst-nobash"
-cp -R "$ROOT/." "$NOBASH/" 2>/dev/null || true
+NOBASH="$TEST_ROOT/nobash-repo"; mkdir -p "$TEST_ROOT/inst-nobash"
+safe_test_installer_copy "$ROOT" "$NOBASH" "$TEST_ROOT/inst-nobash" || exit 1
 sed -i 's|for _candidate in /usr/bin/bash /bin/bash; do|for _candidate in /nonexistent/bash; do|' "$NOBASH/install.sh"
 rc=0
 ( cd "$NOBASH" && env -i HOME="$TEST_ROOT/inst-nobash" PATH="$GOPATH_DIR:/usr/bin:/bin" bash install.sh --home-dir "$TEST_ROOT/inst-nobash" --run --audit --wrappers ) >"$TEST_ROOT/nobash.log" 2>&1 || rc=$?
@@ -83,7 +83,6 @@ install_log="$TEST_ROOT/install.log"
 if ! ( cd "$ROOT" && env -i HOME="$INST" PATH="$GOPATH_DIR:/usr/bin:/bin" bash install.sh --home-dir "$INST" --run --audit --wrappers ) >"$install_log" 2>&1; then
   tail -n 20 "$install_log" >&2; fail "install.sh could not be run into the isolated home"; finish; exit 1
 fi
-. "$ROOT/tests/lib/safe-core.sh"
 safe_test_deny_network "$BIN" "$TEST_ROOT/netdeny" || { fail "the installed copies could not be given the refusing curl"; exit 1; }
 RUN_CONFIG="$INST/.config/safe/run"; mkdir -p "$RUN_CONFIG"
 printf '{"packages":{"blockme":{"reason":"harness blocklist"}}}\n' > "$RUN_CONFIG/blocked.json"

@@ -23,8 +23,14 @@ fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 # Resolve before isolation hides the manager and drops the override. Only
 # the executable path crosses the boundary, never the manager environment.
 live_syft="${SYFT_BIN:-$(real_tool syft || true)}"
-if [[ -z "$live_syft" ]] && manager=$(real_tool mise); then
-  live_syft=$("$manager" which syft 2>/dev/null) || live_syft=
+live_go_dir=
+if manager=$(real_tool mise); then
+  if [[ -z "$live_syft" ]]; then live_syft=$("$manager" which syft 2>/dev/null) || live_syft=; fi
+  # The system compiler can be older than go.mod. Use an installed Go
+  # for the discovery helper without downloading another toolchain.
+  if compiler=$("$manager" which go 2>/dev/null) && [[ $compiler == /*/go && -x $compiler ]]; then
+    live_go_dir=${compiler%/*}
+  fi
 fi
 SAFE_TEST_REAL_MANAGER=1
 safe_test_setup_isolation || exit 1
@@ -102,7 +108,8 @@ mk_lock sdist "$fix/deps-cache/uv/sdists-v9/package-lock.json"
 printf 'gitdir: %s/.git/modules/sub\n' "$fix" > "$fix/sub/.git"
 
 source "$ROOT/tests/lib/safe-core.sh"
-safe_core_test_prepare "$ROOT" "$scratch/discovery-core"
+PATH="${live_go_dir:+$live_go_dir:}$PATH" GOTOOLCHAIN=local GOPROXY=off \
+  safe_core_test_prepare "$ROOT" "$scratch/discovery-core"
 layout="$(safe_test_default_layout "$ROOT")"
 mapfile -d '' -t exclude_args < <(
   SAFE_TEST_AUDIT="$layout/safe-audit" FIXTURE="$fix" \
