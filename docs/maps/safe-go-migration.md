@@ -24,6 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- `safe-core run host-allow export` now reads both stores and selects local closure confirmations without Bash. The public runner keeps its independent jq checks and terminal-only signing.
+
 - `safe-core run host-allow add` and `update` handle operator review, sibling audit, registry verification and publication. The shell uses the same writer through `run-change`.
 - `safe-core run host-allow remove` and `safe run host-allow rm` share a Go writer. It serializes revocation with follow, keeps the signed generation and updates the audit log and digest under the same lock.
 

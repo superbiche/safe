@@ -19,12 +19,27 @@ exercise() (
   source "$layout/safe-run" >/dev/null
   if [[ $mode == standalone ]]; then CORE_EXE="$layout/no-core"; fi
   date() { if [[ $1 == -I ]]; then echo 2026-03-01; else command date "$@"; fi; }
+  compare_native() {
+    [[ $mode == built ]] || return 0
+    local v
+    { PATH=/missing "$layout/safe-core" run host-allow export --json >"$work/native" 2>"$work/diag"; read -r v; } <<<caller
+    [[ $v == caller ]]
+    cmp "$work/err" "$work/diag"
+    jq -e '.exported|test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")' "$work/native" >/dev/null
+    jq '.exported="2026-03-01"' "$work/native" | cmp "$1" -
+  }
   refuse() {
     local rc=0
     (cmd_host_allow_export) >"$work/out" 2>"$work/err" || rc=$?
     [[ $rc == 1 && ! -s $work/out && -s $work/err ]] || fail "$mode export refusal ($rc)"
+    if [[ $mode == built && $CORE_EXE == "$layout/safe-core" ]]; then
+      rc=0
+      PATH=/missing "$CORE_EXE" run --no-init host-allow export >"$work/native" 2>"$work/diag" || rc=$?
+      [[ $rc == 1 && ! -s $work/native && -s $work/diag ]] || fail "native export refusal ($rc)"
+    fi
   }
-  cmd_host_allow_export >"$work/out"
+  cmd_host_allow_export >"$work/out" 2>"$work/err"
+  compare_native "$work/out"
   jq -e '.packages=={} and .install_allowances==[] and .closure_allowances==[]' "$work/out" >/dev/null
   [[ ! -e $HOST_ALLOW_FILE && ! -e $INSTALL_KNOWN_FILE && ! -e $CONFIG_FILE ]]
   mkdir -p "$CONFIG_DIR"
@@ -44,6 +59,7 @@ JSON
   cp "$HOST_ALLOW_FILE" "$work/pins"
   { cmd_host_allow_export --json >"$work/$mode.json" 2>"$work/err"; read -r v; } <<<stdin
   [[ $v == stdin ]]
+  compare_native "$work/$mode.json"
   grep -q 'skipped 1 closure confirmation' "$work/err"
   jq -e '
     .schema=="safe-host-allow-export/1" and .exported=="2026-03-01" and
@@ -54,6 +70,7 @@ JSON
     .closure_allowances==[{ecosystem:"npm",name:"dep",version:"1.2.3",advisories:["STUB-2"],wait:true,allowed:"2026-02-01T10:00:00+01:00"}]' "$work/$mode.json" >/dev/null
   echo '{"install":{"project_lane":false}}' >"$CONFIG_FILE"
   cmd_host_allow_export >"$work/out" 2>"$work/err"
+  compare_native "$work/out"
   [[ ! -s $work/err ]]
   jq -e '.closure_allowances==[] and (.install_allowances|length)==3' "$work/out" >/dev/null
   cmp "$INSTALL_KNOWN_FILE" "$work/known"
@@ -73,7 +90,8 @@ JSON
   refuse
   rm "$INSTALL_KNOWN_FILE"
   jq -n '{packages:([range(3000)|{key:("npm:pkg"+tostring),value:{version:"1.2.3",verdict:"GO"}}]|from_entries)}' >"$INSTALL_KNOWN_FILE"
-  cmd_host_allow_export >"$work/$mode.large"
+  cmd_host_allow_export >"$work/$mode.large" 2>"$work/err"
+  compare_native "$work/$mode.large"
   jq -e '(.install_allowances|length)==3000' "$work/$mode.large" >/dev/null
   echo "ok - $mode portable pins, exact installs, selected closures, bad inputs and large exports"
   if [[ $mode == standalone ]]; then exit 0; fi

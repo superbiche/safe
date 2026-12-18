@@ -2172,11 +2172,7 @@ safe_in_bin() {
 
 case_doctor_mise_shim_repair_is_actionable() {
   prepare_case "doctor-mise-shim"
-  # When mise shims are bound to the gate wrapper, doctor must print a runnable
-  # repair — not the old "repoint the shims at the real mise binary" prose, whose
-  # only obvious execution (`mise reshim` with the wrapper still on PATH) just
-  # recreates the drift. The repair strips the gate bin dir from PATH so mise
-  # relinks the shims to the real binary.
+  # Wrapper links are the desired state. Only other symlinks need repair.
   local bindir="${HOME_DIR}/mise-wrap-bin"
   local misedir="${HOME_DIR}/mise-data"
   mkdir -p "${bindir}" "${misedir}/shims"
@@ -2187,28 +2183,27 @@ case_doctor_mise_shim_repair_is_actionable() {
     printf 'exit 0\n'
   } > "${bindir}/mise"
   chmod +x "${bindir}/mise"
-  # A shim symlinked to the wrapper is the bound-drift state doctor reports.
   ln -sf "${bindir}/mise" "${misedir}/shims/node"
   local out
   safe_in_bin "${bindir}"
   out="$(env HOME="${HOME_DIR}" MISE_DATA_DIR="${misedir}" \
     PATH="${bindir}:/usr/bin:/bin" bash "${bindir}/safe" doctor 2>/dev/null)"
-  grep -Fq 'bound to the gate wrapper' <<<"${out}" \
-    || { printf '%s\n' "${out}" >&2; fail "$FUNCNAME (bound shims not detected)"; return; }
-  grep -Fq 'repair: PATH=' <<<"${out}" \
-    || { printf '%s\n' "${out}" >&2; fail "$FUNCNAME (no repair command)"; return; }
-  grep -Fq 'mise reshim' <<<"${out}" \
-    || { printf '%s\n' "${out}" >&2; fail "$FUNCNAME (repair does not run reshim)"; return; }
-  grep -Fq "${bindir}" <<<"${out}" \
-    || { printf '%s\n' "${out}" >&2; fail "$FUNCNAME (repair does not name the bin dir to strip)"; return; }
-  if grep -Fq 'repoint the shims at the real mise binary' <<<"${out}"; then
-    printf '%s\n' "${out}" >&2
-    fail "$FUNCNAME (still emits the old unactionable advice)"
+  if ! grep -Fq '1 bound to the gate wrapper (expected)' <<<"$out" ||
+      grep -Eq 'repair:|mise reshim' <<<"$out"; then
+    fail "$FUNCNAME (healthy shims should stay bound)"
     return
   fi
-  # Shell-safety: the bin root of the record is operator-chosen, so the interpolated bin root
-  # must be shell-escaped (jq @sh). A hostile path must not inject into the
-  # operator-pasted repair command (review F1, MAJOR).
+  ln -sfn /usr/bin/true "$misedir/shims/node"
+  out="$(env HOME="$HOME_DIR" MISE_DATA_DIR="$misedir" \
+    PATH="$bindir:/usr/bin:/bin" bash "$bindir/safe" doctor 2>/dev/null)"
+  local repair='rerun ./install.sh --wrappers from the Safe checkout with your usual installation options.'
+  if ! grep -Fq '1 unbound or broken' <<<"$out" ||
+      ! grep -Fxq "  repair: $repair" <<<"$out" || grep -Fq 'mise reshim' <<<"$out"; then
+    fail "$FUNCNAME (unbound shims need the installer repair)"
+    return
+  fi
+  # The repair must be constant even for an operator-selected bin root
+  # containing shell syntax. Never evaluate text from a diagnostic.
   local evil="${HOME_DIR}/x\"; touch ${HOME_DIR}/PWNED; echo x"
   local evilmise="${HOME_DIR}/evil-mise"
   mkdir -p "${evil}" "${evilmise}/shims"
@@ -2218,20 +2213,13 @@ case_doctor_mise_shim_repair_is_actionable() {
     printf 'exit 0\n'
   } > "${evil}/mise"
   chmod +x "${evil}/mise"
-  ln -sf "${evil}/mise" "${evilmise}/shims/node"
+  ln -sf /usr/bin/true "${evilmise}/shims/node"
   local evil_repair
   safe_in_bin "${evil}"
   evil_repair="$(env HOME="${HOME_DIR}" MISE_DATA_DIR="${evilmise}" \
     PATH="${evil}:/usr/bin:/bin" bash "${evil}/safe" doctor 2>/dev/null \
     | sed -n 's/^  repair: //p')"
-  [[ -n "${evil_repair}" ]] || { fail "$FUNCNAME (no repair line for hostile bin root)"; return; }
-  rm -f "${HOME_DIR}/PWNED"
-  ( eval "${evil_repair}" ) >/dev/null 2>&1 || true
-  if [[ -e "${HOME_DIR}/PWNED" ]]; then
-    printf 'injectable repair: %s\n' "${evil_repair}" >&2
-    fail "$FUNCNAME (repair command is shell-injectable for a hostile bin root)"
-    return
-  fi
+  [[ "$evil_repair" == "$repair" ]] || { fail "$FUNCNAME (bin root changed the repair line)"; return; }
   pass "$FUNCNAME"
 }
 

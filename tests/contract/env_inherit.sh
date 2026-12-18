@@ -73,7 +73,7 @@ if [[ "$RC" == 104 ]] && grep -q 'verdict BLOCK' "$W/err" && untouched; then
   pass "dispatcher: the blocklisted fixture is 104 under a .jq with a syntax error, a .curlrc, a git configuration that starts a program, a Python start-up file, a hostile TMPDIR and the shell's own variables (BASH_COMPAT, GLOBIGNORE, CDPATH, POSIXLY_CORRECT, TMOUT)"
 else fail "dispatcher gate: rc=$RC ran=[$(cat "$RAN")] $(tail -n 3 "$W/err")"; fi
 ignored="$(grep -c '^safe: ignoring ' "$W/err")"
-if [[ "$ignored" == 1 ]] && grep -q '^safe: ignoring .*SAFE_AUDIT_SCAN_MODE' "$W/err" && grep -q 'SAFE_AUDIT_SOCKET_CONSENT' "$W/err" && grep -q 'AUBE_SECURITY_SCANNER' "$W/err" && grep -q 'SSL_CERT_FILE' "$W/err"; then
+if [[ "$ignored" == 1 ]] && grep -q '^safe: ignoring .*SAFE_AUDIT_SCAN_MODE' "$W/err" && grep -q 'SAFE_AUDIT_SOCKET_CONSENT' "$W/err" && grep -q 'AUBE_SECURITY_SCANNER' "$W/err" && grep -q 'calling shell or launcher.*SSL_CERT_FILE export' "$W/err" && ! grep -q 'no-such-bundle' "$W/err"; then
   pass "dispatcher: ONE ignored-variable line names the SAFE_* names purged and the certificate, proxy and scanner names set"
 else fail "dispatcher: ignored-variable line count=$ignored: $(grep '^safe: ignoring' "$W/err" | head -c 400)"; fi
 
@@ -159,6 +159,32 @@ run_env "$L/safe-audit" ioc GHSA-aaaa-bbbb-cccc
 if [[ -z "$(env_of https_proxy)" && -z "$(env_of CURL_CA_BUNDLE)" && "$(grep -c 'is not an http(s) URL\|is not an absolute file' "$W/err")" == 2 ]]; then pass "network: a proxy that is no http(s) URL and a bundle that is no absolute file are ignored, with one line each"
 else fail "bad network configuration: $(head -c 300 "$W/err")"; fi
 printf '%s\n' "$OFF" > "$CFG/run/config.json"
+
+# Doctor must agree with the installer's shim normalization, even with a shadowed wrapper.
+(
+  set -e
+  bin=$(safe_test_layout "$ROOT" "$W/shim-layout" --strict-env --tools-dir "$TOOLS" --roots-under "$W/shim-roots" --operator-home "$RH")
+  shims="$W/mise-data/shims"
+  mkdir -p "$shims"
+  [[ ! -e "$bin/mise" && ! -L "$bin/mise" ]]
+  printf '#!/bin/sh\n# safe-gate-wrapper v1 tool=mise\nexit 1\n' >"$bin/mise"
+  chmod +x "$bin/mise"
+  ln -s "$bin/mise" "$shims/npm"
+  touch "$shims/other"
+  doctor_shims() { env -i HOME="$RH" MISE_DATA_DIR="$W/mise-data" PATH=/usr/bin:/bin "$bin/safe" doctor "$@" >"$W/shim-report"; }
+  doctor_shims
+  grep -Fq 'mise shims: 1 bound to the gate wrapper (expected)' "$W/shim-report"
+  ! grep -Fq 'mise reshim' "$W/shim-report" || exit 1
+  ln -s /usr/bin/true "$shims/go"
+  ln -s missing "$shims/.broken"
+  doctor_shims --json
+  jq -e '.environment.install_wrappers | .mise_shims_bound_to_wrapper == 1 and .mise_shims_unbound == 2' "$W/shim-report" >/dev/null
+  rm "$shims/npm"
+  doctor_shims
+  grep -Fq '0 bound to the gate wrapper, 2 unbound or broken' "$W/shim-report"
+  grep -Fq './install.sh --wrappers' "$W/shim-report"
+)
+if [[ $? == 0 ]]; then pass "doctor keeps gate-bound mise shims and identifies links needing repair"; else fail "mise shim diagnosis"; fi
 
 # --- 8. doctor shows what is set from the list and what safe cannot hold -------------------------------------------------------------------------------------------------------------
 ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" LD_PRELOAD=/nonexistent.so 'BASH_FUNC_probe%%=() { :; }' SAFE_AUDIT_VERBOSE=1 SAFE_AUDIT_SCAN_MODE=deps "$L/safe" doctor --json ) >"$W/out" 2>"$W/err"; RC=$?
