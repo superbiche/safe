@@ -185,12 +185,17 @@ func closures(raw, keys json.RawMessage) ([]closureAllowance, error) {
 		delete(records, key)
 		rows = append(rows, a)
 	}
-	slices.SortFunc(rows, func(a, b closureAllowance) int { return a.compare(b.identity) })
 	return rows, nil
 }
 
 // HostExport builds the unsigned schema from two independent store snapshots.
 func HostExport(day string, host, known, keys []byte) ([]byte, error) {
+	return buildHostExport(day, host, known, func(raw json.RawMessage) ([]closureAllowance, error) {
+		return closures(raw, keys)
+	})
+}
+
+func buildHostExport(day string, host, known []byte, selectClosures func(json.RawMessage) ([]closureAllowance, error)) ([]byte, error) {
 	if _, err := time.Parse(time.DateOnly, day); err != nil {
 		return nil, errInvalid
 	}
@@ -206,9 +211,10 @@ func HostExport(day string, host, known, keys []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := closures(doc["closure_confirmed"], keys)
+	c, err := selectClosures(doc["closure_confirmed"])
 	if err != nil {
 		return nil, err
 	}
+	slices.SortFunc(c, func(a, b closureAllowance) int { return a.compare(b.identity) })
 	return json.Marshal(hostExport{"safe-host-allow-export/1", day, pins, i, c})
 }

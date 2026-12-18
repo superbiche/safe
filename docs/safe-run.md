@@ -405,6 +405,11 @@ confirmations, below). There are no secrets in it. Unsigned `import` applies the
 and ignores the allowances; they gain authority only through a verified
 signed statement.
 
+For an unsigned export with only the binary and its `safe-roots` record,
+run `safe-core run host-allow export [--json]`. It writes the same v1 fields
+without creating stores or reading stdin. It rejects `--sign` and `--out`.
+Use `safe run host-allow export --sign` at an operator terminal to publish.
+
 Export reads each store once. Both allowance lists use the same
 `install-known.json` snapshot, even if another writer replaces the file
 during export. The two stores are read separately. Package pins keep file

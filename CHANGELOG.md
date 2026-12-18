@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `safe-core run host-allow export [--json]` writes the unsigned host document without Bash, jq or GPG. Signing still requires `safe run host-allow export --sign` at an operator terminal.
+- `safe doctor` now treats mise shims linked to the gate wrapper as expected and reports links that need repair. The ignored `SSL_CERT_FILE` warning points to the calling shell or launcher.
+
 - `safe run block` now requires the sibling `safe-core` for edits and uses the same writer as `safe-core run block`. For remote imports, include the URL scheme. Missing local files no longer trigger a download.
 
 - The npm project report uses Grype's local database to keep large downloads outside its time limit. Local scans reclaim stale, incomplete Grype imports. The daily tools scan still updates the database.

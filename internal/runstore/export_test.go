@@ -104,3 +104,31 @@ func TestHostExportFailuresAndScale(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLocalHostExport(t *testing.T) {
+	const record = `{"ecosystem":"npm","source":"implicit-default","name":"@org/dep","version":"1.0","first_allowed":"2024-02-29T23:59:60+24:59","last_used":"2024-02-29","wait":false,"advisories":["A","Z"]}`
+	for _, tc := range []struct {
+		old, new string
+		valid    bool
+	}{
+		{"", "", true}, {`"A","Z"`, "", false}, {`"A","Z"`, `"Z","A"`, false},
+		{`"A","Z"`, `"A","A"`, false}, {`"Z"`, `"MAL-1"`, false},
+		{"implicit-default", "private", false}, {"2024", "2023", false}, {"23:59", "24:00", false},
+		{"60+24", "61+24", false}, {"60+24", "59+25", false}, {"@org/dep", "other", false},
+		{`"wait"`, `"extra":1,"wait"`, false}, {"false", "null", false}, {"false", "true", true},
+	} {
+		raw := strings.Replace(record, tc.old, tc.new, 1)
+		known := []byte(`{"packages":{},"closure_confirmed":{"npm:@org/dep@1.0":` + raw + `,"private\nmarker":null}}`)
+		body, skips, err := LocalHostExport(exportDay, []byte(emptyStore), known, true)
+		if err != nil || skips.Hidden != 1 || (len(skips.Keys) == 0) != tc.valid || strings.Contains(string(body), "private") || strings.Contains(string(body), `"name":"@org/dep"`) != tc.valid {
+			t.Errorf("%+v: %s %+v %v", tc, body, skips, err)
+		}
+	}
+	known := []byte(`{"packages":{},"closure_confirmed":false}`)
+	if body, _, err := LocalHostExport(exportDay, []byte(emptyStore), known, true); err == nil || body != nil {
+		t.Fatal("accepted malformed collection")
+	}
+	if body, _, err := LocalHostExport(exportDay, []byte(emptyStore), known, false); err != nil || !strings.Contains(string(body), `"closure_allowances":[]`) {
+		t.Fatal(err)
+	}
+}

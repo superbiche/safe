@@ -202,6 +202,11 @@ under mise depends on them resolving to safe's mise wrapper: a shims directory
 still bound to the real mise lets a tool reached through it install unaudited.
 The installer re-points those symlinks at the wrapper and reports the counts.
 
+`safe doctor` counts links to the wrapper in `environment.install_wrappers.mise_shims_bound_to_wrapper`
+and other links, including broken ones, in `mise_shims_unbound`. Keep Safe's bin
+directory first on PATH when running `mise reshim`. If links need repair, rerun
+`./install.sh --wrappers` with your usual installation options.
+
 If `node --version` through a shim prints the mise version after a Linux
 mise upgrade, rerun `./install.sh --wrappers` from the updated checkout.
 The new [wrapper and gate library](install-wrappers.md) handle the executable

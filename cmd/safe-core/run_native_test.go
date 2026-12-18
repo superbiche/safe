@@ -37,6 +37,7 @@ func TestNativeListUsage(t *testing.T) {
 	}
 	nativeList(t, 0, "--help")
 	for _, a := range [][]string{
+		{"host-allow", "export", "--sign"}, {"host-allow", "export", "--out", "dir"}, {"host-allow", "export", "extra"},
 		{}, {"--no-init"}, {"host-allow", "add"}, {"host-allow", "rm"}, {"host-allow", "remove", "a", "b"}, {"host-allow", "list", "extra"},
 		{"--runner-name", "bogus", "block"}, {"--runner-name", "npx", "block"},
 		{"private-registry", "list"}, {"scripts-allow", "rm", "one", "two"}, {"block", "import"},

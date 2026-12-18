@@ -187,7 +187,7 @@ safe_deadline_default() {
 # without a word the day the record changes. `HOME` and `XDG_*` get none (a harness isolates with them all day); `safe status` and `safe doctor` say what the roots are.
 SAFE_IGNORED_VARIABLES=()
 safe_ignored_variables_note() {
-  local name hows="" socket=0 roots=0 cache=0 trust=0 comps=0 seed=0 net=0 scanner=0 consent=0 channel=0 weaken=0
+  local name hows="" socket=0 roots=0 cache=0 trust=0 comps=0 seed=0 net=0 cert=0 scanner=0 consent=0 channel=0 weaken=0
   [[ "$SAFE_ENTRY" == 1 ]] || return 0
   # Every SAFE_* name the entry removed (a name that is not on share/env.list changes nothing), then the non-SAFE names that used to be taken and are configuration now.
   # a name on share/env.list is never named as ignored (the scanner adapter inside the delegate takes SAFE_SCANNER_TIMEOUT_MS: it is purged here, given back to the delegate, and listed): the list is the one source
@@ -214,7 +214,8 @@ safe_ignored_variables_note() {
       SAFE_RUN_SEED_DIR) seed=1 ;;
       SAFE_AUDIT_BIN|SAFE_AUDIT_PATH|SAFE_GATE_AUDIT_BIN|SAFE_GATE_LIB|SAFE_CORE_BIN|SAFE_RUN_PATH|SAFE_AGENT_CONTRACT|SAFE_AUDIT_SCANNER_DIR) comps=1 ;;
       SAFE_BIN_DIR|SAFE_CONFIG_DIR|SAFE_DATA_DIR|SAFE_RUN_CONFIG_DIR|SAFE_RUN_DATA_DIR|SAFE_AUDIT_CONFIG_DIR|SAFE_AUDIT_DATA_DIR|SAFE_AUDIT_BIN_DIR|SAFE_ZSH_COMPLETION_DIR|SAFE_ZSHRC|SAFE_AUDIT_AUDIT_LOG|SAFE_AUDIT_HOST_ALLOW_LOG) roots=1 ;;
-      SSL_CERT_FILE|SSL_CERT_DIR|CURL_CA_BUNDLE|NODE_EXTRA_CA_CERTS|HTTPS_PROXY|https_proxy|HTTP_PROXY|http_proxy|ALL_PROXY|all_proxy|NO_PROXY|no_proxy) net=1 ;;
+      SSL_CERT_FILE) net=1; cert=1 ;;
+      SSL_CERT_DIR|CURL_CA_BUNDLE|NODE_EXTRA_CA_CERTS|HTTPS_PROXY|https_proxy|HTTP_PROXY|http_proxy|ALL_PROXY|all_proxy|NO_PROXY|no_proxy) net=1 ;;
       AUBE_SECURITY_SCANNER) scanner=1 ;;
       SOCKET_*) socket=1 ;;
       SAFE_AUDIT_SOCKET_CONSENT) consent=1 ;;
@@ -228,6 +229,7 @@ safe_ignored_variables_note() {
   (( seed )) && hows+="; a store is never seeded from a directory"
   (( comps )) && hows+="; components are the ones beside safe"
   (( net )) && hows+="; a proxy and a certificate bundle are the configuration keys install.network.proxy, install.network.no_proxy and install.network.ca_file"
+  (( cert )) && hows+="; check the calling shell or launcher for an unnecessary SSL_CERT_FILE export"
   (( socket )) && hows+="; the Socket credential is the operator's, never the caller's: the vault mapping read by the credential helper, or socket login under the operator's home"
   (( scanner )) && hows+="; the scanner adapter beside safe is the delegate's scanner when it is installed"
   (( consent )) && hows+="; the Socket consent is the argument --socket-consent, given by the gate after the operator's yes"
@@ -2215,19 +2217,20 @@ doctor_payload_json() {
   done
   local completion_file="$SAFE_ROOT_COMPLETIONS/_safe"
 
-  # mise shims bound to the gate wrapper (a reshim ran while the wrapper sat
-  # first on PATH). The wrapper's argv0-dispatch branch keeps them working,
-  # but each shimmed call pays an extra exec; surface the drift for repair.
+  # Match normalize_mise_shims even when PATH shadows the installed wrapper.
+  # A shim pointing straight to the manager can bypass the gate.
   local mise_data_dir mise_shim_dir
   mise_data_dir="$(safe_caller_val MISE_DATA_DIR)"   # mise's own variable: the delegate's, read only to report where its shims are
   mise_shim_dir="${mise_data_dir:-$SAFE_ROOT_HOME/.local/share/mise}/shims"
-  local mise_shims_bound=0 mise_wrapper="$SAFE_ROOT_BIN/mise" shim shim_real wrapper_real
-  if [[ -d "$mise_shim_dir" ]] && [[ "$(gate_wrapper_state mise)" == "installed" ]]; then
-    wrapper_real="$(readlink -f "$mise_wrapper" 2>/dev/null || true)"
-    for shim in "$mise_shim_dir"/*; do
+  local mise_shims_bound=0 mise_shims_unbound=0 mise_wrapper="$SAFE_ROOT_BIN/mise" shim
+  if [[ -d "$mise_shim_dir" ]] && gate_wrapper_marked "$mise_wrapper" mise; then
+    for shim in "$mise_shim_dir"/* "$mise_shim_dir"/.[!.]* "$mise_shim_dir"/..?*; do
       [[ -L "$shim" ]] || continue
-      shim_real="$(readlink -f "$shim" 2>/dev/null || true)"
-      [[ -n "$shim_real" && "$shim_real" == "$wrapper_real" ]] && mise_shims_bound=$((mise_shims_bound + 1))
+      if [[ "$shim" -ef "$mise_wrapper" ]]; then
+        mise_shims_bound=$((mise_shims_bound + 1))
+      else
+        mise_shims_unbound=$((mise_shims_unbound + 1))
+      fi
     done
   fi
 
@@ -2430,6 +2433,7 @@ doctor_payload_json() {
     --argjson gate_wrappers "$gate_wrappers_json" \
     --argjson gate_wrappers_healthy "$gate_wrappers_healthy" \
     --argjson mise_shims_bound "$mise_shims_bound" \
+    --argjson mise_shims_unbound "$mise_shims_unbound" \
     --argjson runner_links "$runner_links_json" \
     --argjson runner_links_healthy "$runner_links_healthy" \
     --arg gate_bin_root "$SAFE_ROOT_BIN" \
@@ -2519,6 +2523,7 @@ doctor_payload_json() {
           runner_links: $runner_links,
           runner_links_healthy: $runner_links_healthy,
           mise_shims_bound_to_wrapper: $mise_shims_bound,
+          mise_shims_unbound: $mise_shims_unbound,
           bin_root: $gate_bin_root,
           script_present: $wrapper_present,
           completion_present: $completion_present
@@ -2643,14 +2648,14 @@ print_doctor_human() {
           elif .value.state == "unreadable" then "UNCLASSIFIED — resolves to " + (.value.resolved // "?") + "; could not read the wrapper to check its marker"
           else "UNGATED — resolves to " + (.value.resolved // "?") + "; fetch-and-execute with no audit (rerun install.sh)" end)),
     "  pnpx, bun x: gate wrappers, see install_wrappers.gate_wrappers",
-    (if (.environment.install_wrappers.mise_shims_bound_to_wrapper // 0) > 0 then
-      "\nmise shims: " + (.environment.install_wrappers.mise_shims_bound_to_wrapper | tostring)
-      + " bound to the gate wrapper — dispatch still works (argv0 branch) but pays an extra exec per call."
-      + "\n  repair: PATH=\"$(printf %s \"$PATH\" | tr : \"\\n\" | grep -vxF "
-      + ((.environment.install_wrappers.bin_root // "") | @sh)
-      + " | paste -sd:)\" mise reshim"
-      + "\n  (drops the safe bin dir so mise relinks the shims to the real binary; a plain mise reshim would rebind them to the wrapper)"
-    else empty end),
+    (.environment.install_wrappers |
+      if .mise_shims_bound_to_wrapper + .mise_shims_unbound > 0 then
+        "\nmise shims: \(.mise_shims_bound_to_wrapper) bound to the gate wrapper"
+        + (if .mise_shims_unbound > 0 then
+             ", \(.mise_shims_unbound) unbound or broken — tools reached through unbound shims can bypass the gate."
+             + "\n  repair: rerun ./install.sh --wrappers from the Safe checkout with your usual installation options."
+           else " (expected)" end)
+      else empty end),
     "",
     "missing prerequisites:",
     (
