@@ -168,6 +168,7 @@ func ApplyPinnedStatement(stateFile, host, signer string, raw []byte, dryRun boo
 			return err
 		}
 		if pinned != nil && !pinned(signer) {
+			res.Result = "unpinned"
 			return fmt.Errorf("signer no longer pinned")
 		}
 		if old, ok := fs.Origins[host]; ok {

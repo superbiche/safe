@@ -167,6 +167,8 @@ func followPrivate(r roots.Roots, doc []byte, origin, primary string, pinned fun
 	if err != nil || result.Result == "older" || result.Result == "collision" {
 		reason := "invalid or unwritable statement"
 		switch result.Result {
+		case "unpinned":
+			reason = "signer no longer pinned or signer configuration unreadable"
 		case "older":
 			reason = "older statement"
 		case "collision":

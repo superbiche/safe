@@ -76,6 +76,12 @@ func TestNativeFollow(t *testing.T) {
 	if files, err := os.ReadDir(cfg); err != nil || len(files) != 1 {
 		t.Fatal("preview or refusal changed stores", files, err)
 	}
+	var rejected bytes.Buffer
+	privateDoc := []byte(read(dir + "/private-registries.peer.json"))
+	event := followPrivate(r, privateDoc, "peer", fp, func(string) bool { return false }, true, false, &rejected)
+	if event != "failed" || !strings.Contains(rejected.String(), "signer no longer pinned") {
+		t.Fatal(event, rejected.String())
+	}
 	family = "private-registry"
 	follow(0, "would follow private registries", "--dry-run", "--from", dir)
 	if files, err := os.ReadDir(cfg); err != nil || len(files) != 1 {

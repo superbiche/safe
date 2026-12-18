@@ -66,7 +66,7 @@ func TestSignerEdit(t *testing.T) {
 	}
 	peer := strings.Repeat("B", 64)
 	target := home + "/target"
-	initial := `{"n":9007199254740993,"follow":{"auto_export":false,"signers":["` + peer + `","` + fp + `","` + peer + `"]}}`
+	initial := `{"url":"<a&b>","n":9007199254740993,"follow":{"auto_export":false,"signers":["` + peer + `","` + fp + `","` + peer + `"]}}`
 	if err := os.WriteFile(target, []byte(initial), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestSignerEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	edit("remove", fp, 0)
-	if raw := read(); strings.Count(raw, peer) != 2 || strings.Contains(raw, fp) || !strings.Contains(raw, "9007199254740993") || !strings.Contains(raw, `"auto_export": false`) {
+	if raw := read(); strings.Count(raw, peer) != 2 || strings.Contains(raw, fp) || !strings.Contains(raw, "<a&b>") || !strings.Contains(raw, "9007199254740993") || !strings.Contains(raw, `"auto_export": false`) {
 		t.Fatal(raw)
 	}
 	if raw, err := os.ReadFile(target); err != nil || string(raw) != initial {

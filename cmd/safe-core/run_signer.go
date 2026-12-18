@@ -1,7 +1,7 @@
 package main
 
 import (
-	"encoding/json"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -68,11 +68,11 @@ func editSigner(r roots.Roots, action, fp string, stderr io.Writer) int {
 		if err != nil {
 			return err
 		}
-		raw, err := json.MarshalIndent(cfg, "", "  ")
-		if err != nil {
+		var raw bytes.Buffer
+		if err := writeSignerConfig(&raw, cfg); err != nil {
 			return err
 		}
-		return jsonfile.ReplaceSnapshot(file, prior, append(raw, '\n'))
+		return jsonfile.ReplaceSnapshot(file, prior, raw.Bytes())
 	})
 	if errors.Is(err, jsonfile.ErrBusy) {
 		fmt.Fprintln(stderr, runError+"another runner configuration writer is busy; retry the command")
