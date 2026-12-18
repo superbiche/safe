@@ -154,3 +154,39 @@ STUB
 exercise built
 exercise standalone
 cmp "$work/built.json" "$work/standalone.json"
+
+# A lost receipt may follow publication. Neither another attempt nor a
+# second private-registry pass is safe, even if the child exited zero.
+(
+  layout=$(safe_test_layout "$ROOT" "$work/transfers" --roots-under "$work/roots" --strict-env)
+  set -- --no-init --version
+  source "$layout/safe-run" >/dev/null
+  export REAL_CORE=$CORE_EXE LOG="$work/calls" FAULT
+  CORE_EXE="$work/skew-transfer"
+  cat > "$CORE_EXE" <<'STUB'
+#!/usr/bin/env bash
+if [[ $1 != run-transfer ]]; then exec "$REAL_CORE" "$@"; fi
+printf '%s\n' "$3" >> "$LOG"
+verb=$3 code=0 body=''
+case $FAULT in
+  silent) exit 0 ;;
+  verb) if [[ $verb == follow ]]; then verb=preview; else verb=follow; fi ;;
+  body) body=unexpected ;;
+  code) code=4 ;;
+esac
+digest=$(printf '%s' "$body" | sha256sum)
+[[ $FAULT != checksum ]] || digest=broken
+printf '%s\0' run-transfer/1 "$verb" "$code" "$body" "${digest%% *}" end
+[[ $FAULT != late ]] || exit 1
+STUB
+  chmod +x "$CORE_EXE"
+  for verb in sign preview follow; do
+    for FAULT in silent verb body checksum code late; do
+      : > "$LOG"
+      rc=0
+      (run_host_transfer "$verb" "$work/dir") > "$work/out" 2>"$work/diag" || rc=$?
+      [[ $rc == 100 && ! -s $work/out && $(<"$LOG") == "$verb" ]] || fail "$verb $FAULT rc=$rc"
+    done
+  done
+  echo 'ok - broken signing and follow receipts stop without replay'
+)

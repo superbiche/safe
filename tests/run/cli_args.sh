@@ -172,12 +172,21 @@ for mode in built standalone; do
   for sub in review export import follow-signer; do
     invoke 1 no safe-run host-allow "$sub" --bad
   done
+  if [[ -x $CORE_EXE ]]; then
+    run_host_transfer() { printf '%s\0' "$@"; }
+    invoke 0 no safe-run host-allow follow --dry-run --from end
+    expect preview end
+    invoke 0 no safe-run host-allow follow --from --dry-run
+    expect follow --dry-run
+    unset -f run_host_transfer
+  else
   invoke 0 no safe-run host-allow follow --dry-run --from end
   expect host 1 end private 1 end
   host_rc=3 private_rc=4 invoke 3 no safe-run host-allow follow --from --dry-run
   expect host 0 --dry-run private 0 --dry-run
   private_rc=4 invoke 4 no safe-run host-allow follow
   expect host 0 default private 0 default
+  fi
   invoke 0 no safe-run private-registry follow --from old --from $'dir\xff\n'
   expect private 0 $'dir\xff\n'
   invoke 0 no safe-run private-registry ls --json ignored

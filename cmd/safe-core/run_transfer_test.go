@@ -17,7 +17,7 @@ func TestRunTransfer(t *testing.T) {
 	if err := os.WriteFile(file, []byte(`{"schema":"safe-host-allow-export/1","packages":{}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, a := range [][]string{{}, {"init"}, {"init", "add"}, {"skip", "export", "--sign"}, {"init", "import", "--bad"}, {"other", "export"}} {
+	for _, a := range [][]string{{}, {"init"}, {"init", "add"}, {"skip", "export", "--sign"}, {"init", "import", "--bad"}, {"other", "export"}, {"init", "sign"}, {"skip", "preview", ""}, {"skip", "follow", "x", "--dry-run"}} {
 		var out, diag bytes.Buffer
 		if rc := runTransfer(a, nil, &out, &diag); rc != 2 || out.Len() != 0 {
 			t.Fatal(a, rc, out.String())
@@ -27,6 +27,10 @@ func TestRunTransfer(t *testing.T) {
 		args []string
 		code string
 	}{
+		{[]string{"skip", "sign", home + "/unsigned"}, "102"},
+		{[]string{"init", "preview", "--dry-run"}, "0"},
+		{[]string{"skip", "follow", home + "/not here"}, "0"},
+		{[]string{"skip", "follow", file}, "1"},
 		{[]string{"skip", "export"}, "0"}, {[]string{"init", "import", file}, "102"},
 		{[]string{"init", "import", file, "--dry-run"}, "0"}, {[]string{"skip", "import", file + ".missing"}, "1"},
 	} {

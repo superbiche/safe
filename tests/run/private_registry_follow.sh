@@ -42,6 +42,7 @@ export SAFE_AUDIT_DATA_DIR="$tmp/audit" SAFE_RUN_TRUST_OVERRIDE=0 SAFE_RUN_NO_IN
 export SAFE_AUDIT_AUDIT_LOG="$tmp/audit/audit-log.jsonl"
 mkdir -p "$GNUPGHOME" "$SAFE_RUN_CONFIG_DIR" "$tmp/bin"
 chmod 700 "$GNUPGHOME"
+ln -s "$GNUPGHOME" "$HOME/.gnupg" || exit 1
 export PATH="$tmp/bin:$PATH"
 SYNC="$HOME/Sync/state/safe"
 NPM_ORIGIN="https://git.example.test:8443/api/packages/owner/npm"
@@ -79,6 +80,8 @@ gate() { # spec -> rc
 
 # --- origin: rainbow -----------------------------------------------------------
 set_host rainbow
+safe_test_signed_runner "$tmp/signed" "$RUN" "$tmp/bin" || exit 1
+RUN="$tmp/signed"
 signers "$fpr"
 mkdir -p "$SYNC"
 printf '{"packages":{}}\n' > "$SAFE_RUN_CONFIG_DIR/host-allow.json"

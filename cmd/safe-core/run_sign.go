@@ -69,7 +69,7 @@ func signLocalExport(r roots.Roots, dir, host, keyring string, stderr io.Writer)
 	if json.Unmarshal(raw, &counts) != nil {
 		return 1
 	}
-	fmt.Fprintf(stderr, runInfo+"signed statement carries %d install allowance(s) and %d closure confirmation(s)\n", len(counts.Installs), len(counts.Closures))
+	fmt.Fprintf(stderr, runInfo+"signed statement carries %d install allowance(s) (exact versions safe allowed to install here) and %d closure confirmation(s) (a follower's project lane uses each for the advisories or the wait answered, nothing else)\n", len(counts.Installs), len(counts.Closures))
 	sig, err := runprobe.SignHostExport(r, keyring, key, doc.Bytes())
 	if err != nil {
 		fmt.Fprintln(stderr, runError+"could not sign export; check follow.signing_key or the default GPG key and retry at an operator terminal")

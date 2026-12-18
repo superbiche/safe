@@ -17,7 +17,7 @@ type Generation struct {
 	Prior  string
 }
 
-var errLedger = errors.New("invalid follow ledger")
+var errLedger = errors.New("malformed follow-state")
 
 // Match the runner's GNU date conversion. After checking the fixed spelling,
 // GNU date bounds the total offset in minutes, including either sign of 24:00.
@@ -96,7 +96,7 @@ func readGeneration(raw []byte, origin, stamp, digest string) (Generation, marks
 		}
 		prior, err := followEpoch(accepted)
 		if err != nil {
-			return Generation{}, marks{}, err
+			return Generation{}, marks{}, errors.New("malformed timestamp in follow-state")
 		}
 		if host != origin {
 			continue

@@ -179,6 +179,43 @@ safe_test_layout() {
   printf '%s\n' "$dir"
 }
 
+# Give the native runner the same hostname and registry as the shell
+# fixtures. Use a private UTS namespace and mask the absolute curl path
+# before entering the runner. Only fixture knobs reach the stub.
+safe_test_signed_runner() {
+  local dest=$1 runner=$2 tools=$3
+  [[ $dest == "$SAFE_TEST_ROOT"/* && -x $runner && -d $tools ]] || return 1
+  {
+    printf '#!/usr/bin/bash\nset -eu\nrunner=%q\ntools=%q\n' "$runner" "$tools"
+    cat <<'RUN'
+dir=${0%/*}
+stub=$(mktemp "$dir/registry.XXXXXXXX")
+trap 'rm -f -- "$stub"' EXIT
+{
+  echo '#!/usr/bin/bash'
+  for var in TEST_STORE TEST_REGISTRY_OUTAGE TEST_WRONG_PACKAGE TEST_REGISTRY_CONTROL TEST_CONCURRENT_PIN; do
+    printf 'export %s=%q\n' "$var" "${!var-}"
+  done
+  printf 'exec %q "$@"\n' "$tools/curl"
+} > "$stub"
+chmod 700 "$stub"
+/usr/bin/unshare -r -u -m /usr/bin/bash -ec '
+  uid=$1 gid=$2 host=$3 stub=$4
+  shift 4
+  /usr/bin/hostname "$host"
+  /usr/bin/mount --bind "$stub" /usr/bin/curl
+  if [[ ${TEST_FAIL_HOST_STORE:-0} == 1 ]]; then
+    # A bind mount can be read but cannot be replaced by rename.
+    file=$TEST_STORE/host-allow.json
+    /usr/bin/mount --bind "$file" "$file"
+  fi
+  exec /usr/bin/unshare -U --map-user="$uid" --map-group="$gid" "$@"
+' _ "$(id -u)" "$(id -g)" "$("$tools/hostname" -s)" "$stub" "$runner" "$@"
+RUN
+  } > "$dest"
+  chmod +x "$dest"
+}
+
 # Run the existing host update fixtures with the native client's absolute
 # curl path bound to the fixture. Restore the suite uid for the GPG agent.
 # A missing mount must stop the test before any command can reach a registry.

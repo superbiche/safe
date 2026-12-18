@@ -107,7 +107,11 @@ func nativeFollow(r roots.Roots, dir string, preview, interactive bool, stderr i
 				signer = keys.Verify(doc, sig)
 			}
 			if signer == "" || !pinned(signer) {
-				fmt.Fprintf(stderr, runWarning+"WARN %s follow: skipped %q (unsigned, invalid or unpinned signature, or invalid signer config)\n", kind, name)
+				prefix := "WARN follow: "
+				if kind == "private-registry" {
+					prefix = "WARN private-registry follow: "
+				}
+				fmt.Fprintf(stderr, runWarning+prefix+"skipped %q (unsigned, invalid or unpinned signature, or invalid signer config)\n", name)
 				events = append(events, "signature")
 				continue
 			}
@@ -152,7 +156,14 @@ func followPrivate(r roots.Roots, doc []byte, origin, primary string, preview, i
 		fmt.Fprintf(stderr, runWarning+"WARN private-registry follow: skipped %d invalid registries from %q\n", len(result.Warnings), origin)
 	}
 	if err != nil || result.Result == "older" || result.Result == "collision" {
-		fmt.Fprintf(stderr, runWarning+"WARN private-registry follow: rejected %q (invalid, older, colliding or unwritable statement)\n", origin)
+		reason := "invalid or unwritable statement"
+		switch result.Result {
+		case "older":
+			reason = "older statement"
+		case "collision":
+			reason = "different statement at the accepted generation (collision)"
+		}
+		fmt.Fprintf(stderr, runWarning+"WARN private-registry follow: rejected %q (%s)\n", origin, reason)
 		return "failed"
 	}
 	if result.Result == "current" {

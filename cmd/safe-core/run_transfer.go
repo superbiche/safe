@@ -16,6 +16,7 @@ func runTransfer(args []string, stdin io.Reader, out, stderr io.Writer) int {
 		return 2
 	}
 	verb := args[1]
+	argv := append([]string{"host-allow"}, args[1:]...)
 	switch verb {
 	case "export":
 		if len(args) != 2 {
@@ -25,10 +26,23 @@ func runTransfer(args []string, stdin io.Reader, out, stderr io.Writer) int {
 		if len(args) < 3 {
 			return 2
 		}
+	case "sign", "follow", "preview":
+		// Bind the receipt to the operation, including the distinction
+		// between a preview and an apply. A directory is always one value.
+		if len(args) != 3 || args[2] == "" {
+			return 2
+		}
+		if verb == "sign" {
+			argv = []string{"host-allow", "export", "--sign", "--out", args[2]}
+		} else {
+			argv = []string{"host-allow", "follow", "--from", args[2]}
+			if verb == "preview" {
+				argv = append(argv, "--dry-run")
+			}
+		}
 	default:
 		return 2
 	}
-	argv := append([]string{"host-allow"}, args[1:]...)
 	if args[0] == "skip" {
 		argv = append([]string{"--no-init"}, argv...)
 	}

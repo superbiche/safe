@@ -23,6 +23,21 @@ type packages struct {
 }
 
 func decode(raw []byte) (map[string]json.RawMessage, packages, error) {
+	doc, p, err := decodeRows(raw)
+	if err != nil {
+		return nil, packages{}, err
+	}
+	for _, row := range p.rows {
+		if row[0] != '{' {
+			return nil, packages{}, errInvalid
+		}
+	}
+	return doc, p, nil
+}
+
+// Follow reports malformed pins individually and preserves them verbatim
+// when applying a valid sibling. All other writers require object rows.
+func decodeRows(raw []byte) (map[string]json.RawMessage, packages, error) {
 	var p packages
 	doc, err := strictjson.ParseObject(raw)
 	if err != nil || !utf8.Valid(raw) {
@@ -37,7 +52,7 @@ func decode(raw []byte) (map[string]json.RawMessage, packages, error) {
 		t, err := d.Token()
 		key, ok := t.(string)
 		var row json.RawMessage
-		if err != nil || !ok || strings.ContainsRune(key, 0) || d.Decode(&row) != nil || row[0] != '{' {
+		if err != nil || !ok || strings.ContainsRune(key, 0) || d.Decode(&row) != nil {
 			return nil, p, errInvalid
 		}
 		p.order = append(p.order, key)
