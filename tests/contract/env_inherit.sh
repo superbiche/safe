@@ -163,16 +163,15 @@ printf '%s\n' "$OFF" > "$CFG/run/config.json"
 # Doctor must agree with the installer's shim normalization, even with a shadowed wrapper.
 (
   set -e
-  bin=$(safe_test_root "$L" bin)
+  bin=$(safe_test_layout "$ROOT" "$W/shim-layout" --strict-env --tools-dir "$TOOLS" --roots-under "$W/shim-roots" --operator-home "$RH")
   shims="$W/mise-data/shims"
   mkdir -p "$shims"
   [[ ! -e "$bin/mise" && ! -L "$bin/mise" ]]
   printf '#!/bin/sh\n# safe-gate-wrapper v1 tool=mise\nexit 1\n' >"$bin/mise"
-  trap 'rm -f -- "$bin/mise"' EXIT
   chmod +x "$bin/mise"
   ln -s "$bin/mise" "$shims/npm"
   touch "$shims/other"
-  doctor_shims() { env -i HOME="$RH" MISE_DATA_DIR="$W/mise-data" PATH=/usr/bin:/bin "$L/safe" doctor "$@" >"$W/shim-report"; }
+  doctor_shims() { env -i HOME="$RH" MISE_DATA_DIR="$W/mise-data" PATH=/usr/bin:/bin "$bin/safe" doctor "$@" >"$W/shim-report"; }
   doctor_shims
   grep -Fq 'mise shims: 1 bound to the gate wrapper (expected)' "$W/shim-report"
   ! grep -Fq 'mise reshim' "$W/shim-report" || exit 1
