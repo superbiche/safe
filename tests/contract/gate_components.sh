@@ -225,7 +225,9 @@ BIN="$INST/.local/bin"
 STUBS="$TEST_ROOT/stubs"        # the stub npm: the only npm there is
 MARK="$TEST_ROOT/ran"           # what a planted program leaves behind
 mkdir -p "$STUBS" "$MARK"
-printf '#!/usr/bin/env bash\nprintf "REAL npm %%s\\n" "$*" >> %q\nprintf "%%s\\n" "${AUBE_SECURITY_SCANNER:-UNSET}" > %q\nexit 0\n' "$TEST_ROOT/delegated" "$TEST_ROOT/seen-scanner" > "$STUBS/npm"
+# STUB_NESTED_ERR=<file>: the stub then runs a gated command itself, as mise's npm runs `mise reshim` through the mise gate after a global install; the nested gate's stderr
+# and status are kept for the case that asks (the nested call clears the name, so the nested delegate does not nest again)
+printf '#!/usr/bin/env bash\nprintf "REAL npm %%s\\n" "$*" >> %q\nprintf "%%s\\n" "${AUBE_SECURITY_SCANNER:-UNSET}" > %q\nif [[ -n "${STUB_NESTED_ERR:-}" ]]; then STUB_NESTED_ERR= npm --version >/dev/null 2>"$STUB_NESTED_ERR"; printf "%%s\\n" "$?" > "$STUB_NESTED_ERR.rc"; fi\nexit 0\n' "$TEST_ROOT/delegated" "$TEST_ROOT/seen-scanner" > "$STUBS/npm"
 chmod +x "$STUBS/npm"
 # No network in this suite. The auditor of a real installation reaches the registry and the advisory service through curl, and the fixture's name exists
 # on the public registry: without this stub every case below asked both about it. The stub stands before the system curl on the PATH of every gated
@@ -411,6 +413,22 @@ elif [[ "$out" == SKIPPED ]] || { grep -q '"level":"fatal"' <<<"$out" && [[ ! -e
 # a caller's own AUBE_SECURITY_SCANNER does not displace the gate's adapter (ticket 1682, B3): the adapter beside the dispatcher is installed here, so it is the delegate's scanner
 rc="$(gated AUBE_SECURITY_SCANNER=/caller/own.mjs -- npm --version)"
 [[ "$(cat "$TEST_ROOT/seen-scanner")" == "$BIN/safe-scanner.mjs" ]] && pass "a caller's own AUBE_SECURITY_SCANNER is overwritten by the adapter beside the dispatcher" || fail "a caller's own AUBE_SECURITY_SCANNER displaced the adapter: $(cat "$TEST_ROOT/seen-scanner")"
+# a gated command the delegate runs inherits the gate's own injection (mise's npm runs `mise reshim` through the mise gate after `npm install -g`): the nested gate does not
+# name the value it would set itself, while a value the caller set is still named, once, by the gate it was given to
+nested_err="$TEST_ROOT/nested-err"
+rm -f "$nested_err" "$nested_err.rc"
+rc="$(gated STUB_NESTED_ERR="$nested_err" -- npm --version)"
+if [[ "$rc" == 0 && "$(cat "$nested_err.rc" 2>/dev/null)" == 0 && -f "$nested_err" ]] && ! grep -q '^safe: ignoring' "$TEST_ROOT/err" "$nested_err" \
+  && [[ "$(cat "$TEST_ROOT/seen-scanner")" == "$BIN/safe-scanner.mjs" ]]; then
+  pass "nested gate: a gated command the delegate runs inherits the gate's own scanner adapter, is handed it again and prints no ignored-variable line"
+else fail "nested gate under the gate's own injection: exit $rc, nested exit $(cat "$nested_err.rc" 2>/dev/null), outer: $(grep '^safe: ignoring' "$TEST_ROOT/err" | head -c 200), nested: $(head -c 300 "$nested_err" 2>/dev/null)"; fi
+rm -f "$nested_err" "$nested_err.rc"
+rc="$(gated STUB_NESTED_ERR="$nested_err" AUBE_SECURITY_SCANNER=/caller/own.mjs -- npm --version)"
+if [[ "$rc" == 0 && "$(cat "$nested_err.rc" 2>/dev/null)" == 0 && -f "$nested_err" ]] && [[ "$(grep -c '^safe: ignoring AUBE_SECURITY_SCANNER from the environment' "$TEST_ROOT/err")" == 1 ]] \
+  && ! grep -q '^safe: ignoring' "$nested_err"; then
+  pass "caller's own AUBE_SECURITY_SCANNER: the gate it was given to names it once; the nested gate, handed the adapter in its place, names nothing"
+else fail "caller's own AUBE_SECURITY_SCANNER with a nested gate: exit $rc, nested exit $(cat "$nested_err.rc" 2>/dev/null), outer: $(grep -c '^safe: ignoring' "$TEST_ROOT/err") line(s), nested: $(head -c 300 "$nested_err" 2>/dev/null)"; fi
+rm -f "$nested_err" "$nested_err.rc"
 
 # the agent contract: the installed one, whatever a variable or the configuration root holds
 want="$(jq -S . < "$ROOT/docs/contract/agent-contract.json")"
@@ -422,6 +440,17 @@ done
 NOCON="$TEST_ROOT/nocontract"; mkdir -p "$NOCON"; cp "$BIN/safe" "$BIN/safe-gate-lib.sh" "$NOCON/"; cp "$BIN/safe-roots" "$NOCON/safe-roots"; sed -i "s#^bin=.*#bin=$NOCON#" "$NOCON/safe-roots"
 rc=0; ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$BASE_PATH" SAFE_CONFIG_DIR="$TEST_ROOT/plantedconf" SAFE_AGENT_CONTRACT="$TEST_ROOT/plantedconf/agent-contract.json" "$NOCON/safe" explain >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
 if (( rc != 0 )) && grep -q 'agent contract not found' "$TEST_ROOT/err" && ! grep -q 'PLANTED' "$TEST_ROOT/out"; then pass "no contract beside the dispatcher: one in the configuration root or named by a variable is not taken for it (safe explain says it is missing)"; else fail "no contract beside the dispatcher: exit $rc; $(head -c 200 "$TEST_ROOT/out")"; fi
+# the injection is the adapter beside THIS dispatcher, installed: that value earns no line (it is the one the gate sets), the same path where no adapter is installed does
+( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$BASE_PATH" AUBE_SECURITY_SCANNER="$BIN/safe-scanner.mjs" "$BIN/safe" --version >/dev/null 2>"$TEST_ROOT/err" ) || true
+if [[ -f "$BIN/safe-scanner.mjs" ]] && ! grep -q '^safe: ignoring' "$TEST_ROOT/err"; then pass "AUBE_SECURITY_SCANNER naming the adapter beside the dispatcher (the gate's own value) earns no ignored-variable line"
+else fail "the gate's own AUBE_SECURITY_SCANNER value was named: $(grep '^safe: ignoring' "$TEST_ROOT/err" | head -c 300)"; fi
+rc="$(gated AUBE_SECURITY_SCANNER="$BIN/safe-scanner.mjs"$'\n' -- npm --version)"
+if [[ "$rc" == 0 ]] && grep -q '^safe: ignoring AUBE_SECURITY_SCANNER from the environment' "$TEST_ROOT/err"; then
+  pass "a trailing newline makes the scanner value different from the installed path"
+else fail "the scanner warning hid a near match"; fi
+( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$BASE_PATH" AUBE_SECURITY_SCANNER="$NOCON/safe-scanner.mjs" "$NOCON/safe" --version >/dev/null 2>"$TEST_ROOT/err" ) || true
+if [[ ! -e "$NOCON/safe-scanner.mjs" ]] && grep -q '^safe: ignoring AUBE_SECURITY_SCANNER from the environment' "$TEST_ROOT/err"; then pass "AUBE_SECURITY_SCANNER naming the adapter's place beside a dispatcher that has no adapter is still named"
+else fail "the adapter's path with no adapter installed was not named: $(head -c 300 "$TEST_ROOT/err")"; fi
 [[ -f "$BIN/safe-agent-contract.json" && ! -e "$INST/.config/safe/agent-contract.json" && ! -e "$INST/.config/safe/scanner.mjs" ]] && pass "install: the contract and the adapter are beside the dispatcher and none is left under the configuration root" || fail "install: layout of the contract and the adapter"
 
 # the user's bin directory is shared: files of another program with the short names are neither overwritten by the install nor removed by the uninstall

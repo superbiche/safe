@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A nested gate such as `mise reshim` no longer warns about `AUBE_SECURITY_SCANNER` when it names the scanner adapter installed beside that dispatcher. Other paths and missing adapters still trigger the warning.
+
 - `safe-core run host-allow import <file> [--dry-run]` now previews and imports verified npm and PyPI pins without Bash or jq. Applying changes requires an operator terminal. Manual imports ignore follower allowances.
 
 - `safe-core run host-allow export [--json]` writes the unsigned host document without Bash, jq or GPG.
