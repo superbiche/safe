@@ -25,6 +25,7 @@ const runUsage = `usage: safe-core run [--no-init] {host-allow|scripts-allow|blo
        safe-core run [--no-init] host-allow update <pkg>@<version>
        safe-core run [--no-init] host-allow {remove|rm} <pkg>
        safe-core run [--no-init] host-allow export [--json]
+       safe-core run [--no-init] host-allow import <file> [--dry-run]
        safe-core run [--no-init] host-allow review [--json] [--no-audit] [--digest]
        safe-core run [--no-init] audit [--blocked] [--since <duration>]
        safe-core run [--no-init] status`
@@ -64,12 +65,32 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 	change := grantOperation(plan.Action, plan.Operation)
 	var file string
 	writeBlock := plan.Action == "block" && (plan.Operation == "block-add" || plan.Operation == "block-remove" || plan.Operation == "block-import")
+	manual := plan.Action == "host-allow" && plan.Operation == "import"
+	var dryRun bool
 	unsigned := plan.Action == "host-allow" && plan.Operation == "export"
 	review := plan.Action == "host-allow" && plan.Operation == "review"
 	var options []string
 	switch {
 	case plan.Action == "audit" || plan.Action == "status":
 		// Audit reports syntax errors after startup. Status ignores its tail.
+	case manual:
+		options = args[plan.Prefix+2:]
+		roles, ok := runcli.TrustOptions("host-allow:import", options)
+		if !ok {
+			return usage()
+		}
+		for i, role := range roles {
+			if role == "file" {
+				if options[i] == "" {
+					return usage()
+				}
+				file = options[i]
+			} else if role == "--dry-run" {
+				dryRun = true
+			} else {
+				return usage()
+			}
+		}
 	case unsigned:
 		for _, word := range args[plan.Prefix+2:] {
 			if word != "--json" {
@@ -108,6 +129,9 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 100
+	}
+	if manual {
+		return nativeHostImport(r, file, dryRun, plan.Prefix == 1, stdin, out, stderr)
 	}
 	if unsigned {
 		return nativeHostExport(r.Config+"/run", out, stderr)

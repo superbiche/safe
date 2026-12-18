@@ -59,3 +59,36 @@ func TestHostImportInvalid(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewHostImport(t *testing.T) {
+	const override = `{"advisories":["STUB:1"],"accepted":"2024-02-29"}`
+	row := importRow("pkg", []byte(`{"version":"1","ecosystem":"bun","sha":"sha-ok","block_override":`+override+`}`), false)
+	for _, tc := range []struct {
+		pin, conflict string
+		present       bool
+	}{
+		{`{"version":"1","ecosystem":"py"}`, "ecosystem", false},
+		{`{"version":"2"}`, "version", false},
+		{`{"version":"1","block_override":{"accepted":"2024-02-29","advisories":["STUB:1"]}}`, "", true},
+		{`{"version":"1","ecosystem":"npm"}`, "", false},
+	} {
+		raw := []byte(`{"packages":{"pkg":` + tc.pin + `}}`)
+		review, err := ReviewHostImport(raw, row)
+		if err != nil || review.Registry != "npm" || review.Conflict != tc.conflict || review.Present != tc.present {
+			t.Fatal(tc, review, err)
+		}
+		if _, err := review.Apply(raw, "sha-other", "2026-03-01"); err == nil {
+			t.Fatal("accepted mismatched hash")
+		}
+		if _, err := review.Apply(raw, "sha-ok", "2026-03-01"); (err == nil) != (tc.conflict == "" && !tc.present) {
+			t.Fatal(tc, err)
+		}
+		if tc.conflict == "" && !tc.present {
+			for _, changed := range []string{`{"packages":{}}`, `{"packages":{"pkg":{"version":"1","sha":"new"}}}`} {
+				if _, err := review.Apply([]byte(changed), "sha-ok", "2026-03-01"); err != ErrImportConflict {
+					t.Fatal(changed, err)
+				}
+			}
+		}
+	}
+}

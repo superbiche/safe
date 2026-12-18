@@ -202,9 +202,15 @@ Bash fetches the version document for import and follow after a public
 policy check. Go rechecks policy and validates the raw document before
 returning the identity and digest. A missing helper leaves the pin unverified.
 
-`safe-core run-host-allow` prepares manual imports using the ordered
+`safe-core run host-allow import <file> [--dry-run]` runs independently
+of Bash. It checks the operator terminal for writes, snapshots the input,
+checks private policy before using the registry and rechecks policy and
+the reviewed pin under the host lock. It logs each committed pin, skips
+conflicts and leaves the follow ledger untouched. Preview creates no stores.
+
+For the shell runner, `safe-core run-host-allow` prepares manual imports using the ordered
 package store in `internal/runstore`. It still accepts add, update and
-removal proposals from older runners. Bash owns manual import review,
+removal proposals from older runners. Bash still coordinates its own manual import review,
 the shared host lock, independent verification of the edit, publication
 and audit events. Manual imports
 bind absence explicitly and allow replacement only for a matching
@@ -492,7 +498,7 @@ Future (the Destination above):
 
 - The remaining order of migration for the gate library and dispatcher.
   Each step keeps the existing CLI and the Bash suites that exercise it.
-- The remaining runner prompts, including manual host-allow import.
+- The remaining runner prompts and the shell orchestration of manual host-allow import.
 - Go package layout conventions as lanes multiply — mostly settled at
   1.80.0 (one `internal/` package per concern: lockdiff, verdict,
   projectlane, toolscan, nodetree, laneredact, privtrust, roots,

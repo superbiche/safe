@@ -169,3 +169,48 @@ EVENTS
 exercise_writes built
 exercise_writes standalone
 cmp "$work/built.result" "$work/standalone.result"
+
+# A cold native preview must work without the shell. Bind the only registry
+# client inside a private mount namespace before running any public lookup.
+native_preview() (
+  local layout
+  layout=$(safe_test_layout "$ROOT" "$work/native" --strict-env --roots-under "$work/native-roots")
+  cat >"$work/curl" <<'STUB'
+#!/usr/bin/bash
+case ${!#} in
+  https://registry.npmjs.org/pkg/1.0.0) echo '{"name":"pkg","version":"1.0.0","dist":{"integrity":"sha-ok"}}' ;;
+  https://pypi.org/pypi/Py_Name/1!2.0/json) echo '{"info":{"name":"py-name","version":"1!2.0"},"urls":[{"digests":{"sha256":"abc"}}]}' ;;
+  *) exit 1 ;;
+esac
+STUB
+  chmod +x "$work/curl"
+  cat >"$work/import" <<'JSON'
+{"schema":"safe-host-allow-export/2","packages":{"pkg":{"version":"1.0.0","sha":"sha-ok"},"Py_Name":{"version":"1!2.0","ecosystem":"py"}}}
+JSON
+  /usr/bin/unshare -r -m /usr/bin/bash -ec '
+    /usr/bin/mount --bind "$1/curl" /usr/bin/curl
+    /usr/bin/mkfifo "$1/fifo"
+    printf "%s\\0" "$(<"$1/import")" >"$1/nul"
+    for input in "$1/fifo" "$1/nul" "$1/import"; do
+      rc=0
+      PATH=/missing "$2/safe-core" run host-allow import "$input" >"$1/out" 2>"$1/err" || rc=$?
+      [[ ! -s $1/out && -s $1/err ]]
+      if [[ $input == "$1/import" ]]; then [[ $rc == 102 ]]; else [[ $rc == 1 ]]; fi
+    done
+    PATH=/missing "$2/safe-core" run host-allow import --dry-run "$1/import" >"$1/out" 2>"$1/err"
+    read -r word
+    [[ $word == caller ]]
+  ' _ "$work" "$layout" <<<caller
+  [[ ! -s $work/out && ! -e $(safe_test_root "$layout" config)/run && ! -e $(safe_test_root "$layout" data)/run ]]
+  grep -Fq 'would-add Py_Name@1!2.0 [py]' "$work/err"
+  grep -Fq 'would-add pkg@1.0.0 [npm]' "$work/err"
+  grep -Fq '2 to add, 0 skipped' "$work/err"
+  echo 'ok - native import verifies both registries without seeding stores or reading stdin'
+)
+if [[ -x /usr/bin/curl && -x /usr/bin/mount ]] && /usr/bin/unshare -r -m /usr/bin/true 2>/dev/null; then
+  native_preview
+elif [[ ${SAFE_TEST_STRICT:-0} == 1 ]]; then
+  fail 'native registry preview needs a mount namespace to mask curl'
+else
+  echo 'skip - cannot mask system curl for native preview'
+fi

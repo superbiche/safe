@@ -92,6 +92,9 @@ func PrepareHost(raw []byte, name string, grant *HostGrant, reviewed []byte) (Ed
 	return prepareHost(raw, name, grant, reviewed, hostEdit)
 }
 
+// ErrImportConflict means an otherwise valid store no longer matches the reviewed pin.
+var ErrImportConflict = errors.New("host pin changed during import")
+
 // PrepareHostImport requires an explicit pre-lookup observation. JSON null
 // means the key was absent. Only a reviewed override may replace an existing
 // pin, and only on the same version and canonical ecosystem.
@@ -157,8 +160,11 @@ func prepareHost(raw []byte, name string, grant *HostGrant, reviewed []byte, op 
 				return Edit{}, errInvalid
 			}
 		case hostImport:
-			if !importVersion.MatchString(grant.Version) || !importMatches(p.rows[name], reviewed, grant) {
+			if !importVersion.MatchString(grant.Version) {
 				return Edit{}, errInvalid
+			}
+			if !importMatches(p.rows[name], reviewed, grant) {
+				return Edit{}, ErrImportConflict
 			}
 		default:
 			if reviewed != nil && (len(grant.Override) != 0 || !samePin(p.rows[name], reviewed)) {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe-core run host-allow import <file> [--dry-run]` now previews and imports verified npm and PyPI pins without Bash or jq. Applying changes requires an operator terminal. Manual imports ignore follower allowances.
+
 - `safe-core run host-allow export [--json]` writes the unsigned host document without Bash, jq or GPG. Signing still requires `safe run host-allow export --sign` at an operator terminal.
 - `safe doctor` now treats mise shims linked to the gate wrapper as expected and reports links that need repair. The ignored `SSL_CERT_FILE` warning points to the calling shell or launcher.
 

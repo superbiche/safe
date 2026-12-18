@@ -460,7 +460,13 @@ the sibling `safe-run` to sign. A standalone binary can add, update or revoke
 without that sibling. On a signing origin, install the matching runner and run
 `safe run host-allow export --sign` if automatic publication failed.
 
-`import` is *"review this set and apply"*, never *"trust another machine"*:
+Run `safe-core run host-allow import <file> [--dry-run]` for the same manual
+import with the static binary, its `safe-roots` record and `/usr/bin/curl`.
+Both v1 and v2 exports supply package pins only. Import does not verify a
+signature, advance the follow ledger or sign a new export. With `--no-init`
+before `host-allow`, applying pins requires an existing host store.
+
+Each manual import applies these checks.
 
 - Applying an import requires terminal stdin and excludes recognized agent
   sessions (exit 102). Capturing stdout is fine. The runner initializes no
