@@ -42,6 +42,10 @@ func runChange(args []string, stdin io.Reader, out, stderr io.Writer) int {
 		if (verb != "add" && verb != "remove" && verb != "import") || len(rest) != 1 || rest[0] == "" {
 			return 2
 		}
+	} else if family == "private-registry" {
+		if !privateEdit(verb) || len(rest) < 2 || (rest[0] != "skip" && rest[0] != "init") || rest[1] == "" || (verb != "add" && len(rest) != 2) {
+			return 2
+		}
 	} else if !grantOperation(family, verb) {
 		return 2
 	} else if family != "one-shot-project" && (len(rest) == 0 || rest[0] == "" || (verb == "remove" && len(rest) != 1)) {
@@ -55,6 +59,8 @@ func runChange(args []string, stdin io.Reader, out, stderr io.Writer) int {
 	var rc int
 	if family == "block" {
 		rc = nativeBlock(r.Config+"/run/blocked.json", verb, rest[0], stderr)
+	} else if family == "private-registry" {
+		rc = changePrivate(r, verb, rest[1:], rest[0] == "init", stdin, stderr)
 	} else if family == "host-allow" && verb != "remove" {
 		rc = changeHost(r, verb, rest, stdin, stderr, args[2] == "interactive", time.Duration(seconds)*time.Second)
 	} else if family == "host-allow" {

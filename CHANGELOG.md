@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe run private-registry` now shares `add`, `remove`, `forget-origin` and `list` with `safe-core run`. Registry edits reject agent sessions and allow an operator to capture output. Listing and adding refuse unreadable trust data so a missing conflict check cannot pass silently.
+
 - `safe run private-registry export` and `safe-core run private-registry export` now share one Go implementation for plain JSON, operator signing and automatic republication. A damaged local policy stops export instead of publishing an empty registry set that could withdraw trust on other machines.
 
 - `safe run private-registry follow` and `host-allow follow-signer add|remove` now run in Go and are also available through `safe-core run`. Private follow checks the signer again after acquiring the ledger lock. A signer removed while it waited can no longer publish a new generation.

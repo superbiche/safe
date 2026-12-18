@@ -508,6 +508,16 @@ case_operator_terminal_helpers_match_between_gates() {
     fail "$FUNCNAME (host-allow import must require an operator terminal for writes)"
     return
   fi
+  local private_change
+  safe_def="$(sed -n '/^cmd_private_registry_change() {$/,/^}$/p' "$ROOT/bin/safe-run")"
+  private_change="$(sed -n '/^func changePrivate(/,/^}/p' "$ROOT/cmd/safe-core/run_private.go")"
+  if [[ $safe_def != *'require_operator_tty "add $id ..." "" private-registry'* ||
+        $safe_def != *'require_operator_tty "$verb $id" "" private-registry'* ||
+        $safe_def != *'run_grant_change private-registry'* ||
+        $private_change != *'if !operatorTerminal(stdin, os.Getenv)'* ]]; then
+    fail "$FUNCNAME (private registry edits must require an operator terminal in both runners)"
+    return
+  fi
   local private_export
   safe_def="$(sed -n '/^cmd_private_registry_export() ($/,/^)$/p' "$ROOT/bin/safe-run")"
   private_export="$(sed -n '/^func nativePrivateExport(/,/^}/p' "$ROOT/cmd/safe-core/run_private_export.go")"

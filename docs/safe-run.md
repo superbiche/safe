@@ -951,11 +951,13 @@ recorded, so they never reach an export.
 
 ## Private registries
 
-`safe run private-registry` manages operator trust for owner-controlled
-private registries (trusted origins): `add|remove|list` for the registry
-policy, and `export --sign`, `follow`, `forget-origin` for fleet propagation. Every change
-needs an operator terminal and the roots record's trust store. An origin republishes
-`private-registries.<host>.json` with each change, and `safe run host-allow
+`safe run private-registry` and `safe-core run private-registry` share the
+Go implementation. `list [--json]` reads effective trust without creating
+stores. `add` and `remove` edit local policy. `forget-origin` removes one
+followed statement from the ledger. All three edits require an operator
+terminal even when called directly, and allow captured output.
+An origin republishes `private-registries.<host>.json` after confirmed
+local changes when automatic export is enabled. `safe run host-allow
 follow` follows those statements too: a newer statement replaces the origin's
 previous one, so removals propagate. `host-allow add|update` of a private
 name is refused: its origin is trusted already, and the public registry's

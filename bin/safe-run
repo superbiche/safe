@@ -2389,8 +2389,7 @@ cmd_run_trust() {
       return "$private_follow_rc" ;;
     host-allow:follow-signer) cmd_host_allow_follow_signer "$@" ;;
     host-allow:list) cmd_host_allow_list ;;
-    private-registry:add) cmd_private_registry_add "$@" ;;
-    private-registry:remove) cmd_private_registry_remove "$@" ;;
+    private-registry:add|private-registry:remove|private-registry:forget-origin) cmd_private_registry_change "$op" "$@" ;;
     private-registry:list) cmd_private_registry_list 0 ;;
     private-registry:list-json) cmd_private_registry_list 1 ;;
     private-registry:export) cmd_private_registry_export "$@" ;;
@@ -2403,7 +2402,6 @@ cmd_run_trust() {
       else
         cmd_private_registry_follow "$@"
       fi ;;
-    private-registry:forget-origin) cmd_private_registry_forget_origin "$@" ;;
     scripts-allow:add) cmd_scripts_allow_add "$@" ;;
     scripts-allow:remove) cmd_scripts_allow_remove "$@" ;;
     scripts-allow:list) cmd_scripts_allow_list ;;
@@ -4331,41 +4329,13 @@ private_core_path() {
   printf '%s' "$bin"
 }
 
-# private_core <subcommand> [flags...] against the guard-selected trust root.
-private_core() {
-  local sub="$1"
-  shift
-  "$(private_core_path)" private-trust "$sub" \
-    --policy "$(trust_store_file private-registries.json)" \
-    --follow-state "$(trust_store_file private-follow-state.json)" \
-    --config "$(trust_store_file config.json)" "$@"
-}
-
-require_operator_tty_private() {
-  local action="$1"
-  is_tty && return 0
-  err "BLOCKED: private-registry $action requires an interactive operator terminal"
-  err "  ask the operator to run: safe run private-registry $action"
-  err "  agent contract: safe explain"
-  exit 102
-}
-
-private_eco_canonical() {
-  case "$1" in
-    npm|bun) printf 'npm' ;;
-    go|golang) printf 'go' ;;
-    py|python|pip|pypi|uv|pipx) printf 'python' ;;
-    *) return 1 ;;
-  esac
-}
-
 # A host is an origin when it already publishes a signed export.
 private_registry_auto_export() {
   local host dir="$SAFE_ROOT_HOME/Sync/state/safe"
   auto_export_enabled || return 0
   host=$(hostname -s 2>/dev/null) || return 0
   [[ -f "$dir/host-allow.$host.json" || -f "$dir/private-registries.$host.json" ]] || return 0
-  if ! is_tty; then
+  if ! safe_gate_operator_terminal; then
     warn "private-registry trust changed, but the signed statement was not refreshed (no operator terminal); followers keep the previous one until you run: safe run private-registry export --sign"
     return 0
   fi
@@ -4376,57 +4346,28 @@ private_registry_auto_export() {
   return 0
 }
 
-cmd_private_registry_add() {
-  local id="${1:-}"
-  [[ -n "$id" && "$id" != -* ]] || trust_usage private-registry:add
-  shift
-  require_operator_tty_private "add $id ..."
-  local ecosystem="" origin="" owner=""
-  local -a ns_args=()
-  bind_trust_options private-registry:add "$@"
-  ecosystem=$(private_eco_canonical "$ecosystem") || die "--ecosystem must be npm, go or python"
-  [[ -n "$origin" ]] || die "--origin is required"
-  (( ${#ns_args[@]} > 0 )) || die "--namespace is required"
-  [[ "$SAFE_RUN_NO_INIT" == "1" ]] || ensure_dirs
-  local out
-  out=$(private_core registry-add --id "$id" --ecosystem "$ecosystem" --origin "$origin" "${ns_args[@]}" \
-    --owner "$owner" \
-    --added "$(date -I)" 2>&1) || die "${out#safe-core: private-trust registry-add: }"
-  audit_log "private-registry" "$id" "TRUST" "$(context_label)" "PRIVATE_REGISTRY_ADDED" \
-    "ecosystem=$ecosystem origin=$(jq -r '.origin' <<<"$out") namespace=$(jq -r '.namespace | join(",")' <<<"$out")"
-  info "added private registry $id: $(jq -r '"\(.ecosystem) \(.origin) namespace \(.namespace | join(", "))"' <<<"$out")"
-  info "installs of that namespace fetched from this origin are now trusted without public audit, and any other source for it is blocked; package-manager credentials stay in the manager's own config (npm .npmrc, go GOAUTH/netrc, pip netrc)"
-  private_registry_auto_export
-}
-
-cmd_private_registry_remove() {
-  local id="${1:-}"
-  [[ -n "$id" ]] || trust_usage private-registry:remove
-  require_operator_tty_private "remove $id"
-  local out
-  out=$(private_core registry-remove --id "$id" 2>&1) || die "${out#safe-core: private-trust registry-remove: }"
-  audit_log "private-registry" "$id" "TRUST" "$(context_label)" "PRIVATE_REGISTRY_REMOVED"
-  info "removed private registry $id"
-  private_registry_auto_export
+cmd_private_registry_change() {
+  local verb=$1 id=$2 startup=init
+  shift 2
+  # The dispatcher checked the leading id. Preserve the operator boundary
+  # before options, initialization, store reads or automatic republication.
+  if [[ $verb == add ]]; then
+    require_operator_tty "add $id ..." "" private-registry
+    local ecosystem="" origin="" owner=""
+    local -a ns_args=()
+    bind_trust_options private-registry:add "$@"
+  else
+    require_operator_tty "$verb $id" "" private-registry
+    set --  # Legacy remove and forget-origin use the first operand only.
+  fi
+  [[ $SAFE_RUN_NO_INIT != 1 ]] || startup=skip
+  run_grant_change private-registry "$verb" "$startup" "$id" "$@" || return $?
+  if [[ $verb != forget-origin ]]; then private_registry_auto_export; fi
 }
 
 cmd_private_registry_list() {
-  local json=$1
-  local out
-  out=$(private_core list 2>&1) || die "${out#safe-core: private-trust list: }"
-  if (( json )); then
-    printf '%s\n' "$out"
-    return 0
-  fi
-  if [[ "$(jq '.registries | length' <<<"$out")" == "0" ]]; then
-    info "no private registries"
-  else
-    jq -r '.registries[] | "\(.source.kind)\(if .source.host then " (" + .source.host + ")" else "" end)\t\(.id)\t\(.ecosystem)\t\(.origin)\t\(.namespace | join(","))"' <<<"$out"
-  fi
-  if [[ "$(jq '.conflicts | length' <<<"$out")" != "0" ]]; then
-    jq -r '.conflicts[] | "CONFLICT: " + .' <<<"$out" >&2
-    return 1
-  fi
+  if (( $1 )); then run_native_report private-json
+  else run_native_report private-registry; fi
 }
 
 cmd_private_registry_export() (
@@ -4501,24 +4442,13 @@ cmd_private_registry_follow() (
   follow_summary private-registry "${#files[@]}" events
 )
 
-cmd_private_registry_forget_origin() {
-  local host="${1:-}"
-  [[ -n "$host" ]] || trust_usage private-registry:forget-origin
-  require_operator_tty_private "forget-origin $host"
-  local out
-  out=$("$(private_core_path)" private-trust forget-origin \
-    --follow-state "$(trust_store_file private-follow-state.json)" --host "$host" 2>&1) || die "${out#safe-core: private-trust forget-origin: }"
-  audit_log "private-registry" "follow:$host" "TRUST" "$(context_label)" "PRIVATE_ORIGIN_FORGOTTEN"
-  info "forgot the private-registry statement followed from $host (a still-present signed file is accepted again on the next follow unless its signer is removed)"
-}
-
 require_operator_tty() {
   # Trust escalations are operator-only: agents may suggest the command
   # verbatim but must not be able to execute it from a non-interactive shell.
   local action="$1" spec="$2" family=${3:-host-allow}
   safe_gate_operator_terminal && return 0
   err "BLOCKED: $family $action requires an interactive operator terminal"
-  err "  ask the operator to run: safe run $family $action $spec"
+  err "  ask the operator to run: safe run $family $action${spec:+ $spec}"
   err "  agent contract: safe explain"
   exit 102
 }
@@ -4813,6 +4743,7 @@ run_native_report() {
     scripts-allow) printf -v header '%-40s %-12s %s\n' PACKAGE ADDED SCRIPTS ;;
     block) printf -v header '%-40s %s\n' PACKAGE ADDED ;;
     one-shot-project) printf -v header '%-60s %-26s %s\n' PROJECT ADDED STATE ;;
+    private-registry|private-json) header='' ;;
     status) header="safe run $SAFE_RUN_VERSION"$'\n' ;;
     review) if (( json_mode )); then header='{'$'\n'; else header='ENTRY '; fi ;;
     *) run_dispatch_unusable ;;
@@ -4826,6 +4757,17 @@ run_native_report() {
   rc=${frame[2]}
   [[ $rc =~ ^(0|1|2|3|100|130)$ ]] || run_dispatch_unusable
   case "$kind:$rc" in
+    private-registry:0|private-registry:1)
+      if [[ -z ${frame[3]} ]]; then
+        [[ ( $rc == 0 && ${frame[4]} == $'\033[36msafe run:\033[0m no private registries\n' ) ||
+           ( $rc == 1 && -n ${frame[4]} ) ]] || run_dispatch_unusable
+      else
+        [[ ( ${frame[3]} == local$'\t'* || ${frame[3]} == 'followed ('* ) &&
+           ( ( $rc == 0 && -z ${frame[4]} ) || ( $rc == 1 && ${frame[4]} == 'CONFLICT: '* ) ) ]] || run_dispatch_unusable
+      fi ;;
+    private-json:0)
+      jq -se 'length == 1 and (.[0] | keys == ["conflicts","registries"] and
+        (.registries|type=="array") and (.conflicts|type=="array"))' <<<"${frame[3]}" >/dev/null 2>&1 || run_dispatch_unusable ;;
     *:0) [[ -n ${frame[3]} ]] || run_dispatch_unusable ;;
     review:130) [[ -z ${frame[3]} ]] || run_dispatch_unusable ;;
     *:1|*:100|block:2|one-shot-project:3)

@@ -27,6 +27,10 @@ const runUsage = `usage: safe-core run [--no-init] {host-allow|scripts-allow|blo
        safe-core run [--no-init] host-allow export [--json] [--sign [--out <dir>]]
        safe-core run [--no-init] host-allow import <file> [--dry-run]
        safe-core run [--no-init] host-allow follow [--dry-run] [--from <dir>]
+       safe-core run [--no-init] private-registry [list|ls] [--json]
+       safe-core run [--no-init] private-registry add <id> --ecosystem <name> --origin <url> --namespace <ns> [--namespace <ns>...] [--owner <name>]
+       safe-core run [--no-init] private-registry {remove|rm} <id>
+       safe-core run [--no-init] private-registry forget-origin <host>
        safe-core run [--no-init] private-registry export [--sign [--out <dir>]]
        safe-core run [--no-init] private-registry follow [--dry-run] [--from <dir>]
        safe-core run [--no-init] host-allow follow-signer {add|remove} <primary-key-fingerprint>
@@ -42,7 +46,7 @@ func projectList(r roots.Roots) (string, error) {
 
 // A diagnostic can contain a decoded JSON key. Keep it on one line and
 // inside one field of the shell's NUL-delimited reply.
-func projectListError(err error) string {
+func reportError(err error) string {
 	return strings.NewReplacer("\x00", "\\u0000", "\n", "\\n", "\r", "\\r").Replace(err.Error())
 }
 
@@ -97,6 +101,18 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 			} else {
 				return usage()
 			}
+		}
+	case plan.Action == "private-registry" && privateEdit(plan.Operation):
+		if plan.Operation != "add" && len(args) != plan.Prefix+3 {
+			return usage()
+		}
+	case plan.Action == "private-registry" && plan.Operation == "list-json":
+		if len(args) != plan.Prefix+3 {
+			return usage()
+		}
+	case plan.Action == "private-registry" && plan.Operation == "list":
+		if len(args) > plan.Prefix+2 {
+			return usage()
 		}
 	case signer:
 		// Dispatch checked the action and the exact operand count.
@@ -169,6 +185,16 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 		}
 		return nativeHostExport(r.Config+"/run", out, stderr)
 	}
+	if plan.Action == "private-registry" {
+		if !privateEdit(plan.Operation) {
+			return listPrivate(r, plan.Operation == "list-json", out, stderr)
+		}
+		rc := changePrivate(r, plan.Operation, args[plan.Prefix+2:], plan.Startup != "skip", stdin, stderr)
+		if rc == 0 && plan.Operation != "forget-origin" {
+			refreshPrivateExport(r, stderr, func() int { return nativePrivateExport(r, "", true, stdin, out, stderr) })
+		}
+		return rc
+	}
 	if review {
 		return nativeReview(r, options, out, stderr, timeout)
 	}
@@ -222,7 +248,7 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 	case "one-shot-project":
 		body, err = projectList(r)
 		if err != nil {
-			fmt.Fprintln(stderr, "safe-core: one-shot-store: the store cannot be trusted:", projectListError(err))
+			fmt.Fprintln(stderr, "safe-core: one-shot-store: the store cannot be trusted:", reportError(err))
 			fmt.Fprintln(stderr, runError+untrustedProjects)
 			return 3
 		}

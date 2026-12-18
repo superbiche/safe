@@ -24,6 +24,7 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- `safe-core run private-registry` lists effective trust, edits local policy and forgets individual followed origins. The shell checks the operator terminal and the Go writer checks again. It waits for the edit receipt before requesting automatic signing.
 - `safe-core run private-registry export` builds the local v2 document. Explicit signing and automatic republication use the same Go signer and directory lock as host exports. Bash still decides when a registry edit triggers republication.
 
 - `safe-core run private-registry follow` restricts verification to private statements. `safe-core run host-allow follow-signer` verifies local primary keys on add and edits the signer list under the configuration lock. The installed runner uses the same Go paths.

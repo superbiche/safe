@@ -119,8 +119,9 @@ Unreadable private policy or malformed signer settings stop the lookup.
 `private-registries.json` and `private-follow-state.json` hold the
 operator-managed trust for owner-controlled private registries (trusted
 origins): the local registry policy and the statements followed from fleet
-origins. They are trust stores (the roots record's store only,
-operator-TTY writes through `safe run private-registry`); see
+origins. Both `safe run private-registry` and `safe-core run private-registry`
+use the recorded roots. Local edits and forgetting an origin require an
+operator terminal. Signed follow checks the pinned signer. See
 [private registries](private-registries.md).
 
 `blocked.json` stores package names or patterns that should never run.

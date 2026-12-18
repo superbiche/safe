@@ -46,7 +46,8 @@ func TestNativeListUsage(t *testing.T) {
 		{"private-registry", "export", "--json"}, {"private-registry", "export", "--sign", "other"},
 		{"private-registry", "follow", "--from"}, {"private-registry", "follow", "--sign"}, {"private-registry", "follow", "other"},
 		{"host-allow", "follow-signer", "add"}, {"host-allow", "follow-signer", "rm", "key"}, {"host-allow", "follow-signer", "remove", "key", "extra"},
-		{"private-registry", "list"}, {"scripts-allow", "rm", "one", "two"}, {"block", "import"},
+		{"private-registry", "list", "extra"}, {"private-registry", "list", "--json", "extra"},
+		{"private-registry", "add"}, {"private-registry", "add", "--bad"}, {"private-registry", "rm"}, {"private-registry", "remove", "id", "x"}, {"private-registry", "forget-origin", "peer", "x"}, {"scripts-allow", "rm", "one", "two"}, {"block", "import"},
 		{"--", "block"}, {"foo@1"},
 	} {
 		nativeList(t, 2, a...)

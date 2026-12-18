@@ -453,6 +453,10 @@ func LoadFollowState(file string) (FollowState, error) {
 	if !present || s.Origins == nil {
 		return FollowState{Origins: map[string]FollowedOrigin{}}, nil
 	}
+	return validateOrigins(file, s)
+}
+
+func validateOrigins(file string, s FollowState) (FollowState, error) {
 	for host, o := range s.Origins {
 		if !ValidHost(host) || o.Accepted == "" || o.Signer == "" {
 			return s, fmt.Errorf("%w: %s: origin %q record incomplete", ErrMalformed, file, host)
