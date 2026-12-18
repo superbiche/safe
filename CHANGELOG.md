@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe run host-allow import` and unsigned `export` now use the same Go implementation as `safe-core run`. If a reply is incomplete, inspect the local store before retrying.
+
 - `safe-core run host-allow import <file> [--dry-run]` now previews and imports verified npm and PyPI pins without Bash or jq. Applying changes requires an operator terminal. Manual imports ignore follower allowances.
 
 - `safe-core run host-allow export [--json]` writes the unsigned host document without Bash, jq or GPG. Signing still requires `safe run host-allow export --sign` at an operator terminal.

@@ -24,7 +24,7 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
-- `safe-core run host-allow export` now reads both stores and selects local closure confirmations without Bash. The public runner keeps its independent jq checks and terminal-only signing.
+- `safe-core run host-allow export` now reads both stores and selects local closure confirmations without Bash. The public runner uses the Go implementation for unsigned export and manual import. It validates the receipt and export checksum before returning.
 
 - `safe-core run host-allow add` and `update` handle operator review, sibling audit, registry verification and publication. The shell uses the same writer through `run-change`.
 - `safe-core run host-allow remove` and `safe run host-allow rm` share a Go writer. It serializes revocation with follow, keeps the signed generation and updates the audit log and digest under the same lock.
@@ -208,9 +208,9 @@ checks private policy before using the registry and rechecks policy and
 the reviewed pin under the host lock. It logs each committed pin, skips
 conflicts and leaves the follow ledger untouched. Preview creates no stores.
 
-For the shell runner, `safe-core run-host-allow` prepares manual imports using the ordered
+For older shell runners, `safe-core run-host-allow` prepares manual imports using the ordered
 package store in `internal/runstore`. It still accepts add, update and
-removal proposals from older runners. Bash still coordinates its own manual import review,
+removal proposals from older runners. The fallback for unbuilt checkouts retains Bash review,
 the shared host lock, independent verification of the edit, publication
 and audit events. Manual imports
 bind absence explicitly and allow replacement only for a matching
@@ -233,7 +233,7 @@ statement kind and host, then publishes the original signed bytes through
 The standalone host export uses jq and takes the same directory lock
 around the two renames.
 
-`safe-core run-host-import` reads one manual export snapshot and prepares
+The older `safe-core run-host-import` protocol reads one manual export snapshot and prepares
 ordered rows for both preview and apply. Bash verifies every row with jq
 before the first registry lookup. The same jq implementation prepares
 standalone imports. Bash checks the operator terminal and local pin,
@@ -498,7 +498,7 @@ Future (the Destination above):
 
 - The remaining order of migration for the gate library and dispatcher.
   Each step keeps the existing CLI and the Bash suites that exercise it.
-- The remaining runner prompts and the shell orchestration of manual host-allow import.
+- The remaining runner prompts and the recovery path for unbuilt checkouts.
 - Go package layout conventions as lanes multiply — mostly settled at
   1.80.0 (one `internal/` package per concern: lockdiff, verdict,
   projectlane, toolscan, nodetree, laneredact, privtrust, roots,

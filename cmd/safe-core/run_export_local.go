@@ -43,7 +43,7 @@ func nativeHostExport(dir string, out, stderr io.Writer) int {
 	}
 	body, skips, err := runstore.LocalHostExport(time.Now().Format(time.DateOnly), host, known, exportLaneEnabled(dir+"/config.json"))
 	if err != nil {
-		fmt.Fprintln(stderr, runError+"cannot build host-allow export; check host-allow.json and install-known.json")
+		fmt.Fprintln(stderr, runError+"cannot build host-allow export; check for malformed host-allow.json or install-known.json")
 		return 1
 	}
 	const warn = "\033[33msafe run:\033[0m WARN export: "

@@ -405,6 +405,11 @@ confirmations, below). There are no secrets in it. Unsigned `import` applies the
 and ignores the allowances; they gain authority only through a verified
 signed statement.
 
+The installed runner delegates unsigned exports and manual imports to
+`safe-core`. It verifies the complete reply before printing an export or
+reporting success. It never retries an unconfirmed import. A checkout
+without a built core retains its Bash implementation.
+
 For an unsigned export with only the binary and its `safe-roots` record,
 run `safe-core run host-allow export [--json]`. It writes the same v1 fields
 without creating stores or reading stdin. It rejects `--sign` and `--out`.

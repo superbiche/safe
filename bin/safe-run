@@ -2738,11 +2738,44 @@ registry_verified_integrity() {
   printf '%s' "${reply[4]}"
 }
 
+# An incomplete response can mean a committed edit. Never fall back or replay it.
+run_host_transfer() {
+  local verb=$1 startup=init rc digest
+  local -a frame=()
+  [[ $SAFE_RUN_NO_INIT != 1 ]] || startup=skip
+  mapfile -d '' -t frame < <(
+    rc=0
+    "$CORE_EXE" run-transfer "$startup" "$@" || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  if [[ ${#frame[@]} == 7 && ${frame[0]} == run-transfer/1 && ${frame[1]} == "$verb" &&
+        ${frame[5]} == end && ${frame[6]} == rc=0 ]]; then
+    digest=$(set -o pipefail; printf '%s' "${frame[3]}" | sha256sum) || run_dispatch_unusable
+    [[ ${digest%% *} == "${frame[4]}" ]] || run_dispatch_unusable
+    case "$verb:${frame[2]}" in
+      export:0)
+        jq -se 'length == 1 and (.[0] | .schema=="safe-host-allow-export/1" and
+          (.packages|type=="object") and (.install_allowances|type=="array") and
+          (.closure_allowances|type=="array"))' <<<"${frame[3]}" >/dev/null 2>&1 || run_dispatch_unusable
+        printf '%s' "${frame[3]}"
+        return ;;
+      export:1|import:0|import:1|import:102)
+        [[ -z ${frame[3]} ]] && return "${frame[2]}" ;;
+    esac
+  fi
+  err "BLOCKED — host-allow $verb unconfirmed; inspect the local store and rerun install.sh before retrying"
+  exit 100
+}
+
 cmd_host_allow_export() {
   # Accept the documented --json spelling; a JSON document is the only form,
   # since its purpose is to be re-read by `import`. `list` is the human view.
   local sign=0 out_dir="$SAFE_ROOT_HOME/Sync/state/safe" out_set=0
   bind_trust_options host-allow:export "$@"
+  if (( !sign )) && [[ -x $CORE_EXE ]]; then
+    run_host_transfer export
+    return
+  fi
   if (( sign )); then
     require_operator_tty "export --sign" ""
     require_cmd gpg
@@ -2984,8 +3017,17 @@ prepare_host_import() {
 
 cmd_host_allow_import() {
   local file="" dry_run=0
-  local -a rows=()
   bind_trust_options host-allow:import "$@"
+  if [[ -x $CORE_EXE ]]; then
+    run_host_transfer import "$@"
+    return
+  fi
+  standalone_host_import "$file" "$dry_run"
+}
+
+standalone_host_import() {
+  local file=$1 dry_run=$2
+  local -a rows=()
   prepare_host_import rows "$file"
 
   # A real apply writes trust entries: operator-TTY only, gated BEFORE any
