@@ -508,6 +508,15 @@ case_operator_terminal_helpers_match_between_gates() {
     fail "$FUNCNAME (host-allow import must require an operator terminal for writes)"
     return
   fi
+  local signer_core
+  safe_def="$(sed -n '/^cmd_host_allow_follow_signer() ($/,/^)$/p' "$ROOT/bin/safe-run")"
+  signer_core="$(sed -n '/^func nativeSigner(/,/^}/p' "$ROOT/cmd/safe-core/run_signer.go")"
+  if [[ $safe_def != *'require_operator_tty "follow-signer $action"'* ||
+        $safe_def != *'run_host_transfer "signer-$action"'* ||
+        $signer_core != *'if !operatorTerminal(stdin, os.Getenv)'* ]]; then
+    fail "$FUNCNAME (signer changes must require an operator terminal in both runners)"
+    return
+  fi
   # the core's writer of the standing decision (cmd/safe-core/one_shot.go) checks the same predicate itself: its marker list is the
   # shells' list, name for name, so a fifth marker cannot be added to one and not the other
   local shell_markers core_markers

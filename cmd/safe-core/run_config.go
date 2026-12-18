@@ -9,6 +9,13 @@ import (
 	"github.com/superbiche/safe/internal/runconfig"
 )
 
+func writeSignerConfig(w io.Writer, cfg runconfig.Config) error {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	return enc.Encode(cfg)
+}
+
 // Settings and limits have separate replies. Never emit a partial reading
 // or copy an unrelated part of the config into a diagnostic.
 func runConfig(args []string, in io.Reader, out io.Writer) int {
@@ -51,10 +58,7 @@ func runConfig(args []string, in io.Reader, out io.Writer) int {
 			return 1
 		}
 		err = writeReportFile(filepath.Join(args[1], "candidate"), func(w io.Writer) error {
-			enc := json.NewEncoder(w)
-			enc.SetEscapeHTML(false)
-			enc.SetIndent("", "  ")
-			return enc.Encode(next)
+			return writeSignerConfig(w, next)
 		})
 		if err != nil {
 			return 3

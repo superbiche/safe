@@ -348,6 +348,10 @@ the `~/Sync/state/safe/` directory, the same `follow.signing_key`, the same
   paths and rerun `safe run private-registry export --sign`.
 - **Following.** `safe run host-allow follow` also follows private statements,
   so the existing follow timer and path units need no change.
+  Run `safe run private-registry follow` or `safe-core run private-registry follow`
+  to process only private statements. Both support `--from <dir>` and `--dry-run`.
+  The verifier checks the primary against the initial signer list and the
+  current configuration, including after it acquires the private ledger lock.
   - Each verified statement **replaces** that origin's previous one in the
     local follow ledger. Unlike the host-allow union, an origin's removals
     therefore propagate.

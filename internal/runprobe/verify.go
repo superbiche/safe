@@ -84,3 +84,24 @@ func (k *Keyring) Verify(doc, signature []byte) string {
 	}
 	return primary
 }
+
+// LocalPrimary admits the same exported primary as the verifier. A
+// subkey lookup supplies a hint only and never selects a signer to pin.
+func LocalPrimary(r roots.Roots, fp string) (hint string, verified bool) {
+	if !gpgstatus.ValidFingerprint(fp) {
+		return "", false
+	}
+	k, err := NewKeyring(r, []string{fp})
+	if err != nil {
+		return "", false
+	}
+	defer k.Close()
+	if slices.Contains(k.loaded, fp) {
+		return "", true
+	}
+	listing, err := k.gpg(nil, true, "--with-colons", "--list-keys", fp)
+	if err != nil {
+		return "", false
+	}
+	return gpgstatus.SubkeyPrimary(string(listing), fp), false
+}

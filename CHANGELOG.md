@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe run private-registry follow` and `host-allow follow-signer add|remove` now run in Go and are also available through `safe-core run`. Private follow checks the signer again after acquiring the ledger lock. A signer removed while it waited can no longer publish a new generation.
+
 - `safe run host-allow export --sign` and `safe run host-allow follow` now use Go for signing and verification. A lost reply stops the command without repeating a write. Follow preserves concurrent revocations on replay and reports a malformed local pin without blocking valid siblings.
 
 - A nested gate such as `mise reshim` no longer warns about `AUBE_SECURITY_SCANNER` when it names the scanner adapter installed beside that dispatcher. Other paths and missing adapters still trigger the warning.

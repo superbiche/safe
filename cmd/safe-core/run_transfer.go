@@ -26,7 +26,12 @@ func runTransfer(args []string, stdin io.Reader, out, stderr io.Writer) int {
 		if len(args) < 3 {
 			return 2
 		}
-	case "sign", "follow", "preview":
+	case "signer-add", "signer-remove":
+		if len(args) != 3 {
+			return 2
+		}
+		argv = []string{"host-allow", "follow-signer", verb[len("signer-"):], args[2]}
+	case "sign", "follow", "preview", "private-follow", "private-preview":
 		// Bind the receipt to the operation, including the distinction
 		// between a preview and an apply. A directory is always one value.
 		if len(args) != 3 || args[2] == "" {
@@ -35,8 +40,12 @@ func runTransfer(args []string, stdin io.Reader, out, stderr io.Writer) int {
 		if verb == "sign" {
 			argv = []string{"host-allow", "export", "--sign", "--out", args[2]}
 		} else {
-			argv = []string{"host-allow", "follow", "--from", args[2]}
-			if verb == "preview" {
+			family := "host-allow"
+			if verb == "private-follow" || verb == "private-preview" {
+				family = "private-registry"
+			}
+			argv = []string{family, "follow", "--from", args[2]}
+			if verb == "preview" || verb == "private-preview" {
 				argv = append(argv, "--dry-run")
 			}
 		}

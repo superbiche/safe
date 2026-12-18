@@ -2394,7 +2394,15 @@ cmd_run_trust() {
     private-registry:list) cmd_private_registry_list 0 ;;
     private-registry:list-json) cmd_private_registry_list 1 ;;
     private-registry:export) cmd_private_registry_export "$@" ;;
-    private-registry:follow) cmd_private_registry_follow "$@" ;;
+    private-registry:follow)
+      if [[ -x $CORE_EXE ]]; then
+        local from="$SAFE_ROOT_HOME/Sync/state/safe" dry_run=0
+        bind_trust_options private-registry:follow "$@"
+        if (( dry_run )); then run_host_transfer private-preview "$from"
+        else run_host_transfer private-follow "$from"; fi
+      else
+        cmd_private_registry_follow "$@"
+      fi ;;
     private-registry:forget-origin) cmd_private_registry_forget_origin "$@" ;;
     scripts-allow:add) cmd_scripts_allow_add "$@" ;;
     scripts-allow:remove) cmd_scripts_allow_remove "$@" ;;
@@ -2767,11 +2775,15 @@ run_host_transfer() {
           (.closure_allowances|type=="array"))' <<<"${frame[3]}" >/dev/null 2>&1 || run_dispatch_unusable
         printf '%s' "${frame[3]}"
         return ;;
-      export:1|import:0|import:1|import:102|sign:0|sign:1|sign:102|follow:0|follow:1|preview:0|preview:1)
+      export:1|import:0|import:1|import:102|sign:0|sign:1|sign:102|follow:0|follow:1|preview:0|preview:1|\
+      private-follow:0|private-follow:1|private-preview:0|private-preview:1|\
+      signer-add:0|signer-add:1|signer-add:102|signer-remove:0|signer-remove:1|signer-remove:102)
         [[ -z ${frame[3]} ]] && return "${frame[2]}" ;;
     esac
   fi
-  err "BLOCKED — host-allow $verb unconfirmed; inspect the local store and rerun install.sh before retrying"
+  local family=host-allow
+  if [[ $verb == private-* ]]; then family=private-registry; verb=${verb#private-}; fi
+  err "BLOCKED — $family $verb unconfirmed; inspect the local store and rerun install.sh before retrying"
   exit 100
 }
 
@@ -3353,6 +3365,10 @@ cmd_host_allow_follow_signer() (
   local action="$1" fingerprint="${2^^}" staging prior
   follow_fingerprint_valid "$fingerprint" || die "use the full primary-key fingerprint (40 or 64 hexadecimal characters)"
   require_operator_tty "follow-signer $action" "$fingerprint"
+  if [[ -x $CORE_EXE ]]; then
+    run_host_transfer "signer-$action" "$fingerprint"
+    return
+  fi
   if [[ "$action" == "add" ]]; then
     follow_pinned_signers prior || die "malformed follow config; repair $CONFIG_FILE at an operator terminal"
     staging=$(safe_scratch_ensure; mktemp -d) || die "cannot stage signer verification"

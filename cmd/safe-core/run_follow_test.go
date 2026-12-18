@@ -50,11 +50,12 @@ func TestNativeFollow(t *testing.T) {
 		}
 		return string(data)
 	}
+	family := "host-allow"
 	follow := func(want int, expect string, flags ...string) {
 		t.Helper()
 		var out, diag bytes.Buffer
 		in := strings.NewReader("caller")
-		rc := run(append([]string{"run", "host-allow", "follow"}, flags...), in, &out, &diag)
+		rc := run(append([]string{"run", family, "follow"}, flags...), in, &out, &diag)
 		if rc != want || out.Len() != 0 || in.Len() != 6 || !strings.Contains(diag.String(), expect) {
 			t.Fatalf("rc=%d out=%q diag=%q", rc, out.String(), diag.String())
 		}
@@ -75,7 +76,26 @@ func TestNativeFollow(t *testing.T) {
 	if files, err := os.ReadDir(cfg); err != nil || len(files) != 1 {
 		t.Fatal("preview or refusal changed stores", files, err)
 	}
+	var rejected bytes.Buffer
+	privateDoc := []byte(read(dir + "/private-registries.peer.json"))
+	event := followPrivate(r, privateDoc, "peer", fp, func(string) bool { return false }, true, false, &rejected)
+	if event != "failed" || !strings.Contains(rejected.String(), "signer no longer pinned") {
+		t.Fatal(event, rejected.String())
+	}
+	family = "private-registry"
+	follow(0, "would follow private registries", "--dry-run", "--from", dir)
+	if files, err := os.ReadDir(cfg); err != nil || len(files) != 1 {
+		t.Fatal("private preview wrote files", files)
+	}
 	follow(0, "followed private registries")
+	for _, name := range []string{"host-allow.json", "host-allow.json.lock", "follow-state.json"} {
+		if _, err := os.Stat(cfg + "/" + name); !os.IsNotExist(err) {
+			t.Fatal("private follow touched " + name)
+		}
+	}
+	follow(0, "already at the current generation")
+	family = "host-allow"
+	follow(0, "already at the current generation")
 	state, private := cfg+"/follow-state.json", cfg+"/private-follow-state.json"
 	a, b := read(state), read(private)
 	if !strings.Contains(a, "npm:tool@1.0.0") || !strings.Contains(a, fp) || !strings.Contains(b, "@corp/*") || !strings.Contains(b, fp) {

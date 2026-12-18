@@ -549,6 +549,8 @@ Revoked or expired primary keys cannot be pinned. The two signer-management
 operations and signed export refuse non-TTY callers
 with exit 102. There is no `--yes` or `-y` override.
 
+The installed runner and `safe-core run host-allow follow-signer` use the same
+Go writer. Removal works even if the public key has left the local keyring.
 Both signer commands uppercase fingerprints. Adding sorts and deduplicates
 the list. Removing deletes every match and keeps the order and repetitions
 of other fingerprints. A missing list or a null list starts empty. Repair a
@@ -562,22 +564,25 @@ as `link` and `unlink` do. The runner checks the snapshot again before
 replacing the file atomically with mode `0600`. A symlink to a regular file
 is replaced at the link path. Its target stays untouched. First publication
 refuses to overwrite a file created in the meantime. A malformed configuration
-or a conflicting change exits 1. An inconsistent `safe-core` reply exits 100
-before publication.
+or a conflicting change exits 1. If the installed runner cannot confirm
+the reply it exits 100 without retrying. The write may have completed.
+Inspect `follow.signers` before repeating the command.
 
 Run `safe-core run host-allow follow [--dry-run] [--from <dir>]` to verify and
 apply both host and private-registry statements without Bash or jq. It uses
 `/usr/bin/gpg`, the public keys in the recorded home and a temporary verification
 keyring. It reads each document into memory and verifies those same bytes.
 The initial signer list bounds the entire run. The native reader checks that
-the signer is still pinned after verification and again under the host lock.
+the signer is still pinned after verification and again under the relevant ledger or host lock.
 It fetches registry documents before locking, then checks the observed pin and
 private-registry policy before writing. A concurrent change can leave a pin
 unapplied. Run the same command again to retry missing entries. Replaying a
 generation never restores a pin already applied and then removed locally.
 The installed `safe run host-allow follow` uses this same engine. One call
 handles both families, including when a host statement fails verification.
-The separate `private-registry follow` command keeps its shell driver.
+Use `safe run private-registry follow` or `safe-core run private-registry follow`
+with the same options to process only private statements. Both skip host pins,
+host ledgers and public registry lookups. A preview takes no ledger lock.
 
 `follow` reads `host-allow.*.json` in `~/Sync/state/safe/` (or `--from`),
 ignoring its own short-hostname file. GPG receives the document on stdin
@@ -591,9 +596,9 @@ bookkeeping: they may concern unrelated subkeys and do not invalidate a good
 signature. A healthy primary can therefore sign while an unrelated subkey has
 expired; an expired signing subkey still cannot authorize a grant.
 
-Host follow reads GPG status records in Go. The shell paths for signer
-management, private registries and release follow check `safe-core gpg-status`
-against awk on the same bytes. A standalone checkout uses awk directly.
+Both follow commands and signer management read GPG records in Go.
+Release follow checks `safe-core gpg-status` against awk on the same bytes.
+A standalone checkout without a core uses awk directly.
 Each exported key must
 have one primary with its own full fingerprint before any subkey. A subkey
 lookup in `follow-signer add` only supplies a hint. Verification requires
