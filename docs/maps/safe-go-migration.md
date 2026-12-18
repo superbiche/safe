@@ -24,6 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- `safe-core run host-allow export --sign` signs with GPG. Native `host-allow follow` verifies pinned public keys, follows host and private-registry statements, and shares the host lock and generation ledger with the public runner. Bash still coordinates the public signed commands.
+
 - `safe-core run host-allow export` now reads both stores and selects local closure confirmations without Bash. The public runner uses the Go implementation for unsigned export and manual import. It validates the receipt and export checksum before returning.
 
 - `safe-core run host-allow add` and `update` handle operator review, sibling audit, registry verification and publication. The shell uses the same writer through `run-change`.
@@ -132,7 +134,7 @@ Standalone checkouts use that jq edit directly.
 signature records for `follow` and `release`. The latter also rejects
 key-level expiry and revocation. Both entry points check the fingerprint
 or empty result with the same awk parser, which also runs standalone.
-Bash owns the GPG invocation, successful exit check, keyring and pin
+In the public command, Bash owns the GPG invocation, successful exit check, keyring and pin
 membership. The subkey lookup is diagnostic only.
 
 `safe-core release-tag select` finds the highest newer stable tag in the
@@ -187,7 +189,9 @@ report commands remain available during upgrades.
 For additions, updates and revocations, `run-change host-allow` returns a receipt
 before Bash attempts automatic export. An unconfirmed write is never
 retried. A checkout without a core retains emergency removal through jq.
-The native command delegates signing to the sibling runner after unlocking.
+The native command calls GPG after unlocking. Like explicit native
+`export --sign` it requires the operator terminal, signs the prepared v2
+bytes with the recorded home and verifies both files after publication.
 Additions and updates compare the reviewed row or its absence with the locked snapshot. Go checks private
 registry policy before the audit, before fetching npm or PyPI metadata and
 again under the lock. Each write replaces only the selected pin and leaves

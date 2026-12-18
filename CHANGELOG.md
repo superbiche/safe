@@ -2,11 +2,15 @@
 
 ## Unreleased
 
+- `safe-core run host-allow follow [--dry-run] [--from <dir>]` verifies signed host and private-registry statements without Bash or jq.
+
+- `safe-core run host-allow export --sign [--out <dir>]` and automatic publication after native host edits use GPG directly at an operator terminal.
+
 - `safe run host-allow import` and unsigned `export` now use the same Go implementation as `safe-core run`. If a reply is incomplete, inspect the local store before retrying.
 
 - `safe-core run host-allow import <file> [--dry-run]` now previews and imports verified npm and PyPI pins without Bash or jq. Applying changes requires an operator terminal. Manual imports ignore follower allowances.
 
-- `safe-core run host-allow export [--json]` writes the unsigned host document without Bash, jq or GPG. Signing still requires `safe run host-allow export --sign` at an operator terminal.
+- `safe-core run host-allow export [--json]` writes the unsigned host document without Bash, jq or GPG.
 - `safe doctor` now treats mise shims linked to the gate wrapper as expected and reports links that need repair. The ignored `SSL_CERT_FILE` warning points to the calling shell or launcher.
 
 - `safe run block` now requires the sibling `safe-core` for edits and uses the same writer as `safe-core run block`. For remote imports, include the URL scheme. Missing local files no longer trigger a download.
@@ -1421,7 +1425,9 @@
   ecosystem audits collapse to one line per scanner/reason with a root count.
 
 - **The changelog is cut into dated per-version sections.** Releases
-  1.13.0–1.60.0 had accumulated un-sectioned under one `## Unreleased` block;
+  1.13.0–1.60.0 had accumulated un-sectioned under one `## Unreleased
+
+- `safe-core run host-allow follow [--dry-run] [--from <dir>]` verifies signed host and private-registry statements without Bash or jq.` block;
   each now carries its own dated `## x.y.z - date` header. A pure
   re-sectioning — no release note was reworded or dropped.
 - **Free-prose docs are now drift-gated.** Twelve new `drift.lock` bindings tie

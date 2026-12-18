@@ -81,9 +81,9 @@ func EditSnapshot(file string, edit func([]byte) (any, error)) error {
 	return EditSnapshotThen(file, edit, nil)
 }
 
-// EditSnapshotThen runs committed after the rename, still under the writer
-// lock. A notification cannot turn a published edit into a retryable failure.
-func EditSnapshotThen(file string, edit func([]byte) (any, error), committed func()) error {
+// WithRegularLock shares the runner writer lock without following a link
+// or blocking on a non-regular file. The caller owns parent creation.
+func WithRegularLock(file string, fn func() error) error {
 	lock := file + ".lock"
 	if info, err := os.Lstat(lock); err == nil && !info.Mode().IsRegular() {
 		return os.ErrInvalid
@@ -96,7 +96,13 @@ func EditSnapshotThen(file string, edit func([]byte) (any, error), committed fun
 	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
 		return os.ErrInvalid
 	}
-	return withLock(f, func() error {
+	return withLock(f, fn)
+}
+
+// EditSnapshotThen runs committed after the rename, still under the writer
+// lock. A notification cannot turn a published edit into a retryable failure.
+func EditSnapshotThen(file string, edit func([]byte) (any, error), committed func()) error {
+	return WithRegularLock(file, func() error {
 		previous, err := ReadRegular(file)
 		if err != nil {
 			return err

@@ -412,8 +412,11 @@ without a built core retains its Bash implementation.
 
 For an unsigned export with only the binary and its `safe-roots` record,
 run `safe-core run host-allow export [--json]`. It writes the same v1 fields
-without creating stores or reading stdin. It rejects `--sign` and `--out`.
-Use `safe run host-allow export --sign` at an operator terminal to publish.
+without creating stores or reading stdin. At an operator terminal,
+`safe-core run host-allow export --sign [--out <dir>]` signs the v2
+statement using `/usr/bin/gpg` and the keyring in the recorded home.
+The caller cannot supply the origin or document. The public signed
+command retains its independent Bash and jq checks.
 
 Export reads each store once. Both allowance lists use the same
 `install-known.json` snapshot, even if another writer replaces the file
@@ -460,10 +463,9 @@ followers hold the previous grants until `safe run host-allow export --sign`
 runs. Set `follow.auto_export` to `false` to keep the export manual. A host
 without its own export never starts publishing one.
 
-After a native add, update or revocation, the local writer releases the lock before asking
-the sibling `safe-run` to sign. A standalone binary can add, update or revoke
-without that sibling. On a signing origin, install the matching runner and run
-`safe run host-allow export --sign` if automatic publication failed.
+After a native add, update or revocation, the local writer releases the lock
+before signing directly with GPG. If automatic publication failed, retry
+`safe-core run host-allow export --sign` at an operator terminal.
 
 Run `safe-core run host-allow import <file> [--dry-run]` for the same manual
 import with the static binary, its `safe-roots` record and `/usr/bin/curl`.
@@ -561,6 +563,19 @@ is replaced at the link path. Its target stays untouched. First publication
 refuses to overwrite a file created in the meantime. A malformed configuration
 or a conflicting change exits 1. An inconsistent `safe-core` reply exits 100
 before publication.
+
+Run `safe-core run host-allow follow [--dry-run] [--from <dir>]` to verify and
+apply both host and private-registry statements without Bash or jq. It uses
+`/usr/bin/gpg`, the public keys in the recorded home and a temporary verification
+keyring. It reads each document into memory and verifies those same bytes.
+The initial signer list bounds the entire run. The native reader checks that
+the signer is still pinned after verification and again under the host lock.
+It fetches registry documents before locking, then checks the observed pin and
+private-registry policy before writing. A concurrent change can leave a pin
+unapplied. Run the same command again to retry missing entries. Replaying a
+generation never restores a pin already applied and then removed locally.
+The public `safe run host-allow follow` retains its Bash orchestration and
+independent checks described below.
 
 `follow` reads `host-allow.*.json` in `~/Sync/state/safe/` (or `--from`), ignoring
 its own short-hostname file. It copies each document and `.json.asc` signature

@@ -51,6 +51,9 @@ func logHostWrite(r roots.Roots, key, op string, count int, interactive bool, st
 }
 
 func logHostEvent(r roots.Roots, key, event, detail string, interactive bool, stderr io.Writer) bool {
+	return logTrustEvent(r, "host-allow", key, event, detail, interactive, stderr)
+}
+func logTrustEvent(r roots.Roots, family, key, event, detail string, interactive bool, stderr io.Writer) bool {
 	label := "non-tty"
 	if interactive {
 		label = "interactive"
@@ -58,7 +61,7 @@ func logHostEvent(r roots.Roots, key, event, detail string, interactive bool, st
 	log := r.Data + "/run/audit.log"
 	zone, err := systemZone()
 	if err != nil || runhistory.Append(log, "audit", []string{
-		time.Now().In(zone).Format("2006-01-02T15:04:05-07:00"), "host-allow", key, "TRUST", label,
+		time.Now().In(zone).Format("2006-01-02T15:04:05-07:00"), family, key, "TRUST", label,
 		event, detail,
 	}) != nil {
 		fmt.Fprintln(stderr, runError+"cannot confirm audit log append; check "+log+" and the installed safe-core")
@@ -78,8 +81,7 @@ func reportRevocation(r roots.Roots, key string, count int, interactive bool, st
 	}
 }
 
-// A standalone core can revoke without a shell. Only a signing origin
-// with an operator terminal needs the sibling runner after the local edit.
+// Only a signing origin with an operator terminal refreshes the export.
 func refreshHostExport(r roots.Roots, operator bool, stderr io.Writer, sign func() error) {
 	file := r.Config + "/run/config.json"
 	cfg, err := runconfig.Read(file)
@@ -91,8 +93,7 @@ func refreshHostExport(r roots.Roots, operator bool, stderr io.Writer, sign func
 	if enabled != "true" {
 		return
 	}
-	host, err := os.Hostname()
-	short, _, _ := strings.Cut(host, ".")
+	short, err := shortHost()
 	if err != nil || short == "" || strings.Contains(short, "/") {
 		return
 	}
