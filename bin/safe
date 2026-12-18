@@ -185,6 +185,8 @@ safe_deadline_default() {
 # anything else (so the last line of a refusal stays the refusal), naming every such variable that is set and what replaces it. The programs the dispatcher starts print nothing: they read
 # their own record and no variable. A variable equal to what the record names still earns the line: it is ignored all the same, and a profile that exports it would diverge from the record
 # without a word the day the record changes. `HOME` and `XDG_*` get none (a harness isolates with them all day); `safe status` and `safe doctor` say what the roots are.
+# A nested gate can inherit the installed adapter that safe_gate_prepare_delegate_env
+# sets for every delegate. Only that exact value is exempt from the diagnostic.
 SAFE_IGNORED_VARIABLES=()
 safe_ignored_variables_note() {
   local name hows="" socket=0 roots=0 cache=0 trust=0 comps=0 seed=0 net=0 cert=0 scanner=0 consent=0 channel=0 weaken=0
@@ -202,7 +204,12 @@ safe_ignored_variables_note() {
     [[ "$name" == SOCKET_* && -n "$(safe_caller_val "$name")" ]] && SAFE_IGNORED_VARIABLES+=("$name")
   done
   for name in SSL_CERT_FILE SSL_CERT_DIR CURL_CA_BUNDLE NODE_EXTRA_CA_CERTS HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy NO_PROXY no_proxy AUBE_SECURITY_SCANNER; do
-    [[ -n "$(safe_caller_val "$name")" ]] || continue
+    [[ -n "${SAFE_CALLER_ENV[$name]-}" ]] || continue
+    # Compare the original bytes. Command substitution strips trailing newlines.
+    if [[ "$name" == AUBE_SECURITY_SCANNER && -n "$SAFE_DIR" &&
+          "${SAFE_CALLER_ENV[$name]}" == "$SAFE_DIR/safe-scanner.mjs" && -f "$SAFE_DIR/safe-scanner.mjs" ]]; then
+      continue
+    fi
     SAFE_IGNORED_VARIABLES+=("$name")
   done
   (( ${#SAFE_IGNORED_VARIABLES[@]} )) || return 0
