@@ -195,7 +195,26 @@ set_host rainbow
 mv "$SAFE_RUN_CONFIG_DIR" "$tmp/follower-config"; mv "$tmp/origin-config" "$SAFE_RUN_CONFIG_DIR"
 cp "$tmp/statement-gen2.json" "$statement"; cp "$tmp/statement-gen2.json.asc" "$statement.asc"
 sleep 1
+# Lose the receipt after real publication. The local change still succeeds,
+# and the diagnostic must leave open which generation the follower will see.
+mv "$LAYOUT/safe-core" "$LAYOUT/real-core" || fail "stage transfer fixture"
+cat > "$LAYOUT/safe-core" <<'STUB'
+#!/usr/bin/bash
+dir=${0%/*}
+if [[ $1 == run-transfer && $3 == private-sign ]]; then
+  echo called >>"$dir/sign-calls"
+  "$dir/real-core" "$@" || exit 1
+  exit 1
+fi
+exec "$dir/real-core" "$@"
+STUB
+chmod +x "$LAYOUT/safe-core" || fail "prepare transfer fixture"
 pty_run "$RUN" private-registry remove p-npm > "$tmp/out" 2>&1 || fail "origin remove"
+mv "$LAYOUT/real-core" "$LAYOUT/safe-core" || fail "restore core"
+[[ $(<"$LAYOUT/sign-calls") == called ]] && grep -q 'unconfirmed' "$tmp/out" &&
+  grep -q 'inspect the statement' "$tmp/out" && ! grep -q 'was not refreshed' "$tmp/out" ||
+  fail "uncertain publication after removal: $(cat "$tmp/out")"
+pass "a lost signature receipt after publication neither retries nor claims the old statement remains"
 set_host agent-dev
 mv "$SAFE_RUN_CONFIG_DIR" "$tmp/origin-config"; mv "$tmp/follower-config" "$SAFE_RUN_CONFIG_DIR"
 "$RUN" host-allow follow > "$tmp/out" 2>&1 || fail "follow gen3: $(cat "$tmp/out")"

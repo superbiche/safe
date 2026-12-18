@@ -4371,7 +4371,7 @@ private_registry_auto_export() {
   fi
   info "republishing the signed private-registry statement for followers"
   if ! ( cmd_private_registry_export --sign ); then
-    warn "private-registry trust changed, but the signed statement was not refreshed; followers keep the previous one until you run: safe run private-registry export --sign"
+    warn "private-registry trust changed; inspect the statement, signature and audit log before retrying: safe run private-registry export --sign"
   fi
   return 0
 }
