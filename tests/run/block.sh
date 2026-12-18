@@ -17,9 +17,13 @@ exercise() (
   layout=$(safe_test_layout "$ROOT" "$work/$mode" --roots-under "$work/$mode-roots")
   set -- --no-init --version
   source "$layout/safe-run" >/dev/null
-  if [[ $mode == standalone ]]; then CORE_EXE="$layout/no-core"; fi
-  date() { if [[ $1 == -I ]]; then echo 2026-03-01; else command date "$@"; fi; }
-  curl() { printf 'partial\n'; return 7; }
+  curl() {
+    echo called >>"$work/downloads"
+    [[ $1 == -fsSL && $2 == -- && $3 == https://example.invalid/list ]] || return 9
+    printf 'remote\n'
+    return "$download_rc"
+  }
+  local download_rc=7
   ensure_dirs
   invoke() {
     local want=$1
@@ -46,9 +50,8 @@ exercise() (
   grep -q 'blocklist now has 5 entries' "$work/err"
   printf '%s\n' '{"packages":{"aBc":{"added":"first"},"www":{"added":null},"ABC":{"added":"last","reason":"ignored"}}}' >"$input"
   invoke 0 import "$input"
-  jq -e '.extra == 7 and (.packages|keys_unsorted) == ["z","foo","@org/*","abc","@org/item","www"]
-    and .packages.z == {note:3} and .packages.abc == {added:"last"} and .packages.www == {added:"2026-03-01"}' "$BLOCKED_FILE" >/dev/null
-  jq -cS . "$BLOCKED_FILE" >"$work/$mode.store"
+  jq -e --arg today "$(date -I)" '.extra == 7 and (.packages|keys_unsorted) == ["z","foo","@org/*","abc","@org/item","www"]
+    and .packages.z == {note:3} and .packages.abc == {added:"last"} and .packages.www == {added:$today}' "$BLOCKED_FILE" >/dev/null
   printf '\357\273\277{"packages":{"bom":{}}}\n' >"$input"
   invoke 0 import "$input"
   for val in true false 5 null '"quoted"'; do
@@ -60,6 +63,14 @@ exercise() (
   invoke 1 add 'x@1'
   invoke 1 remove 'bad name'
   invoke 1 import 'https://example.invalid/list'
+  invoke 1 import "$work/missing"
+  invoke 1 import "$work/dir://missing"
+  [[ $(wc -l <"$work/downloads") == 1 ]]
+  download_rc=0
+  { invoke 0 import 'https://example.invalid/list'; read -r val; } <<<caller
+  [[ $val == caller ]]
+  jq -e '.packages.remote' "$BLOCKED_FILE" >/dev/null
+  cp "$BLOCKED_FILE" "$work/saved"
   for val in '{' '[]' '{}' '{"packages":{}} {}' '{"packages":{"x":1}}' '{"packages":{"a":{},"b":{"added":42}}}'; do
     printf '%s\n' "$val" >"$input"
     invoke 1 import "$input"
@@ -73,41 +84,49 @@ exercise() (
   done
   echo '{"packages":{}}' >"$BLOCKED_FILE"
   for i in {1..8}; do
-    (if (( i % 2 )); then CORE_EXE="$layout/no-core"; fi; cmd_block_add "item$i") 2>/dev/null &
+    (cmd_block_add "item$i") 2>/dev/null &
     pids+=("$!")
   done
   for pid in "${pids[@]}"; do wait "$pid" || fail 'concurrent writer failed'; done
   [[ $(jq '.packages|length' "$BLOCKED_FILE") == 8 ]] || fail 'lost concurrent edit'
   echo "ok - $mode block edits, import order, malformed inputs and concurrent writers"
-  if [[ $mode == standalone ]]; then exit 0; fi
-  export REAL_CORE=$CORE_EXE FAULT
+  cp "$BLOCKED_FILE" "$work/saved"
+  export REAL_CORE=$CORE_EXE FAULT CALLS=$work/calls
   CORE_EXE="$work/skew"
+  invoke 100 add x
+  invoke 100 remove item1
+  invoke 100 import 'https://example.invalid/list'
+  [[ $(wc -l <"$work/downloads") == 2 ]]
   cat >"$CORE_EXE" <<'STUB'
 #!/usr/bin/env bash
-if [[ $1 != run-block ]]; then exec "$REAL_CORE" "$@"; fi
-cat >/dev/null
-jq '.packages.x = {added:"2026-03-01"}' "$3/store" >"$3/candidate"
+if [[ $1 != run-change ]]; then exec "$REAL_CORE" "$@"; fi
+echo called >>"$CALLS"
 case $FAULT in
   silent) exit 0 ;;
-  short) printf '%s\0' add x end ;;
-  redirect) printf '%s\0' remove x 9 end ;;
-  count) printf '%s\0' add x 8 end ;;
-  extra) printf '%s\0' add x 9 junk end ;;
-  late) printf '%s\0' add x 9 end; exit 3 ;;
-  unrelated) echo '{"packages":{}}' >"$3/candidate"; printf '%s\0' add x 0 end ;;
-  changed) echo '{"packages":{"external":{}}}' | tee "$SAVED" >"$BLOCKED_PATH"; printf '%s\0' add x 9 end ;;
+  short) printf '%s\0' run-change/1 block add 0 ;;
+  redirect) printf '%s\0' run-change/1 block remove 0 end ;;
+  family) printf '%s\0' run-change/1 host-allow add 0 end ;;
+  terminal) printf '%s\0' run-change/1 block add 102 end ;;
+  extra) printf '%s\0' run-change/1 block add 0 end junk ;;
+  late) "$REAL_CORE" "$@"; exit 3 ;;
 esac
 STUB
   chmod +x "$CORE_EXE"
-  cp "$BLOCKED_FILE" "$work/saved"
-  export SAVED="$work/saved" BLOCKED_PATH="$BLOCKED_FILE"
-  for FAULT in silent short redirect extra late; do invoke 100 add x; done
-  for FAULT in count unrelated changed; do invoke 1 add x; done
-  echo 'ok - broken replies and changed snapshot refused before rename'
+  for FAULT in silent short redirect family terminal extra late; do
+    : >"$CALLS"
+    rc=0
+    (run_entry safe-run --no-init block add x) >"$work/out" 2>"$work/err" || rc=$?
+    [[ $rc == 100 && ! -s $work/out && $(wc -l <"$CALLS") == 1 ]]
+    grep -Fq 'block change unconfirmed' "$work/err"
+    if [[ $FAULT == late ]]; then
+      jq -e '.packages.x and (.packages|length)==9' "$BLOCKED_FILE" >/dev/null
+    else
+      cmp "$BLOCKED_FILE" "$work/saved"
+    fi
+  done
+  echo 'ok - missing or broken writer refused, published change never retried'
 )
 exercise built
-exercise standalone
-cmp "$work/built.store" "$work/standalone.store"
 
 # Alternate shell and static writers on independent identical snapshots,
 # then interleave them on the same live lock in this scratch layout.

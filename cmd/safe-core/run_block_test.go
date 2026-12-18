@@ -112,3 +112,66 @@ func TestNativeBlock(t *testing.T) {
 		t.Fatal("link publication")
 	}
 }
+
+func TestBlockChangeReceipt(t *testing.T) {
+	home := t.TempDir()
+	useRoots(t, home)
+	dir := home + "/.config/safe/run"
+	file := dir + "/blocked.json"
+	input := home + "/input file"
+	change := func(want int, status string, words ...string) {
+		t.Helper()
+		var out, diag strings.Builder
+		in := strings.NewReader("caller")
+		args := append([]string{"run-change", "block", words[0], "non-tty", "90"}, words[1:]...)
+		reply := ""
+		if want == 0 {
+			reply = "run-change/1\x00block\x00" + words[0] + "\x00" + status + "\x00end\x00"
+		}
+		if rc := run(args, in, &out, &diag); rc != want || out.String() != reply || in.Len() != 6 {
+			t.Fatalf("%q: %d %q %q", words, rc, out.String(), diag.String())
+		}
+	}
+	change(0, "1", "add", "p")
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("unexpected initialization", err)
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, raw string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() string {
+		t.Helper()
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	write(file, `{"packages":{"Legacy!":{},"peer":{}}}`)
+	change(0, "0", "add", "@ORG/*")
+	change(0, "0", "remove", "Legacy!")
+	write(input, "Foo\nbad name\n")
+	change(0, "0", "import", input)
+	saved := read()
+	if strings.Contains(saved, "Legacy!") || !strings.Contains(saved, `"@org/*"`) || !strings.Contains(saved, `"foo"`) || !strings.Contains(saved, `"peer"`) {
+		t.Fatal(saved)
+	}
+	for _, op := range []string{"add", "remove", "import"} {
+		change(2, "", op)
+		change(2, "", op, "")
+		change(2, "", op, "peer", "extra")
+	}
+	change(2, "", "update", "peer")
+	write(input, `{"packages":{"p":{},"p":{}}}`)
+	change(0, "1", "import", input)
+	change(0, "1", "add", "bad name")
+	if read() != saved {
+		t.Fatal("failed request changed blocklist")
+	}
+}

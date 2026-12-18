@@ -4628,16 +4628,20 @@ cmd_host_allow_review() {
 # an audit GO does not read script contents, so machines never self-grant.
 # ---------------------------------------------------------------------------
 
+require_run_writer() {
+  if [[ ! -f $CORE_EXE || ! -x $CORE_EXE ]]; then
+    err "BLOCKED — $1 changes require safe-core; rerun install.sh or run in the checkout: go build -o bin/safe-core ./cmd/safe-core"
+    exit 100
+  fi
+}
+
 # Startup and option routing have already run. Keep stdin for the core's
 # terminal check. A lost receipt may follow a commit. Never retry a write.
 run_grant_change() {
   local family=$1 verb=$2 context=non-tty
   local -a reply=()
   shift 2
-  if [[ ! -f $CORE_EXE || ! -x $CORE_EXE ]]; then
-    err "BLOCKED — $family changes require safe-core; rerun install.sh or run in the checkout: go build -o bin/safe-core ./cmd/safe-core"
-    exit 100
-  fi
+  require_run_writer "$family"
   if is_tty; then context=interactive; fi
   mapfile -d '' -t reply < <(
     local rc=0
@@ -4648,7 +4652,7 @@ run_grant_change() {
         ${reply[2]} == "$verb" && ${reply[4]} == end && ${reply[5]} == rc=0 ]]; then
     case ${reply[3]} in
       0|1) return "${reply[3]}" ;;
-      102) [[ $family == host-allow && $verb == remove ]] || return 102 ;;
+      102) [[ $family == block || ( $family == host-allow && $verb == remove ) ]] || return 102 ;;
       4) [[ $family != one-shot-project ]] || return 4 ;;
     esac
   fi
@@ -4680,130 +4684,24 @@ cmd_one_shot_project_change() { run_grant_change one-shot-project "$@"; }
 # ---------------------------------------------------------------------------
 # Subcommands: block
 # ---------------------------------------------------------------------------
-cmd_block_add()    { edit_block_store add "$1"; }
-cmd_block_remove() { edit_block_store remove "$1"; }
-cmd_block_import() { edit_block_store import "$1"; }
+cmd_block_add()    { run_grant_change block add "$1"; }
+cmd_block_remove() { run_grant_change block remove "$1"; }
 cmd_block_list()   { run_native_report block; }
 
-# Standalone checkout only. Build the whole import in one jq pass. A broken
-# installed core must never cause a retry through this path.
-standalone_block_edit() {
-  local dir=$1 op=$2 key=$3 today=$4
-  jq -s --arg op "$op" --arg key "$key" --arg today "$today" --rawfile input "$dir/input" '
-    def incoming:
-      ($input | ltrimstr("\uFEFF")) as $input
-      | if $input | test("^[ \t\r\n]*[\\[{]") then
-        $input | fromjson | .packages
-        | if type != "object" then error("invalid packages") else . end
-      elif ($input | test("^[ \t\r\n]*(true|\"|-?(0([^0-9]|$)|[1-9]))") and
-             (try fromjson catch false)) then {}
-      else
-        if $input | explode | any(. == 0) then error("invalid text") else $input end
-        | split("\n") | map(split("|")[0] // "" | sub("\r$"; "") | gsub("^ +| +$"; "")
-          | select(length > 0) | {key:.,value:{}}) | from_entries
-      end;
-    def clean: gsub("^[ \t\r\n\u000b\f]+|[ \t\r\n\u000b\f]+$";"") | ascii_downcase;
-    def valid: test("^@[a-z0-9][a-z0-9._-]*/[*]$") or
-      (length <= 214 and test("^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$"));
-    {store:.[0], skipped:[]}
-    | if $op == "remove" then del(.store.packages[$key])
-      elif $op == "add" then .store.packages[$key] = {added:$today}
-      else reduce (incoming | to_entries[]) as $e (.;
-        ($e.value.added // $today) as $date | ($e.key | clean) as $name
-        | if ($e.value|type) != "object" or ($date|type) != "string"
-             or ($date|explode|any(. == 0 or . == 9 or . == 10 or . == 13))
-             or ($e.key|explode|any(. == 0)) then error("invalid row")
-          elif $name | valid then .store.packages[$name] = {added:$date}
-          else .skipped += [$e.key] end)
-      end
-  ' "$dir/store" >"$dir/result" || return 1
-  jq '.store' "$dir/result" >"$dir/candidate" || return 1
-  jq -r '.skipped[] | [.] | @tsv' "$dir/result" >"$dir/skipped"
-}
-
-# A reply alone cannot authorize a removal. Check the entire proposed edit,
-# including retained order and extension fields, before the single rename.
-check_block_edit() {
-  jq -se --slurpfile proposal "$1/candidate" --arg op "$2" --arg key "$3" \
-    --arg today "$4" --argjson count "$5" '
-    def valid: type == "object" and (.packages|type) == "object"
-      and all(.packages[]; type == "object");
-    .[0] as $old | $proposal[0] as $new
-    | length == 1 and ($proposal|length) == 1 and ($old|valid) and ($new|valid)
-      and ($new.packages|length) == $count
-      and (if $op == "remove" then ($old | del(.packages[$key])) == $new
-           elif $op == "add" then ($old | .packages[$key] = {added:$today}) == $new
-           else ($old|del(.packages)) == ($new|del(.packages))
-             and ($new.packages|keys_unsorted)[:($old.packages|length)] == ($old.packages|keys_unsorted)
-             and all($new.packages|to_entries[];
-               .value == $old.packages[.key] or
-               ((.value|keys) == ["added"] and (.value.added|type) == "string"))
-           end)
-  ' "$1/store" >/dev/null 2>&1
-}
-
-edit_block_store() (
-  local op=$1 operand=$2 name=$2 dir today key="" count lock_fd n entry
-  local -a reply=() skipped=()
-  local problem="cannot update blocklist; check $BLOCKED_FILE and the input"
-  umask 077
-  require_cmd flock
-  require_cmd cmp
-  dir=$(mktemp -d "$CONFIG_DIR/.block.XXXXXXXX") || die "$problem"
-  trap 'rm -rf -- "$dir"' EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  : >"$dir/input" || die "$problem"
-  # Fetch before locking. No URL or import body is passed to the core as argv.
-  if [[ $op == import ]]; then
-    name=""
-    if [[ -f $operand ]]; then
-      cat -- "$operand" >"$dir/input" || die "$problem"
-    elif [[ -e $operand || -L $operand ]]; then
-      die "$problem"
-    else
-      curl -fsSL -- "$operand" >"$dir/input" || die "fetch failed: $operand"
-    fi
+# Only the shell fetches URLs. A failed transfer can leave a valid-looking
+# prefix, so finish the download before asking Go to open the store.
+cmd_block_import() (
+  local source=$1 dir
+  if [[ ! -e $source && ! -L $source && $source =~ ^[a-zA-Z][a-zA-Z0-9+.-]*:// ]]; then
+    umask 077
+    dir=$(mktemp -d "$CONFIG_DIR/.block.XXXXXXXX") || die "cannot stage blocklist import"
+    trap 'rm -rf -- "$dir"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    curl -fsSL -- "$source" </dev/null >"$dir/input" || die "blocklist download failed; check the URL and retry"
+    source=$dir/input
   fi
-  [[ ! -L "$BLOCKED_FILE.lock" && ( ! -e "$BLOCKED_FILE.lock" || -f "$BLOCKED_FILE.lock" ) ]] || die "$problem"
-  exec {lock_fd}>>"$BLOCKED_FILE.lock" || die "$problem"
-  flock -x -w 10 "$lock_fd" || die "cannot lock $BLOCKED_FILE; retry"
-  [[ -f $BLOCKED_FILE ]] && cat -- "$BLOCKED_FILE" >"$dir/store" || die "$problem"
-  today=$(date -I) || die "$problem"
-  if [[ $op == remove ]] && jq -e --arg p "$name" '.packages[$p]' "$dir/store" >/dev/null 2>&1; then
-    key=$name
-  elif [[ $op != import ]]; then
-    key=$(normalize_block_package_name_or_die "$name") || return 1
-  fi
-  if [[ -x $CORE_EXE ]]; then
-    mapfile -d '' -t reply < <(
-      set -o pipefail
-      local rc=0
-      printf '%s\0' "$name" "$today" end | "$CORE_EXE" run-block "$op" "$dir" 2>/dev/null || rc=$?
-      printf 'rc=%s\0' "$rc"
-    )
-    n=${#reply[@]}
-    if (( n == 1 )) && [[ ${reply[0]} == rc=3 ]]; then die "$problem"; fi
-    (( n >= 5 )) && [[ ${reply[0]} == "$op" && ${reply[1]} == "$key" &&
-      ${reply[2]} =~ ^(0|[1-9][0-9]*)$ && ${reply[n-2]} == end && ${reply[n-1]} == rc=0 &&
-      ( $op == import || $n == 5 ) ]] || run_dispatch_unusable
-    count=${reply[2]}
-    skipped=("${reply[@]:3:n-5}")
-  else
-    standalone_block_edit "$dir" "$op" "$key" "$today" 2>/dev/null || die "$problem"
-    count=$(jq '.packages|length' "$dir/candidate") || die "$problem"
-    mapfile -t skipped <"$dir/skipped" || die "$problem"
-  fi
-  [[ -f $dir/candidate && ! -L $dir/candidate ]] &&
-    check_block_edit "$dir" "$op" "$key" "$today" "$count" &&
-    [[ -f $BLOCKED_FILE ]] && cmp -s -- "$dir/store" "$BLOCKED_FILE" || die "$problem"
-  mv -fT -- "$dir/candidate" "$BLOCKED_FILE" || die "$problem"
-  for entry in "${skipped[@]}"; do warn "skipping invalid package entry: $entry"; done
-  case $op in
-    add) info "blocked $key" ;;
-    remove) info "unblocked $key" ;;
-    import) info "blocklist now has $count entries" ;;
-  esac
+  run_grant_change block import "$source"
 )
 
 # ---------------------------------------------------------------------------
@@ -5570,11 +5468,12 @@ run_entry() {
     (( ${#run_plan[@]} == 8 )) || run_dispatch_unusable
   fi
   bind_run_plan "$@"
-  # Reports have a single implementation. Check the bound operation before
+  # Reports and blocklist edits need the core. Check the operation before
   # seeding any stores, running probes or asking the auditor about a pin.
   case "${run_plan[3]}:${run_plan[5]}" in
     status:status|audit:audit:*|block:block-list|host-allow:list|scripts-allow:list)
       require_run_reports ;;
+    block:block-add|block:block-remove|block:block-import) require_run_writer block ;;
   esac
   shift
   shift "${run_plan[2]}"

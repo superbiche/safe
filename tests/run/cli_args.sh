@@ -119,12 +119,19 @@ for mode in built standalone; do
     missing_report --no-init block ls ignored
     missing_report block '' add
   fi
-  invoke 0 yes safe-run block add end
-  expect add end
-  invoke 0 yes safe-run block rm --force ignored
-  expect remove --force
-  invoke 0 yes safe-run block import $'a b\xff\n' ignored
-  expect import $'a b\xff\n'
+  if [[ $mode == built ]]; then
+    invoke 0 yes safe-run block add end
+    expect add end
+    invoke 0 yes safe-run block rm --force ignored
+    expect remove --force
+    invoke 0 yes safe-run block import $'a b\xff\n' ignored
+    expect import $'a b\xff\n'
+  else
+    for op in add rm import; do
+      invoke 100 no safe-run block "$op" example
+      grep -Fq 'block changes require safe-core' "$work/err"
+    done
+  fi
   if [[ $mode == built ]]; then
     invoke 0 yes safe-run audit --since --blocked
     expect audit 0 --blocked
