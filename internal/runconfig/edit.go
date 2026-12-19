@@ -13,6 +13,20 @@ import (
 // EditRunner updates a private copy. The shell holds the link lock and
 // publishes the copy only after checking the receipt and requested change.
 func EditRunner(file, op, runner, value string) error {
+	if info, err := os.Lstat(file); err != nil || !info.Mode().IsRegular() {
+		return os.ErrInvalid
+	}
+	cfg, err := Read(file)
+	if err != nil {
+		return err
+	}
+	if err := cfg.editRunner(op, runner, value); err != nil {
+		return err
+	}
+	return jsonfile.WriteAtomic(file, cfg)
+}
+
+func (cfg Config) editRunner(op, runner, value string) error {
 	switch op {
 	case "save":
 		if (runner != "npx" && runner != "bunx" && runner != "uvx") ||
@@ -29,13 +43,6 @@ func EditRunner(file, op, runner, value string) error {
 		}
 	default:
 		return os.ErrInvalid
-	}
-	if info, err := os.Lstat(file); err != nil || !info.Mode().IsRegular() {
-		return os.ErrInvalid
-	}
-	cfg, err := Read(file)
-	if err != nil {
-		return err
 	}
 	runners, ok := cfg["runners"].(map[string]any)
 	if !ok {
@@ -60,7 +67,7 @@ func EditRunner(file, op, runner, value string) error {
 		}
 		delete(runners, key)
 	}
-	return jsonfile.WriteAtomic(file, cfg)
+	return nil
 }
 
 // EditSigners prepares the complete configuration from the locked snapshot.

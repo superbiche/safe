@@ -24,6 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- `safe-core run link [--force]` and `unlink` handle writable runner directories. Go locks the configuration, stages runner and alias changes, rolls back failed links and commits each restore independently. The public runner checks the `run-link` receipt. Bash still handles system directories that require sudo.
+
 - `safe-core run private-registry` lists effective trust, edits local policy and forgets individual followed origins. The shell checks the operator terminal and the Go writer checks again. It waits for the edit receipt before requesting automatic signing.
 - `safe-core run private-registry export` builds the local v2 document. Explicit signing and automatic republication use the same Go signer and directory lock as host exports. Bash still decides when a registry edit triggers republication.
 
@@ -119,8 +121,8 @@ read using the host CPU count supplied by the shell. Bash checks the
 selected paths, signing and warning settings against the file, checks
 the limit calculations and supplies the standalone implementation.
 The project lane switch retains the shared jq expression checked by the
-contract suite. For link and unlink, `run-config edit` changes the runner
-path or removes the retired Volta key in a private copy. Bash checks the
+contract suite. Older runners and the sudo path use `run-config edit`
+to change runner paths in a private copy. On that path Bash checks the
 receipt and proposed JSON and owns the lock, file moves and rollback.
 The embedded `internal/runconfig/default.json` matches first use in
 the standalone runner. The installer retains its separate seed.

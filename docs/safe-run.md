@@ -79,19 +79,30 @@ runner as JSON strings. New logs use mode 0600. A symlink must point to a
 regular file. If the installed writer fails to confirm an append, the
 runner reports the failure without retrying a possibly completed write.
 
-`link` and `unlink` share a lock beside the run configuration and wait
-up to ten seconds for each other. Each change is prepared in a private
-directory beside the configuration. The installed runner checks the Go
-writer's reply and compares the proposed JSON with the requested edit
-before moving the corresponding executable. Each new configuration is
-published by rename. As before, publication replaces a configuration
-symlink at its own path and leaves its target unchanged. JSON key order
-and whitespace may change.
+`safe run` and `safe-core run` share the Go implementation of `link [--force]`
+and `unlink` for writable runner directories. The writer takes the same
+ten-second configuration lock as `follow-signer`. It checks the original
+configuration bytes again before publishing by rename with mode 0600.
+Publication replaces a configuration symlink at its own path and leaves
+its target unchanged. JSON key order and whitespace may change.
 
-On a failed `link`, rollback restores the original configuration along
-with the runner backups. `unlink` works one runner at a time. It clears
-the saved path only after restoring that runner. A later failure leaves
-earlier restores in place.
+`link` takes the first executable on the caller's PATH for each of
+`npx`, `bunx` and `uvx`. It saves absolute paths even for relative PATH
+entries. It reserves each `.original` backup with a hard link on the same
+filesystem. An existing backup requires `--force` and must resolve to an
+executable file, unless the runner already points to Safe. Go keeps the
+displaced executable and convenience aliases until all links are ready
+and the configuration commits. On failure it restores the prior entries.
+If rollback encounters a concurrent replacement, inspect the reported
+paths before retrying. `unlink` restores only links to Safe, then clears
+each saved path separately. A later failure leaves earlier restores in place.
+
+If a runner directory needs elevated privileges, Go stops before moving
+anything. Use `safe run` for these operations. It retains the existing Bash
+and sudo procedure for the whole command, including its narrower rollback
+of newly created backups and configuration. Standalone Bash uses that
+procedure too. An unconfirmed writer reply stops the installed command
+with exit 100 without repeating any edits.
 
 ### Management arguments
 
