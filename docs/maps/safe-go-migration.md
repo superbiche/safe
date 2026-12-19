@@ -24,6 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- `safe-core run install` owns sandbox installs, including the project mount check, image selection, limits, Podman environment, audit and child exit status. The installed runner uses the same launcher and reads its completion receipt separately from container output.
+
 - `safe-core run link [--force]` and `unlink` handle writable runner directories. Go locks the configuration, stages runner and alias changes, rolls back failed links and commits each restore independently. The public runner checks the `run-link` receipt. Bash still handles system directories that require sudo.
 
 - `safe-core run private-registry` lists effective trust, edits local policy and forgets individual followed origins. The shell checks the operator terminal and the Go writer checks again. It waits for the edit receipt before requesting automatic signing.
@@ -108,12 +110,11 @@ existing parsing point, preserving the order of terminal checks and
 diagnostics. The reply contains option roles only. Bash verifies each
 role against the original arguments and binds the caller's own values.
 
-`run-dispatch --install` parses the entire install in one pass. It returns
-the final switches and one name and version role per operand. Ordinary
-runner invocations use `--package` after delegation and path checks.
-`--sandbox` selects the image role, mount mode and common Podman arguments
-for both paths. Bash checks these plans against the original inputs and
-keeps image references, the original versions and child execution.
+Older runners can still request the `run-dispatch --install` switch and
+operand plan. Ordinary package execution uses `--package` after delegation
+and path checks. Bash checks the `--sandbox` plan and still manages image
+references and the container lifecycle for those runs. Sandbox installs
+use the same Go argument builder directly.
 
 `safe-core run-config` initializes runner stores and reads individual
 runner and follow settings. It validates all five sandbox limits in one

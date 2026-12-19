@@ -11,7 +11,7 @@ bin/safe-audit	ioc_machine_scan	a remote host's own $HOME, expanded by the ssh s
 bin/safe-audit	run_machine_capture	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
 bin/safe-audit	run_machine_stream	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
 bin/safe-audit	verify_installed_scanners_remote	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
-bin/safe-run	cmd_install	Podman sets the container home to the literal /root for sandbox installs without reading the caller environment
+bin/safe-run	shell_install	Podman sets the container home to the literal /root for sandbox installs without reading the caller environment
 bin/safe-run	run_sandbox	the sandbox container's own HOME (/root), a constant handed to podman, not a variable read
 install.sh	define_layout	writes the literal text $HOME into the two lines of the operator's .zshrc (a file that may be shared between machines)
 install.sh	roots_define	reads HOME only to refuse a HOME that is not the passwd home, and names the root variables it refuses as strings

@@ -5154,7 +5154,39 @@ shell_unlink() (
 # ---------------------------------------------------------------------------
 # Subcommand: install --allow-scripts <pkg> (runs npm install in sandbox WITH scripts)
 # ---------------------------------------------------------------------------
-cmd_install() {
+cmd_install() (
+  if [[ ! -x "$CORE_EXE" ]]; then shell_install "$@"; return; fi
+  # Hand proxies only to an explicitly networked install. The core
+  # independently parses the request and builds the Podman environment.
+  local network=0 proxy=0 word n v rc=0
+  for word in "$@"; do
+    case $word in
+      --strict) network=0 ;;
+      -n|--network) network=1 ;;
+      --proxy) proxy=1 ;;
+    esac
+  done
+  local -a frame=()
+  mapfile -d '' -t frame < <(
+    if (( network && proxy )); then
+      for n in HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy; do
+        v="$(safe_caller_val "$n")"
+        [[ -z "$v" ]] || export "$n=$v"
+      done
+    fi
+    "$CORE_EXE" run-install "$@" 3>&1 1>&4 4>&- || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  if [[ ${#frame[@]} == 4 && ${frame[0]} == run-install/1 &&
+        ${frame[1]} =~ ^(0|[1-9][0-9]{0,2})$ && ${frame[1]} -le 255 &&
+        ${frame[2]} == end && ${frame[3]} == rc=0 ]]; then
+    return "${frame[1]}"
+  fi
+  err "BLOCKED — sandbox install unconfirmed; inspect the project before retrying; rerun install.sh"
+  return 100
+) 4>&1
+
+shell_install() {
   local allow_scripts=0
   local -a args=() install_plan=()
   if [[ -x "$CORE_EXE" ]]; then

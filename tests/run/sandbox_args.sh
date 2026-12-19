@@ -11,6 +11,9 @@ safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/core"
 layout=$(safe_test_default_layout "$ROOT")
 set -- --no-init --version
 source "$layout/safe-run" >/dev/null
+# Keep the legacy Bash launcher and its plan cross-checks under test.
+# sandbox_install.sh exercises the installed launcher.
+cmd_install() { shell_install "$@"; }
 # Mirror the executable entry locale when sourcing the runner.
 export LC_ALL=C
 work="$SAFE_TEST_ROOT/tmp"

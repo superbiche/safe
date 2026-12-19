@@ -1,5 +1,5 @@
-// Package runprobe collects display-only observations for native runner
-// status. No configured runner, package or image is ever started here.
+// Package runprobe supplies trusted tool locations, environments and
+// observations for the native runner. Status never starts a package.
 package runprobe
 
 import (
@@ -23,16 +23,51 @@ import (
 const Version = "0.2.0"
 const systemPath = "/usr/bin:/bin"
 
-// TestRunnerConstants checks the version and ordered image set against
-// the runner until the sandbox also uses this package.
+// TestRunnerConstants checks the version and ordered image set against Bash.
+const (
+	NodeDefault   = "docker.io/library/node:24"
+	NodeAlternate = "docker.io/library/node:22"
+)
+
 var images = []string{
-	"docker.io/library/node:24",
-	"docker.io/library/node:22",
+	NodeDefault,
+	NodeAlternate,
 	"docker.io/oven/bun:1.3.14",
 	"ghcr.io/astral-sh/uv:python3.14-bookworm-slim",
 	"ghcr.io/astral-sh/uv:python3.12-bookworm-slim",
 	"docker.io/library/python:3.14",
 	"docker.io/library/python:3.12",
+}
+
+// PodmanPath never searches the caller's PATH.
+func PodmanPath() string {
+	for _, dir := range strings.Split(systemPath, ":") {
+		if path := dir + "/podman"; executable(path) {
+			return path
+		}
+	}
+	return ""
+}
+
+// PodmanEnvironment keeps configured network settings. Only an explicit
+// network + proxy request can override proxies with the caller's values.
+func PodmanEnvironment(r roots.Roots, cfg runconfig.Config, proxy bool) []string {
+	env := environment(r)
+	for _, pair := range registryEnv(cfg) {
+		key, value, _ := strings.Cut(pair, "=")
+		env = append(env, pair)
+		if strings.HasSuffix(key, "_proxy") {
+			env = append(env, strings.ToUpper(key)+"="+value)
+		}
+	}
+	if proxy {
+		for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"} {
+			if value := strings.TrimRight(os.Getenv(name), "\n"); value != "" {
+				env = append(env, name+"="+value)
+			}
+		}
+	}
+	return env
 }
 
 func executable(path string) bool {
