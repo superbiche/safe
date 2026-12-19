@@ -1272,12 +1272,22 @@ network access is still off after the last switch. Other words, including
 
 The runner trims surrounding ASCII whitespace from names and lowercases
 npm and Bun names. Python names retain their case. Explicit versions stay
-attached to the original operand. Before starting Podman the shell checks
-the image choice, work mount mode and every common argument returned by
-`safe-core`. A missing or inconsistent plan from an executable core stops
-the command with exit 100. Resource limits are checked before the local
-image lookup, so an invalid setting can produce a warning even when the
-image is missing.
+attached to the original operand. For sandbox installs the installed
+runner and `safe-core run install` use the same Go launcher. It checks
+secret-like files before mounting the project and rejects paths containing
+a colon because Podman uses it as a volume separator. A confirmation
+requires an operator terminal on stdin, even when output is captured.
+Resource limits are checked before the local image lookup, so an invalid
+setting can produce a warning even when the image is missing.
+
+The launcher requires the selected Node image locally (`--pull=never`).
+It records the install in the runner audit log before starting the
+container and passes each package directly to npm as one argument.
+Container output streams to the caller. A separate pipe carries the
+completion status, including a nonzero Podman exit. If the installed
+runner cannot verify that reply it exits 100 without retrying. Inspect
+the project before retrying a writable install. The standalone script
+without a sibling core retains its Bash launcher.
 
 ## Arguments of the gate
 

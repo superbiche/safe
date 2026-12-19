@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe run install`, `safe install --sandbox` and `safe-core run install` now launch Podman through Go. They require a local Node image, pass packages to npm as separate arguments and refuse project paths containing a colon. An unconfirmed launch returns 100 without retrying.
+
 - `safe run link` and `unlink` now share a Go writer with `safe-core run` for writable runner directories. A failed link also restores the executable displaced by `--force` and the convenience aliases. System directories still use the existing Bash and sudo procedure.
 
 - `safe run private-registry` now shares `add`, `remove`, `forget-origin` and `list` with `safe-core run`. Registry edits reject agent sessions and allow an operator to capture output. Listing and adding refuse unreadable trust data so a missing conflict check cannot pass silently.

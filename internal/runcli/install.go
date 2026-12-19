@@ -82,9 +82,18 @@ type InstallPlan struct {
 }
 
 // ParseInstall recognizes switches anywhere in the list. Proxy records
-// the request even without networking so the shell can warn once.
+// the request even without networking so the launcher can warn once.
 func ParseInstall(words []string) InstallPlan {
+	p, _ := InstallOperands(words)
+	return p
+}
+
+// InstallOperands keeps the original operands in lockstep with the plan.
+// The dispatch protocol returns names only. Version bytes never pass
+// through a shell command string in the native launcher.
+func InstallOperands(words []string) (InstallPlan, []string) {
 	p := InstallPlan{Strict: true}
+	var operands []string
 	for _, word := range words {
 		switch word {
 		case "--allow-scripts":
@@ -100,8 +109,9 @@ func ParseInstall(words []string) InstallPlan {
 		case "--proxy":
 			p.Proxy = true
 		default:
+			operands = append(operands, word)
 			p.Packages = append(p.Packages, ParsePackage("npm", word))
 		}
 	}
-	return p
+	return p, operands
 }
