@@ -85,6 +85,13 @@ for lane in native public;do
     invoke 1 a@1.0.0 "$word"
     [[ ! -e calls && ! -s out ]]
   done
+  mkdir -p 'with:colon'
+  (
+    cd 'with:colon'
+    invoke 1 a@1.0.0
+    [[ ! -e calls && ! -s out ]]
+    grep -Fq 'use a path without a colon' err
+  )
   touch .env
   invoke 1 a@1.0.0
   [[ ! -e calls ]] && grep -q 'refusing to expose' err || fail 'secret check'
