@@ -36,6 +36,8 @@ const runUsage = `usage: safe-core run [--no-init] {host-allow|scripts-allow|blo
        safe-core run [--no-init] host-allow follow-signer {add|remove} <primary-key-fingerprint>
        safe-core run [--no-init] host-allow review [--json] [--no-audit] [--digest]
        safe-core run [--no-init] audit [--blocked] [--since <duration>]
+       safe-core run [--no-init] link [--force]
+       safe-core run [--no-init] unlink
        safe-core run [--no-init] status`
 const runError = "\033[31msafe run:\033[0m "
 const untrustedProjects = "the one-shot project store cannot be trusted as the operator's own: it is ignored, so no project is on the one-shot route (this is not an empty list)"
@@ -82,6 +84,8 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 	review := plan.Action == "host-allow" && plan.Operation == "review"
 	var options []string
 	switch {
+	case linkVerb(plan.Operation):
+		// Dispatch validated all link arguments. Unlink ignores its tail.
 	case plan.Action == "audit" || plan.Action == "status":
 		// Audit reports syntax errors after startup. Status ignores its tail.
 	case manual:
@@ -203,6 +207,9 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 	if plan.Startup == "init" && runconfig.Init(config, data) != nil {
 		fmt.Fprintf(stderr, runError+"cannot initialize runner stores; check %s and %s and the installed safe-core\n", config, data)
 		return 1
+	}
+	if linkVerb(plan.Operation) {
+		return nativeLinks(r, plan.Operation, false, stderr)
 	}
 	if change && plan.Action == "host-allow" {
 		interactive := terminalFile(stdin) && terminalFile(out)

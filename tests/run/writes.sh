@@ -49,12 +49,14 @@ exercise() (
 {"install":{"project_lane":false},"other":"<&>","runners":{"npx_real":"old","extra":"keep","pipx_real":"/retired/.volta/x","npx-volta_real":"gone"}}
 JSON
   cp "$CONFIG_FILE" "$work/$mode.saved"
+  # The lock and injected Bash faults exercise the standalone and sudo path.
+  # The normal calls below also run through the installed Go writer.
   # Both verbs must take the same lock before they inspect or move runners.
   (
     exec {held}>>"$CONFIG_FILE.lock"
     flock -x "$held"
     flock() { command flock -n "${!#}"; }
-    if cmd_link 2>/dev/null || cmd_unlink 2>/dev/null; then fail "unlocked $mode writer"; fi
+    if shell_link 2>/dev/null || shell_unlink 2>/dev/null; then fail "unlocked $mode writer"; fi
     cmp "$CONFIG_FILE" "$work/$mode.saved"
     [[ ! -L "$tools/npx" && ! -e "$tools/npx.original" ]]
   )
@@ -62,7 +64,7 @@ JSON
   # and restore the original settings, including a non-null previous path.
   if (
     _sudo_if_needed() { shift; if [[ $1 == ln && ${!#} == */bunx ]]; then return 1; fi; "$@"; }
-    cmd_link
+    shell_link
   ) 2>"$work/err"; then fail "$mode accepted a failed link"; fi
   cmp "$CONFIG_FILE" "$work/$mode.saved"
   for k in npx bunx uvx; do
@@ -80,7 +82,7 @@ JSON
   [[ $(stat -c %a "$CONFIG_FILE") == 600 ]]
   (
     _prepare_runner_edit() { return 1; }
-    if cmd_unlink 2>/dev/null; then fail "unlink accepted a failed preparation"; fi
+    if shell_unlink 2>/dev/null; then fail "unlink accepted a failed preparation"; fi
     [[ -L "$tools/npx" && -f "$tools/npx.original" ]]
     read_run_setting value npx
     [[ $value == "$tools/npx.original" ]]
@@ -131,8 +133,38 @@ printf 'runner\n' >"$SAFE_CALLER_PATH/npx"
 chmod +x "$SAFE_CALLER_PATH/npx"
 cp "$CONFIG_FILE" "$work/saved"
 for FAULT in silent wrong late unrelated noop; do
-  if cmd_link 2>/dev/null; then fail "accepted $FAULT edit"; fi
+  if shell_link 2>/dev/null; then fail "accepted $FAULT edit"; fi
   cmp "$CONFIG_FILE" "$work/saved"
   [[ ! -L "$SAFE_CALLER_PATH/npx" && ! -e "$SAFE_CALLER_PATH/npx.original" ]]
 done
 echo 'ok - broken write receipts, wrong changes and late failures'
+
+# The installed path carries one receipt for the entire transaction.
+# Even a late failure after a real commit must never start a second writer.
+cat >"$CORE_EXE" <<'STUB'
+#!/usr/bin/bash
+[[ $1 == run-link ]] || exec "$REAL_CORE" "$@"
+echo "$2" >>"$REAL_CORE.calls"
+case "$FAULT" in
+  silent) exit 0 ;;
+  short) printf 'run-link/1\0%s\0' "$2" ;;
+  bad) printf 'run-link/1\0%s\0%s\0end\0' "$2" 42 ;;
+  wrong) printf 'run-link/1\0unlink\0%s\0end\0' 0 ;;
+  late) "$REAL_CORE" "$@"; exit 3 ;;
+  extra) printf 'run-link/1\0%s\0%s\0end\0extra\0' "$2" 77 ;;
+esac
+STUB
+for FAULT in silent short bad wrong extra late; do
+  : >"$REAL_CORE.calls"
+  rc=0
+  cmd_link >"$work/out" 2>"$work/err" || rc=$?
+  [[ $rc == 100 && ! -s "$work/out" && $(<"$REAL_CORE.calls") == link ]]
+  grep -q 'change unconfirmed' "$work/err"
+  if [[ $FAULT == late ]]; then
+    [[ -L "$SAFE_CALLER_PATH/npx" && $(<"$SAFE_CALLER_PATH/npx.original") == runner ]]
+  else
+    cmp "$CONFIG_FILE" "$work/saved"
+    [[ ! -L "$SAFE_CALLER_PATH/npx" && ! -e "$SAFE_CALLER_PATH/npx.original" ]]
+  fi
+done
+echo 'ok - missing, invalid and late link receipts stop without replay'
