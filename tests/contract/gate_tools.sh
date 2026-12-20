@@ -257,7 +257,7 @@ lint_caller_path_sites() {
 declare -A CALLER_PATH_SITES=(
   [bin/safe]='safe_caller_command_v:_cp'
   [bin/safe-audit]='resolve_local_tool:caller_path safe_tool_exec:caller_path missing_project_audit_tools_for_current_projects:caller_path private_real_tool:rest tools_report_command:caller_path'
-  [bin/safe-run]='safe_run_first_path_candidate:rest safe_run_real_manager:rest dispatch_run:caller_path run_native_report:caller_path _link_collect_targets:caller_path run_native_link:caller_path'
+  [bin/safe-run]='safe_run_first_path_candidate:rest exec_run_launch:caller_path safe_run_real_manager:rest dispatch_run:caller_path run_native_report:caller_path _link_collect_targets:caller_path run_native_link:caller_path'
   [lib/gate-lib.sh]='safe_gate_resolve_real_into:_rr_rest safe_gate_exec_real:caller_path safe_gate_npm_delegate_run:caller_path'
   [install.sh]='resolve_real_go:rest -:_caller_path -:_lane_caller_path'
   [uninstall.sh]='resolve_real_mise:_rm_rest'
@@ -953,7 +953,7 @@ chmod +x "$NL_PROBE/osv-scanner" "$NL_PROBE/syft" "$NL_PROBE/grype" "$NL_PROBE/g
 # Use the core built by this suite's isolated install for both steps.
 NL_LAY="$(SAFE_TEST_CORE="$BIN/safe-core" safe_test_layout "$ROOT" "$NL_ROOT/layout" --strict-env --probe-dir "$NL_PROBE" --roots-under "$NL_ROOT/roots" --operator-home "$NL_OPHOME")"
 
-# 4a. Built PATH for a started program: bin/safe-run:1961 (local project bin via npx)
+# 4a. Built PATH for a started program: exec_run_launch and dispatch_run
 NL_RUNPROJ="$NL_ROOT/runproj"
 mkdir -p "$NL_RUNPROJ/node_modules/.bin" "$NL_RUNPROJ/"$'\n' "$NL_RUNPROJ/"$'\n\n'
 cat > "$NL_RUNPROJ/node_modules/.bin/mytool" <<'FAKE'
@@ -962,6 +962,18 @@ printf '%q\n' "$PATH"
 FAKE
 chmod +x "$NL_RUNPROJ/node_modules/.bin/mytool"
 ln -sf "$NL_LAY/safe-run" "$NL_ROOT/npx"
+for _tail in $'\n' $'\n\n'; do
+  _gate="$NL_RUNPROJ/$_tail"
+  cat > "$_gate/npm" <<'FAKE'
+#!/usr/bin/bash
+# safe-gate-wrapper v1 tool=npm
+printf '%q\n' "$PATH"
+FAKE
+  chmod +x "$_gate/npm"
+  _got="$(PATH="$_gate" "$NL_LAY/safe-run" --no-init npm --version 2>/dev/null)"
+  [[ "$_got" == "$(printf '%q' "$_gate")" ]] && pass "safe-run gate PATH (${#_tail} trailing LF): lookup and delegate agree" \
+    || fail "safe-run gate PATH (${#_tail} trailing LF): lookup or delegate lost bytes"
+done
 for _cc in "" "CLAUDECODE=1"; do
   _lbl="${_cc:-no-agent}"
   for _tail in $'\n' $'\n\n'; do

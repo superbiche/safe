@@ -33,6 +33,21 @@ and sends `--help` to cowsay. The runner consumes only the first `--`, even
 when it comes after other package arguments. Further separators reach the
 package unchanged.
 
+A bare tool name such as `npm` or `mise` selects the gate wrapper. With
+`--no-install` the runner looks for a local project binary instead.
+A versioned spec such as `npm@11.6.2` stays on the package path.
+
+For delegation the installed runner passes the caller's environment to
+Go over the same private pipe used for local execution. Go checks the
+first executable on the caller's PATH, following symlinks. Its second
+line must carry the exact v1 marker for the requested tool. The marker
+must fit in the first 4096 bytes without a truncated line. A mise shim
+named `npm`, an unmarked executable or a link back to `safe-run` stops
+the command with exit 100. Restore the wrappers with `install.sh --wrappers`
+and check their PATH order. The runner records the decision, then checks
+the path and marker again before exec. A failed audit append stops the
+launch. Sandbox options produce one notice and do not reach the wrapper.
+
 An executable `safe-core` beside `safe-run` supplies the dispatch plan.
 If it fails or its reply disagrees with the invocation, the runner exits
 100 before initializing stores or starting a command. Rerun `install.sh`

@@ -54,6 +54,33 @@ pin() { echo '{"packages":{"fixture":{"version":"1.0.0","ecosystem":"npm"}}}' >"
 for mode in built standalone; do
   if [[ $mode == standalone ]]; then mv "$layout/safe-core" "$layout/real"; fi
   rm -f "$cfg"/{host-allow,blocked,sandbox-known}.json
+  cat >"$manager/npm" <<'STUB'
+#!/usr/bin/bash
+# safe-gate-wrapper v1 tool=npm
+[[ $LAUNCH_VALUE == $'caller\nvalue\n' && ! -v SAFE_GATE_FORGED && ! -e /proc/$$/fd/3 ]] || exit 83
+read -r word || exit 81
+echo ran >>calls
+printf '%s\0' "$0" "$word" "$@"
+exit 17
+STUB
+  chmod +x "$manager/npm"
+  invoke 17 --proxy npm -- '' -- $'arg\nline'
+  printf '%s\0' "$manager/npm" caller '' -- $'arg\nline' >want
+  cmp want out
+  [[ $(<calls) == ran && $(wc -l <err) == 1 ]]
+  grep -Fq 'sandbox flags do not apply' err
+  invoke 100 --no-install npm
+  grep -Fq 'no-install requested' err
+  invoke 102 npm@1.2.3
+  ln -s npm "$manager/pnpm"
+  invoke 100 pnpm
+  grep -Fq 'not gate-bound' err
+  rm "$manager/npm" "$manager/pnpm"
+  ln -s "$layout/safe-run" "$manager/npm"
+  invoke 100 npm
+  grep -Fq 'resolves to safe run itself' err
+  rm "$manager/npm"
+  echo "ok - $mode gate delegation preserves arguments, rejects mismatched wrappers and respects local-only requests"
   invoke 102 unknown@1.2.3
   grep -q 'non-interactive' err
   pin

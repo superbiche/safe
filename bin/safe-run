@@ -1047,6 +1047,16 @@ refuse_command_path() {
   exit 100
 }
 
+# The core stays in the gate environment. Only the delegate receives
+# the restored environment, via a checked pipe rather than argv or a file.
+exec_run_launch() {
+  local caller_path
+  safe_caller_path caller_path
+  safe_delegate_set PATH "$caller_path"
+  exec "$CORE_EXE" run-launch "$@" \
+    3< <(safe_as_caller /usr/bin/env -0 </dev/null && printf 'run-launch/1\0')
+}
+
 delegate_gated_tool_if_applicable() {
   local requested="$1" target target_status runner
   shift
@@ -1056,6 +1066,10 @@ delegate_gated_tool_if_applicable() {
   # refuse): delegating would silently discard it and let the delegate fetch.
   # The package lane's local-bin-or-refuse enforcement is the honest path.
   [[ "$NPX_NO_INSTALL" == "1" ]] && return 0
+  if [[ -x "$CORE_EXE" ]]; then
+    exec_run_launch gate "$requested" "$RUNNER_KIND" "$SANDBOX_FLAGS_EXPLICIT" "$@"
+    exit $?
+  fi
   runner=$(runner_label_for_kind)
   target_status=0
   target=$(safe_run_find_gate_bound_target "$requested") || target_status=$?
@@ -2118,19 +2132,15 @@ dispatch_run() {
     exit 100
   fi
 
-  local caller_path
-  safe_caller_path caller_path
   if (( native )) && [[ $tier == local || $tier == host ]]; then
     confirm_package_route "$pkg" "$version"
-    # Keep the core in the gate environment. Send only the delegate its
-    # restored environment through a private pipe, never argv or a file.
-    safe_delegate_set PATH "$caller_path"
-    exec "$CORE_EXE" run-launch "$tier" "$detail" "$RUNNER_KIND" \
-      "$pkg" "$version" "$PKG_VERSION_USER_SPECIFIED" "$NPX_NO_INSTALL" "$@" \
-      3< <(safe_as_caller /usr/bin/env -0 </dev/null && printf 'run-launch/1\0')
+    exec_run_launch "$tier" "$detail" "$RUNNER_KIND" \
+      "$pkg" "$version" "$PKG_VERSION_USER_SPECIFIED" "$NPX_NO_INSTALL" "$@"
     return $?
   fi
 
+  local caller_path
+  safe_caller_path caller_path
   if [[ $tier == local ]]; then
     local local_bin=$detail
     audit_log "$runner_label" "${pkg}@local" "LOCAL_BIN" "$(context_label)" "OK" "bin=$local_bin"
