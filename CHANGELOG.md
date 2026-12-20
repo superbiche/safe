@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Go now chooses the execution route for installed `safe run` package commands. A host run needs an exact npm pin. A Python pin with the same name cannot authorize it. If the pin is revoked or the package is blocked while mise resolves the runner, execution stops before launch.
+
 - `safe run` now starts and removes package sandboxes in Go. It passes package arguments literally, requires a local Podman image and records the exit status even when a package fails. A missing or malformed Grype result now records `sbom_vulns=skipped`. An unconfirmed run exits 100 without replay.
 
 - `safe run install`, `safe install --sandbox` and `safe-core run install` now launch Podman through Go. They require a local Node image, pass packages to npm as separate arguments and refuse project paths containing a colon. An unconfirmed launch returns 100 without retrying.

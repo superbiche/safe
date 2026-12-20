@@ -10,6 +10,8 @@ import (
 func runDispatch(args []string, in io.Reader, out io.Writer) int {
 	if len(args) == 2 {
 		switch args[0] {
+		case "--decision", "--confirm":
+			return runDecision(args[0], args[1], in, out)
 		case "--package", "--install", "--sandbox":
 			return runSandboxPlan(args[0], args[1], in, out)
 		}

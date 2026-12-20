@@ -1097,11 +1097,12 @@ delegate_gated_tool_if_applicable() {
 # ancestry would never go.
 find_local_project_bin() {
   local name="$1" dir
-  dir=$(builtin pwd -P 2>/dev/null) || return 1
+  dir=$(builtin pwd -P 2>/dev/null && printf '.') || return 1
+  dir=${dir%$'\n.'}
   [[ -n "$dir" ]] || return 1
   while :; do
-    if [[ -x "$dir/node_modules/.bin/$name" && -f "$dir/node_modules/.bin/$name" ]]; then
-      printf '%s' "$dir/node_modules/.bin/$name"
+    if [[ -x "${dir%/}/node_modules/.bin/$name" && -f "${dir%/}/node_modules/.bin/$name" ]]; then
+      printf '%s' "${dir%/}/node_modules/.bin/$name"
       return 0
     fi
     [[ "$dir" == "/" ]] && return 1
@@ -1319,18 +1320,33 @@ trust_store_file() { printf '%s/%s' "$CONFIG_DIR" "$1"; }
 in_host_allow() {
   local pkg="$1" version="$2"
   HOST_ALLOW_PINNED_VERSION=""
-  local entry ha_file
+  local allowed_version ha_file
   ha_file="$(trust_store_file host-allow.json)"
-  entry=$(jq -r --arg p "$pkg" '.packages[$p] // empty' "$ha_file")
-  [[ -z "$entry" ]] && return 1
-  local allowed_version
-  allowed_version=$(printf '%s' "$entry" | jq -r '.version')
+  [[ -e $ha_file || -L $ha_file ]] || return 1
+  [[ -f $ha_file ]] || return 2
+  allowed_version=$(jq -sr --arg p "$pkg" '
+    if length != 1 or (.[0].packages|type) != "object" then error("invalid store")
+    elif (.[0].packages|has($p)|not) then empty
+    else .[0].packages[$p] |
+      if type == "object" and
+         ((has("ecosystem")|not) or .ecosystem == "npm" or .ecosystem == "bun") and
+         (.version|type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.+-]+)?\\z"))
+      then .version else error("invalid pin") end
+    end' "$ha_file" 2>/dev/null) || return 2
+  [[ -n $allowed_version ]] || return 1
   HOST_ALLOW_PINNED_VERSION="$allowed_version"
   # No user-specified version (defaulted to "latest") -> caller will substitute.
   if [[ "$PKG_VERSION_USER_SPECIFIED" == "0" || "$version" == "latest" ]]; then
     return 0
   fi
   [[ "$allowed_version" == "$version" ]]
+}
+
+blocklist_unreadable() {
+  local pkg=$1 f=$2
+  err "BLOCKED: cannot read the blocklist at $f (unreadable or malformed) — repair it or reinstall safe; this is audit-infrastructure breakage, not a package verdict"
+  audit_log "blocklist" "$pkg" "BLOCKED" "$(context_label)" "BLOCKLIST_UNREADABLE" "path=$f" 2>/dev/null || true
+  exit 100
 }
 
 in_blocked() {
@@ -1343,7 +1359,8 @@ in_blocked() {
   local -a blocked_files=("$BLOCKED_FILE")
   local f
   for f in "${blocked_files[@]}"; do
-    [[ -e "$f" ]] || continue    # absent authority member: legitimate (not seeded yet)
+    [[ -e "$f" || -L "$f" ]] || continue
+    [[ -f "$f" ]] || blocklist_unreadable "$pkg" "$f"
     # #87 N2: a present-but-unreadable or malformed authority member is breakage,
     # NOT "not blocked". Silently skipping it (the old `[[ -r ]] || continue`)
     # would hide a block behind an unreadable file; letting jq fail
@@ -1354,9 +1371,7 @@ in_blocked() {
       (type == "object") and ((.packages // {}) | type == "object")
       and ((.packages // {}) | [to_entries[] | .value | type == "object"] | all)
     ' "$f" >/dev/null 2>&1; then
-      err "BLOCKED: cannot read the blocklist at $f (unreadable or malformed) — repair it or reinstall safe; this is audit-infrastructure breakage, not a package verdict"
-      audit_log "blocklist" "$pkg" "BLOCKED" "$(context_label)" "BLOCKLIST_UNREADABLE" "path=$f" 2>/dev/null || true
-      exit 100
+      blocklist_unreadable "$pkg" "$f"
     fi
     entry=$(jq -r --arg p "$pkg" '.packages[$p] // empty' "$f")
     if [[ -n "$entry" ]]; then
@@ -1566,7 +1581,7 @@ host_runner_binary() {
   fi
   if [[ -n "$mise_bin" ]]; then
     local mise_real
-    mise_real=$(safe_as_caller "$mise_bin" which "$kind" --tool="$expected_tool" 2>/dev/null || true)
+    mise_real=$(safe_as_caller "$mise_bin" which "$kind" --tool="$expected_tool" </dev/null 2>/dev/null) || return 1
     if [[ -n "$mise_real" && -x "$mise_real" ]]; then
       case "$(readlink -f "$mise_real")" in
         */installs/"$expected_tool"/*) ;;
@@ -1577,38 +1592,6 @@ host_runner_binary() {
     fi
   fi
   return 1
-}
-
-run_host_allow() {
-  local pkg="$1" version="$2"; shift 2
-  local args=("$@")
-  local runner_bin
-
-  case "$RUNNER_KIND" in
-    npm)
-      runner_bin=$(host_runner_binary npx) || host_runner_unavailable npx $? "$runner_bin"
-      # --yes silences npx's own confirm; --ignore-scripts blocks lifecycle.
-      safe_as_caller "$runner_bin" --yes --ignore-scripts --package="${pkg}@${version}" \
-        -- "${pkg##*/}" "${args[@]}"
-      return $?
-      ;;
-    bun)
-      runner_bin=$(host_runner_binary bunx) || host_runner_unavailable bunx $? "$runner_bin"
-      # bun has no --ignore-scripts on bunx; trust is the whole point of host-allow.
-      safe_as_caller "$runner_bin" "${pkg}@${version}" "${args[@]}"
-      return $?
-      ;;
-    uv)
-      runner_bin=$(host_runner_binary uvx) || host_runner_unavailable uvx $? "$runner_bin"
-      safe_as_caller "$runner_bin" "${pkg}==${version}" "${args[@]}"
-      return $?
-      ;;
-    pipx)
-      runner_bin=$(host_runner_binary pipx) || host_runner_unavailable pipx $? "$runner_bin"
-      safe_as_caller "$runner_bin" run --spec "${pkg}==${version}" "$pkg" "${args[@]}"
-      return $?
-      ;;
-  esac
 }
 
 # ---------------------------------------------------------------------------
@@ -2026,11 +2009,82 @@ prompt_unknown() {
   esac
 }
 
+# Standalone runner without a sibling core. Never fall back to this path
+# after a missing, malformed or failed answer from an installed dispatcher.
+shell_package_route() {
+  local name=$1 requested=$2
+  if in_blocked "$name"; then tier=blocked; return; fi
+  if [[ ( $RUNNER_KIND == npm || $RUNNER_KIND == bun ) &&
+        $PKG_VERSION_USER_SPECIFIED == 0 && $name != */* ]] &&
+     detail=$(find_local_project_bin "$name"); then tier=local; return; fi
+  if [[ $NPX_NO_INSTALL == 1 ]]; then tier=no-install; return; fi
+  if [[ $RUNNER_KIND == npm ]]; then
+    if in_host_allow "$name" "$requested"; then
+      tier=host; detail=$HOST_ALLOW_PINNED_VERSION; return
+    elif [[ $? == 2 ]]; then
+      tier=host-error; return
+    elif [[ -n $HOST_ALLOW_PINNED_VERSION ]]; then
+      tier=mismatch; detail=$HOST_ALLOW_PINNED_VERSION; return
+    fi
+  elif [[ -f $HOST_ALLOW_FILE ]] && jq -e --arg p "$name" '.packages[$p]' "$HOST_ALLOW_FILE" >/dev/null 2>&1; then
+    skipped=1
+  fi
+  if in_sandbox_known "$name"; then tier=known; else tier=unknown; fi
+}
+
+# Bind the complete reply to the request before using any tier. Package
+# arguments and the caller's stdin never enter the decision pipe.
+read_package_route() {
+  local mode=$1 name=$2 requested=$3
+  local -a frame=()
+  read_run_frame frame "$mode" "$RUNNER_KIND" "$name" "$requested" "$PKG_VERSION_USER_SPECIFIED" "$NPX_NO_INSTALL"
+  [[ ${#frame[@]} == 11 && ${frame[0]} == "$mode" && ${frame[1]} == "$RUNNER_KIND" &&
+     ${frame[2]} == "$name" && ${frame[3]} == "$requested" &&
+     ${frame[4]} == "$PKG_VERSION_USER_SPECIFIED" && ${frame[5]} == "$NPX_NO_INSTALL" ]] || run_dispatch_unusable
+  tier=${frame[6]} detail=${frame[7]} skipped=${frame[8]}
+  [[ $skipped == 0 || ( $skipped == 1 && $RUNNER_KIND != npm &&
+     ( $tier == known || $tier == known-error || $tier == unknown ) ) ]] || run_dispatch_unusable
+  case $tier in
+    local)
+      [[ ( $RUNNER_KIND == npm || $RUNNER_KIND == bun ) && $PKG_VERSION_USER_SPECIFIED == 0 &&
+         $name != */* && $detail == /* ]] || run_dispatch_unusable ;;
+    host|mismatch)
+      [[ $RUNNER_KIND == npm && $NPX_NO_INSTALL == 0 &&
+         $detail =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]] || run_dispatch_unusable
+      if [[ $requested == latest || $requested == "$detail" ]]; then
+        [[ $tier == host ]] || run_dispatch_unusable
+      else
+        [[ $tier == mismatch ]] || run_dispatch_unusable
+      fi ;;
+    blocked|block-error|cwd-error) [[ -z $detail ]] || run_dispatch_unusable ;;
+    no-install) [[ -z $detail && $NPX_NO_INSTALL == 1 ]] || run_dispatch_unusable ;;
+    host-error|known-error|known|unknown) [[ -z $detail && $NPX_NO_INSTALL == 0 ]] || run_dispatch_unusable ;;
+    *) run_dispatch_unusable ;;
+  esac
+}
+
+# A manager lookup can take time. Re-read policy before host execution
+# and stop if a revocation, new block or changed pin displaced the decision.
+confirm_package_route() {
+  local expected=$tier value=$detail
+  local tier="" detail="" skipped=0
+  if (( native )); then
+    read_package_route --confirm "$1" "$2"
+  else
+    shell_package_route "$1" "$2"
+  fi
+  if [[ $tier != "$expected" || $detail != "$value" ]]; then
+    err "BLOCKED: package execution decision changed; check the blocklist, local binary and host pin, then retry"
+    exit 100
+  fi
+}
+
 dispatch_run() {
   local pkg version pkgver runner_label
   local -a package_plan=()
-  local valid_name=1
+  local valid_name=1 native=0
   if [[ -x "$CORE_EXE" ]]; then
+    native=1
     local original=$PKG_NAME
     if [[ $PKG_VERSION_USER_SPECIFIED == 1 ]]; then original+="@$PKG_VERSION"; fi
     read_run_frame package_plan --package "$RUNNER_KIND" "$original"
@@ -2055,27 +2109,34 @@ dispatch_run() {
     exit 103
   fi
 
-  if in_blocked "$pkg"; then
+  local tier="" detail="" skipped=0
+  if (( native )); then
+    read_package_route --decision "$pkg" "$version"
+  else
+    shell_package_route "$pkg" "$version"
+  fi
+  case $tier in
+    block-error) blocklist_unreadable "$pkg" "$BLOCKED_FILE" ;;
+    cwd-error) err "BLOCKED: cannot locate the project directory; change to a readable directory and retry"; exit 100 ;;
+    host-error)
+      err "BLOCKED: cannot verify an exact npm host pin in $HOST_ALLOW_FILE; check the store and the package ecosystem, then retry"
+      exit 100 ;;
+  esac
+  if [[ $tier == blocked ]]; then
+    local BLOCKED_REASON="operator blocklist"
     err "BLOCKED: $pkgver — $BLOCKED_REASON"
     err "  agent contract: safe explain"
     audit_log "$runner_label" "$pkgver" "BLOCKED" "$(context_label)" "REFUSED" "reason=$BLOCKED_REASON"
     exit 100
   fi
 
-  # Local project bin: a bare, unversioned name backed by node_modules/.bin
-  # in the current or a parent directory (npm's own bin resolution, which is
-  # how hoisted monorepo workspaces find their tools) runs the
-  # already-installed binary directly — nothing is fetched. Mirrors the
-  # install-wrapper local-bin rule; versioned or scoped specs take the
-  # package-policy path (sandbox-known/unknown), and the blocklist above
-  # still wins.
-  local local_bin=""
-  if [[ ( "$RUNNER_KIND" == "npm" || "$RUNNER_KIND" == "bun" ) \
-        && "$PKG_VERSION_USER_SPECIFIED" == "0" \
-        && "$pkg" != @* && "$pkg" != */* ]]; then
-    local_bin=$(find_local_project_bin "$pkg") || local_bin=""
-  fi
-  if [[ -n "$local_bin" ]]; then
+  if [[ $tier == local ]]; then
+    local local_bin=$detail
+    if (( native )); then
+      local_bin=$(find_local_project_bin "$pkg") || run_dispatch_unusable
+      [[ $local_bin == "$detail" ]] || run_dispatch_unusable
+      confirm_package_route "$pkg" "$version"
+    fi
     audit_log "$runner_label" "${pkg}@local" "LOCAL_BIN" "$(context_label)" "OK" "bin=$local_bin"
     local caller_path="" local_path
     safe_caller_path caller_path
@@ -2088,7 +2149,7 @@ dispatch_run() {
     safe_exec_delegate "$local_bin" "$@"
   fi
 
-  if [[ "$NPX_NO_INSTALL" == "1" ]]; then
+  if [[ $tier == no-install ]]; then
     err "BLOCKED: $pkgver — --no-install requested but node_modules/.bin/${pkg} exists neither here nor in a parent directory"
     err "  modern npx would fetch from the registry despite --no-install; safe run refuses instead"
     err "  to run: install the package in this project first (the install is wrapped), or drop --no-install"
@@ -2097,54 +2158,35 @@ dispatch_run() {
     exit 100
   fi
 
-  # Host-allow tier is npm-only: only npx supports --ignore-scripts. For other
-  # runners, host-allow entries are ignored and we fall through to sandbox.
-  if [[ "$RUNNER_KIND" == "npm" ]]; then
-    if in_host_allow "$pkg" "$version"; then
-      local exec_version="$version" decision="OK"
-      if [[ "$PKG_VERSION_USER_SPECIFIED" == "0" || "$version" == "latest" ]]; then
-        exec_version="$HOST_ALLOW_PINNED_VERSION"
-        decision="HOST_ALLOW_PINNED pinned=$exec_version"
-        info "host-allow: substituting pinned version ${pkg}@${exec_version}"
-      fi
-      audit_log "$runner_label" "${pkg}@${exec_version}" "HOST_ALLOW" "$(context_label)" "$decision"
-      info "host-allow: running ${pkg}@${exec_version} on host with --ignore-scripts"
-      local rc
-      set +e
-      run_host_allow "$pkg" "$exec_version" "$@"
-      rc=$?
-      set -e
-      log_host_allow_execution "$pkg" "$exec_version" "$runner_label"
-      return "$rc"
-    fi
-
-    # Version mismatch: package is in host-allow but user requested a different version.
-    if [[ -n "$HOST_ALLOW_PINNED_VERSION" ]]; then
-      err "BLOCKED: $pkgver — host-allow pinned to ${pkg}@${HOST_ALLOW_PINNED_VERSION}"
-      err "  to update: safe run host-allow update ${pkg}@${version}"
-      err "  agent contract: safe explain"
-      audit_log "$runner_label" "$pkgver" "BLOCKED" "$(context_label)" "VERSION_MISMATCH" "pinned=$HOST_ALLOW_PINNED_VERSION"
-      exit 101
-    fi
-  else
-    # Note in audit if a host-allow entry was bypassed because runner lacks
-    # ignore-scripts support. (Only relevant info; not an error.) Read the
-    # one store (the record's) and tolerate its absence (seeding skipped, or the
-    # file removed): this purely-informational read must never abort the run
-    # under set -e (N1).
-    local ha_file ha_entry=""
-    ha_file="$(trust_store_file host-allow.json)"
-    if [[ -f "$ha_file" ]]; then
-      ha_entry=$(jq -r --arg p "$pkg" '.packages[$p] // empty' "$ha_file" 2>/dev/null || true)
-    fi
-    if [[ -n "$ha_entry" ]]; then
-      audit_log "$runner_label" "$pkgver" "INFO" "$(context_label)" \
-        "HOST_ALLOW_SKIPPED_NO_IGNORE_SCRIPTS" "runner=$runner_label"
-      info "host-allow ignored for $runner_label (no --ignore-scripts equivalent); using sandbox"
-    fi
+  if [[ $tier == mismatch ]]; then
+    err "BLOCKED: $pkgver — host-allow pinned to ${pkg}@${detail}"
+    err "  to update: safe run host-allow update ${pkg}@${version}"
+    err "  agent contract: safe explain"
+    audit_log "$runner_label" "$pkgver" "BLOCKED" "$(context_label)" "VERSION_MISMATCH" "pinned=$detail"
+    exit 101
   fi
-
-  if in_sandbox_known "$pkg"; then
+  if [[ $tier == host ]]; then
+    local exec_version=$detail decision=OK runner_bin rc=0
+    runner_bin=$(host_runner_binary npx) || host_runner_unavailable npx $? "$runner_bin"
+    confirm_package_route "$pkg" "$version"
+    if [[ $PKG_VERSION_USER_SPECIFIED == 0 || $version == latest ]]; then
+      decision="HOST_ALLOW_PINNED pinned=$exec_version"
+      info "host-allow: substituting pinned version ${pkg}@${exec_version}"
+    fi
+    audit_log "$runner_label" "${pkg}@${exec_version}" "HOST_ALLOW" "$(context_label)" "$decision"
+    info "host-allow: running ${pkg}@${exec_version} on host with --ignore-scripts"
+    safe_as_caller "$runner_bin" --yes --ignore-scripts --package="${pkg}@${exec_version}" \
+      -- "${pkg##*/}" "$@" || rc=$?
+    log_host_allow_execution "$pkg" "$exec_version" "$runner_label"
+    return "$rc"
+  fi
+  if [[ $skipped == 1 ]]; then
+    audit_log "$runner_label" "$pkgver" "INFO" "$(context_label)" \
+      "HOST_ALLOW_SKIPPED_NO_IGNORE_SCRIPTS" "runner=$runner_label"
+    info "host-allow ignored for $runner_label (no --ignore-scripts equivalent); using sandbox"
+  fi
+  if [[ $tier == known-error ]]; then sandbox_store_unusable; fi
+  if [[ $tier == known ]]; then
     mark_sandbox_known "$pkg" "$version" refresh
     info "sandbox-known: running $pkgver in Podman"
     run_sandbox_with_audit_log "$runner_label" "$pkgver" "$pkg" "$version" "$@"

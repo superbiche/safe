@@ -53,33 +53,12 @@ func sandboxRequest(args []string) (sandboxPackage, bool) {
 // The dispatcher's decision is not a new grant. Recheck the stores at
 // the process boundary, including the scope wildcard and the npm host tier.
 func sandboxEligible(dir string, p sandboxPackage, operator bool) bool {
-	for _, file := range []string{"blocked", "host-allow"} {
-		if file == "host-allow" && p.flags.Kind != "npm" {
-			continue
-		}
-		doc, err := runconfig.Read(dir + "/" + file + ".json")
-		if err != nil {
+	if blocked, err := packageBlocked(dir, p.name); err != nil || blocked {
+		return false
+	}
+	if p.flags.Kind == "npm" {
+		if _, present, err := packagePin(dir, p.name); err != nil || present {
 			return false
-		}
-		if doc["packages"] == nil || doc["packages"] == false {
-			continue
-		}
-		rows, ok := doc["packages"].(map[string]any)
-		if !ok {
-			return false
-		}
-		if rows[p.name] != nil && rows[p.name] != false {
-			return false
-		}
-		if file == "blocked" {
-			for _, row := range rows {
-				if _, ok := row.(map[string]any); !ok {
-					return false
-				}
-			}
-			if scope, _, ok := strings.Cut(p.name, "/"); ok && rows[scope+"/*"] != nil {
-				return false
-			}
 		}
 	}
 	known, err := runconfig.SandboxKnown(dir+"/sandbox-known.json", p.name)

@@ -210,10 +210,22 @@ safe run --py312 ruff@0.17.5 -- --version
    already-installed local binary directly with the caller's environment
    restored and that `.bin` directory prepended to `PATH` (matching
    `npm run`) — nothing is fetched. Versioned or scoped specs never use
-   this tier.
-3. `host-allow`: execute the pinned version on the host with scripts suppressed where supported.
+   this tier. With `--no-install` a miss stops here with exit 100.
+3. `host-allow`: only npx executes on the host, with `--ignore-scripts`.
+   A bare name uses the exact pinned version. A different requested
+   version stops with exit 101. A matching row must contain an exact npm
+   version and belong to npm or Bun. Legacy pins without an ecosystem
+   count as npm. A Python pin cannot authorize npm execution.
 4. `sandbox-known`: run in Podman without another prompt.
 5. `unknown`: prompt in a TTY; block in non-TTY.
+
+The installed runner asks Go for this decision. An unreadable or malformed
+blocklist stops every route. An invalid host store stops npm only when the
+request reaches that tier. Both failures return 100. Before launching a
+local or host command the runner checks that the same route and binary
+path or pinned version still apply. A failed mise lookup cannot supply
+a runner, even if it printed a path. If policy changed during the lookup,
+inspect the blocklist and pin before retrying.
 
 ### Sandbox usage
 

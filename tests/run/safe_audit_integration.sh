@@ -193,7 +193,9 @@ for placement in first dot empty relative trailing sole-empty absolute after; do
     printf "lookup rc=%s got=%s\n" "$lookup_rc" "$got"
     cmd_status 2>/dev/null | grep -F "] $MGR_REL_RUNNER " || true
     RUNNER_KIND=npm
-    run_host_allow hostpkg 2.0.0 --flag
+    printf "%s\n" "{\"packages\":{\"hostpkg\":{\"version\":\"2.0.0\"}}}" > "$HOST_ALLOW_FILE"
+    parse_package hostpkg@2.0.0
+    dispatch_run --flag
   ' 2>&1)" || st=$?
   [[ ! -e "$mgr/project-mise.ran" ]] || fail "manager through a relative entry ($placement): the directory's manager file ran: $(head -c 300 "$mgr/project-mise.ran")"
   [[ ! -e "$mgr/reentered" ]] || fail "manager lookup ($placement): the wrapper named mise was run"

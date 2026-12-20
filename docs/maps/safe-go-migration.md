@@ -24,7 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
-- The installed runner calls `safe-core run-sandbox` after selecting the sandbox tier. Go checks eligibility, creates and starts the container, runs Syft and Grype, logs the outcome and removes the container. Bash retains the initial trust decision, the unknown-package preflight and the usage update.
+- Go selects the package route and checks it again before local or host execution. Bash binds the reply to the request, resolves the real runner and restores the caller's environment. It still coordinates the unknown-package preflight, prompt and usage update.
+- The installed runner calls `safe-core run-sandbox` after selecting the sandbox tier. Go checks eligibility, creates and starts the container, runs Syft and Grype, logs the outcome and removes the container.
 
 - `safe-core run install` owns sandbox installs, including the project mount check, image selection, limits, Podman environment, audit and child exit status. The installed runner uses the same launcher and reads its completion receipt separately from container output.
 
@@ -114,7 +115,12 @@ role against the original arguments and binds the caller's own values.
 
 Older runners can still request the `run-dispatch --install` switch and
 operand plan. Ordinary package execution uses `--package` after delegation
-and path checks. The `--sandbox` plan remains available to older runners.
+and path checks. The `--decision` reply binds the runner, normalized name,
+version, explicit-version flag and no-install flag to the selected tier.
+For local execution Bash independently locates the nearest binary. For
+host execution it resolves the configured runner or asks mise. Both paths
+require a matching fresh `--confirm` reply before starting the program.
+The `--sandbox` plan remains available to older runners.
 The installed runner uses the same Go image and argument builder for
 execution and installation. Each operation has its own completion receipt
 on a separate pipe. A standalone runner without a core uses Bash.
