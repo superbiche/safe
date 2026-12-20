@@ -116,6 +116,9 @@ run_fixture SANDBOXKNOWN '
   PKG_VERSION=1.0.0
   PKG_VERSION_USER_SPECIFIED=1
   mark_sandbox_known knownpkg 1.0.0
+  # This case stubs the Bash container call. The native post-run audit
+  # and bypass of unknown preflight are exercised in sandbox_exec.sh.
+  run_sandbox_with_audit_log() { shell_sandbox_with_audit_log "$@"; }
   run_sandbox() { SANDBOX_AUDIT_EXTRA="sbom_vulns=0"; return 0; }
   dispatch_run
 '

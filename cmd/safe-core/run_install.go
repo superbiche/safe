@@ -23,11 +23,11 @@ import (
 
 // The shell has handled startup. Keep stdout and stdin attached to the
 // caller. Only the core can write the completion receipt on fd 3.
-func runInstall(args []string, stdin io.Reader, out, stderr io.Writer) int {
+func runContainer(verb string, args []string, stdin io.Reader, out, stderr io.Writer) int {
 	// Bash passed this descriptor across exec. Do not pass it on to
 	// either Podman invocation, even when the child stays in the background.
 	syscall.CloseOnExec(3)
-	receipt := os.NewFile(3, "install receipt")
+	receipt := os.NewFile(3, "container receipt")
 	if receipt == nil {
 		return 2
 	}
@@ -40,8 +40,13 @@ func runInstall(args []string, stdin io.Reader, out, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 100
 	}
-	rc := nativeInstall(r, args, stdin, out, stderr)
-	return writeToolFields(receipt, []string{"run-install/1", strconv.Itoa(rc)})
+	var rc int
+	if verb == "run-sandbox" {
+		rc = runPackageSandbox(r, args, stdin, out, stderr)
+	} else {
+		rc = nativeInstall(r, args, stdin, out, stderr)
+	}
+	return writeToolFields(receipt, []string{verb + "/1", strconv.Itoa(rc)})
 }
 
 func nativeInstall(r roots.Roots, args []string, stdin io.Reader, out, stderr io.Writer) int {
@@ -83,11 +88,19 @@ func nativeInstall(r roots.Roots, args []string, stdin io.Reader, out, stderr io
 	return installSandbox(r, p, words, engine, stdin, out, stderr)
 }
 
-func installSandbox(r roots.Roots, p runcli.InstallPlan, words []string, engine string, stdin io.Reader, out, stderr io.Writer) int {
+type sandboxLaunch struct {
+	runcli.Sandbox
+	cwd, image, engine string
+	env, scannerEnv    []string
+}
+
+// Both install and package execution use the same local-only engine,
+// mount checks, resource limits and configured network environment.
+func prepareSandbox(r roots.Roots, s runcli.Sandbox, secrets bool, engine string, stdin io.Reader, out, stderr io.Writer) (sandboxLaunch, int) {
 	cwd, err := os.Getwd()
 	if err != nil || strings.Contains(cwd, ":") {
 		fmt.Fprintln(stderr, runError+"cannot use project directory as a Podman volume; use a path without a colon")
-		return 1
+		return sandboxLaunch{}, 1
 	}
 	file := r.Config + "/run/config.json"
 	cfg, err := runconfig.Read(file)
@@ -95,11 +108,11 @@ func installSandbox(r roots.Roots, p runcli.InstallPlan, words []string, engine 
 	limits, limitErr := cfg.Limits(runtime.NumCPU())
 	if err != nil || settingErr != nil || limitErr != nil {
 		fmt.Fprintln(stderr, runError+"BLOCKED — cannot read runner configuration; check "+file+" and rerun install.sh if safe-core is out of date; details: safe explain")
-		return 100
+		return sandboxLaunch{}, 100
 	}
 	interactive := terminalFile(stdin) && terminalFile(out)
-	if warn == "true" && !p.Secrets && !allowProjectMount(cwd, operatorTerminal(stdin, os.Getenv), stderr) {
-		return 1
+	if warn == "true" && !secrets && !allowProjectMount(cwd, operatorTerminal(stdin, os.Getenv), stderr) {
+		return sandboxLaunch{}, 1
 	}
 	for _, l := range limits {
 		if l.Input == l.Value || (l.Key == "memory" && strings.ToLower(l.Input) == l.Value) || (l.Key == "ulimit_nofile" && l.Input+":"+l.Input == l.Value) {
@@ -107,29 +120,40 @@ func installSandbox(r roots.Roots, p runcli.InstallPlan, words []string, engine 
 		}
 		fmt.Fprintf(stderr, runWarning+"invalid sandbox.%s=%s; using default %s\n", l.Key, l.Input, l.Value)
 	}
-	s := runcli.Sandbox{Kind: "npm", Engines: nodeEngine(cwd), Write: p.Write, Network: p.Network, Proxy: p.Proxy, TTY: interactive,
-		PIDs: limits[0].Value, Memory: limits[1].Value, CPUs: limits[2].Value, NoFile: limits[3].Value, Timeout: limits[4].Value}
-	image := runprobe.NodeDefault
-	if s.Image() == "npm-alt" {
-		image = runprobe.NodeAlternate
+	s.TTY = interactive
+	if s.Kind == "npm" && s.Node != "22" {
+		s.Engines = nodeEngine(cwd)
+	}
+	s.PIDs, s.Memory, s.CPUs, s.NoFile, s.Timeout = limits[0].Value, limits[1].Value, limits[2].Value, limits[3].Value, limits[4].Value
+	image := runprobe.SandboxImage(s.Image())
+	if image == "" {
+		return sandboxLaunch{}, 2
 	}
 	if r.Cache == "" {
 		fmt.Fprintln(stderr, runError+"missing sandbox cache root")
-		return 1
+		return sandboxLaunch{}, 1
 	}
 	if err := os.MkdirAll(r.Cache+"/tmp", 0700); err != nil {
 		fmt.Fprintln(stderr, runError+"cannot prepare the sandbox temporary directory")
-		return 1
+		return sandboxLaunch{}, 1
 	}
-	env := runprobe.PodmanEnvironment(r, cfg, p.Network && p.Proxy)
+	env := runprobe.PodmanEnvironment(r, cfg, s.Network && s.Proxy)
 	check := exec.Command(engine, "image", "exists", image)
 	check.Env = env
 	if check.Run() != nil {
 		fmt.Fprintf(stderr, runError+"container image not pulled: %s\n  fix: podman pull %s\n", image, image)
-		return 1
+		return sandboxLaunch{}, 1
+	}
+	return sandboxLaunch{s, cwd, image, engine, env, runprobe.PodmanEnvironment(r, cfg, false)}, 0
+}
+
+func installSandbox(r roots.Roots, p runcli.InstallPlan, words []string, engine string, stdin io.Reader, out, stderr io.Writer) int {
+	s, rc := prepareSandbox(r, runcli.Sandbox{Kind: "npm", Write: p.Write, Network: p.Network, Proxy: p.Proxy}, p.Secrets, engine, stdin, out, stderr)
+	if rc != 0 {
+		return rc
 	}
 	label, decision := "non-tty", "NO_SCRIPTS"
-	if interactive {
+	if s.TTY {
 		label = "interactive"
 	}
 	if p.Scripts {
@@ -143,9 +167,9 @@ func installSandbox(r roots.Roots, p runcli.InstallPlan, words []string, engine 
 	if !p.Network {
 		fmt.Fprintln(stderr, runInfo+"strict sandbox: network disabled — the install cannot reach any registry; pass -n/--network to allow it")
 	}
-	argv := installArguments(s, cwd, image, p.Scripts, words)
+	argv := installArguments(s.Sandbox, s.cwd, s.image, p.Scripts, words)
 	cmd := exec.Command(engine, argv...)
-	cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = env, stdin, out, stderr
+	cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = s.env, stdin, out, stderr
 	if err := cmd.Run(); err != nil {
 		if !p.Network {
 			fmt.Fprintln(stderr, runWarning+"the sandbox ran with networking disabled; a DNS/network error above (EAI_AGAIN, ENOTFOUND, ECONNREFUSED against a registry host) means the sandbox cut the network — re-run with -n/--network to allow it")

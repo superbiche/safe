@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe run` now starts and removes package sandboxes in Go. It passes package arguments literally, requires a local Podman image and records the exit status even when a package fails. A missing or malformed Grype result now records `sbom_vulns=skipped`. An unconfirmed run exits 100 without replay.
+
 - `safe run install`, `safe install --sandbox` and `safe-core run install` now launch Podman through Go. They require a local Node image, pass packages to npm as separate arguments and refuse project paths containing a colon. An unconfirmed launch returns 100 without retrying.
 
 - `safe run link` and `unlink` now share a Go writer with `safe-core run` for writable runner directories. A failed link also restores the executable displaced by `--force` and the convenience aliases. System directories still use the existing Bash and sudo procedure.

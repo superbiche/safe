@@ -235,6 +235,30 @@ integer counters below 9007199254740991 for exact increments in both
 layouts. The Go reader rejects duplicate keys, invalid UTF-8 and counters
 written in fractional or exponent notation. Standalone checkouts use jq.
 
+### Running a package in Podman
+
+After the runner selects the sandbox, the installed Go launcher checks
+the blocklist, npm host pins and sandbox membership again. It uses the
+system Podman and a local image (`--pull=never`). Use a project path
+without a colon because Podman treats it as a volume separator. The
+launcher passes each package argument as a separate word, including
+empty arguments and line breaks. The pipx bootstrap uses a fixed shell
+command with the package and arguments in positional parameters.
+
+The launcher attaches to the container and preserves the package exit
+status. Syft and Grype have five minutes together to scan the stopped
+container. The audit entry records `sbom_vulns=0` for a completed scan
+with no critical matches, `N:critical` for N critical matches and
+`skipped` for a missing or unusable result. Findings go to stderr and
+do not change the exit status. A failed audit append turns a successful
+run into exit 1. The launcher removes its temporary SBOM and requests
+removal of the container by its full ID, including on interruption.
+
+The installed runner checks completion on a separate pipe. If it cannot
+confirm the reply, it returns 100 without rerunning the package. Check
+the audit log and any writable project files before retrying. Standalone
+copies without a sibling core retain the Bash launcher.
+
 ## Runner-Native Flags
 
 When invoked as `npx`/`bunx`/`uvx`, flags that belong to the replaced runner
