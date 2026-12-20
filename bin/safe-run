@@ -1822,18 +1822,6 @@ run_sandbox() {
   return "$exit_code"
 }
 
-run_sandbox_with_audit_log() {
-  if [[ -x "$CORE_EXE" ]]; then
-    # The caller has already checked policy and refreshed any remembered
-    # entry. Forward only the sandbox flags, never parse package arguments.
-    shift 2
-    run_container sandbox "$ALLOW_NETWORK" "$PROXY_PASSTHROUGH" "$RUNNER_KIND" "$NODE_VERSION_FLAG" "$PY_VERSION_FLAG" \
-      "$ALLOW_WRITE" "$ALLOW_NETWORK" "$ALLOW_SECRETS" "$PROXY_PASSTHROUGH" "$@"
-    return $?
-  fi
-  shell_sandbox_with_audit_log "$@"
-}
-
 shell_sandbox_with_audit_log() {
   local runner_label="$1" pkgver="$2" pkg="$3" version="$4"
   shift 4
@@ -2186,19 +2174,37 @@ dispatch_run() {
     info "host-allow ignored for $runner_label (no --ignore-scripts equivalent); using sandbox"
   fi
   if [[ $tier == known-error ]]; then sandbox_store_unusable; fi
-  if [[ $tier == known ]]; then
-    mark_sandbox_known "$pkg" "$version" refresh
-    info "sandbox-known: running $pkgver in Podman"
-    run_sandbox_with_audit_log "$runner_label" "$pkgver" "$pkg" "$version" "$@"
-    return $?
-  fi
-
-  if ! is_tty; then
+  if [[ $tier == unknown ]] && ! sandbox_operator; then
     err "BLOCKED: $pkgver is unknown and invocation is non-interactive"
     err "  to allow: ask the operator to run interactively first, or: safe run host-allow add ${pkg}@<version>"
     err "  agent contract: safe explain"
     audit_log "$runner_label" "$pkgver" "UNKNOWN" "$(context_label)" "BLOCKED" "$(caller_info)"
     exit 102
+  fi
+
+  if (( native )); then
+    # One process owns the audit, any approval, the usage edit and launch.
+    # A previous core cannot mistake this for an already-approved launch.
+    run_container package "$ALLOW_NETWORK" "$PROXY_PASSTHROUGH" \
+      "$tier" "$SKIP_PROMPT" "$FORCE_AUDIT_OVERRIDE" "${SAFE_RUN_PREFLIGHT_TIMEOUT:-90}" \
+      "$RUNNER_KIND" "$NODE_VERSION_FLAG" "$PY_VERSION_FLAG" "$ALLOW_WRITE" \
+      "$ALLOW_NETWORK" "$ALLOW_SECRETS" "$PROXY_PASSTHROUGH" "$pkg" "$version" "$@"
+    return $?
+  fi
+  shell_package_sandbox "$tier" "$runner_label" "$pkg" "$version" "$@"
+}
+
+sandbox_operator() { is_tty && safe_gate_operator_terminal; }
+
+# Standalone checkout without a core. Never used after an installed attempt.
+shell_package_sandbox() {
+  local tier=$1 runner_label=$2 pkg=$3 version=$4 pkgver="$3@$4"
+  shift 4
+  if [[ $tier == known ]]; then
+    mark_sandbox_known "$pkg" "$version" refresh
+    info "sandbox-known: running $pkgver in Podman"
+    shell_sandbox_with_audit_log "$runner_label" "$pkgver" "$pkg" "$version" "$@"
+    return $?
   fi
 
   # Unknown package on a proceed path (about to be sandboxed): re-audit it
@@ -2217,7 +2223,7 @@ dispatch_run() {
         mark_sandbox_known "$pkg" "$version"
       fi
     fi
-    run_sandbox_with_audit_log "$runner_label" "$pkgver" "$pkg" "$version" "$@"
+    shell_sandbox_with_audit_log "$runner_label" "$pkgver" "$pkg" "$version" "$@"
   else
     audit_log "$runner_label" "$pkgver" "UNKNOWN" "$(context_label)" "USER_DECLINED"
     err "declined"
@@ -5242,7 +5248,7 @@ run_container() (
         ${frame[2]} == end && ${frame[3]} == rc=0 ]]; then
     return "${frame[1]}"
   fi
-  if [[ $verb == sandbox ]]; then
+  if [[ $verb == package ]]; then
     err "BLOCKED — sandbox execution unconfirmed; inspect the audit log before retrying; rerun install.sh"
     return 100
   fi

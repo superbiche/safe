@@ -24,8 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
-- Go selects the package route and checks it again before local or host execution. Bash binds the reply to the request, resolves the real runner and restores the caller's environment. It still coordinates the unknown-package preflight, prompt and usage update.
-- The installed runner calls `safe-core run-sandbox` after selecting the sandbox tier. Go checks eligibility, creates and starts the container, runs Syft and Grype, logs the outcome and removes the container.
+- Go selects the package route and checks it again before local or host execution. Bash binds the reply to the request, resolves the real runner and restores the caller's environment.
+- The installed runner calls `safe-core run-package` for the sandbox tier. Go checks eligibility, audits unknown packages, asks the operator, updates remembered usage, creates and starts the container, runs Syft and Grype, logs the outcome and removes the container. Bash checks the completion receipt separately from package output. Earlier shells use `run-sandbox` after their own preflight.
 
 - `safe-core run install` owns sandbox installs, including the project mount check, image selection, limits, Podman environment, audit and child exit status. The installed runner uses the same launcher and reads its completion receipt separately from container output.
 
@@ -182,11 +182,10 @@ tree hash comparison and installer invocation stay in Bash.
 summary and returns the command status. Bash checks both against the same
 outcomes and uses its calculation directly in a standalone checkout.
 
-`run-config sandbox` looks up an exact name and prepares a sandbox usage
-update on a private snapshot. Only the remember operation can insert a
-name. Bash holds the writer lock, checks the complete proposed edit and
-renames it into place. It keeps prompt handling and the existing rules
-for when to remember a package. A standalone checkout uses jq.
+`run-package` holds the sandbox usage lock while checking policy and editing
+the current snapshot. Only an operator's decision to remember a package
+can insert a name. `run-config sandbox` still prepares edits for older
+shells that take the lock themselves. A standalone checkout uses jq.
 
 `safe-core run-history append` writes one audit decision or host execution
 from the runner's private pipe. Bash supplies the timestamp and never

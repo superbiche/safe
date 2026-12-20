@@ -33,7 +33,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, version)
 		return 0
 	}
-	if len(args) > 0 && (args[0] == "run-install" || args[0] == "run-sandbox") {
+	if len(args) > 0 && (args[0] == "run-install" || args[0] == "run-sandbox" || args[0] == "run-package") {
 		return runContainer(args[0], args[1:], stdin, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "run-link" {

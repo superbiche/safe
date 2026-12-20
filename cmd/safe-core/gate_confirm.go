@@ -71,10 +71,10 @@ func askGate(kind, pkg string, answer io.Reader, prompt, out io.Writer) int {
 	return writeToolFields(out, []string{"gate-confirm/1", kind, pkg, choice})
 }
 
-// Never consume the next prompt's input. Four bytes suffice to distinguish
-// every recognized answer from a longer line. A partial "n" is no decision.
+// Never consume the next prompt's input. Keep one byte beyond "always",
+// the longest recognized answer, to distinguish a longer line.
 func gateReply(in io.Reader) (string, bool) {
-	var line [4]byte
+	var line [7]byte
 	var b [1]byte
 	n := 0
 	for {

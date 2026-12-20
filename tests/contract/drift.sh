@@ -536,6 +536,17 @@ case_operator_terminal_helpers_match_between_gates() {
     fail "$FUNCNAME (signer changes must require an operator terminal in both runners)"
     return
   fi
+  local entry_core
+  safe_def="$(sed -n '/^dispatch_run() {$/,/^}$/p' "$ROOT/bin/safe-run")"
+  entry_core="$(sed -n '/^func runPackage(/,/^}/p' "$ROOT/cmd/safe-core/run_preflight.go")"
+  if [[ $safe_def != *'if [[ $tier == unknown ]] && ! sandbox_operator'* ||
+        $safe_def != *'run_container package'* ||
+        $entry_core != *'!operatorTerminal(stdin, os.Getenv) || !terminalFile(out)'* ||
+        $entry_core != *'os.OpenFile("/dev/tty"'* ]] ||
+     ! grep -Fxq 'sandbox_operator() { is_tty && safe_gate_operator_terminal; }' "$ROOT/bin/safe-run"; then
+    fail "$FUNCNAME (unknown sandbox requests require operator presence before preflight)"
+    return
+  fi
   # the core's writer of the standing decision (cmd/safe-core/one_shot.go) checks the same predicate itself: its marker list is the
   # shells' list, name for name, so a fifth marker cannot be added to one and not the other
   local shell_markers core_markers

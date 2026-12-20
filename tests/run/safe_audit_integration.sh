@@ -116,9 +116,9 @@ run_fixture SANDBOXKNOWN '
   PKG_VERSION=1.0.0
   PKG_VERSION_USER_SPECIFIED=1
   mark_sandbox_known knownpkg 1.0.0
-  # This case stubs the Bash container call. The native post-run audit
+  # This case stubs the standalone Bash container call. The native post-run audit
   # and bypass of unknown preflight are exercised in sandbox_exec.sh.
-  run_sandbox_with_audit_log() { shell_sandbox_with_audit_log "$@"; }
+  CORE_EXE="$CONFIG_DIR/missing-core"
   run_sandbox() { SANDBOX_AUDIT_EXTRA="sbom_vulns=0"; return 0; }
   dispatch_run
 '
@@ -772,7 +772,8 @@ pass "local bin (npx and bunx) restores caller env with node_modules/.bin prepen
 # (rc 0), never 104.
 # ---------------------------------------------------------------------------
 
-# Fresh (unknown) npm package on the interactive proceed path; run_sandbox is
+# Exercise standalone preflight after the terminal check. The installed Go
+# review path uses the same cases in TestSandboxReview. The launcher is
 # stubbed to record that execution was reached. FORCE=1 sets --force.
 preflight_fixture='
   set -- version
@@ -786,8 +787,8 @@ preflight_fixture='
   SKIP_PROMPT=1
   [[ "${FORCE:-0}" == "1" ]] && FORCE_AUDIT_OVERRIDE=1
   mark_sandbox_known() { :; }
-  run_sandbox_with_audit_log() { printf ran >> "$PREFLIGHT_RAN_LOG"; return 0; }
-  dispatch_run
+  shell_sandbox_with_audit_log() { printf ran >> "$PREFLIGHT_RAN_LOG"; return 0; }
+  shell_package_sandbox unknown npx "$PKG_NAME" "$PKG_VERSION"
 '
 
 # A: BLOCK verdict refuses with exit 104 before the sandbox (the falsifier).
@@ -920,7 +921,7 @@ PREFLIGHT_RAN_LOG="$tmp/pf-nontty-ran.log" \
     PKG_NAME=freshpkg
     PKG_VERSION=9.9.9
     PKG_VERSION_USER_SPECIFIED=1
-    run_sandbox_with_audit_log() { printf ran >> "$PREFLIGHT_RAN_LOG"; return 0; }
+    shell_sandbox_with_audit_log() { printf ran >> "$PREFLIGHT_RAN_LOG"; return 0; }
     dispatch_run
   ' safe-run >/dev/null 2>&1
 rc=$?
@@ -1019,8 +1020,8 @@ PREFLIGHT_RAN_LOG="$tmp/fp1-ran.log" \
     is_tty() { return 0; }
     RUNNER_KIND=npm; PKG_NAME=freshpkg; PKG_VERSION=9.9.9; PKG_VERSION_USER_SPECIFIED=1
     SKIP_PROMPT=1; FORCE_AUDIT_OVERRIDE=1
-    run_sandbox_with_audit_log() { printf ran >> "$PREFLIGHT_RAN_LOG"; return 0; }
-    dispatch_run
+    shell_sandbox_with_audit_log() { printf ran >> "$PREFLIGHT_RAN_LOG"; return 0; }
+    shell_package_sandbox unknown npx "$PKG_NAME" "$PKG_VERSION"
   ' safe-run >/dev/null 2>&1
 rc1=$?
 set -e
@@ -1037,7 +1038,7 @@ PREFLIGHT_RAN_LOG="$tmp/fp2-ran.log" \
     source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     RUNNER_KIND=npm; PKG_NAME=freshpkg; PKG_VERSION=9.9.9; PKG_VERSION_USER_SPECIFIED=1
-    run_sandbox_with_audit_log() { printf ran >> "$PREFLIGHT_RAN_LOG"; return 0; }
+    shell_sandbox_with_audit_log() { printf ran >> "$PREFLIGHT_RAN_LOG"; return 0; }
     dispatch_run
   ' safe-run >/dev/null 2>&1
 rc2=$?
@@ -1095,8 +1096,8 @@ SAFE_TEST_AUDIT_PROBE_LOG="$tmp/f4-probe.log" \
     RUNNER_KIND=bun; PKG_NAME=bunpkg; PKG_VERSION=1.0.0; PKG_VERSION_USER_SPECIFIED=1
     SKIP_PROMPT=1
     mark_sandbox_known() { :; }
-    run_sandbox_with_audit_log() { return 0; }
-    dispatch_run
+    shell_sandbox_with_audit_log() { return 0; }
+    shell_package_sandbox unknown bunx "$PKG_NAME" "$PKG_VERSION"
   ' safe-run >/dev/null 2>&1
 set -e
 grep -q -- '--installer bun' "$tmp/f4-probe.log" || fail "bun preflight did not pass --installer bun (F4)"

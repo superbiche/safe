@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Go now audits unknown packages, asks for sandbox approval and updates sandbox usage in the installed runner. Agent sessions cannot approve an unknown package, even with a terminal. A forced BLOCK remains a one-time sandbox run. A failed preflight log write stops the launch.
+
 - Go now chooses the execution route for installed `safe run` package commands. A host run needs an exact npm pin. A Python pin with the same name cannot authorize it. If the pin is revoked or the package is blocked while mise resolves the runner, execution stops before launch.
 
 - `safe run` now starts and removes package sandboxes in Go. It passes package arguments literally, requires a local Podman image and records the exit status even when a package fails. A missing or malformed Grype result now records `sbom_vulns=skipped`. An unconfirmed run exits 100 without replay.
