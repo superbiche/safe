@@ -222,10 +222,27 @@ safe run --py312 ruff@0.17.5 -- --version
 The installed runner asks Go for this decision. An unreadable or malformed
 blocklist stops every route. An invalid host store stops npm only when the
 request reaches that tier. Both failures return 100. Before launching a
-local or host command the runner checks that the same route and binary
-path or pinned version still apply. A failed mise lookup cannot supply
-a runner, even if it printed a path. If policy changed during the lookup,
-inspect the blocklist and pin before retrying.
+local or host command Go checks that the same route and local binary
+path or pinned version still apply. The shell passes the restored delegate
+environment through a private pipe. Go checks the completion marker and
+closes the pipe before starting mise or the package. A local command replaces the runner process.
+Executables need a valid binary format or an interpreter line.
+
+For host execution, `runners.npx_real` must be an absolute path when set.
+Run `safe run link` to repair it. If there is no executable linked runner,
+the installed launcher skips Safe wrappers and asks the first real mise
+on the caller's PATH for `npx` from Node. The lookup inherits the delegate
+environment, reads no caller input and has a ten-second timeout. A failed
+lookup cannot supply a runner, even if it printed a path. A successful
+answer must be an absolute executable path resolving under `installs/node/`.
+The launcher checks the configured runner and package decision again
+after lookup. A change stops the run with exit 100.
+
+Both routes require the decision log write before execution. Go records
+host execution after npx finishes, including a nonzero exit. If that
+second write fails, the runner warns that the command already ran and
+returns the child failure code or 1 for a successful child. It never
+replays the command.
 
 ### Unknown packages and sandbox usage
 

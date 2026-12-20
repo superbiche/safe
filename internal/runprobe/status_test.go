@@ -146,6 +146,28 @@ esac
 	}
 }
 
+func TestHostNPX(t *testing.T) {
+	d := t.TempDir()
+	t.Chdir(d)
+	bin := d + "/installs/node/24/bin/npx"
+	write(t, bin, "fixture")
+	write(t, d+"/wrapper/mise", "#!/bin/sh\n# safe-gate-wrapper v1 tool=mise\nexit 1\n")
+	write(t, d+"/real/mise", "#!/bin/sh\nprintf '%s\\n' \"$ANSWER\"\n")
+	write(t, d+"/mise", "fake")
+	path := d + "/wrapper:" + d + "/real"
+	if got, _ := HostNPX("", ":"+path, nil); got != "relative" {
+		t.Fatal(got)
+	}
+	for _, tc := range []struct{ answer, want string }{
+		{bin, "mise"}, {"installs/node/24/bin/npx", "missing"}, {d + "/mise", "missing"}, {bin + "\nignored", "missing"}, {strings.Repeat("x", 70000), "missing"},
+	} {
+		source, p := HostNPX("/retired/.volta/bin/npx", path, []string{"ANSWER=" + tc.answer})
+		if source != tc.want || (source == "mise" && p != bin) {
+			t.Fatal(source, p)
+		}
+	}
+}
+
 func TestProbeRejectsPartialAnswers(t *testing.T) {
 	d := t.TempDir()
 	for _, script := range []string{"echo bad; exit 1", "printf 'a\\000b'", "printf 'a\\nb\\n'", "printf '%070000d' 1"} {

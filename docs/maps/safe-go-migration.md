@@ -24,7 +24,7 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
-- Go selects the package route and checks it again before local or host execution. Bash binds the reply to the request, resolves the real runner and restores the caller's environment.
+- Go selects the package route. Bash checks the reply against the request, sends the delegate environment over a private pipe and replaces itself with `safe-core run-launch` for local and host commands. Go derives the route again, executes local binaries directly and resolves npx for exact npm pins. A change to the selected runner, pin or blocklist during mise lookup can stop execution. The standalone shell retains its own launch path.
 - The installed runner calls `safe-core run-package` for the sandbox tier. Go checks eligibility, audits unknown packages, asks the operator, updates remembered usage, creates and starts the container, runs Syft and Grype, logs the outcome and removes the container. Bash checks the completion receipt separately from package output. Earlier shells use `run-sandbox` after their own preflight.
 
 - `safe-core run install` owns sandbox installs, including the project mount check, image selection, limits, Podman environment, audit and child exit status. The installed runner uses the same launcher and reads its completion receipt separately from container output.
@@ -53,8 +53,9 @@ still use Bash in 1.80.0.
 
 `safe-core run status` collects Podman and mise observations in Go. Both
 entries use the same report renderer. The native collector constructs the
-probe environment and ignores paths returned by failed probes. Bash still
-selects and launches the actual runner for `safe run`.
+probe environment and ignores paths returned by failed probes. Host execution
+shares the manager lookup and provider checks but passes the caller's
+environment to mise.
 
 `safe-core run audit` shares the runner argument parser and streams the
 same log records as `safe run audit`. The native reader computes ordinary
