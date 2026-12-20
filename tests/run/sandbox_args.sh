@@ -28,7 +28,8 @@ podman_available() { return 0; }
 ensure_image() { echo "$1" >"$work/image"; }
 safe_podman() { printf '%s\0' "$@"; return "${podman_rc:-0}"; }
 # Stop normal runs at the first consumer of the validated identity.
-in_blocked() { printf '%s\0' "$1" "$PKG_VERSION" "$PKG_VERSION_USER_SPECIFIED"; exit 0; }
+read_package_route() { shift; shell_package_route "$@"; }
+shell_package_route() { printf '%s\0' "$1" "$PKG_VERSION" "$PKG_VERSION_USER_SPECIFIED"; exit 0; }
 invoke() {
   local want=$1 rc=0
   shift

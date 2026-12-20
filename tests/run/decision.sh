@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# SAFE_TEST_ISOLATION_MARKER: local binaries and the manager only record fixture calls.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+source "$ROOT/tests/lib/test-isolation.sh"
+safe_test_setup_isolation status
+source "$ROOT/tests/lib/safe-core.sh"
+safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/core"
+work=$SAFE_TEST_ROOT/tmp
+layout=$(safe_test_layout "$ROOT" "$work/layout" --strict-env --roots-under "$work/roots")
+cfg=$work/roots/config/run
+project=$work/project
+manager=$work/manager
+bin=$work/installs/node/24/bin
+mkdir -p "$cfg" "$project/node_modules/.bin" "$manager" "$bin"
+cd "$project"
+fail() { cat err >&2; echo "not ok - $*" >&2; exit 1; }
+trap 'fail "line $LINENO"' ERR
+invoke() {
+  local want=$1 rc=0
+  shift
+  rm -f calls
+  PATH="$manager" "$layout/safe-run" --no-init "$@" <<<caller >out 2>err || rc=$?
+  [[ $rc == "$want" ]] || fail "expected $want, got $rc for $*"
+  if [[ $want != 17 ]]; then [[ ! -e calls && ! -s out ]] || fail 'unexpected execution'; fi
+}
+cat >"$bin/npx" <<'STUB'
+#!/usr/bin/bash
+echo ran >>calls
+printf '%s\0' "$@"
+read -r word || exit 81
+printf '%s' "$word"
+exit 17
+STUB
+chmod +x "$bin/npx"
+cp "$bin/npx" node_modules/.bin/fixture
+cat >"$manager/mise" <<'STUB'
+#!/usr/bin/bash
+set -eu
+[[ $* == 'which npx --tool=node' ]] || exit 82
+work=${0%/manager/mise}
+if [[ -f revoke ]]; then echo '{"packages":{}}' >"$work/roots/config/run/host-allow.json"; fi
+if [[ -f block ]]; then echo '{"packages":{"fixture":{}}}' >"$work/roots/config/run/blocked.json"; fi
+printf '%s\n' "$work/installs/node/24/bin/npx"
+[[ ! -f failed ]]
+STUB
+chmod +x "$manager/mise"
+pin() { echo '{"packages":{"fixture":{"version":"1.0.0","ecosystem":"npm"}}}' >"$cfg/host-allow.json"; }
+for mode in built standalone; do
+  if [[ $mode == standalone ]]; then mv "$layout/safe-core" "$layout/real"; fi
+  rm -f "$cfg"/{host-allow,blocked,sandbox-known}.json
+  invoke 102 unknown@1.2.3
+  grep -q 'non-interactive' err
+  pin
+  echo '{' >"$cfg/sandbox-known.json"
+  invoke 17 --no-install Fixture -- '' $'arg\nline'
+  printf '%s\0' '' $'arg\nline' >want
+  printf caller >>want
+  cmp want out
+  invoke 100 --no-install fixture@1.0.0
+  grep -q 'no-install requested' err
+  invoke 17 fixture@1.0.0 -- '' $'arg\nline'
+  printf '%s\0' --yes --ignore-scripts --package=fixture@1.0.0 -- fixture '' $'arg\nline' >want
+  printf caller >>want
+  cmp want out
+  invoke 101 fixture@2.0.0
+  grep -q 'pinned to fixture@1.0.0' err
+  echo '{"packages":{"fixture":{},"@org/*":{}}}' >"$cfg/blocked.json"
+  invoke 100 fixture
+  grep -q 'operator blocklist' err
+  invoke 100 @ORG/pkg@1.0.0
+  grep -q 'operator blocklist' err
+  rm "$cfg/blocked.json"
+  echo '{"packages":{"fixture":{"version":"1.0.0","ecosystem":"python"}}}' >"$cfg/host-allow.json"
+  invoke 100 fixture@1.0.0
+  grep -q 'npm host pin' err
+  rm "$cfg/sandbox-known.json"
+  for change in revoke block failed; do
+    pin
+    touch "$change"
+    if [[ $change == failed ]]; then
+      invoke 1 fixture@1.0.0
+      grep -q 'not configured' err
+    else
+      invoke 100 fixture@1.0.0
+      grep -q 'decision changed' err
+    fi
+    rm -f "$change" "$cfg/blocked.json"
+  done
+  echo "ok - $mode local and host argv, stdin, no-install, mismatch, block, ecosystem and manager changes"
+done
+
+pin
+cat >"$layout/safe-core" <<'STUB'
+#!/usr/bin/bash
+set -eu
+if [[ $1 != run-dispatch || ( $2 != --decision && $2 != --confirm ) ]]; then exec "${0%/*}/real" "$@"; fi
+printf '%s\n' "$2" >>requests
+mode=$(<fault)
+if [[ $mode == stale && $2 == --decision ]]; then exec "${0%/*}/real" "$@"; fi
+mapfile -d '' -t input
+reply=("$2" "$3" "${input[@]:0:4}" host 1.0.0 0 end)
+case $mode in
+  silent) exit 0 ;;
+  short) printf '%s\0' --decision; exit 0 ;;
+  stale) reply[0]=--decision ;;
+  name) reply[2]=other ;;
+  version) reply[3]=2.0.0 ;;
+  flag) reply[5]=1 ;;
+  skipped) reply[8]=1 ;;
+  bad-tier) reply[6]=execute ;;
+  redirect) reply[6]=local;reply[7]=/wrong ;;
+  wrong-pin) reply[7]=2.0.0 ;;
+  extra) reply+=(extra) ;;
+  late) printf '%s\0' "${reply[@]}"; exit 1 ;;
+esac
+printf '%s\0' "${reply[@]}"
+STUB
+chmod +x "$layout/safe-core"
+for fault in silent short stale name version flag skipped bad-tier redirect wrong-pin extra late; do
+  echo "$fault" >fault
+  : >requests
+  invoke 100 fixture@1.0.0
+  grep -q 'dispatcher unusable' err
+  if [[ $fault == stale ]]; then [[ $(<requests) == $'--decision\n--confirm' ]]; else [[ $(<requests) == --decision ]]; fi
+done
+echo 'ok - broken decisions and stale confirmations stop without execution or replay'
