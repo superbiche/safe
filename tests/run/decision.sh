@@ -26,7 +26,7 @@ invoke() {
 }
 cat >"$bin/npx" <<'STUB'
 #!/usr/bin/bash
-[[ $LAUNCH_VALUE == $'caller\nvalue\n' && ! -v SAFE_GATE_FORGED ]] || exit 83
+[[ $LAUNCH_VALUE == $'caller\nvalue\n' && ! -v SAFE_GATE_FORGED && ! -e /proc/$$/fd/3 ]] || exit 83
 echo ran >>calls
 printf '%s\0' "$@"
 read -r word || exit 81
@@ -39,7 +39,7 @@ cat >"$manager/mise" <<'STUB'
 #!/usr/bin/bash
 set -eu
 [[ $* == 'which npx --tool=node' ]] || exit 82
-[[ $LAUNCH_VALUE == $'caller\nvalue\n' && ! -v SAFE_GATE_FORGED ]] || exit 83
+[[ $LAUNCH_VALUE == $'caller\nvalue\n' && ! -v SAFE_GATE_FORGED && ! -e /proc/$$/fd/3 ]] || exit 83
 if read -r line;then exit 84;fi
 work=${0%/manager/mise}
 if [[ -f changed ]];then echo '{"runners":{"npx_real":"/changed"}}' >"$work/roots/config/run/config.json";fi
@@ -82,6 +82,15 @@ for mode in built standalone; do
   rm "$cfg/sandbox-known.json"
   if [[ $mode == built ]];then
     pin
+    for incomplete in 'PATH=/missing\0' 'run-launch/1\0' 'PATH=/missing\0PATH=/other\0run-launch/1\0';do
+      rc=0
+      "$layout/safe-core" run-launch host 1.0.0 npm fixture 1.0.0 1 0 \
+        3< <(printf 'SAMPLE=private-marker\0%b' "$incomplete") </dev/null >out 2>err || rc=$?
+      [[ $rc == 100 && ! -e calls && ! -s out ]]
+      grep -q 'delegate environment' err
+      ! grep -q private-marker err || fail 'environment in diagnostics'
+    done
+    echo 'ok - incomplete or duplicate delegate environment refused without logging values'
     touch changed
     invoke 100 fixture@1.0.0
     grep -q 'decision changed' err

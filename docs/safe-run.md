@@ -223,8 +223,9 @@ The installed runner asks Go for this decision. An unreadable or malformed
 blocklist stops every route. An invalid host store stops npm only when the
 request reaches that tier. Both failures return 100. Before launching a
 local or host command Go checks that the same route and local binary
-path or pinned version still apply. The shell restores the caller's
-environment at the handoff. A local command replaces the runner process.
+path or pinned version still apply. The shell passes the restored delegate
+environment through a private pipe. Go checks the completion marker and
+closes the pipe before starting mise or the package. A local command replaces the runner process.
 Executables need a valid binary format or an interpreter line.
 
 For host execution, `runners.npx_real` must be an absolute path when set.

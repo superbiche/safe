@@ -31,7 +31,17 @@ exit 19
 `)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestLocalLaunch$")
 	cmd.Dir = d
-	cmd.Env = append(os.Environ(), "SAFE_TEST_LOCAL_EXEC=1", "PATH=/missing")
+	cmd.Env = append(os.Environ(), "SAFE_TEST_LOCAL_EXEC=1", "PATH=/gate")
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if _, err := writer.WriteString("PATH=/missing\x00run-launch/1\x00"); err != nil {
+		t.Fatal(err)
+	}
+	writer.Close()
+	cmd.ExtraFiles = []*os.File{reader}
 	cmd.Stdin = strings.NewReader("caller\n")
 	out, err := cmd.CombinedOutput()
 	if err == nil || cmd.ProcessState.ExitCode() != 19 || string(out) != strconv.Itoa(cmd.Process.Pid)+" caller" {
@@ -79,9 +89,8 @@ printf '%s\0' "$@" "$first"
 if [[ -f signal ]]; then kill -TERM $$; fi
 exit 17
 `)
-			t.Setenv("PATH", d)
-			t.Setenv("LAUNCH_INPUT", "one\ntwo\n")
-			t.Setenv("CFG", cfg)
+			t.Setenv("PATH", "/missing")
+			t.Setenv("LAUNCH_INPUT", "gate")
 			args := []string{"host", "1.0.0", "npm", "@org/fixture", "latest", "0", "0", "--flag", "", "a\nb"}
 			var action string
 			switch tc.name {
@@ -118,7 +127,9 @@ echo "$PWD/installs/node/24/bin/npx"
 `+action+"\n")
 			in := strings.NewReader("caller\n")
 			var out, diag bytes.Buffer
-			rc := runLaunch(args, in, &out, &diag)
+			rc := launchWithEnvironment(args, in, &out, &diag, func() ([]string, error) {
+				return []string{"PATH=" + d, "LAUNCH_INPUT=one\ntwo\n", "CFG=" + cfg}, nil
+			})
 			if rc != tc.rc {
 				t.Fatal(rc, diag.String())
 			}

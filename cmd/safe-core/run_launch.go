@@ -20,6 +20,10 @@ import (
 // The shell replaces itself with this final delegate. The supplied path or
 // pin is an expectation, never authority to run an arbitrary command.
 func runLaunch(args []string, in io.Reader, out, stderr io.Writer) int {
+	return launchWithEnvironment(args, in, out, stderr, launchEnvironment)
+}
+
+func launchWithEnvironment(args []string, in io.Reader, out, stderr io.Writer, receive func() ([]string, error)) int {
 	if len(args) < 7 || (args[0] != "local" && args[0] != "host") || (args[2] != "npm" && args[2] != "bun") {
 		return 2
 	}
@@ -37,6 +41,12 @@ func runLaunch(args []string, in io.Reader, out, stderr io.Writer) int {
 	if p.decide(dir) != want {
 		return launchChanged(stderr)
 	}
+	env, err := receive()
+	pathIndex, caller := launchPath(env)
+	if err != nil || pathIndex < 0 {
+		fmt.Fprintln(stderr, runError+"BLOCKED: cannot restore the delegate environment; rerun install.sh and retry")
+		return 100
+	}
 	context := "non-tty"
 	if terminalFile(in) && terminalFile(out) {
 		context = "interactive"
@@ -49,7 +59,7 @@ func runLaunch(args []string, in io.Reader, out, stderr io.Writer) int {
 		if !launchAudit(r, stderr, label, p.name+"@local", "LOCAL_BIN", context, "OK", "bin="+want.detail) {
 			return 1
 		}
-		env := localEnvironment(os.Environ(), want.detail)
+		env[pathIndex] = "PATH=" + filepath.Dir(want.detail) + ":" + caller
 		if p.decide(dir) != want {
 			return launchChanged(stderr)
 		}
@@ -61,21 +71,19 @@ func runLaunch(args []string, in io.Reader, out, stderr io.Writer) int {
 		return 126
 	}
 
-	return p.launchHost(r, want, context, args[7:], in, out, stderr)
+	return p.launchHost(r, want, context, args[7:], caller, env, in, out, stderr)
 }
 
-func localEnvironment(env []string, path string) []string {
-	prefix := "PATH=" + filepath.Dir(path)
+func launchPath(env []string) (int, string) {
 	for i, entry := range env {
 		if value, ok := strings.CutPrefix(entry, "PATH="); ok {
-			env[i] = prefix + ":" + value
-			return env
+			return i, value
 		}
 	}
-	return append(env, prefix)
+	return -1, ""
 }
 
-func (p packageRequest) launchHost(r roots.Roots, want packageRoute, context string, args []string, in io.Reader, out, stderr io.Writer) int {
+func (p packageRequest) launchHost(r roots.Roots, want packageRoute, context string, args []string, caller string, env []string, in io.Reader, out, stderr io.Writer) int {
 	dir := r.Config + "/run"
 	file := dir + "/config.json"
 	saved, err := linkedNPX(file)
@@ -86,8 +94,7 @@ func (p packageRequest) launchHost(r roots.Roots, want packageRoute, context str
 	if strings.Contains(saved, "/.volta/") {
 		fmt.Fprintln(stderr, runWarning+"configured npx_real points into a retired Volta install (repair: safe run link)")
 	}
-	env := os.Environ()
-	source, runner := runprobe.HostNPX(saved, os.Getenv("PATH"), env)
+	source, runner := runprobe.HostNPX(saved, caller, env)
 	switch source {
 	case "linked", "mise":
 	case "relative":

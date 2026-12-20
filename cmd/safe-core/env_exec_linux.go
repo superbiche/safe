@@ -22,6 +22,16 @@ func parseEnvFD(text string) (int, bool) {
 // Read the complete environment from a pipe and close it before starting a
 // child. Never include any bytes from the environment in an error.
 func readEnvFD(fd int) ([]string, error) {
+	return readEnvPipe(fd, nil)
+}
+
+// A producer that stopped at an entry boundary must not supply a valid
+// prefix. The launcher writes a non-environment field only on success.
+func launchEnvironment() ([]string, error) {
+	return readEnvPipe(3, []byte("run-launch/1\x00"))
+}
+
+func readEnvPipe(fd int, trailer []byte) ([]string, error) {
 	var stat syscall.Stat_t
 	if err := syscall.Fstat(fd, &stat); err != nil || stat.Mode&syscall.S_IFMT != syscall.S_IFIFO {
 		return nil, errors.New("environment descriptor is not a pipe")
@@ -33,6 +43,10 @@ func readEnvFD(fd int) ([]string, error) {
 	if err != nil || len(raw) > limit {
 		return nil, errors.New("cannot read environment pipe within the size limit")
 	}
+	if !bytes.HasSuffix(raw, trailer) {
+		return nil, errors.New("incomplete environment")
+	}
+	raw = bytes.TrimSuffix(raw, trailer)
 	if len(raw) > 0 && raw[len(raw)-1] != 0 {
 		return nil, errors.New("environment pipe is missing its final NUL")
 	}
