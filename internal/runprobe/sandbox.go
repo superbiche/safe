@@ -116,7 +116,7 @@ func ScanContainer(ctx context.Context, r roots.Roots, env []string, id string, 
 	}
 	fmt.Fprintln(stderr, "\033[33msafe run:\033[0m post-sandbox audit found critical CVEs in container:")
 	report := Command(ctx, r, grype, source, "--fail-on", "critical", "-q")
-	report.Env, report.Stdout = env, stderr
+	report.Env, report.Stdout, report.Stderr = env, stderr, stderr
 	// A critical finding makes this display command return nonzero.
 	_ = report.Run()
 	return fmt.Sprintf("%d:critical", count)

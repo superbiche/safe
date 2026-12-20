@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -73,6 +74,14 @@ func TestSandboxEligibility(t *testing.T) {
 	}
 }
 
+// Cancel only after the attached client has installed its signal handler.
+type interruptAttach struct{ cancel context.CancelFunc }
+
+func (w interruptAttach) Write(p []byte) (int, error) {
+	w.cancel()
+	return len(p), nil
+}
+
 func TestSandboxLifecycle(t *testing.T) {
 	id := strings.Repeat("a", 64)
 	for _, tc := range []struct {
@@ -85,6 +94,7 @@ func TestSandboxLifecycle(t *testing.T) {
 		{"invalid-id", 1, "create", "failed to create"},
 		{"late", 1, "create rm", "failed to create"},
 		{"cancel", 1, "create rm", "cannot start"},
+		{"interrupt", 42, "create start rm", ""},
 		{"cleanup", 0, "create start rm", "could not remove"},
 		{"log", 1, "create start rm", "cannot append"},
 	} {
@@ -104,6 +114,12 @@ case "$1" in
   [ "$MODE" != late ];;
  start)
   [ "$3" = "$ID" ] || exit 89
+  if [ "$MODE" = interrupt ]; then
+    trap 'exit 42' TERM
+    echo ready >&2
+    for i in 1 2 3 4 5; do sleep 0.1; done
+    exit 90
+  fi
   cat
   printf '\000output'
   if [ "$MODE" = interactive ]; then [ "$2" = -ai ] && exit 17; exit 91; fi
@@ -125,7 +141,11 @@ esac
 				r.Data = engine
 			}
 			var out, diag bytes.Buffer
-			rc := s.execute(ctx, r, p, strings.NewReader("input"), &out, &diag)
+			var stderr io.Writer = &diag
+			if tc.name == "interrupt" {
+				stderr = interruptAttach{cancel}
+			}
+			rc := s.execute(ctx, r, p, strings.NewReader("input"), &out, stderr)
 			calls, _ := os.ReadFile("calls")
 			if rc != tc.rc || strings.Join(strings.Fields(string(calls)), " ") != tc.calls || !strings.Contains(diag.String(), tc.diag) {
 				t.Fatal(rc, string(calls), diag.String())
@@ -141,7 +161,7 @@ esac
 				}
 				return
 			}
-			if tc.name != "cancel" && out.String() != "input\x00output" {
+			if tc.name != "cancel" && tc.name != "interrupt" && out.String() != "input\x00output" {
 				t.Fatal(out.String())
 			}
 			want := "non-tty | OK"
@@ -149,6 +169,8 @@ esac
 				want = "interactive | EXIT_17"
 			} else if tc.name == "cancel" {
 				want = "non-tty | EXIT_1"
+			} else if tc.name == "interrupt" {
+				want = "non-tty | EXIT_42"
 			}
 			if tc.name != "log" && !strings.HasSuffix(string(log), "npx | fixture@1.2.3 | SANDBOX | "+want+" | sbom_vulns=skipped\n") {
 				t.Fatal(string(log))

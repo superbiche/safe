@@ -176,6 +176,10 @@ func (s sandboxLaunch) execute(ctx context.Context, r roots.Roots, p sandboxPack
 		attach, label = "-ai", "interactive"
 	}
 	start := exec.CommandContext(ctx, s.engine, "start", attach, id)
+	// Give the attached client a chance to restore the terminal. If it
+	// ignores termination, WaitDelay bounds the wait before forced cleanup.
+	start.Cancel = func() error { return start.Process.Signal(syscall.SIGTERM) }
+	start.WaitDelay = 3 * time.Second
 	start.Env, start.Stdin, start.Stdout, start.Stderr = s.env, stdin, out, stderr
 	rc := 0
 	if err := start.Run(); err != nil {

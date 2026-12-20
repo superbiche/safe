@@ -79,7 +79,7 @@ set -e
 [ "$(stat -c %a "${1#sbom:}")" = 600 ]
 [ "$(cat "${1#sbom:}")" = '{}' ]
 echo grype >>calls
-if [ "$2" = --fail-on ];then echo 'critical report';exit 2;fi
+if [ "$2" = --fail-on ];then echo 'critical report';echo 'critical summary' >&2;exit 2;fi
 case "$MODE" in
  critical) echo '{"matches":[{"vulnerability":{"severity":"Critical"}}]}';;
  malformed) echo '{}';;
@@ -96,8 +96,13 @@ esac
 			got := ScanContainer(ctx, r, []string{"PATH=/usr/bin:/bin", "MODE=" + tc.name}, "fixture", &report)
 			calls, _ := os.ReadFile("calls")
 			files, err := os.ReadDir("tmp")
-			if err != nil || len(files) != 0 || got != tc.want || strings.Join(strings.Fields(string(calls)), " ") != tc.calls || strings.Contains(report.String(), "critical report") != (tc.name == "critical") {
+			if err != nil || len(files) != 0 || got != tc.want || strings.Join(strings.Fields(string(calls)), " ") != tc.calls {
 				t.Fatal(got, string(calls), files, err, report.String())
+			}
+			for _, text := range []string{"critical report", "critical summary"} {
+				if strings.Contains(report.String(), text) != (tc.name == "critical") {
+					t.Fatal(report.String())
+				}
 			}
 		})
 	}
