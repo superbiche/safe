@@ -2118,16 +2118,22 @@ dispatch_run() {
     exit 100
   fi
 
+  local caller_path
+  safe_caller_path caller_path
+  if (( native )) && [[ $tier == local || $tier == host ]]; then
+    confirm_package_route "$pkg" "$version"
+    # Replace the shell at the delegate boundary. The core independently
+    # resolves the executable and rechecks the route after any mise lookup.
+    safe_delegate_set PATH "$caller_path"
+    safe_exec_delegate "$CORE_EXE" run-launch "$tier" "$detail" "$RUNNER_KIND" \
+      "$pkg" "$version" "$PKG_VERSION_USER_SPECIFIED" "$NPX_NO_INSTALL" "$@"
+    return $?
+  fi
+
   if [[ $tier == local ]]; then
     local local_bin=$detail
-    if (( native )); then
-      local_bin=$(find_local_project_bin "$pkg") || run_dispatch_unusable
-      [[ $local_bin == "$detail" ]] || run_dispatch_unusable
-      confirm_package_route "$pkg" "$version"
-    fi
     audit_log "$runner_label" "${pkg}@local" "LOCAL_BIN" "$(context_label)" "OK" "bin=$local_bin"
-    local caller_path="" local_path
-    safe_caller_path caller_path
+    local local_path
     # Parameter expansion, not dirname: see find_local_project_bin.
     local_path="${local_bin%/*}:${caller_path}"
     # Operator ruling a64: a project's already-installed local bin runs with

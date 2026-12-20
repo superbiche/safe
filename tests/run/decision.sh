@@ -26,6 +26,7 @@ invoke() {
 }
 cat >"$bin/npx" <<'STUB'
 #!/usr/bin/bash
+[[ $LAUNCH_VALUE == $'caller\nvalue\n' && ! -v SAFE_GATE_FORGED ]] || exit 83
 echo ran >>calls
 printf '%s\0' "$@"
 read -r word || exit 81
@@ -38,13 +39,17 @@ cat >"$manager/mise" <<'STUB'
 #!/usr/bin/bash
 set -eu
 [[ $* == 'which npx --tool=node' ]] || exit 82
+[[ $LAUNCH_VALUE == $'caller\nvalue\n' && ! -v SAFE_GATE_FORGED ]] || exit 83
+if read -r line;then exit 84;fi
 work=${0%/manager/mise}
+if [[ -f changed ]];then echo '{"runners":{"npx_real":"/changed"}}' >"$work/roots/config/run/config.json";fi
 if [[ -f revoke ]]; then echo '{"packages":{}}' >"$work/roots/config/run/host-allow.json"; fi
 if [[ -f block ]]; then echo '{"packages":{"fixture":{}}}' >"$work/roots/config/run/blocked.json"; fi
 printf '%s\n' "$work/installs/node/24/bin/npx"
 [[ ! -f failed ]]
 STUB
 chmod +x "$manager/mise"
+export LAUNCH_VALUE=$'caller\nvalue\n' SAFE_GATE_FORGED=never
 pin() { echo '{"packages":{"fixture":{"version":"1.0.0","ecosystem":"npm"}}}' >"$cfg/host-allow.json"; }
 for mode in built standalone; do
   if [[ $mode == standalone ]]; then mv "$layout/safe-core" "$layout/real"; fi
@@ -75,6 +80,23 @@ for mode in built standalone; do
   invoke 100 fixture@1.0.0
   grep -q 'npm host pin' err
   rm "$cfg/sandbox-known.json"
+  if [[ $mode == built ]];then
+    pin
+    touch changed
+    invoke 100 fixture@1.0.0
+    grep -q 'decision changed' err
+    rm changed
+    echo '{"runners":{"npx_real":"./node_modules/.bin/fixture"}}' >"$cfg/config.json"
+    invoke 100 fixture@1.0.0
+    grep -q 'must be absolute' err
+    rm "$cfg/config.json"
+    # A path supplied to the launch command must agree with the live route.
+    rc=0
+    "$layout/safe-core" run-launch local "$bin/npx" npm fixture latest 0 0 </dev/null >out 2>err || rc=$?
+    [[ $rc == 100 && ! -e calls && ! -s out ]]
+    grep -q 'decision changed' err
+    echo 'ok - changed runner, relative saved path and wrong local target refused'
+  fi
   for change in revoke block failed; do
     pin
     touch "$change"

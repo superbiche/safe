@@ -210,7 +210,7 @@ func collect(r roots.Roots, system, caller string) (runhistory.Probes, error) {
 			return p, err
 		}
 		row := runhistory.Runner{Name: k.name}
-		if path != "" && !strings.Contains(path, "/.volta/") && executable(path) {
+		if filepath.IsAbs(path) && !strings.Contains(path, "/.volta/") && executable(path) {
 			row.Source, row.Path = "linked", path
 		}
 		p.Runners = append(p.Runners, row)
@@ -244,16 +244,42 @@ func collect(r roots.Roots, system, caller string) (runhistory.Probes, error) {
 		}
 		row.Source = "missing"
 		answer, ok := probe(env, path, "which", k.name, "--tool="+k.tool)
-		if !ok || !executable(answer) {
+		if !ok {
 			continue
 		}
-		real, err := filepath.EvalSymlinks(answer)
-		if err == nil && !filepath.IsAbs(real) {
-			real, err = filepath.Abs(real)
-		}
-		if err == nil && strings.Contains(real, "/installs/"+k.tool+"/") {
+		if providerPath(answer, k.tool) {
 			row.Source, row.Path = "mise", answer
 		}
 	}
 	return p, nil
+}
+
+func providerPath(answer, tool string) bool {
+	if !filepath.IsAbs(answer) || strings.ContainsAny(answer, "\r\n") || !executable(answer) {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(answer)
+	return err == nil && strings.Contains(real, "/installs/"+tool+"/")
+}
+
+// HostNPX resolves the configured executable first, then asks only Node's
+// provider. Unlike status, resolution runs in the delegate environment.
+func HostNPX(saved, caller string, env []string) (string, string) {
+	if saved != "" && !strings.Contains(saved, "/.volta/") {
+		if !filepath.IsAbs(saved) {
+			return "relative-runner", ""
+		}
+		if executable(saved) {
+			return "linked", saved
+		}
+	}
+	source, path := manager(caller)
+	if source != "mise" {
+		return source, path
+	}
+	answer, ok := probe(env, path, "which", "npx", "--tool=node")
+	if !ok || !providerPath(answer, "node") {
+		return "missing", ""
+	}
+	return "mise", answer
 }
