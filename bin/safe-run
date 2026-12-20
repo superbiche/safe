@@ -1840,6 +1840,18 @@ run_sandbox() {
 }
 
 run_sandbox_with_audit_log() {
+  if [[ -x "$CORE_EXE" ]]; then
+    # The caller has already checked policy and refreshed any remembered
+    # entry. Forward only the sandbox flags, never parse package arguments.
+    shift 2
+    run_container sandbox "$ALLOW_NETWORK" "$PROXY_PASSTHROUGH" "$RUNNER_KIND" "$NODE_VERSION_FLAG" "$PY_VERSION_FLAG" \
+      "$ALLOW_WRITE" "$ALLOW_NETWORK" "$ALLOW_SECRETS" "$PROXY_PASSTHROUGH" "$@"
+    return $?
+  fi
+  shell_sandbox_with_audit_log "$@"
+}
+
+shell_sandbox_with_audit_log() {
   local runner_label="$1" pkgver="$2" pkg="$3" version="$4"
   shift 4
   local rc decision
@@ -5154,11 +5166,11 @@ shell_unlink() (
 # ---------------------------------------------------------------------------
 # Subcommand: install --allow-scripts <pkg> (runs npm install in sandbox WITH scripts)
 # ---------------------------------------------------------------------------
-cmd_install() (
+cmd_install() {
   if [[ ! -x "$CORE_EXE" ]]; then shell_install "$@"; return; fi
   # Hand proxies only to an explicitly networked install. The core
   # independently parses the request and builds the Podman environment.
-  local network=0 proxy=0 word n v rc=0
+  local network=0 proxy=0 word
   for word in "$@"; do
     case $word in
       --strict) network=0 ;;
@@ -5166,6 +5178,12 @@ cmd_install() (
       --proxy) proxy=1 ;;
     esac
   done
+  run_container install "$network" "$proxy" "$@"
+}
+
+run_container() (
+  local verb=$1 network=$2 proxy=$3 n v rc=0
+  shift 3
   local -a frame=()
   mapfile -d '' -t frame < <(
     if (( network && proxy )); then
@@ -5174,13 +5192,17 @@ cmd_install() (
         [[ -z "$v" ]] || export "$n=$v"
       done
     fi
-    "$CORE_EXE" run-install "$@" 3>&1 1>&4 4>&- || rc=$?
+    "$CORE_EXE" "run-$verb" "$@" 3>&1 1>&4 4>&- || rc=$?
     printf 'rc=%s\0' "$rc"
   )
-  if [[ ${#frame[@]} == 4 && ${frame[0]} == run-install/1 &&
+  if [[ ${#frame[@]} == 4 && ${frame[0]} == "run-$verb/1" &&
         ${frame[1]} =~ ^(0|[1-9][0-9]{0,2})$ && ${frame[1]} -le 255 &&
         ${frame[2]} == end && ${frame[3]} == rc=0 ]]; then
     return "${frame[1]}"
+  fi
+  if [[ $verb == sandbox ]]; then
+    err "BLOCKED — sandbox execution unconfirmed; inspect the audit log before retrying; rerun install.sh"
+    return 100
   fi
   err "BLOCKED — sandbox install unconfirmed; inspect the project before retrying; rerun install.sh"
   return 100

@@ -24,6 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- The installed runner calls `safe-core run-sandbox` after selecting the sandbox tier. Go checks eligibility, creates and starts the container, runs Syft and Grype, logs the outcome and removes the container. Bash retains the initial trust decision, the unknown-package preflight and the usage update.
+
 - `safe-core run install` owns sandbox installs, including the project mount check, image selection, limits, Podman environment, audit and child exit status. The installed runner uses the same launcher and reads its completion receipt separately from container output.
 
 - `safe-core run link [--force]` and `unlink` handle writable runner directories. Go locks the configuration, stages runner and alias changes, rolls back failed links and commits each restore independently. The public runner checks the `run-link` receipt. Bash still handles system directories that require sudo.
@@ -112,9 +114,10 @@ role against the original arguments and binds the caller's own values.
 
 Older runners can still request the `run-dispatch --install` switch and
 operand plan. Ordinary package execution uses `--package` after delegation
-and path checks. Bash checks the `--sandbox` plan and still manages image
-references and the container lifecycle for those runs. Sandbox installs
-use the same Go argument builder directly.
+and path checks. The `--sandbox` plan remains available to older runners.
+The installed runner uses the same Go image and argument builder for
+execution and installation. Each operation has its own completion receipt
+on a separate pipe. A standalone runner without a core uses Bash.
 
 `safe-core run-config` initializes runner stores and reads individual
 runner and follow settings. It validates all five sandbox limits in one

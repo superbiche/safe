@@ -29,14 +29,27 @@ const (
 	NodeAlternate = "docker.io/library/node:22"
 )
 
+var imageForRole = map[string]string{
+	"npm":      NodeDefault,
+	"npm-alt":  NodeAlternate,
+	"bun":      "docker.io/oven/bun:1.3.14",
+	"uv":       "ghcr.io/astral-sh/uv:python3.14-bookworm-slim",
+	"uv-alt":   "ghcr.io/astral-sh/uv:python3.12-bookworm-slim",
+	"pipx":     "docker.io/library/python:3.14",
+	"pipx-alt": "docker.io/library/python:3.12",
+}
+
+// SandboxImage accepts only roles defined by the runner.
+func SandboxImage(role string) string { return imageForRole[role] }
+
 var images = []string{
-	NodeDefault,
-	NodeAlternate,
-	"docker.io/oven/bun:1.3.14",
-	"ghcr.io/astral-sh/uv:python3.14-bookworm-slim",
-	"ghcr.io/astral-sh/uv:python3.12-bookworm-slim",
-	"docker.io/library/python:3.14",
-	"docker.io/library/python:3.12",
+	SandboxImage("npm"),
+	SandboxImage("npm-alt"),
+	SandboxImage("bun"),
+	SandboxImage("uv"),
+	SandboxImage("uv-alt"),
+	SandboxImage("pipx"),
+	SandboxImage("pipx-alt"),
 }
 
 // PodmanPath never searches the caller's PATH.

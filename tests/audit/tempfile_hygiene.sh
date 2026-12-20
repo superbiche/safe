@@ -21,7 +21,7 @@ set -euo pipefail
 # SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
-safe_test_setup_isolation || exit 1
+safe_test_setup_isolation status || exit 1
 export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -174,12 +174,22 @@ run_sandbox_sbom_case() {
   local d L pod oph seen cid cache out rc syft_out grype_in leftover
   d="$SAFE_TEST_ROOT/sbom"; pod="$d/tools"; oph="$d/ophome"; seen="$d/seen"
   mkdir -p "$pod" "$oph/.local/bin" "$d/proj" "$d/caller-home"; : > "$seen"
-  cid="c2106$$${RANDOM}0123456789abcdef"
+  printf -v cid '%064x' "$$"
   printf '#!/usr/bin/bash -p\ncase "$1" in image|rm|start) exit 0 ;; create) printf "%%s\\n" %q ;; esac\n' "$cid" > "$pod/podman"
   printf '#!/usr/bin/bash -p\nprintf "syft-out=%%s\\n" "$(readlink /proc/$$/fd/1)" >> %q\nprintf "{}\\n"\n' "$seen" > "$oph/.local/bin/syft"
   printf '#!/usr/bin/bash -p\nprintf "grype-in=%%s\\n" "${1#sbom:}" >> %q\nprintf "{\\"matches\\":[]}\\n"\n' "$seen" > "$oph/.local/bin/grype"
   chmod +x "$pod/podman" "$oph/.local/bin/syft" "$oph/.local/bin/grype"
   L="$(safe_test_layout "$ROOT" "$d/layout" --tools-dir "$pod" --operator-home "$oph" --roots-under "$d/roots")" || { fail "sandbox SBOM: layout"; return; }
+  if [[ -f /usr/bin/podman || -f /bin/podman ]]; then
+    local engine=${SAFE_TEST_MANAGER_MASKED:?}/podman exe
+    for exe in /usr/bin/podman /bin/podman; do
+      [[ ! -f $exe || $exe -ef $engine ]] || { fail "unmasked engine"; return; }
+    done
+    cat "$pod/podman" >"$engine" || return 1
+  else
+    # Keep exercising the standalone scratch trap on hosts without Podman.
+    rm -f "$L/safe-core"
+  fi
   mkdir -p "$(safe_test_root "$L" config)/run"
   printf '{"packages":{"knownpkg":{"last_version":"1.0.0","last_used":"2026-12-04","times_used":1}}}\n' > "$(safe_test_root "$L" config)/run/sandbox-known.json"
   cache="$(realpath -m -- "$(safe_test_root "$L" cache)/tmp")"

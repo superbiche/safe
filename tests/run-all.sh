@@ -94,6 +94,7 @@ SUITES=(
   tests/run/sandbox_known.sh
   tests/run/sandbox_args.sh
   tests/run/sandbox_install.sh
+  tests/run/sandbox_exec.sh
   tests/run/host_allow_review.sh
   tests/run/host_store.sh
   tests/run/host_revoke.sh
