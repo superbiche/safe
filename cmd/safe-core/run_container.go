@@ -52,7 +52,7 @@ func sandboxRequest(args []string) (sandboxPackage, bool) {
 
 // The dispatcher's decision is not a new grant. Recheck the stores at
 // the process boundary, including the scope wildcard and the npm host tier.
-func sandboxEligible(dir string, p sandboxPackage, operator bool) bool {
+func sandboxPolicyAllows(dir string, p sandboxPackage) bool {
 	if blocked, err := packageBlocked(dir, p.name); err != nil || blocked {
 		return false
 	}
@@ -61,8 +61,15 @@ func sandboxEligible(dir string, p sandboxPackage, operator bool) bool {
 			return false
 		}
 	}
+	return true
+}
+
+func sandboxEligible(dir string, p sandboxPackage, once bool) bool {
+	if !sandboxPolicyAllows(dir, p) {
+		return false
+	}
 	known, err := runconfig.SandboxKnown(dir+"/sandbox-known.json", p.name)
-	return err == nil && (known || operator)
+	return err == nil && (known || once)
 }
 
 func runPackageSandbox(r roots.Roots, args []string, stdin io.Reader, out, stderr io.Writer) int {
@@ -71,7 +78,11 @@ func runPackageSandbox(r roots.Roots, args []string, stdin io.Reader, out, stder
 		return 2
 	}
 	operator := operatorTerminal(stdin, os.Getenv) && terminalFile(out)
-	if !sandboxEligible(r.Config+"/run", p, operator) {
+	return launchPackage(r, p, operator, stdin, out, stderr)
+}
+
+func launchPackage(r roots.Roots, p sandboxPackage, once bool, stdin io.Reader, out, stderr io.Writer) int {
+	if !sandboxEligible(r.Config+"/run", p, once) {
 		fmt.Fprintln(stderr, runError+"BLOCKED — cannot confirm sandbox eligibility; check the runner stores and retry with safe run at an operator terminal")
 		return 100
 	}
@@ -86,7 +97,7 @@ func runPackageSandbox(r roots.Roots, args []string, stdin io.Reader, out, stder
 	}
 	// Preparing the mount may have waited for an operator. Do not rely on
 	// the earlier snapshot through that prompt or the local image probe.
-	if !sandboxEligible(r.Config+"/run", p, operator) {
+	if !sandboxEligible(r.Config+"/run", p, once) {
 		fmt.Fprintln(stderr, runError+"BLOCKED — sandbox eligibility changed; check the runner stores and retry with safe run at an operator terminal")
 		return 100
 	}

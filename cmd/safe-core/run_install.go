@@ -41,9 +41,13 @@ func runContainer(verb string, args []string, stdin io.Reader, out, stderr io.Wr
 		return 100
 	}
 	var rc int
-	if verb == "run-sandbox" {
+	switch verb {
+	case "run-package":
+		rc = runPackage(r, args, stdin, out, stderr)
+	case "run-sandbox":
+		// Previous runners already completed the preflight and usage edit.
 		rc = runPackageSandbox(r, args, stdin, out, stderr)
-	} else {
+	default:
 		rc = nativeInstall(r, args, stdin, out, stderr)
 	}
 	return writeToolFields(receipt, []string{verb + "/1", strconv.Itoa(rc)})

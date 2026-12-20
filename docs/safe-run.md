@@ -217,7 +217,7 @@ safe run --py312 ruff@0.17.5 -- --version
    version and belong to npm or Bun. Legacy pins without an ecosystem
    count as npm. A Python pin cannot authorize npm execution.
 4. `sandbox-known`: run in Podman without another prompt.
-5. `unknown`: prompt in a TTY; block in non-TTY.
+5. `unknown`: require an operator terminal for sandbox approval.
 
 The installed runner asks Go for this decision. An unreadable or malformed
 blocklist stops every route. An invalid host store stops npm only when the
@@ -227,7 +227,21 @@ path or pinned version still apply. A failed mise lookup cannot supply
 a runner, even if it printed a path. If policy changed during the lookup,
 inspect the blocklist and pin before retrying.
 
-### Sandbox usage
+### Unknown packages and sandbox usage
+
+Unknown packages require terminal input and output and no agent marker.
+Otherwise the runner exits 102 before the audit, even with `--yes` or
+`--force`. The installed runner calls the sibling `safe-audit` with the
+requested installer. `SAFE_RUN_PREFLIGHT_TIMEOUT` defaults to 90 seconds
+and can extend the deadline. A WARN or missing signal is reported and
+the sandbox decision continues. A failure to log the preflight stops
+the run.
+
+The prompt reads from `/dev/tty`, leaving caller input for the package.
+Choose `y` to run once, `a` to remember the name, or press Enter to decline.
+`--yes` remembers the name without asking. A BLOCK exits 104 unless the
+operator explicitly supplies `--force`. That override applies only to this
+sandbox run, even with `a` or `--yes`.
 
 `sandbox-known.json` records names exactly as the runner supplies them.
 The version is usage history. A later version of the same name still
