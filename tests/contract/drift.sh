@@ -349,14 +349,15 @@ case_gated_tool_lists_stay_in_sync() {
   # keep explicit copies so each executable can work without sourcing an
   # installer; drift would otherwise turn `safe run <tool>` into a bypass or a
   # surprising package fetch.
-  local installed dispatcher runner
+  local installed dispatcher runner native
   installed="$(sed -n 's/^GATE_TOOLS=(\(.*\))$/\1/p' "$ROOT/install.sh")"
   dispatcher="$(sed -n 's/^SAFE_GATE_TOOL_LIST=(\(.*\))$/\1/p' "$ROOT/bin/safe")"
   runner="$(sed -n 's/^SAFE_RUN_GATED_TOOLS=(\(.*\))$/\1/p' "$ROOT/bin/safe-run")"
-  if [[ -n "$installed" && "$installed" == "$dispatcher" && "$installed" == "$runner" ]]; then
+  native="$(sed -n 's/^const gateTools = "\(.*\)"$/\1/p' "$ROOT/internal/runprobe/gate.go")"
+  if [[ -n "$installed" && "$installed" == "$dispatcher" && "$installed" == "$runner" && "$installed" == "$native" ]]; then
     pass "$FUNCNAME"
   else
-    fail "$FUNCNAME (install='$installed' dispatcher='$dispatcher' safe-run='$runner')"
+    fail "$FUNCNAME (install='$installed' dispatcher='$dispatcher' safe-run='$runner' native='$native')"
   fi
 }
 

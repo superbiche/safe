@@ -24,6 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- For bare gate tools the installed shell sends the tool name, runner kind, sandbox flag indicator and arguments to `safe-core run-launch gate`. Go resolves and checks the first executable on the caller's PATH, logs the decision and replaces the process. Bash keeps the local-only and package boundaries and the standalone implementation.
+
 - Go selects the package route. Bash checks the reply against the request, sends the delegate environment over a private pipe and replaces itself with `safe-core run-launch` for local and host commands. Go derives the route again, executes local binaries directly and resolves npx for exact npm pins. A change to the selected runner, pin or blocklist during mise lookup can stop execution. The standalone shell retains its own launch path.
 - The installed runner calls `safe-core run-package` for the sandbox tier. Go checks eligibility, audits unknown packages, asks the operator, updates remembered usage, creates and starts the container, runs Syft and Grype, logs the outcome and removes the container. Bash checks the completion receipt separately from package output. Earlier shells use `run-sandbox` after their own preflight.
 

@@ -63,6 +63,106 @@ func putLaunchFile(t *testing.T, path, body string) {
 	}
 }
 
+func TestGateLaunch(t *testing.T) {
+	if os.Getenv("SAFE_TEST_GATE_EXEC") == "1" {
+		cwd, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		useRoots(t, cwd)
+		os.Exit(runLaunch([]string{"gate", "npm", "uv", "1", "--", "", "a\nb"}, os.Stdin, os.Stdout, os.Stderr))
+	}
+	d := t.TempDir()
+	putLaunchFile(t, d+"/target", `#!/usr/bin/bash
+# safe-gate-wrapper v1 tool=npm
+[[ $0 == ./npm && $PATH == /missing: && ! -e /proc/$$/fd/3 && $VALUE == $'a\nb' ]] || exit 80
+read -r word || exit 81
+printf '%s\0' "$$" "$word" "$@"
+exit 37
+`)
+	if err := os.Symlink("target", d+"/npm"); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestGateLaunch$")
+	cmd.Dir = d
+	cmd.Env = append(os.Environ(), "SAFE_TEST_GATE_EXEC=1", "PATH=/gate")
+	cmd.Stdin = strings.NewReader("caller\n")
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if _, err := writer.WriteString("PATH=/missing:\x00VALUE=a\nb\x00run-launch/1\x00"); err != nil {
+		t.Fatal(err)
+	}
+	writer.Close()
+	cmd.ExtraFiles = []*os.File{reader}
+	var diag bytes.Buffer
+	cmd.Stderr = &diag
+	out, err := cmd.Output()
+	if err == nil || cmd.ProcessState.ExitCode() != 37 || string(out) != strconv.Itoa(cmd.Process.Pid)+"\x00caller\x00--\x00\x00a\nb\x00" ||
+		diag.String() != runInfo+"sandbox flags do not apply when delegating to the gate\n" {
+		t.Fatal(err, string(out), diag.String())
+	}
+	raw, err := os.ReadFile(d + "/.local/share/safe/run/audit.log")
+	if err != nil || !strings.Contains(string(raw), "uvx | npm@gate | DELEGATED | non-tty | GATE_DELEGATION | target=./npm\n") {
+		t.Fatal(err, string(raw))
+	}
+}
+
+type gateNotice func()
+
+func (notice gateNotice) Write(p []byte) (int, error) {
+	notice()
+	return len(p), nil
+}
+
+func TestGateRefusal(t *testing.T) {
+	d := t.TempDir()
+	useRoots(t, d)
+	for _, args := range [][]string{{"gate"}, {"gate", "npm@1.2.3", "npm", "0"}, {"gate", "./npm", "npm", "0"}, {"gate", "npm", "other", "0"}, {"gate", "npm", "npm", "2"}} {
+		if rc := launchWithEnvironment(args, nil, nil, nil, func() ([]string, error) {
+			t.Fatal("read environment on invalid request")
+			return nil, nil
+		}); rc != 2 {
+			t.Fatal(args, rc)
+		}
+	}
+	run := func(want int, message string) {
+		t.Helper()
+		var diag bytes.Buffer
+		rc := launchWithEnvironment([]string{"gate", "npm", "bun", "0"}, nil, nil, &diag, func() ([]string, error) {
+			return []string{"PATH=" + d}, nil
+		})
+		if rc != want || !strings.Contains(diag.String(), message) {
+			t.Fatal(rc, diag.String())
+		}
+	}
+	run(100, "not gate-bound")
+	r, _ := loadRoots()
+	log := r.Data + "/run/audit.log"
+	raw, err := os.ReadFile(log)
+	if err != nil || !strings.Contains(string(raw), "bunx | npm@gate | REJECTED | non-tty | GATE_TARGET_NOT_BOUND") {
+		t.Fatal(err, string(raw))
+	}
+	putLaunchFile(t, d+"/npm", "#!/missing/interpreter\n# safe-gate-wrapper v1 tool=npm\n")
+	run(127, "cannot execute")
+	// The sandbox notice comes between audit and exec. Change the
+	// wrapper there to test the final recheck without a timing race.
+	notice := gateNotice(func() { putLaunchFile(t, d+"/npm", "#!/missing/interpreter\n") })
+	if rc := launchGate(r, "npm", "npx", "non-tty", true, d, nil, nil, notice); rc != 100 {
+		t.Fatal(rc)
+	}
+	putLaunchFile(t, d+"/npm", "#!/missing/interpreter\n# safe-gate-wrapper v1 tool=npm\n")
+	if err := os.Remove(log); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(log, 0700); err != nil {
+		t.Fatal(err)
+	}
+	run(1, "cannot append")
+}
+
 func TestHostLaunch(t *testing.T) {
 	for _, tc := range []struct {
 		name string

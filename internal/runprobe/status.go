@@ -88,31 +88,41 @@ func executable(path string) bool {
 	return err == nil && info.Mode().IsRegular() && syscall.Access(path, 1) == nil
 }
 
+const wrapperHeaderLimit = 4096
+
 // Match safe_run_is_wrapper: only the first two lines of the first
 // 4096 bytes, stopping at NUL. An execute-only binary cannot be a script.
-func wrapper(path string) (bool, error) {
+func wrapperHeader(path string) ([][]byte, error) {
 	if err := syscall.Access(path, 4); err != nil {
 		if errors.Is(err, syscall.EACCES) && executable(path) {
-			return false, nil
+			return nil, nil
 		}
-		return false, err
+		return nil, err
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return false, os.ErrInvalid
+		return nil, os.ErrInvalid
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, 4096))
+	raw, err := io.ReadAll(io.LimitReader(f, wrapperHeaderLimit))
 	if err != nil || (len(raw) == 0 && info.Size() > 0) {
-		return false, os.ErrInvalid
+		return nil, os.ErrInvalid
 	}
 	header, _, _ := bytes.Cut(raw, []byte{0})
 	lines := bytes.SplitN(header, []byte{'\n'}, 3)
-	for _, line := range lines[:min(2, len(lines))] {
+	return lines[:min(2, len(lines))], nil
+}
+
+func wrapper(path string) (bool, error) {
+	lines, err := wrapperHeader(path)
+	if err != nil {
+		return false, err
+	}
+	for _, line := range lines {
 		if bytes.Contains(line, []byte("# safe-gate-wrapper")) {
 			return true, nil
 		}

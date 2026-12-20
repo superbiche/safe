@@ -23,13 +23,28 @@ func runLaunch(args []string, in io.Reader, out, stderr io.Writer) int {
 	return launchWithEnvironment(args, in, out, stderr, launchEnvironment)
 }
 
+func runnerLabel(kind string) string {
+	return map[string]string{"npm": "npx", "bun": "bunx", "uv": "uvx", "pipx": "pipx"}[kind]
+}
+
 func launchWithEnvironment(args []string, in io.Reader, out, stderr io.Writer, receive func() ([]string, error)) int {
-	if len(args) < 7 || (args[0] != "local" && args[0] != "host") || (args[2] != "npm" && args[2] != "bun") {
+	if len(args) < 4 || runnerLabel(args[2]) == "" {
 		return 2
 	}
-	p, ok := parsePackageRequest(args[2], args[3:7])
-	if !ok {
-		return 2
+	var p packageRequest
+	if args[0] == "gate" {
+		if !runprobe.GatedTool(args[1]) || (args[3] != "0" && args[3] != "1") {
+			return 2
+		}
+	} else {
+		if len(args) < 7 || (args[0] != "local" && args[0] != "host") || (args[2] != "npm" && args[2] != "bun") {
+			return 2
+		}
+		var ok bool
+		p, ok = parsePackageRequest(args[2], args[3:7])
+		if !ok {
+			return 2
+		}
 	}
 	r, err := loadRoots()
 	if err != nil {
@@ -38,7 +53,7 @@ func launchWithEnvironment(args []string, in io.Reader, out, stderr io.Writer, r
 	}
 	dir := r.Config + "/run"
 	want := packageRoute{tier: args[0], detail: args[1]}
-	if p.decide(dir) != want {
+	if want.tier != "gate" && p.decide(dir) != want {
 		return launchChanged(stderr)
 	}
 	env, err := receive()
@@ -51,12 +66,11 @@ func launchWithEnvironment(args []string, in io.Reader, out, stderr io.Writer, r
 	if terminalFile(in) && terminalFile(out) {
 		context = "interactive"
 	}
+	if want.tier == "gate" {
+		return launchGate(r, want.detail, runnerLabel(args[2]), context, args[3] == "1", caller, env, args[4:], stderr)
+	}
 	if want.tier == "local" {
-		label := "npx"
-		if p.kind == "bun" {
-			label = "bunx"
-		}
-		if !launchAudit(r, stderr, label, p.name+"@local", "LOCAL_BIN", context, "OK", "bin="+want.detail) {
+		if !launchAudit(r, stderr, runnerLabel(p.kind), p.name+"@local", "LOCAL_BIN", context, "OK", "bin="+want.detail) {
 			return 1
 		}
 		env[pathIndex] = "PATH=" + filepath.Dir(want.detail) + ":" + caller
@@ -72,6 +86,40 @@ func launchWithEnvironment(args []string, in io.Reader, out, stderr io.Writer, r
 	}
 
 	return p.launchHost(r, want, context, args[7:], caller, env, in, out, stderr)
+}
+
+func launchGate(r roots.Roots, tool, label, context string, flags bool, path string, env, args []string, stderr io.Writer) int {
+	self := r.Bin + "/safe-run"
+	target, decision := runprobe.GateTarget(tool, path, self)
+	if decision != "GATE_DELEGATION" {
+		launchAudit(r, stderr, label, tool+"@gate", "REJECTED", context, decision, "target="+target)
+		switch decision {
+		case "GATE_TARGET_SELF":
+			fmt.Fprintf(stderr, "%sBLOCKED: %s resolves to safe run itself; rerun install.sh, then invoke %s plainly\n", runError, tool, tool)
+		case "GATE_TARGET_UNREADABLE":
+			fmt.Fprintf(stderr, "%sBLOCKED: %s — %q could not be read, so safe cannot tell whether it is its gate wrapper; nothing was started; run the command again, and if that file still cannot be read, rerun install.sh\n", runError, tool, target)
+		default:
+			fmt.Fprintf(stderr, "%sBLOCKED: %s is not gate-bound on PATH; rerun install.sh, then invoke %s plainly\n", runError, tool, tool)
+		}
+		return 100
+	}
+	if !launchAudit(r, stderr, label, tool+"@gate", "DELEGATED", context, decision, "target="+target) {
+		return 1
+	}
+	if flags {
+		fmt.Fprintln(stderr, runInfo+"sandbox flags do not apply when delegating to the gate")
+	}
+	// Logging may have waited on a writer. Do not follow a changed route.
+	if current, status := runprobe.GateTarget(tool, path, self); current != target || status != decision {
+		fmt.Fprintf(stderr, "%sBLOCKED: %s gate target changed; check PATH and rerun install.sh\n", runError, tool)
+		return 100
+	}
+	err := syscall.Exec(target, append([]string{target}, args...), env)
+	fmt.Fprintf(stderr, "%scannot execute %s gate wrapper; check its interpreter and rerun install.sh\n", runError, tool)
+	if errors.Is(err, os.ErrNotExist) {
+		return 127
+	}
+	return 126
 }
 
 func launchPath(env []string) (int, string) {

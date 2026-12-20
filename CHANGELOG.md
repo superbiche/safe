@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The installed `safe run` now delegates bare tool names to gate wrappers through Go. It checks the first executable and the tool-specific marker again after logging the decision. An unwritable audit log stops the launch.
+
 - The installed runner now launches local project tools and pinned npm commands in Go. It refuses a relative `npx_real` or a runner setting that changes during mise lookup. Use `safe run link` to repair a saved path. A mise lookup has ten seconds to return an absolute path under a Node installation.
 
 - Go now audits unknown packages, asks for sandbox approval and updates sandbox usage in the installed runner. Agent sessions cannot approve an unknown package, even with a terminal. A forced BLOCK remains a one-time sandbox run. A failed preflight log write stops the launch.

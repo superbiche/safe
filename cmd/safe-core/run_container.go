@@ -44,7 +44,7 @@ func sandboxRequest(args []string) (sandboxPackage, bool) {
 	}
 	p.flags = runcli.Sandbox{Kind: args[0], Node: args[1], Python: args[2], Write: args[3] == "1", Network: args[4] == "1", Proxy: args[6] == "1"}
 	p.secrets = args[5] == "1"
-	p.label = map[string]string{"npm": "npx", "bun": "bunx", "uv": "uvx", "pipx": "pipx"}[args[0]]
+	p.label = runnerLabel(args[0])
 	p.name, p.version, p.args = args[7], args[8], args[9:]
 	pkg := runcli.ParsePackage(p.flags.Kind, p.name)
 	return p, p.label != "" && pkg.Role == "bare" && pkg.Name == p.name
