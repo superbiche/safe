@@ -18,8 +18,9 @@ fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 ensure_dirs() { echo init >"$work/init"; }
 audit_log() { :; }
 delegate_gated_tool_if_applicable() { :; }
-parse_package() { printf '%s\0' "$RUNNER_KIND" "$1"; }
 dispatch_run() {
+  printf '%s\0' "$RUNNER_KIND" "$1"
+  shift
   printf '%s\0' "$STRICT_MODE$ALLOW_WRITE$ALLOW_NETWORK$ALLOW_SECRETS" \
     "$NODE_VERSION_FLAG/$PY_VERSION_FLAG" "$NPX_NO_INSTALL$SKIP_PROMPT$PROXY_PASSTHROUGH$FORCE_AUDIT_OVERRIDE$SANDBOX_FLAGS_EXPLICIT"
   if (( $# )); then printf '%s\0' "$@"; fi

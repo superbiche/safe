@@ -64,15 +64,8 @@ func nativeInstall(r roots.Roots, args []string, stdin io.Reader, out, stderr io
 		p.Proxy = false
 	}
 	for i, pkg := range p.Packages {
-		word := words[i]
-		switch pkg.Role {
-		case "bare":
-			words[i] = pkg.Name
-		case "explicit":
-			// A valid scope contains only the initial @. Skip it before splitting.
-			_, version, _ := strings.Cut(strings.TrimPrefix(word, "@"), "@")
-			words[i] = pkg.Name + "@" + version
-		default:
+		if pkg.Role != "bare" && pkg.Role != "explicit" {
+			word := words[i]
 			reason := "REJECTED: invalid package name: "
 			if pkg.Role == "invalid-spec" {
 				reason = "invalid package spec: "

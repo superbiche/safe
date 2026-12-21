@@ -40,6 +40,12 @@ A bare tool name such as `npm` or `mise` selects the gate wrapper. With
 `--no-install` the runner looks for a local project binary instead.
 A versioned spec such as `npm@11.6.2` stays on the package path.
 
+The installed runner and sandbox installer share a Go parser. For a scoped
+name such as `@org/tool@1.2.3`, the first `@` belongs to the scope. The
+separator after the name must have a nonempty version after it. The runner
+keeps that suffix byte for byte, including any further `@` characters.
+An inconsistent parser reply stops execution with exit 100 before routing.
+
 For delegation the installed runner passes the caller's environment to
 Go over the same private pipe used for local execution. Go checks the
 first executable on the caller's PATH, following symlinks. Its second

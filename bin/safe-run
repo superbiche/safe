@@ -1157,7 +1157,7 @@ sandbox_image_role() {
 }
 
 # ---------------------------------------------------------------------------
-# Package parsing: handles scoped (@scope/pkg) and unscoped names.
+# Standalone package parsing: handles scoped (@scope/pkg) and unscoped names.
 # Tracks whether user explicitly supplied a version (used for host-allow pinning).
 # ---------------------------------------------------------------------------
 parse_package() {
@@ -1189,6 +1189,36 @@ parse_package() {
 }
 
 # ---------------------------------------------------------------------------
+# Go supplies a byte boundary, never a replacement version. Check that the
+# prefix is a complete raw name and that any suffix starts at the first
+# version delimiter. The canonical name and role are checked below.
+bind_run_spec() {
+  local LC_ALL=C word=$1 size suffix
+  read_run_frame package_plan --spec "$RUNNER_KIND" "$word"
+  [[ ${#package_plan[@]} == 7 && ${package_plan[0]} == --spec &&
+     ${package_plan[1]} == "$RUNNER_KIND" ]] || run_dispatch_unusable
+  size=${package_plan[4]}
+  if [[ ${package_plan[2]} == invalid-spec ]]; then
+    [[ -z ${package_plan[3]} && $size == 0 ]] || run_dispatch_unusable
+    # Preserve the syntax diagnostic only for a genuinely malformed word.
+    parse_package "$word"
+    run_dispatch_unusable
+  fi
+  [[ $size =~ ^[1-9][0-9]{0,8}$ ]] && (( size <= ${#word} )) || run_dispatch_unusable
+  PKG_NAME=${word:0:size}
+  if [[ $word == @* ]]; then
+    [[ $PKG_NAME =~ ^@[^/]+/[^@]+$ ]] || run_dispatch_unusable
+  else
+    [[ $PKG_NAME != *@* ]] || run_dispatch_unusable
+  fi
+  suffix=${word:size}
+  case "$suffix" in
+    '') PKG_VERSION_USER_SPECIFIED=0; PKG_VERSION=latest ;;
+    @?*) PKG_VERSION_USER_SPECIFIED=1; PKG_VERSION=${suffix:1} ;;
+    *) run_dispatch_unusable ;;
+  esac
+}
+
 # Package name validation: defends against path traversal, encoded separators,
 # unicode tricks. Blocklist matching uses the validated, lowercased name.
 # Returns 0 if valid, 1 if not.
@@ -2082,16 +2112,15 @@ confirm_package_route() {
 }
 
 dispatch_run() {
-  local pkg version pkgver runner_label
+  local pkg version pkgver runner_label original=$1
+  shift
   local -a package_plan=()
   local valid_name=1 native=0
   if [[ -x "$CORE_EXE" ]]; then
     native=1
-    local original=$PKG_NAME
-    if [[ $PKG_VERSION_USER_SPECIFIED == 1 ]]; then original+="@$PKG_VERSION"; fi
-    read_run_frame package_plan --package "$RUNNER_KIND" "$original"
-    [[ ${#package_plan[@]} == 6 && ${package_plan[0]} == --package &&
-       ${package_plan[1]} == "$RUNNER_KIND" ]] || run_dispatch_unusable
+    bind_run_spec "$original"
+  else
+    parse_package "$original"
   fi
   bind_package_name pkg "$RUNNER_KIND" package_plan 2 || valid_name=0
   PKG_NAME="$pkg"
@@ -2329,8 +2358,7 @@ handle_runner_invocation() {
     printf '%s\n' '[safe run] WARNING: --proxy ignored because network is disabled' >&2
     PROXY_PASSTHROUGH=0
   fi
-  parse_package "$package_word"
-  dispatch_run "$@"
+  dispatch_run "$package_word" "$@"
 }
 
 # ---------------------------------------------------------------------------
