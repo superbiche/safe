@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Go now validates and displays runner status, lists and host reviews. Duplicate keys in private registry reports and malformed review JSON are refused. An unconfirmed report exits 100 without retrying. Update `safe-run` and `safe-core` together with `install.sh`.
+
 - Go now streams `safe run audit` directly to the reader. Unfiltered reads use bounded memory even for very long records. A missing or malformed completion receipt stops the command with exit 100 without repeating output. Update `safe-run` and `safe-core` together with `install.sh`.
 
 - Go now reports operator-terminal refusals for `safe run` trust changes and signed exports. The terminal checks and exit 102 stay in place. Update `safe-run` and `safe-core` together with `install.sh`. An unconfirmed refusal stops with exit 100 without retrying.

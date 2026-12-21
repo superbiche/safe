@@ -16,13 +16,12 @@ func ProjectList(store projectlane.OneShotStore) (string, error) {
 		return "", err
 	}
 	var b strings.Builder
-	widths := []int{60, 26}
-	tableRow(&b, widths, "PROJECT", "ADDED", "STATE")
+	b.WriteString(ListHeader("one-shot-project"))
 	for _, row := range rows {
 		path := ProjectPath(row.Path)
 		// Keep even a damaged timestamp in its own cell, out of the NUL framing.
 		added := strings.ReplaceAll(tsv.Replace(row.Added), "\x00", "\\u0000")
-		tableRow(&b, widths, tsv.Replace(path), added, row.State)
+		tableRow(&b, projectFormat.widths, tsv.Replace(path), added, row.State)
 	}
 	return b.String(), nil
 }

@@ -153,3 +153,57 @@ for FAULT in silent wrong short extra body late; do
   [[ ! -s out ]] || fail "partial project frame for $FAULT"
 done
 echo 'ok - runner lists, store order, absent files and failed readers'
+
+# A presenter failure can follow publication. Never retry either stage,
+# even if the complete output has reached the caller before a lost receipt.
+cat >"$CORE_EXE" <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+  run-report)
+    echo producer >>producers
+    [[ /proc/$$/fd/0 -ef /dev/null ]] || exit 3
+    if [[ $FAULT == duplicate ]]; then
+      printf '%s\0' run-report/1 private-json 0 $'{"registries":[],"registries":[],"conflicts":[]}\n' '' end
+      exit 0
+    fi
+    exec "$real_core" "$@" ;;
+  run-present) echo presenter >>presenters ;;
+  *) exec "$real_core" "$@" ;;
+esac
+case $FAULT in
+  late) "$real_core" "$@";exit 3 ;;
+  good|duplicate) exec "$real_core" "$@" ;;
+esac
+cat >/dev/null
+case $FAULT in
+  silent) ;;
+  wrong) printf '%s\0' run-present/1 host-allow 0 end ;;
+  malformed) printf '%s\0' run-present/1 block bad:0 end ;;
+  code) printf '%s\0' run-present/1 block 130 end ;;
+  short) printf '%s\0' run-present/1 block 0 ;;
+  extra) printf '%s\0' run-present/1 block 0 end extra ;;
+esac
+STUB
+printf '%s\n' '{"packages":{}}' >"$BLOCKED_FILE"
+for FAULT in silent wrong malformed code short extra late good duplicate; do
+  : >producers
+  : >presenters
+  if [[ $FAULT == duplicate ]]; then
+    invoke 100 private-registry ls --json
+  elif [[ $FAULT == good ]]; then
+    { (run_entry safe-run --no-init block ls) >out 2>err; read -r line; } <<<caller
+    [[ $line == caller && ! -s err ]]
+  else
+    invoke 100 block ls
+  fi
+  [[ $(<producers) == producer && $(<presenters) == presenter ]] || fail "report replay: $FAULT"
+  case $FAULT in
+    late|good) printf '%-40s %s\n' PACKAGE ADDED | cmp - out ;;
+    *) [[ ! -s out ]] || fail "unexpected report output: $FAULT" ;;
+  esac
+done
+CORE_EXE=$real_core
+rc=0
+(run_entry safe-run --no-init block ls) >/dev/full 2>err || rc=$?
+[[ $rc == 1 ]] || fail "report write failure: $rc"
+echo 'ok - checked Go report publication, no replay, caller input and write failure'

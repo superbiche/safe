@@ -67,12 +67,19 @@ to restore matching components. A checkout without a compiled sibling
 retains standalone argument handling and the same help text.
 
 Runner reports require the sibling `safe-core`. This covers `safe run status`,
-`safe run audit`, lists for `host-allow`, `scripts-allow`, `block` and
-`one-shot-project`, and `host-allow review` with or without a digest.
+`safe run audit`, lists for `host-allow`, `scripts-allow`, `block`,
+`one-shot-project` and `private-registry`, and `host-allow review` with or without a digest.
 If the core is missing, these commands exit 100 before startup writes or
 probes. In a source checkout,
 run `go build -o bin/safe-core ./cmd/safe-core` from the repository root.
 For an installed copy, rerun `install.sh`.
+
+For status, lists and host reviews, Go checks the complete report and the
+producer's exit status before displaying any output. A failed digest can
+still leave a complete review on stdout. A registry conflict still lists
+the affected registries. If the runner cannot confirm delivery, it exits
+100 without running the report again, even if output has already appeared.
+Update `safe-run` and `safe-core` together with `install.sh`.
 
 `safe run audit` streams log bytes directly from Go. Unfiltered reads
 use fixed-size chunks. `--blocked` and `--since` select whole records.

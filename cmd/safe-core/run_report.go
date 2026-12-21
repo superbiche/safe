@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"io"
+	"os"
 	"strconv"
+	"syscall"
 	"time"
 )
 
@@ -55,4 +57,21 @@ func runReport(args []string, out, stderr io.Writer) int {
 	var body, diagnostic bytes.Buffer
 	rc := nativeRunWithTimeout(words, nil, &body, &diagnostic, timeout)
 	return writeToolFields(out, []string{"run-report/1", kind, strconv.Itoa(rc), body.String(), diagnostic.String()})
+}
+
+func reportOutput(fd int) *os.File {
+	// A missing descriptor can be reused during Go startup. The shell's
+	// output must have survived exec and must be writable, even for an
+	// empty log. Never take ownership of a runtime descriptor.
+	flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFD, 0)
+	if errno != 0 || flags&syscall.FD_CLOEXEC != 0 {
+		return nil
+	}
+	mode, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFL, 0)
+	if errno != 0 || mode&syscall.O_ACCMODE == syscall.O_RDONLY {
+		return nil
+	}
+	// Do not leak the caller's output to the legacy date parser.
+	syscall.CloseOnExec(fd)
+	return os.NewFile(uintptr(fd), "runner report output")
 }

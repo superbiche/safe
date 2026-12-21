@@ -52,6 +52,7 @@ source "$shell" >/dev/null
 mv "$core" "$core.real"
 cat >"$core" <<'STUB'
 #!/usr/bin/bash
+[[ $1 != run-present ]] || exec "$0.real" "$@"
 echo called >>"$0.calls"
 fault=$(cat "$0.fault")
 [[ $fault != silent ]] || exit 0

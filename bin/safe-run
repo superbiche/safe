@@ -4923,62 +4923,35 @@ read_run_report() {
   run_report_frame "$@" && [[ ${result_frame[3]} == rc=0 ]] || run_dispatch_unusable
 }
 
-# Startup and option validation have already run. The native reporter reads
-# its sibling roots record and uses the caller path only to find mise.
-run_native_report() {
+# Only status probes use the caller PATH. The presenter waits for both the
+# producer's complete reply and its exit status before publishing any bytes.
+run_native_report() (
   require_run_reports
-  local kind=$1 header caller_path rc=0
-  local -a frame=()
-  caller_path=$SAFE_SYSTEM_PATH
-  if [[ $kind == status ]]; then
-    safe_caller_path caller_path
-  fi
+  local kind=$1 caller_path=$SAFE_SYSTEM_PATH rc=0
+  local -a frame=() expected=("$kind")
   case $kind in
-    host-allow) printf -v header '%-40s %-8s %-12s %s\n' PACKAGE ECO ADDED NOTES ;;
-    scripts-allow) printf -v header '%-40s %-12s %s\n' PACKAGE ADDED SCRIPTS ;;
-    block) printf -v header '%-40s %s\n' PACKAGE ADDED ;;
-    one-shot-project) printf -v header '%-60s %-26s %s\n' PROJECT ADDED STATE ;;
-    private-registry|private-json) header='' ;;
-    status) header="safe run $SAFE_RUN_VERSION"$'\n' ;;
-    review) if (( json_mode )); then header='{'$'\n'; else header='ENTRY '; fi ;;
-    *) run_dispatch_unusable ;;
+    status) safe_caller_path caller_path; expected+=("$SAFE_RUN_VERSION") ;;
+    review) expected+=("$json_mode" "$digest_mode") ;;
   esac
   mapfile -d '' -t frame < <(
-    PATH="$caller_path" "$CORE_EXE" run-report "$@" </dev/null 2>/dev/null || rc=$?
+    set -o pipefail
+    {
+      PATH="$caller_path" "$CORE_EXE" run-report "$@" </dev/null 2>/dev/null || rc=$?
+      printf 'rc=%s\0end\0' "$rc"
+    } 4>&- | "$CORE_EXE" run-present "${expected[@]}" 3>&4 4>&- || rc=$?
     printf 'rc=%s\0' "$rc"
   )
-  [[ ${#frame[@]} == 7 && ${frame[0]} == run-report/1 && ${frame[1]} == "$kind" &&
-     ${frame[5]} == end && ${frame[6]} == rc=0 ]] || run_dispatch_unusable
-  rc=${frame[2]}
-  [[ $rc =~ ^(0|1|2|3|100|130)$ ]] || run_dispatch_unusable
-  case "$kind:$rc" in
-    private-registry:0|private-registry:1)
-      if [[ -z ${frame[3]} ]]; then
-        [[ ( $rc == 0 && ${frame[4]} == $'\033[36msafe run:\033[0m no private registries\n' ) ||
-           ( $rc == 1 && -n ${frame[4]} ) ]] || run_dispatch_unusable
-      else
-        [[ ( ${frame[3]} == local$'\t'* || ${frame[3]} == 'followed ('* ) &&
-           ( ( $rc == 0 && -z ${frame[4]} ) || ( $rc == 1 && ${frame[4]} == 'CONFLICT: '* ) ) ]] || run_dispatch_unusable
-      fi ;;
-    private-json:0)
-      jq -se 'length == 1 and (.[0] | keys == ["conflicts","registries"] and
-        (.registries|type=="array") and (.conflicts|type=="array"))' <<<"${frame[3]}" >/dev/null 2>&1 || run_dispatch_unusable ;;
-    *:0) [[ -n ${frame[3]} ]] || run_dispatch_unusable ;;
-    review:130) [[ -z ${frame[3]} ]] || run_dispatch_unusable ;;
-    *:1|*:100|block:2|one-shot-project:3)
-      [[ -n ${frame[4]} && ( -z ${frame[3]} || ( $kind == review && $rc == 1 && $digest_mode == 1 ) ) ]] || run_dispatch_unusable ;;
+  [[ ${#frame[@]} == 5 && ${frame[0]} == run-present/1 && ${frame[1]} == "$kind" &&
+     ${frame[3]} == end && ${frame[4]} == rc=0 ]] || run_dispatch_unusable
+  case ${frame[2]} in
+    0|1|100) ;;
+    2) [[ $kind == block ]] || run_dispatch_unusable ;;
+    3) [[ $kind == one-shot-project ]] || run_dispatch_unusable ;;
+    130) [[ $kind == review ]] || run_dispatch_unusable ;;
     *) run_dispatch_unusable ;;
   esac
-  if [[ -n ${frame[3]} ]]; then
-    [[ ${frame[3]} == "$header"*$'\n' || ${frame[3]} == "$header" ]] || run_dispatch_unusable
-    if [[ $kind == review ]] && (( json_mode )); then
-      [[ ${frame[3]} == *$'\n}\n' ]] || run_dispatch_unusable
-    fi
-    printf '%s' "${frame[3]}" || return 1
-  fi
-  printf '%s' "${frame[4]}" >&2
-  return "$rc"
-}
+  return "${frame[2]}"
+) 4>&1
 
 cmd_status() { run_native_report status; }
 
