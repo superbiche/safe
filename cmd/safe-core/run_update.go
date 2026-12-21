@@ -18,9 +18,7 @@ import (
 // The shell's interactive label describes stdout, not authority to grant.
 func changeHost(r roots.Roots, verb string, args []string, stdin io.Reader, stderr io.Writer, interactive bool, timeout time.Duration) int {
 	if !operatorTerminal(stdin, os.Getenv) {
-		fmt.Fprintln(stderr, runError+"BLOCKED: host-allow "+verb+" requires an interactive operator terminal")
-		fmt.Fprintln(stderr, runError+"  ask the operator to run: safe run host-allow "+verb+" "+args[0])
-		fmt.Fprintln(stderr, runError+"  agent contract: safe explain")
+		writeOperatorRefusal(stderr, "host-allow "+verb, args[0])
 		return 102
 	}
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)

@@ -1080,7 +1080,9 @@ native_refusal() {
         ${receipt[3]} == "$code" && ${receipt[4]} == end && ${receipt[5]} == rc=0 ]]; then
     exit "$code"
   fi
-  if [[ $reason == syntax-* ]]; then
+  if [[ $reason == operator:* ]]; then
+    err "BLOCKED: operator refusal unconfirmed; rerun install.sh"
+  elif [[ $reason == syntax-* ]]; then
     err "BLOCKED: runner syntax error unconfirmed; rerun install.sh"
   else
     err "BLOCKED: runner refusal unconfirmed; check the audit log and rerun install.sh"
@@ -4554,13 +4556,12 @@ cmd_private_registry_change() {
   shift 2
   # The dispatcher checked the leading id. Preserve the operator boundary
   # before options, initialization, store reads or automatic republication.
+  require_operator_tty "$verb" "$id" private-registry
   if [[ $verb == add ]]; then
-    require_operator_tty "add $id ..." "" private-registry
     local ecosystem="" origin="" owner=""
     local -a ns_args=()
     bind_trust_options private-registry:add "$@"
   else
-    require_operator_tty "$verb $id" "" private-registry
     set --  # Legacy remove and forget-origin use the first operand only.
   fi
   [[ $SAFE_RUN_NO_INIT != 1 ]] || startup=skip
@@ -4650,6 +4651,15 @@ require_operator_tty() {
   # verbatim but must not be able to execute it from a non-interactive shell.
   local action="$1" spec="$2" family=${3:-host-allow}
   safe_gate_operator_terminal && return 0
+  if [[ -x $CORE_EXE ]]; then
+    native_refusal "operator:$family:$action" 102 "$spec"
+  fi
+  # Standalone checkouts retain the same operator handoff.
+  if [[ $family == private-registry && -n $spec ]]; then
+    if [[ $action == add ]]; then action="add $spec ..."
+    else action="$action $spec"; fi
+    spec=''
+  fi
   err "BLOCKED: $family $action requires an interactive operator terminal"
   err "  ask the operator to run: safe run $family $action${spec:+ $spec}"
   err "  agent contract: safe explain"
@@ -4868,12 +4878,7 @@ run_grant_change() {
 cmd_scripts_allow_add() {
   # Keep the operator hint even in a checkout with no sibling. Go independently
   # checks the terminal before parsing options, probing or accepting an answer.
-  safe_gate_operator_terminal || {
-    err "BLOCKED: scripts-allow add requires an interactive operator terminal"
-    err "  ask the operator to run: safe run scripts-allow add $1"
-    err "  agent contract: safe explain"
-    exit 102
-  }
+  require_operator_tty add "$1" scripts-allow
   run_grant_change scripts-allow add "$@"
 }
 

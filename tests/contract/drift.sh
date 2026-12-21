@@ -480,11 +480,16 @@ case_operator_terminal_helpers_match_between_gates() {
   done
   # Capturing stdout must never suppress a trust question. Check that the
   # handlers actually use the shared predicate and terminal I/O helpers.
+  safe_def="$(sed -n '/^require_operator_tty() {$/,/^}$/p' "$ROOT/bin/safe-run")"
+  if [[ $safe_def != *'safe_gate_operator_terminal && return 0'*'native_refusal "operator:$family:$action" 102 "$spec"'* ]]; then
+    fail "$FUNCNAME (check the operator before reporting a refusal)"
+    return
+  fi
   # Script review moved to the shared native writer, including the direct CLI.
   safe_def="$(sed -n '/^cmd_scripts_allow_add() {$/,/^}$/p' "$ROOT/bin/safe-run")"
   local scripts_core
   scripts_core="$(sed -n '/^func changeScripts(/,/^}/p' "$ROOT/cmd/safe-core/run_scripts_change.go")"
-  if [[ $safe_def != *safe_gate_operator_terminal* || $safe_def != *'run_grant_change scripts-allow add'* ||
+  if [[ $safe_def != *'require_operator_tty add "$1" scripts-allow'* || $safe_def != *'run_grant_change scripts-allow add'* ||
         $scripts_core != *'operatorTerminal(stdin, os.Getenv)'* || $scripts_core != *'os.OpenFile("/dev/tty"'* ||
         $scripts_core != *'io.MultiWriter(tty, stderr)'* || $scripts_core != *'reviewScripts(r, args, tty, display,'* ]]; then
     fail "$FUNCNAME (scripts-allow add must verify the terminal and show the review there)"
@@ -512,8 +517,7 @@ case_operator_terminal_helpers_match_between_gates() {
   local private_change
   safe_def="$(sed -n '/^cmd_private_registry_change() {$/,/^}$/p' "$ROOT/bin/safe-run")"
   private_change="$(sed -n '/^func changePrivate(/,/^}/p' "$ROOT/cmd/safe-core/run_private.go")"
-  if [[ $safe_def != *'require_operator_tty "add $id ..." "" private-registry'* ||
-        $safe_def != *'require_operator_tty "$verb $id" "" private-registry'* ||
+  if [[ $safe_def != *'require_operator_tty "$verb" "$id" private-registry'*'bind_trust_options private-registry:add'* ||
         $safe_def != *'run_grant_change private-registry'* ||
         $private_change != *'if !operatorTerminal(stdin, os.Getenv)'* ]]; then
     fail "$FUNCNAME (private registry edits must require an operator terminal in both runners)"

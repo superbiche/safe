@@ -299,26 +299,37 @@ for mode in built standalone; do
   echo "ok - $mode aliases, startup, flags, separators, stdin and help"
 done
 
-# Only an invalid plan reaches the reporter, after normal startup. The
+# Syntax errors and operator refusals reach the reporter after normal startup. The
 # command and its operands stay on the private pipe even on a lost reply.
 CORE_EXE="$work/reporter"
 export REAL_CORE="$layout/safe-core" CALLS="$work/calls" INIT="$work/init" FAULT EXPECTED
 cat >"$CORE_EXE" <<'STUB'
 #!/usr/bin/env bash
+if [[ $EXPECTED == operator:* && $1 != run-refuse && $1 != run-dispatch ]]; then
+  echo unexpected >>"$CALLS"
+  exit 3
+fi
 if [[ $1 != run-refuse ]]; then exec "$REAL_CORE" "$@"; fi
 echo called >>"$CALLS"
 [[ $# == 3 && $2 == npm && $3 == "$EXPECTED" ]] || exit 3
 case $EXPECTED in
-  syntax-block|syntax-scripts-allow) [[ -s $INIT ]] || exit 3 ;;
+  syntax-block|syntax-scripts-allow|operator:host-allow:add|operator:scripts-allow:add) [[ -s $INIT ]] || exit 3 ;;
   *) [[ ! -e $INIT ]] || exit 3 ;;
 esac
+status=1
+if [[ $EXPECTED == operator:* ]]; then
+  status=102
+  cat >"$CALLS.input"
+  exec <"$CALLS.input"
+fi
 case $FAULT in
+  good) exec "$REAL_CORE" "$@" ;;
   silent) exit 0 ;;
-  short) printf '%s\0' run-refusal/1 npm "$EXPECTED" 1 ;;
-  wrong) printf '%s\0' run-refusal/1 npm syntax-link 1 end ;;
-  kind) printf '%s\0' run-refusal/1 bun "$EXPECTED" 1 end ;;
+  short) printf '%s\0' run-refusal/1 npm "$EXPECTED" "$status" ;;
+  wrong) printf '%s\0' run-refusal/1 npm syntax-link "$status" end ;;
+  kind) printf '%s\0' run-refusal/1 bun "$EXPECTED" "$status" end ;;
   code) printf '%s\0' run-refusal/1 npm "$EXPECTED" 0 end ;;
-  extra) printf '%s\0' run-refusal/1 npm "$EXPECTED" 1 end junk ;;
+  extra) printf '%s\0' run-refusal/1 npm "$EXPECTED" "$status" end junk ;;
   late) "$REAL_CORE" "$@"; exit 3 ;;
 esac
 STUB
@@ -342,12 +353,33 @@ broken_syntax syntax-block yes 'unknown flag: --bad' block add private-marker --
 broken_syntax syntax-scripts-allow yes 'usage: safe run scripts-allow remove' scripts-allow rm
 broken_syntax syntax-private-registry no 'unknown private-registry subcommand' private-registry bad private-marker
 broken_syntax syntax-options:host-allow:export no '--out requires --sign' host-allow export --out private-marker
-: >"$CALLS"
-invoke 102 yes safe-run host-allow add fixture@1.2.3 --ecosystem
-invoke 102 yes safe-run scripts-allow add fixture@1.2.3 --ecosystem
-invoke 102 no safe-run private-registry add fixture --origin
-[[ ! -s $CALLS ]] || fail 'option diagnosis preceded operator check'
-echo 'ok - broken syntax replies stop without replay and operator checks precede protected options'
+echo 'ok - broken syntax replies stop without replay'
+
+broken_operator() {
+  local init=$2 operand=$3 rc
+  EXPECTED="operator:$1"
+  shift 3
+  printf '%s\0' non-tty "$operand" end >"$work/expected"
+  for FAULT in silent short wrong kind code extra late good; do
+    : >"$CALLS"
+    rm -f "$CALLS.input"
+    rc=100
+    if [[ $FAULT == good ]]; then rc=102; fi
+    invoke "$rc" "$init" safe-run "$@"
+    [[ ! -s $work/out && $(wc -l <"$CALLS") == 1 ]]
+    cmp "$work/expected" "$CALLS.input" || fail 'unexpected refusal operands'
+    if grep -Fq private-marker "$work/err"; then fail 'operator hint leaked options'; fi
+    if [[ $FAULT != good ]]; then grep -Fq 'operator refusal unconfirmed' "$work/err"; fi
+    if [[ $FAULT == late || $FAULT == good ]]; then
+      [[ $(grep -cF 'requires an interactive operator terminal' "$work/err") == 1 ]]
+    elif grep -Fq 'ask the operator' "$work/err"; then fail 'replayed operator refusal'; fi
+  done
+}
+broken_operator host-allow:add yes fixture@1.2.3 host-allow add fixture@1.2.3 --ecosystem
+broken_operator scripts-allow:add yes fixture@1.2.3 scripts-allow add fixture@1.2.3 --ecosystem
+broken_operator private-registry:add no fixture private-registry add fixture --owner private-marker --origin
+broken_operator 'host-allow:export --sign' no '' host-allow export --sign --out private-marker
+echo 'ok - operator checks precede protected options and broken replies never replay a refusal'
 
 CORE_EXE="$work/skew"
 cat >"$CORE_EXE" <<'STUB'

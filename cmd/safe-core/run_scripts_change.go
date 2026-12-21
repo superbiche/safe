@@ -22,9 +22,7 @@ func changeScripts(r roots.Roots, verb string, args []string, stdin io.Reader, s
 		return writeScripts(file, args[0], nil, stderr)
 	}
 	if !operatorTerminal(stdin, os.Getenv) {
-		fmt.Fprintln(stderr, runError+"BLOCKED: scripts-allow add requires an interactive operator terminal")
-		fmt.Fprintln(stderr, runError+"  ask the operator to run: safe run scripts-allow add "+args[0])
-		fmt.Fprintln(stderr, runError+"  agent contract: safe explain")
+		writeOperatorRefusal(stderr, "scripts-allow add", args[0])
 		return 102
 	}
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)

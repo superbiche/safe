@@ -22,7 +22,12 @@ func runRefuse(args []string, in io.Reader, out, stderr io.Writer) int {
 		return 3
 	}
 	var code int
-	if strings.HasPrefix(args[1], "syntax-") {
+	if key, ok := strings.CutPrefix(args[1], "operator:"); ok {
+		if !reportOperatorRefusal(stderr, args[0], key, fields[1:]) {
+			return 3
+		}
+		code = 102
+	} else if strings.HasPrefix(args[1], "syntax-") {
 		problem := syntaxProblem(args[0], args[1], fields[1:])
 		if problem == "" {
 			return 3
