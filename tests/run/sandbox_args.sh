@@ -63,6 +63,20 @@ for mode in built standalone; do
   done
   invoke 0 --runner-name bunx '@Org/Pkg@v@x'
   expect @org/pkg v@x 1
+  invoke 0 --runner-name bunx $'@Org/Pkg \t@v@\xff\n'
+  expect @org/pkg $'v@\xff\n' 1
+  invoke 0 --runner-name npx ' Foo @@'
+  expect foo @ 1
+  invoke 0 --runner-name npx '@Org/Pkg'
+  mapfile -d '' -t fields <"$work/out"
+  [[ ${fields[0]} == @org/pkg && ${fields[2]} == 0 ]] || fail 'bare scoped name'
+  for word in '' 'pkg@' @org @org/ @org/pkg@ @org/@1; do
+    invoke 1 "$word"
+    grep -Eq 'invalid (scoped )?package spec:' "$work/err" || fail 'syntax diagnostic'
+    [[ ! -s $work/out ]] || fail 'malformed spec reached routing'
+  done
+  invoke 103 '@a@b/pkg@2'
+  grep -q 'invalid package name' "$work/err"
   invoke 0 --runner-name uvx $' \tPy_Pkg @1.2.3\xff\n'
   expect Py_Pkg $'1.2.3\xff\n' 1
   invoke 103 --runner-name uvx bad-
@@ -103,14 +117,14 @@ PY
 chmod +x "$work/skew"
 export REAL_CORE="$layout/safe-core" FAULT PHASE
 CORE_EXE=$work/skew
-for PHASE in --install --package --sandbox; do
+for PHASE in --install --spec --sandbox; do
   case $PHASE in
     --install) faults=(2=1 4=1 5=1 6=1 7=1 8=bare 9=other) ;;
-    --package) faults=(1=uv 2=bare 3=other) ;;
+    --spec) faults=(0=--package 1=uv 2=bare 3=other 4=0 4=01 4=1+0 4=2 4=3 4=9999999999) ;;
     --sandbox) faults=(2=npm 3=rw 4=other 5=other 12=other) ;;
   esac
   for FAULT in silent short extra late "${faults[@]}"; do
-    if [[ $PHASE == --package ]]; then invoke 100 A@1.0.0
+    if [[ $PHASE == --spec ]]; then invoke 100 A@1@2
     else invoke 100 install A@1.0.0; fi
     [[ ! -e "$work/image" && ! -s "$work/out" ]] || fail "$PHASE $FAULT"
     grep -q 'dispatcher unusable' "$work/err"

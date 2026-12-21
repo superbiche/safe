@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The installed `safe run` and sandbox installer now share the Go parser for package names and versions. The runner checks the name boundary before routing and preserves the original version bytes.
+
 - Go now applies runner flags in order and selects the first `--` to consume. The installed `safe run` checks the result before startup and passes the remaining arguments through unchanged.
 
 - The installed `safe run` now delegates bare tool names to gate wrappers through Go. It checks the first executable and the tool-specific marker again after logging the decision. An unwritable audit log stops the launch.

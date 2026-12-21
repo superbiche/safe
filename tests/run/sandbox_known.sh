@@ -50,13 +50,10 @@ exercise() (
   # A failed refresh must not announce or launch a container.
   (
     RUNNER_KIND=npm
-    PKG_NAME=end
-    PKG_VERSION=1.0.0
-    PKG_VERSION_USER_SPECIFIED=1
     run_sandbox() { fail 'sandbox started'; }
     ln -s "$work/missing" "$file.lock.test"
     mv -fT "$file.lock.test" "$file.lock"
-    refuse dispatch_run
+    refuse dispatch_run end@1.0.0
     if grep -q 'running .* in Podman' "$work/err"; then fail 'announced Podman'; fi
     rm "$file.lock"
   )

@@ -112,15 +112,12 @@ run_fixture SANDBOXKNOWN '
   source "$SAFE_TEST_RUN" >/dev/null
   ensure_dirs
   RUNNER_KIND=npm
-  PKG_NAME=knownpkg
-  PKG_VERSION=1.0.0
-  PKG_VERSION_USER_SPECIFIED=1
   mark_sandbox_known knownpkg 1.0.0
   # This case stubs the standalone Bash container call. The native post-run audit
   # and bypass of unknown preflight are exercised in sandbox_exec.sh.
   CORE_EXE="$CONFIG_DIR/missing-core"
   run_sandbox() { SANDBOX_AUDIT_EXTRA="sbom_vulns=0"; return 0; }
-  dispatch_run
+  dispatch_run knownpkg@1.0.0
 '
 [[ ! -s "$tmp/audit-calls-SANDBOXKNOWN.log" ]] || fail "a preflight invoked podman before the sandbox"
 [[ ! -s "$tmp/probe-SANDBOXKNOWN.log" ]] || fail "sandbox-known package was re-audited by the host-side preflight"
@@ -132,16 +129,13 @@ run_fixture GO '
   source "$SAFE_TEST_RUN" >/dev/null
   ensure_dirs
   RUNNER_KIND=npm
-  PKG_NAME=hostpkg
-  PKG_VERSION=2.0.0
-  PKG_VERSION_USER_SPECIFIED=1
   tmpfile=$(mktemp)
   jq --arg p hostpkg --arg v 2.0.0 ".packages[\$p] = {version:\$v, reason:\"fixture\"}" "$HOST_ALLOW_FILE" > "$tmpfile"
   mv "$tmpfile" "$HOST_ALLOW_FILE"
   tmpfile=$(mktemp)
   jq --arg p "'"$mockbin"'/npx-real" ".runners.npx_real = \$p" "$CONFIG_FILE" > "$tmpfile"
   mv "$tmpfile" "$CONFIG_FILE"
-  dispatch_run --flag
+  dispatch_run hostpkg@2.0.0 --flag
 '
 [[ ! -s "$tmp/audit-calls-GO.log" ]] || fail "safe audit ran before host-allow"
 jq -e 'select(.package == "hostpkg" and .version == "2.0.0" and .runner == "npx")' "$tmp/audit-data-GO/host-allow-log.jsonl" >/dev/null || fail "host-allow JSONL log missing"
@@ -194,8 +188,7 @@ for placement in first dot empty relative trailing sole-empty absolute after; do
     cmd_status 2>/dev/null | grep -F "] $MGR_REL_RUNNER " || true
     RUNNER_KIND=npm
     printf "%s\n" "{\"packages\":{\"hostpkg\":{\"version\":\"2.0.0\"}}}" > "$HOST_ALLOW_FILE"
-    parse_package hostpkg@2.0.0
-    dispatch_run --flag
+    dispatch_run hostpkg@2.0.0 --flag
   ' 2>&1)" || st=$?
   [[ ! -e "$mgr/project-mise.ran" ]] || fail "manager through a relative entry ($placement): the directory's manager file ran: $(head -c 300 "$mgr/project-mise.ran")"
   [[ ! -e "$mgr/reentered" ]] || fail "manager lookup ($placement): the wrapper named mise was run"
@@ -918,11 +911,8 @@ PREFLIGHT_RAN_LOG="$tmp/pf-nontty-ran.log" \
     source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
     RUNNER_KIND=npm
-    PKG_NAME=freshpkg
-    PKG_VERSION=9.9.9
-    PKG_VERSION_USER_SPECIFIED=1
     shell_sandbox_with_audit_log() { printf ran >> "$PREFLIGHT_RAN_LOG"; return 0; }
-    dispatch_run
+    dispatch_run freshpkg@9.9.9
   ' safe-run >/dev/null 2>&1
 rc=$?
 set -e
@@ -1037,9 +1027,9 @@ PREFLIGHT_RAN_LOG="$tmp/fp2-ran.log" \
     set -- version
     source "$SAFE_TEST_RUN" >/dev/null
     ensure_dirs
-    RUNNER_KIND=npm; PKG_NAME=freshpkg; PKG_VERSION=9.9.9; PKG_VERSION_USER_SPECIFIED=1
+    RUNNER_KIND=npm
     shell_sandbox_with_audit_log() { printf ran >> "$PREFLIGHT_RAN_LOG"; return 0; }
-    dispatch_run
+    dispatch_run freshpkg@9.9.9
   ' safe-run >/dev/null 2>&1
 rc2=$?
 set -e

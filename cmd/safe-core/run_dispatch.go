@@ -12,7 +12,7 @@ func runDispatch(args []string, in io.Reader, out io.Writer) int {
 		switch args[0] {
 		case "--decision", "--confirm":
 			return runDecision(args[0], args[1], in, out)
-		case "--package", "--install", "--sandbox":
+		case "--spec", "--package", "--install", "--sandbox":
 			return runSandboxPlan(args[0], args[1], in, out)
 		}
 	}

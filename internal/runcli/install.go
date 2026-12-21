@@ -32,22 +32,38 @@ func BlockName(word string) string {
 	return ""
 }
 
-// ParsePackage uses the runner grammar, which differs from the project
-// lockfile grammar. Split before trimming, and case-fold ASCII only.
 func ParsePackage(kind, word string) Package {
+	return ParseSpec(kind, word).Package
+}
+
+// Spec keeps the caller's spelling alongside the normalized package.
+// The raw name length locates the version even when the name was trimmed.
+type Spec struct {
+	Package
+	RawName, Version string
+}
+
+// ParseSpec splits before trimming. Only an @ after the scope and
+// package name starts a version. Further @ bytes belong to that version.
+func ParseSpec(kind, word string) Spec {
 	start := 0
 	if strings.HasPrefix(word, "@") {
 		slash := strings.IndexByte(word, '/')
 		if slash < 2 {
-			return Package{Role: "invalid-spec"}
+			return Spec{Package: Package{Role: "invalid-spec"}}
 		}
 		start = slash + 1
 	}
 	part, version, explicit := strings.Cut(word[start:], "@")
 	if part == "" || (explicit && version == "") {
-		return Package{Role: "invalid-spec"}
+		return Spec{Package: Package{Role: "invalid-spec"}}
 	}
-	name := strings.Trim(word[:start+len(part)], " \t\r\n\v\f")
+	raw := word[:start+len(part)]
+	return Spec{Package: packageName(kind, raw, explicit), RawName: raw, Version: version}
+}
+
+func packageName(kind, raw string, explicit bool) Package {
+	name := strings.Trim(raw, " \t\r\n\v\f")
 	if len(name) > 214 {
 		return Package{Role: "invalid-name"}
 	}
@@ -88,9 +104,8 @@ func ParseInstall(words []string) InstallPlan {
 	return p
 }
 
-// InstallOperands keeps the original operands in lockstep with the plan.
-// The dispatch protocol returns names only. Version bytes never pass
-// through a shell command string in the native launcher.
+// InstallOperands returns normalized install arguments in plan order.
+// Keep invalid words intact for diagnostics and version bytes verbatim.
 func InstallOperands(words []string) (InstallPlan, []string) {
 	p := InstallPlan{Strict: true}
 	var operands []string
@@ -109,8 +124,15 @@ func InstallOperands(words []string) (InstallPlan, []string) {
 		case "--proxy":
 			p.Proxy = true
 		default:
+			spec := ParseSpec("npm", word)
+			switch spec.Role {
+			case "bare":
+				word = spec.Name
+			case "explicit":
+				word = spec.Name + "@" + spec.Version
+			}
 			operands = append(operands, word)
-			p.Packages = append(p.Packages, ParsePackage("npm", word))
+			p.Packages = append(p.Packages, spec.Package)
 		}
 	}
 	return p, operands

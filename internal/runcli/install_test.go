@@ -30,6 +30,30 @@ func TestPackageNames(t *testing.T) {
 	}
 }
 
+func TestSpec(t *testing.T) {
+	for _, c := range []struct{ kind, word, role, name, raw, version string }{
+		{"npm", "@S/P@1.2.3", "explicit", "@s/p", "@S/P", "1.2.3"},
+		{"bun", "@S/P \t@v@\xff\n", "explicit", "@s/p", "@S/P \t", "v@\xff\n"},
+		{"npm", "@S/P", "bare", "@s/p", "@S/P", ""},
+		{"uv", " Py_App @1!2.0", "explicit", "Py_App", " Py_App ", "1!2.0"},
+		{"pipx", "P@@", "explicit", "P", "P", "@"},
+		{"uv", "bad-@2", "invalid-name", "", "bad-", "2"},
+		{"npm", "@a@b/p@2", "invalid-name", "", "@a@b/p", "2"},
+		{"npm", "@s/p@", "invalid-spec", "", "", ""},
+		{"npm", "@s/@2", "invalid-spec", "", "", ""},
+		{"npm", "p@", "invalid-spec", "", "", ""},
+	} {
+		got := ParseSpec(c.kind, c.word)
+		if got != (Spec{Package{c.role, c.name}, c.raw, c.version}) {
+			t.Errorf("%s %q: %#v", c.kind, c.word, got)
+		}
+	}
+	_, args := InstallOperands([]string{"-w", " A @1.2.3", "@S/P@v@\xff\n", "Foo", "bad name@1", "B@"})
+	if !reflect.DeepEqual(args, []string{"a@1.2.3", "@s/p@v@\xff\n", "foo", "bad name@1", "B@"}) {
+		t.Errorf("install operands: %q", args)
+	}
+}
+
 func TestInstallFlags(t *testing.T) {
 	for _, c := range []struct {
 		args []string

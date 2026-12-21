@@ -120,12 +120,16 @@ existing parsing point, preserving the order of terminal checks and
 diagnostics. The reply contains option roles only. Bash verifies each
 role against the original arguments and binds the caller's own values.
 
-Older runners can still request the `run-dispatch --install` switch and
-operand plan. Ordinary package execution uses `--package` after delegation
-and path checks. The `--decision` reply binds the runner, normalized name,
+Older runners can still request `run-dispatch --install` and `--package`.
+After delegation and path checks the installed runner sends the original
+package word to `--spec`. Go splits it with the same parser used for sandbox
+installs. It returns the role, normalized name and raw name length in bytes.
+Bash checks the boundary, role and name against the original word and keeps
+the caller's exact version bytes. The standalone shell retains its parser.
+The `--decision` reply binds the runner, normalized name,
 version, explicit-version flag and no-install flag to the selected tier.
 For local execution Bash independently locates the nearest binary. For
-host execution it resolves the configured runner or asks mise. Both paths
+host execution Go resolves the configured runner or asks mise. Both paths
 require a matching fresh `--confirm` reply before starting the program.
 The `--sandbox` plan remains available to older runners.
 The installed runner uses the same Go image and argument builder for
