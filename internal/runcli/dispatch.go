@@ -16,7 +16,7 @@ var Help string
 type Plan struct {
 	Kind, Startup, Action string
 	Prefix, Flags         int
-	Operation             string
+	Operation, Target     string
 	Audit                 AuditOptions
 	Runner                RunnerOptions
 }
@@ -92,7 +92,29 @@ func (p Plan) route(name string, args []string) Plan {
 		}
 	}
 	p.Action, p.Flags = p.runner(args)
+	if p.Action == "package" {
+		p.Target = runnerTarget(args[p.Flags], p.Runner.NoInstall)
+	}
 	return p
+}
+
+// GateTools is kept in sync with the installer and both shells by drift.sh.
+const GateTools = "npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise"
+
+func GatedTool(name string) bool {
+	return slices.Contains(strings.Fields(GateTools), name)
+}
+
+// Classify the original word before splitting or normalizing a package spec.
+// The package parser owns scoped names, including malformed ones.
+func runnerTarget(word string, noInstall bool) string {
+	if !strings.HasPrefix(word, "@") && (word == "." || word == ".." || strings.Contains(word, "/")) {
+		return "path"
+	}
+	if !noInstall && GatedTool(word) {
+		return "gate"
+	}
+	return "package"
 }
 
 // These handlers own initialization after their own read-only or terminal checks.

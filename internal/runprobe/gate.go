@@ -2,23 +2,17 @@ package runprobe
 
 import (
 	"os"
-	"slices"
 	"strings"
 	"syscall"
+
+	"github.com/superbiche/safe/internal/runcli"
 )
-
-// Kept in sync with the installer and both shell entry points by drift.sh.
-const gateTools = "npm pnpm pnpx yarn bun pip pip3 uv cargo go composer mise"
-
-func GatedTool(name string) bool {
-	return slices.Contains(strings.Fields(gateTools), name)
-}
 
 // GateTarget returns the original PATH spelling for exec and the audit
 // decision. Unlike manager lookup, never skip an executable to find a
 // wrapper farther down PATH. In particular a mise shim is not an npm gate.
 func GateTarget(tool, path, self string) (string, string) {
-	if !GatedTool(tool) || path == "" {
+	if !runcli.GatedTool(tool) || path == "" {
 		return "", "GATE_TARGET_NOT_BOUND"
 	}
 	runner, _ := os.Stat(self)

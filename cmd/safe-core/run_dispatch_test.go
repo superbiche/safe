@@ -36,6 +36,7 @@ func TestRunDispatchInvocation(t *testing.T) {
 		"--proxy", "--force", "--py312", "pkg", "", "private-marker", "--", "--yes", "end", ""}, "\x00")
 	header := []string{"bun", "skip", "3", "package", "8"}
 	for mode, body := range map[string][]string{
+		"--target":     {"runner/2", "0", "1", "1", "1", "0", "1", "1", "1", "", "312", "3", "package"},
 		"--invocation": {"runner/1", "0", "1", "1", "1", "0", "1", "1", "1", "", "312", "3"},
 		"--trust":      {""},
 	} {

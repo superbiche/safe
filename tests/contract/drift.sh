@@ -353,7 +353,7 @@ case_gated_tool_lists_stay_in_sync() {
   installed="$(sed -n 's/^GATE_TOOLS=(\(.*\))$/\1/p' "$ROOT/install.sh")"
   dispatcher="$(sed -n 's/^SAFE_GATE_TOOL_LIST=(\(.*\))$/\1/p' "$ROOT/bin/safe")"
   runner="$(sed -n 's/^SAFE_RUN_GATED_TOOLS=(\(.*\))$/\1/p' "$ROOT/bin/safe-run")"
-  native="$(sed -n 's/^const gateTools = "\(.*\)"$/\1/p' "$ROOT/internal/runprobe/gate.go")"
+  native="$(sed -n 's/^const GateTools = "\(.*\)"$/\1/p' "$ROOT/internal/runcli/dispatch.go")"
   if [[ -n "$installed" && "$installed" == "$dispatcher" && "$installed" == "$runner" && "$installed" == "$native" ]]; then
     pass "$FUNCNAME"
   else

@@ -23,7 +23,7 @@ printf '%s\n' '{"sandbox":{"pids_limit":64,"memory":"512M","cpus":"0.5","ulimit_
 printf '%s\n' '{"engines":{"node":"^22.0.0"}}' >package.json
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 audit_log() { :; }
-delegate_gated_tool_if_applicable() { :; }
+delegate_gated_tool() { exit 99; }
 podman_available() { return 0; }
 ensure_image() { echo "$1" >"$work/image"; }
 safe_podman() { printf '%s\0' "$@"; return "${podman_rc:-0}"; }

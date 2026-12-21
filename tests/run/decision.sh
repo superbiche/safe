@@ -71,6 +71,16 @@ STUB
   grep -Fq 'sandbox flags do not apply' err
   invoke 100 --no-install npm
   grep -Fq 'no-install requested' err
+  cp node_modules/.bin/fixture node_modules/.bin/npm
+  invoke 17 --no-install npm -- '' --network
+  printf '\0--network\0caller' >want
+  cmp want out
+  rm node_modules/.bin/npm
+  invoke 17 -- npm --no-install --
+  printf '%s\0' "$manager/npm" caller --no-install -- >want
+  cmp want out
+  invoke 100 ./npm
+  grep -Fq 'command paths are unsupported' err
   invoke 102 npm@1.2.3
   ln -s npm "$manager/pnpm"
   invoke 100 pnpm

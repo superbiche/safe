@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/superbiche/safe/internal/roots"
+	"github.com/superbiche/safe/internal/runcli"
 	"github.com/superbiche/safe/internal/runconfig"
 	"github.com/superbiche/safe/internal/runhistory"
 	"github.com/superbiche/safe/internal/runprobe"
@@ -33,7 +34,7 @@ func launchWithEnvironment(args []string, in io.Reader, out, stderr io.Writer, r
 	}
 	var p packageRequest
 	if args[0] == "gate" {
-		if !runprobe.GatedTool(args[1]) || (args[3] != "0" && args[3] != "1") {
+		if !runcli.GatedTool(args[1]) || (args[3] != "0" && args[3] != "1") {
 			return 2
 		}
 	} else {

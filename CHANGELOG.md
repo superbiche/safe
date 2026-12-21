@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Go now distinguishes command paths, bare gate tools and package requests in `safe run`. The installed shell checks this choice before initializing stores. Update `safe-run` and `safe-core` together with `install.sh`.
+
 - The installed `safe run` and sandbox installer now share the Go parser for package names and versions. The runner checks the name boundary before routing and preserves the original version bytes.
 
 - Go now applies runner flags in order and selects the first `--` to consume. The installed `safe run` checks the result before startup and passes the remaining arguments through unchanged.
