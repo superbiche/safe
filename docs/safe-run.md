@@ -110,6 +110,15 @@ Syntax errors exit 1 without an audit entry. If the Go helper cannot
 confirm a diagnostic, the runner exits 100 without repeating it. Run
 `install.sh` to update the shell and core together.
 
+When the installed shell refuses a trust edit or signed export because
+there is no operator terminal, Go prints the operator command and confirms
+exit 102. The shell sends only the leading package, registry id, origin or
+signer fingerprint over a private pipe. Signing sends no destination.
+The reporter never opens a store or prompts. If confirmation is missing
+or inconsistent, the shell stops with exit 100 without retrying. Update
+both components with `install.sh`. The standalone shell keeps its own
+messages. The writers still check the operator terminal independently.
+
 ### Log and configuration writes
 
 The runner appends decisions to `run/audit.log` and host executions to

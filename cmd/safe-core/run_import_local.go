@@ -46,9 +46,7 @@ func nativeHostImport(r roots.Roots, path string, dryRun, noInit bool, stdin io.
 		return 1
 	}
 	if !dryRun && !operatorTerminal(stdin, os.Getenv) {
-		fmt.Fprintln(stderr, runError+"BLOCKED: host-allow import requires an interactive operator terminal")
-		fmt.Fprintln(stderr, runError+"  ask the operator to run: safe run host-allow import "+importPath(path))
-		fmt.Fprintln(stderr, runError+"  agent contract: safe explain")
+		writeOperatorRefusal(stderr, "host-allow import", importPath(path))
 		return 102
 	}
 	if !dryRun && !noInit && runconfig.Init(r.Config+"/run", r.Data+"/run") != nil {

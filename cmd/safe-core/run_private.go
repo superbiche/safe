@@ -61,13 +61,7 @@ func privateEdit(verb string) bool {
 
 func changePrivate(r roots.Roots, verb string, args []string, init bool, stdin io.Reader, stderr io.Writer) int {
 	if !operatorTerminal(stdin, os.Getenv) {
-		action := verb + " " + args[0]
-		if verb == "add" {
-			action += " ..."
-		}
-		fmt.Fprintln(stderr, runError+"BLOCKED: private-registry "+action+" requires an interactive operator terminal")
-		fmt.Fprintln(stderr, runError+"  ask the operator to run: safe run private-registry "+action)
-		fmt.Fprintln(stderr, runError+"  agent contract: safe explain")
+		writeOperatorRefusal(stderr, privateCommand(verb, args[0]), "")
 		return 102
 	}
 	return editPrivate(r, verb, args, init, stderr)

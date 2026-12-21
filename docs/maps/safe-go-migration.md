@@ -24,6 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- The installed shell checks the operator terminal before asking Go to report a denied host, script, signer or private registry change or signed export. A `run-refusal/1` receipt binds the runner kind, fixed action and status 102. Only the diagnostic pipe carries the leading operand. The reporter shares the native writers’ message formatter and cannot call a writer. Standalone Bash keeps its own diagnostics.
+
 - Go reports missing trust operands, unknown subcommands and invalid trust options through `run-refuse`. The shell checks the plan first and sends the original words for the failing stage over the private pipe. The reporter checks the command family or option key again. Dispatch plans and receipts omit operand values. Operator checks stay ahead of protected options. The standalone shell retains its own messages.
 
 - Go reports invalid `block`, `audit` and `link` syntax through `run-refuse`. The dispatch reply still carries only `invalid`. After startup, the installed shell sends the original command words over a private pipe. Go checks the verb and syntax again without opening stores and confirms the diagnostic with `run-refusal/1`. The standalone shell keeps its own messages.

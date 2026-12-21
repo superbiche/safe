@@ -22,9 +22,7 @@ func nativeSigner(r roots.Roots, action, fingerprint string, stdin io.Reader, st
 	}
 	fp := strings.ToUpper(fingerprint)
 	if !operatorTerminal(stdin, os.Getenv) {
-		fmt.Fprintf(stderr, runError+"BLOCKED: host-allow follow-signer %s requires an interactive operator terminal\n", action)
-		fmt.Fprintf(stderr, runError+"  ask the operator to run: safe run host-allow follow-signer %s %s\n", action, fp)
-		fmt.Fprintln(stderr, runError+"  agent contract: safe explain")
+		writeOperatorRefusal(stderr, "host-allow follow-signer "+action, fp)
 		return 102
 	}
 	return editSigner(r, action, fp, stderr)
