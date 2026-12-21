@@ -74,18 +74,38 @@ cmp "$work/built.warn" "$work/standalone.warn"
 layout=$(safe_test_layout "$ROOT" "$work/fault" --roots-under "$work/fault-roots")
 set -- --no-init --version
 source "$layout/safe-run" >/dev/null
-export REAL_CORE="$CORE_EXE" FAULT
+safe_test_set_roots "$layout" "config=$work/moved"
+if (ensure_dirs) 2>/dev/null; then fail 'accepted changed record before startup'; fi
+[[ ! -e $CONFIG_DIR && ! -e $DATA_DIR && ! -e $work/moved/run ]] || fail 'wrote after record change'
+safe_test_set_roots "$layout" "config=${CONFIG_DIR%/run}"
+export REAL_CORE="$CORE_EXE" FAULT CALLS="$work/calls"
 CORE_EXE=$work/skew
 cat >"$CORE_EXE" <<'PY'
 #!/usr/bin/env python3
 import os,subprocess,sys
 fault=os.environ['FAULT']
-if fault=='unseeded':
-    sys.stdout.buffer.write(b'init\0ready\0end\0')
-    sys.exit(0)
+step=sys.argv[2]
+if step in ('start','verify'):
+    with open(os.environ['CALLS'],'a') as log:
+        print(step,file=log)
+    if step=='start' and fault=='unseeded':
+        sys.stdout.buffer.write(b'\0'.join([b'start',b'ready',*map(os.fsencode,sys.argv[3:]),b'end',b'']))
+        sys.exit(0)
+    if step=='start' and fault.startswith('verify-'):
+        os.execv(os.environ['REAL_CORE'],[os.environ['REAL_CORE'],*sys.argv[1:]])
+    fault=fault.removeprefix('verify-')
 if fault=='silent': sys.exit(0)
 data=subprocess.check_output([os.environ['REAL_CORE'],*sys.argv[1:]])
+if step=='start':
+    if fault=='removed':
+        os.unlink(os.path.join(sys.argv[3],'blocked.json'))
+    if fault=='moved':
+        record=os.path.join(os.path.dirname(os.environ['REAL_CORE']),'safe-roots')
+        os.rename(record,record+'.saved')
 fields=data.split(b'\0')
+if fault=='config': fields[2]=b'wrong'
+if fault=='step': fields[0]=b'verify' if step=='start' else b'start'
+if fault=='ready': fields[1]=b'other'
 if fault=='late':
     sys.stdout.buffer.write(data)
     sys.exit(3)
@@ -96,8 +116,24 @@ if fault=='changed': fields[-3]=b'other'
 sys.stdout.buffer.write(b'\0'.join(fields))
 PY
 chmod +x "$CORE_EXE"
-FAULT=unseeded
-if (ensure_dirs) 2>/dev/null; then fail 'accepted empty layout'; fi
+for FAULT in unseeded removed; do
+  : >"$CALLS"
+  if (ensure_dirs) 2>/dev/null; then fail "accepted $FAULT layout"; fi
+  [[ $(<"$CALLS") == $'start\nverify' && ! -e $BLOCKED_FILE ]] || fail "$FAULT replay"
+done
+FAULT=moved
+: >"$CALLS"
+if (ensure_dirs) 2>/dev/null; then fail 'accepted missing record after writer exit'; fi
+[[ $(<"$CALLS") == $'start\nverify' && -f $BLOCKED_FILE ]] || fail 'lost record replay'
+mv "$layout/safe-roots.saved" "$layout/safe-roots"
+for FAULT in {,verify-}{silent,short,extra,late,header,changed,config,step,ready}; do
+  : >"$CALLS"
+  if (ensure_dirs) 2>/dev/null; then fail "$FAULT startup"; fi
+  expected=start
+  if [[ $FAULT == verify-* ]]; then expected+=$'\nverify'; fi
+  [[ $(<"$CALLS") == "$expected" ]] || fail "$FAULT call order"
+done
+echo 'ok - missing stores and invalid startup receipts stop without replay'
 for FAULT in silent short extra late header changed; do
   if (ensure_dirs) 2>/dev/null; then fail "$FAULT init"; fi
   if read_run_setting unused npx; then fail "$FAULT runner"; fi

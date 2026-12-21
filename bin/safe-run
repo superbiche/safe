@@ -644,15 +644,20 @@ run_config_unusable() {
 # Commands behind an operator check still call this only after that
 # check. Read-only and --no-init paths must never seed a trust store.
 ensure_dirs() {
-  local file
+  local step file
   local -a receipt=()
   if [[ -x "$CORE_EXE" ]]; then
-    read_run_config receipt init "$CONFIG_DIR" "$DATA_DIR" &&
-      [[ ${#receipt[@]} == 4 && ${receipt[1]} == ready ]] ||
-      die "cannot initialize runner stores; check $CONFIG_DIR and $DATA_DIR and the installed safe-core"
-  else
-    standalone_run_stores || die "cannot initialize runner stores; check $CONFIG_DIR and $DATA_DIR"
+    # Finish the writer before the independent, read-only check. Never
+    # repeat a write or fall back to Bash after losing either receipt.
+    for step in start verify; do
+      read_run_config receipt "$step" "$CONFIG_DIR" "$DATA_DIR" &&
+        [[ ${#receipt[@]} == 6 && ${receipt[1]} == ready &&
+           ${receipt[2]} == "$CONFIG_DIR" && ${receipt[3]} == "$DATA_DIR" ]] ||
+        die "cannot initialize runner stores; check $CONFIG_DIR and $DATA_DIR and the installed safe-core"
+    done
+    return 0
   fi
+  standalone_run_stores || die "cannot initialize runner stores; check $CONFIG_DIR and $DATA_DIR"
   for file in "$CONFIG_FILE" "$HOST_ALLOW_FILE" "$SCRIPTS_ALLOW_FILE" "$SANDBOX_KNOWN_FILE" "$INSTALL_KNOWN_FILE" "$BLOCKED_FILE" "$AUDIT_LOG"; do
     [[ -f "$file" ]] || die "cannot initialize runner stores; check $file"
   done

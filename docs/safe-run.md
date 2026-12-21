@@ -112,6 +112,13 @@ files use 0600. A symlink to a regular file is preserved. A dangling
 symlink, directory or FIFO at a file location stops initialization.
 Fix the affected path and retry. Existing contents and modes stay intact.
 
+The installed runner checks the configuration and data directories against
+`safe-roots` before writing. After the writer exits, a separate Go process
+checks those directories again and verifies all seven files without opening
+or recreating them. A changed path, missing file or unconfirmed step stops
+the command with exit 1. Check the recorded directories and update both
+`safe-run` and `safe-core` with `install.sh` if their versions differ.
+
 The installed runner reads a single UTF-8 JSON object with unique keys
 from the run configuration. A missing file on a read-only path uses
 defaults. An unreadable or malformed file stops a dependent operation

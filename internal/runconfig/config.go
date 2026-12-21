@@ -23,6 +23,22 @@ import (
 //go:embed default.json
 var defaults string
 
+type initialFile struct{ path, contents string }
+
+// Keep the creation order and the final readiness check on the same list.
+func initialFiles(config, data string) []initialFile {
+	const empty = "{\"packages\":{}}\n"
+	return []initialFile{
+		{config + "/host-allow.json", empty},
+		{config + "/scripts-allow.json", empty},
+		{config + "/sandbox-known.json", empty},
+		{config + "/install-known.json", empty},
+		{config + "/blocked.json", empty},
+		{config + "/config.json", defaults},
+		{data + "/audit.log", ""},
+	}
+}
+
 // Init creates only missing state, never replacing a concurrent writer.
 func Init(config, data string) error {
 	if !filepath.IsAbs(config) || !filepath.IsAbs(data) {
@@ -33,15 +49,30 @@ func Init(config, data string) error {
 			return err
 		}
 	}
-	for _, name := range []string{"host-allow", "scripts-allow", "sandbox-known", "install-known", "blocked"} {
-		if err := jsonfile.Seed(config+"/"+name+".json", "{\"packages\":{}}\n"); err != nil {
+	for _, file := range initialFiles(config, data) {
+		if err := jsonfile.Seed(file.path, file.contents); err != nil {
 			return err
 		}
 	}
-	if err := jsonfile.Seed(config+"/config.json", defaults); err != nil {
-		return err
+	return Verify(config, data)
+}
+
+// Verify follows operator links like Seed. Stat never opens a FIFO and
+// this pass must not recreate anything removed during initialization.
+func Verify(config, data string) error {
+	if !filepath.IsAbs(config) || !filepath.IsAbs(data) {
+		return os.ErrInvalid
 	}
-	return jsonfile.Seed(data+"/audit.log", "")
+	for _, file := range initialFiles(config, data) {
+		info, err := os.Stat(file.path)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return os.ErrInvalid
+		}
+	}
+	return nil
 }
 
 type Config map[string]any

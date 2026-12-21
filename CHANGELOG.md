@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Go now checks the recorded runner directories before initialization and verifies all seven files again after the writer exits. A changed path or lost confirmation stops startup without retrying. Update `safe-run` and `safe-core` together with `install.sh`.
+
 - Go now prints the runner version and help, including help for a missing package. `safe-core run --version` reports the same runner version as `safe run status`. An unconfirmed response exits 100 without repeating output. Update `safe-run` and `safe-core` together with `install.sh`.
 
 - Go now validates and displays runner status, lists and host reviews. Duplicate keys in private registry reports and malformed review JSON are refused. An unconfirmed report exits 100 without retrying. Update `safe-run` and `safe-core` together with `install.sh`.
