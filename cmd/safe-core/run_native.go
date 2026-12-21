@@ -198,7 +198,7 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 		}
 		rc := changePrivate(r, plan.Operation, args[plan.Prefix+2:], plan.Startup != "skip", stdin, stderr)
 		if rc == 0 && plan.Operation != "forget-origin" {
-			refreshPrivateExport(r, stderr, func() int { return nativePrivateExport(r, "", true, stdin, out, stderr) })
+			refreshAfterEdit(r, plan.Action, stdin, stderr)
 		}
 		return rc
 	}
@@ -228,12 +228,7 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 			export, rc = revokeHost(r, args[plan.Prefix+2], interactive, stderr)
 		}
 		if export {
-			refreshHostExport(r, interactive && operatorTerminal(stdin, os.Getenv), stderr, func() error {
-				if nativeHostSign(r, "", stdin, stderr) != 0 {
-					return os.ErrInvalid
-				}
-				return nil
-			})
+			refreshAfterEdit(r, plan.Action, stdin, stderr)
 		}
 		return rc
 	}

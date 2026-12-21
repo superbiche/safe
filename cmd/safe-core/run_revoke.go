@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/superbiche/safe/internal/jsonfile"
 	"github.com/superbiche/safe/internal/roots"
-	"github.com/superbiche/safe/internal/runconfig"
 	"github.com/superbiche/safe/internal/runhistory"
 	"github.com/superbiche/safe/internal/runstore"
 )
@@ -78,36 +76,5 @@ func reportRevocation(r roots.Roots, key string, count int, interactive bool, st
 		fmt.Fprintln(stderr, runInfo+"digest: could not drop "+key+"; the digest is stale until: safe run host-allow review --digest")
 	} else if dropped {
 		fmt.Fprintln(stderr, runInfo+"digest: dropped "+key+" and recomputed counts")
-	}
-}
-
-// Only a signing origin with an operator terminal refreshes the export.
-func refreshHostExport(r roots.Roots, operator bool, stderr io.Writer, sign func() error) {
-	file := r.Config + "/run/config.json"
-	cfg, err := runconfig.Read(file)
-	enabled, settingErr := cfg.Setting("auto-export")
-	if err != nil || settingErr != nil {
-		fmt.Fprintln(stderr, runWarning+"could not read follow.auto_export; check "+file+" and refresh the signed export manually")
-		return
-	}
-	if enabled != "true" {
-		return
-	}
-	short, err := shortHost()
-	if err != nil || short == "" || strings.Contains(short, "/") {
-		return
-	}
-	dest := r.Home + "/Sync/state/safe/host-allow." + short + ".json"
-	if info, err := os.Stat(dest); err != nil || !info.Mode().IsRegular() {
-		return
-	}
-	const recovery = "; followers keep the previous grants until you run: safe run host-allow export --sign"
-	if !operator {
-		fmt.Fprintln(stderr, runWarning+"host-allow changed, but the signed export "+dest+" was not refreshed (no operator terminal)"+recovery)
-		return
-	}
-	fmt.Fprintln(stderr, runInfo+"republishing the signed export for followers")
-	if sign() != nil {
-		fmt.Fprintln(stderr, runWarning+"host-allow changed, but the signed export was not refreshed"+recovery)
 	}
 }

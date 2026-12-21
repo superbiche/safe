@@ -57,6 +57,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "run-transfer" {
 		return runTransfer(args[1:], stdin, stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "run-refresh" {
+		return runRefresh(args[1:], stdin, stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "run-change" {
 		return runChange(args[1:], stdin, stdout, stderr)
 	}

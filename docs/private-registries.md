@@ -364,7 +364,10 @@ the `~/Sync/state/safe/` directory, the same `follow.signing_key`, the same
 - **Publishing.** An origin, meaning a host that already publishes a signed
   export, republishes `private-registries.<host>.json` (schema
   `safe-private-registries-export/2`) and its `.asc` signature with every
-  terminal change (`follow.auto_export`). The statement carries the host's
+  confirmed local add or removal (`follow.auto_export`). Go checks for
+  either kind of existing export for this host. A lost refresh reply
+  leaves the edit in place. Check the statement, signature and audit log
+  before retrying. The statement carries the host's
   **own** registries and nothing followed from elsewhere. It never carries a
   credential. Publication shares the host export directory lock. Both
   destinations must be absent or regular files. Each rename is atomic,

@@ -138,7 +138,7 @@ func TestPrivateRefresh(t *testing.T) {
 	var diag bytes.Buffer
 	calls := 0
 	sign := func() int { calls++; return 1 }
-	refreshPrivateExport(r, &diag, sign)
+	refreshExport(r, "private-registry", true, &diag, sign)
 	if calls != 0 {
 		t.Fatal("unsolicited signing")
 	}
@@ -147,7 +147,7 @@ func TestPrivateRefresh(t *testing.T) {
 		if err := os.WriteFile(dir+kind+"."+host+".json", nil, 0600); err != nil {
 			t.Fatal(err)
 		}
-		refreshPrivateExport(r, &diag, sign)
+		refreshExport(r, "private-registry", true, &diag, sign)
 		if calls != i+1 || !strings.Contains(diag.String(), "inspect the statement") {
 			t.Fatal(calls, diag.String())
 		}
@@ -158,7 +158,7 @@ func TestPrivateRefresh(t *testing.T) {
 	if err := os.WriteFile(privateStores(r).Config, []byte(`{"follow":{"auto_export":false}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	refreshPrivateExport(r, &diag, sign)
+	refreshExport(r, "private-registry", true, &diag, sign)
 	if calls != 2 {
 		t.Fatal("disabled signing")
 	}

@@ -3003,6 +3003,24 @@ cmd_host_allow_export() {
   fi
 }
 
+# Only after the writer's receipt. If confirmation is lost, the signature
+# might already be published. Never retry or fail the committed local edit.
+refresh_signed_export() {
+  local family=$1
+  local -a reply=()
+  mapfile -d '' -t reply < <(
+    local rc=0
+    "$CORE_EXE" run-refresh "$family" || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  if [[ ${#reply[@]} == 5 && ${reply[0]} == run-refresh/1 && ${reply[1]} == "$family" &&
+        ${reply[2]} == handled && ${reply[3]} == end && ${reply[4]} == rc=0 ]]; then
+    return 0
+  fi
+  warn "$family changed locally; automatic refresh unconfirmed; inspect the statement, signature and audit log, then rerun install.sh before retrying: safe run $family export --sign"
+  return 0
+}
+
 # A trust change on an origin republishes its signed export in the same
 # gesture (operator ruling 2026-10-05): grant, export and the followers'
 # follow are one flow, so the operator no longer runs `export --sign` by hand.
@@ -3011,6 +3029,7 @@ cmd_host_allow_export() {
 # already succeeded: a failed or declined signature warns with the recovery
 # command and never fails the grant.
 host_allow_auto_export() {
+  # Only a coreless revocation can reach the emergency shell publisher.
   local host dest
   auto_export_enabled || return 0
   host=$(hostname -s 2>/dev/null) || return 0
@@ -4506,23 +4525,6 @@ private_core_path() {
   printf '%s' "$bin"
 }
 
-# A host is an origin when it already publishes a signed export.
-private_registry_auto_export() {
-  local host dir="$SAFE_ROOT_HOME/Sync/state/safe"
-  auto_export_enabled || return 0
-  host=$(hostname -s 2>/dev/null) || return 0
-  [[ -f "$dir/host-allow.$host.json" || -f "$dir/private-registries.$host.json" ]] || return 0
-  if ! safe_gate_operator_terminal; then
-    warn "private-registry trust changed, but the signed statement was not refreshed (no operator terminal); followers keep the previous one until you run: safe run private-registry export --sign"
-    return 0
-  fi
-  info "republishing the signed private-registry statement for followers"
-  if ! ( cmd_private_registry_export --sign ); then
-    warn "private-registry trust changed; inspect the statement, signature and audit log before retrying: safe run private-registry export --sign"
-  fi
-  return 0
-}
-
 cmd_private_registry_change() {
   local verb=$1 id=$2 startup=init
   shift 2
@@ -4539,7 +4541,7 @@ cmd_private_registry_change() {
   fi
   [[ $SAFE_RUN_NO_INIT != 1 ]] || startup=skip
   run_grant_change private-registry "$verb" "$startup" "$id" "$@" || return $?
-  if [[ $verb != forget-origin ]]; then private_registry_auto_export; fi
+  if [[ $verb != forget-origin ]]; then refresh_signed_export private-registry; fi
 }
 
 cmd_private_registry_list() {
@@ -4640,7 +4642,7 @@ cmd_host_allow_add() {
   # Forward the original words. The writer rechecks the terminal and
   # independently binds its options before consulting either public service.
   run_grant_change host-allow add "$spec" "$@" || return $?
-  host_allow_auto_export
+  refresh_signed_export host-allow
 }
 
 cmd_host_allow_remove() {
@@ -4655,8 +4657,10 @@ cmd_host_allow_remove() {
     # A checkout without a core can still revoke trust. Never replay a
     # failed or unconfirmed native write through this emergency path.
     edit_host_store remove "$pkg" || return $?
+    host_allow_auto_export
+    return
   fi
-  host_allow_auto_export
+  refresh_signed_export host-allow
 }
 
 # Rebuild the edit from the original operands. The standalone checkout uses
@@ -4769,7 +4773,7 @@ cmd_host_allow_update() {
   # the reviewed row with the locked snapshot before publication.
   bind_trust_options host-allow:update "$@"
   run_grant_change host-allow update "$spec" || return $?
-  host_allow_auto_export
+  refresh_signed_export host-allow
 }
 
 cmd_host_allow_list() { run_native_report host-allow; }

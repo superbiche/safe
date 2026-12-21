@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"io"
 	"os"
 	"strings"
 	"testing"
@@ -97,9 +96,9 @@ func TestRefreshHostExport(t *testing.T) {
 	useRoots(t, t.TempDir())
 	r, _ := loadRoots()
 	calls := 0
-	sign := func() error { calls++; return io.ErrUnexpectedEOF }
+	sign := func() int { calls++; return 1 }
 	var diag bytes.Buffer
-	refreshHostExport(r, true, &diag, sign)
+	refreshExport(r, "host-allow", true, &diag, sign)
 	if diag.Len() != 0 || calls != 0 {
 		t.Fatal("new origin")
 	}
@@ -115,12 +114,12 @@ func TestRefreshHostExport(t *testing.T) {
 	if err := os.WriteFile(dir+"/host-allow."+short+".json", []byte("existing"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	refreshHostExport(r, false, &diag, sign)
+	refreshExport(r, "host-allow", false, &diag, sign)
 	if calls != 0 || !strings.Contains(diag.String(), "no operator terminal") {
 		t.Fatal(diag.String())
 	}
 	diag.Reset()
-	refreshHostExport(r, true, &diag, sign)
+	refreshExport(r, "host-allow", true, &diag, sign)
 	if calls != 1 || !strings.Contains(diag.String(), "host-allow export --sign") {
 		t.Fatal(diag.String())
 	}
@@ -135,7 +134,7 @@ func TestRefreshHostExport(t *testing.T) {
 		if err := os.WriteFile(r.Config+"/run/config.json", []byte(test.cfg), 0600); err != nil {
 			t.Fatal(err)
 		}
-		refreshHostExport(r, true, &diag, sign)
+		refreshExport(r, "host-allow", true, &diag, sign)
 		if calls != 1 || (diag.Len() > 0) != test.warn {
 			t.Fatal(test, diag.String())
 		}

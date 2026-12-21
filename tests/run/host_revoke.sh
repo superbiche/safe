@@ -110,3 +110,46 @@ for fault in silent short wrong verb terminal extra late; do
   cmp "$ledger" "$work/saved"
 done
 echo 'ok - unconfirmed revocations never retry or trigger automatic export'
+
+# A confirmed change must stand even if the second receipt is lost. Count
+# both invocations and audit rows so a replay cannot hide behind an exit 0.
+cat >"$core" <<'STUB'
+#!/usr/bin/bash
+set -eu
+case $1 in
+  run-change) echo change >>"$0.calls"; exec "$0.real" "$@" ;;
+  run-refresh) echo refresh >>"$0.calls" ;;
+  *) exec "$0.real" "$@" ;;
+esac
+[[ $# == 2 && $2 == host-allow ]]
+frame=(run-refresh/1 host-allow handled)
+case $(<"$0.fault") in
+  silent) exit 0 ;;
+  short) printf '%s\0' run-refresh/1; exit 0 ;;
+  wrong) frame[1]=private-registry ;;
+  header) frame[0]=run-change/1 ;;
+  status) frame[2]=unknown ;;
+  extra) frame+=(extra) ;;
+  late) "$0.real" "$@"; exit 1 ;;
+  good) exec "$0.real" "$@" ;;
+esac
+printf '%s\0' "${frame[@]}" end
+STUB
+for fault in silent short wrong header status extra late good; do
+  cp "$work/peer" "$file"
+  : >"$core.calls"
+  echo "$fault" >"$core.fault"
+  lines=$(wc -l <"$log")
+  check 0 "$shell" --no-init host-allow remove peer
+  [[ $(<"$core.calls") == $'change\nrefresh' && $(cat "$dest") == previous ]]
+  (( $(wc -l <"$log") == lines+1 ))
+  jq -e '.packages=={}' "$file" >/dev/null
+  if [[ $fault == good ]];then
+    grep -q 'no operator terminal' "$work/err"
+    if grep -Fq 'unconfirmed' "$work/err";then fail 'rejected a valid receipt';fi
+  else
+    grep -Fq 'automatic refresh unconfirmed' "$work/err"
+    grep -Fq 'safe run host-allow export --sign' "$work/err"
+  fi
+done
+echo 'ok - lost refresh confirmation preserves the edit and never repeats either operation'

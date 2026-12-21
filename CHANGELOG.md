@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Go now checks automatic signing after confirmed host and private registry edits. Host refresh accepts captured stdout at an operator terminal. A missing refresh confirmation warns without repeating the edit or signature. Update `safe-run` and `safe-core` together with `install.sh`.
+
 - Go now reports when `safe run` ignores `--proxy` or skips a host pin for Bun, uv or pipx. A missing notice confirmation stops the command without repeating an audit write.
 
 - Go now reports runner refusals and writes their audit entries. A failed audit append is visible even for an unreadable blocklist. The refusal stands, and a missing confirmation stops the runner without a second write.

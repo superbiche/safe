@@ -20,6 +20,7 @@ exercise() (
   if [[ $mode == standalone ]]; then CORE_EXE="$layout/no-core"; fi
   date() { if [[ $1 == -I ]]; then echo 2026-03-01; else command date "$@"; fi; }
   host_allow_auto_export() { echo export >>"$work/events"; }
+  refresh_signed_export() { echo export >>"$work/events"; }
   audit_log() { echo "$2 $3 $5 $6" >>"$work/events"; }
   file=$HOST_ALLOW_FILE
   : >"$work/events"

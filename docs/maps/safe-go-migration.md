@@ -24,6 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- After a confirmed local trust edit the installed runner asks `safe-core run-refresh` to check automatic publication for that family. The direct CLI calls the same Go code after unlocking. The `run-refresh/1` receipt confirms that Go handled the request, including an opt-out, skip or warning. Missing confirmation leaves the local change intact and never triggers a retry. Older shells still control refresh after `run-change`.
+
 - For package requests, `safe-core run-notice` reports a disabled proxy before parsing the spec and a skipped host pin after route selection. Only the pin notice takes context and operands on a private pipe and writes an audit entry. Bash checks the `run-notice/1` receipt before continuing and never retries a lost reply. The standalone shell retains both notices.
 
 - For a rejected runner flag, path, package spec or package route, Bash sends the reason and runner kind to `safe-core run-refuse`. A private pipe carries the context and operands, including caller attribution only for invalid names and non-interactive unknown packages. Go emits the diagnostic and appends the applicable audit entry. The `run-refusal/1` receipt confirms the kind, reason and refusal code. It never authorizes a launch. The standalone shell retains its own reporting path.
@@ -38,7 +40,7 @@ still use Bash in 1.80.0.
 - `safe-core run link [--force]` and `unlink` handle writable runner directories. Go locks the configuration, stages runner and alias changes, rolls back failed links and commits each restore independently. The public runner checks the `run-link` receipt. Bash still handles system directories that require sudo.
 
 - `safe-core run private-registry` lists effective trust, edits local policy and forgets individual followed origins. The shell checks the operator terminal and the Go writer checks again. It waits for the edit receipt before requesting automatic signing.
-- `safe-core run private-registry export` builds the local v2 document. Explicit signing and automatic republication use the same Go signer and directory lock as host exports. Bash still decides when a registry edit triggers republication.
+- `safe-core run private-registry export` builds the local v2 document. Explicit signing and automatic republication use the same Go signer and directory lock as host exports. Go checks the origin and the automatic export setting.
 
 - `safe-core run private-registry follow` restricts verification to private statements. `safe-core run host-allow follow-signer` verifies local primary keys on add and edits the signer list under the configuration lock. The installed runner uses the same Go paths.
 
@@ -216,7 +218,7 @@ initialization or probes and prints the build command. Older `run-history`
 report commands remain available during upgrades.
 
 For additions, updates and revocations, `run-change host-allow` returns a receipt
-before Bash attempts automatic export. An unconfirmed write is never
+before Bash requests the Go refresh check. An unconfirmed write is never
 retried. A checkout without a core retains emergency removal through jq.
 The native command calls GPG after unlocking. Like explicit native
 `export --sign` it requires the operator terminal, signs the prepared v2
