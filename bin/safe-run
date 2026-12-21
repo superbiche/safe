@@ -1080,7 +1080,11 @@ native_refusal() {
         ${receipt[3]} == "$code" && ${receipt[4]} == end && ${receipt[5]} == rc=0 ]]; then
     exit "$code"
   fi
-  err "BLOCKED: runner refusal unconfirmed; check the audit log and rerun install.sh"
+  if [[ $reason == syntax-* ]]; then
+    err "BLOCKED: runner syntax error unconfirmed; rerun install.sh"
+  else
+    err "BLOCKED: runner refusal unconfirmed; check the audit log and rerun install.sh"
+  fi
   exit 100
 }
 
@@ -5609,17 +5613,17 @@ bind_run_management() {
         add)
           operation=block-add
           if [[ -z "$run_value" ]]; then
-            run_usage="usage: safe run block add <pkg>"
+            run_usage=block-add
           elif (( $# > 2 )); then
-            run_usage="unknown flag: $3"
+            run_usage=flag run_value=$3
           fi ;;
         remove|rm)
           operation=block-remove
-          if [[ -z "$run_value" ]]; then run_usage="usage: safe run block remove <pkg>"; fi ;;
+          if [[ -z "$run_value" ]]; then run_usage=block-remove; fi ;;
         import)
           operation=block-import
-          if [[ -z "$run_value" ]]; then run_usage="usage: safe run block import <url-or-file>"; fi ;;
-        *) run_usage="unknown block subcommand: $1" ;;
+          if [[ -z "$run_value" ]]; then run_usage=block-import; fi ;;
+        *) run_usage=block-subcommand run_value=$1 ;;
       esac ;;
     audit)
       local filter=all since_pos=0 argc=$#
@@ -5627,24 +5631,37 @@ bind_run_management() {
         case "$1" in
           --blocked) filter=blocked; shift ;;
           --since)
-            if (( $# < 2 )); then run_usage="--since requires a value"; break; fi
+            if (( $# < 2 )); then run_usage=since; break; fi
             run_value=$2
             shift 2
             since_pos=$((argc - $#)) ;;
-          *) run_usage="unknown flag: $1"; break ;;
+          *) run_usage=flag run_value=$1; break ;;
         esac
       done
       operation="audit:$filter:$since_pos" ;;
     link)
       operation=link
       while (( $# )); do
-        if [[ "$1" != --force ]]; then run_usage="unknown flag: $1"; break; fi
+        if [[ "$1" != --force ]]; then run_usage=flag run_value=$1; break; fi
         operation=link-force
         shift
       done ;;
     status|unlink) operation=$verb ;;
   esac
   if [[ -n "$run_usage" ]]; then operation=invalid; fi
+}
+
+# Only an unbuilt checkout formats management errors in Bash.
+standalone_management_error() {
+  case "$run_usage" in
+    block-add) die "usage: safe run block add <pkg>" ;;
+    block-remove) die "usage: safe run block remove <pkg>" ;;
+    block-import) die "usage: safe run block import <url-or-file>" ;;
+    block-subcommand) die "unknown block subcommand: $run_value" ;;
+    since) die "--since requires a value" ;;
+    flag) die "unknown flag: $run_value" ;;
+    *) run_dispatch_unusable ;;
+  esac
 }
 
 bind_run_plan() {
@@ -5746,7 +5763,9 @@ run_entry() {
       cmd_run_trust "${run_plan[3]}" "${run_plan[5]}" "$@" ;;
     block|audit|status|link|unlink)
       case "${run_plan[5]}" in
-        invalid) die "$run_usage" ;;
+        invalid)
+          if [[ -x "$CORE_EXE" ]]; then native_refusal "syntax-$1" 1 "$@"; fi
+          standalone_management_error ;;
         block-add) cmd_block_add "$run_value" ;;
         block-remove) cmd_block_remove "$run_value" ;;
         block-import) cmd_block_import "$run_value" ;;

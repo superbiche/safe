@@ -4,6 +4,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/superbiche/safe/internal/roots"
 )
 
 func TestRunRefusal(t *testing.T) {
@@ -80,5 +82,44 @@ func TestRefusalFailures(t *testing.T) {
 	rc := runRefuse([]string{"uv", "unknown"}, strings.NewReader(input), &out, &diag)
 	if rc != 0 || out.String() != "run-refusal/1\x00uv\x00unknown\x00102\x00end\x00" || !strings.Contains(diag.String(), "cannot append") || strings.Contains(diag.String(), "private-marker") {
 		t.Fatal(rc, out.String(), diag.String())
+	}
+}
+
+func TestManagementRefusal(t *testing.T) {
+	old := loadRoots
+	t.Cleanup(func() { loadRoots = old })
+	loadRoots = func() (roots.Roots, error) {
+		t.Fatal("syntax reporter looked up roots")
+		return roots.Roots{}, nil
+	}
+	for _, tc := range []struct {
+		kind, reason, input, message string
+	}{
+		{"npm", "syntax-block", "non-tty|block|add|private-marker|bad\xff\n|end|", "unknown flag: bad\xff\n"},
+		{"npm", "syntax-block", "interactive|block|rm||end|", "usage: safe run block remove <pkg>"},
+		{"npm", "syntax-audit", "non-tty|audit|--since|private-marker|--since|end|", "--since requires a value"},
+		{"npm", "syntax-link", "non-tty|link|--force|end|private-marker|end|", "unknown flag: end"},
+		{"npm", "syntax-block", "non-tty|block|add|end", ""},
+		{"npm", "syntax-block", "non-tty|block|add|valid|end|", ""},
+		{"npm", "syntax-block", "non-tty|audit|--since|end|", ""},
+		{"npm", "syntax-link", "interactive|link|--force|end|", ""},
+		{"npm", "syntax-audit", "non-tty|--no-init|audit|--since|end|", ""},
+		{"npm", "syntax-audit", "non-tty|audit|--since|1d|end|", ""},
+		{"bun", "syntax-link", "interactive|link|bad|end|", ""},
+		{"npm", "syntax-link", "non-tty|end|", ""},
+	} {
+		var out, diag strings.Builder
+		in := strings.NewReader(strings.ReplaceAll(tc.input, "|", "\x00"))
+		rc := runRefuse([]string{tc.kind, tc.reason}, in, &out, &diag)
+		if tc.message == "" {
+			if rc != 3 || out.Len() != 0 || diag.Len() != 0 {
+				t.Errorf("unexpected reply for %q: %d %q %q", tc.input, rc, out.String(), diag.String())
+			}
+			continue
+		}
+		want := "run-refusal/1\x00npm\x00" + tc.reason + "\x001\x00end\x00"
+		if rc != 0 || out.String() != want || diag.String() != runError+tc.message+"\n" {
+			t.Errorf("%q: %d %q %q", tc.input, rc, out.String(), diag.String())
+		}
 	}
 }

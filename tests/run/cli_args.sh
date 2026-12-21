@@ -299,6 +299,38 @@ for mode in built standalone; do
   echo "ok - $mode aliases, startup, flags, separators, stdin and help"
 done
 
+# Only an invalid plan reaches the reporter, after normal startup. The
+# command and its operands stay on the private pipe even on a lost reply.
+CORE_EXE="$work/reporter"
+export REAL_CORE="$layout/safe-core" CALLS="$work/calls" INIT="$work/init" FAULT
+cat >"$CORE_EXE" <<'STUB'
+#!/usr/bin/env bash
+if [[ $1 != run-refuse ]]; then exec "$REAL_CORE" "$@"; fi
+[[ $# == 3 && $2 == npm && $3 == syntax-block && -s $INIT ]] || exit 3
+echo called >>"$CALLS"
+case $FAULT in
+  silent) exit 0 ;;
+  short) printf '%s\0' run-refusal/1 npm syntax-block 1 ;;
+  wrong) printf '%s\0' run-refusal/1 npm syntax-link 1 end ;;
+  kind) printf '%s\0' run-refusal/1 bun syntax-block 1 end ;;
+  code) printf '%s\0' run-refusal/1 npm syntax-block 0 end ;;
+  extra) printf '%s\0' run-refusal/1 npm syntax-block 1 end junk ;;
+  late) "$REAL_CORE" "$@"; exit 3 ;;
+esac
+STUB
+chmod +x "$CORE_EXE"
+for FAULT in silent short wrong kind code extra late; do
+  : >"$CALLS"
+  invoke 100 yes safe-run block add private-marker --bad
+  [[ ! -s $work/out && $(wc -l <"$CALLS") == 1 ]]
+  grep -Fq 'runner syntax error unconfirmed' "$work/err"
+  if grep -Fq private-marker "$work/err"; then fail 'unexpected argument disclosure'; fi
+  if [[ $FAULT == late ]]; then
+    [[ $(grep -cF 'unknown flag: --bad' "$work/err") == 1 ]]
+  elif grep -Fq 'unknown flag:' "$work/err"; then fail 'replayed syntax error'; fi
+done
+echo 'ok - broken syntax replies stop after startup without replay'
+
 CORE_EXE="$work/skew"
 cat >"$CORE_EXE" <<'STUB'
 #!/usr/bin/env bash

@@ -24,6 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- Go reports invalid `block`, `audit` and `link` syntax through `run-refuse`. The dispatch reply still carries only `invalid`. After startup, the installed shell sends the original command words over a private pipe. Go checks the verb and syntax again without opening stores and confirms the diagnostic with `run-refusal/1`. The standalone shell keeps its own messages.
+
 - Go selects local files or explicit URLs for both block import commands. It buffers a successful system curl transfer before taking the writer lock. The installed shell passes the original operand and checks the existing change receipt.
 
 - After a confirmed local trust edit the installed runner asks `safe-core run-refresh` to check automatic publication for that family. The direct CLI calls the same Go code after unlocking. The `run-refresh/1` receipt confirms that Go handled the request, including an opt-out, skip or warning. Missing confirmation leaves the local change intact and never triggers a retry. Older shells still control refresh after `run-change`.

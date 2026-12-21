@@ -97,6 +97,12 @@ and leaves the completed grant intact. The standalone checkout uses
 jq's JSON parsing conventions. Both paths preserve the existing warning
 for secret-like files even with a boolean `warn_env_files: false`.
 
+For `block`, `audit` and `link`, the installed `safe run` reports syntax
+errors after normal startup and exits 1. `--no-init` still skips startup.
+Syntax errors never append an audit entry. If the Go helper cannot confirm
+the diagnostic, the runner exits 100 without repeating it. Run `install.sh`
+to update the shell and core together.
+
 ### Log and configuration writes
 
 The runner appends decisions to `run/audit.log` and host executions to

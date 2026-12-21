@@ -14,10 +14,6 @@ import (
 )
 
 func nativeAudit(opts runcli.AuditOptions, path string, out, stderr io.Writer) int {
-	if opts.Problem != "" {
-		fmt.Fprintln(stderr, runError+opts.Problem)
-		return 1
-	}
 	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
 		if _, err := fmt.Fprintln(out, "no audit log yet"); err != nil {
 			return 1

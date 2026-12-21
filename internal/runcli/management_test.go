@@ -51,3 +51,26 @@ func TestManagement(t *testing.T) {
 		}
 	}
 }
+
+func TestManagementProblems(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"block", "add"}, "usage: safe run block add <pkg>"},
+		{[]string{"block", "add", "", "extra"}, "usage: safe run block add <pkg>"},
+		{[]string{"block", "add", "pkg", "", "ignored"}, "unknown flag: "},
+		{[]string{"block", "remove", ""}, "usage: safe run block remove <pkg>"},
+		{[]string{"block", "rm"}, "usage: safe run block remove <pkg>"},
+		{[]string{"block", "import"}, "usage: safe run block import <url-or-file>"},
+		{[]string{"block", "bad\xff\n", "ignored"}, "unknown block subcommand: bad\xff\n"},
+		{[]string{"link", "--force", "--force", "-f", "--bad"}, "unknown flag: -f"},
+		{[]string{"audit", "--since", "--blocked", "--since"}, "--since requires a value"},
+		{[]string{"audit", "--blocked", "--since=1h", "--since"}, "unknown flag: --since=1h"},
+	} {
+		p := Dispatch("safe-run", append([]string{"--no-init"}, tc.args...))
+		if p.Operation != "invalid" || p.Problem != tc.want {
+			t.Errorf("%q: got %q %q, want invalid %q", tc.args, p.Operation, p.Problem, tc.want)
+		}
+	}
+}

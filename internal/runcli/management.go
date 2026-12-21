@@ -11,13 +11,13 @@ func (p *Plan) management(args []string) string {
 	case "host-allow", "private-registry", "scripts-allow", "one-shot-project":
 		return trustCommand(p.Action, args)
 	case "block":
-		return block(args)
+		return p.block(args)
 	case "audit":
 		return p.audit(args)
 	case "link":
 		for _, word := range args {
 			if word != "--force" {
-				return "invalid"
+				return p.invalid("unknown flag: " + word)
 			}
 		}
 		if len(args) > 0 {
@@ -31,7 +31,12 @@ func (p *Plan) management(args []string) string {
 	return ""
 }
 
-func block(args []string) string {
+func (p *Plan) invalid(problem string) string {
+	p.Problem = problem
+	return "invalid"
+}
+
+func (p *Plan) block(args []string) string {
 	if len(args) == 0 {
 		return "block-list"
 	}
@@ -39,26 +44,33 @@ func block(args []string) string {
 	case "", "ls", "list":
 		return "block-list"
 	case "add":
-		if len(args) == 2 && args[1] != "" {
-			return "block-add"
+		if len(args) < 2 || args[1] == "" {
+			return p.invalid("usage: safe run block add <pkg>")
 		}
+		if len(args) > 2 {
+			return p.invalid("unknown flag: " + args[2])
+		}
+		return "block-add"
 	case "rm", "remove":
-		if len(args) >= 2 && args[1] != "" {
-			return "block-remove"
+		if len(args) < 2 || args[1] == "" {
+			return p.invalid("usage: safe run block remove <pkg>")
 		}
+		return "block-remove"
 	case "import":
-		if len(args) >= 2 && args[1] != "" {
-			return "block-import"
+		if len(args) < 2 || args[1] == "" {
+			return p.invalid("usage: safe run block import <url-or-file>")
 		}
+		return "block-import"
+	default:
+		return p.invalid("unknown block subcommand: " + args[0])
 	}
-	return "invalid"
 }
 
 // AuditOptions keeps the selected values in-process. The dispatcher frame
 // still contains only the filter and the one-based argument position.
 type AuditOptions struct {
-	Blocked        bool
-	Since, Problem string
+	Blocked bool
+	Since   string
 }
 
 func (p *Plan) audit(args []string) string {
@@ -71,14 +83,12 @@ func (p *Plan) audit(args []string) string {
 		case "--since":
 			i++
 			if i == len(args) {
-				p.Audit.Problem = "--since requires a value"
-				return "invalid"
+				return p.invalid("--since requires a value")
 			}
 			since = i + 1
 			p.Audit.Since = args[i]
 		default:
-			p.Audit.Problem = "unknown flag: " + args[i]
-			return "invalid"
+			return p.invalid("unknown flag: " + args[i])
 		}
 	}
 	return "audit:" + filter + ":" + strconv.Itoa(since)
