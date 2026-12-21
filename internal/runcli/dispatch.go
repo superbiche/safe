@@ -3,6 +3,7 @@ package runcli
 
 import (
 	_ "embed"
+	"slices"
 	"strings"
 )
 
@@ -17,6 +18,16 @@ type Plan struct {
 	Prefix, Flags         int
 	Operation             string
 	Audit                 AuditOptions
+	Runner                RunnerOptions
+}
+
+// RunnerOptions applies only to package invocations. Separator is the
+// one-based child argument to omit, or zero when no separator remains.
+type RunnerOptions struct {
+	Write, Network, Secrets, NoInstall bool
+	Yes, Proxy, Force, Explicit        bool
+	Node, Python                       string
+	Separator                          int
 }
 
 func kind(name string) string {
@@ -80,7 +91,7 @@ func (p Plan) route(name string, args []string) Plan {
 			return p
 		}
 	}
-	p.Action, p.Flags = runner(p.Kind, args)
+	p.Action, p.Flags = p.runner(args)
 	return p
 }
 
@@ -100,20 +111,41 @@ func deferred(args []string) bool {
 	return false
 }
 
-func runner(kind string, args []string) (string, int) {
+func (p *Plan) runner(args []string) (string, int) {
+	var opts RunnerOptions
 	for i, word := range args {
 		switch word {
-		case "--strict", "-w", "--write", "-n", "--network", "-s", "--allow-secrets",
-			"--node22", "--node24", "--py312", "--py314", "--proxy", "-y", "--yes", "--force",
-			"-q", "--quiet", "--silent":
+		case "--strict":
+			opts.Write, opts.Network = false, false
+		case "-w", "--write":
+			opts.Write = true
+		case "-n", "--network":
+			opts.Network = true
+		case "-s", "--allow-secrets":
+			opts.Secrets = true
+		case "--node22", "--node24":
+			opts.Node = strings.TrimPrefix(word, "--node")
+		case "--py312", "--py314":
+			opts.Python = strings.TrimPrefix(word, "--py")
+		case "--proxy":
+			opts.Proxy = true
+		case "-y", "--yes":
+			opts.Yes = true
+		case "--force":
+			opts.Force = true
+		case "-q", "--quiet", "--silent":
+			continue
 		case "--no-install", "--no":
-			if kind != "npm" && kind != "bun" {
+			if p.Kind != "npm" && p.Kind != "bun" {
 				return "unknown", i
 			}
+			opts.NoInstall = true
+			continue
 		case "--":
 			if i+1 == len(args) {
 				return "missing", i + 1
 			}
+			p.Runner = opts
 			return "package", i + 1
 		case "-h", "--help":
 			return "help", i
@@ -130,8 +162,11 @@ func runner(kind string, args []string) (string, int) {
 			if strings.HasPrefix(word, "-") {
 				return "unknown", i
 			}
+			opts.Separator = slices.Index(args[i+1:], "--") + 1
+			p.Runner = opts
 			return "package", i
 		}
+		opts.Explicit = true
 	}
 	return "missing", len(args)
 }

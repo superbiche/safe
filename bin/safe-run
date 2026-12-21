@@ -2251,45 +2251,52 @@ shell_package_sandbox() {
 # ---------------------------------------------------------------------------
 # CLI: argument parsing for runner-style invocation
 # ---------------------------------------------------------------------------
-# Bind only switches present in the caller's prefix. The standalone
-# checkout uses this same vocabulary without a compiled sibling.
+# Independently bind the plan to the caller's words before applying any
+# options. Without a sibling core this also supplies the standalone plan.
 bind_runner_flags() {
-  local argc=$#
+  local argc=$# leading=0 sep=0 index=0 word
+  local write=0 network=0 secrets=0 no_install=0 yes=0 proxy=0 force=0 explicit=0 node='' python=''
   while (( $# )); do
     case "$1" in
-      --strict) SANDBOX_FLAGS_EXPLICIT=1; STRICT_MODE=1; ALLOW_WRITE=0; ALLOW_NETWORK=0; shift ;;
-      -w|--write) SANDBOX_FLAGS_EXPLICIT=1; ALLOW_WRITE=1; STRICT_MODE=0; shift ;;
-      -n|--network) SANDBOX_FLAGS_EXPLICIT=1; ALLOW_NETWORK=1; STRICT_MODE=0; shift ;;
-      -s|--allow-secrets) SANDBOX_FLAGS_EXPLICIT=1; ALLOW_SECRETS=1; shift ;;
-      --node22) SANDBOX_FLAGS_EXPLICIT=1; NODE_VERSION_FLAG=22; shift ;;
-      --node24) SANDBOX_FLAGS_EXPLICIT=1; NODE_VERSION_FLAG=24; shift ;;
-      --py312)  SANDBOX_FLAGS_EXPLICIT=1; PY_VERSION_FLAG=312;  shift ;;
-      --py314)  SANDBOX_FLAGS_EXPLICIT=1; PY_VERSION_FLAG=314;  shift ;;
-      --proxy)  SANDBOX_FLAGS_EXPLICIT=1; PROXY_PASSTHROUGH=1;  shift ;;
-      -y|--yes) SANDBOX_FLAGS_EXPLICIT=1; SKIP_PROMPT=1; shift ;;
-      # Overrides ONLY an unknown-package audit-preflight BLOCK, into the
-      # sandbox (never host exec); every other refusal stays fail-closed. A
-      # package's own --force is unaffected — it goes after the package name.
-      --force)  SANDBOX_FLAGS_EXPLICIT=1; FORCE_AUDIT_OVERRIDE=1; shift ;;
-      --) shift; run_separated=1; break ;;
+      --strict) write=0; network=0 ;;
+      -w|--write) write=1 ;;
+      -n|--network) network=1 ;;
+      -s|--allow-secrets) secrets=1 ;;
+      --node22|--node24) node=${1#--node} ;;
+      --py312|--py314) python=${1#--py} ;;
+      --proxy) proxy=1 ;;
+      -y|--yes) yes=1 ;;
+      --force) force=1 ;;
+      --) shift; leading=1; break ;;
       -h|--help) run_action=help; break ;;
       -v|--version) run_action=version; break ;;
       --no-install|--no)
         case "$RUNNER_KIND" in
-          npm|bun) NPX_NO_INSTALL=1; shift ;;
+          npm|bun) no_install=1; shift; continue ;;
           *) run_action=unknown; break ;;
         esac ;;
-      -q|--quiet|--silent) shift ;;
+      -q|--quiet|--silent) shift; continue ;;
       --package|--package=*|-p|-p=*|-c|--call|--call=*|--workspace|--workspace=*|--workspaces|--include-workspace-root)
         run_action=unsupported; break ;;
       -*) run_action=unknown; break ;;
       *) break ;;
     esac
+    explicit=1
+    shift
   done
   run_flags=$((argc - $#))
-  if [[ -z "$run_action" ]]; then
-    if (( $# )); then run_action=package; else run_action=missing; fi
+  if [[ -n "$run_action" ]]; then return; fi
+  if (( ! $# )); then run_action=missing; return; fi
+  run_action=package
+  operation=runner/1
+  shift
+  if (( ! leading )); then
+    for word in "$@"; do
+      index=$((index + 1))
+      if [[ "$word" == -- ]]; then sep=$index; break; fi
+    done
   fi
+  expected_flags=("$write" "$network" "$secrets" "$no_install" "$yes" "$proxy" "$force" "$explicit" "$node" "$python" "$sep")
 }
 
 unsupported_runner_flag() {
@@ -2302,18 +2309,13 @@ unsupported_runner_flag() {
 }
 
 handle_runner_invocation() {
-  local package_word=$1 word
+  local package_word=$1
   shift
-  RUN_ARGS=()
-  # Consume only the first separator, wherever it occurred. All other
-  # words after the package belong to the child, even runner switches.
-  for word in "$@"; do
-    if [[ "$word" == -- && "$run_separated" == 0 ]]; then
-      run_separated=1
-    else
-      RUN_ARGS+=("$word")
-    fi
-  done
+  # The validated one-based offset removes only the first separator.
+  # A leading -- was already consumed in the runner prefix.
+  if (( run_separator )); then
+    set -- "${@:1:run_separator-1}" "${@:run_separator+1}"
+  fi
   case "$package_word" in
     # Scoped npm specs (@scope/name) legitimately carry a slash and stay on
     # the package lane; every other slash-bearing operand (absolute,
@@ -2322,13 +2324,13 @@ handle_runner_invocation() {
     @*) ;;
     .|..|*/*) refuse_command_path "$package_word" ;;
   esac
-  delegate_gated_tool_if_applicable "$package_word" "${RUN_ARGS[@]+"${RUN_ARGS[@]}"}"
+  delegate_gated_tool_if_applicable "$package_word" "$@"
   if [[ "$ALLOW_NETWORK" != "1" && "$PROXY_PASSTHROUGH" == "1" ]]; then
     printf '%s\n' '[safe run] WARNING: --proxy ignored because network is disabled' >&2
     PROXY_PASSTHROUGH=0
   fi
   parse_package "$package_word"
-  dispatch_run "${RUN_ARGS[@]+"${RUN_ARGS[@]}"}"
+  dispatch_run "$@"
 }
 
 # ---------------------------------------------------------------------------
@@ -5559,7 +5561,8 @@ bind_run_management() {
 }
 
 bind_run_plan() {
-  local entry_name=$1
+  local -a original=("$@") expected_flags=()
+  local entry_name=$1 mode=--trust i
   shift
   local argc=$# startup=init run_action='' run_flags=0 operation=''
   # Only an exact safe-run entry may adopt a wrapper name. An option
@@ -5603,29 +5606,36 @@ bind_run_plan() {
     block|audit|status|link|unlink) bind_run_management "$@" ;;
     host-allow|scripts-allow|private-registry|one-shot-project) bind_trust_command "$@" ;;
   esac
-  if (( ${#run_plan[@]} == 0 )); then
-    run_plan=("$RUNNER_KIND" "$startup" "$prefix" "$run_action" "$run_flags" "$operation")
-    return
+  if [[ -x "$CORE_EXE" ]]; then
+    if [[ "$run_action" == package ]]; then mode=--invocation; fi
+    read_run_frame run_plan "$mode" "${original[@]}"
+    # Compare every count as text before using it as a shift or offset.
+    (( ${#run_plan[@]} == 8 + ${#expected_flags[@]} )) || run_dispatch_unusable
+    [[ ${run_plan[0]} == "$RUNNER_KIND" && ${run_plan[1]} == "$startup" &&
+       ${run_plan[2]} == "$prefix" && ${run_plan[3]} == "$run_action" &&
+       ${run_plan[4]} == "$run_flags" ]] || run_dispatch_unusable
+    case "$run_action" in
+      help|missing) [[ ${run_plan[5]} == 'safe run: sandboxed package runner'$'\n'*$'\n' ]] || run_dispatch_unusable ;;
+      *) [[ ${run_plan[5]} == "$operation" ]] || run_dispatch_unusable ;;
+    esac
+    for i in "${!expected_flags[@]}"; do
+      [[ ${run_plan[i+6]} == "${expected_flags[i]}" ]] || run_dispatch_unusable
+    done
+  else
+    run_plan=("$RUNNER_KIND" "$startup" "$prefix" "$run_action" "$run_flags" "$operation" "${expected_flags[@]}")
   fi
-
-  # Compare counts as strings before using either as a shift. A skewed
-  # parser cannot redirect a command, add a switch or swallow a package.
-  [[ ${run_plan[0]} == "$RUNNER_KIND" && ${run_plan[1]} == "$startup" &&
-     ${run_plan[2]} == "$prefix" && ${run_plan[3]} == "$run_action" &&
-     ${run_plan[4]} == "$run_flags" ]] || run_dispatch_unusable
-  case "$run_action" in
-    help|missing) [[ ${run_plan[5]} == 'safe run: sandboxed package runner'$'\n'*$'\n' ]] || run_dispatch_unusable ;;
-    *) [[ ${run_plan[5]} == "$operation" ]] || run_dispatch_unusable ;;
-  esac
+  if [[ "$run_action" == package ]]; then
+    ALLOW_WRITE=${run_plan[6]} ALLOW_NETWORK=${run_plan[7]} ALLOW_SECRETS=${run_plan[8]}
+    NPX_NO_INSTALL=${run_plan[9]} SKIP_PROMPT=${run_plan[10]} PROXY_PASSTHROUGH=${run_plan[11]}
+    FORCE_AUDIT_OVERRIDE=${run_plan[12]} SANDBOX_FLAGS_EXPLICIT=${run_plan[13]}
+    NODE_VERSION_FLAG=${run_plan[14]} PY_VERSION_FLAG=${run_plan[15]} run_separator=${run_plan[16]}
+    STRICT_MODE=$(( ! (ALLOW_WRITE || ALLOW_NETWORK) ))
+  fi
 }
 
 run_entry() {
   local -a run_plan=()
-  local run_separated=0 run_value='' run_usage=''
-  if [[ -x "$CORE_EXE" ]]; then
-    read_run_frame run_plan --trust "$@"
-    (( ${#run_plan[@]} == 8 )) || run_dispatch_unusable
-  fi
+  local run_separator=0 run_value='' run_usage=''
   bind_run_plan "$@"
   # Reports and blocklist edits need the core. Check the operation before
   # seeding any stores, running probes or asking the auditor about a pin.

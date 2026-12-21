@@ -101,9 +101,13 @@ and retains private routing, auditing and delegation. These paths require
 the sibling core. They do not reconstruct an argument vector from output.
 
 `safe-core run-dispatch` selects the runner kind, startup behavior, command
-and flag boundaries. Bash checks these against the original arguments,
-applies switches in order and invokes a fixed handler. It keeps the child's
-stdin and arguments, the standalone checkout path and all terminal checks.
+and flag boundaries. For packages, `--invocation` also computes the effective
+runner options in order and the one-based position of the first child
+separator to omit. Zero preserves all child arguments, including when a
+leading `--` was already consumed. Bash checks the entire `runner/1` reply
+against the original words before initialization and slices the caller's
+arguments in place. The standalone checkout uses the same checks to build
+its own plan. Older shells still get an empty package body with `--trust`.
 `internal/runcli/help.txt` supplies the compiled help. Run
 `scripts/render-run-help` to refresh the standalone copy.
 

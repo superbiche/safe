@@ -29,13 +29,7 @@ func runSandboxPlan(mode, kind string, in io.Reader, out io.Writer) int {
 			return 2
 		}
 		p := runcli.ParseInstall(f)
-		for _, on := range []bool{p.Scripts, p.Strict, p.Write, p.Network, p.Secrets, p.Proxy} {
-			bit := "0"
-			if on {
-				bit = "1"
-			}
-			reply = append(reply, bit)
-		}
+		reply = appendBits(reply, p.Scripts, p.Strict, p.Write, p.Network, p.Secrets, p.Proxy)
 		for _, pkg := range p.Packages {
 			reply = append(reply, pkg.Role, pkg.Name)
 		}

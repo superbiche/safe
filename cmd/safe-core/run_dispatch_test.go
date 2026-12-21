@@ -31,6 +31,22 @@ func TestRunDispatch(t *testing.T) {
 	}
 }
 
+func TestRunDispatchInvocation(t *testing.T) {
+	input := strings.Join([]string{"--no-init", "--runner-name", "bunx", "-w", "--strict", "-n", "-s", "--no",
+		"--proxy", "--force", "--py312", "pkg", "", "private-marker", "--", "--yes", "end", ""}, "\x00")
+	header := []string{"bun", "skip", "3", "package", "8"}
+	for mode, body := range map[string][]string{
+		"--invocation": {"runner/1", "0", "1", "1", "1", "0", "1", "1", "1", "", "312", "3"},
+		"--trust":      {""},
+	} {
+		var out strings.Builder
+		want := strings.Join(append(append(header, body...), "end", ""), "\x00")
+		if rc := runDispatch([]string{mode, "safe-run"}, strings.NewReader(input), &out); rc != 0 || out.String() != want {
+			t.Errorf("%s: rc=%d out=%q, want %q", mode, rc, out.String(), want)
+		}
+	}
+}
+
 func TestRunDispatchCommands(t *testing.T) {
 	for _, c := range []struct {
 		in, want string

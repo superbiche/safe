@@ -21,7 +21,8 @@ func runDispatch(args []string, in io.Reader, out io.Writer) int {
 	}
 	// Older shells require an empty body on every non-help response.
 	commands := len(args) == 2 && args[0] == "--commands"
-	trust := len(args) == 2 && args[0] == "--trust"
+	invocation := len(args) == 2 && args[0] == "--invocation"
+	trust := invocation || len(args) == 2 && args[0] == "--trust"
 	if len(args) != 1 && !commands && !trust {
 		return 2
 	}
@@ -42,7 +43,25 @@ func runDispatch(args []string, in io.Reader, out io.Writer) int {
 			body = p.Operation
 		}
 	}
-	return writeToolFields(out, []string{p.Kind, p.Startup, strconv.Itoa(p.Prefix), p.Action, strconv.Itoa(p.Flags), body})
+	reply := []string{p.Kind, p.Startup, strconv.Itoa(p.Prefix), p.Action, strconv.Itoa(p.Flags)}
+	if invocation && p.Action == "package" {
+		o := p.Runner
+		reply = appendBits(append(reply, "runner/1"), o.Write, o.Network, o.Secrets, o.NoInstall,
+			o.Yes, o.Proxy, o.Force, o.Explicit)
+		return writeToolFields(out, append(reply, o.Node, o.Python, strconv.Itoa(o.Separator)))
+	}
+	return writeToolFields(out, append(reply, body))
+}
+
+func appendBits(fields []string, flags ...bool) []string {
+	for _, on := range flags {
+		if on {
+			fields = append(fields, "1")
+		} else {
+			fields = append(fields, "0")
+		}
+	}
+	return fields
 }
 
 func runTrustOptions(key string, in io.Reader, out io.Writer) int {

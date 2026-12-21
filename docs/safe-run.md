@@ -31,7 +31,10 @@ Runner flags apply in order until the package or the first `--`. For example,
 `safe run -w --strict cowsay@1.6.0 -- --help` restores the strict sandbox
 and sends `--help` to cowsay. The runner consumes only the first `--`, even
 when it comes after other package arguments. Further separators reach the
-package unchanged.
+package unchanged. The installed runner checks the options and separator
+position returned by Go against the original arguments before it initializes
+any stores. If the two components disagree, it exits 100. Rerun `install.sh`
+to update both components together.
 
 A bare tool name such as `npm` or `mise` selects the gate wrapper. With
 `--no-install` the runner looks for a local project binary instead.
