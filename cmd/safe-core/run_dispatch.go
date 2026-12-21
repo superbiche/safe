@@ -73,12 +73,18 @@ func appendBits(fields []string, flags ...bool) []string {
 	return fields
 }
 
-func runTrustOptions(key string, in io.Reader, out io.Writer) int {
+func trustOptionKey(key string) bool {
 	switch key {
 	case "host-allow:add", "host-allow:update", "host-allow:review", "host-allow:export",
 		"host-allow:import", "host-allow:follow", "scripts-allow:add",
 		"private-registry:add", "private-registry:export", "private-registry:follow":
-	default:
+		return true
+	}
+	return false
+}
+
+func runTrustOptions(key string, in io.Reader, out io.Writer) int {
+	if !trustOptionKey(key) {
 		return 2
 	}
 	argv, ok := toolFields(in)

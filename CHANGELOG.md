@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Go now reports `safe run` syntax errors for `host-allow`, `scripts-allow` and `private-registry` and unknown `one-shot-project` subcommands. Operator checks keep their precedence. Update the shell and core together with `install.sh` to avoid exit 100 on an unconfirmed diagnostic.
+
 - Go now reports syntax errors for `safe run block`, `audit` and `link`. An unconfirmed diagnostic stops the command with exit 100. Update `safe-run` and `safe-core` together with `install.sh`.
 
 - `safe-core run block import` now accepts URLs. Both entry points download one literal URL with system curl before locking the blocklist. Local files still take precedence. Update `safe-run` and `safe-core` together with `install.sh`.

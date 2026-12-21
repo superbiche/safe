@@ -103,3 +103,51 @@ func TestTrustOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestTrustProblems(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"host-allow", "add"}, "usage: safe run host-allow add <pkg>@<version> [--ecosystem <eco>] [--accept-block]"},
+		{[]string{"host-allow", "update", "", "--bad"}, "usage: safe run host-allow update <pkg>@<new-version>"},
+		{[]string{"host-allow", "rm"}, "usage: safe run host-allow remove <pkg>"},
+		{[]string{"host-allow", "follow-signer", "rm", "private-marker"}, "usage: safe run host-allow follow-signer add|remove <primary-key-fingerprint>"},
+		{[]string{"scripts-allow", "add"}, "usage: safe run scripts-allow add <pkg>@<x.y.z>"},
+		{[]string{"scripts-allow", "remove"}, "usage: safe run scripts-allow remove <pkg>"},
+		{[]string{"private-registry", "add", "--origin", "private-marker"}, "usage: safe run private-registry add <id> --ecosystem npm|go|python --origin <https-url> --namespace <ns> [--namespace <ns>]... [--owner <owner>]"},
+		{[]string{"private-registry", "forget-origin"}, "usage: safe run private-registry forget-origin <host>"},
+		{[]string{"private-registry", "rm"}, "usage: safe run private-registry remove <id>"},
+		{[]string{"private-registry", "import"}, "unknown private-registry subcommand: import (add|remove|list|export|follow|forget-origin)"},
+		{[]string{"one-shot-project", "bad\xff\n"}, "unknown one-shot-project subcommand: bad\xff\n"},
+		{[]string{"host-allow", "add", "pkg", "--bad"}, ""},
+	} {
+		if p := Dispatch("safe-run", tc.args); p.Problem != tc.want {
+			t.Errorf("%q: got %q, want %q", tc.args, p.Problem, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		key  string
+		args []string
+		want string
+	}{
+		{"host-allow:add", []string{"--accept-block", "--ecosystem"}, "--ecosystem requires a value"},
+		{"scripts-allow:add", []string{"--accept-block"}, "unknown flag: --accept-block"},
+		{"host-allow:update", []string{"--bad", "private-marker"}, "unknown flag: --bad"},
+		{"host-allow:review", []string{"--json", "bad\xff\n"}, "unknown host-allow review flag: bad\xff\n"},
+		{"host-allow:import", []string{"private-marker", "another"}, "usage: safe run host-allow import <file> [--dry-run]"},
+		{"host-allow:import", []string{"--dry-run", ""}, "usage: safe run host-allow import <file> [--dry-run]"},
+		{"host-allow:import", []string{"file", "-x"}, "unknown flag: -x (usage: safe run host-allow import <file> [--dry-run])"},
+		{"host-allow:export", []string{"--out", "private-marker", "--bad"}, "unknown flag: --bad (usage: safe run host-allow export [--json] [--sign [--out <dir>]])"},
+		{"host-allow:export", []string{"--out", "--sign"}, "--out requires --sign"},
+		{"host-allow:follow", []string{"--from", ""}, "--from requires a directory"},
+		{"private-registry:add", []string{"--owner", "private-marker", "--namespace"}, "--namespace requires a value"},
+		{"private-registry:export", []string{"--sign", "--out"}, "--out requires a directory"},
+		{"private-registry:export", []string{"--json"}, "unknown flag: --json (usage: safe run private-registry export [--sign [--out <dir>]])"},
+		{"private-registry:follow", []string{"--from", "private-marker", "--bad"}, "unknown flag: --bad (usage: safe run private-registry follow [--dry-run] [--from <dir>])"},
+	} {
+		if roles, got := ParseTrustOptions(tc.key, tc.args); roles != nil || got != tc.want {
+			t.Errorf("%s %q: got %v %q, want %q", tc.key, tc.args, roles, got, tc.want)
+		}
+	}
+}

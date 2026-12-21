@@ -9,7 +9,7 @@ import "strconv"
 func (p *Plan) management(args []string) string {
 	switch p.Action {
 	case "host-allow", "private-registry", "scripts-allow", "one-shot-project":
-		return trustCommand(p.Action, args)
+		return p.trustCommand(args)
 	case "block":
 		return p.block(args)
 	case "audit":

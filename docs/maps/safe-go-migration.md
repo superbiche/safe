@@ -24,6 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- Go reports missing trust operands, unknown subcommands and invalid trust options through `run-refuse`. The shell checks the plan first and sends the original words for the failing stage over the private pipe. The reporter checks the command family or option key again. Dispatch plans and receipts omit operand values. Operator checks stay ahead of protected options. The standalone shell retains its own messages.
+
 - Go reports invalid `block`, `audit` and `link` syntax through `run-refuse`. The dispatch reply still carries only `invalid`. After startup, the installed shell sends the original command words over a private pipe. Go checks the verb and syntax again without opening stores and confirms the diagnostic with `run-refusal/1`. The standalone shell keeps its own messages.
 
 - Go selects local files or explicit URLs for both block import commands. It buffers a successful system curl transfer before taking the writer lock. The installed shell passes the original operand and checks the existing change receipt.

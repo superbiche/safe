@@ -79,6 +79,8 @@ func TestRunDispatchTrust(t *testing.T) {
 		want          string
 	}{
 		{"--commands", "safe-run", "host-allow\x00add\x00x\x00end\x00", 0, "npm\x00init\x000\x00host-allow\x000\x00\x00end\x00"},
+		{"--trust", "safe-run", "private-registry\x00private-marker\x00end\x00", 0, "npm\x00defer\x000\x00private-registry\x000\x00unknown\x00end\x00"},
+		{"--options", "host-allow:export", "--out\x00private-marker\x00--bad\x00end\x00", 0, "host-allow:export\x00invalid\x00end\x00"},
 		{"--trust", "safe-run", "block\x00add\x00pkg\x00private-marker\x00end\x00", 0, "npm\x00init\x000\x00block\x000\x00invalid\x00end\x00"},
 		{"--trust", "safe-run", "host-allow\x00add\x00x\x00--bad\x00end\x00", 0, "npm\x00init\x000\x00host-allow\x000\x00add\x00end\x00"},
 		{"--trust", "safe-run", "private-registry\x00ls\x00--json\x00end\x00", 0, "npm\x00defer\x000\x00private-registry\x000\x00list-json\x00end\x00"},

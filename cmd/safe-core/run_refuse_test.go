@@ -95,6 +95,18 @@ func TestManagementRefusal(t *testing.T) {
 	for _, tc := range []struct {
 		kind, reason, input, message string
 	}{
+		{"npm", "syntax-host-allow", "non-tty|host-allow|rm|end|", "usage: safe run host-allow remove <pkg>"},
+		{"npm", "syntax-scripts-allow", "interactive|scripts-allow|bad|private-marker|end|", "unknown scripts-allow subcommand: bad"},
+		{"npm", "syntax-private-registry", "non-tty|private-registry|forget-origin|end|", "usage: safe run private-registry forget-origin <host>"},
+		{"npm", "syntax-one-shot-project", "non-tty|one-shot-project|bad|end|", "unknown one-shot-project subcommand: bad"},
+		{"npm", "syntax-options:host-allow:export", "non-tty|host-allow:export|--out|private-marker|end|", "--out requires --sign"},
+		{"npm", "syntax-options:private-registry:add", "interactive|private-registry:add|--owner|private-marker|--origin|end|", "--origin requires a value"},
+		{"npm", "syntax-host-allow", "non-tty|host-allow|follow|--bad|end|", ""},
+		{"npm", "syntax-scripts-allow", "non-tty|host-allow|rm|end|", ""},
+		{"npm", "syntax-options:host-allow:export", "non-tty|private-registry:export|--out|end|", ""},
+		{"npm", "syntax-options:host-allow:export", "non-tty|host-allow:export|--sign|end|", ""},
+		{"npm", "syntax-options:bad", "non-tty|bad|--bad|end|", ""},
+		{"uv", "syntax-options:host-allow:import", "non-tty|host-allow:import|end|", ""},
 		{"npm", "syntax-block", "non-tty|block|add|private-marker|bad\xff\n|end|", "unknown flag: bad\xff\n"},
 		{"npm", "syntax-block", "interactive|block|rm||end|", "usage: safe run block remove <pkg>"},
 		{"npm", "syntax-audit", "non-tty|audit|--since|private-marker|--since|end|", "--since requires a value"},
