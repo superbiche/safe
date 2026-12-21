@@ -4,11 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"time"
 
 	"github.com/superbiche/safe/internal/jsonfile"
+	"github.com/superbiche/safe/internal/runprobe"
 	"github.com/superbiche/safe/internal/runstore"
 )
 
@@ -47,17 +50,37 @@ func runBlock(args []string, in io.Reader, out io.Writer) int {
 	return writeToolFields(out, append([]string{op, edit.Key, strconv.Itoa(edit.Count)}, edit.Skipped...))
 }
 
-// nativeBlock never fetches a URL or reads stdin. The shell's URL lane
-// downloads its input before acquiring the same lock.
-func nativeBlock(file, op, operand string, stderr io.Writer) int {
+var blockURL = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
+
+// Only a missing local name can select a download. In particular a dangling
+// symlink is a local read error, even if its name looks like a URL.
+func blockInput(config, source string) ([]byte, error) {
+	if blockURL.MatchString(source) {
+		if _, err := os.Lstat(source); os.IsNotExist(err) {
+			body, err := runprobe.Blocklist(config+"/config.json", source)
+			if err != nil {
+				return nil, errors.New("blocklist download failed; check the URL and retry")
+			}
+			return body, nil
+		}
+	}
+	body, err := jsonfile.ReadRegular(source)
+	if err != nil {
+		return nil, errors.New("cannot read blocklist input; supply a regular local file")
+	}
+	return body, nil
+}
+
+func nativeBlock(config, op, operand string, stderr io.Writer) int {
+	file := config + "/blocked.json"
 	var input []byte
 	var err error
 	name := operand
 	if op == "import" {
 		name = ""
-		input, err = jsonfile.ReadRegular(operand)
+		input, err = blockInput(config, operand)
 		if err != nil {
-			fmt.Fprintln(stderr, runError+"cannot read blocklist input; supply a regular local file")
+			fmt.Fprintln(stderr, runError+err.Error())
 			return 1
 		}
 	}

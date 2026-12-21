@@ -17,13 +17,8 @@ exercise() (
   layout=$(safe_test_layout "$ROOT" "$work/$mode" --roots-under "$work/$mode-roots")
   set -- --no-init --version
   source "$layout/safe-run" >/dev/null
-  curl() {
-    echo called >>"$work/downloads"
-    [[ $1 == -fsSL && $2 == -- && $3 == https://example.invalid/list ]] || return 9
-    printf 'remote\n'
-    return "$download_rc"
-  }
-  local download_rc=7
+  curl() { echo called >>"$work/shell-curl"; return 9; }
+  printf 'remote\n' >"$work/list"
   ensure_dirs
   invoke() {
     local want=$1
@@ -62,12 +57,12 @@ exercise() (
   cp "$BLOCKED_FILE" "$work/saved"
   invoke 1 add 'x@1'
   invoke 1 remove 'bad name'
-  invoke 1 import 'https://example.invalid/list'
+  invoke 1 import "file://$work/missing"
+  grep -q "blocklist download failed" "$work/err"
   invoke 1 import "$work/missing"
   invoke 1 import "$work/dir://missing"
-  [[ $(wc -l <"$work/downloads") == 1 ]]
-  download_rc=0
-  { invoke 0 import 'https://example.invalid/list'; read -r val; } <<<caller
+  grep -q "cannot read blocklist input" "$work/err"
+  { invoke 0 import "file://$work/list"; read -r val; } <<<caller
   [[ $val == caller ]]
   jq -e '.packages.remote' "$BLOCKED_FILE" >/dev/null
   cp "$BLOCKED_FILE" "$work/saved"
@@ -95,8 +90,8 @@ exercise() (
   CORE_EXE="$work/skew"
   invoke 100 add x
   invoke 100 remove item1
-  invoke 100 import 'https://example.invalid/list'
-  [[ $(wc -l <"$work/downloads") == 2 ]]
+  invoke 100 import "file://$work/list"
+  [[ ! -e $work/shell-curl ]]
   cat >"$CORE_EXE" <<'STUB'
 #!/usr/bin/env bash
 if [[ $1 != run-change ]]; then exec "$REAL_CORE" "$@"; fi
@@ -157,6 +152,8 @@ exercise built
   compare_edit 0 remove Z
   compare_edit 0 rm ' FOO '
   printf ' ABC | legacy\r\n\nFOO\r\n@Org/Item\nbad name\nbad name\n' >"$work/import"
+  compare_edit 0 import "file://$work/import"
+  compare_edit 1 import "file://$work/missing"
   compare_edit 0 import "$work/import"
   printf '%s\n' '{"packages":{"aBc":{"added":"first"},"www":{},"ABC":{"added":"last"}}}' >"$work/import"
   compare_edit 0 import "$work/import"
@@ -177,3 +174,70 @@ exercise built
   [[ $(jq '.packages|length' "$path") == 12 ]] || fail 'lost concurrent edit'
   echo 'ok - native and shell block edits agree and share the writer lock'
 )
+
+# Emit a valid prefix even on a failed transfer. Probe the actual store lock
+# from curl, then make sure a lost receipt cannot cause a second download.
+exercise_download() (
+  layout=$(safe_test_layout "$ROOT" "$work/url" --strict-env --roots-under "$work/url-roots")
+  cfg=$work/url-roots/config/run
+  mkdir -p "$cfg"
+  printf '{"install":{"network":{"proxy":"https://proxy.invalid","no_proxy":"local"}}}\n' >"$cfg/config.json"
+  printf '{"packages":{"peer":{}}}\n' >"$cfg/blocked.json"
+  cp "$cfg/blocked.json" "$work/before"
+  printf '#!/usr/bin/bash\nset -eu\nwork=%q\n' "$work" >"$work/curl"
+  cat >>"$work/curl" <<'STUB'
+echo called >>"$work/downloads"
+[[ $# == 5 && $1 == -q && $2 == -fsSL && $3 == --globoff && $4 == -- && $5 == https://example.invalid/list ]]
+[[ $https_proxy == https://proxy.invalid && $no_proxy == local && ! -v CURL_HOME && ! -v SSL_CERT_FILE ]]
+[[ /proc/$$/fd/0 -ef /dev/null ]]
+flock -n "$work/url-roots/config/run/blocked.json.lock" true
+echo ready >>"$work/ready"
+echo remote
+echo private-marker >&2
+[[ -e $work/complete ]]
+STUB
+  chmod +x "$work/curl"
+  /usr/bin/unshare -r -m /usr/bin/bash -euc '
+    cd "$1"
+    /usr/bin/mount --bind "$1/curl" /usr/bin/curl
+    [[ /usr/bin/curl -ef $1/curl ]]
+    for source in missing example.invalid/list "$1/dir://missing"; do
+      rc=0
+      "$2/safe-run" --no-init block import "$source" >out 2>err || rc=$?
+      [[ $rc == 1 && ! -s out && ! -e downloads ]]
+      grep -q "cannot read blocklist input" err
+    done
+    for lane in safe-run safe-core; do
+      cmd=("$2/$lane")
+      if [[ $lane == safe-core ]]; then cmd+=(run); fi
+      rc=0
+      { CURL_HOME=/missing SSL_CERT_FILE=/missing "${cmd[@]}" --no-init block import https://example.invalid/list >out 2>err || rc=$?; read -r word; } <<<caller
+      [[ $rc == 1 && $word == caller && ! -s out ]]
+      grep -q "blocklist download failed" err
+      if grep -q private-marker err; then exit 1; fi
+      cmp before "$3/blocked.json"
+    done
+    touch complete
+    mv "$2/safe-core" "$2/core"
+    cat >"$2/safe-core" <<\STUB
+#!/usr/bin/bash
+if [[ $1 != run-change ]]; then exec "${0%/*}/core" "$@"; fi
+"${0%/*}/core" "$@"
+exit 3
+STUB
+    chmod +x "$2/safe-core"
+    rc=0
+    "$2/safe-run" --no-init block import https://example.invalid/list >out 2>err || rc=$?
+    [[ $rc == 100 && ! -s out && $(wc -l <downloads) == 3 && $(wc -l <ready) == 3 ]]
+    grep -q "block change unconfirmed" err
+  ' _ "$work" "$layout" "$cfg"
+  jq -e '(.packages|keys_unsorted)==["peer","remote"]' "$cfg/blocked.json" >/dev/null
+  echo 'ok - failed transfers discard partial input, fetch before locking and never replay a committed import'
+)
+if [[ -x /usr/bin/mount ]] && /usr/bin/unshare -r -m /usr/bin/true 2>/dev/null; then
+  exercise_download
+elif [[ ${SAFE_TEST_STRICT:-0} == 1 ]]; then
+  fail 'blocklist transfer fixture needs a mount namespace to mask curl'
+else
+  echo 'skip - cannot mask system curl for the partial transfer fixture'
+fi

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe-core run block import` now accepts URLs. Both entry points download one literal URL with system curl before locking the blocklist. Local files still take precedence. Update `safe-run` and `safe-core` together with `install.sh`.
+
 - Go now checks automatic signing after confirmed host and private registry edits. Host refresh accepts captured stdout at an operator terminal. A missing refresh confirmation warns without repeating the edit or signature. Update `safe-run` and `safe-core` together with `install.sh`.
 
 - Go now reports when `safe run` ignores `--proxy` or skips a host pin for Bun, uv or pipx. A missing notice confirmation stops the command without repeating an audit write.
