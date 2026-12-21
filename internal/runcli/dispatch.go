@@ -17,6 +17,7 @@ type Plan struct {
 	Kind, Startup, Action string
 	Prefix, Flags         int
 	Operation, Target     string
+	Problem               string // Local diagnostic only. Never include it in a dispatch frame.
 	Audit                 AuditOptions
 	Runner                RunnerOptions
 }

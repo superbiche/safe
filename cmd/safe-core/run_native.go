@@ -241,6 +241,10 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 	var body string
 	switch plan.Action {
 	case "audit":
+		if plan.Problem != "" {
+			fmt.Fprintln(stderr, runError+plan.Problem)
+			return 1
+		}
 		return nativeAudit(plan.Audit, log, out, stderr)
 	case "status":
 		probes, err := collectRunProbes(r)

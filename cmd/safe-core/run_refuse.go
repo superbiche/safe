@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/superbiche/safe/internal/roots"
+	"github.com/superbiche/safe/internal/runcli"
 )
 
 // runRefuse reports an already denied invocation. It never consults policy
@@ -20,13 +21,28 @@ func runRefuse(args []string, in io.Reader, out, stderr io.Writer) int {
 	if !ok || len(fields) == 0 || (fields[0] != "interactive" && fields[0] != "non-tty") {
 		return 3
 	}
-	r, err := loadRoots()
-	if err != nil {
-		return 3
-	}
-	code := reportRefusal(r, args[0], args[1], fields[0], fields[1:], stderr)
-	if code == 0 {
-		return 3
+	var code int
+	switch args[1] {
+	case "syntax-block", "syntax-audit", "syntax-link":
+		// The shell has stripped the entry prefix and completed startup.
+		// Reparse the original command without opening any stores or logs.
+		p := runcli.Dispatch("safe-run", fields[1:])
+		if p.Prefix != 0 || p.Kind != args[0] || "syntax-"+p.Action != args[1] || p.Operation != "invalid" || p.Problem == "" {
+			return 3
+		}
+		if _, err := fmt.Fprintln(stderr, runError+p.Problem); err != nil {
+			return 3
+		}
+		code = 1
+	default:
+		r, err := loadRoots()
+		if err != nil {
+			return 3
+		}
+		code = reportRefusal(r, args[0], args[1], fields[0], fields[1:], stderr)
+		if code == 0 {
+			return 3
+		}
 	}
 	return writeToolFields(out, []string{"run-refusal/1", args[0], args[1], strconv.Itoa(code)})
 }
