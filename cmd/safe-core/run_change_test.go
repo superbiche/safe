@@ -168,9 +168,10 @@ func TestScriptStoreWrites(t *testing.T) {
 		}
 	}
 	big := strings.Repeat("x", 160000)
-	add := func(name string) int {
-		return writeScripts(file, name, &runstore.ScriptGrant{Version: "1.2.3-beta+build", SHA: "sha512-first", Ecosystem: "npm", Scripts: json.RawMessage(`{"install":"` + big + `"}`)}, io.Discard)
+	addWithLog := func(name string, log io.Writer) int {
+		return writeScripts(file, name, &runstore.ScriptGrant{Version: "1.2.3-beta+build", SHA: "sha512-first", Ecosystem: "npm", Scripts: json.RawMessage(`{"install":"` + big + `"}`)}, log)
 	}
+	add := func(name string) int { return addWithLog(name, io.Discard) }
 	for _, bad := range []string{"{", "{}", `{"packages":[]}`, `{"packages":{}} {}`, `{"packages":{"pkg":"legacy"}}`} {
 		write(bad)
 		if add("a") != 1 || contents() != bad {
@@ -188,13 +189,15 @@ func TestScriptStoreWrites(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
 		wg.Go(func() {
-			if add(name) != 0 {
-				t.Error(name)
+			var log bytes.Buffer
+			if addWithLog(name, &log) != 0 {
+				t.Errorf("add %s: %s", name, log.String())
 			}
 		})
 	}
-	if writeScripts(file, "end", nil, io.Discard) != 0 {
-		t.Fatal("remove")
+	var log bytes.Buffer
+	if writeScripts(file, "end", nil, &log) != 0 {
+		t.Errorf("remove end: %s", log.String())
 	}
 	wg.Wait()
 	var store struct {
