@@ -77,6 +77,31 @@ func TestFlags(t *testing.T) {
 	}
 }
 
+func TestRunnerOptions(t *testing.T) {
+	for _, c := range []struct {
+		args  []string
+		flags int
+		want  RunnerOptions
+	}{
+		{[]string{"-w", "-n", "-s", "-y", "--proxy", "--force", "--no", "pkg"}, 7,
+			RunnerOptions{Write: true, Network: true, Secrets: true, Yes: true, Proxy: true, Force: true, NoInstall: true, Explicit: true}},
+		{[]string{"--network", "--allow-secrets", "--proxy", "--strict", "--write", "--yes", "pkg", "--network", "--", "--"}, 6,
+			RunnerOptions{Write: true, Secrets: true, Proxy: true, Yes: true, Explicit: true, Separator: 2}},
+		{[]string{"--write", "--strict", "pkg", "--"}, 2, RunnerOptions{Explicit: true, Separator: 1}},
+		{[]string{"--strict", "--network", "--node24", "--node22", "--py312", "--py314", "pkg"}, 6,
+			RunnerOptions{Network: true, Node: "22", Python: "314", Explicit: true}},
+		{[]string{"-q", "--quiet", "--silent", "--no-install", "--", "--help", "--", "--force"}, 5, RunnerOptions{NoInstall: true}},
+		{[]string{"end", "", "\xff\n", "--force", "--", "--write"}, 0, RunnerOptions{Separator: 4}},
+	} {
+		for _, name := range []string{"safe-run", "npx", "bunx"} {
+			p := Dispatch(name, c.args)
+			if p.Action != "package" || p.Flags != c.flags || p.Runner != c.want {
+				t.Errorf("%s %q: %+v, want %d flags and %+v", name, c.args, p, c.flags, c.want)
+			}
+		}
+	}
+}
+
 func TestHelp(t *testing.T) {
 	b, err := os.ReadFile("../../bin/safe-run")
 	if err != nil {

@@ -271,6 +271,14 @@ for mode in built standalone; do
   expect bun '@scope/pkg@1.2.3' 0011 24/312 11111 -w '' -- --no-init $'arg\xff\n' stdin
   invoke 0 yes safe-pipx-run -- --help -- --force
   expect pipx --help 1000 / 00000 -- --force stdin
+  invoke 0 yes npx --silent --no-install -q end '' --force -- --write --
+  expect npm end 1000 / 10000 '' --force --write -- stdin
+  invoke 0 yes safe-run --network --write --strict --allow-secrets pkg --
+  expect npm pkg 1001 / 00001 stdin
+  invoke 0 yes safe-run --strict -w --node24 --node22 --py312 --py314 -y pkg -- '' --
+  expect npm pkg 0100 22/314 01001 '' -- stdin
+  invoke 0 yes safe-run -- pkg -- -- --force
+  expect npm pkg 1000 / 00000 -- -- --force stdin
   invoke 100 yes uvx --no-install pkg
   grep -Fq 'unrecognized flag' "$work/err"
   invoke 100 yes npx --package=x
@@ -303,21 +311,33 @@ case "$FAULT" in
   unlink) printf '%s\0' npm init 0 unlink 0 link end ;;
   silent) exit 0 ;;
   short) printf 'npm\0init\0end\0' ;;
-  kind) printf '%s\0' uv init 0 package 1 '' end ;;
-  init) printf '%s\0' npm skip 0 package 1 '' end ;;
-  prefix) printf '%s\0' npm init 1 package 1 '' end ;;
-  action) printf '%s\0' npm init 0 install 1 '' end ;;
-  flags) printf '%s\0' npm init 0 package 2 '' end ;;
-  body) printf '%s\0' npm init 0 package 1 altered end ;;
-  extra) printf '%s\0' npm init 0 package 1 '' extra end ;;
-  failed) printf '%s\0' npm init 0 package 1 '' end; exit 3 ;;
+  old) printf '%s\0' npm init 0 package 1 '' end ;;
+  *)
+    frame=(npm init 0 package 1 runner/1 1 0 0 0 0 0 0 1 '' '' 2)
+    case "$FAULT" in
+      kind) frame[0]=uv ;;
+      init) frame[1]=skip ;;
+      prefix) frame[2]=1 ;;
+      action) frame[3]=install ;;
+      flags) frame[4]=2 ;;
+      body) frame[5]=altered ;;
+      bit-*) i=${FAULT#bit-}; frame[i]=$((1 - frame[i])) ;;
+      node) frame[14]=24 ;;
+      python) frame[15]=314 ;;
+      swallow) frame[16]=1 ;;
+      offset) frame[16]='1+1' ;;
+      extra) frame+=(extra) ;;
+      truncated) unset 'frame[16]' ;;
+      failed) printf '%s\0' "${frame[@]}" end; exit 3 ;;
+    esac
+    printf '%s\0' "${frame[@]}" end ;;
 esac
 STUB
 chmod +x "$CORE_EXE"
 export FAULT
-for mode in silent short kind init prefix action flags body extra failed; do
+for mode in silent short old kind init prefix action flags body bit-{6..13} node python swallow offset extra truncated failed; do
   FAULT=$mode
-  invoke 100 no safe-run --write pkg
+  invoke 100 no safe-run --write pkg child -- --force
   [[ ! -s "$work/out" ]] && grep -Fq 'dispatcher unusable' "$work/err" || fail "$mode refusal"
 done
 echo 'ok - broken dispatcher stops before initialization and execution'
