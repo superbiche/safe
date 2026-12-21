@@ -124,8 +124,14 @@ against the original words before initialization and slices the caller's
 arguments in place. The standalone checkout uses the same checks to build
 its own plan. Older shells still get `runner/1` without the target via
 `--invocation` and an empty package body with `--trust`.
-`internal/runcli/help.txt` supplies the compiled help. Run
-`scripts/render-run-help` to refresh the standalone copy.
+
+For version, help and missing packages, `run-dispatch --info` returns the
+action and a short `info/1` field bound to the runner version. The shell
+checks the plan before startup. After startup, `run-present` writes the
+compiled response directly on fd 3 and returns the delivery status. This
+path needs no report producer. Older shells still get embedded help and an
+empty version field. `internal/runcli/help.txt` supplies the compiled help.
+Run `scripts/render-run-help` to refresh the standalone copy.
 
 The runner requests `run-dispatch --trust` for the management operation,
 including the selected `audit --since` position and the subcommand for

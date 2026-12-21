@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/superbiche/safe/internal/runcli"
+	"github.com/superbiche/safe/internal/runprobe"
 )
 
 func runDispatch(args []string, in io.Reader, out io.Writer) int {
@@ -24,7 +25,8 @@ func runDispatch(args []string, in io.Reader, out io.Writer) int {
 	target := len(args) == 2 && args[0] == "--target"
 	invocation := target || len(args) == 2 && args[0] == "--invocation"
 	trust := invocation || len(args) == 2 && args[0] == "--trust"
-	if len(args) != 1 && !commands && !trust {
+	info := len(args) == 2 && args[0] == "--info"
+	if len(args) != 1 && !commands && !trust && !info {
 		return 2
 	}
 	argv, ok := toolFields(in)
@@ -33,7 +35,16 @@ func runDispatch(args []string, in io.Reader, out io.Writer) int {
 	}
 	p := runcli.Dispatch(args[len(args)-1], argv)
 	body := ""
-	if p.Action == "help" || p.Action == "missing" {
+	if info {
+		// Commit to the compiled response before startup. Older shells
+		// still expect the whole help text (and an empty version field).
+		switch p.Action {
+		case "help", "missing", "version":
+			body = "info/1:" + runprobe.Version
+		default:
+			return 3
+		}
+	} else if p.Action == "help" || p.Action == "missing" {
 		body = runcli.Help
 	} else if trust {
 		body = p.Operation

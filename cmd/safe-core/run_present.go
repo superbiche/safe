@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/superbiche/safe/internal/runcli"
 	"github.com/superbiche/safe/internal/runhistory"
 	"github.com/superbiche/safe/internal/runprobe"
 	"github.com/superbiche/safe/internal/strictjson"
@@ -18,7 +19,27 @@ func runPresent(args []string, in io.Reader, receipt, stderr io.Writer) int {
 	if out == nil {
 		return 3
 	}
+	if len(args) == 2 && args[1] == "--static" {
+		return presentInfo(args[0], out, receipt)
+	}
 	return presentReport(args, in, out, stderr, receipt)
+}
+
+// These answers need no producer, store access or caller input.
+func presentInfo(kind string, out io.WriteCloser, receipt io.Writer) int {
+	var body, code string
+	switch kind {
+	case "version":
+		body, code = runnerVersionLine, "0"
+	case "help":
+		body, code = runcli.Help, "0"
+	case "missing":
+		body, code = runcli.Help, "1"
+	default:
+		out.Close()
+		return 3
+	}
+	return deliverReport(kind, code, body, "", out, io.Discard, receipt)
 }
 
 func presentReport(args []string, in io.Reader, out io.WriteCloser, stderr, receipt io.Writer) int {
@@ -33,13 +54,17 @@ func presentReport(args []string, in io.Reader, out io.WriteCloser, stderr, rece
 		out.Close()
 		return 3
 	}
+	return deliverReport(args[0], code, body, diagnostic, out, stderr, receipt)
+}
+
+func deliverReport(kind, code, body, diagnostic string, out io.WriteCloser, stderr, receipt io.Writer) int {
 	n, err := io.WriteString(out, body)
 	if closeErr := out.Close(); closeErr != nil || err != nil || n != len(body) {
 		code = "1"
 	} else if n, err := io.WriteString(stderr, diagnostic); err != nil || n != len(diagnostic) {
 		code = "1"
 	}
-	return writeToolFields(receipt, []string{"run-present/1", args[0], code})
+	return writeToolFields(receipt, []string{"run-present/1", kind, code})
 }
 
 func validReport(args []string, code, body, diagnostic string) bool {
@@ -50,7 +75,7 @@ func validReport(args []string, code, body, diagnostic string) bool {
 		if len(args) != 2 || args[1] != runprobe.Version {
 			return false
 		}
-		header = "safe run " + args[1] + "\n"
+		header = runnerVersionLine
 	case "review":
 		if len(args) != 3 || (args[1] != "0" && args[1] != "1") || (args[2] != "0" && args[2] != "1") {
 			return false
