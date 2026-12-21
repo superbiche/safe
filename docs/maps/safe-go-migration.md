@@ -24,6 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- Go selects local files or explicit URLs for both block import commands. It buffers a successful system curl transfer before taking the writer lock. The installed shell passes the original operand and checks the existing change receipt.
+
 - After a confirmed local trust edit the installed runner asks `safe-core run-refresh` to check automatic publication for that family. The direct CLI calls the same Go code after unlocking. The `run-refresh/1` receipt confirms that Go handled the request, including an opt-out, skip or warning. Missing confirmation leaves the local change intact and never triggers a retry. Older shells still control refresh after `run-change`.
 
 - For package requests, `safe-core run-notice` reports a disabled proxy before parsing the spec and a skipped host pin after route selection. Only the pin notice takes context and operands on a private pipe and writes an audit entry. Bash checks the `run-notice/1` receipt before continuing and never retries a lost reply. The standalone shell retains both notices.
@@ -339,9 +341,9 @@ The older `safe-core run-scripts-allow` protocol still stages proposals
 for an older shell during upgrades. It cannot publish a grant.
 
 `safe run block` and `safe-core run block` share the same Go writer for
-add, remove and import. Go reads local input before locking `blocked.json.lock`,
+add, remove and import. Go reads the complete input before locking `blocked.json.lock`,
 preserves file order and checks the snapshot before replacing the store.
-The shell stages explicit URL downloads and validates the `run-change`
+The shell validates the `run-change`
 receipt without retrying. The older `run-block` protocol still prepares
 proposals for older shells during upgrades. Package matching is unchanged.
 

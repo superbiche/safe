@@ -4864,22 +4864,7 @@ cmd_one_shot_project_change() { run_grant_change one-shot-project "$@"; }
 cmd_block_add()    { run_grant_change block add "$1"; }
 cmd_block_remove() { run_grant_change block remove "$1"; }
 cmd_block_list()   { run_native_report block; }
-
-# Only the shell fetches URLs. A failed transfer can leave a valid-looking
-# prefix, so finish the download before asking Go to open the store.
-cmd_block_import() (
-  local source=$1 dir
-  if [[ ! -e $source && ! -L $source && $source =~ ^[a-zA-Z][a-zA-Z0-9+.-]*:// ]]; then
-    umask 077
-    dir=$(mktemp -d "$CONFIG_DIR/.block.XXXXXXXX") || die "cannot stage blocklist import"
-    trap 'rm -rf -- "$dir"' EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    curl -fsSL -- "$source" </dev/null >"$dir/input" || die "blocklist download failed; check the URL and retry"
-    source=$dir/input
-  fi
-  run_grant_change block import "$source"
-)
+cmd_block_import() { run_grant_change block import "$1"; }
 
 # ---------------------------------------------------------------------------
 # Subcommands: audit, status

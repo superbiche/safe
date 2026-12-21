@@ -20,7 +20,7 @@ const runUsage = `usage: safe-core run [--no-init] {host-allow|scripts-allow|blo
        safe-core run [--no-init] scripts-allow {remove|rm} <pkg>
        safe-core run [--no-init] one-shot-project {add|remove|rm} [<dir>...]
        safe-core run [--no-init] block {add|remove|rm} <pkg>
-       safe-core run [--no-init] block import <file>
+       safe-core run [--no-init] block import <url-or-file>
        safe-core run [--no-init] host-allow add <pkg>@<version> [--ecosystem <name>] [--accept-block]
        safe-core run [--no-init] host-allow update <pkg>@<version>
        safe-core run [--no-init] host-allow {remove|rm} <pkg>
@@ -154,8 +154,7 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 			return usage()
 		}
 	case writeBlock:
-		// Only local files. The shell owns network fetches.
-		if len(args) != plan.Prefix+3 || (plan.Operation == "block-import" && strings.Contains(args[plan.Prefix+2], "://")) {
+		if len(args) != plan.Prefix+3 {
 			return usage()
 		}
 	case len(args) > plan.Prefix+2:
@@ -236,7 +235,7 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 		return changeGrant(r, plan.Action, plan.Operation, args[plan.Prefix+2:], stdin, stderr, terminalFile(out), timeout)
 	}
 	if writeBlock {
-		return nativeBlock(config+"/blocked.json", strings.TrimPrefix(plan.Operation, "block-"), args[plan.Prefix+2], stderr)
+		return nativeBlock(config, strings.TrimPrefix(plan.Operation, "block-"), args[plan.Prefix+2], stderr)
 	}
 	log := data + "/audit.log"
 	var body string

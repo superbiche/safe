@@ -59,7 +59,7 @@ func TestNativeBlock(t *testing.T) {
 		return diag.String()
 	}
 	invoke(2, "block", "remove", "key", "extra")
-	invoke(2, "block", "import", "https://example.invalid/list")
+	invoke(2, "block", "import", "input", "extra")
 	invoke(1, "--no-init", "block", "add", "pkg")
 	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
 		t.Fatal("cold writes", entries, err)
@@ -91,7 +91,17 @@ func TestNativeBlock(t *testing.T) {
 	if raw := read(path); strings.Contains(raw, `"a":`) || !strings.Contains(raw, `"@org/*":`) || !strings.Contains(raw, `"@foo/bar":`) {
 		t.Fatal(raw)
 	}
+	t.Chdir(home)
+	t.Setenv("PATH", "/missing")
+	write("list{1,2}", "Remote\n")
+	invoke(0, "block", "import", "file://"+home+"/list{1,2}")
+	if !strings.Contains(read(path), `"remote":`) {
+		t.Fatal("URL was not fetched literally")
+	}
 	saved := read(path)
+	if note := invoke(1, "block", "import", "file://"+home+"/missing-marker"); !strings.Contains(note, "blocklist download failed") || strings.Contains(note, "missing-marker") {
+		t.Fatal(note)
+	}
 	for _, raw := range []string{"{", "[]", `{"packages":{"a":{},"a":{}}}`, "a\x00b", "\xff"} {
 		write(dir, raw)
 		invoke(1, "block", "import", dir)
@@ -173,5 +183,38 @@ func TestBlockChangeReceipt(t *testing.T) {
 	change(0, "1", "add", "bad name")
 	if read() != saved {
 		t.Fatal("failed request changed blocklist")
+	}
+}
+
+func TestBlockInput(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	// Invalid config prevents any download, even for an explicit scheme.
+	if err := os.WriteFile("config.json", []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{"example.org/list", "dir/file://missing", "1abc://list", "https:/list"} {
+		if _, err := blockInput(dir, source); err == nil || !strings.Contains(err.Error(), "regular local file") {
+			t.Fatal(source, err)
+		}
+	}
+	const source = "A+1.b-c://host/list"
+	if _, err := blockInput(dir, source); err == nil || !strings.Contains(err.Error(), "download failed") {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll("A+1.b-c:/host", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("target", source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := blockInput(dir, source); err == nil || !strings.Contains(err.Error(), "regular local file") {
+		t.Fatal("dangling link", err)
+	}
+	if err := os.WriteFile(source, []byte("local"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if body, err := blockInput(dir, source); err != nil || string(body) != "local" {
+		t.Fatal(string(body), err)
 	}
 }

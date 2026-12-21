@@ -58,7 +58,7 @@ func runChange(args []string, stdin io.Reader, out, stderr io.Writer) int {
 	}
 	var rc int
 	if family == "block" {
-		rc = nativeBlock(r.Config+"/run/blocked.json", verb, rest[0], stderr)
+		rc = nativeBlock(r.Config+"/run", verb, rest[0], stderr)
 	} else if family == "private-registry" {
 		rc = changePrivate(r, verb, rest[1:], rest[0] == "init", stdin, stderr)
 	} else if family == "host-allow" && verb != "remove" {

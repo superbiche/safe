@@ -1303,15 +1303,16 @@ safe run block list
 safe run block import ./blocked-packages.txt
 ```
 
-The static binary supports `safe-core run block add <pkg>`, `remove <pkg>`
-(or `rm`) and `import <file>` without external tools. Each takes exactly
-one operand. Both entry points use the same Go writer. With `--no-init`
-the store must already exist.
+`safe-core run block` supports `add <pkg>`, `remove <pkg>` (or `rm`) and
+`import <url-or-file>`. Each takes exactly one operand. Both entry points
+use the same Go writer. With `--no-init` the store must already exist.
 
-Use `safe run block import` for remote lists. Give an explicit URL such as
-`https://example.org/blocked.txt`. The shell checks for a local file first.
-A missing path without a URL scheme stays local. Only a successful download
-reaches the writer, as a private temporary file.
+For remote lists, give an explicit URL such as `https://example.org/blocked.txt`.
+A local file takes precedence, and a dangling symlink or a missing path without
+a URL scheme fails locally. Only URL imports require `/usr/bin/curl`. Go uses
+the proxy and CA settings from `install.network`, disables curl configuration
+files and URL globbing, and waits for a successful transfer before locking
+the blocklist. A failed transfer discards even a valid-looking partial list.
 
 The blocklist supports JSON or newline-list imports and is shared with
 `safe audit package-audit`.
