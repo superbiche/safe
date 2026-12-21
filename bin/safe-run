@@ -1039,19 +1039,42 @@ safe_run_find_gate_bound_target() {
   printf '%s\n' "$target"
 }
 
-# Only an already selected refusal can reach this helper. Keep operands
-# and caller metadata off argv and never replay an uncertain audit append.
-native_refusal() {
-  local reason=$1 code=$2 context
-  shift 2
-  context=$(context_label)
-  local -a receipt=()
-  mapfile -d '' -t receipt < <(
+# Keep diagnostic operands off argv and never replay an uncertain append.
+# The caller validates the operation-specific receipt before continuing.
+read_runner_report() {
+  local -n report_fields=$1
+  local operation=$2 reason=$3
+  shift 3
+  mapfile -d '' -t report_fields < <(
     set -o pipefail
     local rc=0
-    printf '%s\0' "$context" "$@" end | "$CORE_EXE" run-refuse "$RUNNER_KIND" "$reason" || rc=$?
+    printf '%s\0' "$@" end | "$CORE_EXE" "$operation" "$RUNNER_KIND" "$reason" || rc=$?
     printf 'rc=%s\0' "$rc"
   )
+}
+
+native_notice() {
+  local reason=$1
+  shift
+  local -a receipt=()
+  read_runner_report receipt run-notice "$reason" "$@"
+  if [[ ${#receipt[@]} == 6 && ${receipt[0]} == run-notice/1 &&
+        ${receipt[1]} == "$RUNNER_KIND" && ${receipt[2]} == "$reason" &&
+        ${receipt[4]} == end && ${receipt[5]} == rc=0 ]]; then
+    case "$reason:${receipt[3]}" in
+      proxy:0|pin:0) return 0 ;;
+      pin:1) exit 1 ;;
+    esac
+  fi
+  err "BLOCKED: runner notice unconfirmed; check the audit log and rerun install.sh"
+  exit 100
+}
+
+native_refusal() {
+  local reason=$1 code=$2
+  shift 2
+  local -a receipt=()
+  read_runner_report receipt run-refuse "$reason" "$(context_label)" "$@"
   if [[ ${#receipt[@]} == 6 && ${receipt[0]} == run-refusal/1 &&
         ${receipt[1]} == "$RUNNER_KIND" && ${receipt[2]} == "$reason" &&
         ${receipt[3]} == "$code" && ${receipt[4]} == end && ${receipt[5]} == rc=0 ]]; then
@@ -2244,9 +2267,13 @@ dispatch_run() {
     return "$rc"
   fi
   if [[ $skipped == 1 ]]; then
-    audit_log "$runner_label" "$pkgver" "INFO" "$(context_label)" \
-      "HOST_ALLOW_SKIPPED_NO_IGNORE_SCRIPTS" "runner=$runner_label"
-    info "host-allow ignored for $runner_label (no --ignore-scripts equivalent); using sandbox"
+    if (( native )); then
+      native_notice pin "$(context_label)" "$pkg" "$version"
+    else
+      audit_log "$runner_label" "$pkgver" "INFO" "$(context_label)" \
+        "HOST_ALLOW_SKIPPED_NO_IGNORE_SCRIPTS" "runner=$runner_label"
+      info "host-allow ignored for $runner_label (no --ignore-scripts equivalent); using sandbox"
+    fi
   fi
   if [[ $tier == known-error ]]; then
     if (( native )); then native_refusal known-error 100; fi
@@ -2394,7 +2421,11 @@ handle_runner_invocation() {
     *) run_dispatch_unusable ;;
   esac
   if [[ "$ALLOW_NETWORK" != "1" && "$PROXY_PASSTHROUGH" == "1" ]]; then
-    printf '%s\n' '[safe run] WARNING: --proxy ignored because network is disabled' >&2
+    if [[ -x "$CORE_EXE" ]]; then
+      native_notice proxy
+    else
+      printf '%s\n' '[safe run] WARNING: --proxy ignored because network is disabled' >&2
+    fi
     PROXY_PASSTHROUGH=0
   fi
   dispatch_run "$package_word" "$@"

@@ -36,6 +36,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && (args[0] == "run-install" || args[0] == "run-sandbox" || args[0] == "run-package") {
 		return runContainer(args[0], args[1:], stdin, stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "run-notice" {
+		return runNotice(args[1:], stdin, stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "run-refuse" {
 		return runRefuse(args[1:], stdin, stdout, stderr)
 	}

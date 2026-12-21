@@ -60,7 +60,7 @@ func nativeInstall(r roots.Roots, args []string, stdin io.Reader, out, stderr io
 		return 1
 	}
 	if p.Proxy && !p.Network {
-		fmt.Fprintln(stderr, "[safe run] WARNING: --proxy ignored because network is disabled")
+		fmt.Fprintln(stderr, disabledProxyWarning)
 		p.Proxy = false
 	}
 	for i, pkg := range p.Packages {

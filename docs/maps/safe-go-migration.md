@@ -24,6 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- For package requests, `safe-core run-notice` reports a disabled proxy before parsing the spec and a skipped host pin after route selection. Only the pin notice takes context and operands on a private pipe and writes an audit entry. Bash checks the `run-notice/1` receipt before continuing and never retries a lost reply. The standalone shell retains both notices.
+
 - For a rejected runner flag, path, package spec or package route, Bash sends the reason and runner kind to `safe-core run-refuse`. A private pipe carries the context and operands, including caller attribution only for invalid names and non-interactive unknown packages. Go emits the diagnostic and appends the applicable audit entry. The `run-refusal/1` receipt confirms the kind, reason and refusal code. It never authorizes a launch. The standalone shell retains its own reporting path.
 
 - Go selects gate delegation for exact bare tool names unless the runner requested local-only execution. The installed shell checks that decision and sends the tool name, runner kind, sandbox flag indicator and arguments to `safe-core run-launch gate`. Go resolves and checks the first executable on the caller's PATH, logs the decision and replaces the process.
