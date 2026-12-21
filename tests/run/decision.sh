@@ -193,3 +193,52 @@ for fault in silent short stale name version flag skipped bad-tier redirect wron
   if [[ $fault == stale ]]; then [[ $(<requests) == $'--decision\n--confirm' ]]; else [[ $(<requests) == --decision ]]; fi
 done
 echo 'ok - broken decisions and stale confirmations stop without execution or replay'
+
+# The refusal writer may already have appended a record before losing the
+# reply. Even a receipt claiming success must never start a package.
+cat >"$layout/safe-core" <<'STUB'
+#!/usr/bin/bash
+set -eu
+if [[ $1 != run-refuse ]]; then exec "${0%/*}/real" "$@"; fi
+[[ $# == 3 && $2 == npm && $3 == mismatch ]]
+echo call >>requests
+mode=$(<fault)
+frame=(run-refusal/1 npm mismatch 101)
+case $mode in
+  silent) exit 0 ;;
+  short) printf '%s\0' run-refusal/1; exit 0 ;;
+  wrong-kind) frame[1]=bun ;;
+  wrong-reason) frame[2]=unknown ;;
+  success) frame[3]=0 ;;
+  extra) frame+=(extra) ;;
+  late) "${0%/*}/real" "$@"; exit 1 ;;
+esac
+printf '%s\0' "${frame[@]}" end
+STUB
+audit=$work/roots/data/run/audit.log
+for fault in silent short wrong-kind wrong-reason success extra late; do
+  echo "$fault" >fault
+  : >requests
+  : >"$audit"
+  invoke 100 fixture@2.0.0
+  grep -Fq 'runner refusal unconfirmed' err
+  [[ $(<requests) == call ]]
+  if [[ $fault == late ]]; then
+    [[ $(wc -l <"$audit") == 1 ]]
+    grep -Fq 'fixture@2.0.0 | BLOCKED | non-tty | VERSION_MISMATCH | pinned=1.0.0' "$audit"
+  else
+    [[ ! -s $audit ]]
+  fi
+done
+mv "$layout/real" "$layout/safe-core"
+rm "$audit"
+mkdir "$audit"
+invoke 101 fixture@2.0.0
+grep -Fq 'pinned to fixture@1.0.0' err
+grep -Fq 'cannot append runner audit log' err
+echo 'ok - broken refusal replies never replay an append and log failure preserves the refusal'
+echo '{' >"$cfg/blocked.json"
+invoke 100 fixture
+grep -Fq 'audit-infrastructure breakage' err
+grep -Fq 'cannot append runner audit log' err
+echo 'ok - an unreadable blocklist does not hide a second audit log failure'
