@@ -2537,10 +2537,13 @@ trust_usage() {
 cmd_run_trust() {
   local family=$1 op=$2 sub=${3:-list}
   shift 2
-  if (( $# )); then shift; fi
   if [[ "$family" == one-shot-project ]]; then
     [[ "$SAFE_ROOT_HOME" == /* ]] || die "the home of the roots record is not an absolute path: the operator's store cannot be located"
   fi
+  if [[ ( $op == usage || $op == unknown ) && -x $CORE_EXE ]]; then
+    native_refusal "syntax-$family" 1 "$family" "$@"
+  fi
+  if (( $# )); then shift; fi
   if [[ "$op" == usage ]]; then
     [[ "$sub" != rm ]] || sub=remove
     trust_usage "$family:$sub"
@@ -2599,7 +2602,7 @@ cmd_run_trust() {
 # an extra switch from the reply. A standalone checkout binds the same words.
 bind_trust_options() {
   local key=$1 word role problem='' pos=2 n=0
-  local -a plan=()
+  local -a plan=() original=()
   shift
   if [[ -x "$CORE_EXE" ]]; then
     read_run_frame plan --options "$key" "$@"
@@ -2607,7 +2610,7 @@ bind_trust_options() {
     [[ $n -ge 4 && ${plan[0]} == "$key" ]] || run_dispatch_unusable
     case "${plan[1]}" in
       ok) ;;
-      invalid) (( n == 4 )) || run_dispatch_unusable ;;
+      invalid) (( n == 4 )) || run_dispatch_unusable; original=("$@") ;;
       *) run_dispatch_unusable ;;
     esac
   fi
@@ -2622,10 +2625,10 @@ bind_trust_options() {
       host-allow:export:--json) : ;;
       host-allow:export:--sign|private-registry:export:--sign) sign=1 ;;
       host-allow:export:--out|private-registry:export:--out)
-        if [[ -z ${1-} ]]; then problem="--out requires a directory"; break; fi
+        if [[ -z ${1-} ]]; then problem=directory; break; fi
         out_dir=$1; out_set=1; shift ;;
       host-allow:follow:--from|private-registry:follow:--from)
-        if [[ -z ${1-} ]]; then problem="--from requires a directory"; break; fi
+        if [[ -z ${1-} ]]; then problem=directory; break; fi
         from=$1; shift ;;
       host-allow:follow:--dry-run|private-registry:follow:--dry-run|host-allow:import:--dry-run) dry_run=1 ;;
       host-allow:add:--accept-block) accept_block=1 ;;
@@ -2633,7 +2636,7 @@ bind_trust_options() {
         role=--ecosystem=; ecosystem=${word#--ecosystem=} ;;
       host-allow:add:--ecosystem|private-registry:add:--ecosystem|\
       private-registry:add:--origin|private-registry:add:--owner|private-registry:add:--namespace)
-        if (( $# == 0 )); then problem="$word requires a value"; break; fi
+        if (( $# == 0 )); then problem=value; break; fi
         case "$word" in
           --ecosystem) ecosystem=$1 ;;
           --origin) origin=$1 ;;
@@ -2641,15 +2644,11 @@ bind_trust_options() {
           --namespace) ns_args+=(--namespace "$1") ;;
         esac
         shift ;;
-      host-allow:import:-*) problem="unknown flag: $word (usage: safe run host-allow import <file> [--dry-run])"; break ;;
+      host-allow:import:-*) problem=flag; break ;;
       host-allow:import:*)
-        if [[ -n "$file" ]]; then problem="usage: safe run host-allow import <file> [--dry-run]"; break; fi
+        if [[ -n "$file" ]]; then problem=file; break; fi
         role=file; file=$word ;;
-      host-allow:review:*) problem="unknown host-allow review flag: $word"; break ;;
-      host-allow:export:*) problem="unknown flag: $word (usage: safe run host-allow export [--json] [--sign [--out <dir>]])"; break ;;
-      private-registry:export:*) problem="unknown flag: $word (usage: safe run private-registry export [--sign [--out <dir>]])"; break ;;
-      host-allow:follow:*|private-registry:follow:*) problem="unknown flag: $word (usage: safe run ${key%:*} follow [--dry-run] [--from <dir>])"; break ;;
-      *) problem="unknown flag: $word"; break ;;
+      *) problem=flag; break ;;
     esac
     if (( n )) && [[ ${plan[1]} == ok ]]; then
       [[ $pos -lt $((n-2)) && ${plan[pos]} == "$role" ]] || run_dispatch_unusable
@@ -2659,16 +2658,37 @@ bind_trust_options() {
   if [[ -z "$problem" ]]; then
     case "$key" in
       host-allow:export|private-registry:export)
-        if (( out_set && ! sign )); then problem="--out requires --sign"; fi ;;
+        if (( out_set && ! sign )); then problem=sign; fi ;;
       host-allow:import)
-        if [[ -z "$file" ]]; then problem="usage: safe run host-allow import <file> [--dry-run]"; fi ;;
+        if [[ -z "$file" ]]; then problem=file; fi ;;
     esac
   fi
   if [[ -n "$problem" ]]; then
     [[ $n == 0 || ${plan[1]} == invalid ]] || run_dispatch_unusable
-    die "$problem"
+    if (( n )); then native_refusal "syntax-options:$key" 1 "$key" "${original[@]}"; fi
+    standalone_trust_error "$problem" "$key" "${word-}"
   fi
   [[ $n == 0 || ( ${plan[1]} == ok && $pos == $((n-2)) ) ]] || run_dispatch_unusable
+}
+
+standalone_trust_error() {
+  local problem=$1 key=$2 word=$3
+  case "$problem" in
+    directory) die "$word requires a directory" ;;
+    value) die "$word requires a value" ;;
+    sign) die "--out requires --sign" ;;
+    file) die "usage: safe run host-allow import <file> [--dry-run]" ;;
+    flag) ;;
+    *) run_dispatch_unusable ;;
+  esac
+  case "$key:$word" in
+    host-allow:import:-*) die "unknown flag: $word (usage: safe run host-allow import <file> [--dry-run])" ;;
+    host-allow:review:*) die "unknown host-allow review flag: $word" ;;
+    host-allow:export:*) die "unknown flag: $word (usage: safe run host-allow export [--json] [--sign [--out <dir>]])" ;;
+    private-registry:export:*) die "unknown flag: $word (usage: safe run private-registry export [--sign [--out <dir>]])" ;;
+    host-allow:follow:*|private-registry:follow:*) die "unknown flag: $word (usage: safe run ${key%:*} follow [--dry-run] [--from <dir>])" ;;
+    *) die "unknown flag: $word" ;;
+  esac
 }
 
 # ---------------------------------------------------------------------------

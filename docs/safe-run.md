@@ -97,11 +97,18 @@ and leaves the completed grant intact. The standalone checkout uses
 jq's JSON parsing conventions. Both paths preserve the existing warning
 for secret-like files even with a boolean `warn_env_files: false`.
 
-For `block`, `audit` and `link`, the installed `safe run` reports syntax
-errors after normal startup and exits 1. `--no-init` still skips startup.
-Syntax errors never append an audit entry. If the Go helper cannot confirm
-the diagnostic, the runner exits 100 without repeating it. Run `install.sh`
-to update the shell and core together.
+The installed `safe run` reports syntax errors for `block`, `audit`, `link`,
+`host-allow`, `scripts-allow` and `private-registry` through Go. This also
+covers unknown `one-shot-project` subcommands. The runner keeps each
+command’s startup order and `--no-init` still skips initialization. For
+`host-allow add` and `update`, `scripts-allow add` and `private-registry add`,
+a missing required leading operand gives usage and exit 1. Once that
+operand is present, the operator check comes before the remaining options.
+An unattended invocation then exits 102 even if a later option is invalid.
+
+Syntax errors exit 1 without an audit entry. If the Go helper cannot
+confirm a diagnostic, the runner exits 100 without repeating it. Run
+`install.sh` to update the shell and core together.
 
 ### Log and configuration writes
 

@@ -22,19 +22,16 @@ func runRefuse(args []string, in io.Reader, out, stderr io.Writer) int {
 		return 3
 	}
 	var code int
-	switch args[1] {
-	case "syntax-block", "syntax-audit", "syntax-link":
-		// The shell has stripped the entry prefix and completed startup.
-		// Reparse the original command without opening any stores or logs.
-		p := runcli.Dispatch("safe-run", fields[1:])
-		if p.Prefix != 0 || p.Kind != args[0] || "syntax-"+p.Action != args[1] || p.Operation != "invalid" || p.Problem == "" {
+	if strings.HasPrefix(args[1], "syntax-") {
+		problem := syntaxProblem(args[0], args[1], fields[1:])
+		if problem == "" {
 			return 3
 		}
-		if _, err := fmt.Fprintln(stderr, runError+p.Problem); err != nil {
+		if _, err := fmt.Fprintln(stderr, runError+problem); err != nil {
 			return 3
 		}
 		code = 1
-	default:
+	} else {
 		r, err := loadRoots()
 		if err != nil {
 			return 3
@@ -45,6 +42,27 @@ func runRefuse(args []string, in io.Reader, out, stderr io.Writer) int {
 		}
 	}
 	return writeToolFields(out, []string{"run-refusal/1", args[0], args[1], strconv.Itoa(code)})
+}
+
+// Reparse only the stage that failed. In particular, a missing leading
+// operand must never cause us to interpret later trust options.
+func syntaxProblem(kind, reason string, words []string) string {
+	if key, ok := strings.CutPrefix(reason, "syntax-options:"); ok {
+		if kind != "npm" || !trustOptionKey(key) || len(words) == 0 || words[0] != key {
+			return ""
+		}
+		_, problem := runcli.ParseTrustOptions(key, words[1:])
+		return problem
+	}
+	p := runcli.Dispatch("safe-run", words)
+	if p.Prefix != 0 || p.Kind != kind || "syntax-"+p.Action != reason {
+		return ""
+	}
+	switch p.Operation {
+	case "invalid", "usage", "unknown":
+		return p.Problem
+	}
+	return ""
 }
 
 func reportRefusal(r roots.Roots, kind, reason, context string, f []string, stderr io.Writer) int {
