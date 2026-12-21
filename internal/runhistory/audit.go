@@ -45,9 +45,40 @@ func selected(line string, blocked bool, cutoff *int64) bool {
 	return err == nil && instant.Unix() >= *cutoff
 }
 
+// No predicate needs a whole record on an unfiltered read. Keep only the
+// last byte across chunks so a very long line can reach a short reader early.
+func copyAudit(in io.Reader, out io.Writer) error {
+	buf := make([]byte, 32*1024)
+	last := byte('\n')
+	for {
+		n, err := in.Read(buf)
+		if n > 0 {
+			last = buf[n-1]
+			if written, e := out.Write(buf[:n]); e != nil {
+				return e
+			} else if written != n {
+				return io.ErrShortWrite
+			}
+		}
+		if err == io.EOF {
+			if last != '\n' {
+				_, err = io.WriteString(out, "\n")
+				return err
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
 // Audit preserves append order and the original bytes, including invalid
 // UTF-8. Like awk, terminate even an unterminated final record with LF.
 func Audit(in io.Reader, out io.Writer, blocked bool, cutoff *int64) error {
+	if !blocked && cutoff == nil {
+		return copyAudit(in, out)
+	}
 	r := bufio.NewReader(in)
 	for {
 		line, err := r.ReadString('\n')

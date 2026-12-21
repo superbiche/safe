@@ -103,3 +103,25 @@ func TestStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestAuditChunks(t *testing.T) {
+	for _, raw := range []string{"", "\n", "a\r\n", strings.Repeat("\xff\x00", 1<<16), strings.Repeat("x", 32767) + "\n"} {
+		var out strings.Builder
+		want := raw
+		if raw != "" && !strings.HasSuffix(raw, "\n") {
+			want += "\n"
+		}
+		if err := Audit(iotest.DataErrReader(strings.NewReader(raw)), &out, false, nil); err != nil || out.String() != want {
+			t.Errorf("%d bytes: got %d, err=%v", len(raw), out.Len(), err)
+		}
+	}
+	// The first failed write must stop the read before the rest of the line.
+	in := strings.NewReader(strings.Repeat("x", 1<<20))
+	if err := Audit(in, auditClosed{}, false, nil); err != io.ErrClosedPipe || in.Len() == 0 {
+		t.Errorf("read to end or lost output error: remaining=%d err=%v", in.Len(), err)
+	}
+}
+
+type auditClosed struct{}
+
+func (auditClosed) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }

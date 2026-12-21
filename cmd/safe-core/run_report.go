@@ -17,7 +17,10 @@ func runReport(args []string, out, stderr io.Writer) int {
 	words := []string{"--no-init"}
 	var timeout time.Duration
 	switch kind {
+	case "audit-stream":
+		return runAuditStream(args[1:], 3, out, stderr)
 	case "audit":
+		// Older shells consume a header followed by the raw log on stdout.
 		if _, err := io.WriteString(out, "audit\x00"); err != nil {
 			return 3
 		}

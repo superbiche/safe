@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Go now streams `safe run audit` directly to the reader. Unfiltered reads use bounded memory even for very long records. A missing or malformed completion receipt stops the command with exit 100 without repeating output. Update `safe-run` and `safe-core` together with `install.sh`.
+
 - Go now reports operator-terminal refusals for `safe run` trust changes and signed exports. The terminal checks and exit 102 stay in place. Update `safe-run` and `safe-core` together with `install.sh`. An unconfirmed refusal stops with exit 100 without retrying.
 
 - Go now reports `safe run` syntax errors for `host-allow`, `scripts-allow` and `private-registry` and unknown `one-shot-project` subcommands. Operator checks keep their precedence. Update the shell and core together with `install.sh` to avoid exit 100 on an unconfirmed diagnostic.
