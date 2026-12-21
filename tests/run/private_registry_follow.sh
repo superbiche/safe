@@ -215,7 +215,7 @@ mv "$LAYOUT/safe-core" "$LAYOUT/real-core" || fail "stage transfer fixture"
 cat > "$LAYOUT/safe-core" <<'STUB'
 #!/usr/bin/bash
 dir=${0%/*}
-if [[ $1 == run-transfer && $3 == private-sign ]]; then
+if [[ $1 == run-refresh && $2 == private-registry ]]; then
   echo called >>"$dir/sign-calls"
   "$dir/real-core" "$@" || exit 1
   exit 1

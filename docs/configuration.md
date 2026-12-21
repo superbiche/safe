@@ -174,7 +174,9 @@ unchanged.
 operator-only `safe run host-allow export --sign`; absent, GPG uses its default.
 `follow.auto_export` (default `true`) republishes that signed export after each
 `host-allow add|update|remove` on a host that already publishes one; `false`
-keeps the export manual.
+keeps the export manual. The same setting controls private registry
+publication after local additions and removals. Signing requires an
+operator terminal, including when stdout is captured.
 `follow.signers` is a list of full GPG primary-key fingerprints. Manage it at an
 operator TTY using `safe run host-allow follow-signer add|remove <fingerprint>`;
 add requires that public key in the local GPG keyring. `follow` verifies signed

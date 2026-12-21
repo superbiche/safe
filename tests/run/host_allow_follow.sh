@@ -1091,7 +1091,9 @@ seed_auto_export() {
 signing_config=$(printf '{"follow":{"signing_key":"%s"}}' "$auto_fingerprint")
 
 seed_auto_export "$signing_config"
-pty_run "$SAFE_RUN" host-allow remove gone-pkg > "$tmp/output" 2>&1 || fail 'TTY remove on origin failed'
+# The existing operator fixture keeps terminal stdin while stdout is captured.
+pty_run /usr/bin/bash -c 'exec "$@" >"$0"' "$tmp/captured" "$SAFE_RUN" host-allow remove gone-pkg > "$tmp/output" 2>&1 || fail 'TTY remove on origin failed'
+[[ -f "$tmp/captured" && ! -s "$tmp/captured" ]] || fail 'refresh leaked output into captured stdout'
 grep -q 'republishing the signed export' "$tmp/output" || fail 'origin trust change did not announce the re-export'
 jq -e '(.packages | has("gone-pkg") | not) and .packages["fresh-pkg"].version == "1.2.3"' "$export_file" >/dev/null || fail 'origin export not refreshed after the trust change'
 gpg --no-options --batch --verify "$export_file.asc" "$export_file" > "$tmp/verify.log" 2>&1 || fail 'auto-export signature does not verify'

@@ -116,6 +116,7 @@ exercise_writes() (
   ensure_dirs
   date() { if [[ $1 == -I ]]; then echo 2026-03-01; else command date "$@"; fi; }
   host_allow_auto_export() { :; }
+  refresh_signed_export() { :; }
   audit_log() { echo "$2 $3 $5 $6" >>"$work/$variant.events"; }
   cat >"$HOST_ALLOW_FILE" <<'JSON'
 {"ext":7,"packages":{

@@ -585,9 +585,13 @@ followers hold the previous grants until `safe run host-allow export --sign`
 runs. Set `follow.auto_export` to `false` to keep the export manual. A host
 without its own export never starts publishing one.
 
-After a native add, update or revocation, the local writer releases the lock
-before signing directly with GPG. If automatic publication failed, retry
-`safe-core run host-allow export --sign` at an operator terminal.
+After an add, update or revocation, the writer releases the local lock
+before signing. Both installed entry points use Go to check the origin,
+setting and operator terminal. An operator can capture stdout. Agent
+sessions cannot sign. The installed shell requests this check only after
+confirming the edit. If the refresh reply is missing, the local edit
+still succeeds. Check the statement, signature and audit log before
+retrying `safe run host-allow export --sign` at an operator terminal.
 
 Run `safe-core run host-allow import <file> [--dry-run]` for the same manual
 import with the static binary, its `safe-roots` record and `/usr/bin/curl`.
@@ -1073,7 +1077,9 @@ stores. `add` and `remove` edit local policy. `forget-origin` removes one
 followed statement from the ledger. All three edits require an operator
 terminal even when called directly, and allow captured output.
 An origin republishes `private-registries.<host>.json` after confirmed
-local changes when automatic export is enabled. `safe run host-allow
+local changes when automatic export is enabled. Either a host export or a
+private statement for this machine identifies an origin. Removing a followed
+origin never triggers publication. `safe run host-allow
 follow` follows those statements too: a newer statement replaces the origin's
 previous one, so removals propagate. `host-allow add|update` of a private
 name is refused: its origin is trusted already, and the public registry's

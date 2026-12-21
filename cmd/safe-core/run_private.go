@@ -179,30 +179,3 @@ func editPrivate(r roots.Roots, verb string, args []string, init bool, stderr io
 	}
 	return 0
 }
-
-// The shell signs only after checking the edit receipt. For the direct
-// command, either kind of existing local statement identifies an origin.
-func refreshPrivateExport(r roots.Roots, stderr io.Writer, sign func() int) {
-	file := r.Config + "/run/config.json"
-	cfg, err := runconfig.Read(file)
-	enabled, settingErr := cfg.Setting("auto-export")
-	if err != nil || settingErr != nil {
-		fmt.Fprintln(stderr, runWarning+"could not read follow.auto_export; check "+file+" and refresh the signed export manually")
-		return
-	}
-	host, err := shortHost()
-	if enabled != "true" || err != nil || !privtrust.ValidHost(host) {
-		return
-	}
-	for _, prefix := range []string{"host-allow", "private-registries"} {
-		info, err := os.Stat(r.Home + "/Sync/state/safe/" + prefix + "." + host + ".json")
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		fmt.Fprintln(stderr, runInfo+"republishing the signed private-registry statement for followers")
-		if sign() != 0 {
-			fmt.Fprintln(stderr, runWarning+"private-registry trust changed; inspect the statement, signature and audit log before retrying: safe run private-registry export --sign")
-		}
-		return
-	}
-}
