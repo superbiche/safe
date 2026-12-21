@@ -4982,23 +4982,19 @@ run_native_report() {
 
 cmd_status() { run_native_report status; }
 
-cmd_audit() {
-  local header
-  local -a args=() codes
-  if (( $1 )); then args+=(--blocked); fi
-  if [[ -n $2 ]]; then args+=(--since "$2"); fi
-  # Only the header is text. Stream arbitrary log bytes without ever
-  # putting the log in a shell variable or treating it as a reply frame.
-  "$CORE_EXE" run-report audit "${args[@]}" </dev/null |
-    ( IFS= read -r -d '' header && [[ $header == audit ]] || exit 100; exec cat ) && return 0
-  codes=("${PIPESTATUS[@]}")
-  # A consumer such as head can close a valid stream early.
-  if [[ ${codes[1]} != 0 && ${codes[1]} != 100 ]]; then
-    die "cannot read runner audit log; check $AUDIT_LOG and the installed safe-core"
-  fi
-  [[ ${codes[1]} == 0 && ${codes[0]} == 1 ]] || run_dispatch_unusable
-  return 1
-}
+# Give Go the caller's output on fd 3. Only the completion receipt goes
+# through mapfile, so even a partial binary log can never become a reply.
+cmd_audit() (
+  local rc=0
+  local -a frame=()
+  mapfile -d '' -t frame < <(
+    "$CORE_EXE" run-report audit-stream "$1" "$2" </dev/null 3>&4 4>&- || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  [[ ${#frame[@]} == 5 && ${frame[0]} == run-audit/1 && ${frame[1]} == "$1" &&
+     ${frame[2]} =~ ^[01]$ && ${frame[3]} == end && ${frame[4]} == rc=0 ]] || run_dispatch_unusable
+  return "${frame[2]}"
+) 4>&1
 
 # ---------------------------------------------------------------------------
 # Subcommands: link / unlink (replace system runners with safe run)

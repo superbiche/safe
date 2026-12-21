@@ -74,6 +74,14 @@ probes. In a source checkout,
 run `go build -o bin/safe-core ./cmd/safe-core` from the repository root.
 For an installed copy, rerun `install.sh`.
 
+`safe run audit` streams log bytes directly from Go. Unfiltered reads
+use fixed-size chunks. `--blocked` and `--since` select whole records.
+A final record without a newline still gets one. A reader that closes
+the pipe early (for example `head`) can cause exit 1. If the shell cannot
+confirm completion it exits 100, even when some output has reached the
+reader. It never repeats a stream. Update `safe-run` and `safe-core`
+together with `install.sh`.
+
 Changes to `block`, `scripts-allow` and `one-shot-project`, as well as
 `host-allow add` and `host-allow update`, also require a matching sibling. The same operations are available through `safe-core run`. Both
 entries check for an operator terminal in the writer itself when a decision

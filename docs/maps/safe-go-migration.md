@@ -61,7 +61,7 @@ still use Bash in 1.80.0.
 
 - `safe run` and `safe-core run` now share the Go writers for script grants and standing project decisions. The writer checks the operator terminal for additions and for project removal. Bash checks the `run-change` receipt and never retries a write. Go appends project audit records only after commit.
 
-- `safe run` uses the same Go implementation as `safe-core run` for the four lists, history, status and grant reviews. Bash checks complete report replies and streams the raw audit log after its header. The shell still validates options and runs startup.
+- `safe run` uses the same Go implementation as `safe-core run` for the four lists, history, status and grant reviews. Bash checks report replies, validates options and runs startup.
 
 - `safe report-fp` calls the Go command directly. Go checks the sibling auditor response, renders a complete note and handles optional tracker submission. Neither the command nor release checkout advancement manages capture notes.
 
@@ -218,9 +218,13 @@ shells that take the lock themselves. A standalone checkout uses jq.
 from the runner's private pipe. Bash supplies the timestamp and never
 retries an uncertain write. The install gate retains its own log writer.
 `safe-core run-report` connects the shell to native reports after startup.
-Go selects the time cutoff and runs the Podman and mise probes. Bash checks
-the header before streaming audit bytes and verifies the entire reply for
-other reports. Status, audit history, lists and host reviews require a built
+Go selects the time cutoff and runs the Podman and mise probes. For `audit-stream`, the
+shell passes the checked blocked flag and time expression. Go writes
+the log to the caller's output on descriptor 3 and closes it before
+returning `run-audit/1`, the blocked flag and status on the receipt pipe.
+The shell checks that receipt and the producer exit status. Older shells
+still use `run-report audit` with its NUL-terminated header. Other reports
+return complete replies. Status, audit history, lists and host reviews require a built
 sibling even in a checkout. Without it, the runner exits 100 before
 initialization or probes and prints the build command. Older `run-history`
 report commands remain available during upgrades.

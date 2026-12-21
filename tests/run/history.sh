@@ -133,6 +133,26 @@ native_audit 0 --since --blocked --since ''
 native_audit 1 --since invalid
 native_audit 1 --since
 native_audit 1 --bad
+# The raw output may look exactly like a receipt, including NULs. Neither
+# the log nor a terminal word belongs to the shell's completion channel.
+printf 'run-audit/1\0000\0000\000end\000rc=0\0\377\n' >"$AUDIT_LOG"
+rc=0
+{ (run_entry safe-run --no-init audit) >out 2>err || rc=$?; read -r line; } <<<caller
+[[ $rc == 0 && $line == caller && ! -s err ]]
+cmp "$AUDIT_LOG" out
+"$real_core" run-report audit-stream 0 '' 3>raw >receipt
+cmp "$AUDIT_LOG" raw
+printf '%s\0' run-audit/1 0 0 end | cmp - receipt
+rc=0
+"$real_core" run-report audit-stream 0 '' 3>&- >receipt 2>err || rc=$?
+[[ $rc != 0 && ! -s receipt ]] || fail 'missing output descriptor accepted'
+rc=0
+"$real_core" run-report audit-stream 0 '' 3</dev/null >receipt 2>err || rc=$?
+[[ $rc != 0 && ! -s receipt ]] || fail 'read-only output descriptor accepted'
+rc=0
+(run_entry safe-run --no-init audit) >/dev/full 2>err || rc=$?
+[[ $rc == 1 ]] || fail "output error: $rc"
+if grep -q 'dispatcher unusable' err; then fail 'output error reported as dispatcher failure'; fi
 rm "$AUDIT_LOG"
 echo 'ok - native audit dispatch, raw bytes and last time filter'
 
@@ -159,3 +179,36 @@ for FAULT in silent wrong late; do
   [[ ! -s out ]]
 done
 echo 'ok - runner history, UTC cutoffs, store counters, status and failed readers'
+
+# A failed or stale producer can have streamed some bytes already. Never
+# repeat them, and never accept a header alone as a completion receipt.
+cat >"$CORE_EXE" <<'STUB'
+#!/usr/bin/env bash
+if [[ $1 != run-report ]]; then exec "$real_core" "$@"; fi
+echo call >>calls
+[[ $# == 4 && $2 == audit-stream && $3 == 1 && $4 == 24h && /proc/$$/fd/0 -ef /dev/null ]] || exit 3
+case "$FAULT" in
+  silent) ;;
+  old) printf 'audit\0' ;;
+  short) printf '%s\0' run-audit/1 1 0 ;;
+  filter) printf '%s\0' run-audit/1 0 0 end ;;
+  code) printf '%s\0' run-audit/1 1 2 end ;;
+  extra) printf '%s\0' run-audit/1 1 0 end junk ;;
+  cut) printf '%s\0' run-audit/1 1 0; printf end ;;
+  late) "$real_core" "$@"; exit 3 ;;
+  good) exec "$real_core" "$@" ;;
+esac
+STUB
+printf '2999-01-01T00:00:00Z | BLOCKED run-audit/1\0end\0\377\n' >"$AUDIT_LOG"
+for FAULT in silent old short filter code extra cut late good; do
+  : >calls
+  want=100
+  if [[ $FAULT == good ]]; then want=0; fi
+  invoke "$want" audit --blocked --since 24h
+  [[ $(wc -l <calls) == 1 ]] || fail "replayed stream: $FAULT"
+  case $FAULT in
+    late|good) cmp "$AUDIT_LOG" out ;;
+    *) [[ ! -s out ]] || fail "receipt leaked to output: $FAULT" ;;
+  esac
+done
+echo 'ok - separate audit stream and checked completion, no replay after a late failure'
