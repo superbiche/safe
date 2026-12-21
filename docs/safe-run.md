@@ -31,14 +31,17 @@ Runner flags apply in order until the package or the first `--`. For example,
 `safe run -w --strict cowsay@1.6.0 -- --help` restores the strict sandbox
 and sends `--help` to cowsay. The runner consumes only the first `--`, even
 when it comes after other package arguments. Further separators reach the
-package unchanged. The installed runner checks the options and separator
-position returned by Go against the original arguments before it initializes
-any stores. If the two components disagree, it exits 100. Rerun `install.sh`
+package unchanged. Before initializing any stores, the installed runner
+checks Go's choice of command path, gate tool or package, along with the
+options and separator position, against the original arguments.
+If the two components disagree, it exits 100. Rerun `install.sh`
 to update both components together.
 
 A bare tool name such as `npm` or `mise` selects the gate wrapper. With
 `--no-install` the runner looks for a local project binary instead.
 A versioned spec such as `npm@11.6.2` stays on the package path.
+The runner refuses command paths such as `./npm` and `tools/npm` with
+exit 100. Scoped names such as `@org/npm` go to the package parser.
 
 The installed runner and sandbox installer share a Go parser. For a scoped
 name such as `@org/tool@1.2.3`, the first `@` belongs to the scope. The

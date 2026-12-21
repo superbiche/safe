@@ -21,7 +21,8 @@ func runDispatch(args []string, in io.Reader, out io.Writer) int {
 	}
 	// Older shells require an empty body on every non-help response.
 	commands := len(args) == 2 && args[0] == "--commands"
-	invocation := len(args) == 2 && args[0] == "--invocation"
+	target := len(args) == 2 && args[0] == "--target"
+	invocation := target || len(args) == 2 && args[0] == "--invocation"
 	trust := invocation || len(args) == 2 && args[0] == "--trust"
 	if len(args) != 1 && !commands && !trust {
 		return 2
@@ -46,9 +47,17 @@ func runDispatch(args []string, in io.Reader, out io.Writer) int {
 	reply := []string{p.Kind, p.Startup, strconv.Itoa(p.Prefix), p.Action, strconv.Itoa(p.Flags)}
 	if invocation && p.Action == "package" {
 		o := p.Runner
-		reply = appendBits(append(reply, "runner/1"), o.Write, o.Network, o.Secrets, o.NoInstall,
+		version := "runner/1"
+		if target {
+			version = "runner/2"
+		}
+		reply = appendBits(append(reply, version), o.Write, o.Network, o.Secrets, o.NoInstall,
 			o.Yes, o.Proxy, o.Force, o.Explicit)
-		return writeToolFields(out, append(reply, o.Node, o.Python, strconv.Itoa(o.Separator)))
+		reply = append(reply, o.Node, o.Python, strconv.Itoa(o.Separator))
+		if target {
+			reply = append(reply, p.Target)
+		}
+		return writeToolFields(out, reply)
 	}
 	return writeToolFields(out, append(reply, body))
 }

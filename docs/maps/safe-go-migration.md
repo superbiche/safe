@@ -24,7 +24,7 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
-- For bare gate tools the installed shell sends the tool name, runner kind, sandbox flag indicator and arguments to `safe-core run-launch gate`. Go resolves and checks the first executable on the caller's PATH, logs the decision and replaces the process. Bash keeps the local-only and package boundaries and the standalone implementation.
+- Go selects gate delegation for exact bare tool names unless the runner requested local-only execution. The installed shell checks that decision and sends the tool name, runner kind, sandbox flag indicator and arguments to `safe-core run-launch gate`. Go resolves and checks the first executable on the caller's PATH, logs the decision and replaces the process.
 
 - Go selects the package route. Bash checks the reply against the request, sends the delegate environment over a private pipe and replaces itself with `safe-core run-launch` for local and host commands. Go derives the route again, executes local binaries directly and resolves npx for exact npm pins. A change to the selected runner, pin or blocklist during mise lookup can stop execution. The standalone shell retains its own launch path.
 - The installed runner calls `safe-core run-package` for the sandbox tier. Go checks eligibility, audits unknown packages, asks the operator, updates remembered usage, creates and starts the container, runs Syft and Grype, logs the outcome and removes the container. Bash checks the completion receipt separately from package output. Earlier shells use `run-sandbox` after their own preflight.
@@ -101,13 +101,15 @@ and retains private routing, auditing and delegation. These paths require
 the sibling core. They do not reconstruct an argument vector from output.
 
 `safe-core run-dispatch` selects the runner kind, startup behavior, command
-and flag boundaries. For packages, `--invocation` also computes the effective
-runner options in order and the one-based position of the first child
+and flag boundaries. For runner invocations, `--target` classifies the
+original operand as a command path, gate tool or package before any name
+normalization. It returns the effective runner options in order and the one-based position of the first child
 separator to omit. Zero preserves all child arguments, including when a
-leading `--` was already consumed. Bash checks the entire `runner/1` reply
+leading `--` was already consumed. Bash checks the entire `runner/2` reply
 against the original words before initialization and slices the caller's
 arguments in place. The standalone checkout uses the same checks to build
-its own plan. Older shells still get an empty package body with `--trust`.
+its own plan. Older shells still get `runner/1` without the target via
+`--invocation` and an empty package body with `--trust`.
 `internal/runcli/help.txt` supplies the compiled help. Run
 `scripts/render-run-help` to refresh the standalone copy.
 

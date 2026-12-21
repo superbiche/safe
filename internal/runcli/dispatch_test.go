@@ -6,6 +6,37 @@ import (
 	"testing"
 )
 
+func TestRunnerTarget(t *testing.T) {
+	for _, name := range strings.Fields(GateTools) {
+		for _, c := range []struct {
+			args []string
+			want string
+		}{
+			{[]string{name, "--no-install"}, "gate"},
+			{[]string{"--no-init", "--runner-name", "bunx", "--strict", "--", name}, "gate"},
+			{[]string{"--no-install", name}, "package"},
+			{[]string{"--no", "--", name}, "package"},
+			{[]string{name + "@1.2.3"}, "package"},
+			{[]string{strings.ToUpper(name)}, "package"},
+			{[]string{"@scope/" + name}, "package"},
+			{[]string{"--no-install", "./" + name}, "path"},
+		} {
+			if p := Dispatch("safe-run", c.args); p.Action != "package" || p.Target != c.want {
+				t.Errorf("%q: got %+v, want %s", c.args, p, c.want)
+			}
+		}
+	}
+	for word, want := range map[string]string{
+		".": "path", "..": "path", "npm/": "path", "tools/npm": "path", "/bin/npm": "path",
+		"@bad//npm": "package", "npm\n": "package", "npm\xff": "package", "": "package",
+		"status": "", "--help": "",
+	} {
+		if got := Dispatch("safe-run", []string{word}).Target; got != want {
+			t.Errorf("%q: got %q, want %q", word, got, want)
+		}
+	}
+}
+
 func TestEntry(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -13,18 +44,18 @@ func TestEntry(t *testing.T) {
 		want Plan
 	}{
 		{"safe-run", nil, Plan{Kind: "npm", Startup: "init", Action: "help"}},
-		{"safe-run", []string{""}, Plan{Kind: "npm", Startup: "init", Action: "package"}},
-		{"safe-run", []string{"--no-init", "--runner-name", "ignored", "--runner-name", "uvx", "--runner-name", "bunx", "status"}, Plan{Kind: "uv", Startup: "skip", Action: "package", Prefix: 7}},
+		{"safe-run", []string{""}, Plan{Kind: "npm", Startup: "init", Action: "package", Target: "package"}},
+		{"safe-run", []string{"--no-init", "--runner-name", "ignored", "--runner-name", "uvx", "--runner-name", "bunx", "status"}, Plan{Kind: "uv", Startup: "skip", Action: "package", Target: "package", Prefix: 7}},
 		{"safe-run", []string{"--runner-name", "--no-init", "status"}, Plan{Kind: "npm", Startup: "init", Action: "status", Prefix: 2, Operation: "status"}},
 		{"safe-run", []string{"--runner-name"}, Plan{Kind: "npm", Startup: "init", Action: "help", Prefix: 1}},
 		{"safe-run", []string{"--runner-name", "pipx", "version"}, Plan{Kind: "npm", Startup: "init", Action: "version", Prefix: 2}},
-		{"safe-run", []string{"--runner-name", "npx", "host-allow", "review"}, Plan{Kind: "npm", Startup: "init", Action: "package", Prefix: 2}},
+		{"safe-run", []string{"--runner-name", "npx", "host-allow", "review"}, Plan{Kind: "npm", Startup: "init", Action: "package", Target: "package", Prefix: 2}},
 		{"safe-run", []string{"--no-init", "private-registry"}, Plan{Kind: "npm", Startup: "skip", Action: "private-registry", Prefix: 1, Operation: "list"}},
 		{"safe-pipx-run", []string{"--runner-name", "npx", "--no"}, Plan{Kind: "pipx", Startup: "init", Action: "unknown", Prefix: 2}},
 		{"uvx-bunx-pipx", nil, Plan{Kind: "pipx", Startup: "init", Action: "missing"}},
 		{"safe-bunx", []string{"--no", "--no-init"}, Plan{Kind: "bun", Startup: "init", Action: "unknown", Flags: 1}},
 		{"safe-uvx", []string{"--strict", "--help", "pkg"}, Plan{Kind: "uv", Startup: "init", Action: "help", Flags: 1}},
-		{"npx", []string{"--", "--version"}, Plan{Kind: "npm", Startup: "init", Action: "package", Flags: 1}},
+		{"npx", []string{"--", "--version"}, Plan{Kind: "npm", Startup: "init", Action: "package", Target: "package", Flags: 1}},
 		{"npx", []string{"-q", "--"}, Plan{Kind: "npm", Startup: "init", Action: "missing", Flags: 2}},
 	} {
 		if got := Dispatch(c.name, c.args); got != c.want {

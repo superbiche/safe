@@ -1057,15 +1057,10 @@ exec_run_launch() {
     3< <(safe_as_caller /usr/bin/env -0 </dev/null && printf 'run-launch/1\0')
 }
 
-delegate_gated_tool_if_applicable() {
+delegate_gated_tool() {
   local requested="$1" target target_status runner
   shift
 
-  safe_run_is_gated_tool "$requested" || return 0
-  # --no-install is a strict local-only contract (run node_modules/.bin or
-  # refuse): delegating would silently discard it and let the delegate fetch.
-  # The package lane's local-bin-or-refuse enforcement is the honest path.
-  [[ "$NPX_NO_INSTALL" == "1" ]] && return 0
   if [[ -x "$CORE_EXE" ]]; then
     exec_run_launch gate "$requested" "$RUNNER_KIND" "$SANDBOX_FLAGS_EXPLICIT" "$@"
     exit $?
@@ -2317,7 +2312,15 @@ bind_runner_flags() {
   if [[ -n "$run_action" ]]; then return; fi
   if (( ! $# )); then run_action=missing; return; fi
   run_action=package
-  operation=runner/1
+  operation=runner/2
+  local target=package
+  # Keep scoped specs on the package lane. With --no-install even a bare
+  # gate tool must resolve locally or refuse, since a delegate could fetch.
+  case "$1" in
+    @*) ;;
+    .|..|*/*) target=path ;;
+    *) if (( ! no_install )) && safe_run_is_gated_tool "$1"; then target=gate; fi ;;
+  esac
   shift
   if (( ! leading )); then
     for word in "$@"; do
@@ -2325,7 +2328,7 @@ bind_runner_flags() {
       if [[ "$word" == -- ]]; then sep=$index; break; fi
     done
   fi
-  expected_flags=("$write" "$network" "$secrets" "$no_install" "$yes" "$proxy" "$force" "$explicit" "$node" "$python" "$sep")
+  expected_flags=("$write" "$network" "$secrets" "$no_install" "$yes" "$proxy" "$force" "$explicit" "$node" "$python" "$sep" "$target")
 }
 
 unsupported_runner_flag() {
@@ -2338,22 +2341,19 @@ unsupported_runner_flag() {
 }
 
 handle_runner_invocation() {
-  local package_word=$1
-  shift
+  local target=$1 package_word=$2
+  shift 2
   # The validated one-based offset removes only the first separator.
   # A leading -- was already consumed in the runner prefix.
   if (( run_separator )); then
     set -- "${@:1:run_separator-1}" "${@:run_separator+1}"
   fi
-  case "$package_word" in
-    # Scoped npm specs (@scope/name) legitimately carry a slash and stay on
-    # the package lane; every other slash-bearing operand (absolute,
-    # dot-relative, plain relative like tools/npm, trailing npm/) and the
-    # bare path operands . / .. are command paths, not package names.
-    @*) ;;
-    .|..|*/*) refuse_command_path "$package_word" ;;
+  case "$target" in
+    path) refuse_command_path "$package_word" ;;
+    gate) delegate_gated_tool "$package_word" "$@"; return $? ;;
+    package) ;;
+    *) run_dispatch_unusable ;;
   esac
-  delegate_gated_tool_if_applicable "$package_word" "$@"
   if [[ "$ALLOW_NETWORK" != "1" && "$PROXY_PASSTHROUGH" == "1" ]]; then
     printf '%s\n' '[safe run] WARNING: --proxy ignored because network is disabled' >&2
     PROXY_PASSTHROUGH=0
@@ -5635,7 +5635,7 @@ bind_run_plan() {
     host-allow|scripts-allow|private-registry|one-shot-project) bind_trust_command "$@" ;;
   esac
   if [[ -x "$CORE_EXE" ]]; then
-    if [[ "$run_action" == package ]]; then mode=--invocation; fi
+    if [[ "$run_action" == package ]]; then mode=--target; fi
     read_run_frame run_plan "$mode" "${original[@]}"
     # Compare every count as text before using it as a shift or offset.
     (( ${#run_plan[@]} == 8 + ${#expected_flags[@]} )) || run_dispatch_unusable
@@ -5707,7 +5707,7 @@ run_entry() {
     version) echo "safe run $SAFE_RUN_VERSION" ;;
     unsupported) unsupported_runner_flag "$1" ;;
     unknown) refuse_unrecognized_runner_flag "$1" ;;
-    package) handle_runner_invocation "$@" ;;
+    package) handle_runner_invocation "${run_plan[17]}" "$@" ;;
     *) run_dispatch_unusable ;;
   esac
 }

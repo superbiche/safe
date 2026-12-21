@@ -17,7 +17,7 @@ work="$SAFE_TEST_ROOT/tmp"
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 ensure_dirs() { echo init >"$work/init"; }
 audit_log() { :; }
-delegate_gated_tool_if_applicable() { :; }
+delegate_gated_tool() { printf '%s\0' gate "$@"; cat; }
 dispatch_run() {
   printf '%s\0' "$RUNNER_KIND" "$1"
   shift
@@ -105,6 +105,16 @@ for mode in built standalone; do
   done
   invoke 1 yes npx -q --
   cmp "$ROOT/internal/runcli/help.txt" "$work/out"
+  invoke 0 yes safe-run -- npm --no-install -- ''
+  expect gate npm --no-install -- '' stdin
+  invoke 0 no safe-run --no-init --no-install npm
+  expect npm npm 1000 / 10000 stdin
+  invoke 0 yes safe-run npm@1.2.3
+  expect npm npm@1.2.3 1000 / 00000 stdin
+  invoke 0 yes safe-run @org/npm
+  expect npm @org/npm 1000 / 00000 stdin
+  invoke 100 yes safe-run --no-install ./npm
+  grep -Fq 'command paths are unsupported' "$work/err"
   if [[ $mode == built ]]; then
     invoke 0 yes safe-run --runner-name --no-init status '' end
     expect status
@@ -314,7 +324,7 @@ case "$FAULT" in
   short) printf 'npm\0init\0end\0' ;;
   old) printf '%s\0' npm init 0 package 1 '' end ;;
   *)
-    frame=(npm init 0 package 1 runner/1 1 0 0 0 0 0 0 1 '' '' 2)
+    frame=(npm init 0 package 1 runner/2 1 0 0 0 0 0 0 1 '' '' 2 package)
     case "$FAULT" in
       kind) frame[0]=uv ;;
       init) frame[1]=skip ;;
@@ -327,6 +337,10 @@ case "$FAULT" in
       python) frame[15]=314 ;;
       swallow) frame[16]=1 ;;
       offset) frame[16]='1+1' ;;
+      gate|path) frame[17]=$FAULT ;;
+      local-only) frame[6]=0; frame[9]=1; frame[13]=0; frame[17]=gate ;;
+      prior) frame[5]=runner/1; unset 'frame[17]' ;;
+      missing-target) unset 'frame[17]' ;;
       extra) frame+=(extra) ;;
       truncated) unset 'frame[16]' ;;
       failed) printf '%s\0' "${frame[@]}" end; exit 3 ;;
@@ -336,11 +350,19 @@ esac
 STUB
 chmod +x "$CORE_EXE"
 export FAULT
-for mode in silent short old kind init prefix action flags body bit-{6..13} node python swallow offset extra truncated failed; do
+for mode in silent short old prior kind init prefix action flags body bit-{6..13} node python swallow offset gate path missing-target extra truncated failed; do
   FAULT=$mode
   invoke 100 no safe-run --write pkg child -- --force
   [[ ! -s "$work/out" ]] && grep -Fq 'dispatcher unusable' "$work/err" || fail "$mode refusal"
 done
+for word in npm ./npm; do
+  FAULT=package
+  invoke 100 no safe-run --write "$word" child -- --force
+  grep -Fq 'dispatcher unusable' "$work/err"
+done
+FAULT=local-only
+invoke 100 no safe-run --no-install npm child -- --force
+grep -Fq 'dispatcher unusable' "$work/err"
 echo 'ok - broken dispatcher stops before initialization and execution'
 
 for mode in legacy redirect accepted force filter operand unlink; do
