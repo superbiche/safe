@@ -70,7 +70,24 @@ func runConfig(args []string, in io.Reader, out io.Writer) int {
 			return 3
 		}
 		return writeToolFields(out, []string{"edited", args[2], fields[0]})
+	case "start", "verify":
+		// The shell's snapshot must still match the record beside this
+		// binary, both before the first write and after the writer exits.
+		r, err := loadRoots()
+		if err != nil || args[1] != r.Config+"/run" || args[2] != r.Data+"/run" {
+			return 3
+		}
+		if args[0] == "start" {
+			err = runconfig.Init(args[1], args[2])
+		} else {
+			err = runconfig.Verify(args[1], args[2])
+		}
+		if err != nil {
+			return 3
+		}
+		return writeToolFields(out, []string{args[0], "ready", args[1], args[2]})
 	case "init":
+		// Older shells verify the files themselves after this reply.
 		if !filepath.IsAbs(args[2]) {
 			return 2
 		}

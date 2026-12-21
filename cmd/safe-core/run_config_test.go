@@ -113,3 +113,47 @@ func TestRunConfigSignerEdit(t *testing.T) {
 		t.Fatal("changed snapshot")
 	}
 }
+
+func TestRunConfigStartup(t *testing.T) {
+	home := t.TempDir()
+	useRoots(t, home)
+	cfg, data := home+"/.config/safe/run", home+"/.local/share/safe/run"
+	check := func(step, configDir, dataDir string, want int) {
+		t.Helper()
+		var out strings.Builder
+		in := strings.NewReader("caller")
+		rc := runConfig([]string{step, configDir, dataDir}, in, &out)
+		body := ""
+		if want == 0 {
+			body = strings.Join([]string{step, "ready", cfg, data, "end", ""}, "\x00")
+		}
+		if rc != want || out.String() != body || in.Len() != 6 {
+			t.Fatalf("%s: rc=%d output=%q input left=%d", step, rc, out.String(), in.Len())
+		}
+	}
+	check("start", cfg+"/other", data, 3)
+	check("start", cfg, data+"/other", 3)
+	check("verify", cfg, data, 3)
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatal("unexpected startup writes", entries, err)
+	}
+	check("start", cfg, data, 0)
+	check("verify", cfg, data, 0)
+	// Even a complete layout is unacceptable after a record change.
+	useRoots(t, t.TempDir())
+	check("verify", cfg, data, 3)
+	useRoots(t, home)
+	if err := os.Remove(cfg + "/blocked.json"); err != nil {
+		t.Fatal(err)
+	}
+	check("verify", cfg, data, 3)
+	if _, err := os.Stat(cfg + "/blocked.json"); !os.IsNotExist(err) {
+		t.Fatal("verification recreated a removed store", err)
+	}
+	check("start", cfg, data, 0)
+	for _, step := range []string{"start", "verify"} {
+		if rc := runConfig([]string{step, cfg, data}, nil, failedDiscoveryWriter{}); rc != 3 {
+			t.Fatal("lost response", step, rc)
+		}
+	}
+}

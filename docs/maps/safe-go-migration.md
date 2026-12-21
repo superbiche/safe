@@ -158,8 +158,16 @@ The installed runner uses the same Go image and argument builder for
 execution and installation. Each operation has its own completion receipt
 on a separate pipe. A standalone runner without a core uses Bash.
 
-`safe-core run-config` initializes runner stores and reads individual
-runner and follow settings. It validates all five sandbox limits in one
+`safe-core run-config start` checks the shell's run directories against
+the sibling roots record and seeds missing files. Once the writer exits,
+`run-config verify` independently checks the record and the complete file
+list, following links to regular files without reading their contents.
+The shell matches both receipts to the requested step and directories.
+Older shells use `run-config init` and check files in Bash. The standalone
+runner still creates and checks its own stores.
+
+`safe-core run-config` also reads individual runner and follow settings.
+It validates all five sandbox limits in one
 read using the host CPU count supplied by the shell. Bash checks the
 selected paths, signing and warning settings against the file, checks
 the limit calculations and supplies the standalone implementation.

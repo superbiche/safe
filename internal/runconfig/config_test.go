@@ -205,3 +205,64 @@ func TestFollowSigners(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyStartup(t *testing.T) {
+	root := t.TempDir()
+	cfg, data := root+"/cfg", root+"/data"
+	if Verify(cfg, data) == nil || Verify(".", data) == nil || Verify(cfg, ".") == nil {
+		t.Fatal("accepted missing or relative directories")
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatal("verification created state", entries, err)
+	}
+	if err := Init(cfg, data); err != nil {
+		t.Fatal(err)
+	}
+	// Name every required file independently of the production seed list.
+	for _, path := range []string{
+		cfg + "/host-allow.json", cfg + "/scripts-allow.json", cfg + "/sandbox-known.json",
+		cfg + "/install-known.json", cfg + "/blocked.json", cfg + "/config.json", data + "/audit.log",
+	} {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			if err := os.Rename(path, path+".saved"); err != nil {
+				t.Fatal(err)
+			}
+			if Verify(cfg, data) == nil {
+				t.Fatal("accepted missing store")
+			}
+			if err := os.Symlink(path+".saved", path); err != nil {
+				t.Fatal(err)
+			}
+			if err := Verify(cfg, data); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(path + ".saved"); err != nil {
+				t.Fatal(err)
+			}
+			if Verify(cfg, data) == nil {
+				t.Fatal("accepted dangling link")
+			}
+			if err := syscall.Mkfifo(path+".saved", 0600); err != nil {
+				t.Fatal(err)
+			}
+			if Verify(cfg, data) == nil {
+				t.Fatal("accepted FIFO")
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if Verify(cfg, data) == nil {
+				t.Fatal("accepted directory")
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := Init(cfg, data); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
