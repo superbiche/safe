@@ -4930,7 +4930,9 @@ run_native_report() (
   local kind=$1 caller_path=$SAFE_SYSTEM_PATH rc=0
   local -a frame=() expected=("$kind")
   case $kind in
-    status) safe_caller_path caller_path; expected+=("$SAFE_RUN_VERSION") ;;
+    status)
+      safe_caller_path caller_path
+      expected+=("$SAFE_RUN_VERSION") ;;
     review) expected+=("$json_mode" "$digest_mode") ;;
   esac
   mapfile -d '' -t frame < <(
