@@ -235,6 +235,8 @@ safe run --py312 ruff@0.17.5 -- --version
 
 ## Decision Order
 
+On a package request, `--proxy` with network access disabled produces one warning before package validation. The runner clears proxy forwarding for that request. Gate tools and command paths have their own diagnostics.
+
 `safe run` evaluates package requests in this order:
 
 1. `blocked`: refuse and log.
@@ -252,6 +254,8 @@ safe run --py312 ruff@0.17.5 -- --version
    count as npm. A Python pin cannot authorize npm execution.
 4. `sandbox-known`: run in Podman without another prompt.
 5. `unknown`: require an operator terminal for sandbox approval.
+
+When Bun, uv or pipx reaches the sandbox tiers with a matching host pin, the runner logs `HOST_ALLOW_SKIPPED_NO_IGNORE_SCRIPTS` and explains why it ignored the pin. A failed log write stops the request with exit 1. The installed shell requires Go to confirm each notice. If confirmation is lost, it exits 100 without retrying. Check the audit log and run `install.sh` to update both components.
 
 The installed runner asks Go for this decision. An unreadable or malformed
 blocklist stops every route. An invalid host store stops npm only when the

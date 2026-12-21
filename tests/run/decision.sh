@@ -79,7 +79,8 @@ STUB
   invoke 17 -- npm --no-install --
   printf '%s\0' "$manager/npm" caller --no-install -- >want
   cmp want out
-  invoke 100 ./npm
+  invoke 100 --proxy ./npm
+  if grep -Fq -- "--proxy ignored" err; then fail "path reached package notice"; fi
   grep -Fq 'command paths are unsupported' err
   invoke 102 npm@1.2.3
   ln -s npm "$manager/pnpm"
@@ -93,7 +94,20 @@ STUB
   echo "ok - $mode gate delegation preserves arguments, rejects mismatched wrappers and respects local-only requests"
   invoke 102 unknown@1.2.3
   grep -q 'non-interactive' err
+  invoke 100 --proxy --no-install unknown@1.2.3
+  [[ $(grep -cF -- '--proxy ignored' err) == 1 ]]
+  head -1 err | grep -qF -- '--proxy ignored'
+  invoke 102 --network --proxy unknown@1.2.3
+  if grep -qF -- '--proxy ignored' err; then fail 'network enabled'; fi
   pin
+  audit=$work/roots/data/run/audit.log
+  invoke 102 --runner-name bunx --proxy fixture@1.0.0
+  [[ $(grep -cF -- '--proxy ignored' err) == 1 && $(grep -cF 'host-allow ignored for bunx' err) == 1 ]]
+  sed -n '1p' err | grep -qF -- '--proxy ignored'
+  sed -n '2p' err | grep -qF 'host-allow ignored for bunx'
+  tail -2 "$audit" | head -1 | grep -Fq 'bunx | fixture@1.0.0 | INFO | non-tty | HOST_ALLOW_SKIPPED_NO_IGNORE_SCRIPTS | runner=bunx'
+  tail -1 "$audit" | grep -Fq 'bunx | fixture@1.0.0 | UNKNOWN'
+  echo "ok - $mode proxy and ignored pin notices precede package refusals in order"
   echo '{' >"$cfg/sandbox-known.json"
   invoke 17 --no-install Fixture -- '' $'arg\nline'
   printf '%s\0' '' $'arg\nline' >want
@@ -242,3 +256,49 @@ invoke 100 fixture
 grep -Fq 'audit-infrastructure breakage' err
 grep -Fq 'cannot append runner audit log' err
 echo 'ok - an unreadable blocklist does not hide a second audit log failure'
+
+rm "$cfg/blocked.json"
+pin
+invoke 1 --runner-name bunx fixture@1.0.0
+grep -Fq 'cannot append runner audit log' err
+if grep -Fq 'using sandbox' err; then fail 'announced sandbox after failed append'; fi
+rmdir "$audit"
+mv "$layout/safe-core" "$layout/real"
+cat >"$layout/safe-core" <<'STUB'
+#!/usr/bin/bash
+set -eu
+if [[ $1 != run-notice ]]; then exec "${0%/*}/real" "$@"; fi
+echo "$3" >>requests
+frame=(run-notice/1 "$2" "$3" 0)
+case $(<fault) in
+  silent) exit 0 ;;
+  short) printf '%s\0' run-notice/1; exit 0 ;;
+  header) frame[0]=run-refusal/1 ;;
+  wrong-kind) frame[1]=uv ;;
+  wrong-reason) frame[2]=other ;;
+  status) frame[3]=2 ;;
+  extra) frame+=(extra) ;;
+  late) "${0%/*}/real" "$@"; exit 1 ;;
+esac
+printf '%s\0' "${frame[@]}" end
+STUB
+chmod +x "$layout/safe-core"
+for fault in silent short header wrong-kind wrong-reason status extra late; do
+  echo "$fault" >fault
+  : >requests
+  : >"$audit"
+  invoke 100 --proxy fixture@1.0.0
+  grep -Fq 'runner notice unconfirmed' err
+  [[ $(<requests) == proxy && ! -s $audit ]]
+  : >requests
+  invoke 100 --runner-name bunx fixture@1.0.0
+  grep -Fq 'runner notice unconfirmed' err
+  [[ $(<requests) == pin ]]
+  if [[ $fault == late ]]; then
+    [[ $(wc -l <"$audit") == 1 ]]
+    grep -Fq 'HOST_ALLOW_SKIPPED_NO_IGNORE_SCRIPTS' "$audit"
+  else
+    [[ ! -s $audit ]]
+  fi
+done
+echo 'ok - broken notice replies stop before launch without replaying the pin audit'

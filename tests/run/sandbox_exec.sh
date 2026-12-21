@@ -92,18 +92,24 @@ grep -Fq 'npx | @org/pkg@1.2.3 | SANDBOX | non-tty | EXIT_17 | sbom_vulns=1:crit
 printf '%s\0' npx --yes --ignore-scripts @org/pkg@1.2.3 '' $'two\nlines' '--network' '$(false)' >expected
 tail -c "$(wc -c <expected)" args | cmp - expected
 grep -aq -- '--pull=never' args && grep -aq -- '--network=none' args && grep -aq '/work:Z,ro' args || fail 'strict arguments'
-[[ $(sort -u proxy) == none ]]
+[[ $(sort -u proxy) == none && $(grep -Fc -- '--proxy ignored' err) == 1 ]]
+grep -aq -- '--http-proxy=false' args
 echo 'ok - npm literal arguments, strict mount, critical report and nonzero exit audit'
 echo 0 >status
 echo '{"matches":[]}' >findings
+echo '{"packages":{"fixture":{"version":"1.2.3","ecosystem":"npm"}}}' >"$cfg/host-allow.json"
 for pair in 'bunx docker.io/oven/bun:1.3.14' 'uvx ghcr.io/astral-sh/uv:python3.12-bookworm-slim' 'pipx docker.io/library/python:3.12'; do
   read -r runner img <<<"$pair"
   echo "$img" >image
   invoke 0 "$runner" --py312 --write --network --proxy fixture@1.2.3 -- --flag
   [[ $(<calls) == $'image\ncreate\nstart\nsyft\ngrype\nrm' && $(sort -u proxy) == http://fixture.invalid ]]
   grep -aq '/work:Z,rw' args
+  [[ $(grep -Fc "host-allow ignored for $runner" err) == 1 ]]
+  if grep -Fq -- '--proxy ignored' err; then fail 'enabled proxy'; fi
+  tail -2 "$log" | head -1 | grep -Fq "$runner | fixture@1.2.3 | INFO | non-tty | HOST_ALLOW_SKIPPED_NO_IGNORE_SCRIPTS | runner=$runner"
   grep -Fq "$runner | fixture@1.2.3 | SANDBOX | non-tty | OK | sbom_vulns=0" "$log"
 done
+rm "$cfg/host-allow.json"
 echo 'ok - Bun, uv and pipx launch with explicit network and proxy, clean scan'
 echo '{}' >findings
 invoke 0 pipx --py312 fixture@1.2.3
