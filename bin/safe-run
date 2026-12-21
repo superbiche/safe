@@ -1039,7 +1039,30 @@ safe_run_find_gate_bound_target() {
   printf '%s\n' "$target"
 }
 
+# Only an already selected refusal can reach this helper. Keep operands
+# and caller metadata off argv and never replay an uncertain audit append.
+native_refusal() {
+  local reason=$1 code=$2 context
+  shift 2
+  context=$(context_label)
+  local -a receipt=()
+  mapfile -d '' -t receipt < <(
+    set -o pipefail
+    local rc=0
+    printf '%s\0' "$context" "$@" end | "$CORE_EXE" run-refuse "$RUNNER_KIND" "$reason" || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  if [[ ${#receipt[@]} == 6 && ${receipt[0]} == run-refusal/1 &&
+        ${receipt[1]} == "$RUNNER_KIND" && ${receipt[2]} == "$reason" &&
+        ${receipt[3]} == "$code" && ${receipt[4]} == end && ${receipt[5]} == rc=0 ]]; then
+    exit "$code"
+  fi
+  err "BLOCKED: runner refusal unconfirmed; check the audit log and rerun install.sh"
+  exit 100
+}
+
 refuse_command_path() {
+  if [[ -x "$CORE_EXE" ]]; then native_refusal path 100 "$1"; fi
   local command_path="$1" runner
   runner=$(runner_label_for_kind)
   audit_log "$runner" "command-path:${command_path}" "REJECTED" "$(context_label)" "UNSUPPORTED_COMMAND_PATH"
@@ -1124,6 +1147,7 @@ find_local_project_bin() {
 # as the package name (husky-era `npx --no-install <pkg>` used to die that
 # way as exit 103 "invalid package name").
 refuse_unrecognized_runner_flag() {
+  if [[ -x "$CORE_EXE" ]]; then native_refusal flag 100 "$1"; fi
   local flag="$1"
   err "BLOCKED: unrecognized flag '$flag' before the package name"
   err "  safe run replaces npx/bunx/uvx; runner-native flags are not forwarded"
@@ -1168,6 +1192,7 @@ parse_package() {
         PKG_VERSION="latest"
       fi
     else
+      if [[ ${2:-} == bound ]]; then native_refusal invalid-spec 1 "$input"; fi
       die "invalid scoped package spec: $input"
     fi
   elif [[ "$input" =~ ^([^@]+)(@(.+))?$ ]]; then
@@ -1179,6 +1204,7 @@ parse_package() {
       PKG_VERSION="latest"
     fi
   else
+    if [[ ${2:-} == bound ]]; then native_refusal invalid-spec 1 "$input"; fi
     die "invalid package spec: $input"
   fi
 }
@@ -1196,7 +1222,7 @@ bind_run_spec() {
   if [[ ${package_plan[2]} == invalid-spec ]]; then
     [[ -z ${package_plan[3]} && $size == 0 ]] || run_dispatch_unusable
     # Preserve the syntax diagnostic only for a genuinely malformed word.
-    parse_package "$word"
+    parse_package "$word" bound
     run_dispatch_unusable
   fi
   [[ $size =~ ^[1-9][0-9]{0,8}$ ]] && (( size <= ${#word} )) || run_dispatch_unusable
@@ -2101,6 +2127,7 @@ confirm_package_route() {
     shell_package_route "$1" "$2"
   fi
   if [[ $tier != "$expected" || $detail != "$value" ]]; then
+    if (( native )); then native_refusal changed 100; fi
     err "BLOCKED: package execution decision changed; check the blocklist, local binary and host pin, then retry"
     exit 100
   fi
@@ -2129,6 +2156,7 @@ dispatch_run() {
   esac
 
   if [[ $valid_name == 0 ]]; then
+    if (( native )); then native_refusal invalid-name 103 "$pkg" "$version" "$(caller_info)"; fi
     err "BLOCKED: invalid package name (path traversal, encoded chars, or invalid charset)"
     err "  agent contract: safe explain"
     audit_log "$runner_label" "$pkgver" "REJECTED" "$(context_label)" "INVALID_PACKAGE_NAME" "$(caller_info)"
@@ -2138,6 +2166,12 @@ dispatch_run() {
   local tier="" detail="" skipped=0
   if (( native )); then
     read_package_route --decision "$pkg" "$version"
+    case $tier in
+      block-error) native_refusal "$tier" 100 "$pkg" ;;
+      cwd-error|host-error) native_refusal "$tier" 100 ;;
+      blocked|no-install) native_refusal "$tier" 100 "$pkg" "$version" ;;
+      mismatch) native_refusal "$tier" 101 "$pkg" "$version" "$detail" ;;
+    esac
   else
     shell_package_route "$pkg" "$version"
   fi
@@ -2214,8 +2248,12 @@ dispatch_run() {
       "HOST_ALLOW_SKIPPED_NO_IGNORE_SCRIPTS" "runner=$runner_label"
     info "host-allow ignored for $runner_label (no --ignore-scripts equivalent); using sandbox"
   fi
-  if [[ $tier == known-error ]]; then sandbox_store_unusable; fi
+  if [[ $tier == known-error ]]; then
+    if (( native )); then native_refusal known-error 100; fi
+    sandbox_store_unusable
+  fi
   if [[ $tier == unknown ]] && ! sandbox_operator; then
+    if (( native )); then native_refusal unknown 102 "$pkg" "$version" "$(caller_info)"; fi
     err "BLOCKED: $pkgver is unknown and invocation is non-interactive"
     err "  to allow: ask the operator to run interactively first, or: safe run host-allow add ${pkg}@<version>"
     err "  agent contract: safe explain"
@@ -2332,6 +2370,7 @@ bind_runner_flags() {
 }
 
 unsupported_runner_flag() {
+  if [[ -x "$CORE_EXE" ]]; then native_refusal unsupported 100 "$1"; fi
   err "BLOCKED: npx flag '$1' is not supported through safe run"
   err "  it changes what would execute; the shim cannot honor it safely"
   err "  to run: use the wrapped npm exec, or: safe run <pkg>[@<version>] [-- args...]"

@@ -106,6 +106,13 @@ runner as JSON strings. New logs use mode 0600. A symlink must point to a
 regular file. If the installed writer fails to confirm an append, the
 runner reports the failure without retrying a possibly completed write.
 
+The installed runner uses Go to report flag, path and package refusals and
+write their existing audit entries. If the log is unwritable, the runner
+reports the write failure and keeps the original refusal code. If the
+helper does not confirm the refusal, the runner exits 100 without retrying.
+Check the log before rerunning the command and use `install.sh` to update
+the shell and core together.
+
 `safe run` and `safe-core run` share the Go implementation of `link [--force]`
 and `unlink` for writable runner directories. The writer takes the same
 ten-second configuration lock as `follow-signer`. It checks the original

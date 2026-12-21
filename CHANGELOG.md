@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Go now reports runner refusals and writes their audit entries. A failed audit append is visible even for an unreadable blocklist. The refusal stands, and a missing confirmation stops the runner without a second write.
+
 - Go now distinguishes command paths, bare gate tools and package requests in `safe run`. The installed shell checks this choice before initializing stores. Update `safe-run` and `safe-core` together with `install.sh`.
 
 - The installed `safe run` and sandbox installer now share the Go parser for package names and versions. The runner checks the name boundary before routing and preserves the original version bytes.
