@@ -48,6 +48,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "run-link" {
 		return runLink(args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "run-present" {
+		return runPresent(args[1:], stdin, stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "run-report" {
 		return runReport(args[1:], stdout, stderr)
 	}

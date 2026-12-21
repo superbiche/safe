@@ -79,8 +79,8 @@ time filters in Go and retains GNU date for extended calendar syntax.
 
 `safe-core run` lists host grants, script grants, blocks and one-shot
 projects using `internal/runcli`, the roots record and the same Go readers
-as `safe run`. The one-shot table no longer needs a jq pipeline. The shell
-checks the complete reply before printing it. The JSON interface for
+as `safe run`. The one-shot table no longer needs a jq pipeline. Go checks
+the complete reply before printing it. The JSON interface for
 `one-shot-store list` remains available. The native entry cannot execute packages.
 
 `safe-core explain` renders the embedded `docs/contract/agent-contract.json`
@@ -223,8 +223,15 @@ shell passes the checked blocked flag and time expression. Go writes
 the log to the caller's output on descriptor 3 and closes it before
 returning `run-audit/1`, the blocked flag and status on the receipt pipe.
 The shell checks that receipt and the producer exit status. Older shells
-still use `run-report audit` with its NUL-terminated header. Other reports
-return complete replies. Status, audit history, lists and host reviews require a built
+still use `run-report audit` with its NUL-terminated header. For status, lists
+and host reviews, Bash pipes the original `run-report/1` reply and the
+producer's exit status to `safe-core run-present`. Go checks the kind,
+header or JSON shape, diagnostic and status before sending the report to
+descriptor 3 and diagnostics to stderr. Bash checks only the
+`run-present/1` completion receipt and process status. It never retries
+publication. Older shells still consume the original reply directly.
+
+Status, audit history, lists and host reviews require a built
 sibling even in a checkout. Without it, the runner exits 100 before
 initialization or probes and prints the build command. Older `run-history`
 report commands remain available during upgrades.

@@ -34,6 +34,22 @@ var lists = map[string]listFormat{
 	"block": {[]int{40}, []string{"PACKAGE", "ADDED"}, ""},
 }
 
+var projectFormat = listFormat{[]int{60, 26}, []string{"PROJECT", "ADDED", "STATE"}, ""}
+
+// ListHeader returns the exact first line used by the renderer.
+func ListHeader(kind string) string {
+	format := lists[kind]
+	if kind == "one-shot-project" {
+		format = projectFormat
+	}
+	if len(format.header) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	tableRow(&b, format.widths, format.header...)
+	return b.String()
+}
+
 // Table widths match awk in the C locale (bytes, not runes).
 func tableRow(b *strings.Builder, widths []int, fields ...string) {
 	for i, s := range fields {
@@ -57,7 +73,7 @@ func List(kind, path string) (string, error) {
 		return "", err
 	}
 	var b strings.Builder
-	tableRow(&b, format.widths, format.header...)
+	b.WriteString(ListHeader(kind))
 	for d.More() {
 		key, err := d.Token()
 		name, ok := key.(string)
