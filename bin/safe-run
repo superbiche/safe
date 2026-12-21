@@ -4923,8 +4923,8 @@ read_run_report() {
   run_report_frame "$@" && [[ ${result_frame[3]} == rc=0 ]] || run_dispatch_unusable
 }
 
-# Only status probes use the caller PATH. The presenter waits for both the
-# producer's complete reply and its exit status before publishing any bytes.
+# Only status probes use the caller PATH. Compiled responses need no producer.
+# For other reports the presenter checks the whole reply and producer status.
 run_native_report() (
   require_run_reports
   local kind=$1 caller_path=$SAFE_SYSTEM_PATH rc=0
@@ -4937,16 +4937,24 @@ run_native_report() (
   esac
   mapfile -d '' -t frame < <(
     set -o pipefail
-    {
-      PATH="$caller_path" "$CORE_EXE" run-report "$@" </dev/null 2>/dev/null || rc=$?
-      printf 'rc=%s\0end\0' "$rc"
-    } 4>&- | "$CORE_EXE" run-present "${expected[@]}" 3>&4 4>&- || rc=$?
+    case $kind in
+      help|missing|version)
+        "$CORE_EXE" run-present "$kind" --static </dev/null 3>&4 4>&- || rc=$? ;;
+      *)
+        {
+          PATH="$caller_path" "$CORE_EXE" run-report "$@" </dev/null 2>/dev/null || rc=$?
+          printf 'rc=%s\0end\0' "$rc"
+        } 4>&- | "$CORE_EXE" run-present "${expected[@]}" 3>&4 4>&- || rc=$? ;;
+    esac
     printf 'rc=%s\0' "$rc"
   )
   [[ ${#frame[@]} == 5 && ${frame[0]} == run-present/1 && ${frame[1]} == "$kind" &&
      ${frame[3]} == end && ${frame[4]} == rc=0 ]] || run_dispatch_unusable
+  # Validate the status as a whole field, even when it contains a colon.
   case ${frame[2]} in
-    0|1|100) ;;
+    0) [[ $kind != missing ]] || run_dispatch_unusable ;;
+    1) ;;
+    100) case $kind in help|missing|version) run_dispatch_unusable ;; esac ;;
     2) [[ $kind == block ]] || run_dispatch_unusable ;;
     3) [[ $kind == one-shot-project ]] || run_dispatch_unusable ;;
     130) [[ $kind == review ]] || run_dispatch_unusable ;;
@@ -5707,17 +5715,17 @@ bind_run_plan() {
     host-allow|scripts-allow|private-registry|one-shot-project) bind_trust_command "$@" ;;
   esac
   if [[ -x "$CORE_EXE" ]]; then
-    if [[ "$run_action" == package ]]; then mode=--target; fi
+    case "$run_action" in
+      package) mode=--target ;;
+      help|missing|version) mode=--info; operation="info/1:$SAFE_RUN_VERSION" ;;
+    esac
     read_run_frame run_plan "$mode" "${original[@]}"
     # Compare every count as text before using it as a shift or offset.
     (( ${#run_plan[@]} == 8 + ${#expected_flags[@]} )) || run_dispatch_unusable
     [[ ${run_plan[0]} == "$RUNNER_KIND" && ${run_plan[1]} == "$startup" &&
        ${run_plan[2]} == "$prefix" && ${run_plan[3]} == "$run_action" &&
        ${run_plan[4]} == "$run_flags" ]] || run_dispatch_unusable
-    case "$run_action" in
-      help|missing) [[ ${run_plan[5]} == 'safe run: sandboxed package runner'$'\n'*$'\n' ]] || run_dispatch_unusable ;;
-      *) [[ ${run_plan[5]} == "$operation" ]] || run_dispatch_unusable ;;
-    esac
+    [[ ${run_plan[5]} == "$operation" ]] || run_dispatch_unusable
     for i in "${!expected_flags[@]}"; do
       [[ ${run_plan[i+6]} == "${expected_flags[i]}" ]] || run_dispatch_unusable
     done
@@ -5775,10 +5783,15 @@ run_entry() {
         *) run_dispatch_unusable ;;
       esac ;;
     install) shift; cmd_install "$@" ;;
-    help|missing)
-      if [[ -n ${run_plan[5]} ]]; then printf '%s' "${run_plan[5]}"; else standalone_usage; fi
-      if [[ ${run_plan[3]} == missing ]]; then exit 1; fi ;;
-    version) echo "safe run $SAFE_RUN_VERSION" ;;
+    help|missing|version)
+      if [[ -n ${run_plan[5]} ]]; then
+        run_native_report "${run_plan[3]}"
+      elif [[ ${run_plan[3]} == version ]]; then
+        echo "safe run $SAFE_RUN_VERSION"
+      else
+        standalone_usage
+        if [[ ${run_plan[3]} == missing ]]; then exit 1; fi
+      fi ;;
     unsupported) unsupported_runner_flag "$1" ;;
     unknown) refuse_unrecognized_runner_flag "$1" ;;
     package) handle_runner_invocation "${run_plan[17]}" "$@" ;;

@@ -299,6 +299,66 @@ for mode in built standalone; do
   echo "ok - $mode aliases, startup, flags, separators, stdin and help"
 done
 
+# The info plan is checked before startup. Compiled output is delivered
+# once after startup, on a separate descriptor from the receipt.
+CORE_EXE="$work/info-core"
+export REAL_CORE="$layout/safe-core" CALLS="$work/calls" INIT="$work/init" FAULT
+cat >"$CORE_EXE" <<'STUB'
+#!/usr/bin/env bash
+echo "$1" >>"$CALLS"
+case $1 in
+  run-dispatch)
+    [[ $# == 3 && $2 == --info && $3 == safe-run ]] || exit 3
+    case $FAULT in
+      stale|altered|redirect)
+        cat >/dev/null
+        action=version body=
+        if [[ $FAULT == altered ]]; then body=info/1:stale; fi
+        if [[ $FAULT == redirect ]]; then action=help; fi
+        printf '%s\0' npm init 0 "$action" 0 "$body" end
+        exit 0 ;;
+    esac
+    exec "$REAL_CORE" "$@" ;;
+  run-present)
+    [[ -s $INIT && $# == 3 && $3 == --static && /proc/$$/fd/0 -ef /dev/null ]] || exit 3
+    case $FAULT in
+      silent) exit 0 ;;
+      short) printf '%s\0' run-present/1 "$2" 0 ;;
+      extra) printf '%s\0' run-present/1 "$2" 0 end extra ;;
+      wrong) printf '%s\0' run-present/1 help 0 end ;;
+      code) printf '%s\0' run-present/1 "$2" 100 end ;;
+      success) printf '%s\0' run-present/1 "$2" 0 end ;;
+      late) "$REAL_CORE" "$@"; exit 3 ;;
+      good) exec "$REAL_CORE" "$@" ;;
+    esac ;;
+  *) exit 3 ;;
+esac
+STUB
+chmod +x "$CORE_EXE"
+for FAULT in stale altered redirect; do
+  : >"$CALLS"
+  invoke 100 no safe-run --version
+  [[ ! -s $work/out && $(<"$CALLS") == run-dispatch ]] || fail "$FAULT info plan"
+done
+printf 'safe run %s\n' "$SAFE_RUN_VERSION" >"$work/version"
+for FAULT in silent short extra wrong code success late good; do
+  : >"$CALLS"
+  case $FAULT in
+    success) invoke 100 yes safe-run -q -- ;;
+    good) invoke 0 yes safe-run version ;;
+    *) invoke 100 yes safe-run --version private-marker ;;
+  esac
+  [[ $(<"$CALLS") == $'run-dispatch\nrun-present' ]] || fail "$FAULT repeated info"
+  if [[ $FAULT == late || $FAULT == good ]]; then
+    cmp "$work/version" "$work/out"
+  else
+    [[ ! -s $work/out ]] || fail "$FAULT unexpected info"
+  fi
+  if [[ $FAULT != good ]]; then grep -Fq 'dispatcher unusable' "$work/err"; fi
+  if grep -Fq private-marker "$work/err"; then fail 'info operand leaked'; fi
+done
+echo 'ok - broken info plans stop before startup and lost receipts never repeat output'
+
 # Syntax errors and operator refusals reach the reporter after normal startup. The
 # command and its operands stay on the private pipe even on a lost reply.
 CORE_EXE="$work/reporter"

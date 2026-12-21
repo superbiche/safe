@@ -39,7 +39,9 @@ const runUsage = `usage: safe-core run [--no-init] {host-allow|scripts-allow|blo
        safe-core run [--no-init] link [--force]
        safe-core run [--no-init] unlink
        safe-core run [--no-init] install [--allow-scripts] [--strict] [-w] [-n] [-s] [--proxy] <pkg>...
-       safe-core run [--no-init] status`
+       safe-core run [--no-init] status
+       safe-core run [--no-init] {version|-v|--version}`
+const runnerVersionLine = "safe run " + runprobe.Version + "\n"
 const runError = "\033[31msafe run:\033[0m "
 const untrustedProjects = "the one-shot project store cannot be trusted as the operator's own: it is ignored, so no project is on the one-shot route (this is not an empty list)"
 
@@ -85,6 +87,14 @@ func nativeRunWithTimeout(args []string, stdin io.Reader, out, stderr io.Writer,
 	review := plan.Action == "host-allow" && plan.Operation == "review"
 	var options []string
 	switch {
+	case plan.Action == "version":
+		if len(args) != plan.Prefix+1 {
+			return usage()
+		}
+		if _, err := io.WriteString(out, runnerVersionLine); err != nil {
+			return 1
+		}
+		return 0
 	case plan.Action == "install":
 		// Install switches may occur anywhere in the operand list.
 	case linkVerb(plan.Operation):

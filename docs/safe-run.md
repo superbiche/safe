@@ -66,6 +66,14 @@ If it fails or its reply disagrees with the invocation, the runner exits
 to restore matching components. A checkout without a compiled sibling
 retains standalone argument handling and the same help text.
 
+`safe run version`, `-v` and `--version` print the runner version used in
+`safe run status`. The native command `safe-core run [--no-init] --version`
+prints the same line without opening stores. Use `safe-core --version` for
+the release version. With a compiled sibling, Go writes the runner version
+and help directly to stdout. Requesting help succeeds. Omitting a package
+after runner flags prints help and exits 1. A write failure exits 1 and
+an unconfirmed response exits 100 without repeating the output.
+
 Runner reports require the sibling `safe-core`. This covers `safe run status`,
 `safe run audit`, lists for `host-allow`, `scripts-allow`, `block`,
 `one-shot-project` and `private-registry`, and `host-allow review` with or without a digest.
