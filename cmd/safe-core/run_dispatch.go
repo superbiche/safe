@@ -9,68 +9,49 @@ import (
 )
 
 func runDispatch(args []string, in io.Reader, out io.Writer) int {
-	if len(args) == 2 {
-		switch args[0] {
-		case "--decision", "--confirm":
-			return runDecision(args[0], args[1], in, out)
-		case "--spec", "--package", "--install", "--sandbox":
-			return runSandboxPlan(args[0], args[1], in, out)
-		}
+	if len(args) != 2 {
+		return 2
 	}
-	if len(args) == 2 && args[0] == "--options" {
-		return runTrustOptions(args[1], in, out)
-	}
-	// Older shells require an empty body on every non-help response.
-	commands := len(args) == 2 && args[0] == "--commands"
-	target := len(args) == 2 && args[0] == "--target"
-	invocation := target || len(args) == 2 && args[0] == "--invocation"
-	trust := invocation || len(args) == 2 && args[0] == "--trust"
-	info := len(args) == 2 && args[0] == "--info"
-	if len(args) != 1 && !commands && !trust && !info {
+	mode, entry := args[0], args[1]
+	switch mode {
+	case "--decision", "--confirm":
+		return runDecision(mode, entry, in, out)
+	case "--spec", "--install", "--sandbox":
+		return runSandboxPlan(mode, entry, in, out)
+	case "--options":
+		return runTrustOptions(entry, in, out)
+	case "--target", "--info", "--trust":
+	default:
 		return 2
 	}
 	argv, ok := toolFields(in)
 	if !ok {
 		return 3
 	}
-	p := runcli.Dispatch(args[len(args)-1], argv)
-	body := ""
-	if info {
-		// Commit to the compiled response before startup. Older shells
-		// still expect the whole help text (and an empty version field).
-		switch p.Action {
-		case "help", "missing", "version":
-			body = "info/1:" + runprobe.Version
-		default:
+	p := runcli.Dispatch(entry, argv)
+	reply := []string{p.Kind, p.Startup, strconv.Itoa(p.Prefix), p.Action, strconv.Itoa(p.Flags)}
+	// Each action has one reply shape. Reject mismatched development shells
+	// before they can use an incomplete plan.
+	switch p.Action {
+	case "help", "missing", "version":
+		if mode != "--info" {
 			return 3
 		}
-	} else if p.Action == "help" || p.Action == "missing" {
-		body = runcli.Help
-	} else if trust {
-		body = p.Operation
-	} else if commands {
-		// The first management protocol did not carry trust subcommands.
-		switch p.Action {
-		case "block", "audit", "status", "link", "unlink":
-			body = p.Operation
+		reply = append(reply, "info/1:"+runprobe.Version)
+	case "package":
+		if mode != "--target" {
+			return 3
 		}
-	}
-	reply := []string{p.Kind, p.Startup, strconv.Itoa(p.Prefix), p.Action, strconv.Itoa(p.Flags)}
-	if invocation && p.Action == "package" {
 		o := p.Runner
-		version := "runner/1"
-		if target {
-			version = "runner/2"
+		reply = appendBits(append(reply, "runner/2"), o.Write, o.Network, o.Secrets, o.NoInstall, o.Yes, o.Proxy, o.Force, o.Explicit)
+		reply = append(reply, o.Node, o.Python, strconv.Itoa(o.Separator), p.Target)
+	default:
+		if mode != "--trust" {
+			return 3
 		}
-		reply = appendBits(append(reply, version), o.Write, o.Network, o.Secrets, o.NoInstall,
-			o.Yes, o.Proxy, o.Force, o.Explicit)
-		reply = append(reply, o.Node, o.Python, strconv.Itoa(o.Separator))
-		if target {
-			reply = append(reply, p.Target)
-		}
-		return writeToolFields(out, reply)
+		reply = append(reply, p.Operation)
 	}
-	return writeToolFields(out, append(reply, body))
+	return writeToolFields(out, reply)
 }
 
 func appendBits(fields []string, flags ...bool) []string {

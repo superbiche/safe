@@ -19,16 +19,12 @@ func runSandboxPlan(mode, kind string, in io.Reader, out io.Writer) int {
 	}
 	reply := []string{mode, kind}
 	switch mode {
-	case "--spec", "--package":
+	case "--spec":
 		if len(f) != 1 {
 			return 3
 		}
 		p := runcli.ParseSpec(kind, f[0])
-		reply = append(reply, p.Role, p.Name)
-		// Older runners expect only the role and name. Never echo the version.
-		if mode == "--spec" {
-			reply = append(reply, strconv.Itoa(len(p.RawName)))
-		}
+		reply = append(reply, p.Role, p.Name, strconv.Itoa(len(p.RawName)))
 	case "--install":
 		if kind != "npm" {
 			return 2

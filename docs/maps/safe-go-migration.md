@@ -124,27 +124,26 @@ separator to omit. Zero preserves all child arguments, including when a
 leading `--` was already consumed. Bash checks the entire `runner/2` reply
 against the original words before initialization and slices the caller's
 arguments in place. The standalone checkout uses the same checks to build
-its own plan. Older shells still get `runner/1` without the target via
-`--invocation` and an empty package body with `--trust`.
+its own plan. Each action requires its matching dispatch mode. The
+development-only bare, `--commands`, `--invocation` and `--package`
+requests were retired before release.
 
 For version, help and missing packages, `run-dispatch --info` returns the
 action and a short `info/1` field bound to the runner version. The shell
 checks the plan before startup. After startup, `run-present` writes the
 compiled response directly on fd 3 and returns the delivery status. This
-path needs no report producer. Older shells still get embedded help and an
-empty version field. `internal/runcli/help.txt` supplies the compiled help.
+path needs no report producer. `internal/runcli/help.txt` supplies the compiled help.
 Run `scripts/render-run-help` to refresh the standalone copy.
 
 The runner requests `run-dispatch --trust` for the management operation,
 including the selected `audit --since` position and the subcommand for
 `host-allow`, `private-registry`, `scripts-allow` and `one-shot-project`.
-Older callers retain the original and `--commands` reply formats.
 Handlers with trust options request `run-dispatch --options` at their
 existing parsing point, preserving the order of terminal checks and
 diagnostics. The reply contains option roles only. Bash verifies each
 role against the original arguments and binds the caller's own values.
 
-Older runners can still request `run-dispatch --install` and `--package`.
+The sandbox parity suite still exercises `run-dispatch --install`.
 After delegation and path checks the installed runner sends the original
 package word to `--spec`. Go splits it with the same parser used for sandbox
 installs. It returns the role, normalized name and raw name length in bytes.
@@ -406,14 +405,13 @@ document through system curl. Go displays the lifecycle hooks, reads
 the operator's decision from the controlling terminal and saves the
 reviewed hooks with that document's integrity. Both add and remove use
 `internal/jsonfile.EditSnapshot` and the existing ordered store edits.
-The older `safe-core run-scripts-allow` protocol still stages proposals
-for an older shell during upgrades. It cannot publish a grant.
 
 `safe run block` and `safe-core run block` share the same Go writer for
 add, remove and import. Go reads the complete input before locking `blocked.json.lock`,
 preserves file order and checks the snapshot before replacing the store.
-The Go checker validates the `run-change` receipt without retrying. The older `run-block` protocol still prepares
-proposals for older shells during upgrades. Package matching is unchanged.
+The Go checker validates the `run-change` receipt without retrying.
+Both block and script edits use this path. The earlier `run-block` and
+`run-scripts-allow` proposal commands were retired before release.
 
 For `host-allow review`, Go takes one store snapshot, computes age,
 runs and classifies sibling audit probes and joins usage in

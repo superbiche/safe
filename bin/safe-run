@@ -1354,15 +1354,6 @@ bind_package_name() {
   [[ $role != invalid-name ]]
 }
 
-ecosystem_to_runner_kind() {
-  local ecosystem="$1"
-  case "$ecosystem" in
-    npm|bun) printf '%s' "$ecosystem" ;;
-    py|python|uv|pipx) printf 'uv' ;;
-    *) return 1 ;;
-  esac
-}
-
 guess_write_package_kind() {
   local name="$1"
   local npm_name
@@ -1402,18 +1393,6 @@ normalize_block_package_name_or_die() {
   fi
   kind=$(guess_write_package_kind "$pkg")
   normalize_and_validate_package_or_die "$pkg" "$kind" "$pkg"
-}
-
-resolve_package_key_in_file() {
-  local file="$1" pkg="$2"
-  if jq -e --arg p "$pkg" '.packages[$p]' "$file" >/dev/null 2>&1; then
-    printf '%s' "$pkg"
-    return 0
-  fi
-
-  local normalized
-  normalized=$(normalize_block_package_name_or_die "$pkg")
-  printf '%s' "$normalized"
 }
 
 # ---------------------------------------------------------------------------

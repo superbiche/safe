@@ -185,10 +185,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return runHostIntegrity(args[1:], stdin, stdout)
 		case "run-host-allow":
 			return runHost(args[1:], stdin, stdout)
-		case "run-scripts-allow":
-			return runScripts(args[1:], stdin, stdout)
-		case "run-block":
-			return runBlock(args[1:], stdin, stdout)
 		case "run-history":
 			return runHistory(args[1:], stdin, stdout)
 		case "run-config-check":

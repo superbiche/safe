@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"path/filepath"
 	"strconv"
@@ -53,6 +54,15 @@ func runHost(args []string, in io.Reader, out io.Writer) int {
 		return 3
 	}
 	return writeToolFields(out, []string{"host-allow", op, edit.Key, strconv.Itoa(edit.Count)})
+}
+
+func writeStoreCandidate(dir string, edit runstore.Edit) error {
+	return writeReportFile(filepath.Join(dir, "candidate"), func(w io.Writer) error {
+		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		return enc.Encode(edit.Document)
+	})
 }
 
 // Import and follow keep their transport. Read the raw body before Bash
