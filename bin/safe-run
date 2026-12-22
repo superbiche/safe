@@ -2972,7 +2972,7 @@ registry_verified_integrity() {
 
 # An incomplete response can mean a committed edit. Never fall back or replay it.
 run_host_transfer() {
-  local verb=$1 startup=init rc digest
+  local verb=$1 startup=init rc=0
   local -a frame=()
   [[ $SAFE_RUN_NO_INIT != 1 ]] || startup=skip
   case $verb in
@@ -2981,21 +2981,20 @@ run_host_transfer() {
       run_native_report "$verb" "$startup" "$@"
       return ;;
   esac
+  # Only the producer inherits caller stdin for the operator checks.
+  # The checker sees the complete receipt and the producer's exit status.
   mapfile -d '' -t frame < <(
-    rc=0
-    "$CORE_EXE" run-transfer "$startup" "$@" || rc=$?
+    set -o pipefail
+    {
+      "$CORE_EXE" run-transfer "checked-$startup" "$@" || rc=$?
+      printf 'rc=%s\0end\0' "$rc"
+    } | "$CORE_EXE" run-transfer-check "$verb" 2>/dev/null || rc=$?
     printf 'rc=%s\0' "$rc"
   )
-  if [[ ${#frame[@]} == 7 && ${frame[0]} == run-transfer/1 && ${frame[1]} == "$verb" &&
-        ${frame[5]} == end && ${frame[6]} == rc=0 ]]; then
-    digest=$(set -o pipefail; printf '%s' "${frame[3]}" | sha256sum) || run_dispatch_unusable
-    [[ ${digest%% *} == "${frame[4]}" ]] || run_dispatch_unusable
-    case "$verb:${frame[2]}" in
-      private-sign:0|private-sign:1|private-sign:102|\
-      import:0|import:1|import:102|sign:0|sign:1|sign:102|follow:0|follow:1|preview:0|preview:1|\
-      private-follow:0|private-follow:1|private-preview:0|private-preview:1|\
-      signer-add:0|signer-add:1|signer-add:102|signer-remove:0|signer-remove:1|signer-remove:102)
-        [[ -z ${frame[3]} ]] && return "${frame[2]}" ;;
+  if [[ ${#frame[@]} == 5 && ${frame[0]} == run-transfer-check/1 && ${frame[1]} == "$verb" &&
+        ${frame[3]} == end && ${frame[4]} == rc=0 ]]; then
+    case ${frame[2]} in
+      0|1|102) return "${frame[2]}" ;;
     esac
   fi
   unconfirmed_transfer "$verb"
@@ -3004,6 +3003,7 @@ run_host_transfer() {
 unconfirmed_transfer() {
   local verb=$1
   local family=host-allow
+  if [[ $verb == import-preview ]]; then verb=import; fi
   if [[ $verb == private-* ]]; then family=private-registry; verb=${verb#private-}; fi
   err "BLOCKED — $family $verb unconfirmed; inspect the local store and rerun install.sh before retrying"
   exit 100
@@ -3284,7 +3284,8 @@ cmd_host_allow_import() {
   local file="" dry_run=0
   bind_trust_options host-allow:import "$@"
   if [[ -x $CORE_EXE ]]; then
-    run_host_transfer import "$@"
+    if (( dry_run )); then run_host_transfer import-preview "$@"
+    else run_host_transfer import "$@"; fi
     return
   fi
   standalone_host_import "$file" "$dry_run"

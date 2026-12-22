@@ -185,6 +185,10 @@ for mode in built standalone; do
   done
   if [[ -x $CORE_EXE ]]; then
     run_host_transfer() { printf '%s\0' "$@"; }
+    invoke 0 no safe-run host-allow import --dry-run 'file name' --dry-run
+    expect import-preview --dry-run 'file name' --dry-run
+    invoke 0 no safe-run host-allow import 'file name'
+    expect import 'file name'
     invoke 0 no safe-run host-allow follow --dry-run --from end
     expect preview end
     invoke 0 no safe-run host-allow follow --from --dry-run

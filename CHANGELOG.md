@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Go now checks completion of signing, signer changes, imports and follow. An import preview can no longer confirm an actual import or vice versa. A missing confirmation stops the command with exit 100 without retrying. Update `safe-run` and `safe-core` together with `install.sh`.
+
 - Go now checks unsigned `host-allow` and `private-registry` exports before printing them. A completed transfer with duplicate JSON keys, unexpected top-level fields or an invalid export date now stops with exit 100. Update `safe-run` and `safe-core` together with `install.sh`.
 
 - On the system-directory path for `safe run link` and `unlink`, Go now checks each proposed configuration edit before the runner moves. Duplicate keys, unrelated changes and stale replies stop the operation. Update `safe-run` and `safe-core` together with `install.sh`.

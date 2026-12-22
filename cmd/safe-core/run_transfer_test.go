@@ -118,3 +118,113 @@ func TestPresentExport(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckRunTransfer(t *testing.T) {
+	empty := fmt.Sprintf("%x", sha256.Sum256(nil))
+	reply := func(verb, code, body string) string {
+		return strings.Join([]string{"run-transfer/2", verb, code, body, fmt.Sprintf("%x", sha256.Sum256([]byte(body))), "end", "rc=0", "end", ""}, "\x00")
+	}
+	for _, tc := range []struct {
+		verb     string
+		operator bool
+	}{
+		{"sign", true}, {"private-sign", true}, {"import", true}, {"import-preview", false},
+		{"preview", false}, {"follow", false}, {"private-preview", false}, {"private-follow", false},
+		{"signer-add", true}, {"signer-remove", true},
+	} {
+		t.Run(tc.verb, func(t *testing.T) {
+			check := func(input, want string) {
+				t.Helper()
+				var out, diag bytes.Buffer
+				rc := run([]string{"run-transfer-check", tc.verb}, strings.NewReader(input), &out, &diag)
+				if want == "" {
+					if rc != 3 || out.Len()+diag.Len() != 0 {
+						t.Fatalf("accepted malformed input: rc=%d out=%q diag=%q", rc, out.String(), diag.String())
+					}
+				} else if rc != 0 || diag.Len() != 0 || out.String() != "run-transfer-check/1\x00"+tc.verb+"\x00"+want+"\x00end\x00" {
+					t.Fatalf("rc=%d out=%q diag=%q", rc, out.String(), diag.String())
+				}
+			}
+			good := reply(tc.verb, "0", "")
+			check(good, "0")
+			check(reply(tc.verb, "1", ""), "1")
+			want := ""
+			if tc.operator {
+				want = "102"
+			}
+			check(reply(tc.verb, "102", ""), want)
+			for _, bad := range []string{
+				"", good[:len(good)-1], good + "extra\x00", strings.Replace(good, "rc=0", "rc=3", 1),
+				strings.Replace(good, "/2", "/1", 1), strings.Replace(good, empty, "bad", 1),
+				strings.Replace(good, "end", "cut", 1), reply(tc.verb, "0", "private-marker"),
+				reply(tc.verb, "1", "private-marker"), reply(tc.verb, "00", ""), reply(tc.verb, "100", ""),
+			} {
+				check(bad, "")
+			}
+			for _, other := range []string{"sign", "import", "import-preview", "preview", "follow", "private-preview", "private-follow", "signer-add", "signer-remove"} {
+				if other != tc.verb {
+					check(reply(other, "0", ""), "")
+				}
+			}
+		})
+	}
+	for _, args := range [][]string{nil, {"export"}, {"private-export"}, {"unknown"}, {"follow", "file"}} {
+		var out bytes.Buffer
+		if rc := checkRunTransfer(args, strings.NewReader(reply("follow", "0", "")), &out); rc != 2 || out.Len() != 0 {
+			t.Fatal(args, rc, out.String())
+		}
+	}
+	if checkRunTransfer([]string{"sign"}, strings.NewReader(reply("sign", "0", "")), failedDiscoveryWriter{}) != 3 {
+		t.Fatal("lost completion receipt")
+	}
+}
+
+func TestCheckedTransfer(t *testing.T) {
+	home := t.TempDir()
+	useRoots(t, home)
+	file := t.TempDir() + "/my import"
+	if err := os.WriteFile(file, []byte(`{"schema":"safe-host-allow-export/1","packages":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"checked-init", "import", file, "--dry-run"}, {"checked-skip", "import-preview", file},
+		{"checked-init", "import-preview", "--bad"}, {"init", "import-preview", file, "--dry-run"},
+		{"checked-init", "export"}, {"checked-skip", "private-export"},
+	} {
+		var out bytes.Buffer
+		if rc := runTransfer(args, nil, &out, &out); rc != 2 || out.Len() != 0 {
+			t.Fatal(args, rc, out.String())
+		}
+	}
+	for _, tc := range []struct {
+		args []string
+		code string
+	}{
+		{[]string{"checked-init", "import-preview", "--dry-run", file, "--dry-run"}, "0"},
+		{[]string{"checked-skip", "import-preview", file + ".missing", "--dry-run"}, "1"},
+		{[]string{"checked-init", "import", file}, "102"},
+		{[]string{"checked-init", "sign", home}, "102"},
+		{[]string{"checked-skip", "private-sign", home}, "102"},
+		{[]string{"checked-init", "signer-add", strings.Repeat("a", 40)}, "102"},
+		{[]string{"checked-skip", "signer-remove", strings.Repeat("b", 64)}, "102"},
+		{[]string{"checked-init", "preview", home}, "0"},
+		{[]string{"checked-skip", "follow", home}, "0"},
+		{[]string{"checked-skip", "private-preview", home}, "0"},
+		{[]string{"checked-init", "private-follow", home}, "0"},
+	} {
+		var out, checked, diag bytes.Buffer
+		in := strings.NewReader("caller")
+		rc := runTransfer(tc.args, in, &out, &diag)
+		if rc != 0 || in.Len() != 6 {
+			t.Fatal(tc.args, rc, diag.String())
+		}
+		out.WriteString("rc=0\x00end\x00")
+		verb := tc.args[1]
+		if rc := checkRunTransfer([]string{verb}, &out, &checked); rc != 0 || checked.String() != "run-transfer-check/1\x00"+verb+"\x00"+tc.code+"\x00end\x00" {
+			t.Fatal(tc.args, rc, checked.String(), diag.String())
+		}
+	}
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatal(entries, err)
+	}
+}
