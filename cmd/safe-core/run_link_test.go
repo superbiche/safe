@@ -110,11 +110,18 @@ func TestLinkHandoff(t *testing.T) {
 		}
 	}
 	for _, verb := range []string{"link", "link-force", "unlink"} {
+		// With a usable backup, ordinary link must report the conflict
+		// before considering a handoff. Only --force can reach it.
+		if verb == "link-force" {
+			if err := os.WriteFile(dir+"/npx.original", []byte("original"), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if verb == "unlink" && nativeLinks(r, "link", false, io.Discard) != 0 {
 			t.Fatal("setup link")
 		}
 		var out bytes.Buffer
-		check := func(want bool) {
+		check := func(verb string, want bool) {
 			t.Helper()
 			out.Reset()
 			body := "run-link/2\x00" + verb + "\x0077\x00end\x00rc=0\x00end\x00"
@@ -127,7 +134,7 @@ func TestLinkHandoff(t *testing.T) {
 				t.Fatal(verb, rc, out.String())
 			}
 		}
-		check(false)
+		check(verb, false)
 		if err := os.Chmod(dir, 0500); err != nil {
 			t.Fatal(err)
 		}
@@ -137,11 +144,19 @@ func TestLinkHandoff(t *testing.T) {
 			if rc := runLink([]string{verb, "--checked"}, &out, io.Discard); rc != 0 || out.String() != "run-link/2\x00"+verb+"\x0077\x00end\x00" {
 				t.Fatal(verb, rc, out.String())
 			}
-			check(true)
+			check(verb, true)
+			if verb == "link-force" {
+				check("link", false)
+			}
 		}
 		if err := os.Chmod(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
-		check(false)
+		check(verb, false)
+		if verb == "link-force" {
+			if err := os.Remove(dir + "/npx.original"); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

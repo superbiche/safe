@@ -17,11 +17,10 @@ system_preflight() (
   mkdir "$dir"
   SAFE_CALLER_PATH=$dir
   cp -p "$tools/npx" "$dir/npx"
-  trap 'chmod 700 "$dir"; cp "$work/built.saved" "$CONFIG_FILE"' EXIT
   shell_link() { echo "link $FORCE_LINK" >>"$work/handoffs"; }
   shell_unlink() { echo unlink >>"$work/handoffs"; }
   chmod 500 "$dir"
-  if [[ -w $dir ]]; then return; fi # privileged test process
+  if [[ -w $dir ]]; then chmod 700 "$dir"; return; fi # privileged test process
   cmd_link
   FORCE_LINK=1
   cmd_link
@@ -33,6 +32,8 @@ system_preflight() (
   jq -n --arg p "$dir/npx.original" '{runners:{npx_real:$p}}' >"$CONFIG_FILE"
   chmod 500 "$dir"
   cmd_unlink
+  chmod 700 "$dir"
+  cp "$work/built.saved" "$CONFIG_FILE"
   [[ -L "$dir/npx" && -f "$dir/npx.original" ]]
   [[ $(<"$work/handoffs") == $'link 0\nlink 1\nunlink' ]]
   echo 'ok - link, forced link and unlink confirm read-only directories before handoff'
