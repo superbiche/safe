@@ -357,7 +357,10 @@ the `~/Sync/state/safe/` directory, the same `follow.signing_key`, the same
 
 - **Exporting.** `safe run private-registry export` and `safe-core run private-registry export`
   print the same v2 JSON for the local policy. An absent policy exports an empty
-  set. An existing file must contain the `safe-private-registries/2` schema and
+  set. Before printing an unsigned export, the installed runner checks the
+  complete reply, including the four v2 fields, hostname and timestamp.
+  Discard the output if the runner reports an unconfirmed export.
+  An existing file must contain the `safe-private-registries/2` schema and
   a `registries` object. To publish an intentional withdrawal of every registry,
   remove the final entry with `safe run private-registry remove <id>`. An empty
   file, a broken link or a malformed policy stops export before signing.

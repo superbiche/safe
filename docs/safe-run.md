@@ -587,8 +587,14 @@ signed statement.
 
 The installed runner delegates host exports, manual imports and signed
 follow to `safe-core`. It checks the operation, status and response checksum.
+For unsigned host and private registry exports, a second Go process waits
+for the producer to finish and checks the JSON envelope before writing the
+original bytes to stdout. Duplicate keys at any depth, invalid UTF-8, extra
+top-level fields and invalid export dates stop publication. This check
+reads the reply alone, so it cannot mix in a newer store snapshot.
 Signing, preview and apply have distinct receipts. A missing or inconsistent
-receipt stops the command with exit 100. Inspect any affected files before
+receipt stops the command with exit 100, even if the output already reached
+the caller. Discard unconfirmed output and inspect any affected files before
 retrying. The runner never repeats a transfer automatically. A checkout
 without a built core retains its Bash implementation.
 

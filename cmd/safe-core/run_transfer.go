@@ -3,14 +3,20 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strconv"
 	"time"
+	"unicode/utf8"
+
+	"github.com/superbiche/safe/internal/privtrust"
+	"github.com/superbiche/safe/internal/runstore"
+	"github.com/superbiche/safe/internal/strictjson"
 )
 
 // Run the same command as the static CLI. Keep export bytes inside the
-// receipt until the shell has both the complete response and the exit code.
+// receipt until the presenter has both the complete response and exit code.
 func runTransfer(args []string, stdin io.Reader, out, stderr io.Writer) int {
 	if len(args) < 2 || (args[0] != "init" && args[0] != "skip") {
 		return 2
@@ -64,4 +70,34 @@ func runTransfer(args []string, stdin io.Reader, out, stderr io.Writer) int {
 		return rc
 	}
 	return writeToolFields(out, []string{"run-transfer/1", verb, strconv.Itoa(rc), body.String(), fmt.Sprintf("%x", sha256.Sum256(body.Bytes()))})
+}
+
+// Check the completed transfer without reopening stores or re-encoding JSON.
+func validExport(verb, code, body, digest string) bool {
+	raw := []byte(body)
+	if fmt.Sprintf("%x", sha256.Sum256(raw)) != digest {
+		return false
+	}
+	if code != "0" {
+		return code == "1" && body == ""
+	}
+	switch verb {
+	case "export":
+		return runstore.ValidHostExport(raw)
+	case "private-export":
+		doc, err := strictjson.ParseObject(raw)
+		if err != nil || !utf8.Valid(raw) || len(doc) != 4 {
+			return false
+		}
+		var schema, host, stamp string
+		if json.Unmarshal(doc["schema"], &schema) != nil || schema != privtrust.StatementSchema ||
+			json.Unmarshal(doc["host"], &host) != nil || !privtrust.ValidHost(host) ||
+			json.Unmarshal(doc["exported_at"], &stamp) != nil {
+			return false
+		}
+		_, err = time.Parse(time.RFC3339, stamp)
+		regs := doc["registries"]
+		return err == nil && len(regs) != 0 && regs[0] == '{'
+	}
+	return false
 }

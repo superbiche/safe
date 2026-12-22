@@ -44,13 +44,23 @@ func presentInfo(kind string, out io.WriteCloser, receipt io.Writer) int {
 
 func presentReport(args []string, in io.Reader, out io.WriteCloser, stderr, receipt io.Writer) int {
 	f, ok := toolFields(in)
-	if !ok || len(args) == 0 || len(f) != 7 || f[0] != "run-report/1" ||
+	if !ok || len(args) == 0 || len(f) != 7 ||
 		f[1] != args[0] || f[5] != "end" || f[6] != "rc=0" {
 		out.Close()
 		return 3
 	}
-	code, body, diagnostic := f[2], f[3], f[4]
-	if !validReport(args, code, body, diagnostic) {
+	code, body := f[2], f[3]
+	// Unsigned transfers carry a checksum in place of the diagnostic.
+	// Their producer writes any warnings directly to stderr.
+	if args[0] == "export" || args[0] == "private-export" {
+		if len(args) != 1 || f[0] != "run-transfer/1" || !validExport(args[0], code, body, f[4]) {
+			out.Close()
+			return 3
+		}
+		return deliverReport(args[0], code, body, "", out, stderr, receipt)
+	}
+	diagnostic := f[4]
+	if f[0] != "run-report/1" || !validReport(args, code, body, diagnostic) {
 		out.Close()
 		return 3
 	}

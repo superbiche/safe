@@ -134,3 +134,79 @@ exercise built
 exercise standalone
 cmp "$work/built.json" "$work/standalone.json"
 cmp "$work/built.large" "$work/standalone.large"
+
+# Both unsigned operations use the same validated output channel. The
+# producer's checksum alone cannot disambiguate a document with two keys.
+(
+  layout=$(safe_test_layout "$ROOT" "$work/transfers" --roots-under "$work/transfer-roots")
+  set -- --no-init --version
+  source "$layout/safe-run" >/dev/null
+  export REAL_CORE="$CORE_EXE" FAULT CALLS="$work/calls"
+  CORE_EXE=$work/transfer
+  cat >"$CORE_EXE" <<'STUB'
+#!/usr/bin/bash
+set -eu
+case $1 in
+  run-transfer)
+    echo transfer >>"$CALLS"
+    mapfile -d '' -t fields < <("$REAL_CORE" "$@")
+    case $FAULT in
+      duplicate|invalid)
+        if [[ $FAULT == duplicate ]]; then
+          fields[3]='{"schema":"private-marker",'${fields[3]#\{}
+        else
+          fields[3]='{"other":"private-marker",'${fields[3]#\{}
+        fi
+        sum=$(printf '%s' "${fields[3]}" | sha256sum)
+        fields[4]=${sum%% *} ;;
+      wrong) fields[1]=sign ;;
+      digest) fields[4]=bad ;;
+    esac
+    printf '%s\0' "${fields[@]}"
+    [[ $FAULT != failed ]] ;;
+  run-present)
+    echo present >>"$CALLS"
+    case $FAULT in
+      silent) cat >/dev/null; exit 0 ;;
+      short) cat >/dev/null; printf 'run-present/1\0'; exit 0 ;;
+      verb|code|extra)
+        cat >/dev/null
+        verb=$2 code=0
+        if [[ $FAULT == verb ]]; then verb=status; fi
+        if [[ $FAULT == code ]]; then code=102; fi
+        printf '%s\0' run-present/1 "$verb" "$code" end
+        if [[ $FAULT == extra ]]; then printf 'extra\0'; fi
+        exit 0 ;;
+      late) "$REAL_CORE" "$@"; exit 3 ;;
+    esac
+    exec "$REAL_CORE" "$@" ;;
+  *) exec "$REAL_CORE" "$@" ;;
+esac
+STUB
+  chmod +x "$CORE_EXE"
+  jq() { fail 'unexpected jq in unsigned transfer'; }
+  for verb in export private-export; do
+    for FAULT in duplicate invalid wrong digest failed silent short verb code extra late ok; do
+      : >"$CALLS"
+      rc=0
+      { run_host_transfer "$verb" >"$work/out" 2>"$work/err" || rc=$?; read -r word; } <<<caller
+      [[ $word == caller && $(sort "$CALLS") == $'present\ntransfer' ]] || fail "$verb $FAULT replay"
+      if [[ $FAULT == ok ]]; then
+        [[ $rc == 0 && ! -s $work/err ]]
+      else
+        [[ $rc == 100 && -s $work/err ]] || fail "$verb $FAULT rc=$rc"
+        if grep -q private-marker "$work/err"; then fail 'leaked export'; fi
+      fi
+      if [[ $FAULT == ok || $FAULT == late ]]; then
+        command jq -se 'length == 1' "$work/out" >/dev/null
+      else
+        [[ ! -s $work/out ]] || fail "$verb $FAULT published"
+      fi
+    done
+    rc=0
+    run_host_transfer "$verb" >/dev/full 2>"$work/err" || rc=$?
+    [[ $rc == 1 ]] || fail "$verb full device rc=$rc"
+  done
+  [[ ! -e $CONFIG_FILE && ! -e $AUDIT_LOG ]]
+  echo 'ok - unsigned host and private documents checked before output, no replay after receipt loss'
+)

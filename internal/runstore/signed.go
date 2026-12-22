@@ -14,22 +14,36 @@ import (
 
 const signedHostSchema = "safe-host-allow-export/2"
 
-// SignedHostExport adds origin metadata to the checked portable export.
-// Keep the original order of pins and nested fields. The runner compares
-// the jq rendering byte for byte before passing that file to GPG.
-func SignedHostExport(raw []byte, host, stamp string) ([]byte, error) {
+// parseHostExport checks the portable envelope before printing or signing.
+// Keep nested fields raw to preserve pin order and number precision.
+func parseHostExport(raw []byte) (map[string]json.RawMessage, string, error) {
 	doc, err := strictjson.ParseObject(raw)
-	if err != nil || !utf8.Valid(raw) || !signedHost.MatchString(host) || len(doc) != 5 {
-		return nil, errInvalid
+	if err != nil || !utf8.Valid(raw) || len(doc) != 5 {
+		return nil, "", errInvalid
 	}
 	var schema, day string
 	if json.Unmarshal(doc["schema"], &schema) != nil || schema != "safe-host-allow-export/1" ||
 		json.Unmarshal(doc["exported"], &day) != nil ||
 		!hasContainer(doc["packages"], '{') || !hasContainer(doc["install_allowances"], '[') ||
 		!hasContainer(doc["closure_allowances"], '[') {
-		return nil, errInvalid
+		return nil, "", errInvalid
 	}
 	if _, err := time.Parse(time.DateOnly, day); err != nil {
+		return nil, "", errInvalid
+	}
+	return doc, day, nil
+}
+
+// ValidHostExport checks the unsigned v1 envelope without changing its bytes.
+func ValidHostExport(raw []byte) bool {
+	_, _, err := parseHostExport(raw)
+	return err == nil
+}
+
+// SignedHostExport adds origin metadata to the checked portable export.
+func SignedHostExport(raw []byte, host, stamp string) ([]byte, error) {
+	doc, day, err := parseHostExport(raw)
+	if err != nil || !signedHost.MatchString(host) {
 		return nil, errInvalid
 	}
 	if _, err := followEpoch(stamp); err != nil {
