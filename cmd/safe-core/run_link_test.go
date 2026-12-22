@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/superbiche/safe/internal/roots"
@@ -48,5 +49,114 @@ func TestNativeLink(t *testing.T) {
 	}
 	if b, err := os.ReadFile(home + "/npx"); err != nil || string(b) != "npx" {
 		t.Fatal(err, string(b))
+	}
+}
+
+func TestCheckRunLink(t *testing.T) {
+	previous := loadRoots
+	loadRoots = func() (roots.Roots, error) {
+		t.Fatal("unexpected store lookup")
+		return roots.Roots{}, os.ErrInvalid
+	}
+	t.Cleanup(func() { loadRoots = previous })
+	for _, verb := range []string{"link", "link-force", "unlink"} {
+		check := func(body, code string) {
+			t.Helper()
+			var out, diag bytes.Buffer
+			rc := run([]string{"run-link-check", verb}, strings.NewReader(body), &out, &diag)
+			wantRC, want := 3, ""
+			if code != "" {
+				wantRC = 0
+				want = "run-link-check/1\x00" + verb + "\x00" + code + "\x00end\x00"
+			}
+			if rc != wantRC || out.String() != want || diag.Len() != 0 {
+				t.Fatalf("rc=%d out=%q diag=%q for %q", rc, out.String(), diag.String(), body)
+			}
+		}
+		frame := func(code string) string {
+			return "run-link/2\x00" + verb + "\x00" + code + "\x00end\x00rc=0\x00end\x00"
+		}
+		for _, code := range []string{"0", "1", "130", "143"} {
+			check(frame(code), code)
+		}
+		good := frame("77")
+		for _, bad := range []string{"", good[:len(good)-1], good + good, strings.Replace(good, "/2", "/1", 1),
+			strings.Replace(good, verb, "other", 1), strings.Replace(good, "end", "private-marker", 1),
+			strings.Replace(good, "rc=0", "rc=1", 1), frame("00"), frame("077"), frame("system"), frame("100"), frame("2")} {
+			check(bad, "")
+		}
+	}
+	for _, args := range [][]string{nil, {"other"}, {"link", "extra"}} {
+		if rc := checkRunLink(args, nil, io.Discard); rc != 2 {
+			t.Fatal(args, rc)
+		}
+	}
+}
+
+func TestLinkHandoff(t *testing.T) {
+	home := t.TempDir()
+	r := roots.Roots{Config: home + "/config", Bin: home, Home: home, Source: "record"}
+	previous := loadRoots
+	loadRoots = func() (roots.Roots, error) { return r, nil }
+	t.Cleanup(func() { loadRoots = previous })
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	if err := os.MkdirAll(r.Config+"/run", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{home + "/safe-run": "runner", dir + "/npx": "npx", r.Config + "/run/config.json": "{}"} {
+		if err := os.WriteFile(path, []byte(content), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, verb := range []string{"link", "link-force", "unlink"} {
+		// With a usable backup, ordinary link must report the conflict
+		// before considering a handoff. Only --force can reach it.
+		if verb == "link-force" {
+			if err := os.WriteFile(dir+"/npx.original", []byte("original"), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if verb == "unlink" && nativeLinks(r, "link", false, io.Discard) != 0 {
+			t.Fatal("setup link")
+		}
+		var out bytes.Buffer
+		check := func(verb string, want bool) {
+			t.Helper()
+			out.Reset()
+			body := "run-link/2\x00" + verb + "\x0077\x00end\x00rc=0\x00end\x00"
+			rc := checkRunLink([]string{verb}, strings.NewReader(body), &out)
+			if want {
+				if rc != 0 || out.String() != "run-link-check/1\x00"+verb+"\x00system\x00end\x00" {
+					t.Fatal(verb, rc, out.String())
+				}
+			} else if rc != 3 || out.Len() != 0 {
+				t.Fatal(verb, rc, out.String())
+			}
+		}
+		check(verb, false)
+		if err := os.Chmod(dir, 0500); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(dir, 0700)
+		if syscall.Access(dir, 2) != nil {
+			out.Reset()
+			if rc := runLink([]string{verb, "--checked"}, &out, io.Discard); rc != 0 || out.String() != "run-link/2\x00"+verb+"\x0077\x00end\x00" {
+				t.Fatal(verb, rc, out.String())
+			}
+			check(verb, true)
+			if verb == "link-force" {
+				check("link", false)
+			}
+		}
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		check(verb, false)
+		if verb == "link-force" {
+			if err := os.Remove(dir + "/npx.original"); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

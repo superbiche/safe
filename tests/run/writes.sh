@@ -11,6 +11,34 @@ safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/core"
 work=$SAFE_TEST_ROOT/tmp
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 
+# Exercise the real preflight and checker, stopping before any sudo path.
+system_preflight() (
+  local dir=$work/readonly FORCE_LINK=0
+  mkdir "$dir"
+  SAFE_CALLER_PATH=$dir
+  cp -p "$tools/npx" "$dir/npx"
+  shell_link() { echo "link $FORCE_LINK" >>"$work/handoffs"; }
+  shell_unlink() { echo unlink >>"$work/handoffs"; }
+  chmod 500 "$dir"
+  if [[ -w $dir ]]; then chmod 700 "$dir"; return; fi # privileged test process
+  cmd_link
+  FORCE_LINK=1
+  cmd_link
+  cmp "$CONFIG_FILE" "$work/built.saved"
+  [[ ! -L "$dir/npx" && ! -e "$dir/npx.original" ]]
+  chmod 700 "$dir"
+  mv "$dir/npx" "$dir/npx.original"
+  ln -s "$SAFE_ROOT_BIN/safe-run" "$dir/npx"
+  jq -n --arg p "$dir/npx.original" '{runners:{npx_real:$p}}' >"$CONFIG_FILE"
+  chmod 500 "$dir"
+  cmd_unlink
+  chmod 700 "$dir"
+  cp "$work/built.saved" "$CONFIG_FILE"
+  [[ -L "$dir/npx" && -f "$dir/npx.original" ]]
+  [[ $(<"$work/handoffs") == $'link 0\nlink 1\nunlink' ]]
+  echo 'ok - link, forced link and unlink confirm read-only directories before handoff'
+)
+
 # Simulate only the system-directory preflight decision. Exercise real
 # writers and moves on the same disposable runners as the ordinary path.
 system_edits() (
@@ -20,7 +48,12 @@ system_edits() (
   cat >"$CORE_EXE" <<'STUB'
 #!/usr/bin/bash
 if [[ $1 == run-link ]]; then
-  printf 'run-link/1\0%s\0%s\0end\0' "$2" 77
+  printf '%s\0' run-link/2 "$2" 77 end
+  exit 0
+fi
+if [[ $1 == run-link-check ]]; then
+  /usr/bin/cat >/dev/null
+  printf '%s\0' run-link-check/1 "$2" system end
   exit 0
 fi
 [[ $1 == run-config && ( $2 == edit || $2 == verify-edit ) ]] || exec "$REAL_CORE" "$@"
@@ -141,7 +174,7 @@ JSON
   for k in npx bunx uvx; do
     [[ ! -L "$tools/$k" && ! -e "$tools/$k.original" && $(<"$tools/$k") == "$k" ]] || fail "rollback $k"
   done
-  if [[ $mode == built ]]; then system_edits; fi
+  if [[ $mode == built ]]; then system_preflight; system_edits; fi
   cmd_link 2>"$work/err" || { cat "$work/err"; fail "$mode link"; }
   for k in npx bunx uvx; do
     [[ -L "$tools/$k" && $(<"$tools/$k.original") == "$k" ]]
@@ -211,29 +244,58 @@ for FAULT in silent wrong late unrelated noop; do
 done
 echo 'ok - broken write receipts, wrong changes and late failures'
 
-# The installed path carries one receipt for the entire transaction.
 # Even a late failure after a real commit must never start a second writer.
+shell_link() { fail 'unexpected system handoff'; }
 cat >"$CORE_EXE" <<'STUB'
 #!/usr/bin/bash
+if [[ $1 == run-link-check ]]; then
+  echo "$2" >>"$REAL_CORE.checks"
+  case $FAULT in
+    check-late) "$REAL_CORE" "$@" || exit 3; exit 3 ;;
+    check-*) /usr/bin/cat >/dev/null ;;
+    *) exec "$REAL_CORE" "$@" ;;
+  esac
+  frame=(run-link-check/1 "$2" system end)
+  case $FAULT in
+    check-silent) exit 0 ;;
+    check-short) unset 'frame[3]' ;;
+    check-header) frame[0]=run-link/2 ;;
+    check-verb) frame[1]=link-force ;;
+    check-code) frame[2]=77 ;;
+    check-extra) frame+=(extra) ;;
+  esac
+  printf '%s\0' "${frame[@]}"
+  [[ $FAULT != check-failed ]]
+  exit $?
+fi
 [[ $1 == run-link ]] || exec "$REAL_CORE" "$@"
 echo "$2" >>"$REAL_CORE.calls"
+[[ $3 == --checked ]] || exit 2
 case "$FAULT" in
   silent) exit 0 ;;
-  short) printf 'run-link/1\0%s\0' "$2" ;;
-  bad) printf 'run-link/1\0%s\0%s\0end\0' "$2" 42 ;;
-  wrong) printf 'run-link/1\0unlink\0%s\0end\0' 0 ;;
+  short) printf '%s\0' run-link/2 "$2" ;;
+  old) printf '%s\0' run-link/1 "$2" 77 end ;;
+  system) printf '%s\0' run-link/2 "$2" 77 end ;;
+  bad) printf '%s\0' run-link/2 "$2" 42 end ;;
+  wrong) printf '%s\0' run-link/2 unlink 0 end ;;
   late) "$REAL_CORE" "$@"; exit 3 ;;
-  extra) printf 'run-link/1\0%s\0%s\0end\0extra\0' "$2" 77 ;;
+  extra) printf '%s\0' run-link/2 "$2" 77 end extra ;;
+  check-late) exec "$REAL_CORE" "$@" ;;
+  check-*) printf '%s\0' run-link/2 "$2" 0 end ;;
 esac
 STUB
-for FAULT in silent short bad wrong extra late; do
+for FAULT in silent short old system bad wrong extra check-{silent,short,header,verb,code,extra,failed} late check-late; do
   : >"$REAL_CORE.calls"
+  : >"$REAL_CORE.checks"
   rc=0
-  cmd_link >"$work/out" 2>"$work/err" || rc=$?
-  [[ $rc == 100 && ! -s "$work/out" && $(<"$REAL_CORE.calls") == link ]]
+  { cmd_link >"$work/out" 2>"$work/err" || rc=$?; read -r word; } <<<caller
+  [[ $rc == 100 && $word == caller && ! -s "$work/out" ]]
+  [[ $(<"$REAL_CORE.calls") == link && $(<"$REAL_CORE.checks") == link ]]
   grep -q 'change unconfirmed' "$work/err"
-  if [[ $FAULT == late ]]; then
+  if [[ $FAULT == *late ]]; then
     [[ -L "$SAFE_CALLER_PATH/npx" && $(<"$SAFE_CALLER_PATH/npx.original") == runner ]]
+    "$REAL_CORE" run --no-init unlink >/dev/null 2>"$work/err"
+    [[ ! -L "$SAFE_CALLER_PATH/npx" && $(<"$SAFE_CALLER_PATH/npx") == runner ]]
   else
     cmp "$CONFIG_FILE" "$work/saved"
     [[ ! -L "$SAFE_CALLER_PATH/npx" && ! -e "$SAFE_CALLER_PATH/npx.original" ]]

@@ -20,7 +20,14 @@ func linkVerb(verb string) bool { return verb == "link" || verb == "link-force" 
 // run-link never initializes stores. The shell has already done startup.
 // A system-directory handoff is valid only before the first move.
 func runLink(args []string, out, stderr io.Writer) int {
-	if len(args) != 1 || !linkVerb(args[0]) {
+	// An older core rejects the extra argument before moving a runner.
+	header := "run-link/1"
+	if len(args) == 2 && args[1] == "--checked" {
+		header = "run-link/2"
+	} else if len(args) != 1 {
+		return 2
+	}
+	if !linkVerb(args[0]) {
 		return 2
 	}
 	r, err := loadRoots()
@@ -29,7 +36,33 @@ func runLink(args []string, out, stderr io.Writer) int {
 		return 100
 	}
 	rc := nativeLinks(r, args[0], true, stderr)
-	return writeToolFields(out, []string{"run-link/1", args[0], strconv.Itoa(rc)})
+	return writeToolFields(out, []string{header, args[0], strconv.Itoa(rc)})
+}
+
+// Only a confirmed preflight can delegate to the shell. Never replay a
+// transaction to find out whether it already changed the filesystem.
+func checkRunLink(args []string, in io.Reader, out io.Writer) int {
+	if len(args) != 1 || !linkVerb(args[0]) {
+		return 2
+	}
+	verb := args[0]
+	f, ok := toolFields(in)
+	if !ok || len(f) != 5 || f[0] != "run-link/2" || f[1] != verb || f[3] != "end" || f[4] != "rc=0" {
+		return 3
+	}
+	result := f[2]
+	switch result {
+	case "0", "1", "130", "143":
+	case "77":
+		r, err := loadRoots()
+		if err != nil || !runconfig.NeedsSystemDir(r.Config+"/run/config.json", r.Bin, os.Getenv("PATH"), verb) {
+			return 3
+		}
+		result = "system"
+	default:
+		return 3
+	}
+	return writeToolFields(out, []string{"run-link-check/1", verb, result})
 }
 
 func nativeLinks(r roots.Roots, verb string, public bool, stderr io.Writer) int {

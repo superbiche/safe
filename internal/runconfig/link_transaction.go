@@ -113,15 +113,13 @@ func (tx *linkTransaction) finish(stderr io.Writer) {
 	}
 }
 
-// Check for system directories before the first restore. Recheck each
-// destination immediately before its move. A later error keeps completed
-// restores and their cleared settings.
-func restoreRunners(ctx context.Context, file string, raw []byte, cfg Config, target string, stderr io.Writer) error {
+// Check for system directories before the first restore.
+func (cfg Config) prepareRestores(target string, stderr io.Writer) ([]runnerPath, error) {
 	var changes []runnerPath
 	for _, name := range linkNames {
 		backup, err := cfg.Setting(name)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if backup == "" {
 			continue
@@ -131,10 +129,10 @@ func restoreRunners(ctx context.Context, file string, raw []byte, cfg Config, ta
 			continue
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !info.Mode().IsRegular() || !strings.HasSuffix(backup, "/"+name+".original") {
-			return fmt.Errorf("invalid %s backup: %s", name, backup)
+			return nil, fmt.Errorf("invalid %s backup: %s", name, backup)
 		}
 		path := strings.TrimSuffix(backup, ".original")
 		if !pointsTo(path, target) {
@@ -142,9 +140,19 @@ func restoreRunners(ctx context.Context, file string, raw []byte, cfg Config, ta
 			continue
 		}
 		if err := checkDir(path); err != nil {
-			return err
+			return nil, err
 		}
 		changes = append(changes, runnerPath{name: name, path: path})
+	}
+	return changes, nil
+}
+
+// Recheck each destination immediately before its move. A later error
+// keeps completed restores and their cleared settings.
+func restoreRunners(ctx context.Context, file string, raw []byte, cfg Config, target string, stderr io.Writer) error {
+	changes, err := cfg.prepareRestores(target, stderr)
+	if err != nil {
+		return err
 	}
 	if err := cfg.editRunner("retire", "npx-volta", ""); err != nil {
 		return err

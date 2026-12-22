@@ -193,6 +193,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return runHistory(args[1:], stdin, stdout)
 		case "run-config-check":
 			return checkRunConfig(args[1:], stdin, stdout, stderr)
+		case "run-link-check":
+			return checkRunLink(args[1:], stdin, stdout)
 		case "run-change-check":
 			return checkRunChange(args[1:], stdin, stdout)
 		case "run-transfer-check":

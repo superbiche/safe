@@ -45,7 +45,7 @@ still use Bash in 1.80.0.
 
 - `safe-core run install` owns sandbox installs, including the project mount check, image selection, limits, Podman environment, audit and child exit status. The installed runner uses the same launcher and reads its completion receipt separately from container output.
 
-- `safe-core run link [--force]` and `unlink` handle writable runner directories. Go locks the configuration, stages runner and alias changes, rolls back failed links and commits each restore independently. The public runner checks the `run-link` receipt. Bash still handles system directories that require sudo.
+- `safe-core run link [--force]` and `unlink` handle writable runner directories. Go locks the configuration, stages runner and alias changes, rolls back failed links and commits each restore independently. After the writer exits, `run-link-check` verifies the exact operation and completion. Only a fresh read-only preflight confirming a system directory can hand off to Bash for sudo. Older shells retain the original `run-link` protocol. A new shell with an older core stops before any move.
 
 - `safe-core run private-registry` lists effective trust, edits local policy and forgets individual followed origins. The shell checks the operator terminal and the Go writer checks again. It waits for the edit receipt before requesting automatic signing.
 - `safe-core run private-registry export` builds the local v2 document. Explicit signing and automatic republication use the same Go signer and directory lock as host exports. Go checks the origin and the automatic export setting.
