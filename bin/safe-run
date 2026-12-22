@@ -1592,7 +1592,7 @@ mark_sandbox_known() {
 # ---------------------------------------------------------------------------
 # A saved runner path under a retired Volta install is stale by definition
 # (Volta was replaced by mise, 2026-07; its shim-backup resolution logic is
-# gone). Refuse legibly and point at the repair.
+# gone). Ignore the path without editing the configuration.
 is_stale_volta_path() {
   local path="$1"
   case "$path" in
@@ -1661,7 +1661,7 @@ host_runner_binary() {
   local saved
   read_run_setting saved "$kind" || return 100
   if [[ -n "$saved" ]] && is_stale_volta_path "$saved"; then
-    warn "configured ${kind}_real points into a retired Volta install: $saved (repair: safe run link)"
+    warn "configured ${kind}_real points into a retired Volta install: $saved (ignored, remove the stale setting from config.json)"
     saved=""
   fi
   if [[ -n "$saved" && -x "$saved" ]]; then
@@ -5057,6 +5057,7 @@ _link_finish() {
 # entire proposed change before any corresponding runner is moved.
 _prepare_runner_edit() {
   local op=$1 runner=$2 value=${3:-} candidate="$link_work/candidate"
+  case "$runner" in npx|bunx|uvx) ;; *) return 1 ;; esac
   [[ -f "$CONFIG_FILE" ]] || return 1
   if [[ -x "$CORE_EXE" ]]; then
     local -a receipt=()
@@ -5096,7 +5097,7 @@ _prepare_runner_edit() {
       then error("invalid configuration")
       elif $op == "save" then .runners[$key] = $value
       elif $op == "clear" then .runners[$key] = null
-      else del(.runners["npx-volta_real"]) end;'
+      else error("invalid edit") end;'
   local -a args=(--arg op "$op" --arg key "${runner}_real" --arg value "$value")
   (umask 077; jq -se "${args[@]}" "$filter"'if length == 1 then .[0] | edit else error("invalid configuration") end' \
     "$CONFIG_FILE" >"$candidate" 2>/dev/null) || return 1
@@ -5105,11 +5106,6 @@ _prepare_runner_edit() {
 _publish_runner_edit() {
   link_config_changed=1
   mv -fT -- "$link_work/candidate" "$CONFIG_FILE"
-}
-
-_edit_runner_setting() {
-  _prepare_runner_edit "$@" && _publish_runner_edit ||
-    die "cannot update runner configuration; check $CONFIG_FILE and the installed safe-core"
 }
 
 # Rollback log: stack of completed ops stored in arrays to preserve spaces.
@@ -5183,7 +5179,7 @@ _native_link_targets() {
   )
   n=${#plan[@]}
   (( n >= 6 && n <= 15 && (n - 6) % 3 == 0 )) || return 1
-  [[ ${plan[0]} == run-link-plan/1 && ${plan[1]} == "$verb" &&
+  [[ ${plan[0]} == run-link-plan/2 && ${plan[1]} == "$verb" &&
      ${plan[2]} == "$CONFIG_FILE" && ${plan[3]} == "$SAFE_ROOT_BIN/safe-run" &&
      ${plan[-2]} == end && ${plan[-1]} == rc=0 ]] || return 1
   mapfile -d '' -t receipt < <(
@@ -5192,7 +5188,7 @@ _native_link_targets() {
       PATH="$caller_path" "$CORE_EXE" run-link-plan "$verb" verify || rc=$?
     printf 'rc=%s\0' "$rc"
   )
-  [[ ${#receipt[@]} == 4 && ${receipt[0]} == verified-link-plan/1 &&
+  [[ ${#receipt[@]} == 4 && ${receipt[0]} == verified-link-plan/2 &&
      ${receipt[1]} == "$verb" && ${receipt[2]} == end && ${receipt[3]} == rc=0 ]] || return 1
   for ((i=4; i<n-2; i+=3)); do
     k=${plan[i]} path=${plan[i+1]} action=${plan[i+2]}
@@ -5312,19 +5308,20 @@ _link_one() {
   info "$k: linked $path -> safe run"
 }
 
-# Clear runner entries left pointing into a retired Volta install (replaced
-# by mise, 2026-07): the paths are dead and host-allow exec would fail on
-# them. host_runner_binary falls back to `mise which` at exec time.
-_link_repair_stale_runners() {
-  local k saved
-  for k in npx bunx uvx pipx; do
-    read_run_setting saved "$k" || run_config_unusable
-    if [[ -n "$saved" ]] && is_stale_volta_path "$saved"; then
-      _edit_runner_setting clear "$k"
-      info "$k: cleared stale Volta runner path ($saved)"
-    fi
-  done
-  _edit_runner_setting retire npx-volta
+# The Go transaction owns all aliases. Never replay a lost reply.
+_link_aliases() {
+  local rc=0
+  local -a reply=()
+  mapfile -d '' -t reply < <(
+    "$CORE_EXE" run-link-aliases "$CONFIG_FILE" "$SAFE_ROOT_BIN" </dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  if [[ ${#reply[@]} == 5 && ${reply[0]} == run-link-aliases/1 && ${reply[1]} == "$SAFE_ROOT_BIN" &&
+        ${reply[3]} == end && ${reply[4]} == rc=0 ]]; then
+    case ${reply[2]} in 0|1) return "${reply[2]}" ;; esac
+  fi
+  err "BLOCKED — runner aliases unconfirmed; inspect links and rerun install.sh before retrying"
+  return 100
 }
 
 # Only an explicit preflight result can hand a system directory to the
@@ -5336,7 +5333,7 @@ run_native_link() {
   mapfile -d '' -t frame < <(
     set -o pipefail
     {
-      PATH="$caller_path" "$CORE_EXE" run-link "$verb" --checked </dev/null || rc=$?
+      PATH="$caller_path" "$CORE_EXE" run-link "$verb" --checked-aliases </dev/null || rc=$?
       printf 'rc=%s\0end\0' "$rc"
     } | PATH="$caller_path" "$CORE_EXE" run-link-check "$verb" 2>/dev/null || rc=$?
     printf 'rc=%s\0' "$rc"
@@ -5382,13 +5379,14 @@ shell_link() (
     path="${LINK_TARGET_PATHS[$i]}"
     _link_one "$k" "$path" "$target_script" "${LINK_TARGET_ACTIONS[$i]}" || exit 1
   done
-  _link_repair_stale_runners
-
-  # Convenience symlinks under ~/.local/bin (does not affect pipx itself).
-  local convenience
-  for convenience in safe-npx safe-bunx safe-uvx safe-pipx-run; do
-    ln -sf "$target_script" "$SAFE_ROOT_BIN/$convenience" || exit 1
-  done
+  if [[ $link_mode == checked || -x "$CORE_EXE" ]]; then
+    _link_aliases || exit $?
+  else
+    local convenience
+    for convenience in safe-npx safe-bunx safe-uvx safe-pipx-run; do
+      ln -sf "$target_script" "$SAFE_ROOT_BIN/$convenience" || exit 1
+    done
+  fi
 
   _link_rollback_clear
   info "link complete. Run: safe run status"
@@ -5432,7 +5430,6 @@ shell_unlink() (
     _publish_runner_edit || die "cannot update $CONFIG_FILE after restoring $k"
   done
 
-  _edit_runner_setting retire npx-volta
   info "unlink complete"
 )
 

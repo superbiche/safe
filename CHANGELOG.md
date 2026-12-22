@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe run link` and `unlink` leave obsolete Volta settings alone. Saved Volta executables are still ignored. Go now creates the four convenience aliases on the system-directory path and restores earlier aliases if a later one fails. Update `safe-run` and `safe-core` together with `install.sh`.
+
 - Go now selects runners and prepares restores under the configuration lock when `safe run link` or `unlink` needs sudo. Relative PATH entries now produce absolute backup paths on this route. If the plan cannot be confirmed, the command stops before moving files. Update both components with `install.sh`.
 
 - Go now checks completion of `safe run link`, `link --force` and `unlink` and confirms that a runner directory still needs elevated privileges before handing control to Bash. On exit 100 inspect the links and `.original` backups before retrying. Update `safe-run` and `safe-core` together with `install.sh`.

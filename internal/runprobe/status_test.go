@@ -151,6 +151,8 @@ func TestHostNPX(t *testing.T) {
 	t.Chdir(d)
 	bin := d + "/installs/node/24/bin/npx"
 	write(t, bin, "fixture")
+	retired := d + "/.volta/bin/npx"
+	write(t, retired, "executable legacy runner")
 	write(t, d+"/wrapper/mise", "#!/bin/sh\n# safe-gate-wrapper v1 tool=mise\nexit 1\n")
 	write(t, d+"/real/mise", "#!/bin/sh\nprintf '%s\\n' \"$ANSWER\"\n")
 	write(t, d+"/mise", "fake")
@@ -161,7 +163,7 @@ func TestHostNPX(t *testing.T) {
 	for _, tc := range []struct{ answer, want string }{
 		{bin, "mise"}, {"installs/node/24/bin/npx", "missing"}, {d + "/mise", "missing"}, {bin + "\nignored", "missing"}, {strings.Repeat("x", 70000), "missing"},
 	} {
-		source, p := HostNPX("/retired/.volta/bin/npx", path, []string{"ANSWER=" + tc.answer})
+		source, p := HostNPX(retired, path, []string{"ANSWER=" + tc.answer})
 		if source != tc.want || (source == "mise" && p != bin) {
 			t.Fatal(source, p)
 		}

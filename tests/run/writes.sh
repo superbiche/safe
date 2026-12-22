@@ -75,6 +75,25 @@ if [[ $1 == run-link-check ]]; then
   printf '%s\0' run-link-check/1 "$2" system end
   exit 0
 fi
+if [[ $1 == run-link-aliases ]]; then
+  echo aliases >>"$CALLS"
+  [[ /proc/$$/fd/0 -ef /dev/null ]] || exit 3
+  case $FAULT in
+    alias-silent) exit 0 ;;
+    alias-late) "$REAL_CORE" "$@" || exit 3; exit 3 ;;
+    alias-*) frame=(run-link-aliases/1 "$3" 0 end) ;;
+    *) exec "$REAL_CORE" "$@" ;;
+  esac
+  case $FAULT in
+    alias-header) frame[0]=old ;;
+    alias-dir) frame[1]=private-marker ;;
+    alias-code) frame[2]=00 ;;
+    alias-short) unset 'frame[3]' ;;
+    alias-extra) frame+=(other) ;;
+  esac
+  printf '%s\0' "${frame[@]}"
+  exit 0
+fi
 if [[ $1 == run-link-plan && $FAULT == plan-* ]]; then
   echo "$3" >>"$CALLS"
   if [[ $3 == prepare ]]; then
@@ -102,8 +121,8 @@ if [[ $1 == run-link-plan && $FAULT == plan-* ]]; then
   esac
   case $FAULT in
     plan-check-silent) exit 0 ;;
-    plan-check-wrong) printf '%s\0' verified-link-plan/1 link-force end ;;
-    plan-check-extra) printf '%s\0' verified-link-plan/1 "$2" end extra ;;
+    plan-check-wrong) printf '%s\0' verified-link-plan/2 link-force end ;;
+    plan-check-extra) printf '%s\0' verified-link-plan/2 "$2" end extra ;;
   esac
   exit 0
 fi
@@ -175,11 +194,34 @@ STUB
       [[ ! -L "$tools/$k" && ! -e "$tools/$k.original" && $(<"$tools/$k") == "$k" ]]
     done
   done
+  for FAULT in alias-{silent,header,dir,code,short,extra,late}; do
+    : >"$CALLS"
+    rc=0
+    { cmd_link >"$work/out" 2>"$work/err" || rc=$?; read -r value; } <<<caller
+    [[ $rc == 100 && $value == caller && ! -s $work/out && $(grep -c '^aliases$' "$CALLS") == 1 ]] || fail "replayed $FAULT"
+    grep -q 'runner aliases unconfirmed' "$work/err"
+    if grep -q private-marker "$work/err"; then fail 'leaked alias reply'; fi
+    cmp "$CONFIG_FILE" "$work/built.saved"
+    for k in npx bunx uvx; do
+      [[ ! -L "$tools/$k" && ! -e "$tools/$k.original" && $(<"$tools/$k") == "$k" ]]
+    done
+  done
   FAULT=good
+  rm "$layout/safe-npx" "$layout/safe-uvx"
+  echo prior >"$layout/safe-npx"
+  mkdir "$layout/safe-uvx"
+  rc=0
+  cmd_link 2>"$work/err" || rc=$?
+  [[ $rc == 1 && ! -L $layout/safe-npx && $(<"$layout/safe-npx") == prior && ! -e $layout/safe-uvx/safe-run ]]
+  cmp "$CONFIG_FILE" "$work/built.saved"
+  rmdir "$layout/safe-uvx"
+  : >"$CALLS"
   cmd_link 2>"$work/err" || { cat "$work/err"; fail 'system link'; }
-  [[ $(grep -c 'cleared stale Volta' "$work/err") == 1 ]] || fail 'expected one Volta cleanup'
+  [[ $(<"$CALLS") == $'edit\nverify-edit\nedit\nverify-edit\nedit\nverify-edit\naliases' ]] || fail 'unexpected configuration edits'
+  if grep -q Volta "$work/err"; then fail 'retired cleanup ran'; fi
+  echo 'ok - alias failures roll back runners and earlier aliases, broken replies never replay'
   check_plans cmd_unlink
-  command jq -e '.runners | .pipx_real == null and (has("npx-volta_real")|not)' "$CONFIG_FILE" >/dev/null
+  command jq -e '.runners | .pipx_real == "/retired/.volta/x" and .["npx-volta_real"] == "gone"' "$CONFIG_FILE" >/dev/null
   FAULT=second
   rc=0
   cmd_unlink 2>"$work/err" || rc=$?
@@ -232,6 +274,13 @@ exercise() (
 {"install":{"project_lane":false},"other":"<&>","runners":{"npx_real":"old","extra":"keep","pipx_real":"/retired/.volta/x","npx-volta_real":"gone"}}
 JSON
   cp "$CONFIG_FILE" "$work/$mode.saved"
+  # A still-executable legacy path must never become the host runner.
+  mkdir -p "$tools/.volta/bin"
+  cp -p "$tools/npx" "$tools/.volta/bin/npx"
+  jq --arg p "$tools/.volta/bin/npx" '.runners.npx_real=$p' "$work/$mode.saved" >"$CONFIG_FILE"
+  if host_runner_binary npx >"$work/out" 2>"$work/err"; then fail "$mode selected Volta"; fi
+  [[ ! -s "$work/out" ]] && grep -q 'retired Volta' "$work/err" || fail "$mode Volta exclusion"
+  cp "$work/$mode.saved" "$CONFIG_FILE"
   # The lock and injected Bash faults exercise the standalone and sudo path.
   # The normal calls below also run through the installed Go writer.
   # Both verbs must take the same lock before they inspect or move runners.
@@ -262,7 +311,7 @@ JSON
   done
   [[ ! -L "$tools/pipx" && ! -e "$tools/pipx.original" ]]
   jq -e '.install.project_lane == false and .other=="<&>" and .runners.extra=="keep"
-    and .runners.pipx_real==null and (.runners|has("npx-volta_real")|not)' "$CONFIG_FILE" >/dev/null
+    and .runners.pipx_real=="/retired/.volta/x" and .runners["npx-volta_real"]=="gone"' "$CONFIG_FILE" >/dev/null
   [[ $(stat -c %a "$CONFIG_FILE") == 600 ]]
   (
     _prepare_runner_edit() { return 1; }
@@ -276,12 +325,16 @@ JSON
     [[ ! -L "$tools/$k" && $(<"$tools/$k") == "$k" ]]
     jq -e --arg key "${k}_real" '.runners | has($key) and .[$key]==null' "$CONFIG_FILE" >/dev/null
   done
+  jq -e '.runners | .pipx_real == "/retired/.volta/x" and .["npx-volta_real"] == "gone"' "$CONFIG_FILE" >/dev/null
+  for k in safe-npx safe-bunx safe-uvx safe-pipx-run; do
+    [[ -L $layout/$k && $layout/$k -ef $layout/safe-run ]] || fail "alias $k"
+  done
   jq -S . "$CONFIG_FILE" >"$work/$mode.cfg"
   printf '{} {}\n' >"$CONFIG_FILE"
   if cmd_link 2>/dev/null; then fail "$mode accepted two documents"; fi
   [[ $(<"$CONFIG_FILE") == '{} {}' && ! -L "$tools/npx" && ! -e "$tools/npx.original" ]]
   [[ -z $(find "$CONFIG_DIR" -name '.link.*' -print -quit) ]]
-  echo "ok - $mode logs, link, rollback, repair and unlink"
+  echo "ok - $mode logs, link, rollback, preserved legacy fields and unlink"
 )
 exercise built
 exercise standalone
@@ -349,7 +402,7 @@ if [[ $1 == run-link-check ]]; then
 fi
 [[ $1 == run-link ]] || exec "$REAL_CORE" "$@"
 echo "$2" >>"$REAL_CORE.calls"
-[[ $3 == --checked ]] || exit 2
+[[ $3 == --checked-aliases ]] || exit 2
 case "$FAULT" in
   silent) exit 0 ;;
   short) printf '%s\0' run-link/2 "$2" ;;

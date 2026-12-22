@@ -93,6 +93,36 @@ func TestCheckRunLink(t *testing.T) {
 	}
 }
 
+func TestRunLinkAliases(t *testing.T) {
+	bin := t.TempDir()
+	r := roots.Roots{Config: bin + "/config", Bin: bin}
+	previous := loadRoots
+	loadRoots = func() (roots.Roots, error) { return r, nil }
+	t.Cleanup(func() { loadRoots = previous })
+	file := r.Config + "/run/config.json"
+	if err := os.WriteFile(bin+"/safe-run", []byte("runner"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{nil, {file}, {file, bin, "extra"}, {file + "x", bin}, {file, bin + "x"}} {
+		var out bytes.Buffer
+		if rc := runLinkAliases(args, &out, io.Discard); rc == 0 || out.Len() != 0 {
+			t.Fatal(args, rc, out.String())
+		}
+	}
+	if _, err := os.Lstat(bin + "/safe-npx"); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	in := strings.NewReader("caller")
+	var out bytes.Buffer
+	if rc := run([]string{"run-link-aliases", file, bin}, in, &out, io.Discard); rc != 0 ||
+		out.String() != "run-link-aliases/1\x00"+bin+"\x000\x00end\x00" || in.Len() != 6 {
+		t.Fatal(rc, out.String(), in.Len())
+	}
+	if target, err := os.Readlink(bin + "/safe-npx"); err != nil || target != bin+"/safe-run" {
+		t.Fatal(target, err)
+	}
+}
+
 func TestRunLinkPlan(t *testing.T) {
 	home := t.TempDir()
 	r := roots.Roots{Config: home + "/config", Bin: home, Home: home, Source: "record"}
@@ -117,7 +147,7 @@ func TestRunLinkPlan(t *testing.T) {
 	if rc := run([]string{"run-link-plan", "link", "prepare"}, input, &out, &notes); rc != 0 || input.Len() != 6 || notes.Len() != 0 {
 		t.Fatal(rc, input.Len(), notes.String())
 	}
-	fields := []string{"run-link-plan/1", "link", file, home + "/safe-run", "bunx", dir + "/bunx", "backup", "end", ""}
+	fields := []string{"run-link-plan/2", "link", file, home + "/safe-run", "bunx", dir + "/bunx", "backup", "end", ""}
 	body := strings.Join(fields, "\x00")
 	if out.String() != body {
 		t.Fatal(out.String())
@@ -127,7 +157,7 @@ func TestRunLinkPlan(t *testing.T) {
 		out.Reset()
 		var diag bytes.Buffer
 		rc := run([]string{"run-link-plan", "link", "verify"}, strings.NewReader(data), &out, &diag)
-		if rc != want || (rc == 0 && (out.String() != "verified-link-plan/1\x00link\x00end\x00" ||
+		if rc != want || (rc == 0 && (out.String() != "verified-link-plan/2\x00link\x00end\x00" ||
 			strings.Count(diag.String(), "not found in PATH") != 2)) || (rc != 0 && (out.Len() != 0 || diag.Len() != 0)) {
 			t.Fatalf("%d: %q %q", rc, out.String(), diag.String())
 		}

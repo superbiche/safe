@@ -152,7 +152,7 @@ func TestLinkRoundTrip(t *testing.T) {
 			t.Fatal(s, err)
 		}
 		runners := cfg["runners"].(map[string]any)
-		if _, ok := runners["npx-volta_real"]; ok || runners["extra"] != true || runners["pipx_real"] != nil {
+		if runners["npx-volta_real"] != "old" || runners["extra"] != true || runners["pipx_real"] != "/retired/.volta/x" {
 			t.Fatal(cfg)
 		}
 		if raw, _ := os.ReadFile(bin + "/cfg"); !strings.Contains(string(raw), "12345678901234567890123") {
@@ -184,6 +184,51 @@ func TestLinkRoundTrip(t *testing.T) {
 	if dest, err := os.Readlink(path + "/npx"); err != nil || dest != "node-cli" {
 		t.Fatal(dest, err)
 	}
+}
+
+func TestNoRunnerEdits(t *testing.T) {
+	file, bin, _ := linkFixture(t)
+	for _, verb := range []string{"link", "link-force", "unlink"} {
+		var diag strings.Builder
+		if err := ChangeLinks(t.Context(), file, bin, "", verb, &diag); err != nil || strings.Contains(diag.String(), "Volta") {
+			t.Fatal(verb, err, diag.String())
+		}
+		wantFile(t, file, linkConfig)
+	}
+}
+
+func TestLinkAliases(t *testing.T) {
+	_, bin, _ := linkFixture(t)
+	putRunner(t, bin+"/safe-npx", "prior")
+	if err := os.Mkdir(bin+"/safe-uvx", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := LinkAliases(t.Context(), bin, io.Discard); err == nil {
+		t.Fatal("accepted directory")
+	}
+	wantFile(t, bin+"/safe-npx", "prior")
+	missingPath(t, bin+"/safe-bunx")
+	missingPath(t, bin+"/safe-uvx/safe-run")
+	if err := os.Remove(bin + "/safe-uvx"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := LinkAliases(ctx, bin, io.Discard); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	wantFile(t, bin+"/safe-npx", "prior")
+	for range 2 {
+		if err := LinkAliases(t.Context(), bin, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range []string{"safe-npx", "safe-bunx", "safe-uvx", "safe-pipx-run"} {
+			if !pointsTo(bin+"/"+k, bin+"/safe-run") {
+				t.Fatal(k)
+			}
+		}
+	}
+	missingPath(t, bin+"/pipx")
 }
 
 func TestLinkRollback(t *testing.T) {
