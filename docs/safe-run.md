@@ -192,11 +192,15 @@ paths before retrying. `unlink` restores only links to Safe, then clears
 each saved path separately. A later failure leaves earlier restores in place.
 
 If a runner directory needs elevated privileges, Go stops before moving
-anything. Use `safe run` for these operations. It retains the existing Bash
-and sudo procedure for the whole command, including its narrower rollback
-of newly created backups and configuration. Standalone Bash uses that
-procedure too. An unconfirmed writer reply stops the installed command
-with exit 100 without repeating any edits.
+anything. Use `safe run` for these operations. Bash handles sudo, the
+configuration lock and the narrower rollback of newly created backups
+and configuration. Before each move a separate Go process checks that
+the proposed configuration changes only the requested runner setting.
+Bash checks both files against the digests returned by that process.
+A failed check stops the operation with exit 1. Check the configuration
+and update both components with `install.sh` before retrying. Standalone
+Bash retains its jq implementation. An unconfirmed result from the
+initial `run-link` command still stops with exit 100 without replay.
 
 ### Management arguments
 

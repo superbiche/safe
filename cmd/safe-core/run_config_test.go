@@ -1,8 +1,11 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -229,4 +232,65 @@ func TestRunConfigCheck(t *testing.T) {
 	write(`{"follow":{},"follow":{}}`)
 	check(key, selector, 3, "")
 	check(limits, cold, 3, "")
+}
+
+func TestRunConfigVerifyEdit(t *testing.T) {
+	home := t.TempDir()
+	useRoots(t, home)
+	dir := home + "/.config/safe/run"
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file, candidate := dir+"/config.json", dir+"/candidate"
+	const raw = `{"unrelated":"private-marker"}`
+	const proposed = `{"runners":{"uvx_real":"a\nb.original"},"unrelated":"private-marker"}`
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := []string{"verify-edit", candidate, "save"}
+	const input = "uvx\x00a\nb.original\x00end\x00"
+	check := func(body string, valid bool) {
+		t.Helper()
+		var out strings.Builder
+		rc := runConfig(args, strings.NewReader(body), &out)
+		want := strings.Join([]string{"verified-edit/1", "save", "uvx", file, fmt.Sprintf("%x", sha256.Sum256([]byte(raw))), fmt.Sprintf("%x", sha256.Sum256([]byte(proposed))), "end", ""}, "\x00")
+		if valid && (rc != 0 || out.String() != want) || !valid && (rc != 3 || out.Len() != 0) {
+			t.Fatalf("rc=%d out=%q", rc, out.String())
+		}
+	}
+	write(candidate, proposed)
+	check(input, false)
+	write(file, raw)
+	check(input, true)
+	for _, body := range []string{"", input + "extra\x00", input[:len(input)-1], "uvx\x00end\x00", "npx\x00a\nb.original\x00end\x00"} {
+		check(body, false)
+	}
+	if runConfig(args, strings.NewReader(input), failedDiscoveryWriter{}) != 3 {
+		t.Fatal("receipt failure")
+	}
+	write(file, "{}")
+	check(input, false)
+	write(file, raw)
+	if err := os.Rename(candidate, candidate+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(candidate+".saved", candidate); err != nil {
+		t.Fatal(err)
+	}
+	check(input, false)
+	if err := os.Remove(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(candidate, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(input, false)
+	for path, expected := range map[string]string{file: raw, candidate + ".saved": proposed} {
+		if b, err := os.ReadFile(path); err != nil || string(b) != expected {
+			t.Fatal("modified file", path, err)
+		}
+	}
 }

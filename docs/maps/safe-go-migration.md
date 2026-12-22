@@ -177,8 +177,11 @@ shells retain their jq readers and limit checks. Native sandbox launches
 continue to use a single Go snapshot and share the warning formatter.
 The project lane switch retains the shared jq expression checked by the
 contract suite. Older runners and the sudo path use `run-config edit`
-to change runner paths in a private copy. On that path Bash checks the
-receipt and proposed JSON and owns the lock, file moves and rollback.
+to change runner paths in a private copy. On the sudo path a fresh
+`run-config verify-edit` process reads the recorded configuration and
+the proposal, checks the requested field and compares all other settings.
+Bash checks both receipts and both file digests and keeps the lock,
+file moves and rollback. Only standalone Bash still edits with jq.
 The embedded `internal/runconfig/default.json` matches first use in
 the standalone runner. The installer retains its separate seed.
 
