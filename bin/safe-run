@@ -5277,14 +5277,18 @@ run_native_link() {
   local -a frame=()
   safe_caller_path caller_path
   mapfile -d '' -t frame < <(
-    PATH="$caller_path" "$CORE_EXE" run-link "$verb" </dev/null || rc=$?
+    set -o pipefail
+    {
+      PATH="$caller_path" "$CORE_EXE" run-link "$verb" --checked </dev/null || rc=$?
+      printf 'rc=%s\0end\0' "$rc"
+    } | PATH="$caller_path" "$CORE_EXE" run-link-check "$verb" 2>/dev/null || rc=$?
     printf 'rc=%s\0' "$rc"
   )
-  if [[ ${#frame[@]} == 5 && ${frame[0]} == run-link/1 && ${frame[1]} == "$verb" &&
+  if [[ ${#frame[@]} == 5 && ${frame[0]} == run-link-check/1 && ${frame[1]} == "$verb" &&
         ${frame[3]} == end && ${frame[4]} == rc=0 ]]; then
     case ${frame[2]} in
       0|1|130|143) return "${frame[2]}" ;;
-      77) if [[ $verb == unlink ]]; then shell_unlink; else shell_link; fi; return ;;
+      system) if [[ $verb == unlink ]]; then shell_unlink; else shell_link; fi; return ;;
     esac
   fi
   err "BLOCKED — runner change unconfirmed; inspect runner links and .original backups before retrying; rerun install.sh"

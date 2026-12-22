@@ -81,19 +81,53 @@ func checkDir(path string) error {
 	return nil
 }
 
+func readLinkConfig(file string) ([]byte, Config, error) {
+	raw, err := jsonfile.ReadRegular(file)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg, err := parseConfig(raw)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot read runner configuration %s", file)
+	}
+	return raw, cfg, nil
+}
+
+// NeedsSystemDir repeats only the read-only part of the writer's preflight.
+// The writer has released its lock. A stale handoff must not start a second
+// transaction if the selected runners no longer require privileges.
+func NeedsSystemDir(file, bin, path, verb string) bool {
+	if !filepath.IsAbs(bin) || !filepath.IsAbs(file) {
+		return false
+	}
+	_, cfg, err := readLinkConfig(file)
+	if err != nil {
+		return false
+	}
+	target := bin + "/safe-run"
+	switch verb {
+	case "unlink":
+		_, err = cfg.prepareRestores(target, io.Discard)
+	case "link", "link-force":
+		if !executable(target) {
+			return false
+		}
+		_, err = cfg.prepareLinks(path, target, verb == "link-force", io.Discard)
+	default:
+		return false
+	}
+	return errors.Is(err, ErrSystemDir)
+}
+
 // ChangeLinks holds the same lock as follow-signer and legacy runners.
 func ChangeLinks(ctx context.Context, file, bin, path, verb string, stderr io.Writer) error {
 	if !filepath.IsAbs(bin) || !filepath.IsAbs(file) {
 		return os.ErrInvalid
 	}
 	return jsonfile.WithRegularLock(file, func() error {
-		raw, err := jsonfile.ReadRegular(file)
+		raw, cfg, err := readLinkConfig(file)
 		if err != nil {
 			return err
-		}
-		cfg, err := parseConfig(raw)
-		if err != nil {
-			return fmt.Errorf("cannot read runner configuration %s", file)
 		}
 		target := bin + "/safe-run"
 		if verb == "unlink" {

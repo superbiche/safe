@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Go now checks completion of `safe run link`, `link --force` and `unlink` and confirms that a runner directory still needs elevated privileges before handing control to Bash. On exit 100 inspect the links and `.original` backups before retrying. Update `safe-run` and `safe-core` together with `install.sh`.
+
 - Go now checks the completion of runner policy edits before any automatic signing. An unexpected terminal request for `scripts-allow remove` now returns 100. If confirmation fails, inspect the store before retrying. Update `safe-run` and `safe-core` together with `install.sh`.
 
 - Go now checks completion of signing, signer changes, imports and follow. An import preview can no longer confirm an actual import or vice versa. A missing confirmation stops the command with exit 100 without retrying. Update `safe-run` and `safe-core` together with `install.sh`.
