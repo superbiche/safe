@@ -165,16 +165,43 @@ cmp "$work/built.json" "$work/standalone.json"
   CORE_EXE="$work/skew-transfer"
   cat > "$CORE_EXE" <<'STUB'
 #!/usr/bin/env bash
+if [[ $1 == run-transfer-check ]]; then
+  echo "$2" >>"$LOG.check"
+  case $FAULT in
+    check-late) "$REAL_CORE" "$@" || exit 3; exit 1 ;;
+    check-*)
+      cat >/dev/null
+      case $FAULT in
+        check-silent) ;;
+        check-short) printf '%s\0' run-transfer-check/1 "$2" ;;
+        check-header) printf '%s\0' stale "$2" 0 end ;;
+        check-verb) printf '%s\0' run-transfer-check/1 other 0 end ;;
+        check-code) printf '%s\0' run-transfer-check/1 "$2" 00 end ;;
+        check-extra) printf '%s\0' run-transfer-check/1 "$2" 0 end extra ;;
+      esac
+      exit 0 ;;
+  esac
+  exec "$REAL_CORE" "$@"
+fi
 if [[ $1 != run-transfer ]]; then exec "$REAL_CORE" "$@"; fi
 printf '%s\n' "$3" >> "$LOG"
-verb=$3 code=0 body=''
+verb=$3 code=0 body='' header=run-transfer/2
 if [[ $verb == private-export ]]; then
+  header=run-transfer/1
   body='{"schema":"safe-private-registries-export/2","host":"fixture","exported_at":"2026-12-10T00:00:00Z","registries":{}}'
+else
+  [[ $2 == checked-init || $2 == checked-skip ]] || exit 2
+  [[ /proc/$$/fd/0 -ef "$LOG.input" ]] || exit 3
 fi
 case $FAULT in
   silent) exit 0 ;;
+  old) header=run-transfer/1 ;;
+  operator) code=102 ;;
+  error) code=1 ;;
   verb)
     case $verb in
+      import) verb=import-preview ;;
+      import-preview) verb=import ;;
       follow) verb=preview ;;
       private-follow) verb=private-preview ;;
       private-preview) verb=private-follow ;;
@@ -188,17 +215,32 @@ case $FAULT in
 esac
 digest=$(printf '%s' "$body" | sha256sum)
 [[ $FAULT != checksum ]] || digest=broken
-printf '%s\0' run-transfer/1 "$verb" "$code" "$body" "${digest%% *}" end
+printf '%s\0' "$header" "$verb" "$code" "$body" "${digest%% *}" end
 [[ $FAULT != late ]] || exit 1
 STUB
   chmod +x "$CORE_EXE"
-  for verb in sign private-sign private-export preview follow private-preview private-follow signer-add signer-remove; do
-    for FAULT in silent verb body checksum code late extra; do
+  echo caller >"$LOG.input"
+  for verb in sign private-sign private-export import import-preview preview follow private-preview private-follow signer-add signer-remove; do
+    for FAULT in silent verb body checksum code late extra old operator error good \
+        check-silent check-short check-header check-verb check-code check-extra check-late; do
       [[ $FAULT != extra || $verb == private-export ]] || continue
+      if [[ $verb == private-export && $FAULT != @(silent|verb|body|checksum|code|late|extra) ]]; then continue; fi
       : > "$LOG"
+      : > "$LOG.check"
+      want=100
+      case $FAULT in
+        good) want=0 ;;
+        error) want=1 ;;
+        operator) case $verb in import|sign|private-sign|signer-add|signer-remove) want=102 ;; esac ;;
+      esac
       rc=0
-      (run_host_transfer "$verb" "$work/dir") > "$work/out" 2>"$work/diag" || rc=$?
-      [[ $rc == 100 && ! -s $work/out && $(<"$LOG") == "$verb" ]] || fail "$verb $FAULT rc=$rc"
+      {
+        (run_host_transfer "$verb" "$work/dir") > "$work/out" 2>"$work/diag" || rc=$?
+        read -r word
+      } <"$LOG.input"
+      [[ $rc == "$want" && ! -s $work/out && $(<"$LOG") == "$verb" && $word == caller ]] || fail "$verb $FAULT rc=$rc"
+      [[ $verb == private-export || $(<"$LOG.check") == "$verb" ]] || fail "$verb $FAULT checker replay"
+      if [[ $want == 100 ]]; then grep -q 'BLOCKED' "$work/diag"; fi
     done
   done
   echo 'ok - broken signing and follow receipts stop without replay'

@@ -592,11 +592,18 @@ for the producer to finish and checks the JSON envelope before writing the
 original bytes to stdout. Duplicate keys at any depth, invalid UTF-8, extra
 top-level fields and invalid export dates stop publication. This check
 reads the reply alone, so it cannot mix in a newer store snapshot.
-Signing, preview and apply have distinct receipts. A missing or inconsistent
-receipt stops the command with exit 100, even if the output already reached
-the caller. Discard unconfirmed output and inspect any affected files before
-retrying. The runner never repeats a transfer automatically. A checkout
-without a built core retains its Bash implementation.
+For signing, signer changes, imports and follow, the command keeps the
+caller's stdin for operator checks. A separate Go process checks the
+completed reply without reading the terminal or opening the stores.
+Import and follow each have separate receipts for preview and apply.
+Update `safe-run` and `safe-core` together with `install.sh`. An older core
+refuses the new request before running the operation.
+
+A missing or inconsistent receipt stops the command with exit 100, even
+if the output already reached the caller. Discard unconfirmed output and
+inspect any affected files before retrying. The runner never repeats a
+transfer automatically. A checkout without a built core retains its Bash
+implementation.
 
 For an unsigned export with only the binary and its `safe-roots` record,
 run `safe-core run host-allow export [--json]`. It writes the same v1 fields

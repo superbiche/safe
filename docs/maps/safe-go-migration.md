@@ -303,6 +303,14 @@ and sends the original document to the caller on fd 3. Bash reads only the
 completion receipt. Older shells still consume the same `run-transfer/1`
 reply directly.
 
+The installed runner requests `run-transfer/2` for operations without a
+document. The startup selectors `checked-init` and `checked-skip` make an
+older core stop before a write. Go checks the import mode against the
+parsed options before dispatch. The shell pipes the reply and producer
+exit status to `run-transfer-check`. This read-only process checks the
+exact verb, allowed status, empty body and checksum before returning
+a short confirmation. Only the producer inherits caller stdin.
+
 `safe-core run-host-export` builds the portable v1 document from one
 snapshot per store. It projects pins in file order, selects and sorts
 install allowances, and projects the closure keys selected by the shared
