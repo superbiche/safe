@@ -209,8 +209,15 @@ the caller's PATH for linking and the configured backups for unlinking.
 An unconfirmed result stops with exit 100 without repeating the operation.
 Inspect the links and `.original` backups before retrying.
 
-Bash handles sudo, the
-configuration lock and the narrower rollback of newly created backups
+Bash takes the configuration lock and keeps it through the system-directory
+operation. Under that lock, Go selects the executables or prepares the
+restores. Relative PATH entries yield absolute backup paths so you can
+unlink from a different working directory. A second Go process checks the
+entire list, including which backups to preserve, before any move. An
+unconfirmed plan stops with exit 100. Inspect the runner paths and backups
+and update both components with `install.sh` before retrying.
+
+Bash handles sudo and the narrower rollback of newly created backups
 and configuration. Before each move a separate Go process checks that
 the proposed configuration changes only the requested runner setting.
 Bash checks both files against the digests returned by that process.

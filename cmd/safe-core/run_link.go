@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/superbiche/safe/internal/jsonfile"
@@ -16,6 +18,56 @@ import (
 )
 
 func linkVerb(verb string) bool { return verb == "link" || verb == "link-force" || verb == "unlink" }
+
+// The shell holds the same configuration lock across both reads and all
+// moves. Verify the complete proposal before the shell uses even one path.
+func runLinkPlan(args []string, in io.Reader, out, stderr io.Writer) int {
+	if len(args) != 2 || !linkVerb(args[0]) || (args[1] != "prepare" && args[1] != "verify") {
+		return 2
+	}
+	verb, verify := args[0], args[1] == "verify"
+	var proposal []string
+	if verify {
+		var ok bool
+		proposal, ok = toolFields(in)
+		if !ok {
+			return 3
+		}
+	}
+	r, err := loadRoots()
+	if err != nil {
+		return 3
+	}
+	file := r.Config + "/run/config.json"
+	var notes strings.Builder
+	targets, err := runconfig.SystemLinkPlan(file, r.Bin, os.Getenv("PATH"), verb, &notes)
+	if err != nil {
+		if !verify {
+			fmt.Fprintln(stderr, runError+reportError(err))
+		}
+		return 3
+	}
+	fields := []string{"run-link-plan/1", verb, file, r.Bin + "/safe-run"}
+	for _, t := range targets {
+		action := "backup"
+		if verb == "unlink" {
+			action = "restore"
+		} else if t.Preserve {
+			action = "preserve"
+		}
+		fields = append(fields, t.Name, t.Path, action)
+	}
+	if verify {
+		if !slices.Equal(fields, proposal) {
+			return 3
+		}
+		if _, err := io.WriteString(stderr, notes.String()); err != nil {
+			return 3
+		}
+		return writeToolFields(out, []string{"verified-link-plan/1", verb})
+	}
+	return writeToolFields(out, fields)
+}
 
 // run-link never initializes stores. The shell has already done startup.
 // A system-directory handoff is valid only before the first move.

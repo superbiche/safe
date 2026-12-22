@@ -93,6 +93,63 @@ func TestCheckRunLink(t *testing.T) {
 	}
 }
 
+func TestRunLinkPlan(t *testing.T) {
+	home := t.TempDir()
+	r := roots.Roots{Config: home + "/config", Bin: home, Home: home, Source: "record"}
+	previous := loadRoots
+	loadRoots = func() (roots.Roots, error) { return r, nil }
+	t.Cleanup(func() { loadRoots = previous })
+	file := r.Config + "/run/config.json"
+	dir := home + "/space [x]\n"
+	for _, path := range []string{r.Config + "/run", dir} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{file, home + "/safe-run", dir + "/bunx"} {
+		if err := os.WriteFile(path, []byte("{}"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir)
+	var out, notes bytes.Buffer
+	input := strings.NewReader("caller")
+	if rc := run([]string{"run-link-plan", "link", "prepare"}, input, &out, &notes); rc != 0 || input.Len() != 6 || notes.Len() != 0 {
+		t.Fatal(rc, input.Len(), notes.String())
+	}
+	fields := []string{"run-link-plan/1", "link", file, home + "/safe-run", "bunx", dir + "/bunx", "backup", "end", ""}
+	body := strings.Join(fields, "\x00")
+	if out.String() != body {
+		t.Fatal(out.String())
+	}
+	check := func(data string, want int) {
+		t.Helper()
+		out.Reset()
+		var diag bytes.Buffer
+		rc := run([]string{"run-link-plan", "link", "verify"}, strings.NewReader(data), &out, &diag)
+		if rc != want || (rc == 0 && (out.String() != "verified-link-plan/1\x00link\x00end\x00" ||
+			strings.Count(diag.String(), "not found in PATH") != 2)) || (rc != 0 && (out.Len() != 0 || diag.Len() != 0)) {
+			t.Fatalf("%d: %q %q", rc, out.String(), diag.String())
+		}
+	}
+	check(body, 0)
+	for i := range fields {
+		bad := append([]string(nil), fields...)
+		bad[i] = "private-marker"
+		check(strings.Join(bad, "\x00"), 3)
+	}
+	check(body+body, 3)
+	if err := os.Remove(dir + "/bunx"); err != nil {
+		t.Fatal(err)
+	}
+	check(body, 3)
+	for _, args := range [][]string{nil, {"other", "prepare"}, {"link", "bad"}, {"link", "prepare", "extra"}} {
+		if rc := runLinkPlan(args, nil, io.Discard, io.Discard); rc != 2 {
+			t.Fatal(args, rc)
+		}
+	}
+}
+
 func TestLinkHandoff(t *testing.T) {
 	home := t.TempDir()
 	r := roots.Roots{Config: home + "/config", Bin: home, Home: home, Source: "record"}

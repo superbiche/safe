@@ -47,6 +47,86 @@ func missingPath(t *testing.T, path string) {
 		t.Fatalf("expected absent %s: %v", path, err)
 	}
 }
+
+func TestRestoreHandoffNotes(t *testing.T) {
+	file, bin, path := linkFixture(t)
+	if err := ChangeLinks(t.Context(), file, bin, path, "link", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path + "/npx"); err != nil {
+		t.Fatal(err)
+	}
+	putRunner(t, path+"/npx", "replacement")
+	if err := os.Chmod(path, 0500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(path, 0700)
+	if syscall.Access(path, 2) == nil {
+		t.Skip("privileged process can still write to read-only directory")
+	}
+	var notes strings.Builder
+	err := ChangeLinks(t.Context(), file, bin, path, "unlink", &notes)
+	if !errors.Is(err, ErrSystemDir) || notes.Len() != 0 {
+		t.Fatal(err, notes.String())
+	}
+	targets, err := SystemLinkPlan(file, bin, path, "unlink", &notes)
+	if err != nil || len(targets) != 2 || strings.Count(notes.String(), "skipping restore") != 1 {
+		t.Fatal(targets, err, notes.String())
+	}
+}
+
+func TestSystemLinkPlan(t *testing.T) {
+	file, bin, path := linkFixture(t)
+	t.Chdir(path)
+	var notes strings.Builder
+	plan := func(verb string) ([]LinkTarget, error) {
+		return SystemLinkPlan(file, bin, ".:"+path, verb, &notes)
+	}
+	targets, err := plan("link")
+	if err != nil || len(targets) != 3 || strings.Contains(notes.String(), "cleared stale Volta") {
+		t.Fatal(targets, err, notes.String())
+	}
+	for i, k := range []string{"npx", "bunx", "uvx"} {
+		if targets[i] != (LinkTarget{k, path + "/./" + k, false}) {
+			t.Fatal(targets)
+		}
+		wantFile(t, path+"/"+k, k)
+		missingPath(t, path+"/"+k+".original")
+	}
+	wantFile(t, file, linkConfig)
+	missingPath(t, file+".lock")
+	putRunner(t, path+"/uvx.original", "saved")
+	if _, err := plan("link"); err == nil {
+		t.Fatal("missed conflict")
+	}
+	targets, err = plan("link-force")
+	if err != nil || len(targets) != 3 || !targets[2].Preserve {
+		t.Fatal(targets, err)
+	}
+	if err := os.Chmod(path+"/uvx.original", 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan("link-force"); err == nil {
+		t.Fatal("accepted unusable backup")
+	}
+	if err := os.Remove(path + "/uvx"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(bin+"/safe-run", path+"/uvx"); err != nil {
+		t.Fatal(err)
+	}
+	putRunner(t, file, `{"runners":{"uvx_real":"./uvx.original","npx_real":"./missing"}}`)
+	targets, err = plan("unlink")
+	if err != nil || len(targets) != 1 || targets[0] != (LinkTarget{"uvx", path + "/./uvx", false}) {
+		t.Fatal(targets, err)
+	}
+	putRunner(t, file, `{"runners":{"uvx_real":"./uvx.original","bunx_real":"./uvx.original"}}`)
+	if _, err := plan("unlink"); err == nil {
+		t.Fatal("accepted another runner's backup")
+	}
+	wantFile(t, path+"/uvx.original", "saved")
+	wantFile(t, path+"/uvx", "runner")
+}
 func TestLinkRoundTrip(t *testing.T) {
 	file, bin, path := linkFixture(t)
 	if err := os.Rename(path+"/npx", path+"/node-cli"); err != nil {
