@@ -5045,7 +5045,38 @@ _link_finish() {
 # entire proposed change before any corresponding runner is moved.
 _prepare_runner_edit() {
   local op=$1 runner=$2 value=${3:-} candidate="$link_work/candidate"
-  local -a receipt=()
+  [[ -f "$CONFIG_FILE" ]] || return 1
+  if [[ -x "$CORE_EXE" ]]; then
+    local -a receipt=()
+    local step digest
+    (umask 077; cat -- "$CONFIG_FILE" >"$candidate") || return 1
+    for step in edit verify-edit; do
+      mapfile -d '' -t receipt < <(
+        set -o pipefail
+        local rc=0
+        printf '%s\0' "$runner" "$value" end |
+          "$CORE_EXE" run-config "$step" "$candidate" "$op" 2>/dev/null || rc=$?
+        printf 'rc=%s\0' "$rc"
+      )
+      [[ ${#receipt[@]} -ge 5 && -f "$candidate" && ! -L "$candidate" &&
+         ${receipt[1]-} == "$op" && ${receipt[2]-} == "$runner" &&
+         ${receipt[-2]-} == end && ${receipt[-1]-} == rc=0 ]] || return 1
+      if [[ $step == edit ]]; then
+        [[ ${#receipt[@]} == 5 && ${receipt[0]} == edited ]] || return 1
+      else
+        [[ ${#receipt[@]} == 8 && ${receipt[0]} == verified-edit/1 &&
+           ${receipt[3]} == "$CONFIG_FILE" && -f "$CONFIG_FILE" ]] || return 1
+        # Bind the receipt to both files after the checker has exited.
+        digest=$(sha256sum <"$CONFIG_FILE") || return 1
+        [[ ${digest%% *} == "${receipt[4]}" ]] || return 1
+        digest=$(sha256sum <"$candidate") || return 1
+        [[ ${digest%% *} == "${receipt[5]}" ]] || return 1
+      fi
+    done
+    return 0
+  fi
+
+  # Only the standalone shell computes and writes the edit with jq.
   local filter='
     def edit:
       if type != "object" or (.runners != null and (.runners|type) != "object")
@@ -5054,26 +5085,8 @@ _prepare_runner_edit() {
       elif $op == "clear" then .runners[$key] = null
       else del(.runners["npx-volta_real"]) end;'
   local -a args=(--arg op "$op" --arg key "${runner}_real" --arg value "$value")
-  [[ -f "$CONFIG_FILE" ]] || return 1
-  if [[ -x "$CORE_EXE" ]]; then
-    (umask 077; cat -- "$CONFIG_FILE" >"$candidate") || return 1
-    mapfile -d '' -t receipt < <(
-      set -o pipefail
-      local rc=0
-      printf '%s\0' "$runner" "$value" end |
-        "$CORE_EXE" run-config edit "$candidate" "$op" 2>/dev/null || rc=$?
-      printf 'rc=%s\0' "$rc"
-    )
-    [[ ${#receipt[@]} == 5 && ${receipt[0]} == edited && ${receipt[1]} == "$op" &&
-       ${receipt[2]} == "$runner" && ${receipt[3]} == end && ${receipt[4]} == rc=0 &&
-       -f "$candidate" && ! -L "$candidate" ]] || return 1
-    jq -se "${args[@]}" --slurpfile proposal "$candidate" "$filter"'
-      length == 1 and ($proposal|length) == 1 and (.[0] | edit) == $proposal[0]
-    ' "$CONFIG_FILE" >/dev/null 2>&1 || return 1
-  else
-    (umask 077; jq -se "${args[@]}" "$filter"'if length == 1 then .[0] | edit else error("invalid configuration") end' \
-      "$CONFIG_FILE" >"$candidate" 2>/dev/null) || return 1
-  fi
+  (umask 077; jq -se "${args[@]}" "$filter"'if length == 1 then .[0] | edit else error("invalid configuration") end' \
+    "$CONFIG_FILE" >"$candidate" 2>/dev/null) || return 1
 }
 
 _publish_runner_edit() {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On the system-directory path for `safe run link` and `unlink`, Go now checks each proposed configuration edit before the runner moves. Duplicate keys, unrelated changes and stale replies stop the operation. Update `safe-run` and `safe-core` together with `install.sh`.
+
 - Go now rechecks settings and sandbox limits requested by the runner shell. A stale limit reply stops the operation even when the reported input and calculated value agree with each other. Update `safe-run` and `safe-core` together with `install.sh`.
 
 - Go now checks the recorded runner directories before initialization and verifies all seven files again after the writer exits. A changed path or lost confirmation stops startup without retrying. Update `safe-run` and `safe-core` together with `install.sh`.

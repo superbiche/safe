@@ -2,6 +2,7 @@ package runconfig
 
 import (
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -26,7 +27,7 @@ func EditRunner(file, op, runner, value string) error {
 	return jsonfile.WriteAtomic(file, cfg)
 }
 
-func (cfg Config) editRunner(op, runner, value string) error {
+func validateRunnerEdit(op, runner, value string) error {
 	switch op {
 	case "save":
 		if (runner != "npx" && runner != "bunx" && runner != "uvx") ||
@@ -43,6 +44,61 @@ func (cfg Config) editRunner(op, runner, value string) error {
 		}
 	default:
 		return os.ErrInvalid
+	}
+	return nil
+}
+
+// VerifyRunnerEdit checks a private proposal independently of the writer.
+// Check the requested field first, then compare everything else. In
+// particular, deleting a key and setting it to null are distinct edits.
+func VerifyRunnerEdit(original, proposal []byte, op, runner, value string) error {
+	if err := validateRunnerEdit(op, runner, value); err != nil {
+		return err
+	}
+	before, err := parseConfig(original)
+	if err != nil {
+		return err
+	}
+	after, err := parseConfig(proposal)
+	if err != nil {
+		return err
+	}
+	old, ok := before["runners"].(map[string]any)
+	if !ok && before["runners"] != nil {
+		return os.ErrInvalid
+	}
+	next, _ := after["runners"].(map[string]any)
+	key := runner + "_real"
+	got, present := next[key]
+	switch op {
+	case "save":
+		if got != value {
+			return os.ErrInvalid
+		}
+	case "clear":
+		if !present || got != nil {
+			return os.ErrInvalid
+		}
+	case "retire":
+		if present {
+			return os.ErrInvalid
+		}
+	}
+	// Only save and clear can introduce the runners object.
+	if old == nil && op != "retire" {
+		before["runners"] = map[string]any{}
+	}
+	delete(old, key)
+	delete(next, key)
+	if !reflect.DeepEqual(before, after) {
+		return os.ErrInvalid
+	}
+	return nil
+}
+
+func (cfg Config) editRunner(op, runner, value string) error {
+	if err := validateRunnerEdit(op, runner, value); err != nil {
+		return err
 	}
 	runners, ok := cfg["runners"].(map[string]any)
 	if !ok {

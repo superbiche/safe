@@ -1,12 +1,15 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"path/filepath"
 	"slices"
 	"strconv"
 
+	"github.com/superbiche/safe/internal/jsonfile"
 	"github.com/superbiche/safe/internal/runconfig"
 )
 
@@ -71,6 +74,26 @@ func runConfig(args []string, in io.Reader, out io.Writer) int {
 			return 3
 		}
 		return writeToolFields(out, []string{"edited", args[2], fields[0]})
+	case "verify-edit":
+		fields, ok := toolFields(in)
+		if !ok || len(fields) != 2 {
+			return 3
+		}
+		r, err := loadRoots()
+		if err != nil {
+			return 3
+		}
+		file := r.Config + "/run/config.json"
+		original, err := jsonfile.ReadRegular(file)
+		if err != nil {
+			return 3
+		}
+		proposal, err := readReportFile(args[1])
+		if err != nil || runconfig.VerifyRunnerEdit(original, proposal, args[2], fields[0], fields[1]) != nil {
+			return 3
+		}
+		return writeToolFields(out, []string{"verified-edit/1", args[2], fields[0], file,
+			fmt.Sprintf("%x", sha256.Sum256(original)), fmt.Sprintf("%x", sha256.Sum256(proposal))})
 	case "start", "verify":
 		// The shell's snapshot must still match the record beside this
 		// binary, both before the first write and after the writer exits.

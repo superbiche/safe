@@ -11,6 +11,77 @@ safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/core"
 work=$SAFE_TEST_ROOT/tmp
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 
+# Simulate only the system-directory preflight decision. Exercise real
+# writers and moves on the same disposable runners as the ordinary path.
+system_edits() (
+  local rc expected
+  export REAL_CORE="$CORE_EXE" CALLS="$work/calls" FAULT
+  CORE_EXE=$work/handoff
+  cat >"$CORE_EXE" <<'STUB'
+#!/usr/bin/bash
+if [[ $1 == run-link ]]; then
+  printf 'run-link/1\0%s\0%s\0end\0' "$2" 77
+  exit 0
+fi
+[[ $1 == run-config && ( $2 == edit || $2 == verify-edit ) ]] || exec "$REAL_CORE" "$@"
+echo "$2" >>"$CALLS"
+if [[ $2 == edit ]]; then
+  "$REAL_CORE" "$@" || exit 3
+  if [[ $FAULT == duplicate ]]; then sed -i '1s/^{/{"other":"private-marker",/' "$3"; fi
+  exit 0
+fi
+mapfile -d '' -t reply < <("$REAL_CORE" "$@" || printf 'failed\0')
+[[ ${#reply[@]} == 7 ]] || exit 3
+case $FAULT in
+  silent) exit 0 ;;
+  short) printf 'verified-edit/1\0'; exit 0 ;;
+  header) reply[0]=verified ;;
+  op) reply[1]=clear ;;
+  runner) reply[2]=bunx ;;
+  path) reply[3]+=.other ;;
+  source) reply[4]=${reply[5]} ;;
+  proposal) reply[5]=${reply[4]} ;;
+  extra) reply+=(extra) ;;
+  changed) printf ' ' >>"$3" ;;
+  second) [[ ${reply[2]} != bunx ]] || exit 3 ;;
+esac
+printf '%s\0' "${reply[@]}"
+[[ $FAULT != late ]]
+STUB
+  chmod +x "$CORE_EXE"
+  jq() { fail 'unexpected jq during system edit'; }
+  for FAULT in duplicate silent short header op runner path source proposal extra changed late second; do
+    : >"$CALLS"
+    rc=0
+    { cmd_link 2>"$work/err" || rc=$?; read -r value; } <<<caller
+    [[ $rc == 1 && $value == caller ]]
+    grep -q 'cannot prepare' "$work/err"
+    if grep -q private-marker "$work/err"; then fail 'leaked proposal'; fi
+    expected=$'edit\nverify-edit'
+    if [[ $FAULT == second ]]; then expected+=$'\n'"$expected"; fi
+    [[ $(<"$CALLS") == "$expected" ]] || fail "replayed $FAULT"
+    cmp "$CONFIG_FILE" "$work/built.saved"
+    for k in npx bunx; do
+      [[ ! -L "$tools/$k" && ! -e "$tools/$k.original" && $(<"$tools/$k") == "$k" ]]
+    done
+  done
+  FAULT=good
+  cmd_link 2>"$work/err" || { cat "$work/err"; fail 'system link'; }
+  command jq -e '.runners | .pipx_real == null and (has("npx-volta_real")|not)' "$CONFIG_FILE" >/dev/null
+  FAULT=second
+  rc=0
+  cmd_unlink 2>"$work/err" || rc=$?
+  [[ $rc == 1 && ! -L "$tools/npx" && -L "$tools/bunx" && -f "$tools/bunx.original" ]]
+  command jq -e --arg b "$tools/bunx.original" '.runners | .npx_real==null and .bunx_real==$b' "$CONFIG_FILE" >/dev/null
+  FAULT=good
+  cmd_unlink 2>"$work/err" || fail 'system unlink'
+  for k in npx bunx uvx pipx; do
+    [[ ! -L "$tools/$k" && ! -e "$tools/$k.original" && $(<"$tools/$k") == "$k" ]]
+  done
+  cp "$work/built.saved" "$CONFIG_FILE"
+  echo 'ok - system handoff checks proposals before moves, rolls back link and preserves partial unlink'
+)
+
 exercise() (
   local mode=$1 layout tools k value pid
   local -a pids=()
@@ -70,6 +141,7 @@ JSON
   for k in npx bunx uvx; do
     [[ ! -L "$tools/$k" && ! -e "$tools/$k.original" && $(<"$tools/$k") == "$k" ]] || fail "rollback $k"
   done
+  if [[ $mode == built ]]; then system_edits; fi
   cmd_link 2>"$work/err" || { cat "$work/err"; fail "$mode link"; }
   for k in npx bunx uvx; do
     [[ -L "$tools/$k" && $(<"$tools/$k.original") == "$k" ]]
