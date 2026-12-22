@@ -114,8 +114,8 @@ func (tx *linkTransaction) finish(stderr io.Writer) {
 }
 
 // Check for system directories before the first restore.
-func (cfg Config) prepareRestores(target string, stderr io.Writer) ([]runnerPath, error) {
-	var changes []runnerPath
+func (cfg Config) prepareRestores(target string, stderr io.Writer, directory func(string) error) ([]LinkTarget, error) {
+	var changes []LinkTarget
 	for _, name := range linkNames {
 		backup, err := cfg.Setting(name)
 		if err != nil {
@@ -134,15 +134,18 @@ func (cfg Config) prepareRestores(target string, stderr io.Writer) ([]runnerPath
 		if !info.Mode().IsRegular() || !strings.HasSuffix(backup, "/"+name+".original") {
 			return nil, fmt.Errorf("invalid %s backup: %s", name, backup)
 		}
-		path := strings.TrimSuffix(backup, ".original")
+		path, err := absoluteRunner(strings.TrimSuffix(backup, ".original"))
+		if err != nil {
+			return nil, err
+		}
 		if !pointsTo(path, target) {
 			fmt.Fprintf(stderr, linkWarn+"%s: %s is not a safe run symlink; skipping restore\n", name, path)
 			continue
 		}
-		if err := checkDir(path); err != nil {
+		if err := directory(path); err != nil {
 			return nil, err
 		}
-		changes = append(changes, runnerPath{name: name, path: path})
+		changes = append(changes, LinkTarget{Name: name, Path: path})
 	}
 	return changes, nil
 }
@@ -150,7 +153,7 @@ func (cfg Config) prepareRestores(target string, stderr io.Writer) ([]runnerPath
 // Recheck each destination immediately before its move. A later error
 // keeps completed restores and their cleared settings.
 func restoreRunners(ctx context.Context, file string, raw []byte, cfg Config, target string, stderr io.Writer) error {
-	changes, err := cfg.prepareRestores(target, stderr)
+	changes, err := cfg.prepareRestores(target, stderr, checkDir)
 	if err != nil {
 		return err
 	}
@@ -166,7 +169,7 @@ func restoreRunners(ctx context.Context, file string, raw []byte, cfg Config, ta
 		}
 	}
 	for _, r := range changes {
-		if err := cfg.editRunner("clear", r.name, ""); err != nil {
+		if err := cfg.editRunner("clear", r.Name, ""); err != nil {
 			return err
 		}
 		next, err := jsonfile.Encode(cfg)
@@ -176,18 +179,18 @@ func restoreRunners(ctx context.Context, file string, raw []byte, cfg Config, ta
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		backup := r.path + ".original"
-		if !pointsTo(r.path, target) {
-			return fmt.Errorf("runner changed: %s", r.path)
+		backup := r.Path + ".original"
+		if !pointsTo(r.Path, target) {
+			return fmt.Errorf("runner changed: %s", r.Path)
 		}
-		if err := os.Rename(backup, r.path); err != nil {
+		if err := os.Rename(backup, r.Path); err != nil {
 			return err
 		}
 		if err := jsonfile.ReplaceSnapshot(file, raw, next); err != nil {
-			return fmt.Errorf("restored %s but cannot update %s; inspect the saved path: %w", r.path, file, err)
+			return fmt.Errorf("restored %s but cannot update %s; inspect the saved path: %w", r.Path, file, err)
 		}
 		raw = next
-		fmt.Fprintf(stderr, linkInfo+"%s: restored %s\n", r.name, r.path)
+		fmt.Fprintf(stderr, linkInfo+"%s: restored %s\n", r.Name, r.Path)
 	}
 	fmt.Fprintln(stderr, linkInfo+"unlink complete")
 	return nil

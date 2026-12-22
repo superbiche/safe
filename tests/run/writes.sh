@@ -39,6 +39,25 @@ system_preflight() (
   echo 'ok - link, forced link and unlink confirm read-only directories before handoff'
 )
 
+# Exercise the locked shell path directly on writable fixtures. The PATH
+# entry is relative and its last byte must survive the directory check.
+system_paths() (
+  local dir=$'runner [1]\n' word
+  cd "$work"
+  mkdir "$dir"
+  cp -p "$tools/npx" "$dir/npx"
+  SAFE_CALLER_PATH=$dir
+  { shell_link checked 2>err; read -r word; } <<<caller
+  [[ $word == caller && -L "$dir/npx" && $(<"$dir/npx.original") == npx ]]
+  jq -e --arg b "$work/$dir/npx.original" '.runners.npx_real==$b' "$CONFIG_FILE" >/dev/null
+  cd "$tools"
+  SAFE_CALLER_PATH=/missing
+  { shell_unlink checked 2>"$work/err"; read -r word; } <<<caller
+  [[ $word == caller && ! -L "$work/$dir/npx" && $(<"$work/$dir/npx") == npx ]]
+  cp "$work/built.saved" "$CONFIG_FILE"
+  echo 'ok - system link saves an absolute backup and restores it from another working directory'
+)
+
 # Simulate only the system-directory preflight decision. Exercise real
 # writers and moves on the same disposable runners as the ordinary path.
 system_edits() (
@@ -54,6 +73,38 @@ fi
 if [[ $1 == run-link-check ]]; then
   /usr/bin/cat >/dev/null
   printf '%s\0' run-link-check/1 "$2" system end
+  exit 0
+fi
+if [[ $1 == run-link-plan && $FAULT == plan-* ]]; then
+  echo "$3" >>"$CALLS"
+  if [[ $3 == prepare ]]; then
+    mapfile -d '' -t frame < <("$REAL_CORE" "$@" || printf 'failed\0')
+    [[ ${#frame[@]} == 14 ]] || exit 3
+    case $FAULT in
+      plan-silent) exit 0 ;;
+      plan-short) unset 'frame[13]' ;;
+      plan-verb) frame[1]=link-force ;;
+      plan-root) frame[2]+=.other ;;
+      plan-target) frame[3]+=.other ;;
+      plan-redirect) frame[5]=/private-marker/npx ;;
+      plan-action) frame[6]=preserve ;;
+      plan-omit) frame=("${frame[@]:0:10}" end) ;;
+      plan-extra) frame+=(other) ;;
+    esac
+    printf '%s\0' "${frame[@]}"
+    [[ $FAULT != plan-late ]]
+    exit $?
+  fi
+  case $FAULT in
+    plan-check-late) "$REAL_CORE" "$@" || exit 3; exit 3 ;;
+    plan-check-*) /usr/bin/cat >/dev/null ;;
+    *) exec "$REAL_CORE" "$@" ;;
+  esac
+  case $FAULT in
+    plan-check-silent) exit 0 ;;
+    plan-check-wrong) printf '%s\0' verified-link-plan/1 link-force end ;;
+    plan-check-extra) printf '%s\0' verified-link-plan/1 "$2" end extra ;;
+  esac
   exit 0
 fi
 [[ $1 == run-config && ( $2 == edit || $2 == verify-edit ) ]] || exec "$REAL_CORE" "$@"
@@ -83,6 +134,31 @@ printf '%s\0' "${reply[@]}"
 STUB
   chmod +x "$CORE_EXE"
   jq() { fail 'unexpected jq during system edit'; }
+  check_plans() {
+    local verb=$1 k
+    cp "$CONFIG_FILE" "$work/before-plan"
+    for FAULT in plan-{silent,short,verb,root,target,extra,late,redirect,action,omit,check-silent,check-wrong,check-extra,check-late}; do
+      : >"$CALLS"
+      rc=0
+      { "$verb" >"$work/out" 2>"$work/err" || rc=$?; read -r value; } <<<caller
+      [[ $rc == 100 && $value == caller && ! -s "$work/out" ]] || fail "$verb $FAULT $rc"
+      grep -q 'runner plan unconfirmed' "$work/err"
+      if grep -q private-marker "$work/err"; then fail 'leaked plan'; fi
+      expected=prepare
+      case $FAULT in plan-redirect|plan-action|plan-omit|plan-check-*) expected+=$'\nverify' ;; esac
+      [[ $(<"$CALLS") == "$expected" ]] || fail "$verb replayed $FAULT"
+      cmp "$CONFIG_FILE" "$work/before-plan"
+      for k in npx bunx uvx; do
+        if [[ $verb == cmd_link ]]; then
+          [[ ! -L "$tools/$k" && ! -e "$tools/$k.original" && $(<"$tools/$k") == "$k" ]]
+        else
+          [[ -L "$tools/$k" && $(<"$tools/$k.original") == "$k" ]]
+        fi
+      done
+    done
+    echo "ok - $verb refuses incomplete, redirected and late plans before any move"
+  }
+  check_plans cmd_link
   for FAULT in duplicate silent short header op runner path source proposal extra changed late second; do
     : >"$CALLS"
     rc=0
@@ -100,6 +176,7 @@ STUB
   done
   FAULT=good
   cmd_link 2>"$work/err" || { cat "$work/err"; fail 'system link'; }
+  check_plans cmd_unlink
   command jq -e '.runners | .pipx_real == null and (has("npx-volta_real")|not)' "$CONFIG_FILE" >/dev/null
   FAULT=second
   rc=0
@@ -174,7 +251,7 @@ JSON
   for k in npx bunx uvx; do
     [[ ! -L "$tools/$k" && ! -e "$tools/$k.original" && $(<"$tools/$k") == "$k" ]] || fail "rollback $k"
   done
-  if [[ $mode == built ]]; then system_preflight; system_edits; fi
+  if [[ $mode == built ]]; then system_preflight; system_paths; system_edits; fi
   cmd_link 2>"$work/err" || { cat "$work/err"; fail "$mode link"; }
   for k in npx bunx uvx; do
     [[ -L "$tools/$k" && $(<"$tools/$k.original") == "$k" ]]

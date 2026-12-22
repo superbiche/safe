@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Go now selects runners and prepares restores under the configuration lock when `safe run link` or `unlink` needs sudo. Relative PATH entries now produce absolute backup paths on this route. If the plan cannot be confirmed, the command stops before moving files. Update both components with `install.sh`.
+
 - Go now checks completion of `safe run link`, `link --force` and `unlink` and confirms that a runner directory still needs elevated privileges before handing control to Bash. On exit 100 inspect the links and `.original` backups before retrying. Update `safe-run` and `safe-core` together with `install.sh`.
 
 - Go now checks the completion of runner policy edits before any automatic signing. An unexpected terminal request for `scripts-allow remove` now returns 100. If confirmation fails, inspect the store before retrying. Update `safe-run` and `safe-core` together with `install.sh`.

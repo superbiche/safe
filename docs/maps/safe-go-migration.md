@@ -181,7 +181,11 @@ to change runner paths in a private copy. On the sudo path a fresh
 `run-config verify-edit` process reads the recorded configuration and
 the proposal, checks the requested field and compares all other settings.
 Bash checks both receipts and both file digests and keeps the lock,
-file moves and rollback. Only standalone Bash still edits with jq.
+file moves and rollback. Under that lock, `run-link-plan` selects the
+executables or prepares the restores with the same Go preflight as the
+writable path. A second invocation independently recomputes the plan and
+checks the exact operation, recorded paths and ordered moves. Standalone
+Bash retains its own selection and jq edits.
 The embedded `internal/runconfig/default.json` matches first use in
 the standalone runner. The installer retains its separate seed.
 

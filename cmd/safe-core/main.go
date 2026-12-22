@@ -195,6 +195,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return checkRunConfig(args[1:], stdin, stdout, stderr)
 		case "run-link-check":
 			return checkRunLink(args[1:], stdin, stdout)
+		case "run-link-plan":
+			return runLinkPlan(args[1:], stdin, stdout, stderr)
 		case "run-change-check":
 			return checkRunChange(args[1:], stdin, stdout)
 		case "run-transfer-check":

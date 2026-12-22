@@ -24,9 +24,10 @@ const (
 	linkWarn = "\033[33msafe run:\033[0m "
 )
 
-type runnerPath struct {
-	name, path string
-	preserve   bool
+// LinkTarget describes a runner move and whether its backup already exists.
+type LinkTarget struct {
+	Name, Path string
+	Preserve   bool
 }
 
 func executable(path string) bool {
@@ -45,16 +46,20 @@ func lookupRunner(path, name string) (string, error) {
 		if !executable(candidate) {
 			continue
 		}
-		if filepath.IsAbs(candidate) {
-			return candidate, nil
-		}
-		cwd, err := os.Getwd()
-		if err != nil {
-			return "", err
-		}
-		return cwd + "/" + candidate, nil
+		return absoluteRunner(candidate)
 	}
 	return "", nil
+}
+
+func absoluteRunner(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return cwd + "/" + path, nil
 }
 
 func pointsTo(path, target string) bool {
@@ -97,26 +102,43 @@ func readLinkConfig(file string) ([]byte, Config, error) {
 // The writer has released its lock. A stale handoff must not start a second
 // transaction if the selected runners no longer require privileges.
 func NeedsSystemDir(file, bin, path, verb string) bool {
+	_, err := planLinks(file, bin, path, verb, io.Discard, checkDir)
+	return errors.Is(err, ErrSystemDir)
+}
+
+// SystemLinkPlan runs under the shell's configuration lock after handoff.
+// Check every destination, including those after the first system directory.
+// Only the shell performs moves or requests privileges.
+func SystemLinkPlan(file, bin, path, verb string, notes io.Writer) ([]LinkTarget, error) {
+	return planLinks(file, bin, path, verb, notes, func(p string) error {
+		err := checkDir(p)
+		if errors.Is(err, ErrSystemDir) {
+			return nil
+		}
+		return err
+	})
+}
+
+func planLinks(file, bin, path, verb string, notes io.Writer, directory func(string) error) ([]LinkTarget, error) {
 	if !filepath.IsAbs(bin) || !filepath.IsAbs(file) {
-		return false
+		return nil, os.ErrInvalid
 	}
 	_, cfg, err := readLinkConfig(file)
 	if err != nil {
-		return false
+		return nil, err
 	}
 	target := bin + "/safe-run"
 	switch verb {
 	case "unlink":
-		_, err = cfg.prepareRestores(target, io.Discard)
+		return cfg.prepareRestores(target, notes, directory)
 	case "link", "link-force":
 		if !executable(target) {
-			return false
+			return nil, os.ErrNotExist
 		}
-		_, err = cfg.prepareLinks(path, target, verb == "link-force", io.Discard)
+		return cfg.prepareLinks(path, target, verb == "link-force", notes, directory)
 	default:
-		return false
+		return nil, os.ErrInvalid
 	}
-	return errors.Is(err, ErrSystemDir)
 }
 
 // ChangeLinks holds the same lock as follow-signer and legacy runners.
@@ -140,7 +162,7 @@ func ChangeLinks(ctx context.Context, file, bin, path, verb string, stderr io.Wr
 			return fmt.Errorf("safe run compatibility binary not installed at %s. Run install.sh first.", target)
 		}
 		var notes strings.Builder
-		changes, err := cfg.prepareLinks(path, target, verb == "link-force", &notes)
+		changes, err := cfg.prepareLinks(path, target, verb == "link-force", &notes, checkDir)
 		if err != nil {
 			return err
 		}
@@ -150,20 +172,20 @@ func ChangeLinks(ctx context.Context, file, bin, path, verb string, stderr io.Wr
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			backup := r.path + ".original"
-			if r.preserve {
+			backup := r.Path + ".original"
+			if r.Preserve {
 				if !executable(backup) {
 					return fmt.Errorf("backup changed: %s", backup)
 				}
-				fmt.Fprintf(&notes, linkWarn+"%s: --force: overwriting current binary at %s; backup %s preserved\n", r.name, r.path, backup)
+				fmt.Fprintf(&notes, linkWarn+"%s: --force: overwriting current binary at %s; backup %s preserved\n", r.Name, r.Path, backup)
 				backup = ""
 			} else {
-				fmt.Fprintf(&notes, linkInfo+"%s: backing up %s -> %s\n", r.name, r.path, backup)
+				fmt.Fprintf(&notes, linkInfo+"%s: backing up %s -> %s\n", r.Name, r.Path, backup)
 			}
-			if err := tx.link(r.path, backup, target); err != nil {
+			if err := tx.link(r.Path, backup, target); err != nil {
 				return err
 			}
-			fmt.Fprintf(&notes, linkInfo+"%s: linked %s -> safe run\n", r.name, r.path)
+			fmt.Fprintf(&notes, linkInfo+"%s: linked %s -> safe run\n", r.Name, r.Path)
 		}
 		for _, name := range []string{"safe-npx", "safe-bunx", "safe-uvx", "safe-pipx-run"} {
 			p := bin + "/" + name
@@ -187,8 +209,8 @@ func ChangeLinks(ctx context.Context, file, bin, path, verb string, stderr io.Wr
 	})
 }
 
-func (cfg Config) prepareLinks(path, target string, force bool, notes io.Writer) ([]runnerPath, error) {
-	var changes []runnerPath
+func (cfg Config) prepareLinks(path, target string, force bool, notes io.Writer, directory func(string) error) ([]LinkTarget, error) {
+	var changes []LinkTarget
 	var conflicts []error
 	for _, name := range linkNames {
 		p, err := lookupRunner(path, name)
@@ -216,13 +238,13 @@ func (cfg Config) prepareLinks(path, target string, force bool, notes io.Writer)
 		if err := cfg.editRunner("save", name, backup); err != nil {
 			return nil, err
 		}
-		changes = append(changes, runnerPath{name, p, preserve})
+		changes = append(changes, LinkTarget{name, p, preserve})
 	}
 	if len(conflicts) > 0 {
 		return nil, fmt.Errorf("%w\nrefusing to overwrite. Investigate, then re-run with --force if intended.", errors.Join(conflicts...))
 	}
 	for _, r := range changes {
-		if err := checkDir(r.path); err != nil {
+		if err := directory(r.Path); err != nil {
 			return nil, err
 		}
 	}

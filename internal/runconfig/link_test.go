@@ -47,6 +47,58 @@ func missingPath(t *testing.T, path string) {
 		t.Fatalf("expected absent %s: %v", path, err)
 	}
 }
+
+func TestSystemLinkPlan(t *testing.T) {
+	file, bin, path := linkFixture(t)
+	t.Chdir(path)
+	plan := func(verb string) ([]LinkTarget, error) {
+		return SystemLinkPlan(file, bin, ".:"+path, verb, io.Discard)
+	}
+	targets, err := plan("link")
+	if err != nil || len(targets) != 3 {
+		t.Fatal(targets, err)
+	}
+	for i, k := range []string{"npx", "bunx", "uvx"} {
+		if targets[i] != (LinkTarget{k, path + "/./" + k, false}) {
+			t.Fatal(targets)
+		}
+		wantFile(t, path+"/"+k, k)
+		missingPath(t, path+"/"+k+".original")
+	}
+	wantFile(t, file, linkConfig)
+	missingPath(t, file+".lock")
+	putRunner(t, path+"/uvx.original", "saved")
+	if _, err := plan("link"); err == nil {
+		t.Fatal("missed conflict")
+	}
+	targets, err = plan("link-force")
+	if err != nil || len(targets) != 3 || !targets[2].Preserve {
+		t.Fatal(targets, err)
+	}
+	if err := os.Chmod(path+"/uvx.original", 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan("link-force"); err == nil {
+		t.Fatal("accepted unusable backup")
+	}
+	if err := os.Remove(path + "/uvx"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(bin+"/safe-run", path+"/uvx"); err != nil {
+		t.Fatal(err)
+	}
+	putRunner(t, file, `{"runners":{"uvx_real":"./uvx.original","npx_real":"./missing"}}`)
+	targets, err = plan("unlink")
+	if err != nil || len(targets) != 1 || targets[0] != (LinkTarget{"uvx", path + "/./uvx", false}) {
+		t.Fatal(targets, err)
+	}
+	putRunner(t, file, `{"runners":{"uvx_real":"./uvx.original","bunx_real":"./uvx.original"}}`)
+	if _, err := plan("unlink"); err == nil {
+		t.Fatal("accepted another runner's backup")
+	}
+	wantFile(t, path+"/uvx.original", "saved")
+	wantFile(t, path+"/uvx", "runner")
+}
 func TestLinkRoundTrip(t *testing.T) {
 	file, bin, path := linkFixture(t)
 	if err := os.Rename(path+"/npx", path+"/node-cli"); err != nil {

@@ -5015,7 +5015,10 @@ backup_path_for() { printf '%s.original' "$1"; }
 
 # Privileged write wrapper: tries direct write, falls back to sudo.
 _sudo_if_needed() {
-  local dir="$1"; shift
+  # A dirname command substitution would strip trailing newlines.
+  local dir=.
+  if [[ $1 == */* ]]; then dir=${1%/*}/; fi
+  shift
   if [[ -w "$dir" ]]; then
     "$@"
   else
@@ -5085,6 +5088,7 @@ _prepare_runner_edit() {
     return 0
   fi
 
+  [[ ${link_mode:-} != checked ]] || return 1
   # Only the standalone shell computes and writes the edit with jq.
   local filter='
     def edit:
@@ -5118,6 +5122,7 @@ LINK_ROLLBACK_ARG1=()
 LINK_ROLLBACK_ARG2=()
 LINK_TARGET_KEYS=()
 LINK_TARGET_PATHS=()
+LINK_TARGET_ACTIONS=()
 
 _link_rollback_init() {
   LINK_ROLLBACK_ACTIVE=1
@@ -5151,12 +5156,12 @@ _link_rollback_run() {
     case "$op" in
       SYMLINK)
         if [[ -L "$a1" ]]; then
-          _sudo_if_needed "$(dirname "$a1")" rm -f "$a1" || rc=1
+          _sudo_if_needed "$a1" rm -f "$a1" || rc=1
         fi
         ;;
       BACKUP)
         if [[ -e "$a2" && ! -e "$a1" ]]; then
-          _sudo_if_needed "$(dirname "$a1")" mv "$a2" "$a1" || rc=1
+          _sudo_if_needed "$a1" mv "$a2" "$a1" || rc=1
         fi
         ;;
     esac
@@ -5167,12 +5172,58 @@ _link_rollback_run() {
   return "$rc"
 }
 
+# The caller holds the lock. A second process reselects every target after
+# the first exits. Never let a partial plan reach the move or rollback path.
+_native_link_targets() {
+  local verb=$1 caller_path=$2 rc=0 n i k path action
+  local -a plan=() receipt=()
+  mapfile -d '' -t plan < <(
+    PATH="$caller_path" "$CORE_EXE" run-link-plan "$verb" prepare </dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  n=${#plan[@]}
+  (( n >= 6 && n <= 15 && (n - 6) % 3 == 0 )) || return 1
+  [[ ${plan[0]} == run-link-plan/1 && ${plan[1]} == "$verb" &&
+     ${plan[2]} == "$CONFIG_FILE" && ${plan[3]} == "$SAFE_ROOT_BIN/safe-run" &&
+     ${plan[-2]} == end && ${plan[-1]} == rc=0 ]] || return 1
+  mapfile -d '' -t receipt < <(
+    set -o pipefail
+    printf '%s\0' "${plan[@]:0:n-1}" |
+      PATH="$caller_path" "$CORE_EXE" run-link-plan "$verb" verify || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  [[ ${#receipt[@]} == 4 && ${receipt[0]} == verified-link-plan/1 &&
+     ${receipt[1]} == "$verb" && ${receipt[2]} == end && ${receipt[3]} == rc=0 ]] || return 1
+  for ((i=4; i<n-2; i+=3)); do
+    k=${plan[i]} path=${plan[i+1]} action=${plan[i+2]}
+    case $k in npx|bunx|uvx) ;; *) return 1 ;; esac
+    [[ $path == /* && $path == */"$k" ]] || return 1
+    case $verb:$action in link:backup|link-force:backup|link-force:preserve|unlink:restore) ;; *) return 1 ;; esac
+    LINK_TARGET_KEYS+=("$k")
+    LINK_TARGET_PATHS+=("$path")
+    LINK_TARGET_ACTIONS+=("$action")
+  done
+}
+
 _link_collect_targets() {
   LINK_TARGET_KEYS=()
   LINK_TARGET_PATHS=()
+  LINK_TARGET_ACTIONS=()
 
-  local k path caller_path=""
+  local k path caller_path="" verb=${1:-link}
   safe_caller_path caller_path
+  if [[ -x "$CORE_EXE" || ${2:-} == checked ]]; then
+    if [[ $verb == link && $FORCE_LINK == 1 ]]; then verb=link-force; fi
+    _native_link_targets "$verb" "$caller_path" || {
+      err "BLOCKED — runner plan unconfirmed; inspect runner links and .original backups, then rerun install.sh"
+      return 100
+    }
+    return 0
+  fi
+  if [[ $verb == unlink ]]; then
+    LINK_TARGET_KEYS=("${LINK_RUNNERS[@]}")
+    return 0
+  fi
   for k in "${LINK_RUNNERS[@]}"; do
     path=$(PATH="$caller_path" type -P "$k" 2>/dev/null || true)
     if [[ -z "$path" ]]; then
@@ -5181,6 +5232,7 @@ _link_collect_targets() {
     fi
     LINK_TARGET_KEYS+=("$k")
     LINK_TARGET_PATHS+=("$path")
+    LINK_TARGET_ACTIONS+=(standalone)
   done
 
 }
@@ -5219,7 +5271,7 @@ _link_preflight_targets() {
 
 # Link a single binary path. Honors stale-backup safety + transactional rollback.
 _link_one() {
-  local k="$1" path="$2" target_script="$3"
+  local k="$1" path="$2" target_script="$3" action=$4
   local backup real
   backup=$(backup_path_for "$path")
   real=$(readlink -f "$path" 2>/dev/null || printf '%s' "$path")
@@ -5230,6 +5282,11 @@ _link_one() {
   fi
 
   _prepare_runner_edit save "$k" "$backup" || { err "cannot prepare $k configuration; check $CONFIG_FILE and the installed safe-core"; return 1; }
+  if [[ $action == backup && ( -e $backup || -L $backup ) ]] ||
+     [[ $action == preserve && ( ! -f $backup || ! -x $backup ) ]]; then
+    err "$k: backup changed: $backup"
+    return 1
+  fi
   if [[ -e "$backup" ]]; then
     # Stale-backup case from WARNING 7:
     # safe to proceed only if the current binary is already a safe run symlink.
@@ -5244,13 +5301,13 @@ _link_one() {
     fi
   else
     info "$k: backing up $path -> $backup"
-    _sudo_if_needed "$(dirname "$path")" mv "$path" "$backup" || return 1
+    _sudo_if_needed "$path" mv "$path" "$backup" || return 1
     _link_rollback_record BACKUP "$path" "$backup"
   fi
 
   _publish_runner_edit || return 1
 
-  _sudo_if_needed "$(dirname "$path")" ln -sf "$target_script" "$path" || return 1
+  _sudo_if_needed "$path" ln -sf "$target_script" "$path" || return 1
   _link_rollback_record SYMLINK "$path"
   info "$k: linked $path -> safe run"
 }
@@ -5288,7 +5345,7 @@ run_native_link() {
         ${frame[3]} == end && ${frame[4]} == rc=0 ]]; then
     case ${frame[2]} in
       0|1|130|143) return "${frame[2]}" ;;
-      system) if [[ $verb == unlink ]]; then shell_unlink; else shell_link; fi; return ;;
+      system) if [[ $verb == unlink ]]; then shell_unlink checked; else shell_link checked; fi; return ;;
     esac
   fi
   err "BLOCKED — runner change unconfirmed; inspect runner links and .original backups before retrying; rerun install.sh"
@@ -5307,21 +5364,23 @@ cmd_unlink() {
 }
 
 shell_link() (
-  local link_work config_fd link_config_changed=0
+  local link_work config_fd link_config_changed=0 link_mode=${1:-}
   _link_begin
   local target_script
   target_script="$SAFE_ROOT_BIN/safe-run"
   [[ -x "$target_script" ]] || die "safe run compatibility binary not installed at $target_script. Run install.sh first."
 
-  _link_collect_targets
-  _link_preflight_targets "$target_script" || exit 1
+  _link_collect_targets link "$link_mode" || exit $?
+  if [[ $link_mode != checked && ! -x "$CORE_EXE" ]]; then
+    _link_preflight_targets "$target_script" || exit 1
+  fi
   _link_rollback_init
 
   local i k path
   for i in "${!LINK_TARGET_KEYS[@]}"; do
     k="${LINK_TARGET_KEYS[$i]}"
     path="${LINK_TARGET_PATHS[$i]}"
-    _link_one "$k" "$path" "$target_script" || exit 1
+    _link_one "$k" "$path" "$target_script" "${LINK_TARGET_ACTIONS[$i]}" || exit 1
   done
   _link_repair_stale_runners
 
@@ -5337,13 +5396,21 @@ shell_link() (
 )
 
 shell_unlink() (
-  local link_work config_fd link_config_changed=0
+  local link_work config_fd link_config_changed=0 link_mode=${1:-}
   _link_begin
-  local k path backup
-  for k in "${LINK_RUNNERS[@]}"; do
-    read_run_setting backup "$k" || run_config_unusable
-    [[ -z "$backup" || ! -e "$backup" ]] && continue
-    path="${backup%.original}"
+  _link_collect_targets unlink "$link_mode" || exit $?
+  local i k path backup
+  for i in "${!LINK_TARGET_KEYS[@]}"; do
+    k=${LINK_TARGET_KEYS[$i]}
+    if [[ ${LINK_TARGET_ACTIONS[$i]:-} == restore ]]; then
+      path=${LINK_TARGET_PATHS[$i]}
+      backup=$path.original
+      [[ -f $backup ]] || die "$k: backup changed: $backup"
+    else
+      read_run_setting backup "$k" || run_config_unusable
+      [[ -z "$backup" || ! -e "$backup" ]] && continue
+      path="${backup%.original}"
+    fi
     if [[ -L "$path" ]]; then
       local current_target
       current_target=$(readlink -f "$path" 2>/dev/null || true)
@@ -5352,8 +5419,11 @@ shell_unlink() (
         continue
       fi
       _prepare_runner_edit clear "$k" || die "cannot prepare $k configuration; check $CONFIG_FILE and the installed safe-core"
-      _sudo_if_needed "$(dirname "$path")" rm -f "$path" || exit 1
-      _sudo_if_needed "$(dirname "$path")" mv "$backup" "$path" || exit 1
+      if [[ ${LINK_TARGET_ACTIONS[$i]:-} == restore ]]; then
+        [[ -f $backup && -L $path && $path -ef "$SAFE_ROOT_BIN/safe-run" ]] || die "$k: runner or backup changed: $path"
+      fi
+      _sudo_if_needed "$path" rm -f "$path" || exit 1
+      _sudo_if_needed "$path" mv "$backup" "$path" || exit 1
       info "$k: restored $path"
     else
       warn "$k: $path is not a symlink; not touching"
