@@ -728,16 +728,36 @@ default_config_json() {
 JSON
 }
 
-# Runner paths, signing selectors and opt-outs affect what may run. Bind
-# a core answer to the original setting before using it. A concurrent edit
-# that changes the selection is a failed read, never an implicit fallback.
+# Recheck the selection in a fresh process after the producer exits.
+# Only the request goes on argv. Keep the selected values on the pipe
+# and withhold them from the caller until both processes succeed.
+checked_run_config() {
+  local -n selected_fields=$1
+  local kind=$2 selector=$3 count=$4
+  local -a fields=() receipt=()
+  read_run_config fields "$kind" "$CONFIG_FILE" "$selector" &&
+    [[ ${#fields[@]} == "$count" && ${fields[1]} == "$selector" ]] || return 1
+  mapfile -d '' -t receipt < <(
+    local rc=0
+    set -o pipefail
+    printf '%s\0' "${fields[@]:0:count-1}" |
+      "$CORE_EXE" run-config-check "$kind" "$CONFIG_FILE" "$selector" || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  [[ ${#receipt[@]} == 5 && ${receipt[0]} == run-config-check/1 &&
+     ${receipt[1]} == "$kind" && ${receipt[2]} == "$selector" &&
+     ${receipt[3]} == end && ${receipt[4]} == rc=0 ]] || return 1
+  selected_fields=("${fields[@]}")
+}
+
 read_run_setting() {
   local -n setting_out=$1
   local key=$2 expected=''
   local -a reply=()
   if [[ -x "$CORE_EXE" ]]; then
-    read_run_config reply setting "$CONFIG_FILE" "$key" &&
-      [[ ${#reply[@]} == 5 && ${reply[1]} == "$key" ]] || return 1
+    checked_run_config reply setting "$key" 5 || return 1
+    setting_out=${reply[2]}
+    return 0
   fi
   if [[ ! -e "$CONFIG_FILE" && ! -L "$CONFIG_FILE" ]]; then
     case "$key" in warn-env|auto-export) expected=true ;; esac
@@ -757,12 +777,7 @@ read_run_setting() {
       *) return 1 ;;
     esac
   fi
-  if (( ${#reply[@]} )); then
-    [[ ${reply[2]} == "$expected" ]] || return 1
-    setting_out=${reply[2]}
-  else
-    setting_out=$expected
-  fi
+  setting_out=$expected
 }
 
 # A failed automatic refresh must leave a successful grant intact.
@@ -775,29 +790,29 @@ auto_export_enabled() {
   [[ "$enabled" == true ]]
 }
 
-# The standalone reader and the installed reader share the same final
-# limit checks. Read the host CPU count once for both sides.
+# Capture the CPU count once for both Go reads or the standalone checks.
 read_sandbox_limits() {
   local -n limits_out=$1
   local max_cpus i pos raw checked
   local -a reply=() keys=(pids_limit memory cpus ulimit_nofile timeout_seconds)
-  local -a defaults=("$SANDBOX_PIDS_LIMIT_DEFAULT" "$SANDBOX_MEMORY_DEFAULT" "$SANDBOX_CPUS_DEFAULT"
-    "$SANDBOX_NOFILE_DEFAULT" "$SANDBOX_TIMEOUT_DEFAULT")
   max_cpus=$(cpu_count) || run_config_unusable
   if [[ -x "$CORE_EXE" ]]; then
-    read_run_config reply limits "$CONFIG_FILE" "$max_cpus" &&
-      [[ ${#reply[@]} == 19 && ${reply[1]} == "$max_cpus" ]] || run_config_unusable
+    # Each limit is a triple of key, original input and selected value.
+    checked_run_config reply limits "$max_cpus" 19 || run_config_unusable
+    limits_out=()
+    for i in "${!keys[@]}"; do
+      pos=$((2 + 3*i))
+      [[ ${reply[pos]} == "${keys[i]}" && -n ${reply[pos+1]} && -n ${reply[pos+2]} ]] || run_config_unusable
+      limits_out+=("${reply[pos+2]}")
+    done
+    return 0
   fi
+  local -a defaults=("$SANDBOX_PIDS_LIMIT_DEFAULT" "$SANDBOX_MEMORY_DEFAULT" "$SANDBOX_CPUS_DEFAULT"
+    "$SANDBOX_NOFILE_DEFAULT" "$SANDBOX_TIMEOUT_DEFAULT")
   limits_out=()
   for i in "${!keys[@]}"; do
-    pos=$((2 + 3*i))
-    if (( ${#reply[@]} )); then
-      [[ ${reply[pos]} == "${keys[i]}" && -n ${reply[pos+1]} ]] || run_config_unusable
-      raw=${reply[pos+1]}
-    else
-      raw=$(jq -r --arg k "${keys[i]}" '.sandbox[$k] // empty' "$CONFIG_FILE" 2>/dev/null || true)
-      if [[ -z "$raw" || "$raw" == null ]]; then raw=${defaults[i]}; fi
-    fi
+    raw=$(jq -r --arg k "${keys[i]}" '.sandbox[$k] // empty' "$CONFIG_FILE" 2>/dev/null || true)
+    if [[ -z "$raw" || "$raw" == null ]]; then raw=${defaults[i]}; fi
     case ${keys[i]} in
       pids_limit) checked=$(sanitize_pids_limit "$raw") || run_dispatch_unusable ;;
       memory) checked=$(sanitize_memory_limit "$raw") || run_dispatch_unusable ;;
@@ -806,12 +821,7 @@ read_sandbox_limits() {
       timeout_seconds) checked=$(sanitize_timeout_limit "$raw") || run_dispatch_unusable ;;
     esac
     [[ -n "$checked" ]] || run_dispatch_unusable
-    if (( ${#reply[@]} )); then
-      [[ ${reply[pos+2]} == "$checked" ]] || run_config_unusable
-      limits_out+=("${reply[pos+2]}")
-    else
-      limits_out+=("$checked")
-    fi
+    limits_out+=("$checked")
   done
 }
 

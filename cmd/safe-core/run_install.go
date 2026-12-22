@@ -91,6 +91,15 @@ type sandboxLaunch struct {
 	env, scannerEnv    []string
 }
 
+func warnSandboxLimits(limits []runconfig.Limit, stderr io.Writer) {
+	for _, l := range limits {
+		if l.Input == l.Value || (l.Key == "memory" && strings.ToLower(l.Input) == l.Value) || (l.Key == "ulimit_nofile" && l.Input+":"+l.Input == l.Value) {
+			continue
+		}
+		fmt.Fprintf(stderr, runWarning+"invalid sandbox.%s=%s; using default %s\n", l.Key, l.Input, l.Value)
+	}
+}
+
 // Both install and package execution use the same local-only engine,
 // mount checks, resource limits and configured network environment.
 func prepareSandbox(r roots.Roots, s runcli.Sandbox, secrets bool, engine string, stdin io.Reader, out, stderr io.Writer) (sandboxLaunch, int) {
@@ -111,12 +120,7 @@ func prepareSandbox(r roots.Roots, s runcli.Sandbox, secrets bool, engine string
 	if warn == "true" && !secrets && !allowProjectMount(cwd, operatorTerminal(stdin, os.Getenv), stderr) {
 		return sandboxLaunch{}, 1
 	}
-	for _, l := range limits {
-		if l.Input == l.Value || (l.Key == "memory" && strings.ToLower(l.Input) == l.Value) || (l.Key == "ulimit_nofile" && l.Input+":"+l.Input == l.Value) {
-			continue
-		}
-		fmt.Fprintf(stderr, runWarning+"invalid sandbox.%s=%s; using default %s\n", l.Key, l.Input, l.Value)
-	}
+	warnSandboxLimits(limits, stderr)
 	s.TTY = interactive
 	if s.Kind == "npm" && s.Node != "22" {
 		s.Engines = nodeEngine(cwd)

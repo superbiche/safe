@@ -157,3 +157,76 @@ func TestRunConfigStartup(t *testing.T) {
 		}
 	}
 }
+
+func TestRunConfigCheck(t *testing.T) {
+	file := t.TempDir() + "/config.json"
+	write := func(raw string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	selectFrame := func(args []string) string {
+		t.Helper()
+		var frame strings.Builder
+		if runConfig(args, nil, &frame) != 0 {
+			t.Fatal(args)
+		}
+		return frame.String()
+	}
+	check := func(args []string, frame string, code int, diagnostic string) {
+		t.Helper()
+		var out, stderr strings.Builder
+		rc := run(append([]string{"run-config-check"}, args...), strings.NewReader(frame), &out, &stderr)
+		expected := ""
+		if code == 0 {
+			expected = "run-config-check/1\x00" + args[0] + "\x00" + args[2] + "\x00end\x00"
+		}
+		if rc != code || out.String() != expected || stderr.String() != diagnostic {
+			t.Fatalf("%v: rc=%d out=%q stderr=%q", args, rc, out.String(), stderr.String())
+		}
+	}
+	limits := []string{"limits", file, "4"}
+	cold := selectFrame(limits)
+	check(limits, cold, 0, "")
+	check([]string{"init", file, file}, cold, 2, "")
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatal("seeded on read")
+	}
+	const config = `{"runners":{"npx_real":"first\nsecond","uvx_real":"end"},"follow":{"signing_key":"private-marker","auto_export":false},"warn_env_files":false,"sandbox":{"pids_limit":"018","memory":"512M","cpus":"0.5","ulimit_nofile":128,"timeout_seconds":"030"}}`
+	write(config)
+	for _, key := range []string{"npx", "bunx", "uvx", "pipx", "signing-key", "auto-export", "warn-env"} {
+		args := []string{"setting", file, key}
+		frame := selectFrame(args)
+		check(args, frame, 0, "")
+		check(args, frame[:len(frame)-1], 3, "")
+		check(args, frame+"end\x00", 3, "")
+		check([]string{"setting", file, "other"}, frame, 3, "")
+		if checkRunConfig(args, strings.NewReader(frame), failedDiscoveryWriter{}, &strings.Builder{}) != 3 {
+			t.Fatal("failed receipt")
+		}
+	}
+	frame := selectFrame(limits)
+	check(limits, frame, 0, "")
+	check(limits, cold, 3, "")
+	check(limits, strings.Replace(frame, "512M\x00512m", "8g\x008g", 1), 3, "")
+	check([]string{"limits", file, "3"}, frame, 3, "")
+	fields := strings.Split(frame, "\x00")
+	for i := range fields {
+		old := fields[i]
+		fields[i] = "private-marker"
+		check(limits, strings.Join(fields, "\x00"), 3, "")
+		fields[i] = old
+	}
+	key := []string{"setting", file, "signing-key"}
+	selector := selectFrame(key)
+	write(`{"follow":{"signing_key":"private-marker"},"sandbox":{"cpus":5,"memory":"255m"}}`)
+	check(key, selector, 0, "") // An unrelated edit is harmless.
+	check(limits, frame, 3, "")
+	check(limits, selectFrame(limits), 0, runWarning+"invalid sandbox.memory=255m; using default 2g\n"+runWarning+"invalid sandbox.cpus=5; using default 2\n")
+	write(`{}`)
+	check(key, selector, 3, "")
+	write(`{"follow":{},"follow":{}}`)
+	check(key, selector, 3, "")
+	check(limits, cold, 3, "")
+}

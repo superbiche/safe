@@ -191,6 +191,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return runBlock(args[1:], stdin, stdout)
 		case "run-history":
 			return runHistory(args[1:], stdin, stdout)
+		case "run-config-check":
+			return checkRunConfig(args[1:], stdin, stdout, stderr)
 		case "run-config":
 			return runConfig(args[1:], stdin, stdout)
 		case "run-dispatch":

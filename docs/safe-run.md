@@ -127,6 +127,14 @@ and leaves the completed grant intact. The standalone checkout uses
 jq's JSON parsing conventions. Both paths preserve the existing warning
 for secret-like files even with a boolean `warn_env_files: false`.
 
+When the installed shell requests a runner path, signing selector,
+automatic export switch, warning setting or sandbox limits, a second Go
+process checks the answer against a fresh read of the configuration.
+Changing the selected setting or any of the five limit inputs between
+reads stops that operation. Unrelated edits do not invalidate the answer.
+Update the shell and core together with `install.sh`. A missing confirmation
+never triggers a retry or a switch to the standalone reader.
+
 The installed `safe run` reports syntax errors for `block`, `audit`, `link`,
 `host-allow`, `scripts-allow` and `private-registry` through Go. This also
 covers unknown `one-shot-project` subcommands. The runner keeps each
