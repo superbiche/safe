@@ -107,7 +107,6 @@ func (cfg Config) editRunner(op, runner, value string) error {
 		runners[key] = value
 	case "clear":
 		runners[key] = nil
-
 	}
 	return nil
 }

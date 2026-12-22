@@ -227,9 +227,11 @@ func TestLinkHandoff(t *testing.T) {
 		}
 		defer os.Chmod(dir, 0700)
 		if syscall.Access(dir, 2) != nil {
-			out.Reset()
-			if rc := runLink([]string{verb, "--checked"}, &out, io.Discard); rc != 0 || out.String() != "run-link/2\x00"+verb+"\x0077\x00end\x00" {
-				t.Fatal(verb, rc, out.String())
+			for _, selector := range []string{"--checked", "--checked-aliases"} {
+				out.Reset()
+				if rc := runLink([]string{verb, selector}, &out, io.Discard); rc != 0 || out.String() != "run-link/2\x00"+verb+"\x0077\x00end\x00" {
+					t.Fatal(verb, selector, rc, out.String())
+				}
 			}
 			check(verb, true)
 			if verb == "link-force" {

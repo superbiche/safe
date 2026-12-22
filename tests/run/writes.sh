@@ -184,7 +184,7 @@ STUB
     { cmd_link 2>"$work/err" || rc=$?; read -r value; } <<<caller
     [[ $rc == 1 && $value == caller ]]
     grep -q 'cannot prepare' "$work/err"
-    if grep -q 'cleared stale Volta' "$work/err"; then fail 'reported a rolled-back cleanup'; fi
+    if grep -q Volta "$work/err"; then fail 'retired cleanup ran'; fi
     if grep -q private-marker "$work/err"; then fail 'leaked proposal'; fi
     expected=$'edit\nverify-edit'
     if [[ $FAULT == second ]]; then expected+=$'\n'"$expected"; fi
