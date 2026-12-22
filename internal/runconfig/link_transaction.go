@@ -153,7 +153,12 @@ func (cfg Config) prepareRestores(target string, stderr io.Writer, directory fun
 // Recheck each destination immediately before its move. A later error
 // keeps completed restores and their cleared settings.
 func restoreRunners(ctx context.Context, file string, raw []byte, cfg Config, target string, stderr io.Writer) error {
-	changes, err := cfg.prepareRestores(target, stderr, checkDir)
+	var notes strings.Builder
+	changes, err := cfg.prepareRestores(target, &notes, checkDir)
+	// On handoff the locked system plan reports its own skipped runners.
+	if !errors.Is(err, ErrSystemDir) {
+		io.WriteString(stderr, notes.String())
+	}
 	if err != nil {
 		return err
 	}

@@ -112,10 +112,10 @@ func TestRunLinkPlan(t *testing.T) {
 		}
 	}
 	t.Setenv("PATH", dir)
-	var out bytes.Buffer
+	var out, notes bytes.Buffer
 	input := strings.NewReader("caller")
-	if rc := run([]string{"run-link-plan", "link", "prepare"}, input, &out, io.Discard); rc != 0 || input.Len() != 6 {
-		t.Fatal(rc, input.Len())
+	if rc := run([]string{"run-link-plan", "link", "prepare"}, input, &out, &notes); rc != 0 || input.Len() != 6 || notes.Len() != 0 {
+		t.Fatal(rc, input.Len(), notes.String())
 	}
 	fields := []string{"run-link-plan/1", "link", file, home + "/safe-run", "bunx", dir + "/bunx", "backup", "end", ""}
 	body := strings.Join(fields, "\x00")
@@ -127,7 +127,8 @@ func TestRunLinkPlan(t *testing.T) {
 		out.Reset()
 		var diag bytes.Buffer
 		rc := run([]string{"run-link-plan", "link", "verify"}, strings.NewReader(data), &out, &diag)
-		if rc != want || diag.Len() != 0 || (rc == 0 && out.String() != "verified-link-plan/1\x00link\x00end\x00") || (rc != 0 && out.Len() != 0) {
+		if rc != want || (rc == 0 && (out.String() != "verified-link-plan/1\x00link\x00end\x00" ||
+			strings.Count(diag.String(), "not found in PATH") != 2)) || (rc != 0 && (out.Len() != 0 || diag.Len() != 0)) {
 			t.Fatalf("%d: %q %q", rc, out.String(), diag.String())
 		}
 	}

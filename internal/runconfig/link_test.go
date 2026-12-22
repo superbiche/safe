@@ -48,15 +48,43 @@ func missingPath(t *testing.T, path string) {
 	}
 }
 
+func TestRestoreHandoffNotes(t *testing.T) {
+	file, bin, path := linkFixture(t)
+	if err := ChangeLinks(t.Context(), file, bin, path, "link", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path + "/npx"); err != nil {
+		t.Fatal(err)
+	}
+	putRunner(t, path+"/npx", "replacement")
+	if err := os.Chmod(path, 0500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(path, 0700)
+	if syscall.Access(path, 2) == nil {
+		t.Skip("privileged process can still write to read-only directory")
+	}
+	var notes strings.Builder
+	err := ChangeLinks(t.Context(), file, bin, path, "unlink", &notes)
+	if !errors.Is(err, ErrSystemDir) || notes.Len() != 0 {
+		t.Fatal(err, notes.String())
+	}
+	targets, err := SystemLinkPlan(file, bin, path, "unlink", &notes)
+	if err != nil || len(targets) != 2 || strings.Count(notes.String(), "skipping restore") != 1 {
+		t.Fatal(targets, err, notes.String())
+	}
+}
+
 func TestSystemLinkPlan(t *testing.T) {
 	file, bin, path := linkFixture(t)
 	t.Chdir(path)
+	var notes strings.Builder
 	plan := func(verb string) ([]LinkTarget, error) {
-		return SystemLinkPlan(file, bin, ".:"+path, verb, io.Discard)
+		return SystemLinkPlan(file, bin, ".:"+path, verb, &notes)
 	}
 	targets, err := plan("link")
-	if err != nil || len(targets) != 3 {
-		t.Fatal(targets, err)
+	if err != nil || len(targets) != 3 || strings.Contains(notes.String(), "cleared stale Volta") {
+		t.Fatal(targets, err, notes.String())
 	}
 	for i, k := range []string{"npx", "bunx", "uvx"} {
 		if targets[i] != (LinkTarget{k, path + "/./" + k, false}) {

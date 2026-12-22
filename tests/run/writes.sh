@@ -165,6 +165,7 @@ STUB
     { cmd_link 2>"$work/err" || rc=$?; read -r value; } <<<caller
     [[ $rc == 1 && $value == caller ]]
     grep -q 'cannot prepare' "$work/err"
+    if grep -q 'cleared stale Volta' "$work/err"; then fail 'reported a rolled-back cleanup'; fi
     if grep -q private-marker "$work/err"; then fail 'leaked proposal'; fi
     expected=$'edit\nverify-edit'
     if [[ $FAULT == second ]]; then expected+=$'\n'"$expected"; fi
@@ -176,6 +177,7 @@ STUB
   done
   FAULT=good
   cmd_link 2>"$work/err" || { cat "$work/err"; fail 'system link'; }
+  [[ $(grep -c 'cleared stale Volta' "$work/err") == 1 ]] || fail 'expected one Volta cleanup'
   check_plans cmd_unlink
   command jq -e '.runners | .pipx_real == null and (has("npx-volta_real")|not)' "$CONFIG_FILE" >/dev/null
   FAULT=second
