@@ -90,17 +90,18 @@ echo call >>"$dir/calls"
 case $(cat "$dir/fault") in
   silent) exit 0 ;;
   failed) exit 3 ;;
-  short) printf '%s\0' run-change/1 "$2"; exit 0 ;;
+  short) printf '%s\0' run-change/2 "$2"; exit 0 ;;
   late) "$0.real" "$@"; exit 3 ;;
   wrong) set -- "$1" block "$3" ;;
   op) set -- "$1" "$2" list ;;
-  code) printf '%s\0' run-change/1 "$2" "$3" 4 end; exit 0 ;;
+  terminal) printf '%s\0' run-change/2 "$2" "$3" 102 end; exit 0 ;;
+  code) printf '%s\0' run-change/2 "$2" "$3" 4 end; exit 0 ;;
   extra) printf '%s\0' extra ;;
 esac
-printf '%s\0' run-change/1 "$2" "$3" 0 end
+printf '%s\0' run-change/2 "$2" "$3" 0 end
 STUB
 chmod +x "$core"
-for fault in silent failed short wrong op extra code late; do
+for fault in silent failed short wrong op extra code terminal late; do
   echo "$fault" >"$layout/fault"
   : >"$layout/calls"
   check 100 "$shell" --no-init scripts-allow rm pkg

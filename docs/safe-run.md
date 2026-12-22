@@ -74,6 +74,15 @@ and help directly to stdout. Requesting help succeeds. Omitting a package
 after runner flags prints help and exits 1. A write failure exits 1 and
 an unconfirmed response exits 100 without repeating the output.
 
+For edits to `host-allow`, `scripts-allow`, `one-shot-project`,
+`private-registry` and `block`, a second Go process checks the writer's
+reply and exit status. Only the writer receives caller input. A missing
+or inconsistent confirmation stops the command with exit 100, without
+repeating the edit or refreshing a signed export. The change may already
+be on disk. Inspect the affected store before retrying and run
+`install.sh` to update both components together. An older core rejects
+the new request before editing.
+
 Runner reports require the sibling `safe-core`. This covers `safe run status`,
 `safe run audit`, lists for `host-allow`, `scripts-allow`, `block`,
 `one-shot-project` and `private-registry`, and `host-allow review` with or without a digest.

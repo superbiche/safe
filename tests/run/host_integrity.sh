@@ -73,9 +73,10 @@ check refuse "${args[@]}"
 cat >"$core" <<'STUB'
 #!/usr/bin/env bash
 set -eu
+[[ $1 != run-change-check ]] || exec "$0.real" "$@"
 if [[ $1 == run-change ]]; then
   echo call >>"$0.changes"
-  printf '%s\0' run-change/1 host-allow update 0 end
+  printf '%s\0' run-change/2 host-allow update 0 end
   exit 0
 fi
 [[ $1 == run-host-integrity ]]

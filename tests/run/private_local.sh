@@ -52,7 +52,7 @@ source "$shell" >/dev/null
 mv "$core" "$core.real"
 cat >"$core" <<'STUB'
 #!/usr/bin/bash
-[[ $1 != run-present ]] || exec "$0.real" "$@"
+[[ $1 != run-present && $1 != run-change-check ]] || exec "$0.real" "$@"
 echo called >>"$0.calls"
 fault=$(cat "$0.fault")
 [[ $fault != silent ]] || exit 0
@@ -62,7 +62,7 @@ else
   [[ $1 == run-change && $2 == private-registry ]] || exit 2
   verb=$3
   [[ $fault != redirected ]] || verb=other
-  printf '%s\0' run-change/1 "$2" "$verb" 0 end
+  printf '%s\0' run-change/2 "$2" "$verb" 0 end
   [[ $fault != late ]] || exit 1
 fi
 STUB
