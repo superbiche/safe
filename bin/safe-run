@@ -2975,6 +2975,12 @@ run_host_transfer() {
   local verb=$1 startup=init rc digest
   local -a frame=()
   [[ $SAFE_RUN_NO_INIT != 1 ]] || startup=skip
+  case $verb in
+    export|private-export)
+      shift
+      run_native_report "$verb" "$startup" "$@"
+      return ;;
+  esac
   mapfile -d '' -t frame < <(
     rc=0
     "$CORE_EXE" run-transfer "$startup" "$@" || rc=$?
@@ -2985,26 +2991,18 @@ run_host_transfer() {
     digest=$(set -o pipefail; printf '%s' "${frame[3]}" | sha256sum) || run_dispatch_unusable
     [[ ${digest%% *} == "${frame[4]}" ]] || run_dispatch_unusable
     case "$verb:${frame[2]}" in
-      export:0)
-        jq -se 'length == 1 and (.[0] | .schema=="safe-host-allow-export/1" and
-          (.packages|type=="object") and (.install_allowances|type=="array") and
-          (.closure_allowances|type=="array"))' <<<"${frame[3]}" >/dev/null 2>&1 || run_dispatch_unusable
-        printf '%s' "${frame[3]}"
-        return ;;
-      private-export:0)
-        jq -se 'length == 1 and (.[0] | .schema=="safe-private-registries-export/2" and
-          (keys==["exported_at","host","registries","schema"]) and
-          (.host|type=="string" and length>0) and (.exported_at|type=="string" and length>0) and
-          (.registries|type=="object"))' <<<"${frame[3]}" >/dev/null 2>&1 || run_dispatch_unusable
-        printf '%s' "${frame[3]}"
-        return ;;
-      private-export:1|private-sign:0|private-sign:1|private-sign:102|\
-      export:1|import:0|import:1|import:102|sign:0|sign:1|sign:102|follow:0|follow:1|preview:0|preview:1|\
+      private-sign:0|private-sign:1|private-sign:102|\
+      import:0|import:1|import:102|sign:0|sign:1|sign:102|follow:0|follow:1|preview:0|preview:1|\
       private-follow:0|private-follow:1|private-preview:0|private-preview:1|\
       signer-add:0|signer-add:1|signer-add:102|signer-remove:0|signer-remove:1|signer-remove:102)
         [[ -z ${frame[3]} ]] && return "${frame[2]}" ;;
     esac
   fi
+  unconfirmed_transfer "$verb"
+}
+
+unconfirmed_transfer() {
+  local verb=$1
   local family=host-allow
   if [[ $verb == private-* ]]; then family=private-registry; verb=${verb#private-}; fi
   err "BLOCKED — $family $verb unconfirmed; inspect the local store and rerun install.sh before retrying"
@@ -4955,6 +4953,11 @@ run_native_report() (
     case $kind in
       help|missing|version)
         "$CORE_EXE" run-present "$kind" --static </dev/null 3>&4 4>&- || rc=$? ;;
+      export|private-export)
+        {
+          "$CORE_EXE" run-transfer "$2" "$kind" "${@:3}" </dev/null || rc=$?
+          printf 'rc=%s\0end\0' "$rc"
+        } 4>&- | "$CORE_EXE" run-present "$kind" 3>&4 4>&- || rc=$? ;;
       *)
         {
           PATH="$caller_path" "$CORE_EXE" run-report "$@" </dev/null 2>/dev/null || rc=$?
@@ -4964,12 +4967,15 @@ run_native_report() (
     printf 'rc=%s\0' "$rc"
   )
   [[ ${#frame[@]} == 5 && ${frame[0]} == run-present/1 && ${frame[1]} == "$kind" &&
-     ${frame[3]} == end && ${frame[4]} == rc=0 ]] || run_dispatch_unusable
+     ${frame[3]} == end && ${frame[4]} == rc=0 ]] || {
+    case $kind in export|private-export) unconfirmed_transfer "$kind" ;; esac
+    run_dispatch_unusable
+  }
   # Validate the status as a whole field, even when it contains a colon.
   case ${frame[2]} in
     0) [[ $kind != missing ]] || run_dispatch_unusable ;;
     1) ;;
-    100) case $kind in help|missing|version) run_dispatch_unusable ;; esac ;;
+    100) case $kind in help|missing|version|export|private-export) run_dispatch_unusable ;; esac ;;
     2) [[ $kind == block ]] || run_dispatch_unusable ;;
     3) [[ $kind == one-shot-project ]] || run_dispatch_unusable ;;
     130) [[ $kind == review ]] || run_dispatch_unusable ;;

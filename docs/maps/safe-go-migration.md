@@ -297,6 +297,11 @@ commands use `run-transfer` instead. It binds a reply to export, import,
 signing, combined or private-only preview and apply, or signer addition or removal.
 Private registry exports use distinct `private-export` and `private-sign`
 receipts. Only the unsigned operation returns a document in its receipt.
+For either unsigned export the shell pipes the receipt and producer exit
+status to `run-present`. Go checks the operation, checksum and JSON envelope
+and sends the original document to the caller on fd 3. Bash reads only the
+completion receipt. Older shells still consume the same `run-transfer/1`
+reply directly.
 
 `safe-core run-host-export` builds the portable v1 document from one
 snapshot per store. It projects pins in file order, selects and sorts
