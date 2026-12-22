@@ -4870,15 +4870,17 @@ run_grant_change() {
   if is_tty; then context=interactive; fi
   mapfile -d '' -t reply < <(
     local rc=0
-    "$CORE_EXE" run-change "$family" "$verb" "$context" "${SAFE_RUN_PREFLIGHT_TIMEOUT:-90}" "$@" || rc=$?
+    set -o pipefail
+    {
+      "$CORE_EXE" run-change "$family" "$verb" "checked-$context" "${SAFE_RUN_PREFLIGHT_TIMEOUT:-90}" "$@" || rc=$?
+      printf 'rc=%s\0end\0' "$rc"
+    } | "$CORE_EXE" run-change-check "$family" "$verb" 2>/dev/null || rc=$?
     printf 'rc=%s\0' "$rc"
   )
-  if [[ ${#reply[@]} == 6 && ${reply[0]} == run-change/1 && ${reply[1]} == "$family" &&
+  if [[ ${#reply[@]} == 6 && ${reply[0]} == run-change-check/1 && ${reply[1]} == "$family" &&
         ${reply[2]} == "$verb" && ${reply[4]} == end && ${reply[5]} == rc=0 ]]; then
     case ${reply[3]} in
-      0|1) return "${reply[3]}" ;;
-      102) [[ $family == block || ( $family == host-allow && $verb == remove ) ]] || return 102 ;;
-      4) [[ $family != one-shot-project ]] || return 4 ;;
+      0|1|4|102) return "${reply[3]}" ;;
     esac
   fi
   if [[ $family == host-allow ]]; then

@@ -78,12 +78,38 @@ grep -q 'no operator terminal' "$work/err"
 mv "$core" "$core.real"
 cat >"$core" <<'STUB'
 #!/usr/bin/env bash
+if [[ $1 == run-refresh ]]; then echo refresh >>"$0.calls"; exit 3; fi
+if [[ $1 == run-change-check ]]; then
+  echo check >>"$0.checks"
+  [[ $# == 3 && $2 == host-allow && $3 == remove ]] || exit 3
+  fault=$(cat "$0.fault")
+  case $fault in
+    check-late) "$0.real" "$@" || exit 3; exit 1 ;;
+    check-*)
+      cat >/dev/null
+      frame=(run-change-check/1 "$2" "$3" 0 end)
+      case $fault in
+        check-silent) exit 0 ;;
+        check-header) frame[0]=run-change/2 ;;
+        check-family) frame[1]=scripts-allow ;;
+        check-verb) frame[2]=add ;;
+        check-code) frame[3]=00 ;;
+        check-short) unset 'frame[4]' ;;
+        check-extra) frame+=(extra) ;;
+      esac
+      printf '%s\0' "${frame[@]}"
+      exit 0 ;;
+  esac
+fi
 if [[ $1 != run-change ]]; then exec "$0.real" "$@"; fi
+[[ $4 == checked-non-tty ]] || exit 3
 echo call >>"$0.calls"
-reply() { printf '%s\0' run-change/1 "$1" "$2" "$3" end; }
+reply() { printf '%s\0' run-change/2 "$1" "$2" "$3" end; }
 case $(cat "$0.fault") in
   silent) ;;
-  short) printf 'run-change/1\0host-allow\0' ;;
+  old) printf '%s\0' run-change/1 host-allow remove 0 end ;;
+  check-*) exec "$0.real" "$@" ;;
+  short) printf 'run-change/2\0host-allow\0' ;;
   wrong) reply scripts-allow remove 0 ;;
   verb) reply host-allow add 0 ;;
   terminal) reply host-allow remove 102 ;;
@@ -92,15 +118,18 @@ case $(cat "$0.fault") in
 esac
 STUB
 chmod +x "$core"
-for fault in silent short wrong verb terminal extra late; do
+for fault in silent short wrong verb terminal extra old late \
+    check-silent check-header check-family check-verb check-code check-short check-extra check-late; do
+  cp "$work/peer" "$file"
+  : >"$core.checks"
   : >"$core.calls"
   lines=$(wc -l <"$log")
   echo "$fault" >"$core.fault"
   check 100 "$shell" --no-init host-allow rm peer
-  [[ $(wc -l <"$core.calls") == 1 ]]
+  [[ $(<"$core.calls") == call && $(<"$core.checks") == check ]]
   grep -q 'host-allow change unconfirmed' "$work/err"
   ! grep -q 'no operator terminal' "$work/err" || fail 'export after unconfirmed receipt'
-  if [[ $fault == late ]]; then
+  if [[ $fault == late || $fault == check-* ]]; then
     (( $(wc -l <"$log") == lines+1 ))
     jq -e '.packages=={}' "$file" >/dev/null
   else

@@ -51,17 +51,18 @@ echo 'ok - claimed interactive output never authorizes host updates or consumes 
   [[ $rc == 100 ]] && grep -q "install.sh" "$work/err" || fail "missing writer permitted"
   cat >"$core" <<'STUB'
 #!/usr/bin/env bash
+[[ $1 != run-change-check ]] || exec "$0.real" "$@"
 [[ $1 == run-change && $2 == host-allow && $3 == update ]] || exit 3
 echo call >>"$0.calls"
 case $(cat "$0.fault") in
   silent) exit 0 ;;
-  short) printf '%s\0' run-change/1 host-allow; exit 0 ;;
+  short) printf '%s\0' run-change/2 host-allow; exit 0 ;;
   family) set -- "$1" scripts-allow "$3" ;;
   op) set -- "$1" "$2" remove ;;
   extra) printf '%s\0' extra ;;
-  code) printf '%s\0' run-change/1 "$2" "$3" 4 end; exit 0 ;;
+  code) printf '%s\0' run-change/2 "$2" "$3" 4 end; exit 0 ;;
 esac
-printf '%s\0' run-change/1 "$2" "$3" 0 end
+printf '%s\0' run-change/2 "$2" "$3" 0 end
 if [[ $(cat "$0.fault") == late ]]; then exit 3; fi
 STUB
   chmod +x "$core"

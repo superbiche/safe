@@ -98,11 +98,11 @@ if [[ $1 != run-change ]]; then exec "$REAL_CORE" "$@"; fi
 echo called >>"$CALLS"
 case $FAULT in
   silent) exit 0 ;;
-  short) printf '%s\0' run-change/1 block add 0 ;;
-  redirect) printf '%s\0' run-change/1 block remove 0 end ;;
-  family) printf '%s\0' run-change/1 host-allow add 0 end ;;
-  terminal) printf '%s\0' run-change/1 block add 102 end ;;
-  extra) printf '%s\0' run-change/1 block add 0 end junk ;;
+  short) printf '%s\0' run-change/2 block add 0 ;;
+  redirect) printf '%s\0' run-change/2 block remove 0 end ;;
+  family) printf '%s\0' run-change/2 host-allow add 0 end ;;
+  terminal) printf '%s\0' run-change/2 block add 102 end ;;
+  extra) printf '%s\0' run-change/2 block add 0 end junk ;;
   late) "$REAL_CORE" "$@"; exit 3 ;;
 esac
 STUB

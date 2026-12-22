@@ -59,7 +59,7 @@ still use Bash in 1.80.0.
 - `safe-core run host-allow add` and `update` handle operator review, sibling audit, registry verification and publication. The shell uses the same writer through `run-change`.
 - `safe-core run host-allow remove` and `safe run host-allow rm` share a Go writer. It serializes revocation with follow, keeps the signed generation and updates the audit log and digest under the same lock.
 
-- `safe run` and `safe-core run` now share the Go writers for script grants and standing project decisions. The writer checks the operator terminal for additions and for project removal. Bash checks the `run-change` receipt and never retries a write. Go appends project audit records only after commit.
+- `safe run` and `safe-core run` now share the Go writers for script grants and standing project decisions. The writer checks the operator terminal for additions and for project removal. Go checks the `run-change` receipt. Bash never retries a write. Go appends project audit records only after commit.
 
 - `safe run` uses the same Go implementation as `safe-core run` for the four lists, history, status and grant reviews. Bash checks report replies, validates options and runs startup.
 
@@ -257,8 +257,17 @@ sibling even in a checkout. Without it, the runner exits 100 before
 initialization or probes and prints the build command. Older `run-history`
 report commands remain available during upgrades.
 
-For additions, updates and revocations, `run-change host-allow` returns a receipt
-before Bash requests the Go refresh check. An unconfirmed write is never
+For all five edit families, `run-change` accepts a `checked-` prefix on
+the audit label and returns a `run-change/2` receipt. Earlier shells keep
+the unprefixed labels and `run-change/1`. The label grants no authority.
+The shell appends the writer exit status to the pipe. A separate
+`run-change-check` process checks the complete frame, family, verb and
+allowed status without reading stores or caller input. Only project edits
+can report uncertain durability (4). A block edit or a host or script
+revocation cannot request an operator terminal (102).
+
+For host additions, updates and revocations, Bash requests the Go refresh
+check only after confirmed success. An unconfirmed write is never
 retried. A checkout without a core retains emergency removal through jq.
 The native command calls GPG after unlocking. Like explicit native
 `export --sign` it requires the operator terminal, signs the prepared v2
@@ -394,8 +403,7 @@ for an older shell during upgrades. It cannot publish a grant.
 `safe run block` and `safe-core run block` share the same Go writer for
 add, remove and import. Go reads the complete input before locking `blocked.json.lock`,
 preserves file order and checks the snapshot before replacing the store.
-The shell validates the `run-change`
-receipt without retrying. The older `run-block` protocol still prepares
+The Go checker validates the `run-change` receipt without retrying. The older `run-block` protocol still prepares
 proposals for older shells during upgrades. Package matching is unchanged.
 
 For `host-allow review`, Go takes one store snapshot, computes age,

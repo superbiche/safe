@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/superbiche/safe/internal/projectlane"
@@ -27,10 +28,54 @@ func grantOperation(family, verb string) bool {
 	return (family == "one-shot-project" || family == "scripts-allow") && (verb == "add" || verb == "remove")
 }
 
+func changeOperation(family, verb string) bool {
+	switch family {
+	case "block":
+		return verb == "add" || verb == "remove" || verb == "import"
+	case "private-registry":
+		return privateEdit(verb)
+	default:
+		return grantOperation(family, verb)
+	}
+}
+
+// A writer may have committed even if it failed to report completion.
+// Only inspect its reply and process status. Never reopen the store.
+func checkRunChange(args []string, in io.Reader, out io.Writer) int {
+	if len(args) != 2 || !changeOperation(args[0], args[1]) {
+		return 2
+	}
+	family, verb := args[0], args[1]
+	f, ok := toolFields(in)
+	if !ok || len(f) != 6 || f[0] != "run-change/2" || f[1] != family ||
+		f[2] != verb || f[4] != "end" || f[5] != "rc=0" {
+		return 3
+	}
+	switch f[3] {
+	case "0", "1":
+	case "4": // Committed project decision, directory sync failed.
+		if family != "one-shot-project" {
+			return 3
+		}
+	case "102":
+		if family == "block" || (verb == "remove" && (family == "host-allow" || family == "scripts-allow")) {
+			return 3
+		}
+	default:
+		return 3
+	}
+	return writeToolFields(out, []string{"run-change-check/1", family, verb, f[3]})
+}
+
 // The shell already handled startup. Its stdout context is only an audit
 // label. Both operator checks always inspect this process's stdin and markers.
 func runChange(args []string, stdin io.Reader, out, stderr io.Writer) int {
-	if len(args) < 4 || (args[2] != "interactive" && args[2] != "non-tty") {
+	if len(args) < 4 || !changeOperation(args[0], args[1]) {
+		return 2
+	}
+	// Older cores reject the new audit label before attempting a write.
+	context, checked := strings.CutPrefix(args[2], "checked-")
+	if context != "interactive" && context != "non-tty" {
 		return 2
 	}
 	seconds, err := strconv.ParseUint(args[3], 10, 32)
@@ -39,15 +84,13 @@ func runChange(args []string, stdin io.Reader, out, stderr io.Writer) int {
 	}
 	family, verb, rest := args[0], args[1], args[4:]
 	if family == "block" {
-		if (verb != "add" && verb != "remove" && verb != "import") || len(rest) != 1 || rest[0] == "" {
+		if len(rest) != 1 || rest[0] == "" {
 			return 2
 		}
 	} else if family == "private-registry" {
-		if !privateEdit(verb) || len(rest) < 2 || (rest[0] != "skip" && rest[0] != "init") || rest[1] == "" || (verb != "add" && len(rest) != 2) {
+		if len(rest) < 2 || (rest[0] != "skip" && rest[0] != "init") || rest[1] == "" || (verb != "add" && len(rest) != 2) {
 			return 2
 		}
-	} else if !grantOperation(family, verb) {
-		return 2
 	} else if family != "one-shot-project" && (len(rest) == 0 || rest[0] == "" || (verb == "remove" && len(rest) != 1)) {
 		return 2
 	}
@@ -62,14 +105,18 @@ func runChange(args []string, stdin io.Reader, out, stderr io.Writer) int {
 	} else if family == "private-registry" {
 		rc = changePrivate(r, verb, rest[1:], rest[0] == "init", stdin, stderr)
 	} else if family == "host-allow" && verb != "remove" {
-		rc = changeHost(r, verb, rest, stdin, stderr, args[2] == "interactive", time.Duration(seconds)*time.Second)
+		rc = changeHost(r, verb, rest, stdin, stderr, context == "interactive", time.Duration(seconds)*time.Second)
 	} else if family == "host-allow" {
 		// The shell refreshes the signed export only after a confirmed write.
-		_, rc = revokeHost(r, rest[0], args[2] == "interactive", stderr)
+		_, rc = revokeHost(r, rest[0], context == "interactive", stderr)
 	} else {
-		rc = changeGrant(r, family, verb, rest, stdin, stderr, args[2] == "interactive", time.Duration(seconds)*time.Second)
+		rc = changeGrant(r, family, verb, rest, stdin, stderr, context == "interactive", time.Duration(seconds)*time.Second)
 	}
-	return writeToolFields(out, []string{"run-change/1", family, verb, strconv.Itoa(rc)})
+	header := "run-change/1"
+	if checked {
+		header = "run-change/2"
+	}
+	return writeToolFields(out, []string{header, family, verb, strconv.Itoa(rc)})
 }
 
 func changeGrant(r roots.Roots, family, verb string, args []string, stdin io.Reader, stderr io.Writer, interactive bool, timeout time.Duration) int {

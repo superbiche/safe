@@ -285,3 +285,72 @@ func TestScriptFollowedRegistry(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckRunChange(t *testing.T) {
+	for _, tc := range []struct {
+		family, verb string
+		operator     bool
+	}{
+		{"block", "add", false}, {"block", "remove", false}, {"block", "import", false},
+		{"host-allow", "add", true}, {"host-allow", "update", true}, {"host-allow", "remove", false},
+		{"scripts-allow", "add", true}, {"scripts-allow", "remove", false},
+		{"one-shot-project", "add", true}, {"one-shot-project", "remove", true},
+		{"private-registry", "add", true}, {"private-registry", "remove", true}, {"private-registry", "forget-origin", true},
+	} {
+		t.Run(tc.family+"/"+tc.verb, func(t *testing.T) {
+			check := func(body, code string) {
+				t.Helper()
+				var out, diag bytes.Buffer
+				rc := run([]string{"run-change-check", tc.family, tc.verb}, strings.NewReader(body), &out, &diag)
+				wantRC, want := 3, ""
+				if code != "" {
+					wantRC = 0
+					want = strings.Join([]string{"run-change-check/1", tc.family, tc.verb, code, "end", ""}, "\x00")
+				}
+				if rc != wantRC || out.String() != want || diag.Len() != 0 {
+					t.Fatalf("rc=%d out=%q diag=%q for %q", rc, out.String(), diag.String(), body)
+				}
+			}
+			frame := func(code string) string {
+				return strings.Join([]string{"run-change/2", tc.family, tc.verb, code, "end", "rc=0", "end", ""}, "\x00")
+			}
+			for _, code := range []string{"0", "1", "4", "102", "100", "00", "-1", ""} {
+				want := ""
+				if code == "0" || code == "1" || (code == "4" && tc.family == "one-shot-project") || (code == "102" && tc.operator) {
+					want = code
+				}
+				check(frame(code), want)
+			}
+			good := frame("0")
+			for _, bad := range []string{"", good[:len(good)-1], good + good, strings.Replace(good, "/2", "/1", 1),
+				strings.Replace(good, tc.family, "other", 1), strings.Replace(good, "\x00"+tc.verb+"\x00", "\x00list\x00", 1),
+				strings.Replace(good, "end", "private-marker", 1), strings.Replace(good, "rc=0", "rc=3", 1)} {
+				check(bad, "")
+			}
+		})
+	}
+	for _, args := range [][]string{nil, {"block"}, {"unknown", "add"}, {"block", "update"}, {"host-allow", "list"}, {"one-shot-project", "add", "extra"}} {
+		if rc := checkRunChange(args, nil, io.Discard); rc != 2 {
+			t.Fatal(args, rc)
+		}
+	}
+}
+
+func TestCheckedChangeWriter(t *testing.T) {
+	home := t.TempDir()
+	useRoots(t, home)
+	for _, context := range []string{"interactive", "non-tty"} {
+		var reply, diag bytes.Buffer
+		input := strings.NewReader("caller")
+		rc := run([]string{"run-change", "scripts-allow", "add", "checked-" + context, "90", "pkg@1.2.3"}, input, &reply, &diag)
+		if rc != 0 || reply.String() != "run-change/2\x00scripts-allow\x00add\x00102\x00end\x00" || input.Len() != 6 || !strings.Contains(diag.String(), "operator terminal") {
+			t.Fatal(context, rc, reply.String(), diag.String())
+		}
+	}
+	if rc := runChange([]string{"block", "add", "checked-", "90", "pkg"}, nil, io.Discard, io.Discard); rc != 2 {
+		t.Fatal(rc)
+	}
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatal(entries, err)
+	}
+}

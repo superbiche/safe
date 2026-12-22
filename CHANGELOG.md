@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Go now checks the completion of runner policy edits before any automatic signing. An unexpected terminal request for `scripts-allow remove` now returns 100. If confirmation fails, inspect the store before retrying. Update `safe-run` and `safe-core` together with `install.sh`.
+
 - Go now checks completion of signing, signer changes, imports and follow. An import preview can no longer confirm an actual import or vice versa. A missing confirmation stops the command with exit 100 without retrying. Update `safe-run` and `safe-core` together with `install.sh`.
 
 - Go now checks unsigned `host-allow` and `private-registry` exports before printing them. A completed transfer with duplicate JSON keys, unexpected top-level fields or an invalid export date now stops with exit 100. Update `safe-run` and `safe-core` together with `install.sh`.
