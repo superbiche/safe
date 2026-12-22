@@ -135,13 +135,7 @@ func planLinks(file, bin, path, verb string, notes io.Writer, directory func(str
 		if !executable(target) {
 			return nil, os.ErrNotExist
 		}
-		changes, err := cfg.prepareLinks(path, target, verb == "link-force", notes, directory)
-		if err != nil {
-			return nil, err
-		}
-		// Validate the remaining edits without announcing a write. The
-		// shell owns publication and reports its own Volta cleanup.
-		return changes, cfg.repairRunnerSettings(io.Discard)
+		return cfg.prepareLinks(path, target, verb == "link-force", notes, directory)
 	default:
 		return nil, os.ErrInvalid
 	}
@@ -172,9 +166,6 @@ func ChangeLinks(ctx context.Context, file, bin, path, verb string, stderr io.Wr
 		if err != nil {
 			return err
 		}
-		if err := cfg.repairRunnerSettings(&notes); err != nil {
-			return err
-		}
 		var tx linkTransaction
 		defer tx.finish(stderr)
 		for _, r := range changes {
@@ -196,19 +187,13 @@ func ChangeLinks(ctx context.Context, file, bin, path, verb string, stderr io.Wr
 			}
 			fmt.Fprintf(&notes, linkInfo+"%s: linked %s -> safe run\n", r.Name, r.Path)
 		}
-		for _, name := range []string{"safe-npx", "safe-bunx", "safe-uvx", "safe-pipx-run"} {
-			p := bin + "/" + name
-			if !pointsTo(p, target) {
-				if err := tx.link(p, "", target); err != nil {
-					return err
-				}
+		if err := tx.aliases(ctx, bin); err != nil {
+			return err
+		}
+		if len(changes) > 0 {
+			if err := jsonfile.ReplaceValue(file, raw, cfg); err != nil {
+				return err
 			}
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := jsonfile.ReplaceValue(file, raw, cfg); err != nil {
-			return err
 		}
 		tx.committed = true
 		fmt.Fprint(stderr, notes.String())
@@ -257,21 +242,11 @@ func (cfg Config) prepareLinks(path, target string, force bool, notes io.Writer,
 			return nil, err
 		}
 	}
-	return changes, nil
-}
-
-func (cfg Config) repairRunnerSettings(notes io.Writer) error {
+	// Validate the resulting settings even when all runners were skipped.
 	for _, name := range []string{"npx", "bunx", "uvx", "pipx"} {
-		saved, err := cfg.Setting(name)
-		if err != nil {
-			return err
-		}
-		if strings.Contains(saved, "/.volta/") {
-			if err := cfg.editRunner("clear", name, ""); err != nil {
-				return err
-			}
-			fmt.Fprintf(notes, linkInfo+"%s: cleared stale Volta runner path (%s)\n", name, saved)
+		if _, err := cfg.Setting(name); err != nil {
+			return nil, err
 		}
 	}
-	return cfg.editRunner("retire", "npx-volta", "")
+	return changes, nil
 }

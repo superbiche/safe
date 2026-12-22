@@ -28,18 +28,16 @@ func EditRunner(file, op, runner, value string) error {
 }
 
 func validateRunnerEdit(op, runner, value string) error {
+	if !slices.Contains(linkNames, runner) {
+		return os.ErrInvalid
+	}
 	switch op {
 	case "save":
-		if (runner != "npx" && runner != "bunx" && runner != "uvx") ||
-			!strings.HasSuffix(value, ".original") || !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
+		if !strings.HasSuffix(value, ".original") || !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
 			return os.ErrInvalid
 		}
 	case "clear":
-		if (runner != "npx" && runner != "bunx" && runner != "uvx" && runner != "pipx") || value != "" {
-			return os.ErrInvalid
-		}
-	case "retire":
-		if runner != "npx-volta" || value != "" {
+		if value != "" {
 			return os.ErrInvalid
 		}
 	default:
@@ -79,13 +77,8 @@ func VerifyRunnerEdit(original, proposal []byte, op, runner, value string) error
 		if !present || got != nil {
 			return os.ErrInvalid
 		}
-	case "retire":
-		if present {
-			return os.ErrInvalid
-		}
 	}
-	// Only save and clear can introduce the runners object.
-	if old == nil && op != "retire" {
+	if old == nil {
 		before["runners"] = map[string]any{}
 	}
 	delete(old, key)
@@ -105,9 +98,6 @@ func (cfg Config) editRunner(op, runner, value string) error {
 		if cfg["runners"] != nil {
 			return os.ErrInvalid
 		}
-		if op == "retire" {
-			return nil
-		}
 		runners = make(map[string]any)
 		cfg["runners"] = runners
 	}
@@ -117,11 +107,6 @@ func (cfg Config) editRunner(op, runner, value string) error {
 		runners[key] = value
 	case "clear":
 		runners[key] = nil
-	case "retire":
-		if _, ok := runners[key]; !ok {
-			return nil
-		}
-		delete(runners, key)
 	}
 	return nil
 }

@@ -112,7 +112,7 @@ exercise() (
   (
     local link_work config_fd link_config_changed=0
     _link_begin
-    _edit_runner_setting save npx /test.original
+    _prepare_runner_edit save npx /test.original && _publish_runner_edit
   ) &
   pids+=("$!")
   for i in {1..8}; do

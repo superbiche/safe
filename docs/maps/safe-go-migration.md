@@ -24,6 +24,8 @@ still use Bash in 1.80.0.
 
 ## Changes since 1.80.0
 
+- Runner linking no longer migrates Volta settings. Saved Volta executables remain excluded. Check actual use before each port and retire confirmed obsolete behavior. Ask Michel before removing anything uncertain.
+
 - The installed shell checks the operator terminal before asking Go to report a denied host, script, signer or private registry change or signed export. A `run-refusal/1` receipt binds the runner kind, fixed action and status 102. Only the diagnostic pipe carries the leading operand. The reporter shares the native writers’ message formatter and cannot call a writer. Standalone Bash keeps its own diagnostics.
 
 - Go reports missing trust operands, unknown subcommands and invalid trust options through `run-refuse`. The shell checks the plan first and sends the original words for the failing stage over the private pipe. The reporter checks the command family or option key again. Dispatch plans and receipts omit operand values. Operator checks stay ahead of protected options. The standalone shell retains its own messages.
@@ -184,8 +186,11 @@ Bash checks both receipts and both file digests and keeps the lock,
 file moves and rollback. Under that lock, `run-link-plan` selects the
 executables or prepares the restores with the same Go preflight as the
 writable path. A second invocation independently recomputes the plan and
-checks the exact operation, recorded paths and ordered moves. Standalone
-Bash retains its own selection and jq edits.
+checks the exact operation, recorded paths and ordered moves. The version
+2 plan requires a matching shell and core. Once runner moves finish,
+`run-link-aliases` shares the writable path's Go alias transaction.
+The shell checks its receipt without replay. Standalone Bash retains
+its own selection, jq edits and alias creation.
 The embedded `internal/runconfig/default.json` matches first use in
 the standalone runner. The installer retains its separate seed.
 

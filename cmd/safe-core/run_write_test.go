@@ -29,7 +29,7 @@ func TestRunWrite(t *testing.T) {
 		{[]string{"edit", file, "retire"}, "uvx||end|", 3, ""},
 		{[]string{"edit", file, "save"}, "npx|/p\nath.original|end|", 0, "edited|save|npx|end|"},
 		{[]string{"edit", file, "clear"}, "npx||end|", 0, "edited|clear|npx|end|"},
-		{[]string{"edit", file, "retire"}, "npx-volta||end|", 0, "edited|retire|npx-volta|end|"},
+		{[]string{"edit", file, "retire"}, "npx-volta||end|", 3, ""},
 	} {
 		in := strings.NewReader(strings.ReplaceAll(tc.in, "|", "\x00"))
 		var out strings.Builder

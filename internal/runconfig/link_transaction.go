@@ -113,6 +113,37 @@ func (tx *linkTransaction) finish(stderr io.Writer) {
 	}
 }
 
+// LinkAliases runs as the last step under the shell's configuration lock.
+// All four alias names are fixed and belong to the recorded bin directory.
+func LinkAliases(ctx context.Context, bin string, stderr io.Writer) error {
+	if !filepath.IsAbs(bin) || !executable(bin+"/safe-run") {
+		return os.ErrInvalid
+	}
+	var tx linkTransaction
+	defer tx.finish(stderr)
+	if err := tx.aliases(ctx, bin); err != nil {
+		return err
+	}
+	tx.committed = true
+	return nil
+}
+
+func (tx *linkTransaction) aliases(ctx context.Context, bin string) error {
+	target := bin + "/safe-run"
+	for _, name := range []string{"safe-npx", "safe-bunx", "safe-uvx", "safe-pipx-run"} {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		path := bin + "/" + name
+		if !pointsTo(path, target) {
+			if err := tx.link(path, "", target); err != nil {
+				return err
+			}
+		}
+	}
+	return ctx.Err()
+}
+
 // Check for system directories before the first restore.
 func (cfg Config) prepareRestores(target string, stderr io.Writer, directory func(string) error) ([]LinkTarget, error) {
 	var changes []LinkTarget
@@ -162,16 +193,8 @@ func restoreRunners(ctx context.Context, file string, raw []byte, cfg Config, ta
 	if err != nil {
 		return err
 	}
-	if err := cfg.editRunner("retire", "npx-volta", ""); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
-	}
-	if len(changes) == 0 {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := jsonfile.ReplaceValue(file, raw, cfg); err != nil {
-			return err
-		}
 	}
 	for _, r := range changes {
 		if err := cfg.editRunner("clear", r.Name, ""); err != nil {

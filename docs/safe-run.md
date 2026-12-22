@@ -200,6 +200,12 @@ If rollback encounters a concurrent replacement, inspect the reported
 paths before retrying. `unlink` restores only links to Safe, then clears
 each saved path separately. A later failure leaves earlier restores in place.
 
+Neither command performs a Volta migration. Unrelated settings, including
+`npx-volta_real` and `pipx_real`, stay intact. Status and host execution
+still ignore saved paths under `/.volta/`. Remove a stale setting from
+`run/config.json` if you see the warning. A link or restore that changes
+no runner settings leaves the configuration file in place.
+
 If a runner directory needs elevated privileges, Go stops before moving
 anything. Use `safe run` for these operations. After the writer exits, a
 second Go process checks its exit status and the receipt for the exact
@@ -224,6 +230,14 @@ Bash checks both files against the digests returned by that process.
 A failed check stops the operation with exit 1. Check the configuration
 and update both components with `install.sh` before retrying. Standalone
 Bash retains its jq implementation.
+
+After the system runner moves, Go updates `safe-npx`, `safe-bunx`,
+`safe-uvx` and `safe-pipx-run` in the recorded bin directory without sudo.
+If one alias fails, Go rolls back the earlier aliases and Bash rolls back
+the runner changes. If confirmation is lost after the alias transaction
+commits, the aliases may remain. Exit 100 means you should inspect the
+links before retrying. Update the shell and core together. A mismatched
+system plan stops before any move.
 
 ### Management arguments
 

@@ -47,7 +47,7 @@ func runLinkPlan(args []string, in io.Reader, out, stderr io.Writer) int {
 		}
 		return 3
 	}
-	fields := []string{"run-link-plan/1", verb, file, r.Bin + "/safe-run"}
+	fields := []string{"run-link-plan/2", verb, file, r.Bin + "/safe-run"}
 	for _, t := range targets {
 		action := "backup"
 		if verb == "unlink" {
@@ -64,9 +64,29 @@ func runLinkPlan(args []string, in io.Reader, out, stderr io.Writer) int {
 		if _, err := io.WriteString(stderr, notes.String()); err != nil {
 			return 3
 		}
-		return writeToolFields(out, []string{"verified-link-plan/1", verb})
+		return writeToolFields(out, []string{"verified-link-plan/2", verb})
 	}
 	return writeToolFields(out, fields)
+}
+
+// Bind the shell's locked configuration and destination to this installation.
+// The shell checks both the receipt and our exit status before reporting success.
+func runLinkAliases(args []string, out, stderr io.Writer) int {
+	if len(args) != 2 {
+		return 2
+	}
+	r, err := loadRoots()
+	if err != nil || args[0] != r.Config+"/run/config.json" || args[1] != r.Bin {
+		return 3
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt, syscall.SIGPIPE)
+	defer stop()
+	code := "0"
+	if err := runconfig.LinkAliases(ctx, r.Bin, stderr); err != nil {
+		fmt.Fprintln(stderr, runError+reportError(err))
+		code = "1"
+	}
+	return writeToolFields(out, []string{"run-link-aliases/1", r.Bin, code})
 }
 
 // run-link never initializes stores. The shell has already done startup.
@@ -74,7 +94,7 @@ func runLinkPlan(args []string, in io.Reader, out, stderr io.Writer) int {
 func runLink(args []string, out, stderr io.Writer) int {
 	// An older core rejects the extra argument before moving a runner.
 	header := "run-link/1"
-	if len(args) == 2 && args[1] == "--checked" {
+	if len(args) == 2 && (args[1] == "--checked" || args[1] == "--checked-aliases") {
 		header = "run-link/2"
 	} else if len(args) != 1 {
 		return 2

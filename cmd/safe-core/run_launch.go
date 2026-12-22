@@ -141,7 +141,7 @@ func (p packageRequest) launchHost(r roots.Roots, want packageRoute, context str
 		return 100
 	}
 	if strings.Contains(saved, "/.volta/") {
-		fmt.Fprintln(stderr, runWarning+"configured npx_real points into a retired Volta install (repair: safe run link)")
+		fmt.Fprintln(stderr, runWarning+"configured npx_real points into a retired Volta install (ignored, remove the stale setting from config.json)")
 	}
 	source, runner := runprobe.HostNPX(saved, caller, env)
 	switch source {

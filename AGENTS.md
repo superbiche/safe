@@ -63,6 +63,11 @@ suite's scratch and two names for one root that already holds content. A suite t
 `safe_test_installer_copy` (a copy whose passwd-home lookup the suite replaced and re-read); a suite never runs either bare. `tests/contract/roots_lint.sh`
 holds that no program reads a root from the environment.
 
+Before porting a Bash feature to Go, check its callers and deployed use.
+Remove confirmed obsolete features and their dedicated migration code.
+If retirement is uncertain, confirm it with Michel before removing anything.
+Keep protections that still apply to old inputs and test them independently.
+
 Parity belt (Go migration law): a slice migrating a surface to Go ports that
 surface's tests to Go in the same slice, AND the surface's existing bash suite
 stays registered in `tests/run-all.sh` (`SUITES`) and stays green run against

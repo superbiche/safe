@@ -29,21 +29,15 @@ func TestEditRunner(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := EditRunner(file, "clear", "pipx", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := EditRunner(file, "retire", "npx-volta", ""); err != nil {
-		t.Fatal(err)
-	}
 	cfg, err := Read(file)
 	if err != nil {
 		t.Fatal(err)
 	}
 	runners := cfg["runners"].(map[string]any)
-	if len(runners) != 5 || runners["keep"] != true || cfg["install"].(map[string]any)["project_lane"] != false {
+	if len(runners) != 6 || runners["pipx_real"] != "old" || runners["npx-volta_real"] != "old" || runners["keep"] != true || cfg["install"].(map[string]any)["project_lane"] != false {
 		t.Fatal(cfg)
 	}
-	for _, key := range []string{"npx", "bunx", "uvx", "pipx"} {
+	for _, key := range []string{"npx", "bunx", "uvx"} {
 		if v, ok := runners[key+"_real"]; !ok || v != nil {
 			t.Fatal(key)
 		}
@@ -62,7 +56,7 @@ func TestEditRunnerInvalid(t *testing.T) {
 		if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
 			t.Fatal(err)
 		}
-		for _, args := range [][3]string{{"save", "pipx", "a.original"}, {"save", "npx", "bad"}, {"save", "bunx", "\xff.original"}, {"clear", "npx", "bad"}, {"clear", "other", ""}, {"retire", "npx", ""}, {"unknown", "npx", ""}} {
+		for _, args := range [][3]string{{"save", "pipx", "a.original"}, {"save", "npx", "bad"}, {"save", "bunx", "\xff.original"}, {"clear", "npx", "bad"}, {"clear", "other", ""}, {"retire", "npx-volta", ""}, {"clear", "pipx", ""}, {"unknown", "npx", ""}} {
 			if EditRunner(file, args[0], args[1], args[2]) == nil {
 				t.Fatal(args)
 			}
@@ -142,13 +136,9 @@ func TestVerifyRunnerEdit(t *testing.T) {
 		{original, saved, "save", "npx", "a\nb.original", true},
 		{original, cleared, "clear", "npx", "", true},
 		{cleared, cleared, "clear", "npx", "", true},
-		{original, original, "retire", "npx-volta", "", true},
+		{original, original, "retire", "npx-volta", "", false},
 		{`{}`, `{"runners":{"bunx_real":"b.original"}}`, "save", "bunx", "b.original", true},
-		{`{"runners":null}`, `{"runners":{"pipx_real":null}}`, "clear", "pipx", "", true},
-		{`{"runners":{"npx-volta_real":"old"}}`, `{"runners":{}}`, "retire", "npx-volta", "", true},
-		{`{}`, `{}`, "retire", "npx-volta", "", true},
-		{`{}`, `{"runners":{}}`, "retire", "npx-volta", "", false},
-		{`{}`, `{"runners":{"npx-volta_real":null}}`, "retire", "npx-volta", "", false},
+		{`{"runners":null}`, `{"runners":{"bunx_real":null}}`, "clear", "bunx", "", true},
 		{`{}`, `{"runners":{}}`, "clear", "npx", "", false},
 		{original, saved, "save", "npx", "other.original", false},
 		{original, saved, "save", "pipx", "a\nb.original", false},
@@ -164,7 +154,7 @@ func TestVerifyRunnerEdit(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"", "null", "[]", "{} {}", `{"runners":false}`, `{"a":1,"a":1}`, "{\"k\":\"\xff\"}"} {
-		if VerifyRunnerEdit([]byte(bad), []byte(bad), "retire", "npx-volta", "") == nil {
+		if VerifyRunnerEdit([]byte(bad), []byte(bad), "clear", "npx", "") == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}
