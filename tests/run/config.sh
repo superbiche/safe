@@ -44,6 +44,10 @@ JSON
   [[ $(stat -c %Y "$CONFIG_FILE") == 123456 && $(stat -c %Y "$AUDIT_LOG") == 123456 &&
      $(<"$AUDIT_LOG") == sentinel ]] || fail "$mode changed operator state"
   jq -e '.packages.kept == {}' "$HOST_ALLOW_FILE" >/dev/null
+  if [[ $mode == built ]]; then
+    jq() { fail 'core selection called jq'; }
+    awk() { fail 'core selection called awk'; }
+  fi
   for key in npx bunx pipx uvx signing-key auto-export warn-env; do
     read_run_setting value "$key"
     case "$key" in
@@ -85,6 +89,13 @@ cat >"$CORE_EXE" <<'PY'
 import os,subprocess,sys
 fault=os.environ['FAULT']
 step=sys.argv[2]
+if step in ('setting','limits'):
+    with open(os.environ['CALLS'],'a') as log:
+        print(sys.argv[1],file=log)
+    checking=sys.argv[1]=='run-config-check'
+    if checking != fault.startswith('check-'):
+        os.execv(os.environ['REAL_CORE'],[os.environ['REAL_CORE'],*sys.argv[1:]])
+    fault=fault.removeprefix('check-')
 if step in ('start','verify'):
     with open(os.environ['CALLS'],'a') as log:
         print(step,file=log)
@@ -103,6 +114,10 @@ if step=='start':
         record=os.path.join(os.path.dirname(os.environ['REAL_CORE']),'safe-roots')
         os.rename(record,record+'.saved')
 fields=data.split(b'\0')
+if fault=='pair':
+    fields[6:8]=[b'8g',b'8g']
+if fault=='selector': fields[2]=b'private-marker'
+if fault=='kind': fields[1]=b'wrong'
 if fault=='config': fields[2]=b'wrong'
 if fault=='step': fields[0]=b'verify' if step=='start' else b'start'
 if fault=='ready': fields[1]=b'other'
@@ -136,9 +151,22 @@ done
 echo 'ok - missing stores and invalid startup receipts stop without replay'
 for FAULT in silent short extra late header changed; do
   if (ensure_dirs) 2>/dev/null; then fail "$FAULT init"; fi
+done
+for FAULT in {,check-}{silent,short,extra,late,header,changed,kind,selector}; do
+  : >"$CALLS"
   if read_run_setting unused npx; then fail "$FAULT runner"; fi
+  expected=run-config
+  if [[ $FAULT == check-* || $FAULT == selector || $FAULT == changed ]]; then expected+=$'\nrun-config-check'; fi
+  [[ $(<"$CALLS") == "$expected" ]] || fail "$FAULT setting order"
+  : >"$CALLS"
   rc=0
   (read_sandbox_limits output) 2>/dev/null || rc=$?
-  [[ $rc == 100 ]] || fail "$FAULT limits"
+  [[ $rc == 100 && $(<"$CALLS") == "$expected" ]] || fail "$FAULT limits"
 done
+FAULT=pair
+: >"$CALLS"
+rc=0
+(read_sandbox_limits output) 2>"$work/err" || rc=$?
+[[ $rc == 100 && $(<"$CALLS") == $'run-config\nrun-config-check' ]] || fail 'consistent replacement pair'
+if grep -q '8g' "$work/err"; then fail 'rejected value in diagnostics'; fi
 echo 'ok - broken replies never supply settings or authorize startup'

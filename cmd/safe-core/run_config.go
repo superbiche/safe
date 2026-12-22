@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"path/filepath"
+	"slices"
 	"strconv"
 
 	"github.com/superbiche/safe/internal/runconfig"
@@ -99,30 +100,61 @@ func runConfig(args []string, in io.Reader, out io.Writer) int {
 	default:
 		return 2
 	}
+	fields, _, code := configSelection(args)
+	if code != 0 {
+		return code
+	}
+	return writeToolFields(out, fields)
+}
+
+// Keep the original setting and limits frames readable by older runners.
+func configSelection(args []string) ([]string, []runconfig.Limit, int) {
+	if len(args) != 3 || (args[0] != "setting" && args[0] != "limits") || !filepath.IsAbs(args[1]) {
+		return nil, nil, 2
+	}
 	config, err := runconfig.Read(args[1])
 	if err != nil {
-		return 3
+		return nil, nil, 3
 	}
 	reply := []string{args[0], args[2]}
 	if args[0] == "setting" {
 		value, err := config.Setting(args[2])
 		if err != nil {
-			return 3
+			return nil, nil, 3
 		}
-		return writeToolFields(out, append(reply, value))
+		return append(reply, value), nil, 0
 	}
 	n, err := strconv.Atoi(args[2])
 	if err != nil || n < 1 || strconv.Itoa(n) != args[2] {
-		return 2
+		return nil, nil, 2
 	}
 	limits, err := config.Limits(n)
 	if err != nil {
-		return 3
+		return nil, nil, 3
 	}
 	for _, l := range limits {
 		reply = append(reply, l.Key, l.Input, l.Value)
 	}
-	return writeToolFields(out, reply)
+	return reply, limits, 0
+}
+
+// After the producer exits, re-read only the requested selection. A pair
+// of internally consistent limit values can still disagree with the file.
+// Keep paths selected from the file and signing selectors off argv.
+func checkRunConfig(args []string, in io.Reader, out, stderr io.Writer) int {
+	got, ok := toolFields(in)
+	if !ok {
+		return 3
+	}
+	want, limits, code := configSelection(args)
+	if code != 0 {
+		return code
+	}
+	if !slices.Equal(got, want) {
+		return 3
+	}
+	warnSandboxLimits(limits, stderr)
+	return writeToolFields(out, []string{"run-config-check/1", args[0], args[2]})
 }
 
 // Lookups take the store path. Edits take only a private directory with

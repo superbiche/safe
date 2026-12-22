@@ -167,10 +167,14 @@ Older shells use `run-config init` and check files in Bash. The standalone
 runner still creates and checks its own stores.
 
 `safe-core run-config` also reads individual runner and follow settings.
-It validates all five sandbox limits in one
-read using the host CPU count supplied by the shell. Bash checks the
-selected paths, signing and warning settings against the file, checks
-the limit calculations and supplies the standalone implementation.
+For these shell requests, `run-config-check` reads the file again after
+the producer exits and compares the complete selection received over a
+pipe. The shell supplies the same CPU count to both reads of the five
+sandbox limits. Go checks the inputs and calculated values against the
+file before printing fallback warnings. Bash checks the receipt and field
+order. Older shells still understand the original replies. Standalone
+shells retain their jq readers and limit checks. Native sandbox launches
+continue to use a single Go snapshot and share the warning formatter.
 The project lane switch retains the shared jq expression checked by the
 contract suite. Older runners and the sudo path use `run-config edit`
 to change runner paths in a private copy. On that path Bash checks the

@@ -82,7 +82,19 @@ for mode in built standalone; do
   invoke 103 --runner-name uvx bad-
   grep -q 'invalid package name' "$work/err"
   (
-    sanitize_memory_limit() { printf 512m; return 1; }
+    if [[ $mode == standalone ]]; then
+      sanitize_memory_limit() { printf 512m; return 1; }
+    else
+      # A complete-looking result with a failing checker must stop here.
+      cat >"$work/partial" <<'STUB'
+#!/usr/bin/env bash
+"$REAL_CORE" "$@" || exit $?
+if [[ $1 == run-config-check && $2 == limits ]]; then exit 3; fi
+STUB
+      chmod +x "$work/partial"
+      export REAL_CORE=$CORE_EXE
+      CORE_EXE=$work/partial
+    fi
     invoke 100 install test@1.2.3
     [[ ! -e "$work/image" && ! -s "$work/out" ]] || fail 'partial limit'
   )

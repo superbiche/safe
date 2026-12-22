@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Go now rechecks settings and sandbox limits requested by the runner shell. A stale limit reply stops the operation even when the reported input and calculated value agree with each other. Update `safe-run` and `safe-core` together with `install.sh`.
+
 - Go now checks the recorded runner directories before initialization and verifies all seven files again after the writer exits. A changed path or lost confirmation stops startup without retrying. Update `safe-run` and `safe-core` together with `install.sh`.
 
 - Go now prints the runner version and help, including help for a missing package. `safe-core run --version` reports the same runner version as `safe run status`. An unconfirmed response exits 100 without repeating output. Update `safe-run` and `safe-core` together with `install.sh`.
