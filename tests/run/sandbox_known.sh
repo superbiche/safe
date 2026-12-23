@@ -12,12 +12,12 @@ work=$SAFE_TEST_ROOT/tmp
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 
 exercise() (
-  local mode=$1 layout pid file v rc i
+  local mode=standalone layout pid file v i
   local -a pids=()
   layout=$(safe_test_layout "$ROOT" "$work/$mode" --roots-under "$work/$mode-roots")
   set -- --no-init --version
   source "$layout/safe-run" >/dev/null
-  if [[ $mode == standalone ]]; then CORE_EXE="$layout/no-core"; fi
+  CORE_EXE="$layout/no-core"
   date() { if [[ $1 == -I ]]; then echo 2026-03-01; else command date "$@"; fi; }
   file=$SANDBOX_KNOWN_FILE
   if in_sandbox_known pkg; then fail 'absent store was a hit'; fi
@@ -44,7 +44,6 @@ exercise() (
   jq -e '.extra == 4 and .packages.Other == {count:5} and
     .packages["end"] == {last_version:"--a b\n",last_used:"2026-03-01",times_used:1} and
     .packages["@org/item"] == {last_version:"1.2.3",last_used:"2026-03-01",times_used:2}' "$file" >/dev/null
-  jq -Sc . "$file" >"$work/$mode.json"
   cp "$file" "$work/saved"
   refuse mark_sandbox_known missing 2 refresh
   # A failed refresh must not announce or launch a container.
@@ -58,8 +57,7 @@ exercise() (
     rm "$file.lock"
   )
   for i in {1..10}; do
-    (if (( i % 2 )); then CORE_EXE="$layout/no-core"; fi
-      mark_sandbox_known end v refresh && mark_sandbox_known "pkg$i" "$i") &
+    (mark_sandbox_known end v refresh && mark_sandbox_known "pkg$i" "$i") &
     pids+=("$!")
   done
   for pid in "${pids[@]}"; do wait "$pid" || fail 'concurrent update'; done
@@ -85,47 +83,6 @@ exercise() (
   in_sandbox_known pkg
   mark_sandbox_known pkg v refresh
   [[ ! -L $file ]] && jq -e '.packages.pkg=={}' "$work/$mode.real" >/dev/null
-  echo "ok - $mode sandbox use, mixed writers, invalid stores and read-only misses"
-  if [[ $mode == standalone ]]; then exit 0; fi
-  printf '{"packages":{"pkg":{},"pkg":{}}}\n' >"$file"
-  cp "$file" "$work/saved"
-  refuse in_sandbox_known pkg
-  refuse mark_sandbox_known pkg v
-  export REAL_CORE=$CORE_EXE FAULT
-  CORE_EXE="$work/skew"
-  cat >"$CORE_EXE" <<'STUB'
-#!/usr/bin/env bash
-if [[ $4 == lookup ]]; then
-  cat >/dev/null
-  case $FAULT in
-    silent) exit 0 ;;
-    extra) printf '%s\0' lookup pkg true extra end ;;
-    wrong) printf '%s\0' lookup other true end ;;
-    late) printf '%s\0' lookup pkg true end; exit 3 ;;
-  esac
-else
-  "$REAL_CORE" "$@" >"$3/frame" || exit 3
-  case $FAULT in
-    silent) exit 0 ;;
-    extra) printf '%s\0' extra ;;
-    wrong) printf '%s\0' remember other prepared end; exit 0 ;;
-    edit) echo '{"packages":{"unrelated":{}}}' >"$3/candidate" ;;
-  esac
-  cat "$3/frame"
-  if [[ $FAULT == late ]]; then exit 3; fi
-fi
-STUB
-  chmod +x "$CORE_EXE"
-  echo '{"packages":{}}' >"$file"
-  cp "$file" "$work/saved"
-  for FAULT in silent extra wrong late; do
-    refuse in_sandbox_known pkg
-    refuse mark_sandbox_known pkg 1
-  done
-  FAULT=edit
-  refuse mark_sandbox_known pkg 1
-  echo 'ok - broken lookup and edit replies cannot publish a sandbox entry'
+  echo "ok - standalone sandbox use, concurrent writers, invalid stores and read-only misses"
 )
-exercise built
-exercise standalone
-cmp "$work/built.json" "$work/standalone.json"
+exercise
