@@ -14,6 +14,34 @@ import (
 	"github.com/superbiche/safe/internal/runstore"
 )
 
+func TestRetiredWriterProtocols(t *testing.T) {
+	previous := loadRoots
+	loadRoots = func() (roots.Roots, error) {
+		t.Fatal("looked up roots for a retired writer")
+		return roots.Roots{}, os.ErrInvalid
+	}
+	t.Cleanup(func() { loadRoots = previous })
+	reject := func(args ...string) {
+		t.Helper()
+		in := strings.NewReader("caller")
+		var out, diag strings.Builder
+		if rc := run(args, in, &out, &diag); rc != 2 || in.Len() != 6 || out.Len() != 0 || diag.Len() != 0 {
+			t.Fatalf("%q: rc=%d, remaining=%d, stdout=%q, stderr=%q", args, rc, in.Len(), out.String(), diag.String())
+		}
+	}
+	for _, verb := range []string{"link", "link-force", "unlink"} {
+		reject("run-link", verb)
+		reject("run-link", verb, "--checked")
+	}
+	for _, label := range []string{"interactive", "non-tty"} {
+		reject("run-change", "block", "add", label, "90", "pkg")
+		reject("run-change", "host-allow", "remove", label, "90", "pkg")
+		reject("run-change", "scripts-allow", "remove", label, "90", "pkg")
+		reject("run-change", "one-shot-project", "add", label, "90")
+		reject("run-change", "private-registry", "remove", label, "90", "init", "id")
+	}
+}
+
 func TestNativeGrantBoundary(t *testing.T) {
 	home := t.TempDir()
 	useRoots(t, home)
@@ -23,13 +51,13 @@ func TestNativeGrantBoundary(t *testing.T) {
 		if args[1] == "rm" {
 			args[1] = "remove"
 		}
-		argv := append([]string{"run-change", args[0], args[1], "interactive", "90"}, args[2:]...)
+		argv := append([]string{"run-change", args[0], args[1], "checked-interactive", "90"}, args[2:]...)
 		in := strings.NewReader("operator input")
-		if rc := run(argv, in, &reply, &diag); rc != 0 || reply.String() != "run-change/1\x00"+args[0]+"\x00"+args[1]+"\x00102\x00end\x00" || !strings.Contains(diag.String(), "operator terminal") || in.Len() != 14 {
+		if rc := run(argv, in, &reply, &diag); rc != 0 || reply.String() != "run-change/2\x00"+args[0]+"\x00"+args[1]+"\x00102\x00end\x00" || !strings.Contains(diag.String(), "operator terminal") || in.Len() != 14 {
 			t.Fatal(args, rc, reply.String(), diag.String())
 		}
 	}
-	for _, words := range []string{"", "host-allow add interactive 90", "host-allow update interactive 90", "host-allow remove interactive 90", "host-allow remove non-tty 90 a b", "scripts-allow add interactive 1 pkg", "scripts-allow remove interactive 90", "one-shot-project list interactive 90", "one-shot-project add bad 90", "scripts-allow remove interactive 90 a b"} {
+	for _, words := range []string{"", "host-allow add checked-interactive 90", "host-allow update checked-interactive 90", "host-allow remove checked-interactive 90", "host-allow remove checked-non-tty 90 a b", "scripts-allow add checked-interactive 1 pkg", "scripts-allow remove checked-interactive 90", "one-shot-project list checked-interactive 90", "one-shot-project add bad 90", "scripts-allow remove checked-interactive 90 a b"} {
 		if rc := runChange(strings.Fields(words), nil, io.Discard, io.Discard); rc != 2 {
 			t.Fatal(words, rc)
 		}

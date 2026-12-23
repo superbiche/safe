@@ -34,7 +34,7 @@ still use Bash in 1.80.0.
 
 - Go selects local files or explicit URLs for both block import commands. It buffers a successful system curl transfer before taking the writer lock. The installed shell passes the original operand and checks the existing change receipt.
 
-- After a confirmed local trust edit the installed runner asks `safe-core run-refresh` to check automatic publication for that family. The direct CLI calls the same Go code after unlocking. The `run-refresh/1` receipt confirms that Go handled the request, including an opt-out, skip or warning. Missing confirmation leaves the local change intact and never triggers a retry. Older shells still control refresh after `run-change`.
+- After a confirmed local trust edit the installed runner asks `safe-core run-refresh` to check automatic publication for that family. The direct CLI calls the same Go code after unlocking. The `run-refresh/1` receipt confirms that Go handled the request, including an opt-out, skip or warning. Missing confirmation leaves the local change intact and never triggers a retry.
 
 - For package requests, `safe-core run-notice` reports a disabled proxy before parsing the spec and a skipped host pin after route selection. Only the pin notice takes context and operands on a private pipe and writes an audit entry. Bash checks the `run-notice/1` receipt before continuing and never retries a lost reply. The standalone shell retains both notices.
 
@@ -47,7 +47,7 @@ still use Bash in 1.80.0.
 
 - `safe-core run install` owns sandbox installs, including the project mount check, image selection, limits, Podman environment, audit and child exit status. The installed runner uses the same launcher and reads its completion receipt separately from container output.
 
-- `safe-core run link [--force]` and `unlink` handle writable runner directories. Go locks the configuration, stages runner and alias changes, rolls back failed links and commits each restore independently. After the writer exits, `run-link-check` verifies the exact operation and completion. Only a fresh read-only preflight confirming a system directory can hand off to Bash for sudo. Older shells retain the original `run-link` protocol. A new shell with an older core stops before any move.
+- `safe-core run link [--force]` and `unlink` handle writable runner directories. Go locks the configuration, stages runner and alias changes, rolls back failed links and commits each restore independently. After the writer exits, `run-link-check` verifies the exact operation and completion. Only a fresh read-only preflight confirming a system directory can hand off to Bash for sudo. The writer requires `--checked-aliases` and returns `run-link/2`. Bare requests and the intermediate `--checked` selector stop before any move.
 
 - `safe-core run private-registry` lists effective trust, edits local policy and forgets individual followed origins. The shell checks the operator terminal and the Go writer checks again. It waits for the edit receipt before requesting automatic signing.
 - `safe-core run private-registry export` builds the local v2 document. Explicit signing and automatic republication use the same Go signer and directory lock as host exports. Go checks the origin and the automatic export setting.
@@ -269,9 +269,9 @@ status and reads lists directly. Native review publishes the digest and
 revocation removes entries from it. The intermediate `since`, `audit`,
 `status`, `list`, `review` and `drop` requests were retired before release.
 
-For all five edit families, `run-change` accepts a `checked-` prefix on
-the audit label and returns a `run-change/2` receipt. Earlier shells keep
-the unprefixed labels and `run-change/1`. The label grants no authority.
+For all five edit families, `run-change` requires `checked-interactive`
+or `checked-non-tty` and returns a `run-change/2` receipt. The label grants
+no authority. Unprefixed labels stop before the writer reads the roots.
 The shell appends the writer exit status to the pipe. A separate
 `run-change-check` process checks the complete frame, family, verb and
 allowed status without reading stores or caller input. Only project edits

@@ -23,7 +23,7 @@ func TestNativeLink(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, args := range [][]string{{"run", "link", "--bad"}, {"run-link", "link", "extra"}, {"run-link", "bad"}} {
+	for _, args := range [][]string{{"run", "link", "--bad"}, {"run-link", "link", "extra"}, {"run-link", "bad", "--checked-aliases"}} {
 		if rc := run(args, nil, io.Discard, io.Discard); rc != 2 {
 			t.Fatal(args, rc)
 		}
@@ -34,10 +34,10 @@ func TestNativeLink(t *testing.T) {
 		frame string
 	}{
 		{"run --no-init link", 1, ""},
-		{"run-link link", 0, "run-link/1\x00link\x001\x00end\x00"},
+		{"run-link link --checked-aliases", 0, "run-link/2\x00link\x001\x00end\x00"},
 		{"run link --force --force", 0, ""},
-		{"run-link unlink", 0, "run-link/1\x00unlink\x000\x00end\x00"},
-		{"run-link link-force", 0, "run-link/1\x00link-force\x000\x00end\x00"},
+		{"run-link unlink --checked-aliases", 0, "run-link/2\x00unlink\x000\x00end\x00"},
+		{"run-link link-force --checked-aliases", 0, "run-link/2\x00link-force\x000\x00end\x00"},
 		{"run --no-init unlink ignored", 0, ""},
 	} {
 		var body, diag bytes.Buffer
@@ -227,11 +227,9 @@ func TestLinkHandoff(t *testing.T) {
 		}
 		defer os.Chmod(dir, 0700)
 		if syscall.Access(dir, 2) != nil {
-			for _, selector := range []string{"--checked", "--checked-aliases"} {
-				out.Reset()
-				if rc := runLink([]string{verb, selector}, &out, io.Discard); rc != 0 || out.String() != "run-link/2\x00"+verb+"\x0077\x00end\x00" {
-					t.Fatal(verb, selector, rc, out.String())
-				}
+			out.Reset()
+			if rc := runLink([]string{verb, "--checked-aliases"}, &out, io.Discard); rc != 0 || out.String() != "run-link/2\x00"+verb+"\x0077\x00end\x00" {
+				t.Fatal(verb, rc, out.String())
 			}
 			check(verb, true)
 			if verb == "link-force" {

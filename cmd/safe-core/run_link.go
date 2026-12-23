@@ -92,14 +92,7 @@ func runLinkAliases(args []string, out, stderr io.Writer) int {
 // run-link never initializes stores. The shell has already done startup.
 // A system-directory handoff is valid only before the first move.
 func runLink(args []string, out, stderr io.Writer) int {
-	// An older core rejects the extra argument before moving a runner.
-	header := "run-link/1"
-	if len(args) == 2 && (args[1] == "--checked" || args[1] == "--checked-aliases") {
-		header = "run-link/2"
-	} else if len(args) != 1 {
-		return 2
-	}
-	if !linkVerb(args[0]) {
+	if len(args) != 2 || !linkVerb(args[0]) || args[1] != "--checked-aliases" {
 		return 2
 	}
 	r, err := loadRoots()
@@ -108,7 +101,7 @@ func runLink(args []string, out, stderr io.Writer) int {
 		return 100
 	}
 	rc := nativeLinks(r, args[0], true, stderr)
-	return writeToolFields(out, []string{header, args[0], strconv.Itoa(rc)})
+	return writeToolFields(out, []string{"run-link/2", args[0], strconv.Itoa(rc)})
 }
 
 // Only a confirmed preflight can delegate to the shell. Never replay a
