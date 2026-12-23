@@ -171,12 +171,13 @@ command `run-config init` was retired before release.
 `safe-core run-config` also reads individual runner and follow settings.
 For these shell requests, `run-config-check` reads the file again after
 the producer exits and compares the complete selection received over a
-pipe. The shell supplies the same CPU count to both reads of the five
-sandbox limits. Go checks the inputs and calculated values against the
-file before printing fallback warnings. Bash checks the receipt and field
-order. Older shells still understand the original replies. Standalone
-shells retain their jq readers and limit checks. Native sandbox launches
-continue to use a single Go snapshot and share the warning formatter.
+pipe. Bash checks the receipt before using the setting.
+
+Installed sandbox launches validate all five limits and emit fallback
+warnings from a single Go snapshot. Standalone launches retain their jq
+reader and Bash checks. The development requests `run-config limits`
+and `run-config-check limits` were retired before release.
+
 The project lane switch retains the shared jq expression checked by the
 contract suite. Older runners and the sudo path use `run-config edit`
 to change runner paths in a private copy. On the sudo path a fresh

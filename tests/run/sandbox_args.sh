@@ -11,9 +11,6 @@ safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/core"
 layout=$(safe_test_default_layout "$ROOT")
 set -- --no-init --version
 source "$layout/safe-run" >/dev/null
-# Exercise the Bash launcher with both limit readers. The public installed
-# launcher and its completion receipt are covered by sandbox_install.sh.
-cmd_install() { shell_install "$@"; }
 # Mirror the executable entry locale when sourcing the runner.
 export LC_ALL=C
 work="$SAFE_TEST_ROOT/tmp"
@@ -61,9 +58,9 @@ expect() {
 base=(--cap-drop=ALL --security-opt=no-new-privileges --read-only
       --tmpfs /tmp:rw,size=512m --tmpfs /root:rw,size=256m
       --pids-limit=64 --memory=512m --cpus=0.5 --ulimit nofile=128:128 --timeout=60)
-for mode in built standalone; do
-  CORE_EXE="$layout/safe-core"
-  if [[ $mode == standalone ]]; then CORE_EXE="$layout/no-core"; fi
+# Exercise the real standalone entry. sandbox_install.sh checks the Go launcher.
+(
+  CORE_EXE="$layout/no-core"
   invoke 0 install -w First@1.2.3 -s --proxy -n --strict @Org/Second@2.0.0
   expect run --rm --network=none "${base[@]}" --http-proxy=false -v "$PWD:/work:Z,ro" -w /work \
     -e HOME=/root "$NODE_IMAGE_ALT" sh -c 'npm install --ignore-scripts first@1.2.3 @org/second@2.0.0 '
@@ -78,6 +75,15 @@ for mode in built standalone; do
     invoke 1 install a@1.0.0 "$word"
     [[ ! -e "$work/image" && ! -s "$work/out" ]] || fail refusal
   done
+  sanitize_memory_limit() { printf 512m; return 1; }
+  invoke 100 install test@1.2.3
+  [[ ! -e "$work/image" && ! -s "$work/out" ]] || fail 'partial limit'
+)
+echo 'ok - standalone install switches, sandbox arguments and incomplete limit refusal'
+
+for mode in built standalone; do
+  CORE_EXE="$layout/safe-core"
+  if [[ $mode == standalone ]]; then CORE_EXE="$layout/no-core"; fi
   invoke 0 --runner-name bunx '@Org/Pkg@v@x'
   expect @org/pkg v@x 1
   invoke 0 --runner-name bunx $'@Org/Pkg \t@v@\xff\n'
@@ -98,24 +104,7 @@ for mode in built standalone; do
   expect Py_Pkg $'1.2.3\xff\n' 1
   invoke 103 --runner-name uvx bad-
   grep -q 'invalid package name' "$work/err"
-  (
-    if [[ $mode == standalone ]]; then
-      sanitize_memory_limit() { printf 512m; return 1; }
-    else
-      # A complete-looking result with a failing checker must stop here.
-      cat >"$work/partial" <<'STUB'
-#!/usr/bin/env bash
-"$REAL_CORE" "$@" || exit $?
-if [[ $1 == run-config-check && $2 == limits ]]; then exit 3; fi
-STUB
-      chmod +x "$work/partial"
-      export REAL_CORE=$CORE_EXE
-      CORE_EXE=$work/partial
-    fi
-    invoke 100 install test@1.2.3
-    [[ ! -e "$work/image" && ! -s "$work/out" ]] || fail 'partial limit'
-  )
-  echo "ok - $mode install switches, sandbox arguments and package identity"
+  echo "ok - $mode package identity"
 done
 
 # Intercept only the active package spec. Other phases use the real core.

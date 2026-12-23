@@ -136,11 +136,15 @@ and leaves the completed grant intact. The standalone checkout uses
 jq's JSON parsing conventions. Both paths preserve the existing warning
 for secret-like files even with a boolean `warn_env_files: false`.
 
-When the installed shell requests a runner path, signing selector,
-automatic export switch, warning setting or sandbox limits, a second Go
-process checks the answer against a fresh read of the configuration.
-Changing the selected setting or any of the five limit inputs between
-reads stops that operation. Unrelated edits do not invalidate the answer.
+For sandbox installs and package runs, the Go launcher reads all five
+resource limits from one configuration snapshot. It validates the values
+and warns about fallbacks before looking up the image. Standalone
+checkouts validate the limits in Bash.
+
+When the shell requests a runner path, signing selector, automatic export
+switch or warning setting, a second Go process checks the answer against
+a fresh read of the configuration. A change to the requested setting
+stops that operation. Unrelated edits do not invalidate the answer.
 Update the shell and core together with `install.sh`. A missing confirmation
 never triggers a retry or a switch to the standalone reader.
 

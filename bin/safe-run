@@ -737,32 +737,24 @@ JSON
 # Recheck the selection in a fresh process after the producer exits.
 # Only the request goes on argv. Keep the selected values on the pipe
 # and withhold them from the caller until both processes succeed.
-checked_run_config() {
-  local -n selected_fields=$1
-  local kind=$2 selector=$3 count=$4
-  local -a fields=() receipt=()
-  read_run_config fields "$kind" "$CONFIG_FILE" "$selector" &&
-    [[ ${#fields[@]} == "$count" && ${fields[1]} == "$selector" ]] || return 1
-  mapfile -d '' -t receipt < <(
-    local rc=0
-    set -o pipefail
-    printf '%s\0' "${fields[@]:0:count-1}" |
-      "$CORE_EXE" run-config-check "$kind" "$CONFIG_FILE" "$selector" || rc=$?
-    printf 'rc=%s\0' "$rc"
-  )
-  [[ ${#receipt[@]} == 5 && ${receipt[0]} == run-config-check/1 &&
-     ${receipt[1]} == "$kind" && ${receipt[2]} == "$selector" &&
-     ${receipt[3]} == end && ${receipt[4]} == rc=0 ]] || return 1
-  selected_fields=("${fields[@]}")
-}
-
 read_run_setting() {
   local -n setting_out=$1
   local key=$2 expected=''
-  local -a reply=()
   if [[ -x "$CORE_EXE" ]]; then
-    checked_run_config reply setting "$key" 5 || return 1
-    setting_out=${reply[2]}
+    local -a fields=() receipt=()
+    read_run_config fields setting "$CONFIG_FILE" "$key" &&
+      [[ ${#fields[@]} == 5 && ${fields[1]} == "$key" ]] || return 1
+    mapfile -d '' -t receipt < <(
+      local rc=0
+      set -o pipefail
+      printf '%s\0' "${fields[@]:0:4}" |
+        "$CORE_EXE" run-config-check setting "$CONFIG_FILE" "$key" || rc=$?
+      printf 'rc=%s\0' "$rc"
+    )
+    [[ ${#receipt[@]} == 5 && ${receipt[0]} == run-config-check/1 &&
+       ${receipt[1]} == setting && ${receipt[2]} == "$key" &&
+       ${receipt[3]} == end && ${receipt[4]} == rc=0 ]] || return 1
+    setting_out=${fields[2]}
     return 0
   fi
   if [[ ! -e "$CONFIG_FILE" && ! -L "$CONFIG_FILE" ]]; then
@@ -796,23 +788,12 @@ auto_export_enabled() {
   [[ "$enabled" == true ]]
 }
 
-# Capture the CPU count once for both Go reads or the standalone checks.
+# Standalone launches only. Installed launchers read the limits in Go.
 read_sandbox_limits() {
   local -n limits_out=$1
-  local max_cpus i pos raw checked
-  local -a reply=() keys=(pids_limit memory cpus ulimit_nofile timeout_seconds)
+  local max_cpus i raw checked
+  local -a keys=(pids_limit memory cpus ulimit_nofile timeout_seconds)
   max_cpus=$(cpu_count) || run_config_unusable
-  if [[ -x "$CORE_EXE" ]]; then
-    # Each limit is a triple of key, original input and selected value.
-    checked_run_config reply limits "$max_cpus" 19 || run_config_unusable
-    limits_out=()
-    for i in "${!keys[@]}"; do
-      pos=$((2 + 3*i))
-      [[ ${reply[pos]} == "${keys[i]}" && -n ${reply[pos+1]} && -n ${reply[pos+2]} ]] || run_config_unusable
-      limits_out+=("${reply[pos+2]}")
-    done
-    return 0
-  fi
   local -a defaults=("$SANDBOX_PIDS_LIMIT_DEFAULT" "$SANDBOX_MEMORY_DEFAULT" "$SANDBOX_CPUS_DEFAULT"
     "$SANDBOX_NOFILE_DEFAULT" "$SANDBOX_TIMEOUT_DEFAULT")
   limits_out=()

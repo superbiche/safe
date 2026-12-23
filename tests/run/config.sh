@@ -21,8 +21,10 @@ exercise() (
   cpu_count() { printf 4; }
   read_run_setting value warn-env
   [[ $value == true && ! -e $CONFIG_FILE && ! -e $AUDIT_LOG ]] || fail "$mode seeded on read"
-  read_sandbox_limits selected
-  [[ ${selected[*]} == '256 2g 2 1024:1024 300' && ! -e $CONFIG_FILE ]] || fail "$mode defaults"
+  if [[ $mode == standalone ]]; then
+    read_sandbox_limits selected
+    [[ ${selected[*]} == '256 2g 2 1024:1024 300' && ! -e $CONFIG_FILE ]] || fail "$mode defaults"
+  fi
 
   for _ in {1..8}; do ensure_dirs & pids+=("$!"); done
   for pid in "${pids[@]}"; do wait "$pid" || fail "$mode concurrent seed"; done
@@ -59,21 +61,23 @@ JSON
       warn-env) [[ $value == true ]] ;;
     esac || fail "$mode $key"
   done
-  read_sandbox_limits selected
-  [[ ${selected[*]} == '018 16g 0.5 064:066 030' ]] || fail "$mode decimal limits"
-  printf '%s\n' '{"sandbox":{"pids_limit":"18446744073709551632","memory":"255m","cpus":"4.1","ulimit_nofile":"65:64","timeout_seconds":3601}}' >"$CONFIG_FILE"
-  cpu_count() { printf 1; }
-  read_sandbox_limits selected 2>"$work/$mode.warn"
-  [[ ${selected[*]} == '256 2g 1 1024:1024 300' && $(wc -l <"$work/$mode.warn") == 5 ]] || fail "$mode fallback"
+  if [[ $mode == standalone ]]; then
+    read_sandbox_limits selected
+    [[ ${selected[*]} == '018 16g 0.5 064:066 030' ]] || fail "$mode decimal limits"
+    printf '%s\n' '{"sandbox":{"pids_limit":"18446744073709551632","memory":"255m","cpus":"4.1","ulimit_nofile":"65:64","timeout_seconds":3601}}' >"$CONFIG_FILE"
+    cpu_count() { printf 1; }
+    read_sandbox_limits selected 2>"$work/$mode.warn"
+    [[ ${selected[*]} == '256 2g 1 1024:1024 300' && $(wc -l <"$work/$mode.warn") == 5 ]] || fail "$mode fallback"
+  fi
   rm "$BLOCKED_FILE"
   ln -s "$work/absent" "$BLOCKED_FILE"
   if (ensure_dirs) 2>/dev/null; then fail "$mode dangling link"; fi
   [[ ! -e "$work/absent" ]] || fail "$mode created link target"
-  echo "ok - $mode concurrent startup, existing stores, selectors and resource limits"
+  echo "ok - $mode concurrent startup, existing stores, and selectors"
 )
 exercise built
 exercise standalone
-cmp "$work/built.warn" "$work/standalone.warn"
+echo "ok - standalone sandbox defaults, decimal limits and fallback"
 
 layout=$(safe_test_layout "$ROOT" "$work/fault" --roots-under "$work/fault-roots")
 set -- --no-init --version
@@ -85,6 +89,16 @@ rc=0
 [[ $rc == 2 && $line == caller && ! -s $work/out && ! -s $work/err &&
    ! -e $CONFIG_DIR && ! -e $DATA_DIR ]] || fail 'retired init seeded stores or consumed input'
 echo 'ok - retired init stops even with the recorded directories'
+printf '%s\0' limits 2 pids_limit 256 256 memory 2g 2g cpus 2 2 ulimit_nofile 1024:1024 1024:1024 timeout_seconds 300 300 end >"$work/frame"
+for cmd in run-config run-config-check; do
+  rc=0
+  {
+    "$CORE_EXE" "$cmd" limits "$CONFIG_FILE" 2 >"$work/out" 2>"$work/err" || rc=$?
+    cmp "$work/frame" - || fail "$cmd limits consumed input"
+  } <"$work/frame"
+  [[ $rc == 2 && ! -s $work/out && ! -s $work/err && ! -e $CONFIG_DIR ]] || fail "$cmd limits"
+done
+echo 'ok - retired limit requests stop before reading the frame or creating stores'
 safe_test_set_roots "$layout" "config=$work/moved"
 if (ensure_dirs) 2>/dev/null; then fail 'accepted changed record before startup'; fi
 [[ ! -e $CONFIG_DIR && ! -e $DATA_DIR && ! -e $work/moved/run ]] || fail 'wrote after record change'
@@ -96,7 +110,7 @@ cat >"$CORE_EXE" <<'PY'
 import os,subprocess,sys
 fault=os.environ['FAULT']
 step=sys.argv[2]
-if step in ('setting','limits'):
+if step=='setting':
     with open(os.environ['CALLS'],'a') as log:
         print(sys.argv[1],file=log)
     checking=sys.argv[1]=='run-config-check'
@@ -121,8 +135,6 @@ if step=='start':
         record=os.path.join(os.path.dirname(os.environ['REAL_CORE']),'safe-roots')
         os.rename(record,record+'.saved')
 fields=data.split(b'\0')
-if fault=='pair':
-    fields[6:8]=[b'8g',b'8g']
 if fault=='selector': fields[2]=b'private-marker'
 if fault=='kind': fields[1]=b'wrong'
 if fault=='config': fields[2]=b'wrong'
@@ -165,15 +177,5 @@ for FAULT in {,check-}{silent,short,extra,late,header,changed,kind,selector}; do
   expected=run-config
   if [[ $FAULT == check-* || $FAULT == selector || $FAULT == changed ]]; then expected+=$'\nrun-config-check'; fi
   [[ $(<"$CALLS") == "$expected" ]] || fail "$FAULT setting order"
-  : >"$CALLS"
-  rc=0
-  (read_sandbox_limits output) 2>/dev/null || rc=$?
-  [[ $rc == 100 && $(<"$CALLS") == "$expected" ]] || fail "$FAULT limits"
 done
-FAULT=pair
-: >"$CALLS"
-rc=0
-(read_sandbox_limits output) 2>"$work/err" || rc=$?
-[[ $rc == 100 && $(<"$CALLS") == $'run-config\nrun-config-check' ]] || fail 'consistent replacement pair'
-if grep -q '8g' "$work/err"; then fail 'rejected value in diagnostics'; fi
 echo 'ok - broken replies never supply settings or authorize startup'
