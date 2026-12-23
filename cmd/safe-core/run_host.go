@@ -1,8 +1,9 @@
 package main
 
 import (
-	"github.com/superbiche/safe/internal/runstore"
 	"io"
+
+	"github.com/superbiche/safe/internal/runstore"
 )
 
 // Import and follow keep their transport. Read the raw body before Bash

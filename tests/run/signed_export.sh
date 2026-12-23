@@ -35,6 +35,8 @@ exercise() (
     grep -q 'interactive operator terminal' "$work/diag"
     echo 'ok - native signing refuses before creating output and preserves caller stdin'
   fi
+  # The Go pair publisher is exercised by TestPublishSigned.
+  [[ $variant == standalone ]] || return 0
   cd "$layout"
   stage=stage
   dir='link/../output dir'
@@ -47,7 +49,6 @@ exercise() (
   prepare_signed_host "$doc" end "$stamp" "$stage"
   jq -e --arg stamp "$stamp" '.schema=="safe-host-allow-export/2" and .host=="end" and .exported_at==$stamp
     and (.packages|keys_unsorted)==["z","a"] and (.packages.z.sha|length)==160000' "$stage/export.json" >/dev/null
-  cp "$stage/export.json" "$work/$variant.json"
   publish() { publish_signed_pair "$stage" "$dir" "$kind" end retry; }
   refuse() {
     rc=0
@@ -96,73 +97,19 @@ exercise() (
     [[ ! -e $dest.asc && -z $(find "$dir" -name '.safe-publish.*' -print -quit) ]]
   done
   echo "ok - $variant exact bytes, file order, relative destination, modes and failed publication"
-  if [[ $variant == standalone ]]; then
-    # A failed second rename must not announce success or undo a grant.
-    printf 'new signature' >"$stage/export.json.asc"
-    printf 'previous' >"$dest"
-    mv() {
-      if [[ ${!#} == "$dest" ]]; then return 1; fi
-      command mv "$@"
-    }
-    refuse 1
-    [[ $(<"$dest.asc") == 'new signature' && $(<"$dest") == previous ]]
-    grep -q 'mismatched pair' err
-    return 0
-  fi
-
-  export REAL_CORE=$CORE_EXE FAULT
-  CORE_EXE="$layout/skew"
-  cat >"$CORE_EXE" <<'STUB'
-#!/usr/bin/env bash
-set -eu
-[[ $1 == run-signed-export ]] || exit 2
-if [[ $FAULT == silent ]]; then cat >/dev/null; exit 0; fi
-if [[ $FAULT == late ]]; then "$REAL_CORE" "$@"; exit 3; fi
-if [[ $2 == prepare ]]; then
-  mapfile -d '' -t frame < <("$REAL_CORE" "$@")
-  case $FAULT in
-    body) frame[1]=$(jq '.host="other"' <<<"${frame[1]}") ;;
-    order) frame[1]=$(jq '.packages |= (to_entries|reverse|from_entries)' <<<"${frame[1]}") ;;
-  esac
-else
-  cat >/dev/null
-  frame=(published "$3" "$4" end)
-  if [[ $FAULT == kind ]]; then frame[1]=private-registries; fi
-  if [[ $FAULT == host ]]; then frame[2]=other; fi
-fi
-case $FAULT in
-  header) frame[0]=other ;;
-  short) frame=(only) ;;
-  extra) frame+=(extra) ;;
-esac
-printf '%s\0' "${frame[@]}"
-STUB
-  chmod +x "$CORE_EXE"
-  for FAULT in silent header short extra late body order; do
-    rc=0
-    (prepare_signed_host "$doc" end "$stamp" "$stage") >out 2>err || rc=$?
-    [[ $rc == 100 && ! -s out ]] || fail "prepare $FAULT rc=$rc"
-  done
-  kind=host-allow
-  dest="$dir/$kind.end.json"
-  echo previous >"$dest"
-  echo previous >"$dest.asc"
-  cp "$work/built.json" "$stage/export.json"
-  echo signature >"$stage/export.json.asc"
-  for FAULT in silent header short extra kind host noop; do
-    if [[ $FAULT == noop ]]; then refuse 1; else refuse 100; fi
-    [[ $(<"$dest") == previous && $(<"$dest.asc") == previous ]]
-  done
-  FAULT=late
-  refuse 100
-  grep -q "publication unconfirmed" err
-  cmp "$stage/export.json" "$dest"
-  cmp "$stage/export.json.asc" "$dest.asc"
-  echo 'ok - broken replies never report success, including after both renames'
+  # A failed second rename must not announce success or undo a grant.
+  printf 'new signature' >"$stage/export.json.asc"
+  printf 'previous' >"$dest"
+  mv() {
+    if [[ ${!#} == "$dest" ]]; then return 1; fi
+    command mv "$@"
+  }
+  refuse 1
+  [[ $(<"$dest.asc") == 'new signature' && $(<"$dest") == previous ]]
+  grep -q 'mismatched pair' err
 )
 exercise built
 exercise standalone
-cmp "$work/built.json" "$work/standalone.json"
 
 # A lost receipt may follow publication. Neither another attempt nor a
 # second private-registry pass is safe, even if the child exited zero.

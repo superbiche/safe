@@ -108,8 +108,7 @@ EVENTS
   stale_import=1 refuse edit_host_store import '@org/item' 1.2.5 sha npm "" 2024-01-02 "$prior"
   prior=$(jq '.packages["@org/item"]' "$file")
   for i in {1..8}; do
-    (if (( i % 2 )); then CORE_EXE="$layout/no-core"; fi
-     edit_host_store import "pkg$i" 1.0.0 sha512-STUB npm "" "" "") &
+    edit_host_store import "pkg$i" 1.0.0 sha512-STUB npm "" "" "" &
     pids+=("$!")
   done
   cmd_host_allow_remove '@org/item' 2>/dev/null
@@ -134,34 +133,41 @@ EVENTS
   [[ ! -L $file ]]
   jq -e '.packages.pkg=={}' "$work/$mode.real" >/dev/null
   echo "ok - $mode ordered local pins, stale imports, audit events, concurrent writers, invalid stores"
-  if [[ $mode == standalone ]]; then exit 0; fi
-  export REAL_CORE=$CORE_EXE FAULT
-  CORE_EXE="$work/skew"
-  cat >"$CORE_EXE" <<'STUB'
-#!/usr/bin/env bash
-"$REAL_CORE" "$@" >"$3/frame" || exit 3
-case $FAULT in
-  silent) exit 0 ;;
-  short) printf '%s\0' host-allow add end; exit 0 ;;
-  wrong) printf '%s\0' host-allow "$2" different 2 end; exit 0 ;;
-  count) printf '%s\0' host-allow "$2" pkg 99 end; exit 0 ;;
-  extra) printf '%s\0' extra ;;
-  unrelated) echo '{"packages":{"changed":{}}}' >"$3/candidate" ;;
-  link) rm "$3/candidate"; ln -s store "$3/candidate" ;;
-  input) echo '{}' >"$3/input" ;;
-  order) jq '.packages |= (to_entries|reverse|from_entries)' "$3/candidate" >"$3/new"; mv "$3/new" "$3/candidate" ;;
-esac
-cat "$3/frame"
-if [[ $FAULT == late ]]; then exit 3; fi
-STUB
-  chmod +x "$CORE_EXE"
-  echo '{"packages":{"pkg":{},"z":{},"a":{}}}' >"$file"
-  for FAULT in silent short wrong count extra unrelated link late input order; do
-    refuse edit_host_store import fresh 1.0.0 sha512-STUB npm "" 2024-01-02 ""
-    refuse edit_host_store import fresh 1.0.0 sha512-STUB npm "$override" 2024-01-02 ""
-  done
-  echo 'ok - broken frames, stale inputs, unrelated edits and key reordering refused'
 )
 exercise built
 exercise standalone
 cmp "$work/built.json" "$work/standalone.json"
+
+# Obsolete staging requests stop before reading even valid inputs. Public
+# transfers, including failures after publication, are covered separately.
+retired_staging() (
+  local layout dir=$work/staging host=origin stamp=2026-03-01T00:00:00Z
+  local doc='{"schema":"safe-host-allow-export/1","exported":"2026-03-01","packages":{},"install_allowances":[],"closure_allowances":[]}'
+  layout=$(safe_test_layout "$ROOT" "$work/retired" --roots-under "$work/retired-roots")
+  mkdir "$dir"
+  echo '{"packages":{"pkg":{"version":"1"}}}' >"$dir/store"
+  cp "$dir/store" "$work/original"
+  reject() {
+    local rc=0
+    { "$layout/safe-core" "$@" >"$work/out" 2>"$work/diag" || rc=$?
+      cat >"$work/rest"
+    } <"$work/request"
+    [[ $rc == 2 && ! -s $work/out ]] || fail "$1 returned $rc"
+    cmp "$work/request" "$work/rest"
+    cmp "$work/original" "$dir/store"
+    [[ $(ls -A "$dir") == store ]] || fail "$1 staged an edit"
+  }
+  printf '%s\0' pkg end >"$work/request"
+  reject run-host-allow remove "$dir"
+  printf '%s' "$doc" >"$work/request"
+  reject run-host-import
+  printf '%s\0' 2026-03-01 '{"packages":{}}' '{"packages":{}}' '[]' end >"$work/request"
+  reject run-host-export
+  printf '%s\0' "$doc" end >"$work/request"
+  reject run-signed-export prepare "$host" "$stamp"
+  jq -c --arg host "$host" --arg stamp "$stamp" '.schema="safe-host-allow-export/2"|.host=$host|.exported_at=$stamp' <<<"$doc" >"$work/request"
+  printf '\0%s\0' signature end >>"$work/request"
+  reject run-signed-export publish host-allow "$host" "$dir"
+  echo 'ok - retired host staging commands leave operands and files untouched'
+)
+retired_staging

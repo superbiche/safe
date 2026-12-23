@@ -12,11 +12,11 @@ work=$SAFE_TEST_ROOT/tmp
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 
 exercise() (
-  local layout variant=$1 doc="$work/$1 in file" word
+  local layout variant=standalone doc="$work/standalone in file" word
   layout=$(safe_test_layout "$ROOT" "$work/$variant" --roots-under "$work/$variant-roots")
   set -- --no-init --version
   source "$layout/safe-run" >/dev/null
-  if [[ $variant == standalone ]]; then CORE_EXE="$layout/no-core"; fi
+  CORE_EXE="$layout/no-core"
   registry_verified_integrity() {
     printf '%s %s %s\n' "$@" >>"$work/calls"
     printf '{}\n' >"$doc"
@@ -25,7 +25,7 @@ exercise() (
   refuse() {
     local expected=$1 rc=0
     shift
-    # Exercise the recovery reader, including its legacy helper protocol.
+    # Exercise the unbuilt checkout reader.
     (standalone_host_import "$doc" "$#" </dev/null) >"$work/out" 2>"$work/err" || rc=$?
     [[ $rc == "$expected" && ! -s $work/out && -s $work/err && ! -s $work/calls ]] || fail "$variant refusal ($rc)"
     [[ ! -e $HOST_ALLOW_FILE && ! -e $CONFIG_FILE ]] || fail "unexpected initialization"
@@ -38,10 +38,6 @@ exercise() (
   refuse 1 --dry-run
   printf '{"schema":"safe-host-allow-export/1","packages":{}} {}' >"$doc"
   refuse 1
-  if [[ $variant == built ]]; then
-    printf '%s' '{"schema":"safe-host-allow-export/1","packages":{"p":{"version":"1","\u0076ersion":"2"}}}' >"$doc"
-    refuse 1 --dry-run
-  fi
   cat >"$doc" <<'JSON'
 {"schema":"safe-host-allow-export/2","host":"other","install_allowances":[{}],"packages":{
  "Z":{"version":"1","added":"2026-02-29","sha":"sha-STUB"},
@@ -68,41 +64,8 @@ JSON
   diff -u <(printf '%s\n' '@pack/tool 1.0 bun' 'Py_Name 1!2.3 py' 'z 1 npm') "$work/calls"
   grep -q '3 to add, 9 skipped' "$work/$variant.err"
   echo "ok - $variant manual import preserves stdin, validates once and does not initialize on refusal or preview"
-
-  [[ $variant == built ]] || exit 0
-  : >"$work/calls"
-  printf '%s' '{"schema":"safe-host-allow-export/1","packages":{"a":{"version":"1"},"b":{"version":"2"}}}' >"$doc"
-  export REAL_CORE=$CORE_EXE
-  CORE_EXE="$work/skew"
-  cat >"$CORE_EXE" <<'SH'
-#!/usr/bin/env bash
-set -eu
-[[ $1 == run-host-import ]] || exec "$REAL_CORE" "$@"
-mapfile -d '' -t frame < <("$REAL_CORE" "$@")
-case $FAULT in
-  silent) exit 0 ;;
-  short) printf '%s\0' host-import; exit 0 ;;
-  header) frame[0]=other ;;
-  extra) frame+=(extra) ;;
-  order) frame[1]=$(jq -c reverse <<<"${frame[1]}") ;;
-  missing) frame[1]='[]' ;;
-  version) frame[1]=$(jq -c '.[1].version="3"' <<<"${frame[1]}") ;;
-  override) frame[1]=$(jq -c '.[0].override={advisories:["A"],accepted:"2024-02-29"}' <<<"${frame[1]}") ;;
-esac
-printf '%s\0' "${frame[@]}"
-if [[ $FAULT == late ]]; then exit 3; fi
-SH
-  chmod +x "$CORE_EXE"
-  export FAULT
-  for FAULT in silent short header extra order missing version override late; do
-    refuse 100 --dry-run
-    grep -q 'dispatcher unusable' "$work/err"
-  done
-  echo 'ok - broken import replies stop before any registry lookup'
 )
-exercise built
-exercise standalone
-cmp "$work/built.err" "$work/standalone.err"
+exercise
 
 # Exercise the storage boundary with a synthetic registry. Each lookup
 # completes a competing edit before returning the requested integrity.
@@ -189,17 +152,25 @@ STUB
   cat >"$work/import" <<'JSON'
 {"schema":"safe-host-allow-export/2","packages":{"pkg":{"version":"1.0.0","sha":"sha-ok"},"Py_Name":{"version":"1!2.0","ecosystem":"py"}}}
 JSON
+  printf '%s' '{"schema":"safe-host-allow-export/1","packages":{"p":{"version":"1","\u0076ersion":"2"}}}' >"$work/duplicate"
   /usr/bin/unshare -r -m /usr/bin/bash -ec '
     /usr/bin/mount --bind "$1/curl" /usr/bin/curl
     /usr/bin/mkfifo "$1/fifo"
     printf "%s\\0" "$(<"$1/import")" >"$1/nul"
-    for input in "$1/fifo" "$1/nul" "$1/import"; do
+    for input in "$1/fifo" "$1/nul" "$1/duplicate" "$1/import"; do
       rc=0
       PATH=/missing "$2/safe-core" run host-allow import "$input" >"$1/out" 2>"$1/err" || rc=$?
       [[ ! -s $1/out && -s $1/err ]]
       if [[ $input == "$1/import" ]]; then [[ $rc == 102 ]]; else [[ $rc == 1 ]]; fi
     done
     PATH=/missing "$2/safe-core" run host-allow import --dry-run "$1/import" >"$1/out" 2>"$1/err"
+    "$2/safe-run" --no-init host-allow import --dry-run "$1/import" >"$1/public" 2>"$1/log"
+    cmp "$1/public" "$1/out"
+    cmp "$1/log" "$1/err"
+    rc=0
+    "$2/safe-run" --no-init host-allow import --dry-run "$1/duplicate" >"$1/public" 2>"$1/log" || rc=$?
+    [[ $rc == 1 && ! -s $1/public ]]
+    grep -q "malformed host-allow export" "$1/log"
     read -r word
     [[ $word == caller ]]
   ' _ "$work" "$layout" <<<caller
