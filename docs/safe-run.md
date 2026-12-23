@@ -1124,6 +1124,54 @@ machine's own — only locally-decided verdicts become allowances. Unsigned
 `import` ignores the field: allowances gain authority only through verified
 signed statements.
 
+#### Install peers
+
+A separate, optional channel shares **installation only**. An origin
+publishes the new set after a local receipt or approval changes, including
+the last install in a batch, and after confirmed host or registry edits.
+It needs no later host grant, terminal, or access to the operator's GPG
+key. Existing signed exports and GPG follower configuration are unchanged.
+
+Each machine reads `run/install-peers.json` under its recorded
+configuration root. This local JSON object maps short hostnames to distinct
+base64 Ed25519 public keys. It is absent by default. A publishing host
+needs its own entry and the matching 32-byte seed in the recorded data
+root at `run/install-identity`, mode 0600. Keep both files out of Sync.
+Anyone who can read the seed or change the source stores can speak for
+that origin on this channel. Only enroll machines trusted for this purpose.
+There is no enrollment from a received file. Provisioning uses
+`safe-core install-sync identity`, which creates the seed once and prints
+only its public key. An already enrolled host with a missing seed refuses
+to rotate silently. After exchanging public pins over a trusted channel,
+`safe-core install-sync publish` publishes the initial snapshot and emits
+a NUL-delimited completion receipt. Later writes refresh it automatically.
+
+The origin atomically replaces one signed snapshot in
+`~/Sync/state/safe/install-decisions.<host>.json`. A peer checks the
+current file at install time, after file synchronization, without waiting
+for a scheduled follow. It checks the origin, pinned key, generation and
+exact artifact. A local watermark prevents replay of older statements.
+Missing or invalid statements provide no permission. A failed publication
+warns without retrying the local change. Other machines can still see the
+previous snapshot until a replacement arrives. Remove a peer's pin locally
+to withdraw its authority immediately. Setting `follow.auto_export` to
+`false` stops publication and leaves the previous file in place.
+
+Only exact public artifacts qualify. Local host pins, GO,
+policy-tolerated WARN and confirmed install choices can cover an install
+ask (exit 21) or an npm project allowance. Explicit source selectors
+must match by SHA-256 of their source identity. The snapshot contains no
+selector values. The npm project lane accepts only its default registry.
+Closure answers apply only to unnamed dependencies and retain their IDs
+and wait flag. Private names, unclassified old approvals, followed decisions,
+and per-command outage and rate-limit overrides are excluded.
+
+The consumer still audits. An advisory-only exception must cover every
+blocking ID on this artifact in one verified statement. An ordinary
+allowance cannot clear a BLOCK. Malware, supply-chain, blocklist, private
+origin and integrity checks still apply. This channel cannot grant host execution,
+lifecycle scripts or registry authority.
+
 #### BLOCK overrides
 
 A BLOCK has an operator override too (operator rulings 2026-09-30). At an

@@ -1137,6 +1137,12 @@ The shell install wrappers and `safe install` invoke the check as a gate:
 safe audit package-audit <pkg> --ecosystem npm --gate install --op install|update
 ```
 
+With [install peers](safe-run.md#install-peers) configured, the gate
+checks the peer's signed decisions directly for an exact source-bound
+install. A match has the same exit 21 and audit trail as a followed
+install allowance. The local receipt is never shared as a new decision.
+Parallel writers serialize changes to the common receipt store.
+
 Gate mode applies the allow policy itself and exits 0 when the install may
 proceed:
 

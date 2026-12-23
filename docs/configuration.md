@@ -128,11 +128,22 @@ operator terminal. Signed follow checks the pinned signer. See
 
 `sandbox-known.json` stores packages accepted for future sandbox execution.
 
+Install receipt writers take the same exclusive lock on the run directory for
+up to ten seconds before reading and replacing the file. This covers parallel
+checks, confirmations, and both direct and project revocations. The lock
+stays on the directory when the file is replaced.
+
 `install-known.json` is machine-written by `safe audit package-audit --gate install`:
-one entry per `ecosystem:name` recording the pinned resolved version that
+one latest entry per `ecosystem:name` recording the pinned resolved version that
 passed a clean version-aware check, the reasons, and a pointer to the check
 receipt. Its `approvals` map also retains exact ecosystem/name/version/source
 consent from gate confirmations independently of the latest audit evidence.
+New confirmations include the decision that produced them. Older approvals
+stay local. With [install peers](safe-run.md#install-peers) configured,
+`install_versions` keeps separate source-bound GO and tolerated WARN
+versions, so accepting another version does not withdraw the first one.
+Removing adverse evidence from the latest slot also removes the affected
+version from this set. Only the latest GO receipt supplies offline evidence.
 Later audits still run, but reuse that consent without another terminal prompt;
 revoking stale clean evidence does not erase an operator decision. Removing the
 corresponding `approvals` entry withdraws that local consent. Legacy

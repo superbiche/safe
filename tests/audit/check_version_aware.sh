@@ -39,6 +39,29 @@ SAFE_AUDIT="$(safe_test_front "$LAYOUT")/safe-audit"
 SAFE_RUN="$(safe_test_front "$LAYOUT")/safe-run"
 
 
+# Different projects share a single receipt store. Throw away no other
+# writer's answer when publishing a replacement, including a revocation.
+parallel_install_writes() (
+  local layout i pid
+  local -a pids=()
+  layout=$(safe_test_layout "$ROOT" "$TEST_ROOT/parallel" --strict-env --roots-under "$TEST_ROOT/parallel-roots")
+  set -- --no-init --version
+  source "$layout/safe-audit" >/dev/null
+  safe_scratch_ensure() { TMPDIR="$SAFE_TEST_ROOT/tmp"; }
+  mkdir -p "$RUN_STORE_DIR"
+  printf '%s\n' '{"packages":{"npm:removed":{"version":"1.0.0"}},"extra":7}' >"$INSTALL_KNOWN_FILE"
+  for i in {1..10}; do
+    mark_install_known npm "peer$i" 1.0.0 GO '[]' "" & pids+=("$!")
+    record_local_install_approval npm "peer$i" 1.0.0 & pids+=("$!")
+  done
+  revoke_checked_install npm removed 1.0.0 & pids+=("$!")
+  for pid in "${pids[@]}"; do wait "$pid" || exit 1; done
+  jq -e '.extra == 7 and .packages["npm:removed"] == null and
+         (.packages | length) == 10 and (.approvals | length) == 10' "$INSTALL_KNOWN_FILE" >/dev/null
+)
+parallel_install_writes
+pass "parallel receipts, approvals and revocation survive one another"
+
 # --- mock curl ---------------------------------------------------------------
 # Registry requests serve MOCK_REGISTRY_FIXTURE (fail with MOCK_REGISTRY_STATUS).
 # OSV requests are version-aware: when the posted body carries a version equal
@@ -380,6 +403,89 @@ expect_no_grep() {
   fi
   return 0
 }
+
+# A dedicated layout has no host grants and no interactive terminal.
+# Its public key belongs to a 32-byte all-zero test seed, only in scratch.
+last_install_publishes() (
+  local layout host state dir sync word
+  layout=$(safe_test_layout "$ROOT" "$TEST_ROOT/origin" --strict-env --roots-under "$TEST_ROOT/origin-roots")
+  state="$(safe_test_root "$layout" data)/run"
+  sync="$(safe_test_root "$layout" home)/Sync/state/safe"
+  dir="$(safe_test_root "$layout" config)/run"
+  [[ "$state" == "$TEST_ROOT/"* && "$sync" == "$TEST_ROOT/"* && "$dir" == "$TEST_ROOT/"* ]]
+  mkdir -p "$state" "$sync" "$dir"
+  host=$(hostname -s)
+  jq -cn --arg h "$host" '{($h):"O2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik="}' > "$dir/install-peers.json"
+  head -c 32 /dev/zero > "$state/install-identity"
+  chmod 600 "$state/install-identity"
+  set -- --no-init --version
+  source "$layout/safe-audit" >/dev/null
+  [[ "$RUN_STORE_DIR" == "$dir" ]]
+  local statement="$sync/install-decisions.$host.json"
+  {
+    mark_install_known npm rulesync 50.0.0 GO '[]' ""
+    jq -e '(.payload|@base64d|fromjson).decisions[0].version=="50.0.0"' "$statement" >/dev/null
+    mark_install_known npm rulesync 52.0.0 GO '[]' ""
+    jq -e '(.payload|@base64d|fromjson).decisions | any(.name=="rulesync" and .version=="52.0.0")' "$statement" >/dev/null
+    jq -e '(.payload|@base64d|fromjson).decisions | length==2' "$statement" >/dev/null
+    [[ ! -e "$dir/host-allow.json" && $(stat -c %a "$statement") == 600 ]]
+    revoke_checked_install npm rulesync 50.0.0
+    jq -e '(.payload|@base64d|fromjson).decisions | length==1 and .[0].version=="52.0.0"' "$statement" >/dev/null
+    revoke_checked_install npm rulesync 52.0.0
+    jq -e '(.payload|@base64d|fromjson).decisions | all(.version!="52.0.0")' "$statement" >/dev/null
+    read -r word
+    [[ $word == caller ]]
+  } <<<caller
+  # Losing publication confirmation never repeats the local receipt write.
+  printf '#!/bin/bash\necho called >>"%s/calls"\nprintf "safe-install-decisions/1\\0publish\\0end\\0"\nexit 3\n' "$state" > "$layout/late"
+  chmod 700 "$layout/late"
+  CORE_EXE="$layout/late"
+  mark_install_known npm late 1.0.0 GO '[]' "" 2>"$state/diag"
+  grep -q 'sharing unconfirmed' "$state/diag"
+  [[ $(<"$state/calls") == called ]]
+  jq -e '.packages["npm:late"].times_used==1' "$INSTALL_KNOWN_FILE" >/dev/null
+)
+last_install_publishes
+pass "the final receipt publishes without a host edit, and late publication failures never retry"
+
+# A fixed public test vector for a peer, with no host pin or GPG ledger.
+# The same signature covers one exact npm version on both install paths.
+prepare_case install-peer
+sync_dir="$CASE_HOME/Sync/state/safe"
+mkdir -p "$sync_dir"
+printf '%s\n' '{"fixture-peer":"O2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik="}' > "$CASE_RUN_CONFIG/install-peers.json"
+printf '%s\n' '{"payload":"eyJzY2hlbWEiOiJzYWZlLWluc3RhbGwtZGVjaXNpb25zLzEiLCJvcmlnaW4iOiJmaXh0dXJlLXBlZXIiLCJnZW5lcmF0aW9uIjoxLCJkZWNpc2lvbnMiOlt7ImVjb3N5c3RlbSI6Im5wbSIsIm5hbWUiOiJicmFjZS1leHBhbnNpb24iLCJ2ZXJzaW9uIjoiMi4xLjQifV19","signature":"GuMmVaxDcQTZNBQQo0W25t/tpDtSWwy86UA5Kroyb2d8ycKoIW1vj5GKeTHf9COtyNobSQotQFHlfDTknh2zAA=="}' > "$sync_dir/install-decisions.fixture-peer.json"
+peer_check() {
+  run_check MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" MOCK_OSV_FIXTURE="$1" \
+    MOCK_OSV_MATCH_VERSION=2.1.4 MOCK_SOCKET_MODE=ok -- brace-expansion@2.1.4 --ecosystem npm --gate install
+}
+peer_check "$(osv_fixture_affecting_high)"
+expect_status 21 "a verified peer covers an exact install without a host grant" && pass "exact peer install without host authority"
+jq -e '.packages["npm:brace-expansion"].verdict == "ALLOWED_VIA_FOLLOWED_INSTALL"' "$CASE_RUN_CONFIG/install-known.json" >/dev/null
+[[ ! -e "$CASE_RUN_CONFIG/host-allow.json" && ! -e "$CASE_RUN_CONFIG/follow-state.json" ]]
+peer_check "$(osv_fixture_affecting_critical)"
+expect_status 20 "an install decision never clears a BLOCK" && pass "peer install keeps BLOCK"
+printf '%s\n' '{"payload":"eyJzY2hlbWEiOiJzYWZlLWluc3RhbGwtZGVjaXNpb25zLzEiLCJvcmlnaW4iOiJmaXh0dXJlLXBlZXIiLCJnZW5lcmF0aW9uIjoyLCJkZWNpc2lvbnMiOlt7ImVjb3N5c3RlbSI6Im5wbSIsIm5hbWUiOiJicmFjZS1leHBhbnNpb24iLCJ2ZXJzaW9uIjoiMi4xLjQiLCJhZHZpc29yaWVzIjpbIkdIU0EtQUZGRUNUUy1DUklUIl19XX0=","signature":"nz5rULBOe/tWLbFwJhTCGj02ZSW326+TbgSXGl14NgNJnKec/blebcI+QXv/AHHgDIpiYzS140a3h7amXmegAw=="}' > "$sync_dir/install-decisions.fixture-peer.json"
+peer_check "$(osv_fixture_affecting_critical)"
+expect_status 21 "a matching accepted advisory installs without a new prompt" && pass "exact advisory override"
+sed 's/GHSA-AFFECTS-CRIT/GHSA-NEW-CRIT/g' "$(osv_fixture_affecting_critical)" > "$FIXTURES/new-critical.json"
+peer_check "$FIXTURES/new-critical.json"
+expect_status 20 "another advisory still blocks" && pass "new advisory stays blocked"
+peer_check "$(osv_fixture_malware)"
+expect_status 20 "a peer cannot clear malware" && pass "peer install keeps malware enforcement"
+peer_lane() {
+  HOME="$CASE_HOME" SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" \
+    SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" SAFE_AUDIT_SOCKET_CACHE_DIR="$CASE_DIR/socket-cache" \
+    "$SAFE_AUDIT" lane-acceptances <<'JSON'
+{"candidates":[{"name":"brace-expansion","version":"2.1.4","host":"registry.npmjs.org","blocking_advisories":[]},{"name":"brace-expansion","version":"2.1.5","host":"registry.npmjs.org","blocking_advisories":[]},{"name":"brace-expansion","version":"2.1.4","host":"private.invalid","blocking_advisories":[]}]}
+JSON
+}
+peer_lane | jq -e '(.acceptances|length)==1 and .acceptances[0].kind=="followed_install_allowance" and .acceptances[0].version=="2.1.4" and .acceptances[0].host=="registry.npmjs.org"' >/dev/null
+pass "project peer decisions bind the exact public artifact"
+printf '{}\n' > "$CASE_RUN_CONFIG/install-peers.json"
+peer_lane | jq -e '.acceptances==[]' >/dev/null
+peer_check "$(osv_fixture_affecting_high)"
+expect_status 10 "removing a peer immediately withdraws its decisions" && pass "peer removal withdraws a prior decision"
 
 # ---------------------------------------------------------------------------
 # 1. Exact clean version (server returns nothing), socket ok -> GO + record
