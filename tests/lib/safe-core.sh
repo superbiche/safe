@@ -207,14 +207,15 @@ chmod 700 "$stub"
   uid=$1 gid=$2 host=$3 stub=$4
   shift 4
   /usr/bin/hostname "$host"
-  /usr/bin/mount --bind "$stub" /usr/bin/curl
+  # mount can print fstab hints on stdout. Reserve stdout for the runner.
+  /usr/bin/mount --bind "$stub" /usr/bin/curl >&2
   if [[ -d /run/user/$uid ]]; then
-    /usr/bin/mount --bind "${stub%/*}/runtime" "/run/user/$uid"
+    /usr/bin/mount --bind "${stub%/*}/runtime" "/run/user/$uid" >&2
   fi
   if [[ ${TEST_FAIL_HOST_STORE:-0} == 1 ]]; then
     # A bind mount can be read but cannot be replaced by rename.
     file=$TEST_STORE/host-allow.json
-    /usr/bin/mount --bind "$file" "$file"
+    /usr/bin/mount --bind "$file" "$file" >&2
   fi
   exec /usr/bin/unshare -U --map-user="$uid" --map-group="$gid" "$@"
 ' _ "$(id -u)" "$(id -g)" "$("$tools/hostname" -s)" "$stub" "$runner" "$@"

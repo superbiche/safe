@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Removed six internal runner protocols used only by development builds. The public CLI and standalone checkout keep their behavior. If you mix development revisions, update `safe-run` and `safe-core` together with `install.sh`.
+
 - `safe run link` and `unlink` leave obsolete Volta settings alone. Saved Volta executables are still ignored. Go now creates the four convenience aliases on the system-directory path and restores earlier aliases if a later one fails. Update `safe-run` and `safe-core` together with `install.sh`.
 
 - Go now selects runners and prepares restores under the configuration lock when `safe run link` or `unlink` needs sudo. Relative PATH entries now produce absolute backup paths on this route. If the plan cannot be confirmed, the command stops before moving files. Update both components with `install.sh`.

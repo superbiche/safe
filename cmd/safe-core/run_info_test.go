@@ -42,17 +42,14 @@ func TestRunInfo(t *testing.T) {
 		{"safe-pipx-run", "", "pipx", "init", "0", "missing", "0", "1", runcli.Help},
 	} {
 		for _, mode := range []string{"--info", "--trust"} {
-			body := "info/1:" + runprobe.Version
-			if mode == "--trust" {
-				body = runcli.Help
-				if tc.action == "version" {
-					body = ""
-				}
+			wantRC, want := 3, ""
+			if mode == "--info" {
+				wantRC = 0
+				want = strings.Join([]string{tc.kind, tc.startup, tc.prefix, tc.action, tc.flags, "info/1:" + runprobe.Version, "end", ""}, "\x00")
 			}
-			want := strings.Join([]string{tc.kind, tc.startup, tc.prefix, tc.action, tc.flags, body, "end", ""}, "\x00")
 			var frame bytes.Buffer
 			rc := runDispatch([]string{mode, tc.entry}, strings.NewReader(tc.input+"end\x00"), &frame)
-			if rc != 0 || frame.String() != want {
+			if rc != wantRC || frame.String() != want {
 				t.Fatalf("%s %s: rc=%d frame=%q", tc.entry, mode, rc, frame.String())
 			}
 		}

@@ -15,6 +15,31 @@ SAFE_RUN_NO_INIT=0
 work="$SAFE_TEST_ROOT/tmp"
 
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
+# These development-only requests used to return a plan or stage an edit.
+# Use valid inputs so a broken fixture cannot masquerade as retirement.
+(
+  cd "$work"
+  mkdir retired
+  printf '%s\n' '{"packages":{"pkg":{}}}' >retired/store
+  rejected() {
+    local rc=0 first
+    {
+      "$CORE_EXE" "$@" >out 2>err || rc=$?
+      IFS= read -r -d '' first
+    } <request
+    [[ $rc == 2 && $first == pkg && ! -s out && ! -e retired/candidate ]] || fail "retired $*"
+  }
+  printf '%s\0' pkg end >request
+  rejected run-dispatch safe-run
+  rejected run-dispatch --commands safe-run
+  rejected run-dispatch --invocation safe-run
+  rejected run-dispatch --package npm
+  rejected run-scripts-allow remove "$PWD/retired"
+  printf '%s\0' pkg 2026-03-01 end >request
+  rejected run-block remove "$PWD/retired"
+)
+echo 'ok - retired runner requests stop before reading operands or staging edits'
+
 ensure_dirs() { echo init >"$work/init"; }
 audit_log() { :; }
 delegate_gated_tool() { printf '%s\0' gate "$@"; cat; }
