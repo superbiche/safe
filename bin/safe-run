@@ -3440,7 +3440,7 @@ follow_export_key() {
   [[ "$primary" == "$fingerprint" ]]
 }
 
-# Shared by the reader and the writer's independent proposal check. Removal
+# Shared by the standalone signer reader and writer. Removal
 # keeps the order and repetitions of other keys, unlike addition and lookup.
 FOLLOW_SIGNERS_JQ='
   def signer_list:
@@ -3454,7 +3454,6 @@ FOLLOW_SIGNERS_JQ='
 # so any configuration changes made during key verification are retained.
 write_follow_signer() (
   local action=$1 fingerprint=$2 config_fd dir present=0
-  local -a receipt=()
   umask 077
   mkdir -p -- "$CONFIG_DIR" || die "cannot create $CONFIG_DIR"
   lock_runner_config
@@ -3472,34 +3471,12 @@ write_follow_signer() (
   # jq's JSON reader can stop at a raw NUL and silently discard the tail.
   jq -Rse 'index("\u0000")==null' "$dir/snapshot" >/dev/null 2>&1 ||
     die "malformed follow config; repair $CONFIG_FILE at an operator terminal"
-  local -a args=(--arg action "$action" --arg fingerprint "$fingerprint")
-  local filter="$FOLLOW_SIGNERS_JQ"'
-    def edit:
-      (signer_list | if $action == "add" then (. + [$fingerprint] | unique)
-                     elif $action == "remove" then map(select(. != $fingerprint))
-                     else error("invalid action") end) as $keys |
-      .[0] | .follow.signers = $keys;'
-  if [[ -x $CORE_EXE ]]; then
-    mapfile -d '' -t receipt < <(
-      set -o pipefail
-      local rc=0
-      printf '%s\0' "$fingerprint" end |
-        "$CORE_EXE" run-config signer-edit "$dir" "$action" 2>/dev/null || rc=$?
-      printf 'rc=%s\0' "$rc"
-    )
-    if [[ ${#receipt[@]} == 1 && ${receipt[0]} == rc=1 ]]; then
-      die "malformed follow config; repair $CONFIG_FILE at an operator terminal"
-    fi
-    [[ ${#receipt[@]} == 5 && ${receipt[0]} == signer-edit && ${receipt[1]} == "$action" &&
-       ${receipt[2]} == "$fingerprint" && ${receipt[3]} == end && ${receipt[4]} == rc=0 &&
-       -f $dir/candidate && ! -L $dir/candidate ]] || run_dispatch_unusable
-    jq -Rse 'index("\u0000")==null' "$dir/candidate" >/dev/null 2>&1 || run_dispatch_unusable
-    jq -se "${args[@]}" --slurpfile proposal "$dir/candidate" "$filter"'[edit] == $proposal' \
-      "$dir/snapshot" >/dev/null 2>&1 || run_dispatch_unusable
-  else
-    jq -se "${args[@]}" "$filter"'edit' "$dir/snapshot" >"$dir/candidate" 2>/dev/null ||
-      die "malformed follow config; repair $CONFIG_FILE at an operator terminal"
-  fi
+  jq -se --arg action "$action" --arg fingerprint "$fingerprint" "$FOLLOW_SIGNERS_JQ"'
+    (signer_list | if $action == "add" then (. + [$fingerprint] | unique)
+                   elif $action == "remove" then map(select(. != $fingerprint))
+                   else error("invalid action") end) as $keys |
+    .[0] | .follow.signers = $keys' "$dir/snapshot" >"$dir/candidate" 2>/dev/null ||
+    die "malformed follow config; repair $CONFIG_FILE at an operator terminal"
   if (( present )); then
     [[ -f $CONFIG_FILE ]] && cmp -s -- "$dir/snapshot" "$CONFIG_FILE" ||
       die "runner configuration changed; review $CONFIG_FILE and retry"
@@ -4106,35 +4083,19 @@ follow_apply_generation() {
   return "$commit_rc"
 }
 
-# Both readers use one snapshot. Bind through a nameref so a bad core reply
-# exits the follow command instead of becoming an ordinary signature skip.
+# Standalone follow reads a single snapshot and rejects embedded NULs.
 follow_pinned_signers() {
   local -n pinned=$1
-  local config expected
-  local -a snapshot=('{}') reply=()
+  local config
+  local -a snapshot=('{}')
   config=$(trust_store_file config.json)
   if [[ -e $config || -L $config ]]; then
     [[ -f $config ]] || return 1
     mapfile -d '' -t snapshot < <(cat -- "$config" 2>/dev/null && printf '\0ok\0')
     [[ ${#snapshot[@]} == 2 && ${snapshot[1]} == ok ]] || return 1
   fi
-  expected=$(jq -ces "$FOLLOW_SIGNERS_JQ"'signer_list | unique' \
+  pinned=$(jq -ces "$FOLLOW_SIGNERS_JQ"'signer_list | unique' \
     <<<"${snapshot[0]}" 2>/dev/null) || return 1
-  if [[ ! -x $CORE_EXE ]]; then
-    pinned=$expected
-    return 0
-  fi
-  mapfile -d '' -t reply < <(
-    set -o pipefail
-    local rc=0
-    printf '%s\0' "${snapshot[0]}" end | "$CORE_EXE" run-config signers 2>/dev/null || rc=$?
-    printf 'rc=%s\0' "$rc"
-  )
-  # The installed reader also rejects duplicate keys and invalid UTF-8.
-  if [[ ${#reply[@]} == 1 && ${reply[0]} == rc=1 ]]; then return 1; fi
-  [[ ${#reply[@]} == 4 && ${reply[0]} == signers && ${reply[1]} == "$expected" &&
-     ${reply[2]} == end && ${reply[3]} == rc=0 ]] || run_dispatch_unusable
-  pinned=${reply[1]}
 }
 
 # Check the complete report and status before printing either summary.

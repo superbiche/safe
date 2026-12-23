@@ -54,10 +54,15 @@ exercise() (
   printf '%s\0' "$valid" >"$file"; reject_record ''
   rm "$file"; ln -s "$path" "$file"; reject_record "$path"
   rm "$file"; mkfifo "$file"; reject_record "$path"; rm "$file"
+  local long_pin
+  printf -v long_pin '%064X' 11
   printf -v pin '%040X' 10
-  printf '{"follow":{"signers":["%s","%s"]}}\n' "$pin" "${pin,,}" >"$cfg"
-  release_follow_load_signers "$cfg"
-  [[ $RELEASE_FOLLOW_SIGNERS == "[\"$pin\"]" ]]
+  printf '{"follow":{"signers":["%s","%s","%s"]}}\n' "$pin" "${pin,,}" "${long_pin,,}" >"$cfg"
+  {
+    release_follow_load_signers "$cfg"
+    read -r line
+    [[ $line == untouched && $RELEASE_FOLLOW_SIGNERS == "[\"$long_pin\",\"$pin\"]" ]]
+  } <<<untouched
   printf '{"follow":{"signers":["%s\\n"]}}\n' "$pin" >"$cfg"
   if release_follow_load_signers "$cfg"; then fail 'trailing newline in signer'; fi
   printf '{}\n{}\n' >"$cfg"
@@ -116,6 +121,8 @@ exercise() (
   printf '{"install_flags":["--all"],"x":"\377"}' >"$file"; reject_record "$path"
   printf '{"follow":{"signers":[],"sign\\u0065rs":[]}}' >"$cfg"
   if release_follow_load_signers "$cfg"; then fail 'duplicate signer property'; fi
+  printf '{"extra":"\377"}' >"$cfg"
+  if release_follow_load_signers "$cfg"; then fail 'invalid UTF-8 signer configuration'; fi
   # The complete status, including a large extension, must reach doctor
   # without being turned into an argument.
   printf '%s,"extra":"%0160000d"}\n' "${saved%?}" 0 >"$status"
@@ -154,6 +161,9 @@ STUB
   release_follow_record '' replay_json
   [[ $RELEASE_FOLLOW_CHECKOUT == "$path" && $replay_json == '["--run","--audit","--run","--with-completions"]' ]]
   printf '%s\n' "$valid" >"$file"
+  printf '{"follow":{"signers":["%s"]}}\n' "$pin" >"$cfg"
+  RECORD=$cfg release_follow_load_signers "$cfg"
+  [[ $RELEASE_FOLLOW_SIGNERS == "[\"$pin\"]" && $(<"$cfg") == *'/other'* ]]
   cp "$status" "$work/ref"
   for FAULT in silent late short header body last extra; do
     if release_follow_union_install_flags_json '["--run"]' '[]' >"$work/out"; then fail "union $FAULT"; fi

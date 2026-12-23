@@ -17,7 +17,7 @@ exercise() (
   layout=$(safe_test_layout "$ROOT" "$work/$variant" --roots-under "$work/$variant-roots")
   set -- --no-init --version
   source "$layout/safe-run" >/dev/null
-  if [[ $variant == standalone ]]; then CORE_EXE=$layout/missing; fi
+  CORE_EXE=$layout/missing
   config=$CONFIG_DIR/config.json
   [[ $config == "$SAFE_TEST_ROOT"/* ]]
   follow_pinned_signers signers
@@ -60,12 +60,6 @@ exercise() (
   done
   printf '%s\0' "$valid" >"$config"
   reject
-  if [[ $variant == built ]]; then
-    printf '{"follow":{"signers":[],"sign\\u0065rs":[]}}' >"$config"
-    reject
-    printf '{"extra":"\377"}' >"$config"
-    reject
-  fi
   echo "ok - $variant exact signer keys, normalization, missing and malformed inputs, stdin"
 
   local src=$work/$variant-source
@@ -126,43 +120,6 @@ STUB
   grep -q 'refused an older statement' "$work/err"
   [[ ! -e $CONFIG_DIR/follow-state.json && ! -e $CONFIG_DIR/private-follow-state.json ]]
   echo "ok - $variant invalid signer skips, verified failures, current generations and private silence"
-  if [[ $variant != built ]]; then return 0; fi
-
-  export REAL_CORE=$CORE_EXE FAULT TARGET SNAPSHOT=$config
-  CORE_EXE=$work/skew
-  cat >"$CORE_EXE" <<'STUB'
-#!/usr/bin/env bash
-set -eu
-if [[ "$1 $2" != "$TARGET" ]]; then exec "$REAL_CORE" "$@"; fi
-if [[ $FAULT == changed ]]; then printf '{}' >"$SNAPSHOT"; exec "$REAL_CORE" "$@"; fi
-mapfile -d '' -t frame < <("$REAL_CORE" "$@")
-case $FAULT in
-  silent) exit 0 ;;
-  short) printf '%s\0' "${frame[0]}"; exit 0 ;;
-  extra) printf 'extra\0' ;;
-  header) frame[0]=other ;;
-  body) frame[1]='[]' ;;
-  late) ;;
-esac
-printf '%s\0' "${frame[@]}"
-if [[ $FAULT == late ]]; then exit 3; fi
-STUB
-  chmod +x "$CORE_EXE"
-  TARGET='run-config signers' FAULT=changed
-  follow_pinned_signers signers
-  [[ $signers == "$expected" && $(cat "$config") == '{}' ]]
-  printf '%s' "$valid" >"$config"
-  for FAULT in silent short extra header body late; do
-    : >"$work/rings"
-    invoke 100 cmd_host_allow_follow
-    grep -q 'dispatcher unusable' "$work/err"
-    if grep -q 'follow complete:' "$work/err"; then fail 'partial summary'; fi
-    invoke 100 cmd_private_registry_follow
-    grep -q 'dispatcher unusable' "$work/err"
-    [[ ! -s $work/rings ]] || fail 'unconfirmed keyring'
-  done
-  echo "ok - one signer snapshot, skew stops before keyring or summary"
 )
 
-exercise built
 exercise standalone
