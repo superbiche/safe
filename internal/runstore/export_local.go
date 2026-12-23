@@ -47,7 +47,6 @@ func localClosures(raw json.RawMessage, lane bool, skipped *ClosureSkips) ([]clo
 		}
 	}
 	return rows, nil
-
 }
 
 func printableClosureKey(key string) bool {

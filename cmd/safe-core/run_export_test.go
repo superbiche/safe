@@ -4,11 +4,18 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/superbiche/safe/internal/roots"
 )
 
 func TestRetiredHostStaging(t *testing.T) {
 	home := t.TempDir()
-	useRoots(t, home)
+	previous := loadRoots
+	loadRoots = func() (roots.Roots, error) {
+		t.Fatal("looked up roots for a retired staging request")
+		return roots.Roots{}, os.ErrInvalid
+	}
+	t.Cleanup(func() { loadRoots = previous })
 	for _, args := range [][]string{
 		{"run-host-import"}, {"run-host-export"},
 		{"run-host-allow", "add", home}, {"run-host-allow", "update", home},
