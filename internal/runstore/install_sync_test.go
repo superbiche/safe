@@ -54,3 +54,22 @@ func TestInstallDecisions(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallDecisionsClosure(t *testing.T) {
+	known := []byte(`{"packages":{},"approvals":{"npm:child":[
+		{"version":"1.0.0","source":"implicit-default","decision":"TOLERATED_WARN_TTY_OVERRIDE","scope":"closure"},
+		{"version":"2.0.0","source":"implicit-default","decision":"BLOCK_TTY_OVERRIDE","scope":"closure","advisories":["GHSA-1"]},
+		{"version":"3.0.0","source":"implicit-default","decision":"TOLERATED_WARN_TTY_OVERRIDE","scope":"bogus"},
+		{"version":"4.0.0","source":"explicit:other","decision":"BLOCK_TTY_OVERRIDE","scope":"closure","advisories":["GHSA-1"]}
+	]}}`)
+	for _, lane := range []bool{false, true} {
+		got, err := InstallDecisions([]byte(`{"packages":{}}`), known, lane, func(string, string) bool { return true })
+		var want = []InstallDecision{}
+		if lane {
+			want = append(want, InstallDecision{identity: identity{"npm", "child", "2.0.0"}, Closure: true, ClosureBlock: true, Advisories: []string{"GHSA-1"}})
+		}
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatal(got, err)
+		}
+	}
+}

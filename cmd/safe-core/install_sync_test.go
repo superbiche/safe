@@ -60,7 +60,8 @@ func TestInstallSync(t *testing.T) {
 		write(r.Config+"/run/install-known.json", fmt.Sprintf(`{"packages":{
 			"npm:%s":{"version":"52.0.0","source":"implicit-default","verdict":"GO"},
 			"npm:from-peer":{"version":"1","source":"implicit-default","verdict":"ALLOWED_VIA_FOLLOWED_INSTALL"}
-		}}`, origin))
+		},"approvals":{"npm:dep":[{"version":"1.0.0","source":"implicit-default","scope":"closure",
+			"decision":"BLOCK_TTY_OVERRIDE","advisories":["GHSA-1"]}]}}`, origin))
 		if err := publishInstalls(r, origin, pins); err != nil {
 			t.Fatal(err)
 		}
@@ -80,6 +81,9 @@ func TestInstallSync(t *testing.T) {
 			if strings.Contains(got, want) != (host != origin) {
 				t.Fatal(host, origin, got)
 			}
+		}
+		if strings.Count(got, "\x00closure-block\x00") != 2 || strings.Count(got, "\x00dep\x00") != 2 {
+			t.Fatal("unnamed dependency gained a named install", got)
 		}
 		if strings.Contains(got, "from-peer") || strings.Count(got, "\x00pin\x00") != 2 {
 			t.Fatal(got)

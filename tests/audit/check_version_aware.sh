@@ -433,6 +433,23 @@ last_install_publishes() (
     jq -e '(.payload|@base64d|fromjson).decisions | length==1 and .[0].version=="52.0.0"' "$statement" >/dev/null
     revoke_checked_install npm rulesync 52.0.0
     jq -e '(.payload|@base64d|fromjson).decisions | all(.version!="52.0.0")' "$statement" >/dev/null
+    # Several prompts may refer to a single artifact. Later answers must
+    # retain exactly the accepted advisory IDs, without widening scope.
+    record_local_install_approval npm root 1.0.0 BLOCK_TTY_OVERRIDE '["GHSA-2"]'
+    record_local_install_approval npm root 1.0.0 TOLERATED_WARN_TTY_OVERRIDE
+    record_local_install_approval npm root 1.0.0 BLOCK_TTY_OVERRIDE '["GHSA-1"]'
+    record_local_install_approval npm root 1.0.0 SOCKET_RATE_LIMIT_COMMAND_OVERRIDE
+    record_local_install_approval npm root 1.0.0 INFRA_TTY_OVERRIDE
+    record_local_install_approval npm root 2.0.0 SOCKET_RATE_LIMIT_COMMAND_OVERRIDE
+    record_local_install_approval npm unnamed 1.0.0 TOLERATED_WARN_TTY_OVERRIDE '[]' closure
+    record_local_install_approval npm child 1.0.0 BLOCK_TTY_OVERRIDE '["GHSA-3"]' closure
+    record_local_install_approval npm child 1.0.0 TOLERATED_WARN_TTY_OVERRIDE '[]' closure
+    jq -e '(.payload|@base64d|fromjson).decisions | length==2 and
+      any(.name=="root" and .version=="1.0.0" and .advisories==["GHSA-1","GHSA-2"] and (.closure|not)) and
+      any(.name=="child" and .closure and .closure_block and .advisories==["GHSA-3"])' "$statement" >/dev/null
+    record_local_install_approval npm child 1.0.0 GO_SOCKET_CONFIRMED
+    jq -e '(.payload|@base64d|fromjson).decisions | map(select(.name=="child")) | length==2 and
+      any((.closure|not) and (.advisories==null)) and any(.closure_block and .advisories==["GHSA-3"])' "$statement" >/dev/null
     read -r word
     [[ $word == caller ]]
   } <<<caller

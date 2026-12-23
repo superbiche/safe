@@ -1142,6 +1142,8 @@ checks the peer's signed decisions directly for an exact source-bound
 install. A match has the same exit 21 and audit trail as a followed
 install allowance. The local receipt is never shared as a new decision.
 Parallel writers serialize changes to the common receipt store.
+Typed advisory overrides retain the accepted IDs across later answers.
+An unnamed dependency gets no named install allowance from that answer.
 
 Gate mode applies the allow policy itself and exits 0 when the install may
 proceed:

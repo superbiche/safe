@@ -6909,7 +6909,7 @@ read_install_decisions() {
   for ((i=2; i<n-2; i+=9)); do
     [[ -n ${frame[i]} && -n ${frame[i+1]} && -n ${frame[i+2]} &&
        ${frame[i+3]} =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && ${frame[i+4]} =~ ^[1-9][0-9]*$ &&
-       ${frame[i+5]} =~ ^[0-9a-f]{64}$ && ${frame[i+6]} =~ ^(install|closure|closure-wait)$ &&
+       ${frame[i+5]} =~ ^[0-9a-f]{64}$ && ${frame[i+6]} =~ ^(install|closure|closure-wait|closure-block)$ &&
        ${frame[i+7]} == \[*\] && ( -z ${frame[i+8]} || ${frame[i+8]} =~ ^[0-9a-f]{64}$ ) ]] || return 1
   done
   install_decisions=("${frame[@]:2:n-4}")
@@ -7149,11 +7149,28 @@ record_local_install_approval() (
   file="$(trust_store_file install-known.json)"
   [[ -f "$file" ]] || printf '{"packages":{}}\n' > "$file"
   tmp=$(safe_scratch_ensure; mktemp "$file.XXXXXX") || return 1
-  if jq --arg k "$ecosystem:$name" --arg v "$version" --arg src "$(source_identity)" --arg decision "${4:-}" --argjson ids "${5:-[]}" '
-    .approvals[$k] = (((.approvals[$k] // [])
-      | map(select(.version != $v or .source != $src)))
-      + [{version: $v, source: $src} + (if $decision == "" then {} else {decision: $decision} end)
-        + (if ($ids|length)>0 then {advisories:$ids} else {} end)])
+  # Separate answers to the same prompt sequence must not narrow a previous
+  # decision or turn an unnamed dependency into a named install on a peer.
+  local scope="${6:-install}"
+  [[ $scope == install || $scope == closure ]] || return 1
+  if jq --arg k "$ecosystem:$name" --arg v "$version" --arg src "$(source_identity)" \
+      --arg scope "$scope" --arg decision "${4:-}" --argjson ids "${5:-[]}" '
+    def same: .version == $v and .source == $src and (.scope // "install") == $scope;
+    def block: . == "BLOCK_TTY_OVERRIDE" or . == "RECORDED_BLOCK_OVERRIDE_TTY";
+    def temporary: . == "INFRA_TTY_OVERRIDE" or . == "SOCKET_RATE_LIMIT_COMMAND_OVERRIDE" or . == "";
+    (.approvals[$k] // []) as $all
+    | ([$all[] | select(same)][0] // {}) as $old
+    | (if ($old.decision | block) then $old.decision
+       elif ($decision | temporary) then ($old.decision // $decision)
+       else $decision end) as $keep
+    | (if ($old.decision | block) then ($old.advisories // []) else [] end) as $prior
+    | (if ($decision | block) then $ids else [] end) as $new
+    | (($prior + $new) | unique) as $accepted
+    | .approvals[$k] = (($all | map(select(same | not)))
+        + [{version:$v, source:$src}
+           + (if $scope == "closure" then {scope:$scope} else {} end)
+           + (if $keep == "" then {} else {decision:$keep} end)
+           + (if ($accepted|length)>0 then {advisories:$accepted} else {} end)])
   ' "$file" > "$tmp" && mv "$tmp" "$file"; then
     publish_install_decisions
     return 0
@@ -7620,7 +7637,10 @@ record_installed_command() {
     accepted_ids=$(jq -c 'if .block.class=="advisory" and (.block.advisories|type)=="array"
       then .block.advisories else [] end' "$result_file") || return 1
   fi
-  record_local_install_approval "$ecosystem" "$name" "$version" "$verdict" "$accepted_ids" \
+  local scope
+  scope=$(jq -er 'if has("approval_scope") then .approval_scope | select(. == "closure") else "install" end' "$result_file") \
+    || die "record-installed: invalid approval scope"
+  record_local_install_approval "$ecosystem" "$name" "$version" "$verdict" "$accepted_ids" "$scope" \
     || die "cannot record reusable local install approval"
   printf '[safe audit] recorded gate-confirmed install: %s:%s@%s (%s)\n' \
     "$ecosystem" "$name" "$version" "$verdict" >&2
@@ -7739,6 +7759,11 @@ lane_acceptances_command() {
     for ((j=0; j<${#install_decisions[@]}; j+=9)); do
       [[ ${install_decisions[j+6]} == closure* && ${install_decisions[j]} == npm &&
          ${install_decisions[j+1]} == "$name" && ${install_decisions[j+2]} == "$version" ]] || continue
+      if [[ ${install_decisions[j+6]} == closure-block ]]; then
+        out=$(jq -c --arg n "$name" --arg v "$version" --arg h "$host" --argjson ids "${install_decisions[j+7]}" \
+          '. + [{kind:"followed_closure_override",name:$n,version:$v,host:$h,advisories:$ids,causes:[]}]' <<<"$out")
+        continue
+      fi
       out=$(jq -c --arg n "$name" --arg v "$version" --arg h "$host" --argjson ids "${install_decisions[j+7]}" \
         --arg kind "${install_decisions[j+6]}" '. + [{kind:"followed_closure_allowance",name:$n,version:$v,host:$h,
           advisories:$ids,causes:(if $kind=="closure-wait" then ["release_too_new"] else [] end)}]' <<<"$out")

@@ -17,10 +17,11 @@ import (
 // executable pin, registry setting, lifecycle permission or audit result.
 type InstallDecision struct {
 	identity
-	Advisories []string `json:"advisories,omitempty"`
-	Closure    bool     `json:"closure,omitempty"`
-	Wait       bool     `json:"wait,omitempty"`
-	Source     string   `json:"source,omitempty"`
+	Advisories   []string `json:"advisories,omitempty"`
+	Closure      bool     `json:"closure,omitempty"`
+	ClosureBlock bool     `json:"closure_block,omitempty"`
+	Wait         bool     `json:"wait,omitempty"`
+	Source       string   `json:"source,omitempty"`
 }
 
 func (d InstallDecision) Valid() bool {
@@ -39,11 +40,11 @@ func (d InstallDecision) Valid() bool {
 		}
 	}
 	if d.Closure {
-		if d.Ecosystem != "npm" || !projectlane.ValidClosureName(d.Name) || !projectlane.ExactClosureVersion(d.Version) ||
+		if (d.ClosureBlock && d.Wait) || d.Ecosystem != "npm" || !projectlane.ValidClosureName(d.Name) || !projectlane.ExactClosureVersion(d.Version) ||
 			len(d.Advisories) > projectlane.MaxClosureAdvisories || (!d.Wait && len(d.Advisories) == 0) {
 			return false
 		}
-	} else if d.Wait {
+	} else if d.Wait || d.ClosureBlock {
 		return false
 	}
 	for i, id := range d.Advisories {
@@ -141,7 +142,9 @@ func InstallDecisions(host, known []byte, lane bool, public func(string, string)
 	if raw := doc["approvals"]; raw != nil && json.Unmarshal(raw, &approvals) != nil {
 		return nil, errInvalid
 	}
-	for key, list := range approvals {
+	var overrides []InstallDecision
+	for _, key := range slices.Sorted(maps.Keys(approvals)) {
+		list := approvals[key]
 		eco, name, ok := strings.Cut(key, ":")
 		if !ok {
 			continue
@@ -149,6 +152,23 @@ func InstallDecisions(host, known []byte, lane bool, public func(string, string)
 		for _, row := range list {
 			var version, verdict, source string
 			if json.Unmarshal(row["source"], &source) != nil || json.Unmarshal(row["version"], &version) != nil || json.Unmarshal(row["decision"], &verdict) != nil {
+				continue
+			}
+			if scope, scoped := row["scope"]; scoped {
+				// Wait and adverse answers are published from closure_confirmed
+				// after installation. Only a typed BLOCK answer carries its
+				// own IDs, and it can never authorize a named install.
+				var value string
+				var ids []string
+				if lane && json.Unmarshal(scope, &value) == nil && value == "closure" &&
+					source == "implicit-default" && eco == "npm" && public(eco, name) &&
+					verdict == "BLOCK_TTY_OVERRIDE" && json.Unmarshal(row["advisories"], &ids) == nil {
+					slices.Sort(ids)
+					d := InstallDecision{identity: identity{eco, name, version}, Closure: true, ClosureBlock: true, Advisories: slices.Compact(ids)}
+					if d.Valid() {
+						overrides = append(overrides, d)
+					}
+				}
 				continue
 			}
 			switch verdict {
@@ -190,5 +210,5 @@ func InstallDecisions(host, known []byte, lane bool, public func(string, string)
 			}
 		}
 	}
-	return result, nil
+	return append(result, overrides...), nil
 }

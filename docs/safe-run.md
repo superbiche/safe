@@ -1146,6 +1146,13 @@ to rotate silently. After exchanging public pins over a trusted channel,
 `safe-core install-sync publish` publishes the initial snapshot and emits
 a NUL-delimited completion receipt. Later writes refresh it automatically.
 
+A later answer about a warning or quota keeps the advisory IDs explicitly
+accepted for the same source and version. An answer about an unnamed npm
+dependency stays scoped to unnamed dependencies on peers. Its typed BLOCK
+override covers only the accepted IDs. A wait or adverse advisory is shared
+only through the confirmation recorded after a successful project install.
+Neither authorizes a peer to install that dependency by name.
+
 The origin atomically replaces one signed snapshot in
 `~/Sync/state/safe/install-decisions.<host>.json`. A peer checks the
 current file at install time, after file synchronization, without waiting

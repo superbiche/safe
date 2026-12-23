@@ -299,7 +299,9 @@ func readInstalls(r roots.Roots, self string, out, stderr io.Writer) int {
 			kind := "install"
 			if row.Closure {
 				kind = "closure"
-				if row.Wait {
+				if row.ClosureBlock {
+					kind = "closure-block"
+				} else if row.Wait {
 					kind = "closure-wait"
 				}
 			}

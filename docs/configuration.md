@@ -138,7 +138,10 @@ one latest entry per `ecosystem:name` recording the pinned resolved version that
 passed a clean version-aware check, the reasons, and a pointer to the check
 receipt. Its `approvals` map also retains exact ecosystem/name/version/source
 consent from gate confirmations independently of the latest audit evidence.
-New confirmations include the decision that produced them. Older approvals
+New confirmations include the decision that produced them. A typed override
+retains its advisory IDs across subsequent answers. For sharing, an unnamed
+project dependency has a separate `closure` scope, even when the same
+version has a named install decision. Older approvals
 stay local. With [install peers](safe-run.md#install-peers) configured,
 `install_versions` keeps separate source-bound GO and tolerated WARN
 versions, so accepting another version does not withdraw the first one.

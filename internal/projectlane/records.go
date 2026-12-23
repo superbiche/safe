@@ -600,7 +600,7 @@ func ExactClosureVersion(version string) bool {
 func hasFollowedAcceptance(kinds []string) bool {
 	for _, kind := range kinds {
 		if kind == AcceptFollowedGrant || kind == AcceptFollowedInstall ||
-			kind == AcceptFollowedOverride || kind == AcceptFollowedClosure {
+			kind == AcceptFollowedOverride || kind == AcceptFollowedClosureOverride || kind == AcceptFollowedClosure {
 			return true
 		}
 	}

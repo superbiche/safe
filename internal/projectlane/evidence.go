@@ -27,10 +27,11 @@ const (
 // authority may clear is the decision's rule (see Decide), never the
 // document's.
 const (
-	AcceptLocalExact       = "local_exact_approval"
-	AcceptFollowedGrant    = "followed_grant"
-	AcceptFollowedOverride = "followed_advisory_override"
-	AcceptFollowedInstall  = "followed_install_allowance"
+	AcceptLocalExact              = "local_exact_approval"
+	AcceptFollowedGrant           = "followed_grant"
+	AcceptFollowedOverride        = "followed_advisory_override"
+	AcceptFollowedClosureOverride = "followed_closure_override"
+	AcceptFollowedInstall         = "followed_install_allowance"
 	// AcceptFollowedClosure is a closure-scoped confirmation of an unnamed
 	// dependency from a followed origin's signed statement (closure_allowances):
 	// clears only the listed introduced adverse advisories and/or cooldown wait
@@ -374,7 +375,10 @@ func validateAcceptances(acceptances []Acceptance) error {
 					return fmt.Errorf("acceptances[%d]: malformed cause", i)
 				}
 			}
-		case AcceptFollowedOverride:
+		case AcceptFollowedOverride, AcceptFollowedClosureOverride:
+			if acceptance.Kind == AcceptFollowedClosureOverride && (!strings.EqualFold(acceptance.Host, DefaultRegistryHost) || len(acceptance.Advisories) > MaxClosureAdvisories) {
+				return fmt.Errorf("acceptances[%d]: invalid closure override", i)
+			}
 			if len(acceptance.Advisories) == 0 {
 				return fmt.Errorf("acceptances[%d]: %s must list the advisories it covers", i, acceptance.Kind)
 			}
