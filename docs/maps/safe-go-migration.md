@@ -143,7 +143,6 @@ existing parsing point, preserving the order of terminal checks and
 diagnostics. The reply contains option roles only. Bash verifies each
 role against the original arguments and binds the caller's own values.
 
-The sandbox parity suite still exercises `run-dispatch --install`.
 After delegation and path checks the installed runner sends the original
 package word to `--spec`. Go splits it with the same parser used for sandbox
 installs. It returns the role, normalized name and raw name length in bytes.
@@ -154,10 +153,12 @@ version, explicit-version flag and no-install flag to the selected tier.
 For local execution Bash independently locates the nearest binary. For
 host execution Go resolves the configured runner or asks mise. Both paths
 require a matching fresh `--confirm` reply before starting the program.
-The `--sandbox` plan remains available to older runners.
-The installed runner uses the same Go image and argument builder for
-execution and installation. Each operation has its own completion receipt
-on a separate pipe. A standalone runner without a core uses Bash.
+The installed runner sends the original install arguments to `run-install`
+and package launches to `run-package`. Both select the image and build
+Podman arguments in Go. Each operation has its own completion receipt on
+a separate pipe. A standalone runner without a core uses Bash.
+The development-only `run-dispatch --install` and `run-dispatch --sandbox`
+plans are retired.
 
 `safe-core run-config start` checks the shell's run directories against
 the sibling roots record and seeds missing files. Once the writer exits,

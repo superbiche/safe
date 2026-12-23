@@ -16,8 +16,18 @@ func runDispatch(args []string, in io.Reader, out io.Writer) int {
 	switch mode {
 	case "--decision", "--confirm":
 		return runDecision(mode, entry, in, out)
-	case "--spec", "--install", "--sandbox":
-		return runSandboxPlan(mode, entry, in, out)
+	case "--spec":
+		switch entry {
+		case "npm", "bun", "uv", "pipx":
+		default:
+			return 2
+		}
+		fields, ok := toolFields(in)
+		if !ok || len(fields) != 1 {
+			return 3
+		}
+		spec := runcli.ParseSpec(entry, fields[0])
+		return writeToolFields(out, []string{mode, entry, spec.Role, spec.Name, strconv.Itoa(len(spec.RawName))})
 	case "--options":
 		return runTrustOptions(entry, in, out)
 	case "--target", "--info", "--trust":

@@ -93,32 +93,25 @@ func packageName(kind, raw string, explicit bool) Package {
 }
 
 type InstallPlan struct {
-	Scripts, Strict, Write, Network, Secrets, Proxy bool
-	Packages                                        []Package
-}
-
-// ParseInstall recognizes switches anywhere in the list. Proxy records
-// the request even without networking so the launcher can warn once.
-func ParseInstall(words []string) InstallPlan {
-	p, _ := InstallOperands(words)
-	return p
+	Scripts, Write, Network, Secrets, Proxy bool
+	Packages                                []Package
 }
 
 // InstallOperands returns normalized install arguments in plan order.
 // Keep invalid words intact for diagnostics and version bytes verbatim.
 func InstallOperands(words []string) (InstallPlan, []string) {
-	p := InstallPlan{Strict: true}
+	var p InstallPlan
 	var operands []string
 	for _, word := range words {
 		switch word {
 		case "--allow-scripts":
 			p.Scripts = true
 		case "--strict":
-			p.Strict, p.Write, p.Network = true, false, false
+			p.Write, p.Network = false, false
 		case "-w", "--write":
-			p.Write, p.Strict = true, false
+			p.Write = true
 		case "-n", "--network":
-			p.Network, p.Strict = true, false
+			p.Network = true
 		case "-s", "--allow-secrets":
 			p.Secrets = true
 		case "--proxy":
