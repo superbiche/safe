@@ -60,19 +60,14 @@ func ledgerList(raw json.RawMessage, optional bool) ([]string, error) {
 	return ids, nil
 }
 
-// SelectGeneration validates every origin, including those unrelated to the
-// input. The first read only checks freshness. At commit the caller supplies
-// the verified digest to detect a different statement for the same second.
-// Older ledgers without a digest can still be upgraded on an equal generation.
-func SelectGeneration(raw []byte, origin, stamp, digest string) (Generation, error) {
-	g, _, err := readGeneration(raw, origin, stamp, digest)
-	return g, err
-}
-
 type marks struct {
 	applied, replaced, refused []string
 }
 
+// readGeneration validates every origin, including those unrelated to the
+// input. The first read only checks freshness. At commit the caller supplies
+// the verified digest to detect a different statement for the same second.
+// Older ledgers without a digest can still be upgraded on an equal generation.
 func readGeneration(raw []byte, origin, stamp, digest string) (Generation, marks, error) {
 	incoming, err := followEpoch(stamp)
 	if err != nil || !signedHost.MatchString(origin) || !utf8.Valid(raw) {

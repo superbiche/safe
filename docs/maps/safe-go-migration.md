@@ -234,9 +234,9 @@ same bytes and requires the core to agree on the version and decision.
 Standalone checkouts use the Bash result. Extraction, the independent
 tree hash comparison and installer invocation stay in Bash.
 
-`run-history follow` consumes one outcome per input file, computes the
-summary and returns the command status. Bash checks both against the same
-outcomes and uses its calculation directly in a standalone checkout.
+Go summarizes both follow operations directly. The standalone runner
+counts outcomes in Bash. Neither needs the former `run-history follow`
+request.
 
 `run-package` holds the sandbox usage lock while checking policy and editing
 the current snapshot. Only an operator's decision to remember a package
@@ -263,8 +263,8 @@ publication. Older shells still consume the original reply directly.
 
 Status, audit history, lists and host reviews require a built
 sibling even in a checkout. Without it, the runner exits 100 before
-initialization or probes and prints the build command. Only `append` and
-`follow` remain under `run-history`. Go now selects audit records, probes
+initialization or probes and prints the build command. Only `append`
+remains under `run-history`. Go now selects audit records, probes
 status and reads lists directly. Native review publishes the digest and
 revocation removes entries from it. The intermediate `since`, `audit`,
 `status`, `list`, `review` and `drop` requests were retired before release.
@@ -338,53 +338,18 @@ the lock and compares the reviewed pin again under the shared host lock
 before publishing each edit. It can revoke a local pin. Its signed host
 export takes the directory lock around both renames.
 
-The remaining follow protocols support older shell runners and parity
-tests. After GPG verification, `safe-core run-host-statement` reads the verified
-v2 document on stdin. It binds its digest and origin to the sorted pin rows,
-canonical install identities, closure confirmations and validation messages.
-The runner recomputes the plan with jq and checks repeated member paths before
-using it. The standalone reader cannot establish unique closure keys and
-continues to omit those confirmations.
+The installed follower verifies the signed v2 statement in Go and binds
+its digest to the exact bytes. It checks freshness before registry I/O,
+then reads the ledger again under the host lock. It checks for timestamp
+collisions and local pin conflicts, records each identity before writing
+its pin and restores the mark on a reported write failure. Preview makes
+the same decisions without publishing. The intermediate `run-host-statement`
+and six `run-follow-*` commands were retired before release.
 
-After the freshness check, Bash records each valid signed pin, its local
-status and any registry result. `safe-core run-follow-collect` reads those
-observations in one NUL-delimited stream and returns ordered candidates,
-canonical signed identities and sorted unique advisory IDs per override.
-Bash checks the full projection with the standalone jq calculation before
-taking the publication lock. The check preserves statement order for override
-keys. Registry requests, per-entry diagnostics and GPG verification stay
-in Bash.
-
-`safe-core run-follow-ledger` validates every origin in the ledger snapshot
-on stdin and selects the generation by instant. It checks same-second digest
-collisions at commit. Bash verifies the decision and the prior timestamp
-independently, retaining the standalone path. It reads again under the host
-lock after registry I/O. `safe-core run-follow-edit` checks the generation
-again and prepares a reset, an applied identity with an optional replacement,
-a refusal, or the signer and statement sets. Bash verifies each proposed
-edit with the standalone jq calculation, preserves statement order for
-override keys and publishes only the selected origin's changes. It owns
-the pin write and rollback. Collections and complete ledgers travel over
-pipes to keep large documents off the command line.
-
-`safe-core run-follow-pin` compares a verified candidate with the local
-pin and ledger. It resolves conflicts by generation across origins, honors
-prior refusals and prepares the complete row for an add, replacement or
-same-origin override refresh. Bash checks the decision and row against its
-standalone calculation before marking the identity. It checks the host
-snapshot again before rename and requests rollback of the mark on a
-reported write failure. Preview feeds earlier planned pins into the same
-calculation. Registry requests remain outside the writer lock.
-
-`safe-core run-follow-report` compares the original and proposed signed sets
-for one origin. Bash checks the entire report against its standalone jq
-output before the final snapshot write. `safe-core run-follow-publish`
-validates the proposed generation and stages the exact replacement beside
-the ledger under the caller's host lock. It checks the observed bytes before
-rename and uses a no-replace link for first publication. Bash verifies the
-receipt and file contents before continuing. Rollback uses the same protocol
-with the preceding bytes as the replacement. The standalone runner uses
-the same snapshot checks with `cmp`, `ln` and `mv`.
+Standalone Bash uses jq to collect observations, select generations and
+render the report. It checks the observed bytes before replacing the
+ledger and uses a no-replace link for first publication. It omits closure
+confirmations because jq cannot establish unique JSON keys.
 
 `scripts-allow add` runs the sibling auditor and fetches one exact npm
 document through system curl. Go displays the lifecycle hooks, reads

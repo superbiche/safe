@@ -158,20 +158,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 {
 		switch args[0] {
-		case "run-follow-report":
-			return runFollowReport(args[1:], stdin, stdout)
-		case "run-follow-publish":
-			return runFollowPublish(args[1:], stdin, stdout)
-		case "run-follow-collect":
-			return runFollowCollect(args[1:], stdin, stdout)
-		case "run-follow-pin":
-			return runFollowPin(args[1:], stdin, stdout)
-		case "run-follow-edit":
-			return runFollowEdit(args[1:], stdin, stdout)
-		case "run-follow-ledger":
-			return runFollowLedger(args[1:], stdin, stdout)
-		case "run-host-statement":
-			return runHostStatement(args[1:], stdin, stdout)
 		case "release-state":
 			return releaseState(args[1:], stdin, stdout)
 		case "release-tag":

@@ -219,8 +219,7 @@ func (b *followBatch) collect(applied []string) error {
 	return json.Unmarshal(data, &b.candidates)
 }
 
-// Merge the very same deltas used by run-follow-edit. Reset replaces only
-// this origin. Remember the digest immediately, including on an interrupted
+// Reset replaces only this origin. Remember the digest immediately on an interrupted
 // first application, so a retry cannot switch statements at the same instant.
 func (b *followBatch) edit(state []byte, op string, args ...string) ([]byte, error) {
 	s := b.s

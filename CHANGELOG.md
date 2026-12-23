@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Removed eight development-only intermediates for signed follow (`run-host-statement`, six `run-follow-*` commands and `run-history follow`). Public follow commands and signed statement formats are unchanged. Update older development copies of `safe-run` and `safe-core` together with `install.sh`.
+
 - Removed four development-only host staging commands (`run-host-allow`, `run-host-import`, `run-host-export`, `run-signed-export`). Public imports, exports and grants keep their existing formats. Update older development copies of `safe-run` and `safe-core` together with `install.sh`.
 
 - Concurrent installs now preserve each other's receipts, approvals and revocations. Optional install peers publish exact source-bound decisions after each local change, including the last package in a batch. Peer decisions confer installation only. An advisory exception must cover the same blocking IDs. Malware, supply-chain, blocklist, integrity and private-origin checks remain in force.

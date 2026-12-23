@@ -152,16 +152,14 @@ STUB
   follow_pinned_signers signers
   [[ $signers == "$expected" && $(cat "$config") == '{}' ]]
   printf '%s' "$valid" >"$config"
-  for TARGET in 'run-config signers' 'run-history follow'; do
-    for FAULT in silent short extra header body late; do
-      : >"$work/rings"
-      invoke 100 cmd_host_allow_follow
-      grep -q 'dispatcher unusable' "$work/err"
-      if grep -q 'follow complete:' "$work/err"; then fail 'partial summary'; fi
-      invoke 100 cmd_private_registry_follow
-      grep -q 'dispatcher unusable' "$work/err"
-      if [[ $TARGET == 'run-config signers' && -s $work/rings ]]; then fail 'unconfirmed keyring'; fi
-    done
+  for FAULT in silent short extra header body late; do
+    : >"$work/rings"
+    invoke 100 cmd_host_allow_follow
+    grep -q 'dispatcher unusable' "$work/err"
+    if grep -q 'follow complete:' "$work/err"; then fail 'partial summary'; fi
+    invoke 100 cmd_private_registry_follow
+    grep -q 'dispatcher unusable' "$work/err"
+    [[ ! -s $work/rings ]] || fail 'unconfirmed keyring'
   done
   echo "ok - one signer snapshot, skew stops before keyring or summary"
 )

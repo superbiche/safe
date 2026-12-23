@@ -22,19 +22,19 @@ func TestLedgerSelection(t *testing.T) {
 		{"2026-03-01T01:00:00+00:60", "old", "current"},
 		{"2026-03-02T00:00:00+24:00", "old", "current"},
 	} {
-		got, err := SelectGeneration([]byte(ledgerDoc), "alpha", tc.stamp, tc.digest)
+		got, _, err := readGeneration([]byte(ledgerDoc), "alpha", tc.stamp, tc.digest)
 		if err != nil || got.Action != tc.want || got.Prior != "2026-03-01T02:00:00+02:00" {
 			t.Errorf("%+v: %+v %v", tc, got, err)
 		}
 	}
 	for _, raw := range []string{ledgerDoc, `{"origins":{}}`} {
-		g, err := SelectGeneration([]byte(raw), "Alpha", ledgerStamp, "old")
+		g, _, err := readGeneration([]byte(raw), "Alpha", ledgerStamp, "old")
 		if err != nil || g != (Generation{Action: "new"}) {
 			t.Fatal(g, err)
 		}
 	}
 	legacy := `{"origins":{"alpha":{"accepted":"2026-03-01T00:00:00Z","applied":[],"replaced":null,"refused":[]}}}`
-	g, err := SelectGeneration([]byte(legacy), "alpha", ledgerStamp, "new")
+	g, _, err := readGeneration([]byte(legacy), "alpha", ledgerStamp, "new")
 	if err != nil || g.Action != "current" {
 		t.Fatal(g, err)
 	}
@@ -55,12 +55,12 @@ func TestLedgerMalformed(t *testing.T) {
 		strings.Replace(ledgerDoc, `"extension"`, `"refused"`, 1),
 		fmt.Sprintf(`{"origins":{"alpha":%s,"other":{"accepted":"2026-02-29T00:00:00Z","applied":[]}}}`, ledgerRow),
 	} {
-		if g, err := SelectGeneration([]byte(raw), "alpha", ledgerStamp, ""); err == nil || g != (Generation{}) {
+		if g, _, err := readGeneration([]byte(raw), "alpha", ledgerStamp, ""); err == nil || g != (Generation{}) {
 			t.Errorf("accepted %q: %+v", raw, g)
 		}
 	}
 	for _, stamp := range []string{"2026-02-29T00:00:00Z", ledgerStamp + "\n", "2026-03-01T24:00:00Z", "2026-03-01T00:00:00+24:01", "2026-03-01T00:00:00", "2026-03-01T00:00:00.1Z"} {
-		if _, err := SelectGeneration([]byte(ledgerDoc), "alpha", stamp, ""); err == nil {
+		if _, _, err := readGeneration([]byte(ledgerDoc), "alpha", stamp, ""); err == nil {
 			t.Errorf("accepted %q", stamp)
 		}
 	}
@@ -69,7 +69,7 @@ func TestLedgerMalformed(t *testing.T) {
 func TestLedgerLarge(t *testing.T) {
 	entries := strings.Repeat(`"npm:pkg@1",`, 20000) + `"npm:tail@2"`
 	raw := strings.Replace(ledgerDoc, `"x@1"`, entries, 1)
-	g, err := SelectGeneration([]byte(raw), "alpha", ledgerStamp, "old")
+	g, _, err := readGeneration([]byte(raw), "alpha", ledgerStamp, "old")
 	if err != nil || g.Action != "current" {
 		t.Fatal(g, err)
 	}
