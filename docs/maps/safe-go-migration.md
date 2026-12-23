@@ -242,8 +242,9 @@ request.
 
 `run-package` holds the sandbox usage lock while checking policy and editing
 the current snapshot. Only an operator's decision to remember a package
-can insert a name. `run-config sandbox` still prepares edits for older
-shells that take the lock themselves. A standalone checkout uses jq.
+can insert a name. The runner no longer sends lookup, remember or refresh
+requests through the retired `run-config sandbox` protocol. A standalone
+checkout uses jq under the same lock for writes.
 
 `safe-core run-history append` writes one audit decision or host execution
 from the runner's private pipe. Bash supplies the timestamp and never

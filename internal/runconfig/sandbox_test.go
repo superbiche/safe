@@ -39,8 +39,7 @@ func TestSandboxMembership(t *testing.T) {
 	}
 }
 
-func TestSandboxUse(t *testing.T) {
-	file := t.TempDir() + "/store"
+func TestSandboxUseSnapshot(t *testing.T) {
 	const day = "2026-03-01"
 	for _, tc := range []struct {
 		value    string
@@ -55,10 +54,8 @@ func TestSandboxUse(t *testing.T) {
 		{`{"times_used":"5"}`, true, 0}, {`{"times_used":-1}`, false, 0},
 	} {
 		raw := `{"extra":9007199254740993,"packages":{"n":` + tc.value + `,"N":{"x":1}}}`
-		if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
-			t.Fatal(err)
-		}
-		cfg, err := SandboxUse(file, "n", "v\n", day, tc.remember)
+		snapshot := []byte(raw)
+		cfg, err := SandboxUseSnapshot(snapshot, "n", "v\n", day, tc.remember)
 		if tc.count == 0 {
 			if err == nil || cfg != nil {
 				t.Errorf("accepted %+v", tc)
@@ -73,14 +70,15 @@ func TestSandboxUse(t *testing.T) {
 			!reflect.DeepEqual(p["n"], map[string]any{"last_version": "v\n", "last_used": day, "times_used": tc.count}) {
 			t.Errorf("%+v => %v", tc, cfg)
 		}
-		if b, err := os.ReadFile(file); err != nil || string(b) != raw {
+		if string(snapshot) != raw {
 			t.Fatal("snapshot changed")
 		}
 	}
-	if _, err := SandboxUse(file, "missing", "1", day, false); !os.IsNotExist(err) {
+	empty := []byte(`{"packages":{}}`)
+	if _, err := SandboxUseSnapshot(empty, "missing", "1", day, false); !os.IsNotExist(err) {
 		t.Fatal("resurrected missing entry", err)
 	}
-	if _, err := SandboxUse(file, "missing", "1", "2026-02-29", true); err == nil {
+	if _, err := SandboxUseSnapshot(empty, "missing", "1", "2026-02-29", true); err == nil {
 		t.Fatal("invalid date accepted")
 	}
 }

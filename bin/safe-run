@@ -1491,35 +1491,17 @@ sandbox_store_unusable() {
   exit 100
 }
 
-sandbox_store_reply() {
-  local -n answer=$1
-  local path=$2 op=$3 name=$4
-  shift 3
-  local -a frame=()
-  mapfile -d '' -t frame < <(
-    set -o pipefail
-    local rc=0
-    printf '%s\0' "$@" end | "$CORE_EXE" run-config sandbox "$path" "$op" 2>/dev/null || rc=$?
-    printf 'rc=%s\0' "$rc"
-  )
-  [[ ${#frame[@]} == 5 && ${frame[0]} == "$op" && ${frame[1]} == "$name" &&
-    ${frame[3]} == end && ${frame[4]} == rc=0 ]] || return 1
-  answer=${frame[2]}
-}
-
+# Standalone checkout only. With a core, the decision and run-package
+# read the store directly and the launcher owns the complete edit.
 in_sandbox_known() {
   local pkg=$1 state
-  if [[ -x $CORE_EXE ]]; then
-    sandbox_store_reply state "$SANDBOX_KNOWN_FILE" lookup "$pkg" || sandbox_store_unusable
-  else
-    [[ -e $SANDBOX_KNOWN_FILE || -L $SANDBOX_KNOWN_FILE ]] || return 1
-    [[ -f $SANDBOX_KNOWN_FILE ]] || sandbox_store_unusable
-    state=$(jq -sr --arg p "$pkg" '
-      if length != 1 or (.[0].packages|type) != "object" then error("invalid store")
-      elif (.[0].packages[$p]|type) == "object" then true
-      elif .[0].packages[$p] then error("invalid entry")
-      else false end' "$SANDBOX_KNOWN_FILE" 2>/dev/null) || sandbox_store_unusable
-  fi
+  [[ -e $SANDBOX_KNOWN_FILE || -L $SANDBOX_KNOWN_FILE ]] || return 1
+  [[ -f $SANDBOX_KNOWN_FILE ]] || sandbox_store_unusable
+  state=$(jq -sr --arg p "$pkg" '
+    if length != 1 or (.[0].packages|type) != "object" then error("invalid store")
+    elif (.[0].packages[$p]|type) == "object" then true
+    elif .[0].packages[$p] then error("invalid entry")
+    else false end' "$SANDBOX_KNOWN_FILE" 2>/dev/null) || sandbox_store_unusable
   case $state in
     true) return 0 ;;
     false) return 1 ;;
@@ -1527,10 +1509,8 @@ in_sandbox_known() {
   esac
 }
 
-# Recompute the exact one-row edit for the installed proposal check. The
-# standalone checkout uses the same expression to produce its candidate.
 sandbox_usage_json() {
-  jq -s --arg p "$1" --arg v "$2" --arg d "$3" --arg op "$4" --arg source "$5" --slurpfile proposal "$5" '
+  jq -s --arg p "$1" --arg v "$2" --arg d "$3" --arg op "$4" '
     if length != 1 or (.[0].packages|type) != "object" then error("invalid store") else .[0] end
     | .packages[$p] as $entry
     | if $entry and ($entry|type) != "object" then error("invalid entry")
@@ -1539,14 +1519,12 @@ sandbox_usage_json() {
     | if ($n|type) != "number" or $n < 0 or $n >= 9007199254740991 or ($n|floor) != $n
       then error("invalid use count") else . end
     | .packages[$p] = {last_version:$v, last_used:$d, times_used:($n + 1)}
-    | if $source == "/dev/null" then .
-      elif $proposal != [.] then error("wrong edit") else empty end
-  ' "$6"
+  ' "$5"
 }
 
 write_sandbox_usage() (
   local pkg=$1 version=$2 op=$3 file=$SANDBOX_KNOWN_FILE
-  local dir lock_fd day state
+  local dir lock_fd day
   umask 077
   [[ -f $file && ! -L $file.lock && ( ! -e $file.lock || -f $file.lock ) ]] || return 1
   exec {lock_fd}>>"$file.lock" || return 1
@@ -1557,13 +1535,7 @@ write_sandbox_usage() (
   trap 'exit 143' TERM
   [[ -f $file ]] && cat -- "$file" >"$dir/store" || return 1
   day=$(date -I) || return 1
-  if [[ -x $CORE_EXE ]]; then
-    sandbox_store_reply state "$dir" "$op" "$pkg" "$version" "$day" || return 1
-    [[ $state == prepared && -f $dir/candidate && ! -L $dir/candidate ]] || return 1
-    sandbox_usage_json "$pkg" "$version" "$day" "$op" "$dir/candidate" "$dir/store" >/dev/null || return 1
-  else
-    sandbox_usage_json "$pkg" "$version" "$day" "$op" /dev/null "$dir/store" >"$dir/candidate" || return 1
-  fi
+  sandbox_usage_json "$pkg" "$version" "$day" "$op" "$dir/store" >"$dir/candidate" || return 1
   [[ -s $dir/candidate && -f $file ]] && cmp -s -- "$dir/store" "$file" || return 1
   mv -fT -- "$dir/candidate" "$file"
 )

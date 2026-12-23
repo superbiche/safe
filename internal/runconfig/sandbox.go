@@ -40,27 +40,14 @@ func sandboxRow(cfg Config, name string) (map[string]any, map[string]any, error)
 	return packages, row, nil
 }
 
-// SandboxUse prepares a new snapshot under the caller's lock. Only an
-// explicit remember can add a missing name. Never resurrect a removed
-// entry on a refresh after an earlier lookup.
-func SandboxUse(file, name, version, day string, remember bool) (Config, error) {
-	cfg, err := Read(file)
-	if err != nil {
-		return nil, err
-	}
-	return sandboxUse(cfg, name, version, day, remember)
-}
-
 // SandboxUseSnapshot edits exactly the bytes the publisher will compare.
+// Only an explicit remember may insert a name. Never resurrect a removed
+// entry on a refresh after an earlier lookup.
 func SandboxUseSnapshot(raw []byte, name, version, day string, remember bool) (Config, error) {
 	cfg, err := parseConfig(raw)
 	if err != nil {
 		return nil, err
 	}
-	return sandboxUse(cfg, name, version, day, remember)
-}
-
-func sandboxUse(cfg Config, name, version, day string, remember bool) (Config, error) {
 	if !utf8.ValidString(version) {
 		return nil, os.ErrInvalid
 	}

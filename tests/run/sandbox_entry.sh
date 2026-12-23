@@ -54,6 +54,26 @@ check_entry 2 forged
 [[ ! -e $cfg && ! -e unexpected && ! -e calls ]] || fail 'cold entry side effects'
 mkdir -p "$cfg"
 echo '{"packages":{"fixture":{"times_used":0},"peer":{"note":"keep"}}}' >"$file"
+# The old lookup took a file and the two editors took a snapshot directory.
+mkdir proposal
+cp "$file" proposal/store
+for op in lookup refresh remember; do
+  path=$PWD/proposal
+  case $op in
+    lookup) path=$file; printf '%s\0' fixture end >request ;;
+    refresh) printf '%s\0' fixture 1.2.3 2026-03-01 end >request ;;
+    remember) printf '%s\0' other 1.2.3 2026-03-01 end >request ;;
+  esac
+  rc=0
+  {
+    "$layout/safe-core" run-config sandbox "$path" "$op" >out 2>err || rc=$?
+    cmp request - || fail "$op read input"
+  } <request
+  [[ $rc == 2 && ! -s out && ! -s err && ! -e proposal/candidate && ! -e $file.lock ]] || fail "$op still active"
+  cmp proposal/store "$file"
+done
+echo 'ok - retired sandbox store requests refuse before reading or staging'
+
 # A shell and core of different ages share the very same lock.
 refresh() {
   local rc=0
@@ -75,6 +95,35 @@ jq -e '.packages.fixture.times_used==12 and .packages.fixture.last_version=="1.2
 [[ $(stat -c %a "$file") == 600 && ! -e unexpected ]] || fail 'mode or preflight'
 if [[ -e calls ]]; then [[ $(grep -cx image calls) == 6 && $(wc -l <calls) == 6 ]]; fi
 echo 'ok - cold refusals, preserved stdin and twelve mixed updates before image lookup'
+rm -f calls
+# Exercise actual installed routing, including the second lookup before
+# launch. No failed read or edit may reach the engine or create a grant.
+for raw in '{' '{}' '{"packages":[]}' '{"packages":{}} {}' '{"packages":{"fixture":true}}' \
+  '{"packages":{"fixture":{},"fixture":{}}}' '{"packages":{"fixture":{"times_used":-1}}}' \
+  '{"packages":{"fixture":{"times_used":1.5}}}' '{"packages":{"fixture":{"times_used":"3"}}}' \
+  '{"packages":{"fixture":{"times_used":9007199254740991}}}'; do
+  echo "$raw" >"$file"
+  cp "$file" saved
+  refresh invalid 100
+  cmp "$file" saved
+done
+rm "$file"
+mkfifo "$file"
+refresh fifo 100
+rm "$file"
+echo '{"packages":{"fixture":{}}}' >real-store
+ln -s "$work/real-store" "$file"
+rm -f "$file.lock"
+ln -s "$work/absent" "$file.lock"
+refresh lock 100
+[[ -L $file && ! -e calls && ! -e unexpected && ! -e absent ]]
+if grep -q 'running .* in Podman' err-lock; then fail 'announced Podman'; fi
+rm "$file.lock"
+refresh symlink 1
+[[ ! -L $file && $(stat -c %a "$file") == 600 ]]
+jq -e '.packages.fixture.times_used==1' "$file" >/dev/null
+jq -e '.packages.fixture=={}' real-store >/dev/null
+echo 'ok - installed runner rejects invalid usage and replaces a symlink without editing its target'
 rm -f calls
 mv "$layout/safe-core" "$layout/real"
 cat >"$layout/safe-core" <<'STUB'
