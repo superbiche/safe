@@ -12,11 +12,11 @@ work=$SAFE_TEST_ROOT/tmp
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 
 exercise() (
-  local layout variant=$1 doc="$work/$1 in file" word rc
+  local layout variant=standalone doc="$work/statement in file" word
   layout=$(safe_test_layout "$ROOT" "$work/$variant" --roots-under "$work/$variant-roots")
   set -- --no-init --version
   source "$layout/safe-run" >/dev/null
-  if [[ $variant == standalone ]]; then CORE_EXE="$layout/no-core"; fi
+  CORE_EXE="$layout/no-core"
   local -a statement=()
   cat >"$doc" <<'JSON'
 {"schema":"safe-host-allow-export/2","host":"alpha","exported_at":"2026-03-01T01:00:00+01:00",
@@ -34,7 +34,6 @@ JSON
   jq -e 'length == 2 and (.[0]|contains("version=1.X"))' <<<"${statement[4]}" >/dev/null
   [[ ${statement[5]} == ready && ${statement[6]} == b && ${statement[9]} == sha-X &&
      ${statement[12]} == fields && ${statement[19]} == fields ]]
-  printf '%s\0' "${statement[@]}" >"$work/$variant.rows"
   if prepare_follow_statement statement "$doc" other; then fail 'wrong host'; fi
   cat "$doc" "$doc" >"$doc.bad"
   if prepare_follow_statement statement "$doc.bad" alpha 2>/dev/null; then fail 'two documents'; fi
@@ -47,44 +46,8 @@ JSON
     {ecosystem:"npm",name:"x",version:"1",advisories:["Z","A"],wait:false,allowed:""}
   ]' "$doc" >"$doc.more"
   prepare_follow_statement statement "$doc.more" alpha
-  if [[ $variant == standalone ]]; then
-    [[ ${statement[3]} == '{}' && ${statement[4]} == *"not followed"* ]]
-  else
-    [[ ${statement[3]} == '{"npm:x@1":{"advisories":["A","Z"],"wait":false}}' && ${statement[4]} == *"entries 1, 2 of 3"* ]]
-    sed 's/"wait": true/"wait": false,"wait": true/' "$doc.more" >"$doc.dup"
-    prepare_follow_statement statement "$doc.dup" alpha
-    [[ ${statement[3]} == '{}' && ${statement[4]} == *"repeated JSON keys"* && ${statement[5]} == ready ]]
-    export REAL_CORE=$CORE_EXE FAULT
-    CORE_EXE="$work/skew"
-    cat >"$CORE_EXE" <<'SKEW'
-#!/usr/bin/env bash
-set -eu
-if [[ $1 == repeated-members ]]; then
-  [[ $FAULT != bad-paths ]] || exit 0
-  exec "$REAL_CORE" "$@"
-fi
-mapfile -d '' -t frame < <("$REAL_CORE" "$@")
-case $FAULT in
-  silent) exit 0 ;;
-  short) printf 'host-statement\0'; exit 0 ;;
-  extra) printf 'extra\0' ;;
-  late|bad-paths) ;;
-  *) frame[1]=$(jq -c "$FAULT" <<<"${frame[1]}") ;;
-esac
-printf '%s\0' "${frame[@]}"
-if [[ $FAULT == late ]]; then exit 3; fi
-SKEW
-    chmod +x "$CORE_EXE"
-    for FAULT in silent short extra late bad-paths '.host="other"' '.digest=""' '.pins|=reverse' \
-      '.installs.valid=[]' '.closures.valid={}' '.closures.errors=[]' '.exported_at="2026-04-01T00:00:00Z"'; do
-      rc=0
-      (prepare_follow_statement statement "$doc.more" alpha) >"$work/out" 2>"$work/err" || rc=$?
-      [[ $rc == 100 && ! -s $work/out ]] && grep -q 'dispatcher unusable' "$work/err" || fail "$FAULT rc=$rc"
-    done
-  fi
+  [[ ${statement[3]} == '{}' && ${statement[4]} == *"not followed"* ]]
   [[ ! -e $HOST_ALLOW_FILE && ! -e $CONFIG_DIR/follow-state.json ]]
-  echo "ok - $variant statement snapshots, ordered pins, allowance validation and closure duplicates"
+  echo "ok - $variant statement snapshots, ordered pins, allowance validation and closure exclusion"
 )
-exercise built
-exercise standalone
-cmp "$work/built.rows" "$work/standalone.rows"
+exercise

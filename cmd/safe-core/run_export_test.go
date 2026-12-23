@@ -17,6 +17,13 @@ func TestRetiredHostStaging(t *testing.T) {
 	}
 	t.Cleanup(func() { loadRoots = previous })
 	for _, args := range [][]string{
+		{"run-host-statement", "origin"},
+		{"run-follow-ledger", "origin", "2026-03-01T00:00:00Z", ""},
+		{"run-follow-edit", "reset", "origin"},
+		{"run-follow-pin", "origin", "2026-03-01T00:00:00Z"},
+		{"run-follow-collect", "origin", "2026-03-01T00:00:00Z"},
+		{"run-follow-report", "origin", "preview"},
+		{"run-follow-publish", home + "/follow-state.json", "origin", "2026-03-01T00:00:00Z"},
 		{"run-host-import"}, {"run-host-export"},
 		{"run-host-allow", "add", home}, {"run-host-allow", "update", home},
 		{"run-host-allow", "remove", home}, {"run-host-allow", "import", home},

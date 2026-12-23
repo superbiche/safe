@@ -11,12 +11,56 @@ safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/core"
 work=$SAFE_TEST_ROOT/tmp
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 
+# The installed follower handles the whole signed generation in Go.
+retired_follow() (
+  local layout stamp=2026-03-01T00:00:00Z ledger row rc
+  layout=$(safe_test_layout "$ROOT" "$work/built" --roots-under "$work/built-roots")
+  cd "$work"
+  ledger='{"origins":{"alpha":{"accepted":"2026-03-01T00:00:00Z","applied":[]}},"extra":"private-marker"}'
+  row='{"name":"private-marker","version":"2","sha":"stub","ecosystem":"npm","generation":"2026-03-01T00:00:00Z","disposition":"replace"}'
+  rejected() {
+    rc=0
+    { "$layout/safe-core" "$@" >out 2>err || rc=$?; cat >rest; } <request
+    [[ $rc == 2 && ! -s out && ! -e follow-state.json ]] || fail "$* rc=$rc"
+    cmp request rest
+    if [[ $1 == run-history ]]; then
+      # Only fixed outcome names are valid. A retired subcommand is silent.
+      [[ ! -s err ]] || fail "$* unexpected diagnostic"
+    else
+      grep -aFq private-marker request || fail "$* missing input marker"
+      if grep -aFq private-marker err; then fail "$* disclosed input"; fi
+    fi
+  }
+  printf '%s' '{"schema":"safe-host-allow-export/2","host":"alpha","exported_at":"2026-03-01T00:00:00Z","packages":{"private-marker":{"version":"1"}}}' >request
+  rejected run-host-statement alpha
+  printf '%s' "$ledger" >request
+  rejected run-follow-ledger alpha "$stamp" ''
+  printf '%s\0' '{"origins":{},"extra":"private-marker"}' "$stamp" '' end >request
+  rejected run-follow-edit reset alpha
+  printf '%s\0' 2026-03-01 "$ledger" "$row" '{"version":"1"}' end >request
+  rejected run-follow-pin alpha "$stamp"
+  printf '%s\0' private-marker 1 npm '' '' '' absent verified end >request
+  rejected run-follow-collect alpha "$stamp"
+  printf '%s\0' "$ledger" "$ledger" end >request
+  rejected run-follow-report alpha preview
+  printf '%s\0' '' "$ledger" end >request
+  rejected run-follow-publish "$work/follow-state.json" alpha "$stamp"
+  printf '%s\0' current end >request
+  rejected run-history follow host-allow
+  rejected run-history follow private-registry
+  printf '%s\0' private-marker end >request
+  rejected run-history follow host-allow
+  rejected run-history follow private-registry
+  echo 'ok - retired follow requests refuse before reading or publishing'
+)
+retired_follow
+
 exercise() (
-  local layout variant=$1 stamp=2026-03-01T00:00:00Z ledger previous selected rc fault
+  local layout variant=standalone stamp=2026-03-01T00:00:00Z ledger previous selected rc fault
   layout=$(safe_test_layout "$ROOT" "$work/$variant" --roots-under "$work/$variant-roots")
   set -- --no-init --version
   source "$layout/safe-run" >/dev/null
-  if [[ $variant == standalone ]]; then CORE_EXE="$layout/no-core"; fi
+  CORE_EXE="$layout/no-core"
   ledger=$CONFIG_DIR/follow-state.json
   [[ $ledger == "$SAFE_TEST_ROOT"/* ]]
   local -a statement=("$stamp" digest '[]' '{}' '[]')
@@ -52,10 +96,6 @@ exercise() (
   rm "$ledger"; mkfifo "$ledger"; reject
   rm "$ledger"; ln -s missing "$ledger"; reject
   rm "$ledger"
-  if [[ $variant == built ]]; then
-    printf '{"origins":{},"orig\\u0069ns":{}}' >"$ledger"; reject
-    printf '{"origins":{},"extra":"\377"}' >"$ledger"; reject
-  fi
   (
     # A pin already applied to this generation still contributes its signed
     # identity. A failed lookup or conflict cannot create a new grant.
@@ -89,7 +129,6 @@ exercise() (
       and .block_overrides=={"npm:x@1":["STUB:1","STUB:2"],"python:Py@1":["STUB:3"]}' "$ledger" >/dev/null
     jq -e '.packages | keys_unsorted==["end","conflict","change","Py"] and .end.sha=="kept"
       and .conflict.ecosystem=="py" and .change.version=="2" and .Py.sha=="registry"' "$HOST_ALLOW_FILE" >/dev/null
-    cp "$ledger" "$work/$variant.collected"
     echo "ok - $variant collection preserves applied identities, large fields, overrides, lookup order and stdin"
   )
 
@@ -99,47 +138,13 @@ exercise() (
     cp "$HOST_ALLOW_FILE" "$work/before"
     registry_verified_integrity() { printf 'registry'; }
     statement=(2026-03-02T00:00:00Z newer '[]' '{}' '[]' ready end 1 npm '' '' '')
-    local -a faults
-    local expected diagnostic
-    if [[ $variant == built ]]; then
-      expected=100 diagnostic='dispatcher unusable'
-      faults=(silent short extra late 0 1 2 3 4 candidates sha disposition stamp ids overrides)
-      export REAL_CORE=$CORE_EXE FAULT
-      CORE_EXE=$work/collect-skew
-      cat >"$CORE_EXE" <<'STUB'
-#!/usr/bin/env bash
-set -eu
-if [[ $1 != run-follow-collect ]]; then exec "$REAL_CORE" "$@"; fi
-mapfile -d '' -t frame < <("$REAL_CORE" "$@")
-case $FAULT in
-  silent) exit 0 ;;
-  short) printf 'follow-collect\0'; exit 0 ;;
-  extra) printf 'extra\0' ;;
-  late) ;;
-  candidates) frame[3]=$(jq -c '.candidates=[]' <<<"${frame[3]}") ;;
-  sha) frame[3]=$(jq -c '.candidates[0].sha="other"' <<<"${frame[3]}") ;;
-  disposition) frame[3]=$(jq -c '.candidates[0].disposition="replace"' <<<"${frame[3]}") ;;
-  stamp) frame[3]=$(jq -c '.candidates[0].generation="other"' <<<"${frame[3]}") ;;
-  ids) frame[3]=$(jq -c '.ids+=["npm:other@1"]' <<<"${frame[3]}") ;;
-  overrides) frame[3]=$(jq -c '.overrides={"npm:end@1":["OTHER"]}' <<<"${frame[3]}") ;;
-  *) frame[FAULT]=wrong ;;
-esac
-printf '%s\0' "${frame[@]}"
-if [[ $FAULT == late ]]; then exit 3; fi
-STUB
-      chmod +x "$CORE_EXE"
-    else
-      expected=1 diagnostic='cannot collect signed pins with jq'
-      faults=(failed)
-      follow_collection_rows() { cat >/dev/null; return 1; }
-    fi
-    for FAULT in "${faults[@]}"; do
-      rc=0
-      (follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement) >"$work/out" 2>"$work/err" || rc=$?
-      [[ $rc == "$expected" && ! -s $work/out && $(cat "$ledger") == "$valid" ]] &&
-        grep -q "$diagnostic" "$work/err" || fail "$variant collection $FAULT rc=$rc"
-      cmp "$HOST_ALLOW_FILE" "$work/before"
-    done
+    local expected=1 diagnostic='cannot collect signed pins with jq'
+    follow_collection_rows() { cat >/dev/null; return 1; }
+    rc=0
+    (follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement) >"$work/out" 2>"$work/err" || rc=$?
+    [[ $rc == "$expected" && ! -s $work/out && $(cat "$ledger") == "$valid" ]] &&
+      grep -q "$diagnostic" "$work/err" || fail "$variant collection rc=$rc"
+    cmp "$HOST_ALLOW_FILE" "$work/before"
     echo "ok - $variant broken collection stops before the generation reset"
   )
 
@@ -238,7 +243,6 @@ STUB
       and .packages.b.sha=="kept" and .packages.b.block_override.advisories==["STUB:1"]
       and .packages.c=={version:"1",sha:"local"}' "$HOST_ALLOW_FILE" >/dev/null
     [[ $(stat -c %a "$HOST_ALLOW_FILE") == 600 ]]
-    cp "$HOST_ALLOW_FILE" "$work/$variant.pins"
     diff -u - "$events" <<'EVENTS'
 a@1 HOST_ALLOW_WRITE op=follow entries=4
 a@1 REPLACED old_pin=@0 new_pin=@1 origin_host=alpha generation=2026-03-01T00:00:00Z
@@ -304,183 +308,35 @@ EVENTS
     follow_prepare_report report alpha "$after" "$valid" committed
     [[ -z $report ]]
     rm -f "$ledger"
-    follow_publish_state "$ledger" "$valid" observed alpha "$stamp"
+    follow_publish_state "$ledger" "$valid" observed
     [[ $observed == "$valid" && $(stat -c %a "$ledger") == 600 ]]
     printf '%s\n' "$valid" >"$ledger"
     cp "$ledger" "$work/original"
     rc=0
-    follow_publish_state "$ledger" "$valid" observed alpha "$stamp" 2>"$work/err" || rc=$?
+    follow_publish_state "$ledger" "$valid" observed 2>"$work/err" || rc=$?
     [[ $rc == 1 ]] || fail 'stale ledger snapshot accepted'
     cmp "$ledger" "$work/original"
     statement=("$stamp" digest '[]' '{"npm:q@1":{"advisories":[],"wait":true}}' '[]')
-    if [[ $variant == standalone ]]; then
-      follow_report_jq() { printf 'partial report'; return 1; }
-      rc=0
-      follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement 2>"$work/err" || rc=$?
-      [[ $rc == 1 ]] && grep -q 'cannot compare ledger' "$work/err" || fail 'jq failure'
-      if grep -q 'partial report' "$work/err"; then fail 'partial jq output'; fi
-      cmp "$ledger" "$work/original"
-    else
-      export REAL_CORE=$CORE_EXE FAULT TARGET
-      CORE_EXE=$work/publication-skew
-      cat >"$CORE_EXE" <<'STUB'
-#!/usr/bin/env bash
-set -eu
-if [[ $1 != "$TARGET" ]]; then exec "$REAL_CORE" "$@"; fi
-if [[ $FAULT == late ]]; then "$REAL_CORE" "$@"; exit 3; fi
-cat >/dev/null
-case $FAULT in
-  silent) exit 0 ;;
-  short) printf 'partial\0'; exit 0 ;;
-  refused) exit 1 ;;
-  extra) printf 'extra\0' ;;
-esac
-if [[ $1 == run-follow-report ]]; then
-  printf '%s\0' follow-report "$2" "$3" 'incorrect' end
-else
-  if [[ $FAULT == stamp ]]; then set -- "$1" "$2" "$3" other; fi
-  printf '%s\0' follow-published "$3" "$4" end
-fi
-STUB
-      chmod +x "$CORE_EXE"
-      local dry expected
-      for TARGET in run-follow-report run-follow-publish; do
-        for dry in 1 0; do
-          if [[ $TARGET == run-follow-publish && $dry == 1 ]]; then continue; fi
-          for FAULT in silent short extra wrong late refused stamp; do
-            expected=100
-            if [[ $TARGET == run-follow-publish && $FAULT == refused ]]; then expected=1; fi
-            rc=0
-            (follow_apply_generation unused "$dry" alpha "$HOST_ALLOW_FILE" STUB statement) >"$work/out" 2>"$work/err" || rc=$?
-            [[ $rc == "$expected" && ! -s $work/out ]] || fail "$TARGET $dry $FAULT rc=$rc"
-            if grep -Eq '^followed |would-follow-|incorrect' "$work/err"; then fail 'unconfirmed report'; fi
-            if [[ $TARGET == run-follow-publish && $FAULT == late ]]; then
-              jq -e '.origins.alpha.closure_allowances["npm:q@1"].wait' "$ledger" >/dev/null
-              cp "$work/original" "$ledger"
-            else
-              cmp "$ledger" "$work/original"
-            fi
-          done
-        done
-      done
-      # Losing the receipt after a mark must neither start the pin write nor undo the mark.
-      TARGET=run-follow-publish FAULT=late
-      statement=("$stamp" digest '[]' '{}' '[]' ready d 1 npm '' '' '')
-      printf '%s\n' '{"packages":{}}' >"$HOST_ALLOW_FILE"
-      rc=0
-      (follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement) 2>"$work/err" || rc=$?
-      [[ $rc == 100 ]] && grep -q 'publication unconfirmed' "$work/err" || fail 'lost receipt'
-      jq -e '.origins.alpha.applied==["x@1","d@1"]' "$ledger" >/dev/null
-      cmp "$HOST_ALLOW_FILE" "$work/no-grants"
-    fi
+    follow_report_jq() { printf 'partial report'; return 1; }
+    rc=0
+    follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement 2>"$work/err" || rc=$?
+    [[ $rc == 1 ]] && grep -q 'cannot compare ledger' "$work/err" || fail 'jq failure'
+    if grep -q 'partial report' "$work/err"; then fail 'partial jq output'; fi
+    cmp "$ledger" "$work/original"
     echo "ok - $variant first publication, stale snapshot, report and publication failures"
   )
 
-  if [[ $variant == built ]]; then
-    (
-      export REAL_CORE=$CORE_EXE FAULT
-      CORE_EXE=$work/pin-skew
-      cat >"$CORE_EXE" <<'STUB'
-#!/usr/bin/env bash
-set -eu
-if [[ $1 != run-follow-pin ]]; then exec "$REAL_CORE" "$@"; fi
-mapfile -d '' -t frame < <("$REAL_CORE" "$@")
-case $FAULT in
-  silent) exit 0 ;;
-  short) printf 'follow-pin\0'; exit 0 ;;
-  late) ;;
-  extra) printf 'extra\0' ;;
-  origin) frame[6]=$(jq -c '.followed_from="other"' <<<"${frame[6]}") ;;
-  override) frame[6]=$(jq -c '.block_override={}' <<<"${frame[6]}") ;;
-  sha) frame[6]=$(jq -c '.sha="other"' <<<"${frame[6]}") ;;
-  skipped) frame[3]=keep; frame[6]="" ;;
-  *) frame[FAULT]=wrong ;;
-esac
-printf '%s\0' "${frame[@]}"
-if [[ $FAULT == late ]]; then exit 3; fi
-STUB
-      chmod +x "$CORE_EXE"
-      statement=("$stamp" digest '[]' '{}' '[]' ready d 1 npm '' '' '')
-      printf '%s\n' "$valid" >"$ledger"
-      printf '%s\n' '{"packages":{}}' >"$HOST_ALLOW_FILE"
-      cp "$HOST_ALLOW_FILE" "$work/before"
-      for FAULT in silent short extra late origin override sha skipped 0 1 2 3 4 5 6 7 8; do
-        rc=0
-        (follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement) >"$work/out" 2>"$work/err" || rc=$?
-        [[ $rc == 100 && ! -s $work/out && $(cat "$ledger") == "$valid" ]] &&
-          grep -q 'dispatcher unusable' "$work/err" || fail "pin $FAULT rc=$rc"
-        cmp "$HOST_ALLOW_FILE" "$work/before"
-      done
-      echo 'ok - broken pin replies stop before marking or writing'
-    )
-  fi
-
-  if [[ $variant == built ]]; then
-    export REAL_CORE=$CORE_EXE FAULT
-    CORE_EXE=$work/skew
-    cat >"$CORE_EXE" <<'STUB'
-#!/usr/bin/env bash
-set -eu
-if [[ $1 != run-follow-ledger || ( $FAULT == commit && -z $4 ) ]]; then exec "$REAL_CORE" "$@"; fi
-mapfile -d '' -t frame < <("$REAL_CORE" "$@")
-case $FAULT in
-  silent) exit 0 ;;
-  short) printf 'follow-ledger\0'; exit 0 ;;
-  extra) printf 'extra\0' ;;
-  late) ;;
-  commit) frame[4]=new ;;
-  *) frame[FAULT]=wrong ;;
-esac
-printf '%s\0' "${frame[@]}"
-if [[ $FAULT == late ]]; then exit 3; fi
-STUB
-    chmod +x "$CORE_EXE"
-    statement=("$stamp" digest '[]' '{}' '[]')
-    printf '%s\n' "$valid" >"$ledger"
-    for FAULT in silent short extra late 0 1 2 3 4 5 6 commit; do
-      rc=0
-      (follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement) >"$work/out" 2>"$work/err" || rc=$?
-      [[ $rc == 100 && ! -s $work/out && $(cat "$ledger") == "$valid" ]] &&
-        grep -q 'dispatcher unusable' "$work/err" || fail "$FAULT rc=$rc"
-    done
-    echo 'ok - broken replies at either read cannot advance the ledger'
-    cat >"$CORE_EXE" <<'STUB'
-#!/usr/bin/env bash
-set -eu
-if [[ $1 != run-follow-edit || $2 != "$STAGE" ]]; then exec "$REAL_CORE" "$@"; fi
-mapfile -d '' -t frame < <("$REAL_CORE" "$@")
-case $FAULT in
-  silent) exit 0 ;;
-  short) printf 'follow-edit\0'; exit 0 ;;
-  extra) printf 'extra\0' ;;
-  late) ;;
-  header) frame[0]=wrong ;;
-  op) frame[1]=wrong ;;
-  host) frame[2]=other ;;
-  document) frame[3]+=' {}' ;;
-  changed) frame[3]=$(jq -c '.granted=["npm:wrong@1"]' <<<"${frame[3]}") ;;
-esac
-printf '%s\0' "${frame[@]}"
-if [[ $FAULT == late ]]; then exit 3; fi
-STUB
-  else
-    # A failed standalone producer can emit a partial result. The caller
-    # must neither publish it nor blame a compiled sibling that isn't there.
-    jq() {
-      if [[ ${FUNCNAME[1]} == follow_prepare_edit && ${op:-} == "$STAGE" ]]; then
-        printf '{}\n'
-        return 5
-      fi
-      command jq "$@"
-    }
-  fi
-  local -a faults=(silent short extra late header op host document changed)
-  local expected=100 diagnostic='dispatcher unusable'
-  if [[ $variant == standalone ]]; then
-    faults=(partial)
-    expected=1
-    diagnostic='cannot prepare ledger edit with jq'
-  fi
+  # A failed standalone producer can emit a partial result. The caller
+  # must neither publish it nor blame a compiled sibling that isn't there.
+  jq() {
+    if [[ ${FUNCNAME[1]} == follow_prepare_edit && ${op:-} == "$STAGE" ]]; then
+      printf '{}\n'
+      return 5
+    fi
+    command jq "$@"
+  }
+  local expected=1
+  local diagnostic='cannot prepare ledger edit with jq'
   printf '%s\n' "$valid" >"$ledger"
   printf '%s\n' '{"packages":{"b":{"version":"1","followed_generation":"2026-03-02T00:00:00Z"}}}' >"$HOST_ALLOW_FILE"
   cp "$HOST_ALLOW_FILE" "$work/before"
@@ -492,19 +348,12 @@ STUB
       apply) statement+=(ready c 1 npm '' '' '') ;;
       refuse) statement+=(ready b 2 npm '' '' '') ;;
     esac
-    for FAULT in "${faults[@]}"; do
-      rc=0
-      (follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement) >"$work/out" 2>"$work/err" || rc=$?
-      [[ $rc == "$expected" && ! -s $work/out && $(cat "$ledger") == "$valid" ]] &&
-        grep -q "$diagnostic" "$work/err" || fail "$variant $STAGE/$FAULT rc=$rc"
-      cmp "$HOST_ALLOW_FILE" "$work/before"
-    done
+    rc=0
+    (follow_apply_generation unused 0 alpha "$HOST_ALLOW_FILE" STUB statement) >"$work/out" 2>"$work/err" || rc=$?
+    [[ $rc == "$expected" && ! -s $work/out && $(cat "$ledger") == "$valid" ]] &&
+      grep -q "$diagnostic" "$work/err" || fail "$variant $STAGE rc=$rc"
+    cmp "$HOST_ALLOW_FILE" "$work/before"
   done
   echo "ok - $variant failed edits stop before publication with exit $expected"
 )
-exercise built
-exercise standalone
-cmp "$work/built.result" "$work/standalone.result"
-cmp "$work/built.marks" "$work/standalone.marks"
-cmp "$work/built.pins" "$work/standalone.pins"
-cmp "$work/built.collected" "$work/standalone.collected"
+exercise
