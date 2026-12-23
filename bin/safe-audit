@@ -6876,30 +6876,122 @@ osv_classify() {
     "$JQ_VSEMVER $JQ_OSV_CLASSIFY" "$osv_file"
 }
 
+# Publication never retries the committed edit or supplies host authority.
+# Keep the caller's input for the package manager. Both ends are opt-in.
+publish_install_decisions() {
+  [[ -f "$RUN_STORE_DIR/install-peers.json" ]] || return 0
+  local -a reply=()
+  mapfile -d '' -t reply < <(
+    local rc=0
+    "$CORE_EXE" install-sync publish </dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  if [[ ${#reply[@]} != 4 || ${reply[0]} != safe-install-decisions/1 || ${reply[1]} != publish ||
+        ${reply[2]} != end || ${reply[3]} != rc=0 ]]; then
+    warn "install decisions changed locally; sharing unconfirmed; inspect install peers and the sync directory"
+  fi
+  return 0
+}
+
+# One verified snapshot per command, even for an entire npm project.
+read_install_decisions() {
+  local -a frame=()
+  local n i
+  mapfile -d '' -t frame < <(
+    local rc=0
+    "$CORE_EXE" install-sync read </dev/null || rc=$?
+    printf 'rc=%s\0' "$rc"
+  )
+  n=${#frame[@]}
+  (( n >= 4 && (n-4)%9 == 0 )) &&
+    [[ ${frame[0]} == safe-install-decisions/1 && ${frame[1]} == read &&
+       ${frame[n-2]} == end && ${frame[n-1]} == rc=0 ]] || return 1
+  for ((i=2; i<n-2; i+=9)); do
+    [[ -n ${frame[i]} && -n ${frame[i+1]} && -n ${frame[i+2]} &&
+       ${frame[i+3]} =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && ${frame[i+4]} =~ ^[1-9][0-9]*$ &&
+       ${frame[i+5]} =~ ^[0-9a-f]{64}$ && ${frame[i+6]} =~ ^(install|closure|closure-wait|closure-block)$ &&
+       ${frame[i+7]} == \[*\] && ( -z ${frame[i+8]} || ${frame[i+8]} =~ ^[0-9a-f]{64}$ ) ]] || return 1
+  done
+  install_decisions=("${frame[@]:2:n-4}")
+}
+
+peer_install_lookup() {
+  [[ -f "$RUN_STORE_DIR/install-peers.json" ]] || return 1
+  if (( ! install_decisions_read )); then
+    install_decisions_read=1
+    read_install_decisions || warn "could not verify install decisions; check install peers and the installed safe-core"
+  fi
+  local eco i source=""
+  if [[ -n "${CHECK_EFFECTIVE_SOURCES:-}" ]]; then
+    source=$(source_identity | sha256sum) || return 1
+    source=${source%% *}
+    [[ $source =~ ^[0-9a-f]{64}$ ]] || return 1
+  fi
+  eco=$(host_allow_canonical_eco "$1")
+  for ((i=0; i<${#install_decisions[@]}; i+=9)); do
+    [[ ${install_decisions[i]} == "$eco" && ${install_decisions[i+1]} == "$2" &&
+       ${install_decisions[i+2]} == "$3" && ${install_decisions[i+6]} == install && ${install_decisions[i+8]} == "$source" ]] || continue
+    if (( $# == 4 )); then
+      # Never combine partial answers from different signers.
+      jq -e --argjson need "$4" '($need|type=="array" and length>0) and
+        (type=="array") and (($need - .) | length == 0)' <<<"${install_decisions[i+7]}" >/dev/null 2>&1 || continue
+    fi
+    FOLLOWED_INSTALL_ORIGIN=${install_decisions[i+3]}
+    FOLLOWED_INSTALL_GENERATION=${install_decisions[i+4]}
+    FOLLOWED_INSTALL_SIGNER=${install_decisions[i+5]}
+    return 0
+  done
+  return 1
+}
+
+# Serialise the complete read-modify-rename on a stable inode. The file
+# itself is replaced on every write. Locking its directory also leaves a
+# cold removal free of side effects. Each writer owns the descriptor in
+# a subshell, so an error or early return releases it.
+lock_install_store() {
+  exec {install_lock_fd}<"$RUN_STORE_DIR" && flock -x -w 10 "$install_lock_fd" ||
+    die "cannot lock install-known.json — check the runner directory and retry"
+}
+
 # A later adverse check supersedes recorded clean evidence: drop the entry
 # when its pinned version is among the versions this check just judged
 # (PR#29 review finding 5 — stale evidence must never outlive a newer
 # WARN/BLOCK for the same version).
+revoke_checked_install() (
+  local install_lock_fd
+  [[ -f $INSTALL_KNOWN_FILE ]] || return 0
+  lock_install_store || return 1
+  revoke_install_known all "$@" || return 1
+  publish_install_decisions
+)
+
+# Caller holds the directory lock.
 revoke_install_known() {
-  local ecosystem="$1" name="$2"
-  shift 2
+  local scope="$1" ecosystem="$2" name="$3"
+  shift 3
   [[ -f "$INSTALL_KNOWN_FILE" ]] || return 0
-  local key="$ecosystem:$name" entry_version tmp v
-  entry_version=$(jq -r --arg k "$key" '.packages[$k].version // empty' "$INSTALL_KNOWN_FILE" 2>/dev/null || true)
-  [[ -n "$entry_version" ]] || return 0
-  for v in "$@"; do
-    if [[ "$v" == "$entry_version" ]]; then
-      # Staged beside the receipts file, not in $TMPDIR: this is a shared path
-      # every gated install reads, and a cross-device `mv` would leave it
-      # truncated mid-replace. A staging failure is fatal, never a skip:
-      # silently not revoking would leave clean evidence standing against the
-      # adverse knowledge that just superseded it (PR#29 finding 5).
-      tmp=$(safe_scratch_ensure; mktemp "$INSTALL_KNOWN_FILE.XXXXXX") \
-        || die "cannot stage a write next to $INSTALL_KNOWN_FILE — audit-infrastructure breakage, not a package finding; check the config directory and rerun"
-      jq --arg k "$key" 'del(.packages[$k])' "$INSTALL_KNOWN_FILE" > "$tmp" && mv "$tmp" "$INSTALL_KNOWN_FILE"
-      return 0
-    fi
-  done
+  local key="$ecosystem:$name" versions tmp rc=0
+  (( $# > 0 )) || return 0
+  versions=$(jq -cn --args '$ARGS.positional' -- "$@") || return 1
+  # Direct checks supersede even wrong-source receipts. Project checks
+  # only revoke default-source evidence.
+  # The latest receipt supports the stale check. An older version may
+  # still be in the set of locally allowed installs, independently.
+  jq -e --arg k "$key" --argjson versions "$versions" '
+    . as $doc | any($versions[]; . as $v |
+      $doc.packages[$k].version == $v or $doc.install_versions[$k][$v] != null)
+  ' "$INSTALL_KNOWN_FILE" >/dev/null || rc=$?
+  (( rc == 1 )) && return 0
+  (( rc == 0 )) || return 1
+  tmp=$(safe_scratch_ensure; mktemp "$INSTALL_KNOWN_FILE.XXXXXX") \
+    || die "cannot stage a write next to $INSTALL_KNOWN_FILE — audit-infrastructure breakage, not a package finding; check the config directory and rerun"
+  jq --arg k "$key" --argjson versions "$versions" --arg scope "$scope" '
+    reduce $versions[] as $v (.;
+      (if .packages[$k].version == $v and ($scope == "all" or (.packages[$k].source // "implicit-default") == "implicit-default")
+       then del(.packages[$k]) else . end)
+      | if $scope == "all" then del(.install_versions[$k][$v])
+        else del(.install_versions[$k][$v]["implicit-default"]) end)
+  ' "$INSTALL_KNOWN_FILE" > "$tmp" && mv "$tmp" "$INSTALL_KNOWN_FILE" || return 1
   return 0
 }
 
@@ -6944,14 +7036,16 @@ revoke_closure_confirmed() {
 # CLOSURE_TTY_OVERRIDE on implicit-default. Never touches .packages or .approvals.
 # Union-merges advisories and ORs wait if a valid default-source record for the
 # exact artifact already exists (refusing if the union exceeds 64 advisories).
-record_closure_confirmation() {
+record_closure_confirmation() (
+  local install_lock_fd
+  mkdir -p -- "$RUN_STORE_DIR" || return 1
+  lock_install_store || return 1
   local ecosystem="$1" name="$2" version="$3" advisories_json="$4" wait_bool="$5"
   local canon_eco key file tmp
   canon_eco="$(host_allow_canonical_eco "$ecosystem")"
   [[ "$canon_eco" == "npm" ]] || die "record-installed: closure confirmations support npm only"
   key="$canon_eco:$name@$version"
   file="$(trust_store_file install-known.json)"
-  mkdir -p "$(dirname "$file")" || return 1
   [[ -f "$file" ]] || printf '{"packages":{}}\n' > "$file"
   jq -e 'type == "object" and ((.closure_confirmed == null) or (.closure_confirmed | type == "object"))' "$file" >/dev/null 2>&1 \
     || die "cannot record closure confirmation: malformed $file"
@@ -6985,13 +7079,17 @@ record_closure_confirmation() {
           last_used: $d
         }
       })' "$file" > "$tmp" && mv "$tmp" "$file"; then
+    publish_install_decisions
     return 0
   fi
   rm -f "$tmp"
   return 1
-}
+)
 
-mark_install_known() {
+mark_install_known() (
+  local install_lock_fd
+  mkdir -p -- "$RUN_STORE_DIR" || return 1
+  lock_install_store || return 1
   local ecosystem="$1" name="$2" version="$3" verdict="$4" reasons_json="$5" evidence="$6"
   local tmp key source_id
   key="$ecosystem:$name"
@@ -7004,16 +7102,20 @@ mark_install_known() {
   # derived at the trust floor; the same identity is served to the stale
   # readers by the effective-sources plumbing command (delta-4 finding N1).
   source_id=$(source_identity)
-  mkdir -p "$RUN_STORE_DIR"
   [[ -f "$INSTALL_KNOWN_FILE" ]] || printf '{"packages":{}}\n' > "$INSTALL_KNOWN_FILE"
   # Staged beside the receipts file, fatal on failure — see revoke_install_known.
   tmp=$(safe_scratch_ensure; mktemp "$INSTALL_KNOWN_FILE.XXXXXX") \
     || die "cannot stage a write next to $INSTALL_KNOWN_FILE — audit-infrastructure breakage, not a package finding; check the config directory and rerun"
-  jq --arg k "$key" --arg v "$version" --arg verdict "$verdict" \
+  local share=false
+  [[ ! -f "$RUN_STORE_DIR/install-peers.json" ]] || share=true
+  jq --arg k "$key" --arg v "$version" --arg verdict "$verdict" --argjson share "$share" \
     --argjson reasons "$reasons_json" --arg ev "$evidence" \
     --arg src "$source_id" \
     --arg now "$(now_iso)" --arg d "$(today_date)" '
     (.packages[$k] // {}) as $old |
+    (if $share and ($verdict | IN("GO","WARN_TOLERATED")) then
+       .install_versions[$k][$v][$src] = $verdict
+     else . end) |
     .packages[$k] = {
       version: $v,
       verdict: $verdict,
@@ -7023,8 +7125,9 @@ mark_install_known() {
       first_allowed: (if ($old.version // "") == $v then ($old.first_allowed // $now) else $now end),
       last_used: $d,
       times_used: (if ($old.version // "") == $v then (($old.times_used // 0) + 1) else 1 end)
-    }' "$INSTALL_KNOWN_FILE" > "$tmp" && mv "$tmp" "$INSTALL_KNOWN_FILE"
-}
+    }' "$INSTALL_KNOWN_FILE" > "$tmp" && mv "$tmp" "$INSTALL_KNOWN_FILE" || return 1
+  publish_install_decisions
+)
 
 # Durable local consent is separate from the latest audit evidence. Refreshing
 # or revoking a clean receipt must not erase a deliberate operator decision.
@@ -7038,22 +7141,53 @@ local_install_approval_matches() {
   ' "$file" >/dev/null 2>&1
 }
 
-record_local_install_approval() {
+record_local_install_approval() (
+  local install_lock_fd
+  mkdir -p -- "$RUN_STORE_DIR" || return 1
+  lock_install_store || return 1
   local ecosystem="$1" name="$2" version="$3" file tmp
   file="$(trust_store_file install-known.json)"
-  mkdir -p "$(dirname "$file")" || return 1
   [[ -f "$file" ]] || printf '{"packages":{}}\n' > "$file"
   tmp=$(safe_scratch_ensure; mktemp "$file.XXXXXX") || return 1
-  if jq --arg k "$ecosystem:$name" --arg v "$version" --arg src "$(source_identity)" '
-    .approvals[$k] = (((.approvals[$k] // [])
-      | map(select(.version != $v or .source != $src)))
-      + [{version: $v, source: $src}])
+  # Separate answers to the same prompt sequence must not narrow a previous
+  # decision or turn an unnamed dependency into a named install on a peer.
+  local scope="${6:-install}"
+  [[ $scope == install || $scope == closure ]] || return 1
+  if jq --arg k "$ecosystem:$name" --arg v "$version" --arg src "$(source_identity)" \
+      --arg scope "$scope" --arg decision "${4:-}" --argjson ids "${5:-[]}" --argjson answer "${7:-null}" '
+    def same: .version == $v and .source == $src and (.scope // "install") == $scope;
+    def block: . == "BLOCK_TTY_OVERRIDE" or . == "RECORDED_BLOCK_OVERRIDE_TTY";
+    def temporary: . == "INFRA_TTY_OVERRIDE" or . == "SOCKET_RATE_LIMIT_COMMAND_OVERRIDE" or . == "";
+    (.approvals[$k] // []) as $all
+    | ([$all[] | select(same)][0] // {}) as $old
+    | (if ($old.decision | block) then $old.decision
+       elif ($decision | temporary) then ($old.decision // $decision)
+       else $decision end) as $keep
+    | (if ($old.decision | block) then ($old.advisories // []) else [] end) as $prior
+    | (if ($decision | block) then $ids else [] end) as $new
+    | (($prior + $new) | unique) as $accepted
+    | (if $scope == "closure" and ($answer != null or $old.closure != null)
+       then {closure:{advisories:((($old.closure.advisories // []) + ($answer.advisories // [])) | unique),
+                      wait:($old.closure.wait or $answer.wait)}} else {} end) as $closure
+    | .approvals[$k] = (($all | map(select(same | not)))
+        + [{version:$v, source:$src} + $closure
+           + (if $scope == "closure" then {scope:$scope} else {} end)
+           + (if $keep == "" then {} else {decision:$keep} end)
+           + (if ($accepted|length)>0 then {advisories:$accepted} else {} end)])
   ' "$file" > "$tmp" && mv "$tmp" "$file"; then
+    if [[ $scope == closure ]] && ! jq -e --arg k "$ecosystem:$name" --arg n "$name" --arg v "$version" "$CLOSURE_RECORD_JQ_DEFS"'
+        ($n|closure_name_ok) and ($v|closure_version_ok) and
+        all(.approvals[$k][] | select(.version==$v and .scope=="closure");
+            ((.advisories // []) | closure_advisories_ok) and ((.closure.advisories // []) | closure_advisories_ok))
+      ' "$file" >/dev/null 2>&1; then
+      warn "a dependency answer exceeds the sharing limits and may remain local"
+    fi
+    publish_install_decisions
     return 0
   fi
   rm -f "$tmp"
   return 1
-}
+)
 
 # Operator-pinned host-allow entry matching every version whose evidence the
 # caller asks it to override. The schema stores one exact version, so a single
@@ -7279,7 +7413,7 @@ followed_install_lookup() {
 
 # Receipt, verdict-log event and the stderr line for one followed-install
 # pass. $5 names what the allowance stood in for
-# (warn|socket_consent|socket_pending). The install-known verdict is its own
+# (warn|socket_consent|socket_pending|block_override). The install-known verdict is its own
 # token so an allowance pass here is never re-exported as this machine's own
 # allowance (no transitive laundering — the exporter derives allowances only
 # from locally-decided verdicts).
@@ -7508,7 +7642,21 @@ record_installed_command() {
     WARN_TTY_OVERRIDE|GO_SOCKET_DECLINED|GO_PENDING_CONFIRMED)
       mark_install_known "$ecosystem" "$name" "$version" "$verdict" "$reasons_json" "" ;;
   esac
-  record_local_install_approval "$ecosystem" "$name" "$version" \
+  local accepted_ids='[]'
+  if [[ "$verdict" == BLOCK_TTY_OVERRIDE || "$verdict" == RECORDED_BLOCK_OVERRIDE_TTY ]]; then
+    accepted_ids=$(jq -c 'if .block.class=="advisory" and (.block.advisories|type)=="array"
+      then .block.advisories else [] end' "$result_file") || return 1
+  fi
+  local scope
+  scope=$(jq -er 'if has("approval_scope") then .approval_scope | select(. == "closure") else "install" end' "$result_file") \
+    || die "record-installed: invalid approval scope"
+  local answer=null
+  if [[ $scope == closure && $verdict == TOLERATED_WARN_TTY_OVERRIDE ]]; then
+    answer=$(jq -ce '.closure | select((.wait|type)=="boolean" and (.advisories|type)=="array"
+      and all(.advisories[]; type=="string") and (.wait or (.advisories|length)>0))' "$result_file") \
+      || die "record-installed: missing dependency answer"
+  fi
+  record_local_install_approval "$ecosystem" "$name" "$version" "$verdict" "$accepted_ids" "$scope" "$answer" \
     || die "cannot record reusable local install approval"
   printf '[safe audit] recorded gate-confirmed install: %s:%s@%s (%s)\n' \
     "$ecosystem" "$name" "$version" "$verdict" >&2
@@ -7584,6 +7732,8 @@ read_lane_request() {
 #   lane-acceptances < {"candidates":[{"name","version","host","blocking_advisories":[ids]}]}
 #       -> {"schema_version":1,"acceptances":[{kind,name,version,host,advisories,causes}]}
 lane_acceptances_command() {
+  local install_decisions_read=0
+  local -a install_decisions=()
   local out='[]' i name version host ids eco=npm tol='[]' auto_allow=true cfg
   local -a rows=()
   read_lane_request lane-acceptances rows
@@ -7614,9 +7764,26 @@ lane_acceptances_command() {
       fi
     fi
     # a followed install allowance (no pin needed, never a BLOCK: the decision's table says so)
-    if [[ -f "$(followed_grant_ledger_file)" ]] && followed_install_lookup "$eco" "$name" "$version"; then
+    if followed_install_lookup "$eco" "$name" "$version" || peer_install_lookup "$eco" "$name" "$version"; then
       out=$(jq -c --arg n "$name" --arg v "$version" --arg h "$host" '. + [{kind:"followed_install_allowance",name:$n,version:$v,host:$h,advisories:[],causes:[]}]' <<<"$out")
     fi
+    if [[ "$ids" != "[]" ]] && peer_install_lookup "$eco" "$name" "$version" "$ids"; then
+      out=$(jq -c --arg n "$name" --arg v "$version" --arg h "$host" --argjson ids "$ids" \
+        '. + [{kind:"followed_advisory_override",name:$n,version:$v,host:$h,advisories:$ids,causes:[]}]' <<<"$out")
+    fi
+    local j
+    for ((j=0; j<${#install_decisions[@]}; j+=9)); do
+      [[ ${install_decisions[j+6]} == closure* && ${install_decisions[j]} == npm &&
+         ${install_decisions[j+1]} == "$name" && ${install_decisions[j+2]} == "$version" ]] || continue
+      if [[ ${install_decisions[j+6]} == closure-block ]]; then
+        out=$(jq -c --arg n "$name" --arg v "$version" --arg h "$host" --argjson ids "${install_decisions[j+7]}" \
+          '. + [{kind:"followed_closure_override",name:$n,version:$v,host:$h,advisories:$ids,causes:[]}]' <<<"$out")
+        continue
+      fi
+      out=$(jq -c --arg n "$name" --arg v "$version" --arg h "$host" --argjson ids "${install_decisions[j+7]}" \
+        --arg kind "${install_decisions[j+6]}" '. + [{kind:"followed_closure_allowance",name:$n,version:$v,host:$h,
+          advisories:$ids,causes:(if $kind=="closure-wait" then ["release_too_new"] else [] end)}]' <<<"$out")
+    done
     # followed closure confirmations (unnamed project-lane dependencies only; never named installs or Socket)
     if [[ -f "$(followed_grant_ledger_file)" ]]; then
       local closure_acc
@@ -7654,18 +7821,18 @@ lane_revoke_command() {
   read_lane_request lane-revoke rows
   file="$INSTALL_KNOWN_FILE"
   if [[ -f "$file" ]]; then
-    local did_revoke
+    local did_revoke install_lock_fd
+    lock_install_store || return 1
     for ((i=0; i<${#rows[@]}; i+=4)); do
       name="${rows[i]}" version="${rows[i+1]}" host="${rows[i+2]}" own_cleared="${rows[i+3]}"
       [[ -n "$name" && -n "$version" && "${host,,}" == "registry.npmjs.org" ]] || continue
       did_revoke=0
       if ! { [[ "$own_cleared" == "true" ]] && install_known_is_own_decision npm "$name" "$version" "implicit-default"; } \
         && jq -e --arg k "npm:$name" --arg v "$version" '(.packages[$k] // null) as $r
-          | $r != null and $r.version == $v and (($r.source // "implicit-default") == "implicit-default")' "$file" >/dev/null 2>&1; then
-        revoke_install_known npm "$name" "$version"
-        if ! jq -e --arg k "npm:$name" --arg v "$version" '(.packages[$k] // null) | . != null and .version == $v' "$file" >/dev/null 2>&1; then
-          did_revoke=1
-        fi
+          | ($r != null and $r.version == $v and (($r.source // "implicit-default") == "implicit-default"))
+            or (.install_versions[$k][$v]["implicit-default"] != null)' "$file" >/dev/null 2>&1; then
+        revoke_install_known default npm "$name" "$version" || return 1
+        did_revoke=1
       fi
       # Closure confirmations (.closure_confirmed["npm:<name>@<version>"]): a record is kept only when it is exactly what
       # record-installed writes AND the operator's own approval still clears the artifact (own_cleared true); anything else under
@@ -7682,6 +7849,8 @@ lane_revoke_command() {
         revoked=$(jq -c --arg n "$name" --arg v "$version" '. + [{name: $n, version: $v}]' <<<"$revoked")
       fi
     done
+    if [[ "$revoked" != "[]" ]]; then publish_install_decisions; fi
+    exec {install_lock_fd}<&-
   fi
   jq -cn --argjson r "$revoked" '{revoked: $r}'
 }
@@ -9017,6 +9186,8 @@ package_audit_cached_blocks() {
 }
 
 package_audit_command() {
+  local install_decisions_read=0
+  local -a install_decisions=()
   local ecosystem="" json_mode=0 spec="" op="install" gate="" evidence_only=0
   # Target-context selectors from the audited command line (dynamically
   # scoped: the resolver helpers read them). CHECK_EFFECTIVE_SOURCES is the
@@ -9852,8 +10023,6 @@ package_audit_command() {
     if (( resolution_ok )) && [[ "$(jq -r 'unique | length' <<<"$resolved_versions_json")" == 1 ]] \
       && local_install_approval_matches "$ecosystem" "$PKG_NAME" "$primary_version"; then
       local_approved=1
-      record_local_install_approval "$ecosystem" "$PKG_NAME" "$primary_version" \
-        || die "cannot preserve reusable local install approval"
     fi
     # One predicate, decided before the arms (tickets 2116 & 2126): a decision
     # receipt in $INSTALL_KNOWN_FILE is protected against non-terminal writes
@@ -9907,10 +10076,11 @@ package_audit_command() {
         # the grant probe, so a machine that follows nothing pays no read.
         local followed_install_go=0 followed_install_version=""
         if (( ! followed_go )) && (( socket_consent_required || socket_pending )) && (( resolution_ok )) \
-          && [[ -f "$(followed_grant_ledger_file)" ]] \
+          && [[ -f "$(followed_grant_ledger_file)" || -f "$RUN_STORE_DIR/install-peers.json" ]] \
           && [[ "$(jq -r 'unique | length' <<<"$resolved_versions_json" 2>/dev/null)" == "1" ]]; then
           followed_install_version=$(jq -r '.[0]' <<<"$resolved_versions_json")
-          if followed_install_lookup "$ecosystem" "$PKG_NAME" "$followed_install_version"; then
+          if followed_install_lookup "$ecosystem" "$PKG_NAME" "$followed_install_version" ||
+             peer_install_lookup "$ecosystem" "$PKG_NAME" "$followed_install_version"; then
             followed_install_go=1
           fi
         fi
@@ -10014,7 +10184,7 @@ package_audit_command() {
             || "$adverse_cause" == "release_too_new" ]] && adverse=1
         done
         if (( adverse && ! protected )); then
-          revoke_install_known "$ecosystem" "$PKG_NAME" "$primary_version" ${RESOLVED_VERSIONS[@]+"${RESOLVED_VERSIONS[@]}"}
+          revoke_checked_install "$ecosystem" "$PKG_NAME" "$primary_version" ${RESOLVED_VERSIONS[@]+"${RESOLVED_VERSIONS[@]}"}
         fi
         # A one-version operator pin may cover only the exact versions that
         # produced this WARN. If multiple adverse versions exist, the current
@@ -10042,9 +10212,11 @@ package_audit_command() {
             # refuse 102 and the terminal confirms as before.
             gate_exit=15
           fi
-        elif (( resolution_ok )) && [[ -f "$(followed_grant_ledger_file)" ]] \
+        elif (( resolution_ok )) && [[ -f "$(followed_grant_ledger_file)" || -f "$RUN_STORE_DIR/install-peers.json" ]] \
           && [[ "$(jq -r 'unique | length' <<<"$host_allow_versions_json" 2>/dev/null)" == "1" ]] \
-          && followed_install_lookup "$ecosystem" "$PKG_NAME" "$(jq -r '.[0]' <<<"$host_allow_versions_json")"; then
+          && { followed_install_lookup "$ecosystem" "$PKG_NAME" "${host_allow_required_versions[0]}" ||
+               { [[ "$(jq -r 'unique | length' <<<"$resolved_versions_json")" == 1 ]] &&
+                 peer_install_lookup "$ecosystem" "$PKG_NAME" "${host_allow_required_versions[0]}"; }; }; then
           # Gate exit 21 (2026-10-13 ruling): the origin allowed this exact
           # version to install and said so in a verified signed statement —
           # every WARN cause attached to that one version is covered, no
@@ -10093,7 +10265,7 @@ package_audit_command() {
         fi
         ;;
       BLOCK)
-        revoke_install_known "$ecosystem" "$PKG_NAME" "$primary_version" ${RESOLVED_VERSIONS[@]+"${RESOLVED_VERSIONS[@]}"}
+        revoke_checked_install "$ecosystem" "$PKG_NAME" "$primary_version" ${RESOLVED_VERSIONS[@]+"${RESOLVED_VERSIONS[@]}"}
         # Operator override lanes (rulings 2026-09-30): a BLOCK on one exact
         # resolved version is overridable at an operator terminal (the gate
         # reads the result document on exit 20). An advisory-only BLOCK may
@@ -10125,6 +10297,12 @@ package_audit_command() {
             "$(jq -cn --argjson causes "$warn_causes_json" --argjson ids "$block_advisories_json" \
               '$causes + ($ids | map("block_advisory:" + .))')" block_override "$result_json" "$protected"
           gate_exit=16
+        elif (( resolution_ok && ${#block_versions[@]} == 1 )) && [[ "$block_class" == advisory ]] &&
+             peer_install_lookup "$ecosystem" "$PKG_NAME" "${block_versions[0]}" "$block_advisories_json"; then
+          followed_install_record "$ecosystem" "$PKG_NAME" "${block_versions[0]}" \
+            "$(jq -cn --argjson causes "$warn_causes_json" --argjson ids "$block_advisories_json" \
+              '$causes + ($ids | map("block_advisory:" + .))')" block_override "$result_json" "$protected"
+          gate_exit=21
         elif (( block_covered )); then
           deferred_stderr_kind="block17"
           block_covered_version="$HOST_ALLOW_RESOLVED_VERSION"

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Concurrent installs now preserve each other's receipts, approvals and revocations. Optional install peers publish exact source-bound decisions after each local change, including the last package in a batch. Peer decisions confer installation only. An advisory exception must cover the same blocking IDs. Malware, supply-chain, blocklist, integrity and private-origin checks remain in force.
+
 - Removed the development-only `run-sandbox` entry and legacy `run-transfer` modes for imports, signing, follow and signer edits. Both unsigned exports keep their original format. Public commands are unchanged. Update mixed development copies of `safe-run` and `safe-core` together with `install.sh`.
 
 - Removed the development-only `run-link/1` and `run-change/1` protocols and the intermediate `run-link --checked` request. Older development shells must update with `safe-core` via `install.sh`. Public commands and standalone behavior are unchanged.

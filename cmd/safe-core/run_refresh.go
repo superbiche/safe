@@ -29,6 +29,7 @@ func runRefresh(args []string, stdin io.Reader, out, stderr io.Writer) int {
 // Both entry points sign the local stores only, at the default destination.
 // Stdout may be a receipt pipe. The signers recheck the operator boundary.
 func refreshAfterEdit(r roots.Roots, family string, stdin io.Reader, stderr io.Writer) {
+	refreshInstalls(r, stderr)
 	refreshExport(r, family, operatorTerminal(stdin, os.Getenv), stderr, func() int {
 		if family == "private-registry" {
 			return nativePrivateExport(r, "", true, stdin, io.Discard, stderr)
