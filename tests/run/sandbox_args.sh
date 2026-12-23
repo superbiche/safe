@@ -11,8 +11,8 @@ safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/core"
 layout=$(safe_test_default_layout "$ROOT")
 set -- --no-init --version
 source "$layout/safe-run" >/dev/null
-# Keep the legacy Bash launcher and its plan cross-checks under test.
-# sandbox_install.sh exercises the installed launcher.
+# Exercise the Bash launcher with both limit readers. The public installed
+# launcher and its completion receipt are covered by sandbox_install.sh.
 cmd_install() { shell_install "$@"; }
 # Mirror the executable entry locale when sourcing the runner.
 export LC_ALL=C
@@ -22,6 +22,23 @@ CONFIG_FILE=$work/config.json
 printf '%s\n' '{"sandbox":{"pids_limit":64,"memory":"512M","cpus":"0.5","ulimit_nofile":128,"timeout_seconds":60}}' >"$CONFIG_FILE"
 printf '%s\n' '{"engines":{"node":"^22.0.0"}}' >package.json
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
+# Valid requests for the former plans must stop before reading operands.
+retired_plan() {
+  local mode=$1 kind=$2 rc=0
+  shift 2
+  printf '%s\0' "$@" end >request
+  {
+    "$CORE_EXE" run-dispatch "$mode" "$kind" >out 2>err || rc=$?
+    cmp request - || fail "$mode consumed input"
+  } <request
+  [[ $rc == 2 && ! -s out && ! -s err ]] || fail "$mode returned a plan"
+}
+retired_plan --install npm A@1.2.3 -w @S/P@2.0.0 --strict -s
+for kind in npm bun uv pipx; do
+  retired_plan --sandbox "$kind" '' '' '' 0 0 0 0 64 512m 0.5 128:128 60
+done
+echo 'ok - retired install and sandbox plans refuse without consuming input'
+
 audit_log() { :; }
 delegate_gated_tool() { exit 99; }
 podman_available() { return 0; }
@@ -101,13 +118,13 @@ STUB
   echo "ok - $mode install switches, sandbox arguments and package identity"
 done
 
-# Intercept only the requested phase. Every other phase uses the real core.
+# Intercept only the active package spec. Other phases use the real core.
 cat >"$work/skew" <<'PY'
 #!/usr/bin/env python3
 import os, subprocess, sys
 p = subprocess.run([os.environ['REAL_CORE'], *sys.argv[1:]], stdout=subprocess.PIPE)
 data = p.stdout
-if sys.argv[2] == os.environ['PHASE']:
+if sys.argv[1:3] == ['run-dispatch', '--spec']:
     fault = os.environ['FAULT']
     if fault == 'late':
         sys.stdout.buffer.write(data)
@@ -127,19 +144,11 @@ sys.stdout.buffer.write(data)
 sys.exit(p.returncode)
 PY
 chmod +x "$work/skew"
-export REAL_CORE="$layout/safe-core" FAULT PHASE
+export REAL_CORE="$layout/safe-core" FAULT
 CORE_EXE=$work/skew
-for PHASE in --install --spec --sandbox; do
-  case $PHASE in
-    --install) faults=(2=1 4=1 5=1 6=1 7=1 8=bare 9=other) ;;
-    --spec) faults=(0=--package 1=uv 2=bare 3=other 4=0 4=01 4=1+0 4=2 4=3 4=9999999999) ;;
-    --sandbox) faults=(2=npm 3=rw 4=other 5=other 12=other) ;;
-  esac
-  for FAULT in silent short extra late "${faults[@]}"; do
-    if [[ $PHASE == --spec ]]; then invoke 100 A@1@2
-    else invoke 100 install A@1.0.0; fi
-    [[ ! -e "$work/image" && ! -s "$work/out" ]] || fail "$PHASE $FAULT"
-    grep -q 'dispatcher unusable' "$work/err"
-  done
+for FAULT in silent short extra late 0=--package 1=uv 2=bare 3=other 4=0 4=01 4=1+0 4=2 4=3 4=9999999999; do
+  invoke 100 A@1@2
+  [[ ! -e "$work/image" && ! -s "$work/out" ]] || fail "--spec $FAULT"
+  grep -q 'dispatcher unusable' "$work/err"
 done
-echo 'ok - broken or inconsistent plans stop before image or package use'
+echo 'ok - broken or inconsistent package specs stop before routing'

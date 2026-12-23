@@ -98,7 +98,7 @@ exit 17
 `)
 			t.Setenv("HTTPS_PROXY", "http://fixture.invalid")
 			t.Setenv("CONTAINER_HOST", "other")
-			p := runcli.ParseInstall(tc.flags)
+			p, _ := runcli.InstallOperands(tc.flags)
 			words := []string{"first@1.2.3", "@org/test@x @y\nz", "first@1.2.3"}
 			var out, diag bytes.Buffer
 			rc := installSandbox(r, p, words, dir+"/engine", nil, &out, &diag)

@@ -1339,8 +1339,8 @@ normalize_package_name() {
 # Match a package row against the original split. Never take a version
 # from the dispatcher. Invalid names retain their caller-specific refusal.
 bind_package_name() {
-  local -n bound_name=$1 package_rows=$3
-  local kind=$2 offset=$4 role=bare expected
+  local -n bound_name=$1
+  local kind=$2 role=bare expected
   expected=$(normalize_package_name "$PKG_NAME" "$kind") || run_dispatch_unusable
   if ! validate_package_name "$expected" "$kind"; then
     role=invalid-name
@@ -1348,13 +1348,13 @@ bind_package_name() {
     role=explicit
   fi
   bound_name=$expected
-  if (( ${#package_rows[@]} )); then
-    [[ ${package_rows[offset]} == "$role" ]] || run_dispatch_unusable
+  if (( $# == 3 )); then
+    local -n spec=$3
+    [[ ${spec[2]} == "$role" ]] || run_dispatch_unusable
     if [[ $role == invalid-name ]]; then
-      [[ -z ${package_rows[offset+1]} ]] || run_dispatch_unusable
+      [[ -z ${spec[3]} ]] || run_dispatch_unusable
     else
-      [[ ${package_rows[offset+1]} == "$expected" ]] || run_dispatch_unusable
-      bound_name=${package_rows[offset+1]}
+      [[ ${spec[3]} == "$expected" ]] || run_dispatch_unusable
     fi
   fi
   [[ $role != invalid-name ]]
@@ -1754,23 +1754,22 @@ check_secrets_in_cwd() {
   fi
 }
 
-# Both launchers use one checked plan. Keep the existing config readers,
-# bounds and warning order. Never consume a partial list of Podman flags.
+# Standalone package and install launches share these Podman arguments.
 prepare_sandbox() {
   local -n selected_image=$1 selected_mount=$2 selected_args=$3
-  local engines='' image_role mount=ro tty=0
-  local -a expected=() plan=()
+  local engines='' image_role mount=ro
+  selected_args=()
   if [[ $RUNNER_KIND == npm && $NODE_VERSION_FLAG != 22 && -f "$PWD/package.json" ]]; then
     engines=$(jq -r '.engines.node // empty' "$PWD/package.json" 2>/dev/null || true)
   fi
   image_role=$(sandbox_image_role "$RUNNER_KIND" "$engines")
   if [[ $ALLOW_WRITE == 1 ]]; then mount=rw; fi
-  if is_tty; then tty=1; expected+=(-it); fi
-  if [[ $ALLOW_NETWORK != 1 ]]; then expected+=(--network=none); fi
+  if is_tty; then selected_args+=(-it); fi
+  if [[ $ALLOW_NETWORK != 1 ]]; then selected_args+=(--network=none); fi
   local -a limits=()
   read_sandbox_limits limits
   local pids_limit=${limits[0]} memory=${limits[1]} cpus=${limits[2]} nofile=${limits[3]} timeout=${limits[4]}
-  expected+=(
+  selected_args+=(
     --cap-drop=ALL
     --security-opt=no-new-privileges
     --read-only
@@ -1783,25 +1782,9 @@ prepare_sandbox() {
     --timeout="$timeout"
   )
   if [[ "$ALLOW_NETWORK" != "1" || "$PROXY_PASSTHROUGH" != "1" ]]; then
-    expected+=(--http-proxy=false)
+    selected_args+=(--http-proxy=false)
   fi
-  if [[ -x "$CORE_EXE" ]]; then
-    read_run_frame plan --sandbox "$RUNNER_KIND" "$NODE_VERSION_FLAG" "$PY_VERSION_FLAG" "$engines" \
-      "$ALLOW_WRITE" "$ALLOW_NETWORK" "$PROXY_PASSTHROUGH" "$tty" \
-      "$pids_limit" "$memory" "$cpus" "$nofile" "$timeout"
-    [[ ${#plan[@]} == $((${#expected[@]} + 6)) && ${plan[0]} == --sandbox &&
-       ${plan[1]} == "$RUNNER_KIND" && ${plan[2]} == "$image_role" &&
-       ${plan[3]} == "$mount" ]] || run_dispatch_unusable
-    local i
-    for i in "${!expected[@]}"; do
-      [[ ${plan[i+4]} == "${expected[i]}" ]] || run_dispatch_unusable
-    done
-    selected_mount=${plan[3]}
-    selected_args=("${plan[@]:4:${#expected[@]}}")
-  else
-    selected_mount=$mount
-    selected_args=("${expected[@]}")
-  fi
+  selected_mount=$mount
   case "$image_role" in
     npm) selected_image=$NODE_IMAGE_DEFAULT ;;
     npm-alt) selected_image=$NODE_IMAGE_ALT ;;
@@ -2142,10 +2125,11 @@ dispatch_run() {
   if [[ -x "$CORE_EXE" ]]; then
     native=1
     bind_run_spec "$original"
+    bind_package_name pkg "$RUNNER_KIND" package_plan || valid_name=0
   else
     parse_package "$original"
+    bind_package_name pkg "$RUNNER_KIND" || valid_name=0
   fi
-  bind_package_name pkg "$RUNNER_KIND" package_plan 2 || valid_name=0
   PKG_NAME="$pkg"
   version="$PKG_VERSION"
   pkgver="${pkg}@${version}"
@@ -5099,30 +5083,18 @@ run_container() (
 
 shell_install() {
   local allow_scripts=0
-  local -a args=() install_plan=()
-  if [[ -x "$CORE_EXE" ]]; then
-    read_run_frame install_plan --install npm "$@"
-  fi
+  local -a args=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --allow-scripts) allow_scripts=1; shift ;;
-      --strict) STRICT_MODE=1; ALLOW_WRITE=0; ALLOW_NETWORK=0; shift ;;
-      -w|--write) ALLOW_WRITE=1; STRICT_MODE=0; shift ;;
-      -n|--network) ALLOW_NETWORK=1; STRICT_MODE=0; shift ;;
+      --strict) ALLOW_WRITE=0; ALLOW_NETWORK=0; shift ;;
+      -w|--write) ALLOW_WRITE=1; shift ;;
+      -n|--network) ALLOW_NETWORK=1; shift ;;
       -s|--allow-secrets) ALLOW_SECRETS=1; shift ;;
       --proxy) PROXY_PASSTHROUGH=1; shift ;;
       *) args+=("$1"); shift ;;
     esac
   done
-  if (( ${#install_plan[@]} )); then
-    local -a settings=("$allow_scripts" "$STRICT_MODE" "$ALLOW_WRITE" "$ALLOW_NETWORK" "$ALLOW_SECRETS" "$PROXY_PASSTHROUGH")
-    [[ ${#install_plan[@]} == $((10 + 2 * ${#args[@]})) && ${install_plan[0]} == --install &&
-       ${install_plan[1]} == npm ]] || run_dispatch_unusable
-    local i
-    for i in "${!settings[@]}"; do
-      [[ ${install_plan[i+2]} == "${settings[i]}" ]] || run_dispatch_unusable
-    done
-  fi
   [[ ${#args[@]} -eq 0 ]] && die "usage: safe run install [--allow-scripts] <pkg>@<version> [...]"
   if [[ "$ALLOW_NETWORK" != "1" && "$PROXY_PASSTHROUGH" == "1" ]]; then
     printf '%s\n' '[safe run] WARNING: --proxy ignored because network is disabled' >&2
@@ -5130,12 +5102,11 @@ shell_install() {
   fi
 
   # Validate and normalize every package name passed to install.
-  local a normalized_name pos=8
+  local a normalized_name
   local install_args=()
   for a in "${args[@]}"; do
     parse_package "$a"
-    bind_package_name normalized_name npm install_plan "$pos" || die "REJECTED: invalid package name: $a"
-    pos=$((pos+2))
+    bind_package_name normalized_name npm || die "REJECTED: invalid package name: $a"
     if [[ "$PKG_VERSION_USER_SPECIFIED" == "1" ]]; then
       install_args+=("${normalized_name}@${PKG_VERSION}")
     else

@@ -13,6 +13,8 @@ func TestRetiredRunnerProtocols(t *testing.T) {
 		{"run-dispatch", "--commands", "safe-run"},
 		{"run-dispatch", "--invocation", "safe-run"},
 		{"run-dispatch", "--package", "npm"},
+		{"run-dispatch", "--install", "npm"},
+		{"run-dispatch", "--sandbox", "npm"},
 		{"run-block", "add", dir},
 		{"run-scripts-allow", "remove", dir},
 	} {
@@ -98,6 +100,30 @@ func TestRunDispatchTrust(t *testing.T) {
 		rc := run([]string{"run-dispatch", tc.mode, tc.key}, strings.NewReader(tc.in), &out, &diag)
 		if rc != tc.rc || out.String() != tc.want || diag.Len() != 0 {
 			t.Errorf("%s %s: %d %q %q", tc.mode, tc.key, rc, out.String(), diag.String())
+		}
+	}
+}
+
+func TestRunDispatchSpec(t *testing.T) {
+	for _, c := range []struct {
+		kind, input, reply string
+		rc                 int
+	}{
+		{"uv", "Py@v@\xff\n\000end\000", "--spec\000uv\000explicit\000Py\0002\000end\000", 0},
+		{"npm", "end\000", "", 3},
+		{"bun", "@S/P @v@\xff\n\000end\000", "--spec\000bun\000explicit\000@s/p\0005\000end\000", 0},
+		{"npm", "end\000end\000", "--spec\000npm\000bare\000end\0003\000end\000", 0},
+		{"uv", "Py @private-marker\000end\000", "--spec\000uv\000explicit\000Py\0003\000end\000", 0},
+		{"pipx", "bad-@1\000end\000", "--spec\000pipx\000invalid-name\000\0004\000end\000", 0},
+		{"npm", "@S/P@\000end\000", "--spec\000npm\000invalid-spec\000\0000\000end\000", 0},
+		{"npm", "a\000b\000end\000", "", 3},
+		{"npm", "a\000end", "", 3},
+		{"unknown", "end\000", "", 2},
+	} {
+		var out strings.Builder
+		rc := runDispatch([]string{"--spec", c.kind}, strings.NewReader(c.input), &out)
+		if rc != c.rc || out.String() != c.reply {
+			t.Errorf("%+v: %d %q", c, rc, out.String())
 		}
 	}
 }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Removed the development-only `run-dispatch --install` and `run-dispatch --sandbox` requests. Public `safe install --sandbox`, `safe run install` and standalone package runs keep their existing behavior. Update older development copies of `safe-run` and `safe-core` together with `install.sh`.
+
 - Removed the development-only `run-config sandbox` protocol. Installed runners already read and update sandbox usage in Go. Standalone checkouts retain their jq path and share the same lock. Update older development copies of `safe-run` and `safe-core` together with `install.sh`.
 
 - Removed the development-only three-field `audit-dispatch` reply. Public `safe audit` commands are unchanged. Update older development copies of `safe-audit` and `safe-core` together with `install.sh`.

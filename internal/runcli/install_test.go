@@ -59,11 +59,11 @@ func TestInstallFlags(t *testing.T) {
 		args []string
 		want InstallPlan
 	}{
-		{nil, InstallPlan{Strict: true}},
-		{[]string{"-w", "A@1", "--proxy", "--allow-scripts", "-n", "-s", "--strict", "@S/B@2", "A@1"}, InstallPlan{Strict: true, Proxy: true, Scripts: true, Secrets: true, Packages: []Package{{"explicit", "a"}, {"explicit", "@s/b"}, {"explicit", "a"}}}},
+		{nil, InstallPlan{}},
+		{[]string{"-w", "A@1", "--proxy", "--allow-scripts", "-n", "-s", "--strict", "@S/B@2", "A@1"}, InstallPlan{Proxy: true, Scripts: true, Secrets: true, Packages: []Package{{"explicit", "a"}, {"explicit", "@s/b"}, {"explicit", "a"}}}},
 		{[]string{"--strict", "--write", "--network", "--allow-secrets", "--", "end", ""}, InstallPlan{Write: true, Network: true, Secrets: true, Packages: []Package{{"invalid-name", ""}, {"bare", "end"}, {"invalid-spec", ""}}}},
 	} {
-		if got := ParseInstall(c.args); !reflect.DeepEqual(got, c.want) {
+		if got, _ := InstallOperands(c.args); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%q: %#v", c.args, got)
 		}
 	}
