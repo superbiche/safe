@@ -20,39 +20,34 @@ type ClosureSkips struct {
 	Hidden int
 }
 
-// LocalHostExport applies the record-installed rules to the same snapshot used
-// for install allowances. The shell protocol supplies its own selection instead.
-func LocalHostExport(day string, host, known []byte, lane bool) ([]byte, ClosureSkips, error) {
-	var skipped ClosureSkips
-	body, err := buildHostExport(day, host, known, func(raw json.RawMessage) ([]closureAllowance, error) {
-		if !lane || len(raw) == 0 || string(raw) == "null" {
-			return []closureAllowance{}, nil
+func localClosures(raw json.RawMessage, lane bool, skipped *ClosureSkips) ([]closureAllowance, error) {
+	if !lane || len(raw) == 0 || string(raw) == "null" {
+		return []closureAllowance{}, nil
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return nil, ErrClosureShape
+	}
+	rows := []closureAllowance{}
+	for d.More() {
+		k, err := d.Token()
+		key, ok := k.(string)
+		var value any
+		if err != nil || !ok || d.Decode(&value) != nil {
+			return nil, errInvalid
 		}
-		d := json.NewDecoder(bytes.NewReader(raw))
-		d.UseNumber()
-		if t, err := d.Token(); err != nil || t != json.Delim('{') {
-			return nil, ErrClosureShape
+		row, _ := value.(map[string]any)
+		if c, ok := localConfirmation(key, row); ok {
+			rows = append(rows, c)
+		} else if printableClosureKey(key) {
+			skipped.Keys = append(skipped.Keys, key)
+		} else {
+			skipped.Hidden++
 		}
-		rows := []closureAllowance{}
-		for d.More() {
-			k, err := d.Token()
-			key, ok := k.(string)
-			var value any
-			if err != nil || !ok || d.Decode(&value) != nil {
-				return nil, errInvalid
-			}
-			row, _ := value.(map[string]any)
-			if c, ok := localConfirmation(key, row); ok {
-				rows = append(rows, c)
-			} else if printableClosureKey(key) {
-				skipped.Keys = append(skipped.Keys, key)
-			} else {
-				skipped.Hidden++
-			}
-		}
-		return rows, nil
-	})
-	return body, skipped, err
+	}
+	return rows, nil
+
 }
 
 func printableClosureKey(key string) bool {

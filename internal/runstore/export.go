@@ -150,71 +150,30 @@ func installs(raw json.RawMessage) ([]installAllowance, error) {
 	return rows, nil
 }
 
-// The shared record-installed predicate and lane switch select the keys.
-// Project from those keys in the same install-known snapshot, so no second
-// read can substitute a different confirmation.
-func closures(raw, keys json.RawMessage) ([]closureAllowance, error) {
-	var selected []string
-	if strictjson.ExactDocument(keys) != nil || !utf8.Valid(keys) || json.Unmarshal(keys, &selected) != nil || selected == nil {
-		return nil, errInvalid
-	}
-	rows := []closureAllowance{}
-	if len(selected) == 0 {
-		return rows, nil
-	}
-	var records map[string]json.RawMessage
-	if json.Unmarshal(raw, &records) != nil {
-		return nil, errInvalid
-	}
-	for _, key := range selected {
-		var r map[string]json.RawMessage
-		if json.Unmarshal(records[key], &r) != nil {
-			return nil, errInvalid
-		}
-		var a closureAllowance
-		var source string
-		if json.Unmarshal(r["ecosystem"], &a.Ecosystem) != nil || a.Ecosystem != "npm" ||
-			json.Unmarshal(r["source"], &source) != nil || source != "implicit-default" ||
-			json.Unmarshal(r["name"], &a.Name) != nil || json.Unmarshal(r["version"], &a.Version) != nil ||
-			key != "npm:"+a.Name+"@"+a.Version ||
-			json.Unmarshal(r["advisories"], &a.Advisories) != nil || a.Advisories == nil ||
-			json.Unmarshal(r["wait"], &a.Wait) != nil || string(r["wait"]) == "null" ||
-			json.Unmarshal(r["first_allowed"], &a.Allowed) != nil || a.Allowed == "" {
-			return nil, errInvalid
-		}
-		delete(records, key)
-		rows = append(rows, a)
-	}
-	return rows, nil
-}
-
-// HostExport builds the unsigned schema from two independent store snapshots.
-func HostExport(day string, host, known, keys []byte) ([]byte, error) {
-	return buildHostExport(day, host, known, func(raw json.RawMessage) ([]closureAllowance, error) {
-		return closures(raw, keys)
-	})
-}
-
-func buildHostExport(day string, host, known []byte, selectClosures func(json.RawMessage) ([]closureAllowance, error)) ([]byte, error) {
+// LocalHostExport applies the record-installed rules to the same snapshot used
+// for install allowances.
+func LocalHostExport(day string, host, known []byte, lane bool) ([]byte, ClosureSkips, error) {
+	var skipped ClosureSkips
 	if _, err := time.Parse(time.DateOnly, day); err != nil {
-		return nil, errInvalid
+		return nil, skipped, errInvalid
 	}
 	pins, err := portablePins(host)
 	if err != nil {
-		return nil, err
+		return nil, skipped, err
 	}
 	doc, err := strictjson.ParseObject(known)
 	if err != nil || !utf8.Valid(known) {
-		return nil, errInvalid
+		return nil, skipped, errInvalid
 	}
 	i, err := installs(doc["packages"])
 	if err != nil {
-		return nil, err
+		return nil, skipped, err
 	}
-	c, err := selectClosures(doc["closure_confirmed"])
+	c, err := localClosures(doc["closure_confirmed"], lane, &skipped)
 	if err != nil {
-		return nil, err
+		return nil, skipped, err
 	}
 	slices.SortFunc(c, func(a, b closureAllowance) int { return a.compare(b.identity) })
-	return json.Marshal(hostExport{"safe-host-allow-export/1", day, pins, i, c})
+	body, err := json.Marshal(hostExport{"safe-host-allow-export/1", day, pins, i, c})
+	return body, skipped, err
 }

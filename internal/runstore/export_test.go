@@ -12,7 +12,7 @@ const emptyStore = `{"packages":{}}`
 
 func TestHostExportPortableFields(t *testing.T) {
 	host := []byte(`{"packages":{"z":{"legacy":1,"followed_from":"other","version":"1","sha":"sha","ecosystem":"npm","added":"2026-02-01","block_override":{"advisories":["STUB-1"],"accepted":"2026-02-01"}},"a":{"block_override":null,"reason":"old"}}}`)
-	got, err := HostExport(exportDay, host, []byte(emptyStore), []byte("[]"))
+	got, _, err := LocalHostExport(exportDay, host, []byte(emptyStore), false)
 	const want = `{"schema":"safe-host-allow-export/1","exported":"2026-03-01","packages":{"z":{"version":"1","sha":"sha","ecosystem":"npm","added":"2026-02-01","block_override":{"advisories":["STUB-1"],"accepted":"2026-02-01"}},"a":{"version":null,"sha":null,"ecosystem":null,"added":null}},"install_allowances":[],"closure_allowances":[]}`
 	if err != nil || string(got) != want {
 		t.Fatalf("%v %s", err, got)
@@ -35,7 +35,7 @@ func TestHostExportInstalls(t *testing.T) {
 		"npm:excluded7":false,"npm:excluded8":null,"npm:excluded9":[],
 		"npm:bad name":{"version":"1","verdict":"GO"},"no-colon":{"version":"1","verdict":"GO"}
 	}}`)
-	got, err := HostExport(exportDay, []byte(emptyStore), known, []byte("[]"))
+	got, _, err := LocalHostExport(exportDay, []byte(emptyStore), known, false)
 	var doc hostExport
 	if err != nil || json.Unmarshal(got, &doc) != nil || len(doc.Installs) != 5 {
 		t.Fatalf("%v %s", err, got)
@@ -67,17 +67,12 @@ func TestHostExportClosureKeys(t *testing.T) {
 		"npm:z@1":{"name":"z","version":"1","source":"implicit-default","ecosystem":"npm","advisories":[],"wait":true,"first_allowed":"2026-03-01T13:00:00+01:00","last_used":"2026-03-01"},
 		"npm:a@2":{"name":"a","version":"2","source":"implicit-default","ecosystem":"npm","advisories":["STUB-1"],"wait":false,"first_allowed":"2026-02-01T03:00:00-03:00","last_used":"2026-02-01"},
 		"broken":5}}`)
-	got, err := HostExport(exportDay, []byte(emptyStore), known, []byte(`["npm:z@1","npm:a@2"]`))
+	got, skipped, err := LocalHostExport(exportDay, []byte(emptyStore), known, true)
 	want := `"closure_allowances":[{"ecosystem":"npm","name":"a","version":"2","advisories":["STUB-1"],"wait":false,"allowed":"2026-02-01T03:00:00-03:00"},{"ecosystem":"npm","name":"z","version":"1","advisories":[],"wait":true,"allowed":"2026-03-01T13:00:00+01:00"}]`
-	if err != nil || !strings.Contains(string(got), want) {
+	if err != nil || skipped.Hidden != 1 || !strings.Contains(string(got), want) {
 		t.Fatalf("%v %s", err, got)
 	}
-	for _, keys := range []string{`["missing"]`, `["npm:a@2","npm:a@2"]`, `["broken"]`, `null`, `[1]`, `[] []`} {
-		if b, err := HostExport(exportDay, []byte(emptyStore), known, []byte(keys)); err == nil || b != nil {
-			t.Errorf("accepted %s", keys)
-		}
-	}
-	if got, err := HostExport(exportDay, []byte(emptyStore), known, []byte("[]")); err != nil || !strings.Contains(string(got), `"closure_allowances":[]`) {
+	if got, _, err := LocalHostExport(exportDay, []byte(emptyStore), known, false); err != nil || !strings.Contains(string(got), `"closure_allowances":[]`) {
 		t.Fatal(err)
 	}
 }
@@ -85,7 +80,7 @@ func TestHostExportClosureKeys(t *testing.T) {
 func TestHostExportFailuresAndScale(t *testing.T) {
 	for _, s := range []string{`{}`, `{"packages":false}`, `{"packages":[]}`, emptyStore + "{}", `{"packages":{"x":{},"\u0078":{}}}`, "{\"packages\":{},\"x\":\"\xff\"}"} {
 		for _, pair := range [][2]string{{s, emptyStore}, {emptyStore, s}} {
-			if b, err := HostExport(exportDay, []byte(pair[0]), []byte(pair[1]), []byte("[]")); err == nil || b != nil {
+			if b, _, err := LocalHostExport(exportDay, []byte(pair[0]), []byte(pair[1]), false); err == nil || b != nil {
 				t.Errorf("accepted %q", pair)
 			}
 		}
@@ -99,7 +94,7 @@ func TestHostExportFailuresAndScale(t *testing.T) {
 		fmt.Fprintf(&store, `"npm:pkg%d":{"version":"1","verdict":"GO"}`, i)
 	}
 	store.WriteString("}}")
-	b, err := HostExport(exportDay, []byte(emptyStore), []byte(store.String()), []byte("[]"))
+	b, _, err := LocalHostExport(exportDay, []byte(emptyStore), []byte(store.String()), false)
 	if err != nil || strings.Count(string(b), `"verdict":"GO"`) != 5000 {
 		t.Fatal(err)
 	}

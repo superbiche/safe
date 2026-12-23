@@ -169,22 +169,14 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return runFollowLedger(args[1:], stdin, stdout)
 		case "run-host-statement":
 			return runHostStatement(args[1:], stdin, stdout)
-		case "run-host-import":
-			return runHostImport(args[1:], stdin, stdout)
 		case "release-state":
 			return releaseState(args[1:], stdin, stdout)
 		case "release-tag":
 			return releaseTag(args[1:], stdin, stdout)
 		case "gpg-status":
 			return gpgStatus(args[1:], stdin, stdout)
-		case "run-signed-export":
-			return runSignedExport(args[1:], stdin, stdout)
-		case "run-host-export":
-			return runHostExport(args[1:], stdin, stdout)
 		case "run-host-integrity":
 			return runHostIntegrity(args[1:], stdin, stdout)
-		case "run-host-allow":
-			return runHost(args[1:], stdin, stdout)
 		case "run-history":
 			return runHistory(args[1:], stdin, stdout)
 		case "run-config-check":

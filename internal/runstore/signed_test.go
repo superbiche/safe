@@ -50,9 +50,16 @@ func TestPublishSigned(t *testing.T) {
 	const private = `{"schema":"safe-private-registries-export/2","host":"alpha","exported_at":"2026-03-01T00:00:00Z","registries":{}}`
 	for _, tc := range []struct{ kind, raw string }{{"host-allow", signedTest}, {"private-registries", private}} {
 		t.Run(tc.kind, func(t *testing.T) {
-			dir := t.TempDir()
-			dest := filepath.Join(dir, tc.kind+".alpha.json")
-			doc, sig := []byte(tc.raw+"\n\n"), []byte("armor\r\n")
+			root := t.TempDir()
+			if err := os.MkdirAll(root+"/nested/leaf", 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("nested/leaf", root+"/link"); err != nil {
+				t.Fatal(err)
+			}
+			dir := root + "/link/.."
+			dest := filepath.Join(root, "nested", tc.kind+".alpha.json")
+			doc, sig := []byte(tc.raw+"\n\n"), []byte(strings.Repeat("x", 160000)+"\r\n")
 			if err := PublishSigned(t.Context(), dir, tc.kind, "alpha", doc, sig); err != nil {
 				t.Fatal(err)
 			}
