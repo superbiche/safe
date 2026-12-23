@@ -78,6 +78,13 @@ cmp "$work/built.warn" "$work/standalone.warn"
 layout=$(safe_test_layout "$ROOT" "$work/fault" --roots-under "$work/fault-roots")
 set -- --no-init --version
 source "$layout/safe-run" >/dev/null
+rc=0
+{ "$CORE_EXE" run-config init "$CONFIG_DIR" "$DATA_DIR" >"$work/out" 2>"$work/err" || rc=$?
+  read -r line
+} <<<caller
+[[ $rc == 2 && $line == caller && ! -s $work/out && ! -s $work/err &&
+   ! -e $CONFIG_DIR && ! -e $DATA_DIR ]] || fail 'retired init seeded stores or consumed input'
+echo 'ok - retired init stops even with the recorded directories'
 safe_test_set_roots "$layout" "config=$work/moved"
 if (ensure_dirs) 2>/dev/null; then fail 'accepted changed record before startup'; fi
 [[ ! -e $CONFIG_DIR && ! -e $DATA_DIR && ! -e $work/moved/run ]] || fail 'wrote after record change'

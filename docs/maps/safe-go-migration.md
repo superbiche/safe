@@ -164,8 +164,8 @@ the sibling roots record and seeds missing files. Once the writer exits,
 `run-config verify` independently checks the record and the complete file
 list, following links to regular files without reading their contents.
 The shell matches both receipts to the requested step and directories.
-Older shells use `run-config init` and check files in Bash. The standalone
-runner still creates and checks its own stores.
+The standalone runner creates and checks its own stores. The development
+command `run-config init` was retired before release.
 
 `safe-core run-config` also reads individual runner and follow settings.
 For these shell requests, `run-config-check` reads the file again after
@@ -251,9 +251,10 @@ Go selects the time cutoff and runs the Podman and mise probes. For `audit-strea
 shell passes the checked blocked flag and time expression. Go writes
 the log to the caller's output on descriptor 3 and closes it before
 returning `run-audit/1`, the blocked flag and status on the receipt pipe.
-The shell checks that receipt and the producer exit status. Older shells
-still use `run-report audit` with its NUL-terminated header. For status, lists
-and host reviews, Bash pipes the original `run-report/1` reply and the
+The shell checks that receipt and the producer exit status. The old
+`run-report audit` command, which shared one output for the header and
+the log, was retired before release. For status, lists and host reviews,
+Bash pipes the original `run-report/1` reply and the
 producer's exit status to `safe-core run-present`. Go checks the kind,
 header or JSON shape, diagnostic and status before sending the report to
 descriptor 3 and diagnostics to stderr. Bash checks only the
@@ -262,8 +263,11 @@ publication. Older shells still consume the original reply directly.
 
 Status, audit history, lists and host reviews require a built
 sibling even in a checkout. Without it, the runner exits 100 before
-initialization or probes and prints the build command. Older `run-history`
-report commands remain available during upgrades.
+initialization or probes and prints the build command. Only `append` and
+`follow` remain under `run-history`. Go now selects audit records, probes
+status and reads lists directly. Native review publishes the digest and
+revocation removes entries from it. The intermediate `since`, `audit`,
+`status`, `list`, `review` and `drop` requests were retired before release.
 
 For all five edit families, `run-change` accepts a `checked-` prefix on
 the audit label and returns a `run-change/2` receipt. Earlier shells keep

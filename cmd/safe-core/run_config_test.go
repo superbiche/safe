@@ -18,11 +18,9 @@ func TestRunConfig(t *testing.T) {
 		want string
 	}{
 		{nil, 2, ""},
-		{[]string{"init", dir, "relative"}, 2, ""},
 		{[]string{"setting", "relative", "npx"}, 2, ""},
 		{[]string{"unknown", dir, "x"}, 2, ""},
 		{[]string{"setting", file, "auto-export"}, 0, "setting|auto-export|true|end|"},
-		{[]string{"init", dir, dir + "/data"}, 0, "init|ready|end|"},
 		{[]string{"setting", file, "npx"}, 0, "setting|npx||end|"},
 		{[]string{"limits", file, "2"}, 0, "limits|2|pids_limit|256|256|memory|2g|2g|cpus|2|2|ulimit_nofile|1024:1024|1024:1024|timeout_seconds|300|300|end|"},
 		{[]string{"limits", file, "0"}, 2, ""},
@@ -134,6 +132,7 @@ func TestRunConfigStartup(t *testing.T) {
 			t.Fatalf("%s: rc=%d output=%q input left=%d", step, rc, out.String(), in.Len())
 		}
 	}
+	check("init", cfg, data, 2)
 	check("start", cfg+"/other", data, 3)
 	check("start", cfg, data+"/other", 3)
 	check("verify", cfg, data, 3)

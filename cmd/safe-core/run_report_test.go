@@ -40,18 +40,6 @@ func TestRunReport(t *testing.T) {
 	if e, err := os.ReadDir(home); err != nil || len(e) != 0 {
 		t.Fatal("report initialized stores", e, err)
 	}
-	dir := home + "/.local/share/safe/run"
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	log := "before\nREFUSED\x00\xff\n"
-	if err := os.WriteFile(dir+"/audit.log", []byte(log), 0600); err != nil {
-		t.Fatal(err)
-	}
-	var out bytes.Buffer
-	if rc := runReport([]string{"audit", "--blocked"}, &out, io.Discard); rc != 0 || out.String() != "audit\x00REFUSED\x00\xff\n" {
-		t.Fatalf("%d: %q", rc, out.String())
-	}
 }
 
 func TestRunAuditStream(t *testing.T) {
@@ -91,7 +79,7 @@ func TestRunAuditStream(t *testing.T) {
 	}
 	invoke("1", "", "0", "", "")
 	before := "2000-01-01T00:00:00Z | BLOCKED old\n"
-	after := "2999-01-01T00:00:00Z | REFUSED new"
+	after := "2999-01-01T00:00:00Z | REFUSED new\x00\xff"
 	raw := "run-audit/1\x000\x000\x00end\x00rc=0\x00\xff" + strings.Repeat("x", 1<<20) + "\n"
 	if err := os.WriteFile(log, []byte(before+raw+after), 0600); err != nil {
 		t.Fatal(err)

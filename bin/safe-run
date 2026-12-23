@@ -555,8 +555,8 @@ append_run_log() {
   local kind=$1 file=$2
   shift 2
   local -a fields=("$@") receipt=()
-  if run_report_frame receipt fields append "$kind" "$file" &&
-     [[ ${receipt[0]} == appended && ${receipt[1]} == "$kind" && ${receipt[3]} == rc=0 ]]; then
+  if run_history_frame receipt fields append "$kind" "$file" &&
+     [[ ${receipt[0]} == appended && ${receipt[1]} == "$kind" ]]; then
     return 0
   fi
   err "cannot confirm $kind log append; check $file and the installed safe-core"
@@ -4412,7 +4412,7 @@ follow_summary() {
     message="follow complete: $((total - skips)) verified, $skips signature skips, $stale freshness skips, $failed files with validation errors or conflicts"
   fi
   if [[ -x $CORE_EXE ]]; then
-    read_run_report reply outcomes follow "$kind"
+    run_history_frame reply outcomes follow "$kind" || run_dispatch_unusable
     [[ ${reply[0]} == "follow:$kind:$status" && ${reply[1]} == "$message" ]] || run_dispatch_unusable
     message=${reply[1]}
   fi
@@ -4899,9 +4899,9 @@ require_run_reports() {
   exit 100
 }
 
-# Reports use complete replies and keep the caller's stdin available.
-# The log itself is streamed separately.
-run_report_frame() {
+# Only append and follow use this two-field reply. The caller handles
+# failure because an unconfirmed append must never be retried.
+run_history_frame() {
   local -n report=$1 inputs=$2
   shift 2
   mapfile -d '' -t report < <(
@@ -4910,12 +4910,7 @@ run_report_frame() {
     printf '%s\0' "${inputs[@]}" end | "$CORE_EXE" run-history "$@" 2>/dev/null || rc=$?
     printf 'rc=%s\0' "$rc"
   )
-  [[ ${#report[@]} == 4 && ${report[2]} == end ]]
-}
-
-read_run_report() {
-  local -n result_frame=$1
-  run_report_frame "$@" && [[ ${result_frame[3]} == rc=0 ]] || run_dispatch_unusable
+  [[ ${#report[@]} == 4 && ${report[2]} == end && ${report[3]} == rc=0 ]]
 }
 
 # Only status probes use the caller PATH. Compiled responses need no producer.

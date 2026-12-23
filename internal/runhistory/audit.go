@@ -99,18 +99,12 @@ func Audit(in io.Reader, out io.Writer, blocked bool, cutoff *int64) error {
 	}
 }
 
-// AuditFile only announces a framed stream after opening a regular log.
-// Empty streams are legitimate. Any later failure still reaches the caller.
-func AuditFile(path string, out io.Writer, blocked bool, cutoff *int64, framed bool) error {
+// AuditFile streams the original log bytes without a transport header.
+func AuditFile(path string, out io.Writer, blocked bool, cutoff *int64) error {
 	file, err := openRegular(path)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	if framed {
-		if _, err := io.WriteString(out, "audit\x00"); err != nil {
-			return err
-		}
-	}
 	return Audit(file, out, blocked, cutoff)
 }

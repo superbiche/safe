@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Removed eight internal startup and reporting requests used only by development builds. Public runner commands and standalone startup are unchanged. Update mixed development copies of `safe-run` and `safe-core` together with `install.sh`.
+
 - Removed six internal runner protocols used only by development builds. The public CLI and standalone checkout keep their behavior. If you mix development revisions, update `safe-run` and `safe-core` together with `install.sh`.
 
 - `safe run link` and `unlink` leave obsolete Volta settings alone. Saved Volta executables are still ignored. Go now creates the four convenience aliases on the system-directory path and restores earlier aliases if a later one fails. Update `safe-run` and `safe-core` together with `install.sh`.

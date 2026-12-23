@@ -55,7 +55,7 @@ func nativeAudit(opts runcli.AuditOptions, path string, out, stderr io.Writer) i
 		}
 		cutoff = &epoch
 	}
-	if runhistory.AuditFile(path, out, opts.Blocked, cutoff, false) != nil {
+	if runhistory.AuditFile(path, out, opts.Blocked, cutoff) != nil {
 		fmt.Fprintf(stderr, runError+"cannot read runner audit log; check %s and the installed safe-core\n", path)
 		return 1
 	}

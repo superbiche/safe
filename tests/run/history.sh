@@ -40,6 +40,38 @@ chmod 700 'fake path/mise' 'fake path/installs/bun/bunx'
 SAFE_CALLER_PATH="fake path:/usr/bin:/bin"
 real_core=$CORE_EXE
 
+# Exercise well-formed development requests with a real log and an
+# actionable digest entry. No old reader may publish even a header.
+(
+  mkdir retired
+  cd retired
+  printf '1970-01-01T00:00:00Z BLOCKED private-marker\n' >"$AUDIT_LOG"
+  cp "$AUDIT_LOG" saved
+  rejected() {
+    local rc=0
+    {
+      "$real_core" "$@" 3>raw >out 2>err || rc=$?
+      cmp - request
+    } <request
+    [[ $rc == 2 && ! -s raw && ! -s out && ! -s err && ! -e digest ]] || fail "retired $*"
+  }
+  printf '%s\0' 24h end >request
+  rejected run-report audit --blocked
+  rejected run-history audit "$AUDIT_LOG" 1 0
+  rejected run-history since
+  printf '%s\0' absent npx missing '' bunx missing '' uvx missing '' end >request
+  rejected run-history status v "$CONFIG_DIR" "$AUDIT_LOG" "$PWD/summary"
+  printf '%s\0' "$BLOCKED_FILE" end >request
+  rejected run-history list block
+  printf '%s\0' 2026-03-01T10:00:00Z pkg 1 npm '' -1 removable 0 GO '[]' end >request
+  rejected run-history review "$PWD/host" "$AUDIT_LOG" json "$PWD/digest"
+  printf '%s\0' pkg end >request
+  rejected run-history drop "$PWD/digest"
+  cmp saved "$AUDIT_LOG"
+  rm "$AUDIT_LOG"
+)
+echo 'ok - retired history requests leave input, output, log and digest alone'
+
 invoke 0 audit --since invalid
 grep -Fxq 'no audit log yet' out
 invoke 0 status
