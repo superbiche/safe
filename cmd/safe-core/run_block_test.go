@@ -94,10 +94,10 @@ func TestBlockChangeReceipt(t *testing.T) {
 		t.Helper()
 		var out, diag strings.Builder
 		in := strings.NewReader("caller")
-		args := append([]string{"run-change", "block", words[0], "non-tty", "90"}, words[1:]...)
+		args := append([]string{"run-change", "block", words[0], "checked-non-tty", "90"}, words[1:]...)
 		reply := ""
 		if want == 0 {
-			reply = "run-change/1\x00block\x00" + words[0] + "\x00" + status + "\x00end\x00"
+			reply = "run-change/2\x00block\x00" + words[0] + "\x00" + status + "\x00end\x00"
 		}
 		if rc := run(args, in, &out, &diag); rc != want || out.String() != reply || in.Len() != 6 {
 			t.Fatalf("%q: %d %q %q", words, rc, out.String(), diag.String())

@@ -25,8 +25,8 @@ func TestPrivateOperatorBoundary(t *testing.T) {
 		for _, startup := range []string{"init", "skip"} {
 			in := strings.NewReader("caller")
 			var buf bytes.Buffer
-			cmd := append([]string{"run-change", "private-registry", args[0], "interactive", "90", startup}, args[1:]...)
-			if rc := run(cmd, in, &buf, io.Discard); rc != 0 || buf.String() != strings.Join([]string{"run-change/1", "private-registry", args[0], "102", "end", ""}, "\x00") || in.Len() != 6 {
+			cmd := append([]string{"run-change", "private-registry", args[0], "checked-interactive", "90", startup}, args[1:]...)
+			if rc := run(cmd, in, &buf, io.Discard); rc != 0 || buf.String() != strings.Join([]string{"run-change/2", "private-registry", args[0], "102", "end", ""}, "\x00") || in.Len() != 6 {
 				t.Fatalf("%v: %d %q", cmd, rc, buf.String())
 			}
 		}

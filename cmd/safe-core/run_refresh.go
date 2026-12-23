@@ -11,9 +11,8 @@ import (
 	"github.com/superbiche/safe/internal/runconfig"
 )
 
-// Older shells still refresh after run-change themselves. Keep that writer
-// independent and handle only confirmed edits here. The receipt confirms
-// completion of the check, including skips and warnings, not publication.
+// The shell asks for refresh only after run-change-check confirms the edit.
+// The receipt covers the check, including skips and warnings.
 func runRefresh(args []string, stdin io.Reader, out, stderr io.Writer) int {
 	if len(args) != 1 || (args[0] != "host-allow" && args[0] != "private-registry") {
 		return 2

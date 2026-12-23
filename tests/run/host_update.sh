@@ -33,9 +33,9 @@ printf '%s\n' '{"packages":{"example":{"version":"1.0.0","ecosystem":"npm"}}}' >
 cp "$file" "$work/saved"
 printf '#!/bin/sh\ntouch "$0.called"\nexit 20\n' >"$layout/safe-audit"
 for context in non-tty interactive; do
-  { "$core" run-change host-allow update "$context" 90 example@1.2.3 >"$work/frame" 2>"$work/err"; read -r v; } <<<caller
+  { "$core" run-change host-allow update "checked-$context" 90 example@1.2.3 >"$work/frame" 2>"$work/err"; read -r v; } <<<caller
   [[ $v == caller ]]
-  printf '%s\0' run-change/1 host-allow update 102 end | cmp - "$work/frame"
+  printf '%s\0' run-change/2 host-allow update 102 end | cmp - "$work/frame"
   grep -q 'interactive operator terminal' "$work/err"
 done
 [[ ! -e $layout/safe-audit.called && ! -e $file.lock ]]

@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/superbiche/safe/internal/projectlane"
@@ -73,9 +72,8 @@ func runChange(args []string, stdin io.Reader, out, stderr io.Writer) int {
 	if len(args) < 4 || !changeOperation(args[0], args[1]) {
 		return 2
 	}
-	// Older cores reject the new audit label before attempting a write.
-	context, checked := strings.CutPrefix(args[2], "checked-")
-	if context != "interactive" && context != "non-tty" {
+	interactive := args[2] == "checked-interactive"
+	if !interactive && args[2] != "checked-non-tty" {
 		return 2
 	}
 	seconds, err := strconv.ParseUint(args[3], 10, 32)
@@ -105,18 +103,14 @@ func runChange(args []string, stdin io.Reader, out, stderr io.Writer) int {
 	} else if family == "private-registry" {
 		rc = changePrivate(r, verb, rest[1:], rest[0] == "init", stdin, stderr)
 	} else if family == "host-allow" && verb != "remove" {
-		rc = changeHost(r, verb, rest, stdin, stderr, context == "interactive", time.Duration(seconds)*time.Second)
+		rc = changeHost(r, verb, rest, stdin, stderr, interactive, time.Duration(seconds)*time.Second)
 	} else if family == "host-allow" {
 		// The shell refreshes the signed export only after a confirmed write.
-		_, rc = revokeHost(r, rest[0], context == "interactive", stderr)
+		_, rc = revokeHost(r, rest[0], interactive, stderr)
 	} else {
-		rc = changeGrant(r, family, verb, rest, stdin, stderr, context == "interactive", time.Duration(seconds)*time.Second)
+		rc = changeGrant(r, family, verb, rest, stdin, stderr, interactive, time.Duration(seconds)*time.Second)
 	}
-	header := "run-change/1"
-	if checked {
-		header = "run-change/2"
-	}
-	return writeToolFields(out, []string{header, family, verb, strconv.Itoa(rc)})
+	return writeToolFields(out, []string{"run-change/2", family, verb, strconv.Itoa(rc)})
 }
 
 func changeGrant(r roots.Roots, family, verb string, args []string, stdin io.Reader, stderr io.Writer, interactive bool, timeout time.Duration) int {

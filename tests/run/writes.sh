@@ -11,6 +11,26 @@ safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/core"
 work=$SAFE_TEST_ROOT/tmp
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 
+# Even a valid old writer request must stop before locking or editing.
+retired_writers() (
+  local rc word verb label
+  reject() {
+    rc=0
+    { PATH="$tools" "$CORE_EXE" "$@" >"$work/out" 2>"$work/err" || rc=$?; read -r word; } <<<caller
+    [[ $rc == 2 && $word == caller && ! -s $work/out && ! -s $work/err ]] || fail "retired $*"
+  }
+  for verb in link link-force unlink; do
+    reject run-link "$verb"
+    reject run-link "$verb" --checked
+  done
+  for label in interactive non-tty; do
+    reject run-change block add "$label" 90 pkg
+  done
+  cmp "$CONFIG_FILE" "$work/built.saved"
+  [[ ! -e $CONFIG_FILE.lock && ! -e $BLOCKED_FILE.lock && ! -L $tools/npx && ! -e $tools/npx.original ]]
+  echo 'ok - retired writer requests stop before locking or editing'
+)
+
 # Exercise the real preflight and checker, stopping before any sudo path.
 system_preflight() (
   local dir=$work/readonly FORCE_LINK=0
@@ -274,6 +294,7 @@ exercise() (
 {"install":{"project_lane":false},"other":"<&>","runners":{"npx_real":"old","extra":"keep","pipx_real":"/retired/.volta/x","npx-volta_real":"gone"}}
 JSON
   cp "$CONFIG_FILE" "$work/$mode.saved"
+  if [[ $mode == built ]]; then retired_writers; fi
   # A still-executable legacy path must never become the host runner.
   mkdir -p "$tools/.volta/bin"
   cp -p "$tools/npx" "$tools/.volta/bin/npx"

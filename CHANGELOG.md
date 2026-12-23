@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Removed the development-only `run-link/1` and `run-change/1` protocols and the intermediate `run-link --checked` request. Older development shells must update with `safe-core` via `install.sh`. Public commands and standalone behavior are unchanged.
+
 - Removed eight internal startup and reporting requests used only by development builds. Public runner commands and standalone startup are unchanged. Update mixed development copies of `safe-run` and `safe-core` together with `install.sh`.
 
 - Removed six internal runner protocols used only by development builds. The public CLI and standalone checkout keep their behavior. If you mix development revisions, update `safe-run` and `safe-core` together with `install.sh`.
