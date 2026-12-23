@@ -2753,25 +2753,11 @@ host_export_snapshot() {
   destination=${parts[0]}
 }
 
-# Check the complete document before signing or printing it. With no
-# compiled sibling this same projection supplies the standalone export.
-# Stream the JSON inputs rather than passing whole stores as jq arguments.
+# Unbuilt checkout only. Stream large snapshots to jq without using argv.
 host_export_document() {
-  local day=$1 host=$2 known=$3 selected=$4 mode=standalone
-  local -a reply=() inputs=("$host" "$known" "$selected")
-  if [[ -x $CORE_EXE ]]; then
-    mode=check
-    mapfile -d '' -t reply < <(
-      set -o pipefail
-      local rc=0
-      printf '%s\0' "$day" "${inputs[@]}" end | "$CORE_EXE" run-host-export 2>/dev/null || rc=$?
-      printf 'rc=%s\0' "$rc"
-    )
-    [[ ${#reply[@]} == 4 && ${reply[0]} == host-export && ${reply[2]} == end && ${reply[3]} == rc=0 ]] || return 1
-    inputs+=("${reply[1]}")
-  fi
+  local day=$1
   set -o pipefail
-  printf '%s\n' "${inputs[@]}" | jq -se --arg mode "$mode" --arg schema "$HOST_ALLOW_EXPORT_SCHEMA" \
+  printf '%s\n' "$2" "$3" "$4" | jq -se --arg schema "$HOST_ALLOW_EXPORT_SCHEMA" \
     --arg exported "$day" --argjson verdicts "$INSTALL_ALLOWANCE_VERDICTS" "$HOST_ECOSYSTEM_JQ"'
     def installs:
       [ .packages | to_entries[]
@@ -2797,11 +2783,7 @@ host_export_document() {
         | {ecosystem:"npm",name,version,advisories,wait,allowed:.first_allowed}]
         | sort_by([.ecosystem,.name,.version])) as $closures
     | {schema:$schema,exported:$exported,packages:$packages,
-       install_allowances:($known|installs),closure_allowances:$closures} as $expected
-    | if $mode == "standalone" and length == 3 then $expected
-      elif $mode == "check" and length == 4 and .[3] == $expected and
-        (.[3].packages|keys_unsorted) == ($packages|keys_unsorted) then .[3]
-      else error("inconsistent export") end' 2>/dev/null
+       install_allowances:($known|installs),closure_allowances:$closures}' 2>/dev/null
 }
 
 
@@ -3011,7 +2993,7 @@ cmd_host_allow_export() {
   selected=$(host_export_closure_keys "$known") || return 1
   day=$(date -I) || die "cannot date the host-allow export"
   document=$(host_export_document "$day" "$host" "$known" "$selected") \
-    || die "cannot build host-allow export; check for malformed stores and matching safe-run and safe-core"
+    || die "cannot build host-allow export; check for malformed stores"
   if (( sign )); then
     counts=$(jq -er '"\(.install_allowances | length) \(.closure_allowances | length)"' <<<"$document") || die "cannot count host-allow allowances"
     info "signed statement carries ${counts% *} install allowance(s) (exact versions safe allowed to install here; followers install them without a second confirmation); ${counts#* } closure confirmation(s) (a follower's project lane uses each for the advisories or the wait answered, nothing else)"
@@ -3067,28 +3049,11 @@ host_allow_auto_export() {
 # Stage both files on the destination filesystem before publishing either.
 # The two renames are individually atomic; a reader seeing mixed generations
 # rejects the signature and can retry after synchronization completes.
-# GPG signs the jq rendering. Compare the entire file, including the
-# order of pins and nested fields, before invoking it.
 prepare_signed_host() {
   local document=$1 host=$2 stamp=$3 staging=$4
-  local -a plan=()
   jq --arg host "$host" --arg exported_at "$stamp" \
     '.schema = "safe-host-allow-export/2" | .host = $host | .exported_at = $exported_at' \
-    <<<"$document" >"$staging/expected" || die "could not project the signed export document"
-  if [[ ! -x $CORE_EXE ]]; then
-    mv -fT -- "$staging/expected" "$staging/export.json" || die "could not stage the signed export"
-    return 0
-  fi
-  mapfile -d '' -t plan < <(
-    set -o pipefail
-    local rc=0
-    printf '%s\0' "$document" end |
-      "$CORE_EXE" run-signed-export prepare "$host" "$stamp" 2>/dev/null || rc=$?
-    printf 'rc=%s\0' "$rc"
-  )
-  [[ ${#plan[@]} == 4 && ${plan[0]} == signed-host && ${plan[2]} == end && ${plan[3]} == rc=0 ]] &&
-    jq . <<<"${plan[1]}" >"$staging/export.json" 2>/dev/null &&
-    cmp -s -- "$staging/expected" "$staging/export.json" || run_dispatch_unusable
+    <<<"$document" >"$staging/export.json" || die "could not project the signed export document"
 }
 
 host_allow_export_signed() (
@@ -3105,49 +3070,22 @@ host_allow_export_signed() (
   signed_export_publish "$staging" "$out_dir" host-allow "$host" "safe run host-allow export --sign"
 )
 
-# Both publishers lock the output directory. Never retry a failed core
-# publication through mv. Either rename might already have succeeded.
+# Take the same directory lock as the native publisher.
 publish_signed_pair() (
   local staging=$1 out_dir=$2 kind=$3 host=$4 retry=$5 dest file lock_fd
-  local -a reply=()
   dest="$out_dir/$kind.$host.json"
   for file in "$staging/export.json" "$staging/export.json.asc"; do
     [[ -f $file && ! -L $file && -s $file ]] || die "missing signed export data — retry: $retry"
   done
-  if [[ -x $CORE_EXE ]]; then
-    mapfile -d '' -t reply < <(
-      set -o pipefail
-      local rc=0
-      {
-        cat -- "$staging/export.json" && printf '\0' &&
-          cat -- "$staging/export.json.asc" && printf '\0end\0'
-      } | "$CORE_EXE" run-signed-export publish "$kind" "$host" "$out_dir" 2>/dev/null || rc=$?
-      printf 'rc=%s\0' "$rc"
-    )
-    if [[ ${#reply[@]} == 1 && ${reply[0]} == rc=1 ]]; then
-      die "could not publish $dest and its signature; check both paths and retry: $retry"
-    fi
-    [[ ${#reply[@]} == 5 && ${reply[0]} == published && ${reply[1]} == "$kind" &&
-       ${reply[2]} == "$host" && ${reply[3]} == end && ${reply[4]} == rc=0 ]] || {
-      err "BLOCKED — signed export publication unconfirmed; inspect $dest and its signature, then rerun install.sh before retrying"
-      exit 100
-    }
-    # Another writer can supersede this generation after the lock is released.
-    for file in "" .asc; do
-      [[ -f $dest$file && ! -L $dest$file ]] && cmp -s -- "$staging/export.json$file" "$dest$file" ||
-        die "cannot confirm $dest and its signature; check for concurrent exports and retry: $retry"
-    done
-  else
-    exec {lock_fd}<"$out_dir" && flock -x -w 10 "$lock_fd" || die "cannot lock $out_dir — retry: $retry"
-    for file in "$dest.asc" "$dest"; do
-      [[ ! -L $file && ( ! -e $file || -f $file ) ]] || die "cannot publish $file; check the path and retry: $retry"
-    done
-    chmod 600 -- "$staging/export.json.asc" "$staging/export.json" || die "cannot prepare signed files — retry: $retry"
-    mv -fT -- "$staging/export.json.asc" "$dest.asc" \
-      || die "could not publish $dest.asc; the previous export is unchanged — retry: $retry"
-    mv -fT -- "$staging/export.json" "$dest" \
-      || die "could not publish $dest after its signature; followers reject the mismatched pair until you retry: $retry"
-  fi
+  exec {lock_fd}<"$out_dir" && flock -x -w 10 "$lock_fd" || die "cannot lock $out_dir — retry: $retry"
+  for file in "$dest.asc" "$dest"; do
+    [[ ! -L $file && ( ! -e $file || -f $file ) ]] || die "cannot publish $file; check the path and retry: $retry"
+  done
+  chmod 600 -- "$staging/export.json.asc" "$staging/export.json" || die "cannot prepare signed files — retry: $retry"
+  mv -fT -- "$staging/export.json.asc" "$dest.asc" \
+    || die "could not publish $dest.asc; the previous export is unchanged — retry: $retry"
+  mv -fT -- "$staging/export.json" "$dest" \
+    || die "could not publish $dest after its signature; followers reject the mismatched pair until you retry: $retry"
   info "signed export: $dest (signature: $dest.asc)"
 )
 
@@ -3205,18 +3143,15 @@ HOST_PIN_ROWS_JQ='
 '
 
 host_import_rows() {
-  jq -js --arg mode "$1" --argjson signed false "$CLOSURE_RECORD_JQ_DEFS$HOST_PIN_ROWS_JQ"'
-    (.[0] | pins) as $expected |
-    (if $mode == "verify" and length == 2 and .[1] == $expected then .[1]
-     elif $mode == "standalone" and length == 1 then $expected
-     else error("invalid import plan") end) |
+  jq -js --argjson signed false "$CLOSURE_RECORD_JQ_DEFS$HOST_PIN_ROWS_JQ"'
+    .[0] | pins |
     emit_rows, "end\u0000"'
 }
 
 prepare_host_import() {
   local -n result=$1
-  local path=$2 shape mode=standalone n
-  local -a snapshot=() reply=()
+  local path=$2 shape n
+  local -a snapshot=()
   [[ -f $path && -r $path ]] || die "cannot read import file: $path"
   mapfile -d '' -t snapshot < <(cat -- "$path" 2>/dev/null && printf '\0ok\0')
   [[ ${#snapshot[@]} == 2 && ${snapshot[1]} == ok ]] || die "invalid host-allow export: $path"
@@ -3234,22 +3169,10 @@ prepare_host_import() {
   esac
   [[ $shape == ok ]] || die "invalid host-allow export: $path"
 
-  if [[ -x $CORE_EXE ]]; then
-    mode=verify
-    mapfile -d '' -t reply < <(
-      set -o pipefail
-      local rc=0
-      printf '%s' "${snapshot[0]}" | "$CORE_EXE" run-host-import 2>/dev/null || rc=$?
-      printf 'rc=%s\0' "$rc"
-    )
-    if [[ ${#reply[@]} == 1 && ${reply[0]} == rc=1 ]]; then die "invalid host-allow export: $path"; fi
-    [[ ${#reply[@]} == 4 && ${reply[0]} == host-import && ${reply[2]} == end && ${reply[3]} == rc=0 ]] || run_dispatch_unusable
-    snapshot+=("${reply[1]}")
-  fi
   mapfile -d '' -t result < <(
     set -o pipefail
     local rc=0
-    printf '%s\n' "${snapshot[@]}" | host_import_rows "$mode" 2>/dev/null || rc=$?
+    printf '%s\n' "${snapshot[@]}" | host_import_rows 2>/dev/null || rc=$?
     printf 'rc=%s\0' "$rc"
   )
   n=${#result[@]}
@@ -4690,13 +4613,12 @@ cmd_host_allow_remove() {
   refresh_signed_export host-allow
 }
 
-# Rebuild the edit from the original operands. The standalone checkout uses
-# this same expression to prepare its candidate. Manual imports may carry an override.
+# Standalone import and emergency revocation share the same locked edit.
 host_store_json() {
-  local proposal=$1 dir=$2 op=$3 key=$4 version=$5 sha=$6 ecosystem=$7 day=$8
+  local dir=$1 op=$2 key=$3 version=$4 sha=$5 ecosystem=$6 day=$7
   jq -s --arg op "$op" --arg p "$key" --arg v "$version" --arg s "$sha" \
-    --arg e "$ecosystem" --arg d "$day" --arg source "$proposal" \
-    --slurpfile input "$dir/input" --slurpfile proposal "$proposal" "$HOST_ECOSYSTEM_JQ"'
+    --arg e "$ecosystem" --arg d "$day" \
+    --slurpfile input "$dir/input" "$HOST_ECOSYSTEM_JQ"'
     if length != 1 or (.[0].packages|type) != "object" or
        any(.[0].packages[]; type != "object") then error("invalid store") else .[0] end
     | if $op == "remove" then del(.packages[$p])
@@ -4710,9 +4632,6 @@ host_store_json() {
       else .packages[$p] = ({version:$v,sha:$s,ecosystem:$e,added:$d} +
         (if $op == "import" and ($input|length) == 1 then {block_override:$input[0]} else {} end))
       end
-    | if $source == "/dev/null" then .
-      elif $proposal != [.] or ($proposal[0].packages|keys_unsorted) != (.packages|keys_unsorted)
-      then error("wrong edit") else (.packages|length) end
   ' "$dir/store"
 }
 
@@ -4721,8 +4640,7 @@ host_store_json() {
 edit_host_store_locked() (
   local op=$1 name=$2 version=${3-} sha=${4-} ecosystem=${5-} input=${6-}
   local file=$HOST_ALLOW_FILE dir day="" key=$2 count target=$2
-  local problem="cannot update host-allow; check $file for changes and retry with matching safe-run and safe-core"
-  local -a words=("$name") reply=()
+  local problem="cannot update host-allow; check $file for changes and retry"
   umask 077
   dir=$(mktemp -d "$CONFIG_DIR/.host-allow.XXXXXXXX") || die "$problem"
   trap 'rm -rf -- "$dir"' EXIT
@@ -4738,7 +4656,6 @@ edit_host_store_locked() (
       [[ $current == "$8" ]] || return 2
       day=$7
       if [[ -z $day ]]; then day=$(date -I) || die "$problem"; fi
-      words+=("$version" "$sha" "$ecosystem" "$day" "$input" "${8:-null}")
       target="$name@$version"
       ;;
     remove)
@@ -4750,24 +4667,8 @@ edit_host_store_locked() (
     *) die "$problem" ;;
   esac
   printf '%s' "$input" >"$dir/input" || die "$problem"
-  if [[ -x $CORE_EXE ]]; then
-    mapfile -d '' -t reply < <(
-      set -o pipefail
-      local rc=0
-      printf '%s\0' "${words[@]}" end | "$CORE_EXE" run-host-allow "$op" "$dir" 2>/dev/null || rc=$?
-      printf 'rc=%s\0' "$rc"
-    )
-    [[ ${#reply[@]} == 6 && ${reply[0]} == host-allow && ${reply[1]} == "$op" &&
-      ${reply[2]} == "$key" && ${reply[4]} == end && ${reply[5]} == rc=0 &&
-      -f $dir/store && ! -L $dir/store && -f $dir/candidate && ! -L $dir/candidate &&
-      -f $dir/input && ! -L $dir/input ]] || die "$problem"
-    printf '%s' "$input" | cmp -s -- - "$dir/input" || die "$problem"
-    count=$(host_store_json "$dir/candidate" "$dir" "$op" "$key" "$version" "$sha" "$ecosystem" "$day" 2>/dev/null) || die "$problem"
-    [[ $count =~ ^[0-9]+$ && $count == "${reply[3]}" ]] || die "$problem"
-  else
-    host_store_json /dev/null "$dir" "$op" "$key" "$version" "$sha" "$ecosystem" "$day" >"$dir/candidate" 2>/dev/null || die "$problem"
-    count=$(jq '.packages|length' "$dir/candidate") || die "$problem"
-  fi
+  host_store_json "$dir" "$op" "$key" "$version" "$sha" "$ecosystem" "$day" >"$dir/candidate" 2>/dev/null || die "$problem"
+  count=$(jq '.packages|length' "$dir/candidate") || die "$problem"
   [[ -s $dir/candidate && -f $file ]] && cmp -s -- "$dir/store" "$file" || die "$problem"
   mv -fT -- "$dir/candidate" "$file" || die "$problem"
   # The rename is final. As before, an unconfirmed append stops a grant

@@ -304,17 +304,11 @@ checks private policy before using the registry and rechecks policy and
 the reviewed pin under the host lock. It logs each committed pin, skips
 conflicts and leaves the follow ledger untouched. Preview creates no stores.
 
-For older shell runners, `safe-core run-host-allow` prepares manual imports using the ordered
-package store in `internal/runstore`. It still accepts add, update and
-removal proposals from older runners. The fallback for unbuilt checkouts retains Bash review,
-the shared host lock, independent verification of the edit, publication
-and audit events. Manual imports
-bind absence explicitly and allow replacement only for a matching
-version and ecosystem with a reviewed advisory override.
-
-The protocols below, through `run-follow-publish`, remain for compatibility
-with older shell runners and their parity tests. The installed host transfer
-commands use `run-transfer` instead. It binds a reply to export, import,
+The development-only staging commands `run-host-allow`, `run-host-import`,
+`run-host-export` and `run-signed-export` have been retired. The core
+rejects them before reading input, staging a candidate or publishing files.
+Installed runners use `run-change` for local grants and `run-transfer`
+for transfers. It binds a reply to export, import,
 signing, combined or private-only preview and apply, or signer addition or removal.
 Private registry exports use distinct `private-export` and `private-sign`
 receipts. Only the unsigned operation returns a document in its receipt.
@@ -332,32 +326,20 @@ exit status to `run-transfer-check`. This read-only process checks the
 exact verb, allowed status, empty body and checksum before returning
 a short confirmation. Only the producer inherits caller stdin.
 
-`safe-core run-host-export` builds the portable v1 document from one
-snapshot per store. It projects pins in file order, selects and sorts
-install allowances, and projects the closure keys selected by the shared
-`record-installed` rule. Bash retains the project lane switch, diagnostics
-and an independent jq check of the entire result. That check also builds
-the standalone export. Large documents travel over pipes.
+Go builds the portable v1 export from one snapshot per store, preserving
+pin order and selecting install and closure allowances. For signed host
+exports it projects v2, derives the origin locally and publishes the exact
+bytes signed by GPG. Private statements share the Go publisher and its
+directory lock.
 
-`safe-core run-signed-export prepare` projects the checked host export
-to v2. Older shell runners compare its jq rendering byte for byte with an independent
-projection before signing. They obtain private-registry statements from
-`private-trust export` and retain the terminal check, key selection
-and GPG invocation. `run-signed-export publish` binds the filename to the
-statement kind and host, then publishes the original signed bytes through
-`auditfiles.UpdatePair`. The runner checks the receipt and both files.
-The standalone host export uses jq and takes the same directory lock
-around the two renames.
+An unbuilt checkout uses jq for portable exports and manual imports.
+It checks the operator terminal for writes, queries the registry outside
+the lock and compares the reviewed pin again under the shared host lock
+before publishing each edit. It can revoke a local pin. Its signed host
+export takes the directory lock around both renames.
 
-The older `safe-core run-host-import` protocol reads one manual export snapshot and prepares
-ordered rows for both preview and apply. Bash verifies every row with jq
-before the first registry lookup. The same jq implementation prepares
-standalone imports. Bash checks the operator terminal and local pin,
-queries the registry outside the lock and sends verified entries to
-`run-host-allow import` under the lock. The same ordered row projection is
-used for signed pins.
-
-After GPG verification, `safe-core run-host-statement` reads the verified
+The remaining follow protocols support older shell runners and parity
+tests. After GPG verification, `safe-core run-host-statement` reads the verified
 v2 document on stdin. It binds its digest and origin to the sorted pin rows,
 canonical install identities, closure confirmations and validation messages.
 The runner recomputes the plan with jq and checks repeated member paths before
