@@ -621,8 +621,9 @@ pass and warnings under `environment.release_follow`.
   route. At most 16 roots are audited per command; the lane reads back what the store holds and says what was recorded.
   **Closure confirmations (unnamed dependencies).** An answer `[y]` or `[a]` at the adverse-advisory or the wait prompt is for
   every artifact the prompt lists. For a dependency the command did not name, the prompt says first that the answer is
-  recorded after the install, carried by the operator's next signed statement, and used by a follower's project lane for those
-  advisories or that wait only, never to install it by name. After a verified, published tree (never for `--package-lock-only`,
+  shared when given with configured [install peers](safe-run.md#install-peers). This covers only the listed advisories or that
+  wait on an unnamed dependency, never installation by name. The separate GPG export uses the post-install record.
+  After a verified, published tree (never for `--package-lock-only`,
   a dry run, a refusal or a failed install; never after confirmed missing evidence, a confirmed Socket outage or a block or
   malice override in the same command), each such dependency whose advisories at high or above were all shown at the prompt,
   and that relies on no followed authority, is recorded through `safe audit record-installed` (`CLOSURE_TTY_OVERRIDE`, the

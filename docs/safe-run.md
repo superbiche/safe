@@ -1149,9 +1149,11 @@ a NUL-delimited completion receipt. Later writes refresh it automatically.
 A later answer about a warning or quota keeps the advisory IDs explicitly
 accepted for the same source and version. An answer about an unnamed npm
 dependency stays scoped to unnamed dependencies on peers. Its typed BLOCK
-override covers only the accepted IDs. A wait or adverse advisory is shared
-only through the confirmation recorded after a successful project install.
-Neither authorizes a peer to install that dependency by name.
+override covers only the accepted IDs. Wait and high-advisory answers
+travel separately as soon as the operator gives them, even if a different
+answer in the same command prevents a post-install GPG record. They grant
+no right to install that dependency by name. A decision outside the closure
+format (including over 64 IDs in a class) warns and stays local.
 
 The origin atomically replaces one signed snapshot in
 `~/Sync/state/safe/install-decisions.<host>.json`. A peer checks the

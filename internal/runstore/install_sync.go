@@ -155,19 +155,31 @@ func InstallDecisions(host, known []byte, lane bool, public func(string, string)
 				continue
 			}
 			if scope, scoped := row["scope"]; scoped {
-				// Wait and adverse answers are published from closure_confirmed
-				// after installation. Only a typed BLOCK answer carries its
-				// own IDs, and it can never authorize a named install.
+				// Install peers share the answer itself. The post-install
+				// GPG record may be absent, for example after a typed override.
 				var value string
-				var ids []string
-				if lane && json.Unmarshal(scope, &value) == nil && value == "closure" &&
-					source == "implicit-default" && eco == "npm" && public(eco, name) &&
-					verdict == "BLOCK_TTY_OVERRIDE" && json.Unmarshal(row["advisories"], &ids) == nil {
+				if !lane || json.Unmarshal(scope, &value) != nil || value != "closure" ||
+					source != "implicit-default" || eco != "npm" || !public(eco, name) ||
+					(verdict != "BLOCK_TTY_OVERRIDE" && verdict != "TOLERATED_WARN_TTY_OVERRIDE") {
+					continue
+				}
+				scopedAnswer := func(ids []string, block, wait bool) {
 					slices.Sort(ids)
-					d := InstallDecision{identity: identity{eco, name, version}, Closure: true, ClosureBlock: true, Advisories: slices.Compact(ids)}
+					d := InstallDecision{identity: identity{eco, name, version}, Closure: true, ClosureBlock: block, Wait: wait, Advisories: slices.Compact(ids)}
 					if d.Valid() {
 						overrides = append(overrides, d)
 					}
+				}
+				var ids []string
+				if verdict == "BLOCK_TTY_OVERRIDE" && json.Unmarshal(row["advisories"], &ids) == nil {
+					scopedAnswer(ids, true, false)
+				}
+				var answer struct {
+					Advisories []string `json:"advisories"`
+					Wait       bool     `json:"wait"`
+				}
+				if json.Unmarshal(row["closure"], &answer) == nil {
+					scopedAnswer(answer.Advisories, false, answer.Wait)
 				}
 				continue
 			}

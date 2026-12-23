@@ -441,15 +441,21 @@ last_install_publishes() (
     record_local_install_approval npm root 1.0.0 SOCKET_RATE_LIMIT_COMMAND_OVERRIDE
     record_local_install_approval npm root 1.0.0 INFRA_TTY_OVERRIDE
     record_local_install_approval npm root 2.0.0 SOCKET_RATE_LIMIT_COMMAND_OVERRIDE
-    record_local_install_approval npm unnamed 1.0.0 TOLERATED_WARN_TTY_OVERRIDE '[]' closure
+    record_local_install_approval npm unnamed 1.0.0 TOLERATED_WARN_TTY_OVERRIDE '[]' closure '{"advisories":["GHSA-4"],"wait":false}'
     record_local_install_approval npm child 1.0.0 BLOCK_TTY_OVERRIDE '["GHSA-3"]' closure
-    record_local_install_approval npm child 1.0.0 TOLERATED_WARN_TTY_OVERRIDE '[]' closure
-    jq -e '(.payload|@base64d|fromjson).decisions | length==2 and
+    record_local_install_approval npm child 1.0.0 TOLERATED_WARN_TTY_OVERRIDE '[]' closure '{"advisories":["GHSA-5"],"wait":false}'
+    record_local_install_approval npm child 1.0.0 TOLERATED_WARN_TTY_OVERRIDE '[]' closure '{"advisories":[],"wait":true}'
+    jq -e '(.payload|@base64d|fromjson).decisions | length==4 and
       any(.name=="root" and .version=="1.0.0" and .advisories==["GHSA-1","GHSA-2"] and (.closure|not)) and
-      any(.name=="child" and .closure and .closure_block and .advisories==["GHSA-3"])' "$statement" >/dev/null
+      any(.name=="child" and .closure and .closure_block and .advisories==["GHSA-3"]) and
+      any(.name=="child" and .closure and (.closure_block|not) and .wait and .advisories==["GHSA-5"]) and
+      any(.name=="unnamed" and .closure and (.closure_block|not) and .advisories==["GHSA-4"])' "$statement" >/dev/null
     record_local_install_approval npm child 1.0.0 GO_SOCKET_CONFIRMED
-    jq -e '(.payload|@base64d|fromjson).decisions | map(select(.name=="child")) | length==2 and
+    jq -e '(.payload|@base64d|fromjson).decisions | map(select(.name=="child")) | length==3 and
       any((.closure|not) and (.advisories==null)) and any(.closure_block and .advisories==["GHSA-3"])' "$statement" >/dev/null
+    record_local_install_approval npm overflow 1.0.0 BLOCK_TTY_OVERRIDE "$(jq -cn '[range(65)|tostring]')" closure 2>"$state/limit"
+    grep -q 'sharing limits' "$state/limit"
+    jq -e '(.payload|@base64d|fromjson).decisions | all(.name!="overflow")' "$statement" >/dev/null
     read -r word
     [[ $word == caller ]]
   } <<<caller

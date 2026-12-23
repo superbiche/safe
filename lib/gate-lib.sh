@@ -8407,9 +8407,10 @@ safe_gate_project_lane_as_operator() {
 # A result document of the shape `safe audit record-installed` and the block prompt read.
 # $1 file, $2 name, $3 version, $4 gate exit, $5 block class ("" for none), $6 advisories (JSON list), $7 optional detail.
 safe_gate_project_lane_result_doc() {
-  jq -cn --arg n "$2" --arg v "$3" --argjson e "$4" --arg c "$5" --argjson ids "${6:-[]}" --arg d "${7:-}" --argjson root "${8:-true}" '
+  jq -cn --arg n "$2" --arg v "$3" --argjson e "$4" --arg c "$5" --argjson ids "${6:-[]}" --arg d "${7:-}" --argjson root "${8:-true}" --arg answer "${9:-}" '
     {ecosystem: "npm", package: $n, resolved_versions: [$v], gate_exit: $e, source_identity: "implicit-default", warn_causes: []}
     + (if $root then {} else {approval_scope:"closure"} end)
+    + (if $root or $answer == "" then {} else {closure:{advisories:$ids,wait:($answer=="wait")}} end)
     + (if $c != "" then {block: ({class: $c, advisories: $ids} + (if $d != "" then {detail: $d} else {} end))} else {} end)' >"$1"
 }
 
@@ -8429,12 +8430,12 @@ safe_gate_project_lane_pinned() { # <name> <version>
 
 # Record an acceptance when it is given: today's `record-installed` (operator terminal only) writes the approval. The token is
 # an APPROVAL-ONLY one here; the receipt of a named root is written after a verified publication, never now.
-# $1 audit, $2 scratch, $3 token, $4 gate exit, $5 name, $6 version, $7 block class, $8 advisories, $9 named root. Returns 0 when the store
+# $1 audit, $2 scratch, $3 token, $4 gate exit, $5 name, $6 version, $7 block class, $8 advisories, $9 named root, $10 prompt class. Returns 0 when the store
 # holds the approval afterwards.
 safe_gate_project_lane_approve() {
   local audit="$1" scratch="$2" token="$3" exit_code="$4" name="$5" version="$6" doc
   doc="${scratch}/approve-${name//\//_}-${version}.json"
-  safe_gate_project_lane_result_doc "${doc}" "${name}" "${version}" "${exit_code}" "${7:-}" "${8:-[]}" "" "${9:-true}" || return 1
+  safe_gate_project_lane_result_doc "${doc}" "${name}" "${version}" "${exit_code}" "${7:-}" "${8:-[]}" "" "${9:-true}" "${10:-}" || return 1
   safe_gate_project_lane_as_operator "${audit}" safe_gate_mark_installed "${name}@${version}" npm "${doc}" "${token}"
   safe_gate_project_lane_approved "${name}" "${version}"
 }
@@ -8757,14 +8758,14 @@ safe_gate_project_lane_prompt_blocking() {
 # Adverse advisories (and a wait): ONE prompt lists every unresolved artifact, and one answer accepts the listed exact artifacts:
 # [y] each is recorded as an acceptance, [a] (npm/python, as today) also a host-allow grant, [N] declines.
 safe_gate_project_lane_prompt_adverse() {
-  local class="$1" count answer name version row_ grant shown_ids root
+  local class="$1" count answer name version row_ grant shown_ids root idlist
   local -a rows_=()
   count="$(jq -r --arg c "${class}" '[.outstanding[] | select(.class == $c) | .items[]] | length' "${report}")"
   safe_gate_tty_printf '%s\n' "safe: the command introduces $( [[ "${class}" == wait ]] && printf 'a version inside the cooldown' || printf 'high-severity advisories' ) — ${count} artifact(s):"
   safe_gate_project_lane_say_items "${report}" "${class}"
   if [[ "$(jq -r --arg c "${class}" '[.outstanding[] | select(.class == $c) | .items[] | select(.root | not)] | length' "${report}")" != 0 ]]; then
     # the unnamed dependencies are not asked about by name: say what an accepting answer records for them
-    safe_gate_tty_printf '%s\n' "safe: project lane: an answer for a dependency this command did not name is recorded after the install; your next signed statement carries it, and a follower's project lane uses it for these advisories or this wait only, never to install it by name"
+    safe_gate_tty_printf '%s\n' "safe: project lane: an answer for a dependency this command did not name is shared with install peers when given and recorded for signed export after an eligible install. It covers only these advisories or this wait, never installation by name"
   fi
   safe_gate_project_lane_query "you declined the override of the listed artifact(s); details: safe explain" safe_gate_confirm_warn "these ${count} artifact(s)" npm || return $?
   answer="$(cat "${scratch}/ask.out")"
@@ -8776,7 +8777,8 @@ safe_gate_project_lane_prompt_adverse() {
   for row_ in "${rows_[@]}"; do
     IFS=$'\t' read -r name version root shown_ids <<<"${row_}"
     [[ -n "${name}" ]] || continue
-    if ! safe_gate_project_lane_approve "${lane_audit}" "${scratch}" TOLERATED_WARN_TTY_OVERRIDE 15 "${name}" "${version}" "" "[]" "${root}"; then
+    idlist=$(jq -cn --arg ids "${shown_ids}" '$ids | split(",")')
+    if ! safe_gate_project_lane_approve "${lane_audit}" "${scratch}" TOLERATED_WARN_TTY_OVERRIDE 15 "${name}" "${version}" "" "${idlist}" "${root}" "${class}"; then
       safe_gate_err "safe: project lane: the acceptance of ${name}@${version} could not be recorded (the writer reported no approval)"
     fi
     safe_gate_project_lane_note_answered "${name}" "${version}" "${class}" WARN_TTY_OVERRIDE "${shown_ids}"

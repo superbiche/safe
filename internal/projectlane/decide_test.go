@@ -688,3 +688,28 @@ func TestClosureOverrideScope(t *testing.T) {
 		}
 	}
 }
+
+func TestClosureOverrideCombinedAnswers(t *testing.T) {
+	for _, name := range []string{"dep", "other"} {
+		graph := graphOf(t, pkgs("dep", "1.0.0", "other", "1.0.0"))
+		critical := hit("GHSA-1", SeverityCritical)
+		high := hit("GHSA-2", SeverityHigh)
+		doc := evidenceOf(read("dep", "1.0.0", critical), read("other", "1.0.0", high))
+		if name == "dep" {
+			doc = evidenceOf(read("dep", "1.0.0", critical, high), read("other", "1.0.0"))
+		}
+		override := Acceptance{Kind: AcceptFollowedClosureOverride, Name: "dep", Version: "1.0.0", Host: DefaultRegistryHost, Advisories: []string{"GHSA-1"}}
+		answer := Acceptance{Kind: AcceptFollowedClosure, Name: name, Version: "1.0.0", Host: DefaultRegistryHost, Advisories: []string{"GHSA-2"}, Causes: []string{"release_too_new"}}
+		in := Input{Target: graph, Evidence: doc.accepting(override), Socket: socketOf(), Releases: releasesOf(3, SecurityFixExempt, reading("dep", "1.0.0", 10), reading("other", "1.0.0", 500))}
+		if name == "other" {
+			in.Releases = releasesOf(3, SecurityFixExempt, reading("dep", "1.0.0", 500), reading("other", "1.0.0", 10))
+		}
+		if r := Decide(in); r.Outcome.Status != "stopped" {
+			t.Fatal("only a critical override", name, r.Outcome)
+		}
+		in.Evidence = doc.accepting(override, answer)
+		if r := Decide(in); r.Outcome.Status != "clear" {
+			t.Fatal("both answers", name, r.Outcome, r.Outstanding)
+		}
+	}
+}

@@ -7154,7 +7154,7 @@ record_local_install_approval() (
   local scope="${6:-install}"
   [[ $scope == install || $scope == closure ]] || return 1
   if jq --arg k "$ecosystem:$name" --arg v "$version" --arg src "$(source_identity)" \
-      --arg scope "$scope" --arg decision "${4:-}" --argjson ids "${5:-[]}" '
+      --arg scope "$scope" --arg decision "${4:-}" --argjson ids "${5:-[]}" --argjson answer "${7:-null}" '
     def same: .version == $v and .source == $src and (.scope // "install") == $scope;
     def block: . == "BLOCK_TTY_OVERRIDE" or . == "RECORDED_BLOCK_OVERRIDE_TTY";
     def temporary: . == "INFRA_TTY_OVERRIDE" or . == "SOCKET_RATE_LIMIT_COMMAND_OVERRIDE" or . == "";
@@ -7166,12 +7166,22 @@ record_local_install_approval() (
     | (if ($old.decision | block) then ($old.advisories // []) else [] end) as $prior
     | (if ($decision | block) then $ids else [] end) as $new
     | (($prior + $new) | unique) as $accepted
+    | (if $scope == "closure" and ($answer != null or $old.closure != null)
+       then {closure:{advisories:((($old.closure.advisories // []) + ($answer.advisories // [])) | unique),
+                      wait:($old.closure.wait or $answer.wait)}} else {} end) as $closure
     | .approvals[$k] = (($all | map(select(same | not)))
-        + [{version:$v, source:$src}
+        + [{version:$v, source:$src} + $closure
            + (if $scope == "closure" then {scope:$scope} else {} end)
            + (if $keep == "" then {} else {decision:$keep} end)
            + (if ($accepted|length)>0 then {advisories:$accepted} else {} end)])
   ' "$file" > "$tmp" && mv "$tmp" "$file"; then
+    if [[ $scope == closure ]] && ! jq -e --arg k "$ecosystem:$name" --arg n "$name" --arg v "$version" "$CLOSURE_RECORD_JQ_DEFS"'
+        ($n|closure_name_ok) and ($v|closure_version_ok) and
+        all(.approvals[$k][] | select(.version==$v and .scope=="closure");
+            ((.advisories // []) | closure_advisories_ok) and ((.closure.advisories // []) | closure_advisories_ok))
+      ' "$file" >/dev/null 2>&1; then
+      warn "a dependency answer exceeds the sharing limits and may remain local"
+    fi
     publish_install_decisions
     return 0
   fi
@@ -7640,7 +7650,13 @@ record_installed_command() {
   local scope
   scope=$(jq -er 'if has("approval_scope") then .approval_scope | select(. == "closure") else "install" end' "$result_file") \
     || die "record-installed: invalid approval scope"
-  record_local_install_approval "$ecosystem" "$name" "$version" "$verdict" "$accepted_ids" "$scope" \
+  local answer=null
+  if [[ $scope == closure && $verdict == TOLERATED_WARN_TTY_OVERRIDE ]]; then
+    answer=$(jq -ce '.closure | select((.wait|type)=="boolean" and (.advisories|type)=="array"
+      and all(.advisories[]; type=="string") and (.wait or (.advisories|length)>0))' "$result_file") \
+      || die "record-installed: missing dependency answer"
+  fi
+  record_local_install_approval "$ecosystem" "$name" "$version" "$verdict" "$accepted_ids" "$scope" "$answer" \
     || die "cannot record reusable local install approval"
   printf '[safe audit] recorded gate-confirmed install: %s:%s@%s (%s)\n' \
     "$ecosystem" "$name" "$version" "$verdict" >&2
