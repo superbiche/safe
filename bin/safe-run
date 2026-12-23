@@ -3842,8 +3842,7 @@ follow_report_jq() (
          else "followed \($cur | length) closure confirmation(s) from \($host) (\($old | length) before; used by the project lane only)" end)'
 )
 
-# Buffer both implementations. Announce a committed change only after its
-# snapshot has been published, even when the report spans many lines.
+# Buffer the report so a failed publication never announces a committed change.
 follow_prepare_report() {
   local -n rendered=$1
   local host=$2 previous=$3 proposed=$4 mode=$5

@@ -23,7 +23,13 @@ retired_follow() (
     { "$layout/safe-core" "$@" >out 2>err || rc=$?; cat >rest; } <request
     [[ $rc == 2 && ! -s out && ! -e follow-state.json ]] || fail "$* rc=$rc"
     cmp request rest
-    if grep -q private-marker err; then fail "$* disclosed input"; fi
+    if [[ $1 == run-history ]]; then
+      # Only fixed outcome names are valid. A retired subcommand is silent.
+      [[ ! -s err ]] || fail "$* unexpected diagnostic"
+    else
+      grep -aFq private-marker request || fail "$* missing input marker"
+      if grep -aFq private-marker err; then fail "$* disclosed input"; fi
+    fi
   }
   printf '%s' '{"schema":"safe-host-allow-export/2","host":"alpha","exported_at":"2026-03-01T00:00:00Z","packages":{"private-marker":{"version":"1"}}}' >request
   rejected run-host-statement alpha
@@ -40,6 +46,9 @@ retired_follow() (
   printf '%s\0' '' "$ledger" end >request
   rejected run-follow-publish "$work/follow-state.json" alpha "$stamp"
   printf '%s\0' current end >request
+  rejected run-history follow host-allow
+  rejected run-history follow private-registry
+  printf '%s\0' private-marker end >request
   rejected run-history follow host-allow
   rejected run-history follow private-registry
   echo 'ok - retired follow requests refuse before reading or publishing'
