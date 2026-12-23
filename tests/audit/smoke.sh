@@ -84,6 +84,15 @@ safe_test_compose_exit_trap "rm -rf \"\$tmp\""
 dispatch_root="$tmp/dispatch-roots"
 dispatch_bin=$(safe_test_layout "$ROOT" "$tmp/dispatch" --roots-under "$dispatch_root")
 dispatch_audit="$dispatch_bin/safe-audit"
+printf '%s\0' scanner-batch end >"$tmp/request"
+rc=0
+{
+  "$dispatch_bin/safe-core" audit-dispatch >"$tmp/out" 2>"$tmp/err" || rc=$?
+  cmp "$tmp/request" - || fail "retired dispatch consumed input"
+} <"$tmp/request"
+[[ $rc == 2 && ! -s "$tmp/out" && ! -s "$tmp/err" ]] || fail "retired dispatch returned a plan"
+pass "retired audit dispatch refuses before reading the request"
+
 for word in help -h --help ""; do
   "$dispatch_audit" "$word" >"$tmp/usage"
   cmp "$tmp/usage" "$ROOT/internal/auditcli/help.txt" || fail "audit help via $word"
@@ -146,13 +155,14 @@ cmp "$tmp/usage" "$ROOT/internal/auditcli/help.txt" || fail "standalone help"
 "$dispatch_audit" capabilities --json | jq -e '.capabilities.diff' >/dev/null || fail "standalone capabilities"
 "$dispatch_audit" capabilities | cmp - "$tmp/cap-human" || fail "standalone capabilities text differs"
 "$dispatch_audit" capabilities --json | cmp - "$tmp/cap-json" || fail "standalone capabilities JSON differs"
-for reply in silent truncated wrong mismatched extra failed consent skipped; do
+for reply in silent truncated legacy wrong mismatched extra failed consent skipped; do
   cat >"$dispatch_bin/safe-core" <<STUB
 #!/usr/bin/env bash
 cat >/dev/null
 case "$reply" in
   silent) exit 0 ;;
   truncated) printf 'status\\0normal\\0\\0' ;;
+  legacy) printf 'status\\0normal\\0\\0end\\0' ;;
   wrong) printf 'setup\\0normal\\0\\0all\\0end\\0' ;;
   mismatched) printf 'status\\0scratch\\0\\0all\\0end\\0' ;;
   extra) printf 'status\\0normal\\0\\0all\\0end\\0extra\\0' ;;

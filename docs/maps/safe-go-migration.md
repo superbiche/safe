@@ -384,8 +384,9 @@ and coverage rules for its report.
 command and its aliases, checks report arguments, chooses startup steps
 and renders help and capabilities. Bash checks each option against the
 original arguments, applies shared deadline floors, checks the literal
-handler list and reserves the original stdin for the handler. The legacy
-three-field reply remains available to older shells during an upgrade.
+handler list and reserves the original stdin for the handler. The development-only
+three-field reply was retired. A request without `--entry` and a nonempty
+version exits 2 before reading the argument pipe.
 `safe-core audit-stores` initializes missing files without replacing
 operator state and skips the tool cache for batch requests.
 An unbuilt checkout keeps standalone commands and their diagnostics.
