@@ -193,9 +193,11 @@ its own selection, jq edits and alias creation.
 The embedded `internal/runconfig/default.json` matches first use in
 the standalone runner. The installer retains its separate seed.
 
-Older runners use `run-config signers` and `run-config signer-edit` to check
-their jq results. The installed runner uses `run-transfer` for follow and
-signer management. Go verifies the signature, checks the signer again
+The installed runner uses `run-transfer` for follow and signer management.
+The development-only `run-config signer-edit` proposal was retired. Go edits
+signers under the same lock as `link` and `unlink`. Release follow still uses
+`run-config signers` to read a snapshot. For signed statements, Go verifies
+the signature, checks the signer again
 under the ledger lock and handles publication. Both entry points require
 an operator terminal for signer changes. Standalone checkouts retain
 their shell and jq paths.

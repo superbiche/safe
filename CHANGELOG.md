@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Removed the development-only `run-config signer-edit` command. Public `follow-signer add` and `remove` keep their operator checks and configuration format. Release follow still uses `run-config signers`. Update older development copies of `safe-run` and `safe-core` together with `install.sh`.
+
 - Removed eight development-only intermediates for signed follow (`run-host-statement`, six `run-follow-*` commands and `run-history follow`). Public follow commands and signed statement formats are unchanged. Update older development copies of `safe-run` and `safe-core` together with `install.sh`.
 
 - Removed four development-only host staging commands (`run-host-allow`, `run-host-import`, `run-host-export`, `run-signed-export`). Public imports, exports and grants keep their existing formats. Update older development copies of `safe-run` and `safe-core` together with `install.sh`.

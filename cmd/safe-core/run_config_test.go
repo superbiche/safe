@@ -7,6 +7,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/superbiche/safe/internal/roots"
 )
 
 func TestRunConfig(t *testing.T) {
@@ -63,55 +65,32 @@ func TestRunConfigSigners(t *testing.T) {
 	}
 }
 
-func TestRunConfigSignerEdit(t *testing.T) {
+func TestRetiredSignerEdit(t *testing.T) {
 	dir := t.TempDir()
+	prev := loadRoots
+	loadRoots = func() (roots.Roots, error) {
+		t.Fatal("looked up roots for retired signer edit")
+		return roots.Roots{}, os.ErrInvalid
+	}
+	t.Cleanup(func() { loadRoots = prev })
 	fp := strings.Repeat("A", 40)
-	frame := fp + "\x00end\x00"
-	args := []string{"signer-edit", dir, "add"}
-	snapshot, candidate := dir+"/snapshot", dir+"/candidate"
-	var out strings.Builder
-	check := func(argv []string, body string, want int) {
-		t.Helper()
-		out.Reset()
-		if rc := runConfig(argv, strings.NewReader(body), &out); rc != want || (want != 0 && out.Len() != 0) {
-			t.Fatalf("rc=%d out=%q", rc, out.String())
+	snapshot := `{"follow":{"signers":["` + fp + `"]}}`
+	if err := os.WriteFile(dir+"/snapshot", []byte(snapshot), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"add", "remove"} {
+		in := strings.NewReader(fp + "\x00end\x00")
+		size := in.Len()
+		var out, diag strings.Builder
+		if rc := run([]string{"run-config", "signer-edit", dir, action}, in, &out, &diag); rc != 2 || in.Len() != size || out.Len() != 0 || diag.Len() != 0 {
+			t.Fatalf("%s: rc=%d, remaining=%d, stdout=%q, stderr=%q", action, rc, in.Len(), out.String(), diag.String())
 		}
-	}
-	check([]string{"signer-edit", "relative", "add"}, frame, 2)
-	check([]string{"signer-edit", dir, "other"}, frame, 2)
-	check(args, frame, 3)
-	if err := os.WriteFile(snapshot, []byte("{} {}"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	check(args, frame, 1)
-	if err := os.WriteFile(snapshot, []byte("{}"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	check(args, "x\x00end\x00", 1)
-	check(args, frame+"extra", 3)
-	check(args, "other\x00"+frame, 3)
-	if _, err := os.Lstat(candidate); !os.IsNotExist(err) {
-		t.Fatal("candidate on failure")
-	}
-	check(args, frame, 0)
-	if out.String() != "signer-edit\x00add\x00"+fp+"\x00end\x00" {
-		t.Fatal(out.String())
-	}
-	if info, err := os.Stat(candidate); err != nil || info.Mode().Perm() != 0600 {
-		t.Fatal(info, err)
-	}
-	if raw, err := os.ReadFile(candidate); err != nil || !strings.Contains(string(raw), fp) {
-		t.Fatal(string(raw), err)
-	}
-	check(args, frame, 3)
-	if err := os.Remove(candidate); err != nil {
-		t.Fatal(err)
-	}
-	if rc := runConfig(args, strings.NewReader(frame), failedDiscoveryWriter{}); rc != 3 {
-		t.Fatal("receipt failure", rc)
-	}
-	if raw, err := os.ReadFile(snapshot); err != nil || string(raw) != "{}" {
-		t.Fatal("changed snapshot")
+		if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+			t.Fatal(files, err)
+		}
+		if raw, err := os.ReadFile(dir + "/snapshot"); err != nil || string(raw) != snapshot {
+			t.Fatal("snapshot changed", err)
+		}
 	}
 }
 
