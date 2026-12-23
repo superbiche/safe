@@ -8,41 +8,44 @@ import (
 	"github.com/superbiche/safe/internal/auditcli"
 )
 
-func TestAuditDispatch(t *testing.T) {
-	for _, tc := range []struct {
-		in  string
-		rc  int
-		out string
-	}{
-		{"end\x00", 0, "help\x00probe\x00" + auditcli.Help + "\x00end\x00"},
-		{"check\x00--evidence-only\x00end\x00", 0, "package-audit\x00evidence\x00\x00end\x00"},
-		{"repo-audit\x00a\xff\n\x00end\x00", 0, "repo-audit\x00scratch\x00\x00end\x00"},
-		{"end\x00end\x00", 1, "error\x00unknown command: end\x00end\x00"},
-		{"status\x00extra\x00end\x00", 1, "error\x00usage: safe audit status\x00end\x00"},
-		{"setup\x00", 3, ""}, {"", 3, ""}, {"setup\x00end\x00trailing", 3, ""},
+func TestRetiredAuditDispatch(t *testing.T) {
+	for _, args := range [][]string{
+		{"audit-dispatch"},
+		{"audit-dispatch", "--entry"},
+		{"audit-dispatch", "--entry", ""},
+		{"audit-dispatch", "--entry", "1.2", "extra"},
+		{"audit-dispatch", "--unknown", "1.2"},
 	} {
+		in := strings.NewReader("scanner-batch\x00end\x00")
+		size := in.Len()
 		var out, diag strings.Builder
-		rc := run([]string{"audit-dispatch"}, strings.NewReader(tc.in), &out, &diag)
-		if rc != tc.rc || out.String() != tc.out || diag.Len() != 0 {
-			t.Errorf("%q: %d %q %q", tc.in, rc, out.String(), diag.String())
+		if rc := run(args, in, &out, &diag); rc != 2 || in.Len() != size || out.Len() != 0 || diag.Len() != 0 {
+			t.Errorf("%q: rc=%d remaining=%d stdout=%q stderr=%q", args, rc, in.Len(), out.String(), diag.String())
 		}
 	}
 }
 
 func TestAuditEntry(t *testing.T) {
 	for _, tc := range []struct {
-		in, out string
-		rc      int
+		in  string
+		rc  int
+		out string
 	}{
-		{"--result-out\x00--no-init\x00--artifact-lockfile\x00end\x00status\x00end\x00", "status\x00normal\x00\x00all\x00--result-out\x00--artifact-lockfile\x00end\x00", 0},
-		{"--no-init\x00scanner-batch\x00end\x00", "scanner-batch\x00batch\x00\x00skip\x00--no-init\x00end\x00", 0},
-		{"--scratch\x00end\x00", "error\x00--scratch needs a directory\x00end\x00", 1},
-		{"--no-init\x00status\x00", "", 3},
+		{"end\x00", 0, "help\x00probe\x00" + auditcli.Help + "\x00skip\x00end\x00"},
+		{"check\x00--evidence-only\x00end\x00", 0, "package-audit\x00evidence\x00\x00skip\x00end\x00"},
+		{"repo-audit\x00a\xff\n\x00end\x00", 0, "repo-audit\x00scratch\x00\x00all\x00end\x00"},
+		{"end\x00end\x00", 1, "error\x00unknown command: end\x00end\x00"},
+		{"status\x00extra\x00end\x00", 1, "error\x00usage: safe audit status\x00end\x00"},
+		{"setup\x00", 3, ""}, {"", 3, ""}, {"setup\x00end\x00trailing", 3, ""},
+		{"--result-out\x00--no-init\x00--artifact-lockfile\x00end\x00status\x00end\x00", 0, "status\x00normal\x00\x00all\x00--result-out\x00--artifact-lockfile\x00end\x00"},
+		{"--no-init\x00scanner-batch\x00end\x00", 0, "scanner-batch\x00batch\x00\x00skip\x00--no-init\x00end\x00"},
+		{"--scratch\x00end\x00", 1, "error\x00--scratch needs a directory\x00end\x00"},
+		{"--no-init\x00status\x00", 3, ""},
 	} {
-		var out strings.Builder
-		rc := auditDispatch([]string{"--entry", "1.2"}, strings.NewReader(tc.in), &out)
-		if rc != tc.rc || out.String() != tc.out {
-			t.Errorf("%q => %d %q", tc.in, rc, out.String())
+		var out, diag strings.Builder
+		rc := run([]string{"audit-dispatch", "--entry", "1.2"}, strings.NewReader(tc.in), &out, &diag)
+		if rc != tc.rc || out.String() != tc.out || diag.Len() != 0 {
+			t.Errorf("%q: %d %q %q", tc.in, rc, out.String(), diag.String())
 		}
 	}
 }
