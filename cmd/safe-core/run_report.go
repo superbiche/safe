@@ -21,12 +21,6 @@ func runReport(args []string, out, stderr io.Writer) int {
 	switch kind {
 	case "audit-stream":
 		return runAuditStream(args[1:], 3, out, stderr)
-	case "audit":
-		// Older shells consume a header followed by the raw log on stdout.
-		if _, err := io.WriteString(out, "audit\x00"); err != nil {
-			return 3
-		}
-		return nativeRunWithTimeout(append(words, args...), nil, out, stderr, 0)
 	case "private-registry", "private-json":
 		if len(args) != 1 {
 			return 2

@@ -4,77 +4,43 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/superbiche/safe/internal/roots"
 )
 
-func TestRunHistory(t *testing.T) {
+// No obsolete request may consume a pipe, look up the installed roots,
+// seed stores, emit a partial report or touch a digest.
+func TestRetiredHistoryProtocols(t *testing.T) {
 	dir := t.TempDir()
-	file := dir + "/log"
-	if err := os.WriteFile(file, []byte("1970-01-01T00:00:00Z BLOCKED"), 0600); err != nil {
-		t.Fatal(err)
+	prev := loadRoots
+	loadRoots = func() (roots.Roots, error) {
+		t.Fatal("looked up roots for a retired request")
+		return roots.Roots{}, os.ErrInvalid
 	}
-	status := []string{"status", "v", dir, file, dir + "/review"}
-	runners := "npx|unreadable|a|bunx|relative||uvx|missing||end|"
-	for _, tc := range []struct {
-		args []string
-		in   string
-		rc   int
-		want string
-	}{
-		{nil, "", 2, ""},
-		{[]string{"since"}, "08w|end|", 0, "date|8 weeks ago|end|"},
-		{[]string{"since"}, "2-1w|end|", 0, "invalid||end|"},
-		{[]string{"since"}, "24h|end", 3, ""},
-		{[]string{"audit", "relative", "0", ""}, "", 2, ""},
-		{[]string{"audit", file, "2", ""}, "", 2, ""},
-		{[]string{"audit", file, "1", "bad"}, "", 2, ""},
-		{[]string{"audit", dir, "1", ""}, "", 3, ""},
-		{[]string{"audit", file, "1", "1"}, "", 0, "audit|"},
-		{[]string{"audit", file, "1", "0"}, "", 0, "audit|1970-01-01T00:00:00Z BLOCKED\n"},
-		{status, "absent|" + runners, 0, "status|"},
-		{status, "podman|version|" + strings.Repeat("x|1|", 7) + runners, 0, "status|"},
-		{status, "podman|version|" + strings.Repeat("x|1|", 6) + runners, 3, ""},
-		{status, "absent|" + strings.Replace(runners, "npx", "bunx", 1), 3, ""},
-		{status, "absent|" + strings.Replace(runners, "relative||", "relative|x|", 1), 3, ""},
-		{status, "absent|" + runners + "end|", 3, ""},
+	t.Cleanup(func() { loadRoots = prev })
+	for _, args := range [][]string{
+		{"run-config", "init", dir + "/config", dir + "/data"},
+		{"run-report", "audit"},
+		{"run-report", "audit", "--blocked"},
+		{"run-history", "since"},
+		{"run-history", "audit", dir + "/log", "1", "0"},
+		{"run-history", "status", "v", dir, dir + "/log", dir + "/review"},
+		{"run-history", "list", "block"},
+		{"run-history", "list", "host-allow"},
+		{"run-history", "list", "scripts-allow"},
+		{"run-history", "list", "one-shot-project"},
+		{"run-history", "review", dir + "/host", dir + "/gate", "json", dir + "/digest"},
+		{"run-history", "drop", dir + "/digest"},
 	} {
-		var out strings.Builder
-		rc := runHistory(tc.args, strings.NewReader(strings.ReplaceAll(tc.in, "|", "\x00")), &out)
-		got := strings.ReplaceAll(out.String(), "\x00", "|")
-		if tc.want == "status|" && strings.HasPrefix(got, "status|safe run v\n") && strings.HasSuffix(got, "\n|end|") {
-			got = "status|"
-		}
-		if rc != tc.rc || got != tc.want {
-			t.Errorf("%v %q: rc=%d %q", tc.args, tc.in, rc, got)
+		in := strings.NewReader("private-marker\x00end\x00")
+		size := in.Len()
+		var out, diag strings.Builder
+		if rc := run(args, in, &out, &diag); rc != 2 || in.Len() != size || out.Len() != 0 || diag.Len() != 0 {
+			t.Fatalf("%q: rc=%d, remaining=%d, stdout=%q, stderr=%q", args, rc, in.Len(), out.String(), diag.String())
 		}
 	}
-	if runHistory([]string{"audit", file, "0", ""}, nil, failedDiscoveryWriter{}) != 3 {
-		t.Fatal("lost write error")
-	}
-}
-
-func TestRunList(t *testing.T) {
-	useRoots(t, t.TempDir())
-	file := t.TempDir() + "/absent\n"
-	for _, tc := range []struct {
-		kind, data string
-		rc         int
-		want       string
-	}{
-		{"unknown", file + "\x00end\x00", 2, ""},
-		{"one-shot-project", "end\x00", 0, "list:one-shot-project\x00PROJECT "},
-		{"one-shot-project", file + "\x00end\x00", 3, ""},
-		{"block", "relative\x00end\x00", 3, ""},
-		{"block", file + "\x00end", 3, ""},
-		{"block", file + "\x00extra\x00end\x00", 3, ""},
-		{"block", file + "\x00end\x00", 0, "missing:block\x00\x00end\x00"},
-		{"host-allow", file + "\x00end\x00", 0, "list:host-allow\x00PACKAGE "},
-		{"scripts-allow", t.TempDir() + "\x00end\x00", 0, "unreadable:scripts-allow\x00\x00end\x00"},
-	} {
-		var out strings.Builder
-		rc := runHistory([]string{"list", tc.kind}, strings.NewReader(tc.data), &out)
-		if rc != tc.rc || !strings.HasPrefix(out.String(), tc.want) || (rc != 0 && out.Len() != 0) {
-			t.Fatalf("%s got %d %q", tc.kind, rc, out.String())
-		}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatal(files, err)
 	}
 }
 
