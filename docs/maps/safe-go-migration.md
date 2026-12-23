@@ -43,7 +43,7 @@ still use Bash in 1.80.0.
 - Go selects gate delegation for exact bare tool names unless the runner requested local-only execution. The installed shell checks that decision and sends the tool name, runner kind, sandbox flag indicator and arguments to `safe-core run-launch gate`. Go resolves and checks the first executable on the caller's PATH, logs the decision and replaces the process.
 
 - Go selects the package route. Bash checks the reply against the request, sends the delegate environment over a private pipe and replaces itself with `safe-core run-launch` for local and host commands. Go derives the route again, executes local binaries directly and resolves npx for exact npm pins. A change to the selected runner, pin or blocklist during mise lookup can stop execution. The standalone shell retains its own launch path.
-- The installed runner calls `safe-core run-package` for the sandbox tier. Go checks eligibility, audits unknown packages, asks the operator, updates remembered usage, creates and starts the container, runs Syft and Grype, logs the outcome and removes the container. Bash checks the completion receipt separately from package output. Earlier shells use `run-sandbox` after their own preflight.
+- The installed runner calls `safe-core run-package` for the sandbox tier. Go checks eligibility, audits unknown packages, asks the operator, updates remembered usage, creates and starts the container, runs Syft and Grype, logs the outcome and removes the container. Bash checks the completion receipt separately from package output. The separate post-preflight `run-sandbox` entry was retired before release.
 
 - `safe-core run install` owns sandbox installs, including the project mount check, image selection, limits, Podman environment, audit and child exit status. The installed runner uses the same launcher and reads its completion receipt separately from container output.
 
@@ -321,12 +321,12 @@ receipts. Only the unsigned operation returns a document in its receipt.
 For either unsigned export the shell pipes the receipt and producer exit
 status to `run-present`. Go checks the operation, checksum and JSON envelope
 and sends the original document to the caller on fd 3. Bash reads only the
-completion receipt. Older shells still consume the same `run-transfer/1`
-reply directly.
+completion receipt. Only these two exports use `run-transfer/1` with
+the original `init` and `skip` selectors.
 
-The installed runner requests `run-transfer/2` for operations without a
-document. The startup selectors `checked-init` and `checked-skip` make an
-older core stop before a write. Go checks the import mode against the
+Operations without a document require `checked-init` or `checked-skip`
+and return `run-transfer/2`. Unprefixed requests for these operations
+stop before startup. Go checks the import mode against the
 parsed options before dispatch. The shell pipes the reply and producer
 exit status to `run-transfer-check`. This read-only process checks the
 exact verb, allowed status, empty body and checksum before returning

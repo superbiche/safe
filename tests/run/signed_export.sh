@@ -20,6 +20,15 @@ exercise() (
   source "$layout/safe-run" >/dev/null
   if [[ $variant == standalone ]]; then CORE_EXE=$layout/absent; fi
   if [[ $variant == built ]]; then
+    for startup in init skip; do
+      for op in sign private-sign signer-add signer-remove preview follow private-preview private-follow import; do
+        rc=0
+        { "$CORE_EXE" run-transfer "$startup" "$op" "$work/refused" >"$work/out" 2>"$work/diag" || rc=$?; read -r answer; } <<<caller
+        [[ $rc == 2 && $answer == caller && ! -s $work/out && ! -s $work/diag && ! -e $work/refused ]]
+      done
+    done
+    [[ ! -e $CONFIG_DIR && ! -e $AUDIT_LOG ]]
+    echo 'ok - retired transfer modes refuse before startup or caller input'
     rc=0
     { PATH=/missing "$CORE_EXE" run host-allow export --sign --out "$work/refused" >"$work/out" 2>"$work/diag" || rc=$?; read -r answer; } <<<caller
     [[ $rc == 102 && $answer == caller && ! -s $work/out && ! -e $work/refused ]]

@@ -22,6 +22,19 @@ if [[ -f $engine ]]; then
 fi
 printf '#!/usr/bin/bash\necho audit >>unexpected\nexit 20\n' >"$layout/safe-audit"
 chmod +x "$layout/safe-audit"
+# Use a real receipt pipe so an invalid descriptor cannot mask a live entry.
+{
+  mapfile -d '' -t retired < <(
+    rc=0
+    PATH=/missing "$layout/safe-core" run-sandbox npm '' '' 0 0 0 0 fixture 1.0.0 private-marker 3>&1 1>out 2>err || rc=$?
+    read -r line
+    printf '%s\0' "$rc" "$line"
+  )
+} <<<caller
+[[ ${#retired[@]} == 2 && ${retired[0]} == 2 && ${retired[1]} == caller && ! -s out ]] || fail 'retired sandbox'
+if grep -q private-marker err; then fail 'retired sandbox operand leak'; fi
+echo 'ok - retired sandbox entry returns usage without a receipt or caller input'
+
 # A claimed interactive decision can neither refresh absent names nor
 # supply operator presence. The receipt is separate from application I/O.
 check_entry() {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Removed the development-only `run-sandbox` entry and legacy `run-transfer` modes for imports, signing, follow and signer edits. Both unsigned exports keep their original format. Public commands are unchanged. Update mixed development copies of `safe-run` and `safe-core` together with `install.sh`.
+
 - Removed the development-only `run-link/1` and `run-change/1` protocols and the intermediate `run-link --checked` request. Older development shells must update with `safe-core` via `install.sh`. Public commands and standalone behavior are unchanged.
 
 - Removed eight internal startup and reporting requests used only by development builds. Public runner commands and standalone startup are unchanged. Update mixed development copies of `safe-run` and `safe-core` together with `install.sh`.
