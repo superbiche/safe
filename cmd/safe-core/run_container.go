@@ -72,15 +72,6 @@ func sandboxEligible(dir string, p sandboxPackage, once bool) bool {
 	return err == nil && (known || once)
 }
 
-func runPackageSandbox(r roots.Roots, args []string, stdin io.Reader, out, stderr io.Writer) int {
-	p, ok := sandboxRequest(args)
-	if !ok {
-		return 2
-	}
-	operator := operatorTerminal(stdin, os.Getenv) && terminalFile(out)
-	return launchPackage(r, p, operator, stdin, out, stderr)
-}
-
 func launchPackage(r roots.Roots, p sandboxPackage, once bool, stdin io.Reader, out, stderr io.Writer) int {
 	if !sandboxEligible(r.Config+"/run", p, once) {
 		fmt.Fprintln(stderr, runError+"BLOCKED — cannot confirm sandbox eligibility; check the runner stores and retry with safe run at an operator terminal")

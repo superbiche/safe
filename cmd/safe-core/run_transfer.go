@@ -23,17 +23,20 @@ func runTransfer(args []string, stdin io.Reader, out, stderr io.Writer) int {
 	if len(args) < 2 {
 		return 2
 	}
-	// Older cores reject the new startup selector before running a writer.
-	// Keep the original selectors for older shells and unsigned exports.
-	header := "run-transfer/1"
+	verb := args[1]
+	// Only unsigned exports send a document to run-present. Every other
+	// operation must produce a receipt for run-transfer-check.
+	header := "run-transfer/2"
 	switch args[0] {
 	case "init", "skip":
+		if verb != "export" && verb != "private-export" {
+			return 2
+		}
+		header = "run-transfer/1"
 	case "checked-init", "checked-skip":
-		header = "run-transfer/2"
 	default:
 		return 2
 	}
-	verb := args[1]
 	argv := append([]string{"host-allow"}, args[1:]...)
 	switch verb {
 	case "export", "private-export":
@@ -44,16 +47,14 @@ func runTransfer(args []string, stdin io.Reader, out, stderr io.Writer) int {
 			argv = []string{"private-registry", "export"}
 		}
 	case "import", "import-preview":
-		if len(args) < 3 || (verb == "import-preview" && header == "run-transfer/1") {
+		if len(args) < 3 {
 			return 2
 		}
-		if header == "run-transfer/2" {
-			roles, ok := runcli.TrustOptions("host-allow:import", args[2:])
-			if !ok || slices.Contains(roles, "--dry-run") != (verb == "import-preview") {
-				return 2
-			}
-			argv[1] = "import"
+		roles, ok := runcli.TrustOptions("host-allow:import", args[2:])
+		if !ok || slices.Contains(roles, "--dry-run") != (verb == "import-preview") {
+			return 2
 		}
+		argv[1] = "import"
 	case "signer-add", "signer-remove":
 		if len(args) != 3 {
 			return 2

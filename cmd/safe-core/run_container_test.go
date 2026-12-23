@@ -12,6 +12,21 @@ import (
 	"github.com/superbiche/safe/internal/roots"
 )
 
+func TestRetiredSandbox(t *testing.T) {
+	previous := loadRoots
+	loadRoots = func() (roots.Roots, error) {
+		t.Fatal("looked up roots for a retired sandbox request")
+		return roots.Roots{}, os.ErrInvalid
+	}
+	t.Cleanup(func() { loadRoots = previous })
+	in := strings.NewReader("caller")
+	var out, diag strings.Builder
+	args := []string{"run-sandbox", "npm", "", "", "0", "0", "0", "0", "fixture", "1.2.3", "private-marker"}
+	if rc := run(args, in, &out, &diag); rc != 2 || in.Len() != 6 || out.Len() != 0 || strings.Contains(diag.String(), "private-marker") {
+		t.Fatal(rc, in.Len(), out.String(), diag.String())
+	}
+}
+
 func TestSandboxRequest(t *testing.T) {
 	tail := []string{"", "a\nb", "--network", "--", "$(false)"}
 	for kind, prefix := range map[string][]string{

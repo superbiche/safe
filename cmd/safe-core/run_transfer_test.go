@@ -8,51 +8,60 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/superbiche/safe/internal/roots"
 )
+
+func TestRetiredTransferModes(t *testing.T) {
+	previous := loadRoots
+	loadRoots = func() (roots.Roots, error) {
+		t.Fatal("looked up roots for a retired transfer")
+		return roots.Roots{}, os.ErrInvalid
+	}
+	t.Cleanup(func() { loadRoots = previous })
+	for _, startup := range []string{"init", "skip"} {
+		for _, words := range [][]string{
+			{"import", "file"}, {"import", "file", "--dry-run"},
+			{"sign", "dir"}, {"private-sign", "dir"},
+			{"follow", "dir"}, {"preview", "dir"}, {"private-follow", "dir"}, {"private-preview", "dir"},
+			{"signer-add", strings.Repeat("a", 40)}, {"signer-remove", strings.Repeat("b", 64)},
+		} {
+			in := strings.NewReader("caller")
+			var out, diag strings.Builder
+			args := append([]string{"run-transfer", startup}, words...)
+			if rc := run(args, in, &out, &diag); rc != 2 || in.Len() != 6 || out.Len() != 0 || diag.Len() != 0 {
+				t.Fatal(args, rc, in.Len(), out.String(), diag.String())
+			}
+		}
+	}
+}
 
 func TestRunTransfer(t *testing.T) {
 	home := t.TempDir()
 	useRoots(t, home)
-	file := t.TempDir() + "/my import"
-	if err := os.WriteFile(file, []byte(`{"schema":"safe-host-allow-export/1","packages":{}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	for _, a := range [][]string{{}, {"init"}, {"init", "add"}, {"skip", "export", "--sign"}, {"init", "import", "--bad"}, {"other", "export"}, {"init", "sign"}, {"init", "private-sign"}, {"skip", "private-export", "--sign"}, {"init", "private-follow"}, {"init", "private-preview", ""}, {"skip", "signer-add"}, {"init", "signer-remove", "a", "b"}, {"skip", "preview", ""}, {"skip", "follow", "x", "--dry-run"}} {
+	for _, a := range [][]string{
+		{}, {"init"}, {"init", "add"}, {"skip", "export", "--sign"}, {"other", "export"},
+		{"skip", "private-export", "--sign"}, {"checked-init", "import", "--bad"},
+		{"checked-init", "sign"}, {"checked-init", "private-sign"}, {"checked-init", "private-follow"},
+		{"checked-init", "private-preview", ""}, {"checked-skip", "signer-add"},
+		{"checked-init", "signer-remove", "a", "b"}, {"checked-skip", "preview", ""},
+		{"checked-skip", "follow", "x", "--dry-run"}, {"checked-checked-init", "import", "file"},
+	} {
 		var out, diag bytes.Buffer
 		if rc := runTransfer(a, nil, &out, &diag); rc != 2 || out.Len() != 0 {
 			t.Fatal(a, rc, out.String())
 		}
 	}
-	for _, tc := range []struct {
-		args []string
-		code string
-	}{
-		{[]string{"skip", "signer-add", strings.Repeat("A", 40)}, "102"},
-		{[]string{"init", "signer-remove", strings.Repeat("b", 64)}, "102"},
-		{[]string{"init", "private-export"}, "0"},
-		{[]string{"skip", "private-sign", home + "/private"}, "102"},
-		{[]string{"init", "private-follow", home}, "0"},
-		{[]string{"skip", "private-preview", file}, "1"},
-		{[]string{"skip", "sign", home + "/unsigned"}, "102"},
-		{[]string{"init", "preview", "--dry-run"}, "0"},
-		{[]string{"skip", "follow", home + "/not here"}, "0"},
-		{[]string{"skip", "follow", file}, "1"},
-		{[]string{"skip", "export"}, "0"}, {[]string{"init", "import", file}, "102"},
-		{[]string{"init", "import", file, "--dry-run"}, "0"}, {[]string{"skip", "import", file + ".missing"}, "1"},
-	} {
-		var out, diag bytes.Buffer
-		in := strings.NewReader("caller")
-		rc := run(append([]string{"run-transfer"}, tc.args...), in, &out, &diag)
-		fields := strings.Split(out.String(), "\x00")
-		if rc != 0 || in.Len() != 6 || len(fields) != 7 || fields[0] != "run-transfer/1" || fields[1] != tc.args[1] || fields[2] != tc.code || fields[4] != fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))) || fields[5] != "end" || fields[6] != "" {
-			t.Fatal(tc, rc, fields, diag.String())
-		}
-		if fields[1] == "export" || fields[1] == "private-export" {
-			if !json.Valid([]byte(fields[3])) {
-				t.Fatal(fields)
+	for _, startup := range []string{"skip", "init"} {
+		for _, verb := range []string{"export", "private-export"} {
+			var out, diag bytes.Buffer
+			in := strings.NewReader("caller")
+			rc := run([]string{"run-transfer", startup, verb}, in, &out, &diag)
+			fields := strings.Split(out.String(), "\x00")
+			if rc != 0 || in.Len() != 6 || len(fields) != 7 || fields[0] != "run-transfer/1" || fields[1] != verb || fields[2] != "0" ||
+				!json.Valid([]byte(fields[3])) || fields[4] != fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))) || fields[5] != "end" || fields[6] != "" {
+				t.Fatal(startup, verb, rc, fields, diag.String())
 			}
-		} else if fields[3] != "" {
-			t.Fatal(fields)
 		}
 	}
 	if contents, err := os.ReadDir(home); err != nil || len(contents) != 0 {
@@ -203,6 +212,12 @@ func TestCheckedTransfer(t *testing.T) {
 		{[]string{"checked-init", "import-preview", "--dry-run", file, "--dry-run"}, "0"},
 		{[]string{"checked-skip", "import-preview", file + ".missing", "--dry-run"}, "1"},
 		{[]string{"checked-init", "import", file}, "102"},
+		{[]string{"checked-skip", "import", file + ".missing"}, "1"},
+		{[]string{"checked-init", "import-preview", file, "--dry-run"}, "0"},
+		{[]string{"checked-init", "preview", "--dry-run"}, "0"},
+		{[]string{"checked-skip", "follow", home + "/not here"}, "0"},
+		{[]string{"checked-skip", "follow", file}, "1"},
+		{[]string{"checked-skip", "private-preview", file}, "1"},
 		{[]string{"checked-init", "sign", home}, "102"},
 		{[]string{"checked-skip", "private-sign", home}, "102"},
 		{[]string{"checked-init", "signer-add", strings.Repeat("a", 40)}, "102"},
