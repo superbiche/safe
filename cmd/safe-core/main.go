@@ -60,6 +60,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "run-transfer" {
 		return runTransfer(args[1:], stdin, stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "install-sync" {
+		return installSync(args[1:], stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "run-refresh" {
 		return runRefresh(args[1:], stdin, stdout, stderr)
 	}

@@ -882,7 +882,11 @@ func clearingAcceptance(class, clearClass, advID string, occurrence Occurrence, 
 			switch acceptance.Kind {
 			case AcceptLocalExact:
 				return acceptance.Kind, true
-			case AcceptFollowedOverride:
+			case AcceptFollowedOverride, AcceptFollowedClosureOverride:
+				if acceptance.Kind == AcceptFollowedClosureOverride &&
+					(!strings.EqualFold(occurrence.Host, DefaultRegistryHost) || namedRoots == nil || namedRoots[Identity{Name: name, Version: version}]) {
+					continue
+				}
 				if covers(acceptance.Advisories, introducedBlocking) {
 					return acceptance.Kind, true
 				}

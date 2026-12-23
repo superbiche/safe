@@ -661,3 +661,55 @@ func TestFollowedClosureConfirmationsOfTwoOriginsClearEachAdvisoryTheyListAndNot
 		t.Fatalf("a third identifier no origin lists: outcome=%+v outstanding=%+v", r.Outcome, r.Outstanding)
 	}
 }
+
+func TestClosureOverrideScope(t *testing.T) {
+	override := Acceptance{Kind: AcceptFollowedClosureOverride, Name: "dep", Version: "1.0.0", Host: DefaultRegistryHost, Advisories: []string{"GHSA-1"}}
+	if err := validateAcceptances([]Acceptance{override}); err != nil || !hasFollowedAcceptance([]string{override.Kind}) {
+		t.Fatal("invalid or treated as local", err)
+	}
+	for _, tc := range []struct {
+		name  string
+		named bool
+		hits  []AdvisoryHit
+		clear bool
+	}{
+		{"unnamed", false, []AdvisoryHit{hit("GHSA-1", SeverityCritical)}, true},
+		{"named", true, []AdvisoryHit{hit("GHSA-1", SeverityCritical)}, false},
+		{"new advisory", false, []AdvisoryHit{hit("GHSA-1", SeverityCritical), hit("GHSA-2", SeverityCritical)}, false},
+		{"unrelated high", false, []AdvisoryHit{hit("GHSA-2", SeverityHigh)}, false},
+	} {
+		in := Input{Target: graphOf(t, pkgs("dep", "1.0.0")), Evidence: evidenceOf(read("dep", "1.0.0", tc.hits...)).accepting(override), Socket: socketOf()}
+		if tc.named {
+			in.Socket = socketOf(sroot("dep", "1.0.0", SocketClear))
+		}
+		r := Decide(in)
+		if (r.Outcome.Status == "clear") != tc.clear {
+			t.Errorf("%s: %+v", tc.name, r.Outcome)
+		}
+	}
+}
+
+func TestClosureOverrideCombinedAnswers(t *testing.T) {
+	for _, name := range []string{"dep", "other"} {
+		graph := graphOf(t, pkgs("dep", "1.0.0", "other", "1.0.0"))
+		critical := hit("GHSA-1", SeverityCritical)
+		high := hit("GHSA-2", SeverityHigh)
+		doc := evidenceOf(read("dep", "1.0.0", critical), read("other", "1.0.0", high))
+		if name == "dep" {
+			doc = evidenceOf(read("dep", "1.0.0", critical, high), read("other", "1.0.0"))
+		}
+		override := Acceptance{Kind: AcceptFollowedClosureOverride, Name: "dep", Version: "1.0.0", Host: DefaultRegistryHost, Advisories: []string{"GHSA-1"}}
+		answer := Acceptance{Kind: AcceptFollowedClosure, Name: name, Version: "1.0.0", Host: DefaultRegistryHost, Advisories: []string{"GHSA-2"}, Causes: []string{"release_too_new"}}
+		in := Input{Target: graph, Evidence: doc.accepting(override), Socket: socketOf(), Releases: releasesOf(3, SecurityFixExempt, reading("dep", "1.0.0", 10), reading("other", "1.0.0", 500))}
+		if name == "other" {
+			in.Releases = releasesOf(3, SecurityFixExempt, reading("dep", "1.0.0", 500), reading("other", "1.0.0", 10))
+		}
+		if r := Decide(in); r.Outcome.Status != "stopped" {
+			t.Fatal("only a critical override", name, r.Outcome)
+		}
+		in.Evidence = doc.accepting(override, answer)
+		if r := Decide(in); r.Outcome.Status != "clear" {
+			t.Fatal("both answers", name, r.Outcome, r.Outstanding)
+		}
+	}
+}

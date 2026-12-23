@@ -128,11 +128,25 @@ operator terminal. Signed follow checks the pinned signer. See
 
 `sandbox-known.json` stores packages accepted for future sandbox execution.
 
+Install receipt writers take the same exclusive lock on the run directory for
+up to ten seconds before reading and replacing the file. This covers parallel
+checks, confirmations, and both direct and project revocations. The lock
+stays on the directory when the file is replaced.
+
 `install-known.json` is machine-written by `safe audit package-audit --gate install`:
-one entry per `ecosystem:name` recording the pinned resolved version that
+one latest entry per `ecosystem:name` recording the pinned resolved version that
 passed a clean version-aware check, the reasons, and a pointer to the check
 receipt. Its `approvals` map also retains exact ecosystem/name/version/source
 consent from gate confirmations independently of the latest audit evidence.
+New confirmations include the decision that produced them. A typed override
+retains its advisory IDs across subsequent answers. For sharing, an unnamed
+project dependency has a separate `closure` scope, even when the same
+version has a named install decision. Older approvals
+stay local. With [install peers](safe-run.md#install-peers) configured,
+`install_versions` keeps separate source-bound GO and tolerated WARN
+versions, so accepting another version does not withdraw the first one.
+Removing adverse evidence from the latest slot also removes the affected
+version from this set. Only the latest GO receipt supplies offline evidence.
 Later audits still run, but reuse that consent without another terminal prompt;
 revoking stale clean evidence does not erase an operator decision. Removing the
 corresponding `approvals` entry withdraws that local consent. Legacy
@@ -607,8 +621,9 @@ pass and warnings under `environment.release_follow`.
   route. At most 16 roots are audited per command; the lane reads back what the store holds and says what was recorded.
   **Closure confirmations (unnamed dependencies).** An answer `[y]` or `[a]` at the adverse-advisory or the wait prompt is for
   every artifact the prompt lists. For a dependency the command did not name, the prompt says first that the answer is
-  recorded after the install, carried by the operator's next signed statement, and used by a follower's project lane for those
-  advisories or that wait only, never to install it by name. After a verified, published tree (never for `--package-lock-only`,
+  shared when given with configured [install peers](safe-run.md#install-peers). This covers only the listed advisories or that
+  wait on an unnamed dependency, never installation by name. The separate GPG export uses the post-install record.
+  After a verified, published tree (never for `--package-lock-only`,
   a dry run, a refusal or a failed install; never after confirmed missing evidence, a confirmed Socket outage or a block or
   malice override in the same command), each such dependency whose advisories at high or above were all shown at the prompt,
   and that relies on no followed authority, is recorded through `safe audit record-installed` (`CLOSURE_TTY_OVERRIDE`, the

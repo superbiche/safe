@@ -43,36 +43,45 @@ func publicGrant(config, ecosystem, name string) bool {
 }
 
 func grantLane(config, ecosystem, name string) string {
+	view := grantView(config)
+	if view == nil {
+		return "invalid"
+	}
+	return view.Match(ecosystem, name).Lane
+}
+
+// Read the same policy once for every artifact in an install snapshot.
+func grantView(config string) *privtrust.View {
 	// Don't clean a symlink/.. component of the recorded root.
 	policy, state := config+"/private-registries.json", config+"/private-follow-state.json"
 	for _, path := range []string{policy, state} {
 		if info, err := os.Stat(path); err == nil {
 			if !info.Mode().IsRegular() {
-				return "invalid"
+				return nil
 			}
 		} else if _, e := os.Lstat(path); !os.IsNotExist(err) || !os.IsNotExist(e) {
-			return "invalid"
+			return nil
 		}
 	}
 	local, err := privtrust.LoadPolicy(policy)
 	if err != nil {
-		return "invalid"
+		return nil
 	}
 	followed, err := privtrust.LoadFollowState(state)
 	if err != nil {
-		return "invalid"
+		return nil
 	}
 	// Unlike privtrust.Load, never turn an unreadable signer list into
 	// an empty one. Use the runner's exact-key, single-document reader.
 	cfg, err := runconfig.Read(config + "/config.json")
 	if err != nil {
-		return "invalid"
+		return nil
 	}
 	signers, err := cfg.FollowSigners()
 	if err != nil {
-		return "invalid"
+		return nil
 	}
-	return privtrust.Build(local, followed, signers).Match(ecosystem, name).Lane
+	return privtrust.Build(local, followed, signers)
 }
 
 func reviewScripts(r roots.Roots, args []string, tty io.Reader, display io.Writer, timeout time.Duration,

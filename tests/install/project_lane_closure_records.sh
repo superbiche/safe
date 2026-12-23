@@ -554,7 +554,7 @@ if (( LAST_RC == 0 )) \
   && grep -q 'recorded your confirmation of ndep@1.0.0' "${CASE}/pty.out" \
   && grep -q 'recorded your confirmation of cover@1.0.0' "${CASE}/pty.out" \
   && ! grep -q 'confirmation of inner' "${CASE}/pty.out" \
-  && grep -q 'an answer for a dependency this command did not name is recorded after the install' "${CASE}/pty.out"; then
+  && grep -q 'an answer for a dependency this command did not name is shared with install peers when given and recorded for signed export after an eligible install' "${CASE}/pty.out"; then
   pass "c1_origin: [y] records the hoisted, the nested and the bundling dependency with the advisories shown; never the bundled member, a clean dependency or an inherited advisory; no package entry"
 else
   fail "c1_origin: rc=${LAST_RC} keys=$(closure_keys) store=$(cat "$(closure_store)" 2>/dev/null) out=$(tail -c 2500 "${CASE}/pty.out")"
