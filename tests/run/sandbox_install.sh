@@ -103,6 +103,35 @@ for lane in native public;do
   echo "ok - $lane isolation, raw output, flags, status, audit, secrets and missing image"
 done
 
+# Compare the installed launcher's warnings to the standalone reader.
+# Match the native CPU ceiling for this comparison. nproc can see a
+# different cgroup quota. The Go and Bash suites test each ceiling separately.
+cfg=roots/config/run/config.json
+cp "$cfg" saved-config
+printf '%s\n' '{"sandbox":{"pids_limit":"18446744073709551632","memory":"255m","cpus":"0.1","ulimit_nofile":"65:64","timeout_seconds":3601}}' >"$cfg"
+invoke 17 a@1.0.0
+grep -F 'invalid sandbox.' err >native.warn
+[[ $(wc -l <native.warn) == 5 && $(<calls) == $'image\nrun' ]]
+(
+  set -- --no-init --version
+  source "$layout/safe-run" >/dev/null
+  CORE_EXE="$layout/no-core"
+  cpu_count() {
+    if grep -azxq -- '--cpus=1' args; then printf 1; else printf 2; fi
+  }
+  read_sandbox_limits selected
+  printf '%s\0' run --rm --pull=never --network=none "${base[@]:0:7}" \
+    "--pids-limit=${selected[0]}" "--memory=${selected[1]}" "--cpus=${selected[2]}" --ulimit "nofile=${selected[3]}" "--timeout=${selected[4]}" \
+    --http-proxy=false -v "$PWD:/work:Z,ro" -w /work -e HOME=/root docker.io/library/node:22 npm install --ignore-scripts a@1.0.0 >expected
+) 2>standalone.warn
+cmp native.warn standalone.warn
+cmp expected args
+printf '%s\n' '{"sandbox":{"memory":"1g\u0000"}}' >"$cfg"
+invoke 100 a@1.0.0
+[[ ! -e calls && ! -s out ]] && grep -q 'cannot read runner configuration' err || fail 'invalid limit reached Podman'
+mv saved-config "$cfg"
+echo 'ok - native and standalone limits and warnings match, unreadable limits stop before Podman'
+
 cli=("$layout/safe" install --sandbox)
 echo 0 >status
 invoke 0 --strict 'A@1.2.3' $'@Org/Other@1.2.3@tag\nline'

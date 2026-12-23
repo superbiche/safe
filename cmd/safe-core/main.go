@@ -169,7 +169,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		case "run-history":
 			return runHistory(args[1:], stdin, stdout)
 		case "run-config-check":
-			return checkRunConfig(args[1:], stdin, stdout, stderr)
+			return checkRunConfig(args[1:], stdin, stdout)
 		case "run-link-check":
 			return checkRunLink(args[1:], stdin, stdout)
 		case "run-link-aliases":

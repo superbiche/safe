@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -50,6 +52,9 @@ func TestInstallSandbox(t *testing.T) {
 		{"audit", nil, "{}", 1, "cannot append", "image\n"},
 		{"broken", nil, "{} {}", 100, "cannot read runner configuration", ""},
 		{"fallback", nil, `{"sandbox":{"pids_limit":2,"memory":"512M","ulimit_nofile":256}}`, 17, "invalid sandbox.pids_limit=2; using default 256", "image\nrun\n"},
+		{"limits", nil, `{"sandbox":{"pids_limit":"018","memory":"16G","cpus":"0.5","ulimit_nofile":"064:066","timeout_seconds":"030"}}`, 17, "container message", "image\nrun\n"},
+		{"defaults", nil, `{"sandbox":{"pids_limit":"18446744073709551632","memory":"255m","cpus":"0.1","ulimit_nofile":"65:64","timeout_seconds":3601}}`, 17, "container message", "image\nrun\n"},
+		{"invalid limit", nil, `{"sandbox":{"memory":"1g\u0000"}}`, 100, "cannot read runner configuration", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -118,6 +123,23 @@ exit 17
 			args, err := os.ReadFile("args")
 			if err != nil || !bytes.HasSuffix(args, []byte(strings.Join(words, "\x00")+"\x00")) || out.String() != "payload\x00" {
 				t.Fatal(err, string(args))
+			}
+			switch tc.name {
+			case "limits":
+				if strings.Contains(diag.String(), "invalid sandbox.") || !bytes.Contains(args, []byte("\x00--pids-limit=018\x00--memory=16g\x00--cpus=0.5\x00--ulimit\x00nofile=064:066\x00--timeout=030\x00")) {
+					t.Fatal(string(args), diag.String())
+				}
+			case "defaults":
+				cpus := strconv.Itoa(min(runtime.NumCPU(), 2))
+				warnings := runWarning + "invalid sandbox.pids_limit=18446744073709551632; using default 256\n" +
+					runWarning + "invalid sandbox.memory=255m; using default 2g\n" +
+					runWarning + "invalid sandbox.cpus=0.1; using default " + cpus + "\n" +
+					runWarning + "invalid sandbox.ulimit_nofile=65:64; using default 1024:1024\n" +
+					runWarning + "invalid sandbox.timeout_seconds=3601; using default 300\n"
+				if strings.Count(diag.String(), "invalid sandbox.") != 5 || !strings.Contains(diag.String(), warnings) ||
+					!bytes.Contains(args, []byte("\x00--pids-limit=256\x00--memory=2g\x00--cpus="+cpus+"\x00--ulimit\x00nofile=1024:1024\x00--timeout=300\x00")) {
+					t.Fatal(string(args), diag.String())
+				}
 			}
 			proxy, _ := os.ReadFile("proxy")
 			if p.Network != (len(proxy) > 0) || p.Network == bytes.Contains(args, []byte("--network=none\x00")) || p.Scripts == bytes.Contains(args, []byte("--ignore-scripts\x00")) {

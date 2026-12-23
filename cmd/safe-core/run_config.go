@@ -7,13 +7,12 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
-	"strconv"
 
 	"github.com/superbiche/safe/internal/jsonfile"
 	"github.com/superbiche/safe/internal/runconfig"
 )
 
-// Settings and limits have separate replies. Never emit a partial reading
+// Never emit a partial reading
 // or copy an unrelated part of the config into a diagnostic.
 func runConfig(args []string, in io.Reader, out io.Writer) int {
 	if len(args) == 1 && args[0] == "signers" {
@@ -77,63 +76,42 @@ func runConfig(args []string, in io.Reader, out io.Writer) int {
 			return 3
 		}
 		return writeToolFields(out, []string{args[0], "ready", args[1], args[2]})
-	case "setting", "limits":
+	case "setting":
+		fields, err := settingFields(args[1], args[2])
+		if err != nil {
+			return 3
+		}
+		return writeToolFields(out, fields)
 	default:
 		return 2
 	}
-	fields, _, code := configSelection(args)
-	if code != 0 {
-		return code
-	}
-	return writeToolFields(out, fields)
 }
 
-// Keep the original setting and limits frames readable by older runners.
-func configSelection(args []string) ([]string, []runconfig.Limit, int) {
-	if len(args) != 3 || (args[0] != "setting" && args[0] != "limits") || !filepath.IsAbs(args[1]) {
-		return nil, nil, 2
-	}
-	config, err := runconfig.Read(args[1])
+func settingFields(path, key string) ([]string, error) {
+	config, err := runconfig.Read(path)
 	if err != nil {
-		return nil, nil, 3
+		return nil, err
 	}
-	reply := []string{args[0], args[2]}
-	if args[0] == "setting" {
-		value, err := config.Setting(args[2])
-		if err != nil {
-			return nil, nil, 3
-		}
-		return append(reply, value), nil, 0
-	}
-	n, err := strconv.Atoi(args[2])
-	if err != nil || n < 1 || strconv.Itoa(n) != args[2] {
-		return nil, nil, 2
-	}
-	limits, err := config.Limits(n)
+	value, err := config.Setting(key)
 	if err != nil {
-		return nil, nil, 3
+		return nil, err
 	}
-	for _, l := range limits {
-		reply = append(reply, l.Key, l.Input, l.Value)
-	}
-	return reply, limits, 0
+	return []string{"setting", key, value}, nil
 }
 
-// After the producer exits, re-read only the requested selection. A pair
-// of internally consistent limit values can still disagree with the file.
-// Keep paths selected from the file and signing selectors off argv.
-func checkRunConfig(args []string, in io.Reader, out, stderr io.Writer) int {
+// Wait for the producer to exit before reading the setting again.
+// Keep selected paths and signing selectors off argv.
+func checkRunConfig(args []string, in io.Reader, out io.Writer) int {
+	if len(args) != 3 || args[0] != "setting" || !filepath.IsAbs(args[1]) {
+		return 2
+	}
 	got, ok := toolFields(in)
 	if !ok {
 		return 3
 	}
-	want, limits, code := configSelection(args)
-	if code != 0 {
-		return code
-	}
-	if !slices.Equal(got, want) {
+	want, err := settingFields(args[1], args[2])
+	if err != nil || !slices.Equal(got, want) {
 		return 3
 	}
-	warnSandboxLimits(limits, stderr)
-	return writeToolFields(out, []string{"run-config-check/1", args[0], args[2]})
+	return writeToolFields(out, []string{"run-config-check/1", "setting", args[2]})
 }
