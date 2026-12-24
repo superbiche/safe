@@ -3,6 +3,7 @@ package host
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -45,6 +46,14 @@ func child(mode string) int {
 		answerLimit = 50 * time.Millisecond
 		_, err := h.Reply()
 		fmt.Println("expired", err == ErrExpired, h.Confirm("again? "))
+	case "stopped":
+		ctx, release := Stoppable()
+		time.AfterFunc(50*time.Millisecond, func() { syscall.Kill(os.Getpid(), syscall.SIGTERM) })
+		_, waiting := h.Reply()
+		_, after := h.Reply()
+		fmt.Println(waiting == ErrExpired, after == ErrExpired, Stopped(ctx))
+		release()
+		fmt.Println(Stopped(context.Background()))
 	case "renamed":
 		h.ExecDelegateAs("npm", "/usr/bin/sh", "-c", "echo as $0 >&2; tr '\\0' ' ' </proc/$$/cmdline >&2")
 	case "replaced":
@@ -174,5 +183,11 @@ func TestAQuestionNobodyAnswersEnds(t *testing.T) {
 func TestTheDelegateCanRunUnderTheToolsName(t *testing.T) {
 	if _, _, stderr := runChild(t, "renamed", ""); !strings.Contains(stderr, "npm -c ") {
 		t.Errorf("stderr %q", stderr)
+	}
+}
+
+func TestASignalEndsAQuestion(t *testing.T) {
+	if _, stdout, _ := runChild(t, "stopped", ""); stdout != "true true 143\n0\n" {
+		t.Errorf("stdout = %q", stdout)
 	}
 }
