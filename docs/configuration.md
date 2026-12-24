@@ -865,7 +865,7 @@ pass and warnings under `environment.release_follow`.
   the digests are bounded too), and prints at most three lines after the command: the ecosystems with a critical finding, npm included,
   with their count, and the findings the scan could not attribute to an ecosystem of its known set (`detail: safe audit repo-audit .`);
   the scanners that did not give their whole coverage, by the producer's own rule (a scanner whose status is neither `ok` nor, on an ecosystem audit row, `covered` — an enclosing workspace root's `ok` audit covers that member — is a gap; the status
-  word is `partial`, `skipped`, `unavailable`, `error` or `unsupported`, anything else is counted, and no note is read), for example `scanner coverage:
+  word is `partial`, `skipped`, `unavailable`, `error` or `unsupported`, anything else is counted, as is every gap past the first 20, and no note is read), for example `scanner coverage:
   osv-scanner partial, syft skipped; that coverage is missing`, or `scanner coverage could not be read; that coverage is unknown` when
   the section cannot be read (never zero gaps); or, when the scan did not complete, one line with a fixed reason (it failed, left no
   readable result, ran past its bound, was interrupted by a signal: the scan and every process of it are stopped at once). A result with

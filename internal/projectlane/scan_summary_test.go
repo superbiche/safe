@@ -1,7 +1,9 @@
 package projectlane
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -415,22 +417,51 @@ func TestPreflightCoverage(t *testing.T) {
 	}
 }
 
-func TestPreflightListsEveryNamedGapWhileReportStaysBounded(t *testing.T) {
-	tools := map[string]any{}
-	for c := 'a'; c <= 'z'; c++ {
-		tools[string(c)] = map[string]string{"status": "error"}
-	}
-	raw, err := json.Marshal(map[string]any{"tool_status": tools, "ecosystem_audits": []any{}, "audit_totals": map[string]int{"critical": 0}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	warning, err := PreflightCoverage(raw)
-	if err != nil || strings.Count(warning, " error") != 26 {
-		t.Fatalf("%q %v", warning, err)
-	}
-	s, err := ReadScanSummary(raw)
-	if err != nil || len(s.CoverageGaps) != 20 || s.CoverageOther != 6 {
-		t.Fatalf("%+v %v", s, err)
+// Ticket 2417: one scan document gives one coverage line, whichever gate reads it, also past the bound on the named gaps.
+func TestEveryReaderBoundsTheNamedGapsAlike(t *testing.T) {
+	for _, tc := range []struct{ named, unnamed, wantNamed, wantOther int }{
+		{maxScanFailures - 1, 0, maxScanFailures - 1, 0},
+		{maxScanFailures, 0, maxScanFailures, 0},
+		{maxScanFailures + 1, 0, maxScanFailures, 1},
+		{maxScanFailures + 6, 2, maxScanFailures, 8},
+	} {
+		tools := map[string]any{}
+		for i := 0; i < tc.named; i++ {
+			tools[fmt.Sprintf("s%02d", i)] = map[string]string{"status": "error"}
+		}
+		for i := 0; i < tc.unnamed; i++ {
+			tools[fmt.Sprintf("Not a name %d", i)] = map[string]string{"status": "error"}
+		}
+		raw, err := json.Marshal(map[string]any{"tool_status": tools, "ecosystem_audits": []any{}, "audit_totals": map[string]int{"critical": 0}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for i := 0; i < tc.wantNamed; i++ {
+			names = append(names, fmt.Sprintf("s%02d error", i))
+		}
+		if tc.wantOther > 0 {
+			names = append(names, fmt.Sprintf("%d other", tc.wantOther))
+		}
+		want := "scanner coverage: " + strings.Join(names, ", ") + "; that coverage is missing"
+
+		if got, err := PreflightCoverage(raw); err != nil || got != want {
+			t.Errorf("%d+%d: PreflightCoverage = %q, %v; want %q", tc.named, tc.unnamed, got, err, want)
+		}
+		scan, err := ReadInstallScan(bytes.NewReader(raw), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, got := scan.Preflight("npm"); got != want {
+			t.Errorf("%d+%d: Preflight = %q; want %q", tc.named, tc.unnamed, got, want)
+		}
+		doc, err := AssembleReportScan(raw, "", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lines, err := RenderReportScan(doc); err != nil || len(lines) != 1 || lines[0] != scanLinePrefix+want {
+			t.Errorf("%d+%d: RenderReportScan = %q, %v; want %q", tc.named, tc.unnamed, lines, err, want)
+		}
 	}
 }
 

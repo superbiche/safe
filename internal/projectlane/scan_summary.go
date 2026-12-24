@@ -21,6 +21,7 @@ var ScanEcosystems = []string{"composer", "go", "npm", "python", "rust"}
 
 var scannerName = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,31}$`)
 
+// maxScanFailures bounds the scanners a coverage line names; readCoverage counts the rest as "other", for every reader of a scan.
 const maxScanFailures = 20
 
 // ScanSummary is what a scan result says that a report may keep.
@@ -112,10 +113,6 @@ func ReadScanSummary(raw []byte) (ScanSummary, error) {
 		}
 	}
 	summary.readCoverage(members)
-	if len(summary.CoverageGaps) > maxScanFailures {
-		summary.CoverageOther += len(summary.CoverageGaps) - maxScanFailures
-		summary.CoverageGaps = summary.CoverageGaps[:maxScanFailures]
-	}
 	if raw, present := members["private_npm_filter"]; present {
 		var pf struct {
 			Filtered *bool `json:"filtered"`
@@ -565,8 +562,8 @@ func RenderReportScan(doc ReportScan) ([]string, error) {
 }
 
 // PreflightCoverage reads only the two coverage sections. The legacy gate
-// decides criticals separately and lists all gaps. Only the persisted npm
-// report bounds the number of named gaps.
+// decides criticals separately. Its coverage line is the npm report's, with
+// the same bound on the named gaps.
 func PreflightCoverage(raw []byte) (string, error) {
 	members, err := strictjson.ParseObject(raw)
 	if err != nil {
@@ -637,6 +634,10 @@ func (summary *ScanSummary) readCoverage(members map[string]json.RawMessage) {
 		return a.Status < b.Status
 	})
 	summary.CoverageOther = other
+	if len(summary.CoverageGaps) > maxScanFailures {
+		summary.CoverageOther += len(summary.CoverageGaps) - maxScanFailures
+		summary.CoverageGaps = summary.CoverageGaps[:maxScanFailures]
+	}
 }
 
 func (s ScanSummary) coverageWarning() string {

@@ -6502,6 +6502,27 @@ STUB
   pass "$FUNCNAME"
 }
 
+# Ticket 2417: one scan document gives one coverage line on both gates, also with more broken scanners than the line names (20): the lane's report
+# and today's preflight name the same ones and count the same rest.
+case_scan_coverage_line_is_the_same_on_both_gates() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  local gaps lane today
+  gaps="$(jq -nc '[range(26) | {key: "scanner-\(100 + .)", value: {status: "error", note: "a note"}}] + [{key: "Not a name", value: {status: "error"}}] | from_entries')" || return 1
+  scan_prepare "scan-coverage-lane"
+  SAFE_AUDIT_SCAN_TOOL_STATUS="${gaps}" scan_run
+  assert_status 0 "$FUNCNAME: lane" || return
+  lane="$(sed -n "s/^${SCAN_LINE} \(scanner coverage: .*\)$/\1/p" "${ERR_FILE}")"
+  prepare_case "scan-coverage-today"
+  lane_off
+  touch "${WORK_DIR}/package.json"
+  SAFE_AUDIT_SCAN_STATUS=0 SAFE_AUDIT_SCAN_VERDICT=WARN SAFE_AUDIT_SCAN_TOOL_STATUS="${gaps}" SAFE_INSTALL_TEST_SCRIPT='npm ci' run_zsh
+  assert_status 0 "$FUNCNAME: today's gate" || return
+  today="$(sed -n 's/^safe install: \(scanner coverage: .*\) — safe doctor$/\1/p' "${ERR_FILE}")"
+  [[ -n "${lane}" && "${lane}" == "${today}" ]] || { fail "$FUNCNAME: the lane says [${lane}], today's gate says [${today}]"; return; }
+  [[ "${lane}" == 'scanner coverage: scanner-100 error, '*', scanner-119 error, 7 other; that coverage is missing' ]] || { fail "$FUNCNAME: ${lane}"; return; }
+  pass "$FUNCNAME"
+}
+
 # A clean result still proceeds silently: no new noise on the common path.
 case_clean_result_proceeds_quietly() {
   prepare_case "clean-result-proceeds"
@@ -24759,6 +24780,7 @@ main() {
     case_pnpm_run_verbs_cannot_auto_install \
     case_broken_scanner_warns_and_proceeds \
     case_scan_coverage_line_reads_the_status_not_the_note \
+    case_scan_coverage_line_is_the_same_on_both_gates \
     case_malformed_result_document_is_not_read_as_clean \
     case_unwritable_result_destination_blocks_without_operator \
     case_no_verdict_scan_warns_and_proceeds_at_operator_terminal \
