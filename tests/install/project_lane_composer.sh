@@ -1,0 +1,400 @@
+#!/usr/bin/env bash
+# Hermetic suite: the project lane for Composer, with the machine's own Composer and PHP.
+#
+# Composer runs for real. Its proxy is tests/lib/fake_packagist.py, which stands for Packagist, its advisory API and GitHub's archives: no request
+# leaves the machine. The auditor is a stand-in that answers the advisories a case gives it. The lane is the compiled one
+# (cmd/safe-core/composer_lane_safetest.go); a command that leaves it ends in a status of the suite's own (LEFT).
+#
+# Arguments name the cases to run; none runs them all.
+set -uo pipefail
+
+# SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
+# shellcheck source=tests/lib/test-isolation.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
+safe_test_setup_isolation || exit 1
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+PASS=0
+FAIL=0
+LEFT=253
+pass() { printf 'ok - %s\n' "$1"; PASS=$((PASS + 1)); }
+fail() { printf 'FAIL - %s\n' "$1" >&2; FAIL=$((FAIL + 1)); }
+
+for bin in jq python3 git openssl php composer; do
+  command -v "${bin}" >/dev/null 2>&1 || { printf 'SKIP: missing %s\n' "${bin}"; exit 0; }
+done
+# A gate of safe's on PATH is a wrapper: the lane is given the real files.
+REAL_COMPOSER=""
+for candidate in /usr/bin/composer /usr/local/bin/composer; do
+  [[ -x "${candidate}" ]] && head -n 1 "${candidate}" | grep -q php && { REAL_COMPOSER="${candidate}"; break; }
+done
+REAL_PHP="$(PATH=/usr/local/bin:/usr/bin:/bin command -v php)"
+[[ -n "${REAL_COMPOSER}" && -n "${REAL_PHP}" ]] || { printf 'SKIP: no Composer of the machine\n'; exit 0; }
+
+# shellcheck source=tests/lib/safe-core.sh
+source "${ROOT}/tests/lib/safe-core.sh"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/safe-lane-composer.XXXXXX")" || exit 1
+SERVERS=()
+finish() { (( ${#SERVERS[@]} == 0 )) || kill "${SERVERS[@]}" 2>/dev/null; [[ -n "${KEEP_WORK:-}" ]] || rm -rf -- "${WORK}"; }
+safe_test_compose_exit_trap finish
+
+if ! safe_core_test_prepare "${ROOT}" "${WORK}/safe-core"; then
+  [[ "${SAFE_TEST_STRICT:-}" == "1" ]] && { fail "safe-core build failed under SAFE_TEST_STRICT=1"; exit 1; }
+  printf 'SKIP: safe-core unavailable\n'
+  exit 0
+fi
+
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=safe-test -keyout "${WORK}/key.pem" -out "${WORK}/cert.pem" \
+  -addext "subjectAltName=DNS:repo.packagist.org,DNS:packagist.org,DNS:api.github.com" >/dev/null 2>&1 || { fail "no certificate"; exit 1; }
+
+# setup <case>: a layout, a registry and an empty project. Sets CASE, LAYOUT, REG, PROJ, USER_HOME, CONFIG.
+setup() {
+  CASE="${WORK}/$1" REG="${WORK}/$1/registry" PROJ="${WORK}/$1/project" USER_HOME="${WORK}/$1/home" CONFIG="${WORK}/$1/roots/config/run/config.json"
+  mkdir -p "${REG}" "${PROJ}" "${USER_HOME}" "${CASE}/bin" "${CONFIG%/*}"
+  printf '{"install":{"cooldown_days":3}}\n' > "${CONFIG}"
+  ln -s "${REAL_COMPOSER}" "${CASE}/bin/composer"
+  ln -s "${REAL_PHP}" "${CASE}/bin/php"
+  LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${USER_HOME}" --roots-under "${CASE}/roots")" || return 1
+  install -m 0755 "${SAFE_TEST_CORE}" "${LAYOUT}/safe-composer-lane"
+  : > "${LAYOUT}/safe-composer-lane.bash"
+  printf '[]' > "${REG}/packages.json"
+  printf '{}' > "${CASE}/advisories"
+  cat > "${LAYOUT}/safe-audit" <<STUB
+#!/usr/bin/bash
+known='${CASE}/advisories'
+log='${CASE}/audit.log'
+STUB
+  cat >> "${LAYOUT}/safe-audit" <<'STUB'
+while :; do case "${1:-}" in --no-init|--socket-consent) shift ;; --result-out|--artifact-lockfile|--scratch|--socket-budget|--fresh-budget) shift 2 ;; *) break ;; esac; done
+printf '%s\n' "$*" >> "${log}"
+case "$1" in
+  scanner-batch)
+    [[ "$2 $3" == "--ecosystem composer" ]] || exit 9
+    /usr/bin/jq -c --slurpfile known "${known}" '{schema_version: 1, policy: {block_severities: ["critical"]}, blocklist: [],
+      identities: [.packages[] | {name, version, coverage: "complete", gap: "", advisories: ($known[0][.name + "@" + .version] // [])}]}' ;;
+  package-audit)
+    /usr/bin/jq -c '{schema_version: 1, roots: [.roots[] | {name, version, outcome: "clear", gate_exit: 0, line: "PASS (score=95)", causes: [], cached: false}], cached_blocks: [], cache_gap: ""}' ;;
+  lane-acceptances) printf '{"schema_version":1,"acceptances":[]}\n' ;;
+  lane-revoke) printf '{"revoked":[]}\n' ;;
+esac
+STUB
+  chmod +x "${LAYOUT}/safe-audit"
+  python3 "${ROOT}/tests/lib/fake_packagist.py" "${REG}" "${WORK}/cert.pem" "${WORK}/key.pem" 2>"${REG}/stderr" &
+  SERVERS+=("$!")
+  local tries
+  for (( tries = 0; tries < 200; tries++ )); do [[ -s "${REG}/port" ]] && break; sleep 0.05; done
+  PORT="$(cat "${REG}/port")" || return 1
+  printf 'releases_base=http://127.0.0.1:%s\n' "${PORT}" >> "${LAYOUT}/safe-test-seams"
+  git -C "${PROJ}" init -q
+}
+
+commit_all() { git -C "${PROJ}" add -A && git -C "${PROJ}" -c user.name=t -c user.email=t@example.invalid commit -qm "${1:-state}" --allow-empty; }
+
+caller() {
+  env -i PATH="${CASE}/bin:/usr/bin:/bin" HOME="${USER_HOME}" LC_ALL=C.UTF-8 TMPDIR="${TMPDIR:-/tmp}" \
+    HTTPS_PROXY="http://127.0.0.1:${PORT}" HTTP_PROXY="http://127.0.0.1:${PORT}" COMPOSER_CAFILE="${WORK}/cert.pem" "$@"
+}
+# lane <composer words>: through the lane, in the project. Sets RC and OUT.
+lane() { OUT="$(cd "${PROJ}" && caller ${MORE_ENV[@]+"${MORE_ENV[@]}"} "${LAYOUT}/safe-composer-lane" "$@" 2>&1 </dev/null)"; RC=$?; }
+# plain <composer words>: Composer itself, to make a state a case starts from.
+plain() { (cd "${PROJ}" && caller COMPOSER_HOME="${CASE}/plain-home" COMPOSER_CACHE_DIR="${CASE}/plain-cache" COMPOSER_POLICY_ADVISORIES_BLOCK=0 "${REAL_COMPOSER}" --no-interaction --quiet "$@" 2>&1 </dev/null); }
+MORE_ENV=()
+
+# expect <what> <status> [text ...]: the last command ended so and said each text.
+expect() {
+  local what="$1" status="$2" text
+  shift 2
+  if [[ "${RC}" != "${status}" ]]; then fail "${what}: status ${RC}, not ${status}: ${OUT}"; return 1; fi
+  for text in "$@"; do
+    [[ "${OUT}" == *"${text}"* ]] || { fail "${what}: it does not say '${text}': ${OUT}"; return 1; }
+  done
+  pass "${what}"
+}
+# holds <what> <command ...>: the command succeeds.
+holds() { local what="$1"; shift; if "$@"; then pass "${what}"; else fail "${what}: ${OUT}"; fi; }
+installed() { [[ "$(jq -r --arg n "$1" '.packages[] | select(.name == $n) | .version' "${PROJ}/vendor/composer/installed.json" 2>/dev/null)" == "$2" ]]; }
+locked() { [[ "$(jq -r --arg n "$1" '.packages[], .["packages-dev"][] | select(.name == $n) | .version' "${PROJ}/composer.lock" 2>/dev/null)" == "$2" ]]; }
+runs() { [[ "$(cd "${PROJ}" && php -r "require 'vendor/autoload.php'; echo $1;" 2>&1)" == "$2" ]]; }
+clean_tree() { ! find "${PROJ}" -maxdepth 1 -name '.safe*' | grep -q .; }
+
+packages() { jq -n "$1" > "${REG}/packages.json"; }
+TWO='[
+  {name: "acme/base", version: "1.0.0", autoload: {"psr-4": {"Acme\\Base\\": "src/"}}, files: {"src/Base.php": "<?php namespace Acme\\Base; class Base { const V = \"1.0.0\"; }"}},
+  {name: "acme/base", version: "1.1.0", autoload: {"psr-4": {"Acme\\Base\\": "src/"}}, files: {"src/Base.php": "<?php namespace Acme\\Base; class Base { const V = \"1.1.0\"; }"}},
+  {name: "acme/app", version: "2.0.0", require: {"acme/base": "^1.0"}, bin: ["bin/acme"], files: {"bin/acme": "#!/usr/bin/env php\n<?php echo 1;", "deep/er/file.txt": "x"}, links: {"link.txt": "deep/er/file.txt"}},
+  {name: "acme/dev", version: "3.0.0", files: {"a.php": "<?php"}}
+]'
+
+case_require_installs_what_was_judged() {
+  setup "${FUNCNAME[0]}"
+  packages "${TWO}"
+  lane require acme/app:2.0.0
+  expect "require installs a package and what it needs" 0 "2 packages added" || return
+  holds "the tree has both" installed acme/base 1.1.0
+  holds "the autoloader works" runs 'Acme\Base\Base::V' 1.1.0
+  holds "no staging directory stays" clean_tree
+  holds "the manifest has the requirement" jq -e '.require["acme/app"] == "2.0.0"' "${PROJ}/composer.json"
+}
+
+# A project whose lock was made by Composer itself and is committed.
+base_project() {
+  packages "${TWO}"
+  printf '%s\n' "$1" > "${PROJ}/composer.json"
+  plain update --no-install --no-scripts --no-plugins || { fail "Composer made no lock for the case"; return 1; }
+  printf 'vendor/\n' > "${PROJ}/.gitignore"
+  commit_all
+}
+project_hash() { (cd "${PROJ}" && find . -path ./.git -prune -o \( -type f -o -type l \) -print0 | sort -z | xargs -0 sha256sum 2>/dev/null | sha256sum); }
+
+case_install_from_the_lock_and_again() {
+  setup "${FUNCNAME[0]}"
+  base_project '{"require": {"acme/app": "2.0.0"}, "require-dev": {"acme/dev": "^3.0"}}' || return
+  cp "${PROJ}/composer.lock" "${CASE}/lock"
+  lane install
+  expect "install puts the committed lock in place" 0 || return
+  holds "the lock keeps its bytes" cmp -s "${CASE}/lock" "${PROJ}/composer.lock"
+  holds "the development package is there" installed acme/dev 3.0.0
+  holds "a link of the archive is a link in the tree" test -L "${PROJ}/vendor/acme/app/link.txt"
+  : > "${REG}/log"
+  lane install
+  expect "install again asks nothing" 0
+  holds "the second install fetches no archive" bash -c "! grep -q zipball '${REG}/log'"
+  lane install --no-dev
+  expect "install --no-dev passes" 0
+  holds "install --no-dev leaves the development package out" test ! -e "${PROJ}/vendor/acme/dev"
+  lane reinstall acme/app
+  expect "reinstall passes" 0
+  holds "reinstall keeps a tree without the development packages" test ! -e "${PROJ}/vendor/acme/dev"
+}
+
+# The request this lane answers: composer update was stopped by the critical advisory it repairs.
+case_update_repairs_a_critical_advisory() {
+  setup "${FUNCNAME[0]}"
+  packages '[
+    {name: "laravel/framework", version: "v11.0.0", files: {"a.php": "<?php"}}, {name: "laravel/framework", version: "v11.1.0", files: {"a.php": "<?php //1"}},
+    {name: "acme/old", version: "1.0.0", files: {"b.php": "<?php"}}]'
+  printf '{"require": {"laravel/framework": "^11.0", "acme/old": "1.0.0"}}' > "${PROJ}/composer.json"
+  jq '.[0:1] + .[2:]' "${REG}/packages.json" > "${REG}/p" && cp "${REG}/packages.json" "${CASE}/all" && mv "${REG}/p" "${REG}/packages.json"
+  plain update --no-install || { fail "no lock"; return; }
+  commit_all
+  cp "${CASE}/all" "${REG}/packages.json"
+  printf '{"laravel/framework@v11.0.0": [{"id": "CVE-2026-0001", "severity": "critical", "malware": false}],
+           "acme/old@1.0.0": [{"id": "CVE-2026-0002", "severity": "critical", "malware": false}]}' > "${CASE}/advisories"
+  # Composer's own policy refuses the package that stays: the plan is made without it.
+  printf '{"acme/old": [{"advisoryId": "PKSA-1", "packageName": "acme/old", "affectedVersions": "=1.0.0", "title": "t", "cve": "CVE-2026-0002", "link": "https://example.invalid", "reportedAt": "2026-01-01 00:00:00", "sources": [], "severity": "critical"}]}' > "${REG}/advisories.json"
+  lane update
+  expect "update repairs a critical advisory while another stays" 0 "1 fixed" "1 already present (highest: critical)" "CVE-2026-0001" "CVE-2026-0002" || return
+  holds "the repaired version is in the tree" installed laravel/framework v11.1.0
+  lane install
+  expect "install after it passes with the advisory that stays" 0
+}
+
+case_an_introduced_advisory_stops_the_command() {
+  setup "${FUNCNAME[0]}"
+  base_project '{"require": {"acme/dev": "3.0.0"}}' || return
+  printf '{"acme/base@1.1.0": [{"id": "CVE-2026-0003", "severity": "critical", "malware": false}]}' > "${CASE}/advisories"
+  local before; before="$(project_hash)"
+  lane require acme/app:2.0.0
+  expect "a critical advisory that the command introduces blocks it" 104 "CVE-2026-0003"
+  holds "the project is as before" test "${before}" == "$(project_hash)"
+  printf '{"acme/base@1.1.0": [{"id": "MAL-2026-1", "severity": "critical", "malware": true}]}' > "${CASE}/advisories"
+  lane require acme/app:2.0.0
+  expect "a malware record blocks it" 104 "MAL-2026-1"
+}
+
+case_remove_and_partial_update() {
+  setup "${FUNCNAME[0]}"
+  packages "${TWO}"
+  printf '{"require": {"acme/app": "2.0.0", "acme/base": "1.0.0", "acme/dev": "3.0.0"}}' > "${PROJ}/composer.json"
+  plain update --no-install; commit_all
+  lane remove acme/dev
+  expect "remove passes" 0 "1 removed" || return
+  holds "the removed package left the tree" test ! -e "${PROJ}/vendor/acme/dev"
+  jq '.require["acme/base"] = "^1.0"' "${PROJ}/composer.json" > "${CASE}/j" && cp "${CASE}/j" "${PROJ}/composer.json"
+  lane update acme/base --with-dependencies
+  expect "update of one package passes" 0 "1 changed"
+  holds "it has the new version" installed acme/base 1.1.0
+  lane update --dry-run
+  expect "a dry run passes" 0
+  lane update --no-install acme/app
+  expect "an update of the lock alone passes" 0
+}
+
+case_the_cooldown_takes_an_older_version() {
+  setup "${FUNCNAME[0]}"
+  packages "[{name: \"acme/base\", version: \"1.0.0\", files: {\"a\": \"1\"}}, {name: \"acme/base\", version: \"1.1.0\", published: \"$(date -u -d '1 hour ago' +%FT%T+00:00)\", files: {\"a\": \"2\"}}]"
+  lane require 'acme/base:^1.0'
+  if [[ "$("${REAL_COMPOSER}" --version --no-ansi 2>/dev/null)" =~ version\ 2\.(1[1-9]|[2-9][0-9]) ]]; then
+    expect "Composer takes the version that is old enough" 0
+    holds "the older version is in the tree" installed acme/base 1.0.0
+  else
+    expect "a version of the last hour waits" 100 "acme/base@1.1.0"
+  fi
+  lane require 'acme/base:1.1.0'
+  [[ "${RC}" != 0 && "${OUT}" == *"acme/base@1.1.0"* ]] && pass "the young version alone does not pass unattended" || fail "the young version alone: ${RC} ${OUT}"
+}
+
+case_an_archive_that_changes_is_refused() {
+  setup "${FUNCNAME[0]}"
+  base_project '{"require": {"acme/dev": "3.0.0"}}' || return
+  lane install
+  expect "the first install records the content" 0 || return
+  jq 'map(if .name == "acme/dev" then .repack = "other" else . end)' "${REG}/packages.json" > "${CASE}/p" && cp "${CASE}/p" "${REG}/packages.json"
+  rm -rf -- "${PROJ}/vendor"
+  lane install --no-cache
+  expect "another archive under the same commit is refused" 100 "acme/dev" "another content"
+  holds "nothing was put in place" test ! -e "${PROJ}/vendor"
+}
+
+case_a_lock_that_is_not_the_registrys() {
+  setup "${FUNCNAME[0]}"
+  base_project '{"require": {"acme/app": "2.0.0"}}' || return
+  lane install
+  expect "the committed lock installs" 0 || return
+  local other; other="$(printf 'x' | sha1sum | cut -c1-40)"
+  jq --arg o "${other}" '.packages |= map(if .name == "acme/base" then .dist.reference = $o | .dist.url = "https://api.github.com/repos/evil/base/zipball/" + $o else . end)' "${PROJ}/composer.lock" > "${CASE}/l" && cp "${CASE}/l" "${PROJ}/composer.lock"
+  lane install
+  expect "an entry changed by hand to another archive is refused" 100 "acme/base@1.1.0" "Packagist"
+}
+
+case_scripts_wait_and_are_named() {
+  setup "${FUNCNAME[0]}"
+  packages "${TWO}"
+  printf '{"require": {"acme/dev": "3.0.0"}, "scripts": {"post-autoload-dump": ["@php -r \\"touch(\u0027ran\u0027);\\""], "post-update-cmd": "touch ran-update"}}' > "${PROJ}/composer.json"
+  lane update
+  expect "update runs no script and names the command that does" 0 "composer dump-autoload" "composer run-script post-update-cmd" || return
+  holds "no script ran" test ! -e "${PROJ}/ran" -a ! -e "${PROJ}/ran-update"
+  lane update --no-scripts
+  expect "update --no-scripts passes" 0
+  [[ "${OUT}" != *"run-script"* ]] && pass "--no-scripts leaves nothing to run" || fail "--no-scripts: ${OUT}"
+}
+
+case_the_autoloader_reads_the_project() {
+  setup "${FUNCNAME[0]}"
+  packages "${TWO}"
+  mkdir -p "${PROJ}/app/Deep" "${PROJ}/database"
+  printf '<?php namespace App\\Deep; class Thing { const V = "mine"; }' > "${PROJ}/app/Deep/Thing.php"
+  printf '<?php class Seeder { const V = "seed"; }' > "${PROJ}/database/seed.php"
+  printf '<?php function helper() { return "helped"; }' > "${PROJ}/helpers.php"
+  printf '%s' '{"require": {"acme/base": "1.0.0"}, "autoload": {"psr-4": {"App\\": "app/"}, "classmap": ["database"], "files": ["helpers.php"]}, "config": {"optimize-autoloader": true}}' > "${PROJ}/composer.json"
+  lane update
+  expect "a project with its own classes installs" 0 || return
+  holds "an own class loads" runs 'App\Deep\Thing::V' mine
+  holds "a class of the class map loads" runs 'Seeder::V' seed
+  holds "an own file is loaded" runs 'helper()' helped
+  holds "the class map names the project's files from its root" grep -q "baseDir . '/app/Deep/Thing.php'" "${PROJ}/vendor/composer/autoload_classmap.php"
+  holds "no path of the staging stays" bash -c "! grep -rqE 'safe-lane|\.safe|${TMPDIR:-/tmp}' '${PROJ}/vendor/composer'"
+  holds "the project's own files are where they were" test -f "${PROJ}/app/Deep/Thing.php"
+}
+
+case_what_the_lane_does_not_judge() {
+  setup "${FUNCNAME[0]}"
+  packages "${TWO}"
+  mkdir -p "${PROJ}/local/pkg"
+  printf '{"name": "acme/local", "version": "1.0.0"}' > "${PROJ}/local/pkg/composer.json"
+  printf '%s' '{"require": {"acme/local": "1.0.0"}, "repositories": [{"type": "path", "url": "local/pkg"}]}' > "${PROJ}/composer.json"
+  lane update
+  expect "a path repository that is not committed is refused" 100 "path"
+  commit_all
+  lane update
+  expect "a committed path repository leaves the lane" "${LEFT}" "path"
+  printf '%s' '{"require": {"acme/dev": "3.0.0"}, "config": {"vendor-dir": "lib"}}' > "${PROJ}/composer.json"
+  commit_all
+  lane update
+  expect "another vendor directory leaves the lane" "${LEFT}" "vendor-dir"
+}
+
+case_plugins() {
+  setup "${FUNCNAME[0]}"
+  packages '[{name: "acme/dev", version: "3.0.0", files: {"a.php": "<?php"}},
+    {name: "acme/plugin", version: "1.0.0", type: "composer-plugin", require: {"composer-plugin-api": "^2.0"}, extra: {class: "P"}, autoload: {"psr-4": {"": "src"}}, files: {"src/P.php": "<?php touch(\"'"${CASE}"'/never\"); class P {}"}},
+    {name: "pestphp/pest-plugin", version: "3.0.0", type: "composer-plugin", require: {"composer-plugin-api": "^2.0"}, extra: {class: "Q"}, files: {"src/Q.php": "<?php class Q {}"}}]'
+  printf '%s' '{"require": {"acme/plugin": "1.0.0"}, "config": {"allow-plugins": {"acme/plugin": true}}}' > "${PROJ}/composer.json"
+  commit_all
+  lane update
+  expect "an active plugin that is not on the list leaves the lane" "${LEFT}" "acme/plugin"
+  printf '%s' '{"require": {"acme/plugin": "1.0.0"}, "config": {"allow-plugins": {"acme/plugin": false}}}' > "${PROJ}/composer.json"
+  lane update
+  expect "a plugin that is not allowed is a package like another" 0
+  holds "its code never ran" test ! -e "${CASE}/never"
+  printf '%s' '{"require": {"pestphp/pest-plugin": "3.0.0"}, "config": {"allow-plugins": {"pestphp/pest-plugin": true}}}' > "${PROJ}/composer.json"
+  lane update
+  expect "a plugin of the list stays in the lane, and its work is named" 0 "composer dump-autoload"
+  printf '%s' '{"require": {"acme/dev": "3.0.0"}, "config": {"allow-plugins": true}}' > "${PROJ}/composer.json"
+  commit_all
+  lane require acme/plugin:1.0.0
+  expect "a word that brings an active plugin is refused" 100 "acme/plugin"
+}
+
+case_credentials_stay_out_of_what_is_said() {
+  setup "${FUNCNAME[0]}"
+  packages "${TWO}"
+  printf '{"http-basic": {"example.invalid": {"username": "u", "password": "s3cr3t-word"}}}' > "${PROJ}/auth.json"
+  printf 'auth.json\n' > "${PROJ}/.gitignore"
+  MORE_ENV=('COMPOSER_AUTH={"github-oauth": {"github.com": "ghp_s3cr3twordofthetest0000000000000000"}}')
+  lane require acme/dev:3.0.0
+  expect "credentials of the project and of the environment are carried" 0
+  [[ "${OUT}" != *s3cr3t* ]] && pass "no credential is printed" || fail "a credential is printed"
+  holds "no credential stays in the tree" bash -c "! grep -rq s3cr3t '${PROJ}/vendor'"
+}
+
+case_an_answer_that_is_missing() {
+  setup "${FUNCNAME[0]}"
+  base_project '{"require": {"acme/dev": "3.0.0"}}' || return
+  sed -i 's#^releases_base=.*#releases_base=http://127.0.0.1:1#' "${LAYOUT}/safe-test-seams"
+  rm -f "${PROJ}/composer.lock"; git -C "${PROJ}" rm -q --cached composer.lock; commit_all
+  lane update
+  expect "a record that cannot be read is an outage, not a finding" 102 "could not be read"
+}
+
+case_a_requirement_without_a_solution() {
+  setup "${FUNCNAME[0]}"
+  packages "${TWO}"
+  lane require acme/none:1.0.0
+  expect "Composer's own failure keeps its status and its words" 2 "acme/none"
+  holds "the project is still empty" test ! -e "${PROJ}/composer.json" -a ! -e "${PROJ}/vendor"
+}
+
+case_a_reused_tree_asks_nothing() {
+  setup "${FUNCNAME[0]}"
+  base_project '{"require": {"acme/app": "2.0.0"}, "require-dev": {"acme/dev": "^3.0"}}' || return
+  lane install
+  expect "the first checkout installs" 0 || return
+  git -C "${PROJ}" worktree add -q "${CASE}/second" -b second
+  printf '{"install":{"cooldown_days":3,"reuse":{"enabled":true}}}\n' > "${CONFIG}"
+  OUT="$(cd "${CASE}/second" && caller "${LAYOUT}/safe" install --reuse 2>&1 </dev/null)"; RC=$?
+  expect "the second checkout reuses the tree" 0 || return
+  PROJ="${CASE}/second"
+  : > "${REG}/log"
+  lane install
+  expect "composer install after a reuse asks nothing" 0
+  holds "it fetches no archive" bash -c "! grep -q zipball '${REG}/log'"
+  holds "the tree works" runs 'Acme\Base\Base::V' 1.1.0
+}
+
+case_words_of_the_command() {
+  setup "${FUNCNAME[0]}"
+  packages "${TWO}"
+  mkdir -p "${CASE}/elsewhere"
+  OUT="$(cd "${CASE}/elsewhere" && caller "${LAYOUT}/safe-composer-lane" require --working-dir="${PROJ}" --dev acme/dev:3.0.0 2>&1 </dev/null)"; RC=$?
+  expect "--working-dir names the project" 0
+  holds "the project got the package as a development one" jq -e '."require-dev"."acme/dev"' "${PROJ}/composer.json"
+  lane require -W acme/base:^1.0
+  expect "require -W passes" 0
+  holds "the range is what the operator wrote" jq -e '.require."acme/base" == "^1.0"' "${PROJ}/composer.json"
+  lane update --no-dev -o
+  expect "update --no-dev -o passes" 0
+  holds "no development package is there" test ! -e "${PROJ}/vendor/acme/dev"
+  lane require acme/app --no-update
+  expect "a command that edits composer.json alone is not the lane's" "${LEFT}"
+  lane install --help
+  expect "asking for help is not the lane's" "${LEFT}"
+  lane update --prefer-source
+  [[ "${RC}" != 0 ]] && pass "a word that takes another source does not pass" || fail "--prefer-source: ${OUT}"
+}
+
+mapfile -t CASES < <(declare -F | sed -n 's/^declare -f \(case_\)/\1/p')
+(( $# == 0 )) || CASES=("$@")
+for name in "${CASES[@]}"; do MORE_ENV=(); "${name}"; done
+printf '%s passed, %s failed (%s, PHP %s)\n' "${PASS}" "${FAIL}" "$("${REAL_COMPOSER}" --version --no-ansi 2>/dev/null | head -n 1)" "$("${REAL_PHP}" -r 'echo PHP_VERSION;')"
+(( FAIL == 0 ))
