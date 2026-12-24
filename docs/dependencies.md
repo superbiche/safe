@@ -56,6 +56,7 @@ safe audit setup --create-bundle ./scanners.tar.gz
 safe audit setup remote-a --bundle ./scanners.tar.gz
 ```
 
+Scanners installed with mise are packed as the programs behind their shims.
 Create bundles only from machines and binaries you have already chosen to trust.
 Local creation and extraction use Go. Remote installation uses tar on the
 destination. See [scanner setup](safe-audit.md#scanner-setup) for the accepted

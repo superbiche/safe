@@ -422,7 +422,8 @@ pass "python: a requirements file naming a private package asks (19)"
   [[ "$PIP_CONFIG_FILE" == /dev/null && -z "${PIP_INDEX_URL:-}" && -z "${PIP_EXTRA_INDEX_URL:-}" ]] || exit 2
   safe_gate_python_isolate uv
   [[ "$UV_NO_CONFIG" == 1 && -z "${UV_INDEX:-}" && -z "${UV_CONFIG_FILE:-}" ]] || exit 3
-  [[ "$(safe_gate_python_requirement_files install -r a.txt --constraint=b.txt -rc.txt x==1 | paste -sd,)" == "a.txt,b.txt,c.txt" ]] || exit 4
+  safe_gate_python_parse pip "pip install" -r a.txt --constraint=b.txt -rc.txt x==1 || exit 4
+  [[ "${SAFE_GATE_PY_FILES[*]}" == "a.txt b.txt c.txt" && "${SAFE_GATE_PY_PACKAGES[*]}" == "x@1" ]] || exit 4
 ) || fail "python delegate isolation helpers: $?"
 mkdir -p "$tmp/fix/pyproj"
 rm -f "$tmp/delegated"
