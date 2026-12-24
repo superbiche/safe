@@ -10,7 +10,6 @@ cd /path/to/safe
 ./install.sh
 safe doctor
 safe audit setup
-safe run link
 safe status
 ```
 

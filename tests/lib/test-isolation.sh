@@ -291,7 +291,8 @@ safe_test_npm_global_prefix() {
   while IFS= read -r line; do
     [[ -n "$line" ]] && prefix="$line"
   done <<< "$stdout"
-  if printf '%s\n%s\n' "$stdout" "$stderr" | grep -Fq 'safe: BLOCKED'; then
+  # no pipe: under pipefail, a grep that ends at its first match can fail the writer before it
+  if [[ "$stdout"$'\n'"$stderr" == *'safe: BLOCKED'* ]]; then
     printf '%s\n' 'SKIP: npm delegate is gate-bound and refuses under the scratch HOME; live abbreviation oracle skipped'
     return 1
   fi
