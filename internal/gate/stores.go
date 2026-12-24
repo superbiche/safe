@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -97,6 +98,20 @@ func (g *Gate) ScriptGrant(name string) string {
 	return Text(Member(entry, "version"))
 }
 
+// ScriptGrants are the npm packages whose install scripts the operator allows,
+// as name@version, sorted.
+func (g *Gate) ScriptGrants() []string {
+	packages, _ := Member(g.readStore("scripts-allow.json"), "packages").(map[string]any)
+	var specs []string
+	for name := range packages {
+		if version := g.ScriptGrant(name); version != "" {
+			specs = append(specs, name+"@"+version)
+		}
+	}
+	slices.Sort(specs)
+	return specs
+}
+
 var wholeNumber = regexp.MustCompile(`^[0-9]{1,6}$`)
 
 // StaleGO reports whether an audit that ran out of time can stand on an
@@ -112,7 +127,7 @@ func (g *Gate) StaleGO(ecosystem, spec string) bool {
 	if Text(Member(receipt, "version")) != version || Text(Member(receipt, "verdict")) != "GO" {
 		return false
 	}
-	source := g.effectiveSource(name, ecosystem)
+	source := g.EffectiveSource(name, ecosystem)
 	if source == "" {
 		g.errorf("safe gate: effective-sources unavailable — stale-evidence reuse disabled, run safe doctor")
 		return false
@@ -154,10 +169,10 @@ func receiptEcosystem(name string) string {
 	return name
 }
 
-// effectiveSource asks the auditor which source the installer would use, in
+// EffectiveSource asks the auditor which source the installer would use, in
 // the words of its receipts. How a source follows from words, environment and
-// configuration is known in one place, the auditor.
-func (g *Gate) effectiveSource(name, ecosystem string) string {
+// configuration is known in one place, the auditor. Empty when it cannot tell.
+func (g *Gate) EffectiveSource(name, ecosystem string) string {
 	args := append([]string{"effective-sources", name, "--ecosystem", ecosystem}, g.Selectors.source()...)
 	out, err := g.Auditor(context.Background(), args...).Output()
 	if err != nil {
