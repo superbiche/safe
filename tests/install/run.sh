@@ -305,6 +305,12 @@ if [[ -n "${HOME:-}" && -e "${HOME}/.stub-log-env" && -n "${SAFE_INSTALL_COMMAND
     printf 'ENV_FIXTURE_OK\n' >> "${SAFE_INSTALL_COMMAND_LOG}"
   fi
 fi
+# The gate asks uv for its version when the reading of a command depends on it. Without one it takes both readings.
+if [[ "${tool}" == uv && "$*" == --version ]]; then
+  printf 'PROBE\tuv\t--version\n' >> "${SAFE_INSTALL_COMMAND_LOG}"
+  printf '%s\n' "${UV_STUB_VERSION:-}"
+  exit 0
+fi
 is_projection=0
 [[ "${SAFE_GATE_LOCKDIFF_PROJECTION:-0}" == "1" || "${1:-}" == "--package-lock-only" ]] && is_projection=1
 {
@@ -1348,9 +1354,9 @@ prepare_case() {
   # The real dispatcher: `safe gate` is under test, so nothing about it is stubbed. It is a COPY laid out in BIN_DIR with its siblings beside it
   # (ticket 1682: a component finds its siblings from its own resolved location and from nothing else): the gate library, the real safe-run,
   # the stub auditor below and the core. The copy of the real auditor the stub forwards some plumbing to has the core beside it too.
-  install -m 0755 "${ROOT_DIR}/bin/safe" "${BIN_DIR}/safe"
+  harness_program safe "${BIN_DIR}"
   ln -s "${ROOT_DIR}/lib/gate-lib.sh" "${BIN_DIR}/safe-gate-lib.sh"
-  install -m 0755 "${ROOT_DIR}/bin/safe-run" "${BIN_DIR}/safe-run"
+  harness_program safe-run "${BIN_DIR}"
   mkdir -p "${CASE_DIR}/real"
   install -m 0755 "${ROOT_DIR}/bin/safe-audit" "${CASE_DIR}/real/safe-audit"
   ln -s "${ROOT_DIR}/lib/gate-lib.sh" "${CASE_DIR}/real/safe-gate-lib.sh"   # beside the program: an installed layout, whose record names this directory
@@ -1389,7 +1395,7 @@ harness_port_case() {
     [[ "${SAFE_CORE_SIGNAL_EARLY:-0}" != 1 ]] || printf 'lane_at.bind=signal\n'
     [[ -z "${SAFE_CORE_EDIT_LOCK_AFTER_PUBLISH:-}" ]] || printf 'lane_at.scripts=edit-lock\n'
     [[ -z "${SAFE_CORE_SLEEP_SUB:-}" ]] || printf 'lane_at.%s=sleep:%s\n' "${SAFE_CORE_SLEEP_SUB#project-}" "${SAFE_CORE_SLEEP}"
-    sed -n 's/^SAFE_SYSTEM_PATH=/system_path=/p' "${BIN_DIR}/safe"
+    sed -n 's/^SAFE_SYSTEM_PATH=/system_path=/p' "$(harness_shell_program "${BIN_DIR}/safe")"
   } >> "${seams}"
 }
 # bash_only: the text that follows is about the documents the Bash lane and its core exchange, or about a Bash reader. The compiled lane is one process
@@ -1404,18 +1410,47 @@ bash_only_case() { ! bash_only || return 0; printf '# %s: of the Bash lane alone
 harness_tools_dir() {
   local dir="$1" f
   shift
-  for f in "$@"; do [[ -f "$f" ]] && sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=${dir}:/usr/bin:/bin#" "$f"; done
+  for f in "$@"; do
+    [[ -f "$f" ]] || continue
+    if [[ "$(head -c 2 -- "$f")" != '#!' ]]; then
+      harness_seam "$(dirname -- "$f")" system_path "${dir}:/usr/bin:/bin"
+      f="$f.bash"
+    fi
+    sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=${dir}:/usr/bin:/bin#" "$f"
+  done
   return 0
 }
 harness_lower_floor() {
   local f
   for f in "$@"; do
     [[ -f "$f" ]] || continue
+    if [[ "$(head -c 2 -- "$f")" != '#!' ]]; then
+      harness_seam "$(dirname -- "$f")" deadline_floor 1
+      harness_seam "$(dirname -- "$f")" env_passthrough all
+      f="$f.bash"
+    fi
     sed -i 's#^SAFE_DEADLINE_FLOOR=5$#SAFE_DEADLINE_FLOOR=1#; s#^SAFE_DEADLINE_DEFAULT_FLOORS=1 #SAFE_DEADLINE_DEFAULT_FLOORS=0 #' "$f"
     # the stubs of this suite are driven by hundreds of SAFE_* parameters: the harness copy keeps them (ticket 1682, B3; tests/contract/env_inherit.sh runs the entry as installed)
     safe_test_env_passthrough_all "$f" || return 1
   done
   return 0
+}
+# The Bash text of a program of a case: the file itself, or the copy beside the compiled one.
+harness_shell_program() { [[ -f "$1.bash" ]] && printf '%s' "$1.bash" || printf '%s' "$1"; }
+# One program of a case, as safe_test_layout lays it out: the Bash of the checkout, or, for a name in SAFE_TEST_PORT, the built core under that name with
+# the Bash beside it as <name>.bash for the commands the Go does not cover yet.
+harness_program() { # <name> <dir>
+  if [[ " ${SAFE_TEST_PORT:-} " == *" $1 "* ]]; then
+    install -m 0755 "${ROOT_DIR}/bin/$1" "$2/$1.bash" && install -m 0755 "${SAFE_CORE_TEST_BIN}" "$2/$1"
+  else
+    install -m 0755 "${ROOT_DIR}/bin/$1" "$2/$1"
+  fi
+}
+# A test parameter of the compiled programs of a directory (internal/seam).
+harness_seam() { # <dir> <name> <value>
+  local file="$1/safe-test-seams" rest=""
+  [[ ! -f "$file" ]] || rest="$(grep -v "^$2=" "$file")"
+  printf '%s=%s\n%s\n' "$2" "$3" "$rest" > "$file"   # first: harness_port_case rewrites the end of the file before each run
 }
 
 # lockdiff trusts the helper installed beside the real dispatcher. Most gate
@@ -1425,8 +1460,7 @@ harness_lower_floor() {
 prepare_lockdiff_case() {
   prepare_case "$1"
   rm -f "${BIN_DIR}/safe"
-  cp "${ROOT_DIR}/bin/safe" "${BIN_DIR}/safe"
-  chmod +x "${BIN_DIR}/safe"
+  harness_program safe "${BIN_DIR}"
   harness_lower_floor "${BIN_DIR}/safe"
   ln -sT "${ROOT_DIR}/lib" "${CASE_DIR}/lib"
   # The F3 guard refuses when node_modules is absent (the real command would
@@ -1920,13 +1954,14 @@ skip_lockdiff_case() {
 # unavailable — is covered by case_gate_lib_missing_fails_closed below.
 
 case_gate_lib_missing_fails_closed() {
+  # The compiled gate holds its own code: no library beside it can be missing.
+  bash_only_case "$FUNCNAME" || return 0
   prepare_case "gate-lib-missing-fails-closed"
   # `safe` resolving to a copy with no gate library beside it (no gate-lib.sh in its directory, no ../lib/gate-lib.sh) must refuse legibly, never
   # delegate unaudited. A library under the config root of the home (where earlier releases kept it) is NOT looked at: a planted one there is
   # what a project can ship and name, and it must change nothing.
   rm -f "${BIN_DIR}/safe" "${BIN_DIR}/safe-gate-lib.sh"
-  cp "${ROOT_DIR}/bin/safe" "${BIN_DIR}/safe"
-  chmod +x "${BIN_DIR}/safe"
+  harness_program safe "${BIN_DIR}"
   mkdir -p "${HOME_DIR}/.config/safe"
   printf 'safe_gate_main() { printf planted-library-ran >> "%s/planted"; exit 0; }\n' "${CASE_DIR}" > "${HOME_DIR}/.config/safe/gate-lib.sh"
   SAFE_INSTALL_TEST_SCRIPT='npm install -g left-pad' run_zsh
@@ -1945,6 +1980,7 @@ case_wrapper_passthrough_is_cheap() {
   # invocations. Timed without the zsh layer, so it measures the wrapper path
   # itself (wrapper -> bin/safe -> gate-lib -> exec).
   local start end elapsed
+  write_stub_env0 "${HOME_DIR}" "${LOG_FILE}"   # the gate drops its own names from what the real tool gets
   start="$(date +%s%N)"
   (
     cd "${WORK_DIR}" || exit 99
@@ -6743,6 +6779,8 @@ case_scan_scope_reader_failure_keeps_the_total() {
 }
 
 case_scan_verdict_reader_failure_is_not_a_clean_scan() {
+  # The compiled gate reads the result itself: internal/gate's tests give it one that cannot be read.
+  bash_only_case "$FUNCNAME" || return 0
   prepare_case "scan-verdict-reader-failure"
   lane_off
   touch "${WORK_DIR}/package.json"
@@ -7639,6 +7677,9 @@ case_gate_audit_receives_socket_budget() {
   # and the PATH-injected timeout recorder pins the exact leash argv at the
   # REAL call site (a self-reported mirror could lie if the call site
   # regressed to a constant — delta N2).
+  # The compiled gate bounds the auditor itself, with no `timeout` process: the
+  # length of its leash is held by the tests of internal/gate.
+  local leash_argv=1; bash_only || leash_argv=0
   prepare_case "gate-audit-socket-budget"
   lane_off
   write_timeout_recorder "${BIN_DIR}"
@@ -7646,7 +7687,7 @@ case_gate_audit_receives_socket_budget() {
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains $'AUDITENV\tSAFE_AUDIT_SOCKET_TIMEOUT=15' "$FUNCNAME" || return
   assert_log_contains $'AUDITENV\tSAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=90' "$FUNCNAME" || return
-  if ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t730\t' "${LOG_FILE}"; then
+  if (( leash_argv )) && ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t730\t' "${LOG_FILE}"; then
     printf 'no timeout argv with the computed default leash\nlog:\n%s\n' "$(cat "${LOG_FILE}")" >&2
     fail "$FUNCNAME"
     return
@@ -7660,7 +7701,7 @@ case_gate_audit_receives_socket_budget() {
   SAFE_AUDIT_SOCKET_TIMEOUT=25 SAFE_INSTALL_TEST_SCRIPT='npm install left-pad@1.2.3' run_zsh
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains $'AUDITENV\tSAFE_AUDIT_SOCKET_TIMEOUT=25' "$FUNCNAME" || return
-  if ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t750\t' "${LOG_FILE}"; then
+  if (( leash_argv )) && ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t750\t' "${LOG_FILE}"; then
     printf 'no timeout argv with the caller-budget leash\nlog:\n%s\n' "$(cat "${LOG_FILE}")" >&2
     fail "$FUNCNAME"
     return
@@ -7682,12 +7723,13 @@ case_gate_audit_receives_socket_budget() {
   SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=31 SAFE_INSTALL_TEST_SCRIPT='npm install left-pad@1.2.3' run_zsh
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains $'AUDITENV\tSAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=31' "$FUNCNAME" || return
-  if ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t612\t' "${LOG_FILE}"; then
+  if (( leash_argv )) && ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t612\t' "${LOG_FILE}"; then
     printf 'no timeout argv with the caller fresh-score budget\nlog:\n%s\n' "$(cat "${LOG_FILE}")" >&2
     fail "$FUNCNAME"
     return
   fi
 
+  if ! bash_only; then pass "$FUNCNAME"; return; fi
   # The child env and timeout argv must derive from the exact captured reads.
   # This helper emits 31 once then 7: a leash that re-reads the fresh budget
   # would pass 31 to safe-audit but incorrectly calculate from 7.
@@ -7715,7 +7757,7 @@ case_gate_audit_receives_socket_budget() {
     return
   fi
   assert_log_contains $'AUDITENV\tSAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=31' "$FUNCNAME" || return
-  if ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t612\t' "${LOG_FILE}"; then
+  if (( leash_argv )) && ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t612\t' "${LOG_FILE}"; then
     printf 'captured fresh budget did not reach matching timeout argv\nlog:\n%s\n' "$(cat "${LOG_FILE}")" >&2
     fail "$FUNCNAME"
     return
@@ -24184,6 +24226,8 @@ case_project_lane_standing_the_question_gets_the_environment_the_delegate_gets()
 # 21. (review 2, finding 5; the switch is off) The ordinary exec leaves the caller's variables alone: a value the caller exported
 # reaches the delegate as it was.
 case_gate_exec_leaves_the_callers_delegate_variables_alone() {
+  # Names of the Bash gate's own state. The compiled gate keeps none in the environment.
+  bash_only_case "$FUNCNAME" || return 0
   prepare_case "exec-caller-vars"
   local delegates="${CASE_DIR}/delegates" out
   mkdir -p "${delegates}"

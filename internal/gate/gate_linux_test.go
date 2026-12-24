@@ -87,6 +87,10 @@ func (m *machine) file(name, content string) string {
 }
 
 func (m *machine) program(name, content string) string {
+	// A test that forks while the file is open for writing would keep it
+	// busy, and it could not start.
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
 	path := m.file(name, content)
 	if err := os.Chmod(path, 0o755); err != nil {
 		m.Fatal(err)
@@ -356,6 +360,35 @@ func TestATimeoutStandsOnARecentCleanAuditOfTheSameSource(t *testing.T) {
 	}
 }
 
+func TestTheAuditorGetsTheSumOfItsOwnLimits(t *testing.T) {
+	for _, c := range []struct {
+		config         string
+		install, score int
+		packages, want int
+	}{
+		{`{}`, 0, 0, 1, 730},
+		{`{}`, 0, 0, 2, 940},
+		{`{}`, 0, 25, 1, 750},
+		{`{}`, 900, 0, 1, 900},
+		{`{}`, 800, 0, 2, 940},
+		{`{"install":{"socket":{"fresh_scan_budget_seconds":45}}}`, 0, 0, 1, 640},
+		{`{"install":{"socket":{"fresh_scan_budget_seconds":0}}}`, 0, 0, 1, 730},
+	} {
+		m := newMachine(t)
+		m.file("config/run/config.json", c.config)
+		g := newGate(m.root)
+		if c.install > 0 {
+			g.Host.Lengthen("--timeout", "SAFE_INSTALL_TIMEOUT_SECONDS", c.install)
+		}
+		if c.score > 0 {
+			g.Host.Lengthen("--socket-timeout", "SAFE_AUDIT_SOCKET_TIMEOUT", c.score)
+		}
+		if got := g.Leash(c.packages); got != time.Duration(c.want)*time.Second {
+			t.Errorf("%+v: %s", c, got)
+		}
+	}
+}
+
 func TestARefusalNamesTheSettingThatStopsEveryAudit(t *testing.T) {
 	for config, named := range map[string]bool{
 		`{"install":{"cooldown_days":36501}}`:         true,
@@ -451,6 +484,7 @@ func TestTheProjectScanGatesTheEcosystemOfTheTool(t *testing.T) {
 		{"npm", "0", both, 102, "critical findings"},
 		{"cargo", "0", both, 0, ""},
 		{"npm", "0", "", 100, "produced no readable result"},
+		{"npm", "0", both[:60], 100, "produced no readable result"},
 		{"npm", "3", "", 100, "failed with exit 3"},
 	} {
 		m := newMachine(t)
