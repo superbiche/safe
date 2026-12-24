@@ -653,6 +653,14 @@ case_roots_layout_is_identical_in_installer_and_uninstaller() {
   if [[ -n "$a" && "$a" == "$b" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (the roots-layout block differs between install.sh and uninstall.sh)"; fi
 }
 
+case_script_dir_is_identical_in_installer_and_uninstaller() {
+  # One way to find the directory of the script, for a call through a link too (tickets 2940, 2950): one block of text, two copies.
+  local a b
+  a="$(sed -n '/^# BEGIN script-dir/,/^# END script-dir/p' "$ROOT/install.sh")"
+  b="$(sed -n '/^# BEGIN script-dir/,/^# END script-dir/p' "$ROOT/uninstall.sh")"
+  if [[ -n "$a" && "$a" == "$b" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (the script-dir block differs between install.sh and uninstall.sh)"; fi
+}
+
 # The npm option snapshot (the front door's tables) is internally consistent, and the reading built on it
 # behaves as nopt does on the facts the front door exists for. The live oracle (tests/live/npm_option_oracle.sh)
 # compares the snapshot and the reading with the npm the gate delegates to; this is the hermetic half.
@@ -1054,6 +1062,7 @@ case_gpg_primary_parsers_match
 case_environment_entry_is_identical_in_the_three_programs
 case_deadline_floors_equal_the_defaults_the_gate_computes
 case_roots_layout_is_identical_in_installer_and_uninstaller
+case_script_dir_is_identical_in_installer_and_uninstaller
 case_socket_cache_resolver_is_identical_in_safe_and_safe_audit
 case_cooldown_reader_is_identical_in_safe_audit_and_gate_lib
 case_npm_option_snapshot_is_consistent_and_reads_like_nopt

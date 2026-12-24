@@ -9987,6 +9987,12 @@ EOF
     before_npm="$(readlink "${shims}/npm")"
     before_node="$(readlink "${shims}/node")"
     safe_test_installer_copy "${ROOT_DIR}" "${copy}" "${home}" || { fail "${case_name} (${label}): installer copy"; return 1; }
+    if [[ "${expect_kind}" == unread ]]; then
+      # bash's answer to a read that failed (a failure status, no bytes), in place of the builtin for the wrapper reader's call alone: the one that names a
+      # descriptor. No mode does it: a program that can be executed and not read is the real tool for the gate, and for the uninstaller.
+      sed -i 's/^script_dir_into _uninstall_dir$/&\nread() { local a; for a in "$@"; do [[ "$a" != -u ]] || return 1; done; builtin read "$@"; }/' "${copy}/uninstall.sh"
+      [[ "$(grep -c '^read() {' "${copy}/uninstall.sh")" == 1 ]] || { fail "${case_name} (${label}): the failing read was not put in the copy"; return 1; }
+    fi
 
     : > "${ran_log}"
     ( cd -- "${work_cwd}" && env -i HOME="${home}" PATH="${path_val}" ${cenv[@]+"${cenv[@]}"} /usr/bin/bash "${copy}/uninstall.sh" --home-dir "${home}" ) >"${dir}/out-${sub}" 2>"${dir}/err-${sub}" || rc=$?
@@ -10018,6 +10024,18 @@ EOF
         fi
         if ! grep -Fq 'a version manager found through a relative PATH entry (mise)' "${dir}/err-${sub}" \
           || ! grep -Fq "run 'mise reshim' to rebuild them" "${dir}/err-${sub}"; then
+          printf '%s: unexpected stderr: %s\n' "${label}" "$(cat "${dir}/err-${sub}")" >&2
+          fail "${case_name} (${label})"; return 1
+        fi
+        ;;
+      unread)
+        if [[ "${after_npm}" != "${before_npm}" || "${after_node}" != "${before_node}" ]]; then
+          printf '%s: expected shims unchanged [%q], got npm=[%q] node=[%q]\n' "${label}" "${before_npm}" "${after_npm}" "${after_node}" >&2
+          fail "${case_name} (${label})"; return 1
+        fi
+        if ! grep -Fq "${expect_target} could not be read, so safe cannot tell its own wrapper from the real mise: 2 mise shims in ${shims} left as they are" "${dir}/err-${sub}" \
+          || ! grep -Fq "run 'mise reshim' to rebuild them" "${dir}/err-${sub}" \
+          || grep -Fq 're-pointed at' "${dir}/err-${sub}"; then
           printf '%s: unexpected stderr: %s\n' "${label}" "$(cat "${dir}/err-${sub}")" >&2
           fail "${case_name} (${label})"; return 1
         fi
@@ -10059,6 +10077,17 @@ EOF
   run_sub "trailing-nl-with-nl-mise" "${cwd_nl}" "${empty_abs}:"$'\n' relative "" 0 || return
   run_sub "nl-before-real" "${cwd}" "${empty_abs}:"$'\n'":${real}" repoint "${real}/mise" 0 || return
   run_sub "abs-dir-ending-in-nl" "${cwd}" "${abs_nl}" repoint "${abs_nl}/mise" 0 || return
+
+  # 4. Ticket 2950: a mise that could not be read is neither the manager nor skipped for the next one; an execute-only one is the real tool, as for
+  # the gate. An entry that ends in a slash is spelled without a double one.
+  mkdir -p "${dir}/other" "${dir}/xonly"
+  cp "${real}/mise" "${dir}/other/mise"
+  printf '\177ELF\0\0\0\0 execute-only\n' > "${dir}/xonly/mise"
+  chmod 0111 "${dir}/xonly/mise"
+  run_sub "unread" "${cwd}" "${real}:${dir}/other" unread "${real}/mise" 0 || return
+  run_sub "unread-wrapper" "${cwd}" "${wrap}:${real}" unread "${wrap}/mise" 1 || return
+  run_sub "execute-only" "${cwd}" "${dir}/xonly:${real}" repoint "${dir}/xonly/mise" 0 || return
+  run_sub "slash-entry" "${cwd}" "${real}/" repoint "${real}/mise" 0 || return
 
   pass "${case_name}"
 }

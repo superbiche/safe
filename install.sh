@@ -20,7 +20,31 @@ PATH="$SAFE_SYSTEM_PATH"
 export PATH
 safe_caller_path() { printf -v "$1" '%s' "${SAFE_CALLER_PATH-${PATH-}}"; }
 
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# BEGIN script-dir (the same text in install.sh and uninstall.sh; tests/contract/drift.sh holds the two copies identical)
+# The directory of this script, for every form of the call: a path, a bare `bash <script>` with no slash, and a link to the script, resolved with the system's readlink (tickets 2940, 2950).
+# It runs before the start tools are checked, so everything but that readlink is a builtin. The directory goes into the variable named by $1.
+script_dir_into() {
+  local _sd_src="${BASH_SOURCE[0]}" _sd_rest="${SAFE_SYSTEM_PATH}:" _sd_resolved="" _sd_dir=""
+  if [[ -L "$_sd_src" ]]; then
+    while [[ -n "$_sd_rest" ]]; do
+      _sd_dir="${_sd_rest%%:*}"
+      _sd_rest="${_sd_rest#*:}"
+      [[ -n "$_sd_dir" && -x "$_sd_dir/readlink" && ! -d "$_sd_dir/readlink" ]] || continue
+      _sd_resolved="$("$_sd_dir/readlink" -f -- "$_sd_src" 2>/dev/null || true)"
+      break
+    done
+    [[ -z "$_sd_resolved" ]] || _sd_src="$_sd_resolved"
+  fi
+  if [[ "$_sd_src" == */* ]]; then
+    _sd_dir="${_sd_src%/*}"
+    printf -v "$1" '%s' "${_sd_dir:-/}"
+  else
+    printf -v "$1" '%s' .
+  fi
+}
+# END script-dir
+script_dir_into REPO_DIR
+REPO_DIR="$(cd -- "$REPO_DIR" && pwd)"
 # The gate library is laid BESIDE the dispatcher: `safe` finds it from its own resolved location and never in a directory the environment or HOME
 # names (ticket 1682). The copy that earlier releases kept under the config root is removed once the new dispatcher is installed.
 # The agent contract travels with the dispatcher: `safe explain` runs from
@@ -148,7 +172,7 @@ resolve_real_go() {
   done
   for dir in "${dirs[@]}"; do
     [[ -n "$dir" ]] || dir="."
-    candidate="${dir}/go"
+    candidate="${dir%/}/go"
     [[ -f "$candidate" && -x "$candidate" ]] || continue
     if LC_ALL=C sed -n '2p' -- "$candidate" 2>/dev/null \
       | LC_ALL=C grep -qxF -- '# safe-gate-wrapper v1 tool=go'; then
@@ -495,6 +519,25 @@ if (( ! INSTALL_FLAGS_WERE_SUPPLIED )); then
   DO_AUDIT=1
   DO_WRAPPERS=1
 fi
+# The plain tools safe's programs run are looked up only in /usr/bin and /bin (share/tools.list, the one source). One the gate cannot start without (a `start` row) is refused
+# HERE, before anything is installed, naming the tool and the package that provides it (Fedora and Debian); one only a feature needs (a `use` row: podman for the sandbox, gpg
+# for a signed release, systemctl for the timer, ps, ssh ...) is a warning that names the feature, and that feature refuses with the same line when it is used.
+# Builtins only, and before the roots are chosen: the roots' own rules run realpath and dirname (ticket 2950).
+MISSING_FEATURES=""
+check_system_tools() {
+  local list="$REPO_DIR/share/tools.list" missing="" text dir tool class package package_deb when needed_by report
+  local -a dirs=()
+  [[ -f "$list" ]] || die "missing tools list source: $list"
+  IFS=: read -r -a dirs <<<"$SAFE_SYSTEM_PATH"
+  while IFS=$'\t' read -r tool class package package_deb when needed_by report; do
+    [[ "$class" == plain ]] || continue
+    for dir in "${dirs[@]}"; do [[ -x "$dir/$tool" && ! -d "$dir/$tool" ]] && continue 2; done
+    text="$package"; [[ "$package_deb" == "$package" ]] || text="$package (Debian: $package_deb)"
+    if [[ "$when" == start ]]; then missing+=" $tool ($text);"; else MISSING_FEATURES+=" $tool ($text) for ${needed_by};"; fi
+  done < "$list"
+  [[ -z "$missing" ]] || die "missing system tools (safe looks for them only in ${SAFE_SYSTEM_PATH//:/ and }):${missing} install the packages, then rerun; nothing was installed"
+}
+check_system_tools
 roots_define install
 if (( PRINT_RECORD )); then roots_record_text; exit 0; fi
 define_layout
@@ -600,21 +643,8 @@ done
 unset _candidate
 [[ -n "$SAFE_BASH" ]] || die "no bash in /usr/bin or /bin: safe starts its programs under a system bash (install the distribution's bash package); nothing was installed"
 
-# The plain tools safe's programs run are looked up only in /usr/bin and /bin (share/tools.list, the one source). One the gate cannot start without (a `start` row) is refused
-# HERE, before anything is installed, naming the tool and the package that provides it (Fedora and Debian); one only a feature needs (a `use` row: podman for the sandbox, gpg
-# for a signed release, systemctl for the timer, ps, ssh ...) is a warning that names the feature, and that feature refuses with the same line when it is used.
-[[ -f "$REPO_DIR/share/tools.list" ]] || die "missing tools list source: $REPO_DIR/share/tools.list"
-_missing_tools="" _missing_features=""
-while IFS=$'\t' read -r _tool _class _package _package_deb _when _needed_by _report; do
-  [[ "$_class" == plain ]] || continue
-  [[ -x "/usr/bin/$_tool" && ! -d "/usr/bin/$_tool" ]] || [[ -x "/bin/$_tool" && ! -d "/bin/$_tool" ]] || {
-    _pkg_text="$_package"; [[ "$_package_deb" == "$_package" ]] || _pkg_text="$_package (Debian: $_package_deb)"
-    if [[ "$_when" == start ]]; then _missing_tools+=" $_tool ($_pkg_text);"; else _missing_features+=" $_tool ($_pkg_text) for ${_needed_by};"; fi
-  }
-done < "$REPO_DIR/share/tools.list"
-[[ -z "$_missing_tools" ]] || die "missing system tools (safe looks for them only in /usr/bin and /bin):${_missing_tools} install the packages, then rerun; nothing was installed"
-[[ -z "$_missing_features" ]] || warn "missing system tools that a feature needs (safe looks for them only in /usr/bin and /bin):${_missing_features} the feature refuses until the package is installed"
-unset _missing_tools _missing_features _tool _class _package _package_deb _when _needed_by _report _pkg_text
+# One a feature needs and this machine lacks is a warning, said once the install is really going on (check_system_tools, above).
+[[ -z "$MISSING_FEATURES" ]] || warn "missing system tools that a feature needs (safe looks for them only in ${SAFE_SYSTEM_PATH//:/ and }):${MISSING_FEATURES} the feature refuses until the package is installed"
 
 # Install a program of safe's with its first line replaced by the absolute interpreter line (`#!<bash> -p`).
 # stage_program <src> <dst>: the program with the interpreter line the installer chooses, written beside <dst>; commit_staged renames it into place.

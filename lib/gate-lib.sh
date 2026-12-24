@@ -42,6 +42,8 @@ SAFE_GATE_OSV_QUERY_BUDGET=80
 SAFE_GATE_AUDIT_OVERHEAD_SECONDS=120
 # Sourced by the dispatcher, the library finds the entry's accessors (safe_caller_val, safe_start, safe_as_caller, ...) already defined. Sourced by itself (a suite, an oracle) it takes them from the
 # dispatcher's own text beside it, with the process's own environment as the caller's (SAFE_ENTRY=0): nothing of this runs under the dispatcher. Pure builtins (no sed), so sourcing holds when sed is missing (ticket 2940).
+# The block is taken whole or not at all, from the first dispatcher found and never from another one; when that gives nothing, one line says so (ticket 2950): without it the first gate function to
+# need an accessor ends on "command not found", which names neither the library nor the dispatcher.
 if ! declare -F safe_caller_val >/dev/null 2>&1; then
   : "${SAFE_ENTRY:=0}" "${SAFE_GATE_START_ERRFD:=}" "${SAFE_SYSTEM_PATH:=/usr/bin:/bin}"
   declare -p SAFE_CALLER_ENV >/dev/null 2>&1 || declare -A SAFE_CALLER_ENV=()
@@ -53,6 +55,7 @@ if ! declare -F safe_caller_val >/dev/null 2>&1; then
   else
     __safe_lib_dir="."
   fi
+  __safe_lib_found=0
   for __safe_lib_dispatcher in "${__safe_lib_dir%/}/safe" "${__safe_lib_dir%/}/../bin/safe"; do
     [[ -f "$__safe_lib_dispatcher" && -r "$__safe_lib_dispatcher" ]] || continue
     __safe_lib_block="" __safe_lib_in=0 __safe_lib_found=0 __safe_lib_line=""
@@ -74,6 +77,7 @@ if ! declare -F safe_caller_val >/dev/null 2>&1; then
     fi
     break
   done
+  [[ "$__safe_lib_found" == 1 ]] || printf 'safe gate library: sourced without its dispatcher: no whole environment entry in safe beside %s, nor in ../bin/safe; the gate functions cannot start anything\n' "${BASH_SOURCE[0]}" >&2
   unset __safe_lib_dir __safe_lib_dispatcher __safe_lib_block __safe_lib_in __safe_lib_found __safe_lib_line
 fi
 SAFE_GATE_WARNED_MISSING=0
@@ -334,7 +338,7 @@ safe_gate_resolve_real_into() {
   fi
   for _rr_dir in "${_rr_dirs[@]}"; do
     [[ -n "$_rr_dir" ]] || _rr_dir="."
-    _rr_candidate="${_rr_dir}/${_rr_tool}"
+    _rr_candidate="${_rr_dir%/}/${_rr_tool}"   # an entry that ends in a slash names the same file, spelled as safe-run and the uninstaller spell it
     [[ -f "$_rr_candidate" && -x "$_rr_candidate" ]] || continue
     _rr_rc=0 _rr_l1="" _rr_l2=""
     safe_gate_read_wrapper_header "$_rr_candidate" _rr_l1 _rr_l2 || _rr_rc=$?
