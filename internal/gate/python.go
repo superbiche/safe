@@ -635,7 +635,9 @@ func (g *Gate) uvCheck(args []string) int {
 	}
 	switch command {
 	case "sync":
-		there := g.at(uvOption(args, "--directory")).at(uvOption(args, "--project"))
+		directory, _ := optionValue(args, "--directory")
+		project, _ := optionValue(args, "--project")
+		there := g.at(directory).at(project)
 		if there.Exists(uvProject...) {
 			return there.ScanProject()
 		}
@@ -655,20 +657,4 @@ func (g *Gate) uvCheck(args []string) int {
 		return g.pythonGate(uvPipSync, uvPipSync, false, slices.Concat(before, after))
 	}
 	return 0
-}
-
-// uvOption is the value of a global option of uv.
-func uvOption(args []string, option string) string {
-	for i, word := range args {
-		if word == "--" {
-			break
-		}
-		if value, ok := strings.CutPrefix(word, option+"="); ok {
-			return value
-		}
-		if word == option && i+1 < len(args) {
-			return args[i+1]
-		}
-	}
-	return ""
 }
