@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Security: every mise command that installs a tool is gated, not only `install`, `use`, `upgrade` and `exec`. `mise run` and a bare task name, `watch`, `en`, `shell`, `env <tool>`, `install-into`, `test-tool`, `bootstrap`, `deps`, `daemons start`, `tool-stub`, `asdf install` and the shell's hook for a missing command installed what the configuration or the task names without an audit. Where safe cannot list what a command would install (`run --at`, `bootstrap --from`, `test-tool --all`), it refuses and says why. The gate also no longer takes a tool name with a newline in it, or an entry with no requested version, for another one.
+- The report document of the npm project lane says when a named package has no Socket result because your settings leave it out of scope: its `unscored` member names the setting (a release older than the fresh window, `install.socket.mode` set to `never`, or an ecosystem that is not listed). Such a package was recorded as `clear`, like one Socket had looked at.
 
 - `safe install --reuse` copies `vendor/pestphp/pest/.temp` as an empty directory. It left the directory out with the files a test run writes in it, and Pest, which expects it, then passed an empty cache directory to PHPUnit.
 

@@ -19,7 +19,7 @@ func Tool(g *gate.Gate, args []string) int {
 	if out.Gated {
 		// What mise installs, and the command it starts, must not get a
 		// script policy the caller widened.
-		npmgate.DropWideningEnv(g.Host.Caller)
+		npmgate.DropWidening(g.Host.Caller)
 		for name, value := range c.carried {
 			g.Host.Caller.Set(name, value)
 		}
