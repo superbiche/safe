@@ -1009,20 +1009,16 @@ JSON
         fail "ticket 2906: pinned project hand-over (CLAUDECODE=${cc_tag}): rc=${rc1} hits=[$hits] calls=$(jq -sc '.' "$N29_CLOG" 2>/dev/null)"
       fi
 
-      # The compiled gate has no lockfile-only route: with the lane off, these commands take the project scan like any other, and the npm of the caller gets the caller's own options.
-      N29_PORT=0; [[ " ${SAFE_TEST_PORT:-} " != *" safe "* ]] || N29_PORT=1
-      # 21g. Lockfile-only route (lane off, crit -> lock-only route): 0 preload hits in initial scan/private-registry, then refuses 100 (ticket 2881)
+      # 21g. A lockfile-only command with the lane off takes the project scan like any other, and the npm of the caller gets the caller's own options.
       n29_cfg false
       : > "$N29/audit-crit"; n29_reset; rc1=0
       ( cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" ${cc:+CLAUDECODE=1} NODE_OPTIONS="$N29_REQ" "$L29/safe" gate npm install --package-lock-only ) >"$N29/run.out" 2>"$N29/run.err" </dev/null || rc1=$?
       rm -f "$N29/audit-crit"
       hits="$(n29_gate_preload_hits)"
-      if [[ "$rc1" == 100 && -z "$hits" ]] && grep -q 'NODE_OPTIONS has an option that cannot be carried' "$N29/run.err"; then
-        pass "ticket 2906: lockfile-only route (CLAUDECODE=${cc_tag}): 0 preload hits in pre-route scan/private-registry, route still refuses 100"
-      elif (( N29_PORT )) && [[ "$rc1" == 102 && -z "$hits" ]] && [[ "$(tail -n 1 "$N29/run.err")" == "safe: BLOCKED install — safe audit repo-audit found critical findings"* ]]; then
+      if [[ "$rc1" == 102 && -z "$hits" ]] && [[ "$(tail -n 1 "$N29/run.err")" == "safe: BLOCKED install — safe audit repo-audit found critical findings"* ]]; then
         pass "ticket 2906: lockfile-only command (CLAUDECODE=${cc_tag}): 0 preload hits in the scan and the private-registry check, and the critical scan refuses 102"
       else
-        fail "ticket 2906: lockfile-only route (CLAUDECODE=${cc_tag}): rc=${rc1} hits=[$hits] err=$(tail -n 2 "$N29/run.err")"
+        fail "ticket 2906: lockfile-only command (CLAUDECODE=${cc_tag}): rc=${rc1} hits=[$hits] err=$(tail -n 2 "$N29/run.err")"
       fi
 
       # 21h. Polyglot non-npm ecosystems (pip, composer) and pnpm/yarn/bun reaching npm audit inside repo-audit
@@ -1076,12 +1072,9 @@ JSON
     jq -se 'any(.[]; .step == "npm-audit" and .node_options == "--max-old-space-size=512")' "$N29_CLOG" >/dev/null 2>&1 && nl_ok=1
     n29_reset; rc_ef=0
     ( cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" NODE_OPTIONS="--env-file=$N29/proj/.env" "$L29/safe" gate pip install -r requirements.txt ) >"$N29/run.out" 2>"$N29/run.err" </dev/null || rc_ef=$?
-    glob_ok=0
-    if (( N29_PORT )); then [[ "$rc_glob" != 0 ]] || glob_ok=1
-    elif [[ "$rc_glob" == 100 ]] && grep -q 'NODE_OPTIONS has an option that cannot be carried' "$N29/glob.err"; then glob_ok=1; fi
-    if [[ "$glob_ok" == 1 && "$rc_nl" == 0 && -z "$hits_nl" && "$nl_ok" == 1 && "$rc_ef" == 0 ]] \
+    if [[ "$rc_glob" == 0 && "$rc_nl" == 0 && -z "$hits_nl" && "$nl_ok" == 1 && "$rc_ef" == 0 ]] \
       && jq -se 'any(.[]; .step == "npm-audit" and .node_options == null)' "$N29_CLOG" >/dev/null 2>&1; then
-      pass "ticket 2906: adversarial NODE_OPTIONS (glob * with sole --no-warnings file refuses 100 on dedupe; embedded newline keeps admitted token and drops preload; --env-file dropped)"
+      pass "ticket 2906: adversarial NODE_OPTIONS (a glob * is never expanded; embedded newline keeps admitted token and drops preload; --env-file dropped)"
     else
       fail "ticket 2906: adversarial NODE_OPTIONS: rc_glob=${rc_glob} rc_nl=${rc_nl} nl_ok=${nl_ok} hits_nl=[$hits_nl] rc_ef=${rc_ef}"
     fi
