@@ -136,7 +136,7 @@ Socket's simple form before the proxies, the proxies' order. The rest is the
 coordinator's order, from what each slice needs from the ones before it.
 
 **Shipped state at 1.80.0:** only slice 1's npm projection has shipped (the
-project lane, on by default since 1.78.0). Composer is next. The existing Composer audit and dependency reuse do not implement a differential project lane. Steps 2 to 7 describe the roadmap.
+project lane, on by default since 1.78.0). Composer's projection is written in Go and takes effect with the Go gate; projects with a `path`, `vcs` or private repository, or with a plugin outside the closed list, keep today's gate. Steps 2 to 7 describe the roadmap.
 
 ### pnpm acceptance tests for slice 1 (planned)
 

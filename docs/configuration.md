@@ -1616,6 +1616,47 @@ switched off, every other tool) keep their own words and their own ways out; the
 artifact whose lockfile entry its audit does not speak for, which the operator can take for one command at their terminal
 ([install wrappers](install-wrappers.md)).
 
+### The Composer project lane
+
+`composer install`, `update`, `require`, `remove` and `reinstall` in a project go through the project lane, on the same switch as npm's
+(`install.project_lane`). They are judged by what they introduce: `composer update` is not stopped by the critical advisory it repairs, nor by
+one that was there before and stays. The report names both. The baseline, the evidence, the cooldown, the questions at the operator's terminal
+and the standing decision per project (`safe run one-shot-project add`) are the ones described above.
+
+**Plan and installation.** Composer writes the plan in a copy of the project, with `--no-install`, `--no-plugins` and `--no-scripts`. `composer
+install` with a lockfile keeps that lockfile, byte for byte. The judged plan is then installed in a staging directory and the whole `vendor/`
+takes the place of the old one, with `composer.lock` and `composer.json`. PHP and Composer are found once, by absolute path; a Composer that lies
+in the project, or that is not a PHP file, is not followed. The archives go in a cache of safe's own.
+
+Composer 2.9 and later can leave out versions with an advisory, and 2.11 versions of the last days. The lane keeps both on. When Composer makes no
+plan with them, it tries again without, says so, and judges the result.
+
+**What holds `vendor/` to the plan.** A `composer.lock` names a commit, and almost never a digest. So before the tree is published:
+
+- every entry that is not in the baseline is compared with Packagist's own record of that release: address, commit and digest if there is one;
+- `vendor/composer/installed.json` must list exactly the packages of the plan, each with its version, address and commit, and `vendor/` must have
+  no other package;
+- every file of a package must be the one in the archive Composer fetched;
+- the content of an archive is recorded the first time it is installed on this machine (`project-lane/composer-archives` in the data directory). The
+  same version and commit with another content is refused, and the refusal names the record.
+
+Not proved: that the archive the forge served the first time holds that commit, since that rests on TLS and on the forge; and the files Composer
+generates (the autoloader, `vendor/bin`).
+
+**Scripts and plugins.** No script and no plugin runs during the command. The report ends with what to run for them (`composer dump-autoload`,
+`composer run-script post-update-cmd`). A project whose active plugins are all on this list stays on the lane: `pestphp/pest-plugin`,
+`phpstan/extension-installer`, `dealerdirect/phpcodesniffer-composer-installer`, `composer/package-versions-deprecated`, `tbachert/spi`,
+`symfony/runtime`, `ergebnis/composer-normalize`, and `php-http/discovery` when it has nothing to add to the plan. Their sources were read: none
+changes which packages are resolved or where they are installed.
+
+**Not covered.** A project with another active plugin, a repository other than Packagist (`path`, `vcs`, a private one), a development branch, a
+version alias, another `vendor-dir`, or a setting the lane does not know takes today's gate when that shape is committed. When only an uncommitted
+change brings it, the command is refused, and the operator can confirm that one command at their terminal. So can they for an option the lane cannot carry
+(`--prefer-source`, `--repository`). `composer global`, `create-project` and `bump` are not project installs of the lane. Composer 2.2 is the
+oldest release it follows.
+
+**Credentials.** `auth.json` of the project and of the operator, and `COMPOSER_AUTH`, are carried to Composer and never printed.
+
 ### The npm project lane: machine readiness (`safe doctor`)
 
 When `install.project_lane` is on (the default), `safe doctor` runs an offline readiness reading (`safe_gate_lane_readiness` in `lib/gate-lib.sh`, bounded by a 15-second `timeout --kill-after=2s` deadline) against this machine and this session. The directory `safe doctor` is run in only tells the version manager which npm to name; it is never judged as a project, so what the lane refuses about where a project is (inside safe's own roots, holding a destination the environment names, a path with a newline) is not part of the reading, and `safe doctor` gives the same answer from a home directory as from anywhere else:
