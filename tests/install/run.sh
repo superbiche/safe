@@ -12226,7 +12226,12 @@ case_hygiene_guard_catches_leaks_and_resets_directories() {
 
   # 7. A case that passes and leaves its registry, or any other background process: caught, named, stopped.
   _hygiene_dummy_leaks_registry() { cooldown_registry_start "${TEST_ROOT}/hygiene-registry-leaked" "a@1.0.0=10"; reg_pid="${COOLDOWN_REG_PID}"; }
-  _hygiene_dummy_leaks_process() { sleep 300 & reg_pid=$!; }
+  # The child has the name of this suite until it starts sleep.
+  _hygiene_dummy_leaks_process() {
+    local try
+    sleep 300 & reg_pid=$!
+    for ((try = 0; try < 100; try++)); do grep -aq '^sleep' "/proc/${reg_pid}/cmdline" && break; sleep 0.1; done
+  }
   local dummy named
   for dummy in _hygiene_dummy_leaks_registry:fake_registry.py _hygiene_dummy_leaks_process:'sleep 300'; do
     named="${dummy#*:}"; dummy="${dummy%%:*}"
