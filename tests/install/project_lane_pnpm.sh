@@ -19,7 +19,7 @@ safe_test_setup_isolation || exit 1
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PASS=0
 FAIL=0
-LEFT=79
+LEFT=253
 pass() { printf 'ok - %s\n' "${LABEL:-}$1"; PASS=$((PASS + 1)); }
 fail() { printf 'FAIL - %s\n' "${LABEL:-}$1" >&2; FAIL=$((FAIL + 1)); }
 
@@ -89,7 +89,6 @@ safe_gate_npm_like() {
   shift
   local status=0
   safe_exec_delegate "${SAFE_DIR}/safe-pnpm-lane" "$@" || status=$?
-  (( status == 253 )) && status=79
   exit "${status}"
 }
 LANE
@@ -485,7 +484,7 @@ case_shapes() {
 
 private_project() {
   "${LAYOUT}/safe-core" private-trust registry-add --policy "${CONFIG%/*}/private-registries.json" --id acme --ecosystem npm --origin https://npm.acme.test/npm --namespace '@acme/*' >/dev/null || fail "the private registry"
-  packages '{"a":{"1.0.0":{}},"npm/@acme/lib":{"auth":"tok-very-secret","1.0.0":{"manifest":{"name":"@acme/lib"}}},"@acme/lib":{"9.9.9":{}}}'
+  packages '{"a":{"1.0.0":{}},"@acme/lib":{"auth":"tok-very-secret","1.0.0":{}}}'
   manifest '{"name":"app","version":"1.0.0","dependencies":{"a":"1.0.0"}}'
   printf '@acme:registry=https://npm.acme.test/npm/\n' > "${PROJ}/.npmrc"
   printf '//npm.acme.test/npm/:_authToken=${ACME_TOKEN}\n' > "${USER_HOME}/.npmrc"
@@ -510,10 +509,10 @@ case_private() {
   local before; before="$(state)"
   : > "${PROJ}/.npmrc"
   lane install
-  expect "the private name from the public registry is a violation" 104 "@acme/lib"
+  expect "the private name from the public registry is a violation" 104 "@acme" "private_scope"
   printf '@acme:registry=https://registry.npmjs.org/\n' > "${PROJ}/.npmrc"
   lane add a@1.0.0
-  expect "so it is when the project says so itself" 104 "@acme/lib"
+  expect "so it is when the project says so itself" 104 "@acme" "private_scope"
   printf '@acme:registry=https://npm.acme.test/npm/\n' > "${PROJ}/.npmrc"
   same "the project is as it was" "$(state)" "${before}"
   MORE_ENV=(ACME_TOKEN=wrong)
