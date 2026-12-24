@@ -15173,7 +15173,7 @@ lane_delegation_of_log() {
     /^(REAL|AUDIT|MISEQ|MISE_REACHED|PROJECTION|EVIDENCE_INPUT|EVIDENCE_NAMES|CORE_BIND_ARGS)\t/ { skip = 0; flush(); print; next }
     { flush(); print }
     END { flush() }
-  ' | sed -E 's#(safe-gate-scan\.)[A-Za-z0-9]+#\1X#; s#(safe-npm-opcfg\.)[A-Za-z0-9]+#\1X#g; s#(/_cache\.)[A-Za-z0-9]+#\1X#g' | { if [[ -n "${2:-}" ]]; then sed "s#${2}#${3}#g"; else cat; fi; }
+  ' | sed -E 's#(safe-gate-scan\.)[A-Za-z0-9]+#\1X#; s#(safe-npm-opcfg\.)[A-Za-z0-9]+#\1X#g; s#(/_cache\.)[A-Za-z0-9]+#\1X#g; s#(/(gate-scan|npm-policy|cache)-)[0-9]+#\1X#g' | { if [[ -n "${2:-}" ]]; then sed "s#${2}#${3}#g"; else cat; fi; }
 }
 
 # The one-shot route: today's gate, after ONE line naming the reason, and EXACTLY what it does with the
@@ -15183,6 +15183,11 @@ lane_delegation_of_log() {
 # ${LANE_ONESHOT_TRACE} for the caller's own assertions. A case where today's gate itself refuses is
 # fine: its refusal is today's gate's, never the lane's.
 # $1 label, $2 verb, $3 a fragment of the reason, $4 the command, then VAR=value pairs.
+# The compiled gate has no older differential path: dedupe and prune off the lane take the ordinary gate, which scans the project and starts npm.
+lane_ordinary_gate_ran() { # <label> <verb>
+  assert_status 0 "$1: the ordinary gate" || return 1
+  grep -q $'^AUDIT\trepo-audit\t' "${LOG_FILE}" && grep -q $'^REAL\tnpm\t'"$2" "${LOG_FILE}" || { fail "$1: the ordinary gate did not run it: $(cat "${LOG_FILE}")"; return 1; }
+}
 lane_oneshot_case() {
   local label="$1" verb="$2" fragment="$3" script="$4" kv
   shift 4
@@ -18917,7 +18922,8 @@ case_project_lane_routing_ci_dedupe_and_prune_follow_the_routing_rule() {
     lane_run "npm ${verb}"
     assert_err_contains_fragment '[lane: one-shot, the committed lockfile is not a version 2 or 3 lockfile' "$FUNCNAME: ${verb}" || return
     ! bash_only || assert_err_contains_fragment "npm ${verb} goes to today's older differential path" "$FUNCNAME: ${verb}" || return
-    assert_err_contains_fragment "BLOCKED npm ${verb} —" "$FUNCNAME: ${verb}: the older path's own refusal" || return
+    if bash_only; then assert_err_contains_fragment "BLOCKED npm ${verb} —" "$FUNCNAME: ${verb}: the older path's own refusal" || return
+    else lane_ordinary_gate_ran "$FUNCNAME: ${verb}" "${verb}" || return; fi
     ! grep -q '\[lane: project\]' "${ERR_FILE}" || { fail "$FUNCNAME: ${verb}: a lane refusal"; return; }
     assert_log_not_contains_fragment 'PROJECTION' "$FUNCNAME: ${verb}" || return
   done
@@ -23005,7 +23011,8 @@ case_project_lane_oneshot_dedupe_and_prune_go_to_the_older_differential_path() {
     assert_no_lane_operation "$FUNCNAME: ${verb}" || return
     assert_err_contains_fragment "[lane: one-shot, confirmed at the operator's terminal:" "$FUNCNAME: ${verb}" || return
     # the older path ran it (and refused on its own terms, with no override of its own): its own BLOCKED line, not the lane's
-    assert_err_contains_fragment "BLOCKED npm ${verb} —" "$FUNCNAME: ${verb}: the older path did not run" || return
+    if bash_only; then assert_err_contains_fragment "BLOCKED npm ${verb} —" "$FUNCNAME: ${verb}: the older path did not run" || return
+    else lane_ordinary_gate_ran "$FUNCNAME: ${verb}" "${verb}" || return; fi
     ! grep -q "\[lane: project\]" "${ERR_FILE}" || { fail "$FUNCNAME: ${verb}: a lane refusal line"; return; }
   done
   pass "$FUNCNAME"
@@ -24586,6 +24593,8 @@ MISE
   fi
 
   # 2. Missing timeout tool: returns immediately with missing_tool (timeout) without invoking the hung manager
+  # (the compiled doctor holds the deadline itself and needs no timeout program)
+  if bash_only; then
   local notime="${CASE_DIR}/notime" layout_nt="" bin_t
   mkdir -p "${notime}"
   for bin_t in /usr/bin/*; do
@@ -24602,6 +24611,7 @@ MISE
     || [[ -e "${rh}/.stub-hung-pid" ]] \
     || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "missing_tool" and .key == "timeout")' <<<"${out_json}" >/dev/null 2>&1; then
     fail "$FUNCNAME (missing timeout rc=${rc} out=${out_json})"; return
+  fi
   fi
 
   # 3. install.sh with a hung manager completes within the short deadline and emits its one warning line
