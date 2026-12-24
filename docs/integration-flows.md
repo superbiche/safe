@@ -132,8 +132,8 @@ changes the command's status.
 Each lane command that reaches its decision also leaves one report document in safe's data directory, written once at
 the end by `safe-core project-report` and never read by the gate (see [configuration](configuration.md)).
 
-The same lane exists for pnpm 11 and 12 (`internal/lane/pnpm`) and is not in front of an installed command yet: `safe gate pnpm` keeps the
-gate above. What it judges, and what it leaves to that gate, is in
+The same lane exists for pnpm 11 and 12 (`internal/lane/pnpm`), in front of the compiled pnpm gate. No installed command reaches it yet:
+`safe gate pnpm` keeps the gate above until a release installs the compiled one. What it judges, and what it leaves to that gate, is in
 [configuration](configuration.md#the-pnpm-project-lane).
 
 ## Release Binaries

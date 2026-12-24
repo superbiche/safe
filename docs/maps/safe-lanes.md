@@ -149,8 +149,8 @@ The npm configuration work does not change pnpm routing.
 
 The pnpm lane (`internal/lane/pnpm`) passes them in
 `tests/install/project_lane_pnpm.sh` (cases `repair`, `frozen`, `introduced`,
-`malware`, `gaps` and `private`). It serves no installed command until the
-compiled pnpm gate starts it.
+`malware`, `gaps` and `private`). It is in front of the compiled pnpm gate,
+which no release installs yet.
 
 Use a synthetic registry fixture with complete evidence and no prior grants.
 Exercise the real wrapper without an operator terminal.

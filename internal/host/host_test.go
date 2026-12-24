@@ -206,3 +206,24 @@ func TestAGivenScratchReplacesTheOwnOne(t *testing.T) {
 		t.Error("a missing directory of the caller was accepted")
 	}
 }
+
+func TestNothingIsFoundWithoutAPath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("npm", []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		environ []string
+		found   string
+	}{
+		{nil, ""},
+		{[]string{"PATH="}, "./npm"},
+		{[]string{"PATH=/nowhere:"}, "./npm"},
+		{[]string{"PATH=/nowhere"}, ""},
+	} {
+		h, _ := newHost(t, c.environ...)
+		if got := h.CallerTool("npm"); got != c.found {
+			t.Errorf("%q: %q", c.environ, got)
+		}
+	}
+}

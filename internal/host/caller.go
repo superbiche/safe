@@ -12,7 +12,8 @@ import (
 
 // CallerTool finds a program the way the caller's shell does: the first
 // executable of that name on the caller's PATH, where an empty entry is the
-// current directory. A name with a slash is a path. Empty when there is none.
+// current directory. Without a PATH nothing is found. A name with a slash is a
+// path. Empty when there is none.
 func (h *Host) CallerTool(name string) string {
 	if strings.Contains(name, "/") {
 		if Executable(name) {
@@ -20,7 +21,11 @@ func (h *Host) CallerTool(name string) string {
 		}
 		return ""
 	}
-	for dir := range strings.SplitSeq(h.Caller.Get("PATH"), ":") {
+	list, set := h.Caller.Lookup("PATH")
+	if !set {
+		return ""
+	}
+	for dir := range strings.SplitSeq(list, ":") {
 		if dir == "" {
 			dir = "."
 		}

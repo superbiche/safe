@@ -336,6 +336,24 @@ case_words() {
   expect "run is not the lane's" "${LEFT}"
   lane add -g right
   expect "a global command is not the lane's" "${LEFT}"
+  lane install-test
+  expect "install-test leaves the lane, and says so" "${LEFT}" "its test phase runs project code"
+  jq '.install.project_lane = false' "${CONFIG}" > "${CONFIG}.new" && mv "${CONFIG}.new" "${CONFIG}"
+  lane install
+  expect "the operator's switch turns the lane off, and the command says so" "${LEFT}" "install.project_lane is false"
+}
+
+# The compiled safe, as a release will have it: the gate of pnpm has the lane in front of it.
+case_compiled() {
+  SAFE_TEST_PORT="safe" setup compiled && repair_project
+  lane install --frozen-lockfile
+  expect "safe gate pnpm goes through the lane" 0 "project lane: pnpm install" "2 already present (highest: critical)"
+  same "the tree is installed" "$(version_of node_modules/stays)" 2.0.0
+  audit '.advisories["right@3.0.0"] = '"${HIGH}"
+  lane add right@3.0.0
+  expect "and refuses there" 100 "[lane: project]" "right"
+  lane --version
+  expect "a command that installs nothing is pnpm's" 0 "${VERSION}"
 }
 
 case_patch() {

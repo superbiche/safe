@@ -1619,13 +1619,14 @@ artifact whose lockfile entry its audit does not speak for, which the operator c
 ### The pnpm project lane
 
 `internal/lane/pnpm` is the project lane for pnpm 11 and 12, on the same engine and the same rules as npm's: a command is judged on what it
-introduces, an advisory already there is reported, malice gates wherever it is. **No installed command reaches it yet**: `safe gate pnpm` keeps
-today's gate until the compiled pnpm gate puts the lane in front of it, under the same `install.project_lane` switch. The suite is
+introduces, an advisory already there is reported, malice gates wherever it is. **No installed command reaches it yet**: the lane is in front of
+the compiled pnpm gate, under the same `install.project_lane` switch, and `safe gate pnpm` keeps today's gate until a release installs that one. The suite is
 `tests/install/project_lane_pnpm.sh`, which runs the real pnpm 11 and 12 of the machine.
 
 **What it judges.** `install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci`, with their aliases, in a project or a workspace, with
 `--filter`, `-r`, `-w` and `-C`. An `install` or `ci` of a selection installs the whole workspace and says so. A range or a tag is accepted: the
-version it resolves to is judged, and that one is installed. `pnpm import` and a global command are not the lane's.
+version it resolves to is judged, and that one is installed. `pnpm import` and a global command are not the lane's,
+and `pnpm install-test` takes the one-shot route.
 
 **How.** pnpm resolves in a copy of the manifests with `--lockfile-only`, with scripts and hooks off and an environment built from nothing.
 The judged lockfile is then installed with `--frozen-lockfile` in a staging directory. A lockfile that fits the manifests keeps its bytes.
