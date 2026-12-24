@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Security: a package audit sees the registry that `CARGO_REGISTRY_DEFAULT` and `CARGO_REGISTRIES_<NAME>_INDEX` choose. The installed audit dropped both variables with the rest of the environment, so a crate that Cargo takes from another registry was judged by the crate of the same name on crates.io.
+
 - `safe audit approvals` lists the installs you accepted on this machine, and `safe audit approvals remove <ecosystem>:<package>@<version>` takes one back at your terminal. The next install of that artifact is judged and asked again, and the next signed export no longer states it. Before, the only way was to edit the install store by hand.
 
 - An install you confirmed at the terminal stays confirmed for the machines that follow this one. The confirmation shared one slot per package with the result of the last check, so a check of another version, or a block that was lifted later, removed it from the signed export without a word while this machine kept installing. The two are now separate records, and a clean check of a confirmed package counts again for the offline fallback.
