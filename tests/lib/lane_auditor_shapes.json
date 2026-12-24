@@ -1039,6 +1039,22 @@
       ".ecosystem_audits[].unknown": [
         "number"
       ],
+      ".lockfiles": [
+        "array"
+      ],
+      ".lockfiles[]": [
+        "object"
+      ],
+      ".lockfiles[].osv_scanner": [
+        "null",
+        "number"
+      ],
+      ".lockfiles[].path": [
+        "string"
+      ],
+      ".lockfiles[].syft": [
+        "null"
+      ],
       ".machine": [
         "string"
       ],
@@ -1374,6 +1390,11 @@
         "status",
         "total",
         "unknown"
+      ],
+      ".lockfiles[]": [
+        "osv_scanner",
+        "path",
+        "syft"
       ]
     },
     "values": {
