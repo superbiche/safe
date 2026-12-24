@@ -94,7 +94,7 @@ func advisoryLine(a projectlane.AdvisoryReport) string {
 
 // npm reports whether the command is npm's, whose text scripts already read:
 // what the lane says better for the others leaves npm's as it was.
-func (r *Run) npm() bool { return r.Manager.Ecosystem() == "npm" }
+func (r *Run) npm() bool { return r.Manager.Tool() == "npm" }
 
 // advisoryNames names the fixed advisories, and those that stay, that are high
 // or worse: they are why an operator runs an update.

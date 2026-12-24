@@ -1118,7 +1118,7 @@ func judgePrivateOrigins(target Graph, confirmations Confirmations) (
 		switch occ.PrivateLane {
 		case PrivateLaneTrusted:
 			if occ.Kind == KindRegistry && eco.underOrigin(occ.descriptor, occ.PrivateOrigin) {
-				if !occ.Shrinkwrap && eco.hash(occ.Integrity) && eco.ValidName(occ.Name) && eco.ValidVersion(occ.Version) {
+				if !occ.Shrinkwrap && target.validHash(occ.Integrity) && eco.ValidName(occ.Name) && eco.ValidVersion(occ.Version) {
 					k := artifactKey{name, occ.Version, occ.PrivateOrigin}
 					if _, exists := seenArtifacts[k]; !exists {
 						seenArtifacts[k] = PrivateArtifact{

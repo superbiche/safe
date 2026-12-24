@@ -1,15 +1,14 @@
 package main
 
 import (
-	"fmt"
+	"errors"
 	"io"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
-	"github.com/superbiche/safe/internal/auditmachine"
 	"github.com/superbiche/safe/internal/scanreport"
+	"github.com/superbiche/safe/internal/treescan"
 )
 
 func auditHistory(args []string, out io.Writer) int {
@@ -30,16 +29,7 @@ func auditHistory(args []string, out io.Writer) int {
 		if !filepath.IsAbs(args[2]) || args[3] == "" {
 			return 2
 		}
-		config, version := args[2], args[3]
-		machines, _ := auditmachine.Load(filepath.Join(config, "machines.json"))
-		n, local, ssh := machines.Counts()
-		cache, _ := auditmachine.ReadCache(filepath.Join(config, "tools.json"))
-		names := strings.Join(cache.Names(), ", ")
-		if names == "" {
-			names = "none detected"
-		}
-		text = fmt.Sprintf("safe audit %s\nconfig: %s\ndata:   %s\n\nmachines:       %d (%d local, %d ssh)\nscanners:       %s\nlast scan:      %s\n",
-			version, config, data, n, local, ssh, names, scanreport.LastScan(filepath.Join(data, "results")))
+		text = treescan.StatusText(args[2], data, args[3])
 	case "diff":
 		if args[2] == "" || strings.ContainsAny(args[2], "\r\n") {
 			return 2
@@ -52,10 +42,17 @@ func auditHistory(args []string, out io.Writer) int {
 			}
 			cutoff = &epoch
 		}
-		var rc int
-		text, rc = historyDiff(data, args[2], cutoff)
-		if rc != 0 {
-			return rc
+		// Only an explicit "empty" on a successful read requests a first scan.
+		// Neither a silent core nor an exit status alone can trigger one.
+		var err error
+		text, err = scanreport.Compare(data, args[2], cutoff)
+		switch {
+		case errors.Is(err, scanreport.ErrNoScan):
+			text = "empty"
+		case errors.Is(err, scanreport.ErrNoPrevious):
+			text = "no-previous"
+		case err != nil:
+			return 3
 		}
 	default:
 		return 2
@@ -64,45 +61,4 @@ func auditHistory(args []string, out io.Writer) int {
 		return 3
 	}
 	return 0
-}
-
-// Only an explicit "empty" on a successful read requests a first scan.
-// Neither a silent core nor an exit status alone can trigger one.
-func historyDiff(data, machine string, cutoff *int64) (string, int) {
-	dir := filepath.Join(data, "sbom", machine)
-	latest, previous, err := scanreport.Pair(dir, cutoff)
-	if err != nil {
-		return "", 3
-	}
-	if latest == "" {
-		return "empty", 0
-	}
-	if previous == "" {
-		return "no-previous", 0
-	}
-	info, err := os.Lstat(previous)
-	if err != nil || !info.Mode().IsRegular() {
-		return "", 3
-	}
-	old, now := scanreport.Snapshot{Path: previous}, scanreport.Snapshot{Path: latest}
-	for _, s := range []*scanreport.Snapshot{&old, &now} {
-		s.SBOM, err = readReportFile(s.Path)
-		if err != nil {
-			return "", 3
-		}
-		stamp := strings.TrimSuffix(filepath.Base(s.Path), scanreport.SBOMSuffix)
-		s.Report, err = readReportFile(filepath.Join(data, "results", machine, stamp+scanreport.ReportSuffix))
-		if err != nil && !os.IsNotExist(err) {
-			return "", 3
-		}
-	}
-	log, err := readReportFile(filepath.Join(data, "host-allow-log.jsonl"))
-	if err != nil {
-		log = nil // The supplemental log is optional.
-	}
-	text, err := scanreport.Diff(machine, old, now, log, info.ModTime().Unix())
-	if err != nil {
-		return "", 3
-	}
-	return text, 0
 }

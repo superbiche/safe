@@ -122,7 +122,7 @@ func checkBindable(graph Graph, registryHosts []string, overriddenPrivate, confi
 		default:
 			// Everything else, a bundled entry that names a location of its own
 			// included, is bound on its own evidence.
-			result = bindReasons(eco, occurrence, expected, overriddenPrivate, confirmedConflict)
+			result = bindReasons(eco, graph.validHash, occurrence, expected, overriddenPrivate, confirmedConflict)
 			for _, why := range occurrence.refused {
 				if !slices.Contains(result, why) {
 					result = append(result, why)
@@ -158,7 +158,7 @@ func indexByPath(graph Graph) map[string]int {
 // bindReasons is EVERY reason an occurrence cannot be bound, in a stable order: what makes one
 // unsafe to read (an identity that cannot stand in a URL, a link that leaves the project) is
 // never hidden by a reason that only makes it unsupported.
-func bindReasons(eco Ecosystem, occurrence Occurrence, expected map[string]struct{}, overriddenPrivate, confirmedConflict map[Identity]bool) []string {
+func bindReasons(eco Ecosystem, validHash func(string) bool, occurrence Occurrence, expected map[string]struct{}, overriddenPrivate, confirmedConflict map[Identity]bool) []string {
 	var out []string
 	switch occurrence.Kind {
 	case KindLink, KindLocal:
@@ -182,7 +182,7 @@ func bindReasons(eco Ecosystem, occurrence Occurrence, expected map[string]struc
 	}
 	if occurrence.Integrity == "" {
 		out = append(out, ReasonIntegrityMissing)
-	} else if !eco.hash(occurrence.Integrity) {
+	} else if !validHash(occurrence.Integrity) {
 		out = append(out, ReasonIntegrityMalformed)
 	}
 	if occurrence.descriptor == "" {
