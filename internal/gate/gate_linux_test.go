@@ -34,6 +34,10 @@ func TestMain(m *testing.M) {
 		}
 		g := newGate(root, kept...)
 		g.Host.Stdin, g.Host.Stdout, g.Host.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if os.Args[1] == "scan" {
+			g.Tool = os.Args[2]
+			os.Exit(g.ScanProject())
+		}
 		os.Exit(g.CheckMany(os.Args[1], os.Args[2:]...))
 	}
 	os.Exit(m.Run())
@@ -586,5 +590,89 @@ func TestAPrivateProjectIsAskedAboutOnlyWithAPrivateRegistry(t *testing.T) {
 	}
 	if !strings.HasSuffix(strings.SplitN(m.read("calls"), "\n", 2)[0], "private-npm-project --gate install --tool pnpm --class install --project-dir . -- install") {
 		t.Error(m.read("calls"))
+	}
+}
+
+func TestTheOperatorDecidesOnAProjectScan(t *testing.T) {
+	const critical = `{"audit_totals":{"critical":1},"tool_status":{},"ecosystem_audits":{}}`
+	for _, c := range []struct {
+		name, status, document, typed string
+		code                          int
+		said                          string
+	}{
+		{"critical findings, accepted", "0", critical, "y\n", 0, "proceed despite the critical findings"},
+		{"critical findings, declined", "0", critical, "\n", 100, "you declined to proceed"},
+		{"critical findings, no answer", "0", critical, "\x04", 102, "could not confirm the operator's answer"},
+		{"a scan that failed", "3", "", "", 0, "the project was NOT audit-gated"},
+		{"a scan without a result", "0", "", "", 0, "the project was NOT audit-gated"},
+	} {
+		m := newMachine(t)
+		if c.document != "" {
+			m.file("document", c.document)
+		}
+		code, screen := m.answer(c.status, c.typed, "scan", "npm")
+		if code != c.code || !strings.Contains(screen, c.said) {
+			t.Errorf("%s: %d\n%s", c.name, code, screen)
+		}
+		if c.typed == "" && strings.Contains(screen, "[y/N]") {
+			t.Errorf("%s: a question with nothing to decide\n%s", c.name, screen)
+		}
+	}
+}
+
+// Only one exact version of a class the auditor named can be typed: anything
+// else leaves nothing to accept.
+func TestABlockWithoutOneExactVersionIsNotOverridden(t *testing.T) {
+	for name, document := range map[string]string{
+		"no document":        "",
+		"cut short":          `{"package":"x","resolved_vers`,
+		"two versions":       `{"package":"x","resolved_versions":["1.0.0","1.0.1"],"block":{"class":"advisory"}}`,
+		"no version":         `{"package":"x","resolved_versions":[],"block":{"class":"advisory"}}`,
+		"an unnamed class":   `{"package":"x","resolved_versions":["1.0.0"],"block":{}}`,
+		"a class of its own": `{"package":"x","resolved_versions":["1.0.0"],"block":{"class":"unresolved"}}`,
+	} {
+		m := newMachine(t)
+		if document != "" {
+			m.file("document", document)
+		}
+		code, screen := m.answer("20", "x@1.0.0\n", "npm", "x@1.0.0")
+		if code != 104 || strings.Contains(screen, "anything else cancels") || m.decisions() != "REFUSED_BLOCK" {
+			t.Errorf("%s: %d %q\n%s", name, code, m.decisions(), screen)
+		}
+	}
+}
+
+func TestAProgramWithoutDescriptorsPassesNothing(t *testing.T) {
+	m := newMachine(t)
+	m.file("status", "10\n")
+	exe, _ := os.Executable()
+	for limit := 3; limit <= 16; limit++ {
+		os.Remove(m.root + "/turn")
+		cmd := exec.Command("/bin/sh", "-c", `ulimit -n "$1" && exec "$2" npm x@1.0.0`, "sh", strconv.Itoa(limit), exe)
+		cmd.Env = []string{childVariable + "=" + m.root}
+		cmd.Run()
+		if cmd.ProcessState.ExitCode() == 0 {
+			t.Errorf("with %d descriptors a finding passes", limit)
+		}
+	}
+}
+
+// What the operator accepted is installed. A grant that was not recorded is
+// said, and no other program is asked to record it.
+func TestAGrantThatFailsIsSaid(t *testing.T) {
+	m := newMachine(t)
+	m.program("elsewhere/safe-run", "#!/bin/sh\necho \"$*\" >>\""+m.root+"/planted\"\n")
+	t.Setenv("PATH", m.root+"/elsewhere:/usr/bin:/bin")
+	code, screen := m.answer("10", "a\n", "npm", "x@1.0.0")
+	if code != 0 || !strings.Contains(screen, "not recorded") || m.read("planted") != "" {
+		t.Errorf("without a runner: %d %q\n%s", code, m.read("planted"), screen)
+	}
+	m.program("bin/safe-run", "#!/bin/sh\nexit 1\n")
+	if code, screen = m.answer("10", "a\n", "npm", "x@1.0.0"); code != 0 || !strings.Contains(screen, "not recorded") {
+		t.Errorf("a runner that refuses: %d\n%s", code, screen)
+	}
+	left, _ := filepath.Glob(m.root + "/cache/*/*")
+	if len(left) > 0 {
+		t.Errorf("left behind: %q", left)
 	}
 }

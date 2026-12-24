@@ -60,16 +60,14 @@ func exists(p string) bool { _, err := os.Lstat(p); return err == nil }
 // checkout reports whether dir is a directory of a development checkout of
 // safe (its bin/), rather than an installation.
 func checkout(dir string) bool {
-	return exists(filepath.Join(dir, "..", "cmd", "safe-core", "main.go")) || exists(filepath.Join(dir, "..", "lib", "gate-lib.sh"))
+	return exists(filepath.Join(dir, "..", "cmd", "safe-core", "main.go"))
 }
 
 // Load reads the record beside dir (the directory a program is in).
 func Load(dir string) (Roots, error) {
 	file := filepath.Join(dir, "safe-roots")
 	layout := "installed"
-	if exists(filepath.Join(dir, "safe-gate-lib.sh")) {
-		layout = "installed"
-	} else if checkout(dir) {
+	if checkout(dir) {
 		layout = "dev"
 	}
 	if !exists(file) {

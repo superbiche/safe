@@ -7,7 +7,7 @@
 # "Project lane: the entries of the auditor it calls"), the REAL entry of this tree runs in an isolated home with stubs only BELOW it (a `curl`
 # for OSV, the Socket mock, stub scanners), on fixtures that FILL every array, and:
 #
-#   - its answer goes to the gate's REAL consumer (the function of lib/gate-lib.sh, the command of the core) and the case asserts an outcome that
+#   - its answer goes to the lane's REAL consumer (one step of the compiled lane, tests/lib/lane-calls.sh, or the command of the core) and the case asserts an outcome that
 #     depends on the answer's CONTENT (the decision's exit for a blocked fixture and for a clean one, an acceptance that clears a finding that
 #     stands without it, the gate's own line);
 #   - the shape of the real answers (every member path and its type) is computed when the suite runs and held, byte for byte, to
@@ -19,13 +19,13 @@
 #
 # Entries (the gate's call, the consumer):
 #   scanner-batch --evidence                          safe-core project-decide --evidence
-#   package-audit --evidence-only (cache, no roots)   safe_gate_project_lane_socket_cache_doc
-#   package-audit --evidence-only (named roots)       safe_gate_project_lane_socket_roots_doc
-#   lane-acceptances                                  safe_gate_project_lane_judge (and safe-core project-decide --acceptances)
-#   lane-revoke                                       safe_gate_project_lane_revoke
-#   package-audit <spec> --gate install --op install  safe_gate_project_lane_audit_roots (the receipt it leaves: safe_gate_project_lane_receipt)
+#   package-audit --evidence-only (cache, no roots)   the lane's `socket_cache_doc`
+#   package-audit --evidence-only (named roots)       the lane's `socket_roots_doc`
+#   lane-acceptances                                  the lane's `judge` (and safe-core project-decide --acceptances)
+#   lane-revoke                                       the lane's `revoke`
+#   package-audit <spec> --gate install --op install  the lane's `audit_roots` (the receipt it leaves: the lane's `receipt`)
 #   package-audit <spec> --ecosystem npm --json       safe-run host-allow review and the Go reader for add --accept-block
-#   repo-audit . --deps-only --result-out             safe_gate_project_lane_scan_report (safe-core project-scan-summary)
+#   repo-audit . --deps-only --result-out             the lane's `scan_report` (safe-core project-scan-summary)
 #   record-installed, safe-run host-allow add         operator terminal only: refuse in an agent session, called as the gate calls them
 
 set -euo pipefail
@@ -148,44 +148,19 @@ lane_env() {
 }
 # shellcheck source=tests/lib/lane-calls.sh
 . "$ROOT/tests/lib/lane-calls.sh"
-compiled=0; ! lane_compiled || compiled=1
-# The compiled lane runs one exchange with the auditor at a time (tests/lib/lane-calls.sh), with the case's stores in its record. The auditor it starts is the one the call names, the front,
-# which takes the case's names from the environment.
-if (( compiled )); then
-  lane_call_layout "$TEST_ROOT/lane-call" || exit 1
-  LANE_CALL="$TEST_ROOT/lane-call"
-  printf 'env_passthrough=all\ndeadline_floor=1\nsystem_path=%s:%s:/usr/bin:/bin\n' "$OSVBIN" "$SOCKET_MOCKBIN" > "$LANE_CALL/safe-test-seams"
-fi
+# The lane runs one exchange with the auditor at a time, with the case's stores in its record. The auditor it starts is the one the call names, the front, which takes the case's names from
+# the environment.
+lane_call_layout "$TEST_ROOT/lane-call" || exit 1
+LANE_CALL="$TEST_ROOT/lane-call"
+printf 'env_passthrough=all\ndeadline_floor=1\nsystem_path=%s:%s:/usr/bin:/bin\n' "$OSVBIN" "$SOCKET_MOCKBIN" > "$LANE_CALL/safe-test-seams"
 lane_call() { # <name> <args...>
   safe_test_write_roots "$LANE_CALL" "$CASE_HOME" "home=$CASE_HOME" "config=${CASE_RUN_CONFIG%/run}" "data=$CASE_DATA" "cache=$CASE/cache" || return 97
   local -a with=(env "PATH=${LANE_CALL_PATH:-$OSVBIN:$SOCKET_MOCKBIN:/usr/bin:/bin}")
-  [[ -z "${GATE_FN_AGENT:-}" ]] || with+=(CLAUDECODE=1)
+  [[ -z "${LANE_AGENT:-}" ]] || with+=(CLAUDECODE=1)   # an agent session: a recognized marker and no terminal
   lane_env "${with[@]}" "$LANE_CALL/safe-lane-call" "$@"
 }
-# a function of the gate library, run in a subshell that sourced it, in the case's environment (extra variables in front of the call reach it)
-gate_fn() { # <function> <args...>
-  local fn="$1"; shift
-  if (( compiled )); then
-    case "$fn" in
-      safe_gate_warn_grant_host_allow) lane_call host_allow "$SAFE_AUDIT" grant "${1%@*}" "${1##*@}" ;;
-      safe_gate_block_record_override) lane_call host_allow "$SAFE_AUDIT" block "${1%@*}" "${1##*@}" ;;
-      *) lane_call "${fn#safe_gate_project_lane_}" "$@" ;;
-    esac
-    return
-  fi
-  ( # the case's names first, the library after them: the roots it takes are the ones the front binds the real audit to
-    export HOME="$CASE_HOME" PATH="$OSVBIN:$SOCKET_MOCKBIN:/usr/bin:/bin" SOCKET_MOCKBIN="$SOCKET_MOCKBIN" OSV_DB="$OSV_DB" \
-      SAFE_AUDIT_CONFIG_DIR="$CASE_AUDIT_CONFIG" SAFE_AUDIT_DATA_DIR="$CASE_DATA/audit" SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" SAFE_RUN_TRUST_OVERRIDE=1 \
-      SAFE_AUDIT_SOCKET_CACHE_DIR="$CASE_CACHE" MOCK_SOCKET_LOG="$CASE_LOG" MOCK_SOCKET_MODE="${MOCK_SOCKET_MODE:-clean}" SAFE_AUDIT_SOCKET_TIMEOUT=5 TMPDIR="$CASE_TMP" SAFE_DIR="$LAYOUT"
-    . "$ROOT/tests/lib/gate-lib-under-test.sh"
-    unset SOCKET_SECURITY_API_TOKEN CLAUDECODE CODEX_THREAD_ID CODEX_CI OPENCODE
-    # an agent session (a recognized marker and no terminal), when the case asks for one
-    [[ -z "${GATE_FN_AGENT:-}" ]] || export CLAUDECODE=1
-    # the variables the lane binds for the functions it calls (they read them as the lane's own locals)
-    # (GATE_FN_NO_LANE_VARS=1: a function that takes everything it needs as arguments is run with none of them in the caller's scope)
-    [[ -n "${GATE_FN_NO_LANE_VARS:-}" ]] || { safe_core="$SAFE_TEST_CORE"; lane_audit="$SAFE_AUDIT"; scratch="$CASE_SCRATCH"; }
-    "$fn" "$@" )
-}
+# the gate's own request for a standing grant (grant) or an override of a block (block) of one version
+lane_host_allow() { lane_call host_allow "$SAFE_AUDIT" "$1" "${2%@*}" "${2##*@}"; } # <grant|block> <name@version>
 
 # a real answer kept for the shape: $1 entry, $2 variant, $3 file
 collect() { mkdir -p "$REAL_DIR/$1"; cp -- "$3" "$REAL_DIR/$1/$2.json"; }
@@ -296,20 +271,20 @@ socket_variant() { # <label> <want outcome> <mode> <config json> [VAR=val ...]
   printf '{"roots":[{"name":"other","version":"2.0.0"}],"cached":[{"name":"fixture","version":"1.0.0"},{"name":"other","version":"9.9.9"}]}' > "$CASE/request.json"
   printf '[]\n' > "$CASE/untied.json"; : > "$CASE/progress"
   ( for kv in "$@"; do export "$kv"; done
-    MOCK_SOCKET_MODE="$mode" gate_fn safe_gate_project_lane_socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/request.json" "$CASE/answer.json" 40 "$CASE_SCRATCH" "$CASE/progress" ) || rc=$?
+    MOCK_SOCKET_MODE="$mode" lane_call socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/request.json" "$CASE/answer.json" 40 "$CASE_SCRATCH" "$CASE/progress" ) || rc=$?
   show "socket $label" "$CASE/answer.json"
   [[ "$rc" == 0 && -s "$CASE/answer.json" ]] || { fail "socket ($label): the real reader exited $rc"; return; }
   collect socket_answer "$label" "$CASE/answer.json"
   # the gate's own consumers: the cache's document keeps the block the reader found, the roots' document keeps the reader's row
-  gate_fn safe_gate_project_lane_socket_cache_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/cache-doc.json" "" "$SAFE_TEST_CORE" || true
+  lane_call socket_cache_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/cache-doc.json" "" "$SAFE_TEST_CORE" || true
   jq -e '.cache_gap == "" and (.cached_blocks | length == 1) and .cached_blocks[0].name == "fixture" and .cached_blocks[0].version == "1.0.0"' "$CASE/cache-doc.json" >/dev/null 2>&1 \
     && pass "socket ($label): the gate's cache document takes the real answer whole and keeps the cached block" \
     || fail "socket ($label): the gate's cache document: $(cat "$CASE/cache-doc.json" 2>/dev/null)"
-  gate_fn safe_gate_project_lane_socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/roots-doc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" || true
+  lane_call socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/roots-doc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" || true
   expect "socket ($label): the gate's roots document keeps the real reader's row, outcome $want" "$(jq -r '.roots[0].outcome' "$CASE/roots-doc.json" 2>/dev/null)" "$want"
   # no help from rows written on the way: with an empty progress file the answer alone is whole
   : > "$CASE/progress-empty"
-  gate_fn safe_gate_project_lane_socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/roots-alone.json" "" "$CASE/progress-empty" "$CASE/untied.json" "$SAFE_TEST_CORE" || true
+  lane_call socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/roots-alone.json" "" "$CASE/progress-empty" "$CASE/untied.json" "$SAFE_TEST_CORE" || true
   expect "socket ($label): the answer alone is taken as whole, outcome $want" "$(jq -r '.roots[0].outcome' "$CASE/roots-alone.json" 2>/dev/null)" "$want"
   SOCKET_CASE="$CASE"
 }
@@ -338,7 +313,7 @@ case_socket() {
   expect "socket: a block the real reader found in the cache stops the decision for the artifact (104)" "$(decide "$CASE/lock-fixture.json" "$CASE/ev-fixture.json" "$CASE/socket-clear.json")" 104
 }
 
-# ---- 4. lane-acceptances, through safe_gate_project_lane_judge --------------------------------------------------------------------------
+# ---- 4. lane-acceptances, through the lane's `judge` --------------------------------------------------------------------------
 case_acceptances() {
   prepare_case acceptances
   lockfile_of "$CASE/lock.json" other@2.0.0
@@ -346,32 +321,32 @@ case_acceptances() {
   # a Socket finding that stands: the real reader found a low score on the named root
   printf '{"roots":[{"name":"other","version":"2.0.0"}],"cached":[]}' > "$CASE/request.json"
   printf '[]\n' > "$CASE/untied.json"; : > "$CASE/progress"
-  MOCK_SOCKET_MODE=low gate_fn safe_gate_project_lane_socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/request.json" "$CASE/answer.json" 40 "$CASE_SCRATCH" "$CASE/progress" || true
-  gate_fn safe_gate_project_lane_socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/roots-doc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" || true
+  MOCK_SOCKET_MODE=low lane_call socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/request.json" "$CASE/answer.json" 40 "$CASE_SCRATCH" "$CASE/progress" || true
+  lane_call socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/roots-doc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" || true
   jq -c '{schema_version: 1, roots: .roots, untied: .untied, cached_blocks: [], cache_gap: ""}' "$CASE/roots-doc.json" > "$CASE/socket.json"
   local without with
   without="$(decide "$CASE/lock.json" "$CASE/ev.json" "$CASE/socket.json")"
   [[ "$without" != 0 && "$without" != 2 && "$without" != 3 ]] && pass "acceptances: the Socket finding stands with no acceptance (exit $without)" || fail "acceptances: the finding does not stand without an acceptance (exit $without)"
   # the gate's judging function: the first decision names what it wants, the real door answers, the decision is made again
   printf '{}' > "$CASE/graph.json"
-  gate_fn safe_gate_project_lane_judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-none.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || true
+  lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-none.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || true
   local rc_none=0
   "$SAFE_TEST_CORE" project-decide --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" >/dev/null 2>&1 || rc_none=$?
   # with the operator's standing tolerance of the cause, the real door answers an acceptance and the gate's judging clears the finding
   write_config '{"install":{"cooldown_days":0,"auto_allow":true,"auto_allow_tolerate":["socket_low_score"],"socket":{"mode":"always","cache_ttl_days":7}}}'
   local rc_with=0
-  gate_fn safe_gate_project_lane_judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-with.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_with=$?
+  lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-with.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_with=$?
   expect "acceptances: the gate's judging, with the real door's acceptance of the standing tolerance, clears the finding (0)" "$rc_with" 0
   jq -e '(.wanted | length) == 0 or true' "$CASE/report-with.json" >/dev/null 2>&1 || true
   # the same judging without the tolerance does not clear it
   write_config '{"install":{"cooldown_days":0,"socket":{"mode":"always","cache_ttl_days":7}}}'
   local rc_off=0
-  gate_fn safe_gate_project_lane_judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-off.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_off=$?
+  lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-off.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_off=$?
   [[ "$rc_off" != 0 && "$rc_off" == "$rc_none" ]] && pass "acceptances: the same judging without the tolerance leaves the finding standing (exit $rc_off)" || fail "acceptances: without the tolerance the judging gave $rc_off (the decision alone gave $rc_none)"
   # the real door's own answer (kept for the shape)
   printf '{"candidates":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org","blocking_advisories":[]}]}' > "$CASE/door-request.json"
   write_config '{"install":{"cooldown_days":0,"auto_allow":true,"auto_allow_tolerate":["socket_low_score"],"socket":{"mode":"always","cache_ttl_days":7}}}'
-  gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-acceptances "$CASE/door-request.json" "$CASE/door.json" 30 || true
+  lane_call store_call "$SAFE_AUDIT" lane-acceptances "$CASE/door-request.json" "$CASE/door.json" 30 || true
   show acceptances "$CASE/door.json"
   collect lane_acceptances tolerance "$CASE/door.json"
   jq -e '.acceptances | length == 1 and .[0].kind == "local_tolerance" and (.[0].causes | index("socket_low_score") != null)' "$CASE/door.json" >/dev/null 2>&1 \
@@ -385,9 +360,9 @@ case_root_audit_and_revoke() {
   printf '{"records":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org"}]}\n' > "$report"
   printf '{"verification":{"present_direct":[{"name":"other","version":"2.0.0"}]}}\n' > "$bind"
   # the gate's own handling of a clean named root: the audit records, and the gate says what the receipt became
-  err="$(gate_fn safe_gate_project_lane_audit_roots "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$report" "$CASE_SCRATCH" "$bind" 2>&1 >/dev/null || true)"
+  err="$(lane_call audit_roots "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$report" "$CASE_SCRATCH" "$bind" 2>&1 >/dev/null || true)"
   grep -q "today's audit wrote the receipt of other@2.0.0: GO" <<<"$err" && pass "root audit: the gate reports the receipt the real audit wrote (GO)" || { printf '%s\n' "$err" >&2; fail "root audit: the gate's line for a clean root"; }
-  gate_fn safe_gate_project_lane_receipt other 2.0.0 > "$CASE/receipt.json" || true
+  lane_call receipt other 2.0.0 > "$CASE/receipt.json" || true
   show receipt "$CASE/receipt.json"
   jq -e '. != null and .version == "2.0.0" and .verdict == "GO" and .source == "implicit-default"' "$CASE/receipt.json" >/dev/null 2>&1 \
     && pass "root audit: the receipt the gate compares is the one the real audit wrote" || fail "root audit: no receipt: $(cat "$CASE/receipt.json")"
@@ -396,21 +371,21 @@ case_root_audit_and_revoke() {
   prepare_case root-audit-block
   printf '{"records":[{"name":"fixture","version":"1.0.0","host":"registry.npmjs.org"}]}\n' > "$report"
   printf '{"verification":{"present_direct":[{"name":"fixture","version":"1.0.0"}]}}\n' > "$bind"
-  err="$(MOCK_SOCKET_MODE=malware gate_fn safe_gate_project_lane_audit_roots "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$report" "$CASE_SCRATCH" "$bind" 2>&1 >/dev/null || true)"
+  err="$(MOCK_SOCKET_MODE=malware lane_call audit_roots "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$report" "$CASE_SCRATCH" "$bind" 2>&1 >/dev/null || true)"
   grep -q "FINDING: fixture@1.0.0 is installed, and today's audit now reports a BLOCK (exit 20)" <<<"$err" && pass "root audit: a root the real audit blocks is a finding of the gate's (BLOCK, exit 20)" || { printf '%s\n' "$err" >&2; fail "root audit: the gate's line for a blocked root"; }
   # lane-revoke, through the gate's revocation: the receipt goes, and the gate says so
   prepare_case revoke
-  gate_fn safe_gate_project_lane_audit_identity "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other@2.0.0 "$CASE/audit.err" || true
-  jq -e '. != null' <(gate_fn safe_gate_project_lane_receipt other 2.0.0) >/dev/null 2>&1 || { fail "revoke: no receipt to revoke"; return; }
+  lane_call audit_identity "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other@2.0.0 "$CASE/audit.err" || true
+  jq -e '. != null' <(lane_call receipt other 2.0.0) >/dev/null 2>&1 || { fail "revoke: no receipt to revoke"; return; }
   printf '{"adverse":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org"}]}\n' > "$CASE/revoke-report.json"
-  err="$(gate_fn safe_gate_project_lane_revoke "$SAFE_AUDIT" "$CASE/revoke-report.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
+  err="$(lane_call revoke "$SAFE_AUDIT" "$CASE/revoke-report.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
   grep -q "the receipt of other@2.0.0 was revoked: this command's evidence supersedes it" <<<"$err" && ! grep -q "could not be revoked" <<<"$err" \
     && pass "revoke: the gate says the receipt was revoked (it read the real door's answer)" || { printf '%s\n' "$err" >&2; fail "revoke: the gate's line"; }
-  expect "revoke: the gate reads no receipt afterwards" "$(gate_fn safe_gate_project_lane_receipt other 2.0.0)" null
+  expect "revoke: the gate reads no receipt afterwards" "$(lane_call receipt other 2.0.0)" null
   printf '{"identities":[{"name":"nothing","version":"1.0.0","host":"registry.npmjs.org"}]}' > "$CASE/revoke-request.json"
-  gate_fn safe_gate_project_lane_audit_identity "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other@2.0.0 "$CASE/audit.err" || true
+  lane_call audit_identity "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other@2.0.0 "$CASE/audit.err" || true
   printf '{"identities":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org"}]}' > "$CASE/revoke-request.json"
-  gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || true
+  lane_call store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || true
   show revoke "$CASE/revoke.json"
   collect lane_revoke revoked "$CASE/revoke.json"
   # ticket 2116: own_cleared true keeps operator-decision verdicts only; false/absent removes every verdict; GO and unknown are always removed
@@ -430,7 +405,7 @@ case_root_audit_and_revoke() {
         case "$verdict" in WARN_TTY_OVERRIDE|GO_SOCKET_DECLINED|GO_PENDING_CONFIRMED|WARN_TOLERATED) want_revoked=0 ;; esac
       fi
       printf '%s\n' "$req" > "$CASE/revoke-request.json"
-      gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || { ok_v=0; fail "revoke (${verdict}/${mode}): door failed"; continue; }
+      lane_call store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || { ok_v=0; fail "revoke (${verdict}/${mode}): door failed"; continue; }
       got_revoked="$(jq -r '.revoked | length' "$CASE/revoke.json" 2>/dev/null || echo bad)"
       local present
       present="$(jq -r 'if .packages["npm:other"] == null then 0 else 1 end' "$CASE_RUN_CONFIG/install-known.json" 2>/dev/null || echo bad)"
@@ -449,7 +424,7 @@ case_root_audit_and_revoke() {
     mkdir -p "$CASE_RUN_CONFIG"
     jq -cn --argjson v "$shape" '{"packages":{"npm:other":{"version":"2.0.0","verdict":$v,"reasons":[],"evidence":"","source":"implicit-default","first_allowed":"2026-11-01T00:00:00Z","last_used":"2026-11-01","times_used":1}}}' > "$CASE_RUN_CONFIG/install-known.json"
     printf '{"identities":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org","own_cleared":true}]}\n' > "$CASE/revoke-request.json"
-    gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || { ok_s=0; fail "revoke (verdict ${shape}): door failed"; continue; }
+    lane_call store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || { ok_s=0; fail "revoke (verdict ${shape}): door failed"; continue; }
     got_revoked="$(jq -r '.revoked | length' "$CASE/revoke.json" 2>/dev/null || echo bad)"
     present="$(jq -r 'if .packages["npm:other"] == null then 0 else 1 end' "$CASE_RUN_CONFIG/install-known.json" 2>/dev/null || echo bad)"
     if [[ "$got_revoked" != 1 || "$present" != 0 ]]; then
@@ -460,7 +435,7 @@ case_root_audit_and_revoke() {
   (( ok_s )) && pass "revoke (own_cleared true): a verdict that is not a string is removed (a list holding a kept verdict, an empty list, a number, an object, a boolean, null)"
   # malformed own_cleared (non-boolean) is refused
   printf '{"identities":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org","own_cleared":"yes"}]}\n' > "$CASE/revoke-bad.json"
-  if gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-bad.json" "$CASE/revoke-bad.out" 30; then
+  if lane_call store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-bad.json" "$CASE/revoke-bad.out" 30; then
     fail "revoke: non-boolean own_cleared was accepted"
   else
     pass "revoke: non-boolean own_cleared is refused"
@@ -473,14 +448,14 @@ case_root_audit_and_revoke() {
   local b_slot a_slot b_appr a_appr exp_cnt
   b_slot="$(jq -cS '.packages["npm:other"]' "$CASE_RUN_CONFIG/install-known.json")"
   b_appr="$(jq -cS '(.approvals // {}) | map_values(sort_by([.version,.source]))' "$CASE_RUN_CONFIG/install-known.json")"
-  gate_fn safe_gate_project_lane_audit_identity "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other@2.0.0 "$CASE/audit.err" || true
+  lane_call audit_identity "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other@2.0.0 "$CASE/audit.err" || true
   a_slot="$(jq -cS '.packages["npm:other"] // null' "$CASE_RUN_CONFIG/install-known.json")"
   a_appr="$(jq -cS '(.approvals // {}) | map_values(sort_by([.version,.source]))' "$CASE_RUN_CONFIG/install-known.json")"
   [[ "$a_slot" == "$b_slot" && "$a_appr" == "$b_appr" ]] \
     && pass "2126-12 (lane Form B): clean root audit leaves protected WARN_TTY_OVERRIDE and approvals unchanged" \
     || fail "2126-12 (lane Form B): clean root audit changed slot ($a_slot != $b_slot)"
   printf '{"identities":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org","own_cleared":true}]}\n' > "$CASE/revoke-own.json"
-  gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-own.json" "$CASE/revoke-own.out" 30 || true
+  lane_call store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-own.json" "$CASE/revoke-own.out" 30 || true
   a_slot="$(jq -cS '.packages["npm:other"] // null' "$CASE_RUN_CONFIG/install-known.json")"
   [[ "$a_slot" == "$b_slot" && "$(jq -r '.revoked | length' "$CASE/revoke-own.out" 2>/dev/null)" == "0" ]] \
     && pass "2126-12 (lane Form B): subsequent lane-revoke own_cleared=true keeps WARN_TTY_OVERRIDE" \
@@ -551,19 +526,9 @@ project_syft_skipped() { project_ok; STUB_SYFT_NOTE="syft unavailable"; export S
 
 # the gate's own handling of the scan: it runs the scan, reads its exit status, and prints what the summary holds
 gate_scan() { # <project dir> <scratch dir> <safe dir>: prints the gate's lines (stderr)
-  if (( compiled )); then STUB_OSV_FAIL="${STUB_OSV_FAIL:-}" LANE_CALL_PATH="$SCANBIN:$OSVBIN:$SOCKET_MOCKBIN:/usr/bin:/bin" lane_call scan_report "$3/safe-audit" "$1" 2>&1 >/dev/null; return; fi
-  ( . "$ROOT/tests/lib/gate-lib-under-test.sh"
-    export HOME="$CASE_HOME" PATH="$SCANBIN:$OSVBIN:$SOCKET_MOCKBIN:/usr/bin:/bin" SOCKET_MOCKBIN="$SOCKET_MOCKBIN" OSV_DB="$OSV_DB" SAFE_AUDIT_CONFIG_DIR="$CASE_AUDIT_CONFIG" \
-      SAFE_AUDIT_DATA_DIR="$CASE_DATA/audit" SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" SAFE_RUN_TRUST_OVERRIDE=1 TMPDIR="$CASE_TMP" STUB_OSV_FAIL="${STUB_OSV_FAIL:-}"
-    unset SOCKET_SECURITY_API_TOKEN CLAUDECODE CODEX_THREAD_ID CODEX_CI OPENCODE
-    SAFE_DIR="$3" SAFE_GATE_LANE_SCRATCH="$2" SAFE_GATE_LANE_CORE="$LAYOUT/safe-core" SAFE_GATE_LANE_FACT_PROJECT="$1"
-    printf '{"target":"sha256:%s","baseline":""}\n' "$(sha256sum "$1/package-lock.json" 2>/dev/null | cut -d' ' -f1)" > "$2/judged.json"
-    safe_gate_project_lane_scan_report ) 2>&1 >/dev/null
+  STUB_OSV_FAIL="${STUB_OSV_FAIL:-}" LANE_CALL_PATH="$SCANBIN:$OSVBIN:$SOCKET_MOCKBIN:/usr/bin:/bin" lane_call scan_report "$3/safe-audit" "$1" 2>&1 >/dev/null
 }
-scan_lines() { # the lines the lane prints for the scan document on stdin
-  if (( compiled )); then lane_call scan_lines; return; fi
-  ( . "$ROOT/tests/lib/gate-lib-under-test.sh"; SAFE_GATE_LANE_CORE="$SAFE_TEST_CORE" safe_gate_project_lane_scan_lines )
-}
+scan_lines() { lane_call scan_lines; }   # the lines the lane prints for the scan document on stdin
 gate_scan_result() { # <project dir>: the real scan's result document of the project
   ( cd "$1" && lane_env env PATH="$SCANBIN:$OSVBIN:$SOCKET_MOCKBIN:/usr/bin:/bin" "$SAFE_AUDIT" repo-audit . --deps-only --allow-missing-tools --no-cache --result-out "$CASE/gate-scan-result.json" </dev/null >/dev/null 2>&1 ) || true
   cat "$CASE/gate-scan-result.json" 2>/dev/null || printf 'null\n'
@@ -660,7 +625,7 @@ store_digest() { # the stores a grant or an approval would write
 case_operator_only() {
   prepare_case operator-only
   local before after rc=0 err
-  # the result document the gate hands record-installed (safe_gate_project_lane_result_doc), and the arguments the gate sends
+  # the result document the gate hands record-installed (the lane's `result_doc`), and the arguments the gate sends
   printf '{"ecosystem":"npm","package":"fixture","resolved_versions":["1.0.0"],"gate_exit":13,"source_identity":"implicit-default","warn_causes":[]}\n' > "$CASE/result.json"
   before="$(store_digest)"
   lane_env env CLAUDECODE=1 "$SAFE_AUDIT" record-installed --result "$CASE/result.json" --verdict GO_SOCKET_CONFIRMED --source-id implicit-default </dev/null >/dev/null 2>"$CASE/rec.err" || rc=$?
@@ -679,12 +644,12 @@ case_operator_only() {
     [[ "$rc" == 102 ]] && pass "safe-run host-allow add $form: in an agent session it refuses (102)" || { cat "$CASE/add.err" >&2; fail "safe-run host-allow add $form: status $rc, not 102"; }
     grep -qiE 'operator terminal|requires an interactive operator terminal|BLOCKED' "$CASE/add.err" && pass "safe-run host-allow add $form: its line names the operator terminal" || { cat "$CASE/add.err" >&2; fail "safe-run host-allow add $form: its line"; }
     [[ "$before" == "$after" ]] && pass "safe-run host-allow add $form: no pin, approval or override was written" || fail "safe-run host-allow add $form: the stores changed"
-    gate_fn safe_gate_project_lane_pinned fixture 1.0.0 && fail "host-allow: the gate reads a pin that was never granted" || pass "host-allow ($form): the gate reads no pin"
+    lane_call pinned fixture 1.0.0 && fail "host-allow: the gate reads a pin that was never granted" || pass "host-allow ($form): the gate reads no pin"
   done
   # the gate's own functions, as the lane calls them, in an agent session: the grant is reported as not recorded
-  err="$(GATE_FN_AGENT=1 gate_fn safe_gate_warn_grant_host_allow fixture@1.0.0 npm 2>&1 >/dev/null || true)"
+  err="$(LANE_AGENT=1 lane_host_allow grant fixture@1.0.0 2>&1 >/dev/null || true)"
   grep -Eq "the host-allow grant (was not|of fixture@1.0.0 was NOT) recorded" <<<"$err" && pass "host-allow: the gate's grant function reports the grant was not recorded" || { printf '%s\n' "$err" >&2; fail "host-allow: the gate's grant function line"; }
-  err="$(GATE_FN_AGENT=1 gate_fn safe_gate_block_record_override fixture@1.0.0 npm 2>&1 >/dev/null || true)"
+  err="$(LANE_AGENT=1 lane_host_allow block fixture@1.0.0 2>&1 >/dev/null || true)"
   grep -Eq "the (BLOCK override was not|advisory override on the host-allow entry of fixture@1.0.0 was NOT) recorded" <<<"$err" && pass "host-allow: the gate's override function reports the override was not recorded" || { printf '%s\n' "$err" >&2; fail "host-allow: the gate's override function line"; }
 }
 
@@ -711,7 +676,7 @@ case_final_answer_against_rows() {
     read -r final progress want <<<"$pair"
     answer_of "$([[ $final == absent ]] && echo absent || echo "$REAL_DIR/socket_answer/$final.json")" > "$CASE/answer.json"
     row_of "$([[ $progress == absent ]] && echo absent || echo "$REAL_DIR/socket_answer/$progress.json")" > "$CASE/progress"
-    gate_fn safe_gate_project_lane_socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/doc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" || true
+    lane_call socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/doc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" || true
     expect "rows: final $final, row on the way $progress: the root is $want" "$(jq -r '.roots[0].outcome' "$CASE/doc.json" 2>/dev/null)" "$want"
     if [[ "$want" == unavailable ]]; then
       jq -e '.roots[0].line | test("disagree|does not hold this package")' "$CASE/doc.json" >/dev/null 2>&1 && pass "rows: final $final, row $progress: the line says why" || fail "rows: final $final, row $progress: the line: $(jq -r '.roots[0].line' "$CASE/doc.json")"
@@ -845,27 +810,25 @@ requests_decide() { # <socket document>: the decision for the project's lockfile
 }
 case_requests_the_lane_sends() {
   local rc sent
-  # The compiled lane keeps no request on disk: the auditor of this case notes the one it got.
+  # The lane keeps no request on disk: the auditor of this case notes the one it got.
   local SAFE_AUDIT="$SAFE_AUDIT"
-  if (( compiled )); then
-    printf '#!/usr/bin/env bash\ntee %q | %q "$@"\nexit "${PIPESTATUS[1]}"\n' "$TEST_ROOT/request.sent" "$SAFE_AUDIT" > "$TEST_ROOT/noting-audit"
-    chmod +x "$TEST_ROOT/noting-audit"
-    SAFE_AUDIT="$TEST_ROOT/noting-audit"
-  fi
+  printf '#!/usr/bin/env bash\ntee %q | %q "$@"\nexit "${PIPESTATUS[1]}"\n' "$TEST_ROOT/request.sent" "$SAFE_AUDIT" > "$TEST_ROOT/noting-audit"
+  chmod +x "$TEST_ROOT/noting-audit"
+  SAFE_AUDIT="$TEST_ROOT/noting-audit"
   # -- the cache alone (what `npm ci` asks): a cached block is found by the reader and stops the decision
   requests_project cache-block fixture@1.0.0 other@2.0.0 || return
   seed_cache_block
-  rc=0; gate_fn safe_gate_project_lane_socket_cache_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" "$CASE/socket.json" || rc=$?
+  rc=0; lane_call socket_cache_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" "$CASE/socket.json" || rc=$?
   expect "requests: the cache alone (no root) goes through the real reader to the gate's cache document (status 0)" "$rc" 0
   jq -e '(.roots | length == 0) and .cache_gap == "" and (.cached_blocks | length == 1) and .cached_blocks[0].name == "fixture"' "$CASE/socket.json" >/dev/null 2>&1 \
     && pass "requests: the cache document the lane reads for the cache alone carries the cached block and no gap" || fail "requests: the cache-alone document: $(cat "$CASE/socket.json" 2>/dev/null)"
-  sent="$CASE_SCRATCH/socket-cache-request.json"; (( ! compiled )) || sent="$TEST_ROOT/request.sent"
+  sent="$TEST_ROOT/request.sent"
   jq -e '.roots == [] and (.cached | length == 2)' "$sent" >/dev/null 2>&1 \
     && pass "requests: the request the gate builds for the cache alone names no root and every public identity of the graph" || fail "requests: the cache request: $(cat "$sent" 2>/dev/null)"
   expect "requests: the decision for the cache alone with a cached block is a block (104)" "$(requests_decide "$CASE/socket.json")" 104
   # -- the cache alone, nothing cached: clean
   requests_project cache-clean fixture@1.0.0 other@2.0.0 || return
-  rc=0; gate_fn safe_gate_project_lane_socket_cache_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" "$CASE/socket.json" || rc=$?
+  rc=0; lane_call socket_cache_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" "$CASE/socket.json" || rc=$?
   expect "requests: the cache alone with nothing cached reads (status 0)" "$rc" 0
   jq -e '.cache_gap == "" and (.cached_blocks | length == 0)' "$CASE/socket.json" >/dev/null 2>&1 && pass "requests: an empty cache has no gap and no block" || fail "requests: the empty cache's document: $(cat "$CASE/socket.json" 2>/dev/null)"
   expect "requests: the decision for the cache alone, nothing cached, is clean (0)" "$(requests_decide "$CASE/socket.json")" 0
@@ -873,7 +836,7 @@ case_requests_the_lane_sends() {
   requests_project cache-gap fixture@1.0.0 other@2.0.0 || return
   seed_cache_block
   chmod 000 "$CASE_CACHE"
-  rc=0; gate_fn safe_gate_project_lane_socket_cache_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" "$CASE/socket.json" || rc=$?
+  rc=0; lane_call socket_cache_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" "$CASE/socket.json" || rc=$?
   chmod 700 "$CASE_CACHE"
   jq -e '.cache_gap | type == "string" and length > 0' "$CASE/socket.json" >/dev/null 2>&1 \
     && pass "requests: a cache directory that cannot be read is a gap the cache-alone document carries" || fail "requests: the unreadable cache's document (status $rc): $(cat "$CASE/socket.json" 2>/dev/null)"
@@ -881,25 +844,24 @@ case_requests_the_lane_sends() {
   # -- the named roots: the ties, the request, the real reader, the roots' document, the decision
   requests_project roots-block fixture@1.0.0 || return
   seed_cache_block
-  gate_fn safe_gate_project_lane_socket_cache_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" "$CASE/cache.json" || true
-  rc=0; MOCK_SOCKET_MODE=malware gate_fn safe_gate_project_lane_socket_roots_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" '[{"name":"fixture","version":"1.0.0"}]' "$CASE/cache.json" "$CASE/socket.json" || rc=$?
+  lane_call socket_cache_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" "$CASE/cache.json" || true
+  rc=0; MOCK_SOCKET_MODE=malware lane_call socket_roots_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" '[{"name":"fixture","version":"1.0.0"}]' "$CASE/cache.json" "$CASE/socket.json" || rc=$?
   expect "requests: the named root goes through the real reader to the gate's Socket document (status 0)" "$rc" 0
   jq -e '(.roots | length == 1) and .roots[0].outcome == "blocked" and (.untied | length == 0)' "$CASE/socket.json" >/dev/null 2>&1 \
     && pass "requests: the root's row is the real reader's (blocked), nothing untied" || fail "requests: the roots' Socket document: $(cat "$CASE/socket.json" 2>/dev/null)"
-  sent="$CASE_SCRATCH/socket-roots-request.json"; (( ! compiled )) || sent="$TEST_ROOT/request.sent"
   jq -e 'keys == ["cached", "roots"] and (.roots | length == 1)' "$sent" >/dev/null 2>&1 \
     && pass "requests: the request to the reader carries the roots and the cache and nothing else" || fail "requests: the roots' request: $(cat "$sent" 2>/dev/null)"
   expect "requests: the decision for a named root the real reader found blocked is a block (104)" "$(requests_decide "$CASE/socket.json")" 104
   requests_project roots-clear fixture@1.0.0 || return
-  gate_fn safe_gate_project_lane_socket_cache_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" "$CASE/cache.json" || true
-  rc=0; gate_fn safe_gate_project_lane_socket_roots_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" '[{"name":"fixture","version":"1.0.0"}]' "$CASE/cache.json" "$CASE/socket.json" || rc=$?
+  lane_call socket_cache_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" "$CASE/cache.json" || true
+  rc=0; lane_call socket_roots_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" '[{"name":"fixture","version":"1.0.0"}]' "$CASE/cache.json" "$CASE/socket.json" || rc=$?
   expect "requests: a clear named root reads (status 0)" "$rc" 0
   expect "requests: the decision for a named root the real reader found clear is clean (0)" "$(requests_decide "$CASE/socket.json")" 0
   # -- an operand the graph does not hold cannot be tied: nothing is asked, and it is missing evidence of the command
   requests_project roots-untied fixture@1.0.0 || return
-  gate_fn safe_gate_project_lane_socket_cache_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" "$CASE/cache.json" || true
+  lane_call socket_cache_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" "$CASE/cache.json" || true
   : > "$CASE_LOG"
-  rc=0; gate_fn safe_gate_project_lane_socket_roots_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" '[{"name":"ghost","version":"1.0.0"}]' "$CASE/cache.json" "$CASE/socket.json" || rc=$?
+  rc=0; lane_call socket_roots_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" '[{"name":"ghost","version":"1.0.0"}]' "$CASE/cache.json" "$CASE/socket.json" || rc=$?
   expect "requests: an operand that cannot be tied is read (status 0)" "$rc" 0
   jq -e '(.roots | length == 0) and (.untied | length == 1) and .untied[0].name == "ghost"' "$CASE/socket.json" >/dev/null 2>&1 \
     && pass "requests: the operand that could not be tied travels in the gate's own statement" || fail "requests: the untied document: $(cat "$CASE/socket.json" 2>/dev/null)"
@@ -909,22 +871,22 @@ case_requests_the_lane_sends() {
   write_config '{"install":{"cooldown_days":0,"socket":{"mode":"auto","cache_ttl_days":7}}}'
   lockfile_of "$CASE/lock.json" other@2.0.0
   printf '{"schema_version":1,"policy":{"block_severities":["critical"]},"identities":[{"name":"other","version":"2.0.0","coverage":"complete","gap":"","advisories":[]}],"blocklist":[]}\n' > "$CASE/ev.json"
-  gate_fn safe_gate_project_lane_socket_reread_request other 2.0.0 "$CASE/reread-request.json"
+  lane_call socket_reread_request other 2.0.0 "$CASE/reread-request.json"
   jq -e 'keys == ["cached", "roots"] and .cached == [] and (.roots | length == 1)' "$CASE/reread-request.json" >/dev/null 2>&1 \
     && pass "requests: the consent re-read asks for the one root and no cache" || fail "requests: the re-read request: $(cat "$CASE/reread-request.json")"
   printf '{"roots":[{"name":"other","version":"2.0.0"}],"cached":[]}' > "$CASE/request.json"
   printf '[]\n' > "$CASE/untied.json"; : > "$CASE/progress"
-  MOCK_RELEASE_FRESH=1 gate_fn safe_gate_project_lane_socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/request.json" "$CASE/answer.json" 40 "$CASE_SCRATCH" "$CASE/progress" || true
-  gate_fn safe_gate_project_lane_socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/roots-doc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" || true
+  MOCK_RELEASE_FRESH=1 lane_call socket_call "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE/request.json" "$CASE/answer.json" 40 "$CASE_SCRATCH" "$CASE/progress" || true
+  lane_call socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/roots-doc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" || true
   jq -c '{schema_version: 1, roots: .roots, untied: .untied, cached_blocks: [], cache_gap: ""}' "$CASE/roots-doc.json" > "$CASE_SCRATCH/socket.json"
   expect "requests: before the consent the root is read as needing it (the decision stops at the operator, 102)" "$(decide "$CASE/lock.json" "$CASE/ev.json" "$CASE_SCRATCH/socket.json")" 102
-  rc=0; MOCK_RELEASE_FRESH=1 gate_fn safe_gate_project_lane_socket_reread "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other 2.0.0 || rc=$?
+  rc=0; MOCK_RELEASE_FRESH=1 lane_call socket_reread "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other 2.0.0 || rc=$?
   expect "requests: the consent re-read goes through the real reader and the gate puts the row in its document (status 0)" "$rc" 0
   expect "requests: with the consent re-read the decision passes (0)" "$(decide "$CASE/lock.json" "$CASE/ev.json" "$CASE_SCRATCH/socket.json")" 0
   # the re-read takes its scratch directory as an argument and must need nothing of its caller's scope: with no `scratch` of the caller's it still reads
   # (it once expanded `${scratch}` in the same `local` that sets it, and worked only because the lane that calls it has a `scratch` of its own)
   jq -c '.roots |= map(if .name == "other" then (.outcome = "consent_required" | .gate_exit = 13) else . end)' "$CASE_SCRATCH/socket.json" > "$CASE_SCRATCH/socket.json.new" && mv -f -- "$CASE_SCRATCH/socket.json.new" "$CASE_SCRATCH/socket.json"
-  rc=0; MOCK_RELEASE_FRESH=1 GATE_FN_NO_LANE_VARS=1 gate_fn safe_gate_project_lane_socket_reread "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other 2.0.0 2>"$CASE/reread.err" || rc=$?
+  rc=0; MOCK_RELEASE_FRESH=1 lane_call socket_reread "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other 2.0.0 2>"$CASE/reread.err" || rc=$?
   expect "requests: the consent re-read needs no variable of its caller (status 0; $(head -c 200 "$CASE/reread.err" 2>/dev/null))" "$rc" 0
 }
 
@@ -999,8 +961,8 @@ case_stand_in_evidence() {
 consume_socket() { # <request> <answer> <out>
   local req="$1" ans="$2" out="$3" d_root d_cache
   : > "$CASE/progress"; printf '[]\n' > "$CASE/untied.json"
-  gate_fn safe_gate_project_lane_socket_cache_doc "$req" "$ans" "$CASE/cdoc.json" "" "$SAFE_TEST_CORE" || true
-  gate_fn safe_gate_project_lane_socket_roots_doc "$req" "$ans" "$CASE/rdoc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" || true
+  lane_call socket_cache_doc "$req" "$ans" "$CASE/cdoc.json" "" "$SAFE_TEST_CORE" || true
+  lane_call socket_roots_doc "$req" "$ans" "$CASE/rdoc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" || true
   jq -c --slurpfile r "$CASE/rdoc.json" '.roots = $r[0].roots | .untied = $r[0].untied' "$CASE/cdoc.json" > "$CASE/sdoc.json" 2>/dev/null || printf 'null\n' > "$CASE/sdoc.json"
   lockfile_of "$CASE/lock-root.json" other@2.0.0
   printf '{"schema_version":1,"policy":{"block_severities":["critical"]},"identities":[{"name":"other","version":"2.0.0","coverage":"complete","gap":"","advisories":[]}],"blocklist":[]}\n' > "$CASE/ev-root.json"
@@ -1104,7 +1066,7 @@ seed_acceptance() { # <kind> <name> <version> [advisory id]: the stores the door
 }
 door_answer() { # <candidates json> <out>: the real door's answer in the case's home
   printf '%s' "$1" > "$CASE/door-request.json"
-  gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-acceptances "$CASE/door-request.json" "$2" 30 || true
+  lane_call store_call "$SAFE_AUDIT" lane-acceptances "$CASE/door-request.json" "$2" 30 || true
 }
 case_acceptance_kinds() {
   once case_socket
@@ -1116,13 +1078,13 @@ case_acceptance_kinds() {
     printf '{"schema_version":1,"policy":{"block_severities":["critical"]},"identities":[{"name":"other","version":"2.0.0","coverage":"complete","gap":"","advisories":[]}],"blocklist":[]}\n' > "$CASE/ev.json"
     jq -c --slurpfile r "$TEST_ROOT/socket-adverse/roots-doc.json" '{schema_version: 1, roots: $r[0].roots, untied: $r[0].untied, cached_blocks: [], cache_gap: ""}' "$TEST_ROOT/socket-adverse/cache-doc.json" > "$CASE/socket.json"
     printf '{}' > "$CASE/graph.json"
-    rc_off=0; gate_fn safe_gate_project_lane_judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-off.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_off=$?
+    rc_off=0; lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-off.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_off=$?
     seed_acceptance "$kind" other 2.0.0
     door_answer '{"candidates":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org","blocking_advisories":[]}]}' "$CASE/door.json"
     collect lane_acceptances "$kind" "$CASE/door.json"
     jq -e --arg k "$kind" '.acceptances | any(.[]; .kind == $k and .name == "other" and .version == "2.0.0")' "$CASE/door.json" >/dev/null 2>&1 \
       && pass "acceptances ($kind): the real door answers this kind for the seeded store" || fail "acceptances ($kind): the real door's answer: $(cat "$CASE/door.json" 2>/dev/null)"
-    rc_on=0; gate_fn safe_gate_project_lane_judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-on.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_on=$?
+    rc_on=0; lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-on.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_on=$?
     [[ "$rc_off" != 0 && "$rc_on" == 0 ]] && pass "acceptances ($kind): the gate's judging clears the finding that stands without it (exit $rc_off, then $rc_on)" \
       || fail "acceptances ($kind): the judging without it gave $rc_off and with it $rc_on"
   done
@@ -1131,13 +1093,13 @@ case_acceptance_kinds() {
   lockfile_of "$CASE/lock.json" crit@1.0.0
   printf '{"packages":[{"name":"crit","version":"1.0.0"}]}' | lane_env "$SAFE_AUDIT" scanner-batch --evidence > "$CASE/ev.json" 2>/dev/null || true
   printf '{}' > "$CASE/graph.json"
-  rc_off=0; gate_fn safe_gate_project_lane_judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-off.json" --no-baseline --evidence "$CASE/ev.json" "$CASE/lock.json" || rc_off=$?
+  rc_off=0; lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-off.json" --no-baseline --evidence "$CASE/ev.json" "$CASE/lock.json" || rc_off=$?
   seed_acceptance followed_advisory_override crit 1.0.0 GHSA-crit-0001
   door_answer '{"candidates":[{"name":"crit","version":"1.0.0","host":"registry.npmjs.org","blocking_advisories":["GHSA-crit-0001"]}]}' "$CASE/door.json"
   collect lane_acceptances followed_advisory_override "$CASE/door.json"
   jq -e '.acceptances | any(.[]; .kind == "followed_advisory_override" and .advisories == ["GHSA-crit-0001"])' "$CASE/door.json" >/dev/null 2>&1 \
     && pass "acceptances (followed_advisory_override): the real door answers it with the advisories it covers" || fail "acceptances (followed_advisory_override): the door's answer: $(cat "$CASE/door.json" 2>/dev/null)"
-  rc_on=0; gate_fn safe_gate_project_lane_judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-on.json" --no-baseline --evidence "$CASE/ev.json" "$CASE/lock.json" || rc_on=$?
+  rc_on=0; lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-on.json" --no-baseline --evidence "$CASE/ev.json" "$CASE/lock.json" || rc_on=$?
   [[ "$rc_off" == 104 && "$rc_on" == 0 ]] && pass "acceptances (followed_advisory_override): the gate's judging clears the advisory block that stands without it (exit $rc_off, then $rc_on)" \
     || fail "acceptances (followed_advisory_override): the judging without it gave $rc_off and with it $rc_on"
   # a followed install allowance never clears a BLOCK: the same advisory block, with only an allowance
@@ -1146,7 +1108,7 @@ case_acceptance_kinds() {
   printf '{"packages":[{"name":"crit","version":"1.0.0"}]}' | lane_env "$SAFE_AUDIT" scanner-batch --evidence > "$CASE/ev.json" 2>/dev/null || true
   seed_acceptance followed_install_allowance crit 1.0.0
   printf '{}' > "$CASE/graph.json"
-  rc_on=0; gate_fn safe_gate_project_lane_judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-on.json" --no-baseline --evidence "$CASE/ev.json" "$CASE/lock.json" || rc_on=$?
+  rc_on=0; lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-on.json" --no-baseline --evidence "$CASE/ev.json" "$CASE/lock.json" || rc_on=$?
   expect "acceptances (followed_install_allowance): an allowance does not clear a block (104)" "$rc_on" 104
 }
 
@@ -1170,7 +1132,7 @@ closure_judge() { # <lockfile> <evidence> [<socket>]: the exit of the gate's jud
   local rc=0 args=(--no-baseline --evidence "$2")
   [[ -z "${3:-}" ]] || args+=(--socket "$3")
   printf '{}' > "$CASE/graph.json"
-  gate_fn safe_gate_project_lane_judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report.json" "${args[@]}" "$1" || rc=$?
+  lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report.json" "${args[@]}" "$1" || rc=$?
   printf '%s' "$rc"
 }
 case_closure_records() {
@@ -1360,7 +1322,7 @@ case_closure_records() {
       absent) req='{"identities":[{"name":"dep","version":"1.0.0","host":"registry.npmjs.org"}]}'; want_present=0 ;;
     esac
     printf '%s\n' "$req" > "$CASE/revoke-request.json"
-    gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || { fail "closure revoke ($mode): the door failed"; continue; }
+    lane_call store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || { fail "closure revoke ($mode): the door failed"; continue; }
     [[ "$mode" != false ]] || collect lane_revoke closure "$CASE/revoke.json"
     jq -e --argjson want "$want_present" '(.closure_confirmed | has("npm:dep@1.0.0")) == ($want == 1) and (.closure_confirmed | has("npm:dep@2.0.0")) and (.packages | has("npm:other")) and (.approvals | has("npm:dep"))' "$CASE_RUN_CONFIG/install-known.json" >/dev/null \
       && [[ "$(jq -r '.revoked | length' "$CASE/revoke.json")" == "$((1 - want_present))" ]] \
@@ -1370,14 +1332,14 @@ case_closure_records() {
   prepare_case clo-revoke-other-host
   jq -n '{packages: {}, closure_confirmed: {"npm:dep@1.0.0": {ecosystem: "npm", name: "dep", version: "1.0.0", source: "implicit-default", advisories: ["GHSA-aaaa-0001"], wait: false}}}' > "$CASE_RUN_CONFIG/install-known.json"
   printf '{"identities":[{"name":"dep","version":"1.0.0","host":"registry.example.test","own_cleared":false}]}\n' > "$CASE/revoke-request.json"
-  gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || true
+  lane_call store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || true
   jq -e '.closure_confirmed | has("npm:dep@1.0.0")' "$CASE_RUN_CONFIG/install-known.json" >/dev/null && [[ "$(jq -r '.revoked | length' "$CASE/revoke.json")" == 0 ]] \
     && pass "closure revoke: a record is of the default registry: a request for another registry's artifact leaves it" || fail "closure revoke: another registry removed the record"
   # a store whose member is not an object is left alone by the removal (the export refuses it), and the receipts still go
   prepare_case clo-revoke-malformed
   jq -n '{packages: {"npm:dep": {version: "1.0.0", verdict: "GO", reasons: [], evidence: "", source: "implicit-default", first_allowed: "2026-11-01T00:00:00Z", last_used: "2026-11-01", times_used: 1}}, closure_confirmed: []}' > "$CASE_RUN_CONFIG/install-known.json"
   printf '{"identities":[{"name":"dep","version":"1.0.0","host":"registry.npmjs.org","own_cleared":false}]}\n' > "$CASE/revoke-request.json"
-  gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || fail "closure revoke: a malformed member broke the door"
+  lane_call store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || fail "closure revoke: a malformed member broke the door"
   jq -e '(.packages | has("npm:dep") | not) and (.closure_confirmed == [])' "$CASE_RUN_CONFIG/install-known.json" >/dev/null && pass "closure revoke: a malformed member is left as it is and the receipt is still removed" || fail "closure revoke: malformed member: $(jq -c . "$CASE_RUN_CONFIG/install-known.json")"
   # G4 (round 1): a receipt AND a closure record of the same identity, own_cleared true and false; only a record of the writer's shape is kept, and only on true
   local g4_mode g4_shape
@@ -1392,7 +1354,7 @@ case_closure_records() {
       jq -n "{packages: {\"npm:dep\": {version: \"1.0.0\", verdict: \"WARN_TTY_OVERRIDE\", reasons: [], evidence: \"\", source: \"implicit-default\", first_allowed: \"2026-12-01T00:00:00+00:00\", last_used: \"2026-12-01\", times_used: 1}},
           approvals: {\"npm:dep\": [{version: \"1.0.0\", source: \"implicit-default\"}]}, closure_confirmed: {\"npm:dep@1.0.0\": $g4_rec}}" > "$CASE_RUN_CONFIG/install-known.json"
       printf '{"identities":[{"name":"dep","version":"1.0.0","host":"registry.npmjs.org","own_cleared":%s}]}\n' "$g4_mode" > "$CASE/revoke-request.json"
-      gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || { fail "closure revoke G4 ($g4_shape/$g4_mode): the door failed"; continue; }
+      lane_call store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || { fail "closure revoke G4 ($g4_shape/$g4_mode): the door failed"; continue; }
       want_present=0; [[ "$g4_shape" == writer && "$g4_mode" == true ]] && want_present=1
       jq -e --argjson want "$want_present" --argjson own "$([[ $g4_mode == true ]] && echo 1 || echo 0)" '
         ((.closure_confirmed | has("npm:dep@1.0.0")) == ($want == 1)) and ((.packages | has("npm:dep")) == ($own == 1)) and (.approvals | has("npm:dep"))
@@ -1407,9 +1369,9 @@ case_closure_records() {
   doc other 2.0.0 '{"advisories":[],"wait":false}' 13
   jq 'del(.closure)' "$CASE/result.json" > "$CASE/r.tmp" && mv "$CASE/r.tmp" "$CASE/result.json"
   rec "$CASE/result.json" GO_SOCKET_DECLINED >/dev/null 2>&1 || fail "closure writers: record-installed of a receipt failed"
-  gate_fn safe_gate_project_lane_audit_identity "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other@2.0.0 "$CASE/audit.err" || true
+  lane_call audit_identity "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other@2.0.0 "$CASE/audit.err" || true
   printf '{"identities":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org","own_cleared":false}]}\n' > "$CASE/revoke-request.json"
-  gate_fn safe_gate_project_lane_store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || true
+  lane_call store_call "$SAFE_AUDIT" lane-revoke "$CASE/revoke-request.json" "$CASE/revoke.json" 30 || true
   jq -e '.closure_confirmed["npm:dep@1.0.0"].advisories == ["GHSA-aaaa-0001"]' "$CASE_RUN_CONFIG/install-known.json" >/dev/null \
     && pass "closure writers: a receipt written, refreshed and revoked by today's gate leaves the closure records as they were" || fail "closure writers: $(jq -c . "$CASE_RUN_CONFIG/install-known.json")"
 }
@@ -1430,57 +1392,56 @@ case_stand_in_doors() {
   jq -c --slurpfile r "$TEST_ROOT/socket-adverse/roots-doc.json" '{schema_version: 1, roots: $r[0].roots, untied: $r[0].untied, cached_blocks: [], cache_gap: ""}' "$TEST_ROOT/socket-adverse/cache-doc.json" > "$CASE/socket.json"
   printf '{}' > "$CASE/graph.json"
   write_config '{"install":{"cooldown_days":0,"auto_allow":true,"auto_allow_tolerate":["socket_low_score"],"socket":{"mode":"always","cache_ttl_days":7}}}'
-  rc_real=0; gate_fn safe_gate_project_lane_judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-real.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_real=$?
+  rc_real=0; lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-real.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_real=$?
   si_audit_wrapper "$CASE/standin-accept" LIVE_ACCEPTED=other
-  rc_stand=0; gate_fn safe_gate_project_lane_judge "$SAFE_TEST_CORE" "$CASE/standin-accept" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-stand.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_stand=$?
+  rc_stand=0; lane_call judge "$SAFE_TEST_CORE" "$CASE/standin-accept" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-stand.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_stand=$?
   jq -S . "$CASE/report-real.json" > "$CASE/r1" 2>/dev/null || : > "$CASE/r1"; jq -S . "$CASE/report-stand.json" > "$CASE/r2" 2>/dev/null || : > "$CASE/r2"
   [[ "$rc_real" == 0 ]] && pass "equivalence (live stand-in, acceptance): the real door's tolerance clears the finding (0)" || fail "equivalence (live stand-in, acceptance): the real door's tolerance gave $rc_real"
   expect "equivalence (live stand-in, acceptance): the stand-in's tolerance gives the judging the same exit" "$rc_stand" "$rc_real"
   same "equivalence (live stand-in, acceptance): the judging's document for the stand-in's acceptance is the one for the real door's" "$CASE/r1" "$CASE/r2"
   si_audit_wrapper "$CASE/standin-none" LIVE_ACCEPTED=
-  rc_stand=0; gate_fn safe_gate_project_lane_judge "$SAFE_TEST_CORE" "$CASE/standin-none" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-stand.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_stand=$?
+  rc_stand=0; lane_call judge "$SAFE_TEST_CORE" "$CASE/standin-none" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-stand.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_stand=$?
   write_config '{"install":{"cooldown_days":0,"socket":{"mode":"always","cache_ttl_days":7}}}'
-  rc_real=0; gate_fn safe_gate_project_lane_judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-real.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_real=$?
+  rc_real=0; lane_call judge "$SAFE_TEST_CORE" "$SAFE_AUDIT" "$CASE_SCRATCH" "$CASE/graph.json" "$CASE/report-real.json" --no-baseline --evidence "$CASE/ev.json" --socket "$CASE/socket.json" "$CASE/lock.json" || rc_real=$?
   expect "equivalence (live stand-in, no acceptance): the stand-in with nothing accepted gives the judging the exit of the real door with nothing" "$rc_stand" "$rc_real"
   # the revocation: the line the gate says for a receipt the door removed, and for one it left
   local line_real line_stand
   prepare_case equiv-revoke
-  gate_fn safe_gate_project_lane_audit_identity "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other@2.0.0 "$CASE/audit.err" || true
+  lane_call audit_identity "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other@2.0.0 "$CASE/audit.err" || true
   printf '{"adverse":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org"}]}\n' > "$CASE/revoke-report.json"
-  line_real="$(gate_fn safe_gate_project_lane_revoke "$SAFE_AUDIT" "$CASE/revoke-report.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
+  line_real="$(lane_call revoke "$SAFE_AUDIT" "$CASE/revoke-report.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
   si_audit_wrapper "$CASE/standin-revoke" LIVE_REVOKED=other
-  line_stand="$(gate_fn safe_gate_project_lane_revoke "$CASE/standin-revoke" "$CASE/revoke-report.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
+  line_stand="$(lane_call revoke "$CASE/standin-revoke" "$CASE/revoke-report.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
   [[ -n "$line_real" && "$line_real" == "$line_stand" ]] && pass "equivalence (live stand-in, revocation): the gate says the same of the stand-in's revocation as of the real door's" \
     || fail "equivalence (live stand-in, revocation): the real door gave '$line_real', the stand-in '$line_stand'"
   prepare_case equiv-revoke-none
-  line_real="$(gate_fn safe_gate_project_lane_revoke "$SAFE_AUDIT" "$CASE/revoke-report.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
+  line_real="$(lane_call revoke "$SAFE_AUDIT" "$CASE/revoke-report.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
   si_audit_wrapper "$CASE/standin-revoke-none" LIVE_REVOKED=
-  line_stand="$(gate_fn safe_gate_project_lane_revoke "$CASE/standin-revoke-none" "$CASE/revoke-report.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
+  line_stand="$(lane_call revoke "$CASE/standin-revoke-none" "$CASE/revoke-report.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
   [[ "$line_real" == "$line_stand" ]] && pass "equivalence (live stand-in, nothing to revoke): the gate says the same of both" || fail "equivalence (live stand-in, nothing to revoke): the real door gave '$line_real', the stand-in '$line_stand'"
   # own_cleared: true forwarded by the gate — WARN_TTY_OVERRIDE kept by both, GO revoked by both
   prepare_case equiv-revoke-own-kept
   mkdir -p "$CASE_RUN_CONFIG"
   printf '{"packages":{"npm:other":{"version":"2.0.0","verdict":"WARN_TTY_OVERRIDE","reasons":[],"evidence":"","source":"implicit-default","first_allowed":"2026-11-01T00:00:00Z","last_used":"2026-11-01","times_used":1}}}\n' > "$CASE_RUN_CONFIG/install-known.json"
   printf '{"adverse":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org","own_cleared":true}]}\n' > "$CASE/revoke-own.json"
-  line_real="$(gate_fn safe_gate_project_lane_revoke "$SAFE_AUDIT" "$CASE/revoke-own.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
+  line_real="$(lane_call revoke "$SAFE_AUDIT" "$CASE/revoke-own.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
   si_audit_wrapper "$CASE/standin-revoke-own-kept" LIVE_REVOKED=other LIVE_REVOKED_VERDICT=WARN_TTY_OVERRIDE
-  line_stand="$(gate_fn safe_gate_project_lane_revoke "$CASE/standin-revoke-own-kept" "$CASE/revoke-own.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
+  line_stand="$(lane_call revoke "$CASE/standin-revoke-own-kept" "$CASE/revoke-own.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
   [[ -z "$line_real" && "$line_real" == "$line_stand" ]] && pass "equivalence (live stand-in, own_cleared keeps WARN_TTY_OVERRIDE): the gate says the same of both" \
     || fail "equivalence (live stand-in, own_cleared keeps WARN_TTY_OVERRIDE): real='$line_real', stand-in='$line_stand'"
   prepare_case equiv-revoke-own-go
-  gate_fn safe_gate_project_lane_audit_identity "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other@2.0.0 "$CASE/audit.err" || true
+  lane_call audit_identity "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" other@2.0.0 "$CASE/audit.err" || true
   printf '{"adverse":[{"name":"other","version":"2.0.0","host":"registry.npmjs.org","own_cleared":true}]}\n' > "$CASE/revoke-own.json"
-  line_real="$(gate_fn safe_gate_project_lane_revoke "$SAFE_AUDIT" "$CASE/revoke-own.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
+  line_real="$(lane_call revoke "$SAFE_AUDIT" "$CASE/revoke-own.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
   si_audit_wrapper "$CASE/standin-revoke-own-go" LIVE_REVOKED=other LIVE_REVOKED_VERDICT=GO
-  line_stand="$(gate_fn safe_gate_project_lane_revoke "$CASE/standin-revoke-own-go" "$CASE/revoke-own.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
+  line_stand="$(lane_call revoke "$CASE/standin-revoke-own-go" "$CASE/revoke-own.json" "$CASE_SCRATCH" 2>&1 >/dev/null || true)"
   [[ -n "$line_real" && "$line_real" == "$line_stand" ]] && pass "equivalence (live stand-in, own_cleared revokes GO): the gate says the same of both" \
     || fail "equivalence (live stand-in, own_cleared revokes GO): real='$line_real', stand-in='$line_stand'"
 }
 
 
 # ---- the writers are reached, in an agent session, with the variables the lane binds ---------------------------------------------------------------------
-# The gate's approval and grant functions read variables of the lane that calls them (`safe_core`, the lane's auditor, the scratch directory): gate_fn
-# binds them as the lane does, and a session with an agent marker (GATE_FN_AGENT=1) reaches the operator-terminal refusal of each writer. The writers' own
+# A session with an agent marker (LANE_AGENT=1) reaches the operator-terminal refusal of each writer. The writers' own
 # stderr is kept (a wrapper beside each, nothing discarded), and the case asserts the writer's OWN refusal line, whole, once per call; the stores stay as they were.
 writer_wrappers() { # <dir>: wrappers of the auditor and of safe-run that keep their stderr in <dir>/writer.err
   mkdir -p "$1"
@@ -1495,7 +1456,7 @@ case_writers_are_reached() {
   writer_wrappers "$wrap"
   before="$(store_digest)"
   # a session with no agent marker would reach the prompt, which cannot be answered here: the refusal is what an agent session meets
-  rc=0; GATE_FN_AGENT=1 gate_fn safe_gate_project_lane_approve "$wrap/safe-audit" "$CASE_SCRATCH" GO_SOCKET_CONFIRMED 13 fixture 1.0.0 >"$CASE/approve.out" 2>"$CASE/approve.err" || rc=$?
+  rc=0; LANE_AGENT=1 lane_call approve "$wrap/safe-audit" "$CASE_SCRATCH" GO_SOCKET_CONFIRMED 13 fixture 1.0.0 >"$CASE/approve.out" 2>"$CASE/approve.err" || rc=$?
   [[ "$rc" != 0 ]] && pass "writers: the gate's approval in an agent session records nothing (status $rc)" || fail "writers: the approval returned 0 with no operator terminal"
   grep -q 'unbound variable' "$CASE/approve.err" "$wrap/writer.err" && fail "writers: a variable of the lane is unbound: $(cat "$CASE/approve.err")" || pass "writers: no variable of the lane is unbound when the approval runs"
   sed 's/\x1b\[[0-9;]*m//g' "$wrap/writer.err" > "$CASE/writer.plain"
@@ -1505,7 +1466,7 @@ case_writers_are_reached() {
   : > "$wrap/writer.err"
   local kind
   for kind in grant block; do
-    rc=0; GATE_FN_AGENT=1 gate_fn safe_gate_project_lane_host_allow "$wrap/safe-audit" "$kind" fixture 1.0.0 >"$CASE/ha-$kind.out" 2>"$CASE/ha-$kind.err" </dev/null || rc=$?
+    rc=0; LANE_AGENT=1 lane_call host_allow "$wrap/safe-audit" "$kind" fixture 1.0.0 >"$CASE/ha-$kind.out" 2>"$CASE/ha-$kind.err" </dev/null || rc=$?
     [[ "$rc" != 0 ]] && pass "writers: the gate's host-allow $kind in an agent session records nothing (status $rc)" || fail "writers: the host-allow $kind returned 0 with no operator terminal"
     sed 's/\x1b\[[0-9;]*m//g' "$wrap/writer.err" > "$CASE/writer.plain"
     line_count="$(grep -cFx 'safe run: BLOCKED: host-allow add requires an interactive operator terminal' "$CASE/writer.plain" || true)"
@@ -1514,8 +1475,8 @@ case_writers_are_reached() {
   done
   after="$(store_digest)"
   [[ "$before" == "$after" ]] && pass "writers: no approval, pin or override was written by any of the three" || fail "writers: a store changed"
-  gate_fn safe_gate_project_lane_approved fixture 1.0.0 && fail "writers: the gate reads an approval that was never given" || pass "writers: the gate reads no approval"
-  gate_fn safe_gate_project_lane_pinned fixture 1.0.0 && fail "writers: the gate reads a pin that was never granted" || pass "writers: the gate reads no pin"
+  lane_call approved fixture 1.0.0 && fail "writers: the gate reads an approval that was never given" || pass "writers: the gate reads no approval"
+  lane_call pinned fixture 1.0.0 && fail "writers: the gate reads a pin that was never granted" || pass "writers: the gate reads no pin"
 }
 
 # Run the production decision reader on both real auditor responses.
@@ -1554,17 +1515,17 @@ case_roots_document_rests_on_what_it_needs() {
   : > "$CASE/progress"
   # the gate's own statement of what it could not tie: an empty file is not "nothing untied", and a file that is not there is not either
   : > "$CASE/untied.json"
-  rc=0; gate_fn safe_gate_project_lane_socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/doc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" >/dev/null 2>&1 || rc=$?
+  rc=0; lane_call socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/doc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" >/dev/null 2>&1 || rc=$?
   [[ "$rc" != 0 ]] && pass "roots document: an empty file for the untied operands is refused (status $rc), never read as none" || fail "roots document: an empty untied file was taken as no untied operand"
-  rc=0; gate_fn safe_gate_project_lane_socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/doc.json" "" "$CASE/progress" "$CASE/absent.json" "$SAFE_TEST_CORE" >/dev/null 2>&1 || rc=$?
+  rc=0; lane_call socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/doc.json" "" "$CASE/progress" "$CASE/absent.json" "$SAFE_TEST_CORE" >/dev/null 2>&1 || rc=$?
   [[ "$rc" != 0 ]] && pass "roots document: an absent file for the untied operands is refused (status $rc)" || fail "roots document: an absent untied file was taken as no untied operand"
   printf '{"x":1}\n' > "$CASE/untied.json"
-  rc=0; gate_fn safe_gate_project_lane_socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/doc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" >/dev/null 2>&1 || rc=$?
+  rc=0; lane_call socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/doc.json" "" "$CASE/progress" "$CASE/untied.json" "$SAFE_TEST_CORE" >/dev/null 2>&1 || rc=$?
   [[ "$rc" != 0 ]] && pass "roots document: an untied file that is not an array is refused (status $rc)" || fail "roots document: an untied file that is not an array was accepted"
   # the ties themselves: a failed write of the gate's own statement is a refusal of the function that makes it
-  rc=0; gate_fn safe_gate_project_lane_socket_ties "$CASE/none.json" '[]' "$CASE/ties.json" >/dev/null 2>&1 || rc=$?
+  rc=0; lane_call socket_ties "$CASE/none.json" '[]' "$CASE/ties.json" >/dev/null 2>&1 || rc=$?
   [[ "$rc" != 0 ]] && pass "roots document: ties that cannot be read from the graph are refused (status $rc)" || fail "roots document: ties were written from no graph"
-  rc=0; gate_fn safe_gate_project_lane_socket_roots_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" '[{"name":"other","version":"2.0.0"}]' "$CASE/answer.json" "$CASE/out.json" >/dev/null 2>&1 || rc=$?
+  rc=0; lane_call socket_roots_read "$SAFE_AUDIT" "$SAFE_TEST_CORE" "$CASE_SCRATCH" '[{"name":"other","version":"2.0.0"}]' "$CASE/answer.json" "$CASE/out.json" >/dev/null 2>&1 || rc=$?
   expect "roots document: a reading with no target graph cannot form its request (status 1)" "$rc" 1
   # the rows written on the way are read up to what was asked and no further: one root asked, a thousand lines written
   local core="$CASE/counting-core"
@@ -1575,7 +1536,7 @@ case_roots_document_rests_on_what_it_needs() {
   row="$(jq -c '.roots[0]' "$REAL_DIR/socket_answer/clear.json")"
   for i in $(seq 1 400); do printf '%s\n' "$row"; done > "$CASE/progress"
   printf '{"schema_version":1,"roots":[%s],"cached_blocks":[],"cache_gap":""}\n' "$row" > "$CASE/answer.json"
-  gate_fn safe_gate_project_lane_socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/doc.json" "" "$CASE/progress" "$CASE/untied.json" "$core" >/dev/null 2>&1 || true
+  lane_call socket_roots_doc "$CASE/request.json" "$CASE/answer.json" "$CASE/doc.json" "" "$CASE/progress" "$CASE/untied.json" "$core" >/dev/null 2>&1 || true
   calls="$(wc -l < "$CASE/core-calls")"
   (( calls <= 12 )) && pass "roots document: one root asked, 400 rows written on the way: the core was called $calls times (bounded by what was asked)" || fail "roots document: the core was called $calls times for 400 rows and one root asked"
 }
