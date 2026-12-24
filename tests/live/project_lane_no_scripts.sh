@@ -30,8 +30,9 @@
 # dependency's, the bundled member's, the native build's and the project's own seven); and the binder given a frozen command without
 # --ignore-scripts writes the dependencies' markers.
 #
-# Needs npm 11.20.0 and 12.2.1 under ~/.local/share/mise/installs/node (a missing build is skipped, said) and an npm 12 newer than
-# 12.2.1 (under SAFE_TEST_STRICT=1 its absence is a failure); nothing leaves the machine.
+# Needs npm 11.20.0 and 12.2.1 under ~/.local/share/mise/installs/node, in whatever Node installation holds them, and an npm 12 newer
+# than 12.2.1: a missing one is a failure under SAFE_TEST_STRICT=1 and a said skip elsewhere. Nothing leaves the machine: the native
+# builds take the headers of the Node that runs them (npm_config_nodedir), which node-gyp would otherwise fetch from nodejs.org.
 set -uo pipefail
 
 # SAFE_TEST_ISOLATION_MARKER: every suite owns a scratch HOME and safe state.
@@ -53,12 +54,22 @@ safe_core_test_prepare "${ROOT}" "${WORK}/safe-core" || { printf 'SKIP: safe-cor
 CORE="${WORK}/safe-core"
 command -v python3 >/dev/null 2>&1 || { printf 'SKIP: python3 is unavailable\n'; exit 0; }
 MISE="${HOME_MISE_ROOT:-$(getent passwd "$(id -u)" | cut -d: -f6)/.local/share/mise/installs/node}"
-declare -A NODE_OF=([11.20.0]=26.13.0 [12.2.1]=24.22.1)
+declare -A NODE_OF=()
 # A third version: the newest npm 12 of the machine, looked up (ticket 2155). It is the npm an install on this machine really
 # runs, and the script-policy hold (ticket 1693) is live on it; it moves when the machine's owner upgrades it.
 # shellcheck source=tests/lib/node-by-npm-version.sh
 source "${ROOT}/tests/lib/node-by-npm-version.sh"
-VERSIONS=(11.20.0 12.2.1)
+VERSIONS=()
+for version in 11.20.0 12.2.1; do
+  if NODE_DIR="$(safe_test_find_node_by_npm_version "${version}" "${MISE}")"; then
+    NODE_OF[${version}]="$(basename -- "${NODE_DIR}")"
+    VERSIONS+=("${version}")
+  elif [[ "${SAFE_TEST_STRICT:-}" == "1" ]]; then
+    fail "npm ${version} is required under SAFE_TEST_STRICT=1 but no Node installation under ${MISE} holds it"
+  else
+    printf 'SKIP: npm %s is not installed under %s\n' "${version}" "${MISE}"
+  fi
+done
 NEWEST_NPM=""
 if NEWEST_NPM="$(safe_test_newest_npm_of_major 12 "${MISE}")"; then
   NEWEST_DIR="${NEWEST_NPM#*$'\t'}"
@@ -101,7 +112,7 @@ npm_in() { # <node dir> <cwd> <npm args…>
   local node="$1" cwd="$2" gate_extra=()
   shift 2
   mapfile -t gate_extra < <(lane_args_for "${node}" "$@")
-  ( cd "${cwd}" && env -i HOME="${WORK}/home" PATH="${node}/bin:/usr/local/bin:/usr/bin:/bin" "${node}/bin/npm" "$@" ${gate_extra[@]+"${gate_extra[@]}"} )
+  ( cd "${cwd}" && env -i HOME="${WORK}/home" PATH="${node}/bin:/usr/local/bin:/usr/bin:/bin" npm_config_nodedir="${node}" "${node}/bin/npm" "$@" ${gate_extra[@]+"${gate_extra[@]}"} )
 }
 # the arguments every npm command of the lane carries (the remote-source argument of the projection is the gate's own, added by npm_in)
 dest() { printf '%s\n' "--git=/bin/false" "--allow-git=none" "--cache=${WORK}/npm-cache-${TAG}" "--logs-dir=${WORK}/npm-logs-${TAG}" "--logs-max=0" "--replace-registry-host=never" "--update-notifier=false"; }
@@ -578,11 +589,6 @@ TAG=none
 ran=0
 [[ -z "${NEWEST_NOTE}" ]] || printf '%s\n' "${NEWEST_NOTE}"
 for version in "${VERSIONS[@]}"; do
-  node="${MISE}/${NODE_OF[${version}]}"
-  if [[ ! -x "${node}/bin/npm" ]] || [[ "$(PATH="${node}/bin:/usr/bin:/bin" npm --version 2>/dev/null)" != "${version}" ]]; then
-    printf 'SKIP: npm %s is not installed under %s\n' "${version}" "${MISE}"
-    continue
-  fi
   ran=$((ran + 1))
   printf '# npm %s\n' "${version}"
   TAG="${version}"
