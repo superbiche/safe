@@ -21,8 +21,9 @@ type lockfile struct {
 	version  int
 	cacheKey string
 	entries  []*entry
-	// by finds an entry by one of its descriptors, name@range.
-	by map[string]*entry
+	// by finds an entry by one of its descriptors, name@range, and at by its
+	// locator.
+	by, at map[string]*entry
 }
 
 // entry is one package of the lockfile, or one workspace.
@@ -87,13 +88,13 @@ func readLockfile(raw []byte) (*lockfile, error) {
 	}
 	if doc.Empty() {
 		// An empty file marks the root of a new project.
-		return &lockfile{by: map[string]*entry{}}, nil
+		return &lockfile{by: map[string]*entry{}, at: map[string]*entry{}}, nil
 	}
 	meta := doc.Get("__metadata")
 	if meta == nil {
 		return nil, errors.New("it has no __metadata")
 	}
-	lock := &lockfile{by: map[string]*entry{}}
+	lock := &lockfile{by: map[string]*entry{}, at: map[string]*entry{}}
 	if lock.version, err = strconv.Atoi(meta.Get("version").String()); err != nil || lock.version < 1 {
 		return nil, errors.New("its __metadata has no version that is a number")
 	}
@@ -102,7 +103,6 @@ func readLockfile(raw []byte) (*lockfile, error) {
 			return nil, errors.New("its cacheKey is not one")
 		}
 	}
-	seen := map[string]bool{}
 	for _, key := range doc.Keys {
 		if key == "__metadata" {
 			continue
@@ -111,10 +111,10 @@ func readLockfile(raw []byte) (*lockfile, error) {
 		if err != nil {
 			return nil, fmt.Errorf("the entry %.80q: %w", key, err)
 		}
-		if seen[e.locator] {
+		if lock.at[e.locator] != nil {
 			return nil, fmt.Errorf("two entries for %.80q", e.locator)
 		}
-		seen[e.locator] = true
+		lock.at[e.locator] = e
 		for _, d := range e.descriptors {
 			if lock.by[d.String()] != nil {
 				return nil, fmt.Errorf("two entries for %.80q", d.String())

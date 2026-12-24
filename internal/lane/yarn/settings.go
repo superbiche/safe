@@ -3,6 +3,7 @@ package yarn
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -56,6 +57,9 @@ type settings struct {
 	outside []string
 	// carries are the variables the operator's own file takes a value from.
 	carries []string
+	// scripts is the file's enableScripts. The lane imposes its own value, and
+	// says with this one what Yarn does afterwards.
+	scripts string
 }
 
 type plugin struct{ path, spec string }
@@ -83,6 +87,9 @@ func projectSettings(raw []byte, lookup func(string) (string, bool)) (settings, 
 	s := settings{doc: map[string]any{}}
 	for _, key := range doc.Keys {
 		value := doc.Get(key)
+		if key == "enableScripts" {
+			s.scripts = value.String()
+		}
 		switch {
 		case slices.Contains(owned, key):
 		case slices.Contains(kept, key):
@@ -231,6 +238,9 @@ func homeSettings(raw []byte, home string, lookup func(string) (string, bool)) (
 			}
 			continue
 		}
+		if key == "enableScripts" {
+			s.scripts = value.String()
+		}
 		if slices.Contains(owned, key) {
 			continue
 		}
@@ -274,4 +284,133 @@ func (s *settings) own(key string, value *yamlsubset.Node, home string, lookup f
 		return filepath.Join(home, strings.TrimPrefix(text, "~/"))
 	}
 	return text
+}
+
+// --- several files ------------------------------------------------------------------
+
+// publicServer is the public registry. Yarn's own default is another name for
+// it, and the lane has one name for one registry.
+const publicServer = "https://registry.npmjs.org"
+
+func server(text string) string {
+	switch strings.TrimSuffix(text, "/") {
+	case "", publicServer, "https://registry.yarnpkg.com":
+		return publicServer
+	}
+	return text
+}
+
+// shared are the settings that say where packages come from and who asks for
+// them. Two files can each hold a part of one registry's.
+var shared = []string{"npmScopes", "npmRegistries"}
+
+// over is the operator's file with the registries of the project's: a setting
+// of the project comes first. Yarn versions do not agree on how two files that
+// name one scope go together, so one file has them all.
+func (home settings) over(project settings) settings {
+	merged := settings{doc: maps.Clone(home.doc)}
+	if merged.doc == nil {
+		merged.doc = map[string]any{}
+	}
+	for _, key := range shared {
+		if list := merge(project.doc[key], home.doc[key]); len(list) > 0 {
+			merged.doc[key] = list
+		}
+	}
+	scopes, _ := merged.doc["npmScopes"].(map[string]any)
+	for _, fields := range scopes {
+		if fields, ok := fields.(map[string]any); ok && fields["npmRegistryServer"] != nil {
+			text, _ := fields["npmRegistryServer"].(string)
+			fields["npmRegistryServer"] = server(text)
+		}
+	}
+	text, _ := project.doc["npmRegistryServer"].(string)
+	if text == "" {
+		text, _ = home.doc["npmRegistryServer"].(string)
+	}
+	merged.doc["npmRegistryServer"] = server(text)
+	return merged
+}
+
+func merge(near, far any) map[string]any {
+	out := map[string]any{}
+	for _, from := range []any{far, near} {
+		list, _ := from.(map[string]any)
+		for name, value := range list {
+			fields, ok := value.(map[string]any)
+			if !ok {
+				out[name] = value
+				continue
+			}
+			into, _ := out[name].(map[string]any)
+			if into = maps.Clone(into); into == nil {
+				into = map[string]any{}
+			}
+			maps.Copy(into, fields)
+			out[name] = into
+		}
+	}
+	return out
+}
+
+// alone is the project's file without what over put in the operator's.
+func (project settings) alone() settings {
+	rest := settings{doc: maps.Clone(project.doc)}
+	for _, key := range append([]string{"npmRegistryServer"}, shared...) {
+		delete(rest.doc, key)
+	}
+	return rest
+}
+
+// scopes are the registries of the scopes that have one, by "@scope".
+func (s settings) scopes() map[string]string {
+	found := map[string]string{}
+	list, _ := s.doc["npmScopes"].(map[string]any)
+	for name, fields := range list {
+		fields, _ := fields.(map[string]any)
+		if text, _ := fields["npmRegistryServer"].(string); text != "" {
+			found["@"+strings.TrimPrefix(name, "@")] = text
+		}
+	}
+	return found
+}
+
+// differs is a scope for which two files name two registries.
+func (s settings) differs(other settings) string {
+	ours, theirs := s.scopes(), other.scopes()
+	for _, scope := range slices.Sorted(maps.Keys(ours)) {
+		if theirs[scope] != "" && server(theirs[scope]) != server(ours[scope]) {
+			return scope
+		}
+	}
+	return ""
+}
+
+// under adds the settings of a file further up: the nearer file comes first.
+// what says why the lane cannot judge by the two.
+func (s *settings) under(far settings) (what string) {
+	if len(far.outside) > 0 {
+		return far.outside[0]
+	}
+	if far.release != "" && s.release == "" {
+		return "a yarnPath"
+	}
+	if s.doc == nil {
+		s.doc = map[string]any{}
+	}
+	for key, value := range far.doc {
+		_, isMap := value.(map[string]any)
+		switch {
+		case slices.Contains(shared, key):
+			s.doc[key] = merge(s.doc[key], value)
+		case s.doc[key] == nil:
+			s.doc[key] = value
+		case isMap:
+			return "a setting (" + key + ") that the project's own file has as well"
+		}
+	}
+	if s.scripts == "" {
+		s.scripts = far.scripts
+	}
+	return ""
 }

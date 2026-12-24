@@ -5,6 +5,8 @@ package yarn
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -51,23 +53,26 @@ func (u unfit) Error() string { return u.why }
 var errNoYarn = errors.New("no non-wrapper yarn on PATH, or none that answers in this project")
 
 // find finds the Yarn that PATH names, behind the version manager's shim or
-// corepack's when that is what stands there.
-func (rt *runtime) find(project string, manifest []byte) error {
+// corepack's when that is what stands there. chosen is the release a yarnPath
+// selects: that Yarn would start it, so it is the one that runs.
+func (rt *runtime) find(project string, manifest []byte, chosen string) error {
 	path, shim, err := rt.gate.Lookup("yarn")
 	if err != nil {
 		return errNoYarn
 	}
-	if shim {
-		if path, err = rt.managed("yarn", project); err != nil {
+	if rt.release = chosen; chosen == "" {
+		if shim {
+			if path, err = rt.managed("yarn", project); err != nil {
+				return err
+			}
+		}
+		real, err := program(path, project)
+		if err != nil {
 			return err
 		}
-	}
-	real, err := program(path, project)
-	if err != nil {
-		return err
-	}
-	if rt.release, err = releaseOf(real, manifest, rt.gate.Host.Caller); err != nil {
-		return err
+		if rt.release, err = releaseOf(real, manifest, rt.gate.Host.Caller); err != nil {
+			return err
+		}
 	}
 	node, managed, err := rt.gate.Lookup("node")
 	if err != nil {
@@ -203,6 +208,30 @@ func variableOf(setting string) string {
 	return "YARN_" + strings.ToUpper(capital.ReplaceAllString(setting, "_$0"))
 }
 
+// randomName is one that no file of a project can have been given in advance.
+func randomName() string {
+	bytes := make([]byte, 8)
+	rand.Read(bytes)
+	return ".safe-yarnrc-" + hex.EncodeToString(bytes) + ".yml"
+}
+
+// open makes the directories of the runs, and keeps the release that a project
+// brings as it was read: a file of the project can change while it is running.
+func (rt *runtime) open(scratch string, release []byte) error {
+	rt.scratch, rt.rc = scratch, randomName()
+	for _, name := range []string{"bin", "home", "tmp", "neutral"} {
+		if err := os.MkdirAll(scratch+"/"+name, 0o700); err != nil {
+			return err
+		}
+	}
+	if release == nil {
+		return nil
+	}
+	copied := scratch + "/release/" + filepath.Base(rt.release)
+	rt.release = copied
+	return lane.WriteFile(copied, release)
+}
+
 // environment builds what every run of Yarn inherits. Its home directory is in
 // the scratch directory and holds the lane's copy of the operator's settings.
 func (rt *runtime) environment(carries []string) error {
@@ -225,6 +254,8 @@ func (rt *runtime) environment(carries []string) error {
 		case setting == "" || setting == "ignorePath" || setting == "ignoreCwd" || slices.Contains(owned, setting):
 		case slices.Contains(choosing, setting) && caller.Get(name) != "":
 			return unfit{"the environment variable " + name + ", which chooses what Yarn loads or reads; unset it and retry"}
+		case setting == "npmRegistryServer" && caller.Get(name) != "":
+			rt.env = append(rt.env, name+"="+server(caller.Get(name)))
 		default:
 			carry(name)
 		}
@@ -295,7 +326,7 @@ func (rt *runtime) argv(args ...string) []string {
 }
 
 func (rt *runtime) environ() []string {
-	return wired(slices.Concat(rt.env, rt.imposed))
+	return slices.Concat(rt.env, rt.imposed)
 }
 
 // run starts Yarn and returns what it printed, without the values that the
@@ -306,7 +337,7 @@ func (rt *runtime) run(dir string, limit time.Duration, args ...string) (out []b
 	var said bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &said, &said
 	code = rt.child(cmd, limit)
-	return rt.hide(unwired(said.Bytes())), code
+	return rt.hide(said.Bytes()), code
 }
 
 func (rt *runtime) hide(out []byte) []byte {
