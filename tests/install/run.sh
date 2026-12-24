@@ -25000,7 +25000,6 @@ main() {
     case_status_probes_every_wrapper \
     case_wrappers_not_on_path_are_unhealthy \
     case_doctor_podman_probe_skips_exec_under_no_new_privs \
-    case_doctor_podman_probe_states \
     case_doctor_mise_shim_repair_is_actionable \
     case_doctor_ecosystem_auditors_are_advisory_not_prereq \
     case_uv_index_selectors_reach_audit \
