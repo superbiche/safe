@@ -1043,13 +1043,15 @@ JSON
   printf 'throw new Error("boom")\n' > "${broken_dir}/node_modules/@npmcli/config/index.js"
   printf 'throw new Error("boom")\n' > "${broken_dir}/node_modules/@npmcli/config/lib/definitions.js"
   probe_js="${WORK}/${tag}_probe.cjs"
-  broken_mode=registries; ! lane_compiled || broken_mode=config-discover   # the compiled lane reads the scopes with the rest
+  # the compiled lane reads the scopes with the rest of the configuration, and takes any status but 0 for a reading that failed
+  broken_mode=registries broken_rc=3
+  ! lane_compiled || broken_mode=config-discover broken_rc=1
   lane_step write_probe_script "${probe_js}"
   probe_out=""
   probe_rc=0
   probe_out="$(printf '{"argv":["ci"]}' | "${node_dir}/bin/node" "${probe_js}" "${broken_dir}" "${broken_mode}" 2>/dev/null)" || probe_rc=$?
-  if (( probe_rc == 3 )) && [[ -z "${probe_out}" ]]; then
-    pass "${ver}: L6 broken @npmcli/config exits 3 with empty stdout (never 'no scope mapped')"
+  if (( probe_rc == broken_rc )) && [[ -z "${probe_out}" ]]; then
+    pass "${ver}: L6 broken @npmcli/config exits ${broken_rc} with empty stdout (never 'no scope mapped')"
   else
     fail "${ver}: L6 probe_rc=${probe_rc} probe_out=${probe_out}"
   fi

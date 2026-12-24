@@ -19796,7 +19796,7 @@ case_project_lane_ci_error_survives_the_callers_presentation_settings() {
   NPM_PROJECTION_FAIL=1 lane_run 'npm install clean@2.0.0'
   unset npm_config_heading
   assert_err_contains_fragment 'npm: code E404' "$FUNCNAME: projection" || return
-  grep -qP '^PROJECTION\tnpm\t--package-lock-only\t.*\t--heading=npm\t--no-color\t--loglevel=error\tinstall\tclean@2.0.0\t--allow-remote=all$' "${LOG_FILE}" || { fail "$FUNCNAME: the projection does not carry its own presentation flags"; return; }
+  grep -qP '^PROJECTION\tnpm\t--package-lock-only\t.*\t--heading=npm\t--no-color\t--loglevel=error(\t--no-workspaces)?\tinstall\tclean@2.0.0\t--allow-remote=all$' "${LOG_FILE}" || { fail "$FUNCNAME: the projection does not carry its own presentation flags"; return; }
   # no error line to read: the end of npm's output is shown, and the final line says so; nothing printed is said too
   lane_prepare "lane-ci-nolines" kept@1.0.0
   lane_consistent_graph kept@1.0.0
