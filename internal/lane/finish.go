@@ -23,7 +23,7 @@ import (
 func (r *Run) finish(stop *Stop, ended syscall.Signal) gate.LaneResult {
 	r.unlock()
 	r.deferred = true // nothing below unwinds
-	if ended == 0 && stop == nil && r.facts.published != "" {
+	if ended == 0 && stop == nil && r.facts.published != "" && r.facts.published != "unchanged" {
 		r.scan()
 		ended = r.signalled()
 	}
