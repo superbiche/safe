@@ -45,7 +45,7 @@ out="$(probe_run 'set -- --no-init version; source "$SAFE_TEST_RUN" >/dev/null; 
 out="$(env "${OLD[@]}" "$L/safe-audit" --no-init status 2>&1)"
 [[ "$out" == *"config: $CFG/audit"$'\n'"data:   $DATA/audit"$'\n'* && "$out" != *"$OTHER"* ]] && pass "safe-audit keeps its state at <config>/audit and <data>/audit of the record" || fail "safe-audit roots: $out"
 RC=0; env "${OLD[@]}" "$L/safe-audit" --no-init package-audit malice-pkg@1.0.0 >"$W/o" 2>"$W/e" </dev/null || RC=$?
-[[ "$RC" == 20 && "$(cat "$W/o")" == *blocklist* ]] && pass "safe-audit reads the blocklist of the record's store whatever store a variable names empty" || fail "safe-audit blocklist: rc=$RC $(tail -n 3 "$W/o" "$W/e")"
+[[ "$RC" == 20 ]] && grep -q '^Blocklist: *BLOCK' "$W/o" && pass "safe-audit reads the blocklist of the record's store whatever store a variable names empty" || fail "safe-audit blocklist: rc=$RC $(tail -n 3 "$W/o" "$W/e")"
 out="$(env "${OLD[@]}" bash -c "SAFE_ROOT_RUN_CONFIG='$CFG/run'; source '$L/safe-gate-lib.sh'; if safe_gate_host_allow_matches elsewhere-pkg@1.0.0 npm; then echo MATCH; else echo NOMATCH; fi" 2>/dev/null)"
 [[ "$out" == NOMATCH ]] && pass "the install gate library takes no store from the environment" || fail "gate-lib: $out"
 

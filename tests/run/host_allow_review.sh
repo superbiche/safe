@@ -95,10 +95,10 @@ run_review() {
 # An unbuilt checkout can still show help and remove a grant. Reports
 # must stop before initialization and before starting any audit probes.
 (
-  missing=$(SAFE_TEST_CORE='' safe_test_layout "$ROOT" "$tmp/missing" --strict-env --roots-under "$tmp/empty")
+  missing=$(safe_test_layout "$ROOT" "$tmp/missing" --strict-env --roots-under "$tmp/empty")
+  rm "$missing/safe-core"
   SAFE_RUN="$missing/safe-run"
   config=$(safe_test_root "$missing" config)
-  [[ ! -e $missing/safe-core ]] || fail "unexpected reporter"
   install -m 0755 "$tmp/bin/safe-audit-stub" "$missing/safe-audit"
   "$SAFE_RUN" --no-init --help >/dev/null
   for command in status audit host-allow scripts-allow block; do
