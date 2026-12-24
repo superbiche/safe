@@ -431,6 +431,7 @@ func (c *command) Publication(r *lane.Run) (request projectlane.BindRequest, sto
 	request.Live[c.rt.rc] = "absent"
 	request.Layout.Members, request.Layout.Check, request.Layout.Assumptions = c.dirs(), c.verify, assumptions
 	request.Layout.Key, request.Layout.Mark = c.treeKey(), stateFile
+	request.Layout.Repair = func() bool { return c.dropOthers(r) }
 	request.Layout.Artifacts = map[string]string{}
 	for _, e := range c.plan.lock.entries {
 		request.Layout.Artifacts[e.locator] = e.checksum

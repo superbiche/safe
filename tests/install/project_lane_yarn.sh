@@ -116,6 +116,8 @@ setup() {
   if [[ -z "${PORT:-}" ]]; then lane_alone; fi
   printf '{}' > "${CASE}/packages.json"
   printf '{"advisories":{},"blocklist":[],"socket":{},"gaps":[]}' > "${AUDIT}"
+  # The writer of the operator's stores is the real one.
+  mv "${LAYOUT}/safe-audit" "${LAYOUT}/safe-audit.real"
   {
     printf '#!/usr/bin/bash\nknown=%q\nlog=%q\n' "${AUDIT}" "${CASE}/audit.log"
     cat <<'STUB'
@@ -129,10 +131,11 @@ case "$1" in
         coverage: (if ($k.gaps | index($id)) then "incomplete" else "complete" end), gap: (if ($k.gaps | index($id)) then "the advisory database did not answer" else "" end)}]}' ;;
   package-audit)
     /usr/bin/jq -c --slurpfile known "${known}" '$known[0].socket as $s | {schema_version: 1,
-      roots: [.roots[] | ($known[0].scores[.name] // ["clear", 0, "PASS (score=95)"]) as $o | {name, version, outcome: $o[0], gate_exit: $o[1], line: $o[2], causes: [], cached: false}],
+      roots: [.roots[] | ($known[0].scores[.name] // ["clear", 0, "PASS (score=95)"]) as $o | {name, version, outcome: $o[0], gate_exit: $o[1], line: $o[2], causes: ($o[3] // []), cached: false}],
       cached_blocks: [.cached[]? | select($s[.name + "@" + .version]) | {name, version, line: "BLOCK (critical supply-chain-risk alert)"}], cache_gap: ""}' ;;
   lane-acceptances) printf '{"schema_version":1,"acceptances":[]}\n' ;;
   lane-revoke) printf '{"revoked":[]}\n' ;;
+  record-installed) exec "${0%/*}/safe-audit.real" "$@" ;;
 esac
 STUB
   } > "${LAYOUT}/safe-audit"
@@ -617,7 +620,8 @@ case_unchanged() {
   same "and says nothing of scripts it reported before" "$(grep -c 'yarn rebuild' <<<"${OUT}")" 0
   lane install --immutable
   expect "so does an immutable one" 0 "it was kept"
-  manifest '{"name":"app","scripts":{"start":"true"},"dependencies":{"built":"1.0.0","left":"1.0.0"}}'
+  # Yarn writes a manifest with this indentation.
+  manifest "$(jq . <<<'{"name":"app","scripts":{"start":"true"},"dependencies":{"built":"1.0.0","left":"1.0.0"}}')"
   lane install
   expect "and one after a change that asks for no package" 0 "it was kept"
   audit '.blocklist = ["left"]'
@@ -627,7 +631,7 @@ case_unchanged() {
   lane add right@3.0.0 other@1.0.0
   expect "another package is added" 0 "yarn rebuild other"
   same "to the tree that was there" "$(cat "${PROJ}/node_modules/built/made.txt" "${PROJ}/node_modules/.tool/made")" builtx
-  same "with only the scripts that are new" "$(grep -c 'rebuild.*built' <<<"${OUT}")" 0
+  same "with only the scripts that are new" "$(grep -c 'yarn rebuild.* built' <<<"${OUT}")" 0
   rm "${PROJ}/node_modules/built/made.txt" && rm -r "${PROJ}/node_modules/.tool"
   before="$(installed)"
   rm -r "${PROJ}/node_modules"
@@ -705,17 +709,17 @@ case_terminal() {
   audit '.gaps = []'
   packages "$(jq -c '. + {"fresh":{"1.0.0":{"published":"'"${NOW}"'"}}}' "${CASE}/packages.json")"
   asks "a version inside the cooldown" 100 $'y\n' "a version inside the cooldown" add fresh@1.0.0
-  printf '{"install":{"cooldown_days":0}}\n' > "${CONFIG}"
-  audit '.scores = {"fresh":["pending",14,"pending"]}'
-  asks "a pending score" 102 $'y\n' "score is still pending" add fresh@1.0.0
-  audit '.scores = {"fresh":["rate_limited",12,"rate limited"]}'
-  asks "a rate limit" 102 $'y\n' "Socket is rate-limited" add fresh@1.0.0
-  audit '.scores = {"fresh":["unavailable",11,"unreachable"]}'
-  asks "no Socket" 102 $'y\n' "proceed without the behavioral signal?" add fresh@1.0.0
-  audit '.scores = {"fresh":["adverse",10,"WARN (score=20)"]}'
-  asks "a low score" 100 $'y\n' "WARN (score=20)" add fresh@1.0.0
+  audit '.scores = {"right":["pending",14,"pending"]}'
+  asks "a pending score" 102 $'y\n' "score is still pending" add right@3.0.0
+  audit '.scores = {"right":["rate_limited",12,"rate limited",["socket_rate_limited"]]}'
+  asks "a rate limit" 102 $'y\n' "Socket is rate-limited" add right@3.0.0
+  audit '.scores = {"right":["unavailable",11,"unreachable"]}'
+  asks "no Socket" 102 $'y\n' "proceed without the behavioral signal?" add right@3.0.0
+  audit '.scores = {"right":["adverse",10,"WARN (score=20)",["socket_low_score"]]}'
+  asks "a low score" 100 $'y\n' "WARN (score=20)" add right@3.0.0
   audit '.scores = {}'
-  printf 'nodeLinker: pnp\n' > "${PROJ}/.yarnrc.yml"
+  jq -c '.dependencies.sub = "portal:./sub"' "${PROJ}/package.json" > "${CASE}/x" && mv "${CASE}/x" "${PROJ}/package.json"
+  mkdir -p "${PROJ}/sub" && printf '{"name":"sub","version":"1.0.0"}\n' > "${PROJ}/sub/package.json"
   before="$(state)"
   OK="${LEFT}" asks "a project the lane cannot judge" 100 $'y\n' "run this command on the one-shot route?" install
 }

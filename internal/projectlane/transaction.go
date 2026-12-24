@@ -198,6 +198,9 @@ type TreeLayout struct {
 	// Artifacts are the hashes of the packages in the plan, by an id that does
 	// not change with the hash.
 	Artifacts map[string]string
+	// Repair is called once, when the installation failed. It takes away what
+	// stood in the way outside the project, and reports whether to try again.
+	Repair func() bool
 }
 
 // InstallReport is what happened to the install command. The child's own
@@ -529,8 +532,7 @@ func (t *transaction) run() BindReport {
 		return t.refuse(ReasonStagingFailed, "%v", err)
 	}
 	report, ok := t.installed()
-	if !ok && t.seeded && !t.crashed && t.ctx.Err() == nil && (report.Outcome == OutcomeInstallFailed || report.Outcome == OutcomeVerificationFailed) {
-		// The project's own tree may be what stands in the way.
+	if !ok && !t.crashed && t.ctx.Err() == nil && t.again(report.Outcome) {
 		if err := t.unseed(); err != nil {
 			return t.refuse(ReasonStagingFailed, "%v", err)
 		}
@@ -546,6 +548,14 @@ func (t *transaction) run() BindReport {
 		return t.interrupted()
 	}
 	return t.publish()
+}
+
+// again reports whether a whole installation may do what this one did not: the
+// project's own tree may have stood in its way, or something the manager's lane
+// takes away.
+func (t *transaction) again(outcome string) bool {
+	repaired := outcome == OutcomeInstallFailed && t.req.Layout != nil && t.req.Layout.Repair != nil && t.req.Layout.Repair()
+	return repaired || t.seeded && (outcome == OutcomeInstallFailed || outcome == OutcomeVerificationFailed)
 }
 
 // installed runs the frozen install in the staging directory and compares what
