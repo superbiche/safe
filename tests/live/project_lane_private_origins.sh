@@ -126,7 +126,7 @@ setup_live_case() {
   printf '{"install":{"project_lane":true,"cooldown_days":3}}\n' > "${RUN_CFG}/config.json"
 
   LAYOUT="$(safe_test_layout "${ROOT}" "${CASE}/layout" --operator-home "${EMPTY_OP_HOME}" --roots-under "${ROOTS}" --tools-dir "${SCAN_BIN}" --probe-dir "${SCAN_BIN}")" || return 1
-  mv "${LAYOUT}/safe-audit" "${LAYOUT}/safe-audit.real"
+  safe_test_set_aside "${LAYOUT}" safe-audit
 
   cat > "${SCAN_BIN}/osv-scanner" <<'STUB'
 #!/usr/bin/env bash
