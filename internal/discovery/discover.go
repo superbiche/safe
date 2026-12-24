@@ -1,9 +1,7 @@
 package discovery
 
 import (
-	"bufio"
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -204,23 +202,4 @@ func (w *walk) visit(dir, rel string, cfg *config, super string, pruned bool) er
 		}
 	}
 	return nil
-}
-
-// Write emits NUL-framed records. A successful empty inventory still has
-// an end marker, so silence and interrupted output are distinguishable.
-func (v Inventory) Write(out io.Writer) error {
-	b := bufio.NewWriter(out)
-	for _, list := range []struct {
-		kind   string
-		values []string
-	}{
-		{"nested", v.Nested}, {"exclude", v.Excludes}, {"root", v.Roots},
-		{"manifest", v.Manifests}, {"lock", v.Lockfiles}, {"source", v.Sources},
-	} {
-		for _, value := range list.values {
-			b.WriteString(list.kind + "\x00" + value + "\x00")
-		}
-	}
-	b.WriteString("end\x00")
-	return b.Flush()
 }
