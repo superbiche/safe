@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/superbiche/safe/internal/gate"
+	"github.com/superbiche/safe/internal/privtrust"
 )
 
 // Judged is what lets a build start at once: one small file for each lockfile
@@ -23,8 +25,8 @@ import (
 //
 // A record says that this content was judged in this project. The content alone
 // is a second record: another checkout of the repository may take it, once it
-// has the same content committed. The operator's blocklist is part of the name,
-// so a change of it has every lockfile judged again.
+// has the same content committed. The operator's blocklist and private registries
+// are part of the name, so a change of either has every lockfile judged again.
 //
 // Like the recorded baselines, the records are not defended against another
 // program of the same user.
@@ -46,7 +48,15 @@ func JudgedStore(g *gate.Gate, ecosystem string) (Judged, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Judged{}, err
 	}
-	return Judged{storage.Dir(judgedDir), "1\n" + ecosystem + "\n" + Digest(blocked)}, nil
+	private, err := privtrust.LoadStrict(privtrust.StoresForConfigRoot(g.Host.Roots.Config))
+	if err != nil {
+		return Judged{}, err
+	}
+	rules, err := json.Marshal(private.Registries(ecosystem))
+	if err != nil {
+		return Judged{}, err
+	}
+	return Judged{storage.Dir(judgedDir), "1\n" + ecosystem + "\n" + Digest(blocked) + "\n" + Digest(rules)}, nil
 }
 
 func (j Judged) file(content []byte, project string) string {

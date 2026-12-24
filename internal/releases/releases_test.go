@@ -343,3 +343,22 @@ func TestAnotherRegistryIsReadByItsOwnRules(t *testing.T) {
 		t.Errorf("asked %v", asked)
 	}
 }
+
+// A record that names no package is held to the version asked for alone, and only for a registry that says so.
+func TestARecordWithoutANameNeedsARegistryThatSaysSo(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, "{}") //nolint:errcheck
+	}))
+	defer server.Close()
+	for _, nameless := range []bool{true, false} {
+		reader := &Reader{BaseFor: func(string) string { return server.URL }, Registry: Registry{
+			Nameless: nameless,
+			Path:     func(name, _ string) string { return "/" + name },
+			Parse: func(_ io.Reader, wanted []string) (Document, error) {
+				return Document{Times: map[string]string{wanted[0]: "2020-01-02T03:04:05Z"}, Listed: map[string]bool{wanted[0]: true}}, nil
+			}}}
+		if result := reader.Read(context.Background(), []Query{{Name: "m", Version: "v1", Host: "x"}})[0]; result.OK != nameless {
+			t.Errorf("nameless %v: %+v", nameless, result)
+		}
+	}
+}

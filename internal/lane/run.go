@@ -114,9 +114,9 @@ type Plan struct {
 	// Unchanged: the command leaves every file of the project as it is. Only a
 	// manager that installs elsewhere has such commands (go build).
 	Unchanged bool
-	// Fallback: the ordinary gate may keep the command when evidence about a
-	// committed, unchanged lockfile cannot be read. Nothing is introduced then,
-	// and an outage must not stop a build that gate lets through.
+	// Fallback: the ordinary gate may keep the command when it introduces
+	// nothing over the committed lockfile and evidence cannot be read. An
+	// outage must not stop a build that gate lets through.
 	Fallback bool
 	// Patience is how long the command waits for the project's lock.
 	Patience time.Duration
@@ -190,7 +190,8 @@ func (r *Run) steps() *Stop {
 // Prepare reads the operator's settings and names the places outside the
 // project. A manager calls it once a command cannot leave the lane any more
 // without a reason. A project inside safe's own directories, or the reverse,
-// would put files in the project before anything is judged.
+// would put files in the project before anything is judged. That is no matter for
+// a command that leaves the project as it is.
 func (r *Run) Prepare() *Stop {
 	roots, scratch := r.Gate.Host.Roots, r.Gate.Host.Scratch()
 	r.Config, _ = os.ReadFile(roots.Config + "/run/config.json")
@@ -199,6 +200,9 @@ func (r *Run) Prepare() *Stop {
 		return Refuse(host.Policy, "safe's data or temporary directory cannot be made absolute", "re-run install.sh with an absolute --data-dir and --cache-dir, then retry")
 	}
 	r.Storage = storage
+	if r.Plan.Unchanged {
+		return nil
+	}
 	if Inside(storage.Root, r.Project) || Inside(r.Project, storage.Root+"/project-lane") || Inside(scratch, r.Project) || Inside(r.Project, scratch) {
 		return Refuse(host.Policy, "safe's data directory or the temporary directory overlaps the project, where the lane writes nothing before publication", "run it from a project that is outside safe's data and cache directories, then retry")
 	}

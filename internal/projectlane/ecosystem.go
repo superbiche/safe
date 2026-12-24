@@ -43,7 +43,7 @@ var ecosystems = map[string]Ecosystem{
 		verbs:  setOf("install", "update", "require", "remove", "reinstall", "bump"),
 		events: setOf("pre-install-cmd", "post-install-cmd", "pre-update-cmd", "post-update-cmd", "pre-autoload-dump", "post-autoload-dump", "post-root-package-install", "post-create-project-cmd")},
 	"go": {Name: "go", Receipts: "go", Registry: "proxy.golang.org", name: validModulePath, version: validModuleVersion, hash: validModuleHash,
-		verbs: setOf("get", "build", "test", "vet", "run", "list", "install", "fix", "tool", "mod download", "mod tidy", "mod vendor", "work sync", "work vendor")},
+		verbs: setOf("get", "build", "test", "vet", "run", "install", "tool", "mod download", "mod tidy", "mod vendor")},
 	"cargo": {Name: "cargo", Receipts: "rust", Registry: "index.crates.io", name: validCrateName, version: validVersion, hash: validCrateHash,
 		verbs: setOf("add", "update", "remove", "fetch", "build", "check", "test", "run", "clippy", "bench", "doc", "rustc", "rustdoc", "fix", "vendor", "generate-lockfile")},
 }
@@ -123,7 +123,7 @@ var (
 	modulePath    = regexp.MustCompile(`\A[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+(?:/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*\z`)
 	moduleHash    = regexp.MustCompile(`\A(?:h1:[A-Za-z0-9+/]{43}=|vendored)\z`)
 	crateName     = regexp.MustCompile(`\A[A-Za-z][A-Za-z0-9_-]{0,63}\z`)
-	crateChecksum = regexp.MustCompile(`\Asha256:[0-9a-f]{64}\z`)
+	crateChecksum = regexp.MustCompile(`\A(?:sha256:[0-9a-f]{64}|git:[0-9a-f]{40}(?:[0-9a-f]{24})?)\z`)
 )
 
 func validModulePath(name string) bool { return len(name) <= 214 && modulePath.MatchString(name) }
@@ -134,7 +134,7 @@ func validModuleVersion(version string) bool {
 func validModuleHash(hash string) bool { return moduleHash.MatchString(hash) }
 
 // Cargo's identities: a crate's name, a version without a "v", and the
-// checksum of its archive.
+// checksum of its archive or, from a git repository, the commit.
 func validCrateName(name string) bool { return crateName.MatchString(name) }
 func validCrateHash(hash string) bool { return crateChecksum.MatchString(hash) }
 

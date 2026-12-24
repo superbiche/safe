@@ -18,6 +18,9 @@ type Elsewhere interface {
 	// Install fetches what the plan introduces, compares it with the plan, and
 	// reports what is there. Present has each package at its path of the graph.
 	Install(*Run) (projectlane.TreeReport, *Stop)
+	// Settled runs once the project holds the judged files, while it is still
+	// locked. The manager keeps there what lets its next command start at once.
+	Settled(*Run)
 }
 
 // Several is a manager whose plan takes more than one file (go.mod and go.sum).
@@ -103,6 +106,7 @@ func (r *Run) publishElsewhere(m Elsewhere) *Stop {
 		r.facts.published = "lockfile"
 	}
 	r.logPrivate()
+	m.Settled(r)
 	installed.Ok, installed.PresentAll = true, installed.Present
 	report := projectlane.BindReport{Verification: &installed}
 	r.recordConfirmed(report)
