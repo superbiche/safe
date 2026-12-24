@@ -482,6 +482,8 @@ func (c *command) project(r *lane.Run) *lane.Stop {
 func (c *command) settings(r *lane.Run) *lane.Stop {
 	if c.line.alone {
 		c.rt.env = append(c.rt.env, settingPrefix+"ignore_workspace=true")
+		// pnpm add looks for the option itself before it adds to a root.
+		c.rt.settings = append(slices.Clone(c.rt.settings), "--ignore-workspace")
 	}
 	user := c.user(r)
 	effective, ok := user.effective(c.projection)

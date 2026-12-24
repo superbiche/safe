@@ -104,7 +104,7 @@ case "$1" in
     /usr/bin/jq -c --slurpfile known "${known}" '$known[0] as $k | {schema_version: 1, policy: {block_severities: ["critical"]},
       blocklist: [.blocklist_names[]? as $n | $k.blocklist[] | select(. == $n) | {name: ., reason: "blocked by the operator"}],
       identities: [.packages[] | (.name + "@" + .version) as $id | {name, version, advisories: ($k.advisories[$id] // []),
-        coverage: (if ($k.gaps | index($id)) then "incomplete" else "complete" end), gap: (if ($k.gaps | index($id)) then "the advisory database did not answer" else "" end)}]}' ;;
+        coverage: (if ($k.gaps | index($id)) then "missing" else "complete" end), gap: (if ($k.gaps | index($id)) then "the advisory database did not answer" else "" end)}]}' ;;
   repo-audit)
     # The scan of a project, as the ordinary gate reads it and as the lane reports it: no finding.
     out=""
@@ -599,6 +599,10 @@ form() {
     code[${side}]="${RC}" out[${side}]="${OUT}" left[${side}]="$(left_by "${PROJ}")"
   done
   local why; why="$(refusal_of "${words}")"
+  # These go through the gate, or the comparison compares nothing.
+  case "${words}" in
+    install|ci|update|'add b@2.0.0 -w'|'remove c -w'|dedupe) [[ "${code[gate]}" == 0 ]] || { fail "form '$2': the ordinary gate itself ends with ${code[gate]}: ${out[gate]}"; return; } ;;
+  esac
   if [[ "${code[gate]}" != 0 ]]; then
     if [[ "${code[lane]}" == 0 ]]; then pass "form '$2': gate ${code[gate]}, lane 0"; else pass "form '$2': gate ${code[gate]}, lane ${code[lane]}"; fi
   elif [[ -n "${why}" && "${code[lane]}" == 100 && "${out[lane]}" == *"${why}"* ]]; then pass "form '$2': gate 0, lane refuses (${why})"
