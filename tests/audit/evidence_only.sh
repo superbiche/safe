@@ -155,7 +155,7 @@ before="$(tree)"; audit clean - @p/fixture@1.0.0 --ecosystem npm --gate install
 [[ "$(tree)" != "$before" ]] && pass 'control: the private decision of the ordinary audit writes (an audit-log event)' || fail 'control: the private decision wrote nothing'
 # the return point precedes every write of package_audit_command
 emit_line="$(awk '/^package_audit_command\(\) \{/{f=1} f && /package_audit_evidence_emit "\$PKG_NAME"/{n++; if (n==2) {print NR; exit}}' "$ROOT/bin/safe-audit")"
-first_write="$(awk '/^package_audit_command\(\) \{/{f=1} f && /result_json=|mark_install_known|record_local_install_approval|record_followed|write_check|save_receipt/{print NR; exit}' "$SAFE_AUDIT")"
+first_write="$(awk '/^package_audit_command\(\) \{/{f=1} f && /result_json=|mark_install_known|record_local_install_approval|record_followed|write_check|save_receipt/{print NR; exit}' "$ROOT/bin/safe-audit")"
 if [[ -n "$emit_line" && -n "$first_write" && "$emit_line" -lt "$first_write" ]]; then pass "the evidence emit (line $emit_line) comes before the first write (line $first_write)"; else fail "the evidence emit ($emit_line) is not before the first write ($first_write)"; fi
 prepare_case no-gate
 audit clean - fixture@1.0.0 --ecosystem npm --evidence-only --gate install

@@ -159,7 +159,7 @@ safe_test_layout() {
       sed -i "s#^SAFE_SYSTEM_PATH=/usr/bin:/bin\$#SAFE_SYSTEM_PATH=${tools_dir}:/usr/bin:/bin#" "$dir/$prog" || return 1
       grep -q "^SAFE_SYSTEM_PATH=${tools_dir}:" "$dir/$prog" || return 1
     fi
-    if [[ -n "$probe_dir" && ( "$prog" == safe-audit || "$prog" == safe-run ) ]]; then
+    if [[ -n "$probe_dir" && ( "${prog%.bash}" == safe-audit || "${prog%.bash}" == safe-run ) ]]; then
       sed -i "s#^TOOL_PROBE_DIRS=(\$#TOOL_PROBE_DIRS=(\n  \"${probe_dir}\"#" "$dir/$prog" || return 1
       grep -qF "  \"${probe_dir}\"" "$dir/$prog" || return 1
     fi
@@ -382,6 +382,10 @@ safe_test_write_roots() {
 # safe_test_root <layout-dir> <key> : the root a layout's record names (a suite reads its paths from here, never from a variable)
 safe_test_root() { sed -n "s/^$2=//p" "$1/safe-roots"; }
 
+# safe_test_shell <layout-dir> <program>: the Bash file of a program in a layout, for a suite that sources it. Under SAFE_TEST_PORT the port has the program's name and the layout keeps
+# the Bash beside it.
+safe_test_shell() { if [[ -f "$1/$2.bash" ]]; then printf '%s\n' "$1/$2.bash"; else printf '%s\n' "$1/$2"; fi; }
+
 # safe_test_default_layout <repo-root>: the suite's own copy of the programs, laid out once under its scratch with the suite's roots. A suite runs THIS, never bin/ of the checkout
 # (a program run from the checkout with no record uses the checkout's .safe-dev-roots, which parallel suites would share).
 safe_test_default_layout() {
@@ -482,7 +486,8 @@ if [[ "\${BASH_SOURCE[0]}" == "\$0" ]]; then
   if [[ "\$name" != "$prog" ]]; then mkdir -p "\$fdir/by-name"; ln -sfn "\$FRONT_LAYOUT/$prog" "\$fdir/by-name/\$name"; exec "\${shell[@]}" "\$fdir/by-name/\$name" "\$@"; fi
   exec "\${shell[@]}" "\$FRONT_LAYOUT/$prog" "\$@"   # the layout keeps the checkout's first line: the interpreter is the protected one here, as install.sh writes it
 fi
-. "\$FRONT_LAYOUT/$prog"
+# a suite that sources a program while it is ported (SAFE_TEST_PORT) tests the functions of its Bash, which the layout keeps; what it starts is the port
+if [[ -f "\$FRONT_LAYOUT/$prog.bash" ]]; then . "\$FRONT_LAYOUT/$prog.bash"; else . "\$FRONT_LAYOUT/$prog"; fi
 FRONT
     chmod +x "$front/$prog"
   done
