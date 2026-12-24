@@ -66,8 +66,8 @@ type command struct {
 	// unadmitted: the project's .npmrc has a line no npm of the lane may read.
 	unadmitted bool
 
-	// alone: no directory above declares workspaces that hold the project, and
-	// npm is told not to look. rooted: the project declares workspaces.
+	// alone: the project declares no workspaces and is no member of any above,
+	// and npm is told not to look. rooted: the project declares workspaces.
 	alone, rooted     bool
 	members           []member
 	selected, targets []string
@@ -78,6 +78,8 @@ type command struct {
 	// safe's own reading judges their versions.
 	excludes  []string
 	selection projectlane.Selection
+	// ownCache: npm's cache is in the command's scratch directory.
+	ownCache bool
 }
 
 // Run takes an npm project command through the lane.
