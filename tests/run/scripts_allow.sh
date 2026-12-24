@@ -1046,6 +1046,7 @@ cat > "$tmp/f3-tools/mise" <<'SH'
 state="${F3_STATE_DIR:-}"
 case "${1:-}" in
   ls|env) printf '{}\n'; exit 0 ;;
+  config) [[ "$2" != ls ]] || printf '[]\n'; exit 0 ;;
   settings|which) exit 0 ;;
 esac
 {
@@ -1319,7 +1320,7 @@ pass "F3 full wrapper: forged cli header (arbitrary or exact without random cach
 # F3.2e: Clause 4 globalconfig on disk — exists, NOT listed, and holds ${X} -> unknown, hold, notice names it;
 # and no-over-hold: user file holds ONLY globalconfig=/abs/clean/file (not listed), clean file listed as global -> false stands, no hold, no notice.
 printf 'ignore-scripts=false\n' > "$tmp/f3-op-home/.npmrc"
-printf 'somekey=${UNLISTED_X}\n' > "$tmp/f3-global/unlisted-interp.npmrc"
+printf 'ignore-scripts=${UNLISTED_X}\n' > "$tmp/f3-global/unlisted-interp.npmrc"
 f3_reset_state
 printf '%s\n' "$tmp/f3-global/unlisted-interp.npmrc" > "$F3_STATE/global.path"
 : > "$F3_STATE/omit-global-layer"
