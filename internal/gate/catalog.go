@@ -5,6 +5,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+
+	"github.com/superbiche/safe/internal/yamlsubset"
 )
 
 // A catalog is the list of versions that the root of a workspace declares.
@@ -53,94 +55,28 @@ func pnpmCatalogEntry(dir, catalog, name string) string {
 	for _, dir := range upward(dir) {
 		// The nearest one is the root of the workspace.
 		if raw, err := os.ReadFile(dir + "/pnpm-workspace.yaml"); err == nil {
-			return workspaceCatalog(string(raw), catalog, name)
+			return workspaceCatalog(raw, catalog, name)
 		}
 	}
 	return ""
 }
 
-// workspaceCatalog reads an entry of a pnpm-workspace.yaml laid out as pnpm
-// writes it: nested keys, one per line. In any other layout (flow maps,
-// anchors) it finds nothing.
-func workspaceCatalog(text, catalog, name string) string {
-	if catalog == "" {
+// workspaceCatalog is an entry of a pnpm-workspace.yaml. "catalog" is another
+// spelling of the catalog "default". A file that YAML readers could read in
+// different ways has none.
+func workspaceCatalog(raw []byte, catalog, name string) string {
+	documents, err := yamlsubset.Parse(raw)
+	if err != nil || len(documents) != 1 {
+		return ""
+	}
+	file := documents[0]
+	if catalog == "" || catalog == "default" {
+		if version := file.Get("catalog", name).String(); version != "" {
+			return version
+		}
 		catalog = "default"
 	}
-	section, current := "", ""
-	outer, inner := -1, -1
-	for line := range strings.SplitSeq(text, "\n") {
-		line = strings.TrimRight(line, " \t\r")
-		body := strings.TrimLeft(line, " ")
-		if body == "" || body[0] == '#' || body[0] == '\t' {
-			continue
-		}
-		indent := len(line) - len(body)
-		key, value, ok := yamlPair(body)
-		if indent == 0 {
-			section, current, outer, inner = "", "", -1, -1
-			if ok && value == "" {
-				section = key
-			}
-			continue
-		}
-		if outer < 0 {
-			outer = indent
-		}
-		switch {
-		case section == "catalog" && indent == outer:
-			if ok && catalog == "default" && key == name {
-				return value
-			}
-		case section == "catalogs" && indent == outer:
-			current, inner = "", -1
-			if ok && value == "" {
-				current = key
-			}
-		case section == "catalogs" && current == catalog:
-			if inner < 0 {
-				inner = indent
-			}
-			if ok && indent == inner && key == name {
-				return value
-			}
-		}
-	}
-	return ""
-}
-
-// yamlPair splits "key: value", either of them quoted or not.
-func yamlPair(text string) (key, value string, ok bool) {
-	rest := ""
-	if quote := text[0]; quote == '"' || quote == '\'' {
-		end := strings.IndexByte(text[1:], quote)
-		if end < 0 {
-			return "", "", false
-		}
-		key, rest = text[1:end+1], strings.TrimLeft(text[end+2:], " \t")
-		if !strings.HasPrefix(rest, ":") {
-			return "", "", false
-		}
-		rest = rest[1:]
-	} else {
-		at := strings.Index(text+" ", ": ")
-		if at < 0 {
-			return "", "", false
-		}
-		key, rest = strings.TrimRight(text[:at], " \t"), text[at+1:]
-	}
-	if rest != "" && rest[0] != ' ' && rest[0] != '\t' {
-		return "", "", false
-	}
-	value = strings.TrimSpace(rest)
-	if value != "" && (value[0] == '"' || value[0] == '\'') {
-		value, _, _ = strings.Cut(value[1:], value[:1])
-		return key, value, true
-	}
-	if strings.HasPrefix(value, "#") {
-		value = ""
-	}
-	value, _, _ = strings.Cut(value, " #")
-	return key, strings.TrimSpace(value), true
+	return file.Get("catalogs", catalog, name).String()
 }
 
 // bunCatalogEntry reads the manifest of the workspace's root. bun ignores the

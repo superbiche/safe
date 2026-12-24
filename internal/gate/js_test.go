@@ -243,6 +243,8 @@ other:
 		{"pnpm", workspace, "", "flow@catalog:", "flow@catalog"},
 		{"pnpm", "", "", "a@catalog:", "a@catalog"},
 		{"pnpm", "catalog:\r\n  a: 1.0.0\r\n", "", "a@catalog:", "a@1.0.0"},
+		{"pnpm", "catalog: {a: 1.0.0}\n", "", "a@catalog:", "a@1.0.0"},
+		{"pnpm", "x: &v 1.0.0\ncatalog:\n  a: *v\n", "", "a@catalog:", "a@catalog"},
 		{"pnpm", "catalog:\n  a: https://x.example/a.tgz\n", "", "a@catalog:", "a@catalog"},
 		{"bun", manifest, "{}", "a@catalog:", "a@^1.0.0"},
 		{"bun", manifest, "{}", "a@catalog:old", "a@0.9.0"},
