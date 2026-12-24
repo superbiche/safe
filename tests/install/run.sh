@@ -1561,9 +1561,10 @@ run_zsh() {
   fi
   # The one-shot cases ask about eligible refusals: an environment that names a configuration file is a start-up input and makes a
   # refusal never confirmable (a case for it sets one itself), so the suite's own hermetic configuration variables are left out here.
+  # env by its path: a case can put a program of that name first on the caller's PATH.
   local -a clean_env=()
   if [[ " ${FUNCNAME[*]} " == *" case_project_lane_oneshot_"* || " ${FUNCNAME[*]} " == *" oneshot_"* ]]; then
-    clean_env=(env -u npm_config_globalconfig -u npm_config_userconfig -u NPM_CONFIG_GLOBALCONFIG -u NPM_CONFIG_USERCONFIG)
+    clean_env=(/usr/bin/env -u npm_config_globalconfig -u npm_config_userconfig -u NPM_CONFIG_GLOBALCONFIG -u NPM_CONFIG_USERCONFIG)
   fi
   if [[ -r /proc/self/environ ]]; then
     local _ev _en
@@ -1572,7 +1573,7 @@ run_zsh() {
       _en="${_ev%%=*}"
       case "${_en}" in
         ''|[0-9]*|*[!A-Za-z0-9_]*)
-          (( ${#clean_env[@]} )) || clean_env=(env)
+          (( ${#clean_env[@]} )) || clean_env=(/usr/bin/env)
           clean_env+=(-u "${_en}")
           ;;
       esac
