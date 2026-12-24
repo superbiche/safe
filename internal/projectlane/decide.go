@@ -365,7 +365,7 @@ func Decide(in Input) Report {
 			report.Coverage = append(report.Coverage, CoverageGap{Name: "", Version: "", Sides: []string{"target"},
 				Gap: "socket root not tied: " + untied.Name + "@" + untied.Version + " names no package the projected lockfile holds", Cause: GapSocketUntied})
 		}
-		if in.Socket.CacheGap != "" {
+		if in.Socket.CacheGap != "" && !in.Socket.Informs {
 			report.Coverage = append(report.Coverage, CoverageGap{Name: "", Version: "", Sides: []string{"target"}, Gap: "socket cache not read: " + in.Socket.CacheGap, Cause: GapSocketCache})
 		}
 	}

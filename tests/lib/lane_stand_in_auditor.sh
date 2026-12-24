@@ -32,9 +32,10 @@ fi
 # Socket's facts on the named roots (package-audit --evidence-only): a fixture, because no Socket credential is available to a live run; every named
 # root scores clear, and no block is cached unless the scenario names one.
 if [[ "${1:-}" == "package-audit" && "$*" == *"--evidence-only"* ]]; then
-  jq -c --arg blocked "${LIVE_SOCKET_BLOCKED:-}" '{schema_version: 1,
+  line='BLOCK (critical supply-chain-risk alert)'; [[ " $* " != *" --batch "* ]] || line='BLOCK (known malware)'
+  jq -c --arg blocked "${LIVE_SOCKET_BLOCKED:-}" --arg line "${line}" '{schema_version: 1,
       roots: [.roots[] | {name, version, outcome: "clear", gate_exit: 0, line: "PASS (score=95)", causes: [], cached: false}],
-      cached_blocks: [.cached[] | select(.name == $blocked) | {name, version, line: "BLOCK (critical supply-chain-risk alert)"}], cache_gap: ""}'
+      cached_blocks: [.cached[] | select(.name == $blocked) | {name, version, line: $line}], cache_gap: ""}'
   exit 0
 fi
 # The whole-project scan, as the lane runs it after a publication (`repo-audit . --deps-only --result-out <file>`): it writes a result

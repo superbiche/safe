@@ -18,6 +18,27 @@ envelope() {
   local score="$1" alerts="$2"
   printf '{"ok":true,"data":{"self":{"score":{"overall":%s},"alerts":%s},"transitively":{"dependencyCount":0,"alerts":[],"score":{"overall":100}}}}\n' "$score" "$alerts"
 }
+# A batch: one row for each package URL, in the shape of `socket package shallow --json` (pinned live in
+# tests/live/socket_envelope.sh). A mode that fails, or that has no batch of its own, answers as for one package.
+if [[ "${1:-} ${2:-}" == "package shallow" ]]; then
+  [[ -z "${MOCK_SOCKET_BATCH_LOG:-}" ]] || printf '%s\n' "$*" >> "$MOCK_SOCKET_BATCH_LOG"
+  overall=0.95 alerts='[]'
+  case "${MOCK_SOCKET_MODE:-clean}" in
+    low) overall=0.4 ;;
+    malware) alerts='[{"key":"k","type":"malware","severity":"critical","category":"supplyChainRisk","action":"error"}]' ;;
+  esac
+  case "${MOCK_SOCKET_MODE:-clean}" in
+    clean|low|malware|reflect-success)
+      rows=()
+      for purl in "${@:3}"; do
+        [[ "$purl" == pkg:* ]] || continue
+        rows+=("{\"inputPurl\":\"$purl\",\"version\":\"${purl##*@}\",\"size\":100,\"score\":{\"overall\":$overall},\"alerts\":$alerts}")
+      done
+      extra=""; [[ "${MOCK_SOCKET_MODE:-clean}" != reflect-success ]] || extra=",\"diagnostic\":\"${SOCKET_SECURITY_API_TOKEN:-}\""
+      printf '{"ok":true,"data":[%s]%s}\n' "$(IFS=,; printf '%s' "${rows[*]}")" "$extra"
+      exit 0 ;;
+  esac
+fi
 # The scored purl is the last non-flag argument: `... score npm name@version --json`.
 scored_version=""
 for arg in "$@"; do
