@@ -66,6 +66,7 @@ case_fixture_allowlist_rejects_unknown_fixture() {
   local sandbox="$SAFE_TEST_ROOT/fixture-allowlist" contract
   mkdir -p "$sandbox"
   cp -rL "$ROOT/tests" "$sandbox/"
+  ln -s "$ROOT/bin" "$ROOT/share" "$sandbox/"   # the lists the isolation reads (ticket 2114)
   contract="$sandbox/tests/contract/home_isolation.sh"
   printf '%s\n' '#!/usr/bin/env bash' '# SAFE_RELEASE_FOLLOW_PRE_FIX_FIXTURE' > "$sandbox/tests/fixtures/rogue.sh"
   chmod 644 "$sandbox/tests/fixtures/rogue.sh"
@@ -87,6 +88,7 @@ case_installed_gate_exception_is_by_name_and_holds_its_conditions() {
     sandbox="$SAFE_TEST_ROOT/installed-gate-$variant"
     mkdir -p "$sandbox"
     cp -rL "$ROOT/tests" "$sandbox/"
+    ln -s "$ROOT/bin" "$ROOT/share" "$sandbox/"
     contract="$sandbox/tests/contract/home_isolation.sh"
     target="$sandbox/tests/live/lane_acceptance.sh"
     sed -i -e '/^case_fixture_allowlist_rejects_unknown_fixture$/d' -e '/^case_installed_gate_exception_is_by_name_and_holds_its_conditions$/d' -e '/^  case_gnupg_daemons_end_with_the_suite exit own$/,/^  case_gnupg_daemons_end_with_the_suite signal inherited$/s/.*/  :/' "$contract"
@@ -283,6 +285,7 @@ case_status_isolation_hides_the_system_scanners() {
   [[ -x "/usr/bin/$tool" ]] || { fail "the hidden-scanner case needs /usr/bin/$tool"; return 0; }
   mkdir -p "$tree/tests/lib" "$tree/share"
   cp "$ROOT/tests/lib/test-isolation.sh" "$tree/tests/lib/"
+  cp "$ROOT/share/env.list" "$tree/share/"; ln -s "$ROOT/bin" "$tree/bin"   # the lists the isolation reads (ticket 2114)
   printf 'cat\tplain\tx\tx\tstart\tx\tx\n%s\tprobed\tx\tx\tuse\tx\tx\n' "$tool" > "$tree/share/tools.list"
   # shellcheck disable=SC2016 # the child shell expands its own parameters
   local probe='. "$1"; safe_test_setup_isolation $2 || exit 1; [[ -f "/usr/bin/$3" ]] && printf "%s:" present; [[ -x "/usr/bin/$3" ]] && printf "executable" || printf "hidden"'
@@ -345,7 +348,7 @@ case_gnupg_daemons_end_with_the_suite() {
   fi
   if [[ -x "$(gpgconf --list-dirs libexecdir)/keyboxd" ]]; then with=keyboxd want=4; fi
   before="$(ls -A -- "$gnupg_sockets" 2>/dev/null || true)"
-  env ${own[@]+"${own[@]}"} /usr/bin/bash "$SAFE_TEST_ROOT/gnupg-child.sh" "$ROOT/tests/lib/test-isolation.sh" "$report" "$how" "$with" > "$report.out" 2>&1 & child=$!
+  "${SAFE_TEST_DEFAULT_SIGNALS[@]}" env ${own[@]+"${own[@]}"} /usr/bin/bash "$SAFE_TEST_ROOT/gnupg-child.sh" "$ROOT/tests/lib/test-isolation.sh" "$report" "$how" "$with" > "$report.out" 2>&1 & child=$!
   if [[ "$how" == signal ]]; then
     while [[ ! -s "$report" ]] && kill -0 "$child" 2>/dev/null && (( tries++ < 300 )); do sleep 0.1; done
     kill -TERM "$child" 2>/dev/null || true

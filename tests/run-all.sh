@@ -65,6 +65,7 @@ SUITES=(
   tests/audit/scan_cache.sh
   tests/audit/scan_report.sh
   tests/audit/tool_resolution.sh
+  tests/audit/scanner_bundle.sh
   tests/audit/lockfile_coverage.sh
   tests/audit/cvss4_known_answers.sh
   tests/audit/scanner_batch.sh
@@ -81,10 +82,12 @@ SUITES=(
   tests/install/setup.sh
   tests/contract/docs_drift.sh
   tests/contract/lane_auditor.sh
+  tests/contract/lane_acceptance.sh
   tests/contract/gate_components.sh
   tests/contract/gate_interpreter.sh
   tests/contract/gate_tools.sh
   tests/contract/home_isolation.sh
+  tests/contract/isolation_environment.sh
   tests/contract/stale_root_cleanup.sh
   tests/contract/aggregate_runner.sh
   tests/contract/wrapper_detect_parity.sh
@@ -156,6 +159,7 @@ EXCLUDED=(
   tests/lib/live-request-log.sh     # the live suites' request log: a "no request" row names what arrived, sourced by them, not a suite
   tests/lib/lane-npm-args.sh        # the live suites' source of the lane's remote-source argument (asks lib/gate-lib.sh), sourced by them and held by tests/install/run.sh, not a suite
   tests/lib/lane-config-stub.sh     # configuration replies shared by the install suites' npm and Node stand-ins, not a suite
+  tests/lib/hex.sh                  # bytes from hexadecimal digits and a lockfile's integrity, in bash alone, sourced by the suites, not a suite
   tests/lib/npm-bundles.sh          # tarballs of the packages that bundle others, and the npm stand-ins' `pack`, sourced by the install suites, not a suite
   tests/lib/npm-option-gate-oracle.sh # the gate-level half of tests/live/npm_option_oracle.sh (SAFE_ORACLE_GATE=1), not a suite
   tests/lib/npm-option-judge.sh     # the judge the gate-level oracle sources, not a suite
