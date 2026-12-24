@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"sort"
@@ -69,6 +70,15 @@ func goodName(s string) bool    { return validPackageName(s) }
 func goodVersion(s string) bool { return validVersion(s) }
 func goodStamp(s string) bool   { return stampGrammar.MatchString(s) }
 
+// goodHost is a host name, or an IPv6 address in its brackets.
+func goodHost(s string) bool {
+	if inner, ok := strings.CutPrefix(s, "["); ok {
+		addr, err := netip.ParseAddr(strings.TrimSuffix(inner, "]"))
+		return err == nil && addr.Is6() && addr.Zone() == "" && strings.HasSuffix(inner, "]")
+	}
+	return hostGrammar.MatchString(s)
+}
+
 // reportHostOf is the host of a resolved location, from its parts and nothing else: userinfo, port, path, query and fragment are not kept.
 func reportHostOf(origin string) string {
 	if hostOf(origin) == "" {
@@ -82,7 +92,10 @@ func reportHostOf(origin string) string {
 		return ""
 	}
 	host := strings.ToLower(u.Hostname())
-	if !hostGrammar.MatchString(host) {
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if !goodHost(host) {
 		return ""
 	}
 	return host
@@ -656,7 +669,7 @@ func decisionOf(r Report, countsOnly bool) ReportDecision {
 		}
 	}
 	for _, a := range r.Adverse {
-		if goodName(a.Name) && goodVersion(a.Version) && hostGrammar.MatchString(a.Host) {
+		if goodName(a.Name) && goodVersion(a.Version) && goodHost(a.Host) {
 			d.Adverse = append(d.Adverse, ReportAdverse{Name: a.Name, Version: a.Version, Host: strings.ToLower(a.Host)})
 		} else {
 			d.AdverseOther++
@@ -978,7 +991,7 @@ func ValidateReportDocument(d ReportDocument) error {
 		}
 	}
 	for _, i := range df.Introduced {
-		if !goodName(i.Name) || !goodVersion(i.Version) || !introReasons[i.Reason] || (i.Host != "" && !hostGrammar.MatchString(i.Host)) || !hostPackageOK(i.CoveredBy) {
+		if !goodName(i.Name) || !goodVersion(i.Version) || !introReasons[i.Reason] || (i.Host != "" && !goodHost(i.Host)) || !hostPackageOK(i.CoveredBy) {
 			return bad("an introduced artifact")
 		}
 	}
@@ -1047,12 +1060,12 @@ func ValidateReportDocument(d ReportDocument) error {
 		}
 	}
 	for _, a := range dec.Adverse {
-		if !goodName(a.Name) || !goodVersion(a.Version) || !hostGrammar.MatchString(a.Host) {
+		if !goodName(a.Name) || !goodVersion(a.Version) || !goodHost(a.Host) {
 			return bad("an adverse artifact")
 		}
 	}
 	for _, p := range dec.PrivateArtifacts {
-		if !goodName(p.Name) || !goodVersion(p.Version) || !hostGrammar.MatchString(p.Host) || len(p.Registries) == 0 {
+		if !goodName(p.Name) || !goodVersion(p.Version) || !goodHost(p.Host) || len(p.Registries) == 0 {
 			return bad("a private artifact")
 		}
 		for _, id := range p.Registries {
