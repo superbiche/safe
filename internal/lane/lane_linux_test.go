@@ -1,7 +1,6 @@
 package lane
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -172,19 +171,18 @@ func TestOnlyOneSoundRowSpeaksForAPackage(t *testing.T) {
 		what, why     string
 		rows          []string
 		outcome, line string
+		more          string // after the rows
 	}{
-		{"a whole answer", "", []string{clear}, "clear", "ok"},
-		{"a finding", "", []string{other, adverse}, "adverse", "low score"},
-		{"the package twice", "", []string{clear, adverse}, "unavailable", "inconsistently"},
-		{"an adverse row without a cause", "", []string{causeless}, "unavailable", "inconsistently"},
-		{"another package only", "", []string{other}, "unavailable", "does not hold this package"},
-		{"no answer", "ran out of time", nil, "unavailable", "ran out of time"},
+		{"a whole answer", "", []string{clear}, "clear", "ok", ""},
+		{"a finding", "", []string{other, adverse}, "adverse", "low score", ""},
+		{"the package twice", "", []string{clear, adverse}, "unavailable", "inconsistently", ""},
+		{"an adverse row without a cause", "", []string{causeless}, "unavailable", "inconsistently", ""},
+		{"another package only", "", []string{other}, "unavailable", "does not hold this package", ""},
+		{"no answer", "ran out of time", nil, "unavailable", "ran out of time", ""},
+		{"a member twice", "", []string{clear}, "unavailable", "not one well-formed document", `,"roots":[]`},
 	} {
-		var rows []json.RawMessage
-		for _, row := range c.rows {
-			rows = append(rows, json.RawMessage(row))
-		}
-		got := socketRows([]identity{{Name: "foo", Version: "1.0.0"}}, rows, c.why)
+		answer := `{"schema_version":1,"cached_blocks":[],"cache_gap":"","roots":[` + strings.Join(c.rows, ",") + `]` + c.more + `}`
+		got := socketResults([]identity{{Name: "foo", Version: "1.0.0"}}, []byte(answer), c.why)
 		if len(got) != 1 || got[0].Outcome != c.outcome || !strings.Contains(got[0].Line, c.line) {
 			t.Errorf("%s: %+v", c.what, got)
 		}

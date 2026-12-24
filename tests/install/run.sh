@@ -22906,7 +22906,7 @@ case_project_lane_tty2_an_answer_clears_its_own_class_and_the_next_class_is_stil
   LANE_PTY=1 LANE_PTY_ANSWERS=$'y\ny\n' SAFE_AUDIT_EVIDENCE_HITS="{\"clean@2.0.0\":${LANE_HIT_HIGH}}" \
     NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
   assert_status 0 "$FUNCNAME: both answered" || return
-  lane_tty_out | grep -q 'override deliberately' && lane_tty_out | grep -q 'was published' || { fail "$FUNCNAME: both classes were not asked: $(lane_tty_out)"; return; }
+  lane_tty_out | grep -q 'override deliberately' && lane_tty_out | grep -q 'inside the cooldown' || { fail "$FUNCNAME: both classes were not asked: $(lane_tty_out)"; return; }
   [[ "$(lane_tty_out | grep -c '\[y/N\]\|override deliberately')" -ge 2 ]] || { fail "$FUNCNAME: fewer than two prompts: $(lane_tty_out)"; return; }
   lane_reset_project
   SAFE_AUDIT_EVIDENCE_HITS="{\"clean@2.0.0\":${LANE_HIT_HIGH}}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
