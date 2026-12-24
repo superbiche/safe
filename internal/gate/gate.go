@@ -89,6 +89,8 @@ type LaneResult struct {
 	Code int
 	// HandOver: the ordinary gate takes the command; the lane said why.
 	HandOver bool
+	// Args are the words the ordinary gate gets then, nil for the command's own.
+	Args []string
 	// Unresolved: npm knows no such command, so it will run nothing.
 	Unresolved bool
 }

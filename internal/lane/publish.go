@@ -61,8 +61,11 @@ func (r *Run) publish() *Stop {
 		r.sayScripts(false, previous, false)
 		return nil
 	}
+	if last, ok := r.Manager.(Finisher); ok {
+		stop = last.Finish(r)
+	}
 	r.sayScripts(true, previous, r.Plan.OwnScripts)
-	return nil
+	return stop
 }
 
 // recordPlan keeps the judged lockfile as a baseline before anything is

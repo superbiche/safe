@@ -85,6 +85,13 @@ type Manager interface {
 	StartupInput(*Run) bool
 }
 
+// Finisher is a manager with work left in the project once the judged tree is
+// there, such as the build of the project's own package. It runs under the
+// project's lock. A Stop says what failed: the judged tree stays.
+type Finisher interface {
+	Finish(*Run) *Stop
+}
+
 // Plan is what a manager established about the command.
 type Plan struct {
 	// Frozen: the command installs the lockfile as it is and introduces nothing
@@ -107,6 +114,9 @@ type Plan struct {
 	AgeFilter bool
 	// OwnScripts: the manager would run the project's own scripts here.
 	OwnScripts bool
+	// Then are the words of what the command does once the judged tree is there
+	// (uv run). The ordinary gate gets them, for what else they fetch.
+	Then []string
 	// Lockfile is the judged plan and Manifest the manifest that goes with it.
 	Lockfile, Manifest string
 	// Before is the copy of the lockfile on disk, empty without one.

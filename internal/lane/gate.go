@@ -20,8 +20,12 @@ func Before(ordinary gate.Tool, covers func(args []string) string, run func(*gat
 			g.Host.Errorf("safe: project lane: %s %s [lane: one-shot, the operator turned the project lane off in the configuration (install.project_lane is false)] — the closure is not judged on this route", g.Tool, verb)
 			return ordinary(g, args)
 		}
-		if result := run(g, args); !result.HandOver {
+		result := run(g, args)
+		if !result.HandOver {
 			return result.Code
+		}
+		if result.Args != nil {
+			args = result.Args
 		}
 		return ordinary(g, args)
 	}
