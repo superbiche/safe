@@ -297,6 +297,20 @@ func (h *Host) Sibling(ctx context.Context, name string, args ...string) *exec.C
 	return cmd
 }
 
+// delegateEnv is the environment of the tool behind the gate.
+func (h *Host) delegateEnv() []string {
+	env := h.Caller.ForDelegate()
+	if mode, _ := seam.Value("env_passthrough"); mode == "all" {
+		// A suite's stub of that tool gets its parameters. Test builds only.
+		for _, name := range h.Caller.Names() {
+			if strings.HasPrefix(name, "SAFE_INSTALL_") {
+				env = append(env, name+"="+h.Caller.Get(name))
+			}
+		}
+	}
+	return env
+}
+
 // AsCaller prepares a tool that must see what the delegate will see. path is
 // absolute, resolved by the gate.
 func (h *Host) AsCaller(ctx context.Context, path string, args ...string) *exec.Cmd {
@@ -304,7 +318,7 @@ func (h *Host) AsCaller(ctx context.Context, path string, args ...string) *exec.
 	if !filepath.IsAbs(path) {
 		cmd.Err = fmt.Errorf("delegate path is not absolute: %q", path)
 	}
-	cmd.Env = h.Caller.ForDelegate()
+	cmd.Env = h.delegateEnv()
 	return cmd
 }
 
@@ -317,7 +331,7 @@ func (h *Host) ExecDelegate(path string, args ...string) int {
 // ExecDelegateAs is ExecDelegate under another argv[0], which is how a version
 // manager knows the tool it stands for.
 func (h *Host) ExecDelegateAs(argv0, path string, args ...string) int {
-	return h.exec(argv0, path, args, h.Caller.ForDelegate())
+	return h.exec(argv0, path, args, h.delegateEnv())
 }
 
 // ExecSibling replaces this process with another program of safe.

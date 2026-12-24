@@ -7920,7 +7920,8 @@ case_mise_exec_gates_inner_command() {
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains $'AUDIT\tpackage-audit\tokpkg\t--ecosystem\tnpm\t--gate\tinstall\t--op\tinstall' "$FUNCNAME" || return
   assert_log_contains $'REAL\tmise\texec\t--\tnpm\tinstall\tokpkg' "$FUNCNAME" || return
-  assert_log_not_contains_fragment $'REAL\tnpm' "$FUNCNAME" || return
+  # (it may ask npm for the operator's script policy: only the install is mise's to run)
+  assert_log_not_contains_fragment $'REAL\tnpm\tinstall' "$FUNCNAME" || return
   pass "$FUNCNAME"
 }
 
