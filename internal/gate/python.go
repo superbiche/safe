@@ -24,13 +24,14 @@ const (
 	uvPipSync      = "uv pip sync"
 	uvAdd          = "uv add"
 	uvToolInstall  = "uv tool install"
+	uvToolUpgrade  = "uv tool upgrade"
 	uvEveryCommand = "uv"
 )
 
 // pythonOptions are all the options of a command: those that take a value and
 // the switches. An entry is the name the gate uses, then the other spellings.
-// They follow pip 26.0, with the options older releases had, and uv 0.11 with
-// its hidden aliases. A switch listed under value hides the word after it. The
+// They follow pip 26.0, with the options older releases had and those of
+// download, wheel and lock, and uv 0.11 with its hidden aliases. A switch listed under value hides the word after it. The
 // other mistake only audits a value.
 var pythonOptions = map[string]struct{ value, switches string }{
 	pipInstall: {
@@ -40,13 +41,13 @@ var pythonOptions = map[string]struct{ value, switches string }{
 			--all-releases --only-final --no-binary --only-binary --uploaded-prior-to --python --log,--log-file,--local-log --keyring-provider
 			--proxy --retries --timeout,--default-timeout --exists-action --trusted-host --cert --client-cert --cache-dir --use-feature
 			--use-deprecated --resume-retries --install-option --global-option --build,-b,--build-dir,--build-directory --download,-d
-			--download-cache --allow-external --allow-unverified`,
+			--download-cache --allow-external --allow-unverified --dest,--destination-dir,--destination-directory --wheel-dir,-w --output,-o`,
 		switches: `--no-deps,--no-dependencies --dry-run --user --no-user --upgrade,-U --force-reinstall --ignore-installed,-I
 			--ignore-requires-python --no-build-isolation --use-pep517 --no-use-pep517 --check-build-dependencies --break-system-packages --compile
 			--no-compile --no-warn-script-location --no-warn-conflicts --require-hashes --no-clean --pre --prefer-binary --no-index --help,-h --debug
 			--isolated --require-virtualenv,--require-venv --verbose,-v --version,-V --quiet,-q --no-input --no-cache-dir
 			--disable-pip-version-check --no-color --no-python-version-warning --process-dependency-links --use-wheel --no-use-wheel --egg
-			--allow-all-external`,
+			--allow-all-external --no-verify`,
 	},
 	uvEveryCommand: {
 		value: `--allow-insecure-host,--trusted-host --cache-dir --color --config-file --config-setting,--config-settings,-C
@@ -75,6 +76,10 @@ var pythonOptions = map[string]struct{ value, switches string }{
 			--build-constraint,--build-constraints,-b --exclude,--excludes --no-binary-package --no-build-package --python-platform --torch-backend`,
 		switches: `--editable,-e --force --lfs --no-binary`,
 	},
+	uvToolUpgrade: {
+		value:    `--no-binary-package --no-build-package --python-platform --torch-backend`,
+		switches: `--all --lfs --no-binary`,
+	},
 }
 
 const (
@@ -98,12 +103,13 @@ type pythonInstall struct {
 	command, label string
 	options        map[string]pythonOption
 
-	// packages are audited. local are paths of this machine, and files the
-	// requirement and constraint files, in the order of the command.
-	packages, local, files []string
-	sources                Selectors
-	// project: the command takes the project scan.
-	project, editable           bool
+	// packages are audited. local are paths of this machine, files the
+	// requirement and constraint files, in the order of the command, and
+	// scripts the Python files whose own text names packages.
+	packages, local, files, scripts []string
+	sources                         Selectors
+	// project: the command takes the project scan. all: it names every tool.
+	project, editable, all      bool
 	directory, projectDir, from string
 	// with are the packages to sort, withEditable those to install in
 	// editable mode.
@@ -122,6 +128,9 @@ func (g *Gate) readPython(command, label string, args []string) (*pythonInstall,
 	for _, table := range tables {
 		p.know(pythonOptions[table].value, true)
 		p.know(pythonOptions[table].switches, false)
+	}
+	if code := p.environment(args); code != 0 {
+		return p, code
 	}
 	if code := p.read(args); code != 0 {
 		return p, code
@@ -147,6 +156,39 @@ func (p *pythonInstall) know(entries string, value bool) {
 
 func (p *pythonInstall) refuse(format string, args ...any) int {
 	return p.gate.refuse(host.Policy, "safe: BLOCKED "+p.label+" — "+format+"; details: safe explain", args...)
+}
+
+// environment takes the settings of the environment that name packages or the
+// project. pip reads every long option there, after PIP_, and adds the command
+// line to a list. uv has a few names, and the command line replaces them.
+func (p *pythonInstall) environment(args []string) int {
+	env := p.gate.Host.Caller
+	if p.command == pipInstall {
+		for _, name := range env.Names() {
+			setting, ours := strings.CutPrefix(name, "PIP_")
+			option := "--" + strings.ReplaceAll(strings.ToLower(setting), "_", "-")
+			if !ours || !slices.Contains(words("--requirement --constraint --build-constraint --requirements-from-script --editable --group"), option) {
+				continue
+			}
+			for _, value := range words(env.Get(name)) {
+				if code := p.take(option, value); code != 0 {
+					return code
+				}
+			}
+		}
+		return 0
+	}
+	p.directory, p.projectDir = env.Get("UV_WORKING_DIR"), env.Get("UV_PROJECT")
+	for name, option := range map[string]string{"UV_CONSTRAINT": "--constraint", "UV_OVERRIDE": "--override", "UV_BUILD_CONSTRAINT": "--build-constraint"} {
+		given := slices.ContainsFunc(args, func(word string) bool {
+			word, _, _ = strings.Cut(word, "=")
+			return p.options[word].name == option
+		})
+		if _, known := p.options[option]; known && !given {
+			p.files = append(p.files, words(env.Get(name))...)
+		}
+	}
+	return 0
 }
 
 func (p *pythonInstall) read(args []string) int {
@@ -267,15 +309,15 @@ func (p *pythonInstall) long(name string) (option pythonOption, known bool, mean
 func (p *pythonInstall) take(name, value string) int {
 	switch name {
 	case "--requirement":
-		p.files = append(p.files, value)
-		p.project = true
+		p.requirements(value)
 	case "--with-requirements":
-		p.files = append(p.files, nonEmpty(strings.Split(value, ","))...)
-		p.project = true
+		p.requirements(nonEmpty(strings.Split(value, ","))...)
 	case "--constraint", "--override", "--build-constraint":
 		p.files = append(p.files, p.constraintFiles(value)...)
 	case "--requirements-from-script":
-		return p.refuse("the packages a script declares (--requirements-from-script) cannot be audited; to allow: list them in a requirements file and name it with --requirement, then retry")
+		p.scripts = append(p.scripts, value)
+	case "--all":
+		p.all = true
 	case "--editable":
 		if p.command == uvToolInstall || p.command == uvAdd {
 			p.editable = true
@@ -312,6 +354,19 @@ func (p *pythonInstall) take(name, value string) int {
 		p.withEditable = append(p.withEditable, splitRequirements(value)...)
 	}
 	return 0
+}
+
+// requirements sorts the files that list packages. uv takes a script there,
+// for the packages it names.
+func (p *pythonInstall) requirements(files ...string) {
+	for _, file := range files {
+		if p.command != pipInstall && strings.HasSuffix(file, ".py") && filepath.Base(file) != "setup.py" {
+			p.scripts = append(p.scripts, file)
+			continue
+		}
+		p.files = append(p.files, file)
+		p.project = true
+	}
 }
 
 // constraintFiles are the files one value names. Before 0.13 uv splits it on
@@ -502,9 +557,14 @@ func (p *pythonInstall) check(g *Gate, isolate bool) int {
 	for _, path := range p.local {
 		g.logArtifact(path)
 	}
+	for _, script := range p.scripts {
+		if code := g.auditScript(p.gate.at(p.directory), p.label, script, p.command != pipInstall, nil); code != 0 {
+			return code
+		}
+	}
 	// The installer can do without its configuration only when nothing else
 	// in the command needs it.
-	isolate = isolate && !p.project && len(p.local) == 0
+	isolate = isolate && !p.project && len(p.local) == 0 && len(p.scripts) == 0
 	g.Selectors.PythonIsolated = isolate
 	code := g.CheckMany("python", p.packages...)
 	if code == 0 && isolate && g.Session.PrivatePython {
@@ -575,86 +635,11 @@ func pip(g *Gate, args []string) int {
 	if code != 0 {
 		return code
 	}
-	if g.Subcommand == "install" || g.Subcommand == "upgrade" {
+	if slices.Contains(words("install upgrade download wheel lock"), g.Subcommand) {
 		// The options before the command count too.
 		if code := g.pythonGate(pipInstall, g.Tool+" "+g.Subcommand, true, slices.Concat(before, after)); code != 0 {
 			return code
 		}
 	}
 	return g.Exec(g.Tool, args...)
-}
-
-// uvRun is "uv run [options] <program>". The program is the project's own:
-// only --with names packages.
-var uvRun = ExecGate{
-	Label: "uv run", Ecosystem: "python", OwnCommand: true,
-	Extra:  words("--with -w"),
-	Refuse: words("--with-requirements"),
-	Value: words(`--python -p --with-editable --index --index-url --extra-index-url --default-index --constraint --constraints --overrides
-		--build-constraints -c --index-strategy --keyring-provider --resolution --prerelease --exclude-newer --config-setting --refresh-package
-		--no-build-package --no-binary-package --no-build-isolation-package --group --only-group --no-group --extra --no-extra --project
-		--directory --python-preference`),
-	Switch: words(`--frozen --locked --no-sync --offline --isolated --no-project --all-extras --no-dev --dev --only-dev --no-default-groups
-		--all-groups --refresh --reinstall --upgrade --all-packages --no-editable --exact --inexact --no-binary --no-build --compile-bytecode
-		--no-compile-bytecode --native-tls --no-cache -n -q --quiet -v --verbose --managed-python --no-managed-python --script -s -m --module`),
-}
-
-var uvToolRun = ExecGate{
-	Label: "uv tool run", Ecosystem: "python",
-	From:   words("--from"),
-	Extra:  words("--with -w"),
-	Refuse: words("--with-requirements"),
-	Value: words(`--python -p --with-editable --index --index-url --extra-index-url --default-index --constraint --constraints --overrides
-		--build-constraints -c --index-strategy --keyring-provider --resolution --prerelease --exclude-newer --config-setting --refresh-package
-		--no-build-package --no-binary-package --no-build-isolation-package`),
-	Switch: words(`--offline --isolated --system --no-project --refresh --reinstall --upgrade -q --quiet -v --verbose --native-tls --no-cache -n
-		--no-binary --no-build`),
-}
-
-func uv(g *Gate, args []string) int {
-	if code := g.uvCheck(args); code != 0 {
-		return code
-	}
-	return g.Exec("uv", args...)
-}
-
-func (g *Gate) uvCheck(args []string) int {
-	before, after, code := g.Route("uv", args)
-	if code != 0 {
-		return code
-	}
-	command := g.Subcommand
-	if command == "pip" || command == "tool" {
-		// uv takes its global options between the two words as well.
-		between, rest, code := g.Route("uv", after)
-		if code != 0 {
-			return code
-		}
-		before, after = slices.Concat(before, between), rest
-		command += " " + g.Subcommand
-	}
-	switch command {
-	case "sync":
-		directory, _ := optionValue(args, "--directory")
-		project, _ := optionValue(args, "--project")
-		there := g.at(directory).at(project)
-		if there.Exists(uvProject...) {
-			return there.ScanProject()
-		}
-	case "run":
-		g.Selectors = ReadSelectors("python", before)
-		return g.ExecGate(uvRun, after)
-	case "tool run":
-		g.Selectors = ReadSelectors("python", before)
-		return g.ExecGate(uvToolRun, after)
-	case "add":
-		return g.pythonGate(uvAdd, uvAdd, false, slices.Concat(before, after))
-	case "tool install":
-		return g.pythonGate(uvToolInstall, uvToolInstall, false, slices.Concat(before, after))
-	case "pip install":
-		return g.pythonGate(uvPipInstall, uvPipInstall, true, slices.Concat(before, after))
-	case "pip sync":
-		return g.pythonGate(uvPipSync, uvPipSync, false, slices.Concat(before, after))
-	}
-	return 0
 }
