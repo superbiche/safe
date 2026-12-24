@@ -147,6 +147,7 @@ type Run struct {
 	cancel   context.CancelCauseFunc
 	signals  chan os.Signal
 	deferred bool // a signal waits until what runs has ended
+	scanning chan scanned
 
 	concealed []string
 }
@@ -173,7 +174,7 @@ func Do(g *gate.Gate, m Manager, verb string) gate.LaneResult {
 
 func (r *Run) steps() *Stop {
 	for _, step := range []func(*Run) *Stop{
-		r.Manager.Route, (*Run).takeLock, r.Manager.Read, r.Manager.Resolve, (*Run).judge, (*Run).publish,
+		r.Manager.Route, (*Run).takeLock, (*Run).sayInterrupted, r.Manager.Read, r.Manager.Resolve, (*Run).judge, (*Run).publish,
 	} {
 		if stop := step(r); stop != nil {
 			return stop
@@ -226,6 +227,19 @@ func (r *Run) takeLock() *Stop {
 		return Refuse(host.Policy, "another command holds this project's lock", "wait for it to finish, then retry")
 	case err != nil:
 		return Broken("the project directory cannot be locked", "use a filesystem that supports locks and retry")
+	}
+	return nil
+}
+
+// sayInterrupted tells of a command that was killed while it published. It
+// comes before anything that can refuse the command. Nothing is replayed: this
+// command judges what it finds.
+func (r *Run) sayInterrupted() *Stop {
+	// A state directory that cannot be read is the publication's to refuse.
+	names, _ := projectlane.InterruptedPublications(r.Storage.Dir("state"), r.Project)
+	if len(names) > 0 {
+		r.Gate.Host.Errorf("safe: a prior project-lane command was interrupted during publication; %s and %s may be newer than what is installed. Re-run %s install through safe before running project code; inspect %s in the project before removing it.",
+			r.Manager.Manifest(), r.Manager.Lockfile(), r.Manager.Tool(), strings.Join(names, ", "))
 	}
 	return nil
 }

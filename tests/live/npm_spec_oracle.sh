@@ -24,46 +24,22 @@ safe_test_setup_isolation || exit 1
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source=tests/lib/safe-core.sh
 source "${ROOT}/tests/lib/safe-core.sh"
+# shellcheck source=tests/lib/lane-calls.sh
+source "${ROOT}/tests/lib/lane-calls.sh"
 
 pass() { printf 'ok - %s\n' "$1"; }
 fail() { printf 'FAIL - %s\n' "$1"; FAILED=1; }
 FAILED=0
 
-# npm's modules: from a genuine npm on PATH, or the real mise's npm (a mise shim
-# on PATH is a gate wrapper), or SAFE_LIVE_NPM.
-npm_bin=""
-while IFS= read -r candidate; do
-  [[ -x "${candidate}" ]] || continue
-  head=$(LC_ALL=C head -n 2 -- "${candidate}" 2>/dev/null)
-  if grep -q '^# safe-gate-wrapper' <<<"${head}"; then
-    if grep -q 'tool=mise' <<<"${head}" && [[ -z "${npm_bin}" ]]; then
-      while IFS= read -r m; do
-        [[ -x "${m}" ]] || continue
-        LC_ALL=C head -n 2 -- "${m}" 2>/dev/null | grep -q '^# safe-gate-wrapper' && continue
-        npm_bin="$("${m}" which npm 2>/dev/null)" && break
-        npm_bin=""
-      done < <(type -a -p mise 2>/dev/null)
-    fi
-    [[ -n "${npm_bin}" ]] && break
-    continue
-  fi
-  npm_bin="${candidate}"
-  break
-done < <(type -a -p npm 2>/dev/null)
-[[ -n "${npm_bin}" || -z "${SAFE_LIVE_NPM:-}" ]] || npm_bin="${SAFE_LIVE_NPM}"
-if [[ -z "${npm_bin}" ]]; then
-  printf 'SKIP: no real npm available\n'
-  exit 0
-fi
+# npm's own modules, from the npm the live oracles share (SAFE_LIVE_NPM names another).
+# shellcheck source=tests/lib/real-tool.sh
+source "${ROOT}/tests/lib/real-tool.sh"
+npm_bin="$(real_npm)" || live_tool_missing 'no real npm available'
 npm_real="$(realpath -- "${npm_bin}")"
-npm_dir="$(cd -- "$(dirname -- "${npm_bin}")/../lib/node_modules/npm" 2>/dev/null && pwd)" \
-  || npm_dir="$(cd -- "$(dirname -- "${npm_real}")/.." && pwd)"
 node_bin="$(dirname -- "${npm_bin}")/node"
-[[ -x "${node_bin}" ]] || node_bin="$(command -v node 2>/dev/null)"
-if [[ ! -d "${npm_dir}/node_modules/npm-package-arg" || -z "${node_bin}" ]]; then
-  printf 'SKIP: npm-package-arg or node not found next to %s\n' "${npm_bin}"
-  exit 0
-fi
+[[ -x "${node_bin}" ]] || node_bin="$(real_node)" || node_bin=""
+npm_dir="$(npm_package_dir "${npm_bin}")" && [[ -d "${npm_dir}/node_modules/npm-package-arg" && -n "${node_bin}" ]] \
+  || live_tool_missing "npm-package-arg or node not found next to ${npm_bin}"
 printf '# npm: %s (npm-package-arg beside it)\n' "${npm_real}"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/safe-spec-oracle.XXXXXX")" || exit 1
@@ -171,7 +147,7 @@ printf '# safe refuses %s of %s spellings that npm takes for the registry (loose
 # --- the probe script the gate runs with the selected node (capability, selection,
 # agreement), against this npm's own modules ---------------------------------------
 probe="${WORK}/lane-probe.cjs"
-GATE_LIB="${ROOT}/lib/gate-lib.sh" bash -c 'source "$GATE_LIB"; safe_gate_lane_write_probe_script "$1"' _ "${probe}" || { fail "the probe script is written"; exit 1; }
+lane_step write_probe_script "${probe}" || { fail "the probe script is written"; exit 1; }
 run_probe() { # <npm dir> <mode> <json>
   printf '%s' "$3" | "${node_bin}" "${probe}" "$1" "$2"
 }

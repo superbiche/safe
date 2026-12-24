@@ -30,6 +30,39 @@ func TestIgnored(t *testing.T) {
 	}
 }
 
+// Every ignored row is acted on, and says once what replaces the variable.
+func TestIgnoredRows(t *testing.T) {
+	var environ, want, sentences []string
+	for _, r := range rows() {
+		if r.holder != "ignored" {
+			if slices.ContainsFunc(rows(), func(other row) bool { return other.ignores(r.name) }) {
+				t.Errorf("%s is taken and ignored", r.name)
+			}
+			continue
+		}
+		name := strings.Replace(r.name, "*", "ANYTHING", 1)
+		environ, want = append(environ, name+"=x"), append(want, name)
+		for _, part := range strings.Split(r.sentence, "; ") {
+			if !slices.Contains(sentences, part) {
+				sentences = append(sentences, part)
+			}
+		}
+	}
+	h, _, stderr := testHost(t, environ...)
+	slices.Sort(want)
+	if names := Ignored(h); len(want) < 20 || !slices.Equal(names, want) {
+		t.Fatalf("got %v, want %v", names, want)
+	}
+	SayIgnored(h)
+	end := "(not read any more); " + strings.Join(sentences, "; ") + "; safe takes from the environment only the names safe doctor lists\n"
+	if line := stderr(); !strings.HasSuffix(line, end) {
+		t.Fatalf("got %q, want the end %q", line, end)
+	}
+	if names := listedNames(); slices.Contains(names, "SSL_CERT_FILE") || !slices.Contains(names, "SAFE_AUDIT_VERBOSE") {
+		t.Fatalf("what safe takes: %v", names)
+	}
+}
+
 func TestInheritedAdapterIsNotIgnored(t *testing.T) {
 	probe, _, _ := testHost(t)
 	adapter := probe.Dir + "/safe-scanner.mjs"

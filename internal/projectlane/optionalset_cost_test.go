@@ -142,3 +142,39 @@ func TestOptionalSetCostOneDeepKeyWithManyNames(t *testing.T) {
 		t.Fatalf("the set has %d members, want %d: the root needs one", len(set), names/2)
 	}
 }
+
+// The same for a workspace selection, which follows only what the selected
+// root reaches: an entry at each of 1 000 levels, and the deepest names 40 000
+// packages that are nowhere.
+func TestSelectionCostOneDeepChainWithManyNames(t *testing.T) {
+	const depth, names = 1000, 40000
+	packages := map[string]any{"": map[string]any{"name": "root", "version": "1.0.0", "dependencies": map[string]any{"a": "1.0.0"}}}
+	key := "node_modules/a"
+	for level := 1; level < depth; level++ {
+		packages[key] = map[string]any{"version": "1.0.0", "dependencies": map[string]any{"a": "1.0.0"}}
+		key += "/node_modules/a"
+	}
+	needs := map[string]any{}
+	for i := 0; i < names; i++ {
+		needs[fmt.Sprintf("lost%05d", i)] = "1.0.0"
+	}
+	packages[key] = map[string]any{"version": "1.0.0", "dependencies": needs}
+	raw, err := json.Marshal(map[string]any{"lockfileVersion": 3, "packages": packages})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := parseJudgedLockfile(raw, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan map[string]bool, 1)
+	go func() { done <- computeReachable(lock, Selection{SelectedRoots: []string{""}}) }()
+	select {
+	case reached := <-done:
+		if len(reached) != depth+1 || !reached[key] {
+			t.Fatalf("the selection reaches %d keys, want the root and the %d entries of the chain", len(reached), depth)
+		}
+	case <-time.After(costDeadline):
+		t.Fatalf("the selection was not computed in %s", costDeadline)
+	}
+}
