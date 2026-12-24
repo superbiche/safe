@@ -2150,6 +2150,27 @@ JSON
   else
     fail "T2a failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
   fi
+  # The same shape committed is an established one: the ordinary gate takes the command, after one line (ticket 2131).
+  if compiled; then
+    ws_commit_all "${w_outer}" nested
+    reset_stub_state; set_default_ws_map
+    run_gate_npm "${w_outer}/examples/sub-mono" install clean@2.0.0
+    if (( GATE_RC == 0 )) && [[ -s "${STUB_STATE}/delegate.log" ]] \
+        && [[ "$(grep -c "^safe: project lane: npm install \[lane: one-shot, a workspace root under the workspace root ${w_outer}, .* the closure is not judged on this route$" "${WORK}/err")" == 1 ]]; then
+      pass "T2a: the same shape committed goes to the ordinary gate, with its one line"
+    else
+      fail "T2a committed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+    fi
+    # an uncommitted change of the outer manifest chooses nothing
+    printf '\n' >> "${w_outer}/package.json"
+    reset_stub_state; set_default_ws_map
+    run_gate_npm "${w_outer}/examples/sub-mono" install clean@2.0.0
+    if (( GATE_RC == 100 )) && [[ ! -s "${STUB_STATE}/delegate.log" ]]; then
+      pass "T2a: with the outer manifest changed since, the shape is refused"
+    else
+      fail "T2a changed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+    fi
+  fi
   # W that IS a member of outer:
   printf '{"name":"@ws/alpha","version":"1.0.0","workspaces":["sub/*"]}\n' > "${w_outer}/packages/alpha/package.json"
   printf '{"name":"sub-b","version":"1.0.0"}\n' > "${w_outer}/packages/alpha/sub/b/package.json"

@@ -6,6 +6,8 @@
 
 - Project lanes: a project is scanned at most once a day. A command that finds a complete scan less than 24 hours old gives its date and its counts in one line, and says when the lockfile changed since. A scan kept by `safe audit repo-audit` now names the directory it read (`project`).
 
+- npm project lane: fewer commands are refused. `--legacy-peer-deps`, `--strict-peer-deps`, `--force`, `--prefer-offline`, `--prefer-online`, `--production`, `--only=prod`, `--no-optional`, `--progress` and the log levels are carried, and `npm update` takes package names. A committed project that the lane cannot judge (an `npm-shrinkwrap.json`, a workspace root under another one, a workspace pattern or an npm setting it does not carry) or an npm older than 11.17.0 takes the ordinary gate, after the one line that says so.
+
 - Security: commands that fetched packages with no audit are now gated: `pip download`, `pip wheel` and `pip lock`, `uv tool upgrade`, the dependencies that a Python script declares in its own text (`uv run`, `uv sync --script`, pip's `--requirements-from-script`, which was refused), and the files and packages that the environment names for pip and uv (`PIP_REQUIREMENT`, `PIP_CONSTRAINT`, `UV_CONSTRAINT`...). `uv run -` works again: the gate refused it.
 
 - Security: the release of a package manager is audited when a command fetches it: `pnpm self-update`, `pnpm with <version>`, `yarn set version`, `yarn policies set-version`, and everything corepack downloads.

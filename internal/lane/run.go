@@ -142,7 +142,7 @@ type Run struct {
 	Policy projectlane.ReleasePolicy
 	Plan   Plan
 
-	routing  bool // nothing was read from a service yet
+	judging  bool // a service was asked something
 	causes   []cause
 	base     Baseline
 	private  *privtrust.View
@@ -173,7 +173,7 @@ type facts struct {
 
 // Do runs one command of a manager. verb is the command by its full name.
 func Do(g *gate.Gate, m Manager, verb string) gate.LaneResult {
-	r := &Run{Gate: g, Manager: m, Verb: verb, routing: true}
+	r := &Run{Gate: g, Manager: m, Verb: verb}
 	r.watch()
 	defer r.unwatch()
 	stop, ended := r.guard(r.steps)

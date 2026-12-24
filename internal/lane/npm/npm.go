@@ -53,8 +53,10 @@ type command struct {
 
 	// What parse read.
 	projected, carried, specs []string
-	saves                     bool
-	choice                    choice
+	// shown are the options that change what npm prints and nothing else.
+	shown  []string
+	saves  bool
+	choice choice
 
 	// The three copies of the project: as it was read, where npm writes the
 	// plan, and where the frozen install is tried.
@@ -111,7 +113,7 @@ func (*command) TreeDir() string             { return "node_modules" }
 func (*command) TreeRecord() string          { return "node_modules/.package-lock.json" }
 
 // Graph marks, in the plan alone, the entries npm will not install.
-func (*command) Graph(r *lane.Run, lockfile string, hosts projectlane.Hosts) (projectlane.Graph, error) {
+func (c *command) Graph(r *lane.Run, lockfile string, hosts projectlane.Hosts) (projectlane.Graph, error) {
 	graph, err := projectlane.LoadGraph(lockfile, hosts)
 	if err != nil || lockfile != r.Plan.Lockfile {
 		return graph, err
@@ -120,7 +122,7 @@ func (*command) Graph(r *lane.Run, lockfile string, hosts projectlane.Hosts) (pr
 	if err != nil {
 		return graph, err
 	}
-	graph.MarkExtraneous(raw)
+	graph.MarkExtraneous(raw, c.selection.LegacyPeers)
 	return graph, nil
 }
 

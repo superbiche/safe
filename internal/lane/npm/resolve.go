@@ -52,8 +52,8 @@ func (c *command) plan(r *lane.Run) *lane.Stop {
 		return c.keepLockfile(r, "fix the cause npm printed and retry")
 	case "dedupe", "prune":
 		if !c.hasLock {
-			return lane.Refuse(host.Policy, "npm "+r.Verb+" on a project with no lockfile is not covered by the project lane: without one npm works from the installed tree, which the lane does not read",
-				"run npm install first, so that the project has a lockfile, then retry").As(lane.ProjectShape)
+			return r.Standing(lane.Refuse(host.Policy, "npm "+r.Verb+" on a project with no lockfile is not covered by the project lane: without one npm works from the installed tree, which the lane does not read",
+				"run npm install first, so that the project has a lockfile, then retry").As(lane.ProjectShape), nil)
 		}
 	}
 	if stop := c.project(r); stop != nil {

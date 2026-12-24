@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -66,7 +67,16 @@ func TestAnOptionReachesBothNpmRunsOrIsRefused(t *testing.T) {
 		{"install --audit", "", "", "", "the option --audit, which cannot"},
 		{"install --no-audit=x", "", "", "", "the option --no-audit, which cannot"},
 		{"install --save-dev=true", "", "", "", "the option --save-dev, which cannot"},
-		{"install --force", "", "", "", "the option --force, which cannot"},
+		{"install --force=x", "", "", "", "the option --force, which cannot"},
+		{"install a --legacy-peer-deps -f --prefer-offline --no-progress", "install a --legacy-peer-deps -f --prefer-offline --no-progress",
+			"--legacy-peer-deps -f --prefer-offline --no-progress", "", ""},
+		{"install --production", "install --omit=dev", "--omit=dev", "", ""},
+		{"ci --only=prod --no-optional", "ci --omit=dev --omit=optional", "--omit=dev --omit=optional", "", ""},
+		{"install --only=dev", "", "", "", "the option --only, which cannot"},
+		{"install --production=false", "", "", "", "the option --production, which cannot"},
+		{"ci --loglevel error -s", "ci", "", "", ""},
+		{"ci --loglevel", "", "", "", "--loglevel without a value"},
+		{"ci --silent=x", "", "", "", "the option --silent, which cannot"},
 		{"install --allow-git=all", "", "", "", "the option --allow-git, which cannot"},
 		{"install --min-release-age=0", "", "", "", "the option --min-release-age, which cannot"},
 		{"install -w", "", "", "", "-w without a workspace member value"},
@@ -77,7 +87,8 @@ func TestAnOptionReachesBothNpmRunsOrIsRefused(t *testing.T) {
 		{"install --iwr=1", "", "", "", "--iwr with a value other than true or false"},
 		{"ci --package-lock-only", "", "", "", "npm ci with --package-lock-only"},
 		{"prune --package-lock-only", "", "", "", "npm prune with --package-lock-only"},
-		{"update a", "", "", "", "naming packages to update"},
+		{"update a @s/b", "update a @s/b", "", "", ""},
+		{"update a@2.0.0", "", "", "", "naming what is no package of the registry to npm update"},
 		{"dedupe a", "", "", "", "naming packages to npm dedupe"},
 	} {
 		cmd, r, _ := newCommand(t, c.line)
@@ -456,6 +467,32 @@ func TestEveryCauseOfTheProbeHasWords(t *testing.T) {
 	cmd, r, _ := newCommand(t, "install")
 	if stop := cmd.refuse(r, finding{Cause: "invariant", Key: "workspaces"}); !strings.Contains(stop.Stake, "did not honour --no-workspaces") {
 		t.Errorf("%+v", stop)
+	}
+}
+
+// A setting of a file is the project's or the operator's: only there can it
+// leave the lane.
+func TestASettingLeavesTheLaneOnlyFromAFile(t *testing.T) {
+	for layer, leaves := range map[string]bool{"project": true, "user": true, "global": true, "builtin": true, "env": false, "cli": false, "default": false} {
+		for _, committed := range []bool{true, false} {
+			cmd, r, _ := newCommand(t, "install")
+			write(t, r.Project+"/package.json", "{}")
+			write(t, r.Project+"/.npmrc", "install-strategy=nested\n")
+			for _, args := range []string{"init -q", "add -A", "-c user.name=t -c user.email=t@example.invalid commit -qm base"} {
+				git := exec.Command("git", strings.Fields(args)...)
+				git.Dir, git.Env = r.Project, []string{"PATH=" + os.Getenv("PATH"), "HOME=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
+				if out, err := git.CombinedOutput(); err != nil {
+					t.Fatalf("git %s: %v\n%s", args, err, out)
+				}
+			}
+			if !committed {
+				write(t, r.Project+"/package.json", "{ }")
+			}
+			stop := cmd.refuse(r, finding{Cause: "setting", Key: "install-strategy", Layer: layer})
+			if left := stop.Route == lane.HandOver; left != (leaves && committed) {
+				t.Errorf("%s, committed %v: %+v", layer, committed, stop)
+			}
+		}
 	}
 }
 

@@ -13063,7 +13063,7 @@ case_project_lane_scan_the_last_complete_one_stands_for_a_day() {
   grep -qE "^${stands} a new one: safe audit repo-audit \.\$" "${ERR_FILE}" || { fail "$FUNCNAME: the line"; grep "^${SCAN_LINE}" "${ERR_FILE}"; return; }
   jq -e '.scan | .earlier and .lockfile_published and .summary.critical.npm == 1' "$(ls -d "${reports}"/*/*.json | tail -n 1)" >/dev/null || { fail "$FUNCNAME: the document"; return; }
   # another lockfile: the line says so, and still no scan
-  lane_reset_project; again "$(lane_lock kept@1.0.0 clean@2.0.1)"
+  lane_reset_project; again "$(lane_lock kept@1.0.0 clean@2.0.0 more@1.0.0)"
   assert_status 0 "$FUNCNAME: another lockfile" || return
   [[ "$(scans)" == 0 ]] && grep -qE "^${stands} the lockfile changed since; " "${ERR_FILE}" || { fail "$FUNCNAME: another lockfile"; grep "^${SCAN_LINE}" "${ERR_FILE}"; return; }
   # a day later the command scans
@@ -15978,9 +15978,9 @@ case_project_lane_unsupported_commands_refuse_without_a_fallback() {
       'install|npm install fixture.tgz' 'install|npm install ./fixture.tgz' 'install|npm install file:../x' \
       'install|npm install github:user/repo' 'install|npm install clean@2.0.0 --package-lock-only=false' \
       'install|npm install clean@2.0.0 -w pkg' 'install|npm install clean@2.0.0 --workspaces' \
-      'install|npm install clean@2.0.0 --no-save' 'install|npm install clean@2.0.0 --legacy-peer-deps' \
+      'install|npm install clean@2.0.0 --no-save' 'install|npm install clean@2.0.0 --install-strategy=nested' \
       'install|npm install clean@2.0.0 --registry=https://r.example/' 'install|npm install clean@2.0.0 --omit=weird' \
-      'install|npm install clean@2.0.0 --' 'install|npm install -- -g' 'update|npm update clean' 'install|npm i ../other' \
+      'install|npm install clean@2.0.0 --' 'install|npm install -- -g' 'update|npm update clean@2.0.0' 'install|npm i ../other' \
       'install|npm install npm:clean@2.0.0' 'install|npm install clean@2.0.0 --node-options=--require=x'; do
     verb="${pair%%|*}"
     script="${pair#*|}"
@@ -16166,7 +16166,7 @@ case_project_lane_frozen_invocation_is_probed_apart() {
   local before key
   before="$(lane_digests)"
   # An ambient lockfile-only or dry-run mode would make `npm ci` clear the tree and extract nothing.
-  for key in 'package-lock-only' 'dry-run' 'install-strategy:"nested"' 'legacy-peer-deps' 'node-options:"--require x"'; do
+  for key in 'package-lock-only' 'dry-run' 'install-strategy:"nested"' 'node-options:"--require x"'; do
     : > "${LOG_FILE}"
     if [[ "${key}" == *:* ]]; then
       value="${key#*:}"
@@ -16703,6 +16703,7 @@ case_project_lane_admission_is_npms_not_a_pattern() {
   # the capability of the delegated npm is read from ITS definitions: one that
   # merely echoes the options in its configuration listing (npm 10.9.2) refuses
   lane_prepare "lane-admission-capability" kept@1.0.0
+  bash_only || printf '\n' >> "${WORK_DIR}/package.json" # an established project goes to the ordinary gate
   lane_refusal_case "$FUNCNAME" install 'older than 11.12.1 or does not define allow-git' 'npm install clean@2.0.0' \
     'NODE_CAPABILITY_JSON={"version":"10.9.2","atFloor":false,"missing":["allow-git"]}' || return
   pass "$FUNCNAME"
@@ -18788,9 +18789,8 @@ lane_oneshot_global_equal() { # label script [VAR=value ...]
 
 # ---- routing, second review (ticket 1633) ------------------------------------------------------
 
-# An npm that lacks the capabilities refuses: what selects a tool version (a lockfile of the version manager, a
-# profile, the environment) cannot be established from the project, so no state of it is compared. The refusal
-# says the operator can put the project on the one-shot lane. Nothing of the version manager's sources is read.
+# An npm that lacks the capabilities leaves an established project to the ordinary gate, and refuses in any other
+# state of it. Nothing of the version manager's sources is read. (The Bash lane refused in both.)
 case_project_lane_routing_an_npm_without_the_capabilities_refuses() {
   skip_lockdiff_case "$FUNCNAME" || return
   local SAFE_TEST_PATH_MID="" old='{"version":"10.9.2","atFloor":false,"missing":["allow-git"]}' layout
@@ -18801,14 +18801,24 @@ case_project_lane_routing_an_npm_without_the_capabilities_refuses() {
   jq -n --arg install "${NODE_DIR}" '{node: [{version: "26.13.1", install_path: $install, source: {type: "mise.toml", path: "mise.toml"}, active: true}]}' > "${CASE_DIR}/mise-ls.json"
   : > "${LOG_FILE}"
   NODE_CAPABILITY_JSON="${old}" lane_run 'npm install clean@2.0.0'
-  lane_unsupported_case "$FUNCNAME: mise, committed selection" install 'a capability-less npm' || return
+  if bash_only; then
+    lane_unsupported_case "$FUNCNAME: mise, committed selection" install 'a capability-less npm' || return
+    ! grep -q '\[lane: one-shot' "${ERR_FILE}" || { fail "$FUNCNAME: one-shot line"; return; }
+  else # the ordinary gate takes the command of an established project
+    assert_err_contains_fragment 'safe: project lane: npm install [lane: one-shot, ' "$FUNCNAME: mise, committed selection" || return
+  fi
   assert_err_contains_fragment 'older than 11.12.1' "$FUNCNAME" || return
-  ! grep -q '\[lane: one-shot' "${ERR_FILE}" || { fail "$FUNCNAME: one-shot line"; return; }
   assert_log_not_contains_fragment $'MISE_REACHED\tls --current --json' "$FUNCNAME" || return
   SAFE_TEST_PATH_MID=""
   # not through a version manager at all
   lane_prepare "lane-cap-refuses-plain" kept@1.0.0
   : > "${LOG_FILE}"
+  if ! bash_only; then
+    lane_oneshot_case "$FUNCNAME: plain npm" install 'older than 11.12.1' 'npm install clean@2.0.0' "NODE_CAPABILITY_JSON=${old}" || return
+    # an uncommitted change of the project chooses nothing
+    lane_prepare "lane-cap-refuses-changed" kept@1.0.0
+    printf '\n' >> "${WORK_DIR}/package.json"
+  fi
   NODE_CAPABILITY_JSON="${old}" lane_run 'npm install clean@2.0.0'
   lane_unsupported_case "$FUNCNAME: plain npm" install 'a capability-less npm' || return
   pass "$FUNCNAME"
@@ -18871,8 +18881,8 @@ case_project_lane_routing_a_committed_cause_never_masks_a_refusal_found_later() 
   # a committed version 1 lockfile alone: today's gate
   lane_oneshot_case "$FUNCNAME: the cause alone" install 'is not a version 2 or 3 lockfile' 'npm install clean@2.0.0' || return
   # the same, with a caller setting the lane refuses on any project: the refusal wins
-  lane_refusal_case "$FUNCNAME: with a refusing setting" install 'legacy-peer-deps' 'npm install clean@2.0.0' \
-    'NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON={"package-lock":true,"ignore-scripts":true,"legacy-peer-deps":true}' || return
+  lane_refusal_case "$FUNCNAME: with a refusing setting" install 'install-strategy' 'npm install clean@2.0.0' \
+    'NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON={"package-lock":true,"ignore-scripts":true,"install-strategy":"nested"}' || return
   # ... with an npm that fails its probe
   : > "${LOG_FILE}"
   NODE_CAPABILITY_STATUS=3 lane_run 'npm install clean@2.0.0'
@@ -19043,7 +19053,7 @@ case_project_lane_routing_the_decision_comes_after_the_frozen_probe() {
   lane_commit
   # the cause alone: today's gate
   lane_oneshot_case "$FUNCNAME: the cause alone" install 'is not a version 2 or 3 lockfile' 'npm install clean@2.0.0' || return
-  for frozen in '{"package-lock":true,"ignore-scripts":true,"legacy-peer-deps":true}' '{"package-lock":true,"ignore-scripts":true,"package-lock-only":true}' \
+  for frozen in '{"package-lock":true,"ignore-scripts":true,"install-strategy":"nested"}' '{"package-lock":true,"ignore-scripts":true,"package-lock-only":true}' \
       '{"package-lock":true,"ignore-scripts":true,"omit":["dev"]}'; do
     lane_prepare "lane-frozen-after-$(( ++SCRATCH_SEQ ))" kept@1.0.0
     lane_lock kept@1.0.0 | jq -c '.lockfileVersion = 1' > "${WORK_DIR}/package-lock.json"
@@ -21174,7 +21184,7 @@ case_project_lane_candidates_the_command_of_the_refusal_passes() {
   skip_lockdiff_case "$FUNCNAME" || return
   bash_only && { pass "$FUNCNAME"; return; } # the table is the compiled lane's
   local hits run
-  hits="{\"fresh@1.0.0\":${LANE_HIT_MEDIUM},\"fresh@1.6.0\":${LANE_HIT_CRITICAL},\"fresh@3.0.0\":[{\"id\":\"MAL-2026-1\",\"severity\":\"critical\",\"malware\":true}]}"
+  hits="{\"fresh@1.0.0\":${LANE_HIT_MEDIUM},\"fresh@2.1.0\":${LANE_HIT_MEDIUM},\"fresh@1.6.0\":${LANE_HIT_CRITICAL},\"fresh@3.0.0\":[{\"id\":\"MAL-2026-1\",\"severity\":\"critical\",\"malware\":true}]}"
   lane_prepare "lane-candidates" kept@1.0.0 fresh@1.0.0
   cooldown_registry_start "${CASE_DIR}" fresh@0.9.0=9000 fresh@1.0.0=8000 fresh@1.4.0=2500 fresh@1.5.0=2400 fresh@1.6.0=2300 fresh@2.0.0=1200 \
     fresh@2.1.0-rc.1=1100 fresh@2.1.0=20 fresh@3.0.0=900 kept@1.0.0=9000
@@ -24913,7 +24923,6 @@ if [[ "${1:-}" == */npm-cli.js ]]; then
     while IFS= read -r line || [[ -n "${line}" ]]; do
       case "${line}" in
         node-options=*) extra="$(/usr/bin/jq -cn --argjson e "${extra}" --arg v "${line#*=}" '$e + {"node-options":$v}')" ;;
-        legacy-peer-deps=true) extra="$(/usr/bin/jq -cn --argjson e "${extra}" '$e + {"legacy-peer-deps":true}')" ;;
         install-strategy=*) extra="$(/usr/bin/jq -cn --argjson e "${extra}" --arg v "${line#*=}" '$e + {"install-strategy":$v}')" ;;
       esac
     done < "${HOME}/.npmrc"
@@ -25214,12 +25223,12 @@ case_doctor_project_lane_config_audit_readiness() {
     fail "$FUNCNAME (startup node-options: ${out_json})"; return
   fi
 
-  # 3. config-audit: ordinary unsupported setting (legacy-peer-deps) in user npmrc
-  printf 'legacy-peer-deps=true\n' > "${rh}/.npmrc"
+  # 3. config-audit: ordinary unsupported setting (install-strategy) in user npmrc
+  printf 'install-strategy=nested\n' > "${rh}/.npmrc"
   out_json="$(cd -- "${cwd}" && env -i PATH="${fake_npm}/bin:/usr/bin:/bin" HOME="${rh}" "${layout}/safe" doctor --json 2>/dev/null)" || rc=$?
   if (( rc != 0 )) \
-    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "setting" and .key == "legacy-peer-deps")' <<<"${out_json}" >/dev/null 2>&1; then
-    fail "$FUNCNAME (legacy-peer-deps: ${out_json})"; return
+    || ! jq -e '.features.npm_project_lane_readiness | .state == "not_ready" and any(.causes[]; .code == "setting" and .key == "install-strategy")' <<<"${out_json}" >/dev/null 2>&1; then
+    fail "$FUNCNAME (install-strategy: ${out_json})"; return
   fi
 
   # 4. Non-canonical default registry in user npmrc (must name key "registry" and never print the URL value)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/superbiche/safe/internal/gate/npmgate"
 	"github.com/superbiche/safe/internal/lane"
+	"github.com/superbiche/safe/internal/laneredact"
 	"github.com/superbiche/safe/internal/projectlane"
 )
 
@@ -140,6 +141,37 @@ func (c *command) parse(r *lane.Run) *lane.Stop {
 			}
 			c.carried = append(c.carried, arg)
 			project(arg)
+		case "--production", "--only", "--no-optional":
+			// npm's older words for an omission.
+			omit := "--omit=dev"
+			switch {
+			case name == "--no-optional" && !valued:
+				omit = "--omit=optional"
+			case name == "--production" && (!valued || value == "true"), name == "--only" && (value == "prod" || value == "production"):
+			default:
+				return refuse(notCarried(name))
+			}
+			c.carried = append(c.carried, omit)
+			project(omit)
+		case "--legacy-peer-deps", "--strict-peer-deps", "--force", "-f", "--prefer-offline", "--prefer-online", "--progress", "--no-progress":
+			if valued && (value != "true" || name == "--no-progress") {
+				return refuse(notCarried(name))
+			}
+			c.carried = append(c.carried, arg)
+			project(arg)
+		case "--loglevel", "--silent", "-s", "--quiet", "-q", "--verbose", "-d", "-dd", "-ddd":
+			// What the caller sees is the install. The plan's npm speaks to the
+			// lane.
+			if valued && (name != "--loglevel" || value == "") {
+				return refuse(notCarried(name))
+			}
+			c.shown = append(c.shown, arg)
+			if name == "--loglevel" && !valued {
+				if i++; i == len(c.args) || strings.HasPrefix(c.args[i], "-") {
+					return refuse(arg + " without a value")
+				}
+				c.shown = append(c.shown, c.args[i])
+			}
 		case "--ignore-scripts":
 			if valued && value != "true" {
 				return refuse(notCarried(name))
@@ -223,7 +255,11 @@ func (c *command) parse(r *lane.Run) *lane.Stop {
 				return refuse(notCarried(name))
 			}
 			if r.Verb == "update" {
-				return refuse("naming packages to update")
+				if !projectlane.ValidPackageName(arg) {
+					return refuse("naming what is no package of the registry to npm update (" + laneredact.Text(arg) + ")")
+				}
+				project(arg)
+				continue
 			}
 			if r.Verb != "install" {
 				return refuse("naming packages to npm " + r.Verb)

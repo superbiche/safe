@@ -61,7 +61,7 @@ func (r *Run) judge() *Stop {
 	}
 	// From the first question to a service on, no refusal can be answered with
 	// the one-shot route: the lane may hold findings then.
-	r.routing = false
+	r.judging = true
 	d.readAt = time.Now()
 	r.readAdvisories(d)
 	d.socket = r.readSocketCache(d.target)

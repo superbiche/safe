@@ -67,6 +67,18 @@ func lockEdges(e *lockEntry, project bool) map[string]edgeKind {
 	return edges
 }
 
+// dropPeers reads the lockfile as an npm with legacy-peer-deps does.
+func (lock *judgedLock) dropPeers() {
+	lock.root.peerDependencies = nil
+	for _, entries := range []map[string]*lockEntry{lock.entries, lock.members} {
+		for _, entry := range entries {
+			if entry != nil {
+				entry.peerDependencies = nil
+			}
+		}
+	}
+}
+
 // The directories of a lockfile: the root, the workspace members, the entries, and the directories that are only on
 // the way to one of them. A directory's parent is what parentEntry cuts it down to.
 type dirKind uint8
@@ -352,7 +364,7 @@ func excusedAsExtraneous(set map[string]bool, key string, entry *lockEntry) bool
 // lockfile this reading cannot prove anything on marks nothing: the verifier has the last word on the tree either way.
 //
 // The same reading gives each occurrence what it needs and who names it, for the refusals that say where a package comes from.
-func (g Graph) MarkExtraneous(lockfile []byte) {
+func (g Graph) MarkExtraneous(lockfile []byte, legacyPeers bool) {
 	locals, err := lockdiff.ParseLocalPackages(lockfile, "lockfile")
 	if err != nil {
 		return
@@ -367,6 +379,9 @@ func (g Graph) MarkExtraneous(lockfile []byte) {
 	lock, err := parseJudgedLockfileWithMembers(lockfile, false, members)
 	if err != nil {
 		return
+	}
+	if legacyPeers {
+		lock.dropPeers()
 	}
 	set := computeExtraneousSet(lock)
 	at := make(map[string]*Occurrence, len(g.Occurrences))

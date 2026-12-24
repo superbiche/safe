@@ -80,7 +80,12 @@ func (c *command) workspaces(r *lane.Run) *lane.Stop {
 		return lane.Broken("workspace discovery failed ("+err.Error()+")", "rerun install.sh or repair package.json and retry")
 	}
 	if !found.Ok {
-		return lane.Refuse(host.Policy, "workspace discovery ("+found.Reason+": "+found.Detail+") is not covered by the project lane", "correct the workspace configuration or symlinks in the project and retry")
+		stop := lane.Refuse(host.Policy, "workspace discovery ("+found.Reason+": "+found.Detail+") is not covered by the project lane", "correct the workspace configuration or symlinks in the project and retry")
+		if found.Reason == projectlane.ReasonWorkspacePattern || found.Reason == projectlane.ReasonWorkspaceCap {
+			return r.Standing(stop, nil)
+		}
+		// A link, or a file that cannot be read, need not be committed.
+		return stop
 	}
 	if !found.HasWorkspaces {
 		if c.choice.any {
@@ -103,7 +108,7 @@ func (c *command) workspaces(r *lane.Run) *lane.Stop {
 	}
 	for _, m := range answer.Members {
 		if !projectlane.ValidWorkspaceRel(m.Path) {
-			return r.Unsupported("workspace member path " + laneredact.Text(m.Path) + " (unsupported characters or leading -)").As(lane.ProjectShape)
+			return r.Standing(r.Unsupported("workspace member path "+laneredact.Text(m.Path)+" (unsupported characters or leading -)").As(lane.ProjectShape), []string{m.Path + "/package.json"})
 		}
 	}
 	if r.Verb == "update" && c.saves {
@@ -264,19 +269,19 @@ func (c *command) above(r *lane.Run) *lane.Stop {
 		own, err := projectlane.ProjectHasWorkspaces(r.Project, projectlane.WorkspaceLimits{})
 		root = err == nil && own.HasWorkspaces
 	}
-	outside := ""
+	outside, dir := "", ""
 	for i, a := range ancestors(r.Project) {
 		declares, stop := c.memberOf(r, a, i, root)
 		if stop != nil {
 			return stop
 		}
 		if declares && outside == "" {
-			outside = laneredact.Text(a.dir)
+			outside, dir = laneredact.Text(a.dir), a.dir
 		}
 	}
 	if root && outside != "" {
-		return lane.Refuse(host.Policy, "a workspace root under the workspace root "+outside+", outside its members (the lane serves a workspace root only when no directory above it declares workspaces)",
-			"move this workspace outside "+outside+", or remove workspaces from "+outside+"/package.json")
+		return r.Standing(lane.Refuse(host.Policy, "a workspace root under the workspace root "+outside+", outside its members (the lane serves a workspace root only when no directory above it declares workspaces)",
+			"commit both manifests, move this workspace outside "+outside+", or remove workspaces from "+outside+"/package.json, then retry"), nil, dir)
 	}
 	c.alone = !root
 	return nil
