@@ -818,34 +818,42 @@ func TestReportDocumentPrivateOrigins(t *testing.T) {
 	graph := []byte(`{"graph":{"occurrences":[{}]}}`)
 
 	// 1. Trusted private artifact keeps host only (never path, port, or credentials).
-	rTrusted := Report{
-		SchemaVersion: ReportSchema,
-		Baseline:      BaselineStatus{Source: baselineEmpty},
-		Outcome:       Outcome{Status: "clear"},
-		PrivateArtifacts: []PrivateArtifact{
-			{Name: "@corp/lib", Version: "1.0.0", Origin: "http://127.0.0.1:18443/api/packages/org/npm", Registries: []string{"corp"}},
-		},
+	for origin, host := range map[string]string{
+		"http://127.0.0.1:18443/api/packages/org/npm": "127.0.0.1",
+		"http://[::1]:18443/api/packages/org/npm":     "[::1]",
+		"https://[2001:DB8::a]/api/packages/org/npm":  "[2001:db8::a]",
+	} {
+		rawRep, _ := json.Marshal(Report{
+			SchemaVersion:    ReportSchema,
+			Baseline:         BaselineStatus{Source: baselineEmpty},
+			Outcome:          Outcome{Status: "clear"},
+			PrivateArtifacts: []PrivateArtifact{{Name: "@corp/lib", Version: "1.0.0", Origin: origin, Registries: []string{"corp"}}},
+		})
+		doc, err := BuildReportDocument(ReportInputs{
+			Now: now, SafeVersion: "1.0.0", Verb: "install", DryRun: true, Status: 0,
+			Report: rawRep, Graph: graph, Judged: judged,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(doc.Decision.PrivateArtifacts) != 1 || doc.Decision.PrivateArtifacts[0].Host != host {
+			t.Fatalf("%s: PrivateArtifacts = %+v, want the host %s", origin, doc.Decision.PrivateArtifacts, host)
+		}
+		marshaled, err := MarshalReportDocument(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckReportDocument(marshaled); err != nil {
+			t.Fatalf("CheckReportDocument failed: %v", err)
+		}
+		if strings.Contains(string(marshaled), "18443") || strings.Contains(string(marshaled), "/api/packages") {
+			t.Fatalf("report leaked port or path: %s", marshaled)
+		}
 	}
-	rawRep, _ := json.Marshal(rTrusted)
-	doc, err := BuildReportDocument(ReportInputs{
-		Now: now, SafeVersion: "1.0.0", Verb: "install", DryRun: true, Status: 0,
-		Report: rawRep, Graph: graph, Judged: judged,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(doc.Decision.PrivateArtifacts) != 1 || doc.Decision.PrivateArtifacts[0].Host != "127.0.0.1" {
-		t.Fatalf("PrivateArtifacts = %+v", doc.Decision.PrivateArtifacts)
-	}
-	marshaled, err := MarshalReportDocument(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := CheckReportDocument(marshaled); err != nil {
-		t.Fatalf("CheckReportDocument failed: %v", err)
-	}
-	if strings.Contains(string(marshaled), "18443") || strings.Contains(string(marshaled), "/api/packages") {
-		t.Fatalf("report leaked port or path: %s", marshaled)
+	for _, host := range []string{"[::1", "[::1]:80", "[127.0.0.1]", "[fe80::1%eth0]", "[]", "::1", "a:80"} {
+		if goodHost(host) {
+			t.Errorf("%q is accepted as a host", host)
+		}
 	}
 
 	// 2. private_origin malice & private_origin_review class + prompt round-trip cleanly.
