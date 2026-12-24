@@ -107,3 +107,18 @@ func TestCapabilities(t *testing.T) {
 		}
 	}
 }
+
+func TestTheLeadIsWhatTheLastOptionSays(t *testing.T) {
+	dir := t.TempDir()
+	e, err := ParseEntry([]string{"--result-out", "a", "--result-out", "b", "--artifact-lockfile", "l", "--socket-consent", "--scratch", dir,
+		"--socket-budget", "20", "--fresh-budget", "120", "check", "left-pad@1", "--result-out"}, "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Lead{ResultOut: "b", ArtifactLockfile: "l", SocketConsent: true, Scratch: dir, SocketBudget: 20, FreshBudget: 120}); e.Lead != want {
+		t.Errorf("lead = %+v, want %+v", e.Lead, want)
+	}
+	if want := []string{"left-pad@1", "--result-out"}; !slices.Equal(e.Args, want) {
+		t.Errorf("args = %q, want %q", e.Args, want)
+	}
+}

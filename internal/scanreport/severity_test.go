@@ -142,7 +142,7 @@ func TestOneLine(t *testing.T) {
 		t.Errorf("bidirectional override: %q", got)
 	}
 	for _, r := range "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069" + "\u00ad\u200b\u200c\u200d\u2060\ufeff\U000e0041" {
-		if got := oneLine("a" + string(r) + "b"); got != "ab" {
+		if got := OneLine("a" + string(r) + "b"); got != "ab" {
 			t.Errorf("%U: %q", r, got)
 		}
 		if got := withNote(string(r)); got != "" {
@@ -155,7 +155,7 @@ func TestOneLine(t *testing.T) {
 		"\u009b2J\u009d0;t\u009c\u0090q\u0085": "2J 0;t q",
 		"a\u2028b\u2029c\u00a0d":               "a b c d",
 	} {
-		if got := oneLine(in); got != want {
+		if got := OneLine(in); got != want {
 			t.Errorf("%q => %q, want %q", in, got, want)
 		}
 	}
@@ -163,7 +163,7 @@ func TestOneLine(t *testing.T) {
 		"plain ASCII ~!@#$%^&*()_+`{}|[]\\:\";'<>?,./", "déjà vu, naïve e\u0301", "日本語 한국어", "שלום עולם", "مرحبا بالعالم",
 		"نص\u0600١٢", "हिन्दी", "👍🏽 ❤\ufe0f", "a — b … c",
 	} {
-		if got := oneLine(text); got != text {
+		if got := OneLine(text); got != text {
 			t.Errorf("%q changed to %q", text, got)
 		}
 	}
