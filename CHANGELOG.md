@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `safe audit socket-prefetch [<project>...]` scores with Socket, up to 1,024 packages in one call, what the lockfiles of this machine hold and the cache does not. The daily tools-scan timer runs it, so an install finds the score of a known version in the cache and has no question to ask about it. It uses at most `install.socket.prefetch_daily_units` of the quota a day (300 by default, 3 calls) and leaves 200 units for the commands of the hour. Private names are never sent. Only a package Socket knows as malware makes it fail (exit 20).
+
 - The timers of `install.sh --review-timer` and `--tools-scan-timer` start when safe is installed under a path with a space. The units named the program and its `PATH` without quotes, so systemd cut the path at the space.
 
 - The project lane for pnpm 11 and 12 is in the code, and no installed command uses it yet. It judges `pnpm install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci` on what they introduce, and installs exactly what it judged. `safe gate pnpm` keeps today's gate until a release installs the compiled one, which has the lane in front of it.

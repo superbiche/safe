@@ -1279,6 +1279,40 @@ socket login
 
 For predictable repeated use, use a Socket account token. The practical token scope for `socket package score` is `packages:list`. `safe doctor` reports the Socket CLI and token wiring.
 
+### Scores ahead of the installs
+
+`safe audit socket-prefetch [<project>...]` asks Socket about packages before a
+command needs them. Without a project it reads the lockfiles under the scan root
+of the local machine in `machines.json`, found as `machine-audit` finds them:
+`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock` (Yarn
+Classic and Berry), `bun.lock`, `uv.lock` and `poetry.lock`. The daily timer of
+[tools-scan](tools-scan.md) runs it.
+
+- **What is asked.** The packages of `install.socket.ecosystems` that have an
+  exact version and no score of this machine in the cache, or one that expires
+  within 26 hours. Those of the lockfiles that changed last come first. A package
+  Socket has no reading of is not asked about again until
+  `install.socket.cache_ttl_days` has passed. A score that another machine wrote
+  in a shared cache does not count: it can only make a verdict worse.
+- **What it costs.** One call scores up to 1,024 packages for 100 units of the
+  quota, like a call for one package. `install.socket.prefetch_daily_units` limits
+  a day ([configuration](configuration.md)). What does not fit waits for the next
+  runs.
+- **What never leaves.** A name under a registered private namespace, and a
+  package that the lockfile does not take from npm's public registry or PyPI.
+  pnpm, Yarn Berry and Bun leave the registry out of the lockfile when it comes
+  from their settings. safe then reads the `.npmrc`, `.yarnrc.yml`,
+  `pnpm-workspace.yaml` and `bunfig.toml` of the project, of the directories above
+  it and of the home, and `~/.config/pnpm/rc`. A scope that one of them sends to
+  another registry stays out, and so does the whole lockfile when one of these
+  files cannot be read. A registry that only an environment variable names is not
+  seen: register its namespace (`safe run private-registry add`).
+- **What it says.** One line of counts. A rate limit or an outage is part of that
+  line, and the exit status stays 0. It asks nothing. A package that Socket knows
+  as malware is named with the lockfiles that hold it and its page on socket.dev,
+  at each run while a lockfile holds it, and the command exits 20, so the unit
+  fails and shows.
+
 ### Advisory evidence for the project lane
 
 `safe audit scanner-batch` reads one JSON object on stdin. The `packages`

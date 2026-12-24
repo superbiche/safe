@@ -286,7 +286,8 @@ pass and warnings under `environment.release_follow`.
       "cache_ttl_days": 7,
       "cache_dir": "~/.cache/safe/socket",
       "ecosystems": ["npm", "python"],
-      "fresh_window_days": 7
+      "fresh_window_days": 7,
+      "prefetch_daily_units": 300
     }
   }
 }
@@ -1552,6 +1553,13 @@ pass and warnings under `environment.release_follow`.
   score of its own, and otherwise Socket is asked as if it were not there. An entry
   dated in the future is not used. This key is the only way to name the cache
   directory: `SAFE_AUDIT_SOCKET_CACHE_DIR` is not read.
+- `socket.prefetch_daily_units`: the Socket quota that
+  [`safe audit socket-prefetch`](safe-audit.md#scores-ahead-of-the-installs) may
+  use in one day. A call takes 100 units, whether it scores one package or
+  1,024. Default: `300`, for 3,072 packages a day; `0` turns the prefetch off.
+  Socket gives 500 units and fills them up again in an hour, for all the
+  machines of one account together: a run therefore also stops when a call would
+  leave less than 200 units for the commands of that hour.
 
 Common sandbox settings include:
 

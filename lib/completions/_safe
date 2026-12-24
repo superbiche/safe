@@ -40,7 +40,7 @@ _safe_setup() {
 _safe_audit() {
   local -a audit_cmds machine_audit_opts repo_audit_opts package_audit_opts capabilities_opts ioc_opts tools_scan_opts diff_opts
   local subcmd="${words[3]:-}"
-  audit_cmds=(package-audit repo-audit machine-audit tools-scan ioc setup diff status capabilities tools-report lockfile-support help)
+  audit_cmds=(package-audit repo-audit machine-audit tools-scan socket-prefetch ioc setup diff status capabilities tools-report lockfile-support help)
   machine_audit_opts=(--all --machine --project --verbose --deps-only --full --no-cache --result-out --allow-missing-tools --pip-requirement)
   repo_audit_opts=(--verbose --deps-only --full --no-cache --result-out --allow-missing-tools --pip-requirement --filter-private-npm --grype-local-db)
   package_audit_opts=(--ecosystem --installer --json)
@@ -55,6 +55,7 @@ _safe_audit() {
     package-audit|check) _alternative 'options:option:_describe -t options "package-audit option" package_audit_opts' 'packages:package:_message package' ;;
     capabilities|tools-report|lockfile-support) _describe -t options "$subcmd option" capabilities_opts ;;
     tools-scan) _describe -t options 'tools-scan option' tools_scan_opts ;;
+    socket-prefetch) _files -/ ;;
     ioc) _alternative 'options:option:_describe -t options "ioc option" ioc_opts' 'identifiers:identifier:_message "CVE or GHSA ID"' ;;
     setup) _safe_setup ;;
     diff) _describe -t options 'diff option' diff_opts ;;

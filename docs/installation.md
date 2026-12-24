@@ -79,7 +79,8 @@ so it does not exercise the compiler.
 
 `--review-timer` and `--tools-scan-timer` add opt-in systemd user timers: the
 weekly host-allow staleness review ([safe-run](safe-run.md)) and the daily
-[tools-scan](tools-scan.md) publication.
+[tools-scan](tools-scan.md) publication, followed by the
+[Socket prefetch](safe-audit.md#scores-ahead-of-the-installs).
 When `safe release follow` runs the installer without session variables,
 the installer supplies systemctl with `/run/user/<uid>`. If the user manager
 is still unreachable, it installs the units and warns with the
