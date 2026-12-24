@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -372,6 +373,48 @@ func TestMalformedStoresFailClosed(t *testing.T) {
 	}
 	if _, err := Load(f.s); err == nil {
 		t.Error("a pin-model /1 policy loaded")
+	}
+}
+
+// The decoder matches names by Unicode simple folding: the long s (U+017F) is an
+// s to it, so "regi\u017ftries" after "registries" replaced the registries of a
+// policy, and the Kelvin sign (U+212A) is a k (ticket 1646). No field of these
+// documents has a k in its name, so the Kelvin case is a pair of registry ids.
+// Each reader must refuse for the repeat, not for something later in the read:
+// the long-s documents are valid in every other respect.
+func TestUnicodeFoldedRepeatedMembersAreRefused(t *testing.T) {
+	const registry = `{"ecosystem":"npm","origin":"` + npmOrigin + `","namespace":["@p/*"]}`
+	members := map[string]string{
+		"long s last":             "\"registries\":{\"p\":" + registry + "},\"regi\u017ftries\":{}",
+		"long s first":            "\"regi\u017ftrie\u017f\":{\"p\":" + registry + "},\"registries\":{}",
+		"long s escaped":          `"registries":{"p":` + registry + `},"regi\u017ftries":{}`,
+		"long s nested in a row":  "\"registries\":{\"p\":" + registry[:len(registry)-1] + ",\"name\u017fpace\":[\"@other/*\"]}}",
+		"Kelvin sign in an id":    "\"registries\":{\"k\":" + registry + ",\"\u212a\":" + registry + "}",
+		"Kelvin sign, id escaped": `"registries":{"\u212a":` + registry + `,"k":` + registry + `}`,
+	}
+	refused := func(t *testing.T, reader string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "given more than once") {
+			t.Errorf("%s: err = %v, want the repeated member named", reader, err)
+		}
+	}
+	for name, body := range members {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			policy := []byte(`{"schema":"` + PolicySchema + `",` + body + `}`)
+			if err := os.WriteFile(f.s.Policy, policy, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadPolicy(f.s.Policy)
+			refused(t, "LoadPolicy", err)
+			if _, err := ManagementView(f.s); !errors.Is(err, ErrMalformed) {
+				t.Errorf("ManagementView: err = %v, want ErrMalformed", err)
+			}
+
+			head := `{"schema":"` + StatementSchema + `","host":"rainbow","exported_at":"2026-10-10T10:00:00Z",`
+			_, _, err = ParseStatement([]byte(head+body+`}`), "rainbow")
+			refused(t, "ParseStatement", err)
+		})
 	}
 }
 

@@ -39,7 +39,7 @@ func fixtureGPG(t *testing.T) (string, func(...string) string) {
 		t.Fatal("shared GPG agent")
 	}
 	t.Cleanup(func() {
-		cmd := exec.Command("/usr/bin/gpgconf", "--homedir", dir, "--kill", "gpg-agent")
+		cmd := exec.Command("/usr/bin/gpgconf", "--homedir", dir, "--kill", "all")
 		cmd.Env = env
 		_ = cmd.Run()
 		os.RemoveAll(home)

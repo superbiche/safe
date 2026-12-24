@@ -125,6 +125,9 @@ operator terminal. Signed follow checks the pinned signer. See
 [private registries](private-registries.md).
 
 `blocked.json` stores package names or patterns that should never run.
+Each check reads it once and answers from what it read. A file that is there and cannot be read as one
+blocklist (malformed, not a regular file, a link that leads nowhere) is reported
+as breakage and never taken for "not blocked".
 
 `sandbox-known.json` stores packages accepted for future sandbox execution.
 
@@ -1283,6 +1286,8 @@ pass and warnings under `environment.release_follow`.
   as npm would (the line names that directory); once served, every npm command of
   the lane carries `--no-workspaces`. A workspace root keeps the stricter rule: any
   ancestor whose `package.json` declares `workspaces` or cannot be read refuses.
+  In both cases `null`, `false`, `""` and `0` declare no workspaces, as for npm;
+  any other value that is not a workspace list refuses.
   An ancestor entry that the lane's listing and its reading do not see alike
   (gone, a link whose target is away, no longer regular or readable) refuses in
   both cases, and the way out is to retry. The content is read once: a regular

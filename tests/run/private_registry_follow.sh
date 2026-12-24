@@ -16,7 +16,7 @@ for tool in gpg gpgconf python3 jq; do
 done
 tmp=$(mktemp -d)
 cleanup() {
-  gpgconf --homedir "$tmp/gnupg" --kill gpg-agent >/dev/null 2>&1 || true
+  gpgconf --homedir "$tmp/gnupg" --kill all >/dev/null 2>&1 || true
   rm -rf -- "$tmp"
 }
 safe_test_compose_exit_trap cleanup

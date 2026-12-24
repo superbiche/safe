@@ -62,10 +62,10 @@ func DiscoverWorkspaces(projectDir, snapshotDir string, limits WorkspaceLimits) 
 }
 
 // ProjectHasWorkspaces inspects only projectDir/package.json (without walking
-// any member directories) to report whether the project itself declares a
-// non-null `workspaces` field. Used before ancestor inspection so a workspace
-// root (W) keeps its conservative ancestor rule while a non-workspace project
-// (N) takes the pinned standalone rule.
+// any member directories) to report whether the project itself declares
+// `workspaces` (a falsy value declares none: see ParseWorkspacePatterns). Used
+// before ancestor inspection so a workspace root (W) keeps its conservative
+// ancestor rule while a non-workspace project (N) takes the pinned standalone rule.
 func ProjectHasWorkspaces(projectDir string, limits WorkspaceLimits) (WorkspaceDiscovery, error) {
 	lim := limits.effective()
 	doc := WorkspaceDiscovery{
@@ -131,8 +131,8 @@ func ProjectHasWorkspaces(projectDir string, limits WorkspaceLimits) (WorkspaceD
 // truthy workspaces, or discovery failures/caps) return ok=false ("cannot tell").
 //
 // When strict is true (used for a workspace root W, which carries no pin),
-// only a readable regular strict-JSON manifest with no/null workspaces returns
-// ok=true, has_workspaces=false; every unreadable or symlink or malformed
+// only a readable regular strict-JSON manifest with no workspaces, or a falsy
+// value there (null/false/""/0), returns ok=true, has_workspaces=false; every unreadable or symlink or malformed
 // shape returns ok=false naming the exact problem.
 //
 // An entry that is not there is "cannot tell" in both modes, never a shape npm
@@ -249,8 +249,7 @@ func DiscoverWorkspaceAncestor(ancestorDir, snapshotDir string, strict bool, lim
 	if !isObj {
 		return skip(SkippedNotObject)
 	}
-	wsVal, hasKey := obj["workspaces"]
-	if !hasKey {
+	if _, hasKey := obj["workspaces"]; !hasKey {
 		return skip(SkippedNoWorkspacesKey)
 	}
 	// "workspaces" key is present: never silently skip if strictjson disagrees with raw JSON
@@ -262,25 +261,10 @@ func DiscoverWorkspaceAncestor(ancestorDir, snapshotDir string, strict bool, lim
 	if verr := strictjson.RejectVariants(members, "workspaces"); verr != nil {
 		return refuse(ReasonWorkspaceMalformed, fmt.Sprintf("ancestor package.json: %v", verr))
 	}
-	if isJSFalsyWorkspace(wsVal) {
+	if falsyWorkspaces(members["workspaces"]) {
 		return skip(SkippedFalsyWorkspaces)
 	}
 	return discoverWorkspacesFromRoot(root, rootRaw, snapshotDir, lim)
-}
-
-func isJSFalsyWorkspace(v any) bool {
-	switch x := v.(type) {
-	case nil:
-		return true
-	case bool:
-		return !x
-	case string:
-		return x == ""
-	case float64:
-		return x == 0
-	default:
-		return false
-	}
 }
 
 func discoverWorkspacesFromRoot(root *dirHandle, rootRaw []byte, snapshotDir string, lim WorkspaceLimits) (WorkspaceDiscovery, error) {

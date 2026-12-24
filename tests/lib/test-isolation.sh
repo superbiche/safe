@@ -21,10 +21,63 @@ safe_test_check_dev_roots() {
   }
 }
 
+# The GnuPG daemons (gpg-agent, keyboxd, dirmngr, scdaemon) whose homedir is below $1, one PID per line. gpg starts them detached and they outlive the suite, its scratch
+# tree and its keyring (ticket 2064). The homedir is the daemon's --homedir, or, for one started without it, what its environment gives GnuPG.
+safe_test_gnupg_daemons() {
+  local root="$1" proc comm home arg i
+  local -a argv
+  [[ "$root" == /*/* ]] || return 0
+  for proc in /proc/[0-9]*; do
+    comm=""
+    { IFS= read -r comm < "$proc/comm"; } 2>/dev/null || continue
+    case "$comm" in gpg-agent|keyboxd|dirmngr|scdaemon) ;; *) continue ;; esac
+    argv=() home=""
+    { mapfile -d '' -t argv < "$proc/cmdline"; } 2>/dev/null || continue
+    for (( i = 1; i < ${#argv[@]}; i++ )); do
+      case "${argv[i]}" in
+        --homedir) home="${argv[i + 1]:-}"; break ;;
+        --homedir=*) home="${argv[i]#*=}"; break ;;
+      esac
+    done
+    if [[ -z "$home" ]]; then
+      argv=()
+      { mapfile -d '' -t argv < "$proc/environ"; } 2>/dev/null || continue
+      for arg in ${argv[@]+"${argv[@]}"}; do
+        case "$arg" in
+          GNUPGHOME=?*) home="${arg#*=}"; break ;;
+          HOME=*) home="${arg#*=}/.gnupg" ;;
+        esac
+      done
+    fi
+    [[ "$home" != "$root"/* ]] || printf '%s\n' "${proc#/proc/}"
+  done
+}
+
+# Stop them, by process and never by socket: `gpgconf --kill all` for a homedir that is the default of its HOME ($HOME/.gnupg, a link to it included) speaks to
+# /run/user/<uid>/gnupg/S.*, where the operator's own agent listens.
+safe_test_stop_gnupg_daemons() {
+  local root="$1" tries=0 pids
+  pids="$(safe_test_gnupg_daemons "$root")"
+  [[ -n "$pids" ]] || return 0
+  # shellcheck disable=SC2086
+  kill -TERM $pids 2>/dev/null || true
+  while pids="$(safe_test_gnupg_daemons "$root")"; [[ -n "$pids" ]]; do
+    if (( tries++ >= 20 )); then
+      # shellcheck disable=SC2086
+      kill -KILL $pids 2>/dev/null || true
+      (( tries <= 40 )) || { printf 'safe-test: FATAL: GnuPG daemons of this suite could not be stopped: %s\n' "${pids//$'\n'/ }" >&2; return 1; }
+    fi
+    sleep 0.1
+  done
+}
+
 safe_test_cleanup() {
   local root="${SAFE_TEST_ROOT:-}" rc=0
   if [[ -z "${SAFE_TEST_INTERRUPTED_SIGNAL:-}" ]]; then
     safe_test_check_dev_roots || rc=1
+  fi
+  if [[ -n "$root" && -f "$root/.safe-test-root" && "${SAFE_TEST_ROOT_OWNER:-}" == "$BASHPID" ]]; then
+    safe_test_stop_gnupg_daemons "$root" || rc=1
   fi
   [[ "${SAFE_TEST_DEV_ROOTS_STAMP_OWNER:-}" != "$BASHPID" || -z "${SAFE_TEST_DEV_ROOTS_STAMP:-}" ]] || rm -f -- "$SAFE_TEST_DEV_ROOTS_STAMP"
   [[ "${SAFE_TEST_MANAGER_MASK_OWNER:-}" != "$BASHPID" || -z "${SAFE_TEST_MANAGER_MASKED:-}" ]] || rm -rf -- "$SAFE_TEST_MANAGER_MASKED"
@@ -180,8 +233,12 @@ safe_test_assert_isolated_paths() {
 # namespace can be made the suite does not run (review round 1, F2: a warning let a suite run alone pass with the real manager in reach): one line on stderr says
 # why and names the way out, SAFE_TEST_REAL_MANAGER=1, which is the deliberate word that the run may reach the machine's manager; the aggregate stays red under it
 # (tests/contract/home_isolation.sh, strict). SAFE_TEST_NAMESPACE_PROBE names the program of the namespace check, for the case that holds the refusal.
+# The same namespace gives the suite its own /run/user/<uid>/gnupg (ticket 2064). GnuPG puts the sockets of a default homedir ($HOME/.gnupg) there whatever HOME is, and
+# the installed programs run gpg with the record's home and drop GNUPGHOME, so no variable of the suite can move them: without the mask a fixture's gpg speaks to the
+# operator's agent, or leaves its own daemon on the operator's socket. Where no namespace can be made and no manager has to be masked, the suite runs with one line
+# that says so: most suites start no gpg, and the aggregate stays red (home_isolation.sh, strict).
 safe_test_mask_system_manager() {
-  local d real dir uid gid
+  local d real dir uid gid sockets=""
   local -a targets=() engines=() argv=()
   [[ -z "${SAFE_TEST_MANAGER_MASKED:-}" ]] || return 0
   [[ "${SAFE_TEST_ISOLATION_KEEP_TOOLS:-0}" != 1 && "${SAFE_TEST_REAL_MANAGER:-0}" != 1 ]] || return 0
@@ -199,9 +256,15 @@ safe_test_mask_system_manager() {
       [[ " ${engines[*]-} " == *" $real "* ]] || engines+=("$real")
     done
   fi
-  (( ${#targets[@]} + ${#engines[@]} )) || return 0
+  uid="$(/usr/bin/id -u)"; gid="$(/usr/bin/id -g)"
+  [[ ! -d "/run/user/$uid" || ! -O "/run/user/$uid" ]] || sockets="/run/user/$uid/gnupg"
+  [[ -n "$sockets" ]] || (( ${#targets[@]} + ${#engines[@]} )) || return 0
   [[ "${BASHPID}" == "$$" ]] || return 0
   if [[ ! -x /usr/bin/unshare || ! -x /usr/bin/mount ]] || ! "${SAFE_TEST_NAMESPACE_PROBE:-/usr/bin/unshare}" -r -m /usr/bin/true 2>/dev/null; then
+    if (( ${#targets[@]} + ${#engines[@]} == 0 )); then
+      printf 'safe-test: no user namespace can be made here: a gpg with a default homedir would reach the sockets of this machine (%s)\n' "$sockets" >&2
+      return 0
+    fi
     local -a paths=("${targets[@]}" "${engines[@]}")
     printf 'safe-test: REFUSED: no user namespace can be made here, so %s cannot be masked, and a probe could start a real system tool. Enable user namespaces or set SAFE_TEST_REAL_MANAGER=1 to allow this explicitly\n' "${paths[*]}" >&2
     return 1
@@ -225,15 +288,19 @@ ENGINE
   chmod 0755 "$dir/podman"
   readarray -d '' argv < "/proc/$$/cmdline"
   (( ${#argv[@]} )) || { rm -rf -- "$dir"; return 1; }
-  uid="$(/usr/bin/id -u)"; gid="$(/usr/bin/id -g)"
+  if [[ -n "$sockets" ]]; then
+    # the mount point is the directory GnuPG itself creates there, with its mode
+    { [[ -d "$sockets" ]] || mkdir -m 0700 -- "$sockets" 2>/dev/null || [[ -d "$sockets" ]]; } && mkdir -m 0700 -- "$dir/gnupg" || { rm -rf -- "$dir"; return 1; }
+  fi
   export SAFE_TEST_MANAGER_MASKED="$dir" SAFE_TEST_MANAGER_MASK_OWNER="$$"
   # shellcheck disable=SC2016
   exec /usr/bin/unshare -r -m /usr/bin/bash -c '
-    uid="$1" gid="$2" standin="$3" n="$4"; shift 4
+    uid="$1" gid="$2" standin="$3" sockets="$4" n="$5"; shift 5
+    [[ -z "$sockets" ]] || /usr/bin/mount --bind "${standin%/*}/gnupg" "$sockets" || exit 125
     while (( n > 0 )); do /usr/bin/mount --bind "$standin" "$1" || exit 125; shift; n=$((n - 1)); done
     n="$1"; shift
     while (( n > 0 )); do /usr/bin/mount --bind "${standin%/*}/podman" "$1" || exit 125; shift; n=$((n - 1)); done
-    exec /usr/bin/unshare -U --map-user="$uid" --map-group="$gid" "$@"' _ "$uid" "$gid" "$dir/mise" "${#targets[@]}" "${targets[@]}" "${#engines[@]}" "${engines[@]}" "${argv[@]}"
+    exec /usr/bin/unshare -U --map-user="$uid" --map-group="$gid" "$@"' _ "$uid" "$gid" "$dir/mise" "$sockets" "${#targets[@]}" "${targets[@]}" "${#engines[@]}" "${engines[@]}" "${argv[@]}"
 }
 
 safe_test_setup_isolation() {

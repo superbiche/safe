@@ -53,6 +53,10 @@ safe_test_layout "${ROOT}" "${LAYOUT}" --operator-home "${OP_HOME}" --roots-unde
   exit 1
 }
 
+# A fixture commit names its own identity (ws_commit_all). Without this setting git makes one up on a host whose
+# name has a domain and refuses on any other, so a fixture that forgot it passed or failed by the machine (ticket 2415).
+git config --global user.useConfigOnly true || exit 1
+
 # Enable the project lane (with cooldown_days=0 for offline hermetic judging) in the layout's run config root.
 RUN_CFG_DIR="$(safe_test_root "${LAYOUT}" config)/run"
 mkdir -p "${RUN_CFG_DIR}"
@@ -499,7 +503,19 @@ reset_stub_state() {
 
 # Build a deterministic SRI sha512 string for fixture entries.
 fake_sri() {
-  printf 'sha512-%s' "$(printf '%s' "$1" | sha512sum | cut -d' ' -f1 | xxd -r -p | base64 -w0)"
+  printf 'sha512-%s' "$(printf '%s' "$1" | openssl dgst -sha512 -binary | base64 -w0)"
+}
+
+# Commit everything in $1 as the fixture's committed state. A case that says "differs from the committed one" means
+# nothing over a commit that did not happen, so a failed one ends the suite here instead of blaming the product.
+ws_commit_all() {
+  local dir="$1" message="$2" left
+  if ! ( cd "${dir}" && export GIT_CONFIG_SYSTEM=/dev/null && git add -A \
+        && git -c user.name=t -c user.email=t@example.invalid commit -q -m "${message}" ) \
+      || ! left="$(git -C "${dir}" status --porcelain)" || [[ -n "${left}" ]]; then
+    printf 'FAIL - fixture commit in %s did not happen (%s)\n' "${dir}" "${message}" >&2
+    exit 1
+  fi
 }
 
 # Helper to run the layout's `safe gate npm --` dispatcher in $1 with args $2...
@@ -540,8 +556,8 @@ make_ws_repo() {
   }
 }
 JSON
-  ( cd "${dir}" && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q -b main && git add -A \
-    && git -c user.name=t -c user.email=t@example.invalid commit -q -m init )
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q -b main "${dir}" || exit 1
+  ws_commit_all "${dir}" init
 }
 
 set_default_ws_map() {
@@ -1720,8 +1736,7 @@ case_section_l_m_n_p() {
   make_ws_repo "${ws}"
   printf '{"name":"ws-root","version":"1.0.0","workspaces":["packages/*"],"dependencies":{"goodpkg":"file:foo\\u0000decoy"}}\n' > "${ws}/package.json"
   printf 'decoy\n' > "${ws}/decoy)"
-  git -C "${ws}" add -A
-  git -C "${ws}" commit -qm "commit root with NUL spec and decoy"
+  ws_commit_all "${ws}" "commit root with NUL spec and decoy"
   printf '{"name":"@ws/alpha","version":"1.0.0","dependencies":{"bad":"git+https://example.com/x.git"}}\n' > "${ws}/packages/alpha/package.json"
   reset_stub_state; set_default_ws_map
   SSL_CERT_FILE="" run_gate_npm "${ws}" install
@@ -1739,8 +1754,7 @@ case_section_l_m_n_p() {
   # refuses 100 naming packages/alpha/package.json as uncommitted, no bash NUL warning, 1 stderr line, 0 delegate calls.
   make_ws_repo "${ws}"
   printf '{"name":"ws-root","version":"1.0.0","workspaces":["packages/*"],"dependencies":{"a\\u0000decoy":"file:foo"}}\n' > "${ws}/package.json"
-  git -C "${ws}" add -A
-  git -C "${ws}" commit -qm "commit root with NUL dep name"
+  ws_commit_all "${ws}" "commit root with NUL dep name"
   printf '{"name":"@ws/alpha","version":"1.0.0","dependencies":{"bad":"git+https://example.com/x.git"}}\n' > "${ws}/packages/alpha/package.json"
   reset_stub_state; set_default_ws_map
   SSL_CERT_FILE="" run_gate_npm "${ws}" install
@@ -2415,6 +2429,73 @@ sys.exit(os.waitstatus_to_exitcode(st))
   else
     fail "T9 failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
   fi
+
+  # T12 (ticket 2135): `workspaces` null, false, "" or 0 declares no workspaces, wherever the manifest stands; a
+  # truthy value of the wrong shape is still refused before npm runs. Three places, one row per value and place:
+  #   own:  the project's own manifest. The lane goes on to npm as for a project without the field. The stand-in npm
+  #         answers; the real one (11 and 12) stops there with EWORKSPACESCONFIG, which the lane relays.
+  #   root: an ancestor of a workspace root, which is served as under a plain ancestor (T2c), without a pin.
+  #   solo: an ancestor of a standalone project, which is served with the pin.
+  local falsy_dir="${WORK}/t2135" ws_value falsy_before
+  for ws_value in null false '""' 0; do
+    rm -rf "${falsy_dir}"; mkdir -p "${falsy_dir}/own" "${falsy_dir}/above/mono" "${falsy_dir}/above/solo"
+    printf '{"name":"own","version":"1.0.0","workspaces":%s}\n' "${ws_value}" > "${falsy_dir}/own/package.json"
+    reset_stub_state; prep_standalone_install "own"
+    run_gate_npm "${falsy_dir}/own" install clean@2.0.0
+    if (( GATE_RC == 0 )) && grep -q -- '^NPM_CALL:.*--package-lock-only' "${STUB_STATE}/npm.log" 2>/dev/null \
+        && [[ -f "${falsy_dir}/own/node_modules/clean/package.json" ]]; then
+      pass "T12 own (workspaces: ${ws_value}): the project declares no workspaces and goes to npm"
+    else
+      fail "T12 own (workspaces: ${ws_value}) failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+    fi
+
+    printf '{"name":"above","version":"1.0.0","workspaces":%s}\n' "${ws_value}" > "${falsy_dir}/above/package.json"
+    printf '{"name":"solo","version":"1.0.0"}\n' > "${falsy_dir}/above/solo/package.json"
+    falsy_before="$(sha256sum < "${falsy_dir}/above/package.json")"
+    make_ws_repo "${falsy_dir}/above/mono"
+    reset_stub_state; set_default_ws_map
+    mkdir -p "${STUB_STATE}/ci-tree/node_modules/@ws" "${STUB_STATE}/ci-tree/node_modules/.bin" "${STUB_STATE}/ci-tree/node_modules/kept"
+    ln -s "../../packages/alpha" "${STUB_STATE}/ci-tree/node_modules/@ws/alpha"
+    ln -s "../packages/beta" "${STUB_STATE}/ci-tree/node_modules/beta"
+    ln -s "../@ws/alpha/bin/cli.js" "${STUB_STATE}/ci-tree/node_modules/.bin/alpha-cli"
+    printf '{"name":"kept","version":"1.0.0"}\n' > "${STUB_STATE}/ci-tree/node_modules/kept/package.json"
+    run_gate_npm "${falsy_dir}/above/mono" ci
+    if (( GATE_RC == 0 )) && [[ -s "${STUB_STATE}/frozen.log" ]] && ! grep -q -- '--no-workspaces' "${STUB_STATE}/frozen.log" \
+        && [[ "$(sha256sum < "${falsy_dir}/above/package.json")" == "${falsy_before}" ]]; then
+      pass "T12 root (workspaces: ${ws_value} above): the workspace root is served as under a plain ancestor (no pin)"
+    else
+      fail "T12 root (workspaces: ${ws_value} above) failed: rc=${GATE_RC} err=$(cat "${WORK}/err") frozen=$(cat "${STUB_STATE}/frozen.log" 2>/dev/null)"
+    fi
+
+    reset_stub_state; prep_standalone_install "solo"
+    run_gate_npm "${falsy_dir}/above/solo" install clean@2.0.0
+    if (( GATE_RC == 0 )) && grep -q -- '--no-workspaces' "${STUB_STATE}/frozen.log" 2>/dev/null \
+        && [[ "$(sha256sum < "${falsy_dir}/above/package.json")" == "${falsy_before}" ]]; then
+      pass "T12 solo (workspaces: ${ws_value} above): the standalone project is served, pinned"
+    else
+      fail "T12 solo (workspaces: ${ws_value} above) failed: rc=${GATE_RC} err=$(cat "${WORK}/err") frozen=$(cat "${STUB_STATE}/frozen.log" 2>/dev/null)"
+    fi
+  done
+  for ws_value in true 1 '"packages/*"'; do
+    rm -rf "${falsy_dir}"; mkdir -p "${falsy_dir}/own" "${falsy_dir}/above/mono"
+    printf '{"name":"own","version":"1.0.0","workspaces":%s}\n' "${ws_value}" > "${falsy_dir}/own/package.json"
+    reset_stub_state; prep_standalone_install "own"
+    run_gate_npm "${falsy_dir}/own" install clean@2.0.0
+    if (( GATE_RC == 100 )) && grep -q 'workspace_malformed: ' "${WORK}/err" && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/delegate.log" ]]; then
+      pass "T12 own (workspaces: ${ws_value}): a truthy value of the wrong shape refuses 100 (0 npm calls)"
+    else
+      fail "T12 own (workspaces: ${ws_value}) failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+    fi
+    printf '{"name":"above","version":"1.0.0","workspaces":%s}\n' "${ws_value}" > "${falsy_dir}/above/package.json"
+    make_ws_repo "${falsy_dir}/above/mono"
+    reset_stub_state; set_default_ws_map
+    run_gate_npm "${falsy_dir}/above/mono" ci
+    if (( GATE_RC == 100 )) && grep -qF -- "${falsy_dir}/above/package.json" "${WORK}/err" && [[ ! -s "${STUB_STATE}/npm.log" && ! -s "${STUB_STATE}/delegate.log" ]]; then
+      pass "T12 root (workspaces: ${ws_value} above): a truthy value of the wrong shape refuses 100 naming the ancestor (0 npm calls)"
+    else
+      fail "T12 root (workspaces: ${ws_value} above) failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+    fi
+  done
 
   # T10 (Prune-answer Requirement #3 invariant): across all 6 verbs (install <spec>, bare install, ci, update, dedupe, prune)
   # on a standalone project WITH an existing populated node_modules on disk under an ancestor manifest,

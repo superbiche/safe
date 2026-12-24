@@ -497,7 +497,7 @@ func Admit(in AdmitInput) (Admission, error) {
 		if err := json.Unmarshal(raw, &manifest); err != nil || manifest == nil {
 			return result, fmt.Errorf("manifest: not a JSON object")
 		}
-		if value, ok := manifest["workspaces"]; ok && string(value) != "null" {
+		if value, ok := manifest["workspaces"]; ok && !falsyWorkspaces(value) {
 			if !in.AllowWorkspaces {
 				refuseWS("manifest.workspaces", "", "a project with workspaces")
 			} else if _, _, reason, detail := ParseWorkspacePatterns(raw); reason != "" {

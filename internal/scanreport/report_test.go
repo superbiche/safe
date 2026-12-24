@@ -153,3 +153,27 @@ func TestScannerExtensionFields(t *testing.T) {
 		}
 	}
 }
+
+// The scanner readers use their own folding for the names they bind; it is the
+// decoder's (Unicode simple folding, ticket 1646), and names nothing binds stay
+// case-sensitive.
+func TestDecodeRefusesUnicodeFoldedRepeats(t *testing.T) {
+	for name, tc := range map[string]struct {
+		dst any
+		raw string
+		ok  bool
+	}{
+		"osv, long s in results":            {&osvDocument{}, "{\"results\":[],\"re\u017fults\":[]}", false},
+		"osv, Kelvin sign in packages":      {&osvDocument{}, "{\"results\":[{\"packages\":[],\"pac\u212aages\":[]}]}", false},
+		"grype, long s in severity":         {&grypeDocument{}, "{\"matches\":[{\"vulnerability\":{\"severity\":\"Critical\",\"\u017feverity\":\"Low\"}}]}", false},
+		"inventory, long s in components":   {&inventory{}, "{\"components\":[],\"component\u017f\":[]}", false},
+		"the default rule, long s in total": {&struct{ Status string }{}, "{\"status\":\"ok\",\"\u017ftatus\":\"no\"}", false},
+		"a name nothing binds keeps case":   {&osvDocument{}, `{"results":[],"Skin":1,"skin":2}`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := decode([]byte(tc.raw), tc.dst); (err == nil) != tc.ok {
+				t.Fatalf("decode(%s) = %v, want accepted: %v", tc.raw, err, tc.ok)
+			}
+		})
+	}
+}

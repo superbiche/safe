@@ -87,6 +87,84 @@ func TestDiscoverWorkspacesPatternShapesAndSnapshot(t *testing.T) {
 	}
 }
 
+// Every reader of a manifest's `workspaces` gives a falsy value the same answer,
+// "declares none", and refuses a truthy value of the wrong shape (ticket 2135):
+// the pattern parser, the project's own reading, the reading of an ancestor of a
+// project (non-strict) and of a workspace root (strict), and the admission.
+func TestFalsyWorkspacesDeclareNone(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		falsy bool
+	}{
+		{`null`, true},
+		{`false`, true},
+		{`""`, true},
+		{`0`, true},
+		{`-0`, true},
+		{`0.0`, true},
+		{` false `, true},
+		{`true`, false},
+		{`1`, false},
+		{`-1`, false},
+		{`0.5`, false},
+		{`1e400`, false},
+		{`" "`, false},
+		{`"0"`, false},
+		{`"false"`, false},
+		{`"packages/*"`, false},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			manifest := `{"name":"root","version":"1.0.0","workspaces":` + tc.value + `}`
+			dir := t.TempDir()
+			file := filepath.Join(dir, "package.json")
+			writeWSFile(t, file, manifest)
+			writeWSFile(t, filepath.Join(dir, "packages/a/package.json"), `{"name":"a","version":"1.0.0"}`)
+
+			has, patterns, reason, detail := ParseWorkspacePatterns([]byte(manifest))
+			if tc.falsy && (has || len(patterns) != 0 || reason != "") || !tc.falsy && reason != ReasonWorkspaceMalformed {
+				t.Errorf("ParseWorkspacePatterns = %v %v %q %q", has, patterns, reason, detail)
+			}
+			readers := map[string]func(snap string) (WorkspaceDiscovery, error){
+				"discovery": func(snap string) (WorkspaceDiscovery, error) { return DiscoverWorkspaces(dir, snap, WorkspaceLimits{}) },
+				"own check": func(string) (WorkspaceDiscovery, error) { return ProjectHasWorkspaces(dir, WorkspaceLimits{}) },
+				"strict ancestor": func(snap string) (WorkspaceDiscovery, error) {
+					return DiscoverWorkspaceAncestor(dir, snap, true, WorkspaceLimits{})
+				},
+			}
+			if tc.value != `1e400` { // the non-strict reader's own JSON check does not read this number at all
+				readers["ancestor"] = func(snap string) (WorkspaceDiscovery, error) {
+					return DiscoverWorkspaceAncestor(dir, snap, false, WorkspaceLimits{})
+				}
+			}
+			for name, read := range readers {
+				snap := t.TempDir()
+				doc, err := read(snap)
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				if tc.falsy && (!doc.Ok || doc.HasWorkspaces || len(doc.Candidates) != 0) {
+					t.Errorf("%s: want ok=true has_workspaces=false, got %+v", name, doc)
+				}
+				if !tc.falsy && (doc.Ok || doc.Reason != ReasonWorkspaceMalformed) {
+					t.Errorf("%s: want a workspace_malformed refusal, got %+v", name, doc)
+				}
+				if entries, _ := os.ReadDir(snap); len(entries) != 0 {
+					t.Errorf("%s: %d entries in the snapshot of a manifest with no workspaces to read", name, len(entries))
+				}
+			}
+			for _, allow := range []bool{false, true} {
+				got, err := Admit(AdmitInput{ManifestFile: file, AllowWorkspaces: allow})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.Ok != tc.falsy {
+					t.Errorf("Admit(AllowWorkspaces=%v) = %+v, want ok=%v", allow, got, tc.falsy)
+				}
+			}
+		})
+	}
+}
+
 func TestDiscoverWorkspacesUnsafePatternsRefuse(t *testing.T) {
 	bad := []string{
 		`["../outside"]`,

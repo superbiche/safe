@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A JSON document that names one field twice is now refused when the second spelling differs only by Unicode case folding (the long s `ſ` for `s`, the Kelvin sign for `k`), as it already was for upper and lower case. Go reads both spellings as the same field and keeps the last one, so `"block_ſeverities":[]` after `"block_severities":["critical"]` emptied the policy without a word. This covers the package verdict, the private-registry policy and statements, and the scan artifacts.
+
+- On the npm project lane, `"workspaces": false`, `""` and `0` now declare no workspaces, as `null` and an absent field already did, so a workspace root below such a `package.json` installs instead of being refused as malformed. A value npm takes for a declaration but cannot read (`true`, a non-zero number, a bare string) is still refused. In a project's own manifest npm itself stops on a falsy value (`EWORKSPACESCONFIG`); you now see npm's error instead of the lane's refusal.
+
+- Each check of the local blocklist now reads it once, and a lookup in it that fails is reported as breakage. Before, a `blocked.json` replaced or damaged between its check and its search read as "not blocked", in `safe audit`, in both `scanner-batch` modes and in the standalone runner. An entry whose reason is empty now blocks too, and a dangling link at that path counts as unreadable instead of absent. For a name declared private, an unreadable blocklist used to be ignored: the install now needs an operator decision (exit 19, 102 for an agent) until the file is repaired or removed.
+
 - Removed the development-only `run-config setting` and `run-config-check setting` requests. Installed commands already read these settings in Go. Standalone checkouts retain their jq reader. Update older development copies together with `install.sh`.
 
 - Removed the development-only `run-config limits` and `run-config-check limits` requests. Installed sandbox launches already validate resource limits in Go. Standalone checkouts keep their Bash checks. Update older development copies together with `install.sh`.

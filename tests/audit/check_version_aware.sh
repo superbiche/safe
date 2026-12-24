@@ -3595,6 +3595,60 @@ if expect_grep "$OUT_FILE" "blocklist file unreadable" "non-object blocklist ent
 fi
 
 # ---------------------------------------------------------------------------
+# The blocklist is read once, and a lookup has three answers (ticket 1885): the
+# document that was validated is the one that is searched, and a lookup that
+# fails is breakage (WARN, its own cause), never "not blocked".
+# ---------------------------------------------------------------------------
+# A jq in front of the real one, for the blocklist cases of ticket 1885: `tear N` lets the N first readings of blocked.json through and tears the file right
+# after the Nth (a store replaced between its validation and its search), `lookup NAME` fails every lookup of NAME in it. blocklist_jq_off removes it.
+blocklist_jq() {
+  printf '%s' "${2:-}" > "$TEST_ROOT/blocklist-jq.arg"
+  printf '#!/usr/bin/bash\nhow=%q state=%q\n' "$1" "$TEST_ROOT/blocklist-jq.arg" > "$MOCKBIN/jq"
+  cat >> "$MOCKBIN/jq" <<'JQ'
+arg="$(<"$state")"
+[[ "$how" != lookup || " $* " != *" --arg p $arg "*packages* ]] || exit 5
+rc=0; /usr/bin/jq "$@" || rc=$?
+[[ "$how" == tear && "$arg" -gt 0 ]] || exit "$rc"
+for a in "$@"; do
+  [[ "$a" == */blocked.json ]] || continue
+  printf '%s' "$((arg - 1))" > "$state"
+  (( arg > 1 )) || printf '{ torn' > "$a"
+done
+exit "$rc"
+JQ
+  chmod +x "$MOCKBIN/jq"
+}
+blocklist_jq_off() { rm -f -- "$MOCKBIN/jq" "$TEST_ROOT/blocklist-jq.arg"; }
+fixture="$(osv_fixture_empty)"
+check_blocklist_once() { # $1 expected status, $2 pattern of the blocklist line, $3 label
+  run_check \
+    MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" \
+    MOCK_OSV_FIXTURE="$fixture" \
+    MOCK_SOCKET_MODE=ok \
+    -- brace-expansion@2.1.4 --ecosystem npm
+  blocklist_jq_off
+  if expect_status "$1" "$3" && expect_grep "$OUT_FILE" "$2" "$3" && expect_no_grep "$OUT_FILE" "PASS \(not blocked\)" "$3"; then pass "$3"; fi
+}
+prepare_case blocklist-torn-after-validation
+printf '{"packages": {"brace-expansion": {"reason": "op-1885"}}}\n' > "$CASE_RUN_CONFIG/blocked.json"
+blocklist_jq tear 1
+check_blocklist_once 20 "BLOCKED \(op-1885\)" "a blocklist torn right after its validation still blocks what it named"
+
+prepare_case blocklist-lookup-fails
+printf '{"packages": {"brace-expansion": {"reason": "op-1885"}}}\n' > "$CASE_RUN_CONFIG/blocked.json"
+blocklist_jq lookup brace-expansion
+check_blocklist_once 10 "blocklist file unreadable" "a blocklist lookup that fails warns with its own cause"
+
+# An entry is a block whatever its reason says: an empty one read as "not blocked".
+prepare_case blocklist-empty-reason
+printf '{"packages": {"brace-expansion": {"reason": ""}}}\n' > "$CASE_RUN_CONFIG/blocked.json"
+check_blocklist_once 20 "BLOCKED \(blocked\)" "a blocklist entry with an empty reason blocks"
+
+prepare_case blocklist-dangling-link
+ln -s "$CASE_DIR/nowhere.json" "$CASE_RUN_CONFIG/blocked.json"
+check_blocklist_once 10 "blocklist file unreadable" "a blocklist that is a dangling link is unreadable, not absent"
+
+# ---------------------------------------------------------------------------
 # Package-level OSV records feed the cooldown security-fix waiver. Keep a
 # corpus well beyond Linux's ~128 KiB MAX_ARG_STRLEN: the accumulator must
 # never travel through jq --argjson, and the direct check must not leak an

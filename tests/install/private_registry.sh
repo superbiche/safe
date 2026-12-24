@@ -652,8 +652,19 @@ proj ci -- ci
 [[ "$rc" == 20 && "$(decision)" == blocklist ]] || fail "P14 sibling: a blocked private npm lockfile entry: rc=$rc"
 rc=0; "$AUDIT" private-npm-project --tool npm --class install --project-dir "$tmp/fix/npmnew" --gate install -- install > "$tmp/out" 2>&1 || rc=$?
 [[ "$rc" == 20 ]] || fail "P14 sibling: a blocked private npm name on a first install: rc=$rc"
+# A blocklist nobody can read is an operator decision on every one of these routes, never "not blocked" (ticket 1885).
+printf '{ torn' > "$blocklist"
+audit superbiche.me/caviar@v0.2.0 go
+[[ "$rc" == 19 && "$(decision)" == blocklist_unreadable ]] || fail "P14: explicit audit of a private module over an unreadable blocklist: rc=$rc"
+gol "$tmp/fix/plain" -- mod download superbiche.me/caviar@v0.2.0
+[[ "$rc" == 19 && "$(decision)" == blocklist_unreadable ]] || fail "P14: a private module download over an unreadable blocklist: rc=$rc $(cat "$tmp/out")"
+cp "$tmp/fix/lock.json" "$tmp/fix/npmproj/package-lock.json"
+proj ci -- ci
+[[ "$rc" == 19 && "$(decision)" == blocklist_unreadable ]] || fail "P14: a private npm lockfile entry over an unreadable blocklist: rc=$rc"
+rc=0; "$AUDIT" private-npm-project --tool npm --class install --project-dir "$tmp/fix/npmnew" --gate install -- install > "$tmp/out" 2>&1 || rc=$?
+[[ "$rc" == 19 ]] && grep -q "audit-infrastructure breakage, not a package finding" "$tmp/out" || fail "P14: a private npm first install over an unreadable blocklist: rc=$rc $(cat "$tmp/out")"
 rm -f "$blocklist"
-pass "round-4 P14: the local blocklist decides named private Go modules (download targets, selected requirements) and npm private entries before delegation"
+pass "round-4 P14: the local blocklist decides named private Go modules (download targets, selected requirements) and npm private entries before delegation; one that cannot be read asks the operator (19)"
 
 # --- review round 5 correctives --------------------------------------------------
 reset_state

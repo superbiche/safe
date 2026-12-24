@@ -4450,60 +4450,67 @@ parse_pkg_spec() {
 # The blocklist files that carry authority (populates BLOCKLIST_AUTHORITY_FILES): ONE file, the
 # blocklist of the run directory under the record's configuration root (fail-closed doctrine +
 # standing operator ruling "fail-closed stays for malice signals — blocklist ..."); no variable
-# names another, so there is no second store and no union. The reader (blocked_entry_reason) and the
-# fail-closed validity gate (blocklist_authority_readable) MUST consume this
-# SAME list — a member validated-but-not-searched, or searched-but-not-validated,
-# reopens the N2 hole.
+# names another, so there is no second store and no union. One reader (blocklist_snapshot_load)
+# opens this list, once per process, and every question is asked of what it read.
 blocklist_authority_files() {
   BLOCKLIST_AUTHORITY_FILES=("$SAFE_RUN_BLOCKED_FILE")
 }
 
-# Fail-closed validity across EVERY authority member actually searched. Absent
-# is legitimate (not seeded yet), but a present member that cannot
-# be read or does not validate is breakage — return 1 (names it in
-# BLOCKLIST_UNREADABLE_FILE) so the decision layer demotes to WARN rather than
-# treating a hidden or garbled block as "not blocked" (#87 N2).
-blocklist_authority_readable() {
-  local f
+# Reads every authority member ONCE and keeps what it read (ticket 1885): the validity gate and every lookup answer from this
+# copy, so a file replaced, torn or locked after it was validated cannot turn a block into "not blocked". One read is also what
+# makes the answer whole: the document that was validated is the document that is searched.
+# BLOCKLIST_SNAPSHOT holds one compact document per line (nothing when no store exists: absent is legitimate, not seeded yet).
+# Returns 1 when a member is there and cannot be read as one document of the right shape, or is not a regular file (a dangling link
+# included, as the run lane's in_blocked), and names it in BLOCKLIST_UNREADABLE_FILE (#87 N2). Load it in the parent shell before a $(…)
+# lookup: a substitution loads its own copy otherwise.
+BLOCKLIST_SNAPSHOT=""
+BLOCKLIST_SNAPSHOT_STATE=""
+blocklist_snapshot_load() {
+  local f doc
+  [[ -z "$BLOCKLIST_SNAPSHOT_STATE" ]] || { [[ "$BLOCKLIST_SNAPSHOT_STATE" == read ]]; return; }
+  BLOCKLIST_SNAPSHOT_STATE=unreadable
   blocklist_authority_files
   for f in "${BLOCKLIST_AUTHORITY_FILES[@]}"; do
-    # Present (`-e`), not "regular file" (`-f`): a non-regular node at the path
-    # (e.g. a directory at blocked.json) must fail closed like any
-    # unreadable member, matching the run lane's in_blocked. Only a genuinely
-    # ABSENT member is skipped as legitimate, not seeded yet (#87 N2 lane parity).
-    [[ -e "$f" ]] || continue
-    if ! jq -e '
-      (type == "object") and ((.packages // {}) | type == "object")
-      and ((.packages // {}) | [to_entries[] | .value | type == "object"] | all)
-    ' "$f" >/dev/null 2>&1; then
+    [[ -e "$f" || -L "$f" ]] || continue
+    if [[ ! -f "$f" ]] || ! doc=$(jq -ces '
+        if length == 1 then .[0] else error("not one document") end
+        | if (type == "object") and ((.packages // {}) | type == "object")
+             and ((.packages // {}) | [.[] | type == "object"] | all)
+          then . else error("not a blocklist") end' "$f" 2>/dev/null) || [[ -z "$doc" ]]; then
+      BLOCKLIST_SNAPSHOT=""
       BLOCKLIST_UNREADABLE_FILE="$f"
       return 1
     fi
+    BLOCKLIST_SNAPSHOT+="$doc"$'\n'
   done
-  return 0
+  BLOCKLIST_SNAPSHOT_STATE=read
 }
 
+# Fail-closed validity: 1 (with BLOCKLIST_UNREADABLE_FILE) demotes to WARN in the decision layer, never "not blocked".
+blocklist_authority_readable() {
+  blocklist_snapshot_load
+}
+
+# Whether the blocklist names $1 (its exact name, or `@scope/*` for a scoped one). Three answers, never two:
+#   0 blocked, with the reason on stdout (never empty: an entry without a usable reason says "blocked")
+#   1 not blocked
+#   2 the question could not be answered (a store that cannot be read, a lookup that failed)
+# A caller takes the status in a variable and handles 2: `if reason=$(blocked_entry_reason …)` alone reads a failure as "not blocked".
 blocked_entry_reason() {
-  local pkg="$1"
-  blocklist_authority_files
-  local f entry
-  for f in "${BLOCKLIST_AUTHORITY_FILES[@]}"; do
-    [[ -f "$f" ]] || continue
-    entry=$(jq -r --arg p "$pkg" '.packages[$p] // empty' "$f")
-    if [[ -n "$entry" ]]; then
-      printf '%s' "$(printf '%s' "$entry" | jq -r '.reason // "blocked"')"
-      return 0
-    fi
-    if [[ "$pkg" == @*/* ]]; then
-      local wildcard="${pkg%%/*}/*"
-      entry=$(jq -r --arg p "$wildcard" '.packages[$p] // empty' "$f")
-      if [[ -n "$entry" ]]; then
-        printf '%s' "$(printf '%s' "$entry" | jq -r '.reason // "blocked"')"
-        return 0
-      fi
-    fi
-  done
-  return 1
+  local pkg="$1" wildcard="" answer
+  blocklist_snapshot_load || return 2
+  [[ -n "$BLOCKLIST_SNAPSHOT" ]] || return 1
+  [[ "$pkg" != @*/* ]] || wildcard="${pkg%%/*}/*"
+  answer=$(jq -rs --arg p "$pkg" --arg w "$wildcard" '
+    [.[] | (.packages // {}) | .[$p], (if $w == "" then empty else .[$w] end) | objects]
+    | if length == 0 then "clear"
+      else "blocked " + (.[0].reason // "" | tostring | if test("\\S") then . else "blocked" end) end' \
+    <<<"$BLOCKLIST_SNAPSHOT" 2>/dev/null) || return 2
+  case "$answer" in
+    clear) return 1 ;;
+    "blocked "*) printf '%s' "${answer#blocked }"; return 0 ;;
+    *) return 2 ;;
+  esac
 }
 
 socket_timeout_value_ok() {
@@ -8228,6 +8235,21 @@ private_finish() {
   esac
 }
 
+# The local blocklist on one private name: $1 name, $2 version, $3 the decision's extra evidence. Returns 0 when the name is
+# not blocked; otherwise the decision is taken and its status returned: a block, or, when the blocklist cannot say, exit 19 (an
+# operator decision). A blocklist nobody could read is never "not blocked", on this lane as on the public one (ticket 1885).
+private_blocklist_gate() {
+  local reason rc=0 PKG_NAME="$1" PKG_VERSION="$2"
+  reason=$(blocked_entry_reason "$1") || rc=$?
+  case "$rc" in
+    0) private_finish 20 blocklist "this host's blocklist names it (${reason})" "" "${3:-}" ;;
+    1) return 0 ;;
+    *) private_finish 19 blocklist_unreadable \
+        "this host's blocklist could not be read (${BLOCKLIST_UNREADABLE_FILE:-$SAFE_RUN_BLOCKED_FILE}), so whether it names this package is unknown (local audit-infrastructure breakage, not a package finding)" \
+        "repair or remove that file, then retry" "${3:-}" ;;
+  esac
+}
+
 # npm's own answer for `@scope:registry` in the command's context: its cwd,
 # the selected --userconfig/--globalconfig, and the argv registry selectors
 # the gate threaded (CHECK_REGISTRY). Prints the URL, or nothing when the
@@ -8374,11 +8396,7 @@ private_lane_audit() {
     return $?
   fi
   [[ "$ecosystem" == "npm" ]] && PKG_VERSION="${PKG_VERSION#v}"
-  local block_reason
-  if blocklist_authority_readable && block_reason=$(blocked_entry_reason "$PKG_NAME"); then
-    private_finish 20 blocklist "this host's blocklist names it (${block_reason})" "" "$base_extra"
-    return $?
-  fi
+  private_blocklist_gate "$PKG_NAME" "$PKG_VERSION" "$base_extra" || return $?
 
   local route="" rc=0
   case "$ecosystem" in
@@ -8577,11 +8595,7 @@ private_npm_lock_sweep() {
           "regenerate the lockfile against the private registry; an operator may type the override at an interactive terminal"
         return $?
       fi
-      local block_reason
-      if blocklist_authority_readable && block_reason=$(blocked_entry_reason "$ident"); then
-        private_finish 20 blocklist "this host's blocklist names it (${block_reason})" ""
-        return $?
-      fi
+      private_blocklist_gate "$ident" "${version:-unknown}" || return $?
       printf '%s\t%s\t%s\t%s\n' "$ident" "${version:-unknown}" "$morigin" "$mids"
     done
   done <<<"$rows"
@@ -8738,7 +8752,8 @@ private_npm_project_command() {
   # The current lockfile: npm installs its entries from their resolved URLs.
   local -a PRIVATE_COLLECTED=()
   local -A logged=()
-  local name version morigin mids line block_reason
+  local name version morigin mids line
+  blocklist_snapshot_load || true
   if [[ -n "$lock_name" ]]; then
     local sweep
     sweep=$(private_npm_lock_sweep "$core" "${project_dir%/}/$lock_name" "" "${project_dir%/}/package.json") || return $?
@@ -8757,11 +8772,7 @@ private_npm_project_command() {
   # it still gets its line, naming the command, and the blocklist.
   while IFS=$'\t' read -r name morigin mids; do
     [[ -n "$name" && -z "${logged[$name]:-}" ]] || continue
-    if blocklist_authority_readable && block_reason=$(blocked_entry_reason "$name"); then
-      PKG_NAME="$name" PKG_VERSION="unknown"
-      private_finish 20 blocklist "this host's blocklist names it (${block_reason})" ""
-      return $?
-    fi
+    private_blocklist_gate "$name" unknown || return $?
     line=$(private_audit_line "$mids" "$morigin" "$name" "unknown" "" "npm-${class:-install}")
     PRIVATE_COLLECTED+=("$(jq -cn --arg p "${name}@npm-${class:-install}" --arg e "$line" '{package: $p, extra: $e}')")
     printf '[safe audit] ALLOWED_VIA_PRIVATE_REGISTRY: %s — %s\n' "$name" "$line" >&2
@@ -8888,20 +8899,15 @@ private_go_command() {
   } | sort -u)
   # The local blocklist stays a malice decision for every named private
   # module, whatever the route.
-  local name version line r block_reason
-  if blocklist_authority_readable; then
-    while IFS=$'\t' read -r name version; do
-      [[ -n "$name" ]] || continue
-      for ns in "${!routes[@]}"; do
-        [[ "$name" == "$ns" || "$name" == "$ns/"* ]] || continue
-        if block_reason=$(blocked_entry_reason "$name"); then
-          PKG_NAME="$name" PKG_VERSION="${version:-unknown}"
-          private_finish 20 blocklist "this host's blocklist names it (${block_reason})" ""
-          return $?
-        fi
-      done
-    done <<<"$names"
-  fi
+  local name version line r
+  blocklist_snapshot_load || true
+  while IFS=$'\t' read -r name version; do
+    [[ -n "$name" ]] || continue
+    for ns in "${!routes[@]}"; do
+      [[ "$name" == "$ns" || "$name" == "$ns/"* ]] || continue
+      private_blocklist_gate "$name" "${version:-unknown}" || return $?
+    done
+  done <<<"$names"
   local -a PRIVATE_COLLECTED=()
   local -A seen_ns=()
   while IFS=$'\t' read -r name version; do
@@ -9696,16 +9702,17 @@ package_audit_command() {
 
   # Blocklist state is gathered here; what an unreadable file MEANS — that it
   # is not the same as "not blocked" — is decided by the decision layer.
-  # #87 N2: validate EVERY authority member actually searched (the one blocklist),
-  # so that a malformed or unreadable file is breakage and never "not blocked".
-  local blocklist_readable=1 blocklist_reason="" \
+  # #87 N2: a malformed or unreadable file is breakage and never "not blocked";
+  # so is a lookup that failed over a file that could be read (ticket 1885).
+  local blocklist_readable=1 blocklist_reason="" block_rc=0 \
     blocklist_file="$SAFE_RUN_BLOCKED_FILE"
-  if ! blocklist_authority_readable; then
-    blocklist_readable=0
-    blocklist_file="$BLOCKLIST_UNREADABLE_FILE"
-  elif block_reason=$(blocked_entry_reason "$PKG_NAME"); then
-    blocklist_reason="$block_reason"
-  fi
+  blocklist_snapshot_load || blocklist_file="$BLOCKLIST_UNREADABLE_FILE"
+  block_reason=$(blocked_entry_reason "$PKG_NAME") || block_rc=$?
+  case "$block_rc" in
+    0) blocklist_reason="$block_reason" ;;
+    1) ;;
+    *) blocklist_readable=0 ;;
+  esac
 
   # --- decide ---------------------------------------------------------------
   # Everything above gathered evidence; nothing above decided. safe-core owns
@@ -10779,24 +10786,25 @@ scanner_batch_command() {
     evidence) scanner_batch_evidence_command "$scratch" ""; return ;;
     evidence-state) scanner_batch_evidence_command "$scratch" "$3"; return ;;
   esac
-  local advisories='[]' name reason
+  local advisories='[]' name reason block_rc
 
-  # A blocklist that exists but cannot be parsed is local audit-infrastructure
-  # breakage, not "not blocked": blocked_entry_reason runs as a conditional,
-  # where a jq failure is indistinguishable from a miss, and operator
-  # blocklist evidence would vanish silently (PR#64 review F4).
-  # #87 N2: validate every authority member searched (the one blocklist), so that
-  # a malformed file cannot pass as readable and hide a block.
+  # A blocklist that exists but cannot be read, or a lookup in it that fails, is
+  # local audit-infrastructure breakage, never "not blocked" (PR#64 review F4,
+  # #87 N2, ticket 1885).
   if ! blocklist_authority_readable; then
-    printf 'safe audit: scanner-batch: blocklist file unreadable (%s) — local audit-infrastructure breakage, not a package finding; repair or remove the file\n' "$BLOCKLIST_UNREADABLE_FILE" >&2
+    scanner_batch_blocklist_unreadable
     return 4
   fi
 
   while IFS= read -r name; do
-    if reason=$(blocked_entry_reason "$name"); then
-      advisories=$(jq -c --arg p "$name" --arg d "blocklisted on this host: $reason" \
-        '. + [{level:"fatal", package:$p, description:$d}]' <<<"$advisories")
-    fi
+    block_rc=0
+    reason=$(blocked_entry_reason "$name") || block_rc=$?
+    case "$block_rc" in
+      0) advisories=$(jq -c --arg p "$name" --arg d "blocklisted on this host: $reason" \
+        '. + [{level:"fatal", package:$p, description:$d}]' <<<"$advisories") ;;
+      1) ;;
+      *) scanner_batch_blocklist_unreadable; return 4 ;;
+    esac
   done < <(jq -r '.[].name' "$scratch/pkgs.json" | sort -u)
 
   # One querybatch round-trip per 100 packages. The queries are
@@ -11000,27 +11008,28 @@ scanner_batch_withdrawal_state() { # prints: absent | withdrawn | malformed
          else "malformed" end' "$1" 2>/dev/null || printf 'malformed'
 }
 
-# The names (of the request's packages and its blocklist_names) any blocklist store of the authority list holds an entry
+# The one line of a batch (either mode) that ends because the blocklist could not be read or searched.
+scanner_batch_blocklist_unreadable() {
+  printf 'safe audit: scanner-batch: blocklist file unreadable (%s) — local audit-infrastructure breakage, not a package finding; repair or remove the file\n' "${BLOCKLIST_UNREADABLE_FILE:-$SAFE_RUN_BLOCKED_FILE}" >&2
+}
+
+# The names (of the request's packages and its blocklist_names) the blocklist this process read holds an entry
 # for: the exact name, or `@scope/*` for a scoped name, as blocked_entry_reason looks them up. Writes $scratch/block-candidates (one name per line,
-# sorted, unique). Fails when the stores cannot be read as one pass; the caller refuses then (it never reads that as "nothing is blocked").
+# sorted, unique). Fails when the pass cannot be done; the caller refuses then (it never reads that as "nothing is blocked").
 # $1 scratch: reads input.json.
 SCANNER_BATCH_EVIDENCE_CHUNK=1000
 scanner_batch_blocklist_candidates() {
-  local +x scratch="$1" f
-  local -a stores=()
+  local +x scratch="$1"
   : >"$scratch/block-candidates"
-  blocklist_authority_files
-  for f in "${BLOCKLIST_AUTHORITY_FILES[@]}"; do
-    [[ -f "$f" ]] && stores+=("$f")
-  done
-  (( ${#stores[@]} > 0 )) || return 0
+  blocklist_snapshot_load || return 1
+  [[ -n "$BLOCKLIST_SNAPSHOT" ]] || return 0
   jq -c '[(.packages[].name), ((.blocklist_names // [])[])] | unique' "$scratch/input.json" >"$scratch/block-names.json" || return 1
   jq -nr --slurpfile names "$scratch/block-names.json" '
     [inputs | (.packages // {})] as $stores
     | $names[0][]
     | . as $n
     | (if (startswith("@") and (.[1:] | contains("/"))) then (.[:index("/")] + "/*") else null end) as $wild
-    | select(any($stores[]; has($n) or ($wild != null and has($wild))))' "${stores[@]}" >"$scratch/block-candidates.raw" || return 1
+    | select(any($stores[]; has($n) or ($wild != null and has($wild))))' <<<"$BLOCKLIST_SNAPSHOT" >"$scratch/block-candidates.raw" || return 1
   sort -u "$scratch/block-candidates.raw" >"$scratch/block-candidates"
 }
 
@@ -11063,23 +11072,27 @@ scanner_batch_evidence_command() {
   local +x scratch="$1" cache_state="$2"
   scanner_batch_core_ready || return 4
   if ! blocklist_authority_readable; then
-    printf 'safe audit: scanner-batch: blocklist file unreadable (%s) — local audit-infrastructure breakage, not a package finding; repair or remove the file\n' "$BLOCKLIST_UNREADABLE_FILE" >&2
+    scanner_batch_blocklist_unreadable
     return 4
   fi
 
-  local +x pkgs_file="$scratch/pkgs.json" paired_file="$scratch/paired.json" name reason
-  # The blocklist is read ONCE for every name: one pass over every store the per-name reading opens finds the names a store
+  local +x pkgs_file="$scratch/pkgs.json" paired_file="$scratch/paired.json" name reason block_rc
+  # The blocklist is read ONCE for every name (blocklist_snapshot_load): one pass over what was read finds the names a store
   # holds an entry for (exact, or the scope's wildcard for a scoped name), and only those go through the per-name reading
   # (blocked_entry_reason), which alone decides whether a name is blocked and why. The pass can only over-select (a store
   # entry that is null or false is not a block), never miss a name the per-name reading would find: it is the same lookup
   # without its value test. A store that cannot be read was refused above.
-  scanner_batch_blocklist_candidates "$scratch" || { printf 'safe audit: scanner-batch: the blocklist could not be read — local audit-infrastructure breakage, not a package finding\n' >&2; return 4; }
+  scanner_batch_blocklist_candidates "$scratch" || { scanner_batch_blocklist_unreadable; return 4; }
   : >"$scratch/blocklist.jsonl"
   while IFS= read -r name; do
     [[ -n "$name" ]] || continue
-    if reason=$(blocked_entry_reason "$name"); then
-      jq -nc --arg n "$name" --arg r "$reason" '{name: $n, reason: $r}' >>"$scratch/blocklist.jsonl"
-    fi
+    block_rc=0
+    reason=$(blocked_entry_reason "$name") || block_rc=$?
+    case "$block_rc" in
+      0) jq -nc --arg n "$name" --arg r "$reason" '{name: $n, reason: $r}' >>"$scratch/blocklist.jsonl" || { scanner_batch_blocklist_unreadable; return 4; } ;;
+      1) ;;
+      *) scanner_batch_blocklist_unreadable; return 4 ;;
+    esac
   done <"$scratch/block-candidates"
   jq -s '.' "$scratch/blocklist.jsonl" >"$scratch/blocklist.json" || return 4
 

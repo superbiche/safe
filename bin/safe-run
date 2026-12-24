@@ -1407,8 +1407,8 @@ blocklist_unreadable() {
 }
 
 in_blocked() {
-  local pkg="$1"
-  local entry
+  local pkg="$1" answer scope_wildcard=""
+  [[ "$pkg" != @*/* ]] || scope_wildcard="${pkg%%/*}/*"
   # Fail-closed doctrine + standing operator ruling ("fail-closed stays for
   # malice signals — blocklist ..."): the blocklist is a malice signal. There is ONE
   # blocklist, the file of the run directory under the record's configuration root; no
@@ -1424,25 +1424,17 @@ in_blocked() {
     # would crash mid-run under set -e. Refuse instead — framed as
     # breakage-to-fix with a recovery path, a single final stderr line, never a
     # malice verdict.
-    if ! jq -e '
-      (type == "object") and ((.packages // {}) | type == "object")
-      and ((.packages // {}) | [to_entries[] | .value | type == "object"] | all)
-    ' "$f" >/dev/null 2>&1; then
-      blocklist_unreadable "$pkg" "$f"
-    fi
-    entry=$(jq -r --arg p "$pkg" '.packages[$p] // empty' "$f")
-    if [[ -n "$entry" ]]; then
-      BLOCKED_REASON="operator blocklist"
-      return 0
-    fi
-    if [[ "$pkg" == @*/* ]]; then
-      local scope_wildcard="${pkg%%/*}/*"
-      entry=$(jq -r --arg p "$scope_wildcard" '.packages[$p] // empty' "$f")
-      if [[ -n "$entry" ]]; then
-        BLOCKED_REASON="operator blocklist"
-        return 0
-      fi
-    fi
+    # One read validates the document and answers from it (ticket 1885): a second
+    # one could find another file, and a jq that failed there read as "not blocked".
+    answer=$(jq -rs --arg p "$pkg" --arg w "$scope_wildcard" '
+      if length == 1 and (.[0] | type == "object" and ((.packages // {}) | type == "object" and ([.[] | type == "object"] | all)))
+      then (.[0].packages // {}) | if has($p) or ($w != "" and has($w)) then "blocked" else "clear" end
+      else error("not a blocklist") end' "$f" 2>/dev/null) || answer=""
+    case "$answer" in
+      blocked) BLOCKED_REASON="operator blocklist"; return 0 ;;
+      clear) ;;
+      *) blocklist_unreadable "$pkg" "$f" ;;
+    esac
   done
   return 1
 }

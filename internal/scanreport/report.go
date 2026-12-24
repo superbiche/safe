@@ -150,7 +150,7 @@ func (c *Counts) add(n Counts) error {
 // decode checks one exact document before decoding typed fields. In
 // particular, repeated totals cannot turn into a last-key-wins verdict.
 func decode(raw []byte, dst any) error {
-	normalize := strings.ToLower
+	normalize := strictjson.FoldName
 	switch dst.(type) {
 	case *inventory, *diffInventory, *osvDocument, *grypeDocument:
 		normalize = scannerField

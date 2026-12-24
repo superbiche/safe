@@ -135,6 +135,25 @@ fi
 printf '{"packages":{}}\n' > "$STORE/blocked.json"
 pass "a malformed, non-regular or unreadable blocklist is breakage (exit 100, framed as breakage-to-fix), in both lanes"
 
+# One read validates and answers, in both lanes (ticket 1885): a file torn right after it was validated still blocks, and a lookup that fails is
+# breakage (100 in the runner, status 2 in the auditor), never "not blocked".
+torn_jq='jq() { local rc=0 a; command jq "$@" || rc=$?; for a in "$@"; do [[ "$a" != */blocked.json ]] || printf "{ torn" > "$a"; done; return "$rc"; }'
+fail_jq='jq() { [[ " $* " != *" --arg p malice-pkg "* ]] || return 5; command jq "$@"; }'
+printf '{"packages":{"malice-pkg":{"reason":"known-bad"}}}\n' > "$STORE/blocked.json"
+once_fixture='set -- version; source "$SAFE_TEST_RUN" >/dev/null; eval "$JQ_STANDIN"; if in_blocked malice-pkg; then echo BLOCKED; else echo CLEAR; fi'
+set +e
+o=$(SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="$SAFE_RUN" JQ_STANDIN="$torn_jq" bash -c "$once_fixture" safe-run 2>/dev/null)
+printf '{"packages":{"malice-pkg":{"reason":"known-bad"}}}\n' > "$STORE/blocked.json"
+o2=$(SAFE_RUN_NO_INIT=1 SAFE_TEST_RUN="$SAFE_RUN" JQ_STANDIN="$fail_jq" bash -c "$once_fixture" safe-run 2>"$tmp/once.err"); once_rc=$?
+set -e
+[[ "$o" == BLOCKED ]] || fail "run lane: a blocklist torn after its validation must still block what it named (got: $o)"
+[[ -z "$o2" && "$once_rc" -eq 100 ]] && grep -q "cannot read the blocklist" "$tmp/once.err" || fail "run lane: a failed blocklist lookup must refuse (rc=$once_rc, got: $o2)"
+[[ "$(audit_probe "$torn_jq; blocklist_authority_readable; blocked_entry_reason malice-pkg")" == known-bad ]] || fail "the auditor must search the blocklist it validated"
+printf '{"packages":{"malice-pkg":{"reason":"known-bad"}}}\n' > "$STORE/blocked.json"
+[[ "$(audit_probe "$fail_jq; rc=0; blocked_entry_reason malice-pkg || rc=\$?; blocked_entry_reason fine-pkg || echo \"\$rc \$?\"")" == "2 1" ]] || fail "the auditor's lookup must tell a failure (2) from a miss (1)"
+printf '{"packages":{}}\n' > "$STORE/blocked.json"
+pass "the blocklist is read once per question in both lanes: torn after validation it still blocks, and a failed lookup is breakage"
+
 # --- 7. N3: status marks a malformed store, never a silent 0 ----------------------------------------------------------------------------------------
 n3="$tmp/n3"; L3="$(safe_test_layout "$ROOT" "$n3/layout" --roots-under "$n3/roots" --seam SAFE_RUN_NO_INIT)" || fail "layout n3"
 mkdir -p "$(safe_test_root "$L3" config)/run"

@@ -147,6 +147,18 @@ type parsedWorkspacePattern struct {
 // ParseWorkspacePatterns extracts and validates the root manifest's `workspaces`
 // field (array of strings or Yarn object form `{"packages":[...]}`).
 // Returns (hasWorkspaces, patterns, reason, detail).
+//
+// An absent field and a JavaScript falsy value (null, false, "", 0) are the same
+// answer, "declares no workspaces", for every manifest the lane reads: the
+// project's own, an ancestor of a project, an ancestor of a workspace root
+// (ticket 2135). Truthiness is the test npm applies to an ancestor (@npmcli/config
+// loadLocalPrefix: `if (!pkg?.workspaces) continue`), whatever the project below
+// it is, so a falsy ancestor selects no member and is never a reason to refuse.
+// For the project's OWN manifest npm has no such test: npm 11 and 12 stop there
+// with EWORKSPACESCONFIG (a TypeError for null) before they write anything. No
+// member can come out of it, so the lane has nothing to refuse for and leaves
+// the word to npm, as it always did for null. A truthy value of another shape
+// (true, a number, a bare string) stays refused.
 func ParseWorkspacePatterns(manifestRaw []byte) (bool, []string, string, string) {
 	members, err := strictjson.ParseObject(manifestRaw)
 	if err != nil {
@@ -156,7 +168,7 @@ func ParseWorkspacePatterns(manifestRaw []byte) (bool, []string, string, string)
 		return false, nil, ReasonWorkspaceMalformed, fmt.Sprintf("root package.json: %v", err)
 	}
 	raw, ok := members["workspaces"]
-	if !ok || strings.TrimSpace(string(raw)) == "null" {
+	if !ok || falsyWorkspaces(raw) {
 		return false, nil, "", ""
 	}
 	var listRaw json.RawMessage
@@ -193,6 +205,28 @@ func ParseWorkspacePatterns(manifestRaw []byte) (bool, []string, string, string)
 		}
 	}
 	return true, patterns, "", ""
+}
+
+// falsyWorkspaces reports whether a `workspaces` value is falsy to JavaScript:
+// null, false, "" or a number equal to zero, however it is spelled (-0, 0.0). A
+// value that cannot be read, or a number no float64 holds, is not.
+func falsyWorkspaces(raw json.RawMessage) bool {
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return false
+	}
+	switch v := value.(type) {
+	case nil:
+		return true
+	case bool:
+		return !v
+	case string:
+		return v == ""
+	case float64:
+		return v == 0
+	default:
+		return false
+	}
 }
 
 func parseOneWorkspacePattern(raw string) (parsedWorkspacePattern, string, string) {

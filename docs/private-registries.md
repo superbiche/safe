@@ -74,6 +74,9 @@ The local blocklist still applies to private names: explicit specs, private
 npm lockfile entries and names an npm project operation names, and every
 private Go module a command names (download targets, and the requirements and
 remote `replace` destinations of the selected module context and `go.work`).
+A blocklist that cannot be read is never taken for one that names nothing: the
+private name then needs an operator decision (gate exit 19, 102 for an agent)
+until the file is repaired or removed.
 
 An observed source (a lockfile `resolved` URL, a scope registry, an argv
 index, a GOPROXY entry) counts as under an origin only on its literal path:
@@ -129,7 +132,7 @@ credential-stripping canonical form.
 | Gate exit | Meaning | Unattended | Operator lane |
 | --- | --- | --- | --- |
 | 18 `ALLOWED_VIA_PRIVATE_REGISTRY` | the manager fetches the name from its registered origin | proceeds | n/a |
-| 19 | operator decision needed: the namespace is claimed by two origins, the spec is not one exact version, the manager or its configuration route is not modelled (bun, `uv run --with`, `uv tool`, mise `pipx:`, a requirements file, `uv --config-file`, pnpm/yarn/bun projects, npm workspace roots, lockfile-redirecting flags), a lockfile entry carries no `resolved` URL or is bundled, or the client could not answer | refuses 102 with the reason and its remedy | `[y/N]` install once at a terminal |
+| 19 | operator decision needed: the namespace is claimed by two origins, the spec is not one exact version, the manager or its configuration route is not modelled (bun, `uv run --with`, `uv tool`, mise `pipx:`, a requirements file, `uv --config-file`, pnpm/yarn/bun projects, npm workspace roots, lockfile-redirecting flags), a lockfile entry carries no `resolved` URL or is bundled, the client could not answer, or this host's blocklist could not be read | refuses 102 with the reason and its remedy | `[y/N]` install once at a terminal |
 | 20, class `private` | the manager would fetch the name from somewhere other than its origin: scope mapped elsewhere or not at all, a lockfile entry resolved elsewhere, a Go route ahead of the origin, no argv index at the origin, another index or PyPI serving the name, argv find-links or `--no-index` | refuses 104 | typed `<name>@<version>` installs once; never recorded |
 
 A plain `safe audit package-audit` of a private name reports `VERDICT: PRIVATE`
