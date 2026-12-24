@@ -83,6 +83,27 @@ func TestNamedPackages(t *testing.T) {
 	}
 }
 
+func TestWhichPolicyIsSwitchedOffNext(t *testing.T) {
+	both := (&runtime{minor: 11}).relaxed(projectlane.ReleasePolicy{CooldownDays: 3})
+	if len(both) != 2 || both[0].age || !both[1].age {
+		t.Fatalf("2.11 has %v", both)
+	}
+	for _, tc := range []struct {
+		code int
+		want string
+	}{{0, ""}, {unsolvable, both[0].said}, {1, both[1].said}} {
+		if got, _, ok := next(both, tc.code); got.said != tc.want || ok != (tc.want != "") {
+			t.Errorf("after status %d: %q", tc.code, got.said)
+		}
+	}
+	if _, _, ok := next(both[:1], 1); ok {
+		t.Error("a failure that no policy explains is tried again")
+	}
+	if got := (&runtime{minor: 8}).relaxed(projectlane.ReleasePolicy{CooldownDays: 3}); len(got) != 0 {
+		t.Errorf("2.8 has %v", got)
+	}
+}
+
 const ref = "0123456789abcdef0123456789abcdef01234567"
 
 func entry(name, version, more string) string {

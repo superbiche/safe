@@ -52,21 +52,28 @@ func (c *command) keep(r *lane.Run) *lane.Stop {
 	return nil
 }
 
-// relaxed are the policies of Composer that a second and a third try switch
-// off. They leave out versions with an advisory and versions of the last days,
-// which gives a better plan where one exists. Where none does, they would keep
-// a project from the very update that repairs a part of it: the lane then
-// judges what Composer takes without them.
-func (rt *runtime) relaxed(policy projectlane.ReleasePolicy) []struct{ said, setting string } {
-	var all []struct{ said, setting string }
+// policy is one of Composer's own that a later try switches off.
+type policy struct {
+	said, setting string
+	// age: it leaves out young versions. Composer also stops at a record
+	// without a publish time then, with another status.
+	age bool
+}
+
+// relaxed are the policies of Composer that leave out versions with an advisory
+// and versions of the last days. They give a better plan where one exists.
+// Where none does, they would keep a project from the very update that repairs
+// a part of it: the lane then judges what Composer takes without them.
+func (rt *runtime) relaxed(window projectlane.ReleasePolicy) (all []policy) {
+	const advisories = "its block of versions with an advisory"
 	switch {
 	case rt.atLeast(10):
-		all = append(all, struct{ said, setting string }{"its block of versions with an advisory", "COMPOSER_POLICY_ADVISORIES_BLOCK=0"})
+		all = append(all, policy{said: advisories, setting: "COMPOSER_POLICY_ADVISORIES_BLOCK=0"})
 	case rt.atLeast(9):
-		all = append(all, struct{ said, setting string }{"its block of versions with an advisory", "COMPOSER_NO_SECURITY_BLOCKING=1"})
+		all = append(all, policy{said: advisories, setting: "COMPOSER_NO_SECURITY_BLOCKING=1"})
 	}
-	if rt.atLeast(11) && policy.CooldownDays > 0 {
-		all = append(all, struct{ said, setting string }{"the cooldown", "COMPOSER_POLICY_COOLDOWN_BLOCK=0"})
+	if rt.atLeast(11) && window.CooldownDays > 0 {
+		all = append(all, policy{said: "its cooldown", setting: "COMPOSER_POLICY_COOLDOWN_BLOCK=0", age: true})
 	}
 	return all
 }
@@ -75,26 +82,39 @@ func (rt *runtime) relaxed(policy projectlane.ReleasePolicy) []struct{ said, set
 // solution.
 const unsolvable = 2
 
+// next takes the policy to switch off after a run that ended with code.
+func next(left []policy, code int) (policy, []policy, bool) {
+	at := slices.IndexFunc(left, func(p policy) bool { return code == unsolvable || p.age })
+	if code == 0 || at < 0 {
+		return policy{}, left, false
+	}
+	return left[at], slices.Delete(slices.Clone(left), at, at+1), true
+}
+
 func (c *command) project(r *lane.Run) *lane.Stop {
 	settings := c.rt.cooldown(r.Policy)
 	args := c.line.resolve()
 	said, code := c.rt.start(c.projection, settings, args...)
 	first, status := said, code
-	for _, policy := range c.rt.relaxed(r.Policy) {
-		if code != unsolvable {
+	var off []string
+	for left := c.rt.relaxed(r.Policy); ; {
+		dropped, rest, ok := next(left, code)
+		if !ok {
 			break
 		}
-		settings = append(settings, policy.setting)
+		left, settings, off = rest, append(settings, dropped.setting), append(off, dropped.said)
+		r.Plan.AgeFilter = r.Plan.AgeFilter && !dropped.age
 		if stop := c.restore(); stop != nil {
 			return stop
 		}
-		if said, code = c.rt.start(c.projection, settings, args...); code == 0 {
-			r.Say("Composer finds no solution with %s; the plan was resolved without it, and is judged below", policy.said)
-		}
+		said, code = c.rt.start(c.projection, settings, args...)
 	}
 	if code != 0 {
 		// The first answer is about the project as it is.
 		return failed(r, "the resolution failed", first, status, "fix the cause Composer printed and retry")
+	}
+	if len(off) > 0 {
+		r.Say("Composer makes no plan with %s; it was made without, and is judged below", strings.Join(off, " and "))
 	}
 	return nil
 }

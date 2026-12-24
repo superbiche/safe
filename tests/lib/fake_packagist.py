@@ -49,7 +49,7 @@ def record(package):
         "time": published, "published-time": published,
     }
     entry.update({key: value for key, value in package.items() if key not in OWN})
-    return entry
+    return {key: value for key, value in entry.items() if value is not None}
 
 
 def archive(package):

@@ -234,6 +234,15 @@ case_the_cooldown_takes_an_older_version() {
   [[ "${RC}" != 0 && "${OUT}" == *"acme/base@1.1.0"* ]] && pass "the young version alone does not pass unattended" || fail "the young version alone: ${RC} ${OUT}"
 }
 
+# Composer stops at a record without a publish time while its cooldown is on.
+case_a_record_without_a_publish_time() {
+  setup "${FUNCNAME[0]}"
+  packages '[{name: "acme/base", version: "1.0.0", "published-time": null, files: {"a": "1"}}]'
+  lane require acme/base:^1.0
+  expect "the time of the release stands in for it" 0
+  holds "the package is in the tree" installed acme/base 1.0.0
+}
+
 case_an_archive_that_changes_is_refused() {
   setup "${FUNCNAME[0]}"
   base_project '{"require": {"acme/dev": "3.0.0"}}' || return
