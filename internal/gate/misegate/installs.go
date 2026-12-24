@@ -5,8 +5,8 @@ import (
 	"strings"
 )
 
-// The subcommands below install tools too: their own targets, or the
-// configured tools that are missing. Each was seen to start an install with
+// The subcommands below install tools too: their own targets, the configured
+// tools that are missing, or the plugins behind them. Each was seen to start an install with
 // mise 2026.12.15. A command that installs without the gate leaves no trace,
 // and looks like the gate let it through.
 var installers = map[string]func(*run, []string) int{
@@ -23,6 +23,9 @@ var installers = map[string]func(*run, []string) int{
 	"asdf":           (*run).gateAsdf,
 	"tasks":          (*run).gateTasks, "t": (*run).gateTasks,
 	"deps": (*run).gateProject, "dep": (*run).gateProject, "prepare": (*run).gateProject,
+	"plugins": (*run).gatePluginCommand, "plugin": (*run).gatePluginCommand, "p": (*run).gatePluginCommand,
+	"latest": (*run).gateVersions, "ls-remote": (*run).gateVersions, "list-remote": (*run).gateVersions, "list-all": (*run).gateVersions,
+	"lock":    (*run).gateLock,
 	"daemons": (*run).gateDaemons, "daemon": (*run).gateDaemons,
 }
 
@@ -30,8 +33,8 @@ var installers = map[string]func(*run, []string) int{
 // aliases. Any other word is a task, which mise runs with its tools.
 var quiet = words(`activate audit backends b backend backend-list bin-paths cache completion complete completions
 	config cfg toml current deactivate direnv doctor dr dotfiles dot edit fmt
-	generate gen g global help hook-env implode installs latest link ln local lock ls list ls-remote list-all
-	list-remote lsp mcp nix oci outdated packages pkg packslip patrons plugins p plugin plugin-list prune
+	generate gen g global help hook-env implode installs link ln local ls list
+	lsp mcp nix oci outdated packages pkg packslip patrons plugin-list prune
 	registry render-help reshim sbom search secrets self-update set ev env-vars settings shell-alias skills
 	skill sponsors ssh status sync task token tool tool-alias alias aliases trust uninstall
 	unset untrust unuse rm remove usage vars version v where which`)
@@ -101,7 +104,7 @@ func (r *run) gateEn(args []string) int {
 		r.record("en", "-C", r.cmd.specs[0])
 	}
 	if !r.autoInstall("auto_install") {
-		return 0
+		return r.audit(nil)
 	}
 	return r.preflight(0, "mise en")
 }
@@ -129,6 +132,7 @@ func (r *run) gateTasks(args []string) int {
 			continue
 		}
 		if arg == "run" || arg == "r" {
+			r.runAt = i + 1
 			return r.gateRun(args[i+1:])
 		}
 		return 0
@@ -195,6 +199,12 @@ func (r *run) gateNotFound([]string) int {
 	if !r.autoInstall("not_found_auto_install") {
 		return 0
 	}
+	// Its other setting, off by default and absent from older releases, lets
+	// it install any tool of the registry that has a program of that name.
+	// Which tool that is, only mise knows.
+	if value, err := r.setting("not_found_auto_install_registry"); err == nil && value == "true" {
+		return r.refuse("safe: BLOCKED mise hook-not-found — not_found_auto_install_registry lets mise install a registry tool for any missing command, and safe cannot tell which one; to allow: set it to false, then name the tool (mise use <tool>@<version>); details: safe explain")
+	}
 	return r.preflight(0, "the command-not-found hook")
 }
 
@@ -240,10 +250,14 @@ func (r *run) gateRun(args []string) int {
 			skip = true
 		case "--at":
 			return r.refuse("safe: BLOCKED mise run — '--at' runs the tasks with the configuration of another revision, which cannot be enumerated before it runs; check out that revision and run there; details: safe explain")
+		case "--no-deps":
+			r.noDeps = true
 		case "-n", "--dry-run", "-h", "--help":
+			r.noDeps = true
 			return 0
 		}
 	}
+	r.tools, r.taskNames = tools, taskNames(words)
 	if skip {
 		return r.audit(targetsOf(tools, nil, false))
 	}
@@ -263,6 +277,11 @@ func (r *run) gateBootstrap(args []string) int {
 		if !strings.HasPrefix(arg, "-") {
 			// A subcommand manages one other part; pull converges this host
 			// with a configuration repository safe cannot read first.
+			r.noDeps = true
+			if arg == "plugins" && slices.Contains(args[i+1:], "apply") {
+				r.context(args)
+				return r.gatePlugins(nil, "bootstrap.plugins")
+			}
 			if arg == "pull" {
 				return r.refuse("safe: BLOCKED mise bootstrap pull — it applies a configuration repository that safe cannot enumerate before it runs; clone it, then run mise bootstrap in it; details: safe explain")
 			}
@@ -289,7 +308,19 @@ func (r *run) gateBootstrap(args []string) int {
 			skip = append(skip, strings.Split(value, ",")...)
 		}
 	}
-	if len(only) > 0 && !slices.Contains(only, "tools") || slices.Contains(skip, "tools") {
+	runs := func(part string) bool {
+		return (len(only) == 0 || slices.Contains(only, part)) && !slices.Contains(skip, part)
+	}
+	r.noDeps = !runs("task")
+	if runs("plugins") {
+		if code := r.gatePlugins(nil, "bootstrap.plugins"); code != 0 {
+			return code
+		}
+	}
+	if !runs("tools") {
+		if runs("task") {
+			return r.audit(nil)
+		}
 		return 0
 	}
 	return r.preflight(mode, "mise bootstrap")

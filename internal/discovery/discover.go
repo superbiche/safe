@@ -13,6 +13,8 @@ import (
 
 type Inventory struct {
 	Roots, Manifests, Lockfiles, Sources, Nested, Excludes []string
+
+	outside map[string]bool // see OutsideWorkspace
 }
 
 type Options struct {

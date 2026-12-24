@@ -1614,6 +1614,73 @@ switched off, every other tool) keep their own words and their own ways out; the
 artifact whose lockfile entry its audit does not speak for, which the operator can take for one command at their terminal
 ([install wrappers](install-wrappers.md)).
 
+### The pnpm project lane
+
+`internal/lane/pnpm` is the project lane for pnpm 11 and 12, on the same engine and the same rules as npm's: a command is judged on what it
+introduces, an advisory already there is reported, malice gates wherever it is. **No installed command reaches it yet**: the lane is in front of
+the compiled pnpm gate, under the same `install.project_lane` switch, and `safe gate pnpm` keeps today's gate until a release installs that one. The suite is
+`tests/install/project_lane_pnpm.sh`, which runs the real pnpm 11 and 12 of the machine.
+
+**What it judges.** `install`, `add`, `update`, `remove`, `dedupe`, `prune` and `ci`, with their aliases, in a project or a workspace, with
+`--filter`, `-r`, `-w` and `-C`. An `install` or `ci` of a selection installs the whole workspace and says so. A range or a tag is accepted: the
+version it resolves to is judged, and that one is installed. `pnpm import` and a global command are not the lane's,
+and `pnpm install-test` takes the one-shot route.
+
+**How.** pnpm resolves in a copy of the manifests with `--lockfile-only`, with scripts and hooks off and an environment built from nothing.
+The judged lockfile is then installed with `--frozen-lockfile` in a staging directory. A lockfile that fits the manifests keeps its bytes.
+
+**What the installed tree is held to.** pnpm takes a file of its store by its date, not by its content, so the lane has a store that only it writes to
+and copies out of it; an archive enters it against the hash of the judged lockfile. Before the tree is published, every package is looked up
+as Node would, and its name and version compared with the lockfile. Not proved: the bytes of each file after the copy, the commands in
+`.bin`, and the packages that another one bundles in its archive (their number is said). The version of pnpm that a lockfile records for itself is
+not judged either: the lane never fetches a pnpm, and runs the one at hand, or the pinned one when pnpm fetched it before.
+
+**Scripts** never run. The report names the packages that have some, and the command that runs them (`pnpm rebuild <name>`; pnpm runs only the ones
+`allowBuilds` has as true).
+
+**What leaves the lane.** These take the one-shot route from a committed state, and are refused from an uncommitted one: a `.pnpmfile.cjs` or
+`.pnpmfile.mjs`, `configDependencies`, injected workspaces, a dependency installed as a tool, a runtime that pnpm installs, approved agent skills,
+Python or Cargo projects, a source that is no registry package, a lockfile that is not of version 9, another package manager or major
+version, a workspace with an `.npmrc` of its own, and any setting of `pnpm-workspace.yaml` the lane does not know. The first two are code
+that pnpm loads to resolve: with one of them, no pnpm of the lane runs. A setting the lane does not know in the environment or in the user's
+configuration is refused, with the operator's confirmation as the way out.
+
+**Release age.** The project's own `minimumReleaseAge` is pnpm's to enforce and stays in force. `install.cooldown_days` is judged by safe on what
+the command introduces.
+
+**Credentials.** A `${NAME}` reaches pnpm when the user's own `~/.npmrc`, `pnpm/auth.ini` or `pnpm/rc` takes a registry credential from it, through
+the environment of pnpm alone. A project file never makes a variable carried.
+
+### The Yarn Berry project lane
+
+`internal/lane/yarn` is the project lane for Yarn 3.3 to 4, on the same engine, rules and exits as npm's. **No installed command reaches it
+yet**: `safe gate yarn` keeps today's gate until a release runs the compiled gate, where the lane is on under the same
+`install.project_lane` switch. It covers `yarn` alone, `install`, `add`, `up`, `remove`, `dedupe` and `workspaces focus`. Yarn Classic
+writes no lockfile without installing, so it keeps the ordinary gate. The suite is `tests/install/project_lane_yarn.sh`, with the real Yarn
+of the machine.
+
+- **What is judged.** Yarn resolves in a private copy of the project's manifests, lockfile, patches and settings, with
+  `--mode=update-lockfile`. The lane judges the difference between the two lockfiles, and then installs with the judged lockfile
+  and `--immutable` in a staged tree, which it checks package by package before it replaces `node_modules`.
+- **Code of the project.** A `yarnPath` runs only when its file is the one in the head commit; another one is refused.
+  Constraints, scripts and build steps do not run in the lane, and of the plugins only Yarn 3's `workspace-tools`, committed, for the
+  install of `workspaces focus`. A plugin that can change what is resolved puts the project
+  on the one-shot route when it is committed, and is refused when it is not. The report names the commands for the scripts
+  that were left out (`yarn rebuild <package>`, `yarn run <script>`).
+- **Checksums.** The checksum in a `yarn.lock` is of the archive Yarn makes, not the registry's integrity hash. The lane installs
+  from a cache that only it writes to, with `checksumBehavior: throw`, so the installed archive is the one of the judged
+  lockfile. That the first archive of a version is the one the registry published rests on TLS. A package for one platform
+  can have no checksum.
+- **A lockfile of an older Yarn.** Yarn 4 moves the lockfile of Yarn 3 to its own format, and `yarn install` then adds settings to
+  `.yarnrc.yml` that keep the old behaviour (`enableScripts: true` among them). The lane judges that new lockfile and publishes both files,
+  without touching the lines that were there; the output names the formats and the settings. `--immutable` refuses, as in Yarn.
+- **Registries and tokens.** `npmScopes` and `npmRegistryServer` follow [private registries](private-registries.md). A `${NAME}` is
+  read in the operator's own `~/.yarnrc.yml` only; a committed project file that takes a value from the environment is on the
+  one-shot route.
+- **Cooldown.** The longer of `install.cooldown_days` and the project's `npmMinimalAgeGate` applies.
+- **The one-shot route.** From a committed shape: `nodeLinker` `pnp` or `pnpm`, `portal:`, `link:`, `file:`, git and
+  tarball sources, a lockfile of a newer Yarn than the one that runs, a committed `.yarn/cache` when the plan changes.
+
 ### The npm project lane: machine readiness (`safe doctor`)
 
 When `install.project_lane` is on (the default), `safe doctor` runs an offline readiness reading (`safe_gate_lane_readiness` in `lib/gate-lib.sh`, bounded by a 15-second `timeout --kill-after=2s` deadline) against this machine and this session. The directory `safe doctor` is run in only tells the version manager which npm to name; it is never judged as a project, so what the lane refuses about where a project is (inside safe's own roots, holding a destination the environment names, a path with a newline) is not part of the reading, and `safe doctor` gives the same answer from a home directory as from anywhere else:

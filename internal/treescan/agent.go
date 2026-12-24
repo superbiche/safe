@@ -1,0 +1,249 @@
+package treescan
+
+import (
+	"archive/tar"
+	"bufio"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+
+	"github.com/superbiche/safe/internal/auditmachine"
+	"github.com/superbiche/safe/internal/auditremote"
+	"github.com/superbiche/safe/internal/audittool"
+	"github.com/superbiche/safe/internal/discovery"
+	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/privtrust"
+)
+
+// order is what the agent is asked to do on its machine.
+type order struct {
+	Op         string                `json:"op"`
+	Verbose    bool                  `json:"verbose"`
+	Target     string                `json:"target,omitempty"`
+	Mode       string                `json:"mode,omitempty"`
+	Fallback   bool                  `json:"fallback,omitempty"`
+	Registries []privtrust.ListEntry `json:"registries,omitempty"` // the private ones of the operator
+	File       string                `json:"file,omitempty"`       // a file put beside the agent
+	Grype      string                `json:"grype,omitempty"`
+	Indicators *indicators           `json:"indicators,omitempty"`
+}
+
+// Agent answers one order from stdin, in a copy of this program that another
+// machine of the operator put here. It writes nothing outside its directory,
+// but for the two orders of safe audit setup.
+func Agent(version string) int {
+	fail := func(err error) int {
+		fmt.Fprintf(os.Stderr, "safe audit: %v\n", err)
+		return 1
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return fail(err)
+	}
+	dir := filepath.Dir(exe)
+	if !strings.HasPrefix(filepath.Base(dir), "safe-audit.") {
+		return fail(errors.New(auditremote.AgentCommand + " runs only where a scan of another machine copied it"))
+	}
+	stdin := bufio.NewReader(os.Stdin)
+	line, err := stdin.ReadBytes('\n')
+	var request auditremote.Request
+	var o order
+	if err != nil || json.Unmarshal(line, &request) != nil || json.Unmarshal(request.Body, &o) != nil {
+		return fail(errors.New("the order of the scan is not readable"))
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	go func() {
+		// The other side holds this open for as long as it waits.
+		_, _ = io.Copy(io.Discard, stdin)
+		stop()
+	}()
+	h := host.Visit("safe-core", version, dir)
+	if o.Verbose {
+		h.Caller.Set("SAFE_AUDIT_VERBOSE", "1")
+	}
+	if _, err := fmt.Fprintln(os.Stdout, request.Mark); err != nil {
+		return fail(err)
+	}
+	if err := obey(ctx, h, o, os.Stdout); err != nil {
+		return fail(err)
+	}
+	return 0
+}
+
+// visitor finds the tools of the account: those of its login PATH, which is
+// the operator's there, then those of the usual directories.
+func visitor(h *host.Host) *audittool.Finder {
+	var dirs []string
+	for _, dir := range append(strings.Split(h.Caller.Get("PATH"), ":"), audittool.ProbeDirs(h)...) {
+		if filepath.IsAbs(dir) && !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	h.Caller.Set("PATH", strings.Join(dirs, ":"))
+	tools := audittool.New(h)
+	tools.Dirs = dirs
+	return tools
+}
+
+func obey(ctx context.Context, h *host.Host, o order, out io.Writer) error {
+	tools := visitor(h)
+	reply := func(doc any, err error) error {
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(doc)
+	}
+	switch o.Op {
+	case "detect":
+		return reply(tools.Detect(), nil)
+	case "grype-health":
+		return reply(grypeState(ctx, tools, o.Grype), nil)
+	case "grype-update":
+		return reply(true, grypeUpdate(ctx, h, tools, o.Grype))
+	case "install":
+		return reply(installScanners(ctx, tools, o.File, h.Roots.Home+"/.local/bin"))
+	case "indicators":
+		root := o.Target
+		if root == "" {
+			root = h.Roots.Home
+		}
+		return reply(o.Indicators.search(ctx, h, root), nil)
+	}
+
+	work, err := h.MkdirTemp("scan.")
+	if err != nil {
+		return err
+	}
+	base, err := physical(o.Target)
+	if err != nil {
+		return fmt.Errorf("cannot open the scan root %s", o.Target)
+	}
+	c := &collector{h: h, ctx: ctx, tools: tools, work: work, private: newPrivate(viewOf(o.Registries), work)}
+	inv, err := c.discover(base, o.Mode, o.Fallback)
+	if err != nil {
+		return err
+	}
+	switch o.Op {
+	case "scan":
+		ev := &evidence{}
+		err := c.collect(ev, base, base, inv, o.Mode, []string{})
+		ev.Source = nil // the report says that this route has no source scan
+		return reply(ev, err)
+	case "sbom":
+		tools.Cached = auditmachine.Entry{"syft": &o.File}
+		sbom := c.syft(base, inv.Excludes)
+		return reply(sbom, ctx.Err())
+	case "stage":
+		files, err := stageFiles(base, inv, o.Mode, h.Dir)
+		if err != nil {
+			return err
+		}
+		return archive(ctx, base, files, out)
+	}
+	return errors.New("the order of the scan is not known to this version")
+}
+
+func viewOf(registries []privtrust.ListEntry) *privtrust.View {
+	policy := privtrust.Policy{Registries: map[string]privtrust.Registry{}}
+	for i, r := range registries {
+		policy.Registries[fmt.Sprintf("r%d", i)] = privtrust.Registry{Ecosystem: r.Ecosystem, Origin: r.Origin, Namespace: r.Namespace}
+	}
+	return privtrust.Build(policy, privtrust.FollowState{}, nil)
+}
+
+// stageFiles lists what the scan of the other side needs of this tree.
+func stageFiles(base string, inv *discovery.Inventory, mode, own string) ([]string, error) {
+	files := inv.Sources
+	switch mode {
+	case "deps":
+		files = inv.Manifests
+	case "full":
+		// Everything but the nested repositories, installed trees included.
+		files = nil
+		err := filepath.WalkDir(base, func(path string, entry fs.DirEntry, err error) error {
+			switch {
+			case err != nil && path == base:
+				return err
+			case err != nil:
+				return nil // an unreadable subtree is not in the copy
+			case entry.IsDir() && (path == own || slices.Contains(inv.Nested, path)):
+				return filepath.SkipDir
+			case entry.Type().IsRegular():
+				files = append(files, path)
+			}
+			return nil
+		})
+		return files, err
+	}
+	// What pip resolves for a pyproject can be declared beside it.
+	for _, root := range inv.Roots {
+		for _, name := range []string{"setup.cfg", "setup.py"} {
+			path := filepath.Join(root, name)
+			if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && !slices.Contains(files, path) && regular(filepath.Join(root, "pyproject.toml")) {
+				files = append(files, path)
+			}
+		}
+	}
+	return files, nil
+}
+
+// archive writes the files as a compressed tar, which staging.Archive reads.
+// A file that changes or goes away ends it: half a tree must not be scanned
+// as a whole one.
+func archive(ctx context.Context, base string, files []string, out io.Writer) error {
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	compressed := gzip.NewWriter(out)
+	writer := tar.NewWriter(compressed)
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name, err := filepath.Rel(base, file)
+		if err == nil {
+			err = add(root, name, writer)
+		}
+		if err != nil {
+			return fmt.Errorf("cannot copy the project: %w", err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return err
+	}
+	return compressed.Close()
+}
+
+func add(root *os.Root, name string, writer *tar.Writer) error {
+	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is no longer a regular file", name)
+	}
+	header := &tar.Header{Typeflag: tar.TypeReg, Name: "./" + name, Mode: int64(info.Mode().Perm()), Size: info.Size(), ModTime: info.ModTime()}
+	if err := writer.WriteHeader(header); err != nil {
+		return err
+	}
+	_, err = io.CopyN(writer, file, info.Size())
+	return err
+}

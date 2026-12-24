@@ -106,8 +106,8 @@ else fail "tool TMPDIR: '$ENVTMP'"; fi
 : > "$SEEN"
 run_env "$L/safe-audit" ioc --update
 # the constant of the layout's auditor (a layout names a closed loopback address unless a suite gives one, ticket 2331)
-KEV_CONST="$(sed -n 's/^DEFAULT_CISA_KEV_URL="\(.*\)"$/\1/p' "$L/safe-audit" | head -n 1)"
-if [[ -n "$KEV_CONST" ]] && grep -qF "argv=-fsS $KEV_CONST" "$SEEN" && ! grep -q '127.0.0.1:9' "$SEEN"; then pass "auditor: SAFE_AUDIT_CISA_KEV_URL names nothing: the KEV call goes to the constant"
+KEV_CONST="$(sed -n 's/^kev_url=//p' "$L/safe-test-seams")"
+if [[ -n "$KEV_CONST" ]] && grep '^curl argv=-fsS ' "$SEEN" | grep -qF " $KEV_CONST" && ! grep -q '127.0.0.1:9' "$SEEN"; then pass "auditor: SAFE_AUDIT_CISA_KEV_URL names nothing: the KEV call goes to the constant"
 else fail "KEV constant: $(grep '^curl argv' "$SEEN" | head -c 200)"; fi
 # the result document: written where --result-out says, and nowhere a variable says (a package audit decides, with a verdict or an infrastructure exit, and writes one; the layout has no OSV service, so the audit ends 20)
 rm -f "$X/result.json" "$W/res-arg.json"
@@ -210,7 +210,8 @@ else fail "socket ignored line: $(grep '^safe: ignoring' "$W/err" | head -c 300)
 if jq -e '.environment.socket.token_env_set == true and .environment.socket.token_env_ignored == true' "$W/out" >/dev/null && ( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" "$L/safe" doctor --json | jq -e '.environment.socket.token_env_set == false' >/dev/null ); then
   pass "socket: doctor --json says the session holds a token (token_env_set) and that it is ignored (token_env_ignored); false when it holds none"
 else fail "socket doctor keys: $(jq -c '.environment.socket' "$W/out" | head -c 300)"; fi
-( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" SOCKET_SECURITY_API_TOKEN=tok "$L/safe" doctor ) 2>&1 | grep -q 'a token in the environment is ignored' && pass "socket: the wiring verdict of doctor does not count an exported token as wiring" || fail "doctor wiring verdict counts the token"
+( cd "$W" && env -i PATH=/usr/bin:/bin HOME="$RH" SOCKET_SECURITY_API_TOKEN=tok "$L/safe" doctor ) >"$W/out" 2>&1   # to a file: grep -q leaves a pipe at its first match, and the program that still writes dies of it
+grep -q 'a token in the environment is ignored' "$W/out" && pass "socket: the wiring verdict of doctor does not count an exported token as wiring" || fail "doctor wiring verdict counts the token"
 rm -f "$RH/.local/bin/socket"
 
 # --- 10. a name on share/env.list is never named as ignored (the adapter inside the delegate takes SAFE_SCANNER_TIMEOUT_MS) -----------------------------------------------------------
@@ -1006,6 +1007,8 @@ JSON
         fail "ticket 2906: pinned project hand-over (CLAUDECODE=${cc_tag}): rc=${rc1} hits=[$hits] calls=$(jq -sc '.' "$N29_CLOG" 2>/dev/null)"
       fi
 
+      # The compiled gate has no lockfile-only route: with the lane off, these commands take the project scan like any other, and the npm of the caller gets the caller's own options.
+      N29_PORT=0; [[ " ${SAFE_TEST_PORT:-} " != *" safe "* ]] || N29_PORT=1
       # 21g. Lockfile-only route (lane off, crit -> lock-only route): 0 preload hits in initial scan/private-registry, then refuses 100 (ticket 2881)
       n29_cfg false
       : > "$N29/audit-crit"; n29_reset; rc1=0
@@ -1014,6 +1017,8 @@ JSON
       hits="$(n29_gate_preload_hits)"
       if [[ "$rc1" == 100 && -z "$hits" ]] && grep -q 'NODE_OPTIONS has an option that cannot be carried' "$N29/run.err"; then
         pass "ticket 2906: lockfile-only route (CLAUDECODE=${cc_tag}): 0 preload hits in pre-route scan/private-registry, route still refuses 100"
+      elif (( N29_PORT )) && [[ "$rc1" == 102 && -z "$hits" ]] && [[ "$(tail -n 1 "$N29/run.err")" == "safe: BLOCKED install — safe audit repo-audit found critical findings"* ]]; then
+        pass "ticket 2906: lockfile-only command (CLAUDECODE=${cc_tag}): 0 preload hits in the scan and the private-registry check, and the critical scan refuses 102"
       else
         fail "ticket 2906: lockfile-only route (CLAUDECODE=${cc_tag}): rc=${rc1} hits=[$hits] err=$(tail -n 2 "$N29/run.err")"
       fi
@@ -1069,8 +1074,10 @@ JSON
     jq -se 'any(.[]; .step == "npm-audit" and .node_options == "--max-old-space-size=512")' "$N29_CLOG" >/dev/null 2>&1 && nl_ok=1
     n29_reset; rc_ef=0
     ( cd "$N29/proj" && env -i PATH="$N29/cbin:/usr/bin:/bin" HOME="$N29/chome" NODE_OPTIONS="--env-file=$N29/proj/.env" "$L29/safe" gate pip install -r requirements.txt ) >"$N29/run.out" 2>"$N29/run.err" </dev/null || rc_ef=$?
-    if [[ "$rc_glob" == 100 && "$rc_nl" == 0 && -z "$hits_nl" && "$nl_ok" == 1 && "$rc_ef" == 0 ]] \
-      && grep -q 'NODE_OPTIONS has an option that cannot be carried' "$N29/glob.err" \
+    glob_ok=0
+    if (( N29_PORT )); then [[ "$rc_glob" != 0 ]] || glob_ok=1
+    elif [[ "$rc_glob" == 100 ]] && grep -q 'NODE_OPTIONS has an option that cannot be carried' "$N29/glob.err"; then glob_ok=1; fi
+    if [[ "$glob_ok" == 1 && "$rc_nl" == 0 && -z "$hits_nl" && "$nl_ok" == 1 && "$rc_ef" == 0 ]] \
       && jq -se 'any(.[]; .step == "npm-audit" and .node_options == null)' "$N29_CLOG" >/dev/null 2>&1; then
       pass "ticket 2906: adversarial NODE_OPTIONS (glob * with sole --no-warnings file refuses 100 on dedupe; embedded newline keeps admitted token and drops preload; --env-file dropped)"
     else

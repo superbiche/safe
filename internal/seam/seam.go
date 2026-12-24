@@ -16,3 +16,7 @@ const Enabled = false
 
 // Value returns the test parameter of that name. Always unset here.
 func Value(string) (string, bool) { return "", false }
+
+// Kept returns a variable a suite kept through the entry of the programs.
+// Always unset here.
+func Kept(string) (string, bool) { return "", false }

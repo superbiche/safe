@@ -1052,6 +1052,7 @@ derive_check 'pure per-version osv_affecting keeps its exact-version precision' 
 # indistinguishable from a real refusal, and during development a failed
 # evidence decode did imitate one. 30 means "no verdict could be computed".
 # ---------------------------------------------------------------------------
+if ! safe_test_ported safe-audit; then   # the engine is another program only for the Bash
 prepare_case engine-missing
 NOCORE="$(safe_test_layout "$ROOT" "$CASE/nocore")"; rm -f "$NOCORE/safe-core"
 CHECK_AUDIT="$NOCORE/safe-audit" run_check clean
@@ -1075,6 +1076,7 @@ if grep -q 'rerun install.sh' "$CASE_ERR"; then
   pass 'the skewed-engine refusal carries a recovery path'
 else
   fail 'the skewed-engine refusal carries a recovery path'
+fi
 fi
 
 # The distinction only means something if a real BLOCK still reports 20.

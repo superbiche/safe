@@ -7,6 +7,15 @@ import (
 	"unicode/utf8"
 )
 
+// BatchEcosystem takes "--ecosystem <name>" off the front of the words. Without
+// it the request is about npm packages.
+func BatchEcosystem(argv []string) (name string, rest []string) {
+	if len(argv) >= 2 && argv[0] == "--ecosystem" {
+		return argv[1], argv[2:]
+	}
+	return "npm", argv
+}
+
 // BatchMode preserves the positional CLI. Unrecognised words are ignored.
 // Only the original argv supplies a state directory, never a parser reply.
 func BatchMode(argv []string) string {
@@ -24,11 +33,18 @@ type BatchPackage struct {
 	Version string `json:"version"`
 }
 
+// A Batch is one request: exact packages, and names that only the blocklist
+// is asked about.
+type Batch struct {
+	Packages       []BatchPackage
+	BlocklistNames []string
+}
+
 // These limits apply only to evidence input. Count Unicode code points,
 // as jq length does, including the scope of a scoped name.
 const (
-	batchNameLimit    = 214
-	batchVersionLimit = 256
+	BatchNameLimit    = 214
+	BatchVersionLimit = 256
 )
 
 func batchWord(value any) (string, bool) {
@@ -40,14 +56,15 @@ func batchWord(value any) (string, bool) {
 
 // ParseBatch projects the exact name/version pairs in jq unique order.
 // A malformed field anywhere takes precedence over a length diagnostic.
-func ParseBatch(raw []byte, evidence bool) ([]BatchPackage, string) {
+func ParseBatch(raw []byte, evidence bool) (Batch, string) {
+	var batch Batch
 	doc, ok := requestObject(raw)
 	if !ok {
-		return nil, "invalid"
+		return batch, "invalid"
 	}
 	items, ok := doc["packages"].([]any)
 	if !ok || (!evidence && len(items) == 0) {
-		return nil, "invalid"
+		return batch, "invalid"
 	}
 	long := false
 	packages := make([]BatchPackage, 0, len(items))
@@ -56,9 +73,9 @@ func ParseBatch(raw []byte, evidence bool) ([]BatchPackage, string) {
 		name, n := batchWord(fields["name"])
 		version, v := batchWord(fields["version"])
 		if !n || !v {
-			return nil, "invalid"
+			return batch, "invalid"
 		}
-		if evidence && (utf8.RuneCountInString(name) > batchNameLimit || utf8.RuneCountInString(version) > batchVersionLimit) {
+		if evidence && (utf8.RuneCountInString(name) > BatchNameLimit || utf8.RuneCountInString(version) > BatchVersionLimit) {
 			long = true
 		}
 		packages = append(packages, BatchPackage{name, version})
@@ -67,20 +84,21 @@ func ParseBatch(raw []byte, evidence bool) ([]BatchPackage, string) {
 	if extra := doc["blocklist_names"]; evidence && extra != nil && extra != false {
 		names, ok := extra.([]any)
 		if !ok {
-			return nil, "invalid"
+			return batch, "invalid"
 		}
 		for _, x := range names {
 			name, ok := batchWord(x)
 			if !ok {
-				return nil, "invalid"
+				return Batch{}, "invalid"
 			}
-			if utf8.RuneCountInString(name) > batchNameLimit {
+			if utf8.RuneCountInString(name) > BatchNameLimit {
 				long = true
 			}
+			batch.BlocklistNames = append(batch.BlocklistNames, name)
 		}
 	}
 	if long {
-		return nil, "too-long"
+		return Batch{}, "too-long"
 	}
 	slices.SortFunc(packages, func(a, b BatchPackage) int {
 		if a.Name != b.Name {
@@ -88,5 +106,6 @@ func ParseBatch(raw []byte, evidence bool) ([]BatchPackage, string) {
 		}
 		return strings.Compare(a.Version, b.Version)
 	})
-	return slices.Compact(packages), "ok"
+	batch.Packages = slices.Compact(packages)
+	return batch, "ok"
 }

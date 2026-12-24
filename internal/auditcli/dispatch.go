@@ -5,6 +5,8 @@ package auditcli
 import (
 	_ "embed"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -43,6 +45,9 @@ var commands = map[string]string{
 	"help":                   "probe",
 	"--version":              "normal",
 }
+
+// Commands are the full names of the commands, sorted.
+func Commands() []string { return slices.Sorted(maps.Keys(commands)) }
 
 func Dispatch(args []string) (Plan, error) {
 	var name string
