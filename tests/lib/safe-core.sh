@@ -393,6 +393,15 @@ safe_test_ported() { [[ " ${SAFE_TEST_PORT:-} " == *" $1 "* ]]; }
 # the Bash beside it.
 safe_test_shell() { if [[ -f "$1/$2.bash" ]]; then printf '%s\n' "$1/$2.bash"; else printf '%s\n' "$1/$2"; fi; }
 
+# safe_test_set_aside <layout-dir> <program>: moves a program of a layout to <program>.real, for a suite that puts a stand-in in its place and still wants the real one for some commands.
+# A compiled program is chosen by the name it is started under, so its .real starts it under its own.
+safe_test_set_aside() {
+  local prog="$1/$2"
+  if [[ "$(head -c 2 -- "$prog")" == '#!' ]]; then mv -- "$prog" "$prog.real"; return; fi
+  mv -- "$prog" "$prog.compiled" || return 1
+  printf '#!/usr/bin/bash\nexec -a %q %q "$@"\n' "$prog" "$prog.compiled" > "$prog.real" && chmod 0755 "$prog.real"
+}
+
 # safe_test_default_layout <repo-root>: the suite's own copy of the programs, laid out once under its scratch with the suite's roots. A suite runs THIS, never bin/ of the checkout
 # (a program run from the checkout with no record uses the checkout's .safe-dev-roots, which parallel suites would share).
 safe_test_default_layout() {
