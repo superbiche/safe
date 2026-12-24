@@ -22,7 +22,7 @@ FAIL=0
 pass() { printf 'ok - %s\n' "$1"; PASS=$((PASS + 1)); }
 fail() { printf 'FAIL - %s\n' "$1"; FAIL=$((FAIL + 1)); }
 # compiled [<row> <where it is held>]: the dispatcher under test is the compiled one. A row that comes between two programs of the Bash lane has no place in it: the note says which Go test holds it.
-compiled() { [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]] || return 1; [[ -z "${1:-}" ]] || printf '# %s: held by %s\n' "$1" "$2"; }
+compiled() { safe_test_ported safe || return 1; [[ -z "${1:-}" ]] || printf '# %s: held by %s\n' "$1" "$2"; }
 
 # shellcheck source=tests/lib/safe-core.sh
 source "${ROOT}/tests/lib/safe-core.sh"

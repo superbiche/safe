@@ -957,7 +957,7 @@ STUB
   # --- Check 1b: a workspace root that appears above the project after the lane has looked there, and selects the binder's staging directory ---
   # A project without workspaces is pinned and never sees it. A workspace root cannot take the pin: the configuration read in the
   # process that becomes npm refuses it.
-  if [[ -n "${SAFE_TEST_PORT:-}" ]]; then
+  if safe_test_ported safe; then
     local late late_rc late_above
     cp "${live_layout}/safe-test-seams" "${WORK}/seams.keep" 2>/dev/null || : > "${WORK}/seams.keep"
     for late in solo root; do

@@ -3,7 +3,7 @@
 # The Bash lane is lib/gate-lib.sh, whose functions are sourced. The compiled lane has none: its test build runs one step at a time
 # (safe-lane-call, internal/lane/call_safetest.go), by the name the Bash function has. Needs tests/lib/safe-core.sh.
 LANE_CALLS_CHECKOUT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-lane_compiled() { [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]]; }
+lane_compiled() { safe_test_ported safe; }
 # lane_call_layout <dir>: puts that program in <dir>, with roots of its own under <dir>/roots, and names it in LANE_CALL
 lane_call_layout() {
   LANE_CALL="$1/safe-lane-call"

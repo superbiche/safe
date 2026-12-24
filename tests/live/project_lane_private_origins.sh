@@ -246,7 +246,7 @@ STUB
 # lane reads it from the file that lane_probe names (internal/seam).
 mutate_audit() { # <mutation>
   local text="${LAYOUT}/safe-gate-lib.sh"
-  if [[ -n "${SAFE_TEST_PORT:-}" ]]; then
+  if safe_test_ported safe; then
     text="${CASE}/lane-probe.cjs"
     cp -- "${ROOT}/internal/lane/npm/lane-probe.cjs" "${text}"
     printf 'lane_probe=%s\n' "${text}" >> "${LAYOUT}/safe-test-seams"
@@ -256,7 +256,7 @@ mutate_audit() { # <mutation>
   python3 -I "${ROOT}/tests/live/lane_config_oracle.py" "$1" "${text}"
 }
 restore_audit() {
-  if [[ -n "${SAFE_TEST_PORT:-}" ]]; then sed -i '/^lane_probe=/d' "${LAYOUT}/safe-test-seams"
+  if safe_test_ported safe; then sed -i '/^lane_probe=/d' "${LAYOUT}/safe-test-seams"
   else mv -- "${CASE}/original-gate-lib" "${LAYOUT}/safe-gate-lib.sh"; fi
 }
 
@@ -555,7 +555,7 @@ NPMRC
     "${node_dir}/bin/node" "${l2_probe_js}" "${l2_npm_dir}" registries <<<'{"argv":["install","--package-lock-only"]}' 2>/dev/null)" || l2_probe_out=""
   probe_ok=0
   l2_cache=(--exclude-dir='npm-cache')
-  if [[ -n "${SAFE_TEST_PORT:-}" ]]; then probe_ok=1 l2_cache=()
+  if safe_test_ported safe; then probe_ok=1 l2_cache=()
   elif jq -e --arg o "${ORIGIN1}/" '.schema_version == 1 and .scoped["@corp:registry"] == $o' <<<"${l2_probe_out}" >/dev/null 2>&1 \
     && ! grep -qE "${SECRET_PW}|${SECRET_TOK}" <<<"${l2_probe_out}"; then
     probe_ok=1
@@ -913,7 +913,7 @@ CONFIG
     printf '@corp:registry=%s/\n' "${ORIGIN1}" > "${STUB_HOME}/.npmrc"
     printf '{"name":"stage-app","version":"1.0.0"}\n' > "${PROJ}/package.json"
     cp -- "${PROJ}/package.json" "${CASE}/original-manifest"
-    if [[ -n "${SAFE_TEST_PORT:-}" ]]; then
+    if safe_test_ported safe; then
       printf '#!/bin/bash\nprintf "fetch-retries=7\\n" >> "${0%%/*}/home/.npmrc"\n' > "${CASE}/edit-npmrc"
       chmod +x "${CASE}/edit-npmrc"
       printf 'lane_at.bind=run:%s\n' "${CASE}/edit-npmrc" >> "${LAYOUT}/safe-test-seams"

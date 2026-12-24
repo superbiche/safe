@@ -9,7 +9,7 @@
 #     SAFE_LIVE_NETWORK=1 bash tests/live/lane_sweep.sh --full vite     the installation too: `npm ci`, then one more dependency on that tree
 #     bash tests/live/lane_sweep.sh --plan                              the sets, no network
 #
-# SAFE_TEST_PORT=safe runs the compiled gate. --days <n>: the age of the pins (10). --npm <version>: that npm (the newest npm 12 of the machine).
+# --days <n>: the age of the pins (10). --npm <version>: that npm (the newest npm 12 of the machine).
 #
 # The sets are in tests/live/fixtures/lane-sweep.sets, names only. Each run pins a name to its highest stable version that is older than --days and not
 # deprecated, and prints the pins, so that a failure can be run again.

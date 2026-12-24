@@ -1052,7 +1052,7 @@ fi
 
 # --- Case 12 (Q3): safe_gate_project_lane_private_names defense-in-depth guard ---
 # The stand-in edits what one program of the Bash lane answers to another. The compiled lane has no such answer.
-if [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]]; then
+if safe_test_ported safe; then
   printf '# c12_private_names_guard: held by TestAPrivateNameNeverReachesAPublicRequest (internal/lane)\n'
 else
 setup_case c12_private_names_guard || exit 1

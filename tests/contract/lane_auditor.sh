@@ -47,7 +47,7 @@ safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 # shellcheck source=tests/lib/safe-core.sh
 . "$ROOT/tests/lib/safe-core.sh"
 # the compiled lane asks the compiled auditor: the Bash one scores no batch
-if safe_test_ported safe && ! safe_test_ported safe-audit; then export SAFE_TEST_PORT="$SAFE_TEST_PORT safe-audit"; fi
+if safe_test_ported safe && ! safe_test_ported safe-audit; then export SAFE_TEST_PORT="${SAFE_TEST_PORT:-} safe-audit"; fi
 # shellcheck source=tests/lib/hex.sh
 . "$ROOT/tests/lib/hex.sh"
 safe_core_test_prepare "$ROOT" "$TEST_ROOT/safe-core" || exit 1

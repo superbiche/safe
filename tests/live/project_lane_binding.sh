@@ -123,7 +123,7 @@ safe_test_compose_exit_trap "rm -rf -- \"\${WORK}\""
 mkdir -p "${WORK}/safe/bin" "${WORK}/control" "${WORK}/independent" "${WORK}/installs/node/delegate"
 # shellcheck source=tests/lib/safe-core.sh
 . "${ROOT}/tests/lib/safe-core.sh"
-# An installed layout, whose record (ticket 1682, B2) names the suite's own scratch roots. SAFE_TEST_PORT=safe starts the compiled dispatcher.
+# An installed layout, whose record (ticket 1682, B2) names the suite's own scratch roots.
 programs() { # <dir> <program...>: the programs of the checkout, with the library beside them
   local dir="$1" prog
   shift

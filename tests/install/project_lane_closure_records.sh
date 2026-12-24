@@ -699,7 +699,7 @@ young_registry() { # sets YOUNG_REGISTRY, once for the suite
   YOUNG_REGISTRY="http://127.0.0.1:$(cat "${dir}/port")"
 }
 young_core() { # <layout>: safe-core with a stand-in release reader
-  if [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]]; then
+  if safe_test_ported safe; then
     young_registry && printf 'releases_base=%s\n' "${YOUNG_REGISTRY}" >> "$1/safe-test-seams"
     return
   fi
