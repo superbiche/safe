@@ -1,8 +1,6 @@
 package main
 
 import (
-	"strings"
-
 	"github.com/superbiche/safe/internal/dispatch"
 	"github.com/superbiche/safe/internal/host"
 )
@@ -12,11 +10,12 @@ import (
 var safeCommands = map[string]command{
 	"audit":          sibling("safe-audit"),
 	"audit-help":     func(h *host.Host, _ []string) int { return h.ExecSibling("safe-audit", "--help") },
-	"doctor":         dispatch.Doctor,
+	"doctor":         func(h *host.Host, args []string) int { return dispatch.Doctor(newGate(h), args) },
 	"explain":        explainCommand,
 	"help":           dispatch.Help,
 	"implicit":       dispatch.Run,
-	"install":        dispatch.Install,
+	"install":        func(h *host.Host, args []string) int { return dispatch.Install(newGate(h), args) },
+	"ref":            dispatch.Ref,
 	"release-follow": dispatch.Follow,
 	"release-usage":  dispatch.ReleaseUsage,
 	"report-fp":      dispatch.ReportFP,
@@ -52,11 +51,7 @@ func safeHandler(args []string) func(h *host.Host) int {
 	to := route(args)
 	rest := args[min(to.Skip, len(args)):]
 	run := safeCommands[to.Handler]
-	if to.Handler == "doctor" && len(rest) > 0 && strings.HasSuffix(rest[0], "-probe") {
-		// The two readings of the gate that doctor starts are not ported.
-		return nil
-	}
-	if to.Handler == "install" && !dispatch.InstallPorted(rest) {
+	if to.Handler == "install" && !dispatch.InstallPorted(rest, newGate(nil).Tools) {
 		return nil
 	}
 	if to.Handler == "gate" && len(rest) > 0 {

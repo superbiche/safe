@@ -37,7 +37,7 @@ type TrustedPath struct {
 // Trust asks the version manager the gate would start. One found through a
 // relative entry of PATH, and a file that cannot be told from safe's wrapper,
 // are never started.
-func Trust(g *gate.Gate) ManagerTrust {
+func Trust(ctx context.Context, g *gate.Gate) ManagerTrust {
 	path, found, refusal := g.FindManager()
 	switch {
 	case refusal != nil && refusal.Unread != "":
@@ -48,14 +48,14 @@ func Trust(g *gate.Gate) ManagerTrust {
 		return ManagerTrust{Manager: "absent"}
 	}
 	trust := ManagerTrust{Manager: "found", Path: &path}
-	yes, err := managerSetting(g, path, "yes")
+	yes, err := managerSetting(ctx, g, path, "yes")
 	if err == nil && yes != "true" && yes != "false" {
 		err = fmt.Errorf("its answer to `mise settings get yes` is neither true nor false")
 	}
 	var directories []string
 	if err == nil {
 		var list string
-		if list, err = managerSetting(g, path, "trusted_config_paths"); err == nil {
+		if list, err = managerSetting(ctx, g, path, "trusted_config_paths"); err == nil {
 			var ok bool
 			if directories, ok = tomlStrings(list); !ok {
 				err = fmt.Errorf("its answer to `mise settings get trusted_config_paths` is not a list of strings")
@@ -89,11 +89,11 @@ const (
 )
 
 // managerSetting asks from /, so that no project's file is in the answer.
-func managerSetting(g *gate.Gate, manager, name string) (string, error) {
+func managerSetting(ctx context.Context, g *gate.Gate, manager, name string) (string, error) {
 	cmd := g.Host.AsCaller(context.Background(), manager, "settings", "get", name)
 	var out bytes.Buffer
 	cmd.Dir, cmd.Stdout = "/", &out
-	code := lane.Limited(cmd, settingTime)
+	code := lane.Limited(ctx)(cmd, settingTime)
 	switch {
 	case out.Len() > settingSize:
 		return "", fmt.Errorf("its answer to `mise settings get %s` is longer than %d bytes", name, settingSize)
