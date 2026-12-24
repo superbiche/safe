@@ -82,6 +82,7 @@ SUITES=(
   tests/contract/env_inherit.sh
   tests/contract/roots_ignored.sh
   tests/install/roots.sh
+  tests/install/setup.sh
   tests/contract/docs_drift.sh
   tests/contract/lane_auditor.sh
   tests/contract/lane_acceptance.sh

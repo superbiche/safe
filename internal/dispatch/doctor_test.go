@@ -7,12 +7,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/superbiche/safe/internal/gate"
 )
 
 func TestDoctorArguments(t *testing.T) {
 	for _, args := range [][]string{{"--all"}, {"npm"}} {
 		h, out, stderr := testHost(t)
-		if code := Doctor(h, args); code != 1 || out() != "" || !strings.Contains(stderr(), args[0]) {
+		if code := Doctor(gate.New(h), args); code != 1 || out() != "" || !strings.Contains(stderr(), args[0]) {
 			t.Errorf("%v: %d %s", args, code, stderr())
 		}
 	}

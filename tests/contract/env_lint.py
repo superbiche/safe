@@ -59,12 +59,14 @@ def logical_lines(text):
 
 
 def list_names(root):
+    """The names safe takes: every row but the `ignored` ones."""
     names = set()
     path = os.path.join(root, LIST)
     with open(path) as fh:
         for line in fh:
-            if line.strip() and not line.startswith("#"):
-                names.add(line.split("\t")[0])
+            row = line.split("\t")
+            if line.strip() and not line.startswith("#") and row[1:2] != ["ignored"]:
+                names.add(row[0])
     return names
 
 

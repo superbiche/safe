@@ -247,7 +247,7 @@ else fail "default units (rc=$RC): $(cat "$U/safe-host-allow-review.service" 2>&
 rm -rf "$PWH/.config" "$PWH/.local"
 U2="$W/unit-home/.config/systemd/user"
 run_units --home-dir "$W/unit-home" --bin-dir "$W/unit-home/mybin"
-if [[ "$RC" == 0 && ! -s "$W/systemctl.log" ]] && grep -qF "ExecStart=$W/unit-home/mybin/safe-run" "$U2/safe-host-allow-review.service" && ! grep -q '%h' "$U2/safe-host-allow-review.service" && grep -q 'NOT enabled' "$W/out"; then
+if [[ "$RC" == 0 && ! -s "$W/systemctl.log" ]] && grep -qF "ExecStart=\"$W/unit-home/mybin/safe-run\"" "$U2/safe-host-allow-review.service" && ! grep -q '%h' "$U2/safe-host-allow-review.service" && grep -q 'NOT enabled' "$W/out"; then
   pass "a home that is not the passwd home: absolute paths in the unit, the service manager is never called, and the installer says the units were written and not enabled"
 else fail "relocated units (rc=$RC): $(cat "$U2/safe-host-allow-review.service" 2>&1) log: $(cat "$W/systemctl.log")"; fi
 
@@ -261,7 +261,7 @@ got_fp="$(bash -c 'set -f; f() { printf "%s" "$1"; }; l="$1"; l="${l#fpath=(}"; 
 if [[ "$RC" == 0 && "$got_src" == "$SP/cfg/install-wrappers.zsh" && "$got_fp" == "$SP/comp" && "$src_line" == "source '"* ]]; then
   pass "a path with \$, a space, a quote and & in the .zshrc lines: single-quoted, read back as the path itself"
 else fail "special-character zshrc lines (rc=$RC): src=[$src_line] fp=[$fp_line] got=[$got_src][$got_fp] $(tail -n 3 "$W/out")"; fi
-if grep -qF "ExecStart=$SB/safe-run" "$SP/home/.config/systemd/user/safe-host-allow-review.service"; then
+if grep -qF "ExecStart=\"$SB/safe-run\"" "$SP/home/.config/systemd/user/safe-host-allow-review.service"; then
   pass "an & in a path is written into a unit as it is (no regexp replacement)"
 else fail "unit with & in the path: $(cat "$SP/home/.config/systemd/user/safe-host-allow-review.service" 2>&1)"; fi
 ds0="$(digest "$SP")"

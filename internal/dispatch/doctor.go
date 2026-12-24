@@ -15,14 +15,20 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/lane/npm"
 	"github.com/superbiche/safe/internal/runconfig"
 	"github.com/superbiche/safe/internal/seam"
 	"github.com/superbiche/safe/internal/wrapper"
 )
 
 // Doctor reports what of safe works on this machine and what is missing.
-func Doctor(h *host.Host, args []string) int {
+func Doctor(g *gate.Gate, args []string) int {
+	h := g.Host
+	if len(args) > 0 && (args[0] == laneProbe || args[0] == trustProbe) {
+		return readProbe(g, args[0], args[1:])
+	}
 	asJSON := false
 	for _, arg := range args {
 		switch {
@@ -100,7 +106,7 @@ type doctorReport struct {
 			Missing   []string `json:"missing"`
 		} `json:"safe_run_sandbox"`
 		Lane      string          `json:"npm_project_lane"`
-		Readiness laneReadiness   `json:"npm_project_lane_readiness"`
+		Readiness npm.Readiness   `json:"npm_project_lane_readiness"`
 		Lockfiles json.RawMessage `json:"osv_lockfile_support"`
 		lockfiles lockfileSupport
 		Auditors  struct {
@@ -114,9 +120,9 @@ type doctorReport struct {
 		List   []string `json:"list"`
 		Set    []string `json:"set"`
 		Unheld struct {
-			Loader    []string     `json:"loader"`
-			Functions []string     `json:"exported_functions"`
-			Trust     managerTrust `json:"version_manager_trust"`
+			Loader    []string         `json:"loader"`
+			Functions []string         `json:"exported_functions"`
+			Trust     npm.ManagerTrust `json:"version_manager_trust"`
 		} `json:"unheld"`
 		Core struct {
 			Matches bool    `json:"version_matches"`
@@ -217,37 +223,6 @@ type lockfileSupport struct {
 	Unsupported []string `json:"unsupported"`
 	Unknown     []string `json:"unknown"`
 	Note        string   `json:"note"`
-}
-
-type laneReadiness struct {
-	State      string      `json:"state"`
-	Ready      bool        `json:"ready"`
-	NpmVersion *string     `json:"npm_version"`
-	Causes     []laneCause `json:"causes"`
-}
-
-type laneCause struct {
-	Code     string  `json:"code"`
-	Key      *string `json:"key"`
-	Layer    *string `json:"layer"`
-	Variable *string `json:"variable"`
-	Detail   string  `json:"detail"`
-	Remedy   string  `json:"remedy"`
-}
-
-// managerTrust is what the version manager runs of a project that nobody
-// decided to trust. Its paths are the manager's own strings, unchanged.
-type managerTrust struct {
-	Manager     string  `json:"manager"`
-	ManagerPath *string `json:"manager_path"`
-	Read        bool    `json:"read"`
-	Reason      *string `json:"reason"`
-	Yes         *bool   `json:"yes"`
-	YesFrom     *string `json:"yes_from"`
-	Trusted     []struct {
-		Path string `json:"path"`
-		From string `json:"from"`
-	} `json:"trusted_config_paths"`
 }
 
 // The probes that start the operator's version manager have a deadline: one
@@ -540,7 +515,8 @@ func probe(ctx context.Context, h *host.Host, seconds int, args ...string) ([]by
 	cmd := h.Sibling(limited, "safe", append([]string{"doctor"}, args...)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
-	cmd.WaitDelay = 2 * time.Second
+	// The reading gives what it started two seconds to end.
+	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.Output()
 	if limited.Err() != nil {
 		// Whatever ignored the first signal.
@@ -558,16 +534,16 @@ func limit(h *host.Host, name string, seconds int) int {
 	return seconds
 }
 
-func readReadiness(ctx context.Context, h *host.Host, lane string) laneReadiness {
+func readReadiness(ctx context.Context, h *host.Host, lane string) npm.Readiness {
 	if lane == "off" {
-		return laneReadiness{State: "off", Causes: []laneCause{}}
+		return npm.Readiness{State: "off", Causes: []npm.Cause{}}
 	}
 	return readReadinessWithin(ctx, h, limit(h, "SAFE_DOCTOR_LANE_READINESS_TIMEOUT", laneLimit))
 }
 
-func readReadinessWithin(ctx context.Context, h *host.Host, seconds int) laneReadiness {
-	not := func(code, key, detail, remedy string) laneReadiness {
-		return laneReadiness{State: "not_ready", Causes: []laneCause{{Code: code, Key: &key, Layer: text("runtime"), Detail: detail, Remedy: remedy}}}
+func readReadinessWithin(ctx context.Context, h *host.Host, seconds int) npm.Readiness {
+	not := func(code, key, detail, remedy string) npm.Readiness {
+		return npm.Readiness{State: "not_ready", Causes: []npm.Cause{{Code: code, Key: key, Layer: text("runtime"), Detail: detail, Remedy: remedy}}}
 	}
 	failed := not("readiness_probe_failed", "npm", "the npm project lane readiness check could not complete", "rerun install.sh")
 	// The directory is made and removed here: a reading that is killed cleans
@@ -577,34 +553,37 @@ func readReadinessWithin(ctx context.Context, h *host.Host, seconds int) laneRea
 		return failed
 	}
 	defer os.RemoveAll(scratch)
-	out, err := probe(ctx, h, seconds, "--lane-readiness-probe", scratch)
+	out, err := probe(ctx, h, seconds, laneProbe, scratch)
 	if errors.Is(err, errLimit) {
 		return not("readiness_timeout", "npm", fmt.Sprintf("the npm project lane readiness check did not finish within %ds (a version manager or npm probe may be hanging)", seconds),
 			"run mise which npm (or npm --version) in this directory to see what hangs")
 	}
 	// The exit status repeats what the document says.
-	var reading laneReadiness
+	var reading npm.Readiness
 	if json.Unmarshal(out, &reading) != nil || reading.State == "" || reading.Causes == nil {
 		return failed
 	}
 	return reading
 }
 
-func readManagerTrust(ctx context.Context, h *host.Host) managerTrust {
-	unread := func(manager, reason string) managerTrust { return managerTrust{Manager: manager, Reason: &reason} }
+func readManagerTrust(ctx context.Context, h *host.Host) npm.ManagerTrust {
+	unread := func(manager, reason string) npm.ManagerTrust {
+		return npm.ManagerTrust{Manager: manager, Reason: &reason}
+	}
 	seconds := limit(h, "SAFE_DOCTOR_MANAGER_TRUST_TIMEOUT", trustLimit)
-	out, err := probe(ctx, h, seconds, "--manager-trust-probe")
+	out, err := probe(ctx, h, seconds, trustProbe)
 	if errors.Is(err, errLimit) {
 		return unread("found", fmt.Sprintf("the version manager did not answer within %ds", seconds))
 	}
-	var trust managerTrust
-	if err != nil || json.Unmarshal(out, &trust) != nil || !trust.valid() {
+	var trust npm.ManagerTrust
+	if err != nil || json.Unmarshal(out, &trust) != nil || !whole(trust) {
 		return unread("unknown", "the reading of the version manager's trust settings failed")
 	}
 	return trust
 }
 
-func (t managerTrust) valid() bool {
+// whole says that the reading has the parts its text needs.
+func whole(t npm.ManagerTrust) bool {
 	if !slices.Contains([]string{"absent", "found", "relative", "unknown"}, t.Manager) {
 		return false
 	}
