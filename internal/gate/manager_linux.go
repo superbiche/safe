@@ -5,6 +5,8 @@ import (
 	"os"
 	"strconv"
 	"syscall"
+
+	"github.com/superbiche/safe/internal/host"
 )
 
 // managerPath is the path a shim is started through. mise takes a program
@@ -51,6 +53,32 @@ func managerPath(path string) (string, *os.File, error) {
 func closesOnExec(fd int) bool {
 	flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFD, 0)
 	return errno != 0 || flags&syscall.FD_CLOEXEC != 0
+}
+
+// keepInput reads standard input and puts it back, for the tool to read from
+// its start. What an operator types is left alone.
+func (g *Gate) keepInput() ([]byte, error) {
+	in := g.Host.Stdin
+	if in == nil || host.IsTerminal(in) {
+		return nil, nil
+	}
+	kept, err := g.Host.CreateTemp("input")
+	if err != nil {
+		return nil, err
+	}
+	defer kept.Close()
+	os.Remove(kept.Name())
+	text, err := io.ReadAll(in)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := kept.Write(text); err != nil {
+		return nil, err
+	}
+	if _, err := kept.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return text, syscall.Dup3(int(kept.Fd()), int(in.Fd()), 0)
 }
 
 // keepOnExec lets the program that replaces this one inherit the descriptor.
