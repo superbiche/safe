@@ -71,6 +71,118 @@ safe_test_stop_gnupg_daemons() {
   done
 }
 
+# The test root is <temporary directory>/safe-test-env.XXXXXX. Its marker (.safe-test-root) says what it is, and its lock (.safe-test-lock) whether a suite still uses it: the suite holds
+# the lock for as long as it lives, and so does every process it started, because they inherit it. A suite that is killed cannot remove its root, and the next run does (ticket 3335).
+
+# The start time of process $1 (clock ticks since the boot), which with its PID names one process: a PID is used again.
+safe_test_process_start() {
+  local stat=""
+  local -a fields
+  { IFS= read -r stat < "/proc/$1/stat"; } 2>/dev/null || return 1
+  read -r -a fields <<< "${stat##*) }"
+  [[ "${fields[19]:-}" =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "${fields[19]}"
+}
+
+# Takes the lock of the new root $1, before the root gets its marker, so that a marked root is never seen without the lock of its suite. Where the lock cannot be taken (no flock, a
+# file system without locks) no lock file is left, and the root is judged as one from before the lock.
+safe_test_lock_root() {
+  local lock="$1/.safe-test-lock" pid="$BASHPID"
+  SAFE_TEST_ROOT_LOCK_FD=""
+  { exec {SAFE_TEST_ROOT_LOCK_FD}> "$lock"; } 2>/dev/null || { SAFE_TEST_ROOT_LOCK_FD=""; return 0; }
+  if /usr/bin/flock -n -x "$SAFE_TEST_ROOT_LOCK_FD" 2>/dev/null; then
+    printf '%s %s\n' "$pid" "$(safe_test_process_start "$pid" || true)" >&"$SAFE_TEST_ROOT_LOCK_FD"
+  else
+    exec {SAFE_TEST_ROOT_LOCK_FD}>&-
+    SAFE_TEST_ROOT_LOCK_FD=""
+    /usr/bin/rm -f -- "$lock"
+  fi
+}
+
+# Removes the root $1: its contents first, its lock and its marker last, so that a removal that is cut short leaves a root the next run still recognizes. A read-only or closed directory
+# (chmod 555, chmod 000) is opened first, one inside another too. Only directories are: removing a file does not depend on the file's mode, and a file can be a hard link to one outside the
+# root (a local git clone makes them), whose mode is not ours to change. No link is followed and no other file system is entered.
+safe_test_remove_root() {
+  local root="$1"
+  local -a contents=(/usr/bin/find "$root" -mindepth 1 -maxdepth 1 ! -name .safe-test-root ! -name .safe-test-lock)
+  if ! "${contents[@]}" -exec /usr/bin/rm -rf --one-file-system -- {} + 2>/dev/null; then
+    /usr/bin/find "$root" -xdev -type d ! -perm -u=rwx -exec /usr/bin/chmod u+rwx -- {} \; 2>/dev/null || true
+    "${contents[@]}" -exec /usr/bin/rm -rf --one-file-system -- {} + 2>/dev/null || true
+  fi
+  [[ -z "$("${contents[@]}" -print -quit 2>/dev/null)" ]] || return 1
+  /usr/bin/rm -f -- "$root/.safe-test-lock" "$root/.safe-test-root" 2>/dev/null
+  /usr/bin/rmdir -- "$root" 2>/dev/null
+}
+
+# Whether a process of this user has a file of the root open, runs or stands in it, or was started with an environment that names it. The arguments are the spellings of the root's path.
+# 0 = yes; 1 = no; 2 = no, but a process could not be read (one in another user namespace, say). The lock file does not count: flock answers for it, and the caller has it open.
+# Two kinds that cannot be read are no suite and are passed over: one that hides itself (ssh-agent, sshd), whose environ belongs to root, and one with a capability (the user's systemd, a
+# keyring daemon) in the machine's own user namespace. The second is told from a suite in a namespace by its uid map, which only a caller outside any namespace can compare.
+safe_test_root_in_use() {
+  local name links unknown=0 p
+  local -a mine theirs
+  links=$'\n'"$(/usr/bin/find /proc/[0-9]*/cwd /proc/[0-9]*/exe /proc/[0-9]*/fd -maxdepth 1 -type l -printf '%l\n' 2>/dev/null | /usr/bin/sort -u)"$'\n' || true
+  for name in "$@"; do
+    links="${links//$'\n'"$name/.safe-test-lock"$'\n'/$'\n'}"
+    [[ "$links" != *$'\n'"$name"[/$'\n']* ]] || return 0
+    [[ -z "$(/usr/bin/grep -lsF -- "$name" /proc/[0-9]*/environ 2>/dev/null)" ]] || return 0
+  done
+  read -r -a mine < /proc/self/uid_map || return 2
+  for p in /proc/[0-9]*; do
+    [[ ! -O "$p/environ" ]] || { : < "$p/environ"; } 2>/dev/null || [[ ! -e "$p/environ" ]] || {
+      theirs=()
+      { read -r -a theirs < "$p/uid_map"; } 2>/dev/null || true
+      [[ "${mine[*]}" == '0 0 4294967295' && "${theirs[*]-}" == "${mine[*]}" ]] || unknown=1
+    }
+  done
+  (( unknown )) && return 2
+  return 1
+}
+
+# Judges one candidate, $1, and removes it. 0 = removed; 1 = left alone, it is in use or not known to be a root of ours; 2 = its removal failed. The caller runs it in a subshell: the lock
+# it takes is given back when that ends.
+safe_test_reclaim_root() {
+  local root="$1" given="$2" lock="$1/.safe-test-lock" marker="$1/.safe-test-root" fd="" pid="" start="" used=0
+  [[ "${root##*/}" =~ ^safe-test-env\.[A-Za-z0-9]{6}$ ]] || return 1
+  [[ ! -L "$root" && -d "$root" && -O "$root" ]] || return 1
+  [[ ! -L "$marker" && -f "$marker" && -O "$marker" ]] || return 1
+  if [[ -e "$lock" || -L "$lock" ]]; then
+    [[ ! -L "$lock" && -f "$lock" && -O "$lock" ]] || return 1
+    { exec {fd}< "$lock"; } 2>/dev/null || return 1
+    /usr/bin/flock -n -x "$fd" 2>/dev/null || return 1
+    # the file that was locked is still the root's lock (another run may have removed the root in between)
+    [[ "/proc/$BASHPID/fd/$fd" -ef "$lock" ]] || return 1
+    read -r pid start < "$lock" || true
+    [[ ! "$pid" =~ ^[0-9]+$ || -z "$start" || "$(safe_test_process_start "$pid" || true)" != "$start" ]] || return 1
+    safe_test_root_in_use "$root" "$given" || used=$?
+    (( used )) || return 1
+  else
+    # A root without a lock: a suite of a checkout from before the lock made it, and that suite can be running now. A day without a change in it, and every process of this user read and none
+    # of them using it.
+    [[ -z "$(/usr/bin/find "$root" -xdev -newermt '24 hours ago' -print -quit 2>/dev/null)" ]] || return 1
+    safe_test_root_in_use "$root" "$given" || used=$?
+    (( used == 1 )) || return 1
+  fi
+  safe_test_remove_root "$root" || return 2
+}
+
+# Removes the abandoned test roots directly below the temporary directory $1, and says so on one line of stderr.
+safe_test_reclaim_stale_roots() {
+  local given="$1" parent root rc removed=0 failed=""
+  parent="$(cd -P -- "$given" 2>/dev/null && pwd -P)" || return 0
+  for root in "$parent"/safe-test-env.*; do
+    [[ -d "$root" ]] || continue
+    rc=0
+    ( safe_test_reclaim_root "$root" "${given%/}/${root##*/}" ) || rc=$?
+    case "$rc" in
+      0) removed=$((removed + 1)) ;;
+      2) failed+=" $root" ;;
+    esac
+  done
+  (( removed == 0 )) || printf 'safe-test: removed %s abandoned test root(s) of interrupted runs in %s\n' "$removed" "$parent" >&2
+  [[ -z "$failed" ]] || printf 'safe-test: abandoned test root(s) that could not be removed entirely:%s\n' "$failed" >&2
+}
+
 safe_test_cleanup() {
   local root="${SAFE_TEST_ROOT:-}" rc=0
   if [[ -z "${SAFE_TEST_INTERRUPTED_SIGNAL:-}" ]]; then
@@ -82,10 +194,7 @@ safe_test_cleanup() {
   [[ "${SAFE_TEST_DEV_ROOTS_STAMP_OWNER:-}" != "$BASHPID" || -z "${SAFE_TEST_DEV_ROOTS_STAMP:-}" ]] || rm -f -- "$SAFE_TEST_DEV_ROOTS_STAMP"
   [[ "${SAFE_TEST_MANAGER_MASK_OWNER:-}" != "$BASHPID" || -z "${SAFE_TEST_MANAGER_MASKED:-}" ]] || rm -rf -- "$SAFE_TEST_MANAGER_MASKED"
   if [[ -n "$root" && -f "$root/.safe-test-root" && "${SAFE_TEST_ROOT_OWNER:-}" == "$BASHPID" ]]; then
-    if ! rm -rf -- "$root" 2>/dev/null; then
-      find "$root" -type d -exec chmod u+rwx -- {} + 2>/dev/null || true
-      rm -rf -- "$root"
-    fi
+    safe_test_remove_root "$root" || printf 'safe-test: the test root could not be removed entirely: %s\n' "$root" >&2
     SAFE_TEST_ROOT=""
     export SAFE_TEST_ROOT
   fi
@@ -321,6 +430,9 @@ ENGINE
 }
 
 safe_test_setup_isolation() {
+  # The abandoned roots are looked for once per run, by its outermost suite, in the directory where that suite makes its own, and before the namespace below: from inside it the processes of
+  # the others cannot be read.
+  [[ -n "${SAFE_TEST_ROOT:-}" || -n "${SAFE_TEST_MANAGER_MASKED:-}" ]] || safe_test_reclaim_stale_roots "${TMPDIR:-/tmp}" || true
   # The aggregate passes `aggregate`: it is not masked, so that a live suite it starts can keep the real manager; each hermetic suite masks itself.
   [[ "${1:-}" == aggregate ]] || safe_test_mask_system_manager "${1:-}" || return 1
   local parent_tmp root original_home original_path original_mise_config
@@ -366,6 +478,7 @@ safe_test_setup_isolation() {
     printf 'safe-test: FATAL: cannot create an isolation tree under %s\n' "$parent_tmp" >&2
     return 1
   }
+  safe_test_lock_root "$root"
   : > "$root/.safe-test-root"
   SAFE_TEST_ROOT="$root"
   SAFE_TEST_ROOT_OWNER="$BASHPID"
