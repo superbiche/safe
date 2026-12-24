@@ -105,33 +105,46 @@ func (t *jsTool) check(g *Gate, args []string) int {
 	if t.name == "pnpm" {
 		asked = g.holdPnpmChecks(args)
 	}
-	switch t.name + " " + g.Subcommand {
-	case "yarn ":
-		// Without a command yarn installs, except to print something.
-		if globalFlags["yarn"].has(before, "-v", "--version", "-h", "--help") {
+	// Some commands hold another one, which can hold one too.
+	for holds := true; holds; {
+		holds = false
+		switch t.name + " " + g.Subcommand {
+		case "yarn ":
+			// Without a command yarn installs, except to print something.
+			if globalFlags["yarn"].has(before, "-v", "--version", "-h", "--help") {
+				return 0
+			}
+			return t.install(g, "install", args, nil)
+		case "yarn global":
+			if _, after, code = g.Route("yarn", after); code != 0 {
+				return code
+			}
+			if g.Subcommand == "add" || g.Subcommand == "upgrade" {
+				return g.CheckMany("npm", t.packages(g, after, false)...)
+			}
 			return 0
+		case "yarn workspaces":
+			if len(after) > 0 && after[0] == "focus" {
+				g.Subcommand = "workspaces focus"
+				return t.projectGate(g, "install", args)
+			}
+			at := heldCommand(after)
+			if at < 0 {
+				return 0
+			}
+			g.Subcommand, after, holds = after[at], after[at+1:], true
+		case "pnpm recursive", "pnpm multi", "pnpm m":
+			before, after, code = g.Route(t.name, after)
+			holds = true
+		case "pnpm with", "yarn workspace":
+			if len(after) > 0 {
+				before, after, code = g.Route(t.name, after[1:])
+				holds = true
+			}
 		}
-		return t.install(g, "install", args, nil)
-	case "yarn global":
-		if _, after, code = g.Route("yarn", after); code != 0 {
+		if code != 0 {
 			return code
 		}
-		if g.Subcommand == "add" || g.Subcommand == "upgrade" {
-			return g.CheckMany("npm", t.packages(g, after, false)...)
-		}
-		return 0
-	case "yarn workspaces":
-		return t.workspaces(g, args, after)
-	// The commands that hold another one.
-	case "pnpm recursive", "pnpm multi", "pnpm m":
-		_, after, code = g.Route(t.name, after)
-	case "pnpm with", "yarn workspace":
-		if len(after) > 0 {
-			_, after, code = g.Route(t.name, after[1:])
-		}
-	}
-	if code != 0 {
-		return code
 	}
 	run, runs := t.runs[g.Subcommand]
 	installs := slices.Contains(t.installs, g.Subcommand)
@@ -189,24 +202,21 @@ func bunTemplate(g *Gate, word string) string {
 	return Initializer(word)
 }
 
-// workspaces gates "yarn workspaces focus" and "yarn workspaces foreach
-// [options] <command>".
-func (t *jsTool) workspaces(g *Gate, args, after []string) int {
-	if len(after) == 0 {
-		return 0
+// heldCommand is where the command of "yarn workspaces foreach [options]
+// <command>" stands among the words after "workspaces", -1 without one.
+func heldCommand(after []string) int {
+	if len(after) == 0 || after[0] != "foreach" {
+		return -1
 	}
-	switch after[0] {
-	case "focus":
-		g.Subcommand = "workspaces focus"
-		return t.projectGate(g, "install", args)
-	case "foreach":
-		held := operands(after[1:], words("--from --include --exclude -j --jobs"))
-		if len(held) > 0 && slices.Contains(t.installs, held[0]) {
-			g.Subcommand = held[0]
-			return t.install(g, held[0], args, after[slices.Index(after, held[0])+1:])
+	for i := 1; i < len(after); i++ {
+		if !strings.HasPrefix(after[i], "-") {
+			return i
+		}
+		if slices.Contains(words("--from --include --exclude -j --jobs"), after[i]) {
+			i++
 		}
 	}
-	return 0
+	return -1
 }
 
 // install gates a command that installs. args are the whole command and after
