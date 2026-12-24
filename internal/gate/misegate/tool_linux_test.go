@@ -49,14 +49,37 @@ exit 0
 const mise = `#!/bin/sh
 root=${0%/*/*}
 [ "$1" != -C ] || shift 2
+[ "$1 $2" != "--no-config plugins" ] || exit 0
 case "$1" in
 ls) echo '{}'; exit ;;
-env) cat "$root/mise-env"; exit ;;
+config)
+  project=$root/project/mise.toml system=${MISE_SYSTEM_CONFIG_FILE:-$root/system.toml}
+  if [ "$2" = ls ]; then
+    list=
+    for file in "$project" "$system"; do [ ! -f "$file" ] || list="$list${list:+,}{\"path\":\"$file\"}"; done
+    echo "[$list]"
+  elif [ $# = 4 ]; then
+    cat "$4"
+  else
+    grep -q "^\[$5\]" "$4" && sed "0,/^\[$5\]/d" "$4"
+  fi
+  exit ;;
+plugins) echo p2; exit ;; # named by the configuration, not installed
+tasks) echo "[]"; exit ;;
+env)
+  # The directories of the project, of the system configuration, of the tools.
+  first=
+  [ ! -d "$root/project/own" ] || first=$root/project/own:
+  [ -z "$MISE_SYSTEM_CONFIG_FILE" ] || first=$first$(sed -n 's/^_.path = \["\(.*\)"\]$/\1/p' "$MISE_SYSTEM_CONFIG_FILE"):
+  [ -z "$first" ] || { echo "{\"PATH\":\"$first$root/tools\"}"; exit; }
+  cat "$root/mise-env"; exit ;;
 tool) echo '{"tool_options":{}}'; exit ;;
 settings) case "$3" in npm.package_manager) echo auto ;; *) echo true ;; esac; exit ;;
 registry) echo "npm:$3"; exit ;;
 esac
 echo "mise $*"
+[ -z "$MISE_SYSTEM_CONFIG_FILE" ] || echo "with the wrappers first"
+[ ! -f "$root/fail" ] || case "$*" in *true) exit 7 ;; esac
 env | grep -i '^npm_config' | sort
 exit 0
 `
@@ -77,6 +100,35 @@ case "$1 $2" in
 esac
 echo "npm started by the gate, not by mise"
 `
+
+func write(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// play gates one mise command in the project of root.
+func play(t *testing.T, root, args string, env []string) (code int, out, said string) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, strings.Fields(args)...)
+	cmd.Dir = root + "/project"
+	cmd.Env = append([]string{"PATH=" + root + "/tools:/usr/bin:/bin", "HOME=" + root + "/home", childVariable + "=" + root}, env...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd.Run()
+	return cmd.ProcessState.ExitCode(), stdout.String(), stderr.String()
+}
 
 func TestTool(t *testing.T) {
 	for _, test := range []struct {
@@ -108,32 +160,83 @@ func TestTool(t *testing.T) {
 			if test.miseEnv == "" {
 				test.miseEnv = "{}"
 			}
-			for name, content := range map[string]string{
+			write(t, root, map[string]string{
 				"bin/safe-audit": auditor, "tools/mise": mise, "tools/npm": npm, "home/.npmrc": test.npmrc, "mise-env": test.miseEnv,
 				"config/run/config.json": `{"install":{"project_lane":false}}`, "project/package.json": "{}",
-			} {
-				path := filepath.Join(root, name)
-				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}
-			exe, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command(exe, strings.Fields(test.args)...)
-			cmd.Dir = root + "/project"
-			cmd.Env = append([]string{"PATH=" + root + "/tools:/usr/bin:/bin", "HOME=" + root + "/home", childVariable + "=" + root}, test.env...)
-			var out, errs bytes.Buffer
-			cmd.Stdout, cmd.Stderr = &out, &errs
-			cmd.Run()
+			})
+			code, out, said := play(t, root, test.args, test.env)
 			audited, _ := os.ReadFile(root + "/audited")
-			if code := cmd.ProcessState.ExitCode(); code != test.code || out.String() != test.out || string(audited) != test.audited || !strings.Contains(errs.String(), test.said) {
-				t.Errorf("code %d, want %d\nout %q\nwant %q\naudited %q, want %q\nstderr %s", code, test.code, out.String(), test.out, audited, test.audited, errs.String())
+			if code != test.code || out != test.out || string(audited) != test.audited || !strings.Contains(said, test.said) {
+				t.Errorf("code %d, want %d\nout %q\nwant %q\naudited %q, want %q\nstderr %s", code, test.code, out, test.out, audited, test.audited, said)
 			}
 		})
+	}
+}
+
+// The package managers of [deps] start with safe's wrappers before the tools of
+// mise, and the programs of the command itself do not.
+func TestToolLeadsTheProvidersToTheWrappers(t *testing.T) {
+	const (
+		wrapper = "#!/bin/sh\n# safe-gate-wrapper v1 tool=npm\n"
+		auto    = "[deps]\nnpm = { auto = true }\n"
+		first   = "mise exec -- /usr/bin/true\nwith the wrappers first\n"
+	)
+	for _, test := range []struct {
+		name, args string
+		files      map[string]string
+		env        []string
+		code       int
+		out, said  string
+	}{
+		{name: "deps", args: "deps", out: "mise deps\nwith the wrappers first\n"},
+		{name: "exec", args: "exec -- node x", out: first + "mise exec --no-deps -- node x\n"},
+		{name: "a task", args: "build --x", out: first + "mise run --no-deps build --x\n"},
+		{name: "a command that cannot leave them out", args: "watch build", out: "mise watch build\nwith the wrappers first\n"},
+		{name: "a provider that fails ends the command", args: "exec -- node x", files: map[string]string{"fail": ""}, code: 7, out: first},
+		{name: "nothing automatic", args: "exec -- node x", files: map[string]string{"project/mise.toml": "[deps]\nnpm = {}\n"}, out: "mise exec -- node x\n"},
+		{name: "what deps would run", args: "deps --list", out: "mise deps --list\n"},
+		{name: "a provider without a package manager of safe", args: "deps", files: map[string]string{"project/mise.toml": "[deps]\nx = { run = \"make\" }\n"}, out: "mise deps\n"},
+		{name: "the project's own program is first", args: "deps", files: map[string]string{"project/own/npm": "#!/bin/sh\n"}, code: 102, said: "/project/own/npm before safe's wrapper"},
+		{name: "another program of the project is", args: "deps", files: map[string]string{"project/own/pnpm": "#!/bin/sh\n"}, out: "mise deps\nwith the wrappers first\n"},
+		{name: "a system configuration", args: "exec -- node x", files: map[string]string{"system.toml": ""}, code: 102, said: "in place of the system configuration"},
+		{name: "a missing wrapper", args: "deps", files: map[string]string{"bin/npm": "#!/bin/sh\n"}, out: "mise deps\nwith the wrappers first\n", said: "no wrapper for npm"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, root, map[string]string{
+				"bin/safe-audit": auditor, "bin/npm": wrapper, "tools/mise": mise, "tools/npm": npm, "mise-env": "{}",
+				"home/.npmrc": "", "project/mise.toml": auto,
+			})
+			write(t, root, test.files)
+			// The second run finds the directory the first one made.
+			for range 2 {
+				code, out, said := play(t, root, test.args, test.env)
+				if code != test.code || out != test.out || !strings.Contains(said, test.said) || test.said == "" && said != "" {
+					t.Errorf("code %d, want %d\nout %q\nwant %q\nstderr %s", code, test.code, out, test.out, said)
+				}
+				if code == 102 && strings.Count(said, "\n") != 1 {
+					t.Errorf("a refusal is one line: %q", said)
+				}
+			}
+			if left, _ := filepath.Glob(root + "/cache/.mise-front-*"); len(left) > 0 {
+				t.Errorf("left behind: %q", left)
+			}
+		})
+	}
+}
+
+func TestToolRefusesPluginCodeWithoutAnOperator(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, map[string]string{
+		"bin/safe-audit": auditor, "tools/mise": mise, "tools/npm": npm, "home/.npmrc": "", "mise-env": "{}",
+		"project/mise.toml": "[plugins]\np2 = \"https://user:hunter2@x.example/p2\"\n",
+	})
+	code, out, said := play(t, root, "install", nil)
+	if code != 102 || out != "" || !strings.Contains(said, "the plugin p2 (") || strings.Contains(said, "hunter2") || strings.Count(said, "\n") != 1 {
+		t.Errorf("code %d, out %q, said %q", code, out, said)
+	}
+	log, _ := os.ReadFile(root + "/data/run/audit.log")
+	if !strings.Contains(string(log), "REFUSED_MISE_PLUGIN_NONTTY") || strings.Contains(string(log), "hunter2") {
+		t.Errorf("the log says %q", log)
 	}
 }

@@ -47,7 +47,7 @@ func (r *run) gateUse(args []string) int {
 		// Removal installs nothing; anything else opens the registry
 		// picker, which installs a choice safe never sees.
 		if r.cmd.remove {
-			return 0
+			return r.audit(nil)
 		}
 		return r.refuse("safe: BLOCKED mise use — interactive tool selection cannot be audited; rerun as: mise use <tool>@<version>; details: safe explain")
 	}
@@ -75,8 +75,16 @@ func targetsOf(specs, options []string, configured bool) []target {
 }
 
 // audit audits targets in order and stops at the first that does not let
-// the command go on. Release binaries share one notice at the end.
+// the command go on. Release binaries share one notice at the end. Without a
+// target mise still fetches the plugins the configuration names.
 func (r *run) audit(targets []target) int {
+	specs := make([]string, len(targets))
+	for i, t := range targets {
+		specs[i] = t.spec
+	}
+	if code := r.gatePlugins(specs, "plugins"); code != 0 {
+		return code
+	}
 	if len(targets) == 0 {
 		return 0
 	}
@@ -105,6 +113,7 @@ func (r *run) gateExec(args []string) int {
 	if code := r.parseSub("exec", args); code != 0 {
 		return code
 	}
+	r.tools = r.cmd.specs
 	targets := targetsOf(r.cmd.specs, nil, false)
 	if r.autoInstall("exec_auto_install") && r.autoInstall("auto_install") {
 		configured, code := r.collect(0, "exec auto-install")
