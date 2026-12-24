@@ -45,7 +45,7 @@ func TestInstallTotalIsNeverDefaultedToZero(t *testing.T) {
 
 func TestInstallPreflight(t *testing.T) {
 	s := readInstall(t, `{"inventory":[{"x":true},[],null],"audit_totals":{"critical":6,"by_ecosystem":{"rust":{"critical":2},"npm":{"critical":1},"unknown":{"critical":3}}},`+fullCoverage+`}`, false)
-	for tool, want := range map[string]string{"npm": "npm", "pnpm": "npm", "pnpx": "npm", "yarn": "npm", "bun": "npm", "composer": "composer", "pip": "python", "pip3": "python", "uv": "python", "cargo": "rust", "go": "go", "other": ""} {
+	for tool, want := range map[string]string{"npm": "npm", "pnpm": "npm", "pnpx": "npm", "yarn": "npm", "bun": "npm", "vp": "npm", "composer": "composer", "pip": "python", "pip3": "python", "uv": "python", "cargo": "rust", "go": "go", "other": ""} {
 		scope, n, names, warning := s.Preflight(tool)
 		count, others := 3, "rust, npm"
 		switch want {
