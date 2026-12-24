@@ -153,6 +153,30 @@ func renderAudits(b *strings.Builder, rows []auditRow) {
 	}
 }
 
+// npm has its own line, which older reports have too.
+func (r Report) privateOmitted(b *strings.Builder) {
+	var parts []string
+	for _, eco := range []string{"python", "go"} {
+		if n := r.PrivateOmitted[eco]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%s: %d", eco, n))
+		}
+	}
+	if len(parts) > 0 {
+		fmt.Fprintf(b, "Private packages left out of the public advisory questions: %s\n", strings.Join(parts, ", "))
+	}
+}
+
+// unread names the lockfiles whose packages osv-scanner did not see while the
+// inventory has some: "no advisory" then says nothing about them. It changes
+// no verdict, since an inventory also counts the project itself.
+func (r Report) unread(b *strings.Builder) {
+	for _, file := range r.Lockfiles {
+		if file.OSV != nil && *file.OSV == 0 && file.Syft != nil && *file.Syft > 0 {
+			fmt.Fprintf(b, "  %s: osv-scanner read no package, the inventory has %d\n", OneLine(file.Path), *file.Syft)
+		}
+	}
+}
+
 // Render uses the same representation for a fresh snapshot and a cache hit.
 // display is the published path, never a source of verdict data.
 func (r Report) Render(display string) (string, error) {
@@ -166,8 +190,11 @@ func (r Report) Render(display string) (string, error) {
 	if r.Private != nil && r.Private.Filtered {
 		fmt.Fprintf(&b, "Private npm filter: %d private-registry lockfile entry(ies) omitted from npm scanners\n", r.Private.Omitted)
 	}
+	r.privateOmitted(&b)
 	e := r.Summary.Ecosystems
-	fmt.Fprintf(&b, "SBOM: %d packages cataloged (npm: %d, python: %d, go: %d, php: %d, rust: %d)\n\n", r.Summary.Packages, e["npm"], e["python"], e["go"], e["php"], e["rust"])
+	fmt.Fprintf(&b, "SBOM: %d packages cataloged (npm: %d, python: %d, go: %d, php: %d, rust: %d)\n", r.Summary.Packages, e["npm"], e["python"], e["go"], e["php"], e["rust"])
+	r.unread(&b)
+	b.WriteByte('\n')
 	c := r.CVE
 	fmt.Fprintf(&b, "CVE SCAN (osv-scanner + grype):\n  CRITICAL: %d\n  HIGH: %d\n  MEDIUM: %d\n  LOW: %d\n", c.Critical, c.High, c.Medium, c.Low)
 	r.advisories(&b)
