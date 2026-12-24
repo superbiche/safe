@@ -583,7 +583,7 @@ case_moved() {
   lane install
   expect "a committed cache keeps the gate" "${LEFT}" "a package cache that is committed"
   git -C "${PROJ}" rm -rq .yarn/cache && commit_all
-  lane install && commit_all
+  lane add fixme@1.0.1 && commit_all
   cp "${OLDER}" "${CASE}/bin/yarn.js"
   lane install
   expect "an older Yarn does not take it back without a word" "${LEFT}" "take back to format"
