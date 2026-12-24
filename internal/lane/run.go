@@ -156,6 +156,7 @@ type Run struct {
 	signals  chan os.Signal
 	deferred bool // a signal waits until what runs has ended
 	scanning chan scanned
+	until    time.Time // when what still runs is ended, if ever
 
 	concealed []string
 }
@@ -380,7 +381,7 @@ func (r *Run) bounded(cmd *exec.Cmd, limit time.Duration) int {
 	if r.deferred {
 		halt = nil
 	}
-	code := runLimited(cmd, limit, halt)
+	code := runLimited(cmd, r.left(limit), halt)
 	r.checkpoint()
 	return code
 }
@@ -388,3 +389,16 @@ func (r *Run) bounded(cmd *exec.Cmd, limit time.Duration) int {
 // Child runs a command of the manager to its end and returns its status. Its
 // input and its output are the command's own.
 func (r *Run) Child(cmd *exec.Cmd, limit time.Duration) int { return r.bounded(cmd, limit) }
+
+// Beside is Child for commands that run at the same time, each in a goroutine
+// of the caller. A signal ends them, and the lane once they are all back.
+func (r *Run) Beside(cmd *exec.Cmd, limit time.Duration) int {
+	return runLimited(cmd, r.left(limit), r.ctx.Done())
+}
+
+func (r *Run) left(limit time.Duration) time.Duration {
+	if r.until.IsZero() {
+		return limit
+	}
+	return min(limit, time.Until(r.until))
+}

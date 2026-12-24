@@ -21178,6 +21178,43 @@ case_project_lane_cooldown_a_known_block_is_decided_before_any_publish_time_is_r
 # The lockfile of lane_lock as npm writes it: the root entry names the packages, which makes them the project's own.
 lane_named_lock() { lane_lock "$@" | jq -c '.packages[""].dependencies = (.packages | del(.[""]) | with_entries(.key |= ltrimstr("node_modules/") | .value = "*"))'; }
 
+# A global install keeps no lockfile: npm resolves what the package needs once more, on its own. The gate has npm resolve it
+# before, in scratch, and malice in the result stops the command; an advisory there is said and stops nothing (ticket 752).
+case_npm_global_install_judges_what_the_package_brings() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  bash_only && { pass "$FUNCNAME"; return; } # the compiled gate's
+  local lock command='npm install -g clean@2.0.0' said='safe: npm install -g clean@2.0.0: '
+  lock="$(lane_named_lock clean@2.0.0 below@1.0.0)"
+  lane_prepare "global-closure" kept@1.0.0
+  global() { : > "${LOG_FILE}"; NPM_LOCK_MUTATION_JSON="${lock}" lane_run "$@"; }
+  global "${command}"
+  assert_status 0 "$FUNCNAME: nothing found" || return
+  assert_err_contains_fragment "${said}it brings 1 other package(s), read for malware and blocklist entries" "$FUNCNAME" || return
+  grep -q $'^REAL\tnpm\tinstall\t-g\tclean@2.0.0' "${LOG_FILE}" || { fail "$FUNCNAME: npm did not run"; cat "${LOG_FILE}"; return; }
+  SAFE_AUDIT_EVIDENCE_HITS="{\"below@1.0.0\":${LANE_HIT_CRITICAL}}" global "${command}"
+  assert_status 0 "$FUNCNAME: a critical advisory" || return
+  assert_err_contains_fragment 'advisories in them, which stop nothing here: 1 critical, 0 high (below@1.0.0 ' "$FUNCNAME" || return
+  SAFE_AUDIT_EVIDENCE_HITS='{"below@1.0.0":[{"id":"MAL-2026-1","severity":"critical","malware":true}]}' global "${command}"
+  assert_status 104 "$FUNCNAME: malware" || return
+  [[ "$(tail -n 1 "${ERR_FILE}")" == "safe: BLOCKED npm install -g clean@2.0.0 — in what it brings with it, known-malware record on below@1.0.0 ("* ]] || { fail "$FUNCNAME: the last line"; return; }
+  ! grep -q $'^REAL\tnpm\tinstall' "${LOG_FILE}" || { fail "$FUNCNAME: npm ran"; return; }
+  SAFE_AUDIT_EVIDENCE_BLOCKLIST='[{"name":"below","reason":"operator blocklist"}]' global "${command}"
+  assert_status 104 "$FUNCNAME: the blocklist" || return
+  # what cannot be planned or read changes nothing of the gate, and is said
+  NODE_CAPABILITY_JSON='{"version":"10.9.2","atFloor":false,"missing":["allow-git"]}' global "${command}"
+  assert_status 0 "$FUNCNAME: an old npm" || return
+  assert_err_contains_fragment "${said}what it brings with it is not judged: an npm (10.9.2) that is older than 11.12.1" "$FUNCNAME" || return
+  global "${command} --tag=x"
+  assert_status 0 "$FUNCNAME: an option the plan cannot have" || return
+  assert_err_contains_fragment "${said}what it brings with it is not judged: the option --tag" "$FUNCNAME" || return
+  # with the lane off there is no plan
+  printf '{"install":{"project_lane":false}}\n' > "${HOME_DIR}/.config/safe/run/config.json"
+  global "${command}"
+  assert_status 0 "$FUNCNAME: the lane off" || return
+  assert_err_not_contains_fragment 'brings' "$FUNCNAME: the lane off" || return
+  pass "$FUNCNAME"
+}
+
 # A refusal about a version names the versions that pass and the command for each (ticket 1502). An agent that runs the
 # command of the last line passes, with nobody asked.
 case_project_lane_candidates_the_command_of_the_refusal_passes() {
@@ -26242,6 +26279,7 @@ main() {
     case_project_lane_cooldown_catches_another_young_version_and_a_young_entry_on_disk \
     case_project_lane_cooldown_a_version_without_its_own_time_is_judged_by_the_last_modified_time \
     case_project_lane_cooldown_a_known_block_is_decided_before_any_publish_time_is_read \
+    case_npm_global_install_judges_what_the_package_brings \
     case_project_lane_candidates_the_command_of_the_refusal_passes \
     case_project_lane_candidates_without_one_that_passes_the_date_is_named \
     case_project_lane_candidates_a_transitive_package_names_what_brings_it \

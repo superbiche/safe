@@ -20,7 +20,7 @@ func newGate(h *host.Host) *gate.Gate {
 	g.Tools["mise"] = misegate.Tool
 	g.Tools["yarn"] = lane.Before(g.Tools["yarn"], yarn.Covers, yarn.Run)
 	g.Tools["go"] = lane.Before(g.Tools["go"], golang.Covers, golang.Run)
-	g.Lane = npm.Run
+	g.Lane, g.Closure = npm.Run, npm.Closure
 	g.Tools["pnpm"] = lane.Before(g.Tools["pnpm"], pnpm.Covers, pnpm.Run)
 	return g
 }

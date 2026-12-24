@@ -94,13 +94,16 @@ func (r *run) audit(targets []target) int {
 	if code := r.loadOverlay(); code != 0 {
 		return code
 	}
-	r.released = nil
+	r.released, r.npm = nil, nil
 	for _, t := range targets {
 		if code := r.checkSpec(t.spec, t.configured, t.options); code != 0 {
 			return code
 		}
 	}
 	r.flushReleased()
+	if len(r.npm) > 0 {
+		return r.g.Brings(r.npm)
+	}
 	return 0
 }
 
@@ -275,7 +278,15 @@ func (r *run) checkWithEnv(pkg, eco, installer string) int {
 			c.Registry = pipxIndexURL(url)
 		}
 	}
-	return r.g.Check(c)
+	code = r.g.Check(c)
+	if code == 0 && eco == "npm" {
+		if installer == "npm" {
+			r.npm = append(r.npm, c)
+		} else {
+			r.say("safe: mise %s: what it brings with it is not judged: %s installs it", pkg, installer)
+		}
+	}
+	return code
 }
 
 // enter is the physical directory of -C, as mise's chdir(2) enters it: a

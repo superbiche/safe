@@ -29,6 +29,9 @@ type Gate interface {
 	// every gated install does. 0 lets the command go on; anything else is
 	// the status the command ends with, its line already printed.
 	Check(Check) int
+	// Brings judges what audited packages of npm bring with them. They are
+	// installed from the same place, by npm. 0 lets the command go on.
+	Brings(packages []Check) int
 	// Inner gates the command behind mise exec -- without running it: mise
 	// runs it afterwards. What that gate sets for the command it did not
 	// start (a script hold, pnpm's dependency check) must reach mise.
@@ -103,6 +106,7 @@ type run struct {
 	rows     []row
 	rowsRead bool
 	overlay  *overlay
+	npm      []Check  // the audited packages npm installs
 	released []string // release binaries passed without an audit, for one notice
 	cmd      subcommand
 	verb     string   // the subcommand, for messages

@@ -96,7 +96,7 @@ func (r *Run) Standing(stop *Stop, files []string, above ...string) *Stop {
 			return stop
 		}
 	}
-	return r.OneShot(stop.Stake)
+	return r.OneShot(strings.TrimSuffix(stop.Stake, notCovered))
 }
 
 // unestablished says why a file is not what the head commit holds, and nothing

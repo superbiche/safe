@@ -272,8 +272,10 @@ func (c *command) parse(r *lane.Run) *lane.Stop {
 }
 
 func notCarried(option string) string {
-	return "the option " + option + ", which cannot be carried faithfully to the frozen installation"
+	return "the option " + option + unfaithful
 }
+
+const unfaithful = ", which cannot be carried faithfully to the frozen installation"
 
 // Again keeps the command when it names packages, and is an npm install of the
 // other versions when it names none. npm leaves a package in the group of

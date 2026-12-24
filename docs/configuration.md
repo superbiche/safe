@@ -824,7 +824,8 @@ pass and warnings under `environment.release_follow`.
   command run from a member of a workspace root above it, or under an ancestor
   `package.json` the lane cannot read as npm would ([architecture](architecture.md#workspaces-in-the-project-lane));
   a launcher the lane cannot follow; a failed probe;
-  `npm ci --package-lock-only`; and naming packages to `ci`, `dedupe` or `prune`. **Unchanged**: a global command, which is only a command whose
+  `npm ci --package-lock-only`; and naming packages to `ci`, `dedupe` or `prune`. **Not the lane's**: a global command ([what it brings with it is
+  judged apart](install-wrappers.md#what-a-global-package-brings-with-it)), which is only a command whose
   arguments say so in the plain form (`-g` or `--global`, with no value; no npm run decides the route, and
   any other spelling that selects or negates global mode, `--global=…`, a separate boolean value,
   `--no-global`, `--location…`, refuses with the plain form as the way out), `npm exec`, `npm uninstall`, every other verb and every other manager.

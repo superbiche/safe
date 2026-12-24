@@ -457,7 +457,11 @@ if (mode === 'npm-run') {
   const start = stageFD === null ? process.cwd() : `/proc/self/fd/${stageFD}`
   ;(async () => {
     if (mode === 'config-discover') {
-      out(inspectReferences(await load(start, input.argv)))
+      const cfg = await load(start, input.argv)
+      // What npm would do without the lane's own words about ages.
+      const own = (key) => ['env', 'project', 'user', 'global', 'builtin', 'default']
+        .map((layer) => cfg.data.get(layer)?.data).find((data) => data && Object.hasOwn(data, key))?.[key]
+      out({ ...inspectReferences(cfg), age: own('min-release-age') ?? 0, ageExcludes: [].concat(own('min-release-age-exclude') ?? []).filter((x) => x !== '') })
       return
     }
     if (stageFD !== null) {

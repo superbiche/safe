@@ -70,6 +70,19 @@ func (c *command) Check(check Check) int {
 	return g.Check(check.Package, check.Ecosystem)
 }
 
+func (c *command) Brings(packages []Check) int {
+	g := c.gate.In(packages[0].Dir, packages[0].Env)
+	if g.Closure == nil || !npmgate.LaneOn(g) {
+		return 0
+	}
+	name, specs := "mise", []string(nil)
+	for _, p := range packages {
+		name += " npm:" + p.Package
+		specs = append(specs, p.Package)
+	}
+	return g.Closure(g, name, nil, specs)
+}
+
 // carry are the variables a gate sets for a tool it lets through. mise
 // starts that tool, so mise must hand them over.
 var carry = []string{

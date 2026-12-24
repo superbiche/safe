@@ -660,7 +660,13 @@ case_selection_options_and_env() {
   : > "${WORK}/err"; GATE_RC=0
   ( cd "${ws}" && HOME="${user_home}" PATH="${FAKEBIN}:/usr/bin:/bin" "${LAYOUT}/safe" gate npm -- install ) >"${WORK}/out" 2>"${WORK}/err" </dev/null || GATE_RC=$?
   rm -rf "${user_home}"
-  if (( GATE_RC == 100 )) && grep -q 'workspace selection set by configuration' "${WORK}/err"; then
+  if compiled; then
+    if (( GATE_RC == 0 )) && grep -q 'install \[lane: one-shot, a workspace selection set by configuration' "${WORK}/err"; then
+      pass "user .npmrc workspace=: the ordinary gate takes the command of an established project"
+    else
+      fail "user .npmrc workspace= failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+    fi
+  elif (( GATE_RC == 100 )) && grep -q 'workspace selection set by configuration' "${WORK}/err"; then
     pass "user .npmrc workspace= refuses as configuration workspace selection"
   else
     fail "user .npmrc workspace= refusal failed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
@@ -1194,6 +1200,17 @@ case_section_a_routing_and_member_paths() {
     reset_stub_state
     jq -cn --arg p "${bad_name}" '{"members":[{"name":"@ws/alpha","path":"packages/alpha"},{"name":"beta","path":"packages/beta"},{"name":"badpkg","path":$p}]}' > "${STUB_STATE}/map-workspaces.json"
     run_gate_npm "${ws}" install
+    if compiled; then # an established shape goes to the ordinary gate; any other is refused
+      if (( GATE_RC == 0 )) && grep -q 'install \[lane: one-shot, workspace member path ' "${WORK}/err" && [[ -s "${STUB_STATE}/delegate.log" ]]; then
+        pass "member path char rule (${bad_label}): a committed one goes to the ordinary gate"
+      else
+        fail "member path char rule (${bad_label}), committed: rc=${GATE_RC} err=$(cat "${WORK}/err")"
+      fi
+      reset_stub_state
+      jq -cn --arg p "${bad_name}" '{"members":[{"name":"@ws/alpha","path":"packages/alpha"},{"name":"beta","path":"packages/beta"},{"name":"badpkg","path":$p}]}' > "${STUB_STATE}/map-workspaces.json"
+      printf '{"name":"badpkg","version":"1.0.1"}\n' > "${ws}/${bad_name}/package.json"
+      run_gate_npm "${ws}" install
+    fi
     if (( GATE_RC == 100 )) && grep -q 'workspace member path ' "${WORK}/err" && grep -q 'is not covered by the project lane' "${WORK}/err" && ! grep -q 'audit-infrastructure breakage' "${WORK}/err" && [[ ! -s "${STUB_STATE}/delegate.log" ]]; then
       pass "member path char rule (${bad_label}): refuses 100 as unsupported project shape (never safe breakage)"
     else

@@ -48,7 +48,9 @@ exists today, and what each lane builds on:
   command introduced them or not. This is the legacy gate: it still runs for
   project installs outside the npm project lane. For an npm project command served by the
   project lane the scan gates nothing — it is a report. Named packages are
-  audited as roots; their dependency closure is not audited before delegation
+  audited as roots; their dependency closure is not audited before delegation,
+  except for `npm install -g` and mise's `npm:` tools, whose closure is planned
+  and read for malice
   ([#752](https://superbiche.fibery.io/Superbiche/Tasks/752)).
 - One differential lane: `npm dedupe` and `npm prune` are projected to a
   lockfile in a scratch directory, the two lockfiles are diffed by

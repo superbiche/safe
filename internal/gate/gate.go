@@ -76,6 +76,11 @@ type Gate struct {
 	Session *Session
 	// Lane judges an npm project command. nil: there is no lane.
 	Lane func(g *Gate, args []string) LaneResult
+	// Closure judges what packages of npm bring with them when they are
+	// installed outside a project, after the packages themselves. name is the
+	// command with its packages, for messages, and args the words of an npm
+	// command after the one that names it. nil: nothing looks at them.
+	Closure func(g *Gate, name string, args, specs []string) int
 }
 
 // Session is what one command remembers from one package to the next. It ends

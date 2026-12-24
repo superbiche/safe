@@ -32,6 +32,7 @@ type fakeGate struct {
 
 	queries []string
 	checks  []Check
+	brings  []Check
 	inner   []Inner
 	asked   []Approval
 	said    []string
@@ -142,6 +143,14 @@ func (g *fakeGate) Check(c Check) int {
 	return 0
 }
 
+func (g *fakeGate) Brings(packages []Check) int {
+	g.brings = append(g.brings, packages...)
+	if slices.ContainsFunc(packages, func(c Check) bool { return strings.Contains(c.Package, "badtree") }) {
+		return 104
+	}
+	return 0
+}
+
 func (g *fakeGate) Inner(i Inner) int {
 	g.inner = append(g.inner, i)
 	return 0
@@ -183,6 +192,35 @@ func off(names ...string) map[string]string {
 		settings[name] = "false"
 	}
 	return settings
+}
+
+// What the npm tools of one command bring is judged once, after all of them.
+func TestWhatNpmToolsBringIsJudgedOnce(t *testing.T) {
+	for _, c := range []struct {
+		command string
+		gate    fakeGate
+		code    int
+		brings  string
+		says    string
+	}{
+		{"install npm:a@1.0.0 pipx:b npm:c", fakeGate{}, 0, "a@1.0.0 c", ""},
+		{"install npm:badtree npm:a", fakeGate{}, 104, "badtree a", ""},
+		{"install npm:a npm:blockme", fakeGate{}, 104, "", ""},
+		{"install npm:a", fakeGate{settings: map[string]string{"npm.package_manager": "bun"}}, 0, "", "what it brings with it is not judged: bun installs it"},
+		{"install node@22", fakeGate{}, 0, "", ""},
+	} {
+		g := c.gate
+		if out := Run(&g, strings.Fields(c.command)); out.Code != c.code {
+			t.Errorf("mise %s: %+v", c.command, out)
+		}
+		var brings []string
+		for _, p := range g.brings {
+			brings = append(brings, p.Package)
+		}
+		if got := strings.Join(brings, " "); got != c.brings || !strings.Contains(strings.Join(g.said, "\n"), c.says) {
+			t.Errorf("mise %s: judged %q, said %q", c.command, got, g.said)
+		}
+	}
 }
 
 // Each case is one command line. "+" after a request in ls says installed.
