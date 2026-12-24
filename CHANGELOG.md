@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- npm project lane, workspaces: with a selection (`-w <member>`), a member inside another member now finds its dependencies in the enclosing member's `node_modules` first, as npm does. The installed tree could be refused, or a missing package accepted, for such a project. A deeply nested lockfile no longer makes the check of a selection slow.
+
+- npm project lane: the first command on a project with many advisories is faster. The caches of advisories and publish times no longer wait for the disk after each entry.
+
+- The reports of the npm project lane keep the host of a private registry on an IPv6 address (`[::1]`); it was left out. The half-written file of a report whose command was killed is removed by a later command.
 - The timers of `install.sh --review-timer` and `--tools-scan-timer` start when safe is installed under a path with a space. The units named the program and its `PATH` without quotes, so systemd cut the path at the space.
 
 - `safe run private-registry add` accepts `--ecosystem composer`, with `vendor/*` or `vendor/project` as namespace. Only the project lane for Composer uses such a registry, and no installed command uses that lane yet. Update the machines that follow this one first: an older safe refuses a signed statement that carries a Composer registry.

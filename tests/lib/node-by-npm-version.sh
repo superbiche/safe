@@ -78,6 +78,17 @@ safe_test_newest_npm_of_major() {
   printf '%s\t%s' "${best}" "${best_dir}"
 }
 
+# Prints "<npm version><TAB><directory>" of every npm of major $1, the newest first, for a suite that needs one with a behaviour and tries them in turn.
+safe_test_npms_of_major() {
+  local major="$1" root d got
+  root="$(safe_test_mise_node_root)" && [[ -d "${root}" ]] || return 1
+  while IFS= read -r d; do
+    [[ -x "${d}/bin/node" && -x "${d}/bin/npm" ]] || continue
+    got="$(env -i PATH="${d}/bin:/usr/bin:/bin" "${d}/bin/npm" --version 2>/dev/null)" || got=""
+    [[ "${got}" =~ ^${major}\.[0-9]+\.[0-9]+$ ]] && printf '%s\t%s\n' "${got}" "${d}"
+  done < <(LC_ALL=C find "${root}" -mindepth 1 -maxdepth 1 -type d ! -type l 2>/dev/null) | LC_ALL=C sort -t $'\t' -k1,1Vr
+}
+
 # True when version $1 (X.Y.Z) is strictly newer than version $2 (X.Y.Z).
 safe_test_npm_version_newer() {
   local a="$1" b="$2" a1 a2 a3 b1 b2 b3
