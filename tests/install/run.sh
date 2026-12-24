@@ -21192,7 +21192,7 @@ case_project_lane_candidates_the_command_of_the_refusal_passes() {
   assert_status 100 "$FUNCNAME" || return
   assert_lane_final_line install "$FUNCNAME" || return
   assert_err_contains_fragment 'versions that pass in place of fresh@2.1.0 (the project has 1.0.0):' "$FUNCNAME" || return
-  grep -qE '  2\.0\.0  [-0-9]{10}, 50 days old, fixes GHSA-med-00001, no advisory  crosses a major version  npm install --save-dev fresh@2\.0\.0$' "${ERR_FILE}" ||
+  grep -qE '  2\.0\.0  [-0-9]{10}, 50 days old, fixes GHSA-med-00001, no advisory +crosses a major version +npm install --save-dev fresh@2\.0\.0$' "${ERR_FILE}" ||
     { fail "$FUNCNAME: the row of 2.0.0"; cat "${ERR_FILE}"; return; }
   grep -qE '  1\.5\.0  .*  same major version  +npm install --save-dev fresh@1\.5\.0$' "${ERR_FILE}" || { fail "$FUNCNAME: the row of 1.5.0"; cat "${ERR_FILE}"; return; }
   # an advisory, malware, a prerelease, a version the project is past, and the refused one are not proposed
