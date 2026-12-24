@@ -47,25 +47,6 @@ safe_core_test_prepare() {
   return 0
 }
 
-# safe_test_npm_lane <repo-root> <dir>: under SAFE_TEST_PORT=safe-npm-lane, the Bash gate of the layout runs the compiled project lane in place
-# of its own: the layout gets the built core under that name and a copy of the gate library whose lane is that program. Everything around the lane
-# (what reaches it, what takes the command after it) stays the Bash. Nothing happens without that port.
-safe_test_npm_lane() {
-  local root="$1" dir="$2"
-  [[ " ${SAFE_TEST_PORT:-} " == *" safe-npm-lane "* ]] || return 0
-  install -m 0755 "${SAFE_TEST_CORE:?build the core first (safe_core_test_prepare)}" "$dir/safe-npm-lane" || return 1
-  : > "$dir/safe-npm-lane.bash" || return 1   # the port covers every command: this is only what says the program is a port
-  rm -f "$dir/safe-gate-lib.sh" || return 1
-  install -m 0644 "$root/lib/gate-lib.sh" "$dir/safe-gate-lib.sh" || return 1
-  cat >> "$dir/safe-gate-lib.sh" <<'LANE'
-safe_gate_project_lane_in_subshell() {
-  local pass=run
-  [[ "${SAFE_GATE_NO_EXEC:-}" != 1 ]] || pass=audit
-  safe_exec_delegate "${SAFE_DIR}/safe-npm-lane" "${pass}" "${SAFE_GATE_PROJECT_DIR:-}" "$@"
-}
-LANE
-}
-
 # safe_test_layout <repo-root> <dir> [--tools-dir <dir>] [--floor <N>] [--roots-under <dir>] [--root key=<dir>]...
 # Lays out an installed-shaped copy of safe in <dir>: the dispatcher, safe-run,
 # safe-audit, the gate library, the agent contract and the tools list beside them (as install.sh writes them) and the
@@ -236,7 +217,6 @@ safe_test_layout() {
     for seam_name in ${seams[@]+"${seams[@]}"}; do printf 'keep.%s=1\n' "$seam_name"; done
     printf 'kev_url=%s\n' "$kev_url"
   } > "$dir/safe-test-seams" || return 1
-  safe_test_npm_lane "$root" "$dir" || return 1
   local -a defaults=()
   if [[ -z "$roots_under" ]]; then
     roots_under="${dir%/}.roots"
@@ -380,6 +360,20 @@ safe_test_as_dispatcher() {
   local front; front="$(safe_test_front "$dir")" || return 1
   ( FRONT_LAYOUT="$dir"; FRONT_TEST_ROOT="${SAFE_TEST_ROOT:?}"; . "$front/front-lib.sh"; front_bind ) || return 1
   safe_roots_load "$dir"
+}
+
+# safe_test_ported_installer <repo-root> <dest> [<passwd-home>]
+# <dest>/install.sh and <dest>/uninstall.sh that start the installer of the built core, as the bootstraps of a release do after their build. With <passwd-home> the installer takes that
+# directory for the home the system gives the user.
+safe_test_ported_installer() {
+  local root="$1" dest="$2" home="${3:-}"
+  mkdir -p "$dest/built" || return 1
+  [[ -n "${SAFE_TEST_CORE:-}" ]] || safe_core_test_prepare "$root" "${dest%/}.core" || return 1
+  install -m 0755 "$SAFE_TEST_CORE" "$dest/built/safe-core" || return 1
+  [[ -z "$home" ]] || printf 'passwd_home=%s\n' "$home" > "$dest/built/safe-test-seams" || return 1
+  printf '#!/usr/bin/env bash\nexec %q self-install --checkout %q "$@"\n' "$dest/built/safe-core" "$dest" > "$dest/install.sh" || return 1
+  printf '#!/usr/bin/env bash\nexec %q self-uninstall "$@"\n' "$dest/built/safe-core" > "$dest/uninstall.sh" || return 1
+  chmod 0755 "$dest/install.sh" "$dest/uninstall.sh"
 }
 
 # safe_test_installer_copy <repo-root> <dest> <passwd-home>

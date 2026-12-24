@@ -8,7 +8,9 @@ set -uo pipefail
 safe_test_setup_isolation || exit 1
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 tmp=$(mktemp -d)
-safe_test_compose_exit_trap "rm -rf \"\$tmp\""
+# What the suite writes to stderr is kept and given back at the end: the last check reads it (ticket 1497).
+exec {suite_stderr}>&2 2>>"$tmp/suite.stderr"
+safe_test_compose_exit_trap "cat \"\$tmp/suite.stderr\" >&\"\$suite_stderr\"; rm -rf \"\$tmp\""
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 pass() { printf 'ok - %s\n' "$*"; }
 source "$ROOT/tests/lib/gate-lib-under-test.sh"
@@ -768,3 +770,6 @@ out="$(mirror_run safe safe-audit 0 '')"
 [[ "$(grep -c 'safe-audit-MARK' <<<"$out")" == 2 ]] \
   || { printf 'no -p: terminal=[%s]\n' "$out" >&2; fail 'a parent started without -p as its first argument still mirrors'; }
 pass 'mirror: a parent that is not started as `<interpreter> -p <program>` (no -p) is not read as a program of safe: the child mirrors again (any doubt mirrors)'
+# A name the gate reads and nobody set ends the subshell it is read in, and a case that expects a refusal still passes.
+! grep -F 'unbound variable' "$tmp/suite.stderr" || fail 'the gate read a variable that is not set'
+pass 'no unbound variable in the stderr of this suite'

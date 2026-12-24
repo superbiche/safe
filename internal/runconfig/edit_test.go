@@ -5,20 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
-
-	"github.com/superbiche/safe/internal/jsonfile"
 )
-
-func editRunnerFile(file, op, runner, value string) error {
-	cfg, err := Read(file)
-	if err != nil {
-		return err
-	}
-	if err := cfg.editRunner(op, runner, value); err != nil {
-		return err
-	}
-	return jsonfile.WriteAtomic(file, cfg)
-}
 
 func TestEditRunner(t *testing.T) {
 	const original = `{"runners":{"keep":true,"npx-volta_real":"old","pipx_real":"old"},"install":{"project_lane":false},"large":123456789012345678901234567890}`
@@ -28,7 +15,7 @@ func TestEditRunner(t *testing.T) {
 	}
 	for _, runner := range []string{"npx", "bunx", "uvx"} {
 		value := "/a b\n[one]/" + runner + ".original"
-		if err := editRunnerFile(file, "save", runner, value); err != nil {
+		if err := EditRunner(file, "save", runner, value); err != nil {
 			t.Fatal(err)
 		}
 		cfg, err := Read(file)
@@ -38,7 +25,7 @@ func TestEditRunner(t *testing.T) {
 		if got, err := cfg.Setting(runner); err != nil || got != value {
 			t.Fatal(got, err)
 		}
-		if err := editRunnerFile(file, "clear", runner, ""); err != nil {
+		if err := EditRunner(file, "clear", runner, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -70,17 +57,17 @@ func TestEditRunnerInvalid(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, args := range [][3]string{{"save", "pipx", "a.original"}, {"save", "npx", "bad"}, {"save", "bunx", "\xff.original"}, {"clear", "npx", "bad"}, {"clear", "other", ""}, {"retire", "npx-volta", ""}, {"clear", "pipx", ""}, {"unknown", "npx", ""}} {
-			if editRunnerFile(file, args[0], args[1], args[2]) == nil {
+			if EditRunner(file, args[0], args[1], args[2]) == nil {
 				t.Fatal(args)
 			}
 		}
 		if raw == "{}" || raw == `{"runners":null}` {
-			if err := editRunnerFile(file, "save", "npx", "p.original"); err != nil {
+			if err := EditRunner(file, "save", "npx", "p.original"); err != nil {
 				t.Fatal(err)
 			}
 			continue
 		}
-		if editRunnerFile(file, "clear", "npx", "") == nil {
+		if EditRunner(file, "clear", "npx", "") == nil {
 			t.Fatal(raw)
 		}
 		if b, err := os.ReadFile(file); err != nil || string(b) != raw {

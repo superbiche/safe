@@ -90,6 +90,26 @@ func Load(dir string) (Roots, error) {
 			Zshrc: filepath.Join(d, "home", ".zshrc"), Source: "dev-checkout",
 		}, nil
 	}
+	r, err := Read(file)
+	if err != nil {
+		return Roots{}, err
+	}
+	binReal, dirReal := resolve(r.Bin), resolve(dir)
+	if layout == "installed" {
+		if binReal != dirReal {
+			return Roots{}, refuse("%s names bin=%s, which is not the directory it is in (%s)", file, r.Bin, dir)
+		}
+	} else {
+		if binReal == dirReal {
+			return Roots{}, refuse("%s names the checkout's own bin/ as bin", file)
+		}
+		r.Source = "dev-record"
+	}
+	return r, nil
+}
+
+// Read parses the record in file, whatever directory it speaks of.
+func Read(file string) (Roots, error) {
 	// A record is a regular file, checked BEFORE it is opened (opening a FIFO would block for ever), read whole under one bound of 4096 bytes, and written with newline line ends only: the
 	// same three rules, in the same order, as the bash reader (tests/contract/roots_record.sh holds the four readers to each other).
 	fi, err := os.Lstat(file)
@@ -170,22 +190,19 @@ func Load(dir string) (Roots, error) {
 			return Roots{}, refuse("%s does not name '%s'", file, k)
 		}
 	}
-	r := Roots{
+	return Roots{
 		Home: vals["home"], Config: vals["config"], Data: vals["data"], Bin: vals["bin"],
 		Completions: vals["completions"], Cache: vals["cache"], Zshrc: vals["zshrc"], Source: "record", Record: file,
+	}, nil
+}
+
+// Text is the record as the installer writes it.
+func (r Roots) Text() string {
+	text := "schema=1\n"
+	for _, key := range Keys {
+		text += key + "=" + r.Get(key) + "\n"
 	}
-	binReal, dirReal := resolve(r.Bin), resolve(dir)
-	if layout == "installed" {
-		if binReal != dirReal {
-			return Roots{}, refuse("%s names bin=%s, which is not the directory it is in (%s)", file, r.Bin, dir)
-		}
-	} else {
-		if binReal == dirReal {
-			return Roots{}, refuse("%s names the checkout's own bin/ as bin", file)
-		}
-		r.Source = "dev-record"
-	}
-	return r, nil
+	return text
 }
 
 // ZshCompletions is where the releases that shipped a zsh completion put it.
@@ -200,26 +217,31 @@ func Defaults(home string) Roots {
 	}
 }
 
-// Get returns a root by its key in the record.
-func (r Roots) Get(key string) string {
+func (r *Roots) at(key string) *string {
 	switch key {
 	case "home":
-		return r.Home
+		return &r.Home
 	case "config":
-		return r.Config
+		return &r.Config
 	case "data":
-		return r.Data
+		return &r.Data
 	case "bin":
-		return r.Bin
+		return &r.Bin
 	case "completions":
-		return r.Completions
+		return &r.Completions
 	case "cache":
-		return r.Cache
+		return &r.Cache
 	case "zshrc":
-		return r.Zshrc
+		return &r.Zshrc
 	}
-	return ""
+	return new(string)
 }
+
+// Get returns a root by its key in the record.
+func (r Roots) Get(key string) string { return *r.at(key) }
+
+// Set changes a root by its key in the record.
+func (r *Roots) Set(key, path string) { *r.at(key) = path }
 
 // Differing names the roots that are not the defaults of a home. The zsh
 // directory of earlier releases is still a default of theirs.
@@ -237,6 +259,12 @@ func (r Roots) Differing(home string) []string {
 
 // Same reports whether two paths lead to one place, existing or not.
 func Same(a, b string) bool { return resolve(a) == resolve(b) }
+
+// Within reports whether path leads to dir or below it.
+func Within(path, dir string) bool {
+	path, dir = resolve(path), resolve(dir)
+	return path == dir || strings.HasPrefix(path, strings.TrimSuffix(dir, "/")+"/")
+}
 
 // resolve is readlink -f: symbolic links resolved as far as the path exists.
 func resolve(p string) string {

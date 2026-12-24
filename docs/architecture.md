@@ -196,7 +196,9 @@ valid record names it for this project, the record does not say kept, the
 directory is the very object recorded, owned by the user and on the project's
 mount. Any other `.safe-bind-*` directory (a name copied from a repository, one
 holding a journal, a link, a kept one) is left untouched and named in
-`recovery.left` with the reason. Pruning removes only records it validated
+`recovery.left` with the reason. The record of a run killed after publication
+began says so; once a later run has published a whole tree, its reason says
+that too. Pruning removes only records it validated
 (regular file of the user, right name, strict JSON, this project's identity)
 whose directory is gone. This run's own cleanup removes the directory it holds
 only if the name still refers to it. Limit: the record is not defended against a
@@ -434,14 +436,14 @@ weaker of the two.
 
 What each entry answers is not described by hand anywhere: `tests/contract/lane_auditor.sh` runs every real entry on fixtures that fill every
 array, computes the member paths and types of the real answers, and holds them byte for byte to `tests/lib/lane_auditor_shapes.json`, which it
-generates (`LANE_SHAPES_UPDATE=1` rewrites it; the file carries `generated_by`, and an edit by hand fails the suite). Every stand-in a suite uses is
+generates (`SAFE_TEST_LANE_SHAPES_UPDATE=1` rewrites it; the file carries `generated_by`, and an edit by hand fails the suite). Every stand-in a suite uses is
 held to that file: no path and no type the real answers lack, every path they all have, exactly one document, no member repeated.
 That comparison is a first net, not the hold: a stand-in is held by what it does to the gate's consumer. For each situation a suite scripts on a
 stand-in (a clean answer, a block, a gap, each Socket outcome, each scanner status, an acceptance, a revocation), the consumer is given the stand-in's
 answer and the real entry's answer to the same request, and gives the same documents, the same decision (exit and class) and the same line. Every
 request the lane sends the Socket reader is built by a function of `lib/gate-lib.sh` that the lane and the suite both call
 (`safe_gate_project_lane_socket_cache_read` for the cache alone, `safe_gate_project_lane_socket_roots_read` for the named roots,
-`safe_gate_project_lane_socket_reread_request` for a consent). `LANE_SHAPES_UPDATE=1` shows what changed, writes nothing when a case failed, and
+`safe_gate_project_lane_socket_reread_request` for a consent). `SAFE_TEST_LANE_SHAPES_UPDATE=1` shows what changed, writes nothing when a case failed, and
 the run is red whatever happens: the file is confirmed by a run without the variable.
 
 ## Where the components come from
@@ -478,7 +480,7 @@ are edited, and `tests/contract/gate_tools.sh` is the lint and the bypass cases.
 
 `safe-run` is the Go binary: `internal/host` does all of this for it. The first statements of the two Bash programs (the same text in `safe` and `safe-audit`, held identical by `tests/contract/drift.sh`; inline, before the first function call, and not run when
 the file is sourced) read the environment the process started with (`/proc/self/environ`, builtins only: no process), keep it in `SAFE_CALLER_ENV`, neutralise the shell's own variables
-(`BASH_COMPAT`, `FUNCNEST`, `POSIXLY_CORRECT`, `GLOBIGNORE`, `CDPATH`, `TMOUT`, ...) and remove every exported variable that is not on `share/env.list`: the tools the program runs
+(`BASH_COMPAT`, `FUNCNEST`, `POSIXLY_CORRECT`, `GLOBIGNORE`, `CDPATH`, `TMOUT`, ...) and remove every exported variable that `share/env.list` does not name as taken: the tools the program runs
 (`jq`, `curl`, `git`, a scanner, `podman`) inherit `HOME=/dev/null`, the C locale, a scratch directory under the cache root and nothing else. What is the caller's own is read through
 `safe_caller_var` / `safe_caller_val` / `safe_caller_home` (a delegate's registry and configuration, a home file the delegate will read) and given back by one function:
 `safe_caller_env_restore`, behind `safe_start` (a program of safe started by a program of safe, which does its own entry), `safe_exec` (the same, replacing the process) and

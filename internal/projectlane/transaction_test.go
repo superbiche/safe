@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -961,6 +962,15 @@ func TestBindInterruptedPublicationLeavesAValidStateAtEveryStep(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(f.project, staging, ".publish")); err == nil {
 				t.Fatal("a journal directory exists: there must be no journal")
 			}
+			interrupted := func() []string {
+				t.Helper()
+				names, err := InterruptedPublications(f.req.StateDir, f.project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return names
+			}
+			told := interrupted()
 			next := f
 			after := next.bind()
 			// A run killed before the first exchange left an ordinary staging
@@ -968,6 +978,14 @@ func TestBindInterruptedPublicationLeavesAValidStateAtEveryStep(t *testing.T) {
 			// record says "kept" (the directory may hold an object displaced from
 			// the project that nobody has inspected): left, named, never removed.
 			kept := step.stage != "publish:prepared" && step.stage != "publish:digested"
+			// The next command tells of the interruption when files may have
+			// changed, until a whole tree is published again.
+			if want := map[bool][]string{true: {staging}}[kept]; !slices.Equal(told, want) {
+				t.Fatalf("interrupted publications = %q, want %q", told, want)
+			}
+			if after.Outcome == OutcomePublished && len(interrupted()) != 0 {
+				t.Fatalf("a whole tree was published since, and %q is still told", interrupted())
+			}
 			if kept {
 				if len(after.Recovery.Removed) != 0 || len(after.Recovery.Left) != 1 || after.Recovery.Left[0].Name != staging ||
 					!strings.HasPrefix(after.Recovery.Left[0].Reason, "kept:") {

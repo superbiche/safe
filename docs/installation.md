@@ -239,7 +239,6 @@ After installation:
 safe status
 safe doctor
 safe audit setup
-safe run link
 ```
 
 `safe audit setup` detects already-installed scanners or installs scanners from
@@ -254,13 +253,16 @@ Scanner dependency policy and upstream project links are documented in
 `~/.config/safe/runner-links`. A reinstall keeps a link that already points at
 `safe-run` (a hand-made one is adopted), moves a uv-installed `uvx` aside to
 `uvx.original` as it does for `uv`, and leaves any other existing file alone
-with a warning. The mise wrapper also routes a shim named `npx`, `bunx` or
+with a warning. When `uvx` cannot be linked, or its real path cannot be recorded
+in `~/.config/safe/run/config.json`, it goes back where it was and the install
+exits 1. The mise wrapper also routes a shim named `npx`, `bunx` or
 `uvx` to `safe-run`. `pnpx` and `bun x` are gate routes through the `pnpx` and
 `bun` wrappers. `safe doctor` and `safe status` report which runners really
 resolve to the gate on the current PATH. `uninstall.sh` removes only the links
-listed in that manifest that still point at `safe-run`.
+listed in that manifest that still point at `safe-run`. If you replaced such a
+link, yours stays, and a line names the `uvx.original` that was not put back.
 
-`safe run link` additionally replaces runners found elsewhere on PATH with safe shims where supported. It is transactional and backs up originals before linking.
+An install with the wrappers (the default) needs no `safe run link`. That command additionally replaces runners found elsewhere on PATH with safe shims where supported. It is transactional and backs up originals before linking.
 
 ## Uninstall
 

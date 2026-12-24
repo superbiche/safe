@@ -7,7 +7,25 @@ import (
 	"unicode/utf8"
 
 	"github.com/superbiche/safe/internal/gpgstatus"
+
+	"github.com/superbiche/safe/internal/jsonfile"
 )
+
+// EditRunner records or forgets the real program of a runner name in the run
+// configuration. The caller holds the lock of the file.
+func EditRunner(file, op, runner, value string) error {
+	if info, err := os.Lstat(file); err != nil || !info.Mode().IsRegular() {
+		return os.ErrInvalid
+	}
+	cfg, err := Read(file)
+	if err != nil {
+		return err
+	}
+	if err := cfg.editRunner(op, runner, value); err != nil {
+		return err
+	}
+	return jsonfile.WriteAtomic(file, cfg)
+}
 
 func validateRunnerEdit(op, runner, value string) error {
 	if !slices.Contains(linkNames, runner) {
