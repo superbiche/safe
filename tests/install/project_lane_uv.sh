@@ -448,6 +448,9 @@ case_what_the_lane_does_not_judge() {
     MORE_ENV=(UV_FIND_LINKS=/tmp)
     lane sync
     expect "a variable that brings other files, from ${round}" "${status}" "UV_FIND_LINKS"
+    MORE_ENV=(UV_PROJECT_ENVIRONMENT=other)
+    lane sync
+    expect "a variable that names another environment, from ${round}" "${status}" "UV_PROJECT_ENVIRONMENT"
     MORE_ENV=()
   done
   lane remove acme-dev --no-build-isolation
@@ -704,7 +707,7 @@ hello.py
 --locked python hello.py
 --no-sync python hello.py
 --isolated python hello.py
-! --active python hello.py
+--active python hello.py
 --exact python hello.py
 --no-project python hello.py
 --with acme-extra==4.0.0 python hello.py
@@ -716,17 +719,17 @@ hello.py
 --all-groups python hello.py
 --extra more python hello.py
 --all-extras python hello.py
-! --package demo python hello.py
+--package demo python hello.py
 --all-packages python hello.py
 --no-editable python hello.py
-! --env-file env python hello.py
-! --no-env-file python hello.py
+--env-file env python hello.py
+--no-env-file python hello.py
 --script hello.py
 --python 3 python hello.py
 --upgrade python hello.py
 --reinstall python hello.py
 ! --no-build-isolation python hello.py
-! --find-links files python hello.py
+--find-links files python hello.py
 --no-cache python hello.py
 -q python hello.py
 --package=demo python hello.py
@@ -745,13 +748,14 @@ case_as_before_variables() {
   while IFS= read -r one; do
     ends=()
     [[ "${one}" != "! "* ]] || { ends=("!"); one="${one#! }"; }
-    MORE_ENV=("${one//PROJ/${PROJ}}"); NOTE="with ${one}"
+    MORE_ENV=("${one//@here@/${PROJ}}"); NOTE="with ${one}"
+    [[ "${MORE_ENV[0]%%=*}" == "${one%%=*}" ]] || { fail "the case sets another variable than ${one}"; continue; }
     as_before ${ends[@]+"${ends[@]}"} sync
     as_before ${ends[@]+"${ends[@]}"} run python -c 1
   done <<'VARIABLES'
 UV_FIND_LINKS=files
 UV_PROJECT_ENVIRONMENT=other
-UV_CONFIG_FILE=PROJ/other.toml
+UV_CONFIG_FILE=@here@/other.toml
 UV_CONFIG_FILE=other.toml
 ! UV_NO_BUILD_ISOLATION=1
 ! UV_NO_BINARY_PACKAGE=acme-base
@@ -764,11 +768,11 @@ UV_LINK_MODE=symlink
 UV_PYTHON=/usr/bin/python3
 UV_COMPILE_BYTECODE=1
 VIRTUAL_ENV=/nowhere
-XDG_CONFIG_HOME=PROJ/files
+XDG_CONFIG_HOME=@here@/files
 UV_NO_DEV=1
 UV_NO_BINARY_PACKAGE=other-name
 UV_OFFLINE=0
-UV_WORKING_DIR=PROJ/lib
+UV_WORKING_DIR=@here@/lib
 VARIABLES
   MORE_ENV=(); NOTE=""
 }
@@ -833,6 +837,38 @@ case_private_indexes() {
   manifest '"acme-dev", "corp-lib"'
   lane sync
   [[ "${RC}" != 0 && "${RC}" != "${LEFT}" && "${OUT}" == *"corp-lib"* ]] && pass "a private name from the public index is refused" || fail "dependency confusion: ${RC} ${OUT}"
+}
+
+case_variables_that_stand_for_options() {
+  setup "${FUNCNAME[0]}"; packages "${TWO}"; own_code
+  base_project '"acme-app"' "${OWN}" || return
+  MORE_ENV=(UV_DEV=1)
+  lane add acme-dev==3.0.0
+  expect "uv add with UV_DEV" 0
+  holds "puts the package in the group dev" grep -Pzoq '\[dependency-groups\]\ndev = \[\s*"acme-dev==3.0.0"' "${PROJ}/pyproject.toml"
+  lane remove acme-dev
+  expect "uv remove with UV_DEV takes it out of there" 0
+  holds "and it is gone" bash -c '! grep -q acme-dev "$1"' - "${PROJ}/pyproject.toml"
+  commit_all
+  printf 'acme-dev<3\n' > "${PROJ}/limits.txt"
+  MORE_ENV=(UV_CONSTRAINT=limits.txt)
+  lane add acme-dev
+  expect "a constraint from the environment is not dropped: today's gate takes the command" "${LEFT}" "UV_CONSTRAINT"
+  lane sync
+  expect "uv sync does not read that one" 0
+  rm -rf "${PROJ}/.venv"
+  MORE_ENV=(UV_NO_BUILD=1)
+  : > "${BUILDS}"
+  lane sync
+  expect "with UV_NO_BUILD the project's own package is left to today's gate, where uv says why" "${LEFT}" "cannot be built"
+  holds "and nothing was built" test ! -s "${BUILDS}"
+  lane sync --no-install-project
+  expect "and the others are installed" 0
+  MORE_ENV=()
+  rm -rf "${PROJ}/.venv"
+  lane sync --no-build
+  expect "so it is with --no-build" "${LEFT}" "cannot be built"
+  holds "and still nothing was built" test ! -s "${BUILDS}"
 }
 
 case_an_answer_that_is_missing() {

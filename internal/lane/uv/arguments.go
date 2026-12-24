@@ -86,7 +86,7 @@ var options = map[string][]option{
 	"--no-default-groups":  {{verbs: "sr", to: selecting}},
 	"--only-group":         {{verbs: "sr", value: true, to: selecting}},
 	"--all-groups":         {{verbs: "sr", to: selecting}},
-	"--no-editable":        {{verbs: "sr", to: selecting}},
+	"--no-editable":        {{verbs: "sr", to: selecting}, {verbs: "a", to: never}},
 	"--no-install-project": {{verbs: "sa", to: selecting}}, "--no-install-workspace": {{verbs: "sa", to: selecting}},
 	"--no-install-local":   {{verbs: "sa", to: selecting}},
 	"--no-install-package": {{verbs: "sa", value: true, to: selecting}},
@@ -106,7 +106,7 @@ var options = map[string][]option{
 	"--editable": {{verbs: "a", to: never}}, "--rev": {{verbs: "a", value: true, to: never}}, "--tag": {{verbs: "a", value: true, to: never}},
 	"--branch": {{verbs: "a", value: true, to: never}}, "--lfs": {{verbs: "a", to: never}},
 
-	"--frozen": {{verbs: "sadr"}}, "--locked": {{verbs: "sadr"}}, "--no-sync": {{verbs: "adr"}}, "--dry-run": {{verbs: "sl"}},
+	"--frozen": {{verbs: "sadr"}}, "--locked": {{}}, "--no-sync": {{verbs: "adr"}}, "--dry-run": {{verbs: "sl"}},
 	"--check": {{verbs: "sl"}}, "--check-exists": {{verbs: "l"}}, "--script": {{verbs: "sadl", value: true}, {verbs: "r"}},
 
 	"--upgrade": {{to: upgrading}}, "--upgrade-package": {{value: true, to: upgrading}}, "--upgrade-group": {{value: true, to: upgrading}},
@@ -117,9 +117,9 @@ var options = map[string][]option{
 	"--index-url": {{value: true, to: resolving}}, "--extra-index-url": {{value: true, to: resolving}},
 	"--refresh": {{to: resolving}}, "--refresh-package": {{value: true, to: resolving}},
 	// The installation starts from an empty environment, with safe's own link
-	// mode and without any build.
+	// mode. Only the project's own packages are ever built.
 	"--reinstall": {{verbs: "sadr"}}, "--reinstall-package": {{verbs: "sadr", value: true}}, "--link-mode": {{value: true}},
-	"--no-build": {{}}, "--no-build-package": {{value: true}},
+	"--no-build": {{to: building}}, "--no-build-package": {{value: true, to: building}},
 	"--config-setting": {{value: true, to: building}}, "--config-settings-package": {{value: true, to: building}},
 
 	"--find-links": {{value: true, to: never}}, "--no-index": {{to: never}}, "--no-binary": {{to: never}}, "--no-binary-package": {{value: true, to: never}},
@@ -279,7 +279,8 @@ func (l *line) take(name, value string, refuse func(string)) {
 	case "--frozen":
 		l.frozen = true
 	case "--locked":
-		l.locked = true
+		// uv lock has it as another name of --check.
+		l.locked, l.inert = true, l.inert || l.verb == "lock"
 	case "--no-sync":
 		l.noSync = true
 	case "--dry-run":
@@ -342,6 +343,18 @@ func (l *line) environment(get func(string) string) {
 	}
 	if l.verb == "run" && on("UV_ISOLATED") && l.refused == "" {
 		l.refused = "the environment variable UV_ISOLATED"
+	}
+	if (l.verb == "add" || l.verb == "remove") && on("UV_DEV") && !slices.Contains(l.adding, "--dev") {
+		l.take("--dev", "", func(string) {})
+	}
+	if l.verb == "add" && get("UV_CONSTRAINT") != "" && l.refused == "" {
+		l.refused = "the environment variable UV_CONSTRAINT"
+	}
+	if on("UV_NO_BUILD") && !slices.Contains(l.build, "--no-build") {
+		l.build = append(l.build, "--no-build")
+	}
+	for _, name := range strings.Fields(get("UV_NO_BUILD_PACKAGE")) {
+		l.build = append(l.build, "--no-build-package", name)
 	}
 	if get("UV_EXCLUDE_NEWER") != "" {
 		l.ownAge = true

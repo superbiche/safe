@@ -1772,7 +1772,7 @@ carry one of these:
 - in the project: a package from git, from an address or from a file; a package without a wheel for this machine; another build backend (maturin,
   for example); an index that you did not register; a `[tool.uv]` setting the lane does not know; an interpreter that is not on this machine;
 - in the command or the environment: `uv add` of a path, a git address or with `--editable`; `--find-links`, `--no-binary`, `--active`,
-  `--isolated`, `--offline`, `--no-build-isolation`; `UV_FIND_LINKS`, `UV_PROJECT_ENVIRONMENT` and the like; `mise exec -- uv`.
+  `--isolated`, `--offline`, `--no-build-isolation`; `UV_CONSTRAINT` (with `uv add`), `UV_FIND_LINKS`, `UV_PROJECT_ENVIRONMENT` and the like; `mise exec -- uv`.
 
 What the project has counts as established when the committed files had the very same thing, whatever else was edited since. For the command and
 the environment, `pyproject.toml`, `uv.lock` and `uv.toml` must be the committed ones. Otherwise the command is refused, and the operator can

@@ -62,7 +62,7 @@ func TestCovers(t *testing.T) {
 	for text, want := range map[string]string{
 		"sync": "sync", "-q sync": "sync", "--directory x add y": "add", "lock --upgrade": "lock", "run pytest": "run", "remove x": "remove",
 		"pip install x": "", "tool run x": "", "venv": "", "": "", "--version": "", "build": "",
-		"lock --check": "", "sync --check": "", "sync -h": "", "add --frozen x": "", "remove --frozen x": "", "sync --frozen": "sync",
+		"lock --check": "", "lock --locked": "", "sync --check": "", "sync -h": "", "add --frozen x": "", "remove --frozen x": "", "sync --frozen": "sync",
 		"run --no-sync x": "", "run --no-project x": "", "run x --no-sync": "run", "run --script x.py": "", "add --script x.py y": "",
 		"run --with x y": "run",
 	} {
@@ -110,6 +110,20 @@ func TestTheCallersVariables(t *testing.T) {
 	l.environment(func(name string) string { return map[string]string{"UV_FROZEN": "0", "UV_NO_SYNC": "1"}[name] })
 	if l.frozen || l.noSync || l.idle() {
 		t.Errorf("a variable that is off, or that sync does not read, counts: %+v", l)
+	}
+	env = map[string]string{"UV_DEV": "1", "UV_CONSTRAINT": "limits.txt", "UV_NO_BUILD": "1", "UV_NO_BUILD_PACKAGE": "a b"}
+	for words, want := range map[string]string{
+		"add x":            "[--dev] [--group dev] [--no-build --no-build-package a --no-build-package b] the environment variable UV_CONSTRAINT",
+		"add --dev x":      "[--dev] [--group dev] [--no-build --no-build-package a --no-build-package b] the environment variable UV_CONSTRAINT",
+		"remove x":         "[--dev] [] [--no-build --no-build-package a --no-build-package b] ",
+		"sync --no-build":  "[] [] [--no-build --no-build-package a --no-build-package b] ",
+		"run --no-dev cmd": "[] [--no-dev] [--no-build --no-build-package a --no-build-package b] ",
+	} {
+		l := readLine(strings.Fields(words))
+		l.environment(func(name string) string { return env[name] })
+		if got := fmt.Sprint(l.adding, " ", l.selection, " ", l.build, " ", l.refused); got != want {
+			t.Errorf("%s: %s", words, got)
+		}
 	}
 }
 
