@@ -63,6 +63,10 @@ type Manager interface {
 	Releases() releases.Registry
 	// Exact reports whether a version of the lockfile is one exact version.
 	Exact(version string) bool
+	// Again is this command with other versions of packages it was refused for:
+	// its words, the manager's name first. It is nil when no command of the
+	// manager asks for exactly these. Reworded does most of it.
+	Again(r *Run, picks []Pick) []string
 	// TreeDir is the name of the directory the manager installs in, empty for
 	// one that installs nothing in the project.
 	TreeDir() string

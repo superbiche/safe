@@ -192,7 +192,7 @@ func (r *Run) storeReport(status int) string {
 	doc, err := projectlane.BuildReportDocument(projectlane.ReportInputs{
 		Now: time.Now().UTC(), SafeVersion: r.Gate.Host.Version, Ecosystem: r.Manager.Ecosystem(), Verb: r.Verb, DryRun: r.Plan.DryRun, PackageLockOnly: r.Plan.LockOnly,
 		Status: status, Published: r.facts.published, Report: report, Bind: r.facts.bind, Prompts: []byte(r.facts.prompts.String()),
-		Scripts: r.facts.scripts, Scan: r.facts.scan, Graph: graph, Judged: r.judgedDigests(), Expected: []byte(strings.Join(r.facts.expected, "\n")),
+		Scripts: r.facts.scripts, Scan: r.facts.scan, Graph: graph, Judged: r.judgedDigests(), Refused: d.refused, Expected: []byte(strings.Join(r.facts.expected, "\n")),
 	})
 	if err != nil {
 		return reportFailed

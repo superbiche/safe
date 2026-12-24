@@ -350,6 +350,8 @@ func excusedAsExtraneous(set map[string]bool, key string, entry *lockEntry) bool
 // read from (ticket 2755). The decision judges every entry of that lockfile, these included, and says when what it found is
 // on nothing else. The workspace members are the directories the lockfile's links point at, as the lane admits them. A
 // lockfile this reading cannot prove anything on marks nothing: the verifier has the last word on the tree either way.
+//
+// The same reading gives each occurrence what it needs and who names it, for the refusals that say where a package comes from.
 func (g Graph) MarkExtraneous(lockfile []byte) {
 	locals, err := lockdiff.ParseLocalPackages(lockfile, "lockfile")
 	if err != nil {
@@ -367,11 +369,28 @@ func (g Graph) MarkExtraneous(lockfile []byte) {
 		return
 	}
 	set := computeExtraneousSet(lock)
+	at := make(map[string]*Occurrence, len(g.Occurrences))
 	for i := range g.Occurrences {
 		occurrence := &g.Occurrences[i]
 		if entry := lock.entries[occurrence.Path]; entry != nil {
 			occurrence.extraneous = excusedAsExtraneous(set, occurrence.Path, entry)
+			at[occurrence.Path] = occurrence
 		}
+	}
+	out, _ := lockGraph(lock)
+	for from, edges := range out {
+		for _, edge := range edges {
+			switch by, to := at[from], at[edge.to]; {
+			case to == nil || edge.peerOptional:
+			case by != nil:
+				by.needs = append(by.needs, edge.to)
+			default:
+				to.namedAt = append(to.namedAt, from)
+			}
+		}
+	}
+	for _, occurrence := range at {
+		sort.Strings(occurrence.namedAt)
 	}
 }
 

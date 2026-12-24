@@ -36,8 +36,18 @@ func (tool) Resolve(*Run) *Stop                      { return nil }
 func (tool) Fetch(r *Run, name, version, dir string) {}
 func (tool) Admit(*Run) *Stop                        { return nil }
 func (tool) Exact(string) bool                       { return true }
-func (tool) TreeDir() string                         { return "node_modules" }
-func (tool) Releases() releases.Registry             { return releases.NPM }
+func (tool) Again(_ *Run, picks []Pick) (words []string) {
+	words = []string{"tool", "install"}
+	for _, pick := range picks {
+		if !pick.Direct {
+			return nil
+		}
+		words = append(words, pick.Name+"@"+pick.Version)
+	}
+	return words
+}
+func (tool) TreeDir() string             { return "node_modules" }
+func (tool) Releases() releases.Registry { return releases.NPM }
 func (tool) Graph(_ *Run, lockfile string, hosts projectlane.Hosts) (projectlane.Graph, error) {
 	return projectlane.LoadGraph(lockfile, hosts)
 }

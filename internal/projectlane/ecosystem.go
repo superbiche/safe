@@ -158,7 +158,11 @@ type Artifact struct {
 	Path string
 	// NamedBy are the directories whose manifest names the package, "" for the
 	// project itself. Nothing names a package that others bring.
-	NamedBy       []string
+	NamedBy []string
+	// Needs are the Paths of the artifacts this one depends on. A refusal then
+	// says which package of the project brings what was refused. A manager whose
+	// lockfile does not say it leaves it empty.
+	Needs         []string
 	Dev, Optional bool
 	// Unbound are the Reason constants for which the manager cannot hold the
 	// artifact to its source. The core adds its own.
@@ -180,7 +184,7 @@ func NewGraph(ecosystem string, artifacts []Artifact, hosts Hosts) (Graph, error
 		}
 		occ := Occurrence{Path: a.Path, Name: a.Name, Alias: a.Alias, Version: a.Version, Origin: stripCredentials(a.Source), Integrity: a.Hash,
 			Kind: a.Kind, Dev: a.Dev, Optional: a.Optional, Host: strings.ToLower(a.Registry), NamedBy: slices.Clone(a.NamedBy),
-			descriptor: a.Source, refused: slices.Clone(a.Unbound)}
+			namedAt: slices.Clone(a.NamedBy), needs: slices.Clone(a.Needs), descriptor: a.Source, refused: slices.Clone(a.Unbound)}
 		if occ.Kind == "" {
 			occ.Kind = KindRegistry
 		}

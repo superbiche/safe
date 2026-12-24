@@ -3,6 +3,7 @@
 package yarn
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -32,6 +33,7 @@ const (
 const configFile = ".yarnrc.yml"
 
 type command struct {
+	args []string
 	line line
 	rt   runtime
 
@@ -100,7 +102,7 @@ func Run(g *gate.Gate, args []string) gate.LaneResult {
 	if name == "" {
 		return gate.LaneResult{HandOver: true}
 	}
-	return lane.Do(g, &command{line: readLine(args)}, name)
+	return lane.Do(g, &command{args: args, line: readLine(args)}, name)
 }
 
 func (*command) Tool() string                { return "yarn" }
@@ -121,6 +123,36 @@ func (*command) Covered() string {
 
 func (*command) CoveredProject() string {
 	return fmt.Sprintf("registry packages, workspaces and patches, nodeLinker: node-modules, a lockfile of the Yarn that runs, Yarn %d.%d to %d", oldest, oldestMinor, newest)
+}
+
+// Again keeps a command that names packages. For another one it is a yarn up,
+// which moves a package wherever the project names it.
+func (c *command) Again(_ *lane.Run, picks []lane.Pick) []string {
+	var named, now []string
+	for _, pick := range picks {
+		if !pick.Direct {
+			// Only a resolution in package.json reaches it.
+			return nil
+		}
+		name := cmp.Or(pick.Alias, pick.Name)
+		for _, word := range c.line.operands {
+			if d, ok := splitIdent(word); ok && d.name == name || word == name {
+				named = append(named, word)
+			}
+		}
+		if pick.Alias != "" {
+			name += "@npm:" + pick.Name
+		}
+		now = append(now, name+"@"+pick.Version)
+	}
+	if c.line.verb == "add" || c.line.verb == "up" {
+		return append([]string{"yarn"}, lane.Reworded(c.args, named, now)...)
+	}
+	words := []string{"yarn", "up"}
+	if c.line.lockOnly {
+		words = append(words, "--mode=update-lockfile")
+	}
+	return append(words, now...)
 }
 
 func (c *command) StartupInput(*lane.Run) bool { return c.startup }

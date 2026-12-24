@@ -17,6 +17,7 @@
 package composer
 
 import (
+	"cmp"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -98,6 +99,66 @@ func (*command) Exact(version string) bool {
 }
 
 func (*command) Releases() releases.Registry { return packagist(nil) }
+
+// Again keeps a composer require. For another command it is a composer update
+// that holds the packages to the versions, whoever brings them; composer.json
+// keeps its constraint. Another major version is outside of that constraint,
+// so it takes a composer require.
+func (c *command) Again(r *lane.Run, picks []lane.Pick) []string {
+	now, beyond, direct := map[string]string{}, false, true
+	for _, pick := range picks {
+		now[pick.Name] = pick.Version
+		beyond, direct = beyond || pick.CrossesMajor, direct && pick.Direct
+	}
+	words := []string{"composer"}
+	if c.line.verb == "require" {
+		var operands []string
+		for _, root := range c.line.named() {
+			version := cmp.Or(now[root.Name], root.Version)
+			delete(now, root.Name)
+			operands = append(operands, strings.TrimSuffix(root.Name+":"+version, ":"))
+		}
+		for _, pick := range picks {
+			if now[pick.Name] != "" {
+				operands = append(operands, pick.Name+":"+pick.Version)
+			}
+		}
+		return append(words, lane.Reworded(c.args, c.line.operands, operands)...)
+	}
+	if c.line.dir != "" {
+		words = append(words, "--working-dir="+c.line.dir)
+	}
+	if !beyond {
+		words = append(words, "update")
+		for _, pick := range picks {
+			words = append(words, pick.Name)
+		}
+		for _, pick := range picks {
+			words = append(words, "--with="+pick.Name+":"+pick.Version)
+		}
+		return append(words, "--with-dependencies")
+	}
+	manifest, err := readManifest(r.Plan.Manifest)
+	if err != nil || !direct {
+		return nil
+	}
+	words = append(words, "require")
+	dev := 0
+	for _, pick := range picks {
+		if _, found := manifest.object.object("require-dev")[pick.Name]; found {
+			dev++
+		}
+		words = append(words, pick.Name+":"+pick.Version)
+	}
+	switch dev {
+	case 0:
+	case len(picks):
+		words = append(words, "--dev")
+	default:
+		return nil
+	}
+	return words
+}
 
 // Fetch is for the archives of packages that bundle others. Composer has none.
 func (*command) Fetch(*lane.Run, string, string, string) {}
@@ -205,6 +266,13 @@ func (c *command) Graph(r *lane.Run, path string, hosts projectlane.Hosts) (proj
 		}
 		if slices.Contains(named, p.name) {
 			a.NamedBy = []string{""}
+		}
+		for _, name := range p.requires {
+			for _, other := range lock.packages {
+				if other.name == name || slices.Contains(other.provides, name) {
+					a.Needs = append(a.Needs, other.path())
+				}
+			}
 		}
 		artifacts = append(artifacts, a)
 	}

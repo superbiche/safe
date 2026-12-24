@@ -8,6 +8,7 @@ import (
 
 	"github.com/superbiche/safe/internal/gate/npmgate"
 	"github.com/superbiche/safe/internal/lane"
+	"github.com/superbiche/safe/internal/projectlane"
 )
 
 // neverKeys are the settings of npm that name what npm or Node loads when it
@@ -236,4 +237,44 @@ func (c *command) parse(r *lane.Run) *lane.Stop {
 
 func notCarried(option string) string {
 	return "the option " + option + ", which cannot be carried faithfully to the frozen installation"
+}
+
+// Again keeps the command when it names packages, and is an npm install of the
+// other versions when it names none. npm leaves a package in the group of
+// dependencies it is in.
+func (c *command) Again(r *lane.Run, picks []lane.Pick) []string {
+	var named, now, member []string
+	for _, pick := range picks {
+		if !pick.Direct {
+			// Only an override in package.json reaches it.
+			return nil
+		}
+		name := pick.Name
+		if pick.Alias != "" {
+			name = pick.Alias
+		}
+		for _, spec := range c.specs {
+			if _, asked, _ := projectlane.ClassifyArg(spec); asked == name || asked == pick.Name {
+				named = append(named, spec)
+			}
+		}
+		if pick.Alias != "" {
+			name += "@npm:" + pick.Name
+		}
+		now = append(now, name+"@"+pick.Version)
+		if pick.Dir != "" {
+			member = []string{"-w", pick.Dir}
+		}
+	}
+	if len(c.specs) > 0 {
+		return append([]string{"npm"}, lane.Reworded(c.args, named, now)...)
+	}
+	words := append([]string{"npm", "install"}, c.carried...)
+	if r.Plan.LockOnly {
+		words = append(words, r.Plan.LockOnlyOption)
+	}
+	if r.Plan.DryRun {
+		words = append(words, "--dry-run")
+	}
+	return slices.Concat(words, member, now)
 }

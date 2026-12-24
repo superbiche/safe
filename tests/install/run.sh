@@ -21096,10 +21096,101 @@ case_project_lane_cooldown_a_known_block_is_decided_before_any_publish_time_is_r
     fi
     assert_status 104 "$FUNCNAME: ${what}" || return
     assert_lane_final_line install "$FUNCNAME: ${what}" || return
-    [[ ! -s "${CASE_DIR}/reg/log" ]] || { fail "$FUNCNAME: ${what}: the registry was asked ($(head -n1 "${CASE_DIR}/reg/log"))"; return; }
+    # after an advisory the compiled lane asks for the versions that pass; the publish times of the plan stay unread
+    if bash_only || [[ "${what}" == blocklist ]]; then
+      [[ ! -s "${CASE_DIR}/reg/log" ]] || { fail "$FUNCNAME: ${what}: the registry was asked ($(head -n1 "${CASE_DIR}/reg/log"))"; return; }
+    fi
+    assert_err_contains_fragment 'cooldown: not judged for 1 introduced version(s)' "$FUNCNAME: ${what}" || return
     assert_log_not_contains_fragment 'RELEASES_REQUEST' "$FUNCNAME: ${what}: the reader was started" || return
     cooldown_registry_stop
   done
+  pass "$FUNCNAME"
+}
+
+# The lockfile of lane_lock as npm writes it: the root entry names the packages, which makes them the project's own.
+lane_named_lock() { lane_lock "$@" | jq -c '.packages[""].dependencies = (.packages | del(.[""]) | with_entries(.key |= ltrimstr("node_modules/") | .value = "*"))'; }
+
+# A refusal about a version names the versions that pass and the command for each (ticket 1502). An agent that runs the
+# command of the last line passes, with nobody asked.
+case_project_lane_candidates_the_command_of_the_refusal_passes() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  bash_only && { pass "$FUNCNAME"; return; } # the table is the compiled lane's
+  local hits run
+  hits="{\"fresh@1.0.0\":${LANE_HIT_MEDIUM},\"fresh@1.6.0\":${LANE_HIT_CRITICAL},\"fresh@3.0.0\":[{\"id\":\"MAL-2026-1\",\"severity\":\"critical\",\"malware\":true}]}"
+  lane_prepare "lane-candidates" kept@1.0.0 fresh@1.0.0
+  cooldown_registry_start "${CASE_DIR}" fresh@0.9.0=9000 fresh@1.0.0=8000 fresh@1.4.0=2500 fresh@1.5.0=2400 fresh@1.6.0=2300 fresh@2.0.0=1200 \
+    fresh@2.1.0-rc.1=1100 fresh@2.1.0=20 fresh@3.0.0=900 kept@1.0.0=9000
+  SAFE_AUDIT_EVIDENCE_HITS="${hits}" NPM_LOCK_MUTATION_JSON="$(lane_named_lock kept@1.0.0 fresh@2.1.0)" lane_run 'npm install fresh@2.1.0 --save-dev'
+  assert_status 100 "$FUNCNAME" || return
+  assert_lane_final_line install "$FUNCNAME" || return
+  assert_err_contains_fragment 'versions that pass in place of fresh@2.1.0 (the project has 1.0.0):' "$FUNCNAME" || return
+  grep -qE '  2\.0\.0  [-0-9]{10}, 50 days old, fixes GHSA-med-00001, no advisory  crosses a major version  npm install --save-dev fresh@2\.0\.0$' "${ERR_FILE}" ||
+    { fail "$FUNCNAME: the row of 2.0.0"; cat "${ERR_FILE}"; return; }
+  grep -qE '  1\.5\.0  .*  same major version  +npm install --save-dev fresh@1\.5\.0$' "${ERR_FILE}" || { fail "$FUNCNAME: the row of 1.5.0"; cat "${ERR_FILE}"; return; }
+  # an advisory, malware, a prerelease, a version the project is past, and the refused one are not proposed
+  ! grep -qE 'fresh@(1\.6\.0|3\.0\.0|2\.1\.0-rc\.1|0\.9\.0|1\.0\.0)$' "${ERR_FILE}" || { fail "$FUNCNAME: a version that does not pass"; cat "${ERR_FILE}"; return; }
+  assert_err_contains_fragment 'ask the operator first, in prose' "$FUNCNAME: the tiers" || return
+  [[ "$(report_jq '.decision.refused[0] | [.name, .version, .has, .direct, ([.passing[].version] | join(" "))] | join(",")')" == 'fresh,2.1.0,1.0.0,true,2.0.0 1.5.0 1.4.0' ]] ||
+    { fail "$FUNCNAME: the document: $(report_jq '.decision.refused')"; return; }
+  run="$(tail -n 1 "${ERR_FILE}" | sed -n 's/.*run `\(npm [^`]*\)`.*/\1/p')"
+  [[ "${run}" == 'npm install --save-dev fresh@1.5.0' ]] || { fail "$FUNCNAME: the command of the last line: ${run}"; return; }
+  SAFE_AUDIT_EVIDENCE_HITS="${hits}" NPM_LOCK_MUTATION_JSON="$(lane_named_lock kept@1.0.0 fresh@1.5.0)" lane_run "${run}"
+  assert_status 0 "$FUNCNAME: the command of the last line" || return
+  cooldown_registry_stop
+  pass "$FUNCNAME"
+}
+
+case_project_lane_candidates_without_one_that_passes_the_date_is_named() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  bash_only && { pass "$FUNCNAME"; return; }
+  lane_prepare "lane-candidates-wait" kept@1.0.0
+  cooldown_registry_start "${CASE_DIR}" fresh@1.0.0=2400 fresh@1.1.0=30 fresh@1.2.0=20
+  SAFE_AUDIT_EVIDENCE_HITS="{\"fresh@1.0.0\":${LANE_HIT_HIGH}}" NPM_LOCK_MUTATION_JSON="$(lane_named_lock kept@1.0.0 fresh@1.2.0)" lane_run 'npm install fresh@1.2.0'
+  assert_status 100 "$FUNCNAME" || return
+  assert_err_contains_fragment 'no version passes in place of fresh@1.2.0 now; 1.1.0 is the first that will, on '"$(date -u -d '30 hours ago + 3 days' +%Y-%m-%dT%H)" "$FUNCNAME" || return
+  assert_err_not_contains_fragment 'ask the operator first' "$FUNCNAME: no major version is crossed" || return
+  assert_err_contains_fragment 'retry on or after that date, name an older exact version, or run the command at an operator terminal' "$FUNCNAME" || return
+  # a registry that does not answer costs the table and nothing else
+  lane_prepare "lane-candidates-unread" kept@1.0.0
+  printf '503' > "${CASE_DIR%/*}/lane-candidates-wait/reg/packuments/fresh.status"
+  SAFE_AUDIT_EVIDENCE_HITS="{\"fresh@1.2.0\":${LANE_HIT_CRITICAL}}" NPM_LOCK_MUTATION_JSON="$(lane_named_lock kept@1.0.0 fresh@1.2.0)" lane_run 'npm install fresh@1.2.0'
+  cooldown_registry_stop
+  assert_status 104 "$FUNCNAME: no answer" || return
+  assert_err_contains_fragment 'the other versions of fresh could not be read in time, so none is proposed' "$FUNCNAME" || return
+  assert_lane_final_line install "$FUNCNAME: no answer" || return
+  pass "$FUNCNAME"
+}
+
+case_project_lane_candidates_a_transitive_package_names_what_brings_it() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  bash_only && { pass "$FUNCNAME"; return; }
+  local lock
+  lane_prepare "lane-candidates-transitive" kept@1.0.0
+  cooldown_registry_start "${CASE_DIR}" kept@1.1.0=2400 deep@1.0.0=2400 deep@1.0.1=2400
+  lock="$(lane_lock kept@1.1.0 deep@1.0.0 | jq -c '.packages[""].dependencies = {kept: "^1.0.0"} | .packages["node_modules/kept"].dependencies = {deep: "^1.0.0"}')"
+  SAFE_AUDIT_EVIDENCE_HITS="{\"deep@1.0.0\":${LANE_HIT_HIGH}}" NPM_LOCK_MUTATION_JSON="${lock}" lane_run 'npm install kept@1.1.0'
+  cooldown_registry_stop
+  assert_status 100 "$FUNCNAME" || return
+  assert_err_contains_fragment 'deep@1.0.0 comes with kept@1.1.0; the project had kept@1.0.0, without it' "$FUNCNAME" || return
+  assert_err_contains_fragment 'choose a version without it' "$FUNCNAME: no command is named" || return
+  [[ "$(report_jq '.decision.refused[0] | [.direct, .brought_by[0].name, .brought_by[0].without] | join(",")')" == 'false,kept,1.0.0' ]] || { fail "$FUNCNAME: the document"; return; }
+  pass "$FUNCNAME"
+}
+
+case_project_lane_candidates_malice_on_one_version_names_the_others_and_a_blocklisted_name_none() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  bash_only && { pass "$FUNCNAME"; return; }
+  lane_prepare "lane-candidates-malice" kept@1.0.0
+  cooldown_registry_start "${CASE_DIR}" fresh@1.0.0=2400 fresh@1.0.1=2300
+  SAFE_AUDIT_EVIDENCE_HITS='{"fresh@1.0.1":[{"id":"MAL-2026-1","severity":"critical","malware":true}]}' NPM_LOCK_MUTATION_JSON="$(lane_named_lock kept@1.0.0 fresh@1.0.1)" lane_run 'npm install fresh@1.0.1'
+  assert_status 104 "$FUNCNAME" || return
+  tail -n 1 "${ERR_FILE}" | grep -qF 'run `npm install fresh@1.0.0`, which passes, or remove it from the dependency graph; nothing clears malice' || { fail "$FUNCNAME: the last line: $(tail -n 1 "${ERR_FILE}")"; return; }
+  : > "${CASE_DIR}/reg/log"
+  SAFE_AUDIT_EVIDENCE_BLOCKLIST='[{"name":"fresh","reason":"no"}]' NPM_LOCK_MUTATION_JSON="$(lane_named_lock kept@1.0.0 fresh@1.0.1)" lane_run 'npm install fresh@1.0.1'
+  assert_status 104 "$FUNCNAME: blocklist" || return
+  assert_err_contains_fragment 'no other version of fresh passes' "$FUNCNAME" || return
+  [[ ! -s "${CASE_DIR}/reg/log" ]] || { fail "$FUNCNAME: the registry was asked about a blocked name"; return; }
+  cooldown_registry_stop
   pass "$FUNCNAME"
 }
 
@@ -26083,6 +26174,10 @@ main() {
     case_project_lane_cooldown_catches_another_young_version_and_a_young_entry_on_disk \
     case_project_lane_cooldown_a_version_without_its_own_time_is_judged_by_the_last_modified_time \
     case_project_lane_cooldown_a_known_block_is_decided_before_any_publish_time_is_read \
+    case_project_lane_candidates_the_command_of_the_refusal_passes \
+    case_project_lane_candidates_without_one_that_passes_the_date_is_named \
+    case_project_lane_candidates_a_transitive_package_names_what_brings_it \
+    case_project_lane_candidates_malice_on_one_version_names_the_others_and_a_blocklisted_name_none \
     case_project_lane_cooldown_reads_its_advisories_from_the_reader_beside_the_dispatcher \
     case_project_lane_no_component_is_chosen_by_the_environment \
     case_project_lane_socket_every_outcome_keeps_todays_exit_and_wording \

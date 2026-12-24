@@ -43,6 +43,9 @@ type decision struct {
 	unread                 bool
 
 	report projectlane.Report
+	// refused are the versions the command is refused for, with those that
+	// pass in their place.
+	refused []projectlane.Refused
 }
 
 // judge reads the evidence about the plan and decides. It returns nil when the
@@ -97,6 +100,7 @@ func (r *Run) judge() *Stop {
 	}
 	if d.report.Outcome.Exit != 0 {
 		stake, todo := r.outcomeText(d.report)
+		todo = r.offer(d, todo)
 		if d.declined != "" {
 			stake, todo = d.declined, d.declinedTodo
 		}
@@ -197,10 +201,26 @@ func (r *Run) readAdvisories(d *decision) {
 			names[o.PrivateName] = true
 		}
 	}
+	evidence, why, said := r.askAdvisories(d.asked, sortedKeys(names), advisoryLimit)
+	if why == "" {
+		d.evidence = evidence
+		return
+	}
+	d.evidence = projectlane.Evidence{SchemaVersion: projectlane.EvidenceSchema, Policy: projectlane.Policy{BlockSeverities: []string{"critical"}},
+		Identities: []projectlane.IdentityEvidence{}, Blocklist: []projectlane.BlocklistHit{}}
+	for _, id := range d.asked {
+		d.evidence.Identities = append(d.evidence.Identities, projectlane.IdentityEvidence{Name: id.Name, Version: id.Version, Coverage: "missing", Gap: why})
+	}
+	r.Say("%s: advisory coverage and the blocklist were not read", said)
+}
+
+// askAdvisories reads the advisories of the identities and the blocklist on the
+// names. A failure is given in two forms: for the report, and for people.
+func (r *Run) askAdvisories(ids []identity, names []string, limit time.Duration) (evidence projectlane.Evidence, why, said string) {
 	request := struct {
 		Packages       []identity `json:"packages"`
 		BlocklistNames []string   `json:"blocklist_names"`
-	}{nonNil(d.asked), sortedKeys(names)}
+	}{nonNil(ids), nonNil(names)}
 	raw, _ := json.Marshal(request)
 	args := []string{"scanner-batch", "--evidence", "--state-dir", r.Storage.Dir("state")}
 	if eco := r.Manager.Ecosystem(); eco != "npm" {
@@ -211,22 +231,14 @@ func (r *Run) readAdvisories(d *decision) {
 	cmd := r.Gate.Auditor(context.Background(), args...)
 	var out bytes.Buffer
 	cmd.Stdin, cmd.Stdout = bytes.NewReader(raw), &out
-	code := r.bounded(cmd, advisoryLimit)
-	why, said := "", ""
-	if code != 0 {
-		why, said = fmt.Sprintf("the advisory reader exited %d", code), fmt.Sprintf("the advisory reader failed (exit %d)", code)
-	} else if evidence, err := projectlane.ReadEvidence(out.Bytes()); err != nil {
-		why, said = "the advisory reader answered something unreadable", "the advisory reader answered something unreadable"
-	} else {
-		d.evidence = evidence
-		return
+	if code := r.bounded(cmd, limit); code != 0 {
+		return evidence, fmt.Sprintf("the advisory reader exited %d", code), fmt.Sprintf("the advisory reader failed (exit %d)", code)
 	}
-	d.evidence = projectlane.Evidence{SchemaVersion: projectlane.EvidenceSchema, Policy: projectlane.Policy{BlockSeverities: []string{"critical"}},
-		Identities: []projectlane.IdentityEvidence{}, Blocklist: []projectlane.BlocklistHit{}}
-	for _, id := range d.asked {
-		d.evidence.Identities = append(d.evidence.Identities, projectlane.IdentityEvidence{Name: id.Name, Version: id.Version, Coverage: "missing", Gap: why})
+	evidence, err := projectlane.ReadEvidence(out.Bytes())
+	if err != nil {
+		return evidence, "the advisory reader answered something unreadable", "the advisory reader answered something unreadable"
 	}
-	r.Say("%s: advisory coverage and the blocklist were not read", said)
+	return evidence, "", ""
 }
 
 // advisoryLimit is far above the reading of the largest graph measured. The
@@ -369,11 +381,13 @@ func (r *Run) readBundles(target projectlane.Graph) (projectlane.Bundles, error)
 }
 
 // decide makes the decision with the evidence and the answers so far.
-func (r *Run) decide(d *decision) {
+func (r *Run) decide(d *decision) { d.report = r.accepted(r.input(d)) }
+
+func (r *Run) input(d *decision) projectlane.Input {
 	in := projectlane.Input{Baseline: d.baseline, HasBaseline: r.base.File != "", Target: d.target, Evidence: d.evidence,
 		Releases: &d.releases, Socket: &d.socket, Bundles: &d.bundles, Confirmations: d.answers.confirmations()}
 	in.Evidence.Answered = in.Confirmations.Answered
-	d.report = r.accepted(in)
+	return in
 }
 
 // accepted decides, then decides again with the operator's standing

@@ -106,10 +106,15 @@ type Registry struct {
 	// Nameless: a record does not say which package it is about. The address
 	// it was read at is then all that ties it to one.
 	Nameless bool
+	// List reads every version of a package from one whole answer, nil where
+	// safe cannot. ListPath is where that answer is; without it, Path is.
+	List     func(r io.Reader) (Document, error)
+	ListPath func(name string) string
 }
 
 // NPM reads npm's full packument.
-var NPM = Registry{Path: func(name, _ string) string { return "/" + escapeName(name) }, Parse: parsePackument}
+var NPM = Registry{Path: func(name, _ string) string { return "/" + escapeName(name) }, Parse: parsePackument,
+	List: func(r io.Reader) (Document, error) { return parsePackument(r, nil) }}
 
 func (r *Reader) registry() Registry {
 	if r.Registry.Path == nil {
@@ -200,7 +205,7 @@ func (r *Reader) Read(ctx context.Context, queries []Query) []Result {
 			for _, i := range indexes {
 				wanted = append(wanted, queries[i].Version)
 			}
-			doc, failure := r.document(ctx, g.source+g.path, g.name, wanted)
+			doc, failure := r.document(ctx, g.source+g.path, g.name, func(body io.Reader) (Document, error) { return r.registry().Parse(body, wanted) })
 			mu.Lock()
 			defer mu.Unlock()
 			for _, i := range indexes {
@@ -243,6 +248,23 @@ func (r *Reader) Read(ctx context.Context, queries []Query) []Result {
 	return results
 }
 
+// Every reads all the versions of a package. A registry whose list has no
+// publish times leaves Times empty. A non-empty failure says why there is no
+// answer.
+func (r *Reader) Every(ctx context.Context, name, host string) (Document, string) {
+	registry := r.registry()
+	if registry.List == nil {
+		return Document{}, "safe does not read the list of versions of this registry"
+	}
+	path := ""
+	if registry.ListPath != nil {
+		path = registry.ListPath(name)
+	} else {
+		path = registry.Path(name, "")
+	}
+	return r.document(ctx, r.Source(host)+path, name, registry.List)
+}
+
 // countingReader fails once more than limit bytes were asked of it, so that the
 // size limit is told apart from a truncated or malformed answer.
 type countingReader struct {
@@ -266,9 +288,12 @@ func (c *countingReader) Read(p []byte) (int, error) {
 type Document struct {
 	Name string
 	// Times has the publish time of each version asked, in RFC 3339, and
-	// Listed the versions asked that the record has.
+	// Listed the versions asked that the record has. A list has them all.
 	Times  map[string]string
 	Listed map[string]bool
+	// Withdrawn are the versions of a list that their author took back:
+	// deprecated, yanked. Nothing should move to one.
+	Withdrawn map[string]bool
 	// Modified is when the record last changed, "" when it does not say. No
 	// version in it was published later.
 	Modified string
@@ -277,7 +302,7 @@ type Document struct {
 // document fetches the record of one name and returns what the reading needs
 // of it. A non-empty failure says why it is not one complete answer for that
 // package.
-func (r *Reader) document(ctx context.Context, endpoint, name string, wanted []string) (Document, string) {
+func (r *Reader) document(ctx context.Context, endpoint, name string, parse func(io.Reader) (Document, error)) (Document, string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return Document{}, "the packument request could not be formed"
@@ -295,7 +320,7 @@ func (r *Reader) document(ctx context.Context, endpoint, name string, wanted []s
 		return Document{}, fmt.Sprintf("the registry answered HTTP %d", resp.StatusCode)
 	}
 	counter := &countingReader{r: resp.Body, limit: maxPackument}
-	doc, err := r.registry().Parse(counter, wanted)
+	doc, err := parse(counter)
 	if err != nil {
 		switch {
 		case counter.over:
@@ -313,14 +338,15 @@ func (r *Reader) document(ctx context.Context, endpoint, name string, wanted []s
 
 // parsePackument reads one JSON document as a stream, to its end, keeping only
 // the name, the time of each version asked, the last-modified time and which of
-// the versions asked are listed. A document that repeats one of those members, or
-// carries anything after it, is not one complete answer.
+// the versions asked are listed: all of them when wanted is nil. A document that
+// repeats one of those members, or carries anything after it, is not one
+// complete answer.
 func parsePackument(r io.Reader, wanted []string) (Document, error) {
-	want := map[string]bool{}
+	every, want := wanted == nil, map[string]bool{}
 	for _, v := range wanted {
 		want[v] = true
 	}
-	doc := Document{Times: map[string]string{}, Listed: map[string]bool{}}
+	doc := Document{Times: map[string]string{}, Listed: map[string]bool{}, Withdrawn: map[string]bool{}}
 	dec := json.NewDecoder(r)
 	if err := expectDelim(dec, '{'); err != nil {
 		return doc, err
@@ -359,7 +385,7 @@ func parsePackument(r io.Reader, wanted []string) (Document, error) {
 					return doc, fmt.Errorf("time %q is given twice", version)
 				}
 				own[version] = true
-				if want[version] || version == "modified" {
+				if every || want[version] || version == "modified" {
 					value, err := dec.Token()
 					if err != nil {
 						return doc, err
@@ -403,6 +429,13 @@ func parsePackument(r io.Reader, wanted []string) (Document, error) {
 					return doc, fmt.Errorf("version %q is listed twice", version)
 				}
 				listed[version] = true
+				if every {
+					doc.Listed[version] = true
+					if doc.Withdrawn[version], err = deprecated(dec); err != nil {
+						return doc, err
+					}
+					continue
+				}
 				if want[version] {
 					doc.Listed[version] = true
 				}
@@ -433,6 +466,37 @@ func parsePackument(r io.Reader, wanted []string) (Document, error) {
 		return doc, errors.New("the document has no name or no versions (an abbreviated or other answer)")
 	}
 	return doc, nil
+}
+
+// deprecated reads one version's manifest for the word of its author.
+func deprecated(dec *json.Decoder) (said bool, err error) {
+	token, err := dec.Token()
+	if err != nil {
+		return false, err
+	}
+	if open, ok := token.(json.Delim); !ok {
+		return false, nil
+	} else if open != '{' {
+		return false, skipRest(dec, open)
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return said, err
+		}
+		if key != "deprecated" {
+			if err := skipValue(dec); err != nil {
+				return said, err
+			}
+			continue
+		}
+		var why any
+		if err := dec.Decode(&why); err != nil {
+			return said, err
+		}
+		said = why != nil && why != "" && why != false
+	}
+	return said, expectDelim(dec, '}')
 }
 
 func expectDelim(dec *json.Decoder, want json.Delim) error {
