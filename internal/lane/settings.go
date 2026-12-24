@@ -10,18 +10,6 @@ import (
 	"github.com/superbiche/safe/internal/projectlane"
 )
 
-// Off reports whether the operator turned the project lane off: the run
-// configuration is one object whose install.project_lane is exactly false.
-// Anything else, an unreadable configuration included, leaves it on.
-func Off(config []byte) bool {
-	install, ok := installObject(config)
-	if !ok {
-		return false
-	}
-	on, isBool := install["project_lane"].(bool)
-	return isBool && !on
-}
-
 func installObject(config []byte) (map[string]any, bool) {
 	var doc map[string]any
 	if json.Unmarshal(config, &doc) != nil {

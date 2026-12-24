@@ -609,23 +609,6 @@ func TestASignalEndsTheLaneWhereItStands(t *testing.T) {
 
 // --- settings ----------------------------------------------------------------------------------
 
-func TestOnlyAnExactFalseTurnsTheLaneOff(t *testing.T) {
-	for config, want := range map[string]bool{
-		`{"install":{"project_lane":false}}`:        true,
-		`{"install":{"project_lane":"false"}}`:      false,
-		`{"install":{"project_lane":0}}`:            false,
-		`{"install":{}}`:                            false,
-		`{"install":false}`:                         false,
-		`{"install":{"project_lane":false}`:         false,
-		`{"install":{"project_lane":false}}{"x":1}`: false,
-		``: false,
-	} {
-		if Off([]byte(config)) != want {
-			t.Errorf("%s: %v", config, !want)
-		}
-	}
-}
-
 func TestTheCooldownIsAWholeNumberOfDays(t *testing.T) {
 	days := func(value string) (int, error) {
 		policy, err := Cooldown([]byte(`{"install":{"cooldown_days":` + value + `,"cooldown_security_fix":"enforce"}}`))
