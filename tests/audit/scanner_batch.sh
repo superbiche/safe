@@ -1808,8 +1808,9 @@ case_chunks_of_a_thousand_read_what_chunks_of_a_hundred_read() {
   setup_cache_case chunks-1000
   # 1,001 identities; an advisory on every 37th, a malware record on every 211th. The batch (chunks of 100, the verdict mode) and the evidence
   # (chunks of 1,000) must report the same advisories for the same identities.
-  jq -n '{adv: ([range(0; 1001; 37)] | map({key: ("p\(.)@1.0.0"), value: [{id: ("GHSA-x-\(.)"), modified: "2026-01-01T00:00:00.000001Z"}]}) | from_entries)
-              + ([range(0; 1001; 211)] | map({key: ("p\(.)@1.0.0"), value: [{id: ("MAL-2026-\(.)"), modified: "2026-01-01T00:00:00.000001Z"}]}) | from_entries),
+  # The sum is in parentheses: jq 1.7 takes no `+` in the value of an object member without them.
+  jq -n '{adv: (([range(0; 1001; 37)] | map({key: ("p\(.)@1.0.0"), value: [{id: ("GHSA-x-\(.)"), modified: "2026-01-01T00:00:00.000001Z"}]}) | from_entries)
+               + ([range(0; 1001; 211)] | map({key: ("p\(.)@1.0.0"), value: [{id: ("MAL-2026-\(.)"), modified: "2026-01-01T00:00:00.000001Z"}]}) | from_entries)),
          records: ([range(0; 1001; 37)] | map({key: ("GHSA-x-\(.)"), value: {id: ("GHSA-x-\(.)"), database_specific: {severity: "HIGH"}, affected: [{package: {ecosystem: "npm", name: "p\(.)"}}]}}) | from_entries), fail: [], raw: {}}' > "$OSV_DB"
   local input ev bt ok=1
   input=$(jq -cn '{packages: [range(1001) | {name: ("p\(.)"), version: "1.0.0"}]}')
