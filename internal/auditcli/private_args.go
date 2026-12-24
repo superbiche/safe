@@ -45,3 +45,24 @@ func privateOption(verb, flag string) bool {
 	}
 	return false
 }
+
+// BindPairs gives the value of each option of a command that ParsePrivateArgs
+// or ParseRecordArgs reads, and the words after "--".
+func BindPairs(verb string, args []string) (values map[string]string, tail []string, err error) {
+	parse := ParsePrivateArgs
+	if verb == "record-installed" {
+		parse = ParseRecordArgs
+	}
+	roles, err := parse(verb, args)
+	if err != nil {
+		return nil, nil, err
+	}
+	values = map[string]string{}
+	for _, role := range roles {
+		if role == "--" {
+			return values, args[1:], nil
+		}
+		values[role], args = args[1], args[2:]
+	}
+	return values, nil, nil
+}

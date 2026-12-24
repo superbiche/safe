@@ -166,7 +166,7 @@ func Tie(target projectlane.Graph, roots []projectlane.NamedRoot, targets []stri
 	for _, root := range uniqueRoots(roots) {
 		var direct []projectlane.Occurrence
 		for _, dir := range targets {
-			direct = append(direct, directEntries(target.Occurrences, dir, root.Name)...)
+			direct = append(direct, directEntries(target, dir, root.Name)...)
 		}
 		public := slices.ContainsFunc(direct, func(o projectlane.Occurrence) bool { return o.Public })
 		if len(direct) > 0 && !public {
@@ -188,21 +188,18 @@ func Tie(target projectlane.Graph, roots []projectlane.NamedRoot, targets []stri
 	return tied, untied
 }
 
-func directEntries(all []projectlane.Occurrence, dir, name string) []projectlane.Occurrence {
-	at := func(path string) (found []projectlane.Occurrence) {
-		for _, o := range all {
-			if o.Path == path && o.Name == name {
+func directEntries(graph projectlane.Graph, dir, name string) (found []projectlane.Occurrence) {
+	for _, place := range graph.Places(dir, name) {
+		for _, o := range graph.Occurrences {
+			if o.Path == place && o.Name == name {
 				found = append(found, o)
 			}
 		}
-		return found
-	}
-	if dir != "" {
-		if own := at(dir + "/node_modules/" + name); len(own) > 0 {
-			return own
+		if len(found) > 0 {
+			break
 		}
 	}
-	return at("node_modules/" + name)
+	return found
 }
 
 func uniqueRoots(roots []projectlane.NamedRoot) []projectlane.NamedRoot {

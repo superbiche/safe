@@ -91,6 +91,28 @@ type Reader struct {
 	BaseFor func(host string) string
 	// Parallel bounds the packuments fetched at once (default 8).
 	Parallel int
+	// Registry is the kind of registry asked; the zero value is npm's.
+	Registry Registry
+}
+
+// Registry is how one kind of registry says when it published a version.
+type Registry struct {
+	// Path is where the record of a package is, below the registry's base.
+	// Versions with the same path are answered by one request.
+	Path func(name, version string) string
+	// Parse reads one whole record, given the versions wanted. It fails on
+	// anything that is not one complete answer.
+	Parse func(r io.Reader, wanted []string) (Document, error)
+}
+
+// NPM reads npm's full packument.
+var NPM = Registry{Path: func(name, _ string) string { return "/" + escapeName(name) }, Parse: parsePackument}
+
+func (r *Reader) registry() Registry {
+	if r.Registry.Path == nil {
+		return NPM
+	}
+	return r.Registry
 }
 
 // NewClient is the client of a reading: no proxy, no redirect, the system's
@@ -129,7 +151,7 @@ func (r *Reader) Source(host string) string {
 // whose packument was never asked because ctx ended first is a Failure.
 func (r *Reader) Read(ctx context.Context, queries []Query) []Result {
 	results := make([]Result, len(queries))
-	type group struct{ source, name string }
+	type group struct{ source, name, path string }
 	pending := map[group][]int{}
 	var order []group
 	for i, q := range queries {
@@ -141,7 +163,7 @@ func (r *Reader) Read(ctx context.Context, queries []Query) []Result {
 				continue
 			}
 		}
-		g := group{source, q.Name}
+		g := group{source, q.Name, r.registry().Path(q.Name, q.Version)}
 		if _, seen := pending[g]; !seen {
 			order = append(order, g)
 		}
@@ -175,7 +197,7 @@ func (r *Reader) Read(ctx context.Context, queries []Query) []Result {
 			for _, i := range indexes {
 				wanted = append(wanted, queries[i].Version)
 			}
-			doc, failure := r.packument(ctx, g.source, g.name, wanted)
+			doc, failure := r.document(ctx, g.source+g.path, g.name, wanted)
 			mu.Lock()
 			defer mu.Unlock()
 			for _, i := range indexes {
@@ -184,11 +206,11 @@ func (r *Reader) Read(ctx context.Context, queries []Query) []Result {
 					results[i].Failure = failure
 					continue
 				}
-				if !doc.listed[q.Version] {
+				if !doc.Listed[q.Version] {
 					results[i].Failure = "the registry's answer does not list this version"
 					continue
 				}
-				if raw, own := doc.times[q.Version]; own {
+				if raw, own := doc.Times[q.Version]; own {
 					t, err := time.Parse(time.RFC3339, raw)
 					if err != nil {
 						results[i].Failure = "the registry's publish time for this version is not a date"
@@ -200,11 +222,11 @@ func (r *Reader) Read(ctx context.Context, queries []Query) []Result {
 					}
 					continue
 				}
-				if doc.modified == "" {
+				if doc.Modified == "" {
 					results[i].Failure = "the registry's answer lists this version without a time and carries no last-modified time"
 					continue
 				}
-				t, err := time.Parse(time.RFC3339, doc.modified)
+				t, err := time.Parse(time.RFC3339, doc.Modified)
 				if err != nil {
 					results[i].Failure = "the registry's last-modified time is not a date"
 					continue
@@ -237,48 +259,51 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// document is what a reading keeps of a packument.
-type document struct {
-	name     string
-	times    map[string]string // the time of each version asked, and nothing else
-	listed   map[string]bool   // which of the versions asked the document lists
-	modified string            // time.modified
+// Document is what a reading keeps of a package's record.
+type Document struct {
+	Name string
+	// Times has the publish time of each version asked, in RFC 3339, and
+	// Listed the versions asked that the record has.
+	Times  map[string]string
+	Listed map[string]bool
+	// Modified is when the record last changed, "" when it does not say. No
+	// version in it was published later.
+	Modified string
 }
 
-// packument fetches the full packument of one name from one source and returns
-// what the reading needs of it. A non-empty failure says why it is not one
-// complete answer for that package.
-func (r *Reader) packument(ctx context.Context, source, name string, wanted []string) (document, string) {
-	endpoint := source + "/" + escapeName(name)
+// document fetches the record of one name and returns what the reading needs
+// of it. A non-empty failure says why it is not one complete answer for that
+// package.
+func (r *Reader) document(ctx context.Context, endpoint, name string, wanted []string) (Document, string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return document{}, "the packument request could not be formed"
+		return Document{}, "the packument request could not be formed"
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := r.client().Do(req)
 	if err != nil {
 		if ctx.Err() != nil || isTimeout(err) {
-			return document{}, "the time limit ran out while the registry was asked"
+			return Document{}, "the time limit ran out while the registry was asked"
 		}
-		return document{}, "the registry could not be reached"
+		return Document{}, "the registry could not be reached"
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return document{}, fmt.Sprintf("the registry answered HTTP %d", resp.StatusCode)
+		return Document{}, fmt.Sprintf("the registry answered HTTP %d", resp.StatusCode)
 	}
 	counter := &countingReader{r: resp.Body, limit: maxPackument}
-	doc, err := parsePackument(counter, wanted)
+	doc, err := r.registry().Parse(counter, wanted)
 	if err != nil {
 		switch {
 		case counter.over:
-			return document{}, fmt.Sprintf("the registry's answer is larger than the %d MiB limit", maxPackument>>20)
+			return Document{}, fmt.Sprintf("the registry's answer is larger than the %d MiB limit", maxPackument>>20)
 		case ctx.Err() != nil || isTimeout(err):
-			return document{}, "the time limit ran out while the registry's answer was read"
+			return Document{}, "the time limit ran out while the registry's answer was read"
 		}
-		return document{}, "the registry's answer is not one complete full packument (" + err.Error() + ")"
+		return Document{}, "the registry's answer is not one complete full packument (" + err.Error() + ")"
 	}
-	if doc.name != name {
-		return document{}, "the registry's answer is for another package"
+	if doc.Name != name {
+		return Document{}, "the registry's answer is for another package"
 	}
 	return doc, ""
 }
@@ -287,12 +312,12 @@ func (r *Reader) packument(ctx context.Context, source, name string, wanted []st
 // the name, the time of each version asked, the last-modified time and which of
 // the versions asked are listed. A document that repeats one of those members, or
 // carries anything after it, is not one complete answer.
-func parsePackument(r io.Reader, wanted []string) (document, error) {
+func parsePackument(r io.Reader, wanted []string) (Document, error) {
 	want := map[string]bool{}
 	for _, v := range wanted {
 		want[v] = true
 	}
-	doc := document{times: map[string]string{}, listed: map[string]bool{}}
+	doc := Document{Times: map[string]string{}, Listed: map[string]bool{}}
 	dec := json.NewDecoder(r)
 	if err := expectDelim(dec, '{'); err != nil {
 		return doc, err
@@ -313,7 +338,7 @@ func parsePackument(r io.Reader, wanted []string) (document, error) {
 		}
 		switch key {
 		case "name":
-			if err := dec.Decode(&doc.name); err != nil {
+			if err := dec.Decode(&doc.Name); err != nil {
 				return doc, err
 			}
 		case "time":
@@ -347,9 +372,9 @@ func parsePackument(r io.Reader, wanted []string) (document, error) {
 						text = "(not a string)"
 					}
 					if version == "modified" {
-						doc.modified = text
+						doc.Modified = text
 					} else {
-						doc.times[version] = text
+						doc.Times[version] = text
 					}
 					continue
 				}
@@ -376,7 +401,7 @@ func parsePackument(r io.Reader, wanted []string) (document, error) {
 				}
 				listed[version] = true
 				if want[version] {
-					doc.listed[version] = true
+					doc.Listed[version] = true
 				}
 				if err := skipValue(dec); err != nil {
 					return doc, err
