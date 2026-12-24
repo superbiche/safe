@@ -1,0 +1,407 @@
+//go:build linux
+
+// Package uv is uv's half of the project lane. Package lane decides what may
+// be installed; this one tells it what a uv command means and lets the real uv
+// do the two things only uv can do: write a uv.lock, and install one.
+//
+// No uv of the lane runs code of a package or of the project before the plan is
+// judged: a resolution that needs a build stops, and the judged installation
+// takes wheels only (resolve.go). Each uv runs in an environment built from
+// nothing, with a cache of safe's own and the interpreter the lane found
+// (runtime.go). The project's files are copied once and every check reads the
+// copy (project.go). A setting, an index or a source with which something else
+// could come out than what is judged is a shape the lane does not cover:
+// today's gate keeps that project.
+//
+// The project's own packages are its own code. uv builds them once the judged
+// environment is in place, with build requirements that were judged with the
+// plan and nothing else (build.go).
+//
+// How the environment is held to the plan, and what stays unproved, is in
+// tree.go. uv run has the shortest way through: see fresh.
+package uv
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/superbiche/safe/internal/gate"
+	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/lane"
+	"github.com/superbiche/safe/internal/laneredact"
+	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/releases"
+	"github.com/superbiche/safe/internal/tomlread"
+)
+
+// command is one uv command in the lane.
+type command struct {
+	args []string
+	line line
+	rt   runtime
+
+	// directory is where uv goes first and start where it looks for the
+	// project. projectDir is the root of the workspace.
+	directory, start, projectDir string
+	// The copies: the project as it was read, by its relative paths, and where
+	// uv writes the plan, by absolute ones.
+	snapshot, projection string
+	// taken is the digest of each file the command rests on, by its absolute
+	// path, and members are the directories of the workspace.
+	taken   map[string]string
+	members []string
+	hasLock bool
+
+	root manifest
+	// settings are the ones in effect, and fromFile those of a uv.toml or of a
+	// directory above.
+	settings, fromFile tomlread.Table
+	// ownAge: the project or the command has a release-age filter of its own.
+	ownAge, compiled bool
+
+	before, plan *lockfile
+	// wanted are the packages of the plan this machine gets, and own the
+	// project's own among what uv installs.
+	wanted, own []installed
+	builds      []build
+}
+
+// Run takes a uv project command through the lane. args are the words after
+// "uv".
+func Run(g *gate.Gate, args []string) gate.LaneResult {
+	c := &command{args: args, taken: map[string]string{}}
+	c.line = readLine(args)
+	return lane.Do(g, c, c.line.verb)
+}
+
+// Covers gives the command that a line is, when the lane judges it.
+func Covers(args []string) string {
+	if l := readLine(args); verbLetter[l.verb] != "" && !l.idle() {
+		return l.verb
+	}
+	return ""
+}
+
+const ecosystem = "python"
+
+func (*command) Tool() string      { return "uv" }
+func (*command) Ecosystem() string { return ecosystem }
+func (*command) Manifest() string  { return "pyproject.toml" }
+func (*command) Lockfile() string  { return "uv.lock" }
+func (*command) TreeDir() string   { return treeName }
+
+// TreeRecord is empty: a wheel has no install script, so there is no
+// introduction to tell from the previous environment.
+func (*command) TreeRecord() string { return "" }
+
+func (*command) Covered() string {
+	return "change the command, or the project, to a form the lane covers (uv sync, add, remove, lock or run on packages with wheels from PyPI or a registered index), then retry"
+}
+
+func (*command) CoveredProject() string {
+	return "packages with wheels from PyPI or from an index the operator registered, sources that are directories of this machine, the default .venv"
+}
+
+func (*command) Exact(version string) bool {
+	eco, _ := projectlane.EcosystemOf(ecosystem)
+	return eco.ValidVersion(version)
+}
+
+func (*command) Releases() releases.Registry { return pypi }
+
+// Fetch is for the archives of packages that bundle others. Python has none.
+func (*command) Fetch(*lane.Run, string, string, string) {}
+
+func (c *command) Route(r *lane.Run) *lane.Stop {
+	c.line.environment(r.Gate.Host.Caller.Get)
+	if c.line.idle() {
+		return &lane.Stop{Route: lane.HandOver}
+	}
+	if stop := c.locate(r); stop != nil {
+		return stop
+	}
+	if c.line.verb == "run" && c.standsAlone() {
+		return &lane.Stop{Route: lane.HandOver}
+	}
+	if name := startup(r.Gate.Host.Caller, r.Project); name != "" {
+		return r.Unsupported("the environment variable " + name + ", which names a place in the project, or a relative one, that uv reads when it starts")
+	}
+	if r.Gate.AuditOnly && c.line.verb != "run" {
+		return lane.Refuse(host.Policy, "mise exec -- uv "+r.Verb+" is not covered by the project lane: mise would run the original command after an audit that binds nothing",
+			"run uv in the project directory instead (the mise shims select the same tools), then retry").As(lane.CommandForm)
+	}
+	c.rt = runtime{run: r}
+	uv, err := c.rt.find("uv")
+	switch {
+	case err == errNoUV:
+		return &lane.Stop{Code: 127, Line: "safe: gate: uv: command not found (" + err.Error() + ")"}
+	case err != nil:
+		return r.Unsupported(err.Error()).As(lane.ManagerCapability)
+	}
+	c.rt.uv = uv
+	if stop := r.Prepare(); stop != nil {
+		return stop
+	}
+	if r.Storage.Prepare("uv-cache", "state") != nil {
+		return lane.Broken("safe's lane storage cannot be established as private", "fix the safe data directory and retry — safe doctor")
+	}
+	c.rt.environment(r.Storage.Dir("uv-cache"), false, nil)
+	if stop := c.findRoot(r); stop != nil {
+		return stop
+	}
+	if oneShot(r) {
+		return r.OneShot("the operator put this project on the one-shot route (safe run one-shot-project list)")
+	}
+	if stop := environment(r); stop != nil {
+		return stop
+	}
+	if stop := c.line.stop(r); stop != nil {
+		return stop
+	}
+	if c.line.verb == "run" {
+		r.Plan.Then = slices.Concat(c.args[:c.line.after], []string{"--no-sync"}, c.args[c.line.after:])
+		if c.fresh(r) {
+			return &lane.Stop{Route: lane.HandOver, Args: r.Plan.Then}
+		}
+		if r.Gate.AuditOnly {
+			return lane.Refuse(host.Policy, "mise exec -- uv run would install packages first, and mise would run the original command after an audit that binds nothing",
+				"run uv sync in the project directory first, then retry").As(lane.CommandForm)
+		}
+	}
+	if stop := c.rt.askVersion(r); stop != nil {
+		return stop
+	}
+	if stop := r.Prepare(); stop != nil { // the root can be above the first guess
+		return stop
+	}
+	if stop := r.OpenScratch(); stop != nil {
+		return stop
+	}
+	c.projectDir, c.snapshot, c.projection = r.Project, r.Scratch+"/snapshot", r.Scratch+"/projection"
+	for _, dir := range []string{r.Scratch + "/neutral", r.Scratch + "/cache", c.snapshot, c.work(), c.at(r.Project)} {
+		if os.MkdirAll(dir, 0o700) != nil {
+			return lane.Broken("cannot prepare lane storage", "fix temporary storage and retry")
+		}
+	}
+	return nil
+}
+
+// oneShot reports whether the operator put this project on the one-shot route.
+func oneShot(r *lane.Run) bool {
+	roots := r.Gate.Host.Roots
+	switch (projectlane.OneShotStore{Home: roots.Home, Config: roots.Config}).CheckDir(r.Project) {
+	case projectlane.OneShotPinned:
+		return true
+	case projectlane.OneShotReplaced:
+		r.Say("a one-shot decision names this path, but another directory stands on it now, so it is not honoured (safe run one-shot-project list)")
+	}
+	return false
+}
+
+// standsAlone reports whether uv run starts a script with its own list of
+// dependencies: uv then leaves the project aside.
+func (c *command) standsAlone() bool {
+	if c.line.module || c.line.rest >= len(c.args) {
+		return false
+	}
+	raw, err := os.ReadFile(join(c.directory, c.args[c.line.rest]))
+	return err == nil && slices.ContainsFunc(strings.Split(string(raw), "\n"), func(line string) bool {
+		return strings.TrimRight(line, " \t\r") == "# /// script"
+	})
+}
+
+// fresh reports whether uv run has nothing to install: uv.lock still fits the
+// project and the environment that is there fits uv.lock, by uv's own two
+// checks, which reach no network and build nothing. There is nothing to judge
+// then, and the command goes on at once.
+func (c *command) fresh(r *lane.Run) bool {
+	if request, _ := pinned(c.start, r.Project); request != "" && !pin.MatchString(request) {
+		return false // these uv would start what it names
+	}
+	tree := r.Project + "/" + treeName
+	python, err := filepath.EvalSymlinks(tree + "/bin/python")
+	if err != nil || lane.Inside(python, r.Project) || len(c.line.upgrades) > 0 {
+		return false
+	}
+	more := []string{"--offline"}
+	if c.line.python != "" {
+		more = append(more, "--python", c.line.python)
+	}
+	if !c.line.frozen {
+		if _, _, code := c.rt.start(c.start, nil, slices.Concat([]string{"lock", "--check", "--no-build"}, c.line.resolution, more)...); code != 0 {
+			return false
+		}
+	}
+	if !c.line.exact {
+		more = append(more, "--inexact")
+	}
+	_, _, code := c.rt.start(c.start, nil, syncWords(c.line.selection, append(more, "--check")...)...)
+	return code == 0
+}
+
+// Read establishes everything the plan rests on: the one copy of the project's
+// files, the settings in effect, the interpreter and the baseline. What only
+// the project's shape keeps the lane from judging is collected, and decides
+// the route once every check was made.
+func (c *command) Read(r *lane.Run) *lane.Stop {
+	r.Plan.DryRun = c.line.dryRun
+	switch {
+	case c.line.verb == "lock":
+		r.Plan.LockOnly, r.Plan.LockOnlyOption = true, "uv lock"
+	case c.line.noSync:
+		r.Plan.LockOnly, r.Plan.LockOnlyOption = true, "--no-sync"
+	}
+	if stop := c.line.readRequirements(r, func(name string) string { return join(c.directory, name) }); stop != nil {
+		return stop
+	}
+	if stop := c.copyProject(r); stop != nil {
+		return stop
+	}
+	if !host.Executable(r.Gate.Host.Dir + "/safe-audit") {
+		return lane.Missing("the advisory reader is unavailable", "rerun install.sh")
+	}
+	policy, err := lane.Cooldown(r.Config)
+	if err != nil {
+		return lane.Refuse(host.Policy, "the configuration key install.cooldown_days is "+laneredact.Text(err.Error())+", which the lane cannot honour (a whole number of days from 0 to 36500)",
+			"set install.cooldown_days in the operator's run configuration to a whole number of days from 0 to 36500 (0 disables the cooldown), then retry")
+	}
+	r.Policy = policy
+	if _, stop := r.ChooseBaseline(r.Plan.Before, func(raw []byte) bool { _, err := readLock(raw); return err == nil }); stop != nil {
+		return stop
+	}
+	if c.root, err = readManifest(r.Plan.Manifest); err != nil {
+		return lane.Refuse(host.Policy, "pyproject.toml cannot be parsed ("+err.Error()+")", "repair pyproject.toml and retry")
+	}
+	if stop := c.configure(r); stop != nil {
+		return stop
+	}
+	requires := c.root.Table.Table("project").Text("requires-python")
+	if c.hasLock {
+		raw, err := lane.ReadFile(r.Plan.Before)
+		if err == nil {
+			c.before, err = readLock(raw)
+		}
+		if err != nil {
+			return lane.Refuse(host.Policy, "uv.lock cannot be parsed ("+err.Error()+")", "repair uv.lock and retry")
+		}
+		if requires == "" || len(c.members) > 1 {
+			requires = c.before.python
+		}
+	}
+	if stop := r.Decide(c.snapshot); stop != nil {
+		return stop
+	}
+	credentials, stop := c.credentials(r)
+	if stop != nil {
+		return stop
+	}
+	cache := r.Storage.Dir("uv-cache")
+	if c.line.noCache {
+		cache = r.Scratch + "/cache"
+	}
+	c.rt.environment(cache, c.keyring(r, c.args[:c.line.rest]), credentials)
+	c.compiled = c.settings["compile-bytecode"] == true || slices.Contains(c.line.selection, "--compile-bytecode") || r.Gate.Host.Caller.Get("UV_COMPILE_BYTECODE") != ""
+	return c.choosePython(r, requires)
+}
+
+// Graph reads a uv.lock. The project's own packages are not in it: they are no
+// artifact. An entry the lane cannot hold to an index is kept as one of no
+// registry: Resolve ends the command before a plan has one, and in a baseline
+// it is only what the plan is compared with.
+//
+// The build requirements of the project's own packages count as artifacts of
+// the plan. In a baseline they count when the committed project asks for the
+// same ones.
+func (c *command) Graph(r *lane.Run, file string, hosts projectlane.Hosts) (projectlane.Graph, error) {
+	raw, err := lane.ReadFile(file)
+	if err != nil {
+		return projectlane.Graph{}, err
+	}
+	lock, err := readLock(raw)
+	if err != nil {
+		return projectlane.Graph{}, err
+	}
+	var artifacts []projectlane.Artifact
+	add := func(a projectlane.Artifact) {
+		if !slices.ContainsFunc(artifacts, func(b projectlane.Artifact) bool { return a.Path == b.Path }) {
+			artifacts = append(artifacts, a)
+		}
+	}
+	for _, p := range lock.packages {
+		if !p.local() {
+			add(p.artifact())
+		}
+	}
+	for _, b := range c.builds {
+		if file != r.Plan.Lockfile && !b.committed {
+			continue
+		}
+		for _, p := range b.packages {
+			a := p.artifact()
+			a.Path, a.NamedBy = "build/"+a.Path, nil
+			add(a)
+		}
+	}
+	return projectlane.NewGraph(ecosystem, artifacts, hosts)
+}
+
+// Publication is the judged uv.lock with the manifests that go with it. Every
+// file the command rests on must still be what was read.
+func (c *command) Publication(r *lane.Run) (projectlane.BindRequest, *lane.Stop) {
+	request := projectlane.BindRequest{Live: map[string]string{}, Layout: &projectlane.TreeLayout{Root: treeName, Assumptions: assumptions}}
+	if stop := c.unchanged(r); stop != nil {
+		return request, stop
+	}
+	for name, digest := range c.taken {
+		if inside, own := rel(r.Project, name); own {
+			request.Live[inside] = digest
+		}
+	}
+	for _, name := range append(c.manifests(r), c.Lockfile()) {
+		raw, err := lane.ReadFile(c.at(r.Project + "/" + name))
+		if err != nil {
+			return request, lane.Broken("the judged "+name+" cannot be read back", "fix temporary storage and retry")
+		}
+		judged := projectlane.File{Rel: name, Content: raw}
+		if name == c.Lockfile() || name == c.Manifest() || lane.Digest(raw) != request.Live[name] {
+			request.Publish = append(request.Publish, judged)
+		} else {
+			request.Copy = append(request.Copy, judged)
+		}
+	}
+	if r.Plan.LockOnly {
+		return request, nil
+	}
+	if raw, err := lane.ReadFile(c.snapshot + "/uv.toml"); err == nil {
+		request.Copy = append(request.Copy, projectlane.File{Rel: "uv.toml", Content: raw})
+	}
+	if stop := c.fetchBuilds(r); stop != nil {
+		return request, stop
+	}
+	inside, _ := rel(r.Project, r.Project+"/"+c.member())
+	words := c.sync("--no-build", "--no-install-local")
+	if inside = strings.Trim(inside, "/"); inside != "" {
+		words = append([]string{"--project", inside}, words...)
+	}
+	// uv makes an environment that can be moved only when it is asked to by
+	// name. The staging directory then gives way to the project's.
+	request.Argv = append([]string{"/bin/sh", "-c", `"$0" venv --quiet --relocatable --no-project ` + treeName + ` && exec "$0" "$@"`, c.rt.uv}, words...)
+	request.Env = c.rt.env
+	request.Layout.Check = c.treeCheck()
+	return request, nil
+}
+
+// Admit has nothing to add: Resolve ends the command on an entry of the plan
+// that the lane cannot hold to an index, and the graph binds the others.
+func (*command) Admit(*lane.Run) *lane.Stop { return nil }
+
+// Scripts: a wheel has none, and uv has no event of the project's.
+func (*command) Scripts(*lane.Run, string, projectlane.ScriptsRequest) (projectlane.ScriptsReport, error) {
+	return projectlane.ScriptsReport{SchemaVersion: 3, Source: projectlane.ScriptsLock, Previous: "none",
+		Packages: []projectlane.ScriptPackage{}, Unread: []projectlane.ScriptPackage{}}, nil
+}
+
+func (*command) RunScripts([]string, bool) string      { return "" }
+func (*command) RunOwnScripts(string, []string) string { return "" }

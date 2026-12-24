@@ -55,6 +55,7 @@ SUITES=(
   tests/install/project_lane_workspaces.sh
   tests/install/project_lane_private_origins.sh
   tests/install/project_lane_composer.sh
+  tests/install/project_lane_uv.sh
   tests/install/project_lane_closure_records.sh
   tests/audit/check_version_aware.sh
   tests/audit/socket_tier.sh

@@ -29,7 +29,7 @@
 //     (finish.go), and the words of all of it (report.go).
 //
 // A [Manager] brings what only it knows. npm's is internal/lane/npm,
-// Composer's internal/lane/composer. For another one:
+// Composer's internal/lane/composer, uv's internal/lane/uv. For another one:
 //
 //  1. Write a package next to it whose Run reads the command word and calls
 //     [Do]. Every exported method of the manager is called by [Do], in the
@@ -47,7 +47,8 @@
 //     run it: a signal then ends it and everything it started.
 //  5. Graph reads that plan, and the lockfiles it is compared with.
 //  6. Admit and Publication say what is published, which files must be
-//     unchanged, and which command installs the plan as it is.
+//     unchanged, and which command installs the plan as it is. A [Finisher]
+//     then does what is left in the project.
 //
 // # How a manager supplies its plan
 //

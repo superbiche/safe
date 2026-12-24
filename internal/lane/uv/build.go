@@ -1,0 +1,393 @@
+//go:build linux
+
+package uv
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	goruntime "runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/superbiche/safe/internal/host"
+	"github.com/superbiche/safe/internal/lane"
+	"github.com/superbiche/safe/internal/laneredact"
+	"github.com/superbiche/safe/internal/seam"
+	"github.com/superbiche/safe/internal/tomlread"
+)
+
+// uv installs the project's own packages by building them, in an environment
+// of its own with the packages that [build-system] asks for. uv.lock does not
+// list those. The lane resolves them here, has them judged with the plan, and
+// gives uv nothing else to build with.
+
+// build is one set of build requirements and what uv resolves it to.
+type build struct {
+	requires []string
+	packages []pkg
+	// committed: every package that builds with it asks for the same in its
+	// committed manifest, and what it resolves to is older than the cooldown.
+	// Then nothing of it is new with this command.
+	committed bool
+}
+
+// backends are the build backends whose own demands, beyond requires, are
+// known from their source. Each gives what it asks for when it makes an
+// editable wheel. Of another backend only a run says what it needs, and nothing
+// runs before the plan is judged.
+var backends = map[string]func(m manifest) []string{
+	"hatchling.build": func(m manifest) []string {
+		more := []string{"editables~=0.3"}
+		hatch := m.Table.Table("tool", "hatch", "build")
+		for _, hooks := range []tomlread.Table{hatch.Table("hooks"), hatch.Table("targets", "wheel", "hooks")} {
+			for _, name := range sortedKeys(hooks) {
+				asked, _ := hooks.Table(name).Strings("dependencies")
+				more = append(more, asked...)
+			}
+		}
+		asked, _ := hatch.Strings("dependencies")
+		wheel, _ := hatch.Table("targets", "wheel").Strings("dependencies")
+		return slices.Concat(more, asked, wheel)
+	},
+	"setuptools.build_meta":            func(manifest) []string { return []string{"wheel"} },
+	"setuptools.build_meta:__legacy__": func(manifest) []string { return []string{"wheel"} },
+	"flit_core.buildapi":               func(manifest) []string { return nil },
+	"poetry.core.masonry.api":          func(manifest) []string { return nil },
+	"uv_build":                         func(manifest) []string { return nil },
+	"pdm.backend":                      func(manifest) []string { return []string{"editables"} },
+}
+
+// requirements are what a manifest builds with, and why not when the lane
+// cannot tell.
+func (m manifest) buildRequirements() (requires []string, why string) {
+	system := m.Table.Table("build-system")
+	if system == nil {
+		// What uv takes for a package without that table.
+		return []string{"setuptools >= 40.8.0", "wheel"}, ""
+	}
+	requires, whole := system.Strings("requires")
+	backend := system.Text("build-backend")
+	if backend == "" {
+		backend = "setuptools.build_meta:__legacy__"
+	}
+	more, known := backends[backend]
+	switch {
+	case !whole:
+		return nil, "a build-system.requires that is not a list"
+	case system["backend-path"] != nil || !known:
+		return nil, "the build backend " + backend + ", whose own demands only a run can tell"
+	}
+	names, _ := m.sources()
+	for _, text := range requires {
+		if !plainRequirement(text) || slices.ContainsFunc(names, func(name string) bool { return normal(name) == requirementName(text) }) {
+			return nil, "a build requirement with a source of its own (" + text + ")"
+		}
+	}
+	for _, text := range more(m) {
+		if !slices.ContainsFunc(requires, func(have string) bool { return requirementName(have) == requirementName(text) }) {
+			requires = append(requires, text)
+		}
+	}
+	slices.Sort(requires)
+	return slices.Compact(requires), ""
+}
+
+// readBuilds resolves the build requirements of the packages of the project
+// that uv installs here.
+func (c *command) readBuilds(r *lane.Run) *lane.Stop {
+	for _, own := range c.own {
+		name := own.from + "/pyproject.toml"
+		inside, inProject := rel(r.Project, name)
+		var files []string
+		if inProject {
+			files = []string{inside}
+		}
+		m, err := readManifest(c.at(name))
+		if err != nil {
+			return lane.Refuse(host.Policy, "the manifest of "+own.name+" cannot be read ("+err.Error()+")", "repair "+name+" and retry")
+		}
+		requires, why := m.buildRequirements()
+		if why != "" {
+			r.Collect(own.name+" with "+why, files...)
+			continue
+		}
+		if dir := own.from; setupRequires(dir) {
+			r.Collect(own.name+" with a setup_requires, which only a run can tell", files...)
+			continue
+		}
+		committed := c.asksTheSame(r, own.from, requires)
+		at := slices.IndexFunc(c.builds, func(b build) bool { return slices.Equal(b.requires, requires) })
+		if at >= 0 {
+			c.builds[at].committed = c.builds[at].committed && committed
+			continue
+		}
+		c.builds = append(c.builds, build{requires: requires, committed: committed})
+	}
+	if stop := r.Decide(c.snapshot); stop != nil {
+		return stop
+	}
+	for i := range c.builds {
+		if stop := c.resolveBuild(r, i); stop != nil {
+			return stop
+		}
+	}
+	return nil
+}
+
+// setupRequires: setuptools also fetches what setup.py asks for that way.
+func setupRequires(dir string) bool {
+	for _, name := range []string{"setup.py", "setup.cfg"} {
+		if raw, err := os.ReadFile(dir + "/" + name); err == nil && strings.Contains(string(raw), "setup_requires") {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *command) asksTheSame(r *lane.Run, dir string, requires []string) bool {
+	committed, err := lane.ReadCommitted(r.Gate.Host, dir, "pyproject.toml")
+	if err != nil || !committed.Found {
+		return false
+	}
+	doc, err := tomlread.Parse(committed.Raw)
+	if err != nil {
+		return false
+	}
+	before, why := manifest{doc}.buildRequirements()
+	return why == "" && slices.Equal(before, requires)
+}
+
+// resolveBuild has uv lock one set of build requirements, as the only
+// dependencies of a project that exists for that.
+func (c *command) resolveBuild(r *lane.Run, i int) *lane.Stop {
+	b := &c.builds[i]
+	dir := r.Scratch + "/build-" + strconv.Itoa(i)
+	var text strings.Builder
+	fmt.Fprintf(&text, "[project]\nname = \"safe-build-requirements\"\nversion = \"0\"\nrequires-python = \"==%s.*\"\ndependencies = [%s]\n", c.rt.version, quoted(b.requires))
+	fmt.Fprintf(&text, "[tool.uv]\npackage = false\nenvironments = [\"sys_platform == 'linux'\"]\n")
+	if limits, _ := c.root.uv().Strings("build-constraint-dependencies"); len(limits) > 0 {
+		fmt.Fprintf(&text, "constraint-dependencies = [%s]\n", quoted(limits))
+	}
+	if lane.WriteFile(dir+"/pyproject.toml", []byte(text.String())) != nil {
+		return lane.Broken("cannot prepare lane storage", "fix temporary storage and retry")
+	}
+	words := []string{"lock", "--no-build", "--no-config", "--default-index", publicIndex}
+	if slices.Contains(c.line.resolution, "--offline") {
+		words = append(words, "--offline")
+	}
+	cooldown := time.Duration(r.Policy.CooldownDays) * 24 * time.Hour
+	cutoff := time.Now().Add(-cooldown).UTC()
+	said, _, code := c.rt.start(dir, nil, append(slices.Clone(words), "--exclude-newer", cutoff.Format(time.RFC3339))...)
+	if code != 0 {
+		b.committed = false
+		said, _, code = c.rt.start(dir, nil, words...)
+	}
+	if code != 0 {
+		return failed(r, "the build requirements of the project's own packages ("+some(b.requires)+") cannot be resolved", said, code, "fix the cause uv printed and retry; uv sync --no-install-project leaves the project itself out")
+	}
+	raw, err := lane.ReadFile(dir + "/uv.lock")
+	if err != nil {
+		return lane.Broken("the resolved build requirements cannot be read back", "fix temporary storage and retry")
+	}
+	lock, err := readLock(raw)
+	if err != nil {
+		return lane.Broken("the resolved build requirements cannot be read back ("+err.Error()+")", "retry")
+	}
+	for _, p := range lock.packages {
+		if p.local() {
+			continue
+		}
+		if len(c.usable(p)) == 0 {
+			return r.Unsupported("the build requirement " + p.spec() + " without a wheel for this machine")
+		}
+		b.packages = append(b.packages, p)
+	}
+	return nil
+}
+
+func quoted(list []string) string {
+	words := make([]string, len(list))
+	for i, item := range list {
+		words[i] = strconv.Quote(item)
+	}
+	return strings.Join(words, ", ")
+}
+
+var machines = map[string]string{"amd64": "x86_64", "arm64": "aarch64"}
+
+// usable are the wheels that can fit this interpreter and this machine. The
+// one of them to install is uv's choice.
+func (c *command) usable(p pkg) (found []file) {
+	digits := strings.ReplaceAll(c.rt.version, ".", "")
+	for _, f := range p.wheels() {
+		parts := strings.Split(strings.TrimSuffix(path.Base(f.url), ".whl"), "-")
+		if len(parts) < 5 {
+			continue
+		}
+		parts = parts[len(parts)-3:]
+		pythons, abis, platforms := strings.Split(parts[0], "."), strings.Split(parts[1], "."), strings.Split(parts[2], ".")
+		python := slices.Contains(pythons, "py3") || slices.Contains(pythons, "cp"+digits) || slices.Contains(pythons, "py"+digits) || slices.Contains(abis, "abi3")
+		platform := slices.ContainsFunc(platforms, func(name string) bool {
+			return name == "any" || strings.Contains(name, "linux") && strings.HasSuffix(name, "_"+machines[goruntime.GOARCH])
+		})
+		if python && platform {
+			found = append(found, f)
+		}
+	}
+	return found
+}
+
+// --- after the judgement ------------------------------------------------------
+
+func (c *command) wheelhouse(r *lane.Run) string { return r.Scratch + "/wheels" }
+
+// fetchLimit bounds the download of all the build requirements.
+const fetchLimit = 10 * time.Minute
+
+// fetchBuilds downloads the judged wheels of the build requirements, each held
+// to its digest. It runs before anything is published: a project without its
+// own package would be a broken one.
+func (c *command) fetchBuilds(r *lane.Run) *lane.Stop {
+	if len(c.builds) == 0 {
+		return nil
+	}
+	if os.MkdirAll(c.wheelhouse(r), 0o700) != nil {
+		return lane.Broken("cannot prepare lane storage", "fix temporary storage and retry")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), fetchLimit)
+	defer cancel()
+	proxies := func(request *http.Request) (*url.URL, error) { return proxyFor(r, request.URL) }
+	client := &http.Client{Transport: &http.Transport{Proxy: proxies, TLSHandshakeTimeout: 20 * time.Second}}
+	for _, b := range c.builds {
+		for _, p := range b.packages {
+			for _, f := range c.usable(p) {
+				to := c.wheelhouse(r) + "/" + path.Base(f.url)
+				if lane.Exists(to) {
+					continue
+				}
+				if err := fetchWheel(ctx, client, f, to); err != nil {
+					return lane.Missing("the build requirement "+p.spec()+" could not be fetched: "+laneredact.Text(err.Error()), "check connectivity and retry")
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// proxyFor is the caller's own proxy. What comes through it is held to a
+// digest.
+func proxyFor(r *lane.Run, to *url.URL) (*url.URL, error) {
+	if _, testing := seam.Value("releases_base"); testing || to.Scheme != "https" {
+		return nil, nil
+	}
+	for _, name := range []string{"https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"} {
+		if value := r.Gate.Host.Caller.Get(name); value != "" {
+			if !strings.Contains(value, "://") {
+				value = "http://" + value
+			}
+			return url.Parse(value)
+		}
+	}
+	return nil, nil
+}
+
+func fetchWheel(ctx context.Context, client *http.Client, f file, to string) error {
+	address := f.url
+	if base, ok := seam.Value("releases_base"); ok {
+		where, err := url.Parse(address)
+		if err != nil {
+			return err
+		}
+		address = base + where.EscapedPath()
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return err
+	}
+	answer, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer answer.Body.Close()
+	if answer.StatusCode != http.StatusOK {
+		return fmt.Errorf("the index answered HTTP %d", answer.StatusCode)
+	}
+	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	sum := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(out, sum), answer.Body); err != nil {
+		os.Remove(to)
+		return err
+	}
+	if "sha256:"+hex.EncodeToString(sum.Sum(nil)) != f.hash {
+		os.Remove(to)
+		return fmt.Errorf("%s is not the file its digest names", path.Base(to))
+	}
+	return nil
+}
+
+// Finish builds and installs the project's own packages, as uv does it: their
+// code and their judged build requirements run now, with the caller's
+// environment. uv gets no index, so a demand nobody judged cannot be met.
+func (c *command) Finish(r *lane.Run) *lane.Stop {
+	if len(c.own) == 0 {
+		return nil
+	}
+	words := slices.Concat(syncWords(c.line.selection, "--inexact", "--offline", "--no-index", "--find-links", c.wheelhouse(r)), c.line.build)
+	cmd := &exec.Cmd{Path: c.rt.uv, Args: append([]string{c.rt.uv}, words...), Dir: c.start, Env: c.buildEnvironment(r)}
+	var said sharedBuffer
+	cmd.Stdout, cmd.Stderr = &said, &said
+	code := r.Child(cmd, uvLimit)
+	var names []string
+	for _, own := range c.own {
+		names = append(names, own.name)
+	}
+	if code == 0 {
+		r.Say("built and installed the project's own %s", some(names))
+		return nil
+	}
+	stop := failed(r, "the judged packages are installed, and the build of the project's own "+some(names)+" failed", said.Bytes(), code, "")
+	stop.Line = fmt.Sprintf("safe: uv %s [lane: project] — %s; fix the cause and retry, or leave the project itself out with uv sync --no-install-local; no package was blocked", r.Verb, stop.Stake)
+	return stop
+}
+
+// buildEnvironment is the caller's own, since the project's build is its own
+// code, with what the lane decides for uv in place of the caller's.
+func (c *command) buildEnvironment(r *lane.Run) (env []string) {
+	caller := r.Gate.Host.Caller
+	for _, name := range caller.Names() {
+		if !strings.HasPrefix(name, "UV_") && name != "VIRTUAL_ENV" && name != "PATH" {
+			env = append(env, name+"="+caller.Get(name))
+		}
+	}
+	for _, item := range c.rt.env {
+		name, _, _ := strings.Cut(item, "=")
+		if name == "PATH" || strings.HasPrefix(name, "UV_") && !strings.HasPrefix(name, "UV_INDEX") && !strings.Contains(name, "INDEX_URL") && name != "UV_DEFAULT_INDEX" && name != "UV_PYTHON" {
+			env = append(env, item)
+		}
+	}
+	return append(env, "UV_PYTHON="+r.Project+"/"+treeName+"/bin/python")
+}
+
+// directoryOf is the directory a file address names.
+func directoryOf(address string) (string, bool) {
+	u, err := url.Parse(strings.TrimSuffix(address, ")"))
+	if err != nil || u.Scheme != "file" || u.Path == "" {
+		return "", false
+	}
+	return filepath.Clean(u.Path), true
+}
