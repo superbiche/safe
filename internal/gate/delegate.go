@@ -120,7 +120,7 @@ func (g *Gate) lookup(tool string, every bool) (path string, managed bool, err e
 // a wrapper of safe, spelled as PATH spells it. managed: it is a shim of the
 // version manager, which leads back to the gate.
 func (g *Gate) Lookup(tool string) (path string, managed bool, err error) {
-	return g.lookup(tool, false)
+	return g.lookup(g.asTyped(tool), false)
 }
 
 func (g *Gate) executable(path string) bool { return host.Executable(g.Path(path)) }
@@ -180,6 +180,7 @@ func (g *Gate) FindManager() (path string, found bool, refusal *Refusal) {
 // leads back to the gate, so the manager is started in its place, under the
 // tool's name.
 func (g *Gate) FindDelegate(tool string) (Delegate, *Refusal) {
+	tool = g.asTyped(tool)
 	path, managed, err := g.lookup(tool, false)
 	var unread *unreadable
 	if errors.As(err, &unread) {
