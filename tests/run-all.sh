@@ -51,6 +51,7 @@ SUITES=(
   tests/install/private_registry.sh
   tests/install/gate_targets.sh
   tests/install/lane_exec.sh
+  tests/install/lane_newline_dirs.sh
   tests/install/project_lane_workspaces.sh
   tests/install/project_lane_private_origins.sh
   tests/install/project_lane_closure_records.sh

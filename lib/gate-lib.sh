@@ -286,6 +286,41 @@ safe_gate_as_delegate() {
 }
 
 
+# A directory that goes on a PATH, that is entered before a program starts, or that holds a program: read into the variable NAMED by $1,
+# byte for byte (ticket 2951, the rule of safe_caller_path above). A command substitution drops EVERY newline its value ends with, so
+# `$(dirname -- "<x>/bin<newline>/npm")` is `<x>/bin`: another directory, whose `node` ran in place of the one beside that npm.
+#
+# The directory a path is in, as dirname(1) says it, by expansion alone.
+safe_gate_dirname_into() {
+  local __dn_path="$2"
+  while [[ "${__dn_path}" == ?*/ ]]; do __dn_path="${__dn_path%/}"; done
+  case "${__dn_path}" in
+    /) ;;
+    */*)
+      __dn_path="${__dn_path%/*}"
+      while [[ "${__dn_path}" == ?*/ ]]; do __dn_path="${__dn_path%/}"; done
+      __dn_path="${__dn_path:-/}"
+      ;;
+    *) __dn_path="." ;;
+  esac
+  printf -v "$1" '%s' "${__dn_path}"
+}
+# The physical directory a `cd` to $2 ends in ($3 `-P`: a `..` in it is read through the links, as the system does); "" and a failure when it
+# cannot be entered. The dot after pwd's own newline keeps the others.
+safe_gate_physical_dir_into() {
+  local __pd_dir=""
+  printf -v "$1" '%s' ""
+  __pd_dir="$(CDPATH='' cd "${3:--L}" -- "$2" >/dev/null 2>&1 && pwd -P && printf .)" || return 1
+  printf -v "$1" '%s' "${__pd_dir%$'\n.'}"
+}
+# The file or directory $2 names, through every link; "" and a failure when realpath has none.
+safe_gate_realpath_into() {
+  local __rp_path=""
+  printf -v "$1" '%s' ""
+  __rp_path="$(realpath -- "$2" 2>/dev/null && printf .)" || return 1
+  printf -v "$1" '%s' "${__rp_path%$'\n.'}"
+}
+
 # First executable <tool> on PATH that is not one of our wrappers. For node
 # tools that is normally the version-manager shim (mise), which is what we
 # want: per-project tool versions keep resolving.
@@ -3724,7 +3759,7 @@ safe_gate_npm_lockdiff_pin_runtime() {
     safe_gate_err "safe: BLOCKED npm ${subcommand} — configuration audit cannot resolve npm and Node (audit-infrastructure breakage, not a package finding); install npm on PATH or check your version manager and retry — safe doctor; details: safe explain"
     return 100
   }
-  npm_real="$(realpath -- "${fields[2]}" 2>/dev/null)" || npm_real=""
+  safe_gate_realpath_into npm_real "${fields[2]}" || npm_real=""
   if [[ "${npm_real}" == */npm-cli.js ]] && safe_gate_npm_file_is_node_script "${npm_real}"; then
     # npm's CLI file, whatever link named it: run by the Node beside the launcher, so that its first line picks nothing.
     launcher=("${fields[0]}" "${npm_real}")
@@ -4524,7 +4559,7 @@ safe_gate_npm_lockdiff_preflight() {
     safe_gate_err "safe: BLOCKED npm ${subcommand} — --prefix/--cwd project selectors cannot be lock-diff projected safely; cd to that project and retry (audit-infrastructure breakage, not a package finding); details: safe explain"
     return 100
   fi
-  if ! project_dir="$(cd -- "${project_dir}" 2>/dev/null && pwd -P)"; then
+  if ! safe_gate_physical_dir_into project_dir "${project_dir}"; then
     safe_gate_err "safe: BLOCKED npm ${subcommand} — project directory cannot be read for lock-diff projection (audit-infrastructure breakage, not a package finding); retry from the project root; details: safe explain"
     return 100
   fi
@@ -4939,7 +4974,7 @@ safe_gate_npm_lock_only_route_in() {
   fi
   local -a registry_host_args=() admit_args=() raw=() introduced=()
 
-  if ! project_dir="$(pwd -P)"; then
+  if ! safe_gate_physical_dir_into project_dir .; then
     safe_gate_err "safe: BLOCKED npm ${subcommand} --package-lock-only — project directory cannot be read (audit-infrastructure breakage, not a package finding); retry from the project root; details: safe explain"
     return 100
   fi
@@ -6001,12 +6036,16 @@ safe_gate_sha256_file() {
 # SAFE_GATE_LANE_NODE the node, SAFE_GATE_LANE_NPM_DIR npm's directory,
 # SAFE_GATE_LANE_ENV the one allow-listed environment (sent over a pipe),
 # SAFE_GATE_LANE_GIT the command npm is told to use for git.
-safe_gate_lane_abs() {
-  local path="$1" dir=""
-  case "${path}" in
-    /*) printf '%s' "${path}" ;;
-    *) dir="$(cd -- "$(dirname -- "${path}")" 2>/dev/null && pwd -P)" || return 1; printf '%s/%s' "${dir}" "$(basename -- "${path}")" ;;
-  esac
+#
+# The absolute path of the npm found ($2) into the variable NAMED by $1; its directory is read byte for byte.
+safe_gate_lane_abs_into() {
+  local __la_path="$2" __la_dir=""
+  if [[ "${__la_path}" != /* ]]; then
+    safe_gate_dirname_into __la_dir "${__la_path}"
+    safe_gate_physical_dir_into __la_dir "${__la_dir}" || return 1
+    __la_path="${__la_dir%/}/${__la_path##*/}"
+  fi
+  printf -v "$1" '%s' "${__la_path}"
 }
 
 # The one question put to the version manager: which npm it runs in the project
@@ -6195,7 +6234,7 @@ safe_gate_lane_resolve_runtime() {
       SAFE_GATE_LANE_REASON="a version manager's shim whose installation directory cannot be established"
       return 2
     fi
-    installs_dir="$(cd -- "${shim_entry%/*}/installs" 2>/dev/null && pwd -P)" || installs_dir=""
+    safe_gate_physical_dir_into installs_dir "${shim_entry%/*}/installs" || installs_dir=""
     if [[ -z "${installs_dir}" || "${installs_dir}" == "/" ]]; then
       SAFE_GATE_LANE_REASON="a version manager's shim whose installation directory cannot be established"
       return 2
@@ -6211,23 +6250,23 @@ safe_gate_lane_resolve_runtime() {
     via_manager=1
     from_shim=1
   else
-    real="$(safe_gate_lane_abs "${real_raw}")" || return 1
+    safe_gate_lane_abs_into real "${real_raw}" || return 1
     npm_bin="${real}"
   fi
   [[ "${npm_bin}" == /* && -f "${npm_bin}" && -x "${npm_bin}" ]] || return 1
-  bindir="$(dirname -- "${npm_bin}")"
-  npm_real="$(realpath -- "${npm_bin}" 2>/dev/null)" || return 1
+  safe_gate_dirname_into bindir "${npm_bin}"
+  safe_gate_realpath_into npm_real "${npm_bin}" || return 1
   if (( from_shim )); then
     # The answer must lie inside that directory, read through every link: the
     # launcher's directory and the launcher file here, the Node beside it and
     # npm's directory below. The launcher is then run at that canonical
     # directory, never at the spelling the manager gave.
-    bindir_real="$(cd -P -- "${bindir}" 2>/dev/null && pwd -P)" || bindir_real=""
+    safe_gate_physical_dir_into bindir_real "${bindir}" -P || bindir_real=""
     if [[ -z "${bindir_real}" || "${bindir_real}" != "${installs_dir}/"* || "${npm_real}" != "${installs_dir}/"* ]]; then
       SAFE_GATE_LANE_REASON="a version manager's npm answer outside the manager's installation directory (${npm_bin##*/})"
       return 2
     fi
-    npm_bin="${bindir_real}/$(basename -- "${npm_bin}")"
+    npm_bin="${bindir_real}/${npm_bin##*/}"
     bindir="${bindir_real}"
   fi
   node_bin="${bindir}/node"
@@ -6267,13 +6306,13 @@ safe_gate_lane_resolve_runtime() {
       return 2
     fi
     if (( from_shim )); then
-      node_real="$(realpath -- "${node_bin}" 2>/dev/null)" || node_real=""
+      safe_gate_realpath_into node_real "${node_bin}" || node_real=""
       if [[ -z "${node_real}" || "${node_real}" != "${installs_dir}/"* ]]; then
         SAFE_GATE_LANE_REASON="a version manager's npm answer outside the manager's installation directory (${npm_bin##*/})"
         return 2
       fi
     fi
-    npm_dir="$(cd -- "${bindir}/../lib/node_modules/npm" 2>/dev/null && pwd -P)" || npm_dir=""
+    safe_gate_physical_dir_into npm_dir "${bindir}/../lib/node_modules/npm" || npm_dir=""
     if [[ -z "${npm_dir}" ]]; then
       SAFE_GATE_LANE_REASON="a version manager's npm installation whose npm directory cannot be found (${npm_bin##*/})"
       return 2
@@ -6285,7 +6324,8 @@ safe_gate_lane_resolve_runtime() {
     SAFE_GATE_LANE_NPM=("${npm_bin}")
   elif [[ "${npm_real}" == */npm-cli.js && -f "${npm_real}" && -x "${node_bin}" ]]; then
     SAFE_GATE_LANE_NPM=("${node_bin}" "${npm_real}")
-    npm_dir="$(cd -- "$(dirname -- "${npm_real}")/.." 2>/dev/null && pwd -P)" || return 2
+    safe_gate_dirname_into npm_dir "${npm_real}"
+    safe_gate_physical_dir_into npm_dir "${npm_dir}/.." || return 2
   else
     SAFE_GATE_LANE_REASON="an npm launcher the lane cannot follow (it is neither a version manager's launcher nor npm's own CLI file with a Node beside it): ${npm_bin##*/}"
     return 2
@@ -6440,8 +6480,9 @@ safe_gate_lane_check_node_options() {
 }
 
 safe_gate_lane_build_env() {
-  local name key
-  SAFE_GATE_LANE_ENV=("PATH=$(dirname -- "${SAFE_GATE_LANE_NODE}"):/usr/local/bin:/usr/bin:/bin")
+  local name key node_dir=""
+  safe_gate_dirname_into node_dir "${SAFE_GATE_LANE_NODE}"
+  SAFE_GATE_LANE_ENV=("PATH=${node_dir}:/usr/local/bin:/usr/bin:/bin")
   for name in HOME USER LOGNAME LANG LANGUAGE TZ TMPDIR NODE_ENV SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS \
       HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY http_proxy https_proxy no_proxy all_proxy; do
     safe_gate_lane_add_env "${name}" || true
@@ -8470,7 +8511,7 @@ safe_gate_project_lane_operator_root() { safe_gate_run_config_dir; }
 safe_gate_project_lane_as_operator() {
   local audit="$1" runner
   shift
-  runner="$(dirname -- "${audit}")/safe-run"
+  runner="${audit%/*}/safe-run"   # an expansion, not dirname: safe_gate_dirname_into
   (
     # the writers run with the auditor and the runner given here (in the lane, the siblings of the dispatcher: the same files the resolvers
     # would name); their children find their own siblings from their own resolved location, and nothing of the environment names any of
@@ -8522,7 +8563,7 @@ safe_gate_project_lane_approve() {
 # $1 audit, $2 kind (grant|block), $3 name, $4 version.
 safe_gate_project_lane_host_allow() {
   local audit="$1" kind="$2" name="$3" version="$4" runner
-  runner="$(dirname -- "${audit}")/safe-run"
+  runner="${audit%/*}/safe-run"   # an expansion, not dirname: safe_gate_dirname_into
   if [[ ! -x "${runner}" ]]; then
     safe_gate_err "safe: project lane: safe-run is not installed beside the dispatcher (${runner}); the host-allow entry for ${name}@${version} was NOT recorded"
     return 1
