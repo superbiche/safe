@@ -101,16 +101,25 @@ safe_test_lock_root() {
 
 # Whether nothing is mounted on the directory $1 (its canonical path) or anywhere below it; if something is, or if that cannot be known, one line of stderr says so and the answer is no.
 # The kernel's list of mounts is asked, not the device numbers: a bind mount of the same file system has the device of its surroundings, and `find -xdev` and `rm --one-file-system` enter it.
-# In the list a space, a tab, a newline and a backslash of a path are \040, \011, \012 and \134, which printf reads in its format (not with %b, which reads `\0401` as one number).
+# Every row has to be a whole one, proc(5): <mount ID> <parent ID> <major:minor> <root> <mount point> <options> [<tag> ...] - <type> <source> <super options>, its fields one space apart.
+# The root is a path, or for a mounted namespace (docker, ip netns) what the kernel writes there, `net:[4026532123]`. A space, a tab, a newline and a backslash of a path are \040, \011,
+# \012 and \134, which printf reads in its format (not with %b, which reads `\0401` as one number). Read as bytes: a path need not be text in the caller's locale.
 safe_test_nothing_mounted_in() {
-  local root="$1" point why='the mounts of this machine cannot be read'
-  while IFS=' ' read -r _ _ _ _ point _; do
-    [[ "$point" == /* ]] || { why='the list of mounts of this machine cannot be understood'; break; }
-    why=""
-    # shellcheck disable=SC2059
-    printf -v point "${point//%/%%}"
-    [[ "$point/" != "$root"/* ]] || { why="something is mounted at $point"; break; }
-  done 2>/dev/null < /proc/self/mountinfo || true
+  local LC_ALL=C root="$1" list line point n=0 why='the mounts of this machine cannot be read'
+  local row='^[0-9]+ [0-9]+ [0-9]+:[0-9]+ (/[^ ]*|[a-z_]+:\[[0-9]+\]) (/([^ \]|\\[0-3][0-7][0-7])*) [^ ]+( [^ ]+)* - [^ ]+ [^ ]+ [^ ]'
+  if list="$(/usr/bin/cat /proc/self/mountinfo 2>/dev/null && printf x)"; then
+    if [[ "$list" != *$'\n'x ]]; then why='the list of mounts of this machine is empty or cut short'
+    else
+      while IFS= read -r line; do
+        n=$((n + 1))
+        [[ "$line" =~ $row ]] || { why="row $n of the list of mounts of this machine cannot be understood"; break; }
+        why="" point="${BASH_REMATCH[2]}"
+        # shellcheck disable=SC2059
+        printf -v point "${point//%/%%}"
+        [[ "$point/" != "$root"/* ]] || { why="something is mounted at $point"; break; }
+      done <<< "${list%$'\n'x}"
+    fi
+  fi
   [[ -n "$why" ]] || return 0
   printf 'safe-test: nothing is removed from %s: %s\n' "$root" "$why" >&2
   return 1
@@ -119,7 +128,9 @@ safe_test_nothing_mounted_in() {
 # Removes the root $1: its contents first, its lock and its marker last, so that a removal that is cut short leaves a root the next run still recognizes. A read-only or closed directory
 # (chmod 555, chmod 000) is opened first, one inside another too. Only directories are: removing a file does not depend on the file's mode, and a file can be a hard link to one outside the
 # root (a local git clone makes them), whose mode is not ours to change. No link is followed. A root with a mount in it stays as it is, all of it: what is mounted there is not ours, and
-# neither its files nor its mode may change. That is asked again before each step that changes something, and rm refuses an operand that is on another device than its parent.
+# neither its files nor its mode may change. The invariant a shell can hold: the list of mounts is read again before each step that changes something, and in between rm neither takes an
+# operand on another device than its parent (--preserve-root=all) nor enters another device (--one-file-system). A bind mount of the same device that another process makes while find or rm
+# is walking the root is outside it: no shell command checks and removes in one step.
 safe_test_remove_root() {
   local root
   local -a contents remove=(/usr/bin/rm -rf --one-file-system --preserve-root=all --)

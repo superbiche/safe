@@ -193,9 +193,13 @@ else
   new_parent; make_root safe-test-env.Beside dead; mkdir "$R.d"
   /usr/bin/unshare -r -m /usr/bin/bash -c '. "$1"; /usr/bin/mount -t tmpfs none "$2.d" && safe_test_remove_root "$2"' _ "$LIB" "$R" > "$OUT" 2>&1
   check 'a mount beside the root, whose name begins with the name of the root, does not keep it' test ! -e "$R" -a ! -s "$OUT"
+  # a mounted namespace, as docker and `ip netns` keep them: its row has no path as its root
+  new_parent; make_root safe-test-env.Spaces dead; : > "$P/namespace"
+  /usr/bin/unshare -r -m -n /usr/bin/bash -c '. "$1"; /usr/bin/mount --bind /proc/self/ns/net "$3" && /usr/bin/grep -q " net:\[[0-9]*\] $3 " /proc/self/mountinfo && safe_test_remove_root "$2"' _ "$LIB" "$R" "$P/namespace" > "$OUT" 2>&1
+  check 'a namespace mounted beside the root does not keep it' test ! -e "$R" -a ! -s "$OUT"
   # the list of mounts cannot be read (no /proc), or says nothing, or is something else: nothing is removed
-  for row in 'cannot be read:true:the mounts of this machine cannot be read' 'is empty:: > /proc/self/mountinfo:the mounts of this machine cannot be read' \
-    'is not one:printf "%s\n" "a b c d e f" > /proc/self/mountinfo:the list of mounts of this machine cannot be understood'; do
+  for row in 'cannot be read:true:the mounts of this machine cannot be read' 'is empty:: > /proc/self/mountinfo:the list of mounts of this machine is empty or cut short' \
+    'is not one:printf "%s\n" "a b c d e f" > /proc/self/mountinfo:row 1 of the list of mounts of this machine cannot be understood'; do
     new_parent; make_root safe-test-env.NoList dead; chmod 0555 "$R/home/deep"; label="${row%%:*}"; why="${row##*:}"; row="${row#*:}"
     /usr/bin/unshare -r -m /usr/bin/bash -c '. "$1"; /usr/bin/mount -t tmpfs none /proc && /usr/bin/mkdir /proc/self && eval "$3" && safe_test_remove_root "$2"' _ "$LIB" "$R" "${row%:*}" > "$OUT" 2>&1
     check "left whole, the list of mounts $label" test -f "$R/home/deep/file" -a "$(stat -c %a "$R/home/deep")" = 555 -a "$(cat "$OUT")" = "safe-test: nothing is removed from $R: $why"
@@ -215,6 +219,58 @@ else
   reclaim; check 'the same root once nothing is mounted in it: the next run removes it, and what was mounted there stays' \
     test ! -e "$R" -a "$(cat "$OUT")" = "safe-test: removed 1 abandoned test root(s) of interrupted runs in $P" -a "$(cat "$P.shown/keep" "$P.shown/closed/keep")" = $'shown\nshown' -a "$(stat -c %a "$P.shown")" = 555
 fi
+
+# The rows of the list, given to the function as it is in the library but for the name of the file. One row that is not whole, wherever it stands, and nothing is removed.
+eval "$(sed -n '/^safe_test_nothing_mounted_in() {/,/^}/p' "$LIB" | sed 's/^safe_test_nothing_mounted_in/list_check/; s@/proc/self/mountinfo@/dev/stdin@')"
+eval "$(sed -n '/^safe_test_nothing_mounted_in() {/,/^}/p' "$LIB" | sed 's/^safe_test_nothing_mounted_in/broken_check/; s@/usr/bin/cat /proc/self/mountinfo@broken_read@')"
+GOOD='36 35 98:0 /mnt1 /unrelated rw,noatime shared:1 - ext3 /dev/root rw,errors=continue'
+broken_read() { printf '%s\n' "$GOOD"; return 1; }
+list_case() { # <label> <what is said after "nothing is removed from /the/root: ", nothing for a list that is accepted> <the list, byte for byte>
+  local rc=0 want=1 said="${2:+safe-test: nothing is removed from /the/root: $2}"
+  local verdict=refused; [[ -n "$2" ]] || { want=0; verdict=accepted; }
+  printf '%s' "$3" | list_check /the/root > "$OUT" 2>&1 || rc=$?
+  if [[ "$rc" == "$want" && "$(cat "$OUT")" == "$said" ]]; then pass "the list of mounts, $verdict: $1"; else fail "the list of mounts: $1 (rc=$rc): $(cat "$OUT")"; fi
+}
+list_case 'a row with one tag' '' "$GOOD"$'\n'
+list_case 'no tag, several tags, a tag without a value, more words after the super options' '' $'1 0 0:1 / / rw - rootfs rootfs rw\n2 1 8:1 / /a rw shared:1 master:2 propagate_from:3 - ext4 /dev/sda1 rw\n3 1 8:2 / /b ro unbindable - xfs /dev/sdb rw,a b\n'
+list_case 'a mounted namespace' '' $'9 1 0:4 net:[4026532736] /run/docker/netns/x rw shared:254 - nsfs nsfs rw\n'
+list_case 'the four escapes, a percent sign and a byte that is no text' '' $'9 1 0:4 / /a\\040b\\011c\\012d\\134e%s\351 rw - tmpfs none rw\n'
+list_case 'a mount in the root, with tags' 'something is mounted at /the/root/a 1' "$GOOD"$'\n9 1 0:4 / /the/root/a\\0401 rw shared:1 master:2 - tmpfs none rw\n'
+while IFS='|' read -r label bad; do
+  list_case "$label" 'row 1 of the list of mounts of this machine cannot be understood' "$bad"$'\n'
+  list_case "$label, after a good row and before another" 'row 2 of the list of mounts of this machine cannot be understood' "$GOOD"$'\n'"$bad"$'\n'"$GOOD"$'\n'
+done <<'ROWS'
+five words|a b c d /unrelated
+nothing in the row|
+a mount ID that is no number|x6 35 98:0 / /unrelated rw shared:1 - ext3 /dev/root rw
+a negative mount ID|-36 35 98:0 / /unrelated rw shared:1 - ext3 /dev/root rw
+a parent ID that is no number|36 3x 98:0 / /unrelated rw shared:1 - ext3 /dev/root rw
+a device without a minor number|36 35 98 / /unrelated rw shared:1 - ext3 /dev/root rw
+a device whose major number is no number|36 35 a:0 / /unrelated rw shared:1 - ext3 /dev/root rw
+a device whose minor number is no number|36 35 98:0x / /unrelated rw shared:1 - ext3 /dev/root rw
+a root that is no path|36 35 98:0 mnt1 /unrelated rw shared:1 - ext3 /dev/root rw
+a root that is nearly a namespace|36 35 0:4 net:[x] /unrelated rw shared:1 - nsfs nsfs rw
+a mount point that is no path|36 35 98:0 / unrelated rw shared:1 - ext3 /dev/root rw
+an escape of two digits|36 35 98:0 / /unrelated\04 rw shared:1 - ext3 /dev/root rw
+an escape that is not octal|36 35 98:0 / /unrelated\089 rw shared:1 - ext3 /dev/root rw
+an escape that is no byte|36 35 98:0 / /unrelated\400 rw shared:1 - ext3 /dev/root rw
+a backslash with a letter|36 35 98:0 / /unrelated\n rw shared:1 - ext3 /dev/root rw
+a backslash at the end|36 35 98:0 / /unrelated\ rw shared:1 - ext3 /dev/root rw
+no mount options|36 35 98:0 / /unrelated - ext3 /dev/root rw
+no separator|36 35 98:0 / /unrelated rw shared:1 ext3 /dev/root rw
+a separator that is longer|36 35 98:0 / /unrelated rw shared:1 -- ext3 /dev/root rw
+nothing after the separator|36 35 98:0 / /unrelated rw shared:1 -
+no source and no super options|36 35 98:0 / /unrelated rw shared:1 - ext3
+no super options|36 35 98:0 / /unrelated rw shared:1 - ext3 /dev/root
+super options that are empty|36 35 98:0 / /unrelated rw shared:1 - ext3 /dev/root 
+an empty source|36 35 98:0 / /unrelated rw shared:1 - tmpfs  rw
+two spaces between fields|36 35  98:0 / /unrelated rw shared:1 - ext3 /dev/root rw
+ROWS
+list_case 'nothing in it' 'the list of mounts of this machine is empty or cut short' ''
+list_case 'its last row without an end' 'the list of mounts of this machine is empty or cut short' "$GOOD"$'\n'"$GOOD"
+list_check /the/root < / > "$OUT" 2>&1; check 'the list of mounts, refused: it cannot be read' test $? = 1 -a "$(cat "$OUT")" = 'safe-test: nothing is removed from /the/root: the mounts of this machine cannot be read'
+broken_check /the/root > "$OUT" 2>&1; check 'the list of mounts, refused: the read fails after a good row' test $? = 1 -a "$(cat "$OUT")" = 'safe-test: nothing is removed from /the/root: the mounts of this machine cannot be read'
+list_check /the/root < /proc/self/mountinfo > "$OUT" 2>&1; check "the list of mounts, accepted: this machine's own" test $? = 0 -a ! -s "$OUT"
 
 # --- 7. a removal that is cut short ----------------------------------------------------------------------------------------------------------------------------------------------------------------
 # rm leaves one entry of the root: the root is still recognized, and the next run ends it. The stand-in is the machine's rm but for that entry, in a namespace that ends with the case.
