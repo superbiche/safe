@@ -98,7 +98,7 @@ func (r *run) scan(m auditmachine.Machine, project string, options auditmachine.
 	view, err := privtrust.LoadStrict(privtrust.StoresForConfigRoot(r.h.Roots.Config))
 	if err != nil {
 		// What is not known to be private would be asked about in public.
-		return "", fmt.Errorf("cannot read the private registries (%v); nothing was scanned: safe audit asks public services about every package it does not know as private", err)
+		return "", fmt.Errorf("cannot read private-registry stores (%v); nothing was scanned: safe audit asks public services about every package it does not know as private", err)
 	}
 	filtered, err := r.scratch("private.")
 	if err != nil {

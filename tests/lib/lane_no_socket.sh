@@ -37,7 +37,13 @@ lane_no_socket_check() {
   done
   unset IFS
   # the directories the reader falls back to, as the auditor's code defines them (evaluated with the home as HOME)
-  decl="$(sed -n '/^TOOL_PROBE_DIRS=(/,/^)/p' "$auditor")"
+  if [[ "$(head -c 2 "$auditor" | tr -d '\0')" == '#!' ]]; then
+    decl="$(sed -n '/^TOOL_PROBE_DIRS=(/,/^)/p' "$auditor")"
+  else
+    # the Go: its own list, from the source it was built from
+    decl="$(sed -n '/^func ProbeDirs(/,/^}/p' "$(dirname "${BASH_SOURCE[0]}")/../../internal/audittool/tools.go" | grep -o 'home + "[^"]*"' | sed 's/^home + "\(.*\)"$/"$HOME\1"/')"
+    [[ -z "$decl" ]] || decl="TOOL_PROBE_DIRS=($decl)"
+  fi
   if [[ -z "$decl" ]]; then
     printf 'the fallback directories could not be read from %s\n' "$auditor" >&2
     found=1

@@ -697,6 +697,11 @@ case_shapes_are_the_real_ones() {
       printf ',"%s":%s' "$entry" "$(lane_shape_derive "${files[@]}")"
     done
     printf '}\n'; } | jq -S . > "$generated"
+  # The report of the Go counts the packages of each lockfile (ticket 2840), which no consumer here reads. The Bash is what a release has: the file gets these members with the slice that
+  # deletes it.
+  if [[ -f "$ROOT/bin/safe-audit" ]] && safe_test_ported safe-audit; then
+    jq -S 'walk(if type == "object" then with_entries(select(.key | startswith(".lockfiles") | not)) else . end)' "$generated" > "$generated.new" && mv "$generated.new" "$generated"
+  fi
   if [[ -n "${LANE_SHAPES_UPDATE:-}" ]]; then
     # Regeneration never blesses: it shows what changed, writes only when every case before it passed, and the run is RED whatever happens, so that
     # the file a change leaves behind is confirmed by a run without the variable and read as a diff, never taken for granted.

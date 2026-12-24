@@ -520,6 +520,20 @@ SRI_CORP="$(sri_of "corp-lib-1.0.0")"
 SRI_PUB="$(sri_of "pub-1.0.0")"
 SRI_CONF="$(sri_of "conf-lib-1.0.0")"
 
+# The Go leaves the private names out for every caller, with or without --filter-private-npm (ticket 2117), in the lockfiles of every package manager; syft, which asks nobody, reads the
+# files of the project as they are (ticket 2133).
+if safe_test_ported safe-audit; then
+  names_for_syft='\.npmrc'
+  no_flag='.private_npm_filter.filtered == true and .private_npm_filter.omitted == 1'
+  asks_public='^(OSV_LOCK|NPM_AUDIT_FILE)'
+  q1_status=ok q1_omitted=3
+else
+  names_for_syft='@corp/lib|@corp/app|bundled-priv-helper|\.npmrc'
+  no_flag='has("private_npm_filter") | not'
+  asks_public='^(OSV_LOCK|NPM_AUDIT_FILE|SYFT_FILE)'
+  q1_status=partial q1_omitted=1
+fi
+
 # --- Case 1: Trusted private origin end-to-end (install + ci + scan filtering + logging) ---
 setup_case c1_trusted || exit 1
 "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
@@ -571,7 +585,7 @@ if (( LAST_RC == 0 )) \
   && grep -E '^NPM_AUDIT_FILE' "${LOG}" | grep -q 'pub' \
   && ! grep -E '^NPM_AUDIT_FILE' "${LOG}" | grep -qE '@corp/lib|@corp/app|bundled-priv-helper|\.npmrc' \
   && grep -E '^SYFT_FILE' "${LOG}" | grep -q 'composer\.lock' \
-  && ! grep -E '^SYFT_FILE' "${LOG}" | grep -qE '@corp/lib|@corp/app|bundled-priv-helper|\.npmrc' \
+  && ! grep -E '^SYFT_FILE' "${LOG}" | grep -qE "${names_for_syft}" \
   && grep -q "^COMPOSER_AUDIT	${PROJ}	" "${LOG}" \
   && grep -q '2 private-registry lockfile entry(ies) omitted from npm scanners so no private identity reaches public scanners' "${CASE}/stderr" \
   && grep -q 'critical findings: composer 1; detail: safe audit repo-audit . --filter-private-npm' "${CASE}/stderr"; then
@@ -890,18 +904,6 @@ else
 fi
 fi
 
-# The Go leaves the private names out for every caller, with or without --filter-private-npm (ticket 2117), in the lockfiles of every package manager; syft, which asks nobody, reads the
-# files of the project as they are (ticket 2133).
-if safe_test_ported safe-audit; then
-  no_flag='.private_npm_filter.filtered == true and .private_npm_filter.omitted == 1'
-  asks_public='^(OSV_LOCK|NPM_AUDIT_FILE)'
-  q1_status=ok q1_omitted=3
-else
-  no_flag='has("private_npm_filter") | not'
-  asks_public='^(OSV_LOCK|NPM_AUDIT_FILE|SYFT_FILE)'
-  q1_status=partial q1_omitted=1
-fi
-
 # --- Case 9: Direct repo-audit without --filter-private-npm; with it records private_npm_filter and isolates cache ---
 setup_case c9_repo_audit_flag || exit 1
 "${LAYOUT}/safe-core" private-trust registry-add --policy "${RUN_CFG}/private-registries.json" \
@@ -1143,6 +1145,8 @@ else
   fail "c13_ns_query_fails: rc=${ns_i_rc} err=$(cat "${CASE}/ns-i.err" 2>/dev/null) res=$(cat "${CASE}/ns-i.json" 2>/dev/null) log=$(cat "${LOG}")"
 fi
 
+# The Go asks no other program: it reads the stores itself.
+if ! safe_test_ported safe-audit; then
 # (ii) The core exits 0 with a document of another shape. The stand-in replies the line the case
 #      wrote beside it; the first answer is the control: the core's own "nothing is registered"
 #      document is accepted, so the refusals below are due to the shape and to nothing else.
@@ -1198,6 +1202,7 @@ done <<'ANSWERS'
 {"schema_version":1,"ok":true,"private_namespaces":[1]}
 [{"schema_version":1,"ok":true}]
 ANSWERS
+fi
 
 # --- Case 14: npm audit reads the npm lockfile of every project root, listed by discovery or not ---
 # Discovery lists regular files a project's .safe-audit does not ignore. A lockfile that is a symbolic

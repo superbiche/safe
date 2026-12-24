@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/superbiche/safe/internal/auditmachine"
+	"github.com/superbiche/safe/internal/auditremote"
 	"github.com/superbiche/safe/internal/audittool"
 	"github.com/superbiche/safe/internal/callerenv"
 	"github.com/superbiche/safe/internal/discovery"
@@ -15,6 +17,14 @@ import (
 	"github.com/superbiche/safe/internal/privtrust"
 	"github.com/superbiche/safe/internal/roots"
 )
+
+// The test binary is also the program a scan puts on another machine.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == auditremote.AgentCommand {
+		os.Exit(Agent("test"))
+	}
+	os.Exit(m.Run())
+}
 
 func write(t *testing.T, path, text string) string {
 	t.Helper()
@@ -72,6 +82,9 @@ func newMachine(t *testing.T, environ ...string) *machine {
 		if err := os.MkdirAll(path, 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := auditmachine.InitStores(h.Roots.Config+"/audit", h.Roots.Data+"/audit", true); err != nil {
+		t.Fatal(err)
 	}
 	m.run = &run{
 		h: h, ctx: context.Background(), work: dir + "/work", config: h.Roots.Config + "/audit", data: h.Roots.Data + "/audit",
