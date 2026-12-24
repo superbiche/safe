@@ -9,7 +9,7 @@ import (
 func TestPackageRoles(t *testing.T) {
 	common := strings.Fields("--ecosystem --installer --npm-userconfig --npm-globalconfig --registry --project-dir")
 	values := strings.Fields("--op --gate --dist-tag --evidence-progress")
-	switches := strings.Fields("--json --evidence-only --find-links-selected --python-isolated --uv-config-file-selected")
+	switches := strings.Fields("--json --evidence-only --batch --find-links-selected --python-isolated --uv-config-file-selected")
 	for _, cmd := range []string{"package-audit", "effective-sources"} {
 		check := func(args, want []string, message string) {
 			t.Helper()

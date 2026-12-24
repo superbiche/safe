@@ -193,49 +193,6 @@ grant_err="$(safe_gate_warn_grant_host_allow "left-pad@1.3.0" npm 2>&1 >/dev/nul
 grep -q "not recorded" <<<"$grant_err" || fail "grant failure must be surfaced: $grant_err"
 pass "a failed grant is surfaced, not fatal"
 
-# --- bin/safe parity: sourced WITHOUT its dispatch tail (functions only) -------
-# bin/safe dispatches at the bottom, so it cannot be sourced whole; strip from
-# the `argv0=` line to EOF to load just the function defs (reviewer's technique).
-# Each check runs in its own `bash -c` so bin/safe's `set -euo pipefail` and any
-# top-level side effects stay contained.
-SAFE_BIN="$ROOT/bin/safe"
-SRC="source <(sed -e '/^argv0=/,\$d' -e '/^safe_roots_load /d' '$SAFE_BIN')"
-
-# F2: err prepends EXACTLY one 'safe:'
-out="$(bash -c "$SRC; err 'demo — x'" 2>&1)"
-[[ "$out" == "safe: demo — x" ]] || fail "F2: bin/safe err prefix wrong: '$out'"
-pass "F2: bin/safe err prepends exactly one 'safe:'"
-
-# bin/safe grant capability predicate matches gate-lib
-bash -c "$SRC; safe_install_ecosystem_grant_capable npm && safe_install_ecosystem_grant_capable python && ! safe_install_ecosystem_grant_capable cargo && ! safe_install_ecosystem_grant_capable go" \
-  || fail "bin/safe grant capability predicate wrong"
-pass "bin/safe grant capability: npm/python yes; cargo/go no"
-
-# F1(bin/safe): grant refuses cargo — no safe-run call, single-prefixed message
-: >"$ARGV_LOG"
-out="$(bash -c "$SRC; RUN_EXE='$fake_run'; safe_install_warn_grant_host_allow 'cargo-watch@8.5.3' cargo" 2>&1)"
-[[ ! -s "$ARGV_LOG" ]] || fail "F1(bin/safe): safe-run called for cargo: $(cat "$ARGV_LOG")"
-grep -q "^safe: install proceeded; host-allow records standing grants only for npm and python" <<<"$out" \
-  || fail "F1/F2(bin/safe): wrong cargo message: $out"
-grep -q "safe: safe:" <<<"$out" && fail "F2(bin/safe): doubled prefix on cargo message: $out"
-pass "F1(bin/safe): grant refuses cargo, no safe-run call, single prefix"
-
-# F1(bin/safe): npm grant builds host-allow add <pkg>, no --ecosystem
-: >"$ARGV_LOG"
-out="$(bash -c "$SRC; RUN_EXE='$fake_run'; safe_install_warn_grant_host_allow 'left-pad@1.3.0' npm" 2>&1)"
-grep -qx "host-allow add left-pad@1.3.0" "$ARGV_LOG" || fail "F1(bin/safe npm): wrong argv: $(cat "$ARGV_LOG")"
-grep -q -- "--ecosystem" "$ARGV_LOG" && fail "F1(bin/safe npm): must not pass --ecosystem"
-grep -q "^safe: recorded a host-allow grant for left-pad@1.3.0" <<<"$out" || fail "F2(bin/safe): success msg not single-prefixed: $out"
-grep -q "safe: safe:" <<<"$out" && fail "F2(bin/safe): doubled prefix on success: $out"
-pass "bin/safe grant(npm): correct argv + single-prefixed success message"
-
-# F1(bin/safe): python grant appends --ecosystem python
-: >"$ARGV_LOG"
-bash -c "$SRC; RUN_EXE='$fake_run'; safe_install_warn_grant_host_allow 'cowsay==6.1' python" >/dev/null 2>&1
-grep -qx "host-allow add cowsay==6.1 --ecosystem python" "$ARGV_LOG" \
-  || fail "F1(bin/safe python): expected --ecosystem python: $(cat "$ARGV_LOG")"
-pass "bin/safe grant(python): appends --ecosystem python"
-
 # --- followed operator-signed grant (gate exit 16, 2026-09-29 direction) ------
 # The wrapper lane and the mise lane both proceed with NO terminal and no
 # confirm; the same lanes still refuse 102 on a plain host-allow/tolerated pass

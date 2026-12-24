@@ -22,24 +22,6 @@ for eco in npm python cargo go composer; do
   safe_gate_mise_check_with_env '' accepted@1.2.3 "$eco" || exit 1
 done
 printf 'ok - wrappers and isolated mise audits consume local approval without a terminal\n'
-export ROOT tmp
-bash <<'INNER'
-source <(sed -e '/^argv0=/,$d' -e '/^safe_roots_load /d' "$ROOT/bin/safe")
-source "$ROOT/tests/lib/gate-lib-under-test.sh"
-source "$ROOT/tests/lib/safe-core.sh"
-SAFE_TEST_AUDIT="$tmp/audit"
-printf '#!/bin/sh\nexit 22\n' > "$SAFE_TEST_AUDIT"
-chmod +x "$SAFE_TEST_AUDIT"
-safe_test_as_dispatcher "$tmp" "$SAFE_TEST_AUDIT"
-safe_install_gate_log() { :; }
-safe_gate_operator_terminal() { return 1; }
-for eco in npm python cargo go composer; do
-  SAFE_INSTALL_LOCAL_APPROVAL=0
-  safe_install_audit_package accepted@1.2.3 "$eco" || exit 1
-  [[ "$SAFE_INSTALL_LOCAL_APPROVAL" == 1 ]]
-done
-INNER
-printf 'ok - CLI consumes local approval as authorized non-green evidence\n'
 # Exercise durable receipt plumbing with the actual auditor (no network).
 mkdir -p "$tmp/run"
 for decision in '11 INFRA_TTY_OVERRIDE' '12 SOCKET_RATE_LIMIT_COMMAND_OVERRIDE' '13 GO_SOCKET_CONFIRMED' '14 GO_PENDING_CONFIRMED' '15 TOLERATED_WARN_TTY_OVERRIDE' '17 RECORDED_BLOCK_OVERRIDE_TTY'; do

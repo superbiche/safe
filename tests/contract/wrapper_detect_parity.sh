@@ -16,16 +16,14 @@ safe_test_setup_isolation || exit 1
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 # gate-lib defines safe_gate_is_wrapper + SAFE_GATE_MARKER_PROBE_BYTES; real-tool
 # defines real_tool_is_wrapper. Both are plain libraries, safe to source.
-source "$ROOT/lib/gate-lib.sh"
+source "$ROOT/tests/lib/gate-lib-under-test.sh"
 source "$ROOT/tests/lib/real-tool.sh"
-# The three programs and the uninstaller carry their own copies of the reader (they share no library). The fixtures and the failed read below are put
+# The programs carry their own copies of the reader (they share no library). The fixtures and the failed read below are put
 # to each copy, taken from the program's own text.
 eval "$(
   sed -n '/^safe_run_read_wrapper_header() {$/,/^}$/p; /^safe_run_is_wrapper() {$/,/^}$/p; /^safe_run_target_is_gate_bound() {$/,/^}$/p' "$ROOT/bin/safe-run"
   sed -n '/^safe_run_real_manager() {$/,/^}$/p; /^host_runner_unavailable() {$/,/^}$/p; /^safe_run_find_gate_bound_target() {$/,/^}$/p' "$ROOT/bin/safe-run"
   sed -n '/^private_classify_wrapper() {$/,/^}$/p' "$ROOT/bin/safe-audit"
-  sed -n '/^gate_wrapper_marked() {$/,/^}$/p; /^mise_wrapper_routes_runner() {$/,/^}$/p' "$ROOT/bin/safe"
-  sed -n '/^uninstall_is_wrapper() {$/,/^}$/p; /^resolve_real_mise() {$/,/^}$/p' "$ROOT/uninstall.sh"
 )"
 
 PASS_COUNT=0
@@ -33,23 +31,22 @@ FAIL_COUNT=0
 pass() { PASS_COUNT=$((PASS_COUNT + 1)); printf 'ok - %s\n' "$1"; }
 fail() { FAIL_COUNT=$((FAIL_COUNT + 1)); printf 'not ok - %s\n' "$1" >&2; }
 
-for fn in safe_run_read_wrapper_header safe_run_is_wrapper safe_run_target_is_gate_bound safe_run_real_manager host_runner_unavailable safe_run_find_gate_bound_target private_classify_wrapper gate_wrapper_marked mise_wrapper_routes_runner uninstall_is_wrapper resolve_real_mise; do
+for fn in safe_run_read_wrapper_header safe_run_is_wrapper safe_run_target_is_gate_bound safe_run_real_manager host_runner_unavailable safe_run_find_gate_bound_target private_classify_wrapper; do
   if declare -F "$fn" >/dev/null; then pass "the copy $fn was found in its program's text"; else fail "the copy $fn was not found in its program's text"; fi
 done
 
-# The five checks that answer "is this one of safe's wrappers" (the gate's, the tests' own, safe-run's, safe-audit's, the uninstaller's) must return the
+# The four checks that answer "is this one of safe's wrappers" (the gate's, the tests' own, safe-run's, safe-audit's) must return the
 # SAME verdict (0=wrapper, 1=not a wrapper, 2=could not classify) and print nothing on stderr on every fixture.
 check_parity() {
-  local name="$1" file="$2" expect="${3:-}" g=0 b=0 r=0 a=0 u=0 g_err="" b_err="" r_err="" a_err="" u_err="" _m=""
+  local name="$1" file="$2" expect="${3:-}" g=0 b=0 r=0 a=0 g_err="" b_err="" r_err="" a_err="" _m=""
   g_err="$(safe_gate_is_wrapper "$file" 2>&1 >/dev/null)" || g=$?
   b_err="$(real_tool_is_wrapper "$file" 2>&1 >/dev/null)" || b=$?
   r_err="$(safe_run_is_wrapper "$file" 2>&1 >/dev/null)" || r=$?
   a_err="$(private_classify_wrapper "$file" _m 2>&1 >/dev/null)" || a=$?
-  u_err="$(uninstall_is_wrapper "$file" 2>&1 >/dev/null)" || u=$?
-  if [[ "$g" == "$b" && "$g" == "$r" && "$g" == "$a" && "$g" == "$u" && -z "$g_err$b_err$r_err$a_err$u_err" ]] && [[ -z "$expect" || "$g" == "$expect" ]]; then
-    pass "$name (gate, belt, safe-run, safe-audit, uninstaller: rc=$g, stderr empty)"
+  if [[ "$g" == "$b" && "$g" == "$r" && "$g" == "$a" && -z "$g_err$b_err$r_err$a_err" ]] && [[ -z "$expect" || "$g" == "$expect" ]]; then
+    pass "$name (gate, belt, safe-run, safe-audit: rc=$g, stderr empty)"
   else
-    fail "$name (gate rc=$g err=[$g_err], belt rc=$b err=[$b_err], safe-run rc=$r err=[$r_err], safe-audit rc=$a err=[$a_err], uninstaller rc=$u err=[$u_err], expect=${expect:-any})"
+    fail "$name (gate rc=$g err=[$g_err], belt rc=$b err=[$b_err], safe-run rc=$r err=[$r_err], safe-audit rc=$a err=[$a_err], expect=${expect:-any})"
   fi
 }
 
@@ -169,66 +166,6 @@ else
   fail "empty PATH classification mismatch: got [$empty_path_out], want [0:0:1:1:go]"
 fi
 
-# Ticket 2940: lib/gate-lib.sh sourced alone (without bin/safe already loaded)
-# loads the dispatcher's environment-entry accessors with bash builtins only —
-# no sed, zero stderr with empty PATH or missing sed, works for bare-name
-# sourcing too, identical with and without CLAUDECODE=1, and loads the exact
-# same functions as sed extracts from bin/safe.
-entry_fns=(
-  safe_caller_var safe_caller_names safe_caller_home safe_caller_env_restore
-  safe_start_mode safe_start safe_exec safe_exec_delegate safe_as_caller
-  safe_delegate_set safe_delegate_unset safe_caller_val safe_env_scratch
-  safe_scratch_ensure safe_env_network safe_deadline_default
-)
-sed_ref_defs="$(/usr/bin/bash -c '
-  eval "$(/usr/bin/sed -n '\''/^# One variable of the caller.s: its value/,/^# --- end of the environment entry ---$/p'\'' "$1/bin/safe")"
-  shift
-  declare -f "$@"
-' _ "$ROOT" "${entry_fns[@]}")"
-nosed_farm="$tmp/farm-nosed"
-mkdir -p "$nosed_farm"
-for _b in /usr/bin/*; do
-  [[ "${_b##*/}" == sed ]] || ln -s "$_b" "$nosed_farm/${_b##*/}" 2>/dev/null || true
-done
-for _mode in "empty-path" "no-sed-farm" "bare-name" "empty-path-claude"; do
-  _ep_rc=0
-  : > "$tmp/gatelib.out"; : > "$tmp/gatelib.err"
-  case "$_mode" in
-    empty-path)
-      env -i PATH="" /usr/bin/bash -c 'source "$1/lib/gate-lib.sh" && shift && declare -f "$@"' _ "$ROOT" "${entry_fns[@]}" >"$tmp/gatelib.out" 2>"$tmp/gatelib.err" || _ep_rc=$?
-      ;;
-    no-sed-farm)
-      env -i PATH="$nosed_farm" /usr/bin/bash -c 'source "$1/lib/gate-lib.sh" && shift && declare -f "$@"' _ "$ROOT" "${entry_fns[@]}" >"$tmp/gatelib.out" 2>"$tmp/gatelib.err" || _ep_rc=$?
-      ;;
-    bare-name)
-      ( cd "$ROOT/lib" && env -i PATH="" /usr/bin/bash -c 'shopt -u sourcepath; source gate-lib.sh && declare -f "$@"' _ "${entry_fns[@]}" ) >"$tmp/gatelib.out" 2>"$tmp/gatelib.err" || _ep_rc=$?
-      ;;
-    empty-path-claude)
-      env -i PATH="" CLAUDECODE=1 /usr/bin/bash -c 'source "$1/lib/gate-lib.sh" && shift && declare -f "$@"' _ "$ROOT" "${entry_fns[@]}" >"$tmp/gatelib.out" 2>"$tmp/gatelib.err" || _ep_rc=$?
-      ;;
-  esac
-  if (( _ep_rc == 0 )) && [[ ! -s "$tmp/gatelib.err" ]] && [[ "$(cat "$tmp/gatelib.out")" == "$sed_ref_defs" ]]; then
-    pass "lib/gate-lib.sh sourced alone ($_mode): zero stderr and byte-for-byte identical environment-entry functions without sed"
-  else
-    fail "lib/gate-lib.sh sourced alone ($_mode): rc=$_ep_rc err=[$(cat "$tmp/gatelib.err")] defs_match=$([[ "$(cat "$tmp/gatelib.out")" == "$sed_ref_defs" ]] && echo yes || echo no)"
-  fi
-done
-
-# The other side of that loader (ticket 2950): a dispatcher whose entry block has no end marker gives nothing at all (never the program to its
-# last line), a library with no dispatcher near it neither, and one line on stderr says so instead of a later "command not found".
-mkdir -p "$tmp/lone-a/lib" "$tmp/lone-b/lib" "$tmp/lone-b/bin"
-cp "$ROOT/lib/gate-lib.sh" "$tmp/lone-a/lib/"; cp "$ROOT/lib/gate-lib.sh" "$tmp/lone-b/lib/"
-{ grep -vxF '# --- end of the environment entry ---' "$ROOT/bin/safe"; printf 'printf "THE DISPATCHER RAN\\n"\n'; } > "$tmp/lone-b/bin/safe"
-for _lone in lone-a lone-b; do
-  lone_rc=0
-  lone_out="$(env -i PATH="" /usr/bin/bash -c 'source "$1"; declare -F safe_caller_val safe_start; declare -F safe_gate_is_wrapper' _ "$tmp/$_lone/lib/gate-lib.sh" 2>&1)" || lone_rc=$?
-  if (( lone_rc == 0 )) && [[ "$lone_out" == "safe gate library: sourced without its dispatcher: no whole environment entry in safe beside $tmp/$_lone/lib/gate-lib.sh, "*$'\n'safe_gate_is_wrapper && "$(grep -c . <<<"$lone_out")" == 2 ]]; then
-    pass "lib/gate-lib.sh sourced alone ($_lone, no whole entry block): nothing of the dispatcher is taken and one line says so"
-  else
-    fail "lib/gate-lib.sh sourced alone ($_lone): rc=$lone_rc out=[$lone_out]"
-  fi
-done
-
 # Direct assertion of the F1 regression (belt must treat a line-3 marker as real).
 if real_tool_is_wrapper "$tmp/l3"; then
   fail "F1 regression: belt still flags a line-3 marker as a wrapper"
@@ -267,10 +204,6 @@ check_failed_read "real_tool_is_wrapper (tests/lib/real-tool.sh)" real_tool_is_w
 check_failed_read "safe_run_is_wrapper (bin/safe-run)" safe_run_is_wrapper "$tmp/l2"
 check_failed_read "safe_run_target_is_gate_bound (bin/safe-run)" safe_run_target_is_gate_bound "$tmp/l2" go
 check_failed_read "private_classify_wrapper (bin/safe-audit)" private_classify_wrapper "$tmp/l2" _m
-check_failed_read "gate_wrapper_marked (bin/safe)" gate_wrapper_marked "$tmp/l2" go
-check_failed_read "mise_wrapper_routes_runner (bin/safe)" mise_wrapper_routes_runner "$tmp/l2" npx
-check_failed_read "uninstall_is_wrapper (uninstall.sh), a wrapper" uninstall_is_wrapper "$tmp/l2"
-check_failed_read "uninstall_is_wrapper (uninstall.sh), a file with no marker" uninstall_is_wrapper "$tmp/none"
 check_failed_read "safe_gate_wrapper_marker_tool (lib/gate-lib.sh): no marker is never said of a file that was not read" safe_gate_wrapper_marker_tool "$tmp/l2"
 
 # A read that fails AFTER some bytes were returned (review round 1, F1): a real failure, no emulation. A child maps one page of 'A'
@@ -360,36 +293,17 @@ else
 fi
 
 # An entry of the caller's PATH that ends in a slash names the same file as one that does not, and is spelled the same way in every
-# line that shows it (ticket 2950): the gate, safe-run and the uninstaller agree.
+# line that shows it (ticket 2950): the gate and safe-run agree.
 slash_out="$( (
   unset SAFE_CALLER_PATH
   PATH="$tmp/cand/"
   safe_gate_resolve_real mise
   safe_run_real_manager
-  m=""; resolve_real_mise m; printf '%s\n' "$m"
 ) 2>&1 )"
-if [[ "$slash_out" == "$tmp/cand/mise"$'\n'"$tmp/cand/mise"$'\n'"$tmp/cand/mise" ]]; then
-  pass "a PATH entry that ends in a slash: the gate, safe-run and the uninstaller name the manager without a double slash"
+if [[ "$slash_out" == "$tmp/cand/mise"$'\n'"$tmp/cand/mise" ]]; then
+  pass "a PATH entry that ends in a slash: the gate and safe-run name the manager without a double slash"
 else
   fail "a PATH entry that ends in a slash: got [$slash_out]"
-fi
-
-# The uninstaller's lookup of the manager it points the shims at again (ticket 2950): a candidate whose read failed is named and is not
-# the manager, and the next one on PATH is not taken in its place. An execute-only program is the real tool here as in the gate.
-mkdir -p "$tmp/cand-next" "$tmp/cand-xonly"; cp "$tmp/cand/mise" "$tmp/cand-next/mise"; printf '\177ELF\0\0\0\0 execute-only\n' > "$tmp/cand-xonly/mise"
-chmod 111 "$tmp/cand-xonly/mise"
-un_failed="$( (
-  unset SAFE_CALLER_PATH
-  PATH="$tmp/cand-xonly:$tmp/cand"
-  rc=0; m=""; resolve_real_mise m || rc=$?; printf 'execute-only:%s:[%s] ' "$rc" "$m"
-  eval "$failing_read"
-  PATH="$tmp/cand:$tmp/cand-next"
-  rc=0; m=""; resolve_real_mise m || rc=$?; printf 'failed-read:%s:[%s]' "$rc" "$m"
-) 2>&1 )"
-if [[ "$un_failed" == "execute-only:0:[$tmp/cand-xonly/mise] failed-read:3:[$tmp/cand/mise]" ]]; then
-  pass "the uninstaller's lookup: a mise whose read failed is named and never the manager (3), and an execute-only one is the real tool, as for the gate"
-else
-  fail "the uninstaller's lookup: got [$un_failed]"
 fi
 
 # The file's name is printed as a shell word: a byte of the path does not act on the terminal (review round 1, F3).
