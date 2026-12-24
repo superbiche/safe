@@ -195,7 +195,7 @@ func directEntries(graph projectlane.Graph, dir, name string) (found []projectla
 				found = append(found, o)
 			}
 		}
-		if len(found) > 0 {
+		if len(found) > 0 && graph.Nearest() {
 			break
 		}
 	}

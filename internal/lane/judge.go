@@ -202,7 +202,7 @@ func (r *Run) readAdvisories(d *decision) {
 	}{nonNil(d.asked), sortedKeys(names)}
 	raw, _ := json.Marshal(request)
 	args := []string{"scanner-batch", "--evidence", "--state-dir", r.Storage.Dir("state")}
-	if eco := r.Manager.Ecosystem(); !r.npm() {
+	if eco := r.Manager.Ecosystem(); eco != "npm" {
 		// The ecosystem goes first: an auditor that does not know the option
 		// then answers nothing readable, never npm's advisories.
 		args = slices.Insert(args, 1, "--ecosystem", eco)
@@ -396,7 +396,7 @@ func (r *Run) acceptances(wanted []projectlane.WantedAcceptance) ([]projectlane.
 }
 
 func (r *Run) storeCall(entry string, request map[string]any) (out []byte, code int) {
-	if eco := r.Manager.Ecosystem(); !r.npm() {
+	if eco := r.Manager.Ecosystem(); eco != "npm" {
 		request["ecosystem"] = eco
 	}
 	raw, _ := json.Marshal(request)

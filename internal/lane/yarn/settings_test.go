@@ -99,3 +99,53 @@ httpsProxy: "${LOCAL_WEB:-}"
 		}
 	}
 }
+
+func fileOf(t *testing.T, text string) settings {
+	t.Helper()
+	s, err := projectSettings([]byte(text), func(string) (string, bool) { return "", false })
+	if err != nil || len(s.outside) > 0 {
+		t.Fatalf("%v %q", err, s.outside)
+	}
+	return s
+}
+
+func TestTheRegistriesOfTwoFilesAreOneList(t *testing.T) {
+	project := fileOf(t, "nodeLinker: node-modules\nnpmRegistryServer: https://registry.yarnpkg.com/\nnpmScopes:\n  acme:\n    npmRegistryServer: https://npm.acme.example\n")
+	home := fileOf(t, "nodeLinker: pnp\nnpmScopes:\n  acme:\n    npmAuthToken: secret\n  b:\n    npmRegistryServer: https://registry.yarnpkg.com\n")
+	merged := home.over(project)
+	want := map[string]any{
+		"acme": map[string]any{"npmRegistryServer": "https://npm.acme.example", "npmAuthToken": "secret"},
+		"b":    map[string]any{"npmRegistryServer": publicServer},
+	}
+	if !reflect.DeepEqual(merged.doc["npmScopes"], want) || merged.doc["npmRegistryServer"] != publicServer || merged.doc["nodeLinker"] != "pnp" {
+		t.Errorf("%+v", merged.doc)
+	}
+	if rest := project.alone(); !reflect.DeepEqual(rest.doc, map[string]any{"nodeLinker": "node-modules"}) {
+		t.Errorf("%+v", rest.doc)
+	}
+	if got := merged.scopes(); !reflect.DeepEqual(got, map[string]string{"@acme": "https://npm.acme.example", "@b": publicServer}) {
+		t.Errorf("%+v", got)
+	}
+	if scope := project.differs(home); scope != "" {
+		t.Errorf("%s differs", scope)
+	}
+	if scope := project.differs(fileOf(t, "npmScopes:\n  acme:\n    npmRegistryServer: https://other.example\n")); scope != "@acme" {
+		t.Errorf("two registries for one scope are taken as one (%q)", scope)
+	}
+	if got := (settings{}).over(settings{}).doc["npmRegistryServer"]; got != publicServer {
+		t.Errorf("without a word the registry is %v", got)
+	}
+}
+
+func TestANearerFileComesFirst(t *testing.T) {
+	near := fileOf(t, "nodeLinker: node-modules\n")
+	if what := near.under(fileOf(t, "nodeLinker: pnp\ncompressionLevel: 0\n")); what != "" || near.doc["nodeLinker"] != "node-modules" || near.doc["compressionLevel"] != "0" {
+		t.Errorf("%q %+v", what, near.doc)
+	}
+	if what := near.under(settings{outside: []string{"a plugin"}}); what == "" {
+		t.Error("what a file further up loads is taken")
+	}
+	if what := near.under(settings{release: "x.cjs"}); what == "" {
+		t.Error("a yarnPath further up is taken")
+	}
+}
