@@ -196,7 +196,9 @@ valid record names it for this project, the record does not say kept, the
 directory is the very object recorded, owned by the user and on the project's
 mount. Any other `.safe-bind-*` directory (a name copied from a repository, one
 holding a journal, a link, a kept one) is left untouched and named in
-`recovery.left` with the reason. Pruning removes only records it validated
+`recovery.left` with the reason. The record of a run killed after publication
+began says so; once a later run has published a whole tree, its reason says
+that too. Pruning removes only records it validated
 (regular file of the user, right name, strict JSON, this project's identity)
 whose directory is gone. This run's own cleanup removes the directory it holds
 only if the name still refers to it. Limit: the record is not defended against a

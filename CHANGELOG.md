@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- npm project lane, workspaces: with a selection (`-w <member>`), a member inside another member now finds its dependencies in the enclosing member's `node_modules` first, as npm does. The installed tree could be refused, or a missing package accepted, for such a project. A deeply nested lockfile no longer makes the check of a selection slow.
+
+- npm project lane: the first command on a project with many advisories is faster. The caches of advisories and publish times no longer wait for the disk after each entry.
+
+- The reports of the npm project lane keep the host of a private registry on an IPv6 address (`[::1]`); it was left out. The half-written file of a report whose command was killed is removed by a later command.
+
 - The report document of the npm project lane says when a named package has no Socket result because your settings leave it out of scope: its `unscored` member names the setting (a release older than the fresh window, `install.socket.mode` set to `never`, or an ecosystem that is not listed). Such a package was recorded as `clear`, like one Socket had looked at.
 
 - `safe install --reuse` copies `vendor/pestphp/pest/.temp` as an empty directory. It left the directory out with the files a test run writes in it, and Pest, which expects it, then passed an empty cache directory to PHPUnit.

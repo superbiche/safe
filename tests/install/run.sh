@@ -735,6 +735,12 @@ if [[ "${tool}" == "npm" && ${is_projection} -eq 1 && "${1:-}" == "--package-loc
     : > "${HOME}/.projection-started"
     sleep "${NPM_PROJECTION_SLEEP}"
   fi
+  # <name>@<range>: npm's release-age filter leaves no version of it, unless the command line lets the name through
+  if [[ -n "${NPM_PROJECTION_HOLDS:-}" && " $* " != *" --min-release-age-exclude=${NPM_PROJECTION_HOLDS%@*} "* ]]; then
+    printf 'npm error code ETARGET\nnpm error notarget No matching version found for %s with a date before 12/1/2026, 10:37:26 AM.\n' "${NPM_PROJECTION_HOLDS}" >&2
+    printf "npm error notarget In most cases you or one of your dependencies are requesting a package version that doesn't exist.\n" >&2
+    exit 1
+  fi
   if [[ -n "${NPM_PROJECTION_FAIL:-}" ]]; then
     stub_args=("$@")
     printf 'npm error code E404\nnpm error 404 Not Found - GET https://user:hunter2@registry.example/x\n' | stub_emit >&2
@@ -1508,7 +1514,7 @@ write_stub_env0() {
       NPM_LANE_MUTATE_FILE NPM_LOCKDIFF_CONFIG_STATUS \
       NPM_LOCKDIFF_EFFECTIVE_CONFIG_JSON NPM_LOCKDIFF_REGISTRY_CONFIG_JSON \
       NPM_LOCK_MUTATION_FILE NPM_LOCK_MUTATION_JSON \
-      NPM_PROJECTION_FAIL NPM_PROJECTION_MANIFEST_JSON NPM_PROJECTION_SLEEP \
+      NPM_PROJECTION_FAIL NPM_PROJECTION_HOLDS NPM_PROJECTION_MANIFEST_JSON NPM_PROJECTION_SLEEP \
       NPM_STUB_HANG NPM_STUB_HANG_BEAT NPM_STUB_NO_GIT_OPTIONS \
       NPM_STUB_PREFIX_ANSWER NPM_STUB_PROJECT_DIR NPM_STUB_ROOT_ANSWER \
       NPM_STUB_ROOT_LATE_STATUS NPM_STUB_ROOT_STATUS NPM_STUB_SCRATCH_VERSION \
@@ -1658,6 +1664,7 @@ run_zsh() {
     NPM_CI_CHECK_NOISE="${NPM_CI_CHECK_NOISE:-}" \
     NPM_PROJECTION_MANIFEST_JSON="${NPM_PROJECTION_MANIFEST_JSON:-}" \
     NPM_PROJECTION_FAIL="${NPM_PROJECTION_FAIL:-}" \
+    NPM_PROJECTION_HOLDS="${NPM_PROJECTION_HOLDS:-}" \
     NPM_PROJECTION_SLEEP="${NPM_PROJECTION_SLEEP:-}" \
     NPM_FROZEN_CONFIG_JSON="${NPM_FROZEN_CONFIG_JSON:-}" \
     NPM_LANE_MUTATE_FILE="${NPM_LANE_MUTATE_FILE:-}" \
@@ -16086,6 +16093,42 @@ case_project_lane_signal_to_the_shell_is_forwarded_and_the_report_still_arrives(
   pass "$FUNCNAME"
 }
 
+# A command killed while it published leaves the judged files beside the old tree. The next lane command says so first, whether it goes
+# on or refuses before the binder; a whole publication ends it, and a directory safe has no record of says nothing.
+case_project_lane_an_interrupted_publication_is_told_by_the_next_command() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  bash_only && { pass "$FUNCNAME"; return; }   # the compiled lane alone says it
+  lane_prepare "lane-killed-publishing" kept@1.0.0
+  mkdir -p "${WORK_DIR}/.safe-bind-0123456789abcdef"
+  local line='a prior project-lane command was interrupted during publication; package.json and package-lock.json may be newer than what is installed' kept
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0)" lane_run 'npm install --dry-run'
+  assert_status 0 "$FUNCNAME: a directory without a record" || return
+  assert_err_not_contains_fragment "${line}" "$FUNCNAME: a directory without a record" || return
+  sed -i '1i bind_kill_at=publish:tree:before' "${BIN_DIR}/safe-test-seams"
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" NPM_PROJECTION_MANIFEST_JSON="${LANE_CLEAN_ADD_MANIFEST}" lane_run 'npm install clean@2.0.0'
+  sed -i '/^bind_kill_at=/d' "${BIN_DIR}/safe-test-seams"
+  assert_status 137 "$FUNCNAME: the kill" || return
+  jq -e '.packages["node_modules/clean"]' "${WORK_DIR}/package-lock.json" >/dev/null && [[ ! -e "${WORK_DIR}/node_modules/clean" ]] \
+    || { fail "$FUNCNAME: the kill did not leave the judged lockfile beside the old tree (the case proves nothing)"; return; }
+  kept="$(find "${WORK_DIR}" -maxdepth 1 -name '.safe-bind-*' ! -name '.safe-bind-0123456789abcdef' -printf '%f')"
+  # a command that refuses before the binder
+  SAFE_AUDIT_EVIDENCE_HITS="{\"dirty@3.0.0\":${LANE_HIT_CRITICAL}}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0 dirty@3.0.0)" lane_run 'npm install dirty@3.0.0'
+  assert_status 104 "$FUNCNAME: a refusal" || return
+  assert_err_contains_fragment "${line}" "$FUNCNAME: a refusal" || return
+  assert_err_contains_fragment "Re-run npm install through safe before running project code; inspect ${kept} in the project before removing it." "$FUNCNAME: a refusal" || return
+  assert_lane_final_line install "$FUNCNAME: a refusal" || return
+  # one that goes on, and the next one after it
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install'
+  assert_status 0 "$FUNCNAME: goes on" || return
+  [[ "$(grep -c "${line}" "${ERR_FILE}")" == 1 ]] || { fail "$FUNCNAME: goes on: not said once: $(cat "${ERR_FILE}")"; return; }
+  assert_err_contains_fragment "left in the project, not removed: ${kept}" "$FUNCNAME: goes on" || return
+  NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install'
+  assert_status 0 "$FUNCNAME: afterwards" || return
+  assert_err_not_contains_fragment "${line}" "$FUNCNAME: afterwards" || return
+  assert_err_contains_fragment "left in the project, not removed: ${kept}" "$FUNCNAME: afterwards" || return
+  pass "$FUNCNAME"
+}
+
 # ---- review of the hardening (ticket 1648) ------------------------------------
 
 # How many npm runs happened in the project's context (no npm run decides the route, so
@@ -19963,6 +20006,34 @@ CONFIGS
 }
 
 # A version the caller names, published yesterday: refused 100 with the date it becomes installable; nothing is written.
+# A dependency that only a version inside the cooldown satisfies: npm calls the version missing. The lane says that it is the cooldown and
+# until when, and the operator's answer is the one for any version inside the window.
+case_project_lane_cooldown_a_dependency_with_no_older_version_waits_with_the_date() {
+  skip_lockdiff_case "$FUNCNAME" || return
+  bash_only && { pass "$FUNCNAME"; return; }   # the compiled lane alone reads npm's error
+  lane_prepare "lane-cooldown-train" kept@1.0.0
+  cooldown_registry_start "${CASE_DIR}" "part@2.0.0=20" "clean@2.0.0=2400" "kept@1.0.0=2400"
+  local want
+  want="$(date -u -d "20 hours ago + 3 days" +%Y-%m-%dT%H)"
+  NPM_PROJECTION_HOLDS='part@^2.0.0' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0 part@2.0.0)" lane_run 'npm install clean@2.0.0'
+  cooldown_registry_stop
+  assert_status 100 "$FUNCNAME" || return
+  assert_lane_final_line install "$FUNCNAME" || return
+  assert_err_contains_fragment 'part@2.0.0 was published ' "$FUNCNAME" || return
+  assert_err_contains_fragment "is inside the 3-day cooldown; it becomes installable on ${want}" "$FUNCNAME" || return
+  assert_err_not_contains_fragment "doesn't exist" "$FUNCNAME: npm's own words" || return
+  assert_err_not_contains_fragment 'fix the cause npm printed' "$FUNCNAME" || return
+  grep -qP '^PROJECTION\tnpm\t.*\t--min-release-age-exclude=part\t' "${LOG_FILE}" || { fail "$FUNCNAME: npm was not asked again"; return; }
+  assert_log_not_contains_fragment $'REAL\tnpm\tci\t--ignore-scripts' "$FUNCNAME" || return
+  # a name the filter cannot let through: still the cooldown, and one line
+  lane_prepare "lane-cooldown-train-held" kept@1.0.0
+  NPM_PROJECTION_HOLDS='par!t@^2.0.0' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
+  assert_status 102 "$FUNCNAME: held" || return
+  assert_lane_final_line install "$FUNCNAME: held" || return
+  assert_err_contains_fragment 'the cooldown holds back every version of par!t@^2.0.0 that this command can take' "$FUNCNAME: held" || return
+  pass "$FUNCNAME"
+}
+
 case_project_lane_cooldown_named_young_version_waits_with_the_date() {
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-cooldown-named-young" kept@1.0.0
@@ -25244,6 +25315,7 @@ main() {
     case_project_lane_selection_comes_from_the_selected_node_exactly \
     case_project_lane_frozen_diagnostics_are_cleaned_and_npms_status_kept \
     case_project_lane_signal_to_the_shell_is_forwarded_and_the_report_still_arrives \
+    case_project_lane_an_interrupted_publication_is_told_by_the_next_command \
     case_project_lane_project_npmrc_is_admitted_as_text_before_any_npm_run \
     case_project_lane_every_npm_command_line_fixes_its_destinations \
     case_project_lane_projection_carries_allow_remote_only_where_the_npm_defines_it \
@@ -25307,6 +25379,7 @@ main() {
     case_project_lane_cooldown_sets_npms_release_age_filter_on_every_run \
     case_project_lane_cooldown_cannot_be_widened_by_configuration \
     case_project_lane_cooldown_named_young_version_waits_with_the_date \
+    case_project_lane_cooldown_a_dependency_with_no_older_version_waits_with_the_date \
     case_project_lane_cooldown_judges_what_the_command_introduces_not_the_baseline \
     case_project_lane_cooldown_catches_another_young_version_and_a_young_entry_on_disk \
     case_project_lane_cooldown_a_version_without_its_own_time_is_judged_by_the_last_modified_time \

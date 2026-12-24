@@ -1711,7 +1711,7 @@ func (t *transaction) publish() BindReport {
 	// From the first exchange on the staging directory may hold an object
 	// displaced from the project that nobody has inspected: mark it kept, so
 	// that a run killed from here on leaves it for a person.
-	if err := t.markKept("publication began: staging may hold objects displaced from the project"); err != nil {
+	if err := t.markKept(keptPublishing); err != nil {
 		return t.end(OutcomeRefused, ReasonStateDirInvalid, "the staging record cannot be marked: "+err.Error())
 	}
 
@@ -1811,6 +1811,9 @@ func (t *transaction) publish() BindReport {
 	}
 	if err := t.clearKept(); err != nil {
 		t.keep = true // the record could not be cleared: staging stays, and says so
+	}
+	if !t.req.FilesOnly {
+		t.settleInterrupted()
 	}
 	t.report.Signal = signalOf(t.ctx)
 	return t.end(OutcomePublished, "", "")
