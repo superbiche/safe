@@ -2127,8 +2127,7 @@ fi
 #     source identity safe-audit stamped on the receipt.
 #
 # The receipt producer and the offline-fallback consumer live in different
-# files (bin/safe-audit mark_install_known, lib/gate-lib.sh
-# safe_gate_known_matches). Testing them apart let provenance be lost at the
+# programs (safe-audit, and lib/gate-lib.sh safe_gate_known_matches). Testing them apart let provenance be lost at the
 # boundary: an unscoped receipt read as "default" let a custom-index receipt
 # vouch for a default-index install (PR#30 delta finding 1). These cases run
 # the REAL writer and then the REAL reader over the receipt it wrote.

@@ -51,6 +51,16 @@ func TestASignedStatementInstallsWhatItNames(t *testing.T) {
 	}
 }
 
+func TestASignedStatementIsOfItsEcosystem(t *testing.T) {
+	d := newDesk(t)
+	d.follow(`"applied":["left@1.0.0"],"granted":["npm:left@1.0.0"],"installed":["npm:left@1.0.0"]`)
+	d.write("config/run/host-allow.json", `{"packages":{"left":{"version":"1.0.0","ecosystem":"python","followed_from":"rainbow"}}}`)
+	d.answers["left@1.0.0"] = `{"vulns":[{"id":"GHSA-high","database_specific":{"severity":"HIGH"}}]}`
+	if code, _, errOut := d.run(d.Package, "left@1.0.0", "--ecosystem", "python", "--gate", "install"); code == exitFollowed || code == exitFollowedGrant {
+		t.Errorf("exit %d\n%s", code, errOut)
+	}
+}
+
 func TestAPeerDecisionHoldsForItsExactArtifact(t *testing.T) {
 	own := PeerDecision{Ecosystem: "npm", Name: "left", Version: "1.0.0", Origin: "tuxedo", Generation: "3", Signer: "k"}
 	with := func(change func(*PeerDecision)) PeerDecision { d := own; change(&d); return d }

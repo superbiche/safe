@@ -894,7 +894,7 @@ fi
 mkdir -p "${WORK}/rbin"
 # the programs of a case: a directory of its own (r_case), with a record naming the case's home
 r_install() { # <dir>: the real programs, installed beside their library and their core
-  mkdir -p "$1" && cp "${ROOT}/bin/safe" "${ROOT}/bin/safe-audit" "${ROOT}/bin/safe-run" "${WORK}/safe/bin/safe-core" "$1/" && ln -sf "${ROOT}/lib/gate-lib.sh" "$1/safe-gate-lib.sh"
+  mkdir -p "$1" && cp "${ROOT}/bin/safe" "${ROOT}/bin/safe-run" "${WORK}/safe/bin/safe-core" "$1/" && cp "${WORK}/safe/bin/safe-core" "$1/safe-audit" && ln -sf "${ROOT}/lib/gate-lib.sh" "$1/safe-gate-lib.sh"
 }
 # the PATH of the scenario, built from the tools the commands need and nothing else: the Node and the npm the suite found (npm's own CLI file, linked
 # beside a link to the Node, the form the lane follows), then a directory of its own that links the tools of /usr/bin and /bin with no program

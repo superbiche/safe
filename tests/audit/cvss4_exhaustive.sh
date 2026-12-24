@@ -9,6 +9,8 @@ set -euo pipefail
 safe_test_setup_isolation || exit 1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=tests/lib/real-tool.sh
+. "$ROOT/tests/lib/real-tool.sh"
 
 if ! command -v node >/dev/null 2>&1; then
   printf 'SKIP - CVSS v4 exhaustive cross-check requires node\n'
@@ -24,4 +26,4 @@ fi
 
 node "$ROOT/tests/audit/generate_cvss4_fixture.js" --exhaustive > "$SAFE_TEST_ROOT/official.tsv"
 cd "$ROOT"
-CVSS4_OFFICIAL="$SAFE_TEST_ROOT/official.tsv" "${SAFE_TEST_GO:-/usr/bin/go}" test -count=1 -run '^TestScore4Exhaustive$' -v ./internal/cvss
+CVSS4_OFFICIAL="$SAFE_TEST_ROOT/official.tsv" "$(real_tool go)" test -count=1 -run '^TestScore4Exhaustive$' -v ./internal/cvss

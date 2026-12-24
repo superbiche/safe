@@ -38,6 +38,7 @@ export PATH="$tmp/bin:$PATH"
 safe_core_test_prepare "$ROOT" "$tmp/safe-core" || fail 'the core could not be built'
 # a copy of safe-run that looks for its plain tools (the stub hostname and curl) in $tmp/bin first: the programs read no PATH of the caller's
 SAFE_RUN="$(safe_test_front "$(safe_test_layout "$ROOT" "$tmp/layout" --tools-dir "$tmp/bin" --seam SAFE_RUN_NO_INIT)")/safe-run"
+SAFE_AUDIT="${SAFE_RUN%/*}/safe-audit"
 cat > "$tmp/bin/hostname" <<'STUB'
 #!/usr/bin/env bash
 printf 'rainbow\n'
@@ -189,42 +190,38 @@ cmp "$tmp/local-before.json" "$SAFE_RUN_CONFIG_DIR/host-allow.json" || fail 'rep
 pass 'non-TTY follow applies signed grant with original date and provenance; repeat generation is a quiet successful no-op'
 
 # The accepted generation names its verified signer, and the install gate's
-# reader (bin/safe-audit) accepts exactly what this writer produced
+# reader (safe-audit) accepts exactly what this writer produced
 # (2026-09-29 direction: a followed grant installs unattended while its signer
-# stays pinned). The reader is sourced, not re-implemented.
+# stays pinned).
 jq -e --arg f "$fingerprint" '.origins.rainbow.signer == $f and .origins.rainbow.applied == ["fresh-pkg@1.2.3"]' \
   "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail 'ledger does not name the verified signer'
-gate_followed_grant() (
-  trust_store_file() { printf '%s/%s' "$SAFE_RUN_CONFIG_DIR" "$1"; }
-  # shellcheck disable=SC1090
-  source <(sed -n '/^host_allow_canonical_eco() {$/,/^}$/p' "$ROOT/bin/safe-audit")
-  # shellcheck disable=SC1090
-  source <(sed -n '/^followed_grant_ledger_file() {$/,/^# Receipt, verdict-log event/p' "$ROOT/bin/safe-audit")
-  followed_grant_lookup "${3:-npm}" "$1" "$2" || exit 1
-  printf '%s %s %s\n' "$FOLLOWED_GRANT_ORIGIN" "$FOLLOWED_GRANT_SIGNER" "$FOLLOWED_GRANT_GENERATION"
-)
-followed_generation=$(jq -r '.exported_at' "$export_file")
-[[ "$(gate_followed_grant fresh-pkg 1.2.3)" == "rainbow $fingerprint $followed_generation" ]] ||
-  fail 'gate does not recognize the grant follow just wrote'
-! gate_followed_grant fresh-pkg 1.2.4 >/dev/null || fail 'gate recognized a followed grant for another version'
+lane_acceptances() { # <ecosystem> <name> <version>: the kinds of acceptance the auditor finds for the artifact, from the default registry
+  local host
+  case "$1" in go) host=proxy.golang.org ;; composer) host=repo.packagist.org ;; cargo) host=index.crates.io ;; *) host=registry.npmjs.org ;; esac
+  jq -cn --arg e "$1" --arg n "$2" --arg v "$3" --arg h "$host" '{ecosystem: $e, candidates: [{name: $n, version: $v, host: $h, blocking_advisories: []}]}' |
+    "$SAFE_AUDIT" lane-acceptances | jq -r '.acceptances[].kind'
+}
+gate_followed_grant() { lane_acceptances npm "$1" "$2" | grep -Fxq followed_grant; }
+gate_followed_grant fresh-pkg 1.2.3 || fail 'gate does not recognize the grant follow just wrote'
+! gate_followed_grant fresh-pkg 1.2.4 || fail 'gate recognized a followed grant for another version'
 pty_run "$SAFE_RUN" host-allow follow-signer remove "$fingerprint" > "$tmp/output" 2>&1 || fail 'signer remove failed'
-! gate_followed_grant fresh-pkg 1.2.3 >/dev/null || fail 'an unpinned signer still authorizes the unattended pass'
+! gate_followed_grant fresh-pkg 1.2.3 || fail 'an unpinned signer still authorizes the unattended pass'
 pty_run "$SAFE_RUN" host-allow follow-signer add "$fingerprint" > "$tmp/output" 2>&1 || fail 'signer re-add failed'
-gate_followed_grant fresh-pkg 1.2.3 >/dev/null || fail 're-pinning the signer did not restore the followed grant'
+gate_followed_grant fresh-pkg 1.2.3 || fail 're-pinning the signer did not restore the followed grant'
 pass 'ledger names the verified signer; the gate reader accepts it and signer removal withdraws it'
 
 # A ledger written before signers were recorded gains one on the next verified
 # run of the same generation, without touching the grant.
 jq 'del(.origins.rainbow.signer)' "$SAFE_RUN_CONFIG_DIR/follow-state.json" > "$tmp/legacy-state.json"
 cp "$tmp/legacy-state.json" "$SAFE_RUN_CONFIG_DIR/follow-state.json"
-! gate_followed_grant fresh-pkg 1.2.3 >/dev/null || fail 'a ledger without a signer authorized the unattended pass'
+! gate_followed_grant fresh-pkg 1.2.3 || fail 'a ledger without a signer authorized the unattended pass'
 expect_rc 0 "$SAFE_RUN" host-allow follow --dry-run
 cmp "$tmp/legacy-state.json" "$SAFE_RUN_CONFIG_DIR/follow-state.json" || fail 'dry-run recorded a signer'
 expect_rc 0 "$SAFE_RUN" host-allow follow
 jq -e --arg f "$fingerprint" '.origins.rainbow.signer == $f and .origins.rainbow.applied == ["fresh-pkg@1.2.3"]' \
   "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail 'legacy ledger did not gain the signer'
 cmp "$tmp/local-before.json" "$SAFE_RUN_CONFIG_DIR/host-allow.json" || fail 'signer backfill changed the store'
-gate_followed_grant fresh-pkg 1.2.3 >/dev/null || fail 'backfilled ledger is not recognized by the gate'
+gate_followed_grant fresh-pkg 1.2.3 || fail 'backfilled ledger is not recognized by the gate'
 expect_rc 0 "$SAFE_RUN" host-allow follow
 grep -q 'already at the current generation' "$tmp/output" || fail 'steady state after backfill is not a quiet no-op'
 pass 'a pre-signer ledger gains the signer on the next verified run; dry-run writes nothing'
@@ -255,41 +252,31 @@ r1_restore
 r1_sign "$fingerprint" ".exported_at = \"$r1_later\" | .packages[\"fresh-pkg\"].ecosystem = \"python\""
 expect_rc 1 "$SAFE_RUN" host-allow follow --from "$tmp/r1-in"
 grep -q 'CONFLICT fresh-pkg: local pin is npm' "$tmp/output" || fail 'cross-ecosystem present was not a conflict'
-! gate_followed_grant fresh-pkg 1.2.3 npm >/dev/null || fail 'a Python grant authorized the npm pin'
-! gate_followed_grant fresh-pkg 1.2.3 python >/dev/null || fail 'a conflicting Python grant was recorded as authority'
+! gate_followed_grant fresh-pkg 1.2.3 || fail 'a Python grant authorized the npm pin'
+jq -e '.origins.rainbow.granted | index("python:fresh-pkg@1.2.3") == null' "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail 'a conflicting Python grant was recorded as authority'
 # F1 variant: a pin re-added locally in another ecosystem borrows nothing.
 r1_restore
 jq '.packages["fresh-pkg"].ecosystem = "python"' "$tmp/r1-store.json" > "$SAFE_RUN_CONFIG_DIR/host-allow.json"
-! gate_followed_grant fresh-pkg 1.2.3 python >/dev/null || fail 'a local re-add in another ecosystem borrowed the npm grant'
+! gate_followed_grant fresh-pkg 1.2.3 || fail 'a local re-add in another ecosystem kept the npm grant'
 # Aliases canonicalize: a bun statement is an npm grant.
 r1_restore
 r1_sign "$fingerprint" ".exported_at = \"$r1_later\" | .packages[\"fresh-pkg\"].ecosystem = \"bun\""
 expect_rc 0 "$SAFE_RUN" host-allow follow --from "$tmp/r1-in"
-gate_followed_grant fresh-pkg 1.2.3 npm >/dev/null || fail 'a bun statement did not grant the npm identity'
+gate_followed_grant fresh-pkg 1.2.3 || fail 'a bun statement did not grant the npm identity'
 pass 'followed authority is bound to the canonical ecosystem of the signed statement'
 
 # Followed install allowances (2026-10-13 ruling): the statement's
 # install_allowances land in the ledger bound to the verifying signer, the
 # gate reader accepts exactly those identities, a malformed entry alarms
 # without granting, and a newer statement's snapshot replaces the set.
-gate_followed_install() (
-  trust_store_file() { printf '%s/%s' "$SAFE_RUN_CONFIG_DIR" "$1"; }
-  # shellcheck disable=SC1090
-  source <(sed -n '/^host_allow_canonical_eco() {$/,/^}$/p' "$ROOT/bin/safe-audit")
-  # shellcheck disable=SC1090
-  source <(sed -n '/^followed_grant_ledger_file() {$/,/^# Followed install allowance/p' "$ROOT/bin/safe-audit")
-  # shellcheck disable=SC1090
-  source <(sed -n '/^followed_install_lookup() {$/,/^# Receipt, verdict-log event and the stderr line for one followed-install/p' "$ROOT/bin/safe-audit")
-  followed_install_lookup "${3:-npm}" "$1" "$2" || exit 1
-  printf '%s %s\n' "$FOLLOWED_INSTALL_ORIGIN" "$FOLLOWED_INSTALL_SIGNER"
-)
+gate_followed_install() { lane_acceptances "${3:-npm}" "$1" "$2" | grep -Fxq followed_install_allowance; }
 r1_restore
 jq -e '.origins.rainbow.installed == ["go:example.invalid/tool@v1.2.3","npm:fresh-tool@2.0.0","python:py-tool@1!2.0"]' \
   "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail 'ledger does not hold the followed install allowances'
-[[ "$(gate_followed_install fresh-tool 2.0.0)" == "rainbow $fingerprint" ]] || fail 'gate does not recognize a followed install allowance'
-gate_followed_install example.invalid/tool v1.2.3 go >/dev/null || fail 'go allowance not recognized'
-! gate_followed_install fresh-tool 2.0.1 >/dev/null || fail 'allowance recognized for another version'
-! gate_followed_install fresh-tool 2.0.0 python >/dev/null || fail 'npm allowance vouched for python'
+gate_followed_install fresh-tool 2.0.0 || fail 'gate does not recognize a followed install allowance'
+gate_followed_install example.invalid/tool v1.2.3 go || fail 'go allowance not recognized'
+! gate_followed_install fresh-tool 2.0.1 || fail 'allowance recognized for another version'
+! gate_followed_install fresh-tool 2.0.0 cargo || fail 'npm allowance vouched for a crate'
 r1_restore
 r1_sign "$fingerprint" ".exported_at = \"$r1_later\" | .install_allowances = [
   {\"ecosystem\":\"npm\",\"name\":\"fresh-tool\",\"version\":\"2.0.0\",\"verdict\":\"GO\",\"allowed\":\"2026-10-01T00:00:00+00:00\"},
@@ -304,14 +291,14 @@ grep -q 'skipped malformed install allowance' "$tmp/output" || fail 'malformed a
 [[ "$(grep -c 'skipped malformed install allowance' "$tmp/output")" -ge 3 ]] || fail "each malformed allowance is not named: $(cat "$tmp/output")"
 jq -e '.origins.rainbow.installed == ["npm:fresh-tool@2.0.0"]' \
   "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail 'malformed allowances reached the ledger'
-gate_followed_install fresh-tool 2.0.0 >/dev/null || fail 'valid allowance did not survive malformed siblings'
-! gate_followed_install range-tool 1.x >/dev/null || fail 'range allowance grants authority'
-! gate_followed_install list-verdict-tool 1.0.0 >/dev/null || fail 'an allowance whose verdict is a list grants authority'
+gate_followed_install fresh-tool 2.0.0 || fail 'valid allowance did not survive malformed siblings'
+! gate_followed_install range-tool 1.x || fail 'range allowance grants authority'
+! gate_followed_install list-verdict-tool 1.0.0 || fail 'an allowance whose verdict is a list grants authority'
 r1_restore
 r1_sign "$fingerprint" ".exported_at = \"$r1_later\" | del(.install_allowances)"
 expect_rc 0 "$SAFE_RUN" host-allow follow --from "$tmp/r1-in"
 jq -e '.origins.rainbow.installed == []' "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail 'allowance snapshot was not replaced'
-! gate_followed_install fresh-tool 2.0.0 >/dev/null || fail 'withdrawn allowance still authorizes'
+! gate_followed_install fresh-tool 2.0.0 || fail 'withdrawn allowance still authorizes'
 r1_restore
 pass 'followed install allowances bind to the verifying signer; malformed entries alarm and grant nothing; the snapshot replaces'
 
@@ -323,7 +310,7 @@ gpg --no-options --batch --pinentry-mode loopback --passphrase '' \
 rotation_fingerprint=$(gpg --no-options --batch --with-colons --list-keys 'rotation@example.invalid' 2>/dev/null | awk -F: '$1 == "fpr" {print $10; exit}')
 pty_run "$SAFE_RUN" host-allow follow-signer add "$rotation_fingerprint" > "$tmp/output" 2>&1 || fail 'rotation signer add failed'
 pty_run "$SAFE_RUN" host-allow follow-signer remove "$fingerprint" > "$tmp/output" 2>&1 || fail 'original signer remove failed'
-! gate_followed_grant fresh-pkg 1.2.3 >/dev/null || fail 'an unpinned signer still authorized the grant'
+! gate_followed_grant fresh-pkg 1.2.3 || fail 'an unpinned signer still authorized the grant'
 r1_sign "$rotation_fingerprint" '.packages = {}'
 # A different statement for an already-accepted generation is a collision
 # (#173 review r2): refused, the ledger keeps the original signer, which is
@@ -332,17 +319,17 @@ expect_rc 1 "$SAFE_RUN" host-allow follow --from "$tmp/r1-in"
 grep -q 'different signed statement for the already-accepted generation' "$tmp/output" || fail 'the rotation collision was not reported'
 jq -e --arg f "$fingerprint" '.origins.rainbow | .signer == $f and .applied == ["fresh-pkg@1.2.3"]' \
   "$SAFE_RUN_CONFIG_DIR/follow-state.json" >/dev/null || fail 'the rotation collision changed the ledger'
-! gate_followed_grant fresh-pkg 1.2.3 >/dev/null || fail 'an equal-generation statement without the identity inherited it'
+! gate_followed_grant fresh-pkg 1.2.3 || fail 'an equal-generation statement without the identity inherited it'
 # Legacy backfill: a pre-signer ledger gains authority only for identities the
 # verified statement actually carries.
 r1_restore
 jq 'del(.origins.rainbow.signer, .origins.rainbow.granted, .origins.rainbow.statement_sha256)' "$tmp/r1-state.json" > "$SAFE_RUN_CONFIG_DIR/follow-state.json"
 r1_sign "$fingerprint" '.packages = {}'
 expect_rc 0 "$SAFE_RUN" host-allow follow --from "$tmp/r1-in"
-! gate_followed_grant fresh-pkg 1.2.3 >/dev/null || fail 'a legacy backfill from a statement without the identity granted it'
+! gate_followed_grant fresh-pkg 1.2.3 || fail 'a legacy backfill from a statement without the identity granted it'
 r1_restore
 rm -rf "$tmp/r1-in"
-gate_followed_grant fresh-pkg 1.2.3 >/dev/null || fail 'restoring the ledger did not restore the grant'
+gate_followed_grant fresh-pkg 1.2.3 || fail 'restoring the ledger did not restore the grant'
 pass 'a signer or legacy backfill grants only identities its own verified statement carries'
 sign_document() {
   gpg --no-options --batch --yes --armor --local-user "$1" --detach-sign --output "$2.asc" -- "$2" > "$tmp/sign.log" 2>&1 || fail 'fixture signing failed'

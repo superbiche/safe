@@ -315,7 +315,7 @@ rc="$(run_gate pkg@1.0.0 npm)"
 [[ "$rc" == "100" && ! -s "$tmp/mark.argv" ]] || fail "mark: a decline recorded an install"
 pass "a confirmed override is recorded for fleet follow; a decline records nothing"
 
-# The record-installed plumbing itself (real bin/safe-audit): the token must
+# The record-installed plumbing itself (the real safe-audit): the token must
 # match the document's gate_exit transition, GO can never be minted here,
 # and the recorded source identity is the caller's.
 PLUMB_DIR="$tmp/plumb"
