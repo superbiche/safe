@@ -34,9 +34,9 @@ func TestScanDiscover(t *testing.T) {
 	}
 	invoke(3, file, dir, "deps", "1")
 	expected := "root\x00" + dir + "\x00manifest\x00" + file + "\x00lock\x00" + file + "\x00"
-	for _, mode := range []string{"full", "deps", "source"} {
+	for _, mode := range []string{"full", "deps", "source", "first-party"} {
 		extra := ""
-		if mode == "source" {
+		if mode == "source" || mode == "first-party" {
 			extra = "source\x00" + file + "\x00"
 		}
 		if got := invoke(0, dir, dir, mode, "0"); got != expected+extra+"end\x00" {

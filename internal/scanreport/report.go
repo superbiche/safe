@@ -113,8 +113,8 @@ func (t Tools) degraded() []string {
 	}{{"osv-scanner", t.OSV}, {"syft", t.Syft}, {"grype", t.Grype}} {
 		if st := tool.state; st.Status != "" && st.Status != "ok" {
 			line := tool.name + ": " + st.Status
-			if st.Note != nil && *st.Note != "" {
-				line += " (" + *st.Note + ")"
+			if st.Note != nil {
+				line += withNote(*st.Note)
 			}
 			lines = append(lines, line)
 		}

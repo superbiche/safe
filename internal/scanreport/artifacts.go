@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
+	"github.com/superbiche/safe/internal/cvss"
 	"github.com/superbiche/safe/internal/strictjson"
 )
 
@@ -187,58 +190,97 @@ func description(values ...string) *string {
 	return nil
 }
 
-// Preserve the scan report's historical label and score mapping, including
-// cached scores. The package verdict engine has its own severity policy.
+// A whole CVSS base score, from 0 to 10. Text around the number, a sign or an
+// exponent is not a score, and neither is a number out of range.
+var cvssScore = regexp.MustCompile(`^(?:10(?:\.0+)?|[0-9](?:\.[0-9]+)?)$`)
+
+// osvBand reads a severity label, a CVSS base score or a CVSS v3 vector, from
+// a scanner artifact or a cached finding. The rest is unknown, v4 vectors
+// included. The package verdict engine has its own severity policy.
 func osvBand(raw any) string {
-	v := strings.ToLower(fmt.Sprint(raw))
+	v := strings.TrimSpace(fmt.Sprint(raw))
+	label := strings.ToLower(v)
 	switch {
-	case strings.HasPrefix(v, "critical"):
+	case strings.HasPrefix(label, "critical"):
 		return "critical"
-	case strings.HasPrefix(v, "high"):
+	case strings.HasPrefix(label, "high"):
 		return "high"
-	case strings.HasPrefix(v, "moderate"), strings.HasPrefix(v, "medium"):
+	case strings.HasPrefix(label, "moderate"), strings.HasPrefix(label, "medium"):
 		return "medium"
-	case strings.HasPrefix(v, "low"):
+	case strings.HasPrefix(label, "low"):
 		return "low"
-	case strings.Contains(v, "9."), strings.Contains(v, "10."):
-		return "critical"
-	case strings.Contains(v, "7."), strings.Contains(v, "8."):
-		return "high"
-	case strings.Contains(v, "4."), strings.Contains(v, "5."), strings.Contains(v, "6."):
-		return "medium"
-	case strings.Contains(v, "0."), strings.Contains(v, "1."), strings.Contains(v, "2."), strings.Contains(v, "3."):
-		return "low"
+	case strings.HasPrefix(v, "CVSS:"):
+		// A vector that is not valid has no band: a guess could be too low.
+		if score, ok := cvss.Score3(v); ok {
+			return cvss.Band(score)
+		}
+		return "unknown"
+	case !cvssScore.MatchString(v):
+		return "unknown"
 	}
-	return "unknown"
+	score, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		return "unknown"
+	}
+	return cvss.Band(score)
 }
 
-// A finding retains the scanner's severity verbatim. Counts historically
-// use the database label or first score, with unknown OSV counted as medium.
-func osvSeverity(label, raw any) (any, string) {
-	var shown any = "unknown"
-	counted := any("unknown")
-	// database_specific is open-ended. A numeric score keeps its JSON type.
-	// Structured metadata cannot supply a label, so try the score array.
-	switch label.(type) {
-	case string, json.Number:
-	default:
-		label = nil
+// An OSV severity nobody can read still counts, as medium.
+func countedBand(v any) string {
+	if band := osvBand(v); band != "unknown" {
+		return band
 	}
-	if label != nil && label != "" {
-		shown, counted = label, label
-	} else if rows, ok := raw.([]any); ok && len(rows) > 0 {
-		row, _ := rows[0].(map[string]any)
-		if row["score"] != nil {
-			shown, counted = row["score"], row["score"]
-		} else if row["type"] != nil {
-			shown = row["type"]
+	return "medium"
+}
+
+// scalar drops blank text and structured metadata: neither is a severity.
+// A numeric severity keeps its JSON type.
+func scalar(v any) any {
+	switch s := v.(type) {
+	case string:
+		if strings.TrimSpace(s) != "" {
+			return s
 		}
-	} else if s, ok := raw.(string); ok {
-		shown = s
+	case json.Number:
+		return s
 	}
-	band := osvBand(counted)
-	if band == "unknown" {
-		band = "medium"
+	return nil
+}
+
+// osvSeverity picks the severity a finding shows, verbatim, and the band it
+// counts in. The band is always the one of the severity shown. The database's
+// label decides when it names a band, else the most severe score.
+func osvSeverity(label, raw any) (any, string) {
+	label = scalar(label)
+	if label != nil && osvBand(label) != "unknown" {
+		return label, osvBand(label)
+	}
+	rank := map[string]int{"low": 1, "medium": 2, "high": 3, "critical": 4}
+	var shown any
+	band := ""
+	consider := func(v any) {
+		if v != nil && rank[countedBand(v)] > rank[band] {
+			shown, band = v, countedBand(v)
+		}
+	}
+	if rows, ok := raw.([]any); ok {
+		for _, item := range rows {
+			row, _ := item.(map[string]any)
+			if score := scalar(row["score"]); score != nil {
+				consider(score)
+			} else {
+				consider(scalar(row["type"]))
+			}
+		}
+	} else {
+		consider(scalar(raw))
+	}
+	// No readable score either: keep what the database said.
+	if label != nil && (shown == nil || osvBand(shown) == "unknown") {
+		return label, "medium"
+	}
+	if shown == nil {
+		return "unknown", "medium"
 	}
 	return shown, band
 }

@@ -106,6 +106,8 @@ mk_lock cfgdeep "$fix/cfg/deep/ignored/package-lock.json"
 mk_lock outside "$fix/other/cfg/ignored/package-lock.json"
 mk_lock sdist "$fix/deps-cache/uv/sdists-v9/package-lock.json"
 printf 'gitdir: %s/.git/modules/sub\n' "$fix" > "$fix/sub/.git"
+mkdir -p "$fix/.git/modules/sub"
+printf '[core]\n\tworktree = ../../../sub\n' > "$fix/.git/modules/sub/config"
 
 source "$ROOT/tests/lib/safe-core.sh"
 PATH="${live_go_dir:+$live_go_dir:}$PATH" GOTOOLCHAIN=local GOPROXY=off \

@@ -19,6 +19,9 @@ type Options struct {
 	Source   bool
 	Fallback bool
 	Home     string
+	// FirstParty lists every regular file left after the same prunes and
+	// ignores as Source, whatever its name or project.
+	FirstParty bool
 }
 
 type walk struct {
@@ -37,14 +40,14 @@ func Discover(base string, opts Options) (Inventory, error) {
 	}
 	opts.Home = filepath.Clean(opts.Home)
 	w := walk{base: filepath.Clean(base), Options: opts, roots: map[string]bool{}}
-	if err := w.visit(w.base, ".", nil, false, false); err != nil {
+	if err := w.visit(w.base, ".", nil, "", false); err != nil {
 		return Inventory{}, err
 	}
 	if len(w.Roots) == 0 && opts.Fallback {
 		w.addRoot(w.base)
 	}
 	// A source file may precede the manifest that establishes its project.
-	if opts.Source {
+	if opts.Source && !opts.FirstParty {
 		kept := w.Sources[:0]
 		for _, file := range w.Sources {
 			for dir := filepath.Dir(file); ; dir = filepath.Dir(dir) {
@@ -92,16 +95,6 @@ func regular(path string) (*os.File, error) {
 	return f, nil
 }
 
-func submodule(marker string) bool {
-	f, err := regular(marker)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	line, _ := bufio.NewReader(f).ReadString('\n')
-	return strings.Contains(line, "/.git/modules/")
-}
-
 // Read the small configuration once per directory. A symlinked configuration
 // can govern the files beside it, but is never itself a staged manifest.
 func loadConfig(path, dir, rel string) (*config, error) {
@@ -113,7 +106,8 @@ func loadConfig(path, dir, rel string) (*config, error) {
 	return c, nil
 }
 
-func (w *walk) visit(dir, rel string, cfg *config, ancestorRepo, pruned bool) error {
+// super is the closest directory above dir that carries a .git, or empty.
+func (w *walk) visit(dir, rel string, cfg *config, super string, pruned bool) error {
 	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		// Like find, continue past inaccessible subtrees in a machine-wide walk.
@@ -136,9 +130,12 @@ func (w *walk) visit(dir, rel string, cfg *config, ancestorRepo, pruned bool) er
 			configEntry = e
 		}
 	}
-	if ancestorRepo && marker != nil && (marker.IsDir() || !submodule(filepath.Join(dir, ".git"))) {
-		w.Nested = append(w.Nested, dir)
-		pruned = true
+	if marker != nil {
+		if super != "" && (marker.IsDir() || !submodule(dir, super)) {
+			w.Nested = append(w.Nested, dir)
+			pruned = true
+		}
+		super = dir
 	}
 	if dir == w.Home {
 		cfg = nil
@@ -170,13 +167,13 @@ func (w *walk) visit(dir, rel string, cfg *config, ancestorRepo, pruned bool) er
 		if e.IsDir() {
 			// An authored ignore limits the inventory only. Repository ancestry
 			// remains visible for the full-mode SBOM, even below an ignored path.
-			if err := w.visit(path, relative, cfg, ancestorRepo || marker != nil, skip); err != nil {
+			if err := w.visit(path, relative, cfg, super, skip); err != nil {
 				return err
 			}
 			continue
 		}
 		isManifest := manifest(name)
-		if skip || !e.Type().IsRegular() || !(isManifest || w.Source && sourceFile(name)) {
+		if skip || !e.Type().IsRegular() || !(isManifest || w.FirstParty || w.Source && sourceFile(name)) {
 			continue
 		}
 		if name == ".safe-audit" && own != nil {
@@ -200,7 +197,7 @@ func (w *walk) visit(dir, rel string, cfg *config, ancestorRepo, pruned bool) er
 				w.Lockfiles = append(w.Lockfiles, path)
 			}
 		}
-		if w.Source {
+		if w.Source || w.FirstParty {
 			w.Sources = append(w.Sources, path)
 		}
 	}

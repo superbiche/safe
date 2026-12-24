@@ -574,6 +574,8 @@ case_previous_schema_entry_misses() {
   assert_miss_after_edit "$FUNCNAME" '._cache.schema = 2' || return
   # A v4 entry cannot tell whether requirements.lock used to exist.
   assert_miss_after_edit "$FUNCNAME" '._cache.schema = 4' || return
+  # A v5 entry counted OSV scores by substring: a CVSS v3 vector read as low.
+  assert_miss_after_edit "$FUNCNAME" '._cache.schema = 5' || return
   pass "$FUNCNAME"
 }
 

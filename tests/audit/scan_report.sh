@@ -112,6 +112,35 @@ render_scan_summary "$TEST_ROOT/clean.json" > "$TEST_ROOT/clean.txt"
 ! grep -qF "CRITICAL/HIGH ADVISORIES" "$TEST_ROOT/clean.txt" || fail 'empty advisory heading on clean scan'
 pass 'long and empty reports stay concise; identifiers cannot forge lines'
 
+# End to end through the auditor: an advisory with an empty label counts its
+# score, and a scanner's stderr line cannot act on the terminal.
+mkdir -p "$TEST_ROOT/policy"
+printf '{"matches":[]}\n' > "$TEST_ROOT/policy/grype.json"
+cat > "$TEST_ROOT/policy/osv.json" <<'JSON'
+{"results":[{"packages":[{"package":{"name":"example","version":"1","ecosystem":"npm"},"vulnerabilities":[
+{"id":"EMPTY-LABEL","database_specific":{"severity":""},"severity":[{"type":"CVSS_V3","score":"9.8"}]},
+{"id":"BLANK-LABEL","database_specific":{"severity":" "},"severity":[{"type":"CVSS_V3","score":"9.0"}]},
+{"id":"VECTOR","severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}]},
+{"id":"BOGUS","severity":[{"type":"CVSS_V3","score":"19.0"}]},
+{"id":"NO-SCOPE","severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:P/AC:H/PR:H/UI:R/C:L/I:N/A:N"}]}
+]}]}]}
+JSON
+printf 'warming up\n\033]0;owned\007\033[2Jfatal\rerror: \302\2331m \342\200\256no\342\200\254 database\n' > "$TEST_ROOT/policy/audit.json.stderr"
+printf 'not json' > "$TEST_ROOT/policy/audit.json.raw"
+normalize_ecosystem_audit cargo-audit "$TEST_ROOT/policy/audit.json" 2 || fail 'could not normalize a failed audit'
+jq -s . "$TEST_ROOT/policy/audit.json" > "$TEST_ROOT/policy/audits.json"
+jq -e '.[0].note | contains("\u001b")' "$TEST_ROOT/policy/audits.json" >/dev/null || fail 'the hostile note never reached the report'
+build_scan_result_from_artifacts policy /fixture local-direct "$TEST_ROOT/sbom.json" "$TEST_ROOT/policy/osv.json" "$TEST_ROOT/policy/grype.json" "$TEST_ROOT/policy/audits.json" deps > "$TEST_ROOT/policy.txt"
+jq -e '.verdict == "WARN" and .cve_scan.critical == 3 and .cve_scan.medium == 2 and .cve_scan.low == 0 and .audit_totals.by_ecosystem.npm.critical == 3' "$LAST_SCAN_RESULT_SNAPSHOT" >/dev/null ||
+  fail "OSV scores miscounted: $(jq -c '.cve_scan | del(.findings)' "$LAST_SCAN_RESULT_SNAPSHOT")"
+for id in EMPTY-LABEL BLANK-LABEL VECTOR; do assert_line "[CRITICAL] $id example@1 (osv)" "$TEST_ROOT/policy.txt"; done
+! grep -qF 'BOGUS' "$TEST_ROOT/policy.txt" || fail 'an out-of-range score was listed as severe'
+pass 'empty labels fall through to an exact score; counts, verdict and listing agree'
+# C0 except the line feed, DEL, C1 and the bidirectional controls in UTF-8.
+! LC_ALL=C grep -qP '[\x00-\x09\x0b-\x1f\x7f]|\xc2[\x80-\x9f]|\xe2\x80[\x8e\x8f\xaa-\xae]|\xe2\x81[\xa6-\xa9]' "$TEST_ROOT/policy.txt" || fail 'a stderr note leaked a control character'
+assert_line 'cargo-audit: error (cargo-audit failed (exit 2): ]0;owned [2Jfatalerror: 1m no database)' "$TEST_ROOT/policy.txt"
+pass 'ecosystem stderr notes render on one line without control characters'
+
 # Advisory descriptions and scanner notes are unbounded upstream data. Exercise
 # each independently so a failure in one JSON argument cannot hide another.
 printf '{"results":[]}\n' > "$TEST_ROOT/empty-osv.json"

@@ -28,21 +28,6 @@ func TestNormalize(t *testing.T) {
 	}
 }
 
-func TestCargoBands(t *testing.T) {
-	for vector, want := range map[string]string{
-		"AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H": "critical",
-		"AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N": "high",
-		"AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N": "medium",
-		"AV:P/AC:H/PR:H/UI:R/S:U/C:L/I:N/A:N": "low",
-		"AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N": "unknown",
-		"AV:N/AC:L/PR:N/UI:N/S:U/C:X/I:H/A:H": "high",
-	} {
-		if got := cargoBand(vector); got != want {
-			t.Errorf("%s => %s, want %s", vector, got, want)
-		}
-	}
-}
-
 func TestInvalidOutput(t *testing.T) {
 	for _, tc := range []struct {
 		scanner, raw string
@@ -102,5 +87,13 @@ func TestPipTargets(t *testing.T) {
 	}
 	if NormalizePip([]PipTarget{bad}).Status != "error" {
 		t.Fatal("every target failed")
+	}
+}
+
+// cargo-audit often has only a vector: the row must count its band.
+func TestCargoVector(t *testing.T) {
+	r := Normalize("cargo-audit", Output{Raw: []byte(`{"vulnerabilities":{"list":[{"advisory":{"cvss":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}}]}}`)}, "", "")
+	if r.Status != "ok" || r.Critical != 1 || r.Total != 1 {
+		t.Fatalf("%+v", r)
 	}
 }

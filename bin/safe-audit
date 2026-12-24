@@ -2164,7 +2164,7 @@ write_empty_source_scan() {
 }
 
 source_scan_rule() {
-  local source="$1" findings_file="$2" rule="$3" severity="$4" summary="$5" regex="$6"
+  local source="$1" files="$2" findings_file="$3" rule="$4" severity="$5" summary="$6" regex="$7"
   local file line_no text rel
   while IFS= read -r -d '' file; do
     while IFS=: read -r line_no text; do
@@ -2179,11 +2179,13 @@ source_scan_rule() {
         --arg text "$(first_line_summary "$text" 180)" \
         '{rule:$rule,severity:$severity,summary:$summary,file:$file,line:$line,text:$text}' >> "$findings_file"
     done < <(LC_ALL=C grep -I -nE -- "$regex" "$file" 2>/dev/null || true)
-  done < <(find "$source" -type f -print0 2>/dev/null)
+  done < "$files"
 }
 
+# The optional fourth argument is a NUL-delimited file list. Without it the
+# caller vouches for the whole tree, as a staged copy or a local full scan does.
 run_source_risk_scan() {
-  local source="$1" output="$2" scan_mode="${3:-source}"
+  local source="$1" output="$2" scan_mode="${3:-source}" files="${4:-}"
   if [[ "$scan_mode" == "deps" ]]; then
     write_empty_source_scan "$output" "skipped" "source scan disabled in deps-only mode"
     return 0
@@ -2198,17 +2200,21 @@ run_source_risk_scan() {
   findings_file="$work/findings.jsonl"
   findings_doc="$work/findings.json"
   : > "$findings_file"
-  scanned_files=$(find "$source" -type f 2>/dev/null | wc -l | tr -d '[:space:]')
+  if [[ -z "$files" ]]; then
+    files="$work/files"
+    find "$source" -type f -print0 > "$files" 2>/dev/null || true
+  fi
+  scanned_files=$(tr -dc '\0' < "$files" | wc -c | tr -d '[:space:]') || return 1
 
-  source_scan_rule "$source" "$findings_file" "remote_download_to_shell" "WARN" "remote download piped or chained to an interpreter" \
+  source_scan_rule "$source" "$files" "$findings_file" "remote_download_to_shell" "WARN" "remote download piped or chained to an interpreter" \
     '(curl|wget)[^|;]*(https?|ftp)://[^|;]*(\||;[[:space:]]*)[[:space:]]*(sudo[[:space:]]+)?(sh|bash|zsh|python|node|perl|ruby)'
-  source_scan_rule "$source" "$findings_file" "remote_shell_exec" "WARN" "shell execution fetches a remote payload" \
+  source_scan_rule "$source" "$files" "$findings_file" "remote_shell_exec" "WARN" "shell execution fetches a remote payload" \
     '(sh|bash|zsh)[[:space:]]+-c[^#]*(curl|wget)[^#]*(https?|ftp)://'
-  source_scan_rule "$source" "$findings_file" "node_remote_exec" "WARN" "Node child_process call references a remote payload" \
+  source_scan_rule "$source" "$files" "$findings_file" "node_remote_exec" "WARN" "Node child_process call references a remote payload" \
     'child_process\.(exec|execSync|spawn|spawnSync)[^#]*(curl|wget|https?://)'
-  source_scan_rule "$source" "$findings_file" "dynamic_eval_loader" "WARN" "dynamic evaluation references loader primitives" \
+  source_scan_rule "$source" "$files" "$findings_file" "dynamic_eval_loader" "WARN" "dynamic evaluation references loader primitives" \
     '(eval|new[[:space:]]+Function)[[:space:]]*\([^#]*(fetch|axios|atob|Buffer\.from)'
-  source_scan_rule "$source" "$findings_file" "credential_network_use" "WARN" "credential-like environment variable appears near network code" \
+  source_scan_rule "$source" "$files" "$findings_file" "credential_network_use" "WARN" "credential-like environment variable appears near network code" \
     '((GITHUB_TOKEN|NPM_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|SSH_AUTH_SOCK)[^#]*(fetch|axios|curl|wget|https?://))|((fetch|axios|curl|wget|https?://)[^#]*(GITHUB_TOKEN|NPM_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|SSH_AUTH_SOCK))'
 
   if [[ -s "$findings_file" ]]; then
@@ -2533,9 +2539,14 @@ scan_source_into_result() {
 scan_source_with_external_sbom_into_result() {
   local machine="$1" source="$2" original_target="$3" strategy="$4" sbom_src="$5" scan_mode="${6:-source}" allow_source_fallback="${7:-1}"
   vinfo "$machine: scan source=$(printf '%q' "$source") target=$(printf '%q' "$original_target") strategy=$strategy mode=$scan_mode external_sbom=$(printf '%q' "$sbom_src")"
-  gather_projects_from_source "$source" "$allow_source_fallback" "$scan_mode"
+  # The SBOM already describes the installed trees. The source-risk walk keeps
+  # to the files a default local scan would reach: no nested repository, no
+  # vendor/ or node_modules/. A full tree also lists files outside a project.
+  local inventory="$scan_mode"
+  [[ "$scan_mode" != full ]] || inventory="first-party"
+  gather_projects_from_source "$source" "$allow_source_fallback" "$inventory"
 
-  local scratch osv_json grype_json audits_tmp source_scan_tmp local_machine
+  local scratch osv_json grype_json audits_tmp source_scan_tmp source_files local_machine
   local_machine=$(detect_local_machine_name)
   detect_machine_tools "$local_machine" 1 || return $?
   local project_tools_rc
@@ -2555,7 +2566,14 @@ scan_source_with_external_sbom_into_result() {
   source_scan_tmp="$scratch/source-scan.json"
 
   osv_scan_lockfiles "$local_machine" "$osv_json" "${CURRENT_LOCKFILES[@]}"
-  run_source_risk_scan "$source" "$source_scan_tmp" "$scan_mode" || return 1
+  source_files="$scratch/source-files"
+  : > "$source_files" || return 1
+  if (( ${#CURRENT_SOURCE_FILES[@]} > 0 )); then
+    printf '%s\0' "${CURRENT_SOURCE_FILES[@]}" > "$source_files" || return 1
+  fi
+  vinfo "source collection: mode=$scan_mode files=${#CURRENT_SOURCE_FILES[@]}"
+  verbose_paths "source file" "${CURRENT_SOURCE_FILES[@]}"
+  run_source_risk_scan "$source" "$source_scan_tmp" "$scan_mode" "$source_files" || return 1
   grype_scan_sbom "$local_machine" "$sbom_src" "$grype_json"
 
   collect_project_ecosystem_audits "$source" "$scratch" "$audits_tmp" "$machine"
@@ -2572,7 +2590,156 @@ machine_supports_remote_direct_scan() {
   machine_grype_db_healthy "$machine" || return 1
 }
 
+# The submodule rule of internal/discovery/submodule.go for the helpers below: a
+# script sent over SSH cannot ask safe-core. The functions answer in REPLY, so
+# that a path keeps its trailing line breaks.
+remote_submodule_rule() {
+  cat <<'EOF'
+real_dir() {
+  [[ -n "$1" ]] || return 1
+  REPLY=$(CDPATH='' cd -P -- "$1" >/dev/null 2>&1 && pwd -P && printf .) || return 1
+  REPLY="${REPLY%$'\n.'}"
+}
+
+same_dir() {
+  local a
+  real_dir "$1" || return 1
+  a="$REPLY"
+  real_dir "$2" && [[ "$REPLY" == "$a" ]]
+}
+
+# A path written in a directory. Not cleaned: `..` follows the links before it.
+path_from() {
+  [[ "$2" == /* ]] && REPLY="$2" || REPLY="$1/$2"
+}
+
+small_file() {
+  REPLY=""
+  [[ -f "$1" ]] || return 1
+  { IFS= read -r -d '' -n 1048576 REPLY < "$1"; } 2>/dev/null || true
+  while [[ "$REPLY" == *[$'\r\n'] ]]; do REPLY="${REPLY%?}"; done
+}
+
+gitfile() {
+  small_file "$1/.git" && [[ "$REPLY" == "gitdir: "?* ]] || return 1
+  REPLY="${REPLY#gitdir: }"
+}
+
+# Undo the quotes and backslashes Git writes around a config value.
+config_value() {
+  local value="$1" out="" quoted=0 end=0 space c
+  while [[ -n "$value" ]]; do
+    c="${value:0:1}"
+    value="${value:1}"
+    space=0
+    case "$c" in
+      '"') quoted=$((1 - quoted)); continue ;;
+      '#'|';') [[ "$quoted" == 1 ]] || break ;;
+      ' '|$'\t') space=$((1 - quoted)) ;;
+      \\)
+        c="${value:0:1}"
+        value="${value:1}"
+        case "$c" in n) c=$'\n' ;; t) c=$'\t' ;; b) c=$'\b' ;; esac
+        ;;
+    esac
+    out+="$c"
+    [[ "$space" == 1 ]] || end=${#out}
+  done
+  REPLY="${out:0:end}"
+}
+
+core_worktree() {
+  local line key core=0 found=""
+  [[ -f "$1" ]] || return 1
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="$(trim "$line")"
+    if [[ "$line" == "["* ]]; then
+      core=0
+      [[ "${line,,}" != "[core]" ]] || core=1
+      continue
+    fi
+    [[ "$core" == 1 && "$line" == *=* ]] || continue
+    key="$(trim "${line%%=*}")"
+    [[ "${key,,}" == worktree ]] || continue
+    config_value "$(trim "${line#*=}")"
+    found="$REPLY"
+  done < "$1"
+  REPLY="$found"
+  [[ -n "$found" ]]
+}
+
+# The directory a gitdir says it belongs to: a linked worktree records its .git
+# file, a submodule sets core.worktree. Fails for a gitdir that names none.
+gitdir_checkout() {
+  if [[ -e "$1/commondir" || -L "$1/commondir" ]]; then
+    small_file "$1/gitdir" && [[ -n "$REPLY" ]] || return 1
+    REPLY="${REPLY%/.git}"
+  else
+    # extensions.worktreeConfig moves the setting to config.worktree.
+    core_worktree "$1/config.worktree" || core_worktree "$1/config" || return 1
+  fi
+  path_from "$1" "$REPLY"
+}
+
+trim_up() {
+  REPLY="$1"
+  while [[ "$REPLY" == /* ]]; do REPLY="${REPLY#/}"; done
+  while [[ "$REPLY" == ../* ]]; do REPLY="${REPLY#../}"; done
+}
+
+# The superproject's gitdir is out of reach: compare the two .git files alone.
+relocated_submodule() {
+  local own="$1" super="$2" name last
+  while [[ "$own" == */ ]]; do own="${own%/}"; done
+  while [[ "$super" == */ ]]; do super="${super%/}"; done
+  if [[ "$own" != /* || "$super" != /* ]]; then
+    trim_up "$own"; own="$REPLY"
+    trim_up "$super"; super="$REPLY"
+  fi
+  while [[ -n "$super" ]]; do
+    if [[ "$own" == "$super"/modules/* ]]; then
+      # modules/<name>/worktrees/<id> is a worktree of a submodule.
+      name="${own#"$super"/modules/}"
+      last="${name##*/}"
+      [[ "$name" != ?*/worktrees/"$last" ]]
+      return
+    fi
+    [[ "$super" == */* ]] || return 1
+    super="${super#*/}"
+  done
+  return 1
+}
+
+# Succeeds when the .git file of $1 makes it a submodule of the repository
+# checked out at $2, the closest directory above it that carries a .git.
+is_submodule() {
+  local dir="$1" super="$2" LC_ALL=C own pointer repo="" git
+  gitfile "$dir" || return 1
+  own="$REPLY"
+  if real_dir "$super/.git"; then
+    repo="$REPLY"
+  else
+    gitfile "$super" || return 1
+    pointer="$REPLY"
+    path_from "$super" "$pointer"
+    if real_dir "$REPLY"; then repo="$REPLY"; fi
+    if [[ -z "$repo" ]] || { gitdir_checkout "$repo" && ! same_dir "$REPLY" "$super"; }; then
+      relocated_submodule "$own" "$pointer"
+      return
+    fi
+  fi
+  path_from "$dir" "$own"
+  real_dir "$REPLY" || return 1
+  git="$REPLY"
+  [[ "$git" == "${repo%/}"/modules/?* && ! -e "$git/commondir" && ! -L "$git/commondir" ]] || return 1
+  gitdir_checkout "$git" && same_dir "$REPLY" "$dir"
+}
+
+EOF
+}
+
 remote_scan_helper_script() {
+  remote_submodule_rule
   cat <<'EOF'
 set -euo pipefail
 # the remote machine's own lookup: its PATH (the local helper of the same name resolves through the tool classes)
@@ -2608,7 +2775,7 @@ trim() {
 # functions in bin/safe-audit. Same rule as internal/discovery — a
 # directory carrying `.git` is skipped only when an ancestor at or below the
 # target also carries one (so a scan root full of independent repos survives),
-# and submodules (`gitdir:` into `/.git/modules/`) are kept.
+# and the submodules of that ancestor are kept (is_submodule).
 #
 # The search does NOT descend derived directories (vendor/, node_modules/,
 # build/, ...). A repository found there is not a second copy of the project —
@@ -2634,17 +2801,14 @@ remote_nested_repo_roots() {
   done
   args+=(")" -prune -o -name .git -print0 -prune)
 
-  local entry dir head_line
+  local entry dir
   local -A carriers=()
   local -a candidates=()
   while IFS= read -r -d '' entry; do
-    dir=$(dirname "$entry")
+    dir="${entry%/.git}"
+    [[ -n "$dir" ]] || dir="/"
     carriers["$dir"]=1
-    if [[ -f "$entry" ]]; then
-      head_line=$(LC_ALL=C sed -n '1p' -- "$entry" 2>/dev/null || true)
-      [[ "$head_line" == *"/.git/modules/"* ]] && continue
-    fi
-    candidates+=("$dir")
+    [[ "$dir" == "$base" ]] || candidates+=("$dir")
   done < <(find "${args[@]}" 2>/dev/null)
 
   [[ "${#candidates[@]}" -gt 0 ]] || return 0
@@ -2652,14 +2816,16 @@ remote_nested_repo_roots() {
 
   local candidate probe
   for candidate in "${candidates[@]}"; do
-    probe=$(dirname "$candidate")
+    probe="${candidate%/*}"
+    [[ -n "$probe" ]] || probe="/"
     while [[ "$probe" == "$base" || "$probe" == "$base"/* ]]; do
       if [[ -n "${carriers[$probe]:-}" ]]; then
-        printf '%s\0' "$candidate"
+        is_submodule "$candidate" "$probe" || printf '%s\0' "$candidate"
         break
       fi
       [[ "$probe" == "$base" ]] && break
-      probe=$(dirname "$probe")
+      probe="${probe%/*}"
+      [[ -n "$probe" ]] || probe="/"
     done
   done
 }
@@ -3973,6 +4139,7 @@ EOF
 }
 
 remote_stage_helper_script() {
+  remote_submodule_rule
   cat <<'EOF'
 set -euo pipefail
 target="$1"
@@ -4065,8 +4232,21 @@ find_pruned_files() {
   \) -prune -o -type f -print0
 }
 
+# A full stage keeps installed trees, submodules and .git, but not the nested
+# repositories. Prune them in the walk, so nothing below them is even listed.
+# -path takes a glob: escape a real directory name to match only itself. The C
+# locale compares bytes, whatever the encoding of the name.
 find_all_files() {
-  find . -samefile "$scratch" -prune -o -type f -print0 2>/dev/null
+  local nested
+  local -a prunes=(-samefile "$scratch")
+  for nested in "${nested_paths[@]}"; do
+    nested="${nested//\\/\\\\}"
+    nested="${nested//\*/\\*}"
+    nested="${nested//\?/\\?}"
+    nested="${nested//\[/\\[}"
+    prunes+=(-o -path "./$nested")
+  done
+  LC_ALL=C find . \( "${prunes[@]}" \) -prune -o -type f -print0 2>/dev/null
 }
 
 # A linked worktree or a nested clone under the target is a second copy of a
@@ -4083,7 +4263,7 @@ find_all_files() {
 # rule, and `--full` exists precisely to catalog installed trees, so excluding
 # them from the SBOM would hide real dependencies. Deliberate boundary.
 stage_nested_repo_roots() {
-  local entry dir head_line
+  local entry dir
   local -A carriers=()
   local -a candidates=()
   while IFS= read -r -d '' entry; do
@@ -4091,10 +4271,6 @@ stage_nested_repo_roots() {
     dir="${dir#./}"
     [[ -n "$dir" && "$dir" != "$entry" ]] || dir="."
     carriers["$dir"]=1
-    if [[ -f "$entry" ]]; then
-      head_line=$(LC_ALL=C sed -n '1p' -- "$entry" 2>/dev/null || true)
-      [[ "$head_line" == *"/.git/modules/"* ]] && continue
-    fi
     [[ "$dir" == "." ]] && continue
     candidates+=("$dir")
   done < "$scratch/git"
@@ -4102,14 +4278,13 @@ stage_nested_repo_roots() {
   local candidate probe
   for candidate in "${candidates[@]}"; do
     probe="$candidate"
-    while [[ "$probe" == */* ]]; do
-      probe="${probe%/*}"
+    while [[ "$probe" != . ]]; do
+      if [[ "$probe" == */* ]]; then probe="${probe%/*}"; else probe=.; fi
       if [[ -n "${carriers[$probe]:-}" ]]; then
-        printf '%s\0' "$candidate"
-        continue 2
+        is_submodule "./$candidate" "./$probe" || printf '%s\0' "$candidate"
+        break
       fi
     done
-    [[ -n "${carriers[.]:-}" ]] && printf '%s\0' "$candidate"
   done
   return 0
 }
@@ -4152,10 +4327,11 @@ in_nested_repository() {
   return 1
 }
 
+bounded_walk find_git_entries git
+stage_nested_repo_roots > "$scratch/nested"
+mapfile -d '' -t nested_paths < "$scratch/nested"
+
 if [[ "$scan_mode" != "full" ]]; then
-  bounded_walk find_git_entries git
-  stage_nested_repo_roots > "$scratch/nested"
-  mapfile -d '' -t nested_paths < "$scratch/nested"
   bounded_walk find_pruned_files files
   while IFS= read -r -d '' cfg; do
     [[ "${cfg##*/}" == .safe-audit ]] || continue

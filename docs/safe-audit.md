@@ -248,6 +248,13 @@ Scan modes:
 | `deps` | `--deps-only` | Dependency manifests and lockfiles only. | Fast dependency check when source-risk scanning is not needed. |
 | `full` | `--full` | Full target tree, including installed deps such as `node_modules/` and `vendor/`. | Deep investigation when speed is secondary. |
 
+`--full` decides what the SBOM and the vulnerability scanners cover. The
+source-risk checks of a local `--full` scan read the whole tree, nested
+repositories included. When a
+remote `--full` scan builds its SBOM over the SSH tunnel, they read first-party
+files only: every file of the target except installed and generated trees,
+nested repositories and paths a `.safe-audit` ignores.
+
 `--verbose` prints the resolved target, scan mode, project roots, lockfiles,
 manifests, staged source files, skipped nested repositories, and scanner inputs.
 Use it when confirming that a scan is constrained to the intended project or
@@ -308,6 +315,10 @@ recognized first-party files under the discovered roots, even if a file
 appeared before its project's manifest. A target with no project markers
 can supply its own fallback root for an explicit scan. The default machine
 scan keeps unrelated files outside its scope.
+
+The source-risk checks of a tunneled remote scan take a wider list from the
+same walk (`first-party`): every regular file it reaches, without the rules on
+file names and project roots, so a script with no extension is still read.
 
 The auditor accepts the inventory only after the core finishes successfully
 and sends its final record. An incomplete inventory stops the scan before
@@ -407,9 +418,17 @@ directory) are second copies of a codebase, and auditing them as part of the
 target reports the same findings once per copy. A project with 11 worktrees
 under `.task/` produced 4356 packages and 72 CVE criticals where 6 were real.
 
-Git **submodules are kept**. Their `.git` file points into
-`<repo>/.git/modules/`, their lockfiles are the parent project's dependencies,
-and they are part of what the parent builds.
+Git **submodules are kept**. Their lockfiles are the parent project's
+dependencies, and they are part of what the parent builds. A submodule has its
+gitdir in `modules/` of the parent's own gitdir: `<repo>/.git/modules/` for a
+main checkout, `<repo>/.git/worktrees/<name>/modules/` for a linked worktree,
+and one more `modules/` for a submodule of a submodule. The rule resolves the
+two `.git` entries and requires the gitdir to name the directory back, as Git
+records it in `core.worktree`. What a nested repository writes in its own
+`.git` file is not enough, and a linked worktree of a submodule is skipped like
+any other. When the parent's gitdir is not there, or belongs to another
+checkout, the target is a copy (a staged worktree, a container mount): the
+rule then compares only the paths in the two `.git` files.
 
 The rule is ancestry, not "carries a `.git`": a directory is skipped only when
 another directory at or below the scan target — the target itself included —
@@ -425,7 +444,9 @@ catalog installed trees, so it catalogs those as it always has.
 
 Skipped roots are excluded from manifest and lockfile discovery, from the
 staged source scan, from the `.safe-audit` config walk, and from the SBOM,
-`--full` included. A scan that skipped any prints one line saying how many;
+`--full` included. A remote `--full` stage leaves them on the remote host; it
+still sends submodules, installed trees and the target's own `.git`. A scan
+that skipped any prints one line saying how many;
 `--verbose` lists them.
 
 The SBOM exclusions mirror that scope. A skipped root is handed to Syft as an
@@ -483,6 +504,22 @@ stdin rather than process arguments, so large findings and scan deltas are
 not constrained by the operating system's per-argument size limit. If the scanner or an older
 cache entry supplies no summary, the report says so and still shows the ID;
 `--no-cache` refreshes old results with any descriptions supplied by the scanners.
+
+An OSV finding counts in the band of the severity it shows. The advisory
+database's label decides when it names a band. With an empty or unreadable
+label, the most severe entry of `severity[].score` decides: a plain CVSS score
+(9.0 and above is critical, 7.0 high, 4.0 medium, above 0 low) or a CVSS v3
+vector, which safe scores. The vector must be a valid one of version 3.0 or 3.1:
+all eight base metrics, no unknown value and no metric twice. Any other text, a
+number outside 0 to 10, a score of 0 and a CVSS v4 vector have no readable band
+here and count as medium. This is
+the project report's rule. Package verdicts use the
+advisory severity ladder, which also scores CVSS v4.
+
+Notes taken from a scanner's stderr, the directories beside them and the lines
+of the source scan are printed on one line, without control characters and
+without invisible format characters such as the bidirectional controls. The
+result JSON keeps the original text.
 
 Unsupported ecosystem audits are grouped by scanner and reason, with a count
 of affected roots. Individual roots remain in the result JSON. Successful and
