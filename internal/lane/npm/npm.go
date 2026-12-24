@@ -91,10 +91,15 @@ func Run(g *gate.Gate, args []string) gate.LaneResult {
 
 func (*command) Tool() string      { return "npm" }
 func (*command) Ecosystem() string { return "npm" }
+func (*command) Manifest() string  { return "package.json" }
 func (*command) Lockfile() string  { return "package-lock.json" }
 
 func (*command) Covered() string {
 	return "change the command, or the project, to a form the lane covers (npm install or npm update on registry packages), then retry"
+}
+
+func (*command) CoveredProject() string {
+	return "registry dependencies, a version 2 or 3 lockfile, an npm the lane supports"
 }
 
 func (*command) Exact(version string) bool { return projectlane.ExactVersion(version) }

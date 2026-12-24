@@ -93,7 +93,7 @@ func (r *Run) judge() *Stop {
 		}
 	}
 	if d.report.Outcome.Exit != 0 {
-		stake, todo := outcomeText(d.report)
+		stake, todo := r.outcomeText(d.report)
 		if d.declined != "" {
 			stake, todo = d.declined, d.declinedTodo
 		}

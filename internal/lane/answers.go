@@ -266,7 +266,7 @@ func (r *Run) askAdverse(d *decision, class string) bool {
 		if item.Detail != "" {
 			line += " — " + item.Detail
 		}
-		h.Printf("%s\n", laneredact.Text(line+extraneousNote(d.report, item.Name, item.Version)))
+		h.Printf("%s\n", laneredact.Text(line+r.extraneousNote(d.report, item.Name, item.Version)))
 	}
 	if slices.ContainsFunc(items, func(item projectlane.OutstandingItem) bool { return !item.Root }) {
 		h.Printf("safe: project lane: an answer for a dependency this command did not name is shared with install peers when given and recorded for signed export after an eligible install. It covers only these advisories or this wait, never installation by name\n")
@@ -370,7 +370,7 @@ func (r *Run) askGap(d *decision) bool {
 		if gap.Name != "" {
 			line += gap.Name + "@" + gap.Version + ": "
 		}
-		h.Printf("%s\n", laneredact.Text(line+gap.Gap+extraneousNote(d.report, gap.Name, gap.Version)))
+		h.Printf("%s\n", laneredact.Text(line+gap.Gap+r.extraneousNote(d.report, gap.Name, gap.Version)))
 	}
 	got := r.ask("safe: what this command introduces cannot be fully judged — audit-infrastructure breakage, NOT a package finding.\n" +
 		"safe: proceeding installs what could not be judged WITHOUT that judgement, for this command only; nothing is recorded, and the lockfile is not recorded as judged.\n" +

@@ -25,7 +25,9 @@ type tool struct{ startup bool }
 func (tool) Tool() string                            { return "tool" }
 func (tool) Ecosystem() string                       { return "npm" }
 func (tool) Lockfile() string                        { return "package-lock.json" }
+func (tool) Manifest() string                        { return "package.json" }
 func (tool) Covered() string                         { return "use a form the lane covers" }
+func (tool) CoveredProject() string                  { return "registry dependencies" }
 func (tool) Route(*Run) *Stop                        { return nil }
 func (tool) Read(*Run) *Stop                         { return nil }
 func (tool) Resolve(*Run) *Stop                      { return nil }

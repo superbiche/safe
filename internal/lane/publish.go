@@ -57,7 +57,7 @@ func (r *Run) publish() *Stop {
 	r.deferred = false
 	r.checkpoint()
 	if r.Plan.LockOnly {
-		r.Say("--package-lock-only: the judged package.json and package-lock.json were published; no tree was installed")
+		r.Say("%s: the judged %s and %s were published; no tree was installed", r.Plan.LockOnlyOption, r.Manager.Manifest(), r.Manager.Lockfile())
 		r.sayScripts(false, previous, false)
 		return nil
 	}

@@ -51,7 +51,9 @@
 // projectlane.Bind, and both know npm's lockfile only. A manager with another
 // lockfile needs its reader there first: a graph with an exact version, a
 // source and a hash for each artifact, and a way to hold an installed tree to
-// it. Without the second there is no publication, only a report.
+// it. Without the second there is no publication, only a report. The paths the
+// lane reads in both (a named package, a package whose scripts did not run)
+// are node_modules paths for the same reason.
 //
 // Two rules bind every manager. A refusal says what stopped the command and
 // what to do, and only one that carries a [Kind] can be answered away by the

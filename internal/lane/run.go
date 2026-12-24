@@ -26,10 +26,14 @@ type Manager interface {
 	// audited in.
 	Tool() string
 	Ecosystem() string
-	// Lockfile is the name of the file the plan is written in.
+	// Manifest is the name of the file a project declares its dependencies in,
+	// and Lockfile the one the plan is written in.
+	Manifest() string
 	Lockfile() string
-	// Covered is what to do about a form the lane does not cover.
+	// Covered is what to do about a form the lane does not cover, and
+	// CoveredProject what a project of a covered form has, as a list of nouns.
 	Covered() string
+	CoveredProject() string
 
 	// Route reads what needs no lock: the command's words, the caller's
 	// environment, the manager's runtime. A command that is not the lane's
@@ -74,8 +78,10 @@ type Plan struct {
 	// Frozen: the command installs the lockfile as it is and introduces nothing
 	// of its own (npm ci).
 	Frozen bool
-	// DryRun writes nothing; LockOnly publishes the lockfile and no tree.
+	// DryRun writes nothing; LockOnly publishes the lockfile and no tree, as
+	// the option the manager has for it asked.
 	DryRun, LockOnly bool
+	LockOnlyOption   string
 	// Roots are the packages the command names with an exact version.
 	Roots []projectlane.NamedRoot
 	// Targets are the workspaces the named packages go to, "" for the root.

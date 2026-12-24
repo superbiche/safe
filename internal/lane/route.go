@@ -65,7 +65,7 @@ func (r *Run) Decide(snapshot string, loaded ...string) *Stop {
 			if why == "" {
 				continue
 			}
-			stop := Refusef(host.Policy, "commit the change, or put the project in a form the lane covers (registry dependencies, a version 2 or 3 lockfile, an npm the lane supports), then retry",
+			stop := Refusef(host.Policy, "commit the change, or put the project in a form the lane covers ("+r.Manager.CoveredProject()+"), then retry",
 				"%s is not covered by the project lane, and %s, so there is no established state to route it by", c.text, why)
 			if !fromSettings {
 				stop.As(ProjectShape)

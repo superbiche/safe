@@ -45,9 +45,9 @@ func (r *Run) finish(stop *Stop, ended syscall.Signal) gate.LaneResult {
 		// had been installed.
 		switch r.facts.published {
 		case "tree":
-			r.Say("interrupted after publication: the judged tree, package.json and package-lock.json are in the project")
+			r.Say("interrupted after publication: the judged tree, %s and %s are in the project", r.Manager.Manifest(), r.Manager.Lockfile())
 		case "lockfile":
-			r.Say("interrupted after publication: the judged package.json and package-lock.json are in the project; no tree was installed")
+			r.Say("interrupted after publication: the judged %s and %s are in the project; no tree was installed", r.Manager.Manifest(), r.Manager.Lockfile())
 		}
 		return gate.LaneResult{Code: 128 + int(ended)}
 	}

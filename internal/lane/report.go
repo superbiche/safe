@@ -30,7 +30,7 @@ func (r *Run) sayReport(d *decision) {
 		}
 	}
 	r.Say("evidence: %d of %d identities read completely; blocklist checked by name (%d hits)", complete, len(d.evidence.Identities), len(d.evidence.Blocklist))
-	for _, line := range cooldownLines(*report.Cooldown) {
+	for _, line := range r.cooldownLines(*report.Cooldown) {
 		r.Say("%s", laneredact.Text(line))
 	}
 	r.Say("%s", laneredact.Text(socketLine(*report.Socket)))
@@ -84,7 +84,7 @@ func advisoryLine(a projectlane.AdvisoryReport) string {
 	return line
 }
 
-func cooldownLines(c projectlane.CooldownReport) []string {
+func (r *Run) cooldownLines(c projectlane.CooldownReport) []string {
 	var line string
 	switch {
 	case c.Days == 0:
@@ -92,7 +92,7 @@ func cooldownLines(c projectlane.CooldownReport) []string {
 	case c.Skipped > 0:
 		line = fmt.Sprintf("cooldown: not judged for %d introduced version(s): an established block ended the command before their publish times were read", c.Skipped)
 	default:
-		line = fmt.Sprintf("cooldown: %d introduced version(s) judged against the %d-day window (npm's release-age filter is set to the same window on the projection)", c.Checked, c.Days)
+		line = fmt.Sprintf("cooldown: %d introduced version(s) judged against the %d-day window (%s's release-age filter is set to the same window on the projection)", c.Checked, c.Days, r.Manager.Tool())
 		var waived []string
 		for _, w := range c.Waived {
 			waived = append(waived, fmt.Sprintf("%s@%s (fixes %s)", w.Name, w.Version, strings.Join(w.Remediates, ", ")))
@@ -268,7 +268,7 @@ func advisoryPage(id string) string {
 // extraneousNote says that the plan holds the artifact, in every version
 // named, only in entries nothing in the project needs. The manager leaves them
 // out of a frozen install, and the lane judges them like every entry.
-func extraneousNote(report projectlane.Report, name string, versions ...string) string {
+func (r *Run) extraneousNote(report projectlane.Report, name string, versions ...string) string {
 	if len(versions) == 0 {
 		return ""
 	}
@@ -277,11 +277,11 @@ func extraneousNote(report projectlane.Report, name string, versions ...string) 
 			return ""
 		}
 	}
-	return " (the lockfile holds it only in extraneous entries, which npm will not install; the lane judges every entry)"
+	return " (the lockfile holds it only in extraneous entries, which " + r.Manager.Tool() + " will not install; the lane judges every entry)"
 }
 
 func (r *Run) sayExtraneous(d *decision, item projectlane.OutstandingItem) {
-	if note := extraneousNote(d.report, item.Name, item.Version); note != "" {
+	if note := r.extraneousNote(d.report, item.Name, item.Version); note != "" {
 		r.Gate.Host.Printf("safe: %s%s\n", named(item.Name, item.Version), note)
 	}
 }
@@ -294,31 +294,31 @@ func andMore(count int, format string) string {
 }
 
 // outcomeText is what is at stake in the first class left, and the way out.
-func outcomeText(report projectlane.Report) (stake, todo string) {
+func (r *Run) outcomeText(report projectlane.Report) (stake, todo string) {
 	switch class := report.Outcome.Class; {
 	case report.Outcome.Status == "unbound":
-		return unboundText(report)
+		return r.unboundText(report)
 	case class == "malice":
-		return maliceText(report)
+		return r.maliceText(report)
 	case class == "blocking_advisory":
-		return advisoryText(report, "blocking", "a blocking advisory",
+		return r.advisoryText(report, "blocking", "a blocking advisory",
 			"choose a version without it, or run the command at an operator terminal to accept that exact artifact (a local exact approval or a followed advisory override also clears it)")
 	case class == "adverse_advisory":
-		return advisoryText(report, "adverse", "a high-severity advisory",
+		return r.advisoryText(report, "adverse", "a high-severity advisory",
 			"choose a version without it, or run the command at an operator terminal to accept that exact artifact (a local exact approval, a followed grant or a followed install allowance also clears it)")
 	case class == "wait":
-		return waitText(report)
+		return r.waitText(report)
 	case class == "socket_root":
-		return socketText(report)
+		return r.socketText(report)
 	case class == "private_origin_review":
-		return privateText(report)
+		return r.privateText(report)
 	case class == "missing_evidence":
-		return gapText(report)
+		return r.gapText(report)
 	}
 	return "the decision stopped the command", "see the report above"
 }
 
-func unboundText(report projectlane.Report) (string, string) {
+func (r *Run) unboundText(report projectlane.Report) (string, string) {
 	const todo = "the lane cannot bind this graph, which has no confirmation for one command; the operator can put this project on the one-shot route, a standing decision at their terminal; no file was written"
 	first := report.Bindability.Unbound[0]
 	name, version := first.Name, first.Version
@@ -336,10 +336,10 @@ func unboundText(report projectlane.Report) (string, string) {
 	if first.Detail != "" {
 		text += ", " + first.Detail
 	}
-	return fmt.Sprintf("the projected graph holds %d entry(ies) safe cannot bind (%s)%s", len(report.Bindability.Unbound), text, extraneousNote(report, first.Name, first.Version)), todo
+	return fmt.Sprintf("the projected graph holds %d entry(ies) safe cannot bind (%s)%s", len(report.Bindability.Unbound), text, r.extraneousNote(report, first.Name, first.Version)), todo
 }
 
-func maliceText(report projectlane.Report) (string, string) {
+func (r *Run) maliceText(report projectlane.Report) (string, string) {
 	first := report.Malice[0]
 	kind := map[string]string{"blocklist": "blocklist entry", "socket_block": "Socket BLOCK", "private_origin": "private-origin violation"}[first.Signal]
 	if kind == "" {
@@ -356,14 +356,14 @@ func maliceText(report projectlane.Report) (string, string) {
 			why += ", " + page
 		}
 	}
-	text += " (" + why + ")" + extraneousNote(report, first.Name, first.Versions...) + andMore(len(report.Malice)-1, " and %d more")
+	text += " (" + why + ")" + r.extraneousNote(report, first.Name, first.Versions...) + andMore(len(report.Malice)-1, " and %d more")
 	if first.Signal == "private_origin" {
-		return text, "configure npm to fetch it from its registered private origin, or run at an operator terminal to type the one-command override (no public evidence is read for it)"
+		return text, "configure " + r.Manager.Tool() + " to fetch it from its registered private origin, or run at an operator terminal to type the one-command override (no public evidence is read for it)"
 	}
 	return text, "remove it from the dependency graph; nothing clears malice"
 }
 
-func advisoryText(report projectlane.Report, class, what, todo string) (string, string) {
+func (r *Run) advisoryText(report projectlane.Report, class, what, todo string) (string, string) {
 	var left []projectlane.IntroducedAdvice
 	for _, a := range report.Advisories.Introduced {
 		if a.Class == class && !a.Cleared {
@@ -375,10 +375,10 @@ func advisoryText(report projectlane.Report, class, what, todo string) (string, 
 	}
 	first := left[0]
 	return fmt.Sprintf("the command introduces %s: %s@%s carries %s (%s)%s%s", what, first.Name, strings.Join(first.Versions, ","), first.ID, first.Severity,
-		extraneousNote(report, first.Name, first.Versions...), andMore(len(left)-1, " and %d more")), todo
+		r.extraneousNote(report, first.Name, first.Versions...), andMore(len(left)-1, " and %d more")), todo
 }
 
-func waitText(report projectlane.Report) (string, string) {
+func (r *Run) waitText(report projectlane.Report) (string, string) {
 	const todo = "retry on or after that date, name an older exact version, or run the command at an operator terminal (a standing acceptance of that exact artifact also clears it)"
 	var left []projectlane.CooldownWait
 	for _, w := range report.Cooldown.Waits {
@@ -399,10 +399,10 @@ func waitText(report projectlane.Report) (string, string) {
 	if first.Enforced {
 		text += " (it fixes " + strings.Join(first.Remediates, ", ") + ", but install.cooldown_security_fix is enforce)"
 	}
-	return text + extraneousNote(report, first.Name, first.Version) + andMore(len(left)-1, " (and %d more)"), todo
+	return text + r.extraneousNote(report, first.Name, first.Version) + andMore(len(left)-1, " (and %d more)"), todo
 }
 
-func socketText(report projectlane.Report) (string, string) {
+func (r *Run) socketText(report projectlane.Report) (string, string) {
 	var left []projectlane.SocketRootReport
 	for _, root := range report.Socket.Roots {
 		if !root.Cleared {
@@ -429,10 +429,10 @@ func socketText(report projectlane.Report) (string, string) {
 	default:
 		what, todo = "audit infrastructure is unavailable (not a package finding)", "fix the infra (socket login / wait / safe doctor), or run the command at an operator terminal to proceed without it"
 	}
-	return first.Name + "@" + first.Version + ": " + what + extraneousNote(report, first.Name, first.Version) + andMore(len(left)-1, " (and %d more named root(s))"), todo
+	return first.Name + "@" + first.Version + ": " + what + r.extraneousNote(report, first.Name, first.Version) + andMore(len(left)-1, " (and %d more named root(s))"), todo
 }
 
-func privateText(report projectlane.Report) (string, string) {
+func (r *Run) privateText(report projectlane.Report) (string, string) {
 	const todo = "run the command at an operator terminal to confirm once, or resolve the conflicting registrations with safe run private-registry list / remove"
 	var left []projectlane.PrivateReviewItem
 	for _, item := range report.PrivateReview {
@@ -444,10 +444,10 @@ func privateText(report projectlane.Report) (string, string) {
 		return "a private origin needs a decision", todo
 	}
 	first := left[0]
-	return first.Name + "@" + first.Version + ": " + first.Reason + extraneousNote(report, first.Name, first.Version) + andMore(len(left)-1, " (and %d more)"), todo
+	return first.Name + "@" + first.Version + ": " + first.Reason + r.extraneousNote(report, first.Name, first.Version) + andMore(len(left)-1, " (and %d more)"), todo
 }
 
-func gapText(report projectlane.Report) (string, string) {
+func (r *Run) gapText(report projectlane.Report) (string, string) {
 	const (
 		registry = "fix connectivity or retry once the registry answers"
 		doctor   = "fix connectivity or run safe doctor, then retry"
@@ -471,7 +471,7 @@ func gapText(report projectlane.Report) (string, string) {
 		if name == "" {
 			return gap
 		}
-		return name + "@" + version + ": " + gap + extraneousNote(report, name, version)
+		return name + "@" + version + ": " + gap + r.extraneousNote(report, name, version)
 	}
 	switch {
 	case len(advisories) > 0:
@@ -483,14 +483,14 @@ func gapText(report projectlane.Report) (string, string) {
 		return fmt.Sprintf("%d publish time(s) could not be read, so the cooldown cannot be judged for them (first: %s)%s — %s", len(times),
 			about(first.Name, first.Version, first.Gap), andMore(len(bundles), ", and %d bundle(s) could not be compared with their tarball"), breakage), registry
 	case len(untied) > 0:
-		return strings.TrimPrefix(untied[0].Gap, "socket root not tied: ") + " - the named operand could not be tied to the package npm resolved, so its Socket score was not read" + andMore(len(untied)-1, " (and %d more)"),
-			"name the exact version the lockfile will hold (without build metadata or a spelling npm normalises), then retry"
+		return strings.TrimPrefix(untied[0].Gap, "socket root not tied: ") + " - the named operand could not be tied to the package " + r.Manager.Tool() + " resolved, so its Socket score was not read" + andMore(len(untied)-1, " (and %d more)"),
+			"name the exact version the lockfile will hold (without build metadata or a spelling " + r.Manager.Tool() + " normalises), then retry"
 	case len(cache) > 0:
 		return "the Socket cache could not be read (" + report.Socket.CacheGap + "), so a known Socket block cannot be ruled out — " + breakage, "fix the Socket cache directory or run safe doctor, then retry"
 	case len(bundles) > 0:
 		first := bundles[0]
 		return "what the lockfile says " + first.Name + "@" + first.Version + " bundles could not be compared with its tarball (" + strings.TrimPrefix(first.Gap, "bundle not read: ") + ")" +
-			extraneousNote(report, first.Name, first.Version) + andMore(len(bundles)-1, " and %d more") + " — " + breakage, registry
+			r.extraneousNote(report, first.Name, first.Version) + andMore(len(bundles)-1, " and %d more") + " — " + breakage, registry
 	}
 	return "evidence is missing — " + breakage, doctor
 }

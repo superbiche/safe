@@ -215,7 +215,7 @@ func (c *command) parse(r *lane.Run) *lane.Stop {
 			case r.Verb == "prune":
 				return refuse("npm prune with --package-lock-only (the lane takes that caller mode for install, update and dedupe only)")
 			}
-			r.Plan.LockOnly = true
+			r.Plan.LockOnly, r.Plan.LockOnlyOption = true, "--package-lock-only"
 			project(arg)
 		default:
 			if strings.HasPrefix(arg, "-") {
