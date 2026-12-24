@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Security: `npm audit` in a project scan no longer runs under the `.npmrc` of the scanned project. That file could name a registry with a variable in its address, and npm expanded and sent it, with the npm project lane off too. It could also leave development dependencies out of an audit reported as `ok`. The audit now runs in a private directory with the lockfile and the manifest only, and covers every kind of dependency. A project with a registry of its own gets an `unsupported` row for `npm audit`. osv-scanner still covers its lockfile.
+
+- Security: no project scan sends the name of a registered private package to a public service. It took `--filter-private-npm`, and covered npm only. Private npm, Python and Go packages are now kept from `osv-scanner`, `npm audit`, `pip-audit` and the Go tools in every scan, and the result counts them in `private_omitted`. The SBOM, which stays on this machine, lists them.
+
+- Security: a scanner no longer starts a program of the caller's `PATH`, such as the `go` of `govulncheck` or the `node` of a scanner written for it. They come from the operator's install directories, the system directories, `/usr/local/bin` and `/usr/local/go/bin`. `safe audit tools-report` and `safe doctor` name one that only your `PATH` holds.
+
+- A remote scan copies safe's own program to the other machine for the time of the scan, in place of shell scripts that needed `jq` there. Both machines must have the same system and architecture; otherwise the scan is refused with a clear line. A remote source or dependency scan now uses the scanners of this machine, and also reads `setup.cfg` and `setup.py`.
+
+- `safe audit repo-audit --deps-only` leaves out a JavaScript project that has a lockfile of its own and that no pattern of the scanned workspace names, such as a vendored copy of another repository. An install there does not read that lockfile, but its findings blocked the install. One line names what was left out.
+
+- A Python project with a `uv.lock` or a `poetry.lock` is audited from the versions of its lockfile. `pip-audit` resolved `pyproject.toml` again before, with the Python of the auditor, and failed on a project that needs another one.
+
+- `safe audit repo-audit --result-out <file>` writes its report to that file only. It also replaced the report and the inventory of the day for the machine. The result now gives, for each lockfile, how many packages `osv-scanner` and `syft` read in it.
+
 - Project scans count an OSV advisory by its exact CVSS score. The report looked for digits anywhere in the text: a `CVSS:3.1/...` vector counted as low whatever its score, `19.0` as critical and `v9.1` as critical. An advisory without a readable database label now takes the most severe of its scores, CVSS v3 vectors included, and a label of blanks no longer hides them. A vector counts only when it is a complete CVSS 3.0 or 3.1 one: with a missing, repeated or invalid metric it counts as medium, never low. The count, the verdict and the advisory list always use the severity shown. A project whose lockfile holds such an advisory can now show a critical finding that was reported as low before. Cached dependency scans are recomputed once.
 
 - Security: text that an ecosystem auditor writes to stderr can no longer send control sequences to your terminal through the scan report. The report prints these notes, the project directory beside them and the lines of the source scan on one line without control characters, as it already did for advisory summaries. All of them now also lose invisible characters, such as the bidirectional controls that can show a text in another order than it is written.

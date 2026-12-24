@@ -204,16 +204,16 @@ The lane runs before the package manager is delegated to:
   evidence is read, never recorded or exported); conflicting trusted origins or
   a private package bundled inside another package stop as
   `private_origin_review` (102 unattended, `[y/N]` once at an operator terminal,
-  never recorded). The post-publication scan passes `--filter-private-npm` to
-  `safe audit repo-audit . --deps-only --allow-missing-tools`, which queries
-  `safe-core` (strict store load) and, whenever at least one npm private
-  namespace is registered, filters registered private npm entries (and covered
-  bundled members) out of the npm inputs handed to `osv-scanner`, `npm audit`
-  (run in a fresh directory holding only the filtered lockfile and manifest,
-  with no `.npmrc`), and the staged `syft`/`grype` manifests while scanning
-  every other ecosystem in the project normally, recording the filter state and
-  omitted count in both the scan result and the lane report document, and
-  reporting other ecosystems' critical findings on stderr.
+  never recorded). The post-publication scan is
+  `safe audit repo-audit . --deps-only --allow-missing-tools --filter-private-npm`.
+  Like every scan, it keeps the registered private packages (and covered
+  bundled members) out of what `osv-scanner`, `npm audit`, `pip-audit` and the Go
+  tools read. The option records the filter state and the omitted npm count in
+  the scan result and the lane report document. Other ecosystems' critical
+  findings are reported on stderr.
+- **Project scans (`safe audit repo-audit`, `machine-audit`).** The registered names of npm,
+  Python and Go never reach a public service, and no option is needed
+  ([private packages in a scan](safe-audit.md#private-packages-in-a-scan)).
 - **npm projects (`install`, `ci`, `update`, `dedupe`, `prune`).** On a host
   with an npm private registry, two checks run:
   - **Scope mapping (ruling a43).** Every registered scope must map to its
