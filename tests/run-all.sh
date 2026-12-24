@@ -54,7 +54,10 @@ SUITES=(
   tests/install/lane_newline_dirs.sh
   tests/install/project_lane_workspaces.sh
   tests/install/project_lane_private_origins.sh
+  tests/install/project_lane_pnpm.sh
+  tests/install/project_lane_composer.sh
   tests/install/project_lane_closure_records.sh
+  tests/install/project_lane_yarn.sh
   tests/audit/check_version_aware.sh
   tests/audit/socket_tier.sh
   tests/audit/evidence_only.sh
@@ -79,6 +82,7 @@ SUITES=(
   tests/contract/env_inherit.sh
   tests/contract/roots_ignored.sh
   tests/install/roots.sh
+  tests/install/setup.sh
   tests/contract/docs_drift.sh
   tests/contract/lane_auditor.sh
   tests/contract/lane_acceptance.sh

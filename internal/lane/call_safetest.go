@@ -208,11 +208,11 @@ var calls = map[string]struct {
 	}},
 	// <auditor> <entry> <request> <out>
 	"store_call": {4, 0, func(r *Run, a []string) (int, error) {
-		request, err := os.ReadFile(a[2])
+		request, err := read[map[string]any](a[2])
 		if err != nil {
 			return 1, err
 		}
-		out, code := r.storeCall(a[1], json.RawMessage(request))
+		out, code := r.storeCall(a[1], request)
 		return code, os.WriteFile(a[3], out, 0o600)
 	}},
 	// <auditor> <report> <scratch>

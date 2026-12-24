@@ -283,7 +283,7 @@ func TestInitAuditsTheInitializerItRuns(t *testing.T) {
 		"@s/x": "@s/create-x", "@s/x@2": "@s/create-x@2", "x@npm:evil@1": "create-x@npm:evil@1",
 		"user/repo": "user/repo", "./dir": "./dir", "https://h/x.tgz": "https://h/x.tgz", "": "", "@": "@/create", "@s/": "@s/",
 	} {
-		if got := Initializer(word); got != want {
+		if got := gate.Initializer(word); got != want {
 			t.Errorf("%s: %s, want %s", word, got, want)
 		}
 	}

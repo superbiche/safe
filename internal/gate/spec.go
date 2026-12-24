@@ -43,6 +43,32 @@ func NpmSpec(word string) string {
 	return joinSpec(SplitSpec(word))
 }
 
+// Initializer is the package that "create <word>" runs: create-<name>, or
+// <scope>/create for a scope alone. A word that names no registry package is
+// returned as it is.
+func Initializer(word string) string {
+	scoped := strings.HasPrefix(word, "@")
+	if scoped && !strings.Contains(word, "/") {
+		scope, version, pinned := strings.Cut(word[1:], "@")
+		if pinned && version != "" {
+			return "@" + scope + "/create@" + version
+		}
+		return "@" + scope + "/create"
+	}
+	name, spec := word, ""
+	if at := strings.IndexByte(word[min(1, len(word)):], '@'); at >= 0 {
+		name, spec = word[:at+1], word[at+1:]
+	}
+	scope := ""
+	if slash := strings.IndexByte(name, '/'); scoped {
+		scope, name = name[:slash+1], name[slash+1:]
+	}
+	if name == "" || strings.ContainsAny(name, "/:") || name[0] == '.' || name[0] == '~' {
+		return word
+	}
+	return scope + "create-" + name + spec
+}
+
 // PythonSpec reads name==version, or uv's name@version.
 func PythonSpec(word string) string {
 	if name, version, pinned := strings.Cut(word, "=="); pinned {

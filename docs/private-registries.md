@@ -288,8 +288,9 @@ The lane runs before the package manager is delegated to:
   every npm Safe serves, on the project lane and outside it. Safe adds no guard:
   the only party that can cause it is the origin that already receives the token,
   so register an origin only when its host is trusted as a whole.
-- **`go get` and public explicit `go mod download`** are not gated:
-  [Superbiche/Tasks/753](https://superbiche.fibery.io/Superbiche/Tasks/753).
+- **`go get` without a module, or with `./...`**, updates what the project
+  requires without an audit. The next `go build`, `go test`, `go mod download`
+  or `go mod tidy` scans the project. A module the command names is audited.
 
 ## Commands
 

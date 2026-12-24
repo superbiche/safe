@@ -116,18 +116,13 @@ func (r *Run) compare(d *decision) *Stop {
 	if stop != nil {
 		return stop
 	}
-	target, err := projectlane.LoadGraph(r.Plan.Lockfile, hosts)
+	target, err := r.Manager.Graph(r, r.Plan.Lockfile, hosts)
 	if err != nil {
 		return Broken("the projected lockfile cannot be analysed", "retry after repairing the project")
 	}
-	raw, err := os.ReadFile(r.Plan.Lockfile)
-	if err != nil {
-		return Broken("the projected lockfile cannot be analysed", "retry after repairing the project")
-	}
-	target.MarkExtraneous(raw)
 	d.target = target
 	if r.base.File != "" {
-		if d.baseline, err = projectlane.LoadGraph(r.base.File, hosts); err != nil {
+		if d.baseline, err = r.Manager.Graph(r, r.base.File, hosts); err != nil {
 			return r.base.Refuse("the "+r.base.Kind+" baseline lockfile cannot be read, so what the command introduces cannot be told", "repair the lockfile and retry")
 		}
 	}
@@ -192,7 +187,13 @@ func (r *Run) readAdvisories(d *decision) {
 		BlocklistNames []string   `json:"blocklist_names"`
 	}{nonNil(d.asked), sortedKeys(names)}
 	raw, _ := json.Marshal(request)
-	cmd := r.Gate.Auditor(context.Background(), "scanner-batch", "--evidence", "--state-dir", r.Storage.Dir("state"))
+	args := []string{"scanner-batch", "--evidence", "--state-dir", r.Storage.Dir("state")}
+	if eco := r.Manager.Ecosystem(); eco != "npm" {
+		// The ecosystem goes first: an auditor that does not know the option
+		// then answers nothing readable, never npm's advisories.
+		args = slices.Insert(args, 1, "--ecosystem", eco)
+	}
+	cmd := r.Gate.Auditor(context.Background(), args...)
 	var out bytes.Buffer
 	cmd.Stdin, cmd.Stdout = bytes.NewReader(raw), &out
 	code := r.bounded(cmd, advisoryLimit)
@@ -285,6 +286,16 @@ func longPublished(_ context.Context, queries []releases.Query) (results []relea
 	return results
 }
 
+// RegistryReader reads the records of the manager's registry, with the publish
+// times safe keeps. A manager can use it for what else a record says.
+func (r *Run) RegistryReader() *releases.Reader {
+	reader := &releases.Reader{Parallel: 8, Registry: r.Manager.Releases(), Cache: projectlane.PublishCache{StateDir: r.Storage.Dir("state")}}
+	if base, ok := seam.Value("releases_base"); ok {
+		reader.BaseFor = func(string) string { return base }
+	}
+	return reader
+}
+
 func (r *Run) readReleases(d *decision) projectlane.Releases {
 	doc := r.unreadReleases(d, projectlane.ReadingMissing, "the publish time could not be read")
 	if len(doc.Identities) == 0 {
@@ -292,10 +303,7 @@ func (r *Run) readReleases(d *decision) projectlane.Releases {
 	}
 	ctx, cancel := context.WithTimeout(r.ctx, releasesLimit)
 	defer cancel()
-	reader := &releases.Reader{Parallel: 8, Cache: projectlane.PublishCache{StateDir: r.Storage.Dir("state")}}
-	if base, ok := seam.Value("releases_base"); ok {
-		reader.BaseFor = func(string) string { return base }
-	}
+	reader := r.RegistryReader()
 	queries := make([]releases.Query, len(doc.Identities))
 	for i, item := range doc.Identities {
 		queries[i] = releases.Query{Name: item.Name, Version: item.Version, Host: item.Host}
@@ -383,7 +391,10 @@ func (r *Run) acceptances(wanted []projectlane.WantedAcceptance) ([]projectlane.
 	return read, ""
 }
 
-func (r *Run) storeCall(entry string, request any) (out []byte, code int) {
+func (r *Run) storeCall(entry string, request map[string]any) (out []byte, code int) {
+	if eco := r.Manager.Ecosystem(); eco != "npm" {
+		request["ecosystem"] = eco
+	}
 	raw, _ := json.Marshal(request)
 	cmd := r.Gate.Auditor(context.Background(), entry)
 	var said bytes.Buffer

@@ -346,6 +346,20 @@ safe_test_as_dispatcher() {
   safe_roots_load "$dir"
 }
 
+# safe_test_ported_installer <repo-root> <dest> [<passwd-home>]
+# <dest>/install.sh and <dest>/uninstall.sh that start the installer of the built core, as the bootstraps of a release do after their build. With <passwd-home> the installer takes that
+# directory for the home the system gives the user.
+safe_test_ported_installer() {
+  local root="$1" dest="$2" home="${3:-}"
+  mkdir -p "$dest/built" || return 1
+  [[ -n "${SAFE_TEST_CORE:-}" ]] || safe_core_test_prepare "$root" "${dest%/}.core" || return 1
+  install -m 0755 "$SAFE_TEST_CORE" "$dest/built/safe-core" || return 1
+  [[ -z "$home" ]] || printf 'passwd_home=%s\n' "$home" > "$dest/built/safe-test-seams" || return 1
+  printf '#!/usr/bin/env bash\nexec %q self-install --checkout %q "$@"\n' "$dest/built/safe-core" "$dest" > "$dest/install.sh" || return 1
+  printf '#!/usr/bin/env bash\nexec %q self-uninstall "$@"\n' "$dest/built/safe-core" > "$dest/uninstall.sh" || return 1
+  chmod 0755 "$dest/install.sh" "$dest/uninstall.sh"
+}
+
 # safe_test_installer_copy <repo-root> <dest> <passwd-home>
 # A COPY the suite owns of everything the installer and the uninstaller read, whose ONE passwd-home lookup (safe_installer_passwd_home) answers <passwd-home>
 # (ticket 1682, B2): the real installer writes the passwd home's defaults, so a suite never runs it unmodified over anything but --print-record. The edit is
@@ -385,9 +399,22 @@ safe_test_write_roots() {
 # safe_test_root <layout-dir> <key> : the root a layout's record names (a suite reads its paths from here, never from a variable)
 safe_test_root() { sed -n "s/^$2=//p" "$1/safe-roots"; }
 
+# safe_test_ported <program>: whether the layouts start the Go of a program (SAFE_TEST_PORT). A case about a process the Go does not have (a jq that
+# fails, a core that is missing, lies or is of another release) runs only when this is false, and goes with the Bash.
+safe_test_ported() { [[ " ${SAFE_TEST_PORT:-} " == *" $1 "* ]]; }
+
 # safe_test_shell <layout-dir> <program>: the Bash file of a program in a layout, for a suite that sources it. Under SAFE_TEST_PORT the port has the program's name and the layout keeps
 # the Bash beside it.
 safe_test_shell() { if [[ -f "$1/$2.bash" ]]; then printf '%s\n' "$1/$2.bash"; else printf '%s\n' "$1/$2"; fi; }
+
+# safe_test_set_aside <layout-dir> <program>: moves a program of a layout to <program>.real, for a suite that puts a stand-in in its place and still wants the real one for some commands.
+# A compiled program is chosen by the name it is started under, so its .real starts it under its own.
+safe_test_set_aside() {
+  local prog="$1/$2"
+  if [[ "$(head -c 2 -- "$prog")" == '#!' ]]; then mv -- "$prog" "$prog.real"; return; fi
+  mv -- "$prog" "$prog.compiled" || return 1
+  printf '#!/usr/bin/bash\nexec -a %q %q "$@"\n' "$prog" "$prog.compiled" > "$prog.real" && chmod 0755 "$prog.real"
+}
 
 # safe_test_default_layout <repo-root>: the suite's own copy of the programs, laid out once under its scratch with the suite's roots. A suite runs THIS, never bin/ of the checkout
 # (a program run from the checkout with no record uses the checkout's .safe-dev-roots, which parallel suites would share).

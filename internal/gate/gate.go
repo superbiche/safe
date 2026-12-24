@@ -60,6 +60,13 @@ type Gate struct {
 	Dir string
 	// AuditOnly stops before the delegate: Exec returns 0.
 	AuditOnly bool
+	// Wait makes Exec run the real tool as a child and return its status, for
+	// a caller that has something to do after it.
+	Wait bool
+	// Sandbox is the command that installs in the sandbox instead, as the
+	// operator reads it. It is proposed when a service of the audit did not
+	// answer. Empty: the sandbox cannot do what this command does.
+	Sandbox string
 	// Via names the program that installs on behalf of the tool (mise), in
 	// the questions and refusals about a release that is not all green.
 	Via string
@@ -79,8 +86,23 @@ type Session struct {
 	// PrivatePython: a private Python name was allowed by its registry, so
 	// the installer must run without its configuration.
 	PrivatePython bool
+	// Passed are the packages the command let through. The same question about
+	// the same package is put once, whoever asks it again.
+	Passed []Passed
+	// Contained: the operator sent the command to the sandbox.
+	Contained bool
 
-	missingSaid bool
+	outsideSandbox bool // they were asked, and said no
+	outcome        int
+	missingSaid    bool
+}
+
+// Passed is a package the gate let through.
+type Passed struct {
+	Spec, Ecosystem string
+	// Outcome is the auditor's status, NotAudited when nobody asked it.
+	Outcome int
+	key     string
 }
 
 // LaneResult is how the project lane left a command.
@@ -95,7 +117,13 @@ type LaneResult struct {
 
 // New starts a gate with the tools of this package.
 func New(h *host.Host) *Gate {
-	return &Gate{Host: h, Session: &Session{}, Tools: map[string]Tool{}}
+	g := &Gate{Host: h, Session: &Session{}, Tools: map[string]Tool{
+		"pnpx": pnpx, "pip": pip, "pip3": pip, "uv": uv, "cargo": cargo, "go": golang, "composer": composer,
+	}}
+	for name, tool := range jsTools {
+		g.Tools[name] = tool.gate
+	}
+	return g
 }
 
 // In is a gate for a command that something else starts in dir (empty: here)

@@ -214,6 +214,21 @@ type TreeReport struct {
 	Limits []string `json:"limits"`
 }
 
+// whole completes the report a manager's own check filled (Checked, Absent,
+// Problems, Present and Limits): the verdict follows from the problems, and a
+// tree with one of them vouches for no package.
+func (r TreeReport) whole(selection Selection) TreeReport {
+	r.SchemaVersion, r.Selection, r.Ok = TreeSchema, selection.normalized(), len(r.Problems) == 0
+	if !r.Ok {
+		r.Present = nil
+	}
+	r.Problems = append([]TreeProblem{}, r.Problems...)
+	r.Present = append([]TreePresent{}, r.Present...)
+	r.PresentAll = append([]TreePresent{}, r.Present...)
+	r.Limits = append([]string{}, r.Limits...)
+	return r
+}
+
 // TreePresent is one direct package the verified tree holds.
 type TreePresent struct {
 	Name    string `json:"name"`

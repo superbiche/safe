@@ -7,7 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"strconv"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -17,6 +17,7 @@ import (
 	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/projectlane"
+	"github.com/superbiche/safe/internal/releases"
 	"github.com/superbiche/safe/internal/roots"
 )
 
@@ -35,7 +36,15 @@ func (tool) Resolve(*Run) *Stop                      { return nil }
 func (tool) Fetch(r *Run, name, version, dir string) {}
 func (tool) Admit(*Run) *Stop                        { return nil }
 func (tool) Exact(string) bool                       { return true }
-func (tool) TreeRecord() string                      { return "node_modules/.record" }
+func (tool) TreeDir() string                         { return "node_modules" }
+func (tool) Releases() releases.Registry             { return releases.NPM }
+func (tool) Graph(_ *Run, lockfile string, hosts projectlane.Hosts) (projectlane.Graph, error) {
+	return projectlane.LoadGraph(lockfile, hosts)
+}
+func (tool) Scripts(r *Run, manifest string, request projectlane.ScriptsRequest) (projectlane.ScriptsReport, error) {
+	return projectlane.ReadScriptsFiles(r.Plan.Lockfile, "", manifest, request)
+}
+func (tool) TreeRecord() string { return "node_modules/.record" }
 func (tool) RunScripts(paths []string, _ bool) string {
 	return "tool rebuild " + strings.Join(paths, " ")
 }
@@ -144,7 +153,7 @@ func TestANamedPackageIsTiedToTheEntryItsWorkspaceUses(t *testing.T) {
 			t.Errorf("%s: tied %v, untied %v", c.what, tied, untied)
 		}
 		if c.name == "foo" || c.name == "onlybeta" && len(c.targets) == 1 {
-			if present(installed, c.targets, c.name, c.version) != c.tied {
+			if present(graph, installed, c.targets, c.name, c.version) != c.tied {
 				t.Errorf("%s: the tree is not read by the same rule", c.what)
 			}
 		}
@@ -391,8 +400,9 @@ func TestAReportThatIsNotStoredIsOneLine(t *testing.T) {
 // --- the scripts that did not run --------------------------------------------------------
 
 func TestAScriptLineHoldsOnlyPlainNames(t *testing.T) {
+	r, _ := newRun(t, tool{})
 	good := projectlane.ScriptPackage{Path: "node_modules/@a/b", RebuildPath: "node_modules/@a/b", Name: "@a/b", Version: "1.0.0", Host: "c@1.0.0"}
-	if err := printable(projectlane.ScriptsReport{Packages: []projectlane.ScriptPackage{good}, MemberRoots: []projectlane.MemberRootScripts{{Rel: "packages/a", Name: "a"}}}); err != nil {
+	if err := r.printable(projectlane.ScriptsReport{Packages: []projectlane.ScriptPackage{good}, MemberRoots: []projectlane.MemberRootScripts{{Rel: "packages/a", Name: "a"}}}); err != nil {
 		t.Fatal(err)
 	}
 	for what, change := range map[string]func(*projectlane.ScriptPackage){
@@ -405,11 +415,11 @@ func TestAScriptLineHoldsOnlyPlainNames(t *testing.T) {
 	} {
 		bad := good
 		change(&bad)
-		if printable(projectlane.ScriptsReport{Unread: []projectlane.ScriptPackage{bad}}) == nil {
+		if r.printable(projectlane.ScriptsReport{Unread: []projectlane.ScriptPackage{bad}}) == nil {
 			t.Errorf("%s: it would be printed", what)
 		}
 	}
-	if printable(projectlane.ScriptsReport{MemberRoots: []projectlane.MemberRootScripts{{Rel: "-x", Name: "a"}}}) == nil {
+	if r.printable(projectlane.ScriptsReport{MemberRoots: []projectlane.MemberRootScripts{{Rel: "-x", Name: "a"}}}) == nil {
 		t.Error("a workspace that reads as an option would be printed")
 	}
 }
@@ -566,35 +576,28 @@ func TestTheCommittedFileComesFromTheProjectsOwnRepository(t *testing.T) {
 // --- children and signals -------------------------------------------------------------------
 
 func TestWhatACommandStartedEndsWithIt(t *testing.T) {
-	for _, own := range []bool{true, false} {
-		dir := t.TempDir()
-		// The grandchild leaves the group and keeps the output open.
-		cmd := exec.Command("/bin/sh", "-c", "ps -o pgid= $$ > "+dir+"/group; setsid /bin/sh -c 'echo $$ > "+dir+"/pid; exec sleep 60' & sleep 60")
-		began := time.Now()
-		if code := runLimited(cmd, 700*time.Millisecond, nil, own); code != gate.TimedOut {
-			t.Errorf("status %d", code)
+	dir := t.TempDir()
+	// The grandchild leaves the group and keeps the output open.
+	cmd := exec.Command("/bin/sh", "-c", "setsid /bin/sh -c 'echo $$ > "+dir+"/pid; exec sleep 60' & sleep 60")
+	began := time.Now()
+	if code := runLimited(cmd, 700*time.Millisecond, nil); code != gate.TimedOut {
+		t.Errorf("status %d", code)
+	}
+	if time.Since(began) > 10*time.Second {
+		t.Errorf("it took %s", time.Since(began))
+	}
+	raw, err := os.ReadFile(dir + "/pid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// It is killed when runLimited returns; the kernel may still be ending it.
+	for until := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		stat, err := os.ReadFile("/proc/" + strings.TrimSpace(string(raw)) + "/stat")
+		if err != nil || strings.Contains(string(stat), ") Z ") {
+			break
 		}
-		if time.Since(began) > 10*time.Second {
-			t.Errorf("it took %s", time.Since(began))
-		}
-		group, _ := os.ReadFile(dir + "/group")
-		// Doctor ends a reading with the reading's group: nothing may be out of it.
-		if shared := strings.TrimSpace(string(group)) == strconv.Itoa(syscall.Getpgrp()); shared == own {
-			t.Errorf("own group %v: the command ran in group %s, this process is in %d", own, group, syscall.Getpgrp())
-		}
-		raw, err := os.ReadFile(dir + "/pid")
-		if err != nil {
-			t.Fatal(err)
-		}
-		// It is killed when runLimited returns; the kernel may still be ending it.
-		for until := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-			stat, err := os.ReadFile("/proc/" + strings.TrimSpace(string(raw)) + "/stat")
-			if err != nil || strings.Contains(string(stat), ") Z ") {
-				break
-			}
-			if time.Now().After(until) {
-				t.Fatalf("a process outlived the command: %s", stat)
-			}
+		if time.Now().After(until) {
+			t.Fatalf("a process outlived the command: %s", stat)
 		}
 	}
 }
@@ -649,5 +652,72 @@ func TestTheEvidenceWindowIsOnlyShortened(t *testing.T) {
 	}
 	if want := []int{2, 0, 900, 900, 900, 900, 900}; !reflect.DeepEqual(got, want) {
 		t.Errorf("%v", got)
+	}
+}
+
+// --- another manager than npm ---------------------------------------------------------
+
+// php is a manager whose reader supplies the graph.
+type php struct{ tool }
+
+func (php) Ecosystem() string { return "composer" }
+func (php) TreeDir() string   { return "vendor" }
+func (php) Graph(_ *Run, _ string, hosts projectlane.Hosts) (projectlane.Graph, error) {
+	return projectlane.NewGraph("composer", []projectlane.Artifact{{Name: "a/b", Version: "v1.0", Source: "https://example.test/a", Registry: "repo.packagist.org",
+		Hash: "git:" + strings.Repeat("a", 40), Path: "vendor/a/b", NamedBy: []string{""}}}, hosts)
+}
+
+func TestTheAuditorIsToldTheEcosystem(t *testing.T) {
+	for _, c := range []struct {
+		manager        Manager
+		batch, request string
+	}{
+		{tool{}, "scanner-batch --evidence --state-dir ", `{"candidates":[]}`},
+		{php{}, "scanner-batch --ecosystem composer --evidence --state-dir ", `{"candidates":[],"ecosystem":"composer"}`},
+	} {
+		r, _ := newRun(t, c.manager)
+		log := r.Scratch + "/log"
+		write(t, r.Gate.Host.Dir+"/safe-audit", "#!/bin/sh\n{ echo \"$*\"; cat; echo; } >> '"+log+"'\n")
+		if err := os.Chmod(r.Gate.Host.Dir+"/safe-audit", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		r.readAdvisories(&decision{})
+		r.storeCall("lane-acceptances", map[string]any{"candidates": []string{}})
+		raw, err := os.ReadFile(log)
+		if err != nil || !strings.HasPrefix(string(raw), c.batch) || !strings.Contains(string(raw), "lane-acceptances\n"+c.request+"\n") {
+			t.Errorf("%s: %v\n%s", c.manager.Ecosystem(), err, raw)
+		}
+	}
+}
+
+func TestASuppliedGraphIsReadLikeNpms(t *testing.T) {
+	r, _ := newRun(t, php{})
+	r.Plan.Roots = []projectlane.NamedRoot{{Name: "a/b", Version: "v1.0"}}
+	d := &decision{}
+	if stop := r.compare(d); stop != nil {
+		t.Fatalf("%+v", stop)
+	}
+	if len(d.asked) != 1 || len(d.candidates) != 1 || d.candidates[0].Host != "repo.packagist.org" || len(d.difference.Introduced) != 1 {
+		t.Errorf("%+v", d)
+	}
+	if tied, untied := Tie(d.target, r.Plan.Roots, nil); len(tied) != 1 || len(untied) != 0 {
+		t.Errorf("tied %v, untied %v", tied, untied)
+	}
+	report := projectlane.BindReport{Verification: &projectlane.TreeReport{Present: []projectlane.TreePresent{{Name: "a/b", Version: "v1.0", Path: "vendor/a/b"}}}}
+	if !present(d.target, report, nil, "a/b", "v1.0") || present(d.target, report, nil, "a/b", "v2.0") {
+		t.Error("the installed tree is not read by the same rule")
+	}
+	if r.key("a/b") != "php:a/b" {
+		t.Errorf("the auditor's store has no key %q", r.key("a/b"))
+	}
+}
+
+func TestTheReportNamesWhatWasRepairedAndWhatStays(t *testing.T) {
+	got := advisoryNames(projectlane.AdvisoryReport{
+		Fixed:          []projectlane.FixedAdvisory{{Name: "a/b", ID: "CVE-1", Severity: "critical", Versions: []string{"1.0"}}, {Name: "a/b", ID: "CVE-2", Severity: "low", Versions: []string{"1.0"}}},
+		AlreadyPresent: []projectlane.PresentAdvisory{{Name: "c/d", ID: "CVE-3", Severity: "high", VersionsAfter: []string{"2.0", "3.0"}}},
+	})
+	if want := []string{"fixed: a/b@1.0 CVE-1 (critical)", "still there: c/d@2.0, 3.0 CVE-3 (high)"}; !slices.Equal(got, want) {
+		t.Errorf("said %q", got)
 	}
 }

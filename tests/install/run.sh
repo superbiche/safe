@@ -1180,6 +1180,17 @@ case "$sub" in
     esac
     exit 0
     ;;
+  config)
+    log_line MISEQ "$@"
+    # No configuration file: nothing names a plugin or a [deps].
+    printf '[]\n'
+    exit 0
+    ;;
+  plugins)
+    log_line MISEQ "$@"
+    printf '%s\n' "${MISE_PLUGINS_OUT:-}"
+    exit 0
+    ;;
   tool)
     log_line MISEQ "$@"
     [[ "${MISE_TOOL_STATUS:-0}" != 0 ]] && exit "${MISE_TOOL_STATUS}"
@@ -1966,6 +1977,8 @@ skip_lockdiff_case() {
 # unavailable — is covered by case_gate_lib_missing_fails_closed below.
 
 case_gate_lib_missing_fails_closed() {
+  # The compiled gate holds its own code: no library beside it can be missing.
+  bash_only_case "$FUNCNAME" || return 0
   prepare_case "gate-lib-missing-fails-closed"
   # `safe` resolving to a copy with no gate library beside it (no gate-lib.sh in its directory, no ../lib/gate-lib.sh) must refuse legibly, never
   # delegate unaudited. A library under the config root of the home (where earlier releases kept it) is NOT looked at: a planted one there is
@@ -1990,6 +2003,7 @@ case_wrapper_passthrough_is_cheap() {
   # invocations. Timed without the zsh layer, so it measures the wrapper path
   # itself (wrapper -> bin/safe -> gate-lib -> exec).
   local start end elapsed
+  write_stub_env0 "${HOME_DIR}" "${LOG_FILE}"   # the gate drops its own names from what the real tool gets
   start="$(date +%s%N)"
   (
     cd "${WORK_DIR}" || exit 99
@@ -2223,7 +2237,7 @@ case_doctor_podman_probe_skips_exec_under_no_new_privs() {
   chmod +x "${bindir}/podman"
   local doctor_out
   doctor_out="$(setpriv --no-new-privs env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
-    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
+    "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
   jq -e '.dependencies.sandbox.podman.present == true
     and .dependencies.sandbox.podman.probed == false
     and (.dependencies.sandbox.podman.note | test("no-new-privs"))' \
@@ -2238,7 +2252,7 @@ case_doctor_podman_probe_skips_exec_under_no_new_privs() {
   # (review PR#62 F1) — and must not list podman as missing.
   local doctor_human
   doctor_human="$(setpriv --no-new-privs env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
-    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor 2>/dev/null)"
+    "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor 2>/dev/null)"
   grep -Fq 'podman present but unprobed' <<<"${doctor_human}" \
     || { printf '%s\n' "${doctor_human}" >&2; fail "$FUNCNAME"; return; }
   grep -A2 'missing prerequisites:' <<<"${doctor_human}" | grep -Fq 'podman' \
@@ -2247,7 +2261,7 @@ case_doctor_podman_probe_skips_exec_under_no_new_privs() {
   # NoNewPrivs is inherited and cannot be cleared by omitting setpriv.
   # Check the real caller state; both decisions also have fixture coverage below.
   doctor_out="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
-    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
+    "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
   if grep -q '^NoNewPrivs:[[:space:]]*1' /proc/self/status 2>/dev/null; then
     jq -e '.dependencies.sandbox.podman.probed == false' <<<"${doctor_out}" >/dev/null \
       || { printf '%s\n' "$doctor_out" "$doctor_human" >&2; fail "$FUNCNAME"; return; }
@@ -2262,6 +2276,8 @@ case_doctor_podman_probe_skips_exec_under_no_new_privs() {
 }
 
 case_doctor_podman_probe_states() {
+  # The compiled program reads the kernel's file itself, with no grep to stand in front of: the case above starts it in both states where the caller can.
+  if [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]]; then pass "$FUNCNAME (Bash program only)"; return; fi
   prepare_case "doctor-podman-states"
   local bindir="${HOME_DIR}/stub-bin" real_grep nnp doctor_out doctor_human
   real_grep="$(command -v grep)"
@@ -2286,9 +2302,9 @@ STUB
     printf 'NoNewPrivs:\t%s\n' "$nnp" > "${HOME_DIR}/status-fixture"
     rm -f "${HOME_DIR}/nnp-queries.log" "${HOME_DIR}/podman-invocations.log"
     doctor_out="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" SAFE_TEST_REAL_GREP="$real_grep" \
-      bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --operator-home "${HOME_DIR}")/safe" doctor --json 2>/dev/null)"
+      "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --operator-home "${HOME_DIR}")/safe" doctor --json 2>/dev/null)"
     doctor_human="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" SAFE_TEST_REAL_GREP="$real_grep" \
-      bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --operator-home "${HOME_DIR}")/safe" doctor 2>/dev/null)"
+      "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --operator-home "${HOME_DIR}")/safe" doctor 2>/dev/null)"
     [[ "$(cat "${HOME_DIR}/nnp-queries.log")" == $'query\nquery' ]] \
       || { printf '%s\n' "$doctor_out" "$doctor_human" >&2; fail "$FUNCNAME (fixture $nnp not consumed)"; return; }
     jq -e '.dependencies.sandbox.podman.present == true' <<<"$doctor_out" >/dev/null \
@@ -2316,8 +2332,9 @@ STUB
 
 # safe_in_bin <dir>: the dispatcher installed in <dir> (beside its library), whose record names <dir> as the bin directory: a bin root the case chooses
 safe_in_bin() {
-  install -m 0755 "${ROOT_DIR}/bin/safe" "$1/safe" && ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "$1/safe-gate-lib.sh" && install -m 0755 "${ROOT_DIR}/bin/safe-audit" "$1/safe-audit" \
-    && install -m 0755 "${ROOT_DIR}/bin/safe-run" "$1/safe-run" && layout_roots "$1" || { printf 'not ok - safe_in_bin %s\n' "$1" >&2; exit 1; }
+  local prog
+  for prog in safe safe-run safe-audit; do SAFE_TEST_CORE="${SAFE_CORE_TEST_BIN}" safe_test_program "${ROOT_DIR}" "$1" "$prog" || exit 1; done
+  { [[ ! -f "${ROOT_DIR}/lib/gate-lib.sh" ]] || ln -sf "${ROOT_DIR}/lib/gate-lib.sh" "$1/safe-gate-lib.sh"; } && layout_roots "$1" || { printf 'not ok - safe_in_bin %s\n' "$1" >&2; exit 1; }
 }
 
 case_doctor_mise_shim_repair_is_actionable() {
@@ -2337,7 +2354,7 @@ case_doctor_mise_shim_repair_is_actionable() {
   local out
   safe_in_bin "${bindir}"
   out="$(env HOME="${HOME_DIR}" MISE_DATA_DIR="${misedir}" \
-    PATH="${bindir}:/usr/bin:/bin" bash "${bindir}/safe" doctor 2>/dev/null)"
+    PATH="${bindir}:/usr/bin:/bin" "${bindir}/safe" doctor 2>/dev/null)"
   if ! grep -Fq '1 bound to the gate wrapper (expected)' <<<"$out" ||
       grep -Eq 'repair:|mise reshim' <<<"$out"; then
     fail "$FUNCNAME (healthy shims should stay bound)"
@@ -2345,7 +2362,7 @@ case_doctor_mise_shim_repair_is_actionable() {
   fi
   ln -sfn /usr/bin/true "$misedir/shims/node"
   out="$(env HOME="$HOME_DIR" MISE_DATA_DIR="$misedir" \
-    PATH="$bindir:/usr/bin:/bin" bash "$bindir/safe" doctor 2>/dev/null)"
+    PATH="$bindir:/usr/bin:/bin" "$bindir/safe" doctor 2>/dev/null)"
   local repair='rerun ./install.sh --wrappers from the Safe checkout with your usual installation options.'
   if ! grep -Fq '1 unbound or broken' <<<"$out" ||
       ! grep -Fxq "  repair: $repair" <<<"$out" || grep -Fq 'mise reshim' <<<"$out"; then
@@ -2367,7 +2384,7 @@ case_doctor_mise_shim_repair_is_actionable() {
   local evil_repair
   safe_in_bin "${evil}"
   evil_repair="$(env HOME="${HOME_DIR}" MISE_DATA_DIR="${evilmise}" \
-    PATH="${evil}:/usr/bin:/bin" bash "${evil}/safe" doctor 2>/dev/null \
+    PATH="${evil}:/usr/bin:/bin" "${evil}/safe" doctor 2>/dev/null \
     | sed -n 's/^  repair: //p')"
   [[ "$evil_repair" == "$repair" ]] || { fail "$FUNCNAME (bin root changed the repair line)"; return; }
   pass "$FUNCNAME"
@@ -2386,7 +2403,7 @@ case_doctor_ecosystem_auditors_are_advisory_not_prereq() {
   chmod +x "${bindir}/govulncheck"
   local doctor_out
   doctor_out="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
-    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --probe-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
+    "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --probe-dir "${bindir}")/safe" doctor --json 2>/dev/null)"
   jq -e '.features.ecosystem_auditors.govulncheck.present == true
     and (.features.ecosystem_auditors | has("pip_audit"))
     and (.features.ecosystem_auditors | has("cargo_audit"))
@@ -2394,7 +2411,7 @@ case_doctor_ecosystem_auditors_are_advisory_not_prereq() {
     <<<"${doctor_out}" >/dev/null || { printf '%s\n' "${doctor_out}" >&2; fail "$FUNCNAME"; return; }
   local doctor_human
   doctor_human="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${bindir}:/usr/bin:/bin" \
-    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --probe-dir "${bindir}")/safe" doctor 2>/dev/null)"
+    "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout" --tools-dir "${bindir}" --probe-dir "${bindir}")/safe" doctor 2>/dev/null)"
   grep -Fq 'ecosystem auditors' <<<"${doctor_human}" \
     || { printf '%s\n' "${doctor_human}" >&2; fail "$FUNCNAME"; return; }
   grep -Eq 'govulncheck \(Go\): +present' <<<"${doctor_human}" \
@@ -2413,12 +2430,12 @@ case_doctor_ecosystem_auditors_are_advisory_not_prereq() {
   mkdir -p "${emptybin}"
   local doctor_absent_json doctor_absent_human
   doctor_absent_json="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${emptybin}:/usr/bin:/bin" \
-    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout-empty" --tools-dir "${emptybin}")/safe" doctor --json 2>/dev/null)"
+    "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout-empty" --tools-dir "${emptybin}")/safe" doctor --json 2>/dev/null)"
   jq -e '.features.ecosystem_auditors.govulncheck.present == false' \
     <<<"${doctor_absent_json}" >/dev/null \
     || { printf '%s\n' "${doctor_absent_json}" >&2; fail "$FUNCNAME (govulncheck should read absent)"; return; }
   doctor_absent_human="$(env HOME="${HOME_DIR}" SAFE_AUDIT_CONFIG_DIR="${CASE_DIR}/audit-config" PATH="${emptybin}:/usr/bin:/bin" \
-    bash "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout-empty" --tools-dir "${emptybin}")/safe" doctor 2>/dev/null)"
+    "$(safe_test_layout "${ROOT_DIR}" "${CASE_DIR}/doctor-layout-empty" --tools-dir "${emptybin}")/safe" doctor 2>/dev/null)"
   grep -Eq 'govulncheck \(Go\): +absent' <<<"${doctor_absent_human}" \
     || { printf '%s\n' "${doctor_absent_human}" >&2; fail "$FUNCNAME (absent auditor not rendered as absent)"; return; }
   if sed -n '/missing prerequisites:/,$p' <<<"${doctor_absent_human}" \
@@ -6788,6 +6805,8 @@ case_scan_scope_reader_failure_keeps_the_total() {
 }
 
 case_scan_verdict_reader_failure_is_not_a_clean_scan() {
+  # The compiled gate reads the result itself: internal/gate's tests give it one that cannot be read.
+  bash_only_case "$FUNCNAME" || return 0
   prepare_case "scan-verdict-reader-failure"
   lane_off
   touch "${WORK_DIR}/package.json"
@@ -7684,6 +7703,9 @@ case_gate_audit_receives_socket_budget() {
   # and the PATH-injected timeout recorder pins the exact leash argv at the
   # REAL call site (a self-reported mirror could lie if the call site
   # regressed to a constant — delta N2).
+  # The compiled gate bounds the auditor itself, with no `timeout` process: the
+  # length of its leash is held by the tests of internal/gate.
+  local leash_argv=1; bash_only || leash_argv=0
   prepare_case "gate-audit-socket-budget"
   lane_off
   write_timeout_recorder "${BIN_DIR}"
@@ -7691,7 +7713,7 @@ case_gate_audit_receives_socket_budget() {
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains $'AUDITENV\tSAFE_AUDIT_SOCKET_TIMEOUT=15' "$FUNCNAME" || return
   assert_log_contains $'AUDITENV\tSAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=90' "$FUNCNAME" || return
-  if ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t730\t' "${LOG_FILE}"; then
+  if (( leash_argv )) && ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t730\t' "${LOG_FILE}"; then
     printf 'no timeout argv with the computed default leash\nlog:\n%s\n' "$(cat "${LOG_FILE}")" >&2
     fail "$FUNCNAME"
     return
@@ -7705,7 +7727,7 @@ case_gate_audit_receives_socket_budget() {
   SAFE_AUDIT_SOCKET_TIMEOUT=25 SAFE_INSTALL_TEST_SCRIPT='npm install left-pad@1.2.3' run_zsh
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains $'AUDITENV\tSAFE_AUDIT_SOCKET_TIMEOUT=25' "$FUNCNAME" || return
-  if ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t750\t' "${LOG_FILE}"; then
+  if (( leash_argv )) && ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t750\t' "${LOG_FILE}"; then
     printf 'no timeout argv with the caller-budget leash\nlog:\n%s\n' "$(cat "${LOG_FILE}")" >&2
     fail "$FUNCNAME"
     return
@@ -7727,12 +7749,13 @@ case_gate_audit_receives_socket_budget() {
   SAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=31 SAFE_INSTALL_TEST_SCRIPT='npm install left-pad@1.2.3' run_zsh
   assert_status 0 "$FUNCNAME" || return
   assert_log_contains $'AUDITENV\tSAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=31' "$FUNCNAME" || return
-  if ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t612\t' "${LOG_FILE}"; then
+  if (( leash_argv )) && ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t612\t' "${LOG_FILE}"; then
     printf 'no timeout argv with the caller fresh-score budget\nlog:\n%s\n' "$(cat "${LOG_FILE}")" >&2
     fail "$FUNCNAME"
     return
   fi
 
+  if ! bash_only; then pass "$FUNCNAME"; return; fi
   # The child env and timeout argv must derive from the exact captured reads.
   # This helper emits 31 once then 7: a leash that re-reads the fresh budget
   # would pass 31 to safe-audit but incorrectly calculate from 7.
@@ -7760,7 +7783,7 @@ case_gate_audit_receives_socket_budget() {
     return
   fi
   assert_log_contains $'AUDITENV\tSAFE_AUDIT_SOCKET_FRESH_SCAN_TIMEOUT=31' "$FUNCNAME" || return
-  if ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t612\t' "${LOG_FILE}"; then
+  if (( leash_argv )) && ! grep -Fq $'TIMEOUTARGV\t--kill-after=2s\t612\t' "${LOG_FILE}"; then
     printf 'captured fresh budget did not reach matching timeout argv\nlog:\n%s\n' "$(cat "${LOG_FILE}")" >&2
     fail "$FUNCNAME"
     return
@@ -8510,7 +8533,7 @@ case_mise_release_backends_share_one_notice() {
 
   # A plugin backend keeps its per-tool notice next to the summary.
   : > "${LOG_FILE}"
-  SAFE_INSTALL_TEST_SCRIPT='mise install aqua:minio/mc@1.0.0 vfox:owner/plugin@1.0.0' run_zsh
+  MISE_PLUGINS_OUT=vfox-owner-plugin SAFE_INSTALL_TEST_SCRIPT='mise install aqua:minio/mc@1.0.0 vfox:owner/plugin@1.0.0' run_zsh
   assert_status 0 "$FUNCNAME" || return
   assert_err_contains_fragment 'safe: mise: 1 release binary not advisory-audited (mise checksum/signature checks only): minio/mc@1.0.0' "$FUNCNAME" || return
   assert_err_contains_fragment "'vfox' backend has no registry advisory source" "$FUNCNAME" || return
@@ -11852,6 +11875,8 @@ case_project_lane_off_says_so_once_on_stderr_and_never_as_the_final_line() {
     [[ "$(grep -Fc '[lane: one-shot, the operator turned the project lane off in the configuration' "${ERR_FILE}")" == 1 ]] || { fail "$FUNCNAME: ${script}: not said once: $(cat "${ERR_FILE}")"; return; }
   done
   for script in 'npm install -g leftpad@1.3.0' 'npm install-test' 'pnpm install' 'mise exec -- node script.js' 'mise exec -- npm install -g leftpad@1.3.0'; do
+    # the compiled pnpm has a lane of its own, which says it too (project_lane_pnpm.sh)
+    [[ "${script}" != 'pnpm install' ]] || bash_only || continue
     : > "${LOG_FILE}"
     SAFE_INSTALL_TEST_SCRIPT="${script}" run_zsh
     ! grep -Fq 'the operator turned the project lane off' "${ERR_FILE}" || { fail "$FUNCNAME: ${script}: said it"; return; }
@@ -24344,13 +24369,15 @@ case_project_lane_standing_the_question_gets_the_environment_the_delegate_gets()
 # 21. (review 2, finding 5; the switch is off) The ordinary exec leaves the caller's variables alone: a value the caller exported
 # reaches the delegate as it was.
 case_gate_exec_leaves_the_callers_delegate_variables_alone() {
+  # Names of the Bash gate's own state. The compiled gate keeps none in the environment.
+  bash_only_case "$FUNCNAME" || return 0
   prepare_case "exec-caller-vars"
   local delegates="${CASE_DIR}/delegates" out
   mkdir -p "${delegates}"
   printf '#!/bin/sh\nenv | grep "^SAFE_GATE_DELEGATE_" | sort\n' > "${delegates}/npm"
   chmod +x "${delegates}/npm"
   out="$(cd "${CASE_DIR}" && env -i HOME="${HOME_DIR}" PATH="${delegates}:/usr/bin:/bin" SAFE_GATE_DELEGATE_REAL=original-path SAFE_GATE_DELEGATE_ARGV0=original-name \
-    bash "${BIN_DIR}/safe" gate npm -- --version 2>&1)"
+    "${BIN_DIR}/safe" gate npm -- --version 2>&1)"
   [[ "${out}" == $'SAFE_GATE_DELEGATE_ARGV0=original-name\nSAFE_GATE_DELEGATE_REAL=original-path' ]] || { printf '%s\n' "${out}" >&2; fail "$FUNCNAME: the delegate did not get the caller's values"; return; }
   pass "$FUNCNAME"
 }
@@ -25078,9 +25105,8 @@ MISE
     fail "$FUNCNAME (doctor timeout rc=${rc} elapsed=${elapsed}s pid=${hung_pid} out=${out_json})"; return
   fi
 
-  # 2. Missing timeout tool: returns immediately with missing_tool (timeout) without invoking the hung manager
-  # (the compiled doctor holds the deadline itself and needs no timeout program)
-  if bash_only; then
+  # 2. Missing timeout tool: returns immediately with missing_tool (timeout) without invoking the hung manager. The compiled program keeps its own deadlines and needs no such tool.
+  if [[ " ${SAFE_TEST_PORT:-} " != *" safe "* ]]; then
   local notime="${CASE_DIR}/notime" layout_nt="" bin_t
   mkdir -p "${notime}"
   for bin_t in /usr/bin/*; do

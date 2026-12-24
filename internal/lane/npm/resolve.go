@@ -23,7 +23,7 @@ const npmLimit = time.Hour
 
 // Resolve makes the plan, a lockfile npm wrote or the one on disk.
 func (c *command) Resolve(r *lane.Run) *lane.Stop {
-	r.Plan.Frozen = r.Verb == "ci"
+	r.Plan.Frozen, r.Plan.AgeFilter = r.Verb == "ci", true
 	r.Plan.OwnScripts = r.Verb == "ci" || r.Verb == "install" && len(c.specs) == 0
 	r.Plan.Lockfile, r.Plan.Manifest = c.projection+"/package-lock.json", c.projection+"/package.json"
 	r.Plan.Members, r.Plan.Targets = c.paths(), c.targets

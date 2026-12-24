@@ -100,6 +100,7 @@ func (r *run) top(args []string) Outcome {
 			break
 		}
 		if verbosity.MatchString(arg) {
+			r.flags = append(r.flags, arg)
 			i++
 			continue
 		}
@@ -125,6 +126,8 @@ func (r *run) top(args []string) Outcome {
 		switch arg {
 		case "--no-config", "--no-env", "--no-hooks":
 			r.ctx = append(r.ctx, arg)
+		default:
+			r.flags = append(r.flags, arg)
 		case "-h", "--help":
 			// A leading help prints and installs nothing, whatever follows.
 			// --version does not: `mise --version install x` installs.
@@ -141,8 +144,12 @@ func (r *run) top(args []string) Outcome {
 	if !taskLike(name) && noop(name, rest) {
 		return Outcome{}
 	}
-	code := r.dispatch(name, rest)
-	return Outcome{Code: code, Gated: code == 0}
+	r.verb = name
+	if code := r.dispatch(name, rest); code != 0 {
+		return Outcome{Code: code}
+	}
+	providers, changed, code := r.providers(args, sub)
+	return Outcome{Code: code, Gated: code == 0, Args: changed, Providers: providers}
 }
 
 func (r *run) dispatch(name string, rest []string) int {
@@ -180,11 +187,15 @@ func noop(sub string, args []string) bool {
 		if dryRun(arg) && dryRunSubs[sub] {
 			return true
 		}
+		// These say what mise deps would run.
+		if (arg == "--list" || arg == "--explain") && (sub == "deps" || sub == "dep" || sub == "prepare") {
+			return true
+		}
 	}
 	return false
 }
 
-var dryRunSubs = words("install i upgrade up use u bootstrap bs deps dep prepare")
+var dryRunSubs = words("install i upgrade up use u bootstrap bs deps dep prepare lock")
 
 // taskLike is true for run, watch, a tool stub and a task named alone: the
 // words after the name of the task or the file are not mise's.

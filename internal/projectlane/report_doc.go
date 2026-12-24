@@ -32,7 +32,7 @@ const MaxReportBytes = 8 << 20
 
 // The closed lists.
 var (
-	reportVerbs  = map[string]bool{"install": true, "ci": true, "update": true, "dedupe": true, "prune": true}
+	reportVerbs  = map[string]bool{"install": true, "ci": true, "update": true, "dedupe": true, "prune": true, "add": true, "up": true, "remove": true, "workspaces focus": true}
 	reportEnds   = map[string]bool{"published": true, "published_lockfile": true, "dry_run": true, "refused": true, "declined": true, "unread_answer": true, "stopped": true, "bind_refused": true, "install_failed": true, "verification_failed": true, "inputs_changed": true, "interrupted": true, "publication_failed": true, "install_unsettled": true, "bind_unreadable": true}
 	bindOutcomes = map[string]int{"published": 0, "refused": 30, "install_failed": 31, "verification_failed": 32, "inputs_changed": 33, "interrupted": 34, "publication_failed": 35, "install_unsettled": 36}
 	promptEnded  = map[string]bool{"accepted": true, "declined": true, "unread": true}
@@ -66,9 +66,7 @@ var (
 )
 
 // The lane's own grammars for what it admits to a project: an identity the lane installed is an identity the report keeps.
-func goodName(s string) bool    { return validPackageName(s) }
-func goodVersion(s string) bool { return validVersion(s) }
-func goodStamp(s string) bool   { return stampGrammar.MatchString(s) }
+func goodStamp(s string) bool { return stampGrammar.MatchString(s) }
 
 // goodHost is a host name, or an IPv6 address in its brackets.
 func goodHost(s string) bool {
@@ -103,19 +101,21 @@ func reportHostOf(origin string) string {
 
 // ReportDocument is the document.
 type ReportDocument struct {
-	SchemaVersion int             `json:"schema_version"`
-	WrittenAt     string          `json:"written_at"`
-	SafeVersion   string          `json:"safe_version"`
-	Command       ReportCommand   `json:"command"`
-	End           string          `json:"end"`
-	Status        int             `json:"status"`
-	Passed        bool            `json:"passed"`
-	Lockfiles     ReportLockfiles `json:"lockfiles"`
-	Decision      ReportDecision  `json:"decision"`
-	Prompts       []ReportPrompt  `json:"prompts"`
-	Binder        *ReportBinder   `json:"binder"`
-	Scripts       *ReportScripts  `json:"scripts"`
-	Scan          *ReportScan     `json:"scan"`
+	SchemaVersion int `json:"schema_version"`
+	// Ecosystem is whose packages the document is about, absent for npm.
+	Ecosystem   string          `json:"ecosystem,omitempty"`
+	WrittenAt   string          `json:"written_at"`
+	SafeVersion string          `json:"safe_version"`
+	Command     ReportCommand   `json:"command"`
+	End         string          `json:"end"`
+	Status      int             `json:"status"`
+	Passed      bool            `json:"passed"`
+	Lockfiles   ReportLockfiles `json:"lockfiles"`
+	Decision    ReportDecision  `json:"decision"`
+	Prompts     []ReportPrompt  `json:"prompts"`
+	Binder      *ReportBinder   `json:"binder"`
+	Scripts     *ReportScripts  `json:"scripts"`
+	Scan        *ReportScan     `json:"scan"`
 	// PiecesUnread names the pieces of the run the document should have been built from and could not read (graph, judged, binder, scripts,
 	// scan): a member that comes from one of them is then null or "unreadable", never a value that looks like a reading.
 	PiecesUnread []string `json:"pieces_unread"`
@@ -378,6 +378,7 @@ type ReportScan struct {
 type ReportInputs struct {
 	Now             time.Time
 	SafeVersion     string
+	Ecosystem       string // empty for npm
 	Verb            string
 	DryRun          bool
 	PackageLockOnly bool
@@ -406,8 +407,12 @@ func capped(n int) int {
 // BuildReportDocument builds the document from the pieces. A piece that cannot be read is said in the document (the binder as
 // "bind_unreadable", the digests as "unreadable", the scripts and the scan as absent); only the decision report is required.
 func BuildReportDocument(in ReportInputs) (ReportDocument, error) {
-	doc := ReportDocument{SchemaVersion: ReportDocumentSchema, WrittenAt: in.Now.UTC().Format("2006-01-02T15:04:05Z"), SafeVersion: in.SafeVersion,
+	e, known := EcosystemOf(in.Ecosystem)
+	doc := ReportDocument{SchemaVersion: ReportDocumentSchema, Ecosystem: e.tag(), WrittenAt: in.Now.UTC().Format("2006-01-02T15:04:05Z"), SafeVersion: in.SafeVersion,
 		Command: ReportCommand{Verb: in.Verb, DryRun: in.DryRun, PackageLockOnly: in.PackageLockOnly}, Status: in.Status, Prompts: []ReportPrompt{}}
+	if !known {
+		return doc, fmt.Errorf("the lane does not know the ecosystem %q", in.Ecosystem)
+	}
 	var report Report
 	if err := json.Unmarshal(in.Report, &report); err != nil || report.SchemaVersion != ReportSchema || !outcomeState[report.Outcome.Status] {
 		return doc, ErrNoDecision
@@ -422,7 +427,7 @@ func BuildReportDocument(in ReportInputs) (ReportDocument, error) {
 	if !judgedOK {
 		unread["judged"] = true
 	}
-	doc.Decision = decisionOf(report, in.Verb == "ci")
+	doc.Decision = e.decisionOf(report, in.Verb == "ci")
 	if n, ok := entriesOf(in.Graph); ok {
 		doc.Decision.Entries = &n
 	} else {
@@ -438,7 +443,7 @@ func BuildReportDocument(in ReportInputs) (ReportDocument, error) {
 		unread["binder"] = true
 	}
 	if in.Scripts != nil {
-		doc.Scripts = scriptsOf(in.Scripts)
+		doc.Scripts = e.scriptsOf(in.Scripts)
 	}
 	if expected["scripts"] && doc.Scripts == nil {
 		unread["scripts"] = true
@@ -574,21 +579,21 @@ func idsOK(in []string) ([]string, bool) {
 	return out, true
 }
 
-func versionsOK(versions []string) bool {
+func (e Ecosystem) versionsOK(versions []string) bool {
 	for _, v := range versions {
-		if !goodVersion(v) {
+		if !e.ValidVersion(v) {
 			return false
 		}
 	}
 	return true
 }
 
-func decisionOf(r Report, countsOnly bool) ReportDecision {
+func (e Ecosystem) decisionOf(r Report, countsOnly bool) ReportDecision {
 	d := ReportDecision{Baseline: r.Baseline.Source, Outcome: ReportOutcome{Status: r.Outcome.Status, Class: r.Outcome.Class, Exit: r.Outcome.Exit},
 		Classes: []ReportClass{}, Fixed: []ReportAdvisory{}, AlreadyPresent: []ReportPresent{}, PresentBy: map[string]int{}, IntroducedAdv: []ReportAdvisory{},
 		Malice: []ReportMalice{}, Socket: []ReportSocket{}, Adverse: []ReportAdverse{}, Unjudged: r.Unjudged, GapConfirmed: r.GapConfirmed}
 	d.Cooldown.Waits, d.Cooldown.Waived = []ReportWait{}, []ReportWaiver{}
-	d.Difference = differenceOf(r.Difference, countsOnly)
+	d.Difference = e.differenceOf(r.Difference, countsOnly)
 	if !baselines[d.Baseline] {
 		d.Baseline = baselineUnreadable
 	}
@@ -602,14 +607,14 @@ func decisionOf(r Report, countsOnly bool) ReportDecision {
 		}
 	}
 	for _, a := range r.Advisories.Fixed {
-		if goodName(a.Name) && idGrammar.MatchString(a.ID) {
+		if e.ValidName(a.Name) && idGrammar.MatchString(a.ID) {
 			d.Fixed = append(d.Fixed, ReportAdvisory{Name: a.Name, ID: a.ID, Severity: severityOf(a.Severity)})
 		} else {
 			d.AdvisoriesOther++
 		}
 	}
 	for _, a := range r.Advisories.AlreadyPresent {
-		if goodName(a.Name) && idGrammar.MatchString(a.ID) {
+		if e.ValidName(a.Name) && idGrammar.MatchString(a.ID) {
 			sev := severityOf(a.Severity)
 			d.AlreadyPresent = append(d.AlreadyPresent, ReportPresent{Name: a.Name, ID: a.ID, Severity: sev, ExposureChanged: a.ExposureChanged})
 			d.PresentBy[sev]++
@@ -618,7 +623,7 @@ func decisionOf(r Report, countsOnly bool) ReportDecision {
 		}
 	}
 	for _, a := range r.Advisories.Introduced {
-		if goodName(a.Name) && idGrammar.MatchString(a.ID) {
+		if e.ValidName(a.Name) && idGrammar.MatchString(a.ID) {
 			class := a.Class
 			if !advClasses[class] {
 				class = AdvisoryAdverse
@@ -629,13 +634,13 @@ func decisionOf(r Report, countsOnly bool) ReportDecision {
 		}
 	}
 	for _, m := range r.Malice {
-		if goodName(m.Name) && maliceSignal[m.Signal] && (m.ID == "" || idGrammar.MatchString(m.ID)) && versionsOK(m.Versions) {
+		if e.ValidName(m.Name) && maliceSignal[m.Signal] && (m.ID == "" || idGrammar.MatchString(m.ID)) && e.versionsOK(m.Versions) {
 			d.Malice = append(d.Malice, ReportMalice{Signal: m.Signal, Name: m.Name, Versions: append([]string{}, m.Versions...), ID: m.ID, Overridden: m.Overridden})
 		} else {
 			d.MaliceOther++
 		}
 	}
-	d.Coverage = coverageOf(r.Coverage)
+	d.Coverage = e.coverageOf(r.Coverage)
 	if r.Cooldown != nil {
 		c := r.Cooldown
 		d.Cooldown.Days, d.Cooldown.Checked, d.Cooldown.Missing, d.Cooldown.Skipped = capped(c.Days), capped(c.Checked), len(c.Missing), capped(c.Skipped)
@@ -644,7 +649,7 @@ func decisionOf(r Report, countsOnly bool) ReportDecision {
 			d.Cooldown.SecurityFix = ""
 		}
 		for _, w := range c.Waits {
-			if ids, ok := idsOK(w.Remediates); ok && goodName(w.Name) && goodVersion(w.Version) && goodStamp(w.Published) && goodStamp(w.Installable) {
+			if ids, ok := idsOK(w.Remediates); ok && e.ValidName(w.Name) && e.ValidVersion(w.Version) && goodStamp(w.Published) && goodStamp(w.Installable) {
 				d.Cooldown.Waits = append(d.Cooldown.Waits, ReportWait{Name: w.Name, Version: w.Version, Published: w.Published, Installable: w.Installable,
 					Root: w.Root, Bounded: w.Bounded, Cleared: w.Cleared, Remediates: ids})
 			} else {
@@ -652,7 +657,7 @@ func decisionOf(r Report, countsOnly bool) ReportDecision {
 			}
 		}
 		for _, w := range c.Waived {
-			if ids, ok := idsOK(w.Remediates); ok && goodName(w.Name) && goodVersion(w.Version) && goodStamp(w.Published) {
+			if ids, ok := idsOK(w.Remediates); ok && e.ValidName(w.Name) && e.ValidVersion(w.Version) && goodStamp(w.Published) {
 				d.Cooldown.Waived = append(d.Cooldown.Waived, ReportWaiver{Name: w.Name, Version: w.Version, Published: w.Published, Remediates: ids})
 			} else {
 				d.Cooldown.Other++
@@ -661,7 +666,7 @@ func decisionOf(r Report, countsOnly bool) ReportDecision {
 	}
 	if r.Socket != nil {
 		for _, s := range r.Socket.Roots {
-			if goodName(s.Name) && goodVersion(s.Version) && socketOut[s.Outcome] {
+			if e.ValidName(s.Name) && e.ValidVersion(s.Version) && socketOut[s.Outcome] {
 				d.Socket = append(d.Socket, ReportSocket{Name: s.Name, Version: s.Version, Outcome: s.Outcome, Cleared: s.Cleared, Unscored: s.Unscored})
 			} else {
 				d.SocketOther++
@@ -669,7 +674,7 @@ func decisionOf(r Report, countsOnly bool) ReportDecision {
 		}
 	}
 	for _, a := range r.Adverse {
-		if goodName(a.Name) && goodVersion(a.Version) && goodHost(a.Host) {
+		if e.ValidName(a.Name) && e.ValidVersion(a.Version) && goodHost(a.Host) {
 			d.Adverse = append(d.Adverse, ReportAdverse{Name: a.Name, Version: a.Version, Host: strings.ToLower(a.Host)})
 		} else {
 			d.AdverseOther++
@@ -684,7 +689,7 @@ func decisionOf(r Report, countsOnly bool) ReportDecision {
 				break
 			}
 		}
-		if goodName(p.Name) && goodVersion(p.Version) && host != "" && regsOK {
+		if e.ValidName(p.Name) && e.ValidVersion(p.Version) && host != "" && regsOK {
 			d.PrivateArtifacts = append(d.PrivateArtifacts, ReportPrivateArtifact{
 				Name: p.Name, Version: p.Version, Host: host, Registries: append([]string(nil), p.Registries...),
 			})
@@ -695,28 +700,28 @@ func decisionOf(r Report, countsOnly bool) ReportDecision {
 	return d
 }
 
-func differenceOf(r Difference, countsOnly bool) ReportDifference {
+func (e Ecosystem) differenceOf(r Difference, countsOnly bool) ReportDifference {
 	d := ReportDifference{Listed: !countsOnly, AddedCount: len(r.Added), RemovedCount: len(r.Removed), ChangedCount: len(r.Changed), IntroducedCount: len(r.Introduced), DroppedCount: len(r.Dropped),
 		Added: []ReportNameSet{}, Removed: []ReportNameSet{}, Changed: []ReportChange{}, Introduced: []ReportIntroduced{}}
 	if countsOnly {
 		return d
 	}
 	for _, n := range r.Added {
-		if goodName(n.Name) && versionsOK(n.Versions) {
+		if e.ValidName(n.Name) && e.versionsOK(n.Versions) {
 			d.Added = append(d.Added, ReportNameSet{Name: n.Name, Versions: append([]string{}, n.Versions...)})
 		} else {
 			d.Other++
 		}
 	}
 	for _, n := range r.Removed {
-		if goodName(n.Name) && versionsOK(n.Versions) {
+		if e.ValidName(n.Name) && e.versionsOK(n.Versions) {
 			d.Removed = append(d.Removed, ReportNameSet{Name: n.Name, Versions: append([]string{}, n.Versions...)})
 		} else {
 			d.Other++
 		}
 	}
 	for _, c := range r.Changed {
-		if goodName(c.Name) && versionsOK(c.Before) && versionsOK(c.After) {
+		if e.ValidName(c.Name) && e.versionsOK(c.Before) && e.versionsOK(c.After) {
 			d.Changed = append(d.Changed, ReportChange{Name: c.Name, Before: append([]string{}, c.Before...), After: append([]string{}, c.After...)})
 		} else {
 			d.Other++
@@ -724,8 +729,8 @@ func differenceOf(r Difference, countsOnly bool) ReportDifference {
 	}
 	for _, i := range r.Introduced {
 		covered := strings.SplitN(i.CoveredBy, "\x00", 2)[0]
-		if goodName(i.Name) && goodVersion(i.Version) && introReasons[i.Reason] && hostPackageOK(covered) {
-			d.Introduced = append(d.Introduced, ReportIntroduced{Name: i.Name, Version: i.Version, Host: reportHostOf(i.Origin), Reason: i.Reason, CoveredBy: covered, InstalledAs: installedAs(i.Name, i.Occurrences)})
+		if e.ValidName(i.Name) && e.ValidVersion(i.Version) && introReasons[i.Reason] && e.hostPackageOK(covered) {
+			d.Introduced = append(d.Introduced, ReportIntroduced{Name: i.Name, Version: i.Version, Host: reportHostOf(i.Origin), Reason: i.Reason, CoveredBy: covered, InstalledAs: e.installedAs(i.Name, i.Occurrences)})
 		} else {
 			d.Other++
 		}
@@ -735,10 +740,10 @@ func differenceOf(r Difference, countsOnly bool) ReportDifference {
 
 // validateIntroducedDirs checks the directories (npm aliases) the introduced artifacts are installed under: each one a package name that
 // is not the artifact's own.
-func validateIntroducedDirs(df ReportDifference) error {
+func (e Ecosystem) validateIntroducedDirs(df ReportDifference) error {
 	for _, i := range df.Introduced {
 		for _, dir := range i.InstalledAs {
-			if !goodName(dir) || dir == i.Name {
+			if !e.ValidName(dir) || dir == i.Name {
 				return errors.New("a directory an artifact is installed under")
 			}
 		}
@@ -747,10 +752,13 @@ func validateIntroducedDirs(df ReportDifference) error {
 }
 
 // installedAs is the distinct directory names an artifact's occurrences carry that are not its own name (npm aliases), sorted.
-func installedAs(name string, paths []string) []string {
+func (e Ecosystem) installedAs(name string, paths []string) []string {
+	if e.Name != npm {
+		return nil
+	}
 	seen := map[string]struct{}{}
 	for _, p := range paths {
-		if dir := packageNameOfPath(p); dir != name && goodName(dir) {
+		if dir := packageNameOfPath(p); dir != name && e.ValidName(dir) {
 			seen[dir] = struct{}{}
 		}
 	}
@@ -765,7 +773,7 @@ func installedAs(name string, paths []string) []string {
 	return out
 }
 
-func coverageOf(gaps []CoverageGap) ReportCoverage {
+func (e Ecosystem) coverageOf(gaps []CoverageGap) ReportCoverage {
 	out := ReportCoverage{Gaps: len(gaps), Causes: []ReportGapCause{}}
 	byCause := map[string]*ReportGapCause{}
 	for _, g := range gaps {
@@ -791,7 +799,7 @@ func coverageOf(gaps []CoverageGap) ReportCoverage {
 				ok = false
 			}
 		}
-		if (g.Name == "" || goodName(g.Name)) && (g.Version == "" || goodVersion(g.Version)) && ok {
+		if (g.Name == "" || e.ValidName(g.Name)) && (g.Version == "" || e.ValidVersion(g.Version)) && ok {
 			c.First = append(c.First, ReportGapFirst{Name: g.Name, Version: g.Version, Sides: sides})
 		}
 	}
@@ -843,26 +851,26 @@ func binderOf(raw []byte) *ReportBinder {
 	return &ReportBinder{Outcome: b.Outcome, Exit: b.Exit}
 }
 
-func eventsOf(in []string) ([]string, bool) {
+func (e Ecosystem) eventsOf(in []string) ([]string, bool) {
 	out := []string{}
-	for _, e := range in {
-		if !scriptEvents[e] {
+	for _, event := range in {
+		if !e.events[event] {
 			return nil, false
 		}
-		out = append(out, e)
+		out = append(out, event)
 	}
 	return out, true
 }
 
-func hostPackageOK(host string) bool {
+func (e Ecosystem) hostPackageOK(host string) bool {
 	if host == "" {
 		return true
 	}
 	at := strings.LastIndex(host, "@")
-	return at > 0 && goodName(host[:at]) && goodVersion(host[at+1:])
+	return at > 0 && e.ValidName(host[:at]) && e.ValidVersion(host[at+1:])
 }
 
-func scriptsOf(raw []byte) *ReportScripts {
+func (e Ecosystem) scriptsOf(raw []byte) *ReportScripts {
 	var s ScriptsReport
 	if err := json.Unmarshal(raw, &s); err != nil || s.SchemaVersion != 3 || (s.Source != ScriptsLock && s.Source != ScriptsSource) {
 		return nil
@@ -874,8 +882,8 @@ func scriptsOf(raw []byte) *ReportScripts {
 	out := &ReportScripts{Source: s.Source, Previous: previous, Total: capped(s.Total), UnreadTotal: capped(s.UnreadTotal), Packages: []ReportScriptP{}, Unread: []ReportScriptP{}}
 	pack := func(in []ScriptPackage, dst *[]ReportScriptP, other *int) {
 		for _, p := range in {
-			events, ok := eventsOf(p.Events)
-			if ok && goodName(p.Name) && goodVersion(p.Version) && hostPackageOK(p.Host) {
+			events, ok := e.eventsOf(p.Events)
+			if ok && e.ValidName(p.Name) && e.ValidVersion(p.Version) && e.hostPackageOK(p.Host) {
 				*dst = append(*dst, ReportScriptP{Name: p.Name, Version: p.Version, Host: p.Host, Events: events, Gyp: p.Gyp, Declared: p.Declared})
 			} else {
 				*other++
@@ -885,7 +893,7 @@ func scriptsOf(raw []byte) *ReportScripts {
 	pack(s.Packages, &out.Packages, &out.Other)
 	pack(s.Unread, &out.Unread, &out.UnreadOther)
 	if s.Root != nil {
-		if events, ok := eventsOf(s.Root.Events); ok {
+		if events, ok := e.eventsOf(s.Root.Events); ok {
 			out.Root = &ReportRoot{Events: events, Gyp: s.Root.Gyp}
 		}
 	}
@@ -934,9 +942,9 @@ func scanOf(raw []byte) *ReportScan {
 	return out
 }
 
-func validNameVersions(sets []ReportNameSet) bool {
+func (e Ecosystem) validNameVersions(sets []ReportNameSet) bool {
 	for _, n := range sets {
-		if !goodName(n.Name) || !versionsOK(n.Versions) {
+		if !e.ValidName(n.Name) || !e.versionsOK(n.Versions) {
 			return false
 		}
 	}
@@ -949,11 +957,15 @@ func ValidateReportDocument(d ReportDocument) error {
 	if d.SchemaVersion != ReportDocumentSchema {
 		return bad("schema_version")
 	}
+	e, known := EcosystemOf(d.Ecosystem)
+	if !known || d.Ecosystem != e.tag() {
+		return bad("ecosystem")
+	}
 	if !timeGrammar.MatchString(d.WrittenAt) || !safeVersion.MatchString(d.SafeVersion) || !digestGrammar.MatchString(d.Lockfiles.TargetSHA256) ||
 		!digestGrammar.MatchString(d.Lockfiles.BaselineSHA256) {
 		return bad("written_at, safe_version or a lockfile digest")
 	}
-	if !reportVerbs[d.Command.Verb] || !reportEnds[d.End] || d.Status < 0 || d.Status > 255 {
+	if !e.verbs[d.Command.Verb] || !reportEnds[d.End] || d.Status < 0 || d.Status > 255 {
 		return bad("verb, end or status")
 	}
 	if d.Passed != ((d.End == "published" || d.End == "published_lockfile") && d.Status == 0) {
@@ -982,32 +994,32 @@ func ValidateReportDocument(d ReportDocument) error {
 			return bad("a count")
 		}
 	}
-	if !validNameVersions(df.Added) || !validNameVersions(df.Removed) {
+	if !e.validNameVersions(df.Added) || !e.validNameVersions(df.Removed) {
 		return bad("a name set")
 	}
 	for _, c := range df.Changed {
-		if !goodName(c.Name) || !versionsOK(c.Before) || !versionsOK(c.After) {
+		if !e.ValidName(c.Name) || !e.versionsOK(c.Before) || !e.versionsOK(c.After) {
 			return bad("a changed package")
 		}
 	}
 	for _, i := range df.Introduced {
-		if !goodName(i.Name) || !goodVersion(i.Version) || !introReasons[i.Reason] || (i.Host != "" && !goodHost(i.Host)) || !hostPackageOK(i.CoveredBy) {
+		if !e.ValidName(i.Name) || !e.ValidVersion(i.Version) || !introReasons[i.Reason] || (i.Host != "" && !goodHost(i.Host)) || !e.hostPackageOK(i.CoveredBy) {
 			return bad("an introduced artifact")
 		}
 	}
-	if err := validateIntroducedDirs(df); err != nil {
+	if err := e.validateIntroducedDirs(df); err != nil {
 		return bad("a directory an artifact is installed under")
 	}
 	if !df.Listed && (len(df.Added)+len(df.Removed)+len(df.Changed)+len(df.Introduced) > 0) {
 		return errors.New("a difference that is counts only lists identities")
 	}
 	for _, a := range append(append([]ReportAdvisory{}, dec.Fixed...), dec.IntroducedAdv...) {
-		if !goodName(a.Name) || !idGrammar.MatchString(a.ID) || !severities[a.Severity] || (a.Class != "" && !advClasses[a.Class]) {
+		if !e.ValidName(a.Name) || !idGrammar.MatchString(a.ID) || !severities[a.Severity] || (a.Class != "" && !advClasses[a.Class]) {
 			return bad("an advisory")
 		}
 	}
 	for _, a := range dec.AlreadyPresent {
-		if !goodName(a.Name) || !idGrammar.MatchString(a.ID) || !severities[a.Severity] {
+		if !e.ValidName(a.Name) || !idGrammar.MatchString(a.ID) || !severities[a.Severity] {
 			return bad("an advisory already present")
 		}
 	}
@@ -1017,7 +1029,7 @@ func ValidateReportDocument(d ReportDocument) error {
 		}
 	}
 	for _, m := range dec.Malice {
-		if !goodName(m.Name) || !maliceSignal[m.Signal] || (m.ID != "" && !idGrammar.MatchString(m.ID)) || !versionsOK(m.Versions) {
+		if !e.ValidName(m.Name) || !maliceSignal[m.Signal] || (m.ID != "" && !idGrammar.MatchString(m.ID)) || !e.versionsOK(m.Versions) {
 			return bad("a malice fact")
 		}
 	}
@@ -1026,7 +1038,7 @@ func ValidateReportDocument(d ReportDocument) error {
 			return bad("a coverage cause")
 		}
 		for _, f := range c.First {
-			if (f.Name != "" && !goodName(f.Name)) || (f.Version != "" && !goodVersion(f.Version)) {
+			if (f.Name != "" && !e.ValidName(f.Name)) || (f.Version != "" && !e.ValidVersion(f.Version)) {
 				return bad("a coverage identity")
 			}
 			for _, side := range f.Sides {
@@ -1040,12 +1052,12 @@ func ValidateReportDocument(d ReportDocument) error {
 		return bad("the cooldown's policy")
 	}
 	for _, w := range dec.Cooldown.Waits {
-		if _, ok := idsOK(w.Remediates); !ok || !goodName(w.Name) || !goodVersion(w.Version) || !goodStamp(w.Published) || !goodStamp(w.Installable) {
+		if _, ok := idsOK(w.Remediates); !ok || !e.ValidName(w.Name) || !e.ValidVersion(w.Version) || !goodStamp(w.Published) || !goodStamp(w.Installable) {
 			return bad("a cooldown wait")
 		}
 	}
 	for _, w := range dec.Cooldown.Waived {
-		if _, ok := idsOK(w.Remediates); !ok || !goodName(w.Name) || !goodVersion(w.Version) || !goodStamp(w.Published) {
+		if _, ok := idsOK(w.Remediates); !ok || !e.ValidName(w.Name) || !e.ValidVersion(w.Version) || !goodStamp(w.Published) {
 			return bad("a cooldown waiver")
 		}
 	}
@@ -1055,17 +1067,17 @@ func ValidateReportDocument(d ReportDocument) error {
 		}
 	}
 	for _, s := range dec.Socket {
-		if !goodName(s.Name) || !goodVersion(s.Version) || !socketOut[s.Outcome] || !unscoredWhy[s.Unscored] {
+		if !e.ValidName(s.Name) || !e.ValidVersion(s.Version) || !socketOut[s.Outcome] || !unscoredWhy[s.Unscored] {
 			return bad("a Socket root")
 		}
 	}
 	for _, a := range dec.Adverse {
-		if !goodName(a.Name) || !goodVersion(a.Version) || !goodHost(a.Host) {
+		if !e.ValidName(a.Name) || !e.ValidVersion(a.Version) || !goodHost(a.Host) {
 			return bad("an adverse artifact")
 		}
 	}
 	for _, p := range dec.PrivateArtifacts {
-		if !goodName(p.Name) || !goodVersion(p.Version) || !goodHost(p.Host) || len(p.Registries) == 0 {
+		if !e.ValidName(p.Name) || !e.ValidVersion(p.Version) || !goodHost(p.Host) || len(p.Registries) == 0 {
 			return bad("a private artifact")
 		}
 		for _, id := range p.Registries {
@@ -1090,18 +1102,18 @@ func ValidateReportDocument(d ReportDocument) error {
 			return bad("the scripts' header")
 		}
 		for _, p := range append(append([]ReportScriptP{}, s.Packages...), s.Unread...) {
-			if !goodName(p.Name) || !goodVersion(p.Version) || !hostPackageOK(p.Host) {
+			if !e.ValidName(p.Name) || !e.ValidVersion(p.Version) || !e.hostPackageOK(p.Host) {
 				return bad("a package with scripts")
 			}
-			for _, e := range p.Events {
-				if !scriptEvents[e] {
+			for _, event := range p.Events {
+				if !e.events[event] {
 					return bad("a script event")
 				}
 			}
 		}
 		if s.Root != nil {
-			for _, e := range s.Root.Events {
-				if !scriptEvents[e] {
+			for _, event := range s.Root.Events {
+				if !e.events[event] {
 					return bad("a root event")
 				}
 			}
