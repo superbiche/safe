@@ -10196,6 +10196,17 @@ STUB
   unlink "${bin}/safe-run"
   out="$(PATH="/usr/bin:/bin" "${shims}/bunx" pkg 2>&1)" || rc=$?
   [[ "${rc}" -eq 100 && "${out}" == *'BLOCKED bunx'* ]] || { fail "$FUNCNAME: no safe-run -> rc=${rc} ${out}"; return; }
+  # ... and a safe-run found on PATH is somebody else's: it is never started in
+  # place of the missing sibling (ticket 1497).
+  mkdir -p "${dir}/foreign"
+  printf '#!/usr/bin/env bash\necho FOREIGN-SAFE-RUN\n: > %q\n' "${dir}/foreign-ran" > "${dir}/foreign/safe-run"
+  chmod +x "${dir}/foreign/safe-run"
+  for runner in npx bunx uvx; do
+    rc=0
+    out="$(PATH="${dir}/foreign:/usr/bin:/bin" "${shims}/${runner}" pkg 2>&1)" || rc=$?
+    [[ "${rc}" -eq 100 && "${out}" == *"BLOCKED ${runner}"* && ! -e "${dir}/foreign-ran" ]] \
+      || { fail "$FUNCNAME: foreign safe-run on PATH, ${runner} -> rc=${rc} ${out}"; return; }
+  done
   pass "$FUNCNAME"
 }
 
@@ -10263,6 +10274,139 @@ case_doctor_and_status_report_runner_resolution() {
   pass "$FUNCNAME"
 }
 
+case_doctor_and_status_keep_every_byte_of_a_runner_path() {
+  # The state and the path were one line split by `read`: a path was cut at its
+  # first newline (ticket 1497). A space, two spaces and a newline all stay.
+  local dir="${TEST_ROOT}/${FUNCNAME}" home bin odd out
+  home="${dir}/home"; bin="${home}/.local/bin"
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${home}" --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>&1 \
+    || { fail "$FUNCNAME: install failed"; return; }
+  for odd in "${dir}/with a space" "${dir}/two  spaces at the end " "${dir}/a new"$'\n'"line"; do
+    mkdir -p "${odd}"
+    printf '#!/usr/bin/env bash\n' > "${odd}/bunx"; chmod +x "${odd}/bunx"
+    out="$(PATH="${odd}:${bin}:/usr/bin:/bin" HOME="${home}" "${bin}/safe" doctor --json 2>/dev/null)"
+    jq -e --arg p "${odd}/bunx" '.environment.install_wrappers.runner_links
+        | .bunx == {state: "ungated", resolved: $p} and .npx.state == "gated"' <<<"${out}" >/dev/null \
+      || { fail "$FUNCNAME: doctor: ${odd@Q}: $(jq -c '.environment.install_wrappers.runner_links' <<<"${out}")"; return; }
+    out="$(PATH="${odd}:${bin}:/usr/bin:/bin" HOME="${home}" "${bin}/safe" status 2>/dev/null)"
+    [[ "${out}" == *"(2/3 resolve to the gate) — bunx:ungated (${odd}/bunx)"* ]] \
+      || { fail "$FUNCNAME: status: ${odd@Q}: ${out}"; return; }
+  done
+  # A runner that is not there has a state and no path.
+  unlink "${bin}/bunx"
+  out="$(PATH="${bin}:/usr/bin:/bin" HOME="${home}" "${bin}/safe" doctor --json 2>/dev/null)"
+  jq -e '.environment.install_wrappers.runner_links.bunx == {state: "missing", resolved: null}' <<<"${out}" >/dev/null \
+    || { fail "$FUNCNAME: missing runner: $(jq -c '.environment.install_wrappers.runner_links' <<<"${out}")"; return; }
+  pass "$FUNCNAME"
+}
+
+case_install_runner_record_failure_puts_the_runner_back() {
+  # A displaced uvx whose path could not be recorded was reported as linked, or
+  # ended the install halfway (ticket 1497). It goes back, and the run fails.
+  local dir="${TEST_ROOT}/${FUNCNAME}" home bin cfg variant rc
+  local -a variants=(corrupt empty)
+  [[ "${EUID}" -eq 0 ]] || variants+=(unwritable)
+  for variant in "${variants[@]}"; do
+    home="${dir}/${variant}/home"; bin="${home}/.local/bin"; cfg="${home}/.config/safe/run/config.json"
+    mkdir -p "${bin}" "${cfg%/*}"
+    printf '#!/usr/bin/env bash\n# real uvx\n' > "${bin}/uvx"; chmod +x "${bin}/uvx"
+    case "${variant}" in
+      corrupt) printf 'not json\n' > "${cfg}" ;;
+      empty) : > "${cfg}" ;;
+      unwritable) printf '{"kept":true}\n' > "${cfg}"; chmod 0555 "${cfg%/*}" ;;
+    esac
+    cp "${cfg}" "${dir}/${variant}/before"
+    rc=0
+    HOME="${home}" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${home}" --zshrc "${dir}/${variant}/zshrc" --wrappers \
+      >"${dir}/${variant}/out" 2>"${dir}/${variant}/err" || rc=$?
+    chmod 0755 "${cfg%/*}"
+    [[ "${rc}" -eq 1 ]] && grep -Fq 'gate wrappers could not be installed for: uvx' "${dir}/${variant}/err" \
+      || { fail "$FUNCNAME: ${variant}: rc=${rc} $(tail -n 5 "${dir}/${variant}/err")"; return; }
+    [[ ! -L "${bin}/uvx" && ! -e "${bin}/uvx.original" ]] && grep -Fqx '# real uvx' "${bin}/uvx" \
+      || { fail "$FUNCNAME: ${variant}: uvx not put back"; return; }
+    grep -Fq "could not record the real uvx in ${cfg}" "${dir}/${variant}/err" \
+      && grep -Fq 'could not link runners: uvx — nothing was left half-installed' "${dir}/${variant}/err" \
+      && ! grep -Fq 'moved real runners aside' "${dir}/${variant}/err" \
+      || { fail "$FUNCNAME: ${variant}: report: $(cat "${dir}/${variant}/err")"; return; }
+    [[ "$(cat "${home}/.config/safe/runner-links")" == $'npx\nbunx' ]] || { fail "$FUNCNAME: ${variant}: manifest"; return; }
+    cmp -s "${cfg}" "${dir}/${variant}/before" && [[ "$(find "${cfg%/*}" -name 'config.json.*' | wc -l)" -eq 0 ]] \
+      || { fail "$FUNCNAME: ${variant}: the configuration changed or a scratch file was left"; return; }
+  done
+  # The configuration repaired, the next run links and records it.
+  home="${dir}/corrupt/home"; bin="${home}/.local/bin"; cfg="${home}/.config/safe/run/config.json"
+  printf '{"kept":true}\n' > "${cfg}"
+  HOME="${home}" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${home}" --zshrc "${dir}/corrupt/zshrc" --wrappers >/dev/null 2>"${dir}/err2" \
+    || { fail "$FUNCNAME: rerun failed: $(tail -n 5 "${dir}/err2")"; return; }
+  [[ -L "${bin}/uvx" ]] && jq -e --arg p "${bin}/uvx.original" '. == {kept: true, runners: {uvx_real: $p}}' "${cfg}" >/dev/null \
+    || { fail "$FUNCNAME: rerun did not record: $(cat "${cfg}")"; return; }
+  pass "$FUNCNAME"
+}
+
+case_install_records_the_runner_where_safe_run_reads_it() {
+  # The run configuration is <config root>/run for the installer and for safe-run
+  # (ticket 1682, B2); SAFE_RUN_CONFIG_DIR names no root, and one that differs is
+  # refused before anything moves.
+  local dir="${TEST_ROOT}/${FUNCNAME}" home bin rc=0 out
+  home="${dir}/home"; bin="${home}/.local/bin"
+  mkdir -p "${bin}"
+  printf '#!/usr/bin/env bash\n# real uvx\n' > "${bin}/uvx"; chmod +x "${bin}/uvx"
+  HOME="${home}" SAFE_RUN_CONFIG_DIR="${dir}/variable" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${home}" --config-dir "${dir}/cfg" \
+    --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>"${dir}/err" || rc=$?
+  [[ "${rc}" -ne 0 && ! -L "${bin}/uvx" && ! -e "${bin}/uvx.original" && ! -e "${dir}/variable" ]] \
+    && grep -Fq "SAFE_RUN_CONFIG_DIR=${dir}/variable is set and differs" "${dir}/err" \
+    || { fail "$FUNCNAME: a differing variable: rc=${rc} $(cat "${dir}/err")"; return; }
+  HOME="${home}" SAFE_RUN_CONFIG_DIR="${dir}/cfg/run" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${home}" --config-dir "${dir}/cfg" \
+    --zshrc "${dir}/zshrc" --wrappers >/dev/null 2>"${dir}/err" || { fail "$FUNCNAME: install failed: $(tail -n 5 "${dir}/err")"; return; }
+  [[ "$(jq -r '.runners.uvx_real' "${dir}/cfg/run/config.json")" == "${bin}/uvx.original" && ! -e "${home}/.config/safe/run/config.json" ]] \
+    || { fail "$FUNCNAME: not recorded in the chosen root"; return; }
+  out="$(PATH="${bin}:/usr/bin:/bin" HOME="${home}" "${bin}/safe-run" status 2>&1)"
+  grep -Fq "${bin}/uvx.original" <<<"${out}" || { fail "$FUNCNAME: safe-run does not read the record: ${out}"; return; }
+  pass "$FUNCNAME"
+}
+
+case_install_next_steps_name_run_link_only_without_wrappers() {
+  local dir="${TEST_ROOT}/${FUNCNAME}" flag
+  for flag in --wrappers --run; do
+    mkdir -p "${dir}/${flag}"
+    HOME="${dir}/${flag}" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${dir}/${flag}" "${flag}" >/dev/null 2>"${dir}/err${flag}" \
+      || { fail "$FUNCNAME: install ${flag} failed"; return; }
+    grep -Fq 'Verify: safe status' "${dir}/err${flag}" || { fail "$FUNCNAME: ${flag}: no next steps"; return; }
+  done
+  # install.sh made the runner links itself: the step has nothing left to do.
+  ! grep -Fq 'safe run link' "${dir}/err--wrappers" || { fail "$FUNCNAME: the step is still named with the wrappers"; return; }
+  grep -Fq 'Run: safe run link' "${dir}/err--run" || { fail "$FUNCNAME: the step is not named without the wrappers"; return; }
+  pass "$FUNCNAME"
+}
+
+case_uninstall_names_a_stranded_runner_original() {
+  # The operator took uvx back after the install: their file stays, and the
+  # original that install.sh moved aside was left without a word (ticket 1497).
+  local dir="${TEST_ROOT}/${FUNCNAME}" home bin variant
+  for variant in repointed replaced removed; do
+    home="${dir}/${variant}/home"; bin="${home}/.local/bin"
+    mkdir -p "${bin}"
+    printf '#!/usr/bin/env bash\n# real uvx\n' > "${bin}/uvx"; chmod +x "${bin}/uvx"
+    HOME="${home}" bash "${ROOT_DIR}/install.sh" --go-cache-dir "${INSTALL_GO_CACHE}" --home-dir "${home}" --zshrc "${dir}/${variant}/zshrc" --wrappers >/dev/null 2>&1 \
+      || { fail "$FUNCNAME: ${variant}: install failed"; return; }
+    unlink "${bin}/uvx"
+    case "${variant}" in
+      repointed) ln -s /usr/bin/true "${bin}/uvx" ;;
+      replaced) printf '#!/usr/bin/env bash\n# newer uvx\n' > "${bin}/uvx" ;;
+    esac
+    HOME="${home}" bash "${ROOT_DIR}/uninstall.sh" --home-dir "${home}" --zshrc "${dir}/${variant}/zshrc" >/dev/null 2>"${dir}/${variant}/uerr" \
+      || { fail "$FUNCNAME: ${variant}: uninstall failed"; return; }
+    case "${variant}" in
+      repointed) [[ "$(readlink "${bin}/uvx")" == /usr/bin/true ]] ;;
+      replaced) grep -Fqx '# newer uvx' "${bin}/uvx" ;;
+      removed) [[ ! -e "${bin}/uvx" && ! -L "${bin}/uvx" ]] ;;
+    esac || { fail "$FUNCNAME: ${variant}: the operator's uvx was touched"; return; }
+    grep -Fqx '# real uvx' "${bin}/uvx.original" || { fail "$FUNCNAME: ${variant}: the original is gone"; return; }
+    [[ "$(grep -Fc "left ${bin}/uvx.original in place: ${bin}/uvx no longer links to safe-run" "${dir}/${variant}/uerr")" -eq 1 ]] \
+      || { fail "$FUNCNAME: ${variant}: not named: $(cat "${dir}/${variant}/uerr")"; return; }
+  done
+  pass "$FUNCNAME"
+}
+
 case_uninstall_removes_only_runner_links_safe_made() {
   local dir="${TEST_ROOT}/${FUNCNAME}" home bin
   home="${dir}/home"; bin="${home}/.local/bin"
@@ -10279,6 +10423,8 @@ case_uninstall_removes_only_runner_links_safe_made() {
   grep -Fqx '# real uvx' "${bin}/uvx" && [[ ! -L "${bin}/uvx" ]] || { fail "$FUNCNAME: uvx not restored"; return; }
   [[ -L "${bin}/extra-link" ]] || { fail "$FUNCNAME: unrelated link removed"; return; }
   [[ ! -e "${home}/.config/safe/runner-links" ]] || { fail "$FUNCNAME: manifest left"; return; }
+  # npx (not listed, no original) and uvx (put back) leave nothing to name.
+  ! grep -Fq '.original in place' "${dir}/uerr" || { fail "$FUNCNAME: a stranded original named: $(cat "${dir}/uerr")"; return; }
   pass "$FUNCNAME"
 }
 
@@ -26263,6 +26409,11 @@ main() {
     case_mise_wrapper_routes_runner_argv0_to_safe_run \
     case_install_runner_links_adopt_keep_and_never_clobber \
     case_doctor_and_status_report_runner_resolution \
+    case_doctor_and_status_keep_every_byte_of_a_runner_path \
+    case_install_runner_record_failure_puts_the_runner_back \
+    case_install_records_the_runner_where_safe_run_reads_it \
+    case_install_next_steps_name_run_link_only_without_wrappers \
+    case_uninstall_names_a_stranded_runner_original \
     case_uninstall_removes_only_runner_links_safe_made \
     case_uninstall_restores_mise_shims \
     case_uninstall_mise_shims_refuses_relative_path_entry \
