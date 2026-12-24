@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -160,4 +161,76 @@ func TestTheRequestsThatAreRefused(t *testing.T) {
 		}
 		_ = m.h.Stderr.Truncate(0)
 	}
+}
+
+func TestRequirementFilesAreThoseOfWhereTheCommandStarted(t *testing.T) {
+	m := newMachine(t)
+	m.scanners(t)
+	m.stub(t, "pip-audit", `printf '{"dependencies":[]}'`)
+	here := t.TempDir()
+	project := m.dir + "/python"
+	write(t, here+"/deps/prod.txt", "left-pad==1.3.0\n")
+	write(t, project+"/deps/prod.txt", "other==1\n")
+	write(t, project+"/requirements.txt", "")
+	t.Chdir(here)
+	args := []string{"--machine", "local", "--project", project, "--deps-only", "--no-cache", "--pip-requirement", "deps/prod.txt", "--result-out", m.dir + "/x"}
+	if code := Scan(m.h, "machine-audit", args); code != 0 {
+		t.Fatal(m.stderr(t))
+	}
+	hasAll(t, "pip-audit", m.seen(t, "pip-audit.args"), "-r "+here+"/deps/prod.txt -f json")
+	hasNone(t, "pip-audit", m.seen(t, "pip-audit.args"), project+"/deps")
+}
+
+func TestAScanLeavesNothingInItsScratch(t *testing.T) {
+	m := newMachine(t)
+	m.scanners(t)
+	project := m.project(t)
+	for _, args := range [][]string{{project}, {project, "--full"}, {project, "--result-out", m.dir + "/gone/result.json"}} {
+		Scan(m.h, "repo-audit", args)
+		if left := files(t, m.h.Scratch()); len(left) != 0 {
+			t.Errorf("%q: %q", args, left)
+		}
+	}
+	hasAll(t, "stderr", m.stderr(t), "--result-out directory is not writable: "+m.dir+"/gone")
+}
+
+func TestAnInterruptionEndsTheScan(t *testing.T) {
+	m := newMachine(t)
+	m.scanners(t)
+	m.stub(t, "osv-scanner", `kill -TERM `+strconv.Itoa(os.Getpid())+`; sleep 60`)
+	out := m.dir + "/result.json"
+	if code := Scan(m.h, "repo-audit", []string{m.project(t), "--deps-only", "--no-cache", "--result-out", out}); code != 130 {
+		t.Errorf("exit %d", code)
+	}
+	if regular(out) || m.seen(t, "npm.args") != "" {
+		t.Error("the scan went on")
+	}
+	hasAll(t, "stderr", m.stderr(t), "interrupted")
+}
+
+func TestDiffMakesTheFirstScanItNeeds(t *testing.T) {
+	m := newMachine(t)
+	m.scanners(t)
+	project := m.project(t)
+	write(t, m.machinesFile(), `{"machines":{"local":{"type":"local","scan_root":"`+project+`"}}}`)
+	if code := Diff(m.h, nil); code != 0 {
+		t.Fatal(m.stderr(t))
+	}
+	hasAll(t, "stderr", m.stderr(t), "local: no previous SBOM to diff")
+	day := time.Now().Format(time.DateOnly)
+	const before = "2020-01-02"
+	write(t, m.data+"/sbom/local/"+before+scanreport.SBOMSuffix, `{"components":[{"name":"gone","version":"1","purl":"pkg:npm/gone@1"}]}`)
+	write(t, m.data+"/results/local/"+before+scanreport.ReportSuffix, read(t, m.data+"/results/local/"+day+scanreport.ReportSuffix))
+	runs := m.seen(t, "syft.args")
+	if code := Diff(m.h, []string{"--machine", "local"}); code != 0 {
+		t.Fatal(m.stderr(t))
+	}
+	hasAll(t, "the difference", m.stdout(t), "SAFE-AUDIT DIFF - local", before, "Removed:  1")
+	if m.seen(t, "syft.args") != runs {
+		t.Error("a machine with a scan was scanned again")
+	}
+	if code := Diff(m.h, []string{"--since", "not a date"}); code != 1 {
+		t.Errorf("exit %d", code)
+	}
+	hasAll(t, "stderr", m.stderr(t), "unsupported --since value: not a date")
 }

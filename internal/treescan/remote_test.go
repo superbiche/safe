@@ -2,10 +2,12 @@ package treescan
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/superbiche/safe/internal/auditremote"
 	"github.com/superbiche/safe/internal/privtrust"
@@ -261,5 +263,38 @@ func TestTheAgentRunsOnlyWhereAScanPutIt(t *testing.T) {
 	}
 	if code := Agent("test"); code != 1 {
 		t.Errorf("%s started from %s: %d", auditremote.AgentCommand, exe, code)
+	}
+}
+
+// When the operator's side is gone, nobody reads what the scanners find.
+func TestTheAgentStopsItsScannersWithTheConnection(t *testing.T) {
+	m := newMachine(t)
+	m.stub(t, "syft", `echo $$ > "$seen.pid"; sleep 60 & wait`)
+	exe, _ := os.Executable()
+	own := m.dir + "/safe-audit.test"
+	program := writeMode(t, own+"/safe-core", read(t, exe), 0o700)
+	cmd := exec.Command(program, auditremote.AgentCommand)
+	cmd.Env = []string{"HOME=" + m.h.Roots.Home, "PATH=/usr/bin:/bin"}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Write([]byte(`{"mark":"m","body":{"op":"scan","mode":"full","target":"` + m.project(t) + `"}}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := newWait(t, m.dir+"/seen/syft.pid")
+	defer cancel()
+	<-ctx.Done()
+	in.Close()
+	end := time.AfterFunc(20*time.Second, func() { _ = cmd.Process.Kill() })
+	if err := cmd.Wait(); err == nil || !end.Stop() {
+		t.Errorf("the agent went on: %v", err)
+	}
+	pid := strings.TrimSpace(m.seen(t, "syft.pid"))
+	if state, err := os.ReadFile("/proc/" + pid + "/stat"); err == nil && !strings.Contains(string(state), ") Z ") {
+		t.Errorf("its scanner goes on: %s", state)
 	}
 }
