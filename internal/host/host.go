@@ -53,6 +53,7 @@ type Host struct {
 
 	Stdin, Stdout, Stderr *os.File
 
+	scratch   string // a directory the calling program gave
 	deadlines map[string]int
 	accepted  []string // the deadline names this run accepted, NAME=value
 	network   []string // the operator's proxy and certificate settings
@@ -117,11 +118,23 @@ func SystemPath() string {
 
 // Scratch is the directory for the temporary files safe writes and then
 // reads. It is created when a program is about to use it.
-func (h *Host) Scratch() string { return h.Roots.Cache + "/tmp" }
+func (h *Host) Scratch() string {
+	if h.scratch != "" {
+		return h.scratch
+	}
+	return h.Roots.Cache + "/tmp"
+}
+
+// UseScratch makes dir the scratch directory: another program of safe started
+// this one, owns dir, and removes it.
+func (h *Host) UseScratch(dir string) {
+	h.scratch = dir
+	os.Setenv("TMPDIR", dir)
+}
 
 // MkdirTemp creates a private directory under Scratch.
 func (h *Host) MkdirTemp(pattern string) (string, error) {
-	if err := h.ensureScratch(); err != nil {
+	if err := h.EnsureScratch(); err != nil {
 		return "", err
 	}
 	return os.MkdirTemp(h.Scratch(), pattern)
@@ -129,14 +142,23 @@ func (h *Host) MkdirTemp(pattern string) (string, error) {
 
 // CreateTemp creates a private file under Scratch.
 func (h *Host) CreateTemp(pattern string) (*os.File, error) {
-	if err := h.ensureScratch(); err != nil {
+	if err := h.EnsureScratch(); err != nil {
 		return nil, err
 	}
 	return os.CreateTemp(h.Scratch(), pattern)
 }
 
-func (h *Host) ensureScratch() error {
+// EnsureScratch creates the scratch directory when it is missing. It refuses
+// one of safe's own that is not a directory of this user.
+func (h *Host) EnsureScratch() error {
 	dir := h.Scratch()
+	if h.scratch != "" {
+		info, err := os.Stat(dir)
+		if err == nil && !info.IsDir() {
+			err = fmt.Errorf("%s is not a directory", dir)
+		}
+		return err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -301,6 +323,25 @@ func (h *Host) Deadline(name string) int {
 		return value
 	}
 	return DefaultDeadline(name)
+}
+
+// Lengthen applies a deadline another program of safe gave as an option. A
+// value below the default is dropped, as one of the environment is, and takes
+// that one away with it.
+func (h *Host) Lengthen(option, name string, seconds int) {
+	floor := DefaultDeadline(name)
+	if _, ok := seam.Value("deadline_floor"); ok {
+		floor = 0
+	}
+	if seconds < floor {
+		h.Errorf("safe: %s %d is below the %d seconds safe uses when it is not set; a caller can lengthen a deadline, never shorten it: the default applies", option, seconds, floor)
+		delete(h.deadlines, name)
+		return
+	}
+	if h.deadlines == nil {
+		h.deadlines = map[string]int{}
+	}
+	h.deadlines[name] = seconds
 }
 
 // DeadlineSet reports whether the caller lengthened a deadline.
