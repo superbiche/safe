@@ -13,9 +13,11 @@ import (
 	"github.com/superbiche/safe/internal/auditmachine"
 	"github.com/superbiche/safe/internal/audittool"
 	"github.com/superbiche/safe/internal/discovery"
+	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/privtrust"
 	"github.com/superbiche/safe/internal/scancache"
+	"github.com/superbiche/safe/internal/seam"
 	"github.com/superbiche/safe/internal/staging"
 )
 
@@ -42,9 +44,9 @@ func Scan(h *host.Host, command string, args []string) int {
 // scanAll stops at the first machine whose scan failed.
 func (r *run) scanAll(command string, c auditmachine.ScanCommand) error {
 	for _, m := range c.Targets {
-		label := "machine root " + quoted(r.scanRoot(m))
+		label := "machine root " + gate.ShellWord(r.scanRoot(m))
 		if c.Project != "" {
-			label = "project " + quoted(c.Project)
+			label = "project " + gate.ShellWord(c.Project)
 		}
 		if command == "machine-audit" {
 			label = m.Name + " " + label
@@ -150,7 +152,8 @@ func (r *run) scanTree(base string, j job) (degraded string, err error) {
 	}
 	request := scancache.Request{Machine: j.machine, Target: j.target}
 	var binding scancache.Binding
-	if j.mode == "deps" && !j.options.NoCache {
+	_, fresh := seam.Kept("SAFE_AUDIT_SCAN_NO_CACHE")
+	if j.mode == "deps" && !j.options.NoCache && !fresh {
 		if binding, err = r.bind(request, base, inv, c); err != nil {
 			audittool.Verbosef(r.h, "%s: scan cache: not used for this tree", j.machine)
 		} else if r.replay(r.entry(request, binding), j) {
@@ -301,7 +304,7 @@ func (c *collector) discover(base, mode string, fallback bool) (*discovery.Inven
 		shown := make([]string, len(outside))
 		for i, dir := range outside {
 			rel, _ := filepath.Rel(base, dir)
-			shown[i] = quoted(rel)
+			shown[i] = gate.ShellWord(rel)
 		}
 		audittool.Infof(c.h, "discovery: left out %s: a lockfile of its own, outside the workspace this project declares, so an install here does not read it. To audit one: safe audit repo-audit <path>", strings.Join(shown, ", "))
 	}
@@ -322,6 +325,6 @@ func (c *collector) verbosePaths(label string, paths []string) {
 			audittool.Verbosef(c.h, "%s: ... %d more", label, len(paths)-limit)
 			return
 		}
-		audittool.Verbosef(c.h, "%s: %s", label, quoted(path))
+		audittool.Verbosef(c.h, "%s: %s", label, gate.ShellWord(path))
 	}
 }

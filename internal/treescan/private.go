@@ -281,7 +281,7 @@ func (p *private) dropEntries(text string) (string, int) {
 			}
 			continue
 		}
-		if indent == 0 || indent == 2 && strings.HasPrefix(body, `"`) {
+		if strings.TrimSpace(body) != "" && (indent == 0 || indent == 2 && strings.HasPrefix(body, `"`)) {
 			section, _, _ = strings.Cut(strings.TrimLeft(body, `"`), ":")
 			section = strings.TrimSuffix(section, `"`)
 		}

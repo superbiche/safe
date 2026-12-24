@@ -11,6 +11,7 @@ import (
 	"github.com/superbiche/safe/internal/auditmachine"
 	"github.com/superbiche/safe/internal/audittool"
 	"github.com/superbiche/safe/internal/discovery"
+	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 )
 
@@ -93,9 +94,9 @@ func (r *run) projectTools(j job, inv *discovery.Inventory, c *collector) error 
 func (r *run) interactive() bool { return r.h.OperatorTerminal() && host.IsTerminal(r.h.Stdout) }
 
 func (r *run) decide(check auditmachine.ScanCheck, project string, absent []string) error {
-	check.QuotedMachine = quoted(check.Machine)
+	check.QuotedMachine = gate.ShellWord(check.Machine)
 	if project != "" {
-		check.QuotedProject = quoted(project)
+		check.QuotedProject = gate.ShellWord(project)
 	}
 	g := check.Guidance(absent)
 	r.say(g)

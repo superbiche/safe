@@ -25,6 +25,7 @@ import (
 
 	"github.com/superbiche/safe/internal/auditmachine"
 	"github.com/superbiche/safe/internal/audittool"
+	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/host"
 )
 
@@ -91,9 +92,9 @@ func (r *run) checkHosts(targets []auditmachine.Machine) error {
 		case m.Kind != "local" && m.Kind != "ssh":
 			return fmt.Errorf("unknown machine: %s", m.Name)
 		case m.Kind == "ssh" && len(m.Host) > 0 && m.Host[0] == '-' && m.Configured:
-			return fmt.Errorf("machine %s: its host %s in %s starts with a dash, which ssh would read as an option; refused", quoted(m.Name), quoted(m.Host), r.machinesFile())
+			return fmt.Errorf("machine %s: its host %s in %s starts with a dash, which ssh would read as an option; refused", gate.ShellWord(m.Name), gate.ShellWord(m.Host), r.machinesFile())
 		case m.Kind == "ssh" && len(m.Host) > 0 && m.Host[0] == '-':
-			return fmt.Errorf("machine %s starts with a dash, which ssh would read as an option; refused", quoted(m.Name))
+			return fmt.Errorf("machine %s starts with a dash, which ssh would read as an option; refused", gate.ShellWord(m.Name))
 		}
 	}
 	return nil

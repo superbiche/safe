@@ -375,6 +375,20 @@ safe_test_root() { sed -n "s/^$2=//p" "$1/safe-roots"; }
 # the Bash beside it.
 safe_test_shell() { if [[ -f "$1/$2.bash" ]]; then printf '%s\n' "$1/$2.bash"; else printf '%s\n' "$1/$2"; fi; }
 
+# safe_test_ported <program>: whether the layouts start the Go of that program. For a case about what only the Bash has: a file beside the program that the Go carries inside, or the
+# version of a core that is not another file any more.
+safe_test_ported() { [[ ! -f "$ROOT/bin/$1" || " ${SAFE_TEST_PORT:-} " == *" $1 "* ]]; }
+
+# safe_test_set_aside <layout-dir> <program>: makes room for a suite's stand-in: the program is then <program>.real. The Go knows by its name which program it is, so <program>.real starts it
+# under the first one.
+safe_test_set_aside() {
+  local file="$1/$2"
+  if [[ "$(head -c 2 "$file" | tr -d '\0')" == '#!' ]]; then mv "$file" "$file.real"; return; fi
+  mv "$file" "$file.real-program" || return 1
+  printf '#!/usr/bin/bash\nexec -a %q %q "$@"\n' "$file" "$file.real-program" > "$file.real" || return 1
+  chmod 0755 "$file.real"
+}
+
 # safe_test_default_layout <repo-root>: the suite's own copy of the programs, laid out once under its scratch with the suite's roots. A suite runs THIS, never bin/ of the checkout
 # (a program run from the checkout with no record uses the checkout's .safe-dev-roots, which parallel suites would share).
 safe_test_default_layout() {
