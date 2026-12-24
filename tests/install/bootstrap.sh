@@ -22,13 +22,16 @@ if [[ ! -x "$GO" ]]; then
 fi
 
 W="$SAFE_TEST_ROOT/bootstrap"; SRC="$W/a checkout"; H="$W/home"; BIN="$H/.local/bin"
-mkdir -p "$SRC" "$H" "$W/caller-tmp" "$W/caller-cache" "$W/gated" "$W/real" "$W/empty"
+REAL="$W/real"$'\n'   # the directory of the caller's Go: every byte of their PATH counts, a line break at its end too
+mkdir -p "$SRC" "$H" "$W/caller-tmp" "$W/caller-cache" "$W/gated" "$W/real" "$REAL" "$W/empty"
 for f in install.sh uninstall.sh VERSION go.mod cmd internal share docs systemd; do cp -a "$ROOT/$f" "$SRC/"; done
 # The Go of safe's own gate comes first on the PATH of a user, and a real one after it.
 printf '#!/usr/bin/env bash\n# safe-gate-wrapper v1 tool=go\ntouch %q\nexit 100\n' "$W/gate-was-started" > "$W/gated/go"
-printf '#!/usr/bin/env bash\nenv > %q\nexec %q "$@"\n' "$W/build-env" "$GO" > "$W/real/go"
-chmod 0755 "$W/gated/go" "$W/real/go"
-CASE_PATH="$W/gated:$W/real:/usr/bin:/bin"
+cp "$W/gated/go" "$W/real/go"; sed -i 2d "$W/real/go"
+printf '#!/usr/bin/bash\nenv > %q\nexec %q "$@"\n' "$W/build-env" "$GO" > "$REAL/go"
+for tool in readlink mkdir mktemp rm stat env git gcc cc; do printf '#!/usr/bin/bash\ntouch %q\nexec /usr/bin/%s "$@"\n' "$W/caller-tool-ran" "$tool" > "$W/gated/$tool"; done
+chmod 0755 "$W/gated"/* "$W/real/go" "$REAL/go"
+CASE_PATH="$W/gated:$REAL"
 
 run() { # argv...: as the operator starts it, with things of their own in the environment. The output is in $W/out and $W/err, the status in RC.
   RC=0
@@ -46,10 +49,10 @@ printf 'touch %q\n' "$W/bash-env-ran" > "$W/bash-env"
 hostile=(SHELLOPTS=xtrace BASH_FUNC_readlink%%="() { touch $W/function-ran; }" BASH_FUNC_mktemp%%="() { touch $W/function-ran; }" BASH_FUNC_go%%="() { touch $W/function-ran; }")
 while IFS='|' read -r how env first second; do
   run "${hostile[@]}" ${env:+"$env"} "$first" ${second:+"$second"} "${args[@]}" --print-record
-  if [[ $RC == 0 && "$(cat "$W/out")" == "$record"* && ! -e "$W/function-ran" && ! -e "$W/bash-env-ran" && ! -e "$W/gate-was-started" && -z "$(left)" ]] && ! grep -q 'mktemp\|go build' "$W/err"; then
-    pass "$how: it builds, prints the record and leaves nothing; the caller's shell options, functions and start file do not reach it, and the gate's own go is passed over"
+  if [[ $RC == 0 && "$(cat "$W/out")" == "$record"* && ! -e "$W/function-ran" && ! -e "$W/bash-env-ran" && ! -e "$W/caller-tool-ran" && ! -e "$W/gate-was-started" && -z "$(left)" ]] && ! grep -q 'mktemp\|go build' "$W/err"; then
+    pass "$how: it builds, prints the record and leaves nothing; the caller's shell options, functions, start file and tools do not reach it, and the gate's own go is passed over"
   else fail "$how: rc=$RC left=[$(left)] ran=[$(cd "$W" && echo *-ran *-started)] $(cat "$W/out" "$W/err")"; fi
-  rm -f "$W/function-ran" "$W/bash-env-ran"
+  rm -f "$W/function-ran" "$W/bash-env-ran" "$W/caller-tool-ran"
 done <<EOF
 as a program|BASH_ENV=$W/bash-env|$SRC/install.sh|
 with bash||/usr/bin/bash|$SRC/install.sh
@@ -60,7 +63,7 @@ if grep -qx 'GOPROXY=off' "$W/build-env" && grep -qx 'GOTOOLCHAIN=local' "$W/bui
 else fail "the build's environment: $(cat "$W/build-env")"; fi
 
 # --- no Go to build with ----------------------------------------------------------------------------------------------------------------------------------
-cp "$W/real/go" "$W/empty/go"   # an empty entry of PATH is the working directory, whose files are not the operator's tools
+cp "$REAL/go" "$W/empty/go"   # an empty entry of PATH is the working directory, whose files are not the operator's tools
 for path in "$W/gated:$W/none" ":$W/gated" ""; do
   CASE_PATH="$path" run "$SRC/install.sh" "${args[@]}"
   if [[ $RC == 1 && "$(cat "$W/err")" == "install: missing dependency: go; nothing was changed" && ! -e "$W/gate-was-started" && ! -e "$BIN" ]]; then pass "PATH=${path//"$W"/…}: no Go is a refusal that says so"

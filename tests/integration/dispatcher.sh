@@ -170,11 +170,8 @@ trust_install_output="$(PATH="$shim:$PATH" SAFE_CONFIG_DIR="$trust_config" \
   SAFE_RUN_CONFIG_DIR="$trust_config/run" SAFE_RUN_DATA_DIR="$tmp/trust-data" \
   "$SHIMF/safe" install --yes --trust-host -g cowsay@1.6.0)"
 grep -Fq $'npm\tinstall\t-g\tcowsay@1.6.0' <<<"$trust_install_output" || fail "safe install --trust-host did not install package"
-if [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]]; then   # the port asks the runner, whose audit and questions a grant owes
-  grep -Fxq $'safe-run\thost-allow\tadd\tcowsay@1.6.0' <<<"$trust_install_output" || fail "safe install --trust-host did not ask for the exact host-allow entry"
-else
-  jq -e '.packages.cowsay.version == "1.6.0" and .packages.cowsay.ecosystem == "npm"' "$trust_config/run/host-allow.json" >/dev/null || fail "safe install --trust-host did not add exact host-allow entry"
-fi
+# The runner is asked: a grant owes its audit and its questions.
+grep -Fxq $'safe-run\thost-allow\tadd\tcowsay@1.6.0' <<<"$trust_install_output" || fail "safe install --trust-host did not ask for the exact host-allow entry"
 
 # (the #87 F4 / F1 cases, an unblessed redirected store refusing --trust-host with exit 100, held the redirect machinery; with one root there is no such store: the variables are ignored,
 # held by tests/run/trust_store_one_root.sh)
@@ -327,21 +324,6 @@ grep -Fq 'BLOCKED project audit' "$PROJECT_ERR" || fail "failed scan did not fai
 PROJECT_ARGS=(--yes)
 project_case unknown-verdict 100 "$project_dir" env SAFE_TEST_AUDIT_STUB_SCAN_VERDICT=PROBABLY_FINE
 grep -Fq 'not readable as a verdict' "$PROJECT_ERR" || fail "unknown verdict was not refused as unreadable"
-
-if [[ " ${SAFE_TEST_PORT:-} " != *" safe "* ]]; then   # the compiled program reads the document itself
-# Reader failure after a plausible response must not authorize --yes.
-mv "$shim/safe-core" "$shim/real-scan-core"
-cat > "$shim/safe-core" <<'STUB'
-#!/usr/bin/env bash
-if [[ $1 == dispatch ]]; then exec "${0%/*}/real-scan-core" "$@"; fi
-printf 'audit|GO|0||\n  verdict:   GO\t\n'
-exit 3
-STUB
-chmod +x "$shim/safe-core"
-project_case reader-failed 100 "$project_dir" env SAFE_TEST_AUDIT_STUB_SCAN_VERDICT=GO
-grep -Fq 'not readable as a verdict' "$PROJECT_ERR" || fail "failed reader supplied a verdict"
-mv -f "$shim/real-scan-core" "$shim/safe-core"
-fi
 
 project_case unreadable-status 100 "$project_dir" env SAFE_TEST_AUDIT_STUB_TOOL_STATUS='{"syft":{"status":null}}'
 grep -Fq 'not readable as a verdict' "$PROJECT_ERR" || fail "invalid status accepted under --yes"

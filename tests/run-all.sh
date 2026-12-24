@@ -76,7 +76,6 @@ SUITES=(
   tests/contract/env_lint.sh
   tests/contract/env_inherit.sh
   tests/contract/roots_ignored.sh
-  tests/install/roots.sh
   tests/install/setup.sh
   tests/install/bootstrap.sh
   tests/contract/docs_drift.sh
