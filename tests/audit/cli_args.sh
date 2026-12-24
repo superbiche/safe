@@ -10,7 +10,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 safe_core_test_prepare "$ROOT" "$SAFE_TEST_ROOT/core"
 layout=$(safe_test_default_layout "$ROOT")
 set -- --no-init --version
-source "$layout/safe-audit" >/dev/null
+source "$(safe_test_shell "$layout" safe-audit)" >/dev/null
 
 fail() { printf 'not ok - %s\n' "$*" >&2; exit 1; }
 safe_scratch_ensure() { TMPDIR="$SAFE_TEST_ROOT/tmp"; }

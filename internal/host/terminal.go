@@ -1,9 +1,26 @@
 package host
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
+	"syscall"
+	"time"
+
+	"github.com/superbiche/safe/internal/seam"
+)
+
+// AnswerLimit is how long a question waits. A tool that gives its children a
+// terminal and drops the agent markers looks like an operator, and nobody is
+// there to answer: the command must end, not hang.
+const AnswerLimit = 5 * time.Minute
+
+// Why a question has no answer.
+var (
+	ErrNoAnswer = errors.New("the terminal gave no complete answer")
+	ErrExpired  = errors.New("nobody answered in time")
 )
 
 // OperatorTerminal reports whether the operator is at this terminal: stdin
@@ -32,25 +49,56 @@ func (h *Host) Printf(format string, args ...any) {
 // option or a pipe cannot answer a question. ok is false without a complete
 // line.
 func (h *Host) Answer() (line string, ok bool) {
-	tty, err := os.OpenFile("/dev/tty", os.O_RDONLY, 0)
+	line, err := h.Reply()
+	return line, err == nil
+}
+
+// Reply is Answer with the reason when there is no answer: ErrNoAnswer or
+// ErrExpired.
+func (h *Host) Reply() (string, error) {
+	// Non-blocking, so that the read can have a deadline. The flag stays with
+	// this opening of the terminal: the other holders keep theirs.
+	tty, err := os.OpenFile("/dev/tty", os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return "", false
+		return "", ErrNoAnswer
 	}
 	defer tty.Close()
+	if err := tty.SetReadDeadline(time.Now().Add(answerWait())); err != nil {
+		return "", ErrNoAnswer
+	}
+	asked.Store(tty)
+	defer asked.Store(nil)
+	if stopping.Load() {
+		return "", ErrExpired
+	}
 	// One byte at a time: what follows the line belongs to the next question.
 	var text strings.Builder
 	for b := make([]byte, 1); ; {
 		n, err := tty.Read(b)
 		if n == 1 && b[0] == '\n' {
-			return text.String(), true
+			return text.String(), nil
 		}
 		if n == 1 {
 			text.WriteByte(b[0])
 		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return "", ErrExpired
+		}
 		if err != nil || n == 0 {
-			return text.String(), false
+			return "", ErrNoAnswer
 		}
 	}
+}
+
+var answerLimit = AnswerLimit
+
+func answerWait() time.Duration {
+	if value, ok := seam.Value("answer_seconds"); ok {
+		if seconds, err := strconv.Atoi(value); err == nil {
+			return time.Duration(seconds) * time.Second
+		}
+	}
+	return answerLimit
 }
 
 // Confirm asks a yes/no question at the operator's terminal. Anything but a

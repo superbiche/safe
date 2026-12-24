@@ -82,6 +82,19 @@ git -C "$checkout" remote set-head origin -a >/dev/null 2>&1 || true
 PATH=/usr/bin:/bin bash "$checkout/install.sh" "${ROOT_ARGS[@]}" --run \
   >/dev/null 2>&1 || fail 'base fixture install failed'
 driver="$SAFE_BIN_DIR/safe"
+# With SAFE_TEST_PORT=safe the dispatcher an installer wrote is replaced by the compiled one, at the version that was installed.
+ported=0; [[ " ${SAFE_TEST_PORT:-} " != *" safe "* ]] || ported=1
+if (( ported )); then
+  # shellcheck source=tests/lib/safe-core.sh
+  . "$ROOT/tests/lib/safe-core.sh"
+  safe_core_test_prepare "$ROOT" "$tmp/core" || fail 'cannot build the port'
+fi
+use_port() {
+  (( ported )) && [[ -f "$SAFE_BIN_DIR/safe" && "$(head -c 2 -- "$SAFE_BIN_DIR/safe")" == '#!' ]] || return 0
+  sed -n 's/^SAFE_VERSION="\([0-9.]*\)"$/version=\1/p' "$SAFE_BIN_DIR/safe" > "$SAFE_BIN_DIR/safe-test-seams"
+  mv -f -- "$SAFE_BIN_DIR/safe" "$SAFE_BIN_DIR/safe.bash" && install -m 0755 "$SAFE_TEST_CORE" "$SAFE_BIN_DIR/safe"
+}
+use_port
 [[ "$("$driver" --version 2>/dev/null | sed -n '1s/^safe //p')" == "$base_version" ]] || fail 'base safe version not installed'
 status_file="$SAFE_CONFIG_DIR/release-follow-status.json"
 
@@ -148,6 +161,7 @@ EOF
 run_follow() {
   local output rc=0
   output=$(PATH="${FOLLOW_PATH:-$PATH}" "$driver" release follow "$@" 2>&1) || rc=$?
+  use_port
   printf '%s\n' "$output" > "$tmp/last-output"
   FOLLOW_OUTPUT="$output"
   FOLLOW_RC="$rc"
@@ -212,6 +226,7 @@ git -C "$checkout" tag -d "$huge_tag" >/dev/null
   fail "did not refuse highest tag: $FOLLOW_OUTPUT"
 pass 'large stable versions cannot wrap or be skipped for an older release'
 
+if (( ! ported )); then   # the compiled follower asks no other program
 # Lose one parser reply at a time with a genuine signed tag.
 mv "$SAFE_BIN_DIR/safe-core" "$SAFE_BIN_DIR/safe-core.real"
 cat > "$SAFE_BIN_DIR/safe-core" <<'STUB'
@@ -239,6 +254,7 @@ run_follow
 mv -fT "$SAFE_BIN_DIR/safe-core.real" "$SAFE_BIN_DIR/safe-core"
 rm "$SAFE_BIN_DIR/safe-core.fault"
 pass 'missing tag, signature and archive replies refuse the release with the manual path'
+fi
 
 run_follow
 [[ "$FOLLOW_RC" == 0 ]] || fail "happy path failed: $FOLLOW_OUTPUT"
@@ -716,7 +732,7 @@ run_follow
 grep -q 'post-install safe --version probe failed' <<<"$FOLLOW_OUTPUT" || fail 'probe failure refusal missing'
 grep -q 'RELEASE_FOLLOW_REFUSED reason=post-install safe --version probe failed' "$SAFE_RUN_DATA_DIR/audit.log" ||
   fail 'probe failure was not audited'
-cp "$probe_driver" "$SAFE_BIN_DIR/safe"
+cp "$probe_driver" "$SAFE_BIN_DIR/safe"; use_port
 driver="$SAFE_BIN_DIR/safe"
 pass 'post-install probe failures are audited and return the refusal status'
 

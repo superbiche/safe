@@ -87,6 +87,8 @@ safe_test_compose_exit_trap "rm -rf \"\$tmp\""
 dispatch_root="$tmp/dispatch-roots"
 dispatch_bin=$(safe_test_layout "$ROOT" "$tmp/dispatch" --roots-under "$dispatch_root")
 dispatch_audit="$dispatch_bin/safe-audit"
+# The shell's side of the dispatch protocol: these cases read its functions and break its compiled sibling. They go away with the shell.
+dispatch_shell="$(safe_test_shell "$dispatch_bin" safe-audit)"
 printf '%s\0' scanner-batch end >"$tmp/request"
 rc=0
 {
@@ -128,7 +130,7 @@ pass "dispatch help, aliases and subcommand errors precede state initialization"
 
 (
   set -- --no-init --version
-  source "$dispatch_audit" >/dev/null
+  source "$dispatch_shell" >/dev/null
   ensure_dirs() { printf 'init\n'; if [[ "$1" == all ]]; then printf 'cache\n'; fi; }
   safe_scratch_ensure() { printf 'scratch\n'; }
   scanner_batch_command() { local row; read -r row; printf '%s/%s\n' "$1" "$row"; }
@@ -153,11 +155,11 @@ pass "dispatch preserves batch stdin, gate channels, evidence options and scratc
 # Only an absent core gets standalone help. A damaged installed core must
 # never redirect a command or silently fall back after sending a partial plan.
 mv "$dispatch_bin/safe-core" "$dispatch_bin/original-core"
-"$dispatch_audit" help >"$tmp/usage"
+"$dispatch_shell" help >"$tmp/usage"
 cmp "$tmp/usage" "$ROOT/internal/auditcli/help.txt" || fail "standalone help"
-"$dispatch_audit" capabilities --json | jq -e '.capabilities.diff' >/dev/null || fail "standalone capabilities"
-"$dispatch_audit" capabilities | cmp - "$tmp/cap-human" || fail "standalone capabilities text differs"
-"$dispatch_audit" capabilities --json | cmp - "$tmp/cap-json" || fail "standalone capabilities JSON differs"
+"$dispatch_shell" capabilities --json | jq -e '.capabilities.diff' >/dev/null || fail "standalone capabilities"
+"$dispatch_shell" capabilities | cmp - "$tmp/cap-human" || fail "standalone capabilities text differs"
+"$dispatch_shell" capabilities --json | cmp - "$tmp/cap-json" || fail "standalone capabilities JSON differs"
 for reply in silent truncated legacy wrong mismatched extra failed consent skipped; do
   cat >"$dispatch_bin/safe-core" <<STUB
 #!/usr/bin/env bash
@@ -176,7 +178,7 @@ esac
 STUB
   chmod +x "$dispatch_bin/safe-core"
   rc=0
-  "$dispatch_audit" status >"$tmp/out" 2>"$tmp/err" || rc=$?
+  "$dispatch_shell" status >"$tmp/out" 2>"$tmp/err" || rc=$?
   [[ $rc == 3 && ! -s "$tmp/out" && ! -e "$dispatch_root/data/audit/checks" ]] &&
     grep -Fq 'dispatcher unusable' "$tmp/err" || fail "dispatcher accepted $reply"
 done
@@ -188,17 +190,17 @@ if [[ "$1" == audit-stores ]]; then exit 0; fi
 exec "$(dirname "$0")/original-core" "$@"
 STUB
 rc=0
-"$dispatch_audit" --version >"$tmp/out" 2>"$tmp/err" || rc=$?
+"$dispatch_shell" --version >"$tmp/out" 2>"$tmp/err" || rc=$?
 [[ $rc == 1 && ! -s "$tmp/out" ]] && grep -Fq 'cannot initialize audit stores' "$tmp/err" || fail "silent store writer accepted"
 mv -f "$dispatch_bin/original-core" "$dispatch_bin/safe-core"
-"$dispatch_audit" --version >/dev/null
+"$dispatch_shell" --version >/dev/null
 history="$dispatch_root/data/audit/host-allow-log.jsonl"
 machines="$dispatch_root/config/audit/machines.json"
 [[ -f "$history" && ! -s "$history" && -f "$dispatch_root/config/audit/tools.json" ]] || fail "first-run audit files"
 jq -e '.machines.local.type == "local"' "$machines" >/dev/null || fail "first-run machine seed"
 printf 'operator\n' >"$machines"
 touch -d @123456 "$history"
-"$dispatch_audit" -v >/dev/null
+"$dispatch_shell" -v >/dev/null
 [[ $(stat -c %Y "$history") == 123456 && $(cat "$machines") == operator ]] || fail "startup touched history or replaced config"
 pass "startup requires a store receipt and preserves existing configuration and history"
 
@@ -1305,7 +1307,7 @@ touch "$selection_root/first/package.json" "$selection_root/second/composer.lock
 printf 'ecosystems:\r\n  npm: false # resident marker\n  python: false\n  go: true\nscanners:\n  go: other.v2\n  go: invalid/name' > "$selection_root/first/.safe-audit"
 (
   set -- --version
-  source "$selection_layout/safe-audit" >/dev/null
+  source "$(safe_test_shell "$selection_layout" safe-audit)" >/dev/null
   CURRENT_PROJECT_ROOTS=("$selection_root/first" "$selection_root/second")
   SCAN_PIP_REQUIREMENTS=("extra file.txt")
   SAFE_CALLER_PATH=/absent; TOOL_PROBE_DIRS=()
@@ -1322,7 +1324,7 @@ pass "project configuration selects the same requirements and rows per root"
 
 (
   set -- --version
-  source "$selection_layout/safe-audit" >/dev/null
+  source "$(safe_test_shell "$selection_layout" safe-audit)" >/dev/null
   CURRENT_PROJECT_ROOTS=("$selection_root/first")
   CORE_EXE=fixture_core
   fixture_core() {
@@ -1758,7 +1760,7 @@ pass "missing tools partial choice"
 # Test the dialogue with a fixture reader. No test opens an operator terminal.
 (
   set -- --version
-  source "$selection_layout/safe-audit" >/dev/null
+  source "$(safe_test_shell "$selection_layout" safe-audit)" >/dev/null
   is_tty() { [[ "$interactive" == yes ]]; }
   read_prompt_answer() { printf 'read\n' >> "$tmp/reads"; printf '%s' "$choice"; }
   machine_missing_core_tools() { printf '%s\n' 'osv-scanner grype syft'; }

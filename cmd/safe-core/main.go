@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/superbiche/safe/internal/dispatch"
 	"github.com/superbiche/safe/internal/host"
 	"github.com/superbiche/safe/internal/lockdiff"
 	"github.com/superbiche/safe/internal/projectlane"
@@ -78,7 +79,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runChange(args[1:], stdin, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "report-fp" {
-		return reportFP(args[1:], stdout, stderr)
+		return runProgram("safe", func(h *host.Host, _ string, args []string) int { return dispatch.ReportFP(h, args) }, args)
 	}
 	if len(args) > 0 && args[0] == "explain" {
 		return explain(args[1:], stdin, stdout)
@@ -91,6 +92,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "gate-targets" {
 		return gateTargets(args[1:], stdin, stdout)
+	}
+	if len(args) > 0 && args[0] == "npm-reading" {
+		return npmReading(args[1:], stdin, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "roots" {
 		return rootsCommand(args[1:], stdout, stderr)

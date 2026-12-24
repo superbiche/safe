@@ -88,6 +88,7 @@ SUITES=(
   tests/contract/home_isolation.sh
   tests/contract/isolation_environment.sh
   tests/contract/stale_root_cleanup.sh
+  tests/contract/aggregate_runner.sh
   tests/contract/wrapper_detect_parity.sh
   tests/contract/report_fp.sh
   tests/run/cli_args.sh
@@ -187,6 +188,38 @@ if ! [[ "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
   printf 'run-all: SAFE_TEST_JOBS must be a positive integer (got %s)\n' "$JOBS" >&2
   exit 2
 fi
+# One aggregate at a time for one user: two of them share the processors and the
+# scratch file system, and each then fails on limits that have nothing to do
+# with the change under test. The lock goes with this process, however it ends.
+# Naming another lock file is how a second one is started on purpose.
+lock="${SAFE_TEST_AGGREGATE_LOCK:-}"
+if [[ -z "$lock" ]]; then
+  if [[ -d "/run/user/$UID" && -w "/run/user/$UID" ]]; then lock="/run/user/$UID/safe-run-all.lock"
+  else lock="/tmp/safe-run-all-$UID.lock"; fi
+fi
+if command -v flock >/dev/null 2>&1; then
+  { exec 9>>"$lock"; } 2>/dev/null || { printf 'run-all: the lock %s cannot be opened; nothing was run\n' "$lock" >&2; exit 2; }
+  if ! flock -n -x 9; then
+    printf 'run-all: another aggregate is running (%s); nothing was run. Start this one when it ends, or name another lock in SAFE_TEST_AGGREGATE_LOCK\n' "$(tail -n 1 "$lock" 2>/dev/null)" >&2
+    exit 2
+  fi
+  printf 'pid %s in %s\n' "$$" "$ROOT" > "$lock"
+fi
+# A full scratch file system shows as failed cases that name something else, so
+# the room is checked first. The largest suites were each seen to hold about
+# 1 GiB, and JOBS of them run at once.
+scratch_dir="${SAFE_TEST_PARENT_TMPDIR:-/tmp}"
+scratch_need="${SAFE_TEST_SCRATCH_GIB:-$JOBS}"
+if ! [[ "$scratch_need" =~ ^[0-9]{1,6}$ ]]; then
+  printf 'run-all: SAFE_TEST_SCRATCH_GIB must be a number of GiB (got %s)\n' "$scratch_need" >&2
+  exit 2
+fi
+scratch_free="$(df -Pk -- "$scratch_dir" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+if [[ "$scratch_free" =~ ^[0-9]+$ ]] && (( scratch_free < 10#$scratch_need * 1048576 )); then
+  printf 'run-all: %s has %s GiB free and this run needs %s (1 GiB for each of its %s jobs); nothing was run. Free some room, lower SAFE_TEST_JOBS, or set TMPDIR to a larger file system\n' \
+    "$scratch_dir" "$(( scratch_free / 1048576 ))" "$scratch_need" "$JOBS" >&2
+  exit 2
+fi
 # Schedule install partitions as ordinary jobs so the global parallelism
 # limit still applies. Leave half the slots for other suites and cap the
 # repeated install setup cost. An explicit 1 keeps the original ordering.
@@ -250,7 +283,8 @@ for suite in "${SUITES[@]}"; do
     wait -n
     running=$((running - 1))
   fi
-  run_suite "$suite" &
+  # a process a suite leaves behind must not keep the lock
+  run_suite "$suite" 9>&- &
   running=$((running + 1))
 done
 wait

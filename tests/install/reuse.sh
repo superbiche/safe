@@ -49,6 +49,12 @@ export PATH="$tmp/bin:$PATH"
 # resolved location (ticket 1682), so a reuse that audited anything would be recorded.
 # shellcheck source=tests/lib/safe-core.sh
 source "$ROOT/tests/lib/safe-core.sh"
+# The compiled dispatcher reads files itself: a case that only a stand-in tool of the Bash can cause has its own form there.
+PORTED=0
+if [[ " ${SAFE_TEST_PORT:-} " == *" safe "* ]]; then
+  PORTED=1
+  safe_core_test_prepare "$ROOT" "$tmp/safe-core" || fail "the compiled dispatcher could not be built"
+fi
 LAYOUT="$(safe_test_layout "$ROOT" "$tmp/layout")"
 install -m 0755 "$tmp/bin/safe-audit-stub" "$LAYOUT/safe-audit"
 SAFE="$(safe_test_front "$LAYOUT")/safe"   # the suite names its stores (test parameters above): the front binds them into the layout's record
@@ -316,6 +322,16 @@ pass "a concurrent vendor/ is never overwritten and an interrupted copy leaves n
 
 # --- review r2: damaged evidence never becomes an accepted baseline ---------------
 make_repo hash-failure
+if (( PORTED )); then
+chmod 000 "$MAIN/vendor/acme/runtime/src/Main.php"
+reuse "$WT" --dry-run
+chmod 644 "$MAIN/vendor/acme/runtime/src/Main.php"
+expect_refusal 102 'could be read and hashed' "--dry-run: a file that cannot be read is an evidence gap"
+touch "$MAIN/vendor/acme/runtime/src/two"$'\n'"lines"
+reuse "$WT"
+expect_refusal 102 'could be read and hashed' "a file the manifest cannot hold is an evidence gap, never a baseline"
+[[ ! -e "$SAFE_DATA_DIR/install/reuse/baselines/$(printf '%s' "$MAIN" | sha256sum | cut -c1-32).json" ]] || fail "a partial manifest was recorded as a baseline"
+else
 REAL_SHA="$(command -v sha256sum)"
 mkdir -p "$tmp/hashbin"
 cat > "$tmp/hashbin/sha256sum" <<STUB
@@ -334,6 +350,7 @@ REUSE_TOOLS_DIR="$tmp/hashbin" reuse "$WT"
 expect_refusal 102 'could be read and hashed' "a file that cannot be hashed is an evidence gap, never a baseline"
 [[ -z "$(find "$SAFE_DATA_DIR/install/reuse/baselines" -name '*.json' -newer "$tmp/hashbin/sha256sum" 2>/dev/null)" ]] ||
   fail "a partial manifest was recorded as a baseline"
+fi
 
 make_repo corrupt-baseline
 reuse "$WT"
@@ -641,7 +658,8 @@ reuse "$WT"
 expect_refusal 100 "Yarn Plug'n'Play install, which reuse does not cover" "a Plug'n'Play source is refused with the install lane"
 rm -f "$MAIN/.pnp.cjs"
 
-# Without safe-core the tree cannot be checked: infrastructure, never a pass.
+# Without safe-core the tree cannot be checked: infrastructure, never a pass. The compiled dispatcher checks it itself.
+if (( ! PORTED )); then
 rm -f "$LAYOUT/safe-core"
 reuse "$WT"
 expect_refusal 100 'safe-core' "a missing safe-core refuses instead of copying an unchecked tree"
@@ -649,6 +667,7 @@ printf '#!/usr/bin/env bash\necho 0.0.0\n' > "$LAYOUT/safe-core" && chmod +x "$L
 reuse "$WT"
 expect_refusal 100 'safe-core' "a safe-core of another release refuses"
 install -m 0755 "$SAFE_TEST_CORE" "$LAYOUT/safe-core"
+fi
 
 # One project, two ecosystems, one command.
 make_node_repo both composer
@@ -685,7 +704,12 @@ mkdir -p "$MAIN/vendor/pestphp/pest/src" "$MAIN/vendor/pestphp/pest/.temp/code-c
 printf '<?php // pest\n' > "$MAIN/vendor/pestphp/pest/src/Pest.php"
 printf 'coverage 1\n' > "$MAIN/vendor/pestphp/pest/.temp/code-coverage/a"
 reuse "$WT"
-[[ "$RC" == "0" && -f "$WT/vendor/pestphp/pest/src/Pest.php" && ! -e "$WT/vendor/pestphp/pest/.temp" ]] ||
+cache_left_behind() {
+  # Composer creates the directory with the package and Pest needs it: the compiled dispatcher copies it empty (ticket 1597).
+  if (( PORTED )); then [[ -d "$WT/vendor/pestphp/pest/.temp" && -z "$(ls -A "$WT/vendor/pestphp/pest/.temp")" ]]
+  else [[ ! -e "$WT/vendor/pestphp/pest/.temp" ]]; fi
+}
+[[ "$RC" == "0" && -f "$WT/vendor/pestphp/pest/src/Pest.php" ]] && cache_left_behind ||
   { cat "$tmp/out.txt" "$tmp/err.txt" >&2; fail "pest's cache was copied, or the package was not (rc=$RC)"; }
 rm -rf "$WT/vendor"
 printf 'coverage 2\n' > "$MAIN/vendor/pestphp/pest/.temp/code-coverage/b"
@@ -705,6 +729,24 @@ reuse "$WT"
   { cat "$tmp/out.txt" "$tmp/err.txt" >&2; fail "a baseline recorded with pest's cache no longer matches (rc=$RC)"; }
 pass "a baseline recorded before the cache exclusion still matches"
 LOCK="$LOCK_SAVED" INSTALLED="$INSTALLED_SAVED"
+
+# --- a checkout cannot make the gate's git run a program (ticket 2062) ----------------
+if (( PORTED )); then
+make_node_repo monitor composer
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$0 $*" >> "%s/monitor-ran"\n' "$tmp" > "$tmp/bin/monitor"
+chmod +x "$tmp/bin/monitor"
+mkdir -p "$tmp/monitor-hooks"
+for hook in post-index-change reference-transaction query-watchman post-checkout; do ln -s "$tmp/bin/monitor" "$tmp/monitor-hooks/$hook"; done
+git -C "$MAIN" config core.fsmonitor "$tmp/bin/monitor"
+git -C "$MAIN" config core.hooksPath "$tmp/monitor-hooks"
+git -C "$WT" ls-files >/dev/null 2>&1 || true
+[[ -s "$tmp/monitor-ran" ]] || fail "control: git did not run the program the checkout names, so this case holds nothing"
+rm -f "$tmp/monitor-ran"
+reuse "$WT"
+[[ "$RC" == "0" && -d "$WT/vendor" && -d "$WT/node_modules" ]] || { cat "$tmp/err.txt" >&2; fail "reuse in a checkout with a file monitor (rc=$RC)"; }
+[[ ! -e "$tmp/monitor-ran" ]] || fail "reuse let git run a program of the checkout: $(cat "$tmp/monitor-ran")"
+pass "a program the checkout's git configuration names as its file monitor or hooks is not run"
+fi
 
 # --- argument contract -----------------------------------------------------------
 make_repo arguments

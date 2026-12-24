@@ -70,11 +70,11 @@ run_safe "${OLD[@]}" SAFE_AUDIT_BIN="$W/x" SAFE_GATE_LIB="$W/y" SAFE_AGENT_CONTR
 if [[ "$(grep -c '' "$W/e")" == 1 && "$(cat "$W/e")" == *"SAFE_AGENT_CONTRACT"*"SAFE_AUDIT_BIN"*"SAFE_GATE_LIB"*"components are the ones beside safe"* && "$(cat "$W/e")" == *"nothing to bless"* ]]; then
   pass "every name part A, B1 and B2 ignore is on the one line"
 else fail "all names: $(cat "$W/e")"; fi
-# the line is the first thing printed, and a refusal stays the last line: a layout whose record is gone refuses 100 after it
+# a refusal stays the last line: a layout whose record is gone refuses 100. The Bash dispatcher names the variable before it reads the record, the compiled one after
 mv "$L/safe-roots" "$W/roots.away"
 run_safe SAFE_CONFIG_DIR="$CFG" -- status
-if [[ "$RC" == 100 && "$(grep -c '' "$W/e")" == 2 && "$(sed -n 1p "$W/e")" == "safe: ignoring SAFE_CONFIG_DIR"* && "$(sed -n 2p "$W/e")" == *"the roots record is missing"* ]]; then
-  pass "the ignored-variable line comes first and the refusal (exit 100, the roots record) stays the last line"
+if [[ "$RC" == 100 && "$(grep -v '^safe: ignoring SAFE_CONFIG_DIR' "$W/e")" == "$(tail -n1 "$W/e")" && "$(tail -n1 "$W/e")" == *"the roots record is missing"* ]]; then
+  pass "a refusal (exit 100, the roots record) stays the last line after the ignored-variable line"
 else fail "refusal order: rc=$RC $(cat "$W/e")"; fi
 mv "$W/roots.away" "$L/safe-roots"
 # the programs the dispatcher starts say nothing
