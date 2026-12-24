@@ -42,7 +42,7 @@ func TestBatchRequest(t *testing.T) {
 	}
 	for _, data := range bad {
 		for _, evidence := range []bool{false, true} {
-			if got, status := ParseBatch([]byte(data), evidence); status != "invalid" || got != nil {
+			if got, status := ParseBatch([]byte(data), evidence); status != "invalid" || got.Packages != nil {
 				t.Fatalf("%q (%t): %#v %s", data, evidence, got, status)
 			}
 		}
@@ -60,8 +60,8 @@ func TestBatchRequest(t *testing.T) {
 		{`{"packages":[{"name":"` + strings.Repeat("x", 215) + `","version":"1"},null]}`, "invalid", "invalid"},
 	} {
 		for evidence, want := range map[bool]string{true: tc.evidence, false: tc.verdict} {
-			pkgs, status := ParseBatch([]byte(tc.data), evidence)
-			if status != want || (pkgs != nil) != (want == "ok") {
+			got, status := ParseBatch([]byte(tc.data), evidence)
+			if status != want || (got.Packages != nil) != (want == "ok") {
 				t.Fatalf("%s (%t): %s, want %s", tc.data, evidence, status, want)
 			}
 		}
@@ -103,7 +103,7 @@ func TestBatchProjection(t *testing.T) {
 	want := []BatchPackage{{"a", "2"}, {"z", "10"}, {"z", "2"}}
 	for _, evidence := range []bool{false, true} {
 		got, status := ParseBatch(raw, evidence)
-		if status != "ok" || !slices.Equal(got, want) {
+		if status != "ok" || !slices.Equal(got.Packages, want) {
 			t.Fatalf("%t: %#v %s", evidence, got, status)
 		}
 	}

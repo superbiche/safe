@@ -97,6 +97,9 @@ type Occurrence struct {
 	// (e.g. an alias mounting a public package under a private name, or a
 	// non-registry entry whose declared name is private).
 	PrivateName string `json:"private_name,omitempty"`
+	// NamedBy are the directories whose manifest names the package (see
+	// Artifact). npm's graph leaves it out: its paths say it.
+	NamedBy []string `json:"named_by,omitempty"`
 
 	// coverName and coverVersion name the covering artifact of a covered
 	// member: the identity a standing acceptance has to match.
@@ -110,6 +113,9 @@ type Occurrence struct {
 	// descriptor is the resolved string as written in the lockfile, before any
 	// redaction: binding judges what npm would fetch, not what is reported.
 	descriptor string
+
+	// refused are the reasons the manager gave for not binding the entry.
+	refused []string
 }
 
 // privateIdentityName returns the matched private package name of the
@@ -162,7 +168,13 @@ func (o Occurrence) Identity() Identity {
 
 // Graph is the artifact graph of one lockfile: its occurrences sorted by path.
 type Graph struct {
+	// Ecosystem names the rules the graph is judged by, empty for npm's.
+	Ecosystem   string       `json:"ecosystem,omitempty"`
 	Occurrences []Occurrence `json:"occurrences"`
+
+	// supplied: a manager's own reader made it (NewGraph), so its paths follow
+	// no rule known here.
+	supplied bool
 }
 
 // Hosts are the two sets of registry hosts the core is given, kept apart
@@ -223,12 +235,7 @@ func LoadGraphAnyVersion(lockfile string, hosts Hosts) (Graph, error) {
 }
 
 func graphFromRecords(records []lockdiff.Record, locals []lockdiff.LocalPackage, hosts Hosts) Graph {
-	eligible := map[string]struct{}{DefaultRegistryHost: {}}
-	for _, host := range hosts.PublicEvidence {
-		if host = strings.ToLower(strings.TrimSpace(host)); host != "" {
-			eligible[host] = struct{}{}
-		}
-	}
+	eligible := hostSet(DefaultRegistryHost, hosts.PublicEvidence)
 
 	graph := Graph{Occurrences: make([]Occurrence, 0, len(records)+len(locals))}
 	for _, record := range records {
@@ -265,7 +272,7 @@ func graphFromRecords(records []lockdiff.Record, locals []lockdiff.LocalPackage,
 			descriptor: record.Resolved,
 		}
 		if hosts.Private != nil {
-			annotatePrivate(&occ, hosts.Private, name, alias, record.DeclaredName)
+			annotatePrivate(&occ, hosts.Private, npm, name, alias, record.DeclaredName)
 		}
 		graph.Occurrences = append(graph.Occurrences, occ)
 	}
@@ -331,7 +338,7 @@ func graphFromRecords(records []lockdiff.Record, locals []lockdiff.LocalPackage,
 // annotatePrivate matches an occurrence's name, alias and declared name against
 // the operator's effective private-registry view. Different origins across the
 // names are a conflict; a match only by case folding is marked case_mismatch.
-func annotatePrivate(occ *Occurrence, view *privtrust.View, candidates ...string) {
+func annotatePrivate(occ *Occurrence, view *privtrust.View, ecosystem string, candidates ...string) {
 	origins := map[string]struct{}{}
 	ids := map[string]struct{}{}
 	matchedName := ""
@@ -341,7 +348,7 @@ func annotatePrivate(occ *Occurrence, view *privtrust.View, candidates ...string
 			continue
 		}
 		seen[candidate] = true
-		m := view.Match("npm", candidate)
+		m := view.Match(ecosystem, candidate)
 		switch m.Lane {
 		case "private":
 			if matchedName == "" {
@@ -369,7 +376,7 @@ func annotatePrivate(occ *Occurrence, view *privtrust.View, candidates ...string
 			if candidate == "" {
 				continue
 			}
-			if view.Match("npm", strings.ToLower(candidate)).Lane != "none" {
+			if view.Match(ecosystem, strings.ToLower(candidate)).Lane != "none" {
 				occ.PrivateLane = PrivateLaneCaseMismatch
 				if candidate != occ.Name {
 					occ.PrivateName = candidate

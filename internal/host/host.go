@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -64,7 +65,7 @@ type Host struct {
 // process and loads the roots record. On failure it has printed the refusal
 // and code is the exit status.
 func Start(name, version string) (h *Host, code int) {
-	h, code = capture(name, version)
+	h, code = beside(name, version)
 	if h == nil {
 		return nil, code
 	}
@@ -79,25 +80,23 @@ func Start(name, version string) (h *Host, code int) {
 	}
 	h.Roots = record
 	h.readNetwork()
-	h.leaveEnvironment()
+	h.enterToolEnv()
 	return h, 0
 }
 
 // StartInstaller is Start for the installer: it runs where there is no record
 // yet, or one that cannot be read, and chooses the roots itself.
 func StartInstaller(name, version string) (h *Host, code int) {
-	h, code = capture(name, version)
+	h, code = beside(name, version)
 	if h != nil {
-		h.leaveEnvironment()
+		h.enterToolEnv()
 	}
 	return h, code
 }
 
-func capture(name, version string) (*Host, int) {
-	h := &Host{
-		Name: name, Version: version, Caller: callerenv.Capture(os.Environ()),
-		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
-	}
+// beside is begin for a program that has its siblings beside it.
+func beside(name, version string) (*Host, int) {
+	h := begin(name, version)
 	exe, err := os.Executable()
 	if err == nil {
 		exe, err = filepath.EvalSymlinks(exe)
@@ -109,15 +108,40 @@ func capture(name, version string) (*Host, int) {
 	return h, 0
 }
 
-// leaveEnvironment makes sure that nothing inherits the caller's environment
-// by omission: a command started without one of the functions of this package
-// gets the tools' environment.
-func (h *Host) leaveEnvironment() {
+func begin(name, version string) *Host {
+	return &Host{
+		Name: name, Version: version, Caller: callerenv.Capture(os.Environ()),
+		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
+	}
+}
+
+// Nothing inherits the caller's environment by omission: a command started
+// without one of the functions of this package gets the tools' environment.
+func (h *Host) enterToolEnv() {
 	os.Clearenv()
 	for _, entry := range h.ToolEnv() {
 		key, value, _ := strings.Cut(entry, "=")
 		os.Setenv(key, value)
 	}
+}
+
+// Visit is Start for a copy of the program on a machine that has no
+// installation of safe, or whose installation is not asked: the scan of
+// another machine of the operator. There is no roots record and no store.
+// The home, the proxy and the certificates are those of the account's login
+// session, which is the operator's own. dir is private to this run and holds
+// all it writes.
+func Visit(name, version, dir string) *Host {
+	h := begin(name, version)
+	h.Dir, h.Exe = dir, dir+"/"+name
+	h.Roots = roots.Roots{Home: h.Caller.Get("HOME"), Config: dir + "/config", Data: dir + "/data", Cache: dir + "/cache"}
+	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "CURL_CA_BUNDLE"} {
+		if value := h.Caller.Get(name); value != "" {
+			h.network = append(h.network, name+"="+value)
+		}
+	}
+	h.enterToolEnv()
+	return h
 }
 
 // Refuse prints one line on stderr and returns the exit code.
@@ -285,16 +309,37 @@ func (h *Host) Command(ctx context.Context, name string, args ...string) *exec.C
 // safe-core, beside this one.
 func (h *Host) Sibling(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, h.Dir+"/"+name, args...)
-	cmd.Env = h.Caller.ForProgram(h.accepted)
+	cmd.Env = h.programEnv()
+	return cmd
+}
+
+// programEnv is the environment of another program of safe.
+func (h *Host) programEnv() []string {
+	env := h.Caller.ForProgram(h.accepted)
 	if mode, _ := seam.Value("env_passthrough"); mode != "" {
 		// A suite puts a stub in the program's place: it reads its parameters.
 		for _, name := range h.Caller.Names() {
-			if strings.HasPrefix(name, "SAFE_TEST_") || mode == "all" && strings.HasPrefix(name, "SAFE_") {
-				cmd.Env = append(cmd.Env, name+"="+h.Caller.Get(name))
+			given := strings.HasPrefix(name, "SAFE_TEST_") || mode == "all" && strings.HasPrefix(name, "SAFE_")
+			if given && !slices.ContainsFunc(h.accepted, func(set string) bool { return strings.HasPrefix(set, name+"=") }) {
+				env = append(env, name+"="+h.Caller.Get(name))
 			}
 		}
 	}
-	return cmd
+	return env
+}
+
+// delegateEnv is the environment of the tool behind the gate.
+func (h *Host) delegateEnv() []string {
+	env := h.Caller.ForDelegate()
+	if mode, _ := seam.Value("env_passthrough"); mode == "all" {
+		// A suite's stub of that tool gets its parameters. Test builds only.
+		for _, name := range h.Caller.Names() {
+			if strings.HasPrefix(name, "SAFE_INSTALL_") {
+				env = append(env, name+"="+h.Caller.Get(name))
+			}
+		}
+	}
+	return env
 }
 
 // AsCaller prepares a tool that must see what the delegate will see. path is
@@ -304,7 +349,7 @@ func (h *Host) AsCaller(ctx context.Context, path string, args ...string) *exec.
 	if !filepath.IsAbs(path) {
 		cmd.Err = fmt.Errorf("delegate path is not absolute: %q", path)
 	}
-	cmd.Env = h.Caller.ForDelegate()
+	cmd.Env = h.delegateEnv()
 	return cmd
 }
 
@@ -317,13 +362,13 @@ func (h *Host) ExecDelegate(path string, args ...string) int {
 // ExecDelegateAs is ExecDelegate under another argv[0], which is how a version
 // manager knows the tool it stands for.
 func (h *Host) ExecDelegateAs(argv0, path string, args ...string) int {
-	return h.exec(argv0, path, args, h.Caller.ForDelegate())
+	return h.exec(argv0, path, args, h.delegateEnv())
 }
 
 // ExecSibling replaces this process with another program of safe.
 func (h *Host) ExecSibling(name string, args ...string) int {
 	path := h.Dir + "/" + name
-	return h.exec(path, path, args, h.Caller.ForProgram(h.accepted))
+	return h.exec(path, path, args, h.programEnv())
 }
 
 func (h *Host) exec(argv0, path string, args, env []string) int {

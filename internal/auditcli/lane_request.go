@@ -14,6 +14,8 @@ import (
 // LaneRow contains the exact identity supplied by the caller. The auditor
 // still decides which hosts and records apply. Keep order and duplicates.
 type LaneRow struct {
+	// Ecosystem is the request's, npm's when it names none.
+	Ecosystem           string
 	Name, Version, Host string
 	Advisories          []string
 	OwnCleared          bool
@@ -41,6 +43,12 @@ func ParseLaneRequest(verb string, raw []byte) ([]LaneRow, error) {
 	if !ok {
 		return nil, errLaneRequest
 	}
+	ecosystem := "npm"
+	if value, given := doc["ecosystem"]; given {
+		if ecosystem, ok = value.(string); !ok || ecosystem == "" {
+			return nil, errLaneRequest
+		}
+	}
 	rows := make([]LaneRow, len(items))
 	for i, item := range items {
 		fields, ok := item.(map[string]any)
@@ -57,7 +65,7 @@ func ParseLaneRequest(verb string, raw []byte) ([]LaneRow, error) {
 		if !n || !v || !h || strings.ContainsAny(name, forbidden) || strings.ContainsAny(version, forbidden) || strings.ContainsAny(host, forbidden) {
 			return nil, errLaneRequest
 		}
-		row.Name, row.Version, row.Host = name, version, host
+		row.Ecosystem, row.Name, row.Version, row.Host = ecosystem, name, version, host
 		if verb == "lane-revoke" {
 			if own, present := fields["own_cleared"]; present {
 				if row.OwnCleared, ok = own.(bool); !ok {

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -251,7 +252,7 @@ func TestTheMemoryOfAReadingDoesNotGrowWithTheAnswer(t *testing.T) {
 	doc, err := parsePackument(counter, []string{"1.0.0"})
 	close(stop)
 	<-done
-	if err != nil || doc.name != "big" || doc.times["1.0.0"] == "" {
+	if err != nil || doc.Name != "big" || doc.Times["1.0.0"] == "" {
 		t.Fatalf("%+v %v", doc, err)
 	}
 	if counter.n < 150<<20 {
@@ -297,6 +298,46 @@ func TestAReadingNeverAttemptedIsAFailure(t *testing.T) {
 	}
 }
 
+// Readings run side by side. Several that fail at once each keep their own cause,
+// and neither hides another or takes the answer of one that succeeded.
+func TestReadingsThatFailTogetherKeepTheirOwnCause(t *testing.T) {
+	const parallel = 6
+	var together sync.WaitGroup
+	together.Add(parallel)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// No answer leaves before every question is in.
+		together.Done()
+		together.Wait()
+		switch name := strings.TrimPrefix(r.URL.Path, "/"); name {
+		case "down1", "down2":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case "cut1", "cut2":
+			io.WriteString(w, `{"name": "`+name+`", "versions": {`)
+		default:
+			json.NewEncoder(w).Encode(packument(name, map[string]string{"1.0.0": "2020-01-01T00:00:00.000Z"}))
+		}
+	}))
+	defer server.Close()
+	var queries []Query
+	names := []string{"down1", "good1", "cut1", "down2", "good2", "cut2"}
+	for _, name := range names {
+		queries = append(queries, Query{name, "1.0.0", "h"})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	reader := readerFor(server, &memCache{})
+	reader.Parallel = parallel
+	results := reader.Read(ctx, queries)
+	for i, name := range names {
+		if good := strings.HasPrefix(name, "good"); results[i].OK != good || (results[i].Failure == "") != good {
+			t.Errorf("%s: %+v", name, results[i])
+		}
+	}
+	if results[0].Failure != results[3].Failure || results[2].Failure != results[5].Failure || results[0].Failure == results[2].Failure {
+		t.Errorf("the causes are mixed: %+v", results)
+	}
+}
+
 func TestTheClientIsNotSteeredByTheCallersEnvironment(t *testing.T) {
 	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
@@ -311,5 +352,34 @@ func TestTheClientIsNotSteeredByTheCallersEnvironment(t *testing.T) {
 	transport := NewClient().Transport.(*http.Transport)
 	if transport.Proxy != nil || transport.TLSClientConfig != nil {
 		t.Fatal("the transport takes a proxy or a TLS configuration")
+	}
+}
+
+// Another registry brings its own path and its own reader. One that answers a
+// version at a time is asked once for each.
+func TestAnotherRegistryIsReadByItsOwnRules(t *testing.T) {
+	var mu sync.Mutex
+	asked := []string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		asked = append(asked, req.URL.Path)
+		mu.Unlock()
+		io.WriteString(w, "2020-01-02T03:04:05Z") //nolint:errcheck
+	}))
+	defer server.Close()
+	reader := &Reader{BaseFor: func(string) string { return server.URL }, Registry: Registry{
+		Path: func(name, version string) string { return "/" + name + "/" + version },
+		Parse: func(r io.Reader, wanted []string) (Document, error) {
+			raw, err := io.ReadAll(r)
+			return Document{Name: "m", Times: map[string]string{wanted[0]: string(raw)}, Listed: map[string]bool{wanted[0]: true}}, err
+		}}}
+	for _, result := range reader.Read(context.Background(), []Query{{Name: "m", Version: "v1", Host: "x"}, {Name: "m", Version: "v2", Host: "x"}}) {
+		if !result.OK || result.Published.Year() != 2020 {
+			t.Errorf("%+v", result)
+		}
+	}
+	slices.Sort(asked)
+	if !slices.Equal(asked, []string{"/m/v1", "/m/v2"}) {
+		t.Errorf("asked %v", asked)
 	}
 }

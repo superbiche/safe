@@ -1,0 +1,241 @@
+package pkgaudit
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func packages(names ...string) string {
+	var out []string
+	for _, name := range names {
+		out = append(out, `{"name":"`+name+`","version":"1.0.0"}`)
+	}
+	return `{"packages":[` + strings.Join(out, ",") + `]}`
+}
+
+// private registers names whose registry is npm.example.
+func (d *desk) private(ecosystem string, namespace ...string) {
+	d.t.Helper()
+	names, _ := json.Marshal(namespace)
+	d.write("config/run/private-registries.json",
+		`{"schema":"safe-private-registries/2","registries":{"own":{"ecosystem":"`+ecosystem+`","origin":"https://npm.example/r","namespace":`+string(names)+`}}}`)
+	if view, err := d.privateView(); err != nil || view == nil {
+		d.t.Fatalf("the registration was not read: %v, %v", view, err)
+	}
+}
+
+func (d *desk) evidence(t *testing.T, request string, args ...string) (int, evidenceDocument, string) {
+	t.Helper()
+	d.give(request)
+	code, out, errOut := d.run(d.Batch, append([]string{"--evidence"}, args...)...)
+	var document evidenceDocument
+	if code == exitGO {
+		if err := json.Unmarshal([]byte(out), &document); err != nil {
+			t.Fatalf("%v in %s", err, out)
+		}
+	}
+	return code, document, errOut
+}
+
+func TestAPrivateNameIsNotAskedOfThePublicDatabase(t *testing.T) {
+	d := newDesk(t)
+	d.private("npm", "@own/*", "@own2/one")
+	d.answers["querybatch"] = `{"results":[{"vulns":[{"id":"GHSA-1","modified":"m"}]}]}`
+	d.answers[osvAPI+"vulns/GHSA-1"] = `{"id":"GHSA-1","database_specific":{"severity":"HIGH"}}`
+	request := packages("@own/thing", "left", "@own2/one")
+	code, document, errOut := d.evidence(t, request)
+	if code != exitGO || len(document.Identities) != 3 || document.Identities[0].Coverage != "missing" || document.Identities[2].Coverage != "complete" ||
+		len(document.Identities[2].Advisories) != 1 || document.Identities[1].Coverage != "missing" {
+		t.Errorf("exit %d, %+v\n%s", code, document, errOut)
+	}
+	d.give(request)
+	code, out, errOut := d.run(d.Batch)
+	if code != exitGO || strings.Count(out, `"package"`) != 1 || !strings.Contains(errOut, "@own/thing, @own2/one") {
+		t.Errorf("exit %d, %s\n%s", code, out, errOut)
+	}
+	if asked := strings.Join(d.asked, "\n"); strings.Contains(asked, "own") || !strings.Contains(asked, "left") {
+		t.Errorf("asked:\n%s", asked)
+	}
+	d.write("config/run/private-registries.json", `{`)
+	d.asked = nil
+	if code, _, _ := d.evidence(t, request); code != batchBroken || len(d.asked) != 0 {
+		t.Errorf("a register nobody can read: exit %d, asked %q", code, d.asked)
+	}
+}
+
+func TestOneBadAnswerCostsItsPackageOnly(t *testing.T) {
+	d := newDesk(t)
+	d.answers[osvAPI+"vulns/GHSA-1"] = `{"id":"GHSA-1","database_specific":{"severity":"LOW"}}`
+	good := `{"vulns":[{"id":"GHSA-1","modified":"m"}]}`
+	for name, bad := range map[string]string{
+		"a repeated member": `{"vulns":[{"id":"GHSA-1"}],"vulns":[]}`, "another shape": `{"vulns":{}}`, "no object": `[]`, "null": `null`,
+		"an identifier that is a path": `{"vulns":[{"id":"../x"}]}`, "an identifier with a line break": `{"vulns":[{"id":"GHSA-1\n"}]}`,
+		"a page nobody can ask for": `{"next_page_token":"\n"}`,
+	} {
+		d.answers["querybatch"] = `{"results":[` + good + `,` + bad + `,` + good + `]}`
+		code, document, _ := d.evidence(t, packages("a", "b", "c"))
+		if code != exitGO {
+			t.Fatalf("%s: exit %d", name, code)
+		}
+		var coverage []string
+		for _, row := range document.Identities {
+			coverage = append(coverage, row.Coverage)
+		}
+		if !slices.Equal(coverage, []string{"complete", "missing", "complete"}) {
+			t.Errorf("%s: %v", name, coverage)
+		}
+		// A scanner gets a whole answer or none.
+		d.give(packages("a", "b", "c"))
+		if code, out, _ := d.run(d.Batch); code != batchBroken || out != "" {
+			t.Errorf("%s: exit %d, %q", name, code, out)
+		}
+	}
+	for name, whole := range map[string]string{
+		"an answer missing": `{"results":[{},{}]}`, "one too many": `{"results":[{},{},{},{}]}`, "no JSON": `<html>`, "a repeated list": `{"results":[{},{},{}],"results":[{},{},{}]}`,
+	} {
+		d.answers["querybatch"] = whole
+		_, document, _ := d.evidence(t, packages("a", "b", "c"))
+		for _, row := range document.Identities {
+			if row.Coverage != "missing" {
+				t.Errorf("%s: %+v", name, row)
+			}
+		}
+	}
+}
+
+func TestAStoredSeverityHoldsForItsRecordAndItsRules(t *testing.T) {
+	d := newDesk(t)
+	d.answers["querybatch"] = `{"results":[{"vulns":[{"id":"GHSA-1","modified":"2026-01-01T00:00:00Z"}]}]}`
+	record := osvAPI + "vulns/GHSA-1"
+	d.answers[record] = `{"id":"GHSA-1","database_specific":{"severity":"LOW"}}`
+	state := d.path("state")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string, fetched bool) {
+		t.Helper()
+		d.asked = nil
+		code, document, errOut := d.evidence(t, packages("left"), "--state-dir", state)
+		if code != exitGO || slices.Contains(d.asked, record) != fetched || len(document.Identities[0].Advisories) != 1 {
+			t.Errorf("%s: exit %d, asked %q, %+v\n%s", name, code, d.asked, document.Identities, errOut)
+		}
+	}
+	read("the first time", true)
+	read("the second time", false)
+	d.answers["querybatch"] = strings.Replace(d.answers["querybatch"], "2026-01", "2026-02", 1)
+	read("a record that changed", true)
+	d.kevLoaded = false
+	d.write("data/audit/ioc/catalogs/cisa-kev.json", `{"count":1,"vulnerabilities":[{"cveID":"CVE-2020-0002"}]}`)
+	read("another catalog", true)
+	d.host.Version = "10.0.0"
+	read("another release of safe", true)
+}
+
+func TestAWithdrawnAdvisoryIsEvidenceOfNothing(t *testing.T) {
+	d := newDesk(t)
+	d.answers["querybatch"] = `{"results":[{"vulns":[{"id":"GHSA-1","modified":"m"}]}]}`
+	for at, want := range map[string]int{"2026-01-01T00:00:00Z": 0, "2026-02-30T00:00:00Z": -1, `2026-01-01T00:00:00Z\n`: -1, "": -1} {
+		d.answers[osvAPI+"vulns/GHSA-1"] = `{"id":"GHSA-1","withdrawn":"` + at + `","database_specific":{"severity":"HIGH"}}`
+		_, document, _ := d.evidence(t, packages("left"))
+		row := document.Identities[0]
+		if (want == 0) != (row.Coverage == "complete") || len(row.Advisories) != 0 {
+			t.Errorf("%q: %+v", at, row)
+		}
+	}
+}
+
+func TestABatchBlocksWhatTheOperatorChose(t *testing.T) {
+	d := newDesk(t)
+	d.configure(`{"install":{"block_severities":["high"]}}`)
+	d.write("config/run/blocked.json", `{"packages":{"@evil/*":{"reason":"no"}}}`)
+	d.answers["querybatch"] = `{"results":[{},{"vulns":[{"id":"GHSA-high"},{"id":"GHSA-crit"},{"id":"MAL-1"}]}]}`
+	d.answers[osvAPI+"vulns/GHSA-high"] = `{"id":"GHSA-high","database_specific":{"severity":"HIGH"}}`
+	d.answers[osvAPI+"vulns/GHSA-crit"] = `{"id":"GHSA-crit","database_specific":{"severity":"CRITICAL"}}`
+	d.give(packages("left", "@evil/x"))
+	code, out, errOut := d.run(d.Batch)
+	var notices []advisoryNotice
+	if err := json.Unmarshal([]byte(out), &notices); err != nil || code != exitGO {
+		t.Fatalf("exit %d, %v\n%s", code, err, errOut)
+	}
+	var levels []string
+	for _, n := range notices {
+		levels = append(levels, n.Package+" "+n.Level)
+	}
+	if !slices.Equal(levels, []string{"@evil/x fatal", "left warn", "left fatal", "left fatal"}) {
+		t.Errorf("%q\n%s", levels, out)
+	}
+	if slices.Contains(d.asked, osvAPI+"vulns/MAL-1") {
+		t.Error("a malware record needs no severity")
+	}
+}
+
+func TestALargeBatchKeepsItsOrder(t *testing.T) {
+	d := newDesk(t)
+	var all []string
+	for i := range 1500 {
+		all = append(all, fmt.Sprintf("p%04d", i))
+	}
+	d.request = answerEach(d)
+	code, document, errOut := d.evidence(t, packages(all...))
+	if code != exitGO || len(document.Identities) != 1500 {
+		t.Fatalf("exit %d, %d identities\n%s", code, len(document.Identities), errOut)
+	}
+	for i, row := range document.Identities {
+		if row.Name != all[i] || len(row.Advisories) != 1 || row.Advisories[0].ID != "MAL-"+all[i] {
+			t.Fatalf("%d: %+v", i, row)
+		}
+	}
+	if len(d.asked) != 2 {
+		t.Errorf("%d requests", len(d.asked))
+	}
+}
+
+// The blocklist is read once, before anything is asked: the list that was
+// checked is the one that answers, whatever happens to its file meanwhile.
+func TestABlocklistTornMeanwhileStillBlocks(t *testing.T) {
+	d := newDesk(t)
+	d.answers["querybatch"] = `{"results":[{}]}`
+	d.request = func(errOut io.Writer, args ...string) ([]byte, error) {
+		d.write("config/run/blocked.json", `{ torn`)
+		return d.answer(errOut, args...)
+	}
+	for name, ask := range map[string]func() (int, string){
+		"verdict": func() (int, string) { d.give(packages("evil")); code, out, _ := d.run(d.Batch); return code, out },
+		"evidence": func() (int, string) {
+			d.give(packages("evil"))
+			code, out, _ := d.run(d.Batch, "--evidence")
+			return code, out
+		},
+	} {
+		d.write("config/run/blocked.json", `{"packages":{"evil":{"reason":"op"}}}`)
+		if code, said := ask(); code != exitGO || !strings.Contains(said, "op") || d.read("config/run/blocked.json") != `{ torn` {
+			t.Errorf("%s: exit %d, %s", name, code, said)
+		}
+	}
+}
+
+func TestTheEvidenceOfAnotherEcosystem(t *testing.T) {
+	d := newDesk(t)
+	d.answers["querybatch"] = `{"results":[{"vulns":[{"id":"GHSA-1","modified":"m"}]}]}`
+	d.answers[osvAPI+"vulns/GHSA-1"] = `{"id":"GHSA-1","affected":[
+		{"package":{"ecosystem":"npm","name":"a/b"},"ecosystem_specific":{"severity":"LOW"}},
+		{"package":{"ecosystem":"Packagist","name":"a/b"},"ecosystem_specific":{"severity":"CRITICAL"}}]}`
+	d.give(packages("a/b"))
+	code, out, errOut := d.run(d.Batch, "--ecosystem", "composer", "--evidence")
+	if code != exitGO || !strings.Contains(out, `"severity":"critical"`) || !strings.Contains(out, `"coverage":"complete"`) {
+		t.Errorf("exit %d, %s\n%s", code, out, errOut)
+	}
+	if asked := strings.Join(d.asked, "\n"); !strings.Contains(asked, "Packagist") || strings.Contains(asked, `"npm"`) {
+		t.Errorf("asked:\n%s", asked)
+	}
+	d.asked = nil
+	d.give(packages("a/b"))
+	if code, out, _ := d.run(d.Batch, "--ecosystem", "nope", "--evidence"); code != 2 || out != "" || len(d.asked) != 0 {
+		t.Errorf("an unknown ecosystem: exit %d, %q, asked %q", code, out, d.asked)
+	}
+}

@@ -24,10 +24,16 @@ type fakeGate struct {
 	settings  map[string]string
 	fail      map[string]bool // the queries that fail, by subcommand
 	installed []string        // what `mise where` finds
+	configs   []string        // a path, then the tables it holds
+	plugins   string          // what `mise plugins ls` prints
+	backends  map[string]string
+	approve   int
+	unlisted  string // a configuration file mise does not load here
 
 	queries []string
 	checks  []Check
 	inner   []Inner
+	asked   []Approval
 	said    []string
 }
 
@@ -55,7 +61,40 @@ func (g *fakeGate) Mise(args ...string) ([]byte, error) {
 		return answer(g.ls, "{}")
 	case "env":
 		return answer(g.miseEnv, "{}")
+	case "config":
+		if rest[0] == "ls" {
+			var paths []string
+			for i := 0; i < len(g.configs); i += 2 {
+				if g.configs[i] == g.unlisted {
+					continue
+				}
+				paths = append(paths, fmt.Sprintf(`{"path":%q,"tools":[]}`, g.configs[i]))
+			}
+			return []byte("[" + strings.Join(paths, ",") + "]\n"), nil
+		}
+		at := slices.Index(g.configs, rest[2])
+		if at < 0 {
+			return nil, errors.New("exit status 1")
+		}
+		if len(rest) == 3 {
+			return []byte(g.configs[at+1]), nil
+		}
+		// A table is what stands between its header and the next one.
+		_, table, found := strings.Cut("\n"+g.configs[at+1], "\n["+rest[3]+"]\n")
+		if !found {
+			return nil, errors.New("exit status 1")
+		}
+		table, _, _ = strings.Cut(table, "\n[")
+		return []byte(table), nil
+	case "plugins":
+		if !slices.Contains(args[:i], "--no-config") {
+			return []byte("p2\nvsx\nv2\n" + g.plugins), nil
+		}
+		return []byte(g.plugins), nil
 	case "tool":
+		if backend := g.backends[rest[len(rest)-1]]; backend != "" {
+			return []byte(`{"backend":"` + backend + `","tool_options":{}}`), nil
+		}
 		return answer(g.tool, `{"tool_options": {}}`)
 	case "tasks":
 		return answer(g.tasks, "[]")
@@ -70,6 +109,9 @@ func (g *fakeGate) Mise(args ...string) ([]byte, error) {
 		if rest[1] == "npm.package_manager" {
 			return []byte("auto\n"), nil
 		}
+		if rest[1] == "not_found_auto_install_registry" {
+			return []byte("false\n"), nil
+		}
 		return []byte("true\n"), nil
 	case "registry":
 		if g.registry != "" {
@@ -80,6 +122,8 @@ func (g *fakeGate) Mise(args ...string) ([]byte, error) {
 			return []byte("core:" + name + "\n"), nil
 		case "prettier", "cowsay", "blockme":
 			return []byte("npm:" + name + "\n"), nil
+		case "op", "poetry":
+			return []byte("vfox:jdx/vfox-" + name + " aqua:x/" + name + "\n"), nil
 		case "ripgrep":
 			return []byte("aqua:BurntSushi/ripgrep cargo:ripgrep\n"), nil
 		}
@@ -101,6 +145,11 @@ func (g *fakeGate) Check(c Check) int {
 func (g *fakeGate) Inner(i Inner) int {
 	g.inner = append(g.inner, i)
 	return 0
+}
+
+func (g *fakeGate) Approve(a Approval) int {
+	g.asked = append(g.asked, a)
+	return g.approve
 }
 
 func (g *fakeGate) audited() string {
@@ -288,6 +337,7 @@ func TestWhatACommandAudits(t *testing.T) {
 		{"test-tool --all", "test-tool --all", fakeGate{}, 100, "", "every tool of the registry"},
 		{"the command-not-found hook", "hook-not-found x", fakeGate{ls: ls("npm:blockme 1.0.0")}, 104, "npm:blockme@1.0.0", ""},
 		{"and its setting", "hook-not-found x", fakeGate{ls: ls("npm:blockme 1.0.0"), settings: off("not_found_auto_install")}, 0, "", ""},
+		{"and its setting for the registry", "hook-not-found x", fakeGate{settings: map[string]string{"not_found_auto_install_registry": "true"}}, 100, "", "not_found_auto_install_registry"},
 		{"asdf install", "asdf install npm:blockme 1.0.0", fakeGate{}, 104, "npm:blockme@1.0.0", ""},
 		{"asdf install of the configuration", "asdf install", fakeGate{ls: ls("npm:blockme 1.0.0")}, 104, "npm:blockme@1.0.0", ""},
 		{"a command that installs nothing", "ls --current", fakeGate{ls: ls("npm:blockme 1.0.0")}, 0, "", ""},
