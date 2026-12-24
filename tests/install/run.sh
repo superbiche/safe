@@ -56,7 +56,12 @@ else
   printf 'SKIP: Go is unavailable; safe-core lockdiff install cases are skipped\n' >&2
 fi
 
+# What the suite still runs in the background goes first: a suite interrupted inside a case left the case's registry running after it (ticket 2949).
 cleanup() {
+  local pids
+  pids="$(jobs -rp)"
+  # shellcheck disable=SC2086
+  [[ -z "${pids}" ]] || kill ${pids} 2>/dev/null || true
   rm -rf "${TEST_ROOT}"
 }
 safe_test_compose_exit_trap cleanup
@@ -1542,6 +1547,8 @@ run_zsh() {
   sed -i "s#^data=.*#data=${record_data}#" "${BIN_DIR}/safe-roots" "${CASE_DIR}/real/safe-roots" 2>/dev/null || true
   (
     cd "${WORK_DIR}" || exit 99
+    # only when the case sets it: an empty NODE_OPTIONS is a caller's variable, and a run without one is what most callers are (ticket 2949)
+    [[ ! -v NODE_OPTIONS ]] || export NODE_OPTIONS
     ROOT_DIR="${ROOT_DIR}" \
     HOME="${SAFE_INSTALL_HOME:-${HOME_DIR}}" \
     PATH="${SAFE_TEST_SHIMS:+${SAFE_TEST_SHIMS}:}${WRAPPER_DIR}:${SAFE_TEST_PATH_MID:+${SAFE_TEST_PATH_MID}:}${NODE_BIN:+${NODE_BIN}:}${BIN_DIR}:/usr/bin:/bin${SAFE_TEST_PATH_TAIL:+:${SAFE_TEST_PATH_TAIL}}" \
@@ -1620,7 +1627,6 @@ run_zsh() {
     SAFE_AUDIT_EVIDENCE_STATUS="${SAFE_AUDIT_EVIDENCE_STATUS:-}" \
     SAFE_AUDIT_EVIDENCE_RAW="${SAFE_AUDIT_EVIDENCE_RAW:-}" \
     SAFE_GATE_NO_EXEC="${SAFE_GATE_NO_EXEC:-}" \
-    NODE_OPTIONS="${NODE_OPTIONS:-}" \
     NODE_SELECTION_JSON="${NODE_SELECTION_JSON:-}" \
     NODE_SELECTION_RAW="${NODE_SELECTION_RAW:-}" \
     NODE_CAPABILITY_JSON="${NODE_CAPABILITY_JSON:-}" \
@@ -11084,7 +11090,8 @@ case_hygiene_guard_catches_leaks_and_resets_directories() {
   _hygiene_dummy_checks_bin_dir() { [[ ! -v BIN_DIR ]] || { fail "$FUNCNAME: BIN_DIR was inherited from an earlier case"; return 1; }; }
   _hygiene_cleanup() {
     if (( saved_script_set )); then SAFE_INSTALL_TEST_SCRIPT="${saved_script}"; else unset SAFE_INSTALL_TEST_SCRIPT; fi
-    unset -f _hygiene_dummy_clean _hygiene_dummy_leak_script _hygiene_dummy_leak_mid _hygiene_dummy_leak_real_gate _hygiene_dummy_unset_prior _hygiene_dummy_checks_bin_dir _hygiene_cleanup
+    unset -f _hygiene_dummy_clean _hygiene_dummy_leak_script _hygiene_dummy_leak_mid _hygiene_dummy_leak_real_gate _hygiene_dummy_unset_prior _hygiene_dummy_checks_bin_dir \
+      _hygiene_dummy_fails_with_registry _hygiene_dummy_leaks_registry _hygiene_dummy_leaks_process _hygiene_cleanup
   }
 
   # 1. Clean case passes without adding a failure.
@@ -11139,6 +11146,32 @@ case_hygiene_guard_catches_leaks_and_resets_directories() {
     fail "$FUNCNAME: unset of pre-existing SAFE_INSTALL_TEST_SCRIPT not caught or not restored (rc=${rc}, val=${SAFE_INSTALL_TEST_SCRIPT-<unset>}, err=$(cat "${err}"))"; return
   fi
   FAIL_COUNT="${before}"
+
+  # 6. A case that fails while its registry runs: the registry is stopped, its address is unset, and the case's own failure stays the only one (ticket 2949).
+  local reg_pid=""
+  _hygiene_dummy_fails_with_registry() { cooldown_registry_start "${TEST_ROOT}/hygiene-registry-failed" "a@1.0.0=10"; reg_pid="${COOLDOWN_REG_PID}"; fail 'dummy: the early failure'; return; }
+  run_case_with_hygiene_guard _hygiene_dummy_fails_with_registry 2>"${err}" || true
+  if [[ -z "${reg_pid}" || "$(cat "${err}")" != 'not ok - dummy: the early failure' || -v LANE_RELEASES_BASE || -n "${COOLDOWN_REG_PID}" ]] || kill -0 "${reg_pid}" 2>/dev/null; then
+    FAIL_COUNT="${before}"; cooldown_registry_stop; _hygiene_cleanup
+    fail "$FUNCNAME: a failed case's registry was not stopped quietly (pid=${reg_pid}, err=$(cat "${err}"))"; return
+  fi
+  FAIL_COUNT="${before}"
+
+  # 7. A case that passes and leaves its registry, or any other background process: caught, named, stopped.
+  _hygiene_dummy_leaks_registry() { cooldown_registry_start "${TEST_ROOT}/hygiene-registry-leaked" "a@1.0.0=10"; reg_pid="${COOLDOWN_REG_PID}"; }
+  _hygiene_dummy_leaks_process() { sleep 300 & reg_pid=$!; }
+  local dummy named
+  for dummy in _hygiene_dummy_leaks_registry:fake_registry.py _hygiene_dummy_leaks_process:'sleep 300'; do
+    named="${dummy#*:}"; dummy="${dummy%%:*}"
+    rc=0; reg_pid=""
+    run_case_with_hygiene_guard "${dummy}" 2>"${err}" || rc=$?
+    if (( rc == 0 || FAIL_COUNT == before )) || [[ -z "${reg_pid}" || -v LANE_RELEASES_BASE || -n "${COOLDOWN_REG_PID}" ]] || kill -0 "${reg_pid}" 2>/dev/null \
+      || ! grep -Fq "${dummy}: left a process running in the background after ending: " "${err}" || ! grep -Fq -- "${named}" "${err}"; then
+      FAIL_COUNT="${before}"; cooldown_registry_stop; _hygiene_cleanup
+      fail "$FUNCNAME: ${dummy} was not caught, named and stopped (rc=${rc}, pid=${reg_pid}, err=$(cat "${err}"))"; return
+    fi
+    FAIL_COUNT="${before}"
+  done
   _hygiene_cleanup
   pass "$FUNCNAME"
 }
@@ -19196,6 +19229,7 @@ case_npm_exec_terminator_leaves_the_childs_arguments_alone() {
 # ---- the cooldown of the project lane (ticket 1635) ---------------------------------------------------------
 # A registry and an advisory service of the case's own (tests/lib/fake_registry.py): the lane's publish-time reading
 # reaches them through the test's safe-core wrapper (LANE_RELEASES_BASE), never a real registry.
+# A case stops its registry itself before it passes. One that fails and returns before that needs nothing more: the hygiene guard stops it (run_case_with_hygiene_guard).
 COOLDOWN_REG_PID=""
 cooldown_registry_stop() {
   [[ -z "${COOLDOWN_REG_PID}" ]] || { kill "${COOLDOWN_REG_PID}" 2>/dev/null; wait "${COOLDOWN_REG_PID}" 2>/dev/null; }
@@ -23065,9 +23099,15 @@ case_project_lane_standing_the_question_gets_the_environment_the_delegate_gets()
   # (the harness hands the lane's own four variables to every run as empty strings; they are not in a caller's environment)
   differ="$(diff <(grep -v '^SAFE_GATE_LANE_\(EXTRA_ENV\|LOCKFD\|NPM\|SCRATCH\)=$\|^NODE_OPTIONS=' "${LOG_FILE}.env.question") <(grep -v '^SAFE_GATE_LANE_\(EXTRA_ENV\|LOCKFD\|NPM\|SCRATCH\)=$\|^NODE_OPTIONS=' "${LOG_FILE}.env.command") | grep '^[<>]' | sed 's/^[<>] //; s/=.*//' | sort -u || true)"
   [[ -z "${differ}" ]] || { fail "$FUNCNAME: the question and the delegate differ in: ${differ}"; return; }
-  # the harness hands every run a NODE_OPTIONS, empty unless the suite was started with one: the delegate has it as it came, and the
-  # question holds nothing but tokens of the lane's list
-  grep -q '^NODE_OPTIONS=' "${LOG_FILE}.env.command" || { fail "$FUNCNAME: the delegate lost the caller's NODE_OPTIONS"; return; }
+  # a caller without NODE_OPTIONS: neither has one
+  ! grep -q '^NODE_OPTIONS=' "${LOG_FILE}.env.command" "${LOG_FILE}.env.question" || { fail "$FUNCNAME: a NODE_OPTIONS the caller does not have"; return; }
+  # a caller with one: the delegate has it as it came, and the question holds nothing but tokens of the lane's list
+  lane_reset_project
+  : > "${LOG_FILE}"; rm -f "${LOG_FILE}.env.question" "${LOG_FILE}.env.command"
+  SAFE_CONFIG_DIR="${HOME_DIR}/.config/safe" NODE_OPTIONS='--no-warnings' SAFE_INSTALL_REAL_STATUS=7 lane_run 'npm install clean@2.0.0'
+  unset SAFE_INSTALL_REAL_STATUS
+  [[ "$(grep '^NODE_OPTIONS=' "${LOG_FILE}.env.command")" == 'NODE_OPTIONS=--no-warnings' ]] || { fail "$FUNCNAME: the delegate lost the caller's NODE_OPTIONS"; return; }
+  [[ -s "${LOG_FILE}.env.question" ]] || { fail "$FUNCNAME: no environment was recorded for the question with a NODE_OPTIONS"; return; }
   local question_node_options token
   local -a question_tokens=()
   question_node_options="$(sed -n 's/^NODE_OPTIONS=//p' "${LOG_FILE}.env.question")"
@@ -24140,6 +24180,8 @@ MISE
 # test-parameter variable restored to its pre-case state. The variable checks are
 # pure bash builtins (zero forks); the per-case scratch reap below adds one rm per
 # directory the case created, which the suite forks thousands of times anyway.
+# A process a case started in the background and left running is a leak too (ticket
+# 2949): it outlives the case's scratch, and the suite.
 INSTALL_SUITE_GUARD_EXACT_VARS=(
   SAFE_DATA_DIR_FOR_CASE
   LANE_AGENT_MARKER LANE_TEST_PROJECT LANE_RELEASES_BASE LANE_SHAPE_CORE LANE_NO_CONFIG
@@ -24172,8 +24214,17 @@ _guard_collect_watched_vars() {
   done
 }
 
+# Stops one background job of this shell, whatever it does with TERM, and reaps it.
+_guard_stop_job() {
+  local _pid="$1" _tries=0
+  kill "${_pid}" 2>/dev/null || true
+  while kill -0 "${_pid}" 2>/dev/null && (( _tries++ < 30 )); do sleep 0.1; done
+  kill -KILL "${_pid}" 2>/dev/null || true
+  wait "${_pid}" 2>/dev/null || true
+}
+
 run_case_with_hygiene_guard() {
-  local _case_fn="$1" _scratch_root="${TEST_ROOT:?}"
+  local _case_fn="$1" _scratch_root="${TEST_ROOT:?}" _jobs_before _fails_before _pid _what
   local -A _before=() _before_exp=() _after=() _after_exp=() _scratch_seen=()
   local _v _leaked=0 _k
   unset CASE_DIR BIN_DIR WRAPPER_DIR WORK_DIR HOME_DIR LOG_FILE OUT_FILE ERR_FILE NODE_DIR NODE_BIN STATUS
@@ -24186,7 +24237,20 @@ run_case_with_hygiene_guard() {
     [[ -e "${_k}" || -L "${_k}" ]] || continue
     _scratch_seen["${_k}"]=1
   done
+  _jobs_before="$(jobs -rp)"
+  _fails_before="${FAIL_COUNT}"
   "${_case_fn}"
+  # A case that failed returned where it failed, before it stopped its registry: that is stopped here, and the failure stays the one the case reported. A case that passed and
+  # left it is a leak, which the two checks below name.
+  (( FAIL_COUNT == _fails_before )) || cooldown_registry_stop
+  for _pid in $(jobs -rp); do
+    [[ $'\n'"${_jobs_before}"$'\n' != *$'\n'"${_pid}"$'\n'* ]] || continue
+    _what="$(tr '\0' ' ' < "/proc/${_pid}/cmdline" 2>/dev/null || true)"
+    fail "${_case_fn}: left a process running in the background after ending: ${_what:-pid ${_pid}}"
+    _guard_stop_job "${_pid}"
+    [[ "${COOLDOWN_REG_PID}" != "${_pid}" ]] || COOLDOWN_REG_PID=""
+    _leaked=1
+  done
   _guard_collect_watched_vars _after _after_exp
   for _v in "${!_after[@]}"; do
     if [[ ! -v "_before[${_v}]" ]]; then

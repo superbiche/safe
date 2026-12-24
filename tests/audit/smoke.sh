@@ -6,6 +6,9 @@ set -euo pipefail
 # shellcheck source=tests/lib/test-isolation.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/test-isolation.sh"
 safe_test_setup_isolation || exit 1
+# No case reads the suite's own stdin, and no case may ask the operator: safe-audit prompts when its stdin and stdout are a terminal, and reads the answer from /dev/tty. Started from a
+# terminal the suite waited for an answer in the "missing tools" case; started there as a background job it was stopped by SIGTTIN (ticket 2949).
+exec </dev/null
 export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

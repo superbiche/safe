@@ -61,6 +61,8 @@ EMPTY_OP_HOME="${WORK}/empty-op-home"
 mkdir -p "${EMPTY_OP_HOME}" "${WORK}/reg" "${WORK}/marks"
 MARKS="${WORK}/marks/marks.log"
 REQ_LOG="${WORK}/req.jsonl"
+# shellcheck source=tests/lib/live-request-log.sh
+source "${ROOT}/tests/lib/live-request-log.sh"
 : > "${MARKS}"
 : > "${REQ_LOG}"
 
@@ -406,7 +408,7 @@ run_for_npm() {
       lock-only) write_lock_only_project "${ORIGIN2}/"; cmd=(install --package-lock-only) ;;
     esac
     printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken="\\u0024{PWD}"\n' "${PORT1}" > "${PROJ}/.npmrc"
-    : > "${REQ_LOG}"
+    reset_req_log
     CORP_TOKEN_VAR="${TEST_TOKEN}" run_gate "${l_bin}" -- "${cmd[@]}"
     if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
       && [[ "$(final_err_line)" == 'safe: BLOCKED npm '* ]] \
@@ -415,7 +417,7 @@ run_for_npm() {
       && ! grep -Fq "${TEST_TOKEN}" "${CASE}/stderr"; then
       pass "${ver}: L_lockdiff_input1_json_escaped_ref (${route}, PWD)"
     else
-      fail "${ver}: L_lockdiff_input1_json_escaped_ref (${route}, PWD) rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+      fail "${ver}: L_lockdiff_input1_json_escaped_ref (${route}, PWD) rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
     fi
 
     setup_case "${tag}_input1_tok_${route}" || exit 1
@@ -425,7 +427,7 @@ run_for_npm() {
       lock-only) write_lock_only_project "${ORIGIN2}/"; cmd=(install --package-lock-only) ;;
     esac
     printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken="\\u0024{CORP_TOKEN_VAR}"\n' "${PORT1}" > "${PROJ}/.npmrc"
-    : > "${REQ_LOG}"
+    reset_req_log
     CORP_TOKEN_VAR="${TEST_TOKEN}" run_gate "${l_bin}" -- "${cmd[@]}"
     if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
       && [[ "$(final_err_line)" == 'safe: BLOCKED npm '* ]] \
@@ -433,7 +435,7 @@ run_for_npm() {
       && ! grep -Fq "${TEST_TOKEN}" "${CASE}/stderr"; then
       pass "${ver}: L_lockdiff_input1_json_escaped_ref (${route}, CORP_TOKEN_VAR)"
     else
-      fail "${ver}: L_lockdiff_input1_json_escaped_ref (${route}, CORP_TOKEN_VAR) rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+      fail "${ver}: L_lockdiff_input1_json_escaped_ref (${route}, CORP_TOKEN_VAR) rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
     fi
   done
 
@@ -445,7 +447,7 @@ run_for_npm() {
       prune) write_prune_project "${ORIGIN2}/"; cmd=(prune) ;;
       lock-only) write_lock_only_project "${ORIGIN2}/"; cmd=(install --package-lock-only) ;;
     esac
-    : > "${REQ_LOG}"
+    reset_req_log
     run_gate "${l_bin}" "npm_config_//127.0.0.1:${PORT1}/api/packages/org/npm/:_authToken=\${PWD}" -- "${cmd[@]}"
     if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
       && [[ "$(final_err_line)" == 'safe: BLOCKED npm '* ]] \
@@ -453,7 +455,7 @@ run_for_npm() {
       && [[ "$(non_notice_err_lines)" -eq 1 ]]; then
       pass "${ver}: L_lockdiff_input2_env_nerfdart (${route})"
     else
-      fail "${ver}: L_lockdiff_input2_env_nerfdart (${route}) rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+      fail "${ver}: L_lockdiff_input2_env_nerfdart (${route}) rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
     fi
   done
 
@@ -470,7 +472,7 @@ run_for_npm() {
         lock-only) write_lock_only_project "${ORIGIN2}/"; cmd=(install --package-lock-only) ;;
       esac
       printf '%s\n' "${tls_line}" > "${PROJ}/.npmrc"
-      : > "${REQ_LOG}"
+      reset_req_log
       run_gate "${l_bin}" -- "${cmd[@]}"
       if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
         && [[ "$(final_err_line)" == 'safe: BLOCKED npm '* ]] \
@@ -478,7 +480,7 @@ run_for_npm() {
         && [[ "$(non_notice_err_lines)" -eq 1 ]]; then
         pass "${ver}: L_lockdiff_input3_relative_tls (${route}, ${tls_line})"
       else
-        fail "${ver}: L_lockdiff_input3_relative_tls (${route}, ${tls_line}) rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+        fail "${ver}: L_lockdiff_input3_relative_tls (${route}, ${tls_line}) rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
       fi
     done
   done
@@ -487,7 +489,7 @@ run_for_npm() {
   setup_case "${tag}_d2_visible_registry" || exit 1
   write_dedupe_project ""
   printf 'registry=http://127.0.0.1:%s/api/packages/org/npm/${CORP_TOKEN_VAR}/\n' "${PORT1}" > "${PROJ}/.npmrc"
-  : > "${REQ_LOG}"
+  reset_req_log
   CORP_TOKEN_VAR="${TEST_TOKEN}" run_gate "${l_bin}" -- dedupe
   if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
     && [[ "$(final_err_line)" == 'safe: BLOCKED npm dedupe — '* ]] \
@@ -495,14 +497,14 @@ run_for_npm() {
     && ! grep -Fq "${TEST_TOKEN}" "${CASE}/stderr"; then
     pass "${ver}: L_lockdiff_d2_visible_project_registry_expansion"
   else
-    fail "${ver}: L_lockdiff_d2_visible_project_registry_expansion rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+    fail "${ver}: L_lockdiff_d2_visible_project_registry_expansion rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
   fi
 
   # --- Positive case (R4 & R8): user ~/.npmrc takes token from env, both runs send exact Bearer header ---
   setup_case "${tag}_pos_dedupe" || exit 1
   write_dedupe_project "${ORIGIN1}/"
   printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=${CORP_TOKEN_VAR}\n' "${PORT1}" >> "${STUB_HOME}/.npmrc"
-  : > "${REQ_LOG}"
+  reset_req_log
   CORP_TOKEN_VAR="${TEST_TOKEN}" run_gate_secret_watch "${l_bin}" CORP_TOKEN_VAR dedupe
   # Projection fetches packument (/shared); real dedupe fetches tarball (/packages/shared-1.1.0.tgz)
   if (( LAST_RC == 0 )) && [[ -f "${CASE}/leak-check" && ! -s "${CASE}/leak-check" ]] \
@@ -519,7 +521,7 @@ run_for_npm() {
   setup_case "${tag}_pos_prune" || exit 1
   write_prune_project "${ORIGIN1}/"
   printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=${CORP_TOKEN_VAR}\n' "${PORT1}" >> "${STUB_HOME}/.npmrc"
-  : > "${REQ_LOG}"
+  reset_req_log
   CORP_TOKEN_VAR="${TEST_TOKEN}" run_gate_secret_watch "${l_bin}" CORP_TOKEN_VAR prune
   if (( LAST_RC == 0 )) && [[ ! -e "${PROJ}/node_modules/unused" ]] \
     && [[ -f "${CASE}/leak-check" && ! -s "${CASE}/leak-check" ]] \
@@ -533,7 +535,7 @@ run_for_npm() {
     setup_case "${tag}_pos_lock_only" || exit 1
     write_lock_only_project "${ORIGIN1}/"
     printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=${CORP_TOKEN_VAR}\n' "${PORT1}" >> "${STUB_HOME}/.npmrc"
-    : > "${REQ_LOG}"
+    reset_req_log
     CORP_TOKEN_VAR="${TEST_TOKEN}" run_gate_secret_watch "${l_bin}" CORP_TOKEN_VAR install --package-lock-only
     if (( LAST_RC == 0 )) && [[ -f "${CASE}/leak-check" && ! -s "${CASE}/leak-check" ]] \
       && jq -se 'any(.[]; .status == 200 and .auth_present == true and (.decoded_path | endswith("/fixme"))) and
@@ -601,7 +603,7 @@ NPMRC
   write_dedupe_project "${ORIGIN2}/"
   rm -rf "${PROJ}/.npmrc"
   mkdir "${PROJ}/.npmrc"
-  : > "${REQ_LOG}"
+  reset_req_log
   run_gate "${l_bin}" -- dedupe
   rmdir "${PROJ}/.npmrc"
   if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
@@ -609,7 +611,7 @@ NPMRC
     && [[ "$(non_notice_err_lines)" -eq 1 ]]; then
     pass "${ver}: L_lockdiff_unreadable_npmrc_refuses"
   else
-    fail "${ver}: L_lockdiff_unreadable_npmrc_refuses rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+    fail "${ver}: L_lockdiff_unreadable_npmrc_refuses rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
   fi
 
   # --- C4: Plain (non-JSON-escaped) hidden project refs (${NAME} and ${NAME?}) ---
@@ -622,7 +624,7 @@ NPMRC
     setup_case "${tag}_c4_plain_${ptag}" || exit 1
     write_dedupe_project "${ORIGIN2}/"
     printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=%s\n' "${PORT1}" "${plain_spec}" > "${PROJ}/.npmrc"
-    : > "${REQ_LOG}"
+    reset_req_log
     CORP_TOKEN_VAR="${TEST_TOKEN}" run_gate "${l_bin}" -- dedupe
     if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
       && [[ "$(final_err_line)" == 'safe: BLOCKED npm dedupe — '* ]] \
@@ -631,14 +633,14 @@ NPMRC
       && ! grep -Fq "${TEST_TOKEN}" "${CASE}/stderr"; then
       pass "${ver}: L_lockdiff_c4_plain_project_hidden_ref (${plain_spec})"
     else
-      fail "${ver}: L_lockdiff_c4_plain_project_hidden_ref (${plain_spec}) rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+      fail "${ver}: L_lockdiff_c4_plain_project_hidden_ref (${plain_spec}) rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
     fi
   done
 
   # --- C4: Command-line hidden reference (--//host/:_authToken=${PWD}, cli layer) ---
   setup_case "${tag}_c4_cli_hidden" || exit 1
   write_dedupe_project "${ORIGIN2}/"
-  : > "${REQ_LOG}"
+  reset_req_log
   run_gate "${l_bin}" -- dedupe "--//127.0.0.1:${PORT1}/api/packages/org/npm/:_authToken=\${PWD}"
   if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
     && [[ "$(final_err_line)" == 'safe: BLOCKED npm dedupe — '* ]] \
@@ -646,13 +648,13 @@ NPMRC
     && [[ "$(non_notice_err_lines)" -eq 1 ]]; then
     pass "${ver}: L_lockdiff_c4_cli_hidden_ref"
   else
-    fail "${ver}: L_lockdiff_c4_cli_hidden_ref rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+    fail "${ver}: L_lockdiff_c4_cli_hidden_ref rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
   fi
 
   # --- C4: Identifier environment hidden credential (npm_config__authToken=${PWD}) ---
   setup_case "${tag}_c4_env_ident_hidden" || exit 1
   write_dedupe_project "${ORIGIN2}/"
-  : > "${REQ_LOG}"
+  reset_req_log
   run_gate "${l_bin}" 'npm_config__authToken=${PWD}' -- dedupe
   if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
     && [[ "$(final_err_line)" == 'safe: BLOCKED npm dedupe — '* ]] \
@@ -660,7 +662,7 @@ NPMRC
     && [[ "$(non_notice_err_lines)" -eq 1 ]]; then
     pass "${ver}: L_lockdiff_c4_env_ident_hidden_ref"
   else
-    fail "${ver}: L_lockdiff_c4_env_ident_hidden_ref rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+    fail "${ver}: L_lockdiff_c4_env_ident_hidden_ref rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
   fi
 
   # --- C4: Visible env key expanding ${PWD} (npm_config_globalconfig=/abs/${PWD}/npmrc) ---
@@ -668,7 +670,7 @@ NPMRC
   # untrusted_expansion (D2) with zero registry requests.
   setup_case "${tag}_c4_env_visible_globalconfig" || exit 1
   write_dedupe_project "${ORIGIN2}/"
-  : > "${REQ_LOG}"
+  reset_req_log
   run_gate "${l_bin}" 'npm_config_globalconfig=/abs/${PWD}/npmrc' -- dedupe
   if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
     && [[ "$(final_err_line)" == 'safe: BLOCKED npm dedupe — '* ]] \
@@ -676,7 +678,7 @@ NPMRC
     && [[ "$(non_notice_err_lines)" -eq 1 ]]; then
     pass "${ver}: L_lockdiff_c4_env_visible_globalconfig_ref"
   else
-    fail "${ver}: L_lockdiff_c4_env_visible_globalconfig_ref rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+    fail "${ver}: L_lockdiff_c4_env_visible_globalconfig_ref rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
   fi
 
   # --- C4: Visible project key expanding ${PWD} (os=${PWD}) ---
@@ -684,7 +686,7 @@ NPMRC
   setup_case "${tag}_c4_project_visible_os" || exit 1
   write_dedupe_project "${ORIGIN2}/"
   printf 'os=${PWD}\n' > "${PROJ}/.npmrc"
-  : > "${REQ_LOG}"
+  reset_req_log
   run_gate "${l_bin}" -- dedupe
   if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
     && [[ "$(final_err_line)" == 'safe: BLOCKED npm dedupe — '* ]] \
@@ -692,7 +694,7 @@ NPMRC
     && [[ "$(non_notice_err_lines)" -eq 1 ]]; then
     pass "${ver}: L_lockdiff_c4_project_visible_os_ref"
   else
-    fail "${ver}: L_lockdiff_c4_project_visible_os_ref rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+    fail "${ver}: L_lockdiff_c4_project_visible_os_ref rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
   fi
 
   # --- C4: Escaped reference in visible project key (os=\${PWD}) passes ---
@@ -716,7 +718,7 @@ NPMRC
       lock-only) write_lock_only_project "${ORIGIN2}/"; cmd=(install --package-lock-only) ;;
     esac
     printf 'before=${REVIEW_DATE_VAR}\n' > "${PROJ}/.npmrc"
-    : > "${REQ_LOG}"
+    reset_req_log
     REVIEW_DATE_VAR="${f2_date}" run_gate "${l_bin}" -- "${cmd[@]}"
     if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
       && [[ "$(final_err_line)" == 'safe: BLOCKED npm '* ]] \
@@ -725,13 +727,13 @@ NPMRC
       && ! grep -Fq "${f2_date}" "${CASE}/stderr"; then
       pass "${ver}: L_lockdiff_f2_before_project_ref (${route})"
     else
-      fail "${ver}: L_lockdiff_f2_before_project_ref (${route}) rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+      fail "${ver}: L_lockdiff_f2_before_project_ref (${route}) rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
     fi
   done
 
   setup_case "${tag}_f2_before_env_dedupe" || exit 1
   write_dedupe_project "${ORIGIN2}/"
-  : > "${REQ_LOG}"
+  reset_req_log
   REVIEW_DATE_VAR="${f2_date}" run_gate "${l_bin}" 'npm_config_before=${REVIEW_DATE_VAR}' -- dedupe
   if (( LAST_RC == 100 )) && [[ ! -s "${REQ_LOG}" ]] \
     && [[ "$(final_err_line)" == 'safe: BLOCKED npm dedupe — '* ]] \
@@ -740,7 +742,7 @@ NPMRC
     && ! grep -Fq "${f2_date}" "${CASE}/stderr"; then
     pass "${ver}: L_lockdiff_f2_before_env_ref (dedupe)"
   else
-    fail "${ver}: L_lockdiff_f2_before_env_ref (dedupe) rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")"
+    fail "${ver}: L_lockdiff_f2_before_env_ref (dedupe) rc=${LAST_RC} reqs=$(wc -l < "${REQ_LOG}") err=$(cat "${CASE}/stderr")$(unexpected_reqs_detail)"
   fi
 
   # Positive F2 row: literal `before` in project .npmrc still passes on npm dedupe.
@@ -787,7 +789,7 @@ NPMRC
   setup_case "${tag}_d4_scrubbed_token" || exit 1
   write_dedupe_project "${ORIGIN1}/"
   printf '//127.0.0.1:%s/api/packages/org/npm/:_authToken=${NPM_CONFIG_IGNORE_SCRIPTS}\n' "${PORT1}" >> "${STUB_HOME}/.npmrc"
-  : > "${REQ_LOG}"
+  reset_req_log
   run_gate "${l_bin}" "NPM_CONFIG_IGNORE_SCRIPTS=${TEST_TOKEN}" -- dedupe
   if (( LAST_RC == 100 )) && [[ "$(final_err_line)" == *'lock-diff projection failed'* ]] \
     && jq -se 'length > 0 and all(.[]; .status != 200)' "${REQ_LOG}" >/dev/null 2>&1 \
@@ -888,7 +890,7 @@ EARLY
   chmod +x "${early_bin}/node"
   ln -s "${npm12_dir}/bin/node" "${later_bin}/node"
   ln -s "${npm12_dir}/lib/node_modules/npm/bin/npm-cli.js" "${later_bin}/npm"
-  : > "${REQ_LOG}"
+  reset_req_log
   run_gate "${early_bin}:${later_bin}" -- dedupe
   if (( LAST_RC == 0 )) && [[ ! -e "${CASE}/early-node-used" ]] \
     && ! grep -q '^safe: BLOCKED' "${CASE}/stderr"; then
@@ -932,7 +934,7 @@ exec node "${d}/../lib/node_modules/npm/bin/npm-cli.js" "$@"
 LAUNCHER
   } > "${later_bin}/npm"
   chmod +x "${early_bin}/node" "${early_bin}/mise" "${later_bin}/npm"
-  : > "${REQ_LOG}"
+  reset_req_log
   run_gate "${early_bin}:${later_bin}" -- dedupe
   c3_left=""
   for (( c3_i = 0; c3_i < 50; c3_i++ )); do
@@ -974,7 +976,7 @@ LAUNCHER
   } > "${c4_npm}/bin/npm-cli.js"
   ln -s ../lib/node_modules/npm/bin/npm-cli.js "${later_bin}/npm"
   chmod +x "${early_bin}/mise" "${c4_npm}/bin/npm-cli.js"
-  : > "${REQ_LOG}"
+  reset_req_log
   run_gate "${early_bin}:${later_bin}" -- dedupe
   c4_left=""
   for (( c4_i = 0; c4_i < 50; c4_i++ )); do

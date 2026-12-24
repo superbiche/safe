@@ -235,11 +235,13 @@ safe_test_assert_isolated_paths() {
 # (tests/contract/home_isolation.sh, strict). SAFE_TEST_NAMESPACE_PROBE names the program of the namespace check, for the case that holds the refusal.
 # The same namespace gives the suite its own /run/user/<uid>/gnupg (ticket 2064). GnuPG puts the sockets of a default homedir ($HOME/.gnupg) there whatever HOME is, and
 # the installed programs run gpg with the record's home and drop GNUPGHOME, so no variable of the suite can move them: without the mask a fixture's gpg speaks to the
-# operator's agent, or leaves its own daemon on the operator's socket. Where no namespace can be made and no manager has to be masked, the suite runs with one line
+# operator's agent, or leaves its own daemon on the operator's socket. A `status` suite runs the installed programs with /usr/bin:/bin as their system PATH, so it also hides the scanners
+# a machine has there (the `probed` rows of share/tools.list, ticket 2949): a real grype downloads its database, several GB, into the scratch home, a real socket or govulncheck asks the
+# network, and the answer would depend on the machine. A hidden one is a file nobody can execute, which the lookup reads as "not installed". Where no namespace can be made and no manager has to be masked, the suite runs with one line
 # that says so: most suites start no gpg, and the aggregate stays red (home_isolation.sh, strict).
 safe_test_mask_system_manager() {
-  local d real dir uid gid sockets=""
-  local -a targets=() engines=() argv=()
+  local d real dir uid gid sockets="" list tool class _
+  local -a targets=() engines=() hidden=() argv=()
   [[ -z "${SAFE_TEST_MANAGER_MASKED:-}" ]] || return 0
   [[ "${SAFE_TEST_ISOLATION_KEEP_TOOLS:-0}" != 1 && "${SAFE_TEST_REAL_MANAGER:-0}" != 1 ]] || return 0
   for d in /usr/local/bin /usr/bin /bin /usr/local/sbin /usr/sbin /sbin; do
@@ -255,17 +257,28 @@ safe_test_mask_system_manager() {
       real="$(/usr/bin/realpath -e -- "$d/podman")" || return 1
       [[ " ${engines[*]-} " == *" $real "* ]] || engines+=("$real")
     done
+    list="${BASH_SOURCE[0]%/*}/../../share/tools.list"
+    if [[ -r "$list" ]]; then
+      while IFS=$'\t' read -r tool class _; do
+        [[ "$class" == probed ]] || continue
+        for d in /usr/bin /bin; do
+          [[ -f "$d/$tool" && -x "$d/$tool" ]] || continue
+          real="$(/usr/bin/realpath -e -- "$d/$tool")" || return 1
+          [[ " ${targets[*]-} ${engines[*]-} ${hidden[*]-} " == *" $real "* ]] || hidden+=("$real")
+        done
+      done < "$list"
+    fi
   fi
   uid="$(/usr/bin/id -u)"; gid="$(/usr/bin/id -g)"
   [[ ! -d "/run/user/$uid" || ! -O "/run/user/$uid" ]] || sockets="/run/user/$uid/gnupg"
-  [[ -n "$sockets" ]] || (( ${#targets[@]} + ${#engines[@]} )) || return 0
+  [[ -n "$sockets" ]] || (( ${#targets[@]} + ${#engines[@]} + ${#hidden[@]} )) || return 0
   [[ "${BASHPID}" == "$$" ]] || return 0
   if [[ ! -x /usr/bin/unshare || ! -x /usr/bin/mount ]] || ! "${SAFE_TEST_NAMESPACE_PROBE:-/usr/bin/unshare}" -r -m /usr/bin/true 2>/dev/null; then
-    if (( ${#targets[@]} + ${#engines[@]} == 0 )); then
+    if (( ${#targets[@]} + ${#engines[@]} + ${#hidden[@]} == 0 )); then
       printf 'safe-test: no user namespace can be made here: a gpg with a default homedir would reach the sockets of this machine (%s)\n' "$sockets" >&2
       return 0
     fi
-    local -a paths=("${targets[@]}" "${engines[@]}")
+    local -a paths=("${targets[@]}" "${engines[@]}" "${hidden[@]}")
     printf 'safe-test: REFUSED: no user namespace can be made here, so %s cannot be masked, and a probe could start a real system tool. Enable user namespaces or set SAFE_TEST_REAL_MANAGER=1 to allow this explicitly\n' "${paths[*]}" >&2
     return 1
   fi
@@ -286,6 +299,8 @@ STANDIN
 echo 'podman version fixture'
 ENGINE
   chmod 0755 "$dir/podman"
+  printf 'safe-test: this program of the machine is hidden from a hermetic suite (tests/lib/test-isolation.sh, ticket 2949)\n' > "$dir/hidden"
+  chmod 0644 "$dir/hidden"
   readarray -d '' argv < "/proc/$$/cmdline"
   (( ${#argv[@]} )) || { rm -rf -- "$dir"; return 1; }
   if [[ -n "$sockets" ]]; then
@@ -300,7 +315,9 @@ ENGINE
     while (( n > 0 )); do /usr/bin/mount --bind "$standin" "$1" || exit 125; shift; n=$((n - 1)); done
     n="$1"; shift
     while (( n > 0 )); do /usr/bin/mount --bind "${standin%/*}/podman" "$1" || exit 125; shift; n=$((n - 1)); done
-    exec /usr/bin/unshare -U --map-user="$uid" --map-group="$gid" "$@"' _ "$uid" "$gid" "$dir/mise" "$sockets" "${#targets[@]}" "${targets[@]}" "${#engines[@]}" "${engines[@]}" "${argv[@]}"
+    n="$1"; shift
+    while (( n > 0 )); do /usr/bin/mount --bind "${standin%/*}/hidden" "$1" || exit 125; shift; n=$((n - 1)); done
+    exec /usr/bin/unshare -U --map-user="$uid" --map-group="$gid" "$@"' _ "$uid" "$gid" "$dir/mise" "$sockets" "${#targets[@]}" "${targets[@]}" "${#engines[@]}" "${engines[@]}" "${#hidden[@]}" "${hidden[@]}" "${argv[@]}"
 }
 
 safe_test_setup_isolation() {

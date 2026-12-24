@@ -1075,5 +1075,12 @@ JSON
   fi
 fi
 
+# --- 22. the suite's scratch stays small ------------------------------------------------------------------------------------------------------------------------------------------------
+# Parallel suites share one temporary directory. The layouts, the farms (links) and the caches are about 0.6 GB, half of it a Go toolchain where the machine's is older than go.mod asks; what
+# made it grow to tens of GB is a program of the machine that keeps a database under the scratch home, as grype does (hidden by the isolation, ticket 2949).
+SCRATCH_MB="$(du -sm -- "$SAFE_TEST_ROOT" 2>/dev/null | cut -f1)"
+if [[ "$SCRATCH_MB" =~ ^[0-9]+$ ]] && (( SCRATCH_MB < 2048 )) && [[ ! -e "$RH/.cache/grype" ]]; then pass "scratch: the suite holds $SCRATCH_MB MB at its end (less than 2048), and no scanner database"
+else fail "scratch: the suite holds ${SCRATCH_MB:-?} MB at its end: $(du -m --max-depth=4 -- "$SAFE_TEST_ROOT" 2>/dev/null | sort -rn | sed -n '2,6p' | tr '\n\t' '; ')"; fi
+
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]
