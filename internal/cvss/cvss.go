@@ -1,4 +1,4 @@
-// Package cvss reads the CVSS scores and v3 vectors of advisory reports.
+// Package cvss reads the CVSS scores and vectors of advisory reports.
 package cvss
 
 import (
@@ -63,14 +63,18 @@ func valid(name, value string) bool {
 	return false
 }
 
-// Band3 reads the vector of a Cargo advisory as leniently as cvss3_band in
-// safe-audit, prefix or not. A vector it cannot score is high, never low.
+// Band3 reads the v3 vector of an advisory, with or without its prefix and in
+// any order. A vector without a scope has two scores, so its band is unknown.
+// Any other one that cannot be scored is high, never low.
 func Band3(vector string) string {
 	m := map[string]string{}
 	for _, field := range strings.Split(vector, "/") {
 		if k, v, ok := strings.Cut(field, ":"); ok && !strings.Contains(v, ":") {
 			m[k] = v
 		}
+	}
+	if m["S"] != "U" && m["S"] != "C" {
+		return "unknown"
 	}
 	score, ok := base(m)
 	if !ok {
