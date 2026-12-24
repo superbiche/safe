@@ -35,12 +35,19 @@ func (c *command) Read(r *lane.Run) *lane.Stop {
 	if value := r.Gate.Host.Caller.Get("COMPOSER_NO_DEV"); value != "" && value != "0" && value != "false" {
 		c.line.noDev = true
 	}
+	if c.hasLock {
+		if raw, err := lane.ReadFile(r.Plan.Before); err == nil {
+			if _, err := readLock(raw); err != nil {
+				return r.OutOfReach("a composer.lock that cannot be parsed (" + err.Error() + ")")
+			}
+		}
+	}
 	if _, stop := r.ChooseBaseline(r.Plan.Before, func(raw []byte) bool { _, err := readLock(raw); return err == nil }); stop != nil {
 		return stop
 	}
 	own, err := readManifest(c.snapshot + "/composer.json")
 	if err != nil {
-		return lane.Refuse(host.Policy, "composer.json cannot be parsed ("+err.Error()+")", "repair composer.json and retry")
+		return r.OutOfReach("a composer.json that cannot be parsed (" + err.Error() + ")")
 	}
 	c.own = own
 	if stop := c.configure(r, own); stop != nil {
@@ -61,7 +68,7 @@ func (c *command) copyProject(r *lane.Run) *lane.Stop {
 	names := []string{"composer.json", "composer.lock", authFile}
 	for _, name := range names {
 		if lane.Exists(at(name)) && !lane.Regular(at(name)) {
-			return r.Unsupported("a " + name + " that is a link or a special file")
+			return r.OutOfReach("a " + name + " that is a link or a special file")
 		}
 	}
 	if !lane.Exists(at("composer.json")) && c.line.verb != "require" {
@@ -99,10 +106,10 @@ func (c *command) copyProject(r *lane.Run) *lane.Stop {
 		r.Plan.LockOnly, r.Plan.LockOnlyOption = true, "--no-install"
 	}
 	if info, err := os.Lstat(at("vendor")); err == nil && !info.IsDir() && !r.Plan.LockOnly {
-		return r.Unsupported("a vendor that is a symbolic link or not a directory")
+		return r.OutOfReach("a vendor that is a symbolic link or not a directory")
 	}
 	if c.line.verb == "reinstall" && !c.hasLock {
-		return r.Unsupported("composer reinstall without a composer.lock").As(lane.ProjectShape)
+		return r.OutOfReach("composer reinstall without a composer.lock")
 	}
 	if c.line.verb == "reinstall" {
 		// Reinstalling keeps the choice the tree was installed with.
@@ -122,6 +129,9 @@ func (c *command) configure(r *lane.Run, own manifest) *lane.Stop {
 	if raw, err := os.ReadFile(c.rt.home + "/config.json"); err == nil {
 		doc, err := decodeObject(raw)
 		if err != nil {
+			if r.Gate.Host.Caller.Get("COMPOSER_HOME") == "" {
+				return r.OutOfReach("a global config.json of Composer that cannot be parsed (" + err.Error() + ")")
+			}
 			return lane.Refuse(host.Policy, "Composer's own config.json cannot be parsed ("+err.Error()+")", "repair "+c.rt.home+"/config.json and retry")
 		}
 		home.object = doc

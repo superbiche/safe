@@ -161,6 +161,23 @@ func TestALockfileWithTwoAnswersIsRefused(t *testing.T) {
 	}
 }
 
+func TestAManifestIsReadAsPHPReadsIt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "composer.json")
+	for raw, want := range map[string]string{
+		`{"require":{"a/b":"1"},"type":"x","type":"y","require":{"c/d":"1"}}`: "c/d", `{"require":{}} {}`: "error", `[]`: "error", `null`: "error",
+	} {
+		put(t, path, raw)
+		m, err := readManifest(path)
+		got := strings.Join(m.requires(), " ")
+		if err != nil {
+			got = "error"
+		}
+		if got != want {
+			t.Errorf("%s: %q", raw, got)
+		}
+	}
+}
+
 func TestSettings(t *testing.T) {
 	read := func(raw string) object {
 		doc, err := decodeObject([]byte(raw))

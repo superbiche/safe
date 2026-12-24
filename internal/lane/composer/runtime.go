@@ -41,7 +41,11 @@ type runtime struct {
 var errNoComposer = errors.New("no non-wrapper composer on PATH, or none that answers in this project")
 
 // unfit is a Composer that is there and that the lane cannot follow.
-type unfit struct{ why string }
+type unfit struct {
+	why string
+	// file is its place in the project, for one that lies there.
+	file string
+}
 
 func (u unfit) Error() string { return u.why }
 
@@ -60,11 +64,11 @@ func (rt *runtime) resolve() error {
 	php := interpreter
 	if !filepath.IsAbs(php) {
 		if php, err = rt.find(interpreter); err != nil {
-			return unfit{"a Composer whose PHP (" + interpreter + ") is not on PATH"}
+			return unfit{why: "a Composer whose PHP (" + interpreter + ") is not on PATH"}
 		}
 	}
 	if !plainProgram(php) {
-		return unfit{"a Composer whose PHP (" + interpreter + ") cannot be started"}
+		return unfit{why: "a Composer whose PHP (" + interpreter + ") cannot be started"}
 	}
 	rt.php, rt.composer = php, composer
 	return nil
@@ -83,7 +87,7 @@ func (rt *runtime) find(tool string) (string, error) {
 	if managed {
 		manager, found, refusal := g.FindManager()
 		if refusal != nil {
-			return "", unfit{refusal.Reason}
+			return "", unfit{why: refusal.Reason}
 		}
 		if !found {
 			return "", errNoComposer
@@ -104,7 +108,7 @@ func (rt *runtime) find(tool string) (string, error) {
 		return "", errNoComposer
 	}
 	if lane.Inside(real, rt.run.Project) {
-		return "", unfit{"a " + tool + " that lies in the project"}
+		return "", unfit{"a " + tool + " that lies in the project", strings.TrimPrefix(real, rt.run.Project+"/")}
 	}
 	return real, nil
 }
@@ -130,7 +134,7 @@ func interpreterOf(path string) (string, error) {
 	head := make([]byte, 256)
 	n, _ := file.Read(head)
 	first, _, _ := strings.Cut(string(head[:n]), "\n")
-	other := unfit{"a composer that is not a PHP file with its interpreter on the first line"}
+	other := unfit{why: "a composer that is not a PHP file with its interpreter on the first line"}
 	if strings.HasPrefix(first, "<?php") {
 		return "php", nil
 	}
@@ -234,8 +238,9 @@ func (rt *runtime) environment(noCache bool) error {
 	rt.env = append(rt.env, "COMPOSER_HOME="+rt.home, "COMPOSER_DATA_DIR="+rt.home, "COMPOSER_CACHE_DIR="+rt.cache,
 		"COMPOSER_CACHE_FILES_DIR="+rt.cache+"/files", "COMPOSER_CACHE_REPO_DIR="+rt.cache+"/repo", "COMPOSER_CACHE_VCS_DIR="+rt.cache+"/vcs",
 		"COMPOSER_CACHE_READ_ONLY=0", "COMPOSER_NO_INTERACTION=1", "COMPOSER_NO_AUDIT=1", "COMPOSER_FUND=0", "COMPOSER_HTACCESS_PROTECT=0",
-		// A clone goes over TLS or SSH, and neither asks anything.
-		"GIT_ALLOW_PROTOCOL=https:ssh", "GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=ssh -oBatchMode=yes")
+		// A clone goes over TLS or SSH, which sources.go holds every address
+		// to, then from Composer's cache by its path. None of them asks anything.
+		"GIT_ALLOW_PROTOCOL=https:ssh:file", "GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=ssh -oBatchMode=yes")
 	return nil
 }
 

@@ -264,7 +264,7 @@ func TestAPatchedPackageIsRecorded(t *testing.T) {
 	p := lockOf(t, entry("acme/shop", "1.0.0", ""), "").packages[0]
 	c.patches = map[string][]patch{"acme/shop": {{rel: "patches/one.patch", digest: "d", depth: 1, content: []byte(onePatch)}}}
 	write(t, vendor+"/acme/shop/f.txt", "old\n")
-	first, problem := c.apply(scratch, vendor, p)
+	first, problem := c.apply(scratch, vendor, p, false)
 	if raw, _ := os.ReadFile(vendor + "/acme/shop/f.txt"); problem != nil || string(raw) != "new\n" {
 		t.Fatalf("%+v: %q", problem, raw)
 	}
@@ -274,12 +274,15 @@ func TestAPatchedPackageIsRecorded(t *testing.T) {
 	if c.patched(p).same(p) || (archiveStore{}).file(c.patched(p)) == (archiveStore{}).file(p) {
 		t.Error("the patched package is recorded as the archive")
 	}
-	if _, problem = c.apply(scratch, vendor, p); problem == nil || problem.Problem != projectlane.TreeWrongOrigin {
+	if _, problem = c.apply(scratch, vendor, p, false); problem == nil || problem.Problem != projectlane.TreeWrongOrigin {
 		t.Errorf("a patch that does not apply: %+v", problem)
+	}
+	if _, problem = c.apply(scratch, vendor, p, false); problem == nil || !strings.Contains(problem.Detail, "repository of its own") {
+		t.Errorf("a repository that came with the archive: %+v", problem)
 	}
 	write(t, vendor+"/acme/shop/f.txt", "old\n")
 	os.RemoveAll(vendor + "/acme/shop/.git")
-	if again, _ := c.apply(scratch, vendor, p); again != first {
+	if again, _ := c.apply(scratch, vendor, p, false); again != first {
 		t.Error("the same patch gives another content")
 	}
 }

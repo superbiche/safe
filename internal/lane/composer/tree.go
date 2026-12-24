@@ -275,7 +275,7 @@ func (c *command) hold(vendor string, p pkg, cloned bool, store archiveStore, sc
 	if problem != nil || len(c.patches[p.name]) == 0 {
 		return all, problem
 	}
-	content, problem := c.apply(scratch, vendor, p)
+	content, problem := c.apply(scratch, vendor, p, cloned)
 	if problem != nil {
 		return nil, problem
 	}

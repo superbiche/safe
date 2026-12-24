@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"regexp"
@@ -22,18 +23,25 @@ import (
 // object is a JSON object as Composer reads it: member names are exact.
 type object map[string]any
 
+// decodeObject reads a document in which no member is given twice.
 func decodeObject(raw []byte) (object, error) {
 	if err := strictjson.ExactDocument(raw); err != nil {
 		return nil, err
 	}
+	return decodeLast(raw)
+}
+
+// decodeLast reads a document as PHP does: of a member given twice, the last
+// one counts.
+func decodeLast(raw []byte) (object, error) {
 	reader := json.NewDecoder(bytes.NewReader(raw))
 	reader.UseNumber()
 	var doc object
 	if err := reader.Decode(&doc); err != nil {
 		return nil, err
 	}
-	if doc == nil {
-		return nil, errors.New("not an object")
+	if _, err := reader.Token(); doc == nil || err != io.EOF {
+		return nil, errors.New("not one object")
 	}
 	return doc, nil
 }
@@ -307,7 +315,8 @@ func readManifest(path string) (manifest, error) {
 	if err != nil {
 		return manifest{}, err
 	}
-	doc, err := decodeObject(raw)
+	// People write this file, and Composer takes one with a member twice.
+	doc, err := decodeLast(raw)
 	return manifest{doc}, err
 }
 

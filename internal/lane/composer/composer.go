@@ -136,7 +136,11 @@ func (c *command) Route(r *lane.Run) *lane.Stop {
 	case err == errNoComposer:
 		return &lane.Stop{Code: 127, Line: "safe: gate: composer: command not found (" + err.Error() + ")"}
 	case err != nil:
-		return r.Unsupported(err.Error()).As(lane.ManagerCapability)
+		var files []string
+		if odd, ok := err.(unfit); ok && odd.file != "" {
+			files = append(files, odd.file)
+		}
+		return r.OutOfReach(err.Error(), files...)
 	}
 	if r.Storage.Prepare("composer-cache", "composer-archives", "state") != nil {
 		return lane.Broken("safe's lane storage cannot be established as private", "fix the safe data directory and retry — safe doctor")

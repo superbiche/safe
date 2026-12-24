@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Packagist and GitHub's archives for a real Composer, on 127.0.0.1.
+"""Packagist, GitHub's archives, another registry and a git server for a real Composer, on 127.0.0.1.
 
 usage: fake_packagist.py <dir> <cert.pem> <key.pem>
 
@@ -10,6 +10,9 @@ plain HTTP. No request leaves the machine: a host this file does not know answer
 record as it is. `published` is the time of the release, `commit` a word that changes its commit, `repack` a word that changes the
 archive under the same commit, `links` the links in it. <dir>/advisories.json is what the advisory API answers. <dir>/port gets
 the port, <dir>/log one line for each request.
+
+A package with `registry` is one of the Composer registry on that host, which serves its archive too, and Packagist does not know it. <dir>/git
+holds bare repositories (git update-server-info), served by git.example.invalid.
 """
 import hashlib
 import http.server
@@ -23,7 +26,7 @@ import zipfile
 ROOT, CERT, KEY = sys.argv[1:4]
 CONTEXT = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 CONTEXT.load_cert_chain(CERT, KEY)
-OWN = {"files", "published", "commit", "repack", "links"}
+OWN = {"files", "published", "commit", "repack", "links", "registry"}
 
 
 def load(name, default):
@@ -42,14 +45,22 @@ def commit(package):
 def record(package):
     reference, name = commit(package), package["name"]
     published = package.get("published", "2020-01-01T00:00:00+00:00")
+    branch = package["version"].startswith("dev-")
     entry = {
-        "name": name, "version": package["version"], "version_normalized": package["version"].lstrip("v") + ".0", "type": "library",
+        "name": name, "version": package["version"], "version_normalized": package["version"] if branch else package["version"].lstrip("v") + ".0", "type": "library",
         "source": {"type": "git", "url": "https://github.com/%s.git" % name, "reference": reference},
         "dist": {"type": "zip", "url": "https://api.github.com/repos/%s/zipball/%s" % (name, reference), "reference": reference, "shasum": ""},
         "time": published, "published-time": published,
     }
+    if "registry" in package:
+        entry["dist"] = {"type": "zip", "url": "https://%s/dist/%s" % (package["registry"], dist(package)), "reference": reference, "shasum": hashlib.sha1(archive(package)).hexdigest()}
+        del entry["source"]
     entry.update({key: value for key, value in package.items() if key not in OWN})
     return {key: value for key, value in entry.items() if value is not None}
+
+
+def dist(package):
+    return "%s/%s.zip" % (package["name"], package["version"])
 
 
 def archive(package):
@@ -99,6 +110,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         packages, path = load("packages.json", []), self.path.split("?")[0]
+        if self.host == "git.example.invalid":
+            return self.repository(path)
+        others = [p for p in packages if p.get("registry") == self.host]
+        packages = [p for p in packages if "registry" not in p]
+        if others and path == "/packages.json":
+            listed = {}
+            for package in others:
+                listed.setdefault(package["name"], {})[package["version"]] = record(package)
+            return self.answer(200, json.dumps({"packages": listed}).encode())
+        for package in others:
+            if path == "/dist/" + dist(package):
+                return self.answer(200, archive(package), "application/zip")
         if self.host in ("plain", "repo.packagist.org"):
             if path == "/packages.json":
                 return self.answer(200, json.dumps({
@@ -106,9 +129,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "security-advisories": {"metadata": False, "api-url": "https://packagist.org/api/security-advisories/"},
                 }).encode())
             name = path.removeprefix("/p2/").removesuffix(".json")
-            found = [record(p) for p in packages if p["name"] == name]
+            branches = name.endswith("~dev")
+            found = [record(p) for p in packages if p["name"] == name.removesuffix("~dev") and p["version"].startswith("dev-") == branches]
             if found:
-                return self.answer(200, json.dumps({"packages": {name: found}}).encode())
+                return self.answer(200, json.dumps({"packages": {name.removesuffix("~dev"): found}}).encode())
             if name.endswith("~dev"):
                 return self.answer(200, json.dumps({"packages": {name.removesuffix("~dev"): []}}).encode())
         if self.host == "packagist.org":
@@ -121,6 +145,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if path == "/repos/%s/zipball/%s" % (package["name"], commit(package)):
                     return self.answer(200, archive(package), "application/zip")
         self.answer(404, b"{}")
+
+
+    def repository(self, path):
+        base = os.path.realpath(os.path.join(ROOT, "git"))
+        file = os.path.realpath(base + path)
+        if not file.startswith(base + "/") or not os.path.isfile(file):
+            return self.answer(404, b"")
+        with open(file, "rb") as handle:
+            return self.answer(200, handle.read(), "application/octet-stream")
 
 
 class Server(http.server.ThreadingHTTPServer):

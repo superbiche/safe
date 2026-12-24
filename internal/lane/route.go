@@ -101,10 +101,10 @@ func (r *Run) unestablished(snapshot, file string) string {
 // OutOfReach ends a command for something of the machine or of the project's
 // directory that the lane cannot follow: a wrapper in place of the manager, a
 // linked tree. An established project keeps the ordinary gate then, as with a
-// shape of its own files; one with uncommitted changes to its manifest or its
-// lockfile is refused.
-func (r *Run) OutOfReach(what string) *Stop {
-	for _, file := range []string{r.Manager.Manifest(), r.Manager.Lockfile()} {
+// shape of its own files; one with uncommitted changes to its manifest, its
+// lockfile or one of the files that the cause lies in is refused.
+func (r *Run) OutOfReach(what string, files ...string) *Stop {
+	for _, file := range append([]string{r.Manager.Manifest(), r.Manager.Lockfile()}, files...) {
 		if why := r.unestablished(r.Project, file); why != "" {
 			stop := r.Unsupported(what).As(ManagerCapability)
 			stop.Stake += ", and " + laneredact.Text(why)

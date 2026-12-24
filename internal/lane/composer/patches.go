@@ -140,7 +140,7 @@ func (one patch) moves() bool { return addsFiles.Match(one.content) }
 
 // apply puts the patches in a package that was just held to its source, and
 // returns the digest of what it is afterwards.
-func (c *command) apply(scratch, vendor string, p pkg) (content string, problem *projectlane.TreeProblem) {
+func (c *command) apply(scratch, vendor string, p pkg, cloned bool) (content string, problem *projectlane.TreeProblem) {
 	fail := func(kind, why string) (string, *projectlane.TreeProblem) {
 		t := trouble(p, kind, why)
 		return "", &t
@@ -149,8 +149,12 @@ func (c *command) apply(scratch, vendor string, p pkg) (content string, problem 
 	if err != nil {
 		return fail(projectlane.TreeMissing, "")
 	}
-	temporary := !lane.Exists(dir + "/.git")
-	if temporary {
+	if !cloned {
+		// The settings of a repository that came with the archive would have git
+		// start programs.
+		if lane.Exists(dir + "/.git") {
+			return fail(projectlane.TreeWrongOrigin, "it brings a git repository of its own, so the lane puts no patch in it")
+		}
 		// Outside a repository of its own, git would take the project's.
 		if _, code := c.rt.git(dir, "init", "--quiet", "--template="); code != 0 {
 			return fail(projectlane.TreeUnreadable, "git cannot prepare it for its patches")
@@ -172,7 +176,7 @@ func (c *command) apply(scratch, vendor string, p pkg) (content string, problem 
 			return fail(projectlane.TreeWrongOrigin, "the patch "+one.rel+" does not apply to it")
 		}
 	}
-	if temporary {
+	if !cloned {
 		if err := os.RemoveAll(dir + "/.git"); err != nil {
 			return fail(projectlane.TreeUnreadable, err.Error())
 		}

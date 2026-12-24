@@ -81,7 +81,7 @@ func (c *command) states(r *lane.Run) *states {
 	}
 	c.known = &states{before: read(r.Baseline().File), disk: read(r.Plan.Before)}
 	if committed, err := lane.ReadCommitted(r.Gate.Host, r.Project, "composer.json"); err == nil && committed.Found {
-		if doc, err := decodeObject(committed.Raw); err == nil {
+		if doc, err := decodeLast(committed.Raw); err == nil {
 			c.known.declared, _ = repositories(doc)
 		}
 	}
