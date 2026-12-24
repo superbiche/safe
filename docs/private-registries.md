@@ -287,8 +287,9 @@ The lane runs before the package manager is delegated to:
   on `github.com/superbiche/caviar`; once Memoire migrates, the Go private
   registry leaves the machine configuration and the routing rule goes
   dormant.
-- **`go get` and public explicit `go mod download`** are not gated:
-  [Superbiche/Tasks/753](https://superbiche.fibery.io/Superbiche/Tasks/753).
+- **`go get` without a module, or with `./...`**, updates what the project
+  requires without an audit. The next `go build`, `go test`, `go mod download`
+  or `go mod tidy` scans the project. A module the command names is audited.
 
 ## Commands
 

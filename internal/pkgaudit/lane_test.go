@@ -107,3 +107,29 @@ func TestAnAdverseJudgmentTakesTheEvidenceAway(t *testing.T) {
 		t.Error("a request that changes nothing was published")
 	}
 }
+
+func TestAnAcceptanceIsOfItsEcosystem(t *testing.T) {
+	d := newDesk(t)
+	if err := d.approve(artifact{"php", "a/b", "1.0.0", implicitDefault}, answer{decision: "WARN_TTY_OVERRIDE"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, one := range []struct {
+		request string
+		want    bool
+	}{
+		{`{"ecosystem":"composer","candidates":[` + candidate("a/b", "1.0.0", "repo.packagist.org", "") + `]}`, true},
+		{`{"ecosystem":"composer","candidates":[` + candidate("a/b", "1.0.0", "registry.npmjs.org", "") + `]}`, false},
+		{`{"candidates":[` + candidate("a/b", "1.0.0", "registry.npmjs.org", "") + `]}`, false},
+	} {
+		d.give(one.request)
+		if code, out, errOut := d.run(func([]string) int { return d.Acceptances() }); code != exitGO || strings.Contains(out, "local_exact_approval") != one.want {
+			t.Errorf("%s: exit %d, %s%s", one.request, code, out, errOut)
+		}
+	}
+	for _, malformed := range []string{`{"ecosystem":7,"candidates":[]}`, `{"ecosystem":null,"candidates":[]}`, `{"ecosystem":"","candidates":[]}`} {
+		d.give(malformed)
+		if code, out, _ := d.run(func([]string) int { return d.Acceptances() }); code == exitGO || out != "" {
+			t.Errorf("%s: exit %d, %q", malformed, code, out)
+		}
+	}
+}

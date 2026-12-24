@@ -3,9 +3,11 @@ package gate
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/superbiche/safe/internal/host"
@@ -21,6 +23,13 @@ import (
 // The decision comes from the result document and never from the exit status:
 // a scan that finds a critical advisory succeeds.
 func (g *Gate) ScanProject(requirements ...string) int {
+	return g.scanProject(false, requirements...)
+}
+
+// scanProject is ScanProject. resident says that the command fetches nothing:
+// the scan is then a report, and only a malware record or a scan without a
+// result stops the command.
+func (g *Gate) scanProject(resident bool, requirements ...string) int {
 	if missing, code := g.AuditorMissing(); missing {
 		return code
 	}
@@ -56,6 +65,14 @@ func (g *Gate) ScanProject(requirements ...string) int {
 	}
 
 	scan, err := readScan(report)
+	if err == nil && resident && !holdsMalware(report) {
+		found := ""
+		if _, critical, _, _ := scan.Preflight(g.Tool); critical > 0 {
+			found = fmt.Sprintf(" Its %d critical finding(s) do not gate the command.", critical)
+		}
+		g.errorf("safe install: this %s %s installs nothing, every module of the project is already on this machine: the project scan is a report.%s", g.Tool, g.Subcommand, found)
+		return 0
+	}
 	if err == nil {
 		scope, critical, others, coverage := scan.Preflight(g.Tool)
 		if rest := scan.Total - critical; rest > 0 {
@@ -127,6 +144,19 @@ func (g *Gate) scanResult() (string, error) {
 	}
 	defer file.Close()
 	return file.Name(), nil
+}
+
+// holdsMalware reports whether the scan found a malware record of the advisory
+// database.
+func holdsMalware(path string) bool {
+	raw, err := jsonfile.ReadRegular(path)
+	if err != nil {
+		return false
+	}
+	var document any
+	json.Unmarshal(raw, &document)
+	findings, _ := Member(document, "cve_scan", "findings").([]any)
+	return slices.ContainsFunc(findings, func(finding any) bool { return strings.HasPrefix(Text(Member(finding, "id")), "MAL-") })
 }
 
 func readScan(path string) (projectlane.InstallScan, error) {
