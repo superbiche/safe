@@ -111,6 +111,10 @@ func (c client) ssh(ctx context.Context, terminal bool, command string, in io.Re
 }
 
 func (c client) run(ctx context.Context, tool string, terminal bool, in io.Reader, out io.Writer, operands ...string) error {
+	return c.command(ctx, tool, terminal, in, out, operands...).Run()
+}
+
+func (c client) command(ctx context.Context, tool string, terminal bool, in io.Reader, out io.Writer, operands ...string) *exec.Cmd {
 	args := []string{"-o", "BatchMode=yes"}
 	if terminal {
 		args = []string{"-t"}
@@ -145,7 +149,7 @@ func (c client) run(ctx context.Context, tool string, terminal bool, in io.Reade
 		}
 	}
 	cmd.WaitDelay = 2 * time.Second
-	return cmd.Run()
+	return cmd
 }
 
 // The sender may emit a valid archive and still fail. Wait for its exit

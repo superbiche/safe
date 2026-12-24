@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -126,5 +127,36 @@ func TestOnlyAnEmptyPlaceIsFree(t *testing.T) {
 		if free(dir+"/"+name) != want {
 			t.Errorf("free(%s) = %v", name, !want)
 		}
+	}
+}
+
+// Files are read side by side. When several cannot be read, each is named, and
+// no baseline is made of the others.
+func TestFilesThatFailTogetherAreAllNamed(t *testing.T) {
+	files := map[string]string{}
+	var names []string
+	for i := range 40 {
+		name := "f" + strconv.Itoa(i)
+		files[name] = "x"
+		names = append(names, name)
+	}
+	dir := tree(t, files)
+	gone := []string{"f0", "f17", "f39"}
+	for _, name := range gone {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := hashAll(dir, names)
+	if err == nil {
+		t.Fatal("a baseline was made without some of the files")
+	}
+	for _, name := range gone {
+		if !strings.Contains(err.Error(), dir+"/"+name+":") {
+			t.Errorf("%s is not named: %v", name, err)
+		}
+	}
+	if n := strings.Count(err.Error(), "\n") + 1; n != len(gone) {
+		t.Errorf("%d causes for %d files: %v", n, len(gone), err)
 	}
 }

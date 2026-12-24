@@ -1673,12 +1673,15 @@ of the machine.
   from a cache that only it writes to, with `checksumBehavior: throw`, so the installed archive is the one of the judged
   lockfile. That the first archive of a version is the one the registry published rests on TLS. A package for one platform
   can have no checksum.
+- **A lockfile of an older Yarn.** Yarn 4 moves the lockfile of Yarn 3 to its own format, and `yarn install` then adds settings to
+  `.yarnrc.yml` that keep the old behaviour (`enableScripts: true` among them). The lane judges that new lockfile and publishes both files,
+  without touching the lines that were there; the output names the formats and the settings. `--immutable` refuses, as in Yarn.
 - **Registries and tokens.** `npmScopes` and `npmRegistryServer` follow [private registries](private-registries.md). A `${NAME}` is
   read in the operator's own `~/.yarnrc.yml` only; a committed project file that takes a value from the environment is on the
   one-shot route.
 - **Cooldown.** The longer of `install.cooldown_days` and the project's `npmMinimalAgeGate` applies.
 - **The one-shot route.** From a committed shape: `nodeLinker` `pnp` or `pnpm`, `portal:`, `link:`, `file:`, git and
-  tarball sources, a lockfile of another format than the running Yarn's, a committed `.yarn/cache` when the plan changes.
+  tarball sources, a lockfile of a newer Yarn than the one that runs, a committed `.yarn/cache` when the plan changes.
 
 ### The npm project lane: machine readiness (`safe doctor`)
 

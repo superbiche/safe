@@ -536,6 +536,59 @@ case_routes() {
   expect "even where a file it does not read is damaged" "${LEFT}"
 }
 
+# A project of Yarn 3 on a machine whose Yarn is 4, which moves its lockfile and its settings.
+case_moved() {
+  [[ -n "${OLDER}" ]] || return 0
+  setup moved
+  packages '{"fixme":{"1.0.0":{},"1.0.1":{}},"stays":{"2.0.0":{}},"native":{"1.0.0":{"manifest":{"optionalDependencies":{"for-mac":"1.0.0"}}}},"for-mac":{"1.0.0":{"manifest":{"os":["darwin"]}}}}'
+  audit '.advisories = {"fixme@1.0.0":'"${CRITICAL}"',"stays@2.0.0":'"${CRITICAL}"'}'
+  manifest '{"name":"app","dependencies":{"fixme":"1.0.0","stays":"2.0.0","native":"1.0.0"}}'
+  printf '# the reason\nnodeLinker: node-modules\n' > "${PROJ}/.yarnrc.yml"
+  cp "${OLDER}" "${CASE}/bin/yarn.js"
+  lockfile
+  cp "${YARN}" "${CASE}/bin/yarn.js"
+  holds "the lockfile is of the older format" grep -q '^  version: 6$' "${PROJ}/yarn.lock"
+  local before; before="$(state)"
+  lane install --immutable
+  expect "an immutable install does not move it" 1 "YN0028"
+  same "the project is as it was" "$(state)" "${before}"
+  audit '.blocklist = ["stays"]'
+  lane install
+  expect "malice blocks the move" 104 "stays"
+  same "and leaves the project as it was" "$(state)" "${before}"
+  audit '.blocklist = []'
+  MORE_ENV=(CLAUDECODE=1)
+  lane install
+  expect "an install moves it, unattended" 0 "from format 6 to format" ".yarnrc.yml gets the settings" "0 packages added, 0 changed" "2 already present (highest: critical)"
+  holds "the settings file keeps what it had" grep -q '^# the reason$' "${PROJ}/.yarnrc.yml"
+  holds "and gets what Yarn adds" grep -q '^compressionLevel: mixed$' "${PROJ}/.yarnrc.yml"
+  fails "no checksum of the older cache is left" grep -q 'checksum: 8/' "${PROJ}/yarn.lock"
+  same "the tree is installed" "$(version_of node_modules/stays)" 2.0.0
+  local moved; moved="$(cat "${PROJ}/yarn.lock" "${PROJ}/.yarnrc.yml")"
+  OUT="$(plain install)"; RC=$?
+  expect "Yarn has nothing to change" 0
+  same "in either file" "$(cat "${PROJ}/yarn.lock" "${PROJ}/.yarnrc.yml")" "${moved}"
+  lane install
+  expect "the next install" 0 "0 packages added, 0 changed"
+  same "says nothing more of formats" "$(grep -c 'from format' <<<"${OUT}")" 0
+  git -C "${PROJ}" checkout -q -- .
+  lane add fixme@1.0.1
+  expect "add moves the lockfile alone, as Yarn does" 0 "from format 6 to format" "1 fixed, 1 already present"
+  same "without a setting" "$(git -C "${PROJ}" status --porcelain .yarnrc.yml)" ""
+  OUT="$(plain install --immutable)"; RC=$?
+  expect "Yarn finds the lockfile as it writes it" 0
+  git -C "${PROJ}" checkout -q -- .
+  mkdir -p "${PROJ}/.yarn/cache" && printf x > "${PROJ}/.yarn/cache/a.zip"
+  git -C "${PROJ}" add -f .yarn/cache && commit_all
+  lane install
+  expect "a committed cache keeps the gate" "${LEFT}" "a package cache that is committed"
+  git -C "${PROJ}" rm -rq .yarn/cache && commit_all
+  lane add fixme@1.0.1 && commit_all
+  cp "${OLDER}" "${CASE}/bin/yarn.js"
+  lane install
+  expect "an older Yarn does not take it back without a word" "${LEFT}" "take back to format"
+}
+
 # The compiled gate, with the lane in front of its ordinary gate for yarn.
 case_gate() {
   PORT=safe setup gate && repair_project
@@ -568,14 +621,6 @@ case_after() {
   expect "a script of the project that calls Yarn again" 0 "tool ran"
   OUT="$(cd "${PROJ}" && caller "${LAYOUT}/safe" gate yarn -- prod 2>&1 </dev/null)"; RC=$?
   expect "the wrapper leaves a script to the gate" "${LEFT}"
-  if [[ -n "${OLDER}" ]]; then
-    cp "${OLDER}" "${CASE}/bin/yarn.js"
-    rm -rf "${PROJ}/yarn.lock" "${PROJ}/node_modules"
-    lockfile
-    cp "${YARN}" "${CASE}/bin/yarn.js"
-    lane install
-    expect "a lockfile of an older format is not moved without a word" "${LEFT}" "format"
-  fi
 }
 
 ONLY=("$@")

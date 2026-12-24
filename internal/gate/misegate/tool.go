@@ -7,6 +7,7 @@ import (
 	"github.com/superbiche/safe/internal/callerenv"
 	"github.com/superbiche/safe/internal/gate"
 	"github.com/superbiche/safe/internal/gate/npmgate"
+	"github.com/superbiche/safe/internal/host"
 )
 
 // Tool is the gate of mise for gate.Gate's Tools.
@@ -20,9 +21,18 @@ func Tool(g *gate.Gate, args []string) int {
 		// What mise installs, and the command it starts, must not get a
 		// script policy the caller widened.
 		npmgate.DropWidening(g.Host.Caller)
-		for name, value := range c.carried {
-			g.Host.Caller.Set(name, value)
+	}
+	if out.Providers != nil {
+		if code := c.guard(out.Providers); code != 0 {
+			return code
 		}
+	}
+	if out.Args != nil {
+		args = out.Args
+	}
+	// These are for the command, not for the package managers before it.
+	for name, value := range c.carried {
+		g.Host.Caller.Set(name, value)
 	}
 	return g.Exec("mise", args...)
 }
@@ -83,4 +93,21 @@ func (c *command) Inner(inner Inner) int {
 		}
 	}
 	return 0
+}
+
+func (c *command) Approve(a Approval) int {
+	g, subject := c.gate, npmgate.Clean(a.Subject)
+	if !g.Host.OperatorTerminal() {
+		g.Log("mise", subject, "REFUSED_"+a.Event+"_NONTTY", "")
+		return g.Host.Refuse(host.Operator, "safe: BLOCKED %s; details: safe explain", npmgate.Clean(a.Refusal))
+	}
+	switch g.Ask("%s\n%s [y/N] ", npmgate.Clean(a.Says), a.Question) {
+	case gate.Yes:
+		g.Log("mise", subject, a.Event+"_TTY_OVERRIDE", "")
+		return 0
+	case gate.Unanswered:
+		return g.Unanswered(subject, "mise", "mise")
+	}
+	g.Log("mise", subject, "REFUSED_"+a.Event+"_DECLINED", "")
+	return g.Host.Refuse(host.Policy, "safe: BLOCKED %s — you declined; details: safe explain", subject)
 }
