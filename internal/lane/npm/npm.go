@@ -66,8 +66,8 @@ type command struct {
 	// unadmitted: the project's .npmrc has a line no npm of the lane may read.
 	unadmitted bool
 
-	// alone: no directory above declares workspaces that hold the project, and
-	// npm is told not to look. rooted: the project declares workspaces.
+	// alone: the project declares no workspaces and is no member of any above,
+	// and npm is told not to look. rooted: the project declares workspaces.
 	alone, rooted     bool
 	members           []member
 	selected, targets []string
@@ -78,6 +78,8 @@ type command struct {
 	// safe's own reading judges their versions.
 	excludes  []string
 	selection projectlane.Selection
+	// ownCache: npm's cache is in the command's scratch directory.
+	ownCache bool
 }
 
 // Run takes an npm project command through the lane.
@@ -266,8 +268,7 @@ func (c *command) named(r *lane.Run) *lane.Stop {
 		return lane.Broken("safe reads this command as npm "+r.Verb+" and the selected npm resolves it to npm "+command+": safe's command table does not match this npm",
 			"type the command's full name, or update safe, then retry")
 	case r.Gate.AuditOnly:
-		return lane.Refuse(host.Policy, "mise exec -- npm "+r.Verb+" is not covered by the project lane: mise would run the original command after an audit that binds nothing",
-			"run npm in the project directory instead (the mise shims select the same tools), then retry").As(lane.CommandForm)
+		return r.StartedElsewhere()
 	case slices.Contains(c.args, "--"):
 		return r.Unsupported("the option terminator --").As(lane.CommandForm)
 	case !slices.Contains(covered, r.Verb):

@@ -23,30 +23,17 @@ source "$ROOT/lib/gate-lib.sh" >/dev/null 2>&1 || {
   exit 1
 }
 
-real_npm="$(safe_gate_resolve_real npm 2>/dev/null || true)"
-if [[ -z "$real_npm" ]]; then
-  printf 'SKIP: no real (non-wrapper) npm available; live abbreviation oracle skipped\n'
-  exit 0
-fi
-if ! command -v node >/dev/null 2>&1; then
-  printf 'SKIP: node is unavailable; live abbreviation oracle skipped\n'
-  exit 0
-fi
-
-# The npm to read: SAFE_LIVE_NPM_DIR (the directory holding npm's package.json), else the one the delegate is a link
-# into (the scratch HOME hides the global prefix npm would report), else that prefix.
+# The npm to read: SAFE_LIVE_NPM_DIR (the directory holding npm's package.json), else the npm the live oracles share.
+# shellcheck source=tests/lib/real-tool.sh
+source "$ROOT/tests/lib/real-tool.sh"
 npm_dir="${SAFE_LIVE_NPM_DIR:-}"
 if [[ -z "$npm_dir" ]]; then
-  resolved="$(readlink -f -- "$real_npm")"
-  [[ "$resolved" == */npm/bin/npm-cli.js ]] && npm_dir="${resolved%/bin/npm-cli.js}"
+  real_npm="$(real_npm)" || live_tool_missing 'no real (non-wrapper) npm available; live abbreviation oracle skipped'
+  npm_dir="$(npm_package_dir "$real_npm")" || live_tool_missing "no npm package behind ${real_npm}; live abbreviation oracle skipped"
 fi
-if [[ -z "$npm_dir" ]]; then
-  if ! prefix="$(safe_test_npm_global_prefix "$real_npm")"; then
-    printf '%s\n' "$prefix"
-    exit 0
-  fi
-  npm_dir="${prefix%/}/lib/node_modules/npm"
-fi
+node_bin="${npm_dir%/lib/node_modules/npm}/bin/node"
+[[ -x "$node_bin" ]] || node_bin="$(real_node)" || live_tool_missing 'node is unavailable; live abbreviation oracle skipped'
+node() { "$node_bin" "$@"; }
 cmd_list="${npm_dir%/}/lib/utils/cmd-list.js"
 if [[ ! -r "$cmd_list" ]]; then
   fail "npm command map is unavailable at the delegate's global prefix"

@@ -212,12 +212,12 @@ func (t *dirTree) heldName(id int) (string, bool) {
 // Every edge is resolved in ONE walk of the directories, from the top: on the way down each package name has the
 // stack of the entries of that name the nodes above hold, and the nearest is the top of the stack. The work is
 // bounded by the lockfile's bytes: each key is cut once, each entry is pushed and popped once, each edge is one
-// lookup. (resolveLockDep, which serves the workspace selection, answers for one name by building each candidate key
-// in turn: the depth of the key times its length for EVERY edge; one deeply nested key with a few thousand dependency
-// names made that half a minute for a lockfile of 90 KB.)
+// lookup. (Building each candidate key in turn costs the depth of the key times its length for EVERY edge: one deeply
+// nested key with a few thousand dependency names made that half a minute for a lockfile of 90 KB.)
 //
-// It has two callers, which must not answer differently for one lockfile: the tree verifier's optional set
-// (lockGraph) and the admission of an alias dependency (admit.go, which has to know which entry an alias reaches).
+// It has three callers, which must not answer differently for one lockfile: the tree verifier's optional set
+// (lockGraph), its workspace selection (computeReachable) and the admission of an alias dependency (admit.go, which
+// has to know which entry an alias reaches).
 func walkLockEdges(memberPaths, keys []string, names func(key string, kind dirKind) []string, edge func(from, name, to string)) {
 	tree := &dirTree{nodes: []dirNode{{kind: dirRoot}}, index: map[dirChild]int{}, members: map[string]int{}}
 	members, enclosing := membersOuterFirst(memberPaths)
@@ -269,15 +269,10 @@ func walkLockEdges(memberPaths, keys []string, names func(key string, kind dirKi
 }
 
 // lockGraph returns the edges of the lockfile's dependency graph, from each node to the entries it names (out) and
-// back (in, where to holds the source), resolved by walkLockEdges.
-//
-// Same answers as resolveLockDep on a lockfile npm wrote for a workspace whose members do not enclose one another.
-// Three stated differences, each on npm's side:
-//   - a name that is not one package name (it holds "/node_modules/") names nothing; resolveLockDep joins it across
-//     two levels;
-//   - a member inside another member looks in the enclosing member's node_modules before the root's; resolveLockDep
-//     goes from any member straight to the root;
-//   - an entry whose parent directory is not an entry is held by nobody; resolveLockDep finds it from below.
+// back (in, where to holds the source), resolved by walkLockEdges. As in npm:
+//   - a name that is not one package name (it holds "/node_modules/") names nothing;
+//   - a member inside another member looks in the enclosing member's node_modules before the root's;
+//   - an entry whose parent directory is not an entry is held by nobody.
 //
 // Workspace links are not in the walk. A link is a key at the top of the tree and nowhere else (the parser refuses any
 // other), so it is the last candidate for its name: a name that reaches it names no entry, with the link or without.
