@@ -514,6 +514,9 @@ add b -w
 add b@^1.0.0 -w
 add -D b@2.0.0 -w
 add --save-exact b@2.0.0 -w
+add --save-types b@2.0.0 -w
+add --no-save-types b@2.0.0 -w
+add crate:b@2.0.0 -w
 add --save-catalog b@2.0.0 -w
 add --workspace two --filter one
 add --allow-build=b b@2.0.0 -w

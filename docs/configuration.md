@@ -1638,7 +1638,7 @@ the output says so. No check of the tree follows on that route. `--ignore-worksp
 `node_modules` that is a symbolic link. `pnpm remove` is never refused for its form: what the lane cannot carry goes to the ordinary gate.
 
 The lane refuses these, and says why: `--lockfile-dir`, `--no-lockfile`, `--env-file`, `--pnpr-server`, `--workspace-packages`,
-`--merge-git-branch-lockfiles`, `--changeset`, `--include-github-actions`, `add --config`, and an option or a variable for a setting it does not know. Each can
+`--merge-git-branch-lockfiles`, `--changeset`, `--include-github-actions`, `add --config`, an `add` of a crate or a Python package, and an option or a variable for a setting it does not know. Each can
 change what is installed with nothing to judge it by. At their terminal the operator can confirm the one-shot route.
 
 **How.** pnpm resolves in a copy of the manifests with `--lockfile-only`, with scripts and hooks off and an environment built from nothing.

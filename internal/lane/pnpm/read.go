@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -320,6 +321,9 @@ func (c *command) arguments(r *lane.Run) *lane.Stop {
 			}
 			continue
 		}
+		if otherRegistry.MatchString(arg) {
+			return r.Unsupported("the argument " + arg + ", a crate or a Python package, whose dependencies the lane has no evidence on,").As(lane.CommandForm)
+		}
 		name, value := named(arg)
 		names, ok := spec{"argument", name, value}.registry()
 		if !projectlane.ValidPackageName(name) || !ok {
@@ -329,6 +333,9 @@ func (c *command) arguments(r *lane.Run) *lane.Stop {
 	}
 	return nil
 }
+
+// otherRegistry marks a crate or a Python package, which pnpm 12 installs too.
+var otherRegistry = regexp.MustCompile(`\A(?:[^/:]+@)?(?:crate|pypi):|\Apkg:(?:cargo|pypi)/`)
 
 // named reads a package of the command line. npm:name@version is a package
 // under its own name.
