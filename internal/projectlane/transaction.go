@@ -190,6 +190,14 @@ type TreeLayout struct {
 	Check func(ctx context.Context, trees map[string]string) (TreeReport, error)
 	// Assumptions say what the check takes as given.
 	Assumptions []string
+	// Key names everything that decides what is installed, and Mark a file the
+	// manager writes in Root at each install. With both, a tree that an earlier
+	// transaction installed is kept when it has the same key (keptree.go), and
+	// is what the installation starts from when it has another (seed.go).
+	Key, Mark string
+	// Artifacts are the hashes of the packages in the plan, by an id that does
+	// not change with the hash.
+	Artifacts map[string]string
 }
 
 // InstallReport is what happened to the install command. The child's own
@@ -298,6 +306,9 @@ type BindReport struct {
 	// "interrupted" it ended the run; with "published" it arrived during
 	// publication and was deferred until the end of it.
 	Signal string `json:"signal"`
+	// Carried has the manifests that were in the tree before, by their path in
+	// the project, with the identity of the file (FileIdentity).
+	Carried map[string]string `json:"-"`
 }
 
 // errCrash, returned by a test hook, makes the transaction return at once
@@ -345,6 +356,7 @@ type transaction struct {
 
 	root        string // the name of the directory a tree is in
 	filesOnly   bool   // publish the files alone
+	seeded      bool   // the staging directory started from a copy of the tree
 	releaseLock func()
 	crashed     bool
 	keep        bool // keep staging (it holds something the undo could not put back)
@@ -497,6 +509,9 @@ func (t *transaction) run() BindReport {
 	if report, ok := t.checkProject(); !ok {
 		return report
 	}
+	if report, ok := t.keeps(); ok {
+		return report
+	}
 	if report, ok := t.createStaging(); !ok {
 		return report
 	}
@@ -510,16 +525,18 @@ func (t *transaction) run() BindReport {
 		// No install command, no tree: publication of the judged files alone.
 		return t.publish()
 	}
-	if report, ok := t.install(); !ok {
-		return report
+	if err := t.seed(); err != nil {
+		return t.refuse(ReasonStagingFailed, "%v", err)
 	}
-	if err := hook("installed"); err != nil {
-		return t.hookFailure(err)
+	report, ok := t.installed()
+	if !ok && t.seeded && !t.crashed && t.ctx.Err() == nil && (report.Outcome == OutcomeInstallFailed || report.Outcome == OutcomeVerificationFailed) {
+		// The project's own tree may be what stands in the way.
+		if err := t.unseed(); err != nil {
+			return t.refuse(ReasonStagingFailed, "%v", err)
+		}
+		report, ok = t.installed()
 	}
-	if t.ctx.Err() != nil {
-		return t.interrupted()
-	}
-	if report, ok := t.verify(); !ok {
+	if !ok {
 		return report
 	}
 	if err := hook("verified"); err != nil {
@@ -529,6 +546,21 @@ func (t *transaction) run() BindReport {
 		return t.interrupted()
 	}
 	return t.publish()
+}
+
+// installed runs the frozen install in the staging directory and compares what
+// it left with the plan.
+func (t *transaction) installed() (BindReport, bool) {
+	if report, ok := t.install(); !ok {
+		return report, false
+	}
+	if err := hook("installed"); err != nil {
+		return t.hookFailure(err), false
+	}
+	if t.ctx.Err() != nil {
+		return t.interrupted(), false
+	}
+	return t.verify()
 }
 
 // --- admission ---------------------------------------------------------------
@@ -1965,6 +1997,7 @@ func (t *transaction) publish() BindReport {
 	if err := t.clearKept(); err != nil {
 		t.keep = true // the record could not be cleared: staging stays, and says so
 	}
+	t.remember()
 	t.report.Signal = signalOf(t.ctx)
 	return t.end(OutcomePublished, "", "")
 }

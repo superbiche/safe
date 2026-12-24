@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	goruntime "runtime"
 	"slices"
 	"strings"
 
@@ -68,9 +69,12 @@ type need struct{ name, locator string }
 // resolutions, package extensions and peer dependencies change the answer. The
 // two readings have to name the same packages.
 func (c *command) explain(r *lane.Run, lock *lockfile) *lane.Stop {
-	out, code := c.rt.run(c.projection, askLimit, "info", "-A", "-R", "--json")
-	if code != 0 {
-		return failed(r, "Yarn could not describe the plan", out, code, breakageAbove)
+	out := c.told
+	if out == nil {
+		var code int
+		if out, code = c.rt.run(c.projection, askLimit, "info", "-A", "-R", "--json"); code != 0 {
+			return failed(r, "Yarn could not describe the plan", out, code, breakageAbove)
+		}
 	}
 	p, err := readInfo(out, lock)
 	if err != nil {
@@ -85,6 +89,7 @@ func (c *command) explain(r *lane.Run, lock *lockfile) *lane.Stop {
 		return lane.Broken("Yarn's plan has a workspace that its own list does not have", "report it with safe doctor")
 	}
 	c.plan = p
+	c.keep(r, out)
 	return nil
 }
 
@@ -324,7 +329,7 @@ func (c *command) manifest(name string) []byte {
 }
 
 func (c *command) tree() nodetree.Plan {
-	p := nodetree.Plan{Packages: map[string]nodetree.PlanPackage{}, Projects: map[string][]nodetree.PlanEdge{}, State: []string{stateFile, packageMap}}
+	p := nodetree.Plan{Packages: map[string]nodetree.PlanPackage{}, Projects: map[string][]nodetree.PlanEdge{}, State: []string{stateFile, packageMap}, Hidden: true}
 	edges := func(needs []need) (list []nodetree.PlanEdge) {
 		for _, n := range needs {
 			if dir, is := c.plan.dirs[n.locator]; is {
@@ -425,6 +430,11 @@ func (c *command) Publication(r *lane.Run) (request projectlane.BindRequest, sto
 	request.Copy = append(request.Copy, projectlane.File{Rel: c.rt.rc, Content: config.file()})
 	request.Live[c.rt.rc] = "absent"
 	request.Layout.Members, request.Layout.Check, request.Layout.Assumptions = c.dirs(), c.verify, assumptions
+	request.Layout.Key, request.Layout.Mark = c.treeKey(), stateFile
+	request.Layout.Artifacts = map[string]string{}
+	for _, e := range c.plan.lock.entries {
+		request.Layout.Artifacts[e.locator] = e.checksum
+	}
 	request.Env = c.rt.environ()
 	args := []string{"install", "--immutable", "--mode=skip-build"}
 	if c.line.verb == "focus" {
@@ -432,6 +442,44 @@ func (c *command) Publication(r *lane.Run) (request projectlane.BindRequest, sto
 	}
 	request.Argv = c.rt.argv(args...)
 	return request, stop
+}
+
+// treeKey names everything that decides the tree: the judged lockfile, what the
+// manifests ask for, the settings of the linker, the workspaces of the command
+// and the Yarn that installs. A plugin decides what it likes, so a command that
+// needs one has no key.
+func (c *command) treeKey() string {
+	if c.focuser != nil {
+		return ""
+	}
+	key := struct {
+		Yarn, Machine, Lockfile string
+		Settings                map[string]string
+		Manifests               map[string]map[string]json.RawMessage
+		Projects                map[string][]nodetree.PlanEdge
+	}{Yarn: c.rt.version, Machine: goruntime.GOOS + "/" + goruntime.GOARCH, Lockfile: lane.Digest(c.manifest("yarn.lock")),
+		Settings: map[string]string{}, Manifests: map[string]map[string]json.RawMessage{}, Projects: c.tree().Projects}
+	for _, name := range words("nodeLinker nmHoistingLimits nmMode nmSelfReferences supportedArchitectures packageExtensions") {
+		key.Settings[name] = c.known[name].text()
+	}
+	for _, dir := range append([]string{""}, c.dirs()...) {
+		var all map[string]json.RawMessage
+		if json.Unmarshal(c.manifest(path.Join(dir, "package.json")), &all) != nil {
+			return ""
+		}
+		asks := map[string]json.RawMessage{}
+		for _, field := range words("name bin dependencies devDependencies optionalDependencies peerDependencies dependenciesMeta peerDependenciesMeta installConfig resolutions workspaces") {
+			if value, there := all[field]; there {
+				asks[field] = value
+			}
+		}
+		key.Manifests[dir] = asks
+	}
+	raw, err := json.Marshal(key)
+	if err != nil {
+		return ""
+	}
+	return lane.Digest(raw)
 }
 
 func (c *command) focus(r *lane.Run) (args []string, stop *lane.Stop) {
@@ -457,9 +505,8 @@ func (c *command) focus(r *lane.Run) (args []string, stop *lane.Stop) {
 // --- the scripts ----------------------------------------------------------------------------
 
 // Scripts lists what the frozen install left unrun, from the installed files: a
-// Yarn lockfile does not say. The tree is a new one, so every package that has
-// scripts is listed, those the last tree already had included. The project's
-// own scripts are read as npm's are.
+// Yarn lockfile does not say. A package that was carried over from the last tree
+// is not listed again. The project's own scripts are read as npm's are.
 func (c *command) Scripts(r *lane.Run, manifest string, request projectlane.ScriptsRequest) (projectlane.ScriptsReport, error) {
 	tree := request.TreeRoot != ""
 	empty := r.Scratch + "/no-packages.json"
@@ -488,6 +535,9 @@ func (c *command) Scripts(r *lane.Run, manifest string, request projectlane.Scri
 			continue
 		}
 		slices.Sort(places)
+		if places = slices.DeleteFunc(places, r.Carried); len(places) == 0 {
+			continue
+		}
 		item := projectlane.ScriptPackage{Name: e.name, Version: e.version, Path: places[0], RebuildPath: places[0], Events: []string{}}
 		events, gyp, err := projectlane.InstallScripts(r.Project + "/" + places[0])
 		switch {
