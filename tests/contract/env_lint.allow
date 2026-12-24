@@ -2,8 +2,6 @@
 # file<TAB>fragment of the line<TAB>reason. A site is allowed when its line contains the fragment; a reason is required.
 bin/safe	[[ "$name" == SOCKET_* &&	every name of the Socket tool the caller set, matched by the SOCKET_ prefix: it is named on the ignored-variable line and read for nothing else
 bin/safe	for name in ${names[@]+"${names[@]}"}; do [[ -z "$(safe_caller_val	the names of share/env.list, the list safe itself holds: doctor shows which of them the caller set
-bin/safe-audit	safe_caller_val "npm_config_${scope}:registry"	npm's own scoped-registry variable of the package being audited: the audit resolves the registry the delegate will use
-bin/safe-audit	safe_caller_val "NPM_CONFIG_${scope}:registry"	the upper-case spelling of the same npm variable
 lib/gate-lib.sh	if [[ "${!i}" == -- ]]	the positional argument i of the command line safe is gating, not an environment name
 lib/gate-lib.sh	value="$(safe_caller_val "${key}")"	the loop over the caller's names that match npm_config_userconfig/npm_config_globalconfig (read to refuse a relative config path)
 lib/gate-lib.sh	value="$(safe_caller_val "${name}")"	the caller's names that match npm_config_cache/logs_dir/prefix/userconfig/globalconfig, read to find the destination npm will write

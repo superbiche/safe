@@ -721,20 +721,13 @@ case_final_answer_against_rows() {
 
 # ---- the shapes: computed from the real answers above, held byte for byte to the generated file ---------------------------------------------------
 case_shapes_are_the_real_ones() {
-  local entry generated="$TEST_ROOT/shapes.json" held files
+  local entry generated="$TEST_ROOT/shapes.json" files
   { printf '{"generated_by":"tests/contract/lane_auditor.sh from the answers of the real entries (SAFE_TEST_LANE_SHAPES_UPDATE=1 rewrites this file; an edit by hand fails the suite)"'
     for entry in $(ls "$REAL_DIR" | LC_ALL=C sort); do
       files=("$REAL_DIR/$entry"/*.json)
       printf ',"%s":%s' "$entry" "$(lane_shape_derive "${files[@]}")"
     done
     printf '}\n'; } | jq -S . > "$generated"
-  # The report of the Go counts the packages of each lockfile (ticket 2840), which no consumer here reads. The Bash is what a release has: the file gets these members with the slice that
-  # deletes it.
-  held="$generated"
-  if [[ -f "$ROOT/bin/safe-audit" ]] && safe_test_ported safe-audit; then
-    held="$TEST_ROOT/shapes.held.json"
-    jq -S 'walk(if type == "object" then with_entries(select(.key | startswith(".lockfiles") | not)) else . end)' "$generated" > "$held"
-  fi
   if [[ -n "${SAFE_TEST_LANE_SHAPES_UPDATE:-}" ]]; then
     # Regeneration never blesses: it shows what changed, writes only when every case before it passed, and the run is RED whatever happens, so that
     # the file a change leaves behind is confirmed by a run without the variable and read as a diff, never taken for granted.
@@ -743,29 +736,29 @@ case_shapes_are_the_real_ones() {
       fail "shapes: SAFE_TEST_LANE_SHAPES_UPDATE=1 wrote nothing: $FAIL_COUNT case(s) failed before it (a real answer that broke a consumer is not a new shape to record)"
       return
     fi
-    diff <(jq -S . "$LANE_SHAPES_FILE") "$held" >&2 || true
-    if cmp -s "$held" "$LANE_SHAPES_FILE"; then
+    diff <(jq -S . "$LANE_SHAPES_FILE") "$generated" >&2 || true
+    if cmp -s "$generated" "$LANE_SHAPES_FILE"; then
       fail "shapes: SAFE_TEST_LANE_SHAPES_UPDATE=1 was given and nothing changed: run without it"
     else
-      cp -- "$held" "$LANE_SHAPES_FILE"
+      cp -- "$generated" "$LANE_SHAPES_FILE"
       fail "shapes: SAFE_TEST_LANE_SHAPES_UPDATE=1 rewrote $LANE_SHAPES_FILE (the changes are shown above); this run is red by design: read them, then run without the variable"
     fi
     return
   fi
   if [[ -z "${SAFE_TEST_LANE_CASES:-}" ]]; then
-    if cmp -s "$held" "$LANE_SHAPES_FILE"; then
+    if cmp -s "$generated" "$LANE_SHAPES_FILE"; then
       pass "shapes: the generated file is exactly what the real answers give"
     else
-      diff <(jq -S . "$LANE_SHAPES_FILE") "$held" >&2 || true
+      diff <(jq -S . "$LANE_SHAPES_FILE") "$generated" >&2 || true
       fail "shapes: tests/lib/lane_auditor_shapes.json is not what the real entries answer (regenerate it with SAFE_TEST_LANE_SHAPES_UPDATE=1, never by hand)"
     fi
   else
     # a partial run: each entry it ran is compared with the file's
     for entry in $(ls "$REAL_DIR" | LC_ALL=C sort); do
-      if [[ "$(jq -S --arg e "$entry" '.[$e]' "$held")" == "$(jq -S --arg e "$entry" '.[$e]' "$LANE_SHAPES_FILE")" ]]; then
+      if [[ "$(jq -S --arg e "$entry" '.[$e]' "$generated")" == "$(jq -S --arg e "$entry" '.[$e]' "$LANE_SHAPES_FILE")" ]]; then
         pass "shapes: the entry $entry is exactly what its real answers give"
       else
-        diff <(jq -S --arg e "$entry" '.[$e]' "$LANE_SHAPES_FILE") <(jq -S --arg e "$entry" '.[$e]' "$held") >&2 || true
+        diff <(jq -S --arg e "$entry" '.[$e]' "$LANE_SHAPES_FILE") <(jq -S --arg e "$entry" '.[$e]' "$generated") >&2 || true
         fail "shapes: the entry $entry of tests/lib/lane_auditor_shapes.json is not what the real entry answers (regenerate it with SAFE_TEST_LANE_SHAPES_UPDATE=1, never by hand)"
       fi
     done
@@ -1081,7 +1074,7 @@ case_stand_in_scan() {
 
 
 # ---- every kind of acceptance the real door writes, and what the gate's judging does with each ----------------------------------------------------------
-# The door's own kinds (bin/safe-audit lane_acceptances_command): a local exact approval, a followed operator-signed grant, a followed advisory override
+# The door's own kinds (safe-audit lane-acceptances): a local exact approval, a followed operator-signed grant, a followed advisory override
 # and a followed install allowance, besides the standing tolerance. Each is produced by seeding the store it reads (the stores of the case's home),
 # asking the REAL door, and giving its answer to the gate's judging with a finding that stands without it.
 ACC_SIGNER=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
@@ -1594,12 +1587,13 @@ case_no_socket_helper() {
   fresh path; printf '#!/bin/sh\nexit 0\n' > "$bin/socket"; chmod +x "$bin/socket"; refuses "a socket program on the PATH"
   fresh cache; printf '{"local":{"socket":"/somewhere/socket"}}\n' > "$home/.config/safe/audit/tools.json"; refuses "a Socket tool named by the tool cache"
   # the directories under the home the reader falls back to, read from the auditor's own list
+  [[ -n "$(lane_probe_dirs)" ]] || fail "no-socket helper: the auditor's list of fallback directories could not be read"
   local d
   while IFS= read -r d; do
     fresh "fb-${d//[\/.]/_}"
-    mkdir -p "$home/${d#\$HOME/}"; printf '#!/bin/sh\nexit 0\n' > "$home/${d#\$HOME/}/socket"; chmod +x "$home/${d#\$HOME/}/socket"
+    mkdir -p "$home/$d"; printf '#!/bin/sh\nexit 0\n' > "$home/$d/socket"; chmod +x "$home/$d/socket"
     refuses "a socket program in the fallback directory $d"
-  done < <(sed -n '/^TOOL_PROBE_DIRS=(/,/^)/p' "$ROOT/bin/safe-audit" | grep -o '"\$HOME/[^"]*"' | tr -d '"')
+  done < <(lane_probe_dirs)
   fresh login; printf 'export PATH="%s:$PATH"\n' "$dir/login-bin" > "$home/.profile"; mkdir -p "$dir/login-bin"; printf '#!/bin/sh\nexit 0\n' > "$dir/login-bin/socket"; chmod +x "$dir/login-bin/socket"
   refuses "a socket program on the PATH a login shell gives"
   fresh unreadable; printf '{"local":{}}\n' > "$home/.config/safe/audit/tools.json"; chmod 000 "$home/.config/safe/audit/tools.json"

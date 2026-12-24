@@ -42,8 +42,10 @@ out="$(probe_run 'set -- --no-init version; source "$SAFE_TEST_RUN" >/dev/null; 
 [[ "$out" == "malice-pkg BLOCKED;fine-pkg CLEAR;" ]] && pass "a block in the record's store is consulted whatever store a variable names empty" || fail "block: $out"
 out="$(probe_run 'set -- --no-init version; source "$SAFE_TEST_RUN" >/dev/null; printf "%s\n%s\n" "$CONFIG_DIR" "$DATA_DIR"')"
 [[ "$out" == "$CFG/run"$'\n'"$DATA/run" ]] && pass "safe-run keeps its stores at <config>/run and <data>/run of the record" || fail "safe-run roots: $out"
-out="$(env "${OLD[@]}" SAFE_TEST_AUDIT="$L/safe-audit" bash -c 'set -- --no-init --version; source "$SAFE_TEST_AUDIT" >/dev/null; printf "%s\n%s\n%s\n%s\n" "$CONFIG_DIR" "$DATA_DIR" "$RUN_STORE_DIR" "$(socket_cache_dir)"' 2>/dev/null)"
-[[ "$out" == "$CFG/audit"$'\n'"$DATA/audit"$'\n'"$CFG/run"$'\n'"$(safe_test_root "$L" cache)/socket" ]] && pass "safe-audit keeps its state at <config>/audit, <data>/audit, <config>/run and <cache>/socket of the record" || fail "safe-audit roots: $out"
+out="$(env "${OLD[@]}" "$L/safe-audit" --no-init status 2>&1)"
+[[ "$out" == *"config: $CFG/audit"$'\n'"data:   $DATA/audit"$'\n'* && "$out" != *"$OTHER"* ]] && pass "safe-audit keeps its state at <config>/audit and <data>/audit of the record" || fail "safe-audit roots: $out"
+RC=0; env "${OLD[@]}" "$L/safe-audit" --no-init package-audit malice-pkg@1.0.0 >"$W/o" 2>"$W/e" </dev/null || RC=$?
+[[ "$RC" == 20 && "$(cat "$W/o")" == *blocklist* ]] && pass "safe-audit reads the blocklist of the record's store whatever store a variable names empty" || fail "safe-audit blocklist: rc=$RC $(tail -n 3 "$W/o" "$W/e")"
 out="$(env "${OLD[@]}" bash -c "SAFE_ROOT_RUN_CONFIG='$CFG/run'; source '$L/safe-gate-lib.sh'; if safe_gate_host_allow_matches elsewhere-pkg@1.0.0 npm; then echo MATCH; else echo NOMATCH; fi" 2>/dev/null)"
 [[ "$out" == NOMATCH ]] && pass "the install gate library takes no store from the environment" || fail "gate-lib: $out"
 
@@ -109,7 +111,7 @@ grep -q 'NOT the defaults of the passwd home' "$W/o" && pass "doctor says so too
 
 # --- 4. a development checkout with no record never touches the home ---------------------------------------------------------------------------------
 DEV="$W/dev"; mkdir -p "$DEV/bin" "$DEV/lib" "$DEV/share" "$DEV/docs/contract"
-for f in safe safe-run safe-audit; do cp "$ROOT/bin/$f" "$DEV/bin/$f"; done
+for f in safe safe-run; do cp "$ROOT/bin/$f" "$DEV/bin/$f"; done; cp "$W/safe-core" "$DEV/bin/safe-audit"
 cp "$ROOT/lib/gate-lib.sh" "$DEV/lib/"; cp "$ROOT/share/tools.list" "$DEV/share/"; cp "$ROOT/docs/contract/agent-contract.json" "$DEV/docs/contract/"; cp "$W/safe-core" "$DEV/bin/safe-core"
 HOMEDIR="$W/dev-home"; mkdir -p "$HOMEDIR"
 RC=0; ( cd "$W" && env HOME="$HOMEDIR" "$DEV/bin/safe" status ) >"$W/o" 2>"$W/e" || RC=$?

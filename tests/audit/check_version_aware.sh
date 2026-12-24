@@ -39,31 +39,6 @@ SAFE_AUDIT="$(safe_test_front "$LAYOUT")/safe-audit"
 SAFE_RUN="$(safe_test_front "$LAYOUT")/safe-run"
 
 
-# Different projects share a single receipt store. Throw away no other
-# writer's answer when publishing a replacement, including a revocation.
-parallel_install_writes() (
-  local layout i pid
-  local -a pids=()
-  layout=$(safe_test_layout "$ROOT" "$TEST_ROOT/parallel" --strict-env --roots-under "$TEST_ROOT/parallel-roots")
-  set -- --no-init --version
-  source "$layout/safe-audit" >/dev/null
-  safe_scratch_ensure() { TMPDIR="$SAFE_TEST_ROOT/tmp"; }
-  mkdir -p "$RUN_STORE_DIR"
-  printf '%s\n' '{"packages":{"npm:removed":{"version":"1.0.0"}},"extra":7}' >"$INSTALL_KNOWN_FILE"
-  for i in {1..10}; do
-    mark_install_known npm "peer$i" 1.0.0 GO '[]' "" & pids+=("$!")
-    record_local_install_approval npm "peer$i" 1.0.0 & pids+=("$!")
-  done
-  revoke_checked_install npm removed 1.0.0 & pids+=("$!")
-  for pid in "${pids[@]}"; do wait "$pid" || exit 1; done
-  jq -e '.extra == 7 and .packages["npm:removed"] == null and
-         (.packages | length) == 10 and (.approvals | length) == 10' "$INSTALL_KNOWN_FILE" >/dev/null
-)
-if ! safe_test_ported safe-audit; then   # internal/pkgaudit has these cases for the Go
-  parallel_install_writes
-  pass "parallel receipts, approvals and revocation survive one another"
-fi
-
 # --- mock curl ---------------------------------------------------------------
 # Registry requests serve MOCK_REGISTRY_FIXTURE (fail with MOCK_REGISTRY_STATUS).
 # OSV requests are version-aware: when the posted body carries a version equal
@@ -405,75 +380,6 @@ expect_no_grep() {
   fi
   return 0
 }
-
-# A dedicated layout has no host grants and no interactive terminal.
-# Its public key belongs to a 32-byte all-zero test seed, only in scratch.
-last_install_publishes() (
-  local layout host state dir sync word
-  layout=$(safe_test_layout "$ROOT" "$TEST_ROOT/origin" --strict-env --roots-under "$TEST_ROOT/origin-roots")
-  state="$(safe_test_root "$layout" data)/run"
-  sync="$(safe_test_root "$layout" home)/Sync/state/safe"
-  dir="$(safe_test_root "$layout" config)/run"
-  [[ "$state" == "$TEST_ROOT/"* && "$sync" == "$TEST_ROOT/"* && "$dir" == "$TEST_ROOT/"* ]]
-  mkdir -p "$state" "$sync" "$dir"
-  host=$(hostname -s)
-  jq -cn --arg h "$host" '{($h):"O2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik="}' > "$dir/install-peers.json"
-  head -c 32 /dev/zero > "$state/install-identity"
-  chmod 600 "$state/install-identity"
-  set -- --no-init --version
-  source "$layout/safe-audit" >/dev/null
-  [[ "$RUN_STORE_DIR" == "$dir" ]]
-  local statement="$sync/install-decisions.$host.json"
-  {
-    mark_install_known npm rulesync 50.0.0 GO '[]' ""
-    jq -e '(.payload|@base64d|fromjson).decisions[0].version=="50.0.0"' "$statement" >/dev/null
-    mark_install_known npm rulesync 52.0.0 GO '[]' ""
-    jq -e '(.payload|@base64d|fromjson).decisions | any(.name=="rulesync" and .version=="52.0.0")' "$statement" >/dev/null
-    jq -e '(.payload|@base64d|fromjson).decisions | length==2' "$statement" >/dev/null
-    [[ ! -e "$dir/host-allow.json" && $(stat -c %a "$statement") == 600 ]]
-    revoke_checked_install npm rulesync 50.0.0
-    jq -e '(.payload|@base64d|fromjson).decisions | length==1 and .[0].version=="52.0.0"' "$statement" >/dev/null
-    revoke_checked_install npm rulesync 52.0.0
-    jq -e '(.payload|@base64d|fromjson).decisions | all(.version!="52.0.0")' "$statement" >/dev/null
-    # Several prompts may refer to a single artifact. Later answers must
-    # retain exactly the accepted advisory IDs, without widening scope.
-    record_local_install_approval npm root 1.0.0 BLOCK_TTY_OVERRIDE '["GHSA-2"]'
-    record_local_install_approval npm root 1.0.0 TOLERATED_WARN_TTY_OVERRIDE
-    record_local_install_approval npm root 1.0.0 BLOCK_TTY_OVERRIDE '["GHSA-1"]'
-    record_local_install_approval npm root 1.0.0 SOCKET_RATE_LIMIT_COMMAND_OVERRIDE
-    record_local_install_approval npm root 1.0.0 INFRA_TTY_OVERRIDE
-    record_local_install_approval npm root 2.0.0 SOCKET_RATE_LIMIT_COMMAND_OVERRIDE
-    record_local_install_approval npm unnamed 1.0.0 TOLERATED_WARN_TTY_OVERRIDE '[]' closure '{"advisories":["GHSA-4"],"wait":false}'
-    record_local_install_approval npm child 1.0.0 BLOCK_TTY_OVERRIDE '["GHSA-3"]' closure
-    record_local_install_approval npm child 1.0.0 TOLERATED_WARN_TTY_OVERRIDE '[]' closure '{"advisories":["GHSA-5"],"wait":false}'
-    record_local_install_approval npm child 1.0.0 TOLERATED_WARN_TTY_OVERRIDE '[]' closure '{"advisories":[],"wait":true}'
-    jq -e '(.payload|@base64d|fromjson).decisions | length==4 and
-      any(.name=="root" and .version=="1.0.0" and .advisories==["GHSA-1","GHSA-2"] and (.closure|not)) and
-      any(.name=="child" and .closure and .closure_block and .advisories==["GHSA-3"]) and
-      any(.name=="child" and .closure and (.closure_block|not) and .wait and .advisories==["GHSA-5"]) and
-      any(.name=="unnamed" and .closure and (.closure_block|not) and .advisories==["GHSA-4"])' "$statement" >/dev/null
-    record_local_install_approval npm child 1.0.0 GO_SOCKET_CONFIRMED
-    jq -e '(.payload|@base64d|fromjson).decisions | map(select(.name=="child")) | length==3 and
-      any((.closure|not) and (.advisories==null)) and any(.closure_block and .advisories==["GHSA-3"])' "$statement" >/dev/null
-    record_local_install_approval npm overflow 1.0.0 BLOCK_TTY_OVERRIDE "$(jq -cn '[range(65)|tostring]')" closure 2>"$state/limit"
-    grep -q 'sharing limits' "$state/limit"
-    jq -e '(.payload|@base64d|fromjson).decisions | all(.name!="overflow")' "$statement" >/dev/null
-    read -r word
-    [[ $word == caller ]]
-  } <<<caller
-  # Losing publication confirmation never repeats the local receipt write.
-  printf '#!/bin/bash\necho called >>"%s/calls"\nprintf "safe-install-decisions/1\\0publish\\0end\\0"\nexit 3\n' "$state" > "$layout/late"
-  chmod 700 "$layout/late"
-  CORE_EXE="$layout/late"
-  mark_install_known npm late 1.0.0 GO '[]' "" 2>"$state/diag"
-  grep -q 'sharing unconfirmed' "$state/diag"
-  [[ $(<"$state/calls") == called ]]
-  jq -e '.packages["npm:late"].times_used==1' "$INSTALL_KNOWN_FILE" >/dev/null
-)
-if ! safe_test_ported safe-audit; then
-  last_install_publishes
-  pass "the final receipt publishes without a host edit, and late publication failures never retry"
-fi
 
 # A fixed public test vector for a peer, with no host pin or GPG ledger.
 # The same signature covers one exact npm version on both install paths.
@@ -1144,31 +1050,6 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 23. vparse orders SemVer prerelease identifiers per spec (unit-level)
-# ---------------------------------------------------------------------------
-if ! safe_test_ported safe-audit; then
-sed '$d' "$ROOT/bin/safe-audit" > "$TEST_ROOT/audit-lib.sh"
-safe_test_write_roots "$TEST_ROOT" "$TEST_ROOT.roots" || exit 1   # the copy of the program text has a record beside it, as a program has
-if (
-  SAFE_AUDIT_NO_INIT=1
-  # shellcheck source=/dev/null
-  source "$TEST_ROOT/audit-lib.sh" >/dev/null 2>&1
-  jq -n "$JQ_VSEMVER"'
-    vlt("1.0.0-alpha.2"; "1.0.0-alpha.10")
-    and vlt("1.0.0-alpha.10"; "1.0.0")
-    and vlt("1.0.0-alpha"; "1.0.0-alpha.1")
-    and vlt("1.0.0-alpha.beta"; "1.0.0-beta")
-    and vlt("0e0.0.0"; "0.0.1")
-    and vlt("1e2.0.0"; "1.0.0")
-  ' | grep -q '^true$'
-); then
-  pass "prerelease identifiers compare per SemVer, not lexically"
-else
-  fail "prerelease identifiers compare per SemVer, not lexically"
-fi
-fi
-
-# ---------------------------------------------------------------------------
 # 24. Version-qualified override keys degrade resolution too
 # ---------------------------------------------------------------------------
 prepare_case overrides-qualified
@@ -1623,29 +1504,6 @@ if expect_status 10 "a malformed prerelease dist-tag target degrades"; then
 fi
 
 # ---------------------------------------------------------------------------
-# 44. version_is_exact enforces full SemVer grammar (unit-level)
-# ---------------------------------------------------------------------------
-if ! safe_test_ported safe-audit; then
-if (
-  SAFE_AUDIT_NO_INIT=1
-  # shellcheck source=/dev/null
-  source "$TEST_ROOT/audit-lib.sh" >/dev/null 2>&1
-  for bad in 1.0.0-01 01.0.0 1.0.0-alpha..1 1.0.0-.alpha 1.0.0-alpha. 0e0.0.0; do
-    ! version_is_exact npm "$bad" || exit 1
-  done
-  for good in 1.0.0 1.0.0-alpha.1 1.0.0-0 1.0.0+build.1 v1.0.0-rc.1+meta.2; do
-    version_is_exact npm "$good" || exit 1
-  done
-  version_is_exact go v1.2.3 || exit 1
-  ! version_is_exact go 1.2.3 || exit 1
-); then
-  pass "version_is_exact enforces full SemVer grammar"
-else
-  fail "version_is_exact enforces full SemVer grammar"
-fi
-fi
-
-# ---------------------------------------------------------------------------
 # 45. effective-sources plumbing: single derivation for readers
 #     (delta-4 findings 3.2 and N1)
 # ---------------------------------------------------------------------------
@@ -1788,27 +1646,6 @@ fi
 # 50. node-semver limits: a numeric core beyond MAX_SAFE_INTEGER is a TAG to
 #     npm, never a version (delta-5 finding 4)
 # ---------------------------------------------------------------------------
-if ! safe_test_ported safe-audit; then
-if (
-  SAFE_AUDIT_NO_INIT=1
-  # shellcheck source=/dev/null
-  source "$TEST_ROOT/audit-lib.sh" >/dev/null 2>&1
-  version_is_exact npm 9007199254740991.0.0 || exit 1
-  ! version_is_exact npm 9007199254740992.0.0 || exit 1
-  long_pre=$(printf 'a%.0s' {1..260})
-  ! version_is_exact npm "1.0.0-${long_pre}" || exit 1
-  # node-semver measures the 256-char ceiling on the RAW input, v included
-  # (delta-6 finding 4): v1.0.0- plus 249 chars = 256 raw (ok), 250 = 257.
-  pre_249=$(printf 'a%.0s' {1..249})
-  pre_250=$(printf 'a%.0s' {1..250})
-  version_is_exact npm "v1.0.0-${pre_249}" || exit 1
-  ! version_is_exact npm "v1.0.0-${pre_250}" || exit 1
-); then
-  pass "npm version grammar enforces node-semver limits"
-else
-  fail "npm version grammar enforces node-semver limits"
-fi
-fi
 prepare_case huge-core-tag
 cat > "$FIXTURES/packument-hugetag.json" <<'JSON'
 {
@@ -2951,44 +2788,6 @@ else
   fail "the vault call timeout keeps its diagnosis"
 fi
 
-# A missing plain tool is a refusal (ticket 1682, B1): with no timeout in the system directories the auditor does not start (exit 100), naming the tool, the
-# directories and the package; it is no longer a degrade-to-WARN of one call. The call that could not be bounded is never started.
-if ! safe_test_ported safe-audit; then   # the Go ends a call itself, with no timeout program
-NOTIMEOUT_BIN="$TEST_ROOT/no-timeout-bin"
-mkdir -p "$NOTIMEOUT_BIN"
-for _b in /usr/bin/* /bin/*; do
-  [[ -e "$NOTIMEOUT_BIN/$(basename "$_b")" ]] && continue
-  ln -s "$_b" "$NOTIMEOUT_BIN/$(basename "$_b")" 2>/dev/null || true
-done
-rm -f "$NOTIMEOUT_BIN/timeout"
-prepare_case socket-no-timeout-binary
-fixture="$(osv_fixture_empty)"
-nt_start=$SECONDS
-SAFE_AUDIT_SAVED="$SAFE_AUDIT"
-SAFE_AUDIT="$(safe_test_front "$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-notimeout" --system-path "$MOCKBIN:$NOTIMEOUT_BIN")")/safe-audit"
-run_check \
-  MOCK_REGISTRY_FIXTURE="$FIXTURES/packument.json" \
-  MOCK_OSV_FIXTURE="$fixture" \
-  MOCK_SOCKET_MODE=hang \
-  -- brace-expansion@2.1.4 --ecosystem npm
-SAFE_AUDIT="$SAFE_AUDIT_SAVED"
-nt_elapsed=$((SECONDS - nt_start))
-if expect_status 100 "no timeout binary refuses 100"; then
-  pass "no timeout binary refuses 100"
-fi
-if (( nt_elapsed < 30 )); then
-  pass "the unboundable call is never started ($nt_elapsed s)"
-else
-  fail "the unboundable call is never started ($nt_elapsed s)"
-fi
-if tail -n 1 "$ERR_FILE" | grep -q 'safe: BLOCKED — timeout is missing: safe looks for its tools only in .* install coreutils, then retry'; then
-  pass "the refusal names the tool, the directories and the package"
-else
-  cat "$ERR_FILE" >&2
-  fail "the refusal names the tool, the directories and the package"
-fi
-fi
-
 prepare_case direct-warn-hints
 fixture="$(osv_fixture_affecting_high)"
 run_check \
@@ -3606,32 +3405,6 @@ if expect_grep "$OUT_FILE" "blocklist file unreadable" "non-object blocklist ent
   pass "non-object blocklist entry names its cause"
 fi
 
-# ---------------------------------------------------------------------------
-# The blocklist is read once, and a lookup has three answers (ticket 1885): the
-# document that was validated is the one that is searched, and a lookup that
-# fails is breakage (WARN, its own cause), never "not blocked".
-# ---------------------------------------------------------------------------
-# A jq in front of the real one, for the blocklist cases of ticket 1885: `tear N` lets the N first readings of blocked.json through and tears the file right
-# after the Nth (a store replaced between its validation and its search), `lookup NAME` fails every lookup of NAME in it. blocklist_jq_off removes it.
-# A reading is a jq that is given the file, or the one that validates what was read of it (the reader opens the file itself since ticket 3599).
-blocklist_jq() {
-  printf '%s' "${2:-}" > "$TEST_ROOT/blocklist-jq.arg"
-  printf '#!/usr/bin/bash\nhow=%q state=%q file=%q\n' "$1" "$TEST_ROOT/blocklist-jq.arg" "$CASE_RUN_CONFIG/blocked.json" > "$MOCKBIN/jq"
-  cat >> "$MOCKBIN/jq" <<'JQ'
-arg="$(<"$state")"
-[[ "$how" != lookup || " $* " != *" --arg p $arg "*packages* ]] || exit 5
-rc=0; /usr/bin/jq "$@" || rc=$?
-[[ "$how" == tear && "$arg" -gt 0 ]] || exit "$rc"
-for a in "$@"; do
-  [[ "$a" == */blocked.json || "$a" == *'"not a blocklist"'* ]] || continue
-  printf '%s' "$((arg - 1))" > "$state"
-  (( arg > 1 )) || printf '{ torn' > "$file"
-done
-exit "$rc"
-JQ
-  chmod +x "$MOCKBIN/jq"
-}
-blocklist_jq_off() { rm -f -- "$MOCKBIN/jq" "$TEST_ROOT/blocklist-jq.arg"; }
 fixture="$(osv_fixture_empty)"
 check_blocklist_once() { # $1 expected status, $2 pattern of the blocklist line, $3 label
   run_check \
@@ -3639,17 +3412,8 @@ check_blocklist_once() { # $1 expected status, $2 pattern of the blocklist line,
     MOCK_OSV_FIXTURE="$fixture" \
     MOCK_SOCKET_MODE=ok \
     -- brace-expansion@2.1.4 --ecosystem npm
-  blocklist_jq_off
   if expect_status "$1" "$3" && expect_grep "$OUT_FILE" "$2" "$3" && expect_no_grep "$OUT_FILE" "PASS \(not blocked\)" "$3"; then pass "$3"; fi
 }
-if ! safe_test_ported safe-audit; then
-prepare_case blocklist-torn-after-validation
-printf '{"packages": {"brace-expansion": {"reason": "op-1885"}}}\n' > "$CASE_RUN_CONFIG/blocked.json"
-blocklist_jq tear 1
-check_blocklist_once 20 "BLOCKED \(op-1885\)" "a blocklist torn right after its validation still blocks what it named"
-
-[[ "$(<"$CASE_RUN_CONFIG/blocked.json")" == '{ torn' ]] || fail "the stand-in did not tear the blocklist: the row above proves nothing"
-fi
 
 # jq keeps the last of two members with one name: a second "packages" emptied the list, and the package read as "not blocked" (ticket 3599).
 prepare_case blocklist-packages-twice
@@ -3660,12 +3424,6 @@ prepare_case blocklist-entry-twice
 printf '{"packages": {"brace-expansion": {"reason": "op-3599"}, "x": {"reason": "a", "reason": "b"}}}\n' > "$CASE_RUN_CONFIG/blocked.json"
 check_blocklist_once 10 "blocklist file unreadable" "a blocklist that names a member twice in one entry is unreadable"
 
-if ! safe_test_ported safe-audit; then
-prepare_case blocklist-lookup-fails
-printf '{"packages": {"brace-expansion": {"reason": "op-1885"}}}\n' > "$CASE_RUN_CONFIG/blocked.json"
-blocklist_jq lookup brace-expansion
-check_blocklist_once 10 "blocklist file unreadable" "a blocklist lookup that fails warns with its own cause"
-fi
 
 # An entry is a block whatever its reason says: an empty one read as "not blocked".
 prepare_case blocklist-empty-reason
@@ -4093,7 +3851,7 @@ for pair in "npm:brace-expansion:2.1.4:$(osv_fixture_affecting_high)" "python:re
     -- "${fb_pkg}@${fb_ver}" --ecosystem "$fb_eco" --gate install
   expect_status 0 "2126-4 ($fb_eco): step 2 clean GO exits 0" && pass "2126-4 ($fb_eco): step 2 clean GO exits 0"
   # the Go exports the approval itself, so the receipt is free to be what it is for: the evidence of the last check
-  ! safe_test_ported safe-audit || { before_slot="$(slot_snap_2126 "${fb_eco}:${fb_pkg}")"; [[ "$(jq -r .verdict <<<"$before_slot")" == GO ]] || before_slot='not clean evidence'; }
+  { before_slot="$(slot_snap_2126 "${fb_eco}:${fb_pkg}")"; [[ "$(jq -r .verdict <<<"$before_slot")" == GO ]] || before_slot='not clean evidence'; }
   [[ "$(slot_snap_2126 "${fb_eco}:${fb_pkg}")" == "$before_slot" && "$(approvals_snap_2126)" == "$before_appr" ]] \
     && pass "2126-4 ($fb_eco): clean GO leaves protected receipt & approvals unchanged" \
     || fail "2126-4 ($fb_eco): clean GO modified slot/approvals: $(slot_snap_2126 "${fb_eco}:${fb_pkg}")"
@@ -4101,7 +3859,7 @@ for pair in "npm:brace-expansion:2.1.4:$(osv_fixture_affecting_high)" "python:re
     MOCK_OSV_MATCH_VERSION="$fb_ver" MOCK_SOCKET_MODE=ok \
     -- "${fb_pkg}@${fb_ver}" --ecosystem "$fb_eco" --gate install
   expect_status 22 "2126-4 ($fb_eco): step 3 adverse exits 22" && pass "2126-4 ($fb_eco): step 3 adverse exits 22"
-  ! safe_test_ported safe-audit || before_slot=null   # and clean evidence never outlives a finding
+  before_slot=null   # and clean evidence never outlives a finding
   [[ "$(slot_snap_2126 "${fb_eco}:${fb_pkg}")" == "$before_slot" && "$(approvals_snap_2126)" == "$before_appr" ]] \
     && pass "2126-4 ($fb_eco): slot & approvals unchanged after adverse again" \
     || fail "2126-4 ($fb_eco): slot/approvals changed after adverse again"
@@ -4376,7 +4134,7 @@ expect_status 15 "2126-10(b): followed pin without ledger exits 15" && pass "212
 expect_stderr_exact_2126() {
   local want="$1" label="$2" got
   got="$(cat "$ERR_FILE")"
-  ! safe_test_ported safe-audit || want="$(uniq <<<"$want")"   # the Go says a line once
+  want="$(uniq <<<"$want")"   # the Go says a line once
   if [[ "$got" == "$want" ]]; then
     pass "$label"
   else

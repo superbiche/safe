@@ -29,7 +29,7 @@ TEST_ROOT="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
 
 SIX='SAFE_AUDIT_BIN|SAFE_AUDIT_PATH|SAFE_GATE_AUDIT_BIN|SAFE_GATE_LIB|SAFE_CORE_BIN|SAFE_RUN_PATH'
-PROGRAMS=(bin/safe lib/gate-lib.sh bin/safe-audit bin/safe-run)
+PROGRAMS=(bin/safe lib/gate-lib.sh bin/safe-run)
 LINTED=("${PROGRAMS[@]}" share/scanner.mjs)   # the adapter is code the host runs: it names its auditor by the path install.sh rendered into it
 
 # ---- 1. the lint ----------------------------------------------------------------------------------------------------------------------------
@@ -154,7 +154,7 @@ for f in "${PROGRAMS[@]}"; do
   mutant="$TEST_ROOT/own-mutant"; { cat "$ROOT/$f"; printf '\n: "${SAFE_AGENT_CONTRACT:-}"\n'; } > "$mutant"
   grep -q 'SAFE_AGENT_CONTRACT' "$mutant" || fail "lint mutation: SAFE_AGENT_CONTRACT"
 done
-pass "lint: a file of safe's own located through a configuration/data root or a variable, put in each of the four programs, is seen"
+pass "lint: a file of safe's own located through a configuration/data root or a variable, put in each of the programs, is seen"
 
 # the two resolvers are held by their bodies (as gate_lib_path is): the sibling of the dispatcher, and no environment variable, no HOME or configuration
 # directory and no PATH lookup (`command -v`, a PATH walk). A behavioural case for the route that calls the runner is in
@@ -252,6 +252,7 @@ if ! ( cd "$ROOT" && env -i HOME="$INST" PATH="$(dirname "$(real_tool go)"):/usr
   tail -n 20 "$install_log" >&2; fail "install.sh could not be run into the isolated home"; printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; exit 1
 fi
 . "$ROOT/tests/lib/safe-core.sh"
+safe_core_test_prepare "$ROOT" "$TEST_ROOT/test-core" || { fail "the test build of the core"; exit 1; }
 safe_test_deny_network "$BIN" "$TEST_ROOT/netdeny" || { fail "the installed copies could not be given the refusing curl"; exit 1; }
 RUN_CONFIG="$INST/.config/safe/run"
 mkdir -p "$RUN_CONFIG"

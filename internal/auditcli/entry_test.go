@@ -63,22 +63,14 @@ func TestEntryInvalid(t *testing.T) {
 	check([]string{"--no-init", "--unknown"}, "unknown command: --unknown")
 }
 
-func TestStandaloneCapabilities(t *testing.T) {
-	b, err := os.ReadFile("../../bin/safe-audit")
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestCapabilitiesNameCommands(t *testing.T) {
 	seen := map[string]bool{}
-	names := strings.Fields(capabilityNames)
-	for _, name := range names {
+	for _, name := range strings.Fields(capabilityNames) {
 		cmd, _, _ := strings.Cut(name, ".")
 		if seen[name] || commands[cmd] == "" {
 			t.Errorf("invalid capability %q", name)
 		}
 		seen[name] = true
-	}
-	if !strings.Contains(string(b), "declare -ar SAFE_AUDIT_CAPABILITY_NAMES=(\n  "+strings.Join(names, "\n  ")+"\n)\n") {
-		t.Fatal("run scripts/render-audit-help")
 	}
 }
 

@@ -44,6 +44,28 @@ func files(t *testing.T, dir string) (list []string) {
 	return list
 }
 
+// repo-audit has one machine, this one: only --verbose names it.
+func TestWhatAScanSaysOfItsProgress(t *testing.T) {
+	for _, args := range [][]string{nil, {"--verbose"}} {
+		m := newMachine(t)
+		m.scanners(t)
+		project := m.project(t)
+		if code := Scan(m.h, "repo-audit", append(args, project)); code != 0 {
+			t.Fatalf("exit %d: %s", code, m.stderr(t))
+		}
+		said := m.stderr(t)
+		hasAll(t, "stderr", said, "repo-audit: starting project "+project, "repo-audit: finished project "+project)
+		for _, line := range strings.Split(said, "\n") {
+			if strings.Contains(line, "repo-audit: ") && strings.Contains(line, "local") {
+				t.Errorf("a machine is named: %s", line)
+			}
+		}
+		if verbose := strings.Contains(said, "lockfile: "+project+"/package-lock.json"); verbose != (args != nil) {
+			t.Errorf("%v: %s", args, said)
+		}
+	}
+}
+
 // A gate or a script that scans a project names its own file. What the
 // operator keeps of the day must not become that project's.
 func TestAReportWithAFileOfItsOwnIsKeptNowhereElse(t *testing.T) {
@@ -90,6 +112,25 @@ func TestAReportWithAFileOfItsOwnIsKeptNowhereElse(t *testing.T) {
 			t.Errorf("no %s in %q", name, files(t, m.data))
 		}
 	}
+}
+
+// The operator's report of yesterday is part of today's. When it cannot be
+// read there is no report, and the files that were there stay as they were.
+func TestAReportThatCannotBeAssembledIsAScanWithoutVerdict(t *testing.T) {
+	m := newMachine(t)
+	m.scanners(t)
+	project := m.project(t)
+	write(t, m.data+"/results/local/1900-01-01"+scanreport.ReportSuffix, "{")
+	write(t, m.data+"/sbom/local/1900-01-01"+scanreport.SBOMSuffix, `{"components":[]}`)
+	out := write(t, m.dir+"/result.json", "previous")
+	before := files(t, m.data)
+	if code := Scan(m.h, "repo-audit", []string{project, "--deps-only", "--no-cache"}); code == 0 {
+		t.Error("exit 0")
+	}
+	if after := files(t, m.data); !slices.Equal(after, before) || read(t, out) != "previous" || strings.Contains(m.stdout(t), "VERDICT") {
+		t.Errorf("published: %q\n%s", after, m.stdout(t))
+	}
+	hasAll(t, "stderr", m.stderr(t), "no verdict")
 }
 
 func TestAStoredResultIsReplayedOnlyForTheSameEvidence(t *testing.T) {

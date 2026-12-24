@@ -61,16 +61,13 @@ SUITES=(
   tests/audit/check_version_aware.sh
   tests/audit/socket_tier.sh
   tests/audit/evidence_only.sh
-  tests/audit/cli_args.sh
   tests/audit/tools_scan.sh
   tests/audit/smoke.sh
   tests/audit/ecosystem_audits.sh
   tests/audit/scan_cache.sh
-  tests/audit/scan_report.sh
   tests/audit/tool_resolution.sh
   tests/audit/scanner_bundle.sh
   tests/audit/lockfile_coverage.sh
-  tests/audit/cvss4_known_answers.sh
   tests/audit/scanner_batch.sh
   tests/audit/severity_source.sh
   tests/audit/tempfile_hygiene.sh

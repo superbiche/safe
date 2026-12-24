@@ -153,12 +153,6 @@ prepare_case cold-control-private
   --origin https://git.example.test:8443/api/packages/owner/npm/ --namespace '@p/*' >/dev/null
 before="$(tree)"; audit clean - @p/fixture@1.0.0 --ecosystem npm --gate install
 [[ "$(tree)" != "$before" ]] && pass 'control: the private decision of the ordinary audit writes (an audit-log event)' || fail 'control: the private decision wrote nothing'
-if ! safe_test_ported safe-audit; then
-# the return point precedes every write of package_audit_command
-emit_line="$(awk '/^package_audit_command\(\) \{/{f=1} f && /package_audit_evidence_emit "\$PKG_NAME"/{n++; if (n==2) {print NR; exit}}' "$ROOT/bin/safe-audit")"
-first_write="$(awk '/^package_audit_command\(\) \{/{f=1} f && /result_json=|mark_install_known|record_local_install_approval|record_followed|write_check|save_receipt/{print NR; exit}' "$ROOT/bin/safe-audit")"
-if [[ -n "$emit_line" && -n "$first_write" && "$emit_line" -lt "$first_write" ]]; then pass "the evidence emit (line $emit_line) comes before the first write (line $first_write)"; else fail "the evidence emit ($emit_line) is not before the first write ($first_write)"; fi
-fi
 prepare_case no-gate
 audit clean - fixture@1.0.0 --ecosystem npm --evidence-only --gate install
 [[ "$RC" != 0 ]] && pass '--evidence-only refuses --gate (it decides nothing)' || fail '--evidence-only accepted --gate'
@@ -188,11 +182,6 @@ prepare_case batch
 printf '{"roots":[{"name":"fixture","version":"1.0.0"},{"name":"other","version":"1.0.0"},{"name":"third","version":"1.0.0"}],"cached":[]}' > "$CASE/in.json"
 audit clean "$CASE/in.json" --ecosystem npm --evidence-only
 if [[ "$RC" == 0 && "$(jq -r '[.roots[].name] | join(",")' <<<"$OUT")" == "fixture,other,third" && "$(jq -r '[.roots[].outcome] | unique | join(",")' <<<"$OUT")" == clear && "$(calls)" == 3 ]]; then pass 'one invocation scores every root (one Socket call each)'; else fail "batch: rc=$RC calls=$(calls) $OUT"; fi
-if ! safe_test_ported safe-audit; then
-# the batch runs every root in THIS process: it never starts another safe-audit
-body="$(sed -n '/^package_audit_evidence_batch() {/,/^}/p' "$ROOT/bin/safe-audit")"
-if grep -qE '"\$0"|BASH_SOURCE|safe-audit|exec ' <<<"$body"; then fail 'the batch starts another process of the auditor'; else pass 'the batch starts no other audit process (it calls package_audit_command in-process)'; fi
-fi
 # a root whose score cannot be fetched is reported unavailable and does not stop the others
 prepare_case batch-one-fails
 printf '{"roots":[{"name":"fixture","version":"1.0.0"},{"name":"other","version":"1.0.0"}],"cached":[]}' > "$CASE/in.json"

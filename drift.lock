@@ -93,7 +93,7 @@ sig = "79eef37721ddd028"
 [[bindings]]
 doc = "docs/private-registries.md"
 target = "internal/privtrust/privtrust.go"
-sig = "83a36f3f3822c4ff"
+sig = "3479a02f582f4b4e"
 
 [[bindings]]
 doc = "docs/private-registries.md"

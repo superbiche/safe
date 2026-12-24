@@ -1,8 +1,11 @@
 package pkgaudit
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/superbiche/safe/internal/verdict"
 )
 
 const (
@@ -105,5 +108,26 @@ func TestAnApprovalOfABlockHoldsForItsAdvisories(t *testing.T) {
 	d.answers["left@1.0.0"] = strings.Replace(critical, "GHSA-crit", "MAL-1", 1)
 	if code, _ := d.gateNpm("left@1.0.0"); code != exitBlock {
 		t.Errorf("malware since: exit %d", code)
+	}
+}
+
+// A pin of the affected version alone must not clear a command that installs
+// several, when something else than the advisory warned.
+func TestOnlyAnAdvisoryNamesTheVersionItWarnsAbout(t *testing.T) {
+	both := []string{"1.0.0", "2.0.0"}
+	for _, one := range []struct {
+		causes, want []string
+	}{
+		{[]string{"osv_affecting"}, both[:1]},
+		{[]string{"socket_disabled", "osv_affecting"}, both},
+		{[]string{"blocklist_unreadable", "osv_affecting"}, both},
+		{[]string{"a_cause_of_tomorrow", "osv_affecting"}, both},
+		{[]string{"socket_not_found"}, both},
+	} {
+		g := &audit{resolved: resolution{versions: both}, Result: verdict.Result{Causes: one.causes},
+			versions: []versionAdvisories{{Version: "1.0.0", Classification: classification{Affecting: []verdict.Advisory{{ID: "CVE-x"}}}}, {Version: "2.0.0"}}}
+		if got := g.warnedVersions(); !slices.Equal(got, one.want) {
+			t.Errorf("%v: %v, want %v", one.causes, got, one.want)
+		}
 	}
 }

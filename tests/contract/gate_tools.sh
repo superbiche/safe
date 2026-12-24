@@ -25,9 +25,9 @@ finish() { printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"; [[ "$F
 
 TEST_ROOT="$(mktemp -d)"
 safe_test_compose_exit_trap "rm -rf \"\$TEST_ROOT\""
-PROGRAMS=(bin/safe bin/safe-audit bin/safe-run)
+PROGRAMS=(bin/safe bin/safe-run)
 SCRIPTS=(install.sh uninstall.sh)   # the installer and the uninstaller run under the system directories too
-ALL_CODE=(bin/safe bin/safe-audit bin/safe-run lib/gate-lib.sh install.sh uninstall.sh)
+ALL_CODE=(bin/safe bin/safe-run lib/gate-lib.sh install.sh uninstall.sh)
 
 # ---- 1. the lint --------------------------------------------------------------------------------------------------------------------------------
 # lint_path_first <file>: the line of `PATH="$SAFE_SYSTEM_PATH"` must come before the first line that runs anything (a command substitution, a backtick, a pipe to a tool)
@@ -256,7 +256,6 @@ lint_caller_path_sites() {
 # <function>:<variable>, in the order of the file; "-" is the top level. Each entry has its case in section 4 (named there by the reader's program).
 declare -A CALLER_PATH_SITES=(
   [bin/safe]='safe_caller_command_v:_cp'
-  [bin/safe-audit]='resolve_local_tool:caller_path safe_tool_exec:caller_path missing_project_audit_tools_for_current_projects:caller_path private_real_tool:rest tools_report_command:caller_path'
   [bin/safe-run]='safe_run_first_path_candidate:rest exec_run_launch:caller_path safe_run_real_manager:rest dispatch_run:caller_path run_native_report:caller_path _link_collect_targets:caller_path run_native_link:caller_path'
   [lib/gate-lib.sh]='safe_gate_resolve_real_into:_rr_rest safe_gate_exec_real:caller_path safe_gate_npm_delegate_run:caller_path'
   [install.sh]='resolve_real_go:rest -:_caller_path -:_lane_caller_path'
@@ -373,12 +372,15 @@ fi
 RUN_CONFIG="$INST/.config/safe/run"; mkdir -p "$RUN_CONFIG"
 printf '{"packages":{"blockme":{"reason":"harness blocklist"}}}\n' > "$RUN_CONFIG/blocked.json"
 [[ -f "$BIN/safe-tools.list" ]] && cmp -s "$BIN/safe-tools.list" "$ROOT/share/tools.list" && pass "install: the tools list is installed beside the dispatcher as safe-tools.list" || fail "install: safe-tools.list"
-for prog in safe safe-audit safe-run; do
+for prog in safe safe-run; do
   [[ "$(grep -c '^SAFE_SYSTEM_PATH=/usr/bin:/bin$' "$BIN/$prog")" == 1 ]] || fail "install: $prog does not hold the production PATH"
 done
+[[ "$(readlink -f "$BIN/safe-audit")" == "$BIN/safe-core" ]] || fail "install: safe-audit is not the installed binary"
 pass "install: the installed programs hold exactly the production PATH /usr/bin:/bin"
 # from here the installed copies are the suite's own: the refusing curl stands in front of the system directories (no network in this suite)
 . "$ROOT/tests/lib/safe-core.sh"
+# The installed binary reads no test parameter, so the layouts below that run something use the test build.
+safe_core_test_prepare "$ROOT" "$TEST_ROOT/test-core" || { fail "the test build of safe-core could not be made"; finish; exit 1; }
 safe_test_deny_network "$BIN" "$TEST_ROOT/netdeny" || { fail "the installed copies could not be given the refusing curl"; finish; exit 1; }
 
 # a recording shim for EVERY plain name, first on the caller's PATH
@@ -643,27 +645,21 @@ if [[ -z "$u2950_bad" ]]; then pass "install.sh and uninstall.sh without realpat
 else fail "a missing tool of the roots' own rules:$u2950_bad"; fi
 
 # a scanner's child never gets a PATH that starts with the caller's. A scanner that is a version manager's shim (here: a link to safe's own mise wrapper) resolves to the first `mise` on its PATH:
-# a stub `mise` in the layout's system directory, and a planted one first on the caller's PATH. Over every scanner function of the auditor, and over `safe audit repo-audit`: the stub answers,
-# the planted one never runs.
+# a stub `mise` in the layout's system directory, and a planted one first on the caller's PATH. `safe audit repo-audit` over a project that needs every scanner: the stub answers, the planted one
+# never runs.
 MPLANT="$TEST_ROOT/mplant"; MSTUB="$TEST_ROOT/mstub-sys"; MLINKS="$TEST_ROOT/mlinks"; mkdir -p "$MPLANT" "$MSTUB" "$MLINKS" "$TEST_ROOT/ophome-empty"
-printf '#!/usr/bin/bash -p\nprintf "PLANTED-MISE as %%s\\n" "${0##*/}" >> %q\n' "$MARK/mise" > "$MPLANT/mise"; printf '#!/usr/bin/bash -p\nprintf "STUB-MISE\\n" >> %q\n' "$MARK/mise" > "$MSTUB/mise"; printf '#!/usr/bin/bash -p\nexit 0\n' > "$MPLANT/npm"; chmod +x "$MPLANT/mise" "$MSTUB/mise" "$MPLANT/npm"   # (the project's own npm, the caller's: a project audit needs one)
+printf '#!/usr/bin/bash -p\nprintf "PLANTED-MISE as %%s\\n" "${0##*/}" >> %q\n' "$MARK/mise" > "$MPLANT/mise"; printf '#!/usr/bin/bash -p\nprintf "STUB-MISE as %%s\\n" "${0##*/}" >> %q\n' "$MARK/mise" > "$MSTUB/mise"; printf '#!/usr/bin/bash -p\nexit 0\n' > "$MPLANT/npm"; chmod +x "$MPLANT/mise" "$MSTUB/mise" "$MPLANT/npm"   # (the project's own npm, the caller's: a project audit needs one)
 mkdir -p "$TEST_ROOT/scanproj"; printf '{"name":"scan-project","version":"1.0.0","lockfileVersion":3}\n' > "$TEST_ROOT/scanproj/package.json"
 for t in grype osv-scanner syft pip-audit govulncheck cargo-audit; do ln -sf "$BIN/mise" "$MLINKS/$t"; done
-# Discovery runs before the first scanner in the repo-audit probe.
-# The installed core is a release and holds no port under test: the layouts then take a test build.
-LAYOUT_CORE="$BIN/safe-core"
-if [[ -n "${SAFE_TEST_PORT:-}" ]]; then safe_core_test_prepare "$ROOT" "$TEST_ROOT/layout-core" || exit 1; LAYOUT_CORE="$SAFE_TEST_CORE"; fi
-ML="$(SAFE_TEST_CORE="$LAYOUT_CORE" safe_test_layout "$ROOT" "$TEST_ROOT/layout-mise" --tools-dir "$MSTUB" --probe-dir "$MLINKS" --operator-home "$TEST_ROOT/ophome-empty")"
-for t in grype osv-scanner syft pip-audit govulncheck cargo-audit; do
-  : > "$MARK/mise"
-  ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$MPLANT:/usr/bin:/bin" LANG=C SAFE_TEST_AUDIT="$ML.front/safe-audit" SAFE_TEST_TOOL="$t" /usr/bin/bash --norc --noprofile -p -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; "$SAFE_TEST_TOOL" --version' </dev/null >/dev/null 2>&1 ) || true
-  if grep -q 'STUB-MISE' "$MARK/mise" && ! grep -q PLANTED "$MARK/mise"; then pass "scanner $t (a link to safe's mise wrapper): the stub mise answered, the planted one first on the caller's PATH never ran"
-  else fail "scanner $t: mise that ran: $(sort -u "$MARK/mise" | paste -sd' ')"; fi
-done
+ML="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-mise" --tools-dir "$MSTUB" --probe-dir "$MLINKS" --operator-home "$TEST_ROOT/ophome-empty")"
+mkdir -p "$TEST_ROOT/miseproj"; cp "$TEST_ROOT/scanproj/package.json" "$TEST_ROOT/miseproj/"
+printf 'requests==2.32.0\n' > "$TEST_ROOT/miseproj/requirements.txt"; printf 'module example.test/m\n\ngo 1.22\n' > "$TEST_ROOT/miseproj/go.mod"
+printf '[package]\nname = "m"\nversion = "1.0.0"\n' > "$TEST_ROOT/miseproj/Cargo.toml"; printf 'version = 3\n\n[[package]]\nname = "m"\nversion = "1.0.0"\n' > "$TEST_ROOT/miseproj/Cargo.lock"
 : > "$MARK/mise"
-( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$MPLANT:/usr/bin:/bin" LANG=C SAFE_AUDIT_CONFIG_DIR="$TEST_ROOT/mise-cfg" SAFE_AUDIT_DATA_DIR="$TEST_ROOT/mise-data" /usr/bin/bash --norc --noprofile -p "$ML.front/safe-audit" repo-audit "$TEST_ROOT/scanproj" </dev/null >"$TEST_ROOT/mise-ra.out" 2>&1 ) || true
-if grep -q 'STUB-MISE' "$MARK/mise" && ! grep -q PLANTED "$MARK/mise"; then pass "safe audit repo-audit with the scanners behind safe's mise wrapper: the stub answered, the planted mise never ran"
-else fail "repo-audit: mise that ran: $(sort -u "$MARK/mise" | paste -sd' '); $(tail -n 4 "$TEST_ROOT/mise-ra.out" | cut -c1-200)"; fi
+( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$MPLANT:/usr/bin:/bin" LANG=C "$ML/safe-audit" repo-audit "$TEST_ROOT/miseproj" --allow-missing-tools </dev/null >"$TEST_ROOT/mise-ra.out" 2>&1 ) || true
+mise_missing=""; for t in grype osv-scanner syft pip-audit govulncheck cargo-audit; do grep -qx "STUB-MISE as $t" "$MARK/mise" || mise_missing+=" $t"; done
+if [[ -z "$mise_missing" ]] && ! grep -q PLANTED "$MARK/mise"; then pass "safe audit repo-audit with each scanner behind safe's mise wrapper: the stub mise answered for every one, the planted one first on the caller's PATH never ran"
+else fail "repo-audit: scanners that did not run:$mise_missing; mise that ran: $(sort -u "$MARK/mise" | paste -sd' '); $(tail -n 4 "$TEST_ROOT/mise-ra.out" | cut -c1-200)"; fi
 
 # safe-run's own scanner lookup (it cannot be sourced: its probe-directory block and its function are evaluated as laid out in the copy): a scanner under a HOME the caller names, one in the
 # directory the old variable named and one under the operator's home: the operator's is the answer, whatever HOME and the environment hold.
@@ -714,7 +710,7 @@ gated() { # as above, with the environment of the caller carried through env -i 
 GATED_CWD="$TEST_ROOT/scanproj"
 # An installed program reads the passwd entry's home for its scanner directories, which on this machine is the operator's real home: every route here that can reach a scan, a detection or `socket`
 # run on the installed files laid out beside an empty operator's home (safe_test_layout, with the refusing curl): the machine's own scanners and `socket` are never reached.
-ELAY="$(SAFE_TEST_CORE="$LAYOUT_CORE" safe_test_layout "$ROOT" "$TEST_ROOT/layout-envdir" --tools-dir "$TEST_ROOT/netdeny" --operator-home "$TEST_ROOT/ophome-empty")"
+ELAY="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-envdir" --tools-dir "$TEST_ROOT/netdeny" --operator-home "$TEST_ROOT/ophome-empty")"
 envdir_case "a project install (npm install of a project with no dependency)" "$ELAY.front/safe" gate npm -- install
 envdir_case "a package install (npm install -g of a package the blocklist does not hold)" "$ELAY.front/safe" gate npm -- install -g cleanpkg@1.0.0
 envdir_case "safe audit repo-audit" "$ELAY.front/safe" audit repo-audit "$TEST_ROOT/scanproj"
@@ -727,7 +723,7 @@ mkdir -p "$TEST_ROOT/onpath"
 printf '#!/usr/bin/env bash\nprintf "scanner-ran\\n" >> %q\nprintf "{\\"results\\":[]}\\n"\n' "$MARK/scanner" > "$TEST_ROOT/onpath/osv-scanner"; chmod +x "$TEST_ROOT/onpath/osv-scanner"
 # (a layout whose operator's home is an empty directory: an installed program reads the passwd entry, which on a machine of the fleet holds scanners of its own)
 . "$ROOT/tests/lib/safe-core.sh"; mkdir -p "$TEST_ROOT/ophome-empty"
-UNREC="$(SAFE_TEST_CORE="$LAYOUT_CORE" safe_test_layout "$ROOT" "$TEST_ROOT/layout-unrec" --operator-home "$TEST_ROOT/ophome-empty")"
+UNREC="$(safe_test_layout "$ROOT" "$TEST_ROOT/layout-unrec" --operator-home "$TEST_ROOT/ophome-empty")"
 doc="$(env -i HOME="$INST" PATH="$TEST_ROOT/onpath:$CALLER_PATH" LANG=C "$UNREC.front/safe" doctor --json)"
 jq -e '(.tools.unrecorded_on_caller_path | index("osv-scanner")) and ([.tools.tools[] | select(.name == "osv-scanner")][0] | .present == false)' <<<"$doc" >/dev/null && pass "a scanner only on the caller's PATH is not found, and doctor names it" || fail "unrecorded scanner: $(jq -c '.tools.unrecorded_on_caller_path' <<<"$doc")"
 status_out="$(env -i HOME="$INST" PATH="$TEST_ROOT/onpath:$CALLER_PATH" LANG=C "$UNREC.front/safe" status 2>&1)"
@@ -740,14 +736,14 @@ NOTIME="$TEST_ROOT/notimeout-sys"; mkdir -p "$NOTIME"
 for b in /usr/bin/*; do ln -s "$b" "$NOTIME/$(basename "$b")" 2>/dev/null || true; done
 rm -f "$NOTIME/timeout"
 COPY="$TEST_ROOT/copy"; mkdir -p "$COPY"; cp "$BIN"/safe "$BIN"/safe-audit "$BIN"/safe-run "$BIN"/safe-core "$BIN"/safe-gate-lib.sh "$BIN"/safe-agent-contract.json "$BIN"/safe-tools.list "$COPY/"; cp "$BIN/safe-roots" "$COPY/safe-roots"; sed -i "s#^bin=.*#bin=$COPY#" "$COPY/safe-roots"
-for prog in safe safe-audit safe-run; do sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=$NOTIME#" "$COPY/$prog"; done
+safe_test_set_system_path "$NOTIME" "$COPY/safe" "$COPY/safe-audit" "$COPY/safe-run"
 rc=0; ( cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe" gate npm -- install -g blockme </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
 last="$(tail -n 1 "$TEST_ROOT/err")"
 if [[ "$rc" == 100 && "$last" == "safe: BLOCKED — timeout is missing: safe looks for its tools only in $NOTIME; install coreutils, then retry; details: safe doctor" ]]; then pass "a missing plain tool refuses 100 as the last stderr line: the tool, the directories, the package"; else fail "missing timeout: exit $rc; last line: $last"; fi
 [[ ! -s "$TEST_ROOT/delegated" ]] && pass "and nothing was delegated" || fail "a delegate ran after the refusal"
 # the same on a tool of the 'use' rows: the refusal comes where it is first needed (curl is not checked at start)
 NOCURL="$TEST_ROOT/nocurl-sys"; mkdir -p "$NOCURL"; for b in /usr/bin/*; do ln -s "$b" "$NOCURL/$(basename "$b")" 2>/dev/null || true; done; rm -f "$NOCURL/curl"
-for prog in safe safe-audit safe-run; do sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=$NOCURL#" "$COPY/$prog"; done
+safe_test_set_system_path "$NOCURL" "$COPY/safe" "$COPY/safe-audit" "$COPY/safe-run"
 rc=0; out="$(env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe-audit" bash_probe 2>&1)" || rc=$?
 rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe-audit" tools-report --json </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ); 
 jq -e '[.tools[] | select(.name == "curl")][0] | .present == false and .package == "curl"' "$TEST_ROOT/out" >/dev/null && pass "the report of a layout without curl says curl is missing and names its package, without refusing" || fail "tools-report without curl: $(head -c 200 "$TEST_ROOT/out")"
@@ -764,7 +760,7 @@ if jq -e '.environment.install_wrappers.gate_wrappers_healthy == true and ([.env
 report_missing_case() { # <tool> <works|refuses> <package text>
   local tool="$1" expect="$2" pkg="$3" sys="$TEST_ROOT/report-$1-sys" cmd out_rc nerr
   mkdir -p "$sys"; for b in /usr/bin/*; do ln -s "$b" "$sys/$(basename "$b")" 2>/dev/null || true; done; rm -f "$sys/$tool"
-  for prog in safe safe-audit safe-run; do sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=$sys#" "$COPY/$prog"; done
+  safe_test_set_system_path "$sys" "$COPY/safe" "$COPY/safe-audit" "$COPY/safe-run"
   for cmd in "--version" "status" "doctor" "doctor --json" "audit tools-report" "audit tools-report --json"; do
     out_rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe" $cmd </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || out_rc=$?
     nerr="$(grep -c . "$TEST_ROOT/err" || true)"
@@ -795,7 +791,7 @@ report_missing_case jq refuses jq
 # (the `report` column); `readlink`, which locates the program's own siblings, is refused by the hard-wired line.
 SWEEP="$TEST_ROOT/sweep"; mkdir -p "$SWEEP/farm" "$SWEEP/ophome"
 for b in /usr/bin/*; do ln -s "$b" "$SWEEP/farm/${b##*/}" 2>/dev/null || true; done
-SWL="$(SAFE_TEST_CORE="$LAYOUT_CORE" safe_test_layout "$ROOT" "$SWEEP/lay" --system-path "$SWEEP/farm" --operator-home "$SWEEP/ophome")"
+SWL="$(safe_test_layout "$ROOT" "$SWEEP/lay" --system-path "$SWEEP/farm" --operator-home "$SWEEP/ophome")"
 sweep_bad=""; sweep_n=0
 while IFS=$'\t' read -r n c p pd w nb rep; do
   [[ "$c" == plain && "$w" == start ]] || continue
@@ -807,10 +803,11 @@ while IFS=$'\t' read -r n c p pd w nb rep; do
     refusal=0; [[ "$out_rc" == 100 && ! -s "$SWEEP/out" && "${#errlines[@]}" == 1 && "$last" == "safe: BLOCKED — $n is missing: "* ]] && refusal=1
     report=0; [[ "$out_rc" == 0 && -s "$SWEEP/out" ]] && report=1
     sweep_n=$((sweep_n + 1))
-    if [[ " ${SAFE_TEST_PORT:-} " == *" $prog "* ]]; then
+    if [[ "$prog" == safe-audit ]]; then (( report )) || sweep_bad+=" [$n: $cmd: the auditor starts none of these tools to say its version: exit $out_rc]"
+    elif [[ " ${SAFE_TEST_PORT:-} " == *" $prog "* ]]; then
       # a compiled program starts without these tools: a Bash program behind it may miss one, and its refusal stands on the last line, a gated install never goes through
       if [[ "$out_rc" == 100 && "$last" == "safe: BLOCKED"* ]] || { (( report )) && [[ "$cmd" != "safe gate"* ]]; }; then :; else sweep_bad+=" [$n: $cmd: neither a refusal nor a full report: exit $out_rc: $last]"; fi
-    elif [[ "$prog" == safe-run || "$prog" == safe-audit || "$cmd" == "safe gate"* || "$rep" == needs || "$n" == readlink ]]; then
+    elif [[ "$prog" == safe-run || "$cmd" == "safe gate"* || "$rep" == needs || "$n" == readlink ]]; then
       # a program run on its own has no note to print, and a gated install, a row the reports need and readlink refuse
       if [[ "$cmd" == "safe gate"* || "$rep" == needs || "$n" == readlink ]]; then (( refusal )) || sweep_bad+=" [$n: $cmd: not the refusal: exit $out_rc, $(wc -c < "$SWEEP/out") bytes, ${#errlines[@]} stderr lines]"
       else (( report )) || sweep_bad+=" [$n: $cmd: not a full report although the list does not say it needs $n: exit $out_rc]"; fi
@@ -825,12 +822,12 @@ done < "$ROOT/share/tools.list"
 # a missing tool in the EXIT trap of a run that succeeded does not replace its result with a refusal (ps and sleep serve the cleanup only)
 for t in ps sleep; do
   sys="$TEST_ROOT/exit-$t-sys"; mkdir -p "$sys"; for b in /usr/bin/*; do ln -s "$b" "$sys/$(basename "$b")" 2>/dev/null || true; done; rm -f "$sys/$t"
-  for prog in safe safe-audit safe-run; do sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=$sys#" "$COPY/$prog"; done
+  safe_test_set_system_path "$sys" "$COPY/safe" "$COPY/safe-audit" "$COPY/safe-run"
   rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C "$COPY/safe-audit" status </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
   [[ "$rc" == 0 && -s "$TEST_ROOT/out" ]] && ! grep -q BLOCKED "$TEST_ROOT/err" && pass "safe-audit status without $t: the run's own result stands (the exit cleanup is best effort)" || fail "safe-audit status without $t: exit $rc: $(head -c 300 "$TEST_ROOT/err")"
 done
 # the state that decides this is the gate's own: a caller's value of the old name or of the new one changes nothing
-for prog in safe safe-audit safe-run; do sed -i "s#^SAFE_SYSTEM_PATH=.*\$#SAFE_SYSTEM_PATH=$NOTIME#" "$COPY/$prog"; done
+safe_test_set_system_path "$NOTIME" "$COPY/safe" "$COPY/safe-audit" "$COPY/safe-run"
 rc=0; ( set +e; cd "$TEST_ROOT" && env -i HOME="$INST" PATH="$CALLER_PATH" LANG=C SAFE_TOOLS_SOFT=1 SAFE_TOOLS_REPORT=1 "$COPY/safe" gate npm -- install -g blockme </dev/null >"$TEST_ROOT/out" 2>"$TEST_ROOT/err" ) || rc=$?
 [[ "$rc" == 100 ]] && grep -q 'timeout is missing' "$TEST_ROOT/err" && pass "SAFE_TOOLS_SOFT and SAFE_TOOLS_REPORT in the caller's environment change nothing: the gated command still refuses 100 for the missing tool" || fail "SAFE_TOOLS_*: exit $rc: $(tail -n 2 "$TEST_ROOT/err")"
 
@@ -1009,7 +1006,7 @@ chmod +x "$NL_PROBE/osv-scanner" "$NL_PROBE/syft" "$NL_PROBE/grype" "$NL_PROBE/g
 
 # The real repo-audit below normalizes npm output before starting govulncheck.
 # Use the core built by this suite's isolated install for both steps.
-NL_LAY="$(SAFE_TEST_CORE="$LAYOUT_CORE" safe_test_layout "$ROOT" "$NL_ROOT/layout" --strict-env --probe-dir "$NL_PROBE" --roots-under "$NL_ROOT/roots" --operator-home "$NL_OPHOME")"
+NL_LAY="$(safe_test_layout "$ROOT" "$NL_ROOT/layout" --strict-env --probe-dir "$NL_PROBE" --roots-under "$NL_ROOT/roots" --operator-home "$NL_OPHOME")"
 
 # 4a. Built PATH for a started program: exec_run_launch and dispatch_run
 NL_RUNPROJ="$NL_ROOT/runproj"
@@ -1052,7 +1049,7 @@ _got_u="$(cd "$NL_RUNPROJ" && env -i HOME="$NL_OPHOME" "$NL_ROOT/npx" mytool 2>/
   && pass "safe-run local_bin PATH controls (trailing colon, empty, unset): match base" \
   || fail "safe-run local_bin PATH controls: colon='$_got_c' empty='$_got_e' unset='$_got_u'"
 
-# 4b. Built PATH for a started program: bin/safe-audit:1213 (probed scanner via govulncheck) and :1214 (delegate tool via npm) in real repo-audit
+# 4b. Built PATH for a started program: a scanner (govulncheck) and a delegate tool (npm) in a real repo-audit
 NL_AUDPROJ="$NL_ROOT/audproj"
 mkdir -p "$NL_AUDPROJ" "$NL_AUDPROJ/"$'\n' "$NL_AUDPROJ/"$'\n\n'
 printf '{"name":"nl-proj","version":"1.0.0"}\n' > "$NL_AUDPROJ/package.json"
@@ -1060,26 +1057,25 @@ printf '{"name":"nl-proj","version":"1.0.0","lockfileVersion":3,"packages":{"":{
 printf 'module example.test/nl\n\ngo 1.22\n' > "$NL_AUDPROJ/go.mod"
 cp "$NL_CWD/npm" "$NL_AUDPROJ/npm"; cp "$NL_CWD/go" "$NL_AUDPROJ/go"
 _probe_path="$NL_PROBE:$NL_OPHOME/.local/bin:$NL_OPHOME/.npm-global/bin:$NL_OPHOME/go/bin:$NL_OPHOME/.cargo/bin:$NL_OPHOME/.local/share/mise/shims"
-# The PATH a scanner starts with. The compiled auditor gives it the usual places of a toolchain in place of the caller's PATH.
-_probed_path() { local after="$1"; ! safe_test_ported safe-audit || after=":/usr/local/bin:/usr/local/go/bin"; printf '%q' "$_probe_path:/usr/bin:/bin$after"; }
+# A scanner gets the usual places of a toolchain, never the caller's PATH.
+_want_probed="$(printf '%q' "$_probe_path:/usr/bin:/bin:/usr/local/bin:/usr/local/go/bin")"
 for _cc in "" "CLAUDECODE=1"; do
   _lbl="${_cc:-no-agent}"
   for _tail in $'\n' $'\n\n'; do
     _p="$NL_OTHER:$_tail"
     : > "$NL_PROBE/govuln-path.log"; : > "$NL_OTHER/npm-path.log"; rm -f "$NL_AUDPROJ/cwd-ran.log"
     ( cd "$NL_AUDPROJ" && env -i HOME="$NL_OPHOME" PATH="$_p" ${_cc:+"$_cc"} "$NL_LAY/safe-audit" repo-audit . --deps-only --no-cache --allow-missing-tools --result-out "$NL_ROOT/ra.json" ) >/dev/null 2>&1 || true
-    _want_probed="$(_probed_path ":$_p")"
     _want_delegate="$(printf '%q' "$_p:$_probe_path:/usr/bin:/bin")"
     _got_probed="$(head -n 1 "$NL_PROBE/govuln-path.log" 2>/dev/null || true)"
     _got_delegate="$(head -n 1 "$NL_OTHER/npm-path.log" 2>/dev/null || true)"
     if [[ "$_got_probed" == "$_want_probed" && "$_got_delegate" == "$_want_delegate" && ! -e "$NL_AUDPROJ/cwd-ran.log" ]]; then
-      pass "safe-audit safe_tool_exec probed & delegate PATH ($_lbl, ${#_tail} trailing LF): exact bytes preserved, no CWD fake ran"
+      pass "the PATH of a scanner and of a delegate tool in repo-audit ($_lbl, ${#_tail} trailing LF): exact bytes preserved, no CWD fake ran"
     else
-      fail "safe-audit safe_tool_exec ($_lbl, ${#_tail} trailing LF): probed='$_got_probed' (want '$_want_probed') delegate='$_got_delegate' (want '$_want_delegate') cwd_ran=$([[ -e "$NL_AUDPROJ/cwd-ran.log" ]] && echo YES || echo no)"
+      fail "PATH in repo-audit ($_lbl, ${#_tail} trailing LF): probed='$_got_probed' (want '$_want_probed') delegate='$_got_delegate' (want '$_want_delegate') cwd_ran=$([[ -e "$NL_AUDPROJ/cwd-ran.log" ]] && echo YES || echo no)"
     fi
   done
 done
-# Controls for bin/safe-audit:1213,1214 (trailing colon, empty, unset)
+# Controls (trailing colon, empty, unset)
 : > "$NL_PROBE/govuln-path.log"; : > "$NL_OTHER/npm-path.log"
 ( cd "$NL_AUDPROJ" && env -i HOME="$NL_OPHOME" PATH="$NL_OTHER:" "$NL_LAY/safe-audit" repo-audit . --deps-only --no-cache --allow-missing-tools --result-out "$NL_ROOT/ra-c.json" ) >/dev/null 2>&1 || true
 _got_pc="$(head -n 1 "$NL_PROBE/govuln-path.log" 2>/dev/null || true)"
@@ -1090,12 +1086,11 @@ _got_pe="$(head -n 1 "$NL_PROBE/govuln-path.log" 2>/dev/null || true)"
 : > "$NL_PROBE/govuln-path.log"
 ( cd "$NL_AUDPROJ" && env -i HOME="$NL_OPHOME" "$NL_LAY/safe-audit" repo-audit . --deps-only --no-cache --allow-missing-tools --result-out "$NL_ROOT/ra-u.json" ) >/dev/null 2>&1 || true
 _got_pu="$(head -n 1 "$NL_PROBE/govuln-path.log" 2>/dev/null || true)"
-[[ "$_got_pc" == "$(_probed_path ":$NL_OTHER:")" \
+[[ "$_got_pc" == "$_want_probed" \
    && "$_got_dc" == "$(printf '%q' "$NL_OTHER::$_probe_path:/usr/bin:/bin")" \
-   && "$_got_pe" == "$(_probed_path ":")" \
-   && "$_got_pu" == "$_probe_path:/usr/bin:/bin:"* ]] \
-  && pass "safe-audit safe_tool_exec PATH controls (trailing colon, empty, unset): match base" \
-  || fail "safe-audit safe_tool_exec controls: pc='$_got_pc' dc='$_got_dc' pe='$_got_pe' pu='$_got_pu'"
+   && "$_got_pe" == "$_want_probed" && "$_got_pu" == "$_want_probed" ]] \
+  && pass "repo-audit PATH controls (trailing colon, empty, unset): match base" \
+  || fail "repo-audit PATH controls: pc='$_got_pc' dc='$_got_dc' pe='$_got_pe' pu='$_got_pu'"
 
 # 4c. Built PATH for a started program: lib/gate-lib.sh:540 (safe_gate_exec_real) and :5583 (safe_gate_npm_delegate_run)
 # Both former ticket-2881 direct $PATH lines now use safe_caller_path + safe_delegate_set; verify exact bytes with trailing LF.
@@ -1184,37 +1179,21 @@ _doc_u="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" "$NL_LAY/safe" doctor --json 
   && pass "safe:364 lookup controls (trailing colon, empty, unset): match base" \
   || fail "safe:364 lookup controls: colon='$_doc_c' empty='$_doc_e' unset='$_doc_u'"
 
-# 4e-2: bin/safe-audit:14207 (tools-report), :1171 (resolve_local_tool), :10166/:10172 (private_real_tool)
+# 4e-2: the auditor's tools-report and its check of the project's own tools
 for _cc in "" "CLAUDECODE=1"; do
   _lbl="${_cc:-no-agent}"
   rm -f "$NL_CWD/cwd-ran.log"
   _tr_nl="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" PATH="$NL_OTHER:"$'\n' ${_cc:+"$_cc"} "$NL_LAY/safe-audit" tools-report --json 2>/dev/null | jq -c '{unrec: .unrecorded_on_caller_path, cargo: ([.tools[] | select(.name=="cargo")][0].present)}')"
   [[ "$_tr_nl" == '{"unrec":[],"cargo":false}' && ! -e "$NL_CWD/cwd-ran.log" ]] \
-    && pass "safe-audit:14207 tools-report ($_lbl, trailing LF): CWD fake pip-audit/cargo neither found nor started" \
-    || fail "safe-audit:14207 tools-report ($_lbl, trailing LF): got '$_tr_nl'"
+    && pass "safe-audit tools-report ($_lbl, trailing LF): CWD fake pip-audit/cargo neither found nor started" \
+    || fail "safe-audit tools-report ($_lbl, trailing LF): got '$_tr_nl'"
 done
 _tr_c="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" PATH="$NL_OTHER:" "$NL_LAY/safe-audit" tools-report --json 2>/dev/null | jq -c '.unrecorded_on_caller_path')"
 _tr_e="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" PATH="" "$NL_LAY/safe-audit" tools-report --json 2>/dev/null | jq -c '.unrecorded_on_caller_path')"
 _tr_u="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" "$NL_LAY/safe-audit" tools-report --json 2>/dev/null | jq -c '.unrecorded_on_caller_path')"
 [[ "$_tr_c" == '["pip-audit"]' && "$_tr_e" == '["pip-audit"]' && "$_tr_u" == '[]' ]] \
-  && pass "safe-audit:14207 tools-report controls (trailing colon, empty, unset): match base" \
-  || fail "safe-audit:14207 controls: colon='$_tr_c' empty='$_tr_e' unset='$_tr_u'"
-
-rm -f "$NL_CWD/cwd-ran.log" "$NL_ROOT/absnl/decoy-ran.log"
-_aud_lkp="$(cd "$NL_CWD" && env -i HOME="$NL_OPHOME" PATH="/usr/bin:/bin" LAUD="$(safe_test_shell "$NL_LAY" safe-audit)" OTHER="$NL_OTHER" ABSNL="$NL_ABSNL" /usr/bin/bash --norc --noprofile -p -c '
-  set -- --version; source "$LAUD" >/dev/null
-  SAFE_CALLER_PATH="$OTHER:"$'\''\n'\''
-  r1="$(resolve_local_tool cargo 2>/dev/null || true)"
-  rc2=0; r2="$(private_real_tool mise "" every-entry 2>/dev/null)" || rc2=$?
-  SAFE_CALLER_PATH="$ABSNL"
-  rc3=0; r3="$(private_real_tool mise "" every-entry 2>/dev/null)" || rc3=$?
-  rc4=0; r4="$(private_real_tool npm 2>/dev/null)" || rc4=$?
-  printf "%q|%d:%q|%d:%q|%d:%q" "$r1" "$rc2" "$r2" "$rc3" "$r3" "$rc4" "$r4"
-' safe-audit 2>/dev/null)"
-_aud_want="$(printf "%q|%d:%q|%d:%q|%d:%q" "" 1 "" 0 "$NL_ABSNL/mise" 0 "$NL_ABSNL/npm")"
-[[ "$_aud_lkp" == "$_aud_want" && ! -e "$NL_CWD/cwd-ran.log" && ! -e "$NL_ROOT/absnl/decoy-ran.log" ]] \
-  && pass "safe-audit lookups (:1171 resolve_local_tool, :10166/:10172 private_real_tool): CWD fake & parent decoy neither found nor started" \
-  || fail "safe-audit lookups: got '$_aud_lkp' want '$_aud_want'"
+  && pass "safe-audit tools-report controls (trailing colon, empty, unset): match base" \
+  || fail "safe-audit controls: colon='$_tr_c' empty='$_tr_e' unset='$_tr_u'"
 
 # Project tool checks must distinguish a newline component from CWD in both directions.
 NL_NPM_BIN="$NL_ROOT/only-with-lf/"$'\n'
@@ -1222,24 +1201,19 @@ mkdir -p "$NL_ROOT/needs-npm" "$NL_NPM_BIN"
 printf '{}\n' > "$NL_ROOT/needs-npm/package.json"
 cp "$NL_CWD/npm" "$NL_NPM_BIN/npm"
 rm -f "$NL_CWD/cwd-ran.log"
-if (
-  cd "$NL_CWD" || exit 1
-  set -- --version
-  source "$(safe_test_shell "$NL_LAY" safe-audit)" >/dev/null || exit 1
-  CURRENT_PROJECT_ROOTS=("$NL_ROOT/needs-npm")
-  for SAFE_CALLER_PATH in "$NL_EMPTY:"$'\n' "$NL_EMPTY:"$'\n\n'; do
-    got=$(missing_project_audit_tools_for_current_projects) && [[ "$got" == npm ]] || exit 1
-  done
-  for SAFE_CALLER_PATH in "$NL_NPM_BIN" "$NL_EMPTY:" ""; do
-    got=$(missing_project_audit_tools_for_current_projects) && [[ -z "$got" ]] || exit 1
-  done
-  unset SAFE_CALLER_PATH
-  PATH="$NL_EMPTY"
-  got=$(missing_project_audit_tools_for_current_projects) && [[ "$got" == npm ]]
-) && [[ ! -e "$NL_CWD/cwd-ran.log" && ! -e "$NL_NPM_BIN/cwd-ran.log" ]]; then
-  pass "safe-audit missing project tools preserve caller PATH and never start npm"
+_npm_said_missing() { # [PATH]: whether a repo-audit started in the directory of the fakes says that npm is missing
+  local -a words=(HOME="$NL_OPHOME"); [[ $# == 0 ]] || words+=(PATH="$1")
+  ( cd "$NL_CWD" && env -i "${words[@]}" "$NL_LAY/safe-audit" repo-audit "$NL_ROOT/needs-npm" --deps-only --no-cache </dev/null ) >"$NL_ROOT/needs-npm.out" 2>&1 || true
+  grep -q 'missing project audit tools for discovered ecosystems: npm$' "$NL_ROOT/needs-npm.out"
+}
+_bad=""
+for _p in "$NL_EMPTY:"$'\n' "$NL_EMPTY:"$'\n\n' "$NL_EMPTY"; do _npm_said_missing "$_p" || _bad+=" $(printf %q "$_p"):not-missing"; done
+_npm_said_missing || _bad+=" no-PATH:not-missing"
+! _npm_said_missing "$NL_NPM_BIN" || _bad+=" $(printf %q "$NL_NPM_BIN"):missing"
+if [[ -z "$_bad" && ! -e "$NL_CWD/cwd-ran.log" ]]; then
+  pass "safe-audit project tools: a newline directory of the caller's PATH is read as itself, never as the current directory"
 else
-  fail "safe-audit missing project tools misread caller PATH or started npm"
+  fail "safe-audit project tools misread the caller's PATH:$_bad; ran: $(cat "$NL_CWD/cwd-ran.log" 2>/dev/null); $(tail -n 2 "$NL_ROOT/needs-npm.out")"
 fi
 
 # 4e-3: bin/safe-run:800 (safe_run_first_path_candidate), :1328 (safe_run_real_manager), :4851 (_link_collect_targets)

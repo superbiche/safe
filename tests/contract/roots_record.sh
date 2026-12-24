@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The roots record (ticket 1682, B2): the one file beside the dispatcher that names where safe keeps its configuration, stores, receipts, logs, caches and
-# state. This suite holds the reader: the three bash programs and the Go core give the same answer for the same directory, a record that cannot be used is a
+# state. This suite holds the reader: the bash programs and the Go core give the same answer for the same directory, a record that cannot be used is a
 # refusal (exit 100, one line, nothing printed after it) and never a fallback, an installed layout without a record is breakage, a development checkout without
 # one uses its own git-ignored directory and creates nothing, and an inherited variable of the reader's own names is never read.
 set -euo pipefail
@@ -45,7 +45,7 @@ core_answer() { # $1 directory (a copy of the core sits there)
   ( set +e; out="$(timeout 10 "$1/safe-core" roots 2>&1)"; rc=$?; printf '%s\n%s\n' "$out" "$rc" )   # bounded: a reader that blocks (a FIFO opened) fails the case, it does not hang the suite
 }
 
-# an installed-shaped directory: the three programs, the library beside them, the core
+# an installed-shaped directory: the programs, the library beside them, the core
 new_installed() { # $1 name [record text with @BIN@]
   local d="$W/$1"; rm -rf "$d"; mkdir -p "$d"
   : > "$d/safe-gate-lib.sh"; cp "$W/safe-core" "$d/safe-core"
@@ -64,7 +64,7 @@ zshrc=/h/.zshrc'
 agree() { # $1 directory: every program and the core answer the same; prints the answer
   local d="$1" a b p
   a="$(core_answer "$d")"
-  for p in safe safe-run safe-audit; do
+  for p in safe safe-run; do
     b="$(bash_answer "$p" "$d")"
     # the Go refusal line starts with safe-core:, the bash one with safe:; the rest of the sentence is the same
     [[ "${a//safe-core: BLOCKED/safe: BLOCKED}" == "$b" ]] || { printf 'DIFF %s:\n--core--\n%s\n--%s--\n%s\n' "$p" "$a" "$p" "$b" >&2; return 1; }
@@ -74,12 +74,12 @@ agree() { # $1 directory: every program and the core answer the same; prints the
 
 d="$(new_installed good "$GOOD")"
 if ans="$(agree "$d")" && grep -qx "config=/h/.config/safe" <<<"$ans" && grep -qx "source=record" <<<"$ans" && [[ "$(tail -n1 <<<"$ans")" == 0 ]]; then
-  pass "a good record: the three programs and the core read the same seven roots"
-else fail "a good record is read the same by the three programs and the core"; fi
+  pass "a good record: the shell programs and the core read the same seven roots"
+else fail "a good record is read the same by the shell programs and the core"; fi
 
-refusal_case() { # $1 label, $2 directory: all four refuse 100 on ONE line
+refusal_case() { # $1 label, $2 directory: all refuse 100 on ONE line
   local label="$1" dir="$2" ans lines
-  if ! ans="$(agree "$dir")"; then fail "$label: the four readers disagree"; return; fi
+  if ! ans="$(agree "$dir")"; then fail "$label: the three readers disagree"; return; fi
   lines="$(grep -c '' <<<"$ans")"
   if [[ "$(tail -n1 <<<"$ans")" == 100 && "$lines" == 2 ]] && grep -q '^safe.*BLOCKED — the roots record' <<<"$ans"; then pass "$label: refused 100 on one line, no fallback"
   else fail "$label: expected exit 100 and one line, got: $ans"; fi
@@ -98,11 +98,11 @@ refusal_case "a record that is a symbolic link" "$d"
 d="$(new_installed unreadable "$GOOD")"; mkdir -p "$d/x"; rm "$d/safe-roots"; mkdir "$d/safe-roots"
 refusal_case "a record that is a directory" "$d"
 
-# the inputs the four readers must read the same way (the review of PR #243 pinned these in a scratch script): line ends, the size bound, a record that is not a regular file, odd values
+# the inputs the three readers must read the same way (the review of PR #243 pinned these in a scratch script): line ends, the size bound, a record that is not a regular file, odd values
 d="$(new_installed crlf)"; printf '%s\n' "${GOOD//@BIN@/$d}" | sed 's/$/\r/' > "$d/safe-roots"
 refusal_case "a record with CRLF line ends" "$d"
 d="$(new_installed nultrail)"; { printf '%s\n' "${GOOD//@BIN@/$d}"; printf '\0'; } > "$d/safe-roots"
-refusal_case "a record with a NUL byte at the end (bash drops it from what it reads: the four refuse it alike)" "$d"
+refusal_case "a record with a NUL byte at the end (bash drops it from what it reads: all refuse it alike)" "$d"
 d="$(new_installed nulvalue)"; { printf '%s\n' "${GOOD//@BIN@/$d}" | sed 's#^config=/h/.config/safe#config=/h/.config/sa\x00fe#' ; } > "$d/safe-roots"
 refusal_case "a record with a NUL byte inside a value" "$d"
 d="$(new_installed fifo)"; mkfifo "$d/safe-roots"
@@ -118,12 +118,12 @@ for want in 4096 4097; do
   { printf '%s' "$body"; printf '# '; head -c "$pad" /dev/zero | tr '\0' 'x'; printf '\n'; } > "$d/safe-roots"
   [[ "$(stat -c %s "$d/safe-roots")" == "$want" ]] || fail "the fixture is not $want bytes"
   if [[ "$want" == 4096 ]]; then
-    if ans="$(agree "$d")" && [[ "$(tail -n1 <<<"$ans")" == 0 ]]; then pass "a record of exactly 4096 bytes is read by the four readers"; else fail "a record of 4096 bytes: $ans"; fi
+    if ans="$(agree "$d")" && [[ "$(tail -n1 <<<"$ans")" == 0 ]]; then pass "a record of exactly 4096 bytes is read by the three readers"; else fail "a record of 4096 bytes: $ans"; fi
   else refusal_case "a record of 4097 bytes" "$d"; fi
 done
 agree_ok() { # <label> <record text with @BIN@> <printf format for the file, default %s\n> <expected config value>
   local label="$1" d; d="$(new_installed "ok-$label")"; printf "${3:-%s\n}" "${2//@BIN@/$d}" > "$d/safe-roots"
-  if ans="$(agree "$d")" && [[ "$(tail -n1 <<<"$ans")" == 0 ]] && grep -qxF "config=$4" <<<"$ans"; then pass "$1: read the same by the four readers, the value as written"; else fail "$1: $ans"; fi
+  if ans="$(agree "$d")" && [[ "$(tail -n1 <<<"$ans")" == 0 ]] && grep -qxF "config=$4" <<<"$ans"; then pass "$1: read the same by the three readers, the value as written"; else fail "$1: $ans"; fi
 }
 agree_ok "a value holding =" "${GOOD/config=\/h\/.config\/safe/config=\/h\/a=b}" "%s\n" "/h/a=b"
 agree_ok "a path with a space" "${GOOD/config=\/h\/.config\/safe/config=\/h\/my config}" "%s\n" "/h/my config"

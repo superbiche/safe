@@ -23,7 +23,6 @@ safe_test_setup_isolation || exit 1
 export SAFE_TEST_FRONT_HOME=1   # the cases set HOME per case (or per command) and stage the operator's scanners, exports and Sync directory under it: the front takes it as the home of the record (a test parameter: no program reads HOME for a root)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SAFE_AUDIT="$ROOT/bin/safe-audit"
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -1050,12 +1049,7 @@ case_ecosystem_audits_carry_the_root_they_ran_in() {
 
   # The CVE-block one-liner names the scanner ONCE with the counts summed, and
   # says how many roots it ran in.
-  local summary="$CASE_DIR/summary.txt"
-  SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" \
-  SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data" \
-  SAFE_TEST_AUDIT="$SAFE_AUDIT" \
-  RESULT_PATH="$RESULT" \
-    bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; render_scan_summary "$RESULT_PATH"' > "$summary" 2>/dev/null || true
+  local summary="$CASE_DIR/scan.out"
   local one_liner
   one_liner="$(grep 'ECOSYSTEM AUDITS: ' "$summary" || true)"
   [[ "$(grep -c 'composer-audit' <<<"$one_liner")" -eq 1 ]] || {
@@ -1082,7 +1076,7 @@ case_ecosystem_audits_carry_the_root_they_ran_in() {
   pass "$FUNCNAME"
 }
 
-case_ecosystem_collection_preserves_distinct_roots_and_rejects_missing_rows() {
+case_ecosystem_collection_preserves_distinct_roots() {
   prepare_case "distinct-roots"
   # Both labels used to produce the same temporary filename.
   local label
@@ -1095,100 +1089,9 @@ case_ecosystem_collection_preserves_distinct_roots_and_rejects_missing_rows() {
   assert_jq "$FUNCNAME" '
     [.ecosystem_audits[] | select(.scanner=="npm-audit" and .status=="error") | .root] | sort == ["packages/one","packages_one"]
   ' || return
-
-  # Exercise the actual standalone SSH script with the same colliding paths.
-  SAFE_TEST_AUDIT="$SAFE_AUDIT" bash -c 'set -- --version; source "$SAFE_TEST_AUDIT" >/dev/null; remote_scan_helper_script' > "$CASE_DIR/helper.sh"
-  mkdir -p "$CASE_DIR/remote"
-  PATH="$MOCKBIN:/usr/bin:/bin" NPM_OUT='{"metadata":{"vulnerabilities":{}}}' \
-    bash "$CASE_DIR/helper.sh" "$CASE_PROJECT" "$MOCKBIN" | tar -C "$CASE_DIR/remote" -xz || { fail "$FUNCNAME (helper)"; return; }
-  jq -e '[.[] | select(.scanner=="npm-audit" and .status=="ok") | .root] | sort == ["packages/one","packages_one"]' \
-    "$CASE_DIR/remote/ecosystem-audits.json" >/dev/null || { fail "$FUNCNAME (remote labels)"; return; }
-
-  local rc=0
-  (
-    export SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data"
-    set -- --version
-    # shellcheck source=/dev/null
-    source "$SAFE_AUDIT" >/dev/null
-    CURRENT_PROJECT_ROOTS=("$CASE_PROJECT/packages/one" "$CASE_PROJECT/packages_one")
-    run_project_ecosystem_audits() {
-      if [[ "$3" == packages_one ]]; then return 0; fi
-      printf '[]\n'
-    }
-    collect_project_ecosystem_audits "$CASE_PROJECT" "$CASE_DIR" "$CASE_DIR/rows" test
-  ) 2>"$CASE_DIR/collection.err" || rc=$?
-  [[ "$rc" != 0 && ! -s "$CASE_DIR/rows" ]] && grep -q 'cannot assemble ecosystem audits' "$CASE_DIR/collection.err" || {
-    fail "$FUNCNAME (missing root)"
-    return
-  }
   pass "$FUNCNAME"
 }
 
-
-case_local_and_remote_normalizers_stay_identical() {
-  # Run both implementations on identical native outputs. The SSH payload
-  # must still work on a machine without a local installation of safe-core.
-  prepare_case "remote-parity"
-  local rc
-  set +e
-  (
-    set -euo pipefail
-    export SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data"
-    set -- --version
-    # shellcheck source=/dev/null
-    source "$SAFE_AUDIT" >/dev/null
-    touch "$CASE_PROJECT"/{package-lock.json,Cargo.lock,requirements.txt,requirements-dev.txt}
-    safe_tool_present() { return 0; }
-    npm() {
-      if [[ "$sample" == broken ]]; then printf 'failure\n' >&2; return 2; fi
-      printf '%s\n' '{"metadata":{"vulnerabilities":{"critical":2,"moderate":1,"info":1}}}'
-      return 1
-    }
-    composer() {
-      if [[ "$sample" == broken ]]; then printf 'No packages - skipping audit.\n' >&2; return 0; fi
-      printf '%s\n' '{"advisories":{"demo/test":[{"severity":"HIGH"},{}]}}'
-      return 1
-    }
-    cargo() {
-      printf '%s\n' '{"vulnerabilities":{"list":[{"advisory":{"cvss":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}},{"advisory":{"severity":"Low"}}]}}'
-      return 1
-    }
-    pip-audit() {
-      if [[ "$sample" == broken && "$2" == *-dev.txt ]]; then return 2; fi
-      printf '%s\n' '[{"name":"demo","version":"1","vulns":[{"id":"A","severity":"moderate"}]}]'
-      return 1
-    }
-    govulncheck() {
-      printf '%s\n' '{"config":{}}' '{"finding":{"osv":"A"}}' '{"finding":{"osv":"A"}}'
-      if [[ "$sample" == broken ]]; then printf '{'; fi
-    }
-    parity_records() {
-      local prefix="$1" sample runner
-      mkdir -p "$prefix"
-      for sample in normal broken; do
-        for runner in npm_audit composer_audit cargo_audit pip_audit govulncheck; do
-          "run_${runner}_dir" "$CASE_PROJECT" "$prefix/$sample-$runner.json"
-        done
-      done
-      jq -sS . "$prefix"/*.json > "$prefix.out"
-    }
-    # A pip project passed with a trailing slash must keep its basename.
-    touch "$CASE_PROJECT/pyproject.toml"
-    CASE_PROJECT="$CASE_PROJECT/"
-    parity_records "$CASE_DIR/local"
-    remote_scan_helper_script | sed -n '/^# --- ecosystem audit normalizers/,/^# --- end ecosystem audit normalizers/p' > "$CASE_DIR/remote.sh"
-    [[ -s "$CASE_DIR/remote.sh" ]]
-    # shellcheck source=/dev/null
-    source "$CASE_DIR/remote.sh"
-    CORE_EXE="$CASE_DIR/no-remote-core"
-    parity_records "$CASE_DIR/remote"
-    diff -u "$CASE_DIR/local.out" "$CASE_DIR/remote.out"
-  )
-  rc=$?
-  set -e
-  [[ "$rc" == 0 ]] || { fail "$FUNCNAME"; return; }
-  pass "$FUNCNAME"
-}
 
 case_npm_workspace_members_covered_by_root_lockfile() {
   prepare_case "ws-covered"
@@ -1531,191 +1434,6 @@ case_npm_workspace_root_not_ok_leaves_members_uncovered() {
   pass "$FUNCNAME"
 }
 
-case_npm_workspace_membership_and_comparison_table() {
-  prepare_case "ws-table"
-  # Run the comparison table through the same file reader as a real scan.
-  local tbl_rc=0
-  (
-    set -euo pipefail
-    export SAFE_AUDIT_CONFIG_DIR="$CASE_DIR/audit-config" SAFE_AUDIT_DATA_DIR="$CASE_DIR/audit-data"
-    set -- --version
-    # shellcheck source=/dev/null
-    source "$SAFE_AUDIT" >/dev/null
-    local d="$CASE_DIR/tbl"
-    mkdir -p "$d"
-    workspace_decision() {
-      local base="$1" rel="$2" status=error
-      [[ "$3" != true ]] || status=ok
-      jq -cn --arg status "$status" --arg rel "$rel" '
-        [{scanner:"npm-audit",root:".",status:$status},{scanner:"npm-audit",root:$rel,status:"unsupported"}]' \
-        | "$CORE_EXE" audit-workspaces "$base" 1 \
-        | jq -er '.[1] | if .status=="covered" then "covered"
-            elif .note == null then "not_member"
-            elif (.note|startswith("workspace member manifest")) then "out_of_step"
-            elif (.note|startswith("workspace member declares")) then "unresolved"
-            elif (.note|startswith("workspace root npm configuration")) then "root_selects"
-            elif (.note|startswith("workspace root npm-audit")) then "root_not_ok"
-            else error("unexpected workspace decision") end'
-    }
-    check_row() {
-      local label="$1" lock_json="$2" rel="$3" man_json="$4" root_ok="$5" want="$6" scope_ok="${7:-true}"
-      mkdir -p "$d/$rel"
-      printf '%s\n' "$lock_json" > "$d/package-lock.json"
-      printf '%s\n' "$man_json" > "$d/$rel/package.json"
-      if [[ "$scope_ok" == false ]]; then echo workspace=a > "$d/.npmrc"; else rm -f "$d/.npmrc"; fi
-      local got
-      got="$(workspace_decision "$d" "$rel" "$root_ok")" || exit 1
-      if [[ "$got" != "$want" ]]; then
-        printf 'table case %s: got %s, want %s\n' "$label" "$got" "$want" >&2
-        exit 1
-      fi
-    }
-    local base_lock='{"lockfileVersion":3,"packages":{"":{},"packages/ui":{"name":"@ws/ui","dependencies":{"a":"^1.0.0"},"devDependencies":{"d":"1.0.0"},"optionalDependencies":{"o":"2.0.0"},"peerDependencies":{"p":"^3.0.0"},"bundleDependencies":["a"]},"node_modules/@ws/ui":{"resolved":"packages/ui","link":true},"node_modules/a":{"version":"1.0.0"},"node_modules/d":{"version":"1.0.0"},"node_modules/o":{"version":"2.0.0"},"node_modules/p":{"version":"3.0.0"}}}'
-    local v2_lock='{"lockfileVersion":2,"packages":{"":{},"packages/ui":{"name":"@ws/ui","dependencies":{"a":"^1.0.0"}},"node_modules/@ws/ui":{"resolved":"packages/ui","link":true},"node_modules/a":{"version":"1.0.0"}}}'
-    local v1_lock='{"lockfileVersion":1,"packages":{"":{},"packages/ui":{"name":"@ws/ui"},"node_modules/@ws/ui":{"resolved":"packages/ui","link":true}}}'
-    local link_to_link='{"lockfileVersion":3,"packages":{"":{},"packages/ui":{"link":true,"resolved":"other"},"node_modules/@ws/ui":{"resolved":"packages/ui","link":true}}}'
-    local no_link='{"lockfileVersion":3,"packages":{"":{},"packages/ui":{"name":"@ws/ui"}}}'
-    local no_entry='{"lockfileVersion":3,"packages":{"":{},"node_modules/@ws/ui":{"resolved":"packages/ui","link":true}}}'
-
-    check_row "v3-exact" "$base_lock" "packages/ui" '{"name":"@ws/ui","dependencies":{"a":"^1.0.0"},"devDependencies":{"d":"1.0.0"},"optionalDependencies":{"o":"2.0.0"},"peerDependencies":{"p":"^3.0.0"},"bundleDependencies":["a"]}' true covered
-    check_row "v2-exact" "$v2_lock" "packages/ui" '{"name":"@ws/ui","dependencies":{"a":"^1.0.0"}}' true covered
-    check_row "v3-empty-deps" "$base_lock" "packages/ui" '{"name":"@ws/ui","dependencies":{}}' true covered
-    check_row "v3-opt-dedup" "$base_lock" "packages/ui" '{"name":"@ws/ui","dependencies":{"o":"2.0.0"},"optionalDependencies":{"o":"2.0.0"}}' true covered
-    check_row "v3-bundled-ok" "$base_lock" "packages/ui" '{"name":"@ws/ui","bundledDependencies":["a"]}' true covered
-    check_row "v1-rejected" "$v1_lock" "packages/ui" '{"name":"@ws/ui"}' true not_member
-    check_row "bad-lock-json" '{bad' "packages/ui" '{"name":"@ws/ui"}' true not_member
-    check_row "link-to-link" "$link_to_link" "packages/ui" '{"name":"@ws/ui"}' true not_member
-    check_row "missing-link" "$no_link" "packages/ui" '{"name":"@ws/ui"}' true not_member
-    check_row "link-without-link-flag" '{"lockfileVersion":3,"packages":{"":{},"packages/ui":{"name":"@ws/ui"},"node_modules/@ws/ui":{"resolved":"packages/ui","version":"1.0.0"}}}' "packages/ui" '{"name":"@ws/ui"}' true not_member
-    check_row "missing-entry" "$no_entry" "packages/ui" '{"name":"@ws/ui"}' true not_member
-    check_row "prefix-mismatch" "$base_lock" "packages/ui-2" '{"name":"@ws/ui"}' true not_member
-    check_row "case-mismatch" "$base_lock" "packages/UI" '{"name":"@ws/ui"}' true not_member
-    check_row "dep-added" "$base_lock" "packages/ui" '{"name":"@ws/ui","dependencies":{"a":"^1.0.0","extra":"1.0.0"}}' true out_of_step
-    check_row "dep-spec-changed" "$base_lock" "packages/ui" '{"name":"@ws/ui","dependencies":{"a":"^2.0.0"}}' true out_of_step
-    check_row "devdep-missing" "$base_lock" "packages/ui" '{"name":"@ws/ui","devDependencies":{"d":"2.0.0"}}' true out_of_step
-    check_row "optdep-missing" "$base_lock" "packages/ui" '{"name":"@ws/ui","optionalDependencies":{"o":"3.0.0"}}' true out_of_step
-    check_row "peerdep-missing" "$base_lock" "packages/ui" '{"name":"@ws/ui","peerDependencies":{"p":"^4.0.0"}}' true out_of_step
-    check_row "bundled-missing" "$base_lock" "packages/ui" '{"name":"@ws/ui","bundleDependencies":["missing"]}' true out_of_step
-    check_row "name-mismatch" "$base_lock" "packages/ui" '{"name":"other"}' true out_of_step
-    check_row "bad-manifest" "$base_lock" "packages/ui" '{bad' true out_of_step
-    check_row "root-not-ok" "$base_lock" "packages/ui" '{"name":"@ws/ui","dependencies":{"a":"^1.0.0"}}' false root_not_ok
-
-    # Change G: a resolved record for every declared dependency, found as Node resolves, the first candidate deciding
-    lock_of() { printf '{"lockfileVersion":3,"packages":{"":{},"packages/ui":%s,"node_modules/@ws/ui":{"resolved":"packages/ui","link":true},"packages/web":{"name":"@ws/web","version":"1.0.0"},"node_modules/@ws/web":{"resolved":"packages/web","link":true}%s}}' "$1" "$2"; }
-    local E_X='{"name":"@ws/ui","dependencies":{"x":"^1.0.0"}}' M_X='{"name":"@ws/ui","dependencies":{"x":"^1.0.0"}}'
-    check_row "g-no-record" "$(lock_of "$E_X" '')" "packages/ui" "$M_X" true unresolved
-    check_row "g-nested-record" "$(lock_of "$E_X" ',"packages/ui/node_modules/x":{"version":"1.0.0"}')" "packages/ui" "$M_X" true covered
-    check_row "g-ancestor-record" "$(lock_of "$E_X" ',"packages/node_modules/x":{"version":"1.0.0"}')" "packages/ui" "$M_X" true covered
-    check_row "g-hoisted-record" "$(lock_of "$E_X" ',"node_modules/x":{"version":"1.0.0"}')" "packages/ui" "$M_X" true covered
-    check_row "g-both-nested-decides" "$(lock_of "$E_X" ',"packages/ui/node_modules/x":{"version":"1.0.0"},"node_modules/x":{}')" "packages/ui" "$M_X" true covered
-    check_row "g-nearest-no-version" "$(lock_of "$E_X" ',"packages/ui/node_modules/x":{"resolved":"https://r/x.tgz"},"node_modules/x":{"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
-    check_row "g-nearest-empty-version" "$(lock_of "$E_X" ',"packages/ui/node_modules/x":{"version":""},"node_modules/x":{"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
-    check_row "g-nearest-not-object" "$(lock_of "$E_X" ',"packages/ui/node_modules/x":"1.0.0","node_modules/x":{"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
-    check_row "g-nearest-link-missing-target" "$(lock_of "$E_X" ',"packages/ui/node_modules/x":{"resolved":"packages/gone","link":true},"node_modules/x":{"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
-    check_row "g-nearest-link-to-link" "$(lock_of "$E_X" ',"packages/ui/node_modules/x":{"resolved":"node_modules/@ws/web","link":true},"node_modules/x":{"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
-    check_row "g-sibling-member" "$(lock_of '{"name":"@ws/ui","dependencies":{"@ws/web":"*"}}' '')" "packages/ui" '{"name":"@ws/ui","dependencies":{"@ws/web":"*"}}' true covered
-    check_row "g-optional-peer" "$(lock_of '{"name":"@ws/ui","peerDependencies":{"x":"*"},"peerDependenciesMeta":{"x":{"optional":true}}}' '')" "packages/ui" '{"name":"@ws/ui","peerDependencies":{"x":"*"},"peerDependenciesMeta":{"x":{"optional":true}}}' true covered
-    check_row "g-required-peer" "$(lock_of '{"name":"@ws/ui","peerDependencies":{"x":"*"},"peerDependenciesMeta":{"x":{"optional":false}}}' '')" "packages/ui" '{"name":"@ws/ui","peerDependencies":{"x":"*"},"peerDependenciesMeta":{"x":{"optional":false}}}' true unresolved
-    check_row "g-peer-no-meta" "$(lock_of '{"name":"@ws/ui","peerDependencies":{"x":"*"}}' '')" "packages/ui" '{"name":"@ws/ui","peerDependencies":{"x":"*"}}' true unresolved
-    check_row "g-alias" "$(lock_of '{"name":"@ws/ui","dependencies":{"x":"npm:other@1"}}' ',"node_modules/x":{"name":"other","version":"1.0.0"}')" "packages/ui" '{"name":"@ws/ui","dependencies":{"x":"npm:other@1"}}' true covered
-    check_row "g-name-dotdot" "$(lock_of '{"name":"@ws/ui","dependencies":{"../x":"1"}}' ',"node_modules/../x":{"version":"1.0.0"}')" "packages/ui" '{"name":"@ws/ui","dependencies":{"../x":"1"}}' true unresolved
-    check_row "g-name-slash" "$(lock_of '{"name":"@ws/ui","dependencies":{"a/b":"1"}}' ',"node_modules/a/b":{"version":"1.0.0"}')" "packages/ui" '{"name":"@ws/ui","dependencies":{"a/b":"1"}}' true unresolved
-    check_row "g-name-backslash" "$(lock_of '{"name":"@ws/ui","dependencies":{"a\\b":"1"}}' ',"node_modules/a\\b":{"version":"1.0.0"}')" "packages/ui" '{"name":"@ws/ui","dependencies":{"a\\b":"1"}}' true unresolved
-    check_row "g-name-empty" "$(lock_of '{"name":"@ws/ui","dependencies":{"":"1"}}' ',"node_modules/":{"version":"1.0.0"}')" "packages/ui" '{"name":"@ws/ui","dependencies":{"":"1"}}' true unresolved
-    # jq's `$` also matches before a final newline: the name test ends on `\z` (the class of ticket 2224)
-    check_row "g-name-final-newline" "$(lock_of '{"name":"@ws/ui","dependencies":{"x\n":"1"}}' ',"node_modules/x\n":{"version":"1.0.0"}')" "packages/ui" '{"name":"@ws/ui","dependencies":{"x\n":"1"}}' true unresolved
-    check_row "g-dev-only-no-record" "$(lock_of '{"name":"@ws/ui","devDependencies":{"x":"1"}}' '')" "packages/ui" '{"name":"@ws/ui","devDependencies":{"x":"1"}}' true unresolved
-    check_row "g-optional-only-no-record" "$(lock_of '{"name":"@ws/ui","optionalDependencies":{"x":"1"}}' '')" "packages/ui" '{"name":"@ws/ui","optionalDependencies":{"x":"1"}}' true unresolved
-    check_row "g-dev-only-with-record" "$(lock_of '{"name":"@ws/ui","devDependencies":{"x":"1"}}' ',"node_modules/x":{"version":"1.0.0","dev":true}')" "packages/ui" '{"name":"@ws/ui","devDependencies":{"x":"1"}}' true covered
-    check_row "g-scoped-record" "$(lock_of '{"name":"@ws/ui","dependencies":{"@s/x":"1"}}' ',"node_modules/@s/x":{"version":"1.0.0"}')" "packages/ui" '{"name":"@ws/ui","dependencies":{"@s/x":"1"}}' true covered
-    check_row "g-unresolved-before-root-status" "$(lock_of "$E_X" '')" "packages/ui" "$M_X" false unresolved
-
-    # Review round 2: npm reads every truthy `link` as a link, and audits no link as a registry package. A versioned record is a resolved
-    # record only with no `link` member or `false`; a link only when it is `true` and names a local record that is not itself a link.
-    check_row "g-link-truthy-string" "$(lock_of "$E_X" ',"node_modules/x":{"link":"yes","version":"1.0.0","resolved":"node_modules/other"},"node_modules/other":{"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
-    check_row "g-link-null-on-versioned" "$(lock_of "$E_X" ',"node_modules/x":{"link":null,"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
-    check_row "g-link-false-on-versioned" "$(lock_of "$E_X" ',"node_modules/x":{"link":false,"version":"1.0.0"}')" "packages/ui" "$M_X" true covered
-    check_row "g-link-to-node-modules-record" "$(lock_of "$E_X" ',"node_modules/x":{"link":true,"resolved":"node_modules/other"},"node_modules/other":{"version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
-    check_row "g-link-to-root" "$(lock_of "$E_X" ',"node_modules/x":{"link":true,"resolved":""}')" "packages/ui" "$M_X" true covered
-    check_row "g-link-no-target" "$(lock_of "$E_X" ',"node_modules/x":{"link":true}')" "packages/ui" "$M_X" true unresolved
-    check_row "g-link-to-local-directory" "$(lock_of "$E_X" ',"node_modules/x":{"link":true,"resolved":"libs/x"},"libs/x":{"name":"x","version":"1.0.0"}')" "packages/ui" "$M_X" true covered
-    check_row "g-link-to-local-truthy-link" "$(lock_of "$E_X" ',"node_modules/x":{"link":true,"resolved":"libs/x"},"libs/x":{"link":"yes","version":"1.0.0"}')" "packages/ui" "$M_X" true unresolved
-    check_row "g-member-entry-truthy-link" '{"lockfileVersion":3,"packages":{"":{},"packages/ui":{"name":"@ws/ui","link":"yes"},"node_modules/@ws/ui":{"resolved":"packages/ui","link":true}}}' "packages/ui" '{"name":"@ws/ui"}' true not_member
-
-    # Review round 2: the root's own npm configuration can make its audit read some workspaces only. The outcome, and its place in the order.
-    local R_X=',"node_modules/x":{"version":"1.0.0"}'
-    check_row "s-root-selects" "$(lock_of "$E_X" "$R_X")" "packages/ui" "$M_X" true root_selects false
-    check_row "s-root-selects-before-root-status" "$(lock_of "$E_X" "$R_X")" "packages/ui" "$M_X" false root_selects false
-    check_row "s-unresolved-before-root-selects" "$(lock_of "$E_X" '')" "packages/ui" "$M_X" true unresolved false
-    check_row "s-root-does-not-select" "$(lock_of "$E_X" "$R_X")" "packages/ui" "$M_X" true covered true
-
-    # ... and the reading of that configuration: `selects` when no claim can be made, `silent` when nothing in the file names workspaces.
-    config_limits_coverage() {
-      local dir="$1" decision
-      mkdir -p "$dir/packages/ui"
-      printf '%s\n' "$base_lock" > "$dir/package-lock.json"
-      echo '{}' > "$dir/packages/ui/package.json"
-      decision="$(workspace_decision "$dir" packages/ui true)" || exit 1
-      [[ "$decision" == covered || "$decision" == root_selects ]] || exit 1
-      [[ "$decision" == root_selects ]]
-    }
-    local cfg_n=0
-    rc_says() {
-      local label="$1" want="$2" content="$3" got=silent cfg
-      cfg="$d/cfg-$(( ++cfg_n ))"
-      mkdir -p "$cfg"
-      [[ "$content" == "-" ]] || printf '%b' "$content" > "$cfg/.npmrc"
-      if config_limits_coverage "$cfg"; then got=selects; fi
-      if [[ "$got" != "$want" ]]; then
-        printf 'npm configuration %s: got %s, want %s\n' "$label" "$got" "$want" >&2
-        exit 1
-      fi
-    }
-    rc_says "no-file" silent "-"
-    rc_says "empty-file" silent ""
-    rc_says "ordinary-settings" silent 'save-exact=true\n@s:registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=${NOT_A_CREDENTIAL}\n'
-    rc_says "the-word-in-a-value-only" silent 'registry=https://workspace.example.invalid/\ncache=/workspaces/repo/.npm\nx=https://r.example.invalid/?workspace=1\n'
-    rc_says "workspace" selects 'workspace=@ws/ui\n'
-    rc_says "workspaces-false" selects 'workspaces=false\n'
-    rc_says "include-workspace-root" selects 'include-workspace-root=true\n'
-    rc_says "spaces-and-case" selects '  WorkSpace = a\n'
-    rc_says "array-form" selects 'workspace[]=a\n'
-    rc_says "no-equals-sign" selects 'save-exact=true\nworkspaces\n'
-    rc_says "after-a-carriage-return" selects 'registry=https://registry.npmjs.org/\rworkspace=a\n'
-    rc_says "quoted-key-with-an-escape" selects '"work\\u0073pace"=a\n'
-    rc_says "interpolated-key" selects '${X}=a\n'
-    rc_says "comment-line" selects '; workspace=a\n'
-    mkdir -p "$d/cfg-link" "$d/cfg-dir/.npmrc"
-    : > "$d/cfg-link/target"
-    ln -s target "$d/cfg-link/.npmrc"
-    config_limits_coverage "$d/cfg-link" || { printf 'npm configuration that is a link: a claim was made\n' >&2; exit 1; }
-    config_limits_coverage "$d/cfg-dir" || { printf 'npm configuration that is a directory: a claim was made\n' >&2; exit 1; }
-    if (( EUID != 0 )); then
-      mkdir -p "$d/cfg-unreadable"
-      printf 'save-exact=true\n' > "$d/cfg-unreadable/.npmrc"
-      chmod 000 "$d/cfg-unreadable/.npmrc"
-      config_limits_coverage "$d/cfg-unreadable" || { printf 'npm configuration that cannot be read: a claim was made\n' >&2; exit 1; }
-      chmod 600 "$d/cfg-unreadable/.npmrc"
-    fi
-
-    # Symlink path guard
-    path_covered() {
-      local decision
-      jq -cn --arg rel "$2" '{lockfileVersion:3,packages:{($rel):{},"node_modules/link":{link:true,resolved:$rel}}}' > "$1/package-lock.json"
-      decision="$(workspace_decision "$1" "$2" true)" || exit 1
-      [[ "$decision" == covered ]]
-    }
-    mkdir -p "$d/tree/real" "$d/tree/packages"
-    echo '{}' > "$d/tree/real/package.json"
-    ln -s ../real "$d/tree/packages/sym"
-    path_covered "$d/tree" "packages/sym" && { printf 'symlink segment not rejected\n' >&2; exit 1; }
-    path_covered "$d/tree" "packages/../real" && { printf 'dotdot segment not rejected\n' >&2; exit 1; }
-    path_covered "$d/tree" "real" || { printf 'clean path rejected\n' >&2; exit 1; }
-  ) || tbl_rc=$?
-  [[ "$tbl_rc" -eq 0 ]] || { fail "$FUNCNAME"; return; }
-  pass "$FUNCNAME"
-}
-
 case_npm_workspace_gate_readers_and_non_workspace_control() {
   # Change A: verify all three live gate-side readers on a covered 2-member workspace
   # and a non-workspace control project (plus an out-of-step workspace member refusal).
@@ -1883,8 +1601,7 @@ main() {
     case_composer_refusal_without_a_lock_stays_an_error \
     case_composer_no_packages_is_a_clean_result_not_an_error \
     case_ecosystem_audits_carry_the_root_they_ran_in \
-    case_ecosystem_collection_preserves_distinct_roots_and_rejects_missing_rows \
-    case_local_and_remote_normalizers_stay_identical \
+    case_ecosystem_collection_preserves_distinct_roots \
     case_npm_workspace_members_covered_by_root_lockfile \
     case_npm_workspace_non_members_and_boundaries_stay_unsupported \
     case_npm_workspace_manifest_ahead_of_lockfile_stays_gap \

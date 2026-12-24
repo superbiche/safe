@@ -3,14 +3,6 @@ bin/safe	cmd_release_follow	builds the emptied environment of the git, gpg and i
 bin/safe	release_follow_clean_git_env	the emptied environment of the updater's git: HOME is set to the record's home, never read
 bin/safe	release_follow_clean_gpg_env	the emptied environment of the updater's gpg: HOME is set to the record's home, never read
 bin/safe	safe_ignored_variables_note	names the variables it warns about as strings and reads them only to say they are ignored
-bin/safe-audit	bun_user_rc	the caller's own bun configuration (bunfig, XDG_CONFIG_HOME): the audit reads what the delegate will read
-bin/safe-audit	composer_home_dir	the caller's own composer home (COMPOSER_HOME, XDG_CONFIG_HOME, HOME): the audit reads what the delegate will read
-bin/safe-audit	detect_machine_tools	the remote login shell expands its own HOME in the standalone detection command
-bin/safe-audit	ensure_grype_db_for_machine	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
-bin/safe-audit	ioc_machine_scan	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
-bin/safe-audit	run_machine_capture	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
-bin/safe-audit	run_machine_stream	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
-bin/safe-audit	verify_installed_scanners_remote	a remote host's own $HOME, expanded by the ssh shell there, not this machine's
 bin/safe-run	shell_install	Podman sets the container home to the literal /root for sandbox installs without reading the caller environment
 bin/safe-run	run_sandbox	the sandbox container's own HOME (/root), a constant handed to podman, not a variable read
 install.sh	define_layout	writes the literal text $HOME into the two lines of the operator's .zshrc (a file that may be shared between machines)
@@ -24,12 +16,9 @@ install.sh	install_user_timer	sets the user manager runtime directory for system
 install.sh	normalize_mise_shims	MISE_DATA_DIR is the version manager's own data directory (the delegate's environment), whose shims the installer binds to the wrapper
 uninstall.sh	restore_mise_shims	MISE_DATA_DIR is the version manager's own data directory (the delegate's environment), whose shims the uninstaller restores
 bin/safe	<top>	the environment entry SETS HOME to /dev/null for the tools of the gate; the caller's HOME is kept aside and read only through safe_caller_home
-bin/safe-audit	<top>	the environment entry SETS HOME to /dev/null for the tools of the gate; the caller's HOME is kept aside and read only through safe_caller_home
 bin/safe-run	<top>	the environment entry SETS HOME to /dev/null for the tools of the gate; the caller's HOME is kept aside and read only through safe_caller_home
-bin/safe-audit	socket_score_json	SETS the Socket tool's HOME to the record's home (its own configuration and credential helper keep their state there), never read from the caller
 bin/safe-run	safe_gpg	SETS the operator's keyring home for gpg to the record's home, never read from the caller
 bin/safe-run	safe_podman	SETS podman's HOME to the record's home and its runtime directory from the user id, never read from the caller
 bin/safe	command_presence_json	probes podman as the runner runs it: HOME is SET to the record's home and the runtime directory built from the user id, never read from the caller
-bin/safe-audit	safe_probed_run	a scanner (the probed class) runs under the record's home: HOME is SET, never read from the caller
 bin/safe-run	safe_run_probed	a scanner of the post-sandbox scan runs under the record's home and the runtime directory built from the user id: both are SET, never read from the caller
 lib/gate-lib.sh	safe_gate_npm_operator_ignore_scripts	SETS HOME to the record's home for npm's own operator-level ignore-scripts query, never read from the caller

@@ -296,20 +296,6 @@ case_release_check_reads_the_versions_as_written() {
   fi
 }
 
-case_audit_version_constant_matches_version_file() {
-  # bin/safe-audit carries its own expected version because it is installed as
-  # a standalone executable and pins safe-core unconditionally. A third version
-  # source is a third drift surface, so it is guarded like the first two.
-  local file_v const_v
-  file_v="$(tr -d '[:space:]' < "$ROOT/VERSION")"
-  const_v="$(sed -n 's/^SAFE_VERSION="\(.*\)"$/\1/p' "$ROOT/bin/safe-audit" | head -n 1)"
-  if [[ -n "$file_v" && "$file_v" == "$const_v" ]]; then
-    pass "$FUNCNAME"
-  else
-    fail "$FUNCNAME (VERSION file '$file_v' vs bin/safe-audit SAFE_VERSION '$const_v')"
-  fi
-}
-
 case_contract_never_suggests_latest() {
   # The standing operator ruling: allow entries are pinned to resolved
   # versions, and nothing safe prints may model `@latest` as acceptable.
@@ -413,34 +399,23 @@ case_npm_literal_sites_consult_the_classifier() {
 }
 
 case_infra_cause_sets_match_between_gates() {
-  # safe-audit routes an infra-only WARN to the TTY-override exit (11) using
-  # GATE_INFRA_WARN_CAUSES; safe-run classifies the same causes for host-allow
-  # review with HOST_ALLOW_REVIEW_INFRA_CAUSES. If the two sets drift, the two
-  # gates disagree on what counts as an audit-infrastructure outage — one would
-  # offer the honest override where the other treats the WARN as a finding.
-  # They must be byte-identical.
-  local audit_set run_set
-  audit_set="$(sed -n "s/^GATE_INFRA_WARN_CAUSES='\(.*\)'$/\1/p" "$ROOT/bin/safe-audit" | head -n1)"
-  run_set="$(sed -n "s/^HOST_ALLOW_REVIEW_INFRA_CAUSES='\(.*\)'$/\1/p" "$ROOT/bin/safe-run" | head -n1)"
-  if [[ -n "$audit_set" && "$audit_set" == "$run_set" ]] && jq -e . >/dev/null 2>&1 <<<"$audit_set"; then
+  # The auditor sends a WARN that is only an outage to the TTY-override exit (11), and safe-run classifies the same causes for the host-allow review. If the sets
+  # drift, one gate offers the honest override where the other treats the WARN as a finding.
+  local audit_set run_set review_set
+  audit_set="$(sed -n 's/^var outages = \[\]string{\(.*\)}$/[\1]/p' "$ROOT/internal/pkgaudit/hints.go" | jq -c . 2>/dev/null)"
+  review_set="$(sed -n 's/^var infrastructure = \[\]string{\(.*\)}$/[\1]/p' "$ROOT/internal/runprobe/review.go" | jq -c . 2>/dev/null)"
+  run_set="$(sed -n "s/^HOST_ALLOW_REVIEW_INFRA_CAUSES='\(.*\)'$/\1/p" "$ROOT/bin/safe-run" | jq -c . 2>/dev/null)"
+  if [[ -n "$audit_set" && "$audit_set" == "$run_set" && "$audit_set" == "$review_set" ]]; then
     pass "$FUNCNAME"
   else
-    fail "$FUNCNAME (safe-audit '$audit_set' vs safe-run '$run_set')"
+    fail "$FUNCNAME (auditor '$audit_set', review '$review_set', safe-run '$run_set')"
   fi
 }
 
-case_closure_record_definition_is_identical_and_agrees_with_the_name_table() {
-  # ticket 1711 (F1/F2/G1): `record-installed` (bin/safe-audit) writes a closure record and `export --sign` (bin/safe-run) exports one only
-  # when it is of that shape. The jq definition of the shape is ONE text in both programs; if the two drift, an entry one writes and the
-  # other refuses (or the reverse) reaches a follower. The name grammar is also held to tests/lib/closure_names.jsonl, which the Go
-  # test of the lane reads too, so that a name cannot pass one reading and not another.
-  local audit_def run_def defs row rc=0 want got n=0 bad=""
-  audit_def="$(sed -n '/^# closure-record-jq begin/,/^# closure-record-jq end/p' "$ROOT/bin/safe-audit")"
-  run_def="$(sed -n '/^# closure-record-jq begin/,/^# closure-record-jq end/p' "$ROOT/bin/safe-run")"
-  if [[ -z "$audit_def" || "$audit_def" != "$run_def" ]]; then
-    fail "$FUNCNAME (the definition differs between bin/safe-audit and bin/safe-run, or is missing)"
-    return
-  fi
+case_closure_record_names_agree_with_the_name_table() {
+  # The auditor writes a closure record and `export --sign` (bin/safe-run) exports one only when it is of that shape. The names both read are held to
+  # tests/lib/closure_names.jsonl, which the Go test of the records reads too, so that a name cannot pass one reading and not the other.
+  local defs row rc=0 want got n=0 bad=""
   defs="$(sed -n "/^CLOSURE_RECORD_JQ_DEFS='\$/,/^'\$/p" "$ROOT/bin/safe-run" | sed '1d;$d')"
   [[ -n "$defs" ]] || { fail "$FUNCNAME (no definition text)"; return; }
   while IFS= read -r row; do
@@ -564,52 +539,25 @@ case_operator_terminal_helpers_match_between_gates() {
   pass "$FUNCNAME"
 }
 
-case_roots_reader_is_identical_in_the_three_programs() {
-  # The roots record is read by one function text in safe, safe-run and safe-audit (ticket 1682, B2): a copy that drifts is a program that reads another file.
-  local fn def_safe def_run def_audit
+case_roots_reader_is_identical_in_safe_and_safe_run() {
+  # The roots record is read by one function text in safe and safe-run (ticket 1682, B2): a copy that drifts is a program that reads another file.
+  local fn def_safe def_run
   for fn in safe_roots_refuse safe_roots_derive safe_roots_load; do
     def_safe="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe")"
     def_run="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe-run")"
-    def_audit="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe-audit")"
-    if [[ -z "$def_safe" || "$def_safe" != "$def_run" || "$def_safe" != "$def_audit" ]]; then
-      fail "$FUNCNAME ($fn differs between bin/safe, bin/safe-run and bin/safe-audit)"
+    if [[ -z "$def_safe" || "$def_safe" != "$def_run" ]]; then
+      fail "$FUNCNAME ($fn differs between bin/safe and bin/safe-run)"
       return
     fi
   done
-  def_safe="$(grep -n '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe" | cut -d: -f2-)"
-  if [[ -n "$def_safe" && "$def_safe" == "$(grep '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe-run")" && "$def_safe" == "$(grep '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe-audit")" ]]; then
+  def_safe="$(grep '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe")"
+  if [[ -n "$def_safe" && "$def_safe" == "$(grep '^SAFE_ROOT_KEYS=' "$ROOT/bin/safe-run")" ]]; then
     pass "$FUNCNAME"
   else
     fail "$FUNCNAME (SAFE_ROOT_KEYS differs)"
   fi
 }
 
-case_socket_cache_resolver_is_identical_in_safe_and_safe_audit() {
-  # ONE reader of install.socket.cache_dir (ticket 1682, B2): the auditor and the dispatcher's report must not be able to disagree on the directory.
-  local def_safe def_audit
-  def_safe="$(sed -n '/^safe_socket_cache_resolve() {/,/^}$/p' "$ROOT/bin/safe")"
-  def_audit="$(sed -n '/^safe_socket_cache_resolve() {/,/^}$/p' "$ROOT/bin/safe-audit")"
-  if [[ -n "$def_safe" && "$def_safe" == "$def_audit" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (safe_socket_cache_resolve differs between bin/safe and bin/safe-audit)"; fi
-}
-case_cooldown_reader_is_identical_in_safe_audit_and_gate_lib() {
-  # ONE reading of install.cooldown_days (ticket 1681): the auditor and the project lane must not be able to disagree on the window, or on what is a configuration error.
-  local def_audit def_lib
-  def_audit="$(sed -n '/^safe_cooldown_policy_read() {/,/^}$/p' "$ROOT/bin/safe-audit")"
-  def_lib="$(sed -n '/^safe_cooldown_policy_read() {/,/^}$/p' "$ROOT/lib/gate-lib.sh")"
-  if [[ -n "$def_audit" && "$def_audit" == "$def_lib" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (safe_cooldown_policy_read differs between bin/safe-audit and lib/gate-lib.sh)"; fi
-}
-case_node_options_filter_is_identical_in_safe_audit_and_gate_lib() {
-  # ONE allow-list and ONE filter for NODE_OPTIONS (ticket 2906): the gate library and the auditor must not drift apart.
-  local fn def_audit def_lib bad=""
-  for fn in safe_node_options_token_admitted safe_node_options_filter_value safe_node_options_prepare_step_env; do
-    def_audit="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/bin/safe-audit")"
-    def_lib="$(sed -n "/^${fn}() {/,/^}$/p" "$ROOT/lib/gate-lib.sh")"
-    if [[ -z "$def_audit" || "$def_audit" != "$def_lib" ]]; then
-      bad+="${bad:+, }${fn}"
-    fi
-  done
-  if [[ -z "$bad" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (differs between bin/safe-audit and lib/gate-lib.sh: $bad)"; fi
-}
 case_release_signer_filters_match() {
   local dispatcher runner
   dispatcher=$(sed -n '/^RELEASE_SIGNERS_JQ=/,/^$/p' "$ROOT/bin/safe" | tail -n +2)
@@ -626,13 +574,12 @@ case_gpg_primary_parsers_match() {
   else fail "$FUNCNAME (GPG primary parser differs between dispatcher and runner)"; fi
 }
 
-case_environment_entry_is_identical_in_the_three_programs() {
-  # The environment entry (ticket 1682, B3) is one text in safe, safe-run and safe-audit, from its marker to its end marker: a copy that drifts is a program that keeps another environment.
-  local a b c
+case_environment_entry_is_identical_in_safe_and_safe_run() {
+  # The environment entry (ticket 1682, B3) is one text in safe and safe-run, from its marker to its end marker: a copy that drifts is a program that keeps another environment.
+  local a b
   a="$(sed -n '/^# --- The environment entry (ticket 1682, B3)/,/^# --- end of the environment entry ---$/p' "$ROOT/bin/safe")"
   b="$(sed -n '/^# --- The environment entry (ticket 1682, B3)/,/^# --- end of the environment entry ---$/p' "$ROOT/bin/safe-run")"
-  c="$(sed -n '/^# --- The environment entry (ticket 1682, B3)/,/^# --- end of the environment entry ---$/p' "$ROOT/bin/safe-audit")"
-  if [[ -n "$a" && "$a" == "$b" && "$a" == "$c" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (the entry differs between bin/safe, bin/safe-run and bin/safe-audit)"; fi
+  if [[ -n "$a" && "$a" == "$b" ]]; then pass "$FUNCNAME"; else fail "$FUNCNAME (the entry differs between bin/safe and bin/safe-run)"; fi
 }
 
 case_deadline_floors_equal_the_defaults_the_gate_computes() {
@@ -1053,24 +1000,21 @@ case_malformed_contract_is_refused
 case_exit_codes_match_the_dispatcher
 case_contract_never_suggests_latest
 case_version_constant_matches_version_file
-case_audit_version_constant_matches_version_file
 case_release_check_reads_the_versions_as_written
 case_gated_tools_match_the_installed_wrapper_set
 case_gated_tool_lists_stay_in_sync
 case_npm_classifier_snapshot_routes_every_alias
 case_npm_literal_sites_consult_the_classifier
 case_infra_cause_sets_match_between_gates
-case_closure_record_definition_is_identical_and_agrees_with_the_name_table
+case_closure_record_names_agree_with_the_name_table
 case_operator_terminal_helpers_match_between_gates
-case_roots_reader_is_identical_in_the_three_programs
+case_roots_reader_is_identical_in_safe_and_safe_run
 case_release_signer_filters_match
 case_gpg_primary_parsers_match
-case_environment_entry_is_identical_in_the_three_programs
+case_environment_entry_is_identical_in_safe_and_safe_run
 case_deadline_floors_equal_the_defaults_the_gate_computes
 case_roots_layout_is_identical_in_installer_and_uninstaller
 case_script_dir_is_identical_in_installer_and_uninstaller
-case_socket_cache_resolver_is_identical_in_safe_and_safe_audit
-case_cooldown_reader_is_identical_in_safe_audit_and_gate_lib
 case_npm_option_snapshot_is_consistent_and_reads_like_nopt
 case_lane_config_cause_vocabulary() {
   local stub_causes
@@ -1212,7 +1156,6 @@ case_lane_structure_lint_rejects_the_known_mutations
 case_project_lane_switch_has_one_reading
 case_doctor_says_the_state_of_the_project_lane_in_one_line
 case_lane_lint_holds_the_refusal_table_to_the_code
-case_node_options_filter_is_identical_in_safe_audit_and_gate_lib
 
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

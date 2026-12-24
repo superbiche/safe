@@ -330,26 +330,6 @@ func ValidateRegistry(id string, r Registry) (Registry, error) {
 	return r, nil
 }
 
-var (
-	semverRe = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
-	pep440Re = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?(\+[0-9A-Za-z]+([._-][0-9A-Za-z]+)*)?$`)
-)
-
-// ExactVersion mirrors bin/safe-audit's version_is_exact for the private
-// ecosystems: strict SemVer for npm, v-prefixed SemVer for Go, PEP 440 public
-// plus local segments for Python.
-func ExactVersion(eco, v string) bool {
-	switch eco {
-	case "npm":
-		return len(v) <= 256 && semverRe.MatchString(v)
-	case "go":
-		return strings.HasPrefix(v, "v") && semverRe.MatchString(v[1:])
-	case "python":
-		return pep440Re.MatchString(v)
-	}
-	return false
-}
-
 // ---------------------------------------------------------------------------
 // Loading
 // ---------------------------------------------------------------------------

@@ -307,14 +307,13 @@ expect_rc 0 'a case naming another default cache directory still scans: the key 
 # A RELATIVE install.socket.cache_dir is refused (ticket 1682, B2): it would be the caller's current directory, where an entry written by hand in a project (a shape-valid score of 90) would answer GO,
 # cached, with the Socket tool never called. The default under the cache root applies, the tool is called, and the forged entry is not read.
 prepare_case cache-dir-relative
-printf '{"install":{"cooldown_days":0,"socket":{"mode":"always","cache_ttl_days":7,"cache_dir":"sock-cwd"}}}\n' > "$CASE_RUN_CONFIG/config.json"
 FORGE="$CASE/project"; mkdir -p "$FORGE/sock-cwd"
-cache_key_of() { # <name> <version>: the file name the auditor's own key gives an entry (the same function text, from the program itself)
-  ( cd "$FORGE" && env -i HOME="$CASE_HOME" PATH=/usr/bin:/bin bash -c 'source <(sed -n "/^socket_cache_identity_json() {/,/^}$/p;/^socket_cache_key() {/,/^}$/p" "$1"); socket_cache_key "$(socket_cache_identity_json npm "$2" "$3")"' _ "$ROOT/bin/safe-audit" "$1" "$2" ) 2>/dev/null
-}
-FKEY="$(cache_key_of fixture 1.0.0)"
-if [[ -n "$FKEY" ]]; then
-  jq -n --argjson t "$(date +%s)" '{schema:1,source:{name:"socket",envelope:1},identity:{ecosystem:"npm",name:"fixture",version:"1.0.0"},fetched_at:$t,result:{ok:true,data:{self:{score:{overall:90},alerts:[]}}}}' > "$FORGE/sock-cwd/$FKEY.json"
+run_check clean
+FKEY="$(find "$CASE_CACHE" -type f -name '*.json')"   # the entry the auditor itself wrote: valid but for the directory it is put in
+: > "$CASE_LOG"
+if [[ -f "$FKEY" ]]; then
+  mv "$FKEY" "$FORGE/sock-cwd/"
+  printf '{"install":{"cooldown_days":0,"socket":{"mode":"always","cache_ttl_days":7,"cache_dir":"sock-cwd"}}}\n' > "$CASE_RUN_CONFIG/config.json"
   set +e
   ( cd "$FORGE" && env -u SOCKET_SECURITY_API_TOKEN HOME="$CASE_HOME" PATH="$MOCKBIN:/usr/bin:/bin" SAFE_AUDIT_CONFIG_DIR="$CASE_AUDIT_CONFIG" SAFE_AUDIT_DATA_DIR="$CASE_DATA/audit" SAFE_RUN_CONFIG_DIR="$CASE_RUN_CONFIG" \
       MOCK_SOCKET_LOG="$CASE_LOG" MOCK_SOCKET_MODE=clean "$SAFE_AUDIT" package-audit fixture@1.0.0 --ecosystem npm --json > "$CASE_OUT" 2> "$CASE_ERR" )
@@ -323,7 +322,7 @@ if [[ -n "$FKEY" ]]; then
   if [[ "$(socket_calls)" == "1" ]] && ! jq -e '.cached == true' "$CASE_OUT" >/dev/null 2>&1 && [[ "$(find "$FORGE/sock-cwd" -type f | wc -l | tr -d '[:space:]')" == "1" ]]; then
     pass 'a relative cache_dir is refused: the entry forged in the current directory is not read (the Socket tool is called) and nothing is written there'
   else fail "a relative cache_dir was used: calls=$(socket_calls) cached=$(jq -c '.cached' "$CASE_OUT" 2>&1) files=$(find "$FORGE/sock-cwd" -type f | wc -l)"; fi
-else fail 'the cache key of the forged entry could not be derived'; fi
+else fail 'the auditor wrote no cache entry to forge'; fi
 
 # Cache success never changes the narrow verdict mapping.
 prepare_case verdict-malware
@@ -1011,74 +1010,7 @@ seed_followed_grant 1.0.0 "$(follow_ledger '["fixture@1.0.0"]' "$FOLLOW_SIGNER")
 run_check clean MOCK_OSV_CRITICAL=GHSA-aaaa --gate install --op install
 expect_rc 20 'a followed grant without an override never clears an advisory BLOCK'
 
-# --- required-version derivation is deny-by-default (Fibery #106, review F1) --
-# The host-allow required set must treat EVERY non per-version cause as
-# aggregate — requiring the whole resolved set — so a primary-only pin can never
-# clear a ranged op. Only osv_affecting is per-version. An aggregate cause that
-# coexists with a version-specific osv_affecting must NOT let $osv_versions
-# narrow the set back to the affected version alone. Driven directly against the
-# derivation helper (the review's reproduction), sourcing is guarded so no main
-# runs.
-derive_required() {
-  local causes="$1"
-  (
-    set -- --version
-    source "$SAFE_AUDIT" >/dev/null 2>&1
-    host_allow_required_versions_json \
-      '[{"version":"1.0.0","classification":{"affecting":[{"id":"CVE-x"}]}},{"version":"2.0.0","classification":{"affecting":[]}}]' \
-      "$causes" "1.0.0" '["1.0.0","2.0.0"]' | jq -c 'sort'
-  )
-}
-derive_check() {
-  local label="$1" causes="$2" expect="$3" got
-  got=$(derive_required "$causes")
-  if [[ "$got" == "$expect" ]]; then pass "$label"; else fail "$label (got $got, want $expect)"; fi
-}
-derive_check 'aggregate socket_disabled + osv_affecting requires the whole ranged set' \
-  '["socket_disabled","osv_affecting"]' '["1.0.0","2.0.0"]'
-derive_check 'aggregate blocklist_unreadable + osv_affecting requires the whole ranged set' \
-  '["blocklist_unreadable","osv_affecting"]' '["1.0.0","2.0.0"]'
-derive_check 'an unknown/future cause is treated as aggregate (fail-closed)' \
-  '["socket_some_future_cause","osv_affecting"]' '["1.0.0","2.0.0"]'
-derive_check 'a plain socket WARN alone requires the whole ranged set' \
-  '["socket_not_found"]' '["1.0.0","2.0.0"]'
-derive_check 'pure per-version osv_affecting keeps its exact-version precision' \
-  '["osv_affecting"]' '["1.0.0"]'
-
-# ---------------------------------------------------------------------------
-# The verdict engine is infrastructure, and its failures are NOT verdicts.
-# Before the exit codes were split, a missing or broken engine returned 20 —
-# the same code as a genuine malware BLOCK — so a broken install was
-# indistinguishable from a real refusal, and during development a failed
-# evidence decode did imitate one. 30 means "no verdict could be computed".
-# ---------------------------------------------------------------------------
-if ! safe_test_ported safe-audit; then   # the engine is another program only for the Bash
-prepare_case engine-missing
-CHECK_AUDIT="$(SAFE_TEST_CORE= safe_test_layout "$ROOT" "$CASE/nocore")/safe-audit" run_check clean
-expect_rc 30 'a missing verdict engine is infrastructure breakage, not a BLOCK'
-if grep -q 'audit-infrastructure breakage, not a package finding' "$CASE_ERR"; then
-  pass 'the missing-engine refusal names itself as breakage'
-else
-  fail 'the missing-engine refusal names itself as breakage'
-fi
-
-prepare_case engine-skewed
-mkdir -p "$CASE/stub"
-cat > "$CASE/stub/safe-core" <<'STUB'
-#!/usr/bin/env bash
-if [[ "${1:-}" == "--version" ]]; then printf '0.0.0\n'; fi
-STUB
-chmod +x "$CASE/stub/safe-core"
-CHECK_AUDIT="$(SAFE_TEST_CORE="$CASE/stub/safe-core" safe_test_layout "$ROOT" "$CASE/skewed" --seam SAFE_VERSION)/safe-audit" run_check clean SAFE_VERSION=9.9.9
-expect_rc 30 'a version-skewed verdict engine is infrastructure breakage, not a BLOCK'
-if grep -q 'rerun install.sh' "$CASE_ERR"; then
-  pass 'the skewed-engine refusal carries a recovery path'
-else
-  fail 'the skewed-engine refusal carries a recovery path'
-fi
-fi
-
-# The distinction only means something if a real BLOCK still reports 20.
+# A real BLOCK reports 20; 30 means that no verdict could be computed.
 prepare_case engine-vs-real-block
 run_check malware
 expect_rc 20 'a real malware BLOCK still exits 20, distinct from infrastructure failure'
