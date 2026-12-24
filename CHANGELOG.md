@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Project scans count an OSV advisory by its exact CVSS score. The report looked for digits anywhere in the text: a `CVSS:3.1/...` vector counted as low whatever its score, `19.0` as critical and `v9.1` as critical. An advisory without a readable database label now takes the most severe of its scores, CVSS v3 vectors included, and a label of blanks no longer hides them. A vector counts only when it is a complete CVSS 3.0 or 3.1 one: with a missing, repeated or invalid metric it counts as medium, never low. The count, the verdict and the advisory list always use the severity shown. A project whose lockfile holds such an advisory can now show a critical finding that was reported as low before. Cached dependency scans are recomputed once.
+
+- Security: text that an ecosystem auditor writes to stderr can no longer send control sequences to your terminal through the scan report. The report prints these notes, the project directory beside them and the lines of the source scan on one line without control characters, as it already did for advisory summaries. All of them now also lose invisible characters, such as the bidirectional controls that can show a text in another order than it is written.
+
 - A remote `machine-audit --full` that stages the target on this machine no longer transfers linked worktrees and nested clones, which could be gigabytes that the local scan then skipped. Submodules, installed trees and the target's own `.git` are still sent.
 
 - Project scans keep the submodules of a linked worktree. Git puts their gitdir in `.git/worktrees/<name>/modules/`, and the scan knew only `.git/modules/`: scanning a worktree skipped its submodules and their lockfiles as if they were clones. Local discovery and both SSH helpers now resolve the `.git` entries, which also covers worktrees of a bare repository. A linked worktree of a submodule, and a nested repository whose `.git` file only claims to be a submodule, are now skipped.

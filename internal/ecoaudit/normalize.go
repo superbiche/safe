@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/superbiche/safe/internal/cvss"
 	"github.com/superbiche/safe/internal/scanreport"
 	"github.com/superbiche/safe/internal/strictjson"
 )
@@ -144,7 +145,7 @@ func Normalize(scanner string, o Output, evidence, note string) Row {
 			}
 			s := band(advisory["severity"])
 			if vector, ok := advisory["cvss"].(string); ok && s == "unknown" {
-				s = cargoBand(vector)
+				s = cvss.Band3(vector)
 			}
 			r.add(s)
 		}

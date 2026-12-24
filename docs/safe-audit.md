@@ -505,6 +505,22 @@ not constrained by the operating system's per-argument size limit. If the scanne
 cache entry supplies no summary, the report says so and still shows the ID;
 `--no-cache` refreshes old results with any descriptions supplied by the scanners.
 
+An OSV finding counts in the band of the severity it shows. The advisory
+database's label decides when it names a band. With an empty or unreadable
+label, the most severe entry of `severity[].score` decides: a plain CVSS score
+(9.0 and above is critical, 7.0 high, 4.0 medium, above 0 low) or a CVSS v3
+vector, which safe scores. The vector must be a valid one of version 3.0 or 3.1:
+all eight base metrics, no unknown value and no metric twice. Any other text, a
+number outside 0 to 10, a score of 0 and a CVSS v4 vector have no readable band
+here and count as medium. This is
+the project report's rule. Package verdicts use the
+advisory severity ladder, which also scores CVSS v4.
+
+Notes taken from a scanner's stderr, the directories beside them and the lines
+of the source scan are printed on one line, without control characters and
+without invisible format characters such as the bidirectional controls. The
+result JSON keeps the original text.
+
 Unsupported ecosystem audits are grouped by scanner and reason, with a count
 of affected roots. Individual roots remain in the result JSON. Successful and
 broken ecosystem audits keep their per-root detail. This presentation does not

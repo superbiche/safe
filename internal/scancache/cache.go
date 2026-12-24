@@ -12,12 +12,13 @@ import (
 )
 
 // Bump when verdict semantics or the report contract change. v2 introduced
-// per-root evidence, v3 read-only Cargo audits and v4 ecosystem attribution.
+// per-root evidence, v3 read-only Cargo audits, v4 ecosystem attribution
+// and v6 exact OSV scores.
 // Advisory database changes are deliberately outside the key. --no-cache
 // forces a fresh reading inside this fixed window.
 // Earlier entries cannot distinguish a removed requirements.lock from
 // one that never existed, even if the remaining key material matches.
-const schema = 5
+const schema = 6
 const lifetime = 24 * time.Hour
 
 var validKey = regexp.MustCompile("^[0-9a-f]{64}$")
