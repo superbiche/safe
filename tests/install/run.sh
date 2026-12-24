@@ -7876,34 +7876,7 @@ assert_lane_no_delegate() {
   return 0
 }
 
-# Socket stops a command of the Bash lane. The compiled lane reports what Socket says and goes on: only known malware stops it.
-socket_informs() { safe_test_ported safe; }
-
-# A case about a question on Socket, or about one call for each named root, is the Bash lane's alone.
-bash_lane_socket_case() {
-  ! socket_informs && return
-  printf 'ok - %s # SKIP: the compiled lane asks nothing about Socket\n' "$1"
-  PASS_COUNT=$((PASS_COUNT + 1))
-  return 1
-}
-
-compiled_lane_socket_case() {
-  socket_informs && return
-  printf 'ok - %s # SKIP: the Bash lane stops on what Socket says\n' "$1"
-  PASS_COUNT=$((PASS_COUNT + 1))
-  return 1
-}
-
-# assert_socket_stop <status> <label>: the end of an install the Bash lane stops with this status on what Socket says, or does not say.
-assert_socket_stop() {
-  if socket_informs; then assert_status 0 "$2"; return; fi
-  assert_status "$1" "$2" && assert_lane_final_line install "$2"
-}
-
-# assert_socket_said <Bash lane's text> <compiled lane's text> <label>
-assert_socket_said() {
-  if socket_informs; then assert_err_contains_fragment "$2" "$3"; else assert_err_contains_fragment "$1" "$3"; fi
-}
+# What Socket says is reported, and only known malware stops a command.
 SOCKET_MISSING='have none, which holds nothing back'
 
 assert_lane_no_leftover() {
@@ -9566,26 +9539,6 @@ case_project_lane_a_signal_after_a_publication_says_so_and_bounds_the_writer() {
   assert_err_contains_fragment "safe: project lane: the report could not be written in safe's data directory" "$FUNCNAME: stalled writer" || return
   assert_err_contains_fragment 'safe: project lane: interrupted after publication: the judged tree, package.json and package-lock.json are in the project' "$FUNCNAME: stalled writer" || return
   assert_lane_no_leftover "$FUNCNAME: stalled writer" || return
-  pass "$FUNCNAME"
-}
-
-# E. the document records the answer the operator gave, wherever the command goes on after a no
-case_project_lane_report_the_socket_answer_is_the_one_the_operator_gave() {
-  skip_lockdiff_case "$FUNCNAME" || return
-  bash_lane_socket_case "$FUNCNAME" || return
-  local answer
-  for answer in n Y; do
-    lane_prepare "lane-report-socket-${answer}" kept@1.0.0
-    lane_safe_run_stub
-    LANE_PTY=1 LANE_PTY_ANSWERS="${answer}"$'\n' SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"consent_required"}' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-    assert_status 0 "$FUNCNAME: ${answer}" || return
-    if [[ "${answer}" == n ]]; then
-      assert_err_contains_fragment 'Socket check declined for this install' "$FUNCNAME" || return
-      [[ "$(report_jq '(.prompts | map(.class + ":" + .ended) | join(","))')" == "socket_root:declined" ]] || { fail "$FUNCNAME: a declined Socket check is recorded as $(report_jq '.prompts')"; return; }
-    else
-      [[ "$(report_jq '(.prompts | map(.class + ":" + .ended) | join(","))')" == "socket_root:accepted" ]] || { fail "$FUNCNAME: an accepted Socket check is recorded as $(report_jq '.prompts')"; return; }
-    fi
-  done
   pass "$FUNCNAME"
 }
 
@@ -16904,48 +16857,10 @@ lane_state_listing() {
   find "${HOME_DIR}/.config/safe" "${HOME_DIR}/.local/share/safe" "${HOME_DIR}/.cache/safe" -type f -not -path '*/project-lane/*' -not -path '*/.config/safe/run/config.json' 2>/dev/null | sort | xargs -r sha256sum
 }
 
-case_project_lane_socket_every_outcome_keeps_todays_exit_and_wording() {
-  skip_lockdiff_case "$FUNCNAME" || return
-  bash_lane_socket_case "$FUNCNAME" || return
-  local row outcome status want_word before
-  for row in \
-      'adverse|100|safe audit verdict WARN (Socket: WARN (score=40))' \
-      'rate_limited|102|Socket is rate-limited, so its score is missing' \
-      'consent_required|102|fresh release inside the Socket window' \
-      'pending|102|the Socket score for the fresh release is still pending, so this install is not all-green' \
-      'unavailable|102|audit infrastructure is unavailable (not a package finding)' \
-      'blocked|104|Socket BLOCK on clean@2.0.0' \
-      'clear|0|'; do
-    outcome="${row%%|*}"; status="${row#*|}"; want_word="${status#*|}"; status="${status%%|*}"
-    lane_prepare "lane-socket-${outcome}" kept@1.0.0
-    before="$(lane_digests)"
-    SAFE_AUDIT_SOCKET_OUTCOMES="{\"clean@2.0.0\":\"${outcome}\"}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-    assert_status "${status}" "$FUNCNAME: ${outcome}" || return
-    assert_err_contains_fragment 'safe: project lane: socket: 1 named root(s) scored (clean@2.0.0: '"${outcome}" "$FUNCNAME: ${outcome}: the report line" || return
-    if [[ "${status}" != 0 ]]; then
-      assert_lane_final_line install "$FUNCNAME: ${outcome}" || return
-      [[ "$(tail -n 1 "${ERR_FILE}")" == *"${want_word}"* ]] || { fail "$FUNCNAME: ${outcome}: the final line does not say: ${want_word}"; return; }
-      [[ "$(lane_digests)" == "${before}" ]] || { fail "$FUNCNAME: ${outcome}: the project changed"; return; }
-      assert_log_not_contains_fragment $'REAL\tnpm\tci\t--ignore-scripts' "$FUNCNAME: ${outcome}" || return
-    fi
-    # the reader is asked once for the roots (one call, whatever the outcome)
-    [[ "$(grep -c $'^SOCKET_REQUEST\t{"roots":\\["clean@2.0.0"\\]' "${LOG_FILE}")" == 1 ]] || { fail "$FUNCNAME: ${outcome}: the roots were not asked exactly once"; return; }
-    assert_no_per_root_audit "$FUNCNAME: ${outcome}" || return
-  done
-  # an adverse finding outranks a rate limit among the roots: policy (100) first
-  lane_prepare "lane-socket-order" kept@1.0.0
-  SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"rate_limited","other@1.0.0":"adverse"}' NPM_PROJECTION_MANIFEST_JSON="${LANE_TWO_DEPS_MANIFEST}" \
-    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0 other@1.0.0)" lane_run 'npm install clean@2.0.0 other@1.0.0'
-  assert_status 100 "$FUNCNAME: adverse outranks the operator's states" || return
-  assert_err_contains_fragment 'other@1.0.0: safe audit verdict WARN' "$FUNCNAME: the adverse root is named" || return
-  pass "$FUNCNAME"
-}
-
-# The compiled lane asks one question of Socket, about all the command introduces or names. What Socket answers for one of them, named or
+# The lane asks one question of Socket, about all the command introduces or names. What Socket answers for one of them, named or
 # not, is reported at the terminal without a question, and only known malware stops the command.
 case_project_lane_socket_informs_about_all_that_is_introduced_and_only_malware_stops_it() {
   skip_lockdiff_case "$FUNCNAME" || return
-  compiled_lane_socket_case "$FUNCNAME" || return
   local row outcome who said want want_said package label
   for row in 'adverse|0|socket finding, for information: %s: WARN (score=40) https://socket.dev/npm/package/' \
       'rate_limited|0|1 have none, which holds nothing back: Socket is rate-limited (%s)' \
@@ -17015,14 +16930,13 @@ case_project_lane_socket_scores_the_roots_only_with_one_call() {
   [[ "$(grep -c '^SOCKET_REQUEST' "${LOG_FILE}")" == 2 ]] || { fail "$FUNCNAME: more than the cache reading and one roots call"; return; }
   assert_log_contains $'SOCKET_REQUEST\t{"roots":[],"cached":["clean@2.0.0","kept@1.0.0","other@1.0.0"]}' "$FUNCNAME: the cache is read for the whole graph" || return
   assert_log_contains $'SOCKET_REQUEST\t{"roots":["clean@2.0.0","other@1.0.0"],"cached":[]}' "$FUNCNAME: the roots are the named versions only, in one call" || return
-  assert_socket_said 'socket: 2 named root(s) scored (clean@2.0.0: clear, other@1.0.0: clear)' \
-    'socket: 2 of the 2 package(s) the command introduces or names have a score (0 from the cache)' "$FUNCNAME: report" || return
+  assert_err_contains_fragment 'socket: 2 of the 2 package(s) the command introduces or names have a score (0 from the cache)' "$FUNCNAME: report" || return
   # nothing named (a bare install) scores no root and makes no roots call
   lane_prepare "lane-socket-no-roots" kept@1.0.0
   NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0)" lane_run 'npm install'
   assert_status 0 "$FUNCNAME: no root" || return
   ! grep -qP '^SOCKET_REQUEST\t\{"roots":\["' "${LOG_FILE}" || { fail "$FUNCNAME: a roots call was made with nothing named"; return; }
-  assert_socket_said 'socket: 0 named root(s) scored; no other artifact is scored' 'socket: the command introduces and names no public package to score' "$FUNCNAME: no root report" || return
+  assert_err_contains_fragment 'socket: the command introduces and names no public package to score' "$FUNCNAME: no root report" || return
   pass "$FUNCNAME"
 }
 
@@ -17047,11 +16961,11 @@ case_project_lane_socket_a_cached_block_anywhere_in_the_graph_is_malice() {
   # a cache that cannot be read is missing evidence, never a clean cache; a known block still comes first
   lane_prepare "lane-socket-cache-gap" kept@1.0.0
   SAFE_AUDIT_SOCKET_CACHE_GAP="the Socket cache could not be read" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-  assert_socket_stop 102 "$FUNCNAME: cache gap" || return
+  assert_status 0 "$FUNCNAME: cache gap" || return
   assert_err_contains_fragment 'the Socket cache could not be read' "$FUNCNAME: cache gap" || return
   lane_prepare "lane-socket-cache-reader-fails" kept@1.0.0
   SAFE_AUDIT_SOCKET_CACHE_STATUS=3 NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-  assert_socket_stop 102 "$FUNCNAME: cache reader fails" || return
+  assert_status 0 "$FUNCNAME: cache reader fails" || return
   assert_err_contains_fragment 'the Socket cache could not be read' "$FUNCNAME: cache reader fails" || return
   lane_prepare "lane-socket-gap-then-block" kept@1.0.0
   SAFE_AUDIT_SOCKET_CACHE_GAP="the Socket cache could not be read" SAFE_AUDIT_EVIDENCE_BLOCKLIST='[{"name":"clean","reason":"operator blocklist"}]' \
@@ -17071,8 +16985,8 @@ case_project_lane_socket_a_reader_that_fails_is_breakage_never_clear() {
       raw) SAFE_AUDIT_SOCKET_RAW='{"schema_version":1,"roots":"x"}' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0' ;;
       empty) SAFE_AUDIT_SOCKET_RAW='' SAFE_AUDIT_SOCKET_STATUS=0 NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0' ;;
     esac
-    assert_socket_stop 102 "$FUNCNAME: ${label}" || return
-    assert_socket_said 'audit infrastructure is unavailable (not a package finding)' "${SOCKET_MISSING}" "$FUNCNAME: ${label}" || return
+    assert_status 0 "$FUNCNAME: ${label}" || return
+    assert_err_contains_fragment "${SOCKET_MISSING}" "$FUNCNAME: ${label}" || return
   done
   pass "$FUNCNAME"
 }
@@ -17087,8 +17001,8 @@ case_project_lane_socket_is_read_by_the_reader_beside_the_dispatcher() {
   SAFE_AUDIT_BIN="${CASE_DIR}/fake-bin/safe-audit" SAFE_AUDIT_PATH="${CASE_DIR}/fake-bin/safe-audit" SAFE_TEST_PATH_MID="${CASE_DIR}/fake-bin" \
     SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"adverse"}' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
   unset SAFE_TEST_PATH_MID
-  assert_socket_stop 100 "$FUNCNAME" || return
-  assert_socket_said 'clean@2.0.0: safe audit verdict WARN' 'socket finding, for information: clean@2.0.0: WARN (score=40)' "$FUNCNAME: the finding of the reader beside the dispatcher" || return
+  assert_status 0 "$FUNCNAME" || return
+  assert_err_contains_fragment 'socket finding, for information: clean@2.0.0: WARN (score=40)' "$FUNCNAME: the finding of the reader beside the dispatcher" || return
   pass "$FUNCNAME"
 }
 
@@ -17110,7 +17024,7 @@ case_project_lane_socket_a_passing_root_records_nothing_when_the_command_does_no
     esac
     case "${label}" in closure-refusal) assert_status 104 "$FUNCNAME: ${label}" || return ;; *) assert_status 7 "$FUNCNAME: ${label}" || return ;; esac
     # the named root PASSED Socket (the reader was asked for it, and it came back clear) or was never asked (a block first)
-    [[ "${label}" == closure-refusal ]] || assert_socket_said 'socket: 1 named root(s) scored (clean@2.0.0: clear)' 'socket: 1 of the 1 package(s) the command introduces or names have a score' "$FUNCNAME: ${label}: the root passed" || return
+    [[ "${label}" == closure-refusal ]] || assert_err_contains_fragment 'socket: 1 of the 1 package(s) the command introduces or names have a score' "$FUNCNAME: ${label}: the root passed" || return
     [[ "$(lane_state_listing)" == "${before}" ]] || { fail "$FUNCNAME: ${label}: something was recorded: $(diff <(printf '%s\n' "${before}") <(lane_state_listing))"; return; }
     assert_no_per_root_audit "$FUNCNAME: ${label}" || return
     assert_log_not_contains_fragment $'AUDIT\tpackage-audit\tclean' "$FUNCNAME: ${label}" || return
@@ -17164,9 +17078,9 @@ case_project_lane_socket_scores_the_root_the_projection_holds() {
   skip_lockdiff_case "$FUNCNAME" || return
   lane_prepare "lane-socket-tie-build" kept@1.0.0
   SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"adverse"}' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0+build.1'
-  assert_socket_stop 100 "$FUNCNAME: build metadata" || return
+  assert_status 0 "$FUNCNAME: build metadata" || return
   assert_log_contains $'SOCKET_REQUEST\t{"roots":["clean@2.0.0"],"cached":[]}' "$FUNCNAME: the projected identity is the one asked" || return
-  assert_socket_said 'clean@2.0.0: safe audit verdict WARN' 'socket finding, for information: clean@2.0.0: WARN (score=40)' "$FUNCNAME: build metadata" || return
+  assert_err_contains_fragment 'socket finding, for information: clean@2.0.0: WARN (score=40)' "$FUNCNAME: build metadata" || return
   # the projection holds another version than the operand names: it cannot be tied. That is a coverage gap of the command
   # (102): nothing is published, nothing is asked for it, and it is not skipped.
   lane_prepare "lane-socket-tie-other" kept@1.0.0
@@ -17177,8 +17091,7 @@ case_project_lane_socket_scores_the_root_the_projection_holds() {
   assert_lane_final_line install "$FUNCNAME: untied" || return
   assert_err_contains_fragment 'clean@2.0.0 names no package the projected lockfile holds - the named operand could not be tied to the package npm resolved' "$FUNCNAME: untied" || return
   assert_err_not_contains_fragment 'advisory evidence is missing' "$FUNCNAME: untied (not mislabelled)" || return
-  if socket_informs; then assert_log_contains $'SOCKET_REQUEST\t{"roots":["clean@3.0.0"],"cached":[]}' "$FUNCNAME: what is introduced is the only package asked about" || return
-  else ! grep -qP '^SOCKET_REQUEST\t\{"roots":\["' "${LOG_FILE}" || { fail "$FUNCNAME: a version the projection does not hold was scored"; return; }; fi
+  assert_log_contains $'SOCKET_REQUEST\t{"roots":["clean@3.0.0"],"cached":[]}' "$FUNCNAME: what is introduced is the only package asked about" || return
   assert_lane_untouched "${before}" "$FUNCNAME: untied" || return
   assert_log_not_contains_fragment $'REAL\tnpm\tci\t--ignore-scripts' "$FUNCNAME: untied: nothing was materialised" || return
   assert_no_per_root_audit "$FUNCNAME: untied" || return
@@ -17203,8 +17116,8 @@ case_project_lane_socket_an_incomplete_or_contradictory_answer_is_missing_eviden
     esac
     lane_prepare "lane-socket-answer-${label}" kept@1.0.0
     SAFE_AUDIT_SOCKET_RAW="${raw}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-    assert_socket_stop 102 "$FUNCNAME: ${label}" || return
-    assert_socket_said 'audit infrastructure is unavailable (not a package finding)' "${SOCKET_MISSING}" "$FUNCNAME: ${label}" || return
+    assert_status 0 "$FUNCNAME: ${label}" || return
+    assert_err_contains_fragment "${SOCKET_MISSING}" "$FUNCNAME: ${label}" || return
   done
   # a row that is whole is kept beside one that is not: a valid block among the roots still decides (104)
   lane_prepare "lane-socket-answer-block-beside-gap" kept@1.0.0
@@ -17250,13 +17163,13 @@ case_project_lane_socket_a_reader_that_stalls_is_missing_evidence_within_its_dea
   lane_prepare "lane-socket-stall-roots" kept@1.0.0
   start=$SECONDS
   SAFE_INSTALL_TIMEOUT_SECONDS=2 SAFE_AUDIT_SOCKET_STALL=60 NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-  assert_socket_stop 102 "$FUNCNAME: roots" || return
+  assert_status 0 "$FUNCNAME: roots" || return
   (( SECONDS - start < 40 )) || { fail "$FUNCNAME: the stalled roots call was not ended by its deadline"; return; }
   assert_err_contains_fragment 'ran out of time' "$FUNCNAME: roots" || return
   lane_prepare "lane-socket-stall-cache" kept@1.0.0
   start=$SECONDS
   SAFE_INSTALL_TIMEOUT_SECONDS=2 SAFE_AUDIT_SOCKET_CACHE_STALL=60 NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-  assert_socket_stop 102 "$FUNCNAME: cache" || return
+  assert_status 0 "$FUNCNAME: cache" || return
   (( SECONDS - start < 40 )) || { fail "$FUNCNAME: the stalled cache call was not ended by its deadline"; return; }
   assert_err_contains_fragment 'the Socket cache could not be read' "$FUNCNAME: cache" || return
   lane_prepare "lane-socket-stall-then-block" kept@1.0.0
@@ -17283,8 +17196,8 @@ case_project_lane_socket_the_readers_original_bytes_are_validated() {
     esac
     lane_prepare "lane-socket-bytes-${label}" kept@1.0.0
     SAFE_AUDIT_SOCKET_RAW="${raw}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-    assert_socket_stop 102 "$FUNCNAME: roots ${label}" || return
-    ! socket_informs || assert_err_contains_fragment "${SOCKET_MISSING}" "$FUNCNAME: roots ${label}" || return
+    assert_status 0 "$FUNCNAME: roots ${label}" || return
+    assert_err_contains_fragment "${SOCKET_MISSING}" "$FUNCNAME: roots ${label}" || return
   done
   # the cache answer: the same shapes are a gap, never an empty cache
   for label in repeated-schema no-envelope two-documents; do
@@ -17295,14 +17208,14 @@ case_project_lane_socket_the_readers_original_bytes_are_validated() {
     esac
     lane_prepare "lane-socket-bytes-cache-${label}" kept@1.0.0
     SAFE_AUDIT_SOCKET_CACHE_RAW="${raw}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-    assert_socket_stop 102 "$FUNCNAME: cache ${label}" || return
+    assert_status 0 "$FUNCNAME: cache ${label}" || return
     assert_err_contains_fragment 'the Socket cache could not be read' "$FUNCNAME: cache ${label}" || return
   done
   # a malformed block row is a gap, and the whole block beside it is kept (104)
   lane_prepare "lane-socket-bytes-bad-block-row" kept@1.0.0
   raw='{"schema_version":1,"roots":[],"cached_blocks":[{"name":"kept","version":"1.0.0"}],"cache_gap":""}'
   SAFE_AUDIT_SOCKET_CACHE_RAW="${raw}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-  assert_socket_stop 102 "$FUNCNAME: a malformed block row alone" || return
+  assert_status 0 "$FUNCNAME: a malformed block row alone" || return
   assert_err_contains_fragment 'the Socket cache could not be read' "$FUNCNAME: a malformed block row alone" || return
   lane_prepare "lane-socket-bytes-bad-and-good-row" kept@1.0.0
   raw='{"schema_version":1,"roots":[],"cached_blocks":[{"name":"kept","version":"1.0.0"},{"name":"clean","version":"2.0.0","line":"BLOCK (critical supply-chain-risk alert)"}],"cache_gap":""}'
@@ -17343,33 +17256,13 @@ case_project_lane_socket_a_call_ended_by_its_deadline_leaves_no_scratch() {
     else
       SAFE_INSTALL_TIMEOUT_SECONDS=2 SAFE_AUDIT_SOCKET_LITTER=1 SAFE_AUDIT_SOCKET_CACHE_STALL=60 NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
     fi
-    assert_socket_stop 102 "$FUNCNAME: ${label}" || return
+    assert_status 0 "$FUNCNAME: ${label}" || return
     dir="$(grep -m1 $'^SOCKET_TMPDIR\t' "${LOG_FILE}" | cut -f2)"
     [[ -n "${dir}" && ( "${dir}" == */evidence-call.* || "${dir}" == */safe-gate-project-lane.* ) ]] || { fail "$FUNCNAME: ${label}: the reader was not given a private directory (${dir})"; return; }
     [[ ! -e "${dir}" ]] || { fail "$FUNCNAME: ${label}: the call's directory is still there: $(ls -A "${dir}")"; return; }
     after="$(find "${TMPDIR:-/tmp}" -mindepth 1 -maxdepth 2 2>/dev/null | sort | grep -v "${CASE_DIR}" | grep -v 'safe-gate-project-lane' || true)"
     [[ "${before}" == "${after}" ]] || { fail "$FUNCNAME: ${label}: the temporary directory changed: $(diff <(printf '%s\\n' "${before}") <(printf '%s\\n' "${after}") | head -5)"; return; }
   done
-  pass "$FUNCNAME"
-}
-
-# What a batch classified before a later root stalls survives: a block already read decides (104).
-case_project_lane_socket_a_block_read_before_a_later_root_stalls_still_decides() {
-  skip_lockdiff_case "$FUNCNAME" || return
-  bash_lane_socket_case "$FUNCNAME" || return
-  lane_prepare "lane-socket-progress" kept@1.0.0
-  SAFE_INSTALL_TIMEOUT_SECONDS=3 SAFE_AUDIT_SOCKET_STALL=60 SAFE_AUDIT_SOCKET_STALL_AT='other@1.0.0' \
-    SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"blocked"}' NPM_PROJECTION_MANIFEST_JSON="${LANE_TWO_DEPS_MANIFEST}" \
-    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0 other@1.0.0)" lane_run 'npm install clean@2.0.0 other@1.0.0'
-  assert_status 104 "$FUNCNAME" || return
-  assert_err_contains_fragment 'Socket BLOCK on clean@2.0.0' "$FUNCNAME" || return
-  # with the first root clear instead, the unfinished one is unavailable and the command is missing evidence (102)
-  lane_prepare "lane-socket-progress-clear" kept@1.0.0
-  SAFE_INSTALL_TIMEOUT_SECONDS=3 SAFE_AUDIT_SOCKET_STALL=60 SAFE_AUDIT_SOCKET_STALL_AT='other@1.0.0' NPM_PROJECTION_MANIFEST_JSON="${LANE_TWO_DEPS_MANIFEST}" \
-    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0 other@1.0.0)" lane_run 'npm install clean@2.0.0 other@1.0.0'
-  assert_status 102 "$FUNCNAME: the unfinished root" || return
-  assert_err_contains_fragment 'other@1.0.0: unavailable' "$FUNCNAME: only the unfinished root" || return
-  assert_err_contains_fragment 'clean@2.0.0: clear' "$FUNCNAME: the finished root is kept" || return
   pass "$FUNCNAME"
 }
 
@@ -17480,11 +17373,11 @@ case_project_lane_acceptances_clear_an_adverse_advisory_a_wait_and_a_socket_outc
       *) assert_status 100 "$FUNCNAME: wait ${label}" || return ;;
     esac
   done
-  # a Socket outcome on a named root: as today's gate takes them. The compiled lane needs no acceptance for one
-  local row outcome who want
-  for row in 'adverse|none|100' 'adverse|followed-install|0' 'adverse|tolerance-listed|0' 'adverse|tolerance-other|100' \
-      'consent_required|none|102' 'consent_required|followed-install|0' 'consent_required|tolerance-listed|102' 'rate_limited|approval|0' 'pending|followed-grant|0'; do
-    IFS='|' read -r outcome who want <<<"${row}"
+  # a Socket outcome on a named root needs no acceptance
+  local row outcome who
+  for row in 'adverse|none' 'adverse|followed-install' 'adverse|tolerance-listed' 'adverse|tolerance-other' \
+      'consent_required|none' 'consent_required|followed-install' 'consent_required|tolerance-listed' 'rate_limited|approval' 'pending|followed-grant'; do
+    IFS='|' read -r outcome who <<<"${row}"
     lane_prepare "lane-accept-socket-${outcome}-${who}" kept@1.0.0
     case "${who}" in
       none) : ;;
@@ -17493,8 +17386,7 @@ case_project_lane_acceptances_clear_an_adverse_advisory_a_wait_and_a_socket_outc
       *) lane_seed "${who}" clean 2.0.0 ;;
     esac
     SAFE_AUDIT_SOCKET_OUTCOMES="{\"clean@2.0.0\":\"${outcome}\"}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-    ! socket_informs || want=0
-    assert_status "${want}" "$FUNCNAME: Socket ${outcome} with ${who}" || return
+    assert_status 0 "$FUNCNAME: Socket ${outcome} with ${who}" || return
   done
   pass "$FUNCNAME"
 }
@@ -17756,21 +17648,6 @@ case_project_lane_bundled_bytes_are_judged_under_their_covering_artifact() {
   pass "$FUNCNAME"
 }
 
-case_project_lane_a_tolerance_does_not_clear_a_root_that_has_an_affecting_advisory() {
-  skip_lockdiff_case "$FUNCNAME" || return
-  bash_lane_socket_case "$FUNCNAME" || return
-  lane_prepare "lane-tolerance-moderate" kept@1.0.0
-  lane_seed tolerance clean 2.0.0 socket_low_score
-  SAFE_AUDIT_EVIDENCE_HITS="{\"clean@2.0.0\":${LANE_HIT_MEDIUM}}" SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"adverse"}' \
-    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-  assert_status 100 "$FUNCNAME: a moderate advisory and a Socket low score" || return
-  lane_prepare "lane-tolerance-clean" kept@1.0.0
-  lane_seed tolerance clean 2.0.0 socket_low_score
-  SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"adverse"}' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-  assert_status 0 "$FUNCNAME: control, no advisory" || return
-  pass "$FUNCNAME"
-}
-
 case_project_lane_the_acceptance_reader_refuses_a_host_it_does_not_support() {
   skip_lockdiff_case "$FUNCNAME" || return
   prepare_case "lane-reader-host"
@@ -17906,22 +17783,6 @@ case_project_lane_a_followed_override_covers_the_whole_set_under_the_bytes() {
       both) assert_status 0 "$FUNCNAME: an override listing both" || return ;;
     esac
   done
-  pass "$FUNCNAME"
-}
-
-case_project_lane_a_tolerance_is_vetoed_by_an_advisory_on_a_bundled_member() {
-  skip_lockdiff_case "$FUNCNAME" || return
-  bash_lane_socket_case "$FUNCNAME" || return
-  local target
-  target="$(lane_lock kept@1.0.0 clean@2.0.0 | jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "1.0.0", inBundle: true}' | lane_bundles)"
-  lane_prepare "lane-tolerance-bundled" kept@1.0.0
-  lane_seed tolerance clean 2.0.0 socket_low_score
-  SAFE_AUDIT_EVIDENCE_HITS="{\"bund@1.0.0\":${LANE_HIT_MEDIUM}}" SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"adverse"}' NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
-  assert_status 100 "$FUNCNAME: a moderate advisory on a bundled member" || return
-  lane_prepare "lane-tolerance-bundled-clean" kept@1.0.0
-  lane_seed tolerance clean 2.0.0 socket_low_score
-  SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"adverse"}' NPM_LOCK_MUTATION_JSON="${target}" lane_run 'npm install clean@2.0.0'
-  assert_status 0 "$FUNCNAME: control" || return
   pass "$FUNCNAME"
 }
 
@@ -18209,7 +18070,7 @@ case_project_lane_go_receipt_is_always_removed_on_adverse_evidence_even_with_app
   lane_prepare "lane-2116-go-socket" kept@1.0.0
   dir="$(lane_store)"; mkdir -p "${dir}"; printf '%s\n' "${go_receipt}" > "${dir}/install-known.json"
   SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"adverse"}' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-  assert_socket_stop 100 "$FUNCNAME: go + adverse socket" || return
+  assert_status 0 "$FUNCNAME: go + adverse socket" || return
   [[ -z "$(lane_known clean)" ]] || { fail "$FUNCNAME: go survived adverse socket"; return; }
   lane_prepare "lane-2116-go-wait" kept@1.0.0
   dir="$(lane_store)"; mkdir -p "${dir}"; printf '%s\n' "${go_receipt}" > "${dir}/install-known.json"
@@ -18304,7 +18165,6 @@ case_project_lane_tty_rate_limited_or_unavailable_socket_override_produces_no_co
     NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 risky@3.0.0)" lane_run 'npm install risky@3.0.0'
   assert_status 0 "$FUNCNAME: unavailable" || return
   [[ -z "$(lane_known risky)" ]] || { fail "$FUNCNAME: unavailable root produced a receipt: $(lane_known risky)"; return; }
-  socket_informs || assert_err_contains_fragment 'the lockfile is not recorded as judged' "$FUNCNAME: unavailable" || return
   export_doc="$(lane_host_allow_export)" || export_doc=""
   [[ "$(jq -c '.install_allowances' <<<"${export_doc}")" == '[]' ]] || { fail "$FUNCNAME: unavailable exported: ${export_doc}"; return; }
   pass "$FUNCNAME"
@@ -18480,35 +18340,6 @@ case_project_lane_tty_a_wait_is_answered_with_todays_adverse_override() {
   pass "$FUNCNAME"
 }
 
-# Socket on a named root: the rate limit, the consent ask, the pending score, a finding and an outage, with today's meanings.
-case_project_lane_tty_socket_outcomes_on_a_named_root_are_answered_as_todays_gate_lets_them() {
-  skip_lockdiff_case "$FUNCNAME" || return
-  bash_lane_socket_case "$FUNCNAME" || return
-  local label answer outcome want_verdict want_status
-  for row in 'rate_limited|y|0||' 'rate_limited|n|102||' 'consent_required|n|0|GO_SOCKET_DECLINED|' 'consent_required|Y|0||consent' 'pending|y|0|GO_PENDING_CONFIRMED|' 'pending|n|102||' 'adverse|y|0|WARN_TTY_OVERRIDE|' 'adverse|N|100||' 'unavailable|y|0||' 'unavailable|n|102||'; do
-    IFS='|' read -r outcome answer want_status want_verdict extra <<<"${row}"
-    lane_prepare "lane-tty-socket-${outcome}-${answer}" kept@1.0.0
-    lane_safe_run_stub
-    LANE_PTY=1 LANE_PTY_ANSWERS="${answer}"$'\n' SAFE_AUDIT_SOCKET_OUTCOMES="{\"clean@2.0.0\":\"${outcome}\"}" NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-    assert_status "${want_status}" "$FUNCNAME: ${outcome} answered ${answer}" || return
-    if [[ -n "${want_verdict}" ]]; then
-      [[ "$(lane_known clean | jq -r .verdict)" == "${want_verdict}" ]] || { fail "$FUNCNAME: ${outcome}/${answer}: the confirmed root is not recorded as ${want_verdict}: $(lane_known clean)"; return; }
-    else
-      [[ -z "$(lane_known clean)" ]] || { fail "$FUNCNAME: ${outcome}/${answer}: a receipt was written: $(lane_known clean)"; return; }
-    fi
-    if [[ "${extra}" == consent ]]; then
-      grep -q $'^SOCKET_ENV\t.*CONSENT=granted' "${LOG_FILE}" || { fail "$FUNCNAME: consent Y did not read Socket again with the consent"; return; }
-    fi
-    if [[ "${outcome}" == unavailable && "${answer}" == y ]]; then
-      [[ "$(lane_approvals)" == '[]' ]] || { fail "$FUNCNAME: an outage confirmation was recorded"; return; }
-    fi
-    if [[ "${outcome}" == rate_limited && "${answer}" == y ]]; then
-      [[ "$(lane_approvals)" == '["npm:clean"]' ]] || { fail "$FUNCNAME: the rate-limit approval was not recorded"; return; }
-    fi
-  done
-  pass "$FUNCNAME"
-}
-
 # Graph not bound: the deliberate confirmation, then the one-shot route with its line; the lane has no one-shot for dedupe or prune.
 case_project_lane_tty_an_unbound_graph_ends_at_the_terminal_as_it_does_unattended() {
   skip_lockdiff_case "$FUNCNAME" || return
@@ -18529,9 +18360,8 @@ case_project_lane_tty_an_unbound_graph_ends_at_the_terminal_as_it_does_unattende
 case_project_lane_tty_an_agent_session_is_never_prompted_at_any_class() {
   skip_lockdiff_case "$FUNCNAME" || return
   local row label want
-  for row in 'adverse|100' 'blocking|104' 'malice|104' 'gap|102' 'rate|102' 'consent|102' 'pending|102' 'unavailable|102'; do
+  for row in 'adverse|100' 'blocking|104' 'malice|104' 'gap|102' 'rate|0' 'consent|0' 'pending|0' 'unavailable|0'; do
     IFS='|' read -r label want <<<"${row}"
-    case "${label}" in rate|consent|pending|unavailable) ! socket_informs || want=0 ;; esac
     lane_prepare "lane-tty-agent-${label}" kept@1.0.0
     lane_safe_run_stub
     case "${label}" in
@@ -18825,9 +18655,7 @@ cancel_run_at_prompt() {
 case_project_lane_tty2_a_failed_read_authorises_nothing_at_every_prompt() {
   skip_lockdiff_case "$FUNCNAME" || return
   local label
-  local -a labels=(adverse blocking malice gap)
-  socket_informs || labels+=(rate consent pending socket-adverse unavailable)
-  for label in "${labels[@]}"; do
+  for label in adverse blocking malice gap; do
     lane_prepare "lane-tty2-eof-${label}" kept@1.0.0
     lane_safe_run_stub
     local lock target
@@ -18837,36 +18665,16 @@ case_project_lane_tty2_a_failed_read_authorises_nothing_at_every_prompt() {
       blocking) SAFE_AUDIT_EVIDENCE_HITS="{\"clean@2.0.0\":${LANE_HIT_CRITICAL}}" ;;
       malice) SAFE_AUDIT_EVIDENCE_BLOCKLIST='[{"name":"clean","reason":"operator blocklist"}]' ;;
       gap) SAFE_AUDIT_EVIDENCE_MISSING='["clean@2.0.0"]' ;;
-      rate) SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"rate_limited"}' ;;
-      consent) SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"consent_required"}' ;;
-      pending) SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"pending"}' ;;
-      socket-adverse) SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"adverse"}' ;;
-      unavailable) SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"unavailable"}' ;;
     esac
-    export SAFE_AUDIT_EVIDENCE_HITS SAFE_AUDIT_EVIDENCE_BLOCKLIST SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_SOCKET_OUTCOMES
+    export SAFE_AUDIT_EVIDENCE_HITS SAFE_AUDIT_EVIDENCE_BLOCKLIST SAFE_AUDIT_EVIDENCE_MISSING
     LANE_PTY=1 LANE_PTY_ANSWERS=$'\004' NPM_LOCK_MUTATION_JSON="${lock}" lane_run 'npm install clean@2.0.0'
-    unset SAFE_AUDIT_EVIDENCE_HITS SAFE_AUDIT_EVIDENCE_BLOCKLIST SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_SOCKET_OUTCOMES
+    unset SAFE_AUDIT_EVIDENCE_HITS SAFE_AUDIT_EVIDENCE_BLOCKLIST SAFE_AUDIT_EVIDENCE_MISSING
     assert_status 102 "$FUNCNAME: ${label}: end of input" || return
     assert_lane_final_line install "$FUNCNAME: ${label}" || return
     assert_err_contains_fragment 'end of input' "$FUNCNAME: ${label}" || return
     [[ "$(lane_approvals)" == '[]' && -z "$(lane_known clean)" ]] || { fail "$FUNCNAME: ${label}: a failed read wrote something: $(lane_approvals) $(lane_known_all)"; return; }
     [[ ! -s "${CASE_DIR}/safe-run.argv" ]] || { fail "$FUNCNAME: ${label}: a host-allow writer ran"; return; }
   done
-  pass "$FUNCNAME"
-}
-
-# 1b. Y at the consent prompt with a clean rereading writes today's reusable approval.
-case_project_lane_tty2_a_consent_with_a_clean_rereading_writes_the_reusable_approval() {
-  skip_lockdiff_case "$FUNCNAME" || return
-  bash_lane_socket_case "$FUNCNAME" || return
-  lane_prepare "lane-tty2-consent" kept@1.0.0
-  lane_safe_run_stub
-  LANE_PTY=1 LANE_PTY_ANSWERS=$'Y\n' SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"consent_required"}' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-  assert_status 0 "$FUNCNAME: consent given" || return
-  [[ "$(lane_approvals)" == '["npm:clean"]' ]] || { fail "$FUNCNAME: no reusable approval: $(lane_approvals)"; return; }
-  lane_reset_project
-  SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"consent_required"}' NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0)" lane_run 'npm install clean@2.0.0'
-  assert_status 0 "$FUNCNAME: the next command, unattended" || return
   pass "$FUNCNAME"
 }
 
@@ -18890,26 +18698,23 @@ case_project_lane_tty2_an_answer_clears_its_own_class_and_the_next_class_is_stil
 }
 
 # 3. Receipts follow the final decision: a command-wide exclusion records nothing.
-case_project_lane_tty2_a_confirmed_gap_or_outage_or_malice_override_leaves_no_receipt() {
+case_project_lane_tty2_a_confirmed_gap_or_malice_override_leaves_no_receipt() {
   skip_lockdiff_case "$FUNCNAME" || return
   local label
-  local -a labels=(gap malice)
-  socket_informs || labels+=(outage)
-  for label in "${labels[@]}"; do
+  for label in gap malice; do
     lane_prepare "lane-tty2-excl-${label}" kept@1.0.0
     lane_safe_run_stub
     local answers=$'y\ny\n' lock
     lock="$(lane_lock kept@1.0.0 risky@3.0.0 other@1.0.0)"
     case "${label}" in
       gap) SAFE_AUDIT_EVIDENCE_MISSING='["other@1.0.0"]' ;;
-      outage) SAFE_AUDIT_SOCKET_OUTCOMES='{"other@1.0.0":"unavailable"}' ;;
       malice) SAFE_AUDIT_EVIDENCE_BLOCKLIST='[{"name":"other","reason":"operator blocklist"}]'; answers=$'other@1.0.0\ny\n' ;;
     esac
-    export SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_SOCKET_OUTCOMES SAFE_AUDIT_EVIDENCE_BLOCKLIST
+    export SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_EVIDENCE_BLOCKLIST
     LANE_PTY=1 LANE_PTY_ANSWERS="${answers}" SAFE_AUDIT_EVIDENCE_HITS="{\"risky@3.0.0\":${LANE_HIT_HIGH}}" \
       NPM_PROJECTION_MANIFEST_JSON='{"name":"lane-test","version":"1.0.0","dependencies":{"kept":"^1.0.0","risky":"^3.0.0","other":"^1.0.0"}}' \
       NPM_LOCK_MUTATION_JSON="${lock}" lane_run 'npm install risky@3.0.0 other@1.0.0'
-    unset SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_SOCKET_OUTCOMES SAFE_AUDIT_EVIDENCE_BLOCKLIST
+    unset SAFE_AUDIT_EVIDENCE_MISSING SAFE_AUDIT_EVIDENCE_BLOCKLIST
     assert_status 0 "$FUNCNAME: ${label}" || return
     [[ -z "$(lane_known risky)" && -z "$(lane_known other)" ]] || { fail "$FUNCNAME: ${label}: a receipt was written in a command with a command-wide exclusion: $(lane_known_all)"; return; }
     [[ "$(lane_approvals)" == *'npm:risky'* ]] || { fail "$FUNCNAME: ${label}: the acceptance given was not kept: $(lane_approvals)"; return; }
@@ -19013,7 +18818,6 @@ case_project_lane_tty2_each_prompt_lists_only_the_unresolved_items_of_its_class(
     NPM_PROJECTION_MANIFEST_JSON='{"name":"lane-test","version":"1.0.0","dependencies":{"kept":"^1.0.0","clean":"^2.0.0","other":"^1.0.0"}}' \
     NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0 other@1.0.0)" lane_run 'npm install clean@2.0.0 other@1.0.0'
   assert_status 0 "$FUNCNAME: block overridden, pending accepted" || return
-  socket_informs || [[ "$(lane_tty_out | grep -c 'Socket score is pending\|pending')" -ge 1 ]] || { fail "$FUNCNAME: no pending prompt: $(lane_tty_out)"; return; }
   ! lane_tty_out | grep -q 'clean@2.0.0 resolves to a fresh release' || { fail "$FUNCNAME: the Socket class asked about the blocked root: $(lane_tty_out)"; return; }
   [[ "$(lane_tty_out | grep -c 'override')" -le 3 ]] || { fail "$FUNCNAME: the blocked root is asked about more than once: $(lane_tty_out)"; return; }
   # a mixed block (malice and a blocking advisory on one artifact) is never recordable: `record` is not offered
@@ -19069,7 +18873,7 @@ case_project_lane_tty2_a_late_adverse_reading_revokes_the_prior_receipt_before_t
   LANE_PTY=1 LANE_PTY_ANSWERS=$'clean@2.0.0\nN\n' SAFE_AUDIT_EVIDENCE_BLOCKLIST='[{"name":"clean","reason":"operator blocklist"}]' SAFE_AUDIT_SOCKET_OUTCOMES='{"other@1.0.0":"adverse"}' \
     NPM_PROJECTION_MANIFEST_JSON='{"name":"lane-test","version":"1.0.0","dependencies":{"kept":"^1.0.0","clean":"^2.0.0","other":"^1.0.0"}}' \
     NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0 other@1.0.0)" lane_run 'npm install clean@2.0.0 other@1.0.0'
-  assert_socket_stop 100 "$FUNCNAME: the adverse Socket result declined" || return
+  assert_status 0 "$FUNCNAME: the adverse Socket result declined" || return
   [[ -z "$(lane_known other)" ]] || { fail "$FUNCNAME: the receipt of an artifact the late reading shows adverse stands: $(lane_known other)"; return; }
   pass "$FUNCNAME"
 }
@@ -19140,75 +18944,6 @@ case_project_lane_tty3_a_cancellation_during_the_host_grant_reconfirmation_frees
     lane_run 'npm install clean@2.0.0'
     ! grep -q 'another command holds' "${ERR_FILE}" || { fail "$FUNCNAME: ${sig}: the lock was held"; return; }
   done
-  pass "$FUNCNAME"
-}
-
-# One eligibility rule: confirming an unrelated pending Socket score never exports an inherited advisory (or a bundled member's), a root not introduced, or a root resting on a followed authority.
-case_project_lane_tty3_a_confirmed_root_is_recorded_under_the_ordinary_eligibility() {
-  skip_lockdiff_case "$FUNCNAME" || return
-  bash_lane_socket_case "$FUNCNAME" || return
-  local label hits lock base_specs target_specs
-  for label in control inherited bundled not-introduced; do
-    lane_prepare "lane-tty3-elig-${label}" kept@1.0.0 clean@1.0.0
-    hits='{}'
-    lock="$(lane_lock kept@1.0.0 clean@2.0.0)"
-    local cmd='npm install clean@2.0.0'
-    case "${label}" in
-      inherited) hits="{\"clean@1.0.0\":${LANE_HIT_HIGH},\"clean@2.0.0\":${LANE_HIT_HIGH}}" ;;
-      bundled)
-        # the member's advisory, present in the baseline and the target, rides on the root's own bytes
-        jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "1.0.0", inBundle: true}' "${WORK_DIR}/package-lock.json" | lane_bundles > "${CASE_DIR}/base.json" && cp "${CASE_DIR}/base.json" "${WORK_DIR}/package-lock.json" && lane_commit
-        lock="$(jq -c '.packages["node_modules/clean/node_modules/bund"] = {version: "1.0.0", inBundle: true}' <<<"${lock}" | lane_bundles)"
-        hits="{\"bund@1.0.0\":${LANE_HIT_HIGH}}" ;;
-      not-introduced) lock="$(lane_lock kept@1.0.0 clean@1.0.0)"; cmd='npm install clean@1.0.0' ;;
-    esac
-    local target="clean@2.0.0"; [[ "${label}" != not-introduced ]] || target="clean@1.0.0"
-    LANE_PTY=1 LANE_PTY_ANSWERS=$'y\n' SAFE_AUDIT_EVIDENCE_HITS="${hits}" SAFE_AUDIT_SOCKET_OUTCOMES="{\"${target}\":\"pending\"}" NPM_LOCK_MUTATION_JSON="${lock}" lane_run "${cmd}"
-    assert_status 0 "$FUNCNAME: ${label}" || return
-    if [[ "${label}" == control ]]; then
-      [[ "$(lane_known clean | jq -r .verdict)" == GO_PENDING_CONFIRMED ]] || { fail "$FUNCNAME: control: the confirmed root is not recorded: $(lane_known_all) $(tail -3 "${ERR_FILE}")"; return; }
-    else
-      [[ -z "$(lane_known clean)" ]] || { fail "$FUNCNAME: ${label}: a receipt was exported: $(lane_known clean)"; return; }
-    fi
-  done
-  pass "$FUNCNAME"
-}
-
-# After a reading that changes the evidence, the lane decides again before asking again; a decline's exit is the class still unresolved.
-case_project_lane_tty3_the_exit_of_a_decline_is_the_class_still_unresolved() {
-  skip_lockdiff_case "$FUNCNAME" || return
-  bash_lane_socket_case "$FUNCNAME" || return
-  lane_prepare "lane-tty3-exit" kept@1.0.0
-  lane_safe_run_stub
-  LANE_PTY=1 LANE_PTY_ANSWERS=$'y\nN\n' SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"adverse","other@1.0.0":"pending"}' \
-    NPM_PROJECTION_MANIFEST_JSON='{"name":"lane-test","version":"1.0.0","dependencies":{"kept":"^1.0.0","clean":"^2.0.0","other":"^1.0.0"}}' \
-    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0 other@1.0.0)" lane_run 'npm install clean@2.0.0 other@1.0.0'
-  assert_status 102 "$FUNCNAME: adverse accepted, pending declined" || return
-  [[ "$(lane_approvals)" == '["npm:clean"]' ]] || { fail "$FUNCNAME: the first answer was not kept: $(lane_approvals)"; return; }
-  # a rate limit consented for the command holds across the decisions: one prompt, both roots
-  lane_prepare "lane-tty3-rate" kept@1.0.0
-  LANE_PTY=1 LANE_PTY_ANSWERS=$'y\n' SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"rate_limited","other@1.0.0":"rate_limited"}' \
-    NPM_PROJECTION_MANIFEST_JSON='{"name":"lane-test","version":"1.0.0","dependencies":{"kept":"^1.0.0","clean":"^2.0.0","other":"^1.0.0"}}' \
-    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0 other@1.0.0)" lane_run 'npm install clean@2.0.0 other@1.0.0'
-  assert_status 0 "$FUNCNAME: one rate-limit consent for the command" || return
-  [[ "$(lane_approvals)" == '["npm:clean","npm:other"]' ]] || { fail "$FUNCNAME: $(lane_approvals)"; return; }
-  pass "$FUNCNAME"
-}
-
-# A consent reread that finds a block goes back to the decision: the block is asked (and its receipt revoked) before any later row.
-case_project_lane_tty3_a_reread_that_finds_a_block_is_decided_before_the_next_row() {
-  skip_lockdiff_case "$FUNCNAME" || return
-  bash_lane_socket_case "$FUNCNAME" || return
-  lane_prepare "lane-tty3-reread" kept@1.0.0
-  lane_safe_run_stub
-  lane_seed approval unrelated 1.0.0
-  jq '.packages["npm:clean"] = {version: "2.0.0", verdict: "GO", source: "implicit-default"}' "$(lane_store)/install-known.json" > "${CASE_DIR}/x" && mv "${CASE_DIR}/x" "$(lane_store)/install-known.json"
-  LANE_PTY=1 LANE_PTY_ANSWERS=$'Y\n\n' SAFE_AUDIT_SOCKET_OUTCOMES='{"clean@2.0.0":"consent_required","other@1.0.0":"pending"}' SAFE_AUDIT_SOCKET_REREAD_OUTCOMES='{"clean@2.0.0":"blocked"}' \
-    NPM_PROJECTION_MANIFEST_JSON='{"name":"lane-test","version":"1.0.0","dependencies":{"kept":"^1.0.0","clean":"^2.0.0","other":"^1.0.0"}}' \
-    NPM_LOCK_MUTATION_JSON="$(lane_lock kept@1.0.0 clean@2.0.0 other@1.0.0)" lane_run 'npm install clean@2.0.0 other@1.0.0'
-  assert_status 104 "$FUNCNAME: the block found by the reread is decided" || return
-  [[ -z "$(lane_known clean)" ]] || { fail "$FUNCNAME: the receipt of the blocked root stands: $(lane_known clean)"; return; }
-  ! lane_tty_out | grep -q 'other@1.0.0 resolves to a fresh release' || { fail "$FUNCNAME: the later row was asked before the block was decided"; return; }
   pass "$FUNCNAME"
 }
 
@@ -21528,7 +21263,6 @@ main() {
     case_project_lane_report_a_signal_at_every_point_ends_with_the_status_the_document_holds \
     case_project_lane_scan_a_signal_stops_the_scan_and_ends_the_command_at_once \
     case_project_lane_a_signal_after_a_publication_says_so_and_bounds_the_writer \
-    case_project_lane_report_the_socket_answer_is_the_one_the_operator_gave \
     case_project_lane_report_two_bundled_members_of_two_hosts_are_two_rows \
     case_project_lane_report_a_piece_that_could_not_be_read_is_named_not_counted_as_nothing \
     case_project_lane_scan_a_result_without_coverage_is_unreadable_coverage \
@@ -21714,7 +21448,6 @@ main() {
     case_project_lane_cooldown_a_known_block_is_decided_before_any_publish_time_is_read \
     case_project_lane_cooldown_reads_its_advisories_from_the_reader_beside_the_dispatcher \
     case_project_lane_no_component_is_chosen_by_the_environment \
-    case_project_lane_socket_every_outcome_keeps_todays_exit_and_wording \
     case_project_lane_socket_informs_about_all_that_is_introduced_and_only_malware_stops_it \
     case_project_lane_socket_a_root_left_out_is_not_said_to_be_scored \
     case_project_lane_socket_scores_the_roots_only_with_one_call \
@@ -21724,7 +21457,6 @@ main() {
     case_project_lane_socket_the_readers_original_bytes_are_validated \
     case_project_lane_socket_a_cached_block_is_judged_when_the_advisory_reader_fails \
     case_project_lane_socket_a_call_ended_by_its_deadline_leaves_no_scratch \
-    case_project_lane_socket_a_block_read_before_a_later_root_stalls_still_decides \
     case_project_lane_acceptances_clear_a_blocking_advisory_by_the_tables_authorities \
     case_project_lane_acceptances_clear_an_adverse_advisory_a_wait_and_a_socket_outcome_where_the_table_says \
     case_project_lane_acceptances_never_clear_malice_missing_evidence_or_an_unbound_graph \
@@ -21736,13 +21468,11 @@ main() {
     case_project_lane_the_audit_records_a_tolerated_root_and_a_followed_root_is_never_exported \
     case_project_lane_no_command_takes_a_verdict_from_its_caller_and_the_audits_are_bounded \
     case_project_lane_bundled_bytes_are_judged_under_their_covering_artifact \
-    case_project_lane_a_tolerance_does_not_clear_a_root_that_has_an_affecting_advisory \
     case_project_lane_the_acceptance_reader_refuses_a_host_it_does_not_support \
     case_project_lane_revoke_only_removes_and_can_create_promote_or_refresh_nothing \
     case_project_lane_a_refusal_removes_a_superseded_receipt_and_writes_nothing \
     case_project_lane_revocation_follows_the_bytes_and_has_no_limit \
     case_project_lane_a_followed_override_covers_the_whole_set_under_the_bytes \
-    case_project_lane_a_tolerance_is_vetoed_by_an_advisory_on_a_bundled_member \
     case_project_lane_roots_come_from_the_binders_list_and_need_a_publish_time_only_with_a_cooldown \
     case_project_lane_the_report_says_what_the_audit_did_and_a_block_after_publication_is_a_finding \
     case_project_lane_tty_an_accepted_adverse_prompt_is_recorded_and_the_next_run_passes_unprompted \
@@ -21759,21 +21489,16 @@ main() {
     case_project_lane_tty_missing_evidence_is_confirmed_for_this_command_only_and_unjudged_advisories_stay_unjudged \
     case_project_lane_tty_classes_are_resolved_one_by_one_and_a_decline_ends_with_the_exit_of_the_class_left \
     case_project_lane_tty_a_wait_is_answered_with_todays_adverse_override \
-    case_project_lane_tty_socket_outcomes_on_a_named_root_are_answered_as_todays_gate_lets_them \
     case_project_lane_tty_an_unbound_graph_ends_at_the_terminal_as_it_does_unattended \
     case_project_lane_tty_an_agent_session_is_never_prompted_at_any_class \
     case_project_lane_tty_a_dry_run_asks_nothing_and_stale_evidence_is_not_decided_on \
     case_project_lane_tty_todays_infra_prompt_is_byte_for_byte_what_it_was \
     case_project_lane_tty2_a_failed_read_authorises_nothing_at_every_prompt \
-    case_project_lane_tty2_a_consent_with_a_clean_rereading_writes_the_reusable_approval \
     case_project_lane_tty2_an_answer_clears_its_own_class_and_the_next_class_is_still_asked \
-    case_project_lane_tty2_a_confirmed_gap_or_outage_or_malice_override_leaves_no_receipt \
+    case_project_lane_tty2_a_confirmed_gap_or_malice_override_leaves_no_receipt \
     case_project_lane_tty2_a_cancellation_at_a_prompt_frees_the_lock \
     case_project_lane_tty3_the_host_grant_binds_its_verdict_engine_and_ignores_a_seed \
     case_project_lane_tty3_a_cancellation_during_the_host_grant_reconfirmation_frees_the_lock \
-    case_project_lane_tty3_a_confirmed_root_is_recorded_under_the_ordinary_eligibility \
-    case_project_lane_tty3_the_exit_of_a_decline_is_the_class_still_unresolved \
-    case_project_lane_tty3_a_reread_that_finds_a_block_is_decided_before_the_next_row \
     case_project_lane_tty3_an_unreadable_reader_result_is_missing_evidence_and_a_configured_dry_run_is_never_prompted \
     case_project_lane_tty3_a_block_mixed_across_bundled_members_is_never_recordable \
     case_project_lane_tty3_a_slow_baseline_write_does_not_start_the_binder \
