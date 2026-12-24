@@ -69,14 +69,14 @@ def archive(package):
     files = {"composer.json": json.dumps(manifest), **package.get("files", {})}
     if "repack" in package:
         files["REPACKED"] = package["repack"]
+    # Every entry has ZipInfo's fixed date: writestr's own is the time of the call, and a second reading of one archive would have another checksum.
+    entries = [("", 0o040755 << 16 | 0x10, "")] + [(name, 0o100600 << 16, text) for name, text in files.items()]
+    entries += [(name, 0o120777 << 16, target) for name, target in package.get("links", {}).items()]
     with zipfile.ZipFile(out, "w") as bundle:
-        bundle.writestr(top + "/", "")
-        for name, text in files.items():
-            bundle.writestr(top + "/" + name, text)
-        for name, target in package.get("links", {}).items():
+        for name, mode, content in entries:
             info = zipfile.ZipInfo(top + "/" + name)
-            info.create_system, info.external_attr = 3, 0o120777 << 16
-            bundle.writestr(info, target)
+            info.create_system, info.external_attr = 3, mode
+            bundle.writestr(info, content)
     return out.getvalue()
 
 

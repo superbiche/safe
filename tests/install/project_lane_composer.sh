@@ -382,11 +382,11 @@ case_another_registry() {
   lane install
   expect "another source in an uncommitted lock asks" 102 "git.example.invalid"
   plain update --no-install
-  printf '{"schema_version": 1, "registries": {"ours": {"ecosystem": "composer", "origin": "https://satis.example.invalid", "namespace": ["secret/*"]}}}' > "${CONFIG%/*}/private-registries.json"
+  printf '{"schema": "safe-private-registries/2", "registries": {"ours": {"ecosystem": "composer", "origin": "https://satis.example.invalid", "namespace": ["secret/*"]}}}' > "${CONFIG%/*}/private-registries.json"
   chmod 600 "${CONFIG%/*}/private-registries.json"
   lane install
   expect "a registered one is private" 0 "secret/shop" "private"
-  printf '{"schema_version": 1, "registries": {"ours": {"ecosystem": "composer", "origin": "https://other.example.invalid", "namespace": ["secret/*"]}}}' > "${CONFIG%/*}/private-registries.json"
+  printf '{"schema": "safe-private-registries/2", "registries": {"ours": {"ecosystem": "composer", "origin": "https://other.example.invalid", "namespace": ["secret/*"]}}}' > "${CONFIG%/*}/private-registries.json"
   lane install
   expect "a registered name from another origin is blocked" 104 "secret/shop" "registered origin"
   holds "no service heard of it all along" never_asked secret/shop
